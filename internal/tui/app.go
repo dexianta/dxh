@@ -1228,7 +1228,8 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 	for i := range m.discoverRes.Sessions {
 		ds := m.discoverRes.Sessions[i]
 		key := string(ds.Harness) + ":" + ds.SessionID
-		if seenNative[key] {
+		if seenNative[key] || m.mgr.IsKilledNative(ds.Harness, ds.SessionID, ds.UpdatedAt) {
+			// Backed by a live dxh task, or killed in dxh (its transcript stays on disk).
 			continue
 		}
 		dsCopy := ds

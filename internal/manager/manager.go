@@ -139,6 +139,9 @@ type Manager struct {
 	factory        AdapterFactory
 	tasks          map[string]*managedTask
 	sessionMeta    map[string]core.SessionMeta
+	// killedNative maps "<harness>:<native_id>" of killed (archived) tasks to when they were
+	// killed; discovery hides those native sessions unless they show newer activity.
+	killedNative map[string]time.Time
 	parked         map[string]core.ParkedItem
 	providerUsage  map[core.Harness]core.ProviderUsage
 	providerPerms  map[core.Harness]core.ProviderPermissions
@@ -641,6 +644,9 @@ func (m *Manager) loadFromStore() error {
 	if err != nil {
 		return err
 	}
+	if killed, err := m.store.ListArchivedNativeSessions(); err == nil {
+		m.killedNative = killed
+	}
 	drafts, _ := m.store.ListDrafts()
 	for _, t := range tasks {
 		// Any previously running task is dormant on fresh startup until prompted.
@@ -876,8 +882,44 @@ func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Har
 // any sessions already linked to active dxh tasks.
 func (m *Manager) Discover(ctx context.Context, opts discover.Options) discover.Result {
 	res := discover.All(ctx, opts)
+	res.Sessions = m.withoutKilled(res.Sessions)
 	m.annotateDiscovered(res.Sessions)
 	return res
+}
+
+// killedSlack tolerates a native transcript's last message landing slightly after dxh
+// recorded the kill (e.g. a final write as the subprocess shut down).
+const killedSlack = time.Minute
+
+// withoutKilled drops native sessions that belong to killed dxh tasks, unless they have
+// activity after the kill (e.g. the user resumed them in the native CLI).
+func (m *Manager) withoutKilled(sessions []discover.Session) []discover.Session {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.killedNative) == 0 {
+		return sessions
+	}
+	out := sessions[:0:0]
+	for _, s := range sessions {
+		if m.isKilledNativeLocked(s.Harness, s.SessionID, s.UpdatedAt) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// IsKilledNative reports whether a discovered native session belongs to a killed dxh task
+// and has no activity since the kill (so it should stay hidden).
+func (m *Manager) IsKilledNative(h core.Harness, sessionID string, updatedAt time.Time) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.isKilledNativeLocked(h, sessionID, updatedAt)
+}
+
+func (m *Manager) isKilledNativeLocked(h core.Harness, sessionID string, updatedAt time.Time) bool {
+	killedAt, ok := m.killedNative[string(h)+":"+sessionID]
+	return ok && !updatedAt.After(killedAt.Add(killedSlack))
 }
 
 // DiscoverProvider scans a single provider harness so the TUI can stream results progressively.
@@ -886,6 +928,7 @@ func (m *Manager) DiscoverProvider(ctx context.Context, h core.Harness, opts dis
 	if err != nil {
 		return nil, err
 	}
+	list = m.withoutKilled(list)
 	m.annotateDiscovered(list)
 	return list, nil
 }
@@ -1577,9 +1620,23 @@ func (m *Manager) KillTask(taskID string) error {
 	mt.dispatchingQueuedAt = time.Time{}
 	mt.queuePaused = false
 	mt.runningSince = time.Time{}
+	now := time.Now()
 	mt.task.Archived = true
 	mt.task.State = core.StateIdle
 	mt.task.AttentionNote = ""
+	mt.task.UpdatedAt = now
+	// Keep the killed session's native transcript(s) out of discovery; they stay on disk.
+	if m.killedNative == nil {
+		m.killedNative = make(map[string]time.Time)
+	}
+	if mt.nativeID != "" {
+		m.killedNative[string(mt.task.ActiveHarness)+":"+mt.nativeID] = now
+	}
+	for _, r := range mt.runs {
+		if r.NativeSessionID != "" {
+			m.killedNative[string(r.Harness)+":"+r.NativeSessionID] = now
+		}
+	}
 	t := mt.task
 	delete(m.tasks, taskID)
 	m.writeStatusFileLocked()

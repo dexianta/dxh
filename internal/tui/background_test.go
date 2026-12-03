@@ -11,6 +11,7 @@ import (
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -114,5 +115,71 @@ func TestSwitchAndModelRespectClaudeBackgroundWork(t *testing.T) {
 	m.executeSlashCommand(snap, "switch", "codex force")
 	if snap, _ = mgr.Snapshot(task.ID); snap.Task.ActiveHarness != core.HarnessCodex {
 		t.Fatalf("expected /switch codex force to switch, harness=%s", snap.Task.ActiveHarness)
+	}
+}
+
+func TestKilledSessionLeavesCatalog(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return &stubAdapter{h: h, events: make(chan core.Event, 8), onSend: func(s *stubAdapter, text string) {
+			s.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			s.events <- core.Event{Type: core.EventTurnDone}
+		}}, nil
+	})
+	task, err := mgr.CreateTaskWithOptions("doomed", core.HarnessClaude, t.TempDir(), "claude-opus-5-5", "high")
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if err := mgr.SendPrompt(task.ID, "hi"); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+	var native string
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if s, _ := mgr.Snapshot(task.ID); s.NativeID != "" && s.Task.State == core.StateIdle {
+			native = s.NativeID
+			break
+		}
+	}
+	if native == "" {
+		t.Fatalf("task never got a native session id")
+	}
+
+	m := NewModel(mgr)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	// Discovery already found the native transcript (as it would on disk).
+	m.discoverRes.Sessions = []discover.Session{{
+		Harness: core.HarnessClaude, SessionID: native, Title: "doomed transcript",
+		Cwd: task.Cwd, UpdatedAt: time.Now().Add(-5 * time.Second),
+	}}
+	rowsFor := func() int {
+		_, _, entries := m.buildCatalog()
+		n := 0
+		for _, e := range entries {
+			if e.NativeID == native {
+				n++
+			}
+		}
+		return n
+	}
+	if n := rowsFor(); n != 1 {
+		t.Fatalf("expected exactly one catalog row for the live task, got %d", n)
+	}
+
+	m.mode = modeConfirmKill
+	m.killTaskID = task.ID
+	m.killTaskName = "doomed"
+	m.updateConfirmKill(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+
+	if n := rowsFor(); n != 0 {
+		t.Fatalf("killed session must leave the catalog (not reappear as a discovered session), got %d rows", n)
 	}
 }

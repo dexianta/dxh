@@ -286,6 +286,34 @@ func (s *Store) UpdateRunSessionID(runID, nativeSessionID string) error {
 	return err
 }
 
+// ListArchivedNativeSessions returns "<harness>:<native_session_id>" -> the archived
+// (killed) task's updated_at for every run of an archived task, so the catalog can keep
+// killed sessions hidden even though their native transcripts remain on disk.
+func (s *Store) ListArchivedNativeSessions() (map[string]time.Time, error) {
+	rows, err := s.db.Query(
+		`SELECT r.harness, r.native_session_id, t.updated_at
+		 FROM runs r JOIN tasks t ON r.task_id = t.id
+		 WHERE t.archived = 1 AND r.native_session_id != ''`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]time.Time)
+	for rows.Next() {
+		var h, sid string
+		var up int64
+		if err := rows.Scan(&h, &sid, &up); err != nil {
+			return nil, err
+		}
+		key := h + ":" + sid
+		if ts := time.Unix(0, up); ts.After(out[key]) {
+			out[key] = ts
+		}
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ListRunsForTask(taskID string) ([]core.Run, error) {
 	rows, err := s.db.Query(
 		`SELECT id, task_id, harness, native_session_id, cwd, created_at, updated_at
