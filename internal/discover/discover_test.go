@@ -321,3 +321,27 @@ gemini-pro-orchestrator	Orchestrator (Carbon)
 		t.Fatalf("expected orchestrator to drop effort, got (%q, %q)", rm, re)
 	}
 }
+
+func TestQuickTailPeekDoesNotPairNewPromptWithPreviousAnswer(t *testing.T) {
+	dir := t.TempDir()
+	tr := filepath.Join(dir, "transcript.jsonl")
+	doc := strings.Join([]string{
+		`{"type":"USER_INPUT","content":"<USER_REQUEST>check commit author</USER_REQUEST>"}`,
+		`{"type":"PLANNER_RESPONSE","status":"DONE","content":"Confirmed no private email. Want anything else?"}`,
+		`{"type":"USER_INPUT","content":"<USER_REQUEST>can we add a /update command?</USER_REQUEST>"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(tr, []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	peek := QuickTailPeek(core.HarnessAgy, tr)
+	if peek.LastUser != "can we add a /update command?" {
+		t.Fatalf("expected latest user prompt, got %q", peek.LastUser)
+	}
+	if peek.LastAssistant != "" {
+		t.Fatalf("expected LastAssistant cleared for unanswered new user prompt, got %q", peek.LastAssistant)
+	}
+	if peek.NeedsReply {
+		t.Fatalf("expected NeedsReply=false once user has already sent a new prompt")
+	}
+}

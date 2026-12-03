@@ -702,11 +702,16 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 			peek.Subagents = cached.Subagents
 			peek.RunningSubagents = cached.RunningSubagents
 		}
-		if cached.LastUser != "" {
-			peek.LastUser = cached.LastUser
-		}
-		if cached.LastAssistant != "" {
-			peek.LastAssistant = cached.LastAssistant
+		// Merge (LastUser, LastAssistant) atomically so a stale cached answer from turn N-1
+		// can never be paired underneath a newer in-memory user prompt from turn N.
+		if cached.LastUser != "" || cached.LastAssistant != "" {
+			useCachedExchange := (peek.LastUser == "" && peek.LastAssistant == "") ||
+				(!cached.UpdatedAt.IsZero() && cached.UpdatedAt.After(e.UpdatedAt)) ||
+				(cached.LastUser == peek.LastUser && cached.LastAssistant != "" && peek.LastAssistant == "")
+			if useCachedExchange {
+				peek.LastUser = cached.LastUser
+				peek.LastAssistant = cached.LastAssistant
+			}
 		}
 	}
 
@@ -848,6 +853,17 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 					rendered = rendered[:remHeight]
 				}
 				out = append(out, rendered...)
+			}
+		} else if peek.LastUser != "" {
+			out = append(out, "  "+harnessStyle(e.Harness).Render(string(e.Harness)))
+			if e.Working {
+				note := "Working on reply…"
+				if act := formatCompactActivity(e.Activity); act != "" && act != "running" && act != "Idle" && act != "Ready" {
+					note = act
+				}
+				out = append(out, "  "+styleRunBadge.Render(spin)+" "+styleMuted.Render(truncateDisplay(note, max(12, innerW-3))))
+			} else {
+				out = append(out, "  "+styleDim.Render("(No reply yet)"))
 			}
 		}
 	} else {

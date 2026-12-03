@@ -92,6 +92,10 @@ dxh skill path                     # Verify install status across harnesses
 
 ### Updating `dxh`
 
+Inside the TUI (in Chat), run **`/update`** to download the latest GitHub Release, verify its SHA-256 checksum, replace the binary atomically, and **reload `dxh` in-place** (automatically reopening your active session; if another agent session is mid-turn, `dxh` installs on disk and waits for `/reload` or `/reload force`).
+
+You can also update from your shell:
+
 ```bash
 dxh update                         # Download latest GitHub Release, verify SHA-256, replace binary
 dxh update --check                 # Check for a newer release without installing
@@ -141,6 +145,7 @@ Type `/` at the start of the composer to browse and autocomplete:
 - `/new` / `/parallel` / `/switch` — create sessions, spawn parallel children (with optional git worktrees), or hand off across harnesses
 - `/model` / `/permission` / `/usage` / `/skills` / `/theme` — switch model & effort, configure permissions & side-effect guard, check 5h/weekly limits, browse discovered skills, or switch color themes with live preview
 - `/diff` / `/compact` / `/copy` / `/find` / `/notify` — inline git diff, context compaction, clipboard copy, chat search, and desktop notifications
+- `/update [check|vX.Y.Z|force|reload]` / `/reload [force]` — self-update from GitHub Releases and reload `dxh` in-place while reopening the active session
 
 ---
 

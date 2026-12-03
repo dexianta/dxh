@@ -3075,3 +3075,46 @@ func TestRunningTaskElapsedTimeDisplay(t *testing.T) {
 		t.Fatalf("expected catalog working row to show elapsed ~1m30s, got %q", row)
 	}
 }
+
+func TestPeekPaneDoesNotShowPreviousTurnAnswerBelowNewPrompt(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	m := NewModel(mgr)
+	now := time.Now()
+	// Stale cache from turn N-1 must NOT bleed onto turn N's new in-memory prompt!
+	m.peekCache["agy:s1"] = discover.PeekData{
+		LastUser:      "check commit email",
+		LastAssistant: "Confirmed — no company email anywhere.",
+		UpdatedAt:     now.Add(-30 * time.Second),
+	}
+	entry := catalogEntry{
+		SessionKey: "agy:s1",
+		Harness:    core.HarnessAgy,
+		Title:      "Troubleshooting",
+		Cwd:        "/repo/dxh",
+		Status:     core.StateRunning,
+		Working:    true,
+		UpdatedAt:  now,
+		LastUser:   "is it possible to add a /update command?",
+	}
+	lines := m.renderPeekPane(&entry, 64, 24, "✦")
+	plain := stripANSI(strings.Join(lines, "\n"))
+	if !strings.Contains(plain, "/update command") {
+		t.Fatalf("expected latest user prompt in Peek pane:\n%s", plain)
+	}
+	if strings.Contains(plain, "Confirmed") || strings.Contains(plain, "company email") {
+		t.Fatalf("expected previous turn's answer NOT shown below new prompt:\n%s", plain)
+	}
+	if !strings.Contains(plain, "Working on reply") {
+		t.Fatalf("expected in-flight working indicator below new prompt:\n%s", plain)
+	}
+}

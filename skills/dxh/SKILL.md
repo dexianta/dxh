@@ -57,6 +57,8 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/native` | — | Pop out to the native harness CLI (`Ctrl+O`); auto-syncs history on return. |
 | `/cancel` | — | Cancel the currently running turn (`Ctrl+C`). |
 | `/kill` | — | Kill & archive the current session. |
+| `/update` | `[check\|vX.Y.Z\|force\|reload]` | Download latest GitHub Release (SHA-256 verified), replace binary atomically, and reload `dxh` in-place (defers reload if sessions are running unless `force`). |
+| `/reload` | `[force]` | Restart `dxh` in-place via `exec` and reopen the active session. |
 | `/quit` | — | Exit `dxh` cleanly (`Ctrl+Q`). |
 
 ## 3. Essential TUI Shortcuts

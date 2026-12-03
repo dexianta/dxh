@@ -358,6 +358,13 @@ type Model struct {
 	lastFrameLines []string
 	// Latest wall-clock tick timestamp (keeps relative message timestamps updating live).
 	now time.Time
+
+	// In-TUI self-update & in-place reload (/update, /reload)
+	updateRunner      UpdateRunner
+	updating          bool
+	reloadReq         *ReloadRequest
+	pendingReloadPath string
+	pendingReloadVer  string
 }
 
 func (m *Model) currentNow() time.Time {
@@ -414,6 +421,7 @@ func NewModel(mgr *manager.Manager) *Model {
 	if snaps := mgr.SortedSnapshots(); len(snaps) > 0 {
 		m.activeTaskID = snaps[0].Task.ID
 	}
+	m.applyReloadEnv()
 	return m
 }
 
@@ -781,6 +789,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mode = modeChat
 		m.setToast("Opened " + msg.task.Name)
 		return m, nil
+
+	case selfUpdateDoneMsg:
+		return m.handleSelfUpdateDone(msg)
 
 	case tea.MouseMsg:
 		if msg.Action == tea.MouseActionMotion {
@@ -3024,7 +3035,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func isBuiltinSlashCommand(name string) bool {
-	if name == "catalog" || name == "parked" || name == "notes" || name == "limits" || name == "quota" || name == "skill" {
+	if name == "catalog" || name == "parked" || name == "notes" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" {
 		return true
 	}
 	for _, c := range slashCommands {
@@ -3270,6 +3281,12 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 	case "theme", "themes":
 		m.openThemePanel(args)
 		return m, nil
+
+	case "update", "self-update":
+		return m.executeUpdateCommand(args)
+
+	case "reload":
+		return m.executeReloadCommand(args)
 
 	case "compact":
 		if err := m.mgr.CompactTask(m.activeTaskID, args); err != nil {

@@ -281,3 +281,32 @@ func TestExecuteUpdateEndToEnd(t *testing.T) {
 		t.Fatalf("expected tag endpoint, got %q", lastReq)
 	}
 }
+
+func TestEnvWithReloadReplacesAndSetsVars(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"DXH_RELOAD_TASK_ID=old-task",
+		"DXH_RELOAD_NOTE=old-note",
+		"HOME=/tmp/home",
+	}
+	got := envWithReload(base, "task-42", "✓ Updated dxh v0.1.0 → v0.2.0")
+
+	found := map[string]int{}
+	values := map[string]string{}
+	for _, kv := range got {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok {
+			found[k]++
+			values[k] = v
+		}
+	}
+	if found["DXH_RELOAD_TASK_ID"] != 1 || values["DXH_RELOAD_TASK_ID"] != "task-42" {
+		t.Fatalf("expected single DXH_RELOAD_TASK_ID=task-42, got count=%d val=%q", found["DXH_RELOAD_TASK_ID"], values["DXH_RELOAD_TASK_ID"])
+	}
+	if found["DXH_RELOAD_NOTE"] != 1 || values["DXH_RELOAD_NOTE"] != "✓ Updated dxh v0.1.0 → v0.2.0" {
+		t.Fatalf("expected single DXH_RELOAD_NOTE, got count=%d val=%q", found["DXH_RELOAD_NOTE"], values["DXH_RELOAD_NOTE"])
+	}
+	if values["PATH"] != "/usr/bin" || values["HOME"] != "/tmp/home" {
+		t.Fatalf("expected unrelated env vars preserved, got %+v", values)
+	}
+}

@@ -44,6 +44,8 @@ var slashCommands = []slashCommand{
 	{Name: "native", Desc: "Pop out to the native harness CLI (Ctrl+O)"},
 	{Name: "cancel", Desc: "Cancel the currently running turn"},
 	{Name: "kill", Desc: "Kill & archive the current session"},
+	{Name: "update", Args: "[check|vX.Y.Z|force|reload]", Desc: "Download latest release and reload dxh in-place"},
+	{Name: "reload", Args: "[force]", Desc: "Restart dxh in-place and reopen this session"},
 	{Name: "quit", Desc: "Exit dxh cleanly"},
 }
 

@@ -170,27 +170,54 @@ func runTUI() error {
 	if err != nil {
 		return err
 	}
-	defer st.Close()
 
 	mgr, err := manager.New(st, manager.DefaultStatusPath())
 	if err != nil {
+		_ = st.Close()
 		return err
 	}
-	defer mgr.Close()
 
 	// Start the local cross-harness bridge socket (~/.dxh/bridge.sock) used by
 	// both `dxh sessions/read/send/spawn` CLI commands and `dxh mcp`.
+	var srv *bridge.Server
 	sockPath := bridge.DefaultSocketPath()
-	if srv, err := bridge.Start(mgr, sockPath); err == nil {
+	if s, err := bridge.Start(mgr, sockPath); err == nil {
 		mgr.SetBridgeSocketPath(sockPath)
-		defer srv.Close()
+		srv = s
 	}
 
+	cleaned := false
+	cleanup := func() {
+		if cleaned {
+			return
+		}
+		cleaned = true
+		tui.ResetPointerShape()
+		if srv != nil {
+			_ = srv.Close()
+		}
+		mgr.Close()
+		_ = st.Close()
+	}
+	defer cleanup()
+
 	model := tui.NewModel(mgr)
-	defer tui.ResetPointerShape()
+	model.SetUpdateRunner(runTUIUpdate)
+
 	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseAllMotion(), tea.WithReportFocus())
-	_, err = p.Run()
-	return err
+	finalModel, runErr := p.Run()
+	if runErr != nil {
+		return runErr
+	}
+
+	if fm, ok := finalModel.(*tui.Model); ok {
+		if req := fm.ReloadRequest(); req != nil {
+			// syscall.Exec replaces the current process and skips deferred calls; flush & close everything first.
+			cleanup()
+			return execReload(req)
+		}
+	}
+	return nil
 }
 
 func runStatus() {

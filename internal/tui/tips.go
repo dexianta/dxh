@@ -31,6 +31,7 @@ var dxhTips = []floatingTip{
 	{Trigger: "/diff", Body: "inspect uncommitted git changes & file hunks inline", IsCmd: true},
 	{Trigger: "/skills", Body: "browse & insert skills across project and harnesses", IsCmd: true},
 	{Trigger: "/theme", Body: "switch color theme with live preview (Midnight, Tokyo, Synthwave, Catppuccin, Ember, Emerald)", IsCmd: true},
+	{Trigger: "/update", Body: "download the latest dxh release & reload in-place", IsCmd: true},
 	{Trigger: "/compact", Body: "start a fresh thread with a compact summary when context fills", IsCmd: true},
 	{Trigger: "/parallel", Body: "spawn a child session (optional isolated git worktree)", IsCmd: true},
 	{Trigger: "@file", Body: "fuzzy-pick repo files or @session to relay mid-prompt"},

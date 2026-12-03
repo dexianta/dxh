@@ -3410,14 +3410,17 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 	var lastUser, lastAssistant string
 	for i := len(mt.timeline) - 1; i >= 0; i-- {
 		it := mt.timeline[i]
-		if lastAssistant == "" && it.Kind == "assistant" && strings.TrimSpace(it.Text) != "" {
-			lastAssistant = it.Text
-		}
-		if lastUser == "" && it.Kind == "user" && strings.TrimSpace(it.Text) != "" {
-			lastUser = discover.CleanUserPrompt(it.Text)
-		}
-		if lastUser != "" && lastAssistant != "" {
-			break
+		if it.Kind == "assistant" && strings.TrimSpace(it.Text) != "" {
+			if lastAssistant == "" && lastUser == "" {
+				lastAssistant = it.Text
+			}
+		} else if it.Kind == "user" && strings.TrimSpace(it.Text) != "" {
+			if lastUser == "" {
+				lastUser = discover.CleanUserPrompt(it.Text)
+				// Stop here so an older assistant answer from a previous turn is never paired
+				// underneath a newer user prompt that hasn't been answered yet.
+				break
+			}
 		}
 	}
 	runningSubs, _ := discover.FormatSubagentsOneLine(mt.subagents)
@@ -3425,6 +3428,13 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 	summary := discover.BuildOneLineSummary(mt.steps, mt.subagents, lastAssistant, isWorking)
 	if runningSubs == 0 && len(mt.bgTasks) > 0 {
 		summary = "Bg · " + mt.bgTasks[len(mt.bgTasks)-1].Command
+	}
+	if summary == "" && lastUser != "" {
+		if isWorking && mt.lastActivity != "" && mt.lastActivity != "Idle" && mt.lastActivity != "Ready" {
+			summary = mt.lastActivity
+		} else {
+			summary = discover.ExtractQuestionOrTakeaway(lastUser)
+		}
 	}
 	needsReply := mt.task.State == core.StateIdle && runningSubs == 0 && len(mt.bgTasks) == 0 && discover.DetectNeedsReply(lastAssistant)
 

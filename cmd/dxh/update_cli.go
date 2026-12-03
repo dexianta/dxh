@@ -21,9 +21,11 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/tui"
 )
 
 const (
@@ -92,12 +94,9 @@ func runUpdate(args []string, stdout io.Writer) error {
 		token = strings.TrimSpace(os.Getenv("GH_TOKEN"))
 	}
 
-	exePath, err := os.Executable()
+	exePath, err := defaultExecutablePath()
 	if err != nil {
-		return fmt.Errorf("locate current executable: %w", err)
-	}
-	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != "" {
-		exePath = resolved
+		return err
 	}
 	homeDir, _ := os.UserHomeDir()
 
@@ -135,7 +134,109 @@ Flags:
   --no-skill          Skip refreshing already-installed dxh agent skill copies`)
 }
 
+type updateResult struct {
+	CurrentVersion string
+	LatestVersion  string
+	Updated        bool
+	UpToDate       bool
+	ExecutablePath string
+	ReleaseURL     string
+}
+
 func executeUpdate(ctx context.Context, cfg updateConfig) error {
+	_, err := executeUpdateResult(ctx, cfg)
+	return err
+}
+
+func defaultExecutablePath() (string, error) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("locate current executable: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != "" {
+		exePath = resolved
+	}
+	return exePath, nil
+}
+
+func runTUIUpdate(ctx context.Context, opts tui.UpdateOptions) (tui.UpdateResult, error) {
+	apiBase := strings.TrimSpace(os.Getenv("DXH_UPDATE_API_BASE"))
+	if apiBase == "" {
+		apiBase = defaultUpdateAPIBase
+	}
+	token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv("GH_TOKEN"))
+	}
+	exePath, err := defaultExecutablePath()
+	if err != nil {
+		return tui.UpdateResult{}, err
+	}
+	homeDir, _ := os.UserHomeDir()
+	cfg := updateConfig{
+		CurrentVersion: core.Version,
+		Repo:           defaultUpdateRepo,
+		APIBase:        apiBase,
+		TargetVersion:  strings.TrimSpace(opts.TargetVersion),
+		GOOS:           runtime.GOOS,
+		GOARCH:         runtime.GOARCH,
+		CheckOnly:      opts.CheckOnly,
+		Force:          opts.Force,
+		RefreshSkill:   true,
+		ExecutablePath: exePath,
+		HomeDir:        homeDir,
+		HTTPClient:     &http.Client{Timeout: 90 * time.Second},
+		AuthToken:      token,
+		Stdout:         io.Discard,
+	}
+	res, err := executeUpdateResult(ctx, cfg)
+	return tui.UpdateResult{
+		CurrentVersion: res.CurrentVersion,
+		LatestVersion:  res.LatestVersion,
+		Updated:        res.Updated,
+		UpToDate:       res.UpToDate,
+		ExecutablePath: res.ExecutablePath,
+		ReleaseURL:     res.ReleaseURL,
+	}, err
+}
+
+func envWithReload(base []string, taskID, note string) []string {
+	prefixTask := tui.EnvReloadTaskID + "="
+	prefixNote := tui.EnvReloadNote + "="
+	out := make([]string, 0, len(base)+2)
+	for _, kv := range base {
+		if strings.HasPrefix(kv, prefixTask) || strings.HasPrefix(kv, prefixNote) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	if taskID = strings.TrimSpace(taskID); taskID != "" {
+		out = append(out, prefixTask+taskID)
+	}
+	if note = strings.TrimSpace(note); note != "" {
+		out = append(out, prefixNote+note)
+	}
+	return out
+}
+
+func execReload(req *tui.ReloadRequest) error {
+	exePath := strings.TrimSpace(req.ExecutablePath)
+	if exePath == "" {
+		var err error
+		exePath, err = defaultExecutablePath()
+		if err != nil {
+			return err
+		}
+	}
+	argv := os.Args
+	if len(argv) == 0 {
+		argv = []string{exePath}
+	}
+	env := envWithReload(os.Environ(), req.TaskID, req.Note)
+	return syscall.Exec(exePath, argv, env)
+}
+
+func executeUpdateResult(ctx context.Context, cfg updateConfig) (updateResult, error) {
 	if cfg.Stdout == nil {
 		cfg.Stdout = io.Discard
 	}
@@ -149,18 +250,18 @@ func executeUpdate(ctx context.Context, cfg updateConfig) error {
 		cfg.APIBase = defaultUpdateAPIBase
 	}
 	if err := validateUpdateURL(cfg.APIBase); err != nil {
-		return err
+		return updateResult{}, err
 	}
 
 	rel, err := fetchGitHubRelease(ctx, cfg)
 	if err != nil {
-		return err
+		return updateResult{}, err
 	}
 
 	curVer := strings.TrimPrefix(strings.TrimSpace(cfg.CurrentVersion), "v")
 	latestVer := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
 	if latestVer == "" {
-		return errors.New("release metadata returned empty tag_name")
+		return updateResult{}, errors.New("release metadata returned empty tag_name")
 	}
 
 	cmp, comparable := compareSemver(curVer, latestVer)
@@ -171,10 +272,18 @@ func executeUpdate(ctx context.Context, cfg updateConfig) error {
 		upToDate = curVer == latestVer
 	}
 
+	res := updateResult{
+		CurrentVersion: curVer,
+		LatestVersion:  latestVer,
+		UpToDate:       upToDate,
+		ExecutablePath: cfg.ExecutablePath,
+		ReleaseURL:     rel.HTMLURL,
+	}
+
 	if cfg.CheckOnly {
 		if upToDate {
 			fmt.Fprintf(cfg.Stdout, "dxh v%s is up to date.\n", curVer)
-			return nil
+			return res, nil
 		}
 		if rel.HTMLURL != "" {
 			fmt.Fprintf(cfg.Stdout, "Update available: v%s -> v%s (%s)\n", curVer, latestVer, rel.HTMLURL)
@@ -182,63 +291,64 @@ func executeUpdate(ctx context.Context, cfg updateConfig) error {
 			fmt.Fprintf(cfg.Stdout, "Update available: v%s -> v%s\n", curVer, latestVer)
 		}
 		fmt.Fprintln(cfg.Stdout, "Run `dxh update` to install.")
-		return nil
+		return res, nil
 	}
 
 	if upToDate && !cfg.Force {
 		fmt.Fprintf(cfg.Stdout, "dxh v%s is already up to date.\n", curVer)
-		return nil
+		return res, nil
 	}
 
 	assetName := fmt.Sprintf("dxh_%s_%s_%s.tar.gz", latestVer, cfg.GOOS, cfg.GOARCH)
 	archiveURL := findAssetURL(rel.Assets, assetName)
 	if archiveURL == "" {
-		return fmt.Errorf("release v%s has no prebuilt archive %q for %s/%s", latestVer, assetName, cfg.GOOS, cfg.GOARCH)
+		return res, fmt.Errorf("release v%s has no prebuilt archive %q for %s/%s", latestVer, assetName, cfg.GOOS, cfg.GOARCH)
 	}
 	if err := validateUpdateURL(archiveURL); err != nil {
-		return err
+		return res, err
 	}
 
 	fmt.Fprintf(cfg.Stdout, "Downloading dxh v%s (%s/%s)...\n", latestVer, cfg.GOOS, cfg.GOARCH)
 	archiveBytes, err := downloadBytes(ctx, cfg.HTTPClient, archiveURL, "", maxReleaseArchiveLen)
 	if err != nil {
-		return fmt.Errorf("download %s: %w", assetName, err)
+		return res, fmt.Errorf("download %s: %w", assetName, err)
 	}
 
 	if checksumURL := findAssetURL(rel.Assets, "checksums.txt"); checksumURL != "" {
 		if err := validateUpdateURL(checksumURL); err != nil {
-			return err
+			return res, err
 		}
 		checksumBytes, err := downloadBytes(ctx, cfg.HTTPClient, checksumURL, "", 1<<20)
 		if err != nil {
-			return fmt.Errorf("download checksums.txt: %w", err)
+			return res, fmt.Errorf("download checksums.txt: %w", err)
 		}
 		expectedHex, ok := parseChecksumFile(checksumBytes, assetName)
 		if !ok {
-			return fmt.Errorf("checksums.txt does not list %s", assetName)
+			return res, fmt.Errorf("checksums.txt does not list %s", assetName)
 		}
 		sum := sha256.Sum256(archiveBytes)
 		actualHex := hex.EncodeToString(sum[:])
 		if !strings.EqualFold(actualHex, expectedHex) {
-			return fmt.Errorf("checksum mismatch for %s: got %s, want %s", assetName, actualHex, expectedHex)
+			return res, fmt.Errorf("checksum mismatch for %s: got %s, want %s", assetName, actualHex, expectedHex)
 		}
 	}
 
 	binBytes, err := extractBinaryFromTarGz(archiveBytes, "dxh")
 	if err != nil {
-		return fmt.Errorf("extract %s: %w", assetName, err)
+		return res, fmt.Errorf("extract %s: %w", assetName, err)
 	}
 
 	if err := replaceExecutableAtomically(cfg.ExecutablePath, binBytes); err != nil {
-		return err
+		return res, err
 	}
+	res.Updated = true
 
 	fmt.Fprintf(cfg.Stdout, "Updated dxh: v%s -> v%s (%s)\n", curVer, latestVer, cfg.ExecutablePath)
 
 	if cfg.RefreshSkill && cfg.HomeDir != "" {
 		refreshInstalledSkills(ctx, cfg)
 	}
-	return nil
+	return res, nil
 }
 
 func fetchGitHubRelease(ctx context.Context, cfg updateConfig) (ghRelease, error) {

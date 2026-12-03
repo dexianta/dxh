@@ -211,6 +211,7 @@ func QuickTailPeek(h core.Harness, path string) PeekData {
 			case "USER_INPUT":
 				if txt := CleanUserPrompt(row.Content); txt != "" {
 					out.LastUser = txt
+					out.LastAssistant = "" // never pair a new prompt with a previous turn's answer
 					out.Steps = nil
 				}
 			case "PLANNER_RESPONSE":
@@ -245,6 +246,7 @@ func QuickTailPeek(h core.Harness, path string) PeekData {
 			case "user":
 				if txt := CleanUserPrompt(extractClaudeMessageText(row.Message)); txt != "" {
 					out.LastUser = txt
+					out.LastAssistant = "" // never pair a new prompt with a previous turn's answer
 					out.Steps = nil
 				}
 			case "assistant":
@@ -281,6 +283,9 @@ func QuickTailPeek(h core.Harness, path string) PeekData {
 
 	out.NeedsReply = DetectNeedsReply(out.LastAssistant)
 	out.Summary = BuildOneLineSummary(out.Steps, out.Subagents, out.LastAssistant, false)
+	if out.Summary == "" && out.LastUser != "" {
+		out.Summary = compactOneLine(out.LastUser, 96)
+	}
 	return out
 }
 
@@ -317,6 +322,9 @@ func PeekSession(ctx context.Context, s Session) PeekData {
 	isRunning := s.Status == "running" || out.RunningSubagents > 0
 	out.NeedsReply = !isRunning && DetectNeedsReply(out.LastAssistant)
 	out.Summary = BuildOneLineSummary(out.Steps, out.Subagents, out.LastAssistant, isRunning)
+	if out.Summary == "" && out.LastUser != "" {
+		out.Summary = compactOneLine(out.LastUser, 96)
+	}
 	return out
 }
 
@@ -326,6 +334,7 @@ func fillPeekFromHistory(out *PeekData, hist []HistoryMessage) {
 		case "user":
 			if txt := CleanUserPrompt(h.Text); txt != "" {
 				out.LastUser = txt
+				out.LastAssistant = "" // never pair a new prompt with a previous turn's answer
 				out.Steps = nil
 			}
 		case "assistant":

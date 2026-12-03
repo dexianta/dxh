@@ -91,7 +91,13 @@ Press `Ctrl+O` (or run `/native`) from Chat or Catalog to temporarily detach `dx
    dxh send tests-a "Also cover empty input edge cases."
    ```
 
-## 10. Installing / Updating the `dxh` Skill
+## 10. Self-Updating & In-Place Reload (`/update` & `/reload`)
+
+- **Inside the TUI**: Run `/update` to check GitHub Releases (`dexianta/dxh`), verify SHA-256 checksums, atomically replace the running binary, refresh non-symlink skill copies, and immediately reload `dxh` in-place (`syscall.Exec`) — reopening your active chat session with a confirmation toast.
+- **Subcommands**: `/update check` checks without installing; `/update v0.2.0` pins a tag; `/update force` forces reinstall & immediate reload; `/reload` (or `/update reload`) restarts `dxh` in-place.
+- **Active-session safety**: If any session (or child subagent/background task) is actively running when `/update` finishes, `dxh` installs the new binary on disk without interrupting the running turn and prompts you to run `/reload` when idle (or `/reload force` to restart immediately).
+
+## 11. Installing / Updating the `dxh` Skill
 
 The skill is bundled directly inside the `dxh` binary:
 
@@ -102,7 +108,7 @@ dxh skill path                     # Show installation status across harness ski
 dxh skill show                     # Print bundled SKILL.md
 ```
 
-## 11. Troubleshooting
+## 12. Troubleshooting
 
 - **`cannot reach running dxh bridge`**: The `dxh` TUI isn't currently running, so `~/.dxh/bridge.sock` isn't listening. Start `dxh` first.
 - **`operation not permitted` on `~/.dxh/bridge.sock`**: The harness shell sandbox blocks Unix sockets outside the workspace. Re-run outside the sandbox or register `dxh mcp` as an MCP server.
