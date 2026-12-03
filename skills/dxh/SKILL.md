@@ -1,0 +1,124 @@
+---
+name: dxh
+description: >-
+  Guide, reference, and cross-harness CLI for dxh (Dexian Harness — the unified TUI
+  for agy, codex, and claude). Use when the user asks how to use dxh, its TUI shortcuts,
+  slash commands (/btw, /draft, /park, /note, /usage, /skills, /diff, /compact,
+  /permission, /model, /switch, /parallel), Catalog folder pinning/filtering, data files,
+  or troubleshooting — as well as when coordinating or delegating across parallel agy,
+  codex, and claude sessions using the dxh CLI (sessions, read, send, spawn).
+---
+
+# dxh — Dexian Harness Guide & Cross-Harness CLI
+
+`dxh` is a unified, prose-first Bubble Tea TUI and session bridge for **`agy`**, **`codex`**, and **`claude`**.
+For deeper subsystem details (permissions & side-effect guard, `/park` & `/note`, `/btw`, `@file` & `@session`, native `Ctrl+O` escape hatch, tmux status bar, and troubleshooting), read [references/guide.md](references/guide.md).
+
+## 1. Quick Orientation
+
+- **Startup (`dxh`)**: Opens the unified **Session Catalog** (`◈ DXH`) auto-scanning local `agy`, `codex`, and `claude` sessions, grouped by project folder tabs on top and live peek on the right.
+- **Chat View**: Clean prose timeline with grouped tool bursts (`● Explored` / `● Edited`), relative timestamps (`10 minutes ago`), clickable OSC 8 links (with hand pointer cursor on hover), inline bottom Question Drawer, ephemeral `/btw` drawer, and top-right floating Sessions & Notes panel.
+- **Local State**:
+  - `~/.dxh/dxh.db` — SQLite store for tasks, normalized events, parked briefs, notes, and pinned sessions/folders.
+  - `~/.dxh/bridge.sock` (or `$DXH_BRIDGE_SOCK`) — local Unix socket bridge running while the `dxh` TUI is open.
+  - `~/.dxh/status.txt` — live attention summary string (for `dxh status` / tmux status bar).
+
+## 2. Chat Slash Commands
+
+Type `/` at the start of the composer to filter and autocomplete:
+
+| Command | Arguments | Purpose |
+| :--- | :--- | :--- |
+| `/btw` | `[question\|copy\|close]` | Ephemeral side question across `agy`/`codex`/`claude` — non-blocking, zero chat history pollution. Bare `/btw` toggles the last side answer. |
+| `/draft` | `[text\|edit\|send\|clear\|mode]` | Toggle Draft Mode (`Enter` saves without sending or queuing) or save/review/send a persistent per-session draft (`Ctrl+S`). |
+| `/park` | `[topic / note]` | Summarize & shelf a thread into a self-contained Markdown brief, or open the Parked drawer below input. |
+| `/note` | `[idea / note]` | Save a quick folder-linked note without interrupting the agent, or open the Notes drawer. |
+| `/new` | `[agy\|codex\|claude] [name]` | Create a new session in the current folder. |
+| `/parallel` | `[agy\|codex\|claude] [name]` | Spawn a parallel child session (optionally in an isolated git worktree). |
+| `/switch` | `[agy\|codex\|claude]` | Hand off the current session to another harness with a context summary. |
+| `/model` | `[model-id] [effort]` | View or change active model and reasoning/thinking effort mid-session. |
+| `/permission` | `[agy\|codex\|claude\|auto\|ask]` | Tune per-provider permissions, sandbox policy, and side-effect safety guard. |
+| `/auto` / `/ask` | — | Quick-toggle auto-approve (with side-effect guard) vs. ask before every tool call. |
+| `/usage` | — | View 5-hour and weekly quota usage limits across `agy`, `codex`, and `claude`. |
+| `/skills` | `[query\|agy\|codex\|claude\|project]` | Browse, filter, and insert discovered skills across project and `~/.agents`, `~/.claude`, `~/.codex`. |
+| `/theme` | `[midnight\|tokyo\|synthwave\|catppuccin\|ember\|emerald]` | Open live-preview color theme picker (also `T` in Catalog) or apply a theme directly. |
+| `/diff` | — | Inspect git working-tree changes & file diffs inline. |
+| `/compact` | `[focus]` | Compact conversation context into a fresh thread on the same harness. |
+| `/copy` | `[code\|N]` | Copy last assistant reply (or fenced code block `#N`) to clipboard. |
+| `/find` | `[query]` | Search messages inside the current conversation. |
+| `/notify` | `[on\|off]` | Toggle unfocused desktop/bell notifications on turn finish or prompt. |
+| `/sessions` | — | Return to the unified Session Catalog. |
+| `/rename` | `<new-name>` | Rename the current session. |
+| `/send` | `<session> <message>` | Relay a message directly to another live session (same as `@session <msg>`). |
+| `/sidebar` | — | Toggle the top-right floating Sessions & Notes panel (`Ctrl+\`). |
+| `/expand` | — | Toggle grouped vs. expanded raw tool calls. |
+| `/thinking` | — | Toggle compact vs. full thinking prose (`Ctrl+T`). |
+| `/history` | — | Reload conversation history from the native harness store (`Ctrl+R`). |
+| `/native` | — | Pop out to the native harness CLI (`Ctrl+O`); auto-syncs history on return. |
+| `/cancel` | — | Cancel the currently running turn (`Ctrl+C`). |
+| `/kill` | — | Kill & archive the current session. |
+| `/quit` | — | Exit `dxh` cleanly (`Ctrl+Q`). |
+
+## 3. Essential TUI Shortcuts
+
+### Session Catalog
+- **`↑`/`↓`** (or `j`/`k`) move selection · **`Enter`** open session · **`v`** toggle live Peek pane · **`/`** search sessions across all folders · **`g`** cycle grouping (`inbox` / `folder` / `provider`) · **`0`–`3`** filter harness (`0` All, `1` agy, `2` codex, `3` claude).
+- **Top Folder Bar**: press **`Esc`**, **`←`**, **`t`**, or **`↑`** at top of list to focus the folder bar:
+  - **`←`/`→`** or **`Tab`/`Shift+Tab`** cycle folders · **type any letters** to live-filter folders (prefix, substring, and fuzzy match) · **`*`** pin/unpin folder (`★`, fixed leftmost order so tabs never jump) · **`0`** All · **`Enter`/`↓`** drop into sessions · **`Esc`** clear filter.
+  - From anywhere in Catalog: **`Shift+P`** pins/unpins the active folder tab, or **right-click** any folder tab.
+- **Inbox triage**: **`Space`** mark seen · **`*`** (or `b`) pin/unpin session (`★`) · **`n`** new session · **`f`** parallel child · **`r`** rename · **`s`** switch harness · **`p`** toggle permissions · **`x`/`d`** kill managed session · **`Ctrl+O`** open in native CLI · **`Ctrl+R`** rescan · **`Alt+P`** jump to Notes & Parked · **`T`** switch theme · **`?`** shortcuts overlay.
+
+### Chat View
+- **Navigation**: **`←`** (empty composer) or **`Esc`** return to Catalog · **`→`** (empty composer) focus top-right floating Sessions & Notes (`Tab` switches sections, `q` hides) · **`Ctrl+\`** toggle floating panel · **`Alt+↑`/`Alt+↓`** (or `Alt+1..9`) switch sessions · **`Ctrl+A`** / **`Alt+A`** jump to next session needing attention.
+- **Composer & Mentions**: **`@file`** fuzzy-pick repo files · **`@session <msg>`** relay to another session · **`Alt+Enter`** / **`Ctrl+J`** newline · **`↑`/`↓`** per-session prompt history · **`Option+←`/`→`** word jump · **`Ctrl+W`** / **`Alt+D`** delete word · **`Ctrl+S`** save composer as session draft or toggle Draft Mode (never queues) · **`Ctrl+V`** paste clipboard screenshot (or drag/drop image) · **`Ctrl+X`** clear attachments, queued prompts, or saved draft · **`Enter`** (empty composer) or **`Alt+S`** interrupt current turn & send queued prompt (press again after 1.5s to force-restart a hung turn).
+- **Drawers & Views**: **`Ctrl+O`** native CLI escape hatch · **`Ctrl+Y`** toggle `auto`/`ask` permissions · **`Ctrl+T`** toggle full thinking · **`Ctrl+R`** reload history · **`Alt+P`** open Parked drawer · **`PgUp`/`PgDn`** or mouse wheel scroll chat · **`Ctrl+↑`/`Ctrl+↓`** (or wheel over `/btw` card) scroll `/btw` · **`Esc`** dismiss `/btw` card without leaving chat.
+- **Question / Permission Drawer**: **`↑`/`↓`** select option · **`Space`** toggle multi-select checkbox · **`Enter`** confirm · **`1`–`9`** quick-pick · **`←`/`Shift+Tab`** previous question · **`y`/`a`/`n`** allow once / always / deny permissions.
+
+## 4. Cross-Harness Bridge CLI (Agent-to-Agent Delegation)
+
+When launched by `dxh`, these env vars are set automatically:
+- `DXH_TASK_ID` — your session's task ID (default `--parent` in `dxh spawn`)
+- `DXH_SESSION_NAME` — your session's display name (default `--from` in `dxh send`)
+- `DXH_BRIDGE_SOCK` — active bridge Unix socket path
+
+Pass `--json` to any bridge command for machine-readable output. Flags may appear before or after positional arguments.
+
+```bash
+# List live sessions (* marks current session)
+dxh sessions
+dxh sessions --json
+
+# Read recent normalized turns from another session
+dxh read <name|id> --limit 20
+
+# Send a message (waits for reply by default; add --no-wait for fire-and-forget)
+dxh send reviewer "Review git diff for race conditions and edge cases."
+dxh send reviewer "Run go test -race ./..." --no-wait
+
+# Spawn a parallel child session on another harness (inherits cwd & links under parent)
+dxh spawn codex "Write table-driven tests for internal/parser" --name parser-tests
+dxh spawn claude "Audit SQL queries in internal/store" --name sql-audit --wait
+dxh spawn codex "Fix failing test" --model gpt-5.4 --effort high --cwd /path/to/repo
+```
+
+Useful flags:
+- `dxh send`: `--no-wait`, `--from <label>`, `--timeout 5m`, `--json`
+- `dxh spawn`: `--name <name>`, `--parent <session>`, `--no-parent`, `--cwd <dir>`, `--model <m>`, `--effort <e>`, `--wait`, `--timeout 5m`, `--json`
+
+## 5. Standalone CLI Commands
+
+```bash
+dxh                                    # Launch interactive TUI
+dxh discover [--by provider|status|folder] [--harness agy|codex|claude] [--cwd <sub>]
+dxh attach <agy|codex|claude> <id>     # Import an existing native session into dxh
+dxh usage [--json]                     # Show 5h & weekly usage limits across harnesses
+dxh parked [id|title]                  # List or print /park Markdown briefs
+dxh ls                                 # List saved sessions from ~/.dxh/dxh.db
+dxh status                             # One-line live attention summary (for tmux status bar)
+dxh mcp                                # Serve the cross-harness MCP bridge over stdio
+dxh probe <agy|codex|claude> [flags]   # Smoke-test a headless harness adapter
+dxh skill install [--target all|agents|claude|codex]  # Install this dxh skill across harnesses
+dxh skill show | path                  # Print bundled SKILL.md or check install paths
+dxh update [--check] [--version <tag>] # Self-update dxh from GitHub Releases (SHA-256 verified)
+dxh version                            # Print dxh version
+```

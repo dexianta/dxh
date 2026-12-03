@@ -1,0 +1,12 @@
+# Built binaries & release artifacts
+/dxh
+/dxh.new
+/dist/
+
+# Local SQLite databases
+*.db
+*.db-wal
+*.db-shm
+
+# OS junk
+.DS_Store

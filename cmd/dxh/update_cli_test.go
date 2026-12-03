@@ -1,0 +1,283 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func buildTestTarGz(t *testing.T, binName string, content []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gzw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gzw)
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     binName,
+		Mode:     0o755,
+		Size:     int64(len(content)),
+		Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestCompareSemver(t *testing.T) {
+	cases := []struct {
+		a, b   string
+		want   int
+		wantOK bool
+	}{
+		{"0.1.0", "0.2.0", -1, true},
+		{"v0.1.0", "0.1.0", 0, true},
+		{"0.10.0", "0.2.0", 1, true},
+		{"1.0.0-rc1", "1.0.0", -1, true},
+		{"1.0.0", "1.0.0-rc1", 1, true},
+		{"0.2.0+build1", "0.2.0", 0, true},
+		{"dev", "0.1.0", 0, false},
+		{"0.1.x", "0.1.0", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := compareSemver(tc.a, tc.b)
+		if ok != tc.wantOK || got != tc.want {
+			t.Fatalf("compareSemver(%q, %q) = (%d, %v), want (%d, %v)", tc.a, tc.b, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}
+
+func TestValidateUpdateURL(t *testing.T) {
+	if err := validateUpdateURL("https://api.github.com/repos/dexianta/dxh/releases/latest"); err != nil {
+		t.Fatalf("expected https allowed, got %v", err)
+	}
+	if err := validateUpdateURL("http://127.0.0.1:8080/releases"); err != nil {
+		t.Fatalf("expected localhost http allowed, got %v", err)
+	}
+	if err := validateUpdateURL("http://example.com/dxh.tar.gz"); err == nil {
+		t.Fatalf("expected non-localhost http URL to be rejected")
+	}
+}
+
+func TestExecuteUpdateEndToEnd(t *testing.T) {
+	newBinContent := []byte("#!/bin/sh\necho dxh v0.2.0\n")
+	archiveBytes := buildTestTarGz(t, "dxh", newBinContent)
+	sum := sha256.Sum256(archiveBytes)
+	validChecksum := hex.EncodeToString(sum[:])
+
+	assetName := "dxh_0.2.0_darwin_arm64.tar.gz"
+	serveBadChecksum := false
+	var requestedPaths []string
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedPaths = append(requestedPaths, r.URL.Path)
+		switch r.URL.Path {
+		case "/repos/dexianta/dxh/releases/latest", "/repos/dexianta/dxh/releases/tags/v0.2.0":
+			rel := ghRelease{
+				TagName: "v0.2.0",
+				HTMLURL: "https://github.com/dexianta/dxh/releases/tag/v0.2.0",
+				Assets: []ghAsset{
+					{Name: assetName, BrowserDownloadURL: srv.URL + "/download/" + assetName},
+					{Name: "checksums.txt", BrowserDownloadURL: srv.URL + "/download/checksums.txt"},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(rel)
+		case "/download/" + assetName:
+			_, _ = w.Write(archiveBytes)
+		case "/download/checksums.txt":
+			cs := validChecksum
+			if serveBadChecksum {
+				cs = strings.Repeat("0", 64)
+			}
+			fmt.Fprintf(w, "%s  %s\n", cs, assetName)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	binDir := t.TempDir()
+	binPath := filepath.Join(binDir, "dxh")
+	oldBinContent := []byte("#!/bin/sh\necho dxh v0.1.0\n")
+	if err := os.WriteFile(binPath, oldBinContent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	homeDir := t.TempDir()
+	// Installed regular skill dir for claude -> should be refreshed.
+	claudeSkillDir := filepath.Join(homeDir, ".claude", "skills", "dxh")
+	if err := os.MkdirAll(claudeSkillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeSkillDir, "SKILL.md"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Symlinked skill dir for agents -> should NOT be overwritten/refreshed.
+	repoSkill := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(homeDir, ".agents", "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(repoSkill, filepath.Join(homeDir, ".agents", "skills", "dxh")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. --check reports update available without touching binary.
+	var out bytes.Buffer
+	err := executeUpdate(context.Background(), updateConfig{
+		CurrentVersion: "0.1.0",
+		Repo:           "dexianta/dxh",
+		APIBase:        srv.URL,
+		GOOS:           "darwin",
+		GOARCH:         "arm64",
+		CheckOnly:      true,
+		ExecutablePath: binPath,
+		HomeDir:        homeDir,
+		HTTPClient:     srv.Client(),
+		Stdout:         &out,
+	})
+	if err != nil {
+		t.Fatalf("--check failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "Update available: v0.1.0 -> v0.2.0") {
+		t.Fatalf("unexpected --check output: %q", out.String())
+	}
+	gotBin, _ := os.ReadFile(binPath)
+	if !bytes.Equal(gotBin, oldBinContent) {
+		t.Fatalf("--check must not modify binary")
+	}
+
+	// 2. Bad checksum aborts before modifying binary.
+	serveBadChecksum = true
+	out.Reset()
+	err = executeUpdate(context.Background(), updateConfig{
+		CurrentVersion: "0.1.0",
+		Repo:           "dexianta/dxh",
+		APIBase:        srv.URL,
+		GOOS:           "darwin",
+		GOARCH:         "arm64",
+		ExecutablePath: binPath,
+		HomeDir:        homeDir,
+		HTTPClient:     srv.Client(),
+		Stdout:         &out,
+	})
+	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("expected checksum mismatch error, got %v", err)
+	}
+	gotBin, _ = os.ReadFile(binPath)
+	if !bytes.Equal(gotBin, oldBinContent) {
+		t.Fatalf("checksum failure must leave original binary untouched")
+	}
+
+	// 3. Valid update atomically replaces binary, leaves no staging files, refreshes only installed non-symlink skill.
+	serveBadChecksum = false
+	out.Reset()
+	var syncedTargets []string
+	err = executeUpdate(context.Background(), updateConfig{
+		CurrentVersion: "0.1.0",
+		Repo:           "dexianta/dxh",
+		APIBase:        srv.URL,
+		GOOS:           "darwin",
+		GOARCH:         "arm64",
+		RefreshSkill:   true,
+		ExecutablePath: binPath,
+		HomeDir:        homeDir,
+		HTTPClient:     srv.Client(),
+		Stdout:         &out,
+		RunSkillSync: func(_ context.Context, gotPath, targetName string) error {
+			if gotPath != binPath {
+				t.Errorf("expected skill sync to run new binary %q, got %q", binPath, gotPath)
+			}
+			syncedTargets = append(syncedTargets, targetName)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("valid update failed: %v", err)
+	}
+	gotBin, err = os.ReadFile(binPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotBin, newBinContent) {
+		t.Fatalf("binary was not updated: got %q", string(gotBin))
+	}
+	if fi, err := os.Stat(binPath); err != nil || fi.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("updated binary should be executable, err=%v mode=%v", err, fi.Mode())
+	}
+	entries, _ := os.ReadDir(binDir)
+	if len(entries) != 1 || entries[0].Name() != "dxh" {
+		t.Fatalf("expected clean binDir with only dxh, got %+v", entries)
+	}
+	if len(syncedTargets) != 1 || syncedTargets[0] != "claude" {
+		t.Fatalf("expected only installed non-symlink skill target 'claude' refreshed, got %+v", syncedTargets)
+	}
+	if !strings.Contains(out.String(), "Updated dxh: v0.1.0 -> v0.2.0") || !strings.Contains(out.String(), "Refreshed bundled dxh skill (claude)") {
+		t.Fatalf("unexpected update output:\n%s", out.String())
+	}
+
+	// 4. Already up-to-date skips download when --force is not set.
+	out.Reset()
+	beforeReqs := len(requestedPaths)
+	err = executeUpdate(context.Background(), updateConfig{
+		CurrentVersion: "0.2.0",
+		Repo:           "dexianta/dxh",
+		APIBase:        srv.URL,
+		GOOS:           "darwin",
+		GOARCH:         "arm64",
+		ExecutablePath: binPath,
+		HomeDir:        homeDir,
+		HTTPClient:     srv.Client(),
+		Stdout:         &out,
+	})
+	if err != nil {
+		t.Fatalf("up-to-date check failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "already up to date") {
+		t.Fatalf("expected already up to date message, got %q", out.String())
+	}
+	if len(requestedPaths)-beforeReqs != 1 {
+		t.Fatalf("expected only release metadata request when up to date, got %v", requestedPaths[beforeReqs:])
+	}
+
+	// 5. Pinned --version hits /releases/tags/v0.2.0 even with bare "0.2.0".
+	out.Reset()
+	err = executeUpdate(context.Background(), updateConfig{
+		CurrentVersion: "0.1.0",
+		TargetVersion:  "0.2.0",
+		Repo:           "dexianta/dxh",
+		APIBase:        srv.URL,
+		GOOS:           "darwin",
+		GOARCH:         "arm64",
+		CheckOnly:      true,
+		ExecutablePath: binPath,
+		HomeDir:        homeDir,
+		HTTPClient:     srv.Client(),
+		Stdout:         &out,
+	})
+	if err != nil {
+		t.Fatalf("pinned --version failed: %v", err)
+	}
+	lastReq := requestedPaths[len(requestedPaths)-1]
+	if lastReq != "/repos/dexianta/dxh/releases/tags/v0.2.0" {
+		t.Fatalf("expected tag endpoint, got %q", lastReq)
+	}
+}

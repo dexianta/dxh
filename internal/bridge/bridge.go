@@ -1,0 +1,421 @@
+package bridge
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/manager"
+)
+
+// DefaultSocketPath returns $DXH_BRIDGE_SOCK if set, otherwise ~/.dxh/bridge.sock.
+func DefaultSocketPath() string {
+	if v := strings.TrimSpace(os.Getenv("DXH_BRIDGE_SOCK")); v != "" {
+		return v
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".dxh", "bridge.sock")
+}
+
+// Server exposes Manager's cross-session operations over a local Unix socket
+// so `dxh mcp` (invoked by agy, codex, or claude) can bridge agents together.
+type Server struct {
+	sockPath string
+	mgr      *manager.Manager
+	ln       net.Listener
+	srv      *http.Server
+}
+
+func Start(mgr *manager.Manager, sockPath string) (*Server, error) {
+	if sockPath == "" {
+		sockPath = DefaultSocketPath()
+	}
+	if err := os.MkdirAll(filepath.Dir(sockPath), 0o755); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(sockPath)
+
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		return nil, fmt.Errorf("listen bridge socket: %w", err)
+	}
+	_ = os.Chmod(sockPath, 0o600)
+
+	s := &Server{sockPath: sockPath, mgr: mgr, ln: ln}
+	s.srv = &http.Server{Handler: NewHandler(mgr)}
+	go func() { _ = s.srv.Serve(ln) }()
+	return s, nil
+}
+
+// NewHandler returns the HTTP handler backing the dxh cross-harness bridge.
+func NewHandler(mgr *manager.Manager) http.Handler {
+	s := &Server{mgr: mgr}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/sessions", s.handleListSessions)
+	mux.HandleFunc("/read", s.handleReadSession)
+	mux.HandleFunc("/send", s.handleSendMessage)
+	mux.HandleFunc("/spawn", s.handleSpawnSession)
+	return mux
+}
+
+func (s *Server) Close() error {
+	if s == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = s.srv.Shutdown(ctx)
+	_ = os.Remove(s.sockPath)
+	return nil
+}
+
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	snaps := s.mgr.SortedSnapshots()
+	type row struct {
+		ID           string         `json:"id"`
+		ParentTaskID string         `json:"parent_task_id,omitempty"`
+		Name         string         `json:"name"`
+		Harness      core.Harness   `json:"harness"`
+		State        core.TaskState `json:"state"`
+		Cwd          string         `json:"cwd"`
+		LastActivity string         `json:"last_activity,omitempty"`
+	}
+	out := make([]row, 0, len(snaps))
+	for _, sn := range snaps {
+		out = append(out, row{
+			ID:           sn.Task.ID,
+			ParentTaskID: sn.Task.ParentTaskID,
+			Name:         sn.Task.Name,
+			Harness:      sn.Task.ActiveHarness,
+			State:        sn.Task.State,
+			Cwd:          sn.Task.Cwd,
+			LastActivity: sn.LastActivity,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": out})
+}
+
+func (s *Server) handleReadSession(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Session string `json:"session"`
+		Limit   int    `json:"limit"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	t, ok := s.mgr.FindTaskByNameOrID(req.Session)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "session not found: " + req.Session})
+		return
+	}
+	snap, _ := s.mgr.Snapshot(t.ID)
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 12
+	}
+	items := snap.Timeline
+	if len(items) > limit {
+		items = items[len(items)-limit:]
+	}
+	type msg struct {
+		Kind string `json:"kind"`
+		Text string `json:"text"`
+	}
+	var out []msg
+	for _, it := range items {
+		txt := it.Text
+		if it.Kind == "tool" && it.Tool != nil {
+			txt = fmt.Sprintf("[%s] %s %s", it.Tool.Status, it.Tool.Name, it.Tool.Info)
+		}
+		out = append(out, msg{Kind: it.Kind, Text: txt})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session": t.Name,
+		"harness": t.ActiveHarness,
+		"state":   t.State,
+		"items":   out,
+	})
+}
+
+func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Session string `json:"session"`
+		From    string `json:"from"`
+		Message string `json:"message"`
+		Wait    *bool  `json:"wait"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	wait := true
+	if req.Wait != nil {
+		wait = *req.Wait
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+
+	target, reply, err := s.mgr.SendAgentMessage(ctx, req.From, req.Session, req.Message, wait)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session": target.Name,
+		"harness": target.ActiveHarness,
+		"waited":  wait,
+		"reply":   reply,
+	})
+}
+
+func (s *Server) handleSpawnSession(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name          string `json:"name"`
+		Harness       string `json:"harness"`
+		ParentSession string `json:"parent_session"`
+		Cwd           string `json:"cwd"`
+		Model         string `json:"model"`
+		Effort        string `json:"effort"`
+		Prompt        string `json:"prompt"`
+		Wait          bool   `json:"wait"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	h, ok := core.ParseHarness(req.Harness)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid harness (expected agy, codex, or claude)"})
+		return
+	}
+
+	var (
+		task core.Task
+		err  error
+	)
+	if req.ParentSession != "" {
+		if parent, found := s.mgr.FindTaskByNameOrID(req.ParentSession); found {
+			task, err = s.mgr.SpawnParallelWithOptions(parent.ID, req.Name, h, req.Model, req.Effort)
+		} else {
+			task, err = s.mgr.CreateTaskWithOptions(req.Name, h, req.Cwd, req.Model, req.Effort)
+		}
+	} else {
+		task, err = s.mgr.CreateTaskWithOptions(req.Name, h, req.Cwd, req.Model, req.Effort)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	reply := ""
+	if strings.TrimSpace(req.Prompt) != "" {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+		defer cancel()
+		_, reply, err = s.mgr.SendAgentMessage(ctx, req.ParentSession, task.ID, req.Prompt, req.Wait)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":      task.ID,
+		"name":    task.Name,
+		"harness": task.ActiveHarness,
+		"cwd":     task.Cwd,
+		"reply":   reply,
+	})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// --- MCP Stdio Server (`dxh mcp`) ---
+
+// ServeMCPStdio runs a standard Model Context Protocol (MCP) JSON-RPC 2.0 server over r/w,
+// proxying tool calls to the running dxh instance via sockPath.
+func ServeMCPStdio(r io.Reader, w io.Writer, sockPath string) error {
+	if sockPath == "" {
+		sockPath = DefaultSocketPath()
+	}
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", sockPath)
+			},
+		},
+		Timeout: 130 * time.Second,
+	}
+	return serveMCPWithClient(r, w, client)
+}
+
+func serveMCPWithClient(r io.Reader, w io.Writer, client *http.Client) error {
+
+	br := bufio.NewReaderSize(r, 1024*1024)
+	enc := json.NewEncoder(w)
+
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			var req struct {
+				JSONRPC string          `json:"jsonrpc"`
+				ID      json.RawMessage `json:"id"`
+				Method  string          `json:"method"`
+				Params  json.RawMessage `json:"params"`
+			}
+			if json.Unmarshal(line, &req) == nil && req.Method != "" {
+				// Notifications have no id -> do not reply.
+				if len(req.ID) == 0 || string(req.ID) == "null" {
+					continue
+				}
+				res, rpcErr := handleMCPRequest(client, req.Method, req.Params)
+				resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+				if rpcErr != nil {
+					resp["error"] = map[string]any{"code": -32000, "message": rpcErr.Error()}
+				} else {
+					resp["result"] = res
+				}
+				if wErr := enc.Encode(resp); wErr != nil {
+					return wErr
+				}
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+func handleMCPRequest(client *http.Client, method string, params json.RawMessage) (any, error) {
+	switch method {
+	case "initialize":
+		return map[string]any{
+			"protocolVersion": "2024-11-05",
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "dxh-bridge", "version": core.Version},
+		}, nil
+
+	case "tools/list":
+		return map[string]any{"tools": mcpTools()}, nil
+
+	case "tools/call":
+		var p struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+		text, isErr := callBridgeTool(client, p.Name, p.Arguments)
+		return map[string]any{
+			"content": []map[string]any{{"type": "text", "text": text}},
+			"isError": isErr,
+		}, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported MCP method: %s", method)
+	}
+}
+
+func callBridgeTool(client *http.Client, name string, args json.RawMessage) (string, bool) {
+	if len(args) == 0 {
+		args = json.RawMessage(`{}`)
+	}
+	var endpoint string
+	switch name {
+	case "dxh_list_sessions":
+		endpoint = "http://dxh/sessions"
+	case "dxh_read_session":
+		endpoint = "http://dxh/read"
+	case "dxh_send_message":
+		endpoint = "http://dxh/send"
+	case "dxh_spawn_session":
+		endpoint = "http://dxh/spawn"
+	default:
+		return "unknown tool: " + name, true
+	}
+
+	resp, err := client.Post(endpoint, "application/json", bytes.NewReader(args))
+	if err != nil {
+		return fmt.Sprintf("dxh bridge unavailable (is dxh running?): %v", err), true
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		return strings.TrimSpace(string(body)), true
+	}
+	return strings.TrimSpace(string(body)), false
+}
+
+func mcpTools() []map[string]any {
+	return []map[string]any{
+		{
+			"name":        "dxh_list_sessions",
+			"description": "List all active sessions managed by dxh across agy, codex, and claude with their live states.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			"name":        "dxh_read_session",
+			"description": "Read the latest normalized conversation turns from another named dxh session.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"session": map[string]any{"type": "string", "description": "Target session name or ID"},
+					"limit":   map[string]any{"type": "integer", "description": "Max recent items (default 12)"},
+				},
+				"required": []string{"session"},
+			},
+		},
+		{
+			"name":        "dxh_send_message",
+			"description": "Send a message to another named dxh session (can be on a different harness: agy, codex, or claude).",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"session": map[string]any{"type": "string", "description": "Target session name or ID"},
+					"message": map[string]any{"type": "string", "description": "Message to send to the target agent"},
+					"from":    map[string]any{"type": "string", "description": "Optional sender session name"},
+					"wait":    map[string]any{"type": "boolean", "description": "Wait for the target agent's reply (default true)"},
+				},
+				"required": []string{"session", "message"},
+			},
+		},
+		{
+			"name":        "dxh_spawn_session",
+			"description": "Spawn a new child session on any harness (agy, codex, or claude) and optionally send an initial prompt.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":           map[string]any{"type": "string", "description": "Short descriptive name for the new session"},
+					"harness":        map[string]any{"type": "string", "enum": []string{"agy", "codex", "claude"}},
+					"parent_session": map[string]any{"type": "string", "description": "Optional parent session name/ID (inherits cwd and links in tree)"},
+					"cwd":            map[string]any{"type": "string", "description": "Working directory if no parent_session"},
+					"prompt":         map[string]any{"type": "string", "description": "Optional initial prompt to run immediately"},
+					"wait":           map[string]any{"type": "boolean", "description": "Wait for the initial turn reply (default false)"},
+				},
+				"required": []string{"harness"},
+			},
+		},
+	}
+}

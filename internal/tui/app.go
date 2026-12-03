@@ -1,0 +1,6807 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/manager"
+)
+
+type viewMode int
+
+const (
+	modeCatalog viewMode = iota
+	modeChat
+	modeHelp
+	modeNewTask
+	modeRename
+	modeSwitchHarness
+	modeSelectModel
+	modeConfirmKill
+	modeParked
+	modeFind
+	modeUsage
+	modePermissions
+	modeDiff
+	modeSkills
+	modeTheme
+	modeDockInspect
+)
+
+var (
+	spinnerFrames     = []string{"·", "✧", "✦", "✶", "✦", "✧"}
+	allHarnesses      = []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude}
+	catalogGroupOrder = []string{"inbox", "folder", "provider"}
+)
+
+type managerUpdateMsg manager.Update
+type tickMsg time.Time
+type nativeExitMsg struct{ err error }
+type discoverDoneMsg struct{ res discover.Result }
+type providerDiscoverMsg struct {
+	harness  core.Harness
+	sessions []discover.Session
+	err      error
+}
+type providerModelsMsg struct {
+	models discover.ProviderModels
+}
+type importDoneMsg struct {
+	task       core.Task
+	openRename bool
+	err        error
+}
+type historySyncMsg struct {
+	taskID string
+	count  int
+	manual bool
+	err    error
+}
+type catalogDiskRefreshMsg struct {
+	sessions []discover.Session
+	changed  bool
+}
+
+// catalogEntry unifies local dxh tasks and discovered native sessions into one seamless catalog row.
+type catalogEntry struct {
+	// Always set
+	SessionKey string
+	Harness    core.Harness
+	Title      string
+	Cwd        string
+	Status     core.TaskState // needs_input | running | error | idle
+	Activity   string
+	Summary    string
+	Model      string
+	Effort     string
+	UpdatedAt  time.Time
+
+	// Inbox classification & live context
+	Pinned           bool
+	Unread           bool
+	NeedsReply       bool
+	Working          bool
+	YourTurn         bool
+	RunningSubagents int
+	Subagents        []core.SubagentInfo
+	Steps            []core.StepItem
+	LastUser         string
+	LastAssistant    string
+
+	// Set when backed by a dxh Task
+	TaskID         string
+	PermissionMode core.PermissionMode
+	Draft          string
+
+	// Set when backed by (or linked to) a native harness session
+	NativeID    string
+	NativeTitle string
+	Discovered  *discover.Session
+
+	// Set when backed by a /park self-contained Markdown brief
+	Parked *core.ParkedItem
+
+	// Non-zero for the interactive "Load N older sessions (>3d)" / "Hide older" toggle row at the bottom of Catalog.
+	// Positive = count of hidden >3d sessions; -1 = currently showing older sessions (Enter hides them).
+	LoadMoreOlder int
+}
+
+type sidebarHitRow struct {
+	yStart int
+	yEnd   int
+	taskID string
+}
+
+type notesFloatHitRow struct {
+	yStart   int
+	yEnd     int
+	parkedID string
+	idx      int
+}
+
+type catalogGroup struct {
+	Label   string
+	Kind    string // "your_turn" | "working" | "recent" | "folder" | "provider"
+	Pinned  bool   // true for YOUR TURN / WORKING pinned at top
+	Entries []catalogEntry
+}
+
+type questionOptHit struct {
+	idx    int
+	yStart int
+	yEnd   int
+}
+
+// Model is the root Bubble Tea model for dxh.
+type Model struct {
+	mgr *manager.Manager
+
+	width  int
+	height int
+
+	mode             viewMode
+	prevMode         viewMode // restored when closing ? shortcuts overlay
+	activeTaskID     string
+	scrollFromBottom int
+	showSidebar       bool
+	sidebarFocused    bool               // true when keyboard focus is on the unified top-right floating window
+	sidebarSection    int                // 0 = Sessions section, 1 = Parked & Notes section
+	sidebarRows       []sidebarHitRow    // maps Y screen row -> taskID for mouse clicks
+	sidebarX          int                // left X column of unified top-right floating window
+	sidebarEndX       int                // right X column (inclusive)
+	sidebarTopY       int                // top Y row
+	sidebarEndY       int                // bottom Y row (inclusive)
+	notesFloatCursor  int                // selected index inside Parked & Notes section of floating window
+	notesFloatRows    []notesFloatHitRow // maps Y screen row -> parkedID for mouse clicks
+	draftFloatTopY    int                // top Y row of `✎ Draft` section in top-right floating window
+	draftFloatEndY    int                // bottom Y row (inclusive) of `✎ Draft` section (-1 when hidden)
+	tipIdx            int                // active random tip shown below the top-right floating window
+	tipTicks          int                // tick counter for gentle automatic tip rotation
+	tipX              int                // left X column of floating tip card
+	tipEndX           int                // right X column (inclusive); < tipX when hidden
+	tipTopY           int                // top Y row of floating tip card
+	tipEndY           int                // bottom Y row (inclusive); < tipTopY when hidden
+	chatComposerTopY  int                // Y row of composerTopRule from latest renderChatMainPane
+	chatProseEndY     int                // bottom Y row of visibleProse from latest renderChatMainPane
+	historyLoading   bool
+	showThinking     bool
+	expandTools      bool
+	spinnerIdx       int
+	focused          bool
+	cursorBlinkTick  int
+	hoverPointer     bool   // true while terminal pointer shape is set to "pointer"
+	hoverLinkURL     string // OSC 8 link URL currently under the mouse pointer
+	hoverLinkX       int
+	hoverLinkY       int
+	toast            string
+	toastUntil       time.Time
+
+	// Cached per-provider model & reasoning effort catalogs
+	providerModels map[core.Harness]discover.ProviderModels
+
+	// Unified Catalog state (default landing screen)
+	catalogLoading      bool
+	lastCatalogScan     time.Time
+	catalogPollTicks    int
+	catalogPollBusy     bool
+	loadingProvs        map[core.Harness]bool
+	provSessions      map[core.Harness][]discover.Session
+	catalogImporting  bool
+	discoverRes       discover.Result
+	catalogGroupIdx   int // 0=inbox, 1=folder, 2=provider
+	catalogFilterH      core.Harness
+	catalogFolder       string // active top-level project folder tab ("" = All)
+	catalogFolderChosen bool   // true once user explicitly picks a tab or All
+	catalogFolderFocus  bool   // true when keyboard focus is on the top folder tab bar (←/→ or type to filter)
+	catalogFolderQuery  []rune // live type-to-filter query while catalogFolderFocus is active
+	folderTabHits       []folderTabHit
+	showPeek          bool // right-side Live Peek pane on wide screens
+	peekCache         map[string]discover.PeekData
+	peekPending       map[string]bool
+	catalogSearchMode  bool
+	catalogQuery       []rune
+	catalogCursor      int
+	catalogShowOlder   bool // false by default: hides idle sessions untouched for >3 days
+	catalogOlderLoaded bool // true once older (>3d) sessions have been scanned from providers
+	catalogUsedMaxAge  bool // true when the latest scan filtered to <=3d sessions for fast startup
+
+	// Multi-question stepping state for active InputKindQuestion prompts
+	qReqID     string
+	qStepIdx   int
+	qOptionIdx int
+	qAnswers   map[string]string
+	qMultiSel  map[string]map[int]bool
+	qOptHits   []questionOptHit
+
+	// Ephemeral per-session `/btw` side-question state (never persisted or added to timeline)
+	btwByTask  map[string]*btwState
+	btwSeq     int
+	btwBoxTopY int
+	btwBoxEndY int
+	btwRunner  func(context.Context, adapter.BtwOptions, string) (string, error)
+
+	// Below-composer background task & subagent inspector drawer (`↓` from empty composer)
+	dockTopY         int
+	dockEndY         int
+	dockCursor       int
+	dockScroll       int
+	dockExpanded     bool
+	dockRefreshTicks int
+	dockLogs         map[string][]string
+	dockLogErr       map[string]string
+
+	// Prompt composer state
+	inputRunes       []rune
+	inputPos         int
+	attachments      []core.Attachment
+	draftMode        bool                   // when true, Enter saves composer text as a session draft without sending or queuing
+	draftLineY       int                    // Y screen row of the clickable `✎ Draft:` strip in Chat (-1 when hidden)
+	sessionComposers map[string]composerBuf // per-session in-progress composer isolation across session switches
+	histIdx          int                    // -1 = editing current draft; >=0 = index into active session's user prompts
+	histDraft        string
+	histTaskID       string
+	slashCursor      int
+	slashHidden      bool // set when user presses Esc to dismiss dropdown for current input
+	fileCache        map[string]fileCacheEntry
+	mentionCursor    int
+	mentionHidden    bool
+	confirmForceID   string
+	confirmForceTxt  string
+	confirmForceAtts []core.Attachment
+
+	// New / parallel task modal state
+	newHarnessIdx int
+	newModelIdx   int
+	newEffortIdx  int
+	newName       []rune
+	newCwd        []rune
+	newField       int // 0=harness, 1=model, 2=effort, 3=name, 4=cwd, 5=worktree (parallel git repo)
+	newIsParallel  bool
+	newParentID    string
+	newParkedID    string // non-empty when delegating a /park brief to a new session
+	newWorktree    bool   // when true on /parallel, spawn in an isolated git worktree under .dxh/worktrees/
+	newCanWorktree bool
+
+	// Rename modal state
+	renameTaskID string
+	renameBuf    []rune
+
+	// Switch harness modal state
+	switchTaskID string
+	switchIdx    int
+
+	// Model & effort modal state (/model)
+	modelTaskID    string
+	modelHarness   core.Harness
+	modelField     int // 0=model, 1=effort
+	modelOptIdx    int
+	modelEffortIdx int
+
+	// Kill / delete confirmation state
+	killTaskID       string
+	killParkedID     string
+	killTaskName     string
+	killReturnParked bool
+
+	// Parked discussions & Notes inline drawer (/park, /note, Alt+P)
+	parkCursor        int
+	parkSubMode       int
+	parkKindFilter    string // "park" | "note"
+	parkPreviewScroll int
+	parkInput         []rune
+
+	// In-chat inline search (/find)
+	findInput        []rune
+	findMatchIdx     int
+	findTotalMatches int
+
+	// Cached git branch + dirty status per directory (async, non-blocking)
+	gitCache map[string]gitStatusInfo
+
+	// Cached per-harness usage & weekly rate limits (/usage, u in Catalog, footer pill)
+	providerUsage    map[core.Harness]core.ProviderUsage
+	usageLoading     bool
+	lastUsageRefresh time.Time
+
+	// Per-provider permissions inline panel (/permission, y in Catalog)
+	permHarnessIdx int
+	permRowIdx     int
+
+	// Inline git diff drawer (/diff)
+	diffCwd           string
+	diffRepoRoot      string
+	diffBranch        string
+	diffFiles         []diffFileEntry
+	diffSubMode       int
+	diffCursor        int
+	diffPreviewPath   string
+	diffPreviewLines  []string
+	diffPreviewScroll int
+	diffLoading       bool
+	diffErr           string
+
+	// Inline skills browser & launcher drawer (/skills)
+	skillsCwd     string
+	skillsList    []discover.Skill
+	skillsFilter  string // "all", "project", "agy", "codex", "claude"
+	skillsQuery   []rune
+	skillsCursor  int
+	skillsLoading bool
+	skillsLoader  func(cwd string) []discover.Skill
+
+	// Inline theme picker drawer (/theme)
+	themeCursor int
+	themePrevID string
+
+	// Unfocused desktop/bell alerts (/notify)
+	notifyEnabled bool
+	notifyMinRun  time.Duration
+	notifyTasks   map[string]taskNotifyTrack
+	notifyHook    func(title, body string)
+
+	// Rendered lines of the last frame (used for direct single-click on rendered OSC 8 links).
+	lastFrameLines []string
+	// Latest wall-clock tick timestamp (keeps relative message timestamps updating live).
+	now time.Time
+}
+
+func (m *Model) currentNow() time.Time {
+	if !m.now.IsZero() {
+		return m.now
+	}
+	return time.Now()
+}
+
+func NewModel(mgr *manager.Manager) *Model {
+	if mgr != nil {
+		if saved := mgr.Theme(); saved != "" {
+			_, _ = ApplyTheme(saved)
+		} else {
+			_, _ = ApplyTheme("midnight")
+		}
+	}
+	pms := make(map[core.Harness]discover.ProviderModels, len(allHarnesses))
+	for _, h := range allHarnesses {
+		pms[h] = discover.DefaultProviderModels(h)
+	}
+	m := &Model{
+		mgr:            mgr,
+		width:          100,
+		height:         30,
+		mode:           modeCatalog,
+		showSidebar:    true,
+		showPeek:       true,
+		focused:        true,
+		histIdx:        -1,
+		catalogLoading: true,
+		loadingProvs:   map[core.Harness]bool{core.HarnessAgy: true, core.HarnessCodex: true, core.HarnessClaude: true},
+		provSessions:   make(map[core.Harness][]discover.Session),
+		discoverRes:    discover.Result{Errors: make(map[core.Harness]string)},
+		peekCache:      make(map[string]discover.PeekData),
+		peekPending:    make(map[string]bool),
+		providerModels: pms,
+		providerUsage:  mgr.ProviderUsageSnapshot(),
+		btwByTask:        make(map[string]*btwState),
+		btwRunner:        adapter.RunBtw,
+		sessionComposers: make(map[string]composerBuf),
+		draftLineY:       -1,
+		draftFloatEndY:   -1,
+		dockEndY:         -1,
+		dockLogs:         make(map[string][]string),
+		dockLogErr:       make(map[string]string),
+		fileCache:      make(map[string]fileCacheEntry),
+		notifyEnabled:  true,
+		notifyTasks:    make(map[string]taskNotifyTrack),
+		tipIdx:         pickRandomTipIdx(-1),
+		tipEndX:        -1,
+		tipEndY:        -1,
+	}
+	if snaps := mgr.SortedSnapshots(); len(snaps) > 0 {
+		m.activeTaskID = snaps[0].Task.ID
+	}
+	return m
+}
+
+func (m *Model) Init() tea.Cmd {
+	return tea.Batch(
+		waitForManagerUpdate(m.mgr.Updates()),
+		tickCmd(),
+		m.startCatalogScanCmd(),
+		m.fetchModelsCmd(),
+		m.fetchUsageCmd(),
+	)
+}
+
+func (m *Model) fetchModelsCmd() tea.Cmd {
+	var cmds []tea.Cmd
+	for _, h := range allHarnesses {
+		harness := h
+		cmds = append(cmds, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			return providerModelsMsg{models: discover.FetchModels(ctx, harness)}
+		})
+	}
+	return tea.Batch(cmds...)
+}
+
+const catalogStaleCutoff = 72 * time.Hour
+
+func (m *Model) startCatalogScanCmd() tea.Cmd {
+	m.catalogLoading = true
+	m.lastCatalogScan = time.Now()
+	if m.loadingProvs == nil {
+		m.loadingProvs = make(map[core.Harness]bool)
+	}
+	if m.discoverRes.Errors == nil {
+		m.discoverRes.Errors = make(map[core.Harness]string)
+	}
+	scanOpts := discover.Options{LimitPerProv: 25, MaxAge: catalogStaleCutoff}
+	if m.catalogShowOlder || m.catalogOlderLoaded {
+		scanOpts = discover.Options{LimitPerProv: 40}
+		m.catalogUsedMaxAge = false
+		m.catalogOlderLoaded = true
+	} else {
+		m.catalogUsedMaxAge = true
+	}
+	var cmds []tea.Cmd
+	for _, h := range allHarnesses {
+		m.loadingProvs[h] = true
+		delete(m.discoverRes.Errors, h)
+		mgr := m.mgr
+		harness := h
+		opts := scanOpts
+		cmds = append(cmds, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			list, err := mgr.DiscoverProvider(ctx, harness, opts)
+			return providerDiscoverMsg{harness: harness, sessions: list, err: err}
+		})
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *Model) rebuildDiscoveredMerged() {
+	var merged []discover.Session
+	for _, h := range allHarnesses {
+		merged = append(merged, m.provSessions[h]...)
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		return merged[i].UpdatedAt.After(merged[j].UpdatedAt)
+	})
+	m.discoverRes.Sessions = merged
+}
+
+func waitForManagerUpdate(ch <-chan manager.Update) tea.Cmd {
+	return func() tea.Msg {
+		u, ok := <-ch
+		if !ok {
+			return nil
+		}
+		return managerUpdateMsg(u)
+	}
+}
+
+func tickCmd() tea.Cmd {
+	return tea.Tick(120*time.Millisecond, func(t time.Time) tea.Msg {
+		return tickMsg(t)
+	})
+}
+
+func (m *Model) setToast(msg string) {
+	m.toast = msg
+	m.toastUntil = time.Now().Add(3 * time.Second)
+}
+
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		return m, nil
+
+	case tea.FocusMsg:
+		m.focused = true
+		m.cursorBlinkTick = 0
+		return m, nil
+
+	case tea.BlurMsg:
+		m.focused = false
+		m.clearHover()
+		return m, nil
+
+	case tickMsg:
+		m.now = time.Time(msg)
+		m.spinnerIdx = (m.spinnerIdx + 1) % len(spinnerFrames)
+		if m.focused {
+			m.cursorBlinkTick++
+		}
+		if m.toast != "" && time.Now().After(m.toastUntil) {
+			m.toast = ""
+		}
+		// Every ~5s while on the Catalog cockpit, run a zero-subprocess disk transcript check
+		// so running subagents, completions, and waiting questions update live automatically.
+		if m.mode == modeCatalog && !m.catalogLoading && !m.catalogPollBusy && len(m.discoverRes.Sessions) > 0 {
+			m.catalogPollTicks++
+			if m.catalogPollTicks >= 42 {
+				m.catalogPollTicks = 0
+				m.catalogPollBusy = true
+				snapshot := append([]discover.Session(nil), m.discoverRes.Sessions...)
+				return m, tea.Batch(tickCmd(), func() tea.Msg {
+					updated, changed := discover.RefreshSessionsFromDisk(snapshot)
+					return catalogDiskRefreshMsg{sessions: updated, changed: changed}
+				})
+			}
+		}
+		if m.mode == modeChat {
+			m.tipTicks++
+			if m.tipTicks >= tipRotateTicks {
+				m.nextRandomTip()
+			}
+			if gitCmd := m.ensureGitStatusCmd(m.activeTaskCwd()); gitCmd != nil {
+				return m, tea.Batch(tickCmd(), gitCmd)
+			}
+		}
+		if m.mode == modeDockInspect {
+			m.dockRefreshTicks++
+			if m.dockRefreshTicks >= 10 {
+				m.dockRefreshTicks = 0
+				if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+					items := dockInspectItems(snap)
+					if len(items) > 0 {
+						idx := min(max(0, m.dockCursor), len(items)-1)
+						if cmd := m.loadDockDetailCmd(items[idx]); cmd != nil {
+							return m, tea.Batch(tickCmd(), cmd)
+						}
+					}
+				}
+			}
+		}
+		return m, tickCmd()
+
+	case dockDetailLoadedMsg:
+		if m.dockLogs == nil {
+			m.dockLogs = make(map[string][]string)
+		}
+		if m.dockLogErr == nil {
+			m.dockLogErr = make(map[string]string)
+		}
+		if msg.err != "" {
+			m.dockLogErr[msg.key] = msg.err
+		} else {
+			delete(m.dockLogErr, msg.key)
+			m.dockLogs[msg.key] = msg.lines
+		}
+		return m, nil
+
+	case gitStatusMsg:
+		if m.gitCache == nil {
+			m.gitCache = make(map[string]gitStatusInfo)
+		}
+		m.gitCache[msg.Cwd] = gitStatusInfo{
+			Branch:    msg.Branch,
+			Dirty:     msg.Dirty,
+			CheckedAt: time.Now(),
+			InFlight:  false,
+		}
+		return m, nil
+
+	case catalogDiskRefreshMsg:
+		m.catalogPollBusy = false
+		if msg.changed && len(msg.sessions) > 0 {
+			m.discoverRes.Sessions = msg.sessions
+			return m, m.ensureSelectedPeekCmd()
+		}
+		return m, nil
+
+	case providerModelsMsg:
+		if len(msg.models.Models) > 0 {
+			m.providerModels[msg.models.Harness] = msg.models
+		}
+		return m, nil
+
+	case usageLoadedMsg:
+		m.usageLoading = false
+		if len(msg.usage) > 0 {
+			m.providerUsage = msg.usage
+			m.lastUsageRefresh = time.Now()
+		}
+		return m, nil
+
+	case repoFilesMsg:
+		if m.fileCache == nil {
+			m.fileCache = make(map[string]fileCacheEntry)
+		}
+		m.fileCache[msg.Cwd] = fileCacheEntry{
+			Files:    msg.Files,
+			LoadedAt: time.Now(),
+			Loading:  false,
+		}
+		return m, nil
+
+	case diffLoadedMsg:
+		if msg.Cwd == m.diffCwd {
+			m.diffLoading = false
+			m.diffRepoRoot = msg.RepoRoot
+			m.diffBranch = msg.Branch
+			m.diffFiles = msg.Files
+			m.diffErr = msg.Err
+			if m.diffCursor >= len(m.diffFiles) {
+				m.diffCursor = max(0, len(m.diffFiles)-1)
+			}
+		}
+		return m, nil
+
+	case diffPreviewMsg:
+		if msg.Path == m.diffPreviewPath {
+			m.diffLoading = false
+			m.diffPreviewLines = msg.Lines
+			if msg.Err != "" {
+				m.diffErr = msg.Err
+			}
+		}
+		return m, nil
+
+	case skillsLoadedMsg:
+		if msg.Cwd == m.skillsCwd {
+			m.skillsLoading = false
+			m.skillsList = msg.Skills
+			filtered := m.filteredSkills()
+			if m.skillsCursor >= len(filtered) {
+				m.skillsCursor = max(0, len(filtered)-1)
+			}
+		}
+		return m, nil
+
+	case managerUpdateMsg:
+		if msg.Kind == "usage" {
+			m.providerUsage = m.mgr.ProviderUsageSnapshot()
+			m.lastUsageRefresh = time.Now()
+		}
+		m.checkTaskAlerts()
+		if m.activeTaskID == "" {
+			if snaps := m.mgr.SortedSnapshots(); len(snaps) > 0 {
+				m.activeTaskID = snaps[0].Task.ID
+			}
+		}
+		return m, waitForManagerUpdate(m.mgr.Updates())
+
+	case nativeExitMsg:
+		m.clearHover()
+		if msg.err != nil {
+			m.setToast("Native CLI exited: " + msg.err.Error())
+		} else {
+			m.setToast("Returned from native CLI — refreshing history…")
+		}
+		// Bubble Tea's RestoreTerminal() restores alt screen & bracketed paste after ExecProcess,
+		// but does NOT re-enable mouse tracking — explicitly restore all-motion + SGR mouse mode.
+		if m.activeTaskID != "" {
+			m.mode = modeChat
+			return m, tea.Batch(tea.EnableMouseAllMotion, m.syncHistoryCmd(m.activeTaskID, true, false))
+		}
+		m.mode = modeCatalog
+		return m, tea.EnableMouseAllMotion
+
+	case historySyncMsg:
+		m.historyLoading = false
+		if msg.err != nil && msg.manual {
+			m.setToast("History reload failed: " + msg.err.Error())
+		} else if msg.manual {
+			if msg.count > 0 {
+				m.setToast(fmt.Sprintf("Loaded %d history items", msg.count))
+			} else {
+				m.setToast("No additional native history found")
+			}
+		}
+		return m, nil
+
+	case btwResultMsg:
+		if m.btwByTask != nil {
+			if st := m.btwByTask[msg.taskID]; st != nil && st.Seq == msg.seq {
+				st.Loading = false
+				st.Visible = true
+				st.Scroll = 0
+				if msg.err != nil {
+					st.Err = msg.err.Error()
+					st.Answer = ""
+				} else {
+					st.Err = ""
+					st.Answer = msg.answer
+				}
+			}
+		}
+		return m, nil
+
+	case peekLoadedMsg:
+		delete(m.peekPending, msg.key)
+		m.peekCache[msg.key] = msg.data
+		return m, nil
+
+	case discoverDoneMsg:
+		m.catalogLoading = false
+		for _, h := range allHarnesses {
+			m.loadingProvs[h] = false
+		}
+		m.discoverRes = msg.res
+		m.autoSelectInitialFolder()
+		return m, m.ensureSelectedPeekCmd()
+
+	case providerDiscoverMsg:
+		m.loadingProvs[msg.harness] = false
+		if m.discoverRes.Errors == nil {
+			m.discoverRes.Errors = make(map[core.Harness]string)
+		}
+		if msg.err != nil {
+			m.discoverRes.Errors[msg.harness] = msg.err.Error()
+		} else {
+			delete(m.discoverRes.Errors, msg.harness)
+			m.provSessions[msg.harness] = msg.sessions
+		}
+		m.rebuildDiscoveredMerged()
+		stillLoading := false
+		for _, h := range allHarnesses {
+			if m.loadingProvs[h] {
+				stillLoading = true
+				break
+			}
+		}
+		m.catalogLoading = stillLoading
+		m.autoSelectInitialFolder()
+		return m, m.ensureSelectedPeekCmd()
+
+	case importDoneMsg:
+		m.catalogImporting = false
+		if msg.err != nil {
+			m.setToast("Import error: " + msg.err.Error())
+			return m, nil
+		}
+		m.activeTaskID = msg.task.ID
+		m.scrollFromBottom = 0
+		if msg.openRename {
+			m.renameTaskID = msg.task.ID
+			m.renameBuf = []rune(msg.task.Name)
+			m.mode = modeRename
+			return m, nil
+		}
+		m.mode = modeChat
+		m.setToast("Opened " + msg.task.Name)
+		return m, nil
+
+	case tea.MouseMsg:
+		if msg.Action == tea.MouseActionMotion {
+			m.updateMouseHover(msg.X, msg.Y)
+			return m, nil
+		}
+		if m.mode == modeCatalog {
+			// Click on top-level project folder tab (row Y == 1): left-click selects, right-click toggles pin.
+			if msg.Action == tea.MouseActionPress && msg.Y == 1 && (msg.Button == tea.MouseButtonLeft || msg.Button == tea.MouseButtonRight) {
+				for _, hit := range m.folderTabHits {
+					if msg.X >= hit.xStart && msg.X <= hit.xEnd {
+						if hit.cwd == catalogTabNewFolder {
+							if msg.Button == tea.MouseButtonLeft {
+								m.openNewFolderSession("")
+							}
+							return m, nil
+						}
+						if msg.Button == tea.MouseButtonRight {
+							m.toggleFolderPin(hit.cwd)
+							return m, nil
+						}
+						m.catalogFolder = hit.cwd
+						m.catalogFolderChosen = true
+						m.catalogFolderFocus = false
+						m.catalogFolderQuery = nil
+						m.catalogCursor = 0
+						return m, m.ensureSelectedPeekCmd()
+					}
+				}
+			}
+			// Click on any rendered link inside the Catalog Peek pane.
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
+				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
+					if lbl, err := openLinkTarget(linkURL); err != nil {
+						m.setToast("Open error: " + err.Error())
+					} else {
+						m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
+					}
+					return m, nil
+				}
+			}
+			_, _, flat := m.buildCatalog()
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				if m.catalogCursor > 0 {
+					m.catalogCursor--
+					return m, m.ensureSelectedPeekCmd()
+				}
+			case tea.MouseButtonWheelDown:
+				if m.catalogCursor < len(flat)-1 {
+					m.catalogCursor++
+					return m, m.ensureSelectedPeekCmd()
+				}
+			}
+			return m, nil
+		}
+		if m.mode == modeChat || m.mode == modeParked || m.mode == modeDockInspect {
+			// Click inside unified top-right floating window (Sessions + Parked & Notes); clicking outside unfocuses.
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+				if m.sidebarActive() && msg.X >= m.sidebarX && msg.X <= m.sidebarEndX && msg.Y >= m.sidebarTopY && msg.Y <= m.sidebarEndY {
+					for _, hit := range m.sidebarRows {
+						if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
+							m.sidebarSection = 0
+							if hit.taskID != m.activeTaskID {
+								m.setActiveTask(hit.taskID)
+								m.scrollFromBottom = 0
+								if s, ok := m.mgr.Snapshot(hit.taskID); ok {
+									key := sessionKeyFor(s.Task.ActiveHarness, s.NativeID, s.Task.ID)
+									seenAt := time.Now()
+									if s.LastMessageAt.After(seenAt) {
+										seenAt = s.LastMessageAt
+									}
+									m.mgr.MarkSessionSeen(key, seenAt)
+									return m, tea.Batch(m.syncHistoryCmd(hit.taskID, false, false), m.ensureGitStatusCmd(s.Task.Cwd))
+								}
+								return m, m.syncHistoryCmd(hit.taskID, false, false)
+							}
+							return m, nil
+						}
+					}
+					if m.draftFloatEndY >= m.draftFloatTopY && msg.Y >= m.draftFloatTopY && msg.Y <= m.draftFloatEndY {
+						m.sidebarFocused = false
+						m.loadSavedDraftIntoComposer(m.activeTaskID, false)
+						return m, nil
+					}
+					for _, hit := range m.notesFloatRows {
+						if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
+							if m.mode == modeChat {
+								m.sidebarFocused = true
+								m.sidebarSection = 1
+							}
+							m.notesFloatCursor = hit.idx
+							return m, nil
+						}
+					}
+					return m, nil
+				}
+				if m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX && msg.X >= m.tipX && msg.X <= m.tipEndX && msg.Y >= m.tipTopY && msg.Y <= m.tipEndY {
+					if m.sidebarFocused {
+						m.sidebarFocused = false
+					}
+					m.nextRandomTip()
+					return m, nil
+				}
+				if m.sidebarFocused {
+					m.sidebarFocused = false
+				}
+				// Click directly on the `✎ Draft:` strip above the composer to pull it in for review.
+				if m.mode == modeChat && m.draftLineY >= 0 && msg.Y == m.draftLineY {
+					m.loadSavedDraftIntoComposer(m.activeTaskID, false)
+					return m, nil
+				}
+				// Click directly on the docked background tasks / subagents below the composer to expand details.
+				if m.mode == modeChat && m.dockEndY >= m.dockTopY && msg.Y >= m.dockTopY && msg.Y <= m.dockEndY {
+					if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok && len(dockInspectItems(snap)) > 0 {
+						return m, m.openDockInspect(snap, 0)
+					}
+				}
+				// Click directly on an option row inside the bottom question drawer.
+				if m.mode == modeChat && len(m.qOptHits) > 0 {
+					if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok && snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion {
+						for _, hit := range m.qOptHits {
+							if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
+								m.syncQuestionState(snap.PendingInput)
+								curQ := m.activeQuestion(snap.PendingInput)
+								if hit.idx >= 0 && hit.idx < len(curQ.Options) {
+									m.qOptionIdx = hit.idx
+									if curQ.MultiSelect {
+										m.toggleQuestionOption(curQ, hit.idx)
+									} else if len(m.attachments) > 0 {
+										m.setToast("Clear image attachment (Ctrl+X) to answer in text")
+									} else {
+										opt := curQ.Options[hit.idx]
+										m.submitQuestionAnswer(snap.PendingInput, curQ, opt.ID, opt.Label)
+										m.scrollFromBottom = 0
+									}
+								}
+								return m, nil
+							}
+						}
+					}
+				}
+			}
+			// Direct single-click on any Markdown link (file://, PNG screenshots, https://) opens it!
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
+				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
+					if lbl, err := openLinkTarget(linkURL); err != nil {
+						m.setToast("Open error: " + err.Error())
+					} else {
+						m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
+					}
+					return m, nil
+				}
+			}
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				if m.mode == modeDockInspect && msg.Y > m.chatComposerTopY {
+					m.dockScroll += 3
+				} else if st := m.activeBtw(); st != nil && st.Visible && !st.Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
+					st.Scroll = max(0, st.Scroll-3)
+				} else {
+					m.scrollFromBottom += 3
+				}
+			case tea.MouseButtonWheelDown:
+				if m.mode == modeDockInspect && msg.Y > m.chatComposerTopY {
+					m.dockScroll = max(0, m.dockScroll-3)
+				} else if st := m.activeBtw(); st != nil && st.Visible && !st.Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
+					st.Scroll += 3
+				} else {
+					m.scrollFromBottom = max(0, m.scrollFromBottom-3)
+				}
+			}
+		}
+		return m, nil
+
+	case tea.KeyMsg:
+		// Keep cursor solid while actively typing.
+		m.cursorBlinkTick = 0
+		if msg.String() == "ctrl+q" {
+			return m, tea.Quit
+		}
+		switch m.mode {
+		case modeCatalog:
+			return m.updateCatalog(msg)
+		case modeChat:
+			return m.updateChat(msg)
+		case modeHelp:
+			return m.updateHelp(msg)
+		case modeNewTask:
+			return m.updateNewTask(msg)
+		case modeRename:
+			return m.updateRename(msg)
+		case modeSwitchHarness:
+			return m.updateSwitchHarness(msg)
+		case modeSelectModel:
+			return m.updateSelectModel(msg)
+		case modeConfirmKill:
+			return m.updateConfirmKill(msg)
+		case modeParked:
+			return m.updateParked(msg)
+		case modeFind:
+			return m.updateFind(msg)
+		case modeUsage:
+			return m.updateUsage(msg)
+		case modePermissions:
+			return m.updatePermissions(msg)
+		case modeDiff:
+			return m.updateDiff(msg)
+		case modeSkills:
+			return m.updateSkills(msg)
+		case modeTheme:
+			return m.updateTheme(msg)
+		case modeDockInspect:
+			return m.updateDockInspect(msg)
+		}
+	}
+	return m, nil
+}
+
+// --- Unified Catalog logic ---
+
+// autoSelectInitialFolder keeps Catalog on the global "All" inbox ("") at startup so
+// YOUR TURN and WORKING sessions across every project are immediately visible.
+// Only selects the Notes & Parked tab if there are literally zero sessions anywhere.
+func (m *Model) autoSelectInitialFolder() {
+	if m.catalogFolderChosen || m.catalogFolder != "" {
+		return
+	}
+	tabs, _, _ := m.buildCatalog()
+	if len(tabs) == 1 && tabs[0].Cwd == catalogTabNotes {
+		m.catalogFolder = catalogTabNotes
+		m.catalogCursor = 0
+	}
+}
+
+func (m *Model) toggleFolderPin(cwd string) {
+	if cwd == "" || cwd == catalogTabNotes {
+		m.setToast("Select a project folder tab to pin")
+		return
+	}
+	root := projectRootForTab(cwd)
+	label := filepath.Base(shortenPath(root))
+	if label == "" || label == "." {
+		label = shortenPath(root)
+	}
+	if m.mgr.ToggleFolderPin(root) {
+		m.setToast("★ Pinned folder: " + truncateDisplay(label, 28))
+	} else {
+		m.setToast("Unpinned folder: " + truncateDisplay(label, 28))
+	}
+}
+
+func (m *Model) ensureSelectedPeekCmd() tea.Cmd {
+	if m.mode != modeCatalog || !m.peekActive() {
+		return nil
+	}
+	_, _, flat := m.buildCatalog()
+	if len(flat) == 0 {
+		return nil
+	}
+	cur := m.catalogCursor
+	if cur >= len(flat) {
+		cur = len(flat) - 1
+	}
+	if cur < 0 {
+		cur = 0
+	}
+	return m.ensurePeekCmd(flat[cur])
+}
+
+func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
+	snaps := m.mgr.SortedSnapshots()
+	q := strings.ToLower(strings.TrimSpace(string(m.catalogQuery)))
+
+	// Index discovered native sessions so imported dxh tasks inherit the authoritative
+	// native last-message timestamp, title, subagents, and summary.
+	discoveredByKey := make(map[string]discover.Session, len(m.discoverRes.Sessions))
+	for _, ds := range m.discoverRes.Sessions {
+		discoveredByKey[string(ds.Harness)+":"+ds.SessionID] = ds
+	}
+
+	classifyInbox := func(e *catalogEntry) {
+		// Merge any freshly loaded Peek cache (useful for Codex sessions whose summary/question
+		// isn't returned by thread/list until peeked).
+		if cached, ok := m.peekCache[e.SessionKey]; ok {
+			if e.Model == "" && cached.Model != "" {
+				e.Model = cached.Model
+			}
+			if e.Effort == "" && cached.Effort != "" {
+				e.Effort = cached.Effort
+			}
+			if e.Summary == "" && cached.Summary != "" {
+				e.Summary = cached.Summary
+			}
+			if !e.NeedsReply && cached.NeedsReply {
+				e.NeedsReply = true
+			}
+			if len(e.Steps) == 0 && len(cached.Steps) > 0 {
+				e.Steps = cached.Steps
+			}
+			if len(e.Subagents) == 0 && len(cached.Subagents) > 0 {
+				e.Subagents = cached.Subagents
+				e.RunningSubagents = cached.RunningSubagents
+			}
+		}
+
+		meta := m.mgr.SessionMeta(e.SessionKey)
+		e.Pinned = meta.Pinned
+		e.Working = e.Status == core.StateRunning || e.RunningSubagents > 0
+		if e.Working && e.RunningSubagents > 0 && e.Summary == "" {
+			_, e.Summary = discover.FormatSubagentsOneLine(e.Subagents)
+		}
+
+		// Determine unread / waiting-on-your-reply status relative to last_seen_at.
+		isNewSinceSeen := false
+		if !e.UpdatedAt.IsZero() {
+			if !meta.LastSeenAt.IsZero() {
+				isNewSinceSeen = e.UpdatedAt.After(meta.LastSeenAt.Add(time.Second))
+			} else {
+				// Unseen sessions only light up as unread if they finished recently (<= 2h),
+				// keeping older history calm in RECENT.
+				isNewSinceSeen = time.Since(e.UpdatedAt) <= 2*time.Hour
+			}
+		}
+		if e.Working || e.Status == core.StateNeedsInput {
+			e.Unread = false
+			e.NeedsReply = false
+		} else {
+			if !meta.LastSeenAt.IsZero() && !e.UpdatedAt.After(meta.LastSeenAt.Add(time.Second)) {
+				// User already saw/dismissed this turn -> clear both unread & question badges.
+				e.Unread = false
+				e.NeedsReply = false
+			} else {
+				e.Unread = isNewSinceSeen
+				// Unseen older sessions (> 24h) ending in "?" (e.g. "How can I help you today?")
+				// shouldn't linger in YOUR TURN forever.
+				if meta.LastSeenAt.IsZero() && !e.UpdatedAt.IsZero() && time.Since(e.UpdatedAt) > 24*time.Hour {
+					e.NeedsReply = false
+				}
+			}
+		}
+		e.YourTurn = e.Status == core.StateNeedsInput || (!e.Working && (e.Pinned || e.NeedsReply || e.Unread))
+	}
+
+	// Track which native sessions are already backed by a dxh Task so we never show duplicates.
+	seenNative := make(map[string]bool)
+	var all []catalogEntry
+
+	for _, s := range snaps {
+		ts := s.LastMessageAt
+		if ts.IsZero() {
+			ts = s.Task.UpdatedAt
+		}
+		title := s.Task.Name
+		nativeTitle := ""
+		modelName := s.Task.Model
+		effortName := s.Task.Effort
+		summary := s.Summary
+		needsReply := s.NeedsReply
+		runningSubs := s.RunningSubagents
+		subagents := s.Subagents
+		status := s.Task.State
+		if status == core.StateIdle && len(s.BgTasks) > 0 {
+			status = core.StateRunning
+		}
+
+		if s.NativeID != "" {
+			key := string(s.Task.ActiveHarness) + ":" + s.NativeID
+			seenNative[key] = true
+			if ds, ok := discoveredByKey[key]; ok {
+				nativeTitle = ds.Title
+				if !s.Task.CustomName && strings.TrimSpace(ds.Title) != "" {
+					title = ds.Title
+				}
+				if modelName == "" && ds.Model != "" {
+					modelName = ds.Model
+					if effortName == "" {
+						effortName = ds.Effort
+					}
+				}
+				if runningSubs == 0 && ds.RunningSubagents > 0 {
+					runningSubs = ds.RunningSubagents
+					subagents = ds.Subagents
+				}
+				if summary == "" && ds.Summary != "" {
+					summary = ds.Summary
+				}
+				if !needsReply && ds.NeedsReply && status == core.StateIdle {
+					needsReply = true
+				}
+				if status == core.StateIdle && ds.Status == "running" {
+					status = core.StateRunning
+				}
+				if !ds.UpdatedAt.IsZero() && !s.LastLocalTurnAt.After(ds.UpdatedAt) {
+					ts = ds.UpdatedAt
+				}
+			}
+		}
+		act := s.LastActivity
+		if status == core.StateNeedsInput && s.Task.AttentionNote != "" {
+			act = s.Task.AttentionNote
+		}
+		if summary == "" && (status == core.StateNeedsInput || status == core.StateRunning) {
+			summary = act
+		}
+		e := catalogEntry{
+			SessionKey:       sessionKeyFor(s.Task.ActiveHarness, s.NativeID, s.Task.ID),
+			Harness:          s.Task.ActiveHarness,
+			Title:            title,
+			Cwd:              s.Task.Cwd,
+			Status:           status,
+			Activity:         act,
+			Summary:          summary,
+			Model:            modelName,
+			Effort:           effortName,
+			UpdatedAt:        ts,
+			NeedsReply:       needsReply,
+			RunningSubagents: runningSubs,
+			Subagents:        subagents,
+			Steps:            s.Steps,
+			LastUser:         s.LastUser,
+			LastAssistant:    s.LastAssistant,
+			TaskID:           s.Task.ID,
+			PermissionMode:   s.Task.PermissionMode,
+			Draft:            s.Draft,
+			NativeID:         s.NativeID,
+			NativeTitle:      nativeTitle,
+		}
+		classifyInbox(&e)
+		all = append(all, e)
+	}
+
+	for i := range m.discoverRes.Sessions {
+		ds := m.discoverRes.Sessions[i]
+		key := string(ds.Harness) + ":" + ds.SessionID
+		if seenNative[key] {
+			continue
+		}
+		dsCopy := ds
+		st := core.StateIdle
+		switch ds.Status {
+		case "needs_input":
+			st = core.StateNeedsInput
+		case "running":
+			st = core.StateRunning
+		}
+		e := catalogEntry{
+			SessionKey:       key,
+			Harness:          ds.Harness,
+			Title:            ds.Title,
+			Cwd:              ds.Cwd,
+			Status:           st,
+			Activity:         ds.Status,
+			Summary:          ds.Summary,
+			Model:            ds.Model,
+			Effort:           ds.Effort,
+			UpdatedAt:        ds.UpdatedAt,
+			NeedsReply:       ds.NeedsReply,
+			RunningSubagents: ds.RunningSubagents,
+			Subagents:        ds.Subagents,
+			NativeID:         ds.SessionID,
+			Discovered:       &dsCopy,
+		}
+		classifyInbox(&e)
+		all = append(all, e)
+	}
+
+	// Include self-contained /park discussion briefs so they appear under PARKED per project.
+	for _, p := range m.mgr.ListParked() {
+		pCopy := p
+		sum := p.Note
+		if sum == "" {
+			sum = discover.ExtractQuestionOrTakeaway(p.Content)
+		}
+		all = append(all, catalogEntry{
+			SessionKey: "parked:" + p.ID,
+			Harness:    p.SourceHarness,
+			Title:      p.Title,
+			Cwd:        p.Cwd,
+			Status:     core.StateIdle,
+			Summary:    sum,
+			UpdatedAt:  p.UpdatedAt,
+			Parked:     &pCopy,
+		})
+	}
+
+	// Apply harness & search filters BEFORE building project tabs so tabs always remain browsable.
+	var baseFiltered []catalogEntry
+	for _, e := range all {
+		if m.catalogFilterH != "" && e.Harness != m.catalogFilterH {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(e.Title + " " + e.NativeTitle + " " + e.Cwd + " " + string(e.Harness) + " " + string(e.Status) + " " + e.NativeID + " " + e.Activity + " " + e.Summary)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		baseFiltered = append(baseFiltered, e)
+	}
+
+	// Hide idle sessions untouched for >3 days by default (unless searching or user toggled Load more).
+	now := time.Now()
+	isStale := func(e catalogEntry) bool {
+		if e.Parked != nil || e.YourTurn || e.Working || e.Pinned {
+			return false
+		}
+		if e.TaskID != "" && e.TaskID == m.activeTaskID {
+			return false
+		}
+		if e.UpdatedAt.IsZero() {
+			return false
+		}
+		return now.Sub(e.UpdatedAt) > catalogStaleCutoff
+	}
+
+	var tabSource []catalogEntry
+	if q != "" || m.catalogShowOlder {
+		tabSource = baseFiltered
+	} else {
+		for _, e := range baseFiltered {
+			if !isStale(e) {
+				tabSource = append(tabSource, e)
+			}
+		}
+	}
+
+	tabs := buildFolderTabs(tabSource, m.mgr.PinnedFolders())
+
+	// Apply active top-level project folder filter (bypassed during active / search so
+	// searching always finds matching sessions across every project!).
+	activeFolder := m.catalogFolder
+	if q != "" {
+		activeFolder = ""
+	} else if activeFolder != "" {
+		foundTab := false
+		for _, t := range tabs {
+			if t.Cwd == activeFolder {
+				foundTab = true
+				break
+			}
+		}
+		if !foundTab {
+			activeFolder = ""
+		}
+	}
+
+	var filtered []catalogEntry
+	hiddenOlderCount := 0
+	shownOlderCount := 0
+	switch {
+	case q != "":
+		// Active search finds matching sessions, parked briefs, and notes across every project (including >3d).
+		filtered = baseFiltered
+	case activeFolder == catalogTabNotes:
+		// Dedicated Notes & Parked tab: show all cross-project parked briefs & notes (current project ranked on top).
+		for _, e := range baseFiltered {
+			if e.Parked != nil {
+				filtered = append(filtered, e)
+			}
+		}
+	case activeFolder == "":
+		// All tab: 100% pure sessions (parked & notes live in their own tab).
+		for _, e := range baseFiltered {
+			if e.Parked != nil {
+				continue
+			}
+			if isStale(e) {
+				if !m.catalogShowOlder {
+					hiddenOlderCount++
+					continue
+				}
+				shownOlderCount++
+			}
+			filtered = append(filtered, e)
+		}
+	default:
+		// Project folder tab: 100% pure sessions for that folder (never hijacked by notes/parked at startup).
+		wantDir := projectRootForTab(activeFolder)
+		for _, e := range baseFiltered {
+			if e.Parked != nil || projectRootForTab(e.Cwd) != wantDir {
+				continue
+			}
+			if isStale(e) {
+				if !m.catalogShowOlder {
+					hiddenOlderCount++
+					continue
+				}
+				shownOlderCount++
+			}
+			filtered = append(filtered, e)
+		}
+	}
+
+	// Split out YOUR TURN (attention / pinned / question / unread), WORKING (parent or subagents active),
+	// PARKED (self-contained /park briefs), and NOTES (/note quick notes).
+	var yourTurn, working, parked, notes, rest []catalogEntry
+	for _, e := range filtered {
+		switch {
+		case e.Parked != nil && e.Parked.Kind == "note":
+			notes = append(notes, e)
+		case e.Parked != nil:
+			parked = append(parked, e)
+		case e.YourTurn:
+			yourTurn = append(yourTurn, e)
+		case e.Working:
+			working = append(working, e)
+		default:
+			rest = append(rest, e)
+		}
+	}
+
+	yourTurnRank := func(e catalogEntry) int {
+		switch {
+		case e.Status == core.StateNeedsInput:
+			return 0
+		case e.Pinned:
+			return 1
+		case e.NeedsReply:
+			return 2
+		default:
+			return 3
+		}
+	}
+	sort.Slice(yourTurn, func(i, j int) bool {
+		ri, rj := yourTurnRank(yourTurn[i]), yourTurnRank(yourTurn[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return yourTurn[i].UpdatedAt.After(yourTurn[j].UpdatedAt)
+	})
+	sort.Slice(working, func(i, j int) bool {
+		return working[i].UpdatedAt.After(working[j].UpdatedAt)
+	})
+	rankCwd := activeFolder
+	if rankCwd == "" || rankCwd == catalogTabNotes {
+		rankCwd = m.activeTaskCwd()
+	}
+	sort.Slice(parked, func(i, j int) bool {
+		si, sj := isSameProjectCwd(parked[i].Cwd, rankCwd), isSameProjectCwd(parked[j].Cwd, rankCwd)
+		if si != sj {
+			return si
+		}
+		return parked[i].UpdatedAt.After(parked[j].UpdatedAt)
+	})
+	sort.Slice(notes, func(i, j int) bool {
+		si, sj := isSameProjectCwd(notes[i].Cwd, rankCwd), isSameProjectCwd(notes[j].Cwd, rankCwd)
+		if si != sj {
+			return si
+		}
+		return notes[i].UpdatedAt.After(notes[j].UpdatedAt)
+	})
+
+	var groups []catalogGroup
+	if len(yourTurn) > 0 {
+		groups = append(groups, catalogGroup{
+			Label:   "▲ YOUR TURN",
+			Kind:    "your_turn",
+			Pinned:  true,
+			Entries: yourTurn,
+		})
+	}
+	if len(working) > 0 {
+		groups = append(groups, catalogGroup{
+			Label:   "WORKING",
+			Kind:    "working",
+			Pinned:  true,
+			Entries: working,
+		})
+	}
+
+	// Group remaining idle sessions by inbox (flat recent), folder, or provider.
+	modeName := catalogGroupOrder[m.catalogGroupIdx%len(catalogGroupOrder)]
+	if modeName == "inbox" {
+		if len(rest) > 0 {
+			sort.Slice(rest, func(i, j int) bool {
+				return rest[i].UpdatedAt.After(rest[j].UpdatedAt)
+			})
+			groups = append(groups, catalogGroup{
+				Label:   "RECENT",
+				Kind:    "recent",
+				Entries: rest,
+			})
+		}
+	} else {
+		buckets := make(map[string][]catalogEntry)
+		var keys []string
+		for _, e := range rest {
+			var k string
+			if modeName == "folder" {
+				k = e.Cwd
+				if k == "" {
+					k = "(no folder)"
+				}
+			} else {
+				k = string(e.Harness)
+			}
+			if _, ok := buckets[k]; !ok {
+				keys = append(keys, k)
+			}
+			buckets[k] = append(buckets[k], e)
+		}
+		for k := range buckets {
+			list := buckets[k]
+			sort.Slice(list, func(i, j int) bool {
+				return list[i].UpdatedAt.After(list[j].UpdatedAt)
+			})
+			buckets[k] = list
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			if modeName == "provider" {
+				return harnessIndex(core.Harness(keys[i])) < harnessIndex(core.Harness(keys[j]))
+			}
+			ti := buckets[keys[i]][0].UpdatedAt
+			tj := buckets[keys[j]][0].UpdatedAt
+			if !ti.Equal(tj) {
+				return ti.After(tj)
+			}
+			return keys[i] < keys[j]
+		})
+		for _, k := range keys {
+			groups = append(groups, catalogGroup{
+				Label:   k,
+				Kind:    modeName,
+				Entries: buckets[k],
+			})
+		}
+	}
+	if len(parked) > 0 {
+		groups = append(groups, catalogGroup{
+			Label:   "❖ PARKED",
+			Kind:    "parked",
+			Entries: parked,
+		})
+	}
+	if len(notes) > 0 {
+		groups = append(groups, catalogGroup{
+			Label:   "✎ NOTES",
+			Kind:    "notes",
+			Entries: notes,
+		})
+	}
+	if q == "" && activeFolder != catalogTabNotes {
+		if !m.catalogShowOlder && (hiddenOlderCount > 0 || (m.catalogUsedMaxAge && !m.catalogLoading)) {
+			title := "Load older sessions (>3d)"
+			count := 1
+			if hiddenOlderCount > 0 {
+				noun := "sessions"
+				if hiddenOlderCount == 1 {
+					noun = "session"
+				}
+				title = fmt.Sprintf("Load %d older %s (>3d)", hiddenOlderCount, noun)
+				count = hiddenOlderCount
+			}
+			groups = append(groups, catalogGroup{
+				Kind: "load_more",
+				Entries: []catalogEntry{{
+					SessionKey:    "__load_more__",
+					Title:         title,
+					LoadMoreOlder: count,
+				}},
+			})
+		} else if m.catalogShowOlder && shownOlderCount > 0 {
+			noun := "sessions"
+			if shownOlderCount == 1 {
+				noun = "session"
+			}
+			groups = append(groups, catalogGroup{
+				Kind: "load_more",
+				Entries: []catalogEntry{{
+					SessionKey:    "__hide_older__",
+					Title:         fmt.Sprintf("Hide %d older %s (>3d)", shownOlderCount, noun),
+					LoadMoreOlder: -1,
+				}},
+			})
+		}
+	}
+
+	var flat []catalogEntry
+	for _, g := range groups {
+		flat = append(flat, g.Entries...)
+	}
+	return tabs, groups, flat
+}
+
+func (m *Model) openCatalog() tea.Cmd {
+	m.mode = modeCatalog
+	m.sidebarFocused = false
+	m.sidebarSection = 0
+	m.catalogSearchMode = false
+	m.catalogFolderFocus = false
+	m.catalogFolderQuery = nil
+	_, _, flat := m.buildCatalog()
+	m.catalogCursor = 0
+	for i, e := range flat {
+		if e.TaskID != "" && e.TaskID == m.activeTaskID {
+			m.catalogCursor = i
+			break
+		}
+	}
+	var cmds []tea.Cmd
+	if cmd := m.ensureSelectedPeekCmd(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	if !m.catalogLoading && !m.lastCatalogScan.IsZero() && time.Since(m.lastCatalogScan) > 5*time.Second {
+		cmds = append(cmds, m.startCatalogScanCmd())
+	}
+	if len(cmds) == 0 {
+		return nil
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.catalogImporting {
+		return m, nil
+	}
+
+	if m.catalogSearchMode {
+		switch msg.String() {
+		case "esc":
+			m.catalogSearchMode = false
+			m.catalogQuery = nil
+			m.catalogCursor = 0
+		case "enter":
+			m.catalogSearchMode = false
+		default:
+			m.catalogQuery = editLineBuf(m.catalogQuery, msg)
+			m.catalogCursor = 0
+		}
+		return m, nil
+	}
+
+	tabs, _, flat := m.buildCatalog()
+	if m.catalogCursor >= len(flat) && len(flat) > 0 {
+		m.catalogCursor = len(flat) - 1
+	}
+
+	cycleFolder := func(delta int) tea.Cmd {
+		if len(tabs) <= 1 {
+			return nil
+		}
+		cur := 0
+		for i, t := range tabs {
+			if t.Cwd == m.catalogFolder {
+				cur = i
+				break
+			}
+		}
+		next := (cur + delta + len(tabs)) % len(tabs)
+		m.catalogFolder = tabs[next].Cwd
+		m.catalogFolderChosen = true
+		m.catalogCursor = 0
+		return m.ensureSelectedPeekCmd()
+	}
+
+	// Folder-bar focus mode: ←/→ pick folders or start typing any characters to filter folders live.
+	if m.catalogFolderFocus {
+		if len(tabs) <= 1 && len(m.catalogFolderQuery) == 0 {
+			m.catalogFolderFocus = false
+		} else {
+			visibleTabs := tabs
+			if len(m.catalogFolderQuery) > 0 {
+				visibleTabs = filterFolderTabs(tabs, string(m.catalogFolderQuery))
+			}
+			cycleVisibleFolder := func(delta int) tea.Cmd {
+				if len(visibleTabs) <= 1 {
+					if len(visibleTabs) == 1 {
+						m.catalogFolder = visibleTabs[0].Cwd
+						m.catalogFolderChosen = true
+						m.catalogCursor = 0
+						return m.ensureSelectedPeekCmd()
+					}
+					return nil
+				}
+				cur := 0
+				for i, t := range visibleTabs {
+					if t.Cwd == m.catalogFolder {
+						cur = i
+						break
+					}
+				}
+				next := (cur + delta + len(visibleTabs)) % len(visibleTabs)
+				m.catalogFolder = visibleTabs[next].Cwd
+				m.catalogFolderChosen = true
+				m.catalogCursor = 0
+				return m.ensureSelectedPeekCmd()
+			}
+			applyFolderQuery := func() tea.Cmd {
+				filtered := filterFolderTabs(tabs, string(m.catalogFolderQuery))
+				if len(filtered) > 0 {
+					m.catalogFolder = filtered[0].Cwd
+					m.catalogFolderChosen = true
+					m.catalogCursor = 0
+					return m.ensureSelectedPeekCmd()
+				}
+				return nil
+			}
+
+			switch msg.String() {
+			case "ctrl+c":
+				return m, tea.Quit
+			case "left", "shift+tab", "[":
+				return m, cycleVisibleFolder(-1)
+			case "right", "tab", "]":
+				return m, cycleVisibleFolder(1)
+			case "down":
+				m.catalogFolderFocus = false
+				m.catalogFolderQuery = nil
+				return m, m.ensureSelectedPeekCmd()
+			case "enter":
+				if len(m.catalogFolderQuery) > 0 && len(visibleTabs) == 0 {
+					m.openNewFolderSession(string(m.catalogFolderQuery))
+					return m, nil
+				}
+				m.catalogFolderFocus = false
+				m.catalogFolderQuery = nil
+				return m, m.ensureSelectedPeekCmd()
+			case "+", "ctrl+n":
+				m.openNewFolderSession(string(m.catalogFolderQuery))
+				return m, nil
+			case "esc":
+				if len(m.catalogFolderQuery) > 0 {
+					m.catalogFolderQuery = nil
+				}
+				return m, nil
+			case "backspace", "ctrl+h":
+				if len(m.catalogFolderQuery) > 0 {
+					m.catalogFolderQuery = m.catalogFolderQuery[:len(m.catalogFolderQuery)-1]
+					if len(m.catalogFolderQuery) > 0 {
+						return m, applyFolderQuery()
+					}
+				}
+				return m, nil
+			case "ctrl+u":
+				if len(m.catalogFolderQuery) > 0 {
+					m.catalogFolderQuery = nil
+					return m, nil
+				}
+				return m, nil
+			case "0":
+				if len(m.catalogFolderQuery) == 0 {
+					m.catalogFilterH = ""
+					m.catalogFolder = ""
+					m.catalogFolderChosen = true
+					m.catalogCursor = 0
+					return m, m.ensureSelectedPeekCmd()
+				}
+				m.catalogFolderQuery = append(m.catalogFolderQuery, '0')
+				return m, applyFolderQuery()
+			case "*":
+				m.toggleFolderPin(m.catalogFolder)
+				return m, nil
+			case "/":
+				m.catalogFolderFocus = false
+				m.catalogFolderQuery = nil
+				m.catalogSearchMode = true
+				return m, nil
+			case "?":
+				m.prevMode = modeCatalog
+				m.mode = modeHelp
+				return m, nil
+			default:
+				if msg.Type == tea.KeyRunes && len(msg.Runes) > 0 {
+					m.catalogFolderQuery = append(m.catalogFolderQuery, msg.Runes...)
+					return m, applyFolderQuery()
+				}
+				if msg.Type == tea.KeySpace {
+					m.catalogFolderQuery = append(m.catalogFolderQuery, ' ')
+					return m, applyFolderQuery()
+				}
+			}
+			return m, nil
+		}
+	}
+
+	switch msg.String() {
+	case "ctrl+c":
+		return m, tea.Quit
+
+	case "esc", "left", "h", "t":
+		if len(tabs) > 1 {
+			m.catalogFolderFocus = true
+		}
+		return m, nil
+
+	case "tab", "]":
+		return m, cycleFolder(1)
+
+	case "shift+tab", "[":
+		return m, cycleFolder(-1)
+
+	case "up", "k":
+		if m.catalogCursor > 0 {
+			m.catalogCursor--
+			return m, m.ensureSelectedPeekCmd()
+		}
+		if len(tabs) > 1 {
+			m.catalogFolderFocus = true
+		}
+		return m, nil
+
+	case "down", "j":
+		if m.catalogCursor < len(flat)-1 {
+			m.catalogCursor++
+		}
+		return m, m.ensureSelectedPeekCmd()
+
+	case "g":
+		m.catalogGroupIdx = (m.catalogGroupIdx + 1) % len(catalogGroupOrder)
+		m.catalogCursor = 0
+		return m, m.ensureSelectedPeekCmd()
+
+	case "v":
+		m.showPeek = !m.showPeek
+		if m.showPeek {
+			return m, m.ensureSelectedPeekCmd()
+		}
+		return m, nil
+
+	case " ":
+		if len(flat) > 0 {
+			sel := flat[m.catalogCursor]
+			if sel.LoadMoreOlder != 0 {
+				return m, nil
+			}
+			seenAt := time.Now()
+			if sel.UpdatedAt.After(seenAt) {
+				seenAt = sel.UpdatedAt
+			}
+			m.mgr.MarkSessionSeen(sel.SessionKey, seenAt)
+			m.setToast("Marked seen: " + truncateDisplay(sel.Title, 28))
+		}
+		return m, m.ensureSelectedPeekCmd()
+
+	case "*", "b":
+		if len(flat) > 0 {
+			sel := flat[m.catalogCursor]
+			if sel.LoadMoreOlder != 0 {
+				return m, nil
+			}
+			if m.mgr.ToggleSessionPin(sel.SessionKey) {
+				m.setToast("★ Pinned: " + truncateDisplay(sel.Title, 28))
+			} else {
+				m.setToast("Unpinned: " + truncateDisplay(sel.Title, 28))
+			}
+		}
+		return m, m.ensureSelectedPeekCmd()
+
+	case "m":
+		m.catalogShowOlder = !m.catalogShowOlder
+		if m.catalogShowOlder {
+			if m.catalogUsedMaxAge {
+				m.setToast("Loading older sessions (>3d)…")
+				return m, m.startCatalogScanCmd()
+			}
+			m.setToast("Showing older sessions (>3d)")
+		} else {
+			m.catalogCursor = 0
+			m.setToast("Hiding sessions older than 3 days")
+		}
+		return m, m.ensureSelectedPeekCmd()
+
+	case "P":
+		m.toggleFolderPin(m.catalogFolder)
+		return m, nil
+
+	case "ctrl+o":
+		if len(flat) > 0 {
+			sel := flat[m.catalogCursor]
+			seenAt := time.Now()
+			if sel.UpdatedAt.After(seenAt) {
+				seenAt = sel.UpdatedAt
+			}
+			m.mgr.MarkSessionSeen(sel.SessionKey, seenAt)
+			if sel.TaskID != "" {
+				return m, m.launchNativeCLI(sel.TaskID)
+			}
+			cmd, err := adapter.NativeResumeCommand(sel.Harness, sel.NativeID, sel.Cwd)
+			if err != nil {
+				m.setToast("Native CLI error: " + err.Error())
+				return m, nil
+			}
+			m.clearHover()
+			return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
+				return nativeExitMsg{err: err}
+			})
+		}
+		return m, nil
+
+	case "0":
+		m.catalogFilterH = ""
+		m.catalogFolder = ""
+		m.catalogFolderChosen = true
+		m.catalogCursor = 0
+		return m, m.ensureSelectedPeekCmd()
+	case "1":
+		m.catalogFilterH = core.HarnessAgy
+		m.catalogCursor = 0
+		return m, m.ensureSelectedPeekCmd()
+	case "2":
+		m.catalogFilterH = core.HarnessCodex
+		m.catalogCursor = 0
+		return m, m.ensureSelectedPeekCmd()
+	case "3":
+		m.catalogFilterH = core.HarnessClaude
+		m.catalogCursor = 0
+		return m, m.ensureSelectedPeekCmd()
+
+	case "/":
+		m.catalogSearchMode = true
+		if m.catalogUsedMaxAge && !m.catalogOlderLoaded {
+			m.catalogOlderLoaded = true
+			return m, m.startCatalogScanCmd()
+		}
+		return m, nil
+
+	case "?":
+		m.prevMode = modeCatalog
+		m.mode = modeHelp
+		return m, nil
+
+	case "u":
+		return m, m.openUsagePanel()
+
+	case "T":
+		m.openThemePanel("")
+		return m, nil
+
+	case "ctrl+r":
+		return m, m.startCatalogScanCmd()
+
+	case "alt+p", "π":
+		for _, t := range tabs {
+			if t.Cwd == catalogTabNotes {
+				m.catalogFolder = catalogTabNotes
+				m.catalogFolderChosen = true
+				m.catalogFolderFocus = false
+				m.catalogCursor = 0
+				return m, m.ensureSelectedPeekCmd()
+			}
+		}
+		m.setToast("No notes or parked items yet (/note or /park in a chat)")
+		return m, nil
+
+	case "enter", "right":
+		if len(flat) == 0 {
+			cwd := m.catalogFolder
+			if cwd == catalogTabNotes {
+				cwd = m.activeTaskCwd()
+			}
+			m.openNewTaskModal(false, "", cwd)
+			return m, nil
+		}
+		sel := flat[m.catalogCursor]
+		if sel.LoadMoreOlder != 0 {
+			m.catalogShowOlder = sel.LoadMoreOlder > 0
+			if m.catalogShowOlder && m.catalogUsedMaxAge {
+				m.setToast("Loading older sessions (>3d)…")
+				return m, m.startCatalogScanCmd()
+			}
+			if !m.catalogShowOlder {
+				m.catalogCursor = 0
+			}
+			return m, m.ensureSelectedPeekCmd()
+		}
+		if sel.Parked != nil {
+			m.openDelegateParked(*sel.Parked)
+			return m, nil
+		}
+		seenAt := time.Now()
+		if sel.UpdatedAt.After(seenAt) {
+			seenAt = sel.UpdatedAt
+		}
+		m.mgr.MarkSessionSeen(sel.SessionKey, seenAt)
+		if sel.TaskID != "" {
+			m.setActiveTask(sel.TaskID)
+			m.scrollFromBottom = 0
+			m.mode = modeChat
+			return m, tea.Batch(m.syncHistoryCmd(sel.TaskID, false, false), m.ensureGitStatusCmd(sel.Cwd))
+		}
+		return m, m.importEntryCmd(sel, false)
+
+	case "n":
+		cwd := m.catalogFolder
+		if cwd == catalogTabNotes {
+			cwd = m.activeTaskCwd()
+		}
+		if cwd == "" && len(flat) > 0 {
+			cwd = flat[m.catalogCursor].Cwd
+		}
+		m.openNewTaskModal(false, "", cwd)
+		return m, nil
+
+	case "f":
+		if len(flat) > 0 {
+			sel := flat[m.catalogCursor]
+			m.openNewTaskModal(true, sel.TaskID, sel.Cwd)
+		} else {
+			m.openNewTaskModal(false, "", "")
+		}
+		return m, nil
+
+	case "r":
+		if len(flat) == 0 || flat[m.catalogCursor].LoadMoreOlder != 0 {
+			return m, nil
+		}
+		sel := flat[m.catalogCursor]
+		if sel.TaskID != "" {
+			m.prevMode = modeCatalog
+			m.renameTaskID = sel.TaskID
+			m.renameBuf = []rune(sel.Title)
+			m.mode = modeRename
+			return m, nil
+		}
+		// Import external session first, then immediately open rename prompt.
+		m.prevMode = modeCatalog
+		return m, m.importEntryCmd(sel, true)
+
+	case "s":
+		if len(flat) > 0 && flat[m.catalogCursor].TaskID != "" {
+			sel := flat[m.catalogCursor]
+			m.prevMode = modeCatalog
+			m.switchTaskID = sel.TaskID
+			m.switchIdx = harnessIndex(sel.Harness)
+			m.mode = modeSwitchHarness
+		} else if len(flat) > 0 {
+			m.setToast("Open session first (Enter) before switching harness")
+		}
+		return m, nil
+
+	case "y":
+		var targetH core.Harness
+		if len(flat) > 0 && m.catalogCursor < len(flat) {
+			targetH = flat[m.catalogCursor].Harness
+		}
+		m.openPermissionsPanel(targetH)
+		return m, nil
+
+	case "p":
+		if len(flat) > 0 && flat[m.catalogCursor].TaskID != "" {
+			sel := flat[m.catalogCursor]
+			if next, err := m.mgr.TogglePermissionMode(sel.TaskID); err == nil {
+				m.setToast(fmt.Sprintf("%s permissions: %s", sel.Title, next))
+			}
+		} else if len(flat) > 0 {
+			m.setToast("Open session first (Enter) to change permission mode")
+		}
+		return m, nil
+
+	case "x", "d":
+		if len(flat) > 0 && flat[m.catalogCursor].Parked != nil {
+			sel := flat[m.catalogCursor]
+			m.prevMode = modeCatalog
+			m.killParkedID = sel.Parked.ID
+			m.killTaskID = ""
+			m.killTaskName = sel.Title
+			m.mode = modeConfirmKill
+		} else if len(flat) > 0 && flat[m.catalogCursor].TaskID != "" {
+			sel := flat[m.catalogCursor]
+			m.prevMode = modeCatalog
+			m.killParkedID = ""
+			m.killTaskID = sel.TaskID
+			m.killTaskName = sel.Title
+			m.mode = modeConfirmKill
+		} else if len(flat) > 0 {
+			m.setToast("External session — only dxh-managed sessions can be killed here")
+		}
+		return m, nil
+
+	case "o":
+		if len(flat) == 0 {
+			return m, nil
+		}
+		sel := flat[m.catalogCursor]
+		if sel.LoadMoreOlder != 0 {
+			m.catalogShowOlder = sel.LoadMoreOlder > 0
+			if m.catalogShowOlder && m.catalogUsedMaxAge {
+				m.setToast("Loading older sessions (>3d)…")
+				return m, m.startCatalogScanCmd()
+			}
+			if !m.catalogShowOlder {
+				m.catalogCursor = 0
+			}
+			return m, m.ensureSelectedPeekCmd()
+		}
+		if sel.Parked != nil {
+			if sel.Parked.SourceTaskID != "" {
+				if _, ok := m.mgr.Snapshot(sel.Parked.SourceTaskID); ok {
+					m.activeTaskID = sel.Parked.SourceTaskID
+					m.scrollFromBottom = 0
+					m.mode = modeChat
+					return m, m.syncHistoryCmd(sel.Parked.SourceTaskID, false, false)
+				}
+			}
+			m.setToast("Press Enter to delegate this parked discussion to an agent")
+			return m, nil
+		}
+		if sel.TaskID != "" {
+			m.activeTaskID = sel.TaskID
+			return m, m.launchNativeCLI(sel.TaskID)
+		}
+		cmd, err := adapter.NativeResumeCommand(sel.Harness, sel.NativeID, sel.Cwd)
+		if err != nil {
+			m.setToast("Native CLI error: " + err.Error())
+			return m, nil
+		}
+		m.clearHover()
+		return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
+			return nativeExitMsg{err: err}
+		})
+	}
+	return m, nil
+}
+
+func (m *Model) syncHistoryCmd(taskID string, force, manual bool) tea.Cmd {
+	if snap, ok := m.mgr.Snapshot(taskID); ok {
+		hasMsgs := false
+		for _, it := range snap.Timeline {
+			if it.Kind == "user" || it.Kind == "assistant" {
+				hasMsgs = true
+				break
+			}
+		}
+		if force || (!hasMsgs && snap.NativeID != "") {
+			m.historyLoading = true
+		}
+	}
+	mgr := m.mgr
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		n, err := mgr.SyncHistory(ctx, taskID, force)
+		return historySyncMsg{taskID: taskID, count: n, manual: manual, err: err}
+	}
+}
+
+func (m *Model) importEntryCmd(e catalogEntry, openRename bool) tea.Cmd {
+	if e.Discovered == nil {
+		return nil
+	}
+	m.catalogImporting = true
+	ds := *e.Discovered
+	mgr := m.mgr
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		t, err := mgr.ImportSession(ctx, ds, "")
+		return importDoneMsg{task: t, openRename: openRename, err: err}
+	}
+}
+
+// --- Chat mode ---
+
+func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	snap, hasSnap := m.mgr.Snapshot(m.activeTaskID)
+	if !hasSnap {
+		return m, m.openCatalog()
+	}
+
+	// If keyboard focus is currently in the unified top-right floating window, handle its navigation.
+	if m.sidebarFocused {
+		if !m.sidebarActive() {
+			m.sidebarFocused = false
+		} else {
+			return m.updateSidebarFocus(msg)
+		}
+	}
+
+	// Bracketed paste: intercept local image file paths as attachment chips; otherwise insert verbatim.
+	if msg.Paste {
+		pasted := strings.ReplaceAll(string(msg.Runes), "\r\n", "\n")
+		pasted = strings.ReplaceAll(pasted, "\r", "\n")
+		if atts, ok := extractPastedImageAttachments(pasted); ok {
+			m.attachments = append(m.attachments, atts...)
+			return m, nil
+		}
+		m.resetPromptHistory()
+		for _, r := range pasted {
+			m.insertInputRune(r)
+		}
+		return m, nil
+	}
+
+	key := msg.String()
+
+	if key == "ctrl+c" {
+		if snap.Task.State == core.StateRunning {
+			_ = m.mgr.CancelTurn(m.activeTaskID)
+			m.setToast("Cancelling turn…")
+			return m, nil
+		}
+		return m, tea.Quit
+	}
+
+	if key == "alt+a" || key == "ctrl+]" || (key == "å" && len(m.inputRunes) == 0) {
+		if m.jumpToNeedsInput() {
+			return m, nil
+		}
+		m.setToast("No sessions waiting for input")
+		return m, nil
+	}
+
+	if key == "ctrl+t" {
+		m.showThinking = !m.showThinking
+		if m.showThinking {
+			m.setToast("Showing full thinking prose")
+		} else {
+			m.setToast("Compact thinking mode")
+		}
+		return m, nil
+	}
+
+	if key == "ctrl+e" && len(m.inputRunes) == 0 {
+		m.expandTools = !m.expandTools
+		if m.expandTools {
+			m.setToast("Expanded raw tool calls")
+		} else {
+			m.setToast("Grouped tool summaries")
+		}
+		return m, nil
+	}
+
+	if key == "ctrl+y" {
+		if next, err := m.mgr.TogglePermissionMode(m.activeTaskID); err == nil {
+			if next == core.PermAuto {
+				m.setToast("Permissions: auto-approve enabled")
+			} else {
+				m.setToast("Permissions: ask before tools")
+			}
+		}
+		return m, nil
+	}
+
+	// Tmux-safe sidebar toggle: Ctrl+\ (Alt+B is reserved for word-left cursor movement since macOS Option+← sends ESC b).
+	if key == "ctrl+\\" {
+		m.showSidebar = !m.showSidebar
+		return m, nil
+	}
+
+	if key == "alt+up" || key == "alt+k" {
+		m.cycleActiveSession(-1)
+		return m, nil
+	}
+	if key == "alt+down" || key == "alt+j" {
+		m.cycleActiveSession(1)
+		return m, nil
+	}
+	if strings.HasPrefix(key, "alt+") && len(key) == 5 && key[4] >= '1' && key[4] <= '9' {
+		idx := int(key[4] - '1')
+		ordered := m.orderedSidebarSnapshots()
+		if idx < len(ordered) {
+			m.setActiveTask(ordered[idx].snap.Task.ID)
+			m.scrollFromBottom = 0
+			return m, m.syncHistoryCmd(m.activeTaskID, false, false)
+		}
+		return m, nil
+	}
+
+	if key == "ctrl+o" {
+		return m, m.launchNativeCLI(m.activeTaskID)
+	}
+
+	if key == "ctrl+r" {
+		m.setToast("Reloading native history…")
+		return m, m.syncHistoryCmd(m.activeTaskID, true, true)
+	}
+
+	if key == "alt+p" || key == "π" {
+		m.openParkedDrawer(snap.Task.Cwd)
+		return m, nil
+	}
+
+	if key == "ctrl+p" {
+		return m, m.openCatalog()
+	}
+
+	// Scrolling
+	switch key {
+	case "pgup":
+		m.scrollFromBottom += max(5, m.height/3)
+		return m, nil
+	case "pgdown":
+		m.scrollFromBottom = max(0, m.scrollFromBottom-max(5, m.height/3))
+		return m, nil
+	case "end":
+		if len(m.inputRunes) == 0 {
+			m.scrollFromBottom = 0
+			return m, nil
+		}
+	}
+
+	// Quick permission / numbered question answers when composer is empty.
+	if snap.PendingInput != nil && len(m.inputRunes) == 0 {
+		if snap.PendingInput.Kind == core.InputKindPermission {
+			switch strings.ToLower(key) {
+			case "y":
+				_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: snap.PendingInput.ID, Action: "allow_once"})
+				return m, nil
+			case "a":
+				_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: snap.PendingInput.ID, Action: "allow_always"})
+				return m, nil
+			case "n":
+				_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: snap.PendingInput.ID, Action: "deny"})
+				return m, nil
+			}
+		} else if snap.PendingInput.Kind == core.InputKindQuestion {
+			m.syncQuestionState(snap.PendingInput)
+			curQ := m.activeQuestion(snap.PendingInput)
+			nOpts := min(9, len(curQ.Options))
+			switch key {
+			case "up", "ctrl+p":
+				if nOpts > 0 {
+					m.qOptionIdx = (m.qOptionIdx - 1 + nOpts) % nOpts
+					return m, nil
+				}
+			case "down", "ctrl+n":
+				if nOpts > 0 {
+					m.qOptionIdx = (m.qOptionIdx + 1) % nOpts
+					return m, nil
+				}
+			case "left", "shift+tab":
+				if len(snap.PendingInput.Questions) > 1 && m.qStepIdx > 0 {
+					m.qStepIdx--
+					m.restoreQuestionCursor(snap.PendingInput)
+					return m, nil
+				}
+			case " ":
+				if curQ.MultiSelect && nOpts > 0 {
+					m.toggleQuestionOption(curQ, m.qOptionIdx)
+					return m, nil
+				}
+			case "enter":
+				if len(m.attachments) > 0 {
+					m.setToast("Clear image attachment (Ctrl+X) to answer in text")
+					return m, nil
+				}
+				if nOpts > 0 {
+					if curQ.MultiSelect {
+						optID, ans := m.selectedMultiAnswer(curQ)
+						m.submitQuestionAnswer(snap.PendingInput, curQ, optID, ans)
+					} else {
+						opt := curQ.Options[m.qOptionIdx]
+						m.submitQuestionAnswer(snap.PendingInput, curQ, opt.ID, opt.Label)
+					}
+					m.scrollFromBottom = 0
+					return m, nil
+				}
+			}
+			if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
+				idx := int(key[0] - '1')
+				if idx < len(curQ.Options) {
+					m.qOptionIdx = idx
+					if curQ.MultiSelect {
+						m.toggleQuestionOption(curQ, idx)
+						return m, nil
+					}
+					if len(m.attachments) > 0 {
+						m.setToast("Clear image attachment (Ctrl+X) to answer in text")
+						return m, nil
+					}
+					opt := curQ.Options[idx]
+					m.submitQuestionAnswer(snap.PendingInput, curQ, opt.ID, opt.Label)
+					m.scrollFromBottom = 0
+					return m, nil
+				}
+			}
+		}
+	}
+
+	// Slash-command dropdown interception when typing "/..."
+	slashActive, _, slashMatches := slashDropdownState(string(m.inputRunes))
+	if slashActive && !m.slashHidden {
+		if m.slashCursor >= len(slashMatches) && len(slashMatches) > 0 {
+			m.slashCursor = len(slashMatches) - 1
+		}
+		switch key {
+		case "up", "ctrl+p":
+			if len(slashMatches) > 0 {
+				m.slashCursor = (m.slashCursor + len(slashMatches) - 1) % len(slashMatches)
+			}
+			return m, nil
+		case "down", "ctrl+n":
+			if len(slashMatches) > 0 {
+				m.slashCursor = (m.slashCursor + 1) % len(slashMatches)
+			}
+			return m, nil
+		case "tab":
+			if len(slashMatches) > 0 {
+				chosen := slashMatches[m.slashCursor]
+				fill := "/" + chosen.Name
+				if chosen.Args != "" {
+					fill += " "
+				}
+				m.inputRunes = []rune(fill)
+				m.inputPos = len(m.inputRunes)
+				m.slashCursor = 0
+			}
+			return m, nil
+		case "esc":
+			m.slashHidden = true
+			return m, nil
+		case "enter":
+			if len(slashMatches) > 0 {
+				chosen := slashMatches[m.slashCursor]
+				if chosen.NeedsArgs {
+					m.inputRunes = []rune("/" + chosen.Name + " ")
+					m.inputPos = len(m.inputRunes)
+					m.slashCursor = 0
+					return m, nil
+				}
+				m.inputRunes = nil
+				m.inputPos = 0
+				m.slashCursor = 0
+				return m.executeSlashCommand(snap, chosen.Name, "")
+			}
+		}
+	}
+
+	// @file / @session fuzzy dropdown interception when cursor sits inside an @token.
+	if mActive, mStart, _, mMatches, _ := m.mentionDropdownState(snap); mActive {
+		if m.mentionCursor >= len(mMatches) && len(mMatches) > 0 {
+			m.mentionCursor = len(mMatches) - 1
+		}
+		switch key {
+		case "up", "ctrl+p":
+			if len(mMatches) > 0 {
+				m.mentionCursor = (m.mentionCursor + len(mMatches) - 1) % len(mMatches)
+			}
+			return m, nil
+		case "down", "ctrl+n":
+			if len(mMatches) > 0 {
+				m.mentionCursor = (m.mentionCursor + 1) % len(mMatches)
+			}
+			return m, nil
+		case "tab", "enter":
+			if len(mMatches) > 0 {
+				m.applyMentionCandidate(mStart, mMatches[m.mentionCursor])
+				return m, nil
+			}
+		case "esc":
+			m.mentionHidden = true
+			return m, nil
+		}
+	}
+
+	// "?" when input is empty opens the shortcuts cheatsheet (matching "? for shortcuts").
+	if key == "?" && len(m.inputRunes) == 0 {
+		m.prevMode = modeChat
+		m.mode = modeHelp
+		return m, nil
+	}
+
+	// Spatial navigation on empty composer:
+	//   ← goes straight back to Catalog
+	//   → focuses unified top-right floating window (Sessions section first)
+	if key == "left" && len(m.inputRunes) == 0 {
+		return m, m.openCatalog()
+	}
+	if key == "right" && len(m.inputRunes) == 0 {
+		if m.sidebarActive() {
+			m.sidebarFocused = true
+			m.sidebarSection = 0
+			return m, nil
+		}
+	}
+	if key == "esc" {
+		if m.draftMode {
+			if len(strings.TrimSpace(string(m.inputRunes))) > 0 {
+				m.saveComposerAsDraft(m.activeTaskID, true)
+			} else {
+				m.draftMode = false
+				m.setToast("Draft mode OFF")
+			}
+			return m, nil
+		}
+		if st := m.activeBtw(); st != nil && st.Visible {
+			st.Visible = false
+			return m, nil
+		}
+		return m, m.openCatalog()
+	}
+	if key == "ctrl+s" {
+		if len(strings.TrimSpace(string(m.inputRunes))) > 0 {
+			m.saveComposerAsDraft(m.activeTaskID, true)
+			return m, nil
+		}
+		m.draftMode = !m.draftMode
+		if m.draftMode {
+			if strings.TrimSpace(snap.Draft) != "" {
+				m.loadSavedDraftIntoComposer(m.activeTaskID, true)
+			} else {
+				m.setToast("✎ Draft mode ON — Enter saves draft without sending or queuing")
+			}
+		} else {
+			m.setToast("Draft mode OFF")
+		}
+		return m, nil
+	}
+	if key == "ctrl+up" {
+		if st := m.activeBtw(); st != nil && st.Visible && !st.Loading {
+			st.Scroll = max(0, st.Scroll-3)
+			return m, nil
+		}
+	}
+	if key == "ctrl+down" {
+		if st := m.activeBtw(); st != nil && st.Visible && !st.Loading {
+			st.Scroll += 3
+			return m, nil
+		}
+	}
+
+	// Prompt composer editing
+	switch key {
+	case "up":
+		if m.histIdx >= 0 || !strings.ContainsRune(string(m.inputRunes), '\n') {
+			m.navigatePromptHistory(snap, -1)
+			return m, nil
+		}
+		return m, nil
+
+	case "down":
+		if m.histIdx >= 0 {
+			m.navigatePromptHistory(snap, 1)
+			return m, nil
+		}
+		if len(m.inputRunes) == 0 && len(dockInspectItems(snap)) > 0 {
+			return m, m.openDockInspect(snap, 0)
+		}
+		return m, nil
+
+	case "enter":
+		m.resetPromptHistory()
+		txt := strings.TrimSpace(string(m.inputRunes))
+		if txt == "<-" && len(m.attachments) == 0 {
+			m.inputRunes = nil
+			m.inputPos = 0
+			return m, m.openCatalog()
+		}
+		if txt == "" && len(m.attachments) == 0 && m.draftMode {
+			m.draftMode = false
+			m.setToast("Draft mode OFF")
+			return m, nil
+		}
+		if txt == "" && len(m.attachments) == 0 && len(snap.QueuedPrompts) > 0 {
+			if err := m.mgr.SendQueuedNow(m.activeTaskID); err != nil {
+				m.setToast("Error: " + err.Error())
+			} else if !snap.Live || snap.Task.State != core.StateRunning {
+				m.setToast("Sending queued message…")
+			} else if snap.InterruptingQueue {
+				m.setToast("Force-restarting agent to send queued message…")
+			} else if snap.Task.ActiveHarness == core.HarnessAgy {
+				m.setToast("Sending message (keeping subagents alive)…")
+			} else {
+				m.setToast("Interrupting turn to send queued message…")
+			}
+			return m, nil
+		}
+		if txt != "" || len(m.attachments) > 0 {
+			// Check built-in /command [args...] — strictly at the beginning of input (mid-sentence / does not count).
+			if len(m.attachments) == 0 && len(m.inputRunes) > 0 && m.inputRunes[0] == '/' {
+				rawCmd := string(m.inputRunes[1:])
+				parts := strings.SplitN(rawCmd, " ", 2)
+				cmdName := strings.ToLower(strings.TrimSpace(parts[0]))
+				cmdArgs := ""
+				if len(parts) > 1 {
+					cmdArgs = strings.TrimSpace(parts[1])
+				}
+				if isBuiltinSlashCommand(cmdName) {
+					m.inputRunes = nil
+					m.inputPos = 0
+					m.slashCursor = 0
+					m.slashHidden = false
+					return m.executeSlashCommand(snap, cmdName, cmdArgs)
+				}
+			}
+			if m.draftMode {
+				m.saveComposerAsDraft(m.activeTaskID, true)
+				return m, nil
+			}
+			if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion {
+				if len(m.attachments) > 0 {
+					m.setToast("Clear image attachment (Ctrl+X) to answer in text")
+					return m, nil
+				}
+				m.syncQuestionState(snap.PendingInput)
+				curQ := m.activeQuestion(snap.PendingInput)
+				m.submitQuestionAnswer(snap.PendingInput, curQ, "", txt)
+				m.inputRunes = nil
+				m.inputPos = 0
+				m.scrollFromBottom = 0
+				return m, nil
+			}
+			atts := append([]core.Attachment(nil), m.attachments...)
+			m.inputRunes = nil
+			m.inputPos = 0
+			m.attachments = nil
+			m.slashCursor = 0
+			m.slashHidden = false
+			m.scrollFromBottom = 0
+			// Support direct cross-session relay via "@session-name message"
+			if len(atts) == 0 && strings.HasPrefix(txt, "@") {
+				parts := strings.SplitN(txt[1:], " ", 2)
+				if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+					if target, ok := m.mgr.FindTaskByNameOrID(parts[0]); ok && target.ID != m.activeTaskID {
+						fromName := snap.Task.Name
+						msgBody := strings.TrimSpace(parts[1])
+						go func() {
+							ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+							defer cancel()
+							_, _, _ = m.mgr.SendAgentMessage(ctx, fromName, target.ID, msgBody, false)
+						}()
+						m.setToast(fmt.Sprintf("→ Sent to %s [%s]", target.Name, target.ActiveHarness))
+						return m, nil
+					}
+				}
+			}
+			force := m.confirmForceID == m.activeTaskID && m.confirmForceTxt == txt && len(m.confirmForceAtts) == len(atts)
+			m.confirmForceID = ""
+			m.confirmForceTxt = ""
+			m.confirmForceAtts = nil
+
+			var sendErr error
+			if force {
+				sendErr = m.mgr.SendPromptForceWithAttachments(m.activeTaskID, txt, atts)
+			} else {
+				sendErr = m.mgr.SendPromptWithAttachments(m.activeTaskID, txt, atts)
+			}
+			if errors.Is(sendErr, manager.ErrExternalSessionActive) {
+				// Preserve input & attachments so the user can simply press Enter again to force send.
+				m.inputRunes = []rune(txt)
+				m.inputPos = len(m.inputRunes)
+				m.attachments = atts
+				m.confirmForceID = m.activeTaskID
+				m.confirmForceTxt = txt
+				m.confirmForceAtts = atts
+				m.setToast(fmt.Sprintf("⚠ Active in another %s process — press Enter again to force send", snap.Task.ActiveHarness))
+				return m, nil
+			}
+			if sendErr != nil {
+				m.setToast("Error: " + sendErr.Error())
+			}
+		}
+		return m, nil
+
+	case "ctrl+v", "alt+v", "√":
+		att, clipTxt, err := readClipboardImageOrText()
+		if err != nil {
+			m.setToast("Clipboard: " + err.Error())
+			return m, nil
+		}
+		if att != nil {
+			m.attachments = append(m.attachments, *att)
+			return m, nil
+		}
+		if clipTxt != "" {
+			m.resetPromptHistory()
+			for _, r := range []rune(clipTxt) {
+				m.insertInputRune(r)
+			}
+		}
+		return m, nil
+
+	case "alt+s", "ß":
+		if key == "ß" && snap.Task.State != core.StateRunning && len(snap.QueuedPrompts) == 0 {
+			m.resetPromptHistory()
+			m.insertInputRune('ß')
+			return m, nil
+		}
+		m.resetPromptHistory()
+		txt := strings.TrimSpace(string(m.inputRunes))
+		if txt != "" || len(m.attachments) > 0 {
+			atts := append([]core.Attachment(nil), m.attachments...)
+			m.inputRunes = nil
+			m.inputPos = 0
+			m.attachments = nil
+			m.slashCursor = 0
+			m.slashHidden = false
+			m.scrollFromBottom = 0
+			if err := m.mgr.SendPromptNowWithAttachments(m.activeTaskID, txt, atts); err != nil {
+				m.setToast("Error: " + err.Error())
+			} else if snap.Live && snap.Task.State == core.StateRunning && (snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessClaude) {
+				m.setToast("Interrupting turn to send immediately…")
+			}
+			return m, nil
+		}
+		if len(snap.QueuedPrompts) > 0 {
+			if err := m.mgr.SendQueuedNow(m.activeTaskID); err != nil {
+				m.setToast("Error: " + err.Error())
+			} else if !snap.Live || snap.Task.State != core.StateRunning {
+				m.setToast("Sending queued message…")
+			} else if snap.InterruptingQueue {
+				m.setToast("Force-restarting agent to send queued message…")
+			} else if snap.Task.ActiveHarness == core.HarnessAgy {
+				m.setToast("Sending message (keeping subagents alive)…")
+			} else {
+				m.setToast("Interrupting turn to send queued message…")
+			}
+		} else if d, ok := m.mgr.PopDraft(m.activeTaskID); ok {
+			m.draftMode = false
+			m.scrollFromBottom = 0
+			if err := m.mgr.SendPrompt(m.activeTaskID, d); err != nil {
+				m.mgr.SaveDraft(m.activeTaskID, d)
+				m.setToast("Error: " + err.Error())
+			} else if snap.Task.State == core.StateRunning {
+				m.setToast("Queued saved draft for next turn")
+			} else {
+				m.setToast("Sent saved draft")
+			}
+		}
+		return m, nil
+
+	case "ctrl+x":
+		if len(m.attachments) > 0 {
+			m.attachments = nil
+			m.setToast("Cleared attached images")
+		} else if n := m.mgr.ClearQueuedPrompts(m.activeTaskID); n > 0 {
+			m.setToast(fmt.Sprintf("Cleared %d queued message(s)", n))
+		} else if m.mgr.ClearDraft(m.activeTaskID) {
+			m.draftMode = false
+			m.setToast("Cleared saved draft")
+		}
+		return m, nil
+
+	case "alt+enter", "ctrl+j":
+		m.insertInputRune('\n')
+		return m, nil
+
+	case "backspace":
+		if m.inputPos > 0 {
+			m.resetPromptHistory()
+			m.inputRunes = append(m.inputRunes[:m.inputPos-1], m.inputRunes[m.inputPos:]...)
+			m.inputPos--
+			m.slashCursor = 0
+			m.slashHidden = false
+		} else if len(m.inputRunes) == 0 && len(m.attachments) > 0 {
+			m.attachments = m.attachments[:len(m.attachments)-1]
+		} else if len(m.inputRunes) == 0 && len(snap.QueuedPrompts) > 0 {
+			if qTxt, qAtts, ok := m.mgr.PopQueuedPrompt(m.activeTaskID); ok {
+				m.inputRunes = []rune(qTxt)
+				m.inputPos = len(m.inputRunes)
+				m.attachments = qAtts
+				m.setToast("Pulled queued message back into composer")
+			}
+		} else if len(m.inputRunes) == 0 && strings.TrimSpace(snap.Draft) != "" {
+			m.loadSavedDraftIntoComposer(m.activeTaskID, false)
+		}
+		return m, nil
+
+	case "delete", "ctrl+d":
+		if m.inputPos < len(m.inputRunes) {
+			m.resetPromptHistory()
+			m.inputRunes = append(m.inputRunes[:m.inputPos], m.inputRunes[m.inputPos+1:]...)
+			m.slashCursor = 0
+			m.slashHidden = false
+		}
+		return m, nil
+
+	case "ctrl+u":
+		if m.inputPos > 0 {
+			m.resetPromptHistory()
+			start := 0
+			for i := m.inputPos - 1; i >= 0; i-- {
+				if m.inputRunes[i] == '\n' {
+					if i == m.inputPos-1 {
+						// Already at start of a line: delete the preceding newline + line above.
+						continue
+					}
+					start = i + 1
+					break
+				}
+			}
+			m.inputRunes = append(m.inputRunes[:start], m.inputRunes[m.inputPos:]...)
+			m.inputPos = start
+			m.slashCursor = 0
+			m.slashHidden = false
+		}
+		return m, nil
+
+	case "ctrl+k":
+		if m.inputPos < len(m.inputRunes) {
+			m.resetPromptHistory()
+			end := len(m.inputRunes)
+			for i := m.inputPos; i < len(m.inputRunes); i++ {
+				if m.inputRunes[i] == '\n' {
+					if i == m.inputPos {
+						end = i + 1
+					} else {
+						end = i
+					}
+					break
+				}
+			}
+			m.inputRunes = append(m.inputRunes[:m.inputPos], m.inputRunes[end:]...)
+			m.slashCursor = 0
+			m.slashHidden = false
+		}
+		return m, nil
+
+	case "left":
+		if m.inputPos > 0 {
+			m.inputPos--
+		}
+		return m, nil
+
+	case "right":
+		if m.inputPos < len(m.inputRunes) {
+			m.inputPos++
+		}
+		return m, nil
+
+	case "alt+left", "alt+b", "ctrl+left":
+		m.moveWordLeft()
+		return m, nil
+
+	case "alt+right", "alt+f", "ctrl+right":
+		m.moveWordRight()
+		return m, nil
+
+	case "home", "ctrl+a":
+		if len(m.inputRunes) == 0 {
+			if m.jumpToNeedsInput() {
+				return m, nil
+			}
+		}
+		m.inputPos = 0
+		return m, nil
+
+	case "end", "ctrl+e":
+		m.inputPos = len(m.inputRunes)
+		return m, nil
+
+	case "ctrl+w", "alt+backspace":
+		m.resetPromptHistory()
+		m.deleteWordBackward()
+		return m, nil
+
+	case "alt+d":
+		m.resetPromptHistory()
+		m.deleteWordForward()
+		return m, nil
+	}
+
+	if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
+		// Intercept pasted or dragged local image path(s) and convert them into clean attachment chips.
+		if msg.Paste || len(msg.Runes) > 1 {
+			if atts, ok := extractPastedImageAttachments(string(msg.Runes)); ok {
+				m.attachments = append(m.attachments, atts...)
+				return m, nil
+			}
+		}
+		m.resetPromptHistory()
+		for _, r := range msg.Runes {
+			m.insertInputRune(r)
+		}
+		// Also catch terminals/tmux that emit a pasted image path one rune at a time.
+		if rem, att, ok := extractTrailingImagePath(m.inputRunes); ok {
+			m.inputRunes = rem
+			m.inputPos = len(m.inputRunes)
+			m.attachments = append(m.attachments, att)
+			return m, nil
+		}
+		m.slashCursor = 0
+		m.slashHidden = false
+		m.mentionCursor = 0
+		m.mentionHidden = false
+		// Instant trigger when typing literal "<-" on a fresh prompt.
+		if string(m.inputRunes) == "<-" {
+			m.inputRunes = nil
+			m.inputPos = 0
+			return m, m.openCatalog()
+		}
+		if mActive, _, _ := mentionTokenAtCursor(m.inputRunes, m.inputPos); mActive {
+			if cmd := m.ensureRepoFilesCmd(snap.Task.Cwd); cmd != nil {
+				return m, cmd
+			}
+		}
+	}
+	return m, nil
+}
+
+// updateSidebarFocus handles keyboard navigation when focus is on the unified top-right floating window.
+// Spatial model: Catalog <--←-- Chat --→--> Floating Window (Sessions + Parked & Notes).
+func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.sidebarSection == 1 {
+		return m.updateSidebarNotesFocus(msg)
+	}
+	cwd := m.activeTaskCwd()
+	notesItems, _, _, _ := m.floatingNotesParkedItems(cwd)
+	hasNotes := len(notesItems) > 0
+
+	key := msg.String()
+	switch key {
+	case "ctrl+c":
+		return m, tea.Quit
+
+	case "left", "h", "enter", "esc":
+		m.sidebarFocused = false
+		return m, nil
+
+	case "tab", "shift+tab", "right", "l":
+		if hasNotes {
+			m.sidebarSection = 1
+			return m, nil
+		}
+		if key == "tab" || key == "shift+tab" {
+			m.sidebarFocused = false
+		}
+		return m, nil
+
+	case "c", "/":
+		m.sidebarFocused = false
+		return m, m.openCatalog()
+
+	case "ctrl+\\", "q":
+		m.sidebarFocused = false
+		m.showSidebar = false
+		return m, nil
+
+	case "up", "k":
+		ordered := m.orderedSidebarSnapshots()
+		if len(ordered) > 1 {
+			cur := 0
+			for i, it := range ordered {
+				if it.snap.Task.ID == m.activeTaskID {
+					cur = i
+					break
+				}
+			}
+			if cur > 0 || !hasNotes {
+				m.cycleActiveSession(-1)
+				return m, m.syncHistoryCmd(m.activeTaskID, false, false)
+			}
+		}
+		return m, nil
+
+	case "down", "j":
+		ordered := m.orderedSidebarSnapshots()
+		cur := 0
+		for i, it := range ordered {
+			if it.snap.Task.ID == m.activeTaskID {
+				cur = i
+				break
+			}
+		}
+		if hasNotes && (len(ordered) <= 1 || cur == len(ordered)-1) {
+			m.sidebarSection = 1
+			m.notesFloatCursor = 0
+			return m, nil
+		}
+		m.cycleActiveSession(1)
+		return m, m.syncHistoryCmd(m.activeTaskID, false, false)
+
+	case "n":
+		m.sidebarFocused = false
+		cwd := ""
+		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+			cwd = snap.Task.Cwd
+		}
+		m.openNewTaskModal(false, "", cwd)
+		return m, nil
+
+	case "f":
+		m.sidebarFocused = false
+		cwd := ""
+		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+			cwd = snap.Task.Cwd
+		}
+		m.openNewTaskModal(true, m.activeTaskID, cwd)
+		return m, nil
+
+	case "r":
+		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+			m.sidebarFocused = false
+			m.prevMode = modeChat
+			m.renameTaskID = snap.Task.ID
+			m.renameBuf = []rune(snap.Task.Name)
+			m.mode = modeRename
+		}
+		return m, nil
+
+	case "s":
+		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+			m.sidebarFocused = false
+			m.prevMode = modeChat
+			m.switchTaskID = snap.Task.ID
+			m.switchIdx = harnessIndex(snap.Task.ActiveHarness)
+			m.mode = modeSwitchHarness
+		}
+		return m, nil
+
+	case "y":
+		var targetH core.Harness
+		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+			targetH = snap.Task.ActiveHarness
+		}
+		m.openPermissionsPanel(targetH)
+		return m, nil
+
+	case "p":
+		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+			if next, err := m.mgr.TogglePermissionMode(snap.Task.ID); err == nil {
+				m.setToast(fmt.Sprintf("%s permissions: %s", snap.Task.Name, next))
+			}
+		}
+		return m, nil
+
+	case "x", "d":
+		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+			m.sidebarFocused = false
+			m.prevMode = modeChat
+			m.killParkedID = ""
+			m.killTaskID = snap.Task.ID
+			m.killTaskName = snap.Task.Name
+			m.mode = modeConfirmKill
+		}
+		return m, nil
+
+	case "o":
+		m.sidebarFocused = false
+		return m, m.launchNativeCLI(m.activeTaskID)
+
+	case "?":
+		m.prevMode = modeChat
+		m.mode = modeHelp
+		return m, nil
+	}
+
+	if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
+		idx := int(key[0] - '1')
+		ordered := m.orderedSidebarSnapshots()
+		if idx < len(ordered) {
+			m.activeTaskID = ordered[idx].snap.Task.ID
+			m.scrollFromBottom = 0
+			m.sidebarFocused = false
+			return m, m.syncHistoryCmd(m.activeTaskID, false, false)
+		}
+	}
+	return m, nil
+}
+
+func isBuiltinSlashCommand(name string) bool {
+	if name == "catalog" || name == "parked" || name == "notes" || name == "limits" || name == "quota" || name == "skill" {
+		return true
+	}
+	for _, c := range slashCommands {
+		if c.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string) (tea.Model, tea.Cmd) {
+	switch name {
+	case "sessions", "catalog":
+		return m, m.openCatalog()
+
+	case "new":
+		fields := strings.Fields(args)
+		if len(fields) > 0 {
+			if h, ok := core.ParseHarness(fields[0]); ok {
+				taskName := ""
+				if len(fields) > 1 {
+					taskName = strings.Join(fields[1:], " ")
+				}
+				t, err := m.mgr.CreateTask(taskName, h, snap.Task.Cwd)
+				if err != nil {
+					m.setToast("Create error: " + err.Error())
+					return m, nil
+				}
+				m.activeTaskID = t.ID
+				m.scrollFromBottom = 0
+				m.setToast(fmt.Sprintf("Created %s [%s]", t.Name, t.ActiveHarness))
+				return m, nil
+			}
+		}
+		m.openNewTaskModal(false, "", snap.Task.Cwd)
+		return m, nil
+
+	case "parallel":
+		fields := strings.Fields(args)
+		if len(fields) > 0 {
+			if h, ok := core.ParseHarness(fields[0]); ok {
+				taskName := ""
+				if len(fields) > 1 {
+					taskName = strings.Join(fields[1:], " ")
+				}
+				t, err := m.mgr.SpawnParallel(m.activeTaskID, taskName, h)
+				if err != nil {
+					m.setToast("Spawn error: " + err.Error())
+					return m, nil
+				}
+				m.activeTaskID = t.ID
+				m.scrollFromBottom = 0
+				m.setToast(fmt.Sprintf("Spawned %s [%s]", t.Name, t.ActiveHarness))
+				return m, nil
+			}
+		}
+		m.openNewTaskModal(true, m.activeTaskID, snap.Task.Cwd)
+		return m, nil
+
+	case "note", "notes":
+		if strings.TrimSpace(args) == "" {
+			m.openNoteDrawer(snap.Task.Cwd)
+			return m, nil
+		}
+		item, err := m.mgr.SaveNote(m.activeTaskID, args)
+		if err != nil {
+			m.setToast("Note error: " + err.Error())
+			return m, nil
+		}
+		m.setToast(fmt.Sprintf("✎ Saved note %q — /note to view", truncateDisplay(item.Title, 36)))
+		return m, nil
+
+	case "park":
+		if strings.TrimSpace(args) == "" {
+			m.openParkedDrawer(snap.Task.Cwd)
+			return m, nil
+		}
+		if snap.Task.State == core.StateRunning || len(snap.Timeline) == 0 {
+			item, err := m.mgr.QuickPark(m.activeTaskID, args)
+			if err != nil {
+				m.setToast("Park error: " + err.Error())
+				return m, nil
+			}
+			m.setToast(fmt.Sprintf("❖ Parked %q — /park or Alt+P to pick up", truncateDisplay(item.Title, 32)))
+			return m, nil
+		}
+		if err := m.mgr.ParkTask(m.activeTaskID, args); err != nil {
+			m.setToast("Park error: " + err.Error())
+			return m, nil
+		}
+		m.scrollFromBottom = 0
+		m.setToast(fmt.Sprintf("❖ Asking %s to summarize & park this discussion…", snap.Task.ActiveHarness))
+		return m, nil
+
+	case "draft":
+		return m.executeDraftCommand(snap, args)
+
+	case "btw":
+		q := strings.TrimSpace(args)
+		if q == "" {
+			if st := m.activeBtw(); st != nil {
+				st.Visible = !st.Visible
+				return m, nil
+			}
+			m.setToast("Usage: /btw <side question>")
+			return m, nil
+		}
+		if strings.EqualFold(q, "close") || strings.EqualFold(q, "clear") {
+			if st := m.activeBtw(); st != nil {
+				st.Visible = false
+			}
+			return m, nil
+		}
+		if strings.EqualFold(q, "copy") {
+			st := m.activeBtw()
+			if st == nil || strings.TrimSpace(st.Answer) == "" {
+				m.setToast("No /btw answer to copy")
+				return m, nil
+			}
+			if err := clipboardWriter(st.Answer); err != nil {
+				m.setToast("Clipboard error: " + err.Error())
+			} else {
+				m.setToast("Copied /btw answer to clipboard")
+			}
+			return m, nil
+		}
+		return m, m.startBtwCmd(snap, q)
+
+	case "copy":
+		m.executeCopyCommand(snap, args)
+		return m, nil
+
+	case "find":
+		m.openFindDrawer(args)
+		return m, nil
+
+	case "usage", "limits", "quota":
+		return m, m.openUsagePanel()
+
+	case "parked":
+		if q := strings.TrimSpace(args); q != "" {
+			if item, ok := m.mgr.GetParked(q); ok {
+				return m.pickupParkedIntoActiveChat(item)
+			}
+			m.openParkedDrawer(snap.Task.Cwd)
+			m.setToast("No parked item matching " + q)
+			return m, nil
+		}
+		m.openParkedDrawer(snap.Task.Cwd)
+		return m, nil
+
+	case "rename":
+		if args != "" {
+			if err := m.mgr.RenameTask(m.activeTaskID, args); err != nil {
+				m.setToast(err.Error())
+			} else {
+				m.setToast("Renamed to " + args)
+			}
+			return m, nil
+		}
+		m.prevMode = modeChat
+		m.renameTaskID = m.activeTaskID
+		m.renameBuf = []rune(snap.Task.Name)
+		m.mode = modeRename
+		return m, nil
+
+	case "model":
+		if args != "" {
+			parts := strings.Fields(args)
+			modelArg := parts[0]
+			effortArg := ""
+			if len(parts) > 1 {
+				effortArg = parts[1]
+			}
+			prof := discover.ProfileFor(snap.Task.ActiveHarness)
+			normModel, normEffort := prof.NormalizeModelEffort(modelArg, effortArg)
+			if err := m.mgr.SetTaskModelEffort(m.activeTaskID, normModel, normEffort); err != nil {
+				m.setToast("Model error: " + err.Error())
+			} else {
+				bm, ef := prof.DisplayModelEffort(normModel, normEffort)
+				lbl := bm
+				if lbl == "" {
+					lbl = "default"
+				}
+				if ef != "" {
+					lbl += " · " + ef
+				}
+				m.setToast("Model set to " + lbl)
+			}
+			return m, nil
+		}
+		m.prevMode = modeChat
+		m.openModelModal(snap.Task)
+		return m, nil
+
+	case "switch":
+		if args != "" {
+			if h, ok := core.ParseHarness(strings.Fields(args)[0]); ok {
+				if err := m.mgr.SwitchHarness(m.activeTaskID, h); err != nil {
+					m.setToast("Switch error: " + err.Error())
+				} else {
+					m.setToast("Switched to " + string(h))
+				}
+				return m, nil
+			}
+		}
+		m.prevMode = modeChat
+		m.switchTaskID = m.activeTaskID
+		m.switchIdx = harnessIndex(snap.Task.ActiveHarness)
+		m.mode = modeSwitchHarness
+		return m, nil
+
+	case "permission", "permissions", "perms":
+		arg := strings.ToLower(strings.TrimSpace(args))
+		switch arg {
+		case "auto":
+			_ = m.mgr.SetPermissionMode(m.activeTaskID, core.PermAuto)
+			if m.mgr.ProviderPermissions(snap.Task.ActiveHarness).SideEffectGuard {
+				m.setToast("Permissions: auto-approve (safety guard on)")
+			} else {
+				m.setToast("Permissions: auto-approve (safety guard off)")
+			}
+			return m, nil
+		case "ask":
+			_ = m.mgr.SetPermissionMode(m.activeTaskID, core.PermAsk)
+			m.setToast("Permissions: ask before every tool")
+			return m, nil
+		default:
+			targetH := snap.Task.ActiveHarness
+			if h, ok := core.ParseHarness(arg); ok {
+				targetH = h
+			}
+			m.openPermissionsPanel(targetH)
+			return m, nil
+		}
+
+	case "diff":
+		return m, m.openDiffPanel(snap.Task.Cwd)
+
+	case "skills", "skill":
+		return m, m.openSkillsPanel(snap.Task.Cwd, args)
+
+	case "theme", "themes":
+		m.openThemePanel(args)
+		return m, nil
+
+	case "compact":
+		if err := m.mgr.CompactTask(m.activeTaskID, args); err != nil {
+			m.setToast("Compact error: " + err.Error())
+		} else {
+			m.scrollFromBottom = 0
+			m.setToast("Compacted context — fresh thread ready for your next prompt")
+		}
+		return m, nil
+
+	case "notify":
+		arg := strings.ToLower(strings.TrimSpace(args))
+		switch arg {
+		case "on", "true", "1":
+			m.notifyEnabled = true
+		case "off", "false", "0":
+			m.notifyEnabled = false
+		default:
+			m.notifyEnabled = !m.notifyEnabled
+		}
+		if m.notifyEnabled {
+			m.setToast("Unfocused alerts: on (notifies on finish & input prompts)")
+		} else {
+			m.setToast("Unfocused alerts: off")
+		}
+		return m, nil
+
+	case "auto":
+		_ = m.mgr.SetPermissionMode(m.activeTaskID, core.PermAuto)
+		if m.mgr.ProviderPermissions(snap.Task.ActiveHarness).SideEffectGuard {
+			m.setToast("Permissions: auto-approve (side-effect guard active)")
+		} else {
+			m.setToast("Permissions: auto-approve (safety guard off)")
+		}
+		return m, nil
+
+	case "ask":
+		_ = m.mgr.SetPermissionMode(m.activeTaskID, core.PermAsk)
+		m.setToast("Permissions: ask before every tool")
+		return m, nil
+
+	case "send":
+		parts := strings.SplitN(strings.TrimSpace(args), " ", 2)
+		if len(parts) < 2 || strings.TrimSpace(parts[1]) == "" {
+			m.setToast("Usage: /send <session-name> <message>")
+			return m, nil
+		}
+		target, ok := m.mgr.FindTaskByNameOrID(parts[0])
+		if !ok {
+			m.setToast("Session not found: " + parts[0])
+			return m, nil
+		}
+		fromName := snap.Task.Name
+		msgBody := strings.TrimSpace(parts[1])
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_, _, _ = m.mgr.SendAgentMessage(ctx, fromName, target.ID, msgBody, false)
+		}()
+		m.setToast(fmt.Sprintf("→ Sent to %s [%s]", target.Name, target.ActiveHarness))
+		return m, nil
+
+	case "sidebar":
+		m.showSidebar = !m.showSidebar
+		return m, nil
+
+	case "thinking":
+		m.showThinking = !m.showThinking
+		return m, nil
+
+	case "expand":
+		m.expandTools = !m.expandTools
+		return m, nil
+
+	case "history":
+		m.setToast("Reloading native history…")
+		return m, m.syncHistoryCmd(m.activeTaskID, true, true)
+
+	case "native":
+		return m, m.launchNativeCLI(m.activeTaskID)
+
+	case "cancel":
+		_ = m.mgr.CancelTurn(m.activeTaskID)
+		m.setToast("Cancelling turn…")
+		return m, nil
+
+	case "kill":
+		m.prevMode = modeChat
+		m.killParkedID = ""
+		m.killTaskID = m.activeTaskID
+		m.killTaskName = snap.Task.Name
+		m.mode = modeConfirmKill
+		return m, nil
+
+	case "quit":
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
+func questionKey(q core.InputQuestion) string {
+	if q.ID != "" {
+		return q.ID
+	}
+	return q.Question
+}
+
+func (m *Model) syncQuestionState(req *core.InputRequest) {
+	if req == nil {
+		return
+	}
+	if m.qReqID != req.ID {
+		m.qReqID = req.ID
+		m.qStepIdx = 0
+		m.qOptionIdx = 0
+		m.qAnswers = make(map[string]string)
+		m.qMultiSel = make(map[string]map[int]bool)
+	}
+	curQ := m.activeQuestion(req)
+	nOpts := min(9, len(curQ.Options))
+	if nOpts == 0 {
+		m.qOptionIdx = 0
+	} else if m.qOptionIdx < 0 || m.qOptionIdx >= nOpts {
+		m.qOptionIdx = 0
+	}
+}
+
+func (m *Model) restoreQuestionCursor(req *core.InputRequest) {
+	curQ := m.activeQuestion(req)
+	m.qOptionIdx = 0
+	if prev := m.qAnswers[questionKey(curQ)]; prev != "" {
+		for i, o := range curQ.Options {
+			if i >= 9 {
+				break
+			}
+			if o.Label == prev || o.ID == prev {
+				m.qOptionIdx = i
+				break
+			}
+		}
+	}
+}
+
+func (m *Model) toggleQuestionOption(q core.InputQuestion, idx int) {
+	if m.qMultiSel == nil {
+		m.qMultiSel = make(map[string]map[int]bool)
+	}
+	k := questionKey(q)
+	if m.qMultiSel[k] == nil {
+		m.qMultiSel[k] = make(map[int]bool)
+	}
+	m.qMultiSel[k][idx] = !m.qMultiSel[k][idx]
+}
+
+func (m *Model) selectedMultiAnswer(q core.InputQuestion) (string, string) {
+	k := questionKey(q)
+	sel := m.qMultiSel[k]
+	var ids, labels []string
+	for i, o := range q.Options {
+		if i >= 9 {
+			break
+		}
+		if sel[i] {
+			id := o.ID
+			if id == "" {
+				id = o.Label
+			}
+			ids = append(ids, id)
+			labels = append(labels, o.Label)
+		}
+	}
+	if len(labels) == 0 && m.qOptionIdx >= 0 && m.qOptionIdx < len(q.Options) {
+		o := q.Options[m.qOptionIdx]
+		return o.ID, o.Label
+	}
+	return strings.Join(ids, ", "), strings.Join(labels, ", ")
+}
+
+func (m *Model) activeQuestion(req *core.InputRequest) core.InputQuestion {
+	if len(req.Questions) > 0 {
+		idx := m.qStepIdx
+		if idx < 0 || idx >= len(req.Questions) {
+			idx = 0
+		}
+		return req.Questions[idx]
+	}
+	return core.InputQuestion{
+		ID:        "0",
+		Header:    req.Title,
+		Question:  req.Details,
+		Options:   req.Options,
+		AllowText: req.AllowTxt,
+	}
+}
+
+func (m *Model) submitQuestionAnswer(req *core.InputRequest, q core.InputQuestion, optID, answerText string) {
+	if m.qAnswers == nil {
+		m.qAnswers = make(map[string]string)
+	}
+	m.qAnswers[questionKey(q)] = answerText
+
+	total := len(req.Questions)
+	if total > 1 && m.qStepIdx < total-1 {
+		m.qStepIdx++
+		m.restoreQuestionCursor(req)
+		return
+	}
+
+	answersCopy := make(map[string]string, len(m.qAnswers))
+	for k, v := range m.qAnswers {
+		answersCopy[k] = v
+	}
+	m.qReqID = ""
+	m.qStepIdx = 0
+	m.qOptionIdx = 0
+	m.qAnswers = nil
+	m.qMultiSel = nil
+	m.qOptHits = nil
+
+	_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{
+		RequestID: req.ID,
+		Action:    "answer",
+		OptionID:  optID,
+		Text:      answerText,
+		Answers:   answersCopy,
+	})
+}
+
+func (m *Model) resetPromptHistory() {
+	m.histIdx = -1
+	m.histDraft = ""
+	m.histTaskID = ""
+}
+
+// navigatePromptHistory cycles up (-1) and down (+1) through user prompts scoped to the active session.
+func (m *Model) navigatePromptHistory(snap manager.TaskSnapshot, delta int) {
+	// Reset if the user switched sessions since last history navigation.
+	if m.histTaskID != "" && m.histTaskID != snap.Task.ID {
+		m.resetPromptHistory()
+	}
+
+	var prompts []string
+	for _, it := range snap.Timeline {
+		if it.Kind == "user" {
+			if txt := discover.CleanUserPrompt(it.Text); txt != "" {
+				prompts = append(prompts, txt)
+			}
+		}
+	}
+	if len(prompts) == 0 {
+		return
+	}
+
+	if delta < 0 { // Up: go older
+		if m.histIdx < 0 {
+			m.histDraft = string(m.inputRunes)
+			m.histTaskID = snap.Task.ID
+			m.histIdx = len(prompts) - 1
+		} else if m.histIdx > 0 {
+			m.histIdx--
+		}
+		m.inputRunes = []rune(prompts[m.histIdx])
+		m.inputPos = len(m.inputRunes)
+		m.slashHidden = true
+		return
+	}
+
+	// Down: go newer, or restore draft past the newest entry
+	if m.histIdx < 0 {
+		return
+	}
+	if m.histIdx < len(prompts)-1 {
+		m.histIdx++
+		m.inputRunes = []rune(prompts[m.histIdx])
+		m.inputPos = len(m.inputRunes)
+		m.slashHidden = true
+	} else {
+		draft := m.histDraft
+		m.resetPromptHistory()
+		m.inputRunes = []rune(draft)
+		m.inputPos = len(m.inputRunes)
+		m.slashHidden = false
+	}
+}
+
+func (m *Model) insertInputRune(r rune) {
+	m.inputRunes = append(m.inputRunes[:m.inputPos], append([]rune{r}, m.inputRunes[m.inputPos:]...)...)
+	m.inputPos++
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func (m *Model) moveWordLeft() {
+	i := m.inputPos
+	for i > 0 && !isWordRune(m.inputRunes[i-1]) {
+		i--
+	}
+	for i > 0 && isWordRune(m.inputRunes[i-1]) {
+		i--
+	}
+	m.inputPos = i
+}
+
+func (m *Model) moveWordRight() {
+	n := len(m.inputRunes)
+	i := m.inputPos
+	for i < n && !isWordRune(m.inputRunes[i]) {
+		i++
+	}
+	for i < n && isWordRune(m.inputRunes[i]) {
+		i++
+	}
+	m.inputPos = i
+}
+
+func (m *Model) deleteWordForward() {
+	n := len(m.inputRunes)
+	if m.inputPos >= n {
+		return
+	}
+	end := m.inputPos
+	for end < n && !isWordRune(m.inputRunes[end]) {
+		end++
+	}
+	for end < n && isWordRune(m.inputRunes[end]) {
+		end++
+	}
+	m.inputRunes = append(m.inputRunes[:m.inputPos], m.inputRunes[end:]...)
+}
+
+func (m *Model) deleteWordBackward() {
+	if m.inputPos == 0 {
+		return
+	}
+	i := m.inputPos - 1
+	for i > 0 && m.inputRunes[i] == ' ' {
+		i--
+	}
+	for i > 0 && m.inputRunes[i-1] != ' ' {
+		i--
+	}
+	m.inputRunes = append(m.inputRunes[:i], m.inputRunes[m.inputPos:]...)
+	m.inputPos = i
+}
+
+func (m *Model) jumpToNeedsInput() bool {
+	snaps := m.mgr.SortedSnapshots()
+	for _, s := range snaps {
+		if s.Task.State == core.StateNeedsInput && s.Task.ID != m.activeTaskID {
+			m.setActiveTask(s.Task.ID)
+			m.scrollFromBottom = 0
+			m.mode = modeChat
+			return true
+		}
+	}
+	for _, s := range snaps {
+		if s.Task.State == core.StateNeedsInput {
+			m.setActiveTask(s.Task.ID)
+			m.scrollFromBottom = 0
+			m.mode = modeChat
+			return true
+		}
+	}
+	return false
+}
+
+// --- Shortcuts help modal ---
+
+func (m *Model) updateHelp(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "up", "esc", "?", "q", "enter":
+		if m.prevMode == modeChat && m.activeTaskID != "" {
+			m.mode = modeChat
+		} else {
+			m.mode = modeCatalog
+		}
+	}
+	return m, nil
+}
+
+// --- New / Parallel / Delegate Parked inline panel ---
+
+func (m *Model) openNewTaskModal(parallel bool, parentID, fallbackCwd string) {
+	if m.mode == modeChat || m.mode == modeCatalog {
+		m.prevMode = m.mode
+	}
+	m.mode = modeNewTask
+	m.newIsParallel = parallel
+	m.newParentID = parentID
+	m.newParkedID = ""
+	m.newField = 0
+	m.newModelIdx = 0
+	m.newEffortIdx = 0
+	m.newName = nil
+
+	cwd := fallbackCwd
+	if parallel && parentID != "" {
+		if snap, ok := m.mgr.Snapshot(parentID); ok {
+			cwd = snap.Task.Cwd
+			m.newHarnessIdx = harnessIndex(snap.Task.ActiveHarness)
+		}
+	}
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	m.newCwd = []rune(cwd)
+	m.newWorktree = false
+	m.newCanWorktree = parallel && manager.IsGitRepo(cwd)
+}
+
+func (m *Model) openDelegateParked(p core.ParkedItem) {
+	if m.mode == modeChat || m.mode == modeCatalog {
+		m.prevMode = m.mode
+	}
+	m.mode = modeNewTask
+	m.newIsParallel = false
+	m.newParentID = ""
+	m.newParkedID = p.ID
+	m.newField = 0
+	m.newModelIdx = 0
+	m.newEffortIdx = 0
+	if p.SourceHarness != "" {
+		m.newHarnessIdx = harnessIndex(p.SourceHarness)
+	}
+	m.newName = []rune(p.Title)
+	cwd := p.Cwd
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	m.newCwd = []rune(cwd)
+	m.newWorktree = false
+	m.newCanWorktree = false
+}
+
+func (m *Model) currentModelOptions() []discover.ModelOption {
+	h := allHarnesses[m.newHarnessIdx]
+	pm, ok := m.providerModels[h]
+	if !ok || len(pm.Models) == 0 {
+		pm = discover.DefaultProviderModels(h)
+	}
+	return pm.Models
+}
+
+func (m *Model) currentSelectedModel() discover.ModelOption {
+	opts := m.currentModelOptions()
+	if m.newModelIdx >= len(opts) {
+		m.newModelIdx = 0
+	}
+	return opts[m.newModelIdx]
+}
+
+func defaultEffortIndex(mod discover.ModelOption) int {
+	if len(mod.Efforts) == 0 {
+		return 0
+	}
+	if mod.CombineEffort && mod.DefaultEffort != "" {
+		for i, e := range mod.Efforts {
+			if strings.EqualFold(e, mod.DefaultEffort) {
+				return i
+			}
+		}
+	}
+	return 0
+}
+
+func (m *Model) currentEffortOptions() []string {
+	mod := m.currentSelectedModel()
+	return mod.Efforts
+}
+
+func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	totalFields := 5
+	if m.newIsParallel && m.newCanWorktree {
+		totalFields = 6
+	}
+	hasEfforts := len(m.currentEffortOptions()) > 0
+	switch msg.String() {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "esc":
+		if m.prevMode == modeChat && m.activeTaskID != "" {
+			m.mode = modeChat
+		} else {
+			m.mode = modeCatalog
+		}
+		return m, nil
+	case "tab", "down":
+		m.newField = (m.newField + 1) % totalFields
+		if m.newField == 2 && !hasEfforts {
+			m.newField = 3
+		}
+		return m, nil
+	case "shift+tab":
+		m.newField = (m.newField + totalFields - 1) % totalFields
+		if m.newField == 2 && !hasEfforts {
+			m.newField = 1
+		}
+		return m, nil
+	case "up":
+		if m.newField > 0 {
+			m.newField--
+			if m.newField == 2 && !hasEfforts {
+				m.newField = 1
+			}
+			return m, nil
+		}
+		if m.prevMode == modeChat && m.activeTaskID != "" {
+			m.mode = modeChat
+		} else {
+			m.mode = modeCatalog
+		}
+		return m, nil
+	case "enter":
+		h := allHarnesses[m.newHarnessIdx]
+		mod := m.currentSelectedModel()
+		effs := m.currentEffortOptions()
+		rawEff := ""
+		if len(effs) > 0 {
+			if m.newEffortIdx >= len(effs) {
+				m.newEffortIdx = 0
+			}
+			rawEff = effs[m.newEffortIdx]
+		}
+		resolvedModel, effort := discover.ProfileFor(h).ResolveOption(mod, rawEff)
+		name := strings.TrimSpace(string(m.newName))
+		rawCwd := strings.TrimSpace(string(m.newCwd))
+		cwd := expandUserPath(rawCwd)
+		createdDir := false
+		if cwd != "" && !(m.newIsParallel && m.newParentID != "") {
+			if st, statErr := os.Stat(cwd); statErr != nil {
+				if errors.Is(statErr, os.ErrNotExist) {
+					if mkErr := os.MkdirAll(cwd, 0o755); mkErr != nil {
+						m.setToast("Create folder error: " + mkErr.Error())
+						return m, nil
+					}
+					createdDir = true
+				} else {
+					m.setToast("Dir error: " + statErr.Error())
+					return m, nil
+				}
+			} else if !st.IsDir() {
+				m.setToast("Dir error: path is a file, not a folder")
+				return m, nil
+			}
+		}
+		var (
+			task core.Task
+			err  error
+		)
+		if m.newParkedID != "" {
+			task, err = m.mgr.CreateTaskFromParked(m.newParkedID, name, h, cwd, resolvedModel, effort)
+			if err == nil {
+				m.newParkedID = ""
+				m.setToast("❖ Loaded parked discussion — send your direction to continue")
+			}
+		} else if m.newIsParallel && m.newParentID != "" {
+			if m.newWorktree && m.newCanWorktree {
+				label := name
+				if label == "" {
+					label = string(h)
+				}
+				wtPath, branch, wtErr := manager.CreateWorktree(cwd, label)
+				if wtErr != nil {
+					m.setToast("Worktree error: " + wtErr.Error())
+					return m, nil
+				}
+				task, err = m.mgr.SpawnParallelInDir(m.newParentID, name, h, wtPath, resolvedModel, effort)
+				if err == nil {
+					m.setToast("Created worktree " + branch)
+				}
+			} else {
+				task, err = m.mgr.SpawnParallelWithOptions(m.newParentID, name, h, resolvedModel, effort)
+			}
+		} else {
+			task, err = m.mgr.CreateTaskWithOptions(name, h, cwd, resolvedModel, effort)
+			if err == nil && createdDir {
+				m.setToast("Created folder " + shortenPath(cwd))
+			}
+		}
+		if err != nil {
+			m.setToast("Create error: " + err.Error())
+			return m, nil
+		}
+		if task.Cwd != "" {
+			m.catalogFolder = projectRootForTab(task.Cwd)
+			m.catalogFolderChosen = true
+		}
+		m.activeTaskID = task.ID
+		m.scrollFromBottom = 0
+		m.mode = modeChat
+		return m, m.ensureGitStatusCmd(task.Cwd)
+	}
+
+	switch m.newField {
+	case 0: // Harness
+		prev := m.newHarnessIdx
+		switch msg.String() {
+		case "left", "h":
+			m.newHarnessIdx = (m.newHarnessIdx + len(allHarnesses) - 1) % len(allHarnesses)
+		case "right", "l":
+			m.newHarnessIdx = (m.newHarnessIdx + 1) % len(allHarnesses)
+		case "1":
+			m.newHarnessIdx = 0
+		case "2":
+			m.newHarnessIdx = 1
+		case "3":
+			m.newHarnessIdx = 2
+		}
+		if m.newHarnessIdx != prev {
+			m.newModelIdx = 0
+			m.newEffortIdx = 0
+		}
+	case 1: // Model
+		opts := m.currentModelOptions()
+		switch msg.String() {
+		case "left", "h":
+			m.newModelIdx = (m.newModelIdx + len(opts) - 1) % len(opts)
+			m.newEffortIdx = defaultEffortIndex(opts[m.newModelIdx])
+		case "right", "l":
+			m.newModelIdx = (m.newModelIdx + 1) % len(opts)
+			m.newEffortIdx = defaultEffortIndex(opts[m.newModelIdx])
+		}
+	case 2: // Reasoning Effort
+		effs := m.currentEffortOptions()
+		if len(effs) > 0 {
+			switch msg.String() {
+			case "left", "h":
+				m.newEffortIdx = (m.newEffortIdx + len(effs) - 1) % len(effs)
+			case "right", "l":
+				m.newEffortIdx = (m.newEffortIdx + 1) % len(effs)
+			}
+		}
+	case 3: // Name
+		m.newName = editLineBuf(m.newName, msg)
+	case 4: // Dir
+		m.newCwd = editLineBuf(m.newCwd, msg)
+	case 5: // Isolated Git Worktree toggle (parallel sessions in git repos)
+		switch msg.String() {
+		case "left", "right", "h", "l", " ":
+			m.newWorktree = !m.newWorktree
+		}
+	}
+	return m, nil
+}
+
+// --- Rename modal ---
+
+func (m *Model) updateRename(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	retMode := modeCatalog
+	if m.prevMode == modeChat && m.activeTaskID != "" {
+		retMode = modeChat
+	}
+	switch msg.String() {
+	case "up", "esc":
+		m.mode = retMode
+		return m, nil
+	case "enter":
+		if err := m.mgr.RenameTask(m.renameTaskID, string(m.renameBuf)); err != nil {
+			m.setToast(err.Error())
+		}
+		m.mode = retMode
+		return m, nil
+	default:
+		m.renameBuf = editLineBuf(m.renameBuf, msg)
+	}
+	return m, nil
+}
+
+// --- Switch harness modal / inline panel ---
+
+func (m *Model) updateSwitchHarness(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "up", "k", "esc":
+		if m.prevMode == modeChat && m.activeTaskID != "" {
+			m.mode = modeChat
+		} else {
+			m.mode = modeCatalog
+		}
+		return m, nil
+	case "left", "h":
+		m.switchIdx = (m.switchIdx + len(allHarnesses) - 1) % len(allHarnesses)
+	case "right", "l":
+		m.switchIdx = (m.switchIdx + 1) % len(allHarnesses)
+	case "1":
+		m.switchIdx = 0
+	case "2":
+		m.switchIdx = 1
+	case "3":
+		m.switchIdx = 2
+	case "enter":
+		target := allHarnesses[m.switchIdx]
+		if err := m.mgr.SwitchHarness(m.switchTaskID, target); err != nil {
+			m.setToast("Switch error: " + err.Error())
+		} else {
+			m.activeTaskID = m.switchTaskID
+			m.scrollFromBottom = 0
+			m.setToast("Switched to " + string(target))
+		}
+		m.mode = modeChat
+	}
+	return m, nil
+}
+
+// --- Confirm kill modal ---
+
+func (m *Model) updateConfirmKill(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch strings.ToLower(msg.String()) {
+	case "y", "enter":
+		if m.killParkedID != "" {
+			isNote := false
+			if item, ok := m.mgr.GetParked(m.killParkedID); ok && item.Kind == "note" {
+				isNote = true
+			}
+			_ = m.mgr.DeleteParked(m.killParkedID)
+			if isNote {
+				m.setToast("Removed note " + m.killTaskName)
+			} else {
+				m.setToast("Removed parked discussion " + m.killTaskName)
+			}
+			m.killParkedID = ""
+			retParked := m.killReturnParked
+			m.killReturnParked = false
+			if retParked && m.activeTaskID != "" {
+				m.mode = modeParked
+			} else if m.prevMode == modeChat && m.activeTaskID != "" {
+				m.mode = modeChat
+			} else {
+				m.mode = modeCatalog
+			}
+			return m, nil
+		}
+		_ = m.mgr.KillTask(m.killTaskID)
+		if m.activeTaskID == m.killTaskID {
+			if snaps := m.mgr.SortedSnapshots(); len(snaps) > 0 {
+				m.activeTaskID = snaps[0].Task.ID
+			} else {
+				m.activeTaskID = ""
+			}
+		}
+		m.setToast("Killed session " + m.killTaskName)
+		m.mode = modeCatalog
+	case "n", "up", "esc":
+		m.killParkedID = ""
+		retParked := m.killReturnParked
+		m.killReturnParked = false
+		if retParked && m.activeTaskID != "" {
+			m.mode = modeParked
+		} else if m.prevMode == modeChat && m.activeTaskID != "" {
+			m.mode = modeChat
+		} else {
+			m.mode = modeCatalog
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) launchNativeCLI(taskID string) tea.Cmd {
+	m.clearHover()
+	h, sid, cwd, err := m.mgr.DetachForNative(taskID)
+	if err != nil {
+		m.setToast("Native CLI error: " + err.Error())
+		return nil
+	}
+	cmd, err := adapter.NativeResumeCommand(h, sid, cwd)
+	if err != nil {
+		m.setToast("Native CLI error: " + err.Error())
+		return nil
+	}
+	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+		return nativeExitMsg{err: err}
+	})
+}
+
+func (m *Model) setPointerHover(active bool) {
+	if m.hoverPointer == active {
+		return
+	}
+	m.hoverPointer = active
+	if active {
+		writePointerShape("pointer")
+	} else {
+		writePointerShape("")
+	}
+}
+
+func (m *Model) clearHover() {
+	m.hoverLinkURL = ""
+	m.hoverLinkX = -1
+	m.hoverLinkY = -1
+	m.setPointerHover(false)
+}
+
+func (m *Model) updateMouseHover(x, y int) {
+	wantPointer := false
+	hoverURL := ""
+
+	// 1. Check rendered OSC 8 hyperlink under the pointer (works in both Catalog Peek and Chat).
+	if y >= 0 && y < len(m.lastFrameLines) {
+		if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[y], x); ok {
+			wantPointer = true
+			hoverURL = linkURL
+		}
+	}
+
+	// 2. Check clickable TUI controls (Catalog folder tabs, Chat question options, floating sidebar).
+	if !wantPointer {
+		switch m.mode {
+		case modeCatalog:
+			if y == 1 {
+				for _, hit := range m.folderTabHits {
+					if x >= hit.xStart && x <= hit.xEnd {
+						wantPointer = true
+						break
+					}
+				}
+			}
+		case modeChat, modeParked:
+			if m.sidebarActive() && x >= m.sidebarX && x <= m.sidebarEndX && y >= m.sidebarTopY && y <= m.sidebarEndY {
+				for _, hit := range m.sidebarRows {
+					if y >= hit.yStart && y <= hit.yEnd {
+						wantPointer = true
+						break
+					}
+				}
+				if !wantPointer && m.draftFloatEndY >= m.draftFloatTopY && y >= m.draftFloatTopY && y <= m.draftFloatEndY {
+					wantPointer = true
+				}
+				if !wantPointer {
+					for _, hit := range m.notesFloatRows {
+						if y >= hit.yStart && y <= hit.yEnd {
+							wantPointer = true
+							break
+						}
+					}
+				}
+			} else if m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX && x >= m.tipX && x <= m.tipEndX && y >= m.tipTopY && y <= m.tipEndY {
+				wantPointer = true
+			} else if m.mode == modeChat {
+				if m.draftLineY >= 0 && y == m.draftLineY {
+					wantPointer = true
+				}
+				if !wantPointer && m.dockEndY >= m.dockTopY && y >= m.dockTopY && y <= m.dockEndY {
+					wantPointer = true
+				}
+				for _, hit := range m.qOptHits {
+					if y >= hit.yStart && y <= hit.yEnd {
+						wantPointer = true
+						break
+					}
+				}
+			}
+		}
+	}
+
+	if hoverURL != "" {
+		m.hoverLinkURL = hoverURL
+		m.hoverLinkX = x
+		m.hoverLinkY = y
+	} else {
+		m.hoverLinkURL = ""
+		m.hoverLinkX = -1
+		m.hoverLinkY = -1
+	}
+	m.setPointerHover(wantPointer)
+}
+
+// --- Rendering ---
+
+func (m *Model) View() string {
+	if m.width <= 0 || m.height <= 0 {
+		return ""
+	}
+	var out string
+	switch m.mode {
+	case modeCatalog:
+		out = m.viewCatalog()
+	case modeChat:
+		out = m.viewChat()
+	default:
+		// All secondary actions (new, model, switch, rename, kill, help, parked) render
+		// as borderless inline panels below the active view (no centered popups).
+		if m.prevMode == modeChat && m.activeTaskID != "" {
+			out = m.viewChat()
+		} else {
+			out = m.viewCatalog()
+		}
+	}
+	lines := strings.Split(out, "\n")
+	if m.hoverLinkURL != "" && m.hoverLinkY >= 0 && m.hoverLinkY < len(lines) {
+		if u, ok := extractOSC8LinkAt(lines[m.hoverLinkY], m.hoverLinkX); ok && u == m.hoverLinkURL {
+			lines[m.hoverLinkY] = highlightOSC8LinkAt(lines[m.hoverLinkY], m.hoverLinkX)
+			out = strings.Join(lines, "\n")
+		}
+	}
+	m.lastFrameLines = lines
+	return out
+}
+
+func (m *Model) viewCatalog() string {
+	spin := spinnerFrames[m.spinnerIdx]
+	groupMode := catalogGroupOrder[m.catalogGroupIdx%len(catalogGroupOrder)]
+	tabs, groups, flat := m.buildCatalog()
+
+	yourTurnCount := 0
+	workingCount := 0
+	for _, g := range groups {
+		if g.Kind == "your_turn" {
+			yourTurnCount = len(g.Entries)
+		} else if g.Kind == "working" {
+			workingCount = len(g.Entries)
+		}
+	}
+
+	var rightParts []string
+	if yourTurnCount > 0 {
+		rightParts = append(rightParts, styleWarnBadge.Render(fmt.Sprintf("▲ %d your turn", yourTurnCount)))
+	}
+	if workingCount > 0 {
+		rightParts = append(rightParts, styleRunBadge.Render(fmt.Sprintf("%s %d working", spin, workingCount)))
+	}
+	if m.catalogLoading {
+		rightParts = append(rightParts, styleRunBadge.Render(spin+" scanning…"))
+	} else {
+		meta := fmt.Sprintf("by:%s · %d", groupMode, len(flat))
+		if m.catalogFilterH != "" {
+			meta = fmt.Sprintf("by:%s · %s · %d", groupMode, m.catalogFilterH, len(flat))
+		}
+		rightParts = append(rightParts, styleMuted.Render(meta))
+	}
+
+	leftHead := " " + renderBrandTitle()
+	rightHead := strings.Join(rightParts, styleDim.Render(" · ")) + " "
+	gap := max(1, m.width-lipgloss.Width(leftHead)-lipgloss.Width(rightHead))
+	header := leftHead + strings.Repeat(" ", gap) + rightHead
+	if lipgloss.Width(header) > m.width {
+		header = leftHead
+	}
+
+	folderBar := m.renderFolderBar(tabs, m.width, spin)
+	listW := m.catalogListWidth()
+	peekOn := m.peekActive()
+	peekW := 0
+	if peekOn {
+		peekW = m.width - listW - 1
+	}
+
+	topDivStyle := styleDivider
+	if m.catalogFolderFocus {
+		topDivStyle = styleRunBadge
+	}
+	topDivider := topDivStyle.Render(strings.Repeat("─", m.width))
+	bottomDivider := styleDivider.Render(strings.Repeat("─", m.width))
+	if peekOn {
+		topDivider = topDivStyle.Render(strings.Repeat("─", listW) + "┬" + strings.Repeat("─", peekW))
+		bottomDivider = styleDivider.Render(strings.Repeat("─", listW) + "┴" + strings.Repeat("─", peekW))
+	}
+
+	var footerLines []string
+	if inlineLines := m.renderActiveInlinePanel(m.width); len(inlineLines) > 0 {
+		footerLines = append([]string{bottomDivider}, inlineLines...)
+	} else if m.catalogFolderFocus {
+		var hintStr string
+		if len(m.catalogFolderQuery) > 0 {
+			hintStr = styleKeyHint.Render("←/→") + styleMuted.Render(" pick folder  ") +
+				styleKeyHint.Render("Backspace") + styleMuted.Render(" edit  ") +
+				styleKeyHint.Render("*") + styleMuted.Render(" pin  ") +
+				styleKeyHint.Render("↓/Enter") + styleMuted.Render(" sessions  ") +
+				styleKeyHint.Render("Esc") + styleMuted.Render(" clear")
+		} else {
+			hintStr = styleKeyHint.Render("←/→") + styleMuted.Render(" pick folder  ") +
+				styleKeyHint.Render("type") + styleMuted.Render(" filter  ") +
+				styleKeyHint.Render("*") + styleMuted.Render(" pin  ") +
+				styleKeyHint.Render("↓/Enter") + styleMuted.Render(" sessions  ") +
+				styleKeyHint.Render("0") + styleMuted.Render(" all")
+		}
+		footerLines = []string{
+			bottomDivider,
+			" " + truncateStyledHints(m.width-2, hintStr),
+			"",
+		}
+	} else {
+		footerLines = []string{
+			bottomDivider,
+			" " + truncateStyledHints(m.width-2,
+				styleKeyHint.Render("←/↑")+styleMuted.Render(" folders  ")+
+					styleKeyHint.Render("Tab")+styleMuted.Render(" next  ")+
+					styleKeyHint.Render("Enter")+styleMuted.Render(" open  ")+
+					styleKeyHint.Render("Space")+styleMuted.Render(" seen  ")+
+					styleKeyHint.Render("*")+styleMuted.Render(" pin  ")+
+					styleKeyHint.Render("n")+styleMuted.Render(" new  ")+
+					styleKeyHint.Render("g")+styleMuted.Render(" group  ")+
+					styleKeyHint.Render("/")+styleMuted.Render(" search  ")+
+					styleKeyHint.Render("Ctrl+O")+styleMuted.Render(" native  ")+
+					styleKeyHint.Render("u")+styleMuted.Render(" usage  ")+
+					styleKeyHint.Render("v")+styleMuted.Render(" peek  ")+
+					styleKeyHint.Render("?")+styleMuted.Render(" keys"),
+			),
+			"",
+		}
+	}
+
+	bodyBudget := max(1, m.height-3-len(footerLines))
+	var leftBody []string
+	if m.catalogLoading {
+		leftBody = append(leftBody, m.renderScanBanner(spin, listW))
+	}
+	if m.catalogSearchMode || len(m.catalogQuery) > 0 {
+		qStr := styleText.Render(string(m.catalogQuery))
+		if m.catalogSearchMode {
+			qStr += m.endCursor()
+		}
+		leftBody = append(leftBody, "  "+stylePromptCaret.Render("/ ")+qStr)
+	}
+
+	var selectedEntry *catalogEntry
+	if len(flat) > 0 {
+		cur := m.catalogCursor
+		if cur >= len(flat) {
+			cur = len(flat) - 1
+		}
+		if cur < 0 {
+			cur = 0
+		}
+		eCopy := flat[cur]
+		selectedEntry = &eCopy
+	}
+
+	switch {
+	case m.catalogImporting:
+		leftBody = append(leftBody, "", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Attaching session & loading recent history…")))
+	case len(flat) == 0 && m.catalogLoading:
+		leftBody = append(leftBody, "", "  "+styleDim.Render("Waiting for first provider to respond…"))
+	case len(flat) == 0:
+		leftBody = append(leftBody, "", "  "+styleMuted.Render("No matching sessions. Press [n] new or [0] all folders."))
+	default:
+		type cRow struct{ text string }
+		var rows []cRow
+		selectedEndLine := 0
+		flatIdx := 0
+
+		for _, g := range groups {
+			rows = append(rows, cRow{text: ""})
+			if g.Kind == "load_more" {
+				for _, e := range g.Entries {
+					isSel := flatIdx == m.catalogCursor && !m.catalogFolderFocus
+					rowLines := m.renderCatalogRowLines(e, isSel, spin, g.Kind, listW)
+					for _, rl := range rowLines {
+						rows = append(rows, cRow{text: rl})
+					}
+					if isSel {
+						selectedEndLine = len(rows) - 1
+					}
+					flatIdx++
+				}
+				continue
+			}
+			var head string
+			switch g.Kind {
+			case "your_turn":
+				head = fmt.Sprintf("  %s %s", styleWarnBadge.Render(g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
+			case "working":
+				head = fmt.Sprintf("  %s %s", styleRunBadge.Render(spin+" "+g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
+			case "parked", "notes":
+				head = fmt.Sprintf("  %s %s", styleSectionHead.Render(g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
+			case "provider":
+				head = fmt.Sprintf("  %s %s", harnessStyle(core.Harness(g.Label)).Render(strings.ToUpper(g.Label)), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
+			case "folder":
+				lbl := g.Label
+				if lbl != "(no folder)" {
+					lbl = truncateLeft(shortenPath(lbl), max(12, listW-12))
+				}
+				head = fmt.Sprintf("  %s %s", styleSectionHead.Render(lbl), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
+			default:
+				head = fmt.Sprintf("  %s %s", styleSectionHead.Render(strings.ToUpper(g.Label)), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
+			}
+			rows = append(rows, cRow{text: head})
+
+			for _, e := range g.Entries {
+				isSel := flatIdx == m.catalogCursor && !m.catalogFolderFocus
+				rowLines := m.renderCatalogRowLines(e, isSel, spin, g.Kind, listW)
+				for _, rl := range rowLines {
+					rows = append(rows, cRow{text: rl})
+				}
+				if isSel {
+					selectedEndLine = len(rows) - 1
+				}
+				flatIdx++
+			}
+		}
+
+		for _, h := range allHarnesses {
+			if errMsg, ok := m.discoverRes.Errors[h]; ok && errMsg != "" {
+				rows = append(rows, cRow{text: ""})
+				rows = append(rows, cRow{text: "  " + styleDim.Render(fmt.Sprintf("(%s scan note: %s)", h, truncateDisplay(errMsg, max(16, listW-22))))})
+			}
+		}
+
+		budget := max(1, bodyBudget-len(leftBody))
+		if m.toast != "" {
+			budget = max(1, budget-2)
+		}
+		start := 0
+		if selectedEndLine >= budget {
+			start = selectedEndLine - budget + 2
+		}
+		if start+budget > len(rows) {
+			start = max(0, len(rows)-budget)
+		}
+		end := min(len(rows), start+budget)
+		for _, r := range rows[start:end] {
+			leftBody = append(leftBody, r.text)
+		}
+	}
+
+	if m.toast != "" {
+		leftBody = append(leftBody, "", "  "+styleWarnBadge.Render(truncateDisplay(m.toast, max(10, listW-4))))
+	}
+	if len(leftBody) > bodyBudget {
+		leftBody = leftBody[:bodyBudget]
+	}
+	for len(leftBody) < bodyBudget {
+		leftBody = append(leftBody, "")
+	}
+
+	var body []string
+	if peekOn {
+		rightBody := m.renderPeekPane(selectedEntry, peekW, bodyBudget, spin)
+		vBar := styleDivider.Render("│")
+		body = make([]string, bodyBudget)
+		for i := 0; i < bodyBudget; i++ {
+			body[i] = padStyledWidth(leftBody[i], listW) + vBar + rightBody[i]
+		}
+	} else {
+		body = leftBody
+	}
+
+	out := make([]string, 0, m.height)
+	out = append(out, header, folderBar, topDivider)
+	out = append(out, body...)
+	out = append(out, footerLines...)
+	if len(out) > m.height {
+		out = out[:m.height]
+	}
+	return strings.Join(out, "\n")
+}
+
+func (m *Model) renderScanBanner(spin string, maxW int) string {
+	// Smooth bouncing progress bar (width 8) driven by spinnerIdx.
+	const barLen = 8
+	cycle := (barLen - 1) * 2
+	pos := m.spinnerIdx % cycle
+	if pos >= barLen {
+		pos = cycle - pos
+	}
+	var bar strings.Builder
+	for i := 0; i < barLen; i++ {
+		if i == pos {
+			bar.WriteString(styleRunBadge.Render("●"))
+		} else {
+			bar.WriteString(styleDivider.Render("─"))
+		}
+	}
+
+	var provs []string
+	for _, h := range allHarnesses {
+		switch {
+		case m.loadingProvs[h]:
+			provs = append(provs, styleRunBadge.Render(spin)+" "+styleMuted.Render(string(h)))
+		case m.discoverRes.Errors[h] != "":
+			provs = append(provs, styleDim.Render("· "+string(h)))
+		default:
+			provs = append(provs, styleToolOK.Render("✓")+" "+harnessStyle(h).Render(string(h))+styleDim.Render(fmt.Sprintf("(%d)", len(m.provSessions[h]))))
+		}
+	}
+
+	line := fmt.Sprintf("  %s %s   %s   %s",
+		styleRunBadge.Render(spin),
+		styleMuted.Render("Scanning"),
+		bar.String(),
+		strings.Join(provs, "  "),
+	)
+	if lipgloss.Width(line) > maxW {
+		return fmt.Sprintf("  %s %s  %s", styleRunBadge.Render(spin), styleMuted.Render("Scanning"), bar.String())
+	}
+	return line
+}
+
+func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string, groupKind string, rowWidth int) []string {
+	bg := func(st lipgloss.Style) lipgloss.Style {
+		if selected {
+			return st.Background(colorSelectBg)
+		}
+		return st
+	}
+	sp := func(n int) string {
+		if n <= 0 {
+			return ""
+		}
+		s := strings.Repeat(" ", n)
+		if selected {
+			return bg(lipgloss.NewStyle()).Render(s)
+		}
+		return s
+	}
+
+	bar := sp(1)
+	if selected {
+		bar = bg(styleSelectBar).Render("▌")
+	}
+
+	// Interactive "Load N older sessions (>3d)" / "Hide older sessions (>3d)" footer row.
+	if e.LoadMoreOlder != 0 {
+		arrow := "▸"
+		if e.LoadMoreOlder < 0 {
+			arrow = "▾"
+		}
+		lblStyle := styleMuted
+		if selected {
+			lblStyle = styleSelectName
+		}
+		hint := " (Enter · m)"
+		maxLbl := max(10, rowWidth-lipgloss.Width(hint)-8)
+		row := sp(1) + bar + sp(1) + bg(styleRunBadge).Render(arrow) + sp(1) + bg(lblStyle).Render(truncateDisplay(e.Title, maxLbl)) + bg(styleDim).Render(hint)
+		if rem := rowWidth - lipgloss.Width(row); rem > 0 {
+			row += sp(rem)
+		}
+		return []string{row}
+	}
+
+	// Expressive inbox glyph: ❖ parked, ▲ approval, ★ pinned, ? asked question, ● unread, ⠋ working, ○ idle.
+	var glyph string
+	switch {
+	case e.Parked != nil:
+		glyph = bg(styleRunBadge).Render(parkedItemGlyph(*e.Parked))
+	case e.Status == core.StateNeedsInput:
+		glyph = bg(styleWarnBadge).Render("▲")
+	case e.Working:
+		glyph = bg(styleRunBadge).Render(spin)
+	case e.Pinned:
+		glyph = bg(styleWarnBadge).Render("★")
+	case e.NeedsReply:
+		glyph = bg(styleWarnBadge).Render("?")
+	case e.Unread:
+		glyph = bg(styleWarnBadge).Render("●")
+	case e.Status == core.StateError:
+		glyph = bg(styleErrBadge).Render("✗")
+	default:
+		if selected {
+			glyph = bg(styleMuted).Render("○")
+		} else {
+			glyph = styleIdleBadge.Render("○")
+		}
+	}
+
+	hShort := shortHarnessTag(e.Harness)
+	hTag := bg(harnessStyle(e.Harness)).Render(hShort)
+
+	ageStr := fmt.Sprintf("%4s", relativeAge(e.UpdatedAt))
+	ageStyle := styleMuted
+	if selected {
+		ageStyle = styleText
+	}
+	age := bg(ageStyle).Render(ageStr)
+	tag := ""
+	if rowWidth >= 78 {
+		tag = sp(6)
+		if e.TaskID != "" && e.TaskID == m.activeTaskID {
+			tag = bg(styleRunBadge).Render("open") + sp(2)
+		}
+	}
+	right := tag + age + sp(1)
+	rightW := lipgloss.Width(right)
+
+	showHarness := groupKind != "provider"
+	showFolder := (m.catalogFolder == "" || m.catalogFolder == catalogTabNotes || len(m.catalogQuery) > 0 || (e.Parked != nil && otherProjectTag(e.Cwd, m.catalogFolder) != "")) && groupKind != "folder" && rowWidth >= 68
+
+	titleMax := 28
+	switch {
+	case rowWidth < 66:
+		titleMax = max(14, rowWidth-rightW-14)
+	case rowWidth < 90:
+		titleMax = 24
+	case rowWidth >= 135:
+		titleMax = 42
+	}
+	rawTitle := padRightDisplay(e.Title, titleMax)
+	titleStyled := bg(styleText).Render(rawTitle)
+	if selected {
+		titleStyled = bg(styleSelectName).Render(rawTitle)
+	}
+
+	prefixW := 1 + 1 + 1 + 1 + 1 + titleMax + 2
+	if showHarness {
+		prefixW += lipgloss.Width(hShort) + 2
+	}
+	avail := max(0, rowWidth-prefixW-rightW-1)
+
+	detailDim := styleDim
+	if selected {
+		detailDim = styleMuted
+	}
+	var detail string
+	if showFolder && avail >= 8 {
+		folder := shortenPath(e.Cwd)
+		if folder != "" {
+			detail = bg(detailDim).Render(truncateLeft(folder, avail))
+		}
+	}
+
+	var left string
+	if showHarness && detail != "" {
+		left = sp(1) + bar + sp(1) + glyph + sp(1) + titleStyled + sp(2) + hTag + sp(2) + detail
+	} else if showHarness {
+		left = sp(1) + bar + sp(1) + glyph + sp(1) + titleStyled + sp(2) + hTag
+	} else if detail != "" {
+		left = sp(1) + bar + sp(1) + glyph + sp(1) + titleStyled + sp(2) + detail
+	} else {
+		left = sp(1) + bar + sp(1) + glyph + sp(1) + titleStyled
+	}
+
+	row1 := left
+	if gap := rowWidth - lipgloss.Width(left) - rightW; gap >= 1 {
+		row1 = left + sp(gap) + right
+	}
+
+	// For YOUR TURN, WORKING, PARKED, and NOTES items, render a crisp 1-line summary subtitle right underneath!
+	if groupKind == "your_turn" || groupKind == "working" || groupKind == "parked" || groupKind == "notes" {
+		sub := strings.TrimSpace(e.Summary)
+		if sub == "" && e.Working {
+			sub = e.Activity
+		}
+		if e.Working && sub != "" {
+			sub = formatCompactActivity(sub)
+		}
+		if sub == "" && e.Unread {
+			sub = "Finished while you were away"
+		}
+		if sub != "" {
+			subStyle := styleDim
+			if e.Working {
+				subStyle = styleRunBadge
+			} else if e.Status == core.StateNeedsInput || e.NeedsReply {
+				subStyle = styleMuted
+			}
+			if selected {
+				subStyle = styleMuted
+				if e.Working {
+					subStyle = styleRunBadge
+				}
+			}
+			draftPreview := strings.Join(strings.Fields(e.Draft), " ")
+			maxSub := max(12, rowWidth-8)
+			var draftSuffix string
+			if draftPreview != "" && rowWidth >= 48 {
+				subCap := min(maxSub/2, lipgloss.Width(sub))
+				if subCap < 10 {
+					subCap = min(maxSub, 10)
+				}
+				subText := truncateDisplay(sub, subCap)
+				remForDraft := maxSub - lipgloss.Width(subText) - lipgloss.Width(" · ✎ Draft: ")
+				if remForDraft >= 8 {
+					draftSuffix = bg(styleDim).Render(" · ") + bg(styleWarnBadge).Render("✎ Draft:") + sp(1) + bg(styleMuted).Render(truncateDisplay(draftPreview, remForDraft))
+					sub = subText
+				} else if maxSub-lipgloss.Width(subText) >= 5 {
+					draftSuffix = bg(styleDim).Render(" · ") + bg(styleWarnBadge).Render("✎")
+					sub = subText
+				}
+			}
+			subText := truncateDisplay(sub, maxSub)
+			row2 := sp(1) + bar + sp(3) + bg(subStyle).Render(subText) + draftSuffix
+			if rem := rowWidth - lipgloss.Width(row2); rem > 0 {
+				row2 += sp(rem)
+			}
+			return []string{row1, row2}
+		}
+	}
+
+	if strings.TrimSpace(e.Draft) != "" {
+		preview := strings.Join(strings.Fields(e.Draft), " ")
+		prefix := bg(styleWarnBadge).Render("✎ Draft:") + sp(1)
+		maxPrev := max(10, rowWidth-8-lipgloss.Width("✎ Draft: "))
+		row2 := sp(1) + bar + sp(3) + prefix + bg(styleMuted).Render(truncateDisplay(preview, maxPrev))
+		if rem := rowWidth - lipgloss.Width(row2); rem > 0 {
+			row2 += sp(rem)
+		}
+		return []string{row1, row2}
+	}
+
+	return []string{row1}
+}
+
+func (m *Model) cycleActiveSession(delta int) {
+	ordered := m.orderedSidebarSnapshots()
+	if len(ordered) <= 1 {
+		return
+	}
+	cur := 0
+	for i, it := range ordered {
+		if it.snap.Task.ID == m.activeTaskID {
+			cur = i
+			break
+		}
+	}
+	next := (cur + delta + len(ordered)) % len(ordered)
+	nextSnap := ordered[next].snap
+	m.setActiveTask(nextSnap.Task.ID)
+	m.scrollFromBottom = 0
+	// Mark newly focused session as seen so its unread/question badge clears cleanly.
+	key := sessionKeyFor(nextSnap.Task.ActiveHarness, nextSnap.NativeID, nextSnap.Task.ID)
+	seenAt := time.Now()
+	if nextSnap.LastMessageAt.After(seenAt) {
+		seenAt = nextSnap.LastMessageAt
+	}
+	m.mgr.MarkSessionSeen(key, seenAt)
+}
+
+// sessionUnreadOrQuestion reports whether an idle non-active session finished with an
+// unread reply (●) or asked a question waiting for the user (?), matching Catalog's inbox rules.
+func (m *Model) sessionUnreadOrQuestion(s manager.TaskSnapshot) (unread bool, needsReply bool) {
+	if s.Task.ID == m.activeTaskID || s.Task.State != core.StateIdle {
+		return false, false
+	}
+	if countRunningSubagents(s.Subagents) > 0 || len(s.BgTasks) > 0 {
+		return false, false
+	}
+	// Empty sessions with zero messages haven't finished a turn yet — don't mark them unread.
+	if s.LastMessageAt.IsZero() && len(s.Timeline) == 0 && !s.NeedsReply && s.Summary == "" {
+		return false, false
+	}
+	ts := s.LastMessageAt
+	if ts.IsZero() {
+		ts = s.Task.UpdatedAt
+	}
+	if ts.IsZero() {
+		return false, false
+	}
+	key := sessionKeyFor(s.Task.ActiveHarness, s.NativeID, s.Task.ID)
+	meta := m.mgr.SessionMeta(key)
+	if !meta.LastSeenAt.IsZero() && !ts.After(meta.LastSeenAt.Add(time.Second)) {
+		return false, false
+	}
+	needsReply = s.NeedsReply
+	if cached, ok := m.peekCache[key]; ok && cached.NeedsReply {
+		needsReply = true
+	}
+	if meta.LastSeenAt.IsZero() {
+		if time.Since(ts) > 24*time.Hour {
+			needsReply = false
+		}
+		unread = time.Since(ts) <= 2*time.Hour
+	} else {
+		unread = true
+	}
+	return unread, needsReply
+}
+
+type sidebarItem struct {
+	snap         manager.TaskSnapshot
+	depth        int
+	otherProject bool
+}
+
+// orderedSidebarSnapshots arranges current-folder tasks first (with child sessions indented
+// under their parent), followed by any actively running or waiting sessions from other folders
+// so live cross-repo work never disappears while you chat.
+func (m *Model) orderedSidebarSnapshots() []sidebarItem {
+	allSnaps := m.mgr.SortedSnapshots()
+	activeRoot := ""
+	for _, s := range allSnaps {
+		if s.Task.ID == m.activeTaskID {
+			activeRoot = projectRootForTab(s.Task.Cwd)
+			break
+		}
+	}
+	var snaps []manager.TaskSnapshot
+	var otherActive []manager.TaskSnapshot
+	if activeRoot == "" {
+		snaps = allSnaps
+	} else {
+		for _, s := range allSnaps {
+			if projectRootForTab(s.Task.Cwd) == activeRoot {
+				snaps = append(snaps, s)
+				continue
+			}
+			// Surface cross-project sessions that are actively working or waiting on you.
+			isLiveOrWaiting := s.Task.State == core.StateRunning ||
+				s.Task.State == core.StateNeedsInput ||
+				s.Task.State == core.StateError ||
+				countRunningSubagents(s.Subagents) > 0 ||
+				len(s.BgTasks) > 0
+			if !isLiveOrWaiting {
+				if u, q := m.sessionUnreadOrQuestion(s); u || q {
+					isLiveOrWaiting = true
+				}
+			}
+			if isLiveOrWaiting {
+				otherActive = append(otherActive, s)
+			}
+		}
+	}
+
+	byID := make(map[string]manager.TaskSnapshot, len(snaps))
+	children := make(map[string][]manager.TaskSnapshot)
+	for _, s := range snaps {
+		byID[s.Task.ID] = s
+	}
+	var roots []manager.TaskSnapshot
+	for _, s := range snaps {
+		if s.Task.ParentTaskID != "" {
+			if _, hasParent := byID[s.Task.ParentTaskID]; hasParent {
+				children[s.Task.ParentTaskID] = append(children[s.Task.ParentTaskID], s)
+				continue
+			}
+		}
+		roots = append(roots, s)
+	}
+	var out []sidebarItem
+	var walk func(s manager.TaskSnapshot, depth int)
+	walk = func(s manager.TaskSnapshot, depth int) {
+		out = append(out, sidebarItem{snap: s, depth: depth})
+		for _, ch := range children[s.Task.ID] {
+			walk(ch, min(depth+1, 2))
+		}
+	}
+	for _, r := range roots {
+		walk(r, 0)
+	}
+	for _, s := range otherActive {
+		out = append(out, sidebarItem{snap: s, depth: 0, otherProject: true})
+	}
+	return out
+}
+
+func (m *Model) sidebarActive() bool {
+	return m.showSidebar && m.width >= 76 && m.height >= 12
+}
+
+func (m *Model) sidebarWidth() int {
+	if !m.sidebarActive() {
+		return 0
+	}
+	return m.floatingBoxWidth()
+}
+
+func (m *Model) viewChat() string {
+	snap, ok := m.mgr.Snapshot(m.activeTaskID)
+	if !ok {
+		return m.viewCatalog()
+	}
+
+	spin := spinnerFrames[m.spinnerIdx]
+	mainLines := m.renderChatMainPane(snap, m.width, spin)
+
+	floatW := m.floatingBoxWidth()
+	m.tipX, m.tipEndX, m.tipTopY, m.tipEndY = 0, -1, 0, -1
+	if !m.sidebarActive() || floatW == 0 {
+		m.sidebarRows = nil
+		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
+		m.notesFloatRows = nil
+		return strings.Join(mainLines, "\n")
+	}
+
+	// Unified top-right floating window (Sessions on top + hairline divider + Parked & Notes below),
+	// anchored below the top divider (topY = 2) and strictly above the bottom composer.
+	const topY = 2
+	floatX := max(1, m.width-floatW-1)
+	overlayLimitY := m.chatComposerTopY - 1
+	if overlayLimitY <= 0 || overlayLimitY > len(mainLines)-4 {
+		overlayLimitY = len(mainLines) - 4
+	}
+	availOverlay := overlayLimitY - topY + 1
+	maxInner := min(m.height-8, availOverlay-2)
+	if maxInner < 1 {
+		m.sidebarRows = nil
+		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
+		m.notesFloatRows = nil
+		return strings.Join(mainLines, "\n")
+	}
+
+	floatLines := m.renderFloatingSidePanel(snap.Task.Cwd, floatW, maxInner, topY, spin)
+	if len(floatLines) > 0 {
+		m.sidebarX = floatX
+		m.sidebarEndX = floatX + floatW - 1
+		m.sidebarTopY = topY
+		rendered := 0
+		for i, boxLine := range floatLines {
+			y := topY + i
+			if y > overlayLimitY {
+				break
+			}
+			mainLines[y] = overlayRightBox(mainLines[y], floatX, boxLine, m.width)
+			rendered++
+		}
+		if rendered > 0 {
+			m.sidebarEndY = topY + rendered - 1
+		} else {
+			m.sidebarRows = nil
+			m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
+			m.notesFloatRows = nil
+		}
+	} else {
+		m.sidebarRows = nil
+		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
+		m.notesFloatRows = nil
+		m.draftFloatTopY, m.draftFloatEndY = 0, -1
+	}
+
+	// Render subtle random tip card directly below the top-right floating window when
+	// there is comfortable breathing room above the composer, pending input, and /btw box.
+	if m.sidebarEndY >= topY {
+		tipTopY := m.sidebarEndY + 2 // 1 blank breathing row below top-right floating window
+		tipLimitY := overlayLimitY
+		if m.chatProseEndY > 0 && m.chatProseEndY < tipLimitY {
+			tipLimitY = m.chatProseEndY
+		}
+		tipMaxBottom := tipLimitY - 1 // leave 1 blank row above composer / pending box / /btw
+		tipLines := renderFloatingTipBox(m.currentTip(), floatW)
+		if len(tipLines) > 0 && tipTopY+len(tipLines)-1 <= tipMaxBottom {
+			for i, boxLine := range tipLines {
+				y := tipTopY + i
+				mainLines[y] = overlayRightBox(mainLines[y], floatX, boxLine, m.width)
+			}
+			m.tipX = floatX
+			m.tipEndX = floatX + floatW - 1
+			m.tipTopY = tipTopY
+			m.tipEndY = tipTopY + len(tipLines) - 1
+		}
+	}
+
+	return strings.Join(mainLines, "\n")
+}
+
+// clipANSIWidth truncates an ANSI-styled string to at most maxCols visual cells,
+// preserving CSI & OSC escape sequences verbatim and cleanly closing any open SGR/OSC8 state.
+func clipANSIWidth(s string, maxCols int) string {
+	if maxCols <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= maxCols {
+		return s
+	}
+	var b strings.Builder
+	cols := 0
+	sawCSI := false
+	inOSC8 := false
+	for i := 0; i < len(s); {
+		if s[i] == '\x1b' && i+1 < len(s) {
+			if s[i+1] == '[' {
+				j := i + 2
+				for j < len(s) && !((s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= 'a' && s[j] <= 'z')) {
+					j++
+				}
+				if j < len(s) {
+					j++
+				}
+				b.WriteString(s[i:j])
+				sawCSI = true
+				i = j
+				continue
+			}
+			if s[i+1] == ']' {
+				j := i + 2
+				endContent := j
+				for j < len(s) {
+					if s[j] == '\x07' {
+						endContent = j
+						j++
+						break
+					}
+					if s[j] == '\x1b' && j+1 < len(s) && s[j+1] == '\\' {
+						endContent = j
+						j += 2
+						break
+					}
+					j++
+				}
+				osc := s[i+2 : endContent]
+				if strings.HasPrefix(osc, "8;") {
+					if semi := strings.IndexByte(osc[2:], ';'); semi >= 0 {
+						inOSC8 = osc[2+semi+1:] != ""
+					}
+				}
+				b.WriteString(s[i:j])
+				i = j
+				continue
+			}
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		rw := lipgloss.Width(string(r))
+		if cols+rw > maxCols {
+			break
+		}
+		b.WriteRune(r)
+		cols += rw
+		i += sz
+	}
+	if inOSC8 {
+		b.WriteString("\x1b]8;;\x1b\\")
+	}
+	if sawCSI {
+		b.WriteString("\x1b[0m")
+	}
+	return b.String()
+}
+
+func overlayRightBox(baseLine string, overlayX int, boxLine string, totalWidth int) string {
+	// Keep 1 column of blank breathing room to the left of the floating box so prose
+	// never touches its border directly.
+	clipW := max(0, overlayX-1)
+	left := clipANSIWidth(baseLine, clipW)
+	leftW := lipgloss.Width(left)
+	if leftW < overlayX {
+		left += strings.Repeat(" ", overlayX-leftW)
+	}
+	combined := left + boxLine
+	if rem := totalWidth - lipgloss.Width(combined); rem > 0 {
+		combined += strings.Repeat(" ", rem)
+	}
+	return combined
+}
+
+func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int, spin string) []string {
+	ordered := m.orderedSidebarSnapshots()
+	var needs, running, unreadCount int
+	for _, it := range ordered {
+		switch it.snap.Task.State {
+		case core.StateNeedsInput:
+			needs++
+		case core.StateRunning:
+			running++
+		default:
+			if countRunningSubagents(it.snap.Subagents) > 0 || len(it.snap.BgTasks) > 0 {
+				running++
+			} else if u, q := m.sessionUnreadOrQuestion(it.snap); u || q {
+				unreadCount++
+			}
+		}
+	}
+	total := len(ordered)
+	innerW := max(20, boxW-2)
+
+	panelName := "Sessions"
+	activeDraft := ""
+	if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+		activeDraft = strings.TrimSpace(snap.Draft)
+		if root := projectRootForTab(snap.Task.Cwd); root != "" {
+			short := shortenPath(root)
+			if short == "~" || short == "/" {
+				panelName = short
+			} else {
+				panelName = filepath.Base(short)
+			}
+		}
+	}
+
+	notesItems, _, _, _ := m.floatingNotesParkedItems(cwd)
+	hasDraftSection := activeDraft != "" && maxInnerRows >= 4
+	hasNotes := len(notesItems) > 0 && maxInnerRows >= 4
+	if !hasNotes && m.sidebarSection == 1 {
+		m.sidebarSection = 0
+	}
+	sessSectionFocused := m.sidebarFocused && m.sidebarSection == 0
+	notesSectionFocused := m.sidebarFocused && m.sidebarSection == 1
+
+	bStyle := styleDivider
+	titleStyle := styleDrawerTitle
+	if m.sidebarFocused {
+		bStyle = stylePromptCaret
+		if sessSectionFocused {
+			titleStyle = styleUserLabel
+		}
+	}
+
+	// Build top border: ╭─ dxh (4) ▲1 ─────────╮
+	var badge string
+	if needs > 0 {
+		badge = " " + styleWarnBadge.Render(fmt.Sprintf("▲%d", needs))
+	} else if running > 0 {
+		badge = " " + styleRunBadge.Render(fmt.Sprintf("%s%d", spin, running))
+	} else if unreadCount > 0 {
+		badge = " " + styleWarnBadge.Render(fmt.Sprintf("●%d", unreadCount))
+	}
+	focusTag := ""
+	if m.sidebarFocused {
+		focusTag = " " + stylePromptCaret.Render("· focus")
+	}
+	titleMax := max(6, innerW-lipgloss.Width(badge)-lipgloss.Width(focusTag)-9)
+	headLabel := fmt.Sprintf("%s (%d)", truncateDisplay(panelName, titleMax), total)
+	topLabel := " " + titleStyle.Render(headLabel) + badge + focusTag + " "
+	topFill := max(0, innerW-1-lipgloss.Width(topLabel))
+	topBorder := bStyle.Render("╭─") + topLabel + bStyle.Render(strings.Repeat("─", topFill)+"╮")
+
+	// Allocate vertical row budget between Sessions, active Draft, and Parked & Notes inside the single box.
+	maxSessBody := min(10, maxInnerRows)
+	reservedBelow := 0
+	if hasDraftSection {
+		reservedBelow += 2 // 1 divider + at least 1 draft line
+		if maxInnerRows >= 8 {
+			reservedBelow++ // allow 2+ draft lines when space permits
+		}
+	}
+	if hasNotes {
+		wantNotes := min(len(notesItems), 4)
+		if notesSectionFocused {
+			wantNotes = min(len(notesItems), 6)
+		}
+		reservedBelow += 1 + wantNotes
+	}
+	if reservedBelow > 0 {
+		maxSessBody = min(8, max(2, maxInnerRows-reservedBelow))
+	}
+
+	// Render same-folder sessions into innerW-wide rows, windowing around active if > maxSessBody.
+	type renderedItem struct {
+		taskID string
+		lines  []string
+		active bool
+	}
+	items := make([]renderedItem, 0, len(ordered))
+	activeIdx := 0
+	for idx, it := range ordered {
+		s := it.snap
+		isActive := s.Task.ID == m.activeTaskID
+		if isActive {
+			activeIdx = idx
+		}
+		highlightRow := isActive && !notesSectionFocused
+
+		bg := func(st lipgloss.Style) lipgloss.Style {
+			if highlightRow {
+				return st.Background(colorSelectBg)
+			}
+			return st
+		}
+		sp := func(n int) string {
+			if n <= 0 {
+				return ""
+			}
+			t := strings.Repeat(" ", n)
+			if highlightRow {
+				return bg(lipgloss.NewStyle()).Render(t)
+			}
+			return t
+		}
+
+		bar := sp(1)
+		if highlightRow {
+			bar = bg(styleSelectBar).Render("▌")
+		} else if isActive {
+			bar = styleDim.Render("▸")
+		}
+		indent := ""
+		if it.depth > 0 {
+			indent = sp((it.depth-1)*2) + bg(styleDim).Render("└")
+		}
+		runningSubs := countRunningSubagents(s.Subagents)
+		glyph := stateGlyphBg(s.Task.State, spin, highlightRow)
+		if s.Task.State == core.StateIdle && (runningSubs > 0 || len(s.BgTasks) > 0) {
+			glyph = bg(styleRunBadge).Render(spin)
+		} else if unread, needsReply := m.sessionUnreadOrQuestion(s); needsReply {
+			glyph = bg(styleWarnBadge).Render("?")
+		} else if unread {
+			glyph = bg(styleWarnBadge).Render("●")
+		}
+		hShort := shortHarnessTag(s.Task.ActiveHarness)
+		hStyled := bg(harnessStyle(s.Task.ActiveHarness)).Render(hShort)
+
+		projStyled := ""
+		projW := 0
+		if it.otherProject && innerW >= 26 {
+			if proj := otherProjectTag(s.Task.Cwd, cwd); proj != "" {
+				pShort := truncateDisplay(proj, 8)
+				projStyled = bg(styleDim).Render(pShort)
+				projW = lipgloss.Width(pShort) + 1
+			}
+		}
+
+		draftBadge := ""
+		draftBadgeW := 0
+		if strings.TrimSpace(s.Draft) != "" {
+			draftBadge = bg(styleWarnBadge).Render("✎")
+			draftBadgeW = 2 // " " + "✎"
+		}
+
+		fixedW := 1 + 1 + 1 + lipgloss.Width(indent) + 1 + 1 + 1 + projW + draftBadgeW + lipgloss.Width(hShort) + 1
+		nameMax := max(6, innerW-fixedW)
+		name := padRightDisplay(s.Task.Name, nameMax)
+		nameStyled := bg(styleText).Render(name)
+		if highlightRow {
+			nameStyled = bg(styleSelectName).Render(name)
+		}
+		row1 := sp(1) + bar + sp(1) + indent + glyph + sp(1) + nameStyled
+		if projStyled != "" {
+			row1 += sp(1) + projStyled
+		}
+		if draftBadge != "" {
+			row1 += sp(1) + draftBadge
+		}
+		row1 += sp(1) + hStyled + sp(1)
+		if rem := innerW - lipgloss.Width(row1); rem > 0 {
+			row1 += sp(rem)
+		}
+
+		lines := []string{row1}
+		if s.Task.State == core.StateNeedsInput || s.Task.State == core.StateRunning || s.Task.State == core.StateError {
+			sub := s.LastActivity
+			if s.Task.State == core.StateNeedsInput && s.Task.AttentionNote != "" {
+				sub = s.Task.AttentionNote
+			}
+			subStyle := styleDim
+			if s.Task.State == core.StateNeedsInput {
+				subStyle = styleWarnBadge
+			} else if s.Task.State == core.StateRunning {
+				sub = formatCompactActivity(sub)
+				subStyle = styleRunBadge
+			} else if s.Task.State == core.StateError {
+				sub = formatCompactActivity(sub)
+				subStyle = styleError
+			}
+			subRow := "     " + subStyle.Render(truncateDisplay(sub, max(6, innerW-6)))
+			lines = append(lines, padStyledWidth(subRow, innerW))
+		} else if runningSubs > 0 {
+			noun := "subagents"
+			if runningSubs == 1 {
+				noun = "subagent"
+			}
+			subRow := "     " + styleRunBadge.Render(truncateDisplay(fmt.Sprintf("◈ %d %s", runningSubs, noun), max(6, innerW-6)))
+			lines = append(lines, padStyledWidth(subRow, innerW))
+		} else if len(s.BgTasks) > 0 {
+			cmd := strings.Join(strings.Fields(s.BgTasks[len(s.BgTasks)-1].Command), " ")
+			subRow := "     " + styleRunBadge.Render(truncateDisplay("◷ "+cmd, max(6, innerW-6)))
+			lines = append(lines, padStyledWidth(subRow, innerW))
+		} else if strings.TrimSpace(s.Draft) != "" {
+			preview := strings.Join(strings.Fields(s.Draft), " ")
+			subRow := "     " + styleWarnBadge.Render("✎ ") + styleMuted.Render(truncateDisplay(preview, max(6, innerW-8)))
+			lines = append(lines, padStyledWidth(subRow, innerW))
+		}
+		items = append(items, renderedItem{taskID: s.Task.ID, lines: lines, active: isActive})
+	}
+
+	// Pick visible window keeping active session inside maxSessBody.
+	startIdx := 0
+	if len(items) > 0 {
+		used := 0
+		for i := activeIdx; i >= 0; i-- {
+			if used+len(items[i].lines) > maxSessBody && i < activeIdx {
+				startIdx = i + 1
+				break
+			}
+			used += len(items[i].lines)
+		}
+	}
+
+	var body []string
+	var hits []sidebarHitRow
+	hiddenSessions := 0
+	for i := startIdx; i < len(items); i++ {
+		it := items[i]
+		if len(body)+len(it.lines) > maxSessBody {
+			if len(body) == 0 {
+				yStart := topY + 1
+				body = append(body, it.lines[0])
+				hits = append(hits, sidebarHitRow{yStart: yStart, yEnd: yStart, taskID: it.taskID})
+				hiddenSessions = len(items) - i - 1
+				break
+			}
+			hiddenSessions = len(items) - i
+			break
+		}
+		yStart := topY + 1 + len(body)
+		body = append(body, it.lines...)
+		yEnd := topY + 1 + len(body) - 1
+		hits = append(hits, sidebarHitRow{yStart: yStart, yEnd: yEnd, taskID: it.taskID})
+	}
+	if len(body) == 0 {
+		body = []string{padStyledWidth("  "+styleDim.Render("(no sessions)"), innerW)}
+	}
+	m.sidebarRows = hits
+
+	// Render active session's saved Draft section directly below Sessions so the user
+	// can read/review it at a glance and click to pull it into the composer.
+	var draftDivider string
+	var draftBody []string
+	m.draftFloatTopY, m.draftFloatEndY = 0, -1
+	if hasDraftSection {
+		remForDraft := maxInnerRows - len(body) - 1
+		if hasNotes && remForDraft > 3 {
+			remForDraft = max(1, remForDraft-3)
+		}
+		draftBudget := min(3, remForDraft)
+		if draftBudget >= 1 {
+			dLabel := " " + styleWarnBadge.Render("✎ Draft") + " " + styleDim.Render("· click") + " "
+			if lipgloss.Width(dLabel) > innerW-2 {
+				dLabel = " " + styleWarnBadge.Render("✎ Draft") + " "
+			}
+			dFill := max(0, innerW-1-lipgloss.Width(dLabel))
+			draftDivider = bStyle.Render("├─") + dLabel + bStyle.Render(strings.Repeat("─", dFill)+"┤")
+
+			wrapped := wrapPlain(activeDraft, max(8, innerW-4))
+			if len(wrapped) > draftBudget {
+				wrapped = wrapped[:draftBudget]
+				wrapped[draftBudget-1] = truncateDisplay(wrapped[draftBudget-1], max(6, innerW-5)) + "…"
+			}
+			m.draftFloatTopY = topY + 1 + len(body)
+			for _, wl := range wrapped {
+				draftBody = append(draftBody, padStyledWidth("  "+styleText.Render(wl), innerW))
+			}
+			m.draftFloatEndY = m.draftFloatTopY + len(draftBody)
+		}
+	}
+
+	// Render unified Parked & Notes section below a hairline divider when items exist.
+	var notesDivider string
+	var notesBody []string
+	var notesHidden int
+	m.notesFloatRows = nil
+	draftRowsUsed := 0
+	if draftDivider != "" && len(draftBody) > 0 {
+		draftRowsUsed = 1 + len(draftBody)
+	}
+	if hasNotes {
+		notesCap := 5
+		if notesSectionFocused {
+			notesCap = 8
+		}
+		notesBudget := min(notesCap, maxInnerRows-len(body)-draftRowsUsed-1)
+		if notesBudget >= 1 {
+			notesStartY := topY + 1 + len(body) + draftRowsUsed + 1
+			var noteHits []notesFloatHitRow
+			notesDivider, notesBody, noteHits, notesHidden = m.renderUnifiedNotesSection(cwd, innerW, notesBudget, notesStartY, bStyle, notesSectionFocused)
+			m.notesFloatRows = noteHits
+		}
+	}
+
+	// Build bottom border with readable contextual hints.
+	totalHidden := hiddenSessions + notesHidden
+	hintText := "→ focus · Ctrl+\\"
+	switch {
+	case notesSectionFocused:
+		if innerW >= 33 {
+			hintText = "↵ use · v view · d new · x del"
+		} else {
+			hintText = "↵use v:view d:new x:del"
+		}
+	case sessSectionFocused && len(notesBody) > 0:
+		hintText = "↑↓ · ↵ · Tab notes · q hide"
+	case sessSectionFocused:
+		hintText = "↑↓ · ↵ · ← chat · q hide"
+	case totalHidden > 0:
+		hintText = fmt.Sprintf("+%d · → focus · Ctrl+\\", totalHidden)
+	}
+	hintStyled := " " + styleDim.Render(truncateDisplay(hintText, max(6, innerW-3))) + " "
+	botFill := max(0, innerW-1-lipgloss.Width(hintStyled))
+	botBorder := bStyle.Render("╰─") + hintStyled + bStyle.Render(strings.Repeat("─", botFill)+"╯")
+
+	vBar := bStyle.Render("│")
+	out := make([]string, 0, len(body)+len(draftBody)+len(notesBody)+4)
+	out = append(out, topBorder)
+	for _, row := range body {
+		out = append(out, vBar+padStyledWidth(row, innerW)+vBar)
+	}
+	if draftDivider != "" && len(draftBody) > 0 {
+		out = append(out, draftDivider)
+		for _, row := range draftBody {
+			out = append(out, vBar+padStyledWidth(row, innerW)+vBar)
+		}
+	}
+	if notesDivider != "" && len(notesBody) > 0 {
+		out = append(out, notesDivider)
+		for _, row := range notesBody {
+			out = append(out, vBar+padStyledWidth(row, innerW)+vBar)
+		}
+	}
+	out = append(out, botBorder)
+	return out
+}
+
+func shortHarnessTag(h core.Harness) string {
+	switch h {
+	case core.HarnessAgy:
+		return "agy"
+	case core.HarnessCodex:
+		return "cdx"
+	case core.HarnessClaude:
+		return "cld"
+	default:
+		return string(h)
+	}
+}
+
+func padStyledWidth(s string, width int) string {
+	w := lipgloss.Width(s)
+	if w < width {
+		return s + strings.Repeat(" ", width-w)
+	}
+	return s
+}
+
+func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spin string) []string {
+	header := m.renderHeader(snap, paneWidth, spin)
+	topDivider := styleDivider.Render(strings.Repeat("─", paneWidth))
+
+	var inputBoxLines []string
+	m.qOptHits = nil
+	if snap.PendingInput != nil {
+		inputBoxLines = strings.Split(m.renderPendingInputBox(snap.PendingInput, paneWidth), "\n")
+	}
+
+	var btwBoxLines []string
+	m.btwBoxTopY = -1
+	m.btwBoxEndY = -1
+	if st := m.activeBtw(); st != nil && st.Visible {
+		maxBtwBody := min(10, max(3, m.height/3))
+		btwBoxLines = renderBtwBox(st, paneWidth, maxBtwBody, spin)
+	}
+
+	belowComposerLines := m.renderActiveInlinePanel(paneWidth)
+	if len(belowComposerLines) == 0 && m.mode == modeChat {
+		if active, prefix, matches := slashDropdownState(string(m.inputRunes)); active && !m.slashHidden {
+			cur := m.slashCursor
+			if cur >= len(matches) && len(matches) > 0 {
+				cur = len(matches) - 1
+			}
+			belowComposerLines = renderSlashDropdown(prefix, matches, cur, string(snap.Task.ActiveHarness), paneWidth)
+		} else if mActive, _, mQuery, mMatches, mLoading := m.mentionDropdownState(snap); mActive {
+			cur := m.mentionCursor
+			if cur >= len(mMatches) && len(mMatches) > 0 {
+				cur = len(mMatches) - 1
+			}
+			belowComposerLines = renderMentionDropdown(mQuery, mMatches, cur, mLoading, paneWidth)
+		}
+	}
+
+	composerLines := m.renderComposer(snap, paneWidth)
+	footer := m.renderChatFooter(snap, paneWidth, spin)
+	showFooter := len(belowComposerLines) == 0
+
+	var queuedLine string
+	if len(snap.QueuedPrompts) > 0 {
+		prefix := "  " + styleWarnBadge.Render(fmt.Sprintf("⏳ Queued (%d):", len(snap.QueuedPrompts))) + " "
+		hintText := "  (Enter send now · Ctrl+X clear)"
+		if snap.InterruptingQueue {
+			hintText = "  (interrupting · Enter again force-sends · Ctrl+X clear)"
+			if paneWidth < 105 {
+				hintText = "  (Enter force-send · Ctrl+X clear)"
+			}
+		} else if snap.QueuePaused {
+			hintText = "  (paused after error · Enter send · Ctrl+X clear)"
+			if paneWidth < 105 {
+				hintText = "  (paused · Enter send · Ctrl+X clear)"
+			}
+		} else if nSubs := countRunningSubagents(snap.Subagents); nSubs > 0 {
+			hintText = fmt.Sprintf("  (%d subagent(s) running · Enter send now · Ctrl+X clear)", nSubs)
+			if paneWidth < 105 {
+				hintText = "  (subagents running · Enter send · Ctrl+X clear)"
+			}
+		}
+		hint := styleDim.Render(hintText)
+		avail := paneWidth - lipgloss.Width(prefix) - lipgloss.Width(hint) - 1
+		if avail >= 12 {
+			preview := truncateDisplay(strings.Join(strings.Fields(snap.QueuedPrompts[0]), " "), avail)
+			queuedLine = prefix + styleMuted.Render(preview) + hint
+		} else {
+			preview := truncateDisplay(strings.Join(strings.Fields(snap.QueuedPrompts[0]), " "), max(10, paneWidth-lipgloss.Width(prefix)-1))
+			queuedLine = prefix + styleMuted.Render(preview)
+		}
+	}
+
+	draftLine := renderDraftLine(snap.Draft, paneWidth)
+	m.draftLineY = -1
+
+	var attachLine string
+	if len(m.attachments) > 0 {
+		attachLine = m.renderAttachmentLine(paneWidth)
+	}
+
+	// 2 (header + topDivider) + inputBox + btwBox + queued + draft + attach + toast + 1 (composerTopRule) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer
+	fixedHeight := 2 + len(inputBoxLines) + len(btwBoxLines) + 1 + len(composerLines) + 1 + len(belowComposerLines)
+	if showFooter {
+		fixedHeight++
+	}
+	if queuedLine != "" {
+		fixedHeight++
+	}
+	if draftLine != "" {
+		fixedHeight++
+	}
+	if attachLine != "" {
+		fixedHeight++
+	}
+	if m.toast != "" {
+		fixedHeight++
+	}
+
+	// Render docked status blocks (live subagents + parked shelf) directly below the composer
+	// when no transient inline panel or slash dropdown is occupying the below-composer slot.
+	var dockLines []string
+	if len(belowComposerLines) == 0 {
+		minViewport := max(4, m.height/3)
+		// Reserve 1 row for the divider separating the dock from the bottom footer.
+		availDock := m.height - fixedHeight - minViewport - 1
+		if availDock < 1 {
+			availDock = m.height - fixedHeight - 3 - 1
+		}
+		if availDock >= 1 {
+			hasSubagents := len(snap.Subagents) > 0 && shouldShowSubagents(snap.Subagents)
+			hasBgTasks := len(snap.BgTasks) > 0
+			// Only fall back to the bottom composer dock on truly narrow terminals where the
+			// unified top-right floating window cannot fit (never re-clutter when hidden via Ctrl+\).
+			showBottomNotesParked := m.floatingBoxWidth() == 0
+			var parkedItems, notesItems []core.ParkedItem
+			var parkedTotal, notesTotal int
+			if showBottomNotesParked {
+				parkedItems, _, parkedTotal = m.parkedForCwd(snap.Task.Cwd)
+				notesItems, _, notesTotal = m.notesForCwd(snap.Task.Cwd)
+			}
+
+			if hasBgTasks {
+				bgBudget := availDock
+				if (hasSubagents || parkedTotal > 0) && availDock >= 3 {
+					bgBudget = availDock - 1
+				}
+				maxBgRows := min(4, bgBudget-1)
+				dockLines = append(dockLines, renderBgTasksTree(snap.BgTasks, paneWidth, spin, maxBgRows)...)
+			}
+			if remSub := availDock - len(dockLines); hasSubagents && remSub >= 1 {
+				subBudget := remSub
+				if parkedTotal > 0 && remSub >= 3 {
+					subBudget = remSub - 1
+				}
+				maxRows := min(8, subBudget-1)
+				dockLines = append(dockLines, renderSubagentsTree(snap.Subagents, paneWidth, spin, maxRows)...)
+			}
+			remDock := availDock - len(dockLines)
+			if parkedTotal > 0 && remDock >= 1 {
+				compact := hasSubagents || hasBgTasks || notesTotal > 0 || remDock < 2
+				maxParkedRows := min(3, remDock-1)
+				dockLines = append(dockLines, renderParkedDock(parkedItems, snap.Task.Cwd, paneWidth, compact, maxParkedRows)...)
+			}
+			if remNotes := availDock - len(dockLines); notesTotal > 0 && remNotes >= 1 {
+				dockLines = append(dockLines, renderNotesDock(notesItems, snap.Task.Cwd, paneWidth))
+			}
+			if len(dockLines) > 0 {
+				fixedHeight += len(dockLines) + 1
+			}
+		}
+	}
+
+	viewportHeight := m.height - fixedHeight
+	if viewportHeight < 1 {
+		viewportHeight = 1
+	}
+
+	var proseLines []string
+	if m.historyLoading && len(snap.Timeline) == 0 {
+		proseLines = []string{"", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Loading conversation history…"))}
+	} else {
+		proseLines = renderTimelineAt(snap, paneWidth, m.showThinking, m.expandTools, spin, m.currentNow())
+		if m.mode == modeFind && len(m.findInput) > 0 {
+			proseLines = markFindMatches(proseLines, string(m.findInput), m.findMatchIdx)
+		}
+	}
+	visibleProse := sliceViewport(proseLines, viewportHeight, &m.scrollFromBottom)
+	composerTopRule := m.renderBottomDivider(paneWidth)
+	composerBottomRule := styleDivider.Render(strings.Repeat("─", paneWidth))
+
+	out := make([]string, 0, m.height)
+	out = append(out, header)
+	out = append(out, topDivider)
+	out = append(out, visibleProse...)
+	m.chatProseEndY = len(out) - 1
+	if len(inputBoxLines) > 0 {
+		inputBoxTopY := len(out)
+		for i := range m.qOptHits {
+			// +1 accounts for the rounded top border row of styleInputBox.
+			m.qOptHits[i].yStart += inputBoxTopY + 1
+			m.qOptHits[i].yEnd += inputBoxTopY + 1
+		}
+		out = append(out, inputBoxLines...)
+	}
+	if len(btwBoxLines) > 0 {
+		m.btwBoxTopY = len(out)
+		out = append(out, btwBoxLines...)
+		m.btwBoxEndY = len(out) - 1
+	}
+	if queuedLine != "" {
+		out = append(out, queuedLine)
+	}
+	if draftLine != "" {
+		m.draftLineY = len(out)
+		out = append(out, draftLine)
+	}
+	if attachLine != "" {
+		out = append(out, attachLine)
+	}
+	if m.toast != "" {
+		out = append(out, "  "+styleWarnBadge.Render(truncateDisplay(m.toast, max(10, paneWidth-4))))
+	}
+	m.chatComposerTopY = len(out)
+	out = append(out, composerTopRule)
+	out = append(out, composerLines...)
+	out = append(out, composerBottomRule)
+	m.dockTopY, m.dockEndY = 0, -1
+	if len(belowComposerLines) > 0 {
+		out = append(out, belowComposerLines...)
+	} else {
+		if len(dockLines) > 0 {
+			m.dockTopY = len(out)
+			out = append(out, dockLines...)
+			m.dockEndY = len(out) - 1
+			out = append(out, composerBottomRule)
+		}
+		out = append(out, footer)
+	}
+
+	if len(out) > m.height {
+		out = out[len(out)-m.height:]
+	}
+	return out
+}
+
+// Inline borderless panels rendered directly beneath the composer (in Chat) or
+// beneath the Catalog divider (in Catalog), pushing content up with zero popups.
+func (m *Model) renderActiveInlinePanel(width int) []string {
+	switch m.mode {
+	case modeNewTask:
+		return m.renderInlineNewTaskPanel(width)
+	case modeSelectModel:
+		return m.renderInlineModelPanel(width)
+	case modeSwitchHarness:
+		return m.renderInlineSwitchPanel(width)
+	case modeRename:
+		return m.renderInlineRenamePanel(width)
+	case modeConfirmKill:
+		return m.renderInlineConfirmKillPanel(width)
+	case modeParked:
+		return m.renderInlineParkedPanel(width)
+	case modeFind:
+		return m.renderInlineFindPanel(width)
+	case modeUsage:
+		return m.renderInlineUsagePanel(width)
+	case modePermissions:
+		return m.renderInlinePermissionsPanel(width)
+	case modeDiff:
+		return m.renderInlineDiffPanel(width)
+	case modeSkills:
+		return m.renderInlineSkillsPanel(width)
+	case modeTheme:
+		return m.renderInlineThemePanel(width)
+	case modeDockInspect:
+		return m.renderInlineDockPanel(width)
+	case modeHelp:
+		return m.renderInlineHelpPanel(width)
+	default:
+		return nil
+	}
+}
+
+func (m *Model) renderInlineNewTaskPanel(width int) []string {
+	heading := "New Session"
+	subtitle := "  (provider, model, effort)"
+	if m.newParkedID != "" {
+		heading = "Delegate Parked Discussion"
+		subtitle = "  (choose any agent, model, effort)"
+	} else if m.newIsParallel {
+		heading = "Spawn Parallel Session"
+	}
+	head := "  " + styleDrawerTitle.Render(heading)
+	if sub := styleDim.Render(subtitle); lipgloss.Width(head)+lipgloss.Width(sub) <= width {
+		head += sub
+	}
+
+	cur := func(idx int) string {
+		if m.newField == idx {
+			return " " + styleSelectBar.Render("▌") + " "
+		}
+		return "   "
+	}
+
+	var pills []string
+	for i, h := range allHarnesses {
+		label := fmt.Sprintf("%d:%s", i+1, h)
+		if i == m.newHarnessIdx {
+			pills = append(pills, stylePillActive.Foreground(harnessColor(h)).Render(label))
+		} else {
+			pills = append(pills, stylePillIdle.Render(label))
+		}
+	}
+	harnessLine := cur(0) + styleMuted.Render(padRightDisplay("Harness:", 11)) + strings.Join(pills, " ")
+
+	models := m.currentModelOptions()
+	selMod := m.currentSelectedModel()
+	idxSuffix := fmt.Sprintf(" (%d/%d)", m.newModelIdx+1, len(models))
+	maxModelW := max(12, width-16-len(idxSuffix))
+	modelText := fmt.Sprintf("‹ %s ›", truncateDisplay(selMod.Label, maxModelW))
+	if m.newField == 1 {
+		modelText = styleBold.Render(modelText) + styleDim.Render(idxSuffix)
+	} else {
+		modelText = styleText.Render(modelText)
+	}
+	modelLine := cur(1) + styleMuted.Render(padRightDisplay("Model:", 11)) + modelText
+
+	effs := m.currentEffortOptions()
+	effFieldLabel := padRightDisplay(discover.ProfileFor(allHarnesses[m.newHarnessIdx]).EffortLabel()+":", 11)
+	var effortRow string
+	if len(effs) == 0 {
+		effortRow = cur(2) + styleMuted.Render(effFieldLabel) + styleDim.Render("(built into model)")
+	} else {
+		if m.newEffortIdx >= len(effs) {
+			m.newEffortIdx = 0
+		}
+		var effPills []string
+		for i, e := range effs {
+			lbl := e
+			if lbl == "" {
+				if selMod.DefaultEffort != "" {
+					lbl = "default(" + selMod.DefaultEffort + ")"
+				} else {
+					lbl = "default"
+				}
+			}
+			if i == m.newEffortIdx {
+				if m.newField == 2 {
+					effPills = append(effPills, stylePillActive.Foreground(colorAccent).Render(lbl))
+				} else {
+					effPills = append(effPills, styleBold.Render(lbl))
+				}
+			} else {
+				effPills = append(effPills, styleDim.Render(lbl))
+			}
+		}
+		effLine := strings.Join(effPills, " ")
+		if lipgloss.Width(effLine) > max(16, width-14) {
+			selLbl := effs[m.newEffortIdx]
+			if selLbl == "" {
+				selLbl = "default"
+				if selMod.DefaultEffort != "" {
+					selLbl += "(" + selMod.DefaultEffort + ")"
+				}
+			}
+			effLine = styleBold.Render(fmt.Sprintf("‹ %s ›", truncateDisplay(selLbl, max(12, width-18))))
+		}
+		effortRow = cur(2) + styleMuted.Render(effFieldLabel) + effLine
+	}
+
+	valMax := max(12, width-14)
+	nameStr := string(m.newName)
+	var nameVal string
+	if nameStr == "" {
+		if m.newField == 3 {
+			ph := truncateDisplay(" (optional — auto-named)", max(0, valMax-2))
+			nameVal = m.endCursor() + styleDim.Render(ph)
+		} else {
+			nameVal = styleDim.Render(truncateDisplay("(auto-named from dir + harness)", valMax))
+		}
+	} else {
+		shown := truncateLeft(nameStr, max(8, valMax-1))
+		if m.newField == 3 {
+			nameVal = styleText.Render(shown) + m.endCursor()
+		} else {
+			nameVal = styleText.Render(shown)
+		}
+	}
+	nameRow := cur(3) + styleMuted.Render(padRightDisplay("Name:", 11)) + nameVal
+
+	rawDirStr := strings.TrimSpace(string(m.newCwd))
+	willCreateTag := ""
+	if rawDirStr != "" && !strings.HasSuffix(rawDirStr, string(filepath.Separator)) {
+		if expanded := expandUserPath(rawDirStr); expanded != "" {
+			if _, err := os.Stat(expanded); errors.Is(err, os.ErrNotExist) {
+				willCreateTag = " " + styleToolOK.Render("(will create)")
+			}
+		}
+	}
+	cwdBudget := max(8, valMax-1-lipgloss.Width(willCreateTag))
+	cwdShown := truncateLeft(string(m.newCwd), cwdBudget)
+	var cwdVal string
+	if m.newField == 4 {
+		cwdVal = styleText.Render(cwdShown) + m.endCursor()
+	} else {
+		cwdVal = styleMuted.Render(cwdShown)
+	}
+	dirRow := cur(4) + styleMuted.Render(padRightDisplay("Dir:", 11)) + cwdVal
+	if willCreateTag != "" && lipgloss.Width(dirRow)+lipgloss.Width(willCreateTag) <= width {
+		dirRow += willCreateTag
+	}
+
+	rows := []string{head, harnessLine, modelLine, effortRow, nameRow, dirRow}
+	if m.newIsParallel && m.newCanWorktree {
+		var wtVal string
+		if m.newWorktree {
+			if m.newField == 5 {
+				wtVal = styleDim.Render("off") + "  " + stylePillActive.Foreground(colorGreen).Render("on (isolated git worktree)")
+			} else {
+				wtVal = styleDim.Render("off") + "  " + styleToolOK.Render("on (isolated git worktree)")
+			}
+		} else {
+			if m.newField == 5 {
+				wtVal = stylePillActive.Foreground(colorAccent).Render("off (shared dir)") + "  " + styleDim.Render("on")
+			} else {
+				wtVal = styleBold.Render("off") + styleDim.Render(" (shared dir)  on")
+			}
+		}
+		rows = append(rows, truncateANSIWidth(cur(5)+styleMuted.Render(padRightDisplay("Worktree:", 11))+wtVal, width))
+	}
+	hintRow := "  " + styleDim.Render(truncateDisplay("←/→ option · Tab/↑↓ field · Enter start · Esc cancel", max(12, width-4)))
+	rows = append(rows, hintRow)
+	return rows
+}
+
+func (m *Model) renderInlineConfirmKillPanel(width int) []string {
+	if m.killParkedID != "" {
+		isNote := false
+		if item, ok := m.mgr.GetParked(m.killParkedID); ok && item.Kind == "note" {
+			isNote = true
+		}
+		promptTitle := "Remove parked discussion?"
+		promptSub := "Deletes the saved Markdown brief from ~/.dxh/parked."
+		if isNote {
+			promptTitle = "Remove note?"
+			promptSub = "Deletes the saved note from ~/.dxh/notes."
+		}
+		prefix := "  " + styleErrBadge.Render(promptTitle) + "  "
+		nameMax := max(8, width-lipgloss.Width(prefix)-1)
+		row1 := prefix + styleBold.Render(truncateDisplay(m.killTaskName, nameMax))
+		row2 := "  " + styleDim.Render(truncateDisplay(promptSub, max(12, width-4)))
+		row3 := "  " + styleKeyHint.Render("[y]") + styleMuted.Render(" Remove   ") + styleKeyHint.Render("[n]") + styleMuted.Render(" Cancel")
+		return []string{row1, row2, row3}
+	}
+	prefix := "  " + styleErrBadge.Render("Kill & archive session?") + "  "
+	nameMax := max(8, width-lipgloss.Width(prefix)-1)
+	row1 := prefix + styleBold.Render(truncateDisplay(m.killTaskName, nameMax))
+	row2 := "  " + styleDim.Render(truncateDisplay("Terminates any running subprocess and removes it from active sessions.", max(12, width-4)))
+	row3 := "  " + styleKeyHint.Render("[y]") + styleMuted.Render(" Kill   ") + styleKeyHint.Render("[n]") + styleMuted.Render(" Cancel")
+	return []string{row1, row2, row3}
+}
+
+func (m *Model) renderInlineHelpPanel(width int) []string {
+	head := "  " + renderBrandTitle() + styleDrawerTitle.Render(" · Shortcuts")
+	if sub := styleDim.Render("  (press ? or Esc to close)"); lipgloss.Width(head)+lipgloss.Width(sub) <= width {
+		head += sub
+	}
+	type kv struct{ k, v string }
+	nav := []kv{
+		{"← / →", "Catalog / focus top-right sessions"},
+		{"Esc", "Back to Catalog (or unfocus panel)"},
+		{"Ctrl+\\", "Open / close floating sessions"},
+		{"Alt+↑↓", "Switch session (or Alt+1..9)"},
+		{"Ctrl+A", "Jump to session needing input"},
+		{"↑ / t", "Catalog folder bar (←/→ pick, 0 All)"},
+		{"Space/*/P", "Mark seen · Pin ★ session / folder"},
+		{"n / f", "New / parallel session"},
+	}
+	chat := []kv{
+		{"/", "Slash commands (/usage, /park, /model)"},
+		{"Alt+P", "Open Parked Discussions below input"},
+		{"↑ / ↓", "Cycle prompt history"},
+		{"Ctrl+V", "Paste/drop image (Ctrl+X clear)"},
+		{"Enter", "Send queued now (or Alt+S)"},
+		{"@name", "Relay message to another session"},
+		{"Alt+↵", "Newline · Ctrl+Y auto/ask"},
+		{"Ctrl+O", "Native CLI · Ctrl+R reload · Ctrl+T think"},
+	}
+	renderItem := func(item kv, colW int) string {
+		kPad := padRightDisplay(item.k, 8)
+		vMax := max(6, colW-10)
+		return "  " + styleKeyHint.Render(kPad) + styleMuted.Render(truncateDisplay(item.v, vMax))
+	}
+	if width >= 86 {
+		colW := (width - 2) / 2
+		lines := []string{
+			head,
+			padStyledWidth("  "+styleSectionHead.Render("NAVIGATION"), colW) + "  " + styleSectionHead.Render("CHAT & AGENTS"),
+		}
+		for i := range nav {
+			left := padStyledWidth(renderItem(nav[i], colW), colW)
+			right := renderItem(chat[i], width-colW)
+			lines = append(lines, left+right)
+		}
+		return lines
+	}
+	lines := []string{head}
+	for _, it := range nav[:4] {
+		lines = append(lines, renderItem(it, width))
+	}
+	for _, it := range chat[:4] {
+		lines = append(lines, renderItem(it, width))
+	}
+	return lines
+}
+
+func (m *Model) renderInlineModelPanel(width int) []string {
+	models := m.modelOptionsForHarness(m.modelHarness)
+	if m.modelOptIdx >= len(models) {
+		m.modelOptIdx = 0
+	}
+	sel := models[m.modelOptIdx]
+	effs := sel.Efforts
+	if len(effs) == 0 && m.modelField == 1 {
+		m.modelField = 0
+	}
+	if len(effs) > 0 && m.modelEffortIdx >= len(effs) {
+		m.modelEffortIdx = 0
+	}
+
+	cur := func(idx int) string {
+		if m.modelField == idx {
+			return " " + styleSelectBar.Render("▌") + " "
+		}
+		return "   "
+	}
+
+	prof := discover.ProfileFor(m.modelHarness)
+	effLabelPad := padRightDisplay(prof.EffortLabel()+":", 10)
+	modelLabelPad := padRightDisplay("Model:", 10)
+
+	head := fmt.Sprintf("  %s", styleDrawerTitle.Render(fmt.Sprintf("Model & Effort · %s", m.modelHarness)))
+	if snap, ok := m.mgr.Snapshot(m.modelTaskID); ok {
+		if bm, ef := prof.DisplayModelEffort(snap.Task.Model, snap.Task.Effort); bm != "" {
+			curLbl := bm
+			if ef != "" {
+				curLbl += " · " + ef
+			}
+			extra := styleDim.Render("  (current: " + curLbl + ")")
+			if lipgloss.Width(head)+lipgloss.Width(extra) <= width {
+				head += extra
+			}
+		}
+	}
+
+	maxModelW := max(14, width-28)
+	modelText := fmt.Sprintf("‹ %s ›", truncateDisplay(sel.Label, maxModelW))
+	if m.modelField == 0 {
+		modelText = styleBold.Render(modelText) + styleDim.Render(fmt.Sprintf(" (%d/%d)", m.modelOptIdx+1, len(models)))
+	} else {
+		modelText = styleText.Render(modelText)
+	}
+
+	if len(effs) == 0 {
+		return []string{
+			head,
+			cur(0) + styleMuted.Render(modelLabelPad) + modelText,
+			"   " + styleMuted.Render(effLabelPad) + styleDim.Render("(built into model)"),
+			"  " + styleDim.Render(truncateDisplay("←/→ change model · Enter apply · Esc close", max(12, width-4))),
+		}
+	}
+
+	var effPills []string
+	for i, e := range effs {
+		lbl := e
+		if lbl == "" {
+			if sel.DefaultEffort != "" {
+				lbl = "default(" + sel.DefaultEffort + ")"
+			} else {
+				lbl = "default"
+			}
+		}
+		if i == m.modelEffortIdx {
+			if m.modelField == 1 {
+				effPills = append(effPills, stylePillActive.Foreground(colorAccent).Render(lbl))
+			} else {
+				effPills = append(effPills, styleBold.Render(lbl))
+			}
+		} else {
+			effPills = append(effPills, styleDim.Render(lbl))
+		}
+	}
+	effLine := strings.Join(effPills, " ")
+	if lipgloss.Width(effLine) > max(18, width-16) {
+		lbl := effs[m.modelEffortIdx]
+		if lbl == "" {
+			lbl = "default"
+		}
+		effLine = styleBold.Render(fmt.Sprintf("‹ %s ›", lbl))
+	}
+
+	return []string{
+		head,
+		cur(0) + styleMuted.Render(modelLabelPad) + modelText,
+		cur(1) + styleMuted.Render(effLabelPad) + effLine,
+		"  " + styleDim.Render(truncateDisplay("←/→ change · ↑/↓ row · Enter apply · Esc close", max(12, width-4))),
+	}
+}
+
+func (m *Model) renderInlineSwitchPanel(width int) []string {
+	var pills []string
+	for i, h := range allHarnesses {
+		label := fmt.Sprintf("%d:%s", i+1, h)
+		if i == m.switchIdx {
+			pills = append(pills, stylePillActive.Foreground(harnessColor(h)).Render(label))
+		} else {
+			pills = append(pills, stylePillIdle.Render(label))
+		}
+	}
+	head := "  " + styleDrawerTitle.Render("Switch Harness")
+	if rem := width - lipgloss.Width(head); rem >= 16 {
+		head += styleDim.Render(truncateDisplay("  (recent context + git summary attached to next prompt)", rem))
+	}
+	return []string{
+		head,
+		"  " + strings.Join(pills, " "),
+		"  " + styleDim.Render(truncateDisplay("←/→ or 1/2/3 choose · Enter switch · Esc close", max(12, width-4))),
+	}
+}
+
+func (m *Model) renderInlineRenamePanel(width int) []string {
+	buf := truncateLeft(string(m.renameBuf), max(12, width-24))
+	return []string{
+		"  " + styleDrawerTitle.Render("Rename session:") + "  " + styleText.Render(buf) + m.endCursor(),
+		"  " + styleDim.Render(truncateDisplay("Enter save · Esc cancel", max(12, width-4))),
+	}
+}
+
+// renderHeader shows the calm global fleet status bar at the top of Chat
+// (while session name, folder, harness, and model sit directly below the composer).
+func (m *Model) renderHeader(snap manager.TaskSnapshot, width int, spin string) string {
+	needs, running, total := m.mgr.Counts()
+
+	var badges []string
+	if needs > 0 {
+		badges = append(badges, styleWarnBadge.Render(fmt.Sprintf("▲ %d waiting", needs)))
+	}
+	if running > 0 {
+		badges = append(badges, styleRunBadge.Render(fmt.Sprintf("● %d running", running)))
+	}
+	if width >= 84 {
+		badges = append(badges, styleMuted.Render(fmt.Sprintf("%d active · ← catalog", total)))
+	} else {
+		badges = append(badges, styleMuted.Render("← catalog"))
+	}
+	right := strings.Join(badges, styleDim.Render(" · ")) + " "
+	rightW := lipgloss.Width(right)
+
+	left := " " + renderBrandTitle()
+	if width >= 72 {
+		hint := styleDim.Render(" · ? shortcuts")
+		if lipgloss.Width(left)+lipgloss.Width(hint)+rightW+1 <= width {
+			left += hint
+		}
+	}
+
+	gap := width - lipgloss.Width(left) - rightW
+	if gap < 1 {
+		return truncateDisplay(right, width)
+	}
+	return left + strings.Repeat(" ", gap) + right
+}
+
+func (m *Model) renderBottomDivider(width int) string {
+	if m.scrollFromBottom <= 0 {
+		return styleDivider.Render(strings.Repeat("─", width))
+	}
+	label := fmt.Sprintf(" ↑ %d lines above · PgDn / End to follow ", m.scrollFromBottom)
+	labelW := utf8.RuneCountInString(label)
+	if labelW+4 >= width {
+		return styleWarnBadge.Render(truncateDisplay(label, width))
+	}
+	leftW := (width - labelW) / 2
+	rightW := width - labelW - leftW
+	return styleDivider.Render(strings.Repeat("─", leftW)) +
+		styleMuted.Render(label) +
+		styleDivider.Render(strings.Repeat("─", rightW))
+}
+
+func (m *Model) renderPendingInputBox(req *core.InputRequest, width int) string {
+	innerW := max(20, width-6)
+	var b strings.Builder
+
+	if req.Kind == core.InputKindPermission {
+		b.WriteString(styleWarnBadge.Render("▲ " + truncateDisplay(req.Title, innerW-2)))
+		if req.Details != "" {
+			b.WriteString("\n" + styleText.Render(truncateDisplay(strings.Join(strings.Fields(req.Details), " "), innerW)))
+		}
+		b.WriteString("\n")
+		b.WriteString(
+			styleKeyHint.Render("[y]") + styleMuted.Render(" Allow once   ") +
+				styleKeyHint.Render("[a]") + styleMuted.Render(" Allow always   ") +
+				styleKeyHint.Render("[n]") + styleMuted.Render(" Deny"),
+		)
+		return styleInputBox.Width(max(20, width-2)).Render(b.String())
+	}
+
+	// Question drawer: interactive option cursor, multi-select checkboxes,
+	// wrapped long labels, mouse click hitboxes, and multi-question step pills.
+	m.syncQuestionState(req)
+	q := m.activeQuestion(req)
+	header := "▲ "
+	if len(req.Questions) > 1 {
+		header += fmt.Sprintf("Question %d/%d", m.qStepIdx+1, len(req.Questions))
+		if q.Header != "" {
+			header += " · " + q.Header
+		}
+	} else if q.Header != "" {
+		header += q.Header
+	} else if req.Title != "" {
+		header += req.Title
+	} else {
+		header += "Agent question"
+	}
+
+	var stepSuffix string
+	if len(req.Questions) > 1 {
+		var dots []string
+		for i, sq := range req.Questions {
+			switch {
+			case i == m.qStepIdx:
+				dots = append(dots, styleWarnBadge.Render(fmt.Sprintf("●%d", i+1)))
+			case m.qAnswers[questionKey(sq)] != "":
+				dots = append(dots, styleToolOK.Render(fmt.Sprintf("✓%d", i+1)))
+			default:
+				dots = append(dots, styleDim.Render(fmt.Sprintf("○%d", i+1)))
+			}
+		}
+		stepSuffix = "  " + strings.Join(dots, " ")
+	} else if q.MultiSelect {
+		stepSuffix = styleDim.Render(" · multi-select")
+	}
+	headAvail := innerW - lipgloss.Width(stepSuffix)
+	if headAvail < 12 {
+		stepSuffix = ""
+		headAvail = innerW
+	}
+	b.WriteString(styleWarnBadge.Render(truncateDisplay(header, headAvail)) + stepSuffix)
+	lineIdx := 1
+
+	if q.Question != "" {
+		for _, ln := range wrapPlain(q.Question, innerW) {
+			b.WriteString("\n" + styleText.Render(ln))
+			lineIdx++
+		}
+	}
+
+	composerHasText := len(m.inputRunes) > 0
+	selMap := m.qMultiSel[questionKey(q)]
+	nOpts := min(9, len(q.Options))
+	var hits []questionOptHit
+	for i := 0; i < nOpts; i++ {
+		o := q.Options[i]
+		selected := !composerHasText && i == m.qOptionIdx
+		checked := q.MultiSelect && selMap[i]
+
+		prefixPlain := fmt.Sprintf("  [%d] ", i+1)
+		if q.MultiSelect {
+			box := "[ ]"
+			if checked {
+				box = "[✓]"
+			}
+			prefixPlain = fmt.Sprintf("  [%d] %s ", i+1, box)
+		}
+		prefixW := lipgloss.Width(prefixPlain)
+		textW := max(12, innerW-prefixW)
+
+		fullText := o.Label
+		if o.Description != "" {
+			fullText += " — " + o.Description
+		}
+		wrapped := wrapPlain(fullText, textW)
+		if len(wrapped) == 0 {
+			wrapped = []string{""}
+		}
+
+		inDesc := false
+		hasDesc := o.Description != "" || strings.Contains(o.Label, " — ")
+		yStart := lineIdx
+		for li, rawLn := range wrapped {
+			var lead string
+			if li == 0 {
+				if selected {
+					bg := colorSelectBg
+					sp := lipgloss.NewStyle().Background(bg).Render(" ")
+					bar := styleSelectBar.Background(bg).Render("▌")
+					num := lipgloss.NewStyle().Background(bg).Bold(true).Foreground(colorAccent).Render(fmt.Sprintf("[%d]", i+1))
+					if q.MultiSelect {
+						boxStr := "[ ]"
+						boxSt := styleMuted.Background(bg)
+						if checked {
+							boxStr = "[✓]"
+							boxSt = styleToolOK.Background(bg).Bold(true)
+						}
+						lead = bar + sp + num + sp + boxSt.Render(boxStr) + sp
+					} else {
+						lead = bar + sp + num + sp
+					}
+				} else {
+					numSt := styleKeyHint
+					if composerHasText {
+						numSt = styleDim
+					}
+					num := numSt.Render(fmt.Sprintf("  [%d]", i+1))
+					if q.MultiSelect {
+						boxStr := "[ ]"
+						boxSt := styleDim
+						if checked {
+							boxStr = "[✓]"
+							boxSt = styleToolOK.Bold(true)
+						}
+						lead = num + " " + boxSt.Render(boxStr) + " "
+					} else {
+						lead = num + " "
+					}
+				}
+			} else {
+				if selected {
+					lead = styleSelectBar.Background(colorSelectBg).Render("▌") +
+						lipgloss.NewStyle().Background(colorSelectBg).Render(strings.Repeat(" ", max(0, prefixW-1)))
+				} else {
+					lead = strings.Repeat(" ", prefixW)
+				}
+			}
+
+			var primarySt, descSt lipgloss.Style
+			if selected {
+				primarySt = styleSelectName.Background(colorSelectBg)
+				descSt = styleMuted.Background(colorSelectBg)
+			} else if composerHasText {
+				primarySt = styleMuted
+				descSt = styleDim
+			} else {
+				primarySt = styleBold
+				descSt = styleDim
+			}
+
+			var renderedText string
+			switch {
+			case !hasDesc:
+				renderedText = primarySt.Render(rawLn)
+			case inDesc:
+				renderedText = descSt.Render(rawLn)
+			case strings.HasPrefix(rawLn, "— "):
+				renderedText = descSt.Render(rawLn)
+				inDesc = true
+			default:
+				if cut := strings.Index(rawLn, " — "); cut >= 0 {
+					renderedText = primarySt.Render(rawLn[:cut]) + descSt.Render(rawLn[cut:])
+					inDesc = true
+				} else {
+					renderedText = primarySt.Render(rawLn)
+				}
+			}
+
+			row := lead + renderedText
+			if selected {
+				if pad := innerW - lipgloss.Width(row); pad > 0 {
+					row += lipgloss.NewStyle().Background(colorSelectBg).Render(strings.Repeat(" ", pad))
+				}
+			}
+			b.WriteString("\n" + row)
+			lineIdx++
+		}
+		hits = append(hits, questionOptHit{idx: i, yStart: yStart, yEnd: lineIdx - 1})
+	}
+	m.qOptHits = hits
+
+	var hint string
+	switch {
+	case composerHasText:
+		hint = styleKeyHint.Render("Enter") + styleDim.Render(" submit custom answer · ") +
+			styleKeyHint.Render("Backspace") + styleDim.Render(" back to options")
+	case nOpts > 0 && q.MultiSelect:
+		checkedCount := 0
+		for i := 0; i < nOpts; i++ {
+			if selMap[i] {
+				checkedCount++
+			}
+		}
+		hint = styleKeyHint.Render("↑/↓") + styleDim.Render(" move · ") +
+			styleKeyHint.Render("Space") + styleDim.Render(" toggle · ") +
+			styleKeyHint.Render("Enter") + styleDim.Render(fmt.Sprintf(" submit (%d) · or type below", checkedCount))
+	case nOpts > 0:
+		hint = styleKeyHint.Render("↑/↓") + styleDim.Render(" select · ") +
+			styleKeyHint.Render("Enter") + styleDim.Render(" confirm · ") +
+			styleKeyHint.Render(fmt.Sprintf("1–%d", nOpts)) + styleDim.Render(" quick pick · or type below")
+	default:
+		hint = styleDim.Render("Type your answer below & press Enter")
+	}
+	if len(req.Questions) > 1 && m.qStepIdx > 0 && !composerHasText {
+		hint += styleDim.Render(" · ") + styleKeyHint.Render("←") + styleDim.Render(" prev")
+	}
+	b.WriteString("\n" + truncateStyledHints(innerW, hint))
+	return styleInputBox.Width(max(20, width-2)).Render(b.String())
+}
+
+func (m *Model) cursorVisible() bool {
+	if !m.focused || (m.mode == modeChat && m.sidebarFocused) {
+		return false
+	}
+	// ~480ms on, ~480ms off (tick is 120ms); resets to solid on every keypress.
+	return (m.cursorBlinkTick/4)%2 == 0
+}
+
+func (m *Model) endCursor() string {
+	if m.cursorVisible() {
+		return styleText.Render("_")
+	}
+	return " "
+}
+
+func (m *Model) renderAttachmentLine(width int) string {
+	var totalBytes int64
+	for _, att := range m.attachments {
+		totalBytes += att.Size
+	}
+	summary := fmt.Sprintf("▸ 📎 %d image(s)", len(m.attachments))
+	if sz := formatByteSize(totalBytes); sz != "" {
+		summary += fmt.Sprintf(" (%s)", sz)
+	}
+	hint := styleDim.Render("  (Ctrl+X to clear)")
+	line := " " + styleMuted.Render(summary)
+	if lipgloss.Width(line)+lipgloss.Width(hint) <= width {
+		line += hint
+	}
+	if lipgloss.Width(line) > width {
+		line = " " + styleMuted.Render(truncateDisplay(summary, max(10, width-2)))
+	}
+	return line
+}
+
+type composerLineSpan struct {
+	start   int // inclusive rune index
+	end     int // exclusive rune index (excludes trailing '\n')
+	newline bool
+	nlIdx   int // index of '\n' when newline is true
+}
+
+// wrapComposerLines wraps composer runes by visual width at word boundaries (spaces/tabs)
+// so words move cleanly to the next line instead of splitting mid-word, falling back to
+// character breaks only for single unbroken tokens wider than textWidth.
+func wrapComposerLines(runes []rune, textWidth int) []composerLineSpan {
+	if textWidth < 1 {
+		textWidth = 1
+	}
+	var lines []composerLineSpan
+	lineStart := 0
+	cols := 0
+	lastSpace := -1
+
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r == '\n' {
+			lines = append(lines, composerLineSpan{start: lineStart, end: i, newline: true, nlIdx: i})
+			lineStart = i + 1
+			cols = 0
+			lastSpace = -1
+			continue
+		}
+		rw := lipgloss.Width(string(r))
+		if cols+rw > textWidth && i > lineStart {
+			if lastSpace >= lineStart && r != ' ' && r != '\t' {
+				// Wrap cleanly at the last whitespace boundary so the whole word moves to the next line.
+				lines = append(lines, composerLineSpan{start: lineStart, end: lastSpace + 1})
+				lineStart = lastSpace + 1
+				cols = 0
+				lastSpace = -1
+				for j := lineStart; j < i; j++ {
+					cols += lipgloss.Width(string(runes[j]))
+				}
+				// If the moved word itself still exceeds textWidth at i, hard-break at i.
+				if cols+rw > textWidth && i > lineStart {
+					lines = append(lines, composerLineSpan{start: lineStart, end: i})
+					lineStart = i
+					cols = 0
+					lastSpace = -1
+				}
+			} else {
+				lines = append(lines, composerLineSpan{start: lineStart, end: i})
+				lineStart = i
+				cols = 0
+				lastSpace = -1
+			}
+		}
+		if r == ' ' || r == '\t' {
+			lastSpace = i
+		}
+		cols += rw
+	}
+	lines = append(lines, composerLineSpan{start: lineStart, end: len(runes)})
+	return lines
+}
+
+func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
+	composerCursor := m.mode == modeChat
+	caret := stylePromptCaret.Render("> ")
+	caretCols := 3 // " " + "> "
+	if m.draftMode {
+		if width >= 48 {
+			caret = styleWarnBadge.Render("✎ DRAFT › ")
+			caretCols = 11
+		} else {
+			caret = styleWarnBadge.Render("✎ › ")
+			caretCols = 5
+		}
+	}
+	textWidth := max(12, width-caretCols-2)
+	if len(m.inputRunes) == 0 {
+		cur := ""
+		if composerCursor {
+			cur = m.endCursor()
+		}
+		placeholder := ""
+		if m.draftMode && width >= 42 {
+			placeholder = styleDim.Render(truncateDisplay("Draft mode — Enter saves without sending or queuing · Esc exits", max(10, textWidth-2)))
+		} else if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion && width >= 36 {
+			placeholder = styleDim.Render("Or type a custom answer…")
+		}
+		return []string{" " + caret + cur + placeholder}
+	}
+
+	// Highlight leading /command token in a distinct command color ONLY at index 0 when valid.
+	slashCmdEnd := slashCommandTokenLen(m.inputRunes)
+	spans := wrapComposerLines(m.inputRunes, textWidth)
+
+	renderedLines := make([]string, 0, len(spans))
+	cursorLine := len(spans) - 1
+	for li, sp := range spans {
+		var curLine strings.Builder
+		for i := sp.start; i < sp.end; i++ {
+			s := string(m.inputRunes[i])
+			highlighted := i == m.inputPos
+			if highlighted {
+				cursorLine = li
+			}
+			if highlighted && composerCursor && m.cursorVisible() {
+				curLine.WriteString(styleCursorBlock.Render(s))
+			} else if i < slashCmdEnd {
+				curLine.WriteString(styleSlashCmdBold.Render(s))
+			} else {
+				curLine.WriteString(styleText.Render(s))
+			}
+		}
+		if sp.newline && m.inputPos == sp.nlIdx {
+			cursorLine = li
+			if composerCursor {
+				curLine.WriteString(m.endCursor())
+			}
+		} else if li == len(spans)-1 && m.inputPos >= len(m.inputRunes) {
+			cursorLine = li
+			if composerCursor {
+				curLine.WriteString(m.endCursor())
+			}
+		}
+		renderedLines = append(renderedLines, curLine.String())
+	}
+
+	const maxLines = 5
+	if len(renderedLines) > maxLines {
+		start := len(renderedLines) - maxLines
+		if cursorLine < start {
+			start = cursorLine
+		} else if cursorLine >= start+maxLines {
+			start = cursorLine - maxLines + 1
+		}
+		renderedLines = renderedLines[start : start+maxLines]
+	}
+	out := make([]string, len(renderedLines))
+	contIndent := strings.Repeat(" ", caretCols)
+	for i, l := range renderedLines {
+		prefix := contIndent
+		if i == 0 {
+			prefix = " " + caret
+		}
+		out[i] = prefix + l
+	}
+	return out
+}
+
+// renderChatFooter renders the active session identity (state, name, folder, harness)
+// and mode/model controls directly below the input box for immediate visual access.
+func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin string) string {
+	glyph := stateGlyph(snap.Task.State, spin)
+	if snap.Task.State == core.StateIdle && (countRunningSubagents(snap.Subagents) > 0 || len(snap.BgTasks) > 0) {
+		glyph = styleRunBadge.Render(spin)
+	}
+
+	// Build right side: permission prompt OR mode · model · effort (shrinking gracefully on narrow widths).
+	var right string
+	if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindPermission {
+		right = styleWarnBadge.Render("y allow · a always · n deny") + " "
+	} else if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion {
+		curQ := m.activeQuestion(snap.PendingInput)
+		if len(curQ.Options) > 0 {
+			right = styleWarnBadge.Render("↑/↓ · 1–N · Enter answer") + " "
+		} else {
+			right = styleWarnBadge.Render("type answer · Enter") + " "
+		}
+	} else {
+		prof := discover.ProfileFor(snap.Task.ActiveHarness)
+		modeStr := styleWarnBadge.Render("auto")
+		if snap.Task.PermissionMode == core.PermAsk {
+			modeStr = styleErrBadge.Render("ask")
+		}
+		if permBadge := prof.PermissionBadge(m.mgr.ProviderPermissions(snap.Task.ActiveHarness)); permBadge != "" && width >= 76 {
+			badgeStyle := styleDim
+			if strings.Contains(permBadge, "yolo") || strings.Contains(permBadge, "bypass") || strings.Contains(permBadge, "full-access") || strings.Contains(permBadge, "no-guard") || strings.Contains(permBadge, "no-ask") {
+				badgeStyle = styleErrBadge
+			} else if strings.Contains(permBadge, "read-only") || strings.Contains(permBadge, "plan") || strings.Contains(permBadge, "sandbox") {
+				badgeStyle = styleToolOK
+			}
+			modeStr += styleDim.Render("·") + badgeStyle.Render(permBadge)
+		}
+		baseModel, effortLabel := prof.DisplayModelEffort(snap.Task.Model, snap.Task.Effort)
+		modelLabel := baseModel
+		if modelLabel == "" {
+			modelLabel = string(snap.Task.ActiveHarness) + " default"
+		}
+		modelMax := 24
+		if width < 86 {
+			modelMax = 16
+		}
+		modelLabel = truncateDisplay(modelLabel, modelMax)
+
+		var rightParts []string
+		if snap.Task.State == core.StateRunning && width >= 104 {
+			rightParts = append(rightParts, styleDim.Render("Ctrl+C cancel"))
+		}
+		if width >= 96 {
+			if pill := m.formatFooterUsagePill(snap.Task.ActiveHarness); pill != "" {
+				rightParts = append(rightParts, pill)
+			}
+		}
+		if snap.ContextTokens > 0 && snap.ContextWindow > 0 && width >= 92 {
+			pct := (snap.ContextTokens * 100) / snap.ContextWindow
+			if pct > 100 {
+				pct = 100
+			}
+			prefix := "ctx "
+			if snap.ContextEstimated {
+				prefix = "ctx ~"
+			}
+			ctxLabel := fmt.Sprintf("%s%d%%", prefix, pct)
+			ctxStyle := styleDim
+			if pct >= 85 {
+				ctxStyle = styleErrBadge
+			} else if pct >= 70 {
+				ctxStyle = styleWarnBadge
+			}
+			rightParts = append(rightParts, ctxStyle.Render(ctxLabel))
+		}
+		rightParts = append(rightParts, modeStr)
+		if width >= 62 {
+			rightParts = append(rightParts, styleMuted.Render(modelLabel))
+		}
+		if effortLabel != "" && width >= 88 {
+			rightParts = append(rightParts, styleMuted.Render(effortLabel))
+		}
+		right = strings.Join(rightParts, styleDim.Render(" · ")) + " "
+	}
+	rightW := lipgloss.Width(right)
+	if rightW > width/2 && width >= 40 {
+		// Keep plenty of room on the left for session name + folder.
+		modeStr := styleWarnBadge.Render("auto")
+		if snap.Task.PermissionMode == core.PermAsk {
+			modeStr = styleErrBadge.Render("ask")
+		}
+		right = modeStr + " "
+		rightW = lipgloss.Width(right)
+	}
+
+	// Build left side: " <glyph> <session-name> · <folder> · <harness>"
+	hLabel := string(snap.Task.ActiveHarness)
+	if width < 82 {
+		hLabel = shortHarnessTag(snap.Task.ActiveHarness)
+	}
+	hStyled := harnessStyle(snap.Task.ActiveHarness).Render(hLabel)
+	sep := styleDim.Render(" · ")
+	sepW := 3
+
+	availLeft := width - rightW - 3 // leading " " + at least 2-space breathing gap before right
+	name := strings.TrimSpace(snap.Task.Name)
+	cwd := shortenPath(snap.Task.Cwd)
+
+	// Optional cached git branch + dirty indicator right next to folder: ~/code/webapp (main*)
+	gitSuffix := ""
+	gitSuffixW := 0
+	if branch, dirty, ok := m.cachedGitStatus(snap.Task.Cwd); ok {
+		bTrunc := truncateDisplay(branch, 18)
+		star := ""
+		if dirty {
+			star = styleWarnBadge.Render("*")
+		}
+		gitSuffix = " " + styleMuted.Render("("+bTrunc) + star + styleMuted.Render(")")
+		gitSuffixW = 1 + 1 + lipgloss.Width(bTrunc) + 1
+		if dirty {
+			gitSuffixW++
+		}
+	}
+
+	baseW := lipgloss.Width(glyph) + 1 // "<glyph> "
+	hExtra := sepW + lipgloss.Width(hLabel)
+	rem := availLeft - baseW
+
+	var left string
+	switch {
+	case rem <= 4:
+		left = " " + glyph + " " + hStyled
+	case cwd != "" && rem-hExtra >= 14:
+		// Both session name and folder fit alongside harness; include git branch if space allows!
+		pairBudget := rem - hExtra - sepW
+		useGit := gitSuffixW > 0 && pairBudget-gitSuffixW >= 18
+		if useGit {
+			pairBudget -= gitSuffixW
+		}
+		nameW := lipgloss.Width(name)
+		cwdW := lipgloss.Width(cwd)
+		if nameW+cwdW > pairBudget {
+			cwdMax := max(10, pairBudget/2)
+			if nameW < pairBudget-cwdMax {
+				cwdMax = pairBudget - nameW
+			}
+			nameMax := max(6, pairBudget-min(cwdW, cwdMax))
+			name = truncateDisplay(name, nameMax)
+			cwd = truncateLeft(cwd, max(6, pairBudget-lipgloss.Width(name)))
+		}
+		folderRendered := styleText.Render(cwd)
+		if useGit {
+			folderRendered += gitSuffix
+		}
+		left = " " + glyph + " " + styleHeaderTitle.Render(name) + sep + folderRendered + sep + hStyled
+	case cwd != "" && rem >= 12:
+		// Very narrow: drop harness tag before dropping folder!
+		pairBudget := rem - sepW
+		cwdMax := max(8, pairBudget/2)
+		nameMax := max(5, pairBudget-min(lipgloss.Width(cwd), cwdMax))
+		name = truncateDisplay(name, nameMax)
+		cwd = truncateLeft(cwd, max(6, pairBudget-lipgloss.Width(name)))
+		left = " " + glyph + " " + styleHeaderTitle.Render(name) + sep + styleText.Render(cwd)
+	case rem-hExtra >= 6:
+		name = truncateDisplay(name, rem-hExtra)
+		left = " " + glyph + " " + styleHeaderTitle.Render(name) + sep + hStyled
+	default:
+		name = truncateDisplay(name, max(4, rem))
+		left = " " + glyph + " " + styleHeaderTitle.Render(name)
+	}
+
+	leftW := lipgloss.Width(left)
+	if leftW+rightW+1 <= width {
+		return left + strings.Repeat(" ", width-leftW-rightW) + right
+	}
+	return truncateDisplay(left, width)
+}
+
+func (m *Model) modelOptionsForHarness(h core.Harness) []discover.ModelOption {
+	if pm, ok := m.providerModels[h]; ok && len(pm.Models) > 0 {
+		return pm.Models
+	}
+	return discover.DefaultProviderModels(h).Models
+}
+
+func (m *Model) openModelModal(t core.Task) {
+	if m.mode == modeChat || m.mode == modeCatalog {
+		m.prevMode = m.mode
+	}
+	m.modelTaskID = t.ID
+	m.modelHarness = t.ActiveHarness
+	m.modelField = 0
+	m.modelOptIdx = 0
+	m.modelEffortIdx = 0
+
+	models := m.modelOptionsForHarness(t.ActiveHarness)
+	m.modelOptIdx, m.modelEffortIdx = discover.ProfileFor(t.ActiveHarness).MatchOption(models, t.Model, t.Effort)
+	m.mode = modeSelectModel
+}
+
+func (m *Model) updateSelectModel(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	models := m.modelOptionsForHarness(m.modelHarness)
+	if m.modelOptIdx >= len(models) {
+		m.modelOptIdx = 0
+	}
+	effs := models[m.modelOptIdx].Efforts
+	if len(effs) == 0 {
+		m.modelField = 0
+		m.modelEffortIdx = 0
+	} else if m.modelEffortIdx >= len(effs) {
+		m.modelEffortIdx = 0
+	}
+
+	retMode := modeCatalog
+	if m.prevMode == modeChat && m.activeTaskID != "" {
+		retMode = modeChat
+	}
+
+	switch msg.String() {
+	case "esc":
+		m.mode = retMode
+		return m, nil
+	case "tab", "shift+tab":
+		if len(effs) > 0 {
+			m.modelField = (m.modelField + 1) % 2
+		}
+		return m, nil
+	case "down", "j":
+		if len(effs) > 0 && m.modelField < 1 {
+			m.modelField++
+		}
+		return m, nil
+	case "up", "k":
+		if m.modelField > 0 {
+			m.modelField--
+			return m, nil
+		}
+		m.mode = retMode
+		return m, nil
+	case "left", "h":
+		if m.modelField == 0 && len(models) > 0 {
+			m.modelOptIdx = (m.modelOptIdx - 1 + len(models)) % len(models)
+			m.modelEffortIdx = defaultEffortIndex(models[m.modelOptIdx])
+		} else if m.modelField == 1 && len(effs) > 0 {
+			m.modelEffortIdx = (m.modelEffortIdx - 1 + len(effs)) % len(effs)
+		}
+		return m, nil
+	case "right", "l":
+		if m.modelField == 0 && len(models) > 0 {
+			m.modelOptIdx = (m.modelOptIdx + 1) % len(models)
+			m.modelEffortIdx = defaultEffortIndex(models[m.modelOptIdx])
+		} else if m.modelField == 1 && len(effs) > 0 {
+			m.modelEffortIdx = (m.modelEffortIdx + 1) % len(effs)
+		}
+		return m, nil
+	case "enter":
+		chosen := models[m.modelOptIdx]
+		rawEff := ""
+		if len(effs) > 0 {
+			rawEff = effs[m.modelEffortIdx]
+		}
+		prof := discover.ProfileFor(m.modelHarness)
+		resolvedModel, resolvedEff := prof.ResolveOption(chosen, rawEff)
+		if err := m.mgr.SetTaskModelEffort(m.modelTaskID, resolvedModel, resolvedEff); err != nil {
+			m.setToast("Model error: " + err.Error())
+		} else {
+			bm, ef := prof.DisplayModelEffort(resolvedModel, resolvedEff)
+			lbl := bm
+			if lbl == "" {
+				lbl = "default"
+			}
+			if ef != "" {
+				lbl += " · " + ef
+			}
+			m.setToast("Model updated: " + lbl)
+		}
+		m.mode = retMode
+		return m, nil
+	}
+	return m, nil
+}
+
+func sliceViewport(lines []string, height int, scrollFromBottom *int) []string {
+	total := len(lines)
+	if total <= height {
+		*scrollFromBottom = 0
+		out := make([]string, height)
+		copy(out, lines)
+		return out
+	}
+	maxScroll := total - height
+	if *scrollFromBottom > maxScroll {
+		*scrollFromBottom = maxScroll
+	}
+	if *scrollFromBottom < 0 {
+		*scrollFromBottom = 0
+	}
+	end := total - *scrollFromBottom
+	start := end - height
+	return lines[start:end]
+}
+
+func editLineBuf(buf []rune, msg tea.KeyMsg) []rune {
+	switch msg.String() {
+	case "backspace":
+		if len(buf) > 0 {
+			return buf[:len(buf)-1]
+		}
+	case "ctrl+u":
+		return nil
+	default:
+		if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
+			return append(buf, msg.Runes...)
+		}
+	}
+	return buf
+}
+
+func harnessIndex(h core.Harness) int {
+	for i, x := range allHarnesses {
+		if x == h {
+			return i
+		}
+	}
+	return 0
+}
+
+func shortenPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(p, home) {
+		return "~" + strings.TrimPrefix(p, home)
+	}
+	return filepath.Clean(p)
+}
+
+func truncateLeft(s string, maxRunes int) string {
+	if maxRunes <= 1 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return "…" + string(r[len(r)-(maxRunes-1):])
+}
+
+func truncateStyledHints(maxW int, styled string) string {
+	if lipgloss.Width(styled) <= maxW {
+		return styled
+	}
+	return styleDim.Render("Tab folder · Enter open · Space seen · * pin · / search · v peek")
+}
+
+func relativeAge(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+}

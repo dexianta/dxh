@@ -1,0 +1,1118 @@
+package tui
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/dexianta/dxh/internal/core"
+)
+
+const (
+	parkSubList     = 0
+	parkSubPreview  = 1
+	parkSubParkChat = 2
+	parkSubQuickAdd = 3
+)
+
+func (m *Model) activeTaskCwd() string {
+	if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+		return snap.Task.Cwd
+	}
+	return ""
+}
+
+func isSameProjectCwd(itemCwd, currentCwd string) bool {
+	root := projectRootForTab(currentCwd)
+	if root == "" {
+		return true
+	}
+	return itemCwd != "" && projectRootForTab(itemCwd) == root
+}
+
+func parkedProjectLabel(cwd string) string {
+	root := projectRootForTab(cwd)
+	if root == "" {
+		return ""
+	}
+	short := shortenPath(root)
+	if short == "~" || short == "/" {
+		return short
+	}
+	return filepath.Base(short)
+}
+
+func otherProjectTag(itemCwd, currentCwd string) string {
+	if itemCwd == "" || isSameProjectCwd(itemCwd, currentCwd) {
+		return ""
+	}
+	return parkedProjectLabel(itemCwd)
+}
+
+// rankParkedByProject returns all items with current-project items ranked first
+// (preserving newest-first order within each group), plus the count in the current project.
+func rankParkedByProject(items []core.ParkedItem, currentCwd string) ([]core.ParkedItem, int) {
+	if len(items) == 0 {
+		return nil, 0
+	}
+	root := projectRootForTab(currentCwd)
+	if root == "" {
+		out := make([]core.ParkedItem, len(items))
+		copy(out, items)
+		return out, len(out)
+	}
+	same := make([]core.ParkedItem, 0, len(items))
+	other := make([]core.ParkedItem, 0, len(items))
+	for _, p := range items {
+		if isSameProjectCwd(p.Cwd, currentCwd) {
+			same = append(same, p)
+		} else {
+			other = append(other, p)
+		}
+	}
+	projCount := len(same)
+	return append(same, other...), projCount
+}
+
+// itemsForKindAndCwd returns ALL items of kind ("park" or "note") across every project,
+// ranked with current-project items at the top, along with current-project and total counts.
+func (m *Model) itemsForKindAndCwd(kind, cwd string) (items []core.ParkedItem, projectCount int, totalCount int) {
+	raw := m.mgr.ListParked()
+	var filtered []core.ParkedItem
+	for _, p := range raw {
+		isNote := p.Kind == "note"
+		if kind == "note" && !isNote {
+			continue
+		}
+		if kind != "note" && isNote {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+	totalCount = len(filtered)
+	if totalCount == 0 {
+		return nil, 0, 0
+	}
+	ranked, projCount := rankParkedByProject(filtered, cwd)
+	return ranked, projCount, totalCount
+}
+
+// parkedForCwd returns all parked discussions (excluding /note items), ranked with cwd's project first.
+func (m *Model) parkedForCwd(cwd string) (items []core.ParkedItem, projectCount int, totalCount int) {
+	return m.itemsForKindAndCwd("park", cwd)
+}
+
+// notesForCwd returns all /note items, ranked with cwd's project first.
+func (m *Model) notesForCwd(cwd string) (items []core.ParkedItem, projectCount int, totalCount int) {
+	return m.itemsForKindAndCwd("note", cwd)
+}
+
+func parkedItemGlyph(p core.ParkedItem) string {
+	if p.Kind == "note" {
+		return "✎"
+	}
+	return "❖"
+}
+
+func (m *Model) openParkedDrawer(cwd string) {
+	if m.mode == modeChat || m.mode == modeCatalog {
+		m.prevMode = m.mode
+	}
+	m.sidebarFocused = false
+	m.mode = modeParked
+	m.parkKindFilter = "park"
+	m.parkSubMode = parkSubList
+	m.parkCursor = 0
+	m.parkPreviewScroll = 0
+	m.parkInput = nil
+}
+
+func (m *Model) openNoteDrawer(cwd string) {
+	if m.mode == modeChat || m.mode == modeCatalog {
+		m.prevMode = m.mode
+	}
+	m.sidebarFocused = false
+	m.mode = modeParked
+	m.parkKindFilter = "note"
+	m.parkCursor = 0
+	m.parkPreviewScroll = 0
+	m.parkInput = nil
+	_, _, totalCount := m.itemsForKindAndCwd("note", cwd)
+	if totalCount == 0 {
+		m.parkSubMode = parkSubQuickAdd
+	} else {
+		m.parkSubMode = parkSubList
+	}
+}
+
+func parkedBriefSummary(p core.ParkedItem) string {
+	if note := strings.TrimSpace(p.Note); note != "" && !strings.EqualFold(note, strings.TrimSpace(p.Title)) {
+		return strings.Join(strings.Fields(note), " ")
+	}
+	for _, rawLine := range strings.Split(p.Content, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "---") || strings.HasPrefix(line, "<!--") {
+			continue
+		}
+		line = strings.TrimLeft(line, "-*• ")
+		line = strings.ReplaceAll(line, "**", "")
+		line = strings.ReplaceAll(line, "`", "")
+		line = strings.Join(strings.Fields(line), " ")
+		if line != "" && !strings.EqualFold(line, strings.TrimSpace(p.Title)) {
+			return line
+		}
+	}
+	return ""
+}
+
+// renderParkedDock renders the narrow-terminal fallback Parked shelf below the Chat composer
+// when the terminal is too narrow for the unified top-right floating window.
+func renderParkedDock(items []core.ParkedItem, cwd string, width int, compact bool, maxRows int) []string {
+	if len(items) == 0 || width < 20 {
+		return nil
+	}
+
+	// Single-line compact strip (used alongside active subagents or on short terminals).
+	if compact || maxRows <= 0 {
+		prefix := "  " + styleRunBadge.Render("❖") + " " + styleMuted.Render(fmt.Sprintf("%d parked", len(items)))
+		suffix := styleDim.Render("  (/park)")
+		avail := width - lipgloss.Width(prefix) - lipgloss.Width(suffix) - 1
+		if avail < 12 {
+			out := prefix
+			if lipgloss.Width(out)+lipgloss.Width(suffix) <= width {
+				out += suffix
+			}
+			return []string{out}
+		}
+		var titles []string
+		used := 0
+		for _, p := range items {
+			t := truncateDisplay(strings.Join(strings.Fields(p.Title), " "), min(28, max(10, avail-3)))
+			add := 3 + lipgloss.Width(t)
+			if used+add > avail {
+				break
+			}
+			titles = append(titles, t)
+			used += add
+		}
+		line := prefix
+		for _, t := range titles {
+			line += styleDim.Render(" · ") + styleText.Render(t)
+		}
+		if lipgloss.Width(line)+lipgloss.Width(suffix) <= width {
+			line += suffix
+		}
+		return []string{line}
+	}
+
+	// Multi-row passive shelf matching the subagents tree directly beneath the composer.
+	showN := min(len(items), min(3, maxRows))
+	headTitle := fmt.Sprintf("%d parked", len(items))
+	if len(items) > showN {
+		headTitle += fmt.Sprintf(" (+%d more)", len(items)-showN)
+	}
+	hint := styleDim.Render("  (/park or Alt+P to pick up)")
+	head := "  " + styleRunBadge.Render("❖") + " " + styleMuted.Render(truncateDisplay(headTitle, max(8, width-5)))
+	if lipgloss.Width(head)+lipgloss.Width(hint) <= width {
+		head += hint
+	}
+
+	out := []string{head}
+	titleMax := max(12, width/3)
+	if limit := max(6, width-9); titleMax > limit {
+		titleMax = limit
+	}
+	for i := 0; i < showN; i++ {
+		p := items[i]
+		branch := "    "
+		if i == 0 {
+			branch = "  " + styleDim.Render("└ ")
+		}
+		title := truncateDisplay(strings.Join(strings.Fields(p.Title), " "), titleMax)
+		row := branch + styleRunBadge.Render(parkedItemGlyph(p)) + " " + styleText.Render(title)
+
+		var meta []string
+		if proj := otherProjectTag(p.Cwd, cwd); proj != "" {
+			meta = append(meta, proj)
+		}
+		if sum := parkedBriefSummary(p); sum != "" {
+			meta = append(meta, sum)
+		}
+		if age := relativeAge(p.UpdatedAt); age != "" {
+			meta = append(meta, age)
+		}
+		if len(meta) > 0 {
+			joined := strings.Join(meta, " · ")
+			avail := width - lipgloss.Width(row) - 4
+			if avail >= 8 {
+				row += styleDim.Render(" · ") + styleDim.Render(truncateDisplay(joined, avail))
+			}
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// renderNotesDock renders a compact 1-line narrow-terminal fallback reminder for /note items in Chat.
+func renderNotesDock(notes []core.ParkedItem, cwd string, width int) string {
+	if len(notes) == 0 || width < 20 {
+		return ""
+	}
+	noun := "notes"
+	if len(notes) == 1 {
+		noun = "note"
+	}
+	prefix := "  " + styleWarnBadge.Render("✎") + " " + styleMuted.Render(fmt.Sprintf("%d %s", len(notes), noun))
+	suffix := styleDim.Render("  (/note)")
+	avail := width - lipgloss.Width(prefix) - lipgloss.Width(suffix) - 1
+	if avail < 12 {
+		if lipgloss.Width(prefix)+lipgloss.Width(suffix) <= width {
+			return prefix + suffix
+		}
+		return prefix
+	}
+	var titles []string
+	used := 0
+	for _, n := range notes {
+		rawTitle := strings.Join(strings.Fields(n.Title), " ")
+		if proj := otherProjectTag(n.Cwd, cwd); proj != "" {
+			rawTitle += " (" + proj + ")"
+		}
+		t := truncateDisplay(rawTitle, min(28, max(10, avail-3)))
+		add := 3 + lipgloss.Width(t)
+		if used+add > avail {
+			break
+		}
+		titles = append(titles, t)
+		used += add
+	}
+	if len(titles) == 0 {
+		return prefix + suffix
+	}
+	return prefix + styleDim.Render(" · ") + styleMuted.Render(strings.Join(titles, " · ")) + suffix
+}
+
+func (m *Model) updateParked(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	if key == "ctrl+c" {
+		return m, tea.Quit
+	}
+
+	cwd := m.activeTaskCwd()
+	kind := m.parkKindFilter
+	if kind == "" {
+		kind = "park"
+	}
+	items, _, _ := m.itemsForKindAndCwd(kind, cwd)
+	if m.parkCursor >= len(items) {
+		m.parkCursor = max(0, len(items)-1)
+	}
+
+	closeDrawer := func() {
+		if m.prevMode == modeCatalog || m.activeTaskID == "" {
+			m.mode = modeCatalog
+		} else {
+			m.mode = modeChat
+		}
+	}
+
+	// Sub-mode: typing a topic/note to summarize-park current chat OR quick-park a topic.
+	if m.parkSubMode == parkSubParkChat || m.parkSubMode == parkSubQuickAdd {
+		switch key {
+		case "up":
+			m.parkInput = nil
+			if len(items) == 0 {
+				m.parkSubMode = parkSubList
+				closeDrawer()
+			} else {
+				m.parkSubMode = parkSubList
+			}
+			return m, nil
+		case "esc":
+			m.parkSubMode = parkSubList
+			m.parkInput = nil
+			return m, nil
+		case "enter":
+			topic := strings.TrimSpace(string(m.parkInput))
+			if m.parkSubMode == parkSubQuickAdd {
+				if topic == "" {
+					if kind == "note" {
+						m.setToast("Enter a note or idea to save")
+					} else {
+						m.setToast("Enter a topic to quick-park")
+					}
+					return m, nil
+				}
+				var (
+					item core.ParkedItem
+					err  error
+				)
+				if kind == "note" {
+					item, err = m.mgr.SaveNote(m.activeTaskID, topic)
+				} else {
+					item, err = m.mgr.QuickPark(m.activeTaskID, topic)
+				}
+				if err != nil {
+					m.setToast("Save error: " + err.Error())
+					return m, nil
+				}
+				m.parkInput = nil
+				m.parkSubMode = parkSubList
+				m.parkCursor = 0
+				if kind == "note" {
+					m.setToast("✎ Saved note: " + truncateDisplay(item.Title, 36))
+				} else {
+					m.setToast("❖ Parked topic: " + truncateDisplay(item.Title, 36))
+				}
+				return m, nil
+			}
+			// parkSubParkChat: summarize current discussion with active agent
+			if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+				if snap.Task.State == core.StateRunning {
+					if topic != "" {
+						item, err := m.mgr.QuickPark(m.activeTaskID, topic)
+						if err != nil {
+							m.setToast("Park error: " + err.Error())
+							return m, nil
+						}
+						m.parkInput = nil
+						m.parkSubMode = parkSubList
+						m.parkCursor = 0
+						m.setToast("❖ Turn busy — quick-parked: " + truncateDisplay(item.Title, 34))
+						return m, nil
+					}
+					m.setToast("Wait for current turn to finish, or type a topic to quick-park")
+					return m, nil
+				}
+				if err := m.mgr.ParkTask(m.activeTaskID, topic); err != nil {
+					m.setToast("Park error: " + err.Error())
+					return m, nil
+				}
+				m.parkInput = nil
+				m.parkSubMode = parkSubList
+				m.mode = modeChat
+				m.scrollFromBottom = 0
+				m.setToast(fmt.Sprintf("❖ Asking %s to summarize & park this discussion…", snap.Task.ActiveHarness))
+				return m, nil
+			}
+			m.parkSubMode = parkSubList
+			return m, nil
+		default:
+			m.parkInput = editLineBuf(m.parkInput, msg)
+			return m, nil
+		}
+	}
+
+	// Sub-mode: inline Markdown preview of selected parked item.
+	if m.parkSubMode == parkSubPreview {
+		if len(items) == 0 {
+			m.parkSubMode = parkSubList
+			return m, nil
+		}
+		sel := items[m.parkCursor]
+		switch key {
+		case "esc", "v", " ":
+			m.parkSubMode = parkSubList
+			m.parkPreviewScroll = 0
+			return m, nil
+		case "up", "k":
+			if m.parkPreviewScroll > 0 {
+				m.parkPreviewScroll--
+				return m, nil
+			}
+			m.parkSubMode = parkSubList
+			m.parkPreviewScroll = 0
+			return m, nil
+		case "down", "j":
+			m.parkPreviewScroll++
+			return m, nil
+		case "pgup":
+			m.parkPreviewScroll = max(0, m.parkPreviewScroll-5)
+			return m, nil
+		case "pgdown":
+			m.parkPreviewScroll += 5
+			return m, nil
+		case "enter":
+			return m.pickupParkedIntoActiveChat(sel)
+		case "d":
+			m.parkSubMode = parkSubList
+			m.openDelegateParked(sel)
+			return m, nil
+		case "x":
+			m.prevMode = modeChat
+			m.killParkedID = sel.ID
+			m.killTaskID = ""
+			m.killTaskName = sel.Title
+			m.killReturnParked = true
+			m.parkSubMode = parkSubList
+			m.mode = modeConfirmKill
+			return m, nil
+		}
+		return m, nil
+	}
+
+	// Sub-mode: parked/notes list browser.
+	switch key {
+	case "esc", "alt+p", "π":
+		closeDrawer()
+		return m, nil
+	case "up", "k":
+		if m.parkCursor > 0 {
+			m.parkCursor--
+			return m, nil
+		}
+		closeDrawer()
+		return m, nil
+	case "down", "j":
+		if m.parkCursor < len(items)-1 {
+			m.parkCursor++
+		}
+		return m, nil
+	case "enter":
+		if len(items) == 0 {
+			// When empty, Enter opens quick-add so the user can immediately jot a topic/note.
+			m.parkSubMode = parkSubQuickAdd
+			m.parkInput = nil
+			return m, nil
+		}
+		return m.pickupParkedIntoActiveChat(items[m.parkCursor])
+	case "d":
+		if len(items) > 0 {
+			m.openDelegateParked(items[m.parkCursor])
+		}
+		return m, nil
+	case "v", " ":
+		if len(items) > 0 {
+			m.parkSubMode = parkSubPreview
+			m.parkPreviewScroll = 0
+		}
+		return m, nil
+	case "p":
+		m.parkSubMode = parkSubParkChat
+		m.parkInput = nil
+		return m, nil
+	case "a", "n":
+		m.parkSubMode = parkSubQuickAdd
+		m.parkInput = nil
+		return m, nil
+	case "x", "backspace", "delete":
+		if len(items) > 0 {
+			sel := items[m.parkCursor]
+			m.prevMode = modeChat
+			m.killParkedID = sel.ID
+			m.killTaskID = ""
+			m.killTaskName = sel.Title
+			m.killReturnParked = true
+			m.mode = modeConfirmKill
+		}
+		return m, nil
+	}
+
+	if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
+		idx := int(key[0] - '1')
+		if idx < len(items) {
+			m.parkCursor = idx
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) pickupParkedIntoActiveChat(item core.ParkedItem) (tea.Model, tea.Cmd) {
+	if m.activeTaskID == "" {
+		m.openDelegateParked(item)
+		return m, nil
+	}
+	if _, err := m.mgr.LoadParkedIntoTask(m.activeTaskID, item.ID); err != nil {
+		m.setToast("Pickup error: " + err.Error())
+		return m, nil
+	}
+	m.parkSubMode = parkSubList
+	m.mode = modeChat
+	m.scrollFromBottom = 0
+	m.setToast(fmt.Sprintf("❖ Picked up %q — type your message to discuss", truncateDisplay(item.Title, 32)))
+	return m, nil
+}
+
+func (m *Model) renderInlineParkedPanel(width int) []string {
+	cwd := m.activeTaskCwd()
+	kind := m.parkKindFilter
+	if kind == "" {
+		kind = "park"
+	}
+	items, projCount, totalCount := m.itemsForKindAndCwd(kind, cwd)
+	if m.parkCursor >= len(items) {
+		m.parkCursor = max(0, len(items)-1)
+	}
+
+	// Sub-mode: inline input for parking current chat or writing a quick note / topic.
+	if m.parkSubMode == parkSubParkChat || m.parkSubMode == parkSubQuickAdd {
+		glyph := "❖"
+		glyphStyle := styleRunBadge
+		label := "Quick-park topic to discuss later:"
+		hint := "Enter save to parked list · Esc back"
+		if kind == "note" && m.parkSubMode == parkSubQuickAdd {
+			glyph = "✎"
+			glyphStyle = styleWarnBadge
+			label = "Note / idea (linked to this folder):"
+			hint = "Enter save note · Esc back"
+		} else if m.parkSubMode == parkSubParkChat {
+			label = "Park current chat · Topic/note (optional):"
+			harnessName := "agent"
+			if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+				harnessName = string(snap.Task.ActiveHarness)
+				if snap.Task.State == core.StateRunning {
+					hint = "Turn busy — type a topic & Enter to quick-park · Esc back"
+				} else {
+					hint = fmt.Sprintf("Enter ask %s to summarize & park · Esc back", harnessName)
+				}
+			}
+		}
+		prefix := "  " + glyphStyle.Render(glyph) + " " + styleDrawerTitle.Render(label) + " "
+		maxBuf := max(10, width-lipgloss.Width(prefix)-2)
+		buf := truncateLeft(string(m.parkInput), maxBuf)
+		row1 := prefix + styleText.Render(buf) + m.endCursor()
+		row2 := "  " + styleDim.Render(truncateDisplay(hint, max(12, width-4)))
+		return []string{row1, row2}
+	}
+
+	// Sub-mode: scrollable inline Markdown preview of the selected brief/note.
+	if m.parkSubMode == parkSubPreview && len(items) > 0 {
+		sel := items[m.parkCursor]
+		glyphStyle := styleRunBadge
+		if sel.Kind == "note" {
+			glyphStyle = styleWarnBadge
+		}
+		head := "  " + glyphStyle.Render(parkedItemGlyph(sel)) + " " + styleDrawerTitle.Render(truncateDisplay(sel.Title, max(12, width-28)))
+		var meta []string
+		if proj := otherProjectTag(sel.Cwd, cwd); proj != "" {
+			meta = append(meta, proj)
+		}
+		if sel.SourceHarness != "" {
+			meta = append(meta, string(sel.SourceHarness))
+		}
+		if sel.Branch != "" {
+			meta = append(meta, truncateDisplay(sel.Branch, 16))
+		}
+		if age := relativeAge(sel.UpdatedAt); age != "" {
+			meta = append(meta, age)
+		}
+		if len(meta) > 0 {
+			mStr := styleDim.Render("  (" + strings.Join(meta, " · ") + ")")
+			if lipgloss.Width(head)+lipgloss.Width(mStr) <= width {
+				head += mStr
+			}
+		}
+
+		previewContent := strings.TrimSpace(sel.Content)
+		if nl := strings.IndexByte(previewContent, '\n'); nl >= 0 {
+			first := strings.TrimSpace(strings.TrimLeft(previewContent[:nl], "# "))
+			if strings.EqualFold(first, strings.TrimSpace(sel.Title)) {
+				previewContent = strings.TrimSpace(previewContent[nl+1:])
+			}
+		}
+		bodyLines := renderMarkdownProse(previewContent, max(16, width-6))
+		if len(bodyLines) == 0 {
+			bodyLines = []string{"  " + styleDim.Render("(empty brief)")}
+		}
+		maxBody := min(9, max(3, m.height/3))
+		if len(bodyLines) > maxBody {
+			maxScroll := len(bodyLines) - maxBody
+			if m.parkPreviewScroll > maxScroll {
+				m.parkPreviewScroll = maxScroll
+			}
+			if m.parkPreviewScroll < 0 {
+				m.parkPreviewScroll = 0
+			}
+			bodyLines = bodyLines[m.parkPreviewScroll : m.parkPreviewScroll+maxBody]
+		} else {
+			m.parkPreviewScroll = 0
+		}
+
+		hint := "  " + styleDim.Render(truncateDisplay("↑/↓ scroll · Enter discuss here · d new session · x remove · v/Esc back", max(12, width-4)))
+		out := make([]string, 0, len(bodyLines)+2)
+		out = append(out, head)
+		out = append(out, bodyLines...)
+		out = append(out, hint)
+		return out
+	}
+
+	// Sub-mode: parked/notes list (always cross-project, current project ranked on top).
+	projLabel := parkedProjectLabel(cwd)
+	scopeText := fmt.Sprintf("%d", totalCount)
+	if projLabel != "" && totalCount > 0 {
+		if projCount == totalCount {
+			scopeText = fmt.Sprintf("%d in %s", totalCount, projLabel)
+		} else if projCount > 0 {
+			scopeText = fmt.Sprintf("%d · %d in %s", totalCount, projCount, projLabel)
+		} else {
+			scopeText = fmt.Sprintf("%d across projects", totalCount)
+		}
+	}
+
+	drawerGlyph := "❖"
+	drawerGlyphStyle := styleRunBadge
+	drawerTitle := "Parked Discussions"
+	if kind == "note" {
+		drawerGlyph = "✎"
+		drawerGlyphStyle = styleWarnBadge
+		drawerTitle = "Notes"
+	}
+	head := "  " + drawerGlyphStyle.Render(drawerGlyph) + " " + styleDrawerTitle.Render(drawerTitle) + " " + styleMuted.Render("· "+truncateDisplay(scopeText, max(10, width-28)))
+
+	if len(items) == 0 {
+		emptyMsg := "    No parked discussions yet. Press p to summarize this chat, or a to quick-park a topic."
+		hint := "  p park current chat · a quick-park topic · Esc close"
+		if kind == "note" {
+			emptyMsg = "    No notes yet. Press a to write a note."
+			hint = "  a new note · Esc close"
+		}
+		return []string{
+			head,
+			styleMuted.Render(truncateDisplay(emptyMsg, max(12, width-2))),
+			styleDim.Render(truncateDisplay(hint, max(12, width-2))),
+		}
+	}
+
+	maxVisible := min(5, max(2, (m.height-10)/2))
+	start := 0
+	if m.parkCursor >= maxVisible {
+		start = m.parkCursor - maxVisible + 1
+	}
+	if start+maxVisible > len(items) {
+		start = max(0, len(items)-maxVisible)
+	}
+	end := min(len(items), start+maxVisible)
+
+	out := []string{head}
+	for i := start; i < end; i++ {
+		p := items[i]
+		selected := i == m.parkCursor
+		bg := func(st lipgloss.Style) lipgloss.Style {
+			if selected {
+				return st.Background(colorSelectBg)
+			}
+			return st
+		}
+		sp := func(n int) string {
+			if n <= 0 {
+				return ""
+			}
+			s := strings.Repeat(" ", n)
+			if selected {
+				return bg(lipgloss.NewStyle()).Render(s)
+			}
+			return s
+		}
+
+		bar := sp(1)
+		titleStyle := styleText
+		if selected {
+			bar = bg(styleSelectBar).Render("▌")
+			titleStyle = styleSelectName
+		}
+
+		num := fmt.Sprintf("%d", i+1)
+		if i >= 9 {
+			num = "·"
+		}
+
+		var rightMeta []string
+		if proj := otherProjectTag(p.Cwd, cwd); proj != "" {
+			rightMeta = append(rightMeta, bg(styleDim).Render(truncateDisplay(proj, 14)))
+		}
+		if p.SourceHarness != "" {
+			rightMeta = append(rightMeta, bg(harnessStyle(p.SourceHarness)).Render(shortHarnessTag(p.SourceHarness)))
+		}
+		if p.Branch != "" && width >= 64 {
+			rightMeta = append(rightMeta, bg(styleDim).Render(truncateDisplay(p.Branch, 16)))
+		}
+		if age := relativeAge(p.UpdatedAt); age != "" {
+			ageStyle := styleMuted
+			if selected {
+				ageStyle = styleText
+			}
+			rightMeta = append(rightMeta, bg(ageStyle).Render(age))
+		}
+		rightStr := ""
+		if len(rightMeta) > 0 {
+			rightStr = strings.Join(rightMeta, bg(styleDim).Render(" · ")) + sp(1)
+		}
+
+		prefix := sp(1) + bar + sp(1) + bg(styleDim).Render(num) + sp(2)
+		titleAvail := width - lipgloss.Width(prefix) - lipgloss.Width(rightStr) - 2
+		if titleAvail < 10 {
+			rightStr = ""
+			titleAvail = max(8, width-lipgloss.Width(prefix)-1)
+		}
+		titleStr := truncateDisplay(strings.Join(strings.Fields(p.Title), " "), titleAvail)
+		row := prefix + bg(titleStyle).Render(titleStr)
+		if rightStr != "" {
+			gap := width - lipgloss.Width(row) - lipgloss.Width(rightStr)
+			if gap < 1 {
+				gap = 1
+			}
+			row += sp(gap) + rightStr
+		} else if rem := width - lipgloss.Width(row); rem > 0 {
+			row += sp(rem)
+		}
+		out = append(out, row)
+
+		// Show a crisp 1-line preview snippet right underneath the selected item.
+		if selected {
+			if sum := parkedBriefSummary(p); sum != "" {
+				snip := truncateDisplay(sum, max(10, width-8))
+				out = append(out, "      "+styleMuted.Render(snip))
+			}
+		}
+	}
+
+	hintText := "Enter discuss here · d new session · v preview · p park chat · a add topic · x remove · ↑/Esc back"
+	if kind == "note" {
+		hintText = "Enter discuss here · d new session · v preview · a add note · x remove · ↑/Esc back"
+	}
+	if len(items) > maxVisible {
+		hintText = fmt.Sprintf("(%d/%d) %s", m.parkCursor+1, len(items), hintText)
+	}
+	out = append(out, "  "+styleDim.Render(truncateDisplay(hintText, max(12, width-4))))
+	return out
+}
+
+// floatingBoxWidth returns the outer width for the unified top-right floating window
+// (Sessions + Parked & Notes), or 0 when the terminal is too small for floating cards.
+func (m *Model) floatingBoxWidth() int {
+	if m.width < 76 || m.height < 12 {
+		return 0
+	}
+	w := 30
+	if m.width >= 132 {
+		w = 36
+	}
+	if maxW := m.width - 10; w > maxW {
+		w = max(24, maxW)
+	}
+	return w
+}
+
+// floatingNotesParkedItems returns ALL parked ideas & notes across every project,
+// ranked with current-project items at the top, along with per-kind counts.
+func (m *Model) floatingNotesParkedItems(cwd string) (items []core.ParkedItem, projectCount, parkCount, noteCount int) {
+	ranked, projCount := rankParkedByProject(m.mgr.ListParked(), cwd)
+	for _, p := range ranked {
+		if p.Kind == "note" {
+			noteCount++
+		} else {
+			parkCount++
+		}
+	}
+	return ranked, projCount, parkCount, noteCount
+}
+
+// renderUnifiedNotesSection renders the lower Parked & Notes section (hairline divider +
+// item rows) embedded inside the unified top-right floating window.
+func (m *Model) renderUnifiedNotesSection(cwd string, innerW, maxRows, startY int, bStyle lipgloss.Style, sectionFocused bool) (divider string, rows []string, hits []notesFloatHitRow, hiddenAfter int) {
+	items, _, parkCount, noteCount := m.floatingNotesParkedItems(cwd)
+	if len(items) == 0 || maxRows < 1 {
+		return "", nil, nil, 0
+	}
+
+	leadGlyph := styleRunBadge.Render("❖")
+	baseTitle := "Parked & Notes"
+	switch {
+	case parkCount > 0 && noteCount == 0:
+		baseTitle = "Parked"
+	case noteCount > 0 && parkCount == 0:
+		baseTitle = "Notes"
+		leadGlyph = styleWarnBadge.Render("✎")
+	}
+
+	titleStyle := styleDrawerTitle
+	if sectionFocused {
+		titleStyle = styleUserLabel
+	}
+	countSuffix := fmt.Sprintf(" (%d)", len(items))
+	titleMax := max(6, innerW-len(countSuffix)-6)
+	headLabel := truncateDisplay(baseTitle, titleMax) + countSuffix
+	divLabel := " " + leadGlyph + " " + titleStyle.Render(headLabel) + " "
+	divFill := max(0, innerW-1-lipgloss.Width(divLabel))
+	divider = bStyle.Render("├─") + divLabel + bStyle.Render(strings.Repeat("─", divFill)+"┤")
+
+	if m.notesFloatCursor >= len(items) {
+		m.notesFloatCursor = len(items) - 1
+	}
+	if m.notesFloatCursor < 0 {
+		m.notesFloatCursor = 0
+	}
+
+	type renderedNote struct {
+		idx      int
+		parkedID string
+		lines    []string
+	}
+	rendered := make([]renderedNote, 0, len(items))
+	for i, p := range items {
+		selected := sectionFocused && i == m.notesFloatCursor
+
+		bg := func(st lipgloss.Style) lipgloss.Style {
+			if selected {
+				return st.Background(colorSelectBg)
+			}
+			return st
+		}
+		sp := func(n int) string {
+			if n <= 0 {
+				return ""
+			}
+			t := strings.Repeat(" ", n)
+			if selected {
+				return bg(lipgloss.NewStyle()).Render(t)
+			}
+			return t
+		}
+
+		glyphStyle := styleRunBadge
+		if p.Kind == "note" {
+			glyphStyle = styleWarnBadge
+		}
+
+		if selected {
+			// Give the highlighted note/parked item the full width (up to 2 wrapped lines)
+			// plus a calm dim metadata line below so it's readable without opening preview.
+			bar := bg(styleSelectBar).Render("▌")
+			glyph := bg(glyphStyle).Render(parkedItemGlyph(p))
+			textW := max(8, innerW-6) // " " + bar(1) + " " + glyph(1) + " " + text + " "
+			fullText := strings.Join(strings.Fields(p.Title), " ")
+			if p.Kind == "note" && strings.TrimSpace(p.Note) != "" {
+				fullText = strings.Join(strings.Fields(p.Note), " ")
+			}
+			wrapped := wrapPlain(fullText, textW)
+			if len(wrapped) == 0 {
+				wrapped = []string{""}
+			}
+			if len(wrapped) > 2 {
+				wrapped = []string{wrapped[0], truncateDisplay(strings.Join(wrapped[1:], " "), textW)}
+			}
+
+			var lines []string
+			row1 := sp(1) + bar + sp(1) + glyph + sp(1) + bg(styleSelectName).Render(padRightDisplay(wrapped[0], textW)) + sp(1)
+			if rem := innerW - lipgloss.Width(row1); rem > 0 {
+				row1 += sp(rem)
+			}
+			lines = append(lines, row1)
+
+			if len(wrapped) >= 2 && maxRows >= 2 {
+				row2 := sp(1) + bar + sp(3) + bg(styleSelectName).Render(padRightDisplay(wrapped[1], textW)) + sp(1)
+				if rem := innerW - lipgloss.Width(row2); rem > 0 {
+					row2 += sp(rem)
+				}
+				lines = append(lines, row2)
+			}
+
+			var meta []string
+			if proj := otherProjectTag(p.Cwd, cwd); proj != "" {
+				meta = append(meta, proj)
+			}
+			if p.Kind != "note" {
+				if sum := parkedBriefSummary(p); sum != "" && len(wrapped) == 1 {
+					meta = append(meta, sum)
+				}
+			}
+			if age := relativeAge(p.UpdatedAt); age != "" {
+				meta = append(meta, age)
+			}
+			if len(meta) > 0 && len(lines) < maxRows {
+				sub := "     " + styleDim.Render(truncateDisplay(strings.Join(meta, " · "), max(8, innerW-6)))
+				lines = append(lines, padStyledWidth(sub, innerW))
+			}
+
+			rendered = append(rendered, renderedNote{idx: i, parkedID: p.ID, lines: lines})
+			continue
+		}
+
+		// Compact 1-line unselected row.
+		glyph := glyphStyle.Render(parkedItemGlyph(p))
+		var rightParts []string
+		rightW := 0
+		if proj := otherProjectTag(p.Cwd, cwd); proj != "" && innerW >= 28 {
+			pShort := truncateDisplay(proj, 7)
+			rightParts = append(rightParts, styleDim.Render(pShort))
+			rightW += lipgloss.Width(pShort)
+		}
+		if age := relativeAge(p.UpdatedAt); age != "" {
+			if len(rightParts) > 0 {
+				rightW += 1
+			}
+			rightParts = append(rightParts, styleMuted.Render(age))
+			rightW += lipgloss.Width(age)
+		}
+		rightStyled := ""
+		if len(rightParts) > 0 {
+			rightStyled = strings.Join(rightParts, " ")
+			rightW += 1
+		}
+
+		fixedW := 6 + rightW
+		if rightW == 0 {
+			fixedW = 7
+		}
+		titleMax := max(6, innerW-fixedW)
+		title := padRightDisplay(strings.Join(strings.Fields(p.Title), " "), titleMax)
+		row := "   " + glyph + " " + styleText.Render(title)
+		if rightStyled != "" {
+			row += " " + rightStyled + " "
+		} else {
+			row += " "
+		}
+		if rem := innerW - lipgloss.Width(row); rem > 0 {
+			row += strings.Repeat(" ", rem)
+		}
+		rendered = append(rendered, renderedNote{idx: i, parkedID: p.ID, lines: []string{row}})
+	}
+
+	// Window around m.notesFloatCursor so the selected expanded item always fits cleanly.
+	startIdx := 0
+	if sectionFocused && len(rendered) > 0 {
+		used := 0
+		for i := m.notesFloatCursor; i >= 0; i-- {
+			if used+len(rendered[i].lines) > maxRows && i < m.notesFloatCursor {
+				startIdx = i + 1
+				break
+			}
+			used += len(rendered[i].lines)
+		}
+	}
+
+	for i := startIdx; i < len(rendered); i++ {
+		rn := rendered[i]
+		if len(rows)+len(rn.lines) > maxRows {
+			if len(rows) == 0 {
+				y := startY
+				rows = append(rows, rn.lines[0])
+				hits = append(hits, notesFloatHitRow{yStart: y, yEnd: y, parkedID: rn.parkedID, idx: rn.idx})
+				hiddenAfter = len(rendered) - i - 1
+				break
+			}
+			hiddenAfter = len(rendered) - i
+			break
+		}
+		yStart := startY + len(rows)
+		rows = append(rows, rn.lines...)
+		yEnd := startY + len(rows) - 1
+		hits = append(hits, notesFloatHitRow{yStart: yStart, yEnd: yEnd, parkedID: rn.parkedID, idx: rn.idx})
+	}
+	return divider, rows, hits, hiddenAfter
+}
+
+// updateSidebarNotesFocus handles keyboard navigation when focus is on the Parked & Notes
+// section inside the unified top-right floating window.
+func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	cwd := m.activeTaskCwd()
+	items, _, _, _ := m.floatingNotesParkedItems(cwd)
+	if len(items) == 0 {
+		m.sidebarSection = 0
+		return m, nil
+	}
+	if m.notesFloatCursor >= len(items) {
+		m.notesFloatCursor = len(items) - 1
+	}
+
+	key := msg.String()
+	switch key {
+	case "ctrl+c":
+		return m, tea.Quit
+
+	case "left", "h", "esc":
+		m.sidebarFocused = false
+		return m, nil
+
+	case "tab", "shift+tab":
+		m.sidebarSection = 0
+		return m, nil
+
+	case "ctrl+\\", "q":
+		m.sidebarFocused = false
+		m.showSidebar = false
+		return m, nil
+
+	case "up", "k":
+		if m.notesFloatCursor > 0 {
+			m.notesFloatCursor--
+			return m, nil
+		}
+		m.sidebarSection = 0
+		return m, nil
+
+	case "down", "j":
+		if m.notesFloatCursor < len(items)-1 {
+			m.notesFloatCursor++
+		}
+		return m, nil
+
+	case "enter":
+		m.sidebarFocused = false
+		return m.pickupParkedIntoActiveChat(items[m.notesFloatCursor])
+
+	case "d":
+		m.sidebarFocused = false
+		m.openDelegateParked(items[m.notesFloatCursor])
+		return m, nil
+
+	case "v", " ":
+		m.sidebarFocused = false
+		sel := items[m.notesFloatCursor]
+		if sel.Kind == "note" {
+			m.openNoteDrawer(cwd)
+		} else {
+			m.openParkedDrawer(cwd)
+		}
+		kindItems, _, _ := m.itemsForKindAndCwd(m.parkKindFilter, cwd)
+		for i, it := range kindItems {
+			if it.ID == sel.ID {
+				m.parkCursor = i
+				break
+			}
+		}
+		m.parkSubMode = parkSubPreview
+		m.parkPreviewScroll = 0
+		return m, nil
+
+	case "a", "n":
+		m.sidebarFocused = false
+		m.openNoteDrawer(cwd)
+		m.parkSubMode = parkSubQuickAdd
+		return m, nil
+
+	case "p":
+		m.sidebarFocused = false
+		m.openParkedDrawer(cwd)
+		m.parkSubMode = parkSubParkChat
+		return m, nil
+
+	case "x", "backspace", "delete":
+		sel := items[m.notesFloatCursor]
+		m.sidebarFocused = false
+		m.prevMode = modeChat
+		m.killParkedID = sel.ID
+		m.killTaskID = ""
+		m.killTaskName = sel.Title
+		m.killReturnParked = false
+		m.mode = modeConfirmKill
+		return m, nil
+
+	case "?":
+		m.sidebarFocused = false
+		m.prevMode = modeChat
+		m.mode = modeHelp
+		return m, nil
+	}
+
+	if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
+		idx := int(key[0] - '1')
+		if idx < len(items) {
+			m.notesFloatCursor = idx
+		}
+	}
+	return m, nil
+}

@@ -1,0 +1,552 @@
+package main
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dexianta/dxh/internal/core"
+)
+
+const (
+	defaultUpdateRepo    = "dexianta/dxh"
+	defaultUpdateAPIBase = "https://api.github.com"
+	maxReleaseArchiveLen = 128 << 20 // 128 MiB safety cap
+)
+
+type ghRelease struct {
+	TagName string    `json:"tag_name"`
+	HTMLURL string    `json:"html_url"`
+	Assets  []ghAsset `json:"assets"`
+}
+
+type ghAsset struct {
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+}
+
+type updateConfig struct {
+	CurrentVersion string
+	Repo           string
+	APIBase        string
+	TargetVersion  string
+	GOOS           string
+	GOARCH         string
+	CheckOnly      bool
+	Force          bool
+	RefreshSkill   bool
+	ExecutablePath string
+	HomeDir        string
+	HTTPClient     *http.Client
+	AuthToken      string
+	Stdout         io.Writer
+	RunSkillSync   func(ctx context.Context, binPath, targetName string) error
+}
+
+func runUpdate(args []string, stdout io.Writer) error {
+	for _, a := range args {
+		if a == "-h" || a == "--help" || a == "help" {
+			printUpdateUsage(stdout)
+			return nil
+		}
+	}
+
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	checkOnly := fs.Bool("check", false, "Check whether a newer release is available without installing")
+	version := fs.String("version", "", "Install a specific release version (e.g. v0.2.0 or 0.2.0)")
+	force := fs.Bool("force", false, "Reinstall even if already on the target version")
+	repo := fs.String("repo", defaultUpdateRepo, "GitHub repository in owner/name format")
+	noSkill := fs.Bool("no-skill", false, "Skip refreshing already-installed dxh agent skill copies")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q (use --version <tag> to pin a release)", fs.Arg(0))
+	}
+
+	apiBase := strings.TrimSpace(os.Getenv("DXH_UPDATE_API_BASE"))
+	if apiBase == "" {
+		apiBase = defaultUpdateAPIBase
+	}
+	token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv("GH_TOKEN"))
+	}
+
+	exePath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("locate current executable: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != "" {
+		exePath = resolved
+	}
+	homeDir, _ := os.UserHomeDir()
+
+	cfg := updateConfig{
+		CurrentVersion: core.Version,
+		Repo:           strings.TrimSpace(*repo),
+		APIBase:        apiBase,
+		TargetVersion:  strings.TrimSpace(*version),
+		GOOS:           runtime.GOOS,
+		GOARCH:         runtime.GOARCH,
+		CheckOnly:      *checkOnly,
+		Force:          *force,
+		RefreshSkill:   !*noSkill,
+		ExecutablePath: exePath,
+		HomeDir:        homeDir,
+		HTTPClient:     &http.Client{Timeout: 90 * time.Second},
+		AuthToken:      token,
+		Stdout:         stdout,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return executeUpdate(ctx, cfg)
+}
+
+func printUpdateUsage(w io.Writer) {
+	fmt.Fprintln(w, `Usage:
+  dxh update [flags]
+
+Flags:
+  --check             Check whether a newer release is available without installing
+  --version <tag>     Install a specific release version (e.g. v0.2.0 or 0.2.0)
+  --force             Reinstall even if already on the latest/target version
+  --repo <owner/repo> GitHub repository to fetch releases from (default: dexianta/dxh)
+  --no-skill          Skip refreshing already-installed dxh agent skill copies`)
+}
+
+func executeUpdate(ctx context.Context, cfg updateConfig) error {
+	if cfg.Stdout == nil {
+		cfg.Stdout = io.Discard
+	}
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = &http.Client{Timeout: 90 * time.Second}
+	}
+	if cfg.Repo == "" {
+		cfg.Repo = defaultUpdateRepo
+	}
+	if cfg.APIBase == "" {
+		cfg.APIBase = defaultUpdateAPIBase
+	}
+	if err := validateUpdateURL(cfg.APIBase); err != nil {
+		return err
+	}
+
+	rel, err := fetchGitHubRelease(ctx, cfg)
+	if err != nil {
+		return err
+	}
+
+	curVer := strings.TrimPrefix(strings.TrimSpace(cfg.CurrentVersion), "v")
+	latestVer := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+	if latestVer == "" {
+		return errors.New("release metadata returned empty tag_name")
+	}
+
+	cmp, comparable := compareSemver(curVer, latestVer)
+	upToDate := false
+	if cfg.TargetVersion == "" {
+		upToDate = (comparable && cmp >= 0) || (!comparable && curVer == latestVer)
+	} else {
+		upToDate = curVer == latestVer
+	}
+
+	if cfg.CheckOnly {
+		if upToDate {
+			fmt.Fprintf(cfg.Stdout, "dxh v%s is up to date.\n", curVer)
+			return nil
+		}
+		if rel.HTMLURL != "" {
+			fmt.Fprintf(cfg.Stdout, "Update available: v%s -> v%s (%s)\n", curVer, latestVer, rel.HTMLURL)
+		} else {
+			fmt.Fprintf(cfg.Stdout, "Update available: v%s -> v%s\n", curVer, latestVer)
+		}
+		fmt.Fprintln(cfg.Stdout, "Run `dxh update` to install.")
+		return nil
+	}
+
+	if upToDate && !cfg.Force {
+		fmt.Fprintf(cfg.Stdout, "dxh v%s is already up to date.\n", curVer)
+		return nil
+	}
+
+	assetName := fmt.Sprintf("dxh_%s_%s_%s.tar.gz", latestVer, cfg.GOOS, cfg.GOARCH)
+	archiveURL := findAssetURL(rel.Assets, assetName)
+	if archiveURL == "" {
+		return fmt.Errorf("release v%s has no prebuilt archive %q for %s/%s", latestVer, assetName, cfg.GOOS, cfg.GOARCH)
+	}
+	if err := validateUpdateURL(archiveURL); err != nil {
+		return err
+	}
+
+	fmt.Fprintf(cfg.Stdout, "Downloading dxh v%s (%s/%s)...\n", latestVer, cfg.GOOS, cfg.GOARCH)
+	archiveBytes, err := downloadBytes(ctx, cfg.HTTPClient, archiveURL, "", maxReleaseArchiveLen)
+	if err != nil {
+		return fmt.Errorf("download %s: %w", assetName, err)
+	}
+
+	if checksumURL := findAssetURL(rel.Assets, "checksums.txt"); checksumURL != "" {
+		if err := validateUpdateURL(checksumURL); err != nil {
+			return err
+		}
+		checksumBytes, err := downloadBytes(ctx, cfg.HTTPClient, checksumURL, "", 1<<20)
+		if err != nil {
+			return fmt.Errorf("download checksums.txt: %w", err)
+		}
+		expectedHex, ok := parseChecksumFile(checksumBytes, assetName)
+		if !ok {
+			return fmt.Errorf("checksums.txt does not list %s", assetName)
+		}
+		sum := sha256.Sum256(archiveBytes)
+		actualHex := hex.EncodeToString(sum[:])
+		if !strings.EqualFold(actualHex, expectedHex) {
+			return fmt.Errorf("checksum mismatch for %s: got %s, want %s", assetName, actualHex, expectedHex)
+		}
+	}
+
+	binBytes, err := extractBinaryFromTarGz(archiveBytes, "dxh")
+	if err != nil {
+		return fmt.Errorf("extract %s: %w", assetName, err)
+	}
+
+	if err := replaceExecutableAtomically(cfg.ExecutablePath, binBytes); err != nil {
+		return err
+	}
+
+	fmt.Fprintf(cfg.Stdout, "Updated dxh: v%s -> v%s (%s)\n", curVer, latestVer, cfg.ExecutablePath)
+
+	if cfg.RefreshSkill && cfg.HomeDir != "" {
+		refreshInstalledSkills(ctx, cfg)
+	}
+	return nil
+}
+
+func fetchGitHubRelease(ctx context.Context, cfg updateConfig) (ghRelease, error) {
+	base := strings.TrimRight(cfg.APIBase, "/")
+	var endpoint string
+	if cfg.TargetVersion != "" {
+		tag := cfg.TargetVersion
+		if !strings.HasPrefix(tag, "v") {
+			tag = "v" + tag
+		}
+		endpoint = fmt.Sprintf("%s/repos/%s/releases/tags/%s", base, cfg.Repo, url.PathEscape(tag))
+	} else {
+		endpoint = fmt.Sprintf("%s/repos/%s/releases/latest", base, cfg.Repo)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return ghRelease{}, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "dxh/"+strings.TrimPrefix(cfg.CurrentVersion, "v"))
+	if cfg.AuthToken != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	}
+
+	resp, err := cfg.HTTPClient.Do(req)
+	if err != nil {
+		return ghRelease{}, fmt.Errorf("fetch release metadata: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return ghRelease{}, fmt.Errorf("read release metadata: %w", err)
+	}
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var rel ghRelease
+		if err := json.Unmarshal(body, &rel); err != nil {
+			return ghRelease{}, fmt.Errorf("parse release metadata: %w", err)
+		}
+		return rel, nil
+	case http.StatusNotFound:
+		if cfg.TargetVersion != "" {
+			return ghRelease{}, fmt.Errorf("release %q not found in %s", cfg.TargetVersion, cfg.Repo)
+		}
+		return ghRelease{}, fmt.Errorf("no published GitHub releases found for %s", cfg.Repo)
+	case http.StatusForbidden, http.StatusTooManyRequests:
+		return ghRelease{}, fmt.Errorf("GitHub API rate limit exceeded (status %d; set GITHUB_TOKEN to increase limits)", resp.StatusCode)
+	default:
+		return ghRelease{}, fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
+	}
+}
+
+func validateUpdateURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid update URL %q: %w", raw, err)
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if u.Scheme == "http" {
+		host := strings.ToLower(u.Hostname())
+		if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+			return nil
+		}
+	}
+	return fmt.Errorf("refusing insecure update URL scheme %q (https required)", u.Scheme)
+}
+
+func findAssetURL(assets []ghAsset, name string) string {
+	for _, a := range assets {
+		if a.Name == name {
+			return a.BrowserDownloadURL
+		}
+	}
+	return ""
+}
+
+func downloadBytes(ctx context.Context, client *http.Client, rawURL, authToken string, maxBytes int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "dxh/"+strings.TrimPrefix(core.Version, "v"))
+	if authToken != "" {
+		req.Header.Set("Authorization", "Bearer "+authToken)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("download exceeded safety cap of %d bytes", maxBytes)
+	}
+	return data, nil
+}
+
+func parseChecksumFile(data []byte, assetName string) (string, bool) {
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	for sc.Scan() {
+		fields := strings.Fields(strings.TrimSpace(sc.Text()))
+		if len(fields) < 2 {
+			continue
+		}
+		hash := fields[0]
+		name := strings.TrimPrefix(fields[1], "*")
+		name = strings.TrimPrefix(name, "./")
+		if name == assetName || filepath.Base(name) == assetName {
+			return hash, true
+		}
+	}
+	return "", false
+}
+
+func extractBinaryFromTarGz(archive []byte, wantBase string) ([]byte, error) {
+	gzr, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		return nil, err
+	}
+	defer gzr.Close()
+
+	tr := tar.NewReader(gzr)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		if filepath.Base(hdr.Name) != wantBase {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(tr, maxReleaseArchiveLen+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) > maxReleaseArchiveLen {
+			return nil, errors.New("extracted binary exceeds safety cap")
+		}
+		if len(data) == 0 {
+			return nil, errors.New("extracted binary is empty")
+		}
+		return data, nil
+	}
+	return nil, fmt.Errorf("binary %q not found in archive", wantBase)
+}
+
+func replaceExecutableAtomically(targetPath string, binBytes []byte) error {
+	dir := filepath.Dir(targetPath)
+	tmp, err := os.CreateTemp(dir, ".dxh-update-*")
+	if err != nil {
+		if os.IsPermission(err) {
+			return fmt.Errorf("cannot write to %s (permission denied; check ownership or run with appropriate privileges): %w", dir, err)
+		}
+		return fmt.Errorf("create staging binary in %s: %w", dir, err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmp.Write(binBytes); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write staging binary: %w", err)
+	}
+	if err := tmp.Chmod(0o755); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod staging binary: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync staging binary: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close staging binary: %w", err)
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return fmt.Errorf("replace %s: %w", targetPath, err)
+	}
+	cleanup = false
+	return nil
+}
+
+// refreshInstalledSkills updates any existing non-symlink dxh skill copies using the newly
+// installed binary so the embedded SKILL.md and guide stay in sync with the binary.
+func refreshInstalledSkills(ctx context.Context, cfg updateConfig) {
+	syncFn := cfg.RunSkillSync
+	if syncFn == nil {
+		syncFn = func(ctx context.Context, binPath, targetName string) error {
+			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(cctx, binPath, "skill", "install", "--target", targetName)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				msg := strings.TrimSpace(string(out))
+				if msg != "" {
+					return fmt.Errorf("%w: %s", err, msg)
+				}
+				return err
+			}
+			return nil
+		}
+	}
+
+	var refreshed []string
+	for _, t := range defaultSkillTargets(cfg.HomeDir) {
+		fi, err := os.Lstat(t.dir)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(t.dir, "SKILL.md")); err != nil {
+			continue
+		}
+		if err := syncFn(ctx, cfg.ExecutablePath, t.name); err != nil {
+			fmt.Fprintf(cfg.Stdout, "warning: could not refresh %s skill (run `dxh skill install`): %v\n", t.name, err)
+			continue
+		}
+		refreshed = append(refreshed, t.name)
+	}
+	if len(refreshed) > 0 {
+		fmt.Fprintf(cfg.Stdout, "Refreshed bundled dxh skill (%s)\n", strings.Join(refreshed, ", "))
+	}
+}
+
+type parsedSemver struct {
+	nums [3]int
+	pre  string
+}
+
+func parseSemver(raw string) (parsedSemver, bool) {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if s == "" {
+		return parsedSemver{}, false
+	}
+	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		s = s[:idx]
+	}
+	var pre string
+	if idx := strings.IndexByte(s, '-'); idx >= 0 {
+		pre = s[idx+1:]
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return parsedSemver{}, false
+	}
+	var pv parsedSemver
+	pv.pre = pre
+	for i := 0; i < len(parts); i++ {
+		if parts[i] == "" {
+			return parsedSemver{}, false
+		}
+		n, err := strconv.Atoi(parts[i])
+		if err != nil || n < 0 {
+			return parsedSemver{}, false
+		}
+		pv.nums[i] = n
+	}
+	return pv, true
+}
+
+// compareSemver compares two strict numeric semver strings (with optional leading "v").
+// Returns (-1, true) if a < b, (0, true) if a == b, (1, true) if a > b, or (0, false) if malformed.
+func compareSemver(a, b string) (int, bool) {
+	pa, oka := parseSemver(a)
+	pb, okb := parseSemver(b)
+	if !oka || !okb {
+		return 0, false
+	}
+	for i := 0; i < 3; i++ {
+		if pa.nums[i] < pb.nums[i] {
+			return -1, true
+		}
+		if pa.nums[i] > pb.nums[i] {
+			return 1, true
+		}
+	}
+	if pa.pre == pb.pre {
+		return 0, true
+	}
+	if pa.pre == "" {
+		return 1, true // release > prerelease
+	}
+	if pb.pre == "" {
+		return -1, true
+	}
+	if pa.pre < pb.pre {
+		return -1, true
+	}
+	return 1, true
+}

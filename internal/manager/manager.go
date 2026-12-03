@@ -1,0 +1,4202 @@
+package manager
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/store"
+)
+
+// Update notifies the TUI whenever any task, message stream, or attention state changes.
+type Update struct {
+	TaskID string
+	Kind   string // "tasks", "event", "state"
+}
+
+// ToolEntry tracks a single tool call's live status inside a task's timeline.
+type ToolEntry struct {
+	ID     string
+	Name   string
+	Info   string
+	Status core.ToolStatus
+}
+
+// TimelineItem is a clean, render-ready item for the prose-first chat view.
+type TimelineItem struct {
+	Kind      string // "user", "assistant", "thinking", "tool", "system", "error"
+	Harness   core.Harness
+	Text      string
+	Tool      *ToolEntry
+	Timestamp time.Time
+}
+
+// TaskSnapshot is an immutable snapshot of a task safe for TUI rendering.
+type TaskSnapshot struct {
+	Task             core.Task
+	NativeID         string
+	PendingInput     *core.InputRequest
+	LastActivity     string
+	LatestThought    string
+	LastMessageAt    time.Time
+	LastLocalTurnAt  time.Time
+	Steps            []core.StepItem
+	Subagents        []core.SubagentInfo
+	RunningSubagents int
+	BgTasks          []core.BgTaskInfo
+	Summary          string
+	NeedsReply       bool
+	LastUser         string
+	LastAssistant    string
+	QueuedPrompts     []string
+	InterruptingQueue bool
+	QueuePaused       bool
+	Draft             string
+	Timeline         []TimelineItem
+	Live             bool
+	PendingHandoff   bool
+	ContextTokens    int
+	ContextWindow    int
+	ContextEstimated bool
+}
+
+type queuedPrompt struct {
+	text        string
+	attachments []core.Attachment
+}
+
+type managedTask struct {
+	task            core.Task
+	runs            []core.Run
+	nativeID        string
+	liveAdapter     adapter.Adapter
+	pendingInput    *core.InputRequest
+	lastActivity    string
+	latestThought   string
+	lastLocalTurnAt time.Time
+	steps                []core.StepItem
+	subagents            []core.SubagentInfo
+	bgTasks              []core.BgTaskInfo
+	queuedPrompts        []queuedPrompt
+	queuePaused          bool
+	draft                string
+	launching            bool
+	interruptingForQueue bool
+	interruptRequestedAt time.Time
+	cancelRequestedAt    time.Time
+	dispatchingQueued    bool
+	dispatchingQueuedAt  time.Time
+	timeline             []TimelineItem
+	pendingHandoff  string              // prepended to next user prompt after switching harness or delegating parked brief
+	pendingPark     *pendingParkRequest // armed by /park to save completed assistant summary as a Markdown brief
+
+	// Track whether the latest timeline item is an open streaming text/thinking block.
+	streamTextIdx  int
+	streamThinkIdx int
+	toolIndex      map[string]int
+
+	// External transcript file watcher metadata (for sessions running in another CLI/app).
+	transcriptPath   string
+	lastFileMod      time.Time
+	lastFileSize     int64
+	externalActive   bool
+	contextTokens    int
+	contextWindow    int
+	contextEstimated bool
+}
+
+// AdapterFactory allows tests to inject mock adapters; defaults to adapter.New.
+type AdapterFactory func(core.Harness) (adapter.Adapter, error)
+
+// Manager supervises multiple parallel harness adapters and persists normalized state.
+type Manager struct {
+	mu             sync.RWMutex
+	store          *store.Store
+	statusPath     string
+	bridgeSockPath string
+	factory        AdapterFactory
+	tasks          map[string]*managedTask
+	sessionMeta    map[string]core.SessionMeta
+	parked         map[string]core.ParkedItem
+	providerUsage  map[core.Harness]core.ProviderUsage
+	providerPerms  map[core.Harness]core.ProviderPermissions
+	theme          string
+	parkedDir      string
+	updates        chan Update
+	stopWatch      chan struct{}
+	stopOnce       sync.Once
+
+	lastStatusText string
+	hasLastStatus  bool
+
+	persistMu     sync.Mutex
+	persistCond   *sync.Cond
+	persistQueue  []func()
+	persistClosed bool
+	persistDone   chan struct{}
+}
+
+func DefaultStatusPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".dxh", "status.txt")
+}
+
+func New(st *store.Store, statusPath string) (*Manager, error) {
+	meta, _ := st.ListSessionMeta()
+	if meta == nil {
+		meta = make(map[string]core.SessionMeta)
+	}
+	parkedList, _ := st.ListParkedItems()
+	parkedMap := make(map[string]core.ParkedItem, len(parkedList))
+	for _, p := range parkedList {
+		parkedMap[p.ID] = p
+	}
+	usageMap, _ := st.ListProviderUsage()
+	if usageMap == nil {
+		usageMap = make(map[core.Harness]core.ProviderUsage)
+	}
+	permsRaw, _ := st.ListProviderPermissions()
+	permsMap := make(map[core.Harness]core.ProviderPermissions, 3)
+	for _, h := range []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude} {
+		prof := discover.ProfileFor(h)
+		if saved, ok := permsRaw[h]; ok {
+			permsMap[h] = prof.NormalizePermissions(saved)
+		} else {
+			permsMap[h] = prof.DefaultPermissions()
+		}
+	}
+	savedTheme, _ := st.GetSetting("theme")
+	m := &Manager{
+		store:         st,
+		statusPath:    statusPath,
+		factory:       adapter.New,
+		tasks:         make(map[string]*managedTask),
+		sessionMeta:   meta,
+		parked:        parkedMap,
+		providerUsage: usageMap,
+		providerPerms: permsMap,
+		theme:         strings.TrimSpace(savedTheme),
+		updates:       make(chan Update, 256),
+		stopWatch:     make(chan struct{}),
+		persistDone:   make(chan struct{}),
+	}
+	m.persistCond = sync.NewCond(&m.persistMu)
+	go m.persistLoop()
+	if err := m.loadFromStore(); err != nil {
+		m.closePersist()
+		return nil, err
+	}
+	m.writeStatusFileLocked()
+	go m.watchExternalLoop()
+	return m, nil
+}
+
+func (m *Manager) persistLoop() {
+	defer close(m.persistDone)
+	for {
+		m.persistMu.Lock()
+		for len(m.persistQueue) == 0 && !m.persistClosed {
+			m.persistCond.Wait()
+		}
+		if len(m.persistQueue) == 0 && m.persistClosed {
+			m.persistMu.Unlock()
+			return
+		}
+		fn := m.persistQueue[0]
+		m.persistQueue[0] = nil
+		m.persistQueue = m.persistQueue[1:]
+		if len(m.persistQueue) == 0 && cap(m.persistQueue) > 256 {
+			m.persistQueue = nil
+		}
+		m.persistMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
+}
+
+// enqueuePersist appends a SQLite write onto a single FIFO worker so background
+// persistence never runs out-of-order and never holds m.mu.Lock().
+func (m *Manager) enqueuePersist(fn func()) {
+	if fn == nil || m.store == nil {
+		return
+	}
+	m.persistMu.Lock()
+	if m.persistClosed {
+		m.persistMu.Unlock()
+		return
+	}
+	m.persistQueue = append(m.persistQueue, fn)
+	m.persistCond.Signal()
+	m.persistMu.Unlock()
+}
+
+func (m *Manager) closePersist() {
+	m.persistMu.Lock()
+	if !m.persistClosed {
+		m.persistClosed = true
+		m.persistCond.Broadcast()
+	}
+	m.persistMu.Unlock()
+	if m.persistDone != nil {
+		<-m.persistDone
+	}
+}
+
+// SessionMeta returns persisted inbox metadata (last seen timestamp & pin flag) for key.
+func (m *Manager) SessionMeta(key string) core.SessionMeta {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.sessionMeta[key]
+}
+
+// Theme returns the persisted TUI color theme ID (empty means default "midnight").
+func (m *Manager) Theme() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.theme
+}
+
+// SetTheme persists the active TUI color theme ID in SQLite.
+func (m *Manager) SetTheme(themeID string) error {
+	themeID = strings.TrimSpace(themeID)
+	m.mu.Lock()
+	m.theme = themeID
+	m.mu.Unlock()
+	if m.store != nil {
+		return m.store.SetSetting("theme", themeID)
+	}
+	return nil
+}
+
+func (m *Manager) providerPermissionsLocked(h core.Harness) core.ProviderPermissions {
+	if p, ok := m.providerPerms[h]; ok {
+		return p
+	}
+	return discover.ProfileFor(h).DefaultPermissions()
+}
+
+// ProviderPermissions returns the effective persisted permission & sandbox policy for h.
+func (m *Manager) ProviderPermissions(h core.Harness) core.ProviderPermissions {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.providerPermissionsLocked(h)
+}
+
+// AllProviderPermissions returns a snapshot of permission policies for all supported harnesses.
+func (m *Manager) AllProviderPermissions() map[core.Harness]core.ProviderPermissions {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[core.Harness]core.ProviderPermissions, 3)
+	for _, h := range []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude} {
+		out[h] = m.providerPermissionsLocked(h)
+	}
+	return out
+}
+
+// Draft returns the saved draft text for a session (empty if none).
+func (m *Manager) Draft(taskID string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if mt, ok := m.tasks[taskID]; ok {
+		return mt.draft
+	}
+	return ""
+}
+
+// SaveDraft persists an explicit reviewable draft for a session without sending or queuing it.
+func (m *Manager) SaveDraft(taskID, text string) {
+	text = strings.TrimSpace(text)
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	mt.draft = text
+	m.mu.Unlock()
+	if m.store != nil {
+		_ = m.store.SaveDraft(taskID, text)
+	}
+	m.notify(taskID, "state")
+}
+
+// AppendDraft appends text to an existing session draft (or creates one if empty) and persists it.
+func (m *Manager) AppendDraft(taskID, text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return m.Draft(taskID)
+	}
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return ""
+	}
+	if strings.TrimSpace(mt.draft) != "" {
+		mt.draft = strings.TrimRight(mt.draft, "\r\n") + "\n" + text
+	} else {
+		mt.draft = text
+	}
+	saved := mt.draft
+	m.mu.Unlock()
+	if m.store != nil {
+		_ = m.store.SaveDraft(taskID, saved)
+	}
+	m.notify(taskID, "state")
+	return saved
+}
+
+// PopDraft removes and returns a session's saved draft so it can be edited or sent.
+func (m *Manager) PopDraft(taskID string) (string, bool) {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok || strings.TrimSpace(mt.draft) == "" {
+		m.mu.Unlock()
+		return "", false
+	}
+	d := mt.draft
+	mt.draft = ""
+	m.mu.Unlock()
+	if m.store != nil {
+		_ = m.store.SaveDraft(taskID, "")
+	}
+	m.notify(taskID, "state")
+	return d, true
+}
+
+// ClearDraft deletes a session's saved draft, returning true if one existed.
+func (m *Manager) ClearDraft(taskID string) bool {
+	_, ok := m.PopDraft(taskID)
+	return ok
+}
+
+// SetProviderPermissions validates, persists, and applies per-provider permission tuning.
+// When native launch flags or sandbox policy change, any idle live adapters for that harness
+// are cleanly closed so the next prompt seamlessly resumes with the new policy.
+func (m *Manager) SetProviderPermissions(p core.ProviderPermissions) (int, error) {
+	if p.Harness == "" {
+		return 0, fmt.Errorf("harness is required")
+	}
+	prof := discover.ProfileFor(p.Harness)
+	norm := prof.NormalizePermissions(p)
+	norm.UpdatedAt = time.Now()
+
+	var toClose []adapter.Adapter
+	m.mu.Lock()
+	prev := m.providerPermissionsLocked(norm.Harness)
+	if m.providerPerms == nil {
+		m.providerPerms = make(map[core.Harness]core.ProviderPermissions)
+	}
+	m.providerPerms[norm.Harness] = norm
+	nativeChanged := prev.NativeMode != norm.NativeMode || prev.Sandbox != norm.Sandbox
+	if nativeChanged {
+		for _, mt := range m.tasks {
+			if mt.task.ActiveHarness == norm.Harness && mt.liveAdapter != nil && mt.task.State == core.StateIdle && mt.pendingInput == nil {
+				toClose = append(toClose, mt.liveAdapter)
+				mt.liveAdapter = nil
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	if m.store != nil {
+		if err := m.store.SaveProviderPermissions(norm); err != nil {
+			return 0, err
+		}
+	}
+	for _, ad := range toClose {
+		go func(a adapter.Adapter) { _ = a.Close() }(ad)
+	}
+	m.notify("", "permissions")
+	return len(toClose), nil
+}
+
+// ProviderUsageSnapshot returns a copy of the latest cached usage & weekly limits per harness.
+func (m *Manager) ProviderUsageSnapshot() map[core.Harness]core.ProviderUsage {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[core.Harness]core.ProviderUsage, len(m.providerUsage))
+	for h, u := range m.providerUsage {
+		cp := u
+		if len(u.Windows) > 0 {
+			cp.Windows = append([]core.UsageWindow(nil), u.Windows...)
+		}
+		out[h] = cp
+	}
+	return out
+}
+
+// RecordProviderUsage merges a live usage/rate-limit update (e.g. from Claude rate_limit_event
+// or Codex account/rateLimits/updated) into manager state and persists it to SQLite.
+func (m *Manager) RecordProviderUsage(u core.ProviderUsage) {
+	if u.Harness == "" {
+		return
+	}
+	now := time.Now()
+	if u.UpdatedAt.IsZero() {
+		u.UpdatedAt = now
+	}
+	m.mu.Lock()
+	cur := m.providerUsage[u.Harness]
+	cur.Harness = u.Harness
+	if u.Plan != "" {
+		cur.Plan = u.Plan
+	}
+	if u.ResetCredits > 0 {
+		cur.ResetCredits = u.ResetCredits
+	}
+	if u.ExtraCredits != "" {
+		cur.ExtraCredits = u.ExtraCredits
+	}
+	if len(u.Windows) > 0 {
+		cur.Windows = discover.MergeUsageWindows(cur.Windows, u.Windows, now)
+		cur.Note = ""
+	} else if u.Note != "" && len(cur.Windows) == 0 {
+		cur.Note = u.Note
+	}
+	if u.Local5h.Messages > 0 || u.Local5h.Sessions > 0 || u.Local5h.InputTokens > 0 {
+		cur.Local5h = u.Local5h
+	}
+	if u.Local7d.Messages > 0 || u.Local7d.Sessions > 0 || u.Local7d.InputTokens > 0 {
+		cur.Local7d = u.Local7d
+	}
+	if u.Source != "" {
+		cur.Source = u.Source
+	}
+	cur.UpdatedAt = u.UpdatedAt
+	m.providerUsage[u.Harness] = cur
+	m.mu.Unlock()
+
+	if m.store != nil {
+		go func(snapshot core.ProviderUsage) {
+			_ = m.store.SaveProviderUsage(snapshot)
+		}(cur)
+	}
+	m.notify(string(u.Harness), "usage")
+}
+
+// RefreshUsage probes all harnesses for fresh weekly/5h rate limits and local activity,
+// merges them with persisted live snapshots, stores them, and returns the updated map.
+func (m *Manager) RefreshUsage(ctx context.Context) map[core.Harness]core.ProviderUsage {
+	persisted := m.ProviderUsageSnapshot()
+	fresh := discover.FetchAllUsage(ctx, persisted)
+	now := time.Now()
+
+	m.mu.Lock()
+	for h, u := range fresh {
+		cur := m.providerUsage[h]
+		// Preserve any live stream windows that arrived concurrently while probing.
+		u.Windows = discover.MergeUsageWindows(cur.Windows, u.Windows, now)
+		if len(u.Windows) > 0 {
+			u.Note = ""
+		}
+		if u.Plan == "" {
+			u.Plan = cur.Plan
+		}
+		m.providerUsage[h] = u
+		if m.store != nil && len(u.Windows) > 0 {
+			cp := u
+			go func(snapshot core.ProviderUsage) {
+				_ = m.store.SaveProviderUsage(snapshot)
+			}(cp)
+		}
+	}
+	m.mu.Unlock()
+	m.notify("", "usage")
+	return m.ProviderUsageSnapshot()
+}
+
+// MarkSessionSeen updates last_seen_at for a session key (clearing unread / needs-reply badges).
+func (m *Manager) MarkSessionSeen(key string, at time.Time) {
+	if key == "" {
+		return
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	m.mu.Lock()
+	cur := m.sessionMeta[key]
+	cur.Key = key
+	if at.After(cur.LastSeenAt) {
+		cur.LastSeenAt = at
+	}
+	m.sessionMeta[key] = cur
+	m.mu.Unlock()
+	_ = m.store.UpsertSessionMeta(cur)
+}
+
+// ToggleSessionPin toggles the pinned star for a session key and returns the new pinned state.
+func (m *Manager) ToggleSessionPin(key string) bool {
+	if key == "" {
+		return false
+	}
+	m.mu.Lock()
+	cur := m.sessionMeta[key]
+	cur.Key = key
+	cur.Pinned = !cur.Pinned
+	m.sessionMeta[key] = cur
+	m.mu.Unlock()
+	_ = m.store.UpsertSessionMeta(cur)
+	return cur.Pinned
+}
+
+const folderMetaPrefix = "folder:"
+
+// ToggleFolderPin toggles pin state for a project folder path (persisted in session_meta).
+// Pinning records the pin timestamp so pinned folder tabs stay in a stable, user-chosen order.
+func (m *Manager) ToggleFolderPin(cwd string) bool {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return false
+	}
+	key := folderMetaPrefix + cwd
+	m.mu.Lock()
+	cur := m.sessionMeta[key]
+	cur.Key = key
+	cur.Pinned = !cur.Pinned
+	if cur.Pinned {
+		cur.LastSeenAt = time.Now()
+	}
+	m.sessionMeta[key] = cur
+	m.mu.Unlock()
+	_ = m.store.UpsertSessionMeta(cur)
+	return cur.Pinned
+}
+
+// PinnedFolders returns a snapshot of pinned project folder paths mapped to their pin time.
+func (m *Manager) PinnedFolders() map[string]time.Time {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]time.Time)
+	for k, v := range m.sessionMeta {
+		if v.Pinned && strings.HasPrefix(k, folderMetaPrefix) {
+			cwd := strings.TrimPrefix(k, folderMetaPrefix)
+			if cwd != "" {
+				out[cwd] = v.LastSeenAt
+			}
+		}
+	}
+	return out
+}
+
+// SetAdapterFactory overrides adapter creation (used by tests).
+func (m *Manager) SetAdapterFactory(fn AdapterFactory) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.factory = fn
+}
+
+// SetBridgeSocketPath records the active local bridge socket path so spawned
+// harness subprocesses receive DXH_BRIDGE_SOCK automatically.
+func (m *Manager) SetBridgeSocketPath(path string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.bridgeSockPath = path
+}
+
+func (m *Manager) Updates() <-chan Update {
+	return m.updates
+}
+
+func (m *Manager) notify(taskID, kind string) {
+	select {
+	case m.updates <- Update{TaskID: taskID, Kind: kind}:
+	default:
+	}
+}
+
+func (m *Manager) loadFromStore() error {
+	tasks, err := m.store.ListTasks(false)
+	if err != nil {
+		return err
+	}
+	drafts, _ := m.store.ListDrafts()
+	for _, t := range tasks {
+		// Any previously running task is dormant on fresh startup until prompted.
+		if t.State == core.StateRunning || t.State == core.StateNeedsInput {
+			t.State = core.StateIdle
+			t.AttentionNote = ""
+			_ = m.store.UpdateTask(t)
+		}
+		runs, _ := m.store.ListRunsForTask(t.ID)
+		nativeID := ""
+		for _, r := range runs {
+			if r.ID == t.ActiveRunID {
+				nativeID = r.NativeSessionID
+				break
+			}
+		}
+		mt := &managedTask{
+			task:           t,
+			runs:           runs,
+			nativeID:       nativeID,
+			draft:          drafts[t.ID],
+			lastActivity:   "Idle",
+			streamTextIdx:  -1,
+			streamThinkIdx: -1,
+			toolIndex:      make(map[string]int),
+		}
+		events, _ := m.store.ListEvents(t.ID, 500)
+		for _, ev := range events {
+			mt.applyHistoricalEvent(ev)
+		}
+		if mt.task.Model == "" && nativeID != "" {
+			if tr := discover.LocateTranscript(t.ActiveHarness, nativeID); tr != "" {
+				mt.transcriptPath = tr
+				if dm, de := discover.ProbeSessionModelEffort(t.ActiveHarness, tr); dm != "" {
+					mt.task.Model = dm
+					if de != "" && mt.task.Effort == "" {
+						mt.task.Effort = de
+					}
+					_ = m.store.UpdateTask(mt.task)
+				}
+			}
+		}
+		m.tasks[t.ID] = mt
+	}
+	return nil
+}
+
+func (mt *managedTask) applyHistoricalEvent(ev core.Event) {
+	switch ev.Type {
+	case core.EventUserMessage:
+		mt.streamTextIdx = -1
+		mt.streamThinkIdx = -1
+		mt.steps = nil
+		mt.latestThought = ""
+		mt.timeline = append(mt.timeline, TimelineItem{
+			Kind:      "user",
+			Harness:   ev.Harness,
+			Text:      ev.Text,
+			Timestamp: ev.Timestamp,
+		})
+	case core.EventTextDelta:
+		if mt.streamTextIdx >= 0 && mt.streamTextIdx < len(mt.timeline) && mt.timeline[mt.streamTextIdx].Kind == "assistant" {
+			mt.timeline[mt.streamTextIdx].Text += ev.Text
+		} else {
+			mt.timeline = append(mt.timeline, TimelineItem{
+				Kind:      "assistant",
+				Harness:   ev.Harness,
+				Text:      ev.Text,
+				Timestamp: ev.Timestamp,
+			})
+			mt.streamTextIdx = len(mt.timeline) - 1
+		}
+	case core.EventToolActivity:
+		mt.streamTextIdx = -1
+		mt.streamThinkIdx = -1
+		mt.upsertTool(ev)
+	case core.EventPlanUpdate:
+		if len(ev.Steps) > 0 {
+			mt.steps = append([]core.StepItem(nil), ev.Steps...)
+		}
+	case core.EventThinkDelta:
+		if strings.TrimSpace(ev.Text) != "" {
+			mt.latestThought = ev.Text
+		}
+	case core.EventSystemNote:
+		mt.streamTextIdx = -1
+		mt.streamThinkIdx = -1
+		mt.timeline = append(mt.timeline, TimelineItem{
+			Kind:      "system",
+			Harness:   ev.Harness,
+			Text:      ev.Text,
+			Timestamp: ev.Timestamp,
+		})
+	case core.EventError:
+		mt.streamTextIdx = -1
+		mt.streamThinkIdx = -1
+		mt.timeline = append(mt.timeline, TimelineItem{
+			Kind:      "error",
+			Harness:   ev.Harness,
+			Text:      ev.Error,
+			Timestamp: ev.Timestamp,
+		})
+	case core.EventTurnDone:
+		mt.streamTextIdx = -1
+		mt.streamThinkIdx = -1
+	}
+}
+
+func (mt *managedTask) upsertTool(ev core.Event) {
+	if ev.ToolID != "" {
+		if idx, ok := mt.toolIndex[ev.ToolID]; ok && idx < len(mt.timeline) && mt.timeline[idx].Tool != nil {
+			t := mt.timeline[idx].Tool
+			if ev.ToolName != "" {
+				t.Name = ev.ToolName
+			}
+			if ev.ToolInfo != "" {
+				t.Info = ev.ToolInfo
+			}
+			if ev.ToolState != "" {
+				t.Status = ev.ToolState
+			}
+			return
+		}
+	}
+	entry := &ToolEntry{
+		ID:     ev.ToolID,
+		Name:   ev.ToolName,
+		Info:   ev.ToolInfo,
+		Status: ev.ToolState,
+	}
+	if entry.Name == "" {
+		entry.Name = "tool"
+	}
+	if entry.Status == "" {
+		entry.Status = core.ToolRunning
+	}
+	mt.timeline = append(mt.timeline, TimelineItem{
+		Kind:      "tool",
+		Harness:   ev.Harness,
+		Tool:      entry,
+		Timestamp: ev.Timestamp,
+	})
+	if ev.ToolID != "" {
+		mt.toolIndex[ev.ToolID] = len(mt.timeline) - 1
+	}
+}
+
+// CreateTask creates a new named task bound to a harness and working directory.
+func (m *Manager) CreateTask(name string, harness core.Harness, cwd string) (core.Task, error) {
+	return m.CreateTaskWithOptions(name, harness, cwd, "", "")
+}
+
+// CreateTaskWithOptions creates a new named task with optional model and reasoning effort settings.
+func (m *Manager) CreateTaskWithOptions(name string, harness core.Harness, cwd, model, effort string) (core.Task, error) {
+	return m.createTaskInternal("", name, harness, cwd, model, effort)
+}
+
+func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Harness, cwd, model, effort string) (core.Task, error) {
+	name = strings.TrimSpace(name)
+	model, effort = discover.ProfileFor(harness).NormalizeModelEffort(model, effort)
+	if cwd == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			cwd = "."
+		} else {
+			cwd = wd
+		}
+	}
+	if abs, err := filepath.Abs(cwd); err == nil {
+		cwd = abs
+	}
+	if name == "" {
+		name = fmt.Sprintf("%s-%s", filepath.Base(cwd), string(harness))
+	}
+
+	now := time.Now()
+	taskID := newID("t")
+	runID := newID("r")
+
+	defaultPerm := m.ProviderPermissions(harness).DefaultMode
+	if defaultPerm == "" {
+		defaultPerm = core.PermAuto
+	}
+	task := core.Task{
+		ID:             taskID,
+		ParentTaskID:   parentTaskID,
+		Name:           name,
+		Cwd:            cwd,
+		ActiveHarness:  harness,
+		ActiveRunID:    runID,
+		Model:          strings.TrimSpace(model),
+		Effort:         strings.TrimSpace(effort),
+		PermissionMode: defaultPerm,
+		State:          core.StateIdle,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	run := core.Run{
+		ID:        runID,
+		TaskID:    taskID,
+		Harness:   harness,
+		Cwd:       cwd,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+
+	if err := m.store.CreateTask(task); err != nil {
+		return core.Task{}, err
+	}
+	if err := m.store.CreateRun(run); err != nil {
+		return core.Task{}, err
+	}
+
+	mt := &managedTask{
+		task:           task,
+		runs:           []core.Run{run},
+		lastActivity:   "Ready",
+		streamTextIdx:  -1,
+		streamThinkIdx: -1,
+		toolIndex:      make(map[string]int),
+	}
+
+	m.mu.Lock()
+	m.tasks[task.ID] = mt
+	m.writeStatusFileLocked()
+	m.mu.Unlock()
+
+	m.notify(task.ID, "tasks")
+	return task, nil
+}
+
+// Discover scans agy, codex, and claude for existing native sessions and annotates
+// any sessions already linked to active dxh tasks.
+func (m *Manager) Discover(ctx context.Context, opts discover.Options) discover.Result {
+	res := discover.All(ctx, opts)
+	m.annotateDiscovered(res.Sessions)
+	return res
+}
+
+// DiscoverProvider scans a single provider harness so the TUI can stream results progressively.
+func (m *Manager) DiscoverProvider(ctx context.Context, h core.Harness, opts discover.Options) ([]discover.Session, error) {
+	list, err := discover.One(ctx, h, opts)
+	if err != nil {
+		return nil, err
+	}
+	m.annotateDiscovered(list)
+	return list, nil
+}
+
+func trimTaskName(name string) string {
+	name = strings.TrimSpace(name)
+	r := []rune(name)
+	if len(r) > 44 {
+		return string(r[:43]) + "…"
+	}
+	return name
+}
+
+func (m *Manager) annotateDiscovered(sessions []discover.Session) {
+	m.mu.Lock()
+
+	byNative := make(map[string]*managedTask)
+	for _, mt := range m.tasks {
+		if mt.nativeID != "" {
+			key := string(mt.task.ActiveHarness) + ":" + mt.nativeID
+			byNative[key] = mt
+		}
+		for _, r := range mt.runs {
+			if r.NativeSessionID != "" {
+				key := string(r.Harness) + ":" + r.NativeSessionID
+				if _, exists := byNative[key]; !exists {
+					byNative[key] = mt
+				}
+			}
+		}
+	}
+
+	var toPersist []core.Task
+	for i := range sessions {
+		s := &sessions[i]
+		key := string(s.Harness) + ":" + s.SessionID
+		if mt, ok := byNative[key]; ok {
+			changed := false
+			// Sync native title updates (e.g. session auto-titled or renamed in agy/codex/claude)
+			// unless the user explicitly set a custom name inside dxh.
+			if !mt.task.CustomName && strings.TrimSpace(s.Title) != "" {
+				synced := trimTaskName(s.Title)
+				if synced != "" && synced != mt.task.Name {
+					mt.task.Name = synced
+					changed = true
+				}
+			}
+			if mt.task.Model == "" && s.Model != "" {
+				mt.task.Model = s.Model
+				if mt.task.Effort == "" && s.Effort != "" {
+					mt.task.Effort = s.Effort
+				}
+				changed = true
+			}
+			if len(s.Subagents) > 0 && len(mt.subagents) == 0 {
+				mt.subagents = append([]core.SubagentInfo(nil), s.Subagents...)
+			}
+			if changed {
+				toPersist = append(toPersist, mt.task)
+			}
+
+			s.Imported = true
+			s.DxhTaskID = mt.task.ID
+			s.DxhTaskName = mt.task.Name
+			if mt.task.State != "" && mt.task.State != core.StateIdle {
+				s.Status = string(mt.task.State)
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	for _, t := range toPersist {
+		_ = m.store.UpdateTask(t)
+	}
+}
+
+// ImportSession attaches an existing native harness session to a dxh Task,
+// hydrating recent history turns so the prose view shows prior context immediately.
+func (m *Manager) ImportSession(ctx context.Context, s discover.Session, customName string) (core.Task, error) {
+	// Reuse existing active task if already imported (hydrating history if empty).
+	m.mu.Lock()
+	for _, mt := range m.tasks {
+		if mt.task.ActiveHarness == s.Harness && mt.nativeID == s.SessionID {
+			if s.Transcript != "" && mt.transcriptPath == "" {
+				mt.transcriptPath = s.Transcript
+			}
+			t := mt.task
+			m.mu.Unlock()
+			_, _ = m.SyncHistory(ctx, t.ID, false)
+			return t, nil
+		}
+	}
+	m.mu.Unlock()
+
+	cwd := s.Cwd
+	if cwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			cwd = wd
+		} else {
+			cwd = "."
+		}
+	}
+	customNamed := strings.TrimSpace(customName) != ""
+	name := strings.TrimSpace(customName)
+	if name == "" {
+		name = strings.TrimSpace(s.Title)
+	}
+	if name == "" {
+		name = fmt.Sprintf("%s-%s", filepath.Base(cwd), string(s.Harness))
+	}
+	name = trimTaskName(name)
+
+	now := time.Now()
+	taskID := newID("t")
+	runID := newID("r")
+
+	tPath := s.Transcript
+	if tPath == "" {
+		tPath = discover.LocateTranscript(s.Harness, s.SessionID)
+	}
+	s.Transcript = tPath
+
+	// Hydrate prior history before persisting so UpdatedAt reflects the last message time
+	// (not the moment the user happened to open/import the session).
+	hist := discover.HydrateHistory(ctx, s, 120)
+	lastMsgAt := latestHistoryTime(hist)
+	if lastMsgAt.IsZero() && !s.UpdatedAt.IsZero() {
+		lastMsgAt = s.UpdatedAt
+	}
+	if lastMsgAt.IsZero() && tPath != "" {
+		if info, err := os.Stat(tPath); err == nil {
+			lastMsgAt = info.ModTime()
+		}
+	}
+	if lastMsgAt.IsZero() {
+		lastMsgAt = now
+	}
+
+	modelName := strings.TrimSpace(s.Model)
+	effortName := strings.TrimSpace(s.Effort)
+	if modelName == "" && tPath != "" {
+		modelName, effortName = discover.ProbeSessionModelEffort(s.Harness, tPath)
+	}
+
+	defaultPerm := m.ProviderPermissions(s.Harness).DefaultMode
+	if defaultPerm == "" {
+		defaultPerm = core.PermAuto
+	}
+	task := core.Task{
+		ID:             taskID,
+		Name:           name,
+		CustomName:     customNamed,
+		Cwd:            cwd,
+		ActiveHarness:  s.Harness,
+		ActiveRunID:    runID,
+		Model:          modelName,
+		Effort:         effortName,
+		PermissionMode: defaultPerm,
+		State:          core.StateIdle,
+		CreatedAt:      now,
+		UpdatedAt:      lastMsgAt,
+	}
+	run := core.Run{
+		ID:              runID,
+		TaskID:          taskID,
+		Harness:         s.Harness,
+		NativeSessionID: s.SessionID,
+		Cwd:             cwd,
+		CreatedAt:       now,
+		UpdatedAt:       lastMsgAt,
+	}
+
+	if err := m.store.CreateTask(task); err != nil {
+		return core.Task{}, err
+	}
+	if err := m.store.CreateRun(run); err != nil {
+		return core.Task{}, err
+	}
+
+	mt := &managedTask{
+		task:           task,
+		runs:           []core.Run{run},
+		nativeID:       s.SessionID,
+		transcriptPath: tPath,
+		lastActivity:   "Imported · ready to resume",
+		streamTextIdx:  -1,
+		streamThinkIdx: -1,
+		toolIndex:      make(map[string]int),
+	}
+	if tPath != "" {
+		if active, note := discover.ProbeTranscriptActivity(s.Harness, tPath); active {
+			mt.task.State = core.StateRunning
+			mt.lastActivity = note
+			mt.externalActive = true
+		}
+		if info, err := os.Stat(tPath); err == nil {
+			mt.lastFileMod = info.ModTime()
+			mt.lastFileSize = info.Size()
+		}
+	}
+
+	appendHydratedItems(m.store, mt, taskID, runID, s.Harness, hist, lastMsgAt)
+	if s.Harness == core.HarnessAgy && tPath != "" {
+		mt.subagents = discover.DiscoverAgySubagents(tPath)
+		mt.bgTasks = discover.DiscoverAgyBgTasks(tPath)
+	}
+
+	m.mu.Lock()
+	m.tasks[task.ID] = mt
+	m.writeStatusFileLocked()
+	m.mu.Unlock()
+
+	m.notify(task.ID, "tasks")
+	return task, nil
+}
+
+// SyncHistory hydrates conversation history from the provider's native store.
+// When force is false, it skips tasks that already have user/assistant messages.
+func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (int, error) {
+	m.mu.RLock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.RUnlock()
+		return 0, fmt.Errorf("task %q not found", taskID)
+	}
+	hasMessages := false
+	for _, item := range mt.timeline {
+		if item.Kind == "user" || item.Kind == "assistant" {
+			hasMessages = true
+			break
+		}
+	}
+	nativeID := mt.nativeID
+	harness := mt.task.ActiveHarness
+	runID := mt.task.ActiveRunID
+	cwd := mt.task.Cwd
+	modelName := mt.task.Model
+	taskUpdated := mt.task.UpdatedAt
+	trPath := mt.transcriptPath
+	startLocalTurnAt := mt.lastLocalTurnAt
+	m.mu.RUnlock()
+
+	if nativeID == "" {
+		return 0, nil
+	}
+
+	// Always refresh agy subagent & background task/timer state, native model info, and context
+	// occupancy when opening a session, even if history is already hydrated.
+	var subs []core.SubagentInfo
+	var bgs []core.BgTaskInfo
+	var detectedModel, detectedEffort string
+	var ctxProbe discover.SessionContext
+	transcriptNewer := false
+	if trPath == "" {
+		trPath = discover.LocateTranscript(harness, nativeID)
+	}
+	if trPath != "" {
+		if info, err := os.Stat(trPath); err == nil && !taskUpdated.IsZero() && info.ModTime().After(taskUpdated.Add(2*time.Second)) {
+			transcriptNewer = true
+		}
+		detectedModel, detectedEffort = discover.ProbeSessionModelEffort(harness, trPath)
+		effModel := modelName
+		if effModel == "" {
+			effModel = detectedModel
+		}
+		ctxProbe = discover.ProbeSessionContext(harness, trPath, effModel)
+		if harness == core.HarnessAgy {
+			subs = discover.DiscoverAgySubagents(trPath)
+			bgs = discover.DiscoverAgyBgTasks(trPath)
+		}
+	}
+
+	if !force && hasMessages && !transcriptNewer {
+		changed := false
+		m.mu.Lock()
+		if mt, ok := m.tasks[taskID]; ok {
+			if trPath != "" && mt.transcriptPath == "" {
+				mt.transcriptPath = trPath
+			}
+			if ctxProbe.UsedTokens > 0 && (mt.contextTokens != ctxProbe.UsedTokens || mt.contextWindow != ctxProbe.WindowTokens) {
+				mt.contextTokens = ctxProbe.UsedTokens
+				mt.contextWindow = ctxProbe.WindowTokens
+				mt.contextEstimated = ctxProbe.Estimated
+				changed = true
+			}
+			if detectedModel != "" && mt.task.Model == "" {
+				mt.task.Model = detectedModel
+				if detectedEffort != "" && mt.task.Effort == "" {
+					mt.task.Effort = detectedEffort
+				}
+				tCopy := mt.task
+				go m.store.UpdateTask(tCopy)
+				changed = true
+			}
+			if harness == core.HarnessAgy && len(subs) > 0 && !subagentsEqual(mt.subagents, subs) {
+				mt.subagents = subs
+				changed = true
+			}
+			if harness == core.HarnessAgy && !bgTasksEqual(mt.bgTasks, bgs) {
+				mt.bgTasks = bgs
+				changed = true
+			}
+		}
+		m.mu.Unlock()
+		if changed {
+			m.notify(taskID, "event")
+		}
+		return 0, nil
+	}
+
+	hist := discover.HydrateHistory(ctx, discover.Session{
+		Harness:    harness,
+		SessionID:  nativeID,
+		Cwd:        cwd,
+		Transcript: trPath,
+	}, 120)
+	if len(hist) == 0 && len(subs) == 0 && len(bgs) == 0 && ctxProbe.UsedTokens == 0 {
+		return 0, nil
+	}
+
+	now := time.Now()
+	m.mu.Lock()
+	mt, ok = m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return 0, nil
+	}
+	// Never wipe a live turn's timeline if the user sent a prompt while HydrateHistory was running.
+	if mt.task.State == core.StateRunning || !mt.lastLocalTurnAt.Equal(startLocalTurnAt) {
+		if trPath != "" && mt.transcriptPath == "" {
+			mt.transcriptPath = trPath
+		}
+		if harness == core.HarnessAgy && len(subs) > 0 {
+			mt.subagents = subs
+		}
+		m.mu.Unlock()
+		return 0, nil
+	}
+	if len(hist) > 0 {
+		_ = m.store.ClearEvents(taskID)
+	}
+	if trPath != "" && mt.transcriptPath == "" {
+		mt.transcriptPath = trPath
+	}
+	if ctxProbe.UsedTokens > 0 {
+		mt.contextTokens = ctxProbe.UsedTokens
+		mt.contextWindow = ctxProbe.WindowTokens
+		mt.contextEstimated = ctxProbe.Estimated
+	}
+	if harness == core.HarnessAgy {
+		mt.subagents = subs
+		mt.bgTasks = bgs
+	}
+	var hydratedEvents []core.Event
+	var updatedTask *core.Task
+	if len(hist) > 0 {
+		mt.timeline = nil
+		mt.streamTextIdx = -1
+		mt.streamThinkIdx = -1
+		mt.toolIndex = make(map[string]int)
+		fallback := latestHistoryTime(hist)
+		if fallback.IsZero() {
+			fallback = mt.task.UpdatedAt
+		}
+		if fallback.IsZero() {
+			fallback = now
+		}
+		hydratedEvents = applyHydratedItems(mt, taskID, runID, harness, hist, fallback)
+		if ts := latestHistoryTime(hist); !ts.IsZero() {
+			mt.task.UpdatedAt = ts
+			tCopy := mt.task
+			updatedTask = &tCopy
+		}
+	}
+	m.mu.Unlock()
+
+	if len(hydratedEvents) > 0 || updatedTask != nil {
+		m.enqueuePersist(func() {
+			for _, ev := range hydratedEvents {
+				_, _ = m.store.AppendEvent(ev)
+			}
+			if updatedTask != nil {
+				_ = m.store.UpdateTask(*updatedTask)
+			}
+		})
+	}
+
+	m.notify(taskID, "event")
+	return len(hist), nil
+}
+
+func appendHydratedItems(st *store.Store, mt *managedTask, taskID, runID string, harness core.Harness, hist []discover.HistoryMessage, fallbackTime time.Time) {
+	evs := applyHydratedItems(mt, taskID, runID, harness, hist, fallbackTime)
+	if st == nil {
+		return
+	}
+	for _, ev := range evs {
+		_, _ = st.AppendEvent(ev)
+	}
+}
+
+func applyHydratedItems(mt *managedTask, taskID, runID string, harness core.Harness, hist []discover.HistoryMessage, fallbackTime time.Time) []core.Event {
+	evs := make([]core.Event, 0, len(hist))
+	for i, h := range hist {
+		ts := h.Timestamp
+		if ts.IsZero() {
+			ts = fallbackTime
+		}
+		switch h.Role {
+		case "user":
+			mt.steps = nil
+			mt.latestThought = ""
+			ev := core.Event{
+				TaskID:    taskID,
+				RunID:     runID,
+				Harness:   harness,
+				Type:      core.EventUserMessage,
+				Text:      h.Text,
+				Timestamp: ts,
+			}
+			mt.timeline = append(mt.timeline, TimelineItem{Kind: "user", Harness: harness, Text: h.Text, Timestamp: ts})
+			evs = append(evs, ev)
+		case "tool":
+			tid := fmt.Sprintf("hist-%d", i)
+			status := h.ToolState
+			if status == "" {
+				status = core.ToolCompleted
+			}
+			ev := core.Event{
+				TaskID:    taskID,
+				RunID:     runID,
+				Harness:   harness,
+				Type:      core.EventToolActivity,
+				ToolID:    tid,
+				ToolName:  h.ToolName,
+				ToolInfo:  h.ToolInfo,
+				ToolState: status,
+				Timestamp: ts,
+			}
+			mt.upsertTool(ev)
+			evs = append(evs, ev)
+		case "plan":
+			if len(h.Steps) > 0 {
+				mt.steps = append([]core.StepItem(nil), h.Steps...)
+				evs = append(evs, core.Event{
+					TaskID:    taskID,
+					RunID:     runID,
+					Harness:   harness,
+					Type:      core.EventPlanUpdate,
+					Steps:     h.Steps,
+					Timestamp: ts,
+				})
+			}
+		case "thinking":
+			if strings.TrimSpace(h.Text) != "" {
+				mt.latestThought = h.Text
+				mt.timeline = append(mt.timeline, TimelineItem{Kind: "thinking", Harness: harness, Text: h.Text, Timestamp: ts})
+			}
+		default:
+			ev := core.Event{
+				TaskID:    taskID,
+				RunID:     runID,
+				Harness:   harness,
+				Type:      core.EventTextDelta,
+				Text:      h.Text,
+				Timestamp: ts,
+			}
+			mt.timeline = append(mt.timeline, TimelineItem{Kind: "assistant", Harness: harness, Text: h.Text, Timestamp: ts})
+			evs = append(evs, ev)
+		}
+	}
+	return evs
+}
+
+// SpawnParallel creates a sibling task sharing parentTask's working directory.
+func (m *Manager) SpawnParallel(parentTaskID, name string, harness core.Harness) (core.Task, error) {
+	return m.SpawnParallelWithOptions(parentTaskID, name, harness, "", "")
+}
+
+// SpawnParallelWithOptions creates a sibling task with optional model and reasoning effort overrides.
+// SpawnParallelWithOptions creates a child session linked to parentTaskID in the same cwd
+// with an explicit optional model and reasoning effort.
+func (m *Manager) SpawnParallelWithOptions(parentTaskID, name string, harness core.Harness, model, effort string) (core.Task, error) {
+	return m.SpawnParallelInDir(parentTaskID, name, harness, "", model, effort)
+}
+
+// SpawnParallelInDir creates a child session linked to parentTaskID, optionally in a custom
+// working directory (such as a fresh git worktree under .dxh/worktrees/).
+func (m *Manager) SpawnParallelInDir(parentTaskID, name string, harness core.Harness, customCwd, model, effort string) (core.Task, error) {
+	m.mu.RLock()
+	parent, ok := m.tasks[parentTaskID]
+	var cwd, parentName string
+	if ok {
+		cwd = parent.task.Cwd
+		parentName = parent.task.Name
+	}
+	m.mu.RUnlock()
+
+	if !ok {
+		return core.Task{}, fmt.Errorf("parent task %q not found", parentTaskID)
+	}
+	if strings.TrimSpace(customCwd) != "" {
+		cwd = strings.TrimSpace(customCwd)
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = fmt.Sprintf("%s/%s", parentName, string(harness))
+	}
+	return m.createTaskInternal(parentTaskID, name, harness, cwd, model, effort)
+}
+
+// FindTaskByNameOrID locates an active task by exact ID, exact name (case-insensitive),
+// or unique prefix match.
+func (m *Manager) FindTaskByNameOrID(ref string) (core.Task, bool) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return core.Task{}, false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if mt, ok := m.tasks[ref]; ok {
+		return mt.task, true
+	}
+	low := strings.ToLower(ref)
+	for _, mt := range m.tasks {
+		if strings.ToLower(mt.task.Name) == low {
+			return mt.task, true
+		}
+	}
+	var match *core.Task
+	for _, mt := range m.tasks {
+		if strings.HasPrefix(strings.ToLower(mt.task.Name), low) {
+			if match != nil {
+				return core.Task{}, false // ambiguous
+			}
+			t := mt.task
+			match = &t
+		}
+	}
+	if match != nil {
+		return *match, true
+	}
+	return core.Task{}, false
+}
+
+// SendAgentMessage delivers a cross-session message from one session (or user @mention) to targetRef,
+// optionally waiting for the target turn to finish and returning its latest assistant reply.
+func (m *Manager) SendAgentMessage(ctx context.Context, fromLabel, targetRef, message string, wait bool) (targetTask core.Task, reply string, err error) {
+	target, ok := m.FindTaskByNameOrID(targetRef)
+	if !ok {
+		return core.Task{}, "", fmt.Errorf("session %q not found", targetRef)
+	}
+
+	m.mu.RLock()
+	beforeCount := 0
+	if mt, ok := m.tasks[target.ID]; ok {
+		beforeCount = len(mt.timeline)
+	}
+	m.mu.RUnlock()
+
+	formatted := message
+	if fromLabel != "" {
+		formatted = fmt.Sprintf("[Message from %s]: %s", fromLabel, message)
+	}
+	if err := m.SendPrompt(target.ID, formatted); err != nil {
+		return target, "", err
+	}
+	if !wait {
+		return target, "", nil
+	}
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return target, "", ctx.Err()
+		case <-ticker.C:
+			snap, ok := m.Snapshot(target.ID)
+			if !ok {
+				return target, "", errors.New("target session closed")
+			}
+			if snap.Task.State == core.StateIdle || snap.Task.State == core.StateError {
+				var parts []string
+				for i := beforeCount; i < len(snap.Timeline); i++ {
+					if snap.Timeline[i].Kind == "assistant" && snap.Timeline[i].Text != "" {
+						parts = append(parts, snap.Timeline[i].Text)
+					} else if snap.Timeline[i].Kind == "error" && snap.Timeline[i].Text != "" {
+						parts = append(parts, "Error: "+snap.Timeline[i].Text)
+					}
+				}
+				return snap.Task, strings.Join(parts, "\n\n"), nil
+			}
+		}
+	}
+}
+
+// SetTaskModelEffort updates a task's model and reasoning effort, applying live to the
+// running adapter when supported (or cleanly detaching an idle adapter so the next prompt uses the new flags).
+func (m *Manager) SetTaskModelEffort(taskID, model, effort string) error {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("task %q not found", taskID)
+	}
+	model, effort = discover.ProfileFor(mt.task.ActiveHarness).NormalizeModelEffort(model, effort)
+	mt.task.Model = model
+	mt.task.Effort = effort
+	t := mt.task
+	ad := mt.liveAdapter
+	isIdle := mt.task.State == core.StateIdle
+	var closeIdle adapter.Adapter
+	var cfgAd adapter.ConfigurableAdapter
+	if ad != nil {
+		if ca, ok := ad.(adapter.ConfigurableAdapter); ok {
+			cfgAd = ca
+		} else if isIdle {
+			// E.g. Claude takes --model / --effort as CLI flags: close idle subprocess so next turn relaunches with new settings.
+			closeIdle = ad
+			mt.liveAdapter = nil
+		}
+	}
+	m.mu.Unlock()
+
+	if err := m.store.UpdateTask(t); err != nil {
+		return err
+	}
+	if cfgAd != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = cfgAd.SetModelEffort(ctx, model, effort)
+	}
+	if closeIdle != nil {
+		_ = closeIdle.Close()
+	}
+	m.notify(taskID, "tasks")
+	return nil
+}
+
+// RenameTask updates a task's display name.
+func (m *Manager) RenameTask(taskID, newName string) error {
+	newName = strings.TrimSpace(newName)
+	if newName == "" {
+		return errors.New("name cannot be empty")
+	}
+
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("task %q not found", taskID)
+	}
+	mt.task.Name = newName
+	mt.task.CustomName = true
+	t := mt.task
+	m.mu.Unlock()
+
+	if err := m.store.UpdateTask(t); err != nil {
+		return err
+	}
+	m.notify(taskID, "tasks")
+	return nil
+}
+
+// KillTask terminates any live subprocess for taskID and archives the task.
+func (m *Manager) KillTask(taskID string) error {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return nil
+	}
+	ad := mt.liveAdapter
+	mt.liveAdapter = nil
+	mt.launching = false
+	mt.externalActive = false
+	mt.interruptingForQueue = false
+	mt.interruptRequestedAt = time.Time{}
+	mt.cancelRequestedAt = time.Time{}
+	mt.dispatchingQueued = false
+	mt.dispatchingQueuedAt = time.Time{}
+	mt.queuePaused = false
+	mt.task.Archived = true
+	mt.task.State = core.StateIdle
+	mt.task.AttentionNote = ""
+	t := mt.task
+	delete(m.tasks, taskID)
+	m.writeStatusFileLocked()
+	m.mu.Unlock()
+
+	if ad != nil {
+		_ = ad.Close()
+	}
+	if err := m.store.UpdateTask(t); err != nil {
+		return err
+	}
+	m.notify(taskID, "tasks")
+	return nil
+}
+
+// SwitchHarness moves a task to a different harness while keeping prior Run IDs and building a handoff prompt.
+func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("task %q not found", taskID)
+	}
+	if mt.task.ActiveHarness == target {
+		m.mu.Unlock()
+		return nil
+	}
+
+	prevHarness := mt.task.ActiveHarness
+	oldAdapter := mt.liveAdapter
+	mt.liveAdapter = nil
+	mt.launching = false
+	mt.externalActive = false
+	mt.interruptingForQueue = false
+	mt.interruptRequestedAt = time.Time{}
+	mt.cancelRequestedAt = time.Time{}
+	mt.dispatchingQueued = false
+	mt.dispatchingQueuedAt = time.Time{}
+	mt.queuePaused = false
+	mt.pendingInput = nil
+
+	handoff := buildHandoffPrompt(mt.task.Name, prevHarness, mt.task.Cwd, mt.timeline)
+
+	// Reuse existing run for target harness if one exists, otherwise create a new run.
+	var targetRun *core.Run
+	for i := range mt.runs {
+		if mt.runs[i].Harness == target {
+			targetRun = &mt.runs[i]
+			break
+		}
+	}
+	now := time.Now()
+	if targetRun == nil {
+		r := core.Run{
+			ID:        newID("r"),
+			TaskID:    taskID,
+			Harness:   target,
+			Cwd:       mt.task.Cwd,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		if err := m.store.CreateRun(r); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		mt.runs = append([]core.Run{r}, mt.runs...)
+		targetRun = &mt.runs[0]
+	}
+
+	mt.task.ActiveHarness = target
+	mt.task.ActiveRunID = targetRun.ID
+	mt.task.State = core.StateIdle
+	mt.task.AttentionNote = ""
+	mt.task.UpdatedAt = now
+	mt.nativeID = targetRun.NativeSessionID
+	mt.pendingHandoff = handoff
+	mt.lastActivity = fmt.Sprintf("Switched to %s (handoff ready)", target)
+	mt.streamTextIdx = -1
+	mt.streamThinkIdx = -1
+
+	note := fmt.Sprintf("Switched harness: %s → %s (recent context + git summary will be attached to your next prompt)", prevHarness, target)
+	ev := core.Event{
+		TaskID:    taskID,
+		RunID:     targetRun.ID,
+		Harness:   target,
+		Type:      core.EventSystemNote,
+		Text:      note,
+		Timestamp: now,
+	}
+	mt.timeline = append(mt.timeline, TimelineItem{
+		Kind:      "system",
+		Harness:   target,
+		Text:      note,
+		Timestamp: now,
+	})
+	t := mt.task
+	m.writeStatusFileLocked()
+	m.mu.Unlock()
+
+	if oldAdapter != nil {
+		_ = oldAdapter.Close()
+	}
+	_ = m.store.UpdateTask(t)
+	_, _ = m.store.AppendEvent(ev)
+	m.notify(taskID, "tasks")
+	return nil
+}
+
+// CompactTask starts a fresh native thread on the same harness while carrying forward
+// a compact summary of recent conversation context (+ optional focus directive),
+// resetting the session's context window cleanly across agy, codex, and claude.
+func (m *Manager) CompactTask(taskID, focus string) error {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("task %q not found", taskID)
+	}
+	harness := mt.task.ActiveHarness
+	oldAdapter := mt.liveAdapter
+	mt.liveAdapter = nil
+	mt.launching = false
+	mt.externalActive = false
+	mt.interruptingForQueue = false
+	mt.interruptRequestedAt = time.Time{}
+	mt.cancelRequestedAt = time.Time{}
+	mt.dispatchingQueued = false
+	mt.dispatchingQueuedAt = time.Time{}
+	mt.queuePaused = false
+	mt.pendingInput = nil
+
+	handoff := buildHandoffPrompt(mt.task.Name, harness, mt.task.Cwd, mt.timeline)
+	focus = strings.TrimSpace(focus)
+	if focus != "" {
+		handoff += "\nCompaction focus requested by user:\n" + focus + "\n"
+	}
+
+	now := time.Now()
+	r := core.Run{
+		ID:        newID("r"),
+		TaskID:    taskID,
+		Harness:   harness,
+		Cwd:       mt.task.Cwd,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := m.store.CreateRun(r); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	mt.runs = append([]core.Run{r}, mt.runs...)
+	mt.task.ActiveRunID = r.ID
+	mt.task.State = core.StateIdle
+	mt.task.AttentionNote = ""
+	mt.task.UpdatedAt = now
+	mt.nativeID = ""
+	mt.transcriptPath = ""
+	mt.contextTokens = 0
+	mt.contextWindow = discover.ContextWindowForModel(harness, mt.task.Model)
+	mt.contextEstimated = false
+	mt.pendingHandoff = handoff
+	mt.lastActivity = "Context compacted (fresh thread ready)"
+	mt.streamTextIdx = -1
+	mt.streamThinkIdx = -1
+
+	note := fmt.Sprintf("Compacted context into a fresh %s thread — next prompt continues seamlessly with a compact summary", harness)
+	if focus != "" {
+		note += fmt.Sprintf(" (focus: %s)", truncateLine(focus, 60))
+	}
+	ev := core.Event{
+		TaskID:    taskID,
+		RunID:     r.ID,
+		Harness:   harness,
+		Type:      core.EventSystemNote,
+		Text:      note,
+		Timestamp: now,
+	}
+	mt.timeline = append(mt.timeline, TimelineItem{
+		Kind:      "system",
+		Harness:   harness,
+		Text:      note,
+		Timestamp: now,
+	})
+	t := mt.task
+	m.writeStatusFileLocked()
+	m.mu.Unlock()
+
+	if oldAdapter != nil {
+		go func(a adapter.Adapter) { _ = a.Close() }(oldAdapter)
+	}
+	_ = m.store.UpdateTask(t)
+	_, _ = m.store.AppendEvent(ev)
+	m.notify(taskID, "tasks")
+	return nil
+}
+
+// refreshTaskContextAsync probes the task's native transcript tail in the background
+// so the footer context-window meter stays fresh without blocking the event loop.
+func (m *Manager) refreshTaskContextAsync(taskID string) {
+	go func() {
+		m.mu.RLock()
+		mt, ok := m.tasks[taskID]
+		if !ok {
+			m.mu.RUnlock()
+			return
+		}
+		h := mt.task.ActiveHarness
+		nid := mt.nativeID
+		tr := mt.transcriptPath
+		model := mt.task.Model
+		m.mu.RUnlock()
+
+		if tr == "" && nid != "" {
+			tr = discover.LocateTranscript(h, nid)
+		}
+		if tr == "" {
+			return
+		}
+		sc := discover.ProbeSessionContext(h, tr, model)
+		if sc.UsedTokens <= 0 {
+			return
+		}
+		m.mu.Lock()
+		if mt, ok := m.tasks[taskID]; ok {
+			if mt.transcriptPath == "" {
+				mt.transcriptPath = tr
+			}
+			mt.contextTokens = sc.UsedTokens
+			mt.contextWindow = sc.WindowTokens
+			mt.contextEstimated = sc.Estimated
+		}
+		m.mu.Unlock()
+		m.notify(taskID, "state")
+	}()
+}
+
+// ErrExternalSessionActive is returned when a session's native transcript was written
+// moments ago by another process (e.g. native claude/agy CLI), preventing accidental concurrent writes.
+var ErrExternalSessionActive = errors.New("session appears active in another process")
+
+// SendPrompt submits a user message to taskID, lazily starting or resuming the underlying harness adapter.
+// If the session looks actively written to by an external CLI process, returns ErrExternalSessionActive.
+func (m *Manager) SendPrompt(taskID, text string) error {
+	return m.sendPromptInternal(taskID, text, nil, false)
+}
+
+// SendPromptWithAttachments submits a user message with optional image attachments.
+func (m *Manager) SendPromptWithAttachments(taskID, text string, attachments []core.Attachment) error {
+	return m.sendPromptInternal(taskID, text, attachments, false)
+}
+
+// SendPromptNowWithAttachments interrupts an active agy turn (if busy) to send this prompt immediately,
+// harnessQueuesMidTurn reports whether follow-up prompts submitted while a turn is running
+// should be queued in dxh and flushed cleanly on TurnDone (rather than written concurrently).
+// Codex supports native mid-turn turn/steer; agy (ACP session/prompt) and claude (stream-json)
+// run turns sequentially so queueing prevents premature Idle flips or RPC collisions.
+func harnessQueuesMidTurn(h core.Harness) bool {
+	return h == core.HarnessAgy || h == core.HarnessClaude
+}
+
+// forceEscalateAfter is the minimum wait before a second SendQueuedNow / CancelTurn
+// escalates from a polite RPC cancel to force-closing a hung adapter subprocess.
+var forceEscalateAfter = 1500 * time.Millisecond
+
+// autoEscalateAfter is how long the background watchdog waits after an explicit interrupt
+// or cancel before automatically force-closing a hung subprocess and unsticking the queue/task.
+var autoEscalateAfter = 8 * time.Second
+
+// retryBackoff is the short pause before retrying a transient adapter start/resume/reconnect.
+var retryBackoff = 250 * time.Millisecond
+
+var errRunSuperseded = errors.New("task run superseded")
+
+// SendPromptNowWithAttachments interrupts any running turn to send the prompt immediately,
+// or dispatches right away on idle sessions and harnesses that support mid-turn steering.
+func (m *Manager) SendPromptNowWithAttachments(taskID, text string, attachments []core.Attachment) error {
+	text = strings.TrimSpace(text)
+	if text == "" && len(attachments) == 0 {
+		return m.SendQueuedNow(taskID)
+	}
+	attsCopy := append([]core.Attachment(nil), attachments...)
+
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("task %q not found", taskID)
+	}
+	if mt.launching && mt.liveAdapter == nil {
+		// Adapter is mid-launch; prepend so this prompt runs immediately after startup turn.
+		mt.queuedPrompts = append([]queuedPrompt{{text: text, attachments: attsCopy}}, mt.queuedPrompts...)
+		mt.lastActivity = fmt.Sprintf("Running · %d queued", len(mt.queuedPrompts))
+		m.mu.Unlock()
+		m.notify(taskID, "event")
+		return nil
+	}
+	if harnessQueuesMidTurn(mt.task.ActiveHarness) && mt.liveAdapter != nil && mt.task.State == core.StateRunning {
+		// Prepend so this prompt runs next immediately upon cancellation.
+		mt.queuedPrompts = append([]queuedPrompt{{text: text, attachments: attsCopy}}, mt.queuedPrompts...)
+		m.mu.Unlock()
+		return m.SendQueuedNow(taskID)
+	}
+	m.mu.Unlock()
+	return m.sendPromptInternal(taskID, text, attsCopy, false)
+}
+
+// SendQueuedNow interrupts the currently running turn (if any) so the next queued prompt
+// dispatches immediately instead of waiting for the active turn to finish.
+// Calling SendQueuedNow a second time after forceEscalateAfter while still interrupting
+// force-restarts a hung subprocess so the queue never stays permanently wedged.
+func (m *Manager) SendQueuedNow(taskID string) error {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("task %q not found", taskID)
+	}
+	if len(mt.queuedPrompts) == 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	ad := mt.liveAdapter
+	running := mt.task.State == core.StateRunning
+
+	// If the adapter is currently launching (ad == nil), keep queue order intact rather
+	// than popping and rotating back into sendPromptInternal.
+	if mt.launching && ad == nil {
+		m.mu.Unlock()
+		return nil
+	}
+
+	if running && ad != nil {
+		// If the adapter supports non-destructive mid-turn steering (e.g. agy ACP),
+		// inject the queued prompt directly instead of calling Cancel() — agy's
+		// session/cancel triggers ForceStopCascadeTree and kills running subagents.
+		if steerer, ok := ad.(adapter.SteerableAdapter); ok {
+			qp := mt.queuedPrompts[0]
+			mt.queuedPrompts = mt.queuedPrompts[1:]
+			now := time.Now()
+			harness := mt.task.ActiveHarness
+			runID := mt.task.ActiveRunID
+			cwd := mt.task.Cwd
+			model := mt.task.Model
+			effort := mt.task.Effort
+			nativeID := mt.nativeID
+			displayText := formatUserDisplayText(qp.text, qp.attachments)
+			mt.externalActive = false
+			mt.interruptingForQueue = false
+			mt.interruptRequestedAt = time.Time{}
+			mt.cancelRequestedAt = time.Time{}
+			mt.dispatchingQueued = false
+			mt.dispatchingQueuedAt = time.Time{}
+			mt.queuePaused = false
+			mt.task.State = core.StateRunning
+			mt.task.AttentionNote = ""
+			mt.task.UpdatedAt = now
+			mt.lastLocalTurnAt = now
+			mt.lastActivity = "Thinking..."
+			mt.streamTextIdx = -1
+			mt.streamThinkIdx = -1
+			mt.timeline = append(mt.timeline, TimelineItem{
+				Kind:      "user",
+				Harness:   harness,
+				Text:      displayText,
+				Timestamp: now,
+			})
+			userEv := core.Event{
+				TaskID:    taskID,
+				RunID:     runID,
+				Harness:   harness,
+				Type:      core.EventUserMessage,
+				Text:      displayText,
+				Timestamp: now,
+			}
+			tCopy := mt.task
+			m.writeStatusFileLocked()
+			m.mu.Unlock()
+
+			m.enqueuePersist(func() {
+				_ = m.store.UpdateTask(tCopy)
+				_, _ = m.store.AppendEvent(userEv)
+			})
+			m.notify(taskID, "event")
+
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				err := steerer.SteerPrompt(ctx, qp.text, qp.attachments)
+				cancel()
+				if err == nil {
+					return
+				}
+				// Broken pipe / dead adapter: fall back to dispatchPrompt's reconnect flow
+				// (user message is already in timeline, so pass ad to trigger transparent reconnect).
+				m.dispatchPrompt(taskID, runID, harness, cwd, model, effort, nativeID, ad, qp.text, qp.attachments)
+			}()
+			return nil
+		}
+
+		// Escalate to force-restart if the user triggers SendQueuedNow again after
+		// a polite cancel failed to finish promptly (e.g. hung RPC / tool).
+		if mt.interruptingForQueue && !mt.interruptRequestedAt.IsZero() && time.Since(mt.interruptRequestedAt) >= forceEscalateAfter {
+			qp := mt.queuedPrompts[0]
+			mt.queuedPrompts = mt.queuedPrompts[1:]
+			mt.liveAdapter = nil
+			mt.pendingInput = nil
+			mt.externalActive = false
+			mt.interruptingForQueue = false
+			mt.interruptRequestedAt = time.Time{}
+			mt.cancelRequestedAt = time.Time{}
+			mt.dispatchingQueued = false
+			mt.dispatchingQueuedAt = time.Time{}
+			mt.task.State = core.StateIdle
+			mt.task.AttentionNote = ""
+			m.writeStatusFileLocked()
+			m.mu.Unlock()
+
+			go func(old adapter.Adapter) { _ = old.Close() }(ad)
+			return m.sendPromptInternal(taskID, qp.text, qp.attachments, true)
+		}
+
+		mt.interruptingForQueue = true
+		if mt.interruptRequestedAt.IsZero() {
+			mt.interruptRequestedAt = time.Now()
+		}
+		mt.lastActivity = "Interrupting to send queued…"
+		m.mu.Unlock()
+		m.notify(taskID, "event")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := ad.Cancel(ctx)
+		cancel()
+		if err != nil {
+			// Broken pipe / dead adapter: detach, close, and immediately dispatch queued prompt
+			// on a fresh resumed subprocess instead of leaving the queue wedged.
+			var qp *queuedPrompt
+			m.mu.Lock()
+			if mt, ok := m.tasks[taskID]; ok && mt.liveAdapter == ad {
+				mt.liveAdapter = nil
+				mt.pendingInput = nil
+				mt.externalActive = false
+				mt.interruptingForQueue = false
+				mt.interruptRequestedAt = time.Time{}
+				mt.cancelRequestedAt = time.Time{}
+				mt.dispatchingQueued = false
+				mt.dispatchingQueuedAt = time.Time{}
+				mt.task.State = core.StateIdle
+				mt.task.AttentionNote = ""
+				if len(mt.queuedPrompts) > 0 {
+					q := mt.queuedPrompts[0]
+					qp = &q
+					mt.queuedPrompts = mt.queuedPrompts[1:]
+				}
+				m.writeStatusFileLocked()
+			}
+			m.mu.Unlock()
+			go func(old adapter.Adapter) { _ = old.Close() }(ad)
+			if qp != nil {
+				return m.sendPromptInternal(taskID, qp.text, qp.attachments, true)
+			}
+			return err
+		}
+		return nil
+	}
+
+	// Not currently running locally (Idle, Error, or stale externalActive with no live adapter):
+	// clear any stale external state, pop, and dispatch immediately.
+	qp := mt.queuedPrompts[0]
+	mt.queuedPrompts = mt.queuedPrompts[1:]
+	mt.externalActive = false
+	mt.interruptingForQueue = false
+	mt.interruptRequestedAt = time.Time{}
+	mt.cancelRequestedAt = time.Time{}
+	mt.dispatchingQueued = false
+	mt.dispatchingQueuedAt = time.Time{}
+	mt.queuePaused = false
+	if mt.task.State == core.StateRunning {
+		mt.task.State = core.StateIdle
+	}
+	m.mu.Unlock()
+	return m.sendPromptInternal(taskID, qp.text, qp.attachments, true)
+}
+
+// PopQueuedPrompt removes and returns the most recently queued prompt (e.g. so the user can edit it).
+func (m *Manager) PopQueuedPrompt(taskID string) (string, []core.Attachment, bool) {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok || len(mt.queuedPrompts) == 0 {
+		m.mu.Unlock()
+		return "", nil, false
+	}
+	last := mt.queuedPrompts[len(mt.queuedPrompts)-1]
+	mt.queuedPrompts = mt.queuedPrompts[:len(mt.queuedPrompts)-1]
+	if mt.task.State == core.StateRunning {
+		if len(mt.queuedPrompts) > 0 {
+			mt.lastActivity = fmt.Sprintf("Running · %d queued", len(mt.queuedPrompts))
+		} else {
+			mt.lastActivity = "Running..."
+		}
+	}
+	m.mu.Unlock()
+	m.notify(taskID, "event")
+	return last.text, last.attachments, true
+}
+
+// ClearQueuedPrompts drops all pending queued follow-up prompts for taskID.
+func (m *Manager) ClearQueuedPrompts(taskID string) int {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return 0
+	}
+	n := len(mt.queuedPrompts)
+	mt.queuedPrompts = nil
+	mt.queuePaused = false
+	mt.interruptingForQueue = false
+	mt.interruptRequestedAt = time.Time{}
+	if mt.task.State == core.StateRunning && n > 0 {
+		mt.lastActivity = "Running..."
+	}
+	m.mu.Unlock()
+	if n > 0 {
+		m.notify(taskID, "event")
+	}
+	return n
+}
+
+// SendPromptForce submits a user message even if external transcript activity was recently detected.
+func (m *Manager) SendPromptForce(taskID, text string) error {
+	return m.sendPromptInternal(taskID, text, nil, true)
+}
+
+// SendPromptForceWithAttachments submits a user message + attachments even if externally active.
+func (m *Manager) SendPromptForceWithAttachments(taskID, text string, attachments []core.Attachment) error {
+	return m.sendPromptInternal(taskID, text, attachments, true)
+}
+
+func formatUserDisplayText(text string, attachments []core.Attachment) string {
+	text = strings.TrimSpace(text)
+	if len(attachments) == 0 {
+		return text
+	}
+	var totalBytes int64
+	for _, att := range attachments {
+		totalBytes += att.Size
+	}
+	badge := fmt.Sprintf("▸ 📎 %d image(s)", len(attachments))
+	if totalBytes >= 1024*1024 {
+		badge += fmt.Sprintf(" (%.1f MB)", float64(totalBytes)/(1024*1024))
+	} else if totalBytes >= 1024 {
+		badge += fmt.Sprintf(" (%d KB)", max(1, int(totalBytes/1024)))
+	} else if totalBytes > 0 {
+		badge += fmt.Sprintf(" (%d B)", totalBytes)
+	}
+	if text == "" {
+		return badge
+	}
+	return badge + "\n" + text
+}
+
+func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Attachment, force bool) error {
+	text = strings.TrimSpace(text)
+	if text == "" && len(attachments) == 0 {
+		return nil
+	}
+	attsCopy := append([]core.Attachment(nil), attachments...)
+
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("task %q not found", taskID)
+	}
+
+	if !force && mt.liveAdapter == nil && mt.nativeID != "" && isExternallyActive(mt.task.ActiveHarness, mt.nativeID) {
+		m.mu.Unlock()
+		return ErrExternalSessionActive
+	}
+
+	// Queue follow-ups only when a LOCAL turn is actively running or starting up:
+	// - While launching (ad == nil), queue for all harnesses to avoid duplicate subprocess spawns.
+	// - While a live sequential-turn harness (agy ACP / claude stream-json) is running, queue
+	//   cleanly and flush on TurnDone (or on Enter / Ctrl+C).
+	// Never queue into a dormant / externalActive-only task (liveAdapter == nil && !launching),
+	// because there is no local pumpEvents loop to drain the queue.
+	if (mt.launching && mt.liveAdapter == nil) || (harnessQueuesMidTurn(mt.task.ActiveHarness) && mt.liveAdapter != nil && mt.task.State == core.StateRunning) {
+		mt.queuedPrompts = append(mt.queuedPrompts, queuedPrompt{text: text, attachments: attsCopy})
+		mt.lastActivity = fmt.Sprintf("Running · %d queued", len(mt.queuedPrompts))
+		m.mu.Unlock()
+		m.notify(taskID, "event")
+		return nil
+	}
+
+	now := time.Now()
+	harness := mt.task.ActiveHarness
+	runID := mt.task.ActiveRunID
+	cwd := mt.task.Cwd
+	model := mt.task.Model
+	effort := mt.task.Effort
+	nativeID := mt.nativeID
+	ad := mt.liveAdapter
+	handoff := mt.pendingHandoff
+	mt.pendingHandoff = ""
+
+	mt.externalActive = false
+	mt.interruptingForQueue = false
+	mt.interruptRequestedAt = time.Time{}
+	mt.cancelRequestedAt = time.Time{}
+	mt.dispatchingQueued = false
+	mt.dispatchingQueuedAt = time.Time{}
+	mt.queuePaused = false
+	if ad == nil {
+		mt.launching = true
+	}
+	mt.task.State = core.StateRunning
+	mt.task.AttentionNote = ""
+	mt.task.UpdatedAt = now
+	mt.lastLocalTurnAt = now
+	mt.lastActivity = "Thinking..."
+	mt.latestThought = ""
+	mt.steps = nil
+	mt.streamTextIdx = -1
+	mt.streamThinkIdx = -1
+
+	displayText := formatUserDisplayText(text, attsCopy)
+	userEv := core.Event{
+		TaskID:    taskID,
+		RunID:     runID,
+		Harness:   harness,
+		Type:      core.EventUserMessage,
+		Text:      displayText,
+		Timestamp: now,
+	}
+	mt.timeline = append(mt.timeline, TimelineItem{
+		Kind:      "user",
+		Harness:   harness,
+		Text:      displayText,
+		Timestamp: now,
+	})
+	t := mt.task
+	m.writeStatusFileLocked()
+	m.mu.Unlock()
+
+	_ = m.store.UpdateTask(t)
+	_, _ = m.store.AppendEvent(userEv)
+	m.notify(taskID, "event")
+
+	wirePrompt := text
+	if handoff != "" {
+		wirePrompt = handoff + "\n\n---\nUser request:\n" + text
+	}
+
+	go m.dispatchPrompt(taskID, runID, harness, cwd, model, effort, nativeID, ad, wirePrompt, attsCopy)
+	return nil
+}
+
+func sendAdapterPrompt(ctx context.Context, ad adapter.Adapter, text string, attachments []core.Attachment) error {
+	if len(attachments) > 0 {
+		if ma, ok := ad.(adapter.MultimodalAdapter); ok {
+			return ma.PromptMultimodal(ctx, text, attachments)
+		}
+		var paths []string
+		for _, att := range attachments {
+			if att.Path != "" {
+				paths = append(paths, att.Path)
+			}
+		}
+		if len(paths) > 0 {
+			if text != "" {
+				text += "\n"
+			}
+			text += strings.Join(paths, "\n")
+		}
+	}
+	return ad.Prompt(ctx, text)
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func isMissingSessionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"not found",
+		"no such",
+		"does not exist",
+		"unknown session",
+		"unknown thread",
+		"invalid session",
+		"session expired",
+		"cannot find",
+		"no conversation found",
+		"404",
+	} {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string, harness core.Harness, cwd, model, effort, nativeID string) (adapter.Adapter, string, error) {
+	m.mu.RLock()
+	factory := m.factory
+	bridgeSock := m.bridgeSockPath
+	perms := m.providerPermissionsLocked(harness)
+	taskName := ""
+	var priorTimeline []TimelineItem
+	if mt, ok := m.tasks[taskID]; ok {
+		taskName = mt.task.Name
+		if len(mt.timeline) > 0 {
+			priorTimeline = append([]TimelineItem(nil), mt.timeline...)
+		}
+	}
+	m.mu.RUnlock()
+
+	env := []string{
+		"DXH_TASK_ID=" + taskID,
+		"DXH_SESSION_NAME=" + taskName,
+	}
+	if bridgeSock != "" {
+		env = append(env, "DXH_BRIDGE_SOCK="+bridgeSock)
+	}
+	opts := adapter.StartOptions{Cwd: cwd, Model: model, Effort: effort, Permissions: perms, Env: env}
+
+	startFresh := func() (adapter.Adapter, string, error) {
+		var lastErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			if attempt > 0 {
+				if err := sleepWithContext(ctx, retryBackoff); err != nil {
+					return nil, "", lastErr
+				}
+			}
+			ad, err := factory(harness)
+			if err != nil {
+				lastErr = fmt.Errorf("init %s adapter: %w", harness, err)
+				continue
+			}
+			sid, err := ad.Start(ctx, opts)
+			if err == nil {
+				return ad, sid, nil
+			}
+			_ = ad.Close()
+			lastErr = err
+		}
+		return nil, "", lastErr
+	}
+
+	var (
+		ad            adapter.Adapter
+		err           error
+		fallbackNote  string
+		handoffPrefix string
+	)
+	if nativeID != "" {
+		resumed := false
+		var lastResumeErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			if attempt > 0 {
+				if sErr := sleepWithContext(ctx, retryBackoff); sErr != nil {
+					break
+				}
+			}
+			ad, err = factory(harness)
+			if err != nil {
+				lastResumeErr = fmt.Errorf("init %s adapter: %w", harness, err)
+				continue
+			}
+			if rErr := ad.Resume(ctx, nativeID, opts); rErr == nil {
+				resumed = true
+				break
+			} else {
+				lastResumeErr = rErr
+			}
+			_ = ad.Close()
+			ad = nil
+		}
+		if !resumed {
+			// Only fall back to a fresh native thread when the old session is genuinely missing/expired.
+			// On transient errors (timeout, auth, daemon busy), preserve nativeID and surface the error
+			// so the user never silently loses conversation context.
+			if !isMissingSessionError(lastResumeErr) {
+				return nil, "", fmt.Errorf("resume %s session %s: %w", harness, nativeID, lastResumeErr)
+			}
+			oldID := nativeID
+			ad, nativeID, err = startFresh()
+			if err != nil {
+				return nil, "", err
+			}
+			fallbackNote = fmt.Sprintf("Previous %s session (%s) was not found — started a fresh thread with recent context attached.", harness, truncateLine(oldID, 16))
+			if len(priorTimeline) > 0 {
+				handoffPrefix = buildHandoffPrompt(taskName, harness, cwd, priorTimeline)
+			}
+		}
+	} else {
+		ad, nativeID, err = startFresh()
+		if err != nil {
+			return nil, "", err
+		}
+	}
+
+	var fallbackEv *core.Event
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok || mt.task.ActiveRunID != runID {
+		if ok {
+			mt.launching = false
+		}
+		m.mu.Unlock()
+		_ = ad.Close()
+		return nil, "", errRunSuperseded
+	}
+	mt.launching = false
+	mt.liveAdapter = ad
+	mt.nativeID = nativeID
+	for i := range mt.runs {
+		if mt.runs[i].ID == runID {
+			mt.runs[i].NativeSessionID = nativeID
+		}
+	}
+	if fallbackNote != "" {
+		now := time.Now()
+		mt.streamTextIdx = -1
+		mt.streamThinkIdx = -1
+		mt.timeline = append(mt.timeline, TimelineItem{
+			Kind:      "system",
+			Harness:   harness,
+			Text:      fallbackNote,
+			Timestamp: now,
+		})
+		ev := core.Event{
+			TaskID:    taskID,
+			RunID:     runID,
+			Harness:   harness,
+			Type:      core.EventSystemNote,
+			Text:      fallbackNote,
+			Timestamp: now,
+		}
+		fallbackEv = &ev
+	}
+	m.mu.Unlock()
+
+	if nativeID != "" {
+		m.enqueuePersist(func() {
+			_ = m.store.UpdateRunSessionID(runID, nativeID)
+		})
+	}
+	if fallbackEv != nil {
+		evCopy := *fallbackEv
+		m.enqueuePersist(func() {
+			_, _ = m.store.AppendEvent(evCopy)
+		})
+		m.notify(taskID, "event")
+	}
+	go m.pumpEvents(taskID, runID, harness, ad)
+	return ad, handoffPrefix, nil
+}
+
+func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd, model, effort, nativeID string, ad adapter.Adapter, prompt string, attachments []core.Attachment) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	var err error
+	if ad == nil {
+		var handoffPrefix string
+		ad, handoffPrefix, err = m.startOrResumeAdapter(ctx, taskID, runID, harness, cwd, model, effort, nativeID)
+		if err != nil {
+			if !errors.Is(err, errRunSuperseded) {
+				m.recordAdapterError(taskID, runID, harness, err.Error())
+			}
+			return
+		}
+		if handoffPrefix != "" {
+			prompt = handoffPrefix + "\n\n---\nUser request:\n" + prompt
+		}
+	} else {
+		// Guard against sending onto a superseded or detached adapter (e.g. concurrent SwitchHarness/Cancel).
+		m.mu.RLock()
+		mt, ok := m.tasks[taskID]
+		stillActive := ok && mt.task.ActiveRunID == runID && mt.liveAdapter == ad
+		m.mu.RUnlock()
+		if !stillActive {
+			return
+		}
+	}
+
+	if err = sendAdapterPrompt(ctx, ad, prompt, attachments); err == nil {
+		return
+	}
+
+	// Transparent dead-adapter recovery across all harnesses (agy, claude, codex):
+	// if sending failed on a stale/dead subprocess pipe, close it, resume a fresh subprocess,
+	// and retry sending once before surfacing an error.
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok || mt.task.ActiveRunID != runID || mt.liveAdapter != ad {
+		m.mu.Unlock()
+		return
+	}
+	mt.liveAdapter = nil
+	mt.launching = true
+	mt.lastActivity = "Reconnecting..."
+	curNativeID := mt.nativeID
+	curCwd := mt.task.Cwd
+	curModel := mt.task.Model
+	curEffort := mt.task.Effort
+	m.mu.Unlock()
+
+	go func(old adapter.Adapter) { _ = old.Close() }(ad)
+	m.notify(taskID, "event")
+
+	if sErr := sleepWithContext(ctx, retryBackoff); sErr != nil {
+		m.recordAdapterError(taskID, runID, harness, err.Error())
+		return
+	}
+
+	freshAd, handoffPrefix, startErr := m.startOrResumeAdapter(ctx, taskID, runID, harness, curCwd, curModel, curEffort, curNativeID)
+	if startErr != nil {
+		if !errors.Is(startErr, errRunSuperseded) {
+			m.recordAdapterError(taskID, runID, harness, fmt.Sprintf("reconnect after %v: %v", err, startErr))
+		}
+		return
+	}
+	retryPrompt := prompt
+	if handoffPrefix != "" {
+		retryPrompt = handoffPrefix + "\n\n---\nUser request:\n" + prompt
+	}
+	if retryErr := sendAdapterPrompt(ctx, freshAd, retryPrompt, attachments); retryErr != nil {
+		m.mu.RLock()
+		stillCurrent := false
+		if cur, ok := m.tasks[taskID]; ok && cur.liveAdapter == freshAd {
+			stillCurrent = true
+		}
+		m.mu.RUnlock()
+		if stillCurrent {
+			m.recordAdapterError(taskID, runID, harness, retryErr.Error())
+		}
+	}
+}
+
+func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adapter.Adapter) {
+	var textBuf strings.Builder
+
+	takeTextChunk := func() string {
+		if textBuf.Len() == 0 {
+			return ""
+		}
+		chunk := textBuf.String()
+		textBuf.Reset()
+		return chunk
+	}
+	persistTextChunk := func(chunk string) {
+		if chunk == "" {
+			return
+		}
+		ev := core.Event{
+			TaskID:    taskID,
+			RunID:     runID,
+			Harness:   harness,
+			Type:      core.EventTextDelta,
+			Text:      chunk,
+			Timestamp: time.Now(),
+		}
+		m.enqueuePersist(func() {
+			_, _ = m.store.AppendEvent(ev)
+		})
+	}
+
+	for ev := range ad.Events() {
+		ev.TaskID = taskID
+		ev.RunID = runID
+		if ev.Harness == "" {
+			ev.Harness = harness
+		}
+		if ev.Timestamp.IsZero() {
+			ev.Timestamp = time.Now()
+		}
+
+		m.mu.Lock()
+		mt, ok := m.tasks[taskID]
+		if !ok || mt.liveAdapter != ad {
+			m.mu.Unlock()
+			persistTextChunk(takeTextChunk())
+			return
+		}
+
+		persistNow := false
+		var flushedChunk string
+		var runSessionToSave string
+		var taskToSave *core.Task
+		var queuedDispatch func()
+		switch ev.Type {
+		case core.EventSessionReady:
+			if ev.SessionID != "" && ev.SessionID != mt.nativeID {
+				mt.nativeID = ev.SessionID
+				for i := range mt.runs {
+					if mt.runs[i].ID == runID {
+						mt.runs[i].NativeSessionID = ev.SessionID
+					}
+				}
+				runSessionToSave = ev.SessionID
+			}
+			metaChanged := false
+			if ev.Model != "" && ev.Model != mt.task.Model {
+				mt.task.Model = ev.Model
+				metaChanged = true
+			}
+			if ev.Effort != "" && ev.Effort != mt.task.Effort {
+				mt.task.Effort = ev.Effort
+				metaChanged = true
+			}
+			if metaChanged {
+				tCopy := mt.task
+				taskToSave = &tCopy
+				persistNow = true
+			}
+
+		case core.EventStateChanged:
+			// StateNeedsInput is handled authoritatively by EventInputRequest
+			// so auto-approved permissions never flicker ▲ waiting.
+			if ev.State == core.StateNeedsInput {
+				break
+			}
+			// Ignore trailing Idle/Error emitted by an interrupted/finished turn right after we
+			// began dispatching the next queued prompt.
+			if (ev.State == core.StateIdle || ev.State == core.StateError) && (mt.dispatchingQueued || mt.interruptingForQueue) {
+				break
+			}
+			if ev.State == core.StateRunning {
+				mt.dispatchingQueued = false
+				mt.dispatchingQueuedAt = time.Time{}
+			}
+			if ev.State == core.StateIdle || ev.State == core.StateError {
+				mt.cancelRequestedAt = time.Time{}
+			}
+			mt.task.State = ev.State
+			mt.task.UpdatedAt = ev.Timestamp
+			mt.pendingInput = nil
+			mt.task.AttentionNote = ""
+			switch ev.State {
+			case core.StateRunning:
+				if mt.lastActivity == "" || strings.HasPrefix(mt.lastActivity, "Idle") || strings.HasPrefix(mt.lastActivity, "Needs") {
+					mt.lastActivity = "Running..."
+				}
+			case core.StateIdle:
+				mt.lastActivity = "Idle"
+			case core.StateError:
+				mt.lastActivity = "Error"
+			}
+			m.writeStatusFileLocked()
+			tCopy := mt.task
+			taskToSave = &tCopy
+
+		case core.EventTextDelta:
+			mt.streamThinkIdx = -1
+			if mt.streamTextIdx >= 0 && mt.streamTextIdx < len(mt.timeline) && mt.timeline[mt.streamTextIdx].Kind == "assistant" {
+				mt.timeline[mt.streamTextIdx].Text += ev.Text
+			} else {
+				mt.timeline = append(mt.timeline, TimelineItem{
+					Kind:      "assistant",
+					Harness:   harness,
+					Text:      ev.Text,
+					Timestamp: ev.Timestamp,
+				})
+				mt.streamTextIdx = len(mt.timeline) - 1
+			}
+			mt.lastActivity = "Streaming response..."
+			textBuf.WriteString(ev.Text)
+
+		case core.EventThinkDelta:
+			if mt.streamThinkIdx >= 0 && mt.streamThinkIdx < len(mt.timeline) && mt.timeline[mt.streamThinkIdx].Kind == "thinking" {
+				mt.timeline[mt.streamThinkIdx].Text += ev.Text
+				mt.latestThought = mt.timeline[mt.streamThinkIdx].Text
+			} else {
+				mt.timeline = append(mt.timeline, TimelineItem{
+					Kind:      "thinking",
+					Harness:   harness,
+					Text:      ev.Text,
+					Timestamp: ev.Timestamp,
+				})
+				mt.streamThinkIdx = len(mt.timeline) - 1
+				mt.latestThought = ev.Text
+			}
+			mt.lastActivity = "Thinking..."
+
+		case core.EventPlanUpdate:
+			if len(ev.Steps) > 0 {
+				mt.steps = append([]core.StepItem(nil), ev.Steps...)
+				done := 0
+				for _, st := range ev.Steps {
+					if st.Status == "done" {
+						done++
+					}
+				}
+				mt.lastActivity = fmt.Sprintf("Step %d/%d", done, len(ev.Steps))
+				persistNow = true
+			}
+
+		case core.EventToolActivity:
+			flushedChunk = takeTextChunk()
+			mt.streamTextIdx = -1
+			mt.streamThinkIdx = -1
+			mt.upsertTool(ev)
+			label := ev.ToolName
+			if ev.ToolInfo != "" {
+				label = fmt.Sprintf("%s: %s", ev.ToolName, truncateLine(ev.ToolInfo, 40))
+			}
+			mt.lastActivity = "Running · " + label
+			persistNow = true
+
+		case core.EventInputRequest:
+			flushedChunk = takeTextChunk()
+			mt.streamTextIdx = -1
+			mt.streamThinkIdx = -1
+			// In auto mode, auto-approve normal coding/read permissions seamlessly,
+			// while still pausing for clarifying questions AND (when the provider's
+			// side-effect guard is enabled) external/destructive side-effect tools.
+			guardOn := m.providerPermissionsLocked(mt.task.ActiveHarness).SideEffectGuard
+			if ev.InputReq != nil && ev.InputReq.Kind == core.InputKindPermission && mt.task.PermissionMode != core.PermAsk && (!guardOn || !isSideEffectRequest(ev.InputReq)) {
+				reqID := ev.InputReq.ID
+				label := ev.InputReq.Title
+				if ev.InputReq.Details != "" {
+					label += ": " + truncateLine(ev.InputReq.Details, 40)
+				}
+				mt.lastActivity = "Auto-approved · " + label
+				mt.task.State = core.StateRunning
+				mt.task.UpdatedAt = ev.Timestamp
+				go func(a adapter.Adapter, id string) {
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					_ = a.Respond(ctx, core.InputDecision{RequestID: id, Action: "allow_once"})
+				}(ad, reqID)
+				break
+			}
+			if ev.InputReq != nil && ev.InputReq.Kind == core.InputKindPermission && mt.task.PermissionMode != core.PermAsk && guardOn && isSideEffectRequest(ev.InputReq) {
+				ev.InputReq.Title = "Side-effect guard · " + ev.InputReq.Title
+			}
+			mt.pendingInput = ev.InputReq
+			mt.task.State = core.StateNeedsInput
+			if ev.InputReq != nil {
+				note := ev.InputReq.Title
+				if ev.InputReq.Details != "" {
+					note += ": " + truncateLine(ev.InputReq.Details, 48)
+				}
+				mt.task.AttentionNote = note
+				mt.lastActivity = "Needs input · " + note
+			}
+			mt.task.UpdatedAt = ev.Timestamp
+			mt.lastLocalTurnAt = ev.Timestamp
+			m.writeStatusFileLocked()
+			tCopy := mt.task
+			taskToSave = &tCopy
+			m.refreshTaskContextAsync(taskID)
+			persistNow = true
+
+		case core.EventTurnDone:
+			flushedChunk = takeTextChunk()
+			mt.streamTextIdx = -1
+			mt.streamThinkIdx = -1
+			mt.pendingInput = nil
+			mt.task.AttentionNote = ""
+
+			// If follow-up prompts were queued while the harness was busy, pop and dispatch
+			// the next one ONLY if this turn succeeded (or was intentionally interrupted for queue).
+			// If the turn failed with an error, record the error and pause the queue so follow-ups
+			// never silently swallow errors or execute blindly on a broken state.
+			wasInterruptedForQueue := mt.interruptingForQueue
+			mt.interruptingForQueue = false
+			mt.interruptRequestedAt = time.Time{}
+			mt.cancelRequestedAt = time.Time{}
+			if mt.pendingPark != nil {
+				if ev.Error == "" && !wasInterruptedForQueue {
+					m.finalizePendingParkLocked(mt, ev.Timestamp)
+				} else {
+					mt.pendingPark = nil
+				}
+			}
+
+			turnFailed := ev.Error != "" && !wasInterruptedForQueue
+			var nextQueued *queuedPrompt
+			if !turnFailed && len(mt.queuedPrompts) > 0 {
+				q := mt.queuedPrompts[0]
+				nextQueued = &q
+				mt.queuedPrompts = mt.queuedPrompts[1:]
+			}
+
+			if nextQueued != nil {
+				mt.queuePaused = false
+				mt.dispatchingQueued = true
+				mt.dispatchingQueuedAt = time.Now()
+				mt.task.State = core.StateRunning
+				mt.lastActivity = "Thinking..."
+				mt.latestThought = ""
+				mt.steps = nil
+			} else if turnFailed {
+				mt.task.State = core.StateError
+				mt.latestThought = ""
+				mt.timeline = append(mt.timeline, TimelineItem{
+					Kind:      "error",
+					Harness:   harness,
+					Text:      ev.Error,
+					Timestamp: ev.Timestamp,
+				})
+				if len(mt.queuedPrompts) > 0 {
+					mt.queuePaused = true
+					mt.lastActivity = fmt.Sprintf("Error · %d queued (paused)", len(mt.queuedPrompts))
+				} else {
+					mt.lastActivity = "Error · " + truncateLine(ev.Error, 48)
+				}
+			} else {
+				mt.queuePaused = false
+				mt.task.State = core.StateIdle
+				mt.lastActivity = "Idle"
+				mt.latestThought = ""
+				if mt.task.ActiveHarness == core.HarnessAgy {
+					trPath := mt.transcriptPath
+					if trPath == "" && mt.nativeID != "" {
+						trPath = discover.LocateTranscript(core.HarnessAgy, mt.nativeID)
+						mt.transcriptPath = trPath
+					}
+					if trPath != "" {
+						mt.bgTasks = discover.DiscoverAgyBgTasks(trPath)
+					}
+				}
+			}
+			mt.task.UpdatedAt = ev.Timestamp
+			mt.lastLocalTurnAt = ev.Timestamp
+			m.writeStatusFileLocked()
+			tCopy := mt.task
+			taskToSave = &tCopy
+			m.refreshTaskContextAsync(taskID)
+			persistNow = true
+
+			if nextQueued != nil {
+				qNow := time.Now()
+				qDisplay := formatUserDisplayText(nextQueued.text, nextQueued.attachments)
+				mt.timeline = append(mt.timeline, TimelineItem{
+					Kind:      "user",
+					Harness:   harness,
+					Text:      qDisplay,
+					Timestamp: qNow,
+				})
+				qUserEv := core.Event{
+					TaskID:    taskID,
+					RunID:     runID,
+					Harness:   harness,
+					Type:      core.EventUserMessage,
+					Text:      qDisplay,
+					Timestamp: qNow,
+				}
+				qCwd := mt.task.Cwd
+				qModel := mt.task.Model
+				qEffort := mt.task.Effort
+				qNativeID := mt.nativeID
+				qp := *nextQueued
+				queuedDispatch = func() {
+					m.enqueuePersist(func() {
+						_, _ = m.store.AppendEvent(qUserEv)
+					})
+					go m.dispatchPrompt(taskID, runID, harness, qCwd, qModel, qEffort, qNativeID, ad, qp.text, qp.attachments)
+				}
+			}
+
+		case core.EventSystemNote:
+			if mt.interruptingForQueue || strings.TrimSpace(ev.Text) == "" {
+				break
+			}
+			flushedChunk = takeTextChunk()
+			mt.streamTextIdx = -1
+			mt.streamThinkIdx = -1
+			mt.timeline = append(mt.timeline, TimelineItem{
+				Kind:      "system",
+				Harness:   harness,
+				Text:      ev.Text,
+				Timestamp: ev.Timestamp,
+			})
+			persistNow = true
+
+		case core.EventUsage:
+			if ev.Usage != nil {
+				uCopy := *ev.Usage
+				if uCopy.Harness == "" {
+					uCopy.Harness = harness
+				}
+				m.mu.Unlock()
+				m.RecordProviderUsage(uCopy)
+				continue
+			}
+
+		case core.EventError:
+			if mt.interruptingForQueue {
+				break
+			}
+			flushedChunk = takeTextChunk()
+			mt.streamTextIdx = -1
+			mt.streamThinkIdx = -1
+			mt.timeline = append(mt.timeline, TimelineItem{
+				Kind:      "error",
+				Harness:   harness,
+				Text:      ev.Error,
+				Timestamp: ev.Timestamp,
+			})
+			persistNow = true
+		}
+
+		m.mu.Unlock()
+
+		persistTextChunk(flushedChunk)
+		if runSessionToSave != "" {
+			sid := runSessionToSave
+			m.enqueuePersist(func() {
+				_ = m.store.UpdateRunSessionID(runID, sid)
+			})
+		}
+		if taskToSave != nil {
+			tCopy := *taskToSave
+			m.enqueuePersist(func() {
+				_ = m.store.UpdateTask(tCopy)
+			})
+		}
+		if persistNow {
+			evCopy := ev
+			m.enqueuePersist(func() {
+				_, _ = m.store.AppendEvent(evCopy)
+			})
+		}
+		if queuedDispatch != nil {
+			queuedDispatch()
+		}
+		m.notify(taskID, "event")
+	}
+
+	persistTextChunk(takeTextChunk())
+
+	// Subprocess exited — mark adapter dormant so next prompt cleanly resumes it.
+	var exitNoteEv *core.Event
+	var exitTaskToSave *core.Task
+	var nextQueuedAfterExit *queuedPrompt
+	m.mu.Lock()
+	if mt, ok := m.tasks[taskID]; ok && mt.liveAdapter == ad {
+		mt.liveAdapter = nil
+		mt.launching = false
+		mt.pendingInput = nil
+		wasInterruptedForQueue := mt.interruptingForQueue
+		mt.interruptingForQueue = false
+		mt.interruptRequestedAt = time.Time{}
+		mt.cancelRequestedAt = time.Time{}
+		mt.dispatchingQueued = false
+		mt.dispatchingQueuedAt = time.Time{}
+		if mt.task.State == core.StateRunning || mt.task.State == core.StateNeedsInput {
+			wasRunning := mt.task.State == core.StateRunning && !wasInterruptedForQueue
+			mt.task.State = core.StateIdle
+			mt.task.AttentionNote = ""
+			mt.lastActivity = "Idle (exited)"
+			if wasRunning {
+				now := time.Now()
+				note := "Agent process exited before finishing the turn."
+				mt.streamTextIdx = -1
+				mt.streamThinkIdx = -1
+				mt.timeline = append(mt.timeline, TimelineItem{
+					Kind:      "system",
+					Harness:   harness,
+					Text:      note,
+					Timestamp: now,
+				})
+				ev := core.Event{
+					TaskID:    taskID,
+					RunID:     runID,
+					Harness:   harness,
+					Type:      core.EventSystemNote,
+					Text:      note,
+					Timestamp: now,
+				}
+				exitNoteEv = &ev
+				if len(mt.queuedPrompts) > 0 {
+					mt.queuePaused = true
+					mt.lastActivity = fmt.Sprintf("Exited · %d queued (paused)", len(mt.queuedPrompts))
+				}
+			}
+			m.writeStatusFileLocked()
+			tCopy := mt.task
+			exitTaskToSave = &tCopy
+		}
+		if wasInterruptedForQueue && len(mt.queuedPrompts) > 0 {
+			q := mt.queuedPrompts[0]
+			nextQueuedAfterExit = &q
+			mt.queuedPrompts = mt.queuedPrompts[1:]
+		}
+	}
+	m.mu.Unlock()
+	if exitTaskToSave != nil {
+		tCopy := *exitTaskToSave
+		m.enqueuePersist(func() {
+			_ = m.store.UpdateTask(tCopy)
+		})
+	}
+	if exitNoteEv != nil {
+		evCopy := *exitNoteEv
+		m.enqueuePersist(func() {
+			_, _ = m.store.AppendEvent(evCopy)
+		})
+	}
+	m.notify(taskID, "state")
+	if nextQueuedAfterExit != nil {
+		go func(qp queuedPrompt) {
+			_ = m.sendPromptInternal(taskID, qp.text, qp.attachments, true)
+		}(*nextQueuedAfterExit)
+	}
+}
+
+func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness, msg string) {
+	now := time.Now()
+	var taskToSave *core.Task
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if ok {
+		mt.launching = false
+		mt.dispatchingQueued = false
+		mt.dispatchingQueuedAt = time.Time{}
+		mt.interruptingForQueue = false
+		mt.interruptRequestedAt = time.Time{}
+		mt.cancelRequestedAt = time.Time{}
+		mt.task.State = core.StateError
+		mt.task.AttentionNote = truncateLine(msg, 48)
+		mt.task.UpdatedAt = now
+		if len(mt.queuedPrompts) > 0 {
+			mt.queuePaused = true
+			mt.lastActivity = fmt.Sprintf("Error · %d queued (paused)", len(mt.queuedPrompts))
+		} else {
+			mt.lastActivity = "Error · " + truncateLine(msg, 48)
+		}
+		mt.timeline = append(mt.timeline, TimelineItem{
+			Kind:      "error",
+			Harness:   harness,
+			Text:      msg,
+			Timestamp: now,
+		})
+		m.writeStatusFileLocked()
+		tCopy := mt.task
+		taskToSave = &tCopy
+	}
+	m.mu.Unlock()
+
+	errEv := core.Event{
+		TaskID:    taskID,
+		RunID:     runID,
+		Harness:   harness,
+		Type:      core.EventError,
+		Error:     msg,
+		Timestamp: now,
+	}
+	m.enqueuePersist(func() {
+		if taskToSave != nil {
+			_ = m.store.UpdateTask(*taskToSave)
+		}
+		_, _ = m.store.AppendEvent(errEv)
+	})
+	m.notify(taskID, "event")
+}
+
+// SetPermissionMode updates a task's permission mode (auto or ask).
+// If switching to auto while a permission prompt is pending, it immediately approves it.
+func (m *Manager) SetPermissionMode(taskID string, mode core.PermissionMode) error {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("task %q not found", taskID)
+	}
+	mt.task.PermissionMode = mode
+	t := mt.task
+
+	var autoApproveAdapter adapter.Adapter
+	var autoApproveReqID string
+	if mode == core.PermAuto && mt.pendingInput != nil && mt.pendingInput.Kind == core.InputKindPermission && mt.liveAdapter != nil {
+		autoApproveAdapter = mt.liveAdapter
+		autoApproveReqID = mt.pendingInput.ID
+		mt.pendingInput = nil
+		mt.task.State = core.StateRunning
+		mt.task.AttentionNote = ""
+		mt.lastActivity = "Auto-approved · running..."
+		t = mt.task
+		m.writeStatusFileLocked()
+	}
+	m.mu.Unlock()
+
+	if err := m.store.UpdateTask(t); err != nil {
+		return err
+	}
+	if autoApproveAdapter != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = autoApproveAdapter.Respond(ctx, core.InputDecision{RequestID: autoApproveReqID, Action: "allow_once"})
+		}()
+	}
+	m.notify(taskID, "state")
+	return nil
+}
+
+// TogglePermissionMode flips a task between auto and ask mode.
+func (m *Manager) TogglePermissionMode(taskID string) (core.PermissionMode, error) {
+	m.mu.RLock()
+	mt, ok := m.tasks[taskID]
+	var cur core.PermissionMode
+	if ok {
+		cur = mt.task.PermissionMode
+	}
+	m.mu.RUnlock()
+	if !ok {
+		return "", fmt.Errorf("task %q not found", taskID)
+	}
+	next := core.PermAsk
+	if cur == core.PermAsk {
+		next = core.PermAuto
+	}
+	if err := m.SetPermissionMode(taskID, next); err != nil {
+		return "", err
+	}
+	return next, nil
+}
+
+// RespondInput sends the user's permission/question response back to the active harness.
+func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("task %q not found", taskID)
+	}
+	ad := mt.liveAdapter
+	if ad == nil || mt.pendingInput == nil {
+		m.mu.Unlock()
+		return errors.New("no pending input request for task")
+	}
+	if decision.RequestID == "" {
+		decision.RequestID = mt.pendingInput.ID
+	}
+	pendingReq := mt.pendingInput
+	now := time.Now()
+	var answerEv *core.Event
+	if pendingReq.Kind == core.InputKindQuestion && decision.Action == "answer" {
+		if answerText := formatQuestionTimelineAnswer(pendingReq, decision); answerText != "" {
+			ev := core.Event{
+				TaskID:    taskID,
+				RunID:     mt.task.ActiveRunID,
+				Harness:   mt.task.ActiveHarness,
+				Type:      core.EventUserMessage,
+				Text:      answerText,
+				Timestamp: now,
+			}
+			answerEv = &ev
+			mt.timeline = append(mt.timeline, TimelineItem{
+				Kind:      "user",
+				Harness:   mt.task.ActiveHarness,
+				Text:      answerText,
+				Timestamp: now,
+			})
+			mt.lastLocalTurnAt = now
+			mt.task.UpdatedAt = now
+		}
+	}
+	mt.pendingInput = nil
+	mt.task.State = core.StateRunning
+	mt.task.AttentionNote = ""
+	mt.lastActivity = "Running..."
+	m.writeStatusFileLocked()
+	tCopy := mt.task
+	m.mu.Unlock()
+
+	if answerEv != nil {
+		_ = m.store.UpdateTask(tCopy)
+		_, _ = m.store.AppendEvent(*answerEv)
+		m.notify(taskID, "event")
+	} else {
+		m.notify(taskID, "state")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return ad.Respond(ctx, decision)
+}
+
+func formatQuestionTimelineAnswer(req *core.InputRequest, decision core.InputDecision) string {
+	if req == nil {
+		return strings.TrimSpace(decision.Text)
+	}
+	if len(req.Questions) > 1 {
+		var lines []string
+		for i, q := range req.Questions {
+			ans := strings.TrimSpace(decision.Answers[q.ID])
+			if ans == "" {
+				ans = strings.TrimSpace(decision.Answers[q.Question])
+			}
+			if ans == "" && i == len(req.Questions)-1 {
+				ans = strings.TrimSpace(decision.Text)
+			}
+			if ans == "" {
+				continue
+			}
+			prompt := strings.TrimSpace(q.Header)
+			if prompt == "" {
+				prompt = strings.TrimSpace(q.Question)
+			}
+			if prompt != "" {
+				lines = append(lines, fmt.Sprintf("%s → %s", prompt, ans))
+			} else {
+				lines = append(lines, ans)
+			}
+		}
+		if len(lines) > 0 {
+			return strings.Join(lines, "\n")
+		}
+	}
+	ans := strings.TrimSpace(decision.Text)
+	if ans == "" && len(req.Questions) == 1 {
+		ans = strings.TrimSpace(decision.Answers[req.Questions[0].ID])
+		if ans == "" {
+			ans = strings.TrimSpace(decision.Answers[req.Questions[0].Question])
+		}
+	}
+	if ans == "" {
+		ans = strings.TrimSpace(decision.OptionID)
+	}
+	if ans == "" {
+		return ""
+	}
+	qText := strings.TrimSpace(req.Details)
+	if len(req.Questions) == 1 && strings.TrimSpace(req.Questions[0].Question) != "" {
+		qText = strings.TrimSpace(req.Questions[0].Question)
+	}
+	if qText != "" {
+		return qText + "\n→ " + ans
+	}
+	return ans
+}
+
+// CancelTurn interrupts an in-flight turn on taskID.
+// Calling CancelTurn a second time after forceEscalateAfter while still running
+// force-closes a hung subprocess so the task cleanly returns to Idle.
+func (m *Manager) CancelTurn(taskID string) error {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return nil
+	}
+	ad := mt.liveAdapter
+	mt.pendingPark = nil
+
+	if ad == nil {
+		if mt.externalActive && !mt.launching {
+			mt.externalActive = false
+			mt.interruptingForQueue = false
+			mt.interruptRequestedAt = time.Time{}
+			mt.cancelRequestedAt = time.Time{}
+			if mt.task.State == core.StateRunning {
+				mt.task.State = core.StateIdle
+				mt.lastActivity = "Idle"
+				m.writeStatusFileLocked()
+			}
+			m.mu.Unlock()
+			m.notify(taskID, "state")
+			return nil
+		}
+		m.mu.Unlock()
+		return nil
+	}
+
+	if mt.task.State == core.StateRunning && !mt.cancelRequestedAt.IsZero() && time.Since(mt.cancelRequestedAt) >= forceEscalateAfter {
+		mt.liveAdapter = nil
+		mt.pendingInput = nil
+		mt.externalActive = false
+		mt.interruptingForQueue = false
+		mt.interruptRequestedAt = time.Time{}
+		mt.cancelRequestedAt = time.Time{}
+		mt.dispatchingQueued = false
+		mt.dispatchingQueuedAt = time.Time{}
+		mt.task.State = core.StateIdle
+		mt.task.AttentionNote = ""
+		mt.lastActivity = "Idle (cancelled)"
+		m.writeStatusFileLocked()
+		tCopy := mt.task
+		m.mu.Unlock()
+
+		go func(old adapter.Adapter) { _ = old.Close() }(ad)
+		m.enqueuePersist(func() {
+			_ = m.store.UpdateTask(tCopy)
+		})
+		m.notify(taskID, "state")
+		return nil
+	}
+
+	if mt.cancelRequestedAt.IsZero() {
+		mt.cancelRequestedAt = time.Now()
+	}
+	m.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return ad.Cancel(ctx)
+}
+
+// DetachForNative closes any live headless adapter for taskID before launching the native CLI escape hatch.
+func (m *Manager) DetachForNative(taskID string) (core.Harness, string, string, error) {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return "", "", "", fmt.Errorf("task %q not found", taskID)
+	}
+	ad := mt.liveAdapter
+	wasRunning := mt.task.State == core.StateRunning
+	mt.liveAdapter = nil
+	mt.launching = false
+	mt.externalActive = false
+	mt.interruptingForQueue = false
+	mt.interruptRequestedAt = time.Time{}
+	mt.cancelRequestedAt = time.Time{}
+	mt.dispatchingQueued = false
+	mt.dispatchingQueuedAt = time.Time{}
+	mt.queuePaused = false
+	mt.pendingInput = nil
+	mt.queuedPrompts = nil
+	mt.task.State = core.StateIdle
+	mt.task.AttentionNote = ""
+	harness := mt.task.ActiveHarness
+	nativeID := mt.nativeID
+	cwd := mt.task.Cwd
+	m.writeStatusFileLocked()
+	m.mu.Unlock()
+
+	if ad != nil {
+		// Politely cancel any in-flight turn before killing the headless process so
+		// the native CLI doesn't resume an orphaned server-side turn.
+		if wasRunning {
+			cancelCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+			_ = ad.Cancel(cancelCtx)
+			cancel()
+		}
+		_ = ad.Close()
+	}
+	m.notify(taskID, "state")
+	return harness, nativeID, cwd, nil
+}
+
+// SortedSnapshots returns all active tasks ordered by attention priority then recency.
+func (m *Manager) SortedSnapshots() []TaskSnapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	out := make([]TaskSnapshot, 0, len(m.tasks))
+	for _, mt := range m.tasks {
+		out = append(out, snapshotOf(mt, false))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		pi, pj := out[i].Task.State.Priority(), out[j].Task.State.Priority()
+		if pi != pj {
+			return pi < pj
+		}
+		ti := out[i].LastMessageAt
+		if ti.IsZero() {
+			ti = out[i].Task.UpdatedAt
+		}
+		tj := out[j].LastMessageAt
+		if tj.IsZero() {
+			tj = out[j].Task.UpdatedAt
+		}
+		return ti.After(tj)
+	})
+	return out
+}
+
+// Snapshot returns a full snapshot (including timeline) for one task.
+func (m *Manager) Snapshot(taskID string) (TaskSnapshot, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		return TaskSnapshot{}, false
+	}
+	return snapshotOf(mt, true), true
+}
+
+// Counts returns (needsInput, running, total) across all active tasks,
+// counting sessions with actively running child subagents as running too.
+func (m *Manager) Counts() (needsInput, running, total int) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	total = len(m.tasks)
+	for _, mt := range m.tasks {
+		switch mt.task.State {
+		case core.StateNeedsInput:
+			needsInput++
+		case core.StateRunning:
+			running++
+		default:
+			if n, _ := discover.FormatSubagentsOneLine(mt.subagents); n > 0 || len(mt.bgTasks) > 0 {
+				running++
+			}
+		}
+	}
+	return
+}
+
+func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
+	lastMsg := latestTimelineMessageTime(mt.timeline)
+	if lastMsg.IsZero() {
+		lastMsg = mt.task.UpdatedAt
+	}
+	var lastUser, lastAssistant string
+	for i := len(mt.timeline) - 1; i >= 0; i-- {
+		it := mt.timeline[i]
+		if lastAssistant == "" && it.Kind == "assistant" && strings.TrimSpace(it.Text) != "" {
+			lastAssistant = it.Text
+		}
+		if lastUser == "" && it.Kind == "user" && strings.TrimSpace(it.Text) != "" {
+			lastUser = discover.CleanUserPrompt(it.Text)
+		}
+		if lastUser != "" && lastAssistant != "" {
+			break
+		}
+	}
+	runningSubs, _ := discover.FormatSubagentsOneLine(mt.subagents)
+	isWorking := mt.task.State == core.StateRunning || runningSubs > 0 || len(mt.bgTasks) > 0
+	summary := discover.BuildOneLineSummary(mt.steps, mt.subagents, lastAssistant, isWorking)
+	if runningSubs == 0 && len(mt.bgTasks) > 0 {
+		summary = "Bg · " + mt.bgTasks[len(mt.bgTasks)-1].Command
+	}
+	needsReply := mt.task.State == core.StateIdle && runningSubs == 0 && len(mt.bgTasks) == 0 && discover.DetectNeedsReply(lastAssistant)
+
+	snap := TaskSnapshot{
+		Task:             mt.task,
+		NativeID:         mt.nativeID,
+		LastActivity:     mt.lastActivity,
+		LatestThought:    mt.latestThought,
+		LastMessageAt:    lastMsg,
+		LastLocalTurnAt:  mt.lastLocalTurnAt,
+		RunningSubagents: runningSubs,
+		Summary:          summary,
+		NeedsReply:       needsReply,
+		LastUser:         lastUser,
+		LastAssistant:    lastAssistant,
+		Draft:             mt.draft,
+		InterruptingQueue: mt.interruptingForQueue,
+		QueuePaused:       mt.queuePaused,
+		Live:              mt.liveAdapter != nil,
+		PendingHandoff:   mt.pendingHandoff != "",
+		ContextTokens:    mt.contextTokens,
+		ContextWindow:    mt.contextWindow,
+		ContextEstimated: mt.contextEstimated,
+	}
+	if len(mt.steps) > 0 {
+		snap.Steps = append([]core.StepItem(nil), mt.steps...)
+	}
+	if len(mt.subagents) > 0 {
+		snap.Subagents = append([]core.SubagentInfo(nil), mt.subagents...)
+	}
+	if len(mt.bgTasks) > 0 {
+		snap.BgTasks = append([]core.BgTaskInfo(nil), mt.bgTasks...)
+	}
+	if len(mt.queuedPrompts) > 0 {
+		snap.QueuedPrompts = make([]string, 0, len(mt.queuedPrompts))
+		for _, qp := range mt.queuedPrompts {
+			snap.QueuedPrompts = append(snap.QueuedPrompts, formatUserDisplayText(qp.text, qp.attachments))
+		}
+	}
+	if mt.pendingInput != nil {
+		cp := *mt.pendingInput
+		snap.PendingInput = &cp
+	}
+	if includeTimeline && len(mt.timeline) > 0 {
+		snap.Timeline = make([]TimelineItem, len(mt.timeline))
+		for i, item := range mt.timeline {
+			if item.Tool != nil {
+				tCopy := *item.Tool
+				item.Tool = &tCopy
+			}
+			snap.Timeline[i] = item
+		}
+	}
+	return snap
+}
+
+func (m *Manager) writeStatusFileLocked() {
+	if m.statusPath == "" {
+		return
+	}
+	var needs, running int
+	for _, mt := range m.tasks {
+		switch mt.task.State {
+		case core.StateNeedsInput:
+			needs++
+		case core.StateRunning:
+			running++
+		default:
+			if n, _ := discover.FormatSubagentsOneLine(mt.subagents); n > 0 {
+				running++
+			}
+		}
+	}
+	var parts []string
+	if needs > 0 {
+		parts = append(parts, fmt.Sprintf("▲%d", needs))
+	}
+	if running > 0 {
+		parts = append(parts, fmt.Sprintf("●%d", running))
+	}
+	out := strings.Join(parts, " ")
+	if m.hasLastStatus && m.lastStatusText == out {
+		return
+	}
+	m.lastStatusText = out
+	m.hasLastStatus = true
+	_ = os.MkdirAll(filepath.Dir(m.statusPath), 0o755)
+	_ = os.WriteFile(m.statusPath, []byte(out), 0o644)
+}
+
+// Close shuts down all live adapters cleanly and clears the tmux status file.
+func (m *Manager) Close() {
+	m.stopOnce.Do(func() {
+		if m.stopWatch != nil {
+			close(m.stopWatch)
+		}
+	})
+	m.mu.Lock()
+	var adapters []adapter.Adapter
+	for _, mt := range m.tasks {
+		if mt.liveAdapter != nil {
+			adapters = append(adapters, mt.liveAdapter)
+			mt.liveAdapter = nil
+		}
+	}
+	if m.statusPath != "" {
+		m.lastStatusText = ""
+		m.hasLastStatus = true
+		_ = os.WriteFile(m.statusPath, []byte(""), 0o644)
+	}
+	m.mu.Unlock()
+
+	for _, ad := range adapters {
+		_ = ad.Close()
+	}
+	m.closePersist()
+}
+
+// watchExternalLoop polls dormant tasks' native transcript files every 1.5s via cheap os.Stat
+// so sessions actively running in another agy/claude/codex window update live in dxh.
+func (m *Manager) watchExternalLoop() {
+	ticker := time.NewTicker(1500 * time.Millisecond)
+	defer ticker.Stop()
+
+	// Run one initial poll shortly after startup so already-running external sessions show up fast.
+	select {
+	case <-time.After(300 * time.Millisecond):
+		m.pollExternalOnce()
+	case <-m.stopWatch:
+		return
+	}
+
+	for {
+		select {
+		case <-m.stopWatch:
+			return
+		case <-ticker.C:
+			m.reconcileQueuesOnce()
+			m.pollExternalOnce()
+		}
+	}
+}
+
+// reconcileQueuesOnce is a self-healing watchdog across all harnesses (agy, claude, codex):
+// 1. Clears stale dispatchingQueued flags if an adapter never emitted StateRunning.
+// 2. Auto-escalates hung queue interrupts after autoEscalateAfter by force-restarting the subprocess.
+// 3. Auto-escalates hung CancelTurn requests after autoEscalateAfter so tasks never stay wedged.
+// 4. Auto-drains any queued prompt left stranded on an Idle task.
+func (m *Manager) reconcileQueuesOnce() {
+	type dispatchWork struct {
+		taskID string
+		qp     queuedPrompt
+		oldAd  adapter.Adapter
+	}
+	type cancelWork struct {
+		taskID string
+		oldAd  adapter.Adapter
+		task   core.Task
+		noteEv core.Event
+	}
+
+	var dispatches []dispatchWork
+	var cancels []cancelWork
+	now := time.Now()
+
+	m.mu.Lock()
+	for taskID, mt := range m.tasks {
+		// 1. Prevent a missing StateRunning from suppressing future Idle transitions forever.
+		if mt.dispatchingQueued && !mt.dispatchingQueuedAt.IsZero() && now.Sub(mt.dispatchingQueuedAt) >= 15*time.Second {
+			mt.dispatchingQueued = false
+			mt.dispatchingQueuedAt = time.Time{}
+		}
+
+		// 2. Auto-escalate hung queue interrupt (user pressed Enter to send queued, subprocess ignored Cancel).
+		if mt.interruptingForQueue && !mt.interruptRequestedAt.IsZero() && now.Sub(mt.interruptRequestedAt) >= autoEscalateAfter {
+			if mt.liveAdapter != nil && len(mt.queuedPrompts) > 0 {
+				oldAd := mt.liveAdapter
+				qp := mt.queuedPrompts[0]
+				mt.queuedPrompts = mt.queuedPrompts[1:]
+				mt.liveAdapter = nil
+				mt.pendingInput = nil
+				mt.externalActive = false
+				mt.interruptingForQueue = false
+				mt.interruptRequestedAt = time.Time{}
+				mt.cancelRequestedAt = time.Time{}
+				mt.dispatchingQueued = true
+				mt.dispatchingQueuedAt = now
+				mt.task.State = core.StateIdle
+				mt.task.AttentionNote = ""
+				m.writeStatusFileLocked()
+				dispatches = append(dispatches, dispatchWork{taskID: taskID, qp: qp, oldAd: oldAd})
+				continue
+			}
+			if mt.liveAdapter == nil && !mt.launching {
+				mt.interruptingForQueue = false
+				mt.interruptRequestedAt = time.Time{}
+			}
+		}
+
+		// 3. Auto-escalate hung explicit CancelTurn (Ctrl+C / /cancel) after autoEscalateAfter.
+		if !mt.cancelRequestedAt.IsZero() && mt.task.State == core.StateRunning && mt.liveAdapter != nil && !mt.interruptingForQueue && now.Sub(mt.cancelRequestedAt) >= autoEscalateAfter {
+			oldAd := mt.liveAdapter
+			mt.liveAdapter = nil
+			mt.pendingInput = nil
+			mt.externalActive = false
+			mt.interruptingForQueue = false
+			mt.interruptRequestedAt = time.Time{}
+			mt.cancelRequestedAt = time.Time{}
+			mt.dispatchingQueued = false
+			mt.dispatchingQueuedAt = time.Time{}
+			mt.task.State = core.StateIdle
+			mt.task.AttentionNote = ""
+			mt.task.UpdatedAt = now
+			mt.lastActivity = "Idle (cancelled)"
+			note := "Turn force-stopped after unresponsive cancel."
+			mt.streamTextIdx = -1
+			mt.streamThinkIdx = -1
+			mt.timeline = append(mt.timeline, TimelineItem{
+				Kind:      "system",
+				Harness:   mt.task.ActiveHarness,
+				Text:      note,
+				Timestamp: now,
+			})
+			ev := core.Event{
+				TaskID:    taskID,
+				RunID:     mt.task.ActiveRunID,
+				Harness:   mt.task.ActiveHarness,
+				Type:      core.EventSystemNote,
+				Text:      note,
+				Timestamp: now,
+			}
+			m.writeStatusFileLocked()
+			cancels = append(cancels, cancelWork{taskID: taskID, oldAd: oldAd, task: mt.task, noteEv: ev})
+			continue
+		}
+
+		// 4. Auto-drain any prompt stranded in queuedPrompts on an Idle task (unless paused after error/crash).
+		if len(mt.queuedPrompts) > 0 && !mt.queuePaused && mt.task.State == core.StateIdle && !mt.launching && !mt.dispatchingQueued && !mt.interruptingForQueue && mt.pendingInput == nil {
+			qp := mt.queuedPrompts[0]
+			mt.queuedPrompts = mt.queuedPrompts[1:]
+			mt.dispatchingQueued = true
+			mt.dispatchingQueuedAt = now
+			dispatches = append(dispatches, dispatchWork{taskID: taskID, qp: qp})
+		}
+	}
+	m.mu.Unlock()
+
+	for _, c := range cancels {
+		go func(old adapter.Adapter) { _ = old.Close() }(c.oldAd)
+		_ = m.store.UpdateTask(c.task)
+		_, _ = m.store.AppendEvent(c.noteEv)
+		m.notify(c.taskID, "state")
+	}
+	for _, d := range dispatches {
+		if d.oldAd != nil {
+			go func(old adapter.Adapter) { _ = old.Close() }(d.oldAd)
+		}
+		go func(dw dispatchWork) {
+			_ = m.sendPromptInternal(dw.taskID, dw.qp.text, dw.qp.attachments, true)
+		}(d)
+	}
+}
+
+func (m *Manager) pollExternalOnce() {
+	type target struct {
+		taskID     string
+		harness    core.Harness
+		nativeID   string
+		cwd        string
+		path       string
+		lastMod    time.Time
+		lastSize      int64
+		wasActive     bool
+		hadMessage    bool
+		live          bool
+		state         core.TaskState
+		taskUpdated   time.Time
+		lastLocalTurn time.Time
+		subagents     []core.SubagentInfo
+		bgTasks       []core.BgTaskInfo
+	}
+
+	m.mu.RLock()
+	var targets []target
+	for _, mt := range m.tasks {
+		if mt.nativeID == "" || mt.launching {
+			continue
+		}
+		// For live non-agy sessions that are actively streaming a local turn, skip disk polling.
+		// Idle live non-agy sessions (or those already tracking an external turn) are still polled
+		// so external edits from another terminal/IDE sync automatically and detach stale adapters.
+		if mt.liveAdapter != nil && mt.task.ActiveHarness != core.HarnessAgy && mt.task.State != core.StateIdle && !mt.externalActive {
+			continue
+		}
+		hasMsg := false
+		for _, it := range mt.timeline {
+			if it.Kind == "user" || it.Kind == "assistant" {
+				hasMsg = true
+				break
+			}
+		}
+		var subsCopy []core.SubagentInfo
+		if len(mt.subagents) > 0 {
+			subsCopy = append([]core.SubagentInfo(nil), mt.subagents...)
+		}
+		var bgCopy []core.BgTaskInfo
+		if len(mt.bgTasks) > 0 {
+			bgCopy = append([]core.BgTaskInfo(nil), mt.bgTasks...)
+		}
+		targets = append(targets, target{
+			taskID:        mt.task.ID,
+			harness:       mt.task.ActiveHarness,
+			nativeID:      mt.nativeID,
+			cwd:           mt.task.Cwd,
+			path:          mt.transcriptPath,
+			lastMod:       mt.lastFileMod,
+			lastSize:      mt.lastFileSize,
+			wasActive:     mt.externalActive,
+			hadMessage:    hasMsg,
+			live:          mt.liveAdapter != nil,
+			state:         mt.task.State,
+			taskUpdated:   mt.task.UpdatedAt,
+			lastLocalTurn: mt.lastLocalTurnAt,
+			subagents:     subsCopy,
+			bgTasks:       bgCopy,
+		})
+	}
+	m.mu.RUnlock()
+
+	for _, tg := range targets {
+		p := tg.path
+		if p == "" {
+			p = discover.LocateTranscript(tg.harness, tg.nativeID)
+			if p == "" {
+				continue
+			}
+			m.mu.Lock()
+			if mt, ok := m.tasks[tg.taskID]; ok && mt.transcriptPath == "" {
+				mt.transcriptPath = p
+			}
+			m.mu.Unlock()
+		}
+
+		info, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		fileChanged := !info.ModTime().Equal(tg.lastMod) || info.Size() != tg.lastSize
+
+		// For live sessions:
+		//  - agy: always refresh subagent and background task/timer states; if idle locally (or
+		//    already tracking an autonomous wakeup) and the transcript changes outside a local turn,
+		//    probe live activity AND re-hydrate so timer/subagent wakeups show working… and stream!
+		//  - codex/claude: while idle, if an external process mutates the transcript on disk,
+		//    re-hydrate, update activity, and detach the now-stale idle adapter so the next prompt
+		//    resumes cleanly from the latest external state.
+		if tg.live {
+			var newSubs []core.SubagentInfo
+			var newBg []core.BgTaskInfo
+			subsDiff := false
+			bgDiff := false
+			if tg.harness == core.HarnessAgy {
+				if fileChanged || len(tg.subagents) == 0 {
+					newSubs = discover.DiscoverAgySubagents(p)
+				} else {
+					newSubs = discover.ProbeAgySubagents(tg.subagents)
+				}
+				if fileChanged || len(tg.bgTasks) > 0 {
+					newBg = discover.DiscoverAgyBgTasks(p)
+				} else {
+					newBg = tg.bgTasks
+				}
+				subsDiff = !subagentsEqual(tg.subagents, newSubs)
+				bgDiff = !bgTasksEqual(tg.bgTasks, newBg)
+			}
+
+			canTrackAuto := (tg.state == core.StateIdle || tg.wasActive) && !tg.lastMod.IsZero() &&
+				(tg.wasActive || tg.lastLocalTurn.IsZero() || time.Since(tg.lastLocalTurn) > 3*time.Second)
+			autoWakeup := fileChanged && canTrackAuto
+			probeAuto := (fileChanged || tg.wasActive) && canTrackAuto
+
+			var autoActive bool
+			var autoNote string
+			if probeAuto {
+				autoActive, autoNote = discover.ProbeTranscriptActivity(tg.harness, p)
+			}
+			var autoHist []discover.HistoryMessage
+			if autoWakeup {
+				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				autoHist = discover.HydrateHistory(ctx, discover.Session{
+					Harness:    tg.harness,
+					SessionID:  tg.nativeID,
+					Cwd:        tg.cwd,
+					Transcript: p,
+				}, 120)
+				cancel()
+			}
+
+			if subsDiff || bgDiff || fileChanged || len(autoHist) > 0 || probeAuto {
+				notified := subsDiff || bgDiff
+				var staleAdapter adapter.Adapter
+				var autoEvents []core.Event
+				var autoTaskToSave *core.Task
+				m.mu.Lock()
+				if mt, ok := m.tasks[tg.taskID]; ok {
+					mt.lastFileMod = info.ModTime()
+					mt.lastFileSize = info.Size()
+					if subsDiff {
+						mt.subagents = newSubs
+					}
+					if bgDiff {
+						mt.bgTasks = newBg
+					}
+					stillEligible := (mt.task.State == core.StateIdle || mt.externalActive) && mt.lastLocalTurnAt.Equal(tg.lastLocalTurn)
+					if stillEligible {
+						if len(autoHist) > 0 {
+							mt.timeline = nil
+							mt.streamTextIdx = -1
+							mt.streamThinkIdx = -1
+							mt.toolIndex = make(map[string]int)
+							msgTime := latestHistoryTime(autoHist)
+							if msgTime.IsZero() {
+								msgTime = info.ModTime()
+							}
+							autoEvents = applyHydratedItems(mt, tg.taskID, mt.task.ActiveRunID, tg.harness, autoHist, msgTime)
+							mt.task.UpdatedAt = msgTime
+							tCopy := mt.task
+							autoTaskToSave = &tCopy
+							notified = true
+						}
+						if probeAuto {
+							if autoActive {
+								if mt.task.State != core.StateRunning || mt.lastActivity != autoNote || !mt.externalActive {
+									mt.task.State = core.StateRunning
+									mt.lastActivity = autoNote
+									mt.externalActive = true
+									m.writeStatusFileLocked()
+									notified = true
+								}
+							} else if mt.externalActive {
+								mt.externalActive = false
+								if mt.task.State == core.StateRunning {
+									mt.task.State = core.StateIdle
+									mt.lastActivity = "Idle"
+									m.writeStatusFileLocked()
+									notified = true
+								}
+							}
+						}
+						// If a non-agy transcript (Codex/Claude) was mutated externally while we held
+						// an idle adapter, detach that stale adapter so the next turn resumes cleanly.
+						if autoWakeup && tg.harness != core.HarnessAgy && mt.liveAdapter != nil {
+							staleAdapter = mt.liveAdapter
+							mt.liveAdapter = nil
+							notified = true
+						}
+					}
+				}
+				m.mu.Unlock()
+				if len(autoEvents) > 0 || autoTaskToSave != nil {
+					tid := tg.taskID
+					evs := autoEvents
+					tCopy := autoTaskToSave
+					m.enqueuePersist(func() {
+						if len(evs) > 0 {
+							_ = m.store.ClearEvents(tid)
+							for _, ev := range evs {
+								_, _ = m.store.AppendEvent(ev)
+							}
+						}
+						if tCopy != nil {
+							_ = m.store.UpdateTask(*tCopy)
+						}
+					})
+				}
+				if staleAdapter != nil {
+					go func(a adapter.Adapter) { _ = a.Close() }(staleAdapter)
+				}
+				if notified {
+					m.notify(tg.taskID, "event")
+				}
+			}
+			continue
+		}
+
+		// For agy sessions, always refresh subagents and background tasks even while parent transcript is idle!
+		var newSubs []core.SubagentInfo
+		var newBg []core.BgTaskInfo
+		subsPolled := false
+		bgPolled := false
+		if tg.harness == core.HarnessAgy {
+			if fileChanged || len(tg.subagents) == 0 {
+				newSubs = discover.DiscoverAgySubagents(p)
+				subsPolled = true
+			} else if len(tg.subagents) > 0 {
+				newSubs = discover.ProbeAgySubagents(tg.subagents)
+				subsPolled = true
+			}
+			if fileChanged || len(tg.bgTasks) > 0 {
+				newBg = discover.DiscoverAgyBgTasks(p)
+				bgPolled = true
+			}
+		}
+		subsChanged := subsPolled && !subagentsEqual(tg.subagents, newSubs)
+		bgChanged := bgPolled && !bgTasksEqual(tg.bgTasks, newBg)
+
+		// Always probe activity if file changed OR if it was previously marked externally active
+		// (so it transitions back to idle once the turn completes or goes quiet).
+		if !fileChanged && !tg.wasActive {
+			if subsChanged || bgChanged {
+				m.mu.Lock()
+				if mt, ok := m.tasks[tg.taskID]; ok && mt.liveAdapter == nil {
+					if subsChanged {
+						mt.subagents = newSubs
+					}
+					if bgChanged {
+						mt.bgTasks = newBg
+					}
+				}
+				m.mu.Unlock()
+				m.notify(tg.taskID, "event")
+			}
+			continue
+		}
+
+		active, activityNote := discover.ProbeTranscriptActivity(tg.harness, p)
+
+		// If the transcript actually changed (including when a timer/external turn finished while
+		// dxh was restarting so info.ModTime() is newer than the task's stored UpdatedAt),
+		// re-hydrate timeline so the user never misses autonomous or external progress!
+		var newHist []discover.HistoryMessage
+		newerSinceRestart := tg.lastMod.IsZero() && !tg.taskUpdated.IsZero() && info.ModTime().After(tg.taskUpdated.Add(2*time.Second))
+		if fileChanged && (!tg.lastMod.IsZero() || !tg.hadMessage || active || newerSinceRestart) {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			newHist = discover.HydrateHistory(ctx, discover.Session{
+				Harness:    tg.harness,
+				SessionID:  tg.nativeID,
+				Cwd:        tg.cwd,
+				Transcript: p,
+			}, 120)
+			cancel()
+		}
+
+		var detModel, detEffort string
+		if fileChanged {
+			detModel, detEffort = discover.ProbeSessionModelEffort(tg.harness, p)
+		}
+
+		var pendingQueued *queuedPrompt
+		var extEvents []core.Event
+		var extTaskToSave *core.Task
+		m.mu.Lock()
+		mt, ok := m.tasks[tg.taskID]
+		if !ok || mt.liveAdapter != nil || mt.launching {
+			m.mu.Unlock()
+			continue
+		}
+		mt.lastFileMod = info.ModTime()
+		mt.lastFileSize = info.Size()
+
+		changedUI := false
+		if detModel != "" && detModel != mt.task.Model {
+			mt.task.Model = detModel
+			if detEffort != "" {
+				mt.task.Effort = detEffort
+			}
+			tCopy := mt.task
+			extTaskToSave = &tCopy
+			changedUI = true
+		}
+		if subsPolled && !subagentsEqual(mt.subagents, newSubs) {
+			mt.subagents = newSubs
+			changedUI = true
+		}
+		if bgPolled && !bgTasksEqual(mt.bgTasks, newBg) {
+			mt.bgTasks = newBg
+			changedUI = true
+		}
+		if len(newHist) > 0 {
+			mt.timeline = nil
+			mt.streamTextIdx = -1
+			mt.streamThinkIdx = -1
+			mt.toolIndex = make(map[string]int)
+			msgTime := latestHistoryTime(newHist)
+			if msgTime.IsZero() {
+				msgTime = info.ModTime()
+			}
+			extEvents = applyHydratedItems(mt, tg.taskID, mt.task.ActiveRunID, tg.harness, newHist, msgTime)
+			mt.task.UpdatedAt = msgTime
+			changedUI = true
+		}
+
+		if active {
+			if mt.task.State != core.StateRunning || mt.lastActivity != activityNote {
+				mt.task.State = core.StateRunning
+				mt.lastActivity = activityNote
+				mt.externalActive = true
+				m.writeStatusFileLocked()
+				changedUI = true
+			}
+		} else if mt.externalActive {
+			mt.externalActive = false
+			if mt.task.State == core.StateRunning {
+				mt.task.State = core.StateIdle
+				mt.lastActivity = "Idle"
+				m.writeStatusFileLocked()
+				changedUI = true
+			}
+			if len(mt.queuedPrompts) > 0 && !mt.queuePaused {
+				q := mt.queuedPrompts[0]
+				pendingQueued = &q
+				mt.queuedPrompts = mt.queuedPrompts[1:]
+				changedUI = true
+			}
+		}
+		m.mu.Unlock()
+
+		if len(extEvents) > 0 || extTaskToSave != nil {
+			tid := tg.taskID
+			evs := extEvents
+			tCopy := extTaskToSave
+			m.enqueuePersist(func() {
+				if len(evs) > 0 {
+					_ = m.store.ClearEvents(tid)
+					for _, ev := range evs {
+						_, _ = m.store.AppendEvent(ev)
+					}
+				}
+				if tCopy != nil {
+					_ = m.store.UpdateTask(*tCopy)
+				}
+			})
+		}
+
+		if changedUI {
+			m.notify(tg.taskID, "event")
+		}
+		if pendingQueued != nil {
+			go func(tid string, qp queuedPrompt) {
+				_ = m.sendPromptInternal(tid, qp.text, qp.attachments, true)
+			}(tg.taskID, *pendingQueued)
+		}
+	}
+}
+
+func latestHistoryTime(hist []discover.HistoryMessage) time.Time {
+	var latest time.Time
+	for _, h := range hist {
+		if (h.Role == "user" || h.Role == "assistant") && h.Timestamp.After(latest) {
+			latest = h.Timestamp
+		}
+	}
+	if latest.IsZero() {
+		for _, h := range hist {
+			if h.Timestamp.After(latest) {
+				latest = h.Timestamp
+			}
+		}
+	}
+	return latest
+}
+
+func latestTimelineMessageTime(items []TimelineItem) time.Time {
+	var latest time.Time
+	for _, it := range items {
+		if (it.Kind == "user" || it.Kind == "assistant") && it.Timestamp.After(latest) {
+			latest = it.Timestamp
+		}
+	}
+	return latest
+}
+
+func bgTasksEqual(a, b []core.BgTaskInfo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Command != b[i].Command {
+			return false
+		}
+	}
+	return true
+}
+
+func subagentsEqual(a, b []core.SubagentInfo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Role != b[i].Role || a[i].Status != b[i].Status || a[i].Activity != b[i].Activity {
+			return false
+		}
+	}
+	return true
+}
+
+func buildHandoffPrompt(taskName string, from core.Harness, cwd string, timeline []TimelineItem) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Handoff context from previous %s session for task %q (cwd: %s):\n\n", from, taskName, cwd)
+
+	// Include up to the last 8 user/assistant messages, bounded in length.
+	start := 0
+	if len(timeline) > 12 {
+		start = len(timeline) - 12
+	}
+	b.WriteString("## Recent conversation\n")
+	for _, item := range timeline[start:] {
+		switch item.Kind {
+		case "user":
+			fmt.Fprintf(&b, "- User: %s\n", truncateLine(item.Text, 300))
+		case "assistant":
+			fmt.Fprintf(&b, "- %s: %s\n", item.Harness, truncateLine(item.Text, 500))
+		case "tool":
+			if item.Tool != nil {
+				fmt.Fprintf(&b, "- Tool [%s] %s %s\n", item.Tool.Status, item.Tool.Name, truncateLine(item.Tool.Info, 120))
+			}
+		}
+	}
+
+	// Best-effort git status snapshot.
+	if out, err := exec.Command("git", "-C", cwd, "status", "--short").Output(); err == nil {
+		s := strings.TrimSpace(string(out))
+		if s != "" {
+			b.WriteString("\n## Working tree (git status --short)\n")
+			if len(s) > 800 {
+				s = s[:800] + "\n..."
+			}
+			b.WriteString(s + "\n")
+		}
+	}
+	return b.String()
+}
+
+func truncateLine(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) <= max {
+		return s
+	}
+	return s[:max-1] + "…"
+}
+
+// defaultSideEffectKeywords lists external/destructive actions that always pause for approval
+// even in auto mode (useful when agents control browser, email, or desktop apps).
+var defaultSideEffectKeywords = []string{
+	"send_email", "gmail_send", "send_message", "post_message", "publish_",
+	"submit_form", "purchase", "checkout", "pay_", "transfer_",
+	"delete_email", "trash_email", "drop table", "rm -rf", "git push --force", "git push -f",
+}
+
+// isExternallyActive checks whether a native session's transcript file was modified
+// in the last few seconds while dxh does not own a live adapter for it.
+func isExternallyActive(h core.Harness, nativeID string) bool {
+	if nativeID == "" {
+		return false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	var candidates []string
+	var window time.Duration
+	switch h {
+	case core.HarnessClaude:
+		matches, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", nativeID+".jsonl"))
+		candidates = matches
+		window = 10 * time.Second
+	case core.HarnessAgy:
+		candidates = []string{
+			filepath.Join(home, ".gemini", "antigravity-cli", "brain", nativeID, ".system_generated", "logs", "transcript.jsonl"),
+			filepath.Join(home, ".gemini", "antigravity", "brain", nativeID, ".system_generated", "logs", "transcript.jsonl"),
+		}
+		window = 6 * time.Second
+	default:
+		// Codex shares the app-server daemon via proxy so concurrent turns are serialized.
+		return false
+	}
+	for _, p := range candidates {
+		if info, err := os.Stat(p); err == nil && time.Since(info.ModTime()) < window {
+			return true
+		}
+	}
+	return false
+}
+
+func isSideEffectRequest(req *core.InputRequest) bool {
+	if req == nil {
+		return false
+	}
+	hay := strings.ToLower(req.Title + " " + req.Details)
+	for _, kw := range defaultSideEffectKeywords {
+		if strings.Contains(hay, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func newID(prefix string) string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%s_%x", prefix, b)
+}

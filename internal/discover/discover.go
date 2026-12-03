@@ -1,0 +1,1437 @@
+package discover
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dexianta/dxh/internal/core"
+)
+
+// Session represents an existing native session discovered from agy, codex, or claude.
+type Session struct {
+	Harness      core.Harness `json:"harness"`
+	SessionID    string       `json:"session_id"`
+	Title        string       `json:"title"`
+	Cwd          string       `json:"cwd"`
+	Status           string              `json:"status"` // needs_input | running | idle | archived
+	Model            string              `json:"model,omitempty"`
+	Effort           string              `json:"effort,omitempty"`
+	Summary          string              `json:"summary,omitempty"`
+	NeedsReply       bool                `json:"needs_reply,omitempty"`
+	RunningSubagents int                 `json:"running_subagents,omitempty"`
+	Subagents        []core.SubagentInfo `json:"subagents,omitempty"`
+	UpdatedAt        time.Time           `json:"updated_at"`
+	Source       string       `json:"source,omitempty"`
+	Transcript   string       `json:"transcript_path,omitempty"`
+	Imported     bool         `json:"imported,omitempty"`
+	DxhTaskID    string       `json:"dxh_task_id,omitempty"`
+	DxhTaskName  string       `json:"dxh_task_name,omitempty"`
+}
+
+// Options controls multi-provider session discovery.
+type Options struct {
+	Harnesses     []core.Harness // empty = all (agy, codex, claude)
+	CwdFilter     string         // optional prefix/substring directory filter
+	LimitPerProv  int            // default 25
+	MaxAge        time.Duration  // if > 0, skip idle sessions older than MaxAge without reading transcripts
+	ClaudeRootDir string         // optional override for tests (~/.claude/projects)
+	AgyBinary     string         // optional override for tests
+	CodexBinary   string         // optional override for tests
+}
+
+// Result contains merged discovered sessions plus any non-fatal per-provider warnings.
+type Result struct {
+	Sessions []Session               `json:"sessions"`
+	Errors   map[core.Harness]string `json:"errors,omitempty"`
+}
+
+// HistoryMessage is a lightweight turn, tool, thinking, or plan item extracted when hydrating a session.
+type HistoryMessage struct {
+	Role      string // "user" | "assistant" | "tool" | "thinking" | "plan"
+	Text      string
+	ToolName  string
+	ToolInfo  string
+	ToolState core.ToolStatus
+	Steps     []core.StepItem
+	Timestamp time.Time
+}
+
+// One discovers sessions for a single provider harness.
+func One(ctx context.Context, h core.Harness, opts Options) ([]Session, error) {
+	if opts.LimitPerProv <= 0 {
+		opts.LimitPerProv = 25
+	}
+	pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	var (
+		list []Session
+		err  error
+	)
+	switch h {
+	case core.HarnessAgy:
+		list, err = discoverAgy(pCtx, opts)
+	case core.HarnessCodex:
+		list, err = discoverCodex(pCtx, opts)
+	case core.HarnessClaude:
+		list, err = discoverClaude(pCtx, opts)
+	default:
+		return nil, fmt.Errorf("unknown harness: %q", h)
+	}
+	if err != nil {
+		if isMissingBinaryErr(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	out := make([]Session, 0, len(list))
+	for _, s := range list {
+		if opts.CwdFilter != "" && !strings.Contains(strings.ToLower(s.Cwd), strings.ToLower(opts.CwdFilter)) {
+			continue
+		}
+		if s.Status == "" {
+			s.Status = "idle"
+		}
+		if s.Title == "" {
+			s.Title = shortID(s.SessionID)
+		}
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+	return out, nil
+}
+
+// All runs discovery in parallel across all requested harnesses and returns sessions sorted by recency.
+func All(ctx context.Context, opts Options) Result {
+	if opts.LimitPerProv <= 0 {
+		opts.LimitPerProv = 25
+	}
+	harnesses := opts.Harnesses
+	if len(harnesses) == 0 {
+		harnesses = []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude}
+	}
+
+	var (
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+		res = Result{Errors: make(map[core.Harness]string)}
+	)
+
+	for _, h := range harnesses {
+		wg.Add(1)
+		go func(h core.Harness) {
+			defer wg.Done()
+			list, err := One(ctx, h, opts)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				res.Errors[h] = err.Error()
+			}
+			res.Sessions = append(res.Sessions, list...)
+		}(h)
+	}
+	wg.Wait()
+
+	sort.Slice(res.Sessions, func(i, j int) bool {
+		return res.Sessions[i].UpdatedAt.After(res.Sessions[j].UpdatedAt)
+	})
+	return res
+}
+
+// GroupKey defines how discovered sessions are grouped for display.
+type GroupKey string
+
+const (
+	GroupByProvider GroupKey = "provider"
+	GroupByStatus   GroupKey = "status"
+	GroupByFolder   GroupKey = "folder"
+)
+
+// Group organizes sessions into ordered named buckets.
+type Group struct {
+	Label    string
+	Sessions []Session
+}
+
+func Organize(sessions []Session, by GroupKey) []Group {
+	buckets := make(map[string][]Session)
+	var keys []string
+
+	for _, s := range sessions {
+		var k string
+		switch by {
+		case GroupByStatus:
+			k = s.Status
+			if k == "" {
+				k = "idle"
+			}
+		case GroupByFolder:
+			k = s.Cwd
+			if k == "" {
+				k = "(no folder)"
+			}
+		default:
+			k = string(s.Harness)
+		}
+		if _, exists := buckets[k]; !exists {
+			keys = append(keys, k)
+		}
+		buckets[k] = append(buckets[k], s)
+	}
+
+	sort.Slice(keys, func(i, j int) bool {
+		switch by {
+		case GroupByStatus:
+			return statusRank(keys[i]) < statusRank(keys[j])
+		case GroupByProvider:
+			return providerRank(keys[i]) < providerRank(keys[j])
+		default:
+			// Folders ordered by most recently active session in that folder.
+			ti := buckets[keys[i]][0].UpdatedAt
+			tj := buckets[keys[j]][0].UpdatedAt
+			if !ti.Equal(tj) {
+				return ti.After(tj)
+			}
+			return keys[i] < keys[j]
+		}
+	})
+
+	out := make([]Group, 0, len(keys))
+	for _, k := range keys {
+		list := buckets[k]
+		sort.Slice(list, func(i, j int) bool {
+			return list[i].UpdatedAt.After(list[j].UpdatedAt)
+		})
+		out = append(out, Group{Label: k, Sessions: list})
+	}
+	return out
+}
+
+func statusRank(s string) int {
+	switch s {
+	case "needs_input":
+		return 0
+	case "running":
+		return 1
+	case "idle":
+		return 2
+	case "archived":
+		return 3
+	default:
+		return 4
+	}
+}
+
+func providerRank(p string) int {
+	switch core.Harness(p) {
+	case core.HarnessAgy:
+		return 0
+	case core.HarnessCodex:
+		return 1
+	case core.HarnessClaude:
+		return 2
+	default:
+		return 3
+	}
+}
+
+// --- Provider 1: agy (`agy acp` session/list) ---
+
+func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
+	bin := opts.AgyBinary
+	if bin == "" {
+		bin = resolveBin("agy")
+	}
+	raw, err := rpcOneShot(ctx, bin, []string{"acp", "--stdio"}, []any{
+		map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "initialize",
+			"params": map[string]any{
+				"protocolVersion":    1,
+				"clientCapabilities": map[string]any{"fs": map[string]any{"readTextFile": false, "writeTextFile": false}},
+				"clientInfo":         map[string]any{"name": "dxh", "version": core.Version},
+			},
+		},
+		map[string]any{
+			"jsonrpc": "2.0",
+			"id":      2,
+			"method":  "session/list",
+			"params":  map[string]any{},
+		},
+	}, 2)
+	if err != nil {
+		if isMissingBinaryErr(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	var resp struct {
+		Sessions []struct {
+			SessionID string          `json:"sessionId"`
+			ID        string          `json:"id"`
+			Cwd       string          `json:"cwd"`
+			Title     string          `json:"title"`
+			Summary   string          `json:"summary"`
+			Status    json.RawMessage `json:"status"`
+			RunState  string          `json:"runState"`
+			UpdatedAt json.RawMessage `json:"updatedAt"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("parse agy session/list: %w", err)
+	}
+
+	out := make([]Session, 0, min(len(resp.Sessions), opts.LimitPerProv))
+	for _, s := range resp.Sessions {
+		id := s.SessionID
+		if id == "" {
+			id = s.ID
+		}
+		if id == "" {
+			continue
+		}
+		title := strings.TrimSpace(s.Title)
+		if title == "" {
+			title = strings.TrimSpace(s.Summary)
+		}
+		status := normalizeStatus(s.RunState, s.Status)
+		tPath := LocateTranscript(core.HarnessAgy, id)
+		updatedAt := parseFlexibleTime(s.UpdatedAt)
+		if opts.MaxAge > 0 && status == "idle" {
+			freshTime := updatedAt
+			if tPath != "" {
+				if st, statErr := os.Stat(tPath); statErr == nil && st.ModTime().After(freshTime) {
+					freshTime = st.ModTime()
+				}
+			}
+			if !freshTime.IsZero() && time.Since(freshTime) > opts.MaxAge {
+				continue
+			}
+		}
+		var modelName, effortName, summary string
+		var needsReply bool
+		var runningSubs int
+		var subagents []core.SubagentInfo
+		if tPath != "" {
+			var bgNote string
+			if status == "idle" {
+				if active, note := ProbeTranscriptActivity(core.HarnessAgy, tPath); active {
+					status = "running"
+					if strings.HasPrefix(note, "Bg · ") {
+						bgNote = note
+					}
+				}
+			}
+			if lastMsg := lastAgyMessageTime(tPath); !lastMsg.IsZero() {
+				updatedAt = lastMsg
+			}
+			peek := QuickTailPeek(core.HarnessAgy, tPath)
+			modelName = peek.Model
+			// Probe child subagents for recent sessions so parent-idle/subagent-running shows accurately as running!
+			if updatedAt.IsZero() || time.Since(updatedAt) <= 48*time.Hour {
+				subagents = DiscoverAgySubagents(tPath)
+				if n, subLine := FormatSubagentsOneLine(subagents); n > 0 {
+					runningSubs = n
+					status = "running"
+					summary = subLine
+					// Advance UpdatedAt if a child subagent was active more recently than the parent.
+					for _, sa := range subagents {
+						if sa.Status == "running" && sa.UpdatedAt.After(updatedAt) {
+							updatedAt = sa.UpdatedAt
+						}
+					}
+				}
+			}
+			if summary == "" {
+				if bgNote != "" {
+					summary = bgNote
+				} else {
+					summary = BuildOneLineSummary(peek.Steps, subagents, peek.LastAssistant, status == "running")
+				}
+			}
+			needsReply = status == "idle" && peek.NeedsReply
+		}
+		out = append(out, Session{
+			Harness:          core.HarnessAgy,
+			SessionID:        id,
+			Title:            compactOneLine(title, 80),
+			Cwd:              s.Cwd,
+			Status:           status,
+			Model:            modelName,
+			Effort:           effortName,
+			Summary:          summary,
+			NeedsReply:       needsReply,
+			RunningSubagents: runningSubs,
+			Subagents:        subagents,
+			UpdatedAt:        updatedAt,
+			Source:           "agy acp",
+			Transcript:       tPath,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+	if len(out) > opts.LimitPerProv {
+		out = out[:opts.LimitPerProv]
+	}
+	return out, nil
+}
+
+// --- Provider 2: codex (`codex app-server` thread/list) ---
+
+// codexOneShot prefers reusing Codex's shared background app-server daemon via `app-server proxy`,
+// falling back seamlessly to standalone `app-server --listen stdio://`.
+func codexOneShot(ctx context.Context, bin string, customBin bool, msgs []any, targetID int) (json.RawMessage, error) {
+	if !customBin {
+		pCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		raw, err := rpcOneShot(pCtx, bin, []string{"app-server", "proxy"}, msgs, targetID)
+		cancel()
+		if err == nil {
+			return raw, nil
+		}
+	}
+	return rpcOneShot(ctx, bin, []string{"app-server", "--listen", "stdio://"}, msgs, targetID)
+}
+
+func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
+	bin := opts.CodexBinary
+	customBin := bin != ""
+	if bin == "" {
+		bin = resolveBin("codex")
+	}
+	raw, err := codexOneShot(ctx, bin, customBin, []any{
+		map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "initialize",
+			"params": map[string]any{
+				"clientInfo":   map[string]any{"name": "dxh", "title": "Dexian Harness", "version": core.Version},
+				"capabilities": map[string]any{"experimentalApi": true},
+			},
+		},
+		map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "initialized",
+		},
+		map[string]any{
+			"jsonrpc": "2.0",
+			"id":      2,
+			"method":  "thread/list",
+			"params": map[string]any{
+				"limit":    opts.LimitPerProv,
+				"archived": false,
+			},
+		},
+	}, 2)
+	if err != nil {
+		if isMissingBinaryErr(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	var resp struct {
+		Data []struct {
+			ID        string          `json:"id"`
+			Name      string          `json:"name"`
+			Preview   string          `json:"preview"`
+			Cwd       string          `json:"cwd"`
+			Status    json.RawMessage `json:"status"`
+			UpdatedAt json.RawMessage `json:"updatedAt"`
+			CreatedAt json.RawMessage `json:"createdAt"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("parse codex thread/list: %w", err)
+	}
+
+	out := make([]Session, 0, len(resp.Data))
+	for _, th := range resp.Data {
+		if th.ID == "" {
+			continue
+		}
+		title := strings.TrimSpace(th.Name)
+		if title == "" {
+			title = strings.TrimSpace(th.Preview)
+		}
+		ts := parseFlexibleTime(th.UpdatedAt)
+		if ts.IsZero() {
+			ts = parseFlexibleTime(th.CreatedAt)
+		}
+		status := normalizeStatus("", th.Status)
+		if opts.MaxAge > 0 && status == "idle" && !ts.IsZero() && time.Since(ts) > opts.MaxAge {
+			continue
+		}
+		out = append(out, Session{
+			Harness:   core.HarnessCodex,
+			SessionID: th.ID,
+			Title:     compactOneLine(title, 80),
+			Cwd:       th.Cwd,
+			Status:    status,
+			UpdatedAt: ts,
+			Source:    "codex app-server",
+		})
+	}
+	return out, nil
+}
+
+// --- Provider 3: claude (~/.claude/projects/*/*.jsonl) ---
+
+type fileEntry struct {
+	path    string
+	modTime time.Time
+}
+
+func discoverClaude(ctx context.Context, opts Options) ([]Session, error) {
+	root := opts.ClaudeRootDir
+	if root == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		root = filepath.Join(home, ".claude", "projects")
+	}
+	projDirs, err := os.ReadDir(root)
+	if err != nil {
+		if opts.ClaudeRootDir == "" && errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read %s: %w", root, err)
+	}
+
+	var files []fileEntry
+	for _, d := range projDirs {
+		if !d.IsDir() {
+			continue
+		}
+		sub := filepath.Join(root, d.Name())
+		entries, err := os.ReadDir(sub)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+				continue
+			}
+			// Skip internal subagent transcripts.
+			if strings.HasPrefix(e.Name(), "agent-") {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil || info.Size() == 0 {
+				continue
+			}
+			if opts.MaxAge > 0 && time.Since(info.ModTime()) > opts.MaxAge {
+				continue
+			}
+			files = append(files, fileEntry{
+				path:    filepath.Join(sub, e.Name()),
+				modTime: info.ModTime(),
+			})
+		}
+	}
+
+	sort.Slice(files, func(i, j int) bool { return files[i].modTime.After(files[j].modTime) })
+	if len(files) > opts.LimitPerProv {
+		files = files[:opts.LimitPerProv]
+	}
+
+	out := make([]Session, 0, len(files))
+	for _, f := range files {
+		if ctx.Err() != nil {
+			break
+		}
+		sess, ok := parseClaudeSessionFile(f.path, f.modTime)
+		if ok {
+			out = append(out, sess)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+	return out, nil
+}
+
+func parseClaudeSessionFile(path string, modTime time.Time) (Session, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Session{}, false
+	}
+	defer f.Close()
+
+	baseID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+	sess := Session{
+		Harness:    core.HarnessClaude,
+		SessionID:  baseID,
+		Status:     "idle",
+		UpdatedAt:  modTime,
+		Source:     "claude jsonl",
+		Transcript: path,
+	}
+
+	br := bufio.NewReaderSize(f, 256*1024)
+	var firstUserText, summaryTitle, customTitle, lastAssistantText string
+	var lastType string
+	var lastMsgTime time.Time
+	linesRead := 0
+
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			linesRead++
+			var row struct {
+				Type        string          `json:"type"`
+				SessionID   string          `json:"sessionId"`
+				Cwd         string          `json:"cwd"`
+				Summary     string          `json:"summary"`
+				CustomTitle string          `json:"customTitle"`
+				Timestamp   string          `json:"timestamp"`
+				IsMeta      bool            `json:"isMeta"`
+				IsSidechain bool            `json:"isSidechain"`
+				Message     json.RawMessage `json:"message"`
+			}
+			if json.Unmarshal(line, &row) == nil {
+				if row.SessionID != "" {
+					sess.SessionID = row.SessionID
+				}
+				if row.Cwd != "" && sess.Cwd == "" {
+					sess.Cwd = row.Cwd
+				}
+				if row.CustomTitle != "" {
+					customTitle = row.CustomTitle
+				}
+				if row.Type == "summary" && row.Summary != "" {
+					summaryTitle = row.Summary
+				}
+				if row.Type != "" {
+					lastType = row.Type
+				}
+				if (row.Type == "user" || row.Type == "assistant") && !row.IsMeta && !row.IsSidechain {
+					if ts, err := time.Parse(time.RFC3339Nano, row.Timestamp); err == nil && ts.After(lastMsgTime) {
+						lastMsgTime = ts
+					} else if ts, err := time.Parse(time.RFC3339, row.Timestamp); err == nil && ts.After(lastMsgTime) {
+						lastMsgTime = ts
+					}
+					if row.Type == "assistant" {
+						var m struct {
+							Model string `json:"model"`
+						}
+						if json.Unmarshal(row.Message, &m) == nil && strings.TrimSpace(m.Model) != "" {
+							sess.Model = strings.TrimSpace(m.Model)
+						}
+						if txt := extractClaudeMessageText(row.Message); txt != "" {
+							lastAssistantText = txt
+						}
+					}
+				}
+				if firstUserText == "" && row.Type == "user" && !row.IsMeta && !row.IsSidechain {
+					if txt := extractClaudeMessageText(row.Message); txt != "" {
+						firstUserText = txt
+					}
+				}
+			}
+		}
+		if err != nil || linesRead > 4000 {
+			break
+		}
+	}
+	if !lastMsgTime.IsZero() {
+		sess.UpdatedAt = lastMsgTime
+	}
+
+	switch {
+	case customTitle != "":
+		sess.Title = compactOneLine(customTitle, 80)
+	case summaryTitle != "":
+		sess.Title = compactOneLine(summaryTitle, 80)
+	case firstUserText != "":
+		sess.Title = compactOneLine(firstUserText, 80)
+	default:
+		return Session{}, false
+	}
+
+	// Heuristic: actively modified in the last 10s while mid-turn -> running.
+	if time.Since(modTime) < 10*time.Second && lastType == "user" {
+		sess.Status = "running"
+	}
+	if lastAssistantText != "" {
+		sess.Summary = ExtractQuestionOrTakeaway(lastAssistantText)
+		sess.NeedsReply = sess.Status == "idle" && DetectNeedsReply(lastAssistantText)
+	}
+	return sess, true
+}
+
+// HydrateHistory fetches up to maxMsgs recent user/assistant/tool items for an imported session.
+func HydrateHistory(ctx context.Context, s Session, maxMsgs int) []HistoryMessage {
+	if maxMsgs <= 0 {
+		maxMsgs = 120
+	}
+	hCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
+	switch s.Harness {
+	case core.HarnessClaude:
+		return hydrateClaude(s, maxMsgs)
+	case core.HarnessCodex:
+		return hydrateCodex(hCtx, s, maxMsgs)
+	case core.HarnessAgy:
+		return hydrateAgy(s, maxMsgs)
+	default:
+		return nil
+	}
+}
+
+func hydrateClaude(s Session, maxMsgs int) []HistoryMessage {
+	path := s.Transcript
+	if path == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil
+		}
+		matches, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", s.SessionID+".jsonl"))
+		if len(matches) == 0 {
+			return nil
+		}
+		path = matches[0]
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	br := bufio.NewReaderSize(f, 512*1024)
+	var msgs []HistoryMessage
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			var row struct {
+				Type        string          `json:"type"`
+				IsMeta      bool            `json:"isMeta"`
+				IsSidechain bool            `json:"isSidechain"`
+				Timestamp   string          `json:"timestamp"`
+				Message     json.RawMessage `json:"message"`
+			}
+			if json.Unmarshal(line, &row) == nil && !row.IsMeta && !row.IsSidechain {
+				ts, _ := time.Parse(time.RFC3339, row.Timestamp)
+				switch row.Type {
+				case "user":
+					if txt := extractClaudeMessageText(row.Message); txt != "" {
+						msgs = append(msgs, HistoryMessage{Role: "user", Text: txt, Timestamp: ts})
+					}
+				case "assistant":
+					msgs = append(msgs, extractClaudeAssistantItems(row.Message, ts)...)
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if len(msgs) > maxMsgs {
+		msgs = msgs[len(msgs)-maxMsgs:]
+	}
+	return msgs
+}
+
+func extractClaudeAssistantItems(raw json.RawMessage, ts time.Time) []HistoryMessage {
+	var m struct {
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(raw, &m) != nil || len(m.Content) == 0 {
+		return nil
+	}
+	var str string
+	if json.Unmarshal(m.Content, &str) == nil {
+		if str = strings.TrimSpace(str); str != "" {
+			return []HistoryMessage{{Role: "assistant", Text: str, Timestamp: ts}}
+		}
+		return nil
+	}
+	var blocks []struct {
+		Type  string          `json:"type"`
+		Text  string          `json:"text"`
+		Name  string          `json:"name"`
+		Input json.RawMessage `json:"input"`
+	}
+	if json.Unmarshal(m.Content, &blocks) != nil {
+		return nil
+	}
+	var out []HistoryMessage
+	for _, b := range blocks {
+		switch b.Type {
+		case "text":
+			if t := strings.TrimSpace(b.Text); t != "" {
+				out = append(out, HistoryMessage{Role: "assistant", Text: t, Timestamp: ts})
+			}
+		case "tool_use":
+			if b.Name == "TodoWrite" {
+				if steps := ParseStepsFromArgs(b.Input); len(steps) > 0 {
+					out = append(out, HistoryMessage{Role: "plan", Steps: steps, Timestamp: ts})
+				}
+				continue
+			}
+			if b.Name != "" {
+				out = append(out, HistoryMessage{
+					Role:      "tool",
+					ToolName:  b.Name,
+					ToolInfo:  summarizeToolArgs(b.Input),
+					ToolState: core.ToolCompleted,
+					Timestamp: ts,
+				})
+			}
+		}
+	}
+	return out
+}
+
+func hydrateCodex(ctx context.Context, s Session, maxMsgs int) []HistoryMessage {
+	bin := resolveBin("codex")
+	raw, err := codexOneShot(ctx, bin, false, []any{
+		map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "initialize",
+			"params": map[string]any{
+				"clientInfo":   map[string]any{"name": "dxh", "title": "Dexian Harness", "version": core.Version},
+				"capabilities": map[string]any{"experimentalApi": true},
+			},
+		},
+		map[string]any{"jsonrpc": "2.0", "method": "initialized"},
+		map[string]any{
+			"jsonrpc": "2.0",
+			"id":      2,
+			"method":  "thread/read",
+			"params":  map[string]any{"threadId": s.SessionID, "includeTurns": true},
+		},
+	}, 2)
+	if err != nil {
+		return nil
+	}
+
+	var resp struct {
+		Thread struct {
+			Turns []struct {
+				Items []struct {
+					Type    string          `json:"type"`
+					Text    string          `json:"text"`
+					Command string          `json:"command"`
+					Status  string          `json:"status"`
+					Content json.RawMessage `json:"content"`
+				} `json:"items"`
+			} `json:"turns"`
+		} `json:"thread"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return nil
+	}
+
+	var msgs []HistoryMessage
+	for _, turn := range resp.Thread.Turns {
+		for _, item := range turn.Items {
+			switch item.Type {
+			case "userMessage":
+				txt := item.Text
+				if txt == "" {
+					txt = extractTextArray(item.Content)
+				}
+				if txt != "" {
+					msgs = append(msgs, HistoryMessage{Role: "user", Text: txt})
+				}
+			case "agentMessage":
+				txt := item.Text
+				if txt == "" {
+					txt = extractTextArray(item.Content)
+				}
+				if txt != "" {
+					msgs = append(msgs, HistoryMessage{Role: "assistant", Text: txt})
+				}
+			case "commandExecution":
+				st := core.ToolCompleted
+				if strings.EqualFold(item.Status, "failed") || strings.EqualFold(item.Status, "declined") {
+					st = core.ToolFailed
+				}
+				msgs = append(msgs, HistoryMessage{Role: "tool", ToolName: "shell", ToolInfo: item.Command, ToolState: st})
+			case "fileChange":
+				st := core.ToolCompleted
+				if strings.EqualFold(item.Status, "failed") || strings.EqualFold(item.Status, "declined") {
+					st = core.ToolFailed
+				}
+				msgs = append(msgs, HistoryMessage{Role: "tool", ToolName: "file_change", ToolInfo: "edited files", ToolState: st})
+			}
+		}
+	}
+	if len(msgs) > maxMsgs {
+		msgs = msgs[len(msgs)-maxMsgs:]
+	}
+	return msgs
+}
+
+// LocateTranscript finds the native on-disk transcript/rollout file for a session if present.
+func LocateTranscript(h core.Harness, sessionID string) string {
+	if sessionID == "" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	switch h {
+	case core.HarnessAgy:
+		candidates := []string{
+			filepath.Join(home, ".gemini", "antigravity-cli", "brain", sessionID, ".system_generated", "logs", "transcript_full.jsonl"),
+			filepath.Join(home, ".gemini", "antigravity-cli", "brain", sessionID, ".system_generated", "logs", "transcript.jsonl"),
+			filepath.Join(home, ".gemini", "antigravity", "brain", sessionID, ".system_generated", "logs", "transcript_full.jsonl"),
+			filepath.Join(home, ".gemini", "antigravity", "brain", sessionID, ".system_generated", "logs", "transcript.jsonl"),
+		}
+		for _, c := range candidates {
+			if _, err := os.Stat(c); err == nil {
+				return c
+			}
+		}
+	case core.HarnessClaude:
+		matches, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", sessionID+".jsonl"))
+		if len(matches) > 0 {
+			return matches[0]
+		}
+	case core.HarnessCodex:
+		// Codex stores rollouts under ~/.codex/sessions/YYYY/MM/DD/rollout-...-<threadID>.jsonl
+		matches, _ := filepath.Glob(filepath.Join(home, ".codex", "sessions", "*", "*", "*", "*"+sessionID+"*.jsonl"))
+		if len(matches) > 0 {
+			return matches[len(matches)-1]
+		}
+	}
+	return ""
+}
+
+// ProbeSessionModelEffort reads the tail of a native transcript file to extract
+// the most recent model (and embedded effort tier, if present) used in the session.
+func ProbeSessionModelEffort(h core.Harness, path string) (model, effort string) {
+	if path == "" {
+		return "", ""
+	}
+	lines := readTailLines(path, 65536, 30)
+	for i := len(lines) - 1; i >= 0; i-- {
+		switch h {
+		case core.HarnessAgy:
+			var row struct {
+				Type  string `json:"type"`
+				Model string `json:"model"`
+			}
+			if json.Unmarshal(lines[i], &row) == nil && row.Type == "PLANNER_RESPONSE" && strings.TrimSpace(row.Model) != "" {
+				return strings.TrimSpace(row.Model), ""
+			}
+		case core.HarnessClaude:
+			var row struct {
+				Type    string `json:"type"`
+				Message struct {
+					Model string `json:"model"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(lines[i], &row) == nil && row.Type == "assistant" && strings.TrimSpace(row.Message.Model) != "" {
+				return strings.TrimSpace(row.Message.Model), ""
+			}
+		}
+	}
+	return "", ""
+}
+
+// SplitModelEffort splits an encoded effort suffix (e.g. "gemini-4-neon-high" -> "gemini-4-neon", "high")
+// when effort isn't already specified separately.
+func SplitModelEffort(model, effort string) (string, string) {
+	model = strings.TrimSpace(model)
+	effort = strings.TrimSpace(effort)
+	if model == "" {
+		return "", effort
+	}
+	low := strings.ToLower(model)
+	for _, tier := range []string{"xhigh", "medium", "high", "low", "max"} {
+		suffix := "-" + tier
+		if strings.HasSuffix(low, suffix) {
+			base := model[:len(model)-len(suffix)]
+			if effort == "" {
+				return base, tier
+			}
+			if strings.EqualFold(effort, tier) {
+				return base, effort
+			}
+			return model, effort
+		}
+	}
+	return model, effort
+}
+
+func lastAgyMessageTime(path string) time.Time {
+	lines := readTailLines(path, 65536, 24)
+	var latest time.Time
+	for _, ln := range lines {
+		var row struct {
+			Type      string `json:"type"`
+			CreatedAt string `json:"created_at"`
+		}
+		if json.Unmarshal(ln, &row) == nil && (row.Type == "USER_INPUT" || row.Type == "PLANNER_RESPONSE") && row.CreatedAt != "" {
+			if ts, err := time.Parse(time.RFC3339Nano, row.CreatedAt); err == nil && ts.After(latest) {
+				latest = ts
+			} else if ts, err := time.Parse(time.RFC3339, row.CreatedAt); err == nil && ts.After(latest) {
+				latest = ts
+			}
+		}
+	}
+	return latest
+}
+
+func hydrateAgy(s Session, maxMsgs int) []HistoryMessage {
+	path := s.Transcript
+	if path == "" {
+		path = LocateTranscript(core.HarnessAgy, s.SessionID)
+	}
+	if path == "" {
+		return nil
+	}
+	return parseAgyTranscriptFile(path, maxMsgs)
+}
+
+func parseAgyTranscriptFile(path string, maxMsgs int) []HistoryMessage {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	br := bufio.NewReaderSize(f, 512*1024)
+	var msgs []HistoryMessage
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			var row struct {
+				Type      string `json:"type"`
+				Source    string `json:"source"`
+				Content   string `json:"content"`
+				Thinking  string `json:"thinking"`
+				CreatedAt string `json:"created_at"`
+				ToolCalls []struct {
+					Name string          `json:"name"`
+					Args json.RawMessage `json:"args"`
+				} `json:"tool_calls"`
+			}
+			if json.Unmarshal(line, &row) == nil {
+				ts, _ := time.Parse(time.RFC3339, row.CreatedAt)
+				switch row.Type {
+				case "USER_INPUT":
+					if txt := CleanUserPrompt(row.Content); txt != "" {
+						msgs = append(msgs, HistoryMessage{Role: "user", Text: txt, Timestamp: ts})
+					}
+				case "PLANNER_RESPONSE":
+					if th := strings.TrimSpace(row.Thinking); th != "" {
+						msgs = append(msgs, HistoryMessage{Role: "thinking", Text: th, Timestamp: ts})
+					}
+					for _, tc := range row.ToolCalls {
+						if tc.Name == "update_steps" {
+							if steps := ParseStepsFromArgs(tc.Args); len(steps) > 0 {
+								msgs = append(msgs, HistoryMessage{Role: "plan", Steps: steps, Timestamp: ts})
+							}
+							continue
+						}
+						if tc.Name != "" {
+							msgs = append(msgs, HistoryMessage{
+								Role:      "tool",
+								ToolName:  tc.Name,
+								ToolInfo:  summarizeToolArgs(tc.Args),
+								ToolState: core.ToolCompleted,
+								Timestamp: ts,
+							})
+						}
+					}
+					if txt := strings.TrimSpace(row.Content); txt != "" {
+						msgs = append(msgs, HistoryMessage{Role: "assistant", Text: txt, Timestamp: ts})
+					}
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if len(msgs) > maxMsgs {
+		msgs = msgs[len(msgs)-maxMsgs:]
+	}
+	return msgs
+}
+
+// ParseStepsFromArgs extracts checklist items from agy `update_steps` or Claude `TodoWrite` args
+// (handling both JSON array and JSON-encoded string formats).
+func ParseStepsFromArgs(raw json.RawMessage) []core.StepItem {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var wrapper struct {
+		Steps json.RawMessage `json:"steps"`
+		Todos json.RawMessage `json:"todos"`
+	}
+	if json.Unmarshal(raw, &wrapper) != nil {
+		return nil
+	}
+	listRaw := wrapper.Steps
+	if len(listRaw) == 0 {
+		listRaw = wrapper.Todos
+	}
+	if len(listRaw) == 0 {
+		return nil
+	}
+	// Handle JSON-encoded string (e.g. agy transcript.jsonl encodes args.steps as a JSON string).
+	var encodedStr string
+	if json.Unmarshal(listRaw, &encodedStr) == nil && strings.HasPrefix(strings.TrimSpace(encodedStr), "[") {
+		listRaw = []byte(encodedStr)
+	}
+	var items []struct {
+		Title   string `json:"title"`
+		Content string `json:"content"`
+		Step    string `json:"step"`
+		Status  string `json:"status"`
+	}
+	if json.Unmarshal(listRaw, &items) != nil || len(items) == 0 {
+		return nil
+	}
+	out := make([]core.StepItem, 0, len(items))
+	for _, it := range items {
+		title := strings.TrimSpace(it.Title)
+		if title == "" {
+			title = strings.TrimSpace(it.Content)
+		}
+		if title == "" {
+			title = strings.TrimSpace(it.Step)
+		}
+		if title == "" {
+			continue
+		}
+		st := strings.ToLower(strings.TrimSpace(it.Status))
+		switch st {
+		case "completed", "done":
+			st = "done"
+		case "in_progress", "running", "active":
+			st = "in_progress"
+		case "failed", "error":
+			st = "failed"
+		case "skipped":
+			st = "skipped"
+		default:
+			st = "pending"
+		}
+		out = append(out, core.StepItem{Title: title, Status: st})
+	}
+	return out
+}
+
+// CleanUserPrompt strips harness-injected XML envelopes (such as agy's
+// <USER_REQUEST> / <ADDITIONAL_METADATA> / <CONTEXT_SUMMARY> wrappers and
+// Claude/Codex metadata tags) so only the user's actual message is shown.
+func CleanUserPrompt(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// If <USER_REQUEST>...</USER_REQUEST> is present, extract its inner content directly.
+	if start := strings.Index(s, "<USER_REQUEST>"); start >= 0 {
+		inner := s[start+len("<USER_REQUEST>"):]
+		if end := strings.Index(inner, "</USER_REQUEST>"); end >= 0 {
+			inner = strings.TrimSpace(inner[:end])
+			imgNote := extractUploadedImageNote(s)
+			if inner != "" && imgNote != "" {
+				return imgNote + "\n" + inner
+			}
+			if inner != "" {
+				return inner
+			}
+			return imgNote
+		}
+	}
+	// Otherwise strip known harness metadata blocks.
+	for _, tag := range []string{
+		"ADDITIONAL_METADATA",
+		"CONTEXT_SUMMARY",
+		"system-reminder",
+		"environment_context",
+	} {
+		openTag := "<" + tag + ">"
+		closeTag := "</" + tag + ">"
+		for {
+			start := strings.Index(s, openTag)
+			if start < 0 {
+				break
+			}
+			end := strings.Index(s[start:], closeTag)
+			if end < 0 {
+				s = strings.TrimSpace(s[:start])
+				break
+			}
+			s = strings.TrimSpace(s[:start] + "\n" + s[start+end+len(closeTag):])
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+func extractUploadedImageNote(raw string) string {
+	const marker = "The user has uploaded "
+	idx := strings.Index(raw, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := raw[idx+len(marker):]
+	end := strings.Index(rest, " image")
+	if end <= 0 || end > 8 {
+		return ""
+	}
+	count := strings.TrimSpace(rest[:end])
+	if count == "" {
+		return ""
+	}
+	return fmt.Sprintf("▸ 📎 %s image(s)", count)
+}
+
+func summarizeToolArgs(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) == nil {
+		for _, k := range []string{"Path", "file_path", "path", "CommandLine", "command", "cmd", "toolSummary", "query", "Role", "TypeName", "Action", "name"} {
+			if v, ok := m[k]; ok {
+				if s, ok := v.(string); ok {
+					s = unquoteJSONArg(s)
+					if strings.TrimSpace(s) != "" {
+						// Preserve full path (no early truncation) so the renderer can extract clean basenames!
+						return compactOneLine(s, 220)
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// unquoteJSONArg unwraps agy's double-JSON-encoded string arg values (e.g. "\"Sheet Engineer\"" -> "Sheet Engineer").
+func unquoteJSONArg(s string) string {
+	t := strings.TrimSpace(s)
+	if len(t) >= 2 && t[0] == '"' && t[len(t)-1] == '"' {
+		var out string
+		if json.Unmarshal([]byte(t), &out) == nil {
+			return out
+		}
+	}
+	return s
+}
+
+// --- Helpers ---
+
+// rpcOneShot spawns a JSON-RPC stdio server, sends requests sequentially, and returns the result for targetID.
+func rpcOneShot(ctx context.Context, bin string, args []string, msgs []any, targetID int) (json.RawMessage, error) {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		if isMissingBinaryErr(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		if isMissingBinaryErr(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	cmd.Stderr = io.Discard
+
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = stdin.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}()
+
+	for _, m := range msgs {
+		b, err := json.Marshal(m)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := stdin.Write(append(b, '\n')); err != nil {
+			return nil, err
+		}
+	}
+
+	targetStr := fmt.Sprintf("%d", targetID)
+	br := bufio.NewReaderSize(stdout, 1024*1024)
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			var env struct {
+				ID     json.RawMessage `json:"id"`
+				Result json.RawMessage `json:"result"`
+				Error  *struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if json.Unmarshal(line, &env) == nil && strings.TrimSpace(string(env.ID)) == targetStr {
+				if env.Error != nil {
+					return nil, fmt.Errorf("rpc error %d: %s", env.Error.Code, env.Error.Message)
+				}
+				return env.Result, nil
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s response: %w", filepath.Base(bin), err)
+		}
+	}
+}
+
+func extractClaudeMessageText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var m struct {
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(raw, &m) != nil || len(m.Content) == 0 {
+		return ""
+	}
+	var str string
+	if json.Unmarshal(m.Content, &str) == nil {
+		str = strings.TrimSpace(str)
+		if strings.HasPrefix(str, "<command-") || strings.HasPrefix(str, "<local-command") {
+			return ""
+		}
+		return str
+	}
+	return extractTextArray(m.Content)
+}
+
+func extractTextArray(raw json.RawMessage) string {
+	var arr []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &arr) != nil {
+		return ""
+	}
+	var parts []string
+	for _, it := range arr {
+		if (it.Type == "text" || it.Type == "") && strings.TrimSpace(it.Text) != "" {
+			parts = append(parts, strings.TrimSpace(it.Text))
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func normalizeStatus(runState string, rawStatus json.RawMessage) string {
+	s := strings.ToLower(strings.TrimSpace(runState))
+	if s == "" && len(rawStatus) > 0 && string(rawStatus) != "null" {
+		var str string
+		if json.Unmarshal(rawStatus, &str) == nil {
+			s = strings.ToLower(strings.TrimSpace(str))
+		} else {
+			var obj struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(rawStatus, &obj) == nil {
+				s = strings.ToLower(strings.TrimSpace(obj.Type))
+			}
+		}
+	}
+	switch {
+	case strings.Contains(s, "running"), strings.Contains(s, "active"), strings.Contains(s, "progress"):
+		return "running"
+	case strings.Contains(s, "wait"), strings.Contains(s, "approval"), strings.Contains(s, "input"):
+		return "needs_input"
+	case strings.Contains(s, "archiv"):
+		return "archived"
+	default:
+		return "idle"
+	}
+}
+
+func parseFlexibleTime(raw json.RawMessage) time.Time {
+	if len(raw) == 0 || string(raw) == "null" {
+		return time.Time{}
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil && str != "" {
+		if t, err := time.Parse(time.RFC3339Nano, str); err == nil {
+			return t
+		}
+		if t, err := time.Parse(time.RFC3339, str); err == nil {
+			return t
+		}
+	}
+	var num int64
+	if json.Unmarshal(raw, &num) == nil && num > 0 {
+		switch {
+		case num > 1e15:
+			return time.Unix(0, num)
+		case num > 1e12:
+			return time.UnixMilli(num)
+		default:
+			return time.Unix(num, 0)
+		}
+	}
+	return time.Time{}
+}
+
+func isMissingBinaryErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "executable file not found") || strings.Contains(msg, "no such file or directory")
+}
+
+func resolveBin(name string) string {
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, c := range []string{
+			filepath.Join(home, ".local", "bin", name),
+			filepath.Join("/opt/homebrew/bin", name),
+			filepath.Join("/usr/local/bin", name),
+		} {
+			if _, err := os.Stat(c); err == nil {
+				return c
+			}
+		}
+	}
+	return name
+}
+
+func compactOneLine(s string, maxLen int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	return string(r[:maxLen-1]) + "…"
+}
+
+func shortID(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}

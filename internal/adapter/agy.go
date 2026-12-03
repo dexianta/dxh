@@ -1,0 +1,1150 @@
+package adapter
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
+)
+
+type agyPendingPerm struct {
+	rpcID   json.RawMessage
+	options []acpPermOption
+}
+
+type agyPendingQuestion struct {
+	toolCallID    string
+	reqID         string
+	questions     []core.InputQuestion
+	bufferedText  strings.Builder
+	awaitingReply bool
+	emitted       bool
+}
+
+type acpPermOption struct {
+	OptionID string `json:"optionId"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+}
+
+// AgyAdapter drives `agy acp` over ACP v1 JSON-RPC stdio.
+type AgyAdapter struct {
+	mu        sync.Mutex
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	peer      *rpcPeer
+	stderrBuf *ringBuffer
+	sessionID string
+	bus       *eventBus
+	closing   atomic.Bool
+
+	permMu  sync.Mutex
+	pending map[string]agyPendingPerm
+
+	qMu             sync.Mutex
+	pendingQuestion *agyPendingQuestion
+	answeredQIDs    map[string]bool
+	replaying       atomic.Bool
+	turnHadOutput   atomic.Bool
+	promptGen       atomic.Uint64
+}
+
+func NewAgyAdapter() *AgyAdapter {
+	return &AgyAdapter{
+		bus:          newEventBus(core.HarnessAgy),
+		stderrBuf:    newRingBuffer(8192),
+		pending:      make(map[string]agyPendingPerm),
+		answeredQIDs: make(map[string]bool),
+	}
+}
+
+func (a *AgyAdapter) Harness() core.Harness    { return core.HarnessAgy }
+func (a *AgyAdapter) Events() <-chan core.Event { return a.bus.Events() }
+
+func (a *AgyAdapter) emit(ev core.Event) {
+	a.bus.Emit(ev)
+}
+
+func (a *AgyAdapter) emitMany(evs ...core.Event) {
+	a.bus.EmitMany(evs...)
+}
+
+func agyLaunchArgs(perms core.ProviderPermissions) []string {
+	norm := discover.ProfileFor(core.HarnessAgy).NormalizePermissions(perms)
+	args := []string{"acp", "--stdio"}
+	if norm.NativeMode == "bypass" {
+		args = append(args, "--dangerously-skip-permissions")
+	}
+	if norm.Sandbox == "sandbox" {
+		args = append(args, "--sandbox")
+	}
+	return args
+}
+
+func (a *AgyAdapter) launch(ctx context.Context, opts StartOptions) error {
+	bin := opts.BinaryPath
+	if bin == "" {
+		bin = resolveBinary("agy")
+	}
+	args := agyLaunchArgs(opts.Permissions)
+	cmd := exec.Command(bin, args...)
+	if opts.Cwd != "" {
+		cmd.Dir = opts.Cwd
+	}
+	applyEnv(cmd, opts.Env)
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return fmt.Errorf("agy stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("agy stdout pipe: %w", err)
+	}
+	cmd.Stderr = a.stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start agy acp: %w", err)
+	}
+
+	a.mu.Lock()
+	a.cmd = cmd
+	a.stdin = stdin
+	a.mu.Unlock()
+
+	a.peer = newRPCPeer(stdout, stdin, opts.RawLog, a.onNotify, a.onRequest, a.onExit)
+
+	initParams := map[string]any{
+		"protocolVersion": 1,
+		"clientCapabilities": map[string]any{
+			"fs": map[string]any{
+				"readTextFile":  false,
+				"writeTextFile": false,
+			},
+		},
+		"clientInfo": map[string]any{
+			"name":    "dxh",
+			"version": core.Version,
+		},
+	}
+	var initRes json.RawMessage
+	if err := a.peer.Call(ctx, "initialize", initParams, &initRes); err != nil {
+		_ = a.Close()
+		return fmt.Errorf("agy initialize: %w (stderr: %s)", err, a.stderrBuf.Tail(400))
+	}
+	return nil
+}
+
+func (a *AgyAdapter) Start(ctx context.Context, opts StartOptions) (string, error) {
+	if err := a.launch(ctx, opts); err != nil {
+		return "", err
+	}
+	cwd := opts.Cwd
+	if cwd == "" {
+		cwd = "."
+	}
+	var rawRes json.RawMessage
+	params := map[string]any{
+		"cwd":        cwd,
+		"mcpServers": []any{},
+	}
+	if err := a.peer.Call(ctx, "session/new", params, &rawRes); err != nil {
+		_ = a.Close()
+		return "", fmt.Errorf("agy session/new: %w (stderr: %s)", err, a.stderrBuf.Tail(400))
+	}
+	sid, curModel, curEffort := parseAgySessionMeta(rawRes)
+	if sid == "" {
+		_ = a.Close()
+		return "", errors.New("agy session/new returned empty sessionId")
+	}
+
+	a.mu.Lock()
+	a.sessionID = sid
+	a.mu.Unlock()
+
+	a.applyModelAndEffort(ctx, sid, opts)
+	if opts.Model != "" {
+		curModel = opts.Model
+	}
+	if opts.Effort != "" {
+		curEffort = opts.Effort
+	}
+
+	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sid, Model: curModel, Effort: curEffort})
+	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateIdle})
+	return sid, nil
+}
+
+func parseAgySessionMeta(raw json.RawMessage) (sid, model, effort string) {
+	var res struct {
+		SessionID string `json:"sessionId"`
+		Models    *struct {
+			CurrentModelID string `json:"currentModelId"`
+		} `json:"models"`
+		ConfigOptions []struct {
+			ID           string `json:"id"`
+			CurrentValue string `json:"currentValue"`
+		} `json:"configOptions"`
+	}
+	if json.Unmarshal(raw, &res) != nil {
+		return "", "", ""
+	}
+	sid = res.SessionID
+	if res.Models != nil {
+		model = strings.TrimSpace(res.Models.CurrentModelID)
+	}
+	for _, opt := range res.ConfigOptions {
+		low := strings.ToLower(strings.TrimSpace(opt.ID))
+		if low == "thought_level" || low == "effort" || low == "reasoning_effort" {
+			effort = strings.TrimSpace(opt.CurrentValue)
+			break
+		}
+	}
+	return sid, model, effort
+}
+
+// SetModelEffort updates the live agy session's model and reasoning effort via ACP.
+func (a *AgyAdapter) SetModelEffort(ctx context.Context, model, effort string) error {
+	a.mu.Lock()
+	sid := a.sessionID
+	peer := a.peer
+	a.mu.Unlock()
+	if peer == nil || sid == "" {
+		return errors.New("agy adapter not started")
+	}
+	a.applyModelAndEffort(ctx, sid, StartOptions{Model: model, Effort: effort})
+	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sid, Model: model, Effort: effort})
+	return nil
+}
+
+func (a *AgyAdapter) applyModelAndEffort(ctx context.Context, sid string, opts StartOptions) {
+	model, effort := discover.ProfileFor(core.HarnessAgy).NormalizeModelEffort(opts.Model, opts.Effort)
+	if model != "" {
+		var ignored json.RawMessage
+		_ = a.peer.Call(ctx, "session/set_model", map[string]any{
+			"sessionId": sid,
+			"modelId":   model,
+		}, &ignored)
+	}
+	if effort != "" {
+		var ignored json.RawMessage
+		// Try standard ACP config option IDs for reasoning effort.
+		if err := a.peer.Call(ctx, "session/set_config_option", map[string]any{
+			"sessionId": sid,
+			"configId":  "thought_level",
+			"value":     effort,
+		}, &ignored); err != nil {
+			_ = a.peer.Call(ctx, "session/set_config_option", map[string]any{
+				"sessionId": sid,
+				"configId":  "effort",
+				"value":     effort,
+			}, &ignored)
+		}
+	}
+}
+
+func (a *AgyAdapter) Resume(ctx context.Context, sessionID string, opts StartOptions) error {
+	if err := a.launch(ctx, opts); err != nil {
+		return err
+	}
+	cwd := opts.Cwd
+	if cwd == "" {
+		cwd = "."
+	}
+	params := map[string]any{
+		"sessionId":  sessionID,
+		"cwd":        cwd,
+		"mcpServers": []any{},
+	}
+	var res json.RawMessage
+	a.replaying.Store(true)
+	resumeErr := a.peer.Call(ctx, "session/resume", params, &res)
+	if resumeErr != nil {
+		// Fallback to session/load if session/resume is rejected.
+		if loadErr := a.peer.Call(ctx, "session/load", params, &res); loadErr != nil {
+			a.replaying.Store(false)
+			_ = a.Close()
+			return fmt.Errorf("agy resume/load %s: %v / %w", sessionID, resumeErr, loadErr)
+		}
+	}
+	a.replaying.Store(false)
+
+	_, curModel, curEffort := parseAgySessionMeta(res)
+
+	a.mu.Lock()
+	a.sessionID = sessionID
+	a.mu.Unlock()
+
+	if opts.Model != "" || opts.Effort != "" {
+		a.applyModelAndEffort(ctx, sessionID, opts)
+		if opts.Model != "" {
+			curModel = opts.Model
+		}
+		if opts.Effort != "" {
+			curEffort = opts.Effort
+		}
+	}
+
+	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sessionID, Model: curModel, Effort: curEffort})
+	return nil
+}
+
+func (a *AgyAdapter) Prompt(ctx context.Context, text string) error {
+	return a.PromptMultimodal(ctx, text, nil)
+}
+
+// SteerPrompt injects a follow-up user message into an active agy ACP session without
+// calling session/cancel (which calls ForceStopCascadeTree and kills running subagents).
+func (a *AgyAdapter) SteerPrompt(ctx context.Context, text string, attachments []core.Attachment) error {
+	return a.PromptMultimodal(ctx, text, attachments)
+}
+
+func (a *AgyAdapter) PromptMultimodal(ctx context.Context, text string, attachments []core.Attachment) error {
+	a.mu.Lock()
+	sid := a.sessionID
+	peer := a.peer
+	a.mu.Unlock()
+	if peer == nil || sid == "" || a.closing.Load() || peer.IsClosed() {
+		return errors.New("agy adapter not running")
+	}
+
+	a.qMu.Lock()
+	if a.pendingQuestion != nil && a.pendingQuestion.emitted {
+		if a.pendingQuestion.toolCallID != "" {
+			a.answeredQIDs[a.pendingQuestion.toolCallID] = true
+		}
+		a.pendingQuestion = nil
+	}
+	a.qMu.Unlock()
+
+	blocks := make([]map[string]any, 0, len(attachments)+1)
+	for _, att := range attachments {
+		b64, mime, err := readImageBase64(att)
+		if err != nil {
+			continue
+		}
+		blocks = append(blocks, map[string]any{
+			"type":     "image",
+			"data":     b64,
+			"mimeType": mime,
+		})
+	}
+	if strings.TrimSpace(text) != "" || len(blocks) == 0 {
+		blocks = append(blocks, map[string]any{"type": "text", "text": text})
+	}
+
+	return a.startSessionPrompt(peer, sid, blocks)
+}
+
+func (a *AgyAdapter) startSessionPrompt(peer *rpcPeer, sid string, blocks []map[string]any) error {
+	params := map[string]any{
+		"sessionId": sid,
+		"prompt":    blocks,
+	}
+	a.turnHadOutput.Store(false)
+	gen := a.promptGen.Add(1)
+	ch, _, err := peer.StartCall("session/prompt", params)
+	if err != nil {
+		return err
+	}
+	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+	go a.awaitSessionPrompt(gen, ch)
+	return nil
+}
+
+func (a *AgyAdapter) awaitSessionPrompt(gen uint64, ch <-chan rpcMessage) {
+	var res struct {
+		StopReason string `json:"stopReason"`
+	}
+	var err error
+	resp, ok := <-ch
+	// If a newer SteerPrompt superseded this in-flight session/prompt, agy ACP resolves
+	// the earlier RPC immediately with end_turn while keeping subagents alive. Ignore
+	// this stale completion so the active steered turn does not flip prematurely to Idle.
+	if a.promptGen.Load() != gen {
+		return
+	}
+	if !ok {
+		err = errors.New("rpc connection closed while awaiting response")
+	} else if resp.Error != nil {
+		err = resp.Error
+	} else if len(resp.Result) > 0 {
+		if uErr := json.Unmarshal(resp.Result, &res); uErr != nil {
+			err = fmt.Errorf("decode session/prompt result: %w", uErr)
+		}
+	}
+	if err != nil {
+		if a.closing.Load() {
+			return
+		}
+		a.qMu.Lock()
+		if a.pendingQuestion != nil && !a.pendingQuestion.emitted {
+			a.pendingQuestion = nil
+		}
+		a.qMu.Unlock()
+		a.emitMany(
+			core.Event{Type: core.EventError, Error: err.Error()},
+			core.Event{Type: core.EventTurnDone, Error: err.Error()},
+			core.Event{Type: core.EventStateChanged, State: core.StateError},
+		)
+		return
+	}
+
+	var inputReq *core.InputRequest
+	var fallbackText string
+	a.qMu.Lock()
+	if pq := a.pendingQuestion; pq != nil && pq.awaitingReply && !pq.emitted {
+		qs := pq.questions
+		if len(qs) == 0 {
+			qs = parseAgyQuestionText(pq.bufferedText.String())
+		}
+		if len(qs) > 0 {
+			pq.questions = qs
+			pq.emitted = true
+			if pq.reqID == "" {
+				pq.reqID = "agy-q-" + pq.toolCallID
+			}
+			title := "Agent question"
+			if qs[0].Header != "" {
+				title = qs[0].Header
+			}
+			inputReq = &core.InputRequest{
+				ID:        pq.reqID,
+				Kind:      core.InputKindQuestion,
+				Title:     title,
+				Details:   qs[0].Question,
+				Options:   qs[0].Options,
+				Questions: qs,
+				AllowTxt:  true,
+			}
+		} else {
+			fallbackText = pq.bufferedText.String()
+			a.pendingQuestion = nil
+		}
+	} else if pq != nil && !pq.emitted {
+		a.pendingQuestion = nil
+	}
+	a.qMu.Unlock()
+
+	if inputReq != nil {
+		a.emit(core.Event{Type: core.EventStateChanged, State: core.StateNeedsInput})
+		a.emit(core.Event{Type: core.EventInputRequest, InputReq: inputReq})
+		return
+	}
+	if strings.TrimSpace(fallbackText) != "" {
+		a.emit(core.Event{Type: core.EventTextDelta, Text: fallbackText})
+	} else if !a.turnHadOutput.Load() {
+		note := "Agent finished with no response."
+		if sr := strings.TrimSpace(res.StopReason); sr != "" {
+			if strings.EqualFold(sr, "cancelled") {
+				note = "Turn cancelled before responding."
+			} else {
+				note = fmt.Sprintf("Agent finished with no response (%s).", sr)
+			}
+		}
+		a.emit(core.Event{Type: core.EventSystemNote, Text: note})
+	}
+	a.emitMany(
+		core.Event{Type: core.EventTurnDone},
+		core.Event{Type: core.EventStateChanged, State: core.StateIdle},
+	)
+}
+
+func (a *AgyAdapter) Cancel(ctx context.Context) error {
+	a.mu.Lock()
+	sid := a.sessionID
+	peer := a.peer
+	a.mu.Unlock()
+
+	a.qMu.Lock()
+	wasWaitingQuestion := a.pendingQuestion != nil && a.pendingQuestion.emitted
+	if wasWaitingQuestion {
+		if a.pendingQuestion.toolCallID != "" {
+			a.answeredQIDs[a.pendingQuestion.toolCallID] = true
+		}
+		a.pendingQuestion = nil
+	}
+	a.qMu.Unlock()
+
+	if peer == nil || sid == "" || peer.IsClosed() {
+		if wasWaitingQuestion {
+			a.emitMany(
+				core.Event{Type: core.EventTurnDone},
+				core.Event{Type: core.EventStateChanged, State: core.StateIdle},
+			)
+			return nil
+		}
+		return errors.New("agy adapter not running")
+	}
+	err := peer.Notify("session/cancel", map[string]any{"sessionId": sid})
+	if wasWaitingQuestion {
+		a.emitMany(
+			core.Event{Type: core.EventTurnDone},
+			core.Event{Type: core.EventStateChanged, State: core.StateIdle},
+		)
+	}
+	return err
+}
+
+func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) error {
+	a.qMu.Lock()
+	if pq := a.pendingQuestion; pq != nil && pq.emitted && (decision.RequestID == "" || decision.RequestID == pq.reqID) {
+		a.pendingQuestion = nil
+		if pq.toolCallID != "" {
+			a.answeredQIDs[pq.toolCallID] = true
+		}
+		a.qMu.Unlock()
+
+		if decision.Action == "cancel" {
+			a.emitMany(
+				core.Event{Type: core.EventTurnDone},
+				core.Event{Type: core.EventStateChanged, State: core.StateIdle},
+			)
+			return nil
+		}
+		a.mu.Lock()
+		sid := a.sessionID
+		peer := a.peer
+		a.mu.Unlock()
+		if peer == nil || sid == "" || peer.IsClosed() {
+			return errors.New("agy adapter not running")
+		}
+		reply := formatAgyQuestionReply(pq.questions, decision)
+		// agy acp answers pending ask_question tools via a text-only session/prompt.
+		return a.startSessionPrompt(peer, sid, []map[string]any{{"type": "text", "text": reply}})
+	}
+	a.qMu.Unlock()
+
+	a.permMu.Lock()
+	p, ok := a.pending[decision.RequestID]
+	if ok {
+		delete(a.pending, decision.RequestID)
+	}
+	a.permMu.Unlock()
+	if !ok {
+		return fmt.Errorf("no pending agy permission request %q", decision.RequestID)
+	}
+
+	if decision.Action == "cancel" {
+		err := a.peer.ReplyResult(p.rpcID, map[string]any{
+			"outcome": map[string]any{"outcome": "cancelled"},
+		})
+		a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+		return err
+	}
+
+	optID := decision.OptionID
+	if optID == "" {
+		optID = matchACPOption(p.options, decision.Action)
+	}
+	if optID == "" && len(p.options) > 0 {
+		optID = p.options[0].OptionID
+	}
+
+	err := a.peer.ReplyResult(p.rpcID, map[string]any{
+		"outcome": map[string]any{
+			"outcome":  "selected",
+			"optionId": optID,
+		},
+	})
+	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+	return err
+}
+
+func matchACPOption(opts []acpPermOption, action string) string {
+	want := action
+	if action == "deny" {
+		want = "reject_once"
+	}
+	for _, o := range opts {
+		if o.Kind == want {
+			return o.OptionID
+		}
+	}
+	if action == "deny" {
+		for _, o := range opts {
+			if strings.HasPrefix(o.Kind, "reject") {
+				return o.OptionID
+			}
+		}
+	}
+	if action == "allow_once" || action == "allow_always" {
+		for _, o := range opts {
+			if strings.HasPrefix(o.Kind, "allow") {
+				return o.OptionID
+			}
+		}
+	}
+	return ""
+}
+
+func (a *AgyAdapter) onNotify(method string, params json.RawMessage) {
+	if method != "session/update" || a.replaying.Load() {
+		return
+	}
+	var payload struct {
+		SessionID string          `json:"sessionId"`
+		Update    json.RawMessage `json:"update"`
+	}
+	if err := json.Unmarshal(params, &payload); err != nil {
+		return
+	}
+	var header struct {
+		SessionUpdate string `json:"sessionUpdate"`
+	}
+	if err := json.Unmarshal(payload.Update, &header); err != nil {
+		return
+	}
+
+	switch header.SessionUpdate {
+	case "agent_message_chunk":
+		var u struct {
+			Content struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(payload.Update, &u) == nil && u.Content.Text != "" {
+			if strings.TrimSpace(u.Content.Text) != "" {
+				a.turnHadOutput.Store(true)
+			}
+			a.qMu.Lock()
+			if a.pendingQuestion != nil && a.pendingQuestion.awaitingReply && !a.pendingQuestion.emitted {
+				a.pendingQuestion.bufferedText.WriteString(u.Content.Text)
+				a.qMu.Unlock()
+				return
+			}
+			a.qMu.Unlock()
+			a.emit(core.Event{Type: core.EventTextDelta, Text: u.Content.Text})
+		}
+
+	case "agent_thought_chunk":
+		var u struct {
+			Content struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(payload.Update, &u) == nil && u.Content.Text != "" {
+			a.emit(core.Event{Type: core.EventThinkDelta, Text: u.Content.Text})
+		}
+
+	case "plan":
+		var u struct {
+			Entries []struct {
+				Content string `json:"content"`
+				Title   string `json:"title"`
+				Status  string `json:"status"`
+			} `json:"entries"`
+		}
+		if json.Unmarshal(payload.Update, &u) == nil && len(u.Entries) > 0 {
+			steps := make([]core.StepItem, 0, len(u.Entries))
+			for _, e := range u.Entries {
+				t := strings.TrimSpace(e.Title)
+				if t == "" {
+					t = strings.TrimSpace(e.Content)
+				}
+				if t != "" {
+					steps = append(steps, core.StepItem{Title: t, Status: normalizeStepStatus(e.Status)})
+				}
+			}
+			if len(steps) > 0 {
+				a.turnHadOutput.Store(true)
+				a.emit(core.Event{Type: core.EventPlanUpdate, Steps: steps})
+			}
+		}
+
+	case "tool_call", "tool_call_update":
+		var u struct {
+			ToolCallID string          `json:"toolCallId"`
+			Title      string          `json:"title"`
+			Kind       string          `json:"kind"`
+			Status     string          `json:"status"`
+			RawInput   json.RawMessage `json:"rawInput"`
+		}
+		if json.Unmarshal(payload.Update, &u) == nil {
+			name := u.Kind
+			if name == "" {
+				name = "tool"
+			}
+			if strings.EqualFold(u.Title, "update_steps") || strings.EqualFold(name, "update_steps") {
+				if steps := parseStepsJSON(u.RawInput); len(steps) > 0 {
+					a.emit(core.Event{Type: core.EventPlanUpdate, Steps: steps})
+				}
+				return
+			}
+			a.qMu.Lock()
+			trackedQ := a.pendingQuestion != nil && u.ToolCallID != "" && a.pendingQuestion.toolCallID == u.ToolCallID
+			alreadyAnswered := u.ToolCallID != "" && a.answeredQIDs[u.ToolCallID]
+			a.qMu.Unlock()
+			isAskQuestion := trackedQ ||
+				strings.Contains(strings.ToLower(u.Title+" "+name), "ask_question") ||
+				bytes.Contains(u.RawInput, []byte(`"questions"`))
+			if isAskQuestion {
+				status := mapACPToolStatus(u.Status)
+				qs := parseAgyQuestions(u.RawInput)
+				a.qMu.Lock()
+				if status == core.ToolCompleted || status == core.ToolFailed {
+					if a.pendingQuestion != nil && (u.ToolCallID == "" || a.pendingQuestion.toolCallID == u.ToolCallID) {
+						a.pendingQuestion = nil
+					}
+				} else if !alreadyAnswered {
+					if a.pendingQuestion == nil || (u.ToolCallID != "" && a.pendingQuestion.toolCallID != u.ToolCallID) {
+						a.pendingQuestion = &agyPendingQuestion{
+							toolCallID: u.ToolCallID,
+						}
+					}
+					if len(qs) > 0 {
+						a.pendingQuestion.questions = qs
+					}
+					if status == core.ToolPending {
+						a.pendingQuestion.awaitingReply = true
+					}
+				}
+				a.qMu.Unlock()
+				return
+			}
+			info := u.Title
+			if p := summarizeRawJSON(u.RawInput); p != "" && (info == "" || info == name) {
+				info = p
+			}
+			a.turnHadOutput.Store(true)
+			a.emit(core.Event{
+				Type:      core.EventToolActivity,
+				ToolID:    u.ToolCallID,
+				ToolName:  name,
+				ToolInfo:  info,
+				ToolState: mapACPToolStatus(u.Status),
+			})
+		}
+	}
+}
+
+func normalizeStepStatus(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "completed", "done":
+		return "done"
+	case "in_progress", "running", "active":
+		return "in_progress"
+	case "failed", "error":
+		return "failed"
+	case "skipped":
+		return "skipped"
+	default:
+		return "pending"
+	}
+}
+
+func parseStepsJSON(raw json.RawMessage) []core.StepItem {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var w struct {
+		Steps json.RawMessage `json:"steps"`
+		Todos json.RawMessage `json:"todos"`
+		Plan  json.RawMessage `json:"plan"`
+	}
+	if json.Unmarshal(raw, &w) != nil {
+		return nil
+	}
+	arr := w.Steps
+	if len(arr) == 0 {
+		arr = w.Todos
+	}
+	if len(arr) == 0 {
+		arr = w.Plan
+	}
+	if len(arr) == 0 {
+		return nil
+	}
+	var str string
+	if json.Unmarshal(arr, &str) == nil && strings.HasPrefix(strings.TrimSpace(str), "[") {
+		arr = []byte(str)
+	}
+	var items []struct {
+		Title   string `json:"title"`
+		Content string `json:"content"`
+		Step    string `json:"step"`
+		Status  string `json:"status"`
+	}
+	if json.Unmarshal(arr, &items) != nil {
+		return nil
+	}
+	var out []core.StepItem
+	for _, it := range items {
+		t := strings.TrimSpace(it.Title)
+		if t == "" {
+			t = strings.TrimSpace(it.Content)
+		}
+		if t == "" {
+			t = strings.TrimSpace(it.Step)
+		}
+		if t != "" {
+			out = append(out, core.StepItem{Title: t, Status: normalizeStepStatus(it.Status)})
+		}
+	}
+	return out
+}
+
+func mapACPToolStatus(s string) core.ToolStatus {
+	switch strings.ToLower(s) {
+	case "pending":
+		return core.ToolPending
+	case "in_progress", "running":
+		return core.ToolRunning
+	case "completed", "done":
+		return core.ToolCompleted
+	case "failed", "error", "cancelled":
+		return core.ToolFailed
+	default:
+		return core.ToolRunning
+	}
+}
+
+func (a *AgyAdapter) onRequest(id json.RawMessage, method string, params json.RawMessage) {
+	if method != "session/request_permission" {
+		_ = a.peer.ReplyError(id, -32601, "method not supported by dxh: "+method)
+		return
+	}
+	var req struct {
+		SessionID string `json:"sessionId"`
+		ToolCall  struct {
+			ToolCallID string          `json:"toolCallId"`
+			Title      string          `json:"title"`
+			Kind       string          `json:"kind"`
+			RawInput   json.RawMessage `json:"rawInput"`
+		} `json:"toolCall"`
+		Options []acpPermOption `json:"options"`
+	}
+	if err := json.Unmarshal(params, &req); err != nil {
+		_ = a.peer.ReplyError(id, -32602, "invalid permission params")
+		return
+	}
+
+	reqID := fmt.Sprintf("agy-%s", strings.Trim(string(id), "\""))
+	a.permMu.Lock()
+	a.pending[reqID] = agyPendingPerm{rpcID: id, options: req.Options}
+	a.permMu.Unlock()
+
+	opts := make([]core.InputOption, 0, len(req.Options))
+	for _, o := range req.Options {
+		kind := o.Kind
+		if strings.HasPrefix(kind, "reject") {
+			kind = "deny"
+		}
+		opts = append(opts, core.InputOption{
+			ID:    o.OptionID,
+			Label: o.Name,
+			Kind:  kind,
+		})
+	}
+
+	title := req.ToolCall.Title
+	if title == "" {
+		title = "Approve " + req.ToolCall.Kind
+	}
+	details := summarizeRawJSON(req.ToolCall.RawInput)
+	kind := core.InputKindPermission
+	var questions []core.InputQuestion
+	// Guard ask_question prompts so auto mode never silently skips user questions.
+	if strings.Contains(strings.ToLower(req.ToolCall.Title+" "+req.ToolCall.Kind), "ask_question") ||
+		bytes.Contains(req.ToolCall.RawInput, []byte(`"questions"`)) {
+		kind = core.InputKindQuestion
+		questions = parseAgyQuestions(req.ToolCall.RawInput)
+		if len(questions) > 0 {
+			title = "Agent question"
+			details = questions[0].Question
+			if len(questions[0].Options) > 0 {
+				opts = questions[0].Options
+			}
+		}
+	}
+
+	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateNeedsInput})
+	a.emit(core.Event{
+		Type: core.EventInputRequest,
+		InputReq: &core.InputRequest{
+			ID:        reqID,
+			Kind:      kind,
+			Title:     title,
+			Details:   details,
+			Options:   opts,
+			Questions: questions,
+			AllowTxt:  kind == core.InputKindQuestion,
+		},
+	})
+}
+
+func parseAgyQuestions(raw json.RawMessage) []core.InputQuestion {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var p struct {
+		Questions []struct {
+			Header        string            `json:"header"`
+			Question      string            `json:"question"`
+			Options       []json.RawMessage `json:"options"`
+			IsMultiSelect bool              `json:"is_multi_select"`
+			MultiSelect   bool              `json:"multiSelect"`
+			MultiSnake    bool              `json:"multi_select"`
+		} `json:"questions"`
+	}
+	if json.Unmarshal(raw, &p) != nil || len(p.Questions) == 0 {
+		return nil
+	}
+	out := make([]core.InputQuestion, 0, len(p.Questions))
+	for i, q := range p.Questions {
+		var opts []core.InputOption
+		for _, rawOpt := range q.Options {
+			var s string
+			if json.Unmarshal(rawOpt, &s) == nil && strings.TrimSpace(s) != "" {
+				opts = append(opts, core.InputOption{ID: s, Label: s, Kind: "choice"})
+				continue
+			}
+			var obj struct {
+				ID          string `json:"id"`
+				Label       string `json:"label"`
+				Description string `json:"description"`
+			}
+			if json.Unmarshal(rawOpt, &obj) == nil && strings.TrimSpace(obj.Label) != "" {
+				id := obj.ID
+				if id == "" {
+					id = obj.Label
+				}
+				opts = append(opts, core.InputOption{ID: id, Label: obj.Label, Description: obj.Description, Kind: "choice"})
+			}
+		}
+		out = append(out, core.InputQuestion{
+			ID:          fmt.Sprintf("q%d", i+1),
+			Header:      strings.TrimSpace(q.Header),
+			Question:    strings.TrimSpace(q.Question),
+			Options:     opts,
+			MultiSelect: q.IsMultiSelect || q.MultiSelect || q.MultiSnake,
+			AllowText:   true,
+		})
+	}
+	return out
+}
+
+// parseAgyQuestionText parses the markdown bullet fallback that `agy acp` streams
+// when an ask_question tool pauses awaiting a text reply (e.g. "Question?\n- [1] Opt A\n- [2] Opt B").
+func parseAgyQuestionText(text string) []core.InputQuestion {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	var out []core.InputQuestion
+	var cur *core.InputQuestion
+
+	flush := func() {
+		if cur == nil {
+			return
+		}
+		cur.Question = strings.TrimSpace(cur.Question)
+		if cur.Question != "" || len(cur.Options) > 0 {
+			low := strings.ToLower(cur.Question)
+			if strings.Contains(low, "select all that apply") || strings.Contains(low, "multi-select") || strings.Contains(low, "multiple choices") {
+				cur.MultiSelect = true
+			}
+			cur.ID = fmt.Sprintf("q%d", len(out)+1)
+			cur.AllowText = true
+			out = append(out, *cur)
+		}
+		cur = nil
+	}
+
+	for _, rawLine := range lines {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" {
+			if cur != nil && len(cur.Options) > 0 {
+				flush()
+			}
+			continue
+		}
+		if optLabel, ok := parseNumberedQuestionOption(trimmed); ok {
+			if cur == nil {
+				cur = &core.InputQuestion{}
+			}
+			cur.Options = append(cur.Options, core.InputOption{
+				ID:    optLabel,
+				Label: optLabel,
+				Kind:  "choice",
+			})
+			continue
+		}
+		// Indented continuation of the previous option label.
+		if cur != nil && len(cur.Options) > 0 && (strings.HasPrefix(rawLine, "  ") || strings.HasPrefix(rawLine, "\t")) {
+			last := &cur.Options[len(cur.Options)-1]
+			last.Label = strings.TrimSpace(last.Label + " " + trimmed)
+			last.ID = last.Label
+			continue
+		}
+		// New question heading after a previous question's options.
+		if cur != nil && len(cur.Options) > 0 {
+			flush()
+		}
+		if cur == nil {
+			cur = &core.InputQuestion{Question: trimmed}
+		} else if cur.Question == "" {
+			cur.Question = trimmed
+		} else {
+			cur.Question += "\n" + trimmed
+		}
+	}
+	flush()
+	return out
+}
+
+// parseNumberedQuestionOption matches agy ACP bullet options like "- [1] Label", "* [2] Label", or "[1] Label".
+func parseNumberedQuestionOption(trimmed string) (string, bool) {
+	s := trimmed
+	if strings.HasPrefix(s, "- ") || strings.HasPrefix(s, "* ") || strings.HasPrefix(s, "• ") {
+		s = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(s, "- "), "* "), "• "))
+	}
+	if !strings.HasPrefix(s, "[") {
+		return "", false
+	}
+	closeIdx := strings.IndexByte(s, ']')
+	if closeIdx <= 1 || closeIdx > 4 {
+		return "", false
+	}
+	for i := 1; i < closeIdx; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return "", false
+		}
+	}
+	label := strings.TrimSpace(s[closeIdx+1:])
+	if label == "" {
+		return "", false
+	}
+	return label, true
+}
+
+func formatAgyQuestionReply(qs []core.InputQuestion, decision core.InputDecision) string {
+	if len(qs) <= 1 {
+		if len(qs) == 1 {
+			if v := strings.TrimSpace(decision.Answers[qs[0].ID]); v != "" {
+				return v
+			}
+			if v := strings.TrimSpace(decision.Answers[qs[0].Question]); v != "" {
+				return v
+			}
+		}
+		if v := strings.TrimSpace(decision.Text); v != "" {
+			return v
+		}
+		return strings.TrimSpace(decision.OptionID)
+	}
+	var lines []string
+	for i, q := range qs {
+		ans := strings.TrimSpace(decision.Answers[q.ID])
+		if ans == "" {
+			ans = strings.TrimSpace(decision.Answers[q.Question])
+		}
+		if ans == "" && i == len(qs)-1 {
+			ans = strings.TrimSpace(decision.Text)
+		}
+		if ans != "" {
+			lines = append(lines, fmt.Sprintf("%d. %s", i+1, ans))
+		}
+	}
+	if len(lines) == 0 {
+		return strings.TrimSpace(decision.Text)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (a *AgyAdapter) onExit(err error) {
+	if err != nil && !a.closing.Load() {
+		a.emit(core.Event{Type: core.EventError, Error: err.Error()})
+	}
+	a.bus.Finish()
+}
+
+func (a *AgyAdapter) closeEvents() {
+	a.bus.Close()
+}
+
+func (a *AgyAdapter) Close() error {
+	a.closing.Store(true)
+	a.mu.Lock()
+	stdin := a.stdin
+	cmd := a.cmd
+	a.mu.Unlock()
+
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
+	a.closeEvents()
+	return nil
+}
+
+// ringBuffer keeps the last N bytes of subprocess stderr for error diagnostics.
+type ringBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf bytes.Buffer
+}
+
+func newRingBuffer(max int) *ringBuffer {
+	return &ringBuffer{max: max}
+}
+
+func (r *ringBuffer) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.buf.Write(p)
+	if r.buf.Len() > r.max {
+		b := r.buf.Bytes()
+		r.buf.Reset()
+		r.buf.Write(b[len(b)-r.max:])
+	}
+	return len(p), nil
+}
+
+func (r *ringBuffer) Reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.buf.Reset()
+}
+
+func (r *ringBuffer) Tail(n int) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := strings.TrimSpace(r.buf.String())
+	if len(s) > n {
+		return s[len(s)-n:]
+	}
+	return s
+}
+
+func summarizeRawJSON(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err == nil {
+		for _, k := range []string{"CommandLine", "command", "cmd", "Path", "file_path", "path"} {
+			if v, ok := m[k]; ok {
+				if s, ok := v.(string); ok && s != "" {
+					return s
+				}
+			}
+		}
+	}
+	s := strings.TrimSpace(string(raw))
+	if len(s) > 240 {
+		return s[:240] + "..."
+	}
+	return s
+}

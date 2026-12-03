@@ -1,0 +1,665 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/dexianta/dxh/internal/core"
+)
+
+// Store persists dxh tasks, attached harness runs, and normalized event history in SQLite.
+type Store struct {
+	db *sql.DB
+}
+
+// DefaultDBPath returns ~/.dxh/dxh.db.
+func DefaultDBPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".dxh", "dxh.db"), nil
+}
+
+// Open initializes or opens the SQLite database at path.
+func Open(path string) (*Store, error) {
+	if path != ":memory:" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, fmt.Errorf("create db dir: %w", err)
+		}
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// Single writer avoids SQLITE_BUSY under concurrent streaming goroutines.
+	db.SetMaxOpenConns(1)
+
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	if s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	stmts := []string{
+		`PRAGMA journal_mode = WAL;`,
+		`PRAGMA busy_timeout = 5000;`,
+		`PRAGMA foreign_keys = ON;`,
+		`CREATE TABLE IF NOT EXISTS tasks (
+			id TEXT PRIMARY KEY,
+			parent_task_id TEXT NOT NULL DEFAULT '',
+			name TEXT NOT NULL,
+			custom_name INTEGER NOT NULL DEFAULT 0,
+			cwd TEXT NOT NULL,
+			active_harness TEXT NOT NULL,
+			active_run_id TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			effort TEXT NOT NULL DEFAULT '',
+			permission_mode TEXT NOT NULL DEFAULT 'auto',
+			state TEXT NOT NULL DEFAULT 'idle',
+			attention_note TEXT NOT NULL DEFAULT '',
+			archived INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS runs (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			harness TEXT NOT NULL,
+			native_session_id TEXT NOT NULL DEFAULT '',
+			cwd TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_runs_task ON runs(task_id, updated_at DESC);`,
+		`CREATE TABLE IF NOT EXISTS events (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			run_id TEXT NOT NULL DEFAULT '',
+			harness TEXT NOT NULL DEFAULT '',
+			type TEXT NOT NULL,
+			payload TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_events_task_seq ON events(task_id, seq);`,
+		`CREATE TABLE IF NOT EXISTS session_meta (
+			session_key TEXT PRIMARY KEY,
+			last_seen_at INTEGER NOT NULL DEFAULT 0,
+			pinned INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE IF NOT EXISTS parked_items (
+			id TEXT PRIMARY KEY,
+			kind TEXT NOT NULL DEFAULT 'park',
+			title TEXT NOT NULL,
+			note TEXT NOT NULL DEFAULT '',
+			cwd TEXT NOT NULL DEFAULT '',
+			branch TEXT NOT NULL DEFAULT '',
+			source_harness TEXT NOT NULL DEFAULT '',
+			source_task_id TEXT NOT NULL DEFAULT '',
+			source_native_id TEXT NOT NULL DEFAULT '',
+			source_title TEXT NOT NULL DEFAULT '',
+			file_path TEXT NOT NULL DEFAULT '',
+			content TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_parked_updated ON parked_items(updated_at DESC);`,
+		`CREATE TABLE IF NOT EXISTS provider_usage (
+			harness TEXT PRIMARY KEY,
+			payload TEXT NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS provider_permissions (
+			harness TEXT PRIMARY KEY,
+			payload TEXT NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS session_drafts (
+			task_id TEXT PRIMARY KEY,
+			text TEXT NOT NULL DEFAULT '',
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS app_settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL DEFAULT '',
+			updated_at INTEGER NOT NULL
+		);`,
+	}
+	for _, stmt := range stmts {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate (%s): %w", stmt[:min(40, len(stmt))], err)
+		}
+	}
+	// Idempotent schema upgrades for pre-existing databases.
+	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'auto';`)
+	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN model TEXT NOT NULL DEFAULT '';`)
+	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN effort TEXT NOT NULL DEFAULT '';`)
+	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT '';`)
+	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN custom_name INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = s.db.Exec(`ALTER TABLE parked_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'park';`)
+	return nil
+}
+
+func (s *Store) CreateTask(t core.Task) error {
+	now := time.Now()
+	if t.CreatedAt.IsZero() {
+		t.CreatedAt = now
+	}
+	if t.UpdatedAt.IsZero() {
+		t.UpdatedAt = now
+	}
+	if t.State == "" {
+		t.State = core.StateIdle
+	}
+	if t.PermissionMode == "" {
+		t.PermissionMode = core.PermAuto
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO tasks (id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.ParentTaskID, t.Name, boolToInt(t.CustomName), t.Cwd, string(t.ActiveHarness), t.ActiveRunID, t.Model, t.Effort, string(t.PermissionMode), string(t.State),
+		t.AttentionNote, boolToInt(t.Archived), t.CreatedAt.UnixNano(), t.UpdatedAt.UnixNano(),
+	)
+	return err
+}
+
+func (s *Store) UpdateTask(t core.Task) error {
+	if t.UpdatedAt.IsZero() {
+		t.UpdatedAt = time.Now()
+	}
+	if t.PermissionMode == "" {
+		t.PermissionMode = core.PermAuto
+	}
+	_, err := s.db.Exec(
+		`UPDATE tasks
+		 SET parent_task_id = ?, name = ?, custom_name = ?, cwd = ?, active_harness = ?, active_run_id = ?, model = ?, effort = ?, permission_mode = ?, state = ?, attention_note = ?, archived = ?, updated_at = ?
+		 WHERE id = ?`,
+		t.ParentTaskID, t.Name, boolToInt(t.CustomName), t.Cwd, string(t.ActiveHarness), t.ActiveRunID, t.Model, t.Effort, string(t.PermissionMode), string(t.State),
+		t.AttentionNote, boolToInt(t.Archived), t.UpdatedAt.UnixNano(), t.ID,
+	)
+	return err
+}
+
+func (s *Store) GetTask(id string) (*core.Task, error) {
+	row := s.db.QueryRow(
+		`SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, created_at, updated_at
+		 FROM tasks WHERE id = ?`, id,
+	)
+	var t core.Task
+	var h, pm, st string
+	var customName, arch int
+	var cr, up int64
+	if err := row.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &st, &t.AttentionNote, &arch, &cr, &up); err != nil {
+		return nil, err
+	}
+	t.CustomName = customName != 0
+	t.ActiveHarness = core.Harness(h)
+	t.PermissionMode = parsePermMode(pm)
+	t.State = core.TaskState(st)
+	t.Archived = arch != 0
+	t.CreatedAt = time.Unix(0, cr)
+	t.UpdatedAt = time.Unix(0, up)
+	return &t, nil
+}
+
+func (s *Store) ListTasks(includeArchived bool) ([]core.Task, error) {
+	q := `SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, created_at, updated_at
+	      FROM tasks`
+	if !includeArchived {
+		q += ` WHERE archived = 0`
+	}
+	q += ` ORDER BY updated_at DESC`
+
+	rows, err := s.db.Query(q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []core.Task
+	for rows.Next() {
+		var t core.Task
+		var h, pm, st string
+		var customName, arch int
+		var cr, up int64
+		if err := rows.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &st, &t.AttentionNote, &arch, &cr, &up); err != nil {
+			return nil, err
+		}
+		t.CustomName = customName != 0
+		t.ActiveHarness = core.Harness(h)
+		t.PermissionMode = parsePermMode(pm)
+		t.State = core.TaskState(st)
+		t.Archived = arch != 0
+		t.CreatedAt = time.Unix(0, cr)
+		t.UpdatedAt = time.Unix(0, up)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func parsePermMode(s string) core.PermissionMode {
+	if s == string(core.PermAsk) {
+		return core.PermAsk
+	}
+	return core.PermAuto
+}
+
+func (s *Store) CreateRun(r core.Run) error {
+	now := time.Now()
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = now
+	}
+	if r.UpdatedAt.IsZero() {
+		r.UpdatedAt = now
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO runs (id, task_id, harness, native_session_id, cwd, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.TaskID, string(r.Harness), r.NativeSessionID, r.Cwd,
+		r.CreatedAt.UnixNano(), r.UpdatedAt.UnixNano(),
+	)
+	return err
+}
+
+func (s *Store) UpdateRunSessionID(runID, nativeSessionID string) error {
+	_, err := s.db.Exec(
+		`UPDATE runs SET native_session_id = ?, updated_at = ? WHERE id = ?`,
+		nativeSessionID, time.Now().UnixNano(), runID,
+	)
+	return err
+}
+
+func (s *Store) ListRunsForTask(taskID string) ([]core.Run, error) {
+	rows, err := s.db.Query(
+		`SELECT id, task_id, harness, native_session_id, cwd, created_at, updated_at
+		 FROM runs WHERE task_id = ? ORDER BY updated_at DESC`, taskID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []core.Run
+	for rows.Next() {
+		var r core.Run
+		var h string
+		var cr, up int64
+		if err := rows.Scan(&r.ID, &r.TaskID, &h, &r.NativeSessionID, &r.Cwd, &cr, &up); err != nil {
+			return nil, err
+		}
+		r.Harness = core.Harness(h)
+		r.CreatedAt = time.Unix(0, cr)
+		r.UpdatedAt = time.Unix(0, up)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AppendEvent(ev core.Event) (int64, error) {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now()
+	}
+	b, err := json.Marshal(ev)
+	if err != nil {
+		return 0, err
+	}
+	res, err := s.db.Exec(
+		`INSERT INTO events (task_id, run_id, harness, type, payload, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		ev.TaskID, ev.RunID, string(ev.Harness), string(ev.Type), string(b), ev.Timestamp.UnixNano(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) ClearEvents(taskID string) error {
+	_, err := s.db.Exec(`DELETE FROM events WHERE task_id = ?`, taskID)
+	return err
+}
+
+func (s *Store) ListEvents(taskID string, limit int) ([]core.Event, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := s.db.Query(
+		`SELECT seq, payload FROM (
+			SELECT seq, payload FROM events WHERE task_id = ? ORDER BY seq DESC LIMIT ?
+		 ) ORDER BY seq ASC`, taskID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []core.Event
+	for rows.Next() {
+		var seq int64
+		var payload string
+		if err := rows.Scan(&seq, &payload); err != nil {
+			return nil, err
+		}
+		var ev core.Event
+		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			continue
+		}
+		ev.Seq = seq
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ListSessionMeta loads all persisted inbox metadata (last seen & pin state) keyed by session_key.
+func (s *Store) ListSessionMeta() (map[string]core.SessionMeta, error) {
+	rows, err := s.db.Query(`SELECT session_key, last_seen_at, pinned FROM session_meta`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]core.SessionMeta)
+	for rows.Next() {
+		var key string
+		var seenNs int64
+		var pinned int
+		if err := rows.Scan(&key, &seenNs, &pinned); err != nil {
+			return nil, err
+		}
+		var seenAt time.Time
+		if seenNs > 0 {
+			seenAt = time.Unix(0, seenNs)
+		}
+		out[key] = core.SessionMeta{
+			Key:        key,
+			LastSeenAt: seenAt,
+			Pinned:     pinned != 0,
+		}
+	}
+	return out, rows.Err()
+}
+
+// UpsertSessionMeta persists inbox metadata for one session key.
+func (s *Store) UpsertSessionMeta(m core.SessionMeta) error {
+	if m.Key == "" {
+		return nil
+	}
+	var seenNs int64
+	if !m.LastSeenAt.IsZero() {
+		seenNs = m.LastSeenAt.UnixNano()
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO session_meta (session_key, last_seen_at, pinned)
+		 VALUES (?, ?, ?)
+		 ON CONFLICT(session_key) DO UPDATE SET last_seen_at = excluded.last_seen_at, pinned = excluded.pinned`,
+		m.Key, seenNs, boolToInt(m.Pinned),
+	)
+	return err
+}
+
+// SaveParkedItem inserts or updates a self-contained parked discussion brief or quick note.
+func (s *Store) SaveParkedItem(p core.ParkedItem) error {
+	now := time.Now()
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = now
+	}
+	if p.UpdatedAt.IsZero() {
+		p.UpdatedAt = now
+	}
+	if p.Kind == "" {
+		p.Kind = "park"
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO parked_items
+		 (id, kind, title, note, cwd, branch, source_harness, source_task_id, source_native_id, source_title, file_path, content, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET
+		   kind = excluded.kind,
+		   title = excluded.title,
+		   note = excluded.note,
+		   cwd = excluded.cwd,
+		   branch = excluded.branch,
+		   source_harness = excluded.source_harness,
+		   source_task_id = excluded.source_task_id,
+		   source_native_id = excluded.source_native_id,
+		   source_title = excluded.source_title,
+		   file_path = excluded.file_path,
+		   content = excluded.content,
+		   updated_at = excluded.updated_at`,
+		p.ID, p.Kind, p.Title, p.Note, p.Cwd, p.Branch, string(p.SourceHarness),
+		p.SourceTaskID, p.SourceNativeID, p.SourceTitle, p.FilePath, p.Content,
+		p.CreatedAt.UnixNano(), p.UpdatedAt.UnixNano(),
+	)
+	return err
+}
+
+// ListParkedItems returns all parked discussion briefs and notes ordered newest-first.
+func (s *Store) ListParkedItems() ([]core.ParkedItem, error) {
+	rows, err := s.db.Query(
+		`SELECT id, kind, title, note, cwd, branch, source_harness, source_task_id, source_native_id, source_title, file_path, content, created_at, updated_at
+		 FROM parked_items
+		 ORDER BY updated_at DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []core.ParkedItem
+	for rows.Next() {
+		var p core.ParkedItem
+		var harness string
+		var createdNs, updatedNs int64
+		if err := rows.Scan(
+			&p.ID, &p.Kind, &p.Title, &p.Note, &p.Cwd, &p.Branch, &harness,
+			&p.SourceTaskID, &p.SourceNativeID, &p.SourceTitle, &p.FilePath, &p.Content,
+			&createdNs, &updatedNs,
+		); err != nil {
+			return nil, err
+		}
+		if p.Kind == "" {
+			p.Kind = "park"
+		}
+		p.SourceHarness = core.Harness(harness)
+		p.CreatedAt = time.Unix(0, createdNs)
+		p.UpdatedAt = time.Unix(0, updatedNs)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// DeleteParkedItem removes a parked discussion brief by ID.
+func (s *Store) DeleteParkedItem(id string) error {
+	_, err := s.db.Exec(`DELETE FROM parked_items WHERE id = ?`, id)
+	return err
+}
+
+// SaveProviderUsage persists the latest live provider usage/rate-limit snapshot (e.g. captured from
+// Claude rate_limit_event or Codex account/rateLimits/updated) so it survives dxh restarts.
+func (s *Store) SaveProviderUsage(u core.ProviderUsage) error {
+	if u.Harness == "" {
+		return nil
+	}
+	if u.UpdatedAt.IsZero() {
+		u.UpdatedAt = time.Now()
+	}
+	raw, err := json.Marshal(u)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(
+		`INSERT INTO provider_usage (harness, payload, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(harness) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
+		string(u.Harness), string(raw), u.UpdatedAt.UnixNano(),
+	)
+	return err
+}
+
+// ListProviderUsage returns persisted live provider usage snapshots keyed by harness.
+func (s *Store) ListProviderUsage() (map[core.Harness]core.ProviderUsage, error) {
+	rows, err := s.db.Query(`SELECT harness, payload, updated_at FROM provider_usage`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[core.Harness]core.ProviderUsage)
+	for rows.Next() {
+		var h, payload string
+		var updatedNs int64
+		if err := rows.Scan(&h, &payload, &updatedNs); err != nil {
+			return nil, err
+		}
+		var u core.ProviderUsage
+		if err := json.Unmarshal([]byte(payload), &u); err != nil {
+			continue
+		}
+		if u.Harness == "" {
+			u.Harness = core.Harness(h)
+		}
+		if u.UpdatedAt.IsZero() && updatedNs > 0 {
+			u.UpdatedAt = time.Unix(0, updatedNs)
+		}
+		out[u.Harness] = u
+	}
+	return out, rows.Err()
+}
+
+// SaveProviderPermissions persists per-harness permission, sandbox, and safety guard settings.
+func (s *Store) SaveProviderPermissions(p core.ProviderPermissions) error {
+	if p.Harness == "" {
+		return nil
+	}
+	if p.UpdatedAt.IsZero() {
+		p.UpdatedAt = time.Now()
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(
+		`INSERT INTO provider_permissions (harness, payload, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(harness) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
+		string(p.Harness), string(raw), p.UpdatedAt.UnixNano(),
+	)
+	return err
+}
+
+// ListProviderPermissions returns persisted per-harness permission policies keyed by harness.
+func (s *Store) ListProviderPermissions() (map[core.Harness]core.ProviderPermissions, error) {
+	rows, err := s.db.Query(`SELECT harness, payload, updated_at FROM provider_permissions`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[core.Harness]core.ProviderPermissions)
+	for rows.Next() {
+		var h, payload string
+		var updatedNs int64
+		if err := rows.Scan(&h, &payload, &updatedNs); err != nil {
+			return nil, err
+		}
+		var p core.ProviderPermissions
+		if err := json.Unmarshal([]byte(payload), &p); err != nil {
+			continue
+		}
+		if p.Harness == "" {
+			p.Harness = core.Harness(h)
+		}
+		if p.UpdatedAt.IsZero() && updatedNs > 0 {
+			p.UpdatedAt = time.Unix(0, updatedNs)
+		}
+		out[p.Harness] = p
+	}
+	return out, rows.Err()
+}
+
+// SaveDraft persists (or deletes if empty) a per-session draft in SQLite.
+func (s *Store) SaveDraft(taskID, text string) error {
+	if taskID == "" {
+		return nil
+	}
+	if strings.TrimSpace(text) == "" {
+		_, err := s.db.Exec(`DELETE FROM session_drafts WHERE task_id = ?`, taskID)
+		return err
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO session_drafts (task_id, text, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(task_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at`,
+		taskID, text, time.Now().UnixNano(),
+	)
+	return err
+}
+
+// ListDrafts loads all saved per-session drafts keyed by task_id.
+func (s *Store) ListDrafts() (map[string]string, error) {
+	rows, err := s.db.Query(`SELECT task_id, text FROM session_drafts`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]string)
+	for rows.Next() {
+		var taskID, text string
+		if err := rows.Scan(&taskID, &text); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(text) != "" {
+			out[taskID] = text
+		}
+	}
+	return out, rows.Err()
+}
+
+// GetSetting returns a persisted global app setting value (empty string if unset).
+func (s *Store) GetSetting(key string) (string, error) {
+	if strings.TrimSpace(key) == "" {
+		return "", nil
+	}
+	var val string
+	err := s.db.QueryRow(`SELECT value FROM app_settings WHERE key = ?`, key).Scan(&val)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return val, err
+}
+
+// SetSetting persists a global app setting value in SQLite.
+func (s *Store) SetSetting(key, value string) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		key, value, time.Now().UnixNano(),
+	)
+	return err
+}

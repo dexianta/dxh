@@ -1,0 +1,198 @@
+# dxh — Dexian Harness
+
+[![CI](https://github.com/dexianta/dxh/actions/workflows/ci.yml/badge.svg)](https://github.com/dexianta/dxh/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/dexianta/dxh)](https://github.com/dexianta/dxh/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+**`dxh`** is a unified, prose-first terminal UI (TUI) and cross-harness session bridge for **`agy`** (Antigravity CLI), **`claude`** (Claude Code), and **`codex`** (OpenAI Codex CLI).
+
+Run and supervise multiple coding agents across projects from one calm terminal interface — with automatic session discovery, live streaming, mid-turn queuing & recovery, ephemeral `/btw` side questions, persistent per-session drafts, `/park` briefs, inline diffs, usage tracking, and agent-to-agent delegation over CLI or MCP.
+
+---
+
+## Highlights
+
+- **One Session Catalog for all 3 harnesses**: Auto-discovers existing `agy`, `claude`, and `codex` sessions, groups them by project folder tabs (with stable pinned tabs and live type-to-filter), and shows a zero-token live Peek pane.
+- **Prose-first Chat View**: Grouped tool bursts (`● Explored` / `● Edited`), clickable OSC 8 file/URL hyperlinks, inline Question & Permission drawers, top-right floating Sessions & Notes panel, and one-key `Ctrl+O` native CLI escape hatch.
+- **Resilient Turn & Queue Loop**: Lossless event bus, mid-turn prompt queueing (`Enter` to interrupt & send now, press again to force-restart a hung turn), transparent dead-pipe reconnect with session resume, and a background watchdog across all 3 harnesses.
+- **Zero-Interruption Productivity**:
+  - **`/btw`** — ask an ephemeral side question mid-turn without polluting chat history.
+  - **`/draft` (`Ctrl+S`)** — compose & persist per-session drafts without sending or queuing.
+  - **`/park` & `/note`** — shelf thread summaries as Markdown briefs and save folder-linked notes.
+  - **`/usage`**, **`/diff`**, **`/permission`**, **`/skills`**, **`/compact`**, **`/parallel`** (with optional git worktree isolation), and **`/switch`** (handoff across harnesses).
+- **Cross-Harness Delegation (`dxh` CLI + `dxh mcp`)**: Let an `agy`, `claude`, or `codex` session list, read, message, or spawn parallel sibling sessions on any other harness.
+- **Pure Go, single static binary**: Uses `modernc.org/sqlite` (zero CGO required).
+
+---
+
+## Prerequisites
+
+Install at least one of the supported agent CLIs and make sure it is available in your `PATH`:
+
+- **`agy`** (Antigravity CLI)
+- **`claude`** (Claude Code CLI)
+- **`codex`** (OpenAI Codex CLI)
+
+For building from source, you also need **Go 1.25+**.
+
+---
+
+## Installation
+
+### Option 1: Download a Prebuilt Binary (macOS & Linux)
+
+Download the latest archive for your OS/architecture from [GitHub Releases](https://github.com/dexianta/dxh/releases):
+
+```bash
+# Example: macOS Apple Silicon (replace VERSION and ARCH as needed)
+VERSION=0.1.0
+OS=darwin        # darwin or linux
+ARCH=arm64       # arm64 or amd64
+
+curl -fsSL "https://github.com/dexianta/dxh/releases/download/v${VERSION}/dxh_${VERSION}_${OS}_${ARCH}.tar.gz" \
+  | tar -xz -C /tmp
+
+mkdir -p ~/.local/bin
+mv /tmp/dxh ~/.local/bin/dxh
+chmod +x ~/.local/bin/dxh
+dxh version
+```
+
+Make sure `~/.local/bin` is in your `PATH` (or install to `/usr/local/bin/dxh`).
+
+### Option 2: `go install`
+
+```bash
+go install github.com/dexianta/dxh/cmd/dxh@v0.1.0
+```
+
+### Option 3: Build from Source
+
+```bash
+git clone https://github.com/dexianta/dxh.git
+cd dxh
+make install    # builds and installs to ~/.local/bin/dxh
+```
+
+Or run directly in the repo:
+
+```bash
+go build -o ./dxh ./cmd/dxh
+./dxh
+```
+
+### Install the Bundled Agent Skill (Recommended)
+
+`dxh` ships with a built-in agent skill teaching `agy`, `claude`, and `codex` how to use `dxh` shortcuts and cross-harness delegation commands (`dxh sessions`, `dxh read`, `dxh send`, `dxh spawn`):
+
+```bash
+dxh skill install                  # Installs to ~/.agents, ~/.claude, and ~/.codex skill dirs
+dxh skill path                     # Verify install status across harnesses
+```
+
+### Updating `dxh`
+
+```bash
+dxh update                         # Download latest GitHub Release, verify SHA-256, replace binary
+dxh update --check                 # Check for a newer release without installing
+dxh update --version v0.2.0        # Install a specific release tag
+```
+
+If you previously installed the bundled agent skill (non-symlink), `dxh update` automatically refreshes those copies from the newly installed binary.
+
+---
+
+## Quick Start
+
+Launch the interactive TUI:
+
+```bash
+dxh
+```
+
+### Essential Shortcuts
+
+| Context | Shortcut | Action |
+| :--- | :--- | :--- |
+| **Catalog** | `↑`/`↓` or `j`/`k`, `Enter` | Navigate and open a session |
+| | `Tab` / `←` / `t` | Focus top folder bar (type to fuzzy-filter, `*` or `Shift+P` to pin) |
+| | `0`–`3` / `g` / `v` / `/` | Filter harness / cycle grouping / toggle Peek / search all sessions |
+| | `n` / `f` / `s` / `x` | New session / parallel child / switch harness / kill session |
+| | `Space` / `*` / `Alt+P` / `?` | Mark seen / pin session / Parked & Notes / help overlay |
+| **Chat** | `Esc` or `←` (empty) | Return to Session Catalog (or dismiss `/btw` card) |
+| | `Ctrl+\` or `→` (empty) | Toggle / focus top-right floating Sessions & Notes panel |
+| | `Alt+↑`/`Alt+↓` or `Alt+1..9` | Switch directly between sessions |
+| | `Ctrl+A` / `Alt+A` | Jump to next session needing attention |
+| | `Enter` (empty) / `Alt+S` | Interrupt turn & send queued message (press again to force-restart) |
+| | `Ctrl+S` | Quick-save composer text as draft, or toggle Draft Mode |
+| | `Alt+Enter` / `Ctrl+J` | Insert newline in composer |
+| | `Ctrl+V` / `Ctrl+X` | Paste clipboard screenshot / clear attachments, queue, or draft |
+| | `Ctrl+O` | Pop out to native `agy`/`claude`/`codex` CLI (auto-syncs on return) |
+| | `Ctrl+Y` / `Ctrl+T` / `Ctrl+R` | Toggle `auto`/`ask` permissions / full thinking / reload history |
+| | `Ctrl+C` / `Ctrl+Q` | Cancel running turn (press again to force-stop) / quit `dxh` |
+
+### Key Slash Commands (in Chat)
+
+Type `/` at the start of the composer to browse and autocomplete:
+
+- `/btw <question>` — non-blocking ephemeral side question (zero chat history pollution)
+- `/draft [text|edit|send|clear|mode]` — toggle Draft Mode or manage persistent per-session drafts
+- `/park [topic]` / `/note [text]` — summarize & shelf thread briefs or save quick folder notes
+- `/new` / `/parallel` / `/switch` — create sessions, spawn parallel children (with optional git worktrees), or hand off across harnesses
+- `/model` / `/permission` / `/usage` / `/skills` / `/theme` — switch model & effort, configure permissions & side-effect guard, check 5h/weekly limits, browse discovered skills, or switch color themes with live preview
+- `/diff` / `/compact` / `/copy` / `/find` / `/notify` — inline git diff, context compaction, clipboard copy, chat search, and desktop notifications
+
+---
+
+## Cross-Harness Delegation (CLI & MCP)
+
+While `dxh` is running, it serves a local Unix socket bridge (`~/.dxh/bridge.sock`) and automatically injects `DXH_TASK_ID`, `DXH_SESSION_NAME`, and `DXH_BRIDGE_SOCK` into managed sessions.
+
+```bash
+dxh sessions [--json]                                  # List live sessions
+dxh read <session> --limit 20                          # Read recent turns from another session
+dxh send <session> "Review git diff for edge cases"    # Message another session (waits by default)
+dxh spawn codex "Write table-driven tests" --wait      # Spawn a parallel child session on another harness
+```
+
+You can also expose the same bridge over MCP stdio for sandboxed environments:
+
+```bash
+dxh mcp
+```
+
+---
+
+## tmux Integration
+
+Add live attention badges (`▲1 ●2`) to your tmux status bar:
+
+```tmux
+set -g status-right '#(dxh status) | %H:%M'
+set -g allow-passthrough on   # Enables clickable link hover cursors (OSC 22)
+```
+
+---
+
+## Local Data Files
+
+All state is stored locally under `~/.dxh/`:
+
+- `~/.dxh/dxh.db` — SQLite database for tasks, normalized timeline events, drafts, parked briefs, notes, and pinned tabs.
+- `~/.dxh/bridge.sock` — Local Unix domain socket for the bridge CLI & MCP server while `dxh` is running.
+- `~/.dxh/status.txt` — Live one-line attention summary read by `dxh status`.
+- `~/.dxh/attachments/` — Pasted/attached images saved for multimodal prompts.
+
+---
+
+## Development
+
+```bash
+make vet      # go vet ./...
+make test     # go test -race -count=1 ./...
+make build    # builds ./dxh
+```
+
+## License
+
+[MIT](LICENSE)

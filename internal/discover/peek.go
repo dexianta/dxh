@@ -1,0 +1,437 @@
+package discover
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/dexianta/dxh/internal/core"
+)
+
+// PeekData holds zero-token live context extracted from a session's native transcript
+// for the Catalog's right-side Live Peek pane and 1-line inbox summary.
+type PeekData struct {
+	Model            string
+	Effort           string
+	Steps            []core.StepItem
+	Subagents        []core.SubagentInfo
+	RunningSubagents int
+	LastUser         string
+	LastAssistant    string
+	NeedsReply       bool
+	Summary          string
+	UpdatedAt        time.Time
+}
+
+// FormatSubagentsOneLine builds a crisp 1-line summary of active subagents, e.g.
+// "2 subagents · #4 Phase A (edit_file), #5a UNFPA (run_command)".
+func FormatSubagentsOneLine(subs []core.SubagentInfo) (int, string) {
+	var running []core.SubagentInfo
+	for _, s := range subs {
+		if s.Status == "running" {
+			running = append(running, s)
+		}
+	}
+	if len(running) == 0 {
+		return 0, ""
+	}
+	noun := "subagents"
+	if len(running) == 1 {
+		noun = "subagent"
+	}
+	var parts []string
+	for i, s := range running {
+		if i >= 2 {
+			parts = append(parts, fmt.Sprintf("+%d more", len(running)-2))
+			break
+		}
+		item := compactOneLine(s.Role, 22)
+		if act := strings.TrimSpace(s.Activity); act != "" && act != "working…" {
+			// Take just the leading tool/verb for compactness.
+			fields := strings.Fields(act)
+			if len(fields) > 0 {
+				item += " (" + compactOneLine(fields[0], 16) + ")"
+			}
+		}
+		parts = append(parts, item)
+	}
+	return len(running), fmt.Sprintf("%d %s · %s", len(running), noun, strings.Join(parts, ", "))
+}
+
+// DetectNeedsReply reports true when the assistant's latest message clearly ends by asking
+// the user a question (e.g. "Want me to implement per-page or per-Supertable?").
+func DetectNeedsReply(lastAssistant string) bool {
+	s := strings.TrimSpace(lastAssistant)
+	if s == "" {
+		return false
+	}
+	lines := strings.Split(s, "\n")
+	inCode := false
+	var lastNonEmpty string
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if strings.HasPrefix(t, "```") {
+			inCode = !inCode
+			continue
+		}
+		if inCode || t == "" {
+			continue
+		}
+		lastNonEmpty = t
+	}
+	if lastNonEmpty == "" {
+		return false
+	}
+	cleaned := strings.TrimRight(lastNonEmpty, ` )"'*_`+"`")
+	return strings.HasSuffix(cleaned, "?") || strings.HasSuffix(cleaned, "？")
+}
+
+// ExtractQuestionOrTakeaway returns a compact, human-readable 1-line summary from an
+// assistant message (preferring the trailing question when the agent is asking for a decision).
+func ExtractQuestionOrTakeaway(lastAssistant string) string {
+	s := strings.TrimSpace(lastAssistant)
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	inCode := false
+	var proseLines []string
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if strings.HasPrefix(t, "```") {
+			inCode = !inCode
+			continue
+		}
+		if inCode || t == "" || strings.HasPrefix(t, "---") || strings.HasPrefix(t, "|") {
+			continue
+		}
+		t = strings.TrimLeft(t, "#*-•> ")
+		t = stripMarkdownLinks(t)
+		t = strings.ReplaceAll(t, "**", "")
+		t = strings.ReplaceAll(t, "~~", "")
+		t = strings.ReplaceAll(t, "`", "")
+		t = strings.TrimSpace(t)
+		if t != "" {
+			proseLines = append(proseLines, t)
+		}
+	}
+	if len(proseLines) == 0 {
+		return ""
+	}
+	// If the final line asks a question, surface that question directly!
+	last := proseLines[len(proseLines)-1]
+	cleanedLast := strings.TrimRight(last, ` )"'*_`)
+	if strings.HasSuffix(cleanedLast, "?") || strings.HasSuffix(cleanedLast, "？") {
+		// Trim to the last sentence if the paragraph has multiple sentences before the question.
+		if idx := strings.LastIndex(last[:max(0, len(last)-2)], ". "); idx >= 0 && idx+2 < len(last) {
+			last = strings.TrimSpace(last[idx+2:])
+		}
+		return compactOneLine(last, 96)
+	}
+	// Otherwise prefer the opening takeaway line (skipping filler like "Done —" is fine, keep concise).
+	return compactOneLine(proseLines[0], 96)
+}
+
+func stripMarkdownLinks(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] == '[' {
+			closeB := strings.IndexByte(s[i+1:], ']')
+			if closeB >= 0 && i+1+closeB+1 < len(s) && s[i+1+closeB+1] == '(' {
+				closeP := strings.IndexByte(s[i+1+closeB+2:], ')')
+				if closeP >= 0 {
+					b.WriteString(s[i+1 : i+1+closeB])
+					i = i + 1 + closeB + 2 + closeP + 1
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+// BuildOneLineSummary computes a zero-token 1-line status summary from live steps, subagents, and last assistant reply.
+func BuildOneLineSummary(steps []core.StepItem, subagents []core.SubagentInfo, lastAssistant string, isRunning bool) string {
+	if runningSubs, subLine := FormatSubagentsOneLine(subagents); runningSubs > 0 {
+		return subLine
+	}
+	if isRunning && len(steps) > 0 {
+		done := 0
+		activeTitle := ""
+		for _, sp := range steps {
+			if sp.Status == "done" {
+				done++
+			} else if sp.Status == "in_progress" && activeTitle == "" {
+				activeTitle = sp.Title
+			}
+		}
+		if activeTitle != "" {
+			return compactOneLine(fmt.Sprintf("%d/%d · %s", done, len(steps), activeTitle), 96)
+		}
+	}
+	return ExtractQuestionOrTakeaway(lastAssistant)
+}
+
+// QuickTailPeek reads only the tail 64KB of a native transcript file to extract
+// the latest assistant takeaway, active steps, model, and whether it is waiting on a reply.
+func QuickTailPeek(h core.Harness, path string) PeekData {
+	if path == "" {
+		return PeekData{}
+	}
+	var out PeekData
+	if st, err := os.Stat(path); err == nil {
+		out.UpdatedAt = st.ModTime()
+	}
+	lines := readTailLines(path, 65536, 40)
+	if len(lines) == 0 {
+		return out
+	}
+
+	switch h {
+	case core.HarnessAgy:
+		for _, ln := range lines {
+			var row struct {
+				Type      string `json:"type"`
+				Model     string `json:"model"`
+				Content   string `json:"content"`
+				ToolCalls []struct {
+					Name string          `json:"name"`
+					Args json.RawMessage `json:"args"`
+				} `json:"tool_calls"`
+			}
+			if json.Unmarshal(ln, &row) != nil {
+				continue
+			}
+			switch row.Type {
+			case "USER_INPUT":
+				if txt := CleanUserPrompt(row.Content); txt != "" {
+					out.LastUser = txt
+					out.Steps = nil
+				}
+			case "PLANNER_RESPONSE":
+				if strings.TrimSpace(row.Model) != "" {
+					out.Model = strings.TrimSpace(row.Model)
+				}
+				for _, tc := range row.ToolCalls {
+					if tc.Name == "update_steps" {
+						if steps := ParseStepsFromArgs(tc.Args); len(steps) > 0 {
+							out.Steps = steps
+						}
+					}
+				}
+				if txt := strings.TrimSpace(row.Content); txt != "" {
+					out.LastAssistant = txt
+				}
+			}
+		}
+
+	case core.HarnessClaude:
+		for _, ln := range lines {
+			var row struct {
+				Type        string          `json:"type"`
+				IsMeta      bool            `json:"isMeta"`
+				IsSidechain bool            `json:"isSidechain"`
+				Message     json.RawMessage `json:"message"`
+			}
+			if json.Unmarshal(ln, &row) != nil || row.IsMeta || row.IsSidechain {
+				continue
+			}
+			switch row.Type {
+			case "user":
+				if txt := CleanUserPrompt(extractClaudeMessageText(row.Message)); txt != "" {
+					out.LastUser = txt
+					out.Steps = nil
+				}
+			case "assistant":
+				var msg struct {
+					Model   string `json:"model"`
+					Content []struct {
+						Type  string          `json:"type"`
+						Text  string          `json:"text"`
+						Name  string          `json:"name"`
+						Input json.RawMessage `json:"input"`
+					} `json:"content"`
+				}
+				if json.Unmarshal(row.Message, &msg) == nil {
+					if strings.TrimSpace(msg.Model) != "" {
+						out.Model = strings.TrimSpace(msg.Model)
+					}
+					var parts []string
+					for _, b := range msg.Content {
+						if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+							parts = append(parts, strings.TrimSpace(b.Text))
+						} else if b.Type == "tool_use" && b.Name == "TodoWrite" {
+							if steps := ParseStepsFromArgs(b.Input); len(steps) > 0 {
+								out.Steps = steps
+							}
+						}
+					}
+					if len(parts) > 0 {
+						out.LastAssistant = strings.Join(parts, "\n")
+					}
+				}
+			}
+		}
+	}
+
+	out.NeedsReply = DetectNeedsReply(out.LastAssistant)
+	out.Summary = BuildOneLineSummary(out.Steps, out.Subagents, out.LastAssistant, false)
+	return out
+}
+
+// PeekSession loads full PeekData for the highlighted session in the Catalog's right-side Peek pane.
+func PeekSession(ctx context.Context, s Session) PeekData {
+	tr := s.Transcript
+	if tr == "" && s.SessionID != "" {
+		tr = LocateTranscript(s.Harness, s.SessionID)
+	}
+
+	var out PeekData
+	if tr != "" && (s.Harness == core.HarnessAgy || s.Harness == core.HarnessClaude) {
+		out = QuickTailPeek(s.Harness, tr)
+		if s.Harness == core.HarnessAgy {
+			out.Subagents = DiscoverAgySubagents(tr)
+			out.RunningSubagents, _ = FormatSubagentsOneLine(out.Subagents)
+		}
+		// If tail 64KB didn't include LastUser (e.g. a long tool burst), do a bounded hydrate fallback.
+		if out.LastUser == "" && out.LastAssistant == "" {
+			hist := HydrateHistory(ctx, Session{Harness: s.Harness, SessionID: s.SessionID, Cwd: s.Cwd, Transcript: tr}, 24)
+			fillPeekFromHistory(&out, hist)
+		}
+	} else if s.SessionID != "" {
+		hist := HydrateHistory(ctx, s, 24)
+		fillPeekFromHistory(&out, hist)
+	}
+
+	if out.Model == "" {
+		out.Model = s.Model
+	}
+	if out.Effort == "" {
+		out.Effort = s.Effort
+	}
+	isRunning := s.Status == "running" || out.RunningSubagents > 0
+	out.NeedsReply = !isRunning && DetectNeedsReply(out.LastAssistant)
+	out.Summary = BuildOneLineSummary(out.Steps, out.Subagents, out.LastAssistant, isRunning)
+	return out
+}
+
+func fillPeekFromHistory(out *PeekData, hist []HistoryMessage) {
+	for _, h := range hist {
+		switch h.Role {
+		case "user":
+			if txt := CleanUserPrompt(h.Text); txt != "" {
+				out.LastUser = txt
+				out.Steps = nil
+			}
+		case "assistant":
+			if txt := strings.TrimSpace(h.Text); txt != "" {
+				out.LastAssistant = txt
+			}
+		case "plan":
+			if len(h.Steps) > 0 {
+				out.Steps = h.Steps
+			}
+		}
+	}
+}
+
+// RefreshSessionsFromDisk cheaply re-probes on-disk transcripts (os.Stat + tail read, zero
+// subprocesses) for recent or active discovered sessions so the Catalog cockpit updates live
+// when native agy/claude sessions or their child subagents progress, finish, or ask questions.
+func RefreshSessionsFromDisk(sessions []Session) ([]Session, bool) {
+	if len(sessions) == 0 {
+		return sessions, false
+	}
+	out := make([]Session, len(sessions))
+	copy(out, sessions)
+	changed := false
+	now := time.Now()
+
+	for i := range out {
+		s := &out[i]
+		if s.Harness != core.HarnessAgy && s.Harness != core.HarnessClaude {
+			continue
+		}
+		tr := s.Transcript
+		if tr == "" && s.SessionID != "" {
+			tr = LocateTranscript(s.Harness, s.SessionID)
+			s.Transcript = tr
+		}
+		if tr == "" {
+			continue
+		}
+		// Only poll sessions active/recent (<= 48h) so older transcripts incur zero I/O.
+		if s.Status != "running" && s.RunningSubagents == 0 && !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) > 48*time.Hour {
+			continue
+		}
+		st, err := os.Stat(tr)
+		if err != nil {
+			continue
+		}
+		fileNewer := st.ModTime().After(s.UpdatedAt.Add(500 * time.Millisecond))
+		needCheck := fileNewer || s.Status == "running" || s.RunningSubagents > 0
+		if !needCheck {
+			continue
+		}
+
+		prevStatus := s.Status
+		prevSubs := s.RunningSubagents
+		prevSummary := s.Summary
+		prevNeedsReply := s.NeedsReply
+		prevUpdated := s.UpdatedAt
+
+		newStatus := "idle"
+		var bgNote string
+		if active, actNote := ProbeTranscriptActivity(s.Harness, tr); active {
+			newStatus = "running"
+			if strings.HasPrefix(actNote, "Bg · ") {
+				bgNote = actNote
+			}
+		}
+		peek := QuickTailPeek(s.Harness, tr)
+		if peek.Model != "" {
+			s.Model = peek.Model
+		}
+		if s.Harness == core.HarnessAgy {
+			if lastMsg := lastAgyMessageTime(tr); lastMsg.After(s.UpdatedAt) {
+				s.UpdatedAt = lastMsg
+			}
+			subs := DiscoverAgySubagents(tr)
+			s.Subagents = subs
+			if n, subLine := FormatSubagentsOneLine(subs); n > 0 {
+				s.RunningSubagents = n
+				newStatus = "running"
+				s.Summary = subLine
+				for _, sa := range subs {
+					if sa.Status == "running" && sa.UpdatedAt.After(s.UpdatedAt) {
+						s.UpdatedAt = sa.UpdatedAt
+					}
+				}
+			} else {
+				s.RunningSubagents = 0
+				if bgNote != "" {
+					s.Summary = bgNote
+				} else {
+					s.Summary = BuildOneLineSummary(peek.Steps, subs, peek.LastAssistant, newStatus == "running")
+				}
+			}
+		} else {
+			if fileNewer && st.ModTime().After(s.UpdatedAt) {
+				s.UpdatedAt = st.ModTime()
+			}
+			s.Summary = BuildOneLineSummary(peek.Steps, nil, peek.LastAssistant, newStatus == "running")
+		}
+		s.Status = newStatus
+		s.NeedsReply = newStatus == "idle" && peek.NeedsReply
+
+		if s.Status != prevStatus || s.RunningSubagents != prevSubs || s.Summary != prevSummary || s.NeedsReply != prevNeedsReply || !s.UpdatedAt.Equal(prevUpdated) {
+			changed = true
+		}
+	}
+	return out, changed
+}

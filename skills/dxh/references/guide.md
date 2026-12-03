@@ -1,0 +1,111 @@
+# dxh Detailed Feature & Troubleshooting Guide
+
+This reference supplements [SKILL.md](../SKILL.md) with deeper behavior details for answering user questions about `dxh`.
+
+## 1. Ephemeral `/btw` Side Questions
+
+`/btw <question>` lets you ask a quick side question about your current session across **`agy`**, **`codex`**, and **`claude`** without polluting the main conversation or interrupting an in-flight turn:
+
+- **Non-blocking**: Works even while the main agent is actively running (`StateRunning`) or waiting for input (`StateNeedsInput`). It never queues behind or cancels the live turn.
+- **Session-aware**: Automatically passes a bounded snapshot of the current session (folder, harness, state, and recent messages/tool summaries) into the side prompt.
+- **Zero history pollution**:
+  - `agy`: runs `agy --output-format json --disable-slash-commands --effort low --print <prompt>` and immediately cleans up the temporary conversation via `agy conversations clean -y <id>`.
+  - `claude`: runs `claude -p --no-session-persistence --output-format text --tools "" --effort low`.
+  - `codex`: runs `codex exec --ephemeral --skip-git-repo-check -s read-only -o <tmpfile>`.
+- **Drawer controls**:
+  - `/btw` (no args): toggle visibility of the last side answer for the current session.
+  - `/btw copy`: copy the `/btw` answer to the OS clipboard.
+  - `/btw close` or `Esc`: dismiss the purple `◈ /btw` card without leaving Chat view.
+  - `Ctrl+↑`/`Ctrl+↓` or mouse wheel over the `/btw` card: scroll long answers.
+
+## 2. Folder Tabs, Pinning, and Type-to-Filter
+
+In the Session Catalog, project folders appear along the top bar:
+
+- **Stable Pinned Order**: Pinned folders (`★`) always stay leftmost in the exact order you pinned them (stored in SQLite `session_meta` as `folder:<cwd>`), so background activity in other projects never shifts your pinned tabs. Unpinned folders follow sorted deterministically by latest activity → session count → path.
+- **Pin / Unpin**: Press `Shift+P` from anywhere in Catalog, press `*` while focused on the folder bar, or right-click any folder tab.
+- **Type-to-Filter**: Focus the folder bar (`←`, `t`, or `↑` at the top of the list) and start typing any characters. Matches rank by **label prefix → label substring → path substring → fuzzy subsequence** (e.g., `as` → `api-server`, `dx` → `dxh`). Use `←`/`→` to cycle within matches, `Enter`/`↓` to jump into sessions, and `Esc` to clear the filter.
+
+## 3. Permissions, Sandbox & Side-Effect Guard
+
+Use `/permission` (or `Ctrl+Y` for quick `auto`/`ask` toggle):
+
+- **Auto mode (`auto`)**: Automatically approves routine read/coding tool calls while still pausing with a **`Side-effect guard`** confirmation prompt before risky external actions (sending emails, deleting records, submitting forms, force-pushing, etc.).
+- **Ask mode (`ask`)**: Prompts `[y] Allow once / [a] Allow always / [n] Deny` before every tool call.
+- Per-provider permission/sandbox defaults can be tuned in `/permission`.
+
+## 4. Draft Mode & Persistent Session Drafts
+
+When you want to compose and hold a thought for a specific session without queuing or auto-sending it:
+
+- **Toggle Draft Mode (`Ctrl+S` on empty composer or `/draft`)**: The composer switches to amber `✎ DRAFT › `. Pressing `Enter` saves the text as that session's persistent draft in `~/.dxh/dxh.db` (never sending or queuing), and `Esc` saves any typed text and exits Draft Mode.
+- **Quick-save anytime**: Press `Ctrl+S` while typing, or run `/draft <text>`, to stash the text onto the session's `✎ Draft:` bar right above the composer.
+- **Per-session isolation**: Switching sessions automatically preserves each session's in-progress composer text and draft state separately. Sessions with a saved draft show an amber `✎ Draft:` preview in both the Catalog and the top-right floating Sessions panel.
+- **Review & Send**: Click the `✎ Draft:` bar, run `/draft` (or `/draft edit`), or press `Backspace` on an empty composer to load the draft back for review/editing; press `Alt+S` (on empty composer) or `/draft send` to send it; press `Ctrl+X` or `/draft clear` to discard it.
+
+## 5. Queued Prompts, Mid-Turn Control & Auto-Recovery
+
+When an agent is mid-turn on sequential-turn harnesses (`agy` over ACP v1 and `claude` over stream-json; `codex` steers natively via `turn/steer`):
+
+- Typing and pressing `Enter` queues your follow-up cleanly (`⏳ Queued (N): …`) and flushes it automatically as soon as the current turn completes.
+- Press `Enter` on an **empty composer** (or `Alt+S`) to interrupt the current turn and send the queued message immediately. If the subprocess ignores cancel, pressing `Enter` again after 1.5s force-restarts the subprocess and dispatches the queued message on a fresh resumed session (a background watchdog also auto-escalates after 8s and auto-drains any stranded idle queue).
+- Press `Backspace` on an empty composer to pull the last queued message back into the composer for editing.
+- Press `Ctrl+X` to clear queued messages (or clear attached images if any are attached).
+- **Transparent dead-pipe reconnect**: Across `agy`, `claude`, and `codex`, if a warm idle subprocess pipe dies between turns, `dxh` closes it, resumes the same native session ID, and retries delivery automatically.
+
+## 6. Native CLI Escape Hatch (`Ctrl+O` / `/native`)
+
+Press `Ctrl+O` (or run `/native`) from Chat or Catalog to temporarily detach `dxh`'s adapter and drop straight into the native `agy`, `codex`, or `claude` interactive CLI for the exact same session:
+
+- `dxh` cleanly cancels/detaches the live adapter before handing over the terminal.
+- When you exit the native CLI, `dxh` automatically restores terminal mouse tracking (`EnableMouseAllMotion`) and syncs any new turns from the native transcript store back into `dxh`.
+
+## 7. Parked Briefs (`/park`) & Quick Notes (`/note`)
+
+- **`/park <topic>`**: When idle, asks the agent to summarize the current thread into a self-contained Markdown brief (stored in `~/.dxh/dxh.db` and browsable via `dxh parked` or the `❖ Notes & Parked` tab / `Alt+P`). When busy or empty, creates a quick parked item immediately without interrupting.
+- **`/note <text>`**: Instantly saves a folder-linked note (visible in the top-right floating panel's Parked & Notes section and in Catalog).
+- **Picking up**: Selecting a parked item lets you inject its brief into your active chat or delegate it to a new agent session.
+
+## 8. Links, Images, and Copy/Find
+
+- **Clickable links**: Markdown links (`[file.go](file:///...)`, `https://...`, image paths) emit OSC 8 hyperlinks. Hovering highlights the link and switches the terminal pointer to a hand cursor (OSC 22 with tmux DCS passthrough when `$TMUX` is set); single-clicking opens the target.
+- **Images**: Press `Ctrl+V` to paste a screenshot from clipboard (macOS `pngpaste`/`osascript`, Linux `wl-paste`/`xclip`) or drag-and-drop an image file path into the composer.
+- **Copy & Find**: `/copy` copies the last assistant reply, `/copy code` copies the last fenced code block, `/copy 2` copies code block `#2`; `/find <query>` highlights and jumps between matches in the conversation.
+
+## 9. Cross-Harness Delegation Patterns
+
+1. **Synchronous second opinion**:
+   ```bash
+   dxh spawn codex "Review uncommitted git diff for bugs, races, and missing tests." --name diff-review --wait
+   ```
+2. **Parallel fan-out, then collect**:
+   ```bash
+   dxh spawn codex "Write unit tests for pkg/a" --name tests-a
+   dxh spawn claude "Write unit tests for pkg/b" --name tests-b
+   dxh sessions
+   dxh read tests-a --limit 10
+   dxh read tests-b --limit 10
+   ```
+3. **Follow up on a peer session**:
+   ```bash
+   dxh send tests-a "Also cover empty input edge cases."
+   ```
+
+## 10. Installing / Updating the `dxh` Skill
+
+The skill is bundled directly inside the `dxh` binary:
+
+```bash
+dxh skill install                  # Install to ~/.agents/skills/dxh, ~/.claude/skills/dxh, ~/.codex/skills/dxh
+dxh skill install --target claude  # Install for a single harness target
+dxh skill path                     # Show installation status across harness skill dirs
+dxh skill show                     # Print bundled SKILL.md
+```
+
+## 11. Troubleshooting
+
+- **`cannot reach running dxh bridge`**: The `dxh` TUI isn't currently running, so `~/.dxh/bridge.sock` isn't listening. Start `dxh` first.
+- **`operation not permitted` on `~/.dxh/bridge.sock`**: The harness shell sandbox blocks Unix sockets outside the workspace. Re-run outside the sandbox or register `dxh mcp` as an MCP server.
+- **Link hover pointer cursor doesn't change inside tmux**: Ensure `set -g allow-passthrough on` is enabled in `~/.tmux.conf` (and your terminal supports OSC 22, e.g. iTerm2, Ghostty, Kitty, WezTerm).
+- **Hung turn or stuck interrupt**: Press `Ctrl+C` (or `Enter` on a queued message) a second time after 1.5s to force-restart the hung subprocess cleanly; the background watchdog also auto-escalates unresponsive cancels/interrupts after 8s.
+- **Silent or dropped turn**: If a harness exits mid-turn or finishes with zero output, `dxh` inserts a clear system note in the timeline (`Agent finished with no response (…)` or `Agent process exited before finishing the turn.`) — send your prompt again or run `/history` to resync.

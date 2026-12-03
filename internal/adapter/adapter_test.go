@@ -1,0 +1,1097 @@
+package adapter
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dexianta/dxh/internal/core"
+)
+
+// writeMockScript creates an executable python3 script simulating a headless harness.
+func writeMockScript(t *testing.T, name, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(p, []byte("#!/usr/bin/env python3\n"+body), 0o755); err != nil {
+		t.Fatalf("write mock script: %v", err)
+	}
+	return p
+}
+
+func TestAgyAdapterProtocol(t *testing.T) {
+	mock := writeMockScript(t, "mock-agy", `
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+    elif m == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "agy-sess-42"}})
+    elif m == "session/prompt":
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "agy-sess-42",
+            "update": {"sessionUpdate": "tool_call", "toolCallId": "tc1", "title": "go test", "kind": "run_command", "status": "in_progress"}
+        }})
+        send({"jsonrpc": "2.0", "id": "perm-1", "method": "session/request_permission", "params": {
+            "sessionId": "agy-sess-42",
+            "toolCall": {"toolCallId": "tc1", "title": "Run go test", "kind": "run_command", "rawInput": {"CommandLine": "go test ./..."}},
+            "options": [
+                {"optionId": "opt-once", "name": "Allow once", "kind": "allow_once"},
+                {"optionId": "opt-deny", "name": "Reject", "kind": "reject_once"}
+            ]
+        }})
+        # Wait for permission response
+        reply = json.loads(sys.stdin.readline())
+        opt = reply["result"]["outcome"]["optionId"]
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "agy-sess-42",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "approved:" + opt}}
+        }})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	a := NewAgyAdapter()
+	defer a.Close()
+
+	sid, err := a.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if sid != "agy-sess-42" {
+		t.Fatalf("got session %q, want agy-sess-42", sid)
+	}
+	if err := a.Prompt(ctx, "run tests"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	var gotText strings.Builder
+	var sawTool, sawPerm, sawDone bool
+	for !sawDone {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timeout waiting for agy events")
+		case ev := <-a.Events():
+			switch ev.Type {
+			case core.EventToolActivity:
+				sawTool = true
+			case core.EventInputRequest:
+				sawPerm = true
+				if err := a.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_once"}); err != nil {
+					t.Fatalf("Respond: %v", err)
+				}
+			case core.EventTextDelta:
+				gotText.WriteString(ev.Text)
+			case core.EventTurnDone:
+				sawDone = true
+			}
+		}
+	}
+	if !sawTool || !sawPerm || gotText.String() != "approved:opt-once" {
+		t.Fatalf("unexpected result tool=%v perm=%v text=%q", sawTool, sawPerm, gotText.String())
+	}
+}
+
+func TestCodexAdapterProtocol(t *testing.T) {
+	mock := writeMockScript(t, "mock-codex", `
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"userAgent": "codex-mock"}})
+    elif m == "thread/start":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"thread": {"id": "thr-99"}}})
+    elif m == "turn/start":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"turn": {"id": "turn-1"}}})
+        send({"jsonrpc": "2.0", "method": "turn/started", "params": {"threadId": "thr-99", "turn": {"id": "turn-1"}}})
+        send({"jsonrpc": "2.0", "id": 77, "method": "item/commandExecution/requestApproval", "params": {
+            "threadId": "thr-99", "turnId": "turn-1", "itemId": "it1", "command": "ls -la", "startedAtMs": 1
+        }})
+        reply = json.loads(sys.stdin.readline())
+        dec = reply["result"]["decision"]
+        send({"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {
+            "threadId": "thr-99", "turnId": "turn-1", "itemId": "m1", "delta": "codex:" + dec
+        }})
+        send({"jsonrpc": "2.0", "method": "turn/completed", "params": {
+            "threadId": "thr-99", "turn": {"id": "turn-1", "status": "completed"}
+        }})
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c := NewCodexAdapter()
+	defer c.Close()
+
+	sid, err := c.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if sid != "thr-99" {
+		t.Fatalf("got thread %q, want thr-99", sid)
+	}
+	if err := c.Prompt(ctx, "list files"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	var gotText strings.Builder
+	var sawPerm, sawDone bool
+	for !sawDone {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timeout waiting for codex events")
+		case ev := <-c.Events():
+			switch ev.Type {
+			case core.EventInputRequest:
+				sawPerm = true
+				if err := c.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_always"}); err != nil {
+					t.Fatalf("Respond: %v", err)
+				}
+			case core.EventTextDelta:
+				gotText.WriteString(ev.Text)
+			case core.EventTurnDone:
+				sawDone = true
+			}
+		}
+	}
+	if !sawPerm || gotText.String() != "codex:acceptForSession" {
+		t.Fatalf("unexpected codex result perm=%v text=%q", sawPerm, gotText.String())
+	}
+}
+
+func TestClaudeAdapterProtocol(t *testing.T) {
+	mock := writeMockScript(t, "mock-claude", `
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+send({"type": "system", "subtype": "init", "session_id": "claude-sess-7"})
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") == "user":
+        send({"type": "control_request", "request_id": "req-9", "request": {
+            "subtype": "can_use_tool",
+            "tool_name": "Bash",
+            "input": {"command": "echo hi"}
+        }})
+        reply = json.loads(sys.stdin.readline())
+        beh = reply["response"]["response"]["behavior"]
+        send({"type": "stream_event", "event": {
+            "type": "content_block_delta",
+            "delta": {"type": "text_delta", "text": "claude:" + beh}
+        }})
+        send({"type": "result", "subtype": "success", "is_error": False, "session_id": "claude-sess-7"})
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cl := NewClaudeAdapter()
+	defer cl.Close()
+
+	if _, err := cl.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := cl.Prompt(ctx, "say hi"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	var gotText strings.Builder
+	var sawPerm, sawDone bool
+	for !sawDone {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timeout waiting for claude events")
+		case ev := <-cl.Events():
+			switch ev.Type {
+			case core.EventInputRequest:
+				sawPerm = true
+				if err := cl.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_once"}); err != nil {
+					t.Fatalf("Respond: %v", err)
+				}
+			case core.EventTextDelta:
+				gotText.WriteString(ev.Text)
+			case core.EventTurnDone:
+				sawDone = true
+			}
+		}
+	}
+	if !sawPerm || gotText.String() != "claude:allow" {
+		t.Fatalf("unexpected claude result perm=%v text=%q", sawPerm, gotText.String())
+	}
+}
+
+func TestMultimodalPromptWireFormats(t *testing.T) {
+	imgPath := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(imgPath, []byte("\x89PNG\r\n\x1a\nhello"), 0o644); err != nil {
+		t.Fatalf("write img: %v", err)
+	}
+	att := core.Attachment{Path: imgPath, MimeType: "image/png", Name: "shot.png"}
+
+	// 1. Agy ACP v1 -> {"type":"image","data":"...","mimeType":"image/png"} + text
+	agyMock := writeMockScript(t, "mock-agy-img", `
+import sys, json
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":1}}), flush=True)
+    elif m == "session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":"s1"}}), flush=True)
+    elif m == "session/prompt":
+        blocks = msg["params"]["prompt"]
+        kinds = [b["type"] for b in blocks]
+        mime = blocks[0].get("mimeType", "")
+        print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":f"agy:{','.join(kinds)}:{mime}"}}}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn"}}), flush=True)
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	agy := NewAgyAdapter()
+	defer agy.Close()
+	if _, err := agy.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: agyMock}); err != nil {
+		t.Fatalf("agy Start: %v", err)
+	}
+	if err := agy.PromptMultimodal(ctx, "describe", []core.Attachment{att}); err != nil {
+		t.Fatalf("agy PromptMultimodal: %v", err)
+	}
+	var agyOut strings.Builder
+	for ev := range agy.Events() {
+		if ev.Type == core.EventTextDelta {
+			agyOut.WriteString(ev.Text)
+		}
+		if ev.Type == core.EventTurnDone {
+			break
+		}
+	}
+	if agyOut.String() != "agy:image,text:image/png" {
+		t.Fatalf("unexpected agy multimodal wire result: %q", agyOut.String())
+	}
+
+	// 2. Codex v2 -> {"type":"localImage","path":...} + text
+	codexMock := writeMockScript(t, "mock-codex-img", `
+import sys, json
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{"userAgent":"mock"}}), flush=True)
+    elif m == "thread/start":
+        print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{"thread":{"id":"th1"}}}), flush=True)
+    elif m == "turn/start":
+        inp = msg["params"]["input"]
+        kinds = [b["type"] for b in inp]
+        path = inp[0].get("path", "")
+        print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{"turn":{"id":"t1","status":"inProgress"}}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"delta":f"codex:{','.join(kinds)}:{path}"}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}), flush=True)
+`)
+	cdx := NewCodexAdapter()
+	defer cdx.Close()
+	if _, err := cdx.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: codexMock}); err != nil {
+		t.Fatalf("codex Start: %v", err)
+	}
+	if err := cdx.PromptMultimodal(ctx, "describe", []core.Attachment{att}); err != nil {
+		t.Fatalf("codex PromptMultimodal: %v", err)
+	}
+	var cdxOut strings.Builder
+	for ev := range cdx.Events() {
+		if ev.Type == core.EventTextDelta {
+			cdxOut.WriteString(ev.Text)
+		}
+		if ev.Type == core.EventTurnDone {
+			break
+		}
+	}
+	if cdxOut.String() != "codex:localImage,text:"+imgPath {
+		t.Fatalf("unexpected codex multimodal wire result: %q", cdxOut.String())
+	}
+
+	// 3. Claude stream-json -> Anthropic content array [{"type":"image","source":{"type":"base64",...}},{"type":"text",...}]
+	claudeMock := writeMockScript(t, "mock-claude-img", `
+import sys, json
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") == "user":
+        content = msg["message"]["content"]
+        kinds = [b["type"] for b in content]
+        mt = content[0]["source"]["media_type"]
+        print(json.dumps({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":f"claude:{','.join(kinds)}:{mt}"}}}), flush=True)
+        print(json.dumps({"type":"result","subtype":"success","is_error":False}), flush=True)
+`)
+	cl := NewClaudeAdapter()
+	defer cl.Close()
+	if _, err := cl.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: claudeMock}); err != nil {
+		t.Fatalf("claude Start: %v", err)
+	}
+	if err := cl.PromptMultimodal(ctx, "describe", []core.Attachment{att}); err != nil {
+		t.Fatalf("claude PromptMultimodal: %v", err)
+	}
+	var clOut strings.Builder
+	for ev := range cl.Events() {
+		if ev.Type == core.EventTextDelta {
+			clOut.WriteString(ev.Text)
+		}
+		if ev.Type == core.EventTurnDone {
+			break
+		}
+	}
+	if clOut.String() != "claude:image,text:image/png" {
+		t.Fatalf("unexpected claude multimodal wire result: %q", clOut.String())
+	}
+}
+
+func TestAgyAdapterAskQuestionDrawerFlow(t *testing.T) {
+	mock := writeMockScript(t, "mock-agy-question", `
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+prompt_num = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+    elif m == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "agy-q-sess"}})
+    elif m == "session/prompt":
+        prompt_num += 1
+        if prompt_num == 1:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "agy-q-sess",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Here are two options."}}
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "agy-q-sess",
+                "update": {"sessionUpdate": "tool_call", "toolCallId": "call_q1", "title": "Run ask_question", "kind": "other", "status": "in_progress"}
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "agy-q-sess",
+                "update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_q1", "title": "Run ask_question", "kind": "other", "status": "pending"}
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "agy-q-sess",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "\nWhich app header style do you prefer?\n- [1] (Recommended) ◈ DXH — purple hub icon\n- [2] [◈ DXH] — solid badge chip"}}
+            }})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        else:
+            blocks = msg["params"]["prompt"]
+            reply = blocks[0]["text"]
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "agy-q-sess",
+                "update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_q1", "title": "Run ask_question", "kind": "other", "status": "in_progress"}
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "agy-q-sess",
+                "update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_q1", "title": "Run ask_question", "kind": "other", "status": "completed"}
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "agy-q-sess",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "applied:" + reply}}
+            }})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	a := NewAgyAdapter()
+	defer a.Close()
+	if _, err := a.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := a.Prompt(ctx, "improve header"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	var beforeAnswer strings.Builder
+	var afterAnswer strings.Builder
+	var gotReq *core.InputRequest
+	answered := false
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timeout waiting for agy ask_question flow (gotReq=%v answered=%v)", gotReq != nil, answered)
+		case ev := <-a.Events():
+			switch ev.Type {
+			case core.EventTextDelta:
+				if answered {
+					afterAnswer.WriteString(ev.Text)
+				} else {
+					beforeAnswer.WriteString(ev.Text)
+				}
+			case core.EventInputRequest:
+				gotReq = ev.InputReq
+				if gotReq.Kind != core.InputKindQuestion || len(gotReq.Questions) != 1 || len(gotReq.Questions[0].Options) != 2 {
+					t.Fatalf("unexpected InputRequest: %+v", gotReq)
+				}
+				if gotReq.Questions[0].Question != "Which app header style do you prefer?" {
+					t.Fatalf("unexpected question text: %q", gotReq.Questions[0].Question)
+				}
+				answered = true
+				choice := gotReq.Questions[0].Options[0]
+				if err := a.Respond(ctx, core.InputDecision{
+					RequestID: gotReq.ID,
+					Action:    "answer",
+					OptionID:  choice.ID,
+					Text:      choice.Label,
+					Answers:   map[string]string{gotReq.Questions[0].ID: choice.Label},
+				}); err != nil {
+					t.Fatalf("Respond: %v", err)
+				}
+			case core.EventTurnDone:
+				if !answered {
+					t.Fatalf("received EventTurnDone before question was answered")
+				}
+				if strings.Contains(beforeAnswer.String(), "- [1]") {
+					t.Fatalf("expected raw bullet dump suppressed from chat prose, got: %q", beforeAnswer.String())
+				}
+				if beforeAnswer.String() != "Here are two options." {
+					t.Fatalf("expected intro prose intact, got: %q", beforeAnswer.String())
+				}
+				want := "applied:(Recommended) ◈ DXH — purple hub icon"
+				if afterAnswer.String() != want {
+					t.Fatalf("got follow-up %q, want %q", afterAnswer.String(), want)
+				}
+				return
+			}
+		}
+	}
+}
+
+func TestParseAgyQuestionTextMultiQuestion(t *testing.T) {
+	raw := "\nHow should it collapse?\n- [1] Smooth details\n  with hysteresis\n- [2] Single row\n\nWhich pages? (select all that apply)\n- [1] Reports\n- [2] Models\n"
+	qs := parseAgyQuestionText(raw)
+	if len(qs) != 2 {
+		t.Fatalf("expected 2 questions, got %d: %+v", len(qs), qs)
+	}
+	if qs[0].Options[0].Label != "Smooth details with hysteresis" {
+		t.Fatalf("expected continuation line joined, got %q", qs[0].Options[0].Label)
+	}
+	if !qs[1].MultiSelect || len(qs[1].Options) != 2 {
+		t.Fatalf("expected second question multi-select with 2 options, got %+v", qs[1])
+	}
+}
+
+func TestAgyAdapterResumeIgnoresReplayedUpdates(t *testing.T) {
+	mock := writeMockScript(t, "mock-agy-resume", `
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+    elif m == "session/resume":
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "use load"}})
+    elif m == "session/load":
+        # Replay historical ask_question pending + old text during load — must be ignored!
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "agy-old",
+            "update": {"sessionUpdate": "tool_call_update", "toolCallId": "old_q", "title": "Run ask_question", "kind": "other", "status": "pending"}
+        }})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "agy-old",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "replayed old text"}}
+        }})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "agy-old"}})
+    elif m == "session/prompt":
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "agy-old",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "fresh reply"}}
+        }})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	a := NewAgyAdapter()
+	defer a.Close()
+	if err := a.Resume(ctx, "agy-old", StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if err := a.Prompt(ctx, "next question"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	var gotText strings.Builder
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timeout waiting for resumed agy prompt")
+		case ev := <-a.Events():
+			if ev.Type == core.EventInputRequest {
+				t.Fatalf("replayed historical ask_question must not open question drawer: %+v", ev.InputReq)
+			}
+			if ev.Type == core.EventTextDelta {
+				gotText.WriteString(ev.Text)
+			}
+			if ev.Type == core.EventTurnDone {
+				if gotText.String() != "fresh reply" {
+					t.Fatalf("got %q, want %q", gotText.String(), "fresh reply")
+				}
+				return
+			}
+		}
+	}
+}
+
+func TestAgyAdapterEmptyTurnEmitsSystemNote(t *testing.T) {
+	mock := writeMockScript(t, "mock-agy-empty", `
+import sys, json
+def send(obj):
+    print(json.dumps(obj), flush=True)
+turn = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+    elif m == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "agy-empty"}})
+    elif m == "session/prompt":
+        turn += 1
+        if turn == 1:
+            # Whitespace-only chunk followed by end_turn -> must emit empty-response note.
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "agy-empty",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "\n\n"}}
+            }})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        else:
+            # Cancelled with zero output -> must emit cancelled note.
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}})
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	a := NewAgyAdapter()
+	defer a.Close()
+	if _, err := a.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	waitNote := func(prompt string) string {
+		if err := a.Prompt(ctx, prompt); err != nil {
+			t.Fatalf("Prompt(%q): %v", prompt, err)
+		}
+		var note string
+		for {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("timeout waiting for turn %q", prompt)
+			case ev := <-a.Events():
+				if ev.Type == core.EventSystemNote {
+					note = ev.Text
+				}
+				if ev.Type == core.EventTurnDone {
+					return note
+				}
+			}
+		}
+	}
+
+	if got := waitNote("empty"); !strings.Contains(got, "no response (end_turn)") {
+		t.Fatalf("expected empty-response note, got %q", got)
+	}
+	if got := waitNote("cancelled"); !strings.Contains(got, "cancelled before responding") {
+		t.Fatalf("expected cancelled note, got %q", got)
+	}
+}
+
+func TestRunBtwAcrossAllHarnesses(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tmpDir := t.TempDir()
+
+	// 1. Agy: verifies --output-format json --disable-slash-commands --effort low --print <prompt>
+	// AND verifies temporary conversation_id is immediately cleaned via `conversations clean -y <id>`.
+	cleanLog := filepath.Join(tmpDir, "agy-clean.log")
+	agyMock := writeMockScript(t, "mock-agy-btw", fmt.Sprintf(`
+import sys, json
+args = sys.argv[1:]
+if len(args) >= 4 and args[0] == "conversations" and args[1] == "clean":
+    with open(%q, "w") as f:
+        f.write(" ".join(args))
+    sys.exit(0)
+assert "--output-format" in args and "json" in args, args
+assert "--disable-slash-commands" in args, args
+assert "--print" in args, args
+idx = args.index("--print")
+prompt = args[idx + 1]
+print(json.dumps({"conversation_id": "ephem-123", "status": "SUCCESS", "response": "agy-btw:" + prompt}))
+`, cleanLog))
+
+	got, err := RunBtw(ctx, BtwOptions{Harness: core.HarnessAgy, Cwd: tmpDir, BinaryPath: agyMock}, "what is 2+2?")
+	if err != nil {
+		t.Fatalf("RunBtw(agy): %v", err)
+	}
+	if got != "agy-btw:what is 2+2?" {
+		t.Fatalf("unexpected agy btw reply: %q", got)
+	}
+	cleaned, err := os.ReadFile(cleanLog)
+	if err != nil || !strings.Contains(string(cleaned), "conversations clean -y ephem-123") {
+		t.Fatalf("expected agy temp conversation cleaned up, got err=%v content=%q", err, string(cleaned))
+	}
+
+	// 2. Claude: verifies -p --no-session-persistence --tools "" --output-format text.
+	claudeMock := writeMockScript(t, "mock-claude-btw", `
+import sys
+args = sys.argv[1:]
+assert "-p" in args and "--no-session-persistence" in args, args
+assert "--tools" in args and "" in args, args
+print("claude-btw:" + args[-1])
+`)
+	got, err = RunBtw(ctx, BtwOptions{Harness: core.HarnessClaude, Cwd: tmpDir, BinaryPath: claudeMock}, "quick q")
+	if err != nil {
+		t.Fatalf("RunBtw(claude): %v", err)
+	}
+	if got != "claude-btw:quick q" {
+		t.Fatalf("unexpected claude btw reply: %q", got)
+	}
+
+	// 3. Codex: verifies exec --ephemeral -s read-only -o <path>.
+	codexMock := writeMockScript(t, "mock-codex-btw", `
+import sys
+args = sys.argv[1:]
+assert args[0] == "exec" and "--ephemeral" in args and "-o" in args, args
+out_path = args[args.index("-o") + 1]
+with open(out_path, "w") as f:
+    f.write("codex-btw:" + args[-1])
+`)
+	got, err = RunBtw(ctx, BtwOptions{Harness: core.HarnessCodex, Cwd: tmpDir, BinaryPath: codexMock}, "codex q")
+	if err != nil {
+		t.Fatalf("RunBtw(codex): %v", err)
+	}
+	if got != "codex-btw:codex q" {
+		t.Fatalf("unexpected codex btw reply: %q", got)
+	}
+
+	// 4. Agy model+effort conflict regression:
+	//    - Suffixed model (gemini-4-neon-xhigh) strips effort suffix -> --model gemini-4-neon --effort low
+	//    - Non-effort model (gemini-pro-orchestrator) omits --effort completely
+	agyStrictMock := writeMockScript(t, "mock-agy-btw-strict", `
+import sys, json
+args = sys.argv[1:]
+if len(args) >= 4 and args[0] == "conversations" and args[1] == "clean":
+    sys.exit(0)
+model = args[args.index("--model") + 1] if "--model" in args else ""
+effort = args[args.index("--effort") + 1] if "--effort" in args else ""
+if model.endswith(("-xhigh", "-high", "-medium", "-low")) and effort:
+    sys.stderr.write(f"invalid model selection (--model {model!r} --effort {effort!r}): conflicts")
+    sys.exit(1)
+if model == "gemini-pro-orchestrator" and effort:
+    sys.stderr.write("--effort is not supported for model gemini-pro-orchestrator")
+    sys.exit(1)
+print(json.dumps({"conversation_id": "ephem-strict", "status": "SUCCESS", "response": f"{model}|{effort}"}))
+`)
+	got, err = RunBtw(ctx, BtwOptions{Harness: core.HarnessAgy, Cwd: tmpDir, Model: "gemini-4-neon-xhigh", BinaryPath: agyStrictMock}, "check ram")
+	if err != nil {
+		t.Fatalf("RunBtw(agy gemini-4-neon-xhigh): %v", err)
+	}
+	if got != "gemini-4-neon|low" {
+		t.Fatalf("expected stripped base model + low effort, got %q", got)
+	}
+
+	got, err = RunBtw(ctx, BtwOptions{Harness: core.HarnessAgy, Cwd: tmpDir, Model: "gemini-pro-orchestrator", BinaryPath: agyStrictMock}, "check ram")
+	if err != nil {
+		t.Fatalf("RunBtw(agy gemini-pro-orchestrator): %v", err)
+	}
+	if got != "gemini-pro-orchestrator|" {
+		t.Fatalf("expected orchestrator without --effort, got %q", got)
+	}
+}
+
+func TestClaudeUnexpectedExitSurfacesStderr(t *testing.T) {
+	mock := writeMockScript(t, "mock_claude_crash.py", `
+import sys
+line = sys.stdin.readline()
+sys.stderr.write("Error: invalid API key or expired login\n")
+sys.stderr.flush()
+sys.exit(1)
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c := NewClaudeAdapter()
+	defer c.Close()
+	if _, err := c.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := c.Prompt(ctx, "hello"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	var gotErr, gotDoneErr string
+	for ev := range c.Events() {
+		if ev.Type == core.EventError {
+			gotErr = ev.Error
+		}
+		if ev.Type == core.EventTurnDone {
+			gotDoneErr = ev.Error
+		}
+	}
+	if !strings.Contains(gotErr, "invalid API key") || !strings.Contains(gotDoneErr, "invalid API key") {
+		t.Fatalf("expected Claude mid-turn crash stderr surfaced in EventError and EventTurnDone, got err=%q done=%q", gotErr, gotDoneErr)
+	}
+}
+
+func TestAdapterPermissionArgsAndParams(t *testing.T) {
+	// Agy launch args
+	if got := strings.Join(agyLaunchArgs(core.ProviderPermissions{Harness: core.HarnessAgy}), " "); got != "acp --stdio" {
+		t.Fatalf("unexpected default agy args: %q", got)
+	}
+	if got := strings.Join(agyLaunchArgs(core.ProviderPermissions{Harness: core.HarnessAgy, NativeMode: "bypass", Sandbox: "sandbox"}), " "); got != "acp --stdio --dangerously-skip-permissions --sandbox" {
+		t.Fatalf("unexpected custom agy args: %q", got)
+	}
+
+	// Codex thread/start & thread/resume params
+	ap, sb := codexPermissionParams(core.ProviderPermissions{Harness: core.HarnessCodex})
+	if ap != "on-request" || sb != "workspace-write" {
+		t.Fatalf("unexpected default codex params: approval=%q sandbox=%q", ap, sb)
+	}
+	ap, sb = codexPermissionParams(core.ProviderPermissions{Harness: core.HarnessCodex, NativeMode: "never", Sandbox: "read-only"})
+	if ap != "never" || sb != "read-only" {
+		t.Fatalf("unexpected custom codex params: approval=%q sandbox=%q", ap, sb)
+	}
+
+	// Claude launch args
+	clDef := strings.Join(claudeLaunchArgs(StartOptions{}, "sid-1", false), " ")
+	if strings.Contains(clDef, "--permission-mode") {
+		t.Fatalf("expected default claude args to omit --permission-mode, got %q", clDef)
+	}
+	clPlan := strings.Join(claudeLaunchArgs(StartOptions{
+		Permissions: core.ProviderPermissions{Harness: core.HarnessClaude, NativeMode: "plan"},
+	}, "sid-1", false), " ")
+	if !strings.Contains(clPlan, "--permission-mode plan") {
+		t.Fatalf("expected claude plan mode flag, got %q", clPlan)
+	}
+	clBypass := strings.Join(claudeLaunchArgs(StartOptions{
+		Permissions: core.ProviderPermissions{Harness: core.HarnessClaude, NativeMode: "bypassPermissions"},
+	}, "sid-1", false), " ")
+	if !strings.Contains(clBypass, "--permission-mode bypassPermissions --allow-dangerously-skip-permissions") {
+		t.Fatalf("expected claude bypassPermissions + allow-dangerously-skip-permissions, got %q", clBypass)
+	}
+}
+
+func TestEventBusNeverDropsTurnDoneUnderDeltaBurst(t *testing.T) {
+	eb := newEventBus(core.HarnessAgy)
+	defer eb.Close()
+
+	// Blast >eventBusCoalesceAt text deltas before any reader starts consuming.
+	const nDeltas = 3000
+	for i := 0; i < nDeltas; i++ {
+		eb.Emit(core.Event{Type: core.EventTextDelta, Text: "a"})
+	}
+	eb.EmitMany(
+		core.Event{Type: core.EventTurnDone},
+		core.Event{Type: core.EventStateChanged, State: core.StateIdle},
+	)
+	eb.Finish()
+
+	var textLen int
+	var tail []core.EventType
+	var idleAfterDone bool
+	sawDone := false
+	for ev := range eb.Events() {
+		switch ev.Type {
+		case core.EventTextDelta:
+			textLen += len(ev.Text)
+		case core.EventTurnDone:
+			sawDone = true
+			tail = append(tail, ev.Type)
+		case core.EventStateChanged:
+			if sawDone && ev.State == core.StateIdle {
+				idleAfterDone = true
+			}
+			tail = append(tail, ev.Type)
+		}
+	}
+	if textLen != nDeltas {
+		t.Fatalf("expected all %d delta bytes preserved, got %d", nDeltas, textLen)
+	}
+	if !sawDone || !idleAfterDone {
+		t.Fatalf("expected EventTurnDone followed by StateIdle, got sawDone=%v idleAfterDone=%v tail=%v", sawDone, idleAfterDone, tail)
+	}
+}
+
+func TestEventBusCloseDoesNotDeadlockWithNoReader(t *testing.T) {
+	eb := newEventBus(core.HarnessAgy)
+	for i := 0; i < 1000; i++ {
+		eb.Emit(core.Event{Type: core.EventTextDelta, Text: "x"})
+	}
+	done := make(chan struct{})
+	go func() {
+		eb.Close()
+		for range eb.Events() {
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("eventBus.Close() deadlocked or failed to close output channel")
+	}
+}
+
+func TestAgyPromptAndCancelFailFastWhenSubprocessDead(t *testing.T) {
+	mock := writeMockScript(t, "mock_agy_exit_after_start.py", `
+import sys, json
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"agy-dead-1"}}), flush=True)
+        sys.exit(0)
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	a := NewAgyAdapter()
+	defer a.Close()
+	if _, err := a.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	// Wait for the mock subprocess to exit and peer readLoop to observe EOF.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !a.peer.IsClosed() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !a.peer.IsClosed() {
+		t.Fatal("expected rpcPeer to report IsClosed() after subprocess exit")
+	}
+	if err := a.Prompt(ctx, "hello dead"); err == nil {
+		t.Fatal("expected synchronous error from Prompt on dead agy subprocess, got nil")
+	}
+	if err := a.Cancel(ctx); err == nil {
+		t.Fatal("expected synchronous error from Cancel on dead agy subprocess, got nil")
+	}
+}
+
+func TestRPCPeerStartCallAfterEOFSweepFailsFast(t *testing.T) {
+	pr, pw := io.Pipe()
+	// Writer that accepts writes even after reader EOF to expose any post-sweep window.
+	_, wOut := io.Pipe()
+	defer wOut.Close()
+
+	inOnExit := make(chan struct{})
+	releaseOnExit := make(chan struct{})
+	peer := newRPCPeer(pr, io.Discard, nil, nil, nil, func(error) {
+		close(inOnExit)
+		<-releaseOnExit
+	})
+
+	// Close read side so readLoop hits EOF, sweeps pending, and enters onExit BEFORE close(p.done).
+	_ = pw.Close()
+	<-inOnExit
+
+	if !peer.IsClosed() {
+		close(releaseOnExit)
+		t.Fatal("expected IsClosed() == true immediately after EOF sweep while onExit is running")
+	}
+	if _, _, err := peer.StartCall("session/prompt", map[string]any{}); err == nil {
+		close(releaseOnExit)
+		t.Fatal("expected StartCall to fail fast after EOF sweep while onExit is running")
+	}
+	close(releaseOnExit)
+	<-peer.done
+}
+
+func TestCodexStaleGenerationOnExitDoesNotFinishBus(t *testing.T) {
+	c := NewCodexAdapter()
+	defer c.Close()
+
+	// Simulate attempt 1 starting and being replaced by attempt 2 (proxy -> standalone fallback).
+	c.mu.Lock()
+	c.launchGen = 1
+	gen1 := c.launchGen
+	c.cmd = &exec.Cmd{}
+	c.launchGen = 2
+	c.mu.Unlock()
+
+	// Delayed onExit from generation 1 must NOT finish the active event bus or emit an error.
+	c.onExitGen(gen1, io.ErrUnexpectedEOF)
+
+	c.emit(core.Event{Type: core.EventTextDelta, Text: "still alive"})
+	select {
+	case ev, ok := <-c.Events():
+		if !ok {
+			t.Fatal("stale generation onExit closed active eventBus")
+		}
+		if ev.Type != core.EventTextDelta || ev.Text != "still alive" {
+			t.Fatalf("unexpected event after stale exit: %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for event on active bus")
+	}
+}
+
+func TestAgyCloseDuringPromptDoesNotEmitError(t *testing.T) {
+	mock := writeMockScript(t, "mock_agy_hang_prompt.py", `
+import sys, json, time
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"agy-hang-1"}}), flush=True)
+    elif method == "session/prompt":
+        time.sleep(10)
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	a := NewAgyAdapter()
+	if _, err := a.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := a.Prompt(ctx, "hang forever"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	// Drain initial ready/idle/running events.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case ev := <-a.Events():
+			if ev.Type == core.EventStateChanged && ev.State == core.StateRunning {
+				goto running
+			}
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+running:
+	_ = a.Close()
+	for ev := range a.Events() {
+		if ev.Type == core.EventError || (ev.Type == core.EventStateChanged && ev.State == core.StateError) {
+			t.Fatalf("expected no error event during intentional Close, got %+v", ev)
+		}
+	}
+}
+
+func TestAgySteerPromptSupersedesPriorTurnWithoutCancel(t *testing.T) {
+	mock := writeMockScript(t, "mock_agy_steer.py", `
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+first_prompt_id = None
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1}})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"agy-steer-1"}})
+    elif method == "session/cancel":
+        send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-steer-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"UNEXPECTED_CANCEL"}}}})
+    elif method == "session/prompt":
+        txt = msg["params"]["prompt"][0]["text"]
+        if first_prompt_id is None:
+            first_prompt_id = mid
+            # Simulate parent waiting on running subagents: leave first prompt open.
+            send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-steer-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"waiting-on-subs"}}}})
+        else:
+            # Mirror real agy acp: resolve prior prompt with end_turn immediately, then answer new prompt.
+            send({"jsonrpc":"2.0","id":first_prompt_id,"result":{"stopReason":"end_turn"}})
+            send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-steer-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"steered:" + txt}}}})
+            send({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}})
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	a := NewAgyAdapter()
+	defer a.Close()
+	if _, err := a.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := a.Prompt(ctx, "launch subagents"); err != nil {
+		t.Fatalf("Prompt 1: %v", err)
+	}
+
+	// Wait until first turn streams initial text.
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for first turn output")
+		case ev := <-a.Events():
+			if ev.Type == core.EventTextDelta && strings.Contains(ev.Text, "waiting-on-subs") {
+				goto steerNow
+			}
+		}
+	}
+steerNow:
+	if err := a.SteerPrompt(ctx, "status?", nil); err != nil {
+		t.Fatalf("SteerPrompt: %v", err)
+	}
+
+	var got strings.Builder
+	turnDoneCount := 0
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for steered reply, got=%q turnDone=%d", got.String(), turnDoneCount)
+		case ev := <-a.Events():
+			switch ev.Type {
+			case core.EventTextDelta:
+				got.WriteString(ev.Text)
+			case core.EventTurnDone:
+				turnDoneCount++
+				if !strings.Contains(got.String(), "steered:status?") {
+					t.Fatalf("premature EventTurnDone before steered reply arrived (got=%q)", got.String())
+				}
+				if strings.Contains(got.String(), "UNEXPECTED_CANCEL") {
+					t.Fatalf("session/cancel must not be sent during SteerPrompt")
+				}
+				return
+			}
+		}
+	}
+}

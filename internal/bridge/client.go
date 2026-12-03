@@ -1,0 +1,189 @@
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+
+	"github.com/dexianta/dxh/internal/core"
+)
+
+// SessionInfo describes one live session exposed by the running dxh TUI.
+type SessionInfo struct {
+	ID           string         `json:"id"`
+	ParentTaskID string         `json:"parent_task_id,omitempty"`
+	Name         string         `json:"name"`
+	Harness      core.Harness   `json:"harness"`
+	State        core.TaskState `json:"state"`
+	Cwd          string         `json:"cwd"`
+	LastActivity string         `json:"last_activity,omitempty"`
+}
+
+// ListSessionsResponse is returned by /sessions.
+type ListSessionsResponse struct {
+	Sessions []SessionInfo `json:"sessions"`
+}
+
+// ReadItem is a single normalized timeline entry returned by /read.
+type ReadItem struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// ReadResponse is returned by /read.
+type ReadResponse struct {
+	Session string         `json:"session"`
+	Harness core.Harness   `json:"harness"`
+	State   core.TaskState `json:"state"`
+	Items   []ReadItem     `json:"items"`
+}
+
+// SendRequest is sent to /send.
+type SendRequest struct {
+	Session string `json:"session"`
+	From    string `json:"from,omitempty"`
+	Message string `json:"message"`
+	Wait    *bool  `json:"wait,omitempty"`
+}
+
+// SendResponse is returned by /send.
+type SendResponse struct {
+	Session string       `json:"session"`
+	Harness core.Harness `json:"harness"`
+	Waited  bool         `json:"waited"`
+	Reply   string       `json:"reply"`
+}
+
+// SpawnRequest is sent to /spawn.
+type SpawnRequest struct {
+	Name          string `json:"name,omitempty"`
+	Harness       string `json:"harness"`
+	ParentSession string `json:"parent_session,omitempty"`
+	Cwd           string `json:"cwd,omitempty"`
+	Model         string `json:"model,omitempty"`
+	Effort        string `json:"effort,omitempty"`
+	Prompt        string `json:"prompt,omitempty"`
+	Wait          bool   `json:"wait,omitempty"`
+}
+
+// SpawnResponse is returned by /spawn.
+type SpawnResponse struct {
+	ID      string       `json:"id"`
+	Name    string       `json:"name"`
+	Harness core.Harness `json:"harness"`
+	Cwd     string       `json:"cwd"`
+	Reply   string       `json:"reply,omitempty"`
+}
+
+// Client talks to a running dxh instance over its local Unix bridge socket.
+type Client struct {
+	sockPath string
+	http     *http.Client
+}
+
+// NewClient constructs a Client bound to sockPath (or DefaultSocketPath() when empty).
+func NewClient(sockPath string) *Client {
+	if sockPath == "" {
+		sockPath = DefaultSocketPath()
+	}
+	return &Client{
+		sockPath: sockPath,
+		http: &http.Client{
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, "unix", sockPath)
+				},
+			},
+		},
+	}
+}
+
+// NewClientWithHTTP constructs a Client with a custom http.Client (used by tests).
+func NewClientWithHTTP(hc *http.Client) *Client {
+	return &Client{http: hc}
+}
+
+func (c *Client) postJSON(ctx context.Context, path string, payload any, out any) error {
+	var body io.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	} else {
+		body = bytes.NewReader([]byte("{}"))
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://dxh"+path, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		sockHint := c.sockPath
+		if sockHint == "" {
+			sockHint = "~/.dxh/bridge.sock"
+		}
+		return fmt.Errorf("cannot reach running dxh bridge at %s (start dxh TUI first, or check sandbox permissions): %w", sockHint, err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 400 {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &errBody) == nil && errBody.Error != "" {
+			return fmt.Errorf("%s", errBody.Error)
+		}
+		return fmt.Errorf("bridge HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return fmt.Errorf("decode bridge response: %w", err)
+		}
+	}
+	return nil
+}
+
+// ListSessions returns all active sessions managed by the running dxh TUI.
+func (c *Client) ListSessions(ctx context.Context) (ListSessionsResponse, error) {
+	var out ListSessionsResponse
+	err := c.postJSON(ctx, "/sessions", nil, &out)
+	return out, err
+}
+
+// ReadSession fetches recent normalized timeline entries for session (name, prefix, or ID).
+func (c *Client) ReadSession(ctx context.Context, session string, limit int) (ReadResponse, error) {
+	var out ReadResponse
+	err := c.postJSON(ctx, "/read", map[string]any{
+		"session": session,
+		"limit":   limit,
+	}, &out)
+	return out, err
+}
+
+// SendMessage delivers a message to another session, optionally waiting for its reply.
+func (c *Client) SendMessage(ctx context.Context, req SendRequest) (SendResponse, error) {
+	var out SendResponse
+	err := c.postJSON(ctx, "/send", req, &out)
+	return out, err
+}
+
+// SpawnSession creates a new session (optionally linked to a parent) and runs an optional prompt.
+func (c *Client) SpawnSession(ctx context.Context, req SpawnRequest) (SpawnResponse, error) {
+	var out SpawnResponse
+	err := c.postJSON(ctx, "/spawn", req, &out)
+	return out, err
+}

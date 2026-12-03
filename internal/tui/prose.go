@@ -1,0 +1,804 @@
+package tui
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/manager"
+)
+
+// renderTimeline renders a task's timeline as faithful, native-harness-grade prose
+// with collapsed Explored/Edited file groups, live step checklist, and optional raw expansion.
+func renderTimeline(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string) []string {
+	return renderTimelineAt(snap, width, showFullThinking, expandTools, spinnerChar, time.Now())
+}
+
+func renderTimelineAt(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time) []string {
+	if width < 20 {
+		width = 20
+	}
+	proseWidth := width - 4
+	if proseWidth > 96 {
+		proseWidth = 96
+	}
+	if proseWidth < 16 {
+		proseWidth = 16
+	}
+
+	items := snap.Timeline
+	var lines []string
+
+	if len(items) == 0 && len(snap.Steps) == 0 {
+		lines = append(lines, "")
+		lines = append(lines, "  "+styleBold.Render(truncateDisplay(snap.Task.Name, max(12, proseWidth-12)))+" "+harnessStyle(snap.Task.ActiveHarness).Render("· "+string(snap.Task.ActiveHarness)))
+		lines = append(lines, "  "+styleDim.Render(truncateLeft(shortenPath(snap.Task.Cwd), proseWidth)))
+		lines = append(lines, "")
+		for _, ln := range wrapPlain("Ready for your prompt. Type / for commands, @session to relay, → for sessions, or ← for catalog.", proseWidth) {
+			lines = append(lines, "  "+styleMuted.Render(ln))
+		}
+		return lines
+	}
+
+	turnStreaming := snap.Task.State == core.StateRunning
+	isWorking := turnStreaming || len(snap.BgTasks) > 0 || countRunningSubagents(snap.Subagents) > 0
+	isChecklistActive := isWorking || snap.Task.State == core.StateNeedsInput
+	lastIdx := len(items) - 1
+
+	for idx := 0; idx < len(items); idx++ {
+		item := items[idx]
+		isLast := idx == lastIdx
+
+		switch item.Kind {
+		case "user":
+			userText := discover.CleanUserPrompt(item.Text)
+			if userText == "" {
+				continue
+			}
+			lines = append(lines, "")
+			userHeader := appendHeaderTimestamp("  "+styleUserBar.Render("┃")+" "+styleUserLabel.Render("You"), item.Timestamp, now, proseWidth+2)
+			lines = append(lines, userHeader)
+			for _, ln := range wrapPlain(userText, proseWidth-2) {
+				if strings.HasPrefix(ln, "▸ 📎") || strings.HasPrefix(ln, "[Image #") {
+					lines = append(lines, "  "+styleUserBar.Render("┃")+" "+styleMuted.Render(ln))
+				} else {
+					lines = append(lines, "  "+styleUserBar.Render("┃")+" "+styleText.Render(ln))
+				}
+			}
+
+		case "assistant":
+			body := trimAssistantText(item.Text)
+			if body == "" {
+				continue
+			}
+			rendered := renderMarkdownProse(body, proseWidth)
+			if len(rendered) == 0 {
+				continue
+			}
+			lines = append(lines, "")
+			label := string(item.Harness)
+			if label == "" {
+				label = "assistant"
+			}
+			assistantHeader := appendHeaderTimestamp("  "+harnessStyle(item.Harness).Render(label), item.Timestamp, now, proseWidth+2)
+			lines = append(lines, assistantHeader)
+			if isLast && turnStreaming {
+				rendered[len(rendered)-1] += styleStreamCur.Render("▍")
+			}
+			lines = append(lines, rendered...)
+
+		case "thinking":
+			if showFullThinking {
+				lines = append(lines, "")
+				lines = append(lines, "  "+styleThinking.Render("Thought"))
+				for _, ln := range wrapPlain(item.Text, proseWidth-2) {
+					lines = append(lines, "  "+styleQuoteBar.Render("│")+" "+styleThinking.Render(ln))
+				}
+			} else {
+				// Skip consecutive intermediate thinking snippets; only show when followed by assistant text or at start of a tool burst.
+				if idx+1 < len(items) && items[idx+1].Kind == "thinking" {
+					continue
+				}
+				snippet := strings.Join(strings.Fields(item.Text), " ")
+				if snippet == "" {
+					continue
+				}
+				maxSnip := max(14, proseWidth-14)
+				snippet = truncateDisplay(snippet, maxSnip)
+				lines = append(lines, "  "+styleDim.Render("○ Thought (")+styleThinking.Render(snippet)+styleDim.Render(")"))
+			}
+
+		case "tool":
+			if expandTools {
+				lines = append(lines, renderSingleToolRow(item.Tool, proseWidth, spinnerChar))
+				continue
+			}
+			// Coalesce consecutive tools (and any interleaved thinking rows within a tool burst)
+			// into crisp native-style groups: "● Explored N files (...)" / "● Edited N files (...)".
+			end := idx
+			for end+1 < len(items) && (items[end+1].Kind == "tool" || (!showFullThinking && items[end+1].Kind == "thinking")) {
+				end++
+			}
+			var burst []*manager.ToolEntry
+			for k := idx; k <= end; k++ {
+				if items[k].Kind == "tool" && items[k].Tool != nil {
+					burst = append(burst, items[k].Tool)
+				}
+			}
+			lines = append(lines, renderGroupedTools(burst, proseWidth, spinnerChar)...)
+			idx = end
+
+		case "system":
+			lines = append(lines, "")
+			for _, ln := range wrapPlain("· "+item.Text, proseWidth) {
+				lines = append(lines, "  "+styleSystem.Render(ln))
+			}
+
+		case "error":
+			lines = append(lines, "")
+			for _, ln := range wrapPlain("✗ "+item.Text, proseWidth) {
+				lines = append(lines, "  "+styleError.Render(ln))
+			}
+		}
+	}
+
+	// Render faithful step checklist block while turn/background work/approval is active.
+	if len(snap.Steps) > 0 && shouldShowChecklist(snap.Steps, isChecklistActive) {
+		lines = append(lines, renderStepChecklist(snap.Steps, snap.LatestThought, isWorking, proseWidth, spinnerChar)...)
+	} else if turnStreaming {
+		lastAssistantVisible := len(items) > 0 && items[lastIdx].Kind == "assistant" && trimAssistantText(items[lastIdx].Text) != ""
+		if !lastAssistantVisible {
+			lines = append(lines, "")
+			thoughtHint := ""
+			if snap.LatestThought != "" {
+				thoughtHint = " · " + truncateDisplay(strings.Join(strings.Fields(snap.LatestThought), " "), max(16, proseWidth-24))
+			}
+			lines = append(lines, fmt.Sprintf("  %s %s",
+				styleRunBadge.Render(spinnerChar),
+				styleThinking.Render(fmt.Sprintf("%s is working…%s", snap.Task.ActiveHarness, thoughtHint)),
+			))
+		}
+	}
+
+	lines = append(lines, "")
+	return lines
+}
+
+// trimAssistantText drops leading and trailing blank lines (e.g. "\n\n" emitted by
+// `agy acp` after tool bursts) while preserving indentation on non-empty lines.
+func trimAssistantText(s string) string {
+	norm := strings.ReplaceAll(s, "\r\n", "\n")
+	raw := strings.Split(norm, "\n")
+	start := 0
+	for start < len(raw) && strings.TrimSpace(raw[start]) == "" {
+		start++
+	}
+	end := len(raw)
+	for end > start && strings.TrimSpace(raw[end-1]) == "" {
+		end--
+	}
+	if start >= end {
+		return ""
+	}
+	return strings.Join(raw[start:end], "\n")
+}
+
+// formatRelativeTime formats a message timestamp as a live, human-readable relative age
+// (e.g., "just now", "24s ago", "1 minute ago", "10 minutes ago", "2 hours ago", "yesterday").
+func formatRelativeTime(ts, now time.Time) string {
+	if ts.IsZero() {
+		return ""
+	}
+	d := now.Sub(ts)
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < 15*time.Second:
+		return "just now"
+	case d < time.Minute:
+		return fmt.Sprintf("%ds ago", int(d.Seconds()))
+	case d < 90*time.Second:
+		return "1 minute ago"
+	case d < 59*time.Minute+30*time.Second:
+		mins := int((d + 30*time.Second) / time.Minute)
+		if mins <= 1 {
+			return "1 minute ago"
+		}
+		return fmt.Sprintf("%d minutes ago", mins)
+	case d < 24*time.Hour:
+		hrs := int(d.Hours())
+		if hrs <= 1 {
+			return "1 hour ago"
+		}
+		return fmt.Sprintf("%d hours ago", hrs)
+	case d < 48*time.Hour:
+		return "yesterday"
+	case d < 30*24*time.Hour:
+		days := int(d.Hours() / 24)
+		return fmt.Sprintf("%d days ago", days)
+	case d < 365*24*time.Hour:
+		months := int(d.Hours() / (24 * 30))
+		if months <= 1 {
+			return "1 month ago"
+		}
+		return fmt.Sprintf("%d months ago", months)
+	default:
+		years := int(d.Hours() / (24 * 365))
+		if years <= 1 {
+			return "1 year ago"
+		}
+		return fmt.Sprintf("%d years ago", years)
+	}
+}
+
+func appendHeaderTimestamp(header string, ts, now time.Time, maxWidth int) string {
+	rel := formatRelativeTime(ts, now)
+	if rel == "" {
+		return header
+	}
+	clock := ts.Local().Format("15:04")
+	if now.Sub(ts) >= 24*time.Hour {
+		clock = ts.Local().Format("Jan 2 15:04")
+	}
+	fullSuffix := styleDim.Render(" · ") + styleMuted.Render(rel+" ("+clock+")")
+	if lipgloss.Width(header)+lipgloss.Width(fullSuffix) <= maxWidth {
+		return header + fullSuffix
+	}
+	shortSuffix := styleDim.Render(" · ") + styleMuted.Render(rel)
+	if lipgloss.Width(header)+lipgloss.Width(shortSuffix) <= maxWidth {
+		return header + shortSuffix
+	}
+	return header
+}
+
+func countRunningSubagents(subs []core.SubagentInfo) int {
+	n := 0
+	for _, s := range subs {
+		if s.Status == "running" {
+			n++
+		}
+	}
+	return n
+}
+
+func shouldShowSubagents(subs []core.SubagentInfo) bool {
+	return countRunningSubagents(subs) > 0
+}
+
+func renderSubagentsTree(subs []core.SubagentInfo, width int, spinnerChar string, maxRows int) []string {
+	var running []core.SubagentInfo
+	doneCount := 0
+	for _, s := range subs {
+		switch s.Status {
+		case "running":
+			running = append(running, s)
+		case "done":
+			doneCount++
+		}
+	}
+	if len(running) == 0 {
+		return nil
+	}
+
+	// Only render actively running subagents (completed subagents are hidden to keep the UI calm).
+	if maxRows < 0 {
+		maxRows = 8
+	}
+	var visible []core.SubagentInfo
+	if maxRows > 0 {
+		visible = append(visible, running...)
+		if len(visible) > maxRows {
+			visible = visible[:maxRows]
+		}
+	}
+
+	lead := styleRunBadge.Render(spinnerChar)
+	noun := "subagents"
+	if len(running) == 1 {
+		noun = "subagent"
+	}
+	var title string
+	if doneCount > 0 {
+		title = fmt.Sprintf("%d %s active (%d done)", len(running), noun, doneCount)
+	} else {
+		title = fmt.Sprintf("%d %s active", len(running), noun)
+	}
+	title = styleRunBadge.Render(truncateDisplay(title, max(8, width-5)))
+	headLine := fmt.Sprintf("  %s %s", lead, title)
+	if hint := styleDim.Render("  ↓ inspect"); lipgloss.Width(headLine)+lipgloss.Width(hint) <= width {
+		headLine += hint
+	}
+	out := []string{headLine}
+	roleMax := max(12, width/3)
+	if limit := max(4, width-7); roleMax > limit {
+		roleMax = limit
+	}
+	for i, s := range visible {
+		branch := "    "
+		if i == 0 {
+			branch = "  " + styleDim.Render("└ ")
+		}
+		roleText := truncateDisplay(strings.Join(strings.Fields(s.Role), " "), roleMax)
+		glyph := styleRunBadge.Render(spinnerChar)
+		roleStyled := styleText.Render(roleText)
+
+		row := fmt.Sprintf("%s%s %s", branch, glyph, roleStyled)
+		act := formatCompactActivity(strings.Join(strings.Fields(s.Activity), " "))
+		if act == "" {
+			act = "✦ working…"
+		}
+		avail := width - lipgloss.Width(row) - 4
+		if avail >= 8 {
+			row += styleDim.Render(" · ") + styleMuted.Render(truncateDisplay(act, avail))
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+func renderBgTasksTree(tasks []core.BgTaskInfo, width int, spinnerChar string, maxRows int) []string {
+	if len(tasks) == 0 {
+		return nil
+	}
+	if maxRows < 0 {
+		maxRows = 4
+	}
+	noun := "tasks"
+	if len(tasks) == 1 {
+		noun = "task"
+	}
+	title := fmt.Sprintf("%d background %s running", len(tasks), noun)
+	headLine := fmt.Sprintf("  %s %s", styleRunBadge.Render(spinnerChar), styleRunBadge.Render(truncateDisplay(title, max(8, width-5))))
+	if hint := styleDim.Render("  ↓ inspect"); lipgloss.Width(headLine)+lipgloss.Width(hint) <= width {
+		headLine += hint
+	}
+	out := []string{headLine}
+	if maxRows == 0 {
+		return out
+	}
+	showN := min(len(tasks), maxRows)
+	for i := 0; i < showN; i++ {
+		t := tasks[i]
+		branch := "    "
+		if i == 0 {
+			branch = "  " + styleDim.Render("└ ")
+		}
+		cmd := strings.Join(strings.Fields(t.Command), " ")
+		if cmd == "" {
+			cmd = t.ID
+		}
+		avail := max(10, width-lipgloss.Width(branch)-4)
+		out = append(out, branch+styleRunBadge.Render("◷")+" "+styleText.Render(truncateDisplay(cmd, avail)))
+	}
+	return out
+}
+
+func shouldShowChecklist(steps []core.StepItem, isActive bool) bool {
+	return isActive && len(steps) > 0
+}
+
+func renderStepChecklist(steps []core.StepItem, latestThought string, isRunning bool, width int, spinnerChar string) []string {
+	doneCount := 0
+	for _, s := range steps {
+		if s.Status == "done" {
+			doneCount++
+		}
+	}
+	lead := styleDim.Render("○")
+	if isRunning {
+		lead = styleRunBadge.Render(spinnerChar)
+	}
+	header := fmt.Sprintf("  %s %s", lead, styleMuted.Render(fmt.Sprintf("%d/%d steps", doneCount, len(steps))))
+	if isRunning && strings.TrimSpace(latestThought) != "" {
+		avail := max(12, width-lipgloss.Width(header)-4)
+		snip := truncateDisplay(strings.Join(strings.Fields(latestThought), " "), avail)
+		header += styleDim.Render(" · ") + styleText.Render(snip)
+	}
+
+	out := []string{"", header}
+	for i, s := range steps {
+		branch := "    "
+		if i == 0 {
+			branch = "  " + styleDim.Render("└ ")
+		}
+		var glyph, label string
+		switch s.Status {
+		case "done":
+			glyph = styleToolOK.Render("✓")
+			label = styleMuted.Render(truncateDisplay(s.Title, max(12, width-8)))
+		case "in_progress":
+			glyph = styleWarnBadge.Render("●")
+			label = styleWarnBadge.Render(truncateDisplay(s.Title, max(12, width-8)))
+		case "failed":
+			glyph = styleToolErr.Render("✗")
+			label = styleError.Render(truncateDisplay(s.Title, max(12, width-8)))
+		default:
+			glyph = styleDim.Render("○")
+			label = styleDim.Render(truncateDisplay(s.Title, max(12, width-8)))
+		}
+		out = append(out, fmt.Sprintf("%s%s %s", branch, glyph, label))
+	}
+	return out
+}
+
+type toolBucketKind int
+
+const (
+	bucketSingle toolBucketKind = iota
+	bucketExplore
+	bucketEdit
+)
+
+func classifyToolBucket(name string) toolBucketKind {
+	low := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case low == "read_file" || low == "view_file" || low == "read" || low == "grep" || low == "grep_search" ||
+		low == "glob" || low == "find_by_name" || low == "list_dir" || low == "ls":
+		return bucketExplore
+	case low == "edit_file" || low == "write_file" || low == "edit" || low == "write" ||
+		low == "multiedit" || low == "file_change" || low == "patch":
+		return bucketEdit
+	default:
+		return bucketSingle
+	}
+}
+
+func renderGroupedTools(tools []*manager.ToolEntry, proseWidth int, spinnerChar string) []string {
+	var out []string
+	for i := 0; i < len(tools); i++ {
+		t := tools[i]
+		kind := classifyToolBucket(t.Name)
+		if kind == bucketSingle {
+			out = append(out, renderSingleToolRow(t, proseWidth, spinnerChar))
+			continue
+		}
+
+		// Collect contiguous run of same bucket kind (Explore or Edit).
+		j := i
+		seen := make(map[string]bool)
+		var names []string
+		anyRunning := false
+		anyFailed := false
+		for j < len(tools) && classifyToolBucket(tools[j].Name) == kind {
+			cur := tools[j]
+			if cur.Status == core.ToolRunning || cur.Status == core.ToolPending {
+				anyRunning = true
+			}
+			if cur.Status == core.ToolFailed {
+				anyFailed = true
+			}
+			if base := extractFileLabel(cur.Info); base != "" && !seen[base] {
+				seen[base] = true
+				names = append(names, base)
+			}
+			j++
+		}
+		count := len(names)
+		if count == 0 {
+			count = j - i
+		}
+
+		dot := styleToolOK.Render("●")
+		verb := "Explored"
+		if kind == bucketEdit {
+			verb = "Edited"
+		}
+		if anyRunning {
+			dot = styleToolRun.Render(spinnerChar)
+			if kind == bucketExplore {
+				verb = "Exploring"
+			} else {
+				verb = "Editing"
+			}
+		} else if anyFailed {
+			dot = styleToolErr.Render("●")
+		}
+
+		noun := "files"
+		if count == 1 {
+			noun = "file"
+		}
+		summary := ""
+		if len(names) > 0 {
+			show := names
+			extra := 0
+			if len(names) > 3 {
+				show = names[:3]
+				extra = len(names) - 3
+			}
+			listStr := strings.Join(show, ", ")
+			if extra > 0 {
+				listStr += fmt.Sprintf(", +%d", extra)
+			}
+			summary = " (" + listStr + ")"
+		}
+		maxSum := max(10, proseWidth-len(verb)-16)
+		line := fmt.Sprintf("  %s %s %s%s",
+			dot,
+			styleBold.Render(verb),
+			styleMuted.Render(fmt.Sprintf("%d %s", count, noun)),
+			styleDim.Render(truncateDisplay(summary, maxSum)),
+		)
+		out = append(out, line)
+		i = j - 1
+	}
+	return out
+}
+
+func renderSingleToolRow(t *manager.ToolEntry, proseWidth int, spinnerChar string) string {
+	if t == nil {
+		return ""
+	}
+	var glyph string
+	switch t.Status {
+	case core.ToolCompleted:
+		glyph = styleToolOK.Render("●")
+	case core.ToolFailed:
+		glyph = styleToolErr.Render("✗")
+	default:
+		g := spinnerChar
+		if g == "" {
+			g = "✦"
+		}
+		glyph = styleToolRun.Render(g)
+	}
+	icon := toolDomainIcon(t.Name, t.Info)
+	info := strings.Join(strings.Fields(t.Info), " ")
+	if classifyToolBucket(t.Name) != bucketSingle {
+		if base := extractFileLabel(info); base != "" {
+			info = base
+		}
+	}
+	maxInfo := max(8, proseWidth-lipgloss.Width(t.Name)-11)
+	row := styleMuted.Render(icon + " " + t.Name)
+	if info != "" {
+		row += " " + styleDim.Render(truncateDisplay(info, maxInfo))
+	}
+	return fmt.Sprintf("  %s %s", glyph, row)
+}
+
+func extractFileLabel(info string) string {
+	info = strings.TrimSpace(info)
+	if info == "" {
+		return ""
+	}
+	// Strip surrounding quotes or trailing line suffixes if present.
+	info = strings.Trim(info, `"'`)
+	if idx := strings.IndexAny(info, " \t"); idx > 0 {
+		info = info[:idx]
+	}
+	base := filepath.Base(info)
+	if base == "." || base == "/" || base == "" {
+		return ""
+	}
+	return base
+}
+
+func splitOrderedList(s string) (prefix, body string, ok bool) {
+	i := 0
+	for i < len(s) && i < 4 && unicode.IsDigit(rune(s[i])) {
+		i++
+	}
+	if i == 0 || i+1 >= len(s) || (s[i] != '.' && s[i] != ')') || s[i+1] != ' ' {
+		return "", "", false
+	}
+	return s[:i+2], s[i+2:], true
+}
+
+func wrapPlain(text string, width int) []string {
+	if width <= 4 {
+		return []string{text}
+	}
+	var result []string
+	for _, paragraph := range strings.Split(text, "\n") {
+		if strings.TrimSpace(paragraph) == "" {
+			result = append(result, "")
+			continue
+		}
+		words := strings.Fields(paragraph)
+		cur := ""
+		for _, w := range words {
+			if cur == "" {
+				cur = w
+			} else if utf8.RuneCountInString(cur)+1+utf8.RuneCountInString(w) <= width {
+				cur += " " + w
+			} else {
+				result = append(result, cur)
+				cur = w
+			}
+			for utf8.RuneCountInString(cur) > width {
+				r := []rune(cur)
+				result = append(result, string(r[:width]))
+				cur = string(r[width:])
+			}
+		}
+		if cur != "" {
+			result = append(result, cur)
+		}
+	}
+	if len(result) == 0 {
+		return []string{""}
+	}
+	return result
+}
+
+// truncateDisplay trims s to at most maxCols visual terminal cells (handles CJK/wide runes).
+func truncateDisplay(s string, maxCols int) string {
+	if maxCols <= 1 {
+		return ""
+	}
+	if lipgloss.Width(s) <= maxCols {
+		return s
+	}
+	var b strings.Builder
+	cols := 0
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if cols+rw > maxCols-1 {
+			break
+		}
+		b.WriteRune(r)
+		cols += rw
+	}
+	b.WriteRune('…')
+	return b.String()
+}
+
+// formatCompactActivity turns verbose status strings like "Running · execute: go test ./..."
+// or "External · thinking…" into crisp, icon-led single-line labels ("⌘ go test ./...", "✦ thinking…").
+func formatCompactActivity(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// Already starts with one of our semantic single-cell icons.
+	for _, pfx := range []string{"⌘ ", "✎ ", "◎ ", "✦ ", "◈ ", "◷ ", "▲ ", "✗ ", "❖ ", "🌐 "} {
+		if strings.HasPrefix(s, pfx) {
+			return s
+		}
+	}
+
+	if strings.HasPrefix(s, "Bg · ") {
+		return "◷ " + strings.TrimSpace(strings.TrimPrefix(s, "Bg · "))
+	}
+	if strings.HasPrefix(s, "Error · ") {
+		return "✗ " + strings.TrimSpace(strings.TrimPrefix(s, "Error · "))
+	}
+	if strings.HasPrefix(s, "Needs input · ") {
+		return "▲ " + strings.TrimSpace(strings.TrimPrefix(s, "Needs input · "))
+	}
+
+	// Strip noisy prefixes before classifying the underlying tool/state.
+	for _, pfx := range []string{"Running · ", "External · ", "Auto-approved · "} {
+		if strings.HasPrefix(s, pfx) {
+			s = strings.TrimSpace(strings.TrimPrefix(s, pfx))
+			break
+		}
+	}
+
+	low := strings.ToLower(s)
+	switch {
+	case low == "thinking..." || low == "thinking…" || low == "thinking":
+		return "✦ thinking…"
+	case low == "streaming response..." || low == "streaming response…":
+		return "✦ writing…"
+	case low == "running..." || low == "running…" || low == "working..." || low == "working…" || low == "active":
+		return "✦ working…"
+	case strings.HasPrefix(low, "step "):
+		return "✦ " + s
+	case strings.Contains(low, "subagent"):
+		return "◈ " + s
+	case strings.Contains(low, "queued"):
+		return "✦ " + s
+	}
+
+	// Parse "<tool>: <arg>" or "<tool> <arg>" patterns (e.g. "execute: DXH_...", "read_file app.go").
+	tool, arg := s, ""
+	if colon := strings.Index(s, ":"); colon > 0 && colon <= 24 && !strings.ContainsAny(s[:colon], " /\\") {
+		tool = strings.TrimSpace(s[:colon])
+		arg = strings.TrimSpace(s[colon+1:])
+	} else if sp := strings.IndexByte(s, ' '); sp > 0 && sp <= 24 {
+		cand := s[:sp]
+		if strings.ContainsRune(cand, '_') || isKnownToolVerb(strings.ToLower(cand)) {
+			tool = cand
+			arg = strings.TrimSpace(s[sp+1:])
+		}
+	}
+
+	lowTool := strings.ToLower(tool)
+	if isShellTool(lowTool) {
+		if arg != "" {
+			return "⌘ " + arg
+		}
+		return "⌘ " + tool
+	}
+	if classifyToolBucket(lowTool) == bucketEdit {
+		if arg != "" {
+			return "✎ " + compactToolPath(arg)
+		}
+		return "✎ " + tool
+	}
+	if classifyToolBucket(lowTool) == bucketExplore {
+		if arg != "" {
+			return "◎ " + compactToolPath(arg)
+		}
+		return "◎ " + tool
+	}
+	if strings.Contains(lowTool, "subagent") || lowTool == "agent" || lowTool == "task" {
+		if arg != "" {
+			return "◈ " + arg
+		}
+		return "◈ " + tool
+	}
+	if strings.Contains(lowTool, "web") || strings.Contains(lowTool, "browser") || strings.Contains(lowTool, "search") {
+		if arg != "" {
+			return "◎ " + arg
+		}
+		return "◎ " + tool
+	}
+	return s
+}
+
+func isShellTool(lowTool string) bool {
+	switch lowTool {
+	case "execute", "exec", "shell", "bash", "sh", "zsh", "run_command", "terminal", "command", "cmd":
+		return true
+	}
+	return strings.Contains(lowTool, "command") || strings.Contains(lowTool, "shell")
+}
+
+func isKnownToolVerb(lowTool string) bool {
+	if isShellTool(lowTool) {
+		return true
+	}
+	return classifyToolBucket(lowTool) != bucketSingle
+}
+
+func compactToolPath(arg string) string {
+	arg = strings.TrimSpace(arg)
+	if strings.Contains(arg, "/") && !strings.Contains(arg, " ") {
+		if b := filepath.Base(arg); b != "" && b != "." && b != "/" {
+			return b
+		}
+	}
+	return arg
+}
+
+// toolDomainIcon classifies coding, subagent, and computer-control tools cleanly.
+func toolDomainIcon(name, info string) string {
+	hay := strings.ToLower(name + " " + info)
+	switch {
+	case strings.Contains(hay, "mail") || strings.Contains(hay, "gmail") || strings.Contains(hay, "inbox"):
+		return "✉"
+	case strings.Contains(hay, "browser") || strings.Contains(hay, "playwright") || strings.Contains(hay, "web_search") || strings.Contains(hay, "screenshot") || strings.Contains(hay, "navigate"):
+		return "🌐"
+	case strings.Contains(hay, "dxh_") || strings.Contains(hay, "subagent") || strings.Contains(hay, "invoke_subagent") || strings.EqualFold(name, "agent") || strings.EqualFold(name, "task"):
+		return "◈"
+	case strings.Contains(hay, "edit") || strings.Contains(hay, "write") || strings.Contains(hay, "file_change") || strings.Contains(hay, "patch"):
+		return "✎"
+	case strings.Contains(hay, "read") || strings.Contains(hay, "view") || strings.Contains(hay, "grep") || strings.Contains(hay, "find") || strings.Contains(hay, "glob"):
+		return "◎"
+	case strings.Contains(hay, "shell") || strings.Contains(hay, "bash") || strings.Contains(hay, "run_command") || strings.Contains(hay, "osascript") || strings.Contains(hay, "terminal"):
+		return "⌘"
+	default:
+		return "·"
+	}
+}
+
+// padRightDisplay truncates or right-pads s to exactly width visual terminal cells.
+func padRightDisplay(s string, width int) string {
+	s = truncateDisplay(s, width)
+	w := lipgloss.Width(s)
+	if w < width {
+		return s + strings.Repeat(" ", width-w)
+	}
+	return s
+}
