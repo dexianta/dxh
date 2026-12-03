@@ -364,7 +364,15 @@ type Model struct {
 	updating          bool
 	reloadReq         *ReloadRequest
 	pendingReloadPath string
-	pendingReloadVer  string
+	pendingReloadVer  string // version installed on disk but not yet running (shown in the header)
+
+	// Watch our own executable so a binary replaced underneath us (/update with sessions
+	// running, `dxh update` elsewhere, a local rebuild) is flagged as "/reload to switch".
+	selfExePath     string
+	selfExeMod      time.Time
+	selfExeTicks    int
+	selfExeChecking bool
+	selfExeVersion  func(path string) string
 }
 
 func (m *Model) currentNow() time.Time {
@@ -555,6 +563,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return catalogDiskRefreshMsg{sessions: updated, changed: changed}
 				})
 			}
+		}
+		if cmd := m.maybeCheckSelfExe(); cmd != nil {
+			return m, tea.Batch(tickCmd(), cmd)
 		}
 		if m.mode == modeChat {
 			m.tipTicks++
@@ -788,6 +799,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.mode = modeChat
 		m.setToast("Opened " + msg.task.Name)
+		return m, nil
+
+	case selfExeCheckedMsg:
+		m.handleSelfExeChecked(msg)
 		return m, nil
 
 	case selfUpdateDoneMsg:
@@ -4331,7 +4346,7 @@ func (m *Model) viewCatalog() string {
 		rightParts = append(rightParts, styleMuted.Render(meta))
 	}
 
-	leftHead := " " + renderBrandTitle()
+	leftHead := " " + m.brandTitle()
 	rightHead := strings.Join(rightParts, styleDim.Render(" · ")) + " "
 	gap := max(1, m.width-lipgloss.Width(leftHead)-lipgloss.Width(rightHead))
 	header := leftHead + strings.Repeat(" ", gap) + rightHead
@@ -5976,7 +5991,7 @@ func (m *Model) renderInlineConfirmKillPanel(width int) []string {
 }
 
 func (m *Model) renderInlineHelpPanel(width int) []string {
-	head := "  " + renderBrandTitle() + styleDrawerTitle.Render(" · Shortcuts")
+	head := "  " + m.brandTitle() + styleDrawerTitle.Render(" · Shortcuts")
 	if sub := styleDim.Render("  (press ? or Esc to close)"); lipgloss.Width(head)+lipgloss.Width(sub) <= width {
 		head += sub
 	}
@@ -6170,7 +6185,7 @@ func (m *Model) renderHeader(snap manager.TaskSnapshot, width int, spin string) 
 	right := strings.Join(badges, styleDim.Render(" · ")) + " "
 	rightW := lipgloss.Width(right)
 
-	left := " " + renderBrandTitle()
+	left := " " + m.brandTitle()
 	if width >= 72 {
 		hint := styleDim.Render(" · ? shortcuts")
 		if lipgloss.Width(left)+lipgloss.Width(hint)+rightW+1 <= width {

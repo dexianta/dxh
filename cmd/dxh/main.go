@@ -203,6 +203,10 @@ func runTUI() error {
 
 	model := tui.NewModel(mgr)
 	model.SetUpdateRunner(runTUIUpdate)
+	if exePath, err := defaultExecutablePath(); err == nil {
+		// Flag "→ vX · /reload" in the header when the binary is replaced while we run.
+		model.WatchExecutable(exePath)
+	}
 
 	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseAllMotion(), tea.WithReportFocus())
 	finalModel, runErr := p.Run()

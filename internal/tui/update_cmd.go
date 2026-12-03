@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/dexianta/dxh/internal/core"
 )
 
 const (
@@ -229,4 +232,112 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 		Note:           note,
 	}
 	return m, tea.Quit
+}
+
+// selfExeCheckTicks is how often (in 120ms ticks, ~15s) dxh re-stats its own executable.
+const selfExeCheckTicks = 125
+
+type selfExeCheckedMsg struct {
+	mod     time.Time
+	version string // "" if the binary didn't change or its version couldn't be read
+	changed bool
+}
+
+// WatchExecutable makes the TUI notice when its own binary is replaced on disk (e.g. /update
+// installed while sessions were running, `dxh update` in another terminal, or a local
+// rebuild), so the header can show that a /reload is needed to actually switch versions.
+func (m *Model) WatchExecutable(path string) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	m.selfExePath = path
+	m.selfExeMod = st.ModTime()
+	if m.selfExeVersion == nil {
+		m.selfExeVersion = readBinaryVersion
+	}
+}
+
+// readBinaryVersion runs `<path> --version` ("dxh v0.1.10") and returns "0.1.10".
+func readBinaryVersion(path string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return ""
+	}
+	fields := strings.Fields(strings.TrimSpace(string(out)))
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.TrimPrefix(fields[len(fields)-1], "v")
+}
+
+// maybeCheckSelfExe returns a background stat (+ version probe on change) every ~15s.
+func (m *Model) maybeCheckSelfExe() tea.Cmd {
+	if m.selfExePath == "" || m.selfExeChecking {
+		return nil
+	}
+	m.selfExeTicks++
+	if m.selfExeTicks < selfExeCheckTicks {
+		return nil
+	}
+	m.selfExeTicks = 0
+	m.selfExeChecking = true
+	path, lastMod, versionFn := m.selfExePath, m.selfExeMod, m.selfExeVersion
+	return func() tea.Msg {
+		st, err := os.Stat(path)
+		if err != nil || st.ModTime().Equal(lastMod) {
+			return selfExeCheckedMsg{mod: lastMod}
+		}
+		ver := ""
+		if versionFn != nil {
+			ver = versionFn(path)
+		}
+		return selfExeCheckedMsg{mod: st.ModTime(), version: ver, changed: true}
+	}
+}
+
+func (m *Model) handleSelfExeChecked(msg selfExeCheckedMsg) {
+	m.selfExeChecking = false
+	if !msg.changed {
+		return
+	}
+	m.selfExeMod = msg.mod
+	running := strings.TrimPrefix(strings.TrimSpace(core.Version), "v")
+	next := strings.TrimPrefix(strings.TrimSpace(msg.version), "v")
+	if next == "" {
+		next = running // unreadable version: still a new build on disk
+	}
+	already := m.pendingReloadVer == next
+	m.pendingReloadVer = next
+	m.pendingReloadPath = m.selfExePath
+	if already {
+		return
+	}
+	if next != running && next != "" {
+		m.setToastFor(fmt.Sprintf("dxh v%s installed on disk · /reload to switch from v%s", next, running), 6*time.Second)
+	} else {
+		m.setToastFor("New dxh build on disk · /reload to switch", 5*time.Second)
+	}
+}
+
+// brandTitle renders "◈ DXH v0.1.9", plus "→ v0.1.10 · /reload" while a newer binary is
+// installed on disk but this process still runs the old one.
+func (m *Model) brandTitle() string {
+	base := renderBrandTitle()
+	if m.pendingReloadVer == "" {
+		return base
+	}
+	running := strings.TrimPrefix(strings.TrimSpace(core.Version), "v")
+	next := strings.TrimPrefix(m.pendingReloadVer, "v")
+	label := "→ v" + next
+	if next == running {
+		label = "new build"
+	}
+	return base + " " + styleWarnBadge.Render(label+" · /reload")
 }

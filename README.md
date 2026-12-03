@@ -92,7 +92,7 @@ dxh skill path                     # Verify install status across harnesses
 
 ### Updating `dxh`
 
-Inside the TUI (in Chat), run **`/update`** to download the latest GitHub Release, verify its SHA-256 checksum, replace the binary atomically, and **reload `dxh` in-place** (automatically reopening your active session; if another agent session is mid-turn, `dxh` installs on disk and waits for `/reload` or `/reload force`).
+Inside the TUI (in Chat), run **`/update`** to download the latest GitHub Release, verify its SHA-256 checksum, replace the binary atomically, and **reload `dxh` in-place** (automatically reopening your active session; if another agent session is mid-turn, `dxh` installs on disk and waits for `/reload` or `/reload force`, showing `→ vX.Y.Z · /reload` next to the version in the header until you do). A running `dxh` also notices when its binary is replaced by `dxh update` in another terminal or a local rebuild and shows the same hint.
 
 You can also update from your shell:
 
