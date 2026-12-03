@@ -1,4 +1,4 @@
-VERSION ?= 0.1.0
+VERSION ?= 0.1.1
 PREFIX  ?= $(HOME)/.local/bin
 LDFLAGS  = -s -w -X github.com/dexianta/dxh/internal/core.Version=$(VERSION)
 

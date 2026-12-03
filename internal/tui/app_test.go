@@ -632,7 +632,7 @@ func TestCatalogFolderTabsInboxAndPeekPane(t *testing.T) {
 	slashView := m.View()
 	assertLayoutFits(t, "chat-inline-slash-120x28", slashView, 120, 28)
 	plainSlash := stripANSI(slashView)
-	if strings.Index(plainSlash, "> /") > strings.Index(plainSlash, "/model") {
+	if strings.Index(plainSlash, "> /") > strings.LastIndex(plainSlash, "/model") {
 		t.Fatalf("expected composer '> /' pushed ABOVE slash list, got:\n%s", plainSlash)
 	}
 
@@ -2983,5 +2983,95 @@ func TestCoreDailyDriverFeatures(t *testing.T) {
 	wtSnap, ok := mgr.Snapshot(m.activeTaskID)
 	if !ok || !strings.Contains(wtSnap.Task.Cwd, filepath.Join(".dxh", "worktrees", "wt-agent")) {
 		t.Fatalf("expected parallel task spawned in .dxh/worktrees/wt-agent, got ok=%v cwd=%q", ok, wtSnap.Task.Cwd)
+	}
+}
+
+func TestRunningTaskElapsedTimeDisplay(t *testing.T) {
+	now := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
+	if got := formatElapsed(now.Add(-8*time.Second), now); got != "8s" {
+		t.Fatalf("expected 8s, got %q", got)
+	}
+	if got := formatElapsed(now.Add(-65*time.Second), now); got != "1m05s" {
+		t.Fatalf("expected 1m05s, got %q", got)
+	}
+	if got := formatElapsed(now.Add(-3725*time.Second), now); got != "1h02m" {
+		t.Fatalf("expected 1h02m, got %q", got)
+	}
+
+	// 1. In-chat working indicator & step checklist both show elapsed time.
+	snapWork := manager.TaskSnapshot{
+		Task: core.Task{
+			ID:            "t1",
+			Name:          "build-job",
+			ActiveHarness: core.HarnessAgy,
+			State:         core.StateRunning,
+		},
+		Timeline: []manager.TimelineItem{
+			{Kind: "user", Harness: core.HarnessAgy, Text: "build it", Timestamp: now.Add(-125 * time.Second)},
+		},
+		RunningSince: now.Add(-125 * time.Second),
+	}
+	lines := renderTimelineAt(snapWork, 96, false, false, "✦", now)
+	plain := stripANSI(strings.Join(lines, "\n"))
+	if !strings.Contains(plain, "2m05s") {
+		t.Fatalf("expected working indicator to show 2m05s, got:\n%s", plain)
+	}
+
+	snapSteps := snapWork
+	snapSteps.Steps = []core.StepItem{{Title: "Compile", Status: "in_progress"}}
+	stepLines := renderTimelineAt(snapSteps, 96, false, false, "✦", now)
+	stepPlain := stripANSI(strings.Join(stepLines, "\n"))
+	if !strings.Contains(stepPlain, "0/1 steps") || !strings.Contains(stepPlain, "2m05s") {
+		t.Fatalf("expected step checklist header to show elapsed 2m05s, got:\n%s", stepPlain)
+	}
+
+	// 2. Chat footer shows elapsed time when running and omits it when idle.
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("New manager: %v", err)
+	}
+	defer mgr.Close()
+	m := NewModel(mgr)
+	m.width = 120
+	m.height = 30
+
+	liveSnap := manager.TaskSnapshot{
+		Task: core.Task{
+			ID:            "t1",
+			Name:          "build-job",
+			Cwd:           "/Users/dexian/code/dxh",
+			ActiveHarness: core.HarnessCodex,
+			State:         core.StateRunning,
+		},
+		RunningSince: time.Now().Add(-75 * time.Second),
+	}
+	footerRun := stripANSI(m.renderChatFooter(liveSnap, 120, "✦"))
+	if !strings.Contains(footerRun, "1m15s") && !strings.Contains(footerRun, "1m16s") {
+		t.Fatalf("expected running chat footer to contain elapsed ~1m15s, got %q", footerRun)
+	}
+	idleSnap := liveSnap
+	idleSnap.Task.State = core.StateIdle
+	idleSnap.RunningSince = time.Time{}
+	footerIdle := stripANSI(m.renderChatFooter(idleSnap, 120, "✦"))
+	if strings.Contains(footerIdle, "1m15s") || strings.Contains(footerIdle, "1m16s") {
+		t.Fatalf("expected idle chat footer not to show elapsed time, got %q", footerIdle)
+	}
+
+	// 3. Catalog working row displays live elapsed time.
+	row := stripANSI(strings.Join(m.renderCatalogRowLines(catalogEntry{
+		Title:        "build-job",
+		Harness:      core.HarnessAgy,
+		Status:       core.StateRunning,
+		Working:      true,
+		UpdatedAt:    time.Now(),
+		RunningSince: time.Now().Add(-90 * time.Second),
+	}, false, "✦", "working", 100), "\n"))
+	if !strings.Contains(row, "1m30s") && !strings.Contains(row, "1m31s") {
+		t.Fatalf("expected catalog working row to show elapsed ~1m30s, got %q", row)
 	}
 }

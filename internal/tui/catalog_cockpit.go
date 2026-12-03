@@ -741,14 +741,18 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 	case e.Status == core.StateNeedsInput:
 		statusBadge = styleWarnBadge.Render("▲ Needs approval / input")
 	case e.Working:
+		elSuffix := ""
+		if !e.RunningSince.IsZero() {
+			elSuffix = " · " + formatElapsed(e.RunningSince, time.Now())
+		}
 		if peek.RunningSubagents > 0 {
 			noun := "subagents"
 			if peek.RunningSubagents == 1 {
 				noun = "subagent"
 			}
-			statusBadge = styleRunBadge.Render(fmt.Sprintf("%s %d %s active", spin, peek.RunningSubagents, noun))
+			statusBadge = styleRunBadge.Render(fmt.Sprintf("%s %d %s active%s", spin, peek.RunningSubagents, noun, elSuffix))
 		} else {
-			statusBadge = styleRunBadge.Render(spin + " Working…")
+			statusBadge = styleRunBadge.Render(spin + " Working…" + elSuffix)
 		}
 	case e.NeedsReply:
 		statusBadge = withHint(styleWarnBadge.Render("? Waiting on your reply"), styleDim.Render("  (Space seen)"))

@@ -2244,3 +2244,49 @@ func TestManagerSendQueuedNowSteersWithoutCancel(t *testing.T) {
 		t.Fatalf("expected SteerPrompt to receive queued message, got %+v", stList)
 	}
 }
+
+func TestManagerTracksRunningSinceLifecycle(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatalf("New manager: %v", err)
+	}
+	defer mgr.Close()
+
+	turnCh := make(chan *fakeAdapter, 1)
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return newFakeAdapter(h, func(f *fakeAdapter, text string) {
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			turnCh <- f
+		}, nil), nil
+	})
+
+	task, err := mgr.CreateTask("elapsed-task", core.HarnessCodex, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if s, _ := mgr.Snapshot(task.ID); !s.RunningSince.IsZero() {
+		t.Fatalf("expected zero RunningSince on fresh idle task, got %v", s.RunningSince)
+	}
+
+	if err := mgr.SendPrompt(task.ID, "do work"); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+	ad := <-turnCh
+	waitUntil(t, 2*time.Second, func() bool {
+		s, ok := mgr.Snapshot(task.ID)
+		return ok && s.Task.State == core.StateRunning && !s.RunningSince.IsZero()
+	})
+
+	// Finish turn -> RunningSince clears.
+	ad.events <- core.Event{Type: core.EventTurnDone}
+	ad.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, ok := mgr.Snapshot(task.ID)
+		return ok && s.Task.State == core.StateIdle && s.RunningSince.IsZero()
+	})
+}

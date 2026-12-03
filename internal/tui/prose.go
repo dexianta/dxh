@@ -150,19 +150,29 @@ func renderTimelineAt(snap manager.TaskSnapshot, width int, showFullThinking, ex
 	}
 
 	// Render faithful step checklist block while turn/background work/approval is active.
+	elapsed := ""
+	if isWorking && !snap.RunningSince.IsZero() {
+		elapsed = formatElapsed(snap.RunningSince, now)
+	}
 	if len(snap.Steps) > 0 && shouldShowChecklist(snap.Steps, isChecklistActive) {
-		lines = append(lines, renderStepChecklist(snap.Steps, snap.LatestThought, isWorking, proseWidth, spinnerChar)...)
+		lines = append(lines, renderStepChecklist(snap.Steps, snap.LatestThought, isWorking, elapsed, proseWidth, spinnerChar)...)
 	} else if turnStreaming {
 		lastAssistantVisible := len(items) > 0 && items[lastIdx].Kind == "assistant" && trimAssistantText(items[lastIdx].Text) != ""
 		if !lastAssistantVisible {
 			lines = append(lines, "")
+			elapsedSuffix := ""
+			if elapsed != "" {
+				elapsedSuffix = " " + styleRunBadge.Render(elapsed)
+			}
 			thoughtHint := ""
 			if snap.LatestThought != "" {
-				thoughtHint = " · " + truncateDisplay(strings.Join(strings.Fields(snap.LatestThought), " "), max(16, proseWidth-24))
+				thoughtHint = " · " + truncateDisplay(strings.Join(strings.Fields(snap.LatestThought), " "), max(16, proseWidth-24-lipgloss.Width(elapsedSuffix)))
 			}
-			lines = append(lines, fmt.Sprintf("  %s %s",
+			lines = append(lines, fmt.Sprintf("  %s %s%s%s",
 				styleRunBadge.Render(spinnerChar),
-				styleThinking.Render(fmt.Sprintf("%s is working…%s", snap.Task.ActiveHarness, thoughtHint)),
+				styleThinking.Render(fmt.Sprintf("%s is working…", snap.Task.ActiveHarness)),
+				elapsedSuffix,
+				styleThinking.Render(thoughtHint),
 			))
 		}
 	}
@@ -188,6 +198,29 @@ func trimAssistantText(s string) string {
 		return ""
 	}
 	return strings.Join(raw[start:end], "\n")
+}
+
+// formatElapsed formats a live running duration cleanly (e.g. "8s", "1m05s", "1h02m").
+func formatElapsed(start, now time.Time) string {
+	if start.IsZero() {
+		return ""
+	}
+	d := now.Sub(start)
+	if d < 0 {
+		d = 0
+	}
+	totalSec := int(d.Seconds())
+	if totalSec < 60 {
+		return fmt.Sprintf("%ds", totalSec)
+	}
+	mins := totalSec / 60
+	secs := totalSec % 60
+	if mins < 60 {
+		return fmt.Sprintf("%dm%02ds", mins, secs)
+	}
+	hrs := mins / 60
+	remMins := mins % 60
+	return fmt.Sprintf("%dh%02dm", hrs, remMins)
 }
 
 // formatRelativeTime formats a message timestamp as a live, human-readable relative age
@@ -385,7 +418,7 @@ func shouldShowChecklist(steps []core.StepItem, isActive bool) bool {
 	return isActive && len(steps) > 0
 }
 
-func renderStepChecklist(steps []core.StepItem, latestThought string, isRunning bool, width int, spinnerChar string) []string {
+func renderStepChecklist(steps []core.StepItem, latestThought string, isRunning bool, elapsed string, width int, spinnerChar string) []string {
 	doneCount := 0
 	for _, s := range steps {
 		if s.Status == "done" {
@@ -397,6 +430,9 @@ func renderStepChecklist(steps []core.StepItem, latestThought string, isRunning 
 		lead = styleRunBadge.Render(spinnerChar)
 	}
 	header := fmt.Sprintf("  %s %s", lead, styleMuted.Render(fmt.Sprintf("%d/%d steps", doneCount, len(steps))))
+	if isRunning && elapsed != "" {
+		header += styleDim.Render(" · ") + styleRunBadge.Render(elapsed)
+	}
 	if isRunning && strings.TrimSpace(latestThought) != "" {
 		avail := max(12, width-lipgloss.Width(header)-4)
 		snip := truncateDisplay(strings.Join(strings.Fields(latestThought), " "), avail)

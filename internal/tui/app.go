@@ -86,9 +86,10 @@ type catalogEntry struct {
 	Status     core.TaskState // needs_input | running | error | idle
 	Activity   string
 	Summary    string
-	Model      string
-	Effort     string
-	UpdatedAt  time.Time
+	Model        string
+	Effort       string
+	UpdatedAt    time.Time
+	RunningSince time.Time
 
 	// Inbox classification & live context
 	Pinned           bool
@@ -1196,6 +1197,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			Model:            modelName,
 			Effort:           effortName,
 			UpdatedAt:        ts,
+			RunningSince:     s.RunningSince,
 			NeedsReply:       needsReply,
 			RunningSubagents: runningSubs,
 			Subagents:        subagents,
@@ -4531,7 +4533,15 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 
 	ageStr := fmt.Sprintf("%4s", relativeAge(e.UpdatedAt))
 	ageStyle := styleMuted
-	if selected {
+	if e.Working && !e.RunningSince.IsZero() {
+		el := formatElapsed(e.RunningSince, time.Now())
+		if len(el) < 4 {
+			ageStr = fmt.Sprintf("%4s", el)
+		} else {
+			ageStr = el
+		}
+		ageStyle = styleRunBadge
+	} else if selected {
 		ageStyle = styleText
 	}
 	age := bg(ageStyle).Render(ageStr)
@@ -5176,33 +5186,44 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 		}
 
 		lines := []string{row1}
+		elapsedTag := ""
+		elapsedTagW := 0
+		if !s.RunningSince.IsZero() && (s.Task.State == core.StateRunning || runningSubs > 0 || len(s.BgTasks) > 0) {
+			el := formatElapsed(s.RunningSince, time.Now())
+			elapsedTag = styleDim.Render(" · " + el)
+			elapsedTagW = 3 + lipgloss.Width(el)
+		}
 		if s.Task.State == core.StateNeedsInput || s.Task.State == core.StateRunning || s.Task.State == core.StateError {
 			sub := s.LastActivity
 			if s.Task.State == core.StateNeedsInput && s.Task.AttentionNote != "" {
 				sub = s.Task.AttentionNote
 			}
 			subStyle := styleDim
+			suffix := ""
+			suffixW := 0
 			if s.Task.State == core.StateNeedsInput {
 				subStyle = styleWarnBadge
 			} else if s.Task.State == core.StateRunning {
 				sub = formatCompactActivity(sub)
 				subStyle = styleRunBadge
+				suffix = elapsedTag
+				suffixW = elapsedTagW
 			} else if s.Task.State == core.StateError {
 				sub = formatCompactActivity(sub)
 				subStyle = styleError
 			}
-			subRow := "     " + subStyle.Render(truncateDisplay(sub, max(6, innerW-6)))
+			subRow := "     " + subStyle.Render(truncateDisplay(sub, max(6, innerW-6-suffixW))) + suffix
 			lines = append(lines, padStyledWidth(subRow, innerW))
 		} else if runningSubs > 0 {
 			noun := "subagents"
 			if runningSubs == 1 {
 				noun = "subagent"
 			}
-			subRow := "     " + styleRunBadge.Render(truncateDisplay(fmt.Sprintf("◈ %d %s", runningSubs, noun), max(6, innerW-6)))
+			subRow := "     " + styleRunBadge.Render(truncateDisplay(fmt.Sprintf("◈ %d %s", runningSubs, noun), max(6, innerW-6-elapsedTagW))) + elapsedTag
 			lines = append(lines, padStyledWidth(subRow, innerW))
 		} else if len(s.BgTasks) > 0 {
 			cmd := strings.Join(strings.Fields(s.BgTasks[len(s.BgTasks)-1].Command), " ")
-			subRow := "     " + styleRunBadge.Render(truncateDisplay("◷ "+cmd, max(6, innerW-6)))
+			subRow := "     " + styleRunBadge.Render(truncateDisplay("◷ "+cmd, max(6, innerW-6-elapsedTagW))) + elapsedTag
 			lines = append(lines, padStyledWidth(subRow, innerW))
 		} else if strings.TrimSpace(s.Draft) != "" {
 			preview := strings.Join(strings.Fields(s.Draft), " ")
@@ -6483,6 +6504,10 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 		modelLabel = truncateDisplay(modelLabel, modelMax)
 
 		var rightParts []string
+		isWorking := snap.Task.State == core.StateRunning || countRunningSubagents(snap.Subagents) > 0 || len(snap.BgTasks) > 0
+		if isWorking && !snap.RunningSince.IsZero() && width >= 62 {
+			rightParts = append(rightParts, styleRunBadge.Render(formatElapsed(snap.RunningSince, time.Now())))
+		}
 		if snap.Task.State == core.StateRunning && width >= 104 {
 			rightParts = append(rightParts, styleDim.Render("Ctrl+C cancel"))
 		}

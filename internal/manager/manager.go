@@ -51,6 +51,7 @@ type TaskSnapshot struct {
 	LatestThought    string
 	LastMessageAt    time.Time
 	LastLocalTurnAt  time.Time
+	RunningSince     time.Time
 	Steps            []core.StepItem
 	Subagents        []core.SubagentInfo
 	RunningSubagents int
@@ -85,6 +86,7 @@ type managedTask struct {
 	lastActivity    string
 	latestThought   string
 	lastLocalTurnAt time.Time
+	runningSince    time.Time
 	steps                []core.StepItem
 	subagents            []core.SubagentInfo
 	bgTasks              []core.BgTaskInfo
@@ -1064,6 +1066,7 @@ func (m *Manager) ImportSession(ctx context.Context, s discover.Session, customN
 			mt.task.State = core.StateRunning
 			mt.lastActivity = note
 			mt.externalActive = true
+			mt.runningSince = inferExternalRunningSince(hist, time.Now())
 		}
 		if info, err := os.Stat(tPath); err == nil {
 			mt.lastFileMod = info.ModTime()
@@ -1554,6 +1557,7 @@ func (m *Manager) KillTask(taskID string) error {
 	mt.dispatchingQueued = false
 	mt.dispatchingQueuedAt = time.Time{}
 	mt.queuePaused = false
+	mt.runningSince = time.Time{}
 	mt.task.Archived = true
 	mt.task.State = core.StateIdle
 	mt.task.AttentionNote = ""
@@ -1596,6 +1600,7 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 	mt.dispatchingQueued = false
 	mt.dispatchingQueuedAt = time.Time{}
 	mt.queuePaused = false
+	mt.runningSince = time.Time{}
 	mt.pendingInput = nil
 
 	handoff := buildHandoffPrompt(mt.task.Name, prevHarness, mt.task.Cwd, mt.timeline)
@@ -1686,6 +1691,7 @@ func (m *Manager) CompactTask(taskID, focus string) error {
 	mt.dispatchingQueued = false
 	mt.dispatchingQueuedAt = time.Time{}
 	mt.queuePaused = false
+	mt.runningSince = time.Time{}
 	mt.pendingInput = nil
 
 	handoff := buildHandoffPrompt(mt.task.Name, harness, mt.task.Cwd, mt.timeline)
@@ -1914,6 +1920,9 @@ func (m *Manager) SendQueuedNow(taskID string) error {
 			mt.task.AttentionNote = ""
 			mt.task.UpdatedAt = now
 			mt.lastLocalTurnAt = now
+			if mt.runningSince.IsZero() {
+				mt.runningSince = now
+			}
 			mt.lastActivity = "Thinking..."
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
@@ -2175,6 +2184,7 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 	mt.task.AttentionNote = ""
 	mt.task.UpdatedAt = now
 	mt.lastLocalTurnAt = now
+	mt.runningSince = now
 	mt.lastActivity = "Thinking..."
 	mt.latestThought = ""
 	mt.steps = nil
@@ -2612,13 +2622,20 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			mt.task.AttentionNote = ""
 			switch ev.State {
 			case core.StateRunning:
+				if mt.runningSince.IsZero() {
+					mt.runningSince = ev.Timestamp
+				}
 				if mt.lastActivity == "" || strings.HasPrefix(mt.lastActivity, "Idle") || strings.HasPrefix(mt.lastActivity, "Needs") {
 					mt.lastActivity = "Running..."
 				}
 			case core.StateIdle:
 				mt.lastActivity = "Idle"
+				if n, _ := discover.FormatSubagentsOneLine(mt.subagents); n == 0 && len(mt.bgTasks) == 0 {
+					mt.runningSince = time.Time{}
+				}
 			case core.StateError:
 				mt.lastActivity = "Error"
+				mt.runningSince = time.Time{}
 			}
 			m.writeStatusFileLocked()
 			tCopy := mt.task
@@ -2761,12 +2778,14 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				mt.queuePaused = false
 				mt.dispatchingQueued = true
 				mt.dispatchingQueuedAt = time.Now()
+				mt.runningSince = time.Now()
 				mt.task.State = core.StateRunning
 				mt.lastActivity = "Thinking..."
 				mt.latestThought = ""
 				mt.steps = nil
 			} else if turnFailed {
 				mt.task.State = core.StateError
+				mt.runningSince = time.Time{}
 				mt.latestThought = ""
 				mt.timeline = append(mt.timeline, TimelineItem{
 					Kind:      "error",
@@ -2794,6 +2813,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 					if trPath != "" {
 						mt.bgTasks = discover.DiscoverAgyBgTasks(trPath)
 					}
+				}
+				if n, _ := discover.FormatSubagentsOneLine(mt.subagents); n == 0 && len(mt.bgTasks) == 0 {
+					mt.runningSince = time.Time{}
 				}
 			}
 			mt.task.UpdatedAt = ev.Timestamp
@@ -2923,6 +2945,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		if mt.task.State == core.StateRunning || mt.task.State == core.StateNeedsInput {
 			wasRunning := mt.task.State == core.StateRunning && !wasInterruptedForQueue
 			mt.task.State = core.StateIdle
+			mt.runningSince = time.Time{}
 			mt.task.AttentionNote = ""
 			mt.lastActivity = "Idle (exited)"
 			if wasRunning {
@@ -2993,6 +3016,7 @@ func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness,
 		mt.interruptingForQueue = false
 		mt.interruptRequestedAt = time.Time{}
 		mt.cancelRequestedAt = time.Time{}
+		mt.runningSince = time.Time{}
 		mt.task.State = core.StateError
 		mt.task.AttentionNote = truncateLine(msg, 48)
 		mt.task.UpdatedAt = now
@@ -3228,6 +3252,7 @@ func (m *Manager) CancelTurn(taskID string) error {
 			mt.cancelRequestedAt = time.Time{}
 			if mt.task.State == core.StateRunning {
 				mt.task.State = core.StateIdle
+				mt.runningSince = time.Time{}
 				mt.lastActivity = "Idle"
 				m.writeStatusFileLocked()
 			}
@@ -3248,6 +3273,7 @@ func (m *Manager) CancelTurn(taskID string) error {
 		mt.cancelRequestedAt = time.Time{}
 		mt.dispatchingQueued = false
 		mt.dispatchingQueuedAt = time.Time{}
+		mt.runningSince = time.Time{}
 		mt.task.State = core.StateIdle
 		mt.task.AttentionNote = ""
 		mt.lastActivity = "Idle (cancelled)"
@@ -3292,6 +3318,7 @@ func (m *Manager) DetachForNative(taskID string) (core.Harness, string, string, 
 	mt.dispatchingQueued = false
 	mt.dispatchingQueuedAt = time.Time{}
 	mt.queuePaused = false
+	mt.runningSince = time.Time{}
 	mt.pendingInput = nil
 	mt.queuedPrompts = nil
 	mt.task.State = core.StateIdle
@@ -3421,6 +3448,13 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 		ContextTokens:    mt.contextTokens,
 		ContextWindow:    mt.contextWindow,
 		ContextEstimated: mt.contextEstimated,
+	}
+	if isWorking {
+		rs := mt.runningSince
+		if rs.IsZero() {
+			rs = mt.lastLocalTurnAt
+		}
+		snap.RunningSince = rs
 	}
 	if len(mt.steps) > 0 {
 		snap.Steps = append([]core.StepItem(nil), mt.steps...)
@@ -3608,6 +3642,7 @@ func (m *Manager) reconcileQueuesOnce() {
 			mt.cancelRequestedAt = time.Time{}
 			mt.dispatchingQueued = false
 			mt.dispatchingQueuedAt = time.Time{}
+			mt.runningSince = time.Time{}
 			mt.task.State = core.StateIdle
 			mt.task.AttentionNote = ""
 			mt.task.UpdatedAt = now
@@ -3834,6 +3869,9 @@ func (m *Manager) pollExternalOnce() {
 									mt.task.State = core.StateRunning
 									mt.lastActivity = autoNote
 									mt.externalActive = true
+									if mt.runningSince.IsZero() {
+										mt.runningSince = time.Now()
+									}
 									m.writeStatusFileLocked()
 									notified = true
 								}
@@ -3842,9 +3880,21 @@ func (m *Manager) pollExternalOnce() {
 								if mt.task.State == core.StateRunning {
 									mt.task.State = core.StateIdle
 									mt.lastActivity = "Idle"
+									if n, _ := discover.FormatSubagentsOneLine(mt.subagents); n == 0 && len(mt.bgTasks) == 0 {
+										mt.runningSince = time.Time{}
+									}
 									m.writeStatusFileLocked()
 									notified = true
 								}
+							}
+						}
+						if mt.task.State == core.StateIdle {
+							if n, _ := discover.FormatSubagentsOneLine(mt.subagents); n > 0 || len(mt.bgTasks) > 0 {
+								if mt.runningSince.IsZero() {
+									mt.runningSince = time.Now()
+								}
+							} else {
+								mt.runningSince = time.Time{}
 							}
 						}
 						// If a non-agy transcript (Codex/Claude) was mutated externally while we held
@@ -3995,6 +4045,9 @@ func (m *Manager) pollExternalOnce() {
 				mt.task.State = core.StateRunning
 				mt.lastActivity = activityNote
 				mt.externalActive = true
+				if mt.runningSince.IsZero() {
+					mt.runningSince = inferExternalRunningSince(newHist, time.Now())
+				}
 				m.writeStatusFileLocked()
 				changedUI = true
 			}
@@ -4003,6 +4056,9 @@ func (m *Manager) pollExternalOnce() {
 			if mt.task.State == core.StateRunning {
 				mt.task.State = core.StateIdle
 				mt.lastActivity = "Idle"
+				if n, _ := discover.FormatSubagentsOneLine(mt.subagents); n == 0 && len(mt.bgTasks) == 0 {
+					mt.runningSince = time.Time{}
+				}
 				m.writeStatusFileLocked()
 				changedUI = true
 			}
@@ -4011,6 +4067,14 @@ func (m *Manager) pollExternalOnce() {
 				pendingQueued = &q
 				mt.queuedPrompts = mt.queuedPrompts[1:]
 				changedUI = true
+			}
+		} else if mt.task.State == core.StateIdle {
+			if n, _ := discover.FormatSubagentsOneLine(mt.subagents); n > 0 || len(mt.bgTasks) > 0 {
+				if mt.runningSince.IsZero() {
+					mt.runningSince = time.Now()
+				}
+			} else {
+				mt.runningSince = time.Time{}
 			}
 		}
 		m.mu.Unlock()
@@ -4041,6 +4105,23 @@ func (m *Manager) pollExternalOnce() {
 			}(tg.taskID, *pendingQueued)
 		}
 	}
+}
+
+func inferExternalRunningSince(hist []discover.HistoryMessage, fallback time.Time) time.Time {
+	// If the latest user message in history is recent (and after any final assistant reply),
+	// start elapsed time from that user prompt rather than the moment polling noticed it.
+	for i := len(hist) - 1; i >= 0; i-- {
+		if hist[i].Role == "user" && !hist[i].Timestamp.IsZero() {
+			if age := fallback.Sub(hist[i].Timestamp); age >= 0 && age < 6*time.Hour {
+				return hist[i].Timestamp
+			}
+			break
+		}
+		if hist[i].Role == "assistant" {
+			break
+		}
+	}
+	return fallback
 }
 
 func latestHistoryTime(hist []discover.HistoryMessage) time.Time {
