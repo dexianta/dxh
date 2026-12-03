@@ -242,15 +242,21 @@ func readSubagentTranscriptTail(path string, maxBytes int64, maxLines int) ([]st
 			continue
 		}
 		var row struct {
-			Type      string `json:"type"`
-			Content   string `json:"content"`
-			Thinking  string `json:"thinking"`
+			Type      string          `json:"type"`
+			Content   string          `json:"content"`
+			Thinking  string          `json:"thinking"`
+			Message   json.RawMessage `json:"message"`
 			ToolCalls []struct {
 				Name string          `json:"name"`
 				Args json.RawMessage `json:"args"`
 			} `json:"tool_calls"`
 		}
 		if json.Unmarshal([]byte(ln), &row) != nil {
+			continue
+		}
+		if len(row.Message) > 0 && (row.Type == "assistant" || row.Type == "user") {
+			// Claude Code subagent transcript (subagents/agent-<id>.jsonl).
+			out = append(out, claudeTranscriptRowLines(row.Type, row.Message)...)
 			continue
 		}
 		switch row.Type {
@@ -278,6 +284,74 @@ func readSubagentTranscriptTail(path string, maxBytes int64, maxLines int) ([]st
 		out = out[len(out)-24:]
 	}
 	return out, nil
+}
+
+// claudeTranscriptRowLines renders one Claude transcript message as compact dock lines:
+// "● Tool arg" for tool calls, "▸ text" for replies, "┃ prompt" for the task prompt.
+func claudeTranscriptRowLines(typ string, raw json.RawMessage) []string {
+	var msg struct {
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(raw, &msg) != nil {
+		return nil
+	}
+	firstLine := func(s string) string {
+		return strings.SplitN(strings.TrimSpace(s), "\n", 2)[0]
+	}
+	var text string
+	if json.Unmarshal(msg.Content, &text) == nil {
+		if typ == "user" && strings.TrimSpace(text) != "" {
+			return []string{"┃ " + firstLine(text)}
+		}
+		if strings.TrimSpace(text) != "" {
+			return []string{"▸ " + firstLine(text)}
+		}
+		return nil
+	}
+	var blocks []struct {
+		Type  string          `json:"type"`
+		Text  string          `json:"text"`
+		Name  string          `json:"name"`
+		Input json.RawMessage `json:"input"`
+	}
+	if json.Unmarshal(msg.Content, &blocks) != nil {
+		return nil
+	}
+	var out []string
+	for _, b := range blocks {
+		switch b.Type {
+		case "tool_use":
+			line := "● " + b.Name
+			if arg := claudeToolArgPreview(b.Input); arg != "" {
+				line += " " + arg
+			}
+			out = append(out, line)
+		case "text":
+			if strings.TrimSpace(b.Text) == "" {
+				continue
+			}
+			if typ == "user" {
+				out = append(out, "┃ "+firstLine(b.Text))
+			} else {
+				out = append(out, "▸ "+firstLine(b.Text))
+			}
+		}
+	}
+	return out
+}
+
+// claudeToolArgPreview picks the most telling argument of a Claude tool call.
+func claudeToolArgPreview(raw json.RawMessage) string {
+	var in map[string]any
+	if json.Unmarshal(raw, &in) != nil {
+		return ""
+	}
+	for _, k := range []string{"command", "file_path", "pattern", "path", "url", "query", "description", "prompt"} {
+		if v, ok := in[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.SplitN(strings.TrimSpace(v), "\n", 2)[0]
+		}
+	}
+	return ""
 }
 
 func (m *Model) updateDockInspect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {

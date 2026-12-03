@@ -35,7 +35,7 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/note` | `[idea / note]` | Save a quick folder-linked note without interrupting the agent, or open the Notes drawer. |
 | `/new` | `[agy\|codex\|claude] [name]` | Create a new session in the current folder. |
 | `/parallel` | `[agy\|codex\|claude] [name]` | Spawn a parallel child session (optionally in an isolated git worktree). |
-| `/switch` | `[agy\|codex\|claude]` | Hand off the current session to another harness with a context summary. |
+| `/switch` | `[agy\|codex\|claude] [force]` | Hand off the current session to another harness with a context summary. Refuses while background tasks/subagents run unless `force`. |
 | `/model` | `[model-id] [effort]` | View or change active model and reasoning/thinking effort mid-session. |
 | `/permission` | `[agy\|codex\|claude\|auto\|ask]` | Tune per-provider permissions, sandbox policy, and side-effect safety guard. |
 | `/auto` / `/ask` | — | Quick-toggle auto-approve (with side-effect guard) vs. ask before every tool call. |

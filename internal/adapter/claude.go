@@ -40,6 +40,9 @@ type ClaudeAdapter struct {
 	inTurn         atomic.Bool
 	closing        atomic.Bool
 	reqSeq         atomic.Int64
+	turnsDone      atomic.Int64 // completed turns (result events) in this process
+
+	bg *claudeBackground
 
 	ctrlMu  sync.Mutex
 	pending map[string]claudePendingControl
@@ -50,6 +53,36 @@ func NewClaudeAdapter() *ClaudeAdapter {
 		bus:       newEventBus(core.HarnessClaude),
 		stderrBuf: newRingBuffer(8192),
 		pending:   make(map[string]claudePendingControl),
+		bg:        newClaudeBackground(),
+	}
+}
+
+// HasBackgroundWork reports whether Claude still has background shells or subagents
+// running in this process (closing it would kill them).
+func (c *ClaudeAdapter) HasBackgroundWork() bool {
+	return c.bg.hasWork()
+}
+
+func (c *ClaudeAdapter) currentSessionID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sessionID
+}
+
+func (c *ClaudeAdapter) emitBackground() {
+	bgs, subs := c.bg.snapshot(c.currentSessionID())
+	c.emit(core.Event{Type: core.EventBackground, BgTasks: bgs, Subagents: subs})
+}
+
+// beginAutonomousTurn marks a turn Claude started on its own (e.g. after a background
+// task or subagent finished) as running, so dxh queues prompts and shows progress.
+func (c *ClaudeAdapter) beginAutonomousTurn() {
+	if c.closing.Load() || c.turnsDone.Load() == 0 || c.inTurn.Load() {
+		return
+	}
+	if c.inTurn.CompareAndSwap(false, true) {
+		c.sawStreamDelta.Store(false)
+		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
 	}
 }
 
@@ -376,20 +409,54 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		RateLimitInfo json.RawMessage `json:"rate_limit_info"`
 		IsError       bool            `json:"is_error"`
 		Result        string          `json:"result"`
+		ParentToolUse string          `json:"parent_tool_use_id"`
+		TaskID        string          `json:"task_id"`
+		ToolUseID     string          `json:"tool_use_id"`
+		Status        string          `json:"status"`
+		Description   string          `json:"description"`
+		Summary       string          `json:"summary"`
+		Tasks         []claudeBgTask  `json:"tasks"`
 	}
 	if err := json.Unmarshal(line, &env); err != nil {
 		return
 	}
 
+	// Subagent traffic (foreground or background Agent calls) is tagged with the spawning
+	// tool_use id: keep it out of the main timeline and surface it as subagent activity.
+	if env.ParentToolUse != "" && (env.Type == "assistant" || env.Type == "user" || env.Type == "stream_event") {
+		c.handleSubagentLine(env.Type, env.ParentToolUse, env.Message)
+		return
+	}
+
 	switch env.Type {
 	case "system":
-		if env.SessionID != "" || env.Model != "" {
-			c.mu.Lock()
-			if env.SessionID != "" {
-				c.sessionID = env.SessionID
+		switch env.Subtype {
+		case "init":
+			// Claude emits init at the start of every turn, including ones it starts on its own.
+			c.beginAutonomousTurn()
+		case "background_tasks_changed":
+			if c.bg.setTasks(env.Tasks) {
+				c.emitBackground()
 			}
-			sid := c.sessionID
-			c.mu.Unlock()
+			return
+		case "task_started":
+			c.bg.noteTaskStarted(env.TaskID, env.ToolUseID)
+			return
+		case "task_notification":
+			if note := claudeTaskNotificationNote(env.Status, env.Description, env.Summary); note != "" {
+				c.emit(core.Event{Type: core.EventSystemNote, Text: note})
+			}
+			return
+		}
+		c.mu.Lock()
+		changed := env.SessionID != "" && env.SessionID != c.sessionID
+		if env.SessionID != "" {
+			c.sessionID = env.SessionID
+		}
+		sid := c.sessionID
+		c.mu.Unlock()
+		// Only init / session changes carry session metadata; skip status/thinking_tokens/etc.
+		if env.Subtype == "init" || changed {
 			c.emit(core.Event{Type: core.EventSessionReady, SessionID: sid, Model: strings.TrimSpace(env.Model)})
 		}
 
@@ -411,6 +478,8 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 			return
 		}
 		switch se.Type {
+		case "message_start":
+			c.beginAutonomousTurn()
 		case "content_block_delta":
 			if se.Delta.Type == "text_delta" && se.Delta.Text != "" {
 				c.sawStreamDelta.Store(true)
@@ -442,6 +511,7 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		if json.Unmarshal(env.Message, &m) != nil {
 			return
 		}
+		c.beginAutonomousTurn()
 		for _, blk := range m.Content {
 			switch blk.Type {
 			case "text":
@@ -449,6 +519,7 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 					c.emit(core.Event{Type: core.EventTextDelta, Text: blk.Text})
 				}
 			case "tool_use":
+				c.bg.noteMainToolUse(blk.ID, blk.Name, blk.Input)
 				if blk.Name == "TodoWrite" {
 					if steps := parseStepsJSON(blk.Input); len(steps) > 0 {
 						c.emit(core.Event{Type: core.EventPlanUpdate, Steps: steps})
@@ -468,16 +539,21 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 	case "user":
 		var m struct {
 			Content []struct {
-				Type      string `json:"type"`
-				ToolUseID string `json:"tool_use_id"`
-				IsError   bool   `json:"is_error"`
+				Type      string          `json:"type"`
+				ToolUseID string          `json:"tool_use_id"`
+				IsError   bool            `json:"is_error"`
+				Content   json.RawMessage `json:"content"`
 			} `json:"content"`
 		}
 		if json.Unmarshal(env.Message, &m) != nil {
 			return
 		}
+		bgChanged := false
 		for _, blk := range m.Content {
 			if blk.Type == "tool_result" && blk.ToolUseID != "" {
+				if c.bg.noteMainToolResult(blk.ToolUseID, blk.Content) {
+					bgChanged = true
+				}
 				st := core.ToolCompleted
 				if blk.IsError {
 					st = core.ToolFailed
@@ -488,6 +564,9 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 					ToolState: st,
 				})
 			}
+		}
+		if bgChanged {
+			c.emitBackground()
 		}
 
 	case "control_request":
@@ -553,6 +632,7 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 
 	case "result":
 		c.inTurn.Store(false)
+		c.turnsDone.Add(1)
 		if env.SessionID != "" {
 			c.mu.Lock()
 			c.sessionID = env.SessionID
@@ -573,6 +653,65 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 			core.Event{Type: core.EventTurnDone, Error: errStr},
 			core.Event{Type: core.EventStateChanged, State: nextState},
 		)
+	}
+}
+
+// handleSubagentLine records activity for a message streamed by a subagent
+// (parent_tool_use_id set) without touching the main timeline.
+func (c *ClaudeAdapter) handleSubagentLine(typ, parentID string, raw json.RawMessage) {
+	activity := ""
+	if typ == "assistant" {
+		var m struct {
+			Content []struct {
+				Type  string          `json:"type"`
+				Name  string          `json:"name"`
+				Text  string          `json:"text"`
+				Input json.RawMessage `json:"input"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(raw, &m) == nil {
+			for _, blk := range m.Content {
+				switch blk.Type {
+				case "tool_use":
+					if blk.Name == "" {
+						continue
+					}
+					activity = blk.Name
+					if info := summarizeRawJSON(blk.Input); info != "" {
+						activity += " " + info
+					}
+				case "text":
+					if t := strings.TrimSpace(blk.Text); t != "" && activity == "" {
+						activity = "writing…"
+					}
+				}
+			}
+		}
+	}
+	if c.bg.noteSubagentMessage(parentID, activity, time.Now()) {
+		c.emitBackground()
+	}
+}
+
+// claudeTaskNotificationNote renders a background task completion as a timeline note.
+func claudeTaskNotificationNote(status, description, summary string) string {
+	label := strings.TrimSpace(description)
+	if label == "" {
+		label = strings.TrimSpace(summary)
+	}
+	if label == "" {
+		label = "background task"
+	}
+	label = truncateRunes(label, 80)
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "completed", "":
+		return "Background task finished · " + label
+	case "failed", "error":
+		return "Background task failed · " + label
+	case "killed", "stopped", "cancelled", "canceled":
+		return "Background task stopped · " + label
+	default:
+		return "Background task " + strings.ToLower(status) + " · " + label
 	}
 }
 

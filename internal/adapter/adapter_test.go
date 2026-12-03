@@ -1174,3 +1174,154 @@ for raw in sys.stdin:
 		}
 	}
 }
+
+func TestClaudeBackgroundTasksSubagentsAndAutonomousTurn(t *testing.T) {
+	// Replays the stream-json sequence real Claude Code emits for a background Bash task and
+	// a background subagent, including the turn Claude starts on its own afterwards.
+	mock := writeMockScript(t, "mock-claude-bg", `
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+# Startup init before any turn must NOT be treated as an autonomous turn.
+send({"type": "system", "subtype": "init", "session_id": "sess-bg", "model": "claude-opus-5-5"})
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") != "user":
+        continue
+    send({"type": "system", "subtype": "init", "session_id": "sess-bg", "model": "claude-opus-5-5"})
+    send({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+        {"type": "tool_use", "id": "tu-bash", "name": "Bash", "input": {"command": "sleep 8", "run_in_background": True}},
+        {"type": "tool_use", "id": "tu-agent", "name": "Agent", "input": {"description": "Review API", "subagent_type": "reviewer", "run_in_background": True}}]}})
+    send({"type": "system", "subtype": "background_tasks_changed", "session_id": "sess-bg", "tasks": [
+        {"task_id": "bash1", "task_type": "local_bash", "description": "Sleep 8 seconds"},
+        {"task_id": "agent1", "task_type": "local_agent", "description": "Review API", "subagent_type": "reviewer"}]})
+    send({"type": "system", "subtype": "task_started", "session_id": "sess-bg", "task_id": "bash1", "tool_use_id": "tu-bash", "task_type": "local_bash"})
+    send({"type": "system", "subtype": "task_started", "session_id": "sess-bg", "task_id": "agent1", "tool_use_id": "tu-agent", "task_type": "local_agent"})
+    send({"type": "user", "parent_tool_use_id": None, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "tu-bash", "content": "Command running in background with ID: bash1. Output is being written to: /tmp/claude/tasks/bash1.output"},
+        {"type": "tool_result", "tool_use_id": "tu-agent", "content": [{"type": "text", "text": "Async agent launched successfully"}]}]}})
+    send({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "text", "text": "STARTED"}]}})
+    send({"type": "result", "subtype": "success", "is_error": False, "session_id": "sess-bg"})
+    # --- turn ended; background work continues ---
+    send({"type": "assistant", "parent_tool_use_id": "tu-agent", "message": {"content": [
+        {"type": "tool_use", "id": "sub-read", "name": "Read", "input": {"file_path": "/repo/api.go"}}]}})
+    send({"type": "user", "parent_tool_use_id": "tu-agent", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "sub-read", "content": "package api"}]}})
+    send({"type": "system", "subtype": "task_notification", "session_id": "sess-bg", "task_id": "bash1", "status": "completed", "description": "Sleep 8 seconds"})
+    send({"type": "system", "subtype": "background_tasks_changed", "session_id": "sess-bg", "tasks": []})
+    # Claude wakes itself up.
+    send({"type": "system", "subtype": "init", "session_id": "sess-bg", "model": "claude-opus-5-5"})
+    send({"type": "stream_event", "parent_tool_use_id": None, "event": {"type": "message_start"}})
+    send({"type": "stream_event", "parent_tool_use_id": None, "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "FINISHED"}}})
+    send({"type": "result", "subtype": "success", "is_error": False, "session_id": "sess-bg"})
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cl := NewClaudeAdapter()
+	defer cl.Close()
+	if _, err := cl.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// Drain the startup init: it must not flip the session to running.
+	deadline := time.After(300 * time.Millisecond)
+drainStartup:
+	for {
+		select {
+		case ev := <-cl.Events():
+			if ev.Type == core.EventStateChanged && ev.State == core.StateRunning {
+				t.Fatalf("startup init must not start an autonomous turn")
+			}
+		case <-deadline:
+			break drainStartup
+		}
+	}
+
+	if err := cl.Prompt(ctx, "kick off background work"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	var (
+		turnsDone       int
+		runningAfter1st bool
+		sawBgSnapshot   bool
+		sawSubActivity  bool
+		sawEmptyBg      bool
+		note            string
+		text            strings.Builder
+		toolNames       []string
+		sessionReadies  int
+		sawLogPath      bool
+	)
+	for turnsDone < 2 {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timeout; turnsDone=%d text=%q", turnsDone, text.String())
+		case ev := <-cl.Events():
+			switch ev.Type {
+			case core.EventSessionReady:
+				sessionReadies++
+			case core.EventToolActivity:
+				if ev.ToolName != "" {
+					toolNames = append(toolNames, ev.ToolName)
+				}
+			case core.EventTextDelta:
+				text.WriteString(ev.Text)
+			case core.EventSystemNote:
+				note = ev.Text
+			case core.EventStateChanged:
+				if ev.State == core.StateRunning && turnsDone == 1 {
+					runningAfter1st = true
+				}
+			case core.EventBackground:
+				if len(ev.BgTasks) == 1 && len(ev.Subagents) == 1 {
+					sawBgSnapshot = true
+					if ev.BgTasks[0].LogPath == "/tmp/claude/tasks/bash1.output" {
+						sawLogPath = true
+					}
+					sub := ev.Subagents[0]
+					if sub.ID != "agent1" || sub.Role != "Review API" || sub.Type != "reviewer" || sub.Status != "running" {
+						t.Fatalf("unexpected subagent %+v", sub)
+					}
+					if strings.HasPrefix(sub.Activity, "Read") {
+						sawSubActivity = true
+					}
+				}
+				if len(ev.BgTasks) == 0 && len(ev.Subagents) == 0 {
+					sawEmptyBg = true
+				}
+			case core.EventTurnDone:
+				turnsDone++
+			}
+		}
+	}
+
+	if !sawBgSnapshot || !sawSubActivity || !sawEmptyBg || !sawLogPath {
+		t.Fatalf("background snapshots: bg=%v subActivity=%v empty=%v logPath=%v", sawBgSnapshot, sawSubActivity, sawEmptyBg, sawLogPath)
+	}
+	for _, n := range toolNames {
+		if n == "Read" {
+			t.Fatalf("subagent tool call leaked into main timeline: %v", toolNames)
+		}
+	}
+	if !runningAfter1st {
+		t.Fatalf("expected StateRunning for Claude's self-started turn")
+	}
+	if note != "Background task finished · Sleep 8 seconds" {
+		t.Fatalf("unexpected task notification note %q", note)
+	}
+	if got := text.String(); got != "STARTEDFINISHED" {
+		t.Fatalf("unexpected main text %q", got)
+	}
+	if sessionReadies > 4 {
+		t.Fatalf("expected SessionReady only for init/session changes, got %d", sessionReadies)
+	}
+	if cl.HasBackgroundWork() {
+		t.Fatalf("expected no background work after tasks list emptied")
+	}
+}

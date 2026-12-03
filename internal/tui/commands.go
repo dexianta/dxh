@@ -33,7 +33,7 @@ var slashCommands = []slashCommand{
 	{Name: "find", Args: "[query]", Desc: "Search messages in this chat"},
 	{Name: "sessions", Desc: "Open the unified Session Catalog"},
 	{Name: "rename", Args: "<new-name>", Desc: "Rename the current session"},
-	{Name: "switch", Args: "[agy|codex|claude]", Desc: "Switch harness on this task (with handoff)"},
+	{Name: "switch", Args: "[agy|codex|claude] [force]", Desc: "Switch harness on this task (with handoff; force stops background work)"},
 	{Name: "auto", Desc: "Enable auto-approve permissions (with side-effect guard)"},
 	{Name: "ask", Desc: "Require confirmation before every tool call"},
 	{Name: "send", Args: "<session> <message>", Desc: "Send a message to another session", NeedsArgs: true},

@@ -87,6 +87,15 @@ type managedTask struct {
 	latestThought   string
 	lastLocalTurnAt time.Time
 	runningSince    time.Time
+	// lastAdapterEventAt is when our own live adapter last emitted any event; the transcript
+	// watcher uses it to tell our subprocess's writes from a foreign process's.
+	lastAdapterEventAt time.Time
+	// bgOwner is the live adapter that reported subagents/bgTasks via EventBackground
+	// (claude); its state is cleared when that adapter goes away.
+	bgOwner adapter.Adapter
+	// relaunchWhenQuiet defers restarting an idle adapter (to apply new model/permission
+	// flags) until its background work finishes, instead of killing that work.
+	relaunchWhenQuiet bool
 	steps                []core.StepItem
 	subagents            []core.SubagentInfo
 	bgTasks              []core.BgTaskInfo
@@ -409,6 +418,11 @@ func (m *Manager) SetProviderPermissions(p core.ProviderPermissions) (int, error
 	if nativeChanged {
 		for _, mt := range m.tasks {
 			if mt.task.ActiveHarness == norm.Harness && mt.liveAdapter != nil && mt.task.State == core.StateIdle && mt.pendingInput == nil {
+				if hasBackgroundWorkLocked(mt) {
+					// Don't kill running background shells/subagents; restart before the next prompt.
+					mt.relaunchWhenQuiet = true
+					continue
+				}
 				toClose = append(toClose, mt.liveAdapter)
 				mt.liveAdapter = nil
 			}
@@ -1491,10 +1505,15 @@ func (m *Manager) SetTaskModelEffort(taskID, model, effort string) error {
 	if ad != nil {
 		if ca, ok := ad.(adapter.ConfigurableAdapter); ok {
 			cfgAd = ca
-		} else if isIdle {
+		} else if isIdle && !hasBackgroundWorkLocked(mt) {
 			// E.g. Claude takes --model / --effort as CLI flags: close idle subprocess so next turn relaunches with new settings.
 			closeIdle = ad
 			mt.liveAdapter = nil
+			mt.relaunchWhenQuiet = false
+		} else {
+			// Busy (running turn or background shells/subagents): never kill that work;
+			// relaunch with the new flags before the next prompt once it's quiet.
+			mt.relaunchWhenQuiet = true
 		}
 	}
 	m.mu.Unlock()
@@ -2166,6 +2185,14 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 		return nil
 	}
 
+	if mt.relaunchWhenQuiet && mt.liveAdapter != nil && mt.task.State != core.StateRunning && !hasBackgroundWorkLocked(mt) {
+		// Apply model/permission changes that were deferred while background work ran.
+		stale := mt.liveAdapter
+		mt.liveAdapter = nil
+		mt.relaunchWhenQuiet = false
+		go func(a adapter.Adapter) { _ = a.Close() }(stale)
+	}
+
 	now := time.Now()
 	harness := mt.task.ActiveHarness
 	runID := mt.task.ActiveRunID
@@ -2531,6 +2558,25 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adapter.Adapter) {
 	var textBuf strings.Builder
 
+	// Background state reported by this adapter dies with it.
+	defer func() {
+		m.mu.Lock()
+		cleared := false
+		if mt, ok := m.tasks[taskID]; ok && mt.bgOwner == ad {
+			mt.bgOwner = nil
+			mt.subagents = nil
+			mt.bgTasks = nil
+			if mt.task.State != core.StateRunning {
+				mt.runningSince = time.Time{}
+			}
+			cleared = true
+		}
+		m.mu.Unlock()
+		if cleared {
+			m.notify(taskID, "event")
+		}
+	}()
+
 	takeTextChunk := func() string {
 		if textBuf.Len() == 0 {
 			return ""
@@ -2579,7 +2625,21 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		var runSessionToSave string
 		var taskToSave *core.Task
 		var queuedDispatch func()
+		mt.lastAdapterEventAt = ev.Timestamp
 		switch ev.Type {
+		case core.EventBackground:
+			mt.bgOwner = ad
+			mt.subagents = append([]core.SubagentInfo(nil), ev.Subagents...)
+			mt.bgTasks = append([]core.BgTaskInfo(nil), ev.BgTasks...)
+			if hasBackgroundWorkLocked(mt) {
+				if mt.runningSince.IsZero() {
+					mt.runningSince = ev.Timestamp
+				}
+			} else if mt.task.State != core.StateRunning {
+				mt.runningSince = time.Time{}
+			}
+			m.writeStatusFileLocked()
+
 		case core.EventSessionReady:
 			if ev.SessionID != "" && ev.SessionID != mt.nativeID {
 				mt.nativeID = ev.SessionID
@@ -3545,6 +3605,32 @@ func (m *Manager) writeStatusFileLocked() {
 	_ = os.WriteFile(m.statusPath, []byte(out), 0o644)
 }
 
+// hasBackgroundWork reports whether any subagent is running or a background task is pending.
+func hasBackgroundWork(subs []core.SubagentInfo, bgs []core.BgTaskInfo) bool {
+	if len(bgs) > 0 {
+		return true
+	}
+	n, _ := discover.FormatSubagentsOneLine(subs)
+	return n > 0
+}
+
+func hasBackgroundWorkLocked(mt *managedTask) bool {
+	return hasBackgroundWork(mt.subagents, mt.bgTasks)
+}
+
+// BackgroundWork returns how many background tasks and running subagents a task has
+// (e.g. so the UI can warn before an action that would stop them).
+func (m *Manager) BackgroundWork(taskID string) (bgTasks, subagents int) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		return 0, 0
+	}
+	n, _ := discover.FormatSubagentsOneLine(mt.subagents)
+	return len(mt.bgTasks), n
+}
+
 // Close shuts down all live adapters cleanly and clears the tmux status file.
 func (m *Manager) Close() {
 	m.stopOnce.Do(func() {
@@ -3734,6 +3820,7 @@ func (m *Manager) pollExternalOnce() {
 		state         core.TaskState
 		taskUpdated   time.Time
 		lastLocalTurn time.Time
+		lastAdapterEv time.Time
 		subagents     []core.SubagentInfo
 		bgTasks       []core.BgTaskInfo
 	}
@@ -3779,6 +3866,7 @@ func (m *Manager) pollExternalOnce() {
 			state:         mt.task.State,
 			taskUpdated:   mt.task.UpdatedAt,
 			lastLocalTurn: mt.lastLocalTurnAt,
+			lastAdapterEv: mt.lastAdapterEventAt,
 			subagents:     subsCopy,
 			bgTasks:       bgCopy,
 		})
@@ -3834,6 +3922,16 @@ func (m *Manager) pollExternalOnce() {
 
 			canTrackAuto := (tg.state == core.StateIdle || tg.wasActive) && !tg.lastMod.IsZero() &&
 				(tg.wasActive || tg.lastLocalTurn.IsZero() || time.Since(tg.lastLocalTurn) > 3*time.Second)
+			if tg.harness != core.HarnessAgy && canTrackAuto && !tg.wasActive {
+				// Our own claude/codex subprocess writes this transcript too (e.g. Claude's
+				// self-started turn after a background task finishes). Only treat a change as
+				// external when our adapter has been silent around the write and has no
+				// background work in flight — otherwise we'd kill our own live turn.
+				ownWrite := !tg.lastAdapterEv.IsZero() && info.ModTime().Sub(tg.lastAdapterEv) < 3*time.Second
+				if ownWrite || hasBackgroundWork(tg.subagents, tg.bgTasks) {
+					canTrackAuto = false
+				}
+			}
 			autoWakeup := fileChanged && canTrackAuto
 			probeAuto := (fileChanged || tg.wasActive) && canTrackAuto
 
@@ -3869,7 +3967,8 @@ func (m *Manager) pollExternalOnce() {
 					if bgDiff {
 						mt.bgTasks = newBg
 					}
-					stillEligible := (mt.task.State == core.StateIdle || mt.externalActive) && mt.lastLocalTurnAt.Equal(tg.lastLocalTurn)
+					stillEligible := (mt.task.State == core.StateIdle || mt.externalActive) && mt.lastLocalTurnAt.Equal(tg.lastLocalTurn) &&
+						mt.lastAdapterEventAt.Equal(tg.lastAdapterEv)
 					if stillEligible {
 						if len(autoHist) > 0 {
 							mt.timeline = nil

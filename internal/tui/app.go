@@ -3239,7 +3239,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 			if err := m.mgr.SetTaskModelEffort(m.activeTaskID, normModel, normEffort); err != nil {
 				m.setToast("Model error: " + err.Error())
 			} else {
-				m.setToast("Session model: " + sessionModelLabel(prof, normModel, normEffort))
+				m.setToast("Session model: " + sessionModelLabel(prof, normModel, normEffort) + m.deferredApplyNote(m.activeTaskID, snap.Task.ActiveHarness))
 			}
 			return m, nil
 		}
@@ -3249,7 +3249,15 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 
 	case "switch":
 		if args != "" {
-			if h, ok := core.ParseHarness(strings.Fields(args)[0]); ok {
+			fields := strings.Fields(args)
+			if h, ok := core.ParseHarness(fields[0]); ok {
+				force := len(fields) > 1 && strings.EqualFold(fields[1], "force")
+				if h != snap.Task.ActiveHarness && !force {
+					if warn := m.backgroundWorkWarning(m.activeTaskID, "/switch "+string(h)+" force"); warn != "" {
+						m.setToastFor(warn, 6*time.Second)
+						return m, nil
+					}
+				}
 				if err := m.mgr.SwitchHarness(m.activeTaskID, h); err != nil {
 					m.setToast("Switch error: " + err.Error())
 				} else {
@@ -4004,6 +4012,13 @@ func (m *Model) updateSwitchHarness(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.switchIdx = 2
 	case "enter":
 		target := allHarnesses[m.switchIdx]
+		if snap, ok := m.mgr.Snapshot(m.switchTaskID); ok && snap.Task.ActiveHarness != target {
+			if warn := m.backgroundWorkWarning(m.switchTaskID, "/switch "+string(target)+" force"); warn != "" {
+				m.setToastFor(warn, 6*time.Second)
+				m.mode = modeChat
+				return m, nil
+			}
+		}
 		if err := m.mgr.SwitchHarness(m.switchTaskID, target); err != nil {
 			m.setToast("Switch error: " + err.Error())
 		} else {
@@ -6703,6 +6718,42 @@ func (m *Model) pinHarnessDefaultModel(taskID string, h core.Harness) string {
 	return " · " + sessionModelLabel(prof, model, eff)
 }
 
+// backgroundWorkWarning returns a toast explaining that an action would stop a session's
+// running background tasks/subagents ("" when there are none).
+func (m *Model) backgroundWorkWarning(taskID, forceCmd string) string {
+	bg, subs := m.mgr.BackgroundWork(taskID)
+	if bg+subs == 0 {
+		return ""
+	}
+	var parts []string
+	if bg > 0 {
+		parts = append(parts, pluralize(bg, "background task", "background tasks"))
+	}
+	if subs > 0 {
+		parts = append(parts, pluralize(subs, "subagent", "subagents"))
+	}
+	return strings.Join(parts, " + ") + " still running — switching would stop them. Use " + forceCmd + " to switch anyway"
+}
+
+// deferredApplyNote explains that a Claude model change waits for background work, since
+// relaunching the subprocess with new flags would kill it.
+func (m *Model) deferredApplyNote(taskID string, h core.Harness) string {
+	if h != core.HarnessClaude {
+		return ""
+	}
+	if bg, subs := m.mgr.BackgroundWork(taskID); bg+subs > 0 {
+		return " (applies after background work finishes)"
+	}
+	return ""
+}
+
+func pluralize(n int, one, many string) string {
+	if n == 1 {
+		return fmt.Sprintf("1 %s", one)
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
 // sessionModelLabel formats an explicit "model · effort" label for toasts.
 func sessionModelLabel(prof discover.HarnessProfile, model, effort string) string {
 	bm, ef := prof.DisplayModelEffort(model, effort)
@@ -6803,7 +6854,7 @@ func (m *Model) updateSelectModel(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if err := m.mgr.SetTaskModelEffort(m.modelTaskID, resolvedModel, resolvedEff); err != nil {
 			m.setToast("Model error: " + err.Error())
 		} else {
-			m.setToast("Session model: " + sessionModelLabel(prof, resolvedModel, resolvedEff))
+			m.setToast("Session model: " + sessionModelLabel(prof, resolvedModel, resolvedEff) + m.deferredApplyNote(m.modelTaskID, m.modelHarness))
 		}
 		m.mode = retMode
 		return m, nil

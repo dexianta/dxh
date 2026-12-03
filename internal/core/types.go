@@ -6,7 +6,7 @@ import (
 )
 
 // Version is the current dxh release version (overridable via -ldflags "-X github.com/dexianta/dxh/internal/core.Version=...").
-var Version = "0.1.5"
+var Version = "0.1.6"
 
 // Harness identifies one of the supported coding-agent CLI backends.
 type Harness string
@@ -236,6 +236,7 @@ const (
 	EventTurnDone     EventType = "turn_done"
 	EventSystemNote   EventType = "system_note"
 	EventUsage        EventType = "usage"
+	EventBackground   EventType = "background" // full snapshot of live background tasks & subagents (BgTasks/Subagents)
 	EventError        EventType = "error"
 )
 
@@ -276,23 +277,26 @@ type ProviderUsage struct {
 
 // Event is a normalized, harness-agnostic stream item persisted in SQLite and rendered in the TUI.
 type Event struct {
-	Seq       int64         `json:"seq,omitempty"`
-	TaskID    string        `json:"task_id,omitempty"`
-	RunID     string        `json:"run_id,omitempty"`
-	Harness   Harness       `json:"harness,omitempty"`
-	Type      EventType     `json:"type"`
-	Timestamp time.Time     `json:"timestamp"`
-	SessionID string        `json:"session_id,omitempty"`
-	Model     string        `json:"model,omitempty"`
-	Effort    string        `json:"effort,omitempty"`
-	State     TaskState     `json:"state,omitempty"`
-	Text      string        `json:"text,omitempty"`
-	ToolID    string        `json:"tool_id,omitempty"`
-	ToolName  string        `json:"tool_name,omitempty"`
-	ToolInfo  string        `json:"tool_info,omitempty"`
-	ToolState ToolStatus    `json:"tool_state,omitempty"`
+	Seq       int64          `json:"seq,omitempty"`
+	TaskID    string         `json:"task_id,omitempty"`
+	RunID     string         `json:"run_id,omitempty"`
+	Harness   Harness        `json:"harness,omitempty"`
+	Type      EventType      `json:"type"`
+	Timestamp time.Time      `json:"timestamp"`
+	SessionID string         `json:"session_id,omitempty"`
+	Model     string         `json:"model,omitempty"`
+	Effort    string         `json:"effort,omitempty"`
+	State     TaskState      `json:"state,omitempty"`
+	Text      string         `json:"text,omitempty"`
+	ToolID    string         `json:"tool_id,omitempty"`
+	ToolName  string         `json:"tool_name,omitempty"`
+	ToolInfo  string         `json:"tool_info,omitempty"`
+	ToolState ToolStatus     `json:"tool_state,omitempty"`
 	Steps     []StepItem     `json:"steps,omitempty"`
 	InputReq  *InputRequest  `json:"input_request,omitempty"`
 	Usage     *ProviderUsage `json:"usage,omitempty"`
 	Error     string         `json:"error,omitempty"`
+	// BgTasks/Subagents carry the adapter's complete current background state for EventBackground.
+	BgTasks   []BgTaskInfo   `json:"bg_tasks,omitempty"`
+	Subagents []SubagentInfo `json:"subagents,omitempty"`
 }
