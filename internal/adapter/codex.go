@@ -35,6 +35,7 @@ type CodexAdapter struct {
 	activeTurnID string
 	model        string
 	effort       string
+	background   codexBackground
 	bus          *eventBus
 	closing      atomic.Bool
 
@@ -47,10 +48,14 @@ func NewCodexAdapter() *CodexAdapter {
 		bus:       newEventBus(core.HarnessCodex),
 		stderrBuf: newRingBuffer(8192),
 		pending:   make(map[string]codexPendingReq),
+		background: codexBackground{
+			commands: make(map[string]codexCommand),
+			agents:   make(map[string]core.SubagentInfo),
+		},
 	}
 }
 
-func (c *CodexAdapter) Harness() core.Harness    { return core.HarnessCodex }
+func (c *CodexAdapter) Harness() core.Harness     { return core.HarnessCodex }
 func (c *CodexAdapter) Events() <-chan core.Event { return c.bus.Events() }
 
 func (c *CodexAdapter) emit(ev core.Event) {
@@ -235,6 +240,10 @@ func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartO
 	if err := c.launch(ctx, opts); err != nil {
 		return err
 	}
+	// Resume may replay live notifications before the RPC reply arrives.
+	c.mu.Lock()
+	c.threadID = sessionID
+	c.mu.Unlock()
 	approvalPolicy, sandbox := codexPermissionParams(opts.Permissions)
 	params := map[string]any{
 		"threadId":       sessionID,
@@ -272,10 +281,17 @@ func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartO
 	c.threadID = tid
 	c.model = opts.Model
 	c.effort = opts.Effort
+	state := core.StateIdle
+	if c.activeTurnID != "" {
+		state = core.StateRunning
+	}
+	c.emitMany(
+		core.Event{Type: core.EventSessionReady, SessionID: tid, Model: effModel, Effort: effEffort},
+		core.Event{Type: core.EventStateChanged, State: state},
+	)
 	c.mu.Unlock()
 
-	c.emit(core.Event{Type: core.EventSessionReady, SessionID: tid, Model: effModel, Effort: effEffort})
-	c.emit(core.Event{Type: core.EventStateChanged, State: core.StateIdle})
+	c.restoreCodexTerminals(ctx, tid)
 	return nil
 }
 
@@ -449,16 +465,22 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 	switch method {
 	case "turn/started":
 		var p struct {
-			Turn struct {
+			ThreadID string `json:"threadId"`
+			Turn     struct {
 				ID string `json:"id"`
 			} `json:"turn"`
 		}
-		if json.Unmarshal(params, &p) == nil && p.Turn.ID != "" {
-			c.mu.Lock()
-			c.activeTurnID = p.Turn.ID
-			c.mu.Unlock()
+		if json.Unmarshal(params, &p) != nil || p.Turn.ID == "" {
+			return
 		}
+		c.mu.Lock()
+		if p.ThreadID != "" && c.threadID != "" && p.ThreadID != c.threadID {
+			c.mu.Unlock()
+			return
+		}
+		c.activeTurnID = p.Turn.ID
 		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+		c.mu.Unlock()
 
 	case "item/agentMessage/delta":
 		var p struct {
@@ -487,9 +509,28 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 	case "item/completed":
 		c.handleItemEvent(params, core.ToolCompleted)
 
+	case "thread/status/changed", "thread/closed":
+		var p struct {
+			ThreadID string `json:"threadId"`
+			Status   struct {
+				Type string `json:"type"`
+			} `json:"status"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			switch p.Status.Type {
+			case "idle", "notLoaded", "systemError":
+				c.removeCodexAgent(p.ThreadID)
+			default:
+				if method == "thread/closed" {
+					c.removeCodexAgent(p.ThreadID)
+				}
+			}
+		}
+
 	case "turn/completed":
 		var p struct {
-			Turn struct {
+			ThreadID string `json:"threadId"`
+			Turn     struct {
 				ID     string          `json:"id"`
 				Status string          `json:"status"`
 				Error  json.RawMessage `json:"error"`
@@ -498,6 +539,11 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 		_ = json.Unmarshal(params, &p)
 
 		c.mu.Lock()
+		if p.ThreadID != "" && c.threadID != "" && p.ThreadID != c.threadID {
+			c.mu.Unlock()
+			return
+		}
+		c.promoteCodexCommandsLocked(p.Turn.ID)
 		c.activeTurnID = ""
 		c.mu.Unlock()
 
@@ -525,23 +571,37 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 	}
 }
 
+type codexItemEvent struct {
+	ThreadID string `json:"threadId"`
+	TurnID   string `json:"turnId"`
+	Item     struct {
+		ID             string `json:"id"`
+		Type           string `json:"type"`
+		Command        string `json:"command"`
+		Tool           string `json:"tool"`
+		Server         string `json:"server"`
+		Query          string `json:"query"`
+		Status         string `json:"status"`
+		Source         string `json:"source"`
+		ProcessID      string `json:"processId"`
+		Kind           string `json:"kind"`
+		AgentThreadID  string `json:"agentThreadId"`
+		AgentPath      string `json:"agentPath"`
+		SenderThreadID string `json:"senderThreadId"`
+		AgentStates    map[string]struct {
+			Status string `json:"status"`
+		} `json:"agentsStates"`
+	} `json:"item"`
+}
+
 func (c *CodexAdapter) handleItemEvent(params json.RawMessage, status core.ToolStatus) {
-	var p struct {
-		Item struct {
-			ID      string `json:"id"`
-			Type    string `json:"type"`
-			Command string `json:"command"`
-			Tool    string `json:"tool"`
-			Server  string `json:"server"`
-			Query   string `json:"query"`
-			Status  string `json:"status"`
-		} `json:"item"`
-	}
+	var p codexItemEvent
 	if err := json.Unmarshal(params, &p); err != nil {
 		return
 	}
 	switch p.Item.Type {
 	case "commandExecution":
+		c.trackCodexCommand(p, status == core.ToolRunning)
 		if strings.EqualFold(p.Item.Status, "failed") || strings.EqualFold(p.Item.Status, "declined") {
 			status = core.ToolFailed
 		}
@@ -552,6 +612,8 @@ func (c *CodexAdapter) handleItemEvent(params json.RawMessage, status core.ToolS
 			ToolInfo:  p.Item.Command,
 			ToolState: status,
 		})
+	case "subAgentActivity", "collabAgentToolCall":
+		c.trackCodexAgents(p, status == core.ToolRunning)
 	case "fileChange":
 		if strings.EqualFold(p.Item.Status, "failed") || strings.EqualFold(p.Item.Status, "declined") {
 			status = core.ToolFailed

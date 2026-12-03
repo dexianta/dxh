@@ -1,0 +1,146 @@
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/dexianta/dxh/internal/core"
+)
+
+func TestCodexBackgroundLifecycle(t *testing.T) {
+	c := NewCodexAdapter()
+	c.threadID = "parent"
+	defer c.Close()
+
+	notify := func(method, params string) {
+		t.Helper()
+		if !json.Valid([]byte(params)) {
+			t.Fatalf("invalid fixture: %s", params)
+		}
+		c.onNotify(method, json.RawMessage(params))
+	}
+	notify("turn/started", `{"threadId":"parent","turn":{"id":"first"}}`)
+	notify("item/started", `{"threadId":"parent","turnId":"first","item":{"id":"short","type":"commandExecution","processId":"1","command":"pwd"}}`)
+	notify("item/completed", `{"threadId":"parent","turnId":"first","item":{"id":"short","type":"commandExecution","status":"completed"}}`)
+	notify("item/started", `{"threadId":"parent","turnId":"first","item":{"id":"long","type":"commandExecution","source":"unifiedExecStartup","processId":"2","command":"watch"}}`)
+	notify("item/started", `{"threadId":"parent","turnId":"first","item":{"id":"poll","type":"commandExecution","source":"unifiedExecInteraction","processId":"2"}}`)
+	notify("item/started", `{"threadId":"other","turnId":"first","item":{"id":"unrelated","type":"commandExecution","processId":"3"}}`)
+	notify("item/completed", `{"threadId":"parent","turnId":"first","item":{"type":"collabAgentToolCall","tool":"spawnAgent","agentsStates":{"child":{"status":"running"}}}}`)
+	notify("item/started", `{"threadId":"parent","turnId":"first","item":{"type":"subAgentActivity","kind":"started","agentThreadId":"child","agentPath":"root/reviewer"}}`)
+	notify("item/completed", `{"threadId":"parent","turnId":"first","item":{"type":"subAgentActivity","kind":"started","agentThreadId":"child","agentPath":"root/reviewer"}}`)
+	notify("turn/completed", `{"threadId":"parent","turn":{"id":"first","status":"completed"}}`)
+	notify("turn/started", `{"threadId":"parent","turn":{"id":"second"}}`)
+	notify("turn/completed", `{"threadId":"parent","turn":{"id":"second","status":"completed"}}`)
+	notify("item/completed", `{"threadId":"parent","turnId":"first","item":{"id":"long","type":"commandExecution","status":"completed"}}`)
+	notify("item/completed", `{"threadId":"parent","turnId":"second","item":{"type":"subAgentActivity","kind":"completed","agentThreadId":"child"}}`)
+	notify("item/completed", `{"threadId":"parent","turnId":"second","item":{"type":"subAgentActivity","kind":"interacted","agentThreadId":"child"}}`)
+	notify("item/completed", `{"threadId":"parent","turnId":"second","item":{"type":"collabAgentToolCall","tool":"sendInput","agentsStates":{"legacy":{"status":"running"}}}}`)
+	notify("thread/status/changed", `{"threadId":"legacy","status":{"type":"idle"}}`)
+	c.bus.Finish()
+
+	type snapshot struct {
+		command string
+		role    string
+	}
+	want := []snapshot{
+		{role: "Subagent child"},
+		{role: "root/reviewer"},
+		{command: "watch", role: "root/reviewer"},
+		{role: "root/reviewer"},
+		{},
+		{role: "Subagent legacy"},
+		{},
+	}
+	var last snapshot
+	var completedTurns int
+	for event := range c.Events() {
+		switch event.Type {
+		case core.EventBackground:
+			if len(want) == 0 || len(event.BgTasks) > 1 || len(event.Subagents) > 1 {
+				t.Fatalf("unexpected background event: %+v", event)
+			}
+			last = snapshot{}
+			if len(event.BgTasks) == 1 {
+				last.command = event.BgTasks[0].Command
+			}
+			if len(event.Subagents) == 1 {
+				last.role = event.Subagents[0].Role
+			}
+			if last != want[0] {
+				t.Fatalf("background = %+v, want %+v", last, want[0])
+			}
+			want = want[1:]
+		case core.EventTurnDone:
+			completedTurns++
+			if last != (snapshot{command: "watch", role: "root/reviewer"}) {
+				t.Fatalf("turn ended before background work was published: %+v", last)
+			}
+		}
+	}
+	if completedTurns != 2 || len(want) != 0 {
+		t.Fatalf("completed turns = %d, missing snapshots = %+v", completedTurns, want)
+	}
+}
+
+func TestCodexResumeRestoresLiveTerminals(t *testing.T) {
+	mock := writeMockScript(t, "mock-codex-background", `
+import json, sys
+
+def send(msg):
+    print(json.dumps({"jsonrpc": "2.0", **msg}), flush=True)
+
+lists = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    if "id" not in msg:
+        continue
+    result = {}
+    if m == "thread/resume":
+        result = {"thread": {"id": "parent"}}
+    elif m == "thread/backgroundTerminals/list":
+        lists += 1
+        if lists == 1:
+            send({"method": "item/completed", "params": {"threadId": "parent", "turnId": "old",
+                  "item": {"id": "stale", "type": "commandExecution", "status": "completed"}}})
+        result = {"data": [{"itemId": "stale" if lists == 1 else "live", "command": "watch"}]}
+    elif m == "turn/start":
+        result = {"turn": {"id": "new"}}
+        send({"method": "item/completed", "params": {"threadId": "parent", "turnId": "old",
+              "item": {"id": "live", "type": "commandExecution", "status": "completed"}}})
+    send({"id": msg["id"], "result": result})
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := NewCodexAdapter()
+	defer c.Close()
+	if err := c.Resume(ctx, "parent", StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Prompt(ctx, "show status"); err != nil {
+		t.Fatal(err)
+	}
+	var restored bool
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("terminal snapshot or completion missing")
+		case ev := <-c.Events():
+			if ev.Type != core.EventBackground {
+				continue
+			}
+			if restored {
+				if len(ev.BgTasks) != 0 {
+					t.Fatalf("completed terminal still shown: %+v", ev.BgTasks)
+				}
+				return
+			}
+			if len(ev.BgTasks) != 1 || ev.BgTasks[0].ID != "live" {
+				t.Fatalf("wrong restored terminals: %+v", ev.BgTasks)
+			}
+			restored = true
+		}
+	}
+}
