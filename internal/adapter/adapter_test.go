@@ -1325,3 +1325,120 @@ drainStartup:
 		t.Fatalf("expected no background work after tasks list emptied")
 	}
 }
+
+func TestClaudeResumedAgentsAndForegroundSubagents(t *testing.T) {
+	// Mirrors a real session: a foreground Agent call inside a turn, then three reviewers
+	// resumed via SendMessage (not Agent), plus stray subagent traffic from an unknown parent.
+	mock := writeMockScript(t, "mock-claude-resume", `
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") != "user":
+        continue
+    send({"type": "system", "subtype": "init", "session_id": "sess-r"})
+    # Foreground subagent: lives only inside this turn.
+    send({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "tu-fg", "name": "Agent", "input": {"description": "Inline check", "subagent_type": "Explore"}}]}})
+    send({"type": "assistant", "parent_tool_use_id": "tu-fg", "message": {"content": [
+        {"type": "tool_use", "id": "fg-grep", "name": "Grep", "input": {"pattern": "foo"}}]}})
+    send({"type": "user", "parent_tool_use_id": "tu-fg", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "fg-grep", "content": "match"}]}})
+    send({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu-fg", "content": "found it"}]}})
+    # Resume an existing reviewer via SendMessage.
+    send({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "tu-send", "name": "SendMessage", "input": {"to": "a9a9eb2b45fbf5cf3", "summary": "Resume review"}}]}})
+    send({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu-send",
+        "content": "{\"success\":true,\"message\":\"Resuming agent a9a9eb2\",\"resumedAgentId\":\"a9a9eb2b45fbf5cf3\"}"}]}})
+    send({"type": "system", "subtype": "background_tasks_changed", "tasks": [
+        {"task_id": "a9a9eb2b45fbf5cf3", "task_type": "local_agent", "description": "Review run lifecycle", "subagent_type": "general-purpose"}]})
+    send({"type": "assistant", "message": {"content": [{"type": "text", "text": "resumed"}]}})
+    send({"type": "result", "subtype": "success", "is_error": False})
+    # Stray traffic from a parent we never saw must not become a phantom subagent.
+    send({"type": "assistant", "parent_tool_use_id": "tu-ghost", "message": {"content": [
+        {"type": "tool_use", "id": "g1", "name": "Bash", "input": {"command": "ls"}}]}})
+    send({"type": "assistant", "parent_tool_use_id": "tu-send", "message": {"content": [
+        {"type": "tool_use", "id": "r1", "name": "Read", "input": {"file_path": "/repo/run.go"}}]}})
+    send({"type": "system", "subtype": "task_progress", "task_id": "a9a9eb2b45fbf5cf3", "tool_use_id": "tu-send", "last_tool_name": "Read"})
+    send({"type": "assistant", "parent_tool_use_id": "tu-send", "message": {"content": [
+        {"type": "tool_use", "id": "h1", "name": "SubagentHandback", "input": {"message": "## Findings\nlong report"}}]}})
+    send({"type": "system", "subtype": "task_notification", "task_id": "a9a9eb2b45fbf5cf3", "status": "completed", "description": "Review run lifecycle"})
+    send({"type": "system", "subtype": "background_tasks_changed", "tasks": []})
+    send({"type": "system", "subtype": "init", "session_id": "sess-r"})
+    send({"type": "assistant", "message": {"content": [{"type": "text", "text": " done"}]}})
+    send({"type": "result", "subtype": "success", "is_error": False})
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cl := NewClaudeAdapter()
+	defer cl.Close()
+	if _, err := cl.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := cl.Prompt(ctx, "resume reviewers"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	var snaps [][]core.SubagentInfo
+	var mainTools []string
+	turns := 0
+	for turns < 2 {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timeout after %d turns", turns)
+		case ev := <-cl.Events():
+			switch ev.Type {
+			case core.EventBackground:
+				snaps = append(snaps, ev.Subagents)
+			case core.EventToolActivity:
+				if ev.ToolName != "" {
+					mainTools = append(mainTools, ev.ToolName)
+				}
+			case core.EventTurnDone:
+				turns++
+			}
+		}
+	}
+
+	var sawFg, sawResumedRead, sawReporting bool
+	for _, subs := range snaps {
+		for _, s := range subs {
+			if s.Role == "subagent" || s.ID == "tu-ghost" {
+				t.Fatalf("phantom subagent in snapshot: %+v", s)
+			}
+			if s.ID == "tu-fg" && s.Role == "Inline check" && s.Activity == "Grep foo" {
+				sawFg = true
+			}
+			if s.ID == "a9a9eb2b45fbf5cf3" && s.Role == "Review run lifecycle" {
+				if s.Activity == "Read /repo/run.go" {
+					sawResumedRead = true
+				}
+				if s.Activity == "reporting back…" {
+					sawReporting = true
+				}
+				if strings.Contains(s.Activity, "Findings") {
+					t.Fatalf("handback report leaked into activity: %q", s.Activity)
+				}
+			}
+		}
+	}
+	if !sawFg || !sawResumedRead || !sawReporting {
+		t.Fatalf("fg=%v resumedRead=%v reporting=%v snaps=%+v", sawFg, sawResumedRead, sawReporting, snaps)
+	}
+	if last := snaps[len(snaps)-1]; len(last) != 0 {
+		t.Fatalf("expected no subagents after everything finished, got %+v", last)
+	}
+	for _, n := range mainTools {
+		if n == "Grep" || n == "Read" || n == "Bash" || n == "SubagentHandback" {
+			t.Fatalf("subagent tool leaked into main timeline: %v", mainTools)
+		}
+	}
+	if cl.HasBackgroundWork() {
+		t.Fatalf("expected no background work at the end")
+	}
+}

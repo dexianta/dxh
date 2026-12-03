@@ -86,7 +86,7 @@ func (c *ClaudeAdapter) beginAutonomousTurn() {
 	}
 }
 
-func (c *ClaudeAdapter) Harness() core.Harness    { return core.HarnessClaude }
+func (c *ClaudeAdapter) Harness() core.Harness     { return core.HarnessClaude }
 func (c *ClaudeAdapter) Events() <-chan core.Event { return c.bus.Events() }
 
 func (c *ClaudeAdapter) emit(ev core.Event) {
@@ -398,11 +398,11 @@ func (c *ClaudeAdapter) readLoop(r io.Reader) {
 
 func (c *ClaudeAdapter) handleLine(line []byte) {
 	var env struct {
-		Type      string          `json:"type"`
-		Subtype   string          `json:"subtype"`
-		SessionID string          `json:"session_id"`
-		Model     string          `json:"model"`
-		RequestID string          `json:"request_id"`
+		Type          string          `json:"type"`
+		Subtype       string          `json:"subtype"`
+		SessionID     string          `json:"session_id"`
+		Model         string          `json:"model"`
+		RequestID     string          `json:"request_id"`
 		Request       json.RawMessage `json:"request"`
 		Event         json.RawMessage `json:"event"`
 		Message       json.RawMessage `json:"message"`
@@ -415,6 +415,7 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		Status        string          `json:"status"`
 		Description   string          `json:"description"`
 		Summary       string          `json:"summary"`
+		LastToolName  string          `json:"last_tool_name"`
 		Tasks         []claudeBgTask  `json:"tasks"`
 	}
 	if err := json.Unmarshal(line, &env); err != nil {
@@ -441,6 +442,11 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 			return
 		case "task_started":
 			c.bg.noteTaskStarted(env.TaskID, env.ToolUseID)
+			return
+		case "task_progress":
+			if c.bg.noteTaskProgress(env.TaskID, env.ToolUseID, env.LastToolName, time.Now()) {
+				c.emitBackground()
+			}
 			return
 		case "task_notification":
 			if note := claudeTaskNotificationNote(env.Status, env.Description, env.Summary); note != "" {
@@ -633,6 +639,9 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 	case "result":
 		c.inTurn.Store(false)
 		c.turnsDone.Add(1)
+		if c.bg.clearForeground() {
+			c.emitBackground()
+		}
 		if env.SessionID != "" {
 			c.mu.Lock()
 			c.sessionID = env.SessionID
@@ -660,6 +669,7 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 // (parent_tool_use_id set) without touching the main timeline.
 func (c *ClaudeAdapter) handleSubagentLine(typ, parentID string, raw json.RawMessage) {
 	activity := ""
+	handback := false
 	if typ == "assistant" {
 		var m struct {
 			Content []struct {
@@ -676,10 +686,10 @@ func (c *ClaudeAdapter) handleSubagentLine(typ, parentID string, raw json.RawMes
 					if blk.Name == "" {
 						continue
 					}
-					activity = blk.Name
-					if info := summarizeRawJSON(blk.Input); info != "" {
-						activity += " " + info
+					if blk.Name == "SubagentHandback" {
+						handback = true
 					}
+					activity = claudeToolActivity(blk.Name, blk.Input)
 				case "text":
 					if t := strings.TrimSpace(blk.Text); t != "" && activity == "" {
 						activity = "writing…"
@@ -688,7 +698,7 @@ func (c *ClaudeAdapter) handleSubagentLine(typ, parentID string, raw json.RawMes
 			}
 		}
 	}
-	if c.bg.noteSubagentMessage(parentID, activity, time.Now()) {
+	if c.bg.noteSubagentMessage(parentID, activity, handback, c.inTurn.Load(), time.Now()) {
 		c.emitBackground()
 	}
 }

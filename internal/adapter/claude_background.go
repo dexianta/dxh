@@ -24,8 +24,9 @@ type claudeBgTask struct {
 // claudeFgSubagent is a foreground Agent/Task tool call whose subagent is streaming
 // messages tagged with parent_tool_use_id.
 type claudeFgSubagent struct {
-	role, typ string
-	started   time.Time
+	role, typ  string
+	background bool // Agent input had run_in_background: tracked via the task list, never as foreground
+	started    time.Time
 }
 
 // claudeBackground tracks Claude Code's background shells & subagents so the main
@@ -34,11 +35,14 @@ type claudeFgSubagent struct {
 // Claude Code reports background work via system events:
 //
 //	task_started            {task_id, tool_use_id, task_type, description, is_backgrounded}
+//	task_progress           {task_id, tool_use_id, last_tool_name, ...}
 //	background_tasks_changed {tasks:[{task_id, task_type, description, subagent_type}]}  (authoritative list)
 //	task_notification       {task_id, status, output_file, ...}                          (completion)
 //
 // and streams subagent messages (foreground or background) with parent_tool_use_id set to
-// the spawning Agent tool_use id.
+// the tool_use that (re)started them: an Agent call, or a SendMessage that resumed an
+// existing agent. Only the task list decides what is "running" in the background; a
+// foreground entry exists only for an Agent call seen in the current turn.
 type claudeBackground struct {
 	mu          sync.Mutex
 	tasks       []claudeBgTask               // current background_tasks_changed list
@@ -74,12 +78,17 @@ func (b *claudeBackground) noteMainToolUse(id, name string, input json.RawMessag
 		return
 	}
 	var in struct {
-		Description  string `json:"description"`
-		SubagentType string `json:"subagent_type"`
+		Description     string `json:"description"`
+		SubagentType    string `json:"subagent_type"`
+		RunInBackground bool   `json:"run_in_background"`
 	}
 	_ = json.Unmarshal(input, &in)
 	b.mu.Lock()
-	b.agentTools[id] = claudeFgSubagent{role: strings.TrimSpace(in.Description), typ: strings.TrimSpace(in.SubagentType)}
+	b.agentTools[id] = claudeFgSubagent{
+		role:       strings.TrimSpace(in.Description),
+		typ:        strings.TrimSpace(in.SubagentType),
+		background: in.RunInBackground,
+	}
 	b.mu.Unlock()
 }
 
@@ -90,6 +99,14 @@ func (b *claudeBackground) noteMainToolResult(toolUseID string, content json.Raw
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	changed := false
+	if b.toolToTask[toolUseID] == "" {
+		// Agent launches report "agentId: X"; SendMessage resumes report "resumedAgentId":"X".
+		// The agent ID is its task ID, so later subagent messages tagged with this tool_use
+		// id can be attributed to the right background task.
+		if id := parseClaudeAgentID(claudeToolResultText(content)); id != "" {
+			b.toolToTask[toolUseID] = id
+		}
+	}
 	if taskID := b.toolToTask[toolUseID]; taskID != "" {
 		if out := parseClaudeOutputPath(content); out != "" && b.outputs[taskID] != out {
 			b.outputs[taskID] = out
@@ -115,6 +132,54 @@ func (b *claudeBackground) noteTaskStarted(taskID, toolUseID string) {
 	// A backgrounded Agent call is tracked as a background task, not a foreground subagent.
 	delete(b.fg, toolUseID)
 	b.mu.Unlock()
+}
+
+// noteTaskProgress links a task to its tool_use (task_progress carries both, including for
+// agents resumed via SendMessage) and seeds activity from last_tool_name. Returns true if
+// the background snapshot changed.
+func (b *claudeBackground) noteTaskProgress(taskID, toolUseID, lastTool string, now time.Time) bool {
+	if taskID == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if toolUseID != "" {
+		b.toolToTask[toolUseID] = taskID
+		delete(b.fg, toolUseID)
+	}
+	if lastTool == "" {
+		return false
+	}
+	act := lastTool
+	if lastTool == "SubagentHandback" {
+		act = "reporting back…"
+	}
+	if b.activity[taskID] != "" && lastTool != "SubagentHandback" {
+		// Message-derived activity (tool + argument) is richer than the bare tool name.
+		return false
+	}
+	if b.activity[taskID] == act {
+		return false
+	}
+	b.activity[taskID] = act
+	b.updated[taskID] = now
+	return true
+}
+
+// clearForeground drops foreground subagents: they can't outlive the turn that spawned
+// them (the Agent call blocks it). Returns true if anything was removed.
+func (b *claudeBackground) clearForeground() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.fg) == 0 {
+		return false
+	}
+	for id := range b.fg {
+		delete(b.activity, id)
+		delete(b.updated, id)
+	}
+	b.fg = make(map[string]*claudeFgSubagent)
+	return true
 }
 
 // setTasks replaces the authoritative background list; returns true if it changed.
@@ -155,15 +220,31 @@ func (b *claudeBackground) setTasks(tasks []claudeBgTask) bool {
 }
 
 // noteSubagentMessage records activity from a message tagged with parent_tool_use_id.
-// Returns true if the background snapshot changed.
-func (b *claudeBackground) noteSubagentMessage(parentID string, activity string, now time.Time) bool {
+// handback marks the subagent's final SubagentHandback call; inTurn reports whether the
+// main thread is mid-turn. Messages that can't be attributed to a listed background task
+// or a foreground Agent call of the current turn are ignored rather than shown as phantom
+// subagents. Returns true if the background snapshot changed.
+func (b *claudeBackground) noteSubagentMessage(parentID, activity string, handback, inTurn bool, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	key := parentID
 	if taskID := b.toolToTask[parentID]; taskID != "" {
 		key = taskID
-	} else if _, ok := b.fg[parentID]; !ok {
-		meta := b.agentTools[parentID]
+		if handback {
+			activity = "reporting back…"
+		}
+	} else if _, ok := b.fg[parentID]; ok {
+		if handback {
+			delete(b.fg, parentID)
+			delete(b.activity, parentID)
+			delete(b.updated, parentID)
+			return true
+		}
+	} else {
+		meta, known := b.agentTools[parentID]
+		if !known || meta.background || !inTurn || handback {
+			return false
+		}
 		b.fg[parentID] = &claudeFgSubagent{role: meta.role, typ: meta.typ, started: now}
 		if activity == "" {
 			activity = "working…"
@@ -282,6 +363,42 @@ func parseClaudeOutputPath(content json.RawMessage) string {
 		rest = rest[:nl]
 	}
 	return strings.TrimRight(strings.TrimSpace(rest), ".")
+}
+
+// parseClaudeAgentID extracts the agent (task) ID from an Agent launch result
+// ("agentId: a95daaf00de1ce7f7") or a SendMessage resume result ("resumedAgentId":"...").
+func parseClaudeAgentID(text string) string {
+	for _, marker := range []string{`"resumedAgentId":"`, "agentId: "} {
+		_, rest, ok := strings.Cut(text, marker)
+		if !ok {
+			continue
+		}
+		end := 0
+		for end < len(rest) && ((rest[end] >= 'a' && rest[end] <= 'z') || (rest[end] >= '0' && rest[end] <= '9')) {
+			end++
+		}
+		if end >= 6 {
+			return rest[:end]
+		}
+	}
+	return ""
+}
+
+// claudeToolActivity renders a subagent tool call as a short "Tool arg" label.
+func claudeToolActivity(name string, input json.RawMessage) string {
+	if name == "SubagentHandback" {
+		return "reporting back…"
+	}
+	var in map[string]any
+	if json.Unmarshal(input, &in) == nil {
+		for _, k := range []string{"command", "file_path", "pattern", "path", "url", "query", "description"} {
+			if v, ok := in[k].(string); ok && strings.TrimSpace(v) != "" {
+				arg := strings.SplitN(strings.TrimSpace(v), "\n", 2)[0]
+				return name + " " + truncateRunes(arg, 60)
+			}
+		}
+	}
+	return name
 }
 
 func claudeToolResultText(content json.RawMessage) string {
