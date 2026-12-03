@@ -59,8 +59,54 @@ func TestHarnessProfiles(t *testing.T) {
 		t.Fatalf("unexpected claude btw args: %q", got)
 	}
 	cldModels := cld.DefaultModels().Models
-	if got := strings.Join(cldModels[0].Efforts, ","); got != ",low,medium,high,xhigh,max" {
-		t.Fatalf("expected claude efforts to include xhigh, got %q", got)
+	if got := strings.Join(cldModels[0].Efforts, ","); got != "low,medium,high,xhigh,max" {
+		t.Fatalf("expected claude efforts low..max including xhigh, got %q", got)
+	}
+	// Legacy alias "opus" (and probed full IDs) match the explicit option; empty effort preselects its default.
+	mi, ei = cld.MatchOption(cldModels, "opus", "")
+	if cldModels[mi].ID != "claude-opus-5-5" || cldModels[mi].Efforts[ei] != "high" {
+		t.Fatalf("expected opus alias -> claude-opus-5-5 · high, got (%q, %q)", cldModels[mi].ID, cldModels[mi].Efforts[ei])
+	}
+	mi, ei = cld.MatchOption(cldModels, "claude-sonnet-5-5", "xhigh")
+	if cldModels[mi].ID != "claude-sonnet-5-5" || cldModels[mi].Efforts[ei] != "xhigh" {
+		t.Fatalf("expected claude-sonnet-5-5 · xhigh, got (%q, %q)", cldModels[mi].ID, cldModels[mi].Efforts[ei])
+	}
+}
+
+func TestDefaultModelsAreExplicit(t *testing.T) {
+	for _, h := range []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude} {
+		models := ProfileFor(h).DefaultModels().Models
+		if len(models) == 0 || !models[0].IsDefault {
+			t.Fatalf("%s: expected first model to be the preselected default, got %+v", h, models)
+		}
+		for _, opt := range models {
+			if opt.ID == "" || strings.Contains(strings.ToLower(opt.Label), "default") {
+				t.Fatalf("%s: model option must be explicit, got %+v", h, opt)
+			}
+			for _, e := range opt.Efforts {
+				if e == "" {
+					t.Fatalf("%s: effort list must not contain an implicit default, got %+v", h, opt)
+				}
+			}
+		}
+	}
+}
+
+func TestClaudeModelsPreferringConfiguredModel(t *testing.T) {
+	pm := claudeModelsPreferring(DefaultProviderModels(core.HarnessClaude), "sonnet")
+	if pm.Models[0].ID != "claude-sonnet-5-5" || !pm.Models[0].IsDefault {
+		t.Fatalf("expected configured sonnet first and default, got %+v", pm.Models[0])
+	}
+	for _, opt := range pm.Models[1:] {
+		if opt.IsDefault {
+			t.Fatalf("expected only one default option, got %+v", pm.Models)
+		}
+	}
+	if len(pm.Models) != len(DefaultProviderModels(core.HarnessClaude).Models) {
+		t.Fatalf("expected no models dropped, got %d", len(pm.Models))
+	}
+	if got := claudeModelsPreferring(DefaultProviderModels(core.HarnessClaude), "unknown-model").Models[0].ID; got != "claude-opus-5-5" {
+		t.Fatalf("expected unknown configured model to leave order unchanged, got %q", got)
 	}
 }
 

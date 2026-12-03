@@ -3225,18 +3225,21 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 			}
 			prof := discover.ProfileFor(snap.Task.ActiveHarness)
 			normModel, normEffort := prof.NormalizeModelEffort(modelArg, effortArg)
+			if normModel == "" {
+				// "/model default", or a bare effort on a session with no model yet:
+				// pin the harness's preselected model explicitly instead of inheriting.
+				if opts := m.modelOptionsForHarness(snap.Task.ActiveHarness); len(opts) > 0 {
+					eff := normEffort
+					if eff == "" {
+						eff = opts[0].DefaultEffort
+					}
+					normModel, normEffort = prof.ResolveOption(opts[0], eff)
+				}
+			}
 			if err := m.mgr.SetTaskModelEffort(m.activeTaskID, normModel, normEffort); err != nil {
 				m.setToast("Model error: " + err.Error())
 			} else {
-				bm, ef := prof.DisplayModelEffort(normModel, normEffort)
-				lbl := bm
-				if lbl == "" {
-					lbl = "default"
-				}
-				if ef != "" {
-					lbl += " · " + ef
-				}
-				m.setToast("Session model: " + lbl)
+				m.setToast("Session model: " + sessionModelLabel(prof, normModel, normEffort))
 			}
 			return m, nil
 		}
@@ -3250,7 +3253,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				if err := m.mgr.SwitchHarness(m.activeTaskID, h); err != nil {
 					m.setToast("Switch error: " + err.Error())
 				} else {
-					m.setToast("Switched to " + string(h))
+					m.setToast("Switched to " + string(h) + m.pinHarnessDefaultModel(m.activeTaskID, h))
 				}
 				return m, nil
 			}
@@ -3695,15 +3698,16 @@ func (m *Model) openNewTaskModal(parallel bool, parentID, fallbackCwd string) {
 	m.newParentID = parentID
 	m.newParkedID = ""
 	m.newField = 0
-	m.newModelIdx = 0
-	m.newEffortIdx = 0
 	m.newName = nil
 
 	cwd := fallbackCwd
+	m.resetNewModelSelection()
 	if parallel && parentID != "" {
 		if snap, ok := m.mgr.Snapshot(parentID); ok {
 			cwd = snap.Task.Cwd
 			m.newHarnessIdx = harnessIndex(snap.Task.ActiveHarness)
+			// Preselect the parent's explicit model & effort for the sibling.
+			m.newModelIdx, m.newEffortIdx = discover.ProfileFor(snap.Task.ActiveHarness).MatchOption(m.currentModelOptions(), snap.Task.Model, snap.Task.Effort)
 		}
 	}
 	if cwd == "" {
@@ -3723,11 +3727,10 @@ func (m *Model) openDelegateParked(p core.ParkedItem) {
 	m.newParentID = ""
 	m.newParkedID = p.ID
 	m.newField = 0
-	m.newModelIdx = 0
-	m.newEffortIdx = 0
 	if p.SourceHarness != "" {
 		m.newHarnessIdx = harnessIndex(p.SourceHarness)
 	}
+	m.resetNewModelSelection()
 	m.newName = []rune(p.Title)
 	cwd := p.Cwd
 	if cwd == "" {
@@ -3755,11 +3758,18 @@ func (m *Model) currentSelectedModel() discover.ModelOption {
 	return opts[m.newModelIdx]
 }
 
+// resetNewModelSelection preselects the harness's first (provider-default) model
+// and that model's default effort, so New Session always starts explicit.
+func (m *Model) resetNewModelSelection() {
+	m.newModelIdx = 0
+	m.newEffortIdx = defaultEffortIndex(m.currentSelectedModel())
+}
+
 func defaultEffortIndex(mod discover.ModelOption) int {
 	if len(mod.Efforts) == 0 {
 		return 0
 	}
-	if mod.CombineEffort && mod.DefaultEffort != "" {
+	if mod.DefaultEffort != "" {
 		for i, e := range mod.Efforts {
 			if strings.EqualFold(e, mod.DefaultEffort) {
 				return i
@@ -3823,7 +3833,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		rawEff := ""
 		if len(effs) > 0 {
 			if m.newEffortIdx >= len(effs) {
-				m.newEffortIdx = 0
+				m.newEffortIdx = defaultEffortIndex(mod)
 			}
 			rawEff = effs[m.newEffortIdx]
 		}
@@ -3913,8 +3923,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.newHarnessIdx = 2
 		}
 		if m.newHarnessIdx != prev {
-			m.newModelIdx = 0
-			m.newEffortIdx = 0
+			m.resetNewModelSelection()
 		}
 	case 1: // Model
 		opts := m.currentModelOptions()
@@ -4000,7 +4009,7 @@ func (m *Model) updateSwitchHarness(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.activeTaskID = m.switchTaskID
 			m.scrollFromBottom = 0
-			m.setToast("Switched to " + string(target))
+			m.setToast("Switched to " + string(target) + m.pinHarnessDefaultModel(m.switchTaskID, target))
 		}
 		m.mode = modeChat
 	}
@@ -5763,18 +5772,11 @@ func (m *Model) renderInlineNewTaskPanel(width int) []string {
 		effortRow = cur(2) + styleMuted.Render(effFieldLabel) + styleDim.Render("(built into model)")
 	} else {
 		if m.newEffortIdx >= len(effs) {
-			m.newEffortIdx = 0
+			m.newEffortIdx = defaultEffortIndex(selMod)
 		}
 		var effPills []string
 		for i, e := range effs {
 			lbl := e
-			if lbl == "" {
-				if selMod.DefaultEffort != "" {
-					lbl = "default(" + selMod.DefaultEffort + ")"
-				} else {
-					lbl = "default"
-				}
-			}
 			if i == m.newEffortIdx {
 				if m.newField == 2 {
 					effPills = append(effPills, stylePillActive.Foreground(colorAccent).Render(lbl))
@@ -5788,12 +5790,6 @@ func (m *Model) renderInlineNewTaskPanel(width int) []string {
 		effLine := strings.Join(effPills, " ")
 		if lipgloss.Width(effLine) > max(16, width-14) {
 			selLbl := effs[m.newEffortIdx]
-			if selLbl == "" {
-				selLbl = "default"
-				if selMod.DefaultEffort != "" {
-					selLbl += "(" + selMod.DefaultEffort + ")"
-				}
-			}
 			effLine = styleBold.Render(fmt.Sprintf("‹ %s ›", truncateDisplay(selLbl, max(12, width-18))))
 		}
 		effortRow = cur(2) + styleMuted.Render(effFieldLabel) + effLine
@@ -5956,7 +5952,7 @@ func (m *Model) renderInlineModelPanel(width int) []string {
 		m.modelField = 0
 	}
 	if len(effs) > 0 && m.modelEffortIdx >= len(effs) {
-		m.modelEffortIdx = 0
+		m.modelEffortIdx = defaultEffortIndex(sel)
 	}
 
 	cur := func(idx int) string {
@@ -6008,13 +6004,6 @@ func (m *Model) renderInlineModelPanel(width int) []string {
 	var effPills []string
 	for i, e := range effs {
 		lbl := e
-		if lbl == "" {
-			if sel.DefaultEffort != "" {
-				lbl = "default(" + sel.DefaultEffort + ")"
-			} else {
-				lbl = "default"
-			}
-		}
 		if i == m.modelEffortIdx {
 			if m.modelField == 1 {
 				effPills = append(effPills, stylePillActive.Foreground(colorAccent).Render(lbl))
@@ -6027,11 +6016,7 @@ func (m *Model) renderInlineModelPanel(width int) []string {
 	}
 	effLine := strings.Join(effPills, " ")
 	if lipgloss.Width(effLine) > max(18, width-16) {
-		lbl := effs[m.modelEffortIdx]
-		if lbl == "" {
-			lbl = "default"
-		}
-		effLine = styleBold.Render(fmt.Sprintf("‹ %s ›", lbl))
+		effLine = styleBold.Render(fmt.Sprintf("‹ %s ›", effs[m.modelEffortIdx]))
 	}
 
 	return []string{
@@ -6560,7 +6545,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 		baseModel, effortLabel := prof.DisplayModelEffort(snap.Task.Model, snap.Task.Effort)
 		modelLabel := baseModel
 		if modelLabel == "" {
-			modelLabel = string(snap.Task.ActiveHarness) + " default"
+			modelLabel = "model unset"
 		}
 		modelMax := 24
 		if width < 86 {
@@ -6702,6 +6687,34 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	return truncateDisplay(left, width)
 }
 
+// pinHarnessDefaultModel sets a task that just switched harness (which clears its
+// model) to h's preselected model and default effort, so it never runs on an implicit
+// provider default. Returns " · <model · effort>" for toasts ("" if nothing was pinned).
+func (m *Model) pinHarnessDefaultModel(taskID string, h core.Harness) string {
+	opts := m.modelOptionsForHarness(h)
+	if len(opts) == 0 || opts[0].ID == "" {
+		return ""
+	}
+	prof := discover.ProfileFor(h)
+	model, eff := prof.ResolveOption(opts[0], opts[0].DefaultEffort)
+	if err := m.mgr.SetTaskModelEffort(taskID, model, eff); err != nil {
+		return ""
+	}
+	return " · " + sessionModelLabel(prof, model, eff)
+}
+
+// sessionModelLabel formats an explicit "model · effort" label for toasts.
+func sessionModelLabel(prof discover.HarnessProfile, model, effort string) string {
+	bm, ef := prof.DisplayModelEffort(model, effort)
+	if bm == "" {
+		bm = "model unset"
+	}
+	if ef != "" {
+		bm += " · " + ef
+	}
+	return bm
+}
+
 func (m *Model) modelOptionsForHarness(h core.Harness) []discover.ModelOption {
 	if pm, ok := m.providerModels[h]; ok && len(pm.Models) > 0 {
 		return pm.Models
@@ -6790,15 +6803,7 @@ func (m *Model) updateSelectModel(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if err := m.mgr.SetTaskModelEffort(m.modelTaskID, resolvedModel, resolvedEff); err != nil {
 			m.setToast("Model error: " + err.Error())
 		} else {
-			bm, ef := prof.DisplayModelEffort(resolvedModel, resolvedEff)
-			lbl := bm
-			if lbl == "" {
-				lbl = "default"
-			}
-			if ef != "" {
-				lbl += " · " + ef
-			}
-			m.setToast("Session model: " + lbl)
+			m.setToast("Session model: " + sessionModelLabel(prof, resolvedModel, resolvedEff))
 		}
 		m.mode = retMode
 		return m, nil

@@ -3,7 +3,9 @@ package discover
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -72,8 +74,62 @@ func FetchModels(ctx context.Context, h core.Harness) ProviderModels {
 		if pm, ok := fetchAgyModels(mCtx); ok {
 			return pm
 		}
+	case core.HarnessClaude:
+		return claudeModelsPreferring(DefaultProviderModels(h), claudeConfiguredModel())
 	}
 	return DefaultProviderModels(h)
+}
+
+// claudeConfiguredModel returns the "model" set in ~/.claude/settings.json ("" if unset).
+func claudeConfiguredModel() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(raw, &cfg) != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.Model)
+}
+
+// claudeModelsPreferring moves the option matching configured (an alias like "opus"
+// or a full model ID) to the front and marks it IsDefault, so pickers preselect the
+// user's configured Claude model as an explicit choice.
+func claudeModelsPreferring(pm ProviderModels, configured string) ProviderModels {
+	base, _ := SplitModelEffort(configured, "")
+	if id := claudeAliasID(pm.Models, base); id != "" {
+		base = id
+	}
+	idx := -1
+	for i, opt := range pm.Models {
+		if base != "" && strings.EqualFold(opt.ID, base) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return pm
+	}
+	models := make([]ModelOption, 0, len(pm.Models))
+	pref := pm.Models[idx]
+	pref.IsDefault = true
+	models = append(models, pref)
+	for i, opt := range pm.Models {
+		if i == idx {
+			continue
+		}
+		opt.IsDefault = false
+		models = append(models, opt)
+	}
+	pm.Models = models
+	return pm
 }
 
 func fetchCodexModels(ctx context.Context) (ProviderModels, bool) {
@@ -113,9 +169,7 @@ func fetchCodexModels(ctx context.Context) (ProviderModels, bool) {
 	}
 
 	var models []ModelOption
-	defaultLabel := "default (provider config)"
-	defaultEff := "medium"
-	defaultEffs := []string{"", "low", "medium", "high", "xhigh"}
+	defaultEffs := []string{"low", "medium", "high", "xhigh"}
 
 	for _, m := range resp.Data {
 		if m.Hidden {
@@ -132,43 +186,33 @@ func fetchCodexModels(ctx context.Context) (ProviderModels, bool) {
 		if label == "" {
 			label = id
 		}
-		effs := []string{""}
+		var effs []string
 		for _, e := range m.SupportedReasoningEfforts {
 			if e.ReasoningEffort != "" {
 				effs = append(effs, e.ReasoningEffort)
 			}
 		}
-		if len(effs) == 1 {
+		if len(effs) == 0 {
 			effs = defaultEffs
 		}
-		if m.IsDefault {
-			defaultLabel = "default (" + label + ")"
-			if m.DefaultReasoningEffort != "" {
-				defaultEff = m.DefaultReasoningEffort
-			}
-			defaultEffs = effs
-		}
-		models = append(models, ModelOption{
+		opt := ModelOption{
 			ID:            id,
 			Label:         label,
 			DefaultEffort: m.DefaultReasoningEffort,
 			Efforts:       effs,
 			IsDefault:     m.IsDefault,
-		})
+		}
+		if m.IsDefault {
+			// Provider's default model goes first so pickers preselect it explicitly.
+			models = append([]ModelOption{opt}, models...)
+		} else {
+			models = append(models, opt)
+		}
 	}
 	if len(models) == 0 {
 		return ProviderModels{}, false
 	}
-
-	// Prepend explicit "default" option so user can always inherit provider config.
-	all := append([]ModelOption{{
-		ID:            "",
-		Label:         defaultLabel,
-		DefaultEffort: defaultEff,
-		Efforts:       defaultEffs,
-		IsDefault:     true,
-	}}, models...)
-	return ProviderModels{Harness: core.HarnessCodex, Models: all}, true
+	return ProviderModels{Harness: core.HarnessCodex, Models: models}, true
 }
 
 func fetchAgyModels(ctx context.Context) (ProviderModels, bool) {
@@ -181,14 +225,8 @@ func fetchAgyModels(ctx context.Context) (ProviderModels, bool) {
 	if !ok {
 		return ProviderModels{}, false
 	}
-	all := append([]ModelOption{{
-		ID:            "",
-		Label:         "default (provider config)",
-		DefaultEffort: "high",
-		Efforts:       []string{"", "low", "medium", "high", "xhigh"},
-		IsDefault:     true,
-	}}, models...)
-	return ProviderModels{Harness: core.HarnessAgy, Models: all}, true
+	models[0].IsDefault = true
+	return ProviderModels{Harness: core.HarnessAgy, Models: models}, true
 }
 
 // ParseAgyModelsOutput parses `agy models` output and groups effort-suffixed variants

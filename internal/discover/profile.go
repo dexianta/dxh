@@ -93,7 +93,7 @@ func defaultOptionEffortIdx(opt ModelOption) int {
 	if len(opt.Efforts) == 0 {
 		return 0
 	}
-	if opt.CombineEffort && opt.DefaultEffort != "" {
+	if opt.DefaultEffort != "" {
 		for i, e := range opt.Efforts {
 			if strings.EqualFold(e, opt.DefaultEffort) {
 				return i
@@ -208,8 +208,7 @@ func (agyProfile) DefaultModels() ProviderModels {
 	return ProviderModels{
 		Harness: core.HarnessAgy,
 		Models: []ModelOption{
-			{ID: "", Label: "default (provider config)", DefaultEffort: "high", Efforts: []string{"", "low", "medium", "high", "xhigh"}, IsDefault: true},
-			{ID: "gemini-4-neon", Label: "Gemini 4 Neon", DefaultEffort: "high", Efforts: effs, CombineEffort: true},
+			{ID: "gemini-4-neon", Label: "Gemini 4 Neon", DefaultEffort: "high", Efforts: effs, CombineEffort: true, IsDefault: true},
 			{ID: "gemini-4-carbon", Label: "Gemini 4 Carbon", DefaultEffort: "medium", Efforts: []string{"low", "medium", "high"}, CombineEffort: true},
 			{ID: "gemini-4-hydrogen", Label: "Gemini 4 Hydrogen", DefaultEffort: "high", Efforts: effs, CombineEffort: true},
 			{ID: "gemini-pro-orchestrator", Label: "Orchestrator (Carbon)"},
@@ -293,12 +292,11 @@ func (codexProfile) BtwModelArgs(model string) []string {
 }
 
 func (codexProfile) DefaultModels() ProviderModels {
-	effs := []string{"", "low", "medium", "high", "xhigh"}
+	effs := []string{"low", "medium", "high", "xhigh"}
 	return ProviderModels{
 		Harness: core.HarnessCodex,
 		Models: []ModelOption{
-			{ID: "", Label: "default (provider config)", DefaultEffort: "medium", Efforts: effs, IsDefault: true},
-			{ID: "gpt-5.3-codex", Label: "gpt-5.3-codex", DefaultEffort: "medium", Efforts: effs},
+			{ID: "gpt-5.3-codex", Label: "gpt-5.3-codex", DefaultEffort: "medium", Efforts: effs, IsDefault: true},
 			{ID: "gpt-5.2-codex", Label: "gpt-5.2-codex", DefaultEffort: "medium", Efforts: effs},
 			{ID: "o3", Label: "o3", DefaultEffort: "high", Efforts: effs},
 		},
@@ -378,7 +376,28 @@ func (p claudeProfile) ResolveOption(opt ModelOption, effort string) (string, st
 
 func (claudeProfile) MatchOption(models []ModelOption, model, effort string) (int, int) {
 	base, eff := SplitModelEffort(model, effort)
+	if id := claudeAliasID(models, base); id != "" {
+		base = id
+	}
 	return matchSeparateOption(models, base, eff)
+}
+
+// claudeAliasID maps a Claude Code model alias ("opus", "sonnet", "haiku", "fable")
+// to the explicit model ID in models that it resolves to (e.g. "claude-opus-5-5").
+// Returns "" when model is not a known alias or no option matches.
+func claudeAliasID(models []ModelOption, model string) string {
+	alias := strings.ToLower(strings.TrimSpace(model))
+	switch alias {
+	case "opus", "sonnet", "haiku", "fable":
+	default:
+		return ""
+	}
+	for _, opt := range models {
+		if strings.HasPrefix(strings.ToLower(opt.ID), "claude-"+alias+"-") {
+			return opt.ID
+		}
+	}
+	return ""
 }
 
 func (p claudeProfile) BtwModelArgs(model string) []string {
@@ -390,14 +409,14 @@ func (p claudeProfile) BtwModelArgs(model string) []string {
 }
 
 func (claudeProfile) DefaultModels() ProviderModels {
-	effs := []string{"", "low", "medium", "high", "xhigh", "max"}
+	effs := []string{"low", "medium", "high", "xhigh", "max"}
 	return ProviderModels{
 		Harness: core.HarnessClaude,
 		Models: []ModelOption{
-			{ID: "", Label: "default (provider config)", DefaultEffort: "high", Efforts: effs, IsDefault: true},
-			{ID: "opus", Label: "opus", DefaultEffort: "high", Efforts: effs},
-			{ID: "sonnet", Label: "sonnet", DefaultEffort: "medium", Efforts: effs},
-			{ID: "haiku", Label: "haiku", DefaultEffort: "low", Efforts: nil},
+			{ID: "claude-opus-5-5", Label: "Claude Opus 5.5", DefaultEffort: "high", Efforts: effs, IsDefault: true},
+			{ID: "claude-fable-5-2", Label: "Claude Fable 5.2", DefaultEffort: "high", Efforts: effs},
+			{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5", DefaultEffort: "medium", Efforts: effs},
+			{ID: "claude-haiku-5-5", Label: "Claude Haiku 5.5", DefaultEffort: "low", Efforts: nil},
 		},
 	}
 }
