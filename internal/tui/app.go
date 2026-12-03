@@ -2709,8 +2709,14 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.attachments) > 0 {
 			m.attachments = nil
 			m.setToast("Cleared attached images")
-		} else if n := m.mgr.ClearQueuedPrompts(m.activeTaskID); n > 0 {
-			m.setToast(fmt.Sprintf("Cleared %d queued message(s)", n))
+		} else if qTxt, qAtts, ok := m.mgr.PopQueuedPrompt(m.activeTaskID); ok {
+			preview := formatQueuedCancelPreview(qTxt, qAtts)
+			remaining := max(0, len(snap.QueuedPrompts)-1)
+			if remaining > 0 {
+				m.setToast(fmt.Sprintf("Cancelled queued #%d (%s) · %d left", len(snap.QueuedPrompts), preview, remaining))
+			} else {
+				m.setToast(fmt.Sprintf("Cancelled queued (%s)", preview))
+			}
 		} else if m.mgr.ClearDraft(m.activeTaskID) {
 			m.draftMode = false
 			m.setToast("Cleared saved draft")
@@ -4885,6 +4891,11 @@ func (m *Model) viewChat() string {
 		return strings.Join(mainLines, "\n")
 	}
 
+	// Preserve untouched prose lines so a left-adjacent review popover can compose
+	// cleanly alongside the right floating window without slicing into ANSI escapes.
+	origMainLines := append([]string(nil), mainLines...)
+	rightBoxByY := make(map[int]string, len(mainLines))
+
 	floatLines := m.renderFloatingSidePanel(snap.Task.Cwd, floatW, maxInner, topY, spin)
 	if len(floatLines) > 0 {
 		m.sidebarX = floatX
@@ -4897,6 +4908,7 @@ func (m *Model) viewChat() string {
 				break
 			}
 			mainLines[y] = overlayRightBox(mainLines[y], floatX, boxLine, m.width)
+			rightBoxByY[y] = boxLine
 			rendered++
 		}
 		if rendered > 0 {
@@ -4927,11 +4939,67 @@ func (m *Model) viewChat() string {
 			for i, boxLine := range tipLines {
 				y := tipTopY + i
 				mainLines[y] = overlayRightBox(mainLines[y], floatX, boxLine, m.width)
+				rightBoxByY[y] = boxLine
 			}
 			m.tipX = floatX
 			m.tipEndX = floatX + floatW - 1
 			m.tipTopY = tipTopY
 			m.tipEndY = tipTopY + len(tipLines) - 1
+		}
+	}
+
+	// When the Notes & Parked section of the top-right floating window is focused and the
+	// selected item is long (truncated or multi-line/parked brief), render a spacious review
+	// card immediately to the left of the floating window!
+	if m.sidebarFocused && m.sidebarSection == 1 && m.sidebarEndY >= topY && floatX >= 36 {
+		notesItems, _, _, _ := m.floatingNotesParkedItems(snap.Task.Cwd)
+		if len(notesItems) > 0 && m.notesFloatCursor >= 0 && m.notesFloatCursor < len(notesItems) {
+			sel := notesItems[m.notesFloatCursor]
+			if shouldShowLeftNoteReview(sel, floatW) {
+				popW := min(56, floatX-3)
+				popX := floatX - popW - 1 // 1-column gap between review card and right floating box
+				popLimitY := overlayLimitY
+				if m.chatProseEndY > 0 && m.chatProseEndY < popLimitY {
+					popLimitY = m.chatProseEndY
+				}
+				availPopH := popLimitY - topY + 1
+				maxPopInner := min(16, availPopH-2)
+				if popLines := renderNoteLeftReviewBox(sel, snap.Task.Cwd, popW, maxPopInner); len(popLines) > 0 {
+					anchorY := m.sidebarTopY
+					for _, hit := range m.notesFloatRows {
+						if hit.idx == m.notesFloatCursor {
+							anchorY = hit.yStart
+							break
+						}
+					}
+					popTopY := anchorY - 1
+					if popTopY+len(popLines)-1 > popLimitY {
+						popTopY = popLimitY - len(popLines) + 1
+					}
+					if popTopY < topY {
+						popTopY = topY
+					}
+					for i, popLine := range popLines {
+						y := popTopY + i
+						if y < topY || y > popLimitY || y >= len(mainLines) {
+							break
+						}
+						if rBox, hasRight := rightBoxByY[y]; hasRight {
+							left := clipANSIWidth(origMainLines[y], max(0, popX-1))
+							if lw := lipgloss.Width(left); lw < popX {
+								left += strings.Repeat(" ", popX-lw)
+							}
+							combined := left + popLine + " " + rBox
+							if rem := m.width - lipgloss.Width(combined); rem > 0 {
+								combined += strings.Repeat(" ", rem)
+							}
+							mainLines[y] = combined
+						} else {
+							mainLines[y] = overlayRightBox(origMainLines[y], popX, popLine, m.width)
+						}
+					}
+				}
+			}
 		}
 	}
 
@@ -5454,36 +5522,8 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	footer := m.renderChatFooter(snap, paneWidth, spin)
 	showFooter := len(belowComposerLines) == 0
 
-	var queuedLine string
-	if len(snap.QueuedPrompts) > 0 {
-		prefix := "  " + styleWarnBadge.Render(fmt.Sprintf("⏳ Queued (%d):", len(snap.QueuedPrompts))) + " "
-		hintText := "  (Enter send now · Ctrl+X clear)"
-		if snap.InterruptingQueue {
-			hintText = "  (interrupting · Enter again force-sends · Ctrl+X clear)"
-			if paneWidth < 105 {
-				hintText = "  (Enter force-send · Ctrl+X clear)"
-			}
-		} else if snap.QueuePaused {
-			hintText = "  (paused after error · Enter send · Ctrl+X clear)"
-			if paneWidth < 105 {
-				hintText = "  (paused · Enter send · Ctrl+X clear)"
-			}
-		} else if nSubs := countRunningSubagents(snap.Subagents); nSubs > 0 {
-			hintText = fmt.Sprintf("  (%d subagent(s) running · Enter send now · Ctrl+X clear)", nSubs)
-			if paneWidth < 105 {
-				hintText = "  (subagents running · Enter send · Ctrl+X clear)"
-			}
-		}
-		hint := styleDim.Render(hintText)
-		avail := paneWidth - lipgloss.Width(prefix) - lipgloss.Width(hint) - 1
-		if avail >= 12 {
-			preview := truncateDisplay(strings.Join(strings.Fields(snap.QueuedPrompts[0]), " "), avail)
-			queuedLine = prefix + styleMuted.Render(preview) + hint
-		} else {
-			preview := truncateDisplay(strings.Join(strings.Fields(snap.QueuedPrompts[0]), " "), max(10, paneWidth-lipgloss.Width(prefix)-1))
-			queuedLine = prefix + styleMuted.Render(preview)
-		}
-	}
+	maxQueuedRows := min(6, max(1, m.height/4))
+	queuedLines := renderQueuedLines(snap, paneWidth, maxQueuedRows)
 
 	draftLine := renderDraftLine(snap.Draft, paneWidth)
 	m.draftLineY = -1
@@ -5494,11 +5534,8 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 
 	// 2 (header + topDivider) + inputBox + btwBox + queued + draft + attach + toast + 1 (composerTopRule) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer
-	fixedHeight := 2 + len(inputBoxLines) + len(btwBoxLines) + 1 + len(composerLines) + 1 + len(belowComposerLines)
+	fixedHeight := 2 + len(inputBoxLines) + len(btwBoxLines) + len(queuedLines) + 1 + len(composerLines) + 1 + len(belowComposerLines)
 	if showFooter {
-		fixedHeight++
-	}
-	if queuedLine != "" {
 		fixedHeight++
 	}
 	if draftLine != "" {
@@ -5602,18 +5639,18 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		out = append(out, btwBoxLines...)
 		m.btwBoxEndY = len(out) - 1
 	}
-	if queuedLine != "" {
-		out = append(out, queuedLine)
-	}
 	if draftLine != "" {
 		m.draftLineY = len(out)
 		out = append(out, draftLine)
 	}
-	if attachLine != "" {
-		out = append(out, attachLine)
-	}
 	if m.toast != "" {
 		out = append(out, "  "+styleWarnBadge.Render(truncateDisplay(m.toast, max(10, paneWidth-4))))
+	}
+	if len(queuedLines) > 0 {
+		out = append(out, queuedLines...)
+	}
+	if attachLine != "" {
+		out = append(out, attachLine)
 	}
 	m.chatComposerTopY = len(out)
 	out = append(out, composerTopRule)
@@ -5874,8 +5911,8 @@ func (m *Model) renderInlineHelpPanel(width int) []string {
 		{"/", "Slash commands (/usage, /park, /model)"},
 		{"Alt+P", "Open Parked Discussions below input"},
 		{"↑ / ↓", "Cycle prompt history"},
-		{"Ctrl+V", "Paste/drop image (Ctrl+X clear)"},
-		{"Enter", "Send queued now (or Alt+S)"},
+		{"Ctrl+V", "Paste/drop image (Ctrl+X cancel/clear)"},
+		{"Enter", "Send queued now · Ctrl+X cancel last"},
 		{"@name", "Relay message to another session"},
 		{"Alt+↵", "Newline · Ctrl+Y auto/ask"},
 		{"Ctrl+O", "Native CLI · Ctrl+R reload · Ctrl+T think"},

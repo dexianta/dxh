@@ -1116,3 +1116,137 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	return m, nil
 }
+
+// shouldShowLeftNoteReview reports whether the focused Parked/Note item has content that
+// is truncated or richer than the narrow 2-line floating sidebar row, warranting the
+// spacious left-side review popover.
+func shouldShowLeftNoteReview(item core.ParkedItem, floatW int) bool {
+	innerW := max(20, floatW-2)
+	textW := max(8, innerW-6)
+	if item.Kind == "note" {
+		body := strings.TrimSpace(item.Note)
+		if body == "" {
+			body = strings.TrimSpace(item.Title)
+		}
+		if body == "" {
+			return false
+		}
+		if strings.Contains(body, "\n") {
+			return true
+		}
+		return len(wrapPlain(strings.Join(strings.Fields(body), " "), textW)) > 2
+	}
+	// Parked discussion briefs have structured context worth previewing on the left.
+	if strings.TrimSpace(item.Content) != "" {
+		return true
+	}
+	return len(wrapPlain(strings.Join(strings.Fields(item.Title), " "), textW)) > 2
+}
+
+// renderNoteLeftReviewBox renders a floating rounded card (exact visual width boxW)
+// designed to appear immediately to the left of the focused Notes & Parked section.
+func renderNoteLeftReviewBox(item core.ParkedItem, cwd string, boxW, maxInnerRows int) []string {
+	if boxW < 28 || maxInnerRows < 2 {
+		return nil
+	}
+	innerW := boxW - 2
+	contentW := max(14, innerW-2) // 1-space padding on left & right
+
+	bStyle := stylePromptCaret
+	glyph := parkedItemGlyph(item)
+	glyphStyle := styleRunBadge
+	kindLabel := "Parked"
+	if item.Kind == "note" {
+		glyphStyle = styleWarnBadge
+		kindLabel = "Note"
+	}
+
+	// Build top border: ╭─ ✎ Note · microset · 20m ─────────────╮
+	var metaParts []string
+	if proj := otherProjectTag(item.Cwd, cwd); proj != "" {
+		metaParts = append(metaParts, truncateDisplay(proj, 14))
+	} else if root := projectRootForTab(item.Cwd); root != "" {
+		metaParts = append(metaParts, truncateDisplay(filepath.Base(root), 14))
+	}
+	if item.Branch != "" {
+		metaParts = append(metaParts, truncateDisplay(item.Branch, 16))
+	}
+	if age := relativeAge(item.UpdatedAt); age != "" {
+		metaParts = append(metaParts, age)
+	}
+	topLabel := " " + glyphStyle.Render(glyph) + " " + styleUserLabel.Render(kindLabel)
+	if len(metaParts) > 0 {
+		metaStr := " · " + strings.Join(metaParts, " · ")
+		availMeta := innerW - 3 - lipgloss.Width(topLabel)
+		if availMeta >= 6 {
+			topLabel += styleMuted.Render(truncateDisplay(metaStr, availMeta))
+		}
+	}
+	topLabel += " "
+	topFill := max(0, innerW-1-lipgloss.Width(topLabel))
+	topBorder := bStyle.Render("╭─") + topLabel + bStyle.Render(strings.Repeat("─", topFill)+"╮")
+
+	// Render body lines (full untruncated note text, or title + markdown brief for parked items).
+	var rawBodyLines []string
+	if item.Kind == "note" {
+		body := strings.TrimSpace(item.Note)
+		if body == "" {
+			body = strings.TrimSpace(item.Title)
+		}
+		for _, ln := range renderMarkdownProse(body, contentW) {
+			rawBodyLines = append(rawBodyLines, strings.TrimPrefix(ln, "  "))
+		}
+	} else {
+		if title := strings.TrimSpace(item.Title); title != "" {
+			for _, tln := range wrapPlain(title, contentW) {
+				rawBodyLines = append(rawBodyLines, styleBold.Render(tln))
+			}
+		}
+		content := strings.TrimSpace(item.Content)
+		// Strip duplicate leading "# <title>" line if it repeats the title above.
+		if nl := strings.IndexByte(content, '\n'); nl >= 0 && strings.HasPrefix(content, "# ") {
+			content = strings.TrimSpace(content[nl+1:])
+		}
+		if content != "" {
+			if len(rawBodyLines) > 0 {
+				rawBodyLines = append(rawBodyLines, "")
+			}
+			for _, ln := range renderMarkdownProse(content, contentW) {
+				rawBodyLines = append(rawBodyLines, strings.TrimPrefix(ln, "  "))
+			}
+		}
+	}
+
+	if len(rawBodyLines) == 0 {
+		rawBodyLines = []string{styleDim.Render("(empty)")}
+	}
+
+	// Trim gracefully if taller than maxInnerRows, reserving the last row for a "+N more" hint.
+	bodyLines := rawBodyLines
+	if len(bodyLines) > maxInnerRows {
+		more := len(bodyLines) - (maxInnerRows - 1)
+		bodyLines = append([]string(nil), bodyLines[:maxInnerRows-1]...)
+		moreMsg := fmt.Sprintf("… (+%d more lines · press v for full view)", more)
+		bodyLines = append(bodyLines, styleDim.Render(truncateDisplay(moreMsg, contentW)))
+	}
+
+	vBar := bStyle.Render("│")
+	out := make([]string, 0, len(bodyLines)+2)
+	out = append(out, topBorder)
+	for _, ln := range bodyLines {
+		clipped := truncateANSIWidth(ln, contentW)
+		row := " " + padStyledWidth(clipped, contentW) + " "
+		out = append(out, vBar+padStyledWidth(row, innerW)+vBar)
+	}
+
+	// Bottom border with quick action hints.
+	hintText := "↵ use · v full · d new · x del"
+	if innerW < 36 {
+		hintText = "↵use v:full d:new x:del"
+	}
+	hintStyled := " " + styleDim.Render(truncateDisplay(hintText, max(8, innerW-3))) + " "
+	botFill := max(0, innerW-1-lipgloss.Width(hintStyled))
+	botBorder := bStyle.Render("╰─") + hintStyled + bStyle.Render(strings.Repeat("─", botFill)+"╯")
+	out = append(out, botBorder)
+	return out
+}

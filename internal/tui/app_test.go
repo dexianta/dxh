@@ -3118,3 +3118,72 @@ func TestPeekPaneDoesNotShowPreviousTurnAnswerBelowNewPrompt(t *testing.T) {
 		t.Fatalf("expected in-flight working indicator below new prompt:\n%s", plain)
 	}
 }
+
+func TestLongNoteLeftReviewCard(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	cwd := t.TempDir()
+	task, err := mgr.CreateTask("agent-chat", core.HarnessAgy, cwd)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	// Save one long note (truncated in narrow sidebar) and one short note (fits in 1 line).
+	if _, err := mgr.SaveNote(task.ID, "add compact tool for thread in agent, probably already supported in provider APIs so check Codex and Claude before building a custom summary pass"); err != nil {
+		t.Fatalf("SaveNote long: %v", err)
+	}
+	if _, err := mgr.SaveNote(task.ID, "short idea"); err != nil {
+		t.Fatalf("SaveNote short: %v", err)
+	}
+
+	m := NewModel(mgr)
+	m.width = 140
+	m.height = 30
+	m.mode = modeChat
+	m.activeTaskID = task.ID
+
+	// Unfocused: no left review card yet.
+	unfocused := m.View()
+	assertLayoutFits(t, "chat-notes-unfocused-140x30", unfocused, 140, 30)
+	if strings.Contains(stripANSI(unfocused), "custom summary pass") {
+		t.Fatalf("expected left review card hidden while Notes section is unfocused")
+	}
+
+	// Focus Notes section (section 1) on the short note first -> stays clean without left popover!
+	m.sidebarFocused = true
+	m.sidebarSection = 1
+	m.notesFloatCursor = 0 // newest = "short idea"
+	shortView := m.View()
+	assertLayoutFits(t, "chat-notes-short-focused-140x30", shortView, 140, 30)
+	if strings.Contains(stripANSI(shortView), "╭─ ✎ Note") {
+		t.Fatalf("expected short 1-line note NOT to open left review card:\n%s", stripANSI(shortView))
+	}
+
+	// Arrow down onto the long note -> left review card opens with full untruncated text!
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	longView := m.View()
+	assertLayoutFits(t, "chat-notes-long-left-review-140x30", longView, 140, 30)
+	plainLong := stripANSI(longView)
+	if !strings.Contains(plainLong, "╭─ ✎ Note") || !strings.Contains(plainLong, "custom summary pass") {
+		t.Fatalf("expected left review card with full untruncated note text:\n%s", plainLong)
+	}
+	// Verify left review card actually sits to the LEFT of the right floating window on the same row!
+	for _, ln := range strings.Split(plainLong, "\n") {
+		idxPop := strings.Index(ln, "╭─ ✎ Note")
+		if idxPop >= 0 {
+			if idxPop >= m.sidebarX {
+				t.Fatalf("expected left review card strictly left of sidebarX=%d, got col=%d in line %q", m.sidebarX, idxPop, ln)
+			}
+			break
+		}
+	}
+}

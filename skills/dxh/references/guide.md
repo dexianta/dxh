@@ -47,10 +47,10 @@ When you want to compose and hold a thought for a specific session without queui
 
 When an agent is mid-turn on sequential-turn harnesses (`agy` over ACP v1 and `claude` over stream-json; `codex` steers natively via `turn/steer`):
 
-- Typing and pressing `Enter` queues your follow-up cleanly (`⏳ Queued (N): …`) and flushes it automatically as soon as the current turn completes.
+- Typing and pressing `Enter` queues your follow-up cleanly (shown as a numbered list above the composer so every queued message is visible) and flushes it automatically as soon as the current turn completes.
 - Press `Enter` on an **empty composer** (or `Alt+S`) to interrupt the current turn and send the queued message immediately. If the subprocess ignores cancel, pressing `Enter` again after 1.5s force-restarts the subprocess and dispatches the queued message on a fresh resumed session (a background watchdog also auto-escalates after 8s and auto-drains any stranded idle queue).
 - Press `Backspace` on an empty composer to pull the last queued message back into the composer for editing.
-- Press `Ctrl+X` to clear queued messages (or clear attached images if any are attached).
+- Press `Ctrl+X` to cancel queued messages one at a time (most recent first, after clearing any attached images; clears a saved draft once the queue is empty).
 - **Transparent dead-pipe reconnect**: Across `agy`, `claude`, and `codex`, if a warm idle subprocess pipe dies between turns, `dxh` closes it, resumes the same native session ID, and retries delivery automatically.
 
 ## 6. Native CLI Escape Hatch (`Ctrl+O` / `/native`)

@@ -390,7 +390,7 @@ func (p claudeProfile) BtwModelArgs(model string) []string {
 }
 
 func (claudeProfile) DefaultModels() ProviderModels {
-	effs := []string{"", "low", "medium", "high", "max"}
+	effs := []string{"", "low", "medium", "high", "xhigh", "max"}
 	return ProviderModels{
 		Harness: core.HarnessClaude,
 		Models: []ModelOption{

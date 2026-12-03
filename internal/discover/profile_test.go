@@ -58,6 +58,10 @@ func TestHarnessProfiles(t *testing.T) {
 	if got := strings.Join(cld.BtwModelArgs("claude-opus-5-5-high"), " "); got != "--effort low --model claude-opus-5-5" {
 		t.Fatalf("unexpected claude btw args: %q", got)
 	}
+	cldModels := cld.DefaultModels().Models
+	if got := strings.Join(cldModels[0].Efforts, ","); got != ",low,medium,high,xhigh,max" {
+		t.Fatalf("expected claude efforts to include xhigh, got %q", got)
+	}
 }
 
 func TestHarnessPermissionProfiles(t *testing.T) {

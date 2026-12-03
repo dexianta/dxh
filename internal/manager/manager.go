@@ -2060,6 +2060,11 @@ func (m *Manager) PopQueuedPrompt(taskID string) (string, []core.Attachment, boo
 	}
 	last := mt.queuedPrompts[len(mt.queuedPrompts)-1]
 	mt.queuedPrompts = mt.queuedPrompts[:len(mt.queuedPrompts)-1]
+	if len(mt.queuedPrompts) == 0 {
+		mt.queuePaused = false
+		mt.interruptingForQueue = false
+		mt.interruptRequestedAt = time.Time{}
+	}
 	if mt.task.State == core.StateRunning {
 		if len(mt.queuedPrompts) > 0 {
 			mt.lastActivity = fmt.Sprintf("Running · %d queued", len(mt.queuedPrompts))

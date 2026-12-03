@@ -130,7 +130,7 @@ dxh
 | | `Enter` (empty) / `Alt+S` | Interrupt turn & send queued message (press again to force-restart) |
 | | `Ctrl+S` | Quick-save composer text as draft, or toggle Draft Mode |
 | | `Alt+Enter` / `Ctrl+J` | Insert newline in composer |
-| | `Ctrl+V` / `Ctrl+X` | Paste clipboard screenshot / clear attachments, queue, or draft |
+| | `Ctrl+V` / `Ctrl+X` | Paste clipboard screenshot / clear attachments, cancel last queued prompt one at a time, or clear draft |
 | | `Ctrl+O` | Pop out to native `agy`/`claude`/`codex` CLI (auto-syncs on return) |
 | | `Ctrl+Y` / `Ctrl+T` / `Ctrl+R` | Toggle `auto`/`ask` permissions / full thinking / reload history |
 | | `Ctrl+C` / `Ctrl+Q` | Cancel running turn (press again to force-stop) / quit `dxh` |
