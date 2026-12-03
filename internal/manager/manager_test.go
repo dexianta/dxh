@@ -2326,3 +2326,46 @@ func TestManagerTracksRunningSinceLifecycle(t *testing.T) {
 		return ok && s.Task.State == core.StateIdle && s.RunningSince.IsZero()
 	})
 }
+
+func TestSetTaskModelEffortIsSessionSpecificAndPreservesXHigh(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatalf("New manager: %v", err)
+	}
+	defer mgr.Close()
+
+	t1, err := mgr.CreateTask("sess-a", core.HarnessAgy, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask A: %v", err)
+	}
+	t2, err := mgr.CreateTask("sess-b", core.HarnessAgy, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask B: %v", err)
+	}
+
+	// Seed stale Effort="high" on t1 to ensure switching to xhigh clears it cleanly.
+	mgr.mu.Lock()
+	mgr.tasks[t1.ID].task.Model = "gemini-4-neon-high"
+	mgr.tasks[t1.ID].task.Effort = "high"
+	mgr.tasks[t2.ID].task.Model = "gemini-4-neon-low"
+	mgr.mu.Unlock()
+
+	if err := mgr.SetTaskModelEffort(t1.ID, "gemini-4-neon", "xhigh"); err != nil {
+		t.Fatalf("SetTaskModelEffort t1: %v", err)
+	}
+
+	s1, _ := mgr.Snapshot(t1.ID)
+	s2, _ := mgr.Snapshot(t2.ID)
+	prof := discover.ProfileFor(core.HarnessAgy)
+	if bm, ef := prof.DisplayModelEffort(s1.Task.Model, s1.Task.Effort); bm != "gemini-4-neon" || ef != "xhigh" {
+		t.Fatalf("expected sess-a on gemini-4-neon·xhigh, got (%q, %q) raw=(%q, %q)", bm, ef, s1.Task.Model, s1.Task.Effort)
+	}
+	if bm, ef := prof.DisplayModelEffort(s2.Task.Model, s2.Task.Effort); bm != "gemini-4-neon" || ef != "low" {
+		t.Fatalf("expected sess-b unchanged at gemini-4-neon·low, got (%q, %q)", bm, ef)
+	}
+}

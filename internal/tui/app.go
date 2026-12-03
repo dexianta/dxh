@@ -3209,6 +3209,13 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 			effortArg := ""
 			if len(parts) > 1 {
 				effortArg = parts[1]
+			} else {
+				// Allow bare effort shortcuts like "/model xhigh" or "/model low" for this session.
+				switch strings.ToLower(modelArg) {
+				case "low", "medium", "high", "xhigh", "max":
+					effortArg = strings.ToLower(modelArg)
+					modelArg = snap.Task.Model
+				}
 			}
 			prof := discover.ProfileFor(snap.Task.ActiveHarness)
 			normModel, normEffort := prof.NormalizeModelEffort(modelArg, effortArg)
@@ -3223,7 +3230,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				if ef != "" {
 					lbl += " · " + ef
 				}
-				m.setToast("Model set to " + lbl)
+				m.setToast("Session model: " + lbl)
 			}
 			return m, nil
 		}
@@ -3381,7 +3388,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		m.mode = modeConfirmKill
 		return m, nil
 
-	case "quit":
+	case "quit", "exit":
 		return m, tea.Quit
 	}
 	return m, nil
@@ -5926,7 +5933,11 @@ func (m *Model) renderInlineModelPanel(width int) []string {
 	effLabelPad := padRightDisplay(prof.EffortLabel()+":", 10)
 	modelLabelPad := padRightDisplay("Model:", 10)
 
-	head := fmt.Sprintf("  %s", styleDrawerTitle.Render(fmt.Sprintf("Model & Effort · %s", m.modelHarness)))
+	scopeLabel := string(m.modelHarness) + " · this session"
+	if snap, ok := m.mgr.Snapshot(m.modelTaskID); ok && strings.TrimSpace(snap.Task.Name) != "" {
+		scopeLabel = fmt.Sprintf("%s (%s · this session)", truncateDisplay(snap.Task.Name, 22), m.modelHarness)
+	}
+	head := fmt.Sprintf("  %s", styleDrawerTitle.Render("Model & Effort · "+scopeLabel))
 	if snap, ok := m.mgr.Snapshot(m.modelTaskID); ok {
 		if bm, ef := prof.DisplayModelEffort(snap.Task.Model, snap.Task.Effort); bm != "" {
 			curLbl := bm
@@ -5953,7 +5964,7 @@ func (m *Model) renderInlineModelPanel(width int) []string {
 			head,
 			cur(0) + styleMuted.Render(modelLabelPad) + modelText,
 			"   " + styleMuted.Render(effLabelPad) + styleDim.Render("(built into model)"),
-			"  " + styleDim.Render(truncateDisplay("←/→ change model · Enter apply · Esc close", max(12, width-4))),
+			"  " + styleDim.Render(truncateDisplay("←/→ change model · Enter apply (this session) · Esc close", max(12, width-4))),
 		}
 	}
 
@@ -5974,7 +5985,7 @@ func (m *Model) renderInlineModelPanel(width int) []string {
 				effPills = append(effPills, styleBold.Render(lbl))
 			}
 		} else {
-			effPills = append(effPills, styleDim.Render(lbl))
+			effPills = append(effPills, styleMuted.Render(lbl))
 		}
 	}
 	effLine := strings.Join(effPills, " ")
@@ -6750,7 +6761,7 @@ func (m *Model) updateSelectModel(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if ef != "" {
 				lbl += " · " + ef
 			}
-			m.setToast("Model updated: " + lbl)
+			m.setToast("Session model: " + lbl)
 		}
 		m.mode = retMode
 		return m, nil

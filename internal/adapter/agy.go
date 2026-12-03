@@ -172,11 +172,11 @@ func (a *AgyAdapter) Start(ctx context.Context, opts StartOptions) (string, erro
 	a.mu.Unlock()
 
 	a.applyModelAndEffort(ctx, sid, opts)
-	if opts.Model != "" {
-		curModel = opts.Model
-	}
-	if opts.Effort != "" {
-		curEffort = opts.Effort
+	prof := discover.ProfileFor(core.HarnessAgy)
+	if opts.Model != "" || opts.Effort != "" {
+		curModel, curEffort = prof.NormalizeModelEffort(opts.Model, opts.Effort)
+	} else {
+		curModel, curEffort = prof.NormalizeModelEffort(curModel, curEffort)
 	}
 
 	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sid, Model: curModel, Effort: curEffort})
@@ -221,8 +221,9 @@ func (a *AgyAdapter) SetModelEffort(ctx context.Context, model, effort string) e
 	if peer == nil || sid == "" {
 		return errors.New("agy adapter not started")
 	}
-	a.applyModelAndEffort(ctx, sid, StartOptions{Model: model, Effort: effort})
-	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sid, Model: model, Effort: effort})
+	normModel, normEffort := discover.ProfileFor(core.HarnessAgy).NormalizeModelEffort(model, effort)
+	a.applyModelAndEffort(ctx, sid, StartOptions{Model: normModel, Effort: normEffort})
+	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sid, Model: normModel, Effort: normEffort})
 	return nil
 }
 
@@ -234,6 +235,11 @@ func (a *AgyAdapter) applyModelAndEffort(ctx context.Context, sid string, opts S
 			"sessionId": sid,
 			"modelId":   model,
 		}, &ignored)
+		// Also sync thought_level explicitly when model encodes a thinking tier
+		// (e.g. "gemini-4-neon-xhigh") so ACP configOptions stays aligned.
+		if _, tier := discover.SplitModelEffort(model, ""); tier != "" && effort == "" {
+			effort = tier
+		}
 	}
 	if effort != "" {
 		var ignored json.RawMessage
@@ -284,14 +290,12 @@ func (a *AgyAdapter) Resume(ctx context.Context, sessionID string, opts StartOpt
 	a.sessionID = sessionID
 	a.mu.Unlock()
 
+	prof := discover.ProfileFor(core.HarnessAgy)
 	if opts.Model != "" || opts.Effort != "" {
 		a.applyModelAndEffort(ctx, sessionID, opts)
-		if opts.Model != "" {
-			curModel = opts.Model
-		}
-		if opts.Effort != "" {
-			curEffort = opts.Effort
-		}
+		curModel, curEffort = prof.NormalizeModelEffort(opts.Model, opts.Effort)
+	} else {
+		curModel, curEffort = prof.NormalizeModelEffort(curModel, curEffort)
 	}
 
 	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sessionID, Model: curModel, Effort: curEffort})

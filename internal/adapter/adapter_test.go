@@ -1095,3 +1095,82 @@ steerNow:
 		}
 	}
 }
+
+func TestAgyStartWithXHighDoesNotLeakStaleHighEffort(t *testing.T) {
+	mock := writeMockScript(t, "mock_agy_xhigh.py", `
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+seen_set_model = None
+seen_thought = None
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1}})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":mid,"result":{
+            "sessionId": "agy-xh-1",
+            "models": {"currentModelId": "gemini-4-neon-high"},
+            "configOptions": [{"id": "thought_level", "currentValue": "high"}]
+        }})
+    elif method == "session/set_model":
+        seen_set_model = msg["params"].get("modelId")
+        send({"jsonrpc":"2.0","id":mid,"result":{}})
+    elif method == "session/set_config_option":
+        if msg["params"].get("configId") == "thought_level":
+            seen_thought = msg["params"].get("value")
+        send({"jsonrpc":"2.0","id":mid,"result":{}})
+    elif method == "session/prompt":
+        send({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId": "agy-xh-1",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"{seen_set_model}|{seen_thought}"}}
+        }})
+        send({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}})
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	a := NewAgyAdapter()
+	defer a.Close()
+	if _, err := a.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock, Model: "gemini-4-neon-xhigh"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// First event must be EventSessionReady with Model="gemini-4-neon-xhigh" and Effort="" (not stale "high").
+	select {
+	case ev := <-a.Events():
+		if ev.Type != core.EventSessionReady {
+			t.Fatalf("expected EventSessionReady, got %+v", ev)
+		}
+		if ev.Model != "gemini-4-neon-xhigh" || ev.Effort != "" {
+			t.Fatalf("expected (gemini-4-neon-xhigh, \"\"), got (%q, %q)", ev.Model, ev.Effort)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for EventSessionReady")
+	}
+
+	if err := a.Prompt(ctx, "check"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	var text strings.Builder
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for reply, got %q", text.String())
+		case ev := <-a.Events():
+			if ev.Type == core.EventTextDelta {
+				text.WriteString(ev.Text)
+			} else if ev.Type == core.EventTurnDone {
+				if text.String() != "gemini-4-neon-xhigh|xhigh" {
+					t.Fatalf("expected agy to receive set_model=gemini-4-neon-xhigh and thought_level=xhigh, got %q", text.String())
+				}
+				return
+			}
+		}
+	}
+}

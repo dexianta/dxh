@@ -47,6 +47,7 @@ var slashCommands = []slashCommand{
 	{Name: "update", Args: "[check|vX.Y.Z|force|reload]", Desc: "Download latest release and reload dxh in-place"},
 	{Name: "reload", Args: "[force]", Desc: "Restart dxh in-place and reopen this session"},
 	{Name: "quit", Desc: "Exit dxh cleanly"},
+	{Name: "exit", Desc: "Exit dxh cleanly (alias for /quit)"},
 }
 
 // slashDropdownState returns (active, prefix, matches) when the composer is typing a /command

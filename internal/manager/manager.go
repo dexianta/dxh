@@ -1633,6 +1633,8 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 
 	mt.task.ActiveHarness = target
 	mt.task.ActiveRunID = targetRun.ID
+	mt.task.Model = ""
+	mt.task.Effort = ""
 	mt.task.State = core.StateIdle
 	mt.task.AttentionNote = ""
 	mt.task.UpdatedAt = now
@@ -2584,12 +2586,18 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				runSessionToSave = ev.SessionID
 			}
 			metaChanged := false
-			if ev.Model != "" && ev.Model != mt.task.Model {
-				mt.task.Model = ev.Model
+			evModel, evEffort := discover.ProfileFor(harness).NormalizeModelEffort(ev.Model, ev.Effort)
+			if evModel != "" && evModel != mt.task.Model {
+				mt.task.Model = evModel
 				metaChanged = true
 			}
-			if ev.Effort != "" && ev.Effort != mt.task.Effort {
-				mt.task.Effort = ev.Effort
+			if evModel != "" && evEffort != mt.task.Effort {
+				// Keep Effort aligned with normalized model (e.g. clears stale "high"
+				// when agy switches to combined "gemini-4-neon-xhigh").
+				mt.task.Effort = evEffort
+				metaChanged = true
+			} else if evEffort != "" && evEffort != mt.task.Effort {
+				mt.task.Effort = evEffort
 				metaChanged = true
 			}
 			if metaChanged {
@@ -4019,14 +4027,15 @@ func (m *Manager) pollExternalOnce() {
 		mt.lastFileSize = info.Size()
 
 		changedUI := false
-		if detModel != "" && detModel != mt.task.Model {
-			mt.task.Model = detModel
-			if detEffort != "" {
-				mt.task.Effort = detEffort
+		if detModel != "" {
+			normM, normE := discover.ProfileFor(tg.harness).NormalizeModelEffort(detModel, detEffort)
+			if normM != "" && (normM != mt.task.Model || normE != mt.task.Effort) {
+				mt.task.Model = normM
+				mt.task.Effort = normE
+				tCopy := mt.task
+				extTaskToSave = &tCopy
+				changedUI = true
 			}
-			tCopy := mt.task
-			extTaskToSave = &tCopy
-			changedUI = true
 		}
 		if subsPolled && !subagentsEqual(mt.subagents, newSubs) {
 			mt.subagents = newSubs
