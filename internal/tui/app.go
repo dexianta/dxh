@@ -1028,7 +1028,7 @@ func (m *Model) autoSelectInitialFolder() {
 }
 
 func (m *Model) toggleFolderPin(cwd string) {
-	if cwd == "" || cwd == catalogTabNotes {
+	if cwd == "" || isVirtualFolderTab(cwd) {
 		m.setToast("Select a project folder tab to pin")
 		return
 	}
@@ -1042,6 +1042,42 @@ func (m *Model) toggleFolderPin(cwd string) {
 	} else {
 		m.setToast("Unpinned folder: " + truncateDisplay(label, 28))
 	}
+}
+
+// toggleFolderArchive archives a project folder (its tab leaves the folder bar and its
+// sessions move to the ⊘ Archived tab) or restores an archived one.
+func (m *Model) toggleFolderArchive(cwd string) {
+	if cwd == "" || isVirtualFolderTab(cwd) {
+		m.setToast("Select a project folder (or one of its sessions) to archive")
+		return
+	}
+	root := projectRootForTab(cwd)
+	label := filepath.Base(shortenPath(root))
+	if label == "" || label == "." {
+		label = shortenPath(root)
+	}
+	if m.mgr.ToggleFolderArchive(root) {
+		if !isVirtualFolderTab(m.catalogFolder) && m.catalogFolder != "" && projectRootForTab(m.catalogFolder) == root {
+			m.catalogFolder = ""
+		}
+		m.setToast("⊘ Archived folder: " + truncateDisplay(label, 28) + " · restore from the ⊘ Archived tab (H)")
+	} else {
+		m.setToast("Restored folder: " + truncateDisplay(label, 28))
+	}
+	if _, _, flat := m.buildCatalog(); m.catalogCursor >= len(flat) {
+		m.catalogCursor = max(0, len(flat)-1)
+	}
+}
+
+// archiveTargetCwd picks the folder H / - acts on: the selected session's folder, else the
+// active folder tab.
+func (m *Model) archiveTargetCwd(flat []catalogEntry) string {
+	if len(flat) > 0 && m.catalogCursor < len(flat) {
+		if sel := flat[m.catalogCursor]; sel.Parked == nil && sel.LoadMoreOlder == 0 && sel.Cwd != "" {
+			return sel.Cwd
+		}
+	}
+	return m.catalogFolder
 }
 
 func (m *Model) ensureSelectedPeekCmd() tea.Cmd {
@@ -1310,18 +1346,25 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		return now.Sub(e.UpdatedAt) > catalogStaleCutoff
 	}
 
+	// Archived project folders: their sessions live in the Archived tab (shown in full,
+	// regardless of age) instead of a folder tab / the All inbox.
+	archived := m.mgr.ArchivedFolders()
+	isArchived := func(e catalogEntry) bool {
+		return e.Parked == nil && inArchivedFolder(e.Cwd, archived)
+	}
+
 	var tabSource []catalogEntry
 	if q != "" || m.catalogShowOlder {
 		tabSource = baseFiltered
 	} else {
 		for _, e := range baseFiltered {
-			if !isStale(e) {
+			if !isStale(e) || isArchived(e) {
 				tabSource = append(tabSource, e)
 			}
 		}
 	}
 
-	tabs := buildFolderTabs(tabSource, m.mgr.PinnedFolders())
+	tabs := buildFolderTabs(tabSource, m.mgr.PinnedFolders(), archived)
 
 	// Apply active top-level project folder filter (bypassed during active / search so
 	// searching always finds matching sessions across every project!).
@@ -1355,10 +1398,21 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 				filtered = append(filtered, e)
 			}
 		}
+	case activeFolder == catalogTabArchived:
+		// Archived tab: every session from archived folders (grouped by folder below).
+		for _, e := range baseFiltered {
+			if isArchived(e) {
+				filtered = append(filtered, e)
+			}
+		}
 	case activeFolder == "":
-		// All tab: 100% pure sessions (parked & notes live in their own tab).
+		// All tab: 100% pure sessions (parked & notes live in their own tab). Archived folders
+		// stay out, except sessions waiting on your input so blocked work is never hidden.
 		for _, e := range baseFiltered {
 			if e.Parked != nil {
+				continue
+			}
+			if isArchived(e) && e.Status != core.StateNeedsInput {
 				continue
 			}
 			if isStale(e) {
@@ -1429,7 +1483,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		return working[i].UpdatedAt.After(working[j].UpdatedAt)
 	})
 	rankCwd := activeFolder
-	if rankCwd == "" || rankCwd == catalogTabNotes {
+	if rankCwd == "" || isVirtualFolderTab(rankCwd) {
 		rankCwd = m.activeTaskCwd()
 	}
 	sort.Slice(parked, func(i, j int) bool {
@@ -1467,6 +1521,9 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 
 	// Group remaining idle sessions by inbox (flat recent), folder, or provider.
 	modeName := catalogGroupOrder[m.catalogGroupIdx%len(catalogGroupOrder)]
+	if activeFolder == catalogTabArchived && q == "" {
+		modeName = "folder" // Archived is browsed by folder.
+	}
 	if modeName == "inbox" {
 		if len(rest) > 0 {
 			sort.Slice(rest, func(i, j int) bool {
@@ -1536,7 +1593,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			Entries: notes,
 		})
 	}
-	if q == "" && activeFolder != catalogTabNotes {
+	if q == "" && !isVirtualFolderTab(activeFolder) {
 		if !m.catalogShowOlder && (hiddenOlderCount > 0 || (m.catalogUsedMaxAge && !m.catalogLoading)) {
 			title := "Load older sessions (>3d)"
 			count := 1
@@ -1747,6 +1804,17 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case "*":
 				m.toggleFolderPin(m.catalogFolder)
 				return m, nil
+			case "-":
+				if len(m.catalogFolderQuery) > 0 {
+					m.catalogFolderQuery = append(m.catalogFolderQuery, '-')
+					return m, applyFolderQuery()
+				}
+				if m.catalogFolder == catalogTabArchived {
+					m.setToast("Pick a session in ⊘ Archived and press H to restore its folder")
+					return m, nil
+				}
+				m.toggleFolderArchive(m.catalogFolder)
+				return m, m.ensureSelectedPeekCmd()
 			case "/":
 				m.catalogFolderFocus = false
 				m.catalogFolderQuery = nil
@@ -1861,6 +1929,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.toggleFolderPin(m.catalogFolder)
 		return m, nil
 
+	case "H", "-":
+		m.toggleFolderArchive(m.archiveTargetCwd(flat))
+		return m, m.ensureSelectedPeekCmd()
+
 	case "ctrl+o":
 		if len(flat) > 0 {
 			sel := flat[m.catalogCursor]
@@ -1942,7 +2014,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter", "right":
 		if len(flat) == 0 {
 			cwd := m.catalogFolder
-			if cwd == catalogTabNotes {
+			if isVirtualFolderTab(cwd) {
 				cwd = m.activeTaskCwd()
 			}
 			m.openNewTaskModal(false, "", cwd)
@@ -1979,7 +2051,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "n":
 		cwd := m.catalogFolder
-		if cwd == catalogTabNotes {
+		if isVirtualFolderTab(cwd) {
 			cwd = m.activeTaskCwd()
 		}
 		if cwd == "" && len(flat) > 0 {
@@ -4611,7 +4683,7 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 	rightW := lipgloss.Width(right)
 
 	showHarness := groupKind != "provider"
-	showFolder := (m.catalogFolder == "" || m.catalogFolder == catalogTabNotes || len(m.catalogQuery) > 0 || (e.Parked != nil && otherProjectTag(e.Cwd, m.catalogFolder) != "")) && groupKind != "folder" && rowWidth >= 68
+	showFolder := (m.catalogFolder == "" || isVirtualFolderTab(m.catalogFolder) || len(m.catalogQuery) > 0 || (e.Parked != nil && otherProjectTag(e.Cwd, m.catalogFolder) != "")) && groupKind != "folder" && rowWidth >= 68
 
 	titleMax := 28
 	switch {
@@ -5917,6 +5989,7 @@ func (m *Model) renderInlineHelpPanel(width int) []string {
 		{"Ctrl+A", "Jump to session needing input"},
 		{"↑ / t", "Catalog folder bar (←/→ pick, 0 All)"},
 		{"Space/*/P", "Mark seen · Pin ★ session / folder"},
+		{"H / -", "Archive folder ⊘ (H in Archived restores)"},
 		{"n / f", "New / parallel session"},
 	}
 	chat := []kv{
@@ -5940,10 +6013,15 @@ func (m *Model) renderInlineHelpPanel(width int) []string {
 			head,
 			padStyledWidth("  "+styleSectionHead.Render("NAVIGATION"), colW) + "  " + styleSectionHead.Render("CHAT & AGENTS"),
 		}
-		for i := range nav {
-			left := padStyledWidth(renderItem(nav[i], colW), colW)
-			right := renderItem(chat[i], width-colW)
-			lines = append(lines, left+right)
+		for i := 0; i < max(len(nav), len(chat)); i++ {
+			left, right := "", ""
+			if i < len(nav) {
+				left = renderItem(nav[i], colW)
+			}
+			if i < len(chat) {
+				right = renderItem(chat[i], width-colW)
+			}
+			lines = append(lines, padStyledWidth(left, colW)+right)
 		}
 		return lines
 	}

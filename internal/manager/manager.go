@@ -597,6 +597,44 @@ func (m *Manager) ToggleFolderPin(cwd string) bool {
 	return cur.Pinned
 }
 
+// ToggleFolderArchive archives (or restores) a project folder: archived folders leave the
+// Catalog folder bar and "All" inbox for the Archived tab. Pin state is kept, so restoring
+// brings a pinned folder back to its place. Returns the new archived state.
+func (m *Manager) ToggleFolderArchive(cwd string) bool {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return false
+	}
+	key := folderMetaPrefix + cwd
+	m.mu.Lock()
+	cur := m.sessionMeta[key]
+	cur.Key = key
+	if cur.ArchivedAt.IsZero() {
+		cur.ArchivedAt = time.Now()
+	} else {
+		cur.ArchivedAt = time.Time{}
+	}
+	m.sessionMeta[key] = cur
+	m.mu.Unlock()
+	_ = m.store.UpsertSessionMeta(cur)
+	return !cur.ArchivedAt.IsZero()
+}
+
+// ArchivedFolders returns archived project folder paths mapped to when they were archived.
+func (m *Manager) ArchivedFolders() map[string]time.Time {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]time.Time)
+	for k, v := range m.sessionMeta {
+		if !v.ArchivedAt.IsZero() && strings.HasPrefix(k, folderMetaPrefix) {
+			if cwd := strings.TrimPrefix(k, folderMetaPrefix); cwd != "" {
+				out[cwd] = v.ArchivedAt
+			}
+		}
+	}
+	return out
+}
+
 // PinnedFolders returns a snapshot of pinned project folder paths mapped to their pin time.
 func (m *Manager) PinnedFolders() map[string]time.Time {
 	m.mu.RLock()

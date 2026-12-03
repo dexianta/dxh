@@ -24,6 +24,7 @@ In the Session Catalog, project folders appear along the top bar:
 
 - **Stable Pinned Order**: Pinned folders (`★`) always stay leftmost in the exact order you pinned them (stored in SQLite `session_meta` as `folder:<cwd>`), so background activity in other projects never shifts your pinned tabs. Unpinned folders follow sorted deterministically by latest activity → session count → path.
 - **Pin / Unpin**: Press `Shift+P` from anywhere in Catalog, press `*` while focused on the folder bar, or right-click any folder tab.
+- **Archive / Restore a folder**: Press `-` while focused on the folder bar (archives the selected tab), or `H` / `-` in the session list (archives the selected session's folder). The folder's tab leaves the top bar and its sessions leave **All**, moving into a quiet `⊘ Archived` tab placed after Notes (grouped by folder, no badges). Sessions waiting on your input (`▲`) from an archived folder still show in **All**. In the `⊘ Archived` tab, press `H` on a session to restore its folder (pin state is kept). Stored in `session_meta` as `folder:<cwd>` with `archived_at`.
 - **Type-to-Filter**: Focus the folder bar (`←`, `t`, or `↑` at the top of the list) and start typing any characters. Matches rank by **label prefix → label substring → path substring → fuzzy subsequence** (e.g., `as` → `api-server`, `dx` → `dxh`). Use `←`/`→` to cycle within matches, `Enter`/`↓` to jump into sessions, and `Esc` to clear the filter.
 
 ## 3. Permissions, Sandbox & Side-Effect Guard

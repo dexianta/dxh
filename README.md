@@ -120,6 +120,7 @@ dxh
 | :--- | :--- | :--- |
 | **Catalog** | `↑`/`↓` or `j`/`k`, `Enter` | Navigate and open a session |
 | | `Tab` / `←` / `t` | Focus top folder bar (type to fuzzy-filter, `*` or `Shift+P` to pin) |
+| | `H` / `-` | Archive a folder: its tab moves into the `⊘ Archived` tab after Notes (`H` there restores it) |
 | | `0`–`3` / `g` / `v` / `/` | Filter harness / cycle grouping / toggle Peek / search all sessions |
 | | `n` / `f` / `s` / `x` | New session / parallel child / switch harness / kill session |
 | | `Space` / `*` / `Alt+P` / `?` | Mark seen / pin session / Parked & Notes / help overlay |

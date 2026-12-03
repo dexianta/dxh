@@ -6,7 +6,7 @@ import (
 )
 
 // Version is the current dxh release version (overridable via -ldflags "-X github.com/dexianta/dxh/internal/core.Version=...").
-var Version = "0.1.9"
+var Version = "0.1.10"
 
 // Harness identifies one of the supported coding-agent CLI backends.
 type Harness string
@@ -199,6 +199,9 @@ type SessionMeta struct {
 	Key        string    `json:"key"`
 	LastSeenAt time.Time `json:"last_seen_at,omitempty"`
 	Pinned     bool      `json:"pinned,omitempty"`
+	// ArchivedAt marks a "folder:<cwd>" entry as archived (hidden from the Catalog folder
+	// bar into the Archived tab); zero means not archived.
+	ArchivedAt time.Time `json:"archived_at,omitempty"`
 }
 
 // BgTaskInfo tracks a non-daemon background shell command (e.g. agy run_command backgrounded

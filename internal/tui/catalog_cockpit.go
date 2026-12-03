@@ -23,8 +23,24 @@ type peekLoadedMsg struct {
 
 const (
 	catalogTabNotes     = "__notes__"
+	catalogTabArchived  = "__archived__"
 	catalogTabNewFolder = "__new_folder__"
 )
+
+// isVirtualFolderTab reports whether a folder-bar tab is a bucket (Notes, Archived)
+// rather than a real project folder.
+func isVirtualFolderTab(cwd string) bool {
+	return cwd == catalogTabNotes || cwd == catalogTabArchived
+}
+
+// inArchivedFolder reports whether a session's project folder is archived.
+func inArchivedFolder(cwd string, archived map[string]time.Time) bool {
+	if len(archived) == 0 {
+		return false
+	}
+	_, ok := archived[projectRootForTab(cwd)]
+	return ok
+}
 
 func expandUserPath(p string) string {
 	p = strings.TrimSpace(p)
@@ -50,7 +66,7 @@ func (m *Model) defaultNewFolderBase() string {
 	}
 	parentFrom := func(dir string) string {
 		dir = strings.TrimSpace(dir)
-		if dir == "" || dir == catalogTabNotes || dir == catalogTabNewFolder {
+		if dir == "" || isVirtualFolderTab(dir) || dir == catalogTabNewFolder {
 			return ""
 		}
 		clean := filepath.Clean(dir)
@@ -187,7 +203,9 @@ func projectRootForTab(cwd string) string {
 // (in pin order, never jumping on background activity) followed by unpinned folders
 // sorted deterministically by most recent message activity.
 // Parked briefs and Notes live in their own dedicated tab at the end so project tabs stay 100% sessions.
-func buildFolderTabs(entries []catalogEntry, pinned map[string]time.Time) []folderTab {
+// Sessions in archived folders roll into a final "Archived" tab instead of their own folder tab
+// (and stay out of All, except ones waiting on your input).
+func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Time) []folderTab {
 	type agg struct {
 		cwd      string
 		count    int
@@ -201,6 +219,7 @@ func buildFolderTabs(entries []catalogEntry, pinned map[string]time.Time) []fold
 	allTab := folderTab{Cwd: "", Label: "All"}
 	var parkCount, noteCount int
 	var latestParked time.Time
+	archTab := folderTab{Cwd: catalogTabArchived, Label: "⊘ Archived"}
 
 	for _, e := range entries {
 		if e.Parked != nil {
@@ -211,6 +230,20 @@ func buildFolderTabs(entries []catalogEntry, pinned map[string]time.Time) []fold
 			}
 			if e.UpdatedAt.After(latestParked) {
 				latestParked = e.UpdatedAt
+			}
+			continue
+		}
+		if inArchivedFolder(e.Cwd, archived) {
+			// The Archived tab stays quiet (no ▲/working badges); what truly needs you
+			// still surfaces in All below.
+			archTab.Count++
+			if e.UpdatedAt.After(archTab.Latest) {
+				archTab.Latest = e.UpdatedAt
+			}
+			if e.Status == core.StateNeedsInput {
+				// Still surfaced in All so blocked work is never silently hidden.
+				allTab.Count++
+				allTab.YourTurn++
 			}
 			continue
 		}
@@ -316,6 +349,9 @@ func buildFolderTabs(entries []catalogEntry, pinned map[string]time.Time) []fold
 			Latest: latestParked,
 		})
 	}
+	if archTab.Count > 0 {
+		tabs = append(tabs, archTab)
+	}
 	return tabs
 }
 
@@ -337,7 +373,7 @@ func filterFolderTabs(tabs []folderTab, query string) []folderTab {
 			tierPrefix = append(tierPrefix, t)
 		case strings.Contains(lbl, q):
 			tierSub = append(tierSub, t)
-		case t.Cwd != "" && t.Cwd != catalogTabNotes && (strings.Contains(shortPath, q) || strings.Contains(rawPath, q)):
+		case t.Cwd != "" && !isVirtualFolderTab(t.Cwd) && (strings.Contains(shortPath, q) || strings.Contains(rawPath, q)):
 			tierPath = append(tierPath, t)
 		case fuzzySubseqMatch(lbl, q):
 			tierFuzzy = append(tierFuzzy, t)
@@ -425,7 +461,7 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		text := t.Label
 		if t.Cwd == "" {
 			text = fmt.Sprintf("All (%d)", t.Count)
-		} else if t.Cwd == catalogTabNotes {
+		} else if isVirtualFolderTab(t.Cwd) {
 			text = fmt.Sprintf("%s (%d)", t.Label, t.Count)
 		} else {
 			text = truncateDisplay(text, 18)
