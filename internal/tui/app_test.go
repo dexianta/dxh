@@ -1577,6 +1577,22 @@ func TestGitStatusUnreadFloatCopyAndFind(t *testing.T) {
 	if !strings.Contains(plainChat, "● parallel-fin") {
 		t.Fatalf("expected unread '●' badge for finished parallel session in floating window:\n%s", plainChat)
 	}
+	// When short commit hash is present, footer renders "(main@e065de3*)" cleanly.
+	m.Update(gitStatusMsg{Cwd: filepath.Clean(dir), Branch: "main", Hash: "e065de3", Dirty: true})
+	hashView := m.View()
+	assertLayoutFits(t, "chat-git-branch-hash-136x30", hashView, 136, 30)
+	if !strings.Contains(stripANSI(hashView), "(main@e065de3*)") {
+		t.Fatalf("expected git branch + short hash '(main@e065de3*)' in bottom footer:\n%s", stripANSI(hashView))
+	}
+	if br, h, d := parseGitPorcelainV2("# branch.oid e065de3f30a06d8dc4\n# branch.head feat/ui\n1 .M N... 100644 100644 100644 abc def a.go\n"); br != "feat/ui" || h != "e065de3" || !d {
+		t.Fatalf("unexpected parseGitPorcelainV2 result: branch=%q hash=%q dirty=%v", br, h, d)
+	}
+	if br, h, d := parseGitPorcelainV2("# branch.oid (initial)\n# branch.head main\n"); br != "main" || h != "" || d {
+		t.Fatalf("unexpected unborn repo parseGitPorcelainV2 result: branch=%q hash=%q dirty=%v", br, h, d)
+	}
+	if br, h, d := parseGitPorcelainV2("# branch.oid 1234567890abcdef\n# branch.head (detached)\n"); br != "detached" || h != "1234567" || d {
+		t.Fatalf("unexpected detached parseGitPorcelainV2 result: branch=%q hash=%q dirty=%v", br, h, d)
+	}
 
 	// 2. Test /copy (last assistant reply + code blocks) with mocked clipboardWriter.
 	origClip := clipboardWriter

@@ -616,6 +616,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.gitCache[msg.Cwd] = gitStatusInfo{
 			Branch:    msg.Branch,
+			Hash:      msg.Hash,
 			Dirty:     msg.Dirty,
 			CheckedAt: time.Now(),
 			InFlight:  false,
@@ -6744,19 +6745,27 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	name := strings.TrimSpace(snap.Task.Name)
 	cwd := shortenPath(snap.Task.Cwd)
 
-	// Optional cached git branch + dirty indicator right next to folder: ~/code/webapp (main*)
+	// Optional cached git branch + short hash + dirty indicator right next to folder: ~/code/webapp (main@e065de3*)
 	gitSuffix := ""
 	gitSuffixW := 0
-	if branch, dirty, ok := m.cachedGitStatus(snap.Task.Cwd); ok {
+	gitCompactSuffix := ""
+	gitCompactSuffixW := 0
+	if branch, hash, dirty, ok := m.cachedGitStatus(snap.Task.Cwd); ok {
 		bTrunc := truncateDisplay(branch, 18)
 		star := ""
+		starW := 0
 		if dirty {
 			star = styleWarnBadge.Render("*")
+			starW = 1
 		}
-		gitSuffix = " " + styleMuted.Render("("+bTrunc) + star + styleMuted.Render(")")
-		gitSuffixW = 1 + 1 + lipgloss.Width(bTrunc) + 1
-		if dirty {
-			gitSuffixW++
+		gitCompactSuffix = " " + styleMuted.Render("("+bTrunc) + star + styleMuted.Render(")")
+		gitCompactSuffixW = 1 + 1 + lipgloss.Width(bTrunc) + starW + 1
+		if hash != "" {
+			gitSuffix = " " + styleMuted.Render("("+bTrunc+"@"+hash) + star + styleMuted.Render(")")
+			gitSuffixW = 1 + 1 + lipgloss.Width(bTrunc) + 1 + lipgloss.Width(hash) + starW + 1
+		} else {
+			gitSuffix = gitCompactSuffix
+			gitSuffixW = gitCompactSuffixW
 		}
 	}
 
@@ -6769,10 +6778,16 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	case rem <= 4:
 		left = " " + glyph + " " + hStyled
 	case cwd != "" && rem-hExtra >= 14:
-		// Both session name and folder fit alongside harness; include git branch if space allows!
+		// Both session name and folder fit alongside harness; include git branch (+ short hash) if space allows!
 		pairBudget := rem - hExtra - sepW
-		useGit := gitSuffixW > 0 && pairBudget-gitSuffixW >= 18
-		if useGit {
+		useGit := false
+		if gitSuffixW > 0 && pairBudget-gitSuffixW >= 18 {
+			useGit = true
+			pairBudget -= gitSuffixW
+		} else if gitCompactSuffixW > 0 && pairBudget-gitCompactSuffixW >= 18 {
+			useGit = true
+			gitSuffix = gitCompactSuffix
+			gitSuffixW = gitCompactSuffixW
 			pairBudget -= gitSuffixW
 		}
 		nameW := lipgloss.Width(name)

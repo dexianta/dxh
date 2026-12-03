@@ -12,6 +12,7 @@ import (
 
 type gitStatusInfo struct {
 	Branch    string
+	Hash      string
 	Dirty     bool
 	CheckedAt time.Time
 	InFlight  bool
@@ -20,6 +21,7 @@ type gitStatusInfo struct {
 type gitStatusMsg struct {
 	Cwd    string
 	Branch string
+	Hash   string
 	Dirty  bool
 }
 
@@ -45,36 +47,68 @@ func (m *Model) ensureGitStatusCmd(cwd string) tea.Cmd {
 	}
 
 	return func() tea.Msg {
-		branch, dirty := probeGitStatus(clean)
+		branch, hash, dirty := probeGitStatus(clean)
 		return gitStatusMsg{
 			Cwd:    clean,
 			Branch: branch,
+			Hash:   hash,
 			Dirty:  dirty,
 		}
 	}
 }
 
-func (m *Model) cachedGitStatus(cwd string) (branch string, dirty bool, ok bool) {
+func (m *Model) cachedGitStatus(cwd string) (branch, hash string, dirty bool, ok bool) {
 	cwd = strings.TrimSpace(cwd)
 	if cwd == "" || m.gitCache == nil {
-		return "", false, false
+		return "", "", false, false
 	}
 	info, exists := m.gitCache[filepath.Clean(cwd)]
 	if !exists || info.Branch == "" {
-		return "", false, false
+		return "", "", false, false
 	}
-	return info.Branch, info.Dirty, true
+	return info.Branch, info.Hash, info.Dirty, true
 }
 
-func probeGitStatus(cwd string) (branch string, dirty bool) {
+func probeGitStatus(cwd string) (branch, hash string, dirty bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", cwd, "status", "--porcelain=v1", "-b")
+	cmd := exec.CommandContext(ctx, "git", "-C", cwd, "status", "--porcelain=v2", "--branch")
 	out, err := cmd.Output()
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
-	return parseGitPorcelainBranch(string(out))
+	return parseGitPorcelainV2(string(out))
+}
+
+func parseGitPorcelainV2(out string) (branch, hash string, dirty bool) {
+	lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
+	for _, line := range lines {
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "# ") {
+			switch {
+			case strings.HasPrefix(line, "# branch.oid "):
+				oid := strings.TrimSpace(strings.TrimPrefix(line, "# branch.oid "))
+				if oid != "" && oid != "(initial)" {
+					if len(oid) > 7 {
+						oid = oid[:7]
+					}
+					hash = oid
+				}
+			case strings.HasPrefix(line, "# branch.head "):
+				head := strings.TrimSpace(strings.TrimPrefix(line, "# branch.head "))
+				if head == "(detached)" || head == "HEAD" {
+					branch = "detached"
+				} else {
+					branch = head
+				}
+			}
+			continue
+		}
+		dirty = true
+	}
+	return branch, hash, dirty
 }
 
 func parseGitPorcelainBranch(out string) (branch string, dirty bool) {
