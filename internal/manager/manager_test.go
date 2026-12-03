@@ -31,6 +31,7 @@ type fakeAdapter struct {
 	cancelErr error
 	resumedID string
 	closed    bool
+	cbWg      sync.WaitGroup
 }
 
 func newFakeAdapter(h core.Harness, onPrompt func(*fakeAdapter, string), onResp func(*fakeAdapter, core.InputDecision)) *fakeAdapter {
@@ -59,38 +60,73 @@ func (f *fakeAdapter) Resume(ctx context.Context, sid string, opts adapter.Start
 }
 func (f *fakeAdapter) Prompt(ctx context.Context, text string) error {
 	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return errors.New("fake adapter closed")
+	}
 	err := f.promptErr
 	if err == nil {
 		f.prompts = append(f.prompts, text)
+	}
+	onPrompt := f.onPrompt
+	if err == nil && onPrompt != nil {
+		f.cbWg.Add(1)
 	}
 	f.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if f.onPrompt != nil {
-		go f.onPrompt(f, text)
+	if onPrompt != nil {
+		go func() {
+			defer f.cbWg.Done()
+			onPrompt(f, text)
+		}()
 	}
 	return nil
 }
 func (f *fakeAdapter) Cancel(ctx context.Context) error {
-	if f.onCancel != nil {
-		go f.onCancel(f)
+	f.mu.Lock()
+	closed := f.closed
+	onCancel := f.onCancel
+	cancelErr := f.cancelErr
+	if !closed && onCancel != nil {
+		f.cbWg.Add(1)
 	}
-	return f.cancelErr
+	f.mu.Unlock()
+	if !closed && onCancel != nil {
+		go func() {
+			defer f.cbWg.Done()
+			onCancel(f)
+		}()
+	}
+	return cancelErr
 }
 func (f *fakeAdapter) Respond(ctx context.Context, d core.InputDecision) error {
-	if f.onResp != nil {
-		go f.onResp(f, d)
+	f.mu.Lock()
+	closed := f.closed
+	onResp := f.onResp
+	if !closed && onResp != nil {
+		f.cbWg.Add(1)
+	}
+	f.mu.Unlock()
+	if !closed && onResp != nil {
+		go func() {
+			defer f.cbWg.Done()
+			onResp(f, d)
+		}()
 	}
 	return nil
 }
 func (f *fakeAdapter) Close() error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if !f.closed {
-		f.closed = true
-		close(f.events)
+	if f.closed {
+		f.mu.Unlock()
+		return nil
 	}
+	f.closed = true
+	f.mu.Unlock()
+	f.cbWg.Wait()
+	close(f.events)
 	return nil
 }
 
@@ -623,7 +659,7 @@ func TestManagerRecordsSystemNoteAndUnexpectedExitMidTurn(t *testing.T) {
 				return
 			}
 			// Simulate unexpected subprocess exit mid-turn (channel closes without TurnDone).
-			_ = f.Close()
+			go func() { _ = f.Close() }()
 		}, nil), nil
 	})
 
