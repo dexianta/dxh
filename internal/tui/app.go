@@ -356,6 +356,8 @@ type Model struct {
 
 	// Rendered lines of the last frame (used for direct single-click on rendered OSC 8 links).
 	lastFrameLines []string
+	// Two-tier chat timeline & Markdown render cache so scrolling & hover are instant.
+	tlCache timelineRenderCache
 	// Latest wall-clock tick timestamp (keeps relative message timestamps updating live).
 	now time.Time
 
@@ -848,7 +850,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 			}
-			_, _, flat := m.buildCatalog()
 			switch msg.Button {
 			case tea.MouseButtonWheelUp:
 				if m.catalogCursor > 0 {
@@ -856,6 +857,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, m.ensureSelectedPeekCmd()
 				}
 			case tea.MouseButtonWheelDown:
+				_, _, flat := m.buildCatalog()
 				if m.catalogCursor < len(flat)-1 {
 					m.catalogCursor++
 					return m, m.ensureSelectedPeekCmd()
@@ -2931,6 +2933,14 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
+		// Swallow leaked SGR mouse escape fragments (e.g. "[<65;29;39M") that can occur when
+		// tmux/terminal splits the leading ESC during rapid scrolling, and apply any wheel scroll.
+		if matched, delta := parseSGRMouseFragments(string(msg.Runes)); matched {
+			if delta != 0 {
+				m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
+			}
+			return m, nil
+		}
 		// Intercept pasted or dragged local image path(s) and convert them into clean attachment chips.
 		if msg.Paste || len(msg.Runes) > 1 {
 			if atts, ok := extractPastedImageAttachments(string(msg.Runes)); ok {
@@ -2941,6 +2951,17 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.resetPromptHistory()
 		for _, r := range msg.Runes {
 			m.insertInputRune(r)
+		}
+		// Also strip leaked SGR mouse fragments that arrived one rune at a time (e.g. "[<65;29;39M").
+		if !msg.Paste {
+			if cleaned, newPos, stripped, delta := stripTrailingSGRMouseFragment(m.inputRunes, m.inputPos); stripped {
+				m.inputRunes = cleaned
+				m.inputPos = newPos
+				if delta != 0 {
+					m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
+				}
+				return m, nil
+			}
 		}
 		// Also catch terminals/tmux that emit a pasted image path one rune at a time.
 		if rem, att, ok := extractTrailingImagePath(m.inputRunes); ok {
@@ -5723,10 +5744,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	if m.historyLoading && len(snap.Timeline) == 0 {
 		proseLines = []string{"", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Loading conversation history…"))}
 	} else {
-		proseLines = renderTimelineAt(snap, paneWidth, m.showThinking, m.expandTools, spin, m.currentNow())
-		if m.mode == modeFind && len(m.findInput) > 0 {
-			proseLines = markFindMatches(proseLines, string(m.findInput), m.findMatchIdx)
-		}
+		proseLines = m.renderTimelineCached(snap, paneWidth, spin, m.currentNow())
 	}
 	visibleProse := sliceViewport(proseLines, viewportHeight, &m.scrollFromBottom)
 	composerTopRule := m.renderBottomDivider(paneWidth)

@@ -1,0 +1,180 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/store"
+)
+
+func buildLargeMarkdownTimeline(nPairs int) []manager.TimelineItem {
+	now := time.Now().Add(-time.Duration(nPairs) * time.Minute)
+	items := make([]manager.TimelineItem, 0, nPairs*2)
+	for i := 0; i < nPairs; i++ {
+		ts := now.Add(time.Duration(i) * time.Minute)
+		items = append(items,
+			manager.TimelineItem{
+				Kind:      "user",
+				Harness:   core.HarnessAgy,
+				Text:      fmt.Sprintf("Turn %d: explain how the caching layer avoids re-parsing markdown on scroll?", i),
+				Timestamp: ts,
+			},
+			manager.TimelineItem{
+				Kind:    "assistant",
+				Harness: core.HarnessAgy,
+				Text: fmt.Sprintf("### Turn %d Summary\n\n- **Fast path**: reuse cached `[]string` lines across [timeline_cache.go](file:///repo/internal/tui/timeline_cache.go) when scroll changes.\n- **Streaming**: cache prior Markdown blocks so only the active tail re-parses.\n\n```go\nfunc step%d(x int) int { return x * 2 }\n```\n", i, i),
+				Timestamp: ts.Add(15 * time.Second),
+			},
+		)
+	}
+	return items
+}
+
+func TestTimelineCacheHitsOnScrollAndInvalidatesOnChange(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	m := NewModel(mgr)
+	now := time.Date(2026, 12, 3, 22, 0, 0, 0, time.UTC)
+	snap := manager.TaskSnapshot{
+		Task: core.Task{
+			ID:            "t-cache",
+			Name:          "long-chat",
+			ActiveHarness: core.HarnessAgy,
+			State:         core.StateIdle,
+		},
+		Timeline: buildLargeMarkdownTimeline(30),
+	}
+
+	first := m.renderTimelineCached(snap, 120, "·", now)
+	if len(first) == 0 {
+		t.Fatalf("expected non-empty rendered timeline")
+	}
+	// 1. Different spinner frame while Idle + same minute -> exact same cached slice!
+	second := m.renderTimelineCached(snap, 120, "✦", now.Add(5*time.Second))
+	if &first[0] != &second[0] {
+		t.Fatalf("expected cache hit on scroll/idle tick (same backing slice)")
+	}
+
+	// 2. Appending a streaming delta invalidates whole-timeline cache cleanly!
+	snap.Task.State = core.StateRunning
+	snap.Timeline[len(snap.Timeline)-1].Text += "\nMore streamed text."
+	third := m.renderTimelineCached(snap, 120, "✦", now.Add(6*time.Second))
+	if &first[0] == &third[0] {
+		t.Fatalf("expected cache invalidation when last item text changed")
+	}
+	if !strings.Contains(stripANSI(strings.Join(third, "\n")), "More streamed text.") {
+		t.Fatalf("expected updated streamed text in rendered output")
+	}
+
+	// 3. Width change invalidates cleanly.
+	fourth := m.renderTimelineCached(snap, 84, "✦", now.Add(6*time.Second))
+	if &third[0] == &fourth[0] {
+		t.Fatalf("expected cache invalidation on width change")
+	}
+}
+
+func TestSGRMouseFragmentFilter(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	task, err := mgr.CreateTask("scroll-chat", core.HarnessAgy, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	m := NewModel(mgr)
+	m.mode = modeChat
+	m.activeTaskID = task.ID
+	m.scrollFromBottom = 10
+
+	// 1. Concatenated leaked SGR wheel-down sequences in one KeyRunes burst are swallowed & scroll down!
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[<65;29;39M[<65;29;39M")})
+	if got := string(m.inputRunes); got != "" {
+		t.Fatalf("expected leaked SGR burst swallowed from composer, got %q", got)
+	}
+	if m.scrollFromBottom != 4 {
+		t.Fatalf("expected two wheel-down SGR fragments to scroll down by 6 (10 -> 4), got %d", m.scrollFromBottom)
+	}
+
+	// 2. Character-by-character leaked SGR wheel-up sequence after real user text is stripped cleanly!
+	for _, r := range "hello [<64;29;39M" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if got := string(m.inputRunes); got != "hello " {
+		t.Fatalf("expected char-by-char SGR fragment stripped while preserving user text, got %q", got)
+	}
+	if m.scrollFromBottom != 7 {
+		t.Fatalf("expected wheel-up SGR fragment to scroll up by 3 (4 -> 7), got %d", m.scrollFromBottom)
+	}
+
+	// 3. Normal bracketed code/text is never mistakenly stripped.
+	m.inputRunes = nil
+	m.inputPos = 0
+	for _, r := range "arr[0] < 10; M" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if got := string(m.inputRunes); got != "arr[0] < 10; M" {
+		t.Fatalf("expected normal text preserved verbatim, got %q", got)
+	}
+}
+
+func BenchmarkTimelineRenderUncachedVsCached(b *testing.B) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer mgr.Close()
+
+	m := NewModel(mgr)
+	now := time.Now()
+	snap := manager.TaskSnapshot{
+		Task: core.Task{
+			ID:            "bench",
+			Name:          "bench-chat",
+			ActiveHarness: core.HarnessAgy,
+			State:         core.StateIdle,
+		},
+		Timeline: buildLargeMarkdownTimeline(60), // 120 messages
+	}
+
+	b.Run("uncached_120msgs", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			_ = renderTimelineAt(snap, 130, false, false, "·", now)
+		}
+	})
+	b.Run("cached_scroll_120msgs", func(b *testing.B) {
+		_ = m.renderTimelineCached(snap, 130, "·", now) // warm
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			_ = m.renderTimelineCached(snap, 130, "·", now)
+		}
+	})
+}

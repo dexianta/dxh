@@ -22,6 +22,12 @@ func renderTimeline(snap manager.TaskSnapshot, width int, showFullThinking, expa
 }
 
 func renderTimelineAt(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time) []string {
+	return renderTimelineAtWithMD(snap, width, showFullThinking, expandTools, spinnerChar, now, func(body string, w int, _ bool) []string {
+		return renderMarkdownProse(body, w)
+	})
+}
+
+func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD func(body string, width int, cacheable bool) []string) []string {
 	if width < 20 {
 		width = 20
 	}
@@ -78,7 +84,8 @@ func renderTimelineAt(snap manager.TaskSnapshot, width int, showFullThinking, ex
 			if body == "" {
 				continue
 			}
-			rendered := renderMarkdownProse(body, proseWidth)
+			isStreamingLast := isLast && turnStreaming
+			rendered := renderMD(body, proseWidth, !isStreamingLast)
 			if len(rendered) == 0 {
 				continue
 			}
@@ -89,10 +96,12 @@ func renderTimelineAt(snap manager.TaskSnapshot, width int, showFullThinking, ex
 			}
 			assistantHeader := appendHeaderTimestamp("  "+harnessStyle(item.Harness).Render(label), item.Timestamp, now, proseWidth+2)
 			lines = append(lines, assistantHeader)
-			if isLast && turnStreaming {
-				rendered[len(rendered)-1] += styleStreamCur.Render("▍")
+			if isStreamingLast {
+				lines = append(lines, rendered[:len(rendered)-1]...)
+				lines = append(lines, rendered[len(rendered)-1]+styleStreamCur.Render("▍"))
+			} else {
+				lines = append(lines, rendered...)
 			}
-			lines = append(lines, rendered...)
 
 		case "thinking":
 			if showFullThinking {
