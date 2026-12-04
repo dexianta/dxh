@@ -28,6 +28,7 @@ type Session struct {
 	Model            string              `json:"model,omitempty"`
 	Effort           string              `json:"effort,omitempty"`
 	Summary          string              `json:"summary,omitempty"`
+	PromptPreview    string              `json:"prompt_preview,omitempty"`
 	NeedsReply       bool                `json:"needs_reply,omitempty"`
 	RunningSubagents int                 `json:"running_subagents,omitempty"`
 	Subagents        []core.SubagentInfo `json:"subagents,omitempty"`
@@ -38,6 +39,8 @@ type Session struct {
 	DxhTaskID    string       `json:"dxh_task_id,omitempty"`
 	DxhTaskName  string       `json:"dxh_task_name,omitempty"`
 }
+
+const promptPreviewLimit = 160
 
 // Options controls multi-provider session discovery.
 type Options struct {
@@ -322,7 +325,7 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 				continue
 			}
 		}
-		var modelName, effortName, summary string
+		var modelName, effortName, summary, promptPreview string
 		var needsReply bool
 		var runningSubs int
 		var subagents []core.SubagentInfo
@@ -341,6 +344,7 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 			}
 			peek := QuickTailPeek(core.HarnessAgy, tPath)
 			modelName = peek.Model
+			promptPreview = compactOneLine(peek.LastUser, promptPreviewLimit)
 			// Probe child subagents for recent sessions so parent-idle/subagent-running shows accurately as running!
 			if updatedAt.IsZero() || time.Since(updatedAt) <= 48*time.Hour {
 				subagents = DiscoverAgySubagents(tPath)
@@ -365,6 +369,9 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 			}
 			needsReply = status == "idle" && peek.NeedsReply
 		}
+		if summary == "" && strings.TrimSpace(s.Summary) != title {
+			summary = compactOneLine(s.Summary, 96)
+		}
 		out = append(out, Session{
 			Harness:          core.HarnessAgy,
 			SessionID:        id,
@@ -374,6 +381,7 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 			Model:            modelName,
 			Effort:           effortName,
 			Summary:          summary,
+			PromptPreview:    promptPreview,
 			NeedsReply:       needsReply,
 			RunningSubagents: runningSubs,
 			Subagents:        subagents,
@@ -474,14 +482,23 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 		if opts.MaxAge > 0 && status == "idle" && !ts.IsZero() && time.Since(ts) > opts.MaxAge {
 			continue
 		}
+		transcript := LocateTranscript(core.HarnessCodex, th.ID)
+		peek := QuickTailPeek(core.HarnessCodex, transcript)
+		summary := peek.Summary
+		if summary == "" && strings.TrimSpace(th.Preview) != title {
+			summary = compactOneLine(th.Preview, 96)
+		}
 		out = append(out, Session{
-			Harness:   core.HarnessCodex,
-			SessionID: th.ID,
-			Title:     compactOneLine(title, 80),
-			Cwd:       th.Cwd,
-			Status:    status,
-			UpdatedAt: ts,
-			Source:    "codex app-server",
+			Harness:       core.HarnessCodex,
+			SessionID:     th.ID,
+			Title:         compactOneLine(title, 80),
+			Cwd:           th.Cwd,
+			Status:        status,
+			Summary:       summary,
+			PromptPreview: compactOneLine(peek.LastUser, promptPreviewLimit),
+			UpdatedAt:     ts,
+			Source:        "codex app-server",
+			Transcript:    transcript,
 		})
 	}
 	return out, nil
@@ -580,7 +597,7 @@ func parseClaudeSessionFile(path string, modTime time.Time) (Session, bool) {
 	}
 
 	br := bufio.NewReaderSize(f, 256*1024)
-	var firstUserText, summaryTitle, customTitle, lastAssistantText string
+	var firstUserText, lastUserText, summaryTitle, customTitle, lastAssistantText string
 	var lastType string
 	var lastMsgTime time.Time
 	linesRead := 0
@@ -634,9 +651,14 @@ func parseClaudeSessionFile(path string, modTime time.Time) (Session, bool) {
 						}
 					}
 				}
-				if firstUserText == "" && row.Type == "user" && !row.IsMeta && !row.IsSidechain {
+				if row.Type == "user" && !row.IsMeta && !row.IsSidechain {
 					if txt := extractClaudeMessageText(row.Message); txt != "" {
-						firstUserText = txt
+						if firstUserText == "" {
+							firstUserText = txt
+						}
+						if prompt := CleanUserPrompt(txt); prompt != "" {
+							lastUserText = prompt
+						}
 					}
 				}
 			}
@@ -648,6 +670,10 @@ func parseClaudeSessionFile(path string, modTime time.Time) (Session, bool) {
 	if !lastMsgTime.IsZero() {
 		sess.UpdatedAt = lastMsgTime
 	}
+	if linesRead > 4000 {
+		lastUserText = QuickTailPeek(core.HarnessClaude, path).LastUser
+	}
+	sess.PromptPreview = compactOneLine(lastUserText, promptPreviewLimit)
 
 	switch {
 	case customTitle != "":
@@ -1330,8 +1356,11 @@ func extractTextArray(raw json.RawMessage) string {
 	}
 	var parts []string
 	for _, it := range arr {
-		if (it.Type == "text" || it.Type == "") && strings.TrimSpace(it.Text) != "" {
-			parts = append(parts, strings.TrimSpace(it.Text))
+		switch it.Type {
+		case "", "text", "input_text", "output_text":
+			if txt := strings.TrimSpace(it.Text); txt != "" {
+				parts = append(parts, txt)
+			}
 		}
 	}
 	return strings.Join(parts, "\n")

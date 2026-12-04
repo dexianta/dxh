@@ -204,7 +204,7 @@ for line in sys.stdin:
             "type": "content_block_delta",
             "delta": {"type": "text_delta", "text": "claude:" + beh}
         }})
-        send({"type": "result", "subtype": "success", "is_error": False, "session_id": "claude-sess-7"})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "claude:" + beh, "session_id": "claude-sess-7"})
 `)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -571,7 +571,7 @@ for line in sys.stdin:
 	}
 }
 
-func TestAgyAdapterEmptyTurnEmitsSystemNote(t *testing.T) {
+func TestAgyAdapterReportsEmptyAndCancelledTurns(t *testing.T) {
 	mock := writeMockScript(t, "mock-agy-empty", `
 import sys, json
 def send(obj):
@@ -595,7 +595,10 @@ for line in sys.stdin:
             }})
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
         else:
-            # Cancelled with zero output -> must emit cancelled note.
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "agy-empty",
+                "update": {"sessionUpdate": "tool_call", "toolCallId": "read-1", "kind": "read", "status": "completed"}
+            }})
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}})
 `)
 
@@ -622,6 +625,9 @@ for line in sys.stdin:
 					note = ev.Text
 				}
 				if ev.Type == core.EventTurnDone {
+					if ev.Text != "" {
+						return ev.Text
+					}
 					return note
 				}
 			}

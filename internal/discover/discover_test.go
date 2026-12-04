@@ -54,7 +54,8 @@ for line in sys.stdin:
 		t.Fatalf("mkdir: %v", err)
 	}
 	jsonl := `{"type":"user","sessionId":"claude-1","cwd":"/repo/web","message":{"role":"user","content":"Build landing page"}}` + "\n" +
-		`{"type":"assistant","sessionId":"claude-1","cwd":"/repo/web","message":{"role":"assistant","content":[{"type":"text","text":"Working on it"}]}}` + "\n"
+		`{"type":"assistant","sessionId":"claude-1","cwd":"/repo/web","message":{"role":"assistant","content":[{"type":"text","text":"Working on it"}]}}` + "\n" +
+		`{"type":"user","sessionId":"claude-1","cwd":"/repo/web","message":{"role":"user","content":"Can we test it on mobile?"}}` + "\n"
 	if err := os.WriteFile(filepath.Join(proj, "claude-1.jsonl"), []byte(jsonl), 0o644); err != nil {
 		t.Fatalf("write jsonl: %v", err)
 	}
@@ -93,11 +94,14 @@ for line in sys.stdin:
 	var claudeSess Session
 	for _, s := range res.Sessions {
 		if s.Harness == core.HarnessClaude {
+			if s.PromptPreview != "Can we test it on mobile?" {
+				t.Fatalf("expected latest Claude prompt, got %q", s.PromptPreview)
+			}
 			claudeSess = s
 		}
 	}
 	hist := HydrateHistory(ctx, claudeSess, 10)
-	if len(hist) != 2 || hist[0].Role != "user" || hist[1].Text != "Working on it" {
+	if len(hist) != 3 || hist[0].Role != "user" || hist[1].Text != "Working on it" || hist[2].Role != "user" {
 		t.Fatalf("unexpected hydrated claude history: %+v", hist)
 	}
 
@@ -277,6 +281,9 @@ func TestRefreshSessionsFromDiskDetectsCompletionAndQuestion(t *testing.T) {
 	if !strings.Contains(updated[0].Summary, "Page settings or per Supertable?") {
 		t.Fatalf("expected trailing question in summary, got %q", updated[0].Summary)
 	}
+	if updated[0].PromptPreview != "check save mode" {
+		t.Fatalf("expected refreshed Agy prompt preview, got %q", updated[0].PromptPreview)
+	}
 }
 
 func TestParseAgyModelsOutputAndResolveEffort(t *testing.T) {
@@ -343,5 +350,22 @@ func TestQuickTailPeekDoesNotPairNewPromptWithPreviousAnswer(t *testing.T) {
 	}
 	if peek.NeedsReply {
 		t.Fatalf("expected NeedsReply=false once user has already sent a new prompt")
+	}
+}
+
+func TestQuickTailPeekCodexUserPrompt(t *testing.T) {
+	tr := filepath.Join(t.TempDir(), "rollout.jsonl")
+	doc := strings.Join([]string{
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Previous prompt"}]}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Previous answer"}]}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Latest question?"}]}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>metadata</environment_context>"}]}}`,
+	}, "\n")
+	if err := os.WriteFile(tr, []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	peek := QuickTailPeek(core.HarnessCodex, tr)
+	if peek.LastUser != "Latest question?" || peek.LastAssistant != "" {
+		t.Fatalf("expected latest user question without the prior answer, got %+v", peek)
 	}
 }

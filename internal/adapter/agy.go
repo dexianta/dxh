@@ -56,8 +56,9 @@ type AgyAdapter struct {
 	pendingQuestion *agyPendingQuestion
 	answeredQIDs    map[string]bool
 	replaying       atomic.Bool
-	turnHadOutput   atomic.Bool
-	promptGen       atomic.Uint64
+	turnHadText     atomic.Bool
+	promptMu        sync.Mutex
+	promptGen       uint64
 }
 
 func NewAgyAdapter() *AgyAdapter {
@@ -356,14 +357,16 @@ func (a *AgyAdapter) startSessionPrompt(peer *rpcPeer, sid string, blocks []map[
 		"sessionId": sid,
 		"prompt":    blocks,
 	}
-	a.turnHadOutput.Store(false)
-	gen := a.promptGen.Add(1)
+	a.promptMu.Lock()
+	defer a.promptMu.Unlock()
+	a.turnHadText.Store(false)
+	a.promptGen++
 	ch, _, err := peer.StartCall("session/prompt", params)
 	if err != nil {
 		return err
 	}
 	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
-	go a.awaitSessionPrompt(gen, ch)
+	go a.awaitSessionPrompt(a.promptGen, ch)
 	return nil
 }
 
@@ -373,10 +376,12 @@ func (a *AgyAdapter) awaitSessionPrompt(gen uint64, ch <-chan rpcMessage) {
 	}
 	var err error
 	resp, ok := <-ch
+	a.promptMu.Lock()
+	defer a.promptMu.Unlock()
 	// If a newer SteerPrompt superseded this in-flight session/prompt, agy ACP resolves
 	// the earlier RPC immediately with end_turn while keeping subagents alive. Ignore
 	// this stale completion so the active steered turn does not flip prematurely to Idle.
-	if a.promptGen.Load() != gen {
+	if a.promptGen != gen {
 		return
 	}
 	if !ok {
@@ -407,8 +412,12 @@ func (a *AgyAdapter) awaitSessionPrompt(gen uint64, ch <-chan rpcMessage) {
 
 	var inputReq *core.InputRequest
 	var fallbackText string
+	stopReason := strings.TrimSpace(res.StopReason)
+	cancelled := strings.EqualFold(stopReason, "cancelled") || strings.EqualFold(stopReason, "canceled")
 	a.qMu.Lock()
-	if pq := a.pendingQuestion; pq != nil && pq.awaitingReply && !pq.emitted {
+	if cancelled {
+		a.pendingQuestion = nil
+	} else if pq := a.pendingQuestion; pq != nil && pq.awaitingReply && !pq.emitted {
 		qs := pq.questions
 		if len(qs) == 0 {
 			qs = parseAgyQuestionText(pq.bufferedText.String())
@@ -446,21 +455,23 @@ func (a *AgyAdapter) awaitSessionPrompt(gen uint64, ch <-chan rpcMessage) {
 		a.emit(core.Event{Type: core.EventInputRequest, InputReq: inputReq})
 		return
 	}
-	if strings.TrimSpace(fallbackText) != "" {
-		a.emit(core.Event{Type: core.EventTextDelta, Text: fallbackText})
-	} else if !a.turnHadOutput.Load() {
-		note := "Agent finished with no response."
-		if sr := strings.TrimSpace(res.StopReason); sr != "" {
-			if strings.EqualFold(sr, "cancelled") {
-				note = "Turn cancelled before responding."
-			} else {
-				note = fmt.Sprintf("Agent finished with no response (%s).", sr)
-			}
+	var note string
+	if cancelled {
+		note = "Turn cancelled."
+		if !a.turnHadText.Load() {
+			note = "Turn cancelled before responding."
 		}
-		a.emit(core.Event{Type: core.EventSystemNote, Text: note})
+	} else if strings.TrimSpace(fallbackText) != "" {
+		a.emit(core.Event{Type: core.EventTextDelta, Text: fallbackText})
+	} else if !a.turnHadText.Load() {
+		message := "Agent finished with no response."
+		if stopReason != "" {
+			message = fmt.Sprintf("Agent finished with no response (%s).", stopReason)
+		}
+		a.emit(core.Event{Type: core.EventSystemNote, Text: message})
 	}
 	a.emitMany(
-		core.Event{Type: core.EventTurnDone},
+		core.Event{Type: core.EventTurnDone, Text: note},
 		core.Event{Type: core.EventStateChanged, State: core.StateIdle},
 	)
 }
@@ -649,9 +660,6 @@ func (a *AgyAdapter) onNotify(method string, params json.RawMessage) {
 			} `json:"content"`
 		}
 		if json.Unmarshal(payload.Update, &u) == nil && u.Content.Text != "" {
-			if strings.TrimSpace(u.Content.Text) != "" {
-				a.turnHadOutput.Store(true)
-			}
 			a.qMu.Lock()
 			if a.pendingQuestion != nil && a.pendingQuestion.awaitingReply && !a.pendingQuestion.emitted {
 				a.pendingQuestion.bufferedText.WriteString(u.Content.Text)
@@ -659,6 +667,9 @@ func (a *AgyAdapter) onNotify(method string, params json.RawMessage) {
 				return
 			}
 			a.qMu.Unlock()
+			if strings.TrimSpace(u.Content.Text) != "" {
+				a.turnHadText.Store(true)
+			}
 			a.emit(core.Event{Type: core.EventTextDelta, Text: u.Content.Text})
 		}
 
@@ -693,7 +704,6 @@ func (a *AgyAdapter) onNotify(method string, params json.RawMessage) {
 				}
 			}
 			if len(steps) > 0 {
-				a.turnHadOutput.Store(true)
 				a.emit(core.Event{Type: core.EventPlanUpdate, Steps: steps})
 			}
 		}
@@ -752,7 +762,6 @@ func (a *AgyAdapter) onNotify(method string, params json.RawMessage) {
 			if p := summarizeRawJSON(u.RawInput); p != "" && (info == "" || info == name) {
 				info = p
 			}
-			a.turnHadOutput.Store(true)
 			a.emit(core.Event{
 				Type:      core.EventToolActivity,
 				ToolID:    u.ToolCallID,

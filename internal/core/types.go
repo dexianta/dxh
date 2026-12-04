@@ -6,7 +6,7 @@ import (
 )
 
 // Version is the current dxh release version (overridable via -ldflags "-X github.com/dexianta/dxh/internal/core.Version=...").
-var Version = "0.2.2"
+var Version = "0.2.3"
 
 // Harness identifies one of the supported coding-agent CLI backends.
 type Harness string
@@ -290,7 +290,7 @@ type Event struct {
 	Model     string         `json:"model,omitempty"`
 	Effort    string         `json:"effort,omitempty"`
 	State     TaskState      `json:"state,omitempty"`
-	Text      string         `json:"text,omitempty"`
+	Text      string         `json:"text,omitempty"` // EventTurnDone may carry a notice to show in chat.
 	ToolID    string         `json:"tool_id,omitempty"`
 	ToolName  string         `json:"tool_name,omitempty"`
 	ToolInfo  string         `json:"tool_info,omitempty"`

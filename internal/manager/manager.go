@@ -117,7 +117,7 @@ type managedTask struct {
 	interruptingForQueue bool
 	interruptRequestedAt time.Time
 	cancelRequestedAt    time.Time
-	dispatchingQueued    bool
+	dispatchingQueued    bool // A prompt is pending acceptance by the adapter.
 	dispatchingQueuedAt  time.Time
 	timeline             []TimelineItem
 	pendingHandoff  string              // prepended to next user prompt after switching harness or delegating parked brief
@@ -877,6 +877,14 @@ func (mt *managedTask) applyHistoricalEvent(ev core.Event) {
 	case core.EventTurnDone:
 		mt.streamTextIdx = -1
 		mt.streamThinkIdx = -1
+		if ev.Text != "" {
+			mt.timeline = append(mt.timeline, TimelineItem{
+				Kind:      "system",
+				Harness:   ev.Harness,
+				Text:      ev.Text,
+				Timestamp: ev.Timestamp,
+			})
+		}
 	}
 }
 
@@ -2101,9 +2109,8 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 	ad := mt.liveAdapter
 	running := mt.task.State == core.StateRunning
 
-	// If the adapter is currently launching (ad == nil), or waiting on a pending
-	// permission/question response, keep queue order intact until that clears.
-	if (mt.launching && ad == nil) || mt.pendingInput != nil {
+	// Let the pending dispatch or input finish before forcing another prompt through.
+	if mt.launching || mt.dispatchingQueued || mt.pendingInput != nil {
 		m.mu.Unlock()
 		return nil
 	}
@@ -2423,7 +2430,8 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 	mt.interruptingForQueue = false
 	mt.interruptRequestedAt = time.Time{}
 	mt.cancelRequestedAt = time.Time{}
-	mt.dispatchingQueued = false
+	// A trailing Idle can still be in the event stream when a sequential turn is submitted.
+	mt.dispatchingQueued = harnessQueuesMidTurn(harness) || ad == nil
 	mt.dispatchingQueuedAt = time.Time{}
 	mt.queuePaused = false
 	mt.pendingBgConflict = nil
@@ -2660,6 +2668,9 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	}
 	mt.launching = false
 	mt.liveAdapter = ad
+	// Start and Resume can report Idle before the first prompt is accepted.
+	mt.dispatchingQueued = true
+	mt.dispatchingQueuedAt = time.Time{}
 	mt.nativeID = nativeID
 	for i := range mt.runs {
 		if mt.runs[i].ID == runID {
@@ -3053,10 +3064,11 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 
 		case core.EventTurnDone:
 			flushedChunk = takeTextChunk()
-			mt.streamTextIdx = -1
-			mt.streamThinkIdx = -1
+			mt.applyHistoricalEvent(ev)
 			mt.pendingInput = nil
 			mt.task.AttentionNote = ""
+			mt.dispatchingQueued = false
+			mt.dispatchingQueuedAt = time.Time{}
 
 			// If follow-up prompts were queued while the harness was busy, pop and dispatch
 			// the next one ONLY if this turn succeeded (or was intentionally interrupted for queue).
@@ -3067,7 +3079,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			mt.interruptRequestedAt = time.Time{}
 			mt.cancelRequestedAt = time.Time{}
 			if mt.pendingPark != nil {
-				if ev.Error == "" && !wasInterruptedForQueue {
+				if ev.Error == "" && ev.Text == "" && !wasInterruptedForQueue {
 					m.finalizePendingParkLocked(mt, ev.Timestamp)
 				} else {
 					mt.pendingPark = nil

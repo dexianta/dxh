@@ -577,7 +577,7 @@ func TestManagerSendQueuedNowInterruptsAndDispatches(t *testing.T) {
 				<-cancelCh
 				// Simulate agy returning a cancelled error + trailing idle/error state.
 				f.events <- core.Event{Type: core.EventError, Error: "cancelled"}
-				f.events <- core.Event{Type: core.EventTurnDone, Error: "cancelled"}
+				f.events <- core.Event{Type: core.EventTurnDone, Error: "cancelled", Text: "Turn cancelled."}
 				f.events <- core.Event{Type: core.EventStateChanged, State: core.StateError}
 				return
 			}
@@ -600,8 +600,10 @@ func TestManagerSendQueuedNowInterruptsAndDispatches(t *testing.T) {
 		t.Fatalf("SendPrompt 1: %v", err)
 	}
 	waitUntil(t, 2*time.Second, func() bool {
-		s, ok := mgr.Snapshot(task.ID)
-		return ok && s.Live && s.Task.State == core.StateRunning
+		mgr.mu.RLock()
+		defer mgr.mu.RUnlock()
+		mt := mgr.tasks[task.ID]
+		return mt.liveAdapter != nil && mt.task.State == core.StateRunning && !mt.dispatchingQueued
 	})
 
 	// Queue a follow-up, then trigger SendQueuedNow immediately.
@@ -626,10 +628,15 @@ func TestManagerSendQueuedNowInterruptsAndDispatches(t *testing.T) {
 	})
 
 	snap, _ := mgr.Snapshot(task.ID)
+	sawCancellation := false
 	for _, it := range snap.Timeline {
 		if it.Kind == "error" {
 			t.Fatalf("expected no error timeline item on intentional queue interrupt, got: %+v", it)
 		}
+		sawCancellation = sawCancellation || (it.Kind == "system" && it.Text == "Turn cancelled.")
+	}
+	if !sawCancellation {
+		t.Fatal("expected the interrupt to stay visible after sending the queued prompt")
 	}
 }
 

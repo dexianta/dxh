@@ -1,0 +1,99 @@
+package manager
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/store"
+)
+
+type startupIdleAdapter struct {
+	*fakeAdapter
+	sending chan struct{}
+	release chan struct{}
+}
+
+func (a *startupIdleAdapter) Start(ctx context.Context, opts adapter.StartOptions) (string, error) {
+	a.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+	return a.fakeAdapter.Start(ctx, opts)
+}
+
+func (a *startupIdleAdapter) Prompt(ctx context.Context, text string) error {
+	if text == "first" {
+		close(a.sending)
+		select {
+		case <-a.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return a.fakeAdapter.Prompt(ctx, text)
+}
+
+func TestStartupIdleKeepsFollowUpBehindFirstPrompt(t *testing.T) {
+	for _, h := range []core.Harness{core.HarnessAgy, core.HarnessClaude} {
+		t.Run(string(h), func(t *testing.T) {
+			st, err := store.Open(":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			m, err := New(st, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			a := &startupIdleAdapter{
+				fakeAdapter: newFakeAdapter(h, func(f *fakeAdapter, _ string) {
+					f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+					f.events <- core.Event{Type: core.EventTurnDone}
+					f.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+				}, nil),
+				sending: make(chan struct{}),
+				release: make(chan struct{}),
+			}
+			releaseFirst := sync.OnceFunc(func() { close(a.release) })
+			defer releaseFirst()
+			m.SetAdapterFactory(func(core.Harness) (adapter.Adapter, error) { return a, nil })
+			task, err := m.CreateTask("startup", h, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := m.SendPrompt(task.ID, "first"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-a.sending:
+			case <-time.After(time.Second):
+				t.Fatal("first prompt did not reach adapter")
+			}
+			waitUntil(t, time.Second, func() bool {
+				m.mu.RLock()
+				defer m.mu.RUnlock()
+				return !m.tasks[task.ID].lastAdapterEventAt.IsZero()
+			})
+			if err := m.SendPrompt(task.ID, "follow-up"); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.SendQueuedNow(task.ID); err != nil {
+				t.Fatal(err)
+			}
+			s, _ := m.Snapshot(task.ID)
+			if s.Task.State != core.StateRunning || !slices.Equal(s.QueuedPrompts, []string{"follow-up"}) {
+				t.Fatalf("expected follow-up to wait for first dispatch, got %s with queue %v", s.Task.State, s.QueuedPrompts)
+			}
+			releaseFirst()
+			waitUntil(t, time.Second, func() bool {
+				s, _ := m.Snapshot(task.ID)
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				return s.Task.State == core.StateIdle && slices.Equal(a.prompts, []string{"first", "follow-up"})
+			})
+		})
+	}
+}

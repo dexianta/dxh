@@ -36,11 +36,14 @@ type ClaudeAdapter struct {
 	sessionID string
 	bus       *eventBus
 
-	sawStreamDelta atomic.Bool
-	inTurn         atomic.Bool
-	closing        atomic.Bool
-	reqSeq         atomic.Int64
-	turnsDone      atomic.Int64 // completed turns (result events) in this process
+	// Updated by the stream reader.
+	sawStreamDelta bool
+	responseText   strings.Builder
+
+	inTurn    atomic.Bool
+	closing   atomic.Bool
+	reqSeq    atomic.Int64
+	turnsDone atomic.Int64 // completed turns (result events) in this process
 
 	bg *claudeBackground
 
@@ -81,7 +84,6 @@ func (c *ClaudeAdapter) beginAutonomousTurn() {
 		return
 	}
 	if c.inTurn.CompareAndSwap(false, true) {
-		c.sawStreamDelta.Store(false)
 		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
 	}
 }
@@ -95,6 +97,11 @@ func (c *ClaudeAdapter) emit(ev core.Event) {
 
 func (c *ClaudeAdapter) emitMany(evs ...core.Event) {
 	c.bus.EmitMany(evs...)
+}
+
+func (c *ClaudeAdapter) emitAssistantText(text string) {
+	c.responseText.WriteString(text)
+	c.emit(core.Event{Type: core.EventTextDelta, Text: text})
 }
 
 func claudeLaunchArgs(opts StartOptions, sessionID string, resume bool) []string {
@@ -225,7 +232,7 @@ func (c *ClaudeAdapter) PromptMultimodal(ctx context.Context, text string, attac
 	if c.closing.Load() {
 		return errors.New("claude adapter closing")
 	}
-	c.sawStreamDelta.Store(false)
+	turnsDone := c.turnsDone.Load()
 	c.inTurn.Store(true)
 
 	var content any = text
@@ -262,7 +269,11 @@ func (c *ClaudeAdapter) PromptMultimodal(ctx context.Context, text string, attac
 		c.inTurn.Store(false)
 		return err
 	}
-	c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+	c.mu.Lock()
+	if c.turnsDone.Load() == turnsDone {
+		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+	}
+	c.mu.Unlock()
 	return nil
 }
 
@@ -494,11 +505,12 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		}
 		switch se.Type {
 		case "message_start":
+			c.sawStreamDelta = false
 			c.beginAutonomousTurn()
 		case "content_block_delta":
 			if se.Delta.Type == "text_delta" && se.Delta.Text != "" {
-				c.sawStreamDelta.Store(true)
-				c.emit(core.Event{Type: core.EventTextDelta, Text: se.Delta.Text})
+				c.sawStreamDelta = c.sawStreamDelta || strings.TrimSpace(se.Delta.Text) != ""
+				c.emitAssistantText(se.Delta.Text)
 			} else if se.Delta.Type == "thinking_delta" && se.Delta.Thinking != "" {
 				c.emit(core.Event{Type: core.EventThinkDelta, Text: se.Delta.Thinking})
 			}
@@ -530,8 +542,8 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		for _, blk := range m.Content {
 			switch blk.Type {
 			case "text":
-				if !c.sawStreamDelta.Load() && blk.Text != "" {
-					c.emit(core.Event{Type: core.EventTextDelta, Text: blk.Text})
+				if !c.sawStreamDelta && blk.Text != "" {
+					c.emitAssistantText(blk.Text)
 				}
 			case "tool_use":
 				c.bg.noteMainToolUse(blk.ID, blk.Name, blk.Input)
@@ -648,23 +660,28 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		}
 
 	case "result":
+		c.mu.Lock()
 		c.inTurn.Store(false)
 		c.turnsDone.Add(1)
+		if env.SessionID != "" {
+			c.sessionID = env.SessionID
+		}
+		c.mu.Unlock()
 		if c.bg.clearForeground() {
 			c.emitBackground()
 		}
-		if env.SessionID != "" {
-			c.mu.Lock()
-			c.sessionID = env.SessionID
-			c.mu.Unlock()
-		}
+		result := strings.TrimSpace(env.Result)
 		errStr := ""
 		if env.IsError {
-			errStr = strings.TrimSpace(env.Result)
+			errStr = result
 			if errStr == "" {
 				errStr = "claude turn failed"
 			}
+		} else if result != "" && !strings.HasSuffix(strings.TrimSpace(c.responseText.String()), result) {
+			c.emit(core.Event{Type: core.EventTextDelta, Text: env.Result})
 		}
+		c.responseText.Reset()
+		c.sawStreamDelta = false
 		nextState := core.StateIdle
 		if errStr != "" {
 			nextState = core.StateError

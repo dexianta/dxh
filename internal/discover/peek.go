@@ -177,8 +177,7 @@ func BuildOneLineSummary(steps []core.StepItem, subagents []core.SubagentInfo, l
 	return ExtractQuestionOrTakeaway(lastAssistant)
 }
 
-// QuickTailPeek reads only the tail 64KB of a native transcript file to extract
-// the latest assistant takeaway, active steps, model, and whether it is waiting on a reply.
+// QuickTailPeek reads a bounded transcript tail for the last exchange and activity.
 func QuickTailPeek(h core.Harness, path string) PeekData {
 	if path == "" {
 		return PeekData{}
@@ -187,7 +186,11 @@ func QuickTailPeek(h core.Harness, path string) PeekData {
 	if st, err := os.Stat(path); err == nil {
 		out.UpdatedAt = st.ModTime()
 	}
-	lines := readTailLines(path, 65536, 40)
+	maxBytes, maxLines := int64(65536), 40
+	if h == core.HarnessCodex {
+		maxBytes, maxLines = 512*1024, 160
+	}
+	lines := readTailLines(path, maxBytes, maxLines)
 	if len(lines) == 0 {
 		return out
 	}
@@ -231,6 +234,31 @@ func QuickTailPeek(h core.Harness, path string) PeekData {
 			}
 		}
 
+	case core.HarnessCodex:
+		for _, ln := range lines {
+			var row struct {
+				Type    string `json:"type"`
+				Payload struct {
+					Type    string          `json:"type"`
+					Role    string          `json:"role"`
+					Content json.RawMessage `json:"content"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal(ln, &row) != nil || row.Type != "response_item" || row.Payload.Type != "message" {
+				continue
+			}
+			switch row.Payload.Role {
+			case "user":
+				if prompt := CleanUserPrompt(extractTextArray(row.Payload.Content)); prompt != "" {
+					out.LastUser = prompt
+					out.LastAssistant = ""
+				}
+			case "assistant":
+				if text := extractTextArray(row.Payload.Content); text != "" {
+					out.LastAssistant = text
+				}
+			}
+		}
 	case core.HarnessClaude:
 		for _, ln := range lines {
 			var row struct {
@@ -391,6 +419,7 @@ func RefreshSessionsFromDisk(sessions []Session) ([]Session, bool) {
 		prevStatus := s.Status
 		prevSubs := s.RunningSubagents
 		prevSummary := s.Summary
+		prevPreview := s.PromptPreview
 		prevNeedsReply := s.NeedsReply
 		prevUpdated := s.UpdatedAt
 
@@ -403,6 +432,9 @@ func RefreshSessionsFromDisk(sessions []Session) ([]Session, bool) {
 			}
 		}
 		peek := QuickTailPeek(s.Harness, tr)
+		if peek.LastUser != "" {
+			s.PromptPreview = compactOneLine(peek.LastUser, promptPreviewLimit)
+		}
 		if peek.Model != "" {
 			s.Model = peek.Model
 		}
@@ -438,7 +470,7 @@ func RefreshSessionsFromDisk(sessions []Session) ([]Session, bool) {
 		s.Status = newStatus
 		s.NeedsReply = newStatus == "idle" && peek.NeedsReply
 
-		if s.Status != prevStatus || s.RunningSubagents != prevSubs || s.Summary != prevSummary || s.NeedsReply != prevNeedsReply || !s.UpdatedAt.Equal(prevUpdated) {
+		if s.Status != prevStatus || s.RunningSubagents != prevSubs || s.Summary != prevSummary || s.PromptPreview != prevPreview || s.NeedsReply != prevNeedsReply || !s.UpdatedAt.Equal(prevUpdated) {
 			changed = true
 		}
 	}

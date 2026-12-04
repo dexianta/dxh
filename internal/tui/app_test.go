@@ -482,6 +482,107 @@ func TestTUILayoutInvariantsAndVisualFrames(t *testing.T) {
 	assertLayoutFits(t, "switch-harness-100x28", m.View(), 100, 28)
 }
 
+func TestCatalogUsesManagedSessionActivity(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	model := NewModel(mgr)
+	cwd := t.TempDir()
+	completed := discover.Session{Harness: core.HarnessClaude, SessionID: "completed", Title: "Finished session", Cwd: cwd, UpdatedAt: time.Now()}
+	task, err := mgr.ImportSession(context.Background(), completed, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed.Status = "running"
+	model.discoverRes.Sessions = []discover.Session{completed, {
+		Harness: core.HarnessClaude, SessionID: "outside", Title: "External session", Cwd: cwd, Status: "running", UpdatedAt: time.Now(),
+	}}
+	model.peekCache["claude:completed"] = discover.PeekData{
+		Subagents: []core.SubagentInfo{{ID: "child", Status: "running"}}, RunningSubagents: 1,
+	}
+
+	_, _, entries := model.buildCatalog()
+	if len(entries) != 2 {
+		t.Fatalf("expected managed and external sessions, got %+v", entries)
+	}
+	for _, entry := range entries {
+		if entry.TaskID == task.ID && (entry.Working || entry.Status != core.StateIdle) {
+			t.Fatalf("finished managed session should be idle, got status %s and %d running subagents", entry.Status, entry.RunningSubagents)
+		}
+		if entry.NativeID == "outside" && !entry.Working {
+			t.Fatal("external session should still use discovery activity")
+		}
+	}
+}
+
+func TestCatalogShowsPromptsInUnselectedRows(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	m := NewModel(mgr)
+	cwd := t.TempDir()
+	m.catalogFolder = cwd
+	m.catalogFolderChosen = true
+	when := time.Now().Add(-3 * time.Hour)
+	transcript := filepath.Join(cwd, "managed.jsonl")
+	if err := os.WriteFile(transcript, []byte(`{"type":"user","message":{"content":"Did the load\ntest pass?"}}`+"\n"+
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"It passed."}]}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	managed := discover.Session{Harness: core.HarnessClaude, SessionID: "managed", Title: "Load testing", Cwd: cwd, Transcript: transcript, UpdatedAt: when}
+	if _, err := mgr.ImportSession(context.Background(), managed, ""); err != nil {
+		t.Fatal(err)
+	}
+	managed.PromptPreview = "Stale prompt from discovery"
+	m.discoverRes.Sessions = []discover.Session{
+		managed,
+		{Harness: core.HarnessCodex, SessionID: "native", Title: "Dashboard", Cwd: cwd, PromptPreview: "Should the chart use UTC?", UpdatedAt: when},
+		{Harness: core.HarnessAgy, SessionID: "summary", Title: "Background checks", Cwd: cwd, Summary: "All checks passed", UpdatedAt: when},
+	}
+	m.width, m.height = 160, 24
+	view := m.View()
+	assertLayoutFits(t, "catalog with prompt previews", view, m.width, m.height)
+	plain := stripANSI(view)
+	for title, prompt := range map[string]string{
+		"Load testing":      "Did the load test pass?",
+		"Dashboard":         "Should the chart use UTC?",
+		"Background checks": "All checks passed",
+	} {
+		found := false
+		for _, line := range strings.Split(plain, "\n") {
+			if strings.Contains(line, title) && strings.Contains(line, prompt) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected %q and %q on the same row:\n%s", title, prompt, plain)
+		}
+	}
+	if strings.Contains(plain, "Stale prompt from discovery") {
+		t.Fatalf("discovery preview overrode live history:\n%s", plain)
+	}
+	_, _, entries := m.buildCatalog()
+	for _, entry := range entries {
+		row := strings.Join(m.renderCatalogRowLines(entry, false, "✦", "recent", 52), "\n")
+		assertLayoutFits(t, "narrow catalog row with prompt preview", row, 52, 1)
+	}
+}
+
 func TestCatalogFolderTabsInboxAndPeekPane(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {

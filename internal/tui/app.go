@@ -104,6 +104,7 @@ type catalogEntry struct {
 	Steps            []core.StepItem
 	LastUser         string
 	LastAssistant    string
+	PromptPreview    string
 
 	// Set when backed by a dxh Task
 	TaskID         string
@@ -1179,13 +1180,16 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			if e.Summary == "" && cached.Summary != "" {
 				e.Summary = cached.Summary
 			}
+			if e.LastUser == "" && cached.LastUser != "" && (e.PromptPreview == "" || cached.UpdatedAt.After(e.UpdatedAt)) {
+				e.PromptPreview = cached.LastUser
+			}
 			if !e.NeedsReply && cached.NeedsReply {
 				e.NeedsReply = true
 			}
 			if len(e.Steps) == 0 && len(cached.Steps) > 0 {
 				e.Steps = cached.Steps
 			}
-			if len(e.Subagents) == 0 && len(cached.Subagents) > 0 {
+			if e.TaskID == "" && len(e.Subagents) == 0 && len(cached.Subagents) > 0 {
 				e.Subagents = cached.Subagents
 				e.RunningSubagents = cached.RunningSubagents
 			}
@@ -1243,9 +1247,9 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		modelName := s.Task.Model
 		effortName := s.Task.Effort
 		summary := s.Summary
+		var promptPreview string
 		needsReply := s.NeedsReply
-		runningSubs := s.RunningSubagents
-		subagents := s.Subagents
+		// Use the same activity as the chat for managed sessions. Discovery can lag a completed turn.
 		status := s.Task.State
 		if status == core.StateIdle && len(s.BgTasks) > 0 {
 			status = core.StateRunning
@@ -1256,6 +1260,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			seenNative[key] = true
 			if ds, ok := discoveredByKey[key]; ok {
 				nativeTitle = ds.Title
+				promptPreview = ds.PromptPreview
 				if !s.Task.CustomName && strings.TrimSpace(ds.Title) != "" {
 					title = ds.Title
 				}
@@ -1265,18 +1270,11 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 						effortName = ds.Effort
 					}
 				}
-				if runningSubs == 0 && ds.RunningSubagents > 0 {
-					runningSubs = ds.RunningSubagents
-					subagents = ds.Subagents
-				}
 				if summary == "" && ds.Summary != "" {
 					summary = ds.Summary
 				}
 				if !needsReply && ds.NeedsReply && status == core.StateIdle {
 					needsReply = true
-				}
-				if status == core.StateIdle && ds.Status == "running" {
-					status = core.StateRunning
 				}
 				if !ds.UpdatedAt.IsZero() && !s.LastLocalTurnAt.After(ds.UpdatedAt) {
 					ts = ds.UpdatedAt
@@ -1303,11 +1301,12 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			UpdatedAt:        ts,
 			RunningSince:     s.RunningSince,
 			NeedsReply:       needsReply,
-			RunningSubagents: runningSubs,
-			Subagents:        subagents,
+			RunningSubagents: s.RunningSubagents,
+			Subagents:        s.Subagents,
 			Steps:            s.Steps,
 			LastUser:         s.LastUser,
 			LastAssistant:    s.LastAssistant,
+			PromptPreview:    promptPreview,
 			TaskID:           s.Task.ID,
 			PermissionMode:   s.Task.PermissionMode,
 			Draft:            s.Draft,
@@ -1341,6 +1340,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			Status:           st,
 			Activity:         ds.Status,
 			Summary:          ds.Summary,
+			PromptPreview:    ds.PromptPreview,
 			Model:            ds.Model,
 			Effort:           ds.Effort,
 			UpdatedAt:        ds.UpdatedAt,
@@ -4818,33 +4818,43 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		titleStyled = bg(styleSelectName).Render(rawTitle)
 	}
 
-	prefixW := 1 + 1 + 1 + 1 + 1 + titleMax + 2
+	left := sp(1) + bar + sp(1) + glyph + sp(1) + titleStyled
 	if showHarness {
-		prefixW += lipgloss.Width(hCell) + 2
+		left += sp(2) + hTag
 	}
-	avail := max(0, rowWidth-prefixW-rightW-1)
+	avail := rowWidth - lipgloss.Width(left) - rightW - 3
+	showSummary := groupKind == "your_turn" || groupKind == "working" || groupKind == "parked" || groupKind == "notes"
+	preview := ""
+	if e.Parked == nil && !showSummary {
+		preview = e.LastUser
+		if preview == "" {
+			preview = e.PromptPreview
+		}
+		if preview == "" {
+			preview = e.Summary
+		}
+		preview = strings.Join(strings.Fields(preview), " ")
+	}
 
 	detailDim := styleDim
 	if selected {
 		detailDim = styleMuted
 	}
-	var detail string
-	if showFolder && avail >= 8 {
-		folder := shortenPath(e.Cwd)
-		if folder != "" {
-			detail = bg(detailDim).Render(truncateLeft(folder, avail))
+	if showFolder && e.Cwd != "" && avail >= 8 {
+		folderWidth := avail
+		if preview != "" && avail >= 24 {
+			folderWidth = min(22, avail/3)
 		}
+		folder := truncateLeft(shortenPath(e.Cwd), folderWidth)
+		left += sp(2) + bg(detailDim).Render(padRightDisplay(folder, folderWidth))
+		avail -= folderWidth + 2
 	}
-
-	var left string
-	if showHarness && detail != "" {
-		left = sp(1) + bar + sp(1) + glyph + sp(1) + titleStyled + sp(2) + hTag + sp(2) + detail
-	} else if showHarness {
-		left = sp(1) + bar + sp(1) + glyph + sp(1) + titleStyled + sp(2) + hTag
-	} else if detail != "" {
-		left = sp(1) + bar + sp(1) + glyph + sp(1) + titleStyled + sp(2) + detail
-	} else {
-		left = sp(1) + bar + sp(1) + glyph + sp(1) + titleStyled
+	if preview != "" && avail >= 12 {
+		previewStyle := styleMuted
+		if selected {
+			previewStyle = styleText
+		}
+		left += sp(2) + bg(previewStyle).Render(truncateDisplay(preview, avail))
 	}
 
 	row1 := left
@@ -4853,7 +4863,7 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 	}
 
 	// For YOUR TURN, WORKING, PARKED, and NOTES items, render a crisp 1-line summary subtitle right underneath!
-	if groupKind == "your_turn" || groupKind == "working" || groupKind == "parked" || groupKind == "notes" {
+	if showSummary {
 		sub := strings.TrimSpace(e.Summary)
 		if sub == "" && e.Working {
 			sub = e.Activity

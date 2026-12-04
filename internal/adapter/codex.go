@@ -35,11 +35,12 @@ type CodexAdapter struct {
 	threadID        string
 	activeTurnID    string
 	completedTurns  map[string]struct{}
-	model        string
-	effort       string
-	background   codexBackground
-	bus          *eventBus
-	closing      atomic.Bool
+	repliedItems    map[string]struct{}
+	model           string
+	effort          string
+	background      codexBackground
+	bus             *eventBus
+	closing         atomic.Bool
 
 	reqMu   sync.Mutex
 	pending map[string]codexPendingReq
@@ -340,9 +341,7 @@ func (c *CodexAdapter) PromptMultimodal(ctx context.Context, text string, attach
 			"expectedTurnId": turnID,
 			"input":          input,
 		}
-		var steerRes json.RawMessage
-		if err := peer.Call(ctx, "turn/steer", steerParams, &steerRes); err == nil {
-			c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+		if err := peer.Call(ctx, "turn/steer", steerParams, nil); err == nil {
 			return nil
 		}
 		// If the turn just completed before steer arrived, clear stale turnID and fall through to turn/start.
@@ -374,19 +373,12 @@ func (c *CodexAdapter) PromptMultimodal(ctx context.Context, text string, attach
 	if err := peer.Call(ctx, "turn/start", params, &res); err != nil {
 		return fmt.Errorf("codex turn/start: %w", err)
 	}
-	alreadyCompleted := false
 	c.mu.Lock()
-	if res.Turn.ID != "" {
-		if _, done := c.completedTurns[res.Turn.ID]; done {
-			alreadyCompleted = true
-		} else {
-			c.activeTurnID = res.Turn.ID
-		}
-	}
-	c.mu.Unlock()
-	if !alreadyCompleted {
+	if _, done := c.completedTurns[res.Turn.ID]; !done && c.activeTurnID == "" {
+		c.activeTurnID = res.Turn.ID
 		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
 	}
+	c.mu.Unlock()
 	return nil
 }
 
@@ -473,13 +465,12 @@ func (c *CodexAdapter) Respond(ctx context.Context, decision core.InputDecision)
 	}
 
 	c.mu.Lock()
-	hasActiveTurn := c.activeTurnID != ""
-	c.mu.Unlock()
-	if hasActiveTurn {
+	if c.activeTurnID != "" {
 		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
 	} else {
 		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateIdle})
 	}
+	c.mu.Unlock()
 	return err
 }
 
@@ -527,13 +518,22 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 		var p struct {
 			ThreadID      string `json:"threadId"`
 			ThreadIDSnake string `json:"thread_id"`
+			TurnID        string `json:"turnId"`
+			ItemID        string `json:"itemId"`
 			Delta         string `json:"delta"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.Delta != "" {
 			if c.isOtherThread(firstNonEmpty(p.ThreadID, p.ThreadIDSnake)) {
 				return
 			}
-			c.emit(core.Event{Type: core.EventTextDelta, Text: p.Delta})
+			c.mu.Lock()
+			if _, done := c.completedTurns[p.TurnID]; !done {
+				if p.ItemID != "" && strings.TrimSpace(p.Delta) != "" {
+					c.markRepliedItemLocked(p.ItemID)
+				}
+				c.emit(core.Event{Type: core.EventTextDelta, Text: p.Delta})
+			}
+			c.mu.Unlock()
 		}
 
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
@@ -596,7 +596,9 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 				Error  json.RawMessage `json:"error"`
 			} `json:"turn"`
 		}
-		_ = json.Unmarshal(params, &p)
+		if json.Unmarshal(params, &p) != nil {
+			return
+		}
 
 		tid := firstNonEmpty(p.ThreadID, p.ThreadIDSnake)
 		c.mu.Lock()
@@ -606,26 +608,42 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 		}
 		c.promoteCodexCommandsLocked(p.Turn.ID)
 		if p.Turn.ID != "" {
+			if _, done := c.completedTurns[p.Turn.ID]; done {
+				c.mu.Unlock()
+				return
+			}
 			if c.completedTurns == nil || len(c.completedTurns) >= 64 {
 				c.completedTurns = make(map[string]struct{})
 			}
 			c.completedTurns[p.Turn.ID] = struct{}{}
+			if c.activeTurnID != "" && c.activeTurnID != p.Turn.ID {
+				c.mu.Unlock()
+				return
+			}
 		}
 		c.activeTurnID = ""
-		c.mu.Unlock()
+		clear(c.repliedItems)
 
 		errStr := ""
 		if len(p.Turn.Error) > 0 && string(p.Turn.Error) != "null" {
 			errStr = strings.TrimSpace(string(p.Turn.Error))
+		}
+		if p.Turn.Status == "failed" && errStr == "" {
+			errStr = "Codex turn failed."
+		}
+		var note string
+		if p.Turn.Status == "interrupted" {
+			note = "Turn interrupted."
 		}
 		nextState := core.StateIdle
 		if errStr != "" {
 			nextState = core.StateError
 		}
 		c.emitMany(
-			core.Event{Type: core.EventTurnDone, Error: errStr},
+			core.Event{Type: core.EventTurnDone, Error: errStr, Text: note},
 			core.Event{Type: core.EventStateChanged, State: nextState},
 		)
+		c.mu.Unlock()
 
 	case "account/rateLimits/updated":
 		if u, ok := discover.ParseCodexRateLimitsJSON(params); ok {
@@ -645,6 +663,7 @@ type codexItemEvent struct {
 	Item          struct {
 		ID             string `json:"id"`
 		Type           string `json:"type"`
+		Text           string `json:"text"`
 		Command        string `json:"command"`
 		Tool           string `json:"tool"`
 		Server         string `json:"server"`
@@ -672,6 +691,20 @@ func (c *CodexAdapter) handleItemEvent(params json.RawMessage, status core.ToolS
 		return
 	}
 	switch p.Item.Type {
+	case "agentMessage":
+		if status != core.ToolCompleted || strings.TrimSpace(p.Item.Text) == "" {
+			return
+		}
+		c.mu.Lock()
+		_, replied := c.repliedItems[p.Item.ID]
+		_, done := c.completedTurns[p.TurnID]
+		if !replied && !done {
+			if p.Item.ID != "" {
+				c.markRepliedItemLocked(p.Item.ID)
+			}
+			c.emit(core.Event{Type: core.EventTextDelta, Text: p.Item.Text})
+		}
+		c.mu.Unlock()
 	case "commandExecution":
 		c.trackCodexCommand(p, status == core.ToolRunning)
 		if strings.EqualFold(p.Item.Status, "failed") || strings.EqualFold(p.Item.Status, "declined") {
@@ -717,6 +750,13 @@ func (c *CodexAdapter) handleItemEvent(params json.RawMessage, status core.ToolS
 			ToolState: status,
 		})
 	}
+}
+
+func (c *CodexAdapter) markRepliedItemLocked(id string) {
+	if c.repliedItems == nil {
+		c.repliedItems = make(map[string]struct{})
+	}
+	c.repliedItems[id] = struct{}{}
 }
 
 func (c *CodexAdapter) onRequest(id json.RawMessage, method string, params json.RawMessage) {
