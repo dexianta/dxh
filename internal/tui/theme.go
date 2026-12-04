@@ -50,7 +50,7 @@ var builtinThemes = []Theme{
 		Claude:   lipgloss.AdaptiveColor{Light: "#C2410C", Dark: "#F4976C"},
 		PillBg:   lipgloss.AdaptiveColor{Light: "#E5E7EB", Dark: "#21262D"},
 		SelectBg: lipgloss.AdaptiveColor{Light: "#DBEAFE", Dark: "#212A36"},
-		UserBg:   lipgloss.AdaptiveColor{Light: "#D6E4FF", Dark: "#314159"},
+		UserBg:   lipgloss.AdaptiveColor{Light: "#E5E7EB", Dark: "#343840"},
 		Cmd:      lipgloss.AdaptiveColor{Light: "#7C3AED", Dark: "#D2A8FF"},
 	},
 	{
@@ -71,7 +71,7 @@ var builtinThemes = []Theme{
 		Claude:   lipgloss.AdaptiveColor{Light: "#B15C00", Dark: "#FF9E64"},
 		PillBg:   lipgloss.AdaptiveColor{Light: "#D5D6DB", Dark: "#24283B"},
 		SelectBg: lipgloss.AdaptiveColor{Light: "#C8D3F5", Dark: "#283457"},
-		UserBg:   lipgloss.AdaptiveColor{Light: "#C8D5FA", Dark: "#34426B"},
+		UserBg:   lipgloss.AdaptiveColor{Light: "#DFE3F0", Dark: "#33384D"},
 		Cmd:      lipgloss.AdaptiveColor{Light: "#9854F1", Dark: "#BB9AF7"},
 	},
 	{
@@ -92,7 +92,7 @@ var builtinThemes = []Theme{
 		Claude:   lipgloss.AdaptiveColor{Light: "#C026D3", Dark: "#E879F9"},
 		PillBg:   lipgloss.AdaptiveColor{Light: "#E2E8F0", Dark: "#261E3A"},
 		SelectBg: lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#2F2152"},
-		UserBg:   lipgloss.AdaptiveColor{Light: "#E0D4FC", Dark: "#3D2B63"},
+		UserBg:   lipgloss.AdaptiveColor{Light: "#E5E1F0", Dark: "#36314A"},
 		Cmd:      lipgloss.AdaptiveColor{Light: "#DB2777", Dark: "#F472B6"},
 	},
 	{
@@ -113,7 +113,7 @@ var builtinThemes = []Theme{
 		Claude:   lipgloss.AdaptiveColor{Light: "#FE640B", Dark: "#FAB387"},
 		PillBg:   lipgloss.AdaptiveColor{Light: "#DCE0E8", Dark: "#313244"},
 		SelectBg: lipgloss.AdaptiveColor{Light: "#D2E0FA", Dark: "#3B3E57"},
-		UserBg:   lipgloss.AdaptiveColor{Light: "#CCD8F6", Dark: "#45475A"},
+		UserBg:   lipgloss.AdaptiveColor{Light: "#DCE0E8", Dark: "#3B3E4F"},
 		Cmd:      lipgloss.AdaptiveColor{Light: "#8839EF", Dark: "#CBA6F7"},
 	},
 	{
@@ -134,7 +134,7 @@ var builtinThemes = []Theme{
 		Claude:   lipgloss.AdaptiveColor{Light: "#C2410C", Dark: "#FDBA74"},
 		PillBg:   lipgloss.AdaptiveColor{Light: "#E7E5E4", Dark: "#2A2129"},
 		SelectBg: lipgloss.AdaptiveColor{Light: "#FFEDD5", Dark: "#3B2832"},
-		UserBg:   lipgloss.AdaptiveColor{Light: "#FDE2C8", Dark: "#4A323D"},
+		UserBg:   lipgloss.AdaptiveColor{Light: "#E7E2DF", Dark: "#3D363A"},
 		Cmd:      lipgloss.AdaptiveColor{Light: "#BE123C", Dark: "#EB6F92"},
 	},
 	{
@@ -155,7 +155,7 @@ var builtinThemes = []Theme{
 		Claude:   lipgloss.AdaptiveColor{Light: "#C2410C", Dark: "#FDBA74"},
 		PillBg:   lipgloss.AdaptiveColor{Light: "#E2E8F0", Dark: "#182926"},
 		SelectBg: lipgloss.AdaptiveColor{Light: "#D1FAE5", Dark: "#1A3A35"},
-		UserBg:   lipgloss.AdaptiveColor{Light: "#C6F6E2", Dark: "#234942"},
+		UserBg:   lipgloss.AdaptiveColor{Light: "#DCE8E5", Dark: "#2E3B39"},
 		Cmd:      lipgloss.AdaptiveColor{Light: "#0891B2", Dark: "#22D3EE"},
 	},
 }

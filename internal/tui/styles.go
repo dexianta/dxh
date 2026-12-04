@@ -26,7 +26,7 @@ var (
 	colorClaude   = lipgloss.AdaptiveColor{Light: "#C2410C", Dark: "#F4976C"}
 	colorPillBg   = lipgloss.AdaptiveColor{Light: "#E5E7EB", Dark: "#21262D"}
 	colorSelectBg = lipgloss.AdaptiveColor{Light: "#DBEAFE", Dark: "#212A36"}
-	colorUserBg   = lipgloss.AdaptiveColor{Light: "#D6E4FF", Dark: "#314159"}
+	colorUserBg   = lipgloss.AdaptiveColor{Light: "#E5E7EB", Dark: "#343840"}
 	colorCmd      = lipgloss.AdaptiveColor{Light: "#7C3AED", Dark: "#D2A8FF"}
 
 	styleBrand       = lipgloss.NewStyle().Bold(true).Foreground(colorCmd)

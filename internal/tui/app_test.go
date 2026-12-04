@@ -3268,11 +3268,20 @@ func TestTimelineFullTurnBracketScope(t *testing.T) {
 		}
 	}
 
-	// Every user prompt row spans the full viewport width edge-to-edge (col 0..width-1).
+	// Every user prompt row spans the full prose column width (3-col rail prefix + 1 pad + proseWidth + 1 pad).
+	// At width=96, proseWidth=90 so total width is 95; on wide monitors (>100), it stays capped at 94+5=99.
 	for i, pl := range plain {
 		if strings.Contains(pl, "Can we draw a bracket around each turn?") || strings.Contains(pl, "let's do full turn") {
-			if got := lipgloss.Width(raw[i]); got != 96 {
-				t.Fatalf("expected full-width (96) user prompt row, got width %d: %q", got, pl)
+			if got := lipgloss.Width(raw[i]); got != 95 {
+				t.Fatalf("expected prose-width (95) user prompt row at width 96, got width %d: %q", got, pl)
+			}
+		}
+	}
+	for _, ln := range renderTimelineAt(snap, 180, false, false, "✦", now) {
+		pl := stripANSI(ln)
+		if strings.Contains(pl, "let's do full turn") {
+			if got := lipgloss.Width(ln); got != 99 {
+				t.Fatalf("expected wide-viewport user prompt row capped to prose column (99), got width %d: %q", got, pl)
 			}
 		}
 	}

@@ -50,9 +50,9 @@ This detects your OS/architecture (`darwin`/`linux`, `arm64`/`amd64`), downloads
 You can also pin a version or pick a custom install directory:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.1.15 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.1.16 --dir /usr/local/bin
 # or via environment variables:
-DXH_VERSION=v0.1.15 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
+DXH_VERSION=v0.1.16 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
 ```
 
 Make sure `~/.local/bin` is in your `PATH` (or pass `--dir /usr/local/bin`).

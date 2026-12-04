@@ -116,28 +116,17 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 			}
 			userHeader := appendHeaderTimestamp(" "+turnRailStyle.Render("╭─")+" "+styleUserLabel.Render("You"), item.Timestamp, now, proseWidth+4)
 			lines = append(lines, userHeader)
-			bodyW := max(1, width-4)
-			textW := bodyW
-			if bodyW > 1 {
-				textW = max(1, min(proseWidth, bodyW-1))
-			}
-			railOnUserBg := styleMuted.Background(colorUserBg)
-			if isChecklistActive && idx == lastUserIdx {
-				railOnUserBg = styleUserBar.Background(colorUserBg)
-			}
-			leadSpace := styleUserPromptBg.Render(" ")
-			railCell := railOnUserBg.Render("│")
-			wrapped := wrapPlain(userText, textW)
+			wrapped := wrapPlain(userText, proseWidth)
 			for _, ln := range wrapped {
-				pad := bodyW - lipgloss.Width(ln)
+				pad := proseWidth - lipgloss.Width(ln)
 				if pad < 0 {
 					pad = 0
 				}
-				body := "  " + ln + strings.Repeat(" ", pad)
+				cell := " " + ln + strings.Repeat(" ", pad) + " "
 				if strings.HasPrefix(ln, "▸ 📎") || strings.HasPrefix(ln, "[Image #") {
-					lines = append(lines, leadSpace+railCell+styleUserPromptMutedBg.Render(body))
+					lines = append(lines, " "+turnRailStyle.Render("│")+" "+styleUserPromptMutedBg.Render(cell))
 				} else {
-					lines = append(lines, leadSpace+railCell+styleUserPromptBg.Render(body))
+					lines = append(lines, " "+turnRailStyle.Render("│")+" "+styleUserPromptBg.Render(cell))
 				}
 			}
 
