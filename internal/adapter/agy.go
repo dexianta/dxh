@@ -17,8 +17,10 @@ import (
 )
 
 type agyPendingPerm struct {
-	rpcID   json.RawMessage
-	options []acpPermOption
+	rpcID      json.RawMessage
+	options    []acpPermOption
+	isQuestion bool
+	questions  []core.InputQuestion
 }
 
 type agyPendingQuestion struct {
@@ -546,6 +548,35 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 		return err
 	}
 
+	if p.isQuestion {
+		// Approve the ACP permission gate using a real ACP optionId, then deliver
+		// the formatted question answer as a text prompt so agy actually receives it.
+		allowID := matchACPOption(p.options, "allow_once")
+		if allowID == "" && len(p.options) > 0 {
+			allowID = p.options[0].OptionID
+		}
+		if err := a.peer.ReplyResult(p.rpcID, map[string]any{
+			"outcome": map[string]any{
+				"outcome":  "selected",
+				"optionId": allowID,
+			},
+		}); err != nil {
+			return err
+		}
+		reply := strings.TrimSpace(formatAgyQuestionReply(p.questions, decision))
+		if reply != "" {
+			a.mu.Lock()
+			sid := a.sessionID
+			peer := a.peer
+			a.mu.Unlock()
+			if peer != nil && sid != "" && !peer.IsClosed() {
+				return a.startSessionPrompt(peer, sid, []map[string]any{{"type": "text", "text": reply}})
+			}
+		}
+		a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+		return nil
+	}
+
 	optID := decision.OptionID
 	if optID == "" {
 		optID = matchACPOption(p.options, decision.Action)
@@ -835,9 +866,6 @@ func (a *AgyAdapter) onRequest(id json.RawMessage, method string, params json.Ra
 	}
 
 	reqID := fmt.Sprintf("agy-%s", strings.Trim(string(id), "\""))
-	a.permMu.Lock()
-	a.pending[reqID] = agyPendingPerm{rpcID: id, options: req.Options}
-	a.permMu.Unlock()
 
 	opts := make([]core.InputOption, 0, len(req.Options))
 	for _, o := range req.Options {
@@ -872,6 +900,15 @@ func (a *AgyAdapter) onRequest(id json.RawMessage, method string, params json.Ra
 			}
 		}
 	}
+
+	a.permMu.Lock()
+	a.pending[reqID] = agyPendingPerm{
+		rpcID:      id,
+		options:    req.Options,
+		isQuestion: kind == core.InputKindQuestion,
+		questions:  questions,
+	}
+	a.permMu.Unlock()
 
 	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateNeedsInput})
 	a.emit(core.Event{
@@ -1080,6 +1117,8 @@ func (a *AgyAdapter) Close() error {
 	a.mu.Lock()
 	stdin := a.stdin
 	cmd := a.cmd
+	a.stdin = nil
+	a.cmd = nil
 	a.mu.Unlock()
 
 	if stdin != nil {

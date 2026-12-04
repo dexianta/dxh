@@ -26,6 +26,7 @@ var (
 	colorClaude   = lipgloss.AdaptiveColor{Light: "#C2410C", Dark: "#F4976C"}
 	colorPillBg   = lipgloss.AdaptiveColor{Light: "#E5E7EB", Dark: "#21262D"}
 	colorSelectBg = lipgloss.AdaptiveColor{Light: "#DBEAFE", Dark: "#212A36"}
+	colorUserBg   = lipgloss.AdaptiveColor{Light: "#D6E4FF", Dark: "#314159"}
 	colorCmd      = lipgloss.AdaptiveColor{Light: "#7C3AED", Dark: "#D2A8FF"}
 
 	styleBrand       = lipgloss.NewStyle().Bold(true).Foreground(colorCmd)
@@ -41,8 +42,10 @@ var (
 	styleLink           = lipgloss.NewStyle().Foreground(colorAccent).Underline(true)
 	styleLinkBold       = lipgloss.NewStyle().Bold(true).Foreground(colorAccent).Underline(true)
 	styleLinkHover      = lipgloss.NewStyle().Bold(true).Foreground(colorBright).Background(colorSelectBg).Underline(true)
-	styleUserBar        = lipgloss.NewStyle().Foreground(colorAccent)
-	styleUserLabel      = lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
+	styleUserBar           = lipgloss.NewStyle().Foreground(colorAccent)
+	styleUserLabel         = lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
+	styleUserPromptBg      = lipgloss.NewStyle().Foreground(colorBright).Background(colorUserBg)
+	styleUserPromptMutedBg = lipgloss.NewStyle().Foreground(colorText).Background(colorUserBg)
 	styleQuoteBar       = lipgloss.NewStyle().Foreground(colorDim)
 	styleThinking       = lipgloss.NewStyle().Italic(true).Foreground(colorDim)
 	styleSystem         = lipgloss.NewStyle().Italic(true).Foreground(colorMuted)
@@ -105,6 +108,8 @@ func rebuildStyles() {
 	styleLinkHover = lipgloss.NewStyle().Bold(true).Foreground(colorBright).Background(colorSelectBg).Underline(true)
 	styleUserBar = lipgloss.NewStyle().Foreground(colorAccent)
 	styleUserLabel = lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
+	styleUserPromptBg = lipgloss.NewStyle().Foreground(colorBright).Background(colorUserBg)
+	styleUserPromptMutedBg = lipgloss.NewStyle().Foreground(colorText).Background(colorUserBg)
 	styleQuoteBar = lipgloss.NewStyle().Foreground(colorDim)
 	styleThinking = lipgloss.NewStyle().Italic(true).Foreground(colorDim)
 	styleSystem = lipgloss.NewStyle().Italic(true).Foreground(colorMuted)

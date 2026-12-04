@@ -3247,16 +3247,19 @@ func TestTimelineFullTurnBracketScope(t *testing.T) {
 		}
 	}
 
-	// Turn 1: opens with ╭─ You, wraps prompt with ┃, wraps thought/tool/assistant with │, closes with ╰─.
+	// Turn 1: opens with ╭─ You, wraps prompt with uniform │ + dim background pill (no heavy ┃), wraps thought/tool/assistant with │, closes with ╰─.
+	if strings.Contains(joined, "┃") {
+		t.Fatalf("expected user prompt to use uniform │ rail + background tint instead of heavy ┃, got:\n%s", joined)
+	}
 	for _, want := range []string{
 		" ╭─ You",
-		" ┃  Can we draw a bracket around each turn?",
+		" │  Can we draw a bracket around each turn? ",
 		" │  ○ Thought",
 		" │  ● Explored 1 file (prose.go)",
 		" │  agy",
 		" │  Yes — wrapping the full turn",
 		" ╰─",
-		" ┃  let's do full turn",
+		" │  let's do full turn ",
 		" │  ● Edited 1 file (prose.go)",
 		" ╰· ✦ agy is working…",
 	} {
@@ -3265,9 +3268,18 @@ func TestTimelineFullTurnBracketScope(t *testing.T) {
 		}
 	}
 
+	// Every user prompt row spans the full viewport width edge-to-edge (col 0..width-1).
+	for i, pl := range plain {
+		if strings.Contains(pl, "Can we draw a bracket around each turn?") || strings.Contains(pl, "let's do full turn") {
+			if got := lipgloss.Width(raw[i]); got != 96 {
+				t.Fatalf("expected full-width (96) user prompt row, got width %d: %q", got, pl)
+			}
+		}
+	}
+
 	// Verify Turn 1 closes with ╰─ BEFORE Turn 2 opens, and Turn 2 ends with ╰· (no duplicate ╰─).
 	firstClose := strings.Index(joined, "\n ╰─\n")
-	secondUser := strings.Index(joined, " ┃  let's do full turn")
+	secondUser := strings.Index(joined, " │  let's do full turn ")
 	if firstClose < 0 || secondUser < 0 || firstClose >= secondUser {
 		t.Fatalf("expected Turn 1 ╰─ before Turn 2 user prompt, got:\n%s", joined)
 	}

@@ -1175,6 +1175,267 @@ for raw in sys.stdin:
 	}
 }
 
+func TestClaudeRespondOutsideTurnAndCloseDoesNotDeadlock(t *testing.T) {
+	// 1. Background subagent permission response after main turn ended must emit StateIdle, not StateRunning.
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+
+	cl := NewClaudeAdapter()
+	cl.mu.Lock()
+	cl.stdin = pw
+	cl.mu.Unlock()
+	cl.inTurn.Store(false)
+	cl.ctrlMu.Lock()
+	cl.pending["bg-req-1"] = claudePendingControl{requestID: "bg-req-1", toolName: "Bash"}
+	cl.ctrlMu.Unlock()
+
+	if err := cl.Respond(context.Background(), core.InputDecision{RequestID: "bg-req-1", Action: "allow_once"}); err != nil {
+		t.Fatalf("Respond: %v", err)
+	}
+	select {
+	case ev := <-cl.Events():
+		if ev.Type != core.EventStateChanged || ev.State != core.StateIdle {
+			t.Fatalf("expected StateIdle for permission response outside active turn, got %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for state event")
+	}
+	_ = cl.Close()
+
+	// 2. Close() must not deadlock when a writer is blocked on a full stdin pipe while holding writeMu.
+	rBlocked, wBlocked := io.Pipe()
+	defer rBlocked.Close()
+	cl2 := NewClaudeAdapter()
+	cl2.mu.Lock()
+	cl2.stdin = wBlocked
+	cl2.mu.Unlock()
+
+	writeStarted := make(chan struct{})
+	writeDone := make(chan error, 1)
+	go func() {
+		close(writeStarted)
+		writeDone <- cl2.writeJSON(map[string]any{"type": "user", "message": "blocks on unbuffered pipe"})
+	}()
+	<-writeStarted
+	time.Sleep(25 * time.Millisecond)
+
+	closeDone := make(chan struct{})
+	go func() {
+		_ = cl2.Close()
+		close(closeDone)
+	}()
+	select {
+	case <-closeDone:
+	case <-time.After(time.Second):
+		t.Fatal("ClaudeAdapter.Close deadlocked while stdin.Write held writeMu")
+	}
+	select {
+	case err := <-writeDone:
+		if err == nil {
+			t.Fatal("expected blocked writeJSON to fail after Close closed stdin")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked writeJSON did not unblock after Close")
+	}
+}
+
+func TestCodexFastTurnCompleteAndProxyFallbackExit(t *testing.T) {
+	// 1. Proxy fast-exit while fallbackAllowed==true must NOT finish the eventBus.
+	c := NewCodexAdapter()
+	defer c.Close()
+	c.mu.Lock()
+	c.launchGen = 1
+	c.cmd = &exec.Cmd{}
+	c.fallbackAllowed = true
+	c.mu.Unlock()
+
+	c.onExitGen(1, io.EOF)
+
+	c.emit(core.Event{Type: core.EventTextDelta, Text: "bus-still-open"})
+	select {
+	case ev, ok := <-c.Events():
+		if !ok || ev.Text != "bus-still-open" {
+			t.Fatalf("expected eventBus to remain open during proxy fallback, got ok=%v ev=%+v", ok, ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out reading from eventBus after proxy fast-exit")
+	}
+
+	// 2. turn/completed arriving before turn/start response returns must not leave adapter stuck Running.
+	mock := writeMockScript(t, "mock_codex_fast_complete.py", `
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":mid,"result":{"userAgent":"codex-mock"}})
+    elif method == "thread/start":
+        send({"jsonrpc":"2.0","id":mid,"result":{"thread":{"id":"thr-fast"}}})
+    elif method == "turn/start":
+        # Emit turn/completed BEFORE replying to turn/start to force the fast-fail race.
+        send({"jsonrpc":"2.0","method":"turn/completed","params":{
+            "threadId":"thr-fast",
+            "turn":{"id":"turn-fast-1","status":"failed","error":{"message":"usage limit"}}
+        }})
+        send({"jsonrpc":"2.0","id":mid,"result":{"turn":{"id":"turn-fast-1"}}})
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c2 := NewCodexAdapter()
+	defer c2.Close()
+	if _, err := c2.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := c2.Prompt(ctx, "fast fail"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	// Drain until TurnDone, then verify no trailing StateRunning arrives and activeTurnID is empty.
+	sawDone := false
+	lastState := core.TaskState("")
+	deadline := time.After(400 * time.Millisecond)
+	for {
+		select {
+		case ev := <-c2.Events():
+			if ev.Type == core.EventTurnDone {
+				sawDone = true
+			}
+			if ev.Type == core.EventStateChanged {
+				lastState = ev.State
+			}
+		case <-deadline:
+			if !sawDone {
+				t.Fatal("expected EventTurnDone")
+			}
+			if lastState == core.StateRunning {
+				t.Fatalf("fast-completed turn left adapter stuck in StateRunning")
+			}
+			c2.mu.Lock()
+			tid := c2.activeTurnID
+			c2.mu.Unlock()
+			if tid != "" {
+				t.Fatalf("expected activeTurnID cleared after fast complete, got %q", tid)
+			}
+			return
+		}
+	}
+}
+
+func TestAgyPermissionAskQuestionSendsValidOptionAndAnswer(t *testing.T) {
+	mock := writeMockScript(t, "mock_agy_perm_question.py", `
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1}})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"agy-pq-1"}})
+    elif method == "session/prompt":
+        txt = msg["params"]["prompt"][0]["text"]
+        if txt == "start":
+            send({"jsonrpc":"2.0","id":"pq-1","method":"session/request_permission","params":{
+                "sessionId":"agy-pq-1",
+                "toolCall":{
+                    "toolCallId":"tc-q1",
+                    "title":"ask_question",
+                    "kind":"ask_question",
+                    "rawInput":{"questions":[{"question":"Pick db?","options":["Postgres","SQLite"]}]}
+                },
+                "options":[
+                    {"optionId":"acp-allow-once","name":"Allow once","kind":"allow_once"},
+                    {"optionId":"acp-deny","name":"Deny","kind":"reject_once"}
+                ]
+            }})
+            perm_reply = json.loads(sys.stdin.readline())
+            chosen_opt = perm_reply["result"]["outcome"]["optionId"]
+            # Also read the follow-up answer prompt.
+            ans_msg = json.loads(sys.stdin.readline())
+            ans_txt = ans_msg["params"]["prompt"][0]["text"]
+            send({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}})
+            send({"jsonrpc":"2.0","method":"session/update","params":{
+                "sessionId":"agy-pq-1",
+                "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":f"opt={chosen_opt}|ans={ans_txt}"}}
+            }})
+            send({"jsonrpc":"2.0","id":ans_msg["id"],"result":{"stopReason":"end_turn"}})
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	a := NewAgyAdapter()
+	defer a.Close()
+	if _, err := a.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := a.Prompt(ctx, "start"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	var got strings.Builder
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timeout waiting for agy permission question flow, got=%q", got.String())
+		case ev := <-a.Events():
+			switch ev.Type {
+			case core.EventInputRequest:
+				if err := a.Respond(ctx, core.InputDecision{
+					RequestID: ev.InputReq.ID,
+					Action:    "answer",
+					Text:      "SQLite",
+				}); err != nil {
+					t.Fatalf("Respond: %v", err)
+				}
+			case core.EventTextDelta:
+				got.WriteString(ev.Text)
+			case core.EventTurnDone:
+				if got.String() != "opt=acp-allow-once|ans=SQLite" {
+					t.Fatalf("expected valid ACP optionId + answer delivered, got %q", got.String())
+				}
+				return
+			}
+		}
+	}
+}
+
+func TestParseClaudeBgSessionConflictAndForkArgs(t *testing.T) {
+	msg := "claude exited: Error: That session is running in the background (700abe16). Run `claude attach 700abe16` to open it, or `claude stop 700abe16` first to resume it here. Add --fork-session to branch off a copy instead."
+	bgID, ok := ParseClaudeBgSessionConflict(msg)
+	if !ok || bgID != "700abe16" {
+		t.Fatalf("expected bgID=700abe16, got (%q, %v)", bgID, ok)
+	}
+	if _, ok := ParseClaudeBgSessionConflict("running in the background (bad;id)"); ok {
+		t.Fatal("expected shell metacharacters in bgID to be rejected")
+	}
+	if _, ok := ParseClaudeBgSessionConflict("ordinary error"); ok {
+		t.Fatal("expected ordinary error not to match")
+	}
+
+	args := claudeLaunchArgs(StartOptions{ForkSession: true}, "sess-123", true)
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--resume sess-123 --fork-session") {
+		t.Fatalf("expected --resume sess-123 --fork-session in claudeLaunchArgs, got %q", joined)
+	}
+	startArgs := strings.Join(claudeLaunchArgs(StartOptions{ForkSession: true}, "sess-123", false), " ")
+	if strings.Contains(startArgs, "--fork-session") {
+		t.Fatalf("expected --fork-session omitted on non-resume start, got %q", startArgs)
+	}
+}
+
 func TestClaudeBackgroundTasksSubagentsAndAutonomousTurn(t *testing.T) {
 	// Replays the stream-json sequence real Claude Code emits for a background Bash task and
 	// a background subagent, including the turn Claude starts on its own afterwards.

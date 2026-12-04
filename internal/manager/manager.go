@@ -77,6 +77,13 @@ type queuedPrompt struct {
 	attachments []core.Attachment
 }
 
+type claudeBgConflict struct {
+	reqID       string
+	bgID        string
+	prompt      string
+	attachments []core.Attachment
+}
+
 type managedTask struct {
 	task            core.Task
 	runs            []core.Run
@@ -101,6 +108,9 @@ type managedTask struct {
 	bgTasks              []core.BgTaskInfo
 	queuedPrompts        []queuedPrompt
 	queuePaused          bool
+	lastSentPrompt       queuedPrompt
+	pendingBgConflict    *claudeBgConflict
+	forkNextResume       bool
 	draft                string
 	launching            bool
 	interruptingForQueue bool
@@ -137,6 +147,7 @@ type Manager struct {
 	statusPath     string
 	bridgeSockPath string
 	factory        AdapterFactory
+	stopClaudeBgFn func(ctx context.Context, bgID string) error
 	tasks          map[string]*managedTask
 	sessionMeta    map[string]core.SessionMeta
 	// killedNative maps "<harness>:<native_id>" of killed (archived) tasks to when they were
@@ -196,9 +207,10 @@ func New(st *store.Store, statusPath string) (*Manager, error) {
 	savedTheme, _ := st.GetSetting("theme")
 	m := &Manager{
 		store:         st,
-		statusPath:    statusPath,
-		factory:       adapter.New,
-		tasks:         make(map[string]*managedTask),
+		statusPath:     statusPath,
+		factory:        adapter.New,
+		stopClaudeBgFn: adapter.StopClaudeBackgroundSession,
+		tasks:          make(map[string]*managedTask),
 		sessionMeta:   meta,
 		parked:        parkedMap,
 		providerUsage: usageMap,
@@ -867,6 +879,14 @@ func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Har
 	defaultPerm := m.ProviderPermissions(harness).DefaultMode
 	if defaultPerm == "" {
 		defaultPerm = core.PermAuto
+	}
+	// Never widen permissions beyond a restricted parent session (e.g. bridge spawn from an "ask" task).
+	if parentTaskID != "" {
+		m.mu.RLock()
+		if parent, ok := m.tasks[parentTaskID]; ok && parent.task.PermissionMode == core.PermAsk {
+			defaultPerm = core.PermAsk
+		}
+		m.mu.RUnlock()
 	}
 	task := core.Task{
 		ID:             taskID,
@@ -2003,9 +2023,9 @@ func (m *Manager) SendQueuedNow(taskID string) error {
 	ad := mt.liveAdapter
 	running := mt.task.State == core.StateRunning
 
-	// If the adapter is currently launching (ad == nil), keep queue order intact rather
-	// than popping and rotating back into sendPromptInternal.
-	if mt.launching && ad == nil {
+	// If the adapter is currently launching (ad == nil), or waiting on a pending
+	// permission/question response, keep queue order intact until that clears.
+	if (mt.launching && ad == nil) || mt.pendingInput != nil {
 		m.mu.Unlock()
 		return nil
 	}
@@ -2266,15 +2286,22 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 		return ErrExternalSessionActive
 	}
 
-	// Queue follow-ups only when a LOCAL turn is actively running or starting up:
+	// Queue follow-ups when a LOCAL turn is actively running, starting up, or blocked
+	// on a pending permission prompt (sending a new prompt while a permission awaits
+	// y/a/n would wipe pendingInput in the UI while the harness stays blocked waiting):
 	// - While launching (ad == nil), queue for all harnesses to avoid duplicate subprocess spawns.
+	// - While a live permission request is pending, queue for all harnesses without clearing it.
 	// - While a live sequential-turn harness (agy ACP / claude stream-json) is running, queue
 	//   cleanly and flush on TurnDone (or on Enter / Ctrl+C).
 	// Never queue into a dormant / externalActive-only task (liveAdapter == nil && !launching),
 	// because there is no local pumpEvents loop to drain the queue.
-	if (mt.launching && mt.liveAdapter == nil) || (harnessQueuesMidTurn(mt.task.ActiveHarness) && mt.liveAdapter != nil && mt.task.State == core.StateRunning) {
+	if (mt.launching && mt.liveAdapter == nil) ||
+		(mt.liveAdapter != nil && mt.pendingInput != nil && mt.pendingInput.Kind == core.InputKindPermission) ||
+		(harnessQueuesMidTurn(mt.task.ActiveHarness) && mt.liveAdapter != nil && mt.task.State == core.StateRunning) {
 		mt.queuedPrompts = append(mt.queuedPrompts, queuedPrompt{text: text, attachments: attsCopy})
-		mt.lastActivity = fmt.Sprintf("Running · %d queued", len(mt.queuedPrompts))
+		if mt.pendingInput == nil {
+			mt.lastActivity = fmt.Sprintf("Running · %d queued", len(mt.queuedPrompts))
+		}
 		m.mu.Unlock()
 		m.notify(taskID, "event")
 		return nil
@@ -2306,6 +2333,11 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 	mt.dispatchingQueued = false
 	mt.dispatchingQueuedAt = time.Time{}
 	mt.queuePaused = false
+	mt.pendingBgConflict = nil
+	mt.forkNextResume = false
+	if mt.pendingInput != nil && mt.liveAdapter == nil {
+		mt.pendingInput = nil
+	}
 	if ad == nil {
 		mt.launching = true
 	}
@@ -2347,6 +2379,12 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 	if handoff != "" {
 		wirePrompt = handoff + "\n\n---\nUser request:\n" + text
 	}
+
+	m.mu.Lock()
+	if cur, ok := m.tasks[taskID]; ok {
+		cur.lastSentPrompt = queuedPrompt{text: wirePrompt, attachments: attsCopy}
+	}
+	m.mu.Unlock()
 
 	go m.dispatchPrompt(taskID, runID, harness, cwd, model, effort, nativeID, ad, wirePrompt, attsCopy)
 	return nil
@@ -2412,19 +2450,24 @@ func isMissingSessionError(err error) bool {
 }
 
 func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string, harness core.Harness, cwd, model, effort, nativeID string) (adapter.Adapter, string, error) {
-	m.mu.RLock()
+	m.mu.Lock()
 	factory := m.factory
 	bridgeSock := m.bridgeSockPath
 	perms := m.providerPermissionsLocked(harness)
 	taskName := ""
+	forkSession := false
 	var priorTimeline []TimelineItem
 	if mt, ok := m.tasks[taskID]; ok {
 		taskName = mt.task.Name
+		if mt.forkNextResume {
+			forkSession = true
+			mt.forkNextResume = false
+		}
 		if len(mt.timeline) > 0 {
 			priorTimeline = append([]TimelineItem(nil), mt.timeline...)
 		}
 	}
-	m.mu.RUnlock()
+	m.mu.Unlock()
 
 	env := []string{
 		"DXH_TASK_ID=" + taskID,
@@ -2433,7 +2476,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	if bridgeSock != "" {
 		env = append(env, "DXH_BRIDGE_SOCK="+bridgeSock)
 	}
-	opts := adapter.StartOptions{Cwd: cwd, Model: model, Effort: effort, Permissions: perms, Env: env}
+	opts := adapter.StartOptions{Cwd: cwd, Model: model, Effort: effort, Permissions: perms, Env: env, ForkSession: forkSession}
 
 	startFresh := func() (adapter.Adapter, string, error) {
 		var lastErr error
@@ -2652,6 +2695,7 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 
 func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adapter.Adapter) {
 	var textBuf strings.Builder
+	var detectedBgConflictID string
 
 	// Background state reported by this adapter dies with it.
 	defer func() {
@@ -2871,10 +2915,11 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
 			// In auto mode, auto-approve normal coding/read permissions seamlessly,
-			// while still pausing for clarifying questions AND (when the provider's
-			// side-effect guard is enabled) external/destructive side-effect tools.
+			// while still pausing for clarifying questions, explicit plan-exit approvals
+			// (e.g. Claude ExitPlanMode), AND (when the provider's side-effect guard is
+			// enabled) external/destructive side-effect tools.
 			guardOn := m.providerPermissionsLocked(mt.task.ActiveHarness).SideEffectGuard
-			if ev.InputReq != nil && ev.InputReq.Kind == core.InputKindPermission && mt.task.PermissionMode != core.PermAsk && (!guardOn || !isSideEffectRequest(ev.InputReq)) {
+			if ev.InputReq != nil && ev.InputReq.Kind == core.InputKindPermission && mt.task.PermissionMode != core.PermAsk && !isAlwaysPromptRequest(ev.InputReq) && (!guardOn || !isSideEffectRequest(ev.InputReq)) {
 				reqID := ev.InputReq.ID
 				label := ev.InputReq.Title
 				if ev.InputReq.Details != "" {
@@ -2947,6 +2992,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				mt.dispatchingQueued = true
 				mt.dispatchingQueuedAt = time.Now()
 				mt.runningSince = time.Now()
+				mt.lastSentPrompt = *nextQueued
 				mt.task.State = core.StateRunning
 				mt.lastActivity = "Thinking..."
 				mt.latestThought = ""
@@ -2955,12 +3001,23 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				mt.task.State = core.StateError
 				mt.runningSince = time.Time{}
 				mt.latestThought = ""
-				mt.timeline = append(mt.timeline, TimelineItem{
-					Kind:      "error",
-					Harness:   harness,
-					Text:      ev.Error,
-					Timestamp: ev.Timestamp,
-				})
+				if harness == core.HarnessClaude {
+					if bgID, ok := adapter.ParseClaudeBgSessionConflict(ev.Error); ok {
+						detectedBgConflictID = bgID
+					}
+				}
+				// Avoid duplicating an identical error already appended by EventError immediately prior.
+				isDupErr := len(mt.timeline) > 0 &&
+					mt.timeline[len(mt.timeline)-1].Kind == "error" &&
+					mt.timeline[len(mt.timeline)-1].Text == ev.Error
+				if !isDupErr {
+					mt.timeline = append(mt.timeline, TimelineItem{
+						Kind:      "error",
+						Harness:   harness,
+						Text:      ev.Error,
+						Timestamp: ev.Timestamp,
+					})
+				}
 				if len(mt.queuedPrompts) > 0 {
 					mt.queuePaused = true
 					mt.lastActivity = fmt.Sprintf("Error · %d queued (paused)", len(mt.queuedPrompts))
@@ -3053,6 +3110,11 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		case core.EventError:
 			if mt.interruptingForQueue {
 				break
+			}
+			if harness == core.HarnessClaude {
+				if bgID, ok := adapter.ParseClaudeBgSessionConflict(ev.Error); ok {
+					detectedBgConflictID = bgID
+				}
 			}
 			flushedChunk = takeTextChunk()
 			mt.streamTextIdx = -1
@@ -3149,9 +3211,30 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			q := mt.queuedPrompts[0]
 			nextQueuedAfterExit = &q
 			mt.queuedPrompts = mt.queuedPrompts[1:]
+		} else if detectedBgConflictID != "" && harness == core.HarnessClaude {
+			// Claude refused --resume because a background daemon still owns this session:
+			// offer an inline 1-key choice (stop & retry, fork & retry, or cancel).
+			req := buildClaudeBgConflictRequest(detectedBgConflictID)
+			mt.pendingBgConflict = &claudeBgConflict{
+				reqID:       req.ID,
+				bgID:        detectedBgConflictID,
+				prompt:      mt.lastSentPrompt.text,
+				attachments: append([]core.Attachment(nil), mt.lastSentPrompt.attachments...),
+			}
+			mt.pendingInput = req
+			mt.task.State = core.StateNeedsInput
+			mt.runningSince = time.Time{}
+			mt.task.AttentionNote = fmt.Sprintf("Claude session running in background (%s)", detectedBgConflictID)
+			mt.lastActivity = "Needs input · " + mt.task.AttentionNote
+			m.writeStatusFileLocked()
+			tCopy := mt.task
+			exitTaskToSave = &tCopy
 		}
 	}
 	m.mu.Unlock()
+	// Always close/reap the exited adapter so cmd.Wait() runs and pipes are released
+	// (prevents zombie processes when a harness exits naturally or crashes).
+	go func(old adapter.Adapter) { _ = old.Close() }(ad)
 	if exitTaskToSave != nil {
 		tCopy := *exitTaskToSave
 		m.enqueuePersist(func() {
@@ -3294,6 +3377,135 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 		return fmt.Errorf("task %q not found", taskID)
 	}
 	ad := mt.liveAdapter
+	if mt.pendingBgConflict != nil && mt.pendingInput != nil && (decision.RequestID == "" || decision.RequestID == mt.pendingBgConflict.reqID) {
+		conflict := mt.pendingBgConflict
+		mt.pendingBgConflict = nil
+		mt.pendingInput = nil
+		choice := resolveBgConflictChoice(decision)
+		now := time.Now()
+		harness := mt.task.ActiveHarness
+		runID := mt.task.ActiveRunID
+		cwd := mt.task.Cwd
+		model := mt.task.Model
+		effort := mt.task.Effort
+		nativeID := mt.nativeID
+		stopFn := m.stopClaudeBgFn
+		if stopFn == nil {
+			stopFn = adapter.StopClaudeBackgroundSession
+		}
+
+		switch choice {
+		case "stop_and_retry":
+			mt.task.State = core.StateRunning
+			mt.task.AttentionNote = ""
+			mt.task.UpdatedAt = now
+			mt.lastLocalTurnAt = now
+			mt.runningSince = now
+			mt.launching = true
+			mt.lastActivity = "Stopping background session " + conflict.bgID + "…"
+			m.writeStatusFileLocked()
+			tCopy := mt.task
+			m.mu.Unlock()
+
+			m.enqueuePersist(func() {
+				_ = m.store.UpdateTask(tCopy)
+			})
+			m.notify(taskID, "state")
+
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				err := stopFn(ctx, conflict.bgID)
+				cancel()
+				if err != nil {
+					m.recordAdapterError(taskID, runID, harness, err.Error())
+					return
+				}
+				noteNow := time.Now()
+				note := fmt.Sprintf("Stopped background Claude session (%s) — resuming here.", conflict.bgID)
+				noteEv := core.Event{
+					TaskID:    taskID,
+					RunID:     runID,
+					Harness:   harness,
+					Type:      core.EventSystemNote,
+					Text:      note,
+					Timestamp: noteNow,
+				}
+				m.mu.Lock()
+				if cur, ok := m.tasks[taskID]; ok && cur.task.ActiveRunID == runID {
+					cur.streamTextIdx = -1
+					cur.streamThinkIdx = -1
+					cur.timeline = append(cur.timeline, TimelineItem{
+						Kind:      "system",
+						Harness:   harness,
+						Text:      note,
+						Timestamp: noteNow,
+					})
+					cur.lastActivity = "Resuming Claude session…"
+				}
+				m.mu.Unlock()
+				m.enqueuePersist(func() {
+					_, _ = m.store.AppendEvent(noteEv)
+				})
+				m.notify(taskID, "event")
+				m.dispatchPrompt(taskID, runID, harness, cwd, model, effort, nativeID, nil, conflict.prompt, conflict.attachments)
+			}()
+			return nil
+
+		case "fork_and_retry":
+			note := fmt.Sprintf("Forking Claude session from %s (--fork-session) — background session left running.", conflict.bgID)
+			noteEv := core.Event{
+				TaskID:    taskID,
+				RunID:     runID,
+				Harness:   harness,
+				Type:      core.EventSystemNote,
+				Text:      note,
+				Timestamp: now,
+			}
+			mt.forkNextResume = true
+			mt.task.State = core.StateRunning
+			mt.task.AttentionNote = ""
+			mt.task.UpdatedAt = now
+			mt.lastLocalTurnAt = now
+			mt.runningSince = now
+			mt.launching = true
+			mt.lastActivity = "Forking Claude session…"
+			mt.streamTextIdx = -1
+			mt.streamThinkIdx = -1
+			mt.timeline = append(mt.timeline, TimelineItem{
+				Kind:      "system",
+				Harness:   harness,
+				Text:      note,
+				Timestamp: now,
+			})
+			m.writeStatusFileLocked()
+			tCopy := mt.task
+			m.mu.Unlock()
+
+			m.enqueuePersist(func() {
+				_ = m.store.UpdateTask(tCopy)
+				_, _ = m.store.AppendEvent(noteEv)
+			})
+			m.notify(taskID, "event")
+			go m.dispatchPrompt(taskID, runID, harness, cwd, model, effort, nativeID, nil, conflict.prompt, conflict.attachments)
+			return nil
+
+		default: // cancel
+			mt.task.State = core.StateIdle
+			mt.task.AttentionNote = ""
+			mt.task.UpdatedAt = now
+			mt.runningSince = time.Time{}
+			mt.lastActivity = "Idle"
+			m.writeStatusFileLocked()
+			tCopy := mt.task
+			m.mu.Unlock()
+
+			m.enqueuePersist(func() {
+				_ = m.store.UpdateTask(tCopy)
+			})
+			m.notify(taskID, "state")
+			return nil
+		}
+	}
 	if ad == nil || mt.pendingInput == nil {
 		m.mu.Unlock()
 		return errors.New("no pending input request for task")
@@ -3413,6 +3625,22 @@ func (m *Manager) CancelTurn(taskID string) error {
 	mt.pendingPark = nil
 
 	if ad == nil {
+		if mt.pendingBgConflict != nil {
+			mt.pendingBgConflict = nil
+			mt.pendingInput = nil
+			mt.task.State = core.StateIdle
+			mt.task.AttentionNote = ""
+			mt.runningSince = time.Time{}
+			mt.lastActivity = "Idle"
+			m.writeStatusFileLocked()
+			tCopy := mt.task
+			m.mu.Unlock()
+			m.enqueuePersist(func() {
+				_ = m.store.UpdateTask(tCopy)
+			})
+			m.notify(taskID, "state")
+			return nil
+		}
 		if mt.externalActive && !mt.launching {
 			mt.externalActive = false
 			mt.interruptingForQueue = false
@@ -4436,6 +4664,79 @@ func truncateLine(s string, max int) string {
 		return s
 	}
 	return s[:max-1] + "…"
+}
+
+func buildClaudeBgConflictRequest(bgID string) *core.InputRequest {
+	opts := []core.InputOption{
+		{
+			ID:          "stop_and_retry",
+			Label:       fmt.Sprintf("Take over here (claude stop %s & retry)", bgID),
+			Description: "stops background daemon wrapper; conversation history is preserved",
+			Kind:        "choice",
+		},
+		{
+			ID:          "fork_and_retry",
+			Label:       "Fork a copy (--fork-session & retry)",
+			Description: "leaves background agent running untouched and branches here",
+			Kind:        "choice",
+		},
+		{
+			ID:          "cancel",
+			Label:       "Cancel",
+			Description: "leave background session running (Ctrl+O / claude attach to view)",
+			Kind:        "choice",
+		},
+	}
+	qText := fmt.Sprintf("Session %s is running in Claude's background daemon. How should dxh proceed?", bgID)
+	return &core.InputRequest{
+		ID:      "claude-bg-" + bgID,
+		Kind:    core.InputKindQuestion,
+		Title:   "Background Claude session conflict",
+		Details: qText,
+		Options: opts,
+		Questions: []core.InputQuestion{{
+			ID:        "bg_conflict",
+			Header:    "Background Claude session",
+			Question:  qText,
+			Options:   opts,
+			AllowText: false,
+		}},
+		AllowTxt: false,
+	}
+}
+
+func resolveBgConflictChoice(decision core.InputDecision) string {
+	if decision.Action == "cancel" || decision.Action == "deny" {
+		return "cancel"
+	}
+	candidates := []string{decision.OptionID, decision.Text}
+	if decision.Answers != nil {
+		for _, v := range decision.Answers {
+			candidates = append(candidates, v)
+		}
+	}
+	for _, c := range candidates {
+		low := strings.ToLower(strings.TrimSpace(c))
+		switch {
+		case low == "stop_and_retry" || strings.Contains(low, "take over") || strings.Contains(low, "claude stop"):
+			return "stop_and_retry"
+		case low == "fork_and_retry" || strings.Contains(low, "fork"):
+			return "fork_and_retry"
+		case low == "cancel":
+			return "cancel"
+		}
+	}
+	return "cancel"
+}
+
+// isAlwaysPromptRequest identifies interactive approval gates (like Claude's ExitPlanMode)
+// that must always pause for explicit user confirmation even in auto mode with guard off.
+func isAlwaysPromptRequest(req *core.InputRequest) bool {
+	if req == nil {
+		return false
+	}
+	hay := strings.ToLower(req.Title + " " + req.Details)
+	return strings.Contains(hay, "exitplanmode") || strings.Contains(hay, "approve plan")
 }
 
 // defaultSideEffectKeywords lists external/destructive actions that always pause for approval

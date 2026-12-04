@@ -25,14 +25,16 @@ type codexPendingReq struct {
 
 // CodexAdapter drives `codex app-server --listen stdio://` over v2 JSON-RPC.
 type CodexAdapter struct {
-	mu           sync.Mutex
-	cmd          *exec.Cmd
-	stdin        io.WriteCloser
-	peer         *rpcPeer
-	launchGen    uint64
-	stderrBuf    *ringBuffer
-	threadID     string
-	activeTurnID string
+	mu              sync.Mutex
+	cmd             *exec.Cmd
+	stdin           io.WriteCloser
+	peer            *rpcPeer
+	launchGen       uint64
+	fallbackAllowed bool
+	stderrBuf       *ringBuffer
+	threadID        string
+	activeTurnID    string
+	completedTurns  map[string]struct{}
 	model        string
 	effort       string
 	background   codexBackground
@@ -76,9 +78,15 @@ func (c *CodexAdapter) launch(ctx context.Context, opts StartOptions) error {
 	// Prefer reusing Codex's shared background app-server daemon via `app-server proxy`
 	// so native `codex` and `dxh` share one backend process and serialize writes safely.
 	if !customBin {
+		c.mu.Lock()
+		c.fallbackAllowed = true
+		c.mu.Unlock()
 		proxyCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 		err := c.launchArgs(proxyCtx, bin, []string{"app-server", "proxy"}, opts)
 		cancel()
+		c.mu.Lock()
+		c.fallbackAllowed = false
+		c.mu.Unlock()
 		if err == nil {
 			return nil
 		}
@@ -366,12 +374,19 @@ func (c *CodexAdapter) PromptMultimodal(ctx context.Context, text string, attach
 	if err := peer.Call(ctx, "turn/start", params, &res); err != nil {
 		return fmt.Errorf("codex turn/start: %w", err)
 	}
+	alreadyCompleted := false
+	c.mu.Lock()
 	if res.Turn.ID != "" {
-		c.mu.Lock()
-		c.activeTurnID = res.Turn.ID
-		c.mu.Unlock()
+		if _, done := c.completedTurns[res.Turn.ID]; done {
+			alreadyCompleted = true
+		} else {
+			c.activeTurnID = res.Turn.ID
+		}
 	}
-	c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+	c.mu.Unlock()
+	if !alreadyCompleted {
+		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+	}
 	return nil
 }
 
@@ -544,6 +559,12 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 			return
 		}
 		c.promoteCodexCommandsLocked(p.Turn.ID)
+		if p.Turn.ID != "" {
+			if c.completedTurns == nil || len(c.completedTurns) >= 64 {
+				c.completedTurns = make(map[string]struct{})
+			}
+			c.completedTurns[p.Turn.ID] = struct{}{}
+		}
 		c.activeTurnID = ""
 		c.mu.Unlock()
 
@@ -818,7 +839,7 @@ func (c *CodexAdapter) onExit(err error) {
 
 func (c *CodexAdapter) onExitGen(gen uint64, err error) {
 	c.mu.Lock()
-	if gen != c.launchGen || c.cmd == nil {
+	if gen != c.launchGen || c.cmd == nil || c.fallbackAllowed {
 		c.mu.Unlock()
 		// Expected exit during proxy->standalone fallback or explicit Close().
 		return
@@ -858,8 +879,11 @@ func (c *CodexAdapter) closeEvents() {
 func (c *CodexAdapter) Close() error {
 	c.closing.Store(true)
 	c.mu.Lock()
+	c.launchGen++
 	stdin := c.stdin
 	cmd := c.cmd
+	c.stdin = nil
+	c.cmd = nil
 	c.mu.Unlock()
 
 	if stdin != nil {

@@ -210,7 +210,7 @@ func (s *Server) handleSpawnSession(w http.ResponseWriter, r *http.Request) {
 	)
 	if req.ParentSession != "" {
 		if parent, found := s.mgr.FindTaskByNameOrID(req.ParentSession); found {
-			task, err = s.mgr.SpawnParallelWithOptions(parent.ID, req.Name, h, req.Model, req.Effort)
+			task, err = s.mgr.SpawnParallelInDir(parent.ID, req.Name, h, req.Cwd, req.Model, req.Effort)
 		} else {
 			task, err = s.mgr.CreateTaskWithOptions(req.Name, h, req.Cwd, req.Model, req.Effort)
 		}
@@ -262,7 +262,9 @@ func ServeMCPStdio(r io.Reader, w io.Writer, sockPath string) error {
 				return (&net.Dialer{}).DialContext(ctx, "unix", sockPath)
 			},
 		},
-		Timeout: 130 * time.Second,
+		// Match bridge server's 10m send/spawn wait timeout (+ margin) so long waits
+		// never fail prematurely on the MCP client and trigger duplicate retries.
+		Timeout: 11 * time.Minute,
 	}
 	return serveMCPWithClient(r, w, client)
 }

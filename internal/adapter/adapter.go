@@ -22,6 +22,7 @@ type StartOptions struct {
 	Env         []string                 // optional extra KEY=VALUE pairs appended to subprocess environment
 	BinaryPath  string                   // optional override; defaults to standard PATH lookup
 	RawLog      io.Writer                // optional wire logger for raw stdin/stdout JSON lines
+	ForkSession bool                     // when resuming (e.g. Claude --fork-session), branch a new native session ID
 }
 
 // Adapter is the minimal 6-method contract every harness backend implements.

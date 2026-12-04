@@ -108,6 +108,9 @@ func claudeLaunchArgs(opts StartOptions, sessionID string, resume bool) []string
 	}
 	if resume {
 		args = append(args, "--resume", sessionID)
+		if opts.ForkSession {
+			args = append(args, "--fork-session")
+		}
 	} else if sessionID != "" {
 		args = append(args, "--session-id", sessionID)
 	}
@@ -343,7 +346,13 @@ func (c *ClaudeAdapter) Respond(ctx context.Context, decision core.InputDecision
 			"response":   respBody,
 		},
 	})
-	c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+	// Only transition back to Running if a main turn is actually active; background
+	// subagents can request permissions after the parent turn has ended.
+	if c.inTurn.Load() {
+		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+	} else {
+		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateIdle})
+	}
 	return err
 }
 
@@ -603,7 +612,9 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 			Details: summarizeRawJSON(req.Input),
 			Options: defaultPermOptions(),
 		}
-		if req.ToolName == "AskUserQuestion" {
+		if req.ToolName == "ExitPlanMode" {
+			ir.Title = "Approve plan (ExitPlanMode)"
+		} else if req.ToolName == "AskUserQuestion" {
 			qs := parseClaudeQuestions(req.Input)
 			ir.Kind = core.InputKindQuestion
 			ir.Title = "Agent question"
@@ -769,22 +780,69 @@ func (c *ClaudeAdapter) closeEvents() {
 
 func (c *ClaudeAdapter) Close() error {
 	c.closing.Store(true)
-	c.writeMu.Lock()
+	// Close stdin without waiting for writeMu so a blocked stdin.Write unblocks
+	// immediately instead of deadlocking Close().
 	c.mu.Lock()
 	stdin := c.stdin
 	cmd := c.cmd
 	c.stdin = nil
+	c.cmd = nil
 	c.mu.Unlock()
+
 	if stdin != nil {
 		_ = stdin.Close()
 	}
-	c.writeMu.Unlock()
-
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	}
 	c.closeEvents()
+	return nil
+}
+
+// ParseClaudeBgSessionConflict detects Claude Code's error when resuming a session
+// currently owned by a background daemon ("That session is running in the background (<id>)")
+// and returns the validated background session ID.
+func ParseClaudeBgSessionConflict(msg string) (string, bool) {
+	const marker = "running in the background ("
+	idx := strings.Index(strings.ToLower(msg), marker)
+	if idx < 0 {
+		return "", false
+	}
+	rest := msg[idx+len(marker):]
+	closeIdx := strings.IndexByte(rest, ')')
+	if closeIdx <= 0 || closeIdx > 64 {
+		return "", false
+	}
+	id := strings.TrimSpace(rest[:closeIdx])
+	if len(id) < 4 {
+		return "", false
+	}
+	for i := 0; i < len(id); i++ {
+		ch := id[i]
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
+			return "", false
+		}
+	}
+	return id, true
+}
+
+// StopClaudeBackgroundSession stops a Claude Code background daemon session (preserving its
+// conversation history) so dxh can cleanly resume it.
+func StopClaudeBackgroundSession(ctx context.Context, bgID string) error {
+	bgID = strings.TrimSpace(bgID)
+	if bgID == "" {
+		return errors.New("empty background session id")
+	}
+	cmd := exec.CommandContext(ctx, resolveBinary("claude"), "stop", bgID)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("claude stop %s: %w (%s)", bgID, err, msg)
+		}
+		return fmt.Errorf("claude stop %s: %w", bgID, err)
+	}
 	return nil
 }
 

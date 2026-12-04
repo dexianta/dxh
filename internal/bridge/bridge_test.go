@@ -207,3 +207,45 @@ func TestBridgeClientAndEnvInjection(t *testing.T) {
 		t.Fatalf("unexpected ReadSession response: %+v", readResp)
 	}
 }
+
+func TestBridgeSpawnWithParentHonorsExplicitCwdAndInheritsAsk(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	parentDir := t.TempDir()
+	customDir := t.TempDir()
+	parent, err := mgr.CreateTask("ask-parent", core.HarnessAgy, parentDir)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if err := mgr.SetPermissionMode(parent.ID, core.PermAsk); err != nil {
+		t.Fatalf("SetPermissionMode: %v", err)
+	}
+
+	cli := NewClientWithHTTP(&http.Client{Transport: handlerRoundTripper{h: NewHandler(mgr)}})
+
+	spawned, err := cli.SpawnSession(context.Background(), SpawnRequest{
+		Name:          "custom-cwd-child",
+		Harness:       "codex",
+		ParentSession: parent.ID,
+		Cwd:           customDir,
+	})
+	if err != nil {
+		t.Fatalf("SpawnSession: %v", err)
+	}
+	if spawned.Cwd != customDir {
+		t.Fatalf("expected explicit --cwd %q honored with parent_session, got %q", customDir, spawned.Cwd)
+	}
+	snap, ok := mgr.Snapshot(spawned.ID)
+	if !ok || snap.Task.PermissionMode != core.PermAsk {
+		t.Fatalf("expected child spawned from PermAsk parent to inherit PermAsk, got ok=%v mode=%q", ok, snap.Task.PermissionMode)
+	}
+}

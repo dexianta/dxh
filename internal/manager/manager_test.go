@@ -2369,3 +2369,431 @@ func TestSetTaskModelEffortIsSessionSpecificAndPreservesXHigh(t *testing.T) {
 		t.Fatalf("expected sess-b unchanged at gemini-4-neon·low, got (%q, %q)", bm, ef)
 	}
 }
+
+func TestPromptWhilePermissionPendingQueuesWithoutOrphaning(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatalf("New manager: %v", err)
+	}
+	defer mgr.Close()
+
+	var mu sync.Mutex
+	var delivered []string
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return newFakeAdapter(h, func(f *fakeAdapter, text string) {
+			mu.Lock()
+			delivered = append(delivered, text)
+			n := len(delivered)
+			mu.Unlock()
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			if n == 1 {
+				f.events <- core.Event{
+					Type: core.EventInputRequest,
+					InputReq: &core.InputRequest{
+						ID:      "perm-1",
+						Kind:    core.InputKindPermission,
+						Title:   "Allow Bash",
+						Details: "rm -rf /tmp/demo",
+					},
+				}
+				return
+			}
+			f.events <- core.Event{Type: core.EventTextDelta, Text: "done:" + text}
+			f.events <- core.Event{Type: core.EventTurnDone}
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+		}, func(f *fakeAdapter, dec core.InputDecision) {
+			f.events <- core.Event{Type: core.EventTextDelta, Text: "approved"}
+			f.events <- core.Event{Type: core.EventTurnDone}
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+		}), nil
+	})
+
+	task, err := mgr.CreateTask("perm-queue", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if err := mgr.SetPermissionMode(task.ID, core.PermAsk); err != nil {
+		t.Fatalf("SetPermissionMode: %v", err)
+	}
+	if err := mgr.SendPrompt(task.ID, "first turn"); err != nil {
+		t.Fatalf("SendPrompt 1: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, ok := mgr.Snapshot(task.ID)
+		return ok && s.Task.State == core.StateNeedsInput && s.PendingInput != nil
+	})
+
+	// Typing a new message while permission is pending must queue it AND preserve PendingInput.
+	if err := mgr.SendPrompt(task.ID, "queued while waiting perm"); err != nil {
+		t.Fatalf("SendPrompt 2: %v", err)
+	}
+	// SendQueuedNow while permission is still pending must be a safe no-op.
+	if err := mgr.SendQueuedNow(task.ID); err != nil {
+		t.Fatalf("SendQueuedNow: %v", err)
+	}
+	snap, _ := mgr.Snapshot(task.ID)
+	if snap.PendingInput == nil || snap.Task.State != core.StateNeedsInput {
+		t.Fatalf("expected PendingInput preserved while queueing prompt, got state=%s pending=%v", snap.Task.State, snap.PendingInput)
+	}
+	if len(snap.QueuedPrompts) != 1 || snap.QueuedPrompts[0] != "queued while waiting perm" {
+		t.Fatalf("expected prompt queued while waiting permission, got %+v", snap.QueuedPrompts)
+	}
+
+	// Approving the permission completes Turn 1 and drains the queued Turn 2 cleanly.
+	if err := mgr.RespondInput(task.ID, core.InputDecision{RequestID: "perm-1", Action: "allow_once"}); err != nil {
+		t.Fatalf("RespondInput: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, ok := mgr.Snapshot(task.ID)
+		return ok && s.Task.State == core.StateIdle && len(s.QueuedPrompts) == 0 && s.LastAssistant == "done:queued while waiting perm"
+	})
+}
+
+func TestClaudeExitPlanModeNeverAutoApproved(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatalf("New manager: %v", err)
+	}
+	defer mgr.Close()
+
+	// Even with PermAuto AND SideEffectGuard=false, ExitPlanMode must pause for explicit approval.
+	if _, err := mgr.SetProviderPermissions(core.ProviderPermissions{
+		Harness:         core.HarnessClaude,
+		DefaultMode:     core.PermAuto,
+		SideEffectGuard: false,
+	}); err != nil {
+		t.Fatalf("SetProviderPermissions: %v", err)
+	}
+
+	responded := false
+	var mu sync.Mutex
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return newFakeAdapter(h, func(f *fakeAdapter, _ string) {
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			f.events <- core.Event{
+				Type: core.EventInputRequest,
+				InputReq: &core.InputRequest{
+					ID:    "plan-exit-1",
+					Kind:  core.InputKindPermission,
+					Title: "Approve plan (ExitPlanMode)",
+				},
+			}
+		}, func(f *fakeAdapter, _ core.InputDecision) {
+			mu.Lock()
+			responded = true
+			mu.Unlock()
+		}), nil
+	})
+
+	task, err := mgr.CreateTask("plan-guard", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if err := mgr.SendPrompt(task.ID, "make a plan"); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, ok := mgr.Snapshot(task.ID)
+		return ok && s.Task.State == core.StateNeedsInput && s.PendingInput != nil
+	})
+	time.Sleep(40 * time.Millisecond)
+	mu.Lock()
+	autoApproved := responded
+	mu.Unlock()
+	if autoApproved {
+		t.Fatal("ExitPlanMode must never be auto-approved in PermAuto mode")
+	}
+}
+
+type closeTrackingAdapter struct {
+	*fakeAdapter
+	closeCount int
+	closeMu    sync.Mutex
+}
+
+func (c *closeTrackingAdapter) Close() error {
+	c.closeMu.Lock()
+	c.closeCount++
+	c.closeMu.Unlock()
+	return c.fakeAdapter.Close()
+}
+
+func TestNaturalAdapterExitClosesAdapterToReapProcess(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatalf("New manager: %v", err)
+	}
+	defer mgr.Close()
+
+	var tracked *closeTrackingAdapter
+	var mu sync.Mutex
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		fa := newFakeAdapter(h, func(f *fakeAdapter, _ string) {
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			// Simulate natural process EOF closing Events() without caller calling Close().
+			go func() {
+				f.mu.Lock()
+				if !f.closed {
+					f.closed = true
+					f.mu.Unlock()
+					f.cbWg.Wait()
+					close(f.events)
+					return
+				}
+				f.mu.Unlock()
+			}()
+		}, nil)
+		ct := &closeTrackingAdapter{fakeAdapter: fa}
+		mu.Lock()
+		tracked = ct
+		mu.Unlock()
+		return ct, nil
+	})
+
+	task, err := mgr.CreateTask("reap-exit", core.HarnessCodex, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if err := mgr.SendPrompt(task.ID, "exit naturally"); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		mu.Lock()
+		ct := tracked
+		mu.Unlock()
+		if ct == nil {
+			return false
+		}
+		ct.closeMu.Lock()
+		n := ct.closeCount
+		ct.closeMu.Unlock()
+		return n >= 1
+	})
+}
+
+func TestSpawnedChildInheritsAskPermissionFromParent(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatalf("New manager: %v", err)
+	}
+	defer mgr.Close()
+
+	parent, err := mgr.CreateTask("restricted-parent", core.HarnessAgy, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if err := mgr.SetPermissionMode(parent.ID, core.PermAsk); err != nil {
+		t.Fatalf("SetPermissionMode: %v", err)
+	}
+
+	child, err := mgr.SpawnParallelInDir(parent.ID, "child-worker", core.HarnessCodex, "", "", "")
+	if err != nil {
+		t.Fatalf("SpawnParallelInDir: %v", err)
+	}
+	if child.PermissionMode != core.PermAsk {
+		t.Fatalf("expected child of PermAsk parent to inherit PermAsk, got %q", child.PermissionMode)
+	}
+}
+
+type forkInspectAdapter struct {
+	*fakeAdapter
+	onResume func(opts adapter.StartOptions)
+}
+
+func (f *forkInspectAdapter) Resume(ctx context.Context, sid string, opts adapter.StartOptions) error {
+	if f.onResume != nil {
+		f.onResume(opts)
+	}
+	return f.fakeAdapter.Resume(ctx, sid, opts)
+}
+
+func TestClaudeBackgroundConflictStopForkCancelAndErrorDedup(t *testing.T) {
+	const bgErr = "claude exited: Error: That session is running in the background (700abe16). Run `claude attach 700abe16` to open it, or `claude stop 700abe16` first to resume it here. Add --fork-session to branch off a copy instead."
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatalf("New manager: %v", err)
+	}
+	defer mgr.Close()
+
+	var mu sync.Mutex
+	var stoppedIDs []string
+	var sawFork bool
+	failNext := true
+	mgr.stopClaudeBgFn = func(ctx context.Context, bgID string) error {
+		mu.Lock()
+		stoppedIDs = append(stoppedIDs, bgID)
+		failNext = false
+		mu.Unlock()
+		return nil
+	}
+
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		var forkUsed bool
+		fa := newFakeAdapter(h, func(f *fakeAdapter, text string) {
+			mu.Lock()
+			shouldFail := failNext && !forkUsed
+			mu.Unlock()
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			if shouldFail {
+				f.events <- core.Event{Type: core.EventError, Error: bgErr}
+				f.events <- core.Event{Type: core.EventTurnDone, Error: bgErr}
+				f.events <- core.Event{Type: core.EventStateChanged, State: core.StateError}
+				go func() { _ = f.Close() }()
+				return
+			}
+			f.events <- core.Event{Type: core.EventTextDelta, Text: "ok:" + text}
+			f.events <- core.Event{Type: core.EventTurnDone}
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+		}, nil)
+		return &forkInspectAdapter{
+			fakeAdapter: fa,
+			onResume: func(opts adapter.StartOptions) {
+				if opts.ForkSession {
+					forkUsed = true
+					mu.Lock()
+					sawFork = true
+					mu.Unlock()
+				}
+			},
+		}, nil
+	})
+
+	// 1. Trigger conflict -> verify error is deduplicated (appears once) and 3-option prompt opens.
+	task1, err := mgr.CreateTask("bg-stop", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask 1: %v", err)
+	}
+	mgr.mu.Lock()
+	mgr.tasks[task1.ID].nativeID = "700abe16-full-uuid"
+	mgr.mu.Unlock()
+
+	if err := mgr.SendPrompt(task1.ID, "check semantic model"); err != nil {
+		t.Fatalf("SendPrompt 1: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, ok := mgr.Snapshot(task1.ID)
+		return ok && s.Task.State == core.StateNeedsInput && s.PendingInput != nil && len(s.PendingInput.Options) == 3
+	})
+
+	snap1, _ := mgr.Snapshot(task1.ID)
+	errRows := 0
+	for _, it := range snap1.Timeline {
+		if it.Kind == "error" && strings.Contains(it.Text, "700abe16") {
+			errRows++
+		}
+	}
+	if errRows != 1 {
+		t.Fatalf("expected duplicate error lines deduplicated to 1, got %d", errRows)
+	}
+
+	// Pick Option 1 (stop_and_retry): stops 700abe16 and retries prompt cleanly.
+	if err := mgr.RespondInput(task1.ID, core.InputDecision{
+		RequestID: snap1.PendingInput.ID,
+		Action:    "answer",
+		OptionID:  "stop_and_retry",
+	}); err != nil {
+		t.Fatalf("RespondInput stop_and_retry: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, ok := mgr.Snapshot(task1.ID)
+		return ok && s.Task.State == core.StateIdle && s.LastAssistant == "ok:check semantic model"
+	})
+	mu.Lock()
+	gotStopped := append([]string(nil), stoppedIDs...)
+	mu.Unlock()
+	if len(gotStopped) != 1 || gotStopped[0] != "700abe16" {
+		t.Fatalf("expected stopClaudeBgFn called with 700abe16, got %+v", gotStopped)
+	}
+
+	// 2. Pick Option 2 (fork_and_retry): passes ForkSession=true without calling stop.
+	mu.Lock()
+	failNext = true
+	mu.Unlock()
+	task2, err := mgr.CreateTask("bg-fork", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask 2: %v", err)
+	}
+	mgr.mu.Lock()
+	mgr.tasks[task2.ID].nativeID = "700abe16-full-uuid"
+	mgr.mu.Unlock()
+	if err := mgr.SendPrompt(task2.ID, "fork question"); err != nil {
+		t.Fatalf("SendPrompt 2: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, ok := mgr.Snapshot(task2.ID)
+		return ok && s.Task.State == core.StateNeedsInput && s.PendingInput != nil
+	})
+	snap2, _ := mgr.Snapshot(task2.ID)
+	if err := mgr.RespondInput(task2.ID, core.InputDecision{
+		RequestID: snap2.PendingInput.ID,
+		Action:    "answer",
+		OptionID:  "fork_and_retry",
+	}); err != nil {
+		t.Fatalf("RespondInput fork_and_retry: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, ok := mgr.Snapshot(task2.ID)
+		return ok && s.Task.State == core.StateIdle && s.LastAssistant == "ok:fork question"
+	})
+	mu.Lock()
+	didFork := sawFork
+	stopCount := len(stoppedIDs)
+	mu.Unlock()
+	if !didFork || stopCount != 1 {
+		t.Fatalf("expected fork_and_retry to set ForkSession=true without stopping bg session, didFork=%v stopCount=%d", didFork, stopCount)
+	}
+
+	// 3. Pick Option 3 (cancel): clears PendingInput and returns cleanly to Idle.
+	task3, err := mgr.CreateTask("bg-cancel", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask 3: %v", err)
+	}
+	mgr.mu.Lock()
+	mgr.tasks[task3.ID].nativeID = "700abe16-full-uuid"
+	mgr.mu.Unlock()
+	if err := mgr.SendPrompt(task3.ID, "cancel me"); err != nil {
+		t.Fatalf("SendPrompt 3: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, ok := mgr.Snapshot(task3.ID)
+		return ok && s.Task.State == core.StateNeedsInput && s.PendingInput != nil
+	})
+	snap3, _ := mgr.Snapshot(task3.ID)
+	if err := mgr.RespondInput(task3.ID, core.InputDecision{
+		RequestID: snap3.PendingInput.ID,
+		Action:    "answer",
+		OptionID:  "cancel",
+	}); err != nil {
+		t.Fatalf("RespondInput cancel: %v", err)
+	}
+	s3, _ := mgr.Snapshot(task3.ID)
+	if s3.Task.State != core.StateIdle || s3.PendingInput != nil {
+		t.Fatalf("expected cancel to clear PendingInput and return Idle, got state=%s pending=%v", s3.Task.State, s3.PendingInput)
+	}
+}

@@ -13,7 +13,7 @@ Run and supervise multiple coding agents across projects from one calm terminal 
 ## Highlights
 
 - **One Session Catalog for all 3 harnesses**: Auto-discovers existing `agy`, `claude`, and `codex` sessions, groups them by project folder tabs (with stable pinned tabs and live type-to-filter), and shows a zero-token live Peek pane.
-- **Prose-first Chat View**: Grouped tool bursts (`● Explored` / `● Edited`), clickable OSC 8 file/URL hyperlinks, inline Question & Permission drawers, top-right floating Sessions & Notes panel, and one-key `Ctrl+O` native CLI escape hatch.
+- **Prose-first Chat View**: Full-turn left bracket rails (`╭─ You` → dim-shaded question block → `│` → `╰─`, highlighted in blue while active), grouped tool bursts (`● Explored` / `● Edited`), fast cached timeline scrolling, clickable OSC 8 file/URL hyperlinks, git `(branch@shortHash*)` status footer, live subagent & background-task tracking across `agy`/`claude`/`codex`, inline Question & Permission drawers, top-right floating Sessions & Notes panel (with a left-side review card for long notes/briefs), and one-key `Ctrl+O` native CLI escape hatch.
 - **Resilient Turn & Queue Loop**: Lossless event bus, mid-turn prompt queueing (`Enter` to interrupt & send now, press again to force-restart a hung turn), transparent dead-pipe reconnect with session resume, and a background watchdog across all 3 harnesses.
 - **Zero-Interruption Productivity**:
   - **`/btw`** — ask an ephemeral side question mid-turn without polluting chat history.
@@ -50,9 +50,9 @@ This detects your OS/architecture (`darwin`/`linux`, `arm64`/`amd64`), downloads
 You can also pin a version or pick a custom install directory:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.1.13 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.1.15 --dir /usr/local/bin
 # or via environment variables:
-DXH_VERSION=v0.1.13 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
+DXH_VERSION=v0.1.15 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
 ```
 
 Make sure `~/.local/bin` is in your `PATH` (or pass `--dir /usr/local/bin`).

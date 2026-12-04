@@ -2,7 +2,33 @@
 
 This reference supplements [SKILL.md](../SKILL.md) with deeper behavior details for answering user questions about `dxh`.
 
-## 1. Ephemeral `/btw` Side Questions
+## 0. Installing `dxh`
+
+Quick install for macOS & Linux (`arm64` / `amd64`, SHA-256 verified against `checksums.txt`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
+```
+
+Optional version pin or custom install directory:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.1.14 --dir /usr/local/bin
+# or via environment variables:
+DXH_VERSION=v0.1.14 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
+```
+
+## 1. Chat Timeline, Turn Brackets & Footer Status
+
+- **Full-Turn Left Bracket Rail**: Each user turn is visually grouped by a left-margin rail so you can scan multi-turn exchanges at a glance:
+  - `╭─ You · <relative> (<HH:MM>)` opens the turn and highlights your question on a subtle dim background block (`colorPillBg`, themed per palette) inside the rail.
+  - `│` runs uniformly down the left margin connecting your prompt, thoughts, grouped tool bursts (`● Explored` / `● Edited`), step checklists, system/error notes, and the assistant reply.
+  - **Active vs. Completed**: The rail stays accented blue (`╭─` → `│` → `╰· ✦ <harness> is working…`) while the turn is running or waiting on your input, then settles to a calm gray (`╭─` → `│` → `╰─`) once finished.
+- **Chat Footer**: Displays the session name, shortened working directory, git `(branch@shortHash*)` (7-char commit SHA with `*` when dirty, or `(HEAD@shortHash*)` when detached), active harness, elapsed timer, permission mode, explicit model/effort, and context usage meter.
+- **Background Tasks & Subagents**: Active subagents, background terminals, timers, and crons across `agy`, `claude`, and `codex` appear directly below the composer and in Catalog/Peek, and automatically protect running work from accidental `/switch` or `/update` reloads.
+- **Smooth Scrolling**: Timeline and Markdown rendering use a two-tier render cache so mouse-wheel and `PgUp`/`PgDn` scrolling stay instant even on long sessions; leaked SGR mouse escape fragments are automatically guarded from entering the composer.
+
+## 2. Ephemeral `/btw` Side Questions
 
 `/btw <question>` lets you ask a quick side question about your current session across **`agy`**, **`codex`**, and **`claude`** without polluting the main conversation or interrupting an in-flight turn:
 
@@ -18,7 +44,7 @@ This reference supplements [SKILL.md](../SKILL.md) with deeper behavior details 
   - `/btw close` or `Esc`: dismiss the purple `◈ /btw` card without leaving Chat view.
   - `Ctrl+↑`/`Ctrl+↓` or mouse wheel over the `/btw` card: scroll long answers.
 
-## 2. Folder Tabs, Pinning, and Type-to-Filter
+## 3. Folder Tabs, Pinning, and Type-to-Filter
 
 In the Session Catalog, project folders appear along the top bar:
 
@@ -27,7 +53,7 @@ In the Session Catalog, project folders appear along the top bar:
 - **Archive / Restore a folder**: Press `-` while focused on the folder bar (archives the selected tab), or `H` / `-` in the session list (archives the selected session's folder). The folder's tab leaves the top bar and its sessions leave **All**, moving into a quiet `⊘ Archived` tab placed after Notes (grouped by folder, no badges). Sessions waiting on your input (`▲`) from an archived folder still show in **All**. In the `⊘ Archived` tab, press `H` on a session to restore its folder (pin state is kept). Stored in `session_meta` as `folder:<cwd>` with `archived_at`.
 - **Type-to-Filter**: Focus the folder bar (`←`, `t`, or `↑` at the top of the list) and start typing any characters. Matches rank by **label prefix → label substring → path substring → fuzzy subsequence** (e.g., `as` → `api-server`, `dx` → `dxh`). Use `←`/`→` to cycle within matches, `Enter`/`↓` to jump into sessions, and `Esc` to clear the filter.
 
-## 3. Permissions, Sandbox & Side-Effect Guard
+## 4. Permissions, Sandbox & Side-Effect Guard
 
 Use `/permission` (or `Ctrl+Y` for quick `auto`/`ask` toggle):
 
@@ -35,7 +61,7 @@ Use `/permission` (or `Ctrl+Y` for quick `auto`/`ask` toggle):
 - **Ask mode (`ask`)**: Prompts `[y] Allow once / [a] Allow always / [n] Deny` before every tool call.
 - Per-provider permission/sandbox defaults can be tuned in `/permission`.
 
-## 4. Draft Mode & Persistent Session Drafts
+## 5. Draft Mode & Persistent Session Drafts
 
 When you want to compose and hold a thought for a specific session without queuing or auto-sending it:
 
@@ -44,7 +70,7 @@ When you want to compose and hold a thought for a specific session without queui
 - **Per-session isolation**: Switching sessions automatically preserves each session's in-progress composer text and draft state separately. Sessions with a saved draft show an amber `✎ Draft:` preview in both the Catalog and the top-right floating Sessions panel.
 - **Review & Send**: Click the `✎ Draft:` bar, run `/draft` (or `/draft edit`), or press `Backspace` on an empty composer to load the draft back for review/editing; press `Alt+S` (on empty composer) or `/draft send` to send it; press `Ctrl+X` or `/draft clear` to discard it.
 
-## 5. Queued Prompts, Mid-Turn Control & Auto-Recovery
+## 6. Queued Prompts, Mid-Turn Control & Auto-Recovery
 
 When an agent is mid-turn on sequential-turn harnesses (`agy` over ACP v1 and `claude` over stream-json; `codex` steers natively via `turn/steer`):
 
@@ -54,26 +80,27 @@ When an agent is mid-turn on sequential-turn harnesses (`agy` over ACP v1 and `c
 - Press `Ctrl+X` to cancel queued messages one at a time (most recent first, after clearing any attached images; clears a saved draft once the queue is empty).
 - **Transparent dead-pipe reconnect**: Across `agy`, `claude`, and `codex`, if a warm idle subprocess pipe dies between turns, `dxh` closes it, resumes the same native session ID, and retries delivery automatically.
 
-## 6. Native CLI Escape Hatch (`Ctrl+O` / `/native`)
+## 7. Native CLI Escape Hatch (`Ctrl+O` / `/native`)
 
 Press `Ctrl+O` (or run `/native`) from Chat or Catalog to temporarily detach `dxh`'s adapter and drop straight into the native `agy`, `codex`, or `claude` interactive CLI for the exact same session:
 
 - `dxh` cleanly cancels/detaches the live adapter before handing over the terminal.
 - When you exit the native CLI, `dxh` automatically restores terminal mouse tracking (`EnableMouseAllMotion`) and syncs any new turns from the native transcript store back into `dxh`.
 
-## 7. Parked Briefs (`/park`) & Quick Notes (`/note`)
+## 8. Parked Briefs (`/park`) & Quick Notes (`/note`)
 
 - **`/park <topic>`**: When idle, asks the agent to summarize the current thread into a self-contained Markdown brief (stored in `~/.dxh/dxh.db` and browsable via `dxh parked` or the `❖ Notes & Parked` tab / `Alt+P`). When busy or empty, creates a quick parked item immediately without interrupting.
 - **`/note <text>`**: Instantly saves a folder-linked note (visible in the top-right floating panel's Parked & Notes section and in Catalog).
+- **Left-Side Review Card**: Focusing a long note or parked brief in the top-right floating panel automatically opens a clean left-side floating review card showing the full untruncated content; short single-line items stay compact.
 - **Picking up**: Selecting a parked item lets you inject its brief into your active chat or delegate it to a new agent session.
 
-## 8. Links, Images, and Copy/Find
+## 9. Links, Images, and Copy/Find
 
 - **Clickable links**: Markdown links (`[file.go](file:///...)`, `https://...`, image paths) emit OSC 8 hyperlinks. Hovering highlights the link and switches the terminal pointer to a hand cursor (OSC 22 with tmux DCS passthrough when `$TMUX` is set); single-clicking opens the target.
 - **Images**: Press `Ctrl+V` to paste a screenshot from clipboard (macOS `pngpaste`/`osascript`, Linux `wl-paste`/`xclip`) or drag-and-drop an image file path into the composer.
 - **Copy & Find**: `/copy` copies the last assistant reply, `/copy code` copies the last fenced code block, `/copy 2` copies code block `#2`; `/find <query>` highlights and jumps between matches in the conversation.
 
-## 9. Cross-Harness Delegation Patterns
+## 10. Cross-Harness Delegation Patterns
 
 1. **Synchronous second opinion**:
    ```bash
@@ -92,13 +119,13 @@ Press `Ctrl+O` (or run `/native`) from Chat or Catalog to temporarily detach `dx
    dxh send tests-a "Also cover empty input edge cases."
    ```
 
-## 10. Self-Updating & In-Place Reload (`/update` & `/reload`)
+## 11. Self-Updating & In-Place Reload (`/update` & `/reload`)
 
 - **Inside the TUI**: Run `/update` to check GitHub Releases (`dexianta/dxh`), verify SHA-256 checksums, atomically replace the running binary, refresh non-symlink skill copies, and immediately reload `dxh` in-place (`syscall.Exec`) — reopening your active chat session with a confirmation toast.
 - **Subcommands**: `/update check` checks without installing; `/update v0.2.0` pins a tag; `/update force` forces reinstall & immediate reload; `/reload` (or `/update reload`) restarts `dxh` in-place.
-- **Active-session safety**: If any session (or child subagent/background task) is actively running when `/update` finishes, `dxh` installs the new binary on disk without interrupting the running turn and prompts you to run `/reload` when idle (or `/reload force` to restart immediately).
+- **Active-session safety & pending reload indicator**: If any session (or child subagent/background task) is actively running when `/update` finishes, `dxh` installs the new binary on disk without interrupting the running turn and shows `→ vX.Y.Z · /reload` next to the version in the header until you run `/reload` (or `/reload force`). A running `dxh` also notices external binary replacements (e.g. `dxh update` in another terminal or a local rebuild) and displays the same indicator.
 
-## 11. Installing / Updating the `dxh` Skill
+## 12. Installing / Updating the `dxh` Skill
 
 The skill is bundled directly inside the `dxh` binary:
 
@@ -109,7 +136,7 @@ dxh skill path                     # Show installation status across harness ski
 dxh skill show                     # Print bundled SKILL.md
 ```
 
-## 12. Troubleshooting
+## 13. Troubleshooting
 
 - **`cannot reach running dxh bridge`**: The `dxh` TUI isn't currently running, so `~/.dxh/bridge.sock` isn't listening. Start `dxh` first.
 - **`operation not permitted` on `~/.dxh/bridge.sock`**: The harness shell sandbox blocks Unix sockets outside the workspace. Re-run outside the sandbox or register `dxh mcp` as an MCP server.

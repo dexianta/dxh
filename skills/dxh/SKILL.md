@@ -16,8 +16,9 @@ For deeper subsystem details (permissions & side-effect guard, `/park` & `/note`
 
 ## 1. Quick Orientation
 
-- **Startup (`dxh`)**: Opens the unified **Session Catalog** (`◈ DXH`) auto-scanning local `agy`, `codex`, and `claude` sessions, grouped by project folder tabs on top and live peek on the right.
-- **Chat View**: Clean prose timeline with grouped tool bursts (`● Explored` / `● Edited`), relative timestamps (`10 minutes ago`), clickable OSC 8 links (with hand pointer cursor on hover), inline bottom Question Drawer, ephemeral `/btw` drawer, and top-right floating Sessions & Notes panel.
+- **Startup (`dxh`)**: Opens the unified **Session Catalog** (`◈ DXH`) auto-scanning local `agy`, `codex`, and `claude` sessions, grouped by project folder tabs on top (with pinning, archiving into `⊘ Archived`, and live type-to-filter) and a zero-token live Peek pane on the right.
+- **Chat View**: Clean prose timeline with full-turn left bracket rails (`╭─ You` → dim-shaded question block → `│` thoughts, tools, steps, and reply → `╰─` when done, or accented blue `│` / `╰·` while running), grouped tool bursts (`● Explored` / `● Edited`), relative + local-clock timestamps (`10 minutes ago (13:50)`), clickable OSC 8 links (with hand pointer cursor on hover), git `(branch@shortHash*)` status in the footer, live subagent/background-task indicators below the composer, inline bottom Question/Permission drawers, ephemeral `/btw` drawer, and top-right floating Sessions & Notes panel (with an automatic left-side review card for long notes/briefs and a rotating `✦ Tip` card below).
+- **Install**: `curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh` (macOS & Linux, SHA-256 verified; supports `--version` and `--dir`).
 - **Local State**:
   - `~/.dxh/dxh.db` — SQLite store for tasks, normalized events, parked briefs, notes, and pinned sessions/folders.
   - `~/.dxh/bridge.sock` (or `$DXH_BRIDGE_SOCK`) — local Unix socket bridge running while the `dxh` TUI is open.
@@ -66,9 +67,9 @@ Type `/` at the start of the composer to filter and autocomplete:
 ### Session Catalog
 - **`↑`/`↓`** (or `j`/`k`) move selection · **`Enter`** open session · **`v`** toggle live Peek pane · **`/`** search sessions across all folders · **`g`** cycle grouping (`inbox` / `folder` / `provider`) · **`0`–`3`** filter harness (`0` All, `1` agy, `2` codex, `3` claude).
 - **Top Folder Bar**: press **`Esc`**, **`←`**, **`t`**, or **`↑`** at top of list to focus the folder bar:
-  - **`←`/`→`** or **`Tab`/`Shift+Tab`** cycle folders · **type any letters** to live-filter folders (prefix, substring, and fuzzy match) · **`*`** pin/unpin folder (`★`, fixed leftmost order so tabs never jump) · **`0`** All · **`Enter`/`↓`** drop into sessions · **`Esc`** clear filter.
-  - From anywhere in Catalog: **`Shift+P`** pins/unpins the active folder tab, or **right-click** any folder tab.
-- **Inbox triage**: **`Space`** mark seen · **`*`** (or `b`) pin/unpin session (`★`) · **`n`** new session · **`f`** parallel child · **`r`** rename · **`s`** switch harness · **`p`** toggle permissions · **`x`/`d`** kill managed session · **`Ctrl+O`** open in native CLI · **`Ctrl+R`** rescan · **`Alt+P`** jump to Notes & Parked · **`T`** switch theme · **`?`** shortcuts overlay.
+  - **`←`/`→`** or **`Tab`/`Shift+Tab`** cycle folders · **type any letters** to live-filter folders (prefix, substring, and fuzzy match) · **`*`** pin/unpin folder (`★`, fixed leftmost order so tabs never jump) · **`-`** archive folder to `⊘ Archived` · **`0`** All · **`Enter`/`↓`** drop into sessions · **`Esc`** clear filter.
+  - From anywhere in Catalog: **`Shift+P`** pins/unpins the active folder tab, or **right-click** any folder tab; **`H`** or **`-`** archives the selected session's folder (`H` inside `⊘ Archived` restores it).
+- **Inbox triage**: **`Space`** mark seen · **`*`** (or `b`) pin/unpin session (`★`) · **`H`/`-`** archive/restore folder · **`n`** new session · **`f`** parallel child · **`r`** rename · **`s`** switch harness · **`p`** toggle permissions · **`x`/`d`** kill managed session (stays excluded from rescans) · **`Ctrl+O`** open in native CLI · **`Ctrl+R`** rescan · **`Alt+P`** jump to Notes & Parked · **`T`** switch theme · **`?`** shortcuts overlay.
 
 ### Chat View
 - **Navigation**: **`←`** (empty composer) or **`Esc`** return to Catalog · **`→`** (empty composer) focus top-right floating Sessions & Notes (`Tab` switches sections, `q` hides) · **`Ctrl+\`** toggle floating panel · **`Alt+↑`/`Alt+↓`** (or `Alt+1..9`) switch sessions · **`Ctrl+A`** / **`Alt+A`** jump to next session needing attention.
