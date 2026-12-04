@@ -27,16 +27,27 @@ func renderTimelineAt(snap manager.TaskSnapshot, width int, showFullThinking, ex
 	})
 }
 
+func prefixTurnRail(line string, railStyle lipgloss.Style) string {
+	if line == "" {
+		return " " + railStyle.Render("│")
+	}
+	if strings.HasPrefix(line, "  ") {
+		return " " + railStyle.Render("│") + "  " + line[2:]
+	}
+	return " " + railStyle.Render("│") + "  " + line
+}
+
 func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD func(body string, width int, cacheable bool) []string) []string {
 	if width < 20 {
 		width = 20
 	}
-	proseWidth := width - 4
-	if proseWidth > 96 {
-		proseWidth = 96
+	// Reserve 4 columns for the left turn-scope bracket (" │  ") + 2 columns right breathing room.
+	proseWidth := width - 6
+	if proseWidth > 94 {
+		proseWidth = 94
 	}
-	if proseWidth < 16 {
-		proseWidth = 16
+	if proseWidth < 12 {
+		proseWidth = 12
 	}
 
 	items := snap.Timeline
@@ -58,6 +69,30 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 	isChecklistActive := isWorking || snap.Task.State == core.StateNeedsInput
 	lastIdx := len(items) - 1
 
+	// Locate the latest non-empty user message so an active in-flight turn can use the
+	// accent rail while all completed earlier turns stay calm in styleDivider.
+	lastUserIdx := -1
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Kind == "user" && discover.CleanUserPrompt(items[i].Text) != "" {
+			lastUserIdx = i
+			break
+		}
+	}
+
+	inTurn := false
+	turnClosed := false
+	turnRailStyle := styleDivider
+
+	appendScoped := func(rawLines ...string) {
+		for _, ln := range rawLines {
+			if inTurn {
+				lines = append(lines, prefixTurnRail(ln, turnRailStyle))
+			} else {
+				lines = append(lines, ln)
+			}
+		}
+	}
+
 	for idx := 0; idx < len(items); idx++ {
 		item := items[idx]
 		isLast := idx == lastIdx
@@ -68,14 +103,24 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 			if userText == "" {
 				continue
 			}
+			if inTurn && !turnClosed {
+				lines = append(lines, " "+turnRailStyle.Render("╰─"))
+			}
 			lines = append(lines, "")
-			userHeader := appendHeaderTimestamp("  "+styleUserBar.Render("┃")+" "+styleUserLabel.Render("You"), item.Timestamp, now, proseWidth+2)
+			inTurn = true
+			turnClosed = false
+			if isChecklistActive && idx == lastUserIdx {
+				turnRailStyle = styleUserBar
+			} else {
+				turnRailStyle = styleDivider
+			}
+			userHeader := appendHeaderTimestamp(" "+styleUserBar.Render("╭─")+" "+styleUserLabel.Render("You"), item.Timestamp, now, proseWidth+4)
 			lines = append(lines, userHeader)
-			for _, ln := range wrapPlain(userText, proseWidth-2) {
+			for _, ln := range wrapPlain(userText, proseWidth) {
 				if strings.HasPrefix(ln, "▸ 📎") || strings.HasPrefix(ln, "[Image #") {
-					lines = append(lines, "  "+styleUserBar.Render("┃")+" "+styleMuted.Render(ln))
+					lines = append(lines, " "+styleUserBar.Render("┃")+"  "+styleMuted.Render(ln))
 				} else {
-					lines = append(lines, "  "+styleUserBar.Render("┃")+" "+styleText.Render(ln))
+					lines = append(lines, " "+styleUserBar.Render("┃")+"  "+styleText.Render(ln))
 				}
 			}
 
@@ -89,26 +134,26 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 			if len(rendered) == 0 {
 				continue
 			}
-			lines = append(lines, "")
+			appendScoped("")
 			label := string(item.Harness)
 			if label == "" {
 				label = "assistant"
 			}
 			assistantHeader := appendHeaderTimestamp("  "+harnessStyle(item.Harness).Render(label), item.Timestamp, now, proseWidth+2)
-			lines = append(lines, assistantHeader)
+			appendScoped(assistantHeader)
 			if isStreamingLast {
-				lines = append(lines, rendered[:len(rendered)-1]...)
-				lines = append(lines, rendered[len(rendered)-1]+styleStreamCur.Render("▍"))
+				appendScoped(rendered[:len(rendered)-1]...)
+				appendScoped(rendered[len(rendered)-1] + styleStreamCur.Render("▍"))
 			} else {
-				lines = append(lines, rendered...)
+				appendScoped(rendered...)
 			}
 
 		case "thinking":
 			if showFullThinking {
-				lines = append(lines, "")
-				lines = append(lines, "  "+styleThinking.Render("Thought"))
-				for _, ln := range wrapPlain(item.Text, proseWidth-2) {
-					lines = append(lines, "  "+styleQuoteBar.Render("│")+" "+styleThinking.Render(ln))
+				appendScoped("")
+				appendScoped("  " + styleThinking.Render("Thought"))
+				for _, ln := range wrapPlain(item.Text, max(10, proseWidth-2)) {
+					appendScoped("  " + styleQuoteBar.Render("│") + " " + styleThinking.Render(ln))
 				}
 			} else {
 				// Skip consecutive intermediate thinking snippets; only show when followed by assistant text or at start of a tool burst.
@@ -119,14 +164,18 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 				if snippet == "" {
 					continue
 				}
-				maxSnip := max(14, proseWidth-14)
-				snippet = truncateDisplay(snippet, maxSnip)
-				lines = append(lines, "  "+styleDim.Render("○ Thought (")+styleThinking.Render(snippet)+styleDim.Render(")"))
+				maxSnip := proseWidth - 12
+				if maxSnip >= 4 {
+					snippet = truncateDisplay(snippet, maxSnip)
+					appendScoped("  " + styleDim.Render("○ Thought (") + styleThinking.Render(snippet) + styleDim.Render(")"))
+				} else {
+					appendScoped("  " + styleDim.Render("○ Thought"))
+				}
 			}
 
 		case "tool":
 			if expandTools {
-				lines = append(lines, renderSingleToolRow(item.Tool, proseWidth, spinnerChar))
+				appendScoped(renderSingleToolRow(item.Tool, proseWidth, spinnerChar))
 				continue
 			}
 			// Coalesce consecutive tools (and any interleaved thinking rows within a tool burst)
@@ -141,19 +190,19 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 					burst = append(burst, items[k].Tool)
 				}
 			}
-			lines = append(lines, renderGroupedTools(burst, proseWidth, spinnerChar)...)
+			appendScoped(renderGroupedTools(burst, proseWidth, spinnerChar)...)
 			idx = end
 
 		case "system":
-			lines = append(lines, "")
+			appendScoped("")
 			for _, ln := range wrapPlain("· "+item.Text, proseWidth) {
-				lines = append(lines, "  "+styleSystem.Render(ln))
+				appendScoped("  " + styleSystem.Render(ln))
 			}
 
 		case "error":
-			lines = append(lines, "")
+			appendScoped("")
 			for _, ln := range wrapPlain("✗ "+item.Text, proseWidth) {
-				lines = append(lines, "  "+styleError.Render(ln))
+				appendScoped("  " + styleError.Render(ln))
 			}
 		}
 	}
@@ -164,26 +213,36 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 		elapsed = formatElapsed(snap.RunningSince, now)
 	}
 	if len(snap.Steps) > 0 && shouldShowChecklist(snap.Steps, isChecklistActive) {
-		lines = append(lines, renderStepChecklist(snap.Steps, snap.LatestThought, isWorking, elapsed, proseWidth, spinnerChar)...)
+		appendScoped(renderStepChecklist(snap.Steps, snap.LatestThought, isWorking, elapsed, proseWidth, spinnerChar)...)
 	} else if turnStreaming {
 		lastAssistantVisible := len(items) > 0 && items[lastIdx].Kind == "assistant" && trimAssistantText(items[lastIdx].Text) != ""
 		if !lastAssistantVisible {
-			lines = append(lines, "")
+			appendScoped("")
 			elapsedSuffix := ""
 			if elapsed != "" {
 				elapsedSuffix = " " + styleRunBadge.Render(elapsed)
 			}
 			thoughtHint := ""
 			if snap.LatestThought != "" {
-				thoughtHint = " · " + truncateDisplay(strings.Join(strings.Fields(snap.LatestThought), " "), max(16, proseWidth-24-lipgloss.Width(elapsedSuffix)))
+				thoughtHint = " · " + truncateDisplay(strings.Join(strings.Fields(snap.LatestThought), " "), max(14, proseWidth-24-lipgloss.Width(elapsedSuffix)))
 			}
-			lines = append(lines, fmt.Sprintf("  %s %s%s%s",
+			workBody := fmt.Sprintf("%s %s%s%s",
 				styleRunBadge.Render(spinnerChar),
 				styleThinking.Render(fmt.Sprintf("%s is working…", snap.Task.ActiveHarness)),
 				elapsedSuffix,
 				styleThinking.Render(thoughtHint),
-			))
+			)
+			if inTurn {
+				lines = append(lines, " "+turnRailStyle.Render("╰·")+" "+workBody)
+				turnClosed = true
+			} else {
+				lines = append(lines, "  "+workBody)
+			}
 		}
+	}
+
+	if inTurn && !turnClosed && !isChecklistActive {
+		lines = append(lines, " "+turnRailStyle.Render("╰─"))
 	}
 
 	lines = append(lines, "")
@@ -565,12 +624,17 @@ func renderGroupedTools(tools []*manager.ToolEntry, proseWidth int, spinnerChar 
 			}
 			summary = " (" + listStr + ")"
 		}
-		maxSum := max(10, proseWidth-len(verb)-16)
+		countStr := fmt.Sprintf("%d %s", count, noun)
+		maxSum := proseWidth - 2 - len(verb) - 1 - len(countStr)
+		sumRendered := ""
+		if summary != "" && maxSum >= 4 {
+			sumRendered = styleDim.Render(truncateDisplay(summary, maxSum))
+		}
 		line := fmt.Sprintf("  %s %s %s%s",
 			dot,
 			styleBold.Render(verb),
-			styleMuted.Render(fmt.Sprintf("%d %s", count, noun)),
-			styleDim.Render(truncateDisplay(summary, maxSum)),
+			styleMuted.Render(countStr),
+			sumRendered,
 		)
 		out = append(out, line)
 		i = j - 1

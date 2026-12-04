@@ -39,31 +39,28 @@ For building from source, you also need **Go 1.25+**.
 
 ## Installation
 
-### Option 1: Download a Prebuilt Binary (macOS & Linux)
-
-Download the latest archive for your OS/architecture from [GitHub Releases](https://github.com/dexianta/dxh/releases):
+### Option 1: Quick Install (macOS & Linux)
 
 ```bash
-# Example: macOS Apple Silicon (replace VERSION and ARCH as needed)
-VERSION=0.1.0
-OS=darwin        # darwin or linux
-ARCH=arm64       # arm64 or amd64
-
-curl -fsSL "https://github.com/dexianta/dxh/releases/download/v${VERSION}/dxh_${VERSION}_${OS}_${ARCH}.tar.gz" \
-  | tar -xz -C /tmp
-
-mkdir -p ~/.local/bin
-mv /tmp/dxh ~/.local/bin/dxh
-chmod +x ~/.local/bin/dxh
-dxh version
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
 ```
 
-Make sure `~/.local/bin` is in your `PATH` (or install to `/usr/local/bin/dxh`).
+This detects your OS/architecture (`darwin`/`linux`, `arm64`/`amd64`), downloads the latest [GitHub Release](https://github.com/dexianta/dxh/releases), verifies its SHA-256 checksum, and installs `dxh` to `~/.local/bin/dxh`.
+
+You can also pin a version or pick a custom install directory:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.1.13 --dir /usr/local/bin
+# or via environment variables:
+DXH_VERSION=v0.1.13 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
+```
+
+Make sure `~/.local/bin` is in your `PATH` (or pass `--dir /usr/local/bin`).
 
 ### Option 2: `go install`
 
 ```bash
-go install github.com/dexianta/dxh/cmd/dxh@v0.1.0
+go install github.com/dexianta/dxh/cmd/dxh@latest
 ```
 
 ### Option 3: Build from Source

@@ -3203,3 +3203,137 @@ func TestLongNoteLeftReviewCard(t *testing.T) {
 		}
 	}
 }
+
+func TestTimelineFullTurnBracketScope(t *testing.T) {
+	now := time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)
+
+	snap := manager.TaskSnapshot{
+		Task: core.Task{
+			ID:            "t-bracket",
+			Name:          "turn brackets",
+			ActiveHarness: core.HarnessAgy,
+			State:         core.StateRunning,
+		},
+		RunningSince: now.Add(-12 * time.Second),
+		LatestThought: "checking layout widths",
+		Timeline: []manager.TimelineItem{
+			{Kind: "system", Text: "Session started", Timestamp: now.Add(-15 * time.Minute)},
+			{Kind: "user", Harness: core.HarnessAgy, Text: "Can we draw a bracket around each turn?", Timestamp: now.Add(-10 * time.Minute)},
+			{Kind: "thinking", Text: "Inspecting internal/tui/prose.go", Timestamp: now.Add(-9 * time.Minute)},
+			{Kind: "tool", Tool: &manager.ToolEntry{Name: "read_file", Info: "internal/tui/prose.go", Status: core.ToolCompleted}},
+			{Kind: "assistant", Harness: core.HarnessAgy, Text: "Yes — wrapping the full turn in a left rail makes each exchange easy to scan.", Timestamp: now.Add(-8 * time.Minute)},
+			{Kind: "user", Harness: core.HarnessAgy, Text: "let's do full turn", Timestamp: now.Add(-15 * time.Second)},
+			{Kind: "tool", Tool: &manager.ToolEntry{Name: "edit_file", Info: "internal/tui/prose.go", Status: core.ToolCompleted}},
+		},
+	}
+
+	raw := renderTimelineAt(snap, 96, false, false, "✦", now)
+	plain := make([]string, len(raw))
+	for i, ln := range raw {
+		plain[i] = stripANSI(ln)
+	}
+	joined := strings.Join(plain, "\n")
+
+	if os.Getenv("DXH_DUMP_FRAMES") != "" {
+		t.Logf("\n=== FULL-TURN BRACKET (IN-FLIGHT) ===\n%s\n", joined)
+	}
+
+	// Pre-user system note must NOT have a turn rail.
+	for _, ln := range plain {
+		if strings.Contains(ln, "Session started") {
+			if strings.HasPrefix(ln, " │") {
+				t.Fatalf("expected pre-user system line without turn rail, got %q", ln)
+			}
+		}
+	}
+
+	// Turn 1: opens with ╭─ You, wraps prompt with ┃, wraps thought/tool/assistant with │, closes with ╰─.
+	for _, want := range []string{
+		" ╭─ You",
+		" ┃  Can we draw a bracket around each turn?",
+		" │  ○ Thought",
+		" │  ● Explored 1 file (prose.go)",
+		" │  agy",
+		" │  Yes — wrapping the full turn",
+		" ╰─",
+		" ┃  let's do full turn",
+		" │  ● Edited 1 file (prose.go)",
+		" ╰· ✦ agy is working…",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in bracketed timeline, got:\n%s", want, joined)
+		}
+	}
+
+	// Verify Turn 1 closes with ╰─ BEFORE Turn 2 opens, and Turn 2 ends with ╰· (no duplicate ╰─).
+	firstClose := strings.Index(joined, "\n ╰─\n")
+	secondUser := strings.Index(joined, " ┃  let's do full turn")
+	if firstClose < 0 || secondUser < 0 || firstClose >= secondUser {
+		t.Fatalf("expected Turn 1 ╰─ before Turn 2 user prompt, got:\n%s", joined)
+	}
+	afterSecondUser := joined[secondUser:]
+	if strings.Contains(afterSecondUser, "\n ╰─") {
+		t.Fatalf("expected in-flight Turn 2 to terminate with ╰· rather than ╰─, got:\n%s", afterSecondUser)
+	}
+
+	// Completed state: Turn 2 gets an answer and closes cleanly with ╰─.
+	snap.Task.State = core.StateIdle
+	snap.Timeline = append(snap.Timeline, manager.TimelineItem{
+		Kind:      "assistant",
+		Harness:   core.HarnessAgy,
+		Text:      "Done — full-turn rail is live.",
+		Timestamp: now,
+	})
+	doneRaw := renderTimelineAt(snap, 96, false, false, "✦", now)
+	donePlain := make([]string, len(doneRaw))
+	for i, ln := range doneRaw {
+		donePlain[i] = stripANSI(ln)
+	}
+	doneJoined := strings.Join(donePlain, "\n")
+	if os.Getenv("DXH_DUMP_FRAMES") != "" {
+		t.Logf("\n=== FULL-TURN BRACKET (COMPLETED) ===\n%s\n", doneJoined)
+	}
+	if strings.Count(doneJoined, "\n ╰─\n") != 2 {
+		t.Fatalf("expected exactly 2 closed turns (╰─), got:\n%s", doneJoined)
+	}
+
+	// Compact viewport width must never overflow.
+	for i, ln := range renderTimelineAt(snap, 36, false, false, "✦", now) {
+		if w := lipgloss.Width(ln); w > 36 {
+			t.Fatalf("narrow bracketed line %d width %d > 36: %q", i, w, stripANSI(ln))
+		}
+	}
+
+	// Full Chat View() at 120x30 and 70x20 must fit exact frame geometry.
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return &stubAdapter{h: h, events: make(chan core.Event, 8)}, nil
+	})
+	task, err := mgr.CreateTask("bracket-ui", core.HarnessAgy, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if err := mgr.SendPrompt(task.ID, "Can we draw a bracket around each turn?"); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+	m := NewModel(mgr)
+	m.mode = modeChat
+	m.setActiveTask(task.ID)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	v120 := m.View()
+	assertLayoutFits(t, "chat-full-turn-bracket-120x30", v120, 120, 30)
+	if !strings.Contains(stripANSI(v120), "╭─ You") || !strings.Contains(stripANSI(v120), "╰·") {
+		t.Fatalf("expected full-turn bracket in live chat view:\n%s", stripANSI(v120))
+	}
+	m.Update(tea.WindowSizeMsg{Width: 70, Height: 20})
+	assertLayoutFits(t, "chat-full-turn-bracket-70x20", m.View(), 70, 20)
+}
