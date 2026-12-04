@@ -1471,6 +1471,10 @@ for line in sys.stdin:
         {"type": "tool_use", "id": "sub-read", "name": "Read", "input": {"file_path": "/repo/api.go"}}]}})
     send({"type": "user", "parent_tool_use_id": "tu-agent", "message": {"content": [
         {"type": "tool_result", "tool_use_id": "sub-read", "content": "package api"}]}})
+    check_in = json.loads(next(sys.stdin))
+    assert check_in["message"]["content"] == "check in"
+    send({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "text", "text": "CHECK-IN"}]}})
+    send({"type": "result", "subtype": "success", "is_error": False, "session_id": "sess-bg"})
     send({"type": "system", "subtype": "task_notification", "session_id": "sess-bg", "task_id": "bash1", "status": "completed", "description": "Sleep 8 seconds"})
     send({"type": "system", "subtype": "background_tasks_changed", "session_id": "sess-bg", "tasks": []})
     # Claude wakes itself up.
@@ -1509,7 +1513,7 @@ drainStartup:
 
 	var (
 		turnsDone       int
-		runningAfter1st bool
+		sawAutonomous   bool
 		sawBgSnapshot   bool
 		sawSubActivity  bool
 		sawEmptyBg      bool
@@ -1519,7 +1523,7 @@ drainStartup:
 		sessionReadies  int
 		sawLogPath      bool
 	)
-	for turnsDone < 2 {
+	for turnsDone < 3 {
 		select {
 		case <-ctx.Done():
 			t.Fatalf("timeout; turnsDone=%d text=%q", turnsDone, text.String())
@@ -1536,8 +1540,8 @@ drainStartup:
 			case core.EventSystemNote:
 				note = ev.Text
 			case core.EventStateChanged:
-				if ev.State == core.StateRunning && turnsDone == 1 {
-					runningAfter1st = true
+				if ev.State == core.StateRunning && turnsDone == 2 {
+				sawAutonomous = true
 				}
 			case core.EventBackground:
 				if len(ev.BgTasks) == 1 && len(ev.Subagents) == 1 {
@@ -1558,6 +1562,11 @@ drainStartup:
 				}
 			case core.EventTurnDone:
 				turnsDone++
+				if turnsDone == 1 {
+					if err := cl.Prompt(ctx, "check in"); err != nil {
+						t.Fatalf("Prompt during background work: %v", err)
+					}
+				}
 			}
 		}
 	}
@@ -1570,13 +1579,13 @@ drainStartup:
 			t.Fatalf("subagent tool call leaked into main timeline: %v", toolNames)
 		}
 	}
-	if !runningAfter1st {
+	if !sawAutonomous {
 		t.Fatalf("expected StateRunning for Claude's self-started turn")
 	}
 	if note != "Background task finished · Sleep 8 seconds" {
 		t.Fatalf("unexpected task notification note %q", note)
 	}
-	if got := text.String(); got != "STARTEDFINISHED" {
+	if got := text.String(); got != "STARTEDCHECK-INFINISHED" {
 		t.Fatalf("unexpected main text %q", got)
 	}
 	if sessionReadies > 4 {

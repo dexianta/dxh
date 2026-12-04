@@ -2206,7 +2206,16 @@ func (s *steerableFakeAdapter) SteerPrompt(ctx context.Context, text string, att
 	return nil
 }
 
-func TestManagerSendQueuedNowSteersWithoutCancel(t *testing.T) {
+func TestManagerAgySteersWithoutCancel(t *testing.T) {
+	for _, mode := range []string{"send queued now", "known subagent", "newly discovered subagent"} {
+		t.Run(mode, func(t *testing.T) {
+			testManagerAgySteering(t, mode)
+		})
+	}
+}
+
+func testManagerAgySteering(t *testing.T, mode string) {
+	t.Helper()
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -2237,6 +2246,7 @@ func TestManagerSendQueuedNowSteersWithoutCancel(t *testing.T) {
 				mu.Lock()
 				steered = append(steered, text)
 				mu.Unlock()
+				f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
 				f.events <- core.Event{Type: core.EventTextDelta, Text: "subagents still alive: " + text}
 				f.events <- core.Event{Type: core.EventTurnDone}
 				f.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
@@ -2256,12 +2266,45 @@ func TestManagerSendQueuedNowSteersWithoutCancel(t *testing.T) {
 		return ok && s.Live && s.Task.State == core.StateRunning
 	})
 
-	// Queue follow-up then force-send it.
-	if err := mgr.SendPrompt(task.ID, "what is the subagent working on?"); err != nil {
-		t.Fatalf("SendPrompt queued: %v", err)
+	discoverSubagent := func() {
+		child := filepath.Join(task.Cwd, "child.jsonl")
+		if err := os.WriteFile(child, []byte(`{"type":"USER_INPUT","content":"review"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		parent := filepath.Join(task.Cwd, "parent.jsonl")
+		entry := `{"type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"child\",\"logAbsoluteUri\":\"` + child + `\"}"}`
+		if err := os.WriteFile(parent, []byte(entry+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mgr.mu.Lock()
+		mgr.tasks[task.ID].transcriptPath = parent
+		mgr.mu.Unlock()
+		mgr.pollExternalOnce()
+		if _, n := mgr.BackgroundWork(task.ID); n != 1 {
+			t.Fatalf("expected one running subagent, got %d", n)
+		}
 	}
-	if err := mgr.SendQueuedNow(task.ID); err != nil {
-		t.Fatalf("SendQueuedNow: %v", err)
+	if mode == "known subagent" {
+		discoverSubagent()
+	}
+	if err := mgr.SendPrompt(task.ID, "what is the subagent working on?"); err != nil {
+		t.Fatalf("SendPrompt 2: %v", err)
+	}
+	snap, _ := mgr.Snapshot(task.ID)
+	if mode == "known subagent" {
+		if len(snap.QueuedPrompts) != 0 {
+			t.Fatalf("queued during subagent work: %v", snap.QueuedPrompts)
+		}
+	} else if len(snap.QueuedPrompts) != 1 {
+		t.Fatalf("expected one queued prompt before steering, got %v", snap.QueuedPrompts)
+	}
+	switch mode {
+	case "send queued now":
+		if err := mgr.SendQueuedNow(task.ID); err != nil {
+			t.Fatalf("SendQueuedNow: %v", err)
+		}
+	case "newly discovered subagent":
+		discoverSubagent()
 	}
 
 	waitUntil(t, 2*time.Second, func() bool {
@@ -2274,10 +2317,10 @@ func TestManagerSendQueuedNowSteersWithoutCancel(t *testing.T) {
 	stList := append([]string(nil), steered...)
 	mu.Unlock()
 	if cc != 0 {
-		t.Fatalf("expected SendQueuedNow on SteerableAdapter NOT to call Cancel(), got %d cancels", cc)
+		t.Fatalf("expected steering to leave the adapter running, got %d cancels", cc)
 	}
 	if len(stList) != 1 || stList[0] != "what is the subagent working on?" {
-		t.Fatalf("expected SteerPrompt to receive queued message, got %+v", stList)
+		t.Fatalf("expected SteerPrompt to receive the follow-up, got %+v", stList)
 	}
 }
 

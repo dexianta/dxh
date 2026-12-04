@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -2024,11 +2025,8 @@ func (m *Manager) SendPromptWithAttachments(taskID, text string, attachments []c
 	return m.sendPromptInternal(taskID, text, attachments, false)
 }
 
-// SendPromptNowWithAttachments interrupts an active agy turn (if busy) to send this prompt immediately,
-// harnessQueuesMidTurn reports whether follow-up prompts submitted while a turn is running
-// should be queued in dxh and flushed cleanly on TurnDone (rather than written concurrently).
-// Codex supports native mid-turn turn/steer; agy (ACP session/prompt) and claude (stream-json)
-// run turns sequentially so queueing prevents premature Idle flips or RPC collisions.
+// harnessQueuesMidTurn reports which harnesses queue follow-ups during ordinary turns.
+// Codex handles mid-turn prompts through its native turn/steer RPC.
 func harnessQueuesMidTurn(h core.Harness) bool {
 	return h == core.HarnessAgy || h == core.HarnessClaude
 }
@@ -2090,6 +2088,12 @@ func (m *Manager) SendQueuedNow(taskID string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("task %q not found", taskID)
 	}
+	return m.sendQueuedNowLocked(mt)
+}
+
+// sendQueuedNowLocked takes ownership of m.mu and releases it before returning.
+func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
+	taskID := mt.task.ID
 	if len(mt.queuedPrompts) == 0 {
 		m.mu.Unlock()
 		return nil
@@ -2123,9 +2127,10 @@ func (m *Manager) SendQueuedNow(taskID string) error {
 			mt.interruptingForQueue = false
 			mt.interruptRequestedAt = time.Time{}
 			mt.cancelRequestedAt = time.Time{}
-			mt.dispatchingQueued = false
-			mt.dispatchingQueuedAt = time.Time{}
+			mt.dispatchingQueued = true
+			mt.dispatchingQueuedAt = now
 			mt.queuePaused = false
+			mt.lastSentPrompt = qp
 			mt.task.State = core.StateRunning
 			mt.task.AttentionNote = ""
 			mt.task.UpdatedAt = now
@@ -2258,6 +2263,17 @@ func (m *Manager) SendQueuedNow(taskID string) error {
 	return m.sendPromptInternal(taskID, qp.text, qp.attachments, true)
 }
 
+// canSteerForSubagentsLocked covers Agy's open ACP prompt during subagent work.
+func canSteerForSubagentsLocked(mt *managedTask) bool {
+	_, steerable := mt.liveAdapter.(adapter.SteerableAdapter)
+	return steerable && mt.task.State == core.StateRunning && mt.pendingInput == nil && !mt.dispatchingQueued &&
+		!mt.interruptingForQueue && mt.cancelRequestedAt.IsZero() && !mt.queuePaused && hasRunningSubagent(mt.subagents)
+}
+
+func hasRunningSubagent(subagents []core.SubagentInfo) bool {
+	return slices.ContainsFunc(subagents, func(sub core.SubagentInfo) bool { return sub.Status == "running" })
+}
+
 // PopQueuedPrompt removes and returns the most recently queued prompt (e.g. so the user can edit it).
 func (m *Manager) PopQueuedPrompt(taskID string) (string, []core.Attachment, bool) {
 	m.mu.Lock()
@@ -2373,6 +2389,9 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 		(mt.liveAdapter != nil && mt.pendingInput != nil && mt.pendingInput.Kind == core.InputKindPermission) ||
 		(harnessQueuesMidTurn(mt.task.ActiveHarness) && mt.liveAdapter != nil && mt.task.State == core.StateRunning) {
 		mt.queuedPrompts = append(mt.queuedPrompts, queuedPrompt{text: text, attachments: attsCopy})
+		if canSteerForSubagentsLocked(mt) {
+			return m.sendQueuedNowLocked(mt)
+		}
 		if mt.pendingInput == nil {
 			mt.lastActivity = fmt.Sprintf("Running · %d queued", len(mt.queuedPrompts))
 		}
@@ -3000,7 +3019,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 					label += ": " + truncateLine(ev.InputReq.Details, 40)
 				}
 				mt.lastActivity = "Auto-approved · " + label
-				mt.task.State = core.StateRunning
+				if mt.task.State != core.StateIdle {
+					mt.task.State = core.StateRunning
+				}
 				mt.task.UpdatedAt = ev.Timestamp
 				go func(a adapter.Adapter, id string) {
 					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -4004,11 +4025,7 @@ func (m *Manager) writeStatusFileLocked() {
 
 // hasBackgroundWork reports whether any subagent is running or a background task is pending.
 func hasBackgroundWork(subs []core.SubagentInfo, bgs []core.BgTaskInfo) bool {
-	if len(bgs) > 0 {
-		return true
-	}
-	n, _ := discover.FormatSubagentsOneLine(subs)
-	return n > 0
+	return len(bgs) > 0 || hasRunningSubagent(subs)
 }
 
 func hasBackgroundWorkLocked(mt *managedTask) bool {
@@ -4444,6 +4461,15 @@ func (m *Manager) pollExternalOnce() {
 				}
 				if staleAdapter != nil {
 					go func(a adapter.Adapter) { _ = a.Close() }(staleAdapter)
+				}
+				// A prompt can arrive before the first poll that sees a new subagent.
+				if subsDiff && !hasRunningSubagent(tg.subagents) && hasRunningSubagent(newSubs) {
+					m.mu.Lock()
+					if mt := m.tasks[tg.taskID]; mt != nil && canSteerForSubagentsLocked(mt) {
+						_ = m.sendQueuedNowLocked(mt)
+					} else {
+						m.mu.Unlock()
+					}
 				}
 				if notified {
 					m.notify(tg.taskID, "event")

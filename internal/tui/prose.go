@@ -51,9 +51,10 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 	}
 
 	items := snap.Timeline
+	turnStreaming := snap.Task.State == core.StateRunning
 	var lines []string
 
-	if len(items) == 0 && len(snap.Steps) == 0 {
+	if !turnStreaming && len(items) == 0 && len(snap.Steps) == 0 {
 		lines = append(lines, "")
 		lines = append(lines, "  "+styleBold.Render(truncateDisplay(snap.Task.Name, max(12, proseWidth-12)))+" "+harnessStyle(snap.Task.ActiveHarness).Render("· "+string(snap.Task.ActiveHarness)))
 		lines = append(lines, "  "+styleDim.Render(truncateLeft(shortenPath(snap.Task.Cwd), proseWidth)))
@@ -64,7 +65,6 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 		return lines
 	}
 
-	turnStreaming := snap.Task.State == core.StateRunning
 	isWorking := turnStreaming || len(snap.BgTasks) > 0 || countRunningSubagents(snap.Subagents) > 0
 	isChecklistActive := isWorking || snap.Task.State == core.StateNeedsInput
 	lastIdx := len(items) - 1
@@ -221,29 +221,23 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 	if len(snap.Steps) > 0 && shouldShowChecklist(snap.Steps, isChecklistActive) {
 		appendScoped(renderStepChecklist(snap.Steps, snap.LatestThought, isWorking, elapsed, proseWidth, spinnerChar)...)
 	} else if turnStreaming {
-		lastAssistantVisible := len(items) > 0 && items[lastIdx].Kind == "assistant" && trimAssistantText(items[lastIdx].Text) != ""
-		if !lastAssistantVisible {
-			appendScoped("")
-			elapsedSuffix := ""
-			if elapsed != "" {
-				elapsedSuffix = " " + styleRunBadge.Render(elapsed)
-			}
-			thoughtHint := ""
-			if snap.LatestThought != "" {
-				thoughtHint = " · " + truncateDisplay(strings.Join(strings.Fields(snap.LatestThought), " "), max(14, proseWidth-24-lipgloss.Width(elapsedSuffix)))
-			}
-			workBody := fmt.Sprintf("%s %s%s%s",
-				styleRunBadge.Render(spinnerChar),
-				styleThinking.Render(fmt.Sprintf("%s is working…", snap.Task.ActiveHarness)),
-				elapsedSuffix,
-				styleThinking.Render(thoughtHint),
-			)
-			if inTurn {
-				lines = append(lines, " "+turnRailStyle.Render("╰·")+" "+workBody)
-				turnClosed = true
-			} else {
-				lines = append(lines, "  "+workBody)
-			}
+		appendScoped("")
+		label := fmt.Sprintf("%s is working…", snap.Task.ActiveHarness)
+		if lipgloss.Width(label)+2 > proseWidth {
+			label = "Working…"
+		}
+		workBody := styleRunBadge.Render(spinnerChar) + " " + styleThinking.Render(label)
+		if elapsed != "" && lipgloss.Width(workBody)+1+lipgloss.Width(elapsed) <= proseWidth {
+			workBody += " " + styleRunBadge.Render(elapsed)
+		}
+		if room := proseWidth - lipgloss.Width(workBody) - 3; room >= 8 && snap.LatestThought != "" {
+			workBody += styleThinking.Render(" · " + truncateDisplay(strings.Join(strings.Fields(snap.LatestThought), " "), room))
+		}
+		if inTurn {
+			lines = append(lines, " "+turnRailStyle.Render("╰·")+" "+workBody)
+			turnClosed = true
+		} else {
+			lines = append(lines, "  "+workBody)
 		}
 	}
 
@@ -251,7 +245,9 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 		lines = append(lines, " "+turnRailStyle.Render("╰─"))
 	}
 
-	lines = append(lines, "")
+	if !turnStreaming {
+		lines = append(lines, "")
+	}
 	return lines
 }
 

@@ -29,7 +29,7 @@ func TestClaudeBackgroundWorkIsProtected(t *testing.T) {
 	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
 		f := newFakeAdapter(h, func(f *fakeAdapter, text string) {
 			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
-			f.events <- core.Event{Type: core.EventTextDelta, Text: "ok"}
+			f.events <- core.Event{Type: core.EventTextDelta, Text: "ok: " + text}
 			f.events <- core.Event{Type: core.EventTurnDone}
 			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
 		}, nil)
@@ -112,6 +112,16 @@ func TestClaudeBackgroundWorkIsProtected(t *testing.T) {
 	}
 	if !stillLive(first) {
 		t.Fatalf("model change must not kill background work")
+	}
+	if err := mgr.SendPrompt(task.ID, "check in while agents work"); err != nil {
+		t.Fatalf("SendPrompt while subagent runs: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, _ := mgr.Snapshot(task.ID)
+		return s.Task.State == core.StateIdle && s.LastAssistant == "ok: check in while agents work" && len(s.QueuedPrompts) == 0
+	})
+	if _, subs := mgr.BackgroundWork(task.ID); subs != 1 || !stillLive(first) {
+		t.Fatal("follow-up should complete on the original adapter while the subagent is still running")
 	}
 
 	// 3. Background work finishes; Claude's own transcript write right after its events is

@@ -105,6 +105,9 @@ for line in sys.stdin:
         if lists == 1:
             send({"method": "item/completed", "params": {"threadId": "parent", "turnId": "old",
                   "item": {"id": "stale", "type": "commandExecution", "status": "completed"}}})
+            send({"method": "turn/started", "params": {"threadId": "child", "turn": {"id": "child-turn"}}})
+            send({"method": "item/started", "params": {"threadId": "parent", "turnId": "old",
+                  "item": {"type": "subAgentActivity", "kind": "started", "agentThreadId": "child"}}})
         result = {"data": [{"itemId": "stale" if lists == 1 else "live", "command": "watch"}]}
     elif m == "turn/start":
         result = {"turn": {"id": "new"}}
@@ -131,16 +134,45 @@ for line in sys.stdin:
 			if ev.Type != core.EventBackground {
 				continue
 			}
+			if len(ev.Subagents) != 1 || ev.Subagents[0].ID != "child" {
+				t.Fatalf("expected the child to stay active during the follow-up, got %+v", ev.Subagents)
+			}
 			if restored {
 				if len(ev.BgTasks) != 0 {
 					t.Fatalf("completed terminal still shown: %+v", ev.BgTasks)
 				}
 				return
 			}
+			if len(ev.BgTasks) == 0 {
+				continue // Child activity arrived before the terminal snapshot.
+			}
 			if len(ev.BgTasks) != 1 || ev.BgTasks[0].ID != "live" {
 				t.Fatalf("wrong restored terminals: %+v", ev.BgTasks)
 			}
 			restored = true
 		}
+	}
+}
+
+func TestCodexSubagentNotificationsIsolatedFromMainThread(t *testing.T) {
+	c := NewCodexAdapter()
+	c.threadID = "parent"
+	defer c.Close()
+
+	// Main thread is idle (activeTurnID == ""), while subagent thread "child" streams deltas, tools, and plan updates.
+	c.onNotify("turn/started", json.RawMessage(`{"threadId":"child","turn":{"id":"sub-turn-1"}}`))
+	c.onNotify("item/agentMessage/delta", json.RawMessage(`{"threadId":"child","delta":"subagent secret prose"}`))
+	c.onNotify("item/reasoning/textDelta", json.RawMessage(`{"threadId":"child","delta":"subagent thought"}`))
+	c.onNotify("turn/plan/updated", json.RawMessage(`{"threadId":"child","plan":[{"step":"substep","status":"in_progress"}]}`))
+	c.onNotify("item/started", json.RawMessage(`{"threadId":"child","turnId":"sub-turn-1","item":{"id":"cmd-sub","type":"commandExecution","command":"echo sub"}}`))
+	c.onNotify("item/completed", json.RawMessage(`{"thread_id":"child","turnId":"sub-turn-1","item":{"id":"cmd-sub","type":"commandExecution","command":"echo sub"}}`))
+	c.onNotify("turn/completed", json.RawMessage(`{"threadId":"child","turn":{"id":"sub-turn-1","status":"completed"}}`))
+	c.bus.Finish()
+
+	if c.activeTurnID != "" {
+		t.Fatalf("subagent turn/started must not overwrite main activeTurnID, got %q", c.activeTurnID)
+	}
+	for ev := range c.Events() {
+		t.Fatalf("expected zero main-thread events from subagent notifications, got %+v", ev)
 	}
 }

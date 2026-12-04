@@ -932,6 +932,13 @@ func TestChatSubagentsBelowComposer(t *testing.T) {
 			t.Fatalf("expected %q in chat view while background task runs:\n%s", want, plainBg)
 		}
 	}
+	m.inputRunes = []rune("/mod")
+	bgWithMenu := strings.Join(m.renderChatMainPane(snap, 120, "✦"), "\n")
+	assertLayoutFits(t, "chat-bg-task-slash-open-120x28", bgWithMenu, 120, 28)
+	if view := stripANSI(bgWithMenu); !strings.Contains(view, "Background work running") || !strings.Contains(view, "/model") {
+		t.Fatalf("expected background status while the command menu covers the dock:\n%s", view)
+	}
+	m.inputRunes = nil
 	snap.BgTasks = nil
 
 	// Verify breathing-star spinner frames are strictly 1-cell wide and semantic activity icons format cleanly.
@@ -2060,6 +2067,16 @@ func TestTimelineEmptyAssistantSuppressionAndRelativeTimestamps(t *testing.T) {
 	streamOut := stripANSI(strings.Join(renderTimelineAt(streamSnap, 80, false, false, "⠋", now), "\n"))
 	if !strings.Contains(streamOut, "agy is working…") {
 		t.Fatalf("expected working spinner when only whitespace streamed so far, got:\n%s", streamOut)
+	}
+	streamSnap.Timeline[1].Text = "Checking the output."
+	streamOut = stripANSI(strings.Join(renderTimelineAt(streamSnap, 80, false, false, "✦", now), "\n"))
+	if !strings.Contains(streamOut, "Checking the output.") || !strings.Contains(streamOut, "✦ agy is working…") {
+		t.Fatalf("expected active status after visible assistant output:\n%s", streamOut)
+	}
+	streamSnap.Timeline = nil
+	streamOut = stripANSI(strings.Join(renderTimelineAt(streamSnap, 80, false, false, "✦", now), "\n"))
+	if strings.Contains(streamOut, "Ready for your prompt") || !strings.Contains(streamOut, "✦ agy is working…") {
+		t.Fatalf("expected active status before any output:\n%s", streamOut)
 	}
 
 	// 4. Narrow viewport must never overflow width because of timestamps.

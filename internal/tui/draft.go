@@ -158,10 +158,8 @@ func (m *Model) executeDraftCommand(snap manager.TaskSnapshot, args string) (tea
 			// Restore draft on send error so nothing is lost.
 			m.mgr.SaveDraft(m.activeTaskID, d)
 			m.setToast("Error: " + err.Error())
-		} else if snap.Task.State == core.StateRunning {
-			m.setToast("Queued saved draft for next turn")
 		} else {
-			m.setToast("Sent saved draft")
+			m.setToast("Draft submitted")
 		}
 		return m, nil
 

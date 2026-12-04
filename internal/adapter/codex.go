@@ -472,24 +472,50 @@ func (c *CodexAdapter) Respond(ctx context.Context, decision core.InputDecision)
 		err = c.peer.ReplyError(req.rpcID, -32601, "unhandled codex request method: "+req.method)
 	}
 
-	c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+	c.mu.Lock()
+	hasActiveTurn := c.activeTurnID != ""
+	c.mu.Unlock()
+	if hasActiveTurn {
+		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+	} else {
+		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateIdle})
+	}
 	return err
+}
+
+func (c *CodexAdapter) isOtherThread(threadID string) bool {
+	if threadID == "" {
+		return false
+	}
+	c.mu.Lock()
+	main := c.threadID
+	c.mu.Unlock()
+	return main != "" && threadID != main
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 	switch method {
 	case "turn/started":
 		var p struct {
-			ThreadID string `json:"threadId"`
-			Turn     struct {
+			ThreadID      string `json:"threadId"`
+			ThreadIDSnake string `json:"thread_id"`
+			Turn          struct {
 				ID string `json:"id"`
 			} `json:"turn"`
 		}
 		if json.Unmarshal(params, &p) != nil || p.Turn.ID == "" {
 			return
 		}
+		tid := firstNonEmpty(p.ThreadID, p.ThreadIDSnake)
 		c.mu.Lock()
-		if p.ThreadID != "" && c.threadID != "" && p.ThreadID != c.threadID {
+		if tid != "" && c.threadID != "" && tid != c.threadID {
 			c.mu.Unlock()
 			return
 		}
@@ -499,21 +525,39 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 
 	case "item/agentMessage/delta":
 		var p struct {
-			Delta string `json:"delta"`
+			ThreadID      string `json:"threadId"`
+			ThreadIDSnake string `json:"thread_id"`
+			Delta         string `json:"delta"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.Delta != "" {
+			if c.isOtherThread(firstNonEmpty(p.ThreadID, p.ThreadIDSnake)) {
+				return
+			}
 			c.emit(core.Event{Type: core.EventTextDelta, Text: p.Delta})
 		}
 
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 		var p struct {
-			Delta string `json:"delta"`
+			ThreadID      string `json:"threadId"`
+			ThreadIDSnake string `json:"thread_id"`
+			Delta         string `json:"delta"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.Delta != "" {
+			if c.isOtherThread(firstNonEmpty(p.ThreadID, p.ThreadIDSnake)) {
+				return
+			}
 			c.emit(core.Event{Type: core.EventThinkDelta, Text: p.Delta})
 		}
 
 	case "turn/plan/updated":
+		var p struct {
+			ThreadID      string `json:"threadId"`
+			ThreadIDSnake string `json:"thread_id"`
+		}
+		_ = json.Unmarshal(params, &p)
+		if c.isOtherThread(firstNonEmpty(p.ThreadID, p.ThreadIDSnake)) {
+			return
+		}
 		if steps := parseStepsJSON(params); len(steps) > 0 {
 			c.emit(core.Event{Type: core.EventPlanUpdate, Steps: steps})
 		}
@@ -544,8 +588,9 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 
 	case "turn/completed":
 		var p struct {
-			ThreadID string `json:"threadId"`
-			Turn     struct {
+			ThreadID      string `json:"threadId"`
+			ThreadIDSnake string `json:"thread_id"`
+			Turn          struct {
 				ID     string          `json:"id"`
 				Status string          `json:"status"`
 				Error  json.RawMessage `json:"error"`
@@ -553,8 +598,9 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 		}
 		_ = json.Unmarshal(params, &p)
 
+		tid := firstNonEmpty(p.ThreadID, p.ThreadIDSnake)
 		c.mu.Lock()
-		if p.ThreadID != "" && c.threadID != "" && p.ThreadID != c.threadID {
+		if tid != "" && c.threadID != "" && tid != c.threadID {
 			c.mu.Unlock()
 			return
 		}
@@ -593,9 +639,10 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 }
 
 type codexItemEvent struct {
-	ThreadID string `json:"threadId"`
-	TurnID   string `json:"turnId"`
-	Item     struct {
+	ThreadID      string `json:"threadId"`
+	ThreadIDSnake string `json:"thread_id"`
+	TurnID        string `json:"turnId"`
+	Item          struct {
 		ID             string `json:"id"`
 		Type           string `json:"type"`
 		Command        string `json:"command"`
@@ -618,6 +665,10 @@ type codexItemEvent struct {
 func (c *CodexAdapter) handleItemEvent(params json.RawMessage, status core.ToolStatus) {
 	var p codexItemEvent
 	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	p.ThreadID = firstNonEmpty(p.ThreadID, p.ThreadIDSnake)
+	if c.isOtherThread(p.ThreadID) {
 		return
 	}
 	switch p.Item.Type {

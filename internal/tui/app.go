@@ -2855,10 +2855,8 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if err := m.mgr.SendPrompt(m.activeTaskID, d); err != nil {
 				m.mgr.SaveDraft(m.activeTaskID, d)
 				m.setToast("Error: " + err.Error())
-			} else if snap.Task.State == core.StateRunning {
-				m.setToast("Queued saved draft for next turn")
 			} else {
-				m.setToast("Sent saved draft")
+				m.setToast("Draft submitted")
 			}
 		}
 		return m, nil
@@ -5843,6 +5841,12 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		}
 	}
 
+	var backgroundStatus string
+	if len(dockLines) == 0 && snap.Task.State == core.StateIdle && (len(snap.BgTasks) > 0 || shouldShowSubagents(snap.Subagents)) {
+		backgroundStatus = "  " + styleRunBadge.Render(spin) + " " + styleThinking.Render(truncateDisplay("Background work running", paneWidth-4))
+		fixedHeight++
+	}
+
 	viewportHeight := m.height - fixedHeight
 	if viewportHeight < 1 {
 		viewportHeight = 1
@@ -5894,6 +5898,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 	if attachLine != "" {
 		out = append(out, attachLine)
+	}
+	if backgroundStatus != "" {
+		out = append(out, backgroundStatus)
 	}
 	m.chatComposerTopY = len(out)
 	out = append(out, composerTopRule)

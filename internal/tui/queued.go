@@ -44,15 +44,6 @@ func queuedHintText(snap manager.TaskSnapshot, paneWidth int, multi bool) string
 		}
 		return "  (paused after error · Enter send · Ctrl+X cancel)"
 	default:
-		if nSubs := countRunningSubagents(snap.Subagents); nSubs > 0 {
-			if paneWidth < 96 {
-				return "  (subagents running · Enter send · Ctrl+X cancel)"
-			}
-			if multi {
-				return fmt.Sprintf("  (%d subagent(s) running · Enter send #1 · Ctrl+X cancel)", nSubs)
-			}
-			return fmt.Sprintf("  (%d subagent(s) running · Enter send · Ctrl+X cancel)", nSubs)
-		}
 		if multi {
 			return "  (Enter send #1 · Ctrl+X cancel)"
 		}
