@@ -3358,3 +3358,85 @@ func TestTimelineFullTurnBracketScope(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 70, Height: 20})
 	assertLayoutFits(t, "chat-full-turn-bracket-70x20", m.View(), 70, 20)
 }
+
+func TestChatFooterMergedHarnessModelEffort(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	m := NewModel(mgr)
+
+	// 1. Claude session with empty Task.Effort resolves model's default effort (high) and merges harness/model (effort) on the right.
+	claudeSnap := manager.TaskSnapshot{
+		Task: core.Task{
+			ID:            "t-claude",
+			Name:          "powerbi integration",
+			Cwd:           "/Users/demo/code/microset",
+			ActiveHarness: core.HarnessClaude,
+			Model:         "claude-opus-5-5",
+			Effort:        "",
+			State:         core.StateRunning,
+		},
+		RunningSince:  time.Now().Add(-302 * time.Second),
+		ContextTokens: 170000,
+		ContextWindow: 200000,
+	}
+	footer := stripANSI(m.renderChatFooter(claudeSnap, 130, "✦"))
+	if !strings.Contains(footer, "claude/claude-opus-5-5 (high)") {
+		t.Fatalf("expected merged claude/claude-opus-5-5 (high) in footer, got %q", footer)
+	}
+	if strings.Contains(footer, "· claude  ") {
+		t.Fatalf("expected harness not duplicated on left side of footer, got %q", footer)
+	}
+	if lipgloss.Width(footer) > 130 {
+		t.Fatalf("footer width %d exceeds 130: %q", lipgloss.Width(footer), footer)
+	}
+
+	// 2. Antigravity & Codex show full harness/model (effort) cleanly.
+	agySnap := manager.TaskSnapshot{
+		Task: core.Task{
+			ID:            "t-agy",
+			Name:          "ui polish",
+			Cwd:           "/Users/demo/code/dxh",
+			ActiveHarness: core.HarnessAgy,
+			Model:         "gemini-4-neon-high",
+			State:         core.StateIdle,
+		},
+	}
+	agyFooter := stripANSI(m.renderChatFooter(agySnap, 120, "✦"))
+	if !strings.Contains(agyFooter, "antigravity/gemini-4-neon (high)") {
+		t.Fatalf("expected antigravity/gemini-4-neon (high) in footer, got %q", agyFooter)
+	}
+
+	codexSnap := manager.TaskSnapshot{
+		Task: core.Task{
+			ID:            "t-codex",
+			Name:          "tests",
+			Cwd:           "/Users/demo/code/dxh",
+			ActiveHarness: core.HarnessCodex,
+			Model:         "gpt-5.3-codex",
+			Effort:        "xhigh",
+			State:         core.StateIdle,
+		},
+	}
+	codexFooter := stripANSI(m.renderChatFooter(codexSnap, 120, "✦"))
+	if !strings.Contains(codexFooter, "codex/gpt-5.3-codex (xhigh)") {
+		t.Fatalf("expected codex/gpt-5.3-codex (xhigh) in footer, got %q", codexFooter)
+	}
+
+	// 3. Narrow terminal (80 cols) sheds extras gracefully without overflowing.
+	narrowFooter := stripANSI(m.renderChatFooter(claudeSnap, 80, "✦"))
+	if lipgloss.Width(narrowFooter) > 80 {
+		t.Fatalf("narrow footer width %d exceeds 80: %q", lipgloss.Width(narrowFooter), narrowFooter)
+	}
+	if !strings.Contains(narrowFooter, "claude/claude-opus-5-5") {
+		t.Fatalf("expected merged harness/model preserved at width 80, got %q", narrowFooter)
+	}
+}

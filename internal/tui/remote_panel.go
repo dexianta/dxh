@@ -98,9 +98,10 @@ func (m *Model) stopRemoteAgent() {
 	m.remoteStatus = remote.AgentStatus{}
 }
 
-// Close releases background resources owned by the TUI model (e.g. active remote control tunnel).
+// Close releases background resources owned by the TUI model (e.g. active remote control tunnel and shell commands).
 func (m *Model) Close() {
 	m.stopRemoteAgent()
+	m.cancelAllShellCmds()
 }
 
 func (m *Model) openRemotePanel() tea.Cmd {

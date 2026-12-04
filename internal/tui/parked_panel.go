@@ -724,7 +724,7 @@ func (m *Model) renderInlineParkedPanel(width int) []string {
 			rightMeta = append(rightMeta, bg(styleDim).Render(truncateDisplay(proj, 14)))
 		}
 		if p.SourceHarness != "" {
-			rightMeta = append(rightMeta, bg(harnessStyle(p.SourceHarness)).Render(shortHarnessTag(p.SourceHarness)))
+			rightMeta = append(rightMeta, bg(harnessStyle(p.SourceHarness)).Render(harnessDisplayName(p.SourceHarness)))
 		}
 		if p.Branch != "" && width >= 64 {
 			rightMeta = append(rightMeta, bg(styleDim).Render(truncateDisplay(p.Branch, 16)))

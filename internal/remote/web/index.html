@@ -337,13 +337,66 @@ button, input, textarea, select {
 }
 .brand { font-weight: 800; color: var(--cmd); letter-spacing: 0.3px; }
 .drawer-tools {
-  padding: 10px 12px; display: flex; gap: 8px;
-  border-bottom: 1px solid var(--border);
+  padding: 10px 12px 8px; display: flex; gap: 8px; align-items: center;
 }
 .drawer-tools input {
   flex: 1; min-width: 0; padding: 7px 10px;
   border-radius: 9px; border: 1px solid var(--border);
   background: var(--bg); font-size: 14px; outline: none;
+}
+.view-toggle {
+  display: inline-flex; border: 1px solid var(--border);
+  border-radius: 9px; overflow: hidden; flex-shrink: 0;
+  background: var(--bg);
+}
+.view-toggle button {
+  border: none; background: transparent; color: var(--muted);
+  padding: 6px 9px; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.view-toggle button.active {
+  background: var(--surface-2); color: var(--accent);
+}
+.folder-tabs {
+  display: flex; gap: 6px; padding: 0 12px 10px;
+  overflow-x: auto; -webkit-overflow-scrolling: touch;
+  border-bottom: 1px solid var(--border);
+  scrollbar-width: none;
+}
+.folder-tabs::-webkit-scrollbar { display: none; }
+.folder-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 10px; border-radius: 99px; flex-shrink: 0;
+  border: 1px solid var(--border); background: var(--bg);
+  color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.folder-pill.active {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
+  border-color: var(--accent); color: var(--bright);
+}
+.folder-pill .fc { font-size: 11px; opacity: 0.75; }
+.folder-group {
+  border: 1px solid var(--border); border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 55%, var(--surface));
+  overflow: hidden; margin-bottom: 4px;
+}
+.folder-group > summary {
+  list-style: none; cursor: pointer; user-select: none;
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 10px; font-size: 12.5px; font-weight: 700; color: var(--bright);
+  background: var(--surface-2);
+}
+.folder-group > summary::-webkit-details-marker { display: none; }
+.folder-group-path {
+  font-weight: 400; color: var(--muted); font-size: 11px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1;
+}
+.folder-group-new {
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--accent); border-radius: 6px; padding: 1px 6px;
+  font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.folder-group-body {
+  padding: 4px; display: flex; flex-direction: column; gap: 4px;
 }
 .drawer-list {
   flex: 1; overflow-y: auto; padding: 8px;
@@ -470,7 +523,12 @@ button, input, textarea, select {
   </div>
   <div class="drawer-tools">
     <input id="sessFilter" type="search" placeholder="Filter sessions or folders…">
+    <div class="view-toggle" id="drawerViewToggle">
+      <button type="button" data-mode="list" class="active" title="Flat list">List</button>
+      <button type="button" data-mode="folders" title="Grouped by folder">Folders</button>
+    </div>
   </div>
+  <div class="folder-tabs" id="folderTabs"></div>
   <div class="drawer-list" id="sessList"></div>
 </aside>
 
@@ -564,6 +622,9 @@ button, input, textarea, select {
     sessions: [],
     folders: [],
     selectedTaskId: '',
+    selectedFolder: '',
+    drawerView: 'list',
+    closedFolders: new Set(),
     task: null,
     newHarness: 'agy',
     reqSeq: 1,
@@ -1123,9 +1184,77 @@ button, input, textarea, select {
     sendWS({ type: 'respond_input', req_id: nextReqId(), task_id: state.task.id, decision });
   }
 
+  function folderSummaryStats(sessions) {
+    const map = new Map();
+    for (const s of sessions) {
+      const cwd = s.cwd || '';
+      const name = s.folder || cwd || '(other)';
+      let entry = map.get(cwd);
+      if (!entry) {
+        entry = { cwd, name, count: 0, attn: 0, running: 0, latest: 0 };
+        map.set(cwd, entry);
+      }
+      entry.count++;
+      if (s.state === 'needs_input' || s.needs_input) entry.attn++;
+      if (s.state === 'running') entry.running++;
+      const ts = s.updated_at ? new Date(s.updated_at).getTime() : 0;
+      if (ts > entry.latest) entry.latest = ts;
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if ((b.attn > 0) !== (a.attn > 0)) return b.attn - a.attn;
+      if ((b.running > 0) !== (a.running > 0)) return b.running - a.running;
+      return b.latest - a.latest;
+    });
+  }
+
+  function renderSessionButton(s, hideFolder) {
+    const active = s.task_id && s.task_id === state.selectedTaskId;
+    const stDot = s.state === 'needs_input' ? '▲' : (s.state === 'running' ? '✦' : (s.state === 'error' ? '✕' : '○'));
+    const stColor = s.state === 'needs_input' ? 'var(--amber)' : (s.state === 'running' ? 'var(--accent)' : (s.state === 'error' ? 'var(--red)' : 'var(--dim)'));
+    const snip = s.attention_note || s.last_activity || s.summary || '';
+    const meta = hideFolder
+      ? `<span>${esc(relTime(s.updated_at))}</span>`
+      : `<span>${esc(s.folder || s.cwd)}</span><span>·</span><span>${esc(relTime(s.updated_at))}</span>`;
+    return `<button class="sess-item${active ? ' active' : ''}" data-kind="${esc(s.kind)}" data-tid="${esc(s.task_id || '')}" data-nid="${esc(s.native_id || '')}" data-h="${esc(s.harness)}" data-cwd="${esc(s.cwd)}" data-name="${esc(s.name)}">
+      <div class="sess-top">
+        <span style="color:${stColor};font-weight:700">${stDot}</span>
+        <span class="sess-name">${esc(s.name)}</span>
+        <span class="pill ${esc(s.harness)}">${esc(s.harness)}</span>
+      </div>
+      <div class="sess-meta">${meta}</div>
+      ${snip ? `<div class="sess-snip">${esc(snip)}</div>` : ''}
+    </button>`;
+  }
+
+  function renderFolderTabs() {
+    const tabsEl = $('folderTabs');
+    const folders = folderSummaryStats(state.sessions);
+    if (state.selectedFolder && !folders.some(f => f.cwd === state.selectedFolder)) {
+      state.selectedFolder = '';
+    }
+    const allAttn = state.sessions.filter(s => s.state === 'needs_input' || s.needs_input).length;
+    const pills = [
+      `<button class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All${allAttn ? `<span style="color:var(--amber)">▲${allAttn}</span>` : ''}<span class="fc">${state.sessions.length}</span></button>`,
+      ...folders.map(f => {
+        const badges = (f.attn ? `<span style="color:var(--amber)">▲${f.attn}</span>` : '')
+          + (f.running ? `<span style="color:var(--accent)">✦${f.running}</span>` : '');
+        return `<button class="folder-pill${state.selectedFolder === f.cwd ? ' active' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}">${esc(f.name)}${badges}<span class="fc">${f.count}</span></button>`;
+      }),
+    ];
+    tabsEl.innerHTML = pills.join('');
+    tabsEl.querySelectorAll('.folder-pill').forEach(btn => {
+      btn.onclick = () => {
+        state.selectedFolder = btn.dataset.folder || '';
+        renderSessions();
+      };
+    });
+  }
+
   function renderSessions() {
+    renderFolderTabs();
     const q = ($('sessFilter').value || '').trim().toLowerCase();
     const list = state.sessions.filter(s => {
+      if (state.selectedFolder && (s.cwd || '') !== state.selectedFolder) return false;
       if (!q) return true;
       return (s.name || '').toLowerCase().includes(q)
         || (s.folder || '').toLowerCase().includes(q)
@@ -1136,25 +1265,49 @@ button, input, textarea, select {
       $('sessList').innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px">No matching sessions</div>`;
       return;
     }
-    $('sessList').innerHTML = list.map(s => {
-      const active = s.task_id && s.task_id === state.selectedTaskId;
-      const stDot = s.state === 'needs_input' ? '▲' : (s.state === 'running' ? '✦' : (s.state === 'error' ? '✕' : '○'));
-      const stColor = s.state === 'needs_input' ? 'var(--amber)' : (s.state === 'running' ? 'var(--accent)' : (s.state === 'error' ? 'var(--red)' : 'var(--dim)'));
-      const snip = s.attention_note || s.last_activity || s.summary || '';
-      return `<button class="sess-item${active ? ' active' : ''}" data-kind="${esc(s.kind)}" data-tid="${esc(s.task_id || '')}" data-nid="${esc(s.native_id || '')}" data-h="${esc(s.harness)}" data-cwd="${esc(s.cwd)}" data-name="${esc(s.name)}">
-        <div class="sess-top">
-          <span style="color:${stColor};font-weight:700">${stDot}</span>
-          <span class="sess-name">${esc(s.name)}</span>
-          <span class="pill ${esc(s.harness)}">${esc(s.harness)}</span>
-        </div>
-        <div class="sess-meta">
-          <span>${esc(s.folder || s.cwd)}</span>
-          <span>·</span>
-          <span>${esc(relTime(s.updated_at))}</span>
-        </div>
-        ${snip ? `<div class="sess-snip">${esc(snip)}</div>` : ''}
-      </button>`;
-    }).join('');
+
+    if (state.drawerView === 'folders' && !state.selectedFolder) {
+      const groups = new Map();
+      for (const s of list) {
+        const cwd = s.cwd || '';
+        if (!groups.has(cwd)) groups.set(cwd, []);
+        groups.get(cwd).push(s);
+      }
+      const ordered = folderSummaryStats(list);
+      $('sessList').innerHTML = ordered.map(f => {
+        const items = groups.get(f.cwd) || [];
+        const isOpen = !state.closedFolders.has(f.cwd);
+        const badges = (f.attn ? `<span style="color:var(--amber)">▲${f.attn}</span>` : '')
+          + (f.running ? `<span style="color:var(--accent)">✦${f.running}</span>` : '');
+        return `<details class="folder-group" data-fcwd="${esc(f.cwd)}"${isOpen ? ' open' : ''}>
+          <summary>
+            <span>▸</span>
+            <span>${esc(f.name)}</span>
+            ${badges}
+            <span class="folder-group-path">${esc(f.cwd)}</span>
+            <span style="color:var(--muted);font-size:11px">${items.length}</span>
+            <button type="button" class="folder-group-new" data-new-cwd="${esc(f.cwd)}" title="New session in ${esc(f.name)}">＋</button>
+          </summary>
+          <div class="folder-group-body">${items.map(s => renderSessionButton(s, true)).join('')}</div>
+        </details>`;
+      }).join('');
+
+      $('sessList').querySelectorAll('details.folder-group').forEach(d => {
+        d.ontoggle = () => {
+          if (d.open) state.closedFolders.delete(d.dataset.fcwd);
+          else state.closedFolders.add(d.dataset.fcwd);
+        };
+      });
+      $('sessList').querySelectorAll('.folder-group-new').forEach(btn => {
+        btn.onclick = ev => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          openNewSheet(btn.dataset.newCwd);
+        };
+      });
+    } else {
+      $('sessList').innerHTML = list.map(s => renderSessionButton(s, !!state.selectedFolder)).join('');
+    }
 
     $('sessList').querySelectorAll('.sess-item').forEach(btn => {
       btn.onclick = () => {
@@ -1236,9 +1389,13 @@ button, input, textarea, select {
     });
   }
 
-  function openNewSheet() {
+  function openNewSheet(preferredCwd) {
     closeOverlays();
     populateFolderSelect();
+    const pick = preferredCwd || state.selectedFolder || '';
+    if (pick && state.folders.includes(pick)) {
+      $('newFolderSelect').value = pick;
+    }
     $('newName').value = '';
     $('newPrompt').value = '';
     $('newFolderCustom').value = '';
@@ -1264,11 +1421,18 @@ button, input, textarea, select {
   $('btnCloseDrawer').onclick = closeOverlays;
   $('btnControls').onclick = openControls;
   $('btnCloseControls').onclick = closeOverlays;
-  $('btnNewTop').onclick = openNewSheet;
-  $('btnNewDrawer').onclick = openNewSheet;
+  $('btnNewTop').onclick = () => openNewSheet();
+  $('btnNewDrawer').onclick = () => openNewSheet();
   $('btnCancelNew').onclick = closeOverlays;
   elBackdrop.onclick = closeOverlays;
   $('sessFilter').oninput = renderSessions;
+  $('drawerViewToggle').querySelectorAll('button').forEach(btn => {
+    btn.onclick = () => {
+      state.drawerView = btn.dataset.mode || 'list';
+      $('drawerViewToggle').querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+      renderSessions();
+    };
+  });
 
   $('btnRefresh').onclick = () => {
     sendWS({ type: 'refresh', req_id: nextReqId() });

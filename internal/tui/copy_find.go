@@ -100,6 +100,19 @@ func extractCodeBlocks(snap manager.TaskSnapshot) []string {
 
 func (m *Model) executeCopyCommand(snap manager.TaskSnapshot, args string) {
 	q := strings.ToLower(strings.TrimSpace(args))
+	if q == "!" || q == "shell" || q == "cmd" {
+		st := m.activeShell()
+		if st == nil || strings.TrimSpace(st.Output) == "" {
+			m.setToast("No shell output to copy (run !<cmd> first)")
+			return
+		}
+		if err := clipboardWriter(st.Output); err != nil {
+			m.setToast("Copy failed: " + err.Error())
+			return
+		}
+		m.setToast(fmt.Sprintf("Copied shell output (%d chars)", len(st.Output)))
+		return
+	}
 	if q == "" {
 		text := extractLastAssistantText(snap)
 		if text == "" {

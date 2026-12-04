@@ -16,6 +16,7 @@ Run and supervise multiple coding agents across projects from one calm terminal 
 - **Prose-first Chat View**: Full-turn left bracket rails (`╭─ You` → dim-shaded question block → `│` → `╰─`, highlighted in blue while active), grouped tool bursts (`● Explored` / `● Edited`), fast cached timeline scrolling, clickable OSC 8 file/URL hyperlinks, git `(branch@shortHash*)` status footer, live subagent & background-task tracking across `agy`/`claude`/`codex`, inline Question & Permission drawers, top-right floating Sessions & Notes panel (with a left-side review card for long notes/briefs), and one-key `Ctrl+O` native CLI escape hatch.
 - **Resilient Turn & Queue Loop**: Lossless event bus, mid-turn prompt queueing (`Enter` to interrupt & send now, press again to force-restart a hung turn), transparent dead-pipe reconnect with session resume, and a background watchdog across all 3 harnesses.
 - **Zero-Interruption Productivity**:
+  - **`!<cmd>`** — run local shell commands directly from the composer in the session's folder (zero tokens, scrollable output card, `/copy !`, `Esc` to cancel/dismiss).
   - **`/btw`** — ask an ephemeral side question mid-turn without polluting chat history.
   - **`/draft` (`Ctrl+S`)** — compose & persist per-session drafts without sending or queuing.
   - **`/park` & `/note`** — shelf thread summaries as Markdown briefs and save folder-linked notes.
@@ -51,9 +52,9 @@ This detects your OS/architecture (`darwin`/`linux`, `arm64`/`amd64`), downloads
 You can also pin a version or pick a custom install directory:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.0 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.1 --dir /usr/local/bin
 # or via environment variables:
-DXH_VERSION=v0.2.0 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
+DXH_VERSION=v0.2.1 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
 ```
 
 Make sure `~/.local/bin` is in your `PATH` (or pass `--dir /usr/local/bin`).
@@ -138,6 +139,7 @@ dxh
 
 Type `/` at the start of the composer to browse and autocomplete:
 
+- `!<cmd>` — run a local shell command in the session's folder right from the composer (zero tokens, scrollable output card, `/copy !` to copy, `Esc` to cancel/dismiss)
 - `/btw <question>` — non-blocking ephemeral side question (zero chat history pollution)
 - `/draft [text|edit|send|clear|mode]` — toggle Draft Mode or manage persistent per-session drafts
 - `/park [topic]` / `/note [text]` — summarize & shelf thread briefs or save quick folder notes
@@ -151,7 +153,7 @@ Type `/` at the start of the composer to browse and autocomplete:
 
 ## Remote Control from Phone (`dxh server` + `/remote-control`)
 
-Continue supervising and controlling your entire local `dxh` instance (all sessions, new sessions, live streaming timelines, permission/question approvals, harness switching, and turn cancellation) from your phone with zero login friction.
+Continue supervising and controlling your entire local `dxh` instance — all sessions (with folder tabs & collapsible folder view), new sessions, live streaming timelines, permission/question approvals, harness switching, and turn cancellation — from your phone with zero login friction.
 
 ### Option A: Self-host a public relay server
 

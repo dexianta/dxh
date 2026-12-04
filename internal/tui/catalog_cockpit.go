@@ -757,7 +757,7 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 	out = append(out, titleLine)
 
 	baseModel, eff := discover.SplitModelEffort(peek.Model, peek.Effort)
-	metaParts := []string{harnessStyle(e.Harness).Render(string(e.Harness))}
+	metaParts := []string{harnessStyle(e.Harness).Render(harnessDisplayName(e.Harness))}
 	if baseModel != "" {
 		metaParts = append(metaParts, styleMuted.Render(truncateDisplay(baseModel, min(24, max(10, innerW-16)))))
 	}
@@ -880,7 +880,7 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 			out = append(out, "")
 		}
 		if peek.LastAssistant != "" {
-			out = append(out, "  "+harnessStyle(e.Harness).Render(string(e.Harness)))
+			out = append(out, "  "+harnessStyle(e.Harness).Render(harnessDisplayName(e.Harness)))
 			remHeight := height - len(out) - 1
 			if remHeight > 0 {
 				rendered := renderMarkdownProse(peek.LastAssistant, max(16, innerW-2))
@@ -890,7 +890,7 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 				out = append(out, rendered...)
 			}
 		} else if peek.LastUser != "" {
-			out = append(out, "  "+harnessStyle(e.Harness).Render(string(e.Harness)))
+			out = append(out, "  "+harnessStyle(e.Harness).Render(harnessDisplayName(e.Harness)))
 			if e.Working {
 				note := "Working on reply…"
 				if act := formatCompactActivity(e.Activity); act != "" && act != "running" && act != "Idle" && act != "Ready" {

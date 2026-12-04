@@ -237,6 +237,13 @@ type Model struct {
 	btwBoxEndY int
 	btwRunner  func(context.Context, adapter.BtwOptions, string) (string, error)
 
+	// Ephemeral per-session `!<cmd>` local shell escape state
+	shellByTask  map[string]*shellState
+	shellSeq     int
+	shellBoxTopY int
+	shellBoxEndY int
+	shellRunner  shellRunnerFunc
+
 	// Below-composer background task & subagent inspector drawer (`↓` from empty composer)
 	dockTopY         int
 	dockEndY         int
@@ -771,6 +778,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case shellResultMsg:
+		m.handleShellResult(msg)
+		return m, nil
+
 	case peekLoadedMsg:
 		delete(m.peekPending, msg.key)
 		m.peekCache[msg.key] = msg.data
@@ -990,6 +1001,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tea.MouseButtonWheelUp:
 				if m.mode == modeDockInspect && msg.Y > m.chatComposerTopY {
 					m.dockScroll += 3
+				} else if st := m.activeShell(); st != nil && st.Visible && !st.Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
+					st.Scroll = max(0, st.Scroll-3)
 				} else if st := m.activeBtw(); st != nil && st.Visible && !st.Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
 					st.Scroll = max(0, st.Scroll-3)
 				} else {
@@ -998,6 +1011,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tea.MouseButtonWheelDown:
 				if m.mode == modeDockInspect && msg.Y > m.chatComposerTopY {
 					m.dockScroll = max(0, m.dockScroll-3)
+				} else if st := m.activeShell(); st != nil && st.Visible && !st.Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
+					st.Scroll += 3
 				} else if st := m.activeBtw(); st != nil && st.Visible && !st.Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
 					st.Scroll += 3
 				} else {
@@ -2587,6 +2602,14 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if st := m.activeShell(); st != nil && st.Visible {
+			if st.Running && st.cancel != nil {
+				st.cancel()
+				m.setToast("Cancelled shell command")
+			}
+			st.Visible = false
+			return m, nil
+		}
 		if st := m.activeBtw(); st != nil && st.Visible {
 			st.Visible = false
 			return m, nil
@@ -2611,12 +2634,20 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if key == "ctrl+up" {
+		if st := m.activeShell(); st != nil && st.Visible && !st.Running {
+			st.Scroll = max(0, st.Scroll-3)
+			return m, nil
+		}
 		if st := m.activeBtw(); st != nil && st.Visible && !st.Loading {
 			st.Scroll = max(0, st.Scroll-3)
 			return m, nil
 		}
 	}
 	if key == "ctrl+down" {
+		if st := m.activeShell(); st != nil && st.Visible && !st.Running {
+			st.Scroll += 3
+			return m, nil
+		}
 		if st := m.activeBtw(); st != nil && st.Visible && !st.Loading {
 			st.Scroll += 3
 			return m, nil
@@ -2686,6 +2717,15 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.slashHidden = false
 					return m.executeSlashCommand(snap, cmdName, cmdArgs)
 				}
+			}
+			// Direct shell escape `!<cmd>` — runs locally in the session's folder without sending to the agent.
+			if !m.draftMode && len(m.attachments) == 0 && len(m.inputRunes) > 0 && m.inputRunes[0] == '!' {
+				rawShell := string(m.inputRunes[1:])
+				m.inputRunes = nil
+				m.inputPos = 0
+				m.slashCursor = 0
+				m.slashHidden = false
+				return m, m.startShellCmd(snap, rawShell)
 			}
 			if m.draftMode {
 				m.saveComposerAsDraft(m.activeTaskID, true)
@@ -4539,7 +4579,7 @@ func (m *Model) viewCatalog() string {
 			case "parked", "notes":
 				head = fmt.Sprintf("  %s %s", styleSectionHead.Render(g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
 			case "provider":
-				head = fmt.Sprintf("  %s %s", harnessStyle(core.Harness(g.Label)).Render(strings.ToUpper(g.Label)), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
+				head = fmt.Sprintf("  %s %s", harnessStyle(core.Harness(g.Label)).Render(strings.ToUpper(harnessDisplayName(core.Harness(g.Label)))), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
 			case "folder":
 				lbl := g.Label
 				if lbl != "(no folder)" {
@@ -4728,8 +4768,15 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		}
 	}
 
-	hShort := shortHarnessTag(e.Harness)
-	hTag := bg(harnessStyle(e.Harness)).Render(hShort)
+	hLabel := harnessDisplayName(e.Harness)
+	if rowWidth < 56 {
+		hLabel = string(e.Harness)
+	}
+	hCell := hLabel
+	if rowWidth >= 56 {
+		hCell = padRightDisplay(hLabel, 11)
+	}
+	hTag := bg(harnessStyle(e.Harness)).Render(hCell)
 
 	ageStr := fmt.Sprintf("%4s", relativeAge(e.UpdatedAt))
 	ageStyle := styleMuted
@@ -4761,7 +4808,7 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 	titleMax := 28
 	switch {
 	case rowWidth < 66:
-		titleMax = max(14, rowWidth-rightW-14)
+		titleMax = max(12, rowWidth-rightW-lipgloss.Width(hCell)-11)
 	case rowWidth < 90:
 		titleMax = 24
 	case rowWidth >= 135:
@@ -4775,7 +4822,7 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 
 	prefixW := 1 + 1 + 1 + 1 + 1 + titleMax + 2
 	if showHarness {
-		prefixW += lipgloss.Width(hShort) + 2
+		prefixW += lipgloss.Width(hCell) + 2
 	}
 	avail := max(0, rowWidth-prefixW-rightW-1)
 
@@ -5408,8 +5455,11 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 		} else if unread {
 			glyph = bg(styleWarnBadge).Render("●")
 		}
-		hShort := shortHarnessTag(s.Task.ActiveHarness)
-		hStyled := bg(harnessStyle(s.Task.ActiveHarness)).Render(hShort)
+		hLabel := shortHarnessTag(s.Task.ActiveHarness)
+		if innerW >= 34 {
+			hLabel = harnessDisplayName(s.Task.ActiveHarness)
+		}
+		hStyled := bg(harnessStyle(s.Task.ActiveHarness)).Render(hLabel)
 
 		projStyled := ""
 		projW := 0
@@ -5428,7 +5478,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 			draftBadgeW = 2 // " " + "✎"
 		}
 
-		fixedW := 1 + 1 + 1 + lipgloss.Width(indent) + 1 + 1 + 1 + projW + draftBadgeW + lipgloss.Width(hShort) + 1
+		fixedW := 1 + 1 + 1 + lipgloss.Width(indent) + 1 + 1 + 1 + projW + draftBadgeW + lipgloss.Width(hLabel) + 1
 		nameMax := max(6, innerW-fixedW)
 		name := padRightDisplay(s.Task.Name, nameMax)
 		nameStyled := bg(styleText).Render(name)
@@ -5632,6 +5682,19 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 	return out
 }
 
+func harnessDisplayName(h core.Harness) string {
+	switch h {
+	case core.HarnessAgy:
+		return "antigravity"
+	case core.HarnessCodex:
+		return "codex"
+	case core.HarnessClaude:
+		return "claude"
+	default:
+		return string(h)
+	}
+}
+
 func shortHarnessTag(h core.Harness) string {
 	switch h {
 	case core.HarnessAgy:
@@ -5671,6 +5734,14 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		btwBoxLines = renderBtwBox(st, paneWidth, maxBtwBody, spin)
 	}
 
+	var shellBoxLines []string
+	m.shellBoxTopY = -1
+	m.shellBoxEndY = -1
+	if st := m.activeShell(); st != nil && st.Visible {
+		maxShellBody := min(12, max(3, m.height/3))
+		shellBoxLines = renderShellBox(st, paneWidth, maxShellBody, spin)
+	}
+
 	belowComposerLines := m.renderActiveInlinePanel(paneWidth)
 	if len(belowComposerLines) == 0 && m.mode == modeChat {
 		if active, prefix, matches := slashDropdownState(string(m.inputRunes)); active && !m.slashHidden {
@@ -5703,8 +5774,8 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		attachLine = m.renderAttachmentLine(paneWidth)
 	}
 
-	// 2 (header + topDivider) + inputBox + btwBox + queued + draft + attach + toast + 1 (composerTopRule) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer
-	fixedHeight := 2 + len(inputBoxLines) + len(btwBoxLines) + len(queuedLines) + 1 + len(composerLines) + 1 + len(belowComposerLines)
+	// 2 (header + topDivider) + inputBox + btwBox + shellBox + queued + draft + attach + toast + 1 (composerTopRule) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer
+	fixedHeight := 2 + len(inputBoxLines) + len(btwBoxLines) + len(shellBoxLines) + len(queuedLines) + 1 + len(composerLines) + 1 + len(belowComposerLines)
 	if showFooter {
 		fixedHeight++
 	}
@@ -5805,6 +5876,11 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		m.btwBoxTopY = len(out)
 		out = append(out, btwBoxLines...)
 		m.btwBoxEndY = len(out) - 1
+	}
+	if len(shellBoxLines) > 0 {
+		m.shellBoxTopY = len(out)
+		out = append(out, shellBoxLines...)
+		m.shellBoxEndY = len(out) - 1
 	}
 	if draftLine != "" {
 		m.draftLineY = len(out)
@@ -6593,6 +6669,7 @@ func wrapComposerLines(runes []rune, textWidth int) []composerLineSpan {
 
 func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
 	composerCursor := m.mode == modeChat
+	isShellBang := !m.draftMode && len(m.attachments) == 0 && len(m.inputRunes) > 0 && m.inputRunes[0] == '!'
 	caret := stylePromptCaret.Render("> ")
 	caretCols := 3 // " " + "> "
 	if m.draftMode {
@@ -6603,6 +6680,9 @@ func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
 			caret = styleWarnBadge.Render("✎ › ")
 			caretCols = 5
 		}
+	} else if isShellBang {
+		caret = styleWarnBadge.Render("$ ")
+		caretCols = 3
 	}
 	textWidth := max(12, width-caretCols-2)
 	if len(m.inputRunes) == 0 {
@@ -6635,6 +6715,8 @@ func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
 			}
 			if highlighted && composerCursor && m.cursorVisible() {
 				curLine.WriteString(styleCursorBlock.Render(s))
+			} else if isShellBang && i == 0 {
+				curLine.WriteString(styleWarnBadge.Render(s))
 			} else if i < slashCmdEnd {
 				curLine.WriteString(styleSlashCmdBold.Render(s))
 			} else {
@@ -6677,18 +6759,28 @@ func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
 	return out
 }
 
-// renderChatFooter renders the active session identity (state, name, folder, harness)
-// and mode/model controls directly below the input box for immediate visual access.
+// renderChatFooter renders the active session identity (state, name, folder, git)
+// on the left and runtime status + mode + merged harness/model (effort) on the right.
 func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin string) string {
 	glyph := stateGlyph(snap.Task.State, spin)
 	if snap.Task.State == core.StateIdle && (countRunningSubagents(snap.Subagents) > 0 || len(snap.BgTasks) > 0) {
 		glyph = styleRunBadge.Render(spin)
 	}
 
-	// Build right side: permission prompt OR mode · model · effort (shrinking gracefully on narrow widths).
+	hLabel := harnessDisplayName(snap.Task.ActiveHarness)
+	if width < 82 {
+		hLabel = string(snap.Task.ActiveHarness)
+	}
+	hStyled := harnessStyle(snap.Task.ActiveHarness).Render(hLabel)
+	sep := styleDim.Render(" · ")
+	sepW := 3
+
+	// Build right side: permission/question prompt OR elapsed · usage · ctx · mode · harness/model (effort).
 	var right string
+	showHarnessOnLeft := false
 	if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindPermission {
 		right = styleWarnBadge.Render("y allow · a always · n deny") + " "
+		showHarnessOnLeft = true
 	} else if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion {
 		curQ := m.activeQuestion(snap.PendingInput)
 		if len(curQ.Options) > 0 {
@@ -6696,12 +6788,14 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 		} else {
 			right = styleWarnBadge.Render("type answer · Enter") + " "
 		}
+		showHarnessOnLeft = true
 	} else {
 		prof := discover.ProfileFor(snap.Task.ActiveHarness)
 		modeStr := styleWarnBadge.Render("auto")
 		if snap.Task.PermissionMode == core.PermAsk {
 			modeStr = styleErrBadge.Render("ask")
 		}
+		modeFull := modeStr
 		if permBadge := prof.PermissionBadge(m.mgr.ProviderPermissions(snap.Task.ActiveHarness)); permBadge != "" && width >= 76 {
 			badgeStyle := styleDim
 			if strings.Contains(permBadge, "yolo") || strings.Contains(permBadge, "bypass") || strings.Contains(permBadge, "full-access") || strings.Contains(permBadge, "no-guard") || strings.Contains(permBadge, "no-ask") {
@@ -6709,33 +6803,55 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 			} else if strings.Contains(permBadge, "read-only") || strings.Contains(permBadge, "plan") || strings.Contains(permBadge, "sandbox") {
 				badgeStyle = styleToolOK
 			}
-			modeStr += styleDim.Render("·") + badgeStyle.Render(permBadge)
+			modeFull += styleDim.Render("·") + badgeStyle.Render(permBadge)
 		}
+
 		baseModel, effortLabel := prof.DisplayModelEffort(snap.Task.Model, snap.Task.Effort)
-		modelLabel := baseModel
-		if modelLabel == "" {
-			modelLabel = "model unset"
+		if effortLabel == "" && baseModel != "" {
+			if opts := m.modelOptionsForHarness(snap.Task.ActiveHarness); len(opts) > 0 {
+				mIdx, eIdx := prof.MatchOption(opts, snap.Task.Model, snap.Task.Effort)
+				if mIdx >= 0 && mIdx < len(opts) {
+					opt := opts[mIdx]
+					lowBase := strings.ToLower(baseModel)
+					lowID := strings.ToLower(opt.ID)
+					matched := lowID == lowBase || strings.EqualFold(opt.ID, snap.Task.Model) || strings.HasPrefix(lowID, "claude-"+lowBase+"-")
+					if matched && eIdx >= 0 && eIdx < len(opt.Efforts) {
+						effortLabel = opt.Efforts[eIdx]
+					}
+				}
+			}
 		}
+
 		modelMax := 24
 		if width < 86 {
 			modelMax = 16
 		}
-		modelLabel = truncateDisplay(modelLabel, modelMax)
-
-		var rightParts []string
-		isWorking := snap.Task.State == core.StateRunning || countRunningSubagents(snap.Subagents) > 0 || len(snap.BgTasks) > 0
-		if isWorking && !snap.RunningSince.IsZero() && width >= 62 {
-			rightParts = append(rightParts, styleRunBadge.Render(formatElapsed(snap.RunningSince, time.Now())))
-		}
-		if snap.Task.State == core.StateRunning && width >= 104 {
-			rightParts = append(rightParts, styleDim.Render("Ctrl+C cancel"))
-		}
-		if width >= 96 {
-			if pill := m.formatFooterUsagePill(snap.Task.ActiveHarness); pill != "" {
-				rightParts = append(rightParts, pill)
+		formatAgentBadge := func(includeModel, includeEffort bool) string {
+			if !includeModel || baseModel == "" {
+				return hStyled
 			}
+			b := hStyled + styleDim.Render("/") + styleMuted.Render(truncateDisplay(baseModel, modelMax))
+			if includeEffort && effortLabel != "" {
+				b += " " + styleDim.Render("("+effortLabel+")")
+			}
+			return b
 		}
-		if snap.ContextTokens > 0 && snap.ContextWindow > 0 && width >= 92 {
+
+		isWorking := snap.Task.State == core.StateRunning || countRunningSubagents(snap.Subagents) > 0 || len(snap.BgTasks) > 0
+		elapsedStr := ""
+		if isWorking && !snap.RunningSince.IsZero() && width >= 62 {
+			elapsedStr = styleRunBadge.Render(formatElapsed(snap.RunningSince, time.Now()))
+		}
+		cancelStr := ""
+		if snap.Task.State == core.StateRunning && width >= 112 {
+			cancelStr = styleDim.Render("Ctrl+C cancel")
+		}
+		usageStr := ""
+		if width >= 96 {
+			usageStr = m.formatFooterUsagePill(snap.Task.ActiveHarness)
+		}
+		ctxStr := ""
+		if snap.ContextTokens > 0 && snap.ContextWindow > 0 && width >= 88 {
 			pct := (snap.ContextTokens * 100) / snap.ContextWindow
 			if pct > 100 {
 				pct = 100
@@ -6751,37 +6867,59 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 			} else if pct >= 70 {
 				ctxStyle = styleWarnBadge
 			}
-			rightParts = append(rightParts, ctxStyle.Render(ctxLabel))
+			ctxStr = ctxStyle.Render(ctxLabel)
 		}
-		rightParts = append(rightParts, modeStr)
-		if width >= 62 {
-			rightParts = append(rightParts, styleMuted.Render(modelLabel))
+
+		buildRight := func(withCancel, withUsage, withCtx, withElapsed, withPermBadge, withModel, withEffort bool) string {
+			var parts []string
+			if withElapsed && elapsedStr != "" {
+				parts = append(parts, elapsedStr)
+			}
+			if withCancel && cancelStr != "" {
+				parts = append(parts, cancelStr)
+			}
+			if withUsage && usageStr != "" {
+				parts = append(parts, usageStr)
+			}
+			if withCtx && ctxStr != "" {
+				parts = append(parts, ctxStr)
+			}
+			if withPermBadge {
+				parts = append(parts, modeFull)
+			} else {
+				parts = append(parts, modeStr)
+			}
+			parts = append(parts, formatAgentBadge(withModel, withEffort))
+			return strings.Join(parts, styleDim.Render(" · ")) + " "
 		}
-		if effortLabel != "" && width >= 88 {
-			rightParts = append(rightParts, styleMuted.Render(effortLabel))
+
+		maxRightW := max(24, (width*3)/5)
+		candidates := []struct {
+			cancel, usage, ctx, elapsed, permBadge, model, effort bool
+		}{
+			{true, true, true, true, true, width >= 62, width >= 72},
+			{false, true, true, true, true, width >= 62, width >= 72},
+			{false, false, true, true, true, width >= 62, width >= 72},
+			{false, false, true, true, false, width >= 62, width >= 72},
+			{false, false, false, true, false, width >= 62, width >= 72},
+			{false, false, false, true, false, width >= 62, false},
+			{false, false, false, false, false, false, false},
 		}
-		right = strings.Join(rightParts, styleDim.Render(" · ")) + " "
+		for _, c := range candidates {
+			r := buildRight(c.cancel, c.usage, c.ctx, c.elapsed, c.permBadge, c.model, c.effort)
+			right = r
+			if lipgloss.Width(r) <= maxRightW {
+				break
+			}
+		}
 	}
 	rightW := lipgloss.Width(right)
-	if rightW > width/2 && width >= 40 {
-		// Keep plenty of room on the left for session name + folder.
-		modeStr := styleWarnBadge.Render("auto")
-		if snap.Task.PermissionMode == core.PermAsk {
-			modeStr = styleErrBadge.Render("ask")
-		}
-		right = modeStr + " "
+	if rightW > width*2/3 && width >= 40 {
+		right = hStyled + " "
 		rightW = lipgloss.Width(right)
 	}
 
-	// Build left side: " <glyph> <session-name> · <folder> · <harness>"
-	hLabel := string(snap.Task.ActiveHarness)
-	if width < 82 {
-		hLabel = shortHarnessTag(snap.Task.ActiveHarness)
-	}
-	hStyled := harnessStyle(snap.Task.ActiveHarness).Render(hLabel)
-	sep := styleDim.Render(" · ")
-	sepW := 3
-
+	// Build left side: " <glyph> <session-name> · <folder> (branch@hash*)"
 	availLeft := width - rightW - 3 // leading " " + at least 2-space breathing gap before right
 	name := strings.TrimSpace(snap.Task.Name)
 	cwd := shortenPath(snap.Task.Cwd)
@@ -6811,7 +6949,10 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	}
 
 	baseW := lipgloss.Width(glyph) + 1 // "<glyph> "
-	hExtra := sepW + lipgloss.Width(hLabel)
+	hExtra := 0
+	if showHarnessOnLeft {
+		hExtra = sepW + lipgloss.Width(hLabel)
+	}
 	rem := availLeft - baseW
 
 	var left string
@@ -6819,7 +6960,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	case rem <= 4:
 		left = " " + glyph + " " + hStyled
 	case cwd != "" && rem-hExtra >= 14:
-		// Both session name and folder fit alongside harness; include git branch (+ short hash) if space allows!
+		// Both session name and folder fit; include git branch (+ short hash) if space allows!
 		pairBudget := rem - hExtra - sepW
 		useGit := false
 		if gitSuffixW > 0 && pairBudget-gitSuffixW >= 18 {
@@ -6846,16 +6987,18 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 		if useGit {
 			folderRendered += gitSuffix
 		}
-		left = " " + glyph + " " + styleHeaderTitle.Render(name) + sep + folderRendered + sep + hStyled
+		left = " " + glyph + " " + styleHeaderTitle.Render(name) + sep + folderRendered
+		if showHarnessOnLeft {
+			left += sep + hStyled
+		}
 	case cwd != "" && rem >= 12:
-		// Very narrow: drop harness tag before dropping folder!
 		pairBudget := rem - sepW
 		cwdMax := max(8, pairBudget/2)
 		nameMax := max(5, pairBudget-min(lipgloss.Width(cwd), cwdMax))
 		name = truncateDisplay(name, nameMax)
 		cwd = truncateLeft(cwd, max(6, pairBudget-lipgloss.Width(name)))
 		left = " " + glyph + " " + styleHeaderTitle.Render(name) + sep + styleText.Render(cwd)
-	case rem-hExtra >= 6:
+	case showHarnessOnLeft && rem-hExtra >= 6:
 		name = truncateDisplay(name, rem-hExtra)
 		left = " " + glyph + " " + styleHeaderTitle.Render(name) + sep + hStyled
 	default:
