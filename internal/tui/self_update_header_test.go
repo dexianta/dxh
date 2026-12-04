@@ -76,7 +76,7 @@ func TestWatchExecutableFlagsReplacedBinary(t *testing.T) {
 		t.Fatalf("write exe: %v", err)
 	}
 	m.WatchExecutable(exe)
-	m.selfExeVersion = func(string) string { return "0.2.0" }
+	m.selfExeVersion = func(string) string { return "9.9.9" }
 
 	runCheck := func() {
 		m.selfExeTicks = selfExeCheckTicks - 1
@@ -99,13 +99,13 @@ func TestWatchExecutableFlagsReplacedBinary(t *testing.T) {
 		t.Fatalf("chtimes: %v", err)
 	}
 	runCheck()
-	if m.pendingReloadVer != "0.2.0" || m.pendingReloadPath != exe {
-		t.Fatalf("expected pending v0.2.0 at %s, got %q at %q", exe, m.pendingReloadVer, m.pendingReloadPath)
+	if m.pendingReloadVer != "9.9.9" || m.pendingReloadPath != exe {
+		t.Fatalf("expected pending v9.9.9 at %s, got %q at %q", exe, m.pendingReloadVer, m.pendingReloadPath)
 	}
-	if !strings.Contains(stripANSI(m.brandTitle()), "→ v0.2.0 · /reload") {
+	if !strings.Contains(stripANSI(m.brandTitle()), "→ v9.9.9 · /reload") {
 		t.Fatalf("unexpected brand title %q", stripANSI(m.brandTitle()))
 	}
-	if !strings.Contains(m.toast, "v0.2.0 installed on disk") {
+	if !strings.Contains(m.toast, "v9.9.9 installed on disk") {
 		t.Fatalf("expected a one-time toast, got %q", m.toast)
 	}
 

@@ -21,6 +21,7 @@ Run and supervise multiple coding agents across projects from one calm terminal 
   - **`/park` & `/note`** — shelf thread summaries as Markdown briefs and save folder-linked notes.
   - **`/usage`**, **`/diff`**, **`/permission`**, **`/skills`**, **`/compact`**, **`/parallel`** (with optional git worktree isolation), and **`/switch`** (handoff across harnesses).
 - **Cross-Harness Delegation (`dxh` CLI + `dxh mcp`)**: Let an `agy`, `claude`, or `codex` session list, read, message, or spawn parallel sibling sessions on any other harness.
+- **Remote Phone Control (`dxh server` + `/remote-control`)**: Self-host a zero-DB WebSocket relay (`dxh server`) or use instant local LAN/Tailscale mode, configure it once with `/remote-server`, then run `/remote-control` to get a one-tap capability URL + terminal QR code for controlling your entire `dxh` instance from your phone (no login screen, revocable anytime).
 - **Pure Go, single static binary**: Uses `modernc.org/sqlite` (zero CGO required).
 
 ---
@@ -50,9 +51,9 @@ This detects your OS/architecture (`darwin`/`linux`, `arm64`/`amd64`), downloads
 You can also pin a version or pick a custom install directory:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.1.16 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.0 --dir /usr/local/bin
 # or via environment variables:
-DXH_VERSION=v0.1.16 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
+DXH_VERSION=v0.2.0 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
 ```
 
 Make sure `~/.local/bin` is in your `PATH` (or pass `--dir /usr/local/bin`).
@@ -143,7 +144,41 @@ Type `/` at the start of the composer to browse and autocomplete:
 - `/new` / `/parallel` / `/switch` — create sessions, spawn parallel children (with optional git worktrees), or hand off across harnesses
 - `/model` / `/permission` / `/usage` / `/skills` / `/theme` — switch model & effort, configure permissions & side-effect guard, check 5h/weekly limits, browse discovered skills, or switch color themes with live preview
 - `/diff` / `/compact` / `/copy` / `/find` / `/notify` — inline git diff, context compaction, clipboard copy, chat search, and desktop notifications
+- `/remote-server [<url>[:code]|clear]` / `/remote-control [on|off|rotate|copy|local]` — configure your remote relay server and start mobile/browser remote control with a one-tap share URL + QR code (aliases: `/server`, `/remote`)
 - `/update [check|vX.Y.Z|force|reload]` / `/reload [force]` — self-update from GitHub Releases and reload `dxh` in-place while reopening the active session
+
+---
+
+## Remote Control from Phone (`dxh server` + `/remote-control`)
+
+Continue supervising and controlling your entire local `dxh` instance (all sessions, new sessions, live streaming timelines, permission/question approvals, harness switching, and turn cancellation) from your phone with zero login friction.
+
+### Option A: Self-host a public relay server
+
+Run `dxh server` on any VPS, Fly.io app, or reverse-proxied host (stateless, in-memory, embedded mobile UI):
+
+```bash
+dxh server \
+  --listen :8787 \
+  --public-url https://dxh.example.com \
+  --host-token auto
+```
+
+(Or configure via env vars `DXH_SERVER_LISTEN`, `DXH_SERVER_PUBLIC_URL`, `DXH_SERVER_HOST_TOKEN`.)
+
+Then inside your local `dxh` TUI, configure your server once:
+
+```text
+/remote-server https://dxh.example.com:your-host-code
+# or space-separated:
+/remote-server https://dxh.example.com your-host-code
+```
+
+From then on, simply run **`/remote-control`** (or press `R` in Catalog) to attach to that server and display the full phone URL including your host (`https://dxh.example.com/r/<id>#<secret>`) plus a scannable terminal QR code. Your phone opens directly without a login screen; the high-entropy secret stays in the URL fragment (`#`) so it is never logged by proxies, and `/remote-control rotate` or `/remote-control off` revokes it immediately.
+
+### Option B: Instant local mode (Wi-Fi / Tailscale)
+
+If you haven't configured a remote server yet, simply run `/remote-control` (or `/remote-control local`) — `dxh` starts an embedded relay bound to your LAN/Tailscale IP and displays the URL + QR code immediately.
 
 ---
 

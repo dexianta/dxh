@@ -1,0 +1,486 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/dexianta/dxh/internal/remote"
+)
+
+type remoteStatusMsg struct {
+	status remote.AgentStatus
+}
+
+type remoteServerProbeMsg struct {
+	serverURL     string
+	token         string
+	saveOnSuccess bool
+	res           remote.ProbeResult
+	err           error
+}
+
+// remoteServerProber is overridable in tests.
+var remoteServerProber = remote.ProbeServer
+
+func (m *Model) waitForRemoteStatusCmd() tea.Cmd {
+	ch := m.remoteStatusCh
+	if ch == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		st, ok := <-ch
+		if !ok {
+			return nil
+		}
+		return remoteStatusMsg{status: st}
+	}
+}
+
+func (m *Model) ensureRemoteStatusChan() {
+	if m.remoteStatusCh == nil {
+		m.remoteStatusCh = make(chan remote.AgentStatus, 16)
+	}
+}
+
+func (m *Model) pushRemoteStatus(st remote.AgentStatus) {
+	ch := m.remoteStatusCh
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- st:
+	default:
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- st:
+		default:
+		}
+	}
+}
+
+func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.Cmd {
+	m.stopRemoteAgent()
+	m.ensureRemoteStatusChan()
+
+	defCwd := m.activeTaskCwd()
+	agent, err := remote.StartAgent(m.mgr, remote.AgentConfig{
+		ServerURL:       serverURL,
+		HostToken:       hostToken,
+		LocalListenAddr: localListen,
+		DefaultTaskID:   m.activeTaskID,
+		DefaultCwd:      defCwd,
+		OnStatus: func(st remote.AgentStatus) {
+			m.pushRemoteStatus(st)
+		},
+	})
+	if err != nil {
+		m.setToast("Remote error: " + err.Error())
+		return nil
+	}
+	m.remoteAgent = agent
+	m.remoteStatus = agent.Status()
+	return m.waitForRemoteStatusCmd()
+}
+
+func (m *Model) stopRemoteAgent() {
+	if m.remoteAgent != nil {
+		m.remoteAgent.Stop()
+		m.remoteAgent = nil
+	}
+	m.remoteStatus = remote.AgentStatus{}
+}
+
+// Close releases background resources owned by the TUI model (e.g. active remote control tunnel).
+func (m *Model) Close() {
+	m.stopRemoteAgent()
+}
+
+func (m *Model) openRemotePanel() tea.Cmd {
+	if m.mode == modeChat || m.mode == modeCatalog {
+		m.prevMode = m.mode
+	}
+	m.sidebarFocused = false
+	m.mode = modeRemote
+	if m.remoteAgent != nil {
+		m.remoteAgent.SetDefaultTaskID(m.activeTaskID)
+		m.remoteStatus = m.remoteAgent.Status()
+		return nil
+	}
+	serverURL, hostToken := m.mgr.RemoteConfig()
+	return m.startRemoteAgent(serverURL, hostToken, "")
+}
+
+func (m *Model) executeRemoteCommand(args string) tea.Cmd {
+	fields := strings.Fields(strings.TrimSpace(args))
+	if len(fields) == 0 {
+		return m.openRemotePanel()
+	}
+	sub := strings.ToLower(fields[0])
+	switch sub {
+	case "on", "start", "open", "status":
+		return m.openRemotePanel()
+
+	case "off", "stop", "revoke", "close":
+		if m.remoteAgent == nil {
+			m.setToast("Remote control is not running")
+			return nil
+		}
+		m.stopRemoteAgent()
+		if m.mode == modeRemote {
+			m.closeRemotePanel()
+		}
+		m.setToast("Remote control stopped & link revoked")
+		return nil
+
+	case "rotate", "refresh", "new":
+		if m.remoteAgent == nil {
+			return m.openRemotePanel()
+		}
+		newURL, err := m.remoteAgent.Rotate()
+		if err != nil {
+			m.setToast("Rotate failed: " + err.Error())
+			return nil
+		}
+		m.remoteStatus = m.remoteAgent.Status()
+		if newURL != "" && clipboardWriter(newURL) == nil {
+			m.setToast("Rotated remote link (copied new URL, old links revoked)")
+		} else {
+			m.setToast("Rotated remote link (old links revoked)")
+		}
+		return nil
+
+	case "copy":
+		url := m.remoteStatus.ShareURL
+		if url == "" && m.remoteAgent != nil {
+			url = m.remoteAgent.Status().ShareURL
+		}
+		if url == "" {
+			m.setToast("No active remote URL yet — run /remote first")
+			return nil
+		}
+		if err := clipboardWriter(url); err != nil {
+			m.setToast("Copy failed: " + err.Error())
+			return nil
+		}
+		m.setToast("Copied remote URL to clipboard")
+		return nil
+
+	case "local":
+		listenAddr := ""
+		if len(fields) > 1 {
+			listenAddr = fields[1]
+		}
+		if m.mode == modeChat || m.mode == modeCatalog {
+			m.prevMode = m.mode
+		}
+		m.sidebarFocused = false
+		m.mode = modeRemote
+		m.setToast("Starting local LAN/Tailscale remote server…")
+		return m.startRemoteAgent("", "", listenAddr)
+
+	case "server", "relay":
+		rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(args), fields[0]))
+		return m.executeServerCommand(rest)
+
+	default:
+		// Shorthand: `/remote-control https://dxh.example.com[:code]` validates via `/remote-server` first.
+		if strings.HasPrefix(fields[0], "http://") || strings.HasPrefix(fields[0], "https://") || strings.HasPrefix(fields[0], "ws://") || strings.HasPrefix(fields[0], "wss://") {
+			return m.executeServerCommand(args)
+		}
+		m.setToast("Usage: /remote-control [on|off|rotate|copy|local] · set relay via /remote-server <url>[:code]")
+		return nil
+	}
+}
+
+// executeServerCommand handles `/remote-server [<url> [code] | <url>:<code> | <url>#<code> | clear]`.
+// Before saving, it probes the server's /api/host/check endpoint so typos, unreachable hosts,
+// or rejected host codes surface immediately with clear feedback.
+func (m *Model) executeServerCommand(args string) tea.Cmd {
+	raw := strings.TrimSpace(args)
+	if raw == "" {
+		srv, tok := m.mgr.RemoteConfig()
+		if srv == "" {
+			m.setToast("No remote server set (local mode) · set with /remote-server <url>[:code]")
+			return nil
+		}
+		m.setToastFor("Checking saved remote server "+srv+"…", 4*time.Second)
+		return m.probeRemoteServerCmd(srv, tok, false)
+	}
+
+	if strings.EqualFold(raw, "clear") || strings.EqualFold(raw, "none") || strings.EqualFold(raw, "local") || strings.EqualFold(raw, "off") {
+		if err := m.mgr.SetRemoteConfig("", ""); err != nil {
+			m.setToast("Failed to clear server: " + err.Error())
+			return nil
+		}
+		if m.remoteAgent != nil {
+			m.setToast("Cleared remote server — switching to local mode")
+			return m.startRemoteAgent("", "", "")
+		}
+		m.setToast("Cleared remote server — /remote-control will use local LAN/Tailscale mode")
+		return nil
+	}
+
+	if len(strings.Fields(raw)) > 2 {
+		m.setToast("✕ Rejected: expected /remote-server <url>[:code] (or <url> <code>)")
+		return nil
+	}
+
+	serverURL, token := parseServerSpec(raw)
+	if serverURL == "" {
+		m.setToast("✕ Rejected: invalid server URL — use /remote-server <url>[:code]")
+		return nil
+	}
+	m.setToastFor("Checking remote server "+serverURL+"…", 6*time.Second)
+	return m.probeRemoteServerCmd(serverURL, token, true)
+}
+
+func (m *Model) probeRemoteServerCmd(serverURL, token string, saveOnSuccess bool) tea.Cmd {
+	prober := remoteServerProber
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		res, err := prober(ctx, serverURL, token)
+		return remoteServerProbeMsg{
+			serverURL:     serverURL,
+			token:         token,
+			saveOnSuccess: saveOnSuccess,
+			res:           res,
+			err:           err,
+		}
+	}
+}
+
+func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
+	if msg.err != nil {
+		if msg.saveOnSuccess {
+			m.setToastFor("✕ Rejected "+msg.serverURL+": "+msg.err.Error(), 7*time.Second)
+		} else {
+			m.setToastFor("✕ Saved remote server "+msg.serverURL+" unreachable: "+msg.err.Error(), 7*time.Second)
+		}
+		return nil
+	}
+
+	targetURL := msg.res.ServerURL
+	if targetURL == "" {
+		targetURL = msg.serverURL
+	}
+
+	var meta []string
+	if msg.res.Version != "" {
+		v := msg.res.Version
+		if !strings.HasPrefix(v, "v") {
+			v = "v" + v
+		}
+		meta = append(meta, v)
+	}
+	if msg.res.Latency > 0 {
+		ms := msg.res.Latency.Milliseconds()
+		if ms < 1 {
+			ms = 1
+		}
+		meta = append(meta, fmt.Sprintf("%dms", ms))
+	}
+	if msg.res.AuthRequired {
+		meta = append(meta, "auth ok")
+	}
+	detail := ""
+	if len(meta) > 0 {
+		detail = " (" + strings.Join(meta, " · ") + ")"
+	}
+
+	if !msg.saveOnSuccess {
+		m.setToastFor("✓ Remote server "+targetURL+detail+" · run /remote-control", 6*time.Second)
+		return nil
+	}
+
+	if err := m.mgr.SetRemoteConfig(targetURL, msg.token); err != nil {
+		m.setToastFor("✕ Connected, but failed to save config: "+err.Error(), 6*time.Second)
+		return nil
+	}
+	if m.remoteAgent != nil {
+		m.setToastFor("✓ Remote server saved: "+targetURL+detail+" — reconnecting…", 6*time.Second)
+		return m.startRemoteAgent(targetURL, msg.token, "")
+	}
+	m.setToastFor("✓ Remote server saved: "+targetURL+detail+" · run /remote-control", 6*time.Second)
+	return nil
+}
+
+// parseServerSpec parses any of:
+//   - "https://dxh.example.com mycode"
+//   - "https://dxh.example.com#mycode"
+//   - "https://dxh.example.com::mycode"
+//   - "https://dxh.example.com:mycode" (non-numeric suffix after ':' treated as host code)
+//   - "https://dxh.example.com:8787:mycode" (port + host code)
+//   - "dxh.example.com" (auto-prefixed with https://, or http:// for IP/localhost)
+func parseServerSpec(raw string) (serverURL, token string) {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return "", ""
+	}
+	urlPart := fields[0]
+	if len(fields) >= 2 {
+		token = strings.TrimSpace(fields[1])
+	}
+
+	if token == "" {
+		if idx := strings.Index(urlPart, "#"); idx > 0 {
+			token = strings.TrimSpace(urlPart[idx+1:])
+			urlPart = urlPart[:idx]
+		} else if idx := strings.Index(urlPart, "::"); idx > 0 {
+			token = strings.TrimSpace(urlPart[idx+2:])
+			urlPart = urlPart[:idx]
+		} else {
+			// Support `<url>:<code>` when the trailing `:suffix` is not a numeric port
+			// (e.g. "https://dxh.example.com:mycode" or "http://1.2.3.4:8787:mycode").
+			afterScheme := urlPart
+			schemeOffset := 0
+			if si := strings.Index(urlPart, "://"); si >= 0 {
+				schemeOffset = si + 3
+				afterScheme = urlPart[schemeOffset:]
+			}
+			if colon := strings.LastIndex(afterScheme, ":"); colon > 0 {
+				tail := afterScheme[colon+1:]
+				if tail != "" && !strings.Contains(tail, "/") && !isDigitsOnly(tail) {
+					token = strings.TrimSpace(tail)
+					urlPart = urlPart[:schemeOffset+colon]
+				}
+			}
+		}
+	}
+
+	serverURL = remote.NormalizeServerURL(urlPart)
+	return serverURL, token
+}
+
+func isDigitsOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Model) closeRemotePanel() {
+	if m.prevMode == modeChat && m.activeTaskID != "" {
+		m.mode = modeChat
+	} else {
+		m.mode = modeCatalog
+	}
+}
+
+func (m *Model) updateRemote(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "esc", "q":
+		m.closeRemotePanel()
+		return m, nil
+	case "c":
+		return m, m.executeRemoteCommand("copy")
+	case "r":
+		return m, m.executeRemoteCommand("rotate")
+	case "x":
+		return m, m.executeRemoteCommand("off")
+	case "t":
+		m.remoteHideQR = !m.remoteHideQR
+		return m, nil
+	case "l":
+		return m, m.executeRemoteCommand("local")
+	}
+	return m, nil
+}
+
+func (m *Model) remoteHeaderBadge() string {
+	st := m.remoteStatus
+	if !st.Active {
+		return ""
+	}
+	if !st.Connected {
+		return styleWarnBadge.Render("◌ remote")
+	}
+	if st.ClientCount > 0 {
+		return styleToolOK.Render(fmt.Sprintf("◉ remote·%d", st.ClientCount))
+	}
+	return styleRunBadge.Render("◉ remote")
+}
+
+func (m *Model) renderInlineRemotePanel(width int) []string {
+	st := m.remoteStatus
+	if m.remoteAgent != nil {
+		st = m.remoteAgent.Status()
+	}
+
+	var statusBadge string
+	switch {
+	case !st.Active:
+		statusBadge = styleDim.Render("○ stopped")
+	case !st.Connected:
+		statusBadge = styleWarnBadge.Render("◌ connecting…")
+	case st.ClientCount == 1:
+		statusBadge = styleToolOK.Render("● live · 1 phone connected")
+	case st.ClientCount > 1:
+		statusBadge = styleToolOK.Render(fmt.Sprintf("● live · %d devices connected", st.ClientCount))
+	default:
+		statusBadge = styleRunBadge.Render("● live · ready for phone")
+	}
+
+	lines := []string{
+		"  " + styleDrawerTitle.Render("Remote Control") + "  " + statusBadge,
+	}
+
+	if st.LocalMode {
+		lines = append(lines, "  "+styleMuted.Render("Mode: local LAN / Tailscale")+"  "+styleDim.Render("(hosted relay: /remote-server <url>[:code])"))
+	} else if st.ServerURL != "" {
+		lines = append(lines, "  "+styleMuted.Render("Server: "+truncateDisplay(st.ServerURL, max(20, width-12))))
+	}
+
+	if st.LastError != "" && !st.Connected {
+		lines = append(lines, "  "+styleError.Render("✕ "+truncateDisplay(st.LastError, max(20, width-6))))
+	}
+
+	if st.ShareURL != "" {
+		dispURL := st.ShareURL
+		maxW := max(20, width-10)
+		if lipgloss.Width(dispURL) > maxW {
+			dispURL = truncateDisplay(dispURL, maxW)
+		}
+		link := "\x1b]8;;" + st.ShareURL + "\x1b\\" + styleLink.Render(dispURL) + "\x1b]8;;\x1b\\"
+		lines = append(lines, "")
+		lines = append(lines, "  "+styleBold.Render("URL: ")+link)
+
+		// Render compact half-block QR code if height permits and user hasn't toggled it off.
+		if !m.remoteHideQR && m.height >= 26 && width >= 48 {
+			if qrRows, err := remote.RenderHalfBlockQR(st.ShareURL); err == nil {
+				// Only display QR if it fits comfortably inside the inline panel height budget.
+				if len(qrRows)+8 <= m.height-6 && len(qrRows) > 0 && lipgloss.Width(qrRows[0])+4 <= width {
+					qrStyle := lipgloss.NewStyle().
+						Foreground(lipgloss.Color("#FFFFFF")).
+						Background(lipgloss.Color("#000000"))
+					lines = append(lines, "")
+					for _, row := range qrRows {
+						lines = append(lines, "  "+qrStyle.Render(row))
+					}
+				}
+			}
+		}
+	} else {
+		lines = append(lines, "  "+styleMuted.Render("Waiting for relay share URL…"))
+	}
+
+	lines = append(lines, "")
+	hint := "c copy URL · r rotate link · x stop & revoke · t toggle QR · l local mode · Esc hide (stays live)"
+	lines = append(lines, "  "+styleDim.Render(truncateDisplay(hint, max(20, width-4))))
+	return lines
+}

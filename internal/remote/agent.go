@@ -1,0 +1,1230 @@
+package remote
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/manager"
+)
+
+// AgentConfig configures a local dxh remote-control agent attached to a Manager.
+type AgentConfig struct {
+	// ServerURL is the base URL of a remote `dxh server` (e.g. "https://dxh.example.com").
+	// When empty, Agent starts an embedded local relay server reachable over LAN/Tailscale.
+	ServerURL string
+	// HostToken is the optional bearer token for authenticating against a hosted `dxh server`.
+	HostToken string
+	// LocalListenAddr is used only when ServerURL is empty (defaults to ":0").
+	LocalListenAddr string
+	// DefaultTaskID is the task initially displayed when a phone connects.
+	DefaultTaskID string
+	// DefaultCwd is used as fallback cwd when creating a new session from the phone.
+	DefaultCwd string
+	// OnStatus is invoked whenever connection status, share URL, or connected client count changes.
+	OnStatus func(AgentStatus)
+}
+
+// AgentStatus is an immutable snapshot of the live remote tunnel for TUI rendering.
+type AgentStatus struct {
+	Active      bool
+	Connected   bool
+	LocalMode   bool
+	ServerURL   string
+	TunnelID    string
+	ShareURL    string
+	ClientCount int
+	LastError   string
+}
+
+// Agent bridges a local manager.Manager to a remote relay Server over an outbound WebSocket.
+type Agent struct {
+	mgr *manager.Manager
+	cfg AgentConfig
+
+	mu              sync.RWMutex
+	status          AgentStatus
+	defaultTaskID   string
+	tunnelID        string
+	clientSecret    string
+	reconnectSecret string
+	hostName        string
+
+	// Per-client state & active outbound channel.
+	connMu       sync.Mutex
+	wsSendCh     chan []byte
+	wsRevokeCh   chan struct{}
+	clientTasks  map[string]string // clientID -> selected taskID
+	discovered   []discover.Session
+	discoveredAt time.Time
+
+	localServer *Server
+	localHTTP   *http.Server
+
+	ctx       context.Context
+	cancel    context.CancelFunc
+	stopOnce  sync.Once
+	stopping  bool
+	wg        sync.WaitGroup
+}
+
+// StartAgent launches a remote-control Agent attached to mgr.
+// In local mode (cfg.ServerURL == ""), it binds a local HTTP/WS relay immediately before returning.
+func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
+	if mgr == nil {
+		return nil, errors.New("manager is required")
+	}
+	clientSec, err := randomToken(24)
+	if err != nil {
+		return nil, err
+	}
+	reconnSec, err := randomToken(24)
+	if err != nil {
+		return nil, err
+	}
+	hostName, _ := os.Hostname()
+	if hostName == "" {
+		hostName = "dxh-host"
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	a := &Agent{
+		mgr:             mgr,
+		cfg:             cfg,
+		defaultTaskID:   strings.TrimSpace(cfg.DefaultTaskID),
+		clientSecret:    clientSec,
+		reconnectSecret: reconnSec,
+		hostName:        hostName,
+		clientTasks:     make(map[string]string),
+		ctx:             ctx,
+		cancel:          cancel,
+	}
+
+	serverURL := strings.TrimSpace(cfg.ServerURL)
+	if serverURL == "" {
+		listenAddr := strings.TrimSpace(cfg.LocalListenAddr)
+		if listenAddr == "" {
+			listenAddr = ":0"
+		}
+		ln, err := net.Listen("tcp", listenAddr)
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("listen local remote server: %w", err)
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		pubHost := detectReachableHost()
+		publicURL := fmt.Sprintf("http://%s:%d", pubHost, port)
+		srv := NewServer(ServerConfig{PublicURL: publicURL})
+		httpSrv := &http.Server{Handler: srv.Handler()}
+		a.localServer = srv
+		a.localHTTP = httpSrv
+		a.cfg.ServerURL = fmt.Sprintf("http://127.0.0.1:%d", port)
+		a.status = AgentStatus{
+			Active:    true,
+			LocalMode: true,
+			ServerURL: publicURL,
+		}
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			_ = httpSrv.Serve(ln)
+		}()
+	} else {
+		a.cfg.ServerURL = normalizeServerURL(serverURL)
+		a.status = AgentStatus{
+			Active:    true,
+			LocalMode: false,
+			ServerURL: a.cfg.ServerURL,
+		}
+	}
+
+	// Kick off initial background discovery so the phone gets recent sessions immediately.
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		a.refreshDiscovered()
+	}()
+
+	a.wg.Add(2)
+	go a.connectLoop()
+	go a.updateLoop()
+
+	a.emitStatus()
+	return a, nil
+}
+
+// Status returns the current immutable remote status.
+func (a *Agent) Status() AgentStatus {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.status
+}
+
+// SetDefaultTaskID updates which task newly connecting phones open by default.
+func (a *Agent) SetDefaultTaskID(taskID string) {
+	a.mu.Lock()
+	a.defaultTaskID = strings.TrimSpace(taskID)
+	a.mu.Unlock()
+}
+
+// Rotate mints a fresh capability secret, revoking all previously issued share links and connected phones.
+func (a *Agent) Rotate() (string, error) {
+	newSec, err := randomToken(24)
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	a.clientSecret = newSec
+	tid := a.tunnelID
+	baseURL := a.status.ServerURL
+	a.status.ClientCount = 0
+	if tid != "" && baseURL != "" {
+		a.status.ShareURL = fmt.Sprintf("%s/r/%s#%s", strings.TrimRight(baseURL, "/"), tid, newSec)
+	}
+	shareURL := a.status.ShareURL
+	a.mu.Unlock()
+
+	a.connMu.Lock()
+	a.clientTasks = make(map[string]string)
+	ch := a.wsSendCh
+	a.connMu.Unlock()
+
+	if ch != nil {
+		trySendJSON(ch, HostEnvelope{
+			Type:         "rotate",
+			ClientSecret: newSec,
+		})
+	}
+	a.emitStatus()
+	return shareURL, nil
+}
+
+// Stop revokes the active tunnel, disconnects all phones, and releases all resources.
+func (a *Agent) Stop() {
+	a.stopOnce.Do(func() {
+		a.connMu.Lock()
+		a.stopping = true
+		revokeCh := a.wsRevokeCh
+		a.connMu.Unlock()
+		if revokeCh != nil {
+			select {
+			case revokeCh <- struct{}{}:
+			default:
+			}
+			// Give the writer goroutine a brief window to flush the revoke frame over WAN.
+			select {
+			case <-a.ctx.Done():
+			case <-time.After(120 * time.Millisecond):
+			}
+		}
+		a.cancel()
+		if a.localHTTP != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = a.localHTTP.Shutdown(ctx)
+			cancel()
+		}
+		if a.localServer != nil {
+			a.localServer.Close()
+		}
+		a.wg.Wait()
+		a.mu.Lock()
+		a.status.Active = false
+		a.status.Connected = false
+		a.status.ClientCount = 0
+		a.mu.Unlock()
+		a.emitStatus()
+	})
+}
+
+func (a *Agent) spawn(fn func()) {
+	a.connMu.Lock()
+	if a.stopping {
+		a.connMu.Unlock()
+		return
+	}
+	a.wg.Add(1)
+	a.connMu.Unlock()
+	go func() {
+		defer a.wg.Done()
+		fn()
+	}()
+}
+
+func (a *Agent) emitStatus() {
+	if a.cfg.OnStatus == nil {
+		return
+	}
+	a.cfg.OnStatus(a.Status())
+}
+
+func (a *Agent) connectLoop() {
+	defer a.wg.Done()
+	const minBackoff = 600 * time.Millisecond
+	backoff := minBackoff
+	for {
+		if a.ctx.Err() != nil {
+			return
+		}
+		wasConnected, err := a.runOneConnection()
+		if a.ctx.Err() != nil {
+			return
+		}
+		if wasConnected {
+			backoff = minBackoff
+		}
+		a.mu.Lock()
+		a.status.Connected = false
+		if err != nil {
+			a.status.LastError = err.Error()
+		}
+		a.mu.Unlock()
+		a.emitStatus()
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-a.ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		backoff = min(8*time.Second, backoff*2)
+	}
+}
+
+func (a *Agent) runOneConnection() (bool, error) {
+	wsURL, err := buildHostWSURL(a.cfg.ServerURL)
+	if err != nil {
+		return false, err
+	}
+	opts := &websocket.DialOptions{}
+	if tok := strings.TrimSpace(a.cfg.HostToken); tok != "" {
+		opts.HTTPHeader = http.Header{
+			"Authorization": []string{"Bearer " + tok},
+		}
+	}
+
+	dialCtx, dialCancel := context.WithTimeout(a.ctx, 10*time.Second)
+	conn, resp, err := websocket.Dial(dialCtx, wsURL, opts)
+	dialCancel()
+	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
+			return false, errors.New("server rejected host token (401 unauthorized)")
+		}
+		return false, err
+	}
+	conn.SetReadLimit(MaxWSMessageBytes)
+	defer conn.CloseNow()
+
+	connCtx, connCancel := context.WithCancel(a.ctx)
+	defer connCancel()
+
+	sendCh := make(chan []byte, 128)
+	revokeCh := make(chan struct{}, 1)
+	a.connMu.Lock()
+	a.wsSendCh = sendCh
+	a.wsRevokeCh = revokeCh
+	a.connMu.Unlock()
+	defer func() {
+		a.connMu.Lock()
+		if a.wsSendCh == sendCh {
+			a.wsSendCh = nil
+			a.wsRevokeCh = nil
+		}
+		a.connMu.Unlock()
+	}()
+
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		for {
+			select {
+			case <-connCtx.Done():
+				return
+			case <-revokeCh:
+				wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = writeWSJSON(wctx, conn, HostEnvelope{Type: "revoke"})
+				_ = conn.Close(websocket.StatusNormalClosure, "revoked")
+				wcancel()
+				connCancel()
+				return
+			case msg := <-sendCh:
+				wctx, wcancel := context.WithTimeout(connCtx, 10*time.Second)
+				err := conn.Write(wctx, websocket.MessageText, msg)
+				wcancel()
+				if err != nil {
+					connCancel()
+					return
+				}
+			}
+		}
+	}()
+
+	a.mu.RLock()
+	reg := HostEnvelope{
+		Type:            "register",
+		Protocol:        ProtocolVersion,
+		TunnelID:        a.tunnelID,
+		ClientSecret:    a.clientSecret,
+		ReconnectSecret: a.reconnectSecret,
+		HostName:        a.hostName,
+		DXHVersion:      core.Version,
+	}
+	a.mu.RUnlock()
+	trySendJSON(sendCh, reg)
+
+	var (
+		readErr      error
+		wasConnected bool
+	)
+	for {
+		_, data, err := conn.Read(connCtx)
+		if err != nil {
+			readErr = err
+			break
+		}
+		var env HostEnvelope
+		if err := json.Unmarshal(data, &env); err != nil {
+			continue
+		}
+		switch env.Type {
+		case "registered":
+			wasConnected = true
+			a.mu.Lock()
+			if env.TunnelID != "" {
+				a.tunnelID = env.TunnelID
+			}
+			a.status.Connected = true
+			a.status.TunnelID = a.tunnelID
+			if env.ShareURL != "" {
+				a.status.ShareURL = env.ShareURL
+			} else if a.tunnelID != "" && a.status.ServerURL != "" {
+				a.status.ShareURL = fmt.Sprintf("%s/r/%s#%s", strings.TrimRight(a.status.ServerURL, "/"), a.tunnelID, a.clientSecret)
+			}
+			a.status.ClientCount = env.ClientCount
+			a.status.LastError = ""
+			a.mu.Unlock()
+			a.emitStatus()
+
+		case "client_joined":
+			a.mu.Lock()
+			a.status.ClientCount = env.ClientCount
+			defTask := a.defaultTaskID
+			a.mu.Unlock()
+			a.emitStatus()
+
+			if env.ClientID != "" {
+				a.connMu.Lock()
+				if _, exists := a.clientTasks[env.ClientID]; !exists && defTask != "" {
+					a.clientTasks[env.ClientID] = defTask
+				}
+				sel := a.clientTasks[env.ClientID]
+				a.connMu.Unlock()
+				a.sendFullState(env.ClientID, sel)
+			}
+
+		case "client_left":
+			a.connMu.Lock()
+			delete(a.clientTasks, env.ClientID)
+			a.connMu.Unlock()
+
+			a.mu.Lock()
+			a.status.ClientCount = env.ClientCount
+			a.mu.Unlock()
+			a.emitStatus()
+
+		case "relay":
+			if env.ClientID != "" && len(env.Payload) > 0 {
+				a.handleClientPayload(env.ClientID, env.Payload)
+			}
+
+		case "error":
+			readErr = errors.New(env.Error)
+			connCancel()
+		}
+	}
+
+	connCancel()
+	<-writerDone
+	return wasConnected, readErr
+}
+
+func (a *Agent) updateLoop() {
+	defer a.wg.Done()
+	ch, unsub := a.mgr.SubscribeUpdates()
+	defer unsub()
+
+	var debounce *time.Timer
+	var debounceC <-chan time.Time
+	dirtyTasks := make(map[string]struct{})
+	dirtyAll := false
+
+	for {
+		select {
+		case <-a.ctx.Done():
+			if debounce != nil {
+				debounce.Stop()
+			}
+			return
+		case u := <-ch:
+			if u.TaskID == "" || u.Kind == "tasks" {
+				dirtyAll = true
+			} else {
+				dirtyTasks[u.TaskID] = struct{}{}
+			}
+			if debounce == nil {
+				debounce = time.NewTimer(60 * time.Millisecond)
+				debounceC = debounce.C
+			}
+		case <-debounceC:
+			debounce = nil
+			debounceC = nil
+			a.pushUpdates(dirtyAll, dirtyTasks)
+			dirtyAll = false
+			clear(dirtyTasks)
+		}
+	}
+}
+
+func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
+	a.connMu.Lock()
+	ch := a.wsSendCh
+	if ch == nil || len(a.clientTasks) == 0 {
+		a.connMu.Unlock()
+		return
+	}
+	clients := make(map[string]string, len(a.clientTasks))
+	for cid, tid := range a.clientTasks {
+		clients[cid] = tid
+	}
+	a.connMu.Unlock()
+
+	sessions, folders := a.buildSessionList()
+	taskCache := make(map[string]*TaskView)
+
+	for cid, tid := range clients {
+		var tv *TaskView
+		if tid != "" {
+			if _, ok := dirtyTasks[tid]; ok || all {
+				if cached, ok := taskCache[tid]; ok {
+					tv = cached
+				} else if snap, ok := a.mgr.Snapshot(tid); ok {
+					v := snapshotToTaskView(snap)
+					tv = &v
+					taskCache[tid] = tv
+				}
+			}
+		}
+		a.sendToClient(cid, ClientEnvelope{
+			Type:     "task_update",
+			Sessions: sessions,
+			Folders:  folders,
+			Task:     tv,
+		})
+	}
+}
+
+func (a *Agent) sendFullState(clientID, selectedTaskID string) {
+	sessions, folders := a.buildSessionList()
+	a.mu.RLock()
+	defTask := a.defaultTaskID
+	hostName := a.hostName
+	a.mu.RUnlock()
+
+	if selectedTaskID == "" {
+		selectedTaskID = defTask
+	}
+	var tv *TaskView
+	if selectedTaskID != "" {
+		if snap, ok := a.mgr.Snapshot(selectedTaskID); ok {
+			v := snapshotToTaskView(snap)
+			tv = &v
+		}
+	}
+	if tv == nil {
+		// Fall back to the highest-priority live task if default task no longer exists.
+		for _, s := range sessions {
+			if s.TaskID != "" {
+				if snap, ok := a.mgr.Snapshot(s.TaskID); ok {
+					selectedTaskID = s.TaskID
+					v := snapshotToTaskView(snap)
+					tv = &v
+					break
+				}
+			}
+		}
+	}
+	if selectedTaskID != "" {
+		a.connMu.Lock()
+		a.clientTasks[clientID] = selectedTaskID
+		a.connMu.Unlock()
+	}
+
+	a.sendToClient(clientID, ClientEnvelope{
+		Type:          "state_sync",
+		HostName:      hostName,
+		DXHVersion:    core.Version,
+		DefaultTaskID: selectedTaskID,
+		Folders:       folders,
+		Sessions:      sessions,
+		Task:          tv,
+	})
+}
+
+func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
+	var msg ClientEnvelope
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return
+	}
+
+	switch msg.Type {
+	case "select_task":
+		tid := strings.TrimSpace(msg.TaskID)
+		a.connMu.Lock()
+		a.clientTasks[clientID] = tid
+		a.connMu.Unlock()
+		if tid != "" {
+			if snap, ok := a.mgr.Snapshot(tid); ok && len(snap.Timeline) == 0 && snap.NativeID != "" {
+				a.spawn(func() {
+					ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+					_, _ = a.mgr.SyncHistory(ctx, tid, false)
+					cancel()
+					if a.isClientConnected(clientID) {
+						a.sendFullState(clientID, tid)
+					}
+				})
+				return
+			}
+		}
+		a.sendFullState(clientID, tid)
+
+	case "open_discovered":
+		h, ok := core.ParseHarness(string(msg.Harness))
+		if !ok {
+			a.sendActionResult(clientID, msg.ReqID, false, "invalid harness", "", "")
+			return
+		}
+		a.spawn(func() {
+			ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
+			defer cancel()
+			s := discover.Session{
+				Harness:   h,
+				SessionID: strings.TrimSpace(msg.NativeID),
+				Cwd:       strings.TrimSpace(msg.Cwd),
+				Title:     strings.TrimSpace(msg.Title),
+			}
+			task, err := a.mgr.ImportSession(ctx, s, "")
+			if err != nil {
+				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), "", "")
+				return
+			}
+			_, _ = a.mgr.SyncHistory(ctx, task.ID, false)
+			if !a.setClientTaskIfConnected(clientID, task.ID) {
+				return
+			}
+			a.sendActionResult(clientID, msg.ReqID, true, "", task.ID, "Opened "+task.Name)
+			a.sendFullState(clientID, task.ID)
+		})
+
+	case "send_prompt":
+		tid := strings.TrimSpace(msg.TaskID)
+		text := strings.TrimSpace(msg.Text)
+		if tid == "" || text == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, "task_id and text are required", tid, "")
+			return
+		}
+		if err := a.mgr.SendPrompt(tid, text); err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "")
+
+	case "respond_input":
+		tid := strings.TrimSpace(msg.TaskID)
+		if tid == "" || msg.Decision == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "task_id and decision are required", tid, "")
+			return
+		}
+		if err := a.mgr.RespondInput(tid, *msg.Decision); err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Response sent")
+
+	case "cancel_turn":
+		tid := strings.TrimSpace(msg.TaskID)
+		if err := a.mgr.CancelTurn(tid); err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Cancelled")
+
+	case "create_task":
+		h := core.HarnessAgy
+		if rawH := strings.TrimSpace(string(msg.Harness)); rawH != "" {
+			parsed, ok := core.ParseHarness(rawH)
+			if !ok {
+				a.sendActionResult(clientID, msg.ReqID, false, "unsupported harness: "+rawH, "", "")
+				return
+			}
+			h = parsed
+		}
+		cwd := expandHomePath(strings.TrimSpace(msg.Cwd))
+		if cwd == "" {
+			cwd = a.cfg.DefaultCwd
+		}
+		if cwd == "" {
+			cwd, _ = os.Getwd()
+		}
+		if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
+			a.sendActionResult(clientID, msg.ReqID, false, "folder does not exist: "+cwd, "", "")
+			return
+		}
+		name := strings.TrimSpace(msg.Name)
+		prompt := strings.TrimSpace(msg.Prompt)
+		if name == "" && prompt != "" {
+			name = truncateRunesSingleLine(prompt, 40)
+		}
+		if name == "" {
+			name = fmt.Sprintf("%s-%s", h, filepath.Base(cwd))
+		}
+		task, err := a.mgr.CreateTask(name, h, cwd)
+		if err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), "", "")
+			return
+		}
+		if prompt != "" {
+			_ = a.mgr.SendPrompt(task.ID, prompt)
+		}
+		a.setClientTaskIfConnected(clientID, task.ID)
+		a.sendActionResult(clientID, msg.ReqID, true, "", task.ID, "Created "+task.Name)
+		a.sendFullState(clientID, task.ID)
+
+	case "switch_harness":
+		tid := strings.TrimSpace(msg.TaskID)
+		h, ok := core.ParseHarness(string(msg.Harness))
+		if !ok {
+			a.sendActionResult(clientID, msg.ReqID, false, "unsupported harness", tid, "")
+			return
+		}
+		if err := a.mgr.SwitchHarness(tid, h); err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Switched to "+string(h))
+		a.sendFullState(clientID, tid)
+
+	case "set_permission":
+		tid := strings.TrimSpace(msg.TaskID)
+		if msg.Mode != core.PermAuto && msg.Mode != core.PermAsk {
+			a.sendActionResult(clientID, msg.ReqID, false, "invalid permission mode", tid, "")
+			return
+		}
+		if err := a.mgr.SetPermissionMode(tid, msg.Mode); err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Permissions: "+string(msg.Mode))
+		a.sendFullState(clientID, tid)
+
+	case "set_model":
+		tid := strings.TrimSpace(msg.TaskID)
+		if err := a.mgr.SetTaskModelEffort(tid, strings.TrimSpace(msg.Model), strings.TrimSpace(msg.Effort)); err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Model updated")
+		a.sendFullState(clientID, tid)
+
+	case "rename_task":
+		tid := strings.TrimSpace(msg.TaskID)
+		if err := a.mgr.RenameTask(tid, strings.TrimSpace(msg.Name)); err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Renamed")
+		a.sendFullState(clientID, tid)
+
+	case "kill_task":
+		tid := strings.TrimSpace(msg.TaskID)
+		if err := a.mgr.KillTask(tid); err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.connMu.Lock()
+		if a.clientTasks[clientID] == tid {
+			a.clientTasks[clientID] = ""
+		}
+		a.connMu.Unlock()
+		a.sendActionResult(clientID, msg.ReqID, true, "", "", "Session archived")
+		a.sendFullState(clientID, "")
+
+	case "refresh":
+		a.spawn(func() {
+			a.refreshDiscovered()
+			a.connMu.Lock()
+			sel, ok := a.clientTasks[clientID]
+			a.connMu.Unlock()
+			if !ok {
+				return
+			}
+			a.sendFullState(clientID, sel)
+			a.sendActionResult(clientID, msg.ReqID, true, "", sel, "Sessions refreshed")
+		})
+	}
+}
+
+func (a *Agent) isClientConnected(clientID string) bool {
+	a.connMu.Lock()
+	defer a.connMu.Unlock()
+	_, ok := a.clientTasks[clientID]
+	return ok
+}
+
+func (a *Agent) setClientTaskIfConnected(clientID, taskID string) bool {
+	a.connMu.Lock()
+	defer a.connMu.Unlock()
+	if _, ok := a.clientTasks[clientID]; !ok {
+		return false
+	}
+	a.clientTasks[clientID] = taskID
+	return true
+}
+
+func expandHomePath(p string) string {
+	if p == "" {
+		return ""
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
+func truncateRunesSingleLine(s string, maxRunes int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return strings.TrimSpace(string(r[:maxRunes])) + "…"
+}
+
+func (a *Agent) sendActionResult(clientID, reqID string, ok bool, errMsg, taskID, message string) {
+	a.sendToClient(clientID, ClientEnvelope{
+		Type:    "action_result",
+		ReqID:   reqID,
+		OK:      ok,
+		Error:   errMsg,
+		TaskID:  taskID,
+		Message: message,
+	})
+}
+
+func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) {
+	a.connMu.Lock()
+	ch := a.wsSendCh
+	a.connMu.Unlock()
+	if ch == nil {
+		return
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	trySendJSON(ch, HostEnvelope{
+		Type:     "relay",
+		ClientID: clientID,
+		Payload:  raw,
+	})
+}
+
+func (a *Agent) refreshDiscovered() {
+	ctx, cancel := context.WithTimeout(a.ctx, 8*time.Second)
+	defer cancel()
+	res := a.mgr.Discover(ctx, discover.Options{LimitPerProv: 25})
+	a.connMu.Lock()
+	a.discovered = res.Sessions
+	a.discoveredAt = time.Now()
+	a.connMu.Unlock()
+}
+
+func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
+	snaps := a.mgr.SortedSnapshots()
+	seenNative := make(map[string]struct{}, len(snaps))
+	folderSet := make(map[string]struct{})
+	out := make([]SessionSummary, 0, len(snaps)+16)
+
+	for _, s := range snaps {
+		if s.NativeID != "" {
+			seenNative[string(s.Task.ActiveHarness)+":"+s.NativeID] = struct{}{}
+		}
+		if s.Task.Cwd != "" {
+			folderSet[s.Task.Cwd] = struct{}{}
+		}
+		var runSince *time.Time
+		if !s.RunningSince.IsZero() {
+			t := s.RunningSince
+			runSince = &t
+		}
+		upd := s.Task.UpdatedAt
+		if s.LastMessageAt.After(upd) {
+			upd = s.LastMessageAt
+		}
+		out = append(out, SessionSummary{
+			ID:            s.Task.ID,
+			Kind:          "task",
+			TaskID:        s.Task.ID,
+			NativeID:      s.NativeID,
+			Name:          s.Task.Name,
+			Cwd:           s.Task.Cwd,
+			Folder:        shortFolder(s.Task.Cwd),
+			Harness:       s.Task.ActiveHarness,
+			State:         s.Task.State,
+			AttentionNote: s.Task.AttentionNote,
+			LastActivity:  s.LastActivity,
+			Summary:       s.Summary,
+			NeedsInput:    s.PendingInput != nil || s.Task.State == core.StateNeedsInput,
+			Live:          s.Live,
+			UpdatedAt:     upd,
+			RunningSince:  runSince,
+			Model:         s.Task.Model,
+			Effort:        s.Task.Effort,
+		})
+	}
+
+	a.connMu.Lock()
+	disc := append([]discover.Session(nil), a.discovered...)
+	a.connMu.Unlock()
+
+	for _, d := range disc {
+		if d.SessionID == "" {
+			continue
+		}
+		key := string(d.Harness) + ":" + d.SessionID
+		if _, dup := seenNative[key]; dup {
+			continue
+		}
+		if d.Cwd != "" {
+			folderSet[d.Cwd] = struct{}{}
+		}
+		name := strings.TrimSpace(d.Title)
+		if name == "" {
+			name = shortFolder(d.Cwd)
+		}
+		out = append(out, SessionSummary{
+			ID:        "disc:" + key,
+			Kind:      "discovered",
+			NativeID:  d.SessionID,
+			Name:      name,
+			Cwd:       d.Cwd,
+			Folder:    shortFolder(d.Cwd),
+			Harness:   d.Harness,
+			State:     core.StateIdle,
+			Summary:   d.Summary,
+			UpdatedAt: d.UpdatedAt,
+		})
+	}
+
+	sort.SliceStable(out, func(i, j int) bool {
+		pi := out[i].State.Priority()
+		pj := out[j].State.Priority()
+		if pi != pj {
+			return pi < pj
+		}
+		// Prefer managed tasks over unimported discovered entries at equal priority when timestamps match.
+		if out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].Kind == "task" && out[j].Kind != "task"
+		}
+		return out[i].UpdatedAt.After(out[j].UpdatedAt)
+	})
+
+	if a.cfg.DefaultCwd != "" {
+		folderSet[a.cfg.DefaultCwd] = struct{}{}
+	}
+	folders := make([]string, 0, len(folderSet))
+	for f := range folderSet {
+		folders = append(folders, f)
+	}
+	sort.Strings(folders)
+	return out, folders
+}
+
+func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
+	items := make([]TimelineItemView, 0, len(s.Timeline))
+	for _, it := range s.Timeline {
+		txt := it.Text
+		if it.Kind == "user" {
+			txt = discover.CleanUserPrompt(txt)
+			if txt == "" {
+				continue
+			}
+		}
+		var tv *ToolView
+		if it.Tool != nil {
+			tv = &ToolView{
+				ID:     it.Tool.ID,
+				Name:   it.Tool.Name,
+				Info:   it.Tool.Info,
+				Status: it.Tool.Status,
+			}
+		}
+		items = append(items, TimelineItemView{
+			Kind:      it.Kind,
+			Harness:   it.Harness,
+			Text:      txt,
+			Tool:      tv,
+			Timestamp: it.Timestamp,
+		})
+	}
+	var runSince *time.Time
+	if !s.RunningSince.IsZero() {
+		t := s.RunningSince
+		runSince = &t
+	}
+	upd := s.Task.UpdatedAt
+	if s.LastMessageAt.After(upd) {
+		upd = s.LastMessageAt
+	}
+	return TaskView{
+		ID:               s.Task.ID,
+		Name:             s.Task.Name,
+		Cwd:              s.Task.Cwd,
+		Folder:           shortFolder(s.Task.Cwd),
+		Harness:          s.Task.ActiveHarness,
+		State:            s.Task.State,
+		PermissionMode:   s.Task.PermissionMode,
+		Model:            s.Task.Model,
+		Effort:           s.Task.Effort,
+		AttentionNote:    s.Task.AttentionNote,
+		LastActivity:     s.LastActivity,
+		LatestThought:    s.LatestThought,
+		Live:             s.Live,
+		RunningSince:     runSince,
+		UpdatedAt:        upd,
+		PendingInput:     s.PendingInput,
+		Steps:            s.Steps,
+		Subagents:        s.Subagents,
+		BgTasks:          s.BgTasks,
+		QueuedPrompts:    s.QueuedPrompts,
+		ContextTokens:    s.ContextTokens,
+		ContextWindow:    s.ContextWindow,
+		ContextEstimated: s.ContextEstimated,
+		Timeline:         items,
+	}
+}
+
+func shortFolder(cwd string) string {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return ""
+	}
+	return filepath.Base(cwd)
+}
+
+// ProbeResult summarizes a live connectivity + auth check against a `dxh server`.
+type ProbeResult struct {
+	ServerURL    string
+	Version      string
+	Latency      time.Duration
+	AuthRequired bool
+}
+
+// ProbeServer verifies that serverURL is reachable, running a `dxh server` relay,
+// and accepts hostToken (when host authentication is enabled on the server).
+func ProbeServer(ctx context.Context, serverURL, hostToken string) (ProbeResult, error) {
+	base := normalizeServerURL(serverURL)
+	if base == "" {
+		return ProbeResult{}, errors.New("server URL is empty")
+	}
+	parsed, err := url.Parse(base)
+	if err != nil || parsed.Host == "" {
+		return ProbeResult{}, fmt.Errorf("invalid server URL %q", serverURL)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "ws":
+		parsed.Scheme = "http"
+	case "wss":
+		parsed.Scheme = "https"
+	case "http", "https":
+	default:
+		return ProbeResult{}, fmt.Errorf("unsupported URL scheme %q", parsed.Scheme)
+	}
+	base = strings.TrimRight(parsed.String(), "/")
+
+	client := &http.Client{Timeout: 6 * time.Second}
+	doCheck := func(path string) (*http.Response, time.Duration, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		if tok := strings.TrimSpace(hostToken); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		start := time.Now()
+		resp, err := client.Do(req)
+		return resp, time.Since(start), err
+	}
+
+	resp, lat, err := doCheck("/api/host/check")
+	if err != nil {
+		return ProbeResult{}, fmt.Errorf("cannot reach %s: %w", base, err)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		// Older dxh server without /api/host/check — fall back to /healthz.
+		resp, lat, err = doCheck("/healthz")
+		if err != nil {
+			return ProbeResult{}, fmt.Errorf("cannot reach %s: %w", base, err)
+		}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		return ProbeResult{}, errors.New("host code rejected (401 unauthorized) — check your code")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return ProbeResult{}, fmt.Errorf("unexpected HTTP %d from %s (is `dxh server` running there?)", resp.StatusCode, base)
+	}
+
+	var payload struct {
+		Status       string `json:"status"`
+		Version      string `json:"version"`
+		AuthRequired bool   `json:"auth_required"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || payload.Status != "ok" {
+		return ProbeResult{}, fmt.Errorf("%s did not return a valid dxh relay response", base)
+	}
+
+	// Verify WebSocket upgrade on /ws/host also succeeds (catches reverse proxies missing Upgrade headers).
+	wsURL, err := buildHostWSURL(base)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	dialOpts := &websocket.DialOptions{}
+	if tok := strings.TrimSpace(hostToken); tok != "" {
+		dialOpts.HTTPHeader = http.Header{"Authorization": []string{"Bearer " + tok}}
+	}
+	wsConn, wsResp, wsErr := websocket.Dial(ctx, wsURL, dialOpts)
+	if wsErr != nil {
+		if wsResp != nil && wsResp.StatusCode == http.StatusUnauthorized {
+			return ProbeResult{}, errors.New("host code rejected (401 unauthorized) — check your code")
+		}
+		return ProbeResult{}, fmt.Errorf("HTTP ok, but WebSocket upgrade failed on /ws/host (%v)", wsErr)
+	}
+	_ = wsConn.Close(websocket.StatusNormalClosure, "probe")
+
+	return ProbeResult{
+		ServerURL:    base,
+		Version:      strings.TrimSpace(payload.Version),
+		Latency:      lat,
+		AuthRequired: payload.AuthRequired,
+	}, nil
+}
+
+// NormalizeServerURL ensures raw has an http(s) scheme and no trailing slash.
+func NormalizeServerURL(raw string) string {
+	return normalizeServerURL(raw)
+}
+
+func normalizeServerURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		host := strings.SplitN(raw, "/", 2)[0]
+		h := host
+		if hh, _, err := net.SplitHostPort(host); err == nil {
+			h = hh
+		}
+		if h == "localhost" || h == "127.0.0.1" || net.ParseIP(h) != nil {
+			raw = "http://" + raw
+		} else {
+			raw = "https://" + raw
+		}
+	}
+	return strings.TrimRight(raw, "/")
+}
+
+func buildHostWSURL(serverURL string) (string, error) {
+	u, err := url.Parse(normalizeServerURL(serverURL))
+	if err != nil {
+		return "", fmt.Errorf("invalid remote server URL: %w", err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		u.Scheme = "wss"
+	case "http", "ws":
+		u.Scheme = "ws"
+	default:
+		return "", fmt.Errorf("unsupported URL scheme %q", u.Scheme)
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/ws/host"
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String(), nil
+}
+
+// detectReachableHost picks the best non-loopback IPv4 address for LAN/Tailscale phone access
+// (preferring Tailscale CGNAT 100.64.0.0/10, then standard RFC1918 LAN addresses, then 127.0.0.1).
+func detectReachableHost() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "127.0.0.1"
+	}
+	_, tailscaleNet, _ := net.ParseCIDR("100.64.0.0/10")
+	var tailscaleIP, lanIP string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			var ip net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			ip4 := ip.To4()
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+				continue
+			}
+			if tailscaleNet != nil && tailscaleNet.Contains(ip4) && tailscaleIP == "" {
+				tailscaleIP = ip4.String()
+			} else if ip4.IsPrivate() && lanIP == "" {
+				lanIP = ip4.String()
+			}
+		}
+	}
+	if tailscaleIP != "" {
+		return tailscaleIP
+	}
+	if lanIP != "" {
+		return lanIP
+	}
+	return "127.0.0.1"
+}

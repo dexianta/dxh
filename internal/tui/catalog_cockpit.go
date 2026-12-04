@@ -468,22 +468,21 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		}
 		if active {
 			if m.catalogFolderFocus {
-				bgColor := colorAccent
-				fgColor := lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#0D1117"}
+				bgColor := colorSelectBg
 				sp := lipgloss.NewStyle().Background(bgColor).Render(" ")
-				labelStyle := lipgloss.NewStyle().Background(bgColor).Foreground(fgColor).Bold(true)
-				arrStyle := lipgloss.NewStyle().Background(bgColor).Foreground(fgColor).Bold(true)
+				labelStyle := lipgloss.NewStyle().Background(bgColor).Foreground(colorBright).Bold(true)
+				arrStyle := lipgloss.NewStyle().Background(bgColor).Foreground(colorAccent).Bold(true)
 				label := labelStyle.Render(text)
 				if t.Pinned {
-					label = labelStyle.Render("★") + sp + label
+					label = styleWarnBadge.Background(bgColor).Render("★") + sp + label
 				}
 				label = arrStyle.Render("‹") + sp + label + sp + arrStyle.Render("›")
 				var badge string
 				if t.YourTurn > 0 && t.Cwd != "" {
-					badge += sp + labelStyle.Render(fmt.Sprintf("▲%d", t.YourTurn))
+					badge += sp + styleWarnBadge.Background(bgColor).Render(fmt.Sprintf("▲%d", t.YourTurn))
 				}
 				if t.Working > 0 && t.Cwd != "" {
-					badge += sp + labelStyle.Render(fmt.Sprintf("%s%d", spin, t.Working))
+					badge += sp + styleRunBadge.Background(bgColor).Render(fmt.Sprintf("%s%d", spin, t.Working))
 				}
 				return sp + label + badge + sp
 			}

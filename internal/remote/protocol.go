@@ -1,0 +1,153 @@
+package remote
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"time"
+
+	"github.com/dexianta/dxh/internal/core"
+)
+
+const (
+	// ProtocolVersion is negotiated between local dxh hosts and dxh server relays.
+	ProtocolVersion = 1
+
+	// MaxWSMessageBytes caps WebSocket frames (4 MiB) so large chat timelines never fail.
+	MaxWSMessageBytes = 4 << 20
+)
+
+// HostEnvelope is the wire frame exchanged between a local dxh host and the relay server.
+type HostEnvelope struct {
+	Type            string          `json:"type"`
+	Protocol        int             `json:"protocol,omitempty"`
+	TunnelID        string          `json:"tunnel_id,omitempty"`
+	ClientSecret    string          `json:"client_secret,omitempty"`
+	ReconnectSecret string          `json:"reconnect_secret,omitempty"`
+	HostName        string          `json:"host_name,omitempty"`
+	DXHVersion      string          `json:"dxh_version,omitempty"`
+	ShareURL        string          `json:"share_url,omitempty"`
+	ClientID        string          `json:"client_id,omitempty"`
+	ClientCount     int             `json:"client_count,omitempty"`
+	Error           string          `json:"error,omitempty"`
+	Payload         json.RawMessage `json:"payload,omitempty"`
+}
+
+// ClientEnvelope is the wire frame exchanged between a phone browser client and the host (via relay).
+type ClientEnvelope struct {
+	Type string `json:"type"`
+
+	// Auth / status fields (handled between client and relay server).
+	Token      string `json:"token,omitempty"`
+	TunnelID   string `json:"tunnel_id,omitempty"`
+	HostName   string `json:"host_name,omitempty"`
+	DXHVersion string `json:"dxh_version,omitempty"`
+	Online     bool   `json:"online,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+
+	// Action request fields (client -> host).
+	ReqID    string              `json:"req_id,omitempty"`
+	TaskID   string              `json:"task_id,omitempty"`
+	Text     string              `json:"text,omitempty"`
+	Name     string              `json:"name,omitempty"`
+	Harness  core.Harness        `json:"harness,omitempty"`
+	Cwd      string              `json:"cwd,omitempty"`
+	Prompt   string              `json:"prompt,omitempty"`
+	NativeID string              `json:"native_id,omitempty"`
+	Title    string              `json:"title,omitempty"`
+	Mode     core.PermissionMode `json:"mode,omitempty"`
+	Model    string              `json:"model,omitempty"`
+	Effort   string              `json:"effort,omitempty"`
+	Decision *core.InputDecision `json:"decision,omitempty"`
+
+	// Action result fields (host -> client).
+	OK      bool   `json:"ok,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Message string `json:"message,omitempty"`
+
+	// State sync fields (host -> client).
+	DefaultTaskID string           `json:"default_task_id,omitempty"`
+	Folders       []string         `json:"folders,omitempty"`
+	Sessions      []SessionSummary `json:"sessions,omitempty"`
+	Task          *TaskView        `json:"task,omitempty"`
+}
+
+// SessionSummary is a compact entry for the mobile Sessions drawer (covering both live tasks and discovered sessions).
+type SessionSummary struct {
+	ID            string         `json:"id"`
+	Kind          string         `json:"kind"` // "task" | "discovered"
+	TaskID        string         `json:"task_id,omitempty"`
+	NativeID      string         `json:"native_id,omitempty"`
+	Name          string         `json:"name"`
+	Cwd           string         `json:"cwd"`
+	Folder        string         `json:"folder"`
+	Harness       core.Harness   `json:"harness"`
+	State         core.TaskState `json:"state"`
+	AttentionNote string         `json:"attention_note,omitempty"`
+	LastActivity  string         `json:"last_activity,omitempty"`
+	Summary       string         `json:"summary,omitempty"`
+	NeedsInput    bool           `json:"needs_input,omitempty"`
+	Live          bool           `json:"live,omitempty"`
+	UpdatedAt     time.Time      `json:"updated_at"`
+	RunningSince  *time.Time     `json:"running_since,omitempty"`
+	Model         string         `json:"model,omitempty"`
+	Effort        string         `json:"effort,omitempty"`
+}
+
+// ToolView is the JSON representation of a tool call inside a timeline item.
+type ToolView struct {
+	ID     string          `json:"id"`
+	Name   string          `json:"name"`
+	Info   string          `json:"info,omitempty"`
+	Status core.ToolStatus `json:"status"`
+}
+
+// TimelineItemView is the JSON representation of one chat timeline entry.
+type TimelineItemView struct {
+	Kind      string       `json:"kind"` // "user", "assistant", "thinking", "tool", "system", "error"
+	Harness   core.Harness `json:"harness,omitempty"`
+	Text      string       `json:"text,omitempty"`
+	Tool      *ToolView    `json:"tool,omitempty"`
+	Timestamp time.Time    `json:"timestamp"`
+}
+
+// TaskView is the full live state of a single task rendered in the mobile chat view.
+type TaskView struct {
+	ID               string              `json:"id"`
+	Name             string              `json:"name"`
+	Cwd              string              `json:"cwd"`
+	Folder           string              `json:"folder"`
+	Harness          core.Harness        `json:"harness"`
+	State            core.TaskState      `json:"state"`
+	PermissionMode   core.PermissionMode `json:"permission_mode"`
+	Model            string              `json:"model,omitempty"`
+	Effort           string              `json:"effort,omitempty"`
+	AttentionNote    string              `json:"attention_note,omitempty"`
+	LastActivity     string              `json:"last_activity,omitempty"`
+	LatestThought    string              `json:"latest_thought,omitempty"`
+	Live             bool                `json:"live"`
+	RunningSince     *time.Time          `json:"running_since,omitempty"`
+	UpdatedAt        time.Time           `json:"updated_at"`
+	PendingInput     *core.InputRequest  `json:"pending_input,omitempty"`
+	Steps            []core.StepItem     `json:"steps,omitempty"`
+	Subagents        []core.SubagentInfo `json:"subagents,omitempty"`
+	BgTasks          []core.BgTaskInfo   `json:"bg_tasks,omitempty"`
+	QueuedPrompts    []string            `json:"queued_prompts,omitempty"`
+	ContextTokens    int                 `json:"context_tokens,omitempty"`
+	ContextWindow    int                 `json:"context_window,omitempty"`
+	ContextEstimated bool                `json:"context_estimated,omitempty"`
+	Timeline         []TimelineItemView  `json:"timeline"`
+}
+
+// GenerateHostToken returns a fresh 192-bit URL-safe random host auth code.
+func GenerateHostToken() (string, error) {
+	return randomToken(24)
+}
+
+func randomToken(numBytes int) (string, error) {
+	b := make([]byte, numBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}

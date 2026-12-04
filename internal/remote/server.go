@@ -1,0 +1,773 @@
+package remote
+
+import (
+	"context"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/dexianta/dxh/internal/core"
+)
+
+//go:embed web/index.html
+var webFS embed.FS
+
+const (
+	maxTunnelsPerServer = 1024
+	maxClientsPerTunnel = 32
+)
+
+// ServerConfig configures a standalone or embedded dxh remote relay server.
+type ServerConfig struct {
+	// PublicURL is the external base URL (e.g. "https://dxh.example.com") used when constructing share links.
+	// When empty, it is inferred from incoming Host / X-Forwarded-* headers.
+	PublicURL string
+	// HostToken optionally requires local dxh hosts to present "Authorization: Bearer <HostToken>"
+	// when connecting to /ws/host. Leave empty for open/private-network relays.
+	HostToken string
+	// DisconnectGrace is how long a tunnel stays reserved for host reconnect after an unexpected drop.
+	// Defaults to 5 minutes.
+	DisconnectGrace time.Duration
+}
+
+type tunnelClient struct {
+	id       string
+	sendCh   chan []byte
+	revokeCh chan []byte
+	cancel   context.CancelFunc
+}
+
+func (c *tunnelClient) revoke(reason string) {
+	b, err := json.Marshal(ClientEnvelope{Type: "revoked", Reason: reason})
+	if err == nil && c.revokeCh != nil {
+		select {
+		case c.revokeCh <- b:
+			return
+		default:
+		}
+	}
+	c.cancel()
+}
+
+type tunnel struct {
+	id              string
+	clientSecret    string
+	reconnectSecret string
+	hostName        string
+	dxhVersion      string
+	shareBaseURL    string
+
+	hostSendCh   chan []byte
+	hostCancel   context.CancelFunc
+	hostOnline   bool
+	hostOfflineAt time.Time
+
+	clients map[string]*tunnelClient
+}
+
+// Server is a stateless, in-memory WebSocket relay between local dxh instances and mobile browsers.
+type Server struct {
+	cfg     ServerConfig
+	mu      sync.Mutex
+	tunnels map[string]*tunnel
+	mux     *http.ServeMux
+	stopCh  chan struct{}
+	stopOnce sync.Once
+}
+
+// NewServer constructs a relay Server ready to mount on an http.Server or httptest.Server.
+func NewServer(cfg ServerConfig) *Server {
+	if cfg.DisconnectGrace <= 0 {
+		cfg.DisconnectGrace = 5 * time.Minute
+	}
+	cfg.PublicURL = strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/")
+	cfg.HostToken = strings.TrimSpace(cfg.HostToken)
+
+	s := &Server{
+		cfg:     cfg,
+		tunnels: make(map[string]*tunnel),
+		mux:     http.NewServeMux(),
+		stopCh:  make(chan struct{}),
+	}
+	s.mux.HandleFunc("GET /healthz", s.handleHealth)
+	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
+	s.mux.HandleFunc("GET /", s.handleRoot)
+	s.mux.HandleFunc("GET /r/{tunnelID}", s.handleRemotePage)
+	s.mux.HandleFunc("GET /ws/host", s.handleHostWS)
+	s.mux.HandleFunc("GET /ws/client", s.handleClientWS)
+
+	go s.reapLoop()
+	return s
+}
+
+// Handler returns the HTTP handler for the relay server.
+func (s *Server) Handler() http.Handler {
+	return s.mux
+}
+
+// Close shuts down background maintenance and disconnects active tunnels.
+func (s *Server) Close() {
+	s.stopOnce.Do(func() {
+		close(s.stopCh)
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, t := range s.tunnels {
+		if t.hostCancel != nil {
+			t.hostCancel()
+		}
+		for _, c := range t.clients {
+			c.cancel()
+		}
+		delete(s.tunnels, id)
+	}
+}
+
+func (s *Server) reapLoop() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+			s.reapExpiredTunnels(time.Now())
+		}
+	}
+}
+
+func (s *Server) reapExpiredTunnels(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, t := range s.tunnels {
+		if !t.hostOnline && !t.hostOfflineAt.IsZero() && now.Sub(t.hostOfflineAt) > s.cfg.DisconnectGrace {
+			for _, c := range t.clients {
+				c.revoke("Host disconnected")
+			}
+			delete(s.tunnels, id)
+		}
+	}
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	tunnels := len(s.tunnels)
+	clients := 0
+	for _, t := range s.tunnels {
+		clients += len(t.clients)
+	}
+	s.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status":  "ok",
+		"version": core.Version,
+		"tunnels": tunnels,
+		"clients": clients,
+	})
+}
+
+func (s *Server) handleHostCheck(w http.ResponseWriter, r *http.Request) {
+	if !s.checkHostAuth(r) {
+		http.Error(w, "unauthorized host token", http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status":        "ok",
+		"version":       core.Version,
+		"auth_required": s.cfg.HostToken != "",
+	})
+}
+
+func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	fmt.Fprintf(w, `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>dxh remote relay</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#14161a;color:#e6edf3;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:24px}main{max-width:460px;background:#1c2026;border:1px solid #2e3440;border-radius:14px;padding:24px}h1{margin:0 0 8px;font-size:18px;color:#d2a8ff}code{background:#282e37;padding:2px 6px;border-radius:6px;color:#79c0ff}p{margin:8px 0;color:#8b949e}</style>
+</head><body><main><h1>◈ dxh remote relay</h1>
+<p>This server relays live sessions between your local <code>dxh</code> TUI and your phone.</p>
+<p>Run <code>/remote-control</code> inside <code>dxh</code> to generate a private one-tap link.</p>
+</main></body></html>`)
+}
+
+func (s *Server) handleRemotePage(w http.ResponseWriter, r *http.Request) {
+	data, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		http.Error(w, "ui asset unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data)
+}
+
+func (s *Server) publicBaseURL(r *http.Request) string {
+	if s.cfg.PublicURL != "" {
+		return s.cfg.PublicURL
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if xfProto := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])); xfProto == "http" || xfProto == "https" {
+		scheme = xfProto
+	}
+	host := r.Host
+	if xfHost := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); xfHost != "" {
+		host = xfHost
+	}
+	return scheme + "://" + host
+}
+
+func (s *Server) checkHostAuth(r *http.Request) bool {
+	if s.cfg.HostToken == "" {
+		return true
+	}
+	got := ""
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+		got = strings.TrimSpace(auth[7:])
+	}
+	if got == "" {
+		got = strings.TrimSpace(r.Header.Get("X-DXH-Host-Token"))
+	}
+	if len(got) != len(s.cfg.HostToken) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.HostToken)) == 1
+}
+
+func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
+	if !s.checkHostAuth(r) {
+		http.Error(w, "unauthorized host token", http.StatusUnauthorized)
+		return
+	}
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true, // Host connects from CLI (non-browser).
+	})
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(MaxWSMessageBytes)
+	defer conn.CloseNow()
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	// Wait up to 10s for initial registration frame.
+	regCtx, regCancel := context.WithTimeout(ctx, 10*time.Second)
+	_, raw, err := conn.Read(regCtx)
+	regCancel()
+	if err != nil {
+		return
+	}
+	var reg HostEnvelope
+	if err := json.Unmarshal(raw, &reg); err != nil || reg.Type != "register" {
+		_ = writeWSJSON(ctx, conn, HostEnvelope{Type: "error", Error: "expected register frame"})
+		_ = conn.Close(websocket.StatusPolicyViolation, "expected register")
+		return
+	}
+	if strings.TrimSpace(reg.ClientSecret) == "" {
+		sec, err := randomToken(24)
+		if err != nil {
+			return
+		}
+		reg.ClientSecret = sec
+	}
+	if strings.TrimSpace(reg.ReconnectSecret) == "" {
+		sec, err := randomToken(24)
+		if err != nil {
+			return
+		}
+		reg.ReconnectSecret = sec
+	}
+
+	sendCh := make(chan []byte, 128)
+	baseURL := s.publicBaseURL(r)
+
+	t, reconnectedClientIDs, err := s.registerHost(reg, baseURL, sendCh, cancel)
+	if err != nil {
+		_ = writeWSJSON(ctx, conn, HostEnvelope{Type: "error", Error: err.Error()})
+		_ = conn.Close(websocket.StatusPolicyViolation, err.Error())
+		return
+	}
+
+	// Start dedicated writer + ping goroutine for this host connection.
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		pingTicker := time.NewTicker(25 * time.Second)
+		defer pingTicker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg := <-sendCh:
+				wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+				err := conn.Write(wctx, websocket.MessageText, msg)
+				wcancel()
+				if err != nil {
+					cancel()
+					return
+				}
+			case <-pingTicker.C:
+				pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
+				err := conn.Ping(pctx)
+				pcancel()
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	shareURL := ""
+	if s.cfg.PublicURL != "" {
+		shareURL = fmt.Sprintf("%s/r/%s#%s", s.cfg.PublicURL, t.id, t.clientSecret)
+	}
+	trySendJSON(sendCh, HostEnvelope{
+		Type:        "registered",
+		Protocol:    ProtocolVersion,
+		TunnelID:    t.id,
+		ShareURL:    shareURL,
+		ClientCount: len(reconnectedClientIDs),
+	})
+
+	// If clients were already waiting during a brief reconnect, let both sides resync immediately.
+	for _, cid := range reconnectedClientIDs {
+		trySendJSON(sendCh, HostEnvelope{
+			Type:        "client_joined",
+			ClientID:    cid,
+			ClientCount: len(reconnectedClientIDs),
+		})
+	}
+
+	revoked := false
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			break
+		}
+		var env HostEnvelope
+		if err := json.Unmarshal(data, &env); err != nil {
+			continue
+		}
+		switch env.Type {
+		case "relay":
+			s.relayHostToClients(t.id, sendCh, env.ClientID, env.Payload)
+		case "rotate":
+			if newSec := strings.TrimSpace(env.ClientSecret); newSec != "" {
+				newURL := s.rotateTunnelSecret(t.id, sendCh, newSec)
+				if newURL != "" {
+					trySendJSON(sendCh, HostEnvelope{
+						Type:        "registered",
+						Protocol:    ProtocolVersion,
+						TunnelID:    t.id,
+						ShareURL:    newURL,
+						ClientCount: 0,
+					})
+				}
+			}
+		case "revoke":
+			revoked = true
+			s.revokeTunnel(t.id, sendCh, "Remote control stopped by host")
+			cancel()
+		case "ping":
+			trySendJSON(sendCh, HostEnvelope{Type: "pong"})
+		}
+	}
+
+	cancel()
+	<-writerDone
+	if !revoked {
+		s.markHostOffline(t.id, sendCh)
+	}
+}
+
+func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendCh chan []byte, cancel context.CancelFunc) (*tunnel, []string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tid := strings.TrimSpace(reg.TunnelID)
+	if tid != "" {
+		if existing, ok := s.tunnels[tid]; ok {
+			if len(existing.reconnectSecret) != len(reg.ReconnectSecret) ||
+				subtle.ConstantTimeCompare([]byte(existing.reconnectSecret), []byte(reg.ReconnectSecret)) != 1 {
+				return nil, nil, errors.New("tunnel_id already in use")
+			}
+			// Reclaim existing tunnel cleanly.
+			if existing.hostCancel != nil {
+				existing.hostCancel()
+			}
+			existing.hostSendCh = sendCh
+			existing.hostCancel = cancel
+			existing.hostOnline = true
+			existing.hostOfflineAt = time.Time{}
+			existing.shareBaseURL = baseURL
+			if reg.HostName != "" {
+				existing.hostName = reg.HostName
+			}
+			if reg.DXHVersion != "" {
+				existing.dxhVersion = reg.DXHVersion
+			}
+			// If the host rotated its client secret while offline, apply it and revoke stale clients.
+			if reg.ClientSecret != "" && (len(reg.ClientSecret) != len(existing.clientSecret) ||
+				subtle.ConstantTimeCompare([]byte(reg.ClientSecret), []byte(existing.clientSecret)) != 1) {
+				existing.clientSecret = reg.ClientSecret
+				for cid, c := range existing.clients {
+					c.revoke("Share link rotated by host")
+					delete(existing.clients, cid)
+				}
+			}
+			cids := make([]string, 0, len(existing.clients))
+			for cid, c := range existing.clients {
+				cids = append(cids, cid)
+				trySendJSON(c.sendCh, ClientEnvelope{
+					Type:     "host_status",
+					Online:   true,
+					HostName: existing.hostName,
+				})
+			}
+			return existing, cids, nil
+		}
+	} else {
+		if len(s.tunnels) >= maxTunnelsPerServer {
+			return nil, nil, errors.New("server tunnel limit reached")
+		}
+		for range 8 {
+			cand, err := randomToken(8)
+			if err != nil {
+				return nil, nil, err
+			}
+			if _, exists := s.tunnels[cand]; !exists {
+				tid = cand
+				break
+			}
+		}
+		if tid == "" {
+			return nil, nil, errors.New("could not allocate tunnel id")
+		}
+	}
+
+	if len(s.tunnels) >= maxTunnelsPerServer {
+		return nil, nil, errors.New("server tunnel limit reached")
+	}
+
+	t := &tunnel{
+		id:              tid,
+		clientSecret:    reg.ClientSecret,
+		reconnectSecret: reg.ReconnectSecret,
+		hostName:        reg.HostName,
+		dxhVersion:      reg.DXHVersion,
+		shareBaseURL:    baseURL,
+		hostSendCh:      sendCh,
+		hostCancel:      cancel,
+		hostOnline:      true,
+		clients:         make(map[string]*tunnelClient),
+	}
+	s.tunnels[tid] = t
+	return t, nil, nil
+}
+
+func (s *Server) relayHostToClients(tunnelID string, ownerCh chan []byte, targetClientID string, payload json.RawMessage) {
+	if len(payload) == 0 {
+		return
+	}
+	s.mu.Lock()
+	t, ok := s.tunnels[tunnelID]
+	if !ok || t.hostSendCh != ownerCh {
+		s.mu.Unlock()
+		return
+	}
+	var targets []*tunnelClient
+	if targetClientID != "" {
+		if c, ok := t.clients[targetClientID]; ok {
+			targets = []*tunnelClient{c}
+		}
+	} else {
+		targets = make([]*tunnelClient, 0, len(t.clients))
+		for _, c := range t.clients {
+			targets = append(targets, c)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, c := range targets {
+		trySendBytes(c.sendCh, payload)
+	}
+}
+
+func (s *Server) rotateTunnelSecret(tunnelID string, ownerCh chan []byte, newSecret string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tunnels[tunnelID]
+	if !ok || t.hostSendCh != ownerCh {
+		return ""
+	}
+	t.clientSecret = newSecret
+	for cid, c := range t.clients {
+		c.revoke("Share link rotated by host")
+		delete(t.clients, cid)
+	}
+	if s.cfg.PublicURL != "" {
+		return fmt.Sprintf("%s/r/%s#%s", s.cfg.PublicURL, t.id, t.clientSecret)
+	}
+	return ""
+}
+
+func (s *Server) revokeTunnel(tunnelID string, ownerCh chan []byte, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tunnels[tunnelID]
+	if !ok || t.hostSendCh != ownerCh {
+		return
+	}
+	for _, c := range t.clients {
+		c.revoke(reason)
+	}
+	delete(s.tunnels, tunnelID)
+}
+
+func (s *Server) markHostOffline(tunnelID string, ownerCh chan []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tunnels[tunnelID]
+	if !ok || t.hostSendCh != ownerCh {
+		return
+	}
+	t.hostOnline = false
+	t.hostOfflineAt = time.Now()
+	t.hostSendCh = nil
+	t.hostCancel = nil
+	for _, c := range t.clients {
+		trySendJSON(c.sendCh, ClientEnvelope{
+			Type:     "host_status",
+			Online:   false,
+			HostName: t.hostName,
+		})
+	}
+}
+
+func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
+	tunnelID := strings.TrimSpace(r.URL.Query().Get("tunnel"))
+	if tunnelID == "" {
+		http.Error(w, "missing tunnel parameter", http.StatusBadRequest)
+		return
+	}
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true, // Auth is enforced via high-entropy capability secret in first frame.
+	})
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(MaxWSMessageBytes)
+	defer conn.CloseNow()
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	// Require capability secret in the first frame within 5s.
+	authCtx, authCancel := context.WithTimeout(ctx, 5*time.Second)
+	_, raw, err := conn.Read(authCtx)
+	authCancel()
+	if err != nil {
+		return
+	}
+	var authMsg ClientEnvelope
+	if err := json.Unmarshal(raw, &authMsg); err != nil || authMsg.Type != "auth" {
+		_ = writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth_err", Error: "authentication required"})
+		_ = conn.Close(websocket.StatusPolicyViolation, "auth required")
+		return
+	}
+
+	cid, err := randomToken(8)
+	if err != nil {
+		return
+	}
+	sendCh := make(chan []byte, 128)
+	revokeCh := make(chan []byte, 1)
+
+	hostName, hostOnline, ok := s.attachClient(tunnelID, authMsg.Token, cid, sendCh, revokeCh, cancel)
+	if !ok {
+		_ = writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth_err", Error: "invalid or expired remote link"})
+		_ = conn.Close(websocket.StatusPolicyViolation, "invalid link")
+		return
+	}
+	defer s.detachClient(tunnelID, cid)
+
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		pingTicker := time.NewTicker(25 * time.Second)
+		defer pingTicker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case finalMsg := <-revokeCh:
+				wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = conn.Write(wctx, websocket.MessageText, finalMsg)
+				_ = conn.Close(websocket.StatusNormalClosure, "revoked")
+				wcancel()
+				cancel()
+				return
+			case msg := <-sendCh:
+				wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+				err := conn.Write(wctx, websocket.MessageText, msg)
+				wcancel()
+				if err != nil {
+					cancel()
+					return
+				}
+			case <-pingTicker.C:
+				pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
+				err := conn.Ping(pctx)
+				pcancel()
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	trySendJSON(sendCh, ClientEnvelope{
+		Type:       "auth_ok",
+		TunnelID:   tunnelID,
+		HostName:   hostName,
+		DXHVersion: core.Version,
+		Online:     hostOnline,
+	})
+
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			break
+		}
+		var env ClientEnvelope
+		if err := json.Unmarshal(data, &env); err != nil {
+			continue
+		}
+		if env.Type == "ping" {
+			trySendJSON(sendCh, ClientEnvelope{Type: "pong"})
+			continue
+		}
+		s.relayClientToHost(tunnelID, cid, data)
+	}
+
+	cancel()
+	<-writerDone
+}
+
+func (s *Server) attachClient(tunnelID, token, cid string, sendCh, revokeCh chan []byte, cancel context.CancelFunc) (hostName string, hostOnline bool, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, exists := s.tunnels[tunnelID]
+	if !exists {
+		return "", false, false
+	}
+	if len(token) != len(t.clientSecret) || subtle.ConstantTimeCompare([]byte(token), []byte(t.clientSecret)) != 1 {
+		return "", false, false
+	}
+	if len(t.clients) >= maxClientsPerTunnel {
+		return "", false, false
+	}
+	t.clients[cid] = &tunnelClient{
+		id:       cid,
+		sendCh:   sendCh,
+		revokeCh: revokeCh,
+		cancel:   cancel,
+	}
+	if t.hostOnline && t.hostSendCh != nil {
+		trySendJSON(t.hostSendCh, HostEnvelope{
+			Type:        "client_joined",
+			ClientID:    cid,
+			ClientCount: len(t.clients),
+		})
+	}
+	return t.hostName, t.hostOnline, true
+}
+
+func (s *Server) detachClient(tunnelID, cid string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, exists := s.tunnels[tunnelID]
+	if !exists {
+		return
+	}
+	if _, ok := t.clients[cid]; !ok {
+		return
+	}
+	delete(t.clients, cid)
+	if t.hostOnline && t.hostSendCh != nil {
+		trySendJSON(t.hostSendCh, HostEnvelope{
+			Type:        "client_left",
+			ClientID:    cid,
+			ClientCount: len(t.clients),
+		})
+	}
+}
+
+func (s *Server) relayClientToHost(tunnelID, cid string, rawPayload []byte) {
+	s.mu.Lock()
+	t, exists := s.tunnels[tunnelID]
+	if !exists || !t.hostOnline || t.hostSendCh == nil {
+		s.mu.Unlock()
+		return
+	}
+	hostCh := t.hostSendCh
+	s.mu.Unlock()
+
+	trySendJSON(hostCh, HostEnvelope{
+		Type:     "relay",
+		ClientID: cid,
+		Payload:  json.RawMessage(append([]byte(nil), rawPayload...)),
+	})
+}
+
+func writeWSJSON(ctx context.Context, conn *websocket.Conn, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return conn.Write(ctx, websocket.MessageText, b)
+}
+
+func trySendJSON(ch chan []byte, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	trySendBytes(ch, b)
+}
+
+func trySendBytes(ch chan []byte, b []byte) {
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- b:
+	default:
+	}
+}

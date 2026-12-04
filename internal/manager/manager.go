@@ -157,8 +157,13 @@ type Manager struct {
 	providerUsage  map[core.Harness]core.ProviderUsage
 	providerPerms  map[core.Harness]core.ProviderPermissions
 	theme          string
+	remoteURL      string
+	remoteToken    string
 	parkedDir      string
 	updates        chan Update
+	subMu          sync.RWMutex
+	subs           map[int]chan Update
+	nextSubID      int
 	stopWatch      chan struct{}
 	stopOnce       sync.Once
 
@@ -205,6 +210,8 @@ func New(st *store.Store, statusPath string) (*Manager, error) {
 		}
 	}
 	savedTheme, _ := st.GetSetting("theme")
+	savedRemoteURL, _ := st.GetSetting("remote_server_url")
+	savedRemoteToken, _ := st.GetSetting("remote_host_token")
 	m := &Manager{
 		store:         st,
 		statusPath:     statusPath,
@@ -216,7 +223,10 @@ func New(st *store.Store, statusPath string) (*Manager, error) {
 		providerUsage: usageMap,
 		providerPerms: permsMap,
 		theme:         strings.TrimSpace(savedTheme),
+		remoteURL:     strings.TrimSpace(savedRemoteURL),
+		remoteToken:   strings.TrimSpace(savedRemoteToken),
 		updates:       make(chan Update, 256),
+		subs:          make(map[int]chan Update),
 		stopWatch:     make(chan struct{}),
 		persistDone:   make(chan struct{}),
 	}
@@ -305,6 +315,41 @@ func (m *Manager) SetTheme(themeID string) error {
 	m.mu.Unlock()
 	if m.store != nil {
 		return m.store.SetSetting("theme", themeID)
+	}
+	return nil
+}
+
+// RemoteConfig returns the configured remote relay server URL and optional host token.
+// Persisted SQLite settings take precedence, falling back to DXH_REMOTE_URL / DXH_REMOTE_TOKEN.
+func (m *Manager) RemoteConfig() (serverURL, hostToken string) {
+	m.mu.RLock()
+	serverURL = m.remoteURL
+	hostToken = m.remoteToken
+	m.mu.RUnlock()
+	if serverURL == "" {
+		serverURL = strings.TrimSpace(os.Getenv("DXH_REMOTE_URL"))
+	}
+	if hostToken == "" {
+		hostToken = strings.TrimSpace(os.Getenv("DXH_REMOTE_TOKEN"))
+	}
+	return serverURL, hostToken
+}
+
+// SetRemoteConfig persists the remote relay server URL and optional host token.
+func (m *Manager) SetRemoteConfig(serverURL, hostToken string) error {
+	serverURL = strings.TrimSpace(serverURL)
+	hostToken = strings.TrimSpace(hostToken)
+	m.mu.Lock()
+	m.remoteURL = serverURL
+	m.remoteToken = hostToken
+	m.mu.Unlock()
+	if m.store != nil {
+		if err := m.store.SetSetting("remote_server_url", serverURL); err != nil {
+			return err
+		}
+		if err := m.store.SetSetting("remote_host_token", hostToken); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -682,11 +727,40 @@ func (m *Manager) Updates() <-chan Update {
 	return m.updates
 }
 
+// SubscribeUpdates registers an additional non-blocking update listener (e.g. remote control agent).
+// Call the returned unsubscribe function when done.
+func (m *Manager) SubscribeUpdates() (<-chan Update, func()) {
+	ch := make(chan Update, 256)
+	m.subMu.Lock()
+	m.nextSubID++
+	id := m.nextSubID
+	if m.subs == nil {
+		m.subs = make(map[int]chan Update)
+	}
+	m.subs[id] = ch
+	m.subMu.Unlock()
+	unsub := func() {
+		m.subMu.Lock()
+		delete(m.subs, id)
+		m.subMu.Unlock()
+	}
+	return ch, unsub
+}
+
 func (m *Manager) notify(taskID, kind string) {
+	u := Update{TaskID: taskID, Kind: kind}
 	select {
-	case m.updates <- Update{TaskID: taskID, Kind: kind}:
+	case m.updates <- u:
 	default:
 	}
+	m.subMu.RLock()
+	for _, ch := range m.subs {
+		select {
+		case ch <- u:
+		default:
+		}
+	}
+	m.subMu.RUnlock()
 }
 
 func (m *Manager) loadFromStore() error {

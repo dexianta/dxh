@@ -19,6 +19,7 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/remote"
 )
 
 type viewMode int
@@ -40,6 +41,7 @@ const (
 	modeSkills
 	modeTheme
 	modeDockInspect
+	modeRemote
 )
 
 var (
@@ -375,6 +377,12 @@ type Model struct {
 	selfExeTicks    int
 	selfExeChecking bool
 	selfExeVersion  func(path string) string
+
+	// Remote phone control (/remote)
+	remoteAgent    *remote.Agent
+	remoteStatus   remote.AgentStatus
+	remoteStatusCh chan remote.AgentStatus
+	remoteHideQR   bool
 }
 
 func (m *Model) currentNow() time.Time {
@@ -533,6 +541,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		return m, nil
 
+	case remoteStatusMsg:
+		if m.remoteAgent != nil {
+			m.remoteStatus = m.remoteAgent.Status()
+			return m, m.waitForRemoteStatusCmd()
+		}
+		m.remoteStatus = msg.status
+		return m, nil
+
+	case remoteServerProbeMsg:
+		return m, m.handleRemoteServerProbe(msg)
+
 	case tea.FocusMsg:
 		m.focused = true
 		m.cursorBlinkTick = 0
@@ -570,6 +589,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(tickCmd(), cmd)
 		}
 		if m.mode == modeChat {
+			if m.remoteAgent != nil && m.activeTaskID != "" {
+				m.remoteAgent.SetDefaultTaskID(m.activeTaskID)
+			}
 			m.tipTicks++
 			if m.tipTicks >= tipRotateTicks {
 				m.nextRandomTip()
@@ -1024,6 +1046,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateTheme(msg)
 		case modeDockInspect:
 			return m.updateDockInspect(msg)
+		case modeRemote:
+			return m.updateRemote(msg)
 		}
 	}
 	return m, nil
@@ -2008,6 +2032,9 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "u":
 		return m, m.openUsagePanel()
+
+	case "R":
+		return m, m.openRemotePanel()
 
 	case "T":
 		m.openThemePanel("")
@@ -3151,7 +3178,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func isBuiltinSlashCommand(name string) bool {
-	if name == "catalog" || name == "parked" || name == "notes" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" {
+	if name == "catalog" || name == "parked" || name == "notes" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" {
 		return true
 	}
 	for _, c := range slashCommands {
@@ -3290,6 +3317,12 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 
 	case "usage", "limits", "quota":
 		return m, m.openUsagePanel()
+
+	case "remote-server", "server":
+		return m, m.executeServerCommand(args)
+
+	case "remote-control", "remote":
+		return m, m.executeRemoteCommand(args)
 
 	case "parked":
 		if q := strings.TrimSpace(args); q != "" {
@@ -4352,6 +4385,9 @@ func (m *Model) viewCatalog() string {
 	}
 
 	var rightParts []string
+	if rb := m.remoteHeaderBadge(); rb != "" {
+		rightParts = append(rightParts, rb)
+	}
 	if yourTurnCount > 0 {
 		rightParts = append(rightParts, styleWarnBadge.Render(fmt.Sprintf("▲ %d your turn", yourTurnCount)))
 	}
@@ -5836,6 +5872,8 @@ func (m *Model) renderActiveInlinePanel(width int) []string {
 		return m.renderInlineThemePanel(width)
 	case modeDockInspect:
 		return m.renderInlineDockPanel(width)
+	case modeRemote:
+		return m.renderInlineRemotePanel(width)
 	case modeHelp:
 		return m.renderInlineHelpPanel(width)
 	default:
@@ -6190,6 +6228,9 @@ func (m *Model) renderHeader(snap manager.TaskSnapshot, width int, spin string) 
 	needs, running, total := m.mgr.Counts()
 
 	var badges []string
+	if rb := m.remoteHeaderBadge(); rb != "" {
+		badges = append(badges, rb)
+	}
 	if needs > 0 {
 		badges = append(badges, styleWarnBadge.Render(fmt.Sprintf("▲ %d waiting", needs)))
 	}

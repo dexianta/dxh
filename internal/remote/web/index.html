@@ -1,0 +1,1364 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#14171c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>dxh remote</title>
+<style>
+:root {
+  --bg: #14171c;
+  --surface: #1b1f27;
+  --surface-2: #242934;
+  --user-bg: #2e333c;
+  --border: #2c3340;
+  --text: #e6edf3;
+  --bright: #ffffff;
+  --muted: #8b949e;
+  --dim: #66707c;
+  --accent: #79c0ff;
+  --cmd: #d2a8ff;
+  --amber: #f0b429;
+  --green: #56d364;
+  --red: #f85149;
+  --agy: #56d4dd;
+  --codex: #7ee787;
+  --claude: #f4976c;
+  --radius: 12px;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f6f8fa;
+    --surface: #ffffff;
+    --surface-2: #eef1f5;
+    --user-bg: #e5e9f0;
+    --border: #d0d7de;
+    --text: #1f2328;
+    --bright: #030712;
+    --muted: #59636e;
+    --dim: #818b98;
+    --accent: #2563eb;
+    --cmd: #7c3aed;
+    --amber: #b45309;
+    --green: #15803d;
+    --red: #b91c1c;
+    --agy: #0e7490;
+    --codex: #15803d;
+    --claude: #c2410c;
+  }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body {
+  margin: 0; padding: 0; height: 100%; overflow: hidden;
+  background: var(--bg); color: var(--text);
+  font: 15px/1.5 var(--sans);
+}
+button, input, textarea, select {
+  font: inherit; color: inherit;
+}
+.app {
+  display: flex; flex-direction: column;
+  height: 100dvh; width: 100%;
+  padding-top: env(safe-area-inset-top);
+}
+.topbar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0; min-height: 54px;
+}
+.icon-btn {
+  position: relative;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 38px; height: 38px; padding: 0 10px;
+  border-radius: 10px; border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--text);
+  cursor: pointer; font-size: 16px;
+}
+.icon-btn:active { opacity: 0.75; }
+.badge-dot {
+  position: absolute; top: -4px; right: -4px;
+  min-width: 18px; height: 18px; padding: 0 4px;
+  border-radius: 99px; background: var(--amber); color: #111;
+  font-size: 11px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.title-wrap {
+  flex: 1; min-width: 0; cursor: pointer;
+}
+.title-row {
+  display: flex; align-items: center; gap: 6px;
+  min-width: 0;
+}
+.session-title {
+  font-weight: 650; color: var(--bright); font-size: 15px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sub-row {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 7px; border-radius: 99px;
+  font-size: 11px; font-weight: 600;
+  background: var(--surface-2); border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.pill.agy { color: var(--agy); }
+.pill.codex { color: var(--codex); }
+.pill.claude { color: var(--claude); }
+.pill.running { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.pill.needs_input { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 50%, var(--border)); }
+.pill.error { color: var(--red); }
+.conn-banner {
+  padding: 7px 14px; font-size: 13px; text-align: center;
+  background: color-mix(in srgb, var(--amber) 16%, var(--surface));
+  color: var(--amber); border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.conn-banner.err {
+  background: color-mix(in srgb, var(--red) 16%, var(--surface));
+  color: var(--red);
+}
+.main-area {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  position: relative;
+}
+.timeline {
+  flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  padding: 14px 14px 20px;
+}
+.timeline-inner {
+  max-width: 820px; margin: 0 auto;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.empty-state {
+  text-align: center; padding: 48px 20px; color: var(--muted);
+}
+.empty-state h2 { color: var(--bright); font-size: 18px; margin: 0 0 8px; }
+.turn {
+  border-left: 2px solid var(--border);
+  padding-left: 12px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.turn.active {
+  border-left-color: var(--accent);
+}
+.msg-head {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--muted);
+}
+.msg-head .who { font-weight: 700; }
+.msg-head .who.you { color: var(--accent); }
+.msg-head .who.agy { color: var(--agy); }
+.msg-head .who.codex { color: var(--codex); }
+.msg-head .who.claude { color: var(--claude); }
+.user-bubble {
+  background: var(--user-bg); color: var(--bright);
+  padding: 9px 12px; border-radius: 9px;
+  white-space: pre-wrap; word-break: break-word;
+  font-size: 15px;
+}
+.prose {
+  color: var(--text); word-break: break-word;
+  font-size: 15px; line-height: 1.55;
+}
+.prose p { margin: 0 0 8px; }
+.prose p:last-child { margin-bottom: 0; }
+.prose h1, .prose h2, .prose h3 {
+  color: var(--bright); margin: 12px 0 6px; font-size: 16px;
+}
+.prose ul, .prose ol { margin: 4px 0 8px; padding-left: 20px; }
+.prose li { margin: 2px 0; }
+.prose a { color: var(--accent); text-decoration: underline; }
+.prose code {
+  font-family: var(--mono); font-size: 13px;
+  background: var(--surface-2); padding: 1px 5px; border-radius: 5px;
+  color: var(--accent);
+}
+.code-wrap {
+  position: relative; margin: 8px 0;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 9px; overflow: hidden;
+}
+.code-head {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 4px 10px; font-size: 11px; color: var(--muted);
+  background: var(--surface-2); border-bottom: 1px solid var(--border);
+  font-family: var(--mono);
+}
+.code-copy {
+  border: none; background: transparent; color: var(--accent);
+  font-size: 11px; cursor: pointer; padding: 2px 6px;
+}
+.code-wrap pre {
+  margin: 0; padding: 10px 12px; overflow-x: auto;
+  font-family: var(--mono); font-size: 12.5px; line-height: 1.45;
+  color: var(--text);
+}
+.tool-group, .think-box {
+  font-size: 13px; color: var(--muted);
+}
+.tool-group summary, .think-box summary {
+  cursor: pointer; list-style: none;
+  display: flex; align-items: center; gap: 6px;
+  padding: 2px 0; user-select: none;
+}
+.tool-group summary::-webkit-details-marker,
+.think-box summary::-webkit-details-marker { display: none; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.dot.ok { background: var(--green); }
+.dot.run { background: var(--accent); animation: pulse 1.2s infinite; }
+.dot.err { background: var(--red); }
+.tool-list {
+  margin: 4px 0 0 14px; padding-left: 10px;
+  border-left: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 3px;
+  font-family: var(--mono); font-size: 12px;
+}
+.think-body {
+  margin: 4px 0 0 14px; padding: 6px 10px;
+  border-left: 2px solid var(--border);
+  font-style: italic; white-space: pre-wrap; color: var(--dim);
+  font-size: 13px;
+}
+.sys-note { font-size: 12.5px; color: var(--muted); font-style: italic; }
+.err-note {
+  font-size: 13px; color: var(--red);
+  background: color-mix(in srgb, var(--red) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--red) 35%, var(--border));
+  border-radius: 8px; padding: 8px 10px; white-space: pre-wrap;
+}
+.working-line {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; color: var(--accent); padding: 4px 0;
+}
+.steps-strip, .dock-strip {
+  max-width: 820px; width: 100%; margin: 0 auto;
+  padding: 6px 14px; font-size: 12.5px; color: var(--muted);
+  border-top: 1px solid var(--border); background: var(--surface);
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+}
+.input-card {
+  flex-shrink: 0;
+  border-top: 2px solid var(--amber);
+  background: var(--surface);
+  padding: 12px 14px;
+  max-height: 46dvh; overflow-y: auto;
+}
+.input-card-inner {
+  max-width: 820px; margin: 0 auto;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.input-card-title {
+  font-weight: 700; color: var(--amber); font-size: 14px;
+  display: flex; align-items: center; gap: 6px;
+}
+.input-card-details {
+  font-family: var(--mono); font-size: 12.5px; color: var(--text);
+  background: var(--surface-2); padding: 8px 10px; border-radius: 8px;
+  white-space: pre-wrap; word-break: break-word; max-height: 120px; overflow-y: auto;
+}
+.opt-grid {
+  display: flex; flex-wrap: wrap; gap: 8px;
+}
+.opt-btn {
+  padding: 9px 14px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--bright); font-weight: 600; font-size: 13.5px;
+  cursor: pointer; text-align: left;
+}
+.opt-btn.primary { background: var(--accent); color: #0a1018; border-color: var(--accent); }
+.opt-btn.danger { border-color: color-mix(in srgb, var(--red) 60%, var(--border)); color: var(--red); }
+.opt-btn.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, var(--surface-2)); }
+.opt-desc { display: block; font-size: 11.5px; font-weight: 400; color: var(--muted); margin-top: 2px; }
+.q-block {
+  border: 1px solid var(--border); border-radius: 10px; padding: 10px;
+  background: var(--bg); display: flex; flex-direction: column; gap: 8px;
+}
+.q-text { font-weight: 600; font-size: 14px; color: var(--bright); }
+.composer-wrap {
+  flex-shrink: 0;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+}
+.composer {
+  max-width: 820px; margin: 0 auto;
+  display: flex; align-items: flex-end; gap: 8px;
+}
+.composer textarea {
+  flex: 1; min-height: 40px; max-height: 140px; resize: none;
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: 12px; padding: 9px 12px;
+  color: var(--bright); font-size: 15px; line-height: 1.4;
+  outline: none;
+}
+.composer textarea:focus { border-color: var(--accent); }
+.send-btn {
+  height: 40px; padding: 0 16px; border-radius: 12px; border: none;
+  background: var(--accent); color: #0a1018; font-weight: 700;
+  cursor: pointer; flex-shrink: 0;
+}
+.send-btn:disabled { opacity: 0.4; cursor: default; }
+.stop-btn {
+  height: 40px; padding: 0 12px; border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--red) 55%, var(--border));
+  background: color-mix(in srgb, var(--red) 15%, var(--surface-2));
+  color: var(--red); font-weight: 700; cursor: pointer; flex-shrink: 0;
+}
+/* Slide-over drawer & modals */
+.backdrop {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.55);
+  z-index: 40; display: none;
+}
+.backdrop.open { display: block; }
+.drawer {
+  position: fixed; top: 0; left: 0; bottom: 0;
+  width: min(88vw, 360px);
+  background: var(--surface); border-right: 1px solid var(--border);
+  z-index: 50; transform: translateX(-100%);
+  transition: transform 0.2s ease;
+  display: flex; flex-direction: column;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.drawer.open { transform: translateX(0); }
+.drawer-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 14px; border-bottom: 1px solid var(--border);
+}
+.brand { font-weight: 800; color: var(--cmd); letter-spacing: 0.3px; }
+.drawer-tools {
+  padding: 10px 12px; display: flex; gap: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.drawer-tools input {
+  flex: 1; min-width: 0; padding: 7px 10px;
+  border-radius: 9px; border: 1px solid var(--border);
+  background: var(--bg); font-size: 14px; outline: none;
+}
+.drawer-list {
+  flex: 1; overflow-y: auto; padding: 8px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.sess-item {
+  width: 100%; text-align: left; cursor: pointer;
+  padding: 10px 11px; border-radius: 10px;
+  border: 1px solid transparent; background: transparent;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.sess-item:hover, .sess-item:active { background: var(--surface-2); }
+.sess-item.active {
+  background: var(--surface-2); border-color: var(--accent);
+}
+.sess-top {
+  display: flex; align-items: center; gap: 6px;
+}
+.sess-name {
+  flex: 1; font-weight: 600; color: var(--bright); font-size: 14px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sess-meta {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--muted);
+}
+.sess-snip {
+  font-size: 12px; color: var(--dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sheet {
+  position: fixed; left: 50%; bottom: 0; transform: translate(-50%, 105%);
+  width: min(100vw, 520px); max-height: 85dvh; overflow-y: auto;
+  background: var(--surface); border-top: 1px solid var(--border);
+  border-radius: 16px 16px 0 0;
+  padding: 16px 16px calc(18px + env(safe-area-inset-bottom));
+  z-index: 60; transition: transform 0.2s ease;
+  display: flex; flex-direction: column; gap: 14px;
+}
+.sheet.open { transform: translate(-50%, 0); }
+.sheet h3 { margin: 0; font-size: 16px; color: var(--bright); }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+.field input, .field select, .field textarea {
+  padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--bg); outline: none;
+}
+.seg-row { display: flex; gap: 8px; }
+.seg-btn {
+  flex: 1; padding: 9px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--surface-2);
+  font-weight: 600; cursor: pointer; text-align: center;
+}
+.seg-btn.active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--surface-2)); }
+.toast {
+  position: fixed; left: 50%; bottom: 78px; transform: translateX(-50%);
+  background: var(--surface-2); color: var(--bright);
+  border: 1px solid var(--border); border-radius: 99px;
+  padding: 7px 14px; font-size: 13px; z-index: 70;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.35);
+  display: none;
+}
+.toast.show { display: block; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <button class="icon-btn" id="btnDrawer" title="Sessions" aria-label="Sessions">
+      ☰<span class="badge-dot" id="attnBadge" style="display:none">0</span>
+    </button>
+    <div class="title-wrap" id="headerTitle">
+      <div class="title-row">
+        <span class="session-title" id="sessTitle">Connecting…</span>
+        <span class="pill" id="sessHarness" style="display:none"></span>
+        <span class="pill" id="sessState" style="display:none"></span>
+      </div>
+      <div class="sub-row" id="sessSub">dxh remote control</div>
+    </div>
+    <button class="icon-btn" id="btnNewTop" title="New session">＋</button>
+    <button class="icon-btn" id="btnControls" title="Session controls">⚙</button>
+  </header>
+
+  <div class="conn-banner" id="connBanner" style="display:none"></div>
+
+  <main class="main-area">
+    <div class="timeline" id="timeline">
+      <div class="timeline-inner" id="timelineInner">
+        <div class="empty-state">
+          <h2>◈ dxh remote</h2>
+          <p>Connecting to your local dxh instance…</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="steps-strip" id="stepsStrip" style="display:none"></div>
+    <div class="dock-strip" id="queueStrip" style="display:none"></div>
+    <div class="input-card" id="inputCard" style="display:none"></div>
+
+    <div class="composer-wrap">
+      <div class="composer">
+        <textarea id="promptInput" rows="1" placeholder="Send a message…"></textarea>
+        <button class="stop-btn" id="btnStop" style="display:none">Stop</button>
+        <button class="send-btn" id="btnSend" disabled>Send</button>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="backdrop" id="backdrop"></div>
+
+<aside class="drawer" id="drawer">
+  <div class="drawer-head">
+    <div>
+      <span class="brand">◈ DXH</span>
+      <span id="hostLabel" style="font-size:12px;color:var(--muted);margin-left:6px"></span>
+    </div>
+    <div style="display:flex;gap:6px">
+      <button class="icon-btn" id="btnRefresh" title="Refresh sessions">↻</button>
+      <button class="icon-btn" id="btnNewDrawer" title="New session">＋</button>
+      <button class="icon-btn" id="btnCloseDrawer" title="Close">✕</button>
+    </div>
+  </div>
+  <div class="drawer-tools">
+    <input id="sessFilter" type="search" placeholder="Filter sessions or folders…">
+  </div>
+  <div class="drawer-list" id="sessList"></div>
+</aside>
+
+<section class="sheet" id="controlsSheet">
+  <h3>Session Controls</h3>
+  <div class="field">
+    <label>Switch Harness</label>
+    <div class="seg-row" id="harnessSeg">
+      <button class="seg-btn" data-h="agy">agy</button>
+      <button class="seg-btn" data-h="codex">codex</button>
+      <button class="seg-btn" data-h="claude">claude</button>
+    </div>
+  </div>
+  <div class="field">
+    <label>Permissions</label>
+    <div class="seg-row" id="permSeg">
+      <button class="seg-btn" data-p="auto">Auto (guarded)</button>
+      <button class="seg-btn" data-p="ask">Ask every tool</button>
+    </div>
+  </div>
+  <div class="field">
+    <label>Model &amp; Effort</label>
+    <div style="display:flex;gap:8px">
+      <input id="ctrlModel" placeholder="model id (optional)" style="flex:2;min-width:0">
+      <input id="ctrlEffort" placeholder="effort" style="flex:1;min-width:0">
+      <button class="opt-btn" id="btnSaveModel">Set</button>
+    </div>
+  </div>
+  <div class="field">
+    <label>Rename Session</label>
+    <div style="display:flex;gap:8px">
+      <input id="ctrlRename" placeholder="Session name" style="flex:1;min-width:0">
+      <button class="opt-btn" id="btnSaveRename">Save</button>
+    </div>
+  </div>
+  <div style="display:flex;gap:8px;justify-content:space-between;margin-top:4px">
+    <button class="opt-btn danger" id="btnKillSess">Kill &amp; Archive</button>
+    <button class="opt-btn" id="btnCloseControls">Done</button>
+  </div>
+</section>
+
+<section class="sheet" id="newSheet">
+  <h3>New Session</h3>
+  <div class="field">
+    <label>Harness</label>
+    <div class="seg-row" id="newHarnessSeg">
+      <button class="seg-btn active" data-h="agy">agy</button>
+      <button class="seg-btn" data-h="codex">codex</button>
+      <button class="seg-btn" data-h="claude">claude</button>
+    </div>
+  </div>
+  <div class="field">
+    <label>Project Folder</label>
+    <select id="newFolderSelect"></select>
+    <input id="newFolderCustom" placeholder="Or type custom folder path…" style="margin-top:4px">
+  </div>
+  <div class="field">
+    <label>Name (optional)</label>
+    <input id="newName" placeholder="Auto-named from prompt if blank">
+  </div>
+  <div class="field">
+    <label>First Prompt (optional)</label>
+    <textarea id="newPrompt" rows="3" placeholder="What should the agent work on?"></textarea>
+  </div>
+  <div style="display:flex;gap:8px;justify-content:flex-end">
+    <button class="opt-btn" id="btnCancelNew">Cancel</button>
+    <button class="opt-btn primary" id="btnCreateNew">Create</button>
+  </div>
+</section>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const pathParts = location.pathname.split('/').filter(Boolean);
+  const tunnelId = pathParts[0] === 'r' ? (pathParts[1] || '') : '';
+  const storageKey = 'dxh_remote_secret_' + tunnelId;
+  let secret = location.hash ? location.hash.slice(1) : '';
+  if (secret) {
+    try { sessionStorage.setItem(storageKey, secret); } catch (_) {}
+  } else {
+    try { secret = sessionStorage.getItem(storageKey) || ''; } catch (_) {}
+  }
+
+  const state = {
+    ws: null,
+    connected: false,
+    hostOnline: false,
+    revoked: false,
+    hostName: '',
+    sessions: [],
+    folders: [],
+    selectedTaskId: '',
+    task: null,
+    newHarness: 'agy',
+    reqSeq: 1,
+    reconnectAttempt: 0,
+    lastInputId: '',
+    multiAnswers: {},
+    renderedSignature: '',
+    renderedInputKey: '',
+    openDetails: new Set(),
+  };
+
+  const $ = id => document.getElementById(id);
+  const elTimeline = $('timeline');
+  const elTimelineInner = $('timelineInner');
+  const elBanner = $('connBanner');
+  const elInput = $('promptInput');
+  const elSend = $('btnSend');
+  const elStop = $('btnStop');
+  const elInputCard = $('inputCard');
+  const elSteps = $('stepsStrip');
+  const elQueue = $('queueStrip');
+  const elDrawer = $('drawer');
+  const elBackdrop = $('backdrop');
+  const elControls = $('controlsSheet');
+  const elNew = $('newSheet');
+  const elToast = $('toast');
+
+  let toastTimer = null;
+  function showToast(msg) {
+    elToast.textContent = msg;
+    elToast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => elToast.classList.remove('show'), 2600);
+  }
+
+  function setBanner(msg, isErr) {
+    if (!msg) { elBanner.style.display = 'none'; return; }
+    elBanner.textContent = msg;
+    elBanner.className = 'conn-banner' + (isErr ? ' err' : '');
+    elBanner.style.display = 'block';
+  }
+
+  function nextReqId() { return 'req_' + (state.reqSeq++); }
+
+  function sendWS(obj) {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return false;
+    state.ws.send(JSON.stringify(obj));
+    return true;
+  }
+
+  function connect() {
+    if (state.revoked) return;
+    if (!tunnelId || !secret) {
+      setBanner('Missing tunnel token in URL. Re-open the link from /remote in dxh.', true);
+      return;
+    }
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsURL = `${proto}//${location.host}/ws/client?tunnel=${encodeURIComponent(tunnelId)}`;
+    setBanner(state.reconnectAttempt > 0 ? 'Reconnecting…' : 'Connecting…', false);
+
+    const ws = new WebSocket(wsURL);
+    state.ws = ws;
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: 'auth', token: secret }));
+    };
+
+    ws.onmessage = ev => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (_) { return; }
+      handleMessage(msg);
+    };
+
+    ws.onclose = () => {
+      state.connected = false;
+      updateComposerState();
+      if (state.revoked) return;
+      state.reconnectAttempt++;
+      const delay = Math.min(8000, 700 * Math.pow(1.5, Math.min(state.reconnectAttempt, 6)));
+      setBanner('Disconnected — reconnecting…', false);
+      setTimeout(connect, delay);
+    };
+  }
+
+  function handleMessage(msg) {
+    switch (msg.type) {
+      case 'auth_ok':
+        state.connected = true;
+        state.reconnectAttempt = 0;
+        state.hostName = msg.host_name || '';
+        state.hostOnline = !!msg.online;
+        $('hostLabel').textContent = state.hostName;
+        if (!state.hostOnline) {
+          setBanner('Waiting for local dxh host to come back online…', false);
+        } else {
+          setBanner('', false);
+        }
+        if (state.selectedTaskId) {
+          sendWS({ type: 'select_task', task_id: state.selectedTaskId });
+        }
+        updateComposerState();
+        break;
+
+      case 'auth_err':
+        state.revoked = true;
+        setBanner(msg.error || 'Invalid or expired remote link', true);
+        break;
+
+      case 'revoked':
+        state.revoked = true;
+        setBanner(msg.reason || 'Remote session ended by host', true);
+        if (state.ws) try { state.ws.close(); } catch (_) {}
+        break;
+
+      case 'host_status':
+        state.hostOnline = !!msg.online;
+        if (msg.host_name) {
+          state.hostName = msg.host_name;
+          $('hostLabel').textContent = state.hostName;
+        }
+        if (state.hostOnline) {
+          setBanner('', false);
+          showToast('Host reconnected');
+        } else {
+          setBanner('Local dxh host temporarily offline — waiting for reconnect…', false);
+        }
+        updateComposerState();
+        break;
+
+      case 'state_sync':
+        state.hostOnline = true;
+        if (msg.host_name) {
+          state.hostName = msg.host_name;
+          $('hostLabel').textContent = state.hostName;
+        }
+        if (Array.isArray(msg.sessions)) state.sessions = msg.sessions;
+        if (Array.isArray(msg.folders)) {
+          state.folders = msg.folders;
+          populateFolderSelect();
+        }
+        if (!state.selectedTaskId && msg.default_task_id) {
+          state.selectedTaskId = msg.default_task_id;
+        }
+        if (msg.task) {
+          state.selectedTaskId = msg.task.id;
+          state.task = msg.task;
+        } else if (!state.task && state.sessions.length > 0 && state.sessions[0].task_id) {
+          state.selectedTaskId = state.sessions[0].task_id;
+          sendWS({ type: 'select_task', task_id: state.selectedTaskId });
+        }
+        setBanner('', false);
+        renderAll();
+        break;
+
+      case 'task_update':
+        if (Array.isArray(msg.sessions)) state.sessions = msg.sessions;
+        if (Array.isArray(msg.folders)) {
+          state.folders = msg.folders;
+          populateFolderSelect();
+        }
+        if (msg.task && (!state.selectedTaskId || msg.task.id === state.selectedTaskId)) {
+          state.selectedTaskId = msg.task.id;
+          state.task = msg.task;
+        }
+        renderAll();
+        break;
+
+      case 'action_result':
+        if (!msg.ok && msg.error) {
+          showToast('Error: ' + msg.error);
+        } else if (msg.message) {
+          showToast(msg.message);
+        }
+        if (msg.ok && msg.task_id && msg.task_id !== state.selectedTaskId) {
+          state.selectedTaskId = msg.task_id;
+          sendWS({ type: 'select_task', task_id: msg.task_id });
+        }
+        break;
+    }
+  }
+
+  function esc(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function relTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    const diff = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+    if (diff < 45) return 'just now';
+    if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
+    if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
+    return Math.floor(diff / 86400) + 'd ago';
+  }
+
+  function renderMarkdown(text) {
+    if (!text) return '';
+    const blocks = [];
+    const fenced = text.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+      const idx = blocks.length;
+      blocks.push(`<div class="code-wrap"><div class="code-head"><span>${esc(lang || 'code')}</span><button class="code-copy" data-copy="${idx}">Copy</button></div><pre data-code="${idx}">${esc(code.replace(/\n$/, ''))}</pre></div>`);
+      return `\u0000BLOCK${idx}\u0000`;
+    });
+
+    const lines = fenced.split('\n');
+    let out = [];
+    let inUL = false;
+    const closeUL = () => { if (inUL) { out.push('</ul>'); inUL = false; } };
+
+    for (const raw of lines) {
+      const bm = raw.match(/^\u0000BLOCK(\d+)\u0000$/);
+      if (bm) {
+        closeUL();
+        out.push(blocks[Number(bm[1])]);
+        continue;
+      }
+      if (!raw.trim()) { closeUL(); continue; }
+      const hm = raw.match(/^(#{1,3})\s+(.*)$/);
+      if (hm) {
+        closeUL();
+        const lvl = hm[1].length;
+        out.push(`<h${lvl}>${inlineMD(hm[2])}</h${lvl}>`);
+        continue;
+      }
+      const lm = raw.match(/^\s*[-*•]\s+(.*)$/);
+      if (lm) {
+        if (!inUL) { out.push('<ul>'); inUL = true; }
+        out.push(`<li>${inlineMD(lm[1])}</li>`);
+        continue;
+      }
+      closeUL();
+      out.push(`<p>${inlineMD(raw)}</p>`);
+    }
+    closeUL();
+    return out.join('');
+  }
+
+  function inlineMD(s) {
+    let h = esc(s);
+    h = h.replace(/`([^`]+)`/g, '<code>$1</code>');
+    h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    h = h.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    h = h.replace(/\[([^\]]+)\]\((https?:\/\/[^\s<>"')]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+    return h;
+  }
+
+  function groupTurns(timeline) {
+    const turns = [];
+    let cur = null;
+    for (const it of (timeline || [])) {
+      if (it.kind === 'user') {
+        cur = { user: it, items: [] };
+        turns.push(cur);
+      } else {
+        if (!cur) {
+          cur = { user: null, items: [] };
+          turns.push(cur);
+        }
+        cur.items.push(it);
+      }
+    }
+    return turns;
+  }
+
+  function renderTimeline() {
+    const t = state.task;
+    if (!t) {
+      if (state.renderedSignature !== 'empty:' + state.sessions.length) {
+        state.renderedSignature = 'empty:' + state.sessions.length;
+        elTimelineInner.innerHTML = `<div class="empty-state"><h2>◈ dxh remote</h2><p>${state.sessions.length ? 'Pick a session from ☰ or tap ＋ to start one.' : 'No active sessions yet. Tap ＋ to start one.'}</p></div>`;
+      }
+      return;
+    }
+
+    const sig = JSON.stringify([t.id, t.state, t.last_activity, t.timeline]);
+    if (sig === state.renderedSignature) {
+      return;
+    }
+    state.renderedSignature = sig;
+
+    // Remember which collapsible tool/thought blocks the user opened before re-rendering.
+    elTimelineInner.querySelectorAll('details[data-dk]').forEach(d => {
+      if (d.open) state.openDetails.add(d.dataset.dk);
+      else state.openDetails.delete(d.dataset.dk);
+    });
+
+    const nearBottom = (elTimeline.scrollHeight - elTimeline.scrollTop - elTimeline.clientHeight) < 90;
+    const turns = groupTurns(t.timeline);
+    const isWorking = t.state === 'running' || t.state === 'needs_input';
+
+    if (turns.length === 0) {
+      elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(t.cwd)}<br>Ready for your prompt.</p></div>`;
+      return;
+    }
+
+    const html = turns.map((turn, ti) => {
+      const isLast = ti === turns.length - 1;
+      const parts = [];
+      if (turn.user) {
+        parts.push(`<div class="msg-head"><span class="who you">You</span><span>${esc(relTime(turn.user.timestamp))}</span></div>`);
+        parts.push(`<div class="user-bubble">${esc(turn.user.text)}</div>`);
+      }
+
+      // Group consecutive tool items into compact expandable bursts.
+      const items = turn.items;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (it.kind === 'tool') {
+          const dk = `${t.id}:t${ti}:b${i}`;
+          const burst = [];
+          while (i < items.length && items[i].kind === 'tool') {
+            burst.push(items[i]);
+            i++;
+          }
+          i--;
+          const anyRun = burst.some(x => x.tool && (x.tool.status === 'running' || x.tool.status === 'pending'));
+          const anyErr = burst.some(x => x.tool && x.tool.status === 'failed');
+          const dotCls = anyRun ? 'run' : (anyErr ? 'err' : 'ok');
+          const label = burst.length === 1 && burst[0].tool
+            ? `${burst[0].tool.name}${burst[0].tool.info ? ' ' + burst[0].tool.info : ''}`
+            : `${burst.length} tool actions`;
+          const rows = burst.map(x => {
+            const tl = x.tool || {};
+            const st = tl.status === 'failed' ? '✗' : (tl.status === 'running' ? '✦' : '●');
+            return `<div>${st} <strong>${esc(tl.name || 'tool')}</strong> ${esc(tl.info || '')}</div>`;
+          }).join('');
+          const openAttr = state.openDetails.has(dk) ? ' open' : '';
+          parts.push(`<details class="tool-group" data-dk="${esc(dk)}"${openAttr}><summary><span class="dot ${dotCls}"></span><span>${esc(label)}</span></summary><div class="tool-list">${rows}</div></details>`);
+        } else if (it.kind === 'thinking') {
+          const dk = `${t.id}:t${ti}:th${i}`;
+          const openAttr = state.openDetails.has(dk) ? ' open' : '';
+          const preview = (it.text || '').trim().split('\n')[0].slice(0, 72);
+          parts.push(`<details class="think-box" data-dk="${esc(dk)}"${openAttr}><summary><span>○ Thought${preview ? ' · ' + esc(preview) : ''}</span></summary><div class="think-body">${esc(it.text || '')}</div></details>`);
+        } else if (it.kind === 'assistant') {
+          const h = it.harness || t.harness || 'assistant';
+          parts.push(`<div class="msg-head"><span class="who ${esc(h)}">${esc(h)}</span><span>${esc(relTime(it.timestamp))}</span></div>`);
+          parts.push(`<div class="prose">${renderMarkdown(it.text || '')}</div>`);
+        } else if (it.kind === 'error') {
+          parts.push(`<div class="err-note">✕ ${esc(it.text || '')}</div>`);
+        } else if (it.kind === 'system') {
+          parts.push(`<div class="sys-note">· ${esc(it.text || '')}</div>`);
+        }
+      }
+
+      if (isLast && t.state === 'running') {
+        const extra = t.last_activity ? ' · ' + t.last_activity : '';
+        parts.push(`<div class="working-line"><span>✦</span><span>${esc(t.harness)} is working${esc(extra)}</span></div>`);
+      }
+      return `<div class="turn${isLast && isWorking ? ' active' : ''}">${parts.join('')}</div>`;
+    }).join('');
+
+    elTimelineInner.innerHTML = html;
+
+    // Bind code-copy buttons.
+    elTimelineInner.querySelectorAll('.code-copy').forEach(btn => {
+      btn.onclick = () => {
+        const pre = elTimelineInner.querySelector(`pre[data-code="${btn.dataset.copy}"]`);
+        if (pre && navigator.clipboard) {
+          navigator.clipboard.writeText(pre.textContent || '');
+          showToast('Copied code');
+        }
+      };
+    });
+
+    if (nearBottom) {
+      elTimeline.scrollTop = elTimeline.scrollHeight;
+    }
+  }
+
+  function renderHeader() {
+    const t = state.task;
+    const attnCount = state.sessions.filter(s => s.state === 'needs_input' || s.needs_input).length;
+    const badge = $('attnBadge');
+    if (attnCount > 0) {
+      badge.textContent = String(attnCount);
+      badge.style.display = 'inline-flex';
+    } else {
+      badge.style.display = 'none';
+    }
+
+    if (!t) {
+      $('sessTitle').textContent = state.connected ? 'Select a session' : 'Connecting…';
+      $('sessHarness').style.display = 'none';
+      $('sessState').style.display = 'none';
+      $('sessSub').textContent = state.hostName ? `${state.hostName} · ${state.sessions.length} sessions` : 'dxh remote control';
+      return;
+    }
+
+    $('sessTitle').textContent = t.name;
+    const hPill = $('sessHarness');
+    hPill.textContent = t.harness;
+    hPill.className = 'pill ' + t.harness;
+    hPill.style.display = 'inline-flex';
+
+    const sPill = $('sessState');
+    const stateLabel = t.state === 'needs_input' ? '▲ input' : (t.state === 'running' ? '✦ running' : (t.state === 'error' ? '✕ error' : '○ idle'));
+    sPill.textContent = stateLabel;
+    sPill.className = 'pill ' + t.state;
+    sPill.style.display = 'inline-flex';
+
+    const subParts = [t.folder || t.cwd];
+    if (t.model) subParts.push(t.model + (t.effort ? ' (' + t.effort + ')' : ''));
+    subParts.push(t.permission_mode === 'ask' ? 'ask' : 'auto');
+    if (t.context_tokens > 0 && t.context_window > 0) {
+      subParts.push(Math.round((t.context_tokens * 100) / t.context_window) + '% ctx');
+    }
+    $('sessSub').textContent = subParts.join(' · ');
+  }
+
+  function renderStrips() {
+    const t = state.task;
+    const stripParts = [];
+    if (t && Array.isArray(t.steps) && t.steps.length > 0) {
+      const done = t.steps.filter(s => s.status === 'completed' || s.status === 'done').length;
+      const cur = t.steps.find(s => s.status === 'in_progress') || t.steps[t.steps.length - 1];
+      stripParts.push(`<strong style="color:var(--accent)">Steps ${done}/${t.steps.length}</strong> <span>${esc(cur ? cur.title : '')}</span>`);
+    }
+    if (t && Array.isArray(t.subagents) && t.subagents.length > 0) {
+      const activeSub = t.subagents.filter(s => s.status === 'running' || s.status === 'in_progress').length;
+      if (activeSub > 0) stripParts.push(`<strong style="color:var(--cmd)">${activeSub} subagent${activeSub > 1 ? 's' : ''}</strong>`);
+    }
+    if (t && Array.isArray(t.bg_tasks) && t.bg_tasks.length > 0) {
+      stripParts.push(`<strong style="color:var(--green)">${t.bg_tasks.length} bg task${t.bg_tasks.length > 1 ? 's' : ''}</strong>`);
+    }
+    if (stripParts.length > 0) {
+      elSteps.innerHTML = stripParts.join(' <span style="color:var(--dim)">·</span> ');
+      elSteps.style.display = 'flex';
+    } else {
+      elSteps.style.display = 'none';
+    }
+
+    if (t && Array.isArray(t.queued_prompts) && t.queued_prompts.length > 0) {
+      elQueue.innerHTML = `<strong style="color:var(--amber)">Queued (${t.queued_prompts.length}):</strong> <span>${esc(t.queued_prompts[0])}</span>`;
+      elQueue.style.display = 'flex';
+    } else {
+      elQueue.style.display = 'none';
+    }
+  }
+
+  function renderInputCard(force) {
+    const t = state.task;
+    const req = t && t.pending_input;
+    if (!req) {
+      elInputCard.style.display = 'none';
+      state.lastInputId = '';
+      state.renderedInputKey = '';
+      state.multiAnswers = {};
+      return;
+    }
+    const inputKey = `${t.id}:${req.id}`;
+    if (req.id !== state.lastInputId) {
+      state.lastInputId = req.id;
+      state.multiAnswers = {};
+    }
+    if (!force && state.renderedInputKey === inputKey) {
+      return;
+    }
+    state.renderedInputKey = inputKey;
+    elInputCard.style.display = 'block';
+
+    // Multi-question prompt (ask_question / AskUserQuestion).
+    if (Array.isArray(req.questions) && req.questions.length > 0) {
+      const qHtml = req.questions.map((q, qi) => {
+        const opts = (q.options || []).map(o => {
+          const sel = isOptionSelected(q.id, o.label);
+          return `<button class="opt-btn${sel ? ' selected' : ''}" data-qid="${esc(q.id)}" data-multi="${q.multi_select ? '1' : '0'}" data-val="${esc(o.label)}">${esc(o.label)}${o.description ? `<span class="opt-desc">${esc(o.description)}</span>` : ''}</button>`;
+        }).join('');
+        const curText = state.multiAnswers[q.id + '__custom'] || '';
+        return `<div class="q-block"><div class="q-text">${qi + 1}. ${esc(q.question)}</div><div class="opt-grid">${opts}</div><input class="q-custom" data-qid="${esc(q.id)}" placeholder="Or type a custom answer…" value="${esc(curText)}"></div>`;
+      }).join('');
+      elInputCard.innerHTML = `<div class="input-card-inner"><div class="input-card-title">▲ ${esc(req.title || 'Agent Question')}</div>${qHtml}<div style="display:flex;gap:8px;justify-content:flex-end"><button class="opt-btn danger" id="btnCancelInput">Cancel</button><button class="opt-btn primary" id="btnSubmitAnswers">Submit Answers</button></div></div>`;
+
+      elInputCard.querySelectorAll('.opt-btn[data-qid]').forEach(btn => {
+        btn.onclick = () => {
+          const qid = btn.dataset.qid;
+          const val = btn.dataset.val;
+          const multi = btn.dataset.multi === '1';
+          if (multi) {
+            const set = new Set(Array.isArray(state.multiAnswers[qid]) ? state.multiAnswers[qid] : []);
+            if (set.has(val)) set.delete(val); else set.add(val);
+            state.multiAnswers[qid] = Array.from(set);
+          } else {
+            state.multiAnswers[qid] = val;
+          }
+          renderInputCard(true);
+        };
+      });
+      elInputCard.querySelectorAll('.q-custom').forEach(inp => {
+        inp.oninput = () => { state.multiAnswers[inp.dataset.qid + '__custom'] = inp.value; };
+      });
+      $('btnCancelInput').onclick = () => sendDecision(req.id, { request_id: req.id, action: 'cancel' });
+      $('btnSubmitAnswers').onclick = () => {
+        const answers = {};
+        for (const q of req.questions) {
+          const custom = (state.multiAnswers[q.id + '__custom'] || '').trim();
+          if (custom) {
+            answers[q.id] = custom;
+          } else if (Array.isArray(state.multiAnswers[q.id])) {
+            answers[q.id] = state.multiAnswers[q.id].join(', ');
+          } else if (state.multiAnswers[q.id]) {
+            answers[q.id] = state.multiAnswers[q.id];
+          } else if (q.options && q.options.length > 0) {
+            answers[q.id] = q.options[0].label;
+          }
+        }
+        sendDecision(req.id, { request_id: req.id, action: 'answer', answers });
+      };
+      return;
+    }
+
+    // Standard permission / single-prompt options.
+    const opts = (req.options && req.options.length > 0) ? req.options : [
+      { id: 'allow_once', label: 'Allow once', kind: 'allow_once' },
+      { id: 'allow_always', label: 'Allow always', kind: 'allow_always' },
+      { id: 'deny', label: 'Deny', kind: 'deny' },
+    ];
+    const btns = opts.map((o, idx) => {
+      const cls = o.kind === 'deny' || o.id === 'cancel' ? 'danger' : (idx === 0 ? 'primary' : '');
+      return `<button class="opt-btn ${cls}" data-oid="${esc(o.id)}" data-kind="${esc(o.kind || '')}" data-label="${esc(o.label)}">${esc(o.label)}${o.description ? `<span class="opt-desc">${esc(o.description)}</span>` : ''}</button>`;
+    }).join('');
+    const textBox = req.allow_text
+      ? `<div style="display:flex;gap:8px"><input id="inputCardFreeText" placeholder="Type response…" style="flex:1;padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--bg)"><button class="opt-btn primary" id="btnSendFreeText">Reply</button></div>`
+      : '';
+    elInputCard.innerHTML = `<div class="input-card-inner"><div class="input-card-title">▲ ${esc(req.title || 'Action Required')}</div>${req.details ? `<div class="input-card-details">${esc(req.details)}</div>` : ''}<div class="opt-grid">${btns}</div>${textBox}</div>`;
+
+    elInputCard.querySelectorAll('.opt-btn[data-oid]').forEach(btn => {
+      btn.onclick = () => {
+        const oid = btn.dataset.oid;
+        const kind = btn.dataset.kind;
+        let action = kind || 'answer';
+        if (oid === 'allow_once' || oid === 'allow_always' || oid === 'deny' || oid === 'cancel') action = oid;
+        if (req.kind === 'question' && action === 'choice') action = 'answer';
+        sendDecision(req.id, { request_id: req.id, action, option_id: oid, text: btn.dataset.label });
+      };
+    });
+    const freeBtn = $('btnSendFreeText');
+    if (freeBtn) {
+      freeBtn.onclick = () => {
+        const txt = ($('inputCardFreeText').value || '').trim();
+        if (!txt) return;
+        sendDecision(req.id, { request_id: req.id, action: 'answer', text: txt });
+      };
+    }
+  }
+
+  function isOptionSelected(qid, val) {
+    const cur = state.multiAnswers[qid];
+    if (Array.isArray(cur)) return cur.includes(val);
+    return cur === val;
+  }
+
+  function sendDecision(reqId, decision) {
+    if (!state.task) return;
+    sendWS({ type: 'respond_input', req_id: nextReqId(), task_id: state.task.id, decision });
+  }
+
+  function renderSessions() {
+    const q = ($('sessFilter').value || '').trim().toLowerCase();
+    const list = state.sessions.filter(s => {
+      if (!q) return true;
+      return (s.name || '').toLowerCase().includes(q)
+        || (s.folder || '').toLowerCase().includes(q)
+        || (s.cwd || '').toLowerCase().includes(q)
+        || (s.harness || '').toLowerCase().includes(q);
+    });
+    if (list.length === 0) {
+      $('sessList').innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px">No matching sessions</div>`;
+      return;
+    }
+    $('sessList').innerHTML = list.map(s => {
+      const active = s.task_id && s.task_id === state.selectedTaskId;
+      const stDot = s.state === 'needs_input' ? '▲' : (s.state === 'running' ? '✦' : (s.state === 'error' ? '✕' : '○'));
+      const stColor = s.state === 'needs_input' ? 'var(--amber)' : (s.state === 'running' ? 'var(--accent)' : (s.state === 'error' ? 'var(--red)' : 'var(--dim)'));
+      const snip = s.attention_note || s.last_activity || s.summary || '';
+      return `<button class="sess-item${active ? ' active' : ''}" data-kind="${esc(s.kind)}" data-tid="${esc(s.task_id || '')}" data-nid="${esc(s.native_id || '')}" data-h="${esc(s.harness)}" data-cwd="${esc(s.cwd)}" data-name="${esc(s.name)}">
+        <div class="sess-top">
+          <span style="color:${stColor};font-weight:700">${stDot}</span>
+          <span class="sess-name">${esc(s.name)}</span>
+          <span class="pill ${esc(s.harness)}">${esc(s.harness)}</span>
+        </div>
+        <div class="sess-meta">
+          <span>${esc(s.folder || s.cwd)}</span>
+          <span>·</span>
+          <span>${esc(relTime(s.updated_at))}</span>
+        </div>
+        ${snip ? `<div class="sess-snip">${esc(snip)}</div>` : ''}
+      </button>`;
+    }).join('');
+
+    $('sessList').querySelectorAll('.sess-item').forEach(btn => {
+      btn.onclick = () => {
+        closeOverlays();
+        if (btn.dataset.tid) {
+          state.selectedTaskId = btn.dataset.tid;
+          sendWS({ type: 'select_task', task_id: btn.dataset.tid });
+          renderSessions();
+        } else if (btn.dataset.nid) {
+          showToast('Opening session…');
+          sendWS({
+            type: 'open_discovered',
+            req_id: nextReqId(),
+            harness: btn.dataset.h,
+            native_id: btn.dataset.nid,
+            cwd: btn.dataset.cwd,
+            title: btn.dataset.name,
+          });
+        }
+      };
+    });
+  }
+
+  function populateFolderSelect() {
+    const sel = $('newFolderSelect');
+    const prev = sel.value;
+    const opts = state.folders.length ? state.folders : [''];
+    sel.innerHTML = opts.map(f => `<option value="${esc(f)}">${esc(f || '(current working directory)')}</option>`).join('');
+    if (prev && opts.includes(prev)) sel.value = prev;
+    else if (state.task && state.task.cwd && opts.includes(state.task.cwd)) sel.value = state.task.cwd;
+  }
+
+  function updateComposerState() {
+    const canSend = state.connected && state.hostOnline && !!state.task && elInput.value.trim().length > 0;
+    elSend.disabled = !canSend;
+    const isRunning = state.task && state.task.state === 'running';
+    elStop.style.display = isRunning ? 'inline-block' : 'none';
+    elInput.placeholder = isRunning ? 'Queue follow-up message…' : (state.task ? `Message ${state.task.harness}…` : 'Select a session first…');
+  }
+
+  function renderAll() {
+    renderHeader();
+    renderTimeline();
+    renderStrips();
+    renderInputCard(false);
+    if (elDrawer.classList.contains('open')) {
+      renderSessions();
+    }
+    updateComposerState();
+  }
+
+  function closeOverlays() {
+    elDrawer.classList.remove('open');
+    elControls.classList.remove('open');
+    elNew.classList.remove('open');
+    elBackdrop.classList.remove('open');
+  }
+
+  function openDrawer() {
+    closeOverlays();
+    elDrawer.classList.add('open');
+    elBackdrop.classList.add('open');
+    renderSessions();
+  }
+
+  function openControls() {
+    if (!state.task) { openDrawer(); return; }
+    closeOverlays();
+    elControls.classList.add('open');
+    elBackdrop.classList.add('open');
+    $('ctrlModel').value = state.task.model || '';
+    $('ctrlEffort').value = state.task.effort || '';
+    $('ctrlRename').value = state.task.name || '';
+    elControls.querySelectorAll('#harnessSeg .seg-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.h === state.task.harness);
+    });
+    elControls.querySelectorAll('#permSeg .seg-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.p === (state.task.permission_mode || 'auto'));
+    });
+  }
+
+  function openNewSheet() {
+    closeOverlays();
+    populateFolderSelect();
+    $('newName').value = '';
+    $('newPrompt').value = '';
+    $('newFolderCustom').value = '';
+    elNew.classList.add('open');
+    elBackdrop.classList.add('open');
+  }
+
+  function sendPrompt() {
+    const text = elInput.value.trim();
+    if (!text || !state.task) return;
+    if (!sendWS({ type: 'send_prompt', req_id: nextReqId(), task_id: state.task.id, text })) {
+      showToast('Not connected');
+      return;
+    }
+    elInput.value = '';
+    elInput.style.height = 'auto';
+    updateComposerState();
+  }
+
+  // Event wiring
+  $('btnDrawer').onclick = openDrawer;
+  $('headerTitle').onclick = openDrawer;
+  $('btnCloseDrawer').onclick = closeOverlays;
+  $('btnControls').onclick = openControls;
+  $('btnCloseControls').onclick = closeOverlays;
+  $('btnNewTop').onclick = openNewSheet;
+  $('btnNewDrawer').onclick = openNewSheet;
+  $('btnCancelNew').onclick = closeOverlays;
+  elBackdrop.onclick = closeOverlays;
+  $('sessFilter').oninput = renderSessions;
+
+  $('btnRefresh').onclick = () => {
+    sendWS({ type: 'refresh', req_id: nextReqId() });
+    showToast('Refreshing sessions…');
+  };
+
+  elInput.addEventListener('input', () => {
+    elInput.style.height = 'auto';
+    elInput.style.height = Math.min(140, elInput.scrollHeight) + 'px';
+    updateComposerState();
+  });
+  elInput.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+      ev.preventDefault();
+      sendPrompt();
+    }
+  });
+  elSend.onclick = sendPrompt;
+  elStop.onclick = () => {
+    if (!state.task) return;
+    sendWS({ type: 'cancel_turn', req_id: nextReqId(), task_id: state.task.id });
+    showToast('Cancelling turn…');
+  };
+
+  elControls.querySelectorAll('#harnessSeg .seg-btn').forEach(b => {
+    b.onclick = () => {
+      if (!state.task) return;
+      sendWS({ type: 'switch_harness', req_id: nextReqId(), task_id: state.task.id, harness: b.dataset.h });
+      closeOverlays();
+    };
+  });
+  elControls.querySelectorAll('#permSeg .seg-btn').forEach(b => {
+    b.onclick = () => {
+      if (!state.task) return;
+      sendWS({ type: 'set_permission', req_id: nextReqId(), task_id: state.task.id, mode: b.dataset.p });
+      closeOverlays();
+    };
+  });
+  $('btnSaveModel').onclick = () => {
+    if (!state.task) return;
+    sendWS({
+      type: 'set_model', req_id: nextReqId(), task_id: state.task.id,
+      model: $('ctrlModel').value.trim(), effort: $('ctrlEffort').value.trim(),
+    });
+    closeOverlays();
+  };
+  $('btnSaveRename').onclick = () => {
+    if (!state.task) return;
+    const name = $('ctrlRename').value.trim();
+    if (!name) return;
+    sendWS({ type: 'rename_task', req_id: nextReqId(), task_id: state.task.id, name });
+    closeOverlays();
+  };
+  $('btnKillSess').onclick = () => {
+    if (!state.task) return;
+    if (!confirm(`Kill and archive "${state.task.name}"?`)) return;
+    const id = state.task.id;
+    state.task = null;
+    state.selectedTaskId = '';
+    sendWS({ type: 'kill_task', req_id: nextReqId(), task_id: id });
+    closeOverlays();
+    openDrawer();
+  };
+
+  elNew.querySelectorAll('#newHarnessSeg .seg-btn').forEach(b => {
+    b.onclick = () => {
+      state.newHarness = b.dataset.h;
+      elNew.querySelectorAll('#newHarnessSeg .seg-btn').forEach(x => x.classList.toggle('active', x === b));
+    };
+  });
+  $('btnCreateNew').onclick = () => {
+    const cwd = ($('newFolderCustom').value || '').trim() || $('newFolderSelect').value || '';
+    const name = ($('newName').value || '').trim();
+    const prompt = ($('newPrompt').value || '').trim();
+    sendWS({
+      type: 'create_task', req_id: nextReqId(),
+      harness: state.newHarness, cwd, name, prompt,
+    });
+    closeOverlays();
+    showToast('Creating session…');
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !state.connected && !state.revoked) {
+      connect();
+    }
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>

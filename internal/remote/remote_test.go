@@ -1,0 +1,542 @@
+package remote
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/store"
+)
+
+type mockAdapter struct {
+	h      core.Harness
+	events chan core.Event
+
+	mu        sync.Mutex
+	prompts   []string
+	decisions []core.InputDecision
+	cancelled int
+	closed    bool
+}
+
+func newMockAdapter(h core.Harness) *mockAdapter {
+	return &mockAdapter{
+		h:      h,
+		events: make(chan core.Event, 32),
+	}
+}
+
+func (a *mockAdapter) Harness() core.Harness { return a.h }
+
+func (a *mockAdapter) Start(ctx context.Context, opts adapter.StartOptions) (string, error) {
+	a.events <- core.Event{Type: core.EventSessionReady, SessionID: "native-1", Timestamp: time.Now()}
+	return "native-1", nil
+}
+
+func (a *mockAdapter) Resume(ctx context.Context, sessionID string, opts adapter.StartOptions) error {
+	a.events <- core.Event{Type: core.EventSessionReady, SessionID: sessionID, Timestamp: time.Now()}
+	return nil
+}
+
+func (a *mockAdapter) Prompt(ctx context.Context, text string) error {
+	a.mu.Lock()
+	a.prompts = append(a.prompts, text)
+	a.mu.Unlock()
+
+	a.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning, Timestamp: time.Now()}
+	if strings.Contains(text, "need-approval") {
+		a.events <- core.Event{
+			Type: core.EventInputRequest,
+			InputReq: &core.InputRequest{
+				ID:      "perm-1",
+				Kind:    core.InputKindPermission,
+				Title:   "Run shell command",
+				Details: "git push origin main",
+				Options: []core.InputOption{
+					{ID: "allow_once", Label: "Allow once", Kind: "allow_once"},
+					{ID: "deny", Label: "Deny", Kind: "deny"},
+				},
+			},
+			Timestamp: time.Now(),
+		}
+		return nil
+	}
+	a.events <- core.Event{Type: core.EventTextDelta, Text: "Remote echo: " + text, Timestamp: time.Now()}
+	a.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
+	return nil
+}
+
+func (a *mockAdapter) Respond(ctx context.Context, d core.InputDecision) error {
+	a.mu.Lock()
+	a.decisions = append(a.decisions, d)
+	a.mu.Unlock()
+	a.events <- core.Event{Type: core.EventTextDelta, Text: "Approved and finished.", Timestamp: time.Now()}
+	a.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
+	return nil
+}
+
+func (a *mockAdapter) Cancel(ctx context.Context) error {
+	a.mu.Lock()
+	a.cancelled++
+	a.mu.Unlock()
+	a.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
+	return nil
+}
+
+func (a *mockAdapter) Close() error {
+	a.mu.Lock()
+	if !a.closed {
+		a.closed = true
+		close(a.events)
+	}
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *mockAdapter) Events() <-chan core.Event { return a.events }
+
+func parseShareURL(t *testing.T, raw string) (tunnelID, secret string) {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse share url %q: %v", raw, err)
+	}
+	if !strings.HasPrefix(u.Path, "/r/") {
+		t.Fatalf("expected /r/<id> path in %q", raw)
+	}
+	tunnelID = strings.TrimPrefix(u.Path, "/r/")
+	secret = u.Fragment
+	if tunnelID == "" || secret == "" {
+		t.Fatalf("expected non-empty tunnelID and fragment secret in %q", raw)
+	}
+	return tunnelID, secret
+}
+
+func readClientEnvelope(t *testing.T, conn *websocket.Conn, timeout time.Duration) ClientEnvelope {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	_, raw, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read client ws: %v", err)
+	}
+	var env ClientEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("unmarshal client ws: %v", err)
+	}
+	return env
+}
+
+func waitForClientType(t *testing.T, conn *websocket.Conn, wantType string, pred func(ClientEnvelope) bool) ClientEnvelope {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		env := readClientEnvelope(t, conn, time.Until(deadline))
+		if env.Type == wantType && (pred == nil || pred(env)) {
+			return env
+		}
+	}
+	t.Fatalf("timed out waiting for client frame type %q", wantType)
+	return ClientEnvelope{}
+}
+
+func TestRemoteServerAndAgentEndToEnd(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	var adMu sync.Mutex
+	var lastAdapter *mockAdapter
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		a := newMockAdapter(h)
+		adMu.Lock()
+		lastAdapter = a
+		adMu.Unlock()
+		return a, nil
+	})
+
+	cwd := t.TempDir()
+	task, err := mgr.CreateTask("phone-test", core.HarnessAgy, cwd)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+
+	srv := NewServer(ServerConfig{HostToken: "host-secret-123"})
+	defer srv.Close()
+	httpSrv := httptest.NewServer(srv.Handler())
+	defer httpSrv.Close()
+
+	// 1. Verify wrong host token is rejected with 401.
+	badWSURL, _ := buildHostWSURL(httpSrv.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_, resp, dialErr := websocket.Dial(ctx, badWSURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer wrong"}},
+	})
+	cancel()
+	if dialErr == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for bad host token, got err=%v resp=%v", dialErr, resp)
+	}
+
+	// 2. Start Agent with valid host token and wait for registration.
+	agent, err := StartAgent(mgr, AgentConfig{
+		ServerURL:     httpSrv.URL,
+		HostToken:     "host-secret-123",
+		DefaultTaskID: task.ID,
+		DefaultCwd:    cwd,
+	})
+	if err != nil {
+		t.Fatalf("start agent: %v", err)
+	}
+	defer agent.Stop()
+
+	var shareURL string
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		st := agent.Status()
+		if st.Connected && st.ShareURL != "" {
+			shareURL = st.ShareURL
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if shareURL == "" {
+		t.Fatalf("agent did not register in time: %+v", agent.Status())
+	}
+	tunnelID, secret := parseShareURL(t, shareURL)
+
+	// 3. Verify GET /r/<id> serves HTML with no-store & no-referrer headers.
+	pageResp, err := http.Get(httpSrv.URL + "/r/" + tunnelID)
+	if err != nil {
+		t.Fatalf("GET remote page: %v", err)
+	}
+	pageResp.Body.Close()
+	if pageResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for /r/%s, got %d", tunnelID, pageResp.StatusCode)
+	}
+	if cc := pageResp.Header.Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Fatalf("expected Cache-Control: no-store, got %q", cc)
+	}
+	if rp := pageResp.Header.Get("Referrer-Policy"); rp != "no-referrer" {
+		t.Fatalf("expected Referrer-Policy: no-referrer, got %q", rp)
+	}
+
+	// 4. Verify client WS with wrong capability secret is rejected.
+	clientWSURL := strings.Replace(httpSrv.URL, "http://", "ws://", 1) + "/ws/client?tunnel=" + tunnelID
+	badConn, _, err := websocket.Dial(context.Background(), clientWSURL, nil)
+	if err != nil {
+		t.Fatalf("dial client ws: %v", err)
+	}
+	_ = writeWSJSON(context.Background(), badConn, ClientEnvelope{Type: "auth", Token: "bad-secret"})
+	errEnv := readClientEnvelope(t, badConn, 3*time.Second)
+	_ = badConn.CloseNow()
+	if errEnv.Type != "auth_err" {
+		t.Fatalf("expected auth_err for bad secret, got %+v", errEnv)
+	}
+
+	// 5. Connect authenticated phone client and verify state_sync.
+	phone, _, err := websocket.Dial(context.Background(), clientWSURL, nil)
+	if err != nil {
+		t.Fatalf("dial phone ws: %v", err)
+	}
+	defer phone.CloseNow()
+
+	if err := writeWSJSON(context.Background(), phone, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
+		t.Fatalf("send auth: %v", err)
+	}
+	authOK := readClientEnvelope(t, phone, 3*time.Second)
+	if authOK.Type != "auth_ok" || !authOK.Online {
+		t.Fatalf("expected auth_ok online=true, got %+v", authOK)
+	}
+	syncEnv := waitForClientType(t, phone, "state_sync", nil)
+	if syncEnv.Task == nil || syncEnv.Task.ID != task.ID {
+		t.Fatalf("expected state_sync for default task %s, got %+v", task.ID, syncEnv.Task)
+	}
+	if len(syncEnv.Sessions) == 0 {
+		t.Fatalf("expected sessions list in state_sync")
+	}
+
+	// 6. Send a prompt from the phone and observe streamed reply back on the phone.
+	if err := writeWSJSON(context.Background(), phone, ClientEnvelope{
+		Type:   "send_prompt",
+		ReqID:  "r1",
+		TaskID: task.ID,
+		Text:   "hello from iphone",
+	}); err != nil {
+		t.Fatalf("send_prompt: %v", err)
+	}
+	upd := waitForClientType(t, phone, "task_update", func(e ClientEnvelope) bool {
+		if e.Task == nil {
+			return false
+		}
+		for _, it := range e.Task.Timeline {
+			if it.Kind == "assistant" && strings.Contains(it.Text, "Remote echo: hello from iphone") {
+				return true
+			}
+		}
+		return false
+	})
+	if upd.Task.State != core.StateIdle {
+		t.Fatalf("expected idle after turn done, got %s", upd.Task.State)
+	}
+
+	// 7. Switch to ask mode from phone, trigger a permission prompt, and approve it from the phone.
+	_ = writeWSJSON(context.Background(), phone, ClientEnvelope{
+		Type:   "set_permission",
+		ReqID:  "r2a",
+		TaskID: task.ID,
+		Mode:   core.PermAsk,
+	})
+	waitForClientType(t, phone, "state_sync", func(e ClientEnvelope) bool {
+		return e.Task != nil && e.Task.PermissionMode == core.PermAsk
+	})
+
+	if err := writeWSJSON(context.Background(), phone, ClientEnvelope{
+		Type:   "send_prompt",
+		ReqID:  "r2",
+		TaskID: task.ID,
+		Text:   "please run need-approval",
+	}); err != nil {
+		t.Fatalf("send_prompt approval: %v", err)
+	}
+	waitForClientType(t, phone, "task_update", func(e ClientEnvelope) bool {
+		return e.Task != nil && e.Task.PendingInput != nil && e.Task.PendingInput.ID == "perm-1"
+	})
+
+	if err := writeWSJSON(context.Background(), phone, ClientEnvelope{
+		Type:   "respond_input",
+		ReqID:  "r3",
+		TaskID: task.ID,
+		Decision: &core.InputDecision{
+			RequestID: "perm-1",
+			Action:    "allow_once",
+			OptionID:  "allow_once",
+		},
+	}); err != nil {
+		t.Fatalf("respond_input: %v", err)
+	}
+	waitForClientType(t, phone, "task_update", func(e ClientEnvelope) bool {
+		if e.Task == nil || e.Task.PendingInput != nil {
+			return false
+		}
+		for _, it := range e.Task.Timeline {
+			if it.Kind == "assistant" && strings.Contains(it.Text, "Approved and finished.") {
+				return true
+			}
+		}
+		return false
+	})
+
+	adMu.Lock()
+	gotDecisions := len(lastAdapter.decisions)
+	adMu.Unlock()
+	if gotDecisions != 1 {
+		t.Fatalf("expected 1 adapter decision, got %d", gotDecisions)
+	}
+
+	// 8. Control actions from phone: switch harness, change permissions, rename, create new session.
+	_ = writeWSJSON(context.Background(), phone, ClientEnvelope{
+		Type:    "switch_harness",
+		ReqID:   "r4",
+		TaskID:  task.ID,
+		Harness: core.HarnessClaude,
+	})
+	waitForClientType(t, phone, "state_sync", func(e ClientEnvelope) bool {
+		return e.Task != nil && e.Task.ID == task.ID && e.Task.Harness == core.HarnessClaude
+	})
+
+	_ = writeWSJSON(context.Background(), phone, ClientEnvelope{
+		Type:   "set_permission",
+		ReqID:  "r5",
+		TaskID: task.ID,
+		Mode:   core.PermAsk,
+	})
+	waitForClientType(t, phone, "state_sync", func(e ClientEnvelope) bool {
+		return e.Task != nil && e.Task.PermissionMode == core.PermAsk
+	})
+
+	_ = writeWSJSON(context.Background(), phone, ClientEnvelope{
+		Type:    "create_task",
+		ReqID:   "r6",
+		Name:    "mobile-spawned",
+		Harness: core.HarnessCodex,
+		Cwd:     cwd,
+	})
+	created := waitForClientType(t, phone, "state_sync", func(e ClientEnvelope) bool {
+		return e.Task != nil && e.Task.Name == "mobile-spawned" && e.Task.Harness == core.HarnessCodex
+	})
+	if created.Task.ID == task.ID {
+		t.Fatalf("expected newly created task ID different from %s", task.ID)
+	}
+
+	// 9. Rotate link: connected phone receives revoked and new secret works.
+	newShareURL, err := agent.Rotate()
+	if err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	revEnv := waitForClientType(t, phone, "revoked", nil)
+	if revEnv.Reason == "" {
+		t.Fatalf("expected revoke reason on rotate")
+	}
+	_, newSecret := parseShareURL(t, newShareURL)
+	if newSecret == secret {
+		t.Fatalf("expected rotated secret to differ")
+	}
+
+	// Verify new secret authenticates cleanly.
+	phone2, _, err := websocket.Dial(context.Background(), clientWSURL, nil)
+	if err != nil {
+		t.Fatalf("dial phone2 ws: %v", err)
+	}
+	defer phone2.CloseNow()
+	_ = writeWSJSON(context.Background(), phone2, ClientEnvelope{Type: "auth", Token: newSecret})
+	authOK2 := readClientEnvelope(t, phone2, 3*time.Second)
+	if authOK2.Type != "auth_ok" {
+		t.Fatalf("expected auth_ok with rotated secret, got %+v", authOK2)
+	}
+
+	// 10. Stop revokes tunnel and healthz reports 0 tunnels.
+	agent.Stop()
+	waitForClientType(t, phone2, "revoked", nil)
+
+	hResp, err := http.Get(httpSrv.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("healthz: %v", err)
+	}
+	var health struct {
+		Status  string `json:"status"`
+		Tunnels int    `json:"tunnels"`
+	}
+	_ = json.NewDecoder(hResp.Body).Decode(&health)
+	hResp.Body.Close()
+	if health.Status != "ok" || health.Tunnels != 0 {
+		t.Fatalf("expected healthz ok with 0 tunnels after Stop, got %+v", health)
+	}
+}
+
+func TestRemoteLocalModeAndQR(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	agent, err := StartAgent(mgr, AgentConfig{LocalListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("start local agent: %v", err)
+	}
+	defer agent.Stop()
+
+	var shareURL string
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		s := agent.Status()
+		if s.Connected && s.ShareURL != "" {
+			shareURL = s.ShareURL
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if shareURL == "" {
+		t.Fatalf("local agent failed to connect: %+v", agent.Status())
+	}
+	if !agent.Status().LocalMode {
+		t.Fatalf("expected LocalMode=true")
+	}
+
+	rows, err := RenderHalfBlockQR(shareURL)
+	if err != nil {
+		t.Fatalf("render qr: %v", err)
+	}
+	if len(rows) < 10 {
+		t.Fatalf("expected non-trivial QR rows, got %d", len(rows))
+	}
+}
+
+func TestRemoteHelpersAndValidation(t *testing.T) {
+	// Rune-safe auto-name truncation must never split multi-byte UTF-8 characters.
+	got := truncateRunesSingleLine("修复手机远程控制连接断开后\n自动重连和中文标题截断的问题测试字符串一二三四五六七八九十", 12)
+	if !strings.HasSuffix(got, "…") || strings.Contains(got, "\n") {
+		t.Fatalf("unexpected truncated name: %q", got)
+	}
+	if len([]rune(strings.TrimSuffix(got, "…"))) != 12 {
+		t.Fatalf("expected 12 runes before ellipsis, got %q", got)
+	}
+
+	// Spoofed X-Forwarded-Proto must be ignored in publicBaseURL.
+	srv := NewServer(ServerConfig{})
+	defer srv.Close()
+	req := httptest.NewRequest("GET", "http://relay.local/ws/host", nil)
+	req.Header.Set("X-Forwarded-Proto", "javascript")
+	if base := srv.publicBaseURL(req); !strings.HasPrefix(base, "http://") {
+		t.Fatalf("expected spoofed X-Forwarded-Proto to be rejected, got %q", base)
+	}
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if base := srv.publicBaseURL(req); base != "https://relay.local" {
+		t.Fatalf("expected valid https X-Forwarded-Proto, got %q", base)
+	}
+
+	// ProbeServer: verifies connectivity, relay identity, and host auth code.
+	authSrv := NewServer(ServerConfig{HostToken: "my-host-code"})
+	defer authSrv.Close()
+	authHTTP := httptest.NewServer(authSrv.Handler())
+	defer authHTTP.Close()
+
+	// Wrong code -> 401 error.
+	if _, err := ProbeServer(context.Background(), authHTTP.URL, "wrong"); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("expected 401 probe error for wrong code, got %v", err)
+	}
+	// Correct code -> OK with AuthRequired=true.
+	res, err := ProbeServer(context.Background(), authHTTP.URL, "my-host-code")
+	if err != nil {
+		t.Fatalf("expected probe success, got %v", err)
+	}
+	if !res.AuthRequired || res.ServerURL != authHTTP.URL || res.Version == "" {
+		t.Fatalf("unexpected probe result: %+v", res)
+	}
+
+	// Non-dxh server -> helpful error.
+	otherHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("hello world"))
+	}))
+	defer otherHTTP.Close()
+	if _, err := ProbeServer(context.Background(), otherHTTP.URL, ""); err == nil || !strings.Contains(err.Error(), "valid dxh relay") {
+		t.Fatalf("expected non-dxh relay error, got %v", err)
+	}
+
+	// HTTP-only proxy (blocks WebSocket upgrade on /ws/host) -> rejected with WebSocket hint.
+	noWS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/host/check" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok","version":"0.1.16","auth_required":false}`))
+			return
+		}
+		http.Error(w, "upgrade not supported", http.StatusUpgradeRequired)
+	}))
+	defer noWS.Close()
+	if _, err := ProbeServer(context.Background(), noWS.URL, ""); err == nil || !strings.Contains(err.Error(), "WebSocket upgrade failed") {
+		t.Fatalf("expected WebSocket upgrade failure error, got %v", err)
+	}
+}

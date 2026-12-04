@@ -99,6 +99,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "update error: %v\n", err)
 			os.Exit(1)
 		}
+	case "server":
+		if err := runServer(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "server error: %v\n", err)
+			os.Exit(1)
+		}
 	case "status":
 		runStatus()
 	case "version", "-v", "--version":
@@ -130,6 +135,7 @@ Usage:
   dxh usage [--json]                        Show weekly & 5h usage limits across agy, codex, claude
   dxh skill install|show|path               Install or inspect the bundled dxh agent skill
   dxh update [--check] [--version <tag>]    Update dxh from GitHub Releases (with SHA-256 verification)
+  dxh server [--listen :8787] [flags]       Run the self-hostable remote relay server & mobile UI
   dxh status                                Print live attention summary (for tmux status bar)
   dxh version                               Print the dxh version
 
@@ -186,6 +192,7 @@ func runTUI() error {
 		srv = s
 	}
 
+	var model *tui.Model
 	cleaned := false
 	cleanup := func() {
 		if cleaned {
@@ -193,6 +200,9 @@ func runTUI() error {
 		}
 		cleaned = true
 		tui.ResetPointerShape()
+		if model != nil {
+			model.Close()
+		}
 		if srv != nil {
 			_ = srv.Close()
 		}
@@ -201,7 +211,7 @@ func runTUI() error {
 	}
 	defer cleanup()
 
-	model := tui.NewModel(mgr)
+	model = tui.NewModel(mgr)
 	model.SetUpdateRunner(runTUIUpdate)
 	if exePath, err := defaultExecutablePath(); err == nil {
 		// Flag "→ vX · /reload" in the header when the binary is replaced while we run.
@@ -413,6 +423,11 @@ func runDiscover(args []string) error {
 
 	groupKey := discover.GroupByProvider
 	switch strings.ToLower(*by) {
+	case "server":
+		if err := runServer(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "server error: %v\n", err)
+			os.Exit(1)
+		}
 	case "status":
 		groupKey = discover.GroupByStatus
 	case "folder", "dir", "cwd":
