@@ -309,6 +309,16 @@ button, input, textarea, select {
   display: inline-flex; align-items: center; justify-content: center;
   width: 14px; height: 14px; flex-shrink: 0;
 }
+.run-badge {
+  display: inline-flex; align-items: center; gap: 3px;
+  color: var(--accent); font-weight: 650;
+}
+.run-star {
+  display: inline-block; line-height: 1;
+  transform-origin: center;
+  will-change: transform, opacity;
+  animation: star-twinkle 2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
 .tool-running {
   background: linear-gradient(90deg, var(--muted) 0%, var(--bright) 48%, var(--muted) 100%);
   background-size: 220% 100%;
@@ -712,9 +722,14 @@ button, input, textarea, select {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
 }
+@keyframes star-twinkle {
+  0% { transform: rotate(0deg) scale(0.92); opacity: 0.72; }
+  50% { transform: rotate(90deg) scale(1.16); opacity: 1; }
+  100% { transform: rotate(180deg) scale(0.92); opacity: 0.72; }
+}
 @media (prefers-reduced-motion: reduce) {
   .topbar.working::after, .turn.active.running::before,
-  .dot.run::after, .live-dot::after, .spinner,
+  .dot.run::after, .live-dot::after, .spinner, .run-star,
   .shimmer-text, .tool-running, .stream-cursor, .input-card {
     animation: none !important;
   }
@@ -2132,6 +2147,13 @@ button, input, textarea, select {
     });
   }
 
+  function renderFolderBadges(attn, running) {
+    let out = '';
+    if (attn) out += `<span style="color:var(--amber)">▲${attn}</span>`;
+    if (running) out += `<span class="run-badge"><span class="run-star" aria-hidden="true">✦</span><span>${running}</span></span>`;
+    return out;
+  }
+
   function renderFolderTabs() {
     const tabsEl = $('folderTabs');
     const folders = folderSummaryStats(state.sessions);
@@ -2139,14 +2161,14 @@ button, input, textarea, select {
       state.selectedFolder = '';
     }
     const allAttn = state.sessions.filter(s => s.state === 'needs_input' || s.needs_input).length;
-    const tabSig = JSON.stringify([state.selectedFolder, state.sessions.length, allAttn, folders.map(f => [f.cwd, f.name, f.count, f.attn, f.running])]);
+    const allRun = state.sessions.filter(s => s.state === 'running').length;
+    const tabSig = JSON.stringify([state.selectedFolder, state.sessions.length, allAttn, allRun, folders.map(f => [f.cwd, f.name, f.count, f.attn, f.running])]);
     if (tabSig === state.renderedFolderTabsSig) return;
     state.renderedFolderTabsSig = tabSig;
     const pills = [
-      `<button class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All${allAttn ? `<span style="color:var(--amber)">▲${allAttn}</span>` : ''}<span class="fc">${state.sessions.length}</span></button>`,
+      `<button class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All${renderFolderBadges(allAttn, allRun)}<span class="fc">${state.sessions.length}</span></button>`,
       ...folders.map(f => {
-        const badges = (f.attn ? `<span style="color:var(--amber)">▲${f.attn}</span>` : '')
-          + (f.running ? `<span style="color:var(--accent)">✦${f.running}</span>` : '');
+        const badges = renderFolderBadges(f.attn, f.running);
         return `<button class="folder-pill${state.selectedFolder === f.cwd ? ' active' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}">${esc(f.name)}${badges}<span class="fc">${f.count}</span></button>`;
       }),
     ];
@@ -2243,8 +2265,7 @@ button, input, textarea, select {
         const badgeSig = `${f.attn}:${f.running}`;
         if (fgBadges.dataset.bsig !== badgeSig) {
           fgBadges.dataset.bsig = badgeSig;
-          fgBadges.innerHTML = (f.attn ? `<span style="color:var(--amber)">▲${f.attn}</span>` : '')
-            + (f.running ? `<span style="color:var(--accent)">✦${f.running}</span>` : '');
+          fgBadges.innerHTML = renderFolderBadges(f.attn, f.running);
         }
         patchSessionList(det.querySelector('.folder-group-body'), items, true);
         const cur = listEl.children[idx];
