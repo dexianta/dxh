@@ -889,6 +889,7 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 		if s.LastMessageAt.After(upd) {
 			upd = s.LastMessageAt
 		}
+		lastMsg, lastRole := snapshotPreview(s)
 		out = append(out, SessionSummary{
 			ID:            s.Task.ID,
 			Kind:          "task",
@@ -902,6 +903,8 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			AttentionNote: s.Task.AttentionNote,
 			LastActivity:  s.LastActivity,
 			Summary:       s.Summary,
+			LastMessage:   lastMsg,
+			LastRole:      lastRole,
 			NeedsInput:    s.PendingInput != nil || s.Task.State == core.StateNeedsInput,
 			Live:          s.Live,
 			UpdatedAt:     upd,
@@ -930,17 +933,28 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 		if name == "" {
 			name = shortFolder(d.Cwd)
 		}
+		lastMsg, lastRole := discoveredPreview(d)
+		st := core.StateIdle
+		switch d.Status {
+		case "running":
+			st = core.StateRunning
+		case "needs_input":
+			st = core.StateNeedsInput
+		}
 		out = append(out, SessionSummary{
-			ID:        "disc:" + key,
-			Kind:      "discovered",
-			NativeID:  d.SessionID,
-			Name:      name,
-			Cwd:       d.Cwd,
-			Folder:    shortFolder(d.Cwd),
-			Harness:   d.Harness,
-			State:     core.StateIdle,
-			Summary:   d.Summary,
-			UpdatedAt: d.UpdatedAt,
+			ID:          "disc:" + key,
+			Kind:        "discovered",
+			NativeID:    d.SessionID,
+			Name:        name,
+			Cwd:         d.Cwd,
+			Folder:      shortFolder(d.Cwd),
+			Harness:     d.Harness,
+			State:       st,
+			Summary:     d.Summary,
+			LastMessage: lastMsg,
+			LastRole:    lastRole,
+			NeedsInput:  d.NeedsReply || st == core.StateNeedsInput,
+			UpdatedAt:   d.UpdatedAt,
 		})
 	}
 
@@ -966,6 +980,124 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 	}
 	sort.Strings(folders)
 	return out, folders
+}
+
+func snapshotPreview(s manager.TaskSnapshot) (msg, role string) {
+	if s.PendingInput != nil {
+		title := strings.TrimSpace(s.PendingInput.Title)
+		details := strings.TrimSpace(s.PendingInput.Details)
+		combined := title
+		if details != "" && details != title {
+			if combined != "" {
+				combined += " · " + details
+			} else {
+				combined = details
+			}
+		}
+		if p := cleanPreviewText(combined, 160); p != "" {
+			return p, "input"
+		}
+	}
+	for i := len(s.Timeline) - 1; i >= 0; i-- {
+		it := s.Timeline[i]
+		switch it.Kind {
+		case "assistant":
+			if p := cleanPreviewText(it.Text, 160); p != "" {
+				return p, "assistant"
+			}
+		case "user":
+			if p := cleanPreviewText(discover.CleanUserPrompt(it.Text), 160); p != "" {
+				return p, "user"
+			}
+		case "error":
+			if p := cleanPreviewText(it.Text, 160); p != "" {
+				return p, "assistant"
+			}
+		}
+	}
+	if p := cleanPreviewText(s.LastAssistant, 160); p != "" {
+		return p, "assistant"
+	}
+	if p := cleanPreviewText(s.Summary, 160); p != "" {
+		return p, "assistant"
+	}
+	if p := cleanPreviewText(discover.CleanUserPrompt(s.LastUser), 160); p != "" {
+		return p, "user"
+	}
+	if p := cleanPreviewText(s.Task.AttentionNote, 160); p != "" {
+		return p, "input"
+	}
+	return "", ""
+}
+
+func discoveredPreview(d discover.Session) (msg, role string) {
+	if p := cleanPreviewText(d.Summary, 160); p != "" {
+		return p, "assistant"
+	}
+	if p := cleanPreviewText(discover.CleanUserPrompt(d.PromptPreview), 160); p != "" {
+		return p, "user"
+	}
+	return "", ""
+}
+
+func cleanPreviewText(raw string, maxRunes int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// Strip fenced code block markers and markdown links [text](url) -> text.
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	cleaned := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if t == "" || strings.HasPrefix(t, "```") {
+			continue
+		}
+		t = strings.TrimLeft(t, "#>-*• ")
+		t = strings.ReplaceAll(t, "**", "")
+		t = strings.ReplaceAll(t, "__", "")
+		t = strings.ReplaceAll(t, "`", "")
+		t = stripMarkdownLinks(t)
+		t = strings.TrimSpace(t)
+		if t != "" {
+			cleaned = append(cleaned, t)
+		}
+		if len(cleaned) >= 4 {
+			break
+		}
+	}
+	out := strings.Join(strings.Fields(strings.Join(cleaned, " ")), " ")
+	if out == "" {
+		return ""
+	}
+	runes := []rune(out)
+	if maxRunes > 1 && len(runes) > maxRunes {
+		return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+	}
+	return out
+}
+
+func stripMarkdownLinks(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] == '[' {
+			closeBr := strings.IndexByte(s[i+1:], ']')
+			if closeBr >= 0 {
+				mid := i + 1 + closeBr
+				if mid+1 < len(s) && s[mid+1] == '(' {
+					closePar := strings.IndexByte(s[mid+2:], ')')
+					if closePar >= 0 {
+						b.WriteString(s[i+1 : mid])
+						i = mid + 2 + closePar + 1
+						continue
+					}
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
 }
 
 func snapshotToTaskView(s manager.TaskSnapshot) TaskView {

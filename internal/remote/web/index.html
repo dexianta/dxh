@@ -586,8 +586,14 @@ button, input, textarea, select {
   font-size: 12px; color: var(--muted);
 }
 .sess-snip {
-  font-size: 12px; color: var(--dim);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 12.5px; line-height: 1.38; color: var(--muted);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-word;
+}
+.sess-snip.attn { color: var(--amber); }
+.sess-snip.working { color: var(--accent); }
+.sess-snip-role {
+  color: var(--dim); font-weight: 600; margin-right: 4px;
 }
 .sheet {
   position: fixed; left: 50%; bottom: 0; transform: translate(-50%, 105%);
@@ -1892,13 +1898,49 @@ button, input, textarea, select {
     if (metaEl.textContent !== metaTxt) metaEl.textContent = metaTxt;
 
     const snipEl = el.querySelector('.sess-snip');
-    const snip = s.attention_note || s.last_activity || s.summary || '';
-    if (snip) {
-      if (snipEl.textContent !== snip) snipEl.textContent = snip;
-      snipEl.style.display = '';
+    const isGenericAct = a => {
+      const low = String(a || '').trim().toLowerCase();
+      return !low || low === 'idle' || low === 'running' || low === 'ready' || low === 'turn complete';
+    };
+    let snipText = '';
+    let snipRole = '';
+    let snipCls = 'sess-snip';
+    if (s.state === 'needs_input' || s.needs_input) {
+      snipText = s.attention_note || s.last_message || s.summary || 'Waiting for your input';
+      snipRole = '▲';
+      snipCls = 'sess-snip attn';
+    } else if (s.state === 'running') {
+      const act = !isGenericAct(s.last_activity) ? s.last_activity.trim() : '';
+      const msg = (s.last_message || s.summary || '').trim();
+      if (act && msg && act !== msg) {
+        snipText = act + ' · ' + msg;
+        snipCls = 'sess-snip working';
+      } else if (act) {
+        snipText = act;
+        snipCls = 'sess-snip working';
+      } else if (msg) {
+        snipText = msg;
+        snipRole = s.last_role === 'user' ? 'You:' : '';
+      } else {
+        snipText = 'Working…';
+        snipCls = 'sess-snip working';
+      }
     } else {
-      snipEl.textContent = '';
-      snipEl.style.display = 'none';
+      const msg = (s.last_message || s.summary || (!isGenericAct(s.last_activity) ? s.last_activity : '') || '').trim();
+      snipText = msg;
+      if (msg && s.last_role === 'user') snipRole = 'You:';
+    }
+    const snipSig = snipCls + '|' + snipRole + '|' + snipText;
+    if (snipEl.dataset.ssig !== snipSig) {
+      snipEl.dataset.ssig = snipSig;
+      snipEl.className = snipCls;
+      if (snipText) {
+        snipEl.innerHTML = (snipRole ? `<span class="sess-snip-role">${esc(snipRole)}</span>` : '') + esc(snipText);
+        snipEl.style.display = '';
+      } else {
+        snipEl.textContent = '';
+        snipEl.style.display = 'none';
+      }
     }
     return el;
   }
@@ -1962,7 +2004,7 @@ button, input, textarea, select {
       state.selectedFolder,
       q,
       state.selectedTaskId,
-      list.map(s => [s.kind, s.task_id, s.native_id, s.name, s.state, s.harness, s.attention_note, s.last_activity, s.summary, s.updated_at]),
+      list.map(s => [s.kind, s.task_id, s.native_id, s.name, s.state, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
     ]);
     if (sessSig === state.renderedSessionsSig) {
       return;

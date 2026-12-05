@@ -17,6 +17,7 @@ import (
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -654,5 +655,44 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 	svgResp.Body.Close()
 	if svgResp.StatusCode != http.StatusOK || !strings.Contains(svgResp.Header.Get("Content-Type"), "image/svg+xml") || !strings.Contains(string(svgBytes), "<svg") {
 		t.Fatalf("unexpected icon.svg response: status=%d ct=%q", svgResp.StatusCode, svgResp.Header.Get("Content-Type"))
+	}
+}
+
+func TestSessionPreviewExtraction(t *testing.T) {
+	// 1. Assistant markdown reply is cleaned to crisp plain text.
+	msg, role := snapshotPreview(manager.TaskSnapshot{
+		Timeline: []manager.TimelineItem{
+			{Kind: "user", Text: "fix the sidebar"},
+			{Kind: "assistant", Text: "## Done\n- **Fixed** [index.html](file:///repo/index.html) and `sw.js`!"},
+		},
+	})
+	if role != "assistant" || msg != "Done Fixed index.html and sw.js!" {
+		t.Fatalf("unexpected assistant preview: role=%q msg=%q", role, msg)
+	}
+
+	// 2. Unanswered user message shows as user role.
+	msg, role = snapshotPreview(manager.TaskSnapshot{
+		Timeline: []manager.TimelineItem{
+			{Kind: "assistant", Text: "earlier reply"},
+			{Kind: "user", Text: "can we add a preview snippet?"},
+		},
+	})
+	if role != "user" || msg != "can we add a preview snippet?" {
+		t.Fatalf("unexpected user preview: role=%q msg=%q", role, msg)
+	}
+
+	// 3. Pending input takes top priority.
+	msg, role = snapshotPreview(manager.TaskSnapshot{
+		PendingInput: &core.InputRequest{Title: "Approve command", Details: "git push origin main"},
+		Timeline:     []manager.TimelineItem{{Kind: "assistant", Text: "ready to push"}},
+	})
+	if role != "input" || !strings.Contains(msg, "Approve command") || !strings.Contains(msg, "git push") {
+		t.Fatalf("unexpected input preview: role=%q msg=%q", role, msg)
+	}
+
+	// 4. Discovered session falls back from Summary to PromptPreview.
+	msg, role = discoveredPreview(discover.Session{PromptPreview: "refactor auth middleware"})
+	if role != "user" || msg != "refactor auth middleware" {
+		t.Fatalf("unexpected discovered fallback preview: role=%q msg=%q", role, msg)
 	}
 }

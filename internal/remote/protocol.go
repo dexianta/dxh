@@ -86,6 +86,8 @@ type SessionSummary struct {
 	AttentionNote string         `json:"attention_note,omitempty"`
 	LastActivity  string         `json:"last_activity,omitempty"`
 	Summary       string         `json:"summary,omitempty"`
+	LastMessage   string         `json:"last_message,omitempty"`
+	LastRole      string         `json:"last_role,omitempty"` // "assistant" | "user" | "input"
 	NeedsInput    bool           `json:"needs_input,omitempty"`
 	Live          bool           `json:"live,omitempty"`
 	UpdatedAt     time.Time      `json:"updated_at"`
