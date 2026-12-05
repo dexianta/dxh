@@ -42,6 +42,7 @@ const (
 	modeTheme
 	modeDockInspect
 	modeRemote
+	modeRemoteServer
 )
 
 var (
@@ -1064,6 +1065,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateDockInspect(msg)
 		case modeRemote:
 			return m.updateRemote(msg)
+		case modeRemoteServer:
+			return m.updateRemoteServer(msg)
 		}
 	}
 	return m, nil
@@ -5967,6 +5970,8 @@ func (m *Model) renderActiveInlinePanel(width int) []string {
 		return m.renderInlineDockPanel(width)
 	case modeRemote:
 		return m.renderInlineRemotePanel(width)
+	case modeRemoteServer:
+		return m.renderInlineRemoteServerPanel(width)
 	case modeHelp:
 		return m.renderInlineHelpPanel(width)
 	default:

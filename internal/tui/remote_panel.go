@@ -212,6 +212,11 @@ func (m *Model) executeServerCommand(args string) tea.Cmd {
 			m.setToast("No remote server set (local mode) · set with /remote-server <url>[:code]")
 			return nil
 		}
+		if m.mode == modeChat || m.mode == modeCatalog {
+			m.prevMode = m.mode
+		}
+		m.sidebarFocused = false
+		m.mode = modeRemoteServer
 		m.setToastFor("Checking saved remote server "+srv+"…", 4*time.Second)
 		return m.probeRemoteServerCmd(srv, tok, false)
 	}
@@ -401,6 +406,40 @@ func (m *Model) updateRemote(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.executeRemoteCommand("local")
 	}
 	return m, nil
+}
+
+func (m *Model) savedRemoteServerLink() string {
+	serverURL, token := m.mgr.RemoteConfig()
+	if serverURL == "" || token == "" {
+		return serverURL
+	}
+	return serverURL + "#" + token
+}
+
+func (m *Model) updateRemoteServer(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "esc", "q":
+		m.closeRemotePanel()
+	case "c":
+		if link := m.savedRemoteServerLink(); link != "" {
+			if err := clipboardWriter(link); err != nil {
+				m.setToast("Copy failed: " + err.Error())
+			} else {
+				m.setToast("Copied relay link to clipboard")
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) renderInlineRemoteServerPanel(width int) []string {
+	lines := []string{"  " + styleDrawerTitle.Render("Saved Relay Link")}
+	for _, line := range wrapPlain(m.savedRemoteServerLink(), max(5, width-4)) {
+		lines = append(lines, "  "+styleCodeText.Render(line))
+	}
+	return append(lines, "  "+styleDim.Render("c copy link · Esc close"))
 }
 
 func (m *Model) remoteHeaderBadge() string {

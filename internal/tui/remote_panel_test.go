@@ -177,15 +177,36 @@ func TestRemoteSlashCommandAndPanelLifecycle(t *testing.T) {
 		t.Fatalf("expected persisted /remote-server config, got (%q, %q)", gotURL, gotTok)
 	}
 
-	// Bare `/remote-server` live-checks the saved server.
+	// Bare `/remote-server` shows the saved link immediately and live-checks the relay.
 	checkCmd := m.executeServerCommand("")
 	if checkCmd == nil {
 		t.Fatalf("expected live check cmd when server is saved")
+	}
+	const savedLink = "https://dxh.example.com#secret-tok"
+	if view := stripANSI(m.View()); !strings.Contains(view, savedLink) {
+		t.Fatal("expected saved relay link before the probe finishes")
 	}
 	m.Update(checkCmd())
 	if !strings.Contains(m.toast, "✓ Remote server https://dxh.example.com") {
 		t.Fatalf("expected live health toast, got %q", m.toast)
 	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.mode != modeChat || strings.Contains(stripANSI(m.View()), savedLink) {
+		t.Fatal("expected Escape to return to chat and hide the relay link")
+	}
+
+	remoteServerProber = func(context.Context, string, string) (remote.ProbeResult, error) {
+		return remote.ProbeResult{}, errors.New("offline")
+	}
+	m.Update(m.executeServerCommand("")())
+	if view := stripANSI(m.View()); !strings.Contains(view, savedLink) || !strings.Contains(view, "offline") {
+		t.Fatal("expected saved relay link and connection error while offline")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	if copied != savedLink {
+		t.Fatalf("expected clipboard to contain the saved relay link, got %q", copied)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 
 	m.executeServerCommand("clear")
 	gotURL, gotTok = m.mgr.RemoteConfig()

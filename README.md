@@ -40,7 +40,7 @@ Detects your OS/architecture (`darwin`/`linux`, `arm64`/`amd64`), verifies the S
 
 ```bash
 # Pin a release or choose an install directory
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.3 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.4 --dir /usr/local/bin
 
 # Or build from source (Go 1.25+, zero CGO)
 git clone https://github.com/dexianta/dxh.git && cd dxh
@@ -122,6 +122,8 @@ Configure your local `dxh` once — it live-checks HTTP reachability, host auth 
 ```text
 /remote-server https://dxh.example.com:your-host-code
 ```
+
+Run `/remote-server` with no arguments to show the saved relay link. Press `c` to copy it. The link includes the host code when configured.
 
 Then anytime you want your phone link + QR code:
 
