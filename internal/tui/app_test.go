@@ -1028,7 +1028,7 @@ func TestChatSubagentsBelowComposer(t *testing.T) {
 	bgView := strings.Join(m.renderChatMainPane(snap, 120, "✦"), "\n")
 	assertLayoutFits(t, "chat-bg-task-120x28", bgView, 120, 28)
 	plainBg := stripANSI(bgView)
-	for _, want := range []string{"✦ pilltech-forecast", "1 background task running", "◷ make ci-check-frontend"} {
+	for _, want := range []string{"✦  antigravity  pilltech-forecast", "1 background task running", "◷ make ci-check-frontend"} {
 		if !strings.Contains(plainBg, want) {
 			t.Fatalf("expected %q in chat view while background task runs:\n%s", want, plainBg)
 		}
@@ -1477,19 +1477,25 @@ func TestCatalogFolderPickerLeftRightMode(t *testing.T) {
 		t.Fatalf("expected Down to return focus to session list")
 	}
 
-	// Esc from Catalog session list also focuses the top folder bar (never jumps back to previous chat session).
+	// Esc from Chat goes to Catalog, and another Esc from Catalog toggles straight back to that active Chat.
 	taskForEsc, err := mgr.CreateTask("prev-chat", core.HarnessAgy, "/Users/demo/code/alpha")
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
 	m.activeTaskID = taskForEsc.ID
+	m.mode = modeChat
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if !m.catalogFolderFocus || m.mode != modeCatalog {
-		t.Fatalf("expected Esc in Catalog to focus top folder bar instead of returning to chat, got focus=%v mode=%v", m.catalogFolderFocus, m.mode)
+	if m.mode != modeCatalog || m.catalogFolderFocus {
+		t.Fatalf("expected Esc in Chat to return to Catalog list, got mode=%v focus=%v", m.mode, m.catalogFolderFocus)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	if m.catalogFolderFocus {
-		t.Fatalf("expected Down to return focus to session list")
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.mode != modeChat || m.activeTaskID != taskForEsc.ID {
+		t.Fatalf("expected second Esc in Catalog to toggle back to active Chat, got mode=%v task=%q", m.mode, m.activeTaskID)
+	}
+	// Return to Catalog to continue testing folder focus shortcuts.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.mode != modeCatalog {
+		t.Fatalf("expected Esc back to Catalog, got mode=%v", m.mode)
 	}
 
 	// 't' toggles folder focus mode from anywhere in the list.
@@ -1503,12 +1509,13 @@ func TestCatalogFolderPickerLeftRightMode(t *testing.T) {
 	if m.catalogFolder != "" {
 		t.Fatalf("expected Left wrap from first tab to All (''), got %q", m.catalogFolder)
 	}
-	// Pressing Esc when already in folder focus (with no query) stays in folder focus instead of toggling back.
+	// Pressing Esc when already in folder focus (with no query) exits folder focus back to the session list.
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if !m.catalogFolderFocus {
-		t.Fatalf("expected Esc while already in catalogFolderFocus (empty query) to do nothing")
+	if m.catalogFolderFocus || m.mode != modeCatalog {
+		t.Fatalf("expected Esc in catalogFolderFocus (empty query) to exit folder focus into Catalog list, got focus=%v mode=%v", m.catalogFolderFocus, m.mode)
 	}
-	// Enter returns focus to the session list.
+	// Re-enter via 't', then Enter returns focus to the session list.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.catalogFolderFocus {
 		t.Fatalf("expected Enter to exit catalogFolderFocus into sessions")
@@ -3491,7 +3498,8 @@ func TestChatFooterMergedHarnessModelEffort(t *testing.T) {
 
 	m := NewModel(mgr)
 
-	// 1. Claude session with empty Task.Effort resolves model's default effort (high) and merges harness/model (effort) on the right.
+	// 1. Claude session puts harness pill on the left next to session name & folder,
+	// and keeps model (default effort) on the right without duplicating harness.
 	claudeSnap := manager.TaskSnapshot{
 		Task: core.Task{
 			ID:            "t-claude",
@@ -3507,17 +3515,25 @@ func TestChatFooterMergedHarnessModelEffort(t *testing.T) {
 		ContextWindow: 200000,
 	}
 	footer := stripANSI(m.renderChatFooter(claudeSnap, 130, "✦"))
-	if !strings.Contains(footer, "claude/claude-opus-5-5 (high)") {
-		t.Fatalf("expected merged claude/claude-opus-5-5 (high) in footer, got %q", footer)
+	idxH := strings.Index(footer, "claude")
+	idxName := strings.Index(footer, "powerbi integration")
+	idxFolder := strings.Index(footer, "microset")
+	idxModel := strings.Index(footer, "claude-opus-5-5 (high)")
+	if idxH < 0 || idxName < 0 || idxFolder < 0 || idxModel < 0 {
+		t.Fatalf("expected harness, name, folder, and model (effort) in footer, got %q", footer)
 	}
-	if strings.Contains(footer, "· claude  ") {
-		t.Fatalf("expected harness not duplicated on left side of footer, got %q", footer)
+	if !(idxH < idxName && idxName < idxFolder && idxFolder < idxModel) {
+		t.Fatalf("expected left-to-right order harness < name < folder < model, got (%d, %d, %d, %d) in %q",
+			idxH, idxName, idxFolder, idxModel, footer)
+	}
+	if strings.Contains(footer, "claude/claude-opus-5-5") {
+		t.Fatalf("expected harness not duplicated on right side of footer, got %q", footer)
 	}
 	if lipgloss.Width(footer) > 130 {
 		t.Fatalf("footer width %d exceeds 130: %q", lipgloss.Width(footer), footer)
 	}
 
-	// 2. Antigravity & Codex show full harness/model (effort) cleanly.
+	// 2. Antigravity & Codex show harness on the left and model (effort) on the right cleanly.
 	agySnap := manager.TaskSnapshot{
 		Task: core.Task{
 			ID:            "t-agy",
@@ -3529,8 +3545,11 @@ func TestChatFooterMergedHarnessModelEffort(t *testing.T) {
 		},
 	}
 	agyFooter := stripANSI(m.renderChatFooter(agySnap, 120, "✦"))
-	if !strings.Contains(agyFooter, "antigravity/gemini-4-neon (high)") {
-		t.Fatalf("expected antigravity/gemini-4-neon (high) in footer, got %q", agyFooter)
+	if !strings.Contains(agyFooter, "antigravity") || !strings.Contains(agyFooter, "gemini-4-neon (high)") {
+		t.Fatalf("expected antigravity on left and gemini-4-neon (high) on right, got %q", agyFooter)
+	}
+	if strings.Index(agyFooter, "antigravity") > strings.Index(agyFooter, "ui polish") {
+		t.Fatalf("expected antigravity before session name, got %q", agyFooter)
 	}
 
 	codexSnap := manager.TaskSnapshot{
@@ -3545,8 +3564,11 @@ func TestChatFooterMergedHarnessModelEffort(t *testing.T) {
 		},
 	}
 	codexFooter := stripANSI(m.renderChatFooter(codexSnap, 120, "✦"))
-	if !strings.Contains(codexFooter, "codex/gpt-5.3-codex (xhigh)") {
-		t.Fatalf("expected codex/gpt-5.3-codex (xhigh) in footer, got %q", codexFooter)
+	if !strings.Contains(codexFooter, "codex") || !strings.Contains(codexFooter, "gpt-5.3-codex (xhigh)") {
+		t.Fatalf("expected codex on left and gpt-5.3-codex (xhigh) on right, got %q", codexFooter)
+	}
+	if strings.Index(codexFooter, "codex") > strings.Index(codexFooter, "tests") {
+		t.Fatalf("expected codex before session name, got %q", codexFooter)
 	}
 
 	// 3. Narrow terminal (80 cols) sheds extras gracefully without overflowing.
@@ -3554,7 +3576,21 @@ func TestChatFooterMergedHarnessModelEffort(t *testing.T) {
 	if lipgloss.Width(narrowFooter) > 80 {
 		t.Fatalf("narrow footer width %d exceeds 80: %q", lipgloss.Width(narrowFooter), narrowFooter)
 	}
-	if !strings.Contains(narrowFooter, "claude/claude-opus-5-5") {
-		t.Fatalf("expected merged harness/model preserved at width 80, got %q", narrowFooter)
+	if !strings.Contains(narrowFooter, "claude") || !strings.Contains(narrowFooter, "claude-opus-5-5") {
+		t.Fatalf("expected harness on left and model preserved at width 80, got %q", narrowFooter)
+	}
+
+	// 4. Bottom padding row lifts the footer 1 row above the terminal bottom edge.
+	m.width = 120
+	m.height = 24
+	mainLines := m.renderChatMainPane(codexSnap, 120, "✦")
+	if len(mainLines) != 24 {
+		t.Fatalf("expected exact height 24, got %d", len(mainLines))
+	}
+	if strings.TrimSpace(stripANSI(mainLines[len(mainLines)-1])) != "" {
+		t.Fatalf("expected blank bottom padding row below footer, got %q", stripANSI(mainLines[len(mainLines)-1]))
+	}
+	if !strings.Contains(stripANSI(mainLines[len(mainLines)-2]), "codex") {
+		t.Fatalf("expected footer on second-to-last row, got %q", stripANSI(mainLines[len(mainLines)-2]))
 	}
 }

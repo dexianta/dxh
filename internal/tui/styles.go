@@ -29,8 +29,10 @@ var (
 	colorUserBg   = lipgloss.AdaptiveColor{Light: "#E5E7EB", Dark: "#343840"}
 	colorCmd      = lipgloss.AdaptiveColor{Light: "#7C3AED", Dark: "#D2A8FF"}
 
-	styleBrand       = lipgloss.NewStyle().Bold(true).Foreground(colorCmd)
-	styleHeaderTitle = lipgloss.NewStyle().Bold(true).Foreground(colorBright)
+	styleBrand        = lipgloss.NewStyle().Bold(true).Foreground(colorCmd)
+	styleHeaderTitle  = lipgloss.NewStyle().Bold(true).Foreground(colorBright)
+	styleFooterName   = lipgloss.NewStyle().Bold(true).Foreground(colorCmd)
+	styleFooterFolder = lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
 	styleMuted       = lipgloss.NewStyle().Foreground(colorMuted)
 	styleDim         = lipgloss.NewStyle().Foreground(colorDim)
 	styleDivider     = lipgloss.NewStyle().Foreground(colorSubtle)
@@ -95,6 +97,8 @@ var (
 func rebuildStyles() {
 	styleBrand = lipgloss.NewStyle().Bold(true).Foreground(colorCmd)
 	styleHeaderTitle = lipgloss.NewStyle().Bold(true).Foreground(colorBright)
+	styleFooterName = lipgloss.NewStyle().Bold(true).Foreground(colorCmd)
+	styleFooterFolder = lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
 	styleMuted = lipgloss.NewStyle().Foreground(colorMuted)
 	styleDim = lipgloss.NewStyle().Foreground(colorDim)
 	styleDivider = lipgloss.NewStyle().Foreground(colorSubtle)
@@ -216,6 +220,10 @@ func harnessColor(h core.Harness) lipgloss.AdaptiveColor {
 
 func harnessStyle(h core.Harness) lipgloss.Style {
 	return lipgloss.NewStyle().Bold(true).Foreground(harnessColor(h))
+}
+
+func harnessPillStyle(h core.Harness) lipgloss.Style {
+	return lipgloss.NewStyle().Bold(true).Foreground(harnessColor(h)).Background(colorPillBg).Padding(0, 1)
 }
 
 func stateGlyph(s core.TaskState, spinnerChar string) string {
