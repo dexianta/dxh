@@ -123,7 +123,7 @@ Press `Ctrl+O` (or run `/native`) from Chat or Catalog to temporarily detach `dx
 
 - **Inside the TUI**: Run `/update` to check GitHub Releases (`dexianta/dxh`), verify SHA-256 checksums, atomically replace the running binary, refresh non-symlink skill copies, and immediately reload `dxh` in-place (`syscall.Exec`) — reopening your active chat session with a confirmation toast.
 - **Subcommands**: `/update check` checks without installing; `/update v0.2.0` pins a tag; `/update force` forces reinstall & immediate reload; `/reload` (or `/update reload`) restarts `dxh` in-place.
-- **Active-session safety & pending reload indicator**: If any session (or child subagent/background task) is actively running when `/update` finishes, `dxh` installs the new binary on disk without interrupting the running turn and shows `→ vX.Y.Z · /reload` next to the version in the header until you run `/reload` (or `/reload force`). A running `dxh` also notices external binary replacements (e.g. `dxh update` in another terminal or a local rebuild) and displays the same indicator.
+- If reload would interrupt a turn, approval, background task, or prompt queue managed by `dxh`, `/update` installs the new binary and shows `→ vX.Y.Z · /reload` in the header. Run `/reload` after that work finishes, or use `/reload force` to interrupt it. Native sessions running in another process can keep working through the reload. Replacing the binary from another terminal also shows the pending reload indicator.
 
 ## 12. Installing / Updating the `dxh` Skill
 

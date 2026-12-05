@@ -3919,6 +3919,25 @@ func (m *Manager) Counts() (needsInput, running, total int) {
 	return
 }
 
+// ReloadBlockingSessions counts work that would be interrupted or lost when dxh
+// closes its adapters and restarts. Sessions observed through native transcripts
+// are owned by another process and keep running.
+func (m *Manager) ReloadBlockingSessions() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	count := 0
+	for _, mt := range m.tasks {
+		if mt.launching || mt.pendingInput != nil || len(mt.queuedPrompts) > 0 {
+			count++
+			continue
+		}
+		if mt.liveAdapter != nil && (mt.task.State == core.StateRunning || mt.task.State == core.StateNeedsInput || hasBackgroundWorkLocked(mt)) {
+			count++
+		}
+	}
+	return count
+}
+
 func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 	lastMsg := latestTimelineMessageTime(mt.timeline)
 	if lastMsg.IsZero() {

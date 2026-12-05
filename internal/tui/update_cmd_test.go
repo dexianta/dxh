@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -164,7 +166,7 @@ func TestUpdateDefersReloadWhileSessionRunningUntilForced(t *testing.T) {
 	if followCmd != nil || m.ReloadRequest() != nil {
 		t.Fatalf("expected reload to be deferred while session is running")
 	}
-	if !strings.Contains(m.toast, "Installed v0.2.0") || !strings.Contains(m.toast, "running") {
+	if !strings.Contains(m.toast, "Installed v0.2.0") || !strings.Contains(m.toast, "would interrupt") {
 		t.Fatalf("expected deferred reload toast, got %q", m.toast)
 	}
 	if m.pendingReloadPath != "/opt/bin/dxh" || m.pendingReloadVer != "0.2.0" {
@@ -193,6 +195,41 @@ func TestUpdateDefersReloadWhileSessionRunningUntilForced(t *testing.T) {
 	}
 	if !strings.Contains(req.Note, "v0.2.0") {
 		t.Fatalf("expected updated version in reload note, got %q", req.Note)
+	}
+}
+
+func TestReloadAllowsExternallyRunningSession(t *testing.T) {
+	m, mgr, _ := newUpdateTestModel(t, false)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "transcript.jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"USER_INPUT","content":"keep working"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	task, err := mgr.ImportSession(context.Background(), discover.Session{
+		Harness: core.HarnessAgy, SessionID: "external-run", Cwd: dir, Transcript: path,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap, ok := mgr.Snapshot(task.ID); !ok || snap.Task.State != core.StateRunning || snap.Live {
+		t.Fatal("expected an active session observed through its transcript")
+	}
+	m.setActiveTask(task.ID)
+
+	quit := submitSlash(m, "/reload")
+	if quit == nil || m.ReloadRequest() == nil || m.ReloadRequest().TaskID != task.ID {
+		t.Fatalf("external work blocked /reload: %q", m.toast)
+	}
+	if _, ok := quit().(tea.QuitMsg); !ok {
+		t.Fatal("expected /reload to quit the TUI for restart")
+	}
+
+	m.reloadReq = nil
+	_, quit = m.handleSelfUpdateDone(selfUpdateDoneMsg{res: UpdateResult{
+		CurrentVersion: "0.1.0", LatestVersion: "0.2.0", Updated: true, ExecutablePath: "/opt/bin/dxh",
+	}})
+	if quit == nil || m.ReloadRequest() == nil || m.ReloadRequest().ExecutablePath != "/opt/bin/dxh" {
+		t.Fatalf("external work blocked reload after /update: %q", m.toast)
 	}
 }
 

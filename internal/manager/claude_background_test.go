@@ -80,7 +80,10 @@ func TestClaudeBackgroundWorkIsProtected(t *testing.T) {
 		return bg == 1 && subs == 1
 	})
 	if _, running, _ := mgr.Counts(); running != 1 {
-		t.Fatalf("expected idle session with background work to count as running (guards /reload), got %d", running)
+		t.Fatalf("expected idle session with background work to count as running, got %d", running)
+	}
+	if blocked := mgr.ReloadBlockingSessions(); blocked != 1 {
+		t.Fatalf("expected locally managed background work to block reload, got %d", blocked)
 	}
 
 	// 1. Transcript watcher: an idle-looking transcript change must not kill our adapter

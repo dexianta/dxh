@@ -159,10 +159,9 @@ func (m *Model) executeReloadCommand(args string) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if m.mgr != nil {
-		_, running, _ := m.mgr.Counts()
-		if running > 0 && !force {
-			m.setToastFor(fmt.Sprintf("%d session(s) running — run /reload force to restart anyway", running), 5*time.Second)
+	if m.mgr != nil && !force {
+		if blocked := m.mgr.ReloadBlockingSessions(); blocked > 0 {
+			m.setToastFor(fmt.Sprintf("Reload would interrupt %d dxh-managed session(s) · /reload force to proceed", blocked), 6*time.Second)
 			return m, nil
 		}
 	}
@@ -208,12 +207,11 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 		return m, nil
 	}
 
-	if m.mgr != nil {
-		_, running, _ := m.mgr.Counts()
-		if running > 0 && !msg.opts.Force {
+	if m.mgr != nil && !msg.opts.Force {
+		if blocked := m.mgr.ReloadBlockingSessions(); blocked > 0 {
 			m.pendingReloadPath = msg.res.ExecutablePath
 			m.pendingReloadVer = latestVer
-			m.setToastFor(fmt.Sprintf("✓ Installed v%s — %d session(s) running · run /reload when idle (or /reload force)", latestVer, running), 7*time.Second)
+			m.setToastFor(fmt.Sprintf("✓ Installed v%s · Reload would interrupt %d dxh-managed session(s)", latestVer, blocked), 7*time.Second)
 			return m, nil
 		}
 	}
