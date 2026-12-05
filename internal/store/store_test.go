@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -83,5 +85,22 @@ func TestStoreTaskRunAndEvents(t *testing.T) {
 	}
 	if evs[0].Type != core.EventUserMessage || evs[1].Text != "Looking into auth.go now." {
 		t.Fatalf("unexpected event order/content: %+v", evs)
+	}
+}
+
+func TestCreateTaskAndRunRollsBackOnRunError(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	task := core.Task{ID: "fresh", ActiveRunID: "first-run", ActiveHarness: core.HarnessCodex}
+	run := core.Run{ID: "first-run", TaskID: "missing-parent", Harness: core.HarnessCodex}
+	if err := s.CreateTaskAndRun(task, run); err == nil {
+		t.Fatal("expected a foreign-key error for the run")
+	}
+	if _, err := s.GetTask(task.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("failed run creation should roll back the task, got %v", err)
 	}
 }

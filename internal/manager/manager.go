@@ -934,10 +934,25 @@ func (m *Manager) CreateTask(name string, harness core.Harness, cwd string) (cor
 
 // CreateTaskWithOptions creates a new named task with optional model and reasoning effort settings.
 func (m *Manager) CreateTaskWithOptions(name string, harness core.Harness, cwd, model, effort string) (core.Task, error) {
-	return m.createTaskInternal("", name, harness, cwd, model, effort)
+	return m.createTaskInternal("", name, harness, cwd, model, effort, "")
 }
 
-func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Harness, cwd, model, effort string) (core.Task, error) {
+// CreateFreshTask creates an empty conversation with the source task's settings.
+func (m *Manager) CreateFreshTask(taskID string) (core.Task, error) {
+	m.mu.RLock()
+	source, ok := m.tasks[taskID]
+	var task core.Task
+	if ok {
+		task = source.task
+	}
+	m.mu.RUnlock()
+	if !ok {
+		return core.Task{}, fmt.Errorf("task %q not found", taskID)
+	}
+	return m.createTaskInternal("", "", task.ActiveHarness, task.Cwd, task.Model, task.Effort, task.PermissionMode)
+}
+
+func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permissionMode core.PermissionMode) (core.Task, error) {
 	name = strings.TrimSpace(name)
 	model, effort = discover.ProfileFor(harness).NormalizeModelEffort(model, effort)
 	if cwd == "" {
@@ -959,15 +974,17 @@ func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Har
 	taskID := newID("t")
 	runID := newID("r")
 
-	defaultPerm := m.ProviderPermissions(harness).DefaultMode
-	if defaultPerm == "" {
-		defaultPerm = core.PermAuto
+	if permissionMode == "" {
+		permissionMode = m.ProviderPermissions(harness).DefaultMode
+	}
+	if permissionMode == "" {
+		permissionMode = core.PermAuto
 	}
 	// Never widen permissions beyond a restricted parent session (e.g. bridge spawn from an "ask" task).
 	if parentTaskID != "" {
 		m.mu.RLock()
 		if parent, ok := m.tasks[parentTaskID]; ok && parent.task.PermissionMode == core.PermAsk {
-			defaultPerm = core.PermAsk
+			permissionMode = core.PermAsk
 		}
 		m.mu.RUnlock()
 	}
@@ -980,7 +997,7 @@ func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Har
 		ActiveRunID:    runID,
 		Model:          strings.TrimSpace(model),
 		Effort:         strings.TrimSpace(effort),
-		PermissionMode: defaultPerm,
+		PermissionMode: permissionMode,
 		State:          core.StateIdle,
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -994,10 +1011,7 @@ func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Har
 		UpdatedAt: now,
 	}
 
-	if err := m.store.CreateTask(task); err != nil {
-		return core.Task{}, err
-	}
-	if err := m.store.CreateRun(run); err != nil {
+	if err := m.store.CreateTaskAndRun(task, run); err != nil {
 		return core.Task{}, err
 	}
 
@@ -1579,7 +1593,7 @@ func (m *Manager) SpawnParallelInDir(parentTaskID, name string, harness core.Har
 	if name == "" {
 		name = fmt.Sprintf("%s/%s", parentName, string(harness))
 	}
-	return m.createTaskInternal(parentTaskID, name, harness, cwd, model, effort)
+	return m.createTaskInternal(parentTaskID, name, harness, cwd, model, effort, "")
 }
 
 // FindTaskByNameOrID locates an active task by exact ID, exact name (case-insensitive),

@@ -159,6 +159,30 @@ func (s *Store) migrate() error {
 }
 
 func (s *Store) CreateTask(t core.Task) error {
+	return insertTask(s.db, t)
+}
+
+// CreateTaskAndRun saves a new task and its first run in the same transaction.
+func (s *Store) CreateTaskAndRun(t core.Task, r core.Run) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := insertTask(tx, t); err != nil {
+		return err
+	}
+	if err := insertRun(tx, r); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type sqlExecutor interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func insertTask(db sqlExecutor, t core.Task) error {
 	now := time.Now()
 	if t.CreatedAt.IsZero() {
 		t.CreatedAt = now
@@ -172,7 +196,7 @@ func (s *Store) CreateTask(t core.Task) error {
 	if t.PermissionMode == "" {
 		t.PermissionMode = core.PermAuto
 	}
-	_, err := s.db.Exec(
+	_, err := db.Exec(
 		`INSERT INTO tasks (id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.ParentTaskID, t.Name, boolToInt(t.CustomName), t.Cwd, string(t.ActiveHarness), t.ActiveRunID, t.Model, t.Effort, string(t.PermissionMode), string(t.State),
@@ -263,6 +287,10 @@ func parsePermMode(s string) core.PermissionMode {
 }
 
 func (s *Store) CreateRun(r core.Run) error {
+	return insertRun(s.db, r)
+}
+
+func insertRun(db sqlExecutor, r core.Run) error {
 	now := time.Now()
 	if r.CreatedAt.IsZero() {
 		r.CreatedAt = now
@@ -270,7 +298,7 @@ func (s *Store) CreateRun(r core.Run) error {
 	if r.UpdatedAt.IsZero() {
 		r.UpdatedAt = now
 	}
-	_, err := s.db.Exec(
+	_, err := db.Exec(
 		`INSERT INTO runs (id, task_id, harness, native_session_id, cwd, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.TaskID, string(r.Harness), r.NativeSessionID, r.Cwd,

@@ -3543,6 +3543,21 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 	case "reload":
 		return m.executeReloadCommand(args)
 
+	case "clear":
+		if strings.TrimSpace(args) != "" {
+			m.setToast("Usage: /clear")
+			return m, nil
+		}
+		task, err := m.mgr.CreateFreshTask(snap.Task.ID)
+		if err != nil {
+			m.setToast("Clear error: " + err.Error())
+			return m, nil
+		}
+		m.setActiveTask(task.ID)
+		m.scrollFromBottom = 0
+		m.setToast("Fresh conversation · previous session is in Catalog")
+		return m, nil
+
 	case "compact":
 		if err := m.mgr.CompactTask(m.activeTaskID, args); err != nil {
 			m.setToast("Compact error: " + err.Error())

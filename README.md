@@ -40,7 +40,7 @@ Detects your OS/architecture (`darwin`/`linux`, `arm64`/`amd64`), verifies the S
 
 ```bash
 # Pin a release or choose an install directory
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.5 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.6 --dir /usr/local/bin
 
 # Or build from source (Go 1.25+, zero CGO)
 git clone https://github.com/dexianta/dxh.git && cd dxh
@@ -195,6 +195,7 @@ Type `/` at the start of the composer to browse and autocomplete, or `!` to run 
 - `/draft [text|edit|send|clear|mode]` — manage persistent per-session drafts
 - `/park [topic]` / `/note [text]` — shelf thread summaries as Markdown briefs or save quick folder notes
 - `/new` / `/parallel` / `/switch` — create sessions, spawn parallel children (with optional git worktrees), or hand off across harnesses
+- `/clear` — start a blank conversation with the same folder, harness, and model settings. The previous session stays in Catalog.
 - `/model` / `/permission` / `/usage` / `/skills` / `/theme` — model & effort, permissions & safety guard, 5h/weekly limits, skills browser, or live color themes
 - `/diff` / `/compact` / `/copy [code|N|!]` / `/find` / `/notify` — git diffs, context compaction, clipboard copy, chat search, and desktop alerts
 - `/update [check|vX.Y.Z|force|reload]` / `/reload [force]` — self-update from GitHub Releases and reload `dxh` in-place

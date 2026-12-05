@@ -27,6 +27,7 @@ var slashCommands = []slashCommand{
 	{Name: "skills", Args: "[query|agy|codex|claude|project]", Desc: "Browse & insert skills across project and harnesses"},
 	{Name: "theme", Args: "[midnight|tokyo|synthwave|catppuccin|ember|emerald]", Desc: "Switch color theme with live preview"},
 	{Name: "diff", Desc: "Inspect git working-tree changes & file diffs inline"},
+	{Name: "clear", Desc: "Start a fresh conversation and keep the previous one in Catalog"},
 	{Name: "compact", Args: "[focus]", Desc: "Compact context into a fresh thread on this harness"},
 	{Name: "notify", Args: "[on|off]", Desc: "Toggle unfocused desktop/bell alerts on finish or prompt"},
 	{Name: "copy", Args: "[code|N]", Desc: "Copy last assistant reply (or code block #N) to clipboard"},
