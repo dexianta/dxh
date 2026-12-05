@@ -1033,6 +1033,7 @@ button, input, textarea, select {
     renderedDrawerMode: '',
     userScrolledUp: false,
     hasNewBelow: false,
+    scrollByTask: {},
     openDetails: new Set(),
   };
 
@@ -1161,6 +1162,7 @@ button, input, textarea, select {
     state.renderedDrawerMode = '';
     state.userScrolledUp = false;
     state.hasNewBelow = false;
+    state.scrollByTask = {};
     updateJumpBottomUI();
     closeOverlays();
     renderAll();
@@ -1572,6 +1574,7 @@ button, input, textarea, select {
   function scrollTimelineToBottom(smooth) {
     state.userScrolledUp = false;
     state.hasNewBelow = false;
+    state.scrollByTask = {};
     updateJumpBottomUI();
     if (smooth && elTimeline.scrollTo) {
       elTimeline.scrollTo({ top: elTimeline.scrollHeight, behavior: 'smooth' });
@@ -1580,10 +1583,24 @@ button, input, textarea, select {
     }
   }
 
+  function saveCurrentTaskScroll() {
+    if (!state.renderedTaskId) return;
+    if (state.userScrolledUp) {
+      state.scrollByTask[state.renderedTaskId] = {
+        top: elTimeline.scrollTop,
+        scrollHeight: elTimeline.scrollHeight,
+        hasNew: state.hasNewBelow,
+      };
+    } else {
+      delete state.scrollByTask[state.renderedTaskId];
+    }
+  }
+
   function renderTimeline() {
     const t = state.task;
     renderWorkingBar();
     if (!t) {
+      saveCurrentTaskScroll();
       state.renderedTaskId = '';
       state.renderedTurnSigs = [];
       state.userScrolledUp = false;
@@ -1618,7 +1635,14 @@ button, input, textarea, select {
     state.renderedSignature = sig;
 
     const sameTask = state.renderedTaskId === t.id && !!elTimelineInner.querySelector('.turn');
-    const shouldFollow = !sameTask || (!state.userScrolledUp && isTimelineAtBottom());
+    let savedScroll = null;
+    if (!sameTask) {
+      saveCurrentTaskScroll();
+      savedScroll = state.scrollByTask[t.id] || null;
+    }
+    const shouldFollow = sameTask
+      ? (!state.userScrolledUp && isTimelineAtBottom())
+      : !savedScroll;
     const turns = groupTurns(t.timeline);
 
     if (turns.length === 0) {
@@ -1636,8 +1660,8 @@ button, input, textarea, select {
       elTimelineInner.innerHTML = '';
       state.renderedTaskId = t.id;
       state.renderedTurnSigs = [];
-      state.userScrolledUp = false;
-      state.hasNewBelow = false;
+      state.userScrolledUp = !!savedScroll;
+      state.hasNewBelow = savedScroll ? !!savedScroll.hasNew : false;
     }
 
     // Trim extra turn wrappers if history shrank (e.g. /clear).
@@ -1679,6 +1703,15 @@ button, input, textarea, select {
       elTimeline.scrollTop = elTimeline.scrollHeight;
       state.userScrolledUp = false;
       state.hasNewBelow = false;
+    } else if (savedScroll) {
+      elTimeline.scrollTop = savedScroll.top;
+      if (elTimeline.scrollHeight > savedScroll.scrollHeight + 12) {
+        state.hasNewBelow = true;
+      }
+      if (isTimelineAtBottom()) {
+        state.userScrolledUp = false;
+        state.hasNewBelow = false;
+      }
     } else if (sameTask && contentChanged) {
       state.hasNewBelow = true;
     }
@@ -2375,10 +2408,11 @@ button, input, textarea, select {
     updateComposerState();
   }
 
-  elTimeline.addEventListener('scroll', () => {
+    elTimeline.addEventListener('scroll', () => {
     const atBottom = isTimelineAtBottom();
     state.userScrolledUp = !atBottom;
     if (atBottom) state.hasNewBelow = false;
+    saveCurrentTaskScroll();
     updateJumpBottomUI();
   }, { passive: true });
   elJumpBottom.onclick = () => scrollTimelineToBottom(true);

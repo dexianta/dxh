@@ -177,6 +177,7 @@ type Model struct {
 	scrollAnchorHash    uint64
 	scrollUnreadLines   int
 	scrollHasNewContent bool
+	sessionScrolls      map[string]scrollState
 	showSidebar       bool
 	sidebarFocused    bool               // true when keyboard focus is on the unified top-right floating window
 	sidebarSection    sidebarSection
@@ -381,7 +382,9 @@ type Model struct {
 	notifyHook    func(title, body string)
 
 	// Rendered lines of the last frame (used for direct single-click on rendered OSC 8 links).
-	lastFrameLines []string
+	lastFrameRaw    string
+	lastFrameLines  []string
+	mouseMotionNoop bool
 	// Two-tier chat timeline & Markdown render cache so scrolling & hover are instant.
 	tlCache timelineRenderCache
 	// Latest wall-clock tick timestamp (keeps relative message timestamps updating live).
@@ -559,6 +562,7 @@ func (m *Model) setToast(msg string) {
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m.mouseMotionNoop = false
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -842,8 +846,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setToast("Import error: " + msg.err.Error())
 			return m, nil
 		}
-		m.activeTaskID = msg.task.ID
-		m.scrollFromBottom = 0
+		m.setActiveTask(msg.task.ID)
 		if msg.openRename {
 			m.renameTaskID = msg.task.ID
 			m.renameBuf = []rune(msg.task.Name)
@@ -863,7 +866,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseMsg:
 		if msg.Action == tea.MouseActionMotion {
+			prevURL, prevX, prevY := m.hoverLinkURL, m.hoverLinkX, m.hoverLinkY
 			m.updateMouseHover(msg.X, msg.Y)
+			if m.hoverLinkURL == prevURL && (m.hoverLinkURL == "" || (m.hoverLinkX == prevX && m.hoverLinkY == prevY)) {
+				m.mouseMotionNoop = true
+			}
 			return m, nil
 		}
 		if m.mode == modeCatalog {
@@ -925,7 +932,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							m.sidebarSection = sidebarSessions
 							if hit.taskID != m.activeTaskID {
 								m.setActiveTask(hit.taskID)
-								m.scrollFromBottom = 0
 								if s, ok := m.mgr.Snapshot(hit.taskID); ok {
 									key := sessionKeyFor(s.Task.ActiveHarness, s.NativeID, s.Task.ID)
 									seenAt := time.Now()
@@ -2140,7 +2146,6 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.mgr.MarkSessionSeen(sel.SessionKey, seenAt)
 		if sel.TaskID != "" {
 			m.setActiveTask(sel.TaskID)
-			m.scrollFromBottom = 0
 			m.mode = modeChat
 			return m, tea.Batch(m.syncHistoryCmd(sel.TaskID, false, false), m.ensureGitStatusCmd(sel.Cwd))
 		}
@@ -2252,8 +2257,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if sel.Parked != nil {
 			if sel.Parked.SourceTaskID != "" {
 				if _, ok := m.mgr.Snapshot(sel.Parked.SourceTaskID); ok {
-					m.activeTaskID = sel.Parked.SourceTaskID
-					m.scrollFromBottom = 0
+					m.setActiveTask(sel.Parked.SourceTaskID)
 					m.mode = modeChat
 					return m, m.syncHistoryCmd(sel.Parked.SourceTaskID, false, false)
 				}
@@ -2416,7 +2420,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		ordered := m.orderedSidebarSnapshots()
 		if idx < len(ordered) {
 			m.setActiveTask(ordered[idx].snap.Task.ID)
-			m.scrollFromBottom = 0
 			return m, m.syncHistoryCmd(m.activeTaskID, false, false)
 		}
 		return m, nil
@@ -3281,8 +3284,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg, hasSavedDraft bool) (tea.Mode
 		idx := int(key[0] - '1')
 		ordered := m.orderedSidebarSnapshots()
 		if idx < len(ordered) {
-			m.activeTaskID = ordered[idx].snap.Task.ID
-			m.scrollFromBottom = 0
+			m.setActiveTask(ordered[idx].snap.Task.ID)
 			m.sidebarFocused = false
 			return m, m.syncHistoryCmd(m.activeTaskID, false, false)
 		}
@@ -3320,8 +3322,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 					m.setToast("Create error: " + err.Error())
 					return m, nil
 				}
-				m.activeTaskID = t.ID
-				m.scrollFromBottom = 0
+				m.setActiveTask(t.ID)
 				m.setToast(fmt.Sprintf("Created %s [%s]", t.Name, t.ActiveHarness))
 				return m, nil
 			}
@@ -3342,8 +3343,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 					m.setToast("Spawn error: " + err.Error())
 					return m, nil
 				}
-				m.activeTaskID = t.ID
-				m.scrollFromBottom = 0
+				m.setActiveTask(t.ID)
 				m.setToast(fmt.Sprintf("Spawned %s [%s]", t.Name, t.ActiveHarness))
 				return m, nil
 			}
@@ -3934,7 +3934,6 @@ func (m *Model) jumpToNeedsInput() bool {
 	for _, s := range snaps {
 		if s.Task.State == core.StateNeedsInput && s.Task.ID != m.activeTaskID {
 			m.setActiveTask(s.Task.ID)
-			m.scrollFromBottom = 0
 			m.mode = modeChat
 			return true
 		}
@@ -3942,7 +3941,6 @@ func (m *Model) jumpToNeedsInput() bool {
 	for _, s := range snaps {
 		if s.Task.State == core.StateNeedsInput {
 			m.setActiveTask(s.Task.ID)
-			m.scrollFromBottom = 0
 			m.mode = modeChat
 			return true
 		}
@@ -4471,6 +4469,10 @@ func (m *Model) View() string {
 	if m.width <= 0 || m.height <= 0 {
 		return ""
 	}
+	if m.mouseMotionNoop && m.lastFrameRaw != "" {
+		m.mouseMotionNoop = false
+		return m.lastFrameRaw
+	}
 	var out string
 	switch m.mode {
 	case modeCatalog:
@@ -4493,6 +4495,7 @@ func (m *Model) View() string {
 			out = strings.Join(lines, "\n")
 		}
 	}
+	m.lastFrameRaw = out
 	m.lastFrameLines = lines
 	return out
 }
@@ -5033,7 +5036,6 @@ func (m *Model) cycleActiveSession(delta int) {
 	next := (cur + delta + len(ordered)) % len(ordered)
 	nextSnap := ordered[next].snap
 	m.setActiveTask(nextSnap.Task.ID)
-	m.scrollFromBottom = 0
 	// Mark newly focused session as seen so its unread/question badge clears cleanly.
 	key := sessionKeyFor(nextSnap.Task.ActiveHarness, nextSnap.NativeID, nextSnap.Task.ID)
 	seenAt := time.Now()
@@ -5446,7 +5448,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 		}
 	}
 
-	notesItems, _, _, _ := m.floatingNotesParkedItems(cwd)
+	notesItems, _, parkCount, noteCount := m.floatingNotesParkedItems(cwd)
 	hasDraftSection := activeDraft != "" && maxInnerRows >= 4
 	hasNotes := len(notesItems) > 0 && maxInnerRows >= 4
 	if (!hasNotes && m.sidebarSection == sidebarNotes) || (!hasDraftSection && m.sidebarSection == sidebarDraft) {
@@ -5741,7 +5743,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 		if notesBudget >= 1 {
 			notesStartY := topY + 1 + len(body) + draftRowsUsed + 1
 			var noteHits []notesFloatHitRow
-			notesDivider, notesBody, noteHits, notesHidden = m.renderUnifiedNotesSection(cwd, innerW, notesBudget, notesStartY, bStyle, notesSectionFocused)
+			notesDivider, notesBody, noteHits, notesHidden = m.renderUnifiedNotesSection(cwd, notesItems, parkCount, noteCount, innerW, notesBudget, notesStartY, bStyle, notesSectionFocused)
 			m.notesFloatRows = noteHits
 		}
 	}
@@ -5968,13 +5970,14 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 
 	var proseLines []string
+	var tlHash uint64
 	if m.historyLoading && len(snap.Timeline) == 0 {
 		proseLines = []string{"", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Loading conversation history…"))}
 	} else {
 		proseLines = m.renderTimelineCached(snap, paneWidth, spin, m.currentNow())
+		tlHash = m.tlCache.key.timelineHash
 	}
 	totalLines := len(proseLines)
-	tlHash := hashTimelineItems(snap.Timeline)
 	if m.scrollAnchorTaskID == snap.Task.ID && m.scrollAnchorWidth == paneWidth {
 		if m.scrollFromBottom > 0 {
 			if totalLines > m.scrollAnchorTotal {

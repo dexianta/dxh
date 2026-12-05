@@ -43,11 +43,27 @@ type timelineCacheKey struct {
 	findMatchIdx  int
 }
 
+type timelinePrefixKey struct {
+	taskID       string
+	paneWidth    int
+	showThinking bool
+	expandTools  bool
+	themeID      string
+	prefixLen    int
+	prefixHash   uint64
+	minuteBucket int64
+}
+
 type timelineRenderCache struct {
-	valid   bool
-	key     timelineCacheKey
-	lines   []string
-	mdCache map[mdCacheKey]mdCacheEntry
+	valid            bool
+	key              timelineCacheKey
+	lines            []string
+	prefixValid      bool
+	prefixKey        timelinePrefixKey
+	prefixLines      []string
+	prefixInTurn     bool
+	prefixTurnClosed bool
+	mdCache          map[mdCacheKey]mdCacheEntry
 }
 
 const maxMarkdownCacheEntries = 512
@@ -98,16 +114,23 @@ func hashStepItems(steps []core.StepItem) uint64 {
 	return h.Sum64()
 }
 
-func timelineNeedsSpinner(snap manager.TaskSnapshot) bool {
-	if snap.Task.State == core.StateRunning || len(snap.BgTasks) > 0 || countRunningSubagents(snap.Subagents) > 0 {
-		return true
-	}
-	for i := range snap.Timeline {
-		if snap.Timeline[i].Tool != nil && snap.Timeline[i].Tool.Status == core.ToolRunning {
+func timelineRangeHasRunningTool(items []manager.TimelineItem) bool {
+	for i := range items {
+		if items[i].Tool != nil && (items[i].Tool.Status == core.ToolRunning || items[i].Tool.Status == core.ToolPending) {
 			return true
 		}
 	}
 	return false
+}
+
+func timelineNeedsSpinner(snap manager.TaskSnapshot) bool {
+	if snap.Task.State == core.StateRunning {
+		return true
+	}
+	if len(snap.Steps) > 0 && (len(snap.BgTasks) > 0 || countRunningSubagents(snap.Subagents) > 0) && shouldShowChecklist(snap.Steps, true) {
+		return true
+	}
+	return timelineRangeHasRunningTool(snap.Timeline)
 }
 
 func (c *timelineRenderCache) renderMarkdownCached(body string, width int, cacheable bool) []string {
@@ -176,7 +199,7 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 		return m.tlCache.lines
 	}
 
-	lines := renderTimelineAtWithMD(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached)
+	lines := renderTimelineAtWithPrefixCache(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached, &m.tlCache)
 	if findActive {
 		lines = markFindMatches(lines, findQuery, findIdx)
 	}

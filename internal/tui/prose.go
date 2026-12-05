@@ -27,17 +27,21 @@ func renderTimelineAt(snap manager.TaskSnapshot, width int, showFullThinking, ex
 	})
 }
 
-func prefixTurnRail(line string, railStyle lipgloss.Style) string {
+func prefixTurnRailStr(line, railBlank, railPad string) string {
 	if line == "" {
-		return " " + railStyle.Render("│")
+		return railBlank
 	}
 	if strings.HasPrefix(line, "  ") {
-		return " " + railStyle.Render("│") + "  " + line[2:]
+		return railPad + line[2:]
 	}
-	return " " + railStyle.Render("│") + "  " + line
+	return railPad + line
 }
 
 func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD func(body string, width int, cacheable bool) []string) []string {
+	return renderTimelineAtWithPrefixCache(snap, width, showFullThinking, expandTools, spinnerChar, now, renderMD, nil)
+}
+
+func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD func(body string, width int, cacheable bool) []string, cache *timelineRenderCache) []string {
 	if width < 20 {
 		width = 20
 	}
@@ -79,21 +83,87 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 		}
 	}
 
+	divRailBlank := " " + styleDivider.Render("│")
+	divRailPad := divRailBlank + "  "
+	divCornerTop := " " + styleDivider.Render("╭─")
+	divCornerBot := " " + styleDivider.Render("╰─")
+
+	accRailBlank := " " + styleUserBar.Render("│")
+	accRailPad := accRailBlank + "  "
+	accCornerTop := " " + styleUserBar.Render("╭─")
+	accCornerBot := " " + styleUserBar.Render("╰─")
+
 	inTurn := false
 	turnClosed := false
 	turnRailStyle := styleDivider
+	railBlank := divRailBlank
+	railPad := divRailPad
+	cornerTop := divCornerTop
+	cornerBot := divCornerBot
+
+	setTurnRail := func(accent bool) {
+		if accent {
+			turnRailStyle = styleUserBar
+			railBlank = accRailBlank
+			railPad = accRailPad
+			cornerTop = accCornerTop
+			cornerBot = accCornerBot
+		} else {
+			turnRailStyle = styleDivider
+			railBlank = divRailBlank
+			railPad = divRailPad
+			cornerTop = divCornerTop
+			cornerBot = divCornerBot
+		}
+	}
 
 	appendScoped := func(rawLines ...string) {
 		for _, ln := range rawLines {
 			if inTurn {
-				lines = append(lines, prefixTurnRail(ln, turnRailStyle))
+				lines = append(lines, prefixTurnRailStr(ln, railBlank, railPad))
 			} else {
 				lines = append(lines, ln)
 			}
 		}
 	}
 
-	for idx := 0; idx < len(items); idx++ {
+	// Fast path: reuse cached completed turns items[:lastUserIdx] when rendering an active
+	// or spinning turn so streaming deltas & 120ms spinner ticks never re-render old turns.
+	startIdx := 0
+	canCachePrefix := cache != nil && lastUserIdx > 0 && !timelineRangeHasRunningTool(items[:lastUserIdx])
+	var prefixKey timelinePrefixKey
+	if canCachePrefix {
+		prefixKey = timelinePrefixKey{
+			taskID:       snap.Task.ID,
+			paneWidth:    width,
+			showThinking: showFullThinking,
+			expandTools:  expandTools,
+			themeID:      ActiveThemeID(),
+			prefixLen:    lastUserIdx,
+			prefixHash:   hashTimelineItems(items[:lastUserIdx]),
+			minuteBucket: now.Unix() / 60,
+		}
+		if cache.prefixValid && cache.prefixKey == prefixKey {
+			lines = make([]string, len(cache.prefixLines), len(cache.prefixLines)+32)
+			copy(lines, cache.prefixLines)
+			inTurn = cache.prefixInTurn
+			turnClosed = cache.prefixTurnClosed
+			setTurnRail(false)
+			startIdx = lastUserIdx
+		}
+	}
+
+	for idx := startIdx; idx < len(items); idx++ {
+		if canCachePrefix && startIdx == 0 && idx == lastUserIdx {
+			// Snapshot the completed prefix right before entering the final turn.
+			snapPrefix := make([]string, len(lines))
+			copy(snapPrefix, lines)
+			cache.prefixValid = true
+			cache.prefixKey = prefixKey
+			cache.prefixLines = snapPrefix
+			cache.prefixInTurn = inTurn
+			cache.prefixTurnClosed = turnClosed
+		}
 		item := items[idx]
 		isLast := idx == lastIdx
 
@@ -104,17 +174,13 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 				continue
 			}
 			if inTurn && !turnClosed {
-				lines = append(lines, " "+turnRailStyle.Render("╰─"))
+				lines = append(lines, cornerBot)
 			}
 			lines = append(lines, "")
 			inTurn = true
 			turnClosed = false
-			if isChecklistActive && idx == lastUserIdx {
-				turnRailStyle = styleUserBar
-			} else {
-				turnRailStyle = styleDivider
-			}
-			userHeader := appendHeaderTimestamp(" "+turnRailStyle.Render("╭─")+" "+styleUserLabel.Render("You"), item.Timestamp, now, proseWidth+4)
+			setTurnRail(isChecklistActive && idx == lastUserIdx)
+			userHeader := appendHeaderTimestamp(cornerTop+" "+styleUserLabel.Render("You"), item.Timestamp, now, proseWidth+4)
 			lines = append(lines, userHeader)
 			wrapped := wrapPlain(userText, proseWidth)
 			for _, ln := range wrapped {
@@ -124,9 +190,9 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 				}
 				cell := " " + ln + strings.Repeat(" ", pad) + " "
 				if strings.HasPrefix(ln, "▸ 📎") || strings.HasPrefix(ln, "[Image #") {
-					lines = append(lines, " "+turnRailStyle.Render("│")+" "+styleUserPromptMutedBg.Render(cell))
+					lines = append(lines, railBlank+" "+styleUserPromptMutedBg.Render(cell))
 				} else {
-					lines = append(lines, " "+turnRailStyle.Render("│")+" "+styleUserPromptBg.Render(cell))
+					lines = append(lines, railBlank+" "+styleUserPromptBg.Render(cell))
 				}
 			}
 

@@ -3678,3 +3678,88 @@ func TestChatScrollUpPinsViewportAndShowsNewContentHint(t *testing.T) {
 			m.scrollFromBottom, m.scrollHasNewContent, m.scrollUnreadLines)
 	}
 }
+
+func TestChatScrollPositionPersistsAcrossSessionSwitches(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	dir := t.TempDir()
+	taskA, err := mgr.CreateTask("session-a", core.HarnessClaude, dir)
+	if err != nil {
+		t.Fatalf("CreateTask A: %v", err)
+	}
+	taskB, err := mgr.CreateTask("session-b", core.HarnessAgy, dir)
+	if err != nil {
+		t.Fatalf("CreateTask B: %v", err)
+	}
+
+	m := NewModel(mgr)
+	m.width = 100
+	m.height = 22
+	m.mode = modeChat
+	m.showSidebar = false
+
+	var bodyA strings.Builder
+	for i := 1; i <= 35; i++ {
+		fmt.Fprintf(&bodyA, "Session A line %02d.\n", i)
+	}
+	snapA := manager.TaskSnapshot{
+		Task: taskA,
+		Timeline: []manager.TimelineItem{
+			{Kind: "user", Harness: core.HarnessClaude, Text: "Question A"},
+			{Kind: "assistant", Harness: core.HarnessClaude, Text: bodyA.String()},
+		},
+	}
+
+	// 1. Open Session A, scroll up 14 lines, and record the exact visible window.
+	m.setActiveTask(taskA.ID)
+	_ = m.renderChatMainPane(snapA, 100, "✦")
+	m.scrollFromBottom = 14
+	frameA1 := m.renderChatMainPane(snapA, 100, "✦")
+	var visA1 []string
+	for y := 2; y <= m.chatProseEndY; y++ {
+		visA1 = append(visA1, stripANSI(frameA1[y]))
+	}
+
+	// 2. Switch to Session B -> Session B starts at bottom (0) without clobbering Session A's saved scroll.
+	m.setActiveTask(taskB.ID)
+	if m.scrollFromBottom != 0 {
+		t.Fatalf("expected fresh Session B to start at bottom (0), got %d", m.scrollFromBottom)
+	}
+
+	// 3. While user is away in Session B, Session A receives 6 more lines!
+	for i := 36; i <= 41; i++ {
+		fmt.Fprintf(&bodyA, "Session A line %02d arrived while away.\n", i)
+	}
+	snapA.Timeline[1].Text = bodyA.String()
+
+	// 4. Switch back to Session A -> exact reading window stays pinned and shows New content hint!
+	m.setActiveTask(taskA.ID)
+	if m.scrollFromBottom != 14 {
+		t.Fatalf("expected Session A scroll position (14) restored before render, got %d", m.scrollFromBottom)
+	}
+	frameA2 := m.renderChatMainPane(snapA, 100, "✦")
+	var visA2 []string
+	for y := 2; y <= m.chatProseEndY; y++ {
+		visA2 = append(visA2, stripANSI(frameA2[y]))
+	}
+	if strings.Join(visA1, "\n") != strings.Join(visA2, "\n") {
+		t.Fatalf("expected exact Session A reading window preserved across switch.\nBEFORE:\n%s\nAFTER:\n%s",
+			strings.Join(visA1, "\n"), strings.Join(visA2, "\n"))
+	}
+	if !m.scrollHasNewContent || m.scrollUnreadLines < 6 {
+		t.Fatalf("expected unread new content hint on return to Session A, got has=%v unread=%d",
+			m.scrollHasNewContent, m.scrollUnreadLines)
+	}
+	if div := stripANSI(frameA2[m.chatComposerTopY]); !strings.Contains(div, "↓ New content (+") {
+		t.Fatalf("expected New content hint on divider after returning to Session A, got %q", div)
+	}
+}

@@ -86,6 +86,27 @@ func TestTimelineCacheHitsOnScrollAndInvalidatesOnChange(t *testing.T) {
 	if &third[0] == &fourth[0] {
 		t.Fatalf("expected cache invalidation on width change")
 	}
+
+	// 4. Idle session with background tasks (no checklist/running tool) keeps full timeline cache hit across spinner frames.
+	bgSnap := snap
+	bgSnap.Task.State = core.StateIdle
+	bgSnap.BgTasks = []core.BgTaskInfo{{ID: "bg1", Command: "dev server"}}
+	bg1 := m.renderTimelineCached(bgSnap, 120, "·", now)
+	bg2 := m.renderTimelineCached(bgSnap, 120, "✦", now.Add(2*time.Second))
+	if &bg1[0] != &bg2[0] {
+		t.Fatalf("expected idle session with bg task to hit full timeline cache across spinner frames")
+	}
+
+	// 5. Running session prefix cache produces byte-for-byte identical output to uncached renderTimelineAt.
+	runSnap := snap
+	runSnap.Task.State = core.StateRunning
+	runSnap.RunningSince = now.Add(-12 * time.Second)
+	cachedRun1 := m.renderTimelineCached(runSnap, 120, "·", now)
+	cachedRun2 := m.renderTimelineCached(runSnap, 120, "✦", now)
+	uncachedRun2 := renderTimelineAt(runSnap, 120, false, false, "✦", now)
+	if len(cachedRun1) == 0 || strings.Join(cachedRun2, "\n") != strings.Join(uncachedRun2, "\n") {
+		t.Fatalf("expected prefix-cached running timeline to match uncached output identically")
+	}
 }
 
 func TestSGRMouseFragmentFilter(t *testing.T) {
@@ -175,6 +196,28 @@ func BenchmarkTimelineRenderUncachedVsCached(b *testing.B) {
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
 			_ = m.renderTimelineCached(snap, 130, "·", now)
+		}
+	})
+	b.Run("running_spinner_tick_120msgs", func(b *testing.B) {
+		runSnap := snap
+		runSnap.Task.State = core.StateRunning
+		runSnap.RunningSince = now.Add(-15 * time.Second)
+		_ = m.renderTimelineCached(runSnap, 130, "·", now) // warm prefix + md cache
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			sp := spinnerFrames[i%len(spinnerFrames)]
+			_ = m.renderTimelineCached(runSnap, 130, sp, now)
+		}
+	})
+	b.Run("idle_with_bg_task_scroll_120msgs", func(b *testing.B) {
+		bgSnap := snap
+		bgSnap.Task.State = core.StateIdle
+		bgSnap.BgTasks = []core.BgTaskInfo{{ID: "bg1", Command: "preview"}}
+		_ = m.renderTimelineCached(bgSnap, 130, "·", now) // warm
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			sp := spinnerFrames[i%len(spinnerFrames)]
+			_ = m.renderTimelineCached(bgSnap, 130, sp, now)
 		}
 	})
 }

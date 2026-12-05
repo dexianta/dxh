@@ -812,8 +812,7 @@ func (m *Model) floatingNotesParkedItems(cwd string) (items []core.ParkedItem, p
 
 // renderUnifiedNotesSection renders the lower Parked & Notes section (hairline divider +
 // item rows) embedded inside the unified top-right floating window.
-func (m *Model) renderUnifiedNotesSection(cwd string, innerW, maxRows, startY int, bStyle lipgloss.Style, sectionFocused bool) (divider string, rows []string, hits []notesFloatHitRow, hiddenAfter int) {
-	items, _, parkCount, noteCount := m.floatingNotesParkedItems(cwd)
+func (m *Model) renderUnifiedNotesSection(cwd string, items []core.ParkedItem, parkCount, noteCount, innerW, maxRows, startY int, bStyle lipgloss.Style, sectionFocused bool) (divider string, rows []string, hits []notesFloatHitRow, hiddenAfter int) {
 	if len(items) == 0 || maxRows < 1 {
 		return "", nil, nil, 0
 	}
