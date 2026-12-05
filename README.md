@@ -40,7 +40,7 @@ Detects your OS/architecture (`darwin`/`linux`, `arm64`/`amd64`), verifies the S
 
 ```bash
 # Pin a release or choose an install directory
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.4 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.5 --dir /usr/local/bin
 
 # Or build from source (Go 1.25+, zero CGO)
 git clone https://github.com/dexianta/dxh.git && cd dxh
@@ -171,6 +171,7 @@ dxh skill install
 | | `Space` / `*` / `Alt+P` / `u` / `?` | Mark seen / pin / Parked & Notes / usage limits / help |
 | **Chat** | `Esc` or `←` (empty) | Dismiss shell/`/btw` card or return to Catalog |
 | | `Ctrl+\` or `→` (empty) | Toggle / focus top-right floating Sessions & Notes panel |
+| | `Tab` / `Shift+Tab` (panel focused) | Cycle Sessions, Draft, and Parked & Notes. Press `Enter` on Draft to edit it in the composer |
 | | `Alt+↑`/`Alt+↓` or `Alt+1..9` | Switch directly between sessions |
 | | `Ctrl+A` / `Alt+A` | Jump to next session needing attention |
 | | `Enter` (empty) / `Alt+S` | Interrupt turn & send queued message (press again to force-restart) |

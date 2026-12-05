@@ -149,3 +149,70 @@ func TestDraftModePerSessionSaveReviewAndIsolation(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 56, Height: 20})
 	assertLayoutFits(t, "chat-draft-mode-narrow-56x20", m.View(), 56, 20)
 }
+
+func TestFloatingSidebarDraftKeyboardNavigation(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cwd := t.TempDir()
+	if err := st.SaveParkedItem(core.ParkedItem{ID: "note-1", Kind: "note", Title: "Follow up", Cwd: cwd}); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	task, err := mgr.CreateTask("session", core.HarnessAgy, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(mgr)
+	m.mode = modeChat
+	m.setActiveTask(task.ID)
+	m.Update(tea.WindowSizeMsg{Width: 130, Height: 30})
+	const draft = "Review the release notes"
+	m.inputRunes = []rune("/draft " + draft)
+	m.inputPos = len(m.inputRunes)
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	press := func(key tea.KeyType, want sidebarSection) {
+		t.Helper()
+		m.View()
+		m.Update(tea.KeyMsg{Type: key})
+		if !m.sidebarFocused || m.sidebarSection != want {
+			t.Fatalf("%v: focused=%v, section=%d, want section=%d", key, m.sidebarFocused, m.sidebarSection, want)
+		}
+	}
+	press(tea.KeyRight, sidebarSessions)
+	press(tea.KeyTab, sidebarDraft)
+	view := m.View()
+	assertLayoutFits(t, "chat-focused-floating-draft", view, 130, 30)
+	if !strings.Contains(stripANSI(view), "✎ Draft · ↵ edit") {
+		t.Fatal("focused Draft section should show the Enter shortcut")
+	}
+	press(tea.KeyTab, sidebarNotes)
+	press(tea.KeyTab, sidebarSessions)
+	press(tea.KeyShiftTab, sidebarNotes)
+	press(tea.KeyShiftTab, sidebarDraft)
+	press(tea.KeyShiftTab, sidebarSessions)
+	press(tea.KeyDown, sidebarDraft)
+	press(tea.KeyDown, sidebarNotes)
+	press(tea.KeyUp, sidebarDraft)
+
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.sidebarFocused || string(m.inputRunes) != draft || m.draftMode {
+		t.Fatalf("Enter should return focus to the composer and open the draft for review, got %q", m.inputRunes)
+	}
+	if snap, _ := mgr.Snapshot(task.ID); snap.LastUser != "" || len(snap.QueuedPrompts) > 0 {
+		t.Fatal("opening a draft should leave the session and queue untouched")
+	}
+
+	m.inputRunes, m.inputPos = nil, 0
+	press(tea.KeyRight, sidebarSessions)
+	press(tea.KeyTab, sidebarNotes)
+}

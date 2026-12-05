@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -151,6 +152,14 @@ type questionOptHit struct {
 	yEnd   int
 }
 
+type sidebarSection int
+
+const (
+	sidebarSessions sidebarSection = iota
+	sidebarNotes
+	sidebarDraft
+)
+
 // Model is the root Bubble Tea model for dxh.
 type Model struct {
 	mgr *manager.Manager
@@ -164,7 +173,7 @@ type Model struct {
 	scrollFromBottom int
 	showSidebar       bool
 	sidebarFocused    bool               // true when keyboard focus is on the unified top-right floating window
-	sidebarSection    int                // 0 = Sessions section, 1 = Parked & Notes section
+	sidebarSection    sidebarSection
 	sidebarRows       []sidebarHitRow    // maps Y screen row -> taskID for mouse clicks
 	sidebarX          int                // left X column of unified top-right floating window
 	sidebarEndX       int                // right X column (inclusive)
@@ -902,12 +911,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.mode == modeChat || m.mode == modeParked || m.mode == modeDockInspect {
-			// Click inside unified top-right floating window (Sessions + Parked & Notes); clicking outside unfocuses.
+			// Clicking outside the floating window returns focus to the composer.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
 				if m.sidebarActive() && msg.X >= m.sidebarX && msg.X <= m.sidebarEndX && msg.Y >= m.sidebarTopY && msg.Y <= m.sidebarEndY {
 					for _, hit := range m.sidebarRows {
 						if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
-							m.sidebarSection = 0
+							m.sidebarSection = sidebarSessions
 							if hit.taskID != m.activeTaskID {
 								m.setActiveTask(hit.taskID)
 								m.scrollFromBottom = 0
@@ -934,7 +943,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
 							if m.mode == modeChat {
 								m.sidebarFocused = true
-								m.sidebarSection = 1
+								m.sidebarSection = sidebarNotes
 							}
 							m.notesFloatCursor = hit.idx
 							return m, nil
@@ -1699,7 +1708,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 func (m *Model) openCatalog() tea.Cmd {
 	m.mode = modeCatalog
 	m.sidebarFocused = false
-	m.sidebarSection = 0
+	m.sidebarSection = sidebarSessions
 	m.catalogSearchMode = false
 	m.catalogFolderFocus = false
 	m.catalogFolderQuery = nil
@@ -2294,7 +2303,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !m.sidebarActive() {
 			m.sidebarFocused = false
 		} else {
-			return m.updateSidebarFocus(msg)
+			return m.updateSidebarFocus(msg, snap.Draft != "")
 		}
 	}
 
@@ -2591,7 +2600,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "right" && len(m.inputRunes) == 0 {
 		if m.sidebarActive() {
 			m.sidebarFocused = true
-			m.sidebarSection = 0
+			m.sidebarSection = sidebarSessions
 			return m, nil
 		}
 	}
@@ -3059,42 +3068,80 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // updateSidebarFocus handles keyboard navigation when focus is on the unified top-right floating window.
-// Spatial model: Catalog <--←-- Chat --→--> Floating Window (Sessions + Parked & Notes).
-func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if m.sidebarSection == 1 {
-		return m.updateSidebarNotesFocus(msg)
+func (m *Model) updateSidebarFocus(msg tea.KeyMsg, hasSavedDraft bool) (tea.Model, tea.Cmd) {
+	sections := []sidebarSection{sidebarSessions}
+	if hasSavedDraft && m.draftFloatEndY >= m.draftFloatTopY {
+		sections = append(sections, sidebarDraft)
 	}
-	cwd := m.activeTaskCwd()
-	notesItems, _, _, _ := m.floatingNotesParkedItems(cwd)
-	hasNotes := len(notesItems) > 0
+	if len(m.notesFloatRows) > 0 {
+		sections = append(sections, sidebarNotes)
+	}
+	sectionIdx := slices.Index(sections, m.sidebarSection)
+	if sectionIdx < 0 {
+		m.sidebarSection = sidebarSessions
+		sectionIdx = 0
+	}
 
 	key := msg.String()
 	switch key {
 	case "ctrl+c":
 		return m, tea.Quit
 
-	case "left", "h", "enter", "esc":
+	case "left", "h", "esc":
 		m.sidebarFocused = false
 		return m, nil
 
-	case "tab", "shift+tab", "right", "l":
-		if hasNotes {
-			m.sidebarSection = 1
-			return m, nil
-		}
-		if key == "tab" || key == "shift+tab" {
+	case "tab", "shift+tab":
+		if len(sections) == 1 {
 			m.sidebarFocused = false
+		} else if key == "shift+tab" {
+			m.sidebarSection = sections[(sectionIdx+len(sections)-1)%len(sections)]
+		} else {
+			m.sidebarSection = sections[(sectionIdx+1)%len(sections)]
+		}
+		return m, nil
+
+	case "ctrl+\\", "q":
+		m.sidebarFocused = false
+		m.showSidebar = false
+		return m, nil
+	}
+
+	switch m.sidebarSection {
+	case sidebarNotes:
+		return m.updateSidebarNotesFocus(msg, sections[sectionIdx-1])
+	case sidebarDraft:
+		switch key {
+		case "enter":
+			m.sidebarFocused = false
+			m.loadSavedDraftIntoComposer(m.activeTaskID, false)
+		case "up", "k":
+			m.sidebarSection = sidebarSessions
+		case "down", "j", "right", "l":
+			if sectionIdx+1 < len(sections) {
+				m.sidebarSection = sections[sectionIdx+1]
+				if key == "down" || key == "j" {
+					m.notesFloatCursor = 0
+				}
+			}
+		}
+		return m, nil
+	}
+
+	switch key {
+	case "enter":
+		m.sidebarFocused = false
+		return m, nil
+
+	case "right", "l":
+		if len(sections) > 1 {
+			m.sidebarSection = sections[1]
 		}
 		return m, nil
 
 	case "c", "/":
 		m.sidebarFocused = false
 		return m, m.openCatalog()
-
-	case "ctrl+\\", "q":
-		m.sidebarFocused = false
-		m.showSidebar = false
-		return m, nil
 
 	case "up", "k":
 		ordered := m.orderedSidebarSnapshots()
@@ -3106,7 +3153,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					break
 				}
 			}
-			if cur > 0 || !hasNotes {
+			if cur > 0 || len(sections) == 1 {
 				m.cycleActiveSession(-1)
 				return m, m.syncHistoryCmd(m.activeTaskID, false, false)
 			}
@@ -3122,8 +3169,8 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				break
 			}
 		}
-		if hasNotes && (len(ordered) <= 1 || cur == len(ordered)-1) {
-			m.sidebarSection = 1
+		if len(sections) > 1 && (len(ordered) <= 1 || cur == len(ordered)-1) {
+			m.sidebarSection = sections[1]
 			m.notesFloatCursor = 0
 			return m, nil
 		}
@@ -5099,6 +5146,7 @@ func (m *Model) viewChat() string {
 		m.sidebarRows = nil
 		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
 		m.notesFloatRows = nil
+		m.draftFloatTopY, m.draftFloatEndY = 0, -1
 		return strings.Join(mainLines, "\n")
 	}
 
@@ -5116,6 +5164,7 @@ func (m *Model) viewChat() string {
 		m.sidebarRows = nil
 		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
 		m.notesFloatRows = nil
+		m.draftFloatTopY, m.draftFloatEndY = 0, -1
 		return strings.Join(mainLines, "\n")
 	}
 
@@ -5179,7 +5228,7 @@ func (m *Model) viewChat() string {
 	// When the Notes & Parked section of the top-right floating window is focused and the
 	// selected item is long (truncated or multi-line/parked brief), render a spacious review
 	// card immediately to the left of the floating window!
-	if m.sidebarFocused && m.sidebarSection == 1 && m.sidebarEndY >= topY && floatX >= 36 {
+	if m.sidebarFocused && m.sidebarSection == sidebarNotes && m.sidebarEndY >= topY && floatX >= 36 {
 		notesItems, _, _, _ := m.floatingNotesParkedItems(snap.Task.Cwd)
 		if len(notesItems) > 0 && m.notesFloatCursor >= 0 && m.notesFloatCursor < len(notesItems) {
 			sel := notesItems[m.notesFloatCursor]
@@ -5360,11 +5409,12 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 	notesItems, _, _, _ := m.floatingNotesParkedItems(cwd)
 	hasDraftSection := activeDraft != "" && maxInnerRows >= 4
 	hasNotes := len(notesItems) > 0 && maxInnerRows >= 4
-	if !hasNotes && m.sidebarSection == 1 {
-		m.sidebarSection = 0
+	if (!hasNotes && m.sidebarSection == sidebarNotes) || (!hasDraftSection && m.sidebarSection == sidebarDraft) {
+		m.sidebarSection = sidebarSessions
 	}
-	sessSectionFocused := m.sidebarFocused && m.sidebarSection == 0
-	notesSectionFocused := m.sidebarFocused && m.sidebarSection == 1
+	sessSectionFocused := m.sidebarFocused && m.sidebarSection == sidebarSessions
+	draftSectionFocused := m.sidebarFocused && m.sidebarSection == sidebarDraft
+	notesSectionFocused := m.sidebarFocused && m.sidebarSection == sidebarNotes
 
 	bStyle := styleDivider
 	titleStyle := styleDrawerTitle
@@ -5428,7 +5478,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 		if isActive {
 			activeIdx = idx
 		}
-		highlightRow := isActive && !notesSectionFocused
+		highlightRow := isActive && !draftSectionFocused && !notesSectionFocused
 
 		bg := func(st lipgloss.Style) lipgloss.Style {
 			if highlightRow {
@@ -5596,7 +5646,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 	m.sidebarRows = hits
 
 	// Render active session's saved Draft section directly below Sessions so the user
-	// can read/review it at a glance and click to pull it into the composer.
+	// can review it and open it in the composer.
 	var draftDivider string
 	var draftBody []string
 	m.draftFloatTopY, m.draftFloatEndY = 0, -1
@@ -5607,9 +5657,15 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 		}
 		draftBudget := min(3, remForDraft)
 		if draftBudget >= 1 {
-			dLabel := " " + styleWarnBadge.Render("✎ Draft") + " " + styleDim.Render("· click") + " "
+			dTitle := styleWarnBadge.Render("✎ Draft")
+			dHint := "· click"
+			if draftSectionFocused {
+				dTitle = styleUserLabel.Render("✎ Draft")
+				dHint = "· ↵ edit"
+			}
+			dLabel := " " + dTitle + " " + styleDim.Render(dHint) + " "
 			if lipgloss.Width(dLabel) > innerW-2 {
-				dLabel = " " + styleWarnBadge.Render("✎ Draft") + " "
+				dLabel = " " + dTitle + " "
 			}
 			dFill := max(0, innerW-1-lipgloss.Width(dLabel))
 			draftDivider = bStyle.Render("├─") + dLabel + bStyle.Render(strings.Repeat("─", dFill)+"┤")
@@ -5660,8 +5716,10 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 		} else {
 			hintText = "↵use v:view d:new x:del"
 		}
-	case sessSectionFocused && len(notesBody) > 0:
-		hintText = "↑↓ · ↵ · Tab notes · q hide"
+	case draftSectionFocused:
+		hintText = "↵ edit · Tab section · Esc chat"
+	case sessSectionFocused && (len(draftBody) > 0 || len(notesBody) > 0):
+		hintText = "↑↓ · ↵ · Tab section · q hide"
 	case sessSectionFocused:
 		hintText = "↑↓ · ↵ · ← chat · q hide"
 	case totalHidden > 0:
@@ -6153,6 +6211,7 @@ func (m *Model) renderInlineHelpPanel(width int) []string {
 	type kv struct{ k, v string }
 	nav := []kv{
 		{"← / →", "Catalog / focus top-right sessions"},
+		{"Tab", "Cycle Sessions, Draft & Notes in floating panel"},
 		{"Esc", "Back to Catalog (or unfocus panel)"},
 		{"Ctrl+\\", "Open / close floating sessions"},
 		{"Alt+↑↓", "Switch session (or Alt+1..9)"},

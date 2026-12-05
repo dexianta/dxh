@@ -1007,11 +1007,11 @@ func (m *Model) renderUnifiedNotesSection(cwd string, innerW, maxRows, startY in
 
 // updateSidebarNotesFocus handles keyboard navigation when focus is on the Parked & Notes
 // section inside the unified top-right floating window.
-func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg, previousSection sidebarSection) (tea.Model, tea.Cmd) {
 	cwd := m.activeTaskCwd()
 	items, _, _, _ := m.floatingNotesParkedItems(cwd)
 	if len(items) == 0 {
-		m.sidebarSection = 0
+		m.sidebarSection = previousSection
 		return m, nil
 	}
 	if m.notesFloatCursor >= len(items) {
@@ -1020,28 +1020,12 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	key := msg.String()
 	switch key {
-	case "ctrl+c":
-		return m, tea.Quit
-
-	case "left", "h", "esc":
-		m.sidebarFocused = false
-		return m, nil
-
-	case "tab", "shift+tab":
-		m.sidebarSection = 0
-		return m, nil
-
-	case "ctrl+\\", "q":
-		m.sidebarFocused = false
-		m.showSidebar = false
-		return m, nil
-
 	case "up", "k":
 		if m.notesFloatCursor > 0 {
 			m.notesFloatCursor--
 			return m, nil
 		}
-		m.sidebarSection = 0
+		m.sidebarSection = previousSection
 		return m, nil
 
 	case "down", "j":
