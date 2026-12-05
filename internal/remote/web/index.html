@@ -328,14 +328,20 @@ button, input, textarea, select {
   border: 1px solid color-mix(in srgb, var(--red) 35%, var(--border));
   border-radius: 8px; padding: 8px 10px; white-space: pre-wrap;
 }
-.working-line {
+.working-bar {
+  max-width: 820px; margin: 4px auto 0;
+  padding: 6px 0 4px 12px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 55%, var(--border));
   display: flex; align-items: center; gap: 8px;
-  font-size: 13px; color: var(--accent); padding: 6px 0 2px;
+  font-size: 13px; color: var(--accent);
 }
-.working-line .work-detail {
+.working-bar .work-detail {
   color: var(--muted); font-size: 12.5px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   min-width: 0;
+}
+.turn-body {
+  display: flex; flex-direction: column; gap: 8px;
 }
 .steps-strip, .dock-strip {
   max-width: 820px; width: 100%; margin: 0 auto;
@@ -686,6 +692,12 @@ button, input, textarea, select {
           <p>Connecting to your local dxh instance…</p>
         </div>
       </div>
+      <div class="working-bar" id="workingBar" style="display:none">
+        <span class="spinner" aria-hidden="true"></span>
+        <span class="shimmer-text" id="workVerb"></span>
+        <span class="work-elapsed" id="workElapsed"></span>
+        <span class="work-detail" id="workDetail"></span>
+      </div>
     </div>
 
     <div class="steps-strip" id="stepsStrip" style="display:none"></div>
@@ -943,13 +955,20 @@ button, input, textarea, select {
     lastInputId: '',
     multiAnswers: {},
     renderedSignature: '',
+    renderedTaskId: '',
+    renderedTurnSigs: [],
     renderedInputKey: '',
+    renderedSessionsSig: '',
     openDetails: new Set(),
   };
 
   const $ = id => document.getElementById(id);
   const elTimeline = $('timeline');
   const elTimelineInner = $('timelineInner');
+  const elWorkingBar = $('workingBar');
+  const elWorkVerb = $('workVerb');
+  const elWorkElapsed = $('workElapsed');
+  const elWorkDetail = $('workDetail');
   const elBanner = $('connBanner');
   const elInput = $('promptInput');
   const elSend = $('btnSend');
@@ -1058,7 +1077,10 @@ button, input, textarea, select {
     state.task = null;
     state.reconnectAttempt = 0;
     state.renderedSignature = '';
+    state.renderedTaskId = '';
+    state.renderedTurnSigs = [];
     state.renderedInputKey = '';
+    state.renderedSessionsSig = '';
     closeOverlays();
     renderAll();
     connect();
@@ -1295,9 +1317,168 @@ button, input, textarea, select {
     return turns;
   }
 
-  function renderTimeline() {
+  function buildTurnBlocks(t, turn, ti, isLast) {
+    const blocks = [];
+    if (turn.user) {
+      blocks.push({
+        key: 'user',
+        sig: JSON.stringify([turn.user.timestamp, turn.user.text]),
+        html: `<div class="msg-head"><span class="who you">You</span><span>${esc(relTime(turn.user.timestamp))}</span></div><div class="user-bubble">${esc(turn.user.text)}</div>`,
+      });
+    }
+    const items = turn.items;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.kind === 'tool') {
+        const startIdx = i;
+        const dk = `${t.id}:t${ti}:b${startIdx}`;
+        const burst = [];
+        while (i < items.length && items[i].kind === 'tool') {
+          burst.push(items[i]);
+          i++;
+        }
+        i--;
+        const anyRun = burst.some(x => x.tool && (x.tool.status === 'running' || x.tool.status === 'pending'));
+        const anyErr = burst.some(x => x.tool && x.tool.status === 'failed');
+        const dotCls = anyRun ? 'run' : (anyErr ? 'err' : 'ok');
+        const label = burst.length === 1 && burst[0].tool
+          ? `${burst[0].tool.name}${burst[0].tool.info ? ' ' + burst[0].tool.info : ''}`
+          : `${burst.length} tool actions`;
+        const rows = burst.map(x => {
+          const tl = x.tool || {};
+          const st = tl.status === 'failed' ? '✗' : (tl.status === 'running' ? '✦' : '●');
+          return `<div>${st} <strong>${esc(tl.name || 'tool')}</strong> ${esc(tl.info || '')}</div>`;
+        }).join('');
+        const openAttr = state.openDetails.has(dk) ? ' open' : '';
+        blocks.push({
+          key: `tool:${startIdx}`,
+          sig: JSON.stringify([dotCls, label, rows]),
+          html: `<details class="tool-group" data-dk="${esc(dk)}"${openAttr}><summary><span class="dot ${dotCls}"></span><span class="${anyRun ? 'tool-running' : ''}">${esc(label)}</span></summary><div class="tool-list">${rows}</div></details>`,
+        });
+      } else if (it.kind === 'thinking') {
+        const dk = `${t.id}:t${ti}:th${i}`;
+        const openAttr = state.openDetails.has(dk) ? ' open' : '';
+        const preview = (it.text || '').trim().split('\n')[0].slice(0, 72);
+        blocks.push({
+          key: `think:${i}`,
+          sig: JSON.stringify([it.text || '']),
+          html: `<details class="think-box" data-dk="${esc(dk)}"${openAttr}><summary><span>○ Thought${preview ? ' · ' + esc(preview) : ''}</span></summary><div class="think-body">${esc(it.text || '')}</div></details>`,
+        });
+      } else if (it.kind === 'assistant') {
+        const h = it.harness || t.harness || 'assistant';
+        const isStreamingItem = isLast && t.state === 'running' && i === items.length - 1;
+        blocks.push({
+          key: `asst:${i}`,
+          sig: JSON.stringify([h, it.timestamp, it.text || '', isStreamingItem]),
+          html: `<div class="msg-head"><span class="who ${esc(h)}">${esc(h)}</span><span>${esc(relTime(it.timestamp))}</span></div><div class="prose">${renderMarkdown(it.text || '')}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`,
+        });
+      } else if (it.kind === 'error') {
+        blocks.push({
+          key: `err:${i}`,
+          sig: it.text || '',
+          html: `<div class="err-note">✕ ${esc(it.text || '')}</div>`,
+        });
+      } else if (it.kind === 'system') {
+        blocks.push({
+          key: `sys:${i}`,
+          sig: it.text || '',
+          html: `<div class="sys-note">· ${esc(it.text || '')}</div>`,
+        });
+      }
+    }
+    return blocks;
+  }
+
+  function bindCodeCopyButtons(root) {
+    root.querySelectorAll('.code-copy').forEach(btn => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.onclick = () => {
+        const wrap = btn.closest('.code-wrap');
+        const pre = wrap ? wrap.querySelector('pre') : null;
+        if (pre && navigator.clipboard) {
+          navigator.clipboard.writeText(pre.textContent || '');
+          showToast('Copied code');
+        }
+      };
+    });
+  }
+
+  function patchTurnBody(bodyEl, blocks) {
+    // Remember open <details> before updating any changed block inside this turn.
+    bodyEl.querySelectorAll('details[data-dk]').forEach(d => {
+      if (d.open) state.openDetails.add(d.dataset.dk);
+      else state.openDetails.delete(d.dataset.dk);
+    });
+    const existing = new Map();
+    Array.from(bodyEl.children).forEach(ch => {
+      if (ch.dataset && ch.dataset.bkey) existing.set(ch.dataset.bkey, ch);
+    });
+    // Remove blocks no longer present.
+    const nextKeys = new Set(blocks.map(b => b.key));
+    Array.from(bodyEl.children).forEach(ch => {
+      if (!ch.dataset || !nextKeys.has(ch.dataset.bkey)) ch.remove();
+    });
+    // Patch or insert blocks in order, keeping unchanged DOM nodes (and their animations!) intact.
+    blocks.forEach((b, idx) => {
+      let node = existing.get(b.key);
+      if (!node) {
+        node = document.createElement('div');
+        node.dataset.bkey = b.key;
+        node.dataset.bsig = b.sig;
+        node.innerHTML = b.html;
+        bindCodeCopyButtons(node);
+      } else if (node.dataset.bsig !== b.sig) {
+        node.dataset.bsig = b.sig;
+        node.innerHTML = b.html;
+        bindCodeCopyButtons(node);
+      }
+      const curAtIdx = bodyEl.children[idx];
+      if (curAtIdx !== node) {
+        bodyEl.insertBefore(node, curAtIdx || null);
+      }
+    });
+  }
+
+  function renderWorkingBar() {
     const t = state.task;
     if (!t) {
+      elWorkingBar.style.display = 'none';
+      return;
+    }
+    const activeSubOrBg = (Array.isArray(t.subagents) && t.subagents.some(s => s.status === 'running' || s.status === 'in_progress'))
+      || (Array.isArray(t.bg_tasks) && t.bg_tasks.length > 0);
+    const isActive = t.state === 'running' || activeSubOrBg;
+    if (!isActive) {
+      elWorkingBar.style.display = 'none';
+      return;
+    }
+    const verb = t.state === 'running' ? `${t.harness} is working…` : 'background work running…';
+    if (elWorkVerb.textContent !== verb) elWorkVerb.textContent = verb;
+    const sinceIso = t.running_since || '';
+    if (sinceIso) {
+      if (elWorkElapsed.dataset.since !== sinceIso) {
+        elWorkElapsed.dataset.since = sinceIso;
+        elWorkElapsed.textContent = formatElapsedSince(sinceIso);
+      }
+      elWorkElapsed.style.display = '';
+    } else {
+      elWorkElapsed.dataset.since = '';
+      elWorkElapsed.textContent = '';
+      elWorkElapsed.style.display = 'none';
+    }
+    const detailTxt = t.last_activity ? '· ' + t.last_activity : '';
+    if (elWorkDetail.textContent !== detailTxt) elWorkDetail.textContent = detailTxt;
+    elWorkDetail.style.display = detailTxt ? '' : 'none';
+    elWorkingBar.style.display = 'flex';
+  }
+
+  function renderTimeline() {
+    const t = state.task;
+    renderWorkingBar();
+    if (!t) {
+      state.renderedTaskId = '';
+      state.renderedTurnSigs = [];
       if (!tunnelId || !secret) {
         const sig = 'unpaired:' + loadSavedHosts().length;
         if (state.renderedSignature !== sig) {
@@ -1315,102 +1496,65 @@ button, input, textarea, select {
       return;
     }
 
-    const sig = JSON.stringify([t.id, t.state, t.running_since, t.last_activity, t.subagents, t.bg_tasks, t.timeline]);
+    const activeSubOrBg = (Array.isArray(t.subagents) && t.subagents.some(s => s.status === 'running' || s.status === 'in_progress'))
+      || (Array.isArray(t.bg_tasks) && t.bg_tasks.length > 0);
+    const isWorking = t.state === 'running' || t.state === 'needs_input';
+    const isRunningNow = t.state === 'running' || activeSubOrBg;
+
+    const sig = JSON.stringify([t.id, t.state, activeSubOrBg, t.timeline]);
     if (sig === state.renderedSignature) {
       return;
     }
     state.renderedSignature = sig;
 
-    // Remember which collapsible tool/thought blocks the user opened before re-rendering.
-    elTimelineInner.querySelectorAll('details[data-dk]').forEach(d => {
-      if (d.open) state.openDetails.add(d.dataset.dk);
-      else state.openDetails.delete(d.dataset.dk);
-    });
-
     const nearBottom = (elTimeline.scrollHeight - elTimeline.scrollTop - elTimeline.clientHeight) < 90;
     const turns = groupTurns(t.timeline);
-    const isWorking = t.state === 'running' || t.state === 'needs_input';
 
     if (turns.length === 0) {
+      state.renderedTaskId = '';
+      state.renderedTurnSigs = [];
       elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(t.cwd)}<br>Ready for your prompt.</p></div>`;
       return;
     }
 
-    const html = turns.map((turn, ti) => {
+    // If switching tasks or leaving an empty-state placeholder, clear cleanly once.
+    if (state.renderedTaskId !== t.id || !elTimelineInner.querySelector('.turn')) {
+      elTimelineInner.innerHTML = '';
+      state.renderedTaskId = t.id;
+      state.renderedTurnSigs = [];
+    }
+
+    // Trim extra turn wrappers if history shrank (e.g. /clear).
+    while (elTimelineInner.children.length > turns.length) {
+      elTimelineInner.lastElementChild.remove();
+    }
+
+    // Incrementally patch only changed turns & blocks so CSS animations never reset on streaming updates!
+    turns.forEach((turn, ti) => {
       const isLast = ti === turns.length - 1;
-      const parts = [];
-      if (turn.user) {
-        parts.push(`<div class="msg-head"><span class="who you">You</span><span>${esc(relTime(turn.user.timestamp))}</span></div>`);
-        parts.push(`<div class="user-bubble">${esc(turn.user.text)}</div>`);
+      const turnActive = isLast && (isWorking || isRunningNow);
+      const turnRunning = isLast && isRunningNow;
+
+      let turnEl = elTimelineInner.children[ti];
+      if (!turnEl || !turnEl.classList.contains('turn')) {
+        turnEl = document.createElement('div');
+        turnEl.className = 'turn';
+        const bodyEl = document.createElement('div');
+        bodyEl.className = 'turn-body';
+        turnEl.appendChild(bodyEl);
+        elTimelineInner.appendChild(turnEl);
       }
+      turnEl.classList.toggle('active', turnActive);
+      turnEl.classList.toggle('running', turnRunning);
 
-      // Group consecutive tool items into compact expandable bursts.
-      const items = turn.items;
-      for (let i = 0; i < items.length; i++) {
-        const it = items[i];
-        if (it.kind === 'tool') {
-          const dk = `${t.id}:t${ti}:b${i}`;
-          const burst = [];
-          while (i < items.length && items[i].kind === 'tool') {
-            burst.push(items[i]);
-            i++;
-          }
-          i--;
-          const anyRun = burst.some(x => x.tool && (x.tool.status === 'running' || x.tool.status === 'pending'));
-          const anyErr = burst.some(x => x.tool && x.tool.status === 'failed');
-          const dotCls = anyRun ? 'run' : (anyErr ? 'err' : 'ok');
-          const label = burst.length === 1 && burst[0].tool
-            ? `${burst[0].tool.name}${burst[0].tool.info ? ' ' + burst[0].tool.info : ''}`
-            : `${burst.length} tool actions`;
-          const rows = burst.map(x => {
-            const tl = x.tool || {};
-            const st = tl.status === 'failed' ? '✗' : (tl.status === 'running' ? '✦' : '●');
-            return `<div>${st} <strong>${esc(tl.name || 'tool')}</strong> ${esc(tl.info || '')}</div>`;
-          }).join('');
-          const openAttr = state.openDetails.has(dk) ? ' open' : '';
-          parts.push(`<details class="tool-group" data-dk="${esc(dk)}"${openAttr}><summary><span class="dot ${dotCls}"></span><span class="${anyRun ? 'tool-running' : ''}">${esc(label)}</span></summary><div class="tool-list">${rows}</div></details>`);
-        } else if (it.kind === 'thinking') {
-          const dk = `${t.id}:t${ti}:th${i}`;
-          const openAttr = state.openDetails.has(dk) ? ' open' : '';
-          const preview = (it.text || '').trim().split('\n')[0].slice(0, 72);
-          parts.push(`<details class="think-box" data-dk="${esc(dk)}"${openAttr}><summary><span>○ Thought${preview ? ' · ' + esc(preview) : ''}</span></summary><div class="think-body">${esc(it.text || '')}</div></details>`);
-        } else if (it.kind === 'assistant') {
-          const h = it.harness || t.harness || 'assistant';
-          const isStreamingItem = isLast && t.state === 'running' && i === items.length - 1;
-          parts.push(`<div class="msg-head"><span class="who ${esc(h)}">${esc(h)}</span><span>${esc(relTime(it.timestamp))}</span></div>`);
-          parts.push(`<div class="prose">${renderMarkdown(it.text || '')}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`);
-        } else if (it.kind === 'error') {
-          parts.push(`<div class="err-note">✕ ${esc(it.text || '')}</div>`);
-        } else if (it.kind === 'system') {
-          parts.push(`<div class="sys-note">· ${esc(it.text || '')}</div>`);
-        }
+      const blocks = buildTurnBlocks(t, turn, ti, isLast);
+      const tSig = blocks.map(b => b.key + '=' + b.sig).join('\u0001');
+      if (state.renderedTurnSigs[ti] !== tSig) {
+        state.renderedTurnSigs[ti] = tSig;
+        patchTurnBody(turnEl.firstElementChild, blocks);
       }
-
-      const activeSubOrBg = (Array.isArray(t.subagents) && t.subagents.some(s => s.status === 'running' || s.status === 'in_progress'))
-        || (Array.isArray(t.bg_tasks) && t.bg_tasks.length > 0);
-      const turnRunning = isLast && (t.state === 'running' || activeSubOrBg);
-      if (turnRunning) {
-        const sinceIso = t.running_since || '';
-        const elapsedTxt = formatElapsedSince(sinceIso);
-        const detail = t.last_activity ? `<span class="work-detail">· ${esc(t.last_activity)}</span>` : '';
-        const verb = t.state === 'running' ? `${t.harness} is working…` : 'background work running…';
-        parts.push(`<div class="working-line"><span class="spinner" aria-hidden="true"></span><span class="shimmer-text">${esc(verb)}</span>${sinceIso ? `<span class="work-elapsed" data-since="${esc(sinceIso)}">${esc(elapsedTxt)}</span>` : ''}${detail}</div>`);
-      }
-      return `<div class="turn${isLast && (isWorking || turnRunning) ? ' active' : ''}${turnRunning ? ' running' : ''}">${parts.join('')}</div>`;
-    }).join('');
-
-    elTimelineInner.innerHTML = html;
-
-    // Bind code-copy buttons.
-    elTimelineInner.querySelectorAll('.code-copy').forEach(btn => {
-      btn.onclick = () => {
-        const pre = elTimelineInner.querySelector(`pre[data-code="${btn.dataset.copy}"]`);
-        if (pre && navigator.clipboard) {
-          navigator.clipboard.writeText(pre.textContent || '');
-          showToast('Copied code');
-        }
-      };
     });
+    state.renderedTurnSigs.length = turns.length;
 
     if (nearBottom) {
       elTimeline.scrollTop = elTimeline.scrollHeight;
@@ -1473,16 +1617,19 @@ button, input, textarea, select {
     hPill.style.display = 'inline-flex';
 
     const sPill = $('sessState');
-    if (t.state === 'running') {
-      sPill.innerHTML = '<span class="live-dot" aria-hidden="true"></span><span>running</span>';
-    } else if (t.state === 'needs_input') {
-      sPill.innerHTML = '<span class="live-dot amber" aria-hidden="true"></span><span>input</span>';
-    } else if (t.state === 'error') {
-      sPill.textContent = '✕ error';
-    } else {
-      sPill.textContent = '○ idle';
+    if (sPill.dataset.state !== t.state) {
+      sPill.dataset.state = t.state;
+      if (t.state === 'running') {
+        sPill.innerHTML = '<span class="live-dot" aria-hidden="true"></span><span>running</span>';
+      } else if (t.state === 'needs_input') {
+        sPill.innerHTML = '<span class="live-dot amber" aria-hidden="true"></span><span>input</span>';
+      } else if (t.state === 'error') {
+        sPill.textContent = '✕ error';
+      } else {
+        sPill.textContent = '○ idle';
+      }
+      sPill.className = 'pill ' + t.state;
     }
-    sPill.className = 'pill ' + t.state;
     sPill.style.display = 'inline-flex';
 
     const subParts = [t.folder || t.cwd];
@@ -1716,7 +1863,6 @@ button, input, textarea, select {
   }
 
   function renderSessions() {
-    renderFolderTabs();
     const q = ($('sessFilter').value || '').trim().toLowerCase();
     const list = state.sessions.filter(s => {
       if (state.selectedFolder && (s.cwd || '') !== state.selectedFolder) return false;
@@ -1726,6 +1872,18 @@ button, input, textarea, select {
         || (s.cwd || '').toLowerCase().includes(q)
         || (s.harness || '').toLowerCase().includes(q);
     });
+    const sessSig = JSON.stringify([
+      state.drawerView,
+      state.selectedFolder,
+      q,
+      state.selectedTaskId,
+      list.map(s => [s.task_id, s.native_id, s.name, s.state, s.harness, s.attention_note, s.last_activity, s.summary]),
+    ]);
+    if (sessSig === state.renderedSessionsSig) {
+      return;
+    }
+    state.renderedSessionsSig = sessSig;
+    renderFolderTabs();
     if (list.length === 0) {
       $('sessList').innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px">No matching sessions</div>`;
       return;
