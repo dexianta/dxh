@@ -2331,6 +2331,115 @@ func testManagerAgySteering(t *testing.T, mode string) {
 	}
 }
 
+func TestManagerSteersDuringBackgroundTaskAndExternalActive(t *testing.T) {
+	for _, tc := range []string{"known bg task", "fresh bg task on disk", "external active timer"} {
+		t.Run(tc, func(t *testing.T) {
+			st, err := store.Open(":memory:")
+			if err != nil {
+				t.Fatalf("open store: %v", err)
+			}
+			defer st.Close()
+			mgr, err := New(st, "")
+			if err != nil {
+				t.Fatalf("New manager: %v", err)
+			}
+			defer mgr.Close()
+
+			var mu sync.Mutex
+			var cancelCount int
+			var steered []string
+			mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+				fa := newFakeAdapter(h, func(f *fakeAdapter, text string) {
+					f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+				}, nil)
+				fa.onCancel = func(f *fakeAdapter) {
+					mu.Lock()
+					cancelCount++
+					mu.Unlock()
+				}
+				return &steerableFakeAdapter{
+					fakeAdapter: fa,
+					onSteer: func(f *fakeAdapter, text string) {
+						mu.Lock()
+						steered = append(steered, text)
+						mu.Unlock()
+						f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+						f.events <- core.Event{Type: core.EventTextDelta, Text: "answered: " + text}
+						f.events <- core.Event{Type: core.EventTurnDone}
+						f.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+					},
+				}, nil
+			})
+
+			task, err := mgr.CreateTask("steer-bg", core.HarnessAgy, t.TempDir())
+			if err != nil {
+				t.Fatalf("CreateTask: %v", err)
+			}
+			if err := mgr.SendPrompt(task.ID, "start background build"); err != nil {
+				t.Fatalf("SendPrompt 1: %v", err)
+			}
+			waitUntil(t, 2*time.Second, func() bool {
+				s, ok := mgr.Snapshot(task.ID)
+				return ok && s.Live && s.Task.State == core.StateRunning
+			})
+
+			writeBgTranscript := func() string {
+				parent := filepath.Join(task.Cwd, "bg-parent.jsonl")
+				lines := strings.Join([]string{
+					`{"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"go test ./..."}}]}`,
+					`{"type":"GENERIC","status":"DONE","content":"Tool is running as a background task with task id: conv/task-42"}`,
+				}, "\n") + "\n"
+				if err := os.WriteFile(parent, []byte(lines), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return parent
+			}
+
+			switch tc {
+			case "known bg task":
+				tr := writeBgTranscript()
+				mgr.mu.Lock()
+				mgr.tasks[task.ID].transcriptPath = tr
+				mgr.mu.Unlock()
+				mgr.pollExternalOnce()
+				if bg, _ := mgr.BackgroundWork(task.ID); bg != 1 {
+					t.Fatalf("expected 1 background task, got %d", bg)
+				}
+			case "fresh bg task on disk":
+				// Transcript exists on disk, but pollExternalOnce has NOT run yet!
+				tr := writeBgTranscript()
+				mgr.mu.Lock()
+				mgr.tasks[task.ID].transcriptPath = tr
+				mgr.mu.Unlock()
+			case "external active timer":
+				mgr.mu.Lock()
+				mgr.tasks[task.ID].externalActive = true
+				mgr.tasks[task.ID].task.State = core.StateRunning
+				mgr.mu.Unlock()
+			}
+
+			if err := mgr.SendPrompt(task.ID, "how is the build going?"); err != nil {
+				t.Fatalf("SendPrompt 2: %v", err)
+			}
+			waitUntil(t, 2*time.Second, func() bool {
+				s, ok := mgr.Snapshot(task.ID)
+				return ok && s.Task.State == core.StateIdle && len(s.QueuedPrompts) == 0 && strings.Contains(s.LastAssistant, "answered: how is the build going?")
+			})
+
+			mu.Lock()
+			cc := cancelCount
+			stList := append([]string(nil), steered...)
+			mu.Unlock()
+			if cc != 0 {
+				t.Fatalf("expected 0 cancels while steering during %s, got %d", tc, cc)
+			}
+			if len(stList) != 1 || stList[0] != "how is the build going?" {
+				t.Fatalf("expected SteerPrompt during %s, got %+v", tc, stList)
+			}
+		})
+	}
+}
+
 func TestManagerTracksRunningSinceLifecycle(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {

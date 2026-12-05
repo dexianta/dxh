@@ -1420,6 +1420,9 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 		if harness == core.HarnessAgy && len(subs) > 0 {
 			mt.subagents = subs
 		}
+		if harness == core.HarnessAgy && len(bgs) > 0 {
+			mt.bgTasks = bgs
+		}
 		m.mu.Unlock()
 		return 0, nil
 	}
@@ -2284,11 +2287,66 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 	return m.sendPromptInternal(taskID, qp.text, qp.attachments, true)
 }
 
-// canSteerForSubagentsLocked covers Agy's open ACP prompt during subagent work.
-func canSteerForSubagentsLocked(mt *managedTask) bool {
+// canSteerForBackgroundWorkLocked covers steerable adapters (Agy ACP) while waiting
+// on subagents, background tasks/timers, or an autonomous wakeup without cancelling them.
+func canSteerForBackgroundWorkLocked(mt *managedTask) bool {
 	_, steerable := mt.liveAdapter.(adapter.SteerableAdapter)
 	return steerable && mt.task.State == core.StateRunning && mt.pendingInput == nil && !mt.dispatchingQueued &&
-		!mt.interruptingForQueue && mt.cancelRequestedAt.IsZero() && !mt.queuePaused && hasRunningSubagent(mt.subagents)
+		!mt.interruptingForQueue && mt.cancelRequestedAt.IsZero() && !mt.queuePaused &&
+		(hasBackgroundWorkLocked(mt) || mt.externalActive)
+}
+
+// pollAgyBackgroundAndSteer immediately refreshes Agy's subagent & background-task state from
+// disk when a follow-up prompt is queued, so a freshly started subagent or background command
+// steers right away instead of waiting for the periodic 2.5s external poll tick.
+func (m *Manager) pollAgyBackgroundAndSteer(taskID string) {
+	m.mu.RLock()
+	mt, ok := m.tasks[taskID]
+	if !ok || mt.task.ActiveHarness != core.HarnessAgy || mt.liveAdapter == nil || len(mt.queuedPrompts) == 0 {
+		m.mu.RUnlock()
+		return
+	}
+	trPath := mt.transcriptPath
+	nativeID := mt.nativeID
+	m.mu.RUnlock()
+
+	if trPath == "" && nativeID != "" {
+		trPath = discover.LocateTranscript(core.HarnessAgy, nativeID)
+	}
+	if trPath == "" {
+		return
+	}
+	newSubs := discover.DiscoverAgySubagents(trPath)
+	newBg := discover.DiscoverAgyBgTasks(trPath)
+	if !hasBackgroundWork(newSubs, newBg) {
+		return
+	}
+
+	m.mu.Lock()
+	mt, ok = m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	if mt.transcriptPath == "" {
+		mt.transcriptPath = trPath
+	}
+	subsChanged := !subagentsEqual(mt.subagents, newSubs)
+	bgChanged := !bgTasksEqual(mt.bgTasks, newBg)
+	if subsChanged {
+		mt.subagents = newSubs
+	}
+	if bgChanged {
+		mt.bgTasks = newBg
+	}
+	if len(mt.queuedPrompts) > 0 && canSteerForBackgroundWorkLocked(mt) {
+		_ = m.sendQueuedNowLocked(mt)
+		return
+	}
+	m.mu.Unlock()
+	if subsChanged || bgChanged {
+		m.notify(taskID, "event")
+	}
 }
 
 func hasRunningSubagent(subagents []core.SubagentInfo) bool {
@@ -2410,14 +2468,20 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 		(mt.liveAdapter != nil && mt.pendingInput != nil && mt.pendingInput.Kind == core.InputKindPermission) ||
 		(harnessQueuesMidTurn(mt.task.ActiveHarness) && mt.liveAdapter != nil && mt.task.State == core.StateRunning) {
 		mt.queuedPrompts = append(mt.queuedPrompts, queuedPrompt{text: text, attachments: attsCopy})
-		if canSteerForSubagentsLocked(mt) {
+		if canSteerForBackgroundWorkLocked(mt) {
 			return m.sendQueuedNowLocked(mt)
 		}
+		_, isSteerable := mt.liveAdapter.(adapter.SteerableAdapter)
+		probeAgyBg := isSteerable && mt.task.ActiveHarness == core.HarnessAgy && mt.task.State == core.StateRunning &&
+			mt.pendingInput == nil && !hasBackgroundWorkLocked(mt)
 		if mt.pendingInput == nil {
 			mt.lastActivity = fmt.Sprintf("Running · %d queued", len(mt.queuedPrompts))
 		}
 		m.mu.Unlock()
 		m.notify(taskID, "event")
+		if probeAgyBg {
+			go m.pollAgyBackgroundAndSteer(taskID)
+		}
 		return nil
 	}
 
@@ -2882,6 +2946,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		var runSessionToSave string
 		var taskToSave *core.Task
 		var queuedDispatch func()
+		shouldSteerQueued := false
 		mt.lastAdapterEventAt = ev.Timestamp
 		switch ev.Type {
 		case core.EventBackground:
@@ -2891,6 +2956,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			if hasBackgroundWorkLocked(mt) {
 				if mt.runningSince.IsZero() {
 					mt.runningSince = ev.Timestamp
+				}
+				if len(mt.queuedPrompts) > 0 && canSteerForBackgroundWorkLocked(mt) {
+					shouldSteerQueued = true
 				}
 			} else if mt.task.State != core.StateRunning {
 				mt.runningSince = time.Time{}
@@ -2942,6 +3010,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			if ev.State == core.StateRunning {
 				mt.dispatchingQueued = false
 				mt.dispatchingQueuedAt = time.Time{}
+				if len(mt.queuedPrompts) > 0 && canSteerForBackgroundWorkLocked(mt) {
+					shouldSteerQueued = true
+				}
 			}
 			if ev.State == core.StateIdle || ev.State == core.StateError {
 				mt.cancelRequestedAt = time.Time{}
@@ -3250,6 +3321,15 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		}
 
 		m.mu.Unlock()
+
+		if shouldSteerQueued {
+			m.mu.Lock()
+			if mt := m.tasks[taskID]; mt != nil && len(mt.queuedPrompts) > 0 && canSteerForBackgroundWorkLocked(mt) {
+				_ = m.sendQueuedNowLocked(mt)
+			} else {
+				m.mu.Unlock()
+			}
+		}
 
 		persistTextChunk(flushedChunk)
 		if runSessionToSave != "" {
@@ -4370,7 +4450,7 @@ func (m *Manager) pollExternalOnce() {
 				} else {
 					newSubs = discover.ProbeAgySubagents(tg.subagents)
 				}
-				if fileChanged || len(tg.bgTasks) > 0 {
+				if fileChanged || len(tg.bgTasks) > 0 || tg.state == core.StateRunning {
 					newBg = discover.DiscoverAgyBgTasks(p)
 				} else {
 					newBg = tg.bgTasks
@@ -4507,10 +4587,10 @@ func (m *Manager) pollExternalOnce() {
 				if staleAdapter != nil {
 					go func(a adapter.Adapter) { _ = a.Close() }(staleAdapter)
 				}
-				// A prompt can arrive before the first poll that sees a new subagent.
-				if subsDiff && !hasRunningSubagent(tg.subagents) && hasRunningSubagent(newSubs) {
+				// A prompt can arrive before the poll that sees a new subagent, background task, or autonomous wakeup.
+				if hasBackgroundWork(newSubs, newBg) || autoActive {
 					m.mu.Lock()
-					if mt := m.tasks[tg.taskID]; mt != nil && canSteerForSubagentsLocked(mt) {
+					if mt := m.tasks[tg.taskID]; mt != nil && len(mt.queuedPrompts) > 0 && canSteerForBackgroundWorkLocked(mt) {
 						_ = m.sendQueuedNowLocked(mt)
 					} else {
 						m.mu.Unlock()
