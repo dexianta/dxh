@@ -1,39 +1,26 @@
-<div align="center">
+# dxh
 
-# ◈ dxh — Dexian Harness
-
-**One calm terminal UI — and mobile remote cockpit — for [`agy`](https://antigravity.google) (Antigravity), [`claude`](https://docs.anthropic.com/en/docs/claude-code) (Claude Code), and [`codex`](https://github.com/openai/codex) (OpenAI Codex).**
+dxh is a terminal interface for [Antigravity](https://antigravity.google), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), and [Codex](https://github.com/openai/codex). It runs on macOS and Linux with the agent CLIs you already use.
 
 [![CI](https://github.com/dexianta/dxh/actions/workflows/ci.yml/badge.svg)](https://github.com/dexianta/dxh/actions/workflows/ci.yml)
-[![Release](https://github.com/dexianta/dxh/releases)](https://github.com/dexianta/dxh/releases)
-[![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)](https://go.dev)
+[![Release](https://img.shields.io/github/v/release/dexianta/dxh)](https://github.com/dexianta/dxh/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[Install](#install) · [Unified Catalog](#unified-session-catalog) · [Chat & Productivity](#prose-first-chat--zero-interruption-flow) · [Phone Remote Control](#remote-control-from-your-phone) · [Cross-Harness Bridge](#cross-harness-delegation-cli--mcp) · [Shortcuts](#shortcuts--commands)
+- **One session catalog.** Find existing sessions across projects, see what is running or waiting for you, and preview the latest exchange.
+- **Switch or delegate across harnesses.** Carry context to another agent or start a parallel session, with an optional Git worktree. Agents can coordinate through the CLI or MCP.
+- **Remote control from your phone.** Scan a QR code to follow a session, send a prompt, or answer an approval from your browser.
 
-<br>
-
-<img src="docs/images/chat.png" alt="dxh Prose-First Chat View" width="100%">
-
-</div>
-
----
-
-Running multiple coding agents across repos usually means juggling terminal tabs, losing track of which agent is waiting for approval, and walking back to your laptop just to click "Allow".
-
-**`dxh`** pulls all of your `agy`, `claude`, and `codex` sessions into a single pure-Go binary with zero CGO, instant startup, prose-first readability, local shell escapes, cross-agent delegation, and one-tap remote control from your phone.
-
----
+[Install](#install) · [Catalog](#unified-session-catalog) · [Chat](#chat-and-workflow) · [Phone remote control](#remote-control-from-your-phone) · [CLI and MCP](#cross-harness-delegation-cli--mcp) · [Shortcuts](#shortcuts--commands)
 
 ## Install
-
-### Quick Install (macOS & Linux)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
 ```
 
-Detects your OS/architecture (`darwin`/`linux`, `arm64`/`amd64`), verifies the SHA-256 checksum, and installs `dxh` into `~/.local/bin/dxh`.
+The installer selects the build for your system, verifies its SHA-256 checksum, and installs it at `~/.local/bin/dxh`.
+
+With at least one of `agy`, `claude`, or `codex` on your `PATH`, run `dxh` to open the Catalog. Use `/update` in the TUI or `dxh update` in the shell to upgrade.
 
 <details>
 <summary>Pin a version, custom directory, or build from source</summary>
@@ -42,71 +29,55 @@ Detects your OS/architecture (`darwin`/`linux`, `arm64`/`amd64`), verifies the S
 # Pin a release or choose an install directory
 curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.8 --dir /usr/local/bin
 
-# Or build from source (Go 1.25+, zero CGO)
+# Or build from source (Go 1.25+)
 git clone https://github.com/dexianta/dxh.git && cd dxh
 make install
 ```
 
-Update anytime from inside `dxh` with **`/update`** (downloads, verifies SHA-256, and reloads in-place via `syscall.Exec`) or from the CLI with **`dxh update`**.
-
 </details>
-
-**Prerequisites**: install at least one of `agy`, `claude`, or `codex` in your `PATH`, then launch:
-
-```bash
-dxh
-```
-
----
 
 ## Unified Session Catalog
 
-Auto-discovers every local `agy`, `claude`, and `codex` session — no manual import required.
-
 <p align="center">
-  <img src="docs/images/catalog.png" alt="dxh Unified Session Catalog with Live Peek" width="100%">
+  <img src="docs/images/catalog.png" alt="Session Catalog with project tabs and a preview of the selected session" width="100%">
 </p>
 
-- **Attention-first inbox**: sessions waiting on your approval (`▲ YOUR TURN`) and actively running (`✦ WORKING`) float straight to the top across all projects.
-- **Project folder tabs**: group by folder (`Tab` / `←` to fuzzy-filter, `*` to pin favorites, `H` to archive quiet folders into `⊘ Archived`).
-- **Zero-token live Peek**: inspect the last exchange, model, and pending prompt of any session on the right before opening it.
-- **One-key native escape hatch**: press `Ctrl+O` from Catalog or Chat to drop directly into the native `agy` / `claude` / `codex` CLI — `dxh` restores mouse tracking and syncs your transcript automatically when you exit.
+- **Project tabs.** Filter by folder, pin favorites, and archive folders you want to hide from the main list.
+- **Session previews.** Recent rows show the last prompt. The Peek pane shows the last exchange, model, and any pending input.
+- **Native CLI.** Press `Ctrl+O` to open a session in its own CLI. dxh syncs the transcript when you return.
 
----
+## Chat and workflow
 
-## Prose-First Chat & Zero-Interruption Flow
+<p align="center">
+  <img src="docs/images/chat.png" alt="dxh chat with grouped tool output and the floating session panel" width="100%">
+</p>
 
-Designed to keep you in flow while multiple agents work in parallel:
-
-| Feature | What it does |
-| :--- | :--- |
-| **Full-turn bracket rails** | Every turn is framed (`╭─ You` → neutral gray question block → `│` → `╰─`), lighting up in accent blue while active. |
-| **Grouped tool bursts** | Noisy file reads/edits collapse cleanly into `● Explored N files` / `● Edited N files` (`/expand` toggles raw details). |
-| **`!<cmd>` shell escape** | Run local commands (`!git status`, `!go test ./...`) in the session's folder right from the composer — zero tokens, scrollable output card, `/copy !`, `Esc` to cancel/dismiss. |
-| **`/btw <question>`** | Ask an ephemeral side question mid-turn without interrupting the running agent or polluting chat history. |
-| **`/draft` (`Ctrl+S`)** | Compose and persist per-session drafts without sending or queuing. |
-| **Mid-turn queueing & recovery** | Queue follow-ups while the agent runs; press `Enter` on an empty composer to interrupt & send now (press again to force-restart). Includes transparent dead-pipe reconnect and Claude background-session recovery (**Stop**, **Fork**, or **Cancel**). |
-| **Floating Sessions & Notes** | Top-right floating panel shows sibling sessions, live subagents, `/park` briefs, and `/note` items (with a left-side review card for long notes). |
-| **`/switch` & `/parallel`** | Hand off a task across `agy` ↔ `claude` ↔ `codex` with automatic context + git summary, or spawn parallel child sessions with optional git worktree isolation. |
-| **Built-in developer tools** | Inline `/diff`, `/usage` (5h & weekly limits), `/permission` (per-provider sandbox & side-effect guard), `/skills`, `/compact`, `/find`, `/copy`, clickable OSC 8 file/URL links, clipboard image paste (`Ctrl+V`), and 6 adaptive themes (`/theme`). |
-
----
+- **Chat view.** Follow streamed replies and tool progress. File reads and edits are grouped, with details available through `/expand`. The footer shows the folder, session, harness, and Git branch and commit.
+- **Background work.** See when subagents and shell tasks are active. Send a follow-up when the main agent is ready, even if a subagent is still running.
+- **Drafts.** Save a draft per session with `Ctrl+S`. From an empty composer, press `→` to focus the floating panel, `Tab` to reach Draft, and `Enter` to open it for editing.
+- **Side questions and notes.** Use `/btw` to ask a side question without adding it to the conversation. Use `/note` for a quick project note or `/park` for a discussion you want to pick up later.
+- **Local commands and Git.** Run commands in the session folder with `!git status` or `!go test ./...`. Use `/diff` to review changes and `/copy !` to copy shell output.
+- **Context controls.** Use `/clear` to start a blank conversation with the same settings while keeping the previous session in Catalog. Use `/compact` to start a fresh thread with a summary.
+- **Everyday controls.** Search with `/find`, paste a screenshot with `Ctrl+V`, check usage with `/usage`, or change models, permissions, and themes from the command menu.
+- **Updates.** `/update` installs the new binary and defers the restart when dxh is managing work that would be interrupted. Sessions running in another process can continue through the reload.
 
 ## Remote Control from Your Phone
 
-Walk away from your desk without pausing your agents. Run **`/remote-control`** inside `dxh` to get a one-tap link and scannable terminal QR code — **no login screen**, full control over your running `dxh` process, and revocable in one keystroke.
+Run `/remote-control` in chat or press `R` in Catalog to show a link and QR code. On your phone, you can switch sessions, follow replies, answer prompts, or stop a turn.
 
 <p align="center">
-  <img src="docs/images/remote-mobile.png" alt="dxh Mobile Remote Control UI — Live Chat, Permission Approvals, and Folder Drawer" width="100%">
+  <img src="docs/images/remote-mobile.png" alt="Mobile views for chat, a permission prompt, and the folder list" width="100%">
 </p>
 
-- **Full `dxh` cockpit in your browser**: browse all live & discovered sessions with **Folder Tabs** and collapsible **Folders View**, spawn new sessions in any project, watch live streaming Markdown & tool bursts, tap **Allow once / Allow always / Deny** on permission prompts, answer agent questions, switch harnesses, change permissions/model, or stop a turn.
-- **Capability URL security (no login friction)**: share links place a 192-bit random secret in the URL fragment (`/r/<id>#<secret>`), so reverse proxies never log it; up to 32 devices can view sessions independently, and `r` (rotate) or `x` (`/remote-control off`) kicks everyone instantly.
-- **Single binary**: the self-hostable relay server (`dxh server`) and embedded mobile Web UI ship inside the exact same `dxh` binary (zero Node.js, zero database).
+The phone link grants access to the dxh process that created it. Press `r` in the remote panel to replace the link or run `/remote-control off` to revoke it.
 
-### Option A: Self-host a public relay (`dxh server`)
+### Local network or Tailscale
 
-Run `dxh server` on any VPS, Fly.io app, or behind Caddy / Cloudflare Tunnel:
+With no relay configured, `/remote-control` starts a relay on your local network or Tailscale address.
+
+### Self-hosted relay
+
+Run `dxh server` behind a public HTTPS endpoint. The mobile UI and relay are included in the dxh binary.
 
 ```bash
 dxh server \
@@ -115,47 +86,33 @@ dxh server \
   --host-token auto
 ```
 
-*(Also configurable via `DXH_SERVER_LISTEN`, `DXH_SERVER_PUBLIC_URL`, and `DXH_SERVER_HOST_TOKEN`.)*
+The same settings can be supplied through `DXH_SERVER_LISTEN`, `DXH_SERVER_PUBLIC_URL`, and `DXH_SERVER_HOST_TOKEN`.
 
-Configure your local `dxh` once — it live-checks HTTP reachability, host auth code, and WebSocket upgrade before saving (rejecting typos or broken proxies cleanly):
+Paste the relay URL and host code into your local dxh. It checks the connection before saving it.
 
 ```text
 /remote-server https://dxh.example.com:your-host-code
 ```
 
-Run `/remote-server` with no arguments to show the saved relay link. Press `c` to copy it. The link includes the host code when configured.
-
-Then anytime you want your phone link + QR code:
-
-```text
-/remote-control
-```
-
-### Option B: Instant local mode (Wi-Fi / Tailscale)
-
-No server setup needed — just run **`/remote-control`** (or press `R` in Catalog) and `dxh` starts an embedded relay bound to your LAN/Tailscale IP with a scannable QR code immediately.
-
----
+Run `/remote-server` with no arguments to view the saved setup link, then press `c` to copy it. Run `/remote-control` to create the separate phone link.
 
 ## Cross-Harness Delegation (CLI & MCP)
 
-While `dxh` is running, it exposes a local Unix socket bridge (`~/.dxh/bridge.sock`) and automatically injects `DXH_TASK_ID`, `DXH_SESSION_NAME`, and `DXH_BRIDGE_SOCK` into managed sessions — letting any `agy`, `claude`, or `codex` agent coordinate with sibling sessions:
+While dxh is running, agents can use these commands to find sessions, exchange messages, and start work on another harness. The commands use the local bridge at `~/.dxh/bridge.sock`.
 
 ```bash
-dxh sessions [--json]                                  # List live sessions
-dxh read <session> --limit 20                          # Read recent turns from another session
-dxh send <session> "Review git diff for edge cases"    # Message another session (waits by default)
-dxh spawn codex "Write table-driven tests" --wait      # Spawn a parallel child session on another harness
-dxh mcp                                                # Same bridge over MCP stdio for sandboxed agents
+dxh sessions --json                               # List live sessions
+dxh read reviewer --limit 20                      # Read the reviewer session
+dxh send reviewer "Review this diff"              # Message another session and wait for its reply
+dxh spawn codex "Write tests for this fix" --wait  # Start a parallel Codex session and wait for its reply
+dxh mcp                                           # Access the bridge over MCP stdio
 ```
 
-Install the bundled agent skill so `agy`, `claude`, and `codex` know how to use `dxh` automatically:
+Install the bundled skill to make these commands available in the agent’s instructions.
 
 ```bash
 dxh skill install
 ```
-
----
 
 ## Shortcuts & Commands
 
@@ -187,11 +144,11 @@ dxh skill install
 <details>
 <summary><strong>Slash Commands & Local Shell Escape</strong></summary>
 
-Type `/` at the start of the composer to browse and autocomplete, or `!` to run a local shell command:
+Type `/` at the start of the composer to see available commands.
 
-- `!<cmd>` — run a local shell command in the session's folder (zero tokens, scrollable card, `/copy !`, `Esc` to cancel/dismiss)
+- `!<cmd>` — run a command in the session folder. Use `/copy !` to copy its output or `Esc` to stop it.
 - `/remote-server [<url>[:code]|clear]` / `/remote-control [on|off|rotate|copy|local]` — configure relay host (with live probe) and toggle phone remote control
-- `/btw <question>` — ephemeral side question without touching chat history
+- `/btw <question>` — ask a side question without adding it to chat history
 - `/draft [text|edit|send|clear|mode]` — manage persistent per-session drafts
 - `/park [topic]` / `/note [text]` — shelf thread summaries as Markdown briefs or save quick folder notes
 - `/new` / `/parallel` / `/switch` — create sessions, spawn parallel children (with optional git worktrees), or hand off across harnesses
