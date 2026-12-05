@@ -480,7 +480,7 @@ func (a *Agent) updateLoop() {
 			}
 			return
 		case u := <-ch:
-			if u.TaskID == "" || u.Kind == "tasks" {
+			if u.TaskID == "" || u.Kind == "tasks" || u.Kind == "parked" {
 				dirtyAll = true
 			} else {
 				dirtyTasks[u.TaskID] = struct{}{}
@@ -513,6 +513,7 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 	a.connMu.Unlock()
 
 	sessions, folders := a.buildSessionList()
+	parked := a.buildParkedList()
 	taskCache := make(map[string]*TaskView)
 
 	for cid, tid := range clients {
@@ -532,6 +533,7 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 			Type:     "task_update",
 			Sessions: sessions,
 			Folders:  folders,
+			Parked:   parked,
 			Task:     tv,
 		})
 	}
@@ -539,6 +541,7 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 
 func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 	sessions, folders := a.buildSessionList()
+	parked := a.buildParkedList()
 	a.mu.RLock()
 	defTask := a.defaultTaskID
 	hostName := a.hostName
@@ -580,6 +583,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 		DefaultTaskID: selectedTaskID,
 		Folders:       folders,
 		Sessions:      sessions,
+		Parked:        parked,
 		Task:          tv,
 	})
 }
@@ -695,6 +699,111 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 			return
 		}
 		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Removed queued message")
+
+	case "save_draft":
+		tid := strings.TrimSpace(msg.TaskID)
+		if tid == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, "task_id is required", tid, "")
+			return
+		}
+		if _, ok := a.mgr.Snapshot(tid); !ok {
+			a.sendActionResult(clientID, msg.ReqID, false, "session not found", tid, "")
+			return
+		}
+		text := strings.TrimSpace(msg.Text)
+		if text == "" {
+			a.mgr.ClearDraft(tid)
+			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Draft cleared")
+			return
+		}
+		if msg.Append {
+			a.mgr.AppendDraft(tid, text)
+			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Appended to draft")
+		} else {
+			a.mgr.SaveDraft(tid, text)
+			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Draft saved")
+		}
+
+	case "send_draft":
+		tid := strings.TrimSpace(msg.TaskID)
+		if tid == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, "task_id is required", tid, "")
+			return
+		}
+		draft, ok := a.mgr.PopDraft(tid)
+		if !ok {
+			a.sendActionResult(clientID, msg.ReqID, false, "no saved draft to send", tid, "")
+			return
+		}
+		if err := a.mgr.SendPrompt(tid, draft); err != nil {
+			a.mgr.SaveDraft(tid, draft)
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Draft sent")
+
+	case "clear_draft":
+		tid := strings.TrimSpace(msg.TaskID)
+		if tid == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, "task_id is required", tid, "")
+			return
+		}
+		a.mgr.ClearDraft(tid)
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Draft cleared")
+
+	case "save_note":
+		tid := strings.TrimSpace(msg.TaskID)
+		text := strings.TrimSpace(msg.Text)
+		if text == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, "note text is required", tid, "")
+			return
+		}
+		item, err := a.mgr.SaveNote(tid, text)
+		if err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Saved note: "+truncateRunesSingleLine(item.Title, 32))
+
+	case "quick_park":
+		tid := strings.TrimSpace(msg.TaskID)
+		text := strings.TrimSpace(msg.Text)
+		if text == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, "topic is required", tid, "")
+			return
+		}
+		item, err := a.mgr.QuickPark(tid, text)
+		if err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Parked: "+truncateRunesSingleLine(item.Title, 32))
+
+	case "load_parked":
+		tid := strings.TrimSpace(msg.TaskID)
+		itemID := strings.TrimSpace(msg.ItemID)
+		if tid == "" || itemID == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, "task_id and item_id are required", tid, "")
+			return
+		}
+		item, err := a.mgr.LoadParkedIntoTask(tid, itemID)
+		if err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Loaded "+truncateRunesSingleLine(item.Title, 28)+" into chat")
+
+	case "delete_parked":
+		itemID := strings.TrimSpace(msg.ItemID)
+		if itemID == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, "item_id is required", "", "")
+			return
+		}
+		if err := a.mgr.DeleteParked(itemID); err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), "", "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", "", "Deleted")
 
 	case "create_task":
 		h := core.HarnessAgy
@@ -930,6 +1039,7 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			LastMessage:   lastMsg,
 			LastRole:      lastRole,
 			NeedsInput:    s.PendingInput != nil || s.Task.State == core.StateNeedsInput,
+			HasDraft:      strings.TrimSpace(s.Draft) != "",
 			Live:          s.Live,
 			UpdatedAt:     upd,
 			RunningSince:  runSince,
@@ -1181,11 +1291,40 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		Subagents:        s.Subagents,
 		BgTasks:          s.BgTasks,
 		QueuedPrompts:    s.QueuedPrompts,
+		Draft:            s.Draft,
 		ContextTokens:    s.ContextTokens,
 		ContextWindow:    s.ContextWindow,
 		ContextEstimated: s.ContextEstimated,
 		Timeline:         items,
 	}
+}
+
+func (a *Agent) buildParkedList() []ParkedItemView {
+	items := a.mgr.ListParked()
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]ParkedItemView, 0, len(items))
+	for _, p := range items {
+		kind := p.Kind
+		if kind != "note" {
+			kind = "park"
+		}
+		out = append(out, ParkedItemView{
+			ID:            p.ID,
+			Kind:          kind,
+			Title:         p.Title,
+			Note:          p.Note,
+			Cwd:           p.Cwd,
+			Folder:        shortFolder(p.Cwd),
+			Branch:        p.Branch,
+			SourceHarness: p.SourceHarness,
+			SourceTitle:   p.SourceTitle,
+			Content:       p.Content,
+			UpdatedAt:     p.UpdatedAt,
+		})
+	}
+	return out
 }
 
 func shortFolder(cwd string) string {

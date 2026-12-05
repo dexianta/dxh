@@ -48,6 +48,9 @@ type ClientEnvelope struct {
 	// Action request fields (client -> host).
 	ReqID    string              `json:"req_id,omitempty"`
 	TaskID   string              `json:"task_id,omitempty"`
+	ItemID   string              `json:"item_id,omitempty"`
+	Kind     string              `json:"kind,omitempty"`
+	Append   bool                `json:"append,omitempty"`
 	Text     string              `json:"text,omitempty"`
 	Name     string              `json:"name,omitempty"`
 	Harness  core.Harness        `json:"harness,omitempty"`
@@ -69,7 +72,23 @@ type ClientEnvelope struct {
 	DefaultTaskID string           `json:"default_task_id,omitempty"`
 	Folders       []string         `json:"folders,omitempty"`
 	Sessions      []SessionSummary `json:"sessions,omitempty"`
+	Parked        []ParkedItemView `json:"parked,omitempty"`
 	Task          *TaskView        `json:"task,omitempty"`
+}
+
+// ParkedItemView is the JSON representation of a /note or /park item for mobile clients.
+type ParkedItemView struct {
+	ID            string       `json:"id"`
+	Kind          string       `json:"kind"` // "note" | "park"
+	Title         string       `json:"title"`
+	Note          string       `json:"note,omitempty"`
+	Cwd           string       `json:"cwd,omitempty"`
+	Folder        string       `json:"folder,omitempty"`
+	Branch        string       `json:"branch,omitempty"`
+	SourceHarness core.Harness `json:"source_harness,omitempty"`
+	SourceTitle   string       `json:"source_title,omitempty"`
+	Content       string       `json:"content,omitempty"`
+	UpdatedAt     time.Time    `json:"updated_at"`
 }
 
 // SessionSummary is a compact entry for the mobile Sessions drawer (covering both live tasks and discovered sessions).
@@ -89,6 +108,7 @@ type SessionSummary struct {
 	LastMessage   string         `json:"last_message,omitempty"`
 	LastRole      string         `json:"last_role,omitempty"` // "assistant" | "user" | "input"
 	NeedsInput    bool           `json:"needs_input,omitempty"`
+	HasDraft      bool           `json:"has_draft,omitempty"`
 	Live          bool           `json:"live,omitempty"`
 	UpdatedAt     time.Time      `json:"updated_at"`
 	RunningSince  *time.Time     `json:"running_since,omitempty"`
@@ -135,6 +155,7 @@ type TaskView struct {
 	Subagents        []core.SubagentInfo `json:"subagents,omitempty"`
 	BgTasks          []core.BgTaskInfo   `json:"bg_tasks,omitempty"`
 	QueuedPrompts    []string            `json:"queued_prompts,omitempty"`
+	Draft            string              `json:"draft,omitempty"`
 	ContextTokens    int                 `json:"context_tokens,omitempty"`
 	ContextWindow    int                 `json:"context_window,omitempty"`
 	ContextEstimated bool                `json:"context_estimated,omitempty"`

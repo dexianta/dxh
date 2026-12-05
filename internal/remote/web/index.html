@@ -107,6 +107,13 @@ button, input, textarea, select {
   font-size: 11px; font-weight: 700;
   display: inline-flex; align-items: center; justify-content: center;
 }
+.badge-dot.soft {
+  background: var(--accent); color: #0a1018;
+}
+@media (max-width: 430px) {
+  .topbar { gap: 6px; padding: 8px 10px; }
+  .topbar .icon-btn { min-width: 34px; height: 36px; padding: 0 8px; }
+}
 .title-wrap {
   flex: 1; min-width: 0; cursor: pointer;
 }
@@ -416,6 +423,32 @@ button, input, textarea, select {
   background: color-mix(in srgb, var(--accent) 18%, var(--surface-2));
   color: var(--accent);
 }
+.draft-strip {
+  border-top: 1px solid color-mix(in srgb, var(--amber) 45%, var(--border));
+  background: color-mix(in srgb, var(--amber) 6%, var(--surface));
+}
+.draft-body {
+  width: 100%; font-size: 12.5px; line-height: 1.4; color: var(--text);
+  white-space: pre-wrap; word-break: break-word;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden; cursor: pointer;
+}
+.draft-body.expanded { display: block; -webkit-line-clamp: unset; max-height: 160px; overflow-y: auto; }
+.draft-btn {
+  height: 40px; min-width: 38px; padding: 0 10px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--muted); font-size: 15px; font-weight: 700;
+  cursor: pointer; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: transform 120ms var(--ease-out), color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+.draft-btn:active:not(:disabled) { transform: scale(0.95); }
+.draft-btn:disabled { opacity: 0.35; cursor: default; }
+.draft-btn.ready {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 50%, var(--border));
+  background: color-mix(in srgb, var(--amber) 12%, var(--surface-2));
+}
 .input-card {
   flex-shrink: 0;
   border-top: 2px solid var(--amber);
@@ -555,7 +588,7 @@ button, input, textarea, select {
 .folder-group {
   border: 1px solid var(--border); border-radius: 10px;
   background: color-mix(in srgb, var(--bg) 55%, var(--surface));
-  overflow: hidden; margin-bottom: 4px;
+  overflow: hidden; margin-bottom: 4px; flex-shrink: 0;
 }
 .folder-group > summary {
   list-style: none; cursor: pointer; user-select: none;
@@ -564,6 +597,11 @@ button, input, textarea, select {
   background: var(--surface-2);
 }
 .folder-group > summary::-webkit-details-marker { display: none; }
+.fg-chev {
+  display: inline-block; font-size: 11px; color: var(--muted);
+  transition: transform 150ms var(--ease-out);
+}
+.folder-group[open] > summary .fg-chev { transform: rotate(90deg); }
 .folder-group-path {
   font-weight: 400; color: var(--muted); font-size: 11px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1;
@@ -629,7 +667,7 @@ button, input, textarea, select {
   margin-top: 16px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;
 }
 .sess-item {
-  width: 100%; text-align: left; cursor: pointer;
+  width: 100%; text-align: left; cursor: pointer; flex-shrink: 0;
   padding: 10px 11px; border-radius: 10px;
   border: 1px solid transparent; background: transparent;
   display: flex; flex-direction: column; gap: 4px;
@@ -640,6 +678,53 @@ button, input, textarea, select {
 }
 .sess-top {
   display: flex; align-items: center; gap: 6px;
+}
+.sess-draft {
+  color: var(--amber); font-size: 12px; font-weight: 700; flex-shrink: 0;
+}
+.notes-list {
+  display: flex; flex-direction: column; gap: 8px;
+  max-height: 44dvh; overflow-y: auto;
+}
+.note-card {
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg); overflow: hidden; flex-shrink: 0;
+}
+.note-card > summary {
+  list-style: none; cursor: pointer; user-select: none;
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 3px;
+}
+.note-card > summary::-webkit-details-marker { display: none; }
+.note-card-top {
+  display: flex; align-items: center; gap: 6px;
+}
+.note-card-title {
+  flex: 1; font-weight: 650; font-size: 13.5px; color: var(--bright);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.note-card-meta {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  font-size: 11.5px; color: var(--muted);
+}
+.note-card-body {
+  padding: 0 12px 10px; border-top: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 10px;
+}
+.note-card-text {
+  margin-top: 8px; font-size: 13px; line-height: 1.48; color: var(--text);
+  white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto;
+}
+.note-card-actions {
+  display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end;
+}
+.note-tag {
+  display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 99px;
+  font-size: 10.5px; font-weight: 650;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+}
+.note-tag.here {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
 }
 .sess-name {
   flex: 1; font-weight: 600; color: var(--bright); font-size: 14px;
@@ -757,6 +842,10 @@ button, input, textarea, select {
       </div>
       <div class="sub-row" id="sessSub">dxh remote control</div>
     </div>
+    <button class="icon-btn" id="btnNotesTop" title="Notes &amp; Parked" aria-label="Notes &amp; Parked">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+      <span class="badge-dot soft" id="notesBadge" style="display:none">0</span>
+    </button>
     <button class="icon-btn" id="btnNewTop" title="New session">＋</button>
     <button class="icon-btn" id="btnControls" title="Session controls">⚙</button>
   </header>
@@ -787,11 +876,13 @@ button, input, textarea, select {
 
     <div class="steps-strip" id="stepsStrip" style="display:none"></div>
     <div class="dock-strip" id="queueStrip" style="display:none"></div>
+    <div class="dock-strip draft-strip" id="draftStrip" style="display:none"></div>
     <div class="input-card" id="inputCard" style="display:none"></div>
 
     <div class="composer-wrap">
       <div class="composer">
         <textarea id="promptInput" rows="1" placeholder="Send a message…"></textarea>
+        <button class="draft-btn" id="btnDraft" type="button" title="Save as draft (or load draft)" aria-label="Save as draft" disabled>✎</button>
         <button class="stop-btn" id="btnStop" style="display:none">Stop</button>
         <button class="send-btn" id="btnSend" disabled>Send</button>
       </div>
@@ -823,8 +914,9 @@ button, input, textarea, select {
   <div class="folder-tabs" id="folderTabs"></div>
   <div class="drawer-list" id="sessList"></div>
   <div class="drawer-foot">
-    <button class="drawer-foot-btn" id="btnSwitchHost" type="button">⇄ Switch host</button>
-    <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" style="display:none">📲 Install app</button>
+    <button class="drawer-foot-btn" id="btnDrawerNotes" type="button">✎ Notes</button>
+    <button class="drawer-foot-btn" id="btnSwitchHost" type="button">⇄ Host</button>
+    <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" style="display:none">📲 Install</button>
   </div>
 </aside>
 
@@ -916,6 +1008,26 @@ button, input, textarea, select {
     <button class="opt-btn" id="btnCancelConnect" type="button">Cancel</button>
     <button class="opt-btn primary" id="btnDoConnect" type="button">Connect</button>
   </div>
+</section>
+
+<section class="sheet" id="notesSheet">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <h3>Notes &amp; Parked</h3>
+    <button class="icon-btn" id="btnCloseNotes" type="button" title="Close" style="min-width:34px;height:34px">✕</button>
+  </div>
+  <div class="seg-row" id="notesTabSeg">
+    <button class="seg-btn active" type="button" data-tab="note">✎ Notes <span id="notesTabCount"></span></button>
+    <button class="seg-btn" type="button" data-tab="park">❖ Parked <span id="parkedTabCount"></span></button>
+  </div>
+  <div class="field">
+    <label id="noteQuickLabel">Quick Note</label>
+    <textarea id="noteQuickInput" rows="2" placeholder="Jot down a note or idea…"></textarea>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+      <span id="noteFolderHint" style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+      <button class="opt-btn primary" id="btnSaveNoteQuick" type="button" style="padding:7px 14px;flex-shrink:0">Save Note</button>
+    </div>
+  </div>
+  <div class="notes-list" id="notesList"></div>
 </section>
 
 <div class="toast" id="toast"></div>
@@ -1029,6 +1141,8 @@ button, input, textarea, select {
     hostName: '',
     sessions: [],
     folders: [],
+    parked: [],
+    notesTab: 'note',
     selectedTaskId: '',
     selectedFolder: '',
     drawerView: 'list',
@@ -1046,6 +1160,7 @@ button, input, textarea, select {
     renderedSessionsSig: '',
     renderedFolderTabsSig: '',
     renderedDrawerMode: '',
+    renderedNotesSig: '',
     userScrolledUp: false,
     hasNewBelow: false,
     scrollByTask: {},
@@ -1063,16 +1178,19 @@ button, input, textarea, select {
   const elWorkDetail = $('workDetail');
   const elBanner = $('connBanner');
   const elInput = $('promptInput');
+  const elBtnDraft = $('btnDraft');
   const elSend = $('btnSend');
   const elStop = $('btnStop');
   const elInputCard = $('inputCard');
   const elSteps = $('stepsStrip');
   const elQueue = $('queueStrip');
+  const elDraft = $('draftStrip');
   const elDrawer = $('drawer');
   const elBackdrop = $('backdrop');
   const elControls = $('controlsSheet');
   const elNew = $('newSheet');
   const elConnect = $('connectSheet');
+  const elNotes = $('notesSheet');
   const elToast = $('toast');
 
   const isStandalone = () =>
@@ -1164,6 +1282,7 @@ button, input, textarea, select {
     state.hostName = '';
     state.sessions = [];
     state.folders = [];
+    state.parked = [];
     state.selectedTaskId = '';
     state.selectedFolder = '';
     state.task = null;
@@ -1175,6 +1294,7 @@ button, input, textarea, select {
     state.renderedSessionsSig = '';
     state.renderedFolderTabsSig = '';
     state.renderedDrawerMode = '';
+    state.renderedNotesSig = '';
     state.userScrolledUp = false;
     state.hasNewBelow = false;
     state.scrollByTask = {};
@@ -1288,6 +1408,7 @@ button, input, textarea, select {
           state.folders = msg.folders;
           populateFolderSelect();
         }
+        state.parked = Array.isArray(msg.parked) ? msg.parked : [];
         if (!state.selectedTaskId && msg.default_task_id) {
           state.selectedTaskId = msg.default_task_id;
         }
@@ -1308,6 +1429,7 @@ button, input, textarea, select {
           state.folders = msg.folders;
           populateFolderSelect();
         }
+        state.parked = Array.isArray(msg.parked) ? msg.parked : [];
         if (msg.task && (!state.selectedTaskId || msg.task.id === state.selectedTaskId)) {
           state.selectedTaskId = msg.task.id;
           state.task = msg.task;
@@ -1589,7 +1711,7 @@ button, input, textarea, select {
   function scrollTimelineToBottom(smooth) {
     state.userScrolledUp = false;
     state.hasNewBelow = false;
-    state.scrollByTask = {};
+    if (state.renderedTaskId) delete state.scrollByTask[state.renderedTaskId];
     updateJumpBottomUI();
     if (smooth && elTimeline.scrollTo) {
       elTimeline.scrollTo({ top: elTimeline.scrollHeight, behavior: 'smooth' });
@@ -1763,6 +1885,16 @@ button, input, textarea, select {
     } else {
       badge.style.display = 'none';
     }
+    const notesBadge = $('notesBadge');
+    const totalNotes = state.parked.length;
+    if (notesBadge) {
+      if (totalNotes > 0) {
+        notesBadge.textContent = totalNotes > 99 ? '99+' : String(totalNotes);
+        notesBadge.style.display = 'inline-flex';
+      } else {
+        notesBadge.style.display = 'none';
+      }
+    }
 
     if (!t) {
       if (topbar) topbar.classList.remove('working');
@@ -1868,6 +2000,57 @@ button, input, textarea, select {
       elQueue.dataset.qsig = '';
       elQueue.style.display = 'none';
     }
+
+    const draftTxt = (t && typeof t.draft === 'string') ? t.draft.trim() : '';
+    if (t && draftTxt) {
+      const dSig = JSON.stringify([t.id, draftTxt]);
+      if (elDraft.dataset.dsig !== dSig) {
+        elDraft.dataset.dsig = dSig;
+        elDraft.innerHTML =
+          `<div class="queue-head">` +
+            `<strong style="color:var(--amber)">✎ Draft</strong>` +
+            `<div class="queue-actions">` +
+              `<button class="queue-btn" id="btnEditDraft" type="button">Edit</button>` +
+              `<button class="queue-btn primary" id="btnSendDraft" type="button">Send</button>` +
+              `<button class="queue-btn" id="btnClearDraft" type="button" title="Clear draft">✕</button>` +
+            `</div>` +
+          `</div>` +
+          `<div class="draft-body" id="draftBodyText" title="Tap to expand">${esc(draftTxt)}</div>`;
+        const bodyEl = $('draftBodyText');
+        if (bodyEl) bodyEl.onclick = () => bodyEl.classList.toggle('expanded');
+        const btnEdit = $('btnEditDraft');
+        if (btnEdit) btnEdit.onclick = () => loadDraftIntoComposer();
+        const btnSendD = $('btnSendDraft');
+        if (btnSendD) btnSendD.onclick = () => {
+          if (!state.task) return;
+          sendWS({ type: 'send_draft', req_id: nextReqId(), task_id: state.task.id });
+          scrollTimelineToBottom(true);
+        };
+        const btnClr = $('btnClearDraft');
+        if (btnClr) btnClr.onclick = () => {
+          if (!state.task) return;
+          sendWS({ type: 'clear_draft', req_id: nextReqId(), task_id: state.task.id });
+        };
+      }
+      elDraft.style.display = 'flex';
+    } else {
+      elDraft.dataset.dsig = '';
+      elDraft.style.display = 'none';
+    }
+  }
+
+  function loadDraftIntoComposer() {
+    if (!state.task) return;
+    const saved = (state.task.draft || '').trim();
+    if (!saved) return;
+    const cur = elInput.value.trim();
+    elInput.value = cur ? (saved + '\n' + cur) : saved;
+    elInput.style.height = 'auto';
+    elInput.style.height = Math.min(140, elInput.scrollHeight) + 'px';
+    sendWS({ type: 'clear_draft', req_id: nextReqId(), task_id: state.task.id });
+    updateComposerState();
+    elInput.focus();
+    showToast('✎ Draft loaded into composer');
   }
 
   function renderInputCard(force) {
@@ -2020,7 +2203,7 @@ button, input, textarea, select {
       el.type = 'button';
       el.className = 'sess-item';
       el.innerHTML =
-        '<div class="sess-top"><span class="sess-status"></span><span class="sess-name"></span><span class="pill"></span></div>' +
+        '<div class="sess-top"><span class="sess-status"></span><span class="sess-name"></span><span class="sess-draft" style="display:none" title="Has saved draft">✎</span><span class="pill"></span></div>' +
         '<div class="sess-meta"></div>' +
         '<div class="sess-snip" style="display:none"></div>';
       el.onclick = () => {
@@ -2069,6 +2252,9 @@ button, input, textarea, select {
 
     const nameEl = el.querySelector('.sess-name');
     if (nameEl.textContent !== (s.name || '')) nameEl.textContent = s.name || '';
+
+    const draftEl = el.querySelector('.sess-draft');
+    if (draftEl) draftEl.style.display = s.has_draft ? '' : 'none';
 
     const pillEl = el.querySelector('.pill');
     const h = s.harness || '';
@@ -2196,7 +2382,7 @@ button, input, textarea, select {
       state.selectedFolder,
       q,
       state.selectedTaskId,
-      list.map(s => [s.kind, s.task_id, s.native_id, s.name, s.state, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
+      list.map(s => [s.kind, s.task_id, s.native_id, s.name, s.state, s.harness, !!s.has_draft, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
     ]);
     if (sessSig === state.renderedSessionsSig) {
       return;
@@ -2211,7 +2397,7 @@ button, input, textarea, select {
       return;
     }
 
-    if (state.drawerView === 'folders' && !state.selectedFolder) {
+    if (state.drawerView === 'folders') {
       if (state.renderedDrawerMode !== 'folders') {
         listEl.innerHTML = '';
         state.renderedDrawerMode = 'folders';
@@ -2239,9 +2425,9 @@ button, input, textarea, select {
           det = document.createElement('details');
           det.className = 'folder-group';
           det.dataset.fcwd = f.cwd;
-          det.open = !state.closedFolders.has(f.cwd);
+          det.open = !!state.selectedFolder || !state.closedFolders.has(f.cwd);
           det.innerHTML =
-            '<summary><span>▸</span><span class="fg-name"></span><span class="fg-badges"></span><span class="folder-group-path"></span><span class="fg-count" style="color:var(--muted);font-size:11px"></span><button type="button" class="folder-group-new">＋</button></summary>' +
+            '<summary><span class="fg-chev">▸</span><span class="fg-name"></span><span class="fg-badges"></span><span class="folder-group-path"></span><span class="fg-count" style="color:var(--muted);font-size:11px"></span><button type="button" class="folder-group-new">＋</button></summary>' +
             '<div class="folder-group-body"></div>';
           det.ontoggle = () => {
             if (det.open) state.closedFolders.delete(det.dataset.fcwd);
@@ -2253,6 +2439,8 @@ button, input, textarea, select {
             ev.stopPropagation();
             openNewSheet(det.dataset.fcwd);
           };
+        } else if (state.selectedFolder && !det.open) {
+          det.open = true;
         }
         const fgName = det.querySelector('.fg-name');
         if (fgName.textContent !== f.name) fgName.textContent = f.name;
@@ -2290,8 +2478,15 @@ button, input, textarea, select {
   }
 
   function updateComposerState() {
-    const canSend = state.connected && state.hostOnline && !!state.task && elInput.value.trim().length > 0;
-    elSend.disabled = !canSend;
+    const hasText = elInput.value.trim().length > 0;
+    const onlineTask = state.connected && state.hostOnline && !!state.task;
+    const hasSavedDraft = !!(state.task && state.task.draft && state.task.draft.trim());
+    elSend.disabled = !(onlineTask && hasText);
+    if (elBtnDraft) {
+      elBtnDraft.disabled = !(onlineTask && (hasText || hasSavedDraft));
+      elBtnDraft.classList.toggle('ready', onlineTask && (hasText || hasSavedDraft));
+      elBtnDraft.title = hasText ? 'Save message as draft (without sending)' : (hasSavedDraft ? 'Load saved draft into composer' : 'Save as draft');
+    }
     const isRunning = state.task && state.task.state === 'running';
     elStop.style.display = isRunning ? 'inline-block' : 'none';
     elInput.placeholder = isRunning ? 'Queue follow-up message…' : (state.task ? `Message ${state.task.harness}…` : 'Select a session first…');
@@ -2305,6 +2500,9 @@ button, input, textarea, select {
     if (elDrawer.classList.contains('open')) {
       renderSessions();
     }
+    if (elNotes.classList.contains('open')) {
+      renderNotesSheet();
+    }
     updateComposerState();
   }
 
@@ -2313,7 +2511,113 @@ button, input, textarea, select {
     elControls.classList.remove('open');
     elNew.classList.remove('open');
     elConnect.classList.remove('open');
+    elNotes.classList.remove('open');
     elBackdrop.classList.remove('open');
+  }
+
+  function renderNotesSheet() {
+    const notes = state.parked.filter(p => p.kind === 'note');
+    const parks = state.parked.filter(p => p.kind !== 'note');
+    $('notesTabCount').textContent = notes.length ? `(${notes.length})` : '';
+    $('parkedTabCount').textContent = parks.length ? `(${parks.length})` : '';
+    $('notesTabSeg').querySelectorAll('.seg-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.tab === state.notesTab);
+    });
+    const isNote = state.notesTab === 'note';
+    $('noteQuickLabel').textContent = isNote ? 'Quick Note' : 'Quick Park Topic';
+    $('noteQuickInput').placeholder = isNote ? 'Jot down a note or idea…' : 'Topic or idea to revisit later…';
+    $('btnSaveNoteQuick').textContent = isNote ? 'Save Note' : 'Quick Park';
+    const curCwd = (state.task && state.task.cwd) || '';
+    const curFolder = (state.task && state.task.folder) || '';
+    $('noteFolderHint').textContent = curFolder ? `Linked to ${curFolder}` : 'General (no session selected)';
+
+    const rawList = isNote ? notes : parks;
+    const same = [];
+    const other = [];
+    for (const p of rawList) {
+      if (curCwd && p.cwd === curCwd) same.push(p);
+      else other.push(p);
+    }
+    const items = [...same, ...other];
+    const sig = JSON.stringify([state.notesTab, curCwd, items.map(p => [p.id, p.title, p.note, p.content, p.updated_at])]);
+    if (sig === state.renderedNotesSig) return;
+    state.renderedNotesSig = sig;
+
+    const listEl = $('notesList');
+    if (items.length === 0) {
+      listEl.innerHTML = `<div style="padding:18px;text-align:center;color:var(--muted);font-size:13px">${isNote ? 'No notes yet. Jot one down above!' : 'No parked discussions yet.'}</div>`;
+      return;
+    }
+    listEl.innerHTML = items.map(p => {
+      const glyph = p.kind === 'note' ? '✎' : '❖';
+      const isHere = !!(curCwd && p.cwd === curCwd);
+      const tagHtml = isHere
+        ? `<span class="note-tag here">${esc(p.folder || 'this folder')}</span>`
+        : (p.folder ? `<span class="note-tag">${esc(p.folder)}</span>` : '');
+      const bodyTxt = (p.kind === 'note' && p.note) ? p.note : (p.content || p.note || p.title || '');
+      return `<details class="note-card" data-nid="${esc(p.id)}">` +
+        `<summary>` +
+          `<div class="note-card-top"><span style="color:var(--accent)">${glyph}</span><span class="note-card-title">${esc(p.title)}</span></div>` +
+          `<div class="note-card-meta">${tagHtml}${p.source_harness ? `<span>${esc(p.source_harness)}</span>` : ''}<span>${esc(relTime(p.updated_at))}</span></div>` +
+        `</summary>` +
+        `<div class="note-card-body">` +
+          `<div class="note-card-text">${esc(bodyTxt)}</div>` +
+          `<div class="note-card-actions">` +
+            `<button class="queue-btn" type="button" data-note-copy="${esc(p.id)}">Copy to input</button>` +
+            (state.task ? `<button class="queue-btn primary" type="button" data-note-load="${esc(p.id)}">Load into chat</button>` : '') +
+            `<button class="queue-btn" type="button" style="color:var(--red)" data-note-del="${esc(p.id)}">Delete</button>` +
+          `</div>` +
+        `</div>` +
+      `</details>`;
+    }).join('');
+
+    listEl.querySelectorAll('[data-note-copy]').forEach(btn => {
+      btn.onclick = () => {
+        const item = state.parked.find(x => x.id === btn.dataset.noteCopy);
+        if (!item) return;
+        const txt = (item.kind === 'note' && item.note) ? item.note : (item.content || item.title || '');
+        const cur = elInput.value.trim();
+        elInput.value = cur ? (cur + '\n' + txt) : txt;
+        elInput.style.height = 'auto';
+        elInput.style.height = Math.min(140, elInput.scrollHeight) + 'px';
+        updateComposerState();
+        closeOverlays();
+        elInput.focus();
+        showToast('Copied into composer');
+      };
+    });
+    listEl.querySelectorAll('[data-note-load]').forEach(btn => {
+      btn.onclick = () => {
+        if (!state.task) return;
+        sendWS({ type: 'load_parked', req_id: nextReqId(), task_id: state.task.id, item_id: btn.dataset.noteLoad });
+        closeOverlays();
+      };
+    });
+    listEl.querySelectorAll('[data-note-del]').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.dataset.noteDel;
+        const item = state.parked.find(x => x.id === id);
+        if (!confirm(`Delete "${item ? item.title : 'item'}"?`)) return;
+        sendWS({ type: 'delete_parked', req_id: nextReqId(), item_id: id });
+      };
+    });
+  }
+
+  function openNotesSheet(preferredTab) {
+    closeOverlays();
+    if (preferredTab === 'note' || preferredTab === 'park') {
+      state.notesTab = preferredTab;
+    } else {
+      const hasNotes = state.parked.some(p => p.kind === 'note');
+      const hasParks = state.parked.some(p => p.kind !== 'note');
+      if (!hasNotes && hasParks) state.notesTab = 'park';
+      else state.notesTab = 'note';
+    }
+    state.renderedNotesSig = '';
+    $('noteQuickInput').value = '';
+    renderNotesSheet();
+    elNotes.classList.add('open');
+    elBackdrop.classList.add('open');
   }
 
   function renderSavedHosts() {
@@ -2419,6 +2723,39 @@ button, input, textarea, select {
   function sendPrompt() {
     const text = elInput.value.trim();
     if (!text || !state.task) return;
+    // Support /draft, /note, and /park slash shortcuts on mobile too.
+    const slashM = text.match(/^\/(draft|note|park)(?:\s+([\s\S]*))?$/i);
+    if (slashM) {
+      const cmd = slashM[1].toLowerCase();
+      const arg = (slashM[2] || '').trim();
+      elInput.value = '';
+      elInput.style.height = 'auto';
+      updateComposerState();
+      if (cmd === 'draft') {
+        if (!arg) {
+          if (state.task.draft && state.task.draft.trim()) loadDraftIntoComposer();
+          else showToast('No saved draft — type text & tap ✎');
+        } else if (arg.toLowerCase() === 'send') {
+          sendWS({ type: 'send_draft', req_id: nextReqId(), task_id: state.task.id });
+          scrollTimelineToBottom(true);
+        } else if (arg.toLowerCase() === 'clear') {
+          sendWS({ type: 'clear_draft', req_id: nextReqId(), task_id: state.task.id });
+        } else {
+          sendWS({ type: 'save_draft', req_id: nextReqId(), task_id: state.task.id, text: arg, append: true });
+        }
+        return;
+      }
+      if (cmd === 'note') {
+        if (!arg) openNotesSheet('note');
+        else sendWS({ type: 'save_note', req_id: nextReqId(), task_id: state.task.id, text: arg });
+        return;
+      }
+      if (cmd === 'park') {
+        if (!arg) openNotesSheet('park');
+        else sendWS({ type: 'quick_park', req_id: nextReqId(), task_id: state.task.id, text: arg });
+        return;
+      }
+    }
     if (!sendWS({ type: 'send_prompt', req_id: nextReqId(), task_id: state.task.id, text })) {
       showToast('Not connected');
       return;
@@ -2445,6 +2782,30 @@ button, input, textarea, select {
   $('btnControls').onclick = openControls;
   $('btnCloseControls').onclick = closeOverlays;
   $('btnNewTop').onclick = () => openNewSheet();
+  $('btnNotesTop').onclick = () => openNotesSheet();
+  $('btnDrawerNotes').onclick = () => openNotesSheet();
+  $('btnCloseNotes').onclick = closeOverlays;
+  $('notesTabSeg').querySelectorAll('.seg-btn').forEach(b => {
+    b.onclick = () => {
+      state.notesTab = b.dataset.tab || 'note';
+      state.renderedNotesSig = '';
+      renderNotesSheet();
+    };
+  });
+  $('btnSaveNoteQuick').onclick = () => {
+    const txt = ($('noteQuickInput').value || '').trim();
+    if (!txt) {
+      showToast('Type something first');
+      $('noteQuickInput').focus();
+      return;
+    }
+    const type = state.notesTab === 'note' ? 'save_note' : 'quick_park';
+    if (!sendWS({ type, req_id: nextReqId(), task_id: state.task ? state.task.id : '', text: txt })) {
+      showToast('Not connected');
+      return;
+    }
+    $('noteQuickInput').value = '';
+  };
   $('btnNewDrawer').onclick = () => openNewSheet();
   $('btnCancelNew').onclick = closeOverlays;
   $('btnSwitchHost').onclick = openConnectSheet;
@@ -2487,9 +2848,15 @@ button, input, textarea, select {
   $('sessFilter').oninput = renderSessions;
   $('drawerViewToggle').querySelectorAll('button').forEach(btn => {
     btn.onclick = () => {
-      state.drawerView = btn.dataset.mode || 'list';
+      const mode = btn.dataset.mode || 'list';
+      state.drawerView = mode;
+      if (mode === 'folders') {
+        state.selectedFolder = '';
+      }
       $('drawerViewToggle').querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+      state.renderedSessionsSig = '';
       renderSessions();
+      $('sessList').scrollTop = 0;
     };
   });
 
@@ -2510,6 +2877,23 @@ button, input, textarea, select {
     }
   });
   elSend.onclick = sendPrompt;
+  if (elBtnDraft) {
+    elBtnDraft.onclick = () => {
+      if (!state.task) return;
+      const text = elInput.value.trim();
+      if (!text) {
+        loadDraftIntoComposer();
+        return;
+      }
+      if (!sendWS({ type: 'save_draft', req_id: nextReqId(), task_id: state.task.id, text, append: true })) {
+        showToast('Not connected');
+        return;
+      }
+      elInput.value = '';
+      elInput.style.height = 'auto';
+      updateComposerState();
+    };
+  }
   elStop.onclick = () => {
     if (!state.task) return;
     sendWS({ type: 'cancel_turn', req_id: nextReqId(), task_id: state.task.id });

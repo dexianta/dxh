@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -695,4 +696,157 @@ func TestSessionPreviewExtraction(t *testing.T) {
 	if role != "user" || msg != "refactor auth middleware" {
 		t.Fatalf("unexpected discovered fallback preview: role=%q msg=%q", role, msg)
 	}
+}
+
+func TestRemoteDraftAndNotesEndToEnd(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+	mgr.SetParkedDir(filepath.Join(t.TempDir(), "parked"))
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return newMockAdapter(h), nil
+	})
+
+	cwd := t.TempDir()
+	task, err := mgr.CreateTask("draft-note-test", core.HarnessAgy, cwd)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+
+	srv := NewServer(ServerConfig{})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	agent, err := StartAgent(mgr, AgentConfig{
+		ServerURL:     ts.URL,
+		DefaultTaskID: task.ID,
+		DefaultCwd:    cwd,
+	})
+	if err != nil {
+		t.Fatalf("start agent: %v", err)
+	}
+	defer agent.Stop()
+
+	deadline := time.Now().Add(5 * time.Second)
+	var shareURL string
+	for time.Now().Before(deadline) {
+		if st := agent.Status(); st.Connected && st.ShareURL != "" {
+			shareURL = st.ShareURL
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if shareURL == "" {
+		t.Fatalf("agent did not register")
+	}
+	tunnelID, secret := parseShareURL(t, shareURL)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/client?tunnel=" + tunnelID
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial client: %v", err)
+	}
+	defer conn.CloseNow()
+
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
+		t.Fatalf("write auth: %v", err)
+	}
+	_ = waitForClientType(t, conn, "auth_ok", nil)
+	_ = waitForClientType(t, conn, "state_sync", nil)
+
+	// 1. Save draft and verify Task.Draft + SessionSummary.HasDraft sync back.
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{
+		Type:   "save_draft",
+		ReqID:  "d1",
+		TaskID: task.ID,
+		Text:   "first line of draft",
+		Append: true,
+	}); err != nil {
+		t.Fatalf("save_draft: %v", err)
+	}
+	upd := waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+		return e.Task != nil && e.Task.Draft == "first line of draft"
+	})
+	hasDraftFlag := false
+	for _, s := range upd.Sessions {
+		if s.TaskID == task.ID && s.HasDraft {
+			hasDraftFlag = true
+		}
+	}
+	if !hasDraftFlag {
+		t.Fatalf("expected SessionSummary.HasDraft=true after save_draft")
+	}
+
+	// 2. Append to draft, then clear draft.
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{
+		Type:   "save_draft",
+		ReqID:  "d2",
+		TaskID: task.ID,
+		Text:   "second line",
+		Append: true,
+	}); err != nil {
+		t.Fatalf("append_draft: %v", err)
+	}
+	_ = waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+		return e.Task != nil && e.Task.Draft == "first line of draft\nsecond line"
+	})
+
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{
+		Type:   "clear_draft",
+		ReqID:  "d3",
+		TaskID: task.ID,
+	}); err != nil {
+		t.Fatalf("clear_draft: %v", err)
+	}
+	_ = waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+		return e.Task != nil && e.Task.Draft == ""
+	})
+
+	// 3. Save a note and a quick parked topic, verify Parked syncs.
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{
+		Type:   "save_note",
+		ReqID:  "n1",
+		TaskID: task.ID,
+		Text:   "Remember to check mobile drawer toggle",
+	}); err != nil {
+		t.Fatalf("save_note: %v", err)
+	}
+	noteUpd := waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+		return len(e.Parked) == 1 && e.Parked[0].Kind == "note"
+	})
+	noteID := noteUpd.Parked[0].ID
+
+	// 4. Load note into chat and delete it.
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{
+		Type:   "load_parked",
+		ReqID:  "n2",
+		TaskID: task.ID,
+		ItemID: noteID,
+	}); err != nil {
+		t.Fatalf("load_parked: %v", err)
+	}
+	_ = waitForClientType(t, conn, "action_result", func(e ClientEnvelope) bool {
+		return e.ReqID == "n2" && e.OK
+	})
+
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{
+		Type:   "delete_parked",
+		ReqID:  "n3",
+		ItemID: noteID,
+	}); err != nil {
+		t.Fatalf("delete_parked: %v", err)
+	}
+	_ = waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+		return len(e.Parked) == 0
+	})
 }
