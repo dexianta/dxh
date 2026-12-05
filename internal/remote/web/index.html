@@ -352,6 +352,30 @@ button, input, textarea, select {
   border-top: 1px solid var(--border); background: var(--surface);
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
 }
+.queue-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+}
+.queue-items {
+  display: flex; flex-direction: column; gap: 2px; width: 100%;
+  font-size: 12.5px; color: var(--text);
+}
+.queue-row {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.queue-actions {
+  display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+}
+.queue-btn {
+  padding: 4px 10px; border-radius: 99px; font-size: 12px; font-weight: 650;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+  cursor: pointer; transition: transform 120ms var(--ease-out), opacity 120ms ease;
+}
+.queue-btn:active { transform: scale(0.95); }
+.queue-btn.primary {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface-2));
+  color: var(--accent);
+}
 .input-card {
   flex-shrink: 0;
   border-top: 2px solid var(--amber);
@@ -1678,9 +1702,36 @@ button, input, textarea, select {
     }
 
     if (t && Array.isArray(t.queued_prompts) && t.queued_prompts.length > 0) {
-      elQueue.innerHTML = `<strong style="color:var(--amber)">Queued (${t.queued_prompts.length}):</strong> <span>${esc(t.queued_prompts[0])}</span>`;
+      const qSig = JSON.stringify([t.id, t.queued_prompts]);
+      if (elQueue.dataset.qsig !== qSig) {
+        elQueue.dataset.qsig = qSig;
+        const rows = t.queued_prompts.map((q, idx) => {
+          const num = t.queued_prompts.length > 1 ? `<span style="color:var(--dim)">${idx + 1}.</span> ` : '';
+          return `<div class="queue-row">${num}${esc(q)}</div>`;
+        }).join('');
+        elQueue.innerHTML =
+          `<div class="queue-head">` +
+            `<strong style="color:var(--amber)">Queued (${t.queued_prompts.length})</strong>` +
+            `<div class="queue-actions">` +
+              `<button class="queue-btn primary" id="btnSendQueuedNow" type="button">Send now</button>` +
+              `<button class="queue-btn" id="btnCancelQueued" type="button" title="Remove last queued">✕</button>` +
+            `</div>` +
+          `</div>` +
+          `<div class="queue-items">${rows}</div>`;
+        const btnNow = $('btnSendQueuedNow');
+        if (btnNow) btnNow.onclick = () => {
+          if (!state.task) return;
+          sendWS({ type: 'send_queued_now', req_id: nextReqId(), task_id: state.task.id });
+        };
+        const btnCancel = $('btnCancelQueued');
+        if (btnCancel) btnCancel.onclick = () => {
+          if (!state.task) return;
+          sendWS({ type: 'cancel_queued', req_id: nextReqId(), task_id: state.task.id });
+        };
+      }
       elQueue.style.display = 'flex';
     } else {
+      elQueue.dataset.qsig = '';
       elQueue.style.display = 'none';
     }
   }

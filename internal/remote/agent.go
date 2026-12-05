@@ -672,6 +672,30 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 		}
 		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Cancelled")
 
+	case "send_queued_now":
+		tid := strings.TrimSpace(msg.TaskID)
+		if tid == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, "task_id is required", tid, "")
+			return
+		}
+		if err := a.mgr.SendQueuedNow(tid); err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Sending queued message now…")
+
+	case "cancel_queued":
+		tid := strings.TrimSpace(msg.TaskID)
+		if tid == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, "task_id is required", tid, "")
+			return
+		}
+		if _, _, ok := a.mgr.PopQueuedPrompt(tid); !ok {
+			a.sendActionResult(clientID, msg.ReqID, false, "no queued message to cancel", tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Removed queued message")
+
 	case "create_task":
 		h := core.HarnessAgy
 		if rawH := strings.TrimSpace(string(msg.Harness)); rawH != "" {
