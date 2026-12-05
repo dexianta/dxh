@@ -33,6 +33,8 @@
   --codex: #7ee787;
   --claude: #f4976c;
   --radius: 12px;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
 }
@@ -72,11 +74,21 @@ button, input, textarea, select {
   padding-top: env(safe-area-inset-top);
 }
 .topbar {
+  position: relative; overflow: hidden;
   display: flex; align-items: center; gap: 8px;
   padding: 10px 12px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0; min-height: 54px;
+}
+.topbar.working::after {
+  content: "";
+  position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+  background: linear-gradient(90deg, transparent 0%, var(--accent) 50%, transparent 100%);
+  width: 45%;
+  will-change: transform;
+  animation: topbar-glide 1.5s var(--ease-out) infinite;
+  pointer-events: none;
 }
 .icon-btn {
   position: relative;
@@ -85,8 +97,9 @@ button, input, textarea, select {
   border-radius: 10px; border: 1px solid var(--border);
   background: var(--surface-2); color: var(--text);
   cursor: pointer; font-size: 16px;
+  transition: transform 120ms var(--ease-out), opacity 120ms ease;
 }
-.icon-btn:active { opacity: 0.75; }
+.icon-btn:active { transform: scale(0.95); opacity: 0.85; }
 .badge-dot {
   position: absolute; top: -4px; right: -4px;
   min-width: 18px; height: 18px; padding: 0 4px;
@@ -157,12 +170,24 @@ button, input, textarea, select {
 }
 .empty-state h2 { color: var(--bright); font-size: 18px; margin: 0 0 8px; }
 .turn {
+  position: relative;
   border-left: 2px solid var(--border);
   padding-left: 12px;
   display: flex; flex-direction: column; gap: 8px;
 }
 .turn.active {
-  border-left-color: var(--accent);
+  border-left-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.turn.active.running {
+  overflow: hidden;
+}
+.turn.active.running::before {
+  content: "";
+  position: absolute; left: -2px; top: 0; width: 2px; height: 42%;
+  background: linear-gradient(180deg, transparent 0%, var(--accent) 50%, transparent 100%);
+  will-change: transform;
+  animation: rail-sweep 1.9s ease-in-out infinite;
+  pointer-events: none;
 }
 .msg-head {
   display: flex; align-items: center; gap: 8px;
@@ -226,10 +251,64 @@ button, input, textarea, select {
 }
 .tool-group summary::-webkit-details-marker,
 .think-box summary::-webkit-details-marker { display: none; }
-.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.dot { position: relative; display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .dot.ok { background: var(--green); }
-.dot.run { background: var(--accent); animation: pulse 1.2s infinite; }
+.dot.run { background: var(--accent); }
+.dot.run::after {
+  content: "";
+  position: absolute; inset: 0; border-radius: 50%;
+  background: var(--accent);
+  will-change: transform, opacity;
+  animation: live-ring 1.35s var(--ease-out) infinite;
+}
 .dot.err { background: var(--red); }
+.live-dot {
+  position: relative; display: inline-block; width: 7px; height: 7px;
+  border-radius: 50%; background: var(--accent); flex-shrink: 0;
+}
+.live-dot::after {
+  content: "";
+  position: absolute; inset: 0; border-radius: 50%;
+  background: currentColor;
+  color: var(--accent);
+  will-change: transform, opacity;
+  animation: live-ring 1.4s var(--ease-out) infinite;
+}
+.live-dot.amber { background: var(--amber); }
+.live-dot.amber::after { color: var(--amber); }
+.tool-running {
+  background: linear-gradient(90deg, var(--muted) 0%, var(--bright) 48%, var(--muted) 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  color: transparent;
+  animation: text-shimmer 1.8s linear infinite;
+}
+.spinner {
+  display: inline-block; width: 13px; height: 13px; flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  border-top-color: var(--accent);
+  will-change: transform;
+  animation: spin 0.72s linear infinite;
+}
+.shimmer-text {
+  background: linear-gradient(90deg, var(--accent) 0%, var(--bright) 48%, var(--accent) 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  color: transparent;
+  font-weight: 550;
+  animation: text-shimmer 2.1s linear infinite;
+}
+.work-elapsed {
+  font-family: var(--mono); font-size: 12px; color: var(--muted);
+  font-variant-numeric: tabular-nums; flex-shrink: 0;
+}
+.stream-cursor {
+  display: inline-block; width: 7px; height: 15px; margin-left: 3px;
+  vertical-align: -2px; border-radius: 2px;
+  background: var(--accent);
+  animation: cursor-blink 0.9s steps(2, start) infinite;
+}
 .tool-list {
   margin: 4px 0 0 14px; padding-left: 10px;
   border-left: 1px solid var(--border);
@@ -251,7 +330,12 @@ button, input, textarea, select {
 }
 .working-line {
   display: flex; align-items: center; gap: 8px;
-  font-size: 13px; color: var(--accent); padding: 4px 0;
+  font-size: 13px; color: var(--accent); padding: 6px 0 2px;
+}
+.working-line .work-detail {
+  color: var(--muted); font-size: 12.5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  min-width: 0;
 }
 .steps-strip, .dock-strip {
   max-width: 820px; width: 100%; margin: 0 auto;
@@ -265,6 +349,7 @@ button, input, textarea, select {
   background: var(--surface);
   padding: 12px 14px;
   max-height: 46dvh; overflow-y: auto;
+  animation: card-rise 180ms var(--ease-out);
 }
 .input-card-inner {
   max-width: 820px; margin: 0 auto;
@@ -287,7 +372,9 @@ button, input, textarea, select {
   border: 1px solid var(--border); background: var(--surface-2);
   color: var(--bright); font-weight: 600; font-size: 13.5px;
   cursor: pointer; text-align: left;
+  transition: transform 120ms var(--ease-out), opacity 120ms ease;
 }
+.opt-btn:active { transform: scale(0.97); }
 .opt-btn.primary { background: var(--accent); color: #0a1018; border-color: var(--accent); }
 .opt-btn.danger { border-color: color-mix(in srgb, var(--red) 60%, var(--border)); color: var(--red); }
 .opt-btn.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, var(--surface-2)); }
@@ -319,26 +406,31 @@ button, input, textarea, select {
   height: 40px; padding: 0 16px; border-radius: 12px; border: none;
   background: var(--accent); color: #0a1018; font-weight: 700;
   cursor: pointer; flex-shrink: 0;
+  transition: transform 120ms var(--ease-out), opacity 140ms ease;
 }
+.send-btn:active:not(:disabled) { transform: scale(0.96); }
 .send-btn:disabled { opacity: 0.4; cursor: default; }
 .stop-btn {
   height: 40px; padding: 0 12px; border-radius: 12px;
   border: 1px solid color-mix(in srgb, var(--red) 55%, var(--border));
   background: color-mix(in srgb, var(--red) 15%, var(--surface-2));
   color: var(--red); font-weight: 700; cursor: pointer; flex-shrink: 0;
+  transition: transform 120ms var(--ease-out), opacity 120ms ease;
 }
+.stop-btn:active { transform: scale(0.96); }
 /* Slide-over drawer & modals */
 .backdrop {
   position: fixed; inset: 0; background: rgba(0,0,0,0.55);
-  z-index: 40; display: none;
+  z-index: 40; opacity: 0; pointer-events: none;
+  transition: opacity 220ms var(--ease-out);
 }
-.backdrop.open { display: block; }
+.backdrop.open { opacity: 1; pointer-events: auto; }
 .drawer {
   position: fixed; top: 0; left: 0; bottom: 0;
   width: min(88vw, 360px);
   background: var(--surface); border-right: 1px solid var(--border);
   z-index: 50; transform: translateX(-100%);
-  transition: transform 0.2s ease;
+  transition: transform 260ms var(--ease-drawer);
   display: flex; flex-direction: column;
   padding-top: env(safe-area-inset-top);
   padding-bottom: env(safe-area-inset-bottom);
@@ -494,7 +586,7 @@ button, input, textarea, select {
   background: var(--surface); border-top: 1px solid var(--border);
   border-radius: 16px 16px 0 0;
   padding: 16px 16px calc(18px + env(safe-area-inset-bottom));
-  z-index: 60; transition: transform 0.2s ease;
+  z-index: 60; transition: transform 260ms var(--ease-drawer);
   display: flex; flex-direction: column; gap: 14px;
 }
 .sheet.open { transform: translate(-50%, 0); }
@@ -513,15 +605,57 @@ button, input, textarea, select {
 }
 .seg-btn.active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--surface-2)); }
 .toast {
-  position: fixed; left: 50%; bottom: 78px; transform: translateX(-50%);
+  position: fixed; left: 50%; bottom: 78px; transform: translate(-50%, 8px);
   background: var(--surface-2); color: var(--bright);
   border: 1px solid var(--border); border-radius: 99px;
   padding: 7px 14px; font-size: 13px; z-index: 70;
   box-shadow: 0 6px 20px rgba(0,0,0,0.35);
-  display: none;
+  opacity: 0; pointer-events: none;
+  transition: transform 180ms var(--ease-out), opacity 180ms var(--ease-out);
 }
-.toast.show { display: block; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes live-ring {
+  0% { transform: scale(1); opacity: 0.7; }
+  100% { transform: scale(2.35); opacity: 0; }
+}
+@keyframes text-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+@keyframes topbar-glide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
+@keyframes rail-sweep {
+  0% { transform: translateY(-100%); opacity: 0; }
+  20% { opacity: 1; }
+  80% { opacity: 1; }
+  100% { transform: translateY(250%); opacity: 0; }
+}
+@keyframes cursor-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.15; }
+}
+@keyframes card-rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .topbar.working::after, .turn.active.running::before,
+  .dot.run::after, .live-dot::after, .spinner,
+  .shimmer-text, .tool-running, .stream-cursor, .input-card {
+    animation: none !important;
+  }
+  .shimmer-text, .tool-running {
+    background: none; -webkit-background-clip: initial; background-clip: initial;
+    color: var(--accent);
+  }
+  .drawer, .sheet, .backdrop, .toast, .icon-btn, .opt-btn, .send-btn, .stop-btn {
+    transition: none !important;
+  }
+}
 </style>
 </head>
 <body>
@@ -1181,7 +1315,7 @@ button, input, textarea, select {
       return;
     }
 
-    const sig = JSON.stringify([t.id, t.state, t.last_activity, t.timeline]);
+    const sig = JSON.stringify([t.id, t.state, t.running_since, t.last_activity, t.subagents, t.bg_tasks, t.timeline]);
     if (sig === state.renderedSignature) {
       return;
     }
@@ -1234,7 +1368,7 @@ button, input, textarea, select {
             return `<div>${st} <strong>${esc(tl.name || 'tool')}</strong> ${esc(tl.info || '')}</div>`;
           }).join('');
           const openAttr = state.openDetails.has(dk) ? ' open' : '';
-          parts.push(`<details class="tool-group" data-dk="${esc(dk)}"${openAttr}><summary><span class="dot ${dotCls}"></span><span>${esc(label)}</span></summary><div class="tool-list">${rows}</div></details>`);
+          parts.push(`<details class="tool-group" data-dk="${esc(dk)}"${openAttr}><summary><span class="dot ${dotCls}"></span><span class="${anyRun ? 'tool-running' : ''}">${esc(label)}</span></summary><div class="tool-list">${rows}</div></details>`);
         } else if (it.kind === 'thinking') {
           const dk = `${t.id}:t${ti}:th${i}`;
           const openAttr = state.openDetails.has(dk) ? ' open' : '';
@@ -1242,8 +1376,9 @@ button, input, textarea, select {
           parts.push(`<details class="think-box" data-dk="${esc(dk)}"${openAttr}><summary><span>○ Thought${preview ? ' · ' + esc(preview) : ''}</span></summary><div class="think-body">${esc(it.text || '')}</div></details>`);
         } else if (it.kind === 'assistant') {
           const h = it.harness || t.harness || 'assistant';
+          const isStreamingItem = isLast && t.state === 'running' && i === items.length - 1;
           parts.push(`<div class="msg-head"><span class="who ${esc(h)}">${esc(h)}</span><span>${esc(relTime(it.timestamp))}</span></div>`);
-          parts.push(`<div class="prose">${renderMarkdown(it.text || '')}</div>`);
+          parts.push(`<div class="prose">${renderMarkdown(it.text || '')}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`);
         } else if (it.kind === 'error') {
           parts.push(`<div class="err-note">✕ ${esc(it.text || '')}</div>`);
         } else if (it.kind === 'system') {
@@ -1251,11 +1386,17 @@ button, input, textarea, select {
         }
       }
 
-      if (isLast && t.state === 'running') {
-        const extra = t.last_activity ? ' · ' + t.last_activity : '';
-        parts.push(`<div class="working-line"><span>✦</span><span>${esc(t.harness)} is working${esc(extra)}</span></div>`);
+      const activeSubOrBg = (Array.isArray(t.subagents) && t.subagents.some(s => s.status === 'running' || s.status === 'in_progress'))
+        || (Array.isArray(t.bg_tasks) && t.bg_tasks.length > 0);
+      const turnRunning = isLast && (t.state === 'running' || activeSubOrBg);
+      if (turnRunning) {
+        const sinceIso = t.running_since || '';
+        const elapsedTxt = formatElapsedSince(sinceIso);
+        const detail = t.last_activity ? `<span class="work-detail">· ${esc(t.last_activity)}</span>` : '';
+        const verb = t.state === 'running' ? `${t.harness} is working…` : 'background work running…';
+        parts.push(`<div class="working-line"><span class="spinner" aria-hidden="true"></span><span class="shimmer-text">${esc(verb)}</span>${sinceIso ? `<span class="work-elapsed" data-since="${esc(sinceIso)}">${esc(elapsedTxt)}</span>` : ''}${detail}</div>`);
       }
-      return `<div class="turn${isLast && isWorking ? ' active' : ''}">${parts.join('')}</div>`;
+      return `<div class="turn${isLast && (isWorking || turnRunning) ? ' active' : ''}${turnRunning ? ' running' : ''}">${parts.join('')}</div>`;
     }).join('');
 
     elTimelineInner.innerHTML = html;
@@ -1276,8 +1417,28 @@ button, input, textarea, select {
     }
   }
 
+  function formatElapsedSince(iso) {
+    if (!iso) return '';
+    const t0 = new Date(iso).getTime();
+    if (isNaN(t0)) return '';
+    const sec = Math.max(0, Math.floor((Date.now() - t0) / 1000));
+    if (sec < 60) return sec + 's';
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return m + 'm' + (s < 10 ? '0' : '') + s + 's';
+  }
+
+  function tickLiveElapsed() {
+    document.querySelectorAll('.work-elapsed[data-since]').forEach(el => {
+      const txt = formatElapsedSince(el.dataset.since);
+      if (txt && el.textContent !== txt) el.textContent = txt;
+    });
+  }
+  setInterval(tickLiveElapsed, 1000);
+
   function renderHeader() {
     const t = state.task;
+    const topbar = document.querySelector('.topbar');
     const attnCount = state.sessions.filter(s => s.state === 'needs_input' || s.needs_input).length;
     const badge = $('attnBadge');
     if (attnCount > 0) {
@@ -1288,6 +1449,7 @@ button, input, textarea, select {
     }
 
     if (!t) {
+      if (topbar) topbar.classList.remove('working');
       if (!tunnelId || !secret) {
         $('sessTitle').textContent = 'dxh remote';
         $('sessSub').textContent = 'Paste a /remote-control link to connect';
@@ -1300,6 +1462,10 @@ button, input, textarea, select {
       return;
     }
 
+    const hasBgWork = (Array.isArray(t.subagents) && t.subagents.some(s => s.status === 'running' || s.status === 'in_progress'))
+      || (Array.isArray(t.bg_tasks) && t.bg_tasks.length > 0);
+    if (topbar) topbar.classList.toggle('working', t.state === 'running' || hasBgWork);
+
     $('sessTitle').textContent = t.name;
     const hPill = $('sessHarness');
     hPill.textContent = t.harness;
@@ -1307,8 +1473,15 @@ button, input, textarea, select {
     hPill.style.display = 'inline-flex';
 
     const sPill = $('sessState');
-    const stateLabel = t.state === 'needs_input' ? '▲ input' : (t.state === 'running' ? '✦ running' : (t.state === 'error' ? '✕ error' : '○ idle'));
-    sPill.textContent = stateLabel;
+    if (t.state === 'running') {
+      sPill.innerHTML = '<span class="live-dot" aria-hidden="true"></span><span>running</span>';
+    } else if (t.state === 'needs_input') {
+      sPill.innerHTML = '<span class="live-dot amber" aria-hidden="true"></span><span>input</span>';
+    } else if (t.state === 'error') {
+      sPill.textContent = '✕ error';
+    } else {
+      sPill.textContent = '○ idle';
+    }
     sPill.className = 'pill ' + t.state;
     sPill.style.display = 'inline-flex';
 
@@ -1493,15 +1666,23 @@ button, input, textarea, select {
 
   function renderSessionButton(s, hideFolder) {
     const active = s.task_id && s.task_id === state.selectedTaskId;
-    const stDot = s.state === 'needs_input' ? '▲' : (s.state === 'running' ? '✦' : (s.state === 'error' ? '✕' : '○'));
-    const stColor = s.state === 'needs_input' ? 'var(--amber)' : (s.state === 'running' ? 'var(--accent)' : (s.state === 'error' ? 'var(--red)' : 'var(--dim)'));
+    let statusIcon;
+    if (s.state === 'running') {
+      statusIcon = '<span class="live-dot" aria-hidden="true"></span>';
+    } else if (s.state === 'needs_input') {
+      statusIcon = '<span class="live-dot amber" aria-hidden="true"></span>';
+    } else if (s.state === 'error') {
+      statusIcon = '<span style="color:var(--red);font-weight:700">✕</span>';
+    } else {
+      statusIcon = '<span style="color:var(--dim);font-weight:700">○</span>';
+    }
     const snip = s.attention_note || s.last_activity || s.summary || '';
     const meta = hideFolder
       ? `<span>${esc(relTime(s.updated_at))}</span>`
       : `<span>${esc(s.folder || s.cwd)}</span><span>·</span><span>${esc(relTime(s.updated_at))}</span>`;
     return `<button class="sess-item${active ? ' active' : ''}" data-kind="${esc(s.kind)}" data-tid="${esc(s.task_id || '')}" data-nid="${esc(s.native_id || '')}" data-h="${esc(s.harness)}" data-cwd="${esc(s.cwd)}" data-name="${esc(s.name)}">
       <div class="sess-top">
-        <span style="color:${stColor};font-weight:700">${stDot}</span>
+        ${statusIcon}
         <span class="sess-name">${esc(s.name)}</span>
         <span class="pill ${esc(s.harness)}">${esc(s.harness)}</span>
       </div>

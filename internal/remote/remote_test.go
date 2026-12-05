@@ -615,7 +615,7 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 	if swResp.Header.Get("Service-Worker-Allowed") != "/" {
 		t.Fatalf("expected Service-Worker-Allowed: /, got %q", swResp.Header.Get("Service-Worker-Allowed"))
 	}
-	if !strings.Contains(string(swBytes), "dxh-pwa-v1") {
+	if !strings.Contains(string(swBytes), "dxh-pwa-v") {
 		t.Fatalf("expected cache name in sw.js")
 	}
 
