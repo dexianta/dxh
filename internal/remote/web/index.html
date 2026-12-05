@@ -268,14 +268,17 @@ button, input, textarea, select {
 }
 .live-dot::after {
   content: "";
-  position: absolute; inset: 0; border-radius: 50%;
-  background: currentColor;
-  color: var(--accent);
+  position: absolute; inset: -1px; border-radius: 50%;
+  background: var(--accent);
   will-change: transform, opacity;
-  animation: live-ring 1.4s var(--ease-out) infinite;
+  animation: live-ring 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 .live-dot.amber { background: var(--amber); }
-.live-dot.amber::after { color: var(--amber); }
+.live-dot.amber::after { background: var(--amber); }
+.sess-status {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 14px; height: 14px; flex-shrink: 0;
+}
 .tool-running {
   background: linear-gradient(90deg, var(--muted) 0%, var(--bright) 48%, var(--muted) 100%);
   background-size: 220% 100%;
@@ -623,8 +626,9 @@ button, input, textarea, select {
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes live-ring {
-  0% { transform: scale(1); opacity: 0.7; }
-  100% { transform: scale(2.35); opacity: 0; }
+  0% { transform: scale(0.95); opacity: 0.65; }
+  75% { transform: scale(2.3); opacity: 0; }
+  100% { transform: scale(2.3); opacity: 0; }
 }
 @keyframes text-shimmer {
   0% { background-position: 100% 0; }
@@ -959,6 +963,8 @@ button, input, textarea, select {
     renderedTurnSigs: [],
     renderedInputKey: '',
     renderedSessionsSig: '',
+    renderedFolderTabsSig: '',
+    renderedDrawerMode: '',
     openDetails: new Set(),
   };
 
@@ -1081,6 +1087,8 @@ button, input, textarea, select {
     state.renderedTurnSigs = [];
     state.renderedInputKey = '';
     state.renderedSessionsSig = '';
+    state.renderedFolderTabsSig = '';
+    state.renderedDrawerMode = '';
     closeOverlays();
     renderAll();
     connect();
@@ -1811,31 +1819,105 @@ button, input, textarea, select {
     });
   }
 
-  function renderSessionButton(s, hideFolder) {
-    const active = s.task_id && s.task_id === state.selectedTaskId;
-    let statusIcon;
-    if (s.state === 'running') {
-      statusIcon = '<span class="live-dot" aria-hidden="true"></span>';
-    } else if (s.state === 'needs_input') {
-      statusIcon = '<span class="live-dot amber" aria-hidden="true"></span>';
-    } else if (s.state === 'error') {
-      statusIcon = '<span style="color:var(--red);font-weight:700">✕</span>';
-    } else {
-      statusIcon = '<span style="color:var(--dim);font-weight:700">○</span>';
+  function sessionItemKey(s) {
+    return `${s.kind || ''}:${s.task_id || ''}:${s.native_id || ''}`;
+  }
+
+  function syncSessionButton(el, s, hideFolder) {
+    if (!el) {
+      el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'sess-item';
+      el.innerHTML =
+        '<div class="sess-top"><span class="sess-status"></span><span class="sess-name"></span><span class="pill"></span></div>' +
+        '<div class="sess-meta"></div>' +
+        '<div class="sess-snip" style="display:none"></div>';
+      el.onclick = () => {
+        closeOverlays();
+        if (el.dataset.tid) {
+          state.selectedTaskId = el.dataset.tid;
+          sendWS({ type: 'select_task', task_id: el.dataset.tid });
+          renderSessions();
+        } else if (el.dataset.nid) {
+          showToast('Opening session…');
+          sendWS({
+            type: 'open_discovered',
+            req_id: nextReqId(),
+            harness: el.dataset.h,
+            native_id: el.dataset.nid,
+            cwd: el.dataset.cwd,
+            title: el.dataset.name,
+          });
+        }
+      };
     }
+
+    el.dataset.skey = sessionItemKey(s);
+    el.dataset.kind = s.kind || '';
+    el.dataset.tid = s.task_id || '';
+    el.dataset.nid = s.native_id || '';
+    el.dataset.h = s.harness || '';
+    el.dataset.cwd = s.cwd || '';
+    el.dataset.name = s.name || '';
+    el.classList.toggle('active', !!(s.task_id && s.task_id === state.selectedTaskId));
+
+    const stEl = el.querySelector('.sess-status');
+    const stKey = s.state || 'idle';
+    if (stEl.dataset.state !== stKey) {
+      stEl.dataset.state = stKey;
+      if (stKey === 'running') {
+        stEl.innerHTML = '<span class="live-dot" aria-hidden="true"></span>';
+      } else if (stKey === 'needs_input') {
+        stEl.innerHTML = '<span class="live-dot amber" aria-hidden="true"></span>';
+      } else if (stKey === 'error') {
+        stEl.innerHTML = '<span style="color:var(--red);font-weight:700">✕</span>';
+      } else {
+        stEl.innerHTML = '<span style="color:var(--dim);font-weight:700">○</span>';
+      }
+    }
+
+    const nameEl = el.querySelector('.sess-name');
+    if (nameEl.textContent !== (s.name || '')) nameEl.textContent = s.name || '';
+
+    const pillEl = el.querySelector('.pill');
+    const h = s.harness || '';
+    if (pillEl.textContent !== h) pillEl.textContent = h;
+    const pillCls = 'pill ' + h;
+    if (pillEl.className !== pillCls) pillEl.className = pillCls;
+
+    const metaEl = el.querySelector('.sess-meta');
+    const metaTxt = hideFolder
+      ? relTime(s.updated_at)
+      : `${s.folder || s.cwd || ''} · ${relTime(s.updated_at)}`;
+    if (metaEl.textContent !== metaTxt) metaEl.textContent = metaTxt;
+
+    const snipEl = el.querySelector('.sess-snip');
     const snip = s.attention_note || s.last_activity || s.summary || '';
-    const meta = hideFolder
-      ? `<span>${esc(relTime(s.updated_at))}</span>`
-      : `<span>${esc(s.folder || s.cwd)}</span><span>·</span><span>${esc(relTime(s.updated_at))}</span>`;
-    return `<button class="sess-item${active ? ' active' : ''}" data-kind="${esc(s.kind)}" data-tid="${esc(s.task_id || '')}" data-nid="${esc(s.native_id || '')}" data-h="${esc(s.harness)}" data-cwd="${esc(s.cwd)}" data-name="${esc(s.name)}">
-      <div class="sess-top">
-        ${statusIcon}
-        <span class="sess-name">${esc(s.name)}</span>
-        <span class="pill ${esc(s.harness)}">${esc(s.harness)}</span>
-      </div>
-      <div class="sess-meta">${meta}</div>
-      ${snip ? `<div class="sess-snip">${esc(snip)}</div>` : ''}
-    </button>`;
+    if (snip) {
+      if (snipEl.textContent !== snip) snipEl.textContent = snip;
+      snipEl.style.display = '';
+    } else {
+      snipEl.textContent = '';
+      snipEl.style.display = 'none';
+    }
+    return el;
+  }
+
+  function patchSessionList(container, items, hideFolder) {
+    const existing = new Map();
+    Array.from(container.children).forEach(ch => {
+      if (ch.dataset && ch.dataset.skey) existing.set(ch.dataset.skey, ch);
+    });
+    const wanted = new Set(items.map(sessionItemKey));
+    Array.from(container.children).forEach(ch => {
+      if (!ch.dataset || !wanted.has(ch.dataset.skey)) ch.remove();
+    });
+    items.forEach((s, idx) => {
+      const key = sessionItemKey(s);
+      const node = syncSessionButton(existing.get(key), s, hideFolder);
+      const cur = container.children[idx];
+      if (cur !== node) container.insertBefore(node, cur || null);
+    });
   }
 
   function renderFolderTabs() {
@@ -1845,6 +1927,9 @@ button, input, textarea, select {
       state.selectedFolder = '';
     }
     const allAttn = state.sessions.filter(s => s.state === 'needs_input' || s.needs_input).length;
+    const tabSig = JSON.stringify([state.selectedFolder, state.sessions.length, allAttn, folders.map(f => [f.cwd, f.name, f.count, f.attn, f.running])]);
+    if (tabSig === state.renderedFolderTabsSig) return;
+    state.renderedFolderTabsSig = tabSig;
     const pills = [
       `<button class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All${allAttn ? `<span style="color:var(--amber)">▲${allAttn}</span>` : ''}<span class="fc">${state.sessions.length}</span></button>`,
       ...folders.map(f => {
@@ -1877,19 +1962,26 @@ button, input, textarea, select {
       state.selectedFolder,
       q,
       state.selectedTaskId,
-      list.map(s => [s.task_id, s.native_id, s.name, s.state, s.harness, s.attention_note, s.last_activity, s.summary]),
+      list.map(s => [s.kind, s.task_id, s.native_id, s.name, s.state, s.harness, s.attention_note, s.last_activity, s.summary, s.updated_at]),
     ]);
     if (sessSig === state.renderedSessionsSig) {
       return;
     }
     state.renderedSessionsSig = sessSig;
     renderFolderTabs();
+
+    const listEl = $('sessList');
     if (list.length === 0) {
-      $('sessList').innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px">No matching sessions</div>`;
+      state.renderedDrawerMode = 'empty';
+      listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px">No matching sessions</div>`;
       return;
     }
 
     if (state.drawerView === 'folders' && !state.selectedFolder) {
+      if (state.renderedDrawerMode !== 'folders') {
+        listEl.innerHTML = '';
+        state.renderedDrawerMode = 'folders';
+      }
       const groups = new Map();
       for (const s of list) {
         const cwd = s.cwd || '';
@@ -1897,61 +1989,62 @@ button, input, textarea, select {
         groups.get(cwd).push(s);
       }
       const ordered = folderSummaryStats(list);
-      $('sessList').innerHTML = ordered.map(f => {
-        const items = groups.get(f.cwd) || [];
-        const isOpen = !state.closedFolders.has(f.cwd);
-        const badges = (f.attn ? `<span style="color:var(--amber)">▲${f.attn}</span>` : '')
-          + (f.running ? `<span style="color:var(--accent)">✦${f.running}</span>` : '');
-        return `<details class="folder-group" data-fcwd="${esc(f.cwd)}"${isOpen ? ' open' : ''}>
-          <summary>
-            <span>▸</span>
-            <span>${esc(f.name)}</span>
-            ${badges}
-            <span class="folder-group-path">${esc(f.cwd)}</span>
-            <span style="color:var(--muted);font-size:11px">${items.length}</span>
-            <button type="button" class="folder-group-new" data-new-cwd="${esc(f.cwd)}" title="New session in ${esc(f.name)}">＋</button>
-          </summary>
-          <div class="folder-group-body">${items.map(s => renderSessionButton(s, true)).join('')}</div>
-        </details>`;
-      }).join('');
-
-      $('sessList').querySelectorAll('details.folder-group').forEach(d => {
-        d.ontoggle = () => {
-          if (d.open) state.closedFolders.delete(d.dataset.fcwd);
-          else state.closedFolders.add(d.dataset.fcwd);
-        };
+      const existingGroups = new Map();
+      Array.from(listEl.children).forEach(ch => {
+        if (ch.dataset && typeof ch.dataset.fcwd === 'string') existingGroups.set(ch.dataset.fcwd, ch);
       });
-      $('sessList').querySelectorAll('.folder-group-new').forEach(btn => {
-        btn.onclick = ev => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          openNewSheet(btn.dataset.newCwd);
-        };
+      const wantedCwds = new Set(ordered.map(f => f.cwd));
+      Array.from(listEl.children).forEach(ch => {
+        if (!ch.dataset || !wantedCwds.has(ch.dataset.fcwd)) ch.remove();
+      });
+
+      ordered.forEach((f, idx) => {
+        const items = groups.get(f.cwd) || [];
+        let det = existingGroups.get(f.cwd);
+        if (!det) {
+          det = document.createElement('details');
+          det.className = 'folder-group';
+          det.dataset.fcwd = f.cwd;
+          det.open = !state.closedFolders.has(f.cwd);
+          det.innerHTML =
+            '<summary><span>▸</span><span class="fg-name"></span><span class="fg-badges"></span><span class="folder-group-path"></span><span class="fg-count" style="color:var(--muted);font-size:11px"></span><button type="button" class="folder-group-new">＋</button></summary>' +
+            '<div class="folder-group-body"></div>';
+          det.ontoggle = () => {
+            if (det.open) state.closedFolders.delete(det.dataset.fcwd);
+            else state.closedFolders.add(det.dataset.fcwd);
+          };
+          const newBtn = det.querySelector('.folder-group-new');
+          newBtn.onclick = ev => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            openNewSheet(det.dataset.fcwd);
+          };
+        }
+        const fgName = det.querySelector('.fg-name');
+        if (fgName.textContent !== f.name) fgName.textContent = f.name;
+        const fgPath = det.querySelector('.folder-group-path');
+        if (fgPath.textContent !== f.cwd) fgPath.textContent = f.cwd;
+        const fgCount = det.querySelector('.fg-count');
+        const cntTxt = String(items.length);
+        if (fgCount.textContent !== cntTxt) fgCount.textContent = cntTxt;
+        const fgBadges = det.querySelector('.fg-badges');
+        const badgeSig = `${f.attn}:${f.running}`;
+        if (fgBadges.dataset.bsig !== badgeSig) {
+          fgBadges.dataset.bsig = badgeSig;
+          fgBadges.innerHTML = (f.attn ? `<span style="color:var(--amber)">▲${f.attn}</span>` : '')
+            + (f.running ? `<span style="color:var(--accent)">✦${f.running}</span>` : '');
+        }
+        patchSessionList(det.querySelector('.folder-group-body'), items, true);
+        const cur = listEl.children[idx];
+        if (cur !== det) listEl.insertBefore(det, cur || null);
       });
     } else {
-      $('sessList').innerHTML = list.map(s => renderSessionButton(s, !!state.selectedFolder)).join('');
+      if (state.renderedDrawerMode !== 'list') {
+        listEl.innerHTML = '';
+        state.renderedDrawerMode = 'list';
+      }
+      patchSessionList(listEl, list, !!state.selectedFolder);
     }
-
-    $('sessList').querySelectorAll('.sess-item').forEach(btn => {
-      btn.onclick = () => {
-        closeOverlays();
-        if (btn.dataset.tid) {
-          state.selectedTaskId = btn.dataset.tid;
-          sendWS({ type: 'select_task', task_id: btn.dataset.tid });
-          renderSessions();
-        } else if (btn.dataset.nid) {
-          showToast('Opening session…');
-          sendWS({
-            type: 'open_discovered',
-            req_id: nextReqId(),
-            harness: btn.dataset.h,
-            native_id: btn.dataset.nid,
-            cwd: btn.dataset.cwd,
-            title: btn.dataset.name,
-          });
-        }
-      };
-    });
   }
 
   function populateFolderSelect() {
