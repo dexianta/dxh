@@ -17,7 +17,7 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 )
 
-//go:embed web/index.html
+//go:embed web/index.html web/manifest.webmanifest web/sw.js
 var webFS embed.FS
 
 const (
@@ -99,6 +99,14 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
+	s.mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
+	s.mux.HandleFunc("GET /sw.js", s.handleServiceWorker)
+	s.mux.HandleFunc("GET /apple-touch-icon.png", s.handleIconPNG(180, false))
+	s.mux.HandleFunc("GET /icons/icon.svg", s.handleIconSVG)
+	s.mux.HandleFunc("GET /icons/icon-180.png", s.handleIconPNG(180, false))
+	s.mux.HandleFunc("GET /icons/icon-192.png", s.handleIconPNG(192, false))
+	s.mux.HandleFunc("GET /icons/icon-512.png", s.handleIconPNG(512, false))
+	s.mux.HandleFunc("GET /icons/icon-maskable-512.png", s.handleIconPNG(512, true))
 	s.mux.HandleFunc("GET /", s.handleRoot)
 	s.mux.HandleFunc("GET /r/{tunnelID}", s.handleRemotePage)
 	s.mux.HandleFunc("GET /ws/host", s.handleHostWS)
@@ -195,17 +203,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-	fmt.Fprintf(w, `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>dxh remote relay</title>
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#14161a;color:#e6edf3;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:24px}main{max-width:460px;background:#1c2026;border:1px solid #2e3440;border-radius:14px;padding:24px}h1{margin:0 0 8px;font-size:18px;color:#d2a8ff}code{background:#282e37;padding:2px 6px;border-radius:6px;color:#79c0ff}p{margin:8px 0;color:#8b949e}</style>
-</head><body><main><h1>◈ dxh remote relay</h1>
-<p>This server relays live sessions between your local <code>dxh</code> TUI and your phone.</p>
-<p>Run <code>/remote-control</code> inside <code>dxh</code> to generate a private one-tap link.</p>
-</main></body></html>`)
+	s.handleRemotePage(w, r)
 }
 
 func (s *Server) handleRemotePage(w http.ResponseWriter, r *http.Request) {

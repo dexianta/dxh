@@ -3,6 +3,8 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -538,5 +540,119 @@ func TestRemoteHelpersAndValidation(t *testing.T) {
 	defer noWS.Close()
 	if _, err := ProbeServer(context.Background(), noWS.URL, ""); err == nil || !strings.Contains(err.Error(), "WebSocket upgrade failed") {
 		t.Fatalf("expected WebSocket upgrade failure error, got %v", err)
+	}
+}
+
+func TestServerPWAAssetsAndRoutes(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Both "/" and "/r/{tunnelID}" serve the installable PWA app shell.
+	for _, path := range []string{"/", "/r/demo-tunnel"} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status=%d, want 200", path, resp.StatusCode)
+		}
+		body := string(bodyBytes)
+		for _, want := range []string{
+			`rel="manifest" href="/manifest.webmanifest"`,
+			`rel="apple-touch-icon"`,
+			`navigator.serviceWorker.register('/sw.js')`,
+			`dxh_remote_hosts_v1`,
+			`connectSheet`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("GET %s missing %q", path, want)
+			}
+		}
+		if got := resp.Header.Get("X-Robots-Tag"); !strings.Contains(got, "noindex") {
+			t.Fatalf("GET %s missing noindex header, got %q", path, got)
+		}
+	}
+
+	// 2. Web App Manifest is valid standalone JSON.
+	mResp, err := http.Get(ts.URL + "/manifest.webmanifest")
+	if err != nil {
+		t.Fatalf("GET manifest: %v", err)
+	}
+	defer mResp.Body.Close()
+	if mResp.StatusCode != http.StatusOK || !strings.Contains(mResp.Header.Get("Content-Type"), "application/manifest+json") {
+		t.Fatalf("manifest status=%d ct=%q", mResp.StatusCode, mResp.Header.Get("Content-Type"))
+	}
+	var manifest struct {
+		ShortName string `json:"short_name"`
+		Display   string `json:"display"`
+		StartURL  string `json:"start_url"`
+		Icons     []struct {
+			Src   string `json:"src"`
+			Sizes string `json:"sizes"`
+		} `json:"icons"`
+	}
+	if err := json.NewDecoder(mResp.Body).Decode(&manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	if manifest.ShortName != "dxh" || manifest.Display != "standalone" || manifest.StartURL != "/" || len(manifest.Icons) < 3 {
+		t.Fatalf("unexpected manifest: %+v", manifest)
+	}
+
+	// 3. Service Worker serves JS with Service-Worker-Allowed: / and no-cache.
+	swResp, err := http.Get(ts.URL + "/sw.js")
+	if err != nil {
+		t.Fatalf("GET sw.js: %v", err)
+	}
+	swBytes, _ := io.ReadAll(swResp.Body)
+	swResp.Body.Close()
+	if swResp.StatusCode != http.StatusOK || !strings.Contains(swResp.Header.Get("Content-Type"), "javascript") {
+		t.Fatalf("sw.js status=%d ct=%q", swResp.StatusCode, swResp.Header.Get("Content-Type"))
+	}
+	if swResp.Header.Get("Service-Worker-Allowed") != "/" {
+		t.Fatalf("expected Service-Worker-Allowed: /, got %q", swResp.Header.Get("Service-Worker-Allowed"))
+	}
+	if !strings.Contains(string(swBytes), "dxh-pwa-v1") {
+		t.Fatalf("expected cache name in sw.js")
+	}
+
+	// 4. All PNG icon endpoints return valid PNGs with exact dimensions.
+	iconChecks := []struct {
+		path string
+		size int
+	}{
+		{"/apple-touch-icon.png", 180},
+		{"/icons/icon-180.png", 180},
+		{"/icons/icon-192.png", 192},
+		{"/icons/icon-512.png", 512},
+		{"/icons/icon-maskable-512.png", 512},
+	}
+	for _, tc := range iconChecks {
+		resp, err := http.Get(ts.URL + tc.path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		img, decErr := png.Decode(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || decErr != nil {
+			t.Fatalf("GET %s status=%d decodeErr=%v", tc.path, resp.StatusCode, decErr)
+		}
+		if img.Bounds().Dx() != tc.size || img.Bounds().Dy() != tc.size {
+			t.Fatalf("GET %s dims=%dx%d, want %dx%d", tc.path, img.Bounds().Dx(), img.Bounds().Dy(), tc.size, tc.size)
+		}
+	}
+
+	// 5. SVG favicon works cleanly.
+	svgResp, err := http.Get(ts.URL + "/icons/icon.svg")
+	if err != nil {
+		t.Fatalf("GET icon.svg: %v", err)
+	}
+	svgBytes, _ := io.ReadAll(svgResp.Body)
+	svgResp.Body.Close()
+	if svgResp.StatusCode != http.StatusOK || !strings.Contains(svgResp.Header.Get("Content-Type"), "image/svg+xml") || !strings.Contains(string(svgBytes), "<svg") {
+		t.Fatalf("unexpected icon.svg response: status=%d ct=%q", svgResp.StatusCode, svgResp.Header.Get("Content-Type"))
 	}
 }
