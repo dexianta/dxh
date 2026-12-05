@@ -169,8 +169,14 @@ type Model struct {
 
 	mode             viewMode
 	prevMode         viewMode // restored when closing ? shortcuts overlay
-	activeTaskID     string
-	scrollFromBottom int
+	activeTaskID        string
+	scrollFromBottom    int
+	scrollAnchorTaskID  string
+	scrollAnchorWidth   int
+	scrollAnchorTotal   int
+	scrollAnchorHash    uint64
+	scrollUnreadLines   int
+	scrollHasNewContent bool
 	showSidebar       bool
 	sidebarFocused    bool               // true when keyboard focus is on the unified top-right floating window
 	sidebarSection    sidebarSection
@@ -996,6 +1002,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						}
 					}
 				}
+			}
+			// Direct single-click on the scroll-up divider jumps back to the live bottom.
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.scrollFromBottom > 0 && msg.Y == m.chatComposerTopY {
+				m.scrollFromBottom = 0
+				m.scrollUnreadLines = 0
+				m.scrollHasNewContent = false
+				return m, nil
 			}
 			// Direct single-click on any Markdown link (file://, PNG screenshots, https://) opens it!
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
@@ -5960,7 +5973,33 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	} else {
 		proseLines = m.renderTimelineCached(snap, paneWidth, spin, m.currentNow())
 	}
+	totalLines := len(proseLines)
+	tlHash := hashTimelineItems(snap.Timeline)
+	if m.scrollAnchorTaskID == snap.Task.ID && m.scrollAnchorWidth == paneWidth {
+		if m.scrollFromBottom > 0 {
+			if totalLines > m.scrollAnchorTotal {
+				delta := totalLines - m.scrollAnchorTotal
+				m.scrollFromBottom += delta
+				m.scrollUnreadLines += delta
+				m.scrollHasNewContent = true
+			} else if tlHash != m.scrollAnchorHash {
+				m.scrollHasNewContent = true
+			}
+		}
+	} else {
+		m.scrollUnreadLines = 0
+		m.scrollHasNewContent = false
+	}
+	m.scrollAnchorTaskID = snap.Task.ID
+	m.scrollAnchorWidth = paneWidth
+	m.scrollAnchorTotal = totalLines
+	m.scrollAnchorHash = tlHash
+
 	visibleProse := sliceViewport(proseLines, viewportHeight, &m.scrollFromBottom)
+	if m.scrollFromBottom == 0 {
+		m.scrollUnreadLines = 0
+		m.scrollHasNewContent = false
+	}
 	composerTopRule := m.renderBottomDivider(paneWidth)
 	composerBottomRule := styleDivider.Render(strings.Repeat("─", paneWidth))
 
@@ -6455,15 +6494,26 @@ func (m *Model) renderBottomDivider(width int) string {
 	if m.scrollFromBottom <= 0 {
 		return styleDivider.Render(strings.Repeat("─", width))
 	}
-	label := fmt.Sprintf(" ↑ %d lines above · PgDn / End to follow ", m.scrollFromBottom)
+	var label string
+	labelStyle := styleMuted
+	if m.scrollHasNewContent {
+		if m.scrollUnreadLines > 0 {
+			label = fmt.Sprintf(" ↓ New content (+%d lines) · click / End to follow ", m.scrollUnreadLines)
+		} else {
+			label = " ↓ New content below · click / End to follow "
+		}
+		labelStyle = styleRunBadge.Bold(true)
+	} else {
+		label = fmt.Sprintf(" ↑ %d lines above · click / End to follow ", m.scrollFromBottom)
+	}
 	labelW := utf8.RuneCountInString(label)
 	if labelW+4 >= width {
-		return styleWarnBadge.Render(truncateDisplay(label, width))
+		return labelStyle.Render(truncateDisplay(label, width))
 	}
 	leftW := (width - labelW) / 2
 	rightW := width - labelW - leftW
 	return styleDivider.Render(strings.Repeat("─", leftW)) +
-		styleMuted.Render(label) +
+		labelStyle.Render(label) +
 		styleDivider.Render(strings.Repeat("─", rightW))
 }
 

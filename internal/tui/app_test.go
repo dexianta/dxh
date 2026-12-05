@@ -3600,3 +3600,81 @@ func TestChatFooterMergedHarnessModelEffort(t *testing.T) {
 		t.Fatalf("expected footer on second-to-last row, got %q", stripANSI(mainLines[len(mainLines)-2]))
 	}
 }
+
+func TestChatScrollUpPinsViewportAndShowsNewContentHint(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	m := NewModel(mgr)
+	m.width = 100
+	m.height = 22
+	m.mode = modeChat
+	m.showSidebar = false
+
+	var body strings.Builder
+	for i := 1; i <= 35; i++ {
+		fmt.Fprintf(&body, "Line %02d of initial assistant output.\n", i)
+	}
+	snap := manager.TaskSnapshot{
+		Task: core.Task{
+			ID:            "t-scroll-pin",
+			Name:          "scroll-pin",
+			Cwd:           "/Users/demo/code/dxh",
+			ActiveHarness: core.HarnessClaude,
+			State:         core.StateRunning,
+		},
+		Timeline: []manager.TimelineItem{
+			{Kind: "user", Harness: core.HarnessClaude, Text: "Explain how caching works"},
+			{Kind: "assistant", Harness: core.HarnessClaude, Text: body.String()},
+		},
+	}
+
+	// 1. Initial render at bottom, then scroll up 12 lines to read older output.
+	_ = m.renderChatMainPane(snap, 100, "✦")
+	m.scrollFromBottom = 12
+	beforeLines := m.renderChatMainPane(snap, 100, "✦")
+	visibleBefore := make([]string, 0, m.chatProseEndY-1)
+	for y := 2; y <= m.chatProseEndY; y++ {
+		visibleBefore = append(visibleBefore, stripANSI(beforeLines[y]))
+	}
+
+	// 2. Assistant streams 8 new lines while the user is scrolled up reading.
+	for i := 36; i <= 43; i++ {
+		fmt.Fprintf(&body, "Line %02d streamed while reading.\n", i)
+	}
+	snap.Timeline[1].Text = body.String()
+	afterLines := m.renderChatMainPane(snap, 100, "✦")
+	visibleAfter := make([]string, 0, m.chatProseEndY-1)
+	for y := 2; y <= m.chatProseEndY; y++ {
+		visibleAfter = append(visibleAfter, stripANSI(afterLines[y]))
+	}
+
+	// The exact visible lines must stay pinned without shifting!
+	if strings.Join(visibleBefore, "\n") != strings.Join(visibleAfter, "\n") {
+		t.Fatalf("expected viewport to stay pinned while scrolled up during streaming.\nBEFORE:\n%s\nAFTER:\n%s",
+			strings.Join(visibleBefore, "\n"), strings.Join(visibleAfter, "\n"))
+	}
+	if !m.scrollHasNewContent || m.scrollUnreadLines < 8 {
+		t.Fatalf("expected scrollHasNewContent=true and scrollUnreadLines>=8, got has=%v unread=%d",
+			m.scrollHasNewContent, m.scrollUnreadLines)
+	}
+	divider := stripANSI(afterLines[m.chatComposerTopY])
+	if !strings.Contains(divider, "↓ New content (+") {
+		t.Fatalf("expected new-content hint on bottom divider, got %q", divider)
+	}
+
+	// 3. Clicking the scroll hint divider jumps straight back to live bottom and clears unread state.
+	m.Update(tea.MouseMsg{X: 40, Y: m.chatComposerTopY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if m.scrollFromBottom != 0 || m.scrollHasNewContent || m.scrollUnreadLines != 0 {
+		t.Fatalf("expected click on divider to jump to bottom and clear unread state, got scroll=%d has=%v unread=%d",
+			m.scrollFromBottom, m.scrollHasNewContent, m.scrollUnreadLines)
+	}
+}

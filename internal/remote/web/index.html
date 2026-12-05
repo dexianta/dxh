@@ -157,10 +157,40 @@ button, input, textarea, select {
   flex: 1; min-height: 0; display: flex; flex-direction: column;
   position: relative;
 }
+.timeline-wrap {
+  position: relative; flex: 1; min-height: 0;
+  display: flex; flex-direction: column;
+}
 .timeline {
   flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
   padding: 14px 14px 20px;
 }
+.jump-bottom-btn {
+  position: absolute; left: 50%; bottom: 12px;
+  transform: translate(-50%, 10px) scale(0.96);
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 7px 14px; border-radius: 99px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-2) 92%, transparent);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  color: var(--text); font-size: 12.5px; font-weight: 650;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.35);
+  cursor: pointer; z-index: 20;
+  opacity: 0; pointer-events: none;
+  transition: transform 180ms var(--ease-out), opacity 180ms var(--ease-out), border-color 180ms ease;
+}
+.jump-bottom-btn.show {
+  opacity: 1; pointer-events: auto;
+  transform: translate(-50%, 0) scale(1);
+}
+.jump-bottom-btn.show:active { transform: translate(-50%, 0) scale(0.95); }
+.jump-bottom-btn.has-new {
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--border));
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  color: var(--accent);
+}
+.jump-bottom-btn .jump-dot { display: none; }
+.jump-bottom-btn.has-new .jump-dot { display: inline-block; }
 .timeline-inner {
   max-width: 820px; margin: 0 auto;
   display: flex; flex-direction: column; gap: 10px;
@@ -719,19 +749,25 @@ button, input, textarea, select {
   <div class="conn-banner" id="connBanner" style="display:none"></div>
 
   <main class="main-area">
-    <div class="timeline" id="timeline">
-      <div class="timeline-inner" id="timelineInner">
-        <div class="empty-state">
-          <h2>◈ dxh remote</h2>
-          <p>Connecting to your local dxh instance…</p>
+    <div class="timeline-wrap">
+      <div class="timeline" id="timeline">
+        <div class="timeline-inner" id="timelineInner">
+          <div class="empty-state">
+            <h2>◈ dxh remote</h2>
+            <p>Connecting to your local dxh instance…</p>
+          </div>
+        </div>
+        <div class="working-bar" id="workingBar" style="display:none">
+          <span class="spinner" aria-hidden="true"></span>
+          <span class="shimmer-text" id="workVerb"></span>
+          <span class="work-elapsed" id="workElapsed"></span>
+          <span class="work-detail" id="workDetail"></span>
         </div>
       </div>
-      <div class="working-bar" id="workingBar" style="display:none">
-        <span class="spinner" aria-hidden="true"></span>
-        <span class="shimmer-text" id="workVerb"></span>
-        <span class="work-elapsed" id="workElapsed"></span>
-        <span class="work-detail" id="workDetail"></span>
-      </div>
+      <button class="jump-bottom-btn" id="jumpBottomBtn" type="button">
+        <span class="live-dot jump-dot" aria-hidden="true"></span>
+        <span id="jumpBottomLabel">↓ Jump to bottom</span>
+      </button>
     </div>
 
     <div class="steps-strip" id="stepsStrip" style="display:none"></div>
@@ -995,12 +1031,16 @@ button, input, textarea, select {
     renderedSessionsSig: '',
     renderedFolderTabsSig: '',
     renderedDrawerMode: '',
+    userScrolledUp: false,
+    hasNewBelow: false,
     openDetails: new Set(),
   };
 
   const $ = id => document.getElementById(id);
   const elTimeline = $('timeline');
   const elTimelineInner = $('timelineInner');
+  const elJumpBottom = $('jumpBottomBtn');
+  const elJumpBottomLabel = $('jumpBottomLabel');
   const elWorkingBar = $('workingBar');
   const elWorkVerb = $('workVerb');
   const elWorkElapsed = $('workElapsed');
@@ -1119,6 +1159,9 @@ button, input, textarea, select {
     state.renderedSessionsSig = '';
     state.renderedFolderTabsSig = '';
     state.renderedDrawerMode = '';
+    state.userScrolledUp = false;
+    state.hasNewBelow = false;
+    updateJumpBottomUI();
     closeOverlays();
     renderAll();
     connect();
@@ -1511,12 +1554,41 @@ button, input, textarea, select {
     elWorkingBar.style.display = 'flex';
   }
 
+  function isTimelineAtBottom() {
+    const gap = elTimeline.scrollHeight - elTimeline.scrollTop - elTimeline.clientHeight;
+    return gap <= 36;
+  }
+
+  function updateJumpBottomUI() {
+    if (!elJumpBottom) return;
+    const canScroll = elTimeline.scrollHeight > elTimeline.clientHeight + 48;
+    const show = !!state.task && state.userScrolledUp && canScroll;
+    elJumpBottom.classList.toggle('show', show);
+    elJumpBottom.classList.toggle('has-new', show && state.hasNewBelow);
+    const label = state.hasNewBelow ? '↓ New content' : '↓ Jump to bottom';
+    if (elJumpBottomLabel.textContent !== label) elJumpBottomLabel.textContent = label;
+  }
+
+  function scrollTimelineToBottom(smooth) {
+    state.userScrolledUp = false;
+    state.hasNewBelow = false;
+    updateJumpBottomUI();
+    if (smooth && elTimeline.scrollTo) {
+      elTimeline.scrollTo({ top: elTimeline.scrollHeight, behavior: 'smooth' });
+    } else {
+      elTimeline.scrollTop = elTimeline.scrollHeight;
+    }
+  }
+
   function renderTimeline() {
     const t = state.task;
     renderWorkingBar();
     if (!t) {
       state.renderedTaskId = '';
       state.renderedTurnSigs = [];
+      state.userScrolledUp = false;
+      state.hasNewBelow = false;
+      updateJumpBottomUI();
       if (!tunnelId || !secret) {
         const sig = 'unpaired:' + loadSavedHosts().length;
         if (state.renderedSignature !== sig) {
@@ -1545,21 +1617,27 @@ button, input, textarea, select {
     }
     state.renderedSignature = sig;
 
-    const nearBottom = (elTimeline.scrollHeight - elTimeline.scrollTop - elTimeline.clientHeight) < 90;
+    const sameTask = state.renderedTaskId === t.id && !!elTimelineInner.querySelector('.turn');
+    const shouldFollow = !sameTask || (!state.userScrolledUp && isTimelineAtBottom());
     const turns = groupTurns(t.timeline);
 
     if (turns.length === 0) {
       state.renderedTaskId = '';
       state.renderedTurnSigs = [];
+      state.userScrolledUp = false;
+      state.hasNewBelow = false;
+      updateJumpBottomUI();
       elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(t.cwd)}<br>Ready for your prompt.</p></div>`;
       return;
     }
 
     // If switching tasks or leaving an empty-state placeholder, clear cleanly once.
-    if (state.renderedTaskId !== t.id || !elTimelineInner.querySelector('.turn')) {
+    if (!sameTask) {
       elTimelineInner.innerHTML = '';
       state.renderedTaskId = t.id;
       state.renderedTurnSigs = [];
+      state.userScrolledUp = false;
+      state.hasNewBelow = false;
     }
 
     // Trim extra turn wrappers if history shrank (e.g. /clear).
@@ -1568,6 +1646,7 @@ button, input, textarea, select {
     }
 
     // Incrementally patch only changed turns & blocks so CSS animations never reset on streaming updates!
+    let contentChanged = false;
     turns.forEach((turn, ti) => {
       const isLast = ti === turns.length - 1;
       const turnActive = isLast && (isWorking || isRunningNow);
@@ -1581,6 +1660,7 @@ button, input, textarea, select {
         bodyEl.className = 'turn-body';
         turnEl.appendChild(bodyEl);
         elTimelineInner.appendChild(turnEl);
+        contentChanged = true;
       }
       turnEl.classList.toggle('active', turnActive);
       turnEl.classList.toggle('running', turnRunning);
@@ -1590,13 +1670,19 @@ button, input, textarea, select {
       if (state.renderedTurnSigs[ti] !== tSig) {
         state.renderedTurnSigs[ti] = tSig;
         patchTurnBody(turnEl.firstElementChild, blocks);
+        contentChanged = true;
       }
     });
     state.renderedTurnSigs.length = turns.length;
 
-    if (nearBottom) {
+    if (shouldFollow) {
       elTimeline.scrollTop = elTimeline.scrollHeight;
+      state.userScrolledUp = false;
+      state.hasNewBelow = false;
+    } else if (sameTask && contentChanged) {
+      state.hasNewBelow = true;
     }
+    updateJumpBottomUI();
   }
 
   function formatElapsedSince(iso) {
@@ -2285,8 +2371,17 @@ button, input, textarea, select {
     }
     elInput.value = '';
     elInput.style.height = 'auto';
+    scrollTimelineToBottom(true);
     updateComposerState();
   }
+
+  elTimeline.addEventListener('scroll', () => {
+    const atBottom = isTimelineAtBottom();
+    state.userScrolledUp = !atBottom;
+    if (atBottom) state.hasNewBelow = false;
+    updateJumpBottomUI();
+  }, { passive: true });
+  elJumpBottom.onclick = () => scrollTimelineToBottom(true);
 
   // Event wiring
   $('btnDrawer').onclick = openDrawer;
