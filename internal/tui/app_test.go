@@ -1028,7 +1028,7 @@ func TestChatSubagentsBelowComposer(t *testing.T) {
 	bgView := strings.Join(m.renderChatMainPane(snap, 120, "✦"), "\n")
 	assertLayoutFits(t, "chat-bg-task-120x28", bgView, 120, 28)
 	plainBg := stripANSI(bgView)
-	for _, want := range []string{"✦  antigravity  pilltech-forecast", "1 background task running", "◷ make ci-check-frontend"} {
+	for _, want := range []string{"pilltech-forecast  antigravity", "1 background task running", "◷ make ci-check-frontend"} {
 		if !strings.Contains(plainBg, want) {
 			t.Fatalf("expected %q in chat view while background task runs:\n%s", want, plainBg)
 		}
@@ -1696,8 +1696,14 @@ func TestGitStatusUnreadFloatCopyAndFind(t *testing.T) {
 	m.Update(gitStatusMsg{Cwd: filepath.Clean(dir), Branch: "main", Hash: "e065de3", Dirty: true})
 	hashView := m.View()
 	assertLayoutFits(t, "chat-git-branch-hash-136x30", hashView, 136, 30)
-	if !strings.Contains(stripANSI(hashView), "(main@e065de3*)") {
-		t.Fatalf("expected git branch + short hash '(main@e065de3*)' in bottom footer:\n%s", stripANSI(hashView))
+	plainHash := stripANSI(hashView)
+	if !strings.Contains(plainHash, "(main@e065de3*)") {
+		t.Fatalf("expected git branch + short hash '(main@e065de3*)' in bottom footer:\n%s", plainHash)
+	}
+	hashLines := strings.Split(plainHash, "\n")
+	footerRow := hashLines[len(hashLines)-2]
+	if strings.Index(footerRow, "antigravity") > strings.Index(footerRow, "(main@e065de3*)") {
+		t.Fatalf("expected git branch to appear to the right of harness in footer, got %q", footerRow)
 	}
 	if br, h, d := parseGitPorcelainV2("# branch.oid e065de3f30a06d8dc4\n# branch.head feat/ui\n1 .M N... 100644 100644 100644 abc def a.go\n"); br != "feat/ui" || h != "e065de3" || !d {
 		t.Fatalf("unexpected parseGitPorcelainV2 result: branch=%q hash=%q dirty=%v", br, h, d)
@@ -3515,16 +3521,16 @@ func TestChatFooterMergedHarnessModelEffort(t *testing.T) {
 		ContextWindow: 200000,
 	}
 	footer := stripANSI(m.renderChatFooter(claudeSnap, 130, "✦"))
-	idxH := strings.Index(footer, "claude")
-	idxName := strings.Index(footer, "powerbi integration")
 	idxFolder := strings.Index(footer, "microset")
+	idxName := strings.Index(footer, "powerbi integration")
+	idxH := strings.Index(footer, "claude")
 	idxModel := strings.Index(footer, "claude-opus-5-5 (high)")
-	if idxH < 0 || idxName < 0 || idxFolder < 0 || idxModel < 0 {
-		t.Fatalf("expected harness, name, folder, and model (effort) in footer, got %q", footer)
+	if idxFolder < 0 || idxName < 0 || idxH < 0 || idxModel < 0 {
+		t.Fatalf("expected folder, name, harness, and model (effort) in footer, got %q", footer)
 	}
-	if !(idxH < idxName && idxName < idxFolder && idxFolder < idxModel) {
-		t.Fatalf("expected left-to-right order harness < name < folder < model, got (%d, %d, %d, %d) in %q",
-			idxH, idxName, idxFolder, idxModel, footer)
+	if !(idxFolder < idxName && idxName < idxH && idxH < idxModel) {
+		t.Fatalf("expected left-to-right order folder < name < harness < model, got (%d, %d, %d, %d) in %q",
+			idxFolder, idxName, idxH, idxModel, footer)
 	}
 	if strings.Contains(footer, "claude/claude-opus-5-5") {
 		t.Fatalf("expected harness not duplicated on right side of footer, got %q", footer)
@@ -3533,7 +3539,7 @@ func TestChatFooterMergedHarnessModelEffort(t *testing.T) {
 		t.Fatalf("footer width %d exceeds 130: %q", lipgloss.Width(footer), footer)
 	}
 
-	// 2. Antigravity & Codex show harness on the left and model (effort) on the right cleanly.
+	// 2. Antigravity & Codex show folder -> session -> harness on the left and model (effort) on the right.
 	agySnap := manager.TaskSnapshot{
 		Task: core.Task{
 			ID:            "t-agy",
@@ -3548,8 +3554,8 @@ func TestChatFooterMergedHarnessModelEffort(t *testing.T) {
 	if !strings.Contains(agyFooter, "antigravity") || !strings.Contains(agyFooter, "gemini-4-neon (high)") {
 		t.Fatalf("expected antigravity on left and gemini-4-neon (high) on right, got %q", agyFooter)
 	}
-	if strings.Index(agyFooter, "antigravity") > strings.Index(agyFooter, "ui polish") {
-		t.Fatalf("expected antigravity before session name, got %q", agyFooter)
+	if !(strings.Index(agyFooter, "dxh") < strings.Index(agyFooter, "ui polish") && strings.Index(agyFooter, "ui polish") < strings.Index(agyFooter, "antigravity")) {
+		t.Fatalf("expected folder < session < harness order, got %q", agyFooter)
 	}
 
 	codexSnap := manager.TaskSnapshot{
@@ -3567,8 +3573,8 @@ func TestChatFooterMergedHarnessModelEffort(t *testing.T) {
 	if !strings.Contains(codexFooter, "codex") || !strings.Contains(codexFooter, "gpt-5.3-codex (xhigh)") {
 		t.Fatalf("expected codex on left and gpt-5.3-codex (xhigh) on right, got %q", codexFooter)
 	}
-	if strings.Index(codexFooter, "codex") > strings.Index(codexFooter, "tests") {
-		t.Fatalf("expected codex before session name, got %q", codexFooter)
+	if !(strings.Index(codexFooter, "dxh") < strings.Index(codexFooter, "tests") && strings.Index(codexFooter, "tests") < strings.Index(codexFooter, "codex")) {
+		t.Fatalf("expected folder < session < harness order, got %q", codexFooter)
 	}
 
 	// 3. Narrow terminal (80 cols) sheds extras gracefully without overflowing.

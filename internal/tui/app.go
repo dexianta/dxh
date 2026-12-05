@@ -6982,7 +6982,24 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 			ctxStr = ctxStyle.Render(ctxLabel)
 		}
 
-		buildRight := func(withCancel, withUsage, withCtx, withElapsed, withPermBadge, withModel, withEffort bool) string {
+		// Optional cached git branch + short hash + dirty indicator on the right: (main@e065de3*)
+		gitFull := ""
+		gitCompact := ""
+		if branch, hash, dirty, ok := m.cachedGitStatus(snap.Task.Cwd); ok && width >= 76 {
+			bTrunc := truncateDisplay(branch, 18)
+			star := ""
+			if dirty {
+				star = styleWarnBadge.Render("*")
+			}
+			gitCompact = styleMuted.Render("("+bTrunc) + star + styleMuted.Render(")")
+			if hash != "" {
+				gitFull = styleMuted.Render("("+bTrunc+"@"+hash) + star + styleMuted.Render(")")
+			} else {
+				gitFull = gitCompact
+			}
+		}
+
+		buildRight := func(withCancel, withUsage, withCtx, withGitFull, withGitCompact, withElapsed, withPermBadge, withModel, withEffort bool) string {
 			var parts []string
 			if withElapsed && elapsedStr != "" {
 				parts = append(parts, elapsedStr)
@@ -6996,6 +7013,11 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 			if withCtx && ctxStr != "" {
 				parts = append(parts, ctxStr)
 			}
+			if withGitFull && gitFull != "" {
+				parts = append(parts, gitFull)
+			} else if withGitCompact && gitCompact != "" {
+				parts = append(parts, gitCompact)
+			}
 			if withPermBadge {
 				parts = append(parts, modeFull)
 			} else {
@@ -7007,21 +7029,23 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 			return strings.Join(parts, styleDim.Render(" · ")) + "  "
 		}
 
-		maxRightW := max(18, (width*45)/100)
+		maxRightW := max(20, (width*52)/100)
 		candidates := []struct {
-			cancel, usage, ctx, elapsed, permBadge, model, effort bool
+			cancel, usage, ctx, gitFull, gitCompact, elapsed, permBadge, model, effort bool
 		}{
-			{true, true, true, true, true, width >= 62, width >= 72},
-			{false, true, true, true, true, width >= 62, width >= 72},
-			{false, false, true, true, true, width >= 62, width >= 72},
-			{false, false, true, true, false, width >= 62, width >= 72},
-			{false, false, false, true, false, width >= 62, width >= 72},
-			{false, false, false, true, false, width >= 62, false},
-			{false, false, false, false, false, width >= 62, false},
-			{false, false, false, false, false, false, false},
+			{true, true, true, true, false, true, true, width >= 62, width >= 72},
+			{false, true, true, true, false, true, true, width >= 62, width >= 72},
+			{false, false, true, true, false, true, true, width >= 62, width >= 72},
+			{false, false, true, false, true, true, true, width >= 62, width >= 72},
+			{false, false, true, false, true, true, false, width >= 62, width >= 72},
+			{false, false, true, false, false, true, false, width >= 62, width >= 72},
+			{false, false, false, false, false, true, false, width >= 62, width >= 72},
+			{false, false, false, false, false, true, false, width >= 62, false},
+			{false, false, false, false, false, false, false, width >= 62, false},
+			{false, false, false, false, false, false, false, false, false},
 		}
 		for _, c := range candidates {
-			r := buildRight(c.cancel, c.usage, c.ctx, c.elapsed, c.permBadge, c.model, c.effort)
+			r := buildRight(c.cancel, c.usage, c.ctx, c.gitFull, c.gitCompact, c.elapsed, c.permBadge, c.model, c.effort)
 			right = r
 			if lipgloss.Width(r) <= maxRightW {
 				break
@@ -7029,87 +7053,47 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 		}
 	}
 	rightW := lipgloss.Width(right)
-	if rightW > width/2 && width >= 40 {
+	if rightW > (width*55)/100 && width >= 40 {
 		right = modeStr + "  "
 		rightW = lipgloss.Width(right)
 	}
 
-	// Build left side: "  <glyph> [harness] <session-name> · <folder> (branch@hash*)"
-	prefix := "  " + glyph + " " + hPill
+	// Build left side: "  <glyph> <folder> · <session-name>  [harness]"
+	prefix := "  " + glyph + " "
 	prefixW := lipgloss.Width(prefix)
+	hSuffix := " " + hPill
+	hSuffixW := lipgloss.Width(hSuffix)
 	availLeft := width - rightW - 2 // at least 2-space breathing gap before right
 	name := strings.TrimSpace(snap.Task.Name)
 	cwd := shortenPath(snap.Task.Cwd)
 
-	// Optional cached git branch + short hash + dirty indicator right next to folder: ~/code/webapp (main@e065de3*)
-	gitSuffix := ""
-	gitSuffixW := 0
-	gitCompactSuffix := ""
-	gitCompactSuffixW := 0
-	if branch, hash, dirty, ok := m.cachedGitStatus(snap.Task.Cwd); ok {
-		bTrunc := truncateDisplay(branch, 18)
-		star := ""
-		starW := 0
-		if dirty {
-			star = styleWarnBadge.Render("*")
-			starW = 1
-		}
-		gitCompactSuffix = " " + styleMuted.Render("("+bTrunc) + star + styleMuted.Render(")")
-		gitCompactSuffixW = 1 + 1 + lipgloss.Width(bTrunc) + starW + 1
-		if hash != "" {
-			gitSuffix = " " + styleMuted.Render("("+bTrunc+"@"+hash) + star + styleMuted.Render(")")
-			gitSuffixW = 1 + 1 + lipgloss.Width(bTrunc) + 1 + lipgloss.Width(hash) + starW + 1
-		} else {
-			gitSuffix = gitCompactSuffix
-			gitSuffixW = gitCompactSuffixW
-		}
-	}
-
-	rem := availLeft - prefixW - 1 // 1 space between harness pill and session name
+	rem := availLeft - prefixW - hSuffixW
 
 	var left string
 	switch {
 	case rem < 4:
-		left = prefix
-	case cwd != "" && rem >= 14:
-		// Both session name and folder fit; include git branch (+ short hash) if space allows.
+		left = prefix + hPill
+	case cwd != "" && rem >= 10:
+		// Folder first, then session name, then harness pill.
 		pairBudget := rem - sepW
-		useGit := false
-		if gitSuffixW > 0 && pairBudget-gitSuffixW >= 18 {
-			useGit = true
-			pairBudget -= gitSuffixW
-		} else if gitCompactSuffixW > 0 && pairBudget-gitCompactSuffixW >= 18 {
-			useGit = true
-			gitSuffix = gitCompactSuffix
-			gitSuffixW = gitCompactSuffixW
-			pairBudget -= gitSuffixW
-		}
 		nameW := lipgloss.Width(name)
 		cwdW := lipgloss.Width(cwd)
 		if nameW+cwdW > pairBudget {
-			cwdMax := max(10, pairBudget/2)
+			cwdMax := max(8, pairBudget/2)
 			if nameW < pairBudget-cwdMax {
 				cwdMax = pairBudget - nameW
 			}
-			nameMax := max(6, pairBudget-min(cwdW, cwdMax))
+			nameMax := max(5, pairBudget-min(cwdW, cwdMax))
 			name = truncateDisplay(name, nameMax)
 			cwd = truncateLeft(cwd, max(6, pairBudget-lipgloss.Width(name)))
 		}
-		folderRendered := styleFooterFolder.Render(cwd)
-		if useGit {
-			folderRendered += gitSuffix
-		}
-		left = prefix + " " + styleFooterName.Render(name) + sep + folderRendered
-	case cwd != "" && rem >= 10:
-		pairBudget := rem - sepW
-		cwdMax := max(8, pairBudget/2)
-		nameMax := max(5, pairBudget-min(lipgloss.Width(cwd), cwdMax))
-		name = truncateDisplay(name, nameMax)
-		cwd = truncateLeft(cwd, max(6, pairBudget-lipgloss.Width(name)))
-		left = prefix + " " + styleFooterName.Render(name) + sep + styleFooterFolder.Render(cwd)
+		left = prefix + styleFooterFolder.Render(cwd) + sep + styleFooterName.Render(name) + hSuffix
+	case cwd != "":
+		cwd = truncateLeft(cwd, max(4, rem))
+		left = prefix + styleFooterFolder.Render(cwd) + hSuffix
 	default:
 		name = truncateDisplay(name, max(4, rem))
-		left = prefix + " " + styleFooterName.Render(name)
+		left = prefix + styleFooterName.Render(name) + hSuffix
 	}
 
 	leftW := lipgloss.Width(left)
