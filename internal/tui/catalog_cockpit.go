@@ -464,7 +464,7 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		} else if isVirtualFolderTab(t.Cwd) {
 			text = fmt.Sprintf("%s (%d)", t.Label, t.Count)
 		} else {
-			text = truncateDisplay(text, 18)
+			text = truncateMiddle(text, 18)
 		}
 		if active {
 			if m.catalogFolderFocus {

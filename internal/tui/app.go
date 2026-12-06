@@ -46,7 +46,7 @@ const (
 )
 
 var (
-	spinnerFrames     = []string{"·", "✧", "✦", "✶", "✦", "✧"}
+	spinnerFrames     = []string{"✧", "✦", "✶", "✷", "✶", "✦"} // no "·": it would read as the " · " separator in status lines
 	allHarnesses      = []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude}
 	catalogGroupOrder = []string{"inbox", "folder", "provider"}
 )
@@ -4885,8 +4885,11 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		titleMax = max(12, rowWidth-rightW-lipgloss.Width(hCell)-11)
 	case rowWidth < 90:
 		titleMax = 24
-	case rowWidth >= 135:
-		titleMax = 42
+	default:
+		// Wide rows: the title is the flexible column (~45% of the row); folder paths and
+		// previews take what is left, so long titles are no longer cut at ~30 cells while
+		// full paths sit beside them.
+		titleMax = min(80, max(28, rowWidth*45/100))
 	}
 	rawTitle := padRightDisplay(e.Title, titleMax)
 	titleStyled := bg(styleText).Render(rawTitle)
