@@ -48,6 +48,10 @@ type Options struct {
 	CwdFilter     string         // optional prefix/substring directory filter
 	LimitPerProv  int            // default 25
 	MaxAge        time.Duration  // if > 0, skip idle sessions older than MaxAge without reading transcripts
+	// DetailLimit, if > 0, caps how many of each provider's most recent sessions get
+	// transcript-derived detail (tail peeks, activity probes, subagents). Older ones keep the
+	// cheap list metadata (title, cwd, time), which is all a deep search scan needs.
+	DetailLimit int
 	ClaudeRootDir string         // optional override for tests (~/.claude/projects)
 	AgyBinary     string         // optional override for tests
 	CodexBinary   string         // optional override for tests
@@ -298,7 +302,12 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 		return nil, fmt.Errorf("parse agy session/list: %w", err)
 	}
 
-	out := make([]Session, 0, min(len(resp.Sessions), opts.LimitPerProv))
+	// Pass 1 (cheap): identity, list metadata and transcript mtime for ordering and the age cap.
+	type agyCandidate struct {
+		id, title, cwd, summary, status, tPath string
+		updatedAt, fresh                       time.Time
+	}
+	cands := make([]agyCandidate, 0, len(resp.Sessions))
 	for _, s := range resp.Sessions {
 		id := s.SessionID
 		if id == "" {
@@ -311,25 +320,46 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 		if title == "" {
 			title = strings.TrimSpace(s.Summary)
 		}
-		status := normalizeStatus(s.RunState, s.Status)
-		tPath := LocateTranscript(core.HarnessAgy, id)
-		updatedAt := parseFlexibleTime(s.UpdatedAt)
-		if opts.MaxAge > 0 && status == "idle" {
-			freshTime := updatedAt
-			if tPath != "" {
-				if st, statErr := os.Stat(tPath); statErr == nil && st.ModTime().After(freshTime) {
-					freshTime = st.ModTime()
-				}
+		c := agyCandidate{id: id, title: title, cwd: s.Cwd, summary: s.Summary,
+			status: normalizeStatus(s.RunState, s.Status), tPath: LocateTranscript(core.HarnessAgy, id),
+			updatedAt: parseFlexibleTime(s.UpdatedAt)}
+		c.fresh = c.updatedAt
+		if c.tPath != "" {
+			if st, statErr := os.Stat(c.tPath); statErr == nil && st.ModTime().After(c.fresh) {
+				c.fresh = st.ModTime()
 			}
-			if !freshTime.IsZero() && time.Since(freshTime) > opts.MaxAge {
-				continue
+		}
+		if opts.MaxAge > 0 && c.status == "idle" && !c.fresh.IsZero() && time.Since(c.fresh) > opts.MaxAge {
+			continue
+		}
+		cands = append(cands, c)
+	}
+	// Keep the most recently touched sessions (running ones first) before any transcript reads.
+	sort.SliceStable(cands, func(i, j int) bool {
+		if ri, rj := cands[i].status != "idle", cands[j].status != "idle"; ri != rj {
+			return ri
+		}
+		return cands[i].fresh.After(cands[j].fresh)
+	})
+	if len(cands) > opts.LimitPerProv {
+		cands = cands[:opts.LimitPerProv]
+	}
+
+	// Pass 2: transcript-derived detail for the most recent DetailLimit sessions.
+	out := make([]Session, 0, len(cands))
+	for i, c := range cands {
+		id, title, status, tPath, updatedAt := c.id, c.title, c.status, c.tPath, c.updatedAt
+		detailed := (opts.DetailLimit <= 0 || i < opts.DetailLimit) && ctx.Err() == nil
+		if !detailed && tPath != "" {
+			if lastMsg := lastAgyMessageTime(tPath); !lastMsg.IsZero() {
+				updatedAt = lastMsg
 			}
 		}
 		var modelName, effortName, summary, promptPreview string
 		var needsReply bool
 		var runningSubs int
 		var subagents []core.SubagentInfo
-		if tPath != "" {
+		if tPath != "" && detailed {
 			var bgNote string
 			if status == "idle" {
 				if active, note := ProbeTranscriptActivity(core.HarnessAgy, tPath); active {
@@ -369,14 +399,14 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 			}
 			needsReply = status == "idle" && peek.NeedsReply
 		}
-		if summary == "" && strings.TrimSpace(s.Summary) != title {
-			summary = compactOneLine(s.Summary, 96)
+		if summary == "" && strings.TrimSpace(c.summary) != title {
+			summary = compactOneLine(c.summary, 96)
 		}
 		out = append(out, Session{
 			Harness:          core.HarnessAgy,
 			SessionID:        id,
 			Title:            compactOneLine(title, 80),
-			Cwd:              s.Cwd,
+			Cwd:              c.cwd,
 			Status:           status,
 			Model:            modelName,
 			Effort:           effortName,
@@ -419,54 +449,80 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 	if bin == "" {
 		bin = resolveBin("codex")
 	}
-	raw, err := codexOneShot(ctx, bin, customBin, []any{
-		map[string]any{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"method":  "initialize",
-			"params": map[string]any{
-				"clientInfo":   map[string]any{"name": "dxh", "title": "Dexian Harness", "version": core.Version},
-				"capabilities": map[string]any{"experimentalApi": true},
-			},
-		},
-		map[string]any{
-			"jsonrpc": "2.0",
-			"method":  "initialized",
-		},
-		map[string]any{
-			"jsonrpc": "2.0",
-			"id":      2,
-			"method":  "thread/list",
-			"params": map[string]any{
-				"limit":    opts.LimitPerProv,
-				"archived": false,
-			},
-		},
-	}, 2)
-	if err != nil {
-		if isMissingBinaryErr(err) {
-			return nil, nil
+	type codexThread struct {
+		ID        string          `json:"id"`
+		Name      string          `json:"name"`
+		Preview   string          `json:"preview"`
+		Cwd       string          `json:"cwd"`
+		Status    json.RawMessage `json:"status"`
+		UpdatedAt json.RawMessage `json:"updatedAt"`
+		CreatedAt json.RawMessage `json:"createdAt"`
+	}
+	var threads []codexThread
+	// The server may cap a page below LimitPerProv (deep search scans ask for hundreds), so
+	// follow nextCursor until we have enough.
+	cursor := ""
+	for page := 0; page < 20 && len(threads) < opts.LimitPerProv; page++ {
+		params := map[string]any{
+			"limit":    opts.LimitPerProv - len(threads),
+			"archived": false,
 		}
-		return nil, err
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		raw, err := codexOneShot(ctx, bin, customBin, []any{
+			map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"method":  "initialize",
+				"params": map[string]any{
+					"clientInfo":   map[string]any{"name": "dxh", "title": "Dexian Harness", "version": core.Version},
+					"capabilities": map[string]any{"experimentalApi": true},
+				},
+			},
+			map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "initialized",
+			},
+			map[string]any{
+				"jsonrpc": "2.0",
+				"id":      2,
+				"method":  "thread/list",
+				"params":  params,
+			},
+		}, 2)
+		if err != nil {
+			if page > 0 {
+				break // keep the pages we already have
+			}
+			if isMissingBinaryErr(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		var resp struct {
+			Data       []codexThread `json:"data"`
+			NextCursor string        `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			if page > 0 {
+				break
+			}
+			return nil, fmt.Errorf("parse codex thread/list: %w", err)
+		}
+		threads = append(threads, resp.Data...)
+		if resp.NextCursor == "" || resp.NextCursor == cursor || len(resp.Data) == 0 {
+			break
+		}
+		cursor = resp.NextCursor
+	}
+	if len(threads) > opts.LimitPerProv {
+		threads = threads[:opts.LimitPerProv]
 	}
 
-	var resp struct {
-		Data []struct {
-			ID        string          `json:"id"`
-			Name      string          `json:"name"`
-			Preview   string          `json:"preview"`
-			Cwd       string          `json:"cwd"`
-			Status    json.RawMessage `json:"status"`
-			UpdatedAt json.RawMessage `json:"updatedAt"`
-			CreatedAt json.RawMessage `json:"createdAt"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, fmt.Errorf("parse codex thread/list: %w", err)
-	}
-
-	out := make([]Session, 0, len(resp.Data))
-	for _, th := range resp.Data {
+	out := make([]Session, 0, len(threads))
+	detailed := 0
+	for _, th := range threads {
 		if th.ID == "" {
 			continue
 		}
@@ -482,8 +538,16 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 		if opts.MaxAge > 0 && status == "idle" && !ts.IsZero() && time.Since(ts) > opts.MaxAge {
 			continue
 		}
-		transcript := LocateTranscript(core.HarnessCodex, th.ID)
-		peek := QuickTailPeek(core.HarnessCodex, transcript)
+		// Older threads beyond DetailLimit keep list metadata only (thread/list is recency
+		// ordered); Peek locates their rollout on demand.
+		var transcript, promptPreview string
+		var peek PeekData
+		if (opts.DetailLimit <= 0 || detailed < opts.DetailLimit) && ctx.Err() == nil {
+			detailed++
+			transcript = LocateTranscript(core.HarnessCodex, th.ID)
+			peek = QuickTailPeek(core.HarnessCodex, transcript)
+			promptPreview = previewPrompt(core.HarnessCodex, transcript, peek.LastUser)
+		}
 		summary := peek.Summary
 		if summary == "" && strings.TrimSpace(th.Preview) != title {
 			summary = compactOneLine(th.Preview, 96)
@@ -495,7 +559,7 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 			Cwd:           th.Cwd,
 			Status:        status,
 			Summary:       summary,
-			PromptPreview: previewPrompt(core.HarnessCodex, transcript, peek.LastUser),
+			PromptPreview: promptPreview,
 			UpdatedAt:     ts,
 			Source:        "codex app-server",
 			Transcript:    transcript,

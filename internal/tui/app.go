@@ -59,6 +59,7 @@ type providerDiscoverMsg struct {
 	harness  core.Harness
 	sessions []discover.Session
 	err      error
+	deep     bool // from a search (all-sessions) scan
 }
 type providerModelsMsg struct {
 	models discover.ProviderModels
@@ -243,6 +244,7 @@ type Model struct {
 	catalogShowOlder   bool // false by default: hides idle sessions untouched for >3 days
 	catalogOlderLoaded bool // true once older (>3d) sessions have been scanned from providers
 	catalogUsedMaxAge  bool // true when the latest scan filtered to <=3d sessions for fast startup
+	catalogDeepLoaded  bool // true once `/` search asked providers for (nearly) every session
 
 	// Multi-question stepping state for active InputKindQuestion prompts
 	qReqID     string
@@ -516,14 +518,12 @@ func (m *Model) startCatalogScanCmd() tea.Cmd {
 	if m.discoverRes.Errors == nil {
 		m.discoverRes.Errors = make(map[core.Harness]string)
 	}
-	scanOpts := discover.Options{LimitPerProv: 25, MaxAge: catalogStaleCutoff}
-	if m.catalogShowOlder || m.catalogOlderLoaded {
-		scanOpts = discover.Options{LimitPerProv: 40}
-		m.catalogUsedMaxAge = false
+	scanOpts := m.catalogScanOptions()
+	m.catalogUsedMaxAge = scanOpts.MaxAge > 0
+	if !m.catalogUsedMaxAge {
 		m.catalogOlderLoaded = true
-	} else {
-		m.catalogUsedMaxAge = true
 	}
+	deep := m.catalogDeepLoaded
 	var cmds []tea.Cmd
 	for _, h := range allHarnesses {
 		m.loadingProvs[h] = true
@@ -535,10 +535,43 @@ func (m *Model) startCatalogScanCmd() tea.Cmd {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
 			list, err := mgr.DiscoverProvider(ctx, harness, opts)
-			return providerDiscoverMsg{harness: harness, sessions: list, err: err}
+			return providerDiscoverMsg{harness: harness, sessions: list, err: err, deep: deep}
 		})
 	}
 	return tea.Batch(cmds...)
+}
+
+const (
+	// catalogSearchLimit is the per-provider session cap once `/` search is used, so search
+	// covers (nearly) every native session rather than the inbox's recent few.
+	catalogSearchLimit = 1000
+	// catalogDetailLimit is how many sessions per provider get transcript-derived detail in a
+	// search scan; the rest carry the cheap title/cwd/time metadata search matches on.
+	catalogDetailLimit = 40
+)
+
+// catalogScanOptions picks the provider scan scope: the fast recent inbox by default, older
+// sessions once requested, and every session once search was used.
+func (m *Model) catalogScanOptions() discover.Options {
+	switch {
+	case m.catalogDeepLoaded:
+		return discover.Options{LimitPerProv: catalogSearchLimit, DetailLimit: catalogDetailLimit}
+	case m.catalogShowOlder || m.catalogOlderLoaded:
+		return discover.Options{LimitPerProv: 40}
+	default:
+		return discover.Options{LimitPerProv: 25, MaxAge: catalogStaleCutoff}
+	}
+}
+
+// enterCatalogSearch starts `/` search; the first search widens provider scans to every
+// session so older ones are findable, not just the inbox's recent few.
+func (m *Model) enterCatalogSearch() tea.Cmd {
+	m.catalogSearchMode = true
+	if m.catalogDeepLoaded {
+		return nil
+	}
+	m.catalogDeepLoaded = true
+	return m.startCatalogScanCmd()
 }
 
 func (m *Model) rebuildDiscoveredMerged() {
@@ -836,6 +869,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.ensureSelectedPeekCmd()
 
 	case providerDiscoverMsg:
+		if m.catalogDeepLoaded && !msg.deep {
+			// A shallower scan that was still in flight when search started: its smaller list
+			// would replace the search results, and the deep scan's reply is on its way.
+			return m, nil
+		}
 		m.loadingProvs[msg.harness] = false
 		if m.discoverRes.Errors == nil {
 			m.discoverRes.Errors = make(map[core.Harness]string)
@@ -1928,8 +1966,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case "/":
 				m.catalogFolderFocus = false
 				m.catalogFolderQuery = nil
-				m.catalogSearchMode = true
-				return m, nil
+				return m, m.enterCatalogSearch()
 			case "?":
 				m.prevMode = modeCatalog
 				m.mode = modeHelp
@@ -2096,12 +2133,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.ensureSelectedPeekCmd()
 
 	case "/":
-		m.catalogSearchMode = true
-		if m.catalogUsedMaxAge && !m.catalogOlderLoaded {
-			m.catalogOlderLoaded = true
-			return m, m.startCatalogScanCmd()
-		}
-		return m, nil
+		return m, m.enterCatalogSearch()
 
 	case "?":
 		m.prevMode = modeCatalog
