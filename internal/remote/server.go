@@ -316,16 +316,18 @@ func (s *Server) pageCSP(r *http.Request) string {
 		// Older Safari doesn't treat ws(s): as covered by 'self'.
 		connect += " wss://" + host + " ws://" + host
 	}
-	scripts := "'none'"
+	// 'self' covers the page's own script files (the QR scanner loads /jsqr.min.js on demand);
+	// inline scripts are allowed only by hash.
+	scripts := "'self'"
 	if len(inlineScriptHashes) > 0 {
-		scripts = strings.Join(inlineScriptHashes, " ")
+		scripts += " " + strings.Join(inlineScriptHashes, " ")
 	}
 	return strings.Join([]string{
 		"default-src 'none'",
 		"script-src " + scripts,
 		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
 		"font-src https://fonts.gstatic.com",
-		"img-src 'self' data:",
+		"img-src 'self' data: blob:", // blob: = a QR photo picked from the library
 		"connect-src " + connect,
 		"manifest-src 'self'",
 		"worker-src 'self'",

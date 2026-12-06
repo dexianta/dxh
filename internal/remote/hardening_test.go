@@ -629,6 +629,15 @@ func TestRemotePageCSPAndFragmentStrip(t *testing.T) {
 		t.Fatalf("connect-src must allow the page's WebSocket to this origin: %s", directives["connect-src"])
 	}
 
+	// Resources the page loads itself must be allowed: the QR scanner's script file and
+	// blob: images for a QR photo picked from the library.
+	if bytes.Contains(body, []byte("'/jsqr.min.js'")) && !strings.Contains(directives["script-src"], "'self'") {
+		t.Fatalf("script-src must allow the page's own /jsqr.min.js: %s", directives["script-src"])
+	}
+	if bytes.Contains(body, []byte("createObjectURL")) && !strings.Contains(directives["img-src"], "blob:") {
+		t.Fatalf("img-src must allow blob: images the page creates: %s", directives["img-src"])
+	}
+
 	// Every inline script the page actually contains must be allowed by hash.
 	scripts := regexp.MustCompile(`(?is)<script([^>]*)>(.*?)</script`).FindAllSubmatch(body, -1)
 	if len(scripts) == 0 {
