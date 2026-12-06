@@ -37,6 +37,21 @@ type AgentConfig struct {
 	DefaultCwd string
 	// OnStatus is invoked whenever connection status, share URL, or connected client count changes.
 	OnStatus func(AgentStatus)
+	// Identity, when set, reuses a previously registered tunnel (ID + secrets, and the local
+	// port in local mode) so the phone's saved link / QR keeps working across dxh restarts
+	// and /reload. OnIdentity is called whenever the identity is established or rotated so
+	// the caller can persist it.
+	Identity   Identity
+	OnIdentity func(Identity)
+}
+
+// Identity is what makes a share link stable: the tunnel ID and secrets the relay knows this
+// host by (plus the port in local mode).
+type Identity struct {
+	TunnelID        string `json:"tunnel_id,omitempty"`
+	ClientSecret    string `json:"client_secret,omitempty"`
+	ReconnectSecret string `json:"reconnect_secret,omitempty"`
+	LocalPort       int    `json:"local_port,omitempty"`
 }
 
 // AgentStatus is an immutable snapshot of the live remote tunnel for TUI rendering.
@@ -62,6 +77,7 @@ type Agent struct {
 	tunnelID        string
 	clientSecret    string
 	reconnectSecret string
+	localPort       int // local-mode listen port (persisted so local links survive restarts)
 	hostName        string
 
 	// Per-client state & active outbound channel.
@@ -75,11 +91,11 @@ type Agent struct {
 	localServer *Server
 	localHTTP   *http.Server
 
-	ctx       context.Context
-	cancel    context.CancelFunc
-	stopOnce  sync.Once
-	stopping  bool
-	wg        sync.WaitGroup
+	ctx      context.Context
+	cancel   context.CancelFunc
+	stopOnce sync.Once
+	stopping bool
+	wg       sync.WaitGroup
 }
 
 // StartAgent launches a remote-control Agent attached to mgr.
@@ -88,13 +104,19 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 	if mgr == nil {
 		return nil, errors.New("manager is required")
 	}
-	clientSec, err := randomToken(24)
-	if err != nil {
-		return nil, err
-	}
-	reconnSec, err := randomToken(24)
-	if err != nil {
-		return nil, err
+	clientSec := strings.TrimSpace(cfg.Identity.ClientSecret)
+	reconnSec := strings.TrimSpace(cfg.Identity.ReconnectSecret)
+	tunnelID := strings.TrimSpace(cfg.Identity.TunnelID)
+	if clientSec == "" || reconnSec == "" {
+		// No saved identity: mint one (a new link).
+		var err error
+		if clientSec, err = randomToken(24); err != nil {
+			return nil, err
+		}
+		if reconnSec, err = randomToken(24); err != nil {
+			return nil, err
+		}
+		tunnelID = ""
 	}
 	hostName, _ := os.Hostname()
 	if hostName == "" {
@@ -108,6 +130,7 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		defaultTaskID:   strings.TrimSpace(cfg.DefaultTaskID),
 		clientSecret:    clientSec,
 		reconnectSecret: reconnSec,
+		tunnelID:        tunnelID,
 		hostName:        hostName,
 		clientTasks:     make(map[string]string),
 		ctx:             ctx,
@@ -117,15 +140,24 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 	serverURL := strings.TrimSpace(cfg.ServerURL)
 	if serverURL == "" {
 		listenAddr := strings.TrimSpace(cfg.LocalListenAddr)
-		if listenAddr == "" {
-			listenAddr = ":0"
+		var ln net.Listener
+		var err error
+		if listenAddr == "" && cfg.Identity.LocalPort > 0 {
+			// Reuse the last port so the phone's saved local link still points here.
+			ln, err = net.Listen("tcp", fmt.Sprintf(":%d", cfg.Identity.LocalPort))
 		}
-		ln, err := net.Listen("tcp", listenAddr)
+		if ln == nil {
+			if listenAddr == "" {
+				listenAddr = ":0"
+			}
+			ln, err = net.Listen("tcp", listenAddr)
+		}
 		if err != nil {
 			cancel()
 			return nil, fmt.Errorf("listen local remote server: %w", err)
 		}
 		port := ln.Addr().(*net.TCPAddr).Port
+		a.localPort = port
 		pubHost := detectReachableHost()
 		publicURL := fmt.Sprintf("http://%s:%d", pubHost, port)
 		srv := NewServer(ServerConfig{PublicURL: publicURL})
@@ -164,7 +196,21 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 	go a.updateLoop()
 
 	a.emitStatus()
+	a.persistIdentity()
 	return a, nil
+}
+
+// CurrentIdentity returns the tunnel identity in use (see AgentConfig.Identity).
+func (a *Agent) CurrentIdentity() Identity {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return Identity{TunnelID: a.tunnelID, ClientSecret: a.clientSecret, ReconnectSecret: a.reconnectSecret, LocalPort: a.localPort}
+}
+
+func (a *Agent) persistIdentity() {
+	if a.cfg.OnIdentity != nil {
+		a.cfg.OnIdentity(a.CurrentIdentity())
+	}
 }
 
 // Status returns the current immutable remote status.
@@ -210,6 +256,7 @@ func (a *Agent) Rotate() (string, error) {
 		})
 	}
 	a.emitStatus()
+	a.persistIdentity() // a rotated link must stay rotated after a restart
 	return shareURL, nil
 }
 
@@ -418,6 +465,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 			a.status.LastError = ""
 			a.mu.Unlock()
 			a.emitStatus()
+			a.persistIdentity() // the relay confirmed (or assigned) our tunnel ID
 
 		case "client_joined":
 			a.mu.Lock()
@@ -453,6 +501,16 @@ func (a *Agent) runOneConnection() (bool, error) {
 
 		case "error":
 			readErr = errors.New(env.Error)
+			if strings.Contains(env.Error, "already in use") {
+				// Our saved tunnel ID is held by someone else (e.g. squatted after a relay
+				// restart). Retrying it forever would lock us out: take a fresh ID instead.
+				if sec, err := randomToken(24); err == nil {
+					a.mu.Lock()
+					a.tunnelID = ""
+					a.reconnectSecret = sec
+					a.mu.Unlock()
+				}
+			}
 			connCancel()
 		}
 	}

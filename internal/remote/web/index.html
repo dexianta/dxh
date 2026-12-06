@@ -1323,6 +1323,7 @@ html, body {
     newHarness: 'agy',
     reqSeq: 1,
     reconnectAttempt: 0,
+    hostGone: false,
     lastInputId: '',
     multiAnswers: {},
     renderedSignature: '',
@@ -1520,10 +1521,19 @@ html, body {
       updateComposerState();
       if (state.revoked) return;
       state.reconnectAttempt++;
-      const delay = Math.min(8000, 700 * Math.pow(1.5, Math.min(state.reconnectAttempt, 6)));
-      setBanner('Disconnected — reconnecting…', false, state.reconnectAttempt >= 3);
+      // While dxh itself is offline/restarting (e.g. /reload), keep retrying quietly: the
+      // same link works again as soon as it re-registers.
+      const cap = state.hostGone ? 15000 : 8000;
+      const delay = Math.min(cap, 700 * Math.pow(1.5, Math.min(state.reconnectAttempt, 8)));
+      setBanner(state.hostGone ? 'dxh is offline — reconnecting automatically…' : 'Disconnected — reconnecting…', false, state.hostGone || state.reconnectAttempt >= 3);
       reconnectTimer = setTimeout(connect, delay);
     };
+  }
+
+  // Only a rotated/revoked link is final; anything else (host offline, tunnel expired while
+  // dxh was restarting) is retried with the same link.
+  function isLinkGone(reason) {
+    return /rotated|revoked/i.test(reason || '');
   }
 
   function handleMessage(msg) {
@@ -1531,6 +1541,7 @@ html, body {
       case 'auth_ok':
         state.connected = true;
         state.reconnectAttempt = 0;
+        state.hostGone = false;
         state.hostName = msg.host_name || '';
         state.hostOnline = !!msg.online;
         upsertSavedHost(tunnelId, secret, state.hostName);
@@ -1547,13 +1558,25 @@ html, body {
         break;
 
       case 'auth_err':
-        state.revoked = true;
-        setBanner(msg.error || 'Invalid or expired remote link', true, true);
+        if (isLinkGone(msg.error)) {
+          state.revoked = true;
+          setBanner(msg.error || 'Invalid or expired remote link', true, true);
+        } else {
+          // Unknown tunnel: dxh is offline or restarting — keep retrying this link.
+          state.hostGone = true;
+          setBanner('dxh is offline — reconnecting automatically…', false, true);
+        }
         break;
 
       case 'revoked':
-        state.revoked = true;
-        setBanner(msg.reason || 'Remote session ended by host', true, true);
+        if (isLinkGone(msg.reason)) {
+          state.revoked = true;
+          setBanner(msg.reason || 'Remote session ended by host', true, true);
+        } else {
+          // e.g. "Host disconnected" after dxh was offline for a while: not the end.
+          state.hostGone = true;
+          setBanner('dxh went offline — reconnecting automatically…', false, true);
+        }
         if (state.ws) try { state.ws.close(); } catch (_) {}
         break;
 

@@ -69,7 +69,7 @@ Run `/remote-control` in chat or press `R` in Catalog to show a link and QR code
   <img src="docs/images/remote-mobile.png" alt="Mobile views for chat, a permission prompt, and the folder list" width="100%">
 </p>
 
-The phone link grants access to the dxh process that created it. Press `r` in the remote panel to replace the link or run `/remote-control off` to revoke it.
+The phone link grants access to your dxh host and stays the same across `/reload`, `/update` and restarts: if remote control was on, dxh turns it back on with the same link, and the phone reconnects on its own (it shows "dxh is offline — reconnecting automatically…" meanwhile). Press `r` in the remote panel to replace the link, or run `/remote-control off` to revoke it — off stays off across restarts, and turning it on again issues a new link.
 
 ### Local network or Tailscale
 

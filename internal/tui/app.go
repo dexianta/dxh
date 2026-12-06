@@ -478,6 +478,7 @@ func (m *Model) Init() tea.Cmd {
 		m.startCatalogScanCmd(),
 		m.fetchModelsCmd(),
 		m.fetchUsageCmd(),
+		m.remoteAutostartCmd(),
 	)
 }
 

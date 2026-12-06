@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -66,10 +67,30 @@ func (m *Model) pushRemoteStatus(st remote.AgentStatus) {
 	}
 }
 
+// Remote-control persistence: the tunnel identity per relay (so the phone's saved link / QR
+// survives restarts) and whether remote control should come back on at startup.
+const (
+	remoteAutostartKey   = "remote_autostart" // "relay" | "local" | "local:<addr>" | "" (off)
+	remoteIdentityPrefix = "remote_identity:"
+)
+
+func remoteIdentityKey(serverURL string) string {
+	if srv := strings.TrimRight(strings.TrimSpace(serverURL), "/"); srv != "" {
+		return remoteIdentityPrefix + srv
+	}
+	return remoteIdentityPrefix + "local"
+}
+
 func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.Cmd {
 	m.stopRemoteAgent()
 	m.ensureRemoteStatusChan()
 
+	idKey := remoteIdentityKey(serverURL)
+	var ident remote.Identity
+	if raw := m.mgr.Setting(idKey); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &ident)
+	}
+	mgr := m.mgr
 	defCwd := m.activeTaskCwd()
 	agent, err := remote.StartAgent(m.mgr, remote.AgentConfig{
 		ServerURL:       serverURL,
@@ -80,14 +101,51 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 		OnStatus: func(st remote.AgentStatus) {
 			m.pushRemoteStatus(st)
 		},
+		Identity: ident,
+		OnIdentity: func(id remote.Identity) {
+			if b, err := json.Marshal(id); err == nil {
+				_ = mgr.SaveSetting(idKey, string(b))
+			}
+		},
 	})
 	if err != nil {
 		m.setToast("Remote error: " + err.Error())
 		return nil
 	}
+	// Remember that remote control is on, so a /reload or restart brings it back.
+	autostart := "local"
+	switch {
+	case strings.TrimSpace(serverURL) != "":
+		autostart = "relay"
+	case strings.TrimSpace(localListen) != "":
+		autostart = "local:" + strings.TrimSpace(localListen)
+	}
+	_ = m.mgr.SaveSetting(remoteAutostartKey, autostart)
 	m.remoteAgent = agent
 	m.remoteStatus = agent.Status()
 	return m.waitForRemoteStatusCmd()
+}
+
+// remoteAutostartCmd restarts remote control at startup if it was on when dxh last exited
+// (including /reload), reusing the saved identity so the phone reconnects on its own.
+func (m *Model) remoteAutostartCmd() tea.Cmd {
+	if m.remoteAgent != nil || m.mgr == nil {
+		return nil
+	}
+	mode := strings.TrimSpace(m.mgr.Setting(remoteAutostartKey))
+	switch {
+	case mode == "relay":
+		srv, tok := m.mgr.RemoteConfig()
+		if strings.TrimSpace(srv) == "" {
+			return nil
+		}
+		return m.startRemoteAgent(srv, tok, "")
+	case mode == "local":
+		return m.startRemoteAgent("", "", "")
+	case strings.HasPrefix(mode, "local:"):
+		return m.startRemoteAgent("", "", strings.TrimPrefix(mode, "local:"))
+	}
+	return nil
 }
 
 func (m *Model) stopRemoteAgent() {
@@ -134,7 +192,16 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 			m.setToast("Remote control is not running")
 			return nil
 		}
+		idKey := remoteIdentityKey("")
+		if !m.remoteAgent.Status().LocalMode {
+			srv, _ := m.mgr.RemoteConfig()
+			idKey = remoteIdentityKey(srv)
+		}
 		m.stopRemoteAgent()
+		// Explicitly off: don't come back on restart, and really revoke the link (forget the
+		// saved identity, so turning it on again issues a new link/QR).
+		_ = m.mgr.SaveSetting(remoteAutostartKey, "")
+		_ = m.mgr.SaveSetting(idKey, "")
 		if m.mode == modeRemote {
 			m.closeRemotePanel()
 		}

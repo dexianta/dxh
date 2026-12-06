@@ -338,6 +338,23 @@ func (m *Manager) SetTheme(themeID string) error {
 
 // RemoteConfig returns the configured remote relay server URL and optional host token.
 // Persisted SQLite settings take precedence, falling back to DXH_REMOTE_URL / DXH_REMOTE_TOKEN.
+// Setting reads a value from the persistent key-value settings table ("" if unset).
+func (m *Manager) Setting(key string) string {
+	if m.store == nil {
+		return ""
+	}
+	v, _ := m.store.GetSetting(key)
+	return v
+}
+
+// SaveSetting writes a value to the persistent key-value settings table.
+func (m *Manager) SaveSetting(key, value string) error {
+	if m.store == nil {
+		return nil
+	}
+	return m.store.SetSetting(key, value)
+}
+
 func (m *Manager) RemoteConfig() (serverURL, hostToken string) {
 	m.mu.RLock()
 	serverURL = m.remoteURL

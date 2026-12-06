@@ -403,6 +403,13 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Client-facing auth errors. The phone keeps retrying on remoteErrHostOffline and stops only
+// when the link itself is no longer valid (remoteErrLinkRevoked / "rotated").
+const (
+	remoteErrHostOffline = "dxh host is offline — waiting for it to come back"
+	remoteErrLinkRevoked = "This link was revoked or rotated — scan the new QR"
+)
+
 func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendCh chan []byte, cancel context.CancelFunc) (*tunnel, []string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -608,7 +615,16 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 
 	hostName, hostOnline, ok := s.attachClient(tunnelID, authMsg.Token, cid, sendCh, revokeCh, cancel)
 	if !ok {
-		_ = writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth_err", Error: "invalid or expired remote link"})
+		// Tell the phone which failure this is: an unknown tunnel just means the dxh host is
+		// offline/restarting (the same link works again once it re-registers), while a known
+		// tunnel with a wrong secret means the link was rotated or revoked.
+		msg := remoteErrHostOffline
+		s.mu.Lock()
+		if _, exists := s.tunnels[tunnelID]; exists {
+			msg = remoteErrLinkRevoked
+		}
+		s.mu.Unlock()
+		_ = writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth_err", Error: msg})
 		_ = conn.Close(websocket.StatusPolicyViolation, "invalid link")
 		return
 	}
