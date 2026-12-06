@@ -295,3 +295,31 @@ func TestCatalogFirstRunWelcome(t *testing.T) {
 		t.Fatalf("search with no hits should not show the welcome:\n%s", v)
 	}
 }
+
+func TestTipCardHiddenDuringPromptsAndWhenOff(t *testing.T) {
+	m, _ := permHarness(t, &core.InputRequest{ID: "r1", Kind: core.InputKindPermission, Title: "Allow Bash", Details: "git push"})
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	snap, _ := m.mgr.Snapshot(m.activeTaskID)
+	if m.tipCardAllowed(snap) {
+		t.Fatalf("tip card must hide while a permission prompt is pending")
+	}
+	view := stripANSI(m.View())
+	if strings.Contains(view, "✦ Tip") {
+		t.Fatalf("tip card drawn during a permission prompt:\n%s", view)
+	}
+	snap.PendingInput = nil
+	if !m.tipCardAllowed(snap) {
+		t.Fatalf("tip card should be allowed with nothing pending")
+	}
+	m.executeSlashCommand(snap, "tips", "off")
+	if m.tipCardAllowed(snap) || m.mgr.Setting(tipsSettingKey) != "off" {
+		t.Fatalf("/tips off must hide tips and persist (setting=%q)", m.mgr.Setting(tipsSettingKey))
+	}
+	if again := NewModel(m.mgr); !again.tipsOff {
+		t.Fatalf("/tips off must survive a restart")
+	}
+	m.executeSlashCommand(snap, "tips", "on")
+	if !m.tipCardAllowed(snap) || m.mgr.Setting(tipsSettingKey) != "" {
+		t.Fatalf("/tips on must bring tips back")
+	}
+}

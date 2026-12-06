@@ -216,6 +216,7 @@ type Model struct {
 	toast            string
 	toastUntil       time.Time
 	toastErr         bool         // current toast is a failure (error style, longer)
+	tipsOff          bool         // /tips off (persisted setting "tips")
 	toastLog         []toastEntry // recent toasts, newest last (/log)
 
 	// Cached per-provider model & reasoning effort catalogs
@@ -480,6 +481,7 @@ func NewModel(mgr *manager.Manager) *Model {
 	if snaps := mgr.SortedSnapshots(); len(snaps) > 0 {
 		m.activeTaskID = snaps[0].Task.ID
 	}
+	m.tipsOff = mgr.Setting(tipsSettingKey) == "off"
 	m.applyReloadEnv()
 	return m
 }
@@ -3622,6 +3624,10 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		m.showSidebar = !m.showSidebar
 		return m, nil
 
+	case "tips":
+		m.setTipsCommand(args)
+		return m, nil
+
 	case "sticky":
 		arg := strings.ToLower(strings.TrimSpace(args))
 		switch arg {
@@ -5251,7 +5257,7 @@ func (m *Model) viewChat() string {
 
 	// Render subtle random tip card directly below the top-right floating window when
 	// there is comfortable breathing room above the composer, pending input, and /btw box.
-	if m.sidebarEndY >= topY {
+	if m.sidebarEndY >= topY && m.tipCardAllowed(snap) {
 		tipTopY := m.sidebarEndY + 2 // 1 blank breathing row below top-right floating window
 		tipLimitY := overlayLimitY
 		if m.chatProseEndY > 0 && m.chatProseEndY < tipLimitY {

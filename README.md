@@ -131,7 +131,7 @@ dxh skill install
 | | `Ctrl+\` or `→` (empty) | Toggle / focus top-right floating Sessions & Notes panel |
 | | `Tab` / `Shift+Tab` (panel focused) | Switch between Sessions and Parked & Notes. Use `v` to preview a note, `e` to edit it, or `Enter` to insert it |
 | | `Alt+↑`/`Alt+↓` or `Alt+1..9` | Switch directly between sessions |
-| | `Ctrl+A` / `Alt+A` | Jump to next session needing attention |
+| | `Alt+A` / `Ctrl+]` | Jump to next session needing attention |
 | | `Enter` (empty) / `Alt+S` | Interrupt turn & send queued message (press again to force-restart) |
 | | `Ctrl+S` | Save composer text as a note or open Notes when the composer is empty |
 | | `Alt+Enter` / `Ctrl+J` | Insert newline in composer |
@@ -155,6 +155,7 @@ Type `/` at the start of the composer to see available commands.
 - `/clear` — start a blank conversation with the same folder, harness, and model settings. The previous session stays in Catalog.
 - `/model` / `/permission` / `/usage` / `/skills` / `/theme` — model & effort, permissions & safety guard, 5h/weekly limits, skills browser, or live color themes
 - `/diff` / `/compact` / `/copy [code|N|!]` / `/find` / `/notify` — git diffs, context compaction, clipboard copy, chat search, and desktop alerts
+- `/tips [on|off]` — show or hide the ✦ tip card in Chat (remembered across restarts). Tips never show while a permission prompt, question, `/btw` or shell card, or the background-task dock is up.
 - `/update [check|vX.Y.Z|force|reload]` / `/reload [force]` — self-update from GitHub Releases and reload `dxh` in-place
 
 </details>
