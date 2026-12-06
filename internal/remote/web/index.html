@@ -12,6 +12,9 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&display=swap">
 <title>dxh remote</title>
 <style>
 :root {
@@ -32,11 +35,14 @@
   --agy: #56d4dd;
   --codex: #7ee787;
   --claude: #f4976c;
-  --radius: 12px;
+  --radius: 0px;
+  --px-shadow: #090b10;
+  --px-grid: rgba(121, 192, 255, 0.045);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --pixel: "Silkscreen", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  --sans: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 @media (prefers-color-scheme: light) {
   :root {
@@ -44,7 +50,9 @@
     --surface: #ffffff;
     --surface-2: #eef1f5;
     --user-bg: #e5e9f0;
-    --border: #d0d7de;
+    --border: #94a3b8;
+    --px-shadow: #b6c2cf;
+    --px-grid: rgba(37, 99, 235, 0.06);
     --text: #1f2328;
     --bright: #030712;
     --muted: #59636e;
@@ -361,24 +369,12 @@ button, input, textarea, select {
 .run-badge {
   display: inline-flex; align-items: center; gap: 3px;
   color: var(--accent); font-weight: 700;
-  padding: 0 5px 0 4px; border-radius: 99px;
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
 }
 .run-star {
-  position: relative; display: inline-flex; align-items: center; justify-content: center;
-  font-size: 13px; line-height: 1;
+  display: inline-block; font-size: 13px; line-height: 1;
   transform-origin: center;
-  will-change: transform, opacity, filter;
-  animation: star-shine 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-.run-star::after {
-  content: "";
-  position: absolute; inset: -4px; border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 75%, #fff) 0%, color-mix(in srgb, var(--accent) 32%, transparent) 45%, transparent 72%);
-  pointer-events: none;
   will-change: transform, opacity;
-  animation: star-halo 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: star-size 0.96s steps(1, end) infinite;
 }
 .tool-running {
   background: linear-gradient(90deg, var(--muted) 0%, var(--bright) 48%, var(--muted) 100%);
@@ -635,11 +631,6 @@ button, input, textarea, select {
   border: 1px solid var(--border); background: var(--bg);
   color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
 }
-.folder-pill.working {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  color: var(--bright);
-  box-shadow: 0 0 10px -2px color-mix(in srgb, var(--accent) 40%, transparent);
-}
 .folder-pill.active {
   background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
   border-color: var(--accent); color: var(--bright);
@@ -864,34 +855,123 @@ button, input, textarea, select {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
 }
-@keyframes star-shine {
-  0%, 100% {
-    transform: scale(0.82);
-    opacity: 0.55;
-    color: var(--accent);
-    filter: drop-shadow(0 0 2px color-mix(in srgb, var(--accent) 55%, transparent));
-  }
-  45% {
-    transform: scale(1.32);
-    opacity: 1;
-    color: #ffffff;
-    filter: drop-shadow(0 0 4px #ffffff) drop-shadow(0 0 9px var(--accent));
-  }
-  65% {
-    transform: scale(1.12);
-    opacity: 0.92;
-    color: color-mix(in srgb, var(--accent) 45%, #ffffff);
-    filter: drop-shadow(0 0 6px var(--accent));
-  }
+@keyframes star-size {
+  0%, 100% { transform: scale(0.58); opacity: 0.55; }
+  25%, 75% { transform: scale(0.92); opacity: 0.85; }
+  50% { transform: scale(1.24); opacity: 1; }
 }
-@keyframes star-halo {
-  0%, 100% { transform: scale(0.55); opacity: 0.1; }
-  45% { transform: scale(1.45); opacity: 0.85; }
-  75% { transform: scale(1.85); opacity: 0; }
+
+/* Pixelated retro-terminal mobile UI */
+html, body {
+  font: 13.5px/1.52 var(--mono);
+  image-rendering: pixelated;
 }
+.timeline {
+  background-image: radial-gradient(var(--px-grid) 1px, transparent 0);
+  background-size: 12px 12px;
+}
+.topbar { border-bottom-width: 2px; }
+.topbar.working::after {
+  height: 3px;
+  background: repeating-linear-gradient(90deg, var(--accent) 0 6px, transparent 6px 10px);
+  animation: topbar-glide 1.2s steps(14) infinite;
+}
+.drawer { border-right-width: 2px; }
+.sheet { border-top-width: 2px; border-radius: 0; }
+.composer-wrap { border-top-width: 2px; }
+.steps-strip, .dock-strip { border-top-width: 2px; }
+.drawer-head, .folder-tabs, .drawer-foot, .code-head { border-width: 2px; }
+
+.icon-btn, .pill, .badge-dot, .banner-btn, .user-bubble, .code-wrap, .prose code,
+.file-link, .dot, .dot.run::after, .live-dot, .live-dot::after, .spinner,
+.stream-cursor, .jump-bottom-btn, .queue-btn, .opt-btn, .q-block, .input-card-details,
+.composer, .save-note-btn, .send-btn, .stop-btn, .drawer-tools input, .view-toggle,
+.folder-pill, .folder-group, .folder-group-new, .drawer-foot-btn, .host-row, .host-del,
+.pwa-tip, .sess-item, .note-card, .note-tag, .field input, .field select, .field textarea,
+.seg-btn, .toast {
+  border-radius: 0 !important;
+}
+
+.icon-btn, .opt-btn, .seg-btn, .send-btn, .stop-btn, .save-note-btn, .queue-btn,
+.drawer-foot-btn, .folder-pill, .folder-group-new, .banner-btn, .jump-bottom-btn {
+  border-width: 2px;
+  box-shadow: 2px 2px 0 var(--px-shadow);
+  transition: transform 70ms steps(2), box-shadow 70ms steps(2), opacity 120ms ease;
+}
+.icon-btn:active, .opt-btn:active, .seg-btn:active, .send-btn:active:not(:disabled),
+.stop-btn:active, .save-note-btn:active:not(:disabled), .queue-btn:active,
+.drawer-foot-btn:active, .folder-pill:active, .folder-group-new:active,
+.banner-btn:active, .jump-bottom-btn:active {
+  transform: translate(2px, 2px) !important;
+  box-shadow: 0 0 0 var(--px-shadow) !important;
+}
+
+.composer {
+  border-width: 2px;
+  box-shadow: 3px 3px 0 var(--px-shadow);
+}
+.user-bubble {
+  border: 2px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  box-shadow: 2px 2px 0 var(--px-shadow);
+  font-size: 13.5px;
+}
+.prose { font-size: 13.5px; line-height: 1.56; }
+.prose h1, .prose h2, .prose h3 { font-family: var(--pixel); font-size: 13px; letter-spacing: 0.2px; }
+.code-wrap, .folder-group, .note-card, .q-block, .host-row, .pwa-tip, .toast {
+  border-width: 2px;
+  box-shadow: 2px 2px 0 var(--px-shadow);
+}
+.file-link {
+  border-width: 1.5px;
+  box-shadow: 1px 1px 0 var(--px-shadow);
+}
+.file-link .fl-dot { border-radius: 0; width: 5px; height: 5px; }
+.file-link:active { transform: translate(1px, 1px); box-shadow: none; }
+.view-toggle { border-width: 2px; box-shadow: 2px 2px 0 var(--px-shadow); }
+.sess-item { border-width: 2px; }
+.sess-item.active { box-shadow: 2px 2px 0 var(--px-shadow); }
+.field input, .field select, .field textarea, .drawer-tools input { border-width: 2px; }
+.badge-dot { border: 2px solid var(--bg); box-shadow: 1px 1px 0 var(--px-shadow); }
+
+.brand, .session-title, .sheet h3, .empty-state h2, .msg-head .who,
+.pill, .badge-dot, .folder-pill, .view-toggle button, .seg-btn, .opt-btn,
+.send-btn, .stop-btn, .save-note-btn, .queue-btn, .drawer-foot-btn,
+.jump-bottom-btn, .toast, .code-head, .field label, .note-tag, .input-card-title {
+  font-family: var(--pixel);
+  letter-spacing: 0.2px;
+}
+.session-title { font-size: 13px; }
+.brand { font-size: 14px; }
+.sheet h3 { font-size: 14px; }
+.empty-state h2 { font-size: 16px; }
+.pill { font-size: 9.5px; padding: 2px 6px; border-width: 1.5px; }
+.folder-pill { font-size: 10.5px; padding: 4px 8px; }
+.view-toggle button { font-size: 10px; padding: 6px 8px; }
+.send-btn, .stop-btn, .save-note-btn { font-size: 10.5px; }
+.send-btn { border: 2px solid color-mix(in srgb, var(--accent) 45%, #000); }
+.opt-btn, .seg-btn, .drawer-foot-btn { font-size: 11px; }
+.queue-btn { font-size: 10px; padding: 4px 8px; }
+.jump-bottom-btn { font-size: 10.5px; padding: 6px 12px; }
+.toast { font-size: 11px; padding: 7px 12px; }
+.field label { font-size: 10px; }
+.note-tag { font-size: 9.5px; }
+.msg-head .who { font-size: 10.5px; }
+
+.spinner {
+  width: 11px; height: 11px;
+  animation: spin 0.72s steps(8) infinite;
+}
+.stream-cursor {
+  width: 8px; height: 14px;
+  animation: cursor-blink 0.9s steps(2, end) infinite;
+}
+.dot.run::after, .live-dot::after {
+  animation-timing-function: steps(4, end);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .topbar.working::after, .turn.active.running::before,
-  .dot.run::after, .live-dot::after, .spinner, .run-star, .run-star::after,
+  .dot.run::after, .live-dot::after, .spinner, .run-star,
   .shimmer-text, .tool-running, .stream-cursor, .input-card {
     animation: none !important;
   }
@@ -920,7 +1000,7 @@ button, input, textarea, select {
       <div class="sub-row" id="sessSub">dxh remote control</div>
     </div>
     <button class="icon-btn" id="btnNotesTop" title="Notes &amp; Parked" aria-label="Notes &amp; Parked">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 1h8v2h2v2h2v10H2V1zm2 2v10h8V6h-3V3H4zm1 4h6v1H5V7zm0 3h5v1H5v-1z"/></svg>
       <span class="badge-dot soft" id="notesBadge" style="display:none">0</span>
     </button>
     <button class="icon-btn" id="btnNewTop" title="New session">＋</button>
@@ -2513,10 +2593,10 @@ button, input, textarea, select {
     if (tabSig === state.renderedFolderTabsSig) return;
     state.renderedFolderTabsSig = tabSig;
     const pills = [
-      `<button class="folder-pill${state.selectedFolder === '' ? ' active' : ''}${allRun ? ' working' : ''}" data-folder="">All${renderFolderBadges(allAttn, allRun)}<span class="fc">${state.sessions.length}</span></button>`,
+      `<button class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All${renderFolderBadges(allAttn, allRun)}<span class="fc">${state.sessions.length}</span></button>`,
       ...folders.map(f => {
         const badges = renderFolderBadges(f.attn, f.running);
-        return `<button class="folder-pill${state.selectedFolder === f.cwd ? ' active' : ''}${f.running ? ' working' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}">${esc(f.name)}${badges}<span class="fc">${f.count}</span></button>`;
+        return `<button class="folder-pill${state.selectedFolder === f.cwd ? ' active' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}">${esc(f.name)}${badges}<span class="fc">${f.count}</span></button>`;
       }),
     ];
     tabsEl.innerHTML = pills.join('');
