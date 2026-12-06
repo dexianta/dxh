@@ -18,6 +18,7 @@ import (
 
 type agyPendingPerm struct {
 	rpcID      json.RawMessage
+	toolCallID string
 	options    []acpPermOption
 	isQuestion bool
 	questions  []core.InputQuestion
@@ -551,6 +552,9 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 	if !ok {
 		return fmt.Errorf("no pending agy permission request %q", decision.RequestID)
 	}
+	if p.isQuestion {
+		a.settleQuestionTool(p.toolCallID)
+	}
 
 	if decision.Action == "cancel" {
 		err := a.peer.ReplyResult(p.rpcID, map[string]any{
@@ -619,6 +623,20 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 	})
 	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
 	return err
+}
+
+// settleQuestionTool disarms the ask_question tracking for a question that was answered
+// (or declined) through the session/request_permission path, so the answer turn's text is
+// streamed as a normal reply instead of being buffered and re-emitted as a new question.
+func (a *AgyAdapter) settleQuestionTool(toolCallID string) {
+	a.qMu.Lock()
+	defer a.qMu.Unlock()
+	if toolCallID != "" {
+		a.answeredQIDs[toolCallID] = true
+	}
+	if pq := a.pendingQuestion; pq != nil && (toolCallID == "" || pq.toolCallID == "" || pq.toolCallID == toolCallID) {
+		a.pendingQuestion = nil
+	}
 }
 
 // replyACPDeny rejects a permission request: with agy's reject option when it offers one,
@@ -963,6 +981,7 @@ func (a *AgyAdapter) onRequest(id json.RawMessage, method string, params json.Ra
 	a.permMu.Lock()
 	a.pending[reqID] = agyPendingPerm{
 		rpcID:      id,
+		toolCallID: req.ToolCall.ToolCallID,
 		options:    req.Options,
 		isQuestion: kind == core.InputKindQuestion,
 		questions:  questions,
