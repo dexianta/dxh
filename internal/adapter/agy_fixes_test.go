@@ -178,3 +178,48 @@ for line in sys.stdin:
 		}
 	}
 }
+
+// session/update notifications for another session must not merge into the active turn.
+func TestAgyIgnoresUpdatesForOtherSessions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a := startAgyMock(t, ctx, "mock-agy-foreign", `
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+    elif m == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s"}})
+    elif m == "session/prompt":
+        text("LEAK", "other")
+        update({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "foreign thought"}}, "other")
+        update({"sessionUpdate": "tool_call", "toolCallId": "x1", "kind": "execute", "status": "pending"}, "other")
+        update({"sessionUpdate": "plan", "entries": [{"content": "foreign step", "status": "pending"}]}, "other")
+        text("mine")
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+`)
+	if err := a.Prompt(ctx, "go"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	var got strings.Builder
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timeout; text %q", got.String())
+		case ev := <-a.Events():
+			switch ev.Type {
+			case core.EventTextDelta:
+				got.WriteString(ev.Text)
+			case core.EventThinkDelta, core.EventToolActivity, core.EventPlanUpdate:
+				t.Fatalf("foreign session update leaked into this session: %+v", ev)
+			case core.EventTurnDone:
+				if got.String() != "mine" {
+					t.Fatalf("text = %q, want %q", got.String(), "mine")
+				}
+				return
+			}
+		}
+	}
+}

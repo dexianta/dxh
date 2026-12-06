@@ -743,6 +743,14 @@ func (a *AgyAdapter) onNotify(method string, params json.RawMessage) {
 	if err := json.Unmarshal(params, &payload); err != nil {
 		return
 	}
+	// Drop updates addressed to a different session so they never merge into this turn.
+	// (Before session/new returns the id is still unknown; let those through.)
+	a.mu.Lock()
+	ownSID := a.sessionID
+	a.mu.Unlock()
+	if payload.SessionID != "" && ownSID != "" && payload.SessionID != ownSID {
+		return
+	}
 	var header struct {
 		SessionUpdate string `json:"sessionUpdate"`
 	}
