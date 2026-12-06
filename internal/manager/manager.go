@@ -2531,8 +2531,12 @@ func isMissingSessionError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, adapter.ErrSessionNotFound) {
+		return true
+	}
 	low := strings.ToLower(err.Error())
 	for _, marker := range []string{
+		"no rollout found", // codex: "no rollout found for thread id …"
 		"not found",
 		"no such",
 		"does not exist",

@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -145,3 +146,7 @@ func NativeResumeCommand(h core.Harness, sessionID, cwd string) (*exec.Cmd, erro
 	}
 	return cmd, nil
 }
+
+// ErrSessionNotFound reports that the native session/thread to resume no longer exists
+// (deleted, archived, or from another machine), so the caller should start a fresh one.
+var ErrSessionNotFound = errors.New("native session not found")

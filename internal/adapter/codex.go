@@ -271,6 +271,11 @@ func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartO
 	}
 	if err := c.peer.Call(ctx, "thread/resume", params, &res); err != nil {
 		_ = c.Close()
+		if isCodexMissingThreadErr(err) {
+			// Classify from the RPC error itself, never the stderr tail (unrelated log lines
+			// containing "not found" must not trigger a fresh-thread fallback).
+			return fmt.Errorf("codex thread/resume %s: %w: %v", sessionID, ErrSessionNotFound, err)
+		}
 		return fmt.Errorf("codex thread/resume %s: %w (stderr: %s)", sessionID, err, c.stderrBuf.Tail(400))
 	}
 	tid := res.Thread.ID
@@ -986,4 +991,19 @@ func (c *CodexAdapter) Close() error {
 	}
 	c.closeEvents()
 	return nil
+}
+
+// isCodexMissingThreadErr matches Codex's "thread is gone" resume errors, e.g.
+// "no rollout found for thread id …" (deleted/archived thread or another machine's ID).
+func isCodexMissingThreadErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	for _, marker := range []string{"no rollout found", "thread not found", "unknown thread", "no such thread"} {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
 }

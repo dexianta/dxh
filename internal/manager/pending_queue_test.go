@@ -1,6 +1,8 @@
 package manager
 
 import (
+	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -157,5 +159,14 @@ func TestAutoApprovalDoesNotHideGuardedRequest(t *testing.T) {
 	snap, _ := r.mgr.Snapshot(r.taskID)
 	if snap.PendingInput == nil || snap.PendingInput.ID != "G" || snap.Task.State != core.StateNeedsInput {
 		t.Fatalf("guarded request must stay shown, pending=%+v state=%s", snap.PendingInput, snap.Task.State)
+	}
+}
+
+func TestMissingSessionErrorRecognisesCodexRollout(t *testing.T) {
+	if !isMissingSessionError(errors.New("codex thread/resume x: rpc: no rollout found for thread id x")) {
+		t.Fatalf("codex 'no rollout found' must count as a missing session")
+	}
+	if !isMissingSessionError(fmt.Errorf("wrapped: %w", adapter.ErrSessionNotFound)) {
+		t.Fatalf("ErrSessionNotFound must count as a missing session")
 	}
 }
