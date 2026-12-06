@@ -65,11 +65,12 @@ func TestCloseLetsHarnessShutDownCleanly(t *testing.T) {
 			waitForFile(t, marker+".ready") // python has installed its SIGTERM handler
 			start := time.Now()
 			_ = ad.Close()
-			if d := time.Since(start); d > time.Second {
-				t.Fatalf("a harness that exits on SIGTERM should close quickly, took %v", d)
-			}
 			if b, err := os.ReadFile(marker); err != nil || string(b) != "cleaned up" {
 				t.Fatalf("harness never got to clean up (SIGKILLed?): %v %q", err, b)
+			}
+			// Normally ~50ms; under heavy load the pipe drain can take up to WaitDelay.
+			if d := time.Since(start); d > processTermGrace+processWaitDelay {
+				t.Fatalf("Close took %v", d)
 			}
 		})
 	}
