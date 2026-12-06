@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#14171c" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1b1f27" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="dxh">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -69,25 +69,32 @@
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body {
-  margin: 0; padding: 0; height: 100%; overflow: hidden;
-  background: var(--bg); color: var(--text);
+  margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+  background: var(--surface); color: var(--text);
   font: 15px/1.5 var(--sans);
 }
 button, input, textarea, select {
   font: inherit; color: inherit;
 }
 .app {
+  position: fixed; inset: 0;
   display: flex; flex-direction: column;
-  height: 100dvh; width: 100%;
-  padding-top: env(safe-area-inset-top);
+  width: 100%; height: 100%;
+  background: var(--bg);
 }
 .topbar {
   position: relative; overflow: hidden;
   display: flex; align-items: center; gap: 8px;
-  padding: 10px 12px;
+  padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0; min-height: 54px;
+}
+html.ipad-standalone .topbar {
+  padding-top: calc(10px + max(env(safe-area-inset-top), 24px));
+}
+html.ipad-standalone .drawer {
+  padding-top: max(env(safe-area-inset-top), 24px);
 }
 .topbar.working::after {
   content: "";
@@ -119,7 +126,7 @@ button, input, textarea, select {
   background: var(--accent); color: #0a1018;
 }
 @media (max-width: 430px) {
-  .topbar { gap: 6px; padding: 8px 10px; }
+  .topbar { gap: 6px; padding: calc(8px + env(safe-area-inset-top)) 10px 8px; }
   .topbar .icon-btn { min-width: 34px; height: 36px; padding: 0 8px; }
 }
 .title-wrap {
@@ -210,10 +217,9 @@ button, input, textarea, select {
   position: absolute; top: 0; left: 0; right: 0; z-index: 16;
   display: flex; align-items: flex-start; gap: 6px;
   padding: 6px 10px;
-  background: color-mix(in srgb, var(--surface) 95%, var(--bg));
+  background: var(--surface);
   border-bottom: 1px solid color-mix(in srgb, var(--accent) 50%, var(--border));
   box-shadow: 0 2px 0 var(--px-shadow);
-  backdrop-filter: blur(6px);
 }
 .sticky-q-main {
   flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px;
@@ -1345,9 +1351,12 @@ html, body {
       <button class="seg-btn" type="button" data-sticky="off">Hide</button>
     </div>
   </div>
-  <div style="display:flex;gap:8px;justify-content:space-between;margin-top:4px">
+  <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-top:4px">
     <button class="opt-btn danger" id="btnKillSess">Kill &amp; Archive</button>
-    <button class="opt-btn" id="btnCloseControls">Done</button>
+    <div style="display:flex;gap:8px">
+      <button class="opt-btn" id="btnReloadApp" type="button">↻ Reload App</button>
+      <button class="opt-btn" id="btnCloseControls">Done</button>
+    </div>
   </div>
 </section>
 
@@ -1602,6 +1611,7 @@ html, body {
     { name: 'stop', args: '', desc: 'Cancel the running turn', needsArgs: false },
     { name: 'kill', args: '', desc: 'Kill & archive current session', needsArgs: false },
     { name: 'scan', args: '', desc: 'Open camera & scan /remote-control QR', needsArgs: false },
+    { name: 'reload', args: '', desc: 'Reload PWA & clear cached shell', needsArgs: false },
     { name: 'host', args: '', desc: 'Switch host or paste link', needsArgs: false },
     { name: 'help', args: '', desc: 'Show commands & quick keys', needsArgs: false },
   ];
@@ -1693,6 +1703,49 @@ html, body {
   const isIOS = () =>
     (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) && !window.MSStream;
+
+  if (isIOS() && isStandalone()) {
+    document.documentElement.classList.add('ios-standalone');
+    if (Math.min(window.screen.width || 0, window.screen.height || 0) >= 700) {
+      document.documentElement.classList.add('ipad-standalone');
+    }
+  }
+
+  // Keep fixed app frame synced cleanly with visualViewport (handles iPadOS/iOS keyboard & avoids bottom gap).
+  const elApp = document.querySelector('.app');
+  function syncAppViewport() {
+    if (!elApp || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const keyboardOpen = window.innerHeight - vv.height > 120;
+    if (keyboardOpen) {
+      elApp.style.height = Math.round(vv.height) + 'px';
+      elApp.style.top = Math.round(vv.offsetTop) + 'px';
+      elApp.style.bottom = 'auto';
+    } else {
+      elApp.style.height = '';
+      elApp.style.top = '';
+      elApp.style.bottom = '';
+    }
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncAppViewport);
+    window.visualViewport.addEventListener('scroll', syncAppViewport);
+  }
+
+  async function reloadPWAApp() {
+    showToast('Reloading app…');
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map(k => caches.delete(k)));
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map(r => r.update().catch(() => {})));
+      }
+    } catch (_) {}
+    location.reload();
+  }
 
   let deferredInstallPrompt = null;
   let reconnectTimer = null;
@@ -3394,7 +3447,7 @@ html, body {
   function updateComposerState() {
     const trimmed = elInput.value.trim();
     const hasText = trimmed.length > 0;
-    const isLocalCmd = /^\/(help|sessions|controls|host|scan|new|sticky|note|park|refresh)\b/i.test(trimmed);
+    const isLocalCmd = /^\/(help|sessions|controls|host|scan|reload|new|sticky|note|park|refresh)\b/i.test(trimmed);
     const onlineTask = state.connected && state.hostOnline && !!state.task;
     elSend.disabled = !((onlineTask && hasText) || isLocalCmd);
     elSaveComposerNote.disabled = !(onlineTask && hasText);
@@ -3924,6 +3977,10 @@ html, body {
           clearComposerInput();
           openQRScanner();
           return;
+        case 'reload':
+          clearComposerInput();
+          reloadPWAApp();
+          return;
         case 'refresh':
           clearComposerInput();
           sendWS({ type: 'refresh', req_id: nextReqId() });
@@ -4095,6 +4152,7 @@ html, body {
   $('btnCloseDrawer').onclick = closeOverlays;
   $('btnControls').onclick = openControls;
   $('btnCloseControls').onclick = closeOverlays;
+  $('btnReloadApp').onclick = reloadPWAApp;
   $('btnNewTop').onclick = () => openNewSheet();
   $('btnNotesTop').onclick = () => openNotesSheet();
   $('btnDrawerNotes').onclick = () => openNotesSheet();
