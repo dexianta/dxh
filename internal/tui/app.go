@@ -1374,6 +1374,13 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			NativeTitle:      nativeTitle,
 		}
 		classifyInbox(&e)
+		if !e.Working && e.Status != core.StateNeedsInput {
+			if _, stopped := m.mgr.InterruptedWork(s.Task.ID); stopped {
+				// A restart/crash stopped work here: surface it under YOUR TURN until resumed.
+				e.YourTurn = true
+				e.Summary = "⏸ Work stopped by restart · /resume-bg"
+			}
+		}
 		all = append(all, e)
 	}
 
@@ -3544,6 +3551,21 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 
 	case "reload":
 		return m.executeReloadCommand(args)
+
+	case "resume-bg":
+		w, err := m.mgr.ResumeInterrupted(m.activeTaskID)
+		if err != nil {
+			m.setToast("Resume: " + err.Error())
+			return m, nil
+		}
+		n := len(w.Subagents) + len(w.BgTasks)
+		msg := "Asked " + string(w.Harness) + " to resume the interrupted turn"
+		if n > 0 {
+			msg = fmt.Sprintf("Asked %s to restart %s", w.Harness, pluralize(n, "stopped background item", "stopped background items"))
+		}
+		m.scrollFromBottom = 0
+		m.setToast(msg)
+		return m, nil
 
 	case "clear":
 		if strings.TrimSpace(args) != "" {
