@@ -559,6 +559,12 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 		return err
 	}
 
+	if p.isQuestion && decision.Action == "deny" {
+		// Declining a question must decline the gate, never approve it.
+		err := a.replyACPDeny(p)
+		a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+		return err
+	}
 	if p.isQuestion {
 		// Approve the ACP permission gate using a real ACP optionId, then deliver
 		// the formatted question answer as a text prompt so agy actually receives it.
@@ -589,6 +595,14 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 	}
 
 	optID := decision.OptionID
+	if !hasACPOption(p.options, optID) {
+		optID = "" // e.g. a question label: not an option agy offered
+	}
+	if optID == "" && decision.Action == "deny" {
+		err := a.replyACPDeny(p)
+		a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+		return err
+	}
 	if optID == "" {
 		optID = matchACPOption(p.options, decision.Action)
 	}
@@ -604,6 +618,39 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 	})
 	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
 	return err
+}
+
+// replyACPDeny rejects a permission request: with agy's reject option when it offers one,
+// otherwise with the ACP "cancelled" outcome — never by falling back to an allow option.
+func (a *AgyAdapter) replyACPDeny(p agyPendingPerm) error {
+	if rejectID := matchACPOption(p.options, "deny"); rejectID != "" {
+		return a.peer.ReplyResult(p.rpcID, map[string]any{
+			"outcome": map[string]any{"outcome": "selected", "optionId": rejectID},
+		})
+	}
+	return a.peer.ReplyResult(p.rpcID, map[string]any{
+		"outcome": map[string]any{"outcome": "cancelled"},
+	})
+}
+
+func hasACPOption(opts []acpPermOption, id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, o := range opts {
+		if o.OptionID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// isAgyAskQuestionTool reports whether a tool call is agy's ask_question tool itself (ACP
+// titles it "Run ask_question"), as opposed to a command that merely mentions the name.
+func isAgyAskQuestionTool(title, kind string) bool {
+	t := strings.ToLower(strings.TrimSpace(title))
+	k := strings.ToLower(strings.TrimSpace(kind))
+	return k == "ask_question" || t == "ask_question" || t == "run ask_question"
 }
 
 func matchACPOption(opts []acpPermOption, action string) string {
@@ -732,8 +779,8 @@ func (a *AgyAdapter) onNotify(method string, params json.RawMessage) {
 			alreadyAnswered := u.ToolCallID != "" && a.answeredQIDs[u.ToolCallID]
 			a.qMu.Unlock()
 			isAskQuestion := trackedQ ||
-				strings.Contains(strings.ToLower(u.Title+" "+name), "ask_question") ||
-				bytes.Contains(u.RawInput, []byte(`"questions"`))
+				isAgyAskQuestionTool(u.Title, name) || isAgyAskQuestionTool(u.Title, u.Kind) ||
+				len(parseAgyQuestions(u.RawInput)) > 0
 			if isAskQuestion {
 				status := mapACPToolStatus(u.Status)
 				qs := parseAgyQuestions(u.RawInput)
@@ -896,11 +943,13 @@ func (a *AgyAdapter) onRequest(id json.RawMessage, method string, params json.Ra
 	details := summarizeRawJSON(req.ToolCall.RawInput)
 	kind := core.InputKindPermission
 	var questions []core.InputQuestion
-	// Guard ask_question prompts so auto mode never silently skips user questions.
-	if strings.Contains(strings.ToLower(req.ToolCall.Title+" "+req.ToolCall.Kind), "ask_question") ||
-		bytes.Contains(req.ToolCall.RawInput, []byte(`"questions"`)) {
+	// Guard ask_question prompts so auto mode never silently skips user questions. Classify
+	// structurally (the ask_question tool itself, or a parsed questions array) — never by a
+	// substring, which turned e.g. `grep ask_question` permissions into "questions" whose
+	// Deny then approved the command.
+	if qs := parseAgyQuestions(req.ToolCall.RawInput); isAgyAskQuestionTool(req.ToolCall.Title, req.ToolCall.Kind) || len(qs) > 0 {
 		kind = core.InputKindQuestion
-		questions = parseAgyQuestions(req.ToolCall.RawInput)
+		questions = qs
 		if len(questions) > 0 {
 			title = "Agent question"
 			details = questions[0].Question
