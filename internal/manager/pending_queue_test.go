@@ -120,8 +120,13 @@ func TestSecondRequestQueuesInsteadOfReplacingFirst(t *testing.T) {
 	if snap.PendingInput != nil || snap.Task.State != core.StateRunning {
 		t.Fatalf("expected no pending and Running, got %+v %s", snap.PendingInput, snap.Task.State)
 	}
+	// The fake adapter records answers from goroutines, so compare without order.
 	got := r.got()
-	if len(got) != 2 || got[0].RequestID != "B" || got[0].Action != "deny" || got[1].RequestID != "A" {
+	byID := map[string]string{}
+	for _, d := range got {
+		byID[d.RequestID] = d.Action
+	}
+	if len(got) != 2 || byID["B"] != "deny" || byID["A"] != "allow_once" {
 		t.Fatalf("adapter decisions = %+v", got)
 	}
 }
