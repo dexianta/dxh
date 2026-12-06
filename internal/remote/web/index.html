@@ -206,6 +206,49 @@ button, input, textarea, select {
 }
 .jump-bottom-btn .jump-dot { display: none; }
 .jump-bottom-btn.has-new .jump-dot { display: inline-block; }
+.sticky-q {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 16;
+  display: flex; align-items: flex-start; gap: 6px;
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--surface) 95%, var(--bg));
+  border-bottom: 2px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  box-shadow: 0 3px 0 var(--px-shadow);
+  backdrop-filter: blur(6px);
+}
+.sticky-q-main {
+  flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px;
+  background: none; border: none; padding: 2px 0; margin: 0;
+  text-align: left; cursor: pointer;
+}
+.sticky-q-tag {
+  font-family: var(--pixel); font-size: 9.5px; font-weight: 700;
+  color: var(--accent); flex-shrink: 0;
+  padding: 1px 5px;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface-2));
+}
+.sticky-q-text {
+  flex: 1; min-width: 0;
+  font-family: var(--mono); font-size: 12.5px; line-height: 1.4; color: var(--bright);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sticky-q.expanded .sticky-q-text {
+  white-space: pre-wrap; word-break: break-word;
+  overflow: auto; max-height: 32dvh;
+}
+.sticky-q-btn {
+  flex-shrink: 0; min-width: 26px; height: 24px; padding: 0 6px;
+  border: 2px solid var(--border); border-radius: 0;
+  background: var(--surface-2); color: var(--muted);
+  font-family: var(--pixel); font-size: 10px; font-weight: 700;
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: 2px 2px 0 var(--px-shadow);
+  transition: transform 70ms steps(2), box-shadow 70ms steps(2);
+}
+.sticky-q-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 0 0 0 var(--px-shadow);
+}
 .timeline-inner {
   max-width: 820px; margin: 0 auto;
   display: flex; flex-direction: column; gap: 10px;
@@ -1011,6 +1054,14 @@ html, body {
 
   <main class="main-area">
     <div class="timeline-wrap">
+      <div class="sticky-q" id="stickyQ" style="display:none">
+        <button class="sticky-q-main" id="stickyQMain" type="button" title="Tap to expand/collapse question">
+          <span class="sticky-q-tag" id="stickyQTag">YOU</span>
+          <span class="sticky-q-text" id="stickyQText"></span>
+        </button>
+        <button class="sticky-q-btn" id="btnStickyJump" type="button" title="Jump to prompt" aria-label="Jump to prompt">↑</button>
+        <button class="sticky-q-btn" id="btnStickyHide" type="button" title="Hide sticky question" aria-label="Hide sticky question">✕</button>
+      </div>
       <div class="timeline" id="timeline">
         <div class="timeline-inner" id="timelineInner">
           <div class="empty-state">
@@ -1114,6 +1165,13 @@ html, body {
       <button class="opt-btn" id="btnSaveRename">Save</button>
     </div>
   </div>
+  <div class="field">
+    <label>Sticky Question Header</label>
+    <div class="seg-row" id="stickySeg">
+      <button class="seg-btn" type="button" data-sticky="on">Show</button>
+      <button class="seg-btn" type="button" data-sticky="off">Hide</button>
+    </div>
+  </div>
   <div style="display:flex;gap:8px;justify-content:space-between;margin-top:4px">
     <button class="opt-btn danger" id="btnKillSess">Kill &amp; Archive</button>
     <button class="opt-btn" id="btnCloseControls">Done</button>
@@ -1206,6 +1264,14 @@ html, body {
 (() => {
   const HOSTS_STORAGE_KEY = 'dxh_remote_hosts_v1';
   const ACTIVE_STORAGE_KEY = 'dxh_remote_active_v1';
+  const STICKY_STORAGE_KEY = 'dxh_sticky_prompt_v1';
+
+  function loadStickyPref() {
+    try { return localStorage.getItem(STICKY_STORAGE_KEY) !== 'off'; } catch (_) { return true; }
+  }
+  function saveStickyPref(on) {
+    try { localStorage.setItem(STICKY_STORAGE_KEY, on ? 'on' : 'off'); } catch (_) {}
+  }
 
   function loadSavedHosts() {
     try {
@@ -1337,12 +1403,17 @@ html, body {
     userScrolledUp: false,
     hasNewBelow: false,
     scrollByTask: {},
+    stickyPromptOn: loadStickyPref(),
+    stickyTurnEl: null,
     openDetails: new Set(),
   };
 
   const $ = id => document.getElementById(id);
   const elTimeline = $('timeline');
   const elTimelineInner = $('timelineInner');
+  const elStickyQ = $('stickyQ');
+  const elStickyQTag = $('stickyQTag');
+  const elStickyQText = $('stickyQText');
   const elJumpBottom = $('jumpBottomBtn');
   const elJumpBottomLabel = $('jumpBottomLabel');
   const elWorkingBar = $('workingBar');
@@ -2024,6 +2095,55 @@ html, body {
     if (elJumpBottomLabel.textContent !== label) elJumpBottomLabel.textContent = label;
   }
 
+  function hideStickyPrompt() {
+    if (!elStickyQ) return;
+    elStickyQ.style.display = 'none';
+    elStickyQ.classList.remove('expanded');
+    state.stickyTurnEl = null;
+  }
+
+  function updateStickyPrompt() {
+    if (!elStickyQ) return;
+    if (!state.stickyPromptOn || !state.task) {
+      hideStickyPrompt();
+      return;
+    }
+    const turns = elTimelineInner.querySelectorAll('.turn[data-prompt]');
+    if (!turns.length) {
+      hideStickyPrompt();
+      return;
+    }
+    const tlRect = elTimeline.getBoundingClientRect();
+    let activeTurn = null;
+    for (const turnEl of turns) {
+      const r = turnEl.getBoundingClientRect();
+      // Turn straddles the top edge of the scroll viewport with enough answer still visible below.
+      if (r.top <= tlRect.top + 4 && r.bottom > tlRect.top + 68) {
+        const bubble = turnEl.querySelector('.user-bubble');
+        const bRect = bubble ? bubble.getBoundingClientRect() : null;
+        if (!bRect || bRect.bottom <= tlRect.top + 4) {
+          activeTurn = turnEl;
+        }
+        break;
+      }
+      if (r.top > tlRect.top + 4) break;
+    }
+    if (!activeTurn) {
+      hideStickyPrompt();
+      return;
+    }
+    const promptTxt = activeTurn.dataset.prompt || '';
+    const turnNum = activeTurn.dataset.tnum || '';
+    if (state.stickyTurnEl !== activeTurn) {
+      elStickyQ.classList.remove('expanded');
+      state.stickyTurnEl = activeTurn;
+    }
+    const tag = turnNum ? `#${turnNum}` : 'YOU';
+    if (elStickyQTag.textContent !== tag) elStickyQTag.textContent = tag;
+    if (elStickyQText.textContent !== promptTxt) elStickyQText.textContent = promptTxt;
+    elStickyQ.style.display = 'flex';
+  }
+
   function scrollTimelineToBottom(smooth) {
     state.userScrolledUp = false;
     state.hasNewBelow = false;
@@ -2059,6 +2179,7 @@ html, body {
       state.userScrolledUp = false;
       state.hasNewBelow = false;
       updateJumpBottomUI();
+      hideStickyPrompt();
       if (!tunnelId || !secret) {
         const sig = 'unpaired:' + loadSavedHosts().length;
         if (state.renderedSignature !== sig) {
@@ -2104,6 +2225,7 @@ html, body {
       state.userScrolledUp = false;
       state.hasNewBelow = false;
       updateJumpBottomUI();
+      hideStickyPrompt();
       elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(t.cwd)}<br>Ready for your prompt.</p></div>`;
       return;
     }
@@ -2124,6 +2246,7 @@ html, body {
 
     // Incrementally patch only changed turns & blocks so CSS animations never reset on streaming updates!
     let contentChanged = false;
+    let userTurnNum = 0;
     turns.forEach((turn, ti) => {
       const isLast = ti === turns.length - 1;
       const turnActive = isLast && (isWorking || isRunningNow);
@@ -2141,6 +2264,14 @@ html, body {
       }
       turnEl.classList.toggle('active', turnActive);
       turnEl.classList.toggle('running', turnRunning);
+      if (turn.user && turn.user.text && turn.user.text.trim()) {
+        userTurnNum++;
+        turnEl.dataset.prompt = turn.user.text.trim();
+        turnEl.dataset.tnum = String(userTurnNum);
+      } else {
+        delete turnEl.dataset.prompt;
+        delete turnEl.dataset.tnum;
+      }
 
       const blocks = buildTurnBlocks(t, turn, ti, isLast);
       const tSig = blocks.map(b => b.key + '=' + b.sig).join('\u0001');
@@ -2169,6 +2300,7 @@ html, body {
       state.hasNewBelow = true;
     }
     updateJumpBottomUI();
+    updateStickyPrompt();
   }
 
   function formatElapsedSince(iso) {
@@ -3010,6 +3142,9 @@ html, body {
     elControls.querySelectorAll('#permSeg .seg-btn').forEach(b => {
       b.classList.toggle('active', b.dataset.p === (state.task.permission_mode || 'auto'));
     });
+    elControls.querySelectorAll('#stickySeg .seg-btn').forEach(b => {
+      b.classList.toggle('active', (b.dataset.sticky === 'on') === state.stickyPromptOn);
+    });
   }
 
   function openNewSheet(preferredCwd) {
@@ -3059,8 +3194,33 @@ html, body {
     if (atBottom) state.hasNewBelow = false;
     saveCurrentTaskScroll();
     updateJumpBottomUI();
+    updateStickyPrompt();
   }, { passive: true });
   elJumpBottom.onclick = () => scrollTimelineToBottom(true);
+  $('stickyQMain').onclick = () => {
+    if (!elStickyQ) return;
+    elStickyQ.classList.toggle('expanded');
+  };
+  $('btnStickyJump').onclick = () => {
+    if (state.stickyTurnEl && state.stickyTurnEl.scrollIntoView) {
+      state.stickyTurnEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+  $('btnStickyHide').onclick = () => {
+    state.stickyPromptOn = false;
+    saveStickyPref(false);
+    hideStickyPrompt();
+    showToast('Sticky question hidden — re-enable in ⚙ Controls');
+  };
+  elControls.querySelectorAll('#stickySeg .seg-btn').forEach(b => {
+    b.onclick = () => {
+      state.stickyPromptOn = b.dataset.sticky === 'on';
+      saveStickyPref(state.stickyPromptOn);
+      elControls.querySelectorAll('#stickySeg .seg-btn').forEach(x => x.classList.toggle('active', x === b));
+      updateStickyPrompt();
+      showToast(state.stickyPromptOn ? 'Sticky question enabled' : 'Sticky question hidden');
+    };
+  });
 
   elTimelineInner.addEventListener('click', ev => {
     const fl = ev.target && ev.target.closest ? ev.target.closest('.file-link') : null;
