@@ -175,3 +175,17 @@ func TestMissingSessionErrorRecognisesCodexRollout(t *testing.T) {
 		t.Fatalf("ErrSessionNotFound must count as a missing session")
 	}
 }
+
+func TestWithdrawnRequestLeavesTheUI(t *testing.T) {
+	r := newPendingRig(t, core.PermAsk)
+	r.emit(t, core.Event{Type: core.EventInputRequest, InputReq: perm("A", "Allow Bash")}, func(s TaskSnapshot) bool { return s.PendingInput != nil })
+	r.emit(t, core.Event{Type: core.EventInputRequest, InputReq: perm("B", "Allow Edit")}, func(s TaskSnapshot) bool { return s.PendingCount == 2 })
+	snap := r.emit(t, core.Event{Type: core.EventInputCancelled, InputReq: &core.InputRequest{ID: "A"}}, func(s TaskSnapshot) bool { return s.PendingCount == 1 })
+	if snap.PendingInput.ID != "B" || snap.Task.State != core.StateNeedsInput {
+		t.Fatalf("after A is withdrawn, B should show: %+v %s", snap.PendingInput, snap.Task.State)
+	}
+	snap = r.emit(t, core.Event{Type: core.EventInputCancelled, InputReq: &core.InputRequest{ID: "B"}}, func(s TaskSnapshot) bool { return s.PendingInput == nil })
+	if snap.Task.State != core.StateRunning {
+		t.Fatalf("with nothing left to answer the session should be Running, got %s", snap.Task.State)
+	}
+}

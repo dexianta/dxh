@@ -19,9 +19,10 @@ import (
 )
 
 type claudePendingControl struct {
-	requestID string
-	toolName  string
-	rawInput  json.RawMessage
+	requestID   string
+	toolName    string
+	rawInput    json.RawMessage
+	suggestions json.RawMessage // permission_suggestions: what "allow always" should grant
 }
 
 // ClaudeAdapter drives `claude` in bidirectional stream-json + stdio permission mode.
@@ -314,6 +315,14 @@ func (c *ClaudeAdapter) Respond(ctx context.Context, decision core.InputDecision
 			"behavior":     "allow",
 			"updatedInput": inputObj,
 		}
+		// "Allow always": hand Claude back its own suggested permission rules so it stops
+		// asking for this tool/command (without them it behaves exactly like allow once).
+		if decision.Action == "allow_always" && len(ctrl.suggestions) > 0 && string(ctrl.suggestions) != "null" {
+			var sugg any
+			if json.Unmarshal(ctrl.suggestions, &sugg) == nil {
+				respBody["updatedPermissions"] = sugg
+			}
+		}
 	case "answer":
 		// For AskUserQuestion, attach the user's answer map into updatedInput.
 		var inputMap map[string]any
@@ -597,24 +606,46 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 			c.emitBackground()
 		}
 
+	case "control_cancel_request":
+		// Claude withdrew a pending request (e.g. the turn was interrupted): forget it and
+		// tell the manager so the prompt doesn't linger on screen.
+		c.ctrlMu.Lock()
+		_, had := c.pending[env.RequestID]
+		delete(c.pending, env.RequestID)
+		c.ctrlMu.Unlock()
+		if had {
+			c.emit(core.Event{Type: core.EventInputCancelled, InputReq: &core.InputRequest{ID: env.RequestID}})
+		}
+
 	case "control_request":
 		var req struct {
-			Subtype  string          `json:"subtype"`
-			ToolName string          `json:"tool_name"`
-			Input    json.RawMessage `json:"input"`
+			Subtype     string          `json:"subtype"`
+			ToolName    string          `json:"tool_name"`
+			Input       json.RawMessage `json:"input"`
+			Suggestions json.RawMessage `json:"permission_suggestions"`
 		}
 		if json.Unmarshal(env.Request, &req) != nil {
 			return
 		}
 		if req.Subtype != "can_use_tool" {
+			// Every control request expects a response; an unanswered one stalls Claude.
+			_ = c.writeJSON(map[string]any{
+				"type": "control_response",
+				"response": map[string]any{
+					"subtype":    "error",
+					"request_id": env.RequestID,
+					"error":      fmt.Sprintf("dxh does not support control request %q", req.Subtype),
+				},
+			})
 			return
 		}
 		reqID := env.RequestID
 		c.ctrlMu.Lock()
 		c.pending[reqID] = claudePendingControl{
-			requestID: reqID,
-			toolName:  req.ToolName,
-			rawInput:  req.Input,
+			requestID:   reqID,
+			toolName:    req.ToolName,
+			rawInput:    req.Input,
+			suggestions: req.Suggestions,
 		}
 		c.ctrlMu.Unlock()
 

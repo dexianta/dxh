@@ -3094,6 +3094,26 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			mt.lastActivity = "Running · " + label
 			persistNow = true
 
+		case core.EventInputCancelled:
+			// The harness withdrew a request: stop showing it, and show the next one (or go
+			// back to Running) instead of leaving a dead prompt the user can't answer.
+			if ev.InputReq != nil && mt.takePending(ev.InputReq.ID) != nil {
+				if mt.pendingInput != nil {
+					note := pendingAttentionNote(mt.pendingInput)
+					mt.task.AttentionNote = note
+					mt.lastActivity = "Needs input · " + note
+				} else {
+					mt.task.AttentionNote = ""
+					if mt.task.State == core.StateNeedsInput {
+						mt.task.State = core.StateRunning
+						mt.lastActivity = "Running..."
+					}
+				}
+				m.writeStatusFileLocked()
+				tCopy := mt.task
+				taskToSave = &tCopy
+			}
+
 		case core.EventInputRequest:
 			flushedChunk = takeTextChunk()
 			mt.streamTextIdx = -1

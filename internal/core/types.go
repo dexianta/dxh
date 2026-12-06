@@ -236,11 +236,14 @@ const (
 	EventPlanUpdate   EventType = "plan_update"
 	EventInputRequest EventType = "input_request"
 	EventInputReply   EventType = "input_reply"
-	EventTurnDone     EventType = "turn_done"
-	EventSystemNote   EventType = "system_note"
-	EventUsage        EventType = "usage"
-	EventBackground   EventType = "background" // full snapshot of live background tasks & subagents (BgTasks/Subagents)
-	EventError        EventType = "error"
+	// EventInputCancelled: the harness withdrew a pending request (InputReq.ID) itself,
+	// e.g. after an interrupt, so the UI must stop showing it.
+	EventInputCancelled EventType = "input_cancelled"
+	EventTurnDone       EventType = "turn_done"
+	EventSystemNote     EventType = "system_note"
+	EventUsage          EventType = "usage"
+	EventBackground     EventType = "background" // full snapshot of live background tasks & subagents (BgTasks/Subagents)
+	EventError          EventType = "error"
 )
 
 // UsageWindow describes one provider rate-limit window (e.g. 5h session or Weekly 7d limit).
