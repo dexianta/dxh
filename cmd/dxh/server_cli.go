@@ -61,16 +61,7 @@ func runServer(args []string, out io.Writer) error {
 	if displayURL == "" {
 		displayURL = "http://" + ln.Addr().String()
 	}
-	fmt.Fprintf(out, "◈ dxh remote relay server v%s\n", strings.TrimPrefix(core.Version, "v"))
-	fmt.Fprintf(out, "  Listening : %s\n", ln.Addr().String())
-	fmt.Fprintf(out, "  Public URL: %s\n", displayURL)
-	if resolvedToken != "" {
-		fmt.Fprintf(out, "  Host code : %s\n", resolvedToken)
-		fmt.Fprintf(out, "\nConfigure local dxh once, then run /remote-control:\n  /remote-server %s:%s\n", displayURL, resolvedToken)
-	} else {
-		fmt.Fprintf(out, "  Host auth : open (use --host-token auto or <code> when exposing publicly)\n")
-		fmt.Fprintf(out, "\nConfigure local dxh once, then run /remote-control:\n  /remote-server %s\n", displayURL)
-	}
+	printServerBanner(out, ln.Addr().String(), displayURL, resolvedToken)
 	fmt.Fprintf(out, "\nPress Ctrl+C to stop.\n")
 
 	errCh := make(chan error, 1)
@@ -93,5 +84,27 @@ func runServer(args []string, out io.Writer) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return httpSrv.Shutdown(ctx)
+	}
+}
+
+// printServerBanner prints the startup summary, including a loud warning when the relay is
+// reachable only over plain HTTP (local dxh refuses such relays unless told `insecure`).
+func printServerBanner(out io.Writer, listenAddr, displayURL, token string) {
+	fmt.Fprintf(out, "◈ dxh remote relay server v%s\n", strings.TrimPrefix(core.Version, "v"))
+	fmt.Fprintf(out, "  Listening : %s\n", listenAddr)
+	fmt.Fprintf(out, "  Public URL: %s\n", displayURL)
+	insecureArg := ""
+	if remote.CheckRelayURL(displayURL, false) != nil {
+		insecureArg = " insecure"
+		fmt.Fprintf(out, "  ⚠ No TLS  : phone link secrets and the host code would cross the network in cleartext.\n")
+		fmt.Fprintf(out, "              Put this behind an HTTPS reverse proxy (--public-url https://…) or reach it only over Tailscale.\n")
+		fmt.Fprintf(out, "              Local dxh refuses plain-HTTP relays unless you add `insecure` to /remote-server.\n")
+	}
+	if token != "" {
+		fmt.Fprintf(out, "  Host code : %s\n", token)
+		fmt.Fprintf(out, "\nConfigure local dxh once, then run /remote-control:\n  /remote-server %s:%s%s\n", displayURL, token, insecureArg)
+	} else {
+		fmt.Fprintf(out, "  Host auth : open (use --host-token auto or <code> when exposing publicly)\n")
+		fmt.Fprintf(out, "\nConfigure local dxh once, then run /remote-control:\n  /remote-server %s%s\n", displayURL, insecureArg)
 	}
 }

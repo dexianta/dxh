@@ -20,6 +20,7 @@ type remoteStatusMsg struct {
 type remoteServerProbeMsg struct {
 	serverURL     string
 	token         string
+	allowInsecure bool
 	saveOnSuccess bool
 	res           remote.ProbeResult
 	err           error
@@ -72,7 +73,16 @@ func (m *Model) pushRemoteStatus(st remote.AgentStatus) {
 const (
 	remoteAutostartKey   = "remote_autostart" // "relay" | "local" | "local:<addr>" | "" (off)
 	remoteIdentityPrefix = "remote_identity:"
+	// remoteInsecureKey holds the relay URL the user explicitly allowed over plain HTTP
+	// (`/remote-server <url> insecure`); any other plain-HTTP relay is refused.
+	remoteInsecureKey = "remote_insecure_relay"
 )
+
+// remoteRelayInsecureOK reports whether the user opted in to serverURL being plain HTTP.
+func (m *Model) remoteRelayInsecureOK(serverURL string) bool {
+	srv := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	return srv != "" && strings.TrimRight(strings.TrimSpace(m.mgr.Setting(remoteInsecureKey)), "/") == srv
+}
 
 func remoteIdentityKey(serverURL string) string {
 	if srv := strings.TrimRight(strings.TrimSpace(serverURL), "/"); srv != "" {
@@ -95,6 +105,7 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 	agent, err := remote.StartAgent(m.mgr, remote.AgentConfig{
 		ServerURL:       serverURL,
 		HostToken:       hostToken,
+		AllowInsecure:   m.remoteRelayInsecureOK(serverURL),
 		LocalListenAddr: localListen,
 		DefaultTaskID:   m.activeTaskID,
 		DefaultCwd:      defCwd,
@@ -293,7 +304,7 @@ func (m *Model) executeServerCommand(args string) tea.Cmd {
 		m.sidebarFocused = false
 		m.mode = modeRemoteServer
 		m.setToastFor("Checking saved remote server "+srv+"…", 4*time.Second)
-		return m.probeRemoteServerCmd(srv, tok, false)
+		return m.probeRemoteServerCmd(srv, tok, m.remoteRelayInsecureOK(srv), false)
 	}
 
 	if strings.EqualFold(raw, "clear") || strings.EqualFold(raw, "none") || strings.EqualFold(raw, "local") || strings.EqualFold(raw, "off") {
@@ -301,6 +312,7 @@ func (m *Model) executeServerCommand(args string) tea.Cmd {
 			m.setToast("Failed to clear server: " + err.Error())
 			return nil
 		}
+		_ = m.mgr.SaveSetting(remoteInsecureKey, "")
 		if m.remoteAgent != nil {
 			m.setToast("Cleared remote server — switching to local mode")
 			return m.startRemoteAgent("", "", "")
@@ -309,29 +321,44 @@ func (m *Model) executeServerCommand(args string) tea.Cmd {
 		return nil
 	}
 
-	if len(strings.Fields(raw)) > 2 {
-		m.setToast("✕ Rejected: expected /remote-server <url>[:code] (or <url> <code>)")
+	// A trailing `insecure` keyword explicitly accepts a plain-HTTP relay on another machine.
+	allowInsecure := false
+	var specFields []string
+	for _, f := range strings.Fields(raw) {
+		if strings.EqualFold(f, "insecure") {
+			allowInsecure = true
+			continue
+		}
+		specFields = append(specFields, f)
+	}
+	if len(specFields) == 0 || len(specFields) > 2 {
+		m.setToast("✕ Rejected: expected /remote-server <url>[:code] (or <url> <code>) [insecure]")
 		return nil
 	}
 
-	serverURL, token := parseServerSpec(raw)
+	serverURL, token := parseServerSpec(strings.Join(specFields, " "))
 	if serverURL == "" {
 		m.setToast("✕ Rejected: invalid server URL — use /remote-server <url>[:code]")
 		return nil
 	}
+	if err := remote.CheckRelayURL(serverURL, allowInsecure); err != nil {
+		m.setToastFor("✕ Rejected: "+err.Error(), 10*time.Second)
+		return nil
+	}
 	m.setToastFor("Checking remote server "+serverURL+"…", 6*time.Second)
-	return m.probeRemoteServerCmd(serverURL, token, true)
+	return m.probeRemoteServerCmd(serverURL, token, allowInsecure, true)
 }
 
-func (m *Model) probeRemoteServerCmd(serverURL, token string, saveOnSuccess bool) tea.Cmd {
+func (m *Model) probeRemoteServerCmd(serverURL, token string, allowInsecure, saveOnSuccess bool) tea.Cmd {
 	prober := remoteServerProber
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
-		res, err := prober(ctx, serverURL, token)
+		res, err := prober(ctx, serverURL, token, allowInsecure)
 		return remoteServerProbeMsg{
 			serverURL:     serverURL,
 			token:         token,
+			allowInsecure: allowInsecure,
 			saveOnSuccess: saveOnSuccess,
 			res:           res,
 			err:           err,
@@ -386,6 +413,12 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 		m.setToastFor("✕ Connected, but failed to save config: "+err.Error(), 6*time.Second)
 		return nil
 	}
+	insecureURL := ""
+	if msg.allowInsecure {
+		insecureURL = targetURL
+		detail += " · ⚠ plain HTTP (insecure)"
+	}
+	_ = m.mgr.SaveSetting(remoteInsecureKey, insecureURL)
 	if m.remoteAgent != nil {
 		m.setToastFor("✓ Remote server saved: "+targetURL+detail+" — reconnecting…", 6*time.Second)
 		return m.startRemoteAgent(targetURL, msg.token, "")

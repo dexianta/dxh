@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -467,5 +468,104 @@ func TestLocalModeReusesSavedPort(t *testing.T) {
 	}
 	if want := fmt.Sprintf(":%d/r/", port); !strings.Contains(st.ShareURL, want) {
 		t.Fatalf("share URL %q should use saved port %d", st.ShareURL, port)
+	}
+}
+
+func TestCheckRelayURL(t *testing.T) {
+	t.Setenv(InsecureRelayEnv, "")
+	for _, tc := range []struct {
+		url    string
+		wantOK bool
+	}{
+		{"https://dxh.example.com", true},
+		{"wss://dxh.example.com", true},
+		{"dxh.example.com", true}, // defaults to https
+		{"http://127.0.0.1:8787", true},
+		{"http://localhost:8787", true},
+		{"http://[::1]:8787", true},
+		{"http://dxh.example.com", false},
+		{"ws://203.0.113.9:8787", false},
+		{"100.64.0.5:8787", false}, // bare IP defaults to http
+		{"http://0.0.0.0:8787", false},
+		{"ftp://dxh.example.com", false},
+	} {
+		err := CheckRelayURL(tc.url, false)
+		if (err == nil) != tc.wantOK {
+			t.Fatalf("CheckRelayURL(%q) = %v, want ok=%v", tc.url, err, tc.wantOK)
+		}
+		if !tc.wantOK && !strings.HasPrefix(tc.url, "ftp") && !strings.Contains(err.Error(), "insecure") {
+			t.Fatalf("rejection should explain the insecure opt-in, got %v", err)
+		}
+	}
+	if err := CheckRelayURL("http://dxh.example.com", true); err != nil {
+		t.Fatalf("explicit opt-in should allow http relay: %v", err)
+	}
+	t.Setenv(InsecureRelayEnv, "1")
+	if err := CheckRelayURL("http://dxh.example.com", false); err != nil {
+		t.Fatalf("%s=1 should allow http relay: %v", InsecureRelayEnv, err)
+	}
+}
+
+// tokenRecordingRelay serves a relay requiring a host token and records any Authorization seen.
+func tokenRecordingRelay(t *testing.T) (port string, sawToken func() bool) {
+	t.Helper()
+	srv := NewServer(ServerConfig{HostToken: "host-secret-123"})
+	t.Cleanup(srv.Close)
+	var seen atomic.Bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			seen.Store(true)
+		}
+		srv.Handler().ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	_, port, _ = net.SplitHostPort(ts.Listener.Addr().String())
+	return port, seen.Load
+}
+
+func TestPlainHTTPRelayRefusedWithoutOptIn(t *testing.T) {
+	t.Setenv(InsecureRelayEnv, "")
+	port, sawToken := tokenRecordingRelay(t)
+	// 0.0.0.0 reaches this machine but is not loopback, so it stands in for a LAN relay
+	// without exposing anything to the network.
+	relayURL := "http://0.0.0.0:" + port
+
+	if _, err := ProbeServer(context.Background(), relayURL, "host-secret-123", false); err == nil || !strings.Contains(err.Error(), "insecure") {
+		t.Fatalf("expected ProbeServer to refuse a plain-http relay, got %v", err)
+	}
+	if a, err := StartAgent(newTestManager(t), AgentConfig{ServerURL: relayURL, HostToken: "host-secret-123"}); err == nil {
+		time.Sleep(300 * time.Millisecond)
+		a.Stop()
+		t.Fatalf("expected StartAgent to refuse a plain-http relay")
+	}
+	if sawToken() {
+		t.Fatalf("host token was sent over plain HTTP without opt-in")
+	}
+
+	// With the explicit opt-in both work.
+	if _, err := ProbeServer(context.Background(), relayURL, "host-secret-123", true); err != nil {
+		t.Fatalf("probe with insecure opt-in: %v", err)
+	}
+	a, err := StartAgent(newTestManager(t), AgentConfig{ServerURL: relayURL, HostToken: "host-secret-123", AllowInsecure: true})
+	if err != nil {
+		t.Fatalf("StartAgent with insecure opt-in: %v", err)
+	}
+	defer a.Stop()
+	waitConnected(t, a)
+}
+
+func TestProbeServerRefusesRedirectToPlainHTTP(t *testing.T) {
+	t.Setenv(InsecureRelayEnv, "")
+	port, sawToken := tokenRecordingRelay(t)
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://0.0.0.0:"+port+r.URL.Path, http.StatusFound)
+	}))
+	defer redirector.Close()
+	_, err := ProbeServer(context.Background(), redirector.URL, "host-secret-123", false)
+	if err == nil || !strings.Contains(err.Error(), "insecure") {
+		t.Fatalf("expected redirect to a plain-http host to be refused, got %v", err)
+	}
+	if sawToken() {
+		t.Fatalf("host token followed a redirect onto plain HTTP")
 	}
 }

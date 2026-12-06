@@ -31,6 +31,9 @@ type AgentConfig struct {
 	ServerURL string
 	// HostToken is the optional bearer token for authenticating against a hosted `dxh server`.
 	HostToken string
+	// AllowInsecure permits a plain http:// / ws:// relay on a non-loopback host (see
+	// CheckRelayURL). Without it StartAgent refuses such relays.
+	AllowInsecure bool
 	// LocalListenAddr is used only when ServerURL is empty. By default the local relay binds
 	// only to loopback plus the detected reachable address (Tailscale preferred, else LAN), never
 	// to all interfaces; set this to override (e.g. "0.0.0.0:8787").
@@ -177,6 +180,10 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 			}(ln)
 		}
 	} else {
+		if err := CheckRelayURL(serverURL, cfg.AllowInsecure); err != nil {
+			cancel()
+			return nil, err
+		}
 		a.cfg.ServerURL = normalizeServerURL(serverURL)
 		a.status = AgentStatus{
 			Active:    true,
@@ -368,7 +375,8 @@ func (a *Agent) runOneConnection() (bool, error) {
 		return false, err
 	}
 	opts := &websocket.DialOptions{}
-	if tok := strings.TrimSpace(a.cfg.HostToken); tok != "" {
+	// Never put the host token on a cleartext link to another machine unless opted in.
+	if tok := strings.TrimSpace(a.cfg.HostToken); tok != "" && CheckRelayURL(a.cfg.ServerURL, a.cfg.AllowInsecure) == nil {
 		opts.HTTPHeader = http.Header{
 			"Authorization": []string{"Bearer " + tok},
 		}
@@ -1440,12 +1448,61 @@ type ProbeResult struct {
 	AuthRequired bool
 }
 
+// InsecureRelayEnv, when set to 1/true, allows plain-HTTP relays on non-loopback hosts globally.
+const InsecureRelayEnv = "DXH_REMOTE_ALLOW_INSECURE"
+
+func insecureRelayEnvSet() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(InsecureRelayEnv))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+func isLoopbackHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// CheckRelayURL rejects relay URLs that would carry the host code and the phone's link secret
+// in cleartext to another machine: http:// or ws:// on a non-loopback host is refused unless
+// allowInsecure (the `/remote-server … insecure` keyword) or DXH_REMOTE_ALLOW_INSECURE=1.
+func CheckRelayURL(serverURL string, allowInsecure bool) error {
+	base := normalizeServerURL(serverURL)
+	if base == "" {
+		return errors.New("server URL is empty")
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("invalid server URL %q", serverURL)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		return nil
+	case "http", "ws":
+	default:
+		return fmt.Errorf("unsupported URL scheme %q", u.Scheme)
+	}
+	if allowInsecure || isLoopbackHost(u.Hostname()) || insecureRelayEnvSet() {
+		return nil
+	}
+	return fmt.Errorf("refusing plain %s:// relay %s — the host code and phone link secret would cross the network unencrypted; use https://, or add `insecure` (/remote-server <url> [code] insecure) to accept the risk", strings.ToLower(u.Scheme), u.Host)
+}
+
 // ProbeServer verifies that serverURL is reachable, running a `dxh server` relay,
 // and accepts hostToken (when host authentication is enabled on the server).
-func ProbeServer(ctx context.Context, serverURL, hostToken string) (ProbeResult, error) {
+// Plain-HTTP relays on non-loopback hosts are refused unless allowInsecure (see CheckRelayURL).
+func ProbeServer(ctx context.Context, serverURL, hostToken string, allowInsecure bool) (ProbeResult, error) {
 	base := normalizeServerURL(serverURL)
 	if base == "" {
 		return ProbeResult{}, errors.New("server URL is empty")
+	}
+	if err := CheckRelayURL(base, allowInsecure); err != nil {
+		return ProbeResult{}, err
 	}
 	parsed, err := url.Parse(base)
 	if err != nil || parsed.Host == "" {
@@ -1462,7 +1519,16 @@ func ProbeServer(ctx context.Context, serverURL, hostToken string) (ProbeResult,
 	}
 	base = strings.TrimRight(parsed.String(), "/")
 
-	client := &http.Client{Timeout: 6 * time.Second}
+	client := &http.Client{
+		Timeout: 6 * time.Second,
+		// Don't follow a redirect that would downgrade to cleartext (and carry the host code).
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			return CheckRelayURL(req.URL.String(), allowInsecure)
+		},
+	}
 	doCheck := func(path string) (*http.Response, time.Duration, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 		if err != nil {
