@@ -387,3 +387,18 @@ func TestSessionsBoxCollapsesToBadgeBelow140Cols(t *testing.T) {
 		t.Fatalf("the sessions box (rows %d-%d) must stay above the permission prompt (row %d):\n%s", m.sidebarTopY, m.sidebarEndY, promptTop, stripANSI(view))
 	}
 }
+
+func TestFolderBarKeepsVisibleTabsContiguous(t *testing.T) {
+	m := uxCatalogModel(t, 60, 20)
+	bar := stripANSI(strings.Split(m.View(), "\n")[1])
+	tabs, _, _ := m.buildCatalog()
+	shown := 0
+	for _, hit := range m.folderTabHits {
+		if hit.cwd != catalogTabNewFolder {
+			shown++
+		}
+	}
+	if hidden := len(tabs) - shown; hidden > 0 && !strings.Contains(bar, fmt.Sprintf("+%d ›", hidden)) {
+		t.Fatalf("%d hidden folder tabs must be announced with +N ›: %q", hidden, bar)
+	}
+}

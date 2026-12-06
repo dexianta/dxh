@@ -559,13 +559,24 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 	var fitIndices []int
 	usedW := col
 	const overflowReserve = 16 // room for "+N ›" and clickable "+" new-folder pill
+	// Once a tab doesn't fit on one side, stop on that side so visible tabs stay contiguous
+	// (a shorter tab further out must not hide a wider neighbour without a "+N ›" cue).
+	blockedLeft, blockedRight := false, false
 	for _, idx := range order {
+		if (idx < activeIdx && blockedLeft) || (idx > activeIdx && blockedRight) {
+			continue
+		}
 		seg := renderOne(tabs[idx], idx == activeIdx)
 		extra := lipgloss.Width(seg)
 		if len(fitIndices) > 0 {
 			extra += sepW
 		}
 		if usedW+extra+overflowReserve > width && len(fitIndices) > 0 {
+			if idx < activeIdx {
+				blockedLeft = true
+			} else {
+				blockedRight = true
+			}
 			continue
 		}
 		fitIndices = append(fitIndices, idx)
