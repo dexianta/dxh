@@ -2,6 +2,7 @@ package discover
 
 import (
 	"bufio"
+	"bytes"
 	"io"
 	"os"
 	"sync"
@@ -20,6 +21,7 @@ type usageRec struct {
 // usageFile is the cached usage scan of one append-only transcript.
 type usageFile struct {
 	info     os.FileInfo // the file the records came from (a replaced file starts over)
+	marker   []byte      // the bytes just before complete (see scannedPrefixMarker)
 	size     int64       // file size at the last scan
 	complete int64       // offset just past the last complete line parsed (next scan resumes here)
 	recs     []usageRec
@@ -59,13 +61,15 @@ func (c *usageCache) collect(paths map[string]os.FileInfo, now time.Time, parse 
 	}
 	for p, info := range paths {
 		f := c.files[p]
-		if f == nil || info.Size() < f.size || (f.info != nil && !os.SameFile(f.info, info)) {
+		if f == nil || info.Size() < f.size || (f.info != nil && !os.SameFile(f.info, info)) ||
+			(info.Size() != f.size && !bytes.Equal(scannedPrefixMarker(p, f.complete), f.marker)) {
 			f = &usageFile{} // new, truncated, or replaced by another file: start over
 			c.files[p] = f
 		}
 		f.info = info
 		if info.Size() != f.size {
 			f.scanFrom(p, info, now, parse)
+			f.marker = scannedPrefixMarker(p, f.complete)
 		}
 		// Drop records that can no longer fall into the 7-day window.
 		kept := f.recs[:0]

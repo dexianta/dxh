@@ -1,6 +1,7 @@
 package discover
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"strings"
@@ -24,7 +25,28 @@ type promptCacheEntry struct {
 	info     os.FileInfo // identity (inode) and mtime when last scanned
 	size     int64       // file size when last scanned
 	complete int64       // offset just past the last complete line scanned (next scan starts here)
+	marker   []byte      // the bytes just before complete (see scannedPrefixMarker)
 	prompt   string
+}
+
+// scannedPrefixMarker returns up to 64 bytes of path ending at offset end. A cache can only
+// resume a scan at end if those bytes are unchanged: that tells an append from a file that
+// was rewritten or deleted and recreated, which on Linux can even keep the inode number.
+func scannedPrefixMarker(path string, end int64) []byte {
+	if end <= 0 {
+		return nil
+	}
+	start := max(0, end-64)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	buf := make([]byte, end-start)
+	if _, err := f.ReadAt(buf, start); err != nil {
+		return nil
+	}
+	return buf
 }
 
 // LastUserPrompt returns the latest genuine user prompt in a native transcript, reading only
@@ -52,7 +74,7 @@ func LastUserPrompt(h core.Harness, path string) string {
 	}
 
 	lo := int64(0)
-	if sameFile && size > ent.size {
+	if sameFile && size > ent.size && bytes.Equal(scannedPrefixMarker(path, ent.complete), ent.marker) {
 		// Appended since last time: only the new bytes can hold a newer prompt. Resume at the
 		// last complete line so a line that was mid-write during the previous scan is re-read.
 		lo = ent.complete
@@ -73,7 +95,7 @@ func LastUserPrompt(h core.Harness, path string) string {
 	}
 
 	promptCache.Lock()
-	promptCache.m[path] = promptCacheEntry{info: st, size: scan.size, complete: scan.complete, prompt: prompt}
+	promptCache.m[path] = promptCacheEntry{info: st, size: scan.size, complete: scan.complete, marker: scannedPrefixMarker(path, scan.complete), prompt: prompt}
 	promptCache.Unlock()
 	return prompt
 }
