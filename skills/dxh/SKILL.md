@@ -80,8 +80,9 @@ Type `/` at the start of the composer to filter and autocomplete:
 
 When launched by `dxh`, these env vars are set automatically:
 - `DXH_TASK_ID` — your session's task ID (default `--parent` in `dxh spawn`)
-- `DXH_SESSION_NAME` — your session's display name (default `--from` in `dxh send`)
+- `DXH_SESSION_NAME` — your session's display name
 - `DXH_BRIDGE_SOCK` — active bridge Unix socket path
+- `DXH_TASK_TOKEN` — per-session secret that identifies your session to the bridge (sent automatically by `dxh` and `dxh mcp`; don't share it)
 
 Pass `--json` to any bridge command for machine-readable output. Flags may appear before or after positional arguments.
 
@@ -106,6 +107,14 @@ dxh spawn codex "Fix failing test" --model gpt-5.4 --effort high --cwd /path/to/
 Useful flags:
 - `dxh send`: `--no-wait`, `--from <label>`, `--timeout 5m`, `--json`
 - `dxh spawn`: `--name <name>`, `--parent <session>`, `--no-parent`, `--cwd <dir>`, `--model <m>`, `--effort <e>`, `--wait`, `--timeout 5m`, `--json`
+
+Rules the bridge enforces when **a session** (not the user) calls it — the calling session is recognised by `DXH_TASK_TOKEN` and by the process tree, so these can't be bypassed with `--no-parent` or `--from`:
+- **Spawned children never get looser permissions than you.** If you are in `ask` mode the child is `ask`; its native mode / sandbox / side-effect guard are capped at yours (e.g. a codex read-only session can't spawn a claude `bypassPermissions` or agy skip-permissions child). The cap is stored on the child and inherited by its own children.
+- **`dxh send` into a looser session is refused**: `permission denied: session "a" (ask mode, standard) cannot send to "b" (auto mode, standard) because the target runs with looser permissions …`. Ask the user to send it, or have them tighten the target first. Waiting for a child's reply (`--wait`) is unaffected.
+- **Messages are labelled with your real session name**; `--from` only applies when the user runs `dxh send` from a normal terminal.
+- **Ambiguous names are errors**: if two sessions share a name, `dxh send/read` fail with `session "x" is ambiguous … use one of the IDs: …` — retry with the ID from `dxh sessions`.
+- **Unknown `--parent` is an error** (it no longer silently creates an unlinked session). If `$DXH_TASK_ID` is stale, pass `--parent <session>` or `--no-parent`.
+- `unknown DXH_TASK_TOKEN` means your session was killed or dxh restarted.
 
 ## 5. Standalone CLI Commands
 

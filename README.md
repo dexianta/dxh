@@ -108,6 +108,8 @@ dxh spawn codex "Write tests for this fix" --wait  # Start a parallel Codex sess
 dxh mcp                                           # Access the bridge over MCP stdio
 ```
 
+When a session (rather than you) calls the bridge, dxh recognises it by a per-session `DXH_TASK_TOKEN` and the caller's process tree. Its spawned sessions never get looser permissions than it has (ask mode, native permission mode, sandbox, and side-effect guard are capped), and it can't send messages into a session that runs with looser permissions. Requests that can't be tied to a session are treated as you; the socket is only accessible to your OS user.
+
 Install the bundled skill to make these commands available in the agent’s instructions.
 
 ```bash

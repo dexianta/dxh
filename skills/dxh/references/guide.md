@@ -117,6 +117,12 @@ Press `Ctrl+O` (or run `/native`) from Chat or Catalog to temporarily detach `dx
    dxh send tests-a "Also cover empty input edge cases."
    ```
 
+**Bridge safety rules.** The bridge identifies the calling session from the per-session `DXH_TASK_TOKEN` env var (sent as a header by `dxh` and `dxh mcp`) and, on macOS/Linux, from the socket peer's process tree. A request that matches no session is treated as **the user** (the socket is `0600`, so only your own OS user can connect). When a session is the caller:
+- A spawned child never runs looser than the caller: `ask` callers produce `ask` children, and native permission mode / sandbox / side-effect guard are capped on a coarse scale (restricted: claude plan/dontAsk, codex read-only, agy sandbox < standard: provider defaults < elevated: claude acceptEdits/auto, codex never-ask < unrestricted: bypass / skip-permissions / full-access). This applies with or without `--parent` and survives restarts.
+- `dxh send` (and `dxh_send_message`) into a session with looser permissions than the sender is rejected with `permission denied: …`.
+- The `from` label is the caller's real session name.
+- An unknown or ambiguous `--parent` / session name is an error listing candidate IDs instead of a guess.
+
 ## 11. Self-Updating & In-Place Reload (`/update` & `/reload`)
 
 - **Automatic updates**. While dxh is open, it checks GitHub Releases about once an hour. It installs new versions and reopens the current chat once managed work, unsent input, and remote relay connections are clear.
@@ -138,6 +144,9 @@ dxh skill show                     # Print bundled SKILL.md
 ## 13. Troubleshooting
 
 - **`cannot reach running dxh bridge`**: The `dxh` TUI isn't currently running, so `~/.dxh/bridge.sock` isn't listening. Start `dxh` first.
+- **Second / nested `dxh`**: A `dxh` started while another one is running (including inside a dxh session) never takes over `~/.dxh/bridge.sock`; it serves its own sessions on `~/.dxh/bridge-<pid>.sock` and shows a toast. A second TUI on the same database also warns that the two instances don't share live session state.
+- **`permission denied: session … cannot send to …`**: The target runs with looser permissions than the sending session. The user can send it from the TUI or a normal terminal, or tighten the target (`Ctrl+Y` / `/permission`).
+- **`unknown DXH_TASK_TOKEN`** / **`caller identity mismatch`**: The token in the environment belongs to a killed session, a previous dxh run, or a different session than the one whose process is calling.
 - **`operation not permitted` on `~/.dxh/bridge.sock`**: The harness shell sandbox blocks Unix sockets outside the workspace. Re-run outside the sandbox or register `dxh mcp` as an MCP server.
 - **Link hover pointer cursor doesn't change inside tmux**: Ensure `set -g allow-passthrough on` is enabled in `~/.tmux.conf` (and your terminal supports OSC 22, e.g. iTerm2, Ghostty, Kitty, WezTerm).
 - **Hung turn or stuck interrupt**: Press `Ctrl+C` (or `Enter` on a queued message) a second time after 1.5s to force-restart the hung subprocess cleanly; the background watchdog also auto-escalates unresponsive cancels/interrupts after 8s.
