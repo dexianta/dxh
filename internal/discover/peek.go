@@ -262,12 +262,14 @@ func QuickTailPeek(h core.Harness, path string) PeekData {
 	case core.HarnessClaude:
 		for _, ln := range lines {
 			var row struct {
-				Type        string          `json:"type"`
-				IsMeta      bool            `json:"isMeta"`
-				IsSidechain bool            `json:"isSidechain"`
-				Message     json.RawMessage `json:"message"`
+				Type                      string          `json:"type"`
+				IsMeta                    bool            `json:"isMeta"`
+				IsSidechain               bool            `json:"isSidechain"`
+				IsCompactSummary          bool            `json:"isCompactSummary"`
+				IsVisibleInTranscriptOnly bool            `json:"isVisibleInTranscriptOnly"`
+				Message                   json.RawMessage `json:"message"`
 			}
-			if json.Unmarshal(ln, &row) != nil || row.IsMeta || row.IsSidechain {
+			if json.Unmarshal(ln, &row) != nil || claudeRowHidden(row.IsMeta, row.IsSidechain, row.IsCompactSummary, row.IsVisibleInTranscriptOnly) {
 				continue
 			}
 			switch row.Type {
