@@ -260,7 +260,7 @@ func (m *Model) updateFind(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch key {
 	case "ctrl+c":
-		return m, tea.Quit
+		return m.requestQuit("Ctrl+C")
 	case "esc":
 		m.mode = modeChat
 		return m, nil

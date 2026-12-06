@@ -389,7 +389,7 @@ func (m *Model) closeRemotePanel() {
 func (m *Model) updateRemote(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
-		return m, tea.Quit
+		return m.requestQuit("Ctrl+C")
 	case "esc", "q":
 		m.closeRemotePanel()
 		return m, nil
@@ -419,7 +419,7 @@ func (m *Model) savedRemoteServerLink() string {
 func (m *Model) updateRemoteServer(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
-		return m, tea.Quit
+		return m.requestQuit("Ctrl+C")
 	case "esc", "q":
 		m.closeRemotePanel()
 	case "c":

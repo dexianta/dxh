@@ -398,6 +398,7 @@ type Model struct {
 	nextAutoUpdate    time.Time
 	autoUpdateReady   bool
 	autoReloadPending bool
+	quitArmedAt       time.Time // first quit keypress, awaiting confirmation
 
 	// Watch our own executable so a binary replaced underneath us (/update with sessions
 	// running, `dxh update` elsewhere, a local rebuild) is flagged as "/reload to switch".
@@ -1052,7 +1053,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Keep cursor solid while actively typing.
 		m.cursorBlinkTick = 0
 		if msg.String() == "ctrl+q" {
-			return m, tea.Quit
+			return m.requestQuit("Ctrl+Q")
 		}
 		switch m.mode {
 		case modeCatalog:
@@ -1835,7 +1836,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 			switch msg.String() {
 			case "ctrl+c":
-				return m, tea.Quit
+				return m.requestQuit("Ctrl+C")
 			case "left", "shift+tab", "[":
 				return m, cycleVisibleFolder(-1)
 			case "right", "tab", "]":
@@ -1925,7 +1926,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "ctrl+c":
-		return m, tea.Quit
+		return m.requestQuit("Ctrl+C")
 
 	case "esc":
 		if m.activeTaskID != "" {
@@ -2354,7 +2355,13 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setToast("Cancelling turn…")
 			return m, nil
 		}
-		return m, tea.Quit
+		if len(m.inputRunes) > 0 {
+			// Like a shell: Ctrl+C on a typed line clears it instead of quitting.
+			m.inputRunes, m.inputPos = nil, 0
+			m.setToast("Cleared input · Ctrl+C again (twice) to quit")
+			return m, nil
+		}
+		return m.requestQuit("Ctrl+C")
 	}
 
 	if key == "alt+a" || key == "ctrl+]" || (key == "å" && len(m.inputRunes) == 0) {
@@ -3062,7 +3069,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch key {
 	case "ctrl+c":
-		return m, tea.Quit
+		return m.requestQuit("Ctrl+C")
 
 	case "left", "h", "esc":
 		m.sidebarFocused = false
@@ -3890,7 +3897,7 @@ func (m *Model) jumpToNeedsInput() bool {
 func (m *Model) updateHelp(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
-		return m, tea.Quit
+		return m.requestQuit("Ctrl+C")
 	case "up", "esc", "?", "q", "enter":
 		if m.prevMode == modeChat && m.activeTaskID != "" {
 			m.mode = modeChat
@@ -4006,7 +4013,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	hasEfforts := len(m.currentEffortOptions()) > 0
 	switch msg.String() {
 	case "ctrl+c":
-		return m, tea.Quit
+		return m.requestQuit("Ctrl+C")
 	case "esc":
 		if m.prevMode == modeChat && m.activeTaskID != "" {
 			m.mode = modeChat
@@ -7029,6 +7036,26 @@ func (m *Model) deferredApplyNote(taskID string, h core.Harness) string {
 		return " (applies after background work finishes)"
 	}
 	return ""
+}
+
+// quitConfirmWindow is how soon a quit key must be pressed again to actually quit.
+const quitConfirmWindow = 2 * time.Second
+
+// requestQuit quits only on a second press within quitConfirmWindow: quitting stops every
+// session's agent, so one stray Ctrl+C (e.g. a habitual double-tap to interrupt) must not.
+func (m *Model) requestQuit(keyLabel string) (tea.Model, tea.Cmd) {
+	if !m.quitArmedAt.IsZero() && time.Since(m.quitArmedAt) <= quitConfirmWindow {
+		return m, tea.Quit
+	}
+	m.quitArmedAt = time.Now()
+	msg := "Press " + keyLabel + " again to quit dxh"
+	if m.mgr != nil {
+		if _, running, _ := m.mgr.Counts(); running > 0 {
+			msg = fmt.Sprintf("%s running — press %s again to quit and stop them", pluralize(running, "session", "sessions"), keyLabel)
+		}
+	}
+	m.setToastFor(msg, quitConfirmWindow)
+	return m, nil
 }
 
 func pluralize(n int, one, many string) string {

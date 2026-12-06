@@ -299,7 +299,7 @@ func renderNotesDock(notes []core.ParkedItem, cwd string, width int) string {
 func (m *Model) updateParked(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if key == "ctrl+c" {
-		return m, tea.Quit
+		return m.requestQuit("Ctrl+C")
 	}
 	if m.parkSubMode == parkSubNoteEditor {
 		return m.updateNoteEditor(msg)

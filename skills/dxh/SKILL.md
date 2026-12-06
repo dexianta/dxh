@@ -59,7 +59,7 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/kill` | — | Kill & archive the current session. |
 | `/update` | `[check\|vX.Y.Z\|force\|reload]` | Install a verified GitHub Release and reload `dxh`. Reload waits if it would interrupt work managed by `dxh`. |
 | `/reload` | `[force]` | Restart `dxh` in-place via `exec` and reopen the active session. |
-| `/quit` | — | Exit `dxh` cleanly (`Ctrl+Q`). |
+| `/quit` | — | Exit `dxh` cleanly (or press `Ctrl+Q` / `Ctrl+C` twice within 2s). |
 
 ## 3. Essential TUI Shortcuts
 

@@ -137,7 +137,7 @@ dxh skill install
 | | `Ctrl+V` / `Ctrl+X` | Paste clipboard screenshot / clear attachments or remove a queued prompt |
 | | `Ctrl+O` | Pop out to native `agy` / `claude` / `codex` CLI (auto-syncs on return) |
 | | `Ctrl+Y` / `Ctrl+T` / `Ctrl+R` | Toggle `auto`/`ask` permissions / full thinking / reload history |
-| | `Ctrl+C` / `Ctrl+Q` | Cancel running turn (press again to force-stop) / quit `dxh` |
+| | `Ctrl+C` / `Ctrl+Q` | Cancel running turn (press again to force-stop); when idle, Ctrl+C clears typed input; quitting `dxh` needs a second Ctrl+C / Ctrl+Q within 2s (the prompt says how many running sessions it would stop) |
 
 </details>
 

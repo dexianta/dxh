@@ -46,7 +46,7 @@ func (m *Model) openUsagePanel() tea.Cmd {
 func (m *Model) updateUsage(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
-		return m, tea.Quit
+		return m.requestQuit("Ctrl+C")
 	case "esc", "u", "q":
 		if m.prevMode == modeChat && m.activeTaskID != "" {
 			m.mode = modeChat

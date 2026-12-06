@@ -374,7 +374,7 @@ func (m *Model) updateDockInspect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "ctrl+c":
-		return m, tea.Quit
+		return m.requestQuit("Ctrl+C")
 	case "esc", "q":
 		m.mode = modeChat
 		return m, nil
