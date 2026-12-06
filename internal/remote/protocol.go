@@ -13,8 +13,25 @@ const (
 	// ProtocolVersion is negotiated between local dxh hosts and dxh server relays.
 	ProtocolVersion = 1
 
-	// MaxWSMessageBytes caps WebSocket frames (4 MiB) so large chat timelines never fail.
+	// MaxWSMessageBytes is the legacy frame cap (4 MiB) that older relays/hosts enforce on the
+	// host<->relay link. Hosts keep their outbound frames well under it (maxHostSendBytes) so a
+	// new host never trips an old relay into a disconnect/reconnect loop.
 	MaxWSMessageBytes = 4 << 20
+
+	// MaxClientAuthFrameBytes caps the first (pre-auth) frame from a phone: it only carries
+	// {"type":"auth","token":"..."}, so unauthenticated peers can't make the relay buffer MiBs.
+	MaxClientAuthFrameBytes = 8 << 10
+
+	// MaxClientFrameBytes caps phone->relay frames after auth (big pasted prompts fit easily).
+	MaxClientFrameBytes = 2 << 20
+
+	// MaxHostFrameBytes caps frames on the host<->relay link in both directions. It sits well
+	// above MaxClientFrameBytes plus the relay envelope, so a relayed phone frame always fits.
+	MaxHostFrameBytes = 8 << 20
+
+	// maxHostSendBytes is the most a host ever puts in one frame. It stays below the legacy
+	// 4 MiB limit so new hosts work with old relays too.
+	maxHostSendBytes = 3 << 20
 )
 
 // HostEnvelope is the wire frame exchanged between a local dxh host and the relay server.

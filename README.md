@@ -73,7 +73,7 @@ The phone link grants access to your dxh host and stays the same across `/reload
 
 ### Local network or Tailscale
 
-With no relay configured, `/remote-control` starts a relay on your local network or Tailscale address.
+With no relay configured, `/remote-control` starts a relay on your local network or Tailscale address. It listens only on loopback and that one address (Tailscale preferred). Local mode is plain HTTP, so on a shared LAN anyone on the network could read the link secret; the remote panel warns about this. Use Tailscale or a TLS relay on networks you don't trust.
 
 ### Self-hosted relay
 
@@ -95,6 +95,8 @@ Paste the relay URL and host code into your local dxh. It checks the connection 
 ```
 
 Run `/remote-server` with no arguments to view the saved setup link, then press `c` to copy it. Run `/remote-control` to create the separate phone link.
+
+dxh refuses `http://` relays on other machines, because the host code and phone link secret would travel unencrypted. To accept that risk, for example on a trusted Tailscale network, add `insecure`: `/remote-server http://100.64.0.5:8787:your-host-code insecure`. You can also set `DXH_REMOTE_ALLOW_INSECURE=1`.
 
 ## Cross-Harness Delegation (CLI & MCP)
 
@@ -147,7 +149,7 @@ dxh skill install
 Type `/` at the start of the composer to see available commands.
 
 - `!<cmd>` — run a command in the session folder. Use `/copy !` to copy its output or `Esc` to stop it.
-- `/remote-server [<url>[:code]|clear]` / `/remote-control [on|off|rotate|copy|local]` — configure relay host (with live probe) and toggle phone remote control
+- `/remote-server [<url>[:code] [insecure]|clear]` / `/remote-control [on|off|rotate|copy|local]` — configure relay host (with live probe) and toggle phone remote control
 - `/btw <question>` — ask a side question without adding it to chat history
 - `/park [topic]` / `/note [text]` — shelf thread summaries as Markdown briefs or save quick folder notes
 - `/new` / `/parallel` / `/switch` — create sessions, spawn parallel children (with optional git worktrees), or hand off across harnesses

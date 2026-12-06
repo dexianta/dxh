@@ -46,7 +46,7 @@ var slashCommands = []slashCommand{
 	{Name: "cancel", Desc: "Cancel the currently running turn"},
 	{Name: "kill", Desc: "Kill & archive the current session"},
 	{Name: "remote-control", Args: "[on|off|rotate|copy|local]", Desc: "Start remote phone control & show share URL + QR code"},
-	{Name: "remote-server", Args: "[<url>[:code]|clear]", Desc: "Show or configure your saved relay link"},
+	{Name: "remote-server", Args: "[<url>[:code] [insecure]|clear]", Desc: "Show or configure your saved relay link"},
 	{Name: "update", Args: "[check|vX.Y.Z|force|reload]", Desc: "Download latest release and reload dxh in-place"},
 	{Name: "reload", Args: "[force]", Desc: "Restart dxh in-place and reopen this session"},
 	{Name: "quit", Desc: "Exit dxh cleanly"},

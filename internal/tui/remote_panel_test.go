@@ -134,7 +134,7 @@ func TestRemoteSlashCommandAndPanelLifecycle(t *testing.T) {
 	defer func() { remoteServerProber = origProber }()
 
 	// Failed probe must show clear feedback and NOT save bad config.
-	remoteServerProber = func(ctx context.Context, serverURL, hostToken string) (remote.ProbeResult, error) {
+	remoteServerProber = func(ctx context.Context, serverURL, hostToken string, _ bool) (remote.ProbeResult, error) {
 		return remote.ProbeResult{}, errors.New("host code rejected (401 unauthorized)")
 	}
 	probeCmd := m.executeServerCommand("https://dxh.example.com:bad-tok")
@@ -159,7 +159,7 @@ func TestRemoteSlashCommandAndPanelLifecycle(t *testing.T) {
 	}
 
 	// Successful probe persists config and shows latency + version + auth ok toast.
-	remoteServerProber = func(ctx context.Context, serverURL, hostToken string) (remote.ProbeResult, error) {
+	remoteServerProber = func(ctx context.Context, serverURL, hostToken string, _ bool) (remote.ProbeResult, error) {
 		return remote.ProbeResult{
 			ServerURL:    serverURL,
 			Version:      "0.1.16",
@@ -195,7 +195,7 @@ func TestRemoteSlashCommandAndPanelLifecycle(t *testing.T) {
 		t.Fatal("expected Escape to return to chat and hide the relay link")
 	}
 
-	remoteServerProber = func(context.Context, string, string) (remote.ProbeResult, error) {
+	remoteServerProber = func(context.Context, string, string, bool) (remote.ProbeResult, error) {
 		return remote.ProbeResult{}, errors.New("offline")
 	}
 	m.Update(m.executeServerCommand("")())
