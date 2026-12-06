@@ -632,12 +632,8 @@ func tickCmd() tea.Cmd {
 	})
 }
 
-// taskPermissions returns the native permission policy t actually runs with (provider
-// settings, tightened for sessions spawned by other sessions).
+// taskPermissions returns the native permission policy t runs with.
 func (m *Model) taskPermissions(t core.Task) core.ProviderPermissions {
-	if p, ok := m.mgr.TaskPermissions(t.ID); ok {
-		return p
-	}
 	return m.mgr.ProviderPermissions(t.ActiveHarness)
 }
 

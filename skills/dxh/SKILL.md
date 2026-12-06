@@ -110,9 +110,8 @@ Useful flags:
 - `dxh send`: `--no-wait`, `--from <label>`, `--timeout 5m`, `--json`
 - `dxh spawn`: `--name <name>`, `--parent <session>`, `--no-parent`, `--cwd <dir>`, `--model <m>`, `--effort <e>`, `--wait`, `--timeout 5m`, `--json`
 
-Rules the bridge enforces when **a session** (not the user) calls it — the calling session is recognised by `DXH_TASK_TOKEN` and by the process tree, so these can't be bypassed with `--no-parent` or `--from`:
-- **Spawned children never get looser permissions than you.** If you are in `ask` mode the child is `ask`; its native mode / sandbox / side-effect guard are capped at yours (e.g. a codex read-only session can't spawn a claude `bypassPermissions` or agy skip-permissions child, and a codex child of an `ask`-mode claude/agy session runs in the read-only sandbox, because codex edits its workspace without asking even in `ask` mode). The cap is stored on the child and inherited by its own children.
-- **`dxh send` into a looser session is refused**: `permission denied: session "a" (ask mode, standard) cannot send to "b" (auto mode, standard) because the target runs with looser permissions …`. Ask the user to send it, or have them tighten the target first. Waiting for a child's reply (`--wait`) is unaffected.
+When **a session** (not the user) calls the bridge, it is recognised by `DXH_TASK_TOKEN` and by its process tree:
+- **If you are in `ask` mode, children you spawn start in `ask` mode** (with or without `--parent`); the user can switch them like any session. Otherwise children get the provider's defaults.
 - **Messages are labelled with your real session name**; `--from` only applies when the user runs `dxh send` from a normal terminal.
 - **Ambiguous names are errors**: if two sessions share a name, `dxh send/read` fail with `session "x" is ambiguous … use one of the IDs: …` — retry with the ID from `dxh sessions`.
 - **Unknown `--parent` is an error** (it no longer silently creates an unlinked session). If `$DXH_TASK_ID` is stale, pass `--parent <session>` or `--no-parent`.

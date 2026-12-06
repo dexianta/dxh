@@ -927,14 +927,10 @@ func (m *Manager) CreateFreshTask(taskID string) (core.Task, error) {
 	if !ok {
 		return core.Task{}, fmt.Errorf("task %q not found", taskID)
 	}
-	return m.createTaskWithCap("", "", task.ActiveHarness, task.Cwd, task.Model, task.Effort, task.PermissionMode, task.PermCap)
+	return m.createTaskInternal("", "", task.ActiveHarness, task.Cwd, task.Model, task.Effort, task.PermissionMode)
 }
 
 func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permissionMode core.PermissionMode) (core.Task, error) {
-	return m.createTaskWithCap(parentTaskID, name, harness, cwd, model, effort, permissionMode, "")
-}
-
-func (m *Manager) createTaskWithCap(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permissionMode core.PermissionMode, permCap core.PermCap) (core.Task, error) {
 	name = strings.TrimSpace(name)
 	model, effort = discover.ProfileFor(harness).NormalizeModelEffort(model, effort)
 	if cwd == "" {
@@ -980,7 +976,6 @@ func (m *Manager) createTaskWithCap(parentTaskID, name string, harness core.Harn
 		Model:          strings.TrimSpace(model),
 		Effort:         strings.TrimSpace(effort),
 		PermissionMode: permissionMode,
-		PermCap:        permCap,
 		State:          core.StateIdle,
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -2742,7 +2737,6 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	forkSession := false
 	var priorTimeline []TimelineItem
 	if mt, ok := m.tasks[taskID]; ok {
-		perms = m.capPermsLocked(harness, mt.task.PermCap, mt.task.PermissionMode)
 		if bridgeSock != "" {
 			bridgeToken = ensureBridgeTokenLocked(mt)
 		}
@@ -3333,7 +3327,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			// while still pausing for clarifying questions, explicit plan-exit approvals
 			// (e.g. Claude ExitPlanMode), AND (when the provider's side-effect guard is
 			// enabled) external/destructive side-effect tools.
-			guardOn := m.effectivePermsLocked(mt).SideEffectGuard
+			guardOn := m.providerPermissionsLocked(mt.task.ActiveHarness).SideEffectGuard
 			if m.autoApprovableLocked(mt, ev.InputReq) {
 				reqID := ev.InputReq.ID
 				label := ev.InputReq.Title
@@ -5441,7 +5435,7 @@ func (m *Manager) autoApprovableLocked(mt *managedTask, req *core.InputRequest) 
 	if isAlwaysPromptRequest(req) {
 		return false
 	}
-	if m.effectivePermsLocked(mt).SideEffectGuard && isSideEffectRequest(req) {
+	if m.providerPermissionsLocked(mt.task.ActiveHarness).SideEffectGuard && isSideEffectRequest(req) {
 		return false
 	}
 	return true

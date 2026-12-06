@@ -275,10 +275,6 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": rerr.Error()})
 			return
 		}
-		if perr := s.mgr.CheckSendAllowed(caller.ID, target.ID); perr != nil {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": perr.Error()})
-			return
-		}
 		req.Session = target.ID
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)

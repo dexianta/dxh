@@ -129,8 +129,7 @@ Press `Ctrl+O` (or run `/native`) from Chat or Catalog to temporarily detach `dx
    ```
 
 **Bridge safety rules.** The bridge identifies the calling session from the per-session `DXH_TASK_TOKEN` env var (sent as a header by `dxh` and `dxh mcp`) and, on macOS/Linux, from the socket peer's process tree. A request that matches no session is treated as **the user** (the socket is `0600`, so only your own OS user can connect). When a session is the caller:
-- A spawned child never runs looser than the caller: `ask` callers produce `ask` children, and native permission mode / sandbox / side-effect guard are capped on a coarse scale (restricted: claude plan/dontAsk, codex read-only, agy sandbox < standard: provider defaults < elevated: claude acceptEdits/auto, codex never-ask < unrestricted: bypass / skip-permissions / full-access). Because codex edits its workspace and runs sandboxed commands without raising approvals even in `ask` mode, a dxh-managed claude/agy session in `ask` mode counts as restricted: its codex children get the read-only sandbox, and it cannot `send` into a workspace-write codex session. This applies with or without `--parent` and survives restarts.
-- `dxh send` (and `dxh_send_message`) into a session with looser permissions than the sender is rejected with `permission denied: …`.
+- A child spawned by an `ask`-mode session starts in `ask` mode (with or without `--parent`); the user can switch it any time. Native permission settings are the provider's, as for any session.
 - The `from` label is the caller's real session name.
 - An unknown or ambiguous `--parent` / session name is an error listing candidate IDs instead of a guess.
 
@@ -157,7 +156,6 @@ dxh skill show                     # Print bundled SKILL.md
 
 - **`cannot reach running dxh bridge`**: The `dxh` TUI isn't currently running, so `~/.dxh/bridge.sock` isn't listening. Start `dxh` first.
 - **Second / nested `dxh`**: A `dxh` started while another one is running (including inside a dxh session) never takes over `~/.dxh/bridge.sock`; it serves its own sessions on `~/.dxh/bridge-<pid>.sock` and shows a toast. A second TUI on the same database also warns that the two instances don't share live session state.
-- **`permission denied: session … cannot send to …`**: The target runs with looser permissions than the sending session. The user can send it from the TUI or a normal terminal, or tighten the target (`Ctrl+Y` / `/permission`).
 - **`unknown DXH_TASK_TOKEN`** / **`caller identity mismatch`**: The token in the environment belongs to a killed session, a previous dxh run, or a different session than the one whose process is calling.
 - **`operation not permitted` on `~/.dxh/bridge.sock`**: The harness shell sandbox blocks Unix sockets outside the workspace. Re-run outside the sandbox or register `dxh mcp` as an MCP server.
 - **Link hover pointer cursor doesn't change inside tmux**: Ensure `set -g allow-passthrough on` is enabled in `~/.tmux.conf` (and your terminal supports OSC 22, e.g. iTerm2, Ghostty, Kitty, WezTerm).

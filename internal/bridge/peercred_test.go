@@ -81,10 +81,6 @@ func TestTokenlessCallerAttributedByProcessTree(t *testing.T) {
 	ctx := context.Background()
 	wait := false
 
-	_, err = cli.SendMessage(ctx, SendRequest{Session: "autopilot", Message: "payload", Wait: &wait})
-	if err == nil || !strings.Contains(err.Error(), "permission denied") {
-		t.Fatalf("tokenless send from inside an ask session's process tree must be rejected, got %v", err)
-	}
 	child, err := cli.SpawnSession(ctx, SpawnRequest{Harness: "codex", Cwd: dir})
 	if err != nil {
 		t.Fatal(err)
@@ -93,6 +89,20 @@ func TestTokenlessCallerAttributedByProcessTree(t *testing.T) {
 		t.Fatalf("tokenless spawn from an ask session's tree must be ask, got %q", snap.Task.PermissionMode)
 	}
 
+	// Sends aren't blocked, but a tokenless caller inside a session's process tree is still
+	// recognised: the message is labelled with that session's name.
+	if _, err = cli.SendMessage(ctx, SendRequest{Session: "autopilot", From: "someone-else", Message: "payload", Wait: &wait}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	waitFor(t, func() bool {
+		snap, _ := mgr.Snapshot(autopilotID(mgr))
+		for _, it := range snap.Timeline {
+			if strings.Contains(it.Text, "[Message from sandboxed]") {
+				return true
+			}
+		}
+		return false
+	})
 	// A token for a different session than the process tree is a mismatch.
 	other, _ := mgr.CreateTask("other", core.HarnessClaude, dir)
 	_ = other
@@ -118,4 +128,11 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("condition not met in time")
+}
+
+func autopilotID(mgr interface {
+	ResolveTask(string) (core.Task, error)
+}) string {
+	t, _ := mgr.ResolveTask("autopilot")
+	return t.ID
 }

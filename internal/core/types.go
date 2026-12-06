@@ -80,7 +80,6 @@ type Task struct {
 	Model          string         `json:"model,omitempty"`
 	Effort         string         `json:"effort,omitempty"`
 	PermissionMode PermissionMode `json:"permission_mode"`
-	PermCap        PermCap        `json:"perm_cap,omitempty"` // native permission ceiling for bridge-spawned sessions
 	State          TaskState      `json:"state"`
 	AttentionNote  string         `json:"attention_note,omitempty"`
 	Archived       bool           `json:"archived"`

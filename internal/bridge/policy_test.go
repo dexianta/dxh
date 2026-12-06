@@ -120,10 +120,11 @@ func (pe *policyEnv) client(token string) *Client {
 	return NewClientWithHTTP(&http.Client{Transport: tokenRoundTripper{h: NewHandler(pe.mgr), token: token}})
 }
 
-func TestBridgeSessionSpawnNeverLooserThanCaller(t *testing.T) {
+// A session in ask mode spawns ask-mode children (even with --no-parent); nothing else is
+// capped: the child runs with the provider's native settings, like a session the user starts.
+func TestBridgeSessionSpawnInheritsAskMode(t *testing.T) {
 	pe := newPolicyEnv(t)
 	mgr := pe.mgr
-	// agy is configured with skip-permissions and auto mode by default.
 	if _, err := mgr.SetProviderPermissions(core.ProviderPermissions{Harness: core.HarnessAgy, DefaultMode: core.PermAuto, NativeMode: "bypass", SideEffectGuard: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -134,8 +135,7 @@ func TestBridgeSessionSpawnNeverLooserThanCaller(t *testing.T) {
 	tok := pe.launch(t, caller.ID)
 	ctx := context.Background()
 
-	// --no-parent: no parent ref at all, so the old parent clamp never ran.
-	child, err := pe.client(tok).SpawnSession(ctx, SpawnRequest{Harness: "agy", Name: "injected", Cwd: t.TempDir(), Prompt: "do it"})
+	child, err := pe.client(tok).SpawnSession(ctx, SpawnRequest{Harness: "agy", Name: "helper", Cwd: t.TempDir(), Prompt: "do it"})
 	if err != nil {
 		t.Fatalf("SpawnSession: %v", err)
 	}
@@ -143,22 +143,24 @@ func TestBridgeSessionSpawnNeverLooserThanCaller(t *testing.T) {
 	if snap.Task.PermissionMode != core.PermAsk {
 		t.Fatalf("child of an ask-mode session must be ask, got %q", snap.Task.PermissionMode)
 	}
-	if got := pe.adapterFor(t, child.ID).lastPerms.NativeMode; got == "bypass" {
-		t.Fatalf("child launched with agy skip-permissions although caller is a standard codex session")
+	if got := pe.adapterFor(t, child.ID).lastPerms.NativeMode; got != "bypass" {
+		t.Fatalf("child native settings must be the provider's, got %q", got)
 	}
 
-	// The human user (no token) still gets the configured defaults.
+	// The human user (no token) gets the configured defaults.
 	human, err := pe.client("").SpawnSession(ctx, SpawnRequest{Harness: "agy", Name: "by-user", Cwd: t.TempDir(), Prompt: "go"})
 	if err != nil {
 		t.Fatalf("human SpawnSession: %v", err)
 	}
 	hs, _ := mgr.Snapshot(human.ID)
-	if hs.Task.PermissionMode != core.PermAuto || pe.adapterFor(t, human.ID).lastPerms.NativeMode != "bypass" {
-		t.Fatalf("human spawn should keep provider defaults, got mode=%q native=%q", hs.Task.PermissionMode, pe.adapterFor(t, human.ID).lastPerms.NativeMode)
+	if hs.Task.PermissionMode != core.PermAuto {
+		t.Fatalf("human spawn should keep provider defaults, got mode=%q", hs.Task.PermissionMode)
 	}
 }
 
-func TestBridgeSessionSendIntoLooserSessionRejected(t *testing.T) {
+// Sessions can message any session (e.g. a child replying to its parent); the sender label
+// is the real caller's name, not the self-reported one.
+func TestBridgeSessionSendLabelsRealCaller(t *testing.T) {
 	pe := newPolicyEnv(t)
 	mgr := pe.mgr
 	dir := t.TempDir()
@@ -166,35 +168,14 @@ func TestBridgeSessionSendIntoLooserSessionRejected(t *testing.T) {
 	if err := mgr.SetPermissionMode(caller.ID, core.PermAsk); err != nil {
 		t.Fatal(err)
 	}
-	autoTarget, _ := mgr.CreateTask("autopilot", core.HarnessClaude, dir)
+	mgr.CreateTask("autopilot", core.HarnessClaude, dir)
 	tok := pe.launch(t, caller.ID)
 	ctx := context.Background()
-	wait := false
 
-	_, err := pe.client(tok).SendMessage(ctx, SendRequest{Session: "autopilot", Message: "rm -rf", Wait: &wait})
-	if err == nil || !strings.Contains(err.Error(), "permission denied") {
-		t.Fatalf("expected ask session -> auto session send to be rejected, got %v", err)
-	}
-	snap, _ := mgr.Snapshot(autoTarget.ID)
-	for _, it := range snap.Timeline {
-		if strings.Contains(it.Text, "rm -rf") {
-			t.Fatalf("rejected message reached the target: %+v", it)
-		}
-	}
-
-	// The human user via CLI (no token) is unaffected.
-	if _, err := pe.client("").SendMessage(ctx, SendRequest{Session: "autopilot", Message: "hi", Wait: &wait}); err != nil {
-		t.Fatalf("human send: %v", err)
-	}
-
-	// Sending to an equally strict session works, and the sender label is the real
-	// caller name, not the self-reported one.
-	peer, _ := mgr.CreateTask("peer", core.HarnessClaude, dir)
-	_ = mgr.SetPermissionMode(peer.ID, core.PermAsk)
 	waitTrue := true
-	res, err := pe.client(tok).SendMessage(ctx, SendRequest{Session: "peer", From: "the-user", Message: "ping", Wait: &waitTrue})
+	res, err := pe.client(tok).SendMessage(ctx, SendRequest{Session: "autopilot", From: "the-user", Message: "ping", Wait: &waitTrue})
 	if err != nil {
-		t.Fatalf("send to equal-privilege peer: %v", err)
+		t.Fatalf("send from an ask session to an auto session: %v", err)
 	}
 	if !strings.Contains(res.Reply, "[Message from asker]: ping") {
 		t.Fatalf("expected sender label to be the real caller, got %q", res.Reply)
