@@ -466,15 +466,15 @@ button, input, textarea, select {
   color: var(--accent);
 }
 .save-note-btn {
-  height: 40px; min-width: 38px; padding: 0 10px; border-radius: 12px;
+  height: 30px; padding: 0 10px; border-radius: 99px;
   border: 1px solid var(--border); background: var(--surface-2);
-  color: var(--muted); font-size: 15px; font-weight: 700;
+  color: var(--muted); font-size: 12.5px; font-weight: 600;
   cursor: pointer; flex-shrink: 0;
-  display: inline-flex; align-items: center; justify-content: center;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   transition: transform 120ms var(--ease-out), color 140ms ease, border-color 140ms ease, opacity 140ms ease;
 }
 .save-note-btn:active:not(:disabled) { transform: scale(0.95); }
-.save-note-btn:disabled { opacity: 0.35; cursor: default; }
+.save-note-btn:disabled { opacity: 0.4; cursor: default; }
 .save-note-btn.ready {
   color: var(--amber);
   border-color: color-mix(in srgb, var(--amber) 50%, var(--border));
@@ -525,36 +525,48 @@ button, input, textarea, select {
   flex-shrink: 0;
   background: var(--surface);
   border-top: 1px solid var(--border);
-  padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+  padding: 7px 10px calc(7px + env(safe-area-inset-bottom));
 }
 .composer {
   max-width: 820px; margin: 0 auto;
-  display: flex; align-items: flex-end; gap: 8px;
-}
-.composer textarea {
-  flex: 1; min-height: 40px; max-height: 140px; resize: none;
+  display: flex; flex-direction: column; gap: 4px;
   background: var(--bg); border: 1px solid var(--border);
-  border-radius: 12px; padding: 9px 12px;
-  color: var(--bright); font-size: 15px; line-height: 1.4;
+  border-radius: 16px; padding: 8px 10px 6px;
+  transition: border-color 140ms ease;
+}
+.composer:focus-within { border-color: var(--accent); }
+.composer textarea {
+  width: 100%; min-height: 26px; max-height: 140px; resize: none;
+  background: transparent; border: none;
+  padding: 1px 2px 3px;
+  color: var(--bright); font-size: 15px; line-height: 1.42;
   outline: none;
 }
-.composer textarea:focus { border-color: var(--accent); }
+.composer-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding-top: 2px;
+}
+.composer-left, .composer-right {
+  display: flex; align-items: center; gap: 6px;
+}
 .send-btn {
-  height: 40px; padding: 0 16px; border-radius: 12px; border: none;
-  background: var(--accent); color: #0a1018; font-weight: 700;
+  height: 30px; padding: 0 14px; border-radius: 99px; border: none;
+  background: var(--accent); color: #0a1018; font-size: 13px; font-weight: 700;
   cursor: pointer; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   transition: transform 120ms var(--ease-out), opacity 140ms ease;
 }
-.send-btn:active:not(:disabled) { transform: scale(0.96); }
-.send-btn:disabled { opacity: 0.4; cursor: default; }
+.send-btn:active:not(:disabled) { transform: scale(0.95); }
+.send-btn:disabled { opacity: 0.35; cursor: default; }
 .stop-btn {
-  height: 40px; padding: 0 12px; border-radius: 12px;
+  height: 30px; padding: 0 11px; border-radius: 99px;
   border: 1px solid color-mix(in srgb, var(--red) 55%, var(--border));
   background: color-mix(in srgb, var(--red) 15%, var(--surface-2));
-  color: var(--red); font-weight: 700; cursor: pointer; flex-shrink: 0;
+  color: var(--red); font-size: 12.5px; font-weight: 700; cursor: pointer; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   transition: transform 120ms var(--ease-out), opacity 120ms ease;
 }
-.stop-btn:active { transform: scale(0.96); }
+.stop-btn:active { transform: scale(0.95); }
 /* Slide-over drawer & modals */
 .backdrop {
   position: fixed; inset: 0; background: rgba(0,0,0,0.55);
@@ -909,9 +921,15 @@ button, input, textarea, select {
     <div class="composer-wrap">
       <div class="composer">
         <textarea id="promptInput" rows="1" placeholder="Send a message…"></textarea>
-        <button class="save-note-btn" id="btnSaveComposerNote" type="button" title="Save as note" aria-label="Save as note" disabled>✎</button>
-        <button class="stop-btn" id="btnStop" style="display:none">Stop</button>
-        <button class="send-btn" id="btnSend" disabled>Send</button>
+        <div class="composer-bar">
+          <div class="composer-left">
+            <button class="save-note-btn" id="btnSaveComposerNote" type="button" title="Save as note" aria-label="Save as note" disabled>✎ Note</button>
+          </div>
+          <div class="composer-right">
+            <button class="stop-btn" id="btnStop" type="button" style="display:none">■ Stop</button>
+            <button class="send-btn" id="btnSend" type="button" disabled>Send ↑</button>
+          </div>
+        </div>
       </div>
     </div>
   </main>
@@ -2590,7 +2608,7 @@ button, input, textarea, select {
     elSaveComposerNote.disabled = !(onlineTask && hasText);
     elSaveComposerNote.classList.toggle('ready', onlineTask && hasText);
     const isRunning = state.task && state.task.state === 'running';
-    elStop.style.display = isRunning ? 'inline-block' : 'none';
+    elStop.style.display = isRunning ? 'inline-flex' : 'none';
     elInput.placeholder = isRunning ? 'Queue follow-up message…' : (state.task ? `Message ${state.task.harness}…` : 'Select a session first…');
   }
 
