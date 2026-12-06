@@ -2181,6 +2181,39 @@ func (m *Manager) SendQueuedNow(taskID string) error {
 }
 
 // sendQueuedNowLocked takes ownership of m.mu and releases it before returning.
+// popQueued removes and returns the next queued prompt (ok=false when the queue is empty).
+// Every path that sends a queued prompt takes it from here, so the head is taken exactly
+// once, under m.mu.
+func (mt *managedTask) popQueued() (queuedPrompt, bool) {
+	if len(mt.queuedPrompts) == 0 {
+		return queuedPrompt{}, false
+	}
+	qp := mt.queuedPrompts[0]
+	mt.queuedPrompts = mt.queuedPrompts[1:]
+	return qp, true
+}
+
+// clearInterrupt resets the "interrupting this turn to send a queued prompt" and "the user
+// asked to cancel" bookkeeping, plus a stale external-activity flag: done whenever a queued
+// prompt is about to go out.
+func (mt *managedTask) clearInterrupt() {
+	mt.externalActive = false
+	mt.interruptingForQueue = false
+	mt.interruptRequestedAt = time.Time{}
+	mt.cancelRequestedAt = time.Time{}
+}
+
+// detachForRedispatch drops a wedged or dead adapter so a queued prompt can go out on a
+// fresh subprocess: pending requests are dropped and the task is Idle again. The caller
+// closes the old adapter after releasing m.mu.
+func (mt *managedTask) detachForRedispatch() {
+	mt.liveAdapter = nil
+	mt.clearPending()
+	mt.clearInterrupt()
+	mt.task.State = core.StateIdle
+	mt.task.AttentionNote = ""
+}
+
 func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 	taskID := mt.task.ID
 	if len(mt.queuedPrompts) == 0 {
@@ -2201,8 +2234,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 		// inject the queued prompt directly instead of calling Cancel() — agy's
 		// session/cancel triggers ForceStopCascadeTree and kills running subagents.
 		if steerer, ok := ad.(adapter.SteerableAdapter); ok {
-			qp := mt.queuedPrompts[0]
-			mt.queuedPrompts = mt.queuedPrompts[1:]
+			qp, _ := mt.popQueued()
 			now := time.Now()
 			harness := mt.task.ActiveHarness
 			runID := mt.task.ActiveRunID
@@ -2211,10 +2243,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			effort := mt.task.Effort
 			nativeID := mt.nativeID
 			displayText := formatUserDisplayText(qp.text, qp.attachments)
-			mt.externalActive = false
-			mt.interruptingForQueue = false
-			mt.interruptRequestedAt = time.Time{}
-			mt.cancelRequestedAt = time.Time{}
+			mt.clearInterrupt()
 			mt.dispatchingQueued = true
 			mt.dispatchingQueuedAt = now
 			mt.queuePaused = false
@@ -2275,18 +2304,10 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 		// Escalate to force-restart if the user triggers SendQueuedNow again after
 		// a polite cancel failed to finish promptly (e.g. hung RPC / tool).
 		if mt.interruptingForQueue && !mt.interruptRequestedAt.IsZero() && time.Since(mt.interruptRequestedAt) >= forceEscalateAfter {
-			qp := mt.queuedPrompts[0]
-			mt.queuedPrompts = mt.queuedPrompts[1:]
-			mt.liveAdapter = nil
-			mt.clearPending()
-			mt.externalActive = false
-			mt.interruptingForQueue = false
-			mt.interruptRequestedAt = time.Time{}
-			mt.cancelRequestedAt = time.Time{}
+			qp, _ := mt.popQueued()
+			mt.detachForRedispatch()
 			mt.dispatchingQueued = false
 			mt.dispatchingQueuedAt = time.Time{}
-			mt.task.State = core.StateIdle
-			mt.task.AttentionNote = ""
 			m.writeStatusFileLocked()
 			m.mu.Unlock()
 
@@ -2311,20 +2332,11 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			var qp *queuedPrompt
 			m.mu.Lock()
 			if mt, ok := m.tasks[taskID]; ok && mt.liveAdapter == ad {
-				mt.liveAdapter = nil
-				mt.clearPending()
-				mt.externalActive = false
-				mt.interruptingForQueue = false
-				mt.interruptRequestedAt = time.Time{}
-				mt.cancelRequestedAt = time.Time{}
+				mt.detachForRedispatch()
 				mt.dispatchingQueued = false
 				mt.dispatchingQueuedAt = time.Time{}
-				mt.task.State = core.StateIdle
-				mt.task.AttentionNote = ""
-				if len(mt.queuedPrompts) > 0 {
-					q := mt.queuedPrompts[0]
+				if q, ok := mt.popQueued(); ok {
 					qp = &q
-					mt.queuedPrompts = mt.queuedPrompts[1:]
 				}
 				m.writeStatusFileLocked()
 			}
@@ -2340,12 +2352,8 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 
 	// Not currently running locally (Idle, Error, or stale externalActive with no live adapter):
 	// clear any stale external state, pop, and dispatch immediately.
-	qp := mt.queuedPrompts[0]
-	mt.queuedPrompts = mt.queuedPrompts[1:]
-	mt.externalActive = false
-	mt.interruptingForQueue = false
-	mt.interruptRequestedAt = time.Time{}
-	mt.cancelRequestedAt = time.Time{}
+	qp, _ := mt.popQueued()
+	mt.clearInterrupt()
 	mt.dispatchingQueued = false
 	mt.dispatchingQueuedAt = time.Time{}
 	mt.queuePaused = false
