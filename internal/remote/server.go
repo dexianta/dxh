@@ -1,9 +1,12 @@
 package remote
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -251,7 +254,80 @@ func (s *Server) handleRemotePage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", s.pageCSP(r))
 	_, _ = w.Write(data)
+}
+
+var (
+	inlineScriptHashesOnce sync.Once
+	inlineScriptHashes     []string
+	safeHostPattern        = regexp.MustCompile(`^[A-Za-z0-9.:\[\]-]+$`)
+)
+
+// inlineScriptSources returns 'sha256-…' CSP sources for every inline <script> in html, so the
+// page's own script runs while injected scripts / inline handlers / javascript: URLs don't.
+// Computed from the embedded file, so edits to index.html never desync the policy.
+func inlineScriptSources(html []byte) []string {
+	lower := bytes.ToLower(html)
+	var out []string
+	for i := 0; ; {
+		start := bytes.Index(lower[i:], []byte("<script"))
+		if start < 0 {
+			return out
+		}
+		start += i
+		tagEnd := bytes.IndexByte(lower[start:], '>')
+		if tagEnd < 0 {
+			return out
+		}
+		tagEnd += start
+		end := bytes.Index(lower[tagEnd:], []byte("</script"))
+		if end < 0 {
+			return out
+		}
+		end += tagEnd
+		if !bytes.Contains(lower[start:tagEnd], []byte("src=")) {
+			sum := sha256.Sum256(html[tagEnd+1 : end])
+			out = append(out, "'sha256-"+base64.StdEncoding.EncodeToString(sum[:])+"'")
+		}
+		i = end
+	}
+}
+
+// pageCSP is the Content-Security-Policy for the phone page: only its own inline script, inline
+// styles (style attributes are used throughout), Google Fonts, and WebSockets to this origin.
+func (s *Server) pageCSP(r *http.Request) string {
+	inlineScriptHashesOnce.Do(func() {
+		if data, err := webFS.ReadFile("web/index.html"); err == nil {
+			inlineScriptHashes = inlineScriptSources(data)
+		}
+	})
+	connect := "'self'"
+	host := r.Host
+	if xfHost := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); xfHost != "" {
+		host = xfHost
+	}
+	if host != "" && safeHostPattern.MatchString(host) {
+		// Older Safari doesn't treat ws(s): as covered by 'self'.
+		connect += " wss://" + host + " ws://" + host
+	}
+	scripts := "'none'"
+	if len(inlineScriptHashes) > 0 {
+		scripts = strings.Join(inlineScriptHashes, " ")
+	}
+	return strings.Join([]string{
+		"default-src 'none'",
+		"script-src " + scripts,
+		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+		"font-src https://fonts.gstatic.com",
+		"img-src 'self' data:",
+		"connect-src " + connect,
+		"manifest-src 'self'",
+		"worker-src 'self'",
+		"base-uri 'none'",
+		"form-action 'none'",
+		"frame-ancestors 'none'",
+	}, "; ")
 }
 
 func (s *Server) publicBaseURL(r *http.Request) string {

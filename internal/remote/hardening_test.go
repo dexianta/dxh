@@ -1,13 +1,18 @@
 package remote
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -567,5 +572,82 @@ func TestProbeServerRefusesRedirectToPlainHTTP(t *testing.T) {
 	}
 	if sawToken() {
 		t.Fatalf("host token followed a redirect onto plain HTTP")
+	}
+}
+
+func TestRemotePageCSPAndFragmentStrip(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/r/demo-tunnel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	csp := resp.Header.Get("Content-Security-Policy")
+	if csp == "" {
+		t.Fatalf("remote page must send a Content-Security-Policy")
+	}
+	directives := map[string]string{}
+	for _, d := range strings.Split(csp, ";") {
+		d = strings.TrimSpace(d)
+		name, val, _ := strings.Cut(d, " ")
+		directives[name] = val
+	}
+	for name, want := range map[string]string{
+		"default-src":     "'none'",
+		"frame-ancestors": "'none'",
+		"base-uri":        "'none'",
+	} {
+		if directives[name] != want {
+			t.Fatalf("%s = %q, want %q (csp: %s)", name, directives[name], want, csp)
+		}
+	}
+	if strings.Contains(directives["script-src"], "unsafe-inline") || strings.Contains(directives["script-src"], "unsafe-eval") {
+		t.Fatalf("script-src must not allow arbitrary inline/eval: %s", directives["script-src"])
+	}
+	if !strings.Contains(directives["style-src"], "https://fonts.googleapis.com") || !strings.Contains(directives["font-src"], "https://fonts.gstatic.com") {
+		t.Fatalf("CSP must keep the page's Google Fonts working: %s", csp)
+	}
+	host := strings.TrimPrefix(ts.URL, "http://")
+	if !strings.Contains(directives["connect-src"], "ws://"+host) || !strings.Contains(directives["connect-src"], "wss://"+host) {
+		t.Fatalf("connect-src must allow the page's WebSocket to this origin: %s", directives["connect-src"])
+	}
+
+	// Every inline script the page actually contains must be allowed by hash.
+	scripts := regexp.MustCompile(`(?is)<script([^>]*)>(.*?)</script`).FindAllSubmatch(body, -1)
+	if len(scripts) == 0 {
+		t.Fatalf("expected inline scripts in the page")
+	}
+	for _, m := range scripts {
+		if bytes.Contains(bytes.ToLower(m[1]), []byte("src=")) {
+			continue
+		}
+		sum := sha256.Sum256(m[2])
+		src := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+		if !strings.Contains(directives["script-src"], src) {
+			t.Fatalf("inline script (%d bytes) not allowed by script-src %s", len(m[2]), directives["script-src"])
+		}
+	}
+	// No inline event-handler attributes in the markup (they'd be blocked by the CSP).
+	if loc := regexp.MustCompile(`(?i)<[a-z][^>]*\son[a-z]+\s*=`).Find(body); loc != nil {
+		t.Fatalf("inline event handler would be blocked by CSP: %s", loc)
+	}
+
+	// The #secret fragment is removed from the address bar/history once read.
+	if !bytes.Contains(body, []byte("history.replaceState(null, '', location.pathname + location.search)")) {
+		t.Fatalf("expected the page to strip the #secret fragment via history.replaceState")
+	}
+
+	// A hostile Host header can't inject CSP directives.
+	req, _ := http.NewRequest("GET", ts.URL+"/r/demo-tunnel", nil)
+	req.Host = "evil.example; script-src *"
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+	if got := rr.Header().Get("Content-Security-Policy"); strings.Contains(got, "script-src *") {
+		t.Fatalf("Host header leaked into CSP: %s", got)
 	}
 }
