@@ -147,6 +147,7 @@ func (c *ClaudeAdapter) launch(opts StartOptions, sessionID string, resume bool)
 	args := claudeLaunchArgs(opts, sessionID, resume)
 
 	cmd := exec.Command(bin, args...)
+	cmd.WaitDelay = processWaitDelay
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
@@ -852,6 +853,7 @@ func StopClaudeBackgroundSession(ctx context.Context, bgID string) error {
 		return errors.New("empty background session id")
 	}
 	cmd := exec.CommandContext(ctx, resolveBinary("claude"), "stop", bgID)
+	cmd.WaitDelay = processWaitDelay
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))

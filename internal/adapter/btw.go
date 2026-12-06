@@ -77,6 +77,7 @@ func execBtwAgy(ctx context.Context, bin, cwd string, modelArgs []string, prompt
 	args = append(args, "--print", prompt)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = processWaitDelay
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
@@ -97,6 +98,7 @@ func execBtwAgy(ctx context.Context, bin, cwd string, modelArgs []string, prompt
 		// Reclaim the temporary conversation immediately so it never clutters Catalog or disk.
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		cleanCmd := exec.CommandContext(cleanCtx, bin, "conversations", "clean", "-y", strings.TrimSpace(parsed.ConversationID))
+		cleanCmd.WaitDelay = processWaitDelay
 		_ = cleanCmd.Run()
 		cancel()
 	}
@@ -141,6 +143,7 @@ func runBtwClaude(ctx context.Context, opts BtwOptions, prompt string) (string, 
 	args = append(args, prompt)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = processWaitDelay
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
@@ -184,6 +187,7 @@ func runBtwCodex(ctx context.Context, opts BtwOptions, prompt string) (string, e
 	args = append(args, prompt)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = processWaitDelay
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}

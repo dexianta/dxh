@@ -100,6 +100,7 @@ func (a *AgyAdapter) launch(ctx context.Context, opts StartOptions) error {
 	}
 	args := agyLaunchArgs(opts.Permissions)
 	cmd := exec.Command(bin, args...)
+	cmd.WaitDelay = processWaitDelay
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}

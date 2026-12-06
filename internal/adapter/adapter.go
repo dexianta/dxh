@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/dexianta/dxh/internal/core"
 )
@@ -150,3 +151,9 @@ func NativeResumeCommand(h core.Harness, sessionID, cwd string) (*exec.Cmd, erro
 // ErrSessionNotFound reports that the native session/thread to resume no longer exists
 // (deleted, archived, or from another machine), so the caller should start a fresh one.
 var ErrSessionNotFound = errors.New("native session not found")
+
+// processWaitDelay bounds how long cmd.Wait keeps waiting for stdout/stderr pipes after the
+// harness process itself has exited. Without it, a child that inherited the pipe (an MCP
+// server, a background shell, Codex's shared daemon) makes Close — and quitting dxh — hang
+// for as long as that child lives.
+const processWaitDelay = 2 * time.Second

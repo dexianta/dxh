@@ -100,6 +100,7 @@ func (c *CodexAdapter) launch(ctx context.Context, opts StartOptions) error {
 
 func (c *CodexAdapter) launchArgs(ctx context.Context, bin string, args []string, opts StartOptions) error {
 	cmd := exec.Command(bin, args...)
+	cmd.WaitDelay = processWaitDelay
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
