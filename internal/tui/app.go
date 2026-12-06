@@ -568,6 +568,15 @@ func tickCmd() tea.Cmd {
 	})
 }
 
+// taskPermissions returns the native permission policy t actually runs with (provider
+// settings, tightened for sessions spawned by other sessions).
+func (m *Model) taskPermissions(t core.Task) core.ProviderPermissions {
+	if p, ok := m.mgr.TaskPermissions(t.ID); ok {
+		return p
+	}
+	return m.mgr.ProviderPermissions(t.ActiveHarness)
+}
+
 func (m *Model) setToast(msg string) {
 	m.toast = msg
 	m.toastUntil = time.Now().Add(3 * time.Second)
@@ -3501,7 +3510,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		switch arg {
 		case "auto":
 			_ = m.mgr.SetPermissionMode(m.activeTaskID, core.PermAuto)
-			if m.mgr.ProviderPermissions(snap.Task.ActiveHarness).SideEffectGuard {
+			if m.taskPermissions(snap.Task).SideEffectGuard {
 				m.setToast("Permissions: auto-approve (safety guard on)")
 			} else {
 				m.setToast("Permissions: auto-approve (safety guard off)")
@@ -3579,7 +3588,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 
 	case "auto":
 		_ = m.mgr.SetPermissionMode(m.activeTaskID, core.PermAuto)
-		if m.mgr.ProviderPermissions(snap.Task.ActiveHarness).SideEffectGuard {
+		if m.taskPermissions(snap.Task).SideEffectGuard {
 			m.setToast("Permissions: auto-approve (side-effect guard active)")
 		} else {
 			m.setToast("Permissions: auto-approve (safety guard off)")
@@ -6867,7 +6876,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	} else {
 		prof := discover.ProfileFor(snap.Task.ActiveHarness)
 		modeFull := modeStr
-		if permBadge := prof.PermissionBadge(m.mgr.ProviderPermissions(snap.Task.ActiveHarness)); permBadge != "" && width >= 76 {
+		if permBadge := prof.PermissionBadge(m.taskPermissions(snap.Task)); permBadge != "" && width >= 76 {
 			badgeStyle := styleDim
 			if strings.Contains(permBadge, "yolo") || strings.Contains(permBadge, "bypass") || strings.Contains(permBadge, "full-access") || strings.Contains(permBadge, "no-guard") || strings.Contains(permBadge, "no-ask") {
 				badgeStyle = styleErrBadge

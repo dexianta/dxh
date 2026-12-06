@@ -88,6 +88,7 @@ type claudeBgConflict struct {
 
 type managedTask struct {
 	task            core.Task
+	bridgeToken     string // DXH_TASK_TOKEN handed to this task's harness subprocess
 	runs            []core.Run
 	nativeID        string
 	liveAdapter     adapter.Adapter
@@ -906,10 +907,14 @@ func (m *Manager) CreateFreshTask(taskID string) (core.Task, error) {
 	if !ok {
 		return core.Task{}, fmt.Errorf("task %q not found", taskID)
 	}
-	return m.createTaskInternal("", "", task.ActiveHarness, task.Cwd, task.Model, task.Effort, task.PermissionMode)
+	return m.createTaskWithCap("", "", task.ActiveHarness, task.Cwd, task.Model, task.Effort, task.PermissionMode, task.PermCap)
 }
 
 func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permissionMode core.PermissionMode) (core.Task, error) {
+	return m.createTaskWithCap(parentTaskID, name, harness, cwd, model, effort, permissionMode, "")
+}
+
+func (m *Manager) createTaskWithCap(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permissionMode core.PermissionMode, permCap core.PermCap) (core.Task, error) {
 	name = strings.TrimSpace(name)
 	model, effort = discover.ProfileFor(harness).NormalizeModelEffort(model, effort)
 	if cwd == "" {
@@ -955,6 +960,7 @@ func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Har
 		Model:          strings.TrimSpace(model),
 		Effort:         strings.TrimSpace(effort),
 		PermissionMode: permissionMode,
+		PermCap:        permCap,
 		State:          core.StateIdle,
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -1557,46 +1563,65 @@ func (m *Manager) SpawnParallelInDir(parentTaskID, name string, harness core.Har
 }
 
 // FindTaskByNameOrID locates an active task by exact ID, exact name (case-insensitive),
-// or unique prefix match.
+// or unique prefix match. Ambiguous references (several tasks share the name, or the
+// prefix matches more than one) report not found; use ResolveTask for the reason.
 func (m *Manager) FindTaskByNameOrID(ref string) (core.Task, bool) {
+	t, err := m.ResolveTask(ref)
+	return t, err == nil
+}
+
+// ResolveTask locates an active task by exact ID, exact name (case-insensitive), or
+// unique name prefix. When several tasks share the exact name (or a prefix matches
+// more than one), it returns an error listing the candidate IDs instead of guessing.
+func (m *Manager) ResolveTask(ref string) (core.Task, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
-		return core.Task{}, false
+		return core.Task{}, errors.New("session reference is empty")
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	if mt, ok := m.tasks[ref]; ok {
-		return mt.task, true
+		return mt.task, nil
 	}
 	low := strings.ToLower(ref)
+	var exact, prefix []core.Task
 	for _, mt := range m.tasks {
-		if strings.ToLower(mt.task.Name) == low {
-			return mt.task, true
+		name := strings.ToLower(mt.task.Name)
+		if name == low {
+			exact = append(exact, mt.task)
+		} else if strings.HasPrefix(name, low) {
+			prefix = append(prefix, mt.task)
 		}
 	}
-	var match *core.Task
-	for _, mt := range m.tasks {
-		if strings.HasPrefix(strings.ToLower(mt.task.Name), low) {
-			if match != nil {
-				return core.Task{}, false // ambiguous
-			}
-			t := mt.task
-			match = &t
+	pick := func(cands []core.Task, what string) (core.Task, error) {
+		if len(cands) == 1 {
+			return cands[0], nil
 		}
+		ids := make([]string, 0, len(cands))
+		for _, t := range cands {
+			ids = append(ids, fmt.Sprintf("%s (%s)", t.ID, t.Name))
+		}
+		sort.Strings(ids)
+		return core.Task{}, fmt.Errorf("session %q is ambiguous: %d sessions %s; use one of the IDs: %s",
+			ref, len(cands), what, strings.Join(ids, ", "))
 	}
-	if match != nil {
-		return *match, true
+	if len(exact) > 0 {
+		return pick(exact, "have that name")
 	}
-	return core.Task{}, false
+	if len(prefix) > 0 {
+		// Exact-name prefixes of other sessions (e.g. "api" vs "api-tests") never reach here.
+		return pick(prefix, "match that prefix")
+	}
+	return core.Task{}, fmt.Errorf("session %q not found", ref)
 }
 
 // SendAgentMessage delivers a cross-session message from one session (or user @mention) to targetRef,
 // optionally waiting for the target turn to finish and returning its latest assistant reply.
 func (m *Manager) SendAgentMessage(ctx context.Context, fromLabel, targetRef, message string, wait bool) (targetTask core.Task, reply string, err error) {
-	target, ok := m.FindTaskByNameOrID(targetRef)
-	if !ok {
-		return core.Task{}, "", fmt.Errorf("session %q not found", targetRef)
+	target, err := m.ResolveTask(targetRef)
+	if err != nil {
+		return core.Task{}, "", err
 	}
 
 	m.mu.RLock()
@@ -2620,9 +2645,14 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	bridgeSock := m.bridgeSockPath
 	perms := m.providerPermissionsLocked(harness)
 	taskName := ""
+	bridgeToken := ""
 	forkSession := false
 	var priorTimeline []TimelineItem
 	if mt, ok := m.tasks[taskID]; ok {
+		perms = m.capPermsLocked(harness, mt.task.PermCap, mt.task.PermissionMode)
+		if bridgeSock != "" {
+			bridgeToken = ensureBridgeTokenLocked(mt)
+		}
 		taskName = mt.task.Name
 		if mt.forkNextResume {
 			forkSession = true
@@ -2639,7 +2669,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 		"DXH_SESSION_NAME=" + taskName,
 	}
 	if bridgeSock != "" {
-		env = append(env, "DXH_BRIDGE_SOCK="+bridgeSock)
+		env = append(env, "DXH_BRIDGE_SOCK="+bridgeSock, "DXH_TASK_TOKEN="+bridgeToken)
 	}
 	opts := adapter.StartOptions{Cwd: cwd, Model: model, Effort: effort, Permissions: perms, Env: env, ForkSession: forkSession}
 
@@ -3170,7 +3200,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			// while still pausing for clarifying questions, explicit plan-exit approvals
 			// (e.g. Claude ExitPlanMode), AND (when the provider's side-effect guard is
 			// enabled) external/destructive side-effect tools.
-			guardOn := m.providerPermissionsLocked(mt.task.ActiveHarness).SideEffectGuard
+			guardOn := m.effectivePermsLocked(mt).SideEffectGuard
 			if m.autoApprovableLocked(mt, ev.InputReq) {
 				reqID := ev.InputReq.ID
 				label := ev.InputReq.Title
@@ -5256,7 +5286,7 @@ func (m *Manager) autoApprovableLocked(mt *managedTask, req *core.InputRequest) 
 	if isAlwaysPromptRequest(req) {
 		return false
 	}
-	if m.providerPermissionsLocked(mt.task.ActiveHarness).SideEffectGuard && isSideEffectRequest(req) {
+	if m.effectivePermsLocked(mt).SideEffectGuard && isSideEffectRequest(req) {
 		return false
 	}
 	return true

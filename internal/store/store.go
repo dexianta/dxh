@@ -165,6 +165,7 @@ func (s *Store) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN effort TEXT NOT NULL DEFAULT '';`)
 	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT '';`)
 	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN custom_name INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN perm_cap TEXT NOT NULL DEFAULT '';`)
 	_, _ = s.db.Exec(`ALTER TABLE parked_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'park';`)
 	_, _ = s.db.Exec(`ALTER TABLE session_meta ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0;`)
 	return s.migrateDraftsToNotes()
@@ -234,9 +235,9 @@ func insertTask(db sqlExecutor, t core.Task) error {
 		t.PermissionMode = core.PermAuto
 	}
 	_, err := db.Exec(
-		`INSERT INTO tasks (id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.ParentTaskID, t.Name, boolToInt(t.CustomName), t.Cwd, string(t.ActiveHarness), t.ActiveRunID, t.Model, t.Effort, string(t.PermissionMode), string(t.State),
+		`INSERT INTO tasks (id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, perm_cap, state, attention_note, archived, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.ParentTaskID, t.Name, boolToInt(t.CustomName), t.Cwd, string(t.ActiveHarness), t.ActiveRunID, t.Model, t.Effort, string(t.PermissionMode), string(t.PermCap), string(t.State),
 		t.AttentionNote, boolToInt(t.Archived), t.CreatedAt.UnixNano(), t.UpdatedAt.UnixNano(),
 	)
 	return err
@@ -254,9 +255,9 @@ func (s *Store) UpdateTask(t core.Task) error {
 	// back its kill time, so they match no row.
 	_, err := s.db.Exec(
 		`UPDATE tasks
-		 SET parent_task_id = ?, name = ?, custom_name = ?, cwd = ?, active_harness = ?, active_run_id = ?, model = ?, effort = ?, permission_mode = ?, state = ?, attention_note = ?, archived = ?, updated_at = ?
+		 SET parent_task_id = ?, name = ?, custom_name = ?, cwd = ?, active_harness = ?, active_run_id = ?, model = ?, effort = ?, permission_mode = ?, perm_cap = ?, state = ?, attention_note = ?, archived = ?, updated_at = ?
 		 WHERE id = ? AND archived = 0`,
-		t.ParentTaskID, t.Name, boolToInt(t.CustomName), t.Cwd, string(t.ActiveHarness), t.ActiveRunID, t.Model, t.Effort, string(t.PermissionMode), string(t.State),
+		t.ParentTaskID, t.Name, boolToInt(t.CustomName), t.Cwd, string(t.ActiveHarness), t.ActiveRunID, t.Model, t.Effort, string(t.PermissionMode), string(t.PermCap), string(t.State),
 		t.AttentionNote, boolToInt(t.Archived), t.UpdatedAt.UnixNano(), t.ID,
 	)
 	return err
@@ -264,19 +265,20 @@ func (s *Store) UpdateTask(t core.Task) error {
 
 func (s *Store) GetTask(id string) (*core.Task, error) {
 	row := s.db.QueryRow(
-		`SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, created_at, updated_at
+		`SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, perm_cap, state, attention_note, archived, created_at, updated_at
 		 FROM tasks WHERE id = ?`, id,
 	)
 	var t core.Task
-	var h, pm, st string
+	var h, pm, pc, st string
 	var customName, arch int
 	var cr, up int64
-	if err := row.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &st, &t.AttentionNote, &arch, &cr, &up); err != nil {
+	if err := row.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &pc, &st, &t.AttentionNote, &arch, &cr, &up); err != nil {
 		return nil, err
 	}
 	t.CustomName = customName != 0
 	t.ActiveHarness = core.Harness(h)
 	t.PermissionMode = parsePermMode(pm)
+	t.PermCap = core.PermCap(pc)
 	t.State = core.TaskState(st)
 	t.Archived = arch != 0
 	t.CreatedAt = time.Unix(0, cr)
@@ -285,7 +287,7 @@ func (s *Store) GetTask(id string) (*core.Task, error) {
 }
 
 func (s *Store) ListTasks(includeArchived bool) ([]core.Task, error) {
-	q := `SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, created_at, updated_at
+	q := `SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, perm_cap, state, attention_note, archived, created_at, updated_at
 	      FROM tasks`
 	if !includeArchived {
 		q += ` WHERE archived = 0`
@@ -301,15 +303,16 @@ func (s *Store) ListTasks(includeArchived bool) ([]core.Task, error) {
 	var out []core.Task
 	for rows.Next() {
 		var t core.Task
-		var h, pm, st string
+		var h, pm, pc, st string
 		var customName, arch int
 		var cr, up int64
-		if err := rows.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &st, &t.AttentionNote, &arch, &cr, &up); err != nil {
+		if err := rows.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &pc, &st, &t.AttentionNote, &arch, &cr, &up); err != nil {
 			return nil, err
 		}
 		t.CustomName = customName != 0
 		t.ActiveHarness = core.Harness(h)
 		t.PermissionMode = parsePermMode(pm)
+		t.PermCap = core.PermCap(pc)
 		t.State = core.TaskState(st)
 		t.Archived = arch != 0
 		t.CreatedAt = time.Unix(0, cr)
