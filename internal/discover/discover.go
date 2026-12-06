@@ -344,7 +344,7 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 			}
 			peek := QuickTailPeek(core.HarnessAgy, tPath)
 			modelName = peek.Model
-			promptPreview = compactOneLine(peek.LastUser, promptPreviewLimit)
+			promptPreview = previewPrompt(core.HarnessAgy, tPath, peek.LastUser)
 			// Probe child subagents for recent sessions so parent-idle/subagent-running shows accurately as running!
 			if updatedAt.IsZero() || time.Since(updatedAt) <= 48*time.Hour {
 				subagents = DiscoverAgySubagents(tPath)
@@ -495,7 +495,7 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 			Cwd:           th.Cwd,
 			Status:        status,
 			Summary:       summary,
-			PromptPreview: compactOneLine(peek.LastUser, promptPreviewLimit),
+			PromptPreview: previewPrompt(core.HarnessCodex, transcript, peek.LastUser),
 			UpdatedAt:     ts,
 			Source:        "codex app-server",
 			Transcript:    transcript,
@@ -509,6 +509,7 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 type fileEntry struct {
 	path    string
 	modTime time.Time
+	size    int64
 }
 
 func discoverClaude(ctx context.Context, opts Options) ([]Session, error) {
@@ -556,6 +557,7 @@ func discoverClaude(ctx context.Context, opts Options) ([]Session, error) {
 			files = append(files, fileEntry{
 				path:    filepath.Join(sub, e.Name()),
 				modTime: info.ModTime(),
+				size:    info.Size(),
 			})
 		}
 	}
@@ -570,131 +572,13 @@ func discoverClaude(ctx context.Context, opts Options) ([]Session, error) {
 		if ctx.Err() != nil {
 			break
 		}
-		sess, ok := parseClaudeSessionFile(f.path, f.modTime)
+		sess, ok := parseClaudeSessionFile(f.path, f.modTime, f.size)
 		if ok {
 			out = append(out, sess)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	return out, nil
-}
-
-func parseClaudeSessionFile(path string, modTime time.Time) (Session, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return Session{}, false
-	}
-	defer f.Close()
-
-	baseID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-	sess := Session{
-		Harness:    core.HarnessClaude,
-		SessionID:  baseID,
-		Status:     "idle",
-		UpdatedAt:  modTime,
-		Source:     "claude jsonl",
-		Transcript: path,
-	}
-
-	br := bufio.NewReaderSize(f, 256*1024)
-	var firstUserText, lastUserText, summaryTitle, customTitle, lastAssistantText string
-	var lastType string
-	var lastMsgTime time.Time
-	linesRead := 0
-
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			linesRead++
-			var row struct {
-				Type        string          `json:"type"`
-				SessionID   string          `json:"sessionId"`
-				Cwd         string          `json:"cwd"`
-				Summary     string          `json:"summary"`
-				CustomTitle string          `json:"customTitle"`
-				Timestamp   string          `json:"timestamp"`
-				IsMeta      bool            `json:"isMeta"`
-				IsSidechain bool            `json:"isSidechain"`
-				Message     json.RawMessage `json:"message"`
-			}
-			if json.Unmarshal(line, &row) == nil {
-				if row.SessionID != "" {
-					sess.SessionID = row.SessionID
-				}
-				if row.Cwd != "" && sess.Cwd == "" {
-					sess.Cwd = row.Cwd
-				}
-				if row.CustomTitle != "" {
-					customTitle = row.CustomTitle
-				}
-				if row.Type == "summary" && row.Summary != "" {
-					summaryTitle = row.Summary
-				}
-				if row.Type != "" {
-					lastType = row.Type
-				}
-				if (row.Type == "user" || row.Type == "assistant") && !row.IsMeta && !row.IsSidechain {
-					if ts, err := time.Parse(time.RFC3339Nano, row.Timestamp); err == nil && ts.After(lastMsgTime) {
-						lastMsgTime = ts
-					} else if ts, err := time.Parse(time.RFC3339, row.Timestamp); err == nil && ts.After(lastMsgTime) {
-						lastMsgTime = ts
-					}
-					if row.Type == "assistant" {
-						var m struct {
-							Model string `json:"model"`
-						}
-						if json.Unmarshal(row.Message, &m) == nil && strings.TrimSpace(m.Model) != "" {
-							sess.Model = strings.TrimSpace(m.Model)
-						}
-						if txt := extractClaudeMessageText(row.Message); txt != "" {
-							lastAssistantText = txt
-						}
-					}
-				}
-				if row.Type == "user" && !row.IsMeta && !row.IsSidechain {
-					if txt := extractClaudeMessageText(row.Message); txt != "" {
-						if firstUserText == "" {
-							firstUserText = txt
-						}
-						if prompt := CleanUserPrompt(txt); prompt != "" {
-							lastUserText = prompt
-						}
-					}
-				}
-			}
-		}
-		if err != nil || linesRead > 4000 {
-			break
-		}
-	}
-	if !lastMsgTime.IsZero() {
-		sess.UpdatedAt = lastMsgTime
-	}
-	if linesRead > 4000 {
-		lastUserText = QuickTailPeek(core.HarnessClaude, path).LastUser
-	}
-	sess.PromptPreview = compactOneLine(lastUserText, promptPreviewLimit)
-
-	switch {
-	case customTitle != "":
-		sess.Title = compactOneLine(customTitle, 80)
-	case summaryTitle != "":
-		sess.Title = compactOneLine(summaryTitle, 80)
-	case firstUserText != "":
-		sess.Title = compactOneLine(firstUserText, 80)
-	default:
-		return Session{}, false
-	}
-
-	// Heuristic: actively modified in the last 10s while mid-turn -> running.
-	if time.Since(modTime) < 10*time.Second && lastType == "user" {
-		sess.Status = "running"
-	}
-	if lastAssistantText != "" {
-		sess.Summary = ExtractQuestionOrTakeaway(lastAssistantText)
-		sess.NeedsReply = sess.Status == "idle" && DetectNeedsReply(lastAssistantText)
-	}
-	return sess, true
 }
 
 // HydrateHistory fetches up to maxMsgs recent user/assistant/tool items for an imported session.

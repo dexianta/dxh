@@ -434,8 +434,8 @@ func RefreshSessionsFromDisk(sessions []Session) ([]Session, bool) {
 			}
 		}
 		peek := QuickTailPeek(s.Harness, tr)
-		if peek.LastUser != "" {
-			s.PromptPreview = compactOneLine(peek.LastUser, promptPreviewLimit)
+		if lp := previewPrompt(s.Harness, tr, peek.LastUser); lp != "" {
+			s.PromptPreview = lp
 		}
 		if peek.Model != "" {
 			s.Model = peek.Model
@@ -477,4 +477,15 @@ func RefreshSessionsFromDisk(sessions []Session) ([]Session, bool) {
 		}
 	}
 	return out, changed
+}
+
+// previewPrompt returns the catalog's one-line "last prompt" hint: the deep tail scan when it
+// finds a prompt (the 64KB peek window often misses it behind long tool output), else the
+// peek's own last user message.
+func previewPrompt(h core.Harness, path, peekLastUser string) string {
+	lp := LastUserPrompt(h, path)
+	if lp == "" {
+		lp = peekLastUser
+	}
+	return compactOneLine(lp, promptPreviewLimit)
 }
