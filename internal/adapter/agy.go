@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
@@ -18,6 +20,7 @@ import (
 
 type agyPendingPerm struct {
 	rpcID      json.RawMessage
+	toolCallID string
 	options    []acpPermOption
 	isQuestion bool
 	questions  []core.InputQuestion
@@ -45,7 +48,15 @@ type AgyAdapter struct {
 	stdin     io.WriteCloser
 	peer      *rpcPeer
 	stderrBuf *ringBuffer
-	sessionID string
+	// stderrR is our read end of agy's stderr pipe; stderrDone closes once it hits EOF, so a
+	// crash report can include everything agy wrote before dying.
+	stderrR    *os.File
+	stderrDone chan struct{}
+	sessionID  string
+	// curModel / curEffort are what agy is actually running (normalized), so a rejected
+	// switch can report the real model instead of the requested one. Guarded by mu.
+	curModel  string
+	curEffort string
 	bus       *eventBus
 	closing   atomic.Bool
 
@@ -59,7 +70,12 @@ type AgyAdapter struct {
 	turnHadText     atomic.Bool
 	promptMu        sync.Mutex
 	promptGen       uint64
+	turnActive      bool // a session/prompt is in flight (guarded by promptMu)
 }
+
+// agyStderrDrainTimeout bounds how long a crash report waits for agy's stderr to drain
+// (a child that inherited stderr can keep it open indefinitely).
+const agyStderrDrainTimeout = 500 * time.Millisecond
 
 func NewAgyAdapter() *AgyAdapter {
 	return &AgyAdapter{
@@ -114,15 +130,31 @@ func (a *AgyAdapter) launch(ctx context.Context, opts StartOptions) error {
 	if err != nil {
 		return fmt.Errorf("agy stdout pipe: %w", err)
 	}
-	cmd.Stderr = a.stderrBuf
+	// Own the stderr pipe (instead of letting exec copy it) so we can tell when agy's
+	// stderr has fully drained after a crash.
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		return fmt.Errorf("agy stderr pipe: %w", err)
+	}
+	cmd.Stderr = stderrW
 
 	if err := cmd.Start(); err != nil {
+		_ = stderrR.Close()
+		_ = stderrW.Close()
 		return fmt.Errorf("start agy acp: %w", err)
 	}
+	_ = stderrW.Close()
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		_, _ = io.Copy(a.stderrBuf, stderrR)
+	}()
 
 	a.mu.Lock()
 	a.cmd = cmd
 	a.stdin = stdin
+	a.stderrR = stderrR
+	a.stderrDone = stderrDone
 	a.mu.Unlock()
 
 	a.peer = newRPCPeer(stdout, stdin, opts.RawLog, a.onNotify, a.onRequest, a.onExit)
@@ -175,17 +207,41 @@ func (a *AgyAdapter) Start(ctx context.Context, opts StartOptions) (string, erro
 	a.sessionID = sid
 	a.mu.Unlock()
 
-	a.applyModelAndEffort(ctx, sid, opts)
-	prof := discover.ProfileFor(core.HarnessAgy)
-	if opts.Model != "" || opts.Effort != "" {
-		curModel, curEffort = prof.NormalizeModelEffort(opts.Model, opts.Effort)
-	} else {
-		curModel, curEffort = prof.NormalizeModelEffort(curModel, curEffort)
-	}
-
+	curModel, curEffort, note := a.applyRequestedModel(ctx, sid, opts, curModel, curEffort)
 	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sid, Model: curModel, Effort: curEffort})
+	if note != "" {
+		a.emit(core.Event{Type: core.EventSystemNote, Text: note})
+	}
 	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateIdle})
 	return sid, nil
+}
+
+// applyRequestedModel applies opts' model/effort (if any) to a freshly created or loaded
+// session whose own metadata reported sessModel/sessEffort. It returns the model/effort agy
+// is actually running and, if the switch was rejected, a note explaining it.
+func (a *AgyAdapter) applyRequestedModel(ctx context.Context, sid string, opts StartOptions, sessModel, sessEffort string) (model, effort, note string) {
+	prof := discover.ProfileFor(core.HarnessAgy)
+	model, effort = prof.NormalizeModelEffort(sessModel, sessEffort)
+	if opts.Model != "" || opts.Effort != "" {
+		wantModel, wantEffort := prof.NormalizeModelEffort(opts.Model, opts.Effort)
+		modelApplied, err := a.applyModelAndEffort(ctx, sid, StartOptions{Model: wantModel, Effort: wantEffort})
+		if err == nil {
+			model, effort = wantModel, wantEffort
+		} else {
+			if modelApplied {
+				model = wantModel
+			}
+			want := strings.TrimSpace(wantModel + " " + wantEffort)
+			note = fmt.Sprintf("agy could not switch to %q: %v", want, err)
+			if model != "" {
+				note += fmt.Sprintf(" (still using %s)", model)
+			}
+		}
+	}
+	a.mu.Lock()
+	a.curModel, a.curEffort = model, effort
+	a.mu.Unlock()
+	return model, effort, note
 }
 
 func parseAgySessionMeta(raw json.RawMessage) (sid, model, effort string) {
@@ -226,19 +282,45 @@ func (a *AgyAdapter) SetModelEffort(ctx context.Context, model, effort string) e
 		return errors.New("agy adapter not started")
 	}
 	normModel, normEffort := discover.ProfileFor(core.HarnessAgy).NormalizeModelEffort(model, effort)
-	a.applyModelAndEffort(ctx, sid, StartOptions{Model: normModel, Effort: normEffort})
+	modelApplied, err := a.applyModelAndEffort(ctx, sid, StartOptions{Model: normModel, Effort: normEffort})
+	a.mu.Lock()
+	if err != nil {
+		// Report what agy is actually running, not the rejected request.
+		if modelApplied {
+			a.curModel = normModel
+		}
+	} else {
+		if normModel != "" {
+			a.curModel = normModel
+		}
+		a.curEffort = normEffort
+	}
+	gotModel, gotEffort := a.curModel, a.curEffort
+	a.mu.Unlock()
+	if err != nil {
+		a.emit(core.Event{Type: core.EventSessionReady, SessionID: sid, Model: gotModel, Effort: gotEffort})
+		return err
+	}
 	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sid, Model: normModel, Effort: normEffort})
 	return nil
 }
 
-func (a *AgyAdapter) applyModelAndEffort(ctx context.Context, sid string, opts StartOptions) {
+// applyModelAndEffort switches the session's model and/or reasoning effort. It fails if agy
+// rejects the model, or an explicitly requested effort under every known config id; syncing
+// the thought level implied by a tiered model id stays best-effort. modelApplied reports
+// whether a requested model switch went through (false if none was requested).
+func (a *AgyAdapter) applyModelAndEffort(ctx context.Context, sid string, opts StartOptions) (modelApplied bool, err error) {
 	model, effort := discover.ProfileFor(core.HarnessAgy).NormalizeModelEffort(opts.Model, opts.Effort)
+	explicitEffort := effort != ""
 	if model != "" {
 		var ignored json.RawMessage
-		_ = a.peer.Call(ctx, "session/set_model", map[string]any{
+		if err := a.peer.Call(ctx, "session/set_model", map[string]any{
 			"sessionId": sid,
 			"modelId":   model,
-		}, &ignored)
+		}, &ignored); err != nil {
+			return false, fmt.Errorf("agy session/set_model %s: %w", model, err)
+		}
+		modelApplied = true
 		// Also sync thought_level explicitly when model encodes a thinking tier
 		// (e.g. "gemini-4-neon-xhigh") so ACP configOptions stays aligned.
 		if _, tier := discover.SplitModelEffort(model, ""); tier != "" && effort == "" {
@@ -253,13 +335,16 @@ func (a *AgyAdapter) applyModelAndEffort(ctx context.Context, sid string, opts S
 			"configId":  "thought_level",
 			"value":     effort,
 		}, &ignored); err != nil {
-			_ = a.peer.Call(ctx, "session/set_config_option", map[string]any{
+			if err2 := a.peer.Call(ctx, "session/set_config_option", map[string]any{
 				"sessionId": sid,
 				"configId":  "effort",
 				"value":     effort,
-			}, &ignored)
+			}, &ignored); err2 != nil && explicitEffort {
+				return modelApplied, fmt.Errorf("agy set reasoning effort %s: %w", effort, err)
+			}
 		}
 	}
+	return modelApplied, nil
 }
 
 func (a *AgyAdapter) Resume(ctx context.Context, sessionID string, opts StartOptions) error {
@@ -294,15 +379,11 @@ func (a *AgyAdapter) Resume(ctx context.Context, sessionID string, opts StartOpt
 	a.sessionID = sessionID
 	a.mu.Unlock()
 
-	prof := discover.ProfileFor(core.HarnessAgy)
-	if opts.Model != "" || opts.Effort != "" {
-		a.applyModelAndEffort(ctx, sessionID, opts)
-		curModel, curEffort = prof.NormalizeModelEffort(opts.Model, opts.Effort)
-	} else {
-		curModel, curEffort = prof.NormalizeModelEffort(curModel, curEffort)
-	}
-
+	curModel, curEffort, note := a.applyRequestedModel(ctx, sessionID, opts, curModel, curEffort)
 	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sessionID, Model: curModel, Effort: curEffort})
+	if note != "" {
+		a.emit(core.Event{Type: core.EventSystemNote, Text: note})
+	}
 	return nil
 }
 
@@ -366,6 +447,7 @@ func (a *AgyAdapter) startSessionPrompt(peer *rpcPeer, sid string, blocks []map[
 	if err != nil {
 		return err
 	}
+	a.turnActive = true
 	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
 	go a.awaitSessionPrompt(a.promptGen, ch)
 	return nil
@@ -386,8 +468,12 @@ func (a *AgyAdapter) awaitSessionPrompt(gen uint64, ch <-chan rpcMessage) {
 		return
 	}
 	if !ok {
-		err = errors.New("rpc connection closed while awaiting response")
-	} else if resp.Error != nil {
+		// The connection dropped (agy exited): onExit reports the crash with agy's stderr
+		// and ends the turn before the event stream finishes.
+		return
+	}
+	a.turnActive = false
+	if resp.Error != nil {
 		err = resp.Error
 	} else if len(resp.Result) > 0 {
 		if uErr := json.Unmarshal(resp.Result, &res); uErr != nil {
@@ -494,6 +580,7 @@ func (a *AgyAdapter) Cancel(ctx context.Context) error {
 	a.qMu.Unlock()
 
 	if peer == nil || sid == "" || peer.IsClosed() {
+		a.cancelPendingPermissions(nil)
 		if wasWaitingQuestion {
 			a.emitMany(
 				core.Event{Type: core.EventTurnDone},
@@ -504,6 +591,9 @@ func (a *AgyAdapter) Cancel(ctx context.Context) error {
 		return errors.New("agy adapter not running")
 	}
 	err := peer.Notify("session/cancel", map[string]any{"sessionId": sid})
+	// ACP: after session/cancel the client must answer every outstanding
+	// session/request_permission with the "cancelled" outcome, or agy keeps waiting.
+	a.cancelPendingPermissions(peer)
 	if wasWaitingQuestion {
 		a.emitMany(
 			core.Event{Type: core.EventTurnDone},
@@ -511,6 +601,35 @@ func (a *AgyAdapter) Cancel(ctx context.Context) error {
 		)
 	}
 	return err
+}
+
+// cancelPendingPermissions withdraws every outstanding permission request: it replies the
+// ACP "cancelled" outcome to agy (when peer is live) and emits EventInputCancelled for each so
+// the manager drops the dead prompt.
+func (a *AgyAdapter) cancelPendingPermissions(peer *rpcPeer) {
+	a.permMu.Lock()
+	ids := make([]string, 0, len(a.pending))
+	perms := make([]agyPendingPerm, 0, len(a.pending))
+	for id, p := range a.pending {
+		ids = append(ids, id)
+		perms = append(perms, p)
+	}
+	clear(a.pending)
+	a.permMu.Unlock()
+
+	evs := make([]core.Event, 0, len(ids))
+	for i, p := range perms {
+		if peer != nil {
+			_ = peer.ReplyResult(p.rpcID, map[string]any{
+				"outcome": map[string]any{"outcome": "cancelled"},
+			})
+		}
+		if p.isQuestion {
+			a.settleQuestionTool(p.toolCallID)
+		}
+		evs = append(evs, core.Event{Type: core.EventInputCancelled, InputReq: &core.InputRequest{ID: ids[i]}})
+	}
+	a.emitMany(evs...)
 }
 
 func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) error {
@@ -550,6 +669,9 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 	a.permMu.Unlock()
 	if !ok {
 		return fmt.Errorf("no pending agy permission request %q", decision.RequestID)
+	}
+	if p.isQuestion {
+		a.settleQuestionTool(p.toolCallID)
 	}
 
 	if decision.Action == "cancel" {
@@ -621,6 +743,20 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 	return err
 }
 
+// settleQuestionTool disarms the ask_question tracking for a question that was answered
+// (or declined) through the session/request_permission path, so the answer turn's text is
+// streamed as a normal reply instead of being buffered and re-emitted as a new question.
+func (a *AgyAdapter) settleQuestionTool(toolCallID string) {
+	a.qMu.Lock()
+	defer a.qMu.Unlock()
+	if toolCallID != "" {
+		a.answeredQIDs[toolCallID] = true
+	}
+	if pq := a.pendingQuestion; pq != nil && (toolCallID == "" || pq.toolCallID == "" || pq.toolCallID == toolCallID) {
+		a.pendingQuestion = nil
+	}
+}
+
 // replyACPDeny rejects a permission request: with agy's reject option when it offers one,
 // otherwise with the ACP "cancelled" outcome — never by falling back to an allow option.
 func (a *AgyAdapter) replyACPDeny(p agyPendingPerm) error {
@@ -690,6 +826,14 @@ func (a *AgyAdapter) onNotify(method string, params json.RawMessage) {
 		Update    json.RawMessage `json:"update"`
 	}
 	if err := json.Unmarshal(params, &payload); err != nil {
+		return
+	}
+	// Drop updates addressed to a different session so they never merge into this turn.
+	// (Before session/new returns the id is still unknown; let those through.)
+	a.mu.Lock()
+	ownSID := a.sessionID
+	a.mu.Unlock()
+	if payload.SessionID != "" && ownSID != "" && payload.SessionID != ownSID {
 		return
 	}
 	var header struct {
@@ -810,12 +954,22 @@ func (a *AgyAdapter) onNotify(method string, params json.RawMessage) {
 			if p := summarizeRawJSON(u.RawInput); p != "" && (info == "" || info == name) {
 				info = p
 			}
+			state := mapACPToolStatus(u.Status)
+			if header.SessionUpdate == "tool_call_update" {
+				// Updates only carry the fields that changed: leave absent ones empty so the
+				// manager keeps the tool's known name/status instead of renaming it "tool" or
+				// flipping a finished tool back to running.
+				name = u.Kind
+				if strings.TrimSpace(u.Status) == "" {
+					state = ""
+				}
+			}
 			a.emit(core.Event{
 				Type:      core.EventToolActivity,
 				ToolID:    u.ToolCallID,
 				ToolName:  name,
 				ToolInfo:  info,
-				ToolState: mapACPToolStatus(u.Status),
+				ToolState: state,
 			})
 		}
 	}
@@ -963,6 +1117,7 @@ func (a *AgyAdapter) onRequest(id json.RawMessage, method string, params json.Ra
 	a.permMu.Lock()
 	a.pending[reqID] = agyPendingPerm{
 		rpcID:      id,
+		toolCallID: req.ToolCall.ToolCallID,
 		options:    req.Options,
 		isQuestion: kind == core.InputKindQuestion,
 		questions:  questions,
@@ -1161,8 +1316,51 @@ func formatAgyQuestionReply(qs []core.InputQuestion, decision core.InputDecision
 }
 
 func (a *AgyAdapter) onExit(err error) {
-	if err != nil && !a.closing.Load() {
-		a.emit(core.Event{Type: core.EventError, Error: err.Error()})
+	if !a.closing.Load() {
+		a.mu.Lock()
+		stderrDone := a.stderrDone
+		a.mu.Unlock()
+		if stderrDone != nil {
+			select {
+			case <-stderrDone:
+			case <-time.After(agyStderrDrainTimeout):
+			}
+		}
+		// Runs before bus.Finish so the turn's failure is never dropped. Bumping promptGen
+		// makes the in-flight awaitSessionPrompt a no-op if it runs after us.
+		a.promptMu.Lock()
+		inTurn := a.turnActive
+		a.turnActive = false
+		if inTurn {
+			a.promptGen++
+		}
+		if !a.closing.Load() && (inTurn || err != nil) {
+			msg := "agy exited unexpectedly"
+			if inTurn {
+				msg = "agy exited during the turn"
+			}
+			if err != nil {
+				msg += ": " + err.Error()
+			}
+			if tail := a.stderrBuf.Tail(400); tail != "" {
+				msg += " (stderr: " + tail + ")"
+			}
+			if inTurn {
+				a.qMu.Lock()
+				if a.pendingQuestion != nil && !a.pendingQuestion.emitted {
+					a.pendingQuestion = nil
+				}
+				a.qMu.Unlock()
+				a.emitMany(
+					core.Event{Type: core.EventError, Error: msg},
+					core.Event{Type: core.EventTurnDone, Error: msg},
+					core.Event{Type: core.EventStateChanged, State: core.StateError},
+				)
+			} else {
+				a.emit(core.Event{Type: core.EventError, Error: msg})
+			}
+		}
+		a.promptMu.Unlock()
 	}
 	a.bus.Finish()
 }
@@ -1176,8 +1374,11 @@ func (a *AgyAdapter) Close() error {
 	a.mu.Lock()
 	stdin := a.stdin
 	cmd := a.cmd
+	stderrR := a.stderrR
+	stderrDone := a.stderrDone
 	a.stdin = nil
 	a.cmd = nil
+	a.stderrR = nil
 	a.mu.Unlock()
 
 	if stdin != nil {
@@ -1186,6 +1387,15 @@ func (a *AgyAdapter) Close() error {
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+	}
+	if stderrR != nil {
+		// Let the copier capture what agy wrote (start-failure errors quote it), then close
+		// our end in case a child that inherited agy's stderr keeps it open.
+		select {
+		case <-stderrDone:
+		case <-time.After(agyStderrDrainTimeout):
+		}
+		_ = stderrR.Close()
 	}
 	a.closeEvents()
 	return nil

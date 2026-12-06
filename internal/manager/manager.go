@@ -1678,17 +1678,43 @@ func (m *Manager) SetTaskModelEffort(taskID, model, effort string) error {
 		return fmt.Errorf("task %q not found", taskID)
 	}
 	model, effort = discover.ProfileFor(mt.task.ActiveHarness).NormalizeModelEffort(model, effort)
+	ad := mt.liveAdapter
+	var cfgAd adapter.ConfigurableAdapter
+	if ad != nil {
+		cfgAd, _ = ad.(adapter.ConfigurableAdapter)
+	}
+	if cfgAd != nil {
+		// Live switch: only record the new model once the adapter accepted it, so a
+		// rejected switch never shows (or persists) a model the harness isn't running.
+		m.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := cfgAd.SetModelEffort(ctx, model, effort); err != nil {
+			m.noteModelSwitchFailed(taskID, model, effort, err)
+			return err
+		}
+		m.mu.Lock()
+		if mt, ok = m.tasks[taskID]; !ok {
+			m.mu.Unlock()
+			return fmt.Errorf("task %q not found", taskID)
+		}
+		mt.task.Model = model
+		mt.task.Effort = effort
+		t := mt.task
+		m.mu.Unlock()
+		if err := m.store.UpdateTask(t); err != nil {
+			return err
+		}
+		m.notify(taskID, "tasks")
+		return nil
+	}
 	mt.task.Model = model
 	mt.task.Effort = effort
 	t := mt.task
-	ad := mt.liveAdapter
 	isIdle := mt.task.State == core.StateIdle
 	var closeIdle adapter.Adapter
-	var cfgAd adapter.ConfigurableAdapter
 	if ad != nil {
-		if ca, ok := ad.(adapter.ConfigurableAdapter); ok {
-			cfgAd = ca
-		} else if isIdle && !hasBackgroundWorkLocked(mt) {
+		if isIdle && !hasBackgroundWorkLocked(mt) {
 			// E.g. Claude takes --model / --effort as CLI flags: close idle subprocess so next turn relaunches with new settings.
 			closeIdle = ad
 			mt.liveAdapter = nil
@@ -1707,16 +1733,43 @@ func (m *Manager) SetTaskModelEffort(taskID, model, effort string) error {
 	if err := m.store.UpdateTask(t); err != nil {
 		return err
 	}
-	if cfgAd != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = cfgAd.SetModelEffort(ctx, model, effort)
-	}
 	if closeIdle != nil {
 		_ = closeIdle.Close()
 	}
 	m.notify(taskID, "tasks")
 	return nil
+}
+
+// noteModelSwitchFailed records a rejected live model switch in the task's timeline.
+func (m *Manager) noteModelSwitchFailed(taskID, model, effort string, cause error) {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	now := time.Now()
+	harness := mt.task.ActiveHarness
+	note := fmt.Sprintf("Model switch to %s failed: %v", strings.TrimSpace(model+" "+effort), cause)
+	mt.streamTextIdx = -1
+	mt.streamThinkIdx = -1
+	mt.timeline = append(mt.timeline, TimelineItem{
+		Kind:      "system",
+		Harness:   harness,
+		Text:      note,
+		Timestamp: now,
+	})
+	ev := core.Event{
+		TaskID:    taskID,
+		RunID:     mt.task.ActiveRunID,
+		Harness:   harness,
+		Type:      core.EventSystemNote,
+		Text:      note,
+		Timestamp: now,
+	}
+	m.mu.Unlock()
+	_, _ = m.store.AppendEvent(ev)
+	m.notify(taskID, "tasks")
 }
 
 // RenameTask updates a task's display name.
@@ -3165,9 +3218,14 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
 			mt.upsertTool(ev)
-			label := ev.ToolName
+			// Partial updates may omit the name: label with the merged entry's name.
+			name := ev.ToolName
+			if idx, ok := mt.toolIndex[ev.ToolID]; ok && ev.ToolID != "" && idx < len(mt.timeline) && mt.timeline[idx].Tool != nil {
+				name = mt.timeline[idx].Tool.Name
+			}
+			label := name
 			if ev.ToolInfo != "" {
-				label = fmt.Sprintf("%s: %s", ev.ToolName, truncateLine(ev.ToolInfo, 40))
+				label = fmt.Sprintf("%s: %s", name, truncateLine(ev.ToolInfo, 40))
 			}
 			mt.lastActivity = "Running · " + label
 			persistNow = true
