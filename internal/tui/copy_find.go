@@ -107,7 +107,7 @@ func (m *Model) executeCopyCommand(snap manager.TaskSnapshot, args string) {
 			return
 		}
 		if err := clipboardWriter(st.Output); err != nil {
-			m.setToast("Copy failed: " + err.Error())
+			m.setErrorToast("Copy failed: " + err.Error())
 			return
 		}
 		m.setToast(fmt.Sprintf("Copied shell output (%d chars)", len(st.Output)))
@@ -120,7 +120,7 @@ func (m *Model) executeCopyCommand(snap manager.TaskSnapshot, args string) {
 			return
 		}
 		if err := clipboardWriter(text); err != nil {
-			m.setToast("Copy error: " + err.Error())
+			m.setErrorToast("Copy error: " + err.Error())
 			return
 		}
 		m.setToast(fmt.Sprintf("⧉ Copied last reply (%d chars)", len([]rune(text))))
@@ -149,7 +149,7 @@ func (m *Model) executeCopyCommand(snap manager.TaskSnapshot, args string) {
 	}
 	chosen := blocks[idx-1]
 	if err := clipboardWriter(chosen); err != nil {
-		m.setToast("Copy error: " + err.Error())
+		m.setErrorToast("Copy error: " + err.Error())
 		return
 	}
 	nLines := strings.Count(chosen, "\n") + 1

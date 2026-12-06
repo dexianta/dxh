@@ -28,6 +28,10 @@ DXH_VERSION=v0.1.14 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.github
 - **Background Tasks & Subagents**: Active subagents, background terminals, timers, and crons across `agy`, `claude`, and `codex` appear directly below the composer and in Catalog/Peek, and automatically protect running work from accidental `/switch` or `/update` reloads.
 - **Smooth Scrolling**: Timeline and Markdown rendering use a two-tier render cache so mouse-wheel and `PgUp`/`PgDn` scrolling stay instant even on long sessions; leaked SGR mouse escape fragments are automatically guarded from entering the composer.
 
+- **Floating sessions box**: At 140+ columns the top-right box (sessions, then Parked & Notes) sits beside the conversation and never covers a pending permission/question box. Below 140 columns it collapses to a one-line badge in the top divider (`≡ dxh (3) ▲1 ✦1 ●1 ❖2 · →`); press `→` on an empty composer or click the badge to expand it while focused. `Ctrl+\` (or `/sidebar`) hides it entirely.
+- **Tip card**: The `✦ Tip` card under the box rotates hints. It is hidden while you're needed (permission prompt, question, `/btw` or shell card, background-task dock, inline panel). `/tips off` hides it for good (stored in settings); `/tips on` brings it back.
+- **Help & messages**: `?` (empty composer in Chat, anywhere in Catalog) opens the keys for the current screen as a scrollable sheet (`↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`; `Esc` closes). The Catalog footer hints come from the same keymap table. Toasts that report failures are red with `✗` and stay 8s; `/log` (or `L` in Catalog, or `Tab` inside the help sheet) lists the recent ones, newest first.
+
 ## 2. Ephemeral `/btw` Side Questions
 
 `/btw <question>` lets you ask a quick side question about your current session across **`agy`**, **`codex`**, and **`claude`** without polluting the main conversation or interrupting an in-flight turn:
@@ -45,6 +49,13 @@ DXH_VERSION=v0.1.14 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.github
   - `Ctrl+↑`/`Ctrl+↓` or mouse wheel over the `/btw` card: scroll long answers.
 
 ## 3. Folder Tabs, Pinning, and Type-to-Filter
+
+The Catalog inbox (`g` cycles inbox / folder / provider grouping) puts attention first:
+
+- **`▲ YOUR TURN`**: only sessions blocked on you. Glyph priority is `✗` failed turn you haven't seen > `▲` approval / input request > `?` the last reply asks you something. A failed turn leaves YOUR TURN once seen (`Space` or opening it) and keeps its `✗` in RECENT.
+- **`● UNREAD`**: turns that finished since you last looked (unseen sessions only count for 2h).
+- **`WORKING`**, then **`RECENT`**. Pinned sessions (`★`, toggled with `*`) rank first inside their group but are never "your turn"; a pinned row whose glyph shows something louder keeps a small `★` before its title.
+- Folder tabs show `▲N` (blocked) and `●N` (unread) badges.
 
 In the Session Catalog, project folders appear along the top bar:
 

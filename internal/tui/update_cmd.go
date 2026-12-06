@@ -68,10 +68,6 @@ func (m *Model) ReloadRequest() *ReloadRequest {
 	return m.reloadReq
 }
 
-func (m *Model) setToastFor(msg string, d time.Duration) {
-	m.toast = msg
-	m.toastUntil = time.Now().Add(d)
-}
 
 // applyReloadEnv restores the active session and post-reload banner left by a preceding
 // /update or /reload syscall.Exec, and immediately unsets the env vars so spawned harnesses
@@ -256,7 +252,7 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 	m.updating = false
 	if msg.err != nil {
 		if !msg.opts.Automatic {
-			m.setToastFor("Update failed: "+msg.err.Error(), 6*time.Second)
+			m.setErrorToast("Update failed: "+msg.err.Error())
 		}
 		return m, nil
 	}

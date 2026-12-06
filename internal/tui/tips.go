@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/dexianta/dxh/internal/manager"
 )
 
 // floatingTip is a concise, actionable tip shown in the subtle card beneath
@@ -38,12 +40,13 @@ var dxhTips = []floatingTip{
 	{Trigger: "→", Body: "on empty input focuses Sessions & Notes (Tab switches)"},
 	{Trigger: "←", Body: "on empty input jumps back to the Session Catalog"},
 	{Trigger: "Ctrl+O", Body: "pop out to native CLI & auto-sync history on return"},
-	{Trigger: "Ctrl+A", Body: "jump straight to the next session needing your input"},
+	{Trigger: "Alt+A", Body: "jump straight to the next session needing your input"},
 	{Trigger: "Alt+↑↓", Body: "switch sessions fast from chat (or Alt+1..9)"},
 	{Trigger: "Ctrl+Y", Body: "toggle auto-approve vs. ask permission mode"},
 	{Trigger: "Ctrl+V", Body: "paste a screenshot or drop an image into the prompt"},
 	{Trigger: "@name", Body: "relay a message directly to another running session"},
 	{Trigger: "Ctrl+\\", Body: "toggle the top-right floating sessions panel"},
+	{Trigger: "/tips off", Body: "hide these tip cards (remembered)", IsCmd: true},
 }
 
 // pickRandomTipIdx picks a random index in dxhTips, avoiding exclude when possible.
@@ -209,4 +212,57 @@ func renderFloatingTipBox(tip floatingTip, boxW int) []string {
 	out = append(out, bodyRows...)
 	out = append(out, botBorder)
 	return out
+}
+
+// tipsSettingKey persists /tips off across restarts ("off" hides the tip card).
+const tipsSettingKey = "tips"
+
+// tipCardAllowed reports whether the ✦ tip card may be drawn. Tips are decoration, so they
+// never compete with anything that needs the user: a permission prompt or question, the
+// /btw or shell card, the background-task dock, an inline panel, or the focused sessions box.
+func (m *Model) tipCardAllowed(snap manager.TaskSnapshot) bool {
+	if m.tipsOff || m.mode != modeChat || m.sidebarFocused {
+		return false
+	}
+	if snap.PendingInput != nil {
+		return false
+	}
+	if st := m.activeBtw(); st != nil && st.Visible {
+		return false
+	}
+	if st := m.activeShell(); st != nil && st.Visible {
+		return false
+	}
+	if m.dockEndY >= m.dockTopY {
+		return false
+	}
+	return true
+}
+
+// setTipsCommand handles /tips [on|off] (no argument toggles) and persists the choice.
+func (m *Model) setTipsCommand(args string) {
+	switch strings.ToLower(strings.TrimSpace(args)) {
+	case "on", "show":
+		m.tipsOff = false
+	case "off", "hide":
+		m.tipsOff = true
+	case "":
+		m.tipsOff = !m.tipsOff
+	default:
+		m.setErrorToast("Usage: /tips [on|off]")
+		return
+	}
+	val := ""
+	if m.tipsOff {
+		val = "off"
+	}
+	if err := m.mgr.SaveSetting(tipsSettingKey, val); err != nil {
+		m.setErrorToast("Save tips setting failed: " + err.Error())
+		return
+	}
+	if m.tipsOff {
+		m.setToast("Tips hidden · /tips on to bring them back")
+	} else {
+		m.setToast("Tips shown")
+	}
 }

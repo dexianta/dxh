@@ -42,6 +42,7 @@ make install
   <img src="docs/images/catalog.png" alt="Session Catalog with project tabs and a preview of the selected session" width="100%">
 </p>
 
+- **Inbox groups.** `▲ YOUR TURN` lists only sessions blocked on you: `▲` an approval or input request, `?` a question in the last reply, `✗` a failed turn you haven't looked at. `● UNREAD` lists turns that finished since you last looked. Pinned sessions (`★`) rank first in their group but never count as your turn. `Space` marks a session seen.
 - **Project tabs.** Filter by folder, pin favorites, and archive folders you want to hide from the main list.
 - **Session previews.** Recent rows show the last prompt. The Peek pane shows the last exchange, model, and any pending input.
 - **Native CLI.** Press `Ctrl+O` to open a session in its own CLI. dxh syncs the transcript when you return.
@@ -126,21 +127,24 @@ dxh skill install
 | Context | Shortcut | Action |
 | :--- | :--- | :--- |
 | **Catalog** | `↑`/`↓` or `j`/`k`, `Enter` | Navigate and open a session |
-| | `Tab` / `←` / `t` | Focus top folder bar (type to fuzzy-filter, `*` to pin, `H` to archive) |
+| | `Tab` / `Shift+Tab` | Next / previous folder tab |
+| | `←` / `t` | Focus the folder bar (type to fuzzy-filter, `*` to pin, `-` to archive) |
 | | `0`–`3` / `g` / `v` / `/` | Filter harness / cycle grouping / toggle Peek / search all sessions |
 | | `n` / `f` / `s` / `x` / `R` | New session / parallel child / switch harness / kill / remote control |
-| | `Space` / `*` / `Alt+P` / `u` / `?` | Mark seen / pin / Parked & Notes / usage limits / help |
+| | `Space` / `*` / `Alt+P` / `u` | Mark seen / pin / Parked & Notes / usage limits |
+| | `?` / `L` | Keys for this screen (scroll with `↑`/`↓`, `PgUp`/`PgDn`; `Tab` switches to messages) / message log |
 | **Chat** | `Esc` or `←` (empty) | Dismiss shell/`/btw` card or return to Catalog |
-| | `Ctrl+\` or `→` (empty) | Toggle / focus top-right floating Sessions & Notes panel |
+| | `Ctrl+\` or `→` (empty) | Toggle / focus top-right floating Sessions & Notes panel. Below 140 columns it collapses to a one-line `≡ project (N) ▲1` badge in the top divider so it never covers the conversation; `→` or a click expands it while focused |
 | | `Tab` / `Shift+Tab` (panel focused) | Switch between Sessions and Parked & Notes. Use `v` to preview a note, `e` to edit it, or `Enter` to insert it |
 | | `Alt+↑`/`Alt+↓` or `Alt+1..9` | Switch directly between sessions |
-| | `Ctrl+A` / `Alt+A` | Jump to next session needing attention |
+| | `Alt+A` / `Ctrl+]` | Jump to next session needing attention |
 | | `Enter` (empty) / `Alt+S` | Interrupt turn & send queued message (press again to force-restart) |
 | | `Ctrl+S` | Save composer text as a note or open Notes when the composer is empty |
 | | `Alt+Enter` / `Ctrl+J` | Insert newline in composer |
 | | `Ctrl+V` / `Ctrl+X` | Paste clipboard screenshot / clear attachments or remove a queued prompt |
 | | `Ctrl+O` | Pop out to native `agy` / `claude` / `codex` CLI (auto-syncs on return) |
-| | `Ctrl+Y` / `Ctrl+T` / `Ctrl+R` | Toggle `auto`/`ask` permissions / full thinking / reload history |
+| | `Ctrl+Y` / `Ctrl+T` / `Ctrl+R` | Toggle `auto`/`ask` permissions / full thinking / reload this chat's history (`/reload` restarts dxh) |
+| | `?` (empty) | Keys for Chat (scrollable). The Catalog footer hints and both `?` sheets come from one keymap table |
 | | `Ctrl+C` / `Ctrl+Q` | Cancel running turn (press again to force-stop); when idle, Ctrl+C clears typed input; quitting `dxh` needs a second Ctrl+C / Ctrl+Q within 2s (the prompt says how many running sessions it would stop) |
 
 </details>
@@ -158,6 +162,8 @@ Type `/` at the start of the composer to see available commands.
 - `/clear` — start a blank conversation with the same folder, harness, and model settings. The previous session stays in Catalog.
 - `/model` / `/permission` / `/usage` / `/skills` / `/theme` — model & effort, permissions & safety guard, 5h/weekly limits, skills browser, or live color themes
 - `/diff` / `/compact` / `/copy [code|N|!]` / `/find` / `/notify` — git diffs, context compaction, clipboard copy, chat search, and desktop alerts
+- `/log` — recent toasts and errors (errors show in red for 8s, then stay here). `L` in Catalog.
+- `/tips [on|off]` — show or hide the ✦ tip card in Chat (remembered across restarts). Tips never show while a permission prompt, question, `/btw` or shell card, or the background-task dock is up.
 - `/update [check|vX.Y.Z|force|reload]` / `/reload [force]` — self-update from GitHub Releases and reload `dxh` in-place
 - `/resume-bg` — after a `/reload force`, quit, or harness crash stopped a running turn or background agents/shells, ask the agent to pick them back up (Claude resumes stopped agents by ID via `SendMessage`); affected sessions get a `⏸` timeline note and sit under YOUR TURN until resumed
 
