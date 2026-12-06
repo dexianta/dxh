@@ -118,9 +118,9 @@ func (s *Server) handleReadSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	t, ok := s.mgr.FindTaskByNameOrID(req.Session)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "session not found: " + req.Session})
+	t, err := s.mgr.ResolveTask(req.Session)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
 	snap, _ := s.mgr.Snapshot(t.ID)
@@ -208,12 +208,15 @@ func (s *Server) handleSpawnSession(w http.ResponseWriter, r *http.Request) {
 		task core.Task
 		err  error
 	)
-	if req.ParentSession != "" {
-		if parent, found := s.mgr.FindTaskByNameOrID(req.ParentSession); found {
-			task, err = s.mgr.SpawnParallelInDir(parent.ID, req.Name, h, req.Cwd, req.Model, req.Effort)
-		} else {
-			task, err = s.mgr.CreateTaskWithOptions(req.Name, h, req.Cwd, req.Model, req.Effort)
+	if strings.TrimSpace(req.ParentSession) != "" {
+		// An unknown or ambiguous parent is an error: silently creating an unlinked root
+		// session would also drop the parent's permission clamp.
+		parent, perr := s.mgr.ResolveTask(req.ParentSession)
+		if perr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "parent session: " + perr.Error()})
+			return
 		}
+		task, err = s.mgr.SpawnParallelInDir(parent.ID, req.Name, h, req.Cwd, req.Model, req.Effort)
 	} else {
 		task, err = s.mgr.CreateTaskWithOptions(req.Name, h, req.Cwd, req.Model, req.Effort)
 	}
