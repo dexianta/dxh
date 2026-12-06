@@ -1409,11 +1409,6 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 		m.mu.Unlock()
 		return 0, nil
 	}
-	if len(hist) > 0 {
-		// Clear now, under the lock, so a prompt sent right after (whose event sendPromptCore
-		// writes directly) can't be wiped by the queued re-insert below.
-		_ = m.store.ClearEvents(taskID)
-	}
 	if trPath != "" && mt.transcriptPath == "" {
 		mt.transcriptPath = trPath
 	}
@@ -1448,16 +1443,21 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 			updatedTask = &tCopy
 		}
 	}
-	m.mu.Unlock()
-
-	if len(hydratedEvents) > 0 || updatedTask != nil {
+	// Rewrite history through the ordered queue, enqueued under m.mu: writes queued earlier
+	// land first (and are replaced), and a prompt sent right after lands after the rewrite
+	// instead of being wiped by it.
+	if len(hist) > 0 || updatedTask != nil {
+		replace := len(hist) > 0
 		m.enqueuePersist(func() {
-			_ = m.store.AppendEvents(hydratedEvents)
+			if replace {
+				_ = m.store.ReplaceEvents(taskID, hydratedEvents)
+			}
 			if updatedTask != nil {
 				m.saveLatestTask(*updatedTask)
 			}
 		})
 	}
+	m.mu.Unlock()
 
 	m.notify(taskID, "event")
 	return len(hist), nil
@@ -5009,7 +5009,8 @@ func (m *Manager) pollExternalOnce() {
 						}
 					}
 				}
-				m.mu.Unlock()
+				// Queued before releasing m.mu: a prompt sent right after must land after this
+				// rewrite, or ReplaceEvents would wipe it.
 				if autoReplaced || autoTaskToSave != nil {
 					tid := tg.taskID
 					evs := autoEvents
@@ -5024,6 +5025,7 @@ func (m *Manager) pollExternalOnce() {
 						}
 					})
 				}
+				m.mu.Unlock()
 				if staleAdapter != nil {
 					go func(a adapter.Adapter) { _ = a.Close() }(staleAdapter)
 				}
@@ -5191,8 +5193,8 @@ func (m *Manager) pollExternalOnce() {
 				mt.runningSince = time.Time{}
 			}
 		}
-		m.mu.Unlock()
-
+		// Queued before releasing m.mu: a prompt sent right after must land after this
+		// rewrite, or ReplaceEvents would wipe it.
 		if extReplaced || extTaskToSave != nil {
 			tid := tg.taskID
 			evs := extEvents
@@ -5207,6 +5209,7 @@ func (m *Manager) pollExternalOnce() {
 				}
 			})
 		}
+		m.mu.Unlock()
 
 		if changedUI {
 			m.notify(tg.taskID, "event")

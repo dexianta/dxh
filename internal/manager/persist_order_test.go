@@ -1,26 +1,18 @@
 package manager
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/store"
 )
-
-// flushPersist waits until every write queued so far has run.
-func flushPersist(t *testing.T, m *Manager) {
-	t.Helper()
-	done := make(chan struct{})
-	m.enqueuePersist(func() { close(done) })
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("persist queue did not drain")
-	}
-}
 
 func persistQueueLen(m *Manager) int {
 	m.persistMu.Lock()
@@ -66,7 +58,7 @@ func TestQueuedTaskSaveDoesNotUndoRename(t *testing.T) {
 		s, ok := mgr.Snapshot(task.ID)
 		return ok && s.Task.State == core.StateIdle && len(s.Timeline) > 0
 	})
-	flushPersist(t, mgr)
+	flushPersist(mgr)
 
 	// Hold the persist worker, then let the pump queue a task save captured with the old name.
 	release := make(chan struct{})
@@ -82,7 +74,7 @@ func TestQueuedTaskSaveDoesNotUndoRename(t *testing.T) {
 		t.Fatalf("RenameTask: %v", err)
 	}
 	close(release)
-	flushPersist(t, mgr)
+	flushPersist(mgr)
 
 	got, err := st.GetTask(task.ID)
 	if err != nil {
@@ -113,7 +105,7 @@ func TestPromptPersistsAfterQueuedHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	flushPersist(t, mgr)
+	flushPersist(mgr)
 
 	release := make(chan struct{})
 	mgr.enqueuePersist(func() { <-release })
@@ -129,7 +121,7 @@ func TestPromptPersistsAfterQueuedHistory(t *testing.T) {
 		t.Fatalf("SendPrompt: %v", err)
 	}
 	close(release)
-	flushPersist(t, mgr)
+	flushPersist(mgr)
 
 	evs, err := st.ListEvents(task.ID, 50)
 	if err != nil {
@@ -146,5 +138,56 @@ func TestPromptPersistsAfterQueuedHistory(t *testing.T) {
 	}
 	if iEarlier < 0 || iPrompt < 0 || iPrompt < iEarlier {
 		t.Fatalf("prompt must be stored after earlier queued history: earlier=%d prompt=%d", iEarlier, iPrompt)
+	}
+}
+
+// Re-hydrating a session rewrites its stored history through the ordered queue, so writes
+// still queued from before (stale for the new history) can't land on top of the rewrite.
+func TestSyncHistoryRewriteIsOrderedWithQueuedWrites(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer mgr.Close()
+
+	tr := filepath.Join(t.TempDir(), "sess-o.jsonl")
+	body := `{"type":"user","timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","content":"hello"}}` + "\n" +
+		`{"type":"assistant","timestamp":"2026-12-01T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"hi there"}]}}` + "\n"
+	if err := os.WriteFile(tr, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	task, err := mgr.ImportSession(context.Background(), discover.Session{
+		Harness: core.HarnessClaude, SessionID: "sess-o", Cwd: t.TempDir(), Transcript: tr,
+	}, "")
+	if err != nil {
+		t.Fatalf("ImportSession: %v", err)
+	}
+	flushPersist(mgr)
+
+	release := make(chan struct{})
+	mgr.enqueuePersist(func() { <-release })
+	waitUntil(t, time.Second, func() bool { return persistQueueLen(mgr) == 0 })
+	stale := core.Event{TaskID: task.ID, Harness: core.HarnessClaude, Type: core.EventSystemNote, Text: "stale", Timestamp: time.Now()}
+	mgr.enqueuePersist(func() { _, _ = st.AppendEvent(stale) })
+
+	if _, err := mgr.SyncHistory(context.Background(), task.ID, true); err != nil {
+		t.Fatalf("SyncHistory: %v", err)
+	}
+	close(release)
+	flushPersist(mgr)
+
+	evs, _ := st.ListEvents(task.ID, 0)
+	for _, ev := range evs {
+		if ev.Text == "stale" {
+			t.Fatalf("a write queued before the rewrite survived it: %+v", evs)
+		}
+	}
+	if len(evs) != 2 {
+		t.Fatalf("stored events = %d, want the 2 hydrated ones", len(evs))
 	}
 }
