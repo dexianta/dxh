@@ -36,6 +36,7 @@ type timelineCacheKey struct {
 	stepsHash     uint64
 	bgCount       int
 	runningSubs   int
+	ctxPct        int
 	spinnerChar   string
 	minuteBucket  int64
 	findActive    bool
@@ -63,6 +64,9 @@ type timelineRenderCache struct {
 	prefixLines      []string
 	prefixInTurn     bool
 	prefixTurnClosed bool
+	prefixTurnNum    int
+	prefixPrevHarn   core.Harness
+	prefixCloseMeta  string
 	mdCache          map[mdCacheKey]mdCacheEntry
 }
 
@@ -176,6 +180,11 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 		effSpin = spin
 	}
 
+	ctxPct := 0
+	if snap.ContextTokens > 0 && snap.ContextWindow > 0 {
+		ctxPct = (snap.ContextTokens * 100) / snap.ContextWindow
+	}
+
 	key := timelineCacheKey{
 		taskID:       snap.Task.ID,
 		paneWidth:    paneWidth,
@@ -188,6 +197,7 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 		stepsHash:    hashStepItems(snap.Steps),
 		bgCount:      len(snap.BgTasks),
 		runningSubs:  countRunningSubagents(snap.Subagents),
+		ctxPct:       ctxPct,
 		spinnerChar:  effSpin,
 		minuteBucket: now.Unix() / 60,
 		findActive:   findActive,

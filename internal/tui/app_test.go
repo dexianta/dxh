@@ -3408,11 +3408,12 @@ func TestTimelineFullTurnBracketScope(t *testing.T) {
 			}
 		}
 	}
+	wantWidePromptW := 99 + timelineLeftGutter(180)
 	for _, ln := range renderTimelineAt(snap, 180, false, false, "✦", now) {
 		pl := stripANSI(ln)
 		if strings.Contains(pl, "let's do full turn") {
-			if got := lipgloss.Width(ln); got != 99 {
-				t.Fatalf("expected wide-viewport user prompt row capped to prose column (99), got width %d: %q", got, pl)
+			if got := lipgloss.Width(ln); got != wantWidePromptW {
+				t.Fatalf("expected wide-viewport user prompt row capped to gutter+prose (%d), got width %d: %q", wantWidePromptW, got, pl)
 			}
 		}
 	}

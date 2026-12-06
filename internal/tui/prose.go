@@ -37,6 +37,363 @@ func prefixTurnRailStr(line, railBlank, railPad string) string {
 	return railPad + line
 }
 
+// timelineLeftGutter returns the wide-screen asymmetric left margin (Google-style)
+// where calm per-turn marginalia are anchored next to the turn bracket rail.
+// Below 150 columns it returns 0 so prose keeps full width and never collides with
+// the top-right floating Sessions/Notes window.
+func timelineLeftGutter(width int) int {
+	switch {
+	case width >= 184:
+		return 16
+	case width >= 164:
+		return 14
+	case width >= 150:
+		return 12
+	default:
+		return 0
+	}
+}
+
+type gutterTag struct {
+	text  string
+	style lipgloss.Style
+}
+
+type turnMarginalia struct {
+	num      int
+	openTag  string
+	closeTag string
+	railTags []gutterTag
+	harness  core.Harness
+}
+
+func formatGutterSlot(text string, st lipgloss.Style, gutterW int) string {
+	if gutterW <= 0 {
+		return ""
+	}
+	if text == "" {
+		return strings.Repeat(" ", gutterW)
+	}
+	avail := gutterW - 1
+	trimmed := truncateDisplay(text, avail)
+	w := lipgloss.Width(trimmed)
+	pad := avail - w
+	if pad < 0 {
+		pad = 0
+	}
+	return strings.Repeat(" ", pad) + st.Render(trimmed) + " "
+}
+
+func formatGutterTurnOpen(num int, ts, now time.Time, maxW int) string {
+	numStr := fmt.Sprintf("#%d", num)
+	if ts.IsZero() {
+		return numStr
+	}
+	localTS := ts.Local()
+	localNow := now.Local()
+	var timeStr string
+	if localTS.Year() == localNow.Year() && localTS.YearDay() == localNow.YearDay() {
+		timeStr = localTS.Format("15:04")
+	} else {
+		timeStr = localTS.Format("Jan 2")
+	}
+	full := numStr + " · " + timeStr
+	if lipgloss.Width(full) <= maxW {
+		return full
+	}
+	compact := numStr + " " + timeStr
+	if lipgloss.Width(compact) <= maxW {
+		return compact
+	}
+	return timeStr
+}
+
+func formatTurnDuration(start, end time.Time) string {
+	if start.IsZero() || end.IsZero() || !end.After(start) {
+		return ""
+	}
+	d := end.Sub(start)
+	if d < time.Second || d >= 24*time.Hour {
+		return ""
+	}
+	return formatElapsed(start, end)
+}
+
+func isCommandToolName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	switch low {
+	case "run_command", "bash", "shell", "exec", "command", "command_execution", "terminal":
+		return true
+	}
+	return strings.Contains(low, "command") || strings.Contains(low, "bash") || strings.Contains(low, "shell")
+}
+
+func isSubagentToolName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	return low == "invoke_subagent" || low == "agent" || low == "task" || strings.Contains(low, "subagent")
+}
+
+func classifyCommandKind(info string) (isTest, isBuild, isCommit, isPush bool) {
+	low := strings.ToLower(info)
+	if strings.Contains(low, "go test") || strings.Contains(low, "pytest") ||
+		strings.Contains(low, "npm test") || strings.Contains(low, "pnpm test") ||
+		strings.Contains(low, "yarn test") || strings.Contains(low, "bun test") ||
+		strings.Contains(low, "cargo test") || strings.Contains(low, "vitest") ||
+		strings.Contains(low, "jest") || strings.Contains(low, "rspec") ||
+		strings.Contains(low, "ctest") || strings.Contains(low, "mvn test") {
+		isTest = true
+	}
+	if strings.Contains(low, "go build") || strings.Contains(low, "cargo build") ||
+		strings.Contains(low, "npm run build") || strings.Contains(low, "pnpm build") ||
+		strings.Contains(low, "tsc ") || strings.HasSuffix(strings.TrimSpace(low), "tsc") {
+		isBuild = true
+	}
+	if strings.Contains(low, "git commit") {
+		isCommit = true
+	}
+	if strings.Contains(low, "git push") {
+		isPush = true
+	}
+	return
+}
+
+func formatEditedGutterTag(files []string, fallbackCount, maxW int) string {
+	if len(files) == 0 {
+		if fallbackCount <= 1 {
+			return "✎ 1 edit"
+		}
+		return fmt.Sprintf("✎ %d edits", fallbackCount)
+	}
+	first := files[0]
+	if len(files) == 1 {
+		prefix := "✎ "
+		return prefix + truncateDisplay(first, max(4, maxW-lipgloss.Width(prefix)))
+	}
+	suffix := fmt.Sprintf(" +%d", len(files)-1)
+	prefix := "✎ "
+	availName := maxW - lipgloss.Width(prefix) - lipgloss.Width(suffix)
+	if availName < 4 {
+		return fmt.Sprintf("✎ %d files", len(files))
+	}
+	return prefix + truncateDisplay(first, availName) + suffix
+}
+
+func formatAttachmentGutterTag(userText string) string {
+	imgCount := strings.Count(userText, "[Image #")
+	if imgCount == 1 {
+		return "📎 1 img"
+	}
+	if imgCount > 1 {
+		return fmt.Sprintf("📎 %d imgs", imgCount)
+	}
+	if strings.Contains(userText, "▸ 📎") {
+		return "📎 file"
+	}
+	return ""
+}
+
+func computeTurnMarginalia(snap manager.TaskSnapshot, now time.Time, gutterW int) map[int]turnMarginalia {
+	items := snap.Timeline
+	if gutterW <= 0 || len(items) == 0 {
+		return nil
+	}
+	var starts []int
+	for i := range items {
+		if items[i].Kind == "user" && discover.CleanUserPrompt(items[i].Text) != "" {
+			starts = append(starts, i)
+		}
+	}
+	if len(starts) == 0 {
+		return nil
+	}
+	out := make(map[int]turnMarginalia, len(starts))
+	maxLabelW := gutterW - 1
+	var prevHarness core.Harness
+
+	ctxPct := 0
+	if snap.ContextTokens > 0 && snap.ContextWindow > 0 {
+		ctxPct = (snap.ContextTokens * 100) / snap.ContextWindow
+		if ctxPct > 100 {
+			ctxPct = 100
+		}
+	}
+
+	for ti, sIdx := range starts {
+		eIdx := len(items)
+		if ti+1 < len(starts) {
+			eIdx = starts[ti+1]
+		}
+		isFinalTurn := ti == len(starts)-1
+		startTS := items[sIdx].Timestamp
+		endTS := startTS
+		var (
+			turnHarness  core.Harness
+			editFiles    []string
+			seenEdit     = make(map[string]bool)
+			editCount    int
+			readCount    int
+			cmdCount     int
+			subCount     int
+			otherTools   int
+			errCount     int
+			hasTest      bool
+			testFailed   bool
+			testDone     bool
+			hasBuild     bool
+			buildFailed  bool
+			buildDone    bool
+			hasCommit    bool
+			hasPush      bool
+		)
+		for k := sIdx + 1; k < eIdx; k++ {
+			it := &items[k]
+			if !it.Timestamp.IsZero() && (endTS.IsZero() || it.Timestamp.After(endTS)) {
+				endTS = it.Timestamp
+			}
+			if it.Kind == "error" {
+				errCount++
+			}
+			if it.Kind == "assistant" && it.Harness != "" && turnHarness == "" {
+				turnHarness = it.Harness
+			}
+			if it.Kind == "tool" && it.Tool != nil {
+				if it.Tool.Status == core.ToolFailed {
+					errCount++
+				}
+				switch classifyToolBucket(it.Tool.Name) {
+				case bucketEdit:
+					editCount++
+					if base := extractFileLabel(it.Tool.Info); base != "" && !seenEdit[base] {
+						seenEdit[base] = true
+						editFiles = append(editFiles, base)
+					}
+				case bucketExplore:
+					readCount++
+				default:
+					if isSubagentToolName(it.Tool.Name) {
+						subCount++
+					} else if isCommandToolName(it.Tool.Name) {
+						cmdCount++
+						isT, isB, isC, isP := classifyCommandKind(it.Tool.Info)
+						if isT {
+							hasTest = true
+							if it.Tool.Status == core.ToolFailed {
+								testFailed = true
+							} else if it.Tool.Status == core.ToolCompleted {
+								testDone = true
+							}
+						}
+						if isB {
+							hasBuild = true
+							if it.Tool.Status == core.ToolFailed {
+								buildFailed = true
+							} else if it.Tool.Status == core.ToolCompleted {
+								buildDone = true
+							}
+						}
+						if isC && it.Tool.Status != core.ToolFailed {
+							hasCommit = true
+						}
+						if isP && it.Tool.Status != core.ToolFailed {
+							hasPush = true
+						}
+					} else {
+						otherTools++
+					}
+				}
+			}
+		}
+
+		var tags []gutterTag
+		if turnHarness != "" && prevHarness != "" && turnHarness != prevHarness {
+			tags = append(tags, gutterTag{text: "↳ " + string(turnHarness), style: harnessStyle(turnHarness)})
+		}
+		if att := formatAttachmentGutterTag(items[sIdx].Text); att != "" {
+			tags = append(tags, gutterTag{text: att, style: styleMuted})
+		}
+		// High-signal outcomes first: errors / test / build / git.
+		shownFailBadge := false
+		if hasTest && (testFailed || testDone) {
+			if testFailed {
+				tags = append(tags, gutterTag{text: "✗ tests", style: styleToolErr})
+				shownFailBadge = true
+			} else {
+				tags = append(tags, gutterTag{text: "✓ tests", style: styleToolOK})
+			}
+		} else if hasBuild && (buildFailed || buildDone) {
+			if buildFailed {
+				tags = append(tags, gutterTag{text: "✗ build", style: styleToolErr})
+				shownFailBadge = true
+			} else {
+				tags = append(tags, gutterTag{text: "✓ build", style: styleToolOK})
+			}
+		}
+		if errCount > 0 && (!shownFailBadge || errCount > 1) {
+			noun := "err"
+			if errCount > 1 {
+				noun = "errs"
+			}
+			tags = append(tags, gutterTag{text: fmt.Sprintf("✗ %d %s", errCount, noun), style: styleToolErr})
+		}
+		if hasPush {
+			tags = append(tags, gutterTag{text: "↑ pushed", style: styleUserLabel})
+		} else if hasCommit {
+			tags = append(tags, gutterTag{text: "⎇ commit", style: styleMuted})
+		}
+		if subCount > 0 {
+			noun := "agent"
+			if subCount > 1 {
+				noun = "agents"
+			}
+			tags = append(tags, gutterTag{text: fmt.Sprintf("◈ %d %s", subCount, noun), style: styleRunBadge})
+		}
+		if editCount > 0 {
+			tags = append(tags, gutterTag{text: formatEditedGutterTag(editFiles, editCount, maxLabelW), style: styleToolOK})
+		}
+		if readCount > 0 && len(tags) < 4 {
+			tags = append(tags, gutterTag{text: fmt.Sprintf("%d read", readCount), style: styleDim})
+		}
+		if cmdCount > 0 && !hasTest && !hasBuild && !hasCommit && !hasPush && len(tags) < 4 {
+			noun := "cmds"
+			if cmdCount == 1 {
+				noun = "cmd"
+			}
+			tags = append(tags, gutterTag{text: fmt.Sprintf("%d %s", cmdCount, noun), style: styleDim})
+		}
+		if len(tags) == 0 && otherTools > 0 {
+			noun := "tools"
+			if otherTools == 1 {
+				noun = "tool"
+			}
+			tags = append(tags, gutterTag{text: fmt.Sprintf("%d %s", otherTools, noun), style: styleDim})
+		}
+		if isFinalTurn && ctxPct > 0 && len(tags) < 4 {
+			ctxSt := styleDim
+			if ctxPct >= 90 {
+				ctxSt = styleToolErr
+			} else if ctxPct >= 70 {
+				ctxSt = styleWarnBadge
+			}
+			tags = append(tags, gutterTag{text: fmt.Sprintf("%d%% ctx", ctxPct), style: ctxSt})
+		}
+		if len(tags) > 4 {
+			tags = tags[:4]
+		}
+
+		out[sIdx] = turnMarginalia{
+			num:      ti + 1,
+			openTag:  formatGutterTurnOpen(ti+1, startTS, now, maxLabelW),
+			closeTag: formatTurnDuration(startTS, endTS),
+			railTags: tags,
+			harness:  turnHarness,
+		}
+		if turnHarness != "" {
+			prevHarness = turnHarness
+		}
+	}
+	return out
+}
+
 func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD func(body string, width int, cacheable bool) []string) []string {
 	return renderTimelineAtWithPrefixCache(snap, width, showFullThinking, expandTools, spinnerChar, now, renderMD, nil)
 }
@@ -45,8 +402,13 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 	if width < 20 {
 		width = 20
 	}
-	// Reserve 4 columns for the left turn-scope bracket (" │  ") + 2 columns right breathing room.
-	proseWidth := width - 6
+	gutterW := timelineLeftGutter(width)
+	gutterBlank := ""
+	if gutterW > 0 {
+		gutterBlank = strings.Repeat(" ", gutterW)
+	}
+	// Reserve gutter + 4 columns for the left turn-scope bracket (" │  ") + 2 columns right breathing room.
+	proseWidth := width - gutterW - 6
 	if proseWidth > 94 {
 		proseWidth = 94
 	}
@@ -60,11 +422,11 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 
 	if !turnStreaming && len(items) == 0 && len(snap.Steps) == 0 {
 		lines = append(lines, "")
-		lines = append(lines, "  "+styleBold.Render(truncateDisplay(snap.Task.Name, max(12, proseWidth-12)))+" "+harnessStyle(snap.Task.ActiveHarness).Render("· "+string(snap.Task.ActiveHarness)))
-		lines = append(lines, "  "+styleDim.Render(truncateLeft(shortenPath(snap.Task.Cwd), proseWidth)))
+		lines = append(lines, gutterBlank+"  "+styleBold.Render(truncateDisplay(snap.Task.Name, max(12, proseWidth-12)))+" "+harnessStyle(snap.Task.ActiveHarness).Render("· "+string(snap.Task.ActiveHarness)))
+		lines = append(lines, gutterBlank+"  "+styleDim.Render(truncateLeft(shortenPath(snap.Task.Cwd), proseWidth)))
 		lines = append(lines, "")
 		for _, ln := range wrapPlain("Ready for your prompt. Type / for commands, @session to relay, → for sessions, or ← for catalog.", proseWidth) {
-			lines = append(lines, "  "+styleMuted.Render(ln))
+			lines = append(lines, gutterBlank+"  "+styleMuted.Render(ln))
 		}
 		return lines
 	}
@@ -83,6 +445,8 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 		}
 	}
 
+	turnMeta := computeTurnMarginalia(snap, now, gutterW)
+
 	divRailBlank := " " + styleDivider.Render("│")
 	divRailPad := divRailBlank + "  "
 	divCornerTop := " " + styleDivider.Render("╭─")
@@ -100,6 +464,8 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 	railPad := divRailPad
 	cornerTop := divCornerTop
 	cornerBot := divCornerBot
+	curTurnCloseMeta := ""
+	var pendingRailMeta []gutterTag
 
 	setTurnRail := func(accent bool) {
 		if accent {
@@ -120,9 +486,19 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 	appendScoped := func(rawLines ...string) {
 		for _, ln := range rawLines {
 			if inTurn {
-				lines = append(lines, prefixTurnRailStr(ln, railBlank, railPad))
+				prefix := gutterBlank
+				if gutterW > 0 && ln != "" && len(pendingRailMeta) > 0 {
+					tag := pendingRailMeta[0]
+					pendingRailMeta = pendingRailMeta[1:]
+					prefix = formatGutterSlot(tag.text, tag.style, gutterW)
+				}
+				lines = append(lines, prefix+prefixTurnRailStr(ln, railBlank, railPad))
 			} else {
-				lines = append(lines, ln)
+				if ln == "" {
+					lines = append(lines, "")
+				} else {
+					lines = append(lines, gutterBlank+ln)
+				}
 			}
 		}
 	}
@@ -148,6 +524,7 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 			copy(lines, cache.prefixLines)
 			inTurn = cache.prefixInTurn
 			turnClosed = cache.prefixTurnClosed
+			curTurnCloseMeta = cache.prefixCloseMeta
 			setTurnRail(false)
 			startIdx = lastUserIdx
 		}
@@ -163,6 +540,7 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 			cache.prefixLines = snapPrefix
 			cache.prefixInTurn = inTurn
 			cache.prefixTurnClosed = turnClosed
+			cache.prefixCloseMeta = curTurnCloseMeta
 		}
 		item := items[idx]
 		isLast := idx == lastIdx
@@ -174,13 +552,24 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 				continue
 			}
 			if inTurn && !turnClosed {
-				lines = append(lines, cornerBot)
+				lines = append(lines, formatGutterSlot(curTurnCloseMeta, styleDim, gutterW)+cornerBot)
 			}
 			lines = append(lines, "")
 			inTurn = true
 			turnClosed = false
 			setTurnRail(isChecklistActive && idx == lastUserIdx)
-			userHeader := appendHeaderTimestamp(cornerTop+" "+styleUserLabel.Render("You"), item.Timestamp, now, proseWidth+4)
+			meta := turnMeta[idx]
+			curTurnCloseMeta = meta.closeTag
+			pendingRailMeta = nil
+			if gutterW > 0 && len(meta.railTags) > 0 {
+				pendingRailMeta = append(pendingRailMeta, meta.railTags...)
+			}
+			var userHeader string
+			if gutterW > 0 {
+				userHeader = formatGutterSlot(meta.openTag, styleDim, gutterW) + cornerTop + " " + styleUserLabel.Render("You")
+			} else {
+				userHeader = appendHeaderTimestamp(cornerTop+" "+styleUserLabel.Render("You"), item.Timestamp, now, proseWidth+4)
+			}
 			lines = append(lines, userHeader)
 			wrapped := wrapPlain(userText, proseWidth)
 			for _, ln := range wrapped {
@@ -190,9 +579,9 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 				}
 				cell := " " + ln + strings.Repeat(" ", pad) + " "
 				if strings.HasPrefix(ln, "▸ 📎") || strings.HasPrefix(ln, "[Image #") {
-					lines = append(lines, railBlank+" "+styleUserPromptMutedBg.Render(cell))
+					lines = append(lines, gutterBlank+railBlank+" "+styleUserPromptMutedBg.Render(cell))
 				} else {
-					lines = append(lines, railBlank+" "+styleUserPromptBg.Render(cell))
+					lines = append(lines, gutterBlank+railBlank+" "+styleUserPromptBg.Render(cell))
 				}
 			}
 
@@ -293,22 +682,26 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 			label = "Working…"
 		}
 		workBody := styleRunBadge.Render(spinnerChar) + " " + styleThinking.Render(label)
-		if elapsed != "" && lipgloss.Width(workBody)+1+lipgloss.Width(elapsed) <= proseWidth {
+		if gutterW == 0 && elapsed != "" && lipgloss.Width(workBody)+1+lipgloss.Width(elapsed) <= proseWidth {
 			workBody += " " + styleRunBadge.Render(elapsed)
 		}
 		if room := proseWidth - lipgloss.Width(workBody) - 3; room >= 8 && snap.LatestThought != "" {
 			workBody += styleThinking.Render(" · " + truncateDisplay(strings.Join(strings.Fields(snap.LatestThought), " "), room))
 		}
 		if inTurn {
-			lines = append(lines, " "+turnRailStyle.Render("╰·")+" "+workBody)
+			liveGutter := gutterBlank
+			if gutterW > 0 && elapsed != "" {
+				liveGutter = formatGutterSlot(elapsed, styleRunBadge, gutterW)
+			}
+			lines = append(lines, liveGutter+" "+turnRailStyle.Render("╰·")+" "+workBody)
 			turnClosed = true
 		} else {
-			lines = append(lines, "  "+workBody)
+			lines = append(lines, gutterBlank+"  "+workBody)
 		}
 	}
 
 	if inTurn && !turnClosed && !isChecklistActive {
-		lines = append(lines, " "+turnRailStyle.Render("╰─"))
+		lines = append(lines, formatGutterSlot(curTurnCloseMeta, styleDim, gutterW)+" "+turnRailStyle.Render("╰─"))
 	}
 
 	if !turnStreaming {

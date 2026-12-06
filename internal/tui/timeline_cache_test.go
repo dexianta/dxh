@@ -97,16 +97,87 @@ func TestTimelineCacheHitsOnScrollAndInvalidatesOnChange(t *testing.T) {
 		t.Fatalf("expected idle session with bg task to hit full timeline cache across spinner frames")
 	}
 
-	// 5. Running session prefix cache produces byte-for-byte identical output to uncached renderTimelineAt.
+	// 5. Running session prefix cache produces byte-for-byte identical output to uncached renderTimelineAt (both narrow and wide gutter).
 	runSnap := snap
 	runSnap.Task.State = core.StateRunning
 	runSnap.RunningSince = now.Add(-12 * time.Second)
-	cachedRun1 := m.renderTimelineCached(runSnap, 120, "·", now)
-	cachedRun2 := m.renderTimelineCached(runSnap, 120, "✦", now)
-	uncachedRun2 := renderTimelineAt(runSnap, 120, false, false, "✦", now)
-	if len(cachedRun1) == 0 || strings.Join(cachedRun2, "\n") != strings.Join(uncachedRun2, "\n") {
-		t.Fatalf("expected prefix-cached running timeline to match uncached output identically")
+	for _, w := range []int{120, 180} {
+		cachedRun1 := m.renderTimelineCached(runSnap, w, "·", now)
+		cachedRun2 := m.renderTimelineCached(runSnap, w, "✦", now)
+		uncachedRun2 := renderTimelineAt(runSnap, w, false, false, "✦", now)
+		if len(cachedRun1) == 0 || strings.Join(cachedRun2, "\n") != strings.Join(uncachedRun2, "\n") {
+			t.Fatalf("expected prefix-cached running timeline at width %d to match uncached output identically", w)
+		}
 	}
+}
+
+func TestTimelineWideGutterMarginalia(t *testing.T) {
+	now := time.Date(2026, 12, 6, 11, 5, 0, 0, time.Local)
+	snap := manager.TaskSnapshot{
+		Task: core.Task{
+			ID:            "t-wide",
+			Name:          "gutter-demo",
+			Cwd:           "/Users/dexian/code/dxh",
+			ActiveHarness: core.HarnessAgy,
+			State:         core.StateRunning,
+		},
+		RunningSince:  now.Add(-12 * time.Second),
+		ContextTokens: 96000,
+		ContextWindow: 200000,
+		Timeline: []manager.TimelineItem{
+			{Kind: "user", Text: "Add Google-style left gutter marginalia [Image #1]", Timestamp: now.Add(-3 * time.Minute)},
+			{Kind: "tool", Tool: &manager.ToolEntry{ID: "r1", Name: "read_file", Info: "internal/tui/prose.go", Status: core.ToolCompleted}, Timestamp: now.Add(-175 * time.Second)},
+			{Kind: "tool", Tool: &manager.ToolEntry{ID: "e1", Name: "edit_file", Info: "internal/tui/prose.go", Status: core.ToolCompleted}, Timestamp: now.Add(-170 * time.Second)},
+			{Kind: "tool", Tool: &manager.ToolEntry{ID: "e2", Name: "edit_file", Info: "internal/tui/timeline_cache.go", Status: core.ToolCompleted}, Timestamp: now.Add(-168 * time.Second)},
+			{Kind: "tool", Tool: &manager.ToolEntry{ID: "c1", Name: "run_command", Info: "go test ./internal/tui", Status: core.ToolCompleted}, Timestamp: now.Add(-165 * time.Second)},
+			{Kind: "assistant", Harness: core.HarnessAgy, Text: "Done — added per-turn marginalia in the left gutter.", Timestamp: now.Add(-162 * time.Second)},
+			{Kind: "user", Text: "Review with claude and push", Timestamp: now.Add(-90 * time.Second)},
+			{Kind: "tool", Tool: &manager.ToolEntry{ID: "c2", Name: "run_command", Info: "git commit -m 'gutter' && git push origin main", Status: core.ToolCompleted}, Timestamp: now.Add(-85 * time.Second)},
+			{Kind: "assistant", Harness: core.HarnessClaude, Text: "Looks clean and pushed.", Timestamp: now.Add(-82 * time.Second)},
+			{Kind: "user", Text: "Check failing test", Timestamp: now.Add(-12 * time.Second)},
+			{Kind: "tool", Tool: &manager.ToolEntry{ID: "c3", Name: "run_command", Info: "go test ./internal/remote", Status: core.ToolFailed}, Timestamp: now.Add(-6 * time.Second)},
+			{Kind: "assistant", Harness: core.HarnessAgy, Text: "Investigating the failure…", Timestamp: now.Add(-2 * time.Second)},
+		},
+	}
+
+	// Narrow/medium width (<150): gutter stays 0.
+	if got := timelineLeftGutter(120); got != 0 {
+		t.Fatalf("expected 0 gutter at width 120, got %d", got)
+	}
+	narrow := stripANSI(strings.Join(renderTimelineAt(snap, 120, false, false, "✦", now), "\n"))
+	if strings.Contains(narrow, "#1 ·") {
+		t.Fatalf("did not expect left gutter marginalia at width 120:\n%s", narrow)
+	}
+
+	// Wide screen (180): 14-col gutter with #N · HH:MM, edited filenames, tests/push/error badges, harness switch, ctx %, duration & live elapsed.
+	wideLines := renderTimelineAt(snap, 180, false, false, "✦", now)
+	widePlain := stripANSI(strings.Join(wideLines, "\n"))
+	for _, want := range []string{
+		"#1 · 11:02",
+		"📎 1 img",
+		"✓ tests",
+		"✎ prose.go +1",
+		"18s  ╰─",
+		"#2 · 11:03",
+		"↳ claude",
+		"↑ pushed",
+		"8s  ╰─",
+		"#3 · 11:04",
+		"✗ tests",
+		"48% ctx",
+		"12s  ╰· ✦ agy is working…",
+	} {
+		if !strings.Contains(widePlain, want) {
+			t.Fatalf("expected %q in wide timeline:\n%s", want, widePlain)
+		}
+	}
+	// Ensure no line overflows the prose+gutter budget or touches the right floating panel (floatX = 180-36-1 = 143).
+	for i, ln := range wideLines {
+		if w := len([]rune(stripANSI(ln))); w > 140 {
+			t.Fatalf("wide line %d width %d collides with right floating panel (143): %q", i, w, stripANSI(ln))
+		}
+	}
+	t.Logf("\n=== WIDE GUTTER PREVIEW (180 cols) ===\n%s\n", widePlain)
 }
 
 func TestSGRMouseFragmentFilter(t *testing.T) {
