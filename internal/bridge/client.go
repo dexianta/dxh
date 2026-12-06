@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/dexianta/dxh/internal/core"
@@ -83,6 +84,7 @@ type SpawnResponse struct {
 // Client talks to a running dxh instance over its local Unix bridge socket.
 type Client struct {
 	sockPath string
+	token    string
 	http     *http.Client
 }
 
@@ -93,6 +95,7 @@ func NewClient(sockPath string) *Client {
 	}
 	return &Client{
 		sockPath: sockPath,
+		token:    strings.TrimSpace(os.Getenv(TokenEnv)),
 		http: &http.Client{
 			Transport: &http.Transport{
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -106,6 +109,13 @@ func NewClient(sockPath string) *Client {
 // NewClientWithHTTP constructs a Client with a custom http.Client (used by tests).
 func NewClientWithHTTP(hc *http.Client) *Client {
 	return &Client{http: hc}
+}
+
+// WithToken returns a copy of c that identifies itself with a session's DXH_TASK_TOKEN.
+func (c *Client) WithToken(token string) *Client {
+	cp := *c
+	cp.token = strings.TrimSpace(token)
+	return &cp
 }
 
 func (c *Client) postJSON(ctx context.Context, path string, payload any, out any) error {
@@ -125,6 +135,9 @@ func (c *Client) postJSON(ctx context.Context, path string, payload any, out any
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.token != "" {
+		req.Header.Set(TokenHeader, c.token)
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {

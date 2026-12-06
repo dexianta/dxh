@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
@@ -172,25 +173,23 @@ func runTUI() error {
 	if err != nil {
 		return err
 	}
+	releaseLock, sole := acquireTUILock(dbPath)
 	st, err := store.Open(dbPath)
 	if err != nil {
+		releaseLock()
 		return err
 	}
 
 	mgr, err := manager.New(st, manager.DefaultStatusPath())
 	if err != nil {
 		_ = st.Close()
+		releaseLock()
 		return err
 	}
 
 	// Start the local cross-harness bridge socket (~/.dxh/bridge.sock) used by
 	// both `dxh sessions/read/send/spawn` CLI commands and `dxh mcp`.
-	var srv *bridge.Server
-	sockPath := bridge.DefaultSocketPath()
-	if s, err := bridge.Start(mgr, sockPath); err == nil {
-		mgr.SetBridgeSocketPath(sockPath)
-		srv = s
-	}
+	srv, bridgeNotice := startBridge(mgr, bridge.DefaultSocketPath())
 
 	var model *tui.Model
 	cleaned := false
@@ -208,10 +207,17 @@ func runTUI() error {
 		}
 		mgr.Close()
 		_ = st.Close()
+		releaseLock()
 	}
 	defer cleanup()
 
 	model = tui.NewModel(mgr)
+	if !sole {
+		bridgeNotice = strings.TrimSpace("Another dxh TUI is already running on " + shortHomeDir(dbPath) + "; sessions are not shared between the two. " + bridgeNotice)
+	}
+	if bridgeNotice != "" {
+		model.SetStartupNotice(bridgeNotice)
+	}
 	model.SetUpdateRunner(runTUIUpdate)
 	if exePath, err := defaultExecutablePath(); err == nil {
 		// Flag "→ vX · /reload" in the header when the binary is replaced while we run.
@@ -232,6 +238,27 @@ func runTUI() error {
 		}
 	}
 	return nil
+}
+
+// startBridge starts the bridge on sockPath. When another live dxh already owns that
+// path (a second TUI, or dxh run inside a dxh session, which inherits DXH_BRIDGE_SOCK),
+// it never steals it: it falls back to a per-process socket so this instance's own
+// sessions can still use the bridge, and returns a notice for the TUI.
+func startBridge(mgr *manager.Manager, sockPath string) (*bridge.Server, string) {
+	s, err := bridge.Start(mgr, sockPath)
+	if err == nil {
+		mgr.SetBridgeSocketPath(s.SocketPath())
+		return s, ""
+	}
+	if errors.Is(err, bridge.ErrBridgeInUse) {
+		private := bridge.PrivateSocketPath(sockPath, os.Getpid())
+		if ps, perr := bridge.Start(mgr, private); perr == nil {
+			mgr.SetBridgeSocketPath(ps.SocketPath())
+			return ps, "Another dxh owns " + shortHomeDir(sockPath) + "; this instance's bridge is " + shortHomeDir(private)
+		}
+		return nil, "Another dxh owns " + shortHomeDir(sockPath) + "; cross-session bridge disabled here"
+	}
+	return nil, "Cross-session bridge disabled: " + err.Error()
 }
 
 func runStatus() {

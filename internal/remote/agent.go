@@ -11,9 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -29,7 +31,12 @@ type AgentConfig struct {
 	ServerURL string
 	// HostToken is the optional bearer token for authenticating against a hosted `dxh server`.
 	HostToken string
-	// LocalListenAddr is used only when ServerURL is empty (defaults to ":0").
+	// AllowInsecure permits a plain http:// / ws:// relay on a non-loopback host (see
+	// CheckRelayURL). Without it StartAgent refuses such relays.
+	AllowInsecure bool
+	// LocalListenAddr is used only when ServerURL is empty. By default the local relay binds
+	// only to loopback plus the detected reachable address (Tailscale preferred, else LAN), never
+	// to all interfaces; set this to override (e.g. "0.0.0.0:8787").
 	LocalListenAddr string
 	// DefaultTaskID is the task initially displayed when a phone connects.
 	DefaultTaskID string
@@ -64,6 +71,8 @@ type AgentStatus struct {
 	ShareURL    string
 	ClientCount int
 	LastError   string
+	// Warning is a standing security note (e.g. local mode serving plain HTTP on a LAN).
+	Warning string
 }
 
 // Agent bridges a local manager.Manager to a remote relay Server over an outbound WebSocket.
@@ -90,6 +99,7 @@ type Agent struct {
 
 	localServer *Server
 	localHTTP   *http.Server
+	localAddrs  []string // addresses the local-mode relay listens on
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -118,6 +128,9 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		}
 		tunnelID = ""
 	}
+	if tunnelID != "" && !ValidTunnelID(tunnelID) {
+		tunnelID = "" // relays reject malformed IDs; let the relay assign a fresh one
+	}
 	hostName, _ := os.Hostname()
 	if hostName == "" {
 		hostName = "dxh-host"
@@ -139,43 +152,38 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 
 	serverURL := strings.TrimSpace(cfg.ServerURL)
 	if serverURL == "" {
-		listenAddr := strings.TrimSpace(cfg.LocalListenAddr)
-		var ln net.Listener
-		var err error
-		if listenAddr == "" && cfg.Identity.LocalPort > 0 {
-			// Reuse the last port so the phone's saved local link still points here.
-			ln, err = net.Listen("tcp", fmt.Sprintf(":%d", cfg.Identity.LocalPort))
-		}
-		if ln == nil {
-			if listenAddr == "" {
-				listenAddr = ":0"
-			}
-			ln, err = net.Listen("tcp", listenAddr)
-		}
+		lns, pubHost, selfHost, warning, err := listenLocalRelay(strings.TrimSpace(cfg.LocalListenAddr), cfg.Identity.LocalPort)
 		if err != nil {
 			cancel()
 			return nil, fmt.Errorf("listen local remote server: %w", err)
 		}
-		port := ln.Addr().(*net.TCPAddr).Port
+		port := lns[0].Addr().(*net.TCPAddr).Port
 		a.localPort = port
-		pubHost := detectReachableHost()
-		publicURL := fmt.Sprintf("http://%s:%d", pubHost, port)
+		publicURL := "http://" + net.JoinHostPort(pubHost, strconv.Itoa(port))
 		srv := NewServer(ServerConfig{PublicURL: publicURL})
-		httpSrv := &http.Server{Handler: srv.Handler()}
+		httpSrv := NewHTTPServer(srv.Handler())
 		a.localServer = srv
 		a.localHTTP = httpSrv
-		a.cfg.ServerURL = fmt.Sprintf("http://127.0.0.1:%d", port)
+		a.cfg.ServerURL = "http://" + net.JoinHostPort(selfHost, strconv.Itoa(port))
 		a.status = AgentStatus{
 			Active:    true,
 			LocalMode: true,
 			ServerURL: publicURL,
+			Warning:   warning,
 		}
-		a.wg.Add(1)
-		go func() {
-			defer a.wg.Done()
-			_ = httpSrv.Serve(ln)
-		}()
+		for _, ln := range lns {
+			a.localAddrs = append(a.localAddrs, ln.Addr().String())
+			a.wg.Add(1)
+			go func(ln net.Listener) {
+				defer a.wg.Done()
+				_ = httpSrv.Serve(ln)
+			}(ln)
+		}
 	} else {
+		if err := CheckRelayURL(serverURL, cfg.AllowInsecure); err != nil {
+			cancel()
+			return nil, err
+		}
 		a.cfg.ServerURL = normalizeServerURL(serverURL)
 		a.status = AgentStatus{
 			Active:    true,
@@ -366,8 +374,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	opts := &websocket.DialOptions{}
-	if tok := strings.TrimSpace(a.cfg.HostToken); tok != "" {
+	opts := &websocket.DialOptions{HTTPClient: &http.Client{CheckRedirect: relayRedirectGuard(a.cfg.AllowInsecure)}}
+	// Never put the host token on a cleartext link to another machine unless opted in.
+	if tok := strings.TrimSpace(a.cfg.HostToken); tok != "" && CheckRelayURL(a.cfg.ServerURL, a.cfg.AllowInsecure) == nil {
 		opts.HTTPHeader = http.Header{
 			"Authorization": []string{"Bearer " + tok},
 		}
@@ -382,7 +391,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 		}
 		return false, err
 	}
-	conn.SetReadLimit(MaxWSMessageBytes)
+	conn.SetReadLimit(MaxHostFrameBytes)
 	defer conn.CloseNow()
 
 	connCtx, connCancel := context.WithCancel(a.ctx)
@@ -1006,15 +1015,80 @@ func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) {
 	if ch == nil {
 		return
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return
+	raw, ok := fitClientPayload(payload, maxHostSendBytes-hostEnvelopeSlack)
+	if !ok {
+		return // still too large even after trimming; skipping beats a relay disconnect loop
 	}
 	trySendJSON(ch, HostEnvelope{
 		Type:     "relay",
 		ClientID: clientID,
 		Payload:  raw,
 	})
+}
+
+// Per-field caps for state sent to phones. A single huge prompt / tool output must never make
+// a frame exceed what the relay accepts (that kills the host link and, because every reconnect
+// resends the same state, loops forever).
+const (
+	// Generous: fitClientPayload is the hard bound; this just keeps one item from eating it.
+	maxTimelineTextBytes = 256 << 10
+	maxToolInfoBytes     = 4 << 10
+	maxQueuedPromptBytes = 8 << 10
+	maxInputDetailBytes  = 64 << 10
+	hostEnvelopeSlack    = 4 << 10 // room for the HostEnvelope wrapping a client payload
+	truncatedMarker      = "\n…(truncated)"
+)
+
+// capText shortens s to at most maxBytes (on a UTF-8 boundary) plus a truncation marker.
+func capText(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + truncatedMarker
+}
+
+// fitClientPayload marshals payload, dropping the oldest timeline items (replaced by a note)
+// and then the session/parked lists until it fits in budget bytes. It never mutates payload.
+func fitClientPayload(payload ClientEnvelope, budget int) ([]byte, bool) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, false
+	}
+	if len(raw) <= budget {
+		return raw, true
+	}
+	if payload.Task != nil && len(payload.Task.Timeline) > 0 {
+		orig := payload.Task.Timeline
+		tv := *payload.Task
+		payload.Task = &tv
+		for omitted := 0; len(raw) > budget && omitted < len(orig); {
+			omitted += max(1, (len(orig)-omitted)/2)
+			omitted = min(omitted, len(orig))
+			kept := orig[omitted:]
+			note := TimelineItemView{
+				Kind: "system",
+				Text: fmt.Sprintf("… %d earlier timeline item(s) omitted — too large to sync to the phone", omitted),
+			}
+			if len(kept) > 0 {
+				note.Timestamp = kept[0].Timestamp
+			}
+			tv.Timeline = append([]TimelineItemView{note}, kept...)
+			if raw, err = json.Marshal(payload); err != nil {
+				return nil, false
+			}
+		}
+	}
+	if len(raw) > budget && (payload.Sessions != nil || payload.Parked != nil) {
+		payload.Sessions, payload.Parked = nil, nil
+		if raw, err = json.Marshal(payload); err != nil {
+			return nil, false
+		}
+	}
+	return raw, len(raw) <= budget
 }
 
 func (a *Agent) refreshDiscovered() {
@@ -1274,15 +1348,15 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		if it.Tool != nil {
 			tv = &ToolView{
 				ID:     it.Tool.ID,
-				Name:   it.Tool.Name,
-				Info:   it.Tool.Info,
+				Name:   capText(it.Tool.Name, maxToolInfoBytes),
+				Info:   capText(it.Tool.Info, maxToolInfoBytes),
 				Status: it.Tool.Status,
 			}
 		}
 		items = append(items, TimelineItemView{
 			Kind:      it.Kind,
 			Harness:   it.Harness,
-			Text:      txt,
+			Text:      capText(txt, maxTimelineTextBytes),
 			Tool:      tv,
 			Timestamp: it.Timestamp,
 		})
@@ -1296,6 +1370,13 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 	if s.LastMessageAt.After(upd) {
 		upd = s.LastMessageAt
 	}
+	var queued []string
+	if len(s.QueuedPrompts) > 0 {
+		queued = make([]string, len(s.QueuedPrompts))
+		for i, q := range s.QueuedPrompts {
+			queued[i] = capText(q, maxQueuedPromptBytes)
+		}
+	}
 	return TaskView{
 		ID:               s.Task.ID,
 		Name:             s.Task.Name,
@@ -1308,20 +1389,32 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		Effort:           s.Task.Effort,
 		AttentionNote:    s.Task.AttentionNote,
 		LastActivity:     s.LastActivity,
-		LatestThought:    s.LatestThought,
+		LatestThought:    capText(s.LatestThought, maxTimelineTextBytes),
 		Live:             s.Live,
 		RunningSince:     runSince,
 		UpdatedAt:        upd,
-		PendingInput:     s.PendingInput,
+		PendingInput:     capInputRequest(s.PendingInput),
 		Steps:            s.Steps,
 		Subagents:        s.Subagents,
 		BgTasks:          s.BgTasks,
-		QueuedPrompts:    s.QueuedPrompts,
+		QueuedPrompts:    queued,
 		ContextTokens:    s.ContextTokens,
 		ContextWindow:    s.ContextWindow,
 		ContextEstimated: s.ContextEstimated,
 		Timeline:         items,
 	}
+}
+
+// capInputRequest returns req with an oversized Details shortened (a copy; the original is shared).
+// Without this a huge permission diff could make the task view unsendable and the phone would
+// never see the approval prompt.
+func capInputRequest(req *core.InputRequest) *core.InputRequest {
+	if req == nil || len(req.Details) <= maxInputDetailBytes {
+		return req
+	}
+	cp := *req
+	cp.Details = capText(req.Details, maxInputDetailBytes)
+	return &cp
 }
 
 func (a *Agent) buildParkedList() []ParkedItemView {
@@ -1339,7 +1432,7 @@ func (a *Agent) buildParkedList() []ParkedItemView {
 			ID:            p.ID,
 			Kind:          kind,
 			Title:         p.Title,
-			Note:          p.Note,
+			Note:          p.Note, // editable on the phone: never send a clipped copy that could be saved back
 			Cwd:           p.Cwd,
 			Folder:        shortFolder(p.Cwd),
 			Branch:        p.Branch,
@@ -1368,12 +1461,72 @@ type ProbeResult struct {
 	AuthRequired bool
 }
 
+// InsecureRelayEnv, when set to 1/true, allows plain-HTTP relays on non-loopback hosts globally.
+const InsecureRelayEnv = "DXH_REMOTE_ALLOW_INSECURE"
+
+func insecureRelayEnvSet() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(InsecureRelayEnv))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+func isLoopbackHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// CheckRelayURL rejects relay URLs that would carry the host code and the phone's link secret
+// in cleartext to another machine: http:// or ws:// on a non-loopback host is refused unless
+// allowInsecure (the `/remote-server … insecure` keyword) or DXH_REMOTE_ALLOW_INSECURE=1.
+func CheckRelayURL(serverURL string, allowInsecure bool) error {
+	base := normalizeServerURL(serverURL)
+	if base == "" {
+		return errors.New("server URL is empty")
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("invalid server URL %q", serverURL)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		return nil
+	case "http", "ws":
+	default:
+		return fmt.Errorf("unsupported URL scheme %q", u.Scheme)
+	}
+	if allowInsecure || isLoopbackHost(u.Hostname()) || insecureRelayEnvSet() {
+		return nil
+	}
+	return fmt.Errorf("refusing plain %s:// relay %s — the host code and phone link secret would cross the network unencrypted; use https://, or add `insecure` (/remote-server <url> [code] insecure) to accept the risk", strings.ToLower(u.Scheme), u.Host)
+}
+
+// relayRedirectGuard refuses redirects that would downgrade the relay connection to cleartext
+// on another host (and carry the host code there). Used for both HTTP probes and WS dials.
+func relayRedirectGuard(allowInsecure bool) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		return CheckRelayURL(req.URL.String(), allowInsecure)
+	}
+}
+
 // ProbeServer verifies that serverURL is reachable, running a `dxh server` relay,
 // and accepts hostToken (when host authentication is enabled on the server).
-func ProbeServer(ctx context.Context, serverURL, hostToken string) (ProbeResult, error) {
+// Plain-HTTP relays on non-loopback hosts are refused unless allowInsecure (see CheckRelayURL).
+func ProbeServer(ctx context.Context, serverURL, hostToken string, allowInsecure bool) (ProbeResult, error) {
 	base := normalizeServerURL(serverURL)
 	if base == "" {
 		return ProbeResult{}, errors.New("server URL is empty")
+	}
+	if err := CheckRelayURL(base, allowInsecure); err != nil {
+		return ProbeResult{}, err
 	}
 	parsed, err := url.Parse(base)
 	if err != nil || parsed.Host == "" {
@@ -1390,7 +1543,7 @@ func ProbeServer(ctx context.Context, serverURL, hostToken string) (ProbeResult,
 	}
 	base = strings.TrimRight(parsed.String(), "/")
 
-	client := &http.Client{Timeout: 6 * time.Second}
+	client := &http.Client{Timeout: 6 * time.Second, CheckRedirect: relayRedirectGuard(allowInsecure)}
 	doCheck := func(path string) (*http.Response, time.Duration, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 		if err != nil {
@@ -1439,7 +1592,7 @@ func ProbeServer(ctx context.Context, serverURL, hostToken string) (ProbeResult,
 	if err != nil {
 		return ProbeResult{}, err
 	}
-	dialOpts := &websocket.DialOptions{}
+	dialOpts := &websocket.DialOptions{HTTPClient: &http.Client{CheckRedirect: relayRedirectGuard(allowInsecure)}}
 	if tok := strings.TrimSpace(hostToken); tok != "" {
 		dialOpts.HTTPHeader = http.Header{"Authorization": []string{"Bearer " + tok}}
 	}
@@ -1504,14 +1657,99 @@ func buildHostWSURL(serverURL string) (string, error) {
 	return u.String(), nil
 }
 
-// detectReachableHost picks the best non-loopback IPv4 address for LAN/Tailscale phone access
+// reachKind classifies the address local mode serves phones on.
+type reachKind int
+
+const (
+	reachLoopback  reachKind = iota // only this machine (no phone can reach it)
+	reachTailscale                  // Tailscale 100.64.0.0/10: WireGuard-encrypted to the phone
+	reachLAN                        // plain RFC1918 LAN: cleartext to anyone on the network
+)
+
+// reachableAddrFn is overridable in tests.
+var reachableAddrFn = detectReachableAddr
+
+// localPlainLANWarning is shown whenever local mode serves the link over unencrypted LAN HTTP.
+func localPlainLANWarning(what string) string {
+	return "Local mode is serving plain HTTP on " + what + " — anyone on this network can sniff the link secret and run code on this machine. Prefer Tailscale, or a TLS relay via /remote-server https://…"
+}
+
+// listenLocalRelay opens the local-mode listeners. With no explicit addr it binds loopback plus
+// the single detected reachable address (never 0.0.0.0), reusing savedPort when it's free.
+// It returns the listeners, the host to put in share links, the host the agent itself should
+// dial, and a security warning (empty when the transport is loopback/Tailscale only).
+func listenLocalRelay(addr string, savedPort int) (lns []net.Listener, pubHost, selfHost, warning string, err error) {
+	if addr != "" {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return nil, "", "", "", err
+		}
+		bound := ln.Addr().(*net.TCPAddr).IP
+		switch {
+		case bound.IsUnspecified():
+			ip, _ := reachableAddrFn()
+			return []net.Listener{ln}, ip, "127.0.0.1", localPlainLANWarning("all interfaces (" + ln.Addr().String() + ")"), nil
+		case bound.IsLoopback():
+			return []net.Listener{ln}, bound.String(), bound.String(), "", nil
+		default:
+			if !isTailscaleIP(bound) {
+				warning = localPlainLANWarning(bound.String())
+			}
+			return []net.Listener{ln}, bound.String(), bound.String(), warning, nil
+		}
+	}
+
+	ip, kind := reachableAddrFn()
+	open := func(port int) ([]net.Listener, error) {
+		lo, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			return nil, err
+		}
+		out := []net.Listener{lo}
+		if kind != reachLoopback && ip != "" && ip != "127.0.0.1" {
+			p := lo.Addr().(*net.TCPAddr).Port
+			ext, err := net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(p)))
+			if err != nil {
+				_ = lo.Close()
+				return nil, err
+			}
+			out = append(out, ext)
+		}
+		return out, nil
+	}
+	if savedPort > 0 {
+		// Reuse the last port so the phone's saved local link still points here.
+		lns, err = open(savedPort)
+	}
+	for tries := 0; lns == nil && tries < 5; tries++ {
+		lns, err = open(0)
+	}
+	if err != nil {
+		return nil, "", "", "", err
+	}
+	if kind == reachLAN {
+		warning = localPlainLANWarning("LAN address " + ip)
+	}
+	return lns, ip, "127.0.0.1", warning, nil
+}
+
+var tailscaleNet = func() *net.IPNet {
+	_, n, _ := net.ParseCIDR("100.64.0.0/10")
+	return n
+}()
+
+func isTailscaleIP(ip net.IP) bool {
+	ip4 := ip.To4()
+	return ip4 != nil && tailscaleNet.Contains(ip4)
+}
+
+// detectReachableAddr picks the best non-loopback IPv4 address for LAN/Tailscale phone access
 // (preferring Tailscale CGNAT 100.64.0.0/10, then standard RFC1918 LAN addresses, then 127.0.0.1).
-func detectReachableHost() string {
+func detectReachableAddr() (string, reachKind) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return "127.0.0.1"
+		return "127.0.0.1", reachLoopback
 	}
-	_, tailscaleNet, _ := net.ParseCIDR("100.64.0.0/10")
 	var tailscaleIP, lanIP string
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
@@ -1533,7 +1771,7 @@ func detectReachableHost() string {
 			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
 				continue
 			}
-			if tailscaleNet != nil && tailscaleNet.Contains(ip4) && tailscaleIP == "" {
+			if isTailscaleIP(ip4) && tailscaleIP == "" {
 				tailscaleIP = ip4.String()
 			} else if ip4.IsPrivate() && lanIP == "" {
 				lanIP = ip4.String()
@@ -1541,10 +1779,10 @@ func detectReachableHost() string {
 		}
 	}
 	if tailscaleIP != "" {
-		return tailscaleIP
+		return tailscaleIP, reachTailscale
 	}
 	if lanIP != "" {
-		return lanIP
+		return lanIP, reachLAN
 	}
-	return "127.0.0.1"
+	return "127.0.0.1", reachLoopback
 }

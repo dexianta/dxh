@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -190,12 +192,55 @@ func (c *ClaudeAdapter) Start(ctx context.Context, opts StartOptions) (string, e
 }
 
 func (c *ClaudeAdapter) Resume(ctx context.Context, sessionID string, opts StartOptions) error {
+	// claude only reports an unknown session after it has started (a result row plus an exit
+	// ~1s later), by which time dxh has already handed it the user's prompt. Check for the
+	// transcript up front so the manager can fall back to a fresh thread with context.
+	if claudeSessionMissing(sessionID, opts.Env) {
+		return fmt.Errorf("%w: no claude conversation %s", ErrSessionNotFound, sessionID)
+	}
 	if err := c.launch(opts, sessionID, true); err != nil {
 		return err
 	}
 	c.emit(core.Event{Type: core.EventSessionReady, SessionID: sessionID})
 	c.emit(core.Event{Type: core.EventStateChanged, State: core.StateIdle})
 	return nil
+}
+
+// claudeSessionMissing reports whether no transcript exists for sessionID in any Claude
+// project directory (claude --resume finds sessions across projects). It returns false when
+// the projects directory can't be read, so an unusual setup never blocks a resume.
+func claudeSessionMissing(sessionID string, extraEnv []string) bool {
+	if sessionID == "" || strings.ContainsAny(sessionID, `/\*?[`) {
+		return false
+	}
+	root := claudeConfigDir(extraEnv)
+	if root == "" {
+		return false
+	}
+	projects := filepath.Join(root, "projects")
+	if st, err := os.Stat(projects); err != nil || !st.IsDir() {
+		return false
+	}
+	matches, err := filepath.Glob(filepath.Join(projects, "*", sessionID+".jsonl"))
+	return err == nil && len(matches) == 0
+}
+
+// claudeConfigDir is where claude keeps its state: CLAUDE_CONFIG_DIR (launch env first, then
+// dxh's own environment), else ~/.claude.
+func claudeConfigDir(extraEnv []string) string {
+	for i := len(extraEnv) - 1; i >= 0; i-- {
+		if v, ok := strings.CutPrefix(extraEnv[i], "CLAUDE_CONFIG_DIR="); ok && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); v != "" {
+		return v
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".claude")
 }
 
 func (c *ClaudeAdapter) logRaw(dir string, line []byte) {
@@ -447,6 +492,7 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		Summary       string          `json:"summary"`
 		LastToolName  string          `json:"last_tool_name"`
 		Tasks         []claudeBgTask  `json:"tasks"`
+		Errors        []string        `json:"errors"`
 	}
 	if err := json.Unmarshal(line, &env); err != nil {
 		return
@@ -707,6 +753,11 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		if env.IsError {
 			errStr = result
 			if errStr == "" {
+				// error_during_execution rows carry no result text, only an errors list
+				// (e.g. "No conversation found with session ID: …").
+				errStr = strings.TrimSpace(strings.Join(env.Errors, "; "))
+			}
+			if errStr == "" {
 				errStr = "claude turn failed"
 			}
 		} else if result != "" && !strings.HasSuffix(strings.TrimSpace(c.responseText.String()), result) {
@@ -838,13 +889,7 @@ func (c *ClaudeAdapter) Close() error {
 	c.cmd = nil
 	c.mu.Unlock()
 
-	if stdin != nil {
-		_ = stdin.Close()
-	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}
+	stopProcess(cmd, stdin)
 	c.closeEvents()
 	return nil
 }

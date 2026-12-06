@@ -46,7 +46,7 @@ const (
 )
 
 var (
-	spinnerFrames     = []string{"·", "✧", "✦", "✶", "✦", "✧"}
+	spinnerFrames     = []string{"✧", "✦", "✶", "✷", "✶", "✦"} // no "·": it would read as the " · " separator in status lines
 	allHarnesses      = []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude}
 	catalogGroupOrder = []string{"inbox", "folder", "provider"}
 )
@@ -59,6 +59,7 @@ type providerDiscoverMsg struct {
 	harness  core.Harness
 	sessions []discover.Session
 	err      error
+	deep     bool // from a search (all-sessions) scan
 }
 type providerModelsMsg struct {
 	models discover.ProviderModels
@@ -98,8 +99,10 @@ type catalogEntry struct {
 	Pinned           bool
 	Unread           bool
 	NeedsReply       bool
+	Failed           bool // turn errored and the user hasn't looked since
+	Stopped          bool // a reload/crash stopped its work (turn, agents, shells); /resume-bg
 	Working          bool
-	YourTurn         bool
+	YourTurn         bool // blocked on the user: approval, question or unseen error (never just pinned/unread)
 	RunningSubagents int
 	Subagents        []core.SubagentInfo
 	Steps            []core.StepItem
@@ -139,7 +142,7 @@ type notesFloatHitRow struct {
 
 type catalogGroup struct {
 	Label   string
-	Kind    string // "your_turn" | "working" | "recent" | "folder" | "provider"
+	Kind    string // "your_turn" | "unread" | "working" | "recent" | "folder" | "provider"
 	Pinned  bool   // true for YOUR TURN / WORKING pinned at top
 	Entries []catalogEntry
 }
@@ -214,6 +217,14 @@ type Model struct {
 	hoverLinkY       int
 	toast            string
 	toastUntil       time.Time
+	toastErr         bool         // current toast is a failure (error style, longer)
+	tipsOff          bool         // /tips off (persisted setting "tips")
+	helpView         helpSheetView
+	helpBodyRows     int // body rows the help sheet showed last frame (PgUp/PgDn step)
+	// inlinePanelMaxRows, when > 0, caps inline panels rendered below the Chat composer.
+	inlinePanelMaxRows int
+	helpScroll       int
+	toastLog         []toastEntry // recent toasts, newest last (/log)
 
 	// Cached per-provider model & reasoning effort catalogs
 	providerModels map[core.Harness]discover.ProviderModels
@@ -243,6 +254,8 @@ type Model struct {
 	catalogShowOlder   bool // false by default: hides idle sessions untouched for >3 days
 	catalogOlderLoaded bool // true once older (>3d) sessions have been scanned from providers
 	catalogUsedMaxAge  bool // true when the latest scan filtered to <=3d sessions for fast startup
+	catalogDeepLoaded  bool // true while `/` search scope asks providers for (nearly) every session
+	catalogOlderBeforeSearch bool // catalogOlderLoaded before search widened the scan
 
 	// Multi-question stepping state for active InputKindQuestion prompts
 	qReqID     string
@@ -477,6 +490,7 @@ func NewModel(mgr *manager.Manager) *Model {
 	if snaps := mgr.SortedSnapshots(); len(snaps) > 0 {
 		m.activeTaskID = snaps[0].Task.ID
 	}
+	m.tipsOff = mgr.Setting(tipsSettingKey) == "off"
 	m.applyReloadEnv()
 	return m
 }
@@ -516,14 +530,12 @@ func (m *Model) startCatalogScanCmd() tea.Cmd {
 	if m.discoverRes.Errors == nil {
 		m.discoverRes.Errors = make(map[core.Harness]string)
 	}
-	scanOpts := discover.Options{LimitPerProv: 25, MaxAge: catalogStaleCutoff}
-	if m.catalogShowOlder || m.catalogOlderLoaded {
-		scanOpts = discover.Options{LimitPerProv: 40}
-		m.catalogUsedMaxAge = false
+	scanOpts := m.catalogScanOptions()
+	m.catalogUsedMaxAge = scanOpts.MaxAge > 0
+	if !m.catalogUsedMaxAge {
 		m.catalogOlderLoaded = true
-	} else {
-		m.catalogUsedMaxAge = true
 	}
+	deep := m.catalogDeepLoaded
 	var cmds []tea.Cmd
 	for _, h := range allHarnesses {
 		m.loadingProvs[h] = true
@@ -535,10 +547,55 @@ func (m *Model) startCatalogScanCmd() tea.Cmd {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
 			list, err := mgr.DiscoverProvider(ctx, harness, opts)
-			return providerDiscoverMsg{harness: harness, sessions: list, err: err}
+			return providerDiscoverMsg{harness: harness, sessions: list, err: err, deep: deep}
 		})
 	}
 	return tea.Batch(cmds...)
+}
+
+const (
+	// catalogSearchLimit is the per-provider session cap once `/` search is used, so search
+	// covers (nearly) every native session rather than the inbox's recent few.
+	catalogSearchLimit = 1000
+	// catalogDetailLimit is how many sessions per provider get transcript-derived detail in a
+	// search scan; the rest carry the cheap title/cwd/time metadata search matches on.
+	catalogDetailLimit = 40
+)
+
+// catalogScanOptions picks the provider scan scope: the fast recent inbox by default, older
+// sessions once requested, and every session once search was used.
+func (m *Model) catalogScanOptions() discover.Options {
+	switch {
+	case m.catalogDeepLoaded:
+		return discover.Options{LimitPerProv: catalogSearchLimit, DetailLimit: catalogDetailLimit}
+	case m.catalogShowOlder || m.catalogOlderLoaded:
+		return discover.Options{LimitPerProv: 40}
+	default:
+		return discover.Options{LimitPerProv: 25, MaxAge: catalogStaleCutoff}
+	}
+}
+
+// enterCatalogSearch starts `/` search; the first search widens provider scans to every
+// session so older ones are findable, not just the inbox's recent few.
+func (m *Model) enterCatalogSearch() tea.Cmd {
+	m.catalogSearchMode = true
+	if m.catalogDeepLoaded {
+		return nil
+	}
+	m.catalogOlderBeforeSearch = m.catalogOlderLoaded
+	m.catalogDeepLoaded = true
+	return m.startCatalogScanCmd()
+}
+
+// exitCatalogSearch returns provider scans to the inbox scope once the query is cleared, so
+// periodic rescans stay fast; the rescan replaces the search-sized session lists.
+func (m *Model) exitCatalogSearch() tea.Cmd {
+	if !m.catalogDeepLoaded {
+		return nil
+	}
+	m.catalogDeepLoaded = false
+	m.catalogOlderLoaded = m.catalogOlderBeforeSearch
+	return m.startCatalogScanCmd()
 }
 
 func (m *Model) rebuildDiscoveredMerged() {
@@ -568,9 +625,13 @@ func tickCmd() tea.Cmd {
 	})
 }
 
-func (m *Model) setToast(msg string) {
-	m.toast = msg
-	m.toastUntil = time.Now().Add(3 * time.Second)
+// taskPermissions returns the native permission policy t actually runs with (provider
+// settings, tightened for sessions spawned by other sessions).
+func (m *Model) taskPermissions(t core.Task) core.ProviderPermissions {
+	if p, ok := m.mgr.TaskPermissions(t.ID); ok {
+		return p
+	}
+	return m.mgr.ProviderPermissions(t.ActiveHarness)
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -774,7 +835,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case nativeExitMsg:
 		m.clearHover()
 		if msg.err != nil {
-			m.setToast("Native CLI exited: " + msg.err.Error())
+			m.setErrorToast("Native CLI exited: " + msg.err.Error())
 		} else {
 			m.setToast("Returned from native CLI — refreshing history…")
 		}
@@ -790,7 +851,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case historySyncMsg:
 		m.historyLoading = false
 		if msg.err != nil && msg.manual {
-			m.setToast("History reload failed: " + msg.err.Error())
+			m.setErrorToast("History reload failed: " + msg.err.Error())
 		} else if msg.manual {
 			if msg.count > 0 {
 				m.setToast(fmt.Sprintf("Loaded %d history items", msg.count))
@@ -836,6 +897,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.ensureSelectedPeekCmd()
 
 	case providerDiscoverMsg:
+		if m.catalogDeepLoaded && !msg.deep {
+			// A shallower scan that was still in flight when search started: its smaller list
+			// would replace the search results, and the deep scan's reply is on its way.
+			return m, nil
+		}
 		m.loadingProvs[msg.harness] = false
 		if m.discoverRes.Errors == nil {
 			m.discoverRes.Errors = make(map[core.Harness]string)
@@ -861,7 +927,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case importDoneMsg:
 		m.catalogImporting = false
 		if msg.err != nil {
-			m.setToast("Import error: " + msg.err.Error())
+			m.setErrorToast("Import error: " + msg.err.Error())
 			return m, nil
 		}
 		m.setActiveTask(msg.task.ID)
@@ -919,7 +985,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
 					if lbl, err := openLinkTarget(linkURL); err != nil {
-						m.setToast("Open error: " + err.Error())
+						m.setErrorToast("Open error: " + err.Error())
 					} else {
 						m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
 					}
@@ -945,6 +1011,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Clicking outside the floating window returns focus to the composer.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
 				if m.sidebarActive() && msg.X >= m.sidebarX && msg.X <= m.sidebarEndX && msg.Y >= m.sidebarTopY && msg.Y <= m.sidebarEndY {
+					if m.mode == modeChat && m.sessionsBoxCollapsed() {
+						m.sidebarFocused = true
+						m.sidebarSection = sidebarSessions
+						return m, nil
+					}
 					for _, hit := range m.sidebarRows {
 						if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
 							m.sidebarSection = sidebarSessions
@@ -1041,7 +1112,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
 					if lbl, err := openLinkTarget(linkURL); err != nil {
-						m.setToast("Open error: " + err.Error())
+						m.setErrorToast("Open error: " + err.Error())
 					} else {
 						m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
 					}
@@ -1265,6 +1336,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 				isNewSinceSeen = time.Since(e.UpdatedAt) <= 2*time.Hour
 			}
 		}
+		e.Failed = false
 		if e.Working || e.Status == core.StateNeedsInput {
 			e.Unread = false
 			e.NeedsReply = false
@@ -1275,6 +1347,8 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 				e.NeedsReply = false
 			} else {
 				e.Unread = isNewSinceSeen
+				// An unseen failure blocks you; once seen (Space / opened) it drops to RECENT with ✗.
+				e.Failed = e.Status == core.StateError && isNewSinceSeen
 				// Unseen older sessions (> 24h) ending in "?" (e.g. "How can I help you today?")
 				// shouldn't linger in YOUR TURN forever.
 				if meta.LastSeenAt.IsZero() && !e.UpdatedAt.IsZero() && time.Since(e.UpdatedAt) > 24*time.Hour {
@@ -1282,7 +1356,9 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 				}
 			}
 		}
-		e.YourTurn = e.Status == core.StateNeedsInput || (!e.Working && (e.Pinned || e.NeedsReply || e.Unread))
+		// YOUR TURN = the agent is blocked on you. Pins and plain unread replies are markers,
+		// not blockers (they used to pin sessions into YOUR TURN forever).
+		e.YourTurn = entryAttention(*e).blocked()
 	}
 
 	// Track which native sessions are already backed by a dxh Task so we never show duplicates.
@@ -1365,6 +1441,14 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			NativeTitle:      nativeTitle,
 		}
 		classifyInbox(&e)
+		if !e.Working && e.Status != core.StateNeedsInput {
+			if _, stopped := m.mgr.InterruptedWork(s.Task.ID); stopped {
+				// A restart/crash stopped work here: surface it under YOUR TURN until resumed.
+				e.Stopped = true
+				e.YourTurn = entryAttention(e).blocked()
+				e.Summary = "⏸ Work stopped by restart · /resume-bg"
+			}
+		}
 		all = append(all, e)
 	}
 
@@ -1550,9 +1634,10 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		}
 	}
 
-	// Split out YOUR TURN (attention / pinned / question / unread), WORKING (parent or subagents active),
-	// PARKED (self-contained /park briefs), and NOTES (/note quick notes).
-	var yourTurn, working, parked, notes, rest []catalogEntry
+	// Split out YOUR TURN (blocked: approval / unseen error / question), UNREAD (finished since you
+	// looked), WORKING (parent or subagents active), PARKED (self-contained /park briefs), and
+	// NOTES (/note quick notes). Pinned sessions stay in their natural group, ranked first.
+	var yourTurn, unread, working, parked, notes, rest []catalogEntry
 	for _, e := range filtered {
 		switch {
 		case e.Parked != nil && e.Parked.Kind == "note":
@@ -1563,23 +1648,13 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			yourTurn = append(yourTurn, e)
 		case e.Working:
 			working = append(working, e)
+		case e.Unread:
+			unread = append(unread, e)
 		default:
 			rest = append(rest, e)
 		}
 	}
 
-	yourTurnRank := func(e catalogEntry) int {
-		switch {
-		case e.Status == core.StateNeedsInput:
-			return 0
-		case e.Pinned:
-			return 1
-		case e.NeedsReply:
-			return 2
-		default:
-			return 3
-		}
-	}
 	sort.Slice(yourTurn, func(i, j int) bool {
 		ri, rj := yourTurnRank(yourTurn[i]), yourTurnRank(yourTurn[j])
 		if ri != rj {
@@ -1587,6 +1662,15 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		}
 		return yourTurn[i].UpdatedAt.After(yourTurn[j].UpdatedAt)
 	})
+	pinnedThenRecent := func(list []catalogEntry) {
+		sort.SliceStable(list, func(i, j int) bool {
+			if list[i].Pinned != list[j].Pinned {
+				return list[i].Pinned
+			}
+			return list[i].UpdatedAt.After(list[j].UpdatedAt)
+		})
+	}
+	pinnedThenRecent(unread)
 	sort.Slice(working, func(i, j int) bool {
 		return working[i].UpdatedAt.After(working[j].UpdatedAt)
 	})
@@ -1618,6 +1702,14 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			Entries: yourTurn,
 		})
 	}
+	if len(unread) > 0 {
+		groups = append(groups, catalogGroup{
+			Label:   "● UNREAD",
+			Kind:    "unread",
+			Pinned:  true,
+			Entries: unread,
+		})
+	}
 	if len(working) > 0 {
 		groups = append(groups, catalogGroup{
 			Label:   "WORKING",
@@ -1634,9 +1726,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 	}
 	if modeName == "inbox" {
 		if len(rest) > 0 {
-			sort.Slice(rest, func(i, j int) bool {
-				return rest[i].UpdatedAt.After(rest[j].UpdatedAt)
-			})
+			pinnedThenRecent(rest)
 			groups = append(groups, catalogGroup{
 				Label:   "RECENT",
 				Kind:    "recent",
@@ -1662,11 +1752,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			buckets[k] = append(buckets[k], e)
 		}
 		for k := range buckets {
-			list := buckets[k]
-			sort.Slice(list, func(i, j int) bool {
-				return list[i].UpdatedAt.After(list[j].UpdatedAt)
-			})
-			buckets[k] = list
+			pinnedThenRecent(buckets[k])
 		}
 		sort.Slice(keys, func(i, j int) bool {
 			if modeName == "provider" {
@@ -1783,6 +1869,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.catalogSearchMode = false
 			m.catalogQuery = nil
 			m.catalogCursor = 0
+			return m, m.exitCatalogSearch()
 		case "enter":
 			m.catalogSearchMode = false
 		default:
@@ -1928,11 +2015,9 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case "/":
 				m.catalogFolderFocus = false
 				m.catalogFolderQuery = nil
-				m.catalogSearchMode = true
-				return m, nil
+				return m, m.enterCatalogSearch()
 			case "?":
-				m.prevMode = modeCatalog
-				m.mode = modeHelp
+				m.openHelp(modeCatalog)
 				return m, nil
 			default:
 				if msg.Type == tea.KeyRunes && len(msg.Runes) > 0 {
@@ -2066,7 +2151,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			cmd, err := adapter.NativeResumeCommand(sel.Harness, sel.NativeID, sel.Cwd)
 			if err != nil {
-				m.setToast("Native CLI error: " + err.Error())
+				m.setErrorToast("Native CLI error: " + err.Error())
 				return m, nil
 			}
 			m.clearHover()
@@ -2096,20 +2181,18 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.ensureSelectedPeekCmd()
 
 	case "/":
-		m.catalogSearchMode = true
-		if m.catalogUsedMaxAge && !m.catalogOlderLoaded {
-			m.catalogOlderLoaded = true
-			return m, m.startCatalogScanCmd()
-		}
-		return m, nil
+		return m, m.enterCatalogSearch()
 
 	case "?":
-		m.prevMode = modeCatalog
-		m.mode = modeHelp
+		m.openHelp(modeCatalog)
 		return m, nil
 
 	case "u":
 		return m, m.openUsagePanel()
+
+	case "L":
+		m.openLog(modeCatalog)
+		return m, nil
 
 	case "R":
 		return m, m.openRemotePanel()
@@ -2291,7 +2374,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		cmd, err := adapter.NativeResumeCommand(sel.Harness, sel.NativeID, sel.Cwd)
 		if err != nil {
-			m.setToast("Native CLI error: " + err.Error())
+			m.setErrorToast("Native CLI error: " + err.Error())
 			return m, nil
 		}
 		m.clearHover()
@@ -2647,8 +2730,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// "?" when input is empty opens the shortcuts cheatsheet (matching "? for shortcuts").
 	if key == "?" && len(m.inputRunes) == 0 {
-		m.prevMode = modeChat
-		m.mode = modeHelp
+		m.openHelp(modeChat)
 		return m, nil
 	}
 
@@ -2734,7 +2816,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if txt == "" && len(m.attachments) == 0 && len(snap.QueuedPrompts) > 0 {
 			if err := m.mgr.SendQueuedNow(m.activeTaskID); err != nil {
-				m.setToast("Error: " + err.Error())
+				m.setErrorToast("Error: " + err.Error())
 			} else if !snap.Live || snap.Task.State != core.StateRunning {
 				m.setToast("Sending queued message…")
 			} else if snap.InterruptingQueue {
@@ -2833,7 +2915,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if sendErr != nil {
-				m.setToast("Error: " + sendErr.Error())
+				m.setErrorToast("Error: " + sendErr.Error())
 			}
 		}
 		return m, nil
@@ -2841,7 +2923,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+v", "alt+v", "√":
 		att, clipTxt, err := readClipboardImageOrText()
 		if err != nil {
-			m.setToast("Clipboard: " + err.Error())
+			m.setErrorToast("Clipboard: " + err.Error())
 			return m, nil
 		}
 		if att != nil {
@@ -2873,7 +2955,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.slashHidden = false
 			m.scrollFromBottom = 0
 			if err := m.mgr.SendPromptNowWithAttachments(m.activeTaskID, txt, atts); err != nil {
-				m.setToast("Error: " + err.Error())
+				m.setErrorToast("Error: " + err.Error())
 			} else if snap.Live && snap.Task.State == core.StateRunning && (snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessClaude) {
 				m.setToast("Interrupting turn to send immediately…")
 			}
@@ -2881,7 +2963,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if len(snap.QueuedPrompts) > 0 {
 			if err := m.mgr.SendQueuedNow(m.activeTaskID); err != nil {
-				m.setToast("Error: " + err.Error())
+				m.setErrorToast("Error: " + err.Error())
 			} else if !snap.Live || snap.Task.State != core.StateRunning {
 				m.setToast("Sending queued message…")
 			} else if snap.InterruptingQueue {
@@ -3239,8 +3321,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.launchNativeCLI(m.activeTaskID)
 
 	case "?":
-		m.prevMode = modeChat
-		m.mode = modeHelp
+		m.openHelp(modeChat)
 		return m, nil
 	}
 
@@ -3283,7 +3364,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				}
 				t, err := m.mgr.CreateTask(taskName, h, snap.Task.Cwd)
 				if err != nil {
-					m.setToast("Create error: " + err.Error())
+					m.setErrorToast("Create error: " + err.Error())
 					return m, nil
 				}
 				m.setActiveTask(t.ID)
@@ -3304,7 +3385,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				}
 				t, err := m.mgr.SpawnParallel(m.activeTaskID, taskName, h)
 				if err != nil {
-					m.setToast("Spawn error: " + err.Error())
+					m.setErrorToast("Spawn error: " + err.Error())
 					return m, nil
 				}
 				m.setActiveTask(t.ID)
@@ -3329,7 +3410,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		item, err := m.mgr.SaveNote(m.activeTaskID, args)
 		if err != nil {
-			m.setToast("Note error: " + err.Error())
+			m.setErrorToast("Note error: " + err.Error())
 			return m, nil
 		}
 		m.setToast(fmt.Sprintf("✎ Saved note %q — /note to view", truncateDisplay(item.Title, 36)))
@@ -3343,14 +3424,14 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		if snap.Task.State == core.StateRunning || len(snap.Timeline) == 0 {
 			item, err := m.mgr.QuickPark(m.activeTaskID, args)
 			if err != nil {
-				m.setToast("Park error: " + err.Error())
+				m.setErrorToast("Park error: " + err.Error())
 				return m, nil
 			}
 			m.setToast(fmt.Sprintf("❖ Parked %q — /park or Alt+P to pick up", truncateDisplay(item.Title, 32)))
 			return m, nil
 		}
 		if err := m.mgr.ParkTask(m.activeTaskID, args); err != nil {
-			m.setToast("Park error: " + err.Error())
+			m.setErrorToast("Park error: " + err.Error())
 			return m, nil
 		}
 		m.scrollFromBottom = 0
@@ -3380,7 +3461,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				return m, nil
 			}
 			if err := clipboardWriter(st.Answer); err != nil {
-				m.setToast("Clipboard error: " + err.Error())
+				m.setErrorToast("Clipboard error: " + err.Error())
 			} else {
 				m.setToast("Copied /btw answer to clipboard")
 			}
@@ -3420,7 +3501,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 	case "rename":
 		if args != "" {
 			if err := m.mgr.RenameTask(m.activeTaskID, args); err != nil {
-				m.setToast(err.Error())
+				m.setErrorToast(err.Error())
 			} else {
 				m.setToast("Renamed to " + args)
 			}
@@ -3461,7 +3542,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				}
 			}
 			if err := m.mgr.SetTaskModelEffort(m.activeTaskID, normModel, normEffort); err != nil {
-				m.setToast("Model error: " + err.Error())
+				m.setErrorToast("Model error: " + err.Error())
 			} else {
 				m.setToast("Session model: " + sessionModelLabel(prof, normModel, normEffort) + m.deferredApplyNote(m.activeTaskID, snap.Task.ActiveHarness))
 			}
@@ -3483,7 +3564,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 					}
 				}
 				if err := m.mgr.SwitchHarness(m.activeTaskID, h); err != nil {
-					m.setToast("Switch error: " + err.Error())
+					m.setErrorToast("Switch error: " + err.Error())
 				} else {
 					m.setToast("Switched to " + string(h) + m.pinHarnessDefaultModel(m.activeTaskID, h))
 				}
@@ -3501,7 +3582,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		switch arg {
 		case "auto":
 			_ = m.mgr.SetPermissionMode(m.activeTaskID, core.PermAuto)
-			if m.mgr.ProviderPermissions(snap.Task.ActiveHarness).SideEffectGuard {
+			if m.taskPermissions(snap.Task).SideEffectGuard {
 				m.setToast("Permissions: auto-approve (safety guard on)")
 			} else {
 				m.setToast("Permissions: auto-approve (safety guard off)")
@@ -3536,6 +3617,21 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 	case "reload":
 		return m.executeReloadCommand(args)
 
+	case "resume-bg":
+		w, err := m.mgr.ResumeInterrupted(m.activeTaskID)
+		if err != nil {
+			m.setErrorToast("Resume: " + err.Error())
+			return m, nil
+		}
+		n := len(w.Subagents) + len(w.BgTasks)
+		msg := "Asked " + string(w.Harness) + " to resume the interrupted turn"
+		if n > 0 {
+			msg = fmt.Sprintf("Asked %s to restart %s", w.Harness, pluralize(n, "stopped background item", "stopped background items"))
+		}
+		m.scrollFromBottom = 0
+		m.setToast(msg)
+		return m, nil
+
 	case "clear":
 		if strings.TrimSpace(args) != "" {
 			m.setToast("Usage: /clear")
@@ -3543,7 +3639,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		task, err := m.mgr.CreateFreshTask(snap.Task.ID)
 		if err != nil {
-			m.setToast("Clear error: " + err.Error())
+			m.setErrorToast("Clear error: " + err.Error())
 			return m, nil
 		}
 		m.setActiveTask(task.ID)
@@ -3553,7 +3649,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 
 	case "compact":
 		if err := m.mgr.CompactTask(m.activeTaskID, args); err != nil {
-			m.setToast("Compact error: " + err.Error())
+			m.setErrorToast("Compact error: " + err.Error())
 		} else {
 			m.scrollFromBottom = 0
 			m.setToast("Compacted context — fresh thread ready for your next prompt")
@@ -3579,7 +3675,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 
 	case "auto":
 		_ = m.mgr.SetPermissionMode(m.activeTaskID, core.PermAuto)
-		if m.mgr.ProviderPermissions(snap.Task.ActiveHarness).SideEffectGuard {
+		if m.taskPermissions(snap.Task).SideEffectGuard {
 			m.setToast("Permissions: auto-approve (side-effect guard active)")
 		} else {
 			m.setToast("Permissions: auto-approve (safety guard off)")
@@ -3614,6 +3710,14 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 
 	case "sidebar":
 		m.showSidebar = !m.showSidebar
+		return m, nil
+
+	case "tips":
+		m.setTipsCommand(args)
+		return m, nil
+
+	case "log":
+		m.openLog(modeChat)
 		return m, nil
 
 	case "sticky":
@@ -3936,19 +4040,6 @@ func (m *Model) jumpToNeedsInput() bool {
 
 // --- Shortcuts help modal ---
 
-func (m *Model) updateHelp(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "ctrl+c":
-		return m.requestQuit("Ctrl+C")
-	case "up", "esc", "?", "q", "enter":
-		if m.prevMode == modeChat && m.activeTaskID != "" {
-			m.mode = modeChat
-		} else {
-			m.mode = modeCatalog
-		}
-	}
-	return m, nil
-}
 
 // --- New / Parallel / Delegate Parked inline panel ---
 
@@ -4109,16 +4200,16 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if st, statErr := os.Stat(cwd); statErr != nil {
 				if errors.Is(statErr, os.ErrNotExist) {
 					if mkErr := os.MkdirAll(cwd, 0o755); mkErr != nil {
-						m.setToast("Create folder error: " + mkErr.Error())
+						m.setErrorToast("Create folder error: " + mkErr.Error())
 						return m, nil
 					}
 					createdDir = true
 				} else {
-					m.setToast("Dir error: " + statErr.Error())
+					m.setErrorToast("Dir error: " + statErr.Error())
 					return m, nil
 				}
 			} else if !st.IsDir() {
-				m.setToast("Dir error: path is a file, not a folder")
+				m.setErrorToast("Dir error: path is a file, not a folder")
 				return m, nil
 			}
 		}
@@ -4140,7 +4231,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				wtPath, branch, wtErr := manager.CreateWorktree(cwd, label)
 				if wtErr != nil {
-					m.setToast("Worktree error: " + wtErr.Error())
+					m.setErrorToast("Worktree error: " + wtErr.Error())
 					return m, nil
 				}
 				task, err = m.mgr.SpawnParallelInDir(m.newParentID, name, h, wtPath, resolvedModel, effort)
@@ -4157,7 +4248,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if err != nil {
-			m.setToast("Create error: " + err.Error())
+			m.setErrorToast("Create error: " + err.Error())
 			return m, nil
 		}
 		if task.Cwd != "" {
@@ -4234,7 +4325,7 @@ func (m *Model) updateRename(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		if err := m.mgr.RenameTask(m.renameTaskID, string(m.renameBuf)); err != nil {
-			m.setToast(err.Error())
+			m.setErrorToast(err.Error())
 		}
 		m.mode = retMode
 		return m, nil
@@ -4275,7 +4366,7 @@ func (m *Model) updateSwitchHarness(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if err := m.mgr.SwitchHarness(m.switchTaskID, target); err != nil {
-			m.setToast("Switch error: " + err.Error())
+			m.setErrorToast("Switch error: " + err.Error())
 		} else {
 			m.activeTaskID = m.switchTaskID
 			m.scrollFromBottom = 0
@@ -4343,12 +4434,12 @@ func (m *Model) launchNativeCLI(taskID string) tea.Cmd {
 	m.clearHover()
 	h, sid, cwd, err := m.mgr.DetachForNative(taskID)
 	if err != nil {
-		m.setToast("Native CLI error: " + err.Error())
+		m.setErrorToast("Native CLI error: " + err.Error())
 		return nil
 	}
 	cmd, err := adapter.NativeResumeCommand(h, sid, cwd)
 	if err != nil {
-		m.setToast("Native CLI error: " + err.Error())
+		m.setErrorToast("Native CLI error: " + err.Error())
 		return nil
 	}
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
@@ -4401,6 +4492,7 @@ func (m *Model) updateMouseHover(x, y int) {
 			}
 		case modeChat, modeParked:
 			if m.sidebarActive() && x >= m.sidebarX && x <= m.sidebarEndX && y >= m.sidebarTopY && y <= m.sidebarEndY {
+				wantPointer = m.sessionsBoxCollapsed() // the collapsed badge is clickable
 				for _, hit := range m.sidebarRows {
 					if y >= hit.yStart && y <= hit.yEnd {
 						wantPointer = true
@@ -4489,41 +4581,65 @@ func (m *Model) viewCatalog() string {
 	tabs, groups, flat := m.buildCatalog()
 
 	yourTurnCount := 0
+	unreadCount := 0
 	workingCount := 0
 	for _, g := range groups {
-		if g.Kind == "your_turn" {
+		switch g.Kind {
+		case "your_turn":
 			yourTurnCount = len(g.Entries)
-		} else if g.Kind == "working" {
+		case "unread":
+			unreadCount = len(g.Entries)
+		case "working":
 			workingCount = len(g.Entries)
 		}
 	}
 
-	var rightParts []string
-	if rb := m.remoteHeaderBadge(); rb != "" {
-		rightParts = append(rightParts, rb)
-	}
+	// Right-side status, most important first. On narrow terminals fitHeaderRight switches to
+	// short forms and drops the tail, but always keeps the your-turn count.
+	var rightParts []headerPart
 	if yourTurnCount > 0 {
-		rightParts = append(rightParts, styleWarnBadge.Render(fmt.Sprintf("▲ %d your turn", yourTurnCount)))
+		rightParts = append(rightParts, headerPart{
+			full:  styleWarnBadge.Render(fmt.Sprintf("▲ %d your turn", yourTurnCount)),
+			short: styleWarnBadge.Render(fmt.Sprintf("▲%d", yourTurnCount)),
+			keep:  true,
+		})
+	}
+	if unreadCount > 0 {
+		rightParts = append(rightParts, headerPart{
+			full:  styleUnreadBadge.Render(fmt.Sprintf("● %d unread", unreadCount)),
+			short: styleUnreadBadge.Render(fmt.Sprintf("●%d", unreadCount)),
+		})
 	}
 	if workingCount > 0 {
-		rightParts = append(rightParts, styleRunBadge.Render(fmt.Sprintf("%s %d working", spin, workingCount)))
+		rightParts = append(rightParts, headerPart{
+			full:  styleRunBadge.Render(fmt.Sprintf("%s %d working", spin, workingCount)),
+			short: styleRunBadge.Render(fmt.Sprintf("%s%d", spin, workingCount)),
+		})
+	}
+	if rb := m.remoteHeaderBadge(); rb != "" {
+		rightParts = append(rightParts, headerPart{full: rb})
 	}
 	if m.catalogLoading {
-		rightParts = append(rightParts, styleRunBadge.Render(spin+" scanning…"))
+		rightParts = append(rightParts, headerPart{full: styleRunBadge.Render(spin + " scanning…"), short: styleRunBadge.Render(spin)})
 	} else {
 		meta := fmt.Sprintf("by:%s · %d", groupMode, len(flat))
+		short := fmt.Sprintf("%d", len(flat))
 		if m.catalogFilterH != "" {
 			meta = fmt.Sprintf("by:%s · %s · %d", groupMode, m.catalogFilterH, len(flat))
+			short = fmt.Sprintf("%s · %d", m.catalogFilterH, len(flat))
 		}
-		rightParts = append(rightParts, styleMuted.Render(meta))
+		rightParts = append(rightParts, headerPart{full: styleMuted.Render(meta), short: styleMuted.Render(short)})
 	}
 
 	leftHead := " " + m.brandTitle()
-	rightHead := strings.Join(rightParts, styleDim.Render(" · ")) + " "
+	if lipgloss.Width(leftHead) > m.width-8 {
+		leftHead = clipANSIWidth(leftHead, max(1, m.width-8))
+	}
+	rightHead := fitHeaderRight(rightParts, m.width-lipgloss.Width(leftHead)-4) + " "
 	gap := max(1, m.width-lipgloss.Width(leftHead)-lipgloss.Width(rightHead))
 	header := leftHead + strings.Repeat(" ", gap) + rightHead
 	if lipgloss.Width(header) > m.width {
-		header = leftHead
+		header = clipANSIWidth(header, m.width)
 	}
 
 	folderBar := m.renderFolderBar(tabs, m.width, spin)
@@ -4549,42 +4665,19 @@ func (m *Model) viewCatalog() string {
 	if inlineLines := m.renderActiveInlinePanel(m.width); len(inlineLines) > 0 {
 		footerLines = append([]string{bottomDivider}, inlineLines...)
 	} else if m.catalogFolderFocus {
-		var hintStr string
+		ctx := "noquery"
 		if len(m.catalogFolderQuery) > 0 {
-			hintStr = styleKeyHint.Render("←/→") + styleMuted.Render(" pick folder  ") +
-				styleKeyHint.Render("Backspace") + styleMuted.Render(" edit  ") +
-				styleKeyHint.Render("*") + styleMuted.Render(" pin  ") +
-				styleKeyHint.Render("↓/Enter") + styleMuted.Render(" sessions  ") +
-				styleKeyHint.Render("Esc") + styleMuted.Render(" clear")
-		} else {
-			hintStr = styleKeyHint.Render("←/→") + styleMuted.Render(" pick folder  ") +
-				styleKeyHint.Render("type") + styleMuted.Render(" filter  ") +
-				styleKeyHint.Render("*") + styleMuted.Render(" pin  ") +
-				styleKeyHint.Render("↓/Enter") + styleMuted.Render(" sessions  ") +
-				styleKeyHint.Render("0") + styleMuted.Render(" all")
+			ctx = "query"
 		}
 		footerLines = []string{
 			bottomDivider,
-			" " + truncateStyledHints(m.width-2, hintStr),
+			" " + renderKeyHints([]keySection{{Binds: catalogFolderBinds()}}, ctx, m.width-2),
 			"",
 		}
 	} else {
 		footerLines = []string{
 			bottomDivider,
-			" " + truncateStyledHints(m.width-2,
-				styleKeyHint.Render("←/↑")+styleMuted.Render(" folders  ")+
-					styleKeyHint.Render("Tab")+styleMuted.Render(" next  ")+
-					styleKeyHint.Render("Enter")+styleMuted.Render(" open  ")+
-					styleKeyHint.Render("Space")+styleMuted.Render(" seen  ")+
-					styleKeyHint.Render("*")+styleMuted.Render(" pin  ")+
-					styleKeyHint.Render("n")+styleMuted.Render(" new  ")+
-					styleKeyHint.Render("g")+styleMuted.Render(" group  ")+
-					styleKeyHint.Render("/")+styleMuted.Render(" search  ")+
-					styleKeyHint.Render("Ctrl+O")+styleMuted.Render(" native  ")+
-					styleKeyHint.Render("u")+styleMuted.Render(" usage  ")+
-					styleKeyHint.Render("v")+styleMuted.Render(" peek  ")+
-					styleKeyHint.Render("?")+styleMuted.Render(" keys"),
-			),
+			" " + renderKeyHints(catalogKeymap()[:4], "", m.width-2),
 			"",
 		}
 	}
@@ -4620,6 +4713,8 @@ func (m *Model) viewCatalog() string {
 		leftBody = append(leftBody, "", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Attaching session & loading recent history…")))
 	case len(flat) == 0 && m.catalogLoading:
 		leftBody = append(leftBody, "", "  "+styleDim.Render("Waiting for first provider to respond…"))
+	case len(tabs) == 0 && len(m.catalogQuery) == 0 && m.catalogFilterH == "" && onlyGenericLoadOlderRow(flat):
+		leftBody = append(leftBody, m.renderCatalogWelcome(listW, len(flat) > 0)...)
 	case len(flat) == 0:
 		leftBody = append(leftBody, "", "  "+styleMuted.Render("No matching sessions. Press [n] new or [0] all folders."))
 	default:
@@ -4648,6 +4743,8 @@ func (m *Model) viewCatalog() string {
 			switch g.Kind {
 			case "your_turn":
 				head = fmt.Sprintf("  %s %s", styleWarnBadge.Render(g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
+			case "unread":
+				head = fmt.Sprintf("  %s %s", styleUnreadBadge.Render(g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
 			case "working":
 				head = fmt.Sprintf("  %s %s", styleRunBadge.Render(spin+" "+g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
 			case "parked", "notes":
@@ -4703,7 +4800,7 @@ func (m *Model) viewCatalog() string {
 	}
 
 	if m.toast != "" {
-		leftBody = append(leftBody, "", "  "+styleWarnBadge.Render(truncateDisplay(m.toast, max(10, listW-4))))
+		leftBody = append(leftBody, "", m.renderToastLine(listW))
 	}
 	if len(leftBody) > bodyBudget {
 		leftBody = leftBody[:bodyBudget]
@@ -4817,23 +4914,30 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		return []string{row}
 	}
 
-	// Expressive inbox glyph: ❖ parked, ▲ approval, ★ pinned, ? asked question, ● unread, ⠋ working, ○ idle.
+	// Inbox glyph (see inbox.go): ❖ parked, ✗ error > ▲ approval > ? question > spinner working >
+	// ● unread > ★ pinned > ○ idle. A pinned row whose glyph shows something louder keeps a ★
+	// marker in front of its title.
 	var glyph string
+	attn := entryAttention(e)
+	pinMarker := false
 	switch {
 	case e.Parked != nil:
 		glyph = bg(styleRunBadge).Render(parkedItemGlyph(*e.Parked))
-	case e.Status == core.StateNeedsInput:
-		glyph = bg(styleWarnBadge).Render("▲")
+	case attn > attnUnread:
+		g, st := attentionGlyph(attn)
+		glyph = bg(st).Render(g)
+		pinMarker = e.Pinned
 	case e.Working:
 		glyph = bg(styleRunBadge).Render(spin)
-	case e.Pinned:
-		glyph = bg(styleWarnBadge).Render("★")
-	case e.NeedsReply:
-		glyph = bg(styleWarnBadge).Render("?")
-	case e.Unread:
-		glyph = bg(styleWarnBadge).Render("●")
+		pinMarker = e.Pinned
 	case e.Status == core.StateError:
+		// Seen failure: no longer blocking, but still marked (a pin shows as the ★ marker).
 		glyph = bg(styleErrBadge).Render("✗")
+		pinMarker = e.Pinned
+	case attn != attnNone:
+		g, st := attentionGlyph(attn)
+		glyph = bg(st).Render(g)
+		pinMarker = e.Pinned && attn != attnPinned
 	default:
 		if selected {
 			glyph = bg(styleMuted).Render("○")
@@ -4885,13 +4989,27 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		titleMax = max(12, rowWidth-rightW-lipgloss.Width(hCell)-11)
 	case rowWidth < 90:
 		titleMax = 24
-	case rowWidth >= 135:
-		titleMax = 42
+	default:
+		// Wide rows: the title is the flexible column, so long titles are no longer cut at ~30
+		// cells while full paths sit beside them. Groups that show a last-prompt preview
+		// (RECENT, folder/provider) give the title less so the preview keeps ~24 cells.
+		flexible := rowWidth - rightW - lipgloss.Width(hCell) - 9
+		pct := 45
+		if groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes" {
+			pct = 60
+		}
+		titleMax = min(80, max(28, flexible*pct/100))
 	}
 	rawTitle := padRightDisplay(e.Title, titleMax)
+	if pinMarker {
+		rawTitle = padRightDisplay(e.Title, max(1, titleMax-2))
+	}
 	titleStyled := bg(styleText).Render(rawTitle)
 	if selected {
 		titleStyled = bg(styleSelectName).Render(rawTitle)
+	}
+	if pinMarker {
+		titleStyled = bg(stylePinBadge).Render("★") + sp(1) + titleStyled
 	}
 
 	left := sp(1) + bar + sp(1) + glyph + sp(1) + titleStyled
@@ -4899,7 +5017,7 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		left += sp(2) + hTag
 	}
 	avail := rowWidth - lipgloss.Width(left) - rightW - 3
-	showSummary := groupKind == "your_turn" || groupKind == "working" || groupKind == "parked" || groupKind == "notes"
+	showSummary := groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes"
 	preview := ""
 	if e.Parked == nil && !showSummary {
 		preview = e.LastUser
@@ -4947,14 +5065,18 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		if e.Working && sub != "" {
 			sub = formatCompactActivity(sub)
 		}
-		if sub == "" && e.Unread {
+		if sub == "" && e.Failed {
+			sub = "Turn failed — open to see the error"
+		} else if sub == "" && e.NeedsReply {
+			sub = "Waiting on your reply"
+		} else if sub == "" && e.Unread {
 			sub = "Finished while you were away"
 		}
 		if sub != "" {
 			subStyle := styleDim
 			if e.Working {
 				subStyle = styleRunBadge
-			} else if e.Status == core.StateNeedsInput || e.NeedsReply {
+			} else if e.Status == core.StateNeedsInput || e.NeedsReply || e.Failed {
 				subStyle = styleMuted
 			}
 			if selected {
@@ -5146,16 +5268,45 @@ func (m *Model) viewChat() string {
 		return strings.Join(mainLines, "\n")
 	}
 
+	// Narrower than sessionsBoxExpandMinWidth the box would cover the prose column, so it
+	// collapses to a badge in the top divider until focused (→ or a click on the badge).
+	if m.sessionsBoxCollapsed() && len(mainLines) > 1 {
+		m.sidebarRows = nil
+		m.notesFloatRows = nil
+		line, x0, x1 := m.renderSessionsBadgeDivider(snap, m.width, spin)
+		mainLines[1] = line
+		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = x0, x1, 1, 1
+		if x1 < x0 {
+			m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
+		}
+		return strings.Join(mainLines, "\n")
+	}
+
 	// Unified top-right floating window (Sessions on top + hairline divider + Parked & Notes below),
-	// anchored below the top divider (topY = 2) and strictly above the bottom composer.
+	// anchored below the top divider (topY = 2) and strictly above the bottom composer. It never
+	// covers a pending permission/question box, /btw or shell card: it stays within the prose rows.
 	const topY = 2
 	floatX := max(1, m.width-floatW-1)
 	overlayLimitY := m.chatComposerTopY - 1
 	if overlayLimitY <= 0 || overlayLimitY > len(mainLines)-4 {
 		overlayLimitY = len(mainLines) - 4
 	}
+	if m.chatProseEndY >= topY && m.chatProseEndY < overlayLimitY {
+		overlayLimitY = m.chatProseEndY
+	}
 	availOverlay := overlayLimitY - topY + 1
 	maxInner := min(m.height-8, availOverlay-2)
+	if maxInner < 1 && m.sidebarFocused && len(mainLines) > 1 {
+		// No room above the prompt/composer to expand: keep the badge and give keys back to
+		// the composer instead of steering an invisible box.
+		m.sidebarFocused = false
+		m.sidebarRows = nil
+		m.notesFloatRows = nil
+		line, x0, x1 := m.renderSessionsBadgeDivider(snap, m.width, spin)
+		mainLines[1] = line
+		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = x0, x1, 1, 1
+		return strings.Join(mainLines, "\n")
+	}
 	if maxInner < 1 {
 		m.sidebarRows = nil
 		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
@@ -5198,7 +5349,7 @@ func (m *Model) viewChat() string {
 
 	// Render subtle random tip card directly below the top-right floating window when
 	// there is comfortable breathing room above the composer, pending input, and /btw box.
-	if m.sidebarEndY >= topY {
+	if m.sidebarEndY >= topY && m.tipCardAllowed(snap) {
 		tipTopY := m.sidebarEndY + 2 // 1 blank breathing row below top-right floating window
 		tipLimitY := overlayLimitY
 		if m.chatProseEndY > 0 && m.chatProseEndY < tipLimitY {
@@ -5422,7 +5573,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 	} else if running > 0 {
 		badge = " " + styleRunBadge.Render(fmt.Sprintf("%s%d", spin, running))
 	} else if unreadCount > 0 {
-		badge = " " + styleWarnBadge.Render(fmt.Sprintf("●%d", unreadCount))
+		badge = " " + styleUnreadBadge.Render(fmt.Sprintf("●%d", unreadCount))
 	}
 	focusTag := ""
 	if m.sidebarFocused {
@@ -5496,9 +5647,9 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 		if s.Task.State == core.StateIdle && (runningSubs > 0 || len(s.BgTasks) > 0) {
 			glyph = bg(styleRunBadge).Render(spin)
 		} else if unread, needsReply := m.sessionUnreadOrQuestion(s); needsReply {
-			glyph = bg(styleWarnBadge).Render("?")
+			glyph = bg(styleAskBadge).Render("?")
 		} else if unread {
-			glyph = bg(styleWarnBadge).Render("●")
+			glyph = bg(styleUnreadBadge).Render("●")
 		}
 		hLabel := shortHarnessTag(s.Task.ActiveHarness)
 		if innerW >= 34 {
@@ -5733,7 +5884,11 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		shellBoxLines = renderShellBox(st, paneWidth, maxShellBody, spin)
 	}
 
+	// Rows an inline panel below the composer may use without pushing the header off-screen
+	// (header + divider + boxes + toast/queue/attachment + composer and rules + 3 prose rows).
+	m.inlinePanelMaxRows = m.height - (2 + len(inputBoxLines) + len(btwBoxLines) + len(shellBoxLines) + min(6, len(snap.QueuedPrompts)) + 2 + 3 + 3)
 	belowComposerLines := m.renderActiveInlinePanel(paneWidth)
+	m.inlinePanelMaxRows = 0
 	if len(belowComposerLines) == 0 && m.mode == modeChat {
 		if active, prefix, matches := slashDropdownState(string(m.inputRunes)); active && !m.slashHidden {
 			cur := m.slashCursor
@@ -5882,7 +6037,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		topIdx := (totalLines - m.scrollFromBottom) - viewportHeight
 		if sp, ok := findStickyTurnSpan(m.tlCache.spans, topIdx); ok {
 			maxRight := 0
-			if m.sidebarActive() {
+			if m.sidebarActive() && !m.sessionsBoxCollapsed() {
 				maxRight = max(0, paneWidth-m.floatingBoxWidth()-2)
 			}
 			if stickyLn, sepLn, sX, eX, hX, hEndX := renderStickyPromptLine(sp, paneWidth, maxRight); stickyLn != "" {
@@ -5932,7 +6087,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		m.shellBoxEndY = len(out) - 1
 	}
 	if m.toast != "" {
-		out = append(out, "  "+styleWarnBadge.Render(truncateDisplay(m.toast, max(10, paneWidth-4))))
+		out = append(out, m.renderToastLine(paneWidth))
 	}
 	if len(queuedLines) > 0 {
 		out = append(out, queuedLines...)
@@ -6176,66 +6331,6 @@ func (m *Model) renderInlineConfirmKillPanel(width int) []string {
 	return []string{row1, row2, row3}
 }
 
-func (m *Model) renderInlineHelpPanel(width int) []string {
-	head := "  " + m.brandTitle() + styleDrawerTitle.Render(" · Shortcuts")
-	if sub := styleDim.Render("  (press ? or Esc to close)"); lipgloss.Width(head)+lipgloss.Width(sub) <= width {
-		head += sub
-	}
-	type kv struct{ k, v string }
-	nav := []kv{
-		{"← / →", "Catalog / focus top-right sessions"},
-		{"Tab", "Switch between Sessions and Parked & Notes"},
-		{"Esc", "Back to Catalog (or unfocus panel)"},
-		{"Ctrl+\\", "Open / close floating sessions"},
-		{"Alt+↑↓", "Switch session (or Alt+1..9)"},
-		{"Ctrl+A", "Jump to session needing input"},
-		{"↑ / t", "Catalog folder bar (←/→ pick, 0 All)"},
-		{"Space/*/P", "Mark seen · Pin ★ session / folder"},
-		{"H / -", "Archive folder ⊘ (H in Archived restores)"},
-		{"n / f", "New / parallel session"},
-	}
-	chat := []kv{
-		{"/", "Slash commands (/usage, /park, /model)"},
-		{"Alt+P", "Open Parked Discussions below input"},
-		{"↑ / ↓", "Cycle prompt history"},
-		{"Ctrl+V", "Paste/drop image (Ctrl+X cancel/clear)"},
-		{"Enter", "Send queued now · Ctrl+X cancel last"},
-		{"@name", "Relay message to another session"},
-		{"Alt+↵", "Newline · Ctrl+Y auto/ask"},
-		{"Ctrl+O", "Native CLI · Ctrl+R reload · Ctrl+T think"},
-	}
-	renderItem := func(item kv, colW int) string {
-		kPad := padRightDisplay(item.k, 8)
-		vMax := max(6, colW-10)
-		return "  " + styleKeyHint.Render(kPad) + styleMuted.Render(truncateDisplay(item.v, vMax))
-	}
-	if width >= 86 {
-		colW := (width - 2) / 2
-		lines := []string{
-			head,
-			padStyledWidth("  "+styleSectionHead.Render("NAVIGATION"), colW) + "  " + styleSectionHead.Render("CHAT & AGENTS"),
-		}
-		for i := 0; i < max(len(nav), len(chat)); i++ {
-			left, right := "", ""
-			if i < len(nav) {
-				left = renderItem(nav[i], colW)
-			}
-			if i < len(chat) {
-				right = renderItem(chat[i], width-colW)
-			}
-			lines = append(lines, padStyledWidth(left, colW)+right)
-		}
-		return lines
-	}
-	lines := []string{head}
-	for _, it := range nav[:4] {
-		lines = append(lines, renderItem(it, width))
-	}
-	for _, it := range chat[:4] {
-		lines = append(lines, renderItem(it, width))
-	}
-	return lines
-}
 
 func (m *Model) renderInlineModelPanel(width int) []string {
 	models := m.modelOptionsForHarness(m.modelHarness)
@@ -6870,7 +6965,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	} else {
 		prof := discover.ProfileFor(snap.Task.ActiveHarness)
 		modeFull := modeStr
-		if permBadge := prof.PermissionBadge(m.mgr.ProviderPermissions(snap.Task.ActiveHarness)); permBadge != "" && width >= 76 {
+		if permBadge := prof.PermissionBadge(m.taskPermissions(snap.Task)); permBadge != "" && width >= 76 {
 			badgeStyle := styleDim
 			if strings.Contains(permBadge, "yolo") || strings.Contains(permBadge, "bypass") || strings.Contains(permBadge, "full-access") || strings.Contains(permBadge, "no-guard") || strings.Contains(permBadge, "no-ask") {
 				badgeStyle = styleErrBadge
@@ -7235,7 +7330,7 @@ func (m *Model) updateSelectModel(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		prof := discover.ProfileFor(m.modelHarness)
 		resolvedModel, resolvedEff := prof.ResolveOption(chosen, rawEff)
 		if err := m.mgr.SetTaskModelEffort(m.modelTaskID, resolvedModel, resolvedEff); err != nil {
-			m.setToast("Model error: " + err.Error())
+			m.setErrorToast("Model error: " + err.Error())
 		} else {
 			m.setToast("Session model: " + sessionModelLabel(prof, resolvedModel, resolvedEff) + m.deferredApplyNote(m.modelTaskID, m.modelHarness))
 		}

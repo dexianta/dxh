@@ -28,6 +28,10 @@ DXH_VERSION=v0.1.14 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.github
 - **Background Tasks & Subagents**: Active subagents, background terminals, timers, and crons across `agy`, `claude`, and `codex` appear directly below the composer and in Catalog/Peek, and automatically protect running work from accidental `/switch` or `/update` reloads.
 - **Smooth Scrolling**: Timeline and Markdown rendering use a two-tier render cache so mouse-wheel and `PgUp`/`PgDn` scrolling stay instant even on long sessions; leaked SGR mouse escape fragments are automatically guarded from entering the composer.
 
+- **Floating sessions box**: At 140+ columns the top-right box (sessions, then Parked & Notes) sits beside the conversation and never covers a pending permission/question box. Below 140 columns it collapses to a one-line badge in the top divider (`≡ dxh (3) ▲1 ✦1 ●1 ❖2 · →`); press `→` on an empty composer or click the badge to expand it while focused. `Ctrl+\` (or `/sidebar`) hides it entirely.
+- **Tip card**: The `✦ Tip` card under the box rotates hints. It is hidden while you're needed (permission prompt, question, `/btw` or shell card, background-task dock, inline panel). `/tips off` hides it for good (stored in settings); `/tips on` brings it back.
+- **Help & messages**: `?` (empty composer in Chat, anywhere in Catalog) opens the keys for the current screen as a scrollable sheet (`↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`; `Esc` closes). The Catalog footer hints come from the same keymap table. Toasts that report failures are red with `✗` and stay 8s; `/log` (or `L` in Catalog, or `Tab` inside the help sheet) lists the recent ones, newest first.
+
 ## 2. Ephemeral `/btw` Side Questions
 
 `/btw <question>` lets you ask a quick side question about your current session across **`agy`**, **`codex`**, and **`claude`** without polluting the main conversation or interrupting an in-flight turn:
@@ -45,6 +49,13 @@ DXH_VERSION=v0.1.14 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.github
   - `Ctrl+↑`/`Ctrl+↓` or mouse wheel over the `/btw` card: scroll long answers.
 
 ## 3. Folder Tabs, Pinning, and Type-to-Filter
+
+The Catalog inbox (`g` cycles inbox / folder / provider grouping) puts attention first:
+
+- **`▲ YOUR TURN`**: only sessions blocked on you. Glyph priority is `✗` failed turn you haven't seen > `▲` approval / input request > `?` the last reply asks you something. A failed turn leaves YOUR TURN once seen (`Space` or opening it) and keeps its `✗` in RECENT.
+- **`● UNREAD`**: turns that finished since you last looked (unseen sessions only count for 2h).
+- **`WORKING`**, then **`RECENT`**. Pinned sessions (`★`, toggled with `*`) rank first inside their group but are never "your turn"; a pinned row whose glyph shows something louder keeps a small `★` before its title.
+- Folder tabs show `▲N` (blocked) and `●N` (unread) badges.
 
 In the Session Catalog, project folders appear along the top bar:
 
@@ -117,12 +128,19 @@ Press `Ctrl+O` (or run `/native`) from Chat or Catalog to temporarily detach `dx
    dxh send tests-a "Also cover empty input edge cases."
    ```
 
+**Bridge safety rules.** The bridge identifies the calling session from the per-session `DXH_TASK_TOKEN` env var (sent as a header by `dxh` and `dxh mcp`) and, on macOS/Linux, from the socket peer's process tree. A request that matches no session is treated as **the user** (the socket is `0600`, so only your own OS user can connect). When a session is the caller:
+- A spawned child never runs looser than the caller: `ask` callers produce `ask` children, and native permission mode / sandbox / side-effect guard are capped on a coarse scale (restricted: claude plan/dontAsk, codex read-only, agy sandbox < standard: provider defaults < elevated: claude acceptEdits/auto, codex never-ask < unrestricted: bypass / skip-permissions / full-access). Because codex edits its workspace and runs sandboxed commands without raising approvals even in `ask` mode, a dxh-managed claude/agy session in `ask` mode counts as restricted: its codex children get the read-only sandbox, and it cannot `send` into a workspace-write codex session. This applies with or without `--parent` and survives restarts.
+- `dxh send` (and `dxh_send_message`) into a session with looser permissions than the sender is rejected with `permission denied: …`.
+- The `from` label is the caller's real session name.
+- An unknown or ambiguous `--parent` / session name is an error listing candidate IDs instead of a guess.
+
 ## 11. Self-Updating & In-Place Reload (`/update` & `/reload`)
 
 - **Automatic updates**. While dxh is open, it checks GitHub Releases about once an hour. It installs new versions and reopens the current chat once managed work, unsent input, and remote relay connections are clear.
 - **Inside the TUI**: Run `/update` to check GitHub Releases (`dexianta/dxh`), verify SHA-256 checksums, atomically replace the running binary, refresh non-symlink skill copies, and immediately reload `dxh` in-place (`syscall.Exec`) — reopening your active chat session with a confirmation toast.
 - **Subcommands**: `/update check` checks without installing; `/update v0.2.0` pins a tag; `/update force` forces reinstall & immediate reload; `/reload` (or `/update reload`) restarts `dxh` in-place.
 - If reload would interrupt a turn, approval, background task, or prompt queue managed by `dxh`, `/update` installs the new binary and shows `→ vX.Y.Z · /reload` in the header. Run `/reload` after that work finishes, or use `/reload force` to interrupt it. Native sessions running in another process can keep working through the reload. Replacing the binary from another terminal also shows the pending reload indicator.
+- **Stopped work after `/reload force` / quit / crash**: when dxh has to stop a harness that is mid-turn or still running background agents/shells, it records exactly what stopped. After restart the session shows a `⏸ … stopped …` timeline note, appears under YOUR TURN with `⏸ Work stopped by restart · /resume-bg`, and a startup toast counts affected sessions. Run `/resume-bg` in the session to ask the agent to resume them (Claude gets each stopped agent's ID so it can continue it via `SendMessage`, plus the background commands to re-run). The record clears itself if the agent restarts the work on its own, and when the session is killed.
 
 ## 12. Installing / Updating the `dxh` Skill
 
@@ -138,6 +156,9 @@ dxh skill show                     # Print bundled SKILL.md
 ## 13. Troubleshooting
 
 - **`cannot reach running dxh bridge`**: The `dxh` TUI isn't currently running, so `~/.dxh/bridge.sock` isn't listening. Start `dxh` first.
+- **Second / nested `dxh`**: A `dxh` started while another one is running (including inside a dxh session) never takes over `~/.dxh/bridge.sock`; it serves its own sessions on `~/.dxh/bridge-<pid>.sock` and shows a toast. A second TUI on the same database also warns that the two instances don't share live session state.
+- **`permission denied: session … cannot send to …`**: The target runs with looser permissions than the sending session. The user can send it from the TUI or a normal terminal, or tighten the target (`Ctrl+Y` / `/permission`).
+- **`unknown DXH_TASK_TOKEN`** / **`caller identity mismatch`**: The token in the environment belongs to a killed session, a previous dxh run, or a different session than the one whose process is calling.
 - **`operation not permitted` on `~/.dxh/bridge.sock`**: The harness shell sandbox blocks Unix sockets outside the workspace. Re-run outside the sandbox or register `dxh mcp` as an MCP server.
 - **Link hover pointer cursor doesn't change inside tmux**: Ensure `set -g allow-passthrough on` is enabled in `~/.tmux.conf` (and your terminal supports OSC 22, e.g. iTerm2, Ghostty, Kitty, WezTerm).
 - **Hung turn or stuck interrupt**: Press `Ctrl+C` (or `Enter` on a queued message) a second time after 1.5s to force-restart the hung subprocess cleanly; the background watchdog also auto-escalates unresponsive cancels/interrupts after 8s.

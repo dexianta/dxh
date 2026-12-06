@@ -78,6 +78,7 @@ func execBtwAgy(ctx context.Context, bin, cwd string, modelArgs []string, prompt
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = processWaitDelay
+	terminateOnCancel(cmd)
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
@@ -144,6 +145,7 @@ func runBtwClaude(ctx context.Context, opts BtwOptions, prompt string) (string, 
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = processWaitDelay
+	terminateOnCancel(cmd)
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
@@ -188,6 +190,7 @@ func runBtwCodex(ctx context.Context, opts BtwOptions, prompt string) (string, e
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = processWaitDelay
+	terminateOnCancel(cmd)
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}

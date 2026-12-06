@@ -48,6 +48,10 @@ type Options struct {
 	CwdFilter     string         // optional prefix/substring directory filter
 	LimitPerProv  int            // default 25
 	MaxAge        time.Duration  // if > 0, skip idle sessions older than MaxAge without reading transcripts
+	// DetailLimit, if > 0, caps how many of each provider's most recent sessions get
+	// transcript-derived detail (tail peeks, activity probes, subagents). Older ones keep the
+	// cheap list metadata (title, cwd, time), which is all a deep search scan needs.
+	DetailLimit int
 	ClaudeRootDir string         // optional override for tests (~/.claude/projects)
 	AgyBinary     string         // optional override for tests
 	CodexBinary   string         // optional override for tests
@@ -298,7 +302,12 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 		return nil, fmt.Errorf("parse agy session/list: %w", err)
 	}
 
-	out := make([]Session, 0, min(len(resp.Sessions), opts.LimitPerProv))
+	// Pass 1 (cheap): identity, list metadata and transcript mtime for ordering and the age cap.
+	type agyCandidate struct {
+		id, title, cwd, summary, status, tPath string
+		updatedAt, fresh                       time.Time
+	}
+	cands := make([]agyCandidate, 0, len(resp.Sessions))
 	for _, s := range resp.Sessions {
 		id := s.SessionID
 		if id == "" {
@@ -311,25 +320,47 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 		if title == "" {
 			title = strings.TrimSpace(s.Summary)
 		}
-		status := normalizeStatus(s.RunState, s.Status)
-		tPath := LocateTranscript(core.HarnessAgy, id)
-		updatedAt := parseFlexibleTime(s.UpdatedAt)
-		if opts.MaxAge > 0 && status == "idle" {
-			freshTime := updatedAt
-			if tPath != "" {
-				if st, statErr := os.Stat(tPath); statErr == nil && st.ModTime().After(freshTime) {
-					freshTime = st.ModTime()
-				}
+		c := agyCandidate{id: id, title: title, cwd: s.Cwd, summary: s.Summary,
+			status: normalizeStatus(s.RunState, s.Status), tPath: LocateTranscript(core.HarnessAgy, id),
+			updatedAt: parseFlexibleTime(s.UpdatedAt)}
+		c.fresh = c.updatedAt
+		if c.tPath != "" {
+			if st, statErr := os.Stat(c.tPath); statErr == nil && st.ModTime().After(c.fresh) {
+				c.fresh = st.ModTime()
 			}
-			if !freshTime.IsZero() && time.Since(freshTime) > opts.MaxAge {
-				continue
+		}
+		if opts.MaxAge > 0 && c.status == "idle" && !c.fresh.IsZero() && time.Since(c.fresh) > opts.MaxAge {
+			continue
+		}
+		cands = append(cands, c)
+	}
+	// Keep the most recently touched sessions (running ones first) before any transcript reads.
+	sort.SliceStable(cands, func(i, j int) bool {
+		active := func(st string) bool { return st == "running" || st == "needs_input" }
+		if ri, rj := active(cands[i].status), active(cands[j].status); ri != rj {
+			return ri
+		}
+		return cands[i].fresh.After(cands[j].fresh)
+	})
+	if len(cands) > opts.LimitPerProv {
+		cands = cands[:opts.LimitPerProv]
+	}
+
+	// Pass 2: transcript-derived detail for the most recent DetailLimit sessions.
+	out := make([]Session, 0, len(cands))
+	for i, c := range cands {
+		id, title, status, tPath, updatedAt := c.id, c.title, c.status, c.tPath, c.updatedAt
+		detailed := (opts.DetailLimit <= 0 || i < opts.DetailLimit) && ctx.Err() == nil
+		if !detailed && tPath != "" {
+			if lastMsg := lastAgyMessageTime(tPath); !lastMsg.IsZero() {
+				updatedAt = lastMsg
 			}
 		}
 		var modelName, effortName, summary, promptPreview string
 		var needsReply bool
 		var runningSubs int
 		var subagents []core.SubagentInfo
-		if tPath != "" {
+		if tPath != "" && detailed {
 			var bgNote string
 			if status == "idle" {
 				if active, note := ProbeTranscriptActivity(core.HarnessAgy, tPath); active {
@@ -344,7 +375,7 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 			}
 			peek := QuickTailPeek(core.HarnessAgy, tPath)
 			modelName = peek.Model
-			promptPreview = compactOneLine(peek.LastUser, promptPreviewLimit)
+			promptPreview = previewPrompt(core.HarnessAgy, tPath, peek.LastUser)
 			// Probe child subagents for recent sessions so parent-idle/subagent-running shows accurately as running!
 			if updatedAt.IsZero() || time.Since(updatedAt) <= 48*time.Hour {
 				subagents = DiscoverAgySubagents(tPath)
@@ -369,14 +400,14 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 			}
 			needsReply = status == "idle" && peek.NeedsReply
 		}
-		if summary == "" && strings.TrimSpace(s.Summary) != title {
-			summary = compactOneLine(s.Summary, 96)
+		if summary == "" && strings.TrimSpace(c.summary) != title {
+			summary = compactOneLine(c.summary, 96)
 		}
 		out = append(out, Session{
 			Harness:          core.HarnessAgy,
 			SessionID:        id,
 			Title:            compactOneLine(title, 80),
-			Cwd:              s.Cwd,
+			Cwd:              c.cwd,
 			Status:           status,
 			Model:            modelName,
 			Effort:           effortName,
@@ -413,60 +444,97 @@ func codexOneShot(ctx context.Context, bin string, customBin bool, msgs []any, t
 	return rpcOneShot(ctx, bin, []string{"app-server", "--listen", "stdio://"}, msgs, targetID)
 }
 
+// codexSafePageLimit is the thread/list page size dxh has always used; deep scans fall back to
+// it (and paginate) if the server rejects a larger limit.
+const codexSafePageLimit = 40
+
 func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 	bin := opts.CodexBinary
 	customBin := bin != ""
 	if bin == "" {
 		bin = resolveBin("codex")
 	}
-	raw, err := codexOneShot(ctx, bin, customBin, []any{
-		map[string]any{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"method":  "initialize",
-			"params": map[string]any{
-				"clientInfo":   map[string]any{"name": "dxh", "title": "Dexian Harness", "version": core.Version},
-				"capabilities": map[string]any{"experimentalApi": true},
-			},
-		},
-		map[string]any{
-			"jsonrpc": "2.0",
-			"method":  "initialized",
-		},
-		map[string]any{
-			"jsonrpc": "2.0",
-			"id":      2,
-			"method":  "thread/list",
-			"params": map[string]any{
-				"limit":    opts.LimitPerProv,
-				"archived": false,
-			},
-		},
-	}, 2)
-	if err != nil {
-		if isMissingBinaryErr(err) {
-			return nil, nil
+	type codexThread struct {
+		ID        string          `json:"id"`
+		Name      string          `json:"name"`
+		Preview   string          `json:"preview"`
+		Cwd       string          `json:"cwd"`
+		Status    json.RawMessage `json:"status"`
+		UpdatedAt json.RawMessage `json:"updatedAt"`
+		CreatedAt json.RawMessage `json:"createdAt"`
+	}
+	var threads []codexThread
+	// The server may cap a page below LimitPerProv (deep search scans ask for hundreds), so
+	// follow nextCursor until we have enough.
+	cursor := ""
+	pageCap := opts.LimitPerProv
+	for page := 0; page < 20 && len(threads) < opts.LimitPerProv; page++ {
+		params := map[string]any{
+			"limit":    min(pageCap, opts.LimitPerProv-len(threads)),
+			"archived": false,
 		}
-		return nil, err
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		raw, err := codexOneShot(ctx, bin, customBin, []any{
+			map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"method":  "initialize",
+				"params": map[string]any{
+					"clientInfo":   map[string]any{"name": "dxh", "title": "Dexian Harness", "version": core.Version},
+					"capabilities": map[string]any{"experimentalApi": true},
+				},
+			},
+			map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "initialized",
+			},
+			map[string]any{
+				"jsonrpc": "2.0",
+				"id":      2,
+				"method":  "thread/list",
+				"params":  params,
+			},
+		}, 2)
+		if err != nil {
+			if page > 0 {
+				break // keep the pages we already have
+			}
+			if isMissingBinaryErr(err) {
+				return nil, nil
+			}
+			if pageCap > codexSafePageLimit && ctx.Err() == nil {
+				// A server that rejects large pages still serves the inbox-sized ones.
+				pageCap = codexSafePageLimit
+				page--
+				continue
+			}
+			return nil, err
+		}
+		var resp struct {
+			Data       []codexThread `json:"data"`
+			NextCursor string        `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			if page > 0 {
+				break
+			}
+			return nil, fmt.Errorf("parse codex thread/list: %w", err)
+		}
+		threads = append(threads, resp.Data...)
+		if resp.NextCursor == "" || resp.NextCursor == cursor || len(resp.Data) == 0 {
+			break
+		}
+		cursor = resp.NextCursor
+	}
+	if len(threads) > opts.LimitPerProv {
+		threads = threads[:opts.LimitPerProv]
 	}
 
-	var resp struct {
-		Data []struct {
-			ID        string          `json:"id"`
-			Name      string          `json:"name"`
-			Preview   string          `json:"preview"`
-			Cwd       string          `json:"cwd"`
-			Status    json.RawMessage `json:"status"`
-			UpdatedAt json.RawMessage `json:"updatedAt"`
-			CreatedAt json.RawMessage `json:"createdAt"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, fmt.Errorf("parse codex thread/list: %w", err)
-	}
-
-	out := make([]Session, 0, len(resp.Data))
-	for _, th := range resp.Data {
+	out := make([]Session, 0, len(threads))
+	detailed := 0
+	for _, th := range threads {
 		if th.ID == "" {
 			continue
 		}
@@ -482,8 +550,16 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 		if opts.MaxAge > 0 && status == "idle" && !ts.IsZero() && time.Since(ts) > opts.MaxAge {
 			continue
 		}
-		transcript := LocateTranscript(core.HarnessCodex, th.ID)
-		peek := QuickTailPeek(core.HarnessCodex, transcript)
+		// Older threads beyond DetailLimit keep list metadata only (thread/list is recency
+		// ordered); Peek locates their rollout on demand.
+		var transcript, promptPreview string
+		var peek PeekData
+		if (opts.DetailLimit <= 0 || detailed < opts.DetailLimit) && ctx.Err() == nil {
+			detailed++
+			transcript = LocateTranscript(core.HarnessCodex, th.ID)
+			peek = QuickTailPeek(core.HarnessCodex, transcript)
+			promptPreview = previewPrompt(core.HarnessCodex, transcript, peek.LastUser)
+		}
 		summary := peek.Summary
 		if summary == "" && strings.TrimSpace(th.Preview) != title {
 			summary = compactOneLine(th.Preview, 96)
@@ -495,7 +571,7 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 			Cwd:           th.Cwd,
 			Status:        status,
 			Summary:       summary,
-			PromptPreview: compactOneLine(peek.LastUser, promptPreviewLimit),
+			PromptPreview: promptPreview,
 			UpdatedAt:     ts,
 			Source:        "codex app-server",
 			Transcript:    transcript,
@@ -509,6 +585,7 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 type fileEntry struct {
 	path    string
 	modTime time.Time
+	size    int64
 }
 
 func discoverClaude(ctx context.Context, opts Options) ([]Session, error) {
@@ -556,6 +633,7 @@ func discoverClaude(ctx context.Context, opts Options) ([]Session, error) {
 			files = append(files, fileEntry{
 				path:    filepath.Join(sub, e.Name()),
 				modTime: info.ModTime(),
+				size:    info.Size(),
 			})
 		}
 	}
@@ -570,131 +648,13 @@ func discoverClaude(ctx context.Context, opts Options) ([]Session, error) {
 		if ctx.Err() != nil {
 			break
 		}
-		sess, ok := parseClaudeSessionFile(f.path, f.modTime)
+		sess, ok := parseClaudeSessionFile(f.path, f.modTime, f.size)
 		if ok {
 			out = append(out, sess)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	return out, nil
-}
-
-func parseClaudeSessionFile(path string, modTime time.Time) (Session, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return Session{}, false
-	}
-	defer f.Close()
-
-	baseID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-	sess := Session{
-		Harness:    core.HarnessClaude,
-		SessionID:  baseID,
-		Status:     "idle",
-		UpdatedAt:  modTime,
-		Source:     "claude jsonl",
-		Transcript: path,
-	}
-
-	br := bufio.NewReaderSize(f, 256*1024)
-	var firstUserText, lastUserText, summaryTitle, customTitle, lastAssistantText string
-	var lastType string
-	var lastMsgTime time.Time
-	linesRead := 0
-
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			linesRead++
-			var row struct {
-				Type        string          `json:"type"`
-				SessionID   string          `json:"sessionId"`
-				Cwd         string          `json:"cwd"`
-				Summary     string          `json:"summary"`
-				CustomTitle string          `json:"customTitle"`
-				Timestamp   string          `json:"timestamp"`
-				IsMeta      bool            `json:"isMeta"`
-				IsSidechain bool            `json:"isSidechain"`
-				Message     json.RawMessage `json:"message"`
-			}
-			if json.Unmarshal(line, &row) == nil {
-				if row.SessionID != "" {
-					sess.SessionID = row.SessionID
-				}
-				if row.Cwd != "" && sess.Cwd == "" {
-					sess.Cwd = row.Cwd
-				}
-				if row.CustomTitle != "" {
-					customTitle = row.CustomTitle
-				}
-				if row.Type == "summary" && row.Summary != "" {
-					summaryTitle = row.Summary
-				}
-				if row.Type != "" {
-					lastType = row.Type
-				}
-				if (row.Type == "user" || row.Type == "assistant") && !row.IsMeta && !row.IsSidechain {
-					if ts, err := time.Parse(time.RFC3339Nano, row.Timestamp); err == nil && ts.After(lastMsgTime) {
-						lastMsgTime = ts
-					} else if ts, err := time.Parse(time.RFC3339, row.Timestamp); err == nil && ts.After(lastMsgTime) {
-						lastMsgTime = ts
-					}
-					if row.Type == "assistant" {
-						var m struct {
-							Model string `json:"model"`
-						}
-						if json.Unmarshal(row.Message, &m) == nil && strings.TrimSpace(m.Model) != "" {
-							sess.Model = strings.TrimSpace(m.Model)
-						}
-						if txt := extractClaudeMessageText(row.Message); txt != "" {
-							lastAssistantText = txt
-						}
-					}
-				}
-				if row.Type == "user" && !row.IsMeta && !row.IsSidechain {
-					if txt := extractClaudeMessageText(row.Message); txt != "" {
-						if firstUserText == "" {
-							firstUserText = txt
-						}
-						if prompt := CleanUserPrompt(txt); prompt != "" {
-							lastUserText = prompt
-						}
-					}
-				}
-			}
-		}
-		if err != nil || linesRead > 4000 {
-			break
-		}
-	}
-	if !lastMsgTime.IsZero() {
-		sess.UpdatedAt = lastMsgTime
-	}
-	if linesRead > 4000 {
-		lastUserText = QuickTailPeek(core.HarnessClaude, path).LastUser
-	}
-	sess.PromptPreview = compactOneLine(lastUserText, promptPreviewLimit)
-
-	switch {
-	case customTitle != "":
-		sess.Title = compactOneLine(customTitle, 80)
-	case summaryTitle != "":
-		sess.Title = compactOneLine(summaryTitle, 80)
-	case firstUserText != "":
-		sess.Title = compactOneLine(firstUserText, 80)
-	default:
-		return Session{}, false
-	}
-
-	// Heuristic: actively modified in the last 10s while mid-turn -> running.
-	if time.Since(modTime) < 10*time.Second && lastType == "user" {
-		sess.Status = "running"
-	}
-	if lastAssistantText != "" {
-		sess.Summary = ExtractQuestionOrTakeaway(lastAssistantText)
-		sess.NeedsReply = sess.Status == "idle" && DetectNeedsReply(lastAssistantText)
-	}
-	return sess, true
 }
 
 // HydrateHistory fetches up to maxMsgs recent user/assistant/tool items for an imported session.
@@ -707,17 +667,17 @@ func HydrateHistory(ctx context.Context, s Session, maxMsgs int) []HistoryMessag
 
 	switch s.Harness {
 	case core.HarnessClaude:
-		return hydrateClaude(s, maxMsgs)
+		return hydrateClaude(hCtx, s, maxMsgs)
 	case core.HarnessCodex:
 		return hydrateCodex(hCtx, s, maxMsgs)
 	case core.HarnessAgy:
-		return hydrateAgy(s, maxMsgs)
+		return hydrateAgy(hCtx, s, maxMsgs)
 	default:
 		return nil
 	}
 }
 
-func hydrateClaude(s Session, maxMsgs int) []HistoryMessage {
+func hydrateClaude(ctx context.Context, s Session, maxMsgs int) []HistoryMessage {
 	path := s.Transcript
 	if path == "" {
 		home, err := os.UserHomeDir()
@@ -730,44 +690,60 @@ func hydrateClaude(s Session, maxMsgs int) []HistoryMessage {
 		}
 		path = matches[0]
 	}
-	f, err := os.Open(path)
+	return hydrateTail(ctx, path, maxMsgs, claudeHistoryItems)
+}
+
+// hydrateTail returns the last maxMsgs history items of a transcript, walking it backwards
+// only as far as needed (transcripts reach 100+ MB). parse converts one line into items.
+// Returns nil if ctx ends first, so callers never replace a timeline with a partial one.
+func hydrateTail(ctx context.Context, path string, maxMsgs int, parse func(line []byte) []HistoryMessage) []HistoryMessage {
+	var groups [][]HistoryMessage // newest line first
+	n := 0
+	_, err := scanLinesReverse(ctx, path, 0, 0, func(line []byte) bool {
+		if items := parse(line); len(items) > 0 {
+			groups = append(groups, items)
+			n += len(items)
+		}
+		return n < maxMsgs
+	})
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
-
-	br := bufio.NewReaderSize(f, 512*1024)
-	var msgs []HistoryMessage
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			var row struct {
-				Type        string          `json:"type"`
-				IsMeta      bool            `json:"isMeta"`
-				IsSidechain bool            `json:"isSidechain"`
-				Timestamp   string          `json:"timestamp"`
-				Message     json.RawMessage `json:"message"`
-			}
-			if json.Unmarshal(line, &row) == nil && !row.IsMeta && !row.IsSidechain {
-				ts, _ := time.Parse(time.RFC3339, row.Timestamp)
-				switch row.Type {
-				case "user":
-					if txt := extractClaudeMessageText(row.Message); txt != "" {
-						msgs = append(msgs, HistoryMessage{Role: "user", Text: txt, Timestamp: ts})
-					}
-				case "assistant":
-					msgs = append(msgs, extractClaudeAssistantItems(row.Message, ts)...)
-				}
-			}
-		}
-		if err != nil {
-			break
-		}
+	msgs := make([]HistoryMessage, 0, n)
+	for i := len(groups) - 1; i >= 0; i-- {
+		msgs = append(msgs, groups[i]...)
 	}
 	if len(msgs) > maxMsgs {
 		msgs = msgs[len(msgs)-maxMsgs:]
 	}
 	return msgs
+}
+
+// claudeHistoryItems converts one Claude transcript line into history items, skipping
+// internal rows (meta, sidechain, compaction summaries, task notifications, command echoes).
+func claudeHistoryItems(line []byte) []HistoryMessage {
+	var row struct {
+		Type                      string          `json:"type"`
+		IsMeta                    bool            `json:"isMeta"`
+		IsSidechain               bool            `json:"isSidechain"`
+		IsCompactSummary          bool            `json:"isCompactSummary"`
+		IsVisibleInTranscriptOnly bool            `json:"isVisibleInTranscriptOnly"`
+		Timestamp                 string          `json:"timestamp"`
+		Message                   json.RawMessage `json:"message"`
+	}
+	if json.Unmarshal(line, &row) != nil || claudeRowHidden(row.IsMeta, row.IsSidechain, row.IsCompactSummary, row.IsVisibleInTranscriptOnly) {
+		return nil
+	}
+	ts, _ := time.Parse(time.RFC3339, row.Timestamp)
+	switch row.Type {
+	case "user":
+		if txt := CleanUserPrompt(extractClaudeMessageText(row.Message)); txt != "" {
+			return []HistoryMessage{{Role: "user", Text: txt, Timestamp: ts}}
+		}
+	case "assistant":
+		return extractClaudeAssistantItems(row.Message, ts)
+	}
+	return nil
 }
 
 func extractClaudeAssistantItems(raw json.RawMessage, ts time.Time) []HistoryMessage {
@@ -1016,7 +992,7 @@ func lastAgyMessageTime(path string) time.Time {
 	return latest
 }
 
-func hydrateAgy(s Session, maxMsgs int) []HistoryMessage {
+func hydrateAgy(ctx context.Context, s Session, maxMsgs int) []HistoryMessage {
 	path := s.Transcript
 	if path == "" {
 		path = LocateTranscript(core.HarnessAgy, s.SessionID)
@@ -1024,72 +1000,56 @@ func hydrateAgy(s Session, maxMsgs int) []HistoryMessage {
 	if path == "" {
 		return nil
 	}
-	return parseAgyTranscriptFile(path, maxMsgs)
+	return hydrateTail(ctx, path, maxMsgs, agyHistoryItems)
 }
 
-func parseAgyTranscriptFile(path string, maxMsgs int) []HistoryMessage {
-	f, err := os.Open(path)
-	if err != nil {
+// agyHistoryItems converts one agy transcript line into history items.
+func agyHistoryItems(line []byte) []HistoryMessage {
+	var row struct {
+		Type      string `json:"type"`
+		Source    string `json:"source"`
+		Content   string `json:"content"`
+		Thinking  string `json:"thinking"`
+		CreatedAt string `json:"created_at"`
+		ToolCalls []struct {
+			Name string          `json:"name"`
+			Args json.RawMessage `json:"args"`
+		} `json:"tool_calls"`
+	}
+	if json.Unmarshal(line, &row) != nil {
 		return nil
 	}
-	defer f.Close()
-
-	br := bufio.NewReaderSize(f, 512*1024)
+	ts, _ := time.Parse(time.RFC3339, row.CreatedAt)
 	var msgs []HistoryMessage
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			var row struct {
-				Type      string `json:"type"`
-				Source    string `json:"source"`
-				Content   string `json:"content"`
-				Thinking  string `json:"thinking"`
-				CreatedAt string `json:"created_at"`
-				ToolCalls []struct {
-					Name string          `json:"name"`
-					Args json.RawMessage `json:"args"`
-				} `json:"tool_calls"`
-			}
-			if json.Unmarshal(line, &row) == nil {
-				ts, _ := time.Parse(time.RFC3339, row.CreatedAt)
-				switch row.Type {
-				case "USER_INPUT":
-					if txt := CleanUserPrompt(row.Content); txt != "" {
-						msgs = append(msgs, HistoryMessage{Role: "user", Text: txt, Timestamp: ts})
-					}
-				case "PLANNER_RESPONSE":
-					if th := strings.TrimSpace(row.Thinking); th != "" {
-						msgs = append(msgs, HistoryMessage{Role: "thinking", Text: th, Timestamp: ts})
-					}
-					for _, tc := range row.ToolCalls {
-						if tc.Name == "update_steps" {
-							if steps := ParseStepsFromArgs(tc.Args); len(steps) > 0 {
-								msgs = append(msgs, HistoryMessage{Role: "plan", Steps: steps, Timestamp: ts})
-							}
-							continue
-						}
-						if tc.Name != "" {
-							msgs = append(msgs, HistoryMessage{
-								Role:      "tool",
-								ToolName:  tc.Name,
-								ToolInfo:  summarizeToolArgs(tc.Args),
-								ToolState: core.ToolCompleted,
-								Timestamp: ts,
-							})
-						}
-					}
-					if txt := strings.TrimSpace(row.Content); txt != "" {
-						msgs = append(msgs, HistoryMessage{Role: "assistant", Text: txt, Timestamp: ts})
-					}
+	switch row.Type {
+	case "USER_INPUT":
+		if txt := CleanUserPrompt(row.Content); txt != "" {
+			msgs = append(msgs, HistoryMessage{Role: "user", Text: txt, Timestamp: ts})
+		}
+	case "PLANNER_RESPONSE":
+		if th := strings.TrimSpace(row.Thinking); th != "" {
+			msgs = append(msgs, HistoryMessage{Role: "thinking", Text: th, Timestamp: ts})
+		}
+		for _, tc := range row.ToolCalls {
+			if tc.Name == "update_steps" {
+				if steps := ParseStepsFromArgs(tc.Args); len(steps) > 0 {
+					msgs = append(msgs, HistoryMessage{Role: "plan", Steps: steps, Timestamp: ts})
 				}
+				continue
+			}
+			if tc.Name != "" {
+				msgs = append(msgs, HistoryMessage{
+					Role:      "tool",
+					ToolName:  tc.Name,
+					ToolInfo:  summarizeToolArgs(tc.Args),
+					ToolState: core.ToolCompleted,
+					Timestamp: ts,
+				})
 			}
 		}
-		if err != nil {
-			break
+		if txt := strings.TrimSpace(row.Content); txt != "" {
+			msgs = append(msgs, HistoryMessage{Role: "assistant", Text: txt, Timestamp: ts})
 		}
-	}
-	if len(msgs) > maxMsgs {
-		msgs = msgs[len(msgs)-maxMsgs:]
 	}
 	return msgs
 }
@@ -1181,6 +1141,15 @@ func CleanUserPrompt(raw string) string {
 			return imgNote
 		}
 	}
+	// Claude Code records its own bookkeeping (background-task notifications, slash-command
+	// echoes and their local output) as "user" rows; a message that starts with one of those
+	// envelopes is not something the user typed.
+	if s = stripLeadingClaudeEnvelopes(s); s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "Caveat: The messages below were generated by the user while running local commands") {
+		return ""
+	}
 	// Otherwise strip known harness metadata blocks.
 	for _, tag := range []string{
 		"ADDITIONAL_METADATA",
@@ -1204,6 +1173,50 @@ func CleanUserPrompt(raw string) string {
 		}
 	}
 	return strings.TrimSpace(s)
+}
+
+// claudeEnvelopeTags wrap rows Claude Code writes as type "user" that are not user prompts.
+var claudeEnvelopeTags = []string{
+	"task-notification",
+	"command-name",
+	"command-message",
+	"command-args",
+	"local-command-stdout",
+	"local-command-stderr",
+	"local-command-caveat",
+	"user-prompt-submit-hook",
+}
+
+// stripLeadingClaudeEnvelopes removes Claude bookkeeping envelopes from the start of s. Only
+// leading envelopes count, so a real prompt that quotes such a tag mid-text is kept intact.
+func stripLeadingClaudeEnvelopes(s string) string {
+	for strings.HasPrefix(s, "<") {
+		matched := false
+		for _, tag := range claudeEnvelopeTags {
+			openTag := "<" + tag + ">"
+			if !strings.HasPrefix(s, openTag) {
+				continue
+			}
+			closeTag := "</" + tag + ">"
+			end := strings.Index(s, closeTag)
+			if end < 0 {
+				return ""
+			}
+			s = strings.TrimSpace(s[end+len(closeTag):])
+			matched = true
+			break
+		}
+		if !matched {
+			break
+		}
+	}
+	return s
+}
+
+// claudeRowHidden reports whether a Claude transcript row is internal (meta, sidechain,
+// compaction summary, transcript-only) rather than part of the visible conversation.
+func claudeRowHidden(isMeta, isSidechain, isCompactSummary, isVisibleInTranscriptOnly bool) bool {
+	return isMeta || isSidechain || isCompactSummary || isVisibleInTranscriptOnly
 }
 
 func extractUploadedImageNote(raw string) string {

@@ -68,10 +68,6 @@ func (m *Model) ReloadRequest() *ReloadRequest {
 	return m.reloadReq
 }
 
-func (m *Model) setToastFor(msg string, d time.Duration) {
-	m.toast = msg
-	m.toastUntil = time.Now().Add(d)
-}
 
 // applyReloadEnv restores the active session and post-reload banner left by a preceding
 // /update or /reload syscall.Exec, and immediately unsets the env vars so spawned harnesses
@@ -92,7 +88,17 @@ func (m *Model) applyReloadEnv() {
 			m.scrollFromBottom = 0
 		}
 	}
-	if note != "" {
+	stopped := 0
+	if m.mgr != nil {
+		stopped = m.mgr.InterruptedSessions()
+	}
+	if stopped > 0 {
+		hint := fmt.Sprintf("⏸ Restart stopped work in %s · open it and run /resume-bg", pluralize(stopped, "session", "sessions"))
+		if note != "" {
+			hint = note + " · " + hint
+		}
+		m.setToastFor(hint, 8*time.Second)
+	} else if note != "" {
 		m.setToastFor(note, 5*time.Second)
 	}
 }
@@ -246,7 +252,7 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 	m.updating = false
 	if msg.err != nil {
 		if !msg.opts.Automatic {
-			m.setToastFor("Update failed: "+msg.err.Error(), 6*time.Second)
+			m.setErrorToast("Update failed: "+msg.err.Error())
 		}
 		return m, nil
 	}
@@ -421,4 +427,13 @@ func (m *Model) brandTitle() string {
 		return base + " " + styleWarnBadge.Render(label+" · reloads when idle")
 	}
 	return base + " " + styleWarnBadge.Render(label+" · /reload")
+}
+
+// SetStartupNotice shows msg as a toast when the TUI opens (e.g. bridge fallback warnings).
+func (m *Model) SetStartupNotice(msg string) {
+	if strings.TrimSpace(msg) == "" {
+		return
+	}
+	m.toast = msg
+	m.toastUntil = time.Now().Add(10 * time.Second)
 }

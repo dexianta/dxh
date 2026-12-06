@@ -265,7 +265,14 @@ func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartO
 	}
 	var res struct {
 		Thread struct {
-			ID string `json:"id"`
+			ID     string `json:"id"`
+			Status struct {
+				Type string `json:"type"`
+			} `json:"status"`
+			Turns []struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+			} `json:"turns"`
 		} `json:"thread"`
 		Model           string `json:"model"`
 		ReasoningEffort string `json:"reasoningEffort"`
@@ -292,10 +299,29 @@ func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartO
 		effEffort = strings.TrimSpace(res.ReasoningEffort)
 	}
 
+	// The shared app-server may still be running a turn on this thread (dxh restarted
+	// mid-turn). Adopt it so the next prompt steers into it rather than colliding with it via
+	// turn/start. Only a live ("active") thread counts: a rollout left mid-turn by a crash can
+	// list an inProgress turn that nothing is running any more.
+	liveTurn := ""
+	if res.Thread.Status.Type == "active" {
+		for i := len(res.Thread.Turns) - 1; i >= 0; i-- {
+			if res.Thread.Turns[i].Status == "inProgress" {
+				liveTurn = res.Thread.Turns[i].ID
+				break
+			}
+		}
+	}
+
 	c.mu.Lock()
 	c.threadID = tid
 	c.model = opts.Model
 	c.effort = opts.Effort
+	if liveTurn != "" && c.activeTurnID == "" {
+		if _, done := c.completedTurns[liveTurn]; !done {
+			c.activeTurnID = liveTurn
+		}
+	}
 	state := core.StateIdle
 	if c.activeTurnID != "" {
 		state = core.StateRunning
@@ -308,6 +334,13 @@ func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartO
 
 	c.restoreCodexTerminals(ctx, tid)
 	return nil
+}
+
+// HasActiveTurn reports whether a turn is in flight (e.g. one adopted on Resume).
+func (c *CodexAdapter) HasActiveTurn() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.activeTurnID != ""
 }
 
 func (c *CodexAdapter) Prompt(ctx context.Context, text string) error {
@@ -1045,13 +1078,7 @@ func (c *CodexAdapter) Close() error {
 	c.cmd = nil
 	c.mu.Unlock()
 
-	if stdin != nil {
-		_ = stdin.Close()
-	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}
+	stopProcess(cmd, stdin)
 	c.closeEvents()
 	return nil
 }

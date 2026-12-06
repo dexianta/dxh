@@ -46,6 +46,7 @@ func TestSavedNotesCanBePreviewedEditedAndInserted(t *testing.T) {
 
 	m.View()
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m.View() // focusing expands the (collapsed below 140 cols) box on the next frame
 	m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	if !m.sidebarFocused || m.sidebarSection != sidebarNotes {
 		t.Fatal("expected Tab to focus Notes from the floating Sessions section")

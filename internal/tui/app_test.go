@@ -397,9 +397,11 @@ func TestTUILayoutInvariantsAndVisualFrames(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	assertLayoutFits(t, "catalog-80x24", m.View(), 80, 24)
 
-	// Switch to chat view with Live Side Panel (120x28) + toggled off + narrow 80x24
+	// Switch to chat view with Live Side Panel (120x28) + toggled off + narrow 80x24. Below 140
+	// cols the box collapses to a badge until focused, so focus it to inspect its rows.
 	m.mode = modeChat
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 28})
+	m.sidebarFocused = true
 	wideChat := m.View()
 	assertLayoutFits(t, "chat-with-sidebar-120x28", wideChat, 120, 28)
 	if !strings.Contains(stripANSI(wideChat), "(2)") || !strings.Contains(stripANSI(wideChat), "└") {
@@ -413,7 +415,7 @@ func TestTUILayoutInvariantsAndVisualFrames(t *testing.T) {
 		t.Fatalf("CreateTask other: %v", err)
 	}
 	if strings.Contains(stripANSI(m.View()), otherTask.Name) {
-		t.Fatalf("expected idle other-folder session hidden from floating window, but found %q", otherTask.Name)
+		t.Fatalf("expected idle other-folder session hidden from floating window, but found %q:\n%s", otherTask.Name, stripANSI(m.View()))
 	}
 	// An ACTIVE/running session in another folder SHOULD appear in the floating window with its folder tag!
 	if err := mgr.SendPrompt(otherTask.ID, "running cross-repo check"); err != nil {
@@ -429,6 +431,7 @@ func TestTUILayoutInvariantsAndVisualFrames(t *testing.T) {
 	}
 
 	// Alt+Down switches active session directly from chat; Ctrl+B toggles sidebar.
+	m.sidebarFocused = false
 	m.Update(tea.KeyMsg{Type: tea.KeyDown, Alt: true})
 	if m.activeTaskID == t1.ID {
 		t.Fatalf("expected Alt+Down to switch to sibling session")
@@ -678,17 +681,21 @@ func TestCatalogFolderTabsInboxAndPeekPane(t *testing.T) {
 		}
 	}
 
-	// * pins the selected session back into YOUR TURN!
+	// * pins the selected session: it stays out of YOUR TURN (a pin is a marker, not a
+	// blocker) and ranks first in RECENT.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'*'}})
 	_, groupsAfterPin, _ := m.buildCatalog()
 	foundPinned := false
 	for _, g := range groupsAfterPin {
-		if g.Kind == "your_turn" && len(g.Entries) == 1 && g.Entries[0].Pinned {
+		if g.Kind == "your_turn" {
+			t.Fatalf("a pin must not put a session in YOUR TURN, got %+v", g.Entries)
+		}
+		if g.Kind == "recent" && len(g.Entries) > 0 && g.Entries[0].Pinned {
 			foundPinned = true
 		}
 	}
 	if !foundPinned {
-		t.Fatalf("expected pinned session to appear in YOUR TURN, got %+v", groupsAfterPin)
+		t.Fatalf("expected pinned session first in RECENT, got %+v", groupsAfterPin)
 	}
 
 	// 0 switches to All projects view when explicitly requested.
@@ -1126,13 +1133,13 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 	m := NewModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
-	m.width = 130
+	m.width = 140
 	m.height = 30
 
-	// 1. Wide layout (130x30): ONE unified top-right floating window containing Sessions on top
+	// 1. Wide layout (140x30): ONE unified top-right floating window containing Sessions on top
 	//    and a hairline divider + ALL cross-project Parked & Notes below (ranked current project first).
 	wideView := m.View()
-	assertLayoutFits(t, "chat-parked-float-130x30", wideView, 130, 30)
+	assertLayoutFits(t, "chat-parked-float-140x30", wideView, 140, 30)
 	plainWide := stripANSI(wideView)
 	if strings.Contains(plainWide, "╭─ ❖ Parked") {
 		t.Fatalf("expected Parked embedded inside unified Sessions floating window, not a separate card:\n%s", plainWide)
@@ -1162,9 +1169,9 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 		t.Fatalf("expected ↓ at bottom of Sessions to cross into Parked & Notes section (1), got focused=%v sec=%d", m.sidebarFocused, m.sidebarSection)
 	}
 	focusedNotesView := m.View()
-	assertLayoutFits(t, "chat-parked-float-focused-130x30", focusedNotesView, 130, 30)
+	assertLayoutFits(t, "chat-parked-float-focused-140x30", focusedNotesView, 140, 30)
 	plainFocusedNotes := stripANSI(focusedNotesView)
-	if !strings.Contains(plainFocusedNotes, "· focus") || !strings.Contains(plainFocusedNotes, "v:view") || !strings.Contains(plainFocusedNotes, "Strategy") {
+	if !strings.Contains(plainFocusedNotes, "· focus") || !strings.Contains(plainFocusedNotes, "v view") || !strings.Contains(plainFocusedNotes, "Strategy") {
 		t.Fatalf("expected focused unified float with readable hints and expanded selected title:\n%s", plainFocusedNotes)
 	}
 	// Up at cursor 0 moves focus back up to Sessions!
@@ -1190,7 +1197,7 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 		t.Fatalf("expected Ctrl+\\ to hide unified floating window")
 	}
 	hiddenView := m.View()
-	assertLayoutFits(t, "chat-parked-float-hidden-130x30", hiddenView, 130, 30)
+	assertLayoutFits(t, "chat-parked-float-hidden-140x30", hiddenView, 140, 30)
 	plainHidden := stripANSI(hiddenView)
 	if strings.Contains(plainHidden, "├─ ❖ Parked") || strings.Contains(plainHidden, "3 parked") {
 		t.Fatalf("expected clean chat with no floating Sessions/Parked window or bottom dock after Ctrl+\\:\n%s", plainHidden)
@@ -1217,7 +1224,7 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 	if !strings.Contains(plainNarrow[idxComp:], filepath.Base(projA)) {
 		t.Fatalf("expected folder basename %q visible below composer:\n%s", filepath.Base(projA), plainNarrow[idxComp:])
 	}
-	m.width = 130
+	m.width = 140
 	m.height = 30
 
 	// 1d. Project folder tabs stay 100% pure sessions (no notes/parked at the top),
@@ -1260,7 +1267,7 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 		t.Fatalf("expected bare /park to open modeParked, got %v", m.mode)
 	}
 	drawerView := m.View()
-	assertLayoutFits(t, "chat-parked-drawer-130x30", drawerView, 130, 30)
+	assertLayoutFits(t, "chat-parked-drawer-140x30", drawerView, 140, 30)
 	plainDrawer := stripANSI(drawerView)
 	if !strings.Contains(plainDrawer, "Parked Discussions") || strings.Index(plainDrawer, " > ") > strings.Index(plainDrawer, "Parked Discussions") {
 		t.Fatalf("expected Parked Discussions drawer BELOW composer:\n%s", plainDrawer)
@@ -1269,7 +1276,7 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 	// 3. Pressing 'v' shows inline Markdown preview; Esc returns to list.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'v'}})
 	previewView := m.View()
-	assertLayoutFits(t, "chat-parked-preview-130x30", previewView, 130, 30)
+	assertLayoutFits(t, "chat-parked-preview-140x30", previewView, 140, 30)
 	if !strings.Contains(stripANSI(previewView), "Benchmark slice 1") {
 		t.Fatalf("expected brief preview content:\n%s", stripANSI(previewView))
 	}
@@ -1335,7 +1342,7 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 	if !strings.Contains(plainNarrowBoth, "1 subagent active") || !strings.Contains(plainNarrowBoth, "3 parked") {
 		t.Fatalf("expected both subagent tree and compact parked strip below composer on narrow screen:\n%s", plainNarrowBoth)
 	}
-	m.width = 130
+	m.width = 140
 	m.height = 30
 
 	// 8. Verify /note saves a folder-associated quick note (Kind="note") and slashCommandTokenLen
@@ -1384,7 +1391,7 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 	}
 	// Verify both Parked (❖) and Notes (✎) appear together in the unified floating window!
 	bothFloatView := m.View()
-	assertLayoutFits(t, "chat-parked-and-notes-float-130x30", bothFloatView, 130, 30)
+	assertLayoutFits(t, "chat-parked-and-notes-float-140x30", bothFloatView, 140, 30)
 	plainBothFloat := stripANSI(bothFloatView)
 	if !strings.Contains(plainBothFloat, "├─ ❖ Parked & Notes (4)") || !strings.Contains(plainBothFloat, "✎ explore zero-") {
 		t.Fatalf("expected both parked ideas and saved /note inside unified floating window:\n%s", plainBothFloat)
@@ -1678,13 +1685,13 @@ func TestGitStatusUnreadFloatCopyAndFind(t *testing.T) {
 	m := NewModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = t1.ID
-	m.width = 136
+	m.width = 140
 	m.height = 30
 
 	// Inject cached git status (main*) and verify footer below composer displays "(main*)".
 	m.Update(gitStatusMsg{Cwd: filepath.Clean(dir), Branch: "main", Dirty: true})
 	chatView := m.View()
-	assertLayoutFits(t, "chat-git-branch-unread-136x30", chatView, 136, 30)
+	assertLayoutFits(t, "chat-git-branch-unread-140x30", chatView, 140, 30)
 	plainChat := stripANSI(chatView)
 	if !strings.Contains(plainChat, "(main*)") {
 		t.Fatalf("expected git branch + dirty indicator '(main*)' in bottom footer:\n%s", plainChat)
@@ -1695,7 +1702,7 @@ func TestGitStatusUnreadFloatCopyAndFind(t *testing.T) {
 	// When short commit hash is present, footer renders "(main@e065de3*)" cleanly.
 	m.Update(gitStatusMsg{Cwd: filepath.Clean(dir), Branch: "main", Hash: "e065de3", Dirty: true})
 	hashView := m.View()
-	assertLayoutFits(t, "chat-git-branch-hash-136x30", hashView, 136, 30)
+	assertLayoutFits(t, "chat-git-branch-hash-140x30", hashView, 140, 30)
 	plainHash := stripANSI(hashView)
 	if !strings.Contains(plainHash, "(main@e065de3*)") {
 		t.Fatalf("expected git branch + short hash '(main@e065de3*)' in bottom footer:\n%s", plainHash)
@@ -1758,7 +1765,7 @@ func TestGitStatusUnreadFloatCopyAndFind(t *testing.T) {
 		t.Fatalf("expected modeFind with 2 matches for 'alpha', got mode=%v matches=%d", m.mode, m.findTotalMatches)
 	}
 	findView := m.View()
-	assertLayoutFits(t, "chat-find-drawer-136x30", findView, 136, 30)
+	assertLayoutFits(t, "chat-find-drawer-140x30", findView, 140, 30)
 	plainFind := stripANSI(findView)
 	if !strings.Contains(plainFind, "/find") || !strings.Contains(plainFind, "1/2") {
 		t.Fatalf("expected inline /find bar with 1/2 match counter:\n%s", plainFind)
@@ -2814,7 +2821,7 @@ func TestFloatingTipCardBelowRightWindow(t *testing.T) {
 	}
 
 	m := NewModel(mgr)
-	m.width = 132
+	m.width = 140
 	m.height = 30
 	m.mode = modeChat
 	m.activeTaskID = task.ID
@@ -2822,9 +2829,9 @@ func TestFloatingTipCardBelowRightWindow(t *testing.T) {
 
 	// 2. On a roomy terminal, the tip card renders below the top-right floating window and above the composer.
 	view := m.View()
-	assertLayoutFits(t, "chat-floating-tip-132x30", view, 132, 30)
+	assertLayoutFits(t, "chat-floating-tip-140x30", view, 140, 30)
 	if m.tipEndY < m.tipTopY {
-		t.Fatalf("expected floating tip card visible on 132x30 (sidebarEndY=%d, composerTopY=%d)", m.sidebarEndY, m.chatComposerTopY)
+		t.Fatalf("expected floating tip card visible on 140x30 (sidebarEndY=%d, composerTopY=%d)", m.sidebarEndY, m.chatComposerTopY)
 	}
 	if m.tipTopY != m.sidebarEndY+2 {
 		t.Fatalf("expected tip card 1 blank row below sidebar (tipTopY=%d, sidebarEndY=%d)", m.tipTopY, m.sidebarEndY)
@@ -2863,7 +2870,7 @@ func TestFloatingTipCardBelowRightWindow(t *testing.T) {
 	// 5. Hiding sidebar via Ctrl+\ also hides the tip card cleanly.
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlBackslash})
 	hiddenView := m.View()
-	assertLayoutFits(t, "chat-floating-tip-hidden-132x30", hiddenView, 132, 30)
+	assertLayoutFits(t, "chat-floating-tip-hidden-140x30", hiddenView, 140, 30)
 	if m.tipEndY >= m.tipTopY {
 		t.Fatalf("expected tip card hidden when floating sidebar is hidden")
 	}

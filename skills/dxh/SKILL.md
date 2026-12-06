@@ -59,29 +59,32 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/kill` | — | Kill & archive the current session. |
 | `/update` | `[check\|vX.Y.Z\|force\|reload]` | Install a verified GitHub Release and reload `dxh`. Reload waits if it would interrupt work managed by `dxh`. |
 | `/reload` | `[force]` | Restart `dxh` in-place via `exec` and reopen the active session. |
+| `/resume-bg` | | Ask the agent to pick back up a turn or background agents/shells that a reload, quit, or crash stopped. |
 | `/quit` | — | Exit `dxh` cleanly (or press `Ctrl+Q` / `Ctrl+C` twice within 2s). |
 
 ## 3. Essential TUI Shortcuts
 
 ### Session Catalog
 - **`↑`/`↓`** (or `j`/`k`) move selection · **`Enter`** open session · **`v`** toggle live Peek pane · **`/`** search sessions across all folders · **`g`** cycle grouping (`inbox` / `folder` / `provider`) · **`0`–`3`** filter harness (`0` All, `1` agy, `2` codex, `3` claude).
-- **Top Folder Bar**: press **`Esc`**, **`←`**, **`t`**, or **`↑`** at top of list to focus the folder bar:
+- **Top Folder Bar**: press **`←`**, **`t`**, or **`↑`** at top of list to focus the folder bar:
   - **`←`/`→`** or **`Tab`/`Shift+Tab`** cycle folders · **type any letters** to live-filter folders (prefix, substring, and fuzzy match) · **`*`** pin/unpin folder (`★`, fixed leftmost order so tabs never jump) · **`-`** archive folder to `⊘ Archived` · **`0`** All · **`Enter`/`↓`** drop into sessions · **`Esc`** clear filter.
   - From anywhere in Catalog: **`Shift+P`** pins/unpins the active folder tab, or **right-click** any folder tab; **`H`** or **`-`** archives the selected session's folder (`H` inside `⊘ Archived` restores it).
-- **Inbox triage**: **`Space`** mark seen · **`*`** (or `b`) pin/unpin session (`★`) · **`H`/`-`** archive/restore folder · **`n`** new session · **`f`** parallel child · **`r`** rename · **`s`** switch harness · **`p`** toggle permissions · **`x`/`d`** kill managed session (stays excluded from rescans) · **`Ctrl+O`** open in native CLI · **`Ctrl+R`** rescan · **`Alt+P`** jump to Notes & Parked · **`T`** switch theme · **`?`** shortcuts overlay.
+- **Inbox triage**: **`Space`** mark seen · **`*`** (or `b`) pin/unpin session (`★`) · **`H`/`-`** archive/restore folder · **`n`** new session · **`f`** parallel child · **`r`** rename · **`s`** switch harness · **`p`** toggle permissions · **`x`/`d`** kill managed session (stays excluded from rescans) · **`Ctrl+O`** open in native CLI · **`Ctrl+R`** rescan · **`Alt+P`** jump to Notes & Parked · **`T`** switch theme · **`u`** usage · **`m`** load/hide >3d sessions · **`Tab`/`Shift+Tab`** next/previous folder tab · **`?`** keys for this screen (scrollable; footer hints come from the same keymap) · **`L`** message log.
+- **Inbox groups**: `▲ YOUR TURN` = blocked on you (`✗` unseen failure > `▲` approval > `?` question); `● UNREAD` = finished since you looked; pins (`★`) rank first but are never "your turn".
 
 ### Chat View
-- **Navigation**: **`←`** (empty composer) or **`Esc`** return to Catalog · **`→`** (empty composer) focus top-right floating Sessions & Notes (`Tab` switches sections, `q` hides) · **`Ctrl+\`** toggle floating panel · **`Alt+↑`/`Alt+↓`** (or `Alt+1..9`) switch sessions · **`Ctrl+A`** / **`Alt+A`** jump to next session needing attention.
+- **Navigation**: **`←`** (empty composer) or **`Esc`** return to Catalog · **`→`** (empty composer) focus top-right floating Sessions & Notes (`Tab` switches sections, `q` hides) · **`Ctrl+\`** toggle floating panel (below 140 cols it is a one-line `≡` badge in the top divider until focused) · **`Alt+↑`/`Alt+↓`** (or `Alt+1..9`) switch sessions · **`Alt+A`** / **`Ctrl+]`** jump to next session needing attention.
 - **Composer & Mentions**: **`@file`** fuzzy-pick repo files · **`@session <msg>`** relay to another session · **`Alt+Enter`** / **`Ctrl+J`** newline · **`↑`/`↓`** per-session prompt history · **`Option+←`/`→`** word jump · **`Ctrl+W`** / **`Alt+D`** delete word · **`Ctrl+S`** save composer text as a note or open Notes · **`Ctrl+V`** paste clipboard screenshot (or drag/drop image) · **`Ctrl+X`** clear attachments, or cancel queued prompts one at a time (most recent first) · **`Enter`** (empty composer) or **`Alt+S`** interrupt current turn & send queued prompt (press again after 1.5s to force-restart a hung turn).
-- **Drawers & Views**: **`Ctrl+O`** native CLI escape hatch · **`Ctrl+Y`** toggle `auto`/`ask` permissions · **`Ctrl+T`** toggle full thinking · **`Ctrl+R`** reload history · **`Alt+P`** open Parked drawer · **`PgUp`/`PgDn`** or mouse wheel scroll chat · **`Ctrl+↑`/`Ctrl+↓`** (or wheel over `/btw` card) scroll `/btw` · **`Esc`** dismiss `/btw` card without leaving chat.
-- **Question / Permission Drawer**: **`↑`/`↓`** select option · **`Space`** toggle multi-select checkbox · **`Enter`** confirm · **`1`–`9`** quick-pick · **`←`/`Shift+Tab`** previous question · **`y`/`a`/`n`** allow once / always / deny permissions.
+- **Drawers & Views**: **`Ctrl+O`** native CLI escape hatch · **`Ctrl+Y`** toggle `auto`/`ask` permissions · **`Ctrl+T`** toggle full thinking · **`Ctrl+R`** reload this chat's history (`/reload` restarts dxh) · **`?`** keys for Chat · **`/log`** recent messages & errors · **`/tips off`** hide tip cards · **`Alt+P`** open Parked drawer · **`PgUp`/`PgDn`** or mouse wheel scroll chat · **`Ctrl+↑`/`Ctrl+↓`** (or wheel over `/btw` card) scroll `/btw` · **`Esc`** dismiss `/btw` card without leaving chat.
+- **Question / Permission Drawer**: **`↑`/`↓`** select option · **`Space`** toggle multi-select checkbox · **`Enter`** confirm · **`1`–`9`** quick-pick · **`←`/`Shift+Tab`** previous question · **`y`/`a a`/`n`** allow once / always (press `a` twice) / deny permissions.
 
 ## 4. Cross-Harness Bridge CLI (Agent-to-Agent Delegation)
 
 When launched by `dxh`, these env vars are set automatically:
 - `DXH_TASK_ID` — your session's task ID (default `--parent` in `dxh spawn`)
-- `DXH_SESSION_NAME` — your session's display name (default `--from` in `dxh send`)
+- `DXH_SESSION_NAME` — your session's display name
 - `DXH_BRIDGE_SOCK` — active bridge Unix socket path
+- `DXH_TASK_TOKEN` — per-session secret that identifies your session to the bridge (sent automatically by `dxh` and `dxh mcp`; don't share it)
 
 Pass `--json` to any bridge command for machine-readable output. Flags may appear before or after positional arguments.
 
@@ -106,6 +109,14 @@ dxh spawn codex "Fix failing test" --model gpt-5.4 --effort high --cwd /path/to/
 Useful flags:
 - `dxh send`: `--no-wait`, `--from <label>`, `--timeout 5m`, `--json`
 - `dxh spawn`: `--name <name>`, `--parent <session>`, `--no-parent`, `--cwd <dir>`, `--model <m>`, `--effort <e>`, `--wait`, `--timeout 5m`, `--json`
+
+Rules the bridge enforces when **a session** (not the user) calls it — the calling session is recognised by `DXH_TASK_TOKEN` and by the process tree, so these can't be bypassed with `--no-parent` or `--from`:
+- **Spawned children never get looser permissions than you.** If you are in `ask` mode the child is `ask`; its native mode / sandbox / side-effect guard are capped at yours (e.g. a codex read-only session can't spawn a claude `bypassPermissions` or agy skip-permissions child, and a codex child of an `ask`-mode claude/agy session runs in the read-only sandbox, because codex edits its workspace without asking even in `ask` mode). The cap is stored on the child and inherited by its own children.
+- **`dxh send` into a looser session is refused**: `permission denied: session "a" (ask mode, standard) cannot send to "b" (auto mode, standard) because the target runs with looser permissions …`. Ask the user to send it, or have them tighten the target first. Waiting for a child's reply (`--wait`) is unaffected.
+- **Messages are labelled with your real session name**; `--from` only applies when the user runs `dxh send` from a normal terminal.
+- **Ambiguous names are errors**: if two sessions share a name, `dxh send/read` fail with `session "x" is ambiguous … use one of the IDs: …` — retry with the ID from `dxh sessions`.
+- **Unknown `--parent` is an error** (it no longer silently creates an unlinked session). If `$DXH_TASK_ID` is stale, pass `--parent <session>` or `--no-parent`.
+- `unknown DXH_TASK_TOKEN` means your session was killed or dxh restarted.
 
 ## 5. Standalone CLI Commands
 

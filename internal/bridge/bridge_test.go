@@ -16,19 +16,22 @@ import (
 )
 
 type echoAdapter struct {
-	h       core.Harness
-	events  chan core.Event
-	lastEnv []string
+	h         core.Harness
+	events    chan core.Event
+	lastEnv   []string
+	lastPerms core.ProviderPermissions
 }
 
 func (e *echoAdapter) Harness() core.Harness     { return e.h }
 func (e *echoAdapter) Events() <-chan core.Event { return e.events }
 func (e *echoAdapter) Start(_ context.Context, opts adapter.StartOptions) (string, error) {
 	e.lastEnv = append([]string(nil), opts.Env...)
+	e.lastPerms = opts.Permissions
 	return "sid-" + string(e.h), nil
 }
 func (e *echoAdapter) Resume(_ context.Context, _ string, opts adapter.StartOptions) error {
 	e.lastEnv = append([]string(nil), opts.Env...)
+	e.lastPerms = opts.Permissions
 	return nil
 }
 func (e *echoAdapter) Cancel(context.Context) error                               { return nil }
@@ -79,7 +82,7 @@ func TestBridgeMCPCrossHarnessMessaging(t *testing.T) {
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"dxh_list_sessions","arguments":{}}}`,
 	}
 	var out bytes.Buffer
-	if err := serveMCPWithClient(strings.NewReader(strings.Join(inLines, "\n")+"\n"), &out, client); err != nil {
+	if err := serveMCPWithClient(strings.NewReader(strings.Join(inLines, "\n")+"\n"), &out, client, ""); err != nil {
 		t.Fatalf("serveMCPWithClient: %v", err)
 	}
 

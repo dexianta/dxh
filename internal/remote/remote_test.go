@@ -509,11 +509,11 @@ func TestRemoteHelpersAndValidation(t *testing.T) {
 	defer authHTTP.Close()
 
 	// Wrong code -> 401 error.
-	if _, err := ProbeServer(context.Background(), authHTTP.URL, "wrong"); err == nil || !strings.Contains(err.Error(), "401") {
+	if _, err := ProbeServer(context.Background(), authHTTP.URL, "wrong", false); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("expected 401 probe error for wrong code, got %v", err)
 	}
 	// Correct code -> OK with AuthRequired=true.
-	res, err := ProbeServer(context.Background(), authHTTP.URL, "my-host-code")
+	res, err := ProbeServer(context.Background(), authHTTP.URL, "my-host-code", false)
 	if err != nil {
 		t.Fatalf("expected probe success, got %v", err)
 	}
@@ -526,7 +526,7 @@ func TestRemoteHelpersAndValidation(t *testing.T) {
 		_, _ = w.Write([]byte("hello world"))
 	}))
 	defer otherHTTP.Close()
-	if _, err := ProbeServer(context.Background(), otherHTTP.URL, ""); err == nil || !strings.Contains(err.Error(), "valid dxh relay") {
+	if _, err := ProbeServer(context.Background(), otherHTTP.URL, "", false); err == nil || !strings.Contains(err.Error(), "valid dxh relay") {
 		t.Fatalf("expected non-dxh relay error, got %v", err)
 	}
 
@@ -540,7 +540,7 @@ func TestRemoteHelpersAndValidation(t *testing.T) {
 		http.Error(w, "upgrade not supported", http.StatusUpgradeRequired)
 	}))
 	defer noWS.Close()
-	if _, err := ProbeServer(context.Background(), noWS.URL, ""); err == nil || !strings.Contains(err.Error(), "WebSocket upgrade failed") {
+	if _, err := ProbeServer(context.Background(), noWS.URL, "", false); err == nil || !strings.Contains(err.Error(), "WebSocket upgrade failed") {
 		t.Fatalf("expected WebSocket upgrade failure error, got %v", err)
 	}
 }
