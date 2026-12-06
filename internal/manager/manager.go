@@ -1735,6 +1735,9 @@ func (m *Manager) KillTask(taskID string) error {
 
 // SwitchHarness moves a task to a different harness while keeping prior Run IDs and building a handoff prompt.
 func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
+	// Build the handoff (which shells out to git) before taking the write lock: holding
+	// m.mu across a slow `git status` would freeze every session.
+	handoff := m.handoffSnapshot(taskID)
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
 	if !ok {
@@ -1760,7 +1763,6 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 	mt.runningSince = time.Time{}
 	mt.clearPending()
 
-	handoff := buildHandoffPrompt(mt.task.Name, prevHarness, mt.task.Cwd, mt.timeline)
 
 	// Reuse existing run for target harness if one exists, otherwise create a new run.
 	var targetRun *core.Run
@@ -1833,6 +1835,7 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 // a compact summary of recent conversation context (+ optional focus directive),
 // resetting the session's context window cleanly across agy, codex, and claude.
 func (m *Manager) CompactTask(taskID, focus string) error {
+	handoff := m.handoffSnapshot(taskID) // git runs outside m.mu (see SwitchHarness)
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
 	if !ok {
@@ -1853,7 +1856,6 @@ func (m *Manager) CompactTask(taskID, focus string) error {
 	mt.runningSince = time.Time{}
 	mt.clearPending()
 
-	handoff := buildHandoffPrompt(mt.task.Name, harness, mt.task.Cwd, mt.timeline)
 	focus = strings.TrimSpace(focus)
 	if focus != "" {
 		handoff += "\nCompaction focus requested by user:\n" + focus + "\n"
@@ -4872,6 +4874,24 @@ func subagentsEqual(a, b []core.SubagentInfo) bool {
 	return true
 }
 
+// handoffSnapshot builds a task's handoff text from a copy of its state, without holding
+// m.mu while buildHandoffPrompt shells out to git.
+func (m *Manager) handoffSnapshot(taskID string) string {
+	m.mu.RLock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.RUnlock()
+		return ""
+	}
+	name, from, cwd := mt.task.Name, mt.task.ActiveHarness, mt.task.Cwd
+	timeline := append([]TimelineItem(nil), mt.timeline...)
+	m.mu.RUnlock()
+	return buildHandoffPrompt(name, from, cwd, timeline)
+}
+
+// handoffGitTimeout bounds the best-effort `git status` in a handoff (huge repos, hung NFS).
+const handoffGitTimeout = 1500 * time.Millisecond
+
 func buildHandoffPrompt(taskName string, from core.Harness, cwd string, timeline []TimelineItem) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Handoff context from previous %s session for task %q (cwd: %s):\n\n", from, taskName, cwd)
@@ -4896,7 +4916,11 @@ func buildHandoffPrompt(taskName string, from core.Harness, cwd string, timeline
 	}
 
 	// Best-effort git status snapshot.
-	if out, err := exec.Command("git", "-C", cwd, "status", "--short").Output(); err == nil {
+	gitCtx, gitCancel := context.WithTimeout(context.Background(), handoffGitTimeout)
+	defer gitCancel()
+	gitCmd := exec.CommandContext(gitCtx, "git", "-C", cwd, "status", "--short")
+	gitCmd.WaitDelay = 300 * time.Millisecond // don't wait on pipes held by a killed git's children
+	if out, err := gitCmd.Output(); err == nil {
 		s := strings.TrimSpace(string(out))
 		if s != "" {
 			b.WriteString("\n## Working tree (git status --short)\n")
