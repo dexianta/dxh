@@ -2013,6 +2013,10 @@ var retryBackoff = 250 * time.Millisecond
 
 var errRunSuperseded = errors.New("task run superseded")
 
+// discoverAgySubagents parses an agy parent transcript for its subagents (a full read); a
+// variable so tests can count how often the watcher pays for it.
+var discoverAgySubagents = discover.DiscoverAgySubagents
+
 // SendPromptNowWithAttachments interrupts any running turn to send the prompt immediately,
 // or dispatches right away on idle sessions and harnesses that support mid-turn steering.
 func (m *Manager) SendPromptNowWithAttachments(taskID, text string, attachments []core.Attachment) error {
@@ -4634,8 +4638,11 @@ func (m *Manager) pollExternalOnce() {
 			subsDiff := false
 			bgDiff := false
 			if tg.harness == core.HarnessAgy {
-				if fileChanged || len(tg.subagents) == 0 {
-					newSubs = discover.DiscoverAgySubagents(p)
+				// Subagents are declared in the parent transcript, so a full re-parse is only
+				// needed when it changed; otherwise just probe known children's status. (Gating
+				// on "no subagents yet" re-parsed whole multi-MB transcripts every 1.5s.)
+				if fileChanged {
+					newSubs = discoverAgySubagents(p)
 				} else {
 					newSubs = discover.ProbeAgySubagents(tg.subagents)
 				}
@@ -4798,8 +4805,8 @@ func (m *Manager) pollExternalOnce() {
 		subsPolled := false
 		bgPolled := false
 		if tg.harness == core.HarnessAgy {
-			if fileChanged || len(tg.subagents) == 0 {
-				newSubs = discover.DiscoverAgySubagents(p)
+			if fileChanged {
+				newSubs = discoverAgySubagents(p)
 				subsPolled = true
 			} else if len(tg.subagents) > 0 {
 				newSubs = discover.ProbeAgySubagents(tg.subagents)
