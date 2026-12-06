@@ -53,6 +53,10 @@ type AgyAdapter struct {
 	stderrR    *os.File
 	stderrDone chan struct{}
 	sessionID  string
+	// curModel / curEffort are what agy is actually running (normalized), so a rejected
+	// switch can report the real model instead of the requested one. Guarded by mu.
+	curModel  string
+	curEffort string
 	bus       *eventBus
 	closing   atomic.Bool
 
@@ -203,17 +207,41 @@ func (a *AgyAdapter) Start(ctx context.Context, opts StartOptions) (string, erro
 	a.sessionID = sid
 	a.mu.Unlock()
 
-	a.applyModelAndEffort(ctx, sid, opts)
-	prof := discover.ProfileFor(core.HarnessAgy)
-	if opts.Model != "" || opts.Effort != "" {
-		curModel, curEffort = prof.NormalizeModelEffort(opts.Model, opts.Effort)
-	} else {
-		curModel, curEffort = prof.NormalizeModelEffort(curModel, curEffort)
-	}
-
+	curModel, curEffort, note := a.applyRequestedModel(ctx, sid, opts, curModel, curEffort)
 	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sid, Model: curModel, Effort: curEffort})
+	if note != "" {
+		a.emit(core.Event{Type: core.EventSystemNote, Text: note})
+	}
 	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateIdle})
 	return sid, nil
+}
+
+// applyRequestedModel applies opts' model/effort (if any) to a freshly created or loaded
+// session whose own metadata reported sessModel/sessEffort. It returns the model/effort agy
+// is actually running and, if the switch was rejected, a note explaining it.
+func (a *AgyAdapter) applyRequestedModel(ctx context.Context, sid string, opts StartOptions, sessModel, sessEffort string) (model, effort, note string) {
+	prof := discover.ProfileFor(core.HarnessAgy)
+	model, effort = prof.NormalizeModelEffort(sessModel, sessEffort)
+	if opts.Model != "" || opts.Effort != "" {
+		wantModel, wantEffort := prof.NormalizeModelEffort(opts.Model, opts.Effort)
+		modelApplied, err := a.applyModelAndEffort(ctx, sid, StartOptions{Model: wantModel, Effort: wantEffort})
+		if err == nil {
+			model, effort = wantModel, wantEffort
+		} else {
+			if modelApplied {
+				model = wantModel
+			}
+			want := strings.TrimSpace(wantModel + " " + wantEffort)
+			note = fmt.Sprintf("agy could not switch to %q: %v", want, err)
+			if model != "" {
+				note += fmt.Sprintf(" (still using %s)", model)
+			}
+		}
+	}
+	a.mu.Lock()
+	a.curModel, a.curEffort = model, effort
+	a.mu.Unlock()
+	return model, effort, note
 }
 
 func parseAgySessionMeta(raw json.RawMessage) (sid, model, effort string) {
@@ -254,19 +282,45 @@ func (a *AgyAdapter) SetModelEffort(ctx context.Context, model, effort string) e
 		return errors.New("agy adapter not started")
 	}
 	normModel, normEffort := discover.ProfileFor(core.HarnessAgy).NormalizeModelEffort(model, effort)
-	a.applyModelAndEffort(ctx, sid, StartOptions{Model: normModel, Effort: normEffort})
+	modelApplied, err := a.applyModelAndEffort(ctx, sid, StartOptions{Model: normModel, Effort: normEffort})
+	a.mu.Lock()
+	if err != nil {
+		// Report what agy is actually running, not the rejected request.
+		if modelApplied {
+			a.curModel = normModel
+		}
+	} else {
+		if normModel != "" {
+			a.curModel = normModel
+		}
+		a.curEffort = normEffort
+	}
+	gotModel, gotEffort := a.curModel, a.curEffort
+	a.mu.Unlock()
+	if err != nil {
+		a.emit(core.Event{Type: core.EventSessionReady, SessionID: sid, Model: gotModel, Effort: gotEffort})
+		return err
+	}
 	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sid, Model: normModel, Effort: normEffort})
 	return nil
 }
 
-func (a *AgyAdapter) applyModelAndEffort(ctx context.Context, sid string, opts StartOptions) {
+// applyModelAndEffort switches the session's model and/or reasoning effort. It fails if agy
+// rejects the model, or an explicitly requested effort under every known config id; syncing
+// the thought level implied by a tiered model id stays best-effort. modelApplied reports
+// whether a requested model switch went through (false if none was requested).
+func (a *AgyAdapter) applyModelAndEffort(ctx context.Context, sid string, opts StartOptions) (modelApplied bool, err error) {
 	model, effort := discover.ProfileFor(core.HarnessAgy).NormalizeModelEffort(opts.Model, opts.Effort)
+	explicitEffort := effort != ""
 	if model != "" {
 		var ignored json.RawMessage
-		_ = a.peer.Call(ctx, "session/set_model", map[string]any{
+		if err := a.peer.Call(ctx, "session/set_model", map[string]any{
 			"sessionId": sid,
 			"modelId":   model,
-		}, &ignored)
+		}, &ignored); err != nil {
+			return false, fmt.Errorf("agy session/set_model %s: %w", model, err)
+		}
+		modelApplied = true
 		// Also sync thought_level explicitly when model encodes a thinking tier
 		// (e.g. "gemini-4-neon-xhigh") so ACP configOptions stays aligned.
 		if _, tier := discover.SplitModelEffort(model, ""); tier != "" && effort == "" {
@@ -281,13 +335,16 @@ func (a *AgyAdapter) applyModelAndEffort(ctx context.Context, sid string, opts S
 			"configId":  "thought_level",
 			"value":     effort,
 		}, &ignored); err != nil {
-			_ = a.peer.Call(ctx, "session/set_config_option", map[string]any{
+			if err2 := a.peer.Call(ctx, "session/set_config_option", map[string]any{
 				"sessionId": sid,
 				"configId":  "effort",
 				"value":     effort,
-			}, &ignored)
+			}, &ignored); err2 != nil && explicitEffort {
+				return modelApplied, fmt.Errorf("agy set reasoning effort %s: %w", effort, err)
+			}
 		}
 	}
+	return modelApplied, nil
 }
 
 func (a *AgyAdapter) Resume(ctx context.Context, sessionID string, opts StartOptions) error {
@@ -322,15 +379,11 @@ func (a *AgyAdapter) Resume(ctx context.Context, sessionID string, opts StartOpt
 	a.sessionID = sessionID
 	a.mu.Unlock()
 
-	prof := discover.ProfileFor(core.HarnessAgy)
-	if opts.Model != "" || opts.Effort != "" {
-		a.applyModelAndEffort(ctx, sessionID, opts)
-		curModel, curEffort = prof.NormalizeModelEffort(opts.Model, opts.Effort)
-	} else {
-		curModel, curEffort = prof.NormalizeModelEffort(curModel, curEffort)
-	}
-
+	curModel, curEffort, note := a.applyRequestedModel(ctx, sessionID, opts, curModel, curEffort)
 	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sessionID, Model: curModel, Effort: curEffort})
+	if note != "" {
+		a.emit(core.Event{Type: core.EventSystemNote, Text: note})
+	}
 	return nil
 }
 

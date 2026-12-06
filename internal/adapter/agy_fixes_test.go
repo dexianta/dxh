@@ -339,3 +339,99 @@ for line in sys.stdin:
 		}
 	}
 }
+
+const agyModelRejectMock = `
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+    elif m == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s",
+              "models": {"currentModelId": "gemini-3-flash"}}})
+    elif m == "session/set_model":
+        if msg["params"]["modelId"] == "bogus-model":
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unknown model bogus-model"}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif m == "session/set_config_option":
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unsupported"}})
+`
+
+// A rejected model switch must surface as an error and must not report the requested model
+// as the one agy is running.
+func TestAgySetModelEffortReportsRejectedModel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a := startAgyMock(t, ctx, "mock-agy-model-reject", agyModelRejectMock)
+	readyModel := func() string {
+		for {
+			select {
+			case <-ctx.Done():
+				t.Fatal("timeout waiting for SessionReady")
+			case ev := <-a.Events():
+				if ev.Type == core.EventSessionReady {
+					return ev.Model
+				}
+			}
+		}
+	}
+	if got := readyModel(); got != "gemini-3-flash" {
+		t.Fatalf("Start reported %q, want gemini-3-flash", got)
+	}
+
+	err := a.SetModelEffort(ctx, "bogus-model", "")
+	if err == nil || !strings.Contains(err.Error(), "unknown model") {
+		t.Fatalf("SetModelEffort(bogus) err = %v, want the agy rejection", err)
+	}
+	if got := readyModel(); got != "gemini-3-flash" {
+		t.Fatalf("after rejected switch SessionReady reported %q, want still gemini-3-flash", got)
+	}
+
+	// An explicitly requested effort agy cannot apply is an error too.
+	if err := a.SetModelEffort(ctx, "", "low"); err == nil {
+		t.Fatal("SetModelEffort(effort only) with no config option support returned nil")
+	}
+	readyModel()
+
+	if err := a.SetModelEffort(ctx, "gemini-3-pro", ""); err != nil {
+		t.Fatalf("SetModelEffort(valid): %v", err)
+	}
+	if got := readyModel(); got != "gemini-3-pro" {
+		t.Fatalf("after valid switch SessionReady reported %q, want gemini-3-pro", got)
+	}
+}
+
+// Start with a model agy rejects keeps reporting the model agy actually runs.
+func TestAgyStartWithRejectedModelReportsActualModel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	mock := writeMockScript(t, "mock-agy-model-reject-start", agyMockPrelude+agyModelRejectMock)
+	a := NewAgyAdapter()
+	defer a.Close()
+	if _, err := a.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock, Model: "bogus-model"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	var note string
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("timeout")
+		case ev := <-a.Events():
+			switch ev.Type {
+			case core.EventSessionReady:
+				if ev.Model != "gemini-3-flash" {
+					t.Fatalf("SessionReady reported %q, want the running gemini-3-flash", ev.Model)
+				}
+			case core.EventSystemNote:
+				note = ev.Text
+			case core.EventStateChanged:
+				if !strings.Contains(note, "bogus-model") {
+					t.Fatalf("no note explaining the rejected model, got %q", note)
+				}
+				return
+			}
+		}
+	}
+}
