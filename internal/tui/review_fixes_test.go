@@ -10,6 +10,7 @@ import (
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -75,5 +76,47 @@ func TestSessionsBadgeCountsFailedSessions(t *testing.T) {
 	line := strings.Split(stripANSI(m.View()), "\n")[1]
 	if !strings.Contains(line, "≡") || !strings.Contains(line, "✗1") {
 		t.Fatalf("badge must count the failed session: %q", line)
+	}
+}
+
+// A multi-line error (raw git stderr) becomes a one-line toast and /log row.
+func TestMultiLineToastIsFlattened(t *testing.T) {
+	m := uxCatalogModel(t, 100, 20)
+	for i := 0; i < 8; i++ {
+		m.setErrorToast(fmt.Sprintf("Worktree error: fatal: not a git repository %d\nhint: run git init\nhint: or cd elsewhere", i))
+	}
+	if strings.Contains(m.toast, "\n") {
+		t.Fatalf("toast kept newlines: %q", m.toast)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'L'}})
+	view := m.View()
+	if n := len(strings.Split(view, "\n")); n > 20 {
+		t.Fatalf("/log sheet is %d lines tall on a 20-line terminal", n)
+	}
+}
+
+// In folder grouping a folder ranks by its newest session, not by a pinned old one.
+func TestFolderGroupsRankByNewestSession(t *testing.T) {
+	m := uxCatalogModel(t, 100, 30)
+	now := time.Now()
+	m.Update(discoverDoneMsg{res: discover.Result{Sessions: []discover.Session{
+		// All older than 2h so none is "unread" (which would pull it out of its folder group).
+		{Harness: core.HarnessClaude, SessionID: "a1", Title: "alpha work", Cwd: "/work/alpha", Status: "idle", UpdatedAt: now.Add(-3 * time.Hour)},
+		{Harness: core.HarnessClaude, SessionID: "d1", Title: "delta work", Cwd: "/work/delta", Status: "idle", UpdatedAt: now.Add(-5 * time.Hour)},
+		{Harness: core.HarnessCodex, SessionID: "b-old", Title: "beta pinned", Cwd: "/work/beta", Status: "idle", UpdatedAt: now.Add(-50 * time.Hour)},
+		{Harness: core.HarnessClaude, SessionID: "b-new", Title: "beta fresh", Cwd: "/work/beta", Status: "idle", UpdatedAt: now.Add(-150 * time.Minute)},
+	}}})
+	m.mgr.ToggleSessionPin("codex:b-old")
+	m.catalogFolder = ""
+	m.catalogGroupIdx = 1 // folder grouping
+	_, groups, _ := m.buildCatalog()
+	var order []string
+	for _, g := range groups {
+		if g.Kind == "folder" {
+			order = append(order, g.Label)
+		}
+	}
+	if len(order) == 0 || !strings.Contains(order[0], "beta") {
+		t.Fatalf("the folder with the newest session (beta, 2.5h ago) must come first: %v", order)
 	}
 }

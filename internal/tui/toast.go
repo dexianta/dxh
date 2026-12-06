@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
@@ -22,6 +23,9 @@ type toastEntry struct {
 // showToast is the single funnel for every toast: it sets the visible line, resets the
 // error flag and records the message in the in-memory history.
 func (m *Model) showToast(msg string, d time.Duration, isErr bool) {
+	// Toasts and /log rows are one line each: flatten multi-line messages (e.g. raw git
+	// stderr "fatal: …\nhint: …") so they can't push the layout past the screen.
+	msg = strings.Join(strings.Fields(msg), " ")
 	m.toast = msg
 	m.toastErr = isErr
 	m.toastUntil = time.Now().Add(d)

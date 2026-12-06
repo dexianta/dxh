@@ -1766,8 +1766,9 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			if modeName == "provider" {
 				return harnessIndex(core.Harness(keys[i])) < harnessIndex(core.Harness(keys[j]))
 			}
-			ti := buckets[keys[i]][0].UpdatedAt
-			tj := buckets[keys[j]][0].UpdatedAt
+			// A folder ranks by its most recent session; after pinnedThenRecent the
+			// first entry may be an old pinned one.
+			ti, tj := newestUpdatedAt(buckets[keys[i]]), newestUpdatedAt(buckets[keys[j]])
 			if !ti.Equal(tj) {
 				return ti.After(tj)
 			}
@@ -1836,6 +1837,16 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		flat = append(flat, g.Entries...)
 	}
 	return tabs, groups, flat
+}
+
+func newestUpdatedAt(entries []catalogEntry) time.Time {
+	var newest time.Time
+	for _, e := range entries {
+		if e.UpdatedAt.After(newest) {
+			newest = e.UpdatedAt
+		}
+	}
+	return newest
 }
 
 func (m *Model) openCatalog() tea.Cmd {
