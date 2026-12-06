@@ -1180,13 +1180,7 @@ func (a *AgyAdapter) Close() error {
 	a.cmd = nil
 	a.mu.Unlock()
 
-	if stdin != nil {
-		_ = stdin.Close()
-	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}
+	stopProcess(cmd, stdin)
 	a.closeEvents()
 	return nil
 }

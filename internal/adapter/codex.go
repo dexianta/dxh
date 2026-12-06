@@ -1045,13 +1045,7 @@ func (c *CodexAdapter) Close() error {
 	c.cmd = nil
 	c.mu.Unlock()
 
-	if stdin != nil {
-		_ = stdin.Close()
-	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}
+	stopProcess(cmd, stdin)
 	c.closeEvents()
 	return nil
 }
