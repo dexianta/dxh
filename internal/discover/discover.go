@@ -591,17 +591,17 @@ func HydrateHistory(ctx context.Context, s Session, maxMsgs int) []HistoryMessag
 
 	switch s.Harness {
 	case core.HarnessClaude:
-		return hydrateClaude(s, maxMsgs)
+		return hydrateClaude(hCtx, s, maxMsgs)
 	case core.HarnessCodex:
 		return hydrateCodex(hCtx, s, maxMsgs)
 	case core.HarnessAgy:
-		return hydrateAgy(s, maxMsgs)
+		return hydrateAgy(hCtx, s, maxMsgs)
 	default:
 		return nil
 	}
 }
 
-func hydrateClaude(s Session, maxMsgs int) []HistoryMessage {
+func hydrateClaude(ctx context.Context, s Session, maxMsgs int) []HistoryMessage {
 	path := s.Transcript
 	if path == "" {
 		home, err := os.UserHomeDir()
@@ -614,22 +614,28 @@ func hydrateClaude(s Session, maxMsgs int) []HistoryMessage {
 		}
 		path = matches[0]
 	}
-	f, err := os.Open(path)
+	return hydrateTail(ctx, path, maxMsgs, claudeHistoryItems)
+}
+
+// hydrateTail returns the last maxMsgs history items of a transcript, walking it backwards
+// only as far as needed (transcripts reach 100+ MB). parse converts one line into items.
+// Returns nil if ctx ends first, so callers never replace a timeline with a partial one.
+func hydrateTail(ctx context.Context, path string, maxMsgs int, parse func(line []byte) []HistoryMessage) []HistoryMessage {
+	var groups [][]HistoryMessage // newest line first
+	n := 0
+	_, err := scanLinesReverse(ctx, path, 0, 0, func(line []byte) bool {
+		if items := parse(line); len(items) > 0 {
+			groups = append(groups, items)
+			n += len(items)
+		}
+		return n < maxMsgs
+	})
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
-
-	br := bufio.NewReaderSize(f, 512*1024)
-	var msgs []HistoryMessage
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			msgs = append(msgs, claudeHistoryItems(line)...)
-		}
-		if err != nil {
-			break
-		}
+	msgs := make([]HistoryMessage, 0, n)
+	for i := len(groups) - 1; i >= 0; i-- {
+		msgs = append(msgs, groups[i]...)
 	}
 	if len(msgs) > maxMsgs {
 		msgs = msgs[len(msgs)-maxMsgs:]
@@ -910,7 +916,7 @@ func lastAgyMessageTime(path string) time.Time {
 	return latest
 }
 
-func hydrateAgy(s Session, maxMsgs int) []HistoryMessage {
+func hydrateAgy(ctx context.Context, s Session, maxMsgs int) []HistoryMessage {
 	path := s.Transcript
 	if path == "" {
 		path = LocateTranscript(core.HarnessAgy, s.SessionID)
@@ -918,72 +924,56 @@ func hydrateAgy(s Session, maxMsgs int) []HistoryMessage {
 	if path == "" {
 		return nil
 	}
-	return parseAgyTranscriptFile(path, maxMsgs)
+	return hydrateTail(ctx, path, maxMsgs, agyHistoryItems)
 }
 
-func parseAgyTranscriptFile(path string, maxMsgs int) []HistoryMessage {
-	f, err := os.Open(path)
-	if err != nil {
+// agyHistoryItems converts one agy transcript line into history items.
+func agyHistoryItems(line []byte) []HistoryMessage {
+	var row struct {
+		Type      string `json:"type"`
+		Source    string `json:"source"`
+		Content   string `json:"content"`
+		Thinking  string `json:"thinking"`
+		CreatedAt string `json:"created_at"`
+		ToolCalls []struct {
+			Name string          `json:"name"`
+			Args json.RawMessage `json:"args"`
+		} `json:"tool_calls"`
+	}
+	if json.Unmarshal(line, &row) != nil {
 		return nil
 	}
-	defer f.Close()
-
-	br := bufio.NewReaderSize(f, 512*1024)
+	ts, _ := time.Parse(time.RFC3339, row.CreatedAt)
 	var msgs []HistoryMessage
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			var row struct {
-				Type      string `json:"type"`
-				Source    string `json:"source"`
-				Content   string `json:"content"`
-				Thinking  string `json:"thinking"`
-				CreatedAt string `json:"created_at"`
-				ToolCalls []struct {
-					Name string          `json:"name"`
-					Args json.RawMessage `json:"args"`
-				} `json:"tool_calls"`
-			}
-			if json.Unmarshal(line, &row) == nil {
-				ts, _ := time.Parse(time.RFC3339, row.CreatedAt)
-				switch row.Type {
-				case "USER_INPUT":
-					if txt := CleanUserPrompt(row.Content); txt != "" {
-						msgs = append(msgs, HistoryMessage{Role: "user", Text: txt, Timestamp: ts})
-					}
-				case "PLANNER_RESPONSE":
-					if th := strings.TrimSpace(row.Thinking); th != "" {
-						msgs = append(msgs, HistoryMessage{Role: "thinking", Text: th, Timestamp: ts})
-					}
-					for _, tc := range row.ToolCalls {
-						if tc.Name == "update_steps" {
-							if steps := ParseStepsFromArgs(tc.Args); len(steps) > 0 {
-								msgs = append(msgs, HistoryMessage{Role: "plan", Steps: steps, Timestamp: ts})
-							}
-							continue
-						}
-						if tc.Name != "" {
-							msgs = append(msgs, HistoryMessage{
-								Role:      "tool",
-								ToolName:  tc.Name,
-								ToolInfo:  summarizeToolArgs(tc.Args),
-								ToolState: core.ToolCompleted,
-								Timestamp: ts,
-							})
-						}
-					}
-					if txt := strings.TrimSpace(row.Content); txt != "" {
-						msgs = append(msgs, HistoryMessage{Role: "assistant", Text: txt, Timestamp: ts})
-					}
+	switch row.Type {
+	case "USER_INPUT":
+		if txt := CleanUserPrompt(row.Content); txt != "" {
+			msgs = append(msgs, HistoryMessage{Role: "user", Text: txt, Timestamp: ts})
+		}
+	case "PLANNER_RESPONSE":
+		if th := strings.TrimSpace(row.Thinking); th != "" {
+			msgs = append(msgs, HistoryMessage{Role: "thinking", Text: th, Timestamp: ts})
+		}
+		for _, tc := range row.ToolCalls {
+			if tc.Name == "update_steps" {
+				if steps := ParseStepsFromArgs(tc.Args); len(steps) > 0 {
+					msgs = append(msgs, HistoryMessage{Role: "plan", Steps: steps, Timestamp: ts})
 				}
+				continue
+			}
+			if tc.Name != "" {
+				msgs = append(msgs, HistoryMessage{
+					Role:      "tool",
+					ToolName:  tc.Name,
+					ToolInfo:  summarizeToolArgs(tc.Args),
+					ToolState: core.ToolCompleted,
+					Timestamp: ts,
+				})
 			}
 		}
-		if err != nil {
-			break
+		if txt := strings.TrimSpace(row.Content); txt != "" {
+			msgs = append(msgs, HistoryMessage{Role: "assistant", Text: txt, Timestamp: ts})
 		}
-	}
-	if len(msgs) > maxMsgs {
-		msgs = msgs[len(msgs)-maxMsgs:]
 	}
 	return msgs
 }

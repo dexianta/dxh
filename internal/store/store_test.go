@@ -140,3 +140,40 @@ func TestCreateTaskAndRunRollsBackOnRunError(t *testing.T) {
 		t.Fatalf("failed run creation should roll back the task, got %v", err)
 	}
 }
+
+func TestReplaceAndAppendEventsInOneTransaction(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, id := range []string{"a", "b"} {
+		if err := st.CreateTaskAndRun(core.Task{ID: id, Name: id, Cwd: "/w", ActiveHarness: core.HarnessClaude, ActiveRunID: "r" + id, State: core.StateIdle},
+			core.Run{ID: "r" + id, TaskID: id, Harness: core.HarnessClaude, Cwd: "/w"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ev := func(task, text string) core.Event {
+		return core.Event{TaskID: task, RunID: "r" + task, Harness: core.HarnessClaude, Type: core.EventTextDelta, Text: text}
+	}
+	if err := st.AppendEvents([]core.Event{ev("a", "a1"), ev("a", "a2"), ev("b", "b1")}); err != nil {
+		t.Fatalf("AppendEvents: %v", err)
+	}
+	if err := st.ReplaceEvents("a", []core.Event{ev("a", "new1"), ev("a", "new2"), ev("a", "new3")}); err != nil {
+		t.Fatalf("ReplaceEvents: %v", err)
+	}
+	a, _ := st.ListEvents("a", 0)
+	b, _ := st.ListEvents("b", 0)
+	if len(a) != 3 || a[0].Text != "new1" || a[2].Text != "new3" {
+		t.Fatalf("task a events = %+v", a)
+	}
+	if len(b) != 1 || b[0].Text != "b1" {
+		t.Fatalf("other task's events must be untouched: %+v", b)
+	}
+	if err := st.ReplaceEvents("a", nil); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := st.ListEvents("a", 0); len(a) != 0 {
+		t.Fatalf("replace with nothing should clear: %d left", len(a))
+	}
+}

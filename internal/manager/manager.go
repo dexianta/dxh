@@ -140,6 +140,7 @@ type managedTask struct {
 	lastFileMod      time.Time
 	lastFileSize     int64
 	externalActive   bool
+	hydrated         hydrationMark // history the timeline was last rebuilt from (see hydrate.go)
 	contextTokens    int
 	contextWindow    int
 	contextEstimated bool
@@ -1383,9 +1384,6 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 		m.mu.Unlock()
 		return 0, nil
 	}
-	if len(hist) > 0 {
-		_ = m.store.ClearEvents(taskID)
-	}
 	if trPath != "" && mt.transcriptPath == "" {
 		mt.transcriptPath = trPath
 	}
@@ -1413,6 +1411,7 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 			fallback = now
 		}
 		hydratedEvents = applyHydratedItems(mt, taskID, runID, harness, hist, fallback)
+		mt.markHydrated(historySignature(hist))
 		if ts := latestHistoryTime(hist); !ts.IsZero() {
 			mt.task.UpdatedAt = ts
 			tCopy := mt.task
@@ -1421,10 +1420,11 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 	}
 	m.mu.Unlock()
 
-	if len(hydratedEvents) > 0 || updatedTask != nil {
+	if len(hist) > 0 || updatedTask != nil {
+		replace := len(hist) > 0
 		m.enqueuePersist(func() {
-			for _, ev := range hydratedEvents {
-				_, _ = m.store.AppendEvent(ev)
+			if replace {
+				_ = m.store.ReplaceEvents(taskID, hydratedEvents)
 			}
 			if updatedTask != nil {
 				_ = m.store.UpdateTask(*updatedTask)
@@ -1438,12 +1438,11 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 
 func appendHydratedItems(st *store.Store, mt *managedTask, taskID, runID string, harness core.Harness, hist []discover.HistoryMessage, fallbackTime time.Time) {
 	evs := applyHydratedItems(mt, taskID, runID, harness, hist, fallbackTime)
+	mt.markHydrated(historySignature(hist))
 	if st == nil {
 		return
 	}
-	for _, ev := range evs {
-		_, _ = st.AppendEvent(ev)
-	}
+	_ = st.AppendEvents(evs)
 }
 
 func applyHydratedItems(mt *managedTask, taskID, runID string, harness core.Harness, hist []discover.HistoryMessage, fallbackTime time.Time) []core.Event {
@@ -4764,6 +4763,7 @@ func (m *Manager) pollExternalOnce() {
 				notified := subsDiff || bgDiff
 				var staleAdapter adapter.Adapter
 				var autoEvents []core.Event
+				var autoReplaced bool
 				var autoTaskToSave *core.Task
 				m.mu.Lock()
 				if mt, ok := m.tasks[tg.taskID]; ok {
@@ -4778,7 +4778,7 @@ func (m *Manager) pollExternalOnce() {
 					stillEligible := (mt.task.State == core.StateIdle || mt.externalActive) && mt.lastLocalTurnAt.Equal(tg.lastLocalTurn) &&
 						mt.lastAdapterEventAt.Equal(tg.lastAdapterEv)
 					if stillEligible {
-						if len(autoHist) > 0 {
+						if sig := historySignature(autoHist); len(autoHist) > 0 && !mt.hydrationUnchanged(sig) {
 							mt.timeline = nil
 							mt.streamTextIdx = -1
 							mt.streamThinkIdx = -1
@@ -4788,6 +4788,8 @@ func (m *Manager) pollExternalOnce() {
 								msgTime = info.ModTime()
 							}
 							autoEvents = applyHydratedItems(mt, tg.taskID, mt.task.ActiveRunID, tg.harness, autoHist, msgTime)
+							mt.markHydrated(sig)
+							autoReplaced = true
 							mt.task.UpdatedAt = msgTime
 							tCopy := mt.task
 							autoTaskToSave = &tCopy
@@ -4837,16 +4839,14 @@ func (m *Manager) pollExternalOnce() {
 					}
 				}
 				m.mu.Unlock()
-				if len(autoEvents) > 0 || autoTaskToSave != nil {
+				if autoReplaced || autoTaskToSave != nil {
 					tid := tg.taskID
 					evs := autoEvents
+					replace := autoReplaced
 					tCopy := autoTaskToSave
 					m.enqueuePersist(func() {
-						if len(evs) > 0 {
-							_ = m.store.ClearEvents(tid)
-							for _, ev := range evs {
-								_, _ = m.store.AppendEvent(ev)
-							}
+						if replace {
+							_ = m.store.ReplaceEvents(tid, evs)
 						}
 						if tCopy != nil {
 							_ = m.store.UpdateTask(*tCopy)
@@ -4966,7 +4966,8 @@ func (m *Manager) pollExternalOnce() {
 			mt.bgTasks = newBg
 			changedUI = true
 		}
-		if len(newHist) > 0 {
+		var extReplaced bool
+		if sig := historySignature(newHist); len(newHist) > 0 && !mt.hydrationUnchanged(sig) {
 			mt.timeline = nil
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
@@ -4976,6 +4977,8 @@ func (m *Manager) pollExternalOnce() {
 				msgTime = info.ModTime()
 			}
 			extEvents = applyHydratedItems(mt, tg.taskID, mt.task.ActiveRunID, tg.harness, newHist, msgTime)
+			mt.markHydrated(sig)
+			extReplaced = true
 			mt.task.UpdatedAt = msgTime
 			changedUI = true
 		}
@@ -5019,16 +5022,14 @@ func (m *Manager) pollExternalOnce() {
 		}
 		m.mu.Unlock()
 
-		if len(extEvents) > 0 || extTaskToSave != nil {
+		if extReplaced || extTaskToSave != nil {
 			tid := tg.taskID
 			evs := extEvents
+			replace := extReplaced
 			tCopy := extTaskToSave
 			m.enqueuePersist(func() {
-				if len(evs) > 0 {
-					_ = m.store.ClearEvents(tid)
-					for _, ev := range evs {
-						_, _ = m.store.AppendEvent(ev)
-					}
+				if replace {
+					_ = m.store.ReplaceEvents(tid, evs)
 				}
 				if tCopy != nil {
 					_ = m.store.UpdateTask(*tCopy)
