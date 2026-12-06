@@ -3027,7 +3027,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			// (e.g. Claude ExitPlanMode), AND (when the provider's side-effect guard is
 			// enabled) external/destructive side-effect tools.
 			guardOn := m.providerPermissionsLocked(mt.task.ActiveHarness).SideEffectGuard
-			if ev.InputReq != nil && ev.InputReq.Kind == core.InputKindPermission && mt.task.PermissionMode != core.PermAsk && !isAlwaysPromptRequest(ev.InputReq) && (!guardOn || !isSideEffectRequest(ev.InputReq)) {
+			if m.autoApprovableLocked(mt, ev.InputReq) {
 				reqID := ev.InputReq.ID
 				label := ev.InputReq.Title
 				if ev.InputReq.Details != "" {
@@ -3440,7 +3440,9 @@ func (m *Manager) SetPermissionMode(taskID string, mode core.PermissionMode) err
 
 	var autoApproveAdapter adapter.Adapter
 	var autoApproveReqID string
-	if mode == core.PermAuto && mt.pendingInput != nil && mt.pendingInput.Kind == core.InputKindPermission && mt.liveAdapter != nil {
+	// Switching to auto approves the pending request only if auto mode would have approved it
+	// on arrival: plan approvals and guarded side-effect actions still wait for you.
+	if mode == core.PermAuto && mt.liveAdapter != nil && m.autoApprovableLocked(mt, mt.pendingInput) {
 		autoApproveAdapter = mt.liveAdapter
 		autoApproveReqID = mt.pendingInput.ID
 		mt.pendingInput = nil
@@ -4874,6 +4876,21 @@ func resolveBgConflictChoice(decision core.InputDecision) string {
 
 // isAlwaysPromptRequest identifies interactive approval gates (like Claude's ExitPlanMode)
 // that must always pause for explicit user confirmation even in auto mode with guard off.
+// autoApprovableLocked reports whether auto mode may approve req without asking: a plain
+// permission (not a question, not a plan approval) that the side-effect guard doesn't hold.
+func (m *Manager) autoApprovableLocked(mt *managedTask, req *core.InputRequest) bool {
+	if req == nil || req.Kind != core.InputKindPermission || mt.task.PermissionMode == core.PermAsk {
+		return false
+	}
+	if isAlwaysPromptRequest(req) {
+		return false
+	}
+	if m.providerPermissionsLocked(mt.task.ActiveHarness).SideEffectGuard && isSideEffectRequest(req) {
+		return false
+	}
+	return true
+}
+
 func isAlwaysPromptRequest(req *core.InputRequest) bool {
 	if req == nil {
 		return false
