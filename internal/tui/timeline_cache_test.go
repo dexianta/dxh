@@ -231,6 +231,9 @@ func TestChatStickyQuestionHeader(t *testing.T) {
 	if !strings.Contains(viewLines[2], "Explain how the sticky question header works") || !strings.Contains(viewLines[2], "[✕]") {
 		t.Fatalf("expected sticky prompt + [✕] on row 2, got: %q", viewLines[2])
 	}
+	if !strings.Contains(viewLines[3], "────────") {
+		t.Fatalf("expected bottom separator padding on row 3 below sticky prompt, got: %q", viewLines[3])
+	}
 
 	// 2. Clicking the prompt text jumps back up to the full prompt so sticky header hides.
 	m.Update(tea.MouseMsg{X: m.stickyPromptStartX + 4, Y: m.stickyPromptY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})

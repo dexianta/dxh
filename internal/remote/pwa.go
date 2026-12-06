@@ -149,6 +149,18 @@ func (s *Server) handleServiceWorker(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+func (s *Server) handleJsQR(w http.ResponseWriter, r *http.Request) {
+	data, err := webFS.ReadFile("web/jsqr.min.js")
+	if err != nil {
+		http.Error(w, "qr decoder unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data)
+}
+
 func (s *Server) handleIconSVG(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=86400")

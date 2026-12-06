@@ -21,7 +21,7 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 )
 
-//go:embed web/index.html web/manifest.webmanifest web/sw.js
+//go:embed web/index.html web/manifest.webmanifest web/sw.js web/jsqr.min.js
 var webFS embed.FS
 
 const (
@@ -142,6 +142,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
 	s.mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
 	s.mux.HandleFunc("GET /sw.js", s.handleServiceWorker)
+	s.mux.HandleFunc("GET /jsqr.min.js", s.handleJsQR)
 	s.mux.HandleFunc("GET /apple-touch-icon.png", s.handleIconPNG(180, false))
 	s.mux.HandleFunc("GET /icons/icon.svg", s.handleIconSVG)
 	s.mux.HandleFunc("GET /icons/icon-180.png", s.handleIconPNG(180, false))

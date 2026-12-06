@@ -1,9 +1,10 @@
 // dxh remote PWA Service Worker
 // Network-first for app shell pages with offline fallback; never caches WebSockets or APIs.
-const CACHE_NAME = 'dxh-pwa-v21';
+const CACHE_NAME = 'dxh-pwa-v22';
 const SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',
+  '/jsqr.min.js',
   '/icons/icon-180.png',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -39,8 +40,8 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Cache-first for static icons and manifest.
-  if (url.pathname.startsWith('/icons/') || url.pathname === '/manifest.webmanifest' || url.pathname === '/apple-touch-icon.png') {
+  // Cache-first for static icons, manifest, and bundled QR decoder.
+  if (url.pathname.startsWith('/icons/') || url.pathname === '/manifest.webmanifest' || url.pathname === '/apple-touch-icon.png' || url.pathname === '/jsqr.min.js') {
     event.respondWith(
       caches.match(req).then(cached => cached || fetch(req).then(resp => {
         if (resp && resp.ok) {

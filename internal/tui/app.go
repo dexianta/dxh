@@ -6040,10 +6040,13 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			if m.sidebarActive() && !m.sessionsBoxCollapsed() {
 				maxRight = max(0, paneWidth-m.floatingBoxWidth()-2)
 			}
-			if stickyLn, sX, eX, hX, hEndX := renderStickyPromptLine(sp, paneWidth, maxRight); stickyLn != "" {
+			if stickyLn, sepLn, sX, eX, hX, hEndX := renderStickyPromptLine(sp, paneWidth, maxRight); stickyLn != "" {
 				pinned := make([]string, len(visibleProse))
 				copy(pinned, visibleProse)
 				pinned[0] = stickyLn
+				if len(pinned) >= 2 && sepLn != "" {
+					pinned[1] = sepLn
+				}
 				visibleProse = pinned
 				m.stickyPromptY = 2
 				m.stickyPromptStartX = sX
