@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
@@ -46,7 +48,11 @@ type AgyAdapter struct {
 	stdin     io.WriteCloser
 	peer      *rpcPeer
 	stderrBuf *ringBuffer
-	sessionID string
+	// stderrR is our read end of agy's stderr pipe; stderrDone closes once it hits EOF, so a
+	// crash report can include everything agy wrote before dying.
+	stderrR    *os.File
+	stderrDone chan struct{}
+	sessionID  string
 	bus       *eventBus
 	closing   atomic.Bool
 
@@ -60,7 +66,12 @@ type AgyAdapter struct {
 	turnHadText     atomic.Bool
 	promptMu        sync.Mutex
 	promptGen       uint64
+	turnActive      bool // a session/prompt is in flight (guarded by promptMu)
 }
+
+// agyStderrDrainTimeout bounds how long a crash report waits for agy's stderr to drain
+// (a child that inherited stderr can keep it open indefinitely).
+const agyStderrDrainTimeout = 500 * time.Millisecond
 
 func NewAgyAdapter() *AgyAdapter {
 	return &AgyAdapter{
@@ -115,15 +126,31 @@ func (a *AgyAdapter) launch(ctx context.Context, opts StartOptions) error {
 	if err != nil {
 		return fmt.Errorf("agy stdout pipe: %w", err)
 	}
-	cmd.Stderr = a.stderrBuf
+	// Own the stderr pipe (instead of letting exec copy it) so we can tell when agy's
+	// stderr has fully drained after a crash.
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		return fmt.Errorf("agy stderr pipe: %w", err)
+	}
+	cmd.Stderr = stderrW
 
 	if err := cmd.Start(); err != nil {
+		_ = stderrR.Close()
+		_ = stderrW.Close()
 		return fmt.Errorf("start agy acp: %w", err)
 	}
+	_ = stderrW.Close()
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		_, _ = io.Copy(a.stderrBuf, stderrR)
+	}()
 
 	a.mu.Lock()
 	a.cmd = cmd
 	a.stdin = stdin
+	a.stderrR = stderrR
+	a.stderrDone = stderrDone
 	a.mu.Unlock()
 
 	a.peer = newRPCPeer(stdout, stdin, opts.RawLog, a.onNotify, a.onRequest, a.onExit)
@@ -367,6 +394,7 @@ func (a *AgyAdapter) startSessionPrompt(peer *rpcPeer, sid string, blocks []map[
 	if err != nil {
 		return err
 	}
+	a.turnActive = true
 	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
 	go a.awaitSessionPrompt(a.promptGen, ch)
 	return nil
@@ -387,8 +415,12 @@ func (a *AgyAdapter) awaitSessionPrompt(gen uint64, ch <-chan rpcMessage) {
 		return
 	}
 	if !ok {
-		err = errors.New("rpc connection closed while awaiting response")
-	} else if resp.Error != nil {
+		// The connection dropped (agy exited): onExit reports the crash with agy's stderr
+		// and ends the turn before the event stream finishes.
+		return
+	}
+	a.turnActive = false
+	if resp.Error != nil {
 		err = resp.Error
 	} else if len(resp.Result) > 0 {
 		if uErr := json.Unmarshal(resp.Result, &res); uErr != nil {
@@ -1231,8 +1263,51 @@ func formatAgyQuestionReply(qs []core.InputQuestion, decision core.InputDecision
 }
 
 func (a *AgyAdapter) onExit(err error) {
-	if err != nil && !a.closing.Load() {
-		a.emit(core.Event{Type: core.EventError, Error: err.Error()})
+	if !a.closing.Load() {
+		a.mu.Lock()
+		stderrDone := a.stderrDone
+		a.mu.Unlock()
+		if stderrDone != nil {
+			select {
+			case <-stderrDone:
+			case <-time.After(agyStderrDrainTimeout):
+			}
+		}
+		// Runs before bus.Finish so the turn's failure is never dropped. Bumping promptGen
+		// makes the in-flight awaitSessionPrompt a no-op if it runs after us.
+		a.promptMu.Lock()
+		inTurn := a.turnActive
+		a.turnActive = false
+		if inTurn {
+			a.promptGen++
+		}
+		if !a.closing.Load() && (inTurn || err != nil) {
+			msg := "agy exited unexpectedly"
+			if inTurn {
+				msg = "agy exited during the turn"
+			}
+			if err != nil {
+				msg += ": " + err.Error()
+			}
+			if tail := a.stderrBuf.Tail(400); tail != "" {
+				msg += " (stderr: " + tail + ")"
+			}
+			if inTurn {
+				a.qMu.Lock()
+				if a.pendingQuestion != nil && !a.pendingQuestion.emitted {
+					a.pendingQuestion = nil
+				}
+				a.qMu.Unlock()
+				a.emitMany(
+					core.Event{Type: core.EventError, Error: msg},
+					core.Event{Type: core.EventTurnDone, Error: msg},
+					core.Event{Type: core.EventStateChanged, State: core.StateError},
+				)
+			} else {
+				a.emit(core.Event{Type: core.EventError, Error: msg})
+			}
+		}
+		a.promptMu.Unlock()
 	}
 	a.bus.Finish()
 }
@@ -1246,8 +1321,10 @@ func (a *AgyAdapter) Close() error {
 	a.mu.Lock()
 	stdin := a.stdin
 	cmd := a.cmd
+	stderrR := a.stderrR
 	a.stdin = nil
 	a.cmd = nil
+	a.stderrR = nil
 	a.mu.Unlock()
 
 	if stdin != nil {
@@ -1256,6 +1333,10 @@ func (a *AgyAdapter) Close() error {
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+	}
+	if stderrR != nil {
+		// Unblocks the stderr copier if a child that inherited agy's stderr keeps it open.
+		_ = stderrR.Close()
 	}
 	a.closeEvents()
 	return nil

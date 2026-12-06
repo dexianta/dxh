@@ -282,3 +282,60 @@ for line in sys.stdin:
 		}
 	}
 }
+
+// agy dying mid-turn must still end the turn with an error carrying its stderr, before
+// the event stream closes.
+func TestAgyCrashMidTurnSurfacesStderrAndEndsTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a := startAgyMock(t, ctx, "mock-agy-crash", `
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+    elif m == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s"}})
+    elif m == "session/prompt":
+        text("working")
+        sys.stderr.write("panic: quota exhausted for project\n")
+        sys.stderr.flush()
+        sys.exit(3)
+`)
+	if err := a.Prompt(ctx, "go"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	var errText, doneErr string
+	var sawDone, sawErrState bool
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("timeout: event stream never closed")
+		case ev, ok := <-a.Events():
+			if !ok {
+				if !strings.Contains(errText, "quota exhausted") {
+					t.Fatalf("EventError %q lacks agy stderr", errText)
+				}
+				if !sawDone || !strings.Contains(doneErr, "quota exhausted") {
+					t.Fatalf("TurnDone seen=%v err=%q, want it with stderr", sawDone, doneErr)
+				}
+				if !sawErrState {
+					t.Fatal("no StateError after crash")
+				}
+				return
+			}
+			switch ev.Type {
+			case core.EventError:
+				errText += ev.Error
+			case core.EventTurnDone:
+				sawDone = true
+				doneErr = ev.Error
+			case core.EventStateChanged:
+				if ev.State == core.StateError {
+					sawErrState = true
+				}
+			}
+		}
+	}
+}
