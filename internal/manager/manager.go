@@ -1384,6 +1384,11 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 		m.mu.Unlock()
 		return 0, nil
 	}
+	if len(hist) > 0 {
+		// Clear now, under the lock, so a prompt sent right after (whose event sendPromptCore
+		// writes directly) can't be wiped by the queued re-insert below.
+		_ = m.store.ClearEvents(taskID)
+	}
 	if trPath != "" && mt.transcriptPath == "" {
 		mt.transcriptPath = trPath
 	}
@@ -1420,12 +1425,9 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 	}
 	m.mu.Unlock()
 
-	if len(hist) > 0 || updatedTask != nil {
-		replace := len(hist) > 0
+	if len(hydratedEvents) > 0 || updatedTask != nil {
 		m.enqueuePersist(func() {
-			if replace {
-				_ = m.store.ReplaceEvents(taskID, hydratedEvents)
-			}
+			_ = m.store.AppendEvents(hydratedEvents)
 			if updatedTask != nil {
 				_ = m.store.UpdateTask(*updatedTask)
 			}

@@ -244,7 +244,8 @@ type Model struct {
 	catalogShowOlder   bool // false by default: hides idle sessions untouched for >3 days
 	catalogOlderLoaded bool // true once older (>3d) sessions have been scanned from providers
 	catalogUsedMaxAge  bool // true when the latest scan filtered to <=3d sessions for fast startup
-	catalogDeepLoaded  bool // true once `/` search asked providers for (nearly) every session
+	catalogDeepLoaded  bool // true while `/` search scope asks providers for (nearly) every session
+	catalogOlderBeforeSearch bool // catalogOlderLoaded before search widened the scan
 
 	// Multi-question stepping state for active InputKindQuestion prompts
 	qReqID     string
@@ -570,7 +571,19 @@ func (m *Model) enterCatalogSearch() tea.Cmd {
 	if m.catalogDeepLoaded {
 		return nil
 	}
+	m.catalogOlderBeforeSearch = m.catalogOlderLoaded
 	m.catalogDeepLoaded = true
+	return m.startCatalogScanCmd()
+}
+
+// exitCatalogSearch returns provider scans to the inbox scope once the query is cleared, so
+// periodic rescans stay fast; the rescan replaces the search-sized session lists.
+func (m *Model) exitCatalogSearch() tea.Cmd {
+	if !m.catalogDeepLoaded {
+		return nil
+	}
+	m.catalogDeepLoaded = false
+	m.catalogOlderLoaded = m.catalogOlderBeforeSearch
 	return m.startCatalogScanCmd()
 }
 
@@ -1821,6 +1834,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.catalogSearchMode = false
 			m.catalogQuery = nil
 			m.catalogCursor = 0
+			return m, m.exitCatalogSearch()
 		case "enter":
 			m.catalogSearchMode = false
 		default:

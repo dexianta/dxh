@@ -336,7 +336,8 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 	}
 	// Keep the most recently touched sessions (running ones first) before any transcript reads.
 	sort.SliceStable(cands, func(i, j int) bool {
-		if ri, rj := cands[i].status != "idle", cands[j].status != "idle"; ri != rj {
+		active := func(st string) bool { return st == "running" || st == "needs_input" }
+		if ri, rj := active(cands[i].status), active(cands[j].status); ri != rj {
 			return ri
 		}
 		return cands[i].fresh.After(cands[j].fresh)
@@ -443,6 +444,10 @@ func codexOneShot(ctx context.Context, bin string, customBin bool, msgs []any, t
 	return rpcOneShot(ctx, bin, []string{"app-server", "--listen", "stdio://"}, msgs, targetID)
 }
 
+// codexSafePageLimit is the thread/list page size dxh has always used; deep scans fall back to
+// it (and paginate) if the server rejects a larger limit.
+const codexSafePageLimit = 40
+
 func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 	bin := opts.CodexBinary
 	customBin := bin != ""
@@ -462,9 +467,10 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 	// The server may cap a page below LimitPerProv (deep search scans ask for hundreds), so
 	// follow nextCursor until we have enough.
 	cursor := ""
+	pageCap := opts.LimitPerProv
 	for page := 0; page < 20 && len(threads) < opts.LimitPerProv; page++ {
 		params := map[string]any{
-			"limit":    opts.LimitPerProv - len(threads),
+			"limit":    min(pageCap, opts.LimitPerProv-len(threads)),
 			"archived": false,
 		}
 		if cursor != "" {
@@ -497,6 +503,12 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 			}
 			if isMissingBinaryErr(err) {
 				return nil, nil
+			}
+			if pageCap > codexSafePageLimit && ctx.Err() == nil {
+				// A server that rejects large pages still serves the inbox-sized ones.
+				pageCap = codexSafePageLimit
+				page--
+				continue
 			}
 			return nil, err
 		}

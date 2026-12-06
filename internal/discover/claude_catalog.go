@@ -146,9 +146,9 @@ func parseClaudeSessionInfo(path string, modTime time.Time) claudeSessionInfo {
 
 	// Tail: newest-first scan for the latest title and conversation state.
 	var (
-		customTitle, summaryTitle, lastType, model, lastAssistant string
-		lastMsgTime                                               time.Time
-		sawPrompt, answerDone                                     bool
+		customTitle, summaryTitle, lastType, model, lastAssistant, tailID string
+		lastMsgTime                                                       time.Time
+		sawPrompt, answerDone                                             bool
 	)
 	_, _ = scanLinesReverse(nil, path, 0, claudeTailMaxBytes, func(line []byte) bool {
 		msgDone := lastType != "" && !lastMsgTime.IsZero() && model != "" && answerDone
@@ -167,6 +167,9 @@ func parseClaudeSessionInfo(path string, modTime time.Time) claudeSessionInfo {
 		}
 		if row.Type == "summary" && row.Summary != "" && summaryTitle == "" {
 			summaryTitle = row.Summary
+		}
+		if row.SessionID != "" && tailID == "" {
+			tailID = row.SessionID // the newest id wins, as with a full read
 		}
 		if row.Type != "" && lastType == "" {
 			lastType = row.Type
@@ -203,6 +206,9 @@ func parseClaudeSessionInfo(path string, modTime time.Time) claudeSessionInfo {
 
 	if !lastMsgTime.IsZero() {
 		sess.UpdatedAt = lastMsgTime
+	}
+	if tailID != "" {
+		sess.SessionID = tailID
 	}
 	sess.Model = model
 	sess.PromptPreview = compactOneLine(LastUserPrompt(core.HarnessClaude, path), promptPreviewLimit)

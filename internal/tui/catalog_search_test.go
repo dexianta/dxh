@@ -59,4 +59,16 @@ func TestCatalogSearchScansAllSessions(t *testing.T) {
 	if len(flat) != 1 || flat[0].Title != "ancient quokka migration" {
 		t.Fatalf("search did not find the old session: %+v", flat)
 	}
+
+	// Clearing the search returns rescans to the pre-search scope.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if cmd == nil {
+		t.Fatal("leaving search should rescan at inbox scope")
+	}
+	if opts := m.catalogScanOptions(); opts.LimitPerProv != 40 || opts.DetailLimit != 0 {
+		t.Fatalf("after search, scan options = %+v", opts)
+	}
+	if _, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}}); cmd == nil {
+		t.Fatal("searching again should widen the scan again")
+	}
 }
