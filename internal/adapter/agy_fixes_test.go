@@ -223,3 +223,62 @@ for line in sys.stdin:
 		}
 	}
 }
+
+// A tool_call_update omits fields that did not change: it must not rename the tool to
+// "tool" (no kind) or flip a finished tool back to running (no status).
+func TestAgyToolCallUpdateLeavesAbsentFieldsEmpty(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a := startAgyMock(t, ctx, "mock-agy-toolupd", `
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+    elif m == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s"}})
+    elif m == "session/prompt":
+        update({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "ls -la", "kind": "execute", "status": "in_progress"})
+        update({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"})
+        update({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": [{"type": "content", "content": {"type": "text", "text": "out"}}]})
+        update({"sessionUpdate": "tool_call", "toolCallId": "t2"})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+`)
+	if err := a.Prompt(ctx, "go"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	var tools []core.Event
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timeout; tools %+v", tools)
+		case ev := <-a.Events():
+			if ev.Type == core.EventToolActivity {
+				tools = append(tools, ev)
+			}
+			if ev.Type != core.EventTurnDone {
+				continue
+			}
+			if len(tools) != 4 {
+				t.Fatalf("got %d tool events, want 4: %+v", len(tools), tools)
+			}
+			type ts struct {
+				name  string
+				state core.ToolStatus
+			}
+			want := []ts{
+				{"execute", core.ToolRunning}, // initial tool_call
+				{"", core.ToolCompleted},      // update with status only: keep the name
+				{"", ""},                      // update with neither: keep name and status
+				{"tool", core.ToolRunning},    // a bare initial tool_call still gets defaults
+			}
+			for i, w := range want {
+				if tools[i].ToolName != w.name || tools[i].ToolState != w.state {
+					t.Fatalf("tool event %d = (%q, %q), want (%q, %q)", i, tools[i].ToolName, tools[i].ToolState, w.name, w.state)
+				}
+			}
+			return
+		}
+	}
+}

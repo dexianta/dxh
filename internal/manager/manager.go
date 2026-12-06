@@ -3135,9 +3135,14 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
 			mt.upsertTool(ev)
-			label := ev.ToolName
+			// Partial updates may omit the name: label with the merged entry's name.
+			name := ev.ToolName
+			if idx, ok := mt.toolIndex[ev.ToolID]; ok && ev.ToolID != "" && idx < len(mt.timeline) && mt.timeline[idx].Tool != nil {
+				name = mt.timeline[idx].Tool.Name
+			}
+			label := name
 			if ev.ToolInfo != "" {
-				label = fmt.Sprintf("%s: %s", ev.ToolName, truncateLine(ev.ToolInfo, 40))
+				label = fmt.Sprintf("%s: %s", name, truncateLine(ev.ToolInfo, 40))
 			}
 			mt.lastActivity = "Running · " + label
 			persistNow = true

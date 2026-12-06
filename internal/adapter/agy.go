@@ -869,12 +869,22 @@ func (a *AgyAdapter) onNotify(method string, params json.RawMessage) {
 			if p := summarizeRawJSON(u.RawInput); p != "" && (info == "" || info == name) {
 				info = p
 			}
+			state := mapACPToolStatus(u.Status)
+			if header.SessionUpdate == "tool_call_update" {
+				// Updates only carry the fields that changed: leave absent ones empty so the
+				// manager keeps the tool's known name/status instead of renaming it "tool" or
+				// flipping a finished tool back to running.
+				name = u.Kind
+				if strings.TrimSpace(u.Status) == "" {
+					state = ""
+				}
+			}
 			a.emit(core.Event{
 				Type:      core.EventToolActivity,
 				ToolID:    u.ToolCallID,
 				ToolName:  name,
 				ToolInfo:  info,
-				ToolState: mapACPToolStatus(u.Status),
+				ToolState: state,
 			})
 		}
 	}
