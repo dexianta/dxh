@@ -199,13 +199,19 @@ func TestRelayCapsPendingConnections(t *testing.T) {
 	defer ts.Close()
 
 	for range maxPendingConns {
-		srv.pending <- struct{}{}
+		srv.pendingClients <- struct{}{}
 	}
 	_, resp, err := websocket.Dial(context.Background(), wsURLFor(ts, "/ws/client?tunnel=some-tunnel"), nil)
 	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when too many unauthenticated connections are pending, got resp=%v err=%v", resp, err)
 	}
-	<-srv.pending
+	// A flood of unauthenticated phones doesn't lock hosts out (separate pool).
+	host, env := dialRawHost(t, ts, HostEnvelope{ClientSecret: "client-secret-123456", ReconnectSecret: "reconnect-secret-123456"})
+	host.CloseNow()
+	if env.Type != "registered" {
+		t.Fatalf("host registration should not share the phone pending pool, got %+v", env)
+	}
+	<-srv.pendingClients
 	c, _, err := websocket.Dial(context.Background(), wsURLFor(ts, "/ws/client?tunnel=some-tunnel"), nil)
 	if err != nil {
 		t.Fatalf("expected dial to succeed once a slot frees up: %v", err)
@@ -274,6 +280,12 @@ func TestCapTextAndFitClientPayload(t *testing.T) {
 	}
 	if len(task.Timeline) != 300 {
 		t.Fatalf("fitClientPayload must not mutate the shared TaskView")
+	}
+
+	req := &core.InputRequest{ID: "perm", Title: "Apply patch", Details: strings.Repeat("d", 5<<20)}
+	capped := capInputRequest(req)
+	if len(capped.Details) > maxInputDetailBytes+len(truncatedMarker) || capped.ID != "perm" || len(req.Details) != 5<<20 {
+		t.Fatalf("capInputRequest should shorten a copy's Details only")
 	}
 }
 
@@ -649,5 +661,37 @@ func TestRemotePageCSPAndFragmentStrip(t *testing.T) {
 	srv.Handler().ServeHTTP(rr, req)
 	if got := rr.Header().Get("Content-Security-Policy"); strings.Contains(got, "script-src *") {
 		t.Fatalf("Host header leaked into CSP: %s", got)
+	}
+}
+
+func TestAgentRefusesWSRedirectToPlainHTTP(t *testing.T) {
+	t.Setenv(InsecureRelayEnv, "")
+	var hits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, "nope", http.StatusTeapot)
+	}))
+	defer target.Close()
+	_, port, _ := net.SplitHostPort(target.Listener.Addr().String())
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://0.0.0.0:"+port+r.URL.Path, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	a, err := StartAgent(newTestManager(t), AgentConfig{ServerURL: redirector.URL, HostToken: "host-secret-123"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for a.Status().LastError == "" && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	lastErr := a.Status().LastError
+	a.Stop()
+	if !strings.Contains(lastErr, "insecure") {
+		t.Fatalf("expected the redirect to be refused as insecure, got LastError %q", lastErr)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("host WebSocket dial followed a redirect onto plain HTTP (%d requests)", n)
 	}
 }

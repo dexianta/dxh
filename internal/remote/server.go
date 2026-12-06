@@ -29,7 +29,8 @@ const (
 	maxClientsPerTunnel = 32
 
 	// maxPendingConns caps WebSocket connections that have upgraded but not yet authenticated
-	// (phone) or registered (host), so unauthenticated peers can't pile up goroutines/buffers.
+	// (phones) or registered (hosts), so unauthenticated peers can't pile up goroutines/buffers.
+	// Phones and hosts have separate pools so a flood on one can't lock out the other.
 	maxPendingConns = 256
 	// maxHostRegisterFrameBytes caps the host's first (register) frame.
 	maxHostRegisterFrameBytes = 16 << 10
@@ -116,7 +117,9 @@ type Server struct {
 	mux      *http.ServeMux
 	stopCh   chan struct{}
 	stopOnce sync.Once
-	pending  chan struct{} // semaphore of not-yet-authenticated WebSocket connections
+	// Semaphores of not-yet-authenticated phone / not-yet-registered host WebSocket connections.
+	pendingClients chan struct{}
+	pendingHosts   chan struct{}
 }
 
 // NewServer constructs a relay Server ready to mount on an http.Server or httptest.Server.
@@ -128,11 +131,12 @@ func NewServer(cfg ServerConfig) *Server {
 	cfg.HostToken = strings.TrimSpace(cfg.HostToken)
 
 	s := &Server{
-		cfg:     cfg,
-		tunnels: make(map[string]*tunnel),
-		mux:     http.NewServeMux(),
-		stopCh:  make(chan struct{}),
-		pending: make(chan struct{}, maxPendingConns),
+		cfg:            cfg,
+		tunnels:        make(map[string]*tunnel),
+		mux:            http.NewServeMux(),
+		stopCh:         make(chan struct{}),
+		pendingClients: make(chan struct{}, maxPendingConns),
+		pendingHosts:   make(chan struct{}, maxPendingConns),
 	}
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
@@ -367,11 +371,11 @@ func (s *Server) checkHostAuth(r *http.Request) bool {
 
 // acquirePending reserves a slot for a connection that hasn't authenticated yet. The returned
 // release func is idempotent.
-func (s *Server) acquirePending() (release func(), ok bool) {
+func acquirePending(pool chan struct{}) (release func(), ok bool) {
 	select {
-	case s.pending <- struct{}{}:
+	case pool <- struct{}{}:
 		var once sync.Once
-		return func() { once.Do(func() { <-s.pending }) }, true
+		return func() { once.Do(func() { <-pool }) }, true
 	default:
 		return nil, false
 	}
@@ -382,7 +386,7 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized host token", http.StatusUnauthorized)
 		return
 	}
-	release, ok := s.acquirePending()
+	release, ok := acquirePending(s.pendingHosts)
 	if !ok {
 		http.Error(w, "too many pending connections", http.StatusServiceUnavailable)
 		return
@@ -727,7 +731,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid tunnel parameter", http.StatusBadRequest)
 		return
 	}
-	release, ok := s.acquirePending()
+	release, ok := acquirePending(s.pendingClients)
 	if !ok {
 		http.Error(w, "too many pending connections", http.StatusServiceUnavailable)
 		return

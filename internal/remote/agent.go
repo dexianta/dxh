@@ -374,7 +374,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	opts := &websocket.DialOptions{}
+	opts := &websocket.DialOptions{HTTPClient: &http.Client{CheckRedirect: relayRedirectGuard(a.cfg.AllowInsecure)}}
 	// Never put the host token on a cleartext link to another machine unless opted in.
 	if tok := strings.TrimSpace(a.cfg.HostToken); tok != "" && CheckRelayURL(a.cfg.ServerURL, a.cfg.AllowInsecure) == nil {
 		opts.HTTPHeader = http.Header{
@@ -1030,12 +1030,13 @@ func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) {
 // a frame exceed what the relay accepts (that kills the host link and, because every reconnect
 // resends the same state, loops forever).
 const (
-	maxTimelineTextBytes  = 32 << 10
-	maxToolInfoBytes      = 4 << 10
-	maxQueuedPromptBytes  = 8 << 10
-	maxParkedContentBytes = 64 << 10
-	hostEnvelopeSlack     = 4 << 10 // room for the HostEnvelope wrapping a client payload
-	truncatedMarker       = "\n…(truncated)"
+	// Generous: fitClientPayload is the hard bound; this just keeps one item from eating it.
+	maxTimelineTextBytes = 256 << 10
+	maxToolInfoBytes     = 4 << 10
+	maxQueuedPromptBytes = 8 << 10
+	maxInputDetailBytes  = 64 << 10
+	hostEnvelopeSlack    = 4 << 10 // room for the HostEnvelope wrapping a client payload
+	truncatedMarker      = "\n…(truncated)"
 )
 
 // capText shortens s to at most maxBytes (on a UTF-8 boundary) plus a truncation marker.
@@ -1392,7 +1393,7 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		Live:             s.Live,
 		RunningSince:     runSince,
 		UpdatedAt:        upd,
-		PendingInput:     s.PendingInput,
+		PendingInput:     capInputRequest(s.PendingInput),
 		Steps:            s.Steps,
 		Subagents:        s.Subagents,
 		BgTasks:          s.BgTasks,
@@ -1402,6 +1403,18 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		ContextEstimated: s.ContextEstimated,
 		Timeline:         items,
 	}
+}
+
+// capInputRequest returns req with an oversized Details shortened (a copy; the original is shared).
+// Without this a huge permission diff could make the task view unsendable and the phone would
+// never see the approval prompt.
+func capInputRequest(req *core.InputRequest) *core.InputRequest {
+	if req == nil || len(req.Details) <= maxInputDetailBytes {
+		return req
+	}
+	cp := *req
+	cp.Details = capText(req.Details, maxInputDetailBytes)
+	return &cp
 }
 
 func (a *Agent) buildParkedList() []ParkedItemView {
@@ -1419,13 +1432,13 @@ func (a *Agent) buildParkedList() []ParkedItemView {
 			ID:            p.ID,
 			Kind:          kind,
 			Title:         p.Title,
-			Note:          capText(p.Note, maxParkedContentBytes),
+			Note:          p.Note, // editable on the phone: never send a clipped copy that could be saved back
 			Cwd:           p.Cwd,
 			Folder:        shortFolder(p.Cwd),
 			Branch:        p.Branch,
 			SourceHarness: p.SourceHarness,
 			SourceTitle:   p.SourceTitle,
-			Content:       capText(p.Content, maxParkedContentBytes),
+			Content:       p.Content,
 			UpdatedAt:     p.UpdatedAt,
 		})
 	}
@@ -1493,6 +1506,17 @@ func CheckRelayURL(serverURL string, allowInsecure bool) error {
 	return fmt.Errorf("refusing plain %s:// relay %s — the host code and phone link secret would cross the network unencrypted; use https://, or add `insecure` (/remote-server <url> [code] insecure) to accept the risk", strings.ToLower(u.Scheme), u.Host)
 }
 
+// relayRedirectGuard refuses redirects that would downgrade the relay connection to cleartext
+// on another host (and carry the host code there). Used for both HTTP probes and WS dials.
+func relayRedirectGuard(allowInsecure bool) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		return CheckRelayURL(req.URL.String(), allowInsecure)
+	}
+}
+
 // ProbeServer verifies that serverURL is reachable, running a `dxh server` relay,
 // and accepts hostToken (when host authentication is enabled on the server).
 // Plain-HTTP relays on non-loopback hosts are refused unless allowInsecure (see CheckRelayURL).
@@ -1519,16 +1543,7 @@ func ProbeServer(ctx context.Context, serverURL, hostToken string, allowInsecure
 	}
 	base = strings.TrimRight(parsed.String(), "/")
 
-	client := &http.Client{
-		Timeout: 6 * time.Second,
-		// Don't follow a redirect that would downgrade to cleartext (and carry the host code).
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("too many redirects")
-			}
-			return CheckRelayURL(req.URL.String(), allowInsecure)
-		},
-	}
+	client := &http.Client{Timeout: 6 * time.Second, CheckRedirect: relayRedirectGuard(allowInsecure)}
 	doCheck := func(path string) (*http.Response, time.Duration, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 		if err != nil {
@@ -1577,7 +1592,7 @@ func ProbeServer(ctx context.Context, serverURL, hostToken string, allowInsecure
 	if err != nil {
 		return ProbeResult{}, err
 	}
-	dialOpts := &websocket.DialOptions{}
+	dialOpts := &websocket.DialOptions{HTTPClient: &http.Client{CheckRedirect: relayRedirectGuard(allowInsecure)}}
 	if tok := strings.TrimSpace(hostToken); tok != "" {
 		dialOpts.HTTPHeader = http.Header{"Authorization": []string{"Bearer " + tok}}
 	}
