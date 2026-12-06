@@ -416,15 +416,18 @@ func (m *Manager) SetProviderPermissions(p core.ProviderPermissions) (int, error
 	nativeChanged := prev.NativeMode != norm.NativeMode || prev.Sandbox != norm.Sandbox
 	if nativeChanged {
 		for _, mt := range m.tasks {
-			if mt.task.ActiveHarness == norm.Harness && mt.liveAdapter != nil && mt.task.State == core.StateIdle && mt.pendingInput == nil {
-				if hasBackgroundWorkLocked(mt) {
-					// Don't kill running background shells/subagents; restart before the next prompt.
-					mt.relaunchWhenQuiet = true
-					continue
-				}
+			if mt.task.ActiveHarness != norm.Harness || (mt.liveAdapter == nil && !mt.launching) {
+				continue
+			}
+			if mt.liveAdapter != nil && mt.task.State == core.StateIdle && mt.pendingInput == nil && !hasBackgroundWorkLocked(mt) {
 				toClose = append(toClose, mt.liveAdapter)
 				mt.liveAdapter = nil
+				continue
 			}
+			// Busy (turn running, waiting on you, background work, or still starting): never
+			// kill that, but relaunch with the new mode/sandbox before the next prompt — a
+			// tightened permission must not silently stay loose for the process's lifetime.
+			mt.relaunchWhenQuiet = true
 		}
 	}
 	m.mu.Unlock()
@@ -3266,11 +3269,32 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				qEffort := mt.task.Effort
 				qNativeID := mt.nativeID
 				qp := *nextQueued
+				qWire := qp.text
+				if h := mt.pendingHandoff; h != "" {
+					// A /switch or parked-brief handoff applies to whichever prompt goes next,
+					// queued or not.
+					mt.pendingHandoff = ""
+					qWire = h + "\n\n---\nUser request:\n" + qp.text
+				}
+				qAd := ad
+				var staleAd adapter.Adapter
+				if mt.relaunchWhenQuiet && !hasBackgroundWorkLocked(mt) {
+					// A model/permission change is waiting for a quiet moment: this is it.
+					// Send the queued prompt on a fresh process with the new flags.
+					staleAd = ad
+					qAd = nil
+					mt.liveAdapter = nil
+					mt.launching = true
+					mt.relaunchWhenQuiet = false
+				}
 				queuedDispatch = func() {
 					m.enqueuePersist(func() {
 						_, _ = m.store.AppendEvent(qUserEv)
 					})
-					go m.dispatchPrompt(taskID, runID, harness, qCwd, qModel, qEffort, qNativeID, ad, qp.text, qp.attachments)
+					if staleAd != nil {
+						go func(a adapter.Adapter) { _ = a.Close() }(staleAd)
+					}
+					go m.dispatchPrompt(taskID, runID, harness, qCwd, qModel, qEffort, qNativeID, qAd, qWire, qp.attachments)
 				}
 			}
 
