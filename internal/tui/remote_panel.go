@@ -78,6 +78,30 @@ const (
 	remoteInsecureKey = "remote_insecure_relay"
 )
 
+// remoteInsecureLegacyKey marks that the one-time upgrade check below has run.
+const remoteInsecureLegacyKey = "remote_insecure_legacy_checked"
+
+// grandfatherPlainHTTPRelay keeps a relay that was saved as plain http:// before dxh started
+// refusing those working after the upgrade: it records the opt-in the user would otherwise
+// have to rediscover (`/remote-server <url> insecure`), once, and says so. Relays saved
+// afterwards still need the explicit keyword.
+func (m *Model) grandfatherPlainHTTPRelay() {
+	if m.mgr == nil || m.mgr.Setting(remoteInsecureLegacyKey) != "" {
+		return
+	}
+	_ = m.mgr.SaveSetting(remoteInsecureLegacyKey, "1")
+	srv, _ := m.mgr.RemoteConfig()
+	srv = strings.TrimRight(strings.TrimSpace(srv), "/")
+	if srv == "" || strings.TrimSpace(m.mgr.Setting(remoteInsecureKey)) != "" {
+		return
+	}
+	if remote.CheckRelayURL(srv, false) == nil {
+		return // https, loopback or tailnet: nothing to keep
+	}
+	_ = m.mgr.SaveSetting(remoteInsecureKey, srv)
+	m.setToastFor("Your saved relay "+srv+" is plain http:// — still allowed, but prefer https:// or Tailscale", 8*time.Second)
+}
+
 // remoteRelayInsecureOK reports whether the user opted in to serverURL being plain HTTP.
 func (m *Model) remoteRelayInsecureOK(serverURL string) bool {
 	srv := strings.TrimRight(strings.TrimSpace(serverURL), "/")

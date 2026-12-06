@@ -705,3 +705,15 @@ func TestAgentRefusesWSRedirectToPlainHTTP(t *testing.T) {
 		t.Fatalf("host WebSocket dial followed a redirect onto plain HTTP (%d requests)", n)
 	}
 }
+
+// Tailscale relays are already WireGuard-encrypted: plain HTTP to them is fine.
+func TestTailnetRelayNeedsNoInsecureOptIn(t *testing.T) {
+	for _, u := range []string{"http://100.73.12.5:8787", "http://box.tail1234.ts.net:8787", "ws://100.100.1.1"} {
+		if err := CheckRelayURL(u, false); err != nil {
+			t.Fatalf("%s: %v", u, err)
+		}
+	}
+	if err := CheckRelayURL("http://192.168.1.20:8787", false); err == nil {
+		t.Fatalf("a plain LAN relay must still need the opt-in")
+	}
+}

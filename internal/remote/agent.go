@@ -1481,9 +1481,20 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// isTailscaleHost reports a Tailscale address (100.64.0.0/10) or MagicDNS name (*.ts.net):
+// the tailnet's WireGuard tunnel already encrypts plain HTTP to it.
+func isTailscaleHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if strings.HasSuffix(host, ".ts.net") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && isTailscaleIP(ip)
+}
+
 // CheckRelayURL rejects relay URLs that would carry the host code and the phone's link secret
-// in cleartext to another machine: http:// or ws:// on a non-loopback host is refused unless
-// allowInsecure (the `/remote-server … insecure` keyword) or DXH_REMOTE_ALLOW_INSECURE=1.
+// in cleartext to another machine: http:// or ws:// on a host that is neither loopback nor on
+// the tailnet is refused unless allowInsecure (the `/remote-server … insecure` keyword) or DXH_REMOTE_ALLOW_INSECURE=1.
 func CheckRelayURL(serverURL string, allowInsecure bool) error {
 	base := normalizeServerURL(serverURL)
 	if base == "" {
@@ -1500,7 +1511,7 @@ func CheckRelayURL(serverURL string, allowInsecure bool) error {
 	default:
 		return fmt.Errorf("unsupported URL scheme %q", u.Scheme)
 	}
-	if allowInsecure || isLoopbackHost(u.Hostname()) || insecureRelayEnvSet() {
+	if allowInsecure || isLoopbackHost(u.Hostname()) || isTailscaleHost(u.Hostname()) || insecureRelayEnvSet() {
 		return nil
 	}
 	return fmt.Errorf("refusing plain %s:// relay %s — the host code and phone link secret would cross the network unencrypted; use https://, or add `insecure` (/remote-server <url> [code] insecure) to accept the risk", strings.ToLower(u.Scheme), u.Host)

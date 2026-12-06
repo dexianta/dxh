@@ -96,3 +96,33 @@ func TestRemoteServerRequiresInsecureForPlainHTTP(t *testing.T) {
 		t.Fatalf("clear should drop the insecure opt-in")
 	}
 }
+
+// A relay saved as plain http:// before the upgrade keeps working (once recorded as opted
+// in); one saved later still needs the explicit `insecure` keyword.
+func TestSavedPlainHTTPRelayIsGrandfathered(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Close)
+	if err := mgr.SetRemoteConfig("http://192.168.1.20:8787", "code"); err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(mgr)
+	if !m.remoteRelayInsecureOK("http://192.168.1.20:8787") {
+		t.Fatalf("a relay saved before the upgrade must keep working")
+	}
+	// The check runs once: a plain-HTTP relay saved afterwards isn't auto-allowed.
+	_ = mgr.SaveSetting(remoteInsecureKey, "")
+	if err := mgr.SetRemoteConfig("http://192.168.1.30:8787", "code"); err != nil {
+		t.Fatal(err)
+	}
+	if m2 := NewModel(mgr); m2.remoteRelayInsecureOK("http://192.168.1.30:8787") {
+		t.Fatalf("relays saved after the upgrade must still need the insecure keyword")
+	}
+}

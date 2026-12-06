@@ -491,6 +491,7 @@ func NewModel(mgr *manager.Manager) *Model {
 		m.activeTaskID = snaps[0].Task.ID
 	}
 	m.tipsOff = mgr.Setting(tipsSettingKey) == "off"
+	m.grandfatherPlainHTTPRelay()
 	m.applyReloadEnv()
 	return m
 }
