@@ -1853,7 +1853,8 @@ func (m *Manager) KillTask(taskID string) error {
 	m.mu.Unlock()
 
 	if ad != nil {
-		_ = ad.Close()
+		// The harness gets a moment to shut down cleanly; don't stall the caller (the TUI).
+		go func(a adapter.Adapter) { _ = a.Close() }(ad)
 	}
 	if err := m.store.UpdateTask(t); err != nil {
 		return err
@@ -1956,7 +1957,7 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 	m.mu.Unlock()
 
 	if oldAdapter != nil {
-		_ = oldAdapter.Close()
+		go func(a adapter.Adapter) { _ = a.Close() }(oldAdapter)
 	}
 	m.notify(taskID, "tasks")
 	return nil
@@ -4576,9 +4577,17 @@ func (m *Manager) Close() {
 	}
 	m.mu.Unlock()
 
+	// Close in parallel: each harness gets a moment to shut down cleanly after SIGTERM (see
+	// adapter.stopProcess), and quitting shouldn't take that once per session.
+	var closing sync.WaitGroup
 	for _, ad := range adapters {
-		_ = ad.Close()
+		closing.Add(1)
+		go func(ad adapter.Adapter) {
+			defer closing.Done()
+			_ = ad.Close()
+		}(ad)
 	}
+	closing.Wait()
 	// Let each pump flush its buffered reply text (and stopped-work notes) into the persist
 	// queue before closing it; otherwise quitting mid-turn lost everything streamed since the
 	// last tool call. Bounded so a wedged pump can't block quitting.

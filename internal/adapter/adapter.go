@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/dexianta/dxh/internal/core"
@@ -157,6 +158,46 @@ var ErrSessionNotFound = errors.New("native session not found")
 // server, a background shell, Codex's shared daemon) makes Close — and quitting dxh — hang
 // for as long as that child lives.
 const processWaitDelay = 2 * time.Second
+
+// processTermGrace is how long a harness gets to exit after SIGTERM before it is killed.
+const processTermGrace = 2 * time.Second
+
+// terminateOnCancel makes an exec.CommandContext command get SIGTERM (not SIGKILL) when its
+// context ends; exec then kills it if it is still running WaitDelay later.
+func terminateOnCancel(cmd *exec.Cmd) {
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+}
+
+// stopProcess ends a harness subprocess in stages: stdin EOF, SIGTERM, then SIGKILL if it is
+// still running after processTermGrace. SIGTERM lets the harness shut down cleanly — finish
+// writing its transcript and stop the MCP servers and background shells it started — where
+// SIGKILL orphans them (dev servers left holding their ports, MCP servers piling up with every
+// reload). claude, codex and agy all exit within a fraction of a second of SIGTERM. The
+// process is always reaped before stopProcess returns.
+func stopProcess(cmd *exec.Cmd, stdin io.Closer) {
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		_ = cmd.Process.Kill() // e.g. no SIGTERM on this platform; a no-op if already gone
+	} else {
+		select {
+		case <-exited:
+			return
+		case <-time.After(processTermGrace):
+			_ = cmd.Process.Kill()
+		}
+	}
+	<-exited
+}
 
 // ErrTurnBusy reports that the harness is mid-turn and refused the prompt for now (e.g. Codex
 // declined to steer it into the running turn). The process is healthy: queue the prompt and

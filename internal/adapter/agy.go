@@ -1381,13 +1381,7 @@ func (a *AgyAdapter) Close() error {
 	a.stderrR = nil
 	a.mu.Unlock()
 
-	if stdin != nil {
-		_ = stdin.Close()
-	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}
+	stopProcess(cmd, stdin)
 	if stderrR != nil {
 		// Let the copier capture what agy wrote (start-failure errors quote it), then close
 		// our end in case a child that inherited agy's stderr keeps it open.
