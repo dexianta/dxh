@@ -141,12 +141,7 @@ func (m *Manager) SaveNote(taskID, text string) (core.ParkedItem, error) {
 		req.branch = currentGitBranch(req.cwd)
 	}
 
-	firstLine := text
-	if nl := strings.IndexByte(text, '\n'); nl >= 0 {
-		firstLine = strings.TrimSpace(text[:nl])
-	}
-	title := truncateLine(firstLine, 90)
-	raw := fmt.Sprintf("# %s\n\n%s\n", title, text)
+	title, raw := noteTitleAndContent(text)
 
 	m.mu.Lock()
 	filePath := m.writeNoteMarkdownFileLocked(req.cwd, title, req, raw, now)
@@ -169,14 +164,78 @@ func (m *Manager) SaveNote(taskID, text string) (core.ParkedItem, error) {
 	if m.parked == nil {
 		m.parked = make(map[string]core.ParkedItem)
 	}
-	m.parked[item.ID] = item
-	m.mu.Unlock()
-
 	if err := m.store.SaveParkedItem(item); err != nil {
+		m.mu.Unlock()
+		if item.FilePath != "" {
+			_ = os.Remove(item.FilePath)
+		}
 		return core.ParkedItem{}, err
 	}
+	m.parked[item.ID] = item
+	m.mu.Unlock()
 	m.notify(item.ID, "parked")
 	return item, nil
+}
+
+func noteTitleAndContent(text string) (string, string) {
+	firstLine, _, _ := strings.Cut(text, "\n")
+	title := truncateLine(strings.TrimSpace(firstLine), 90)
+	return title, fmt.Sprintf("# %s\n\n%s\n", title, text)
+}
+
+// UpdateNote edits a saved note in place, keeping its folder and source session.
+func (m *Manager) UpdateNote(id, text string) (core.ParkedItem, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return core.ParkedItem{}, fmt.Errorf("note text is required")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	previous, ok := m.parked[id]
+	if !ok || previous.Kind != "note" {
+		return core.ParkedItem{}, fmt.Errorf("note not found")
+	}
+	next := previous
+	next.Title, next.Content = noteTitleAndContent(text)
+	next.Note, next.UpdatedAt = text, time.Now()
+	if err := m.store.SaveParkedItem(next); err != nil {
+		return core.ParkedItem{}, err
+	}
+	m.parked[id] = next
+	if next.FilePath != "" {
+		if err := replaceNoteMarkdown(next); err != nil {
+			m.notify(id, "parked")
+			return next, fmt.Errorf("note saved, but its Markdown file could not be updated: %w", err)
+		}
+	}
+	m.notify(id, "parked")
+	return next, nil
+}
+
+func replaceNoteMarkdown(note core.ParkedItem) error {
+	original, err := os.ReadFile(note.FilePath)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	header, _, found := strings.Cut(string(original), "-->\n\n")
+	content := note.Content
+	if found && strings.HasPrefix(header, "<!-- dxh note\n") {
+		content = header + "-->\n\n" + content
+	}
+	file, err := os.CreateTemp(filepath.Dir(note.FilePath), ".dxh-note-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.WriteString(content)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(file.Name(), note.FilePath)
 }
 
 // QuickPark immediately saves a parked topic/idea brief to disk and SQLite without
@@ -407,7 +466,7 @@ func writeMarkdownBriefFile(baseDir, headerLabel, cwd, title string, req *pendin
 	if len(slug) > 48 {
 		slug = strings.TrimRight(slug[:48], "-")
 	}
-	name := fmt.Sprintf("%s-%s.md", now.Format("20060102-150405"), slug)
+	name := fmt.Sprintf("%s-%s.md", now.Format("20060102-150405.000000000"), slug)
 	full := filepath.Join(dir, name)
 
 	var b strings.Builder

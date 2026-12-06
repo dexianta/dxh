@@ -700,58 +700,7 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 		}
 		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Removed queued message")
 
-	case "save_draft":
-		tid := strings.TrimSpace(msg.TaskID)
-		if tid == "" {
-			a.sendActionResult(clientID, msg.ReqID, false, "task_id is required", tid, "")
-			return
-		}
-		if _, ok := a.mgr.Snapshot(tid); !ok {
-			a.sendActionResult(clientID, msg.ReqID, false, "session not found", tid, "")
-			return
-		}
-		text := strings.TrimSpace(msg.Text)
-		if text == "" {
-			a.mgr.ClearDraft(tid)
-			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Draft cleared")
-			return
-		}
-		if msg.Append {
-			a.mgr.AppendDraft(tid, text)
-			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Appended to draft")
-		} else {
-			a.mgr.SaveDraft(tid, text)
-			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Draft saved")
-		}
-
-	case "send_draft":
-		tid := strings.TrimSpace(msg.TaskID)
-		if tid == "" {
-			a.sendActionResult(clientID, msg.ReqID, false, "task_id is required", tid, "")
-			return
-		}
-		draft, ok := a.mgr.PopDraft(tid)
-		if !ok {
-			a.sendActionResult(clientID, msg.ReqID, false, "no saved draft to send", tid, "")
-			return
-		}
-		if err := a.mgr.SendPrompt(tid, draft); err != nil {
-			a.mgr.SaveDraft(tid, draft)
-			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
-			return
-		}
-		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Draft sent")
-
-	case "clear_draft":
-		tid := strings.TrimSpace(msg.TaskID)
-		if tid == "" {
-			a.sendActionResult(clientID, msg.ReqID, false, "task_id is required", tid, "")
-			return
-		}
-		a.mgr.ClearDraft(tid)
-		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Draft cleared")
-
-	case "save_note":
+	case "save_note", "save_draft":
 		tid := strings.TrimSpace(msg.TaskID)
 		text := strings.TrimSpace(msg.Text)
 		if text == "" {
@@ -764,6 +713,18 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 			return
 		}
 		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Saved note: "+truncateRunesSingleLine(item.Title, 32))
+
+	case "update_note":
+		item, err := a.mgr.UpdateNote(strings.TrimSpace(msg.ItemID), msg.Text)
+		if err != nil && item.ID == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), "", "")
+			return
+		}
+		message := "Saved note: " + truncateRunesSingleLine(item.Title, 32)
+		if err != nil {
+			message = err.Error()
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", "", message)
 
 	case "quick_park":
 		tid := strings.TrimSpace(msg.TaskID)
@@ -1039,7 +1000,6 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			LastMessage:   lastMsg,
 			LastRole:      lastRole,
 			NeedsInput:    s.PendingInput != nil || s.Task.State == core.StateNeedsInput,
-			HasDraft:      strings.TrimSpace(s.Draft) != "",
 			Live:          s.Live,
 			UpdatedAt:     upd,
 			RunningSince:  runSince,
@@ -1291,7 +1251,6 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		Subagents:        s.Subagents,
 		BgTasks:          s.BgTasks,
 		QueuedPrompts:    s.QueuedPrompts,
-		Draft:            s.Draft,
 		ContextTokens:    s.ContextTokens,
 		ContextWindow:    s.ContextWindow,
 		ContextEstimated: s.ContextEstimated,

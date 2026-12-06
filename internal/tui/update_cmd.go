@@ -18,6 +18,8 @@ const (
 	EnvReloadTaskID = "DXH_RELOAD_TASK_ID"
 	// EnvReloadNote carries a post-reload toast banner across an in-place syscall.Exec reload.
 	EnvReloadNote = "DXH_RELOAD_NOTE"
+
+	autoUpdateInterval = time.Hour
 )
 
 // UpdateOptions controls an in-TUI self-update invocation (/update).
@@ -25,6 +27,7 @@ type UpdateOptions struct {
 	CheckOnly     bool
 	Force         bool
 	TargetVersion string
+	Automatic     bool
 }
 
 // UpdateResult reports the outcome of an in-TUI self-update check or install.
@@ -54,9 +57,10 @@ type selfUpdateDoneMsg struct {
 	err  error
 }
 
-// SetUpdateRunner injects the self-update implementation used by /update.
+// SetUpdateRunner configures manual and scheduled updates.
 func (m *Model) SetUpdateRunner(fn UpdateRunner) {
 	m.updateRunner = fn
+	m.nextAutoUpdate = m.currentNow().Add(autoUpdateInterval)
 }
 
 // ReloadRequest returns the pending in-place reload request after tea.Program exits, if any.
@@ -128,7 +132,6 @@ func (m *Model) executeUpdateCommand(args string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	m.updating = true
 	switch {
 	case opts.CheckOnly:
 		m.setToastFor("Checking GitHub Releases for dxh updates…", 10*time.Second)
@@ -138,13 +141,69 @@ func (m *Model) executeUpdateCommand(args string) (tea.Model, tea.Cmd) {
 		m.setToastFor("Checking & downloading latest dxh release…", 30*time.Second)
 	}
 
+	return m, m.runUpdateCmd(opts)
+}
+
+func (m *Model) runUpdateCmd(opts UpdateOptions) tea.Cmd {
+	m.updating = true
 	runner := m.updateRunner
-	return m, func() tea.Msg {
+	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		res, err := runner(ctx, opts)
 		return selfUpdateDoneMsg{opts: opts, res: res, err: err}
 	}
+}
+
+func (m *Model) maybeAutoUpdate(now time.Time) tea.Cmd {
+	if m.updateRunner == nil || m.updating || m.selfExeChecking || m.reloadReq != nil {
+		return nil
+	}
+	if m.autoReloadPending {
+		if m.autoUpdateIdle() {
+			_, cmd := m.executeReloadCommand("")
+			return cmd
+		}
+		return nil
+	}
+	if m.pendingReloadPath != "" {
+		return nil
+	}
+	due := !now.Before(m.nextAutoUpdate)
+	if !due && !m.autoUpdateReady {
+		return nil
+	}
+	idle := m.autoUpdateIdle()
+	if !due && !idle {
+		return nil
+	}
+	m.nextAutoUpdate = now.Add(autoUpdateInterval)
+	m.autoUpdateReady = false
+	return m.runUpdateCmd(UpdateOptions{Automatic: true, CheckOnly: !idle})
+}
+
+func (m *Model) autoUpdateIdle() bool {
+	if (m.mode != modeChat && m.mode != modeCatalog) ||
+		m.catalogImporting || m.catalogSearchMode || len(m.catalogFolderQuery) > 0 ||
+		len(m.inputRunes) > 0 || len(m.attachments) > 0 || m.remoteAgent != nil {
+		return false
+	}
+	for taskID, composer := range m.sessionComposers {
+		if taskID != m.activeTaskID && (len(composer.runes) > 0 || len(composer.attachments) > 0) {
+			return false
+		}
+	}
+	for _, run := range m.shellByTask {
+		if run.Running {
+			return false
+		}
+	}
+	for _, question := range m.btwByTask {
+		if question.Loading {
+			return false
+		}
+	}
+	return m.mgr == nil || m.mgr.ReloadBlockingSessions() == 0
 }
 
 func (m *Model) executeReloadCommand(args string) (tea.Model, tea.Cmd) {
@@ -186,7 +245,9 @@ func (m *Model) executeReloadCommand(args string) (tea.Model, tea.Cmd) {
 func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd) {
 	m.updating = false
 	if msg.err != nil {
-		m.setToastFor("Update failed: "+msg.err.Error(), 6*time.Second)
+		if !msg.opts.Automatic {
+			m.setToastFor("Update failed: "+msg.err.Error(), 6*time.Second)
+		}
 		return m, nil
 	}
 
@@ -194,6 +255,10 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 	latestVer := strings.TrimPrefix(strings.TrimSpace(msg.res.LatestVersion), "v")
 
 	if msg.opts.CheckOnly {
+		if msg.opts.Automatic {
+			m.autoUpdateReady = !msg.res.UpToDate && latestVer != ""
+			return m, nil
+		}
 		if msg.res.UpToDate {
 			m.setToastFor(fmt.Sprintf("dxh v%s is up to date", curVer), 4*time.Second)
 		} else {
@@ -203,17 +268,29 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 	}
 
 	if !msg.res.Updated {
-		m.setToastFor(fmt.Sprintf("dxh v%s is already up to date", curVer), 4*time.Second)
+		if !msg.opts.Automatic {
+			m.setToastFor(fmt.Sprintf("dxh v%s is already up to date", curVer), 4*time.Second)
+		}
 		return m, nil
 	}
 
-	if m.mgr != nil && !msg.opts.Force {
-		if blocked := m.mgr.ReloadBlockingSessions(); blocked > 0 {
-			m.pendingReloadPath = msg.res.ExecutablePath
-			m.pendingReloadVer = latestVer
-			m.setToastFor(fmt.Sprintf("✓ Installed v%s · Reload would interrupt %d dxh-managed session(s)", latestVer, blocked), 7*time.Second)
-			return m, nil
+	var deferReason string
+	if msg.opts.Automatic {
+		if !m.autoUpdateIdle() {
+			deferReason = "Reloads when idle"
 		}
+	} else if m.mgr != nil && !msg.opts.Force {
+		if blocked := m.mgr.ReloadBlockingSessions(); blocked > 0 {
+			deferReason = fmt.Sprintf("Reload would interrupt %d dxh-managed session(s)", blocked)
+		}
+	}
+	m.autoUpdateReady = false
+	m.autoReloadPending = msg.opts.Automatic && deferReason != ""
+	if deferReason != "" {
+		m.pendingReloadPath = msg.res.ExecutablePath
+		m.pendingReloadVer = latestVer
+		m.setToastFor(fmt.Sprintf("✓ Installed v%s · %s", latestVer, deferReason), 7*time.Second)
+		return m, nil
 	}
 
 	taskID := ""
@@ -277,7 +354,7 @@ func readBinaryVersion(path string) string {
 
 // maybeCheckSelfExe returns a background stat (+ version probe on change) every ~15s.
 func (m *Model) maybeCheckSelfExe() tea.Cmd {
-	if m.selfExePath == "" || m.selfExeChecking {
+	if m.selfExePath == "" || m.selfExeChecking || m.updating {
 		return nil
 	}
 	m.selfExeTicks++
@@ -302,7 +379,7 @@ func (m *Model) maybeCheckSelfExe() tea.Cmd {
 
 func (m *Model) handleSelfExeChecked(msg selfExeCheckedMsg) {
 	m.selfExeChecking = false
-	if !msg.changed {
+	if !msg.changed || m.updating {
 		return
 	}
 	m.selfExeMod = msg.mod
@@ -312,6 +389,9 @@ func (m *Model) handleSelfExeChecked(msg selfExeCheckedMsg) {
 		next = running // unreadable version: still a new build on disk
 	}
 	already := m.pendingReloadVer == next
+	if !already {
+		m.autoReloadPending = false
+	}
 	m.pendingReloadVer = next
 	m.pendingReloadPath = m.selfExePath
 	if already {
@@ -336,6 +416,9 @@ func (m *Model) brandTitle() string {
 	label := "→ v" + next
 	if next == running {
 		label = "new build"
+	}
+	if m.autoReloadPending {
+		return base + " " + styleWarnBadge.Render(label+" · reloads when idle")
 	}
 	return base + " " + styleWarnBadge.Render(label+" · /reload")
 }

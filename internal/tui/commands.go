@@ -19,7 +19,6 @@ var slashCommands = []slashCommand{
 	{Name: "parallel", Args: "[agy|codex|claude] [name]", Desc: "Spawn a parallel child session in this folder"},
 	{Name: "note", Args: "[idea / note]", Desc: "Save a quick note linked to this folder & context"},
 	{Name: "park", Args: "[topic / note]", Desc: "Open parked list below input, or park a topic"},
-	{Name: "draft", Args: "[text|edit|send|clear]", Desc: "Toggle draft mode or save/review a session draft without queuing"},
 	{Name: "btw", Args: "[side question|copy]", Desc: "Ask an ephemeral side question without polluting chat history"},
 	{Name: "model", Args: "[model-id] [effort]", Desc: "View or change the active model and reasoning effort"},
 	{Name: "permission", Args: "[agy|codex|claude|auto|ask]", Desc: "Tune per-provider permissions, sandbox & safety guard"},

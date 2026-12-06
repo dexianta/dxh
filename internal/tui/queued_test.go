@@ -43,7 +43,6 @@ func TestCtrlXCancelsQueuedOneAtATimeAndStacksAboveInputBox(t *testing.T) {
 			t.Fatalf("SendPrompt(%q): %v", msg, err)
 		}
 	}
-	mgr.SaveDraft(task.ID, "saved draft should survive queued cancel")
 
 	m := NewModel(mgr)
 	m.mode = modeChat
@@ -104,7 +103,7 @@ func TestCtrlXCancelsQueuedOneAtATimeAndStacksAboveInputBox(t *testing.T) {
 		t.Fatalf("expected compact single-item queued strip:\n%s", plain1)
 	}
 
-	// 4. Third Ctrl+X cancels #1 (first follow-up); saved draft must still be intact.
+	// 4. Third Ctrl+X cancels #1 (first follow-up).
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
 	snap, _ = mgr.Snapshot(task.ID)
 	if len(snap.QueuedPrompts) != 0 {
@@ -113,15 +112,7 @@ func TestCtrlXCancelsQueuedOneAtATimeAndStacksAboveInputBox(t *testing.T) {
 	if !strings.Contains(m.toast, "first follow-up") {
 		t.Fatalf("unexpected toast after third Ctrl+X: %q", m.toast)
 	}
-	if mgr.Draft(task.ID) != "saved draft should survive queued cancel" {
-		t.Fatalf("expected saved draft preserved until queue is empty, got %q", mgr.Draft(task.ID))
-	}
 
-	// 5. Fourth Ctrl+X (now that queue is empty) clears the saved draft.
-	m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
-	if mgr.Draft(task.ID) != "" {
-		t.Fatalf("expected fourth Ctrl+X to clear saved draft, got %q", mgr.Draft(task.ID))
-	}
 }
 
 func TestRenderQueuedLinesOverflowKeepsFirstAndLast(t *testing.T) {

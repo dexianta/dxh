@@ -54,6 +54,7 @@ type updateConfig struct {
 	GOARCH         string
 	CheckOnly      bool
 	Force          bool
+	Automatic      bool
 	RefreshSkill   bool
 	ExecutablePath string
 	HomeDir        string
@@ -160,9 +161,11 @@ func defaultExecutablePath() (string, error) {
 }
 
 func runTUIUpdate(ctx context.Context, opts tui.UpdateOptions) (tui.UpdateResult, error) {
-	apiBase := strings.TrimSpace(os.Getenv("DXH_UPDATE_API_BASE"))
-	if apiBase == "" {
-		apiBase = defaultUpdateAPIBase
+	apiBase := defaultUpdateAPIBase
+	if !opts.Automatic {
+		if custom := strings.TrimSpace(os.Getenv("DXH_UPDATE_API_BASE")); custom != "" {
+			apiBase = custom
+		}
 	}
 	token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
 	if token == "" {
@@ -182,6 +185,7 @@ func runTUIUpdate(ctx context.Context, opts tui.UpdateOptions) (tui.UpdateResult
 		GOARCH:         runtime.GOARCH,
 		CheckOnly:      opts.CheckOnly,
 		Force:          opts.Force,
+		Automatic:      opts.Automatic,
 		RefreshSkill:   true,
 		ExecutablePath: exePath,
 		HomeDir:        homeDir,
@@ -266,7 +270,9 @@ func executeUpdateResult(ctx context.Context, cfg updateConfig) (updateResult, e
 
 	cmp, comparable := compareSemver(curVer, latestVer)
 	upToDate := false
-	if cfg.TargetVersion == "" {
+	if cfg.Automatic {
+		upToDate = !comparable || cmp >= 0
+	} else if cfg.TargetVersion == "" {
 		upToDate = (comparable && cmp >= 0) || (!comparable && curVer == latestVer)
 	} else {
 		upToDate = curVer == latestVer
@@ -307,6 +313,10 @@ func executeUpdateResult(ctx context.Context, cfg updateConfig) (updateResult, e
 	if err := validateUpdateURL(archiveURL); err != nil {
 		return res, err
 	}
+	checksumURL := findAssetURL(rel.Assets, "checksums.txt")
+	if cfg.Automatic && checksumURL == "" {
+		return res, fmt.Errorf("release v%s is missing checksums.txt", latestVer)
+	}
 
 	fmt.Fprintf(cfg.Stdout, "Downloading dxh v%s (%s/%s)...\n", latestVer, cfg.GOOS, cfg.GOARCH)
 	archiveBytes, err := downloadBytes(ctx, cfg.HTTPClient, archiveURL, "", maxReleaseArchiveLen)
@@ -314,7 +324,7 @@ func executeUpdateResult(ctx context.Context, cfg updateConfig) (updateResult, e
 		return res, fmt.Errorf("download %s: %w", assetName, err)
 	}
 
-	if checksumURL := findAssetURL(rel.Assets, "checksums.txt"); checksumURL != "" {
+	if checksumURL != "" {
 		if err := validateUpdateURL(checksumURL); err != nil {
 			return res, err
 		}

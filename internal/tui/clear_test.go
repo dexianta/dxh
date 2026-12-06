@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ func TestClearOpensFreshConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
+	mgr.SetParkedDir(filepath.Join(t.TempDir(), "parked"))
 
 	prompts := make(chan string, 2)
 	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
@@ -51,7 +53,9 @@ func TestClearOpensFreshConversation(t *testing.T) {
 	if err := mgr.SetPermissionMode(old.ID, core.PermAsk); err != nil {
 		t.Fatal(err)
 	}
-	mgr.SaveDraft(old.ID, "saved on the previous session")
+	if _, err := mgr.SaveNote(old.ID, "saved on the previous session"); err != nil {
+		t.Fatal(err)
+	}
 	if err := mgr.SendPrompt(old.ID, "previous prompt"); err != nil {
 		t.Fatal(err)
 	}
@@ -73,16 +77,19 @@ func TestClearOpensFreshConversation(t *testing.T) {
 		t.Fatalf("fresh conversation lost source settings: %+v", fresh.Task)
 	}
 	if fresh.Task.ActiveRunID == old.ActiveRunID || len(fresh.Timeline) > 0 ||
-		fresh.NativeID != "" || fresh.PendingHandoff || fresh.Draft != "" {
+		fresh.NativeID != "" || fresh.PendingHandoff {
 		t.Fatal("fresh conversation inherited state from the previous one")
 	}
 	if previous, ok := mgr.Snapshot(old.ID); !ok || !previous.Live ||
-		previous.LastUser != "previous prompt" || previous.Draft != "saved on the previous session" {
-		t.Fatal("previous conversation should remain available with its work and draft")
+		previous.LastUser != "previous prompt" {
+		t.Fatal("previous conversation should remain available with its work")
 	}
 
 	m.inputRunes = []rune("first fresh prompt")
 	m.inputPos = len(m.inputRunes)
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	expectPrompt("first fresh prompt")
+	if notes := mgr.ListParked(); len(notes) != 1 || notes[0].SourceTaskID != old.ID {
+		t.Fatal("the previous session's note should remain available")
+	}
 }

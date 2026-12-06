@@ -155,7 +155,32 @@ func (s *Store) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN custom_name INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = s.db.Exec(`ALTER TABLE parked_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'park';`)
 	_, _ = s.db.Exec(`ALTER TABLE session_meta ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0;`)
-	return nil
+	return s.migrateDraftsToNotes()
+}
+
+func (s *Store) migrateDraftsToNotes() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO parked_items
+		(id, kind, title, note, cwd, source_harness, source_task_id, source_native_id, source_title, content, created_at, updated_at)
+		SELECT 'nt-draft-' || d.task_id || '-' || d.updated_at, 'note',
+		       substr(trim(substr(ltrim(d.text), 1, instr(ltrim(d.text) || char(10), char(10)) - 1)), 1, 90),
+		       d.text, COALESCE(t.cwd, ''), COALESCE(t.active_harness, ''), d.task_id,
+		       COALESCE(r.native_session_id, ''), COALESCE(t.name, ''), d.text, d.updated_at, d.updated_at
+		FROM session_drafts d
+		LEFT JOIN tasks t ON t.id = d.task_id
+		LEFT JOIN runs r ON r.id = t.active_run_id
+		WHERE length(trim(d.text)) > 0
+		ON CONFLICT(id) DO NOTHING`); err != nil {
+		return fmt.Errorf("move saved drafts to notes: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM session_drafts`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) CreateTask(t core.Task) error {
@@ -659,44 +684,6 @@ func (s *Store) ListProviderPermissions() (map[core.Harness]core.ProviderPermiss
 			p.UpdatedAt = time.Unix(0, updatedNs)
 		}
 		out[p.Harness] = p
-	}
-	return out, rows.Err()
-}
-
-// SaveDraft persists (or deletes if empty) a per-session draft in SQLite.
-func (s *Store) SaveDraft(taskID, text string) error {
-	if taskID == "" {
-		return nil
-	}
-	if strings.TrimSpace(text) == "" {
-		_, err := s.db.Exec(`DELETE FROM session_drafts WHERE task_id = ?`, taskID)
-		return err
-	}
-	_, err := s.db.Exec(
-		`INSERT INTO session_drafts (task_id, text, updated_at) VALUES (?, ?, ?)
-		 ON CONFLICT(task_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at`,
-		taskID, text, time.Now().UnixNano(),
-	)
-	return err
-}
-
-// ListDrafts loads all saved per-session drafts keyed by task_id.
-func (s *Store) ListDrafts() (map[string]string, error) {
-	rows, err := s.db.Query(`SELECT task_id, text FROM session_drafts`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := make(map[string]string)
-	for rows.Next() {
-		var taskID, text string
-		if err := rows.Scan(&taskID, &text); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(text) != "" {
-			out[taskID] = text
-		}
 	}
 	return out, rows.Err()
 }

@@ -77,6 +77,38 @@ func TestValidateUpdateURL(t *testing.T) {
 	}
 }
 
+func TestAutomaticUpdateRequiresChecksums(t *testing.T) {
+	binPath := filepath.Join(t.TempDir(), "dxh")
+	if err := os.WriteFile(binPath, []byte("old binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/dexianta/dxh/releases/latest" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(ghRelease{
+			TagName: "v0.2.0",
+			Assets: []ghAsset{{
+				Name: "dxh_0.2.0_darwin_arm64.tar.gz", BrowserDownloadURL: "http://" + r.Host + "/archive",
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	cfg := updateConfig{
+		CurrentVersion: "0.1.0", APIBase: srv.URL, GOOS: "darwin", GOARCH: "arm64",
+		ExecutablePath: binPath, HTTPClient: srv.Client(), Automatic: true,
+	}
+	if res, err := executeUpdateResult(context.Background(), cfg); err == nil || res.Updated || !strings.Contains(err.Error(), "missing checksums.txt") {
+		t.Fatalf("expected automatic install to reject a release without checksums, got %+v, %v", res, err)
+	}
+	if bin, err := os.ReadFile(binPath); err != nil || string(bin) != "old binary" {
+		t.Fatalf("expected to keep original binary, got %q, %v", bin, err)
+	}
+}
+
 func TestExecuteUpdateEndToEnd(t *testing.T) {
 	newBinContent := []byte("#!/bin/sh\necho dxh v0.2.0\n")
 	archiveBytes := buildTestTarGz(t, "dxh", newBinContent)
@@ -187,7 +219,7 @@ func TestExecuteUpdateEndToEnd(t *testing.T) {
 		t.Fatalf("checksum failure must leave original binary untouched")
 	}
 
-	// 3. Valid update atomically replaces binary, leaves no staging files, refreshes only installed non-symlink skill.
+	// 3. A verified automatic update replaces the binary and refreshes the installed skill.
 	serveBadChecksum = false
 	out.Reset()
 	var syncedTargets []string
@@ -197,6 +229,7 @@ func TestExecuteUpdateEndToEnd(t *testing.T) {
 		APIBase:        srv.URL,
 		GOOS:           "darwin",
 		GOARCH:         "arm64",
+		Automatic:      true,
 		RefreshSkill:   true,
 		ExecutablePath: binPath,
 		HomeDir:        homeDir,

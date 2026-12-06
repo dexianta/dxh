@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -111,7 +110,6 @@ type catalogEntry struct {
 	// Set when backed by a dxh Task
 	TaskID         string
 	PermissionMode core.PermissionMode
-	Draft          string
 
 	// Set when backed by (or linked to) a native harness session
 	NativeID    string
@@ -157,7 +155,6 @@ type sidebarSection int
 const (
 	sidebarSessions sidebarSection = iota
 	sidebarNotes
-	sidebarDraft
 )
 
 // Model is the root Bubble Tea model for dxh.
@@ -188,8 +185,6 @@ type Model struct {
 	sidebarEndY       int                // bottom Y row (inclusive)
 	notesFloatCursor  int                // selected index inside Parked & Notes section of floating window
 	notesFloatRows    []notesFloatHitRow // maps Y screen row -> parkedID for mouse clicks
-	draftFloatTopY    int                // top Y row of `✎ Draft` section in top-right floating window
-	draftFloatEndY    int                // bottom Y row (inclusive) of `✎ Draft` section (-1 when hidden)
 	tipIdx            int                // active random tip shown below the top-right floating window
 	tipTicks          int                // tick counter for gentle automatic tip rotation
 	tipX              int                // left X column of floating tip card
@@ -276,8 +271,6 @@ type Model struct {
 	inputRunes       []rune
 	inputPos         int
 	attachments      []core.Attachment
-	draftMode        bool                   // when true, Enter saves composer text as a session draft without sending or queuing
-	draftLineY       int                    // Y screen row of the clickable `✎ Draft:` strip in Chat (-1 when hidden)
 	sessionComposers map[string]composerBuf // per-session in-progress composer isolation across session switches
 	histIdx          int                    // -1 = editing current draft; >=0 = index into active session's user prompts
 	histDraft        string
@@ -331,6 +324,8 @@ type Model struct {
 	parkKindFilter    string // "park" | "note"
 	parkPreviewScroll int
 	parkInput         []rune
+	parkInputPos      int
+	parkEditNoteID    string
 
 	// In-chat inline search (/find)
 	findInput        []rune
@@ -396,6 +391,9 @@ type Model struct {
 	reloadReq         *ReloadRequest
 	pendingReloadPath string
 	pendingReloadVer  string // version installed on disk but not yet running (shown in the header)
+	nextAutoUpdate    time.Time
+	autoUpdateReady   bool
+	autoReloadPending bool
 
 	// Watch our own executable so a binary replaced underneath us (/update with sessions
 	// running, `dxh update` elsewhere, a local rebuild) is flagged as "/reload to switch".
@@ -451,8 +449,6 @@ func NewModel(mgr *manager.Manager) *Model {
 		btwByTask:        make(map[string]*btwState),
 		btwRunner:        adapter.RunBtw,
 		sessionComposers: make(map[string]composerBuf),
-		draftLineY:       -1,
-		draftFloatEndY:   -1,
 		dockEndY:         -1,
 		dockLogs:         make(map[string][]string),
 		dockLogErr:       make(map[string]string),
@@ -598,6 +594,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.toast != "" && time.Now().After(m.toastUntil) {
 			m.toast = ""
+		}
+		if cmd := m.maybeAutoUpdate(m.now); cmd != nil {
+			if m.reloadReq != nil {
+				return m, cmd
+			}
+			return m, tea.Batch(tickCmd(), cmd)
 		}
 		// Every ~5s while on the Catalog cockpit, run a zero-subprocess disk transcript check
 		// so running subagents, completions, and waiting questions update live automatically.
@@ -946,11 +948,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							return m, nil
 						}
 					}
-					if m.draftFloatEndY >= m.draftFloatTopY && msg.Y >= m.draftFloatTopY && msg.Y <= m.draftFloatEndY {
-						m.sidebarFocused = false
-						m.loadSavedDraftIntoComposer(m.activeTaskID, false)
-						return m, nil
-					}
 					for _, hit := range m.notesFloatRows {
 						if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
 							if m.mode == modeChat {
@@ -972,11 +969,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				if m.sidebarFocused {
 					m.sidebarFocused = false
-				}
-				// Click directly on the `✎ Draft:` strip above the composer to pull it in for review.
-				if m.mode == modeChat && m.draftLineY >= 0 && msg.Y == m.draftLineY {
-					m.loadSavedDraftIntoComposer(m.activeTaskID, false)
-					return m, nil
 				}
 				// Click directly on the docked background tasks / subagents below the composer to expand details.
 				if m.mode == modeChat && m.dockEndY >= m.dockTopY && msg.Y >= m.dockTopY && msg.Y <= m.dockEndY {
@@ -1340,7 +1332,6 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			PromptPreview:    promptPreview,
 			TaskID:           s.Task.ID,
 			PermissionMode:   s.Task.PermissionMode,
-			Draft:            s.Draft,
 			NativeID:         s.NativeID,
 			NativeTitle:      nativeTitle,
 		}
@@ -2332,7 +2323,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !m.sidebarActive() {
 			m.sidebarFocused = false
 		} else {
-			return m.updateSidebarFocus(msg, snap.Draft != "")
+			return m.updateSidebarFocus(msg)
 		}
 	}
 
@@ -2633,15 +2624,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if key == "esc" {
-		if m.draftMode {
-			if len(strings.TrimSpace(string(m.inputRunes))) > 0 {
-				m.saveComposerAsDraft(m.activeTaskID, true)
-			} else {
-				m.draftMode = false
-				m.setToast("Draft mode OFF")
-			}
-			return m, nil
-		}
 		if st := m.activeShell(); st != nil && st.Visible {
 			if st.Running && st.cancel != nil {
 				st.cancel()
@@ -2657,20 +2639,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.openCatalog()
 	}
 	if key == "ctrl+s" {
-		if len(strings.TrimSpace(string(m.inputRunes))) > 0 {
-			m.saveComposerAsDraft(m.activeTaskID, true)
-			return m, nil
-		}
-		m.draftMode = !m.draftMode
-		if m.draftMode {
-			if strings.TrimSpace(snap.Draft) != "" {
-				m.loadSavedDraftIntoComposer(m.activeTaskID, true)
-			} else {
-				m.setToast("✎ Draft mode ON — Enter saves draft without sending or queuing")
-			}
-		} else {
-			m.setToast("Draft mode OFF")
-		}
+		m.saveComposerAsNote(snap.Task.Cwd)
 		return m, nil
 	}
 	if key == "ctrl+up" {
@@ -2721,11 +2690,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.inputPos = 0
 			return m, m.openCatalog()
 		}
-		if txt == "" && len(m.attachments) == 0 && m.draftMode {
-			m.draftMode = false
-			m.setToast("Draft mode OFF")
-			return m, nil
-		}
 		if txt == "" && len(m.attachments) == 0 && len(snap.QueuedPrompts) > 0 {
 			if err := m.mgr.SendQueuedNow(m.activeTaskID); err != nil {
 				m.setToast("Error: " + err.Error())
@@ -2759,17 +2723,13 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 			// Direct shell escape `!<cmd>` — runs locally in the session's folder without sending to the agent.
-			if !m.draftMode && len(m.attachments) == 0 && len(m.inputRunes) > 0 && m.inputRunes[0] == '!' {
+			if len(m.attachments) == 0 && len(m.inputRunes) > 0 && m.inputRunes[0] == '!' {
 				rawShell := string(m.inputRunes[1:])
 				m.inputRunes = nil
 				m.inputPos = 0
 				m.slashCursor = 0
 				m.slashHidden = false
 				return m, m.startShellCmd(snap, rawShell)
-			}
-			if m.draftMode {
-				m.saveComposerAsDraft(m.activeTaskID, true)
-				return m, nil
 			}
 			if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion {
 				if len(m.attachments) > 0 {
@@ -2889,15 +2849,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else {
 				m.setToast("Interrupting turn to send queued message…")
 			}
-		} else if d, ok := m.mgr.PopDraft(m.activeTaskID); ok {
-			m.draftMode = false
-			m.scrollFromBottom = 0
-			if err := m.mgr.SendPrompt(m.activeTaskID, d); err != nil {
-				m.mgr.SaveDraft(m.activeTaskID, d)
-				m.setToast("Error: " + err.Error())
-			} else {
-				m.setToast("Draft submitted")
-			}
 		}
 		return m, nil
 
@@ -2913,9 +2864,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else {
 				m.setToast(fmt.Sprintf("Cancelled queued (%s)", preview))
 			}
-		} else if m.mgr.ClearDraft(m.activeTaskID) {
-			m.draftMode = false
-			m.setToast("Cleared saved draft")
 		}
 		return m, nil
 
@@ -2939,8 +2887,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.attachments = qAtts
 				m.setToast("Pulled queued message back into composer")
 			}
-		} else if len(m.inputRunes) == 0 && strings.TrimSpace(snap.Draft) != "" {
-			m.loadSavedDraftIntoComposer(m.activeTaskID, false)
 		}
 		return m, nil
 
@@ -3096,18 +3042,10 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // updateSidebarFocus handles keyboard navigation when focus is on the unified top-right floating window.
-func (m *Model) updateSidebarFocus(msg tea.KeyMsg, hasSavedDraft bool) (tea.Model, tea.Cmd) {
-	sections := []sidebarSection{sidebarSessions}
-	if hasSavedDraft && m.draftFloatEndY >= m.draftFloatTopY {
-		sections = append(sections, sidebarDraft)
-	}
-	if len(m.notesFloatRows) > 0 {
-		sections = append(sections, sidebarNotes)
-	}
-	sectionIdx := slices.Index(sections, m.sidebarSection)
-	if sectionIdx < 0 {
+func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	hasNotes := len(m.notesFloatRows) > 0
+	if !hasNotes {
 		m.sidebarSection = sidebarSessions
-		sectionIdx = 0
 	}
 
 	key := msg.String()
@@ -3120,12 +3058,13 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg, hasSavedDraft bool) (tea.Mode
 		return m, nil
 
 	case "tab", "shift+tab":
-		if len(sections) == 1 {
+		switch {
+		case !hasNotes:
 			m.sidebarFocused = false
-		} else if key == "shift+tab" {
-			m.sidebarSection = sections[(sectionIdx+len(sections)-1)%len(sections)]
-		} else {
-			m.sidebarSection = sections[(sectionIdx+1)%len(sections)]
+		case m.sidebarSection == sidebarNotes:
+			m.sidebarSection = sidebarSessions
+		default:
+			m.sidebarSection = sidebarNotes
 		}
 		return m, nil
 
@@ -3135,25 +3074,8 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg, hasSavedDraft bool) (tea.Mode
 		return m, nil
 	}
 
-	switch m.sidebarSection {
-	case sidebarNotes:
-		return m.updateSidebarNotesFocus(msg, sections[sectionIdx-1])
-	case sidebarDraft:
-		switch key {
-		case "enter":
-			m.sidebarFocused = false
-			m.loadSavedDraftIntoComposer(m.activeTaskID, false)
-		case "up", "k":
-			m.sidebarSection = sidebarSessions
-		case "down", "j", "right", "l":
-			if sectionIdx+1 < len(sections) {
-				m.sidebarSection = sections[sectionIdx+1]
-				if key == "down" || key == "j" {
-					m.notesFloatCursor = 0
-				}
-			}
-		}
-		return m, nil
+	if m.sidebarSection == sidebarNotes {
+		return m.updateSidebarNotesFocus(msg)
 	}
 
 	switch key {
@@ -3162,8 +3084,8 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg, hasSavedDraft bool) (tea.Mode
 		return m, nil
 
 	case "right", "l":
-		if len(sections) > 1 {
-			m.sidebarSection = sections[1]
+		if hasNotes {
+			m.sidebarSection = sidebarNotes
 		}
 		return m, nil
 
@@ -3181,7 +3103,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg, hasSavedDraft bool) (tea.Mode
 					break
 				}
 			}
-			if cur > 0 || len(sections) == 1 {
+			if cur > 0 || !hasNotes {
 				m.cycleActiveSession(-1)
 				return m, m.syncHistoryCmd(m.activeTaskID, false, false)
 			}
@@ -3197,8 +3119,8 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg, hasSavedDraft bool) (tea.Mode
 				break
 			}
 		}
-		if len(sections) > 1 && (len(ordered) <= 1 || cur == len(ordered)-1) {
-			m.sidebarSection = sections[1]
+		if hasNotes && (len(ordered) <= 1 || cur == len(ordered)-1) {
+			m.sidebarSection = sidebarNotes
 			m.notesFloatCursor = 0
 			return m, nil
 		}
@@ -3293,7 +3215,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg, hasSavedDraft bool) (tea.Mode
 }
 
 func isBuiltinSlashCommand(name string) bool {
-	if name == "catalog" || name == "parked" || name == "notes" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" {
+	if name == "catalog" || name == "parked" || name == "notes" || name == "draft" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" {
 		return true
 	}
 	for _, c := range slashCommands {
@@ -3351,6 +3273,13 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		m.openNewTaskModal(true, m.activeTaskID, snap.Task.Cwd)
 		return m, nil
 
+	case "draft":
+		switch strings.ToLower(strings.TrimSpace(args)) {
+		case "", "edit", "review", "load", "send", "clear", "discard", "delete", "mode":
+			args = ""
+		}
+		return m.executeSlashCommand(snap, "note", args)
+
 	case "note", "notes":
 		if strings.TrimSpace(args) == "" {
 			m.openNoteDrawer(snap.Task.Cwd)
@@ -3385,9 +3314,6 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		m.scrollFromBottom = 0
 		m.setToast(fmt.Sprintf("❖ Asking %s to summarize & park this discussion…", snap.Task.ActiveHarness))
 		return m, nil
-
-	case "draft":
-		return m.executeDraftCommand(snap, args)
 
 	case "btw":
 		q := strings.TrimSpace(args)
@@ -4421,9 +4347,6 @@ func (m *Model) updateMouseHover(x, y int) {
 						break
 					}
 				}
-				if !wantPointer && m.draftFloatEndY >= m.draftFloatTopY && y >= m.draftFloatTopY && y <= m.draftFloatEndY {
-					wantPointer = true
-				}
 				if !wantPointer {
 					for _, hit := range m.notesFloatRows {
 						if y >= hit.yStart && y <= hit.yEnd {
@@ -4435,9 +4358,6 @@ func (m *Model) updateMouseHover(x, y int) {
 			} else if m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX && x >= m.tipX && x <= m.tipEndX && y >= m.tipTopY && y <= m.tipEndY {
 				wantPointer = true
 			} else if m.mode == modeChat {
-				if m.draftLineY >= 0 && y == m.draftLineY {
-					wantPointer = true
-				}
 				if !wantPointer && m.dockEndY >= m.dockTopY && y >= m.dockTopY && y <= m.dockEndY {
 					wantPointer = true
 				}
@@ -4980,42 +4900,14 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 					subStyle = styleRunBadge
 				}
 			}
-			draftPreview := strings.Join(strings.Fields(e.Draft), " ")
 			maxSub := max(12, rowWidth-8)
-			var draftSuffix string
-			if draftPreview != "" && rowWidth >= 48 {
-				subCap := min(maxSub/2, lipgloss.Width(sub))
-				if subCap < 10 {
-					subCap = min(maxSub, 10)
-				}
-				subText := truncateDisplay(sub, subCap)
-				remForDraft := maxSub - lipgloss.Width(subText) - lipgloss.Width(" · ✎ Draft: ")
-				if remForDraft >= 8 {
-					draftSuffix = bg(styleDim).Render(" · ") + bg(styleWarnBadge).Render("✎ Draft:") + sp(1) + bg(styleMuted).Render(truncateDisplay(draftPreview, remForDraft))
-					sub = subText
-				} else if maxSub-lipgloss.Width(subText) >= 5 {
-					draftSuffix = bg(styleDim).Render(" · ") + bg(styleWarnBadge).Render("✎")
-					sub = subText
-				}
-			}
 			subText := truncateDisplay(sub, maxSub)
-			row2 := sp(1) + bar + sp(3) + bg(subStyle).Render(subText) + draftSuffix
+			row2 := sp(1) + bar + sp(3) + bg(subStyle).Render(subText)
 			if rem := rowWidth - lipgloss.Width(row2); rem > 0 {
 				row2 += sp(rem)
 			}
 			return []string{row1, row2}
 		}
-	}
-
-	if strings.TrimSpace(e.Draft) != "" {
-		preview := strings.Join(strings.Fields(e.Draft), " ")
-		prefix := bg(styleWarnBadge).Render("✎ Draft:") + sp(1)
-		maxPrev := max(10, rowWidth-8-lipgloss.Width("✎ Draft: "))
-		row2 := sp(1) + bar + sp(3) + prefix + bg(styleMuted).Render(truncateDisplay(preview, maxPrev))
-		if rem := rowWidth - lipgloss.Width(row2); rem > 0 {
-			row2 += sp(rem)
-		}
-		return []string{row1, row2}
 	}
 
 	return []string{row1}
@@ -5188,7 +5080,6 @@ func (m *Model) viewChat() string {
 		m.sidebarRows = nil
 		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
 		m.notesFloatRows = nil
-		m.draftFloatTopY, m.draftFloatEndY = 0, -1
 		return strings.Join(mainLines, "\n")
 	}
 
@@ -5206,7 +5097,6 @@ func (m *Model) viewChat() string {
 		m.sidebarRows = nil
 		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
 		m.notesFloatRows = nil
-		m.draftFloatTopY, m.draftFloatEndY = 0, -1
 		return strings.Join(mainLines, "\n")
 	}
 
@@ -5241,7 +5131,6 @@ func (m *Model) viewChat() string {
 		m.sidebarRows = nil
 		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
 		m.notesFloatRows = nil
-		m.draftFloatTopY, m.draftFloatEndY = 0, -1
 	}
 
 	// Render subtle random tip card directly below the top-right floating window when
@@ -5435,9 +5324,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 	innerW := max(20, boxW-2)
 
 	panelName := "Sessions"
-	activeDraft := ""
 	if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
-		activeDraft = strings.TrimSpace(snap.Draft)
 		if root := projectRootForTab(snap.Task.Cwd); root != "" {
 			short := shortenPath(root)
 			if short == "~" || short == "/" {
@@ -5449,13 +5336,11 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 	}
 
 	notesItems, _, parkCount, noteCount := m.floatingNotesParkedItems(cwd)
-	hasDraftSection := activeDraft != "" && maxInnerRows >= 4
 	hasNotes := len(notesItems) > 0 && maxInnerRows >= 4
-	if (!hasNotes && m.sidebarSection == sidebarNotes) || (!hasDraftSection && m.sidebarSection == sidebarDraft) {
+	if !hasNotes && m.sidebarSection == sidebarNotes {
 		m.sidebarSection = sidebarSessions
 	}
 	sessSectionFocused := m.sidebarFocused && m.sidebarSection == sidebarSessions
-	draftSectionFocused := m.sidebarFocused && m.sidebarSection == sidebarDraft
 	notesSectionFocused := m.sidebarFocused && m.sidebarSection == sidebarNotes
 
 	bStyle := styleDivider
@@ -5486,15 +5371,9 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 	topFill := max(0, innerW-1-lipgloss.Width(topLabel))
 	topBorder := bStyle.Render("╭─") + topLabel + bStyle.Render(strings.Repeat("─", topFill)+"╮")
 
-	// Allocate vertical row budget between Sessions, active Draft, and Parked & Notes inside the single box.
+	// Allocate vertical row budget between Sessions and Parked & Notes inside the single box.
 	maxSessBody := min(10, maxInnerRows)
 	reservedBelow := 0
-	if hasDraftSection {
-		reservedBelow += 2 // 1 divider + at least 1 draft line
-		if maxInnerRows >= 8 {
-			reservedBelow++ // allow 2+ draft lines when space permits
-		}
-	}
 	if hasNotes {
 		wantNotes := min(len(notesItems), 4)
 		if notesSectionFocused {
@@ -5520,7 +5399,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 		if isActive {
 			activeIdx = idx
 		}
-		highlightRow := isActive && !draftSectionFocused && !notesSectionFocused
+		highlightRow := isActive && !notesSectionFocused
 
 		bg := func(st lipgloss.Style) lipgloss.Style {
 			if highlightRow {
@@ -5574,14 +5453,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 			}
 		}
 
-		draftBadge := ""
-		draftBadgeW := 0
-		if strings.TrimSpace(s.Draft) != "" {
-			draftBadge = bg(styleWarnBadge).Render("✎")
-			draftBadgeW = 2 // " " + "✎"
-		}
-
-		fixedW := 1 + 1 + 1 + lipgloss.Width(indent) + 1 + 1 + 1 + projW + draftBadgeW + lipgloss.Width(hLabel) + 1
+		fixedW := 1 + 1 + 1 + lipgloss.Width(indent) + 1 + 1 + 1 + projW + lipgloss.Width(hLabel) + 1
 		nameMax := max(6, innerW-fixedW)
 		name := padRightDisplay(s.Task.Name, nameMax)
 		nameStyled := bg(styleText).Render(name)
@@ -5591,9 +5463,6 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 		row1 := sp(1) + bar + sp(1) + indent + glyph + sp(1) + nameStyled
 		if projStyled != "" {
 			row1 += sp(1) + projStyled
-		}
-		if draftBadge != "" {
-			row1 += sp(1) + draftBadge
 		}
 		row1 += sp(1) + hStyled + sp(1)
 		if rem := innerW - lipgloss.Width(row1); rem > 0 {
@@ -5640,10 +5509,6 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 			cmd := strings.Join(strings.Fields(s.BgTasks[len(s.BgTasks)-1].Command), " ")
 			subRow := "     " + styleRunBadge.Render(truncateDisplay("◷ "+cmd, max(6, innerW-6-elapsedTagW))) + elapsedTag
 			lines = append(lines, padStyledWidth(subRow, innerW))
-		} else if strings.TrimSpace(s.Draft) != "" {
-			preview := strings.Join(strings.Fields(s.Draft), " ")
-			subRow := "     " + styleWarnBadge.Render("✎ ") + styleMuted.Render(truncateDisplay(preview, max(6, innerW-8)))
-			lines = append(lines, padStyledWidth(subRow, innerW))
 		}
 		items = append(items, renderedItem{taskID: s.Task.ID, lines: lines, active: isActive})
 	}
@@ -5687,61 +5552,19 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 	}
 	m.sidebarRows = hits
 
-	// Render active session's saved Draft section directly below Sessions so the user
-	// can review it and open it in the composer.
-	var draftDivider string
-	var draftBody []string
-	m.draftFloatTopY, m.draftFloatEndY = 0, -1
-	if hasDraftSection {
-		remForDraft := maxInnerRows - len(body) - 1
-		if hasNotes && remForDraft > 3 {
-			remForDraft = max(1, remForDraft-3)
-		}
-		draftBudget := min(3, remForDraft)
-		if draftBudget >= 1 {
-			dTitle := styleWarnBadge.Render("✎ Draft")
-			dHint := "· click"
-			if draftSectionFocused {
-				dTitle = styleUserLabel.Render("✎ Draft")
-				dHint = "· ↵ edit"
-			}
-			dLabel := " " + dTitle + " " + styleDim.Render(dHint) + " "
-			if lipgloss.Width(dLabel) > innerW-2 {
-				dLabel = " " + dTitle + " "
-			}
-			dFill := max(0, innerW-1-lipgloss.Width(dLabel))
-			draftDivider = bStyle.Render("├─") + dLabel + bStyle.Render(strings.Repeat("─", dFill)+"┤")
-
-			wrapped := wrapPlain(activeDraft, max(8, innerW-4))
-			if len(wrapped) > draftBudget {
-				wrapped = wrapped[:draftBudget]
-				wrapped[draftBudget-1] = truncateDisplay(wrapped[draftBudget-1], max(6, innerW-5)) + "…"
-			}
-			m.draftFloatTopY = topY + 1 + len(body)
-			for _, wl := range wrapped {
-				draftBody = append(draftBody, padStyledWidth("  "+styleText.Render(wl), innerW))
-			}
-			m.draftFloatEndY = m.draftFloatTopY + len(draftBody)
-		}
-	}
-
 	// Render unified Parked & Notes section below a hairline divider when items exist.
 	var notesDivider string
 	var notesBody []string
 	var notesHidden int
 	m.notesFloatRows = nil
-	draftRowsUsed := 0
-	if draftDivider != "" && len(draftBody) > 0 {
-		draftRowsUsed = 1 + len(draftBody)
-	}
 	if hasNotes {
 		notesCap := 5
 		if notesSectionFocused {
 			notesCap = 8
 		}
-		notesBudget := min(notesCap, maxInnerRows-len(body)-draftRowsUsed-1)
+		notesBudget := min(notesCap, maxInnerRows-len(body)-1)
 		if notesBudget >= 1 {
-			notesStartY := topY + 1 + len(body) + draftRowsUsed + 1
+			notesStartY := topY + 1 + len(body) + 1
 			var noteHits []notesFloatHitRow
 			notesDivider, notesBody, noteHits, notesHidden = m.renderUnifiedNotesSection(cwd, notesItems, parkCount, noteCount, innerW, notesBudget, notesStartY, bStyle, notesSectionFocused)
 			m.notesFloatRows = noteHits
@@ -5753,14 +5576,14 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 	hintText := "→ focus · Ctrl+\\"
 	switch {
 	case notesSectionFocused:
-		if innerW >= 33 {
+		if m.notesFloatCursor >= 0 && m.notesFloatCursor < len(notesItems) && notesItems[m.notesFloatCursor].Kind == "note" {
+			hintText = "↵ insert · v view · e edit"
+		} else if innerW >= 33 {
 			hintText = "↵ use · v view · d new · x del"
 		} else {
 			hintText = "↵use v:view d:new x:del"
 		}
-	case draftSectionFocused:
-		hintText = "↵ edit · Tab section · Esc chat"
-	case sessSectionFocused && (len(draftBody) > 0 || len(notesBody) > 0):
+	case sessSectionFocused && len(notesBody) > 0:
 		hintText = "↑↓ · ↵ · Tab section · q hide"
 	case sessSectionFocused:
 		hintText = "↑↓ · ↵ · ← chat · q hide"
@@ -5772,16 +5595,10 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 	botBorder := bStyle.Render("╰─") + hintStyled + bStyle.Render(strings.Repeat("─", botFill)+"╯")
 
 	vBar := bStyle.Render("│")
-	out := make([]string, 0, len(body)+len(draftBody)+len(notesBody)+4)
+	out := make([]string, 0, len(body)+len(notesBody)+4)
 	out = append(out, topBorder)
 	for _, row := range body {
 		out = append(out, vBar+padStyledWidth(row, innerW)+vBar)
-	}
-	if draftDivider != "" && len(draftBody) > 0 {
-		out = append(out, draftDivider)
-		for _, row := range draftBody {
-			out = append(out, vBar+padStyledWidth(row, innerW)+vBar)
-		}
 	}
 	if notesDivider != "" && len(notesBody) > 0 {
 		out = append(out, notesDivider)
@@ -5878,24 +5695,18 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	maxQueuedRows := min(6, max(1, m.height/4))
 	queuedLines := renderQueuedLines(snap, paneWidth, maxQueuedRows)
 
-	draftLine := renderDraftLine(snap.Draft, paneWidth)
-	m.draftLineY = -1
-
 	var attachLine string
 	if len(m.attachments) > 0 {
 		attachLine = m.renderAttachmentLine(paneWidth)
 	}
 
-	// 2 (header + topDivider) + inputBox + btwBox + shellBox + queued + draft + attach + toast + 1 (composerTopRule) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer (+ bottom padding)
+	// 2 (header + topDivider) + inputBox + btwBox + shellBox + queued + attach + toast + 1 (composerTopRule) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer (+ bottom padding)
 	fixedHeight := 2 + len(inputBoxLines) + len(btwBoxLines) + len(shellBoxLines) + len(queuedLines) + 1 + len(composerLines) + 1 + len(belowComposerLines)
 	if showFooter {
 		fixedHeight++
 		if footerPadBottom {
 			fixedHeight++
 		}
-	}
-	if draftLine != "" {
-		fixedHeight++
 	}
 	if attachLine != "" {
 		fixedHeight++
@@ -6029,10 +5840,6 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		m.shellBoxTopY = len(out)
 		out = append(out, shellBoxLines...)
 		m.shellBoxEndY = len(out) - 1
-	}
-	if draftLine != "" {
-		m.draftLineY = len(out)
-		out = append(out, draftLine)
 	}
 	if m.toast != "" {
 		out = append(out, "  "+styleWarnBadge.Render(truncateDisplay(m.toast, max(10, paneWidth-4))))
@@ -6287,7 +6094,7 @@ func (m *Model) renderInlineHelpPanel(width int) []string {
 	type kv struct{ k, v string }
 	nav := []kv{
 		{"← / →", "Catalog / focus top-right sessions"},
-		{"Tab", "Cycle Sessions, Draft & Notes in floating panel"},
+		{"Tab", "Switch between Sessions and Parked & Notes"},
 		{"Esc", "Back to Catalog (or unfocus panel)"},
 		{"Ctrl+\\", "Open / close floating sessions"},
 		{"Alt+↑↓", "Switch session (or Alt+1..9)"},
@@ -6837,18 +6644,10 @@ func wrapComposerLines(runes []rune, textWidth int) []composerLineSpan {
 
 func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
 	composerCursor := m.mode == modeChat
-	isShellBang := !m.draftMode && len(m.attachments) == 0 && len(m.inputRunes) > 0 && m.inputRunes[0] == '!'
+	isShellBang := len(m.attachments) == 0 && len(m.inputRunes) > 0 && m.inputRunes[0] == '!'
 	caret := stylePromptCaret.Render("> ")
 	caretCols := 3 // " " + "> "
-	if m.draftMode {
-		if width >= 48 {
-			caret = styleWarnBadge.Render("✎ DRAFT › ")
-			caretCols = 11
-		} else {
-			caret = styleWarnBadge.Render("✎ › ")
-			caretCols = 5
-		}
-	} else if isShellBang {
+	if isShellBang {
 		caret = styleWarnBadge.Render("$ ")
 		caretCols = 3
 	}
@@ -6859,9 +6658,7 @@ func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
 			cur = m.endCursor()
 		}
 		placeholder := ""
-		if m.draftMode && width >= 42 {
-			placeholder = styleDim.Render(truncateDisplay("Draft mode — Enter saves without sending or queuing · Esc exits", max(10, textWidth-2)))
-		} else if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion && width >= 36 {
+		if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion && width >= 36 {
 			placeholder = styleDim.Render("Or type a custom answer…")
 		}
 		return []string{" " + caret + cur + placeholder}

@@ -3,7 +3,7 @@ name: dxh
 description: >-
   Guide, reference, and cross-harness CLI for dxh (Dexian Harness — the unified TUI
   for agy, codex, and claude). Use when the user asks how to use dxh, its TUI shortcuts,
-  slash commands (/btw, /draft, /park, /note, /usage, /skills, /diff, /compact,
+  slash commands (/btw, /park, /note, /usage, /skills, /diff, /compact,
   /permission, /model, /switch, /parallel), Catalog folder pinning/filtering, data files,
   or troubleshooting — as well as when coordinating or delegating across parallel agy,
   codex, and claude sessions using the dxh CLI (sessions, read, send, spawn).
@@ -31,9 +31,8 @@ Type `/` at the start of the composer to filter and autocomplete:
 | Command | Arguments | Purpose |
 | :--- | :--- | :--- |
 | `/btw` | `[question\|copy\|close]` | Ephemeral side question across `agy`/`codex`/`claude` — non-blocking, zero chat history pollution. Bare `/btw` toggles the last side answer. |
-| `/draft` | `[text\|edit\|send\|clear\|mode]` | Toggle Draft Mode (`Enter` saves without sending or queuing) or save/review/send a persistent per-session draft (`Ctrl+S`). |
 | `/park` | `[topic / note]` | Summarize & shelf a thread into a self-contained Markdown brief, or open the Parked drawer below input. |
-| `/note` | `[idea / note]` | Save a quick folder-linked note without interrupting the agent, or open the Notes drawer. |
+| `/note` | `[idea / note]` | Save a folder-linked note or open Notes to preview (`v`), edit (`e`), or insert (`Enter`). |
 | `/new` | `[agy\|codex\|claude] [name]` | Create a new session in the current folder. |
 | `/parallel` | `[agy\|codex\|claude] [name]` | Spawn a parallel child session (optionally in an isolated git worktree). |
 | `/switch` | `[agy\|codex\|claude] [force]` | Hand off the current session to another harness with a context summary. Refuses while background tasks/subagents run unless `force`. |
@@ -73,7 +72,7 @@ Type `/` at the start of the composer to filter and autocomplete:
 
 ### Chat View
 - **Navigation**: **`←`** (empty composer) or **`Esc`** return to Catalog · **`→`** (empty composer) focus top-right floating Sessions & Notes (`Tab` switches sections, `q` hides) · **`Ctrl+\`** toggle floating panel · **`Alt+↑`/`Alt+↓`** (or `Alt+1..9`) switch sessions · **`Ctrl+A`** / **`Alt+A`** jump to next session needing attention.
-- **Composer & Mentions**: **`@file`** fuzzy-pick repo files · **`@session <msg>`** relay to another session · **`Alt+Enter`** / **`Ctrl+J`** newline · **`↑`/`↓`** per-session prompt history · **`Option+←`/`→`** word jump · **`Ctrl+W`** / **`Alt+D`** delete word · **`Ctrl+S`** save composer as session draft or toggle Draft Mode (never queues) · **`Ctrl+V`** paste clipboard screenshot (or drag/drop image) · **`Ctrl+X`** clear attachments, cancel queued prompts one at a time (most recent first), or clear saved draft · **`Enter`** (empty composer) or **`Alt+S`** interrupt current turn & send queued prompt (press again after 1.5s to force-restart a hung turn).
+- **Composer & Mentions**: **`@file`** fuzzy-pick repo files · **`@session <msg>`** relay to another session · **`Alt+Enter`** / **`Ctrl+J`** newline · **`↑`/`↓`** per-session prompt history · **`Option+←`/`→`** word jump · **`Ctrl+W`** / **`Alt+D`** delete word · **`Ctrl+S`** save composer text as a note or open Notes · **`Ctrl+V`** paste clipboard screenshot (or drag/drop image) · **`Ctrl+X`** clear attachments, or cancel queued prompts one at a time (most recent first) · **`Enter`** (empty composer) or **`Alt+S`** interrupt current turn & send queued prompt (press again after 1.5s to force-restart a hung turn).
 - **Drawers & Views**: **`Ctrl+O`** native CLI escape hatch · **`Ctrl+Y`** toggle `auto`/`ask` permissions · **`Ctrl+T`** toggle full thinking · **`Ctrl+R`** reload history · **`Alt+P`** open Parked drawer · **`PgUp`/`PgDn`** or mouse wheel scroll chat · **`Ctrl+↑`/`Ctrl+↓`** (or wheel over `/btw` card) scroll `/btw` · **`Esc`** dismiss `/btw` card without leaving chat.
 - **Question / Permission Drawer**: **`↑`/`↓`** select option · **`Space`** toggle multi-select checkbox · **`Enter`** confirm · **`1`–`9`** quick-pick · **`←`/`Shift+Tab`** previous question · **`y`/`a`/`n`** allow once / always / deny permissions.
 

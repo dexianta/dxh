@@ -64,7 +64,6 @@ type TaskSnapshot struct {
 	QueuedPrompts     []string
 	InterruptingQueue bool
 	QueuePaused       bool
-	Draft             string
 	Timeline         []TimelineItem
 	Live             bool
 	PendingHandoff   bool
@@ -112,7 +111,6 @@ type managedTask struct {
 	lastSentPrompt       queuedPrompt
 	pendingBgConflict    *claudeBgConflict
 	forkNextResume       bool
-	draft                string
 	launching            bool
 	interruptingForQueue bool
 	interruptRequestedAt time.Time
@@ -378,83 +376,6 @@ func (m *Manager) AllProviderPermissions() map[core.Harness]core.ProviderPermiss
 		out[h] = m.providerPermissionsLocked(h)
 	}
 	return out
-}
-
-// Draft returns the saved draft text for a session (empty if none).
-func (m *Manager) Draft(taskID string) string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if mt, ok := m.tasks[taskID]; ok {
-		return mt.draft
-	}
-	return ""
-}
-
-// SaveDraft persists an explicit reviewable draft for a session without sending or queuing it.
-func (m *Manager) SaveDraft(taskID, text string) {
-	text = strings.TrimSpace(text)
-	m.mu.Lock()
-	mt, ok := m.tasks[taskID]
-	if !ok {
-		m.mu.Unlock()
-		return
-	}
-	mt.draft = text
-	m.mu.Unlock()
-	if m.store != nil {
-		_ = m.store.SaveDraft(taskID, text)
-	}
-	m.notify(taskID, "state")
-}
-
-// AppendDraft appends text to an existing session draft (or creates one if empty) and persists it.
-func (m *Manager) AppendDraft(taskID, text string) string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return m.Draft(taskID)
-	}
-	m.mu.Lock()
-	mt, ok := m.tasks[taskID]
-	if !ok {
-		m.mu.Unlock()
-		return ""
-	}
-	if strings.TrimSpace(mt.draft) != "" {
-		mt.draft = strings.TrimRight(mt.draft, "\r\n") + "\n" + text
-	} else {
-		mt.draft = text
-	}
-	saved := mt.draft
-	m.mu.Unlock()
-	if m.store != nil {
-		_ = m.store.SaveDraft(taskID, saved)
-	}
-	m.notify(taskID, "state")
-	return saved
-}
-
-// PopDraft removes and returns a session's saved draft so it can be edited or sent.
-func (m *Manager) PopDraft(taskID string) (string, bool) {
-	m.mu.Lock()
-	mt, ok := m.tasks[taskID]
-	if !ok || strings.TrimSpace(mt.draft) == "" {
-		m.mu.Unlock()
-		return "", false
-	}
-	d := mt.draft
-	mt.draft = ""
-	m.mu.Unlock()
-	if m.store != nil {
-		_ = m.store.SaveDraft(taskID, "")
-	}
-	m.notify(taskID, "state")
-	return d, true
-}
-
-// ClearDraft deletes a session's saved draft, returning true if one existed.
-func (m *Manager) ClearDraft(taskID string) bool {
-	_, ok := m.PopDraft(taskID)
-	return ok
 }
 
 // SetProviderPermissions validates, persists, and applies per-provider permission tuning.
@@ -772,7 +693,6 @@ func (m *Manager) loadFromStore() error {
 	if killed, err := m.store.ListArchivedNativeSessions(); err == nil {
 		m.killedNative = killed
 	}
-	drafts, _ := m.store.ListDrafts()
 	for _, t := range tasks {
 		// Any previously running task is dormant on fresh startup until prompted.
 		if t.State == core.StateRunning || t.State == core.StateNeedsInput {
@@ -792,7 +712,6 @@ func (m *Manager) loadFromStore() error {
 			task:           t,
 			runs:           runs,
 			nativeID:       nativeID,
-			draft:          drafts[t.ID],
 			lastActivity:   "Idle",
 			streamTextIdx:  -1,
 			streamThinkIdx: -1,
@@ -4066,7 +3985,6 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 		NeedsReply:       needsReply,
 		LastUser:         lastUser,
 		LastAssistant:    lastAssistant,
-		Draft:             mt.draft,
 		InterruptingQueue: mt.interruptingForQueue,
 		QueuePaused:       mt.queuePaused,
 		Live:              mt.liveAdapter != nil,

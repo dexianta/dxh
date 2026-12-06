@@ -54,12 +54,12 @@ make install
 
 - **Chat view.** Follow streamed replies and tool progress. File reads and edits are grouped, with details available through `/expand`. The footer shows the folder, session, harness, and Git branch and commit.
 - **Background work.** See when subagents and shell tasks are active. Send a follow-up when the main agent is ready, even if a subagent is still running.
-- **Drafts.** Save a draft per session with `Ctrl+S`. From an empty composer, press `→` to focus the floating panel, `Tab` to reach Draft, and `Enter` to open it for editing.
-- **Side questions and notes.** Use `/btw` to ask a side question without adding it to the conversation. Use `/note` for a quick project note or `/park` for a discussion you want to pick up later.
+- **Notes.** Save composer text with `Ctrl+S` or write a thought with `/note <text>`. Open Notes to preview, edit, or insert any note into the composer. Inserting a note keeps the saved copy.
+- **Side questions and parked discussions.** Use `/btw` to ask a side question without adding it to the conversation. Use `/park` for a discussion you want to pick up later.
 - **Local commands and Git.** Run commands in the session folder with `!git status` or `!go test ./...`. Use `/diff` to review changes and `/copy !` to copy shell output.
 - **Context controls.** Use `/clear` to start a blank conversation with the same settings while keeping the previous session in Catalog. Use `/compact` to start a fresh thread with a summary.
 - **Everyday controls.** Search with `/find`, paste a screenshot with `Ctrl+V`, check usage with `/usage`, or change models, permissions, and themes from the command menu.
-- **Updates.** `/update` installs the new binary and defers the restart when dxh is managing work that would be interrupted. Sessions running in another process can continue through the reload.
+- **Updates.** dxh checks GitHub Releases about once an hour and installs and reloads when idle. Use `/update` to check and install manually.
 
 ## Remote Control from Your Phone
 
@@ -128,13 +128,13 @@ dxh skill install
 | | `Space` / `*` / `Alt+P` / `u` / `?` | Mark seen / pin / Parked & Notes / usage limits / help |
 | **Chat** | `Esc` or `←` (empty) | Dismiss shell/`/btw` card or return to Catalog |
 | | `Ctrl+\` or `→` (empty) | Toggle / focus top-right floating Sessions & Notes panel |
-| | `Tab` / `Shift+Tab` (panel focused) | Cycle Sessions, Draft, and Parked & Notes. Press `Enter` on Draft to edit it in the composer |
+| | `Tab` / `Shift+Tab` (panel focused) | Switch between Sessions and Parked & Notes. Use `v` to preview a note, `e` to edit it, or `Enter` to insert it |
 | | `Alt+↑`/`Alt+↓` or `Alt+1..9` | Switch directly between sessions |
 | | `Ctrl+A` / `Alt+A` | Jump to next session needing attention |
 | | `Enter` (empty) / `Alt+S` | Interrupt turn & send queued message (press again to force-restart) |
-| | `Ctrl+S` | Save composer text as draft, or toggle Draft Mode |
+| | `Ctrl+S` | Save composer text as a note or open Notes when the composer is empty |
 | | `Alt+Enter` / `Ctrl+J` | Insert newline in composer |
-| | `Ctrl+V` / `Ctrl+X` | Paste clipboard screenshot / clear attachments, queued prompt, or draft |
+| | `Ctrl+V` / `Ctrl+X` | Paste clipboard screenshot / clear attachments or remove a queued prompt |
 | | `Ctrl+O` | Pop out to native `agy` / `claude` / `codex` CLI (auto-syncs on return) |
 | | `Ctrl+Y` / `Ctrl+T` / `Ctrl+R` | Toggle `auto`/`ask` permissions / full thinking / reload history |
 | | `Ctrl+C` / `Ctrl+Q` | Cancel running turn (press again to force-stop) / quit `dxh` |
@@ -149,7 +149,6 @@ Type `/` at the start of the composer to see available commands.
 - `!<cmd>` — run a command in the session folder. Use `/copy !` to copy its output or `Esc` to stop it.
 - `/remote-server [<url>[:code]|clear]` / `/remote-control [on|off|rotate|copy|local]` — configure relay host (with live probe) and toggle phone remote control
 - `/btw <question>` — ask a side question without adding it to chat history
-- `/draft [text|edit|send|clear|mode]` — manage persistent per-session drafts
 - `/park [topic]` / `/note [text]` — shelf thread summaries as Markdown briefs or save quick folder notes
 - `/new` / `/parallel` / `/switch` — create sessions, spawn parallel children (with optional git worktrees), or hand off across harnesses
 - `/clear` — start a blank conversation with the same folder, harness, and model settings. The previous session stays in Catalog.

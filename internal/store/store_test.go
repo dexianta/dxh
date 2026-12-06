@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -85,6 +86,41 @@ func TestStoreTaskRunAndEvents(t *testing.T) {
 	}
 	if evs[0].Type != core.EventUserMessage || evs[1].Text != "Looking into auth.go now." {
 		t.Fatalf("unexpected event order/content: %+v", evs)
+	}
+}
+
+func TestMigrateSavedDraftToNote(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dxh.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := core.Task{ID: "source", Name: "Original session", Cwd: "/repo", ActiveHarness: core.HarnessCodex}
+	if err := s.CreateTask(task); err != nil {
+		t.Fatal(err)
+	}
+	const text = "First line\nSecond line"
+	updated := time.Now()
+	if _, err := s.db.Exec("INSERT INTO session_drafts (task_id, text, updated_at) VALUES (?, ?, ?)", task.ID, text, updated.UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	for range 2 {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := s.ListParkedItems()
+		if err != nil || len(items) != 1 {
+			t.Fatalf("expected one migrated note, got %+v, %v", items, err)
+		}
+		note := items[0]
+		if note.Kind != "note" || note.Title != "First line" || note.Note != text ||
+			note.Cwd != task.Cwd || note.SourceTaskID != task.ID || !note.UpdatedAt.Equal(updated) {
+			t.Fatalf("migration lost note content or source: %+v", note)
+		}
+		s.Close()
 	}
 }
 

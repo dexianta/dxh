@@ -19,7 +19,7 @@ const tipRotateTicks = 400 // ~48s at 120ms/tick
 
 var dxhTips = []floatingTip{
 	{Trigger: "/btw", Body: "ask a quick side question without adding to chat history", IsCmd: true},
-	{Trigger: "/draft", Body: "save a session draft to review later without queuing (or Ctrl+S)", IsCmd: true},
+	{Trigger: "Ctrl+S", Body: "save composer text as a note for later"},
 	{Trigger: "/usage", Body: "check 5h & weekly remaining limits across harnesses", IsCmd: true},
 	{Trigger: "/park", Body: "summarize & shelf a thread, or pick up a parked brief", IsCmd: true},
 	{Trigger: "/note", Body: "save a folder-linked idea without interrupting the agent", IsCmd: true},

@@ -61,14 +61,12 @@ Use `/permission` (or `Ctrl+Y` for quick `auto`/`ask` toggle):
 - **Ask mode (`ask`)**: Prompts `[y] Allow once / [a] Allow always / [n] Deny` before every tool call.
 - Per-provider permission/sandbox defaults can be tuned in `/permission`.
 
-## 5. Draft Mode & Persistent Session Drafts
+## 5. Saved Notes
 
-When you want to compose and hold a thought for a specific session without queuing or auto-sending it:
-
-- **Toggle Draft Mode (`Ctrl+S` on empty composer or `/draft`)**: The composer switches to amber `✎ DRAFT › `. Pressing `Enter` saves the text as that session's persistent draft in `~/.dxh/dxh.db` (never sending or queuing), and `Esc` saves any typed text and exits Draft Mode.
-- **Quick-save anytime**: Press `Ctrl+S` while typing, or run `/draft <text>`, to stash the text onto the session's `✎ Draft:` bar right above the composer.
-- **Per-session isolation**: Switching sessions automatically preserves each session's in-progress composer text and draft state separately. Sessions with a saved draft show an amber `✎ Draft:` preview in both the Catalog and the top-right floating Sessions panel.
-- **Review & Send**: Click the `✎ Draft:` bar, run `/draft` (or `/draft edit`), or press `Backspace` on an empty composer to load the draft back for review/editing; press `Alt+S` (on empty composer) or `/draft send` to send it; press `Ctrl+X` or `/draft clear` to discard it.
+- Press `Ctrl+S` to save the composer text as a new note, or write `/note <text>`. Notes are linked to the active folder and can be used in other sessions.
+- Open `/note` or focus the floating panel with `→` from an empty composer and use `Tab` to reach Parked & Notes.
+- Press `v` to preview a note, `e` to edit it, or `Enter` to insert it into the composer. The original note stays saved. Use `Alt+Enter` for a new line in the editor and `Enter` to save.
+- Existing saved drafts move into Notes when you open dxh.
 
 ## 6. Queued Prompts, Mid-Turn Control & Auto-Recovery
 
@@ -77,7 +75,7 @@ When an agent is mid-turn on sequential-turn harnesses (`agy` over ACP v1 and `c
 - Typing and pressing `Enter` queues your follow-up cleanly (shown as a numbered list above the composer so every queued message is visible) and flushes it automatically as soon as the current turn completes.
 - Press `Enter` on an **empty composer** (or `Alt+S`) to interrupt the current turn and send the queued message immediately. If the subprocess ignores cancel, pressing `Enter` again after 1.5s force-restarts the subprocess and dispatches the queued message on a fresh resumed session (a background watchdog also auto-escalates after 8s and auto-drains any stranded idle queue).
 - Press `Backspace` on an empty composer to pull the last queued message back into the composer for editing.
-- Press `Ctrl+X` to cancel queued messages one at a time (most recent first, after clearing any attached images; clears a saved draft once the queue is empty).
+- Press `Ctrl+X` to cancel queued messages one at a time (most recent first, after clearing any attached images).
 - **Transparent dead-pipe reconnect**: Across `agy`, `claude`, and `codex`, if a warm idle subprocess pipe dies between turns, `dxh` closes it, resumes the same native session ID, and retries delivery automatically.
 
 ## 7. Native CLI Escape Hatch (`Ctrl+O` / `/native`)
@@ -121,6 +119,7 @@ Press `Ctrl+O` (or run `/native`) from Chat or Catalog to temporarily detach `dx
 
 ## 11. Self-Updating & In-Place Reload (`/update` & `/reload`)
 
+- **Automatic updates**. While dxh is open, it checks GitHub Releases about once an hour. It installs new versions and reopens the current chat once managed work, unsent input, and remote relay connections are clear.
 - **Inside the TUI**: Run `/update` to check GitHub Releases (`dexianta/dxh`), verify SHA-256 checksums, atomically replace the running binary, refresh non-symlink skill copies, and immediately reload `dxh` in-place (`syscall.Exec`) — reopening your active chat session with a confirmation toast.
 - **Subcommands**: `/update check` checks without installing; `/update v0.2.0` pins a tag; `/update force` forces reinstall & immediate reload; `/reload` (or `/update reload`) restarts `dxh` in-place.
 - If reload would interrupt a turn, approval, background task, or prompt queue managed by `dxh`, `/update` installs the new binary and shows `→ vX.Y.Z · /reload` in the header. Run `/reload` after that work finishes, or use `/reload force` to interrupt it. Native sessions running in another process can keep working through the reload. Replacing the binary from another terminal also shows the pending reload indicator.

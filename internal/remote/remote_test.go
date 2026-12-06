@@ -698,7 +698,7 @@ func TestSessionPreviewExtraction(t *testing.T) {
 	}
 }
 
-func TestRemoteDraftAndNotesEndToEnd(t *testing.T) {
+func TestRemoteNotesEndToEnd(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -715,7 +715,7 @@ func TestRemoteDraftAndNotesEndToEnd(t *testing.T) {
 	})
 
 	cwd := t.TempDir()
-	task, err := mgr.CreateTask("draft-note-test", core.HarnessAgy, cwd)
+	task, err := mgr.CreateTask("notes-test", core.HarnessAgy, cwd)
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -764,89 +764,40 @@ func TestRemoteDraftAndNotesEndToEnd(t *testing.T) {
 	_ = waitForClientType(t, conn, "auth_ok", nil)
 	_ = waitForClientType(t, conn, "state_sync", nil)
 
-	// 1. Save draft and verify Task.Draft + SessionSummary.HasDraft sync back.
-	if err := writeWSJSON(ctx, conn, ClientEnvelope{
-		Type:   "save_draft",
-		ReqID:  "d1",
-		TaskID: task.ID,
-		Text:   "first line of draft",
-		Append: true,
-	}); err != nil {
-		t.Fatalf("save_draft: %v", err)
-	}
-	upd := waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
-		return e.Task != nil && e.Task.Draft == "first line of draft"
-	})
-	hasDraftFlag := false
-	for _, s := range upd.Sessions {
-		if s.TaskID == task.ID && s.HasDraft {
-			hasDraftFlag = true
+	send := func(env ClientEnvelope) {
+		t.Helper()
+		if err := writeWSJSON(ctx, conn, env); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if !hasDraftFlag {
-		t.Fatalf("expected SessionSummary.HasDraft=true after save_draft")
-	}
-
-	// 2. Append to draft, then clear draft.
-	if err := writeWSJSON(ctx, conn, ClientEnvelope{
-		Type:   "save_draft",
-		ReqID:  "d2",
-		TaskID: task.ID,
-		Text:   "second line",
-		Append: true,
-	}); err != nil {
-		t.Fatalf("append_draft: %v", err)
-	}
-	_ = waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
-		return e.Task != nil && e.Task.Draft == "first line of draft\nsecond line"
-	})
-
-	if err := writeWSJSON(ctx, conn, ClientEnvelope{
-		Type:   "clear_draft",
-		ReqID:  "d3",
-		TaskID: task.ID,
-	}); err != nil {
-		t.Fatalf("clear_draft: %v", err)
-	}
-	_ = waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
-		return e.Task != nil && e.Task.Draft == ""
-	})
-
-	// 3. Save a note and a quick parked topic, verify Parked syncs.
-	if err := writeWSJSON(ctx, conn, ClientEnvelope{
-		Type:   "save_note",
-		ReqID:  "n1",
-		TaskID: task.ID,
-		Text:   "Remember to check mobile drawer toggle",
-	}); err != nil {
-		t.Fatalf("save_note: %v", err)
-	}
-	noteUpd := waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+	send(ClientEnvelope{Type: "save_note", ReqID: "n1", TaskID: task.ID, Text: "First thought"})
+	first := waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
 		return len(e.Parked) == 1 && e.Parked[0].Kind == "note"
 	})
-	noteID := noteUpd.Parked[0].ID
-
-	// 4. Load note into chat and delete it.
-	if err := writeWSJSON(ctx, conn, ClientEnvelope{
-		Type:   "load_parked",
-		ReqID:  "n2",
-		TaskID: task.ID,
-		ItemID: noteID,
-	}); err != nil {
-		t.Fatalf("load_parked: %v", err)
-	}
-	_ = waitForClientType(t, conn, "action_result", func(e ClientEnvelope) bool {
-		return e.ReqID == "n2" && e.OK
+	id := first.Parked[0].ID
+	send(ClientEnvelope{Type: "save_note", ReqID: "n2", TaskID: task.ID, Text: "Second thought"})
+	waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+		return len(e.Parked) == 2
 	})
-
-	if err := writeWSJSON(ctx, conn, ClientEnvelope{
-		Type:   "delete_parked",
-		ReqID:  "n3",
-		ItemID: noteID,
-	}); err != nil {
-		t.Fatalf("delete_parked: %v", err)
+	send(ClientEnvelope{Type: "update_note", ReqID: "n3", ItemID: id, Text: "Edited thought"})
+	waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+		return len(e.Parked) == 2 && e.Parked[0].ID == id && e.Parked[0].Note == "Edited thought"
+	})
+	snap, _ := mgr.Snapshot(task.ID)
+	if snap.Live || len(snap.Timeline) > 0 {
+		t.Fatal("saving and editing notes should not send any prompts")
 	}
-	_ = waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
-		return len(e.Parked) == 0
+
+	send(ClientEnvelope{Type: "quick_park", ReqID: "p1", TaskID: task.ID, Text: "Parked work"})
+	parked := waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+		return len(e.Parked) == 3 && e.Parked[0].Kind == "park"
+	})
+	send(ClientEnvelope{Type: "load_parked", ReqID: "p2", TaskID: task.ID, ItemID: parked.Parked[0].ID})
+	waitForClientType(t, conn, "action_result", func(e ClientEnvelope) bool {
+		return e.ReqID == "p2" && e.OK
+	})
+	send(ClientEnvelope{Type: "delete_parked", ReqID: "n4", ItemID: id})
+	waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+		return len(e.Parked) == 2
 	})
 }

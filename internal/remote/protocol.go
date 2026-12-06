@@ -50,7 +50,6 @@ type ClientEnvelope struct {
 	TaskID   string              `json:"task_id,omitempty"`
 	ItemID   string              `json:"item_id,omitempty"`
 	Kind     string              `json:"kind,omitempty"`
-	Append   bool                `json:"append,omitempty"`
 	Text     string              `json:"text,omitempty"`
 	Name     string              `json:"name,omitempty"`
 	Harness  core.Harness        `json:"harness,omitempty"`
@@ -108,7 +107,6 @@ type SessionSummary struct {
 	LastMessage   string         `json:"last_message,omitempty"`
 	LastRole      string         `json:"last_role,omitempty"` // "assistant" | "user" | "input"
 	NeedsInput    bool           `json:"needs_input,omitempty"`
-	HasDraft      bool           `json:"has_draft,omitempty"`
 	Live          bool           `json:"live,omitempty"`
 	UpdatedAt     time.Time      `json:"updated_at"`
 	RunningSince  *time.Time     `json:"running_since,omitempty"`
@@ -155,7 +153,6 @@ type TaskView struct {
 	Subagents        []core.SubagentInfo `json:"subagents,omitempty"`
 	BgTasks          []core.BgTaskInfo   `json:"bg_tasks,omitempty"`
 	QueuedPrompts    []string            `json:"queued_prompts,omitempty"`
-	Draft            string              `json:"draft,omitempty"`
 	ContextTokens    int                 `json:"context_tokens,omitempty"`
 	ContextWindow    int                 `json:"context_window,omitempty"`
 	ContextEstimated bool                `json:"context_estimated,omitempty"`

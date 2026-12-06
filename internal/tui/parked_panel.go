@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	parkSubList     = 0
-	parkSubPreview  = 1
-	parkSubParkChat = 2
-	parkSubQuickAdd = 3
+	parkSubList       = 0
+	parkSubPreview    = 1
+	parkSubParkChat   = 2
+	parkSubQuickAdd   = 3
+	parkSubNoteEditor = 4
 )
 
 func (m *Model) activeTaskCwd() string {
@@ -142,7 +143,7 @@ func (m *Model) openNoteDrawer(cwd string) {
 	m.parkInput = nil
 	_, _, totalCount := m.itemsForKindAndCwd("note", cwd)
 	if totalCount == 0 {
-		m.parkSubMode = parkSubQuickAdd
+		m.openNoteEditor(core.ParkedItem{})
 	} else {
 		m.parkSubMode = parkSubList
 	}
@@ -300,6 +301,9 @@ func (m *Model) updateParked(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+c" {
 		return m, tea.Quit
 	}
+	if m.parkSubMode == parkSubNoteEditor {
+		return m.updateNoteEditor(msg)
+	}
 
 	cwd := m.activeTaskCwd()
 	kind := m.parkKindFilter
@@ -319,7 +323,7 @@ func (m *Model) updateParked(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Sub-mode: typing a topic/note to summarize-park current chat OR quick-park a topic.
+	// Sub-mode: typing a topic to summarize the current chat or quick-park it.
 	if m.parkSubMode == parkSubParkChat || m.parkSubMode == parkSubQuickAdd {
 		switch key {
 		case "up":
@@ -339,22 +343,10 @@ func (m *Model) updateParked(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			topic := strings.TrimSpace(string(m.parkInput))
 			if m.parkSubMode == parkSubQuickAdd {
 				if topic == "" {
-					if kind == "note" {
-						m.setToast("Enter a note or idea to save")
-					} else {
-						m.setToast("Enter a topic to quick-park")
-					}
+					m.setToast("Enter a topic to quick-park")
 					return m, nil
 				}
-				var (
-					item core.ParkedItem
-					err  error
-				)
-				if kind == "note" {
-					item, err = m.mgr.SaveNote(m.activeTaskID, topic)
-				} else {
-					item, err = m.mgr.QuickPark(m.activeTaskID, topic)
-				}
+				item, err := m.mgr.QuickPark(m.activeTaskID, topic)
 				if err != nil {
 					m.setToast("Save error: " + err.Error())
 					return m, nil
@@ -362,11 +354,7 @@ func (m *Model) updateParked(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.parkInput = nil
 				m.parkSubMode = parkSubList
 				m.parkCursor = 0
-				if kind == "note" {
-					m.setToast("✎ Saved note: " + truncateDisplay(item.Title, 36))
-				} else {
-					m.setToast("❖ Parked topic: " + truncateDisplay(item.Title, 36))
-				}
+				m.setToast("❖ Parked topic: " + truncateDisplay(item.Title, 36))
 				return m, nil
 			}
 			// parkSubParkChat: summarize current discussion with active agent
@@ -437,6 +425,11 @@ func (m *Model) updateParked(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "enter":
 			return m.pickupParkedIntoActiveChat(sel)
+		case "e":
+			if sel.Kind == "note" {
+				m.openNoteEditor(sel)
+			}
+			return m, nil
 		case "d":
 			m.parkSubMode = parkSubList
 			m.openDelegateParked(sel)
@@ -473,12 +466,20 @@ func (m *Model) updateParked(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		if len(items) == 0 {
-			// When empty, Enter opens quick-add so the user can immediately jot a topic/note.
-			m.parkSubMode = parkSubQuickAdd
-			m.parkInput = nil
+			if kind == "note" {
+				m.openNoteEditor(core.ParkedItem{})
+			} else {
+				m.parkSubMode = parkSubQuickAdd
+				m.parkInput = nil
+			}
 			return m, nil
 		}
 		return m.pickupParkedIntoActiveChat(items[m.parkCursor])
+	case "e":
+		if kind == "note" && len(items) > 0 {
+			m.openNoteEditor(items[m.parkCursor])
+		}
+		return m, nil
 	case "d":
 		if len(items) > 0 {
 			m.openDelegateParked(items[m.parkCursor])
@@ -495,8 +496,12 @@ func (m *Model) updateParked(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.parkInput = nil
 		return m, nil
 	case "a", "n":
-		m.parkSubMode = parkSubQuickAdd
-		m.parkInput = nil
+		if kind == "note" {
+			m.openNoteEditor(core.ParkedItem{})
+		} else {
+			m.parkSubMode = parkSubQuickAdd
+			m.parkInput = nil
+		}
 		return m, nil
 	case "x", "backspace", "delete":
 		if len(items) > 0 {
@@ -525,6 +530,9 @@ func (m *Model) pickupParkedIntoActiveChat(item core.ParkedItem) (tea.Model, tea
 		m.openDelegateParked(item)
 		return m, nil
 	}
+	if item.Kind == "note" {
+		return m.insertNoteIntoComposer(item)
+	}
 	if _, err := m.mgr.LoadParkedIntoTask(m.activeTaskID, item.ID); err != nil {
 		m.setToast("Pickup error: " + err.Error())
 		return m, nil
@@ -537,6 +545,9 @@ func (m *Model) pickupParkedIntoActiveChat(item core.ParkedItem) (tea.Model, tea
 }
 
 func (m *Model) renderInlineParkedPanel(width int) []string {
+	if m.parkSubMode == parkSubNoteEditor {
+		return m.renderNoteEditor(width)
+	}
 	cwd := m.activeTaskCwd()
 	kind := m.parkKindFilter
 	if kind == "" {
@@ -547,18 +558,13 @@ func (m *Model) renderInlineParkedPanel(width int) []string {
 		m.parkCursor = max(0, len(items)-1)
 	}
 
-	// Sub-mode: inline input for parking current chat or writing a quick note / topic.
+	// Sub-mode: inline input for parking the current chat or a topic.
 	if m.parkSubMode == parkSubParkChat || m.parkSubMode == parkSubQuickAdd {
 		glyph := "❖"
 		glyphStyle := styleRunBadge
 		label := "Quick-park topic to discuss later:"
 		hint := "Enter save to parked list · Esc back"
-		if kind == "note" && m.parkSubMode == parkSubQuickAdd {
-			glyph = "✎"
-			glyphStyle = styleWarnBadge
-			label = "Note / idea (linked to this folder):"
-			hint = "Enter save note · Esc back"
-		} else if m.parkSubMode == parkSubParkChat {
+		if m.parkSubMode == parkSubParkChat {
 			label = "Park current chat · Topic/note (optional):"
 			harnessName := "agent"
 			if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
@@ -631,7 +637,11 @@ func (m *Model) renderInlineParkedPanel(width int) []string {
 			m.parkPreviewScroll = 0
 		}
 
-		hint := "  " + styleDim.Render(truncateDisplay("↑/↓ scroll · Enter discuss here · d new session · x remove · v/Esc back", max(12, width-4)))
+		hintText := "↑/↓ scroll · Enter discuss here · d new session · x remove · Esc back"
+		if sel.Kind == "note" {
+			hintText = "↑/↓ scroll · Enter insert · e edit · x remove · Esc back"
+		}
+		hint := "  " + styleDim.Render(truncateDisplay(hintText, max(12, width-4)))
 		out := make([]string, 0, len(bodyLines)+2)
 		out = append(out, head)
 		out = append(out, bodyLines...)
@@ -771,7 +781,7 @@ func (m *Model) renderInlineParkedPanel(width int) []string {
 
 	hintText := "Enter discuss here · d new session · v preview · p park chat · a add topic · x remove · ↑/Esc back"
 	if kind == "note" {
-		hintText = "Enter discuss here · d new session · v preview · a add note · x remove · ↑/Esc back"
+		hintText = "Enter insert · v preview · e edit · a add note · x remove · Esc back"
 	}
 	if len(items) > maxVisible {
 		hintText = fmt.Sprintf("(%d/%d) %s", m.parkCursor+1, len(items), hintText)
@@ -1006,11 +1016,11 @@ func (m *Model) renderUnifiedNotesSection(cwd string, items []core.ParkedItem, p
 
 // updateSidebarNotesFocus handles keyboard navigation when focus is on the Parked & Notes
 // section inside the unified top-right floating window.
-func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg, previousSection sidebarSection) (tea.Model, tea.Cmd) {
+func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	cwd := m.activeTaskCwd()
 	items, _, _, _ := m.floatingNotesParkedItems(cwd)
 	if len(items) == 0 {
-		m.sidebarSection = previousSection
+		m.sidebarSection = sidebarSessions
 		return m, nil
 	}
 	if m.notesFloatCursor >= len(items) {
@@ -1024,7 +1034,7 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg, previousSection sidebarS
 			m.notesFloatCursor--
 			return m, nil
 		}
-		m.sidebarSection = previousSection
+		m.sidebarSection = sidebarSessions
 		return m, nil
 
 	case "down", "j":
@@ -1036,6 +1046,11 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg, previousSection sidebarS
 	case "enter":
 		m.sidebarFocused = false
 		return m.pickupParkedIntoActiveChat(items[m.notesFloatCursor])
+	case "e":
+		if sel := items[m.notesFloatCursor]; sel.Kind == "note" {
+			m.openNoteEditor(sel)
+		}
+		return m, nil
 
 	case "d":
 		m.sidebarFocused = false
@@ -1062,9 +1077,7 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg, previousSection sidebarS
 		return m, nil
 
 	case "a", "n":
-		m.sidebarFocused = false
-		m.openNoteDrawer(cwd)
-		m.parkSubMode = parkSubQuickAdd
+		m.openNoteEditor(core.ParkedItem{})
 		return m, nil
 
 	case "p":

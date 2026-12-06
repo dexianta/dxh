@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -230,6 +231,98 @@ func TestReloadAllowsExternallyRunningSession(t *testing.T) {
 	}})
 	if quit == nil || m.ReloadRequest() == nil || m.ReloadRequest().ExecutablePath != "/opt/bin/dxh" {
 		t.Fatalf("external work blocked reload after /update: %q", m.toast)
+	}
+}
+
+func TestAutoUpdateChecksHourlyAndInstallsWhenSessionFinishes(t *testing.T) {
+	m, mgr, task := newUpdateTestModel(t, false)
+	started := make(chan struct{})
+	events := make(chan core.Event, 8)
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return &stubAdapter{h: h, events: events, onSend: func(_ *stubAdapter, _ string) {
+			close(started)
+		}}, nil
+	})
+	if err := mgr.SendPrompt(task.ID, "keep working"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected the managed turn to start")
+	}
+
+	var seen []UpdateOptions
+	m.SetUpdateRunner(func(_ context.Context, opts UpdateOptions) (UpdateResult, error) {
+		seen = append(seen, opts)
+		return UpdateResult{CurrentVersion: "0.1.0", LatestVersion: "0.2.0", Updated: !opts.CheckOnly, ExecutablePath: "/opt/bin/dxh"}, nil
+	})
+	due := m.nextAutoUpdate
+	if cmd := m.maybeAutoUpdate(due.Add(-time.Nanosecond)); cmd != nil {
+		t.Fatal("automatic check should wait an hour")
+	}
+	_, batch := m.Update(tickMsg(due))
+	cmds, ok := batch().(tea.BatchMsg)
+	if !ok || len(cmds) != 2 {
+		t.Fatal("expected the hourly tick to schedule an update check")
+	}
+	if _, cmd := m.Update(cmds[1]()); cmd != nil || len(seen) != 1 || !seen[0].Automatic || !seen[0].CheckOnly {
+		t.Fatalf("managed work should allow a check only, got %+v", seen)
+	}
+	if m.maybeAutoUpdate(due.Add(time.Second)) != nil || m.ReloadRequest() != nil {
+		t.Fatal("automatic installation must wait while a turn is active")
+	}
+
+	events <- core.Event{Type: core.EventTurnDone}
+	events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+	for deadline := time.Now().Add(2 * time.Second); mgr.ReloadBlockingSessions() != 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("managed turn never became idle")
+		}
+	}
+	install := m.maybeAutoUpdate(due.Add(2 * time.Second))
+	if install == nil {
+		t.Fatal("expected automatic installation once the session finished")
+	}
+	_, quit := m.Update(install())
+	if len(seen) != 2 || !seen[1].Automatic || seen[1].CheckOnly {
+		t.Fatalf("expected the updater to install without forcing, got %+v", seen)
+	}
+	if quit == nil || m.ReloadRequest() == nil || m.ReloadRequest().TaskID != task.ID {
+		t.Fatal("expected automatic reload to reopen the active chat")
+	}
+}
+
+func TestAutoUpdateWaitsToReloadIfComposerChangesDuringDownload(t *testing.T) {
+	m, _, task := newUpdateTestModel(t, false)
+	m.SetUpdateRunner(func(_ context.Context, opts UpdateOptions) (UpdateResult, error) {
+		if !opts.Automatic || opts.CheckOnly || opts.Force {
+			t.Fatalf("unexpected update options %+v", opts)
+		}
+		return UpdateResult{CurrentVersion: "0.1.0", LatestVersion: "0.2.0", Updated: true, ExecutablePath: "/opt/bin/dxh"}, nil
+	})
+	now := m.nextAutoUpdate
+	update := m.maybeAutoUpdate(now)
+	if update == nil {
+		t.Fatal("expected an idle automatic update")
+	}
+
+	m.inputRunes = []rune("unsent text")
+	if _, cmd := m.Update(update()); cmd != nil || m.ReloadRequest() != nil {
+		t.Fatal("automatic reload would lose the composer text")
+	}
+	if !strings.Contains(m.brandTitle(), "reloads when idle") {
+		t.Fatal("expected the header to show the pending automatic reload")
+	}
+	if m.maybeAutoUpdate(now.Add(time.Second)) != nil {
+		t.Fatal("automatic reload must keep waiting for the composer")
+	}
+	m.inputRunes = nil
+	if quit := m.maybeAutoUpdate(now.Add(2 * time.Second)); quit == nil {
+		t.Fatal("expected deferred reload to proceed when idle")
+	}
+	if req := m.ReloadRequest(); req == nil || req.TaskID != task.ID || req.ExecutablePath != "/opt/bin/dxh" {
+		t.Fatalf("unexpected reload request %+v", req)
 	}
 }
 
