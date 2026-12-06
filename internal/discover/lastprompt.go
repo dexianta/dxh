@@ -21,8 +21,9 @@ var promptCache = struct {
 }{m: make(map[string]promptCacheEntry)}
 
 type promptCacheEntry struct {
-	size     int64 // file size when last scanned
-	complete int64 // offset just past the last complete line scanned (next scan starts here)
+	info     os.FileInfo // identity (inode) and mtime when last scanned
+	size     int64       // file size when last scanned
+	complete int64       // offset just past the last complete line scanned (next scan starts here)
 	prompt   string
 }
 
@@ -43,12 +44,15 @@ func LastUserPrompt(h core.Harness, path string) string {
 	promptCache.Lock()
 	ent, cached := promptCache.m[path]
 	promptCache.Unlock()
-	if cached && ent.size == size {
+	// Transcripts are append-only, but a file can still be replaced (deleted and recreated,
+	// or rewritten in place): only trust the cache for the same file.
+	sameFile := cached && ent.info != nil && os.SameFile(ent.info, st)
+	if sameFile && ent.size == size && ent.info.ModTime().Equal(st.ModTime()) {
 		return ent.prompt
 	}
 
 	lo := int64(0)
-	if cached && size > ent.size {
+	if sameFile && size > ent.size {
 		// Appended since last time: only the new bytes can hold a newer prompt. Resume at the
 		// last complete line so a line that was mid-write during the previous scan is re-read.
 		lo = ent.complete
@@ -59,14 +63,17 @@ func LastUserPrompt(h core.Harness, path string) string {
 		return prompt == ""
 	})
 	if err != nil {
-		return ent.prompt
+		if sameFile {
+			return ent.prompt
+		}
+		return ""
 	}
 	if prompt == "" && lo > 0 {
 		prompt = ent.prompt
 	}
 
 	promptCache.Lock()
-	promptCache.m[path] = promptCacheEntry{size: scan.size, complete: scan.complete, prompt: prompt}
+	promptCache.m[path] = promptCacheEntry{info: st, size: scan.size, complete: scan.complete, prompt: prompt}
 	promptCache.Unlock()
 	return prompt
 }

@@ -1185,6 +1185,11 @@ var claudeEnvelopeTags = []string{
 	"local-command-stderr",
 	"local-command-caveat",
 	"user-prompt-submit-hook",
+	// The user's own `!` shell commands and their output: shown in Claude's transcript as
+	// user rows, but not a prompt (or a reply to the agent's question).
+	"bash-input",
+	"bash-stdout",
+	"bash-stderr",
 }
 
 // stripLeadingClaudeEnvelopes removes Claude bookkeeping envelopes from the start of s. Only
