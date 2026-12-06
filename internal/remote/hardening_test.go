@@ -198,21 +198,44 @@ func TestRelayCapsPendingConnections(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
+	host, env := dialRawHost(t, ts, HostEnvelope{ClientSecret: "client-secret-123456", ReconnectSecret: "reconnect-secret-123456"})
+	defer host.CloseNow()
+	if env.Type != "registered" || env.TunnelID == "" {
+		t.Fatalf("host registration failed: %+v", env)
+	}
+	live := "/ws/client?tunnel=" + env.TunnelID
+
+	// A flood aimed at tunnels no host registered fills only its own small pool...
+	for range maxPendingUnknownTunnel {
+		srv.pendingUnknown <- struct{}{}
+	}
+	_, resp, err := websocket.Dial(context.Background(), wsURLFor(ts, "/ws/client?tunnel=no-such-tunnel"), nil)
+	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for an unknown tunnel once its pool is full, got resp=%v err=%v", resp, err)
+	}
+	// ...so phones of a live host still get in.
+	c, _, err := websocket.Dial(context.Background(), wsURLFor(ts, live), nil)
+	if err != nil {
+		t.Fatalf("a phone of a live host must not be locked out by unknown-tunnel dials: %v", err)
+	}
+	c.CloseNow()
+
+	// The live-tunnel pool is capped too.
 	for range maxPendingConns {
 		srv.pendingClients <- struct{}{}
 	}
-	_, resp, err := websocket.Dial(context.Background(), wsURLFor(ts, "/ws/client?tunnel=some-tunnel"), nil)
+	_, resp, err = websocket.Dial(context.Background(), wsURLFor(ts, live), nil)
 	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when too many unauthenticated connections are pending, got resp=%v err=%v", resp, err)
 	}
 	// A flood of unauthenticated phones doesn't lock hosts out (separate pool).
-	host, env := dialRawHost(t, ts, HostEnvelope{ClientSecret: "client-secret-123456", ReconnectSecret: "reconnect-secret-123456"})
-	host.CloseNow()
-	if env.Type != "registered" {
-		t.Fatalf("host registration should not share the phone pending pool, got %+v", env)
+	host2, env2 := dialRawHost(t, ts, HostEnvelope{ClientSecret: "client-secret-654321", ReconnectSecret: "reconnect-secret-654321"})
+	host2.CloseNow()
+	if env2.Type != "registered" {
+		t.Fatalf("host registration should not share the phone pending pools, got %+v", env2)
 	}
 	<-srv.pendingClients
-	c, _, err := websocket.Dial(context.Background(), wsURLFor(ts, "/ws/client?tunnel=some-tunnel"), nil)
+	c, _, err = websocket.Dial(context.Background(), wsURLFor(ts, live), nil)
 	if err != nil {
 		t.Fatalf("expected dial to succeed once a slot frees up: %v", err)
 	}
@@ -412,7 +435,10 @@ func waitConnected(t *testing.T, a *Agent) AgentStatus {
 	}
 }
 
-func TestLocalModeNeverBindsAllInterfaces(t *testing.T) {
+// Local mode listens on every interface, so a saved phone link keeps working when the
+// network changes after dxh started (Wi-Fi/Tailscale coming up later, the link paired on a
+// different interface than this start detected). The link uses the detected address.
+func TestLocalModeListensOnEveryInterface(t *testing.T) {
 	withReachable(t, "127.0.0.1", reachLoopback)
 	a, err := StartAgent(newTestManager(t), AgentConfig{})
 	if err != nil {
@@ -421,20 +447,18 @@ func TestLocalModeNeverBindsAllInterfaces(t *testing.T) {
 	defer a.Stop()
 	st := waitConnected(t, a)
 
-	if len(a.localAddrs) == 0 {
-		t.Fatalf("no local listeners recorded")
+	if len(a.localAddrs) != 1 {
+		t.Fatalf("want one listener, got %v", a.localAddrs)
 	}
-	for _, addr := range a.localAddrs {
-		host, _, err := net.SplitHostPort(addr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() || !ip.IsLoopback() {
-			t.Fatalf("local mode must bind only loopback + the detected address, got listener %s", addr)
-		}
+	host, _, err := net.SplitHostPort(a.localAddrs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsUnspecified() {
+		t.Fatalf("local mode must listen on every interface, got %s", a.localAddrs[0])
 	}
 	if st.Warning != "" {
-		t.Fatalf("loopback-only local mode should not warn, got %q", st.Warning)
+		t.Fatalf("a loopback link should not warn, got %q", st.Warning)
 	}
 	if a.localHTTP.ReadHeaderTimeout <= 0 {
 		t.Fatalf("local-mode http.Server has no ReadHeaderTimeout")
@@ -502,7 +526,7 @@ func TestCheckRelayURL(t *testing.T) {
 		{"http://[::1]:8787", true},
 		{"http://dxh.example.com", false},
 		{"ws://203.0.113.9:8787", false},
-		{"100.64.0.5:8787", false}, // bare IP defaults to http
+		{"100.64.0.5:8787", true}, // bare Tailscale IP: http over the tailnet is encrypted
 		{"http://0.0.0.0:8787", false},
 		{"ftp://dxh.example.com", false},
 	} {
@@ -587,7 +611,7 @@ func TestProbeServerRefusesRedirectToPlainHTTP(t *testing.T) {
 	}
 }
 
-func TestRemotePageCSPAndFragmentStrip(t *testing.T) {
+func TestRemotePageCSP(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
@@ -629,6 +653,15 @@ func TestRemotePageCSPAndFragmentStrip(t *testing.T) {
 		t.Fatalf("connect-src must allow the page's WebSocket to this origin: %s", directives["connect-src"])
 	}
 
+	// Resources the page loads itself must be allowed: the QR scanner's script file and
+	// blob: images for a QR photo picked from the library.
+	if bytes.Contains(body, []byte("'/jsqr.min.js'")) && !strings.Contains(directives["script-src"], "'self'") {
+		t.Fatalf("script-src must allow the page's own /jsqr.min.js: %s", directives["script-src"])
+	}
+	if bytes.Contains(body, []byte("createObjectURL")) && !strings.Contains(directives["img-src"], "blob:") {
+		t.Fatalf("img-src must allow blob: images the page creates: %s", directives["img-src"])
+	}
+
 	// Every inline script the page actually contains must be allowed by hash.
 	scripts := regexp.MustCompile(`(?is)<script([^>]*)>(.*?)</script`).FindAllSubmatch(body, -1)
 	if len(scripts) == 0 {
@@ -649,9 +682,10 @@ func TestRemotePageCSPAndFragmentStrip(t *testing.T) {
 		t.Fatalf("inline event handler would be blocked by CSP: %s", loc)
 	}
 
-	// The #secret fragment is removed from the address bar/history once read.
-	if !bytes.Contains(body, []byte("history.replaceState(null, '', location.pathname + location.search)")) {
-		t.Fatalf("expected the page to strip the #secret fragment via history.replaceState")
+	// The #secret fragment stays in the address bar: "Add to Home Screen" on iOS can capture
+	// the current URL for an app with its own storage, which then needs the secret in it.
+	if bytes.Contains(body, []byte("history.replaceState(null, '', location.pathname + location.search)")) {
+		t.Fatalf("the page must not strip the #secret fragment (breaks installed home-screen apps)")
 	}
 
 	// A hostile Host header can't inject CSP directives.
@@ -693,5 +727,43 @@ func TestAgentRefusesWSRedirectToPlainHTTP(t *testing.T) {
 	}
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("host WebSocket dial followed a redirect onto plain HTTP (%d requests)", n)
+	}
+}
+
+// Tailscale relays are already WireGuard-encrypted: plain HTTP to them is fine.
+func TestTailnetRelayNeedsNoInsecureOptIn(t *testing.T) {
+	for _, u := range []string{"http://100.73.12.5:8787", "http://box.tail1234.ts.net:8787", "ws://100.100.1.1"} {
+		if err := CheckRelayURL(u, false); err != nil {
+			t.Fatalf("%s: %v", u, err)
+		}
+	}
+	if err := CheckRelayURL("http://192.168.1.20:8787", false); err == nil {
+		t.Fatalf("a plain LAN relay must still need the opt-in")
+	}
+}
+
+// An oversized parked list is shed before the conversation the user is looking at.
+func TestFitPayloadShedsParkedBeforeTimeline(t *testing.T) {
+	task := &TaskView{ID: "t1"}
+	for i := 0; i < 50; i++ {
+		task.Timeline = append(task.Timeline, TimelineItemView{Kind: "assistant", Text: strings.Repeat("a", 1000)})
+	}
+	var parked []ParkedItemView
+	for i := 0; i < 40; i++ {
+		parked = append(parked, ParkedItemView{ID: fmt.Sprintf("p%d", i), Content: strings.Repeat("p", 100_000)})
+	}
+	raw, ok := fitClientPayload(ClientEnvelope{Type: "state_sync", Task: task, Parked: parked}, maxHostSendBytes)
+	if !ok {
+		t.Fatalf("payload should fit once the parked list is dropped")
+	}
+	var got ClientEnvelope
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Task == nil || len(got.Task.Timeline) != 50 {
+		t.Fatalf("the conversation must be kept whole when shedding parked items fits: %d items", len(got.Task.Timeline))
+	}
+	if got.Parked != nil {
+		t.Fatalf("parked list should have been shed")
 	}
 }

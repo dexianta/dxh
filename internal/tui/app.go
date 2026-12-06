@@ -491,6 +491,7 @@ func NewModel(mgr *manager.Manager) *Model {
 		m.activeTaskID = snaps[0].Task.ID
 	}
 	m.tipsOff = mgr.Setting(tipsSettingKey) == "off"
+	m.grandfatherPlainHTTPRelay()
 	m.applyReloadEnv()
 	return m
 }
@@ -529,6 +530,12 @@ func (m *Model) startCatalogScanCmd() tea.Cmd {
 	}
 	if m.discoverRes.Errors == nil {
 		m.discoverRes.Errors = make(map[core.Harness]string)
+	}
+	if m.catalogDeepLoaded && !m.catalogSearchMode && len(m.catalogQuery) == 0 {
+		// Search ended without Esc (Enter, then the query was cleared or the catalog was
+		// reopened): go back to the inbox scope instead of rescanning every session forever.
+		m.catalogDeepLoaded = false
+		m.catalogOlderLoaded = m.catalogOlderBeforeSearch
 	}
 	scanOpts := m.catalogScanOptions()
 	m.catalogUsedMaxAge = scanOpts.MaxAge > 0
@@ -897,9 +904,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.ensureSelectedPeekCmd()
 
 	case providerDiscoverMsg:
-		if m.catalogDeepLoaded && !msg.deep {
-			// A shallower scan that was still in flight when search started: its smaller list
-			// would replace the search results, and the deep scan's reply is on its way.
+		if m.catalogDeepLoaded != msg.deep {
+			// A scan from the other scope that was still in flight: a shallow reply arriving
+			// during search would shrink the results, and a deep reply arriving after search
+			// ended would refill the inbox with every session. The current scope's reply is
+			// on its way.
 			return m, nil
 		}
 		m.loadingProvs[msg.harness] = false
@@ -1758,8 +1767,9 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			if modeName == "provider" {
 				return harnessIndex(core.Harness(keys[i])) < harnessIndex(core.Harness(keys[j]))
 			}
-			ti := buckets[keys[i]][0].UpdatedAt
-			tj := buckets[keys[j]][0].UpdatedAt
+			// A folder ranks by its most recent session; after pinnedThenRecent the
+			// first entry may be an old pinned one.
+			ti, tj := newestUpdatedAt(buckets[keys[i]]), newestUpdatedAt(buckets[keys[j]])
 			if !ti.Equal(tj) {
 				return ti.After(tj)
 			}
@@ -1828,6 +1838,16 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		flat = append(flat, g.Entries...)
 	}
 	return tabs, groups, flat
+}
+
+func newestUpdatedAt(entries []catalogEntry) time.Time {
+	var newest time.Time
+	for _, e := range entries {
+		if e.UpdatedAt.After(newest) {
+			newest = e.UpdatedAt
+		}
+	}
+	return newest
 }
 
 func (m *Model) openCatalog() tea.Cmd {
@@ -5296,15 +5316,19 @@ func (m *Model) viewChat() string {
 	}
 	availOverlay := overlayLimitY - topY + 1
 	maxInner := min(m.height-8, availOverlay-2)
-	if maxInner < 1 && m.sidebarFocused && len(mainLines) > 1 {
-		// No room above the prompt/composer to expand: keep the badge and give keys back to
-		// the composer instead of steering an invisible box.
+	if maxInner < 1 && len(mainLines) > 1 {
+		// No room for the box above the prompt/composer (short terminal, pending prompt):
+		// show the badge instead — never nothing, or other sessions' ▲/✗ go unseen — and
+		// give keys back to the composer instead of steering an invisible box.
 		m.sidebarFocused = false
 		m.sidebarRows = nil
 		m.notesFloatRows = nil
 		line, x0, x1 := m.renderSessionsBadgeDivider(snap, m.width, spin)
 		mainLines[1] = line
 		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = x0, x1, 1, 1
+		if x1 < x0 {
+			m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
+		}
 		return strings.Join(mainLines, "\n")
 	}
 	if maxInner < 1 {

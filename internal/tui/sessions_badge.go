@@ -25,17 +25,22 @@ func (m *Model) sessionsBoxCollapsed() bool {
 // embedded in it (e.g. "──── ≡ dxh 3 ▲1 ✦1 ❖2 · → ─"), plus the badge's x-range for clicks.
 func (m *Model) renderSessionsBadgeDivider(snap manager.TaskSnapshot, width int, spin string) (string, int, int) {
 	ordered := m.orderedSidebarSnapshots()
-	var needs, running, unread int
+	// Same signals the expanded box shows per row: ▲ blocked, ✗ failed, ? question, ● unread.
+	var needs, failed, running, asks, unread int
 	for _, it := range ordered {
 		switch it.snap.Task.State {
 		case core.StateNeedsInput:
 			needs++
 		case core.StateRunning:
 			running++
+		case core.StateError:
+			failed++
 		default:
 			if countRunningSubagents(it.snap.Subagents) > 0 || len(it.snap.BgTasks) > 0 {
 				running++
-			} else if u, q := m.sessionUnreadOrQuestion(it.snap); u || q {
+			} else if u, q := m.sessionUnreadOrQuestion(it.snap); q {
+				asks++
+			} else if u {
 				unread++
 			}
 		}
@@ -53,6 +58,12 @@ func (m *Model) renderSessionsBadgeDivider(snap manager.TaskSnapshot, width int,
 	parts := []string{styleMuted.Render(fmt.Sprintf("≡ %s (%d)", truncateMiddle(name, 16), len(ordered)))}
 	if needs > 0 {
 		parts = append(parts, styleWarnBadge.Render(fmt.Sprintf("▲%d", needs)))
+	}
+	if failed > 0 {
+		parts = append(parts, styleErrBadge.Render(fmt.Sprintf("✗%d", failed)))
+	}
+	if asks > 0 {
+		parts = append(parts, styleAskBadge.Render(fmt.Sprintf("?%d", asks)))
 	}
 	if running > 0 {
 		parts = append(parts, styleRunBadge.Render(fmt.Sprintf("%s%d", spin, running)))

@@ -1567,7 +1567,6 @@ html, body {
   let secret = location.hash ? location.hash.slice(1) : '';
   if (tunnelId && secret) {
     upsertSavedHost(tunnelId, secret, '');
-    try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {} // drop #secret from address bar/history
   } else if (tunnelId) {
     try { secret = sessionStorage.getItem('dxh_remote_secret_' + tunnelId) || ''; } catch (_) {}
     if (!secret) {

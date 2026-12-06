@@ -19,8 +19,9 @@ type usageRec struct {
 
 // usageFile is the cached usage scan of one append-only transcript.
 type usageFile struct {
-	size     int64 // file size at the last scan
-	complete int64 // offset just past the last complete line parsed (next scan resumes here)
+	info     os.FileInfo // the file the records came from (a replaced file starts over)
+	size     int64       // file size at the last scan
+	complete int64       // offset just past the last complete line parsed (next scan resumes here)
 	recs     []usageRec
 	maxCost  float64 // highest cumulative session cost seen (Claude cost-state rows)
 }
@@ -58,10 +59,11 @@ func (c *usageCache) collect(paths map[string]os.FileInfo, now time.Time, parse 
 	}
 	for p, info := range paths {
 		f := c.files[p]
-		if f == nil || info.Size() < f.size {
-			f = &usageFile{} // new or truncated/rewritten: start over
+		if f == nil || info.Size() < f.size || (f.info != nil && !os.SameFile(f.info, info)) {
+			f = &usageFile{} // new, truncated, or replaced by another file: start over
 			c.files[p] = f
 		}
+		f.info = info
 		if info.Size() != f.size {
 			f.scanFrom(p, info, now, parse)
 		}
