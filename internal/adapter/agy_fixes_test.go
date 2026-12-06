@@ -104,3 +104,77 @@ for line in sys.stdin:
 		}
 	}
 }
+
+// Cancel must answer every outstanding session/request_permission with the ACP "cancelled"
+// outcome (agy keeps waiting otherwise) and withdraw those requests from the manager.
+func TestAgyCancelRepliesCancelledToPendingPermissions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a := startAgyMock(t, ctx, "mock-agy-cancel-perm", `
+prompt = None
+cancelled = False
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+    elif m == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s"}})
+    elif m == "session/prompt":
+        prompt = mid
+        send({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission", "params": {
+            "sessionId": "s",
+            "toolCall": {"toolCallId": "c1", "title": "rm -rf build", "kind": "execute"},
+            "options": [{"optionId": "ok", "name": "Allow", "kind": "allow_once"}]}})
+    elif m == "session/cancel":
+        cancelled = True
+    elif m is None and mid == 900:
+        out = msg["result"]["outcome"]["outcome"]
+        if cancelled and out == "cancelled":
+            send({"jsonrpc": "2.0", "id": prompt, "result": {"stopReason": "cancelled"}})
+        else:
+            text("unexpected outcome " + out)
+            send({"jsonrpc": "2.0", "id": prompt, "result": {"stopReason": "end_turn"}})
+`)
+	if err := a.Prompt(ctx, "go"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	var reqID string
+	withdrawn := false
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timeout: agy never released the turn (req %q withdrawn=%v)", reqID, withdrawn)
+		case ev := <-a.Events():
+			switch ev.Type {
+			case core.EventInputRequest:
+				reqID = ev.InputReq.ID
+				if err := a.Cancel(ctx); err != nil {
+					t.Fatalf("Cancel: %v", err)
+				}
+			case core.EventInputCancelled:
+				if ev.InputReq == nil || ev.InputReq.ID != reqID {
+					t.Fatalf("withdrew %+v, want request %q", ev.InputReq, reqID)
+				}
+				withdrawn = true
+			case core.EventTextDelta:
+				t.Fatalf("mock saw: %s", ev.Text)
+			case core.EventTurnDone:
+				if !withdrawn {
+					t.Fatal("turn ended without withdrawing the pending permission request")
+				}
+				if !strings.Contains(ev.Text, "cancelled") {
+					t.Fatalf("expected a cancelled turn, got %+v", ev)
+				}
+				a.permMu.Lock()
+				n := len(a.pending)
+				a.permMu.Unlock()
+				if n != 0 {
+					t.Fatalf("%d permission requests still pending after Cancel", n)
+				}
+				return
+			}
+		}
+	}
+}

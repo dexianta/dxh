@@ -495,6 +495,7 @@ func (a *AgyAdapter) Cancel(ctx context.Context) error {
 	a.qMu.Unlock()
 
 	if peer == nil || sid == "" || peer.IsClosed() {
+		a.cancelPendingPermissions(nil)
 		if wasWaitingQuestion {
 			a.emitMany(
 				core.Event{Type: core.EventTurnDone},
@@ -505,6 +506,9 @@ func (a *AgyAdapter) Cancel(ctx context.Context) error {
 		return errors.New("agy adapter not running")
 	}
 	err := peer.Notify("session/cancel", map[string]any{"sessionId": sid})
+	// ACP: after session/cancel the client must answer every outstanding
+	// session/request_permission with the "cancelled" outcome, or agy keeps waiting.
+	a.cancelPendingPermissions(peer)
 	if wasWaitingQuestion {
 		a.emitMany(
 			core.Event{Type: core.EventTurnDone},
@@ -512,6 +516,35 @@ func (a *AgyAdapter) Cancel(ctx context.Context) error {
 		)
 	}
 	return err
+}
+
+// cancelPendingPermissions withdraws every outstanding permission request: it replies the
+// ACP "cancelled" outcome to agy (when peer is live) and emits EventInputCancelled for each so
+// the manager drops the dead prompt.
+func (a *AgyAdapter) cancelPendingPermissions(peer *rpcPeer) {
+	a.permMu.Lock()
+	ids := make([]string, 0, len(a.pending))
+	perms := make([]agyPendingPerm, 0, len(a.pending))
+	for id, p := range a.pending {
+		ids = append(ids, id)
+		perms = append(perms, p)
+	}
+	clear(a.pending)
+	a.permMu.Unlock()
+
+	evs := make([]core.Event, 0, len(ids))
+	for i, p := range perms {
+		if peer != nil {
+			_ = peer.ReplyResult(p.rpcID, map[string]any{
+				"outcome": map[string]any{"outcome": "cancelled"},
+			})
+		}
+		if p.isQuestion {
+			a.settleQuestionTool(p.toolCallID)
+		}
+		evs = append(evs, core.Event{Type: core.EventInputCancelled, InputReq: &core.InputRequest{ID: ids[i]}})
+	}
+	a.emitMany(evs...)
 }
 
 func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) error {
