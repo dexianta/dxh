@@ -136,6 +136,7 @@ type folderTab struct {
 	Label    string
 	Count    int
 	YourTurn int
+	Unread   int
 	Working  int
 	Latest   time.Time
 	Pinned   bool
@@ -210,6 +211,7 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 		cwd      string
 		count    int
 		yourTurn int
+		unread   int
 		working  int
 		latest   time.Time
 		pinned   bool
@@ -248,8 +250,12 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 			continue
 		}
 		allTab.Count++
+		isUnread := e.Unread && !e.YourTurn && !e.Working
 		if e.YourTurn {
 			allTab.YourTurn++
+		}
+		if isUnread {
+			allTab.Unread++
 		}
 		if e.Working {
 			allTab.Working++
@@ -264,6 +270,9 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 		a.count++
 		if e.YourTurn {
 			a.yourTurn++
+		}
+		if isUnread {
+			a.unread++
 		}
 		if e.Working {
 			a.working++
@@ -329,6 +338,7 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 			Label:    lbl,
 			Count:    a.count,
 			YourTurn: a.yourTurn,
+			Unread:   a.unread,
 			Working:  a.working,
 			Latest:   a.latest,
 			Pinned:   a.pinned,
@@ -481,6 +491,9 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 				if t.YourTurn > 0 && t.Cwd != "" {
 					badge += sp + styleWarnBadge.Background(bgColor).Render(fmt.Sprintf("▲%d", t.YourTurn))
 				}
+				if t.Unread > 0 && t.Cwd != "" {
+					badge += sp + styleUnreadBadge.Background(bgColor).Render(fmt.Sprintf("●%d", t.Unread))
+				}
 				if t.Working > 0 && t.Cwd != "" {
 					badge += sp + styleRunBadge.Background(bgColor).Render(fmt.Sprintf("%s%d", spin, t.Working))
 				}
@@ -497,6 +510,9 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 			if t.YourTurn > 0 && t.Cwd != "" {
 				badge += sp + styleWarnBadge.Background(bgColor).Render(fmt.Sprintf("▲%d", t.YourTurn))
 			}
+			if t.Unread > 0 && t.Cwd != "" {
+				badge += sp + styleUnreadBadge.Background(bgColor).Render(fmt.Sprintf("●%d", t.Unread))
+			}
 			if t.Working > 0 && t.Cwd != "" {
 				badge += sp + styleRunBadge.Background(bgColor).Render(fmt.Sprintf("%s%d", spin, t.Working))
 			}
@@ -505,6 +521,9 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		var badge string
 		if t.YourTurn > 0 && t.Cwd != "" {
 			badge += " " + styleWarnBadge.Render(fmt.Sprintf("▲%d", t.YourTurn))
+		}
+		if t.Unread > 0 && t.Cwd != "" {
+			badge += " " + styleUnreadBadge.Render(fmt.Sprintf("●%d", t.Unread))
 		}
 		if t.Working > 0 && t.Cwd != "" {
 			badge += " " + styleRunBadge.Render(fmt.Sprintf("%s%d", spin, t.Working))
@@ -794,14 +813,23 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 		} else {
 			statusBadge = styleRunBadge.Render(spin + " Working…" + elSuffix)
 		}
+	case e.Failed:
+		statusBadge = withHint(styleErrBadge.Render("✗ Turn failed"), styleDim.Render("  (Space seen)"))
 	case e.NeedsReply:
-		statusBadge = withHint(styleWarnBadge.Render("? Waiting on your reply"), styleDim.Render("  (Space seen)"))
+		statusBadge = withHint(styleAskBadge.Render("? Waiting on your reply"), styleDim.Render("  (Space seen)"))
 	case e.Unread:
-		statusBadge = withHint(styleWarnBadge.Render("● New activity"), styleDim.Render("  (Space mark seen)"))
+		statusBadge = withHint(styleUnreadBadge.Render("● New activity"), styleDim.Render("  (Space mark seen)"))
 	case e.Pinned:
-		statusBadge = withHint(styleWarnBadge.Render("★ Pinned"), styleDim.Render("  (* unpin)"))
+		statusBadge = withHint(stylePinBadge.Render("★ Pinned"), styleDim.Render("  (* unpin)"))
+	case e.Status == core.StateError:
+		statusBadge = styleErrBadge.Render("✗ Last turn failed")
 	default:
 		statusBadge = styleDim.Render("○ Idle")
+	}
+	if pinnedButLouder := e.Pinned && (e.Status == core.StateNeedsInput || e.Working || e.Failed || e.NeedsReply || e.Unread || e.Status == core.StateError); pinnedButLouder {
+		if w := lipgloss.Width(statusBadge); w+2 <= innerW {
+			statusBadge = stylePinBadge.Render("★") + " " + statusBadge
+		}
 	}
 	out = append(out, "  "+statusBadge)
 	if folder := shortenPath(e.Cwd); folder != "" {

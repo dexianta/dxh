@@ -46,6 +46,13 @@ DXH_VERSION=v0.1.14 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.github
 
 ## 3. Folder Tabs, Pinning, and Type-to-Filter
 
+The Catalog inbox (`g` cycles inbox / folder / provider grouping) puts attention first:
+
+- **`▲ YOUR TURN`**: only sessions blocked on you. Glyph priority is `✗` failed turn you haven't seen > `▲` approval / input request > `?` the last reply asks you something. A failed turn leaves YOUR TURN once seen (`Space` or opening it) and keeps its `✗` in RECENT.
+- **`● UNREAD`**: turns that finished since you last looked (unseen sessions only count for 2h).
+- **`WORKING`**, then **`RECENT`**. Pinned sessions (`★`, toggled with `*`) rank first inside their group but are never "your turn"; a pinned row whose glyph shows something louder keeps a small `★` before its title.
+- Folder tabs show `▲N` (blocked) and `●N` (unread) badges.
+
 In the Session Catalog, project folders appear along the top bar:
 
 - **Stable Pinned Order**: Pinned folders (`★`) always stay leftmost in the exact order you pinned them (stored in SQLite `session_meta` as `folder:<cwd>`), so background activity in other projects never shifts your pinned tabs. Unpinned folders follow sorted deterministically by latest activity → session count → path.

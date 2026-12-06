@@ -98,8 +98,9 @@ type catalogEntry struct {
 	Pinned           bool
 	Unread           bool
 	NeedsReply       bool
+	Failed           bool // turn errored and the user hasn't looked since
 	Working          bool
-	YourTurn         bool
+	YourTurn         bool // blocked on the user: approval, question or unseen error (never just pinned/unread)
 	RunningSubagents int
 	Subagents        []core.SubagentInfo
 	Steps            []core.StepItem
@@ -139,7 +140,7 @@ type notesFloatHitRow struct {
 
 type catalogGroup struct {
 	Label   string
-	Kind    string // "your_turn" | "working" | "recent" | "folder" | "provider"
+	Kind    string // "your_turn" | "unread" | "working" | "recent" | "folder" | "provider"
 	Pinned  bool   // true for YOUR TURN / WORKING pinned at top
 	Entries []catalogEntry
 }
@@ -1265,6 +1266,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 				isNewSinceSeen = time.Since(e.UpdatedAt) <= 2*time.Hour
 			}
 		}
+		e.Failed = false
 		if e.Working || e.Status == core.StateNeedsInput {
 			e.Unread = false
 			e.NeedsReply = false
@@ -1275,6 +1277,8 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 				e.NeedsReply = false
 			} else {
 				e.Unread = isNewSinceSeen
+				// An unseen failure blocks you; once seen (Space / opened) it drops to RECENT with ✗.
+				e.Failed = e.Status == core.StateError && isNewSinceSeen
 				// Unseen older sessions (> 24h) ending in "?" (e.g. "How can I help you today?")
 				// shouldn't linger in YOUR TURN forever.
 				if meta.LastSeenAt.IsZero() && !e.UpdatedAt.IsZero() && time.Since(e.UpdatedAt) > 24*time.Hour {
@@ -1282,7 +1286,9 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 				}
 			}
 		}
-		e.YourTurn = e.Status == core.StateNeedsInput || (!e.Working && (e.Pinned || e.NeedsReply || e.Unread))
+		// YOUR TURN = the agent is blocked on you. Pins and plain unread replies are markers,
+		// not blockers (they used to pin sessions into YOUR TURN forever).
+		e.YourTurn = entryAttention(*e).blocked()
 	}
 
 	// Track which native sessions are already backed by a dxh Task so we never show duplicates.
@@ -1550,9 +1556,10 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		}
 	}
 
-	// Split out YOUR TURN (attention / pinned / question / unread), WORKING (parent or subagents active),
-	// PARKED (self-contained /park briefs), and NOTES (/note quick notes).
-	var yourTurn, working, parked, notes, rest []catalogEntry
+	// Split out YOUR TURN (blocked: approval / unseen error / question), UNREAD (finished since you
+	// looked), WORKING (parent or subagents active), PARKED (self-contained /park briefs), and
+	// NOTES (/note quick notes). Pinned sessions stay in their natural group, ranked first.
+	var yourTurn, unread, working, parked, notes, rest []catalogEntry
 	for _, e := range filtered {
 		switch {
 		case e.Parked != nil && e.Parked.Kind == "note":
@@ -1563,23 +1570,13 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			yourTurn = append(yourTurn, e)
 		case e.Working:
 			working = append(working, e)
+		case e.Unread:
+			unread = append(unread, e)
 		default:
 			rest = append(rest, e)
 		}
 	}
 
-	yourTurnRank := func(e catalogEntry) int {
-		switch {
-		case e.Status == core.StateNeedsInput:
-			return 0
-		case e.Pinned:
-			return 1
-		case e.NeedsReply:
-			return 2
-		default:
-			return 3
-		}
-	}
 	sort.Slice(yourTurn, func(i, j int) bool {
 		ri, rj := yourTurnRank(yourTurn[i]), yourTurnRank(yourTurn[j])
 		if ri != rj {
@@ -1587,6 +1584,15 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		}
 		return yourTurn[i].UpdatedAt.After(yourTurn[j].UpdatedAt)
 	})
+	pinnedThenRecent := func(list []catalogEntry) {
+		sort.SliceStable(list, func(i, j int) bool {
+			if list[i].Pinned != list[j].Pinned {
+				return list[i].Pinned
+			}
+			return list[i].UpdatedAt.After(list[j].UpdatedAt)
+		})
+	}
+	pinnedThenRecent(unread)
 	sort.Slice(working, func(i, j int) bool {
 		return working[i].UpdatedAt.After(working[j].UpdatedAt)
 	})
@@ -1618,6 +1624,14 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			Entries: yourTurn,
 		})
 	}
+	if len(unread) > 0 {
+		groups = append(groups, catalogGroup{
+			Label:   "● UNREAD",
+			Kind:    "unread",
+			Pinned:  true,
+			Entries: unread,
+		})
+	}
 	if len(working) > 0 {
 		groups = append(groups, catalogGroup{
 			Label:   "WORKING",
@@ -1634,9 +1648,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 	}
 	if modeName == "inbox" {
 		if len(rest) > 0 {
-			sort.Slice(rest, func(i, j int) bool {
-				return rest[i].UpdatedAt.After(rest[j].UpdatedAt)
-			})
+			pinnedThenRecent(rest)
 			groups = append(groups, catalogGroup{
 				Label:   "RECENT",
 				Kind:    "recent",
@@ -1662,11 +1674,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			buckets[k] = append(buckets[k], e)
 		}
 		for k := range buckets {
-			list := buckets[k]
-			sort.Slice(list, func(i, j int) bool {
-				return list[i].UpdatedAt.After(list[j].UpdatedAt)
-			})
-			buckets[k] = list
+			pinnedThenRecent(buckets[k])
 		}
 		sort.Slice(keys, func(i, j int) bool {
 			if modeName == "provider" {
@@ -4489,11 +4497,15 @@ func (m *Model) viewCatalog() string {
 	tabs, groups, flat := m.buildCatalog()
 
 	yourTurnCount := 0
+	unreadCount := 0
 	workingCount := 0
 	for _, g := range groups {
-		if g.Kind == "your_turn" {
+		switch g.Kind {
+		case "your_turn":
 			yourTurnCount = len(g.Entries)
-		} else if g.Kind == "working" {
+		case "unread":
+			unreadCount = len(g.Entries)
+		case "working":
 			workingCount = len(g.Entries)
 		}
 	}
@@ -4504,6 +4516,9 @@ func (m *Model) viewCatalog() string {
 	}
 	if yourTurnCount > 0 {
 		rightParts = append(rightParts, styleWarnBadge.Render(fmt.Sprintf("▲ %d your turn", yourTurnCount)))
+	}
+	if unreadCount > 0 {
+		rightParts = append(rightParts, styleUnreadBadge.Render(fmt.Sprintf("● %d unread", unreadCount)))
 	}
 	if workingCount > 0 {
 		rightParts = append(rightParts, styleRunBadge.Render(fmt.Sprintf("%s %d working", spin, workingCount)))
@@ -4648,6 +4663,8 @@ func (m *Model) viewCatalog() string {
 			switch g.Kind {
 			case "your_turn":
 				head = fmt.Sprintf("  %s %s", styleWarnBadge.Render(g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
+			case "unread":
+				head = fmt.Sprintf("  %s %s", styleUnreadBadge.Render(g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
 			case "working":
 				head = fmt.Sprintf("  %s %s", styleRunBadge.Render(spin+" "+g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
 			case "parked", "notes":
@@ -4817,22 +4834,28 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		return []string{row}
 	}
 
-	// Expressive inbox glyph: ❖ parked, ▲ approval, ★ pinned, ? asked question, ● unread, ⠋ working, ○ idle.
+	// Inbox glyph (see inbox.go): ❖ parked, ✗ error > ▲ approval > ? question > spinner working >
+	// ● unread > ★ pinned > ○ idle. A pinned row whose glyph shows something louder keeps a ★
+	// marker in front of its title.
 	var glyph string
+	attn := entryAttention(e)
+	pinMarker := false
 	switch {
 	case e.Parked != nil:
 		glyph = bg(styleRunBadge).Render(parkedItemGlyph(*e.Parked))
-	case e.Status == core.StateNeedsInput:
-		glyph = bg(styleWarnBadge).Render("▲")
+	case attn > attnUnread:
+		g, st := attentionGlyph(attn)
+		glyph = bg(st).Render(g)
+		pinMarker = e.Pinned
 	case e.Working:
 		glyph = bg(styleRunBadge).Render(spin)
-	case e.Pinned:
-		glyph = bg(styleWarnBadge).Render("★")
-	case e.NeedsReply:
-		glyph = bg(styleWarnBadge).Render("?")
-	case e.Unread:
-		glyph = bg(styleWarnBadge).Render("●")
+		pinMarker = e.Pinned
+	case attn != attnNone:
+		g, st := attentionGlyph(attn)
+		glyph = bg(st).Render(g)
+		pinMarker = e.Pinned && attn != attnPinned
 	case e.Status == core.StateError:
+		// Seen failure: no longer blocking, but still marked.
 		glyph = bg(styleErrBadge).Render("✗")
 	default:
 		if selected {
@@ -4892,9 +4915,15 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		titleMax = min(80, max(28, rowWidth*45/100))
 	}
 	rawTitle := padRightDisplay(e.Title, titleMax)
+	if pinMarker {
+		rawTitle = padRightDisplay(e.Title, max(1, titleMax-2))
+	}
 	titleStyled := bg(styleText).Render(rawTitle)
 	if selected {
 		titleStyled = bg(styleSelectName).Render(rawTitle)
+	}
+	if pinMarker {
+		titleStyled = bg(stylePinBadge).Render("★") + sp(1) + titleStyled
 	}
 
 	left := sp(1) + bar + sp(1) + glyph + sp(1) + titleStyled
@@ -4902,7 +4931,7 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		left += sp(2) + hTag
 	}
 	avail := rowWidth - lipgloss.Width(left) - rightW - 3
-	showSummary := groupKind == "your_turn" || groupKind == "working" || groupKind == "parked" || groupKind == "notes"
+	showSummary := groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes"
 	preview := ""
 	if e.Parked == nil && !showSummary {
 		preview = e.LastUser
@@ -4950,14 +4979,18 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		if e.Working && sub != "" {
 			sub = formatCompactActivity(sub)
 		}
-		if sub == "" && e.Unread {
+		if sub == "" && e.Failed {
+			sub = "Turn failed — open to see the error"
+		} else if sub == "" && e.NeedsReply {
+			sub = "Waiting on your reply"
+		} else if sub == "" && e.Unread {
 			sub = "Finished while you were away"
 		}
 		if sub != "" {
 			subStyle := styleDim
 			if e.Working {
 				subStyle = styleRunBadge
-			} else if e.Status == core.StateNeedsInput || e.NeedsReply {
+			} else if e.Status == core.StateNeedsInput || e.NeedsReply || e.Failed {
 				subStyle = styleMuted
 			}
 			if selected {
@@ -5425,7 +5458,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 	} else if running > 0 {
 		badge = " " + styleRunBadge.Render(fmt.Sprintf("%s%d", spin, running))
 	} else if unreadCount > 0 {
-		badge = " " + styleWarnBadge.Render(fmt.Sprintf("●%d", unreadCount))
+		badge = " " + styleUnreadBadge.Render(fmt.Sprintf("●%d", unreadCount))
 	}
 	focusTag := ""
 	if m.sidebarFocused {
@@ -5499,9 +5532,9 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 		if s.Task.State == core.StateIdle && (runningSubs > 0 || len(s.BgTasks) > 0) {
 			glyph = bg(styleRunBadge).Render(spin)
 		} else if unread, needsReply := m.sessionUnreadOrQuestion(s); needsReply {
-			glyph = bg(styleWarnBadge).Render("?")
+			glyph = bg(styleAskBadge).Render("?")
 		} else if unread {
-			glyph = bg(styleWarnBadge).Render("●")
+			glyph = bg(styleUnreadBadge).Render("●")
 		}
 		hLabel := shortHarnessTag(s.Task.ActiveHarness)
 		if innerW >= 34 {

@@ -69,6 +69,11 @@ var (
 	styleIdleBadge = lipgloss.NewStyle().Foreground(colorDim)
 	styleErrBadge  = lipgloss.NewStyle().Bold(true).Foreground(colorRed)
 
+	// Inbox attention badges: each state gets its own glyph AND colour (see inbox.go).
+	styleAskBadge    = lipgloss.NewStyle().Bold(true).Foreground(colorCmd)
+	styleUnreadBadge = lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
+	stylePinBadge    = lipgloss.NewStyle().Foreground(colorAmber)
+
 	stylePromptCaret    = lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
 	styleSlashCmd       = lipgloss.NewStyle().Foreground(colorCmd)
 	styleSlashCmdBold   = lipgloss.NewStyle().Bold(true).Foreground(colorCmd)
@@ -134,6 +139,9 @@ func rebuildStyles() {
 	styleRunBadge = lipgloss.NewStyle().Foreground(colorAccent)
 	styleIdleBadge = lipgloss.NewStyle().Foreground(colorDim)
 	styleErrBadge = lipgloss.NewStyle().Bold(true).Foreground(colorRed)
+	styleAskBadge = lipgloss.NewStyle().Bold(true).Foreground(colorCmd)
+	styleUnreadBadge = lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
+	stylePinBadge = lipgloss.NewStyle().Foreground(colorAmber)
 
 	stylePromptCaret = lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
 	styleSlashCmd = lipgloss.NewStyle().Foreground(colorCmd)

@@ -678,17 +678,21 @@ func TestCatalogFolderTabsInboxAndPeekPane(t *testing.T) {
 		}
 	}
 
-	// * pins the selected session back into YOUR TURN!
+	// * pins the selected session: it stays out of YOUR TURN (a pin is a marker, not a
+	// blocker) and ranks first in RECENT.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'*'}})
 	_, groupsAfterPin, _ := m.buildCatalog()
 	foundPinned := false
 	for _, g := range groupsAfterPin {
-		if g.Kind == "your_turn" && len(g.Entries) == 1 && g.Entries[0].Pinned {
+		if g.Kind == "your_turn" {
+			t.Fatalf("a pin must not put a session in YOUR TURN, got %+v", g.Entries)
+		}
+		if g.Kind == "recent" && len(g.Entries) > 0 && g.Entries[0].Pinned {
 			foundPinned = true
 		}
 	}
 	if !foundPinned {
-		t.Fatalf("expected pinned session to appear in YOUR TURN, got %+v", groupsAfterPin)
+		t.Fatalf("expected pinned session first in RECENT, got %+v", groupsAfterPin)
 	}
 
 	// 0 switches to All projects view when explicitly requested.
