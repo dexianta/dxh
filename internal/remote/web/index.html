@@ -14,7 +14,7 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@500;600;700&display=swap">
 <title>dxh remote</title>
 <style>
 :root {
@@ -40,7 +40,7 @@
   --px-grid: rgba(121, 192, 255, 0.045);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-  --pixel: "Silkscreen", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --pixel: "Pixelify Sans", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sans: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
@@ -211,8 +211,8 @@ button, input, textarea, select {
   display: flex; align-items: flex-start; gap: 6px;
   padding: 6px 10px;
   background: color-mix(in srgb, var(--surface) 95%, var(--bg));
-  border-bottom: 2px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-  box-shadow: 0 3px 0 var(--px-shadow);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 50%, var(--border));
+  box-shadow: 0 2px 0 var(--px-shadow);
   backdrop-filter: blur(6px);
 }
 .sticky-q-main {
@@ -221,10 +221,10 @@ button, input, textarea, select {
   text-align: left; cursor: pointer;
 }
 .sticky-q-tag {
-  font-family: var(--pixel); font-size: 9.5px; font-weight: 700;
+  font-family: var(--pixel); font-size: 11px; font-weight: 700;
   color: var(--accent); flex-shrink: 0;
-  padding: 1px 5px;
-  border: 1.5px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
   background: color-mix(in srgb, var(--accent) 12%, var(--surface-2));
 }
 .sticky-q-text {
@@ -237,16 +237,16 @@ button, input, textarea, select {
   overflow: auto; max-height: 32dvh;
 }
 .sticky-q-btn {
-  flex-shrink: 0; min-width: 26px; height: 24px; padding: 0 6px;
-  border: 2px solid var(--border); border-radius: 0;
+  flex-shrink: 0; min-width: 24px; height: 22px; padding: 0 5px;
+  border: 1px solid var(--border); border-radius: 0;
   background: var(--surface-2); color: var(--muted);
-  font-family: var(--pixel); font-size: 10px; font-weight: 700;
+  font-family: var(--pixel); font-size: 11px; font-weight: 700;
   cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
-  box-shadow: 2px 2px 0 var(--px-shadow);
+  box-shadow: 1.5px 1.5px 0 var(--px-shadow);
   transition: transform 70ms steps(2), box-shadow 70ms steps(2);
 }
 .sticky-q-btn:active {
-  transform: translate(2px, 2px);
+  transform: translate(1.5px, 1.5px);
   box-shadow: 0 0 0 var(--px-shadow);
 }
 .timeline-inner {
@@ -321,8 +321,8 @@ button, input, textarea, select {
 .prose blockquote p { margin: 2px 0; }
 .prose .md-table-wrap {
   margin: 8px 0; overflow-x: auto; -webkit-overflow-scrolling: touch;
-  border: 2px solid var(--border);
-  box-shadow: 2px 2px 0 var(--px-shadow);
+  border: 1px solid var(--border);
+  box-shadow: 1.5px 1.5px 0 var(--px-shadow);
   background: var(--surface);
 }
 .prose table.md-table {
@@ -338,8 +338,8 @@ button, input, textarea, select {
 .prose table.md-table tr:last-child td { border-bottom: none; }
 .prose table.md-table th {
   background: var(--surface-2); color: var(--bright);
-  font-family: var(--pixel); font-size: 10.5px; font-weight: 700;
-  border-bottom: 2px solid var(--border); white-space: nowrap;
+  font-family: var(--pixel); font-size: 12px; font-weight: 600;
+  border-bottom: 1.5px solid var(--border); white-space: nowrap;
 }
 .prose table.md-table tbody tr:nth-child(even) td {
   background: color-mix(in srgb, var(--surface-2) 35%, transparent);
@@ -945,26 +945,26 @@ button, input, textarea, select {
   50% { transform: scale(1.24); opacity: 1; }
 }
 
-/* Pixelated retro-terminal mobile UI */
+/* Hi-DPI pixelated retro-terminal mobile UI (crisp 16-bit feel) */
 html, body {
-  font: 13.5px/1.52 var(--mono);
+  font: 13.5px/1.54 var(--mono);
   image-rendering: pixelated;
 }
 .timeline {
-  background-image: radial-gradient(var(--px-grid) 1px, transparent 0);
-  background-size: 12px 12px;
+  background-image: radial-gradient(var(--px-grid) 0.75px, transparent 0);
+  background-size: 8px 8px;
 }
-.topbar { border-bottom-width: 2px; }
+.topbar { border-bottom-width: 1.5px; }
 .topbar.working::after {
-  height: 3px;
-  background: repeating-linear-gradient(90deg, var(--accent) 0 6px, transparent 6px 10px);
-  animation: topbar-glide 1.2s steps(14) infinite;
+  height: 2px;
+  background: repeating-linear-gradient(90deg, var(--accent) 0 4px, transparent 4px 7px);
+  animation: topbar-glide 1.2s steps(18) infinite;
 }
-.drawer { border-right-width: 2px; }
-.sheet { border-top-width: 2px; border-radius: 0; }
-.composer-wrap { border-top-width: 2px; }
-.steps-strip, .dock-strip { border-top-width: 2px; }
-.drawer-head, .folder-tabs, .drawer-foot, .code-head { border-width: 2px; }
+.drawer { border-right-width: 1.5px; }
+.sheet { border-top-width: 1.5px; border-radius: 0; }
+.composer-wrap { border-top-width: 1.5px; }
+.steps-strip, .dock-strip { border-top-width: 1px; }
+.drawer-head, .folder-tabs, .drawer-foot, .code-head { border-width: 1px; }
 
 .icon-btn, .pill, .badge-dot, .banner-btn, .user-bubble, .code-wrap, .prose code,
 .file-link, .dot, .dot.run::after, .live-dot, .live-dot::after, .spinner,
@@ -978,75 +978,75 @@ html, body {
 
 .icon-btn, .opt-btn, .seg-btn, .send-btn, .stop-btn, .save-note-btn, .queue-btn,
 .drawer-foot-btn, .folder-pill, .folder-group-new, .banner-btn, .jump-bottom-btn {
-  border-width: 2px;
-  box-shadow: 2px 2px 0 var(--px-shadow);
+  border-width: 1px;
+  box-shadow: 1.5px 1.5px 0 var(--px-shadow);
   transition: transform 70ms steps(2), box-shadow 70ms steps(2), opacity 120ms ease;
 }
 .icon-btn:active, .opt-btn:active, .seg-btn:active, .send-btn:active:not(:disabled),
 .stop-btn:active, .save-note-btn:active:not(:disabled), .queue-btn:active,
 .drawer-foot-btn:active, .folder-pill:active, .folder-group-new:active,
 .banner-btn:active, .jump-bottom-btn:active {
-  transform: translate(2px, 2px) !important;
+  transform: translate(1.5px, 1.5px) !important;
   box-shadow: 0 0 0 var(--px-shadow) !important;
 }
 
 .composer {
-  border-width: 2px;
-  box-shadow: 3px 3px 0 var(--px-shadow);
+  border-width: 1.5px;
+  box-shadow: 2px 2px 0 var(--px-shadow);
 }
 .user-bubble {
-  border: 2px solid color-mix(in srgb, var(--accent) 28%, var(--border));
-  box-shadow: 2px 2px 0 var(--px-shadow);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  box-shadow: 1.5px 1.5px 0 var(--px-shadow);
   font-size: 13.5px;
 }
 .prose { font-size: 13.5px; line-height: 1.56; }
-.prose h1, .prose h2, .prose h3 { font-family: var(--pixel); font-size: 13px; letter-spacing: 0.2px; }
+.prose h1, .prose h2, .prose h3, .prose h4 { font-family: var(--pixel); font-size: 15px; letter-spacing: 0.15px; }
 .code-wrap, .folder-group, .note-card, .q-block, .host-row, .pwa-tip, .toast {
-  border-width: 2px;
-  box-shadow: 2px 2px 0 var(--px-shadow);
+  border-width: 1px;
+  box-shadow: 1.5px 1.5px 0 var(--px-shadow);
 }
 .file-link {
-  border-width: 1.5px;
+  border-width: 1px;
   box-shadow: 1px 1px 0 var(--px-shadow);
 }
-.file-link .fl-dot { border-radius: 0; width: 5px; height: 5px; }
+.file-link .fl-dot { border-radius: 0; width: 4px; height: 4px; }
 .file-link:active { transform: translate(1px, 1px); box-shadow: none; }
-.view-toggle { border-width: 2px; box-shadow: 2px 2px 0 var(--px-shadow); }
-.sess-item { border-width: 2px; }
-.sess-item.active { box-shadow: 2px 2px 0 var(--px-shadow); }
-.field input, .field select, .field textarea, .drawer-tools input { border-width: 2px; }
-.badge-dot { border: 2px solid var(--bg); box-shadow: 1px 1px 0 var(--px-shadow); }
+.view-toggle { border-width: 1px; box-shadow: 1.5px 1.5px 0 var(--px-shadow); }
+.sess-item { border-width: 1px; }
+.sess-item.active { box-shadow: 1.5px 1.5px 0 var(--px-shadow); }
+.field input, .field select, .field textarea, .drawer-tools input { border-width: 1px; }
+.badge-dot { border: 1.5px solid var(--bg); box-shadow: 1px 1px 0 var(--px-shadow); }
 
 .brand, .session-title, .sheet h3, .empty-state h2, .msg-head .who,
 .pill, .badge-dot, .folder-pill, .view-toggle button, .seg-btn, .opt-btn,
 .send-btn, .stop-btn, .save-note-btn, .queue-btn, .drawer-foot-btn,
 .jump-bottom-btn, .toast, .code-head, .field label, .note-tag, .input-card-title {
   font-family: var(--pixel);
-  letter-spacing: 0.2px;
+  letter-spacing: 0.15px;
 }
-.session-title { font-size: 13px; }
-.brand { font-size: 14px; }
-.sheet h3 { font-size: 14px; }
-.empty-state h2 { font-size: 16px; }
-.pill { font-size: 9.5px; padding: 2px 6px; border-width: 1.5px; }
-.folder-pill { font-size: 10.5px; padding: 4px 8px; }
-.view-toggle button { font-size: 10px; padding: 6px 8px; }
-.send-btn, .stop-btn, .save-note-btn { font-size: 10.5px; }
-.send-btn { border: 2px solid color-mix(in srgb, var(--accent) 45%, #000); }
-.opt-btn, .seg-btn, .drawer-foot-btn { font-size: 11px; }
-.queue-btn { font-size: 10px; padding: 4px 8px; }
-.jump-bottom-btn { font-size: 10.5px; padding: 6px 12px; }
-.toast { font-size: 11px; padding: 7px 12px; }
-.field label { font-size: 10px; }
-.note-tag { font-size: 9.5px; }
-.msg-head .who { font-size: 10.5px; }
+.session-title { font-size: 15px; }
+.brand { font-size: 16px; }
+.sheet h3 { font-size: 16px; }
+.empty-state h2 { font-size: 18px; }
+.pill { font-size: 11px; padding: 1px 6px; border-width: 1px; }
+.folder-pill { font-size: 12px; padding: 3px 9px; }
+.view-toggle button { font-size: 12px; padding: 5px 9px; }
+.send-btn, .stop-btn, .save-note-btn { font-size: 12.5px; }
+.send-btn { border: 1px solid color-mix(in srgb, var(--accent) 45%, #000); }
+.opt-btn, .seg-btn, .drawer-foot-btn { font-size: 12.5px; }
+.queue-btn { font-size: 11.5px; padding: 3px 8px; }
+.jump-bottom-btn { font-size: 12px; padding: 5px 12px; }
+.toast { font-size: 12.5px; padding: 6px 12px; }
+.field label { font-size: 11.5px; }
+.note-tag { font-size: 11px; }
+.msg-head .who { font-size: 12px; }
 
 .spinner {
   width: 11px; height: 11px;
   animation: spin 0.72s steps(8) infinite;
 }
 .stream-cursor {
-  width: 8px; height: 14px;
+  width: 6px; height: 14px;
   animation: cursor-blink 0.9s steps(2, end) infinite;
 }
 .dot.run::after, .live-dot::after {
