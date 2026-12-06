@@ -5304,15 +5304,19 @@ func (m *Model) viewChat() string {
 	}
 	availOverlay := overlayLimitY - topY + 1
 	maxInner := min(m.height-8, availOverlay-2)
-	if maxInner < 1 && m.sidebarFocused && len(mainLines) > 1 {
-		// No room above the prompt/composer to expand: keep the badge and give keys back to
-		// the composer instead of steering an invisible box.
+	if maxInner < 1 && len(mainLines) > 1 {
+		// No room for the box above the prompt/composer (short terminal, pending prompt):
+		// show the badge instead — never nothing, or other sessions' ▲/✗ go unseen — and
+		// give keys back to the composer instead of steering an invisible box.
 		m.sidebarFocused = false
 		m.sidebarRows = nil
 		m.notesFloatRows = nil
 		line, x0, x1 := m.renderSessionsBadgeDivider(snap, m.width, spin)
 		mainLines[1] = line
 		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = x0, x1, 1, 1
+		if x1 < x0 {
+			m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
+		}
 		return strings.Join(mainLines, "\n")
 	}
 	if maxInner < 1 {
