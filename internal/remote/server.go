@@ -32,6 +32,10 @@ const (
 	// (phones) or registered (hosts), so unauthenticated peers can't pile up goroutines/buffers.
 	// Phones and hosts have separate pools so a flood on one can't lock out the other.
 	maxPendingConns = 256
+	// maxPendingUnknownTunnel is the (smaller) pool for phones dialing a tunnel no host has
+	// registered: they still get through to hear "host offline", but a flood of them can't
+	// use up the slots phones of live hosts need.
+	maxPendingUnknownTunnel = 32
 	// maxHostRegisterFrameBytes caps the host's first (register) frame.
 	maxHostRegisterFrameBytes = 16 << 10
 	// maxSecretLen bounds host-supplied client/reconnect secrets.
@@ -119,6 +123,7 @@ type Server struct {
 	stopOnce sync.Once
 	// Semaphores of not-yet-authenticated phone / not-yet-registered host WebSocket connections.
 	pendingClients chan struct{}
+	pendingUnknown chan struct{}
 	pendingHosts   chan struct{}
 }
 
@@ -136,6 +141,7 @@ func NewServer(cfg ServerConfig) *Server {
 		mux:            http.NewServeMux(),
 		stopCh:         make(chan struct{}),
 		pendingClients: make(chan struct{}, maxPendingConns),
+		pendingUnknown: make(chan struct{}, maxPendingUnknownTunnel),
 		pendingHosts:   make(chan struct{}, maxPendingConns),
 	}
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
@@ -734,7 +740,14 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid tunnel parameter", http.StatusBadRequest)
 		return
 	}
-	release, ok := acquirePending(s.pendingClients)
+	pool := s.pendingClients
+	s.mu.Lock()
+	_, known := s.tunnels[tunnelID]
+	s.mu.Unlock()
+	if !known {
+		pool = s.pendingUnknown
+	}
+	release, ok := acquirePending(pool)
 	if !ok {
 		http.Error(w, "too many pending connections", http.StatusServiceUnavailable)
 		return

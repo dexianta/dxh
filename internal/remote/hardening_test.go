@@ -198,21 +198,44 @@ func TestRelayCapsPendingConnections(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
+	host, env := dialRawHost(t, ts, HostEnvelope{ClientSecret: "client-secret-123456", ReconnectSecret: "reconnect-secret-123456"})
+	defer host.CloseNow()
+	if env.Type != "registered" || env.TunnelID == "" {
+		t.Fatalf("host registration failed: %+v", env)
+	}
+	live := "/ws/client?tunnel=" + env.TunnelID
+
+	// A flood aimed at tunnels no host registered fills only its own small pool...
+	for range maxPendingUnknownTunnel {
+		srv.pendingUnknown <- struct{}{}
+	}
+	_, resp, err := websocket.Dial(context.Background(), wsURLFor(ts, "/ws/client?tunnel=no-such-tunnel"), nil)
+	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for an unknown tunnel once its pool is full, got resp=%v err=%v", resp, err)
+	}
+	// ...so phones of a live host still get in.
+	c, _, err := websocket.Dial(context.Background(), wsURLFor(ts, live), nil)
+	if err != nil {
+		t.Fatalf("a phone of a live host must not be locked out by unknown-tunnel dials: %v", err)
+	}
+	c.CloseNow()
+
+	// The live-tunnel pool is capped too.
 	for range maxPendingConns {
 		srv.pendingClients <- struct{}{}
 	}
-	_, resp, err := websocket.Dial(context.Background(), wsURLFor(ts, "/ws/client?tunnel=some-tunnel"), nil)
+	_, resp, err = websocket.Dial(context.Background(), wsURLFor(ts, live), nil)
 	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when too many unauthenticated connections are pending, got resp=%v err=%v", resp, err)
 	}
 	// A flood of unauthenticated phones doesn't lock hosts out (separate pool).
-	host, env := dialRawHost(t, ts, HostEnvelope{ClientSecret: "client-secret-123456", ReconnectSecret: "reconnect-secret-123456"})
-	host.CloseNow()
-	if env.Type != "registered" {
-		t.Fatalf("host registration should not share the phone pending pool, got %+v", env)
+	host2, env2 := dialRawHost(t, ts, HostEnvelope{ClientSecret: "client-secret-654321", ReconnectSecret: "reconnect-secret-654321"})
+	host2.CloseNow()
+	if env2.Type != "registered" {
+		t.Fatalf("host registration should not share the phone pending pools, got %+v", env2)
 	}
 	<-srv.pendingClients
-	c, _, err := websocket.Dial(context.Background(), wsURLFor(ts, "/ws/client?tunnel=some-tunnel"), nil)
+	c, _, err = websocket.Dial(context.Background(), wsURLFor(ts, live), nil)
 	if err != nil {
 		t.Fatalf("expected dial to succeed once a slot frees up: %v", err)
 	}
