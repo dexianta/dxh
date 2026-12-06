@@ -360,13 +360,25 @@ button, input, textarea, select {
 }
 .run-badge {
   display: inline-flex; align-items: center; gap: 3px;
-  color: var(--accent); font-weight: 650;
+  color: var(--accent); font-weight: 700;
+  padding: 0 5px 0 4px; border-radius: 99px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
 }
 .run-star {
-  display: inline-block; line-height: 1;
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 13px; line-height: 1;
   transform-origin: center;
+  will-change: transform, opacity, filter;
+  animation: star-shine 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.run-star::after {
+  content: "";
+  position: absolute; inset: -4px; border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 75%, #fff) 0%, color-mix(in srgb, var(--accent) 32%, transparent) 45%, transparent 72%);
+  pointer-events: none;
   will-change: transform, opacity;
-  animation: star-twinkle 2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation: star-halo 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 .tool-running {
   background: linear-gradient(90deg, var(--muted) 0%, var(--bright) 48%, var(--muted) 100%);
@@ -623,6 +635,11 @@ button, input, textarea, select {
   border: 1px solid var(--border); background: var(--bg);
   color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
 }
+.folder-pill.working {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--bright);
+  box-shadow: 0 0 10px -2px color-mix(in srgb, var(--accent) 40%, transparent);
+}
 .folder-pill.active {
   background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
   border-color: var(--accent); color: var(--bright);
@@ -847,14 +864,34 @@ button, input, textarea, select {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
 }
-@keyframes star-twinkle {
-  0% { transform: rotate(0deg) scale(0.92); opacity: 0.72; }
-  50% { transform: rotate(90deg) scale(1.16); opacity: 1; }
-  100% { transform: rotate(180deg) scale(0.92); opacity: 0.72; }
+@keyframes star-shine {
+  0%, 100% {
+    transform: scale(0.82);
+    opacity: 0.55;
+    color: var(--accent);
+    filter: drop-shadow(0 0 2px color-mix(in srgb, var(--accent) 55%, transparent));
+  }
+  45% {
+    transform: scale(1.32);
+    opacity: 1;
+    color: #ffffff;
+    filter: drop-shadow(0 0 4px #ffffff) drop-shadow(0 0 9px var(--accent));
+  }
+  65% {
+    transform: scale(1.12);
+    opacity: 0.92;
+    color: color-mix(in srgb, var(--accent) 45%, #ffffff);
+    filter: drop-shadow(0 0 6px var(--accent));
+  }
+}
+@keyframes star-halo {
+  0%, 100% { transform: scale(0.55); opacity: 0.1; }
+  45% { transform: scale(1.45); opacity: 0.85; }
+  75% { transform: scale(1.85); opacity: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .topbar.working::after, .turn.active.running::before,
-  .dot.run::after, .live-dot::after, .spinner, .run-star,
+  .dot.run::after, .live-dot::after, .spinner, .run-star, .run-star::after,
   .shimmer-text, .tool-running, .stream-cursor, .input-card {
     animation: none !important;
   }
@@ -2476,10 +2513,10 @@ button, input, textarea, select {
     if (tabSig === state.renderedFolderTabsSig) return;
     state.renderedFolderTabsSig = tabSig;
     const pills = [
-      `<button class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All${renderFolderBadges(allAttn, allRun)}<span class="fc">${state.sessions.length}</span></button>`,
+      `<button class="folder-pill${state.selectedFolder === '' ? ' active' : ''}${allRun ? ' working' : ''}" data-folder="">All${renderFolderBadges(allAttn, allRun)}<span class="fc">${state.sessions.length}</span></button>`,
       ...folders.map(f => {
         const badges = renderFolderBadges(f.attn, f.running);
-        return `<button class="folder-pill${state.selectedFolder === f.cwd ? ' active' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}">${esc(f.name)}${badges}<span class="fc">${f.count}</span></button>`;
+        return `<button class="folder-pill${state.selectedFolder === f.cwd ? ' active' : ''}${f.running ? ' working' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}">${esc(f.name)}${badges}<span class="fc">${f.count}</span></button>`;
       }),
     ];
     tabsEl.innerHTML = pills.join('');

@@ -1,6 +1,6 @@
 // dxh remote PWA Service Worker
 // Network-first for app shell pages with offline fallback; never caches WebSockets or APIs.
-const CACHE_NAME = 'dxh-pwa-v13';
+const CACHE_NAME = 'dxh-pwa-v14';
 const SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',
