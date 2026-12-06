@@ -1061,7 +1061,23 @@ func fitClientPayload(payload ClientEnvelope, budget int) ([]byte, bool) {
 	if len(raw) <= budget {
 		return raw, true
 	}
-	if payload.Task != nil && len(payload.Task.Timeline) > 0 {
+	// Shed the least important parts first: the parked list (the phone shows it empty until a
+	// frame fits again; contents are never cut, since the phone's editor would save the cut
+	// text back), then the session list (the phone keeps its previous one), and only then
+	// the oldest timeline items of the conversation being looked at.
+	if payload.Parked != nil {
+		payload.Parked = nil
+		if raw, err = json.Marshal(payload); err != nil {
+			return nil, false
+		}
+	}
+	if len(raw) > budget && payload.Sessions != nil {
+		payload.Sessions = nil
+		if raw, err = json.Marshal(payload); err != nil {
+			return nil, false
+		}
+	}
+	if len(raw) > budget && payload.Task != nil && len(payload.Task.Timeline) > 0 {
 		orig := payload.Task.Timeline
 		tv := *payload.Task
 		payload.Task = &tv
@@ -1080,12 +1096,6 @@ func fitClientPayload(payload ClientEnvelope, budget int) ([]byte, bool) {
 			if raw, err = json.Marshal(payload); err != nil {
 				return nil, false
 			}
-		}
-	}
-	if len(raw) > budget && (payload.Sessions != nil || payload.Parked != nil) {
-		payload.Sessions, payload.Parked = nil, nil
-		if raw, err = json.Marshal(payload); err != nil {
-			return nil, false
 		}
 	}
 	return raw, len(raw) <= budget

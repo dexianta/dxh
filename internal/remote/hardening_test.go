@@ -526,7 +526,7 @@ func TestCheckRelayURL(t *testing.T) {
 		{"http://[::1]:8787", true},
 		{"http://dxh.example.com", false},
 		{"ws://203.0.113.9:8787", false},
-		{"100.64.0.5:8787", false}, // bare IP defaults to http
+		{"100.64.0.5:8787", true}, // bare Tailscale IP: http over the tailnet is encrypted
 		{"http://0.0.0.0:8787", false},
 		{"ftp://dxh.example.com", false},
 	} {
@@ -611,7 +611,7 @@ func TestProbeServerRefusesRedirectToPlainHTTP(t *testing.T) {
 	}
 }
 
-func TestRemotePageCSPAndFragmentStrip(t *testing.T) {
+func TestRemotePageCSP(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
@@ -682,9 +682,10 @@ func TestRemotePageCSPAndFragmentStrip(t *testing.T) {
 		t.Fatalf("inline event handler would be blocked by CSP: %s", loc)
 	}
 
-	// The #secret fragment is removed from the address bar/history once read.
-	if !bytes.Contains(body, []byte("history.replaceState(null, '', location.pathname + location.search)")) {
-		t.Fatalf("expected the page to strip the #secret fragment via history.replaceState")
+	// The #secret fragment stays in the address bar: "Add to Home Screen" on iOS can capture
+	// the current URL for an app with its own storage, which then needs the secret in it.
+	if bytes.Contains(body, []byte("history.replaceState(null, '', location.pathname + location.search)")) {
+		t.Fatalf("the page must not strip the #secret fragment (breaks installed home-screen apps)")
 	}
 
 	// A hostile Host header can't inject CSP directives.
@@ -738,5 +739,31 @@ func TestTailnetRelayNeedsNoInsecureOptIn(t *testing.T) {
 	}
 	if err := CheckRelayURL("http://192.168.1.20:8787", false); err == nil {
 		t.Fatalf("a plain LAN relay must still need the opt-in")
+	}
+}
+
+// An oversized parked list is shed before the conversation the user is looking at.
+func TestFitPayloadShedsParkedBeforeTimeline(t *testing.T) {
+	task := &TaskView{ID: "t1"}
+	for i := 0; i < 50; i++ {
+		task.Timeline = append(task.Timeline, TimelineItemView{Kind: "assistant", Text: strings.Repeat("a", 1000)})
+	}
+	var parked []ParkedItemView
+	for i := 0; i < 40; i++ {
+		parked = append(parked, ParkedItemView{ID: fmt.Sprintf("p%d", i), Content: strings.Repeat("p", 100_000)})
+	}
+	raw, ok := fitClientPayload(ClientEnvelope{Type: "state_sync", Task: task, Parked: parked}, maxHostSendBytes)
+	if !ok {
+		t.Fatalf("payload should fit once the parked list is dropped")
+	}
+	var got ClientEnvelope
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Task == nil || len(got.Task.Timeline) != 50 {
+		t.Fatalf("the conversation must be kept whole when shedding parked items fits: %d items", len(got.Task.Timeline))
+	}
+	if got.Parked != nil {
+		t.Fatalf("parked list should have been shed")
 	}
 }
