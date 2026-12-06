@@ -125,3 +125,41 @@ func newTestMgr(t *testing.T) *Manager {
 	t.Cleanup(m.Close)
 	return m
 }
+
+// An ask-mode claude session gates every tool call; a codex child in the default
+// workspace-write sandbox would edit files and run commands without any prompt, so it
+// must be confined to the read-only sandbox. A claude child stays dxh-managed (ask).
+func TestAskCallerConfinesCodexChildToReadOnly(t *testing.T) {
+	mgr := newTestMgr(t)
+	caller, _ := mgr.CreateTask("careful", core.HarnessClaude, t.TempDir())
+	if err := mgr.SetPermissionMode(caller.ID, core.PermAsk); err != nil {
+		t.Fatal(err)
+	}
+	codexKid, err := mgr.SpawnSession(SpawnRequest{CallerTaskID: caller.ID, Harness: core.HarnessCodex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, _ := mgr.TaskPermissions(codexKid.ID)
+	if codexKid.PermissionMode != core.PermAsk || cp.Sandbox != "read-only" {
+		t.Fatalf("codex child of ask claude: mode=%q sandbox=%q, want ask/read-only", codexKid.PermissionMode, cp.Sandbox)
+	}
+	claudeKid, err := mgr.SpawnSession(SpawnRequest{CallerTaskID: caller.ID, Harness: core.HarnessClaude})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kp, _ := mgr.TaskPermissions(claudeKid.ID); kp.NativeMode != "" || claudeKid.PermissionMode != core.PermAsk {
+		t.Fatalf("claude child of ask claude: mode=%q native=%q, want ask/dxh-managed", claudeKid.PermissionMode, kp.NativeMode)
+	}
+	// The caller can talk to both children, but not to a default codex session, which
+	// edits the workspace unprompted even in ask mode.
+	for _, id := range []string{codexKid.ID, claudeKid.ID} {
+		if err := mgr.CheckSendAllowed(caller.ID, id); err != nil {
+			t.Fatalf("caller -> own child %s: %v", id, err)
+		}
+	}
+	plainCodex, _ := mgr.CreateTask("codex-ask", core.HarnessCodex, t.TempDir())
+	_ = mgr.SetPermissionMode(plainCodex.ID, core.PermAsk)
+	if err := mgr.CheckSendAllowed(caller.ID, plainCodex.ID); err == nil {
+		t.Fatalf("ask claude -> workspace-write codex must be rejected")
+	}
+}

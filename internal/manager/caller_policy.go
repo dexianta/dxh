@@ -22,12 +22,35 @@ import (
 // effectivePermsLocked returns the native permission policy mt's harness subprocess runs
 // with: the provider policy, tightened by the task's PermCap (if any). Caller holds m.mu.
 func (m *Manager) effectivePermsLocked(mt *managedTask) core.ProviderPermissions {
-	return m.capPermsLocked(mt.task.ActiveHarness, mt.task.PermCap)
+	return m.capPermsLocked(mt.task.ActiveHarness, mt.task.PermCap, mt.task.PermissionMode)
 }
 
-func (m *Manager) capPermsLocked(h core.Harness, pc core.PermCap) core.ProviderPermissions {
+// askGatesEverything reports whether dxh's "ask" mode routes every tool action of
+// harness h to the user. True for claude and agy with dxh-managed native settings; not
+// for codex, whose sandbox lets it edit the workspace and run sandboxed commands without
+// raising an approval request at all (ask only gates escalations out of the sandbox).
+func askGatesEverything(h core.Harness) bool {
+	return h != core.HarnessCodex
+}
+
+// effectiveTier is how much a session can do without anyone approving it: the native
+// tier, except that dxh-managed claude/agy in ask mode can't act unprompted at all.
+func effectiveTier(h core.Harness, perms core.ProviderPermissions, mode core.PermissionMode) core.PermTier {
+	t := discover.PermissionTier(h, perms)
+	if mode == core.PermAsk && askGatesEverything(h) && t == core.TierStandard {
+		return core.TierRestricted
+	}
+	return t
+}
+
+func (m *Manager) capPermsLocked(h core.Harness, pc core.PermCap, mode core.PermissionMode) core.ProviderPermissions {
 	p := m.providerPermissionsLocked(h)
 	if tier, ok := pc.Tier(); ok {
+		// For claude/agy in ask mode, dxh-managed (standard) native settings are already
+		// restricted in effect; don't force e.g. claude into plan mode.
+		if tier == core.TierRestricted && mode == core.PermAsk && askGatesEverything(h) {
+			tier = core.TierStandard
+		}
 		p = discover.ClampPermissions(h, p, tier)
 		if pc.Guard() {
 			p.SideEffectGuard = true
@@ -98,7 +121,7 @@ func (m *Manager) privilegeLocked(mt *managedTask) privilege {
 	if mode != core.PermAsk {
 		mode = core.PermAuto
 	}
-	return privilege{mode: mode, tier: discover.PermissionTier(mt.task.ActiveHarness, perms), guard: perms.SideEffectGuard}
+	return privilege{mode: mode, tier: effectiveTier(mt.task.ActiveHarness, perms, mode), guard: perms.SideEffectGuard}
 }
 
 // looserThan reports whether p lets an agent do something without the user's approval

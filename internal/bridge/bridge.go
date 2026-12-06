@@ -142,7 +142,7 @@ const TokenHeader = "X-Dxh-Task-Token"
 const TokenEnv = "DXH_TASK_TOKEN"
 
 // errUnknownToken is returned when a request carries a token no live session owns.
-var errUnknownToken = errors.New("unknown " + TokenEnv + " (the session was killed or dxh restarted); unset it to act as the user, or run the command from inside a live dxh session")
+var errUnknownToken = errors.New("unknown " + TokenEnv + ": the calling session was killed or dxh was restarted, so this request can't be attributed to a live session; ask the user to run it")
 
 // callerTask identifies which dxh session made the request, from two signals:
 //

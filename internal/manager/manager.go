@@ -2649,7 +2649,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	forkSession := false
 	var priorTimeline []TimelineItem
 	if mt, ok := m.tasks[taskID]; ok {
-		perms = m.capPermsLocked(harness, mt.task.PermCap)
+		perms = m.capPermsLocked(harness, mt.task.PermCap, mt.task.PermissionMode)
 		if bridgeSock != "" {
 			bridgeToken = ensureBridgeTokenLocked(mt)
 		}
