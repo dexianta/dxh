@@ -10,8 +10,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
+
+	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/store"
 )
 
 func wsURLFor(ts *httptest.Server, path string) string {
@@ -228,5 +234,124 @@ func TestHTTPServersHaveTimeouts(t *testing.T) {
 			}
 			return // closed by server
 		}
+	}
+}
+
+func TestCapTextAndFitClientPayload(t *testing.T) {
+	if got := capText("short", 10); got != "short" {
+		t.Fatalf("short text changed: %q", got)
+	}
+	long := strings.Repeat("界", 100) // 3 bytes per rune
+	got := capText(long, 10)
+	if !strings.HasSuffix(got, "…(truncated)") || !utf8.ValidString(got) || len(got) > 10+len(truncatedMarker) {
+		t.Fatalf("bad truncation: %q", got)
+	}
+
+	items := make([]TimelineItemView, 300)
+	for i := range items {
+		items[i] = TimelineItemView{Kind: "assistant", Text: strings.Repeat("x", 30<<10)}
+	}
+	items[len(items)-1].Text = "newest"
+	task := &TaskView{ID: "t1", Timeline: items}
+	raw, ok := fitClientPayload(ClientEnvelope{Type: "state_sync", Task: task}, maxHostSendBytes)
+	if !ok || len(raw) > maxHostSendBytes {
+		t.Fatalf("payload not fitted: ok=%v len=%d", ok, len(raw))
+	}
+	var env ClientEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatal(err)
+	}
+	tl := env.Task.Timeline
+	if len(tl) < 2 || !strings.Contains(tl[0].Text, "omitted") || tl[len(tl)-1].Text != "newest" {
+		t.Fatalf("expected omitted-note + newest items, got %d items (first %q)", len(tl), tl[0].Text)
+	}
+	if len(task.Timeline) != 300 {
+		t.Fatalf("fitClientPayload must not mutate the shared TaskView")
+	}
+}
+
+// A single huge prompt used to put the whole timeline in one oversized frame: the relay closed
+// the host link, the host reconnected and resent the same state, forever.
+func TestHostNeverSendsOversizedFrames(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) { return newMockAdapter(h), nil })
+	cwd := t.TempDir()
+	task, err := mgr.CreateTask("big", core.HarnessAgy, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	huge := strings.Repeat("Z", 10<<20) // echoed back by the mock: ~20 MiB of timeline
+	if err := mgr.SendPrompt(task.ID, huge); err != nil {
+		t.Fatalf("send prompt: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		snap, _ := mgr.Snapshot(task.ID)
+		if n := len(snap.Timeline); n >= 2 && snap.Timeline[n-1].Kind == "assistant" && len(snap.Timeline[n-1].Text) >= len(huge) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("mock never echoed the prompt")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	srv := NewServer(ServerConfig{})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	agent, err := StartAgent(mgr, AgentConfig{ServerURL: ts.URL, DefaultTaskID: task.ID, DefaultCwd: cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Stop()
+	for !(agent.Status().Connected && agent.Status().ShareURL != "") {
+		if time.Now().After(deadline.Add(5 * time.Second)) {
+			t.Fatalf("agent did not register: %+v", agent.Status())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	tunnelID, secret := parseShareURL(t, agent.Status().ShareURL)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	phone, _, err := websocket.Dial(ctx, wsURLFor(ts, "/ws/client?tunnel="+tunnelID), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer phone.CloseNow()
+	phone.SetReadLimit(64 << 20)
+	if err := writeWSJSON(ctx, phone, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
+		t.Fatal(err)
+	}
+	_ = waitForClientType(t, phone, "auth_ok", nil)
+	syncEnv := waitForClientType(t, phone, "state_sync", nil)
+	if syncEnv.Task == nil || len(syncEnv.Task.Timeline) == 0 {
+		t.Fatalf("expected task timeline in state_sync")
+	}
+	for _, it := range syncEnv.Task.Timeline {
+		if len(it.Text) > maxTimelineTextBytes+len(truncatedMarker) {
+			t.Fatalf("timeline item not capped: %d bytes", len(it.Text))
+		}
+	}
+	if last := syncEnv.Task.Timeline[len(syncEnv.Task.Timeline)-1]; !strings.HasSuffix(last.Text, "…(truncated)") {
+		t.Fatalf("expected truncation marker on the huge reply")
+	}
+	// The host link stayed up (no reconnect loop): the phone is still served.
+	if err := writeWSJSON(ctx, phone, ClientEnvelope{Type: "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = waitForClientType(t, phone, "pong", nil)
+	if st := agent.Status(); !st.Connected || st.LastError != "" {
+		t.Fatalf("host link should be healthy, got %+v", st)
 	}
 }

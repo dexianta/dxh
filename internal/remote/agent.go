@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -1009,15 +1010,79 @@ func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) {
 	if ch == nil {
 		return
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return
+	raw, ok := fitClientPayload(payload, maxHostSendBytes-hostEnvelopeSlack)
+	if !ok {
+		return // still too large even after trimming; skipping beats a relay disconnect loop
 	}
 	trySendJSON(ch, HostEnvelope{
 		Type:     "relay",
 		ClientID: clientID,
 		Payload:  raw,
 	})
+}
+
+// Per-field caps for state sent to phones. A single huge prompt / tool output must never make
+// a frame exceed what the relay accepts (that kills the host link and, because every reconnect
+// resends the same state, loops forever).
+const (
+	maxTimelineTextBytes  = 32 << 10
+	maxToolInfoBytes      = 4 << 10
+	maxQueuedPromptBytes  = 8 << 10
+	maxParkedContentBytes = 64 << 10
+	hostEnvelopeSlack     = 4 << 10 // room for the HostEnvelope wrapping a client payload
+	truncatedMarker       = "\n…(truncated)"
+)
+
+// capText shortens s to at most maxBytes (on a UTF-8 boundary) plus a truncation marker.
+func capText(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + truncatedMarker
+}
+
+// fitClientPayload marshals payload, dropping the oldest timeline items (replaced by a note)
+// and then the session/parked lists until it fits in budget bytes. It never mutates payload.
+func fitClientPayload(payload ClientEnvelope, budget int) ([]byte, bool) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, false
+	}
+	if len(raw) <= budget {
+		return raw, true
+	}
+	if payload.Task != nil && len(payload.Task.Timeline) > 0 {
+		orig := payload.Task.Timeline
+		tv := *payload.Task
+		payload.Task = &tv
+		for omitted := 0; len(raw) > budget && omitted < len(orig); {
+			omitted += max(1, (len(orig)-omitted)/2)
+			omitted = min(omitted, len(orig))
+			kept := orig[omitted:]
+			note := TimelineItemView{
+				Kind: "system",
+				Text: fmt.Sprintf("… %d earlier timeline item(s) omitted — too large to sync to the phone", omitted),
+			}
+			if len(kept) > 0 {
+				note.Timestamp = kept[0].Timestamp
+			}
+			tv.Timeline = append([]TimelineItemView{note}, kept...)
+			if raw, err = json.Marshal(payload); err != nil {
+				return nil, false
+			}
+		}
+	}
+	if len(raw) > budget && (payload.Sessions != nil || payload.Parked != nil) {
+		payload.Sessions, payload.Parked = nil, nil
+		if raw, err = json.Marshal(payload); err != nil {
+			return nil, false
+		}
+	}
+	return raw, len(raw) <= budget
 }
 
 func (a *Agent) refreshDiscovered() {
@@ -1277,15 +1342,15 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		if it.Tool != nil {
 			tv = &ToolView{
 				ID:     it.Tool.ID,
-				Name:   it.Tool.Name,
-				Info:   it.Tool.Info,
+				Name:   capText(it.Tool.Name, maxToolInfoBytes),
+				Info:   capText(it.Tool.Info, maxToolInfoBytes),
 				Status: it.Tool.Status,
 			}
 		}
 		items = append(items, TimelineItemView{
 			Kind:      it.Kind,
 			Harness:   it.Harness,
-			Text:      txt,
+			Text:      capText(txt, maxTimelineTextBytes),
 			Tool:      tv,
 			Timestamp: it.Timestamp,
 		})
@@ -1299,6 +1364,13 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 	if s.LastMessageAt.After(upd) {
 		upd = s.LastMessageAt
 	}
+	var queued []string
+	if len(s.QueuedPrompts) > 0 {
+		queued = make([]string, len(s.QueuedPrompts))
+		for i, q := range s.QueuedPrompts {
+			queued[i] = capText(q, maxQueuedPromptBytes)
+		}
+	}
 	return TaskView{
 		ID:               s.Task.ID,
 		Name:             s.Task.Name,
@@ -1311,7 +1383,7 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		Effort:           s.Task.Effort,
 		AttentionNote:    s.Task.AttentionNote,
 		LastActivity:     s.LastActivity,
-		LatestThought:    s.LatestThought,
+		LatestThought:    capText(s.LatestThought, maxTimelineTextBytes),
 		Live:             s.Live,
 		RunningSince:     runSince,
 		UpdatedAt:        upd,
@@ -1319,7 +1391,7 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		Steps:            s.Steps,
 		Subagents:        s.Subagents,
 		BgTasks:          s.BgTasks,
-		QueuedPrompts:    s.QueuedPrompts,
+		QueuedPrompts:    queued,
 		ContextTokens:    s.ContextTokens,
 		ContextWindow:    s.ContextWindow,
 		ContextEstimated: s.ContextEstimated,
@@ -1342,13 +1414,13 @@ func (a *Agent) buildParkedList() []ParkedItemView {
 			ID:            p.ID,
 			Kind:          kind,
 			Title:         p.Title,
-			Note:          p.Note,
+			Note:          capText(p.Note, maxParkedContentBytes),
 			Cwd:           p.Cwd,
 			Folder:        shortFolder(p.Cwd),
 			Branch:        p.Branch,
 			SourceHarness: p.SourceHarness,
 			SourceTitle:   p.SourceTitle,
-			Content:       p.Content,
+			Content:       capText(p.Content, maxParkedContentBytes),
 			UpdatedAt:     p.UpdatedAt,
 		})
 	}
