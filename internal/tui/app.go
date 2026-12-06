@@ -950,6 +950,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Clicking outside the floating window returns focus to the composer.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
 				if m.sidebarActive() && msg.X >= m.sidebarX && msg.X <= m.sidebarEndX && msg.Y >= m.sidebarTopY && msg.Y <= m.sidebarEndY {
+					if m.mode == modeChat && m.sessionsBoxCollapsed() {
+						m.sidebarFocused = true
+						m.sidebarSection = sidebarSessions
+						return m, nil
+					}
 					for _, hit := range m.sidebarRows {
 						if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
 							m.sidebarSection = sidebarSessions
@@ -4408,6 +4413,7 @@ func (m *Model) updateMouseHover(x, y int) {
 			}
 		case modeChat, modeParked:
 			if m.sidebarActive() && x >= m.sidebarX && x <= m.sidebarEndX && y >= m.sidebarTopY && y <= m.sidebarEndY {
+				wantPointer = m.sessionsBoxCollapsed() // the collapsed badge is clickable
 				for _, hit := range m.sidebarRows {
 					if y >= hit.yStart && y <= hit.yEnd {
 						wantPointer = true
@@ -5177,13 +5183,31 @@ func (m *Model) viewChat() string {
 		return strings.Join(mainLines, "\n")
 	}
 
+	// Narrower than sessionsBoxExpandMinWidth the box would cover the prose column, so it
+	// collapses to a badge in the top divider until focused (→ or a click on the badge).
+	if m.sessionsBoxCollapsed() && len(mainLines) > 1 {
+		m.sidebarRows = nil
+		m.notesFloatRows = nil
+		line, x0, x1 := m.renderSessionsBadgeDivider(snap, m.width, spin)
+		mainLines[1] = line
+		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = x0, x1, 1, 1
+		if x1 < x0 {
+			m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
+		}
+		return strings.Join(mainLines, "\n")
+	}
+
 	// Unified top-right floating window (Sessions on top + hairline divider + Parked & Notes below),
-	// anchored below the top divider (topY = 2) and strictly above the bottom composer.
+	// anchored below the top divider (topY = 2) and strictly above the bottom composer. It never
+	// covers a pending permission/question box, /btw or shell card: it stays within the prose rows.
 	const topY = 2
 	floatX := max(1, m.width-floatW-1)
 	overlayLimitY := m.chatComposerTopY - 1
 	if overlayLimitY <= 0 || overlayLimitY > len(mainLines)-4 {
 		overlayLimitY = len(mainLines) - 4
+	}
+	if m.chatProseEndY >= topY && m.chatProseEndY < overlayLimitY {
+		overlayLimitY = m.chatProseEndY
 	}
 	availOverlay := overlayLimitY - topY + 1
 	maxInner := min(m.height-8, availOverlay-2)
@@ -5917,7 +5941,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		topIdx := (totalLines - m.scrollFromBottom) - viewportHeight
 		if sp, ok := findStickyTurnSpan(m.tlCache.spans, topIdx); ok {
 			maxRight := 0
-			if m.sidebarActive() {
+			if m.sidebarActive() && !m.sessionsBoxCollapsed() {
 				maxRight = max(0, paneWidth-m.floatingBoxWidth()-2)
 			}
 			if stickyLn, sX, eX, hX, hEndX := renderStickyPromptLine(sp, paneWidth, maxRight); stickyLn != "" {

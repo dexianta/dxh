@@ -130,7 +130,7 @@ dxh skill install
 | | `Space` / `*` / `Alt+P` / `u` | Mark seen / pin / Parked & Notes / usage limits |
 | | `?` / `L` | Keys for this screen (scroll with `↑`/`↓`, `PgUp`/`PgDn`; `Tab` switches to messages) / message log |
 | **Chat** | `Esc` or `←` (empty) | Dismiss shell/`/btw` card or return to Catalog |
-| | `Ctrl+\` or `→` (empty) | Toggle / focus top-right floating Sessions & Notes panel |
+| | `Ctrl+\` or `→` (empty) | Toggle / focus top-right floating Sessions & Notes panel. Below 140 columns it collapses to a one-line `≡ project (N) ▲1` badge in the top divider so it never covers the conversation; `→` or a click expands it while focused |
 | | `Tab` / `Shift+Tab` (panel focused) | Switch between Sessions and Parked & Notes. Use `v` to preview a note, `e` to edit it, or `Enter` to insert it |
 | | `Alt+↑`/`Alt+↓` or `Alt+1..9` | Switch directly between sessions |
 | | `Alt+A` / `Ctrl+]` | Jump to next session needing attention |
