@@ -143,13 +143,33 @@ func bgTaskLabel(b core.BgTaskInfo) string {
 	return "background command"
 }
 
+const (
+	resumePromptHeader = "Your session was interrupted"
+	resumeTurnLine     = "- Your previous turn was interrupted before it finished.\n"
+)
+
+// withoutStoppedTurn adapts a /resume-bg prompt for a harness that re-attached to the turn
+// the record calls stopped (Codex's shared app-server kept it running): it drops the
+// "previous turn was interrupted" line, and if nothing else was stopped it just says so.
+// Other prompts are returned unchanged.
+func withoutStoppedTurn(prompt string) string {
+	if !strings.HasPrefix(prompt, resumePromptHeader) || !strings.Contains(prompt, resumeTurnLine) {
+		return prompt
+	}
+	prompt = strings.Replace(prompt, resumeTurnLine, "", 1)
+	if !strings.Contains(prompt, "\n- ") {
+		return "dxh restarted and reconnected to your running turn; nothing else was stopped. Carry on."
+	}
+	return prompt
+}
+
 // resumePrompt asks the harness to restart what was lost. Claude can resume a stopped
 // background agent by its agent ID via SendMessage, so those IDs are spelled out.
 func resumePrompt(w InterruptedWork) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Your session was interrupted (%s), which stopped work you had in progress:\n", w.Reason)
+	fmt.Fprintf(&b, resumePromptHeader+" (%s), which stopped work you had in progress:\n", w.Reason)
 	if w.Turn {
-		b.WriteString("- Your previous turn was interrupted before it finished.\n")
+		b.WriteString(resumeTurnLine)
 	}
 	for _, s := range w.Subagents {
 		if w.Harness == core.HarnessClaude && s.ID != "" {

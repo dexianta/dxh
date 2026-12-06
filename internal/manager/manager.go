@@ -2927,6 +2927,11 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 			}
 			return
 		}
+		if lt, ok := ad.(adapter.LiveTurnReporter); ok && lt.HasActiveTurn() {
+			// Resume re-attached to a turn that kept running: a /resume-bg prompt built
+			// before we knew must not tell the harness that turn was interrupted.
+			prompt = withoutStoppedTurn(prompt)
+		}
 		if handoffPrefix != "" {
 			prompt = handoffPrefix + "\n\n---\nUser request:\n" + prompt
 		}
