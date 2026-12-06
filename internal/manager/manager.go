@@ -2181,6 +2181,14 @@ func (m *Manager) SendQueuedNow(taskID string) error {
 }
 
 // sendQueuedNowLocked takes ownership of m.mu and releases it before returning.
+// popQueuedIf pops the next queued prompt only when cond holds.
+func (mt *managedTask) popQueuedIf(cond bool) (queuedPrompt, bool) {
+	if !cond {
+		return queuedPrompt{}, false
+	}
+	return mt.popQueued()
+}
+
 // popQueued removes and returns the next queued prompt (ok=false when the queue is empty).
 // Every path that sends a queued prompt takes it from here, so the head is taken exactly
 // once, under m.mu.
@@ -3394,10 +3402,10 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 
 			turnFailed := ev.Error != "" && !wasInterruptedForQueue && !wasUserCancel
 			var nextQueued *queuedPrompt
-			if !turnFailed && !wasUserCancel && len(mt.queuedPrompts) > 0 {
-				q := mt.queuedPrompts[0]
-				nextQueued = &q
-				mt.queuedPrompts = mt.queuedPrompts[1:]
+			if !turnFailed && !wasUserCancel {
+				if q, ok := mt.popQueued(); ok {
+					nextQueued = &q
+				}
 			}
 
 			if nextQueued != nil {
@@ -3665,10 +3673,8 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			tCopy := mt.task
 			exitTaskToSave = &tCopy
 		}
-		if wasInterruptedForQueue && len(mt.queuedPrompts) > 0 {
-			q := mt.queuedPrompts[0]
+		if q, ok := mt.popQueuedIf(wasInterruptedForQueue); ok {
 			nextQueuedAfterExit = &q
-			mt.queuedPrompts = mt.queuedPrompts[1:]
 		} else if detectedBgConflictID != "" && harness == core.HarnessClaude {
 			// Claude refused --resume because a background daemon still owns this session:
 			// offer an inline 1-key choice (stop & retry, fork & retry, or cancel).
@@ -4700,18 +4706,10 @@ func (m *Manager) reconcileQueuesOnce() {
 		if mt.interruptingForQueue && !mt.interruptRequestedAt.IsZero() && now.Sub(mt.interruptRequestedAt) >= autoEscalateAfter {
 			if mt.liveAdapter != nil && len(mt.queuedPrompts) > 0 {
 				oldAd := mt.liveAdapter
-				qp := mt.queuedPrompts[0]
-				mt.queuedPrompts = mt.queuedPrompts[1:]
-				mt.liveAdapter = nil
-				mt.clearPending()
-				mt.externalActive = false
-				mt.interruptingForQueue = false
-				mt.interruptRequestedAt = time.Time{}
-				mt.cancelRequestedAt = time.Time{}
+				qp, _ := mt.popQueued()
+				mt.detachForRedispatch()
 				mt.dispatchingQueued = true
 				mt.dispatchingQueuedAt = now
-				mt.task.State = core.StateIdle
-				mt.task.AttentionNote = ""
 				m.writeStatusFileLocked()
 				dispatches = append(dispatches, dispatchWork{taskID: taskID, qp: qp, oldAd: oldAd})
 				continue
@@ -4770,8 +4768,7 @@ func (m *Manager) reconcileQueuesOnce() {
 
 		// 4. Auto-drain any prompt stranded in queuedPrompts on an Idle task (unless paused after error/crash).
 		if len(mt.queuedPrompts) > 0 && !mt.queuePaused && mt.task.State == core.StateIdle && !mt.launching && !mt.dispatchingQueued && !mt.interruptingForQueue && mt.pendingInput == nil {
-			qp := mt.queuedPrompts[0]
-			mt.queuedPrompts = mt.queuedPrompts[1:]
+			qp, _ := mt.popQueued()
 			mt.dispatchingQueued = true
 			mt.dispatchingQueuedAt = now
 			dispatches = append(dispatches, dispatchWork{taskID: taskID, qp: qp})
@@ -5191,10 +5188,10 @@ func (m *Manager) pollExternalOnce() {
 				m.writeStatusFileLocked()
 				changedUI = true
 			}
-			if len(mt.queuedPrompts) > 0 && !mt.queuePaused {
-				q := mt.queuedPrompts[0]
+			// No live adapter here (the session ran in the native CLI), so only a pause holds
+			// the queue back; launching/dispatching/pending-input can't apply.
+			if q, ok := mt.popQueuedIf(!mt.queuePaused); ok {
 				pendingQueued = &q
-				mt.queuedPrompts = mt.queuedPrompts[1:]
 				changedUI = true
 			}
 		} else if mt.task.State == core.StateIdle {
