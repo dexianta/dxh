@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"os"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -42,4 +43,32 @@ func truncateMiddle(s string, maxCols int) string {
 		cols += rw
 	}
 	return head.String() + "…" + string(tail)
+}
+
+// renderCatalogWelcome is the first-run empty state: nothing discovered and nothing started.
+func (m *Model) renderCatalogWelcome(width int) []string {
+	w := max(20, width-4)
+	lines := []string{"", "  " + styleHeaderTitle.Render("Welcome to dxh"), ""}
+	for _, ln := range wrapPlain("No sessions yet. dxh lists the claude, codex and agy sessions it finds on this machine, plus the ones you start here.", w) {
+		lines = append(lines, "  "+styleMuted.Render(ln))
+	}
+	lines = append(lines, "")
+	where := ""
+	cwd := m.activeTaskCwd()
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	if cwd = shortenPath(cwd); cwd != "" {
+		where = " in " + cwd
+	}
+	row := func(k, desc string) string {
+		return "  " + styleKeyHint.Render(padRightDisplay(k, 7)) + styleMuted.Render(truncateDisplay(desc, max(8, w-8)))
+	}
+	lines = append(lines,
+		row("n", "start a new session"+where),
+		row("Ctrl+R", "rescan for sessions"),
+		row("?", "all keys"),
+		row("Ctrl+C", "quit (press twice)"),
+	)
+	return lines
 }

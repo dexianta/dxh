@@ -135,7 +135,7 @@ func (m *Model) updatePermissions(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		def := prof.DefaultPermissions()
 		restarted, err := m.mgr.SetProviderPermissions(def)
 		if err != nil {
-			m.setToast("Reset permissions failed: " + err.Error())
+			m.setErrorToast("Reset permissions failed: " + err.Error())
 		} else if restarted > 0 {
 			m.setToast(fmt.Sprintf("%s permissions reset to defaults (applies on next turn)", h))
 		} else {
@@ -182,7 +182,7 @@ func (m *Model) adjustPermRow(h core.Harness, row permRowKind, delta int) {
 			cur.DefaultMode = core.PermAsk
 		}
 		if _, err := m.mgr.SetProviderPermissions(cur); err != nil {
-			m.setToast("Save permissions failed: " + err.Error())
+			m.setErrorToast("Save permissions failed: " + err.Error())
 		} else {
 			m.setToast(fmt.Sprintf("%s new chats default: %s", h, cur.DefaultMode))
 		}
@@ -191,7 +191,7 @@ func (m *Model) adjustPermRow(h core.Harness, row permRowKind, delta int) {
 	case permRowGuard:
 		cur.SideEffectGuard = !cur.SideEffectGuard
 		if _, err := m.mgr.SetProviderPermissions(cur); err != nil {
-			m.setToast("Save permissions failed: " + err.Error())
+			m.setErrorToast("Save permissions failed: " + err.Error())
 		} else if cur.SideEffectGuard {
 			m.setToast(fmt.Sprintf("%s safety guard: on (pauses on destructive/external actions)", h))
 		} else {
@@ -215,7 +215,7 @@ func (m *Model) adjustPermRow(h core.Harness, row permRowKind, delta int) {
 		cur.NativeMode = opts[idx].Value
 		restarted, err := m.mgr.SetProviderPermissions(cur)
 		if err != nil {
-			m.setToast("Save permissions failed: " + err.Error())
+			m.setErrorToast("Save permissions failed: " + err.Error())
 		} else if restarted > 0 {
 			m.setToast(fmt.Sprintf("%s %s → %s (applies on next turn)", h, strings.ToLower(prof.NativeModeLabel()), opts[idx].Label))
 		} else {
@@ -239,7 +239,7 @@ func (m *Model) adjustPermRow(h core.Harness, row permRowKind, delta int) {
 		cur.Sandbox = opts[idx].Value
 		restarted, err := m.mgr.SetProviderPermissions(cur)
 		if err != nil {
-			m.setToast("Save permissions failed: " + err.Error())
+			m.setErrorToast("Save permissions failed: " + err.Error())
 		} else if restarted > 0 {
 			m.setToast(fmt.Sprintf("%s sandbox → %s (applies on next turn)", h, opts[idx].Label))
 		} else {

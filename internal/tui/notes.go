@@ -17,7 +17,7 @@ func (m *Model) saveComposerAsNote(cwd string) {
 	}
 	item, err := m.mgr.SaveNote(m.activeTaskID, text)
 	if err != nil {
-		m.setToast("Save error: " + err.Error())
+		m.setErrorToast("Save error: " + err.Error())
 		return
 	}
 	m.inputRunes = nil
@@ -87,14 +87,14 @@ func (m *Model) updateNoteEditor(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			item, err = m.mgr.UpdateNote(m.parkEditNoteID, text)
 		}
 		if err != nil && item.ID == "" {
-			m.setToast(err.Error())
+			m.setErrorToast(err.Error())
 			return m, nil
 		}
 		m.parkInput = nil
 		m.parkSubMode = parkSubList
 		m.parkCursor = 0
 		if err != nil {
-			m.setToast(err.Error())
+			m.setErrorToast(err.Error())
 		} else {
 			m.setToast("✎ Saved note: " + truncateDisplay(item.Title, 36))
 		}

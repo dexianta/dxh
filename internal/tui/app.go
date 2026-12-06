@@ -215,6 +215,8 @@ type Model struct {
 	hoverLinkY       int
 	toast            string
 	toastUntil       time.Time
+	toastErr         bool         // current toast is a failure (error style, longer)
+	toastLog         []toastEntry // recent toasts, newest last (/log)
 
 	// Cached per-provider model & reasoning effort catalogs
 	providerModels map[core.Harness]discover.ProviderModels
@@ -569,10 +571,6 @@ func tickCmd() tea.Cmd {
 	})
 }
 
-func (m *Model) setToast(msg string) {
-	m.toast = msg
-	m.toastUntil = time.Now().Add(3 * time.Second)
-}
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.mouseMotionNoop = false
@@ -775,7 +773,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case nativeExitMsg:
 		m.clearHover()
 		if msg.err != nil {
-			m.setToast("Native CLI exited: " + msg.err.Error())
+			m.setErrorToast("Native CLI exited: " + msg.err.Error())
 		} else {
 			m.setToast("Returned from native CLI — refreshing history…")
 		}
@@ -791,7 +789,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case historySyncMsg:
 		m.historyLoading = false
 		if msg.err != nil && msg.manual {
-			m.setToast("History reload failed: " + msg.err.Error())
+			m.setErrorToast("History reload failed: " + msg.err.Error())
 		} else if msg.manual {
 			if msg.count > 0 {
 				m.setToast(fmt.Sprintf("Loaded %d history items", msg.count))
@@ -862,7 +860,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case importDoneMsg:
 		m.catalogImporting = false
 		if msg.err != nil {
-			m.setToast("Import error: " + msg.err.Error())
+			m.setErrorToast("Import error: " + msg.err.Error())
 			return m, nil
 		}
 		m.setActiveTask(msg.task.ID)
@@ -920,7 +918,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
 					if lbl, err := openLinkTarget(linkURL); err != nil {
-						m.setToast("Open error: " + err.Error())
+						m.setErrorToast("Open error: " + err.Error())
 					} else {
 						m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
 					}
@@ -1042,7 +1040,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
 					if lbl, err := openLinkTarget(linkURL); err != nil {
-						m.setToast("Open error: " + err.Error())
+						m.setErrorToast("Open error: " + err.Error())
 					} else {
 						m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
 					}
@@ -2074,7 +2072,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			cmd, err := adapter.NativeResumeCommand(sel.Harness, sel.NativeID, sel.Cwd)
 			if err != nil {
-				m.setToast("Native CLI error: " + err.Error())
+				m.setErrorToast("Native CLI error: " + err.Error())
 				return m, nil
 			}
 			m.clearHover()
@@ -2299,7 +2297,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		cmd, err := adapter.NativeResumeCommand(sel.Harness, sel.NativeID, sel.Cwd)
 		if err != nil {
-			m.setToast("Native CLI error: " + err.Error())
+			m.setErrorToast("Native CLI error: " + err.Error())
 			return m, nil
 		}
 		m.clearHover()
@@ -2742,7 +2740,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if txt == "" && len(m.attachments) == 0 && len(snap.QueuedPrompts) > 0 {
 			if err := m.mgr.SendQueuedNow(m.activeTaskID); err != nil {
-				m.setToast("Error: " + err.Error())
+				m.setErrorToast("Error: " + err.Error())
 			} else if !snap.Live || snap.Task.State != core.StateRunning {
 				m.setToast("Sending queued message…")
 			} else if snap.InterruptingQueue {
@@ -2841,7 +2839,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if sendErr != nil {
-				m.setToast("Error: " + sendErr.Error())
+				m.setErrorToast("Error: " + sendErr.Error())
 			}
 		}
 		return m, nil
@@ -2849,7 +2847,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+v", "alt+v", "√":
 		att, clipTxt, err := readClipboardImageOrText()
 		if err != nil {
-			m.setToast("Clipboard: " + err.Error())
+			m.setErrorToast("Clipboard: " + err.Error())
 			return m, nil
 		}
 		if att != nil {
@@ -2881,7 +2879,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.slashHidden = false
 			m.scrollFromBottom = 0
 			if err := m.mgr.SendPromptNowWithAttachments(m.activeTaskID, txt, atts); err != nil {
-				m.setToast("Error: " + err.Error())
+				m.setErrorToast("Error: " + err.Error())
 			} else if snap.Live && snap.Task.State == core.StateRunning && (snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessClaude) {
 				m.setToast("Interrupting turn to send immediately…")
 			}
@@ -2889,7 +2887,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if len(snap.QueuedPrompts) > 0 {
 			if err := m.mgr.SendQueuedNow(m.activeTaskID); err != nil {
-				m.setToast("Error: " + err.Error())
+				m.setErrorToast("Error: " + err.Error())
 			} else if !snap.Live || snap.Task.State != core.StateRunning {
 				m.setToast("Sending queued message…")
 			} else if snap.InterruptingQueue {
@@ -3291,7 +3289,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				}
 				t, err := m.mgr.CreateTask(taskName, h, snap.Task.Cwd)
 				if err != nil {
-					m.setToast("Create error: " + err.Error())
+					m.setErrorToast("Create error: " + err.Error())
 					return m, nil
 				}
 				m.setActiveTask(t.ID)
@@ -3312,7 +3310,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				}
 				t, err := m.mgr.SpawnParallel(m.activeTaskID, taskName, h)
 				if err != nil {
-					m.setToast("Spawn error: " + err.Error())
+					m.setErrorToast("Spawn error: " + err.Error())
 					return m, nil
 				}
 				m.setActiveTask(t.ID)
@@ -3337,7 +3335,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		item, err := m.mgr.SaveNote(m.activeTaskID, args)
 		if err != nil {
-			m.setToast("Note error: " + err.Error())
+			m.setErrorToast("Note error: " + err.Error())
 			return m, nil
 		}
 		m.setToast(fmt.Sprintf("✎ Saved note %q — /note to view", truncateDisplay(item.Title, 36)))
@@ -3351,14 +3349,14 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		if snap.Task.State == core.StateRunning || len(snap.Timeline) == 0 {
 			item, err := m.mgr.QuickPark(m.activeTaskID, args)
 			if err != nil {
-				m.setToast("Park error: " + err.Error())
+				m.setErrorToast("Park error: " + err.Error())
 				return m, nil
 			}
 			m.setToast(fmt.Sprintf("❖ Parked %q — /park or Alt+P to pick up", truncateDisplay(item.Title, 32)))
 			return m, nil
 		}
 		if err := m.mgr.ParkTask(m.activeTaskID, args); err != nil {
-			m.setToast("Park error: " + err.Error())
+			m.setErrorToast("Park error: " + err.Error())
 			return m, nil
 		}
 		m.scrollFromBottom = 0
@@ -3388,7 +3386,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				return m, nil
 			}
 			if err := clipboardWriter(st.Answer); err != nil {
-				m.setToast("Clipboard error: " + err.Error())
+				m.setErrorToast("Clipboard error: " + err.Error())
 			} else {
 				m.setToast("Copied /btw answer to clipboard")
 			}
@@ -3428,7 +3426,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 	case "rename":
 		if args != "" {
 			if err := m.mgr.RenameTask(m.activeTaskID, args); err != nil {
-				m.setToast(err.Error())
+				m.setErrorToast(err.Error())
 			} else {
 				m.setToast("Renamed to " + args)
 			}
@@ -3469,7 +3467,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				}
 			}
 			if err := m.mgr.SetTaskModelEffort(m.activeTaskID, normModel, normEffort); err != nil {
-				m.setToast("Model error: " + err.Error())
+				m.setErrorToast("Model error: " + err.Error())
 			} else {
 				m.setToast("Session model: " + sessionModelLabel(prof, normModel, normEffort) + m.deferredApplyNote(m.activeTaskID, snap.Task.ActiveHarness))
 			}
@@ -3491,7 +3489,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 					}
 				}
 				if err := m.mgr.SwitchHarness(m.activeTaskID, h); err != nil {
-					m.setToast("Switch error: " + err.Error())
+					m.setErrorToast("Switch error: " + err.Error())
 				} else {
 					m.setToast("Switched to " + string(h) + m.pinHarnessDefaultModel(m.activeTaskID, h))
 				}
@@ -3551,7 +3549,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		task, err := m.mgr.CreateFreshTask(snap.Task.ID)
 		if err != nil {
-			m.setToast("Clear error: " + err.Error())
+			m.setErrorToast("Clear error: " + err.Error())
 			return m, nil
 		}
 		m.setActiveTask(task.ID)
@@ -3561,7 +3559,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 
 	case "compact":
 		if err := m.mgr.CompactTask(m.activeTaskID, args); err != nil {
-			m.setToast("Compact error: " + err.Error())
+			m.setErrorToast("Compact error: " + err.Error())
 		} else {
 			m.scrollFromBottom = 0
 			m.setToast("Compacted context — fresh thread ready for your next prompt")
@@ -4117,16 +4115,16 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if st, statErr := os.Stat(cwd); statErr != nil {
 				if errors.Is(statErr, os.ErrNotExist) {
 					if mkErr := os.MkdirAll(cwd, 0o755); mkErr != nil {
-						m.setToast("Create folder error: " + mkErr.Error())
+						m.setErrorToast("Create folder error: " + mkErr.Error())
 						return m, nil
 					}
 					createdDir = true
 				} else {
-					m.setToast("Dir error: " + statErr.Error())
+					m.setErrorToast("Dir error: " + statErr.Error())
 					return m, nil
 				}
 			} else if !st.IsDir() {
-				m.setToast("Dir error: path is a file, not a folder")
+				m.setErrorToast("Dir error: path is a file, not a folder")
 				return m, nil
 			}
 		}
@@ -4148,7 +4146,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				wtPath, branch, wtErr := manager.CreateWorktree(cwd, label)
 				if wtErr != nil {
-					m.setToast("Worktree error: " + wtErr.Error())
+					m.setErrorToast("Worktree error: " + wtErr.Error())
 					return m, nil
 				}
 				task, err = m.mgr.SpawnParallelInDir(m.newParentID, name, h, wtPath, resolvedModel, effort)
@@ -4165,7 +4163,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if err != nil {
-			m.setToast("Create error: " + err.Error())
+			m.setErrorToast("Create error: " + err.Error())
 			return m, nil
 		}
 		if task.Cwd != "" {
@@ -4242,7 +4240,7 @@ func (m *Model) updateRename(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		if err := m.mgr.RenameTask(m.renameTaskID, string(m.renameBuf)); err != nil {
-			m.setToast(err.Error())
+			m.setErrorToast(err.Error())
 		}
 		m.mode = retMode
 		return m, nil
@@ -4283,7 +4281,7 @@ func (m *Model) updateSwitchHarness(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if err := m.mgr.SwitchHarness(m.switchTaskID, target); err != nil {
-			m.setToast("Switch error: " + err.Error())
+			m.setErrorToast("Switch error: " + err.Error())
 		} else {
 			m.activeTaskID = m.switchTaskID
 			m.scrollFromBottom = 0
@@ -4351,12 +4349,12 @@ func (m *Model) launchNativeCLI(taskID string) tea.Cmd {
 	m.clearHover()
 	h, sid, cwd, err := m.mgr.DetachForNative(taskID)
 	if err != nil {
-		m.setToast("Native CLI error: " + err.Error())
+		m.setErrorToast("Native CLI error: " + err.Error())
 		return nil
 	}
 	cmd, err := adapter.NativeResumeCommand(h, sid, cwd)
 	if err != nil {
-		m.setToast("Native CLI error: " + err.Error())
+		m.setErrorToast("Native CLI error: " + err.Error())
 		return nil
 	}
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
@@ -4510,35 +4508,52 @@ func (m *Model) viewCatalog() string {
 		}
 	}
 
-	var rightParts []string
-	if rb := m.remoteHeaderBadge(); rb != "" {
-		rightParts = append(rightParts, rb)
-	}
+	// Right-side status, most important first. On narrow terminals fitHeaderRight switches to
+	// short forms and drops the tail, but always keeps the your-turn count.
+	var rightParts []headerPart
 	if yourTurnCount > 0 {
-		rightParts = append(rightParts, styleWarnBadge.Render(fmt.Sprintf("▲ %d your turn", yourTurnCount)))
+		rightParts = append(rightParts, headerPart{
+			full:  styleWarnBadge.Render(fmt.Sprintf("▲ %d your turn", yourTurnCount)),
+			short: styleWarnBadge.Render(fmt.Sprintf("▲%d", yourTurnCount)),
+			keep:  true,
+		})
 	}
 	if unreadCount > 0 {
-		rightParts = append(rightParts, styleUnreadBadge.Render(fmt.Sprintf("● %d unread", unreadCount)))
+		rightParts = append(rightParts, headerPart{
+			full:  styleUnreadBadge.Render(fmt.Sprintf("● %d unread", unreadCount)),
+			short: styleUnreadBadge.Render(fmt.Sprintf("●%d", unreadCount)),
+		})
 	}
 	if workingCount > 0 {
-		rightParts = append(rightParts, styleRunBadge.Render(fmt.Sprintf("%s %d working", spin, workingCount)))
+		rightParts = append(rightParts, headerPart{
+			full:  styleRunBadge.Render(fmt.Sprintf("%s %d working", spin, workingCount)),
+			short: styleRunBadge.Render(fmt.Sprintf("%s%d", spin, workingCount)),
+		})
+	}
+	if rb := m.remoteHeaderBadge(); rb != "" {
+		rightParts = append(rightParts, headerPart{full: rb})
 	}
 	if m.catalogLoading {
-		rightParts = append(rightParts, styleRunBadge.Render(spin+" scanning…"))
+		rightParts = append(rightParts, headerPart{full: styleRunBadge.Render(spin + " scanning…"), short: styleRunBadge.Render(spin)})
 	} else {
 		meta := fmt.Sprintf("by:%s · %d", groupMode, len(flat))
+		short := fmt.Sprintf("%d", len(flat))
 		if m.catalogFilterH != "" {
 			meta = fmt.Sprintf("by:%s · %s · %d", groupMode, m.catalogFilterH, len(flat))
+			short = fmt.Sprintf("%s · %d", m.catalogFilterH, len(flat))
 		}
-		rightParts = append(rightParts, styleMuted.Render(meta))
+		rightParts = append(rightParts, headerPart{full: styleMuted.Render(meta), short: styleMuted.Render(short)})
 	}
 
 	leftHead := " " + m.brandTitle()
-	rightHead := strings.Join(rightParts, styleDim.Render(" · ")) + " "
+	if lipgloss.Width(leftHead) > m.width-8 {
+		leftHead = clipANSIWidth(leftHead, max(1, m.width-8))
+	}
+	rightHead := fitHeaderRight(rightParts, m.width-lipgloss.Width(leftHead)-4) + " "
 	gap := max(1, m.width-lipgloss.Width(leftHead)-lipgloss.Width(rightHead))
 	header := leftHead + strings.Repeat(" ", gap) + rightHead
 	if lipgloss.Width(header) > m.width {
-		header = leftHead
+		header = clipANSIWidth(header, m.width)
 	}
 
 	folderBar := m.renderFolderBar(tabs, m.width, spin)
@@ -4635,6 +4650,8 @@ func (m *Model) viewCatalog() string {
 		leftBody = append(leftBody, "", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Attaching session & loading recent history…")))
 	case len(flat) == 0 && m.catalogLoading:
 		leftBody = append(leftBody, "", "  "+styleDim.Render("Waiting for first provider to respond…"))
+	case len(flat) == 0 && len(tabs) == 0 && len(m.catalogQuery) == 0 && m.catalogFilterH == "":
+		leftBody = append(leftBody, m.renderCatalogWelcome(listW)...)
 	case len(flat) == 0:
 		leftBody = append(leftBody, "", "  "+styleMuted.Render("No matching sessions. Press [n] new or [0] all folders."))
 	default:
@@ -4720,7 +4737,7 @@ func (m *Model) viewCatalog() string {
 	}
 
 	if m.toast != "" {
-		leftBody = append(leftBody, "", "  "+styleWarnBadge.Render(truncateDisplay(m.toast, max(10, listW-4))))
+		leftBody = append(leftBody, "", m.renderToastLine(listW))
 	}
 	if len(leftBody) > bodyBudget {
 		leftBody = leftBody[:bodyBudget]
@@ -5965,7 +5982,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		m.shellBoxEndY = len(out) - 1
 	}
 	if m.toast != "" {
-		out = append(out, "  "+styleWarnBadge.Render(truncateDisplay(m.toast, max(10, paneWidth-4))))
+		out = append(out, m.renderToastLine(paneWidth))
 	}
 	if len(queuedLines) > 0 {
 		out = append(out, queuedLines...)
@@ -7268,7 +7285,7 @@ func (m *Model) updateSelectModel(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		prof := discover.ProfileFor(m.modelHarness)
 		resolvedModel, resolvedEff := prof.ResolveOption(chosen, rawEff)
 		if err := m.mgr.SetTaskModelEffort(m.modelTaskID, resolvedModel, resolvedEff); err != nil {
-			m.setToast("Model error: " + err.Error())
+			m.setErrorToast("Model error: " + err.Error())
 		} else {
 			m.setToast("Session model: " + sessionModelLabel(prof, resolvedModel, resolvedEff) + m.deferredApplyNote(m.modelTaskID, m.modelHarness))
 		}

@@ -216,3 +216,82 @@ func TestInboxUnseenErrorIsYourTurnUntilSeen(t *testing.T) {
 		t.Fatalf("seen error keeps its ✗ marker:\n%s", stripANSI(m.View()))
 	}
 }
+
+func TestErrorToastStyleDurationAndHistory(t *testing.T) {
+	m := uxCatalogModel(t, 100, 24)
+	m.setToast("★ Pinned: x")
+	if m.toastErr || time.Until(m.toastUntil) > toastInfoDuration {
+		t.Fatalf("info toast should be short and non-error")
+	}
+	before := time.Now()
+	m.setErrorToast("Open error: boom")
+	if !m.toastErr || m.toastUntil.Sub(before) < 8*time.Second {
+		t.Fatalf("error toast must be flagged and last >= 8s (got %v)", m.toastUntil.Sub(before))
+	}
+	line := m.renderToastLine(100)
+	if !strings.Contains(stripANSI(line), "✗ Open error: boom") {
+		t.Fatalf("error toast should carry a ✗ marker: %q", stripANSI(line))
+	}
+	if styleErrBadge.GetForeground() == styleWarnBadge.GetForeground() {
+		t.Fatalf("error and info toasts must not share a colour")
+	}
+	// A later info toast resets the error flag.
+	m.setToast("Marked seen")
+	if m.toastErr {
+		t.Fatalf("info toast after an error must clear the error flag")
+	}
+	if n := len(m.toastLog); n != 3 || !m.toastLog[1].Err || m.toastLog[2].Text != "Marked seen" {
+		t.Fatalf("toast history should keep all three in order, got %+v", m.toastLog)
+	}
+	for i := 0; i < toastHistoryMax+10; i++ {
+		m.setToast(fmt.Sprintf("t%d", i))
+	}
+	if len(m.toastLog) != toastHistoryMax {
+		t.Fatalf("toast history should be capped at %d, got %d", toastHistoryMax, len(m.toastLog))
+	}
+}
+
+func TestCatalogHeaderKeepsYourTurnCountWhenNarrow(t *testing.T) {
+	for _, w := range []int{100, 60, 44, 34} {
+		m := uxCatalogModel(t, w, 20)
+		m.catalogFilterH = ""
+		view := m.View()
+		head := stripANSI(strings.SplitN(view, "\n", 2)[0])
+		if !strings.Contains(head, "▲") || !strings.Contains(head, "1") {
+			t.Fatalf("width %d: header dropped the your-turn count: %q", w, head)
+		}
+		if lipgloss.Width(strings.SplitN(view, "\n", 2)[0]) > w {
+			t.Fatalf("width %d: header overflows: %q", w, head)
+		}
+	}
+	m := uxCatalogModel(t, 100, 20)
+	if head := stripANSI(strings.SplitN(m.View(), "\n", 2)[0]); !strings.Contains(head, "▲ 1 your turn") || !strings.Contains(head, "by:inbox") {
+		t.Fatalf("wide header should keep full labels: %q", head)
+	}
+}
+
+func TestCatalogFirstRunWelcome(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+	m := NewModel(mgr)
+	m.Update(discoverDoneMsg{})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	view := stripANSI(m.View())
+	if !strings.Contains(view, "Welcome to dxh") || !strings.Contains(view, "start a new session") {
+		t.Fatalf("empty Catalog should show a first-run welcome:\n%s", view)
+	}
+	assertLayoutFits(t, "welcome 80x24", m.View(), 80, 24)
+	// A search with no hits is not first run.
+	m.catalogQuery = []rune("zzz")
+	if v := stripANSI(m.View()); strings.Contains(v, "Welcome to dxh") {
+		t.Fatalf("search with no hits should not show the welcome:\n%s", v)
+	}
+}

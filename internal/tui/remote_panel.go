@@ -109,7 +109,7 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 		},
 	})
 	if err != nil {
-		m.setToast("Remote error: " + err.Error())
+		m.setErrorToast("Remote error: " + err.Error())
 		return nil
 	}
 	// Remember that remote control is on, so a /reload or restart brings it back.
@@ -222,7 +222,7 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 		}
 		newURL, err := m.remoteAgent.Rotate()
 		if err != nil {
-			m.setToast("Rotate failed: " + err.Error())
+			m.setErrorToast("Rotate failed: " + err.Error())
 			return nil
 		}
 		m.remoteStatus = m.remoteAgent.Status()
@@ -243,7 +243,7 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 			return nil
 		}
 		if err := clipboardWriter(url); err != nil {
-			m.setToast("Copy failed: " + err.Error())
+			m.setErrorToast("Copy failed: " + err.Error())
 			return nil
 		}
 		m.setToast("Copied remote URL to clipboard")
@@ -298,7 +298,7 @@ func (m *Model) executeServerCommand(args string) tea.Cmd {
 
 	if strings.EqualFold(raw, "clear") || strings.EqualFold(raw, "none") || strings.EqualFold(raw, "local") || strings.EqualFold(raw, "off") {
 		if err := m.mgr.SetRemoteConfig("", ""); err != nil {
-			m.setToast("Failed to clear server: " + err.Error())
+			m.setErrorToast("Failed to clear server: " + err.Error())
 			return nil
 		}
 		if m.remoteAgent != nil {
@@ -310,13 +310,13 @@ func (m *Model) executeServerCommand(args string) tea.Cmd {
 	}
 
 	if len(strings.Fields(raw)) > 2 {
-		m.setToast("✕ Rejected: expected /remote-server <url>[:code] (or <url> <code>)")
+		m.setErrorToast("Rejected: expected /remote-server <url>[:code] (or <url> <code>)")
 		return nil
 	}
 
 	serverURL, token := parseServerSpec(raw)
 	if serverURL == "" {
-		m.setToast("✕ Rejected: invalid server URL — use /remote-server <url>[:code]")
+		m.setErrorToast("Rejected: invalid server URL — use /remote-server <url>[:code]")
 		return nil
 	}
 	m.setToastFor("Checking remote server "+serverURL+"…", 6*time.Second)
@@ -342,9 +342,9 @@ func (m *Model) probeRemoteServerCmd(serverURL, token string, saveOnSuccess bool
 func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 	if msg.err != nil {
 		if msg.saveOnSuccess {
-			m.setToastFor("✕ Rejected "+msg.serverURL+": "+msg.err.Error(), 7*time.Second)
+			m.setErrorToast("Rejected "+msg.serverURL+": "+msg.err.Error())
 		} else {
-			m.setToastFor("✕ Saved remote server "+msg.serverURL+" unreachable: "+msg.err.Error(), 7*time.Second)
+			m.setErrorToast("Saved remote server "+msg.serverURL+" unreachable: "+msg.err.Error())
 		}
 		return nil
 	}
@@ -383,7 +383,7 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 	}
 
 	if err := m.mgr.SetRemoteConfig(targetURL, msg.token); err != nil {
-		m.setToastFor("✕ Connected, but failed to save config: "+err.Error(), 6*time.Second)
+		m.setErrorToast("Connected, but failed to save config: "+err.Error())
 		return nil
 	}
 	if m.remoteAgent != nil {
@@ -500,7 +500,7 @@ func (m *Model) updateRemoteServer(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "c":
 		if link := m.savedRemoteServerLink(); link != "" {
 			if err := clipboardWriter(link); err != nil {
-				m.setToast("Copy failed: " + err.Error())
+				m.setErrorToast("Copy failed: " + err.Error())
 			} else {
 				m.setToast("Copied relay link to clipboard")
 			}

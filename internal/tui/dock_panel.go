@@ -426,7 +426,7 @@ func (m *Model) updateDockInspect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if lbl, err := openLinkTarget(target); err != nil {
-			m.setToast("Open error: " + err.Error())
+			m.setErrorToast("Open error: " + err.Error())
 		} else {
 			m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
 		}
@@ -447,7 +447,7 @@ func (m *Model) updateDockInspect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			toCopy = it.Subagent.Role + ": " + it.Subagent.Activity
 		}
 		if err := clipboardWriter(toCopy); err != nil {
-			m.setToast("Clipboard error: " + err.Error())
+			m.setErrorToast("Clipboard error: " + err.Error())
 		} else {
 			m.setToast("Copied task details to clipboard")
 		}

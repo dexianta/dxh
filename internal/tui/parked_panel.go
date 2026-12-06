@@ -348,7 +348,7 @@ func (m *Model) updateParked(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				item, err := m.mgr.QuickPark(m.activeTaskID, topic)
 				if err != nil {
-					m.setToast("Save error: " + err.Error())
+					m.setErrorToast("Save error: " + err.Error())
 					return m, nil
 				}
 				m.parkInput = nil
@@ -363,7 +363,7 @@ func (m *Model) updateParked(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					if topic != "" {
 						item, err := m.mgr.QuickPark(m.activeTaskID, topic)
 						if err != nil {
-							m.setToast("Park error: " + err.Error())
+							m.setErrorToast("Park error: " + err.Error())
 							return m, nil
 						}
 						m.parkInput = nil
@@ -376,7 +376,7 @@ func (m *Model) updateParked(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				if err := m.mgr.ParkTask(m.activeTaskID, topic); err != nil {
-					m.setToast("Park error: " + err.Error())
+					m.setErrorToast("Park error: " + err.Error())
 					return m, nil
 				}
 				m.parkInput = nil
@@ -534,7 +534,7 @@ func (m *Model) pickupParkedIntoActiveChat(item core.ParkedItem) (tea.Model, tea
 		return m.insertNoteIntoComposer(item)
 	}
 	if _, err := m.mgr.LoadParkedIntoTask(m.activeTaskID, item.ID); err != nil {
-		m.setToast("Pickup error: " + err.Error())
+		m.setErrorToast("Pickup error: " + err.Error())
 		return m, nil
 	}
 	m.parkSubMode = parkSubList
