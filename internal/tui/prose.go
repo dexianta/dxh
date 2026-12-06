@@ -761,9 +761,10 @@ func findStickyTurnSpan(spans []timelineTurnSpan, topIdx int) (timelineTurnSpan,
 	return timelineTurnSpan{}, false
 }
 
-// renderStickyPromptLine renders the pinned single-line question header aligned with the
-// timeline prose column, returning the rendered row plus clickable X spans for jump & dismiss.
-func renderStickyPromptLine(sp timelineTurnSpan, paneWidth, maxRightCol int) (line string, startX, endX, hideStartX, hideEndX int) {
+// renderStickyPromptLine renders the pinned single-line question header with a solid
+// tinted background across the full prose width plus a bottom separator line, returning
+// clickable X spans for jump & dismiss.
+func renderStickyPromptLine(sp timelineTurnSpan, paneWidth, maxRightCol int) (line, sepLine string, startX, endX, hideStartX, hideEndX int) {
 	gutterW := timelineLeftGutter(paneWidth)
 	proseWidth := paneWidth - gutterW - 6
 	if proseWidth > 94 {
@@ -775,24 +776,28 @@ func renderStickyPromptLine(sp timelineTurnSpan, paneWidth, maxRightCol int) (li
 		}
 	}
 	if proseWidth < 16 {
-		return "", 0, -1, 0, -1
+		return "", "", 0, -1, 0, -1
 	}
 
-	var gutterStr string
+	var gutterStr, gutterBlank string
 	if gutterW > 0 {
 		gutterStr = formatGutterSlot(fmt.Sprintf("#%d", sp.turnNum), styleUserLabel, gutterW)
+		gutterBlank = strings.Repeat(" ", gutterW)
 	}
-	rail := " " + styleUserBar.Render("│") + " "
-	badge := styleUserLabel.Render("You")
-	hideBtn := styleDim.Render("[✕]")
+	rail := " " + styleUserBar.Render("┃") + " "
+	sepRail := " " + styleDivider.Render("│") + " "
+
+	bgBadge := lipgloss.NewStyle().Bold(true).Foreground(colorAccent).Background(colorUserBg)
+	bgText := lipgloss.NewStyle().Foreground(colorBright).Background(colorUserBg)
+	bgClose := lipgloss.NewStyle().Foreground(colorMuted).Background(colorUserBg)
+
 	oneLine := strings.Join(strings.Fields(sp.prompt), " ")
 
-	// Cell inner budget: " " + "You" + "  " + prompt + "  " + "[✕]" + " " == proseWidth + 2
-	innerW := proseWidth
-	fixedW := lipgloss.Width(badge) + 2 + 2 + lipgloss.Width(hideBtn)
-	availPrompt := innerW - fixedW
+	// Cell total width: proseWidth + 2 = " You " (5) + " " (1) + snip + fill + " " (1) + "[✕] " (4)
+	innerW := proseWidth + 2
+	availPrompt := innerW - (5 + 1 + 1 + 4)
 	if availPrompt < 6 {
-		return "", 0, -1, 0, -1
+		return "", "", 0, -1, 0, -1
 	}
 	snip := truncateDisplay(oneLine, availPrompt)
 	fill := availPrompt - lipgloss.Width(snip)
@@ -800,14 +805,15 @@ func renderStickyPromptLine(sp timelineTurnSpan, paneWidth, maxRightCol int) (li
 		fill = 0
 	}
 
-	cellContent := " " + badge + "  " + styleText.Render(snip) + strings.Repeat(" ", fill) + "  " + hideBtn + " "
-	line = gutterStr + rail + styleUserPromptBg.Render(cellContent)
+	bar := bgBadge.Render(" You ") + bgText.Render(" "+snip+strings.Repeat(" ", fill)+" ") + bgClose.Render("[✕] ")
+	line = gutterStr + rail + bar
+	sepLine = gutterBlank + sepRail + styleDivider.Render(strings.Repeat("─", innerW))
 
 	startX = gutterW + 3
-	hideEndX = startX + innerW + 1
+	hideEndX = startX + innerW - 1
 	hideStartX = hideEndX - 3
 	endX = hideStartX - 1
-	return line, startX, endX, hideStartX, hideEndX
+	return line, sepLine, startX, endX, hideStartX, hideEndX
 }
 
 // trimAssistantText drops leading and trailing blank lines (e.g. "\n\n" emitted by
