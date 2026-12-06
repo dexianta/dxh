@@ -632,7 +632,11 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 
 		errStr := ""
 		if len(p.Turn.Error) > 0 && string(p.Turn.Error) != "null" {
-			errStr = strings.TrimSpace(string(p.Turn.Error))
+			// Same parsing as the "error" notification, so the manager's de-dup sees one
+			// message instead of a raw-JSON error shown twice.
+			if errStr = codexErrorMessage(p.Turn.Error); errStr == "" {
+				errStr = strings.TrimSpace(string(p.Turn.Error))
+			}
 		}
 		if p.Turn.Status == "failed" && errStr == "" {
 			errStr = "Codex turn failed."
@@ -658,8 +662,58 @@ func (c *CodexAdapter) onNotify(method string, params json.RawMessage) {
 		}
 
 	case "error":
-		c.emit(core.Event{Type: core.EventError, Error: strings.TrimSpace(string(params))})
+		var p struct {
+			ThreadID  string          `json:"threadId"`
+			WillRetry bool            `json:"willRetry"`
+			Error     json.RawMessage `json:"error"`
+			Message   string          `json:"message"`
+		}
+		_ = json.Unmarshal(params, &p)
+		c.mu.Lock()
+		mainThread := c.threadID
+		c.mu.Unlock()
+		if p.ThreadID != "" && mainThread != "" && p.ThreadID != mainThread {
+			return // a subagent's / other thread's error, not this session's
+		}
+		if p.WillRetry {
+			return // transient ("Reconnecting… 1/5"); Codex retries on its own
+		}
+		msg := codexErrorMessage(p.Error)
+		if msg == "" {
+			msg = strings.TrimSpace(p.Message)
+		}
+		if msg == "" {
+			msg = strings.TrimSpace(string(params))
+		}
+		c.emit(core.Event{Type: core.EventError, Error: msg})
 	}
+}
+
+// codexErrorMessage extracts the human-readable message from Codex's error shapes
+// ({"message":…}, {"error":{"message":…}}, a bare string); "" if there is none.
+func codexErrorMessage(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		return strings.TrimSpace(str)
+	}
+	var obj struct {
+		Message string `json:"message"`
+		Error   *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		if m := strings.TrimSpace(obj.Message); m != "" {
+			return m
+		}
+		if obj.Error != nil {
+			return strings.TrimSpace(obj.Error.Message)
+		}
+	}
+	return ""
 }
 
 type codexItemEvent struct {
