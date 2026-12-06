@@ -118,6 +118,9 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		}
 		tunnelID = ""
 	}
+	if tunnelID != "" && !ValidTunnelID(tunnelID) {
+		tunnelID = "" // relays reject malformed IDs; let the relay assign a fresh one
+	}
 	hostName, _ := os.Hostname()
 	if hostName == "" {
 		hostName = "dxh-host"
@@ -161,7 +164,7 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		pubHost := detectReachableHost()
 		publicURL := fmt.Sprintf("http://%s:%d", pubHost, port)
 		srv := NewServer(ServerConfig{PublicURL: publicURL})
-		httpSrv := &http.Server{Handler: srv.Handler()}
+		httpSrv := NewHTTPServer(srv.Handler())
 		a.localServer = srv
 		a.localHTTP = httpSrv
 		a.cfg.ServerURL = fmt.Sprintf("http://127.0.0.1:%d", port)
@@ -382,7 +385,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 		}
 		return false, err
 	}
-	conn.SetReadLimit(MaxWSMessageBytes)
+	conn.SetReadLimit(MaxHostFrameBytes)
 	defer conn.CloseNow()
 
 	connCtx, connCancel := context.WithCancel(a.ctx)

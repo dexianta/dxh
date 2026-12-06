@@ -55,10 +55,7 @@ func runServer(args []string, out io.Writer) error {
 		return fmt.Errorf("listen %s: %w", *listen, err)
 	}
 
-	httpSrv := &http.Server{
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	httpSrv := remote.NewHTTPServer(srv.Handler())
 
 	displayURL := strings.TrimRight(strings.TrimSpace(*publicURL), "/")
 	if displayURL == "" {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +24,38 @@ var webFS embed.FS
 const (
 	maxTunnelsPerServer = 1024
 	maxClientsPerTunnel = 32
+
+	// maxPendingConns caps WebSocket connections that have upgraded but not yet authenticated
+	// (phone) or registered (host), so unauthenticated peers can't pile up goroutines/buffers.
+	maxPendingConns = 256
+	// maxHostRegisterFrameBytes caps the host's first (register) frame.
+	maxHostRegisterFrameBytes = 16 << 10
+	// maxSecretLen bounds host-supplied client/reconnect secrets.
+	maxSecretLen = 256
+	// maxHostNameLen bounds the host-supplied display name.
+	maxHostNameLen = 128
 )
+
+// tunnelIDPattern is the only accepted tunnel ID shape (relay-assigned IDs are 11 chars of
+// base64url; hosts may re-claim a saved one).
+var tunnelIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{6,64}$`)
+
+// ValidTunnelID reports whether id is an acceptable tunnel ID.
+func ValidTunnelID(id string) bool {
+	return tunnelIDPattern.MatchString(id)
+}
+
+// NewHTTPServer returns an http.Server for h with conservative timeouts, used for both the
+// standalone relay and the embedded local-mode relay. No Read/WriteTimeout: those would also
+// cut long-lived (hijacked) WebSocket connections, which manage their own deadlines and pings.
+func NewHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+	}
+}
 
 // ServerConfig configures a standalone or embedded dxh remote relay server.
 type ServerConfig struct {
@@ -65,9 +97,9 @@ type tunnel struct {
 	dxhVersion      string
 	shareBaseURL    string
 
-	hostSendCh   chan []byte
-	hostCancel   context.CancelFunc
-	hostOnline   bool
+	hostSendCh    chan []byte
+	hostCancel    context.CancelFunc
+	hostOnline    bool
 	hostOfflineAt time.Time
 
 	clients map[string]*tunnelClient
@@ -75,12 +107,13 @@ type tunnel struct {
 
 // Server is a stateless, in-memory WebSocket relay between local dxh instances and mobile browsers.
 type Server struct {
-	cfg     ServerConfig
-	mu      sync.Mutex
-	tunnels map[string]*tunnel
-	mux     *http.ServeMux
-	stopCh  chan struct{}
+	cfg      ServerConfig
+	mu       sync.Mutex
+	tunnels  map[string]*tunnel
+	mux      *http.ServeMux
+	stopCh   chan struct{}
 	stopOnce sync.Once
+	pending  chan struct{} // semaphore of not-yet-authenticated WebSocket connections
 }
 
 // NewServer constructs a relay Server ready to mount on an http.Server or httptest.Server.
@@ -96,6 +129,7 @@ func NewServer(cfg ServerConfig) *Server {
 		tunnels: make(map[string]*tunnel),
 		mux:     http.NewServeMux(),
 		stopCh:  make(chan struct{}),
+		pending: make(chan struct{}, maxPendingConns),
 	}
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
@@ -255,18 +289,36 @@ func (s *Server) checkHostAuth(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.HostToken)) == 1
 }
 
+// acquirePending reserves a slot for a connection that hasn't authenticated yet. The returned
+// release func is idempotent.
+func (s *Server) acquirePending() (release func(), ok bool) {
+	select {
+	case s.pending <- struct{}{}:
+		var once sync.Once
+		return func() { once.Do(func() { <-s.pending }) }, true
+	default:
+		return nil, false
+	}
+}
+
 func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	if !s.checkHostAuth(r) {
 		http.Error(w, "unauthorized host token", http.StatusUnauthorized)
 		return
 	}
+	release, ok := s.acquirePending()
+	if !ok {
+		http.Error(w, "too many pending connections", http.StatusServiceUnavailable)
+		return
+	}
+	defer release()
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // Host connects from CLI (non-browser).
 	})
 	if err != nil {
 		return
 	}
-	conn.SetReadLimit(MaxWSMessageBytes)
+	conn.SetReadLimit(maxHostRegisterFrameBytes)
 	defer conn.CloseNow()
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -276,9 +328,11 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	regCtx, regCancel := context.WithTimeout(ctx, 10*time.Second)
 	_, raw, err := conn.Read(regCtx)
 	regCancel()
+	release()
 	if err != nil {
 		return
 	}
+	conn.SetReadLimit(MaxHostFrameBytes)
 	var reg HostEnvelope
 	if err := json.Unmarshal(raw, &reg); err != nil || reg.Type != "register" {
 		_ = writeWSJSON(ctx, conn, HostEnvelope{Type: "error", Error: "expected register frame"})
@@ -411,10 +465,23 @@ const (
 )
 
 func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendCh chan []byte, cancel context.CancelFunc) (*tunnel, []string, error) {
+	tid := strings.TrimSpace(reg.TunnelID)
+	if tid != "" && !ValidTunnelID(tid) {
+		return nil, nil, errors.New("invalid tunnel_id (want 6-64 chars of A-Z a-z 0-9 _ -)")
+	}
+	if len(reg.ClientSecret) > maxSecretLen || len(reg.ReconnectSecret) > maxSecretLen {
+		return nil, nil, errors.New("secret too long")
+	}
+	if len(reg.HostName) > maxHostNameLen {
+		reg.HostName = truncateRunesSingleLine(reg.HostName, maxHostNameLen/4)
+	}
+	if len(reg.DXHVersion) > maxHostNameLen {
+		reg.DXHVersion = reg.DXHVersion[:maxHostNameLen]
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	tid := strings.TrimSpace(reg.TunnelID)
 	if tid != "" {
 		if existing, ok := s.tunnels[tid]; ok {
 			if len(existing.reconnectSecret) != len(reg.ReconnectSecret) ||
@@ -580,13 +647,24 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing tunnel parameter", http.StatusBadRequest)
 		return
 	}
+	if !ValidTunnelID(tunnelID) {
+		http.Error(w, "invalid tunnel parameter", http.StatusBadRequest)
+		return
+	}
+	release, ok := s.acquirePending()
+	if !ok {
+		http.Error(w, "too many pending connections", http.StatusServiceUnavailable)
+		return
+	}
+	defer release()
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // Auth is enforced via high-entropy capability secret in first frame.
 	})
 	if err != nil {
 		return
 	}
-	conn.SetReadLimit(MaxWSMessageBytes)
+	// The auth frame is tiny; don't let unauthenticated peers make us buffer MiBs.
+	conn.SetReadLimit(MaxClientAuthFrameBytes)
 	defer conn.CloseNow()
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -596,6 +674,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 	authCtx, authCancel := context.WithTimeout(ctx, 5*time.Second)
 	_, raw, err := conn.Read(authCtx)
 	authCancel()
+	release()
 	if err != nil {
 		return
 	}
@@ -629,6 +708,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.detachClient(tunnelID, cid)
+	conn.SetReadLimit(MaxClientFrameBytes)
 
 	writerDone := make(chan struct{})
 	go func() {
