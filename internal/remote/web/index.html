@@ -313,7 +313,8 @@ html.ipad-standalone .drawer {
 .prose h2 { font-size: 15.5px; }
 .prose h3 { font-size: 14.5px; }
 .prose h4, .prose h5, .prose h6 { font-size: 13.5px; }
-.prose ul, .prose ol { margin: 4px 0 8px; padding-left: 20px; }
+.prose ul, .prose ol { margin: 4px 0 8px; padding-left: 22px; }
+.prose ul.sub-list, .prose ol.sub-list { margin: 2px 0 6px 14px; }
 .prose li { margin: 2px 0; }
 .prose li.task-li { list-style: none; margin-left: -16px; }
 .prose .task-box {
@@ -2115,8 +2116,10 @@ html, body {
     const lines = fenced.split('\n');
     let out = [];
     let listTag = '';
+    let listIndent = 0;
+    let olNext = 1;
     let inQuote = false;
-    const closeList = () => { if (listTag) { out.push(`</${listTag}>`); listTag = ''; } };
+    const closeList = () => { if (listTag) { out.push(`</${listTag}>`); listTag = ''; listIndent = 0; } };
     const closeQuote = () => { if (inQuote) { out.push('</blockquote>'); inQuote = false; } };
     const closeAll = () => { closeList(); closeQuote(); };
 
@@ -2190,10 +2193,17 @@ html, body {
       }
 
       // Unordered list / task checklist (- , * , + , • )
-      const ulm = raw.match(/^\s*[-*+•]\s+(.*)$/);
+      const ulm = raw.match(/^(\s*)[-*+•]\s+(.*)$/);
       if (ulm) {
-        if (listTag !== 'ul') { closeList(); out.push('<ul>'); listTag = 'ul'; }
-        const body = ulm[1];
+        const ind = ulm[1].length;
+        const isSub = ind >= 2;
+        if (listTag !== 'ul' || (isSub !== (listIndent >= 2))) {
+          closeList();
+          out.push(isSub ? '<ul class="sub-list">' : '<ul>');
+          listTag = 'ul';
+          listIndent = ind;
+        }
+        const body = ulm[2];
         const tm = body.match(/^\[([ xX])\]\s+(.*)$/);
         if (tm) {
           const done = tm[1].toLowerCase() === 'x';
@@ -2204,11 +2214,24 @@ html, body {
         continue;
       }
 
-      // Ordered list (1. ...)
-      const olm = raw.match(/^\s*\d+[.)]\s+(.*)$/);
+      // Ordered list (1. ...) — preserve explicit numbers across blank lines & nested sub-lists!
+      const olm = raw.match(/^(\s*)(\d+)[.)]\s+(.*)$/);
       if (olm) {
-        if (listTag !== 'ol') { closeList(); out.push('<ol>'); listTag = 'ol'; }
-        out.push(`<li>${inlineMD(olm[1])}</li>`);
+        const ind = olm[1].length;
+        const num = Number(olm[2]);
+        const isSub = ind >= 2;
+        if (listTag !== 'ol' || (isSub !== (listIndent >= 2))) {
+          closeList();
+          const cls = isSub ? ' class="sub-list"' : '';
+          const startAttr = num !== 1 ? ` start="${num}"` : '';
+          out.push(`<ol${cls}${startAttr}>`);
+          listTag = 'ol';
+          listIndent = ind;
+          olNext = num;
+        }
+        const valAttr = (num !== olNext && num > 1) ? ` value="${num}"` : '';
+        out.push(`<li${valAttr}>${inlineMD(olm[3])}</li>`);
+        olNext = (valAttr ? num : olNext) + 1;
         continue;
       }
 
