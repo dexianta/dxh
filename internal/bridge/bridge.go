@@ -85,7 +85,7 @@ func Start(mgr *manager.Manager, sockPath string) (*Server, error) {
 	}
 
 	s := &Server{sockPath: sockPath, sockInfo: info, mgr: mgr, ln: ln}
-	s.srv = &http.Server{Handler: NewHandler(mgr)}
+	s.srv = &http.Server{Handler: NewHandler(mgr), ConnContext: withPeerPID}
 	go func() { _ = s.srv.Serve(ln) }()
 	return s, nil
 }
@@ -144,19 +144,37 @@ const TokenEnv = "DXH_TASK_TOKEN"
 // errUnknownToken is returned when a request carries a token no live session owns.
 var errUnknownToken = errors.New("unknown " + TokenEnv + " (the session was killed or dxh restarted); unset it to act as the user, or run the command from inside a live dxh session")
 
-// callerTask identifies which dxh session made the request. ok=false means the caller
-// could not be tied to a session and is treated as the human user (the socket is 0600,
-// so only same-user processes can connect at all).
+// callerTask identifies which dxh session made the request, from two signals:
+//
+//  1. the X-Dxh-Task-Token header (DXH_TASK_TOKEN, set on every harness subprocess);
+//     a token no live session owns is rejected;
+//  2. the connecting process's PID (unix-socket peer credentials) and its ancestors:
+//     a request made from inside a live session's harness process tree belongs to that
+//     session even if the token was stripped from the environment.
+//
+// If both are present they must agree. ok=false means neither tied the request to a
+// session; it is treated as the human user (the socket is 0600, so same-user only).
 func (s *Server) callerTask(r *http.Request) (core.Task, bool, error) {
-	tok := strings.TrimSpace(r.Header.Get(TokenHeader))
-	if tok == "" {
-		return core.Task{}, false, nil
+	var (
+		byToken core.Task
+		tokenOK bool
+	)
+	if tok := strings.TrimSpace(r.Header.Get(TokenHeader)); tok != "" {
+		t, ok := s.mgr.TaskForBridgeToken(tok)
+		if !ok {
+			return core.Task{}, false, errUnknownToken
+		}
+		byToken, tokenOK = t, true
 	}
-	t, ok := s.mgr.TaskForBridgeToken(tok)
-	if !ok {
-		return core.Task{}, false, errUnknownToken
+	if pid := peerPIDFromContext(r.Context()); pid > 0 {
+		if byTree, ok := s.mgr.TaskForProcessChain(processChain(pid, parentPID)); ok {
+			if tokenOK && byTree.ID != byToken.ID {
+				return core.Task{}, false, fmt.Errorf("caller identity mismatch: %s belongs to session %q but the request comes from session %q's process tree", TokenEnv, byToken.Name, byTree.Name)
+			}
+			return byTree, true, nil
+		}
 	}
-	return t, true, nil
+	return byToken, tokenOK, nil
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {

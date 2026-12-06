@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
 )
@@ -187,4 +188,45 @@ func (m *Manager) SpawnSession(req SpawnRequest) (core.Task, error) {
 	}
 	m.mu.RUnlock()
 	return m.createTaskWithCap(req.ParentTaskID, name, req.Harness, cwd, req.Model, req.Effort, permMode, permCap)
+}
+
+// TaskForProcessChain returns the task whose live harness subprocess appears first in
+// chain (a PID followed by its ancestors, nearest first). It lets the bridge attribute a
+// request to the session whose process tree made it, even without a token.
+func (m *Manager) TaskForProcessChain(chain []int) (core.Task, bool) {
+	if len(chain) == 0 {
+		return core.Task{}, false
+	}
+	m.mu.RLock()
+	byPID := make(map[int]*managedTask)
+	var live []*managedTask
+	for _, mt := range m.tasks {
+		if mt.liveAdapter != nil {
+			live = append(live, mt)
+		}
+	}
+	m.mu.RUnlock()
+	// ProcessID takes the adapter's own lock; never call it under m.mu.
+	for _, mt := range live {
+		m.mu.RLock()
+		ad := mt.liveAdapter
+		m.mu.RUnlock()
+		if pi, ok := ad.(adapter.ProcessIdentifier); ok {
+			if pid := pi.ProcessID(); pid > 1 {
+				byPID[pid] = mt
+			}
+		}
+	}
+	for _, pid := range chain {
+		if mt, ok := byPID[pid]; ok {
+			m.mu.RLock()
+			t := mt.task
+			_, alive := m.tasks[t.ID]
+			m.mu.RUnlock()
+			if alive {
+				return t, true
+			}
+		}
+	}
+	return core.Task{}, false
 }
