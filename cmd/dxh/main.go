@@ -173,14 +173,17 @@ func runTUI() error {
 	if err != nil {
 		return err
 	}
+	releaseLock, sole := acquireTUILock(dbPath)
 	st, err := store.Open(dbPath)
 	if err != nil {
+		releaseLock()
 		return err
 	}
 
 	mgr, err := manager.New(st, manager.DefaultStatusPath())
 	if err != nil {
 		_ = st.Close()
+		releaseLock()
 		return err
 	}
 
@@ -204,10 +207,14 @@ func runTUI() error {
 		}
 		mgr.Close()
 		_ = st.Close()
+		releaseLock()
 	}
 	defer cleanup()
 
 	model = tui.NewModel(mgr)
+	if !sole {
+		bridgeNotice = strings.TrimSpace("Another dxh TUI is already running on " + shortHomeDir(dbPath) + "; sessions are not shared between the two. " + bridgeNotice)
+	}
 	if bridgeNotice != "" {
 		model.SetStartupNotice(bridgeNotice)
 	}
