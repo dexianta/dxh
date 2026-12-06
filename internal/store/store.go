@@ -237,10 +237,13 @@ func (s *Store) UpdateTask(t core.Task) error {
 	if t.PermissionMode == "" {
 		t.PermissionMode = core.PermAuto
 	}
+	// Archiving (killing) is final: once a row is archived, later full-row writes — e.g. a
+	// snapshot queued before the kill that lands after it — must not resurrect it or roll
+	// back its kill time, so they match no row.
 	_, err := s.db.Exec(
 		`UPDATE tasks
 		 SET parent_task_id = ?, name = ?, custom_name = ?, cwd = ?, active_harness = ?, active_run_id = ?, model = ?, effort = ?, permission_mode = ?, state = ?, attention_note = ?, archived = ?, updated_at = ?
-		 WHERE id = ?`,
+		 WHERE id = ? AND archived = 0`,
 		t.ParentTaskID, t.Name, boolToInt(t.CustomName), t.Cwd, string(t.ActiveHarness), t.ActiveRunID, t.Model, t.Effort, string(t.PermissionMode), string(t.State),
 		t.AttentionNote, boolToInt(t.Archived), t.UpdatedAt.UnixNano(), t.ID,
 	)
