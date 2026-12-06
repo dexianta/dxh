@@ -1652,6 +1652,9 @@ func (m *Manager) SetTaskModelEffort(taskID, model, effort string) error {
 			// relaunch with the new flags before the next prompt once it's quiet.
 			mt.relaunchWhenQuiet = true
 		}
+	} else if mt.launching {
+		// The subprocess is starting with the old flags: relaunch before the next prompt.
+		mt.relaunchWhenQuiet = true
 	}
 	m.mu.Unlock()
 
@@ -2679,7 +2682,9 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	var fallbackEv *core.Event
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
-	if !ok || mt.task.ActiveRunID != runID {
+	// Superseded: the task is gone, switched runs, or the launch was called off while the
+	// subprocess was starting (Ctrl+C / Ctrl+O clear mt.launching) — don't attach or send.
+	if !ok || mt.task.ActiveRunID != runID || !mt.launching {
 		if ok {
 			mt.launching = false
 		}
@@ -3867,6 +3872,29 @@ func (m *Manager) CancelTurn(taskID string) error {
 			m.enqueuePersist(func() {
 				_ = m.store.UpdateTask(tCopy)
 			})
+			m.notify(taskID, "state")
+			return nil
+		}
+		if mt.launching {
+			// Ctrl+C while the subprocess is still starting: call the launch off. The
+			// launcher sees launching=false and closes the fresh process without sending.
+			mt.launching = false
+			mt.dispatchingQueued = false
+			mt.dispatchingQueuedAt = time.Time{}
+			mt.cancelRequestedAt = time.Time{}
+			mt.runningSince = time.Time{}
+			mt.task.State = core.StateIdle
+			mt.task.AttentionNote = ""
+			if len(mt.queuedPrompts) > 0 {
+				mt.queuePaused = true
+				mt.lastActivity = fmt.Sprintf("Cancelled · %d queued (paused — Enter to send)", len(mt.queuedPrompts))
+			} else {
+				mt.lastActivity = "Cancelled"
+			}
+			m.writeStatusFileLocked()
+			tCopy := mt.task
+			m.mu.Unlock()
+			m.enqueuePersist(func() { _ = m.store.UpdateTask(tCopy) })
 			m.notify(taskID, "state")
 			return nil
 		}

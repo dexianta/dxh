@@ -74,7 +74,9 @@ func TestQuitNeedsSecondPressAndCtrlCClearsInputFirst(t *testing.T) {
 		t.Fatalf("SendPrompt: %v", err)
 	}
 	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if s, _ := mgr.Snapshot(task.ID); s.Task.State == core.StateRunning {
+		// Wait until the turn is really running on a live adapter (Ctrl+C during startup
+		// now calls the launch off instead of being a no-op).
+		if s, _ := mgr.Snapshot(task.ID); s.Live && s.Task.State == core.StateRunning {
 			break
 		}
 		if time.Now().After(deadline) {
