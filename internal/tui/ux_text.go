@@ -45,8 +45,20 @@ func truncateMiddle(s string, maxCols int) string {
 	return head.String() + "…" + string(tail)
 }
 
+// onlyGenericLoadOlderRow reports whether the Catalog list is empty apart from the generic
+// "Load older sessions (>3d)" row that the default 3-day scan always offers.
+func onlyGenericLoadOlderRow(flat []catalogEntry) bool {
+	for _, e := range flat {
+		if e.LoadMoreOlder == 0 || !strings.HasPrefix(e.Title, "Load older sessions") {
+			return false
+		}
+	}
+	return true
+}
+
 // renderCatalogWelcome is the first-run empty state: nothing discovered and nothing started.
-func (m *Model) renderCatalogWelcome(width int) []string {
+// canLoadOlder adds the hint for sessions older than the default 3-day scan.
+func (m *Model) renderCatalogWelcome(width int, canLoadOlder bool) []string {
 	w := max(20, width-4)
 	lines := []string{"", "  " + styleHeaderTitle.Render("Welcome to dxh"), ""}
 	for _, ln := range wrapPlain("No sessions yet. dxh lists the claude, codex and agy sessions it finds on this machine, plus the ones you start here.", w) {
@@ -67,6 +79,11 @@ func (m *Model) renderCatalogWelcome(width int) []string {
 	lines = append(lines,
 		row("n", "start a new session"+where),
 		row("Ctrl+R", "rescan for sessions"),
+	)
+	if canLoadOlder {
+		lines = append(lines, row("m", "look for sessions older than 3 days"))
+	}
+	lines = append(lines,
 		row("?", "all keys"),
 		row("Ctrl+C", "quit (press twice)"),
 	)

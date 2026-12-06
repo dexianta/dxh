@@ -830,10 +830,10 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 		statusBadge = withHint(styleAskBadge.Render("? Waiting on your reply"), styleDim.Render("  (Space seen)"))
 	case e.Unread:
 		statusBadge = withHint(styleUnreadBadge.Render("● New activity"), styleDim.Render("  (Space mark seen)"))
-	case e.Pinned:
-		statusBadge = withHint(stylePinBadge.Render("★ Pinned"), styleDim.Render("  (* unpin)"))
 	case e.Status == core.StateError:
 		statusBadge = styleErrBadge.Render("✗ Last turn failed")
+	case e.Pinned:
+		statusBadge = withHint(stylePinBadge.Render("★ Pinned"), styleDim.Render("  (* unpin)"))
 	default:
 		statusBadge = styleDim.Render("○ Idle")
 	}

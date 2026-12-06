@@ -212,7 +212,7 @@ func (m *Model) openLog(from viewMode) {
 }
 
 func (m *Model) updateHelp(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	page := max(1, m.helpPanelHeight()-2)
+	page := max(1, m.helpBodyRows-1)
 	closeSheet := func() {
 		if m.prevMode == modeChat && m.activeTaskID != "" {
 			m.mode = modeChat
@@ -366,6 +366,7 @@ func (m *Model) renderInlineHelpPanel(width int) []string {
 	}
 	start := m.helpScroll
 	end := min(len(body), start+maxBody)
+	m.helpBodyRows = maxBody
 
 	head := "  " + m.brandTitle() + styleDrawerTitle.Render(" · "+title)
 	var cue string

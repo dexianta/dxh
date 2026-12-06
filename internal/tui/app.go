@@ -218,6 +218,7 @@ type Model struct {
 	toastErr         bool         // current toast is a failure (error style, longer)
 	tipsOff          bool         // /tips off (persisted setting "tips")
 	helpView         helpSheetView
+	helpBodyRows     int // body rows the help sheet showed last frame (PgUp/PgDn step)
 	// inlinePanelMaxRows, when > 0, caps inline panels rendered below the Chat composer.
 	inlinePanelMaxRows int
 	helpScroll       int
@@ -3637,7 +3638,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		m.setTipsCommand(args)
 		return m, nil
 
-	case "log", "messages":
+	case "log":
 		m.openLog(modeChat)
 		return m, nil
 
@@ -4634,8 +4635,8 @@ func (m *Model) viewCatalog() string {
 		leftBody = append(leftBody, "", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Attaching session & loading recent history…")))
 	case len(flat) == 0 && m.catalogLoading:
 		leftBody = append(leftBody, "", "  "+styleDim.Render("Waiting for first provider to respond…"))
-	case len(flat) == 0 && len(tabs) == 0 && len(m.catalogQuery) == 0 && m.catalogFilterH == "":
-		leftBody = append(leftBody, m.renderCatalogWelcome(listW)...)
+	case len(tabs) == 0 && len(m.catalogQuery) == 0 && m.catalogFilterH == "" && onlyGenericLoadOlderRow(flat):
+		leftBody = append(leftBody, m.renderCatalogWelcome(listW, len(flat) > 0)...)
 	case len(flat) == 0:
 		leftBody = append(leftBody, "", "  "+styleMuted.Render("No matching sessions. Press [n] new or [0] all folders."))
 	default:
@@ -4851,13 +4852,14 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 	case e.Working:
 		glyph = bg(styleRunBadge).Render(spin)
 		pinMarker = e.Pinned
+	case e.Status == core.StateError:
+		// Seen failure: no longer blocking, but still marked (a pin shows as the ★ marker).
+		glyph = bg(styleErrBadge).Render("✗")
+		pinMarker = e.Pinned
 	case attn != attnNone:
 		g, st := attentionGlyph(attn)
 		glyph = bg(st).Render(g)
 		pinMarker = e.Pinned && attn != attnPinned
-	case e.Status == core.StateError:
-		// Seen failure: no longer blocking, but still marked.
-		glyph = bg(styleErrBadge).Render("✗")
 	default:
 		if selected {
 			glyph = bg(styleMuted).Render("○")
@@ -4910,10 +4912,15 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 	case rowWidth < 90:
 		titleMax = 24
 	default:
-		// Wide rows: the title is the flexible column (~45% of the row); folder paths and
-		// previews take what is left, so long titles are no longer cut at ~30 cells while
-		// full paths sit beside them.
-		titleMax = min(80, max(28, rowWidth*45/100))
+		// Wide rows: the title is the flexible column, so long titles are no longer cut at ~30
+		// cells while full paths sit beside them. Groups that show a last-prompt preview
+		// (RECENT, folder/provider) give the title less so the preview keeps ~24 cells.
+		flexible := rowWidth - rightW - lipgloss.Width(hCell) - 9
+		pct := 45
+		if groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes" {
+			pct = 60
+		}
+		titleMax = min(80, max(28, flexible*pct/100))
 	}
 	rawTitle := padRightDisplay(e.Title, titleMax)
 	if pinMarker {
@@ -5211,6 +5218,17 @@ func (m *Model) viewChat() string {
 	}
 	availOverlay := overlayLimitY - topY + 1
 	maxInner := min(m.height-8, availOverlay-2)
+	if maxInner < 1 && m.sidebarFocused && len(mainLines) > 1 {
+		// No room above the prompt/composer to expand: keep the badge and give keys back to
+		// the composer instead of steering an invisible box.
+		m.sidebarFocused = false
+		m.sidebarRows = nil
+		m.notesFloatRows = nil
+		line, x0, x1 := m.renderSessionsBadgeDivider(snap, m.width, spin)
+		mainLines[1] = line
+		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = x0, x1, 1, 1
+		return strings.Join(mainLines, "\n")
+	}
 	if maxInner < 1 {
 		m.sidebarRows = nil
 		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1

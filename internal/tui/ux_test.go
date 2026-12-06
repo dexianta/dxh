@@ -208,12 +208,15 @@ func TestInboxUnseenErrorIsYourTurnUntilSeen(t *testing.T) {
 	if !strings.Contains(stripANSI(m.View()), "✗ broken") {
 		t.Fatalf("error row should show ✗ (not ●):\n%s", stripANSI(m.View()))
 	}
+	if _, e := findGroup(); !m.mgr.ToggleSessionPin(e.SessionKey) {
+		t.Fatalf("could not pin the failed task")
+	}
 	m.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}})
 	if kind, e := findGroup(); kind == "your_turn" || e.Failed {
 		t.Fatalf("seen error should leave YOUR TURN, got kind=%q failed=%v", kind, e.Failed)
 	}
-	if !strings.Contains(stripANSI(m.View()), "✗ broken") {
-		t.Fatalf("seen error keeps its ✗ marker:\n%s", stripANSI(m.View()))
+	if !strings.Contains(stripANSI(m.View()), "✗ ★ broken") {
+		t.Fatalf("a seen, pinned error keeps its ✗ glyph plus the ★ marker:\n%s", stripANSI(m.View()))
 	}
 }
 
@@ -290,6 +293,16 @@ func TestCatalogFirstRunWelcome(t *testing.T) {
 		t.Fatalf("empty Catalog should show a first-run welcome:\n%s", view)
 	}
 	assertLayoutFits(t, "welcome 80x24", m.View(), 80, 24)
+	// The real startup scan is limited to 3 days and always offers a generic "Load older" row;
+	// that must not hide the welcome.
+	m.catalogUsedMaxAge = true
+	if _, _, flat := m.buildCatalog(); len(flat) != 1 || flat[0].LoadMoreOlder == 0 {
+		t.Fatalf("expected the generic load-older row, got %+v", flat)
+	}
+	view = stripANSI(m.View())
+	if !strings.Contains(view, "Welcome to dxh") || !strings.Contains(view, "older than 3 days") {
+		t.Fatalf("welcome must survive the 3-day scan's load-older row:\n%s", view)
+	}
 	// A search with no hits is not first run.
 	m.catalogQuery = []rune("zzz")
 	if v := stripANSI(m.View()); strings.Contains(v, "Welcome to dxh") {
@@ -400,5 +413,50 @@ func TestFolderBarKeepsVisibleTabsContiguous(t *testing.T) {
 	}
 	if hidden := len(tabs) - shown; hidden > 0 && !strings.Contains(bar, fmt.Sprintf("+%d ›", hidden)) {
 		t.Fatalf("%d hidden folder tabs must be announced with +N ›: %q", hidden, bar)
+	}
+}
+
+func TestRecentRowsKeepPreviewWithFlexibleTitles(t *testing.T) {
+	m := uxCatalogModel(t, 100, 30)
+	m.showPeek = false
+	for i := range m.discoverRes.Sessions {
+		if m.discoverRes.Sessions[i].SessionID == "pinned" {
+			m.discoverRes.Sessions[i].PromptPreview = "please review the onboarding flow"
+		}
+	}
+	for _, w := range []int{100, 130, 200} {
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 30})
+		m.showPeek = false
+		view := stripANSI(m.View())
+		if !strings.Contains(view, "please review") {
+			t.Fatalf("width %d: RECENT rows lost their last-prompt preview:\n%s", w, view)
+		}
+		assertLayoutFits(t, fmt.Sprintf("catalog no-peek %d", w), m.View(), w, 30)
+	}
+}
+
+func TestHelpPagesByVisibleRowsAndFocusNeedsRoom(t *testing.T) {
+	m, _ := permHarness(t, &core.InputRequest{ID: "r1", Kind: core.InputKindPermission, Title: "Allow", Details: "x"})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.Update(keyMsgFor("?"))
+	m.View()
+	visible := m.helpBodyRows
+	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	if visible < 2 || m.helpScroll != visible-1 {
+		t.Fatalf("PgDn should advance by the visible rows minus one (visible=%d scroll=%d)", visible, m.helpScroll)
+	}
+	m.Update(keyMsgFor("esc"))
+
+	// A short terminal with a prompt leaves no room to expand the box: focus falls back to
+	// the composer and the badge stays.
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 14})
+	m.View()
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	view := stripANSI(m.View())
+	if m.sidebarFocused {
+		t.Fatalf("focus must not stay on an invisible sessions box:\n%s", view)
+	}
+	if !strings.Contains(strings.Split(view, "\n")[1], "≡") {
+		t.Fatalf("the badge should stay visible:\n%s", view)
 	}
 }
