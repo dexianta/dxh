@@ -155,6 +155,7 @@ Type `/` at the start of the composer to see available commands.
 - `/model` / `/permission` / `/usage` / `/skills` / `/theme` — model & effort, permissions & safety guard, 5h/weekly limits, skills browser, or live color themes
 - `/diff` / `/compact` / `/copy [code|N|!]` / `/find` / `/notify` — git diffs, context compaction, clipboard copy, chat search, and desktop alerts
 - `/update [check|vX.Y.Z|force|reload]` / `/reload [force]` — self-update from GitHub Releases and reload `dxh` in-place
+- `/resume-bg` — after a `/reload force`, quit, or harness crash stopped a running turn or background agents/shells, ask the agent to pick them back up (Claude resumes stopped agents by ID via `SendMessage`); affected sessions get a `⏸` timeline note and sit under YOUR TURN until resumed
 
 </details>
 

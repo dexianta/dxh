@@ -49,6 +49,7 @@ var slashCommands = []slashCommand{
 	{Name: "remote-server", Args: "[<url>[:code]|clear]", Desc: "Show or configure your saved relay link"},
 	{Name: "update", Args: "[check|vX.Y.Z|force|reload]", Desc: "Download latest release and reload dxh in-place"},
 	{Name: "reload", Args: "[force]", Desc: "Restart dxh in-place and reopen this session"},
+	{Name: "resume-bg", Desc: "Ask the agent to pick back up work a reload/crash stopped (turn, background agents, shells)"},
 	{Name: "quit", Desc: "Exit dxh cleanly"},
 	{Name: "exit", Desc: "Exit dxh cleanly (alias for /quit)"},
 }

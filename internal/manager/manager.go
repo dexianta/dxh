@@ -161,6 +161,9 @@ type Manager struct {
 	// killedNative maps "<harness>:<native_id>" of killed (archived) tasks to when they were
 	// killed; discovery hides those native sessions unless they show newer activity.
 	killedNative map[string]time.Time
+	// interrupted holds work lost when dxh stopped a session's subprocess (quit, /reload
+	// force, crash) keyed by task ID, until /resume-bg picks it back up.
+	interrupted map[string]InterruptedWork
 	parked         map[string]core.ParkedItem
 	providerUsage  map[core.Harness]core.ProviderUsage
 	providerPerms  map[core.Harness]core.ProviderPermissions
@@ -253,6 +256,7 @@ func New(st *store.Store, statusPath string) (*Manager, error) {
 		m.closePersist()
 		return nil, err
 	}
+	m.loadInterruptedWork()
 	m.writeStatusFileLocked()
 	go m.watchExternalLoop()
 	return m, nil
@@ -1757,6 +1761,7 @@ func (m *Manager) KillTask(taskID string) error {
 	}
 	t := mt.task
 	delete(m.tasks, taskID)
+	m.clearInterruptedLocked(taskID)
 	m.writeStatusFileLocked()
 	m.mu.Unlock()
 
@@ -2901,7 +2906,18 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 	defer func() {
 		m.mu.Lock()
 		cleared := false
+		var lostNote *core.Event
 		if mt, ok := m.tasks[taskID]; ok && mt.bgOwner == ad {
+			// The subprocess went away (crash, forced restart, harness switch) while it still
+			// had background agents/shells: tell the user and offer /resume-bg.
+			reason := string(harness) + " exited"
+			if mt.task.ActiveHarness != harness {
+				reason = "switching to " + string(mt.task.ActiveHarness)
+			}
+			if w, ok := captureInterruptedLocked(mt, harness, reason, false, time.Now()); ok {
+				ev := m.recordInterruptedLocked(taskID, mt, w)
+				lostNote = &ev
+			}
 			mt.bgOwner = nil
 			mt.subagents = nil
 			mt.bgTasks = nil
@@ -2911,6 +2927,10 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			cleared = true
 		}
 		m.mu.Unlock()
+		if lostNote != nil {
+			evCopy := *lostNote
+			m.enqueuePersist(func() { _, _ = m.store.AppendEvent(evCopy) })
+		}
 		if cleared {
 			m.notify(taskID, "event")
 		}
@@ -2980,6 +3000,11 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		switch ev.Type {
 		case core.EventBackground:
 			mt.bgOwner = ad
+			if len(ev.Subagents) > 0 || len(ev.BgTasks) > 0 {
+				// The harness has background work running again (it restarted it itself, or
+				// /resume-bg did): any pending "stopped" record is no longer actionable.
+				m.clearInterruptedLocked(taskID)
+			}
 			mt.subagents = append([]core.SubagentInfo(nil), ev.Subagents...)
 			mt.bgTasks = append([]core.BgTaskInfo(nil), ev.BgTasks...)
 			if hasBackgroundWorkLocked(mt) {
@@ -4411,11 +4436,27 @@ func (m *Manager) Close() {
 	m.mu.Lock()
 	m.shuttingDown = true // no new pumps from here on (see startOrResumeAdapter)
 	var adapters []adapter.Adapter
-	for _, mt := range m.tasks {
+	var notes []core.Event
+	now := time.Now()
+	for taskID, mt := range m.tasks {
+		if mt.liveAdapter != nil || mt.launching {
+			// Remember what this shutdown kills (running turn — including a prompt whose
+			// subprocess is still starting — and background agents/shells) so the session
+			// shows a note after restart and /resume-bg can pick it up.
+			turn := mt.task.State == core.StateRunning || mt.task.State == core.StateNeedsInput
+			if w, ok := captureInterruptedLocked(mt, mt.task.ActiveHarness, "dxh restart", turn, now); ok {
+				notes = append(notes, m.recordInterruptedLocked(taskID, mt, w))
+			}
+			mt.bgOwner = nil // recorded here; the pump's cleanup must not record it again
+		}
 		if mt.liveAdapter != nil {
 			adapters = append(adapters, mt.liveAdapter)
 			mt.liveAdapter = nil
 		}
+	}
+	for _, ev := range notes {
+		evCopy := ev
+		m.enqueuePersist(func() { _, _ = m.store.AppendEvent(evCopy) })
 	}
 	if m.statusPath != "" {
 		m.lastStatusText = ""

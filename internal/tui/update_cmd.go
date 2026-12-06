@@ -92,7 +92,17 @@ func (m *Model) applyReloadEnv() {
 			m.scrollFromBottom = 0
 		}
 	}
-	if note != "" {
+	stopped := 0
+	if m.mgr != nil {
+		stopped = m.mgr.InterruptedSessions()
+	}
+	if stopped > 0 {
+		hint := fmt.Sprintf("⏸ Restart stopped work in %s · open it and run /resume-bg", pluralize(stopped, "session", "sessions"))
+		if note != "" {
+			hint = note + " · " + hint
+		}
+		m.setToastFor(hint, 8*time.Second)
+	} else if note != "" {
 		m.setToastFor(note, 5*time.Second)
 	}
 }
