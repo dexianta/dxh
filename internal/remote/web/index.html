@@ -352,6 +352,11 @@ button, input, textarea, select {
   background: color-mix(in srgb, var(--surface-2) 35%, transparent);
 }
 .prose a { color: var(--accent); text-decoration: underline; }
+.cmd-tok {
+  color: var(--cmd); font-weight: 700;
+  background: color-mix(in srgb, var(--cmd) 12%, transparent);
+  padding: 0 3px;
+}
 .prose code {
   font-family: var(--mono); font-size: 13px;
   background: var(--surface-2); padding: 1px 5px; border-radius: 5px;
@@ -636,6 +641,88 @@ button, input, textarea, select {
   transition: border-color 140ms ease;
 }
 .composer:focus-within { border-color: var(--accent); }
+.composer.is-cmd { border-color: var(--cmd) !important; }
+.composer.is-cmd textarea { color: color-mix(in srgb, var(--cmd) 55%, var(--bright)); }
+.cmd-hint-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 2px 2px 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--cmd) 28%, var(--border));
+  font-size: 11.5px; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cmd-hint-pill {
+  font-family: var(--pixel); font-size: 11px; font-weight: 700;
+  color: var(--cmd); flex-shrink: 0;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--cmd) 45%, var(--border));
+  background: color-mix(in srgb, var(--cmd) 12%, var(--surface-2));
+}
+.slash-menu {
+  max-width: 820px; width: 100%; margin: 0 auto 6px;
+  max-height: 210px; overflow-y: auto;
+  background: var(--surface); border: 1.5px solid var(--cmd);
+  box-shadow: 2px 2px 0 var(--px-shadow);
+  display: flex; flex-direction: column;
+}
+.slash-row {
+  display: flex; align-items: baseline; gap: 8px;
+  width: 100%; text-align: left; border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent; padding: 8px 10px; cursor: pointer;
+}
+.slash-row:last-child { border-bottom: none; }
+.slash-row.active, .slash-row:active {
+  background: color-mix(in srgb, var(--cmd) 16%, var(--surface-2));
+}
+.slash-name {
+  font-family: var(--pixel); font-size: 12px; font-weight: 700;
+  color: var(--cmd); flex-shrink: 0;
+}
+.slash-args {
+  font-family: var(--mono); font-size: 11px; color: var(--muted); flex-shrink: 0;
+}
+.slash-desc {
+  font-size: 12px; color: var(--text); margin-left: auto;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tool-pill-btn {
+  height: 30px; min-width: 30px; padding: 0 8px; border-radius: 0;
+  border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--muted); font-family: var(--pixel); font-size: 12.5px; font-weight: 700;
+  cursor: pointer; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: 1.5px 1.5px 0 var(--px-shadow);
+  transition: transform 70ms steps(2), box-shadow 70ms steps(2), color 120ms ease, border-color 120ms ease;
+}
+.tool-pill-btn:active {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: 0 0 0 var(--px-shadow);
+}
+.tool-pill-btn.active {
+  color: var(--cmd);
+  border-color: var(--cmd);
+  background: color-mix(in srgb, var(--cmd) 14%, var(--surface-2));
+}
+.help-grid {
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: 44dvh; overflow-y: auto;
+}
+.help-cmd-row {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; text-align: left; padding: 8px 10px;
+  border: 1px solid var(--border); background: var(--bg);
+  box-shadow: 1.5px 1.5px 0 var(--px-shadow); cursor: pointer;
+}
+.help-cmd-row:active {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: 0 0 0 var(--px-shadow);
+}
+.help-tips {
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 9px 10px; border: 1px solid var(--border);
+  background: var(--bg); font-size: 12px; color: var(--muted); line-height: 1.45;
+}
+.help-tips strong { color: var(--bright); }
 .composer textarea {
   width: 100%; min-height: 26px; max-height: 140px; resize: none;
   background: transparent; border: none;
@@ -1136,11 +1223,18 @@ html, body {
     <div class="input-card" id="inputCard" style="display:none"></div>
 
     <div class="composer-wrap">
-      <div class="composer">
-        <textarea id="promptInput" rows="1" placeholder="Send a message…"></textarea>
+      <div class="slash-menu" id="slashMenu" style="display:none"></div>
+      <div class="composer" id="composerBox">
+        <div class="cmd-hint-row" id="cmdHintRow" style="display:none">
+          <span class="cmd-hint-pill" id="cmdHintPill"></span>
+          <span id="cmdHintDesc"></span>
+        </div>
+        <textarea id="promptInput" rows="1" placeholder="Send a message or /command…"></textarea>
         <div class="composer-bar">
           <div class="composer-left">
+            <button class="tool-pill-btn" id="btnSlashToggle" type="button" title="Slash commands" aria-label="Slash commands">/</button>
             <button class="save-note-btn" id="btnSaveComposerNote" type="button" title="Save as note" aria-label="Save as note" disabled>✎ Note</button>
+            <button class="tool-pill-btn" id="btnHelpSheet" type="button" title="Commands &amp; shortcuts" aria-label="Commands &amp; shortcuts">?</button>
           </div>
           <div class="composer-right">
             <button class="stop-btn" id="btnStop" type="button" style="display:none">■ Stop</button>
@@ -1307,6 +1401,28 @@ html, body {
   <div class="notes-list" id="notesList"></div>
 </section>
 
+<section class="sheet" id="helpSheet">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <h3>? Commands &amp; Quick Keys</h3>
+    <button class="icon-btn" id="btnCloseHelp" type="button" title="Close" style="min-width:34px;height:34px">✕</button>
+  </div>
+  <div class="field">
+    <label>Slash Commands (tap to run or insert)</label>
+    <div class="help-grid" id="helpCmdList"></div>
+  </div>
+  <div class="field">
+    <label>Mobile Tips &amp; Shortcuts</label>
+    <div class="help-tips">
+      <div><strong>/</strong> button — open slash command palette above input</div>
+      <div><strong>✎ Note</strong> — stash input text as a folder note without sending</div>
+      <div><strong>Sticky question</strong> — tap text to expand, <strong>↑</strong> jump, <strong>✕</strong> hide</div>
+      <div><strong>File chips</strong> — tap any highlighted file link to copy its path</div>
+      <div><strong>Queued bar</strong> — tap <strong>Send now</strong> to interrupt &amp; steer immediately</div>
+      <div><strong>⌘/Ctrl + Enter</strong> — send message with hardware keyboard</div>
+    </div>
+  </div>
+</section>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -1418,6 +1534,26 @@ html, body {
     }
   }
 
+  const MOBILE_COMMANDS = [
+    { name: 'note', args: '[text]', desc: 'Save quick note or open Notes', needsArgs: false },
+    { name: 'park', args: '[topic]', desc: 'Park a topic or open Parked list', needsArgs: false },
+    { name: 'new', args: '[harness] [name]', desc: 'Create a new session', needsArgs: false },
+    { name: 'switch', args: '[agy|codex|claude]', desc: 'Switch harness on this session', needsArgs: false },
+    { name: 'model', args: '[id] [effort]', desc: 'Set model & reasoning effort', needsArgs: false },
+    { name: 'permission', args: '[auto|ask]', desc: 'Set tool approval mode', needsArgs: false },
+    { name: 'auto', args: '', desc: 'Auto-approve guarded tool calls', needsArgs: false },
+    { name: 'ask', args: '', desc: 'Ask before every tool call', needsArgs: false },
+    { name: 'rename', args: '<name>', desc: 'Rename current session', needsArgs: true },
+    { name: 'sticky', args: '[on|off]', desc: 'Toggle sticky question header', needsArgs: false },
+    { name: 'sessions', args: '', desc: 'Open Sessions drawer', needsArgs: false },
+    { name: 'controls', args: '', desc: 'Open Session Controls', needsArgs: false },
+    { name: 'refresh', args: '', desc: 'Refresh sessions from host', needsArgs: false },
+    { name: 'stop', args: '', desc: 'Cancel the running turn', needsArgs: false },
+    { name: 'kill', args: '', desc: 'Kill & archive current session', needsArgs: false },
+    { name: 'host', args: '', desc: 'Switch host or paste link', needsArgs: false },
+    { name: 'help', args: '', desc: 'Show commands & quick keys', needsArgs: false },
+  ];
+
   const state = {
     ws: null,
     connected: false,
@@ -1454,6 +1590,9 @@ html, body {
     scrollByTask: {},
     stickyPromptOn: loadStickyPref(),
     stickyTurnEl: null,
+    slashOpen: false,
+    slashCursor: 0,
+    slashForced: false,
     openDetails: new Set(),
   };
 
@@ -1471,6 +1610,12 @@ html, body {
   const elWorkDetail = $('workDetail');
   const elBanner = $('connBanner');
   const elInput = $('promptInput');
+  const elComposerBox = $('composerBox');
+  const elCmdHintRow = $('cmdHintRow');
+  const elCmdHintPill = $('cmdHintPill');
+  const elCmdHintDesc = $('cmdHintDesc');
+  const elSlashMenu = $('slashMenu');
+  const elBtnSlash = $('btnSlashToggle');
   const elSaveComposerNote = $('btnSaveComposerNote');
   const elSend = $('btnSend');
   const elStop = $('btnStop');
@@ -1483,6 +1628,7 @@ html, body {
   const elNew = $('newSheet');
   const elConnect = $('connectSheet');
   const elNotes = $('notesSheet');
+  const elHelp = $('helpSheet');
   const elToast = $('toast');
 
   const isStandalone = () =>
@@ -2086,10 +2232,23 @@ html, body {
       return (chip ? stash(chip) : esc(clean)) + trail;
     });
 
-    // 3. Escape remaining plain text and apply bold/italic/strikethrough.
+    // 3. Highlight known /slash commands outside code spans and URLs.
+    txt = txt.replace(/(^|[\s(])(\/(?:new|parallel|note|park|btw|model|permission|usage|skills|theme|diff|clear|compact|notify|copy|find|sessions|rename|switch|auto|ask|send|sidebar|sticky|expand|thinking|history|native|cancel|stop|kill|remote-control|remote-server|update|reload|controls|refresh|host|help|quit|exit)\b)/g,
+      (_, pre, cmd) => pre + stash(`<span class="cmd-tok">${esc(cmd)}</span>`));
+
+    // 4. Escape remaining plain text and apply bold/italic/strikethrough.
     let h = applyInlineFormatting(esc(txt));
     h = h.replace(/\u0001TOK(\d+)\u0001/g, (_, idx) => tokens[Number(idx)] || '');
     return h;
+  }
+
+  function formatUserPromptHTML(text) {
+    const raw = String(text || '');
+    const m = raw.match(/^(\/[a-zA-Z0-9_-]+)([\s\S]*)$/);
+    if (m) {
+      return `<span class="cmd-tok">${esc(m[1])}</span>${esc(m[2])}`;
+    }
+    return esc(raw);
   }
 
   function groupTurns(timeline) {
@@ -2116,7 +2275,7 @@ html, body {
       blocks.push({
         key: 'user',
         sig: JSON.stringify([turn.user.timestamp, turn.user.text]),
-        html: `<div class="msg-head"><span class="who you">You</span><span>${esc(relTime(turn.user.timestamp))}</span></div><div class="user-bubble">${esc(turn.user.text)}</div>`,
+        html: `<div class="msg-head"><span class="who you">You</span><span>${esc(relTime(turn.user.timestamp))}</span></div><div class="user-bubble">${formatUserPromptHTML(turn.user.text)}</div>`,
       });
     }
     const items = turn.items;
@@ -3059,15 +3218,127 @@ html, body {
     else if (state.task && state.task.cwd && opts.includes(state.task.cwd)) sel.value = state.task.cwd;
   }
 
+  function parseLeadingSlash(raw) {
+    const trimmed = String(raw || '').trimStart();
+    if (!trimmed.startsWith('/')) return null;
+    const m = trimmed.match(/^\/([a-zA-Z0-9_-]*)(?:\s+([\s\S]*))?$/);
+    if (!m) return null;
+    return { name: m[1].toLowerCase(), arg: (m[2] || '').trim(), hasSpace: /\s/.test(trimmed) };
+  }
+
+  function matchingSlashCommands(prefix) {
+    const p = String(prefix || '').toLowerCase();
+    if (!p) return MOBILE_COMMANDS;
+    return MOBILE_COMMANDS.filter(c => c.name.startsWith(p) || c.name.includes(p));
+  }
+
+  function updateSlashUI() {
+    const raw = elInput.value;
+    const parsed = parseLeadingSlash(raw);
+    const isCmd = !!(parsed && (parsed.name.length > 0 || raw.trimStart() === '/'));
+    if (elComposerBox) elComposerBox.classList.toggle('is-cmd', isCmd);
+
+    if (isCmd && parsed.name) {
+      const exact = MOBILE_COMMANDS.find(c => c.name === parsed.name);
+      if (exact) {
+        elCmdHintPill.textContent = '/' + exact.name + (exact.args ? ' ' + exact.args : '');
+        elCmdHintDesc.textContent = exact.desc;
+      } else {
+        elCmdHintPill.textContent = '/' + parsed.name;
+        elCmdHintDesc.textContent = 'Forward command to agent';
+      }
+      elCmdHintRow.style.display = 'flex';
+    } else {
+      elCmdHintRow.style.display = 'none';
+    }
+
+    const showDropdown = (state.slashForced && (!raw.trim() || (parsed && !parsed.hasSpace)))
+      || (parsed && !parsed.hasSpace && !raw.includes('\n'));
+    if (!showDropdown) {
+      state.slashOpen = false;
+      state.slashForced = false;
+      elSlashMenu.style.display = 'none';
+      if (elBtnSlash) elBtnSlash.classList.remove('active');
+      return;
+    }
+
+    const matches = matchingSlashCommands(parsed ? parsed.name : '');
+    if (matches.length === 0) {
+      state.slashOpen = false;
+      elSlashMenu.style.display = 'none';
+      if (elBtnSlash) elBtnSlash.classList.toggle('active', !!state.slashForced);
+      return;
+    }
+    state.slashOpen = true;
+    if (state.slashCursor >= matches.length) state.slashCursor = 0;
+    if (elBtnSlash) elBtnSlash.classList.add('active');
+    elSlashMenu.innerHTML = matches.map((c, idx) =>
+      `<button class="slash-row${idx === state.slashCursor ? ' active' : ''}" type="button" data-scmd="${esc(c.name)}">` +
+        `<span class="slash-name">/${esc(c.name)}</span>` +
+        (c.args ? `<span class="slash-args">${esc(c.args)}</span>` : '') +
+        `<span class="slash-desc">${esc(c.desc)}</span>` +
+      `</button>`
+    ).join('');
+    elSlashMenu.style.display = 'flex';
+    elSlashMenu.querySelectorAll('.slash-row').forEach(btn => {
+      btn.onclick = () => pickSlashCommand(btn.dataset.scmd || '');
+    });
+  }
+
+  function pickSlashCommand(name) {
+    const cmd = MOBILE_COMMANDS.find(c => c.name === name);
+    state.slashForced = false;
+    state.slashOpen = false;
+    elSlashMenu.style.display = 'none';
+    if (elBtnSlash) elBtnSlash.classList.remove('active');
+    if (!cmd) return;
+    if (cmd.needsArgs || (cmd.args && (cmd.name === 'note' || cmd.name === 'park' || cmd.name === 'switch' || cmd.name === 'model'))) {
+      elInput.value = '/' + cmd.name + ' ';
+      elInput.style.height = 'auto';
+      elInput.style.height = Math.min(140, elInput.scrollHeight) + 'px';
+      updateComposerState();
+      elInput.focus();
+      return;
+    }
+    elInput.value = '/' + cmd.name;
+    sendPrompt();
+  }
+
+  function openHelpSheet() {
+    closeOverlays();
+    const listEl = $('helpCmdList');
+    if (listEl && !listEl.dataset.built) {
+      listEl.dataset.built = '1';
+      listEl.innerHTML = MOBILE_COMMANDS.map(c =>
+        `<button class="help-cmd-row" type="button" data-hcmd="${esc(c.name)}">` +
+          `<span class="slash-name">/${esc(c.name)}</span>` +
+          (c.args ? `<span class="slash-args">${esc(c.args)}</span>` : '') +
+          `<span class="slash-desc">${esc(c.desc)}</span>` +
+        `</button>`
+      ).join('');
+      listEl.querySelectorAll('.help-cmd-row').forEach(btn => {
+        btn.onclick = () => {
+          closeOverlays();
+          pickSlashCommand(btn.dataset.hcmd || '');
+        };
+      });
+    }
+    elHelp.classList.add('open');
+    elBackdrop.classList.add('open');
+  }
+
   function updateComposerState() {
-    const hasText = elInput.value.trim().length > 0;
+    const trimmed = elInput.value.trim();
+    const hasText = trimmed.length > 0;
+    const isLocalCmd = /^\/(help|sessions|controls|host|new|sticky|note|park|refresh)\b/i.test(trimmed);
     const onlineTask = state.connected && state.hostOnline && !!state.task;
-    elSend.disabled = !(onlineTask && hasText);
+    elSend.disabled = !((onlineTask && hasText) || isLocalCmd);
     elSaveComposerNote.disabled = !(onlineTask && hasText);
     elSaveComposerNote.classList.toggle('ready', onlineTask && hasText);
     const isRunning = state.task && state.task.state === 'running';
     elStop.style.display = isRunning ? 'inline-flex' : 'none';
-    elInput.placeholder = isRunning ? 'Queue follow-up message…' : (state.task ? `Message ${state.task.harness}…` : 'Select a session first…');
+    elInput.placeholder = isRunning ? 'Queue follow-up or /command…' : (state.task ? `Message ${state.task.harness} or /command…` : 'Type /help or select a session…');
+    updateSlashUI();
   }
 
   function renderAll() {
@@ -3090,6 +3361,7 @@ html, body {
     elNew.classList.remove('open');
     elConnect.classList.remove('open');
     elNotes.classList.remove('open');
+    if (elHelp) elHelp.classList.remove('open');
     elBackdrop.classList.remove('open');
   }
 
@@ -3347,31 +3619,148 @@ html, body {
     elBackdrop.classList.add('open');
   }
 
+  function clearComposerInput() {
+    elInput.value = '';
+    elInput.style.height = 'auto';
+    state.slashForced = false;
+    state.slashOpen = false;
+    updateComposerState();
+  }
+
   function sendPrompt() {
     const text = elInput.value.trim();
-    if (!text || !state.task) return;
-    const slashM = text.match(/^\/(draft|note|park)(?:\s+([\s\S]*))?$/i);
+    if (!text) return;
+    const slashM = text.match(/^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/);
     if (slashM) {
       const cmd = slashM[1].toLowerCase();
       const arg = (slashM[2] || '').trim();
-      const oldDraftAction = cmd === 'draft' && /^(edit|review|load|send|clear|discard|delete|mode)$/i.test(arg);
-      if (!arg || oldDraftAction) {
-        elInput.value = '';
-        elInput.dispatchEvent(new Event('input'));
-        openNotesSheet(cmd === 'park' ? 'park' : 'note');
-      } else {
-        saveNoteText(elInput, cmd === 'park' ? 'quick_park' : 'save_note', arg);
+      switch (cmd) {
+        case 'help':
+        case '?':
+          clearComposerInput();
+          openHelpSheet();
+          return;
+        case 'sessions':
+          clearComposerInput();
+          openDrawer();
+          return;
+        case 'controls':
+          clearComposerInput();
+          openControls();
+          return;
+        case 'host':
+          clearComposerInput();
+          openConnectSheet();
+          return;
+        case 'refresh':
+          clearComposerInput();
+          sendWS({ type: 'refresh', req_id: nextReqId() });
+          showToast('Refreshing sessions…');
+          return;
+        case 'sticky': {
+          clearComposerInput();
+          const low = arg.toLowerCase();
+          if (low === 'on' || low === 'show') state.stickyPromptOn = true;
+          else if (low === 'off' || low === 'hide') state.stickyPromptOn = false;
+          else state.stickyPromptOn = !state.stickyPromptOn;
+          saveStickyPref(state.stickyPromptOn);
+          updateStickyPrompt();
+          showToast(state.stickyPromptOn ? 'Sticky question enabled' : 'Sticky question hidden');
+          return;
+        }
+        case 'new': {
+          clearComposerInput();
+          openNewSheet();
+          if (arg) {
+            const parts = arg.split(/\s+/);
+            if (/^(agy|codex|claude)$/i.test(parts[0])) {
+              state.newHarness = parts[0].toLowerCase();
+              elNew.querySelectorAll('#newHarnessSeg .seg-btn').forEach(x => x.classList.toggle('active', x.dataset.h === state.newHarness));
+              if (parts.length > 1) $('newName').value = parts.slice(1).join(' ');
+            } else {
+              $('newName').value = arg;
+            }
+          }
+          return;
+        }
+        case 'draft':
+        case 'note':
+        case 'park': {
+          const oldDraftAction = cmd === 'draft' && /^(edit|review|load|send|clear|discard|delete|mode)$/i.test(arg);
+          if (!arg || oldDraftAction) {
+            clearComposerInput();
+            openNotesSheet(cmd === 'park' ? 'park' : 'note');
+          } else {
+            saveNoteText(elInput, cmd === 'park' ? 'quick_park' : 'save_note', arg);
+          }
+          return;
+        }
+        case 'switch': {
+          clearComposerInput();
+          if (!state.task) { openDrawer(); return; }
+          if (/^(agy|codex|claude)$/i.test(arg)) {
+            sendWS({ type: 'switch_harness', req_id: nextReqId(), task_id: state.task.id, harness: arg.toLowerCase() });
+          } else {
+            openControls();
+          }
+          return;
+        }
+        case 'model': {
+          clearComposerInput();
+          if (!state.task) { openDrawer(); return; }
+          if (!arg) { openControls(); return; }
+          const parts = arg.split(/\s+/);
+          sendWS({ type: 'set_model', req_id: nextReqId(), task_id: state.task.id, model: parts[0], effort: parts.slice(1).join(' ') });
+          return;
+        }
+        case 'permission':
+        case 'auto':
+        case 'ask': {
+          clearComposerInput();
+          if (!state.task) { openDrawer(); return; }
+          const mode = (cmd === 'auto' || cmd === 'ask') ? cmd : arg.toLowerCase();
+          if (mode === 'auto' || mode === 'ask') {
+            sendWS({ type: 'set_permission', req_id: nextReqId(), task_id: state.task.id, mode });
+          } else {
+            openControls();
+          }
+          return;
+        }
+        case 'rename': {
+          clearComposerInput();
+          if (!state.task) { openDrawer(); return; }
+          if (!arg) { openControls(); return; }
+          sendWS({ type: 'rename_task', req_id: nextReqId(), task_id: state.task.id, name: arg });
+          return;
+        }
+        case 'stop':
+        case 'cancel': {
+          clearComposerInput();
+          if (!state.task) return;
+          sendWS({ type: 'cancel_turn', req_id: nextReqId(), task_id: state.task.id });
+          showToast('Cancelling turn…');
+          return;
+        }
+        case 'kill': {
+          clearComposerInput();
+          if (!state.task) return;
+          if (!confirm(`Kill and archive "${state.task.name}"?`)) return;
+          const id = state.task.id;
+          state.task = null;
+          state.selectedTaskId = '';
+          sendWS({ type: 'kill_task', req_id: nextReqId(), task_id: id });
+          openDrawer();
+          return;
+        }
       }
-      return;
     }
+    if (!state.task) return;
     if (!sendWS({ type: 'send_prompt', req_id: nextReqId(), task_id: state.task.id, text })) {
       showToast('Not connected');
       return;
     }
-    elInput.value = '';
-    elInput.style.height = 'auto';
+    clearComposerInput();
     scrollTimelineToBottom(true);
-    updateComposerState();
   }
 
     elTimeline.addEventListener('scroll', () => {
@@ -3535,11 +3924,60 @@ html, body {
     updateComposerState();
   });
   elInput.addEventListener('keydown', ev => {
+    if (state.slashOpen) {
+      const parsed = parseLeadingSlash(elInput.value);
+      const matches = matchingSlashCommands(parsed ? parsed.name : '');
+      if (ev.key === 'ArrowDown' && matches.length > 0) {
+        ev.preventDefault();
+        state.slashCursor = (state.slashCursor + 1) % matches.length;
+        updateSlashUI();
+        return;
+      }
+      if (ev.key === 'ArrowUp' && matches.length > 0) {
+        ev.preventDefault();
+        state.slashCursor = (state.slashCursor - 1 + matches.length) % matches.length;
+        updateSlashUI();
+        return;
+      }
+      if ((ev.key === 'Tab' || (ev.key === 'Enter' && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey)) && matches.length > 0) {
+        ev.preventDefault();
+        pickSlashCommand(matches[state.slashCursor]?.name || matches[0].name);
+        return;
+      }
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        state.slashForced = false;
+        state.slashOpen = false;
+        elSlashMenu.style.display = 'none';
+        if (elBtnSlash) elBtnSlash.classList.remove('active');
+        return;
+      }
+    }
     if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
       ev.preventDefault();
       sendPrompt();
     }
   });
+  if (elBtnSlash) {
+    elBtnSlash.onclick = () => {
+      if (state.slashOpen) {
+        state.slashForced = false;
+        state.slashOpen = false;
+        elSlashMenu.style.display = 'none';
+        elBtnSlash.classList.remove('active');
+        return;
+      }
+      state.slashForced = true;
+      state.slashCursor = 0;
+      if (!elInput.value.trim()) {
+        elInput.value = '/';
+      }
+      updateComposerState();
+      elInput.focus();
+    };
+  }
+  $('btnHelpSheet').onclick = openHelpSheet;
+  $('btnCloseHelp').onclick = closeOverlays;
   elSend.onclick = sendPrompt;
   elSaveComposerNote.onclick = () => {
     const text = elInput.value.trim();
