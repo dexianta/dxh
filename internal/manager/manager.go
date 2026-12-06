@@ -298,6 +298,21 @@ func (m *Manager) enqueuePersist(fn func()) {
 	m.persistMu.Unlock()
 }
 
+// saveLatestTask writes the task's current in-memory row rather than the snapshot taken when
+// the write was queued. Writes are queued after m.mu is released, so two goroutines can
+// enqueue snapshots in the opposite order to the changes they captured and the older one
+// would land last (e.g. a pump's state save undoing a rename). Reading at write time makes
+// the final write always carry the newest state. Falls back to the snapshot once the task is
+// no longer live. Only call it from the persist worker (it takes m.mu).
+func (m *Manager) saveLatestTask(snapshot core.Task) {
+	m.mu.RLock()
+	if mt, ok := m.tasks[snapshot.ID]; ok {
+		snapshot = mt.task
+	}
+	m.mu.RUnlock()
+	_ = m.store.UpdateTask(snapshot)
+}
+
 func (m *Manager) closePersist() {
 	m.persistMu.Lock()
 	if !m.persistClosed {
@@ -1113,7 +1128,7 @@ func (m *Manager) annotateDiscovered(sessions []discover.Session) {
 	m.mu.Unlock()
 
 	for _, t := range toPersist {
-		_ = m.store.UpdateTask(t)
+		m.enqueuePersist(func() { m.saveLatestTask(t) })
 	}
 }
 
@@ -1333,7 +1348,7 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 					mt.task.Effort = detectedEffort
 				}
 				tCopy := mt.task
-				go m.store.UpdateTask(tCopy)
+				m.enqueuePersist(func() { m.saveLatestTask(tCopy) })
 				changed = true
 			}
 			if harness == core.HarnessAgy && len(subs) > 0 && !subagentsEqual(mt.subagents, subs) {
@@ -1427,7 +1442,7 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 				_, _ = m.store.AppendEvent(ev)
 			}
 			if updatedTask != nil {
-				_ = m.store.UpdateTask(*updatedTask)
+				m.saveLatestTask(*updatedTask)
 			}
 		})
 	}
@@ -1677,11 +1692,9 @@ func (m *Manager) SetTaskModelEffort(taskID, model, effort string) error {
 		// The subprocess is starting with the old flags: relaunch before the next prompt.
 		mt.relaunchWhenQuiet = true
 	}
+	m.enqueuePersist(func() { m.saveLatestTask(t) })
 	m.mu.Unlock()
 
-	if err := m.store.UpdateTask(t); err != nil {
-		return err
-	}
 	if cfgAd != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -1710,11 +1723,9 @@ func (m *Manager) RenameTask(taskID, newName string) error {
 	mt.task.Name = newName
 	mt.task.CustomName = true
 	t := mt.task
+	m.enqueuePersist(func() { m.saveLatestTask(t) })
 	m.mu.Unlock()
 
-	if err := m.store.UpdateTask(t); err != nil {
-		return err
-	}
 	m.notify(taskID, "tasks")
 	return nil
 }
@@ -1857,13 +1868,15 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 	})
 	t := mt.task
 	m.writeStatusFileLocked()
+	m.enqueuePersist(func() {
+		m.saveLatestTask(t)
+		_, _ = m.store.AppendEvent(ev)
+	})
 	m.mu.Unlock()
 
 	if oldAdapter != nil {
 		_ = oldAdapter.Close()
 	}
-	_ = m.store.UpdateTask(t)
-	_, _ = m.store.AppendEvent(ev)
 	m.notify(taskID, "tasks")
 	return nil
 }
@@ -1946,13 +1959,15 @@ func (m *Manager) CompactTask(taskID, focus string) error {
 	})
 	t := mt.task
 	m.writeStatusFileLocked()
+	m.enqueuePersist(func() {
+		m.saveLatestTask(t)
+		_, _ = m.store.AppendEvent(ev)
+	})
 	m.mu.Unlock()
 
 	if oldAdapter != nil {
 		go func(a adapter.Adapter) { _ = a.Close() }(oldAdapter)
 	}
-	_ = m.store.UpdateTask(t)
-	_, _ = m.store.AppendEvent(ev)
 	m.notify(taskID, "tasks")
 	return nil
 }
@@ -2153,7 +2168,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 
 			shownAlready := qp.shown
 			m.enqueuePersist(func() {
-				_ = m.store.UpdateTask(tCopy)
+				m.saveLatestTask(tCopy)
 				if !shownAlready {
 					_, _ = m.store.AppendEvent(userEv)
 				}
@@ -2528,12 +2543,16 @@ func (m *Manager) sendPromptCore(taskID, text string, attachments []core.Attachm
 	}
 	t := mt.task
 	m.writeStatusFileLocked()
+	// Queued under m.mu so the prompt lands in history after everything the previous turn
+	// already queued, and before the reply the dispatch below will produce.
+	m.enqueuePersist(func() {
+		m.saveLatestTask(t)
+		if !shown {
+			_, _ = m.store.AppendEvent(userEv)
+		}
+	})
 	m.mu.Unlock()
 
-	_ = m.store.UpdateTask(t)
-	if !shown {
-		_, _ = m.store.AppendEvent(userEv)
-	}
 	m.notify(taskID, "event")
 
 	wirePrompt := text
@@ -3443,7 +3462,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		if taskToSave != nil {
 			tCopy := *taskToSave
 			m.enqueuePersist(func() {
-				_ = m.store.UpdateTask(tCopy)
+				m.saveLatestTask(tCopy)
 			})
 		}
 		if persistNow {
@@ -3541,7 +3560,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 	if exitTaskToSave != nil {
 		tCopy := *exitTaskToSave
 		m.enqueuePersist(func() {
-			_ = m.store.UpdateTask(tCopy)
+			m.saveLatestTask(tCopy)
 		})
 	}
 	if exitNoteEv != nil {
@@ -3602,7 +3621,7 @@ func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness,
 	}
 	m.enqueuePersist(func() {
 		if taskToSave != nil {
-			_ = m.store.UpdateTask(*taskToSave)
+			m.saveLatestTask(*taskToSave)
 		}
 		_, _ = m.store.AppendEvent(errEv)
 	})
@@ -3652,11 +3671,9 @@ func (m *Manager) SetPermissionMode(taskID string, mode core.PermissionMode) err
 			m.writeStatusFileLocked()
 		}
 	}
+	m.enqueuePersist(func() { m.saveLatestTask(t) })
 	m.mu.Unlock()
 
-	if err := m.store.UpdateTask(t); err != nil {
-		return err
-	}
 	if autoApproveAdapter != nil {
 		go func() {
 			for _, id := range autoApproveIDs {
@@ -3732,7 +3749,7 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 			m.mu.Unlock()
 
 			m.enqueuePersist(func() {
-				_ = m.store.UpdateTask(tCopy)
+				m.saveLatestTask(tCopy)
 			})
 			m.notify(taskID, "state")
 
@@ -3806,7 +3823,7 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 			m.mu.Unlock()
 
 			m.enqueuePersist(func() {
-				_ = m.store.UpdateTask(tCopy)
+				m.saveLatestTask(tCopy)
 				_, _ = m.store.AppendEvent(noteEv)
 			})
 			m.notify(taskID, "event")
@@ -3824,7 +3841,7 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 			m.mu.Unlock()
 
 			m.enqueuePersist(func() {
-				_ = m.store.UpdateTask(tCopy)
+				m.saveLatestTask(tCopy)
 			})
 			m.notify(taskID, "state")
 			return nil
@@ -3878,11 +3895,16 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 	}
 	m.writeStatusFileLocked()
 	tCopy := mt.task
+	if answerEv != nil {
+		ansCopy := *answerEv
+		m.enqueuePersist(func() {
+			m.saveLatestTask(tCopy)
+			_, _ = m.store.AppendEvent(ansCopy)
+		})
+	}
 	m.mu.Unlock()
 
 	if answerEv != nil {
-		_ = m.store.UpdateTask(tCopy)
-		_, _ = m.store.AppendEvent(*answerEv)
 		m.notify(taskID, "event")
 	} else {
 		m.notify(taskID, "state")
@@ -3971,7 +3993,7 @@ func (m *Manager) CancelTurn(taskID string) error {
 			tCopy := mt.task
 			m.mu.Unlock()
 			m.enqueuePersist(func() {
-				_ = m.store.UpdateTask(tCopy)
+				m.saveLatestTask(tCopy)
 			})
 			m.notify(taskID, "state")
 			return nil
@@ -3995,7 +4017,7 @@ func (m *Manager) CancelTurn(taskID string) error {
 			m.writeStatusFileLocked()
 			tCopy := mt.task
 			m.mu.Unlock()
-			m.enqueuePersist(func() { _ = m.store.UpdateTask(tCopy) })
+			m.enqueuePersist(func() { m.saveLatestTask(tCopy) })
 			m.notify(taskID, "state")
 			return nil
 		}
@@ -4050,7 +4072,7 @@ func (m *Manager) CancelTurn(taskID string) error {
 
 		go func(old adapter.Adapter) { _ = old.Close() }(ad)
 		m.enqueuePersist(func() {
-			_ = m.store.UpdateTask(tCopy)
+			m.saveLatestTask(tCopy)
 		})
 		m.notify(taskID, "state")
 		return nil
@@ -4500,8 +4522,6 @@ func (m *Manager) reconcileQueuesOnce() {
 	type cancelWork struct {
 		taskID string
 		oldAd  adapter.Adapter
-		task   core.Task
-		noteEv core.Event
 	}
 
 	var dispatches []dispatchWork
@@ -4579,7 +4599,12 @@ func (m *Manager) reconcileQueuesOnce() {
 				Timestamp: now,
 			}
 			m.writeStatusFileLocked()
-			cancels = append(cancels, cancelWork{taskID: taskID, oldAd: oldAd, task: mt.task, noteEv: ev})
+			tCopy := mt.task
+			m.enqueuePersist(func() {
+				m.saveLatestTask(tCopy)
+				_, _ = m.store.AppendEvent(ev)
+			})
+			cancels = append(cancels, cancelWork{taskID: taskID, oldAd: oldAd})
 			continue
 		}
 
@@ -4596,8 +4621,6 @@ func (m *Manager) reconcileQueuesOnce() {
 
 	for _, c := range cancels {
 		go func(old adapter.Adapter) { _ = old.Close() }(c.oldAd)
-		_ = m.store.UpdateTask(c.task)
-		_, _ = m.store.AppendEvent(c.noteEv)
 		m.notify(c.taskID, "state")
 	}
 	for _, d := range dispatches {
@@ -4849,7 +4872,7 @@ func (m *Manager) pollExternalOnce() {
 							}
 						}
 						if tCopy != nil {
-							_ = m.store.UpdateTask(*tCopy)
+							m.saveLatestTask(*tCopy)
 						}
 					})
 				}
@@ -5031,7 +5054,7 @@ func (m *Manager) pollExternalOnce() {
 					}
 				}
 				if tCopy != nil {
-					_ = m.store.UpdateTask(*tCopy)
+					m.saveLatestTask(*tCopy)
 				}
 			})
 		}

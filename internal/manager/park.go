@@ -338,16 +338,17 @@ func (m *Manager) LoadParkedIntoTask(taskID, parkedID string) (core.ParkedItem, 
 		Text:      notice,
 		Timestamp: now,
 	})
-	m.mu.Unlock()
-
-	_, _ = m.store.AppendEvent(core.Event{
+	noteEv := core.Event{
 		TaskID:    taskID,
 		RunID:     runID,
 		Harness:   harness,
 		Type:      core.EventSystemNote,
 		Text:      notice,
 		Timestamp: now,
-	})
+	}
+	m.enqueuePersist(func() { _, _ = m.store.AppendEvent(noteEv) })
+	m.mu.Unlock()
+
 	m.notify(taskID, "task")
 	return item, nil
 }
@@ -579,6 +580,14 @@ func (m *Manager) CreateTaskFromParked(parkedID, name string, harness core.Harne
 	}
 	notice += " — send your direction to continue."
 
+	noteEv := core.Event{
+		TaskID:    task.ID,
+		RunID:     task.ActiveRunID,
+		Harness:   harness,
+		Type:      core.EventSystemNote,
+		Text:      notice,
+		Timestamp: now,
+	}
 	m.mu.Lock()
 	if mt, exists := m.tasks[task.ID]; exists {
 		mt.pendingHandoff = handoff
@@ -589,16 +598,9 @@ func (m *Manager) CreateTaskFromParked(parkedID, name string, harness core.Harne
 			Timestamp: now,
 		})
 	}
+	m.enqueuePersist(func() { _, _ = m.store.AppendEvent(noteEv) })
 	m.mu.Unlock()
 
-	_, _ = m.store.AppendEvent(core.Event{
-		TaskID:    task.ID,
-		RunID:     task.ActiveRunID,
-		Harness:   harness,
-		Type:      core.EventSystemNote,
-		Text:      notice,
-		Timestamp: now,
-	})
 	m.notify(task.ID, "task")
 	return task, nil
 }
