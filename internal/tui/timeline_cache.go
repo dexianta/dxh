@@ -55,13 +55,23 @@ type timelinePrefixKey struct {
 	minuteBucket int64
 }
 
+type timelineTurnSpan struct {
+	turnNum    int
+	headerLine int
+	promptEnd  int
+	endLine    int
+	prompt     string
+}
+
 type timelineRenderCache struct {
 	valid            bool
 	key              timelineCacheKey
 	lines            []string
+	spans            []timelineTurnSpan
 	prefixValid      bool
 	prefixKey        timelinePrefixKey
 	prefixLines      []string
+	prefixSpans      []timelineTurnSpan
 	prefixInTurn     bool
 	prefixTurnClosed bool
 	prefixTurnNum    int
@@ -209,13 +219,14 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 		return m.tlCache.lines
 	}
 
-	lines := renderTimelineAtWithPrefixCache(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached, &m.tlCache)
+	lines, spans := renderTimelineWithSpans(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached, &m.tlCache)
 	if findActive {
 		lines = markFindMatches(lines, findQuery, findIdx)
 	}
 	m.tlCache.valid = true
 	m.tlCache.key = key
 	m.tlCache.lines = lines
+	m.tlCache.spans = spans
 	return lines
 }
 

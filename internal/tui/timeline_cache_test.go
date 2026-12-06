@@ -180,6 +180,92 @@ func TestTimelineWideGutterMarginalia(t *testing.T) {
 	t.Logf("\n=== WIDE GUTTER PREVIEW (180 cols) ===\n%s\n", widePlain)
 }
 
+func TestChatStickyQuestionHeader(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	now := time.Date(2026, 12, 6, 13, 10, 0, 0, time.Local)
+	var longAnswer strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&longAnswer, "Paragraph line %d explaining the architecture in detail.\n\n", i)
+	}
+	task := core.Task{
+		ID:            "t-sticky",
+		Name:          "sticky-q",
+		Cwd:           t.TempDir(),
+		ActiveHarness: core.HarnessAgy,
+		State:         core.StateIdle,
+		CreatedAt:     now.Add(-5 * time.Minute),
+		UpdatedAt:     now,
+	}
+	if err := st.CreateTask(task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := st.AppendEvent(core.Event{TaskID: task.ID, Harness: core.HarnessAgy, Type: core.EventUserMessage, Text: "Explain how the sticky question header works", Timestamp: now.Add(-2 * time.Minute)}); err != nil {
+		t.Fatalf("AppendEvent user: %v", err)
+	}
+	if _, err := st.AppendEvent(core.Event{TaskID: task.ID, Harness: core.HarnessAgy, Type: core.EventTextDelta, Text: longAnswer.String(), Timestamp: now.Add(-1 * time.Minute)}); err != nil {
+		t.Fatalf("AppendEvent assistant: %v", err)
+	}
+
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	m := NewModel(mgr)
+	m.mode = modeChat
+	m.activeTaskID = task.ID
+	m.width = 160
+	m.height = 24
+
+	// 1. At bottom of a very long answer (prompt scrolled off top), sticky header pins at y=2.
+	view := stripANSI(m.View())
+	viewLines := strings.Split(view, "\n")
+	if m.stickyPromptY != 2 {
+		t.Fatalf("expected stickyPromptY=2 when scrolled past prompt, got %d", m.stickyPromptY)
+	}
+	if !strings.Contains(viewLines[2], "Explain how the sticky question header works") || !strings.Contains(viewLines[2], "[✕]") {
+		t.Fatalf("expected sticky prompt + [✕] on row 2, got: %q", viewLines[2])
+	}
+
+	// 2. Clicking the prompt text jumps back up to the full prompt so sticky header hides.
+	m.Update(tea.MouseMsg{X: m.stickyPromptStartX + 4, Y: m.stickyPromptY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	_ = m.View()
+	if m.stickyPromptY != -1 {
+		t.Fatalf("expected sticky header to hide after jumping back to prompt, got stickyPromptY=%d", m.stickyPromptY)
+	}
+
+	// 3. Scroll back to bottom, then click [✕] to omit sticky header.
+	m.scrollFromBottom = 0
+	_ = m.View()
+	if m.stickyPromptY != 2 {
+		t.Fatalf("expected sticky header visible again at bottom, got %d", m.stickyPromptY)
+	}
+	m.Update(tea.MouseMsg{X: m.stickyPromptHideX + 1, Y: m.stickyPromptY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if !m.hideStickyPrompt {
+		t.Fatalf("expected hideStickyPrompt=true after clicking [✕]")
+	}
+	_ = m.View()
+	if m.stickyPromptY != -1 {
+		t.Fatalf("expected sticky header omitted after [✕], got stickyPromptY=%d", m.stickyPromptY)
+	}
+
+	// 4. /sticky re-enables it cleanly.
+	snap, _ := mgr.Snapshot(task.ID)
+	m.executeSlashCommand(snap, "sticky", "")
+	if m.hideStickyPrompt {
+		t.Fatalf("expected /sticky to re-enable sticky prompt")
+	}
+	_ = m.View()
+	if m.stickyPromptY != 2 {
+		t.Fatalf("expected sticky header back at y=2 after /sticky, got %d", m.stickyPromptY)
+	}
+}
+
 func TestSGRMouseFragmentFilter(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {

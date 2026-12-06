@@ -193,6 +193,15 @@ type Model struct {
 	tipEndY           int                // bottom Y row (inclusive); < tipTopY when hidden
 	chatComposerTopY  int                // Y row of composerTopRule from latest renderChatMainPane
 	chatProseEndY     int                // bottom Y row of visibleProse from latest renderChatMainPane
+	hideStickyPrompt     bool // user omitted sticky question header via [✕] or /sticky off
+	stickyPromptY        int  // screen Y row of sticky question header (-1 when hidden)
+	stickyPromptStartX   int
+	stickyPromptEndX     int
+	stickyPromptHideX    int
+	stickyPromptHideEndX int
+	stickyPromptTargetLn int
+	stickyPromptTotalLn  int
+	stickyPromptViewH    int
 	historyLoading   bool
 	showThinking     bool
 	expandTools      bool
@@ -463,6 +472,7 @@ func NewModel(mgr *manager.Manager) *Model {
 		tipIdx:         pickRandomTipIdx(-1),
 		tipEndX:        -1,
 		tipEndY:        -1,
+		stickyPromptY:  -1,
 	}
 	if snaps := mgr.SortedSnapshots(); len(snaps) > 0 {
 		m.activeTaskID = snaps[0].Task.ID
@@ -1005,6 +1015,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							}
 						}
 					}
+				}
+			}
+			// Direct single-click on the sticky question header jumps to the prompt or hides it via [✕].
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.stickyPromptY >= 0 && msg.Y == m.stickyPromptY {
+				if msg.X >= m.stickyPromptHideX && msg.X <= m.stickyPromptHideEndX {
+					m.hideStickyPrompt = true
+					m.stickyPromptY = -1
+					m.setToast("Sticky question hidden — run /sticky to re-enable")
+					return m, nil
+				}
+				if msg.X >= m.stickyPromptStartX && msg.X <= m.stickyPromptEndX {
+					m.scrollFromBottom = max(0, m.stickyPromptTotalLn-m.stickyPromptViewH-m.stickyPromptTargetLn)
+					return m, nil
 				}
 			}
 			// Direct single-click on the scroll-up divider jumps back to the live bottom.
@@ -3593,6 +3616,24 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		m.showSidebar = !m.showSidebar
 		return m, nil
 
+	case "sticky":
+		arg := strings.ToLower(strings.TrimSpace(args))
+		switch arg {
+		case "on", "show":
+			m.hideStickyPrompt = false
+		case "off", "hide":
+			m.hideStickyPrompt = true
+		default:
+			m.hideStickyPrompt = !m.hideStickyPrompt
+		}
+		if m.hideStickyPrompt {
+			m.stickyPromptY = -1
+			m.setToast("Sticky question header OFF (/sticky to re-enable)")
+		} else {
+			m.setToast("Sticky question header ON")
+		}
+		return m, nil
+
 	case "thinking":
 		m.showThinking = !m.showThinking
 		return m, nil
@@ -4377,6 +4418,9 @@ func (m *Model) updateMouseHover(x, y int) {
 			} else if m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX && x >= m.tipX && x <= m.tipEndX && y >= m.tipTopY && y <= m.tipEndY {
 				wantPointer = true
 			} else if m.mode == modeChat {
+				if !wantPointer && m.stickyPromptY >= 0 && y == m.stickyPromptY && x >= m.stickyPromptStartX && x <= m.stickyPromptHideEndX {
+					wantPointer = true
+				}
 				if !wantPointer && m.dockEndY >= m.dockTopY && y >= m.dockTopY && y <= m.dockEndY {
 					wantPointer = true
 				}
@@ -5832,6 +5876,30 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	if m.scrollFromBottom == 0 {
 		m.scrollUnreadLines = 0
 		m.scrollHasNewContent = false
+	}
+	m.stickyPromptY = -1
+	if !m.hideStickyPrompt && totalLines > viewportHeight && viewportHeight >= 6 && len(m.tlCache.spans) > 0 {
+		topIdx := (totalLines - m.scrollFromBottom) - viewportHeight
+		if sp, ok := findStickyTurnSpan(m.tlCache.spans, topIdx); ok {
+			maxRight := 0
+			if m.sidebarActive() {
+				maxRight = max(0, paneWidth-m.floatingBoxWidth()-2)
+			}
+			if stickyLn, sX, eX, hX, hEndX := renderStickyPromptLine(sp, paneWidth, maxRight); stickyLn != "" {
+				pinned := make([]string, len(visibleProse))
+				copy(pinned, visibleProse)
+				pinned[0] = stickyLn
+				visibleProse = pinned
+				m.stickyPromptY = 2
+				m.stickyPromptStartX = sX
+				m.stickyPromptEndX = eX
+				m.stickyPromptHideX = hX
+				m.stickyPromptHideEndX = hEndX
+				m.stickyPromptTargetLn = sp.headerLine
+				m.stickyPromptTotalLn = totalLines
+				m.stickyPromptViewH = viewportHeight
+			}
+		}
 	}
 	composerTopRule := m.renderBottomDivider(paneWidth)
 	composerBottomRule := styleDivider.Render(strings.Repeat("─", paneWidth))

@@ -38,6 +38,7 @@ var slashCommands = []slashCommand{
 	{Name: "ask", Desc: "Require confirmation before every tool call"},
 	{Name: "send", Args: "<session> <message>", Desc: "Send a message to another session", NeedsArgs: true},
 	{Name: "sidebar", Desc: "Toggle the live sessions Side Panel"},
+	{Name: "sticky", Args: "[on|off]", Desc: "Toggle sticky question header while scrolling long answers"},
 	{Name: "expand", Desc: "Toggle grouped vs. expanded raw tool calls"},
 	{Name: "thinking", Desc: "Toggle compact vs. full thinking prose"},
 	{Name: "history", Desc: "Reload conversation history from native store"},

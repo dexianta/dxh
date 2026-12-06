@@ -399,6 +399,11 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 }
 
 func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD func(body string, width int, cacheable bool) []string, cache *timelineRenderCache) []string {
+	lines, _ := renderTimelineWithSpans(snap, width, showFullThinking, expandTools, spinnerChar, now, renderMD, cache)
+	return lines
+}
+
+func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD func(body string, width int, cacheable bool) []string, cache *timelineRenderCache) ([]string, []timelineTurnSpan) {
 	if width < 20 {
 		width = 20
 	}
@@ -419,6 +424,7 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 	items := snap.Timeline
 	turnStreaming := snap.Task.State == core.StateRunning
 	var lines []string
+	var spans []timelineTurnSpan
 
 	if !turnStreaming && len(items) == 0 && len(snap.Steps) == 0 {
 		lines = append(lines, "")
@@ -428,7 +434,7 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 		for _, ln := range wrapPlain("Ready for your prompt. Type / for commands, @session to relay, → for sessions, or ← for catalog.", proseWidth) {
 			lines = append(lines, gutterBlank+"  "+styleMuted.Render(ln))
 		}
-		return lines
+		return lines, nil
 	}
 
 	isWorking := turnStreaming || len(snap.BgTasks) > 0 || countRunningSubagents(snap.Subagents) > 0
@@ -522,6 +528,10 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 		if cache.prefixValid && cache.prefixKey == prefixKey {
 			lines = make([]string, len(cache.prefixLines), len(cache.prefixLines)+32)
 			copy(lines, cache.prefixLines)
+			if len(cache.prefixSpans) > 0 {
+				spans = make([]timelineTurnSpan, len(cache.prefixSpans), len(cache.prefixSpans)+2)
+				copy(spans, cache.prefixSpans)
+			}
 			inTurn = cache.prefixInTurn
 			turnClosed = cache.prefixTurnClosed
 			curTurnCloseMeta = cache.prefixCloseMeta
@@ -535,9 +545,15 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 			// Snapshot the completed prefix right before entering the final turn.
 			snapPrefix := make([]string, len(lines))
 			copy(snapPrefix, lines)
+			var snapSpans []timelineTurnSpan
+			if len(spans) > 0 {
+				snapSpans = make([]timelineTurnSpan, len(spans))
+				copy(snapSpans, spans)
+			}
 			cache.prefixValid = true
 			cache.prefixKey = prefixKey
 			cache.prefixLines = snapPrefix
+			cache.prefixSpans = snapSpans
 			cache.prefixInTurn = inTurn
 			cache.prefixTurnClosed = turnClosed
 			cache.prefixCloseMeta = curTurnCloseMeta
@@ -554,16 +570,24 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 			if inTurn && !turnClosed {
 				lines = append(lines, formatGutterSlot(curTurnCloseMeta, styleDim, gutterW)+cornerBot)
 			}
+			if len(spans) > 0 {
+				spans[len(spans)-1].endLine = len(lines)
+			}
 			lines = append(lines, "")
 			inTurn = true
 			turnClosed = false
 			setTurnRail(isChecklistActive && idx == lastUserIdx)
 			meta := turnMeta[idx]
+			turnNum := meta.num
+			if turnNum == 0 {
+				turnNum = len(spans) + 1
+			}
 			curTurnCloseMeta = meta.closeTag
 			pendingRailMeta = nil
 			if gutterW > 0 && len(meta.railTags) > 0 {
 				pendingRailMeta = append(pendingRailMeta, meta.railTags...)
 			}
+			headerLineIdx := len(lines)
 			var userHeader string
 			if gutterW > 0 {
 				userHeader = formatGutterSlot(meta.openTag, styleDim, gutterW) + cornerTop + " " + styleUserLabel.Render("You")
@@ -584,6 +608,12 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 					lines = append(lines, gutterBlank+railBlank+" "+styleUserPromptBg.Render(cell))
 				}
 			}
+			spans = append(spans, timelineTurnSpan{
+				turnNum:    turnNum,
+				headerLine: headerLineIdx,
+				promptEnd:  len(lines),
+				prompt:     userText,
+			})
 
 		case "assistant":
 			body := trimAssistantText(item.Text)
@@ -703,11 +733,81 @@ func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showF
 	if inTurn && !turnClosed && !isChecklistActive {
 		lines = append(lines, formatGutterSlot(curTurnCloseMeta, styleDim, gutterW)+" "+turnRailStyle.Render("╰─"))
 	}
+	if len(spans) > 0 {
+		spans[len(spans)-1].endLine = len(lines)
+	}
 
 	if !turnStreaming {
 		lines = append(lines, "")
 	}
-	return lines
+	return lines, spans
+}
+
+// findStickyTurnSpan returns the turn whose user prompt has scrolled past topIdx
+// while at least 4 rows of its answer remain visible below topIdx.
+func findStickyTurnSpan(spans []timelineTurnSpan, topIdx int) (timelineTurnSpan, bool) {
+	if topIdx <= 0 || len(spans) == 0 {
+		return timelineTurnSpan{}, false
+	}
+	for i := len(spans) - 1; i >= 0; i-- {
+		sp := spans[i]
+		if sp.promptEnd <= topIdx && sp.endLine > topIdx+3 {
+			return sp, true
+		}
+		if sp.headerLine < topIdx && sp.promptEnd > topIdx {
+			return timelineTurnSpan{}, false
+		}
+	}
+	return timelineTurnSpan{}, false
+}
+
+// renderStickyPromptLine renders the pinned single-line question header aligned with the
+// timeline prose column, returning the rendered row plus clickable X spans for jump & dismiss.
+func renderStickyPromptLine(sp timelineTurnSpan, paneWidth, maxRightCol int) (line string, startX, endX, hideStartX, hideEndX int) {
+	gutterW := timelineLeftGutter(paneWidth)
+	proseWidth := paneWidth - gutterW - 6
+	if proseWidth > 94 {
+		proseWidth = 94
+	}
+	if maxRightCol > 0 {
+		if lim := maxRightCol - gutterW - 6; lim < proseWidth {
+			proseWidth = lim
+		}
+	}
+	if proseWidth < 16 {
+		return "", 0, -1, 0, -1
+	}
+
+	var gutterStr string
+	if gutterW > 0 {
+		gutterStr = formatGutterSlot(fmt.Sprintf("#%d", sp.turnNum), styleUserLabel, gutterW)
+	}
+	rail := " " + styleUserBar.Render("│") + " "
+	badge := styleUserLabel.Render("You")
+	hideBtn := styleDim.Render("[✕]")
+	oneLine := strings.Join(strings.Fields(sp.prompt), " ")
+
+	// Cell inner budget: " " + "You" + "  " + prompt + "  " + "[✕]" + " " == proseWidth + 2
+	innerW := proseWidth
+	fixedW := lipgloss.Width(badge) + 2 + 2 + lipgloss.Width(hideBtn)
+	availPrompt := innerW - fixedW
+	if availPrompt < 6 {
+		return "", 0, -1, 0, -1
+	}
+	snip := truncateDisplay(oneLine, availPrompt)
+	fill := availPrompt - lipgloss.Width(snip)
+	if fill < 0 {
+		fill = 0
+	}
+
+	cellContent := " " + badge + "  " + styleText.Render(snip) + strings.Repeat(" ", fill) + "  " + hideBtn + " "
+	line = gutterStr + rail + styleUserPromptBg.Render(cellContent)
+
+	startX = gutterW + 3
+	hideEndX = startX + innerW + 1
+	hideStartX = hideEndX - 3
+	endX = hideStartX - 1
+	return line, startX, endX, hideStartX, hideEndX
 }
 
 // trimAssistantText drops leading and trailing blank lines (e.g. "\n\n" emitted by
