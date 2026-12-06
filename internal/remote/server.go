@@ -316,16 +316,17 @@ func (s *Server) pageCSP(r *http.Request) string {
 		// Older Safari doesn't treat ws(s): as covered by 'self'.
 		connect += " wss://" + host + " ws://" + host
 	}
-	scripts := "'none'"
+	scripts := "'self'"
 	if len(inlineScriptHashes) > 0 {
-		scripts = strings.Join(inlineScriptHashes, " ")
+		scripts = "'self' " + strings.Join(inlineScriptHashes, " ")
 	}
 	return strings.Join([]string{
 		"default-src 'none'",
 		"script-src " + scripts,
 		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
 		"font-src https://fonts.gstatic.com",
-		"img-src 'self' data:",
+		"img-src 'self' data: blob:",
+		"media-src 'self' blob: mediastream:",
 		"connect-src " + connect,
 		"manifest-src 'self'",
 		"worker-src 'self'",
