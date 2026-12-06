@@ -336,6 +336,13 @@ func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartO
 	return nil
 }
 
+// HasActiveTurn reports whether a turn is in flight (e.g. one adopted on Resume).
+func (c *CodexAdapter) HasActiveTurn() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.activeTurnID != ""
+}
+
 func (c *CodexAdapter) Prompt(ctx context.Context, text string) error {
 	return c.PromptMultimodal(ctx, text, nil)
 }

@@ -222,3 +222,19 @@ func (m *Manager) clearInterruptedLocked(taskID string) {
 		m.saveInterruptedWorkLocked()
 	}
 }
+
+// clearInterruptedTurnLocked drops the "turn was stopped" part of a task's record once the
+// harness turns out to still be running that turn; background work stays listed.
+func (m *Manager) clearInterruptedTurnLocked(taskID string) {
+	w, ok := m.interrupted[taskID]
+	if !ok || !w.Turn {
+		return
+	}
+	w.Turn = false
+	if w.empty() {
+		delete(m.interrupted, taskID)
+	} else {
+		m.interrupted[taskID] = w
+	}
+	m.saveInterruptedWorkLocked()
+}

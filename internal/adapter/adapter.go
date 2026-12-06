@@ -149,6 +149,13 @@ func NativeResumeCommand(h core.Harness, sessionID, cwd string) (*exec.Cmd, erro
 	return cmd, nil
 }
 
+// LiveTurnReporter is implemented by adapters that can re-attach to a turn the harness kept
+// running across a dxh restart (Codex's shared app-server). HasActiveTurn reports whether
+// Resume adopted such a turn.
+type LiveTurnReporter interface {
+	HasActiveTurn() bool
+}
+
 // ErrSessionNotFound reports that the native session/thread to resume no longer exists
 // (deleted, archived, or from another machine), so the caller should start a fresh one.
 var ErrSessionNotFound = errors.New("native session not found")

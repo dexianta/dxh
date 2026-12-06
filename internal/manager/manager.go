@@ -2794,6 +2794,13 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 			}
 			if rErr := ad.Resume(ctx, nativeID, opts); rErr == nil {
 				resumed = true
+				if lt, ok := ad.(adapter.LiveTurnReporter); ok && lt.HasActiveTurn() {
+					// The harness kept the turn running across the restart (Codex's shared
+					// app-server) and we re-attached to it: it was never stopped.
+					m.mu.Lock()
+					m.clearInterruptedTurnLocked(taskID)
+					m.mu.Unlock()
+				}
 				break
 			} else {
 				lastResumeErr = rErr
