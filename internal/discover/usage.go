@@ -1,7 +1,6 @@
 package discover
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -519,11 +518,17 @@ func scanClaudeLocalUsage(now time.Time) (b5h, b7d core.LocalUsageBucket) {
 	if err != nil {
 		return
 	}
-	root := filepath.Join(home, ".claude", "projects")
-	cutoff7d := now.Add(-7 * 24 * time.Hour)
-	cutoff5h := now.Add(-5 * time.Hour)
+	return scanClaudeLocalUsageIn(filepath.Join(home, ".claude", "projects"), now)
+}
 
-	var files []string
+var (
+	usageNeedle     = []byte(`"usage"`)
+	costStateNeedle = []byte(`"cost-state"`)
+)
+
+func scanClaudeLocalUsageIn(root string, now time.Time) (b5h, b7d core.LocalUsageBucket) {
+	cutoff7d := now.Add(-7 * 24 * time.Hour)
+	files := make(map[string]os.FileInfo)
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
 			return nil
@@ -532,83 +537,43 @@ func scanClaudeLocalUsage(now time.Time) (b5h, b7d core.LocalUsageBucket) {
 		if err != nil || info.ModTime().Before(cutoff7d) {
 			return nil
 		}
-		files = append(files, path)
+		files[path] = info
 		return nil
 	})
+	return claudeUsageCache.collect(files, now, parseClaudeUsageLine, true)
+}
 
-	usageNeedle := []byte(`"usage"`)
-	costNeedle := []byte(`"cost-state"`)
-
-	for _, fp := range files {
-		f, err := os.Open(fp)
-		if err != nil {
-			continue
-		}
-		br := bufio.NewReaderSize(f, 128*1024)
-		saw7d := false
-		saw5h := false
-		var maxSessionCost float64
-		for {
-			line, readErr := br.ReadBytes('\n')
-			if len(line) > 0 {
-				hasUsage := bytes.Contains(line, usageNeedle)
-				hasCost := bytes.Contains(line, costNeedle)
-				if hasUsage || hasCost {
-					var rec struct {
-						Type         string  `json:"type"`
-						Timestamp    string  `json:"timestamp"`
-						TotalCostUSD float64 `json:"totalCostUSD"`
-						Message      *struct {
-							Usage *struct {
-								InputTokens         int64 `json:"input_tokens"`
-								OutputTokens        int64 `json:"output_tokens"`
-								CacheReadTokens     int64 `json:"cache_read_input_tokens"`
-								CacheCreationTokens int64 `json:"cache_creation_input_tokens"`
-							} `json:"usage"`
-						} `json:"message"`
-					}
-					if json.Unmarshal(line, &rec) == nil {
-						if rec.Type == "cost-state" && rec.TotalCostUSD > maxSessionCost {
-							maxSessionCost = rec.TotalCostUSD
-						}
-						if rec.Type == "assistant" && rec.Message != nil && rec.Message.Usage != nil {
-							ts, err := time.Parse(time.RFC3339Nano, rec.Timestamp)
-							if err != nil {
-								ts = now
-							}
-							if !ts.Before(cutoff7d) {
-								u := rec.Message.Usage
-								b7d.InputTokens += u.InputTokens
-								b7d.OutputTokens += u.OutputTokens
-								b7d.CacheTokens += u.CacheReadTokens + u.CacheCreationTokens
-								b7d.Messages++
-								saw7d = true
-								if !ts.Before(cutoff5h) {
-									b5h.InputTokens += u.InputTokens
-									b5h.OutputTokens += u.OutputTokens
-									b5h.CacheTokens += u.CacheReadTokens + u.CacheCreationTokens
-									b5h.Messages++
-									saw5h = true
-								}
-							}
-						}
-					}
-				}
-			}
-			if readErr != nil {
-				break
-			}
-		}
-		_ = f.Close()
-		if saw7d {
-			b7d.Sessions++
-			b7d.CostUSD += maxSessionCost
-		}
-		if saw5h {
-			b5h.Sessions++
-		}
+func parseClaudeUsageLine(line []byte, f *usageFile, _, now time.Time) {
+	if !bytes.Contains(line, usageNeedle) && !bytes.Contains(line, costStateNeedle) {
+		return
 	}
-	return b5h, b7d
+	var rec struct {
+		Type         string  `json:"type"`
+		Timestamp    string  `json:"timestamp"`
+		TotalCostUSD float64 `json:"totalCostUSD"`
+		Message      *struct {
+			Usage *struct {
+				InputTokens         int64 `json:"input_tokens"`
+				OutputTokens        int64 `json:"output_tokens"`
+				CacheReadTokens     int64 `json:"cache_read_input_tokens"`
+				CacheCreationTokens int64 `json:"cache_creation_input_tokens"`
+			} `json:"usage"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &rec) != nil {
+		return
+	}
+	if rec.Type == "cost-state" && rec.TotalCostUSD > f.maxCost {
+		f.maxCost = rec.TotalCostUSD
+	}
+	if rec.Type == "assistant" && rec.Message != nil && rec.Message.Usage != nil {
+		ts, err := time.Parse(time.RFC3339Nano, rec.Timestamp)
+		if err != nil {
+			ts = now
+		}
+		u := rec.Message.Usage
+		f.recs = append(f.recs, usageRec{ts: ts.UnixNano(), in: u.InputTokens, out: u.OutputTokens, cacheToks: u.CacheReadTokens + u.CacheCreationTokens})
+	}
 }
 
 // --- Agy usage ---
@@ -636,16 +601,21 @@ func scanAgyLocalUsage(now time.Time) (b5h, b7d core.LocalUsageBucket) {
 	if err != nil {
 		return
 	}
-	brainRoot := filepath.Join(home, ".gemini", "antigravity-cli", "brain")
+	return scanAgyLocalUsageIn(filepath.Join(home, ".gemini", "antigravity-cli", "brain"), now)
+}
+
+var (
+	agyInTokensNeedle  = []byte(`"input_tokens"`)
+	agyOutTokensNeedle = []byte(`"output_tokens"`)
+)
+
+func scanAgyLocalUsageIn(brainRoot string, now time.Time) (b5h, b7d core.LocalUsageBucket) {
 	entries, err := os.ReadDir(brainRoot)
 	if err != nil {
 		return
 	}
 	cutoff7d := now.Add(-7 * 24 * time.Hour)
-	cutoff5h := now.Add(-5 * time.Hour)
-	inNeedle := []byte(`"input_tokens"`)
-	outNeedle := []byte(`"output_tokens"`)
-
+	files := make(map[string]os.FileInfo)
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -655,56 +625,29 @@ func scanAgyLocalUsage(now time.Time) (b5h, b7d core.LocalUsageBucket) {
 		if err != nil || info.ModTime().Before(cutoff7d) {
 			continue
 		}
-		f, err := os.Open(tp)
-		if err != nil {
-			continue
-		}
-		br := bufio.NewReaderSize(f, 64*1024)
-		saw7d := false
-		saw5h := false
-		for {
-			line, readErr := br.ReadBytes('\n')
-			if len(line) > 0 && (bytes.Contains(line, inNeedle) || bytes.Contains(line, outNeedle)) {
-				var rec struct {
-					CreatedAt       string `json:"created_at"`
-					InputTokens     int64  `json:"input_tokens"`
-					OutputTokens    int64  `json:"output_tokens"`
-					CacheReadTokens int64  `json:"cache_read_tokens"`
-				}
-				if json.Unmarshal(line, &rec) == nil && (rec.InputTokens > 0 || rec.OutputTokens > 0 || rec.CacheReadTokens > 0) {
-					ts, err := time.Parse(time.RFC3339Nano, rec.CreatedAt)
-					if err != nil {
-						ts = info.ModTime()
-					}
-					if !ts.Before(cutoff7d) {
-						b7d.InputTokens += rec.InputTokens
-						b7d.OutputTokens += rec.OutputTokens
-						b7d.CacheTokens += rec.CacheReadTokens
-						b7d.Messages++
-						saw7d = true
-						if !ts.Before(cutoff5h) {
-							b5h.InputTokens += rec.InputTokens
-							b5h.OutputTokens += rec.OutputTokens
-							b5h.CacheTokens += rec.CacheReadTokens
-							b5h.Messages++
-							saw5h = true
-						}
-					}
-				}
-			}
-			if readErr != nil {
-				break
-			}
-		}
-		_ = f.Close()
-		if saw7d {
-			b7d.Sessions++
-		}
-		if saw5h {
-			b5h.Sessions++
-		}
+		files[tp] = info
 	}
-	return b5h, b7d
+	return agyUsageCache.collect(files, now, parseAgyUsageLine, false)
+}
+
+func parseAgyUsageLine(line []byte, f *usageFile, fileMod, _ time.Time) {
+	if !bytes.Contains(line, agyInTokensNeedle) && !bytes.Contains(line, agyOutTokensNeedle) {
+		return
+	}
+	var rec struct {
+		CreatedAt       string `json:"created_at"`
+		InputTokens     int64  `json:"input_tokens"`
+		OutputTokens    int64  `json:"output_tokens"`
+		CacheReadTokens int64  `json:"cache_read_tokens"`
+	}
+	if json.Unmarshal(line, &rec) != nil || (rec.InputTokens <= 0 && rec.OutputTokens <= 0 && rec.CacheReadTokens <= 0) {
+		return
+	}
+	ts, err := time.Parse(time.RFC3339Nano, rec.CreatedAt)
+	if err != nil {
+		ts = fileMod
+	}
+	f.recs = append(f.recs, usageRec{ts: ts.UnixNano(), in: rec.InputTokens, out: rec.OutputTokens, cacheToks: rec.CacheReadTokens})
 }
 
 func readFileTail(path string, size, maxBytes int64) []byte {
