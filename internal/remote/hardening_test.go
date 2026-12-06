@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -353,5 +354,118 @@ func TestHostNeverSendsOversizedFrames(t *testing.T) {
 	_ = waitForClientType(t, phone, "pong", nil)
 	if st := agent.Status(); !st.Connected || st.LastError != "" {
 		t.Fatalf("host link should be healthy, got %+v", st)
+	}
+}
+
+func newTestManager(t *testing.T) *manager.Manager {
+	t.Helper()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	t.Cleanup(func() { mgr.Close() })
+	return mgr
+}
+
+func withReachable(t *testing.T, ip string, kind reachKind) {
+	t.Helper()
+	orig := reachableAddrFn
+	reachableAddrFn = func() (string, reachKind) { return ip, kind }
+	t.Cleanup(func() { reachableAddrFn = orig })
+}
+
+func waitConnected(t *testing.T, a *Agent) AgentStatus {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st := a.Status()
+		if st.Connected && st.ShareURL != "" {
+			return st
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("agent never connected: %+v", st)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestLocalModeNeverBindsAllInterfaces(t *testing.T) {
+	withReachable(t, "127.0.0.1", reachLoopback)
+	a, err := StartAgent(newTestManager(t), AgentConfig{})
+	if err != nil {
+		t.Fatalf("start local agent: %v", err)
+	}
+	defer a.Stop()
+	st := waitConnected(t, a)
+
+	if len(a.localAddrs) == 0 {
+		t.Fatalf("no local listeners recorded")
+	}
+	for _, addr := range a.localAddrs {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() || !ip.IsLoopback() {
+			t.Fatalf("local mode must bind only loopback + the detected address, got listener %s", addr)
+		}
+	}
+	if st.Warning != "" {
+		t.Fatalf("loopback-only local mode should not warn, got %q", st.Warning)
+	}
+	if a.localHTTP.ReadHeaderTimeout <= 0 {
+		t.Fatalf("local-mode http.Server has no ReadHeaderTimeout")
+	}
+}
+
+func TestLocalModeWarnsOnPlainLAN(t *testing.T) {
+	for _, tc := range []struct {
+		kind     reachKind
+		wantWarn bool
+	}{{reachLAN, true}, {reachTailscale, false}} {
+		// The address is loopback so the test never exposes a port; only the kind matters.
+		withReachable(t, "127.0.0.1", tc.kind)
+		a, err := StartAgent(newTestManager(t), AgentConfig{})
+		if err != nil {
+			t.Fatalf("start local agent: %v", err)
+		}
+		st := waitConnected(t, a)
+		a.Stop()
+		if got := st.Warning != ""; got != tc.wantWarn {
+			t.Fatalf("kind %v: warning=%q, want warning=%v", tc.kind, st.Warning, tc.wantWarn)
+		}
+		if tc.wantWarn && (!strings.Contains(st.Warning, "Tailscale") || !strings.Contains(st.Warning, "plain HTTP")) {
+			t.Fatalf("warning should explain the risk and recommend Tailscale/TLS, got %q", st.Warning)
+		}
+	}
+}
+
+func TestLocalModeReusesSavedPort(t *testing.T) {
+	withReachable(t, "127.0.0.1", reachLoopback)
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	probe.Close()
+
+	a, err := StartAgent(newTestManager(t), AgentConfig{Identity: Identity{
+		ClientSecret: "client-secret-123456", ReconnectSecret: "reconnect-secret-123456", LocalPort: port,
+	}})
+	if err != nil {
+		t.Fatalf("start local agent: %v", err)
+	}
+	defer a.Stop()
+	st := waitConnected(t, a)
+	if got := a.CurrentIdentity().LocalPort; got != port {
+		t.Fatalf("expected saved port %d to be reused, got %d", port, got)
+	}
+	if want := fmt.Sprintf(":%d/r/", port); !strings.Contains(st.ShareURL, want) {
+		t.Fatalf("share URL %q should use saved port %d", st.ShareURL, port)
 	}
 }

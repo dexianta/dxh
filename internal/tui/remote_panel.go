@@ -564,6 +564,11 @@ func (m *Model) renderInlineRemotePanel(width int) []string {
 	if st.LastError != "" && !st.Connected {
 		lines = append(lines, "  "+styleError.Render("✕ "+truncateDisplay(st.LastError, max(20, width-6))))
 	}
+	if st.Warning != "" {
+		for _, line := range wrapPlain("⚠ "+st.Warning, max(20, width-4)) {
+			lines = append(lines, "  "+styleWarnBadge.Render(line))
+		}
+	}
 
 	if st.ShareURL != "" {
 		dispURL := st.ShareURL

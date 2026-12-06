@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +31,9 @@ type AgentConfig struct {
 	ServerURL string
 	// HostToken is the optional bearer token for authenticating against a hosted `dxh server`.
 	HostToken string
-	// LocalListenAddr is used only when ServerURL is empty (defaults to ":0").
+	// LocalListenAddr is used only when ServerURL is empty. By default the local relay binds
+	// only to loopback plus the detected reachable address (Tailscale preferred, else LAN), never
+	// to all interfaces; set this to override (e.g. "0.0.0.0:8787").
 	LocalListenAddr string
 	// DefaultTaskID is the task initially displayed when a phone connects.
 	DefaultTaskID string
@@ -65,6 +68,8 @@ type AgentStatus struct {
 	ShareURL    string
 	ClientCount int
 	LastError   string
+	// Warning is a standing security note (e.g. local mode serving plain HTTP on a LAN).
+	Warning string
 }
 
 // Agent bridges a local manager.Manager to a remote relay Server over an outbound WebSocket.
@@ -91,6 +96,7 @@ type Agent struct {
 
 	localServer *Server
 	localHTTP   *http.Server
+	localAddrs  []string // addresses the local-mode relay listens on
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -143,42 +149,33 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 
 	serverURL := strings.TrimSpace(cfg.ServerURL)
 	if serverURL == "" {
-		listenAddr := strings.TrimSpace(cfg.LocalListenAddr)
-		var ln net.Listener
-		var err error
-		if listenAddr == "" && cfg.Identity.LocalPort > 0 {
-			// Reuse the last port so the phone's saved local link still points here.
-			ln, err = net.Listen("tcp", fmt.Sprintf(":%d", cfg.Identity.LocalPort))
-		}
-		if ln == nil {
-			if listenAddr == "" {
-				listenAddr = ":0"
-			}
-			ln, err = net.Listen("tcp", listenAddr)
-		}
+		lns, pubHost, selfHost, warning, err := listenLocalRelay(strings.TrimSpace(cfg.LocalListenAddr), cfg.Identity.LocalPort)
 		if err != nil {
 			cancel()
 			return nil, fmt.Errorf("listen local remote server: %w", err)
 		}
-		port := ln.Addr().(*net.TCPAddr).Port
+		port := lns[0].Addr().(*net.TCPAddr).Port
 		a.localPort = port
-		pubHost := detectReachableHost()
-		publicURL := fmt.Sprintf("http://%s:%d", pubHost, port)
+		publicURL := "http://" + net.JoinHostPort(pubHost, strconv.Itoa(port))
 		srv := NewServer(ServerConfig{PublicURL: publicURL})
 		httpSrv := NewHTTPServer(srv.Handler())
 		a.localServer = srv
 		a.localHTTP = httpSrv
-		a.cfg.ServerURL = fmt.Sprintf("http://127.0.0.1:%d", port)
+		a.cfg.ServerURL = "http://" + net.JoinHostPort(selfHost, strconv.Itoa(port))
 		a.status = AgentStatus{
 			Active:    true,
 			LocalMode: true,
 			ServerURL: publicURL,
+			Warning:   warning,
 		}
-		a.wg.Add(1)
-		go func() {
-			defer a.wg.Done()
-			_ = httpSrv.Serve(ln)
-		}()
+		for _, ln := range lns {
+			a.localAddrs = append(a.localAddrs, ln.Addr().String())
+			a.wg.Add(1)
+			go func(ln net.Listener) {
+				defer a.wg.Done()
+				_ = httpSrv.Serve(ln)
+			}(ln)
+		}
 	} else {
 		a.cfg.ServerURL = normalizeServerURL(serverURL)
 		a.status = AgentStatus{
@@ -1579,14 +1576,99 @@ func buildHostWSURL(serverURL string) (string, error) {
 	return u.String(), nil
 }
 
-// detectReachableHost picks the best non-loopback IPv4 address for LAN/Tailscale phone access
+// reachKind classifies the address local mode serves phones on.
+type reachKind int
+
+const (
+	reachLoopback  reachKind = iota // only this machine (no phone can reach it)
+	reachTailscale                  // Tailscale 100.64.0.0/10: WireGuard-encrypted to the phone
+	reachLAN                        // plain RFC1918 LAN: cleartext to anyone on the network
+)
+
+// reachableAddrFn is overridable in tests.
+var reachableAddrFn = detectReachableAddr
+
+// localPlainLANWarning is shown whenever local mode serves the link over unencrypted LAN HTTP.
+func localPlainLANWarning(what string) string {
+	return "Local mode is serving plain HTTP on " + what + " — anyone on this network can sniff the link secret and run code on this machine. Prefer Tailscale, or a TLS relay via /remote-server https://…"
+}
+
+// listenLocalRelay opens the local-mode listeners. With no explicit addr it binds loopback plus
+// the single detected reachable address (never 0.0.0.0), reusing savedPort when it's free.
+// It returns the listeners, the host to put in share links, the host the agent itself should
+// dial, and a security warning (empty when the transport is loopback/Tailscale only).
+func listenLocalRelay(addr string, savedPort int) (lns []net.Listener, pubHost, selfHost, warning string, err error) {
+	if addr != "" {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return nil, "", "", "", err
+		}
+		bound := ln.Addr().(*net.TCPAddr).IP
+		switch {
+		case bound.IsUnspecified():
+			ip, _ := reachableAddrFn()
+			return []net.Listener{ln}, ip, "127.0.0.1", localPlainLANWarning("all interfaces (" + ln.Addr().String() + ")"), nil
+		case bound.IsLoopback():
+			return []net.Listener{ln}, bound.String(), bound.String(), "", nil
+		default:
+			if !isTailscaleIP(bound) {
+				warning = localPlainLANWarning(bound.String())
+			}
+			return []net.Listener{ln}, bound.String(), bound.String(), warning, nil
+		}
+	}
+
+	ip, kind := reachableAddrFn()
+	open := func(port int) ([]net.Listener, error) {
+		lo, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			return nil, err
+		}
+		out := []net.Listener{lo}
+		if kind != reachLoopback && ip != "" && ip != "127.0.0.1" {
+			p := lo.Addr().(*net.TCPAddr).Port
+			ext, err := net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(p)))
+			if err != nil {
+				_ = lo.Close()
+				return nil, err
+			}
+			out = append(out, ext)
+		}
+		return out, nil
+	}
+	if savedPort > 0 {
+		// Reuse the last port so the phone's saved local link still points here.
+		lns, err = open(savedPort)
+	}
+	for tries := 0; lns == nil && tries < 5; tries++ {
+		lns, err = open(0)
+	}
+	if err != nil {
+		return nil, "", "", "", err
+	}
+	if kind == reachLAN {
+		warning = localPlainLANWarning("LAN address " + ip)
+	}
+	return lns, ip, "127.0.0.1", warning, nil
+}
+
+var tailscaleNet = func() *net.IPNet {
+	_, n, _ := net.ParseCIDR("100.64.0.0/10")
+	return n
+}()
+
+func isTailscaleIP(ip net.IP) bool {
+	ip4 := ip.To4()
+	return ip4 != nil && tailscaleNet.Contains(ip4)
+}
+
+// detectReachableAddr picks the best non-loopback IPv4 address for LAN/Tailscale phone access
 // (preferring Tailscale CGNAT 100.64.0.0/10, then standard RFC1918 LAN addresses, then 127.0.0.1).
-func detectReachableHost() string {
+func detectReachableAddr() (string, reachKind) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return "127.0.0.1"
+		return "127.0.0.1", reachLoopback
 	}
-	_, tailscaleNet, _ := net.ParseCIDR("100.64.0.0/10")
 	var tailscaleIP, lanIP string
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
@@ -1608,7 +1690,7 @@ func detectReachableHost() string {
 			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
 				continue
 			}
-			if tailscaleNet != nil && tailscaleNet.Contains(ip4) && tailscaleIP == "" {
+			if isTailscaleIP(ip4) && tailscaleIP == "" {
 				tailscaleIP = ip4.String()
 			} else if ip4.IsPrivate() && lanIP == "" {
 				lanIP = ip4.String()
@@ -1616,10 +1698,10 @@ func detectReachableHost() string {
 		}
 	}
 	if tailscaleIP != "" {
-		return tailscaleIP
+		return tailscaleIP, reachTailscale
 	}
 	if lanIP != "" {
-		return lanIP
+		return lanIP, reachLAN
 	}
-	return "127.0.0.1"
+	return "127.0.0.1", reachLoopback
 }
