@@ -2694,6 +2694,9 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 			}
 			_ = ad.Close()
 			ad = nil
+			if errors.Is(lastResumeErr, adapter.ErrSessionNotFound) {
+				break // definitive: retrying can't bring the session back
+			}
 		}
 		if !resumed {
 			// Only fall back to a fresh native thread when the old session is genuinely missing/expired.
