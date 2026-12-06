@@ -72,3 +72,55 @@ func TestCatalogSearchScansAllSessions(t *testing.T) {
 		t.Fatal("searching again should widen the scan again")
 	}
 }
+
+func newSearchTestModel(t *testing.T) *Model {
+	t.Helper()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Close)
+	m := NewModel(mgr)
+	m.mode = modeCatalog
+	return m
+}
+
+func manySessions(n int) []discover.Session {
+	out := make([]discover.Session, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, discover.Session{Harness: core.HarnessCodex, SessionID: "c" + string(rune('A'+i%26)) + string(rune('a'+i/26)),
+			Title: "t", Cwd: "/w", Status: "idle", UpdatedAt: time.Now().Add(-time.Duration(i) * time.Hour)})
+	}
+	return out
+}
+
+// A deep search scan that finishes after the user left search must not refill the inbox
+// with every session.
+func TestLateDeepScanAfterSearchEndsIsDropped(t *testing.T) {
+	m := newSearchTestModel(t)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m.Update(providerDiscoverMsg{harness: core.HarnessCodex, sessions: manySessions(10)})
+	m.Update(providerDiscoverMsg{harness: core.HarnessCodex, sessions: manySessions(500), deep: true})
+	if n := len(m.provSessions[core.HarnessCodex]); n != 10 {
+		t.Fatalf("late deep reply replaced the inbox list: %d sessions", n)
+	}
+}
+
+// Leaving search with Enter and then clearing the query must not keep every later rescan at
+// search size.
+func TestSearchScopeEndsWithoutEsc(t *testing.T) {
+	m := newSearchTestModel(t)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.catalogQuery = nil // e.g. the filter was cleared / the catalog reopened
+	m.startCatalogScanCmd()
+	if opts := m.catalogScanOptions(); opts.LimitPerProv > 40 {
+		t.Fatalf("rescans stayed at search scope after search ended: %+v", opts)
+	}
+}

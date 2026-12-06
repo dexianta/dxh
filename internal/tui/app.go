@@ -530,6 +530,12 @@ func (m *Model) startCatalogScanCmd() tea.Cmd {
 	if m.discoverRes.Errors == nil {
 		m.discoverRes.Errors = make(map[core.Harness]string)
 	}
+	if m.catalogDeepLoaded && !m.catalogSearchMode && len(m.catalogQuery) == 0 {
+		// Search ended without Esc (Enter, then the query was cleared or the catalog was
+		// reopened): go back to the inbox scope instead of rescanning every session forever.
+		m.catalogDeepLoaded = false
+		m.catalogOlderLoaded = m.catalogOlderBeforeSearch
+	}
 	scanOpts := m.catalogScanOptions()
 	m.catalogUsedMaxAge = scanOpts.MaxAge > 0
 	if !m.catalogUsedMaxAge {
@@ -897,9 +903,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.ensureSelectedPeekCmd()
 
 	case providerDiscoverMsg:
-		if m.catalogDeepLoaded && !msg.deep {
-			// A shallower scan that was still in flight when search started: its smaller list
-			// would replace the search results, and the deep scan's reply is on its way.
+		if m.catalogDeepLoaded != msg.deep {
+			// A scan from the other scope that was still in flight: a shallow reply arriving
+			// during search would shrink the results, and a deep reply arriving after search
+			// ended would refill the inbox with every session. The current scope's reply is
+			// on its way.
 			return m, nil
 		}
 		m.loadingProvs[msg.harness] = false
