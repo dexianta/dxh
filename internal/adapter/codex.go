@@ -347,18 +347,26 @@ func (c *CodexAdapter) PromptMultimodal(ctx context.Context, text string, attach
 			"expectedTurnId": turnID,
 			"input":          input,
 		}
-		if err := peer.Call(ctx, "turn/steer", steerParams, nil); err == nil {
+		steerErr := peer.Call(ctx, "turn/steer", steerParams, nil)
+		if steerErr == nil {
 			return nil
 		}
-		// If the turn just completed before steer arrived, clear stale turnID and fall through to turn/start.
+		if peer.IsClosed() {
+			return errors.New("codex rpc connection closed")
+		}
+		if !codexTurnGone(steerErr) {
+			// Codex refused to steer a turn that is still running (e.g. not steerable right
+			// now, or the call timed out). Starting a new turn would fail and make the
+			// manager reconnect — killing the running work — so report "busy" instead.
+			return fmt.Errorf("codex turn/steer: %w: %v", ErrTurnBusy, steerErr)
+		}
+		// The turn just completed before steer arrived: clear the stale turnID and fall
+		// through to turn/start.
 		c.mu.Lock()
 		if c.activeTurnID == turnID {
 			c.activeTurnID = ""
 		}
 		c.mu.Unlock()
-		if peer.IsClosed() {
-			return errors.New("codex rpc connection closed")
-		}
 	}
 
 	params := map[string]any{
@@ -1056,6 +1064,18 @@ func isCodexMissingThreadErr(err error) bool {
 	}
 	low := strings.ToLower(err.Error())
 	for _, marker := range []string{"no rollout found", "thread not found", "unknown thread", "no such thread"} {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// codexTurnGone reports whether a turn/steer error means the targeted turn is no longer
+// running (so a fresh turn/start is right), as opposed to a live turn refusing the steer.
+func codexTurnGone(err error) bool {
+	low := strings.ToLower(err.Error())
+	for _, marker := range []string{"no active turn", "no_active_turn", "expected_turn_mismatch", "turn mismatch", "turn not found", "unknown turn"} {
 		if strings.Contains(low, marker) {
 			return true
 		}

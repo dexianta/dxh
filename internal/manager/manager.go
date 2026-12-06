@@ -76,6 +76,7 @@ type TaskSnapshot struct {
 type queuedPrompt struct {
 	text        string
 	attachments []core.Attachment
+	shown       bool // already in the timeline (re-queued after a busy harness refused it)
 }
 
 type claudeBgConflict struct {
@@ -2113,12 +2114,14 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			mt.lastActivity = "Thinking..."
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
-			mt.timeline = append(mt.timeline, TimelineItem{
-				Kind:      "user",
-				Harness:   harness,
-				Text:      displayText,
-				Timestamp: now,
-			})
+			if !qp.shown {
+				mt.timeline = append(mt.timeline, TimelineItem{
+					Kind:      "user",
+					Harness:   harness,
+					Text:      displayText,
+					Timestamp: now,
+				})
+			}
 			userEv := core.Event{
 				TaskID:    taskID,
 				RunID:     runID,
@@ -2131,9 +2134,12 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			m.writeStatusFileLocked()
 			m.mu.Unlock()
 
+			shownAlready := qp.shown
 			m.enqueuePersist(func() {
 				_ = m.store.UpdateTask(tCopy)
-				_, _ = m.store.AppendEvent(userEv)
+				if !shownAlready {
+					_, _ = m.store.AppendEvent(userEv)
+				}
 			})
 			m.notify(taskID, "event")
 
@@ -2170,7 +2176,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			m.mu.Unlock()
 
 			go func(old adapter.Adapter) { _ = old.Close() }(ad)
-			return m.sendPromptInternal(taskID, qp.text, qp.attachments, true)
+			return m.sendPromptCore(taskID, qp.text, qp.attachments, true, qp.shown)
 		}
 
 		mt.interruptingForQueue = true
@@ -2210,7 +2216,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			m.mu.Unlock()
 			go func(old adapter.Adapter) { _ = old.Close() }(ad)
 			if qp != nil {
-				return m.sendPromptInternal(taskID, qp.text, qp.attachments, true)
+				return m.sendPromptCore(taskID, qp.text, qp.attachments, true, qp.shown)
 			}
 			return err
 		}
@@ -2232,7 +2238,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 		mt.task.State = core.StateIdle
 	}
 	m.mu.Unlock()
-	return m.sendPromptInternal(taskID, qp.text, qp.attachments, true)
+	return m.sendPromptCore(taskID, qp.text, qp.attachments, true, qp.shown)
 }
 
 // canSteerForBackgroundWorkLocked covers steerable adapters (Agy ACP) while waiting
@@ -2385,6 +2391,12 @@ func formatUserDisplayText(text string, attachments []core.Attachment) string {
 }
 
 func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Attachment, force bool) error {
+	return m.sendPromptCore(taskID, text, attachments, force, false)
+}
+
+// sendPromptCore sends (or queues) a prompt. shown marks a prompt that is already in the
+// timeline (a re-queued prompt a busy harness refused), so it isn't added a second time.
+func (m *Manager) sendPromptCore(taskID, text string, attachments []core.Attachment, force, shown bool) error {
 	text = strings.TrimSpace(text)
 	if text == "" && len(attachments) == 0 {
 		return nil
@@ -2415,7 +2427,7 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 	if (mt.launching && mt.liveAdapter == nil) ||
 		(mt.liveAdapter != nil && mt.pendingInput != nil) ||
 		(harnessQueuesMidTurn(mt.task.ActiveHarness) && mt.liveAdapter != nil && mt.task.State == core.StateRunning) {
-		mt.queuedPrompts = append(mt.queuedPrompts, queuedPrompt{text: text, attachments: attsCopy})
+		mt.queuedPrompts = append(mt.queuedPrompts, queuedPrompt{text: text, attachments: attsCopy, shown: shown})
 		if canSteerForBackgroundWorkLocked(mt) {
 			return m.sendQueuedNowLocked(mt)
 		}
@@ -2489,18 +2501,22 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 		Text:      displayText,
 		Timestamp: now,
 	}
-	mt.timeline = append(mt.timeline, TimelineItem{
-		Kind:      "user",
-		Harness:   harness,
-		Text:      displayText,
-		Timestamp: now,
-	})
+	if !shown {
+		mt.timeline = append(mt.timeline, TimelineItem{
+			Kind:      "user",
+			Harness:   harness,
+			Text:      displayText,
+			Timestamp: now,
+		})
+	}
 	t := mt.task
 	m.writeStatusFileLocked()
 	m.mu.Unlock()
 
 	_ = m.store.UpdateTask(t)
-	_, _ = m.store.AppendEvent(userEv)
+	if !shown {
+		_, _ = m.store.AppendEvent(userEv)
+	}
 	m.notify(taskID, "event")
 
 	wirePrompt := text
@@ -2792,6 +2808,21 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 	}
 
 	if err = sendAdapterPrompt(ctx, ad, prompt, attachments); err == nil {
+		return
+	}
+	if errors.Is(err, adapter.ErrTurnBusy) {
+		// The harness is healthy but mid-turn and won't take this prompt yet: put it back at
+		// the front of the queue (it's already in the timeline) rather than reconnecting,
+		// which would kill the running turn.
+		m.mu.Lock()
+		if mt, ok := m.tasks[taskID]; ok && mt.task.ActiveRunID == runID && mt.liveAdapter == ad {
+			mt.queuedPrompts = append([]queuedPrompt{{text: prompt, attachments: attachments, shown: true}}, mt.queuedPrompts...)
+			mt.dispatchingQueued = false
+			mt.dispatchingQueuedAt = time.Time{}
+			mt.lastActivity = fmt.Sprintf("Running · %d queued", len(mt.queuedPrompts))
+		}
+		m.mu.Unlock()
+		m.notify(taskID, "event")
 		return
 	}
 
@@ -3274,12 +3305,14 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			if nextQueued != nil {
 				qNow := time.Now()
 				qDisplay := formatUserDisplayText(nextQueued.text, nextQueued.attachments)
-				mt.timeline = append(mt.timeline, TimelineItem{
-					Kind:      "user",
-					Harness:   harness,
-					Text:      qDisplay,
-					Timestamp: qNow,
-				})
+				if !nextQueued.shown {
+					mt.timeline = append(mt.timeline, TimelineItem{
+						Kind:      "user",
+						Harness:   harness,
+						Text:      qDisplay,
+						Timestamp: qNow,
+					})
+				}
 				qUserEv := core.Event{
 					TaskID:    taskID,
 					RunID:     runID,
@@ -3311,10 +3344,13 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 					mt.launching = true
 					mt.relaunchWhenQuiet = false
 				}
+				qShown := nextQueued.shown
 				queuedDispatch = func() {
-					m.enqueuePersist(func() {
-						_, _ = m.store.AppendEvent(qUserEv)
-					})
+					if !qShown {
+						m.enqueuePersist(func() {
+							_, _ = m.store.AppendEvent(qUserEv)
+						})
+					}
 					if staleAd != nil {
 						go func(a adapter.Adapter) { _ = a.Close() }(staleAd)
 					}
@@ -3500,7 +3536,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 	m.notify(taskID, "state")
 	if nextQueuedAfterExit != nil {
 		go func(qp queuedPrompt) {
-			_ = m.sendPromptInternal(taskID, qp.text, qp.attachments, true)
+			_ = m.sendPromptCore(taskID, qp.text, qp.attachments, true, qp.shown)
 		}(*nextQueuedAfterExit)
 	}
 }
@@ -4552,7 +4588,7 @@ func (m *Manager) reconcileQueuesOnce() {
 			go func(old adapter.Adapter) { _ = old.Close() }(d.oldAd)
 		}
 		go func(dw dispatchWork) {
-			_ = m.sendPromptInternal(dw.taskID, dw.qp.text, dw.qp.attachments, true)
+			_ = m.sendPromptCore(dw.taskID, dw.qp.text, dw.qp.attachments, true, dw.qp.shown)
 		}(d)
 	}
 }
@@ -4988,7 +5024,7 @@ func (m *Manager) pollExternalOnce() {
 		}
 		if pendingQueued != nil {
 			go func(tid string, qp queuedPrompt) {
-				_ = m.sendPromptInternal(tid, qp.text, qp.attachments, true)
+				_ = m.sendPromptCore(tid, qp.text, qp.attachments, true, qp.shown)
 			}(tg.taskID, *pendingQueued)
 		}
 	}

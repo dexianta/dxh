@@ -157,3 +157,8 @@ var ErrSessionNotFound = errors.New("native session not found")
 // server, a background shell, Codex's shared daemon) makes Close — and quitting dxh — hang
 // for as long as that child lives.
 const processWaitDelay = 2 * time.Second
+
+// ErrTurnBusy reports that the harness is mid-turn and refused the prompt for now (e.g. Codex
+// declined to steer it into the running turn). The process is healthy: queue the prompt and
+// send it when the turn ends instead of reconnecting.
+var ErrTurnBusy = errors.New("harness turn in progress; prompt not accepted yet")
