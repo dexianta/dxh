@@ -20,6 +20,7 @@ def on_term(signum, frame):
     open(os.environ["MARKER"], "w").write("cleaned up")
     sys.exit(0)
 signal.signal(signal.SIGTERM, on_term)
+open(os.environ["MARKER"] + ".ready", "w").write("1")
 for line in sys.stdin:
     msg = json.loads(line)
     m = msg.get("method"); mid = msg.get("id")
@@ -61,7 +62,7 @@ func TestCloseLetsHarnessShutDownCleanly(t *testing.T) {
 			if _, err := ad.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
 				t.Fatalf("Start: %v", err)
 			}
-			time.Sleep(200 * time.Millisecond) // let python install its SIGTERM handler
+			waitForFile(t, marker+".ready") // python has installed its SIGTERM handler
 			start := time.Now()
 			_ = ad.Close()
 			if d := time.Since(start); d > time.Second {
@@ -79,7 +80,8 @@ func TestCloseKillsHarnessIgnoringSigterm(t *testing.T) {
 	mock := writeMockScript(t, "mock-term-aware", termAwareMock)
 	for _, tc := range termAdapters() {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("MARKER", filepath.Join(t.TempDir(), "marker"))
+			marker := filepath.Join(t.TempDir(), "marker")
+			t.Setenv("MARKER", marker)
 			t.Setenv("TERM_MODE", "stubborn")
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -87,7 +89,7 @@ func TestCloseKillsHarnessIgnoringSigterm(t *testing.T) {
 			if _, err := ad.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
 				t.Fatalf("Start: %v", err)
 			}
-			time.Sleep(200 * time.Millisecond)
+			waitForFile(t, marker+".ready")
 			done := make(chan struct{})
 			go func() { _ = ad.Close(); close(done) }()
 			select {
@@ -97,4 +99,16 @@ func TestCloseKillsHarnessIgnoringSigterm(t *testing.T) {
 			}
 		})
 	}
+}
+
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("mock harness never became ready (%s)", path)
 }
