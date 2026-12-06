@@ -522,7 +522,9 @@ func parseManageTaskArgs(raw json.RawMessage) (action, taskID string) {
 }
 
 func probeClaudeTranscriptActivity(path string, age time.Duration) (bool, string) {
-	lines := readTailLines(path, 64*1024, 20)
+	// Current Claude Code interleaves many bookkeeping rows (api-request, data-flow-records,
+	// attachment, last-prompt, …); read enough tail to reach the last conversation row.
+	lines := readTailLines(path, 256*1024, 200)
 	if len(lines) == 0 {
 		if age < 15*time.Second {
 			return true, "External · active"
@@ -532,34 +534,45 @@ func probeClaudeTranscriptActivity(path string, age time.Duration) (bool, string
 
 	type claudeRow struct {
 		Type        string          `json:"type"`
+		Subtype     string          `json:"subtype"`
 		IsSidechain bool            `json:"isSidechain"`
 		Message     json.RawMessage `json:"message"`
 	}
 
+	// Only conversation rows reflect turn state; every other row type is bookkeeping (and
+	// treating it as "last" used to report a working session as idle).
 	var last *claudeRow
-	for i := len(lines) - 1; i >= 0; i-- {
+	for i := len(lines) - 1; i >= 0 && last == nil; i-- {
 		var r claudeRow
-		if json.Unmarshal(lines[i], &r) != nil || r.Type == "" || r.IsSidechain {
+		if json.Unmarshal(lines[i], &r) != nil || r.IsSidechain {
 			continue
 		}
-		// Skip pure snapshot/metadata rows that don't reflect turn state.
-		if r.Type == "file-history-snapshot" || r.Type == "summary" {
-			continue
+		switch r.Type {
+		case "user", "assistant", "system", "progress":
+			last = &r
 		}
-		last = &r
-		break
 	}
 	if last == nil {
 		return false, ""
 	}
 
 	switch last.Type {
+	case "system":
+		// Claude records these once a turn is over; anything else (compaction, hook output,
+		// local command echo) happens mid-turn.
+		if last.Subtype == "turn_duration" || last.Subtype == "away_summary" {
+			return false, ""
+		}
+		if age > llmWaitStaleAfter {
+			return false, ""
+		}
+		return true, "External · working…"
 	case "user":
 		if age > llmWaitStaleAfter {
 			return false, ""
 		}
 		return true, "External · thinking…"
-	case "progress", "system":
+	case "progress":
 		if age > llmWaitStaleAfter {
 			return false, ""
 		}
