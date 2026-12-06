@@ -107,6 +107,10 @@ type managedTask struct {
 	// relaunchWhenQuiet defers restarting an idle adapter (to apply new model/permission
 	// flags) until its background work finishes, instead of killing that work.
 	relaunchWhenQuiet bool
+	// lastTurnCancelled marks that the current/last turn ended because the user cancelled
+	// it, so its interrupt "error" (state or TurnDone, in either order) isn't shown as a
+	// failure and the queue stays paused. Cleared when a new turn starts.
+	lastTurnCancelled bool
 	steps                []core.StepItem
 	subagents            []core.SubagentInfo
 	bgTasks              []core.BgTaskInfo
@@ -2433,6 +2437,7 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 	mt.interruptingForQueue = false
 	mt.interruptRequestedAt = time.Time{}
 	mt.cancelRequestedAt = time.Time{}
+	mt.lastTurnCancelled = false
 	// A trailing Idle can still be in the event stream when a sequential turn is submitted.
 	mt.dispatchingQueued = harnessQueuesMidTurn(harness) || ad == nil
 	mt.dispatchingQueuedAt = time.Time{}
@@ -2939,12 +2944,19 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			if ev.State == core.StateRunning {
 				mt.dispatchingQueued = false
 				mt.dispatchingQueuedAt = time.Time{}
+				mt.lastTurnCancelled = false
 				if len(mt.queuedPrompts) > 0 && canSteerForBackgroundWorkLocked(mt) {
 					shouldSteerQueued = true
 				}
 			}
 			if ev.State == core.StateIdle || ev.State == core.StateError {
+				if !mt.cancelRequestedAt.IsZero() && !mt.interruptingForQueue {
+					mt.lastTurnCancelled = true
+				}
 				mt.cancelRequestedAt = time.Time{}
+				if ev.State == core.StateError && mt.lastTurnCancelled {
+					ev.State = core.StateIdle // the "error" is the interrupt you asked for
+				}
 			}
 			mt.task.State = ev.State
 			mt.task.UpdatedAt = ev.Timestamp
@@ -3095,6 +3107,10 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			// If the turn failed with an error, record the error and pause the queue so follow-ups
 			// never silently swallow errors or execute blindly on a broken state.
 			wasInterruptedForQueue := mt.interruptingForQueue
+			// A turn ending because the user cancelled it: don't treat the interrupt as a
+			// failure, and don't start the next queued prompt behind their back.
+			wasUserCancel := (!mt.cancelRequestedAt.IsZero() && !wasInterruptedForQueue) || mt.lastTurnCancelled
+			mt.lastTurnCancelled = wasUserCancel
 			mt.interruptingForQueue = false
 			mt.interruptRequestedAt = time.Time{}
 			mt.cancelRequestedAt = time.Time{}
@@ -3106,9 +3122,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				}
 			}
 
-			turnFailed := ev.Error != "" && !wasInterruptedForQueue
+			turnFailed := ev.Error != "" && !wasInterruptedForQueue && !wasUserCancel
 			var nextQueued *queuedPrompt
-			if !turnFailed && len(mt.queuedPrompts) > 0 {
+			if !turnFailed && !wasUserCancel && len(mt.queuedPrompts) > 0 {
 				q := mt.queuedPrompts[0]
 				nextQueued = &q
 				mt.queuedPrompts = mt.queuedPrompts[1:]
@@ -3124,6 +3140,16 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				mt.lastActivity = "Thinking..."
 				mt.latestThought = ""
 				mt.steps = nil
+			} else if wasUserCancel {
+				mt.task.State = core.StateIdle
+				mt.runningSince = time.Time{}
+				mt.latestThought = ""
+				if len(mt.queuedPrompts) > 0 {
+					mt.queuePaused = true
+					mt.lastActivity = fmt.Sprintf("Cancelled · %d queued (paused — Enter to send)", len(mt.queuedPrompts))
+				} else {
+					mt.lastActivity = "Cancelled"
+				}
 			} else if turnFailed {
 				mt.task.State = core.StateError
 				mt.runningSince = time.Time{}
@@ -3828,7 +3854,17 @@ func (m *Manager) CancelTurn(taskID string) error {
 		return nil
 	}
 
+	if mt.task.State != core.StateRunning && mt.task.State != core.StateNeedsInput {
+		// Nothing to cancel. Stamping cancelRequestedAt here used to linger and let the
+		// watchdog force-kill a later, unrelated turn (e.g. one Claude starts on its own).
+		m.mu.Unlock()
+		return nil
+	}
+
 	if mt.task.State == core.StateRunning && !mt.cancelRequestedAt.IsZero() && time.Since(mt.cancelRequestedAt) >= forceEscalateAfter {
+		if len(mt.queuedPrompts) > 0 {
+			mt.queuePaused = true // a force-stop must not be followed by the next queued prompt
+		}
 		mt.liveAdapter = nil
 		mt.clearPending()
 		mt.externalActive = false
@@ -3841,6 +3877,9 @@ func (m *Manager) CancelTurn(taskID string) error {
 		mt.task.State = core.StateIdle
 		mt.task.AttentionNote = ""
 		mt.lastActivity = "Idle (cancelled)"
+		if mt.queuePaused {
+			mt.lastActivity = fmt.Sprintf("Cancelled · %d queued (paused — Enter to send)", len(mt.queuedPrompts))
+		}
 		m.writeStatusFileLocked()
 		tCopy := mt.task
 		m.mu.Unlock()
@@ -4309,6 +4348,9 @@ func (m *Manager) reconcileQueuesOnce() {
 
 		// 3. Auto-escalate hung explicit CancelTurn (Ctrl+C / /cancel) after autoEscalateAfter.
 		if !mt.cancelRequestedAt.IsZero() && mt.task.State == core.StateRunning && mt.liveAdapter != nil && !mt.interruptingForQueue && now.Sub(mt.cancelRequestedAt) >= autoEscalateAfter {
+			if len(mt.queuedPrompts) > 0 {
+				mt.queuePaused = true // the user stopped this turn; don't auto-start the next prompt
+			}
 			oldAd := mt.liveAdapter
 			mt.liveAdapter = nil
 			mt.clearPending()
