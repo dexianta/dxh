@@ -301,8 +301,12 @@ button, input, textarea, select {
 .prose p { margin: 0 0 8px; }
 .prose p:last-child { margin-bottom: 0; }
 .prose h1, .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 {
-  color: var(--bright); margin: 12px 0 6px; font-size: 15px;
+  color: var(--bright); margin: 12px 0 6px; font-weight: 700; line-height: 1.35;
 }
+.prose h1 { font-size: 17px; }
+.prose h2 { font-size: 15.5px; }
+.prose h3 { font-size: 14.5px; }
+.prose h4, .prose h5, .prose h6 { font-size: 13.5px; }
 .prose ul, .prose ol { margin: 4px 0 8px; padding-left: 20px; }
 .prose li { margin: 2px 0; }
 .prose li.task-li { list-style: none; margin-left: -16px; }
@@ -341,7 +345,7 @@ button, input, textarea, select {
 .prose table.md-table tr:last-child td { border-bottom: none; }
 .prose table.md-table th {
   background: var(--surface-2); color: var(--bright);
-  font-family: var(--pixel); font-size: 12px; font-weight: 600;
+  font-size: 12.5px; font-weight: 700;
   border-bottom: 1.5px solid var(--border); white-space: nowrap;
 }
 .prose table.md-table tbody tr:nth-child(even) td {
@@ -1005,7 +1009,6 @@ html, body {
   font-size: 13.5px;
 }
 .prose { font-size: 13.5px; line-height: 1.56; }
-.prose h1, .prose h2, .prose h3, .prose h4 { font-family: var(--pixel); font-size: 15px; letter-spacing: 0.15px; }
 .code-wrap, .folder-group, .note-card, .q-block, .host-row, .pwa-tip, .toast {
   border-width: 1px;
   box-shadow: 1.5px 1.5px 0 var(--px-shadow);
