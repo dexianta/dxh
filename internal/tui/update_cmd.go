@@ -422,3 +422,12 @@ func (m *Model) brandTitle() string {
 	}
 	return base + " " + styleWarnBadge.Render(label+" · /reload")
 }
+
+// SetStartupNotice shows msg as a toast when the TUI opens (e.g. bridge fallback warnings).
+func (m *Model) SetStartupNotice(msg string) {
+	if strings.TrimSpace(msg) == "" {
+		return
+	}
+	m.toast = msg
+	m.toastUntil = time.Now().Add(10 * time.Second)
+}

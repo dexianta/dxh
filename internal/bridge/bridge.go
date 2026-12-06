@@ -35,11 +35,21 @@ func DefaultSocketPath() string {
 // so `dxh mcp` (invoked by agy, codex, or claude) can bridge agents together.
 type Server struct {
 	sockPath string
+	sockInfo os.FileInfo // identity of the socket file we created; Close only unlinks this exact file
 	mgr      *manager.Manager
 	ln       net.Listener
 	srv      *http.Server
 }
 
+// ErrBridgeInUse is returned by Start when another live dxh already serves the socket path.
+var ErrBridgeInUse = errors.New("another dxh bridge is already listening")
+
+// Start listens on sockPath (DefaultSocketPath() when empty) and serves the bridge.
+//
+// A socket path answered by a live bridge (e.g. the first dxh TUI, when a second or
+// nested dxh starts) is never taken over: Start returns ErrBridgeInUse and the caller
+// decides whether to fall back to a private path. Only a stale socket file (nobody
+// accepting) is replaced.
 func Start(mgr *manager.Manager, sockPath string) (*Server, error) {
 	if sockPath == "" {
 		sockPath = DefaultSocketPath()
@@ -47,18 +57,54 @@ func Start(mgr *manager.Manager, sockPath string) (*Server, error) {
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0o755); err != nil {
 		return nil, err
 	}
-	_ = os.Remove(sockPath)
+	if fi, err := os.Lstat(sockPath); err == nil {
+		if fi.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("bridge socket path %s exists and is not a socket", sockPath)
+		}
+		if c, derr := net.DialTimeout("unix", sockPath, time.Second); derr == nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("%w at %s", ErrBridgeInUse, sockPath)
+		}
+		_ = os.Remove(sockPath) // stale socket left by a crashed dxh
+	}
 
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
 		return nil, fmt.Errorf("listen bridge socket: %w", err)
 	}
+	// net.UnixListener unlinks its path on Close by default, even when another dxh has
+	// since replaced the file; Close below does a guarded unlink instead.
+	if ul, ok := ln.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
 	_ = os.Chmod(sockPath, 0o600)
+	info, err := os.Lstat(sockPath)
+	if err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("stat bridge socket: %w", err)
+	}
 
-	s := &Server{sockPath: sockPath, mgr: mgr, ln: ln}
+	s := &Server{sockPath: sockPath, sockInfo: info, mgr: mgr, ln: ln}
 	s.srv = &http.Server{Handler: NewHandler(mgr)}
 	go func() { _ = s.srv.Serve(ln) }()
 	return s, nil
+}
+
+// SocketPath returns the path this server listens on.
+func (s *Server) SocketPath() string {
+	if s == nil {
+		return ""
+	}
+	return s.sockPath
+}
+
+// PrivateSocketPath returns a per-process socket path next to sockPath, used when the
+// shared path is owned by another live dxh.
+func PrivateSocketPath(sockPath string, pid int) string {
+	if sockPath == "" {
+		sockPath = DefaultSocketPath()
+	}
+	return filepath.Join(filepath.Dir(sockPath), fmt.Sprintf("bridge-%d.sock", pid))
 }
 
 // NewHandler returns the HTTP handler backing the dxh cross-harness bridge.
@@ -79,7 +125,13 @@ func (s *Server) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = s.srv.Shutdown(ctx)
-	_ = os.Remove(s.sockPath)
+	// Only unlink the path if it is still the socket we created: a later dxh may have
+	// replaced a path we no longer own, and deleting it would cut that dxh off.
+	if s.sockInfo != nil {
+		if cur, err := os.Lstat(s.sockPath); err == nil && os.SameFile(cur, s.sockInfo) {
+			_ = os.Remove(s.sockPath)
+		}
+	}
 	return nil
 }
 
