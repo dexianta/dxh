@@ -435,3 +435,22 @@ func TestAgyStartWithRejectedModelReportsActualModel(t *testing.T) {
 		}
 	}
 }
+
+// A start failure must still carry what agy printed to stderr (Close drains it first).
+func TestAgyStartFailureIncludesStderr(t *testing.T) {
+	mock := writeMockScript(t, "mock-agy-init-fail", `
+import sys
+sys.stdin.readline()
+sys.stderr.write("error: not logged in, run agy auth\n")
+sys.stderr.flush()
+sys.exit(1)
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a := NewAgyAdapter()
+	defer a.Close()
+	_, err := a.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock})
+	if err == nil || !strings.Contains(err.Error(), "not logged in") {
+		t.Fatalf("Start err = %v, want agy's stderr in it", err)
+	}
+}

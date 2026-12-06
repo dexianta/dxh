@@ -1726,9 +1726,6 @@ func (m *Manager) noteModelSwitchFailed(taskID, model, effort string, cause erro
 	now := time.Now()
 	harness := mt.task.ActiveHarness
 	note := fmt.Sprintf("Model switch to %s failed: %v", strings.TrimSpace(model+" "+effort), cause)
-	if mt.task.Model != "" {
-		note += fmt.Sprintf(" (still on %s)", mt.task.Model)
-	}
 	mt.streamTextIdx = -1
 	mt.streamThinkIdx = -1
 	mt.timeline = append(mt.timeline, TimelineItem{

@@ -1375,6 +1375,7 @@ func (a *AgyAdapter) Close() error {
 	stdin := a.stdin
 	cmd := a.cmd
 	stderrR := a.stderrR
+	stderrDone := a.stderrDone
 	a.stdin = nil
 	a.cmd = nil
 	a.stderrR = nil
@@ -1388,7 +1389,12 @@ func (a *AgyAdapter) Close() error {
 		_ = cmd.Wait()
 	}
 	if stderrR != nil {
-		// Unblocks the stderr copier if a child that inherited agy's stderr keeps it open.
+		// Let the copier capture what agy wrote (start-failure errors quote it), then close
+		// our end in case a child that inherited agy's stderr keeps it open.
+		select {
+		case <-stderrDone:
+		case <-time.After(agyStderrDrainTimeout):
+		}
 		_ = stderrR.Close()
 	}
 	a.closeEvents()
