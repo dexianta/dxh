@@ -172,7 +172,7 @@ func runBridgeSend(client *bridge.Client, args []string, stdin io.Reader, out io
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	wait := fs.Bool("wait", true, "Wait for the target session to finish its turn and print reply")
 	noWait := fs.Bool("no-wait", false, "Send asynchronously without waiting for a reply")
-	from := fs.String("from", "", "Sender label (defaults to $DXH_SESSION_NAME or $DXH_TASK_ID)")
+	from := fs.String("from", "", "Sender label (defaults to $DXH_SESSION_NAME or $DXH_TASK_ID; ignored for calls from a dxh session, which are labelled with the real session name)")
 	timeout := fs.Duration("timeout", 5*time.Minute, "Timeout while waiting for reply")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
@@ -272,8 +272,10 @@ func runBridgeSpawn(client *bridge.Client, args []string, stdin io.Reader, out i
 	}
 
 	parentRef := strings.TrimSpace(*parent)
+	parentFromEnv := false
 	if parentRef == "" && !*noParent {
 		parentRef = strings.TrimSpace(os.Getenv("DXH_TASK_ID"))
+		parentFromEnv = parentRef != ""
 	}
 	dir := strings.TrimSpace(*cwd)
 	if dir == "" && parentRef == "" {
@@ -296,6 +298,9 @@ func runBridgeSpawn(client *bridge.Client, args []string, stdin io.Reader, out i
 		Wait:          *wait,
 	})
 	if err != nil {
+		if parentFromEnv && strings.HasPrefix(err.Error(), "parent session:") {
+			return fmt.Errorf("%w (parent defaulted from $DXH_TASK_ID; pass --parent <session> or --no-parent)", err)
+		}
 		return err
 	}
 	if *asJSON {

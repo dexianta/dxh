@@ -88,6 +88,7 @@ type claudeBgConflict struct {
 
 type managedTask struct {
 	task            core.Task
+	bridgeToken     string // DXH_TASK_TOKEN handed to this task's harness subprocess
 	runs            []core.Run
 	nativeID        string
 	liveAdapter     adapter.Adapter
@@ -906,10 +907,14 @@ func (m *Manager) CreateFreshTask(taskID string) (core.Task, error) {
 	if !ok {
 		return core.Task{}, fmt.Errorf("task %q not found", taskID)
 	}
-	return m.createTaskInternal("", "", task.ActiveHarness, task.Cwd, task.Model, task.Effort, task.PermissionMode)
+	return m.createTaskWithCap("", "", task.ActiveHarness, task.Cwd, task.Model, task.Effort, task.PermissionMode, task.PermCap)
 }
 
 func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permissionMode core.PermissionMode) (core.Task, error) {
+	return m.createTaskWithCap(parentTaskID, name, harness, cwd, model, effort, permissionMode, "")
+}
+
+func (m *Manager) createTaskWithCap(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permissionMode core.PermissionMode, permCap core.PermCap) (core.Task, error) {
 	name = strings.TrimSpace(name)
 	model, effort = discover.ProfileFor(harness).NormalizeModelEffort(model, effort)
 	if cwd == "" {
@@ -955,6 +960,7 @@ func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Har
 		Model:          strings.TrimSpace(model),
 		Effort:         strings.TrimSpace(effort),
 		PermissionMode: permissionMode,
+		PermCap:        permCap,
 		State:          core.StateIdle,
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -2639,9 +2645,14 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	bridgeSock := m.bridgeSockPath
 	perms := m.providerPermissionsLocked(harness)
 	taskName := ""
+	bridgeToken := ""
 	forkSession := false
 	var priorTimeline []TimelineItem
 	if mt, ok := m.tasks[taskID]; ok {
+		perms = m.capPermsLocked(harness, mt.task.PermCap)
+		if bridgeSock != "" {
+			bridgeToken = ensureBridgeTokenLocked(mt)
+		}
 		taskName = mt.task.Name
 		if mt.forkNextResume {
 			forkSession = true
@@ -2658,7 +2669,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 		"DXH_SESSION_NAME=" + taskName,
 	}
 	if bridgeSock != "" {
-		env = append(env, "DXH_BRIDGE_SOCK="+bridgeSock)
+		env = append(env, "DXH_BRIDGE_SOCK="+bridgeSock, "DXH_TASK_TOKEN="+bridgeToken)
 	}
 	opts := adapter.StartOptions{Cwd: cwd, Model: model, Effort: effort, Permissions: perms, Env: env, ForkSession: forkSession}
 
@@ -3189,7 +3200,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			// while still pausing for clarifying questions, explicit plan-exit approvals
 			// (e.g. Claude ExitPlanMode), AND (when the provider's side-effect guard is
 			// enabled) external/destructive side-effect tools.
-			guardOn := m.providerPermissionsLocked(mt.task.ActiveHarness).SideEffectGuard
+			guardOn := m.effectivePermsLocked(mt).SideEffectGuard
 			if m.autoApprovableLocked(mt, ev.InputReq) {
 				reqID := ev.InputReq.ID
 				label := ev.InputReq.Title
@@ -5275,7 +5286,7 @@ func (m *Manager) autoApprovableLocked(mt *managedTask, req *core.InputRequest) 
 	if isAlwaysPromptRequest(req) {
 		return false
 	}
-	if m.providerPermissionsLocked(mt.task.ActiveHarness).SideEffectGuard && isSideEffectRequest(req) {
+	if m.effectivePermsLocked(mt).SideEffectGuard && isSideEffectRequest(req) {
 		return false
 	}
 	return true

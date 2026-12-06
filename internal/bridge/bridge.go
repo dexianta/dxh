@@ -135,6 +135,30 @@ func (s *Server) Close() error {
 	return nil
 }
 
+// TokenHeader carries the calling session's DXH_TASK_TOKEN on bridge requests.
+const TokenHeader = "X-Dxh-Task-Token"
+
+// TokenEnv is the environment variable dxh sets on each harness subprocess.
+const TokenEnv = "DXH_TASK_TOKEN"
+
+// errUnknownToken is returned when a request carries a token no live session owns.
+var errUnknownToken = errors.New("unknown " + TokenEnv + " (the session was killed or dxh restarted); unset it to act as the user, or run the command from inside a live dxh session")
+
+// callerTask identifies which dxh session made the request. ok=false means the caller
+// could not be tied to a session and is treated as the human user (the socket is 0600,
+// so only same-user processes can connect at all).
+func (s *Server) callerTask(r *http.Request) (core.Task, bool, error) {
+	tok := strings.TrimSpace(r.Header.Get(TokenHeader))
+	if tok == "" {
+		return core.Task{}, false, nil
+	}
+	t, ok := s.mgr.TaskForBridgeToken(tok)
+	if !ok {
+		return core.Task{}, false, errUnknownToken
+	}
+	return t, true, nil
+}
+
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	snaps := s.mgr.SortedSnapshots()
 	type row struct {
@@ -219,10 +243,30 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	if req.Wait != nil {
 		wait = *req.Wait
 	}
+	caller, isSession, err := s.callerTask(r)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+		return
+	}
+	from := req.From
+	if isSession {
+		// The sender label is no longer self-reported for sessions.
+		from = caller.Name
+		target, rerr := s.mgr.ResolveTask(req.Session)
+		if rerr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": rerr.Error()})
+			return
+		}
+		if perr := s.mgr.CheckSendAllowed(caller.ID, target.ID); perr != nil {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": perr.Error()})
+			return
+		}
+		req.Session = target.ID
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 
-	target, reply, err := s.mgr.SendAgentMessage(ctx, req.From, req.Session, req.Message, wait)
+	target, reply, err := s.mgr.SendAgentMessage(ctx, from, req.Session, req.Message, wait)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -256,10 +300,18 @@ func (s *Server) handleSpawnSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var (
-		task core.Task
-		err  error
-	)
+	caller, isSession, err := s.callerTask(r)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+		return
+	}
+	spawn := manager.SpawnRequest{Name: req.Name, Harness: h, Cwd: req.Cwd, Model: req.Model, Effort: req.Effort}
+	from := req.ParentSession
+	if isSession {
+		// The child is capped at the caller's privileges whether or not a parent is given.
+		spawn.CallerTaskID = caller.ID
+		from = caller.Name
+	}
 	if strings.TrimSpace(req.ParentSession) != "" {
 		// An unknown or ambiguous parent is an error: silently creating an unlinked root
 		// session would also drop the parent's permission clamp.
@@ -268,10 +320,9 @@ func (s *Server) handleSpawnSession(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "parent session: " + perr.Error()})
 			return
 		}
-		task, err = s.mgr.SpawnParallelInDir(parent.ID, req.Name, h, req.Cwd, req.Model, req.Effort)
-	} else {
-		task, err = s.mgr.CreateTaskWithOptions(req.Name, h, req.Cwd, req.Model, req.Effort)
+		spawn.ParentTaskID = parent.ID
 	}
+	task, err := s.mgr.SpawnSession(spawn)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -281,7 +332,7 @@ func (s *Server) handleSpawnSession(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Prompt) != "" {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 		defer cancel()
-		_, reply, err = s.mgr.SendAgentMessage(ctx, req.ParentSession, task.ID, req.Prompt, req.Wait)
+		_, reply, err = s.mgr.SendAgentMessage(ctx, from, task.ID, req.Prompt, req.Wait)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
@@ -321,10 +372,10 @@ func ServeMCPStdio(r io.Reader, w io.Writer, sockPath string) error {
 		// never fail prematurely on the MCP client and trigger duplicate retries.
 		Timeout: 11 * time.Minute,
 	}
-	return serveMCPWithClient(r, w, client)
+	return serveMCPWithClient(r, w, client, strings.TrimSpace(os.Getenv(TokenEnv)))
 }
 
-func serveMCPWithClient(r io.Reader, w io.Writer, client *http.Client) error {
+func serveMCPWithClient(r io.Reader, w io.Writer, client *http.Client, token string) error {
 
 	br := bufio.NewReaderSize(r, 1024*1024)
 	enc := json.NewEncoder(w)
@@ -343,7 +394,7 @@ func serveMCPWithClient(r io.Reader, w io.Writer, client *http.Client) error {
 				if len(req.ID) == 0 || string(req.ID) == "null" {
 					continue
 				}
-				res, rpcErr := handleMCPRequest(client, req.Method, req.Params)
+				res, rpcErr := handleMCPRequest(client, token, req.Method, req.Params)
 				resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
 				if rpcErr != nil {
 					resp["error"] = map[string]any{"code": -32000, "message": rpcErr.Error()}
@@ -364,7 +415,7 @@ func serveMCPWithClient(r io.Reader, w io.Writer, client *http.Client) error {
 	}
 }
 
-func handleMCPRequest(client *http.Client, method string, params json.RawMessage) (any, error) {
+func handleMCPRequest(client *http.Client, token, method string, params json.RawMessage) (any, error) {
 	switch method {
 	case "initialize":
 		return map[string]any{
@@ -384,7 +435,7 @@ func handleMCPRequest(client *http.Client, method string, params json.RawMessage
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, err
 		}
-		text, isErr := callBridgeTool(client, p.Name, p.Arguments)
+		text, isErr := callBridgeTool(client, token, p.Name, p.Arguments)
 		return map[string]any{
 			"content": []map[string]any{{"type": "text", "text": text}},
 			"isError": isErr,
@@ -395,7 +446,7 @@ func handleMCPRequest(client *http.Client, method string, params json.RawMessage
 	}
 }
 
-func callBridgeTool(client *http.Client, name string, args json.RawMessage) (string, bool) {
+func callBridgeTool(client *http.Client, token, name string, args json.RawMessage) (string, bool) {
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
 	}
@@ -413,7 +464,16 @@ func callBridgeTool(client *http.Client, name string, args json.RawMessage) (str
 		return "unknown tool: " + name, true
 	}
 
-	resp, err := client.Post(endpoint, "application/json", bytes.NewReader(args))
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(args))
+	if err != nil {
+		return err.Error(), true
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		// Identity travels in a header, never in model-controlled tool arguments.
+		req.Header.Set(TokenHeader, token)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Sprintf("dxh bridge unavailable (is dxh running?): %v", err), true
 	}
@@ -446,13 +506,13 @@ func mcpTools() []map[string]any {
 		},
 		{
 			"name":        "dxh_send_message",
-			"description": "Send a message to another named dxh session (can be on a different harness: agy, codex, or claude).",
+			"description": "Send a message to another named dxh session (can be on a different harness: agy, codex, or claude). Rejected if the target runs with looser permissions than the calling session.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"session": map[string]any{"type": "string", "description": "Target session name or ID"},
 					"message": map[string]any{"type": "string", "description": "Message to send to the target agent"},
-					"from":    map[string]any{"type": "string", "description": "Optional sender session name"},
+					"from":    map[string]any{"type": "string", "description": "Sender label (ignored when called from a dxh session: the bridge uses the caller's real name)"},
 					"wait":    map[string]any{"type": "boolean", "description": "Wait for the target agent's reply (default true)"},
 				},
 				"required": []string{"session", "message"},
@@ -460,7 +520,7 @@ func mcpTools() []map[string]any {
 		},
 		{
 			"name":        "dxh_spawn_session",
-			"description": "Spawn a new child session on any harness (agy, codex, or claude) and optionally send an initial prompt.",
+			"description": "Spawn a new child session on any harness (agy, codex, or claude) and optionally send an initial prompt. The child never gets looser permissions than the calling session.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
