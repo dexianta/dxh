@@ -133,19 +133,27 @@ func (m *Model) remoteAutostartCmd() tea.Cmd {
 		return nil
 	}
 	mode := strings.TrimSpace(m.mgr.Setting(remoteAutostartKey))
+	var cmd tea.Cmd
 	switch {
 	case mode == "relay":
 		srv, tok := m.mgr.RemoteConfig()
 		if strings.TrimSpace(srv) == "" {
 			return nil
 		}
-		return m.startRemoteAgent(srv, tok, "")
+		cmd = m.startRemoteAgent(srv, tok, "")
 	case mode == "local":
-		return m.startRemoteAgent("", "", "")
+		cmd = m.startRemoteAgent("", "", "")
 	case strings.HasPrefix(mode, "local:"):
-		return m.startRemoteAgent("", "", strings.TrimPrefix(mode, "local:"))
+		cmd = m.startRemoteAgent("", "", strings.TrimPrefix(mode, "local:"))
 	}
-	return nil
+	if m.remoteAgent != nil {
+		note := "📱 Remote control resumed — same phone link"
+		if m.toast != "" && time.Now().Before(m.toastUntil) {
+			note = m.toast + " · " + note
+		}
+		m.setToastFor(note, 6*time.Second)
+	}
+	return cmd
 }
 
 func (m *Model) stopRemoteAgent() {

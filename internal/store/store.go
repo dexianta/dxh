@@ -31,8 +31,15 @@ func DefaultDBPath() (string, error) {
 // Open initializes or opens the SQLite database at path.
 func Open(path string) (*Store, error) {
 	if path != ":memory:" {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		dir := filepath.Dir(path)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("create db dir: %w", err)
+		}
+		// The DB holds transcripts, drafts, notes and the remote-control link secrets: keep
+		// dxh's own data dir private. Only tighten a directory that is dxh's (never e.g. the
+		// parent of a custom DB path like /tmp).
+		if filepath.Base(dir) == ".dxh" {
+			_ = os.Chmod(dir, 0o700)
 		}
 	}
 	db, err := sql.Open("sqlite", path)
@@ -46,6 +53,11 @@ func Open(path string) (*Store, error) {
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	if path != ":memory:" {
+		for _, f := range []string{path, path + "-wal", path + "-shm"} {
+			_ = os.Chmod(f, 0o600) // private to the user (existing installs were 0644)
+		}
 	}
 	return s, nil
 }

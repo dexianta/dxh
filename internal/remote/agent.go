@@ -235,6 +235,15 @@ func (a *Agent) Rotate() (string, error) {
 	}
 	a.mu.Lock()
 	a.clientSecret = newSec
+	if !a.status.Connected {
+		// Not registered right now (e.g. our tunnel ID is held by another registration):
+		// a deliberate rotate also takes a fresh tunnel so the new link can connect.
+		if reconn, err := randomToken(24); err == nil {
+			a.tunnelID = ""
+			a.reconnectSecret = reconn
+			a.status.ShareURL = ""
+		}
+	}
 	tid := a.tunnelID
 	baseURL := a.status.ServerURL
 	a.status.ClientCount = 0
@@ -440,7 +449,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 	for {
 		_, data, err := conn.Read(connCtx)
 		if err != nil {
-			readErr = err
+			if readErr == nil { // keep a server-reported error (e.g. a tunnel conflict) over the follow-up "context canceled"
+				readErr = err
+			}
 			break
 		}
 		var env HostEnvelope
@@ -502,14 +513,11 @@ func (a *Agent) runOneConnection() (bool, error) {
 		case "error":
 			readErr = errors.New(env.Error)
 			if strings.Contains(env.Error, "already in use") {
-				// Our saved tunnel ID is held by someone else (e.g. squatted after a relay
-				// restart). Retrying it forever would lock us out: take a fresh ID instead.
-				if sec, err := randomToken(24); err == nil {
-					a.mu.Lock()
-					a.tunnelID = ""
-					a.reconnectSecret = sec
-					a.mu.Unlock()
-				}
+				// Our saved tunnel ID is currently held by another registration. Never re-key
+				// silently — that would break the phone's link without the user knowing. Keep
+				// the identity and keep retrying (the holder expires once it disconnects); the
+				// user can run /remote-control rotate to get a new link deliberately.
+				readErr = errors.New("this link's tunnel is held by another host on the relay; retrying (use /remote-control rotate for a new link)")
 			}
 			connCancel()
 		}

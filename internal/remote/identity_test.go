@@ -93,3 +93,66 @@ func TestRemoteLinkSurvivesHostRestart(t *testing.T) {
 		t.Fatalf("expected an 'offline' auth error for an unknown tunnel, got %+v", env)
 	}
 }
+
+func TestTunnelConflictNeverSilentlyRekeys(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+	srv := NewServer(ServerConfig{})
+	defer srv.Close()
+	httpSrv := httptest.NewServer(srv.Handler())
+	defer httpSrv.Close()
+
+	holder, err := StartAgent(mgr, AgentConfig{ServerURL: httpSrv.URL})
+	if err != nil {
+		t.Fatalf("StartAgent holder: %v", err)
+	}
+	defer holder.Stop()
+	deadline := time.Now().Add(3 * time.Second)
+	for !holder.Status().Connected {
+		if time.Now().After(deadline) {
+			t.Fatalf("holder never registered")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	held := holder.CurrentIdentity()
+
+	// A host whose saved identity names the same tunnel but has a different reconnect secret.
+	var rekeyed []Identity
+	var mu sync.Mutex
+	b, err := StartAgent(mgr, AgentConfig{ServerURL: httpSrv.URL,
+		Identity: Identity{TunnelID: held.TunnelID, ClientSecret: "phone-secret-b", ReconnectSecret: "other-reconnect-secret"},
+		OnIdentity: func(i Identity) {
+			mu.Lock()
+			rekeyed = append(rekeyed, i)
+			mu.Unlock()
+		}})
+	if err != nil {
+		t.Fatalf("StartAgent b: %v", err)
+	}
+	defer b.Stop()
+	deadline = time.Now().Add(3 * time.Second)
+	for !strings.Contains(b.Status().LastError, "held by another host") {
+		if time.Now().After(deadline) {
+			t.Fatalf("conflict should be surfaced, status=%+v", b.Status())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := b.CurrentIdentity(); got.TunnelID != held.TunnelID || got.ReconnectSecret != "other-reconnect-secret" {
+		t.Fatalf("identity must not change behind the user's back: %+v", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, i := range rekeyed {
+		if i.TunnelID != held.TunnelID {
+			t.Fatalf("a different tunnel ID was persisted without the user asking: %+v", i)
+		}
+	}
+}
