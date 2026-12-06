@@ -48,6 +48,7 @@ type TaskSnapshot struct {
 	Task             core.Task
 	NativeID         string
 	PendingInput     *core.InputRequest
+	PendingCount     int // unanswered requests including PendingInput (more may queue behind it)
 	LastActivity     string
 	LatestThought    string
 	LastMessageAt    time.Time
@@ -90,6 +91,9 @@ type managedTask struct {
 	nativeID        string
 	liveAdapter     adapter.Adapter
 	pendingInput    *core.InputRequest
+	// pendingQueue holds further unanswered requests behind pendingInput (e.g. parallel tool
+	// permissions, or a background subagent's prompt). Answering one shows the next.
+	pendingQueue []*core.InputRequest
 	lastActivity    string
 	latestThought   string
 	lastLocalTurnAt time.Time
@@ -1754,7 +1758,7 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 	mt.dispatchingQueuedAt = time.Time{}
 	mt.queuePaused = false
 	mt.runningSince = time.Time{}
-	mt.pendingInput = nil
+	mt.clearPending()
 
 	handoff := buildHandoffPrompt(mt.task.Name, prevHarness, mt.task.Cwd, mt.timeline)
 
@@ -1847,7 +1851,7 @@ func (m *Manager) CompactTask(taskID, focus string) error {
 	mt.dispatchingQueuedAt = time.Time{}
 	mt.queuePaused = false
 	mt.runningSince = time.Time{}
-	mt.pendingInput = nil
+	mt.clearPending()
 
 	handoff := buildHandoffPrompt(mt.task.Name, harness, mt.task.Cwd, mt.timeline)
 	focus = strings.TrimSpace(focus)
@@ -2128,7 +2132,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			qp := mt.queuedPrompts[0]
 			mt.queuedPrompts = mt.queuedPrompts[1:]
 			mt.liveAdapter = nil
-			mt.pendingInput = nil
+			mt.clearPending()
 			mt.externalActive = false
 			mt.interruptingForQueue = false
 			mt.interruptRequestedAt = time.Time{}
@@ -2162,7 +2166,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			m.mu.Lock()
 			if mt, ok := m.tasks[taskID]; ok && mt.liveAdapter == ad {
 				mt.liveAdapter = nil
-				mt.pendingInput = nil
+				mt.clearPending()
 				mt.externalActive = false
 				mt.interruptingForQueue = false
 				mt.interruptRequestedAt = time.Time{}
@@ -2384,7 +2388,7 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 	// Never queue into a dormant / externalActive-only task (liveAdapter == nil && !launching),
 	// because there is no local pumpEvents loop to drain the queue.
 	if (mt.launching && mt.liveAdapter == nil) ||
-		(mt.liveAdapter != nil && mt.pendingInput != nil && mt.pendingInput.Kind == core.InputKindPermission) ||
+		(mt.liveAdapter != nil && mt.pendingInput != nil) ||
 		(harnessQueuesMidTurn(mt.task.ActiveHarness) && mt.liveAdapter != nil && mt.task.State == core.StateRunning) {
 		mt.queuedPrompts = append(mt.queuedPrompts, queuedPrompt{text: text, attachments: attsCopy})
 		if canSteerForBackgroundWorkLocked(mt) {
@@ -2434,7 +2438,7 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 	mt.pendingBgConflict = nil
 	mt.forkNextResume = false
 	if mt.pendingInput != nil && mt.liveAdapter == nil {
-		mt.pendingInput = nil
+		mt.clearPending()
 	}
 	if ad == nil {
 		mt.launching = true
@@ -2938,14 +2942,21 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			}
 			mt.task.State = ev.State
 			mt.task.UpdatedAt = ev.Timestamp
-			mt.pendingInput = nil
-			mt.task.AttentionNote = ""
+			// A harness that resumes running while one of its requests is still unanswered is
+			// still blocked on you: keep the request (and NeedsInput) instead of hiding it.
+			stillBlocked := ev.State == core.StateRunning && mt.pendingInput != nil
+			if stillBlocked {
+				mt.task.State = core.StateNeedsInput
+			} else {
+				mt.clearPending()
+				mt.task.AttentionNote = ""
+			}
 			switch ev.State {
 			case core.StateRunning:
 				if mt.runningSince.IsZero() {
 					mt.runningSince = ev.Timestamp
 				}
-				if mt.lastActivity == "" || strings.HasPrefix(mt.lastActivity, "Idle") || strings.HasPrefix(mt.lastActivity, "Needs") {
+				if !stillBlocked && (mt.lastActivity == "" || strings.HasPrefix(mt.lastActivity, "Idle") || strings.HasPrefix(mt.lastActivity, "Needs")) {
 					mt.lastActivity = "Running..."
 				}
 			case core.StateIdle:
@@ -3034,7 +3045,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 					label += ": " + truncateLine(ev.InputReq.Details, 40)
 				}
 				mt.lastActivity = "Auto-approved · " + label
-				if mt.task.State != core.StateIdle {
+				if mt.pendingInput != nil {
+					mt.task.State = core.StateNeedsInput // another request still waits on you
+				} else if mt.task.State != core.StateIdle {
 					mt.task.State = core.StateRunning
 				}
 				mt.task.UpdatedAt = ev.Timestamp
@@ -3048,13 +3061,10 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			if ev.InputReq != nil && ev.InputReq.Kind == core.InputKindPermission && mt.task.PermissionMode != core.PermAsk && guardOn && isSideEffectRequest(ev.InputReq) {
 				ev.InputReq.Title = "Side-effect guard · " + ev.InputReq.Title
 			}
-			mt.pendingInput = ev.InputReq
+			mt.addPending(ev.InputReq)
 			mt.task.State = core.StateNeedsInput
-			if ev.InputReq != nil {
-				note := ev.InputReq.Title
-				if ev.InputReq.Details != "" {
-					note += ": " + truncateLine(ev.InputReq.Details, 48)
-				}
+			if mt.pendingInput != nil {
+				note := pendingAttentionNote(mt.pendingInput)
 				mt.task.AttentionNote = note
 				mt.lastActivity = "Needs input · " + note
 			}
@@ -3069,7 +3079,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		case core.EventTurnDone:
 			flushedChunk = takeTextChunk()
 			mt.applyHistoricalEvent(ev)
-			mt.pendingInput = nil
+			mt.clearPending()
 			mt.task.AttentionNote = ""
 			mt.dispatchingQueued = false
 			mt.dispatchingQueuedAt = time.Time{}
@@ -3285,7 +3295,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 	if mt, ok := m.tasks[taskID]; ok && mt.liveAdapter == ad {
 		mt.liveAdapter = nil
 		mt.launching = false
-		mt.pendingInput = nil
+		mt.clearPending()
 		wasInterruptedForQueue := mt.interruptingForQueue
 		mt.interruptingForQueue = false
 		mt.interruptRequestedAt = time.Time{}
@@ -3341,7 +3351,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				prompt:      mt.lastSentPrompt.text,
 				attachments: append([]core.Attachment(nil), mt.lastSentPrompt.attachments...),
 			}
-			mt.pendingInput = req
+			mt.addPending(req)
 			mt.task.State = core.StateNeedsInput
 			mt.runningSince = time.Time{}
 			mt.task.AttentionNote = fmt.Sprintf("Claude session running in background (%s)", detectedBgConflictID)
@@ -3439,18 +3449,35 @@ func (m *Manager) SetPermissionMode(taskID string, mode core.PermissionMode) err
 	t := mt.task
 
 	var autoApproveAdapter adapter.Adapter
-	var autoApproveReqID string
-	// Switching to auto approves the pending request only if auto mode would have approved it
-	// on arrival: plan approvals and guarded side-effect actions still wait for you.
-	if mode == core.PermAuto && mt.liveAdapter != nil && m.autoApprovableLocked(mt, mt.pendingInput) {
-		autoApproveAdapter = mt.liveAdapter
-		autoApproveReqID = mt.pendingInput.ID
-		mt.pendingInput = nil
-		mt.task.State = core.StateRunning
-		mt.task.AttentionNote = ""
-		mt.lastActivity = "Auto-approved · running..."
-		t = mt.task
-		m.writeStatusFileLocked()
+	var autoApproveIDs []string
+	// Switching to auto approves pending requests only if auto mode would have approved them
+	// on arrival: plan approvals, questions and guarded side-effect actions still wait for you.
+	if mode == core.PermAuto && mt.liveAdapter != nil {
+		var approvable []string
+		for _, req := range mt.pendingRequests() {
+			if m.autoApprovableLocked(mt, req) {
+				approvable = append(approvable, req.ID)
+			}
+		}
+		for _, id := range approvable {
+			mt.takePending(id)
+		}
+		if len(approvable) > 0 {
+			autoApproveAdapter = mt.liveAdapter
+			autoApproveIDs = approvable
+			if mt.pendingInput != nil {
+				note := pendingAttentionNote(mt.pendingInput)
+				mt.task.State = core.StateNeedsInput
+				mt.task.AttentionNote = note
+				mt.lastActivity = "Needs input · " + note
+			} else {
+				mt.task.State = core.StateRunning
+				mt.task.AttentionNote = ""
+				mt.lastActivity = "Auto-approved · running..."
+			}
+			t = mt.task
+			m.writeStatusFileLocked()
+		}
 	}
 	m.mu.Unlock()
 
@@ -3459,9 +3486,11 @@ func (m *Manager) SetPermissionMode(taskID string, mode core.PermissionMode) err
 	}
 	if autoApproveAdapter != nil {
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			_ = autoApproveAdapter.Respond(ctx, core.InputDecision{RequestID: autoApproveReqID, Action: "allow_once"})
+			for _, id := range autoApproveIDs {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				_ = autoApproveAdapter.Respond(ctx, core.InputDecision{RequestID: id, Action: "allow_once"})
+				cancel()
+			}
 		}()
 	}
 	m.notify(taskID, "state")
@@ -3502,7 +3531,7 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 	if mt.pendingBgConflict != nil && mt.pendingInput != nil && (decision.RequestID == "" || decision.RequestID == mt.pendingBgConflict.reqID) {
 		conflict := mt.pendingBgConflict
 		mt.pendingBgConflict = nil
-		mt.pendingInput = nil
+		mt.takePending(conflict.reqID)
 		choice := resolveBgConflictChoice(decision)
 		now := time.Now()
 		harness := mt.task.ActiveHarness
@@ -3632,10 +3661,14 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 		m.mu.Unlock()
 		return errors.New("no pending input request for task")
 	}
-	if decision.RequestID == "" {
-		decision.RequestID = mt.pendingInput.ID
+	// Answer exactly the request the decision names (default: the one shown). A stale answer
+	// (e.g. from a second frontend) must not consume a different request.
+	pendingReq := mt.takePending(decision.RequestID)
+	if pendingReq == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("request %q is no longer pending", decision.RequestID)
 	}
-	pendingReq := mt.pendingInput
+	decision.RequestID = pendingReq.ID
 	now := time.Now()
 	var answerEv *core.Event
 	if pendingReq.Kind == core.InputKindQuestion && decision.Action == "answer" {
@@ -3659,10 +3692,17 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 			mt.task.UpdatedAt = now
 		}
 	}
-	mt.pendingInput = nil
-	mt.task.State = core.StateRunning
-	mt.task.AttentionNote = ""
-	mt.lastActivity = "Running..."
+	if mt.pendingInput != nil {
+		// More requests are waiting: show the next one.
+		note := pendingAttentionNote(mt.pendingInput)
+		mt.task.State = core.StateNeedsInput
+		mt.task.AttentionNote = note
+		mt.lastActivity = "Needs input · " + note
+	} else {
+		mt.task.State = core.StateRunning
+		mt.task.AttentionNote = ""
+		mt.lastActivity = "Running..."
+	}
 	m.writeStatusFileLocked()
 	tCopy := mt.task
 	m.mu.Unlock()
@@ -3749,7 +3789,7 @@ func (m *Manager) CancelTurn(taskID string) error {
 	if ad == nil {
 		if mt.pendingBgConflict != nil {
 			mt.pendingBgConflict = nil
-			mt.pendingInput = nil
+			mt.clearPending()
 			mt.task.State = core.StateIdle
 			mt.task.AttentionNote = ""
 			mt.runningSince = time.Time{}
@@ -3784,7 +3824,7 @@ func (m *Manager) CancelTurn(taskID string) error {
 
 	if mt.task.State == core.StateRunning && !mt.cancelRequestedAt.IsZero() && time.Since(mt.cancelRequestedAt) >= forceEscalateAfter {
 		mt.liveAdapter = nil
-		mt.pendingInput = nil
+		mt.clearPending()
 		mt.externalActive = false
 		mt.interruptingForQueue = false
 		mt.interruptRequestedAt = time.Time{}
@@ -3837,7 +3877,7 @@ func (m *Manager) DetachForNative(taskID string) (core.Harness, string, string, 
 	mt.dispatchingQueuedAt = time.Time{}
 	mt.queuePaused = false
 	mt.runningSince = time.Time{}
-	mt.pendingInput = nil
+	mt.clearPending()
 	mt.queuedPrompts = nil
 	mt.task.State = core.StateIdle
 	mt.task.AttentionNote = ""
@@ -4020,6 +4060,7 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 	if mt.pendingInput != nil {
 		cp := *mt.pendingInput
 		snap.PendingInput = &cp
+		snap.PendingCount = 1 + len(mt.pendingQueue)
 	}
 	if includeTimeline && len(mt.timeline) > 0 {
 		snap.Timeline = make([]TimelineItem, len(mt.timeline))
@@ -4066,6 +4107,67 @@ func (m *Manager) writeStatusFileLocked() {
 	m.hasLastStatus = true
 	_ = os.MkdirAll(filepath.Dir(m.statusPath), 0o755)
 	_ = os.WriteFile(m.statusPath, []byte(out), 0o644)
+}
+
+// addPending queues req behind the request currently shown (replacing one with the same ID).
+func (mt *managedTask) addPending(req *core.InputRequest) {
+	if req == nil {
+		return
+	}
+	if mt.pendingInput == nil || mt.pendingInput.ID == req.ID {
+		mt.pendingInput = req
+		return
+	}
+	for i, q := range mt.pendingQueue {
+		if q.ID == req.ID {
+			mt.pendingQueue[i] = req
+			return
+		}
+	}
+	mt.pendingQueue = append(mt.pendingQueue, req)
+}
+
+// takePending removes and returns the pending request with id ("" = the one shown); the next
+// queued request becomes the one shown. Returns nil if no such request is pending.
+func (mt *managedTask) takePending(id string) *core.InputRequest {
+	if mt.pendingInput != nil && (id == "" || mt.pendingInput.ID == id) {
+		req := mt.pendingInput
+		mt.pendingInput = nil
+		if len(mt.pendingQueue) > 0 {
+			mt.pendingInput = mt.pendingQueue[0]
+			mt.pendingQueue = mt.pendingQueue[1:]
+		}
+		return req
+	}
+	for i, q := range mt.pendingQueue {
+		if q.ID == id {
+			mt.pendingQueue = append(mt.pendingQueue[:i], mt.pendingQueue[i+1:]...)
+			return q
+		}
+	}
+	return nil
+}
+
+// clearPending drops every pending request (the turn ended, the process went away, …).
+func (mt *managedTask) clearPending() {
+	mt.pendingInput = nil
+	mt.pendingQueue = nil
+}
+
+// pendingRequests lists the shown request followed by the queued ones.
+func (mt *managedTask) pendingRequests() []*core.InputRequest {
+	if mt.pendingInput == nil {
+		return nil
+	}
+	return append([]*core.InputRequest{mt.pendingInput}, mt.pendingQueue...)
+}
+
+func pendingAttentionNote(req *core.InputRequest) string {
+	note := req.Title
+	if req.Details != "" {
+		note += ": " + truncateLine(req.Details, 48)
+	}
+	return note
 }
 
 // hasBackgroundWork reports whether any subagent is running or a background task is pending.
@@ -4180,7 +4282,7 @@ func (m *Manager) reconcileQueuesOnce() {
 				qp := mt.queuedPrompts[0]
 				mt.queuedPrompts = mt.queuedPrompts[1:]
 				mt.liveAdapter = nil
-				mt.pendingInput = nil
+				mt.clearPending()
 				mt.externalActive = false
 				mt.interruptingForQueue = false
 				mt.interruptRequestedAt = time.Time{}
@@ -4203,7 +4305,7 @@ func (m *Manager) reconcileQueuesOnce() {
 		if !mt.cancelRequestedAt.IsZero() && mt.task.State == core.StateRunning && mt.liveAdapter != nil && !mt.interruptingForQueue && now.Sub(mt.cancelRequestedAt) >= autoEscalateAfter {
 			oldAd := mt.liveAdapter
 			mt.liveAdapter = nil
-			mt.pendingInput = nil
+			mt.clearPending()
 			mt.externalActive = false
 			mt.interruptingForQueue = false
 			mt.interruptRequestedAt = time.Time{}

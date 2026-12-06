@@ -6349,7 +6349,11 @@ func (m *Model) renderPendingInputBox(req *core.InputRequest, width int) string 
 	var b strings.Builder
 
 	if req.Kind == core.InputKindPermission {
-		b.WriteString(styleWarnBadge.Render("▲ " + truncateDisplay(req.Title, innerW-2)))
+		title := req.Title
+		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok && snap.PendingCount > 1 && snap.PendingInput != nil && snap.PendingInput.ID == req.ID {
+			title += fmt.Sprintf("  (+%d more waiting)", snap.PendingCount-1)
+		}
+		b.WriteString(styleWarnBadge.Render("▲ " + truncateDisplay(title, innerW-2)))
 		if req.Details != "" {
 			// Show the full command/details (wrapped, up to permDetailMaxLines) so you can see
 			// exactly what you are approving.
