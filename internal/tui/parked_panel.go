@@ -1098,9 +1098,7 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "?":
-		m.sidebarFocused = false
-		m.prevMode = modeChat
-		m.mode = modeHelp
+		m.openHelp(modeChat)
 		return m, nil
 	}
 

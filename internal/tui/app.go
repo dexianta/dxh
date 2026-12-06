@@ -217,6 +217,10 @@ type Model struct {
 	toastUntil       time.Time
 	toastErr         bool         // current toast is a failure (error style, longer)
 	tipsOff          bool         // /tips off (persisted setting "tips")
+	helpView         helpSheetView
+	// inlinePanelMaxRows, when > 0, caps inline panels rendered below the Chat composer.
+	inlinePanelMaxRows int
+	helpScroll       int
 	toastLog         []toastEntry // recent toasts, newest last (/log)
 
 	// Cached per-provider model & reasoning effort catalogs
@@ -1939,8 +1943,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.catalogSearchMode = true
 				return m, nil
 			case "?":
-				m.prevMode = modeCatalog
-				m.mode = modeHelp
+				m.openHelp(modeCatalog)
 				return m, nil
 			default:
 				if msg.Type == tea.KeyRunes && len(msg.Runes) > 0 {
@@ -2112,12 +2115,15 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "?":
-		m.prevMode = modeCatalog
-		m.mode = modeHelp
+		m.openHelp(modeCatalog)
 		return m, nil
 
 	case "u":
 		return m, m.openUsagePanel()
+
+	case "L":
+		m.openLog(modeCatalog)
+		return m, nil
 
 	case "R":
 		return m, m.openRemotePanel()
@@ -2655,8 +2661,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// "?" when input is empty opens the shortcuts cheatsheet (matching "? for shortcuts").
 	if key == "?" && len(m.inputRunes) == 0 {
-		m.prevMode = modeChat
-		m.mode = modeHelp
+		m.openHelp(modeChat)
 		return m, nil
 	}
 
@@ -3247,8 +3252,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.launchNativeCLI(m.activeTaskID)
 
 	case "?":
-		m.prevMode = modeChat
-		m.mode = modeHelp
+		m.openHelp(modeChat)
 		return m, nil
 	}
 
@@ -3628,6 +3632,10 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		m.setTipsCommand(args)
 		return m, nil
 
+	case "log", "messages":
+		m.openLog(modeChat)
+		return m, nil
+
 	case "sticky":
 		arg := strings.ToLower(strings.TrimSpace(args))
 		switch arg {
@@ -3948,19 +3956,6 @@ func (m *Model) jumpToNeedsInput() bool {
 
 // --- Shortcuts help modal ---
 
-func (m *Model) updateHelp(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "ctrl+c":
-		return m.requestQuit("Ctrl+C")
-	case "up", "esc", "?", "q", "enter":
-		if m.prevMode == modeChat && m.activeTaskID != "" {
-			m.mode = modeChat
-		} else {
-			m.mode = modeCatalog
-		}
-	}
-	return m, nil
-}
 
 // --- New / Parallel / Delegate Parked inline panel ---
 
@@ -4585,42 +4580,19 @@ func (m *Model) viewCatalog() string {
 	if inlineLines := m.renderActiveInlinePanel(m.width); len(inlineLines) > 0 {
 		footerLines = append([]string{bottomDivider}, inlineLines...)
 	} else if m.catalogFolderFocus {
-		var hintStr string
+		ctx := "noquery"
 		if len(m.catalogFolderQuery) > 0 {
-			hintStr = styleKeyHint.Render("←/→") + styleMuted.Render(" pick folder  ") +
-				styleKeyHint.Render("Backspace") + styleMuted.Render(" edit  ") +
-				styleKeyHint.Render("*") + styleMuted.Render(" pin  ") +
-				styleKeyHint.Render("↓/Enter") + styleMuted.Render(" sessions  ") +
-				styleKeyHint.Render("Esc") + styleMuted.Render(" clear")
-		} else {
-			hintStr = styleKeyHint.Render("←/→") + styleMuted.Render(" pick folder  ") +
-				styleKeyHint.Render("type") + styleMuted.Render(" filter  ") +
-				styleKeyHint.Render("*") + styleMuted.Render(" pin  ") +
-				styleKeyHint.Render("↓/Enter") + styleMuted.Render(" sessions  ") +
-				styleKeyHint.Render("0") + styleMuted.Render(" all")
+			ctx = "query"
 		}
 		footerLines = []string{
 			bottomDivider,
-			" " + truncateStyledHints(m.width-2, hintStr),
+			" " + renderKeyHints([]keySection{{Binds: catalogFolderBinds()}}, ctx, m.width-2),
 			"",
 		}
 	} else {
 		footerLines = []string{
 			bottomDivider,
-			" " + truncateStyledHints(m.width-2,
-				styleKeyHint.Render("←/↑")+styleMuted.Render(" folders  ")+
-					styleKeyHint.Render("Tab")+styleMuted.Render(" next  ")+
-					styleKeyHint.Render("Enter")+styleMuted.Render(" open  ")+
-					styleKeyHint.Render("Space")+styleMuted.Render(" seen  ")+
-					styleKeyHint.Render("*")+styleMuted.Render(" pin  ")+
-					styleKeyHint.Render("n")+styleMuted.Render(" new  ")+
-					styleKeyHint.Render("g")+styleMuted.Render(" group  ")+
-					styleKeyHint.Render("/")+styleMuted.Render(" search  ")+
-					styleKeyHint.Render("Ctrl+O")+styleMuted.Render(" native  ")+
-					styleKeyHint.Render("u")+styleMuted.Render(" usage  ")+
-					styleKeyHint.Render("v")+styleMuted.Render(" peek  ")+
-					styleKeyHint.Render("?")+styleMuted.Render(" keys"),
-			),
+			" " + renderKeyHints(catalogKeymap()[:4], "", m.width-2),
 			"",
 		}
 	}
@@ -5792,7 +5764,11 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		shellBoxLines = renderShellBox(st, paneWidth, maxShellBody, spin)
 	}
 
+	// Rows an inline panel below the composer may use without pushing the header off-screen
+	// (header + divider + boxes + toast/queue/attachment + composer and rules + 3 prose rows).
+	m.inlinePanelMaxRows = m.height - (2 + len(inputBoxLines) + len(btwBoxLines) + len(shellBoxLines) + min(6, len(snap.QueuedPrompts)) + 2 + 3 + 3)
 	belowComposerLines := m.renderActiveInlinePanel(paneWidth)
+	m.inlinePanelMaxRows = 0
 	if len(belowComposerLines) == 0 && m.mode == modeChat {
 		if active, prefix, matches := slashDropdownState(string(m.inputRunes)); active && !m.slashHidden {
 			cur := m.slashCursor
@@ -6232,66 +6208,6 @@ func (m *Model) renderInlineConfirmKillPanel(width int) []string {
 	return []string{row1, row2, row3}
 }
 
-func (m *Model) renderInlineHelpPanel(width int) []string {
-	head := "  " + m.brandTitle() + styleDrawerTitle.Render(" · Shortcuts")
-	if sub := styleDim.Render("  (press ? or Esc to close)"); lipgloss.Width(head)+lipgloss.Width(sub) <= width {
-		head += sub
-	}
-	type kv struct{ k, v string }
-	nav := []kv{
-		{"← / →", "Catalog / focus top-right sessions"},
-		{"Tab", "Switch between Sessions and Parked & Notes"},
-		{"Esc", "Back to Catalog (or unfocus panel)"},
-		{"Ctrl+\\", "Open / close floating sessions"},
-		{"Alt+↑↓", "Switch session (or Alt+1..9)"},
-		{"Ctrl+A", "Jump to session needing input"},
-		{"↑ / t", "Catalog folder bar (←/→ pick, 0 All)"},
-		{"Space/*/P", "Mark seen · Pin ★ session / folder"},
-		{"H / -", "Archive folder ⊘ (H in Archived restores)"},
-		{"n / f", "New / parallel session"},
-	}
-	chat := []kv{
-		{"/", "Slash commands (/usage, /park, /model)"},
-		{"Alt+P", "Open Parked Discussions below input"},
-		{"↑ / ↓", "Cycle prompt history"},
-		{"Ctrl+V", "Paste/drop image (Ctrl+X cancel/clear)"},
-		{"Enter", "Send queued now · Ctrl+X cancel last"},
-		{"@name", "Relay message to another session"},
-		{"Alt+↵", "Newline · Ctrl+Y auto/ask"},
-		{"Ctrl+O", "Native CLI · Ctrl+R reload · Ctrl+T think"},
-	}
-	renderItem := func(item kv, colW int) string {
-		kPad := padRightDisplay(item.k, 8)
-		vMax := max(6, colW-10)
-		return "  " + styleKeyHint.Render(kPad) + styleMuted.Render(truncateDisplay(item.v, vMax))
-	}
-	if width >= 86 {
-		colW := (width - 2) / 2
-		lines := []string{
-			head,
-			padStyledWidth("  "+styleSectionHead.Render("NAVIGATION"), colW) + "  " + styleSectionHead.Render("CHAT & AGENTS"),
-		}
-		for i := 0; i < max(len(nav), len(chat)); i++ {
-			left, right := "", ""
-			if i < len(nav) {
-				left = renderItem(nav[i], colW)
-			}
-			if i < len(chat) {
-				right = renderItem(chat[i], width-colW)
-			}
-			lines = append(lines, padStyledWidth(left, colW)+right)
-		}
-		return lines
-	}
-	lines := []string{head}
-	for _, it := range nav[:4] {
-		lines = append(lines, renderItem(it, width))
-	}
-	for _, it := range chat[:4] {
-		lines = append(lines, renderItem(it, width))
-	}
-	return lines
-}
 
 func (m *Model) renderInlineModelPanel(width int) []string {
 	models := m.modelOptionsForHarness(m.modelHarness)

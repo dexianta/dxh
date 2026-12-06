@@ -263,6 +263,7 @@ func TestCatalogHeaderKeepsYourTurnCountWhenNarrow(t *testing.T) {
 		if lipgloss.Width(strings.SplitN(view, "\n", 2)[0]) > w {
 			t.Fatalf("width %d: header overflows: %q", w, head)
 		}
+		assertLayoutFits(t, fmt.Sprintf("catalog %dx20", w), view, w, 20)
 	}
 	m := uxCatalogModel(t, 100, 20)
 	if head := stripANSI(strings.SplitN(m.View(), "\n", 2)[0]); !strings.Contains(head, "▲ 1 your turn") || !strings.Contains(head, "by:inbox") {
