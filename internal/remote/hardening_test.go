@@ -412,7 +412,10 @@ func waitConnected(t *testing.T, a *Agent) AgentStatus {
 	}
 }
 
-func TestLocalModeNeverBindsAllInterfaces(t *testing.T) {
+// Local mode listens on every interface, so a saved phone link keeps working when the
+// network changes after dxh started (Wi-Fi/Tailscale coming up later, the link paired on a
+// different interface than this start detected). The link uses the detected address.
+func TestLocalModeListensOnEveryInterface(t *testing.T) {
 	withReachable(t, "127.0.0.1", reachLoopback)
 	a, err := StartAgent(newTestManager(t), AgentConfig{})
 	if err != nil {
@@ -421,20 +424,18 @@ func TestLocalModeNeverBindsAllInterfaces(t *testing.T) {
 	defer a.Stop()
 	st := waitConnected(t, a)
 
-	if len(a.localAddrs) == 0 {
-		t.Fatalf("no local listeners recorded")
+	if len(a.localAddrs) != 1 {
+		t.Fatalf("want one listener, got %v", a.localAddrs)
 	}
-	for _, addr := range a.localAddrs {
-		host, _, err := net.SplitHostPort(addr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() || !ip.IsLoopback() {
-			t.Fatalf("local mode must bind only loopback + the detected address, got listener %s", addr)
-		}
+	host, _, err := net.SplitHostPort(a.localAddrs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsUnspecified() {
+		t.Fatalf("local mode must listen on every interface, got %s", a.localAddrs[0])
 	}
 	if st.Warning != "" {
-		t.Fatalf("loopback-only local mode should not warn, got %q", st.Warning)
+		t.Fatalf("a loopback link should not warn, got %q", st.Warning)
 	}
 	if a.localHTTP.ReadHeaderTimeout <= 0 {
 		t.Fatalf("local-mode http.Server has no ReadHeaderTimeout")

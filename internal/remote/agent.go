@@ -34,9 +34,9 @@ type AgentConfig struct {
 	// AllowInsecure permits a plain http:// / ws:// relay on a non-loopback host (see
 	// CheckRelayURL). Without it StartAgent refuses such relays.
 	AllowInsecure bool
-	// LocalListenAddr is used only when ServerURL is empty. By default the local relay binds
-	// only to loopback plus the detected reachable address (Tailscale preferred, else LAN), never
-	// to all interfaces; set this to override (e.g. "0.0.0.0:8787").
+	// LocalListenAddr is used only when ServerURL is empty. By default the local relay listens
+	// on every interface and links to the detected reachable address (Tailscale preferred,
+	// else LAN); set this to bind one address instead (e.g. "100.64.1.2:8787").
 	LocalListenAddr string
 	// DefaultTaskID is the task initially displayed when a phone connects.
 	DefaultTaskID string
@@ -1674,8 +1674,8 @@ func localPlainLANWarning(what string) string {
 	return "Local mode is serving plain HTTP on " + what + " — anyone on this network can sniff the link secret and run code on this machine. Prefer Tailscale, or a TLS relay via /remote-server https://…"
 }
 
-// listenLocalRelay opens the local-mode listeners. With no explicit addr it binds loopback plus
-// the single detected reachable address (never 0.0.0.0), reusing savedPort when it's free.
+// listenLocalRelay opens the local-mode listener. With no explicit addr it listens on every
+// interface (reusing savedPort when it's free) and links to the detected reachable address.
 // It returns the listeners, the host to put in share links, the host the agent itself should
 // dial, and a security warning (empty when the transport is loopback/Tailscale only).
 func listenLocalRelay(addr string, savedPort int) (lns []net.Listener, pubHost, selfHost, warning string, err error) {
@@ -1699,30 +1699,19 @@ func listenLocalRelay(addr string, savedPort int) (lns []net.Listener, pubHost, 
 		}
 	}
 
+	// Listen on every interface, as before: a phone link must keep working when the network
+	// changes under it (Wi-Fi or Tailscale coming up after dxh started, the link paired on
+	// Tailscale while this start detected the LAN, …). Binding only the address detected at
+	// startup broke those saved links. The link itself carries the detected address, and the
+	// panel warns when that is a plain LAN address.
 	ip, kind := reachableAddrFn()
-	open := func(port int) ([]net.Listener, error) {
-		lo, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-		if err != nil {
-			return nil, err
-		}
-		out := []net.Listener{lo}
-		if kind != reachLoopback && ip != "" && ip != "127.0.0.1" {
-			p := lo.Addr().(*net.TCPAddr).Port
-			ext, err := net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(p)))
-			if err != nil {
-				_ = lo.Close()
-				return nil, err
-			}
-			out = append(out, ext)
-		}
-		return out, nil
-	}
+	var ln net.Listener
 	if savedPort > 0 {
 		// Reuse the last port so the phone's saved local link still points here.
-		lns, err = open(savedPort)
+		ln, err = net.Listen("tcp", ":"+strconv.Itoa(savedPort))
 	}
-	for tries := 0; lns == nil && tries < 5; tries++ {
-		lns, err = open(0)
+	if ln == nil {
+		ln, err = net.Listen("tcp", ":0")
 	}
 	if err != nil {
 		return nil, "", "", "", err
@@ -1730,7 +1719,7 @@ func listenLocalRelay(addr string, savedPort int) (lns []net.Listener, pubHost, 
 	if kind == reachLAN {
 		warning = localPlainLANWarning("LAN address " + ip)
 	}
-	return lns, ip, "127.0.0.1", warning, nil
+	return []net.Listener{ln}, ip, "127.0.0.1", warning, nil
 }
 
 var tailscaleNet = func() *net.IPNet {
