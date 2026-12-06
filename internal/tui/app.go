@@ -239,6 +239,10 @@ type Model struct {
 	qReqID     string
 	qStepIdx   int
 	qOptionIdx int
+	// "Allow always" needs a second "a" within permAlwaysWindow for the same request, so one
+	// stray keystroke can never grant a permanent permission.
+	permAlwaysArmedID string
+	permAlwaysArmedAt time.Time
 	qAnswers   map[string]string
 	qMultiSel  map[string]map[int]bool
 	qOptHits   []questionOptHit
@@ -2449,18 +2453,31 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Quick permission / numbered question answers when composer is empty.
+	// Quick permission / numbered question answers when composer is empty. Only lowercase
+	// y/n/a act (so a capitalised first word like "Actually…" goes to the composer), and
+	// "allow always" needs a confirming second "a".
 	if snap.PendingInput != nil && len(m.inputRunes) == 0 {
 		if snap.PendingInput.Kind == core.InputKindPermission {
-			switch strings.ToLower(key) {
+			reqID := snap.PendingInput.ID
+			if key != "a" {
+				m.permAlwaysArmedID = ""
+			}
+			switch key {
 			case "y":
-				_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: snap.PendingInput.ID, Action: "allow_once"})
+				_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: reqID, Action: "allow_once"})
 				return m, nil
 			case "a":
-				_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: snap.PendingInput.ID, Action: "allow_always"})
+				if m.permAlwaysArmedID == reqID && time.Since(m.permAlwaysArmedAt) <= permAlwaysWindow {
+					m.permAlwaysArmedID = ""
+					_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: reqID, Action: "allow_always"})
+					return m, nil
+				}
+				m.permAlwaysArmedID = reqID
+				m.permAlwaysArmedAt = time.Now()
+				m.setToastFor("Press a again to always allow this for the session", permAlwaysWindow)
 				return m, nil
 			case "n":
-				_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: snap.PendingInput.ID, Action: "deny"})
+				_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: reqID, Action: "deny"})
 				return m, nil
 			}
 		} else if snap.PendingInput.Kind == core.InputKindQuestion {
@@ -2509,18 +2526,12 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
 				idx := int(key[0] - '1')
 				if idx < len(curQ.Options) {
+					// A digit only moves the selection; Enter sends it. Typing "10 files…"
+					// therefore can't fire option 1 by accident.
 					m.qOptionIdx = idx
 					if curQ.MultiSelect {
 						m.toggleQuestionOption(curQ, idx)
-						return m, nil
 					}
-					if len(m.attachments) > 0 {
-						m.setToast("Clear image attachment (Ctrl+X) to answer in text")
-						return m, nil
-					}
-					opt := curQ.Options[idx]
-					m.submitQuestionAnswer(snap.PendingInput, curQ, opt.ID, opt.Label)
-					m.scrollFromBottom = 0
 					return m, nil
 				}
 			}
@@ -6327,6 +6338,12 @@ func (m *Model) renderBottomDivider(width int) string {
 		styleDivider.Render(strings.Repeat("─", rightW))
 }
 
+// permAlwaysWindow is how long a first "a" stays armed waiting for the confirming second "a".
+const permAlwaysWindow = 3 * time.Second
+
+// permDetailMaxLines caps how many wrapped lines of a permission's command/details are shown.
+const permDetailMaxLines = 6
+
 func (m *Model) renderPendingInputBox(req *core.InputRequest, width int) string {
 	innerW := max(20, width-6)
 	var b strings.Builder
@@ -6334,12 +6351,24 @@ func (m *Model) renderPendingInputBox(req *core.InputRequest, width int) string 
 	if req.Kind == core.InputKindPermission {
 		b.WriteString(styleWarnBadge.Render("▲ " + truncateDisplay(req.Title, innerW-2)))
 		if req.Details != "" {
-			b.WriteString("\n" + styleText.Render(truncateDisplay(strings.Join(strings.Fields(req.Details), " "), innerW)))
+			// Show the full command/details (wrapped, up to permDetailMaxLines) so you can see
+			// exactly what you are approving.
+			lines := wrapPlain(strings.Join(strings.Fields(req.Details), " "), innerW)
+			if len(lines) > permDetailMaxLines {
+				lines = append(lines[:permDetailMaxLines-1], truncateDisplay(lines[permDetailMaxLines-1], innerW-2)+" …")
+			}
+			for _, ln := range lines {
+				b.WriteString("\n" + styleText.Render(ln))
+			}
 		}
 		b.WriteString("\n")
+		alwaysHint := styleKeyHint.Render("[a a]") + styleMuted.Render(" Always allow   ")
+		if m.permAlwaysArmedID == req.ID && time.Since(m.permAlwaysArmedAt) <= permAlwaysWindow {
+			alwaysHint = styleWarnBadge.Render("press a again: always allow") + "   "
+		}
 		b.WriteString(
 			styleKeyHint.Render("[y]") + styleMuted.Render(" Allow once   ") +
-				styleKeyHint.Render("[a]") + styleMuted.Render(" Allow always   ") +
+				alwaysHint +
 				styleKeyHint.Render("[n]") + styleMuted.Render(" Deny"),
 		)
 		return styleInputBox.Width(max(20, width-2)).Render(b.String())
@@ -6534,7 +6563,7 @@ func (m *Model) renderPendingInputBox(req *core.InputRequest, width int) string 
 	case nOpts > 0:
 		hint = styleKeyHint.Render("↑/↓") + styleDim.Render(" select · ") +
 			styleKeyHint.Render("Enter") + styleDim.Render(" confirm · ") +
-			styleKeyHint.Render(fmt.Sprintf("1–%d", nOpts)) + styleDim.Render(" quick pick · or type below")
+			styleKeyHint.Render(fmt.Sprintf("1–%d", nOpts)) + styleDim.Render(" jump · or type below")
 	default:
 		hint = styleDim.Render("Type your answer below & press Enter")
 	}
