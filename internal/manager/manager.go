@@ -182,6 +182,14 @@ type Manager struct {
 	persistQueue  []func()
 	persistClosed bool
 	persistDone   chan struct{}
+	// pumps tracks running event pumps so Close can let them flush buffered reply text
+	// into the persist queue before it is closed.
+	pumps sync.WaitGroup
+	// stopPumps tells pumps to flush and exit even if an adapter never closes its events
+	// channel; closed by Close after a grace period for natural draining.
+	stopPumps     chan struct{}
+	stopPumpsOnce sync.Once
+	shuttingDown  bool // set by Close under mu; startOrResumeAdapter then refuses to pump
 }
 
 func DefaultStatusPath() string {
@@ -235,6 +243,7 @@ func New(st *store.Store, statusPath string) (*Manager, error) {
 		updates:       make(chan Update, 256),
 		subs:          make(map[int]chan Update),
 		stopWatch:     make(chan struct{}),
+		stopPumps:     make(chan struct{}),
 		persistDone:   make(chan struct{}),
 	}
 	m.persistCond = sync.NewCond(&m.persistMu)
@@ -2709,7 +2718,19 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 		}
 		fallbackEv = &ev
 	}
+	// Register the pump under m.mu so it can't race Close's pumps.Wait (WaitGroup.Add with
+	// a zero counter concurrent with Wait is invalid); refuse to start once shutting down.
+	shuttingDown := m.shuttingDown
+	if !shuttingDown {
+		m.pumps.Add(1)
+	} else if mt, ok := m.tasks[taskID]; ok && mt.liveAdapter == ad {
+		mt.liveAdapter = nil
+	}
 	m.mu.Unlock()
+	if shuttingDown {
+		_ = ad.Close()
+		return nil, "", errors.New("dxh is shutting down")
+	}
 
 	if nativeID != "" {
 		m.enqueuePersist(func() {
@@ -2723,7 +2744,10 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 		})
 		m.notify(taskID, "event")
 	}
-	go m.pumpEvents(taskID, runID, harness, ad)
+	go func() {
+		defer m.pumps.Done()
+		m.pumpEvents(taskID, runID, harness, ad)
+	}()
 	return ad, handoffPrefix, nil
 }
 
@@ -2857,7 +2881,18 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		})
 	}
 
-	for ev := range ad.Events() {
+	events := ad.Events()
+	for {
+		var ev core.Event
+		var open bool
+		select {
+		case ev, open = <-events:
+		case <-m.stopPumps:
+			open = false // shutting down: flush what we have and exit
+		}
+		if !open {
+			break
+		}
 		ev.TaskID = taskID
 		ev.RunID = runID
 		if ev.Harness == "" {
@@ -4245,6 +4280,7 @@ func (m *Manager) Close() {
 		}
 	})
 	m.mu.Lock()
+	m.shuttingDown = true // no new pumps from here on (see startOrResumeAdapter)
 	var adapters []adapter.Adapter
 	for _, mt := range m.tasks {
 		if mt.liveAdapter != nil {
@@ -4262,8 +4298,39 @@ func (m *Manager) Close() {
 	for _, ad := range adapters {
 		_ = ad.Close()
 	}
+	// Let each pump flush its buffered reply text (and stopped-work notes) into the persist
+	// queue before closing it; otherwise quitting mid-turn lost everything streamed since the
+	// last tool call. Bounded so a wedged pump can't block quitting.
+	m.waitForPumps(pumpDrainTimeout)
 	m.closePersist()
 }
+
+// pumpDrainTimeout bounds how long Close waits for event pumps to flush.
+const pumpDrainTimeout = 3 * time.Second
+
+func (m *Manager) waitForPumps(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		m.pumps.Wait()
+		close(done)
+	}()
+	// First let pumps drain naturally (closed adapters close their channels, so buffered
+	// events are still applied); then ask any stragglers to flush and stop.
+	select {
+	case <-done:
+		return
+	case <-time.After(pumpNaturalDrain):
+	}
+	m.stopPumpsOnce.Do(func() { close(m.stopPumps) })
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
+}
+
+// pumpNaturalDrain is how long Close lets pumps consume events still in flight before
+// telling them to flush and stop (the reply text that matters is already buffered).
+const pumpNaturalDrain = 300 * time.Millisecond
 
 // watchExternalLoop polls dormant tasks' native transcript files every 1.5s via cheap os.Stat
 // so sessions actively running in another agy/claude/codex window update live in dxh.
