@@ -723,6 +723,35 @@ button, input, textarea, select {
   background: var(--bg); font-size: 12px; color: var(--muted); line-height: 1.45;
 }
 .help-tips strong { color: var(--bright); }
+.qr-stage {
+  position: relative; width: 100%; aspect-ratio: 4 / 3; max-height: 44dvh;
+  background: #080a0e; border: 1.5px solid var(--border);
+  box-shadow: 2px 2px 0 var(--px-shadow); overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+}
+.qr-stage video {
+  width: 100%; height: 100%; object-fit: cover; display: block;
+}
+.qr-reticle {
+  position: absolute; width: min(62%, 210px); aspect-ratio: 1;
+  pointer-events: none;
+  border: 2px solid color-mix(in srgb, var(--accent) 85%, transparent);
+  box-shadow: 0 0 0 9999px rgba(8, 10, 14, 0.42);
+}
+.qr-reticle::after {
+  content: ""; position: absolute; left: 4px; right: 4px; top: 0; height: 2px;
+  background: var(--accent);
+  animation: qr-scan 1.8s steps(12) infinite;
+}
+.qr-status {
+  font-size: 12px; color: var(--muted); text-align: center;
+  min-height: 18px;
+}
+@keyframes qr-scan {
+  0% { top: 4px; opacity: 0.9; }
+  50% { top: calc(100% - 6px); opacity: 1; }
+  100% { top: 4px; opacity: 0.9; }
+}
 .composer textarea {
   width: 100%; min-height: 26px; max-height: 140px; resize: none;
   background: transparent; border: none;
@@ -1270,6 +1299,7 @@ html, body {
   <div class="folder-tabs" id="folderTabs"></div>
   <div class="drawer-list" id="sessList"></div>
   <div class="drawer-foot">
+    <button class="drawer-foot-btn" id="btnDrawerScan" type="button">📷 Scan</button>
     <button class="drawer-foot-btn" id="btnDrawerNotes" type="button">✎ Notes</button>
     <button class="drawer-foot-btn" id="btnSwitchHost" type="button">⇄ Host</button>
     <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" style="display:none">📲 Install</button>
@@ -1352,24 +1382,45 @@ html, body {
 
 <section class="sheet" id="connectSheet">
   <h3>Connect to dxh</h3>
+  <div style="display:flex;gap:8px">
+    <button class="opt-btn primary" id="btnConnectScan" type="button" style="flex:1;text-align:center">📷 Scan QR Code</button>
+    <button class="opt-btn" id="btnPasteLink" type="button">Paste link</button>
+  </div>
   <div class="field">
     <label>Remote Control Link</label>
-    <div style="display:flex;gap:8px">
-      <input id="connectUrlInput" type="url" autocomplete="off" autocapitalize="off" spellcheck="false"
-             placeholder="Paste /remote-control link (…/r/id#secret)" style="flex:1;min-width:0">
-      <button class="opt-btn" id="btnPasteLink" type="button">Paste</button>
-    </div>
+    <input id="connectUrlInput" type="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+           placeholder="Paste /remote-control link (…/r/id#secret)">
   </div>
   <div id="savedHostsWrap" class="field" style="display:none">
     <label>Saved Hosts</label>
     <div class="host-list" id="savedHostsList"></div>
   </div>
   <div id="iosInstallTip" class="pwa-tip" style="display:none">
-    <strong>Install on iPhone:</strong> tap Safari's <strong>Share</strong> button, then choose <strong>Add to Home Screen</strong> to open <code>dxh</code> fullscreen like a native app.
+    <strong>iPhone / iPad PWA:</strong> tap <strong>Share → Add to Home Screen</strong>, then open the installed app and tap <strong>📷 Scan QR</strong> to connect directly inside fullscreen mode.
   </div>
   <div style="display:flex;gap:8px;justify-content:flex-end">
     <button class="opt-btn" id="btnCancelConnect" type="button">Cancel</button>
     <button class="opt-btn primary" id="btnDoConnect" type="button">Connect</button>
+  </div>
+</section>
+
+<section class="sheet" id="qrSheet">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <h3>📷 Scan dxh QR</h3>
+    <button class="icon-btn" id="btnCloseQR" type="button" title="Close" style="min-width:34px;height:34px">✕</button>
+  </div>
+  <div class="qr-stage" id="qrStage">
+    <video id="qrVideo" playsinline autoplay muted></video>
+    <div class="qr-reticle" aria-hidden="true"></div>
+  </div>
+  <div class="qr-status" id="qrStatus">Starting camera…</div>
+  <input id="qrFileInput" type="file" accept="image/*" capture="environment" style="display:none">
+  <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between">
+    <button class="opt-btn" id="btnQRPhoto" type="button">🖼 Take / Pick Photo</button>
+    <div style="display:flex;gap:8px">
+      <button class="opt-btn" id="btnQRManual" type="button">Paste link</button>
+      <button class="opt-btn" id="btnQRCancel" type="button">Cancel</button>
+    </div>
   </div>
 </section>
 
@@ -1550,6 +1601,7 @@ html, body {
     { name: 'refresh', args: '', desc: 'Refresh sessions from host', needsArgs: false },
     { name: 'stop', args: '', desc: 'Cancel the running turn', needsArgs: false },
     { name: 'kill', args: '', desc: 'Kill & archive current session', needsArgs: false },
+    { name: 'scan', args: '', desc: 'Open camera & scan /remote-control QR', needsArgs: false },
     { name: 'host', args: '', desc: 'Switch host or paste link', needsArgs: false },
     { name: 'help', args: '', desc: 'Show commands & quick keys', needsArgs: false },
   ];
@@ -1627,6 +1679,10 @@ html, body {
   const elControls = $('controlsSheet');
   const elNew = $('newSheet');
   const elConnect = $('connectSheet');
+  const elQR = $('qrSheet');
+  const elQRVideo = $('qrVideo');
+  const elQRStatus = $('qrStatus');
+  const elQRFile = $('qrFileInput');
   const elNotes = $('notesSheet');
   const elHelp = $('helpSheet');
   const elToast = $('toast');
@@ -1634,7 +1690,9 @@ html, body {
   const isStandalone = () =>
     (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
     window.navigator.standalone === true;
-  const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+  const isIOS = () =>
+    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) && !window.MSStream;
 
   let deferredInstallPrompt = null;
   let reconnectTimer = null;
@@ -1687,8 +1745,12 @@ html, body {
   function setBanner(msg, isErr, showSwitch) {
     if (!msg) { elBanner.style.display = 'none'; elBanner.innerHTML = ''; return; }
     elBanner.className = 'conn-banner' + (isErr ? ' err' : '');
-    elBanner.innerHTML = `<span>${esc(msg)}</span>` + (showSwitch ? `<button class="banner-btn" id="btnBannerSwitch" type="button">Switch link</button>` : '');
+    elBanner.innerHTML = `<span>${esc(msg)}</span>` + (showSwitch
+      ? `<button class="banner-btn" id="btnBannerScan" type="button">📷 Scan QR</button><button class="banner-btn" id="btnBannerSwitch" type="button">Switch link</button>`
+      : '');
     elBanner.style.display = 'flex';
+    const bs = $('btnBannerScan');
+    if (bs) bs.onclick = () => openQRScanner();
     const b = $('btnBannerSwitch');
     if (b) b.onclick = () => openConnectSheet();
   }
@@ -2529,7 +2591,9 @@ html, body {
         const sig = 'unpaired:' + loadSavedHosts().length;
         if (state.renderedSignature !== sig) {
           state.renderedSignature = sig;
-          elTimelineInner.innerHTML = `<div class="empty-state"><h2>◈ dxh remote</h2><p>Run <code>/remote-control</code> in your local <code>dxh</code> TUI and paste the link below to connect.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyConnect" type="button">Paste /remote-control link</button></div></div>`;
+          elTimelineInner.innerHTML = `<div class="empty-state"><h2>◈ dxh remote</h2><p>Run <code>/remote-control</code> in your local <code>dxh</code> TUI, then scan the QR code or paste the link below.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">📷 Scan QR Code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
+          const scanBtn = $('btnEmptyScan');
+          if (scanBtn) scanBtn.onclick = () => openQRScanner();
           const btn = $('btnEmptyConnect');
           if (btn) btn.onclick = () => openConnectSheet();
         }
@@ -3330,7 +3394,7 @@ html, body {
   function updateComposerState() {
     const trimmed = elInput.value.trim();
     const hasText = trimmed.length > 0;
-    const isLocalCmd = /^\/(help|sessions|controls|host|new|sticky|note|park|refresh)\b/i.test(trimmed);
+    const isLocalCmd = /^\/(help|sessions|controls|host|scan|new|sticky|note|park|refresh)\b/i.test(trimmed);
     const onlineTask = state.connected && state.hostOnline && !!state.task;
     elSend.disabled = !((onlineTask && hasText) || isLocalCmd);
     elSaveComposerNote.disabled = !(onlineTask && hasText);
@@ -3356,13 +3420,217 @@ html, body {
   }
 
   function closeOverlays() {
+    stopQRScanner();
     elDrawer.classList.remove('open');
     elControls.classList.remove('open');
     elNew.classList.remove('open');
     elConnect.classList.remove('open');
+    if (elQR) elQR.classList.remove('open');
     elNotes.classList.remove('open');
     if (elHelp) elHelp.classList.remove('open');
     elBackdrop.classList.remove('open');
+  }
+
+  let qrStream = null;
+  let qrLoopTimer = null;
+  let qrCanvas = null;
+  let qrCtx = null;
+  let qrDetector = null;
+  let jsqrPromise = null;
+
+  function ensureJsQR() {
+    if (typeof window.jsQR === 'function') return Promise.resolve(window.jsQR);
+    if (jsqrPromise) return jsqrPromise;
+    jsqrPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = '/jsqr.min.js';
+      s.async = true;
+      s.onload = () => {
+        if (typeof window.jsQR === 'function') resolve(window.jsQR);
+        else reject(new Error('QR decoder failed to load'));
+      };
+      s.onerror = () => {
+        jsqrPromise = null;
+        reject(new Error('Unable to load QR decoder'));
+      };
+      document.head.appendChild(s);
+    });
+    return jsqrPromise;
+  }
+
+  function stopQRScanner() {
+    if (qrLoopTimer) {
+      clearTimeout(qrLoopTimer);
+      qrLoopTimer = null;
+    }
+    if (qrStream) {
+      try { qrStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+      qrStream = null;
+    }
+    if (elQRVideo) {
+      try { elQRVideo.pause(); } catch (_) {}
+      elQRVideo.srcObject = null;
+    }
+  }
+
+  function handleScannedQR(raw) {
+    const val = String(raw || '').trim();
+    if (!val) return false;
+    const parsed = parseRemoteLink(val);
+    if (parsed) {
+      stopQRScanner();
+      closeOverlays();
+      if (parsed.origin !== location.origin) {
+        showToast('Opening scanned host…');
+        location.href = parsed.href;
+        return true;
+      }
+      switchConnection(parsed.tunnelId, parsed.secret);
+      showToast('QR scanned — connecting…');
+      return true;
+    }
+    if (/^https?:\/\//i.test(val)) {
+      stopQRScanner();
+      closeOverlays();
+      showToast('Opening scanned link…');
+      location.href = val;
+      return true;
+    }
+    stopQRScanner();
+    openConnectSheet();
+    $('connectUrlInput').value = val;
+    showToast('QR did not contain a dxh link');
+    return true;
+  }
+
+  function decodeSourceToQR(source, srcW, srcH) {
+    if (!srcW || !srcH) return '';
+    if (!qrCanvas) {
+      qrCanvas = document.createElement('canvas');
+      qrCtx = qrCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    const maxDim = 720;
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const w = Math.max(1, Math.round(srcW * scale));
+    const h = Math.max(1, Math.round(srcH * scale));
+    if (qrCanvas.width !== w) qrCanvas.width = w;
+    if (qrCanvas.height !== h) qrCanvas.height = h;
+    qrCtx.drawImage(source, 0, 0, w, h);
+    const imgData = qrCtx.getImageData(0, 0, w, h);
+    if (typeof window.jsQR === 'function') {
+      const res = window.jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
+      if (res && res.data) return res.data;
+    }
+    return '';
+  }
+
+  async function scanQRFrameLoop() {
+    if (!qrStream || !elQR.classList.contains('open')) return;
+    try {
+      if (elQRVideo.readyState >= 2 && elQRVideo.videoWidth > 0) {
+        if (qrDetector) {
+          try {
+            const codes = await qrDetector.detect(elQRVideo);
+            if (codes && codes.length > 0 && codes[0].rawValue) {
+              if (handleScannedQR(codes[0].rawValue)) return;
+            }
+          } catch (_) {
+            qrDetector = null;
+          }
+        }
+        if (typeof window.jsQR === 'function') {
+          const decoded = decodeSourceToQR(elQRVideo, elQRVideo.videoWidth, elQRVideo.videoHeight);
+          if (decoded && handleScannedQR(decoded)) return;
+        }
+      }
+    } catch (_) {}
+    if (qrStream && elQR.classList.contains('open')) {
+      qrLoopTimer = setTimeout(scanQRFrameLoop, 140);
+    }
+  }
+
+  async function openQRScanner() {
+    closeOverlays();
+    elQR.classList.add('open');
+    elBackdrop.classList.add('open');
+    elQRStatus.textContent = 'Starting camera…';
+
+    if (!qrDetector && typeof window.BarcodeDetector === 'function') {
+      try {
+        const fmts = await window.BarcodeDetector.getSupportedFormats();
+        if (Array.isArray(fmts) && fmts.includes('qr_code')) {
+          qrDetector = new window.BarcodeDetector({ formats: ['qr_code'] });
+        }
+      } catch (_) {
+        qrDetector = null;
+      }
+    }
+    // Always load jsQR in parallel so dark-mode terminal QRs & iPadOS WebKit work reliably.
+    ensureJsQR().catch(() => {});
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      elQRStatus.textContent = 'Live camera unavailable here — tap Take / Pick Photo below.';
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      if (!elQR.classList.contains('open')) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
+      qrStream = stream;
+      elQRVideo.setAttribute('playsinline', '');
+      elQRVideo.muted = true;
+      elQRVideo.srcObject = stream;
+      await elQRVideo.play();
+      elQRStatus.textContent = 'Point camera at /remote-control QR code…';
+      await ensureJsQR().catch(() => {});
+      scanQRFrameLoop();
+    } catch (err) {
+      const msg = (err && err.name === 'NotAllowedError')
+        ? 'Camera permission denied — allow access or tap Take / Pick Photo.'
+        : 'Camera unavailable — tap Take / Pick Photo below to scan.';
+      elQRStatus.textContent = msg;
+    }
+  }
+
+  async function scanQRFromPhotoFile(file) {
+    if (!file) return;
+    elQRStatus.textContent = 'Decoding QR photo…';
+    try {
+      await ensureJsQR();
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = async () => {
+        URL.revokeObjectURL(url);
+        let decoded = '';
+        if (qrDetector) {
+          try {
+            const codes = await qrDetector.detect(img);
+            if (codes && codes.length > 0 && codes[0].rawValue) decoded = codes[0].rawValue;
+          } catch (_) {}
+        }
+        if (!decoded) {
+          decoded = decodeSourceToQR(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+        }
+        if (decoded) {
+          handleScannedQR(decoded);
+        } else {
+          elQRStatus.textContent = 'No QR code found in photo — try getting closer.';
+          showToast('No QR code detected');
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        elQRStatus.textContent = 'Could not read that image.';
+      };
+      img.src = url;
+    } catch (_) {
+      elQRStatus.textContent = 'QR decoder unavailable.';
+    }
   }
 
   function saveNoteText(input, type, text, itemID = '') {
@@ -3652,6 +3920,10 @@ html, body {
           clearComposerInput();
           openConnectSheet();
           return;
+        case 'scan':
+          clearComposerInput();
+          openQRScanner();
+          return;
         case 'refresh':
           clearComposerInput();
           sendWS({ type: 'refresh', req_id: nextReqId() });
@@ -3862,6 +4134,19 @@ html, body {
   $('btnNewDrawer').onclick = () => openNewSheet();
   $('btnCancelNew').onclick = closeOverlays;
   $('btnSwitchHost').onclick = openConnectSheet;
+  $('btnDrawerScan').onclick = openQRScanner;
+  $('btnConnectScan').onclick = openQRScanner;
+  $('btnCloseQR').onclick = closeOverlays;
+  $('btnQRCancel').onclick = closeOverlays;
+  $('btnQRManual').onclick = openConnectSheet;
+  $('btnQRPhoto').onclick = () => {
+    if (elQRFile) { elQRFile.value = ''; elQRFile.click(); }
+  };
+  if (elQRFile) {
+    elQRFile.onchange = () => {
+      if (elQRFile.files && elQRFile.files[0]) scanQRFromPhotoFile(elQRFile.files[0]);
+    };
+  }
   $('btnCancelConnect').onclick = closeOverlays;
   $('btnDoConnect').onclick = submitConnectLink;
   $('connectUrlInput').addEventListener('keydown', ev => {
@@ -4054,6 +4339,7 @@ html, body {
   }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') resumeConnection();
+    else stopQRScanner();
   });
   window.addEventListener('pageshow', resumeConnection);
   window.addEventListener('online', resumeConnection);

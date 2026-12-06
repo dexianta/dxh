@@ -621,6 +621,17 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 		t.Fatalf("expected cache name in sw.js")
 	}
 
+	// 3b. Bundled QR decoder (/jsqr.min.js) serves JS for iPadOS/iOS in-app camera scanning.
+	qrResp, err := http.Get(ts.URL + "/jsqr.min.js")
+	if err != nil {
+		t.Fatalf("GET jsqr.min.js: %v", err)
+	}
+	qrBytes, _ := io.ReadAll(qrResp.Body)
+	qrResp.Body.Close()
+	if qrResp.StatusCode != http.StatusOK || !strings.Contains(qrResp.Header.Get("Content-Type"), "javascript") || len(qrBytes) < 10000 {
+		t.Fatalf("jsqr.min.js status=%d ct=%q len=%d", qrResp.StatusCode, qrResp.Header.Get("Content-Type"), len(qrBytes))
+	}
+
 	// 4. All PNG icon endpoints return valid PNGs with exact dimensions.
 	iconChecks := []struct {
 		path string
