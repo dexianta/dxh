@@ -44,7 +44,7 @@ func catalogKeymap() []keySection {
 		}},
 		{"SELECTED SESSION", []keyBinding{
 			{Keys: "Space", Desc: "Mark seen (clears ● ? ✗)", HintKey: "Space", Hint: "seen", HintPri: 4},
-			{Keys: "* b", Desc: "Pin / unpin ★ (ranks first, not \"your turn\")", HintKey: "*", Hint: "pin", HintPri: 6},
+			{Keys: "* b", Desc: "Pin / unpin ★ (ranks first, never \"needs you\")", HintKey: "*", Hint: "pin", HintPri: 6},
 			{Keys: "r", Desc: "Rename"},
 			{Keys: "f", Desc: "Parallel child session"},
 			{Keys: "s", Desc: "Switch harness (dxh sessions)"},

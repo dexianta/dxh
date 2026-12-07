@@ -1701,7 +1701,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 	var groups []catalogGroup
 	if len(yourTurn) > 0 {
 		groups = append(groups, catalogGroup{
-			Label:   "▲ YOUR TURN",
+			Label:   "▲ NEEDS YOU",
 			Kind:    "your_turn",
 			Pinned:  true,
 			Entries: yourTurn,
@@ -1834,6 +1834,14 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		flat = append(flat, g.Entries...)
 	}
 	return tabs, groups, flat
+}
+
+// needsYouWord is the header label for n sessions blocked on the user ("1 needs you").
+func needsYouWord(n int) string {
+	if n == 1 {
+		return "needs you"
+	}
+	return "need you"
 }
 
 func newestUpdatedAt(entries []catalogEntry) time.Time {
@@ -4615,7 +4623,7 @@ func (m *Model) viewCatalog() string {
 	var rightParts []headerPart
 	if yourTurnCount > 0 {
 		rightParts = append(rightParts, headerPart{
-			full:  styleWarnBadge.Render(fmt.Sprintf("▲ %d your turn", yourTurnCount)),
+			full:  styleWarnBadge.Render(fmt.Sprintf("▲ %d %s", yourTurnCount, needsYouWord(yourTurnCount))),
 			short: styleWarnBadge.Render(fmt.Sprintf("▲%d", yourTurnCount)),
 			keep:  true,
 		})

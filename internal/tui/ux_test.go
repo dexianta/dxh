@@ -153,7 +153,7 @@ func TestInboxSplitsBlockedFromUnreadAndPinned(t *testing.T) {
 		t.Fatalf("pinned session should rank first in RECENT, got %v", got)
 	}
 	view := stripANSI(m.View())
-	if !strings.Contains(view, "▲ 1 your turn") || !strings.Contains(view, "● 2 unread") {
+	if !strings.Contains(view, "▲ 1 needs you") || !strings.Contains(view, "● 2 unread") {
 		t.Fatalf("header should count blocked and unread separately:\n%s", strings.SplitN(view, "\n", 2)[0])
 	}
 }
@@ -269,7 +269,7 @@ func TestCatalogHeaderKeepsYourTurnCountWhenNarrow(t *testing.T) {
 		assertLayoutFits(t, fmt.Sprintf("catalog %dx20", w), view, w, 20)
 	}
 	m := uxCatalogModel(t, 100, 20)
-	if head := stripANSI(strings.SplitN(m.View(), "\n", 2)[0]); !strings.Contains(head, "▲ 1 your turn") || !strings.Contains(head, "by:inbox") {
+	if head := stripANSI(strings.SplitN(m.View(), "\n", 2)[0]); !strings.Contains(head, "▲ 1 needs you") || !strings.Contains(head, "by:inbox") {
 		t.Fatalf("wide header should keep full labels: %q", head)
 	}
 }

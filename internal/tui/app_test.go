@@ -662,7 +662,7 @@ func TestCatalogFolderTabsInboxAndPeekPane(t *testing.T) {
 	view := m.View()
 	assertLayoutFits(t, "cockpit-project-myservice-160x34", view, 160, 34)
 	plain := stripANSI(view)
-	for _, want := range []string{"docs-site", "myservice", "All (3)", "YOUR TURN", "RECENT", "UI fixes", "Toggle in Page settings", "LAST EXCHANGE", "STEPS (1/2)"} {
+	for _, want := range []string{"docs-site", "myservice", "All (3)", "NEEDS YOU", "RECENT", "UI fixes", "Toggle in Page settings", "LAST EXCHANGE", "STEPS (1/2)"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q in myservice-focused cockpit view:\n%s", want, plain)
 		}

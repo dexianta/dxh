@@ -54,9 +54,9 @@ DXH_VERSION=v0.1.14 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.github
 
 The Catalog inbox (`g` cycles inbox / folder / provider grouping) puts attention first:
 
-- **`▲ YOUR TURN`**: only sessions blocked on you. Glyph priority is `✗` failed turn you haven't seen > `▲` approval / input request > `?` the last reply asks you something. A failed turn leaves YOUR TURN once seen (`Space` or opening it) and keeps its `✗` in RECENT.
+- **`▲ NEEDS YOU`**: only sessions blocked on you. Glyph priority is `✗` failed turn you haven't seen > `▲` approval / input request > `?` the last reply asks you something. A failed turn leaves NEEDS YOU once seen (`Space` or opening it) and keeps its `✗` in RECENT.
 - **`● UNREAD`**: turns that finished since you last looked (unseen sessions only count for 2h).
-- **`WORKING`**, then **`RECENT`**. Pinned sessions (`★`, toggled with `*`) rank first inside their group but are never "your turn"; a pinned row whose glyph shows something louder keeps a small `★` before its title.
+- **`WORKING`**, then **`RECENT`**. Pinned sessions (`★`, toggled with `*`) rank first inside their group but are never "needs you"; a pinned row whose glyph shows something louder keeps a small `★` before its title.
 - Folder tabs show `▲N` (blocked) and `●N` (unread) badges.
 
 In the Session Catalog, project folders appear along the top bar:
@@ -141,7 +141,7 @@ Press `Ctrl+O` (or run `/native`) from Chat or Catalog to temporarily detach `dx
 - **Inside the TUI**: Run `/update` to check GitHub Releases (`dexianta/dxh`), verify SHA-256 checksums, atomically replace the running binary, refresh non-symlink skill copies, and immediately reload `dxh` in-place (`syscall.Exec`) — reopening your active chat session with a confirmation toast.
 - **Subcommands**: `/update check` checks without installing; `/update v0.2.0` pins a tag; `/update force` forces reinstall & immediate reload; `/reload` (or `/update reload`) restarts `dxh` in-place.
 - If reload would interrupt a turn, approval, background task, or prompt queue managed by `dxh`, `/update` installs the new binary and shows `→ vX.Y.Z · /reload` in the header. Run `/reload` after that work finishes, or use `/reload force` to interrupt it. Native sessions running in another process can keep working through the reload. Replacing the binary from another terminal also shows the pending reload indicator.
-- **Stopped work after `/reload force` / quit / crash**: when dxh has to stop a harness that is mid-turn or still running background agents/shells, it records exactly what stopped. After restart the session shows a `⏸ … stopped …` timeline note, appears under YOUR TURN with `⏸ Work stopped by restart · /resume-bg`, and a startup toast counts affected sessions. Run `/resume-bg` in the session to ask the agent to resume them (Claude gets each stopped agent's ID so it can continue it via `SendMessage`, plus the background commands to re-run). The record clears itself if the agent restarts the work on its own, and when the session is killed.
+- **Stopped work after `/reload force` / quit / crash**: when dxh has to stop a harness that is mid-turn or still running background agents/shells, it records exactly what stopped. After restart the session shows a `⏸ … stopped …` timeline note, appears under NEEDS YOU with `⏸ Work stopped by restart · /resume-bg`, and a startup toast counts affected sessions. Run `/resume-bg` in the session to ask the agent to resume them (Claude gets each stopped agent's ID so it can continue it via `SendMessage`, plus the background commands to re-run). The record clears itself if the agent restarts the work on its own, and when the session is killed.
 
 ## 12. Installing / Updating the `dxh` Skill
 

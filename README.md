@@ -42,7 +42,7 @@ make install
   <img src="docs/images/catalog.png" alt="Session Catalog with project tabs and a preview of the selected session" width="100%">
 </p>
 
-- **Inbox groups.** `▲ YOUR TURN` lists only sessions blocked on you: `▲` an approval or input request, `?` a question in the last reply, `✗` a failed turn you haven't looked at. `● UNREAD` lists turns that finished since you last looked. Pinned sessions (`★`) rank first in their group but never count as your turn. `Space` marks a session seen.
+- **Inbox groups.** `▲ NEEDS YOU` lists only sessions blocked on you: `▲` an approval or input request, `?` a question in the last reply, `✗` a failed turn you haven't looked at. `● UNREAD` lists turns that finished since you last looked. Pinned sessions (`★`) rank first in their group but never count as needing you. `Space` marks a session seen.
 - **Project tabs.** Filter by folder, pin favorites, and archive folders you want to hide from the main list.
 - **Session previews.** Recent rows show the last prompt. The Peek pane shows the last exchange, model, and any pending input.
 - **Native CLI.** Press `Ctrl+O` to open a session in its own CLI. dxh syncs the transcript when you return.
@@ -170,7 +170,7 @@ Type `/` at the start of the composer to see available commands.
 - `/sticky [on|off]` — show or hide the pinned question header while scrolling through long answers (clicking `[✕]` hides it too).
 - `/tips [on|off]` — show or hide the ✦ tip card in Chat (remembered across restarts). Tips never show while a permission prompt, question, `/btw` or shell card, or the background-task dock is up.
 - `/update [check|vX.Y.Z|force|reload]` / `/reload [force]` — self-update from GitHub Releases and reload `dxh` in-place
-- `/resume-bg` — after a `/reload force`, quit, or harness crash stopped a running turn or background agents/shells, ask the agent to pick them back up (Claude resumes stopped agents by ID via `SendMessage`); affected sessions get a `⏸` timeline note and sit under YOUR TURN until resumed
+- `/resume-bg` — after a `/reload force`, quit, or harness crash stopped a running turn or background agents/shells, ask the agent to pick them back up (Claude resumes stopped agents by ID via `SendMessage`); affected sessions get a `⏸` timeline note and sit under NEEDS YOU until resumed
 
 </details>
 
