@@ -51,6 +51,7 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/rename` | `<new-name>` | Rename the current session. |
 | `/send` | `<session> <message>` | Relay a message directly to another live session (same as `@session <msg>`). |
 | `/sidebar` | — | Toggle the top-right floating Sessions & Notes panel (`Ctrl+\`). |
+| `/sticky` | `[on\|off]` | Toggle the pinned question header while scrolling long replies. |
 | `/expand` | — | Toggle grouped vs. expanded raw tool calls. |
 | `/thinking` | — | Toggle compact vs. full thinking prose (`Ctrl+T`). |
 | `/history` | — | Reload conversation history from the native harness store (`Ctrl+R`). |

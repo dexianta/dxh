@@ -8,7 +8,7 @@ dxh is a terminal interface for [Antigravity](https://antigravity.google), [Clau
 
 - **One session catalog.** Find existing sessions across projects, see what is running or waiting for you, and preview the latest exchange.
 - **Switch or delegate across harnesses.** Carry context to another agent or start a parallel session, with an optional Git worktree. Agents can coordinate through the CLI or MCP.
-- **Remote control from your phone.** Scan a QR code to follow a session, send a prompt, or answer an approval from your browser.
+- **Remote control from your phone or iPad.** Install the mobile PWA, scan a QR code right inside the app, and follow sessions, send prompts, or answer approvals from anywhere.
 
 [Install](#install) · [Catalog](#unified-session-catalog) · [Chat](#chat-and-workflow) · [Phone remote control](#remote-control-from-your-phone) · [CLI and MCP](#cross-harness-delegation-cli--mcp) · [Shortcuts](#shortcuts--commands)
 
@@ -27,7 +27,7 @@ With at least one of `agy`, `claude`, or `codex` on your `PATH`, run `dxh` to op
 
 ```bash
 # Pin a release or choose an install directory
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.8 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.18 --dir /usr/local/bin
 
 # Or build from source (Go 1.25+)
 git clone https://github.com/dexianta/dxh.git && cd dxh
@@ -53,7 +53,8 @@ make install
   <img src="docs/images/chat.png" alt="dxh chat with grouped tool output and the floating session panel" width="100%">
 </p>
 
-- **Chat view.** Follow streamed replies and tool progress. File reads and edits are grouped, with details available through `/expand`. The footer shows the folder, session, harness, and Git branch and commit.
+- **Chat view.** Follow streamed replies and tool progress inside full-turn bracket rails. File reads and edits are grouped, with details available through `/expand`. On wide terminals (`≥ 150` cols), a left margin gutter shows per-turn marginalia (turn index & time, edited filenames, test/build/commit/error badges, harness switches, context %, and duration).
+- **Smooth reading & sticky question header.** Scrolling up pins your viewport while new output streams in (showing a clickable `↓ New content` divider) and persists your scroll spot per session. On long replies, the turn's question pins to the top of the viewport — click it to jump back, click `[✕]` to hide it, or toggle with `/sticky`.
 - **Background work.** See when subagents and shell tasks are active. Send a follow-up when the main agent is ready, even if a subagent is still running.
 - **Notes.** Save composer text with `Ctrl+S` or write a thought with `/note <text>`. Open Notes to preview, edit, or insert any note into the composer. Inserting a note keeps the saved copy.
 - **Side questions and parked discussions.** Use `/btw` to ask a side question without adding it to the conversation. Use `/park` for a discussion you want to pick up later.
@@ -64,7 +65,10 @@ make install
 
 ## Remote Control from Your Phone
 
-Run `/remote-control` in chat or press `R` in Catalog to show a link and QR code. On your phone, you can switch sessions, follow replies, answer prompts, or stop a turn.
+Run `/remote-control` in chat or press `R` in Catalog to show a link and QR code. Install the built-in **PWA** on iPhone, iPad, or Android (`Share → Add to Home Screen` / `Install app`) for fullscreen access with saved multi-host switching:
+
+- **In-app QR camera scanner:** Tap **`📷 Scan QR`** (or run `/scan`) to open your device camera right inside the PWA — uses a bundled offline decoder (`jsQR` + photo fallback) so pairing works reliably on iPadOS/iOS Safari & Chrome as well as Android, automatically connecting in-place.
+- **Full mobile workflow:** Retro pixel UI chrome with clean Markdown replies, scrollable GFM tables, tap-to-copy syntax-colored file links, dismissible sticky question bar, `/` slash command palette + `?` quick help sheet, queued `Send now`, Notes & Parked sheet, scroll-up pinning, and 1-tap **`↻ Reload App`** (`/reload`).
 
 <p align="center">
   <img src="docs/images/remote-mobile.png" alt="Mobile views for chat, a permission prompt, and the folder list" width="100%">
@@ -163,6 +167,7 @@ Type `/` at the start of the composer to see available commands.
 - `/model` / `/permission` / `/usage` / `/skills` / `/theme` — model & effort, permissions & safety guard, 5h/weekly limits, skills browser, or live color themes
 - `/diff` / `/compact` / `/copy [code|N|!]` / `/find` / `/notify` — git diffs, context compaction, clipboard copy, chat search, and desktop alerts
 - `/log` — recent toasts and errors (errors show in red for 8s, then stay here). `L` in Catalog.
+- `/sticky [on|off]` — show or hide the pinned question header while scrolling through long answers (clicking `[✕]` hides it too).
 - `/tips [on|off]` — show or hide the ✦ tip card in Chat (remembered across restarts). Tips never show while a permission prompt, question, `/btw` or shell card, or the background-task dock is up.
 - `/update [check|vX.Y.Z|force|reload]` / `/reload [force]` — self-update from GitHub Releases and reload `dxh` in-place
 - `/resume-bg` — after a `/reload force`, quit, or harness crash stopped a running turn or background agents/shells, ask the agent to pick them back up (Claude resumes stopped agents by ID via `SendMessage`); affected sessions get a `⏸` timeline note and sit under YOUR TURN until resumed
