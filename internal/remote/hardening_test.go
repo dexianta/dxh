@@ -645,8 +645,8 @@ func TestRemotePageCSP(t *testing.T) {
 	if strings.Contains(directives["script-src"], "unsafe-inline") || strings.Contains(directives["script-src"], "unsafe-eval") {
 		t.Fatalf("script-src must not allow arbitrary inline/eval: %s", directives["script-src"])
 	}
-	if !strings.Contains(directives["style-src"], "https://fonts.googleapis.com") || !strings.Contains(directives["font-src"], "https://fonts.gstatic.com") {
-		t.Fatalf("CSP must keep the page's Google Fonts working: %s", csp)
+	if directives["font-src"] != "'self'" {
+		t.Fatalf("CSP font-src should stay self-contained without external font CDNs: %s", csp)
 	}
 	host := strings.TrimPrefix(ts.URL, "http://")
 	if !strings.Contains(directives["connect-src"], "ws://"+host) || !strings.Contains(directives["connect-src"], "wss://"+host) {

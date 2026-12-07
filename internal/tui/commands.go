@@ -39,6 +39,7 @@ var slashCommands = []slashCommand{
 	{Name: "send", Args: "<session> <message>", Desc: "Send a message to another session", NeedsArgs: true},
 	{Name: "sidebar", Desc: "Show/hide the floating sessions box in Chat (Ctrl+\\)"},
 	{Name: "tips", Args: "[on|off]", Desc: "Show or hide the ✦ tip card in Chat (remembered)"},
+	{Name: "pixel", Args: "[on|off|bloom|flame|eq]", Desc: "Toggle pixel buddy & reactive typing lounge (remembered)"},
 	{Name: "log", Desc: "Show recent messages and errors (toasts you may have missed)"},
 	{Name: "sticky", Args: "[on|off]", Desc: "Toggle sticky question header while scrolling long answers"},
 	{Name: "expand", Desc: "Toggle grouped vs. expanded raw tool calls"},

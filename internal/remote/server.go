@@ -331,8 +331,8 @@ func (s *Server) pageCSP(r *http.Request) string {
 	return strings.Join([]string{
 		"default-src 'none'",
 		"script-src " + scripts,
-		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-		"font-src https://fonts.gstatic.com",
+		"style-src 'self' 'unsafe-inline'",
+		"font-src 'self'",
 		"img-src 'self' data: blob:", // blob: = a QR photo picked from the library
 		"media-src 'self' blob: mediastream:",
 		"connect-src " + connect,

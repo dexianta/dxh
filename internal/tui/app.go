@@ -218,7 +218,16 @@ type Model struct {
 	toast            string
 	toastUntil       time.Time
 	toastErr         bool         // current toast is a failure (error style, longer)
-	tipsOff          bool         // /tips off (persisted setting "tips")
+	tipsOff          bool          // /tips off (persisted setting "tips")
+	pixelArtOff      bool          // /pixel off (persisted setting "pixel_art")
+	pixelProp        pixelPropKind // reactive typing prop in right Pixel Lounge (bloom|flame|eq)
+	pixelTick        int           // animation frame counter for pixel buddy & lounge
+	typingHeat       float64       // [0..1] live typing intensity (grows on keystrokes, decays on tick)
+	typingKeystrokes int           // monotonic composer keystroke counter for instant sprite step
+	pixelLoungeX     int           // left X column of right-side Pixel Lounge
+	pixelLoungeEndX  int           // right X column (inclusive); < pixelLoungeX when hidden
+	pixelLoungeTopY  int           // top Y row of right-side Pixel Lounge
+	pixelLoungeEndY  int           // bottom Y row (inclusive); < pixelLoungeTopY when hidden
 	helpView         helpSheetView
 	helpBodyRows     int // body rows the help sheet showed last frame (PgUp/PgDn step)
 	// inlinePanelMaxRows, when > 0, caps inline panels rendered below the Chat composer.
@@ -482,15 +491,19 @@ func NewModel(mgr *manager.Manager) *Model {
 		fileCache:      make(map[string]fileCacheEntry),
 		notifyEnabled:  true,
 		notifyTasks:    make(map[string]taskNotifyTrack),
-		tipIdx:         pickRandomTipIdx(-1),
-		tipEndX:        -1,
-		tipEndY:        -1,
-		stickyPromptY:  -1,
+		tipIdx:          pickRandomTipIdx(-1),
+		tipEndX:         -1,
+		tipEndY:         -1,
+		pixelLoungeEndX: -1,
+		pixelLoungeEndY: -1,
+		stickyPromptY:   -1,
 	}
 	if snaps := mgr.SortedSnapshots(); len(snaps) > 0 {
 		m.activeTaskID = snaps[0].Task.ID
 	}
 	m.tipsOff = mgr.Setting(tipsSettingKey) == "off"
+	m.pixelArtOff = mgr.Setting(pixelArtSettingKey) == "off"
+	m.pixelProp = parsePixelProp(mgr.Setting(pixelPropSettingKey))
 	m.grandfatherPlainHTTPRelay()
 	m.applyReloadEnv()
 	return m
@@ -669,6 +682,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		m.now = time.Time(msg)
 		m.spinnerIdx = (m.spinnerIdx + 1) % len(spinnerFrames)
+		m.decayTypingActivity()
 		if m.focused {
 			m.cursorBlinkTick++
 		}
@@ -1057,6 +1071,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.sidebarFocused = false
 					}
 					m.nextRandomTip()
+					return m, nil
+				}
+				if m.pixelLoungeEndY >= m.pixelLoungeTopY && m.pixelLoungeEndX >= m.pixelLoungeX && msg.X >= m.pixelLoungeX && msg.X <= m.pixelLoungeEndX && msg.Y >= m.pixelLoungeTopY && msg.Y <= m.pixelLoungeEndY {
+					if m.sidebarFocused {
+						m.sidebarFocused = false
+					}
+					m.pixelProp = nextPixelProp(m.pixelProp)
+					_ = m.mgr.SaveSetting(pixelPropSettingKey, string(m.pixelProp))
+					m.setToast(fmt.Sprintf("✦ Pixel Lounge: %s (click to switch · /pixel off to hide)", pixelPropLabel(m.pixelProp)))
 					return m, nil
 				}
 				if m.sidebarFocused {
@@ -3045,6 +3068,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.resetPromptHistory()
 			m.inputRunes = append(m.inputRunes[:m.inputPos-1], m.inputRunes[m.inputPos:]...)
 			m.inputPos--
+			m.noteTypingActivity(0.05)
 			m.slashCursor = 0
 			m.slashHidden = false
 		} else if len(m.inputRunes) == 0 && len(m.attachments) > 0 {
@@ -3761,6 +3785,10 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		m.setTipsCommand(args)
 		return m, nil
 
+	case "pixel":
+		m.setPixelCommand(args)
+		return m, nil
+
 	case "log":
 		m.openLog(modeChat)
 		return m, nil
@@ -4005,6 +4033,7 @@ func (m *Model) navigatePromptHistory(snap manager.TaskSnapshot, delta int) {
 func (m *Model) insertInputRune(r rune) {
 	m.inputRunes = append(m.inputRunes[:m.inputPos], append([]rune{r}, m.inputRunes[m.inputPos:]...)...)
 	m.inputPos++
+	m.noteTypingActivity(0.14)
 }
 
 func isWordRune(r rune) bool {
@@ -4554,6 +4583,8 @@ func (m *Model) updateMouseHover(x, y int) {
 				}
 			} else if m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX && x >= m.tipX && x <= m.tipEndX && y >= m.tipTopY && y <= m.tipEndY {
 				wantPointer = true
+			} else if m.pixelLoungeEndY >= m.pixelLoungeTopY && m.pixelLoungeEndX >= m.pixelLoungeX && x >= m.pixelLoungeX && x <= m.pixelLoungeEndX && y >= m.pixelLoungeTopY && y <= m.pixelLoungeEndY {
+				wantPointer = true
 			} else if m.mode == modeChat {
 				if !wantPointer && m.stickyPromptY >= 0 && y == m.stickyPromptY && x >= m.stickyPromptStartX && x <= m.stickyPromptHideEndX {
 					wantPointer = true
@@ -4652,7 +4683,7 @@ func (m *Model) viewCatalog() string {
 	if unreadCount > 0 {
 		rightParts = append(rightParts, headerPart{
 			full:  styleUnreadBadge.Render(fmt.Sprintf("● %d unread", unreadCount)),
-			short: styleUnreadBadge.Render(fmt.Sprintf("●%d", unreadCount)),
+			short: styleUnreadBadge.Render(fmt.Sprintf("•%d", unreadCount)),
 		})
 	}
 	if workingCount > 0 {
@@ -5304,8 +5335,19 @@ func (m *Model) viewChat() string {
 	spin := spinnerFrames[m.spinnerIdx]
 	mainLines := m.renderChatMainPane(snap, m.width, spin)
 
+	const topY = 2
+	overlayLimitY := m.chatComposerTopY - 1
+	if overlayLimitY <= 0 || overlayLimitY > len(mainLines)-4 {
+		overlayLimitY = len(mainLines) - 4
+	}
+	if m.chatProseEndY >= topY && m.chatProseEndY < overlayLimitY {
+		overlayLimitY = m.chatProseEndY
+	}
+	m.overlayLeftGutterPixelBuddy(mainLines, snap, topY, overlayLimitY)
+
 	floatW := m.floatingBoxWidth()
 	m.tipX, m.tipEndX, m.tipTopY, m.tipEndY = 0, -1, 0, -1
+	m.pixelLoungeX, m.pixelLoungeEndX, m.pixelLoungeTopY, m.pixelLoungeEndY = 0, -1, 0, -1
 	if !m.sidebarActive() || floatW == 0 {
 		m.sidebarRows = nil
 		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
@@ -5330,15 +5372,7 @@ func (m *Model) viewChat() string {
 	// Unified top-right floating window (Sessions on top + hairline divider + Parked & Notes below),
 	// anchored below the top divider (topY = 2) and strictly above the bottom composer. It never
 	// covers a pending permission/question box, /btw or shell card: it stays within the prose rows.
-	const topY = 2
 	floatX := max(1, m.width-floatW-1)
-	overlayLimitY := m.chatComposerTopY - 1
-	if overlayLimitY <= 0 || overlayLimitY > len(mainLines)-4 {
-		overlayLimitY = len(mainLines) - 4
-	}
-	if m.chatProseEndY >= topY && m.chatProseEndY < overlayLimitY {
-		overlayLimitY = m.chatProseEndY
-	}
 	availOverlay := overlayLimitY - topY + 1
 	maxInner := min(m.height-8, availOverlay-2)
 	if maxInner < 1 && len(mainLines) > 1 {
@@ -5416,6 +5450,40 @@ func (m *Model) viewChat() string {
 			m.tipEndX = floatX + floatW - 1
 			m.tipTopY = tipTopY
 			m.tipEndY = tipTopY + len(tipLines) - 1
+		}
+	}
+
+	// Render the bottom-right Multi-Agent Pixel Lounge + reactive typing prop when
+	// there is comfortable open space beneath the floating Sessions/Tip stack.
+	if m.sidebarEndY >= topY && m.pixelLoungeAllowed(snap) {
+		minTopY := m.sidebarEndY + 2
+		if m.tipEndY >= m.tipTopY {
+			minTopY = m.tipEndY + 2
+		}
+		loungeLimitY := overlayLimitY
+		if m.chatProseEndY > 0 && m.chatProseEndY < loungeLimitY {
+			loungeLimitY = m.chatProseEndY
+		}
+		loungeMaxBottom := loungeLimitY - 1
+		loungeNow := m.now
+		if loungeNow.IsZero() {
+			loungeNow = time.Now()
+		}
+		loungeLines := m.renderFloatingPixelLounge(snap, floatW, loungeNow)
+		if len(loungeLines) > 0 && minTopY+len(loungeLines)-1 <= loungeMaxBottom {
+			loungeTopY := loungeMaxBottom - len(loungeLines) + 1
+			if loungeTopY < minTopY {
+				loungeTopY = minTopY
+			}
+			for i, boxLine := range loungeLines {
+				y := loungeTopY + i
+				mainLines[y] = overlayRightBox(mainLines[y], floatX, boxLine, m.width)
+				rightBoxByY[y] = boxLine
+			}
+			m.pixelLoungeX = floatX
+			m.pixelLoungeEndX = floatX + floatW - 1
+			m.pixelLoungeTopY = loungeTopY
+			m.pixelLoungeEndY = loungeTopY + len(loungeLines) - 1
 		}
 	}
 
@@ -5622,7 +5690,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int
 	} else if running > 0 {
 		badge = " " + styleRunBadge.Render(fmt.Sprintf("%s%d", spin, running))
 	} else if unreadCount > 0 {
-		badge = " " + styleUnreadBadge.Render(fmt.Sprintf("●%d", unreadCount))
+		badge = " " + styleUnreadBadge.Render(fmt.Sprintf("•%d", unreadCount))
 	}
 	focusTag := ""
 	if m.sidebarFocused {

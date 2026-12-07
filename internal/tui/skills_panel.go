@@ -340,7 +340,7 @@ func (m *Model) renderInlineSkillsPanel(width int) []string {
 			case "project":
 				st = st.Foreground(colorGreen)
 			default:
-				st = st.Foreground(colorBright)
+				st = st.Foreground(colorAccent)
 			}
 			pill = st.Render(tab)
 		} else {

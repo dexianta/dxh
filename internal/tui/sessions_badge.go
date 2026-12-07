@@ -69,7 +69,7 @@ func (m *Model) renderSessionsBadgeDivider(snap manager.TaskSnapshot, width int,
 		parts = append(parts, styleRunBadge.Render(fmt.Sprintf("%s%d", spin, running)))
 	}
 	if unread > 0 {
-		parts = append(parts, styleUnreadBadge.Render(fmt.Sprintf("●%d", unread)))
+		parts = append(parts, styleUnreadBadge.Render(fmt.Sprintf("•%d", unread)))
 	}
 	if len(notes) > 0 {
 		parts = append(parts, styleDim.Render(fmt.Sprintf("❖%d", len(notes))))
