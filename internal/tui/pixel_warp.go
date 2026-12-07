@@ -41,15 +41,23 @@ type warpCacheKey struct {
 	pos, vel   float64
 	drift      float64
 	event      int
+	extra      uint64 // scene-specific state (radar blips, life generation)
 	harness    core.Harness
 	theme      string
 	mono       bool
 }
 
 type warpRenderCache struct {
-	key   warpCacheKey
-	cells [][]string // [row][col] styled braille glyph, "" when empty
-	ok    bool
+	key    warpCacheKey
+	cells  [][]string  // [row][col] styled braille glyph, "" when empty
+	labels []warpLabel // text written into the sky (radar contacts), placed whole or not at all
+	ok     bool
+}
+
+// warpLabel is a short run of styled text to place in open sky at (col, row).
+type warpLabel struct {
+	col, row int
+	glyphs   []string
 }
 
 // warpActive reports whether the global starfield should draw this frame. It steps aside for
@@ -141,7 +149,7 @@ func drawWarpField(c *dotCanvas, pos, vel float64, event int) {
 // warpDriftFor is the idle drift that affects this scene's frame (only warp drifts; the other
 // space scenes hold perfectly still at rest, so their cache isn't invalidated by it).
 func (m *Model) warpDriftFor() float64 {
-	if m.pixelScene == pixelSceneWarp {
+	if sceneDrifts(m.pixelScene) {
 		return m.warpDrift
 	}
 	return 0
@@ -206,17 +214,50 @@ func drawHyperspaceStrips(c *dotCanvas, cx, cy, scale, travel, boost float64) {
 
 // warpCells renders the starfield as a grid of styled braille cells (cached while at rest).
 func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an spaceAnchor) [][]string {
+	st := ambientState{pos: m.pixelPos, drift: m.warpDriftFor(), vel: m.pixelVel, event: m.pixelEventTicks, eventPos: m.pixelEventPos}
+	var blips []radarBlip
+	var life *lifeState
+	extra := uint64(0)
+	switch m.pixelScene {
+	case pixelSceneRadar:
+		blips = m.radarBlips()
+		for _, b := range blips {
+			extra = extra*1099511628211 + uint64(hashString(b.id+b.name)) + uint64(b.state)
+		}
+	case pixelSceneLife:
+		life = m.advanceLife(cols, rows, st)
+		extra = uint64(life.gen)<<32 | uint64(life.seeded)
+	}
 	key := warpCacheKey{
 		scene: m.pixelScene, anchor: an,
 		cols: cols, rows: rows, pos: m.pixelPos, vel: m.pixelVel, event: m.pixelEventTicks,
-		drift:   m.warpDriftFor(),
+		drift: st.drift, extra: extra,
 		harness: snap.Task.ActiveHarness, theme: ActiveThemeID(), mono: m.pixelMono,
 	}
 	if m.warpCache.ok && m.warpCache.key == key {
 		return m.warpCache.cells
 	}
 	c := newDotCanvas(cols*2, rows*4)
+	var labels []radarLabel
 	switch m.pixelScene {
+	case pixelSceneNeon:
+		drawNeonField(c, an, st)
+	case pixelSceneRain:
+		drawRainField(c, an, st)
+	case pixelSceneCurrents:
+		drawCurrentsField(c, an, st)
+	case pixelSceneAurora:
+		drawAuroraField(c, an, st)
+	case pixelSceneFireflies:
+		drawFirefliesField(c, an, st)
+	case pixelSceneSnow:
+		drawSnowField(c, an, st)
+	case pixelSceneRadar:
+		labels = drawRadarField(c, an, st, blips)
+	case pixelSceneLife:
+		drawLifeField(c, life)
+	case pixelSceneGalaxy:
+		drawGalaxyField(c, an, st)
 	case pixelSceneOrbit:
 		drawOrbitField(c, an, m.pixelPos, m.pixelVel, m.pixelEventTicks)
 	case pixelSceneHole:
@@ -256,8 +297,150 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an spaceAnc
 			cells[row][col] = st.Render(string(rune(0x2800) + bits))
 		}
 	}
-	m.warpCache = warpRenderCache{key: key, cells: cells, ok: true}
+	// Radar labels: session names written beside their blips.
+	var placed []warpLabel
+	for _, lb := range labels {
+		style := lipgloss.NewStyle().Foreground(palette(inkMid, matRadar))
+		if lb.alert {
+			style = lipgloss.NewStyle().Foreground(palette(inkLight, matRadarAlert))
+		}
+		if lb.row < 0 || lb.row >= rows {
+			continue
+		}
+		wl := warpLabel{col: lb.col, row: lb.row}
+		for _, r := range lb.text {
+			wl.glyphs = append(wl.glyphs, style.Render(string(r)))
+		}
+		placed = append(placed, wl)
+	}
+	m.warpCache = warpRenderCache{key: key, cells: cells, labels: placed, ok: true}
 	return cells
+}
+
+// labelFits reports whether n cells starting at col are open sky on this row: blank in the
+// rendered line (with a column of air either side), clear of the floating cards, and wholly
+// outside the row's text span — so a label is drawn whole or not at all.
+func labelFits(line string, col, n, width int, blocked func(x int) bool) bool {
+	plain := stripANSISimple(line)
+	runes := []rune(plain)
+	if lipgloss.Width(plain) != len(runes) {
+		return false
+	}
+	first, last := -1, -1
+	for x, r := range runes {
+		if r != ' ' && !blocked(x) {
+			if first < 0 {
+				first = x
+			}
+			last = x
+		}
+	}
+	for x := col - 1; x <= col+n; x++ {
+		if x < 0 || x >= width || blocked(x) || (x < len(runes) && runes[x] != ' ') {
+			return false
+		}
+	}
+	return first < 0 || col+n-1 < first-warpTextGapL || col > last+warpTextGapR
+}
+
+// radarBlips lists every session as a radar contact.
+func (m *Model) radarBlips() []radarBlip {
+	var out []radarBlip
+	for _, it := range m.orderedSidebarSnapshots() {
+		s := it.snap
+		state := 0
+		switch {
+		case s.Task.State == core.StateNeedsInput:
+			state = 2
+		case s.Task.State == core.StateError:
+			state = 3
+		case s.Task.State == core.StateRunning || len(s.BgTasks) > 0 || countRunningSubagents(s.Subagents) > 0:
+			state = 1
+		}
+		name := s.Task.Name
+		if name == "" {
+			name = s.Task.ID
+		}
+		out = append(out, radarBlip{id: s.Task.ID, name: name, state: state})
+	}
+	return out
+}
+
+// ambientReadout is the HUD's live figure for the ambient scenes.
+func (m *Model) ambientReadout() string {
+	st := ambientState{pos: m.pixelPos, drift: m.warpDrift, vel: m.pixelVel}
+	e := st.energy()
+	moving := m.pixelVel > 0
+	switch m.pixelScene {
+	case pixelSceneNeon:
+		if !moving {
+			return "cruising"
+		}
+		return fmt.Sprintf("%.0f km/h", 60+e*180)
+	case pixelSceneRain:
+		switch {
+		case e < 0.15:
+			return "drizzle"
+		case e < 0.45:
+			return "rain"
+		case e < 0.8:
+			return "heavy rain"
+		default:
+			return "downpour"
+		}
+	case pixelSceneCurrents:
+		if !moving {
+			return "calm"
+		}
+		return fmt.Sprintf("%.0f kn", 4+e*36)
+	case pixelSceneAurora:
+		return fmt.Sprintf("kp %d", 1+int(e*8))
+	case pixelSceneFireflies:
+		if !moving {
+			return "dusk"
+		}
+		return "stirring"
+	case pixelSceneSnow:
+		depth := math.Min(7, st.drift*0.01+st.pos*0.004)
+		if e > 0.45 {
+			return fmt.Sprintf("blizzard · %.1f cm", depth*2)
+		}
+		return fmt.Sprintf("%.1f cm", depth*2)
+	case pixelSceneRadar:
+		blips := m.radarBlips()
+		need := 0
+		for _, b := range blips {
+			if b.state == 2 || b.state == 3 {
+				need++
+			}
+		}
+		contacts := fmt.Sprintf("%d contacts", len(blips))
+		if len(blips) == 1 {
+			contacts = "1 contact"
+		}
+		if need > 0 {
+			return fmt.Sprintf("%s · %d need you", contacts, need)
+		}
+		return contacts
+	case pixelSceneLife:
+		if m.life == nil {
+			return "gen 0"
+		}
+		return fmt.Sprintf("gen %d · %d alive", m.life.gen, m.life.alive())
+	case pixelSceneGalaxy:
+		return fmt.Sprintf("%.0f Myr", (st.pos*0.012+st.drift*0.02)/(2*math.Pi)*250)
+	}
+	return ""
+}
+
+// sceneDrifts reports scenes that keep a slow idle motion when you stop typing.
+func sceneDrifts(s pixelSceneKind) bool {
+	switch s {
+	case pixelSceneWarp, pixelSceneNeon, pixelSceneRain, pixelSceneCurrents, pixelSceneAurora,
+		pixelSceneFireflies, pixelSceneSnow, pixelSceneRadar, pixelSceneLife, pixelSceneGalaxy:
+		return true
+	}
+	return false
 }
 
 type warpRect struct{ x0, x1, y0, y1 int }
@@ -289,6 +472,10 @@ func (m *Model) composeWarp(frame string) string {
 	if m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX {
 		keepOut = append(keepOut, warpRect{m.tipX - 1, m.tipEndX + 1, m.tipTopY, m.tipEndY})
 	}
+	// The field spans the whole screen so its vanishing point stays put at the centre even as
+	// the composer grows or a dropdown opens mid-typing; only the chat rows are sampled. It's
+	// rendered before the HUD so stateful scenes (life) report their current state.
+	cells := m.warpCells(snap, m.width, m.height, m.spaceAnchorFor(top, bottom))
 	// HUD: a one-line readout at the bottom-right of the chat, if that corner is blank.
 	hud := m.warpHUD()
 	hudW := lipgloss.Width(hud)
@@ -300,11 +487,21 @@ func (m *Model) composeWarp(frame string) string {
 	} else {
 		hud = ""
 	}
-	// The field spans the whole screen so its vanishing point stays put at the centre even as
-	// the composer grows or a dropdown opens mid-typing; only the chat rows are sampled.
-	cells := m.warpCells(snap, m.width, m.height, m.spaceAnchorFor(top, bottom))
 	for y := top; y <= bottom && y < len(cells); y++ {
-		lines[y] = warpRow(lines[y], cells[y], m.width, func(x int) bool { return rectsHit(keepOut, x, y) })
+		blocked := func(x int) bool { return rectsHit(keepOut, x, y) }
+		row := cells[y]
+		for _, lb := range m.warpCache.labels {
+			if lb.row != y || !labelFits(lines[y], lb.col, len(lb.glyphs), m.width, blocked) {
+				continue
+			}
+			if &row[0] == &cells[y][0] {
+				row = append([]string(nil), cells[y]...)
+			}
+			for i, g := range lb.glyphs {
+				row[lb.col+i] = g
+			}
+		}
+		lines[y] = warpRow(lines[y], row, m.width, blocked)
 	}
 	if hud != "" {
 		lines[hudY] = overlayRightBox(lines[hudY], hudX, hud, m.width)
@@ -339,12 +536,14 @@ func (m *Model) spaceAnchorFor(top, bottom int) spaceAnchor {
 		cx := float64(openL+openR) / 2
 		cy := float64(openTop+bottom) / 2
 		return spaceAnchor{cx: cx*2 + 1, cy: cy*4 + 2, r: float64(openR-openL) * 0.95,
-			top: float64(openTop) * 4, bottom: float64(bottom+1) * 4}
+			top: float64(openTop) * 4, bottom: float64(bottom+1) * 4,
+			chatTop: float64(top) * 4, chatBottom: float64(bottom+1) * 4}
 	}
 	cx := float64(m.width) / 2
 	cy := float64(top+bottom) / 2
 	return spaceAnchor{cx: cx * 2, cy: cy*4 + 2, r: math.Min(float64(m.width)*0.8, 140),
-		top: float64(top) * 4, bottom: float64(bottom+1) * 4}
+		top: float64(top) * 4, bottom: float64(bottom+1) * 4,
+		chatTop: float64(top) * 4, chatBottom: float64(bottom+1) * 4}
 }
 
 // warpHUD is the corner readout for the space scenes.
@@ -362,6 +561,8 @@ func (m *Model) warpHUD() string {
 	case m.pixelScene == pixelSceneOrbit:
 		year, day := orbitDay(m.pixelPos)
 		return title.Render(name) + dim.Render(fmt.Sprintf(" · year %d, day %d", year, day)+wpm)
+	case m.pixelScene != pixelSceneWarp && sceneDrifts(m.pixelScene):
+		return title.Render(name) + dim.Render(" · "+m.ambientReadout()+wpm)
 	case m.pixelScene == pixelSceneDisco:
 		if m.pixelVel <= 0 {
 			return title.Render(name) + dim.Render(" · paused")

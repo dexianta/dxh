@@ -230,7 +230,9 @@ type Model struct {
 	pixelHovered     bool             // pointer is over the pixel canvas (caption hints at click)
 	pixelCache       pixelRenderCache // last rendered frame (reused verbatim while at rest)
 	warpCache        warpRenderCache  // last space-scene frame (reused until something moves)
-	warpDrift        float64          // /pixel warp's slow idle cruise, in dots (separate from pixelPos)
+	warpDrift        float64          // ambient scenes' slow idle drift, in dots (separate from pixelPos)
+	pixelKeystrokes  int              // typed characters (seeds /pixel life)
+	life             *lifeState       // /pixel life automaton
 	pixelStripX      int              // left X column of the right-margin pixel canvas
 	pixelStripEndX   int              // right X column (inclusive); < pixelStripX when hidden
 	pixelStripTopY   int              // top Y row of the pixel canvas

@@ -23,28 +23,45 @@ const (
 type pixelSceneKind string
 
 const (
-	pixelSceneJourney pixelSceneKind = "journey"
-	pixelSceneRunner  pixelSceneKind = "runner"
-	pixelSceneBoat    pixelSceneKind = "boat"
-	pixelScenePlane   pixelSceneKind = "plane"
-	pixelSceneTrain   pixelSceneKind = "train"
-	pixelSceneFactory pixelSceneKind = "factory"
-	pixelSceneWarp    pixelSceneKind = "warp"      // global starfield behind the chat
-	pixelSceneOrbit   pixelSceneKind = "orbit"     // planetary system behind the chat
-	pixelSceneHole    pixelSceneKind = "blackhole" // black hole behind the chat
-	pixelSceneDisco   pixelSceneKind = "disco"     // dance room behind the chat
+	pixelSceneJourney   pixelSceneKind = "journey"
+	pixelSceneRunner    pixelSceneKind = "runner"
+	pixelSceneBoat      pixelSceneKind = "boat"
+	pixelScenePlane     pixelSceneKind = "plane"
+	pixelSceneTrain     pixelSceneKind = "train"
+	pixelSceneFactory   pixelSceneKind = "factory"
+	pixelSceneWarp      pixelSceneKind = "warp"      // global starfield behind the chat
+	pixelSceneOrbit     pixelSceneKind = "orbit"     // planetary system behind the chat
+	pixelSceneHole      pixelSceneKind = "blackhole" // black hole behind the chat
+	pixelSceneDisco     pixelSceneKind = "disco"     // dance room behind the chat
+	pixelSceneNeon      pixelSceneKind = "neon"      // synthwave grid
+	pixelSceneRain      pixelSceneKind = "rain"      // rainstorm
+	pixelSceneCurrents  pixelSceneKind = "currents"  // flow field
+	pixelSceneAurora    pixelSceneKind = "aurora"    // northern lights
+	pixelSceneFireflies pixelSceneKind = "fireflies" // wandering lights
+	pixelSceneSnow      pixelSceneKind = "snow"      // snowfall / blizzard
+	pixelSceneRadar     pixelSceneKind = "radar"     // sessions as blips
+	pixelSceneLife      pixelSceneKind = "life"      // Conway's Game of Life
+	pixelSceneGalaxy    pixelSceneKind = "galaxy"    // spiral galaxy
 )
 
 // isSpaceScene reports scenes drawn behind the whole chat rather than in the corner canvas.
 func isSpaceScene(s pixelSceneKind) bool {
-	return s == pixelSceneWarp || s == pixelSceneOrbit || s == pixelSceneHole || s == pixelSceneDisco
+	switch s {
+	case pixelSceneWarp, pixelSceneOrbit, pixelSceneHole, pixelSceneDisco, pixelSceneNeon, pixelSceneRain,
+		pixelSceneCurrents, pixelSceneAurora, pixelSceneFireflies, pixelSceneSnow, pixelSceneRadar,
+		pixelSceneLife, pixelSceneGalaxy:
+		return true
+	}
+	return false
 }
 
 // pixelSceneOrder is the click-to-cycle order (and the /pixel option order).
 var pixelSceneOrder = []pixelSceneKind{
 	pixelSceneJourney, pixelSceneRunner, pixelSceneBoat,
 	pixelScenePlane, pixelSceneTrain, pixelSceneFactory,
-	pixelSceneWarp, pixelSceneOrbit, pixelSceneHole, pixelSceneDisco,
+	pixelSceneWarp, pixelSceneNeon, pixelSceneRain, pixelSceneCurrents, pixelSceneAurora,
+	pixelSceneFireflies, pixelSceneSnow, pixelSceneGalaxy, pixelSceneOrbit, pixelSceneHole,
+	pixelSceneRadar, pixelSceneLife, pixelSceneDisco,
 }
 
 // pixelSceneAlias maps a /pixel argument (or a persisted value) to a scene.
@@ -70,6 +87,24 @@ func pixelSceneAlias(raw string) (pixelSceneKind, bool) {
 		return pixelSceneHole, true
 	case "disco", "party", "club", "dance", "dancefloor":
 		return pixelSceneDisco, true
+	case "neon", "synthwave", "outrun", "grid", "retro":
+		return pixelSceneNeon, true
+	case "rain", "storm", "rainstorm", "thunder":
+		return pixelSceneRain, true
+	case "currents", "current", "flow", "wind", "flowfield":
+		return pixelSceneCurrents, true
+	case "aurora", "borealis", "northern", "lights":
+		return pixelSceneAurora, true
+	case "fireflies", "firefly", "glow":
+		return pixelSceneFireflies, true
+	case "snow", "blizzard", "winter", "snowfall":
+		return pixelSceneSnow, true
+	case "radar", "sonar", "scope":
+		return pixelSceneRadar, true
+	case "life", "gameoflife", "conway", "cells":
+		return pixelSceneLife, true
+	case "galaxy", "spiral", "milkyway":
+		return pixelSceneGalaxy, true
 	}
 	return "", false
 }
@@ -118,6 +153,9 @@ func pixelSceneTitle(s pixelSceneKind) string {
 		return "event horizon"
 	case pixelSceneDisco:
 		return "disco"
+	case pixelSceneNeon, pixelSceneRain, pixelSceneCurrents, pixelSceneAurora, pixelSceneFireflies,
+		pixelSceneSnow, pixelSceneRadar, pixelSceneLife, pixelSceneGalaxy:
+		return string(s)
 	default:
 		return "the long way"
 	}
@@ -158,6 +196,9 @@ func (m *Model) noteTypingActivity(delta float64) {
 		impulse = pixelImpulseEdit
 	}
 	m.pixelVel = math.Min(pixelMaxVel, m.pixelVel+impulse)
+	if delta >= 0.08 {
+		m.pixelKeystrokes++
+	}
 	now := time.Now()
 	m.pixelKeyTimes = append(m.pixelKeyTimes, now)
 	if len(m.pixelKeyTimes) > 96 {
@@ -182,8 +223,8 @@ func (m *Model) stepPixelMotion() {
 	if m.pixelEventTicks > 0 {
 		m.pixelEventTicks--
 	}
-	if m.pixelScene == pixelSceneWarp && !m.pixelArtOff {
-		// Warp never quite stops: even holding, the stars keep a slow, gentle cruise.
+	if sceneDrifts(m.pixelScene) && !m.pixelArtOff {
+		// Ambient scenes never quite stop: even holding, they keep a slow, gentle drift.
 		m.warpDrift += warpIdleDrift
 	}
 	if m.pixelVel <= 0 {
@@ -268,6 +309,24 @@ func (m *Model) setPixelCommand(args string) {
 		m.setToast("✦ event horizon · typing spins up the disk · Enter fires the jets")
 	case m.pixelScene == pixelSceneDisco:
 		m.setToast("✦ disco · your typing is the beat · Enter drops the bass")
+	case m.pixelScene == pixelSceneNeon:
+		m.setToast("✦ neon · type to race the grid · Enter flares the sun")
+	case m.pixelScene == pixelSceneRain:
+		m.setToast("✦ rain · type harder for a downpour · Enter brings lightning")
+	case m.pixelScene == pixelSceneCurrents:
+		m.setToast("✦ currents · typing stirs the flow · Enter drops a vortex")
+	case m.pixelScene == pixelSceneAurora:
+		m.setToast("✦ aurora · typing brightens the lights · Enter is a solar flare")
+	case m.pixelScene == pixelSceneFireflies:
+		m.setToast("✦ fireflies · typing stirs them up · Enter makes them pulse together")
+	case m.pixelScene == pixelSceneSnow:
+		m.setToast("✦ snow · type fast for a blizzard · Enter sends a gust")
+	case m.pixelScene == pixelSceneRadar:
+		m.setToast("✦ radar · every session is a blip · Enter sends a ping")
+	case m.pixelScene == pixelSceneLife:
+		m.setToast("✦ life · every keystroke seeds cells · Enter launches gliders")
+	case m.pixelScene == pixelSceneGalaxy:
+		m.setToast("✦ galaxy · typing spins it up · Enter lights a supernova")
 	default:
 		m.setToast(fmt.Sprintf("✦ %s · type to move it · click the scene to switch", pixelSceneTitle(m.pixelScene)))
 	}

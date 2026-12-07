@@ -8,7 +8,11 @@ import "math"
 
 // spaceAnchor is where a centred space object sits, in dots: centre and horizontal radius,
 // plus the open area's top (the "ceiling", below the floating cards) and bottom (the floor).
-type spaceAnchor struct{ cx, cy, r, top, bottom float64 }
+type spaceAnchor struct {
+	cx, cy, r           float64
+	top, bottom         float64 // open area below the floating cards (dots)
+	chatTop, chatBottom float64 // the whole chat area (dots), for full-screen scenes
+}
 
 // drawBackdropStars scatters a sparse, still field of distant stars.
 func drawBackdropStars(c *dotCanvas, salt uint32, density float64) {
