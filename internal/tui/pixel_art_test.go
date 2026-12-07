@@ -792,7 +792,7 @@ func TestPixelWarpSpeedFollowsTypingAndFreezesAtRest(t *testing.T) {
 	if m.View() != rest {
 		t.Fatalf("expected a stable frame between ticks")
 	}
-	for i := 0; i < 40; i++ {
+	for i := 0; i < 150; i++ {
 		m.stepPixelMotion()
 	}
 	if m.pixelPos != 500 {

@@ -31,7 +31,7 @@ const (
 	warpMinRows    = 4    // chat rows needed before the field draws at all
 	warpMinCols    = 40   // terminal columns needed
 	warpHUDGapCols = 1    // breathing room between the HUD and the right edge
-	warpIdleDrift  = 0.12 // dots of travel per tick while holding (~5% of a cruising pace)
+	warpIdleDrift  = 0.04 // dots of travel per tick while holding (~2% of a cruising pace; a star takes ~2 min to cross)
 )
 
 type warpCacheKey struct {
