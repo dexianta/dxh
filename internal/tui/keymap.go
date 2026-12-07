@@ -99,7 +99,7 @@ func chatKeymap() []keySection {
 			{Keys: "Ctrl+\\", Desc: "Show / hide the floating sessions box"},
 			{Keys: "Alt+↑/↓ Alt+1..9", Desc: "Switch session"},
 			{Keys: "Alt+A Ctrl+]", Desc: "Jump to a session needing input"},
-			{Keys: "PgUp/PgDn End", Desc: "Scroll the timeline / follow the end"},
+			{Keys: "PgUp/PgDn End", Desc: "Scroll the timeline / follow the end (when scrolled up, ← → Esc also jump to the end)"},
 			{Keys: "↓", Desc: "Inspect background tasks (empty input)"},
 		}},
 		{"COMPOSER", []keyBinding{

@@ -2448,6 +2448,17 @@ func (m *Model) importEntryCmd(e catalogEntry, openRename bool) tea.Cmd {
 
 // --- Chat mode ---
 
+// chatCardVisible reports whether a /btw or shell card is open (Esc closes it first).
+func (m *Model) chatCardVisible() bool {
+	if st := m.activeShell(); st != nil && st.Visible {
+		return true
+	}
+	if st := m.activeBtw(); st != nil && st.Visible {
+		return true
+	}
+	return false
+}
+
 func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	snap, hasSnap := m.mgr.Snapshot(m.activeTaskID)
 	if !hasSnap {
@@ -2755,6 +2766,16 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// "?" when input is empty opens the shortcuts cheatsheet (matching "? for shortcuts").
 	if key == "?" && len(m.inputRunes) == 0 {
 		m.openHelp(modeChat)
+		return m, nil
+	}
+
+	// Scrolled up the timeline with an empty composer: ← → Esc first jump back to the live
+	// end (like End); the next press does its usual thing. A visible /btw or shell card still
+	// takes Esc first (below).
+	if m.scrollFromBottom > 0 && len(m.inputRunes) == 0 && (key == "left" || key == "right" ||
+		(key == "esc" && !m.chatCardVisible())) {
+		m.scrollFromBottom = 0
+		m.scrollUnreadLines = 0
 		return m, nil
 	}
 
@@ -6521,13 +6542,13 @@ func (m *Model) renderBottomDivider(width int) string {
 	labelStyle := styleMuted
 	if m.scrollHasNewContent {
 		if m.scrollUnreadLines > 0 {
-			label = fmt.Sprintf(" ↓ New content (+%d lines) · click / End to follow ", m.scrollUnreadLines)
+			label = fmt.Sprintf(" ↓ New content (+%d lines) · click / End / Esc to follow ", m.scrollUnreadLines)
 		} else {
-			label = " ↓ New content below · click / End to follow "
+			label = " ↓ New content below · click / End / Esc to follow "
 		}
 		labelStyle = styleRunBadge.Bold(true)
 	} else {
-		label = fmt.Sprintf(" ↑ %d lines above · click / End to follow ", m.scrollFromBottom)
+		label = fmt.Sprintf(" ↑ %d lines above · click / End / Esc to follow ", m.scrollFromBottom)
 	}
 	labelW := utf8.RuneCountInString(label)
 	if labelW+4 >= width {
