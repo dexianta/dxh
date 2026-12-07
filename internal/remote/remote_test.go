@@ -812,3 +812,62 @@ func TestRemoteNotesEndToEnd(t *testing.T) {
 		return len(e.Parked) == 2
 	})
 }
+
+func TestSessionAttentionRespectsSeenAndAge(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	a := &Agent{mgr: mgr}
+	now := time.Now()
+
+	// 1. Recent unseen question -> NeedsInput=true, Unread=false.
+	if ni, un := a.classifyAttention("claude:s1", core.StateIdle, false, true, false, now.Add(-5*time.Minute)); !ni || un {
+		t.Fatalf("expected recent unseen question => needsInput=true unread=false, got ni=%v un=%v", ni, un)
+	}
+
+	// 2. Marking seen clears BOTH NeedsInput and Unread immediately.
+	mgr.MarkSessionSeen("claude:s1", now)
+	if ni, un := a.classifyAttention("claude:s1", core.StateIdle, false, true, false, now.Add(-5*time.Minute)); ni || un {
+		t.Fatalf("expected seen question => needsInput=false unread=false, got ni=%v un=%v", ni, un)
+	}
+
+	// 3. New turn arriving AFTER LastSeenAt lights up again.
+	if ni, un := a.classifyAttention("claude:s1", core.StateIdle, false, false, false, now.Add(5*time.Second)); ni || !un {
+		t.Fatalf("expected new reply after seen => needsInput=false unread=true, got ni=%v un=%v", ni, un)
+	}
+
+	// 4. Stale unseen session (>24h) ending in "?" must NOT linger in Needs you or Unread.
+	if ni, un := a.classifyAttention("claude:old", core.StateIdle, false, true, false, now.Add(-36*time.Hour)); ni || un {
+		t.Fatalf("expected >24h unseen question => needsInput=false unread=false, got ni=%v un=%v", ni, un)
+	}
+
+	// 5. Real blocking PendingInput stays true even after MarkSessionSeen.
+	mgr.MarkSessionSeen("codex:blocked", now)
+	if ni, un := a.classifyAttention("codex:blocked", core.StateNeedsInput, false, false, true, now.Add(-1*time.Minute)); !ni || un {
+		t.Fatalf("expected blocking input => needsInput=true unread=false, got ni=%v un=%v", ni, un)
+	}
+
+	// 6. Discovered "needs_input" (no live PendingInput) clears once read!
+	mgr.MarkSessionSeen("agy:disc-wait", now)
+	if ni, un := a.classifyAttention("agy:disc-wait", core.StateNeedsInput, false, false, false, now.Add(-1*time.Minute)); ni || un {
+		t.Fatalf("expected seen discovered needs_input => needsInput=false unread=false, got ni=%v un=%v", ni, un)
+	}
+
+	// 7. Manual MarkSessionUnread pins Unread=true (distinct from Needs you) until marked seen again!
+	mgr.MarkSessionUnread("claude:s1")
+	if ni, un := a.classifyAttention("claude:s1", core.StateIdle, false, false, false, now.Add(-5*time.Hour)); ni || !un {
+		t.Fatalf("expected manual MarkSessionUnread => needsInput=false unread=true, got ni=%v un=%v", ni, un)
+	}
+	mgr.MarkSessionSeen("claude:s1", now.Add(time.Minute))
+	if ni, un := a.classifyAttention("claude:s1", core.StateIdle, false, false, false, now.Add(-5*time.Hour)); ni || un {
+		t.Fatalf("expected MarkSessionSeen to clear MarkedUnread, got ni=%v un=%v", ni, un)
+	}
+}

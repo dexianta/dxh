@@ -199,6 +199,9 @@ type SessionMeta struct {
 	Key        string    `json:"key"`
 	LastSeenAt time.Time `json:"last_seen_at,omitempty"`
 	Pinned     bool      `json:"pinned,omitempty"`
+	// MarkedUnread is an explicit user flag ("keep unread") that stays on until the
+	// session is marked seen again.
+	MarkedUnread bool `json:"marked_unread,omitempty"`
 	// ArchivedAt marks a "folder:<cwd>" entry as archived (hidden from the Catalog folder
 	// bar into the Archived tab); zero means not archived.
 	ArchivedAt time.Time `json:"archived_at,omitempty"`

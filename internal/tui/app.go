@@ -1369,7 +1369,10 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			e.Unread = false
 			e.NeedsReply = false
 		} else {
-			if !meta.LastSeenAt.IsZero() && !e.UpdatedAt.After(meta.LastSeenAt.Add(time.Second)) {
+			if meta.MarkedUnread {
+				e.Unread = true
+				e.NeedsReply = false
+			} else if !meta.LastSeenAt.IsZero() && !e.UpdatedAt.After(meta.LastSeenAt.Add(time.Second)) {
 				// User already saw/dismissed this turn -> clear both unread & question badges.
 				e.Unread = false
 				e.NeedsReply = false
@@ -1378,7 +1381,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 				// An unseen failure blocks you; once seen (Space / opened) it drops to RECENT with ✗.
 				e.Failed = e.Status == core.StateError && isNewSinceSeen
 				// Unseen older sessions (> 24h) ending in "?" (e.g. "How can I help you today?")
-				// shouldn't linger in YOUR TURN forever.
+				// shouldn't linger in NEEDS YOU forever.
 				if meta.LastSeenAt.IsZero() && !e.UpdatedAt.IsZero() && time.Since(e.UpdatedAt) > 24*time.Hour {
 					e.NeedsReply = false
 				}
@@ -2140,12 +2143,17 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if sel.LoadMoreOlder != 0 {
 				return m, nil
 			}
-			seenAt := time.Now()
-			if sel.UpdatedAt.After(seenAt) {
-				seenAt = sel.UpdatedAt
+			if sel.Unread || sel.NeedsReply || sel.Failed {
+				seenAt := time.Now()
+				if sel.UpdatedAt.After(seenAt) {
+					seenAt = sel.UpdatedAt
+				}
+				m.mgr.MarkSessionSeen(sel.SessionKey, seenAt)
+				m.setToast("Marked seen: " + truncateDisplay(sel.Title, 28))
+			} else {
+				m.mgr.MarkSessionUnread(sel.SessionKey)
+				m.setToast("Marked unread: " + truncateDisplay(sel.Title, 28))
 			}
-			m.mgr.MarkSessionSeen(sel.SessionKey, seenAt)
-			m.setToast("Marked seen: " + truncateDisplay(sel.Title, 28))
 		}
 		return m, m.ensureSelectedPeekCmd()
 

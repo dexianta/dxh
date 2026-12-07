@@ -152,7 +152,6 @@ html.ipad-standalone .drawer {
   color: #111; background: var(--amber); border-color: var(--amber); font-weight: 700;
 }
 .pill.error { color: var(--red); }
-.topbar.needs-turn { border-bottom-color: var(--amber); }
 .attn-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 6px 12px; flex-shrink: 0;
@@ -183,6 +182,11 @@ html.ipad-standalone .drawer {
   background: var(--amber); color: #111; font-weight: 700;
   padding: 0 6px; border-radius: 99px; font-size: 10.5px; line-height: 1.4;
 }
+.unread-badge {
+  display: inline-flex; align-items: center; gap: 2px;
+  color: var(--accent); font-weight: 700;
+  font-size: 11px; line-height: 1.3;
+}
 .sess-sec-head {
   font-size: 11px; font-weight: 700;
   letter-spacing: 0.4px; padding: 6px 6px 2px;
@@ -190,16 +194,16 @@ html.ipad-standalone .drawer {
   display: flex; align-items: center; gap: 6px;
 }
 .sess-sec-head.attn { color: var(--amber); }
-.sess-item.needs-turn {
-  background: color-mix(in srgb, var(--amber) 11%, var(--surface-2));
-  border-color: color-mix(in srgb, var(--amber) 55%, var(--border));
-  border-left: 3px solid var(--amber);
-}
 .sess-turn-badge {
   font-size: 10px; font-weight: 700; border-radius: 99px;
   background: var(--amber); color: #111; padding: 1px 6px; flex-shrink: 0;
 }
-.composer.needs-turn { border-color: var(--amber); }
+.sess-unread-badge {
+  font-size: 10px; font-weight: 700; border-radius: 99px;
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface-2));
+  color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  padding: 0 6px; flex-shrink: 0;
+}
 .conn-banner {
   padding: 7px 14px; font-size: 13px; text-align: center;
   background: color-mix(in srgb, var(--amber) 16%, var(--surface));
@@ -1300,7 +1304,10 @@ html.ipad-standalone .drawer {
     </div>
   </div>
   <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-top:4px">
-    <button class="opt-btn danger" id="btnKillSess">Kill &amp; Archive</button>
+    <div style="display:flex;gap:8px">
+      <button class="opt-btn" id="btnMarkUnread" type="button">● Mark unread</button>
+      <button class="opt-btn danger" id="btnKillSess">Kill &amp; Archive</button>
+    </div>
     <div style="display:flex;gap:8px">
       <button class="opt-btn" id="btnReloadApp" type="button">↻ Reload App</button>
       <button class="opt-btn" id="btnCloseControls">Done</button>
@@ -1553,6 +1560,7 @@ html.ipad-standalone .drawer {
     { name: 'ask', args: '', desc: 'Ask before every tool call', needsArgs: false },
     { name: 'rename', args: '<name>', desc: 'Rename current session', needsArgs: true },
     { name: 'sticky', args: '[on|off]', desc: 'Toggle sticky question header', needsArgs: false },
+    { name: 'unread', args: '', desc: 'Keep this session marked unread', needsArgs: false },
     { name: 'sessions', args: '', desc: 'Open Sessions drawer', needsArgs: false },
     { name: 'controls', args: '', desc: 'Open Session Controls', needsArgs: false },
     { name: 'refresh', args: '', desc: 'Refresh sessions from host', needsArgs: false },
@@ -1594,6 +1602,8 @@ html.ipad-standalone .drawer {
     renderedSessionsSig: '',
     renderedFolderTabsSig: '',
     renderedDrawerMode: '',
+    manualUnreadTaskId: '',
+    lastSentSeenKey: '',
     renderedNotesSig: '',
     userScrolledUp: false,
     hasNewBelow: false,
@@ -2759,8 +2769,49 @@ html.ipad-standalone .drawer {
     return !!(s && (s.state === 'needs_input' || s.needs_input));
   }
 
+  let markSeenTimer = null;
+  function clearMarkSeenTimer() {
+    if (markSeenTimer) { clearTimeout(markSeenTimer); markSeenTimer = null; }
+  }
+
+  function scheduleMarkSeen() {
+    clearMarkSeenTimer();
+    const t = state.task;
+    if (!t || !state.connected || !state.hostOnline) return;
+    if (document.visibilityState !== 'visible') return;
+    if (elDrawer.classList.contains('open') || elControls.classList.contains('open')) return;
+    if (state.manualUnreadTaskId && state.manualUnreadTaskId === t.id) return;
+    if (t.state === 'running' || t.state === 'needs_input' || t.pending_input) return;
+    const curSummary = state.sessions.find(s => s.task_id && s.task_id === t.id);
+    const hasUnseen = !!(t.needs_reply || (curSummary && (curSummary.needs_input || curSummary.unread)));
+    if (!hasUnseen) return;
+    const stamp = (curSummary && curSummary.updated_at) || t.updated_at || '';
+    const seenKey = `${t.id}:${stamp}`;
+    if (state.lastSentSeenKey === seenKey) return;
+    markSeenTimer = setTimeout(() => {
+      markSeenTimer = null;
+      if (!state.task || state.task.id !== t.id || !state.connected || !state.hostOnline) return;
+      if (document.visibilityState !== 'visible') return;
+      if (elDrawer.classList.contains('open') || elControls.classList.contains('open')) return;
+      if (state.manualUnreadTaskId === t.id) return;
+      state.lastSentSeenKey = seenKey;
+      sendWS({ type: 'mark_seen', task_id: t.id });
+    }, 500);
+  }
+
+  function markCurrentTaskUnread() {
+    const t = state.task;
+    if (!t) return;
+    clearMarkSeenTimer();
+    state.manualUnreadTaskId = t.id;
+    state.lastSentSeenKey = '';
+    sendWS({ type: 'mark_unread', req_id: nextReqId(), task_id: t.id });
+  }
+
   function openSessionEntry(s) {
     if (!s) return;
+    state.manualUnreadTaskId = '';
+    state.lastSentSeenKey = '';
     closeOverlays();
     if (s.task_id) {
       state.selectedTaskId = s.task_id;
@@ -2801,7 +2852,7 @@ html.ipad-standalone .drawer {
           elAttnBar.dataset.asig = aSig;
           elAttnBar.innerHTML =
             `<div class="attn-bar-main">` +
-              `<span class="attn-bar-tag">▲ YOUR TURN</span>` +
+              `<span class="attn-bar-tag">▲ Needs you</span>` +
               `<span class="attn-bar-name">${esc(first.name)}${esc(extra)}</span>` +
             `</div>` +
             `<span class="attn-bar-jump">Jump →</span>`;
@@ -2825,7 +2876,7 @@ html.ipad-standalone .drawer {
     }
 
     if (!t) {
-      if (topbar) { topbar.classList.remove('working'); topbar.classList.remove('needs-turn'); }
+      if (topbar) topbar.classList.remove('working');
       if (!tunnelId || !secret) {
         $('sessTitle').textContent = 'dxh remote';
         $('sessSub').textContent = 'Paste a /remote-control link to connect';
@@ -2844,7 +2895,6 @@ html.ipad-standalone .drawer {
     const isYourTurn = t.state === 'needs_input' || !!t.needs_reply || !!(curSessSummary && curSessSummary.needs_input);
     if (topbar) {
       topbar.classList.toggle('working', t.state === 'running' || hasBgWork);
-      topbar.classList.toggle('needs-turn', isYourTurn && t.state !== 'running');
     }
 
     $('sessTitle').textContent = t.name;
@@ -2860,7 +2910,7 @@ html.ipad-standalone .drawer {
       if (effState === 'running') {
         sPill.innerHTML = '<span class="live-dot" aria-hidden="true"></span><span>running</span>';
       } else if (effState === 'needs_input') {
-        sPill.innerHTML = '<span>▲ YOUR TURN</span>';
+        sPill.innerHTML = '<span>▲ Needs you</span>';
       } else if (effState === 'error') {
         sPill.textContent = '✕ error';
       } else {
@@ -3061,11 +3111,12 @@ html.ipad-standalone .drawer {
       const name = s.folder || cwd || '(other)';
       let entry = map.get(cwd);
       if (!entry) {
-        entry = { cwd, name, count: 0, attn: 0, running: 0, latest: 0 };
+        entry = { cwd, name, count: 0, attn: 0, unread: 0, running: 0, latest: 0 };
         map.set(cwd, entry);
       }
       entry.count++;
       if (s.state === 'needs_input' || s.needs_input) entry.attn++;
+      else if (s.unread) entry.unread++;
       if (s.state === 'running') entry.running++;
       const ts = s.updated_at ? new Date(s.updated_at).getTime() : 0;
       if (ts > entry.latest) entry.latest = ts;
@@ -3073,6 +3124,7 @@ html.ipad-standalone .drawer {
     return Array.from(map.values()).sort((a, b) => {
       if ((b.attn > 0) !== (a.attn > 0)) return b.attn - a.attn;
       if ((b.running > 0) !== (a.running > 0)) return b.running - a.running;
+      if ((b.unread > 0) !== (a.unread > 0)) return b.unread - a.unread;
       return b.latest - a.latest;
     });
   }
@@ -3087,10 +3139,12 @@ html.ipad-standalone .drawer {
       el.type = 'button';
       el.className = 'sess-item';
       el.innerHTML =
-        '<div class="sess-top"><span class="sess-status"></span><span class="sess-name"></span><span class="sess-turn-badge" style="display:none">YOUR TURN</span><span class="pill"></span></div>' +
+        '<div class="sess-top"><span class="sess-status"></span><span class="sess-name"></span><span class="sess-turn-badge" style="display:none">Needs you</span><span class="sess-unread-badge" style="display:none">Unread</span><span class="pill"></span></div>' +
         '<div class="sess-meta"></div>' +
         '<div class="sess-snip" style="display:none"></div>';
       el.onclick = () => {
+        state.manualUnreadTaskId = '';
+        state.lastSentSeenKey = '';
         closeOverlays();
         if (el.dataset.tid) {
           state.selectedTaskId = el.dataset.tid;
@@ -3118,17 +3172,19 @@ html.ipad-standalone .drawer {
     el.dataset.cwd = s.cwd || '';
     el.dataset.name = s.name || '';
     const needsTurn = isYourTurnSession(s);
+    const isUnread = !needsTurn && s.state !== 'running' && !!s.unread;
     el.classList.toggle('active', !!(s.task_id && s.task_id === state.selectedTaskId));
-    el.classList.toggle('needs-turn', needsTurn);
 
     const stEl = el.querySelector('.sess-status');
-    const stKey = needsTurn ? 'needs_input' : (s.state || 'idle');
+    const stKey = needsTurn ? 'needs_input' : (isUnread ? 'unread' : (s.state || 'idle'));
     if (stEl.dataset.state !== stKey) {
       stEl.dataset.state = stKey;
       if (stKey === 'running') {
         stEl.innerHTML = '<span class="live-dot" aria-hidden="true"></span>';
       } else if (stKey === 'needs_input') {
         stEl.innerHTML = '<span class="live-dot amber" aria-hidden="true"></span>';
+      } else if (stKey === 'unread') {
+        stEl.innerHTML = '<span style="color:var(--accent);font-weight:700">●</span>';
       } else if (stKey === 'error') {
         stEl.innerHTML = '<span style="color:var(--red);font-weight:700">✕</span>';
       } else {
@@ -3138,6 +3194,8 @@ html.ipad-standalone .drawer {
 
     const turnBadge = el.querySelector('.sess-turn-badge');
     if (turnBadge) turnBadge.style.display = needsTurn ? '' : 'none';
+    const unreadBadge = el.querySelector('.sess-unread-badge');
+    if (unreadBadge) unreadBadge.style.display = isUnread ? '' : 'none';
 
     const nameEl = el.querySelector('.sess-name');
     if (nameEl.textContent !== (s.name || '')) nameEl.textContent = s.name || '';
@@ -3220,9 +3278,10 @@ html.ipad-standalone .drawer {
     });
   }
 
-  function renderFolderBadges(attn, running) {
+  function renderFolderBadges(attn, unread, running) {
     let out = '';
     if (attn) out += `<span class="attn-badge">▲${attn}</span>`;
+    if (unread) out += `<span class="unread-badge">•${unread}</span>`;
     if (running) out += `<span class="run-badge"><span class="run-star" aria-hidden="true">✦</span><span>${running}</span></span>`;
     return out;
   }
@@ -3234,14 +3293,15 @@ html.ipad-standalone .drawer {
       state.selectedFolder = '';
     }
     const allAttn = state.sessions.filter(s => s.state === 'needs_input' || s.needs_input).length;
+    const allUnread = state.sessions.filter(s => !(s.state === 'needs_input' || s.needs_input) && s.state !== 'running' && !!s.unread).length;
     const allRun = state.sessions.filter(s => s.state === 'running').length;
-    const tabSig = JSON.stringify([state.selectedFolder, state.sessions.length, allAttn, allRun, folders.map(f => [f.cwd, f.name, f.count, f.attn, f.running])]);
+    const tabSig = JSON.stringify([state.selectedFolder, state.sessions.length, allAttn, allUnread, allRun, folders.map(f => [f.cwd, f.name, f.count, f.attn, f.unread, f.running])]);
     if (tabSig === state.renderedFolderTabsSig) return;
     state.renderedFolderTabsSig = tabSig;
     const pills = [
-      `<button class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All${renderFolderBadges(allAttn, allRun)}<span class="fc">${state.sessions.length}</span></button>`,
+      `<button class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All${renderFolderBadges(allAttn, allUnread, allRun)}<span class="fc">${state.sessions.length}</span></button>`,
       ...folders.map(f => {
-        const badges = renderFolderBadges(f.attn, f.running);
+        const badges = renderFolderBadges(f.attn, f.unread, f.running);
         return `<button class="folder-pill${state.selectedFolder === f.cwd ? ' active' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}">${esc(f.name)}${badges}<span class="fc">${f.count}</span></button>`;
       }),
     ];
@@ -3269,7 +3329,7 @@ html.ipad-standalone .drawer {
       state.selectedFolder,
       q,
       state.selectedTaskId,
-      list.map(s => [s.kind, s.task_id, s.native_id, s.name, s.state, !!s.needs_input, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
+      list.map(s => [s.kind, s.task_id, s.native_id, s.name, s.state, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
     ]);
     if (sessSig === state.renderedSessionsSig) {
       return;
@@ -3337,10 +3397,10 @@ html.ipad-standalone .drawer {
         const cntTxt = String(items.length);
         if (fgCount.textContent !== cntTxt) fgCount.textContent = cntTxt;
         const fgBadges = det.querySelector('.fg-badges');
-        const badgeSig = `${f.attn}:${f.running}`;
+        const badgeSig = `${f.attn}:${f.unread}:${f.running}`;
         if (fgBadges.dataset.bsig !== badgeSig) {
           fgBadges.dataset.bsig = badgeSig;
-          fgBadges.innerHTML = renderFolderBadges(f.attn, f.running);
+          fgBadges.innerHTML = renderFolderBadges(f.attn, f.unread, f.running);
         }
         patchSessionList(det.querySelector('.folder-group-body'), items, true);
         const cur = listEl.children[idx];
@@ -3363,7 +3423,7 @@ html.ipad-standalone .drawer {
           secWait.innerHTML = '<div class="sess-sec-head attn"></div><div class="sess-sec-body" style="display:flex;flex-direction:column;gap:6px"></div>';
           listEl.appendChild(secWait);
         }
-        secWait.querySelector('.sess-sec-head').textContent = `▲ YOUR TURN (${waiting.length})`;
+        secWait.querySelector('.sess-sec-head').textContent = `▲ NEEDS YOU (${waiting.length})`;
         patchSessionList(secWait.querySelector('.sess-sec-body'), waiting, !!state.selectedFolder);
 
         let secRest = listEl.querySelector('[data-sec="rest"]');
@@ -3507,7 +3567,7 @@ html.ipad-standalone .drawer {
   function updateComposerState() {
     const trimmed = elInput.value.trim();
     const hasText = trimmed.length > 0;
-    const isLocalCmd = /^\/(help|sessions|controls|host|scan|reload|new|sticky|note|park|refresh)\b/i.test(trimmed);
+    const isLocalCmd = /^\/(help|sessions|controls|host|scan|reload|new|sticky|unread|note|park|refresh)\b/i.test(trimmed);
     const onlineTask = state.connected && state.hostOnline && !!state.task;
     elSend.disabled = !((onlineTask && hasText) || isLocalCmd);
     elSaveComposerNote.disabled = !(onlineTask && hasText);
@@ -3515,11 +3575,10 @@ html.ipad-standalone .drawer {
     const isRunning = state.task && state.task.state === 'running';
     const curSummary = state.task ? state.sessions.find(s => s.task_id && s.task_id === state.task.id) : null;
     const isYourTurn = !!(state.task && !isRunning && (state.task.state === 'needs_input' || state.task.needs_reply || (curSummary && curSummary.needs_input)));
-    if (elComposerBox) elComposerBox.classList.toggle('needs-turn', isYourTurn);
     elStop.style.display = isRunning ? 'inline-flex' : 'none';
     elInput.placeholder = isRunning
       ? 'Queue follow-up or /command…'
-      : (isYourTurn ? `Your turn — reply to ${state.task.harness}…`
+      : (isYourTurn ? `Needs you — reply to ${state.task.harness}…`
         : (state.task ? `Message ${state.task.harness} or /command…` : 'Type /help or select a session…'));
     updateSlashUI();
   }
@@ -3536,6 +3595,7 @@ html.ipad-standalone .drawer {
       renderNotesSheet();
     }
     updateComposerState();
+    scheduleMarkSeen();
   }
 
   function closeOverlays() {
@@ -3548,6 +3608,7 @@ html.ipad-standalone .drawer {
     elNotes.classList.remove('open');
     if (elHelp) elHelp.classList.remove('open');
     elBackdrop.classList.remove('open');
+    scheduleMarkSeen();
   }
 
   let qrStream = null;
@@ -4047,6 +4108,11 @@ html.ipad-standalone .drawer {
           clearComposerInput();
           reloadPWAApp();
           return;
+        case 'unread':
+          clearComposerInput();
+          if (!state.task) { showToast('No active session'); return; }
+          markCurrentTaskUnread();
+          return;
         case 'refresh':
           clearComposerInput();
           sendWS({ type: 'refresh', req_id: nextReqId() });
@@ -4150,6 +4216,7 @@ html.ipad-standalone .drawer {
       }
     }
     if (!state.task) return;
+    if (state.manualUnreadTaskId === state.task.id) state.manualUnreadTaskId = '';
     if (!sendWS({ type: 'send_prompt', req_id: nextReqId(), task_id: state.task.id, text })) {
       showToast('Not connected');
       return;
@@ -4218,6 +4285,10 @@ html.ipad-standalone .drawer {
   $('btnCloseDrawer').onclick = closeOverlays;
   $('btnControls').onclick = openControls;
   $('btnCloseControls').onclick = closeOverlays;
+  $('btnMarkUnread').onclick = () => {
+    markCurrentTaskUnread();
+    closeOverlays();
+  };
   $('btnReloadApp').onclick = reloadPWAApp;
   $('btnNewTop').onclick = () => openNewSheet();
   $('btnNotesTop').onclick = () => openNotesSheet();
@@ -4462,9 +4533,15 @@ html.ipad-standalone .drawer {
     }
   }
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') resumeConnection();
-    else stopQRScanner();
+    if (document.visibilityState === 'visible') {
+      resumeConnection();
+      scheduleMarkSeen();
+    } else {
+      clearMarkSeenTimer();
+      stopQRScanner();
+    }
   });
+  window.addEventListener('focus', scheduleMarkSeen);
   window.addEventListener('pageshow', resumeConnection);
   window.addEventListener('online', resumeConnection);
 

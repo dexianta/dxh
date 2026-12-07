@@ -589,12 +589,36 @@ func (m *Manager) MarkSessionSeen(key string, at time.Time) {
 	m.mu.Lock()
 	cur := m.sessionMeta[key]
 	cur.Key = key
+	changed := at.After(cur.LastSeenAt) || cur.MarkedUnread
 	if at.After(cur.LastSeenAt) {
 		cur.LastSeenAt = at
 	}
+	cur.MarkedUnread = false
 	m.sessionMeta[key] = cur
 	m.mu.Unlock()
 	_ = m.store.UpsertSessionMeta(cur)
+	if changed {
+		m.notify("", "tasks")
+	}
+}
+
+// MarkSessionUnread explicitly marks a session as unread so it stays highlighted in
+// both desktop Catalog and remote mobile clients until read or marked seen again.
+func (m *Manager) MarkSessionUnread(key string) {
+	if key == "" {
+		return
+	}
+	m.mu.Lock()
+	cur := m.sessionMeta[key]
+	cur.Key = key
+	changed := !cur.MarkedUnread
+	cur.MarkedUnread = true
+	m.sessionMeta[key] = cur
+	m.mu.Unlock()
+	_ = m.store.UpsertSessionMeta(cur)
+	if changed {
+		m.notify("", "tasks")
+	}
 }
 
 // ToggleSessionPin toggles the pinned star for a session key and returns the new pinned state.

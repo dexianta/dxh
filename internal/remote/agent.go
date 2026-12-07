@@ -546,6 +546,8 @@ func (a *Agent) updateLoop() {
 	var debounceC <-chan time.Time
 	dirtyTasks := make(map[string]struct{})
 	dirtyAll := false
+	discTicker := time.NewTicker(10 * time.Second)
+	defer discTicker.Stop()
 
 	for {
 		select {
@@ -564,6 +566,14 @@ func (a *Agent) updateLoop() {
 				debounce = time.NewTimer(60 * time.Millisecond)
 				debounceC = debounce.C
 			}
+		case <-discTicker.C:
+			if a.refreshDiscoveredFromDisk() {
+				dirtyAll = true
+				if debounce == nil {
+					debounce = time.NewTimer(60 * time.Millisecond)
+					debounceC = debounce.C
+				}
+			}
 		case <-debounceC:
 			debounce = nil
 			debounceC = nil
@@ -572,6 +582,97 @@ func (a *Agent) updateLoop() {
 			clear(dirtyTasks)
 		}
 	}
+}
+
+func (a *Agent) refreshDiscoveredFromDisk() bool {
+	a.connMu.Lock()
+	hasClients := a.wsSendCh != nil && len(a.clientTasks) > 0
+	disc := append([]discover.Session(nil), a.discovered...)
+	a.connMu.Unlock()
+	if !hasClients || len(disc) == 0 {
+		return false
+	}
+	updated, changed := discover.RefreshSessionsFromDisk(disc)
+	if !changed {
+		return false
+	}
+	a.connMu.Lock()
+	a.discovered = updated
+	a.discoveredAt = time.Now()
+	a.connMu.Unlock()
+	return true
+}
+
+func remoteSessionKey(h core.Harness, nativeID, taskID string) string {
+	if nativeID != "" {
+		return string(h) + ":" + nativeID
+	}
+	if taskID != "" {
+		return "task:" + taskID
+	}
+	return ""
+}
+
+func (a *Agent) classifyAttention(key string, state core.TaskState, running, rawNeedsReply, hasPendingInput bool, updatedAt time.Time) (needsInput bool, unread bool) {
+	// Active mid-turn permission / structured question card stays pinned until answered.
+	if hasPendingInput {
+		return true, false
+	}
+	if running {
+		return false, false
+	}
+	meta := a.mgr.SessionMeta(key)
+	if meta.MarkedUnread {
+		return false, true
+	}
+	if !meta.LastSeenAt.IsZero() && !updatedAt.IsZero() && !updatedAt.After(meta.LastSeenAt.Add(time.Second)) {
+		return false, false
+	}
+	isNewSinceSeen := false
+	if !updatedAt.IsZero() {
+		if !meta.LastSeenAt.IsZero() {
+			isNewSinceSeen = updatedAt.After(meta.LastSeenAt.Add(time.Second))
+		} else {
+			isNewSinceSeen = time.Since(updatedAt) <= 2*time.Hour
+		}
+	}
+	needsReply := rawNeedsReply || state == core.StateNeedsInput
+	if meta.LastSeenAt.IsZero() && !updatedAt.IsZero() && time.Since(updatedAt) > 24*time.Hour {
+		needsReply = false
+	}
+	return needsReply, isNewSinceSeen && !needsReply
+}
+
+func (a *Agent) markTaskSeen(taskID string) {
+	if taskID == "" {
+		return
+	}
+	snap, ok := a.mgr.Snapshot(taskID)
+	if !ok {
+		return
+	}
+	key := remoteSessionKey(snap.Task.ActiveHarness, snap.NativeID, snap.Task.ID)
+	seenAt := time.Now()
+	if snap.LastMessageAt.After(seenAt) {
+		seenAt = snap.LastMessageAt
+	}
+	if snap.Task.UpdatedAt.After(seenAt) {
+		seenAt = snap.Task.UpdatedAt
+	}
+	a.mgr.MarkSessionSeen(key, seenAt)
+}
+
+func (a *Agent) buildTaskView(snap manager.TaskSnapshot) TaskView {
+	v := snapshotToTaskView(snap)
+	upd := snap.Task.UpdatedAt
+	if snap.LastMessageAt.After(upd) {
+		upd = snap.LastMessageAt
+	}
+	running := snap.Task.State == core.StateRunning || snap.RunningSubagents > 0 || len(snap.BgTasks) > 0
+	key := remoteSessionKey(snap.Task.ActiveHarness, snap.NativeID, snap.Task.ID)
+	needsInput, _ := a.classifyAttention(key, snap.Task.State, running, snap.NeedsReply, snap.PendingInput != nil, upd)
+	v.NeedsReply = needsInput && snap.Task.State != core.StateNeedsInput && snap.PendingInput == nil
+	return v
 }
 
 func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
@@ -598,7 +699,7 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 				if cached, ok := taskCache[tid]; ok {
 					tv = cached
 				} else if snap, ok := a.mgr.Snapshot(tid); ok {
-					v := snapshotToTaskView(snap)
+					v := a.buildTaskView(snap)
 					tv = &v
 					taskCache[tid] = tv
 				}
@@ -615,8 +716,6 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 }
 
 func (a *Agent) sendFullState(clientID, selectedTaskID string) {
-	sessions, folders := a.buildSessionList()
-	parked := a.buildParkedList()
 	a.mu.RLock()
 	defTask := a.defaultTaskID
 	hostName := a.hostName
@@ -625,10 +724,12 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 	if selectedTaskID == "" {
 		selectedTaskID = defTask
 	}
+	sessions, folders := a.buildSessionList()
+	parked := a.buildParkedList()
 	var tv *TaskView
 	if selectedTaskID != "" {
 		if snap, ok := a.mgr.Snapshot(selectedTaskID); ok {
-			v := snapshotToTaskView(snap)
+			v := a.buildTaskView(snap)
 			tv = &v
 		}
 	}
@@ -638,7 +739,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 			if s.TaskID != "" {
 				if snap, ok := a.mgr.Snapshot(s.TaskID); ok {
 					selectedTaskID = s.TaskID
-					v := snapshotToTaskView(snap)
+					v := a.buildTaskView(snap)
 					tv = &v
 					break
 				}
@@ -676,11 +777,13 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 		a.clientTasks[clientID] = tid
 		a.connMu.Unlock()
 		if tid != "" {
+			a.markTaskSeen(tid)
 			if snap, ok := a.mgr.Snapshot(tid); ok && len(snap.Timeline) == 0 && snap.NativeID != "" {
 				a.spawn(func() {
 					ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 					_, _ = a.mgr.SyncHistory(ctx, tid, false)
 					cancel()
+					a.markTaskSeen(tid)
 					if a.isClientConnected(clientID) {
 						a.sendFullState(clientID, tid)
 					}
@@ -699,9 +802,10 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 		a.spawn(func() {
 			ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
 			defer cancel()
+			nid := strings.TrimSpace(msg.NativeID)
 			s := discover.Session{
 				Harness:   h,
-				SessionID: strings.TrimSpace(msg.NativeID),
+				SessionID: nid,
 				Cwd:       strings.TrimSpace(msg.Cwd),
 				Title:     strings.TrimSpace(msg.Title),
 			}
@@ -711,6 +815,10 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 				return
 			}
 			_, _ = a.mgr.SyncHistory(ctx, task.ID, false)
+			if nid != "" {
+				a.mgr.MarkSessionSeen(string(h)+":"+nid, time.Now())
+			}
+			a.markTaskSeen(task.ID)
 			if !a.setClientTaskIfConnected(clientID, task.ID) {
 				return
 			}
@@ -725,6 +833,7 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 			a.sendActionResult(clientID, msg.ReqID, false, "task_id and text are required", tid, "")
 			return
 		}
+		a.markTaskSeen(tid)
 		if err := a.mgr.SendPrompt(tid, text); err != nil {
 			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
 			return
@@ -737,6 +846,7 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 			a.sendActionResult(clientID, msg.ReqID, false, "task_id and decision are required", tid, "")
 			return
 		}
+		a.markTaskSeen(tid)
 		if err := a.mgr.RespondInput(tid, *msg.Decision); err != nil {
 			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
 			return
@@ -941,6 +1051,40 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 		a.sendActionResult(clientID, msg.ReqID, true, "", "", "Session archived")
 		a.sendFullState(clientID, "")
 
+	case "mark_seen":
+		tid := strings.TrimSpace(msg.TaskID)
+		if tid != "" {
+			a.markTaskSeen(tid)
+		} else if nid := strings.TrimSpace(msg.NativeID); nid != "" && msg.Harness != "" {
+			a.mgr.MarkSessionSeen(string(msg.Harness)+":"+nid, time.Now())
+		}
+		if msg.ReqID != "" {
+			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "")
+		}
+
+	case "mark_unread":
+		tid := strings.TrimSpace(msg.TaskID)
+		key := ""
+		if tid != "" {
+			if snap, ok := a.mgr.Snapshot(tid); ok {
+				key = remoteSessionKey(snap.Task.ActiveHarness, snap.NativeID, snap.Task.ID)
+			} else {
+				key = "task:" + tid
+			}
+		} else if nid := strings.TrimSpace(msg.NativeID); nid != "" && msg.Harness != "" {
+			key = string(msg.Harness) + ":" + nid
+		}
+		if key == "" {
+			if msg.ReqID != "" {
+				a.sendActionResult(clientID, msg.ReqID, false, "task_id is required", tid, "")
+			}
+			return
+		}
+		a.mgr.MarkSessionUnread(key)
+		if msg.ReqID != "" {
+			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Marked unread")
+		}
+
 	case "refresh":
 		a.spawn(func() {
 			a.refreshDiscovered()
@@ -1134,6 +1278,9 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			upd = s.LastMessageAt
 		}
 		lastMsg, lastRole := snapshotPreview(s)
+		running := s.Task.State == core.StateRunning || s.RunningSubagents > 0 || len(s.BgTasks) > 0
+		sKey := remoteSessionKey(s.Task.ActiveHarness, s.NativeID, s.Task.ID)
+		needsInput, unread := a.classifyAttention(sKey, s.Task.State, running, s.NeedsReply, s.PendingInput != nil, upd)
 		out = append(out, SessionSummary{
 			ID:            s.Task.ID,
 			Kind:          "task",
@@ -1149,7 +1296,8 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			Summary:       s.Summary,
 			LastMessage:   lastMsg,
 			LastRole:      lastRole,
-			NeedsInput:    s.PendingInput != nil || s.Task.State == core.StateNeedsInput || s.NeedsReply,
+			NeedsInput:    needsInput,
+			Unread:        unread,
 			Live:          s.Live,
 			UpdatedAt:     upd,
 			RunningSince:  runSince,
@@ -1170,6 +1318,9 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 		if _, dup := seenNative[key]; dup {
 			continue
 		}
+		if a.mgr.IsKilledNative(d.Harness, d.SessionID, d.UpdatedAt) {
+			continue
+		}
 		if d.Cwd != "" {
 			folderSet[d.Cwd] = struct{}{}
 		}
@@ -1185,6 +1336,8 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 		case "needs_input":
 			st = core.StateNeedsInput
 		}
+		running := st == core.StateRunning || d.RunningSubagents > 0
+		needsInput, unread := a.classifyAttention(key, st, running, d.NeedsReply, false, d.UpdatedAt)
 		out = append(out, SessionSummary{
 			ID:          "disc:" + key,
 			Kind:        "discovered",
@@ -1197,7 +1350,8 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			Summary:     d.Summary,
 			LastMessage: lastMsg,
 			LastRole:    lastRole,
-			NeedsInput:  d.NeedsReply || st == core.StateNeedsInput,
+			NeedsInput:  needsInput,
+			Unread:      unread,
 			UpdatedAt:   d.UpdatedAt,
 		})
 	}
@@ -1213,6 +1367,9 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 		}
 		if pi != pj {
 			return pi < pj
+		}
+		if out[i].Unread != out[j].Unread {
+			return out[i].Unread
 		}
 		// Prefer managed tasks over unimported discovered entries at equal priority when timestamps match.
 		if out[i].UpdatedAt.Equal(out[j].UpdatedAt) {

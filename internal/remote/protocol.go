@@ -124,6 +124,7 @@ type SessionSummary struct {
 	LastMessage   string         `json:"last_message,omitempty"`
 	LastRole      string         `json:"last_role,omitempty"` // "assistant" | "user" | "input"
 	NeedsInput    bool           `json:"needs_input,omitempty"`
+	Unread        bool           `json:"unread,omitempty"`
 	Live          bool           `json:"live,omitempty"`
 	UpdatedAt     time.Time      `json:"updated_at"`
 	RunningSince  *time.Time     `json:"running_since,omitempty"`

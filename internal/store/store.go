@@ -167,6 +167,7 @@ func (s *Store) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN custom_name INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = s.db.Exec(`ALTER TABLE parked_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'park';`)
 	_, _ = s.db.Exec(`ALTER TABLE session_meta ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = s.db.Exec(`ALTER TABLE session_meta ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;`)
 	return s.migrateDraftsToNotes()
 }
 
@@ -510,7 +511,7 @@ func boolToInt(b bool) int {
 
 // ListSessionMeta loads all persisted inbox metadata (last seen & pin state) keyed by session_key.
 func (s *Store) ListSessionMeta() (map[string]core.SessionMeta, error) {
-	rows, err := s.db.Query(`SELECT session_key, last_seen_at, pinned, archived_at FROM session_meta`)
+	rows, err := s.db.Query(`SELECT session_key, last_seen_at, pinned, archived_at, marked_unread FROM session_meta`)
 	if err != nil {
 		return nil, err
 	}
@@ -520,8 +521,8 @@ func (s *Store) ListSessionMeta() (map[string]core.SessionMeta, error) {
 	for rows.Next() {
 		var key string
 		var seenNs, archivedNs int64
-		var pinned int
-		if err := rows.Scan(&key, &seenNs, &pinned, &archivedNs); err != nil {
+		var pinned, markedUnread int
+		if err := rows.Scan(&key, &seenNs, &pinned, &archivedNs, &markedUnread); err != nil {
 			return nil, err
 		}
 		var seenAt, archivedAt time.Time
@@ -532,10 +533,11 @@ func (s *Store) ListSessionMeta() (map[string]core.SessionMeta, error) {
 			archivedAt = time.Unix(0, archivedNs)
 		}
 		out[key] = core.SessionMeta{
-			Key:        key,
-			LastSeenAt: seenAt,
-			Pinned:     pinned != 0,
-			ArchivedAt: archivedAt,
+			Key:          key,
+			LastSeenAt:   seenAt,
+			Pinned:       pinned != 0,
+			MarkedUnread: markedUnread != 0,
+			ArchivedAt:   archivedAt,
 		}
 	}
 	return out, rows.Err()
@@ -554,10 +556,10 @@ func (s *Store) UpsertSessionMeta(m core.SessionMeta) error {
 		archivedNs = m.ArchivedAt.UnixNano()
 	}
 	_, err := s.db.Exec(
-		`INSERT INTO session_meta (session_key, last_seen_at, pinned, archived_at)
-		 VALUES (?, ?, ?, ?)
-		 ON CONFLICT(session_key) DO UPDATE SET last_seen_at = excluded.last_seen_at, pinned = excluded.pinned, archived_at = excluded.archived_at`,
-		m.Key, seenNs, boolToInt(m.Pinned), archivedNs,
+		`INSERT INTO session_meta (session_key, last_seen_at, pinned, archived_at, marked_unread)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT(session_key) DO UPDATE SET last_seen_at = excluded.last_seen_at, pinned = excluded.pinned, archived_at = excluded.archived_at, marked_unread = excluded.marked_unread`,
+		m.Key, seenNs, boolToInt(m.Pinned), archivedNs, boolToInt(m.MarkedUnread),
 	)
 	return err
 }
