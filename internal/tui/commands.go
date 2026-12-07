@@ -7,54 +7,245 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
+type slashArgOption struct {
+	Value string // subcommand / argument token completed on Tab/Enter
+	Desc  string // concise explanation of this option
+}
+
 type slashCommand struct {
-	Name      string // without leading "/"
-	Args      string // optional arg hint, e.g. "<name>"
-	Desc      string
-	NeedsArgs bool // if true and invoked without args via Enter, autocomplete instead of executing
+	Name      string           // without leading "/"
+	Args      string           // optional arg hint, e.g. "<name>"
+	Desc      string           // one-line summary in command list
+	Details   string           // extended usage / tip shown after Tab or space
+	Options   []slashArgOption // selectable subcommand options shown after "/cmd "
+	NeedsArgs bool             // if true and invoked without args via Enter, autocomplete instead of executing
 }
 
 var slashCommands = []slashCommand{
-	{Name: "new", Args: "[agy|codex|claude] [name]", Desc: "Create a new session"},
-	{Name: "parallel", Args: "[agy|codex|claude] [name]", Desc: "Spawn a parallel child session in this folder"},
-	{Name: "note", Args: "[idea / note]", Desc: "Save a quick note linked to this folder & context"},
-	{Name: "park", Args: "[topic / note]", Desc: "Open parked list below input, or park a topic"},
-	{Name: "btw", Args: "[side question|copy]", Desc: "Ask an ephemeral side question without polluting chat history"},
-	{Name: "model", Args: "[model-id] [effort]", Desc: "View or change the active model and reasoning effort"},
-	{Name: "permission", Args: "[agy|codex|claude|auto|ask]", Desc: "Tune per-provider permissions, sandbox & safety guard"},
-	{Name: "usage", Desc: "View weekly & 5h usage limits across harnesses"},
-	{Name: "skills", Args: "[query|agy|codex|claude|project]", Desc: "Browse & insert skills across project and harnesses"},
-	{Name: "theme", Args: "[midnight|tokyo|synthwave|catppuccin|ember|emerald]", Desc: "Switch color theme with live preview"},
-	{Name: "diff", Desc: "Inspect git working-tree changes & file diffs inline"},
-	{Name: "clear", Desc: "Start a fresh conversation and keep the previous one in Catalog"},
-	{Name: "compact", Args: "[focus]", Desc: "Compact context into a fresh thread on this harness"},
-	{Name: "notify", Args: "[on|off]", Desc: "Toggle unfocused desktop/bell alerts on finish or prompt"},
-	{Name: "copy", Args: "[code|N]", Desc: "Copy last assistant reply (or code block #N) to clipboard"},
-	{Name: "find", Args: "[query]", Desc: "Search messages in this chat"},
-	{Name: "sessions", Desc: "Back to the Catalog (session list; also ← or Esc on empty input)"},
-	{Name: "rename", Args: "<new-name>", Desc: "Rename the current session"},
-	{Name: "switch", Args: "[agy|codex|claude] [force]", Desc: "Switch harness on this task (with handoff; force stops background work)"},
-	{Name: "auto", Desc: "Enable auto-approve permissions (with side-effect guard)"},
-	{Name: "ask", Desc: "Require confirmation before every tool call"},
-	{Name: "send", Args: "<session> <message>", Desc: "Send a message to another session", NeedsArgs: true},
-	{Name: "sidebar", Desc: "Show/hide the floating sessions box in Chat (Ctrl+\\)"},
-	{Name: "tips", Args: "[on|off]", Desc: "Show or hide the ✦ tip card in Chat (remembered)"},
-	{Name: "pixel", Args: "[on|off|bloom|flame|eq]", Desc: "Toggle pixel buddy & reactive typing lounge (remembered)"},
-	{Name: "log", Desc: "Show recent messages and errors (toasts you may have missed)"},
-	{Name: "sticky", Args: "[on|off]", Desc: "Toggle sticky question header while scrolling long answers"},
-	{Name: "expand", Desc: "Toggle grouped vs. expanded raw tool calls"},
-	{Name: "thinking", Desc: "Toggle compact vs. full thinking prose"},
-	{Name: "history", Desc: "Reload this chat's history from the native store (Ctrl+R; not /reload)"},
-	{Name: "native", Desc: "Pop out to the native harness CLI (Ctrl+O)"},
-	{Name: "cancel", Desc: "Cancel the currently running turn"},
-	{Name: "kill", Desc: "Kill & archive the current session"},
-	{Name: "remote-control", Args: "[on|off|rotate|copy|local]", Desc: "Start remote phone control & show share URL + QR code"},
-	{Name: "remote-server", Args: "[<url>[:code] [insecure]|clear]", Desc: "Show or configure your saved relay link"},
-	{Name: "update", Args: "[check|vX.Y.Z|force|reload]", Desc: "Download latest release and reload dxh in-place"},
-	{Name: "reload", Args: "[force]", Desc: "Restart the dxh app in-place (to reload history use Ctrl+R)"},
-	{Name: "resume-bg", Desc: "Ask the agent to pick back up work a reload/crash stopped (turn, background agents, shells)"},
-	{Name: "quit", Desc: "Exit dxh cleanly"},
-	{Name: "exit", Desc: "Exit dxh cleanly (alias for /quit)"},
+	{
+		Name:    "new",
+		Args:    "[agy|codex|claude] [name]",
+		Desc:    "Create a new session",
+		Details: "No arg opens the new-session modal; pass a harness and optional name to create immediately.",
+		Options: []slashArgOption{
+			{Value: "agy", Desc: "Start a new Antigravity session in this folder"},
+			{Value: "codex", Desc: "Start a new Codex session in this folder"},
+			{Value: "claude", Desc: "Start a new Claude Code session in this folder"},
+		},
+	},
+	{
+		Name:    "parallel",
+		Args:    "[agy|codex|claude] [name]",
+		Desc:    "Spawn a parallel child session in this folder",
+		Details: "Runs alongside this session in the same project so you can delegate independent work.",
+		Options: []slashArgOption{
+			{Value: "agy", Desc: "Spawn a parallel Antigravity child session"},
+			{Value: "codex", Desc: "Spawn a parallel Codex child session"},
+			{Value: "claude", Desc: "Spawn a parallel Claude Code child session"},
+		},
+	},
+	{
+		Name:    "note",
+		Args:    "[idea / note]",
+		Desc:    "Save a quick note linked to this folder & context",
+		Details: "Stashes a note without sending a prompt. No arg opens Notes & Parked.",
+	},
+	{
+		Name:    "park",
+		Args:    "[topic / note]",
+		Desc:    "Open parked list below input, or park a topic",
+		Details: "Parks a self-contained topic brief for later. No arg opens the Parked list.",
+	},
+	{
+		Name:    "btw",
+		Args:    "[side question|copy]",
+		Desc:    "Ask an ephemeral side question without polluting chat history",
+		Details: "Runs a quick side query in a floating card; history of this session stays untouched.",
+		Options: []slashArgOption{
+			{Value: "copy", Desc: "Copy the latest /btw answer to clipboard"},
+		},
+	},
+	{
+		Name:    "model",
+		Args:    "[model-id] [effort]",
+		Desc:    "View or change the active model and reasoning effort",
+		Details: "No arg opens the interactive model & effort picker. Example: /model gpt-5.4 high",
+	},
+	{
+		Name:    "permission",
+		Args:    "[agy|codex|claude|auto|ask]",
+		Desc:    "Tune per-provider permissions, sandbox & safety guard",
+		Details: "No arg opens the full per-provider permissions & safety panel.",
+		Options: []slashArgOption{
+			{Value: "auto", Desc: "Auto-approve safe tools (with destructive-command guard)"},
+			{Value: "ask", Desc: "Require confirmation before every tool call"},
+			{Value: "agy", Desc: "Open Antigravity permission & sandbox settings"},
+			{Value: "codex", Desc: "Open Codex permission & sandbox settings"},
+			{Value: "claude", Desc: "Open Claude Code permission & sandbox settings"},
+		},
+	},
+	{Name: "usage", Desc: "View weekly & 5h usage limits across harnesses", Details: "Shows live quota and rate-limit windows across agy, codex, and claude."},
+	{
+		Name:    "skills",
+		Args:    "[query|agy|codex|claude|project]",
+		Desc:    "Browse & insert skills across project and harnesses",
+		Details: "Pass a scope below or type any search query to filter skills.",
+		Options: []slashArgOption{
+			{Value: "project", Desc: "Show skills defined in this repository"},
+			{Value: "agy", Desc: "Show Antigravity skills"},
+			{Value: "codex", Desc: "Show Codex skills"},
+			{Value: "claude", Desc: "Show Claude Code skills"},
+		},
+	},
+	{
+		Name:    "theme",
+		Args:    "[midnight|tokyo|synthwave|catppuccin|ember|emerald]",
+		Desc:    "Switch color theme with live preview",
+		Details: "No arg opens the interactive theme picker with live preview (saved across restarts).",
+		Options: []slashArgOption{
+			{Value: "midnight", Desc: "Crisp slate, sky blue & soft lavender (default)"},
+			{Value: "tokyo", Desc: "Luminous indigo-blue, violet & soft sakura"},
+			{Value: "synthwave", Desc: "Electric cyan, neon orchid & solar gold pop"},
+			{Value: "catppuccin", Desc: "Mocha pastel mauve, sapphire, peach & mint"},
+			{Value: "ember", Desc: "Warm sunset coral, molten gold & rose"},
+			{Value: "emerald", Desc: "Fresh mint, electric jade & crisp aqua"},
+		},
+	},
+	{Name: "diff", Desc: "Inspect git working-tree changes & file diffs inline", Details: "Browse modified & untracked files in this repo and view unified diffs inline."},
+	{Name: "clear", Desc: "Start a fresh conversation and keep the previous one in Catalog", Details: "Opens a clean session in the same folder without deleting your previous transcript."},
+	{Name: "compact", Args: "[focus]", Desc: "Compact context into a fresh thread on this harness", Details: "Summarizes the conversation into a fresh thread. Optional focus guides what to preserve."},
+	{
+		Name:    "notify",
+		Args:    "[on|off]",
+		Desc:    "Toggle unfocused desktop/bell alerts on finish or prompt",
+		Details: "No arg toggles notifications on/off when the terminal window is unfocused.",
+		Options: []slashArgOption{
+			{Value: "on", Desc: "Enable desktop & bell alerts when unfocused"},
+			{Value: "off", Desc: "Mute desktop & bell alerts"},
+		},
+	},
+	{
+		Name:    "copy",
+		Args:    "[code|N]",
+		Desc:    "Copy last assistant reply (or code block #N) to clipboard",
+		Details: "No arg copies the full last assistant reply; pass a number N to copy code block #N.",
+		Options: []slashArgOption{
+			{Value: "code", Desc: "Copy the latest fenced code block from the last reply"},
+		},
+	},
+	{Name: "find", Args: "[query]", Desc: "Search messages in this chat", Details: "Highlights matches in the timeline; press n / N to jump between matches."},
+	{Name: "sessions", Desc: "Back to the Catalog (session list; also ← or Esc on empty input)", Details: "Returns to the multi-project Catalog inbox."},
+	{Name: "rename", Args: "<new-name>", Desc: "Rename the current session", Details: "Updates the display name in Catalog, sidebar, and mobile. Example: /rename auth refactor"},
+	{
+		Name:    "switch",
+		Args:    "[agy|codex|claude] [force]",
+		Desc:    "Switch harness on this task (with handoff; force stops background work)",
+		Details: "Transfers context cleanly to another harness. No arg opens the switcher.",
+		Options: []slashArgOption{
+			{Value: "agy", Desc: "Switch this task to Antigravity"},
+			{Value: "codex", Desc: "Switch this task to Codex"},
+			{Value: "claude", Desc: "Switch this task to Claude Code"},
+			{Value: "force", Desc: "Stop background work and switch immediately"},
+		},
+	},
+	{Name: "auto", Desc: "Enable auto-approve permissions (with side-effect guard)", Details: "Shortcut for /permission auto on the active task."},
+	{Name: "ask", Desc: "Require confirmation before every tool call", Details: "Shortcut for /permission ask on the active task."},
+	{Name: "send", Args: "<session> <message>", Desc: "Send a message to another session", Details: "Relays a prompt to a sibling session by name. Example: /send backend check tests", NeedsArgs: true},
+	{Name: "sidebar", Desc: "Show/hide the floating sessions box in Chat (Ctrl+\\)", Details: "Toggles the top-right Sessions & Notes floating panel."},
+	{
+		Name:    "tips",
+		Args:    "[on|off]",
+		Desc:    "Show or hide the ✦ tip card in Chat (remembered)",
+		Details: "No arg toggles tip cards on/off (persisted across restarts).",
+		Options: []slashArgOption{
+			{Value: "on", Desc: "Show the ✦ tip card below the floating sessions box"},
+			{Value: "off", Desc: "Hide tip cards (remembered across restarts)"},
+		},
+	},
+	{
+		Name:    "pixel",
+		Args:    "[on|off|color|mono|journey|runner|boat|plane|train|factory|warp|orbit|blackhole|disco]",
+		Desc:    "Toggle the pixel scene in the right margin (remembered)",
+		Details: "Your typing powers the scene from left → right; it coasts to a calm stop when you pause, and Enter fires a little flourish. Click the scene to switch.",
+		Options: []slashArgOption{
+			{Value: "on", Desc: "Show the scene in the open space below the Sessions box"},
+			{Value: "off", Desc: "Hide the pixel scene (remembered across restarts)"},
+			{Value: "color", Desc: "Full colour: sunsets, sea, meadows, brick & lamplight (default)"},
+			{Value: "mono", Desc: "Minimal greys with only your harness colour on the vehicle"},
+			{Value: "journey", Desc: "The long way: on foot → boat → plane → train, on loop"},
+			{Value: "runner", Desc: "A hooded sprinter hopping rocks & fences, collecting sparks"},
+			{Value: "boat", Desc: "A sailboat gliding past a lighthouse, mirrored in the water"},
+			{Value: "plane", Desc: "Night mail: a biplane over the clouds, parcels on Enter"},
+			{Value: "train", Desc: "Mountain express: steam, coupling rods & telegraph wires"},
+			{Value: "factory", Desc: "Keystroke works: your typing spins the dynamo & stamps crates"},
+			{Value: "warp", Desc: "Starfield behind the whole chat — type faster to fly faster"},
+			{Value: "orbit", Desc: "A planetary system behind the chat that turns as you type"},
+			{Value: "blackhole", Desc: "A black hole whose accretion disk spins up as you type"},
+			{Value: "disco", Desc: "A disco room: mirror ball, beams, LED floor — your typing is the beat"},
+		},
+	},
+	{Name: "log", Desc: "Show recent messages and errors (toasts you may have missed)", Details: "Opens the scrollable toast & error log sheet."},
+	{
+		Name:    "sticky",
+		Args:    "[on|off]",
+		Desc:    "Toggle sticky question header while scrolling long answers",
+		Details: "Pins your current turn's prompt at the top of the viewport while scrolled down.",
+		Options: []slashArgOption{
+			{Value: "on", Desc: "Pin the current prompt at the top while scrolling"},
+			{Value: "off", Desc: "Hide the sticky question header"},
+		},
+	},
+	{Name: "expand", Desc: "Toggle grouped vs. expanded raw tool calls", Details: "Expands collapsed Explored/Edited file summaries into individual tool rows."},
+	{Name: "thinking", Desc: "Toggle compact vs. full thinking prose", Details: "Shows full reasoning traces inline instead of a compact summary."},
+	{Name: "history", Desc: "Reload this chat's history from the native store (Ctrl+R; not /reload)", Details: "Re-syncs transcript events from disk without restarting dxh."},
+	{Name: "native", Desc: "Pop out to the native harness CLI (Ctrl+O)", Details: "Hands control to the underlying agy / codex / claude CLI in this terminal."},
+	{Name: "cancel", Desc: "Cancel the currently running turn", Details: "Interrupts the active agent turn cleanly."},
+	{Name: "kill", Desc: "Kill & archive the current session", Details: "Stops any running process and removes this session from the active list."},
+	{
+		Name:    "remote-control",
+		Args:    "[on|off|rotate|copy|local]",
+		Desc:    "Start remote phone control & show share URL + QR code",
+		Details: "No arg opens the live Remote Control panel with QR code & connected device count.",
+		Options: []slashArgOption{
+			{Value: "on", Desc: "Start remote control & display share URL + QR code"},
+			{Value: "off", Desc: "Stop remote control and disconnect phones"},
+			{Value: "rotate", Desc: "Mint a fresh secret URL, revoking existing phone links"},
+			{Value: "copy", Desc: "Copy the active remote share URL to clipboard"},
+			{Value: "local", Desc: "Bind on local LAN instead of using the relay server"},
+		},
+	},
+	{
+		Name:    "remote-server",
+		Args:    "[<url>[:code] [insecure]|clear]",
+		Desc:    "Show or configure your saved relay link",
+		Details: "Pass https://your-relay.example[:host-token] to save a custom relay, or 'clear' to reset.",
+		Options: []slashArgOption{
+			{Value: "clear", Desc: "Clear the saved relay server configuration"},
+		},
+	},
+	{
+		Name:    "update",
+		Args:    "[check|vX.Y.Z|force|reload]",
+		Desc:    "Download latest release and reload dxh in-place",
+		Details: "No arg downloads and applies the latest GitHub release; or pass a specific tag like v0.2.23.",
+		Options: []slashArgOption{
+			{Value: "check", Desc: "Check GitHub Releases for a newer version"},
+			{Value: "force", Desc: "Re-download the latest release even if already up to date"},
+			{Value: "reload", Desc: "Apply a downloaded update in-place"},
+		},
+	},
+	{
+		Name:    "reload",
+		Args:    "[force]",
+		Desc:    "Restart the dxh app in-place (to reload history use Ctrl+R)",
+		Details: "Re-execs the dxh binary in-place preserving sessions & remote control.",
+		Options: []slashArgOption{
+			{Value: "force", Desc: "Restart immediately even if a turn is currently running"},
+		},
+	},
+	{Name: "resume-bg", Desc: "Ask the agent to pick back up work a reload/crash stopped (turn, background agents, shells)", Details: "Sends a targeted resume prompt when a restart interrupted active work."},
+	{Name: "quit", Desc: "Exit dxh cleanly", Details: "Shuts down adapters and exits the TUI cleanly."},
+	{Name: "exit", Desc: "Exit dxh cleanly (alias for /quit)", Details: "Alias for /quit."},
 }
 
 // slashDropdownState returns (active, prefix, matches) when the composer is typing a /command
@@ -71,6 +262,44 @@ func slashDropdownState(input string) (bool, string, []slashCommand) {
 		}
 	}
 	return true, prefix, matches
+}
+
+// slashArgDropdownState activates after a complete "/<cmd> " (e.g. after pressing Tab)
+// to show detailed command info and filter selectable subcommand options.
+func slashArgDropdownState(input string) (active bool, cmd slashCommand, argQuery string, opts []slashArgOption) {
+	if !strings.HasPrefix(input, "/") || strings.Contains(input, "\n") {
+		return false, slashCommand{}, "", nil
+	}
+	spIdx := strings.IndexByte(input, ' ')
+	if spIdx <= 1 {
+		return false, slashCommand{}, "", nil
+	}
+	name := strings.ToLower(strings.TrimSpace(input[1:spIdx]))
+	found := false
+	for _, c := range slashCommands {
+		if c.Name == name {
+			cmd = c
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false, slashCommand{}, "", nil
+	}
+	rest := input[spIdx+1:]
+	// Show selectable options only while editing the first argument token (no second space).
+	if len(cmd.Options) > 0 && !strings.Contains(rest, " ") {
+		q := strings.ToLower(rest)
+		for _, opt := range cmd.Options {
+			if q == "" || strings.HasPrefix(strings.ToLower(opt.Value), q) || strings.Contains(strings.ToLower(opt.Value), q) {
+				opts = append(opts, opt)
+			}
+		}
+	}
+	if len(opts) == 0 && cmd.Args == "" && cmd.Details == "" {
+		return false, slashCommand{}, "", nil
+	}
+	return true, cmd, rest, opts
 }
 
 // slashCommandTokenLen returns the rune length of a valid leading /command token ONLY when
@@ -141,8 +370,9 @@ func renderSlashDropdown(prefix string, matches []slashCommand, cursor int, harn
 			argsW = len(matches[i].Args)
 		}
 	}
-	if argsW > 22 {
-		argsW = 22
+	maxArgsW := min(32, max(22, width/3))
+	if argsW > maxArgsW {
+		argsW = maxArgsW
 	}
 
 	for i := start; i < end; i++ {
@@ -190,10 +420,101 @@ func renderSlashDropdown(prefix string, matches []slashCommand, cursor int, harn
 		rows = append(rows, left)
 	}
 
-	hint := "  ↑/↓ navigate · Tab complete · Enter run · Esc close"
+	hint := "  ↑/↓ navigate · Tab details/complete · Enter run · Esc close"
 	if len(matches) > maxVisible {
-		hint = fmt.Sprintf("  ↑/↓ navigate · Tab complete · Enter run · Esc close  (%d/%d)", cursor+1, len(matches))
+		hint = fmt.Sprintf("  ↑/↓ navigate · Tab details/complete · Enter run · Esc close  (%d/%d)", cursor+1, len(matches))
 	}
 	rows = append(rows, styleDim.Render(truncateDisplay(hint, max(12, width-2))))
+	return rows
+}
+
+func renderSlashArgDropdown(cmd slashCommand, argQuery string, opts []slashArgOption, cursor int, width int) []string {
+	const maxVisible = 6
+	var rows []string
+
+	// Header row: full untruncated "/cmd <args>" + summary description.
+	head := "  " + styleSlashCmdBold.Render("/"+cmd.Name)
+	if cmd.Args != "" {
+		head += " " + stylePromptCaret.Render(cmd.Args)
+	}
+	if avail := width - lipgloss.Width(head) - 4; avail >= 12 {
+		head += "  " + styleMuted.Render(truncateDisplay(cmd.Desc, avail))
+	}
+	rows = append(rows, truncateDisplay(head, max(12, width-1)))
+
+	// Extended detail / usage line.
+	if cmd.Details != "" {
+		rows = append(rows, "  "+styleDim.Render(truncateDisplay(cmd.Details, max(12, width-4))))
+	}
+
+	if len(opts) > 0 {
+		start := 0
+		if cursor >= maxVisible {
+			start = cursor - maxVisible + 1
+		}
+		if start+maxVisible > len(opts) {
+			start = max(0, len(opts)-maxVisible)
+		}
+		end := min(len(opts), start+maxVisible)
+
+		valW := 8
+		for i := start; i < end; i++ {
+			if n := len(opts[i].Value); n > valW {
+				valW = n
+			}
+		}
+
+		for i := start; i < end; i++ {
+			opt := opts[i]
+			selected := i == cursor
+			bg := func(st lipgloss.Style) lipgloss.Style {
+				if selected {
+					return st.Background(colorSelectBg)
+				}
+				return st
+			}
+			sp := func(n int) string {
+				if n <= 0 {
+					return ""
+				}
+				s := strings.Repeat(" ", n)
+				if selected {
+					return bg(lipgloss.NewStyle()).Render(s)
+				}
+				return s
+			}
+			bar := sp(1)
+			valStyle := styleSlashCmd
+			descStyle := styleDim
+			if selected {
+				bar = bg(styleSelectBar).Render("▌")
+				valStyle = styleSelectName
+				descStyle = styleMuted
+			}
+			valStr := padRightDisplay(opt.Value, valW)
+			left := sp(1) + bar + sp(1) + bg(valStyle).Render(valStr)
+			descAvail := width - lipgloss.Width(left) - 4
+			if descAvail >= 8 {
+				left += sp(2) + bg(descStyle).Render(truncateDisplay(opt.Desc, descAvail))
+			}
+			if rem := width - lipgloss.Width(left); rem > 0 {
+				left += sp(rem)
+			}
+			rows = append(rows, left)
+		}
+
+		chosen := opts[min(max(0, cursor), len(opts)-1)]
+		hint := fmt.Sprintf("  ↑/↓ select · Tab complete · Enter run /%s %s · Esc close", cmd.Name, chosen.Value)
+		rows = append(rows, styleDim.Render(truncateDisplay(hint, max(12, width-2))))
+		return rows
+	}
+
+	if argQuery != "" && len(cmd.Options) > 0 && !strings.Contains(argQuery, " ") {
+		rows = append(rows, styleDim.Render(truncateDisplay(
+			fmt.Sprintf("  Enter runs /%s %s · Esc close", cmd.Name, argQuery), max(12, width-2),
+		)))
+	} else {
+		rows = append(rows, styleDim.Render(truncateDisplay("  Enter run · Esc close", max(12, width-2))))
+	}
 	return rows
 }

@@ -220,14 +220,21 @@ type Model struct {
 	toastErr         bool         // current toast is a failure (error style, longer)
 	tipsOff          bool          // /tips off (persisted setting "tips")
 	pixelArtOff      bool          // /pixel off (persisted setting "pixel_art")
-	pixelProp        pixelPropKind // reactive typing prop in right Pixel Lounge (bloom|flame|eq)
-	pixelTick        int           // animation frame counter for pixel buddy & lounge
-	typingHeat       float64       // [0..1] live typing intensity (grows on keystrokes, decays on tick)
-	typingKeystrokes int           // monotonic composer keystroke counter for instant sprite step
-	pixelLoungeX     int           // left X column of right-side Pixel Lounge
-	pixelLoungeEndX  int           // right X column (inclusive); < pixelLoungeX when hidden
-	pixelLoungeTopY  int           // top Y row of right-side Pixel Lounge
-	pixelLoungeEndY  int           // bottom Y row (inclusive); < pixelLoungeTopY when hidden
+	pixelMono        bool          // /pixel mono (persisted setting "pixel_color"); default full colour
+	pixelScene       pixelSceneKind   // right-margin pixel scene (journey|runner|bike|boat|plane|train|factory)
+	pixelPos         float64          // world distance travelled, in braille dots (drives every animation)
+	pixelVel         float64          // dots per tick; typing adds throttle, friction coasts it to 0
+	pixelEventTicks  int              // micro-event countdown after a prompt is sent (Enter)
+	pixelEventPos    float64          // pixelPos when the micro-event fired
+	pixelKeyTimes    []time.Time      // recent composer keystrokes (wpm readout)
+	pixelHovered     bool             // pointer is over the pixel canvas (caption hints at click)
+	pixelCache       pixelRenderCache // last rendered frame (reused verbatim while at rest)
+	warpCache        warpRenderCache  // last space-scene frame (reused until something moves)
+	warpDrift        float64          // /pixel warp's slow idle cruise, in dots (separate from pixelPos)
+	pixelStripX      int              // left X column of the right-margin pixel canvas
+	pixelStripEndX   int              // right X column (inclusive); < pixelStripX when hidden
+	pixelStripTopY   int              // top Y row of the pixel canvas
+	pixelStripEndY   int              // bottom Y row (inclusive); < pixelStripTopY when hidden
 	helpView         helpSheetView
 	helpBodyRows     int // body rows the help sheet showed last frame (PgUp/PgDn step)
 	// inlinePanelMaxRows, when > 0, caps inline panels rendered below the Chat composer.
@@ -494,8 +501,8 @@ func NewModel(mgr *manager.Manager) *Model {
 		tipIdx:          pickRandomTipIdx(-1),
 		tipEndX:         -1,
 		tipEndY:         -1,
-		pixelLoungeEndX: -1,
-		pixelLoungeEndY: -1,
+		pixelStripEndX:   -1,
+		pixelStripEndY:   -1,
 		stickyPromptY:   -1,
 	}
 	if snaps := mgr.SortedSnapshots(); len(snaps) > 0 {
@@ -503,7 +510,8 @@ func NewModel(mgr *manager.Manager) *Model {
 	}
 	m.tipsOff = mgr.Setting(tipsSettingKey) == "off"
 	m.pixelArtOff = mgr.Setting(pixelArtSettingKey) == "off"
-	m.pixelProp = parsePixelProp(mgr.Setting(pixelPropSettingKey))
+	m.pixelScene = parsePixelScene(mgr.Setting(pixelSceneSettingKey))
+	m.pixelMono = mgr.Setting(pixelColorSettingKey) == "mono"
 	m.grandfatherPlainHTTPRelay()
 	m.applyReloadEnv()
 	return m
@@ -682,7 +690,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		m.now = time.Time(msg)
 		m.spinnerIdx = (m.spinnerIdx + 1) % len(spinnerFrames)
-		m.decayTypingActivity()
+		m.stepPixelMotion()
 		if m.focused {
 			m.cursorBlinkTick++
 		}
@@ -1073,13 +1081,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.nextRandomTip()
 					return m, nil
 				}
-				if m.pixelLoungeEndY >= m.pixelLoungeTopY && m.pixelLoungeEndX >= m.pixelLoungeX && msg.X >= m.pixelLoungeX && msg.X <= m.pixelLoungeEndX && msg.Y >= m.pixelLoungeTopY && msg.Y <= m.pixelLoungeEndY {
+				if m.pixelCanvasHit(msg.X, msg.Y) {
 					if m.sidebarFocused {
 						m.sidebarFocused = false
 					}
-					m.pixelProp = nextPixelProp(m.pixelProp)
-					_ = m.mgr.SaveSetting(pixelPropSettingKey, string(m.pixelProp))
-					m.setToast(fmt.Sprintf("✦ Pixel Lounge: %s (click to switch · /pixel off to hide)", pixelPropLabel(m.pixelProp)))
+					m.cyclePixelScene()
 					return m, nil
 				}
 				if m.sidebarFocused {
@@ -2739,12 +2745,13 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if len(slashMatches) > 0 {
 				chosen := slashMatches[m.slashCursor]
 				fill := "/" + chosen.Name
-				if chosen.Args != "" {
+				if chosen.Args != "" || chosen.Details != "" || len(chosen.Options) > 0 {
 					fill += " "
 				}
 				m.inputRunes = []rune(fill)
 				m.inputPos = len(m.inputRunes)
 				m.slashCursor = 0
+				m.slashHidden = false
 			}
 			return m, nil
 		case "esc":
@@ -2764,6 +2771,48 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.slashCursor = 0
 				return m.executeSlashCommand(snap, chosen.Name, "")
 			}
+		}
+	}
+
+	// Detailed subcommand / argument dropdown after "/<cmd> " (e.g. after pressing Tab).
+	if argActive, argCmd, argQuery, argOpts := slashArgDropdownState(string(m.inputRunes)); argActive && !m.slashHidden {
+		if len(argOpts) > 0 {
+			if m.slashCursor >= len(argOpts) {
+				m.slashCursor = len(argOpts) - 1
+			}
+			if m.slashCursor < 0 {
+				m.slashCursor = 0
+			}
+			switch key {
+			case "up", "ctrl+p":
+				m.slashCursor = (m.slashCursor + len(argOpts) - 1) % len(argOpts)
+				return m, nil
+			case "down", "ctrl+n":
+				m.slashCursor = (m.slashCursor + 1) % len(argOpts)
+				return m, nil
+			case "tab":
+				idx := m.slashCursor
+				// If already matching the current option verbatim, Tab cycles to the next option.
+				if strings.EqualFold(strings.TrimSpace(argQuery), argOpts[idx].Value) && len(argOpts) > 1 {
+					idx = (idx + 1) % len(argOpts)
+					m.slashCursor = idx
+				}
+				m.inputRunes = []rune("/" + argCmd.Name + " " + argOpts[idx].Value)
+				m.inputPos = len(m.inputRunes)
+				return m, nil
+			case "esc":
+				m.slashHidden = true
+				return m, nil
+			case "enter":
+				chosen := argOpts[m.slashCursor]
+				m.inputRunes = nil
+				m.inputPos = 0
+				m.slashCursor = 0
+				return m.executeSlashCommand(snap, argCmd.Name, chosen.Value)
+			}
+		} else if key == "esc" {
+			m.slashHidden = true
+			return m, nil
 		}
 	}
 
@@ -2964,6 +3013,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 							_, _, _ = m.mgr.SendAgentMessage(ctx, fromName, target.ID, msgBody, false)
 						}()
 						m.setToast(fmt.Sprintf("→ Sent to %s [%s]", target.Name, target.ActiveHarness))
+						m.triggerPixelSendEvent()
 						return m, nil
 					}
 				}
@@ -2992,6 +3042,8 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			if sendErr != nil {
 				m.setErrorToast("Error: " + sendErr.Error())
+			} else {
+				m.triggerPixelSendEvent()
 			}
 		}
 		return m, nil
@@ -4545,12 +4597,14 @@ func (m *Model) clearHover() {
 	m.hoverLinkURL = ""
 	m.hoverLinkX = -1
 	m.hoverLinkY = -1
+	m.pixelHovered = false
 	m.setPointerHover(false)
 }
 
 func (m *Model) updateMouseHover(x, y int) {
 	wantPointer := false
 	hoverURL := ""
+	m.pixelHovered = m.pixelCanvasHit(x, y)
 
 	// 1. Check rendered OSC 8 hyperlink under the pointer (works in both Catalog Peek and Chat).
 	if y >= 0 && y < len(m.lastFrameLines) {
@@ -4591,7 +4645,7 @@ func (m *Model) updateMouseHover(x, y int) {
 				}
 			} else if m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX && x >= m.tipX && x <= m.tipEndX && y >= m.tipTopY && y <= m.tipEndY {
 				wantPointer = true
-			} else if m.pixelLoungeEndY >= m.pixelLoungeTopY && m.pixelLoungeEndX >= m.pixelLoungeX && x >= m.pixelLoungeX && x <= m.pixelLoungeEndX && y >= m.pixelLoungeTopY && y <= m.pixelLoungeEndY {
+			} else if m.pixelCanvasHit(x, y) {
 				wantPointer = true
 			} else if m.mode == modeChat {
 				if !wantPointer && m.stickyPromptY >= 0 && y == m.stickyPromptY && x >= m.stickyPromptStartX && x <= m.stickyPromptHideEndX {
@@ -4637,7 +4691,7 @@ func (m *Model) View() string {
 	case modeCatalog:
 		out = m.viewCatalog()
 	case modeChat:
-		out = m.viewChat()
+		out = m.composeWarp(m.viewChat())
 	default:
 		// All secondary actions (new, model, switch, rename, kill, help, parked) render
 		// as borderless inline panels below the active view (no centered popups).
@@ -5342,6 +5396,7 @@ func (m *Model) viewChat() string {
 
 	spin := spinnerFrames[m.spinnerIdx]
 	mainLines := m.renderChatMainPane(snap, m.width, spin)
+	m.clearPixelCanvasRect()
 
 	const topY = 2
 	overlayLimitY := m.chatComposerTopY - 1
@@ -5351,15 +5406,17 @@ func (m *Model) viewChat() string {
 	if m.chatProseEndY >= topY && m.chatProseEndY < overlayLimitY {
 		overlayLimitY = m.chatProseEndY
 	}
-	m.overlayLeftGutterPixelBuddy(mainLines, snap, topY, overlayLimitY)
 
 	floatW := m.floatingBoxWidth()
 	m.tipX, m.tipEndX, m.tipTopY, m.tipEndY = 0, -1, 0, -1
-	m.pixelLoungeX, m.pixelLoungeEndX, m.pixelLoungeTopY, m.pixelLoungeEndY = 0, -1, 0, -1
 	if !m.sidebarActive() || floatW == 0 {
 		m.sidebarRows = nil
 		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
 		m.notesFloatRows = nil
+		// Sessions box hidden (/sidebar): the right column is all open space on wide screens.
+		if floatW > 0 && m.width >= sessionsBoxExpandMinWidth {
+			m.overlayPixelScene(mainLines, snap, max(1, m.width-floatW-1), floatW, topY, overlayLimitY-1, nil)
+		}
 		return strings.Join(mainLines, "\n")
 	}
 
@@ -5461,38 +5518,14 @@ func (m *Model) viewChat() string {
 		}
 	}
 
-	// Render the bottom-right Multi-Agent Pixel Lounge + reactive typing prop when
-	// there is comfortable open space beneath the floating Sessions/Tip stack.
-	if m.sidebarEndY >= topY && m.pixelLoungeAllowed(snap) {
-		minTopY := m.sidebarEndY + 2
+	// Pixel scene: borderless, in the open right column below the Sessions box / tip card,
+	// bottom-anchored above the composer. It only draws over blank space, never prose.
+	if m.sidebarEndY >= topY {
+		pixelMinY := m.sidebarEndY + 2
 		if m.tipEndY >= m.tipTopY {
-			minTopY = m.tipEndY + 2
+			pixelMinY = m.tipEndY + 2
 		}
-		loungeLimitY := overlayLimitY
-		if m.chatProseEndY > 0 && m.chatProseEndY < loungeLimitY {
-			loungeLimitY = m.chatProseEndY
-		}
-		loungeMaxBottom := loungeLimitY - 1
-		loungeNow := m.now
-		if loungeNow.IsZero() {
-			loungeNow = time.Now()
-		}
-		loungeLines := m.renderFloatingPixelLounge(snap, floatW, loungeNow)
-		if len(loungeLines) > 0 && minTopY+len(loungeLines)-1 <= loungeMaxBottom {
-			loungeTopY := loungeMaxBottom - len(loungeLines) + 1
-			if loungeTopY < minTopY {
-				loungeTopY = minTopY
-			}
-			for i, boxLine := range loungeLines {
-				y := loungeTopY + i
-				mainLines[y] = overlayRightBox(mainLines[y], floatX, boxLine, m.width)
-				rightBoxByY[y] = boxLine
-			}
-			m.pixelLoungeX = floatX
-			m.pixelLoungeEndX = floatX + floatW - 1
-			m.pixelLoungeTopY = loungeTopY
-			m.pixelLoungeEndY = loungeTopY + len(loungeLines) - 1
-		}
+		m.overlayPixelScene(mainLines, snap, floatX, floatW, pixelMinY, overlayLimitY-1, rightBoxByY)
 	}
 
 	// When the Notes & Parked section of the top-right floating window is focused and the
@@ -6021,12 +6054,20 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 				cur = len(matches) - 1
 			}
 			belowComposerLines = renderSlashDropdown(prefix, matches, cur, string(snap.Task.ActiveHarness), paneWidth)
+		} else if argActive, argCmd, argQuery, argOpts := slashArgDropdownState(string(m.inputRunes)); argActive && !m.slashHidden && len(argOpts) > 0 {
+			cur := m.slashCursor
+			if cur >= len(argOpts) {
+				cur = len(argOpts) - 1
+			}
+			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, cur, paneWidth)
 		} else if mActive, _, mQuery, mMatches, mLoading := m.mentionDropdownState(snap); mActive {
 			cur := m.mentionCursor
 			if cur >= len(mMatches) && len(mMatches) > 0 {
 				cur = len(mMatches) - 1
 			}
 			belowComposerLines = renderMentionDropdown(mQuery, mMatches, cur, mLoading, paneWidth)
+		} else if argActive, argCmd, argQuery, argOpts := slashArgDropdownState(string(m.inputRunes)); argActive && !m.slashHidden {
+			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, 0, paneWidth)
 		}
 	}
 
