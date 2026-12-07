@@ -1149,7 +1149,7 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			Summary:       s.Summary,
 			LastMessage:   lastMsg,
 			LastRole:      lastRole,
-			NeedsInput:    s.PendingInput != nil || s.Task.State == core.StateNeedsInput,
+			NeedsInput:    s.PendingInput != nil || s.Task.State == core.StateNeedsInput || s.NeedsReply,
 			Live:          s.Live,
 			UpdatedAt:     upd,
 			RunningSince:  runSince,
@@ -1205,6 +1205,12 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 	sort.SliceStable(out, func(i, j int) bool {
 		pi := out[i].State.Priority()
 		pj := out[j].State.Priority()
+		if out[i].NeedsInput && pi > core.StateNeedsInput.Priority() {
+			pi = core.StateNeedsInput.Priority()
+		}
+		if out[j].NeedsInput && pj > core.StateNeedsInput.Priority() {
+			pj = core.StateNeedsInput.Priority()
+		}
 		if pi != pj {
 			return pi < pj
 		}
@@ -1404,6 +1410,7 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		RunningSince:     runSince,
 		UpdatedAt:        upd,
 		PendingInput:     capInputRequest(s.PendingInput),
+		NeedsReply:       s.NeedsReply,
 		Steps:            s.Steps,
 		Subagents:        s.Subagents,
 		BgTasks:          s.BgTasks,

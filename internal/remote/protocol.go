@@ -166,6 +166,7 @@ type TaskView struct {
 	RunningSince     *time.Time          `json:"running_since,omitempty"`
 	UpdatedAt        time.Time           `json:"updated_at"`
 	PendingInput     *core.InputRequest  `json:"pending_input,omitempty"`
+	NeedsReply       bool                `json:"needs_reply,omitempty"`
 	Steps            []core.StepItem     `json:"steps,omitempty"`
 	Subagents        []core.SubagentInfo `json:"subagents,omitempty"`
 	BgTasks          []core.BgTaskInfo   `json:"bg_tasks,omitempty"`
