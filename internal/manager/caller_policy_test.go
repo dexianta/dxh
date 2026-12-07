@@ -70,3 +70,23 @@ func newTestMgr(t *testing.T) *Manager {
 	t.Cleanup(m.Close)
 	return m
 }
+
+// A name the spawner chose sticks: the harness's own title for a spawned session is its
+// first prompt ("[Message from …]: …") and must not replace it.
+func TestSpawnSessionKeepsExplicitName(t *testing.T) {
+	mgr := newTestMgr(t)
+	child, err := mgr.SpawnSession(SpawnRequest{Harness: core.HarnessClaude, Name: "rssb-audit", Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatalf("SpawnSession: %v", err)
+	}
+	if !child.CustomName {
+		t.Fatalf("an explicit spawn name must be kept (CustomName)")
+	}
+	unnamed, err := mgr.SpawnSession(SpawnRequest{Harness: core.HarnessClaude, Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatalf("SpawnSession: %v", err)
+	}
+	if unnamed.CustomName {
+		t.Fatalf("a generated name should still follow the harness title")
+	}
+}

@@ -1103,7 +1103,9 @@ func (m *Manager) annotateDiscovered(sessions []discover.Session) {
 			// Sync native title updates (e.g. session auto-titled or renamed in agy/codex/claude)
 			// unless the user explicitly set a custom name inside dxh.
 			if !mt.task.CustomName && strings.TrimSpace(s.Title) != "" {
-				synced := trimTaskName(s.Title)
+				// A session started by another session's message is natively titled
+				// "[Message from X]: …"; keep only the message text.
+				synced := trimTaskName(core.CleanAgentLabel(s.Title))
 				if synced != "" && synced != mt.task.Name {
 					mt.task.Name = synced
 					changed = true
@@ -1648,7 +1650,7 @@ func (m *Manager) SendAgentMessage(ctx context.Context, fromLabel, targetRef, me
 
 	formatted := message
 	if fromLabel != "" {
-		formatted = fmt.Sprintf("[Message from %s]: %s", fromLabel, message)
+		formatted = core.FormatAgentMessage(fromLabel, message)
 	}
 	if err := m.SendPrompt(target.ID, formatted); err != nil {
 		return target, "", err

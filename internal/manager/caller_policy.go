@@ -93,7 +93,21 @@ func (m *Manager) SpawnSession(req SpawnRequest) (core.Task, error) {
 		}
 	}
 	m.mu.RUnlock()
-	return m.createTaskInternal(req.ParentTaskID, name, req.Harness, cwd, req.Model, req.Effort, permMode)
+	task, err := m.createTaskInternal(req.ParentTaskID, name, req.Harness, cwd, req.Model, req.Effort, permMode)
+	if err != nil || strings.TrimSpace(req.Name) == "" {
+		return task, err
+	}
+	// The spawner chose this name: keep it instead of replacing it with the harness's own
+	// title, which for a spawned session is just its first prompt ("[Message from …]: …").
+	m.mu.Lock()
+	if mt, ok := m.tasks[task.ID]; ok {
+		mt.task.CustomName = true
+		task = mt.task
+		t := mt.task
+		m.enqueuePersist(func() { m.saveLatestTask(t) })
+	}
+	m.mu.Unlock()
+	return task, nil
 }
 
 // TaskForProcessChain returns the task whose live harness subprocess appears first in

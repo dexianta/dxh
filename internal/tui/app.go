@@ -1475,7 +1475,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		e := catalogEntry{
 			SessionKey:       key,
 			Harness:          ds.Harness,
-			Title:            ds.Title,
+			Title:            core.CleanAgentLabel(ds.Title),
 			Cwd:              ds.Cwd,
 			Status:           st,
 			Activity:         ds.Status,
@@ -2527,9 +2527,9 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+e" && len(m.inputRunes) == 0 {
 		m.expandTools = !m.expandTools
 		if m.expandTools {
-			m.setToast("Expanded raw tool calls")
+			m.setToast("Expanded tool calls and long session messages")
 		} else {
-			m.setToast("Grouped tool summaries")
+			m.setToast("Grouped tool summaries · long session messages folded")
 		}
 		return m, nil
 	}

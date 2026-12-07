@@ -17,6 +17,9 @@ import (
 
 // renderTimeline renders a task's timeline as faithful, native-harness-grade prose
 // with collapsed Explored/Edited file groups, live step checklist, and optional raw expansion.
+// agentMsgFoldLines is how much of a long cross-session message shows until Ctrl+E.
+const agentMsgFoldLines = 12
+
 func renderTimeline(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string) []string {
 	return renderTimelineAt(snap, width, showFullThinking, expandTools, spinnerChar, time.Now())
 }
@@ -567,6 +570,10 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 			if userText == "" {
 				continue
 			}
+			// A message another session sent here ("[Message from X]: …") is drawn as its own
+			// card — sender header, markdown body, folded when long — not as a wall of "You" text.
+			agentFrom, agentBody, isAgentMsg := core.ParseAgentMessage(userText)
+			agentBody = strings.TrimSpace(agentBody)
 			if inTurn && !turnClosed {
 				lines = append(lines, formatGutterSlot(curTurnCloseMeta, styleDim, gutterW)+cornerBot)
 			}
@@ -588,14 +595,34 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 				pendingRailMeta = append(pendingRailMeta, meta.railTags...)
 			}
 			headerLineIdx := len(lines)
+			whoLabel := styleUserLabel.Render("You")
+			if isAgentMsg {
+				whoLabel = styleAgentMsgLabel.Render("✉ "+truncateDisplay(agentFrom, max(8, proseWidth-16))) + styleDim.Render(" · message")
+			}
 			var userHeader string
 			if gutterW > 0 {
-				userHeader = formatGutterSlot(meta.openTag, styleDim, gutterW) + cornerTop + " " + styleUserLabel.Render("You")
+				userHeader = formatGutterSlot(meta.openTag, styleDim, gutterW) + cornerTop + " " + whoLabel
 			} else {
-				userHeader = appendHeaderTimestamp(cornerTop+" "+styleUserLabel.Render("You"), item.Timestamp, now, proseWidth+4)
+				userHeader = appendHeaderTimestamp(cornerTop+" "+whoLabel, item.Timestamp, now, proseWidth+4)
 			}
 			lines = append(lines, userHeader)
-			wrapped := wrapPlain(userText, proseWidth)
+			spanPrompt := userText
+			var wrapped []string
+			if isAgentMsg {
+				spanPrompt = "✉ " + agentFrom + ": " + agentBody
+				body := renderMD(agentBody, max(10, proseWidth-2), true)
+				if !expandTools && len(body) > agentMsgFoldLines+2 {
+					hidden := len(body) - agentMsgFoldLines
+					body = append(body[:agentMsgFoldLines:agentMsgFoldLines],
+						"  "+styleDim.Render(fmt.Sprintf("… %d more lines · Ctrl+E to expand", hidden)))
+				}
+				for _, ln := range body {
+					ln = strings.TrimPrefix(ln, "  ")
+					lines = append(lines, gutterBlank+railBlank+" "+styleAgentMsgBar.Render("▎")+" "+ln)
+				}
+			} else {
+				wrapped = wrapPlain(userText, proseWidth)
+			}
 			for _, ln := range wrapped {
 				pad := proseWidth - lipgloss.Width(ln)
 				if pad < 0 {
@@ -612,7 +639,7 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 				turnNum:    turnNum,
 				headerLine: headerLineIdx,
 				promptEnd:  len(lines),
-				prompt:     userText,
+				prompt:     spanPrompt,
 			})
 
 		case "assistant":

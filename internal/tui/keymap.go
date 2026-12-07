@@ -122,7 +122,7 @@ func chatKeymap() []keySection {
 			{Keys: "Ctrl+C", Desc: "Cancel the turn · clear input · quit (twice)"},
 			{Keys: "Ctrl+Y", Desc: "Toggle auto / ask permissions"},
 			{Keys: "Ctrl+T", Desc: "Full / compact thinking"},
-			{Keys: "Ctrl+E", Desc: "Expanded / grouped tool calls (empty input)"},
+			{Keys: "Ctrl+E", Desc: "Expand tool calls and long session messages / group them again (empty input)"},
 			{Keys: "Ctrl+O", Desc: "Open in the native CLI"},
 			{Keys: "Ctrl+R", Desc: "Reload this chat's history (/reload restarts dxh)"},
 			{Keys: "Alt+P", Desc: "Parked & Notes drawer"},
