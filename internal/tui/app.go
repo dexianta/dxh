@@ -100,7 +100,7 @@ type catalogEntry struct {
 	Unread           bool
 	NeedsReply       bool
 	Failed           bool // turn errored and the user hasn't looked since
-	Stopped          bool // a reload/crash stopped its work (turn, agents, shells); /resume-bg
+	Stopped          bool // a quit/crash stopped its work (turn, agents, shells); /reload picks it up
 	Working          bool
 	YourTurn         bool // blocked on the user: approval, question or unseen error (never just pinned/unread)
 	RunningSubagents int
@@ -430,14 +430,21 @@ type Model struct {
 	now time.Time
 
 	// In-TUI self-update & in-place reload (/update, /reload)
-	updateRunner      UpdateRunner
-	updating          bool
-	reloadReq         *ReloadRequest
+	updateRunner       UpdateRunner
+	updating           bool
+	reloadReq          *ReloadRequest
+	reloading          bool   // running slow shutdown (adapters/pumps) in alt-screen before tea.Quit
+	reloadCleanup      func() // optional hook run before tea.Quit during /reload or /update
+	onBeforeReloadQuit func() // optional hook called right before tea.Quit for a reload (keeps alt-screen)
+	reloadConfirmPending bool // waiting on y/w/n confirmation for /reload while sessions are ongoing
+	reloadWhenIdle       bool // user chose [w] Wait until idle; reloads automatically once ongoing work finishes
 	pendingReloadPath string
 	pendingReloadVer  string // version installed on disk but not yet running (shown in the header)
 	nextAutoUpdate    time.Time
 	autoUpdateReady   bool
 	autoReloadPending bool
+	autoResumePending bool // work a /reload paused gets picked back up on the first tick
+	reloadResumeRetries int // pickups retried while a stopped harness's transcript settles
 	quitArmedAt       time.Time // first quit keypress, awaiting confirmation
 
 	// Watch our own executable so a binary replaced underneath us (/update with sessions
@@ -474,10 +481,11 @@ func NewModel(mgr *manager.Manager) *Model {
 	for _, h := range allHarnesses {
 		pms[h] = discover.DefaultProviderModels(h)
 	}
+	initW, initH := initialTerminalSize()
 	m := &Model{
 		mgr:            mgr,
-		width:          100,
-		height:         30,
+		width:          initW,
+		height:         initH,
 		mode:           modeCatalog,
 		showSidebar:    true,
 		showPeek:       true,
@@ -662,6 +670,29 @@ func (m *Model) taskPermissions(t core.Task) core.ProviderPermissions {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.mouseMotionNoop = false
+	if m.reloading {
+		switch msg := msg.(type) {
+		case reloadCleanupDoneMsg:
+			if m.onBeforeReloadQuit != nil {
+				m.onBeforeReloadQuit()
+			}
+			return m, tea.Quit
+		case tea.WindowSizeMsg:
+			m.width = msg.Width
+			m.height = msg.Height
+			return m, nil
+		case tickMsg:
+			m.now = time.Time(msg)
+			m.spinnerIdx = (m.spinnerIdx + 1) % len(spinnerFrames)
+			return m, tickCmd()
+		case tea.KeyMsg:
+			if msg.String() == "ctrl+c" {
+				m.reloadReq = nil
+				return m, tea.Quit
+			}
+		}
+		return m, nil
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -976,6 +1007,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case selfUpdateDoneMsg:
 		return m.handleSelfUpdateDone(msg)
+
+	case reloadResumeDoneMsg:
+		return m.handleReloadResumeDone(msg)
+
+	case reloadResumeRetryMsg:
+		if m.mgr == nil || m.reloadReq != nil || m.reloading {
+			return m, nil // reloading again: the next start picks it up
+		}
+		return m, m.resumeAfterReloadCmd()
 
 	case tea.MouseMsg:
 		if msg.Action == tea.MouseActionMotion {
@@ -1485,7 +1525,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 				// A restart/crash stopped work here: surface it under YOUR TURN until resumed.
 				e.Stopped = true
 				e.YourTurn = entryAttention(e).blocked()
-				e.Summary = "⏸ Work stopped by restart · /resume-bg"
+				e.Summary = "⏸ Work stopped by restart · /reload"
 			}
 		}
 		all = append(all, e)
@@ -2218,6 +2258,9 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.clearHover()
+			if cmd.Stdout == nil {
+				cmd.Stdout = os.Stdout
+			}
 			return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
 				return nativeExitMsg{err: err}
 			})
@@ -2441,6 +2484,9 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.clearHover()
+		if cmd.Stdout == nil {
+			cmd.Stdout = os.Stdout
+		}
 		return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
 			return nativeExitMsg{err: err}
 		})
@@ -2638,6 +2684,12 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.inputRunes) == 0 {
 			m.scrollFromBottom = 0
 			return m, nil
+		}
+	}
+
+	if m.reloadConfirmPending {
+		if mdl, cmd, handled := m.handleReloadConfirmKey(key); handled {
+			return mdl, cmd
 		}
 	}
 
@@ -3748,21 +3800,6 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 	case "reload":
 		return m.executeReloadCommand(args)
 
-	case "resume-bg":
-		w, err := m.mgr.ResumeInterrupted(m.activeTaskID)
-		if err != nil {
-			m.setErrorToast("Resume: " + err.Error())
-			return m, nil
-		}
-		n := len(w.Subagents) + len(w.BgTasks)
-		msg := "Asked " + string(w.Harness) + " to resume the interrupted turn"
-		if n > 0 {
-			msg = fmt.Sprintf("Asked %s to restart %s", w.Harness, pluralize(n, "stopped background item", "stopped background items"))
-		}
-		m.scrollFromBottom = 0
-		m.setToast(msg)
-		return m, nil
-
 	case "clear":
 		if strings.TrimSpace(args) != "" {
 			m.setToast("Usage: /clear")
@@ -4577,6 +4614,9 @@ func (m *Model) launchNativeCLI(taskID string) tea.Cmd {
 	if err != nil {
 		m.setErrorToast("Native CLI error: " + err.Error())
 		return nil
+	}
+	if cmd.Stdout == nil {
+		cmd.Stdout = os.Stdout
 	}
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
 		return nativeExitMsg{err: err}
@@ -6044,9 +6084,14 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		shellBoxLines = renderShellBox(st, paneWidth, maxShellBody, spin)
 	}
 
+	var reloadBoxLines []string
+	if m.reloadConfirmPending {
+		reloadBoxLines = m.renderReloadConfirmBox(paneWidth)
+	}
+
 	// Rows an inline panel below the composer may use without pushing the header off-screen
 	// (header + divider + boxes + toast/queue/attachment + composer and rules + 3 prose rows).
-	m.inlinePanelMaxRows = m.height - (2 + len(inputBoxLines) + len(btwBoxLines) + len(shellBoxLines) + min(6, len(snap.QueuedPrompts)) + 2 + 3 + 3)
+	m.inlinePanelMaxRows = m.height - (2 + len(inputBoxLines) + len(reloadBoxLines) + len(btwBoxLines) + len(shellBoxLines) + min(6, len(snap.QueuedPrompts)) + 2 + 3 + 3)
 	belowComposerLines := m.renderActiveInlinePanel(paneWidth)
 	m.inlinePanelMaxRows = 0
 	if len(belowComposerLines) == 0 && m.mode == modeChat {
@@ -6086,8 +6131,8 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		attachLine = m.renderAttachmentLine(paneWidth)
 	}
 
-	// 2 (header + topDivider) + inputBox + btwBox + shellBox + queued + attach + toast + 1 (composerTopRule) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer (+ bottom padding)
-	fixedHeight := 2 + len(inputBoxLines) + len(btwBoxLines) + len(shellBoxLines) + len(queuedLines) + 1 + len(composerLines) + 1 + len(belowComposerLines)
+	// 2 (header + topDivider) + inputBox + reloadBox + btwBox + shellBox + queued + attach + toast + 1 (composerTopRule) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer (+ bottom padding)
+	fixedHeight := 2 + len(inputBoxLines) + len(reloadBoxLines) + len(btwBoxLines) + len(shellBoxLines) + len(queuedLines) + 1 + len(composerLines) + 1 + len(belowComposerLines)
 	if showFooter {
 		fixedHeight++
 		if footerPadBottom {
@@ -6201,8 +6246,15 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		m.scrollHasNewContent = false
 	}
 	m.stickyPromptY = -1
+	topIdx := 0
+	if totalLines > viewportHeight {
+		topIdx = (totalLines - m.scrollFromBottom) - viewportHeight
+		if topIdx < 0 {
+			topIdx = 0
+		}
+	}
+	hasStickyHeader := false
 	if !m.hideStickyPrompt && totalLines > viewportHeight && viewportHeight >= 6 && len(m.tlCache.spans) > 0 {
-		topIdx := (totalLines - m.scrollFromBottom) - viewportHeight
 		if sp, ok := findStickyTurnSpan(m.tlCache.spans, topIdx); ok {
 			maxRight := 0
 			if m.sidebarActive() && !m.sessionsBoxCollapsed() {
@@ -6216,6 +6268,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 					pinned[1] = sepLn
 				}
 				visibleProse = pinned
+				hasStickyHeader = true
 				m.stickyPromptY = 2
 				m.stickyPromptStartX = sX
 				m.stickyPromptEndX = eX
@@ -6226,6 +6279,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 				m.stickyPromptViewH = viewportHeight
 			}
 		}
+	}
+	if totalLines > viewportHeight && len(m.tlCache.spans) > 0 {
+		visibleProse = applyStickyGutterAnchors(visibleProse, m.tlCache.spans, topIdx, paneWidth, hasStickyHeader)
 	}
 	composerTopRule := m.renderBottomDivider(paneWidth)
 	composerBottomRule := styleDivider.Render(strings.Repeat("─", paneWidth))
@@ -6243,6 +6299,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			m.qOptHits[i].yEnd += inputBoxTopY + 1
 		}
 		out = append(out, inputBoxLines...)
+	}
+	if len(reloadBoxLines) > 0 {
+		out = append(out, reloadBoxLines...)
 	}
 	if len(btwBoxLines) > 0 {
 		m.btwBoxTopY = len(out)
@@ -7176,7 +7235,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 
 		isWorking := snap.Task.State == core.StateRunning || countRunningSubagents(snap.Subagents) > 0 || len(snap.BgTasks) > 0
 		elapsedStr := ""
-		if isWorking && !snap.RunningSince.IsZero() && width >= 62 {
+		if isWorking && !snap.RunningSince.IsZero() && width >= 62 && timelineLeftGutter(width) == 0 {
 			elapsedStr = styleRunBadge.Render(formatElapsed(snap.RunningSince, time.Now()))
 		}
 		cancelStr := ""

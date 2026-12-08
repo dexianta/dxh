@@ -205,11 +205,16 @@ func runTUIUpdate(ctx context.Context, opts tui.UpdateOptions) (tui.UpdateResult
 }
 
 func envWithReload(base []string, taskID, note string) []string {
+	return envWithReloadAlt(base, taskID, note, false)
+}
+
+func envWithReloadAlt(base []string, taskID, note string, keepAltScreen bool) []string {
 	prefixTask := tui.EnvReloadTaskID + "="
 	prefixNote := tui.EnvReloadNote + "="
-	out := make([]string, 0, len(base)+2)
+	prefixAlt := tui.EnvReloadAltScreen + "="
+	out := make([]string, 0, len(base)+3)
 	for _, kv := range base {
-		if strings.HasPrefix(kv, prefixTask) || strings.HasPrefix(kv, prefixNote) {
+		if strings.HasPrefix(kv, prefixTask) || strings.HasPrefix(kv, prefixNote) || strings.HasPrefix(kv, prefixAlt) {
 			continue
 		}
 		out = append(out, kv)
@@ -220,10 +225,13 @@ func envWithReload(base []string, taskID, note string) []string {
 	if note = strings.TrimSpace(note); note != "" {
 		out = append(out, prefixNote+note)
 	}
+	if keepAltScreen {
+		out = append(out, prefixAlt+"1")
+	}
 	return out
 }
 
-func execReload(req *tui.ReloadRequest) error {
+func execReload(req *tui.ReloadRequest, keepAltScreen bool) error {
 	exePath := strings.TrimSpace(req.ExecutablePath)
 	if exePath == "" {
 		var err error
@@ -236,7 +244,7 @@ func execReload(req *tui.ReloadRequest) error {
 	if len(argv) == 0 {
 		argv = []string{exePath}
 	}
-	env := envWithReload(os.Environ(), req.TaskID, req.Note)
+	env := envWithReloadAlt(os.Environ(), req.TaskID, req.Note, keepAltScreen)
 	return syscall.Exec(exePath, argv, env)
 }
 

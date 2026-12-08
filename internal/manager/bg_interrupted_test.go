@@ -59,7 +59,7 @@ func TestRestartRecordsStoppedBackgroundWorkAndResumes(t *testing.T) {
 		BgTasks:   []core.BgTaskInfo{{ID: "bash1", Command: "Start frontend dev server", FullCommand: "npm run dev"}}}
 	waitUntil(t, 2*time.Second, func() bool { bg, subs := mgr.BackgroundWork(task.ID); return bg == 1 && subs == 1 })
 
-	// /reload force or quit.
+	// a quit or crash.
 	mgr.Close()
 
 	mgr2, err := New(st, "")
@@ -84,13 +84,14 @@ func TestRestartRecordsStoppedBackgroundWorkAndResumes(t *testing.T) {
 			note = it.Text
 		}
 	}
-	for _, want := range []string{"dxh restart stopped", "Backend: Power BI workspace access", "Start frontend dev server", "/resume-bg"} {
+	for _, want := range []string{"dxh restart stopped", "Backend: Power BI workspace access", "Start frontend dev server", "/reload to pick it back up"} {
 		if !strings.Contains(note, want) {
 			t.Fatalf("timeline note %q missing %q", note, want)
 		}
 	}
 
-	// /resume-bg sends a prompt naming the agent ID (SendMessage resumes it) and the command.
+	// Resuming (what the next /reload does) sends a prompt naming the agent ID (SendMessage
+	// resumes it) and the command.
 	if _, err := mgr2.ResumeInterrupted(task.ID); err != nil {
 		t.Fatalf("ResumeInterrupted: %v", err)
 	}
@@ -113,38 +114,97 @@ func TestRestartRecordsStoppedBackgroundWorkAndResumes(t *testing.T) {
 		}
 	}
 	if _, ok := mgr2.InterruptedWork(task.ID); ok {
-		t.Fatalf("record must be cleared after /resume-bg")
+		t.Fatalf("record must be cleared once resumed")
 	}
 	if _, err := mgr2.ResumeInterrupted(task.ID); err == nil {
-		t.Fatalf("second /resume-bg should report nothing to resume")
+		t.Fatalf("a second resume should report nothing to resume")
 	}
 }
 
-func TestRestartRecordsInterruptedTurn(t *testing.T) {
-	st, _ := store.Open(":memory:")
+// A /reload pauses work: background work and a turn actively running are recorded and picked
+// back up, but a session idle or merely waiting on the user (NeedsInput) is never woken.
+func TestReloadSkipsIdleAndNeedsInputButPausesRunningTurn(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
 	defer st.Close()
-	mgr, _ := New(st, "")
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 	var mu sync.Mutex
-	var made []*fakeAdapter
-	mgr.SetAdapterFactory(bgFactory(false, &made, &mu)) // turn never finishes
-	task, _ := mgr.CreateTaskWithOptions("busy", core.HarnessCodex, t.TempDir(), "", "")
-	_ = mgr.SendPrompt(task.ID, "long job")
-	waitUntil(t, 2*time.Second, func() bool {
-		mgr.mu.RLock()
-		defer mgr.mu.RUnlock()
-		mt := mgr.tasks[task.ID]
-		return mt.liveAdapter != nil && mt.task.State == core.StateRunning
+	madeByH := make(map[core.Harness]*fakeAdapter)
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		f := newFakeAdapter(h, func(f *fakeAdapter, text string) {
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+		}, nil)
+		mu.Lock()
+		madeByH[h] = f
+		mu.Unlock()
+		return f, nil
 	})
+
+	dir := t.TempDir()
+	idleTask, _ := mgr.CreateTaskWithOptions("idle-sess", core.HarnessClaude, dir, "", "")
+	askTask, _ := mgr.CreateTaskWithOptions("waiting-user", core.HarnessAgy, dir, "", "")
+	turnOnlyTask, _ := mgr.CreateTaskWithOptions("plain-turn", core.HarnessCodex, dir, "", "")
+	bgTask, _ := mgr.CreateTaskWithOptions("with-bg", core.HarnessClaude, dir, "", "")
+
+	// Launch askTask, turnOnlyTask, and bgTask so all have live adapters.
+	_ = mgr.SendPrompt(askTask.ID, "ask me first")
+	_ = mgr.SendPrompt(turnOnlyTask.ID, "long job without bg")
+	_ = mgr.SendPrompt(bgTask.ID, "spawn helper")
+	waitUntil(t, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return madeByH[core.HarnessAgy] != nil && madeByH[core.HarnessCodex] != nil && madeByH[core.HarnessClaude] != nil
+	})
+	// Put askTask into StateNeedsInput (waiting for user go-ahead, no bg work).
+	madeByH[core.HarnessAgy].events <- core.Event{
+		Type:     core.EventInputRequest,
+		InputReq: &core.InputRequest{ID: "req-1", Kind: core.InputKindQuestion, Title: "Proceed?"},
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, _ := mgr.Snapshot(askTask.ID)
+		return s.Task.State == core.StateNeedsInput
+	})
+	// Give bgTask a running subagent while its turn is also running.
+	madeByH[core.HarnessClaude].events <- core.Event{
+		Type:      core.EventBackground,
+		Subagents: []core.SubagentInfo{{ID: "sub-1", Role: "Helper", Status: "running"}},
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		_, subs := mgr.BackgroundWork(bgTask.ID)
+		return subs == 1
+	})
+
+	mgr.SetResumeAfterRestart(true)
 	mgr.Close()
 
-	mgr2, _ := New(st, "")
-	defer mgr2.Close()
-	w, ok := mgr2.InterruptedWork(task.ID)
-	if !ok || !w.Turn {
-		t.Fatalf("expected interrupted turn recorded, got ok=%v %+v", ok, w)
+	mgr2, err := New(st, "")
+	if err != nil {
+		t.Fatalf("New 2: %v", err)
 	}
-	if got := resumePrompt(w); !strings.Contains(got, "previous turn was interrupted") {
-		t.Fatalf("unexpected resume prompt: %s", got)
+	defer mgr2.Close()
+
+	for _, id := range []string{idleTask.ID, askTask.ID} {
+		if w, ok := mgr2.InterruptedWork(id); ok {
+			t.Fatalf("idle / waiting-on-user task %s must NOT be recorded for reload resume: %+v", id, w)
+		}
+	}
+	if w, ok := mgr2.InterruptedWork(turnOnlyTask.ID); !ok || !w.Turn || !w.AutoResume || !w.empty() {
+		t.Fatalf("expected the running turn the reload cut off to be recorded for pickup, got ok=%v %+v", ok, w)
+	}
+	w, ok := mgr2.InterruptedWork(bgTask.ID)
+	if !ok || !w.AutoResume || len(w.Subagents) != 1 || !w.Turn {
+		t.Fatalf("expected bgTask with running subagent + running turn to be recorded with AutoResume=true and Turn=true, got ok=%v %+v", ok, w)
+	}
+	if got := mgr2.PendingAutoResume(); got != 2 {
+		t.Fatalf("expected the running turn and the bg session pending auto-resume, got %d", got)
+	}
+	if got := resumePrompt(w); !strings.Contains(got, "Helper") || !strings.Contains(got, "previous turn was interrupted") {
+		t.Fatalf("expected bgTask resume prompt to include subagent and running-turn context:\n%s", got)
 	}
 }
 
@@ -183,5 +243,42 @@ func TestCrashWithBackgroundWorkIsRecordedAndClearedWhenWorkRestarts(t *testing.
 	}
 	if mgr.InterruptedSessions() != 0 {
 		t.Fatalf("expected no records after kill")
+	}
+}
+
+func TestInterruptedNoteForReloadSaysItWillPickBackUp(t *testing.T) {
+	w := InterruptedWork{Reason: "dxh reload", Harness: core.HarnessClaude, Turn: true, AutoResume: true}
+	note := interruptedNoteText(w, true)
+	if !strings.Contains(note, "dxh reload paused the running turn") || !strings.Contains(note, "picking it back up") {
+		t.Fatalf("unexpected reload note %q", note)
+	}
+	if strings.Contains(note, "/reload to pick") {
+		t.Fatalf("a reload note must not ask for another /reload: %q", note)
+	}
+	w.AutoResume = false
+	w.Reason = "dxh restart"
+	if note := interruptedNoteText(w, true); !strings.Contains(note, "/reload to pick it back up") {
+		t.Fatalf("a quit/crash note should offer /reload: %q", note)
+	}
+}
+
+// A quit or crash only records background work: a plain running turn it cut off is not
+// recorded (only a /reload promises to pick turns back up).
+func TestQuitDoesNotRecordTurnWithoutBgWork(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	mgr, _ := New(st, "")
+	var mu sync.Mutex
+	var made []*fakeAdapter
+	mgr.SetAdapterFactory(bgFactory(false, &made, &mu)) // turn never finishes
+	task, _ := mgr.CreateTaskWithOptions("plain", core.HarnessClaude, t.TempDir(), "", "")
+	_ = mgr.SendPrompt(task.ID, "long job")
+	waitUntil(t, 2*time.Second, func() bool { s, _ := mgr.Snapshot(task.ID); return s.Task.State == core.StateRunning })
+	mgr.Close()
+
+	mgr2, _ := New(st, "")
+	defer mgr2.Close()
+	if w, ok := mgr2.InterruptedWork(task.ID); ok {
+		t.Fatalf("a quit must not record a turn-only interruption: %+v", w)
 	}
 }

@@ -47,6 +47,10 @@ func setupMidTurn(t *testing.T) (*Manager, *store.Store, string) {
 		defer mu.Unlock()
 		return &termChattyAdapter{fakeAdapter: newFakeAdapter(h, func(f *fakeAdapter, text string) {
 			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			f.events <- core.Event{
+				Type:      core.EventBackground,
+				Subagents: []core.SubagentInfo{{ID: "sub-term", Role: "Worker", Status: "running"}},
+			}
 		}, nil)}, nil
 	})
 	task, err := mgr.CreateTask("mid", core.HarnessClaude, t.TempDir())
@@ -58,7 +62,8 @@ func setupMidTurn(t *testing.T) (*Manager, *store.Store, string) {
 	}
 	waitUntil(t, 2*time.Second, func() bool {
 		s, ok := mgr.Snapshot(task.ID)
-		return ok && s.Task.State == core.StateRunning
+		_, subs := mgr.BackgroundWork(task.ID)
+		return ok && s.Task.State == core.StateRunning && subs == 1
 	})
 	if err := mgr.SendPrompt(task.ID, "queued follow-up"); err != nil {
 		t.Fatalf("queue: %v", err)

@@ -983,7 +983,7 @@ func TestPixelWarpHUDClickCyclesAndDockKeepsSky(t *testing.T) {
 }
 
 func TestPixelOrbitAndBlackHoleTurnWithTypingAndFreezeAtRest(t *testing.T) {
-	for _, scene := range []pixelSceneKind{pixelSceneOrbit, pixelSceneHole, pixelSceneDisco} {
+	for _, scene := range []pixelSceneKind{pixelSceneDisco} {
 		m, task := newPixelTestModel(t)
 		m.Update(tea.WindowSizeMsg{Width: 184, Height: 44})
 		snap, _ := m.mgr.Snapshot(task.ID)
@@ -1008,8 +1008,8 @@ func TestPixelOrbitAndBlackHoleTurnWithTypingAndFreezeAtRest(t *testing.T) {
 		m.triggerPixelSendEvent() // comet / jets must render without trouble
 		assertLayoutFits(t, string(scene)+" event", m.View(), 184, 44)
 	}
-	if y, d := orbitDay(0); y != 1 || d < 1 || d > 365 {
-		t.Fatalf("orbitDay(0) = year %d day %d", y, d)
+	if got := parsePixelScene("orbit"); got != pixelSceneEuropa {
+		t.Fatalf("a saved \"orbit\" scene should land on europa, got %q", got)
 	}
 }
 
@@ -1064,10 +1064,10 @@ func spaceScenesForTest() []pixelSceneKind {
 func drawSpaceSceneForTest(c *dotCanvas, sc pixelSceneKind, an spaceAnchor, pos, vel float64, ev int) {
 	st := ambientState{pos: pos, drift: 30, vel: vel, event: ev, eventPos: pos}
 	switch sc {
-	case pixelSceneOrbit:
-		drawOrbitField(c, an, pos, vel, ev)
+	case pixelSceneEuropa:
+		drawEuropaField(c, an, st)
 	case pixelSceneHole:
-		drawBlackHoleField(c, an, pos, vel, ev)
+		drawBlackHoleField(c, an, st)
 	case pixelSceneDisco:
 		drawDiscoField(c, an, pos, vel, ev)
 	case pixelSceneNeon:
@@ -1142,6 +1142,12 @@ func TestPixelAmbientScenesDriftWhenIdleAndRespondToTyping(t *testing.T) {
 		}
 		if hud := stripANSI(m.warpHUD()); !strings.Contains(hud, "✦ "+pixelSceneTitle(scene)) && !strings.Contains(hud, "✦ hyperspace") {
 			t.Fatalf("%s: unexpected HUD %q", scene, hud)
+		}
+		for _, vel := range []float64{0, 2} {
+			m.pixelVel = vel
+			if hud := strings.TrimSpace(stripANSI(m.warpHUD())); strings.HasSuffix(hud, "·") {
+				t.Fatalf("%s: HUD readout is empty at vel=%.0f: %q", scene, vel, hud)
+			}
 		}
 	}
 }

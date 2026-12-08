@@ -87,28 +87,16 @@ func formatGutterSlot(text string, st lipgloss.Style, gutterW int) string {
 	return strings.Repeat(" ", pad) + st.Render(trimmed) + " "
 }
 
-func formatGutterTurnOpen(num int, ts, now time.Time, maxW int) string {
-	numStr := fmt.Sprintf("#%d", num)
+func formatGutterTurnOpen(_ int, ts, now time.Time, _ int) string {
 	if ts.IsZero() {
-		return numStr
+		return ""
 	}
 	localTS := ts.Local()
 	localNow := now.Local()
-	var timeStr string
 	if localTS.Year() == localNow.Year() && localTS.YearDay() == localNow.YearDay() {
-		timeStr = localTS.Format("15:04")
-	} else {
-		timeStr = localTS.Format("Jan 2")
+		return localTS.Format("15:04")
 	}
-	full := numStr + " · " + timeStr
-	if lipgloss.Width(full) <= maxW {
-		return full
-	}
-	compact := numStr + " " + timeStr
-	if lipgloss.Width(compact) <= maxW {
-		return compact
-	}
-	return timeStr
+	return localTS.Format("Jan 2")
 }
 
 func formatTurnDuration(start, end time.Time) string {
@@ -640,6 +628,8 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 				headerLine: headerLineIdx,
 				promptEnd:  len(lines),
 				prompt:     spanPrompt,
+				openTag:    meta.openTag,
+				closeTag:   meta.closeTag,
 			})
 
 		case "assistant":
@@ -727,8 +717,12 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 
 	// Render faithful step checklist block while turn/background work/approval is active.
 	elapsed := ""
-	if isWorking && !snap.RunningSince.IsZero() {
-		elapsed = formatElapsed(snap.RunningSince, now)
+	if isWorking {
+		if !snap.RunningSince.IsZero() {
+			elapsed = formatElapsed(snap.RunningSince, now)
+		} else if lastUserIdx >= 0 && !items[lastUserIdx].Timestamp.IsZero() {
+			elapsed = formatElapsed(items[lastUserIdx].Timestamp, now)
+		}
 	}
 	if len(snap.Steps) > 0 && shouldShowChecklist(snap.Steps, isChecklistActive) {
 		appendScoped(renderStepChecklist(snap.Steps, snap.LatestThought, isWorking, elapsed, proseWidth, spinnerChar)...)
@@ -757,14 +751,34 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 		}
 	}
 
-	if inTurn && !turnClosed && !isChecklistActive {
-		lines = append(lines, formatGutterSlot(curTurnCloseMeta, styleDim, gutterW)+" "+turnRailStyle.Render("╰─"))
+	if inTurn && !turnClosed {
+		if isChecklistActive {
+			if gutterW > 0 {
+				liveGutter := gutterBlank
+				if elapsed != "" {
+					liveGutter = formatGutterSlot(elapsed, styleRunBadge, gutterW)
+				} else if curTurnCloseMeta != "" {
+					liveGutter = formatGutterSlot(curTurnCloseMeta, styleDim, gutterW)
+				}
+				if liveGutter != gutterBlank {
+					lines = append(lines, liveGutter+" "+turnRailStyle.Render("╰·"))
+					turnClosed = true
+				}
+			}
+		} else {
+			lines = append(lines, formatGutterSlot(curTurnCloseMeta, styleDim, gutterW)+" "+turnRailStyle.Render("╰─"))
+		}
 	}
 	if len(spans) > 0 {
-		spans[len(spans)-1].endLine = len(lines)
+		last := &spans[len(spans)-1]
+		last.endLine = len(lines)
+		if isWorking && elapsed != "" {
+			last.closeTag = elapsed
+			last.closeLive = true
+		}
 	}
 
-	if !turnStreaming {
+	if !isWorking {
 		lines = append(lines, "")
 	}
 	return lines, spans
@@ -808,8 +822,12 @@ func renderStickyPromptLine(sp timelineTurnSpan, paneWidth, maxRightCol int) (li
 
 	var gutterStr, gutterBlank string
 	if gutterW > 0 {
-		gutterStr = formatGutterSlot(fmt.Sprintf("#%d", sp.turnNum), styleUserLabel, gutterW)
 		gutterBlank = strings.Repeat(" ", gutterW)
+		if sp.openTag != "" {
+			gutterStr = formatGutterSlot(sp.openTag, styleDim, gutterW)
+		} else {
+			gutterStr = gutterBlank
+		}
 	}
 	rail := " " + styleUserBar.Render("┃") + " "
 	sepRail := " " + styleDivider.Render("│") + " "
@@ -841,6 +859,84 @@ func renderStickyPromptLine(sp timelineTurnSpan, paneWidth, maxRightCol int) (li
 	hideStartX = hideEndX - 3
 	endX = hideStartX - 1
 	return line, sepLine, startX, endX, hideStartX, hideEndX
+}
+
+// applyStickyGutterAnchors slides each clipped turn's "when asked" timestamp to the top
+// of its visible left-gutter bracket and its elapsed duration to the bottom, so both stay
+// anchored in view while scrolling through long turns.
+func applyStickyGutterAnchors(visibleProse []string, spans []timelineTurnSpan, topIdx, paneWidth int, hasStickyHeader bool) []string {
+	gutterW := timelineLeftGutter(paneWidth)
+	if gutterW <= 0 || len(spans) == 0 || len(visibleProse) < 2 {
+		return visibleProse
+	}
+	botIdx := topIdx + len(visibleProse) - 1
+	gutterBlank := strings.Repeat(" ", gutterW)
+
+	var out []string
+	ensureCopy := func() {
+		if out == nil {
+			out = make([]string, len(visibleProse))
+			copy(out, visibleProse)
+		}
+	}
+	placeInBlank := func(visIdx int, tag string, st lipgloss.Style) bool {
+		if tag == "" || visIdx < 0 || visIdx >= len(visibleProse) {
+			return false
+		}
+		cur := visibleProse[visIdx]
+		if out != nil {
+			cur = out[visIdx]
+		}
+		if !strings.HasPrefix(cur, gutterBlank) {
+			return false
+		}
+		ensureCopy()
+		out[visIdx] = formatGutterSlot(tag, st, gutterW) + cur[gutterW:]
+		return true
+	}
+
+	for _, sp := range spans {
+		if sp.endLine <= topIdx || sp.headerLine > botIdx {
+			continue
+		}
+		closeLine := sp.endLine - 1
+
+		// Top-clipped turn: slide "when asked" timestamp into top-most visible gutter row
+		// (when the sticky question header is showing, row 0 already carries sp.openTag).
+		if sp.headerLine < topIdx && sp.openTag != "" && !hasStickyHeader {
+			visEnd := min(len(visibleProse)-1, closeLine-topIdx)
+			if visEnd >= 1 {
+				for v := 0; v <= min(visEnd-1, 2); v++ {
+					if placeInBlank(v, sp.openTag, styleDim) {
+						break
+					}
+				}
+			}
+		}
+
+		// Bottom-clipped turn: slide elapsed / duration into bottom-most visible gutter row.
+		if closeLine > botIdx && sp.closeTag != "" {
+			visStart := max(0, sp.headerLine-topIdx)
+			visEnd := len(visibleProse) - 1
+			if visEnd > visStart {
+				st := styleDim
+				if sp.closeLive {
+					st = styleRunBadge
+				}
+				minV := max(visStart+1, visEnd-2)
+				for v := visEnd; v >= minV; v-- {
+					if placeInBlank(v, sp.closeTag, st) {
+						break
+					}
+				}
+			}
+		}
+	}
+
+	if out != nil {
+		return out
+	}
+	return visibleProse
 }
 
 // trimAssistantText drops leading and trailing blank lines (e.g. "\n\n" emitted by

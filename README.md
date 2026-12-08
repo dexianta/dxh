@@ -9,6 +9,7 @@ dxh is a terminal interface for [Antigravity](https://antigravity.google), [Clau
 - **One session catalog.** Find existing sessions across projects, see what is running or waiting for you, and preview the latest exchange.
 - **Switch or delegate across harnesses.** Carry context to another agent or start a parallel session, with an optional Git worktree. Agents can coordinate through the CLI or MCP.
 - **Remote control from your phone or iPad.** Install the mobile PWA, scan a QR code right inside the app, and follow sessions, send prompts, or answer approvals from anywhere.
+- **Work survives restarts.** `/reload`, self-updates, and even crashes pause what your agents were doing — running turns, background agents, and shells — and dxh picks it back up by itself.
 
 [Install](#install) · [Catalog](#unified-session-catalog) · [Chat](#chat-and-workflow) · [Phone remote control](#remote-control-from-your-phone) · [CLI and MCP](#cross-harness-delegation-cli--mcp) · [Shortcuts](#shortcuts--commands)
 
@@ -53,22 +54,24 @@ make install
   <img src="docs/images/chat.png" alt="dxh chat with grouped tool output and the floating session panel" width="100%">
 </p>
 
-- **Chat view.** Follow streamed replies and tool progress inside full-turn bracket rails. File reads and edits are grouped, with details available through `/expand`. On wide terminals (`≥ 150` cols), a left margin gutter shows per-turn marginalia (turn index & time, edited filenames, test/build/commit/error badges, harness switches, context %, and duration).
+- **Chat view.** Follow streamed replies and tool progress inside full-turn bracket rails. File reads and edits are grouped, with details available through `/expand`. On wide terminals (`≥ 150` cols), a left margin gutter shows per-turn marginalia (turn index & time, edited filenames, test/build/commit/error badges, harness switches, context %, and duration). While you scroll a long turn, when it was asked stays at the top of the gutter and its elapsed time at the bottom.
 - **Smooth reading & sticky question header.** Scrolling up pins your viewport while new output streams in (showing a clickable `↓ New content` divider) and persists your scroll spot per session. On long replies, the turn's question pins to the top of the viewport — click it to jump back, click `[✕]` to hide it, or toggle with `/sticky`.
 - **Background work.** See when subagents and shell tasks are active. Send a follow-up when the main agent is ready, even if a subagent is still running.
+- **Work survives restarts.** dxh keeps a journal of what each agent it runs is doing. `/reload` and self-updates pause running turns, background agents, and shells, then resume them once dxh is back. If dxh crashes or its terminal closes, the next start picks that work back up. Sessions only waiting on you (no background work) are never woken. A deliberate quit stops background work and marks the session `⏸` until the next `/reload`.
 - **Notes.** Save composer text with `Ctrl+S` or write a thought with `/note <text>`. Open Notes to preview, edit, or insert any note into the composer. Inserting a note keeps the saved copy.
 - **Side questions and parked discussions.** Use `/btw` to ask a side question without adding it to the conversation. Use `/park` for a discussion you want to pick up later.
 - **Local commands and Git.** Run commands in the session folder with `!git status` or `!go test ./...`. Use `/diff` to review changes and `/copy !` to copy shell output.
 - **Context controls.** Use `/clear` to start a blank conversation with the same settings while keeping the previous session in Catalog. Use `/compact` to start a fresh thread with a summary.
 - **Everyday controls.** Search with `/find`, paste a screenshot with `Ctrl+V`, check usage with `/usage`, or change models, permissions, and themes from the command menu.
-- **Updates.** dxh checks GitHub Releases about once an hour and installs and reloads when idle. Use `/update` to check and install manually.
+- **Updates.** dxh checks GitHub Releases about once an hour and installs and reloads when idle. Use `/update` to check and install manually. When sessions are mid-turn, `/reload` asks first: `y` reloads now (their work resumes afterwards), `w` reloads once they finish, `n` cancels.
+- **Ambient pixel art.** `/pixel` draws colour braille art into the empty space around the chat — never over text — and your typing is the throttle: type faster to go faster, press `Enter` to set off an event. Scenes include a warp-speed starfield with hyperspace streaks, a black hole with jets, the Europa Clipper mission tour, a galaxy, aurora, rain, currents, neon, snow, fireflies, radar, Game of Life, and a disco, plus small corner scenes (journey, runner, boat, plane, train, factory). `/pixel <scene>` picks one, `/pixel mono` drops the colour, `/pixel off` hides it.
 
 ## Remote Control from Your Phone
 
 Run `/remote-control` in chat or press `R` in Catalog to show a link and QR code. Install the built-in **PWA** on iPhone, iPad, or Android (`Share → Add to Home Screen` / `Install app`) for fullscreen access with saved multi-host switching:
 
 - **In-app QR camera scanner:** Tap **`📷 Scan QR`** (or run `/scan`) to open your device camera right inside the PWA — uses a bundled offline decoder (`jsQR` + photo fallback) so pairing works reliably on iPadOS/iOS Safari & Chrome as well as Android, automatically connecting in-place.
-- **Full mobile workflow:** Retro pixel UI chrome with clean Markdown replies, scrollable GFM tables, tap-to-copy syntax-colored file links, dismissible sticky question bar, `/` slash command palette + `?` quick help sheet, queued `Send now`, Notes & Parked sheet, scroll-up pinning, and 1-tap **`↻ Reload App`** (`/reload`).
+- **Full mobile workflow:** Retro pixel UI chrome with clean Markdown replies, scrollable GFM tables, tap-to-copy syntax-colored file links, dismissible sticky question bar, `/` slash command palette + `?` quick help sheet, queued `Send now`, Notes & Parked sheet, scroll-up pinning, photo attachments (pick from your library or paste), and 1-tap **`↻ Reload App`** (`/reload`).
 
 <p align="center">
   <img src="docs/images/remote-mobile.png" alt="Mobile views for chat, a permission prompt, and the folder list" width="100%">
@@ -168,9 +171,9 @@ Type `/` at the start of the composer to see available commands.
 - `/diff` / `/compact` / `/copy [code|N|!]` / `/find` / `/notify` — git diffs, context compaction, clipboard copy, chat search, and desktop alerts
 - `/log` — recent toasts and errors (errors show in red for 8s, then stay here). `L` in Catalog.
 - `/sticky [on|off]` — show or hide the pinned question header while scrolling through long answers (clicking `[✕]` hides it too).
+- `/pixel [on|off|color|mono|<scene>]` — ambient braille art in the blank space around the chat, driven by your typing (remembered across restarts)
 - `/tips [on|off]` — show or hide the ✦ tip card in Chat (remembered across restarts). Tips never show while a permission prompt, question, `/btw` or shell card, or the background-task dock is up.
-- `/update [check|vX.Y.Z|force|reload]` / `/reload [force]` — self-update from GitHub Releases and reload `dxh` in-place
-- `/resume-bg` — after a `/reload force`, quit, or harness crash stopped a running turn or background agents/shells, ask the agent to pick them back up (Claude resumes stopped agents by ID via `SendMessage`); affected sessions get a `⏸` timeline note and sit under NEEDS YOU until resumed
+- `/update [check|vX.Y.Z|force|reload]` / `/reload` — self-update from GitHub Releases and reload `dxh` in-place; work in progress (running turns, background agents/shells) is paused and picked back up automatically after the reload, along with any background work a quit stopped (affected sessions get a `⏸` timeline note and sit under NEEDS YOU until then); after a crash, dxh picks running work back up on its next start. While sessions are mid-turn, `/reload` asks first (`y` now / `w` once they finish / `n` cancel)
 
 </details>
 
@@ -191,7 +194,7 @@ set -g status-right '#(dxh status) | %H:%M'
 - `internal/core` — normalized domain models (`Task`, `Run`, `Event`, `InputRequest`, `ParkedItem`)
 - `internal/adapter` — subprocess JSON-RPC / streaming adapters for `agy` (ACP), `codex` (app-server), and `claude` (`stream-json`)
 - `internal/discover` — local session discovery, transcript hydration, live peek, usage & skill scanning
-- `internal/manager` — task supervisor, event bus, turn/queue recovery, handoff, worktrees, and pub-sub
+- `internal/manager` — task supervisor, event bus, turn/queue recovery, in-flight work journal & resume after reload/crash, handoff, worktrees, and pub-sub
 - `internal/remote` — stateless WebSocket relay server, outbound host agent, terminal QR renderer, and embedded mobile Web UI
 - `internal/bridge` — local Unix socket HTTP bridge & MCP stdio server
 - `internal/store` — pure-Go SQLite persistence (`~/.dxh/dxh.db`, WAL mode)

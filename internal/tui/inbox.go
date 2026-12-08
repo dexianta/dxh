@@ -17,7 +17,7 @@ const (
 	attnPinned             // ★ marker only — a pin never makes a session "your turn"
 	attnUnread             // ● finished since you last looked
 	attnQuestion           // ? the agent's last reply asks you something
-	attnStopped            // ⏸ a reload/crash stopped its work; /resume-bg picks it back up
+	attnStopped            // ⏸ a quit/crash stopped its work; /reload picks it back up
 	attnApproval           // ▲ blocked on a permission / input request
 	attnError              // ✗ the turn failed and you haven't looked yet
 )

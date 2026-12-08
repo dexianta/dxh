@@ -265,7 +265,7 @@ func isWeeklyWindow(w core.UsageWindow) bool {
 }
 
 func renderUsageWindowRow(label string, w *core.UsageWindow, fallbackMsg, localBrief string, barW, width int, now time.Time) string {
-	lbl := padRightDisplay(truncateDisplay(label, 10), 8)
+	lbl := padRightDisplay(truncateDisplay(label, 10), 9)
 	row := "    " + styleMuted.Render(lbl) + " "
 
 	if w != nil {

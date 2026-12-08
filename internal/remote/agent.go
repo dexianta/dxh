@@ -2,6 +2,9 @@ package remote
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -829,11 +832,24 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 	case "send_prompt":
 		tid := strings.TrimSpace(msg.TaskID)
 		text := strings.TrimSpace(msg.Text)
-		if tid == "" || text == "" {
-			a.sendActionResult(clientID, msg.ReqID, false, "task_id and text are required", tid, "")
+		if tid == "" || (text == "" && len(msg.Attachments) == 0) {
+			a.sendActionResult(clientID, msg.ReqID, false, "task_id and text or image are required", tid, "")
 			return
 		}
 		a.markTaskSeen(tid)
+		if len(msg.Attachments) > 0 {
+			atts, err := saveUploadedImages(msg.Attachments)
+			if err != nil {
+				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+				return
+			}
+			if err := a.mgr.SendPromptWithAttachments(tid, text, atts); err != nil {
+				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+				return
+			}
+			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "")
+			return
+		}
 		if err := a.mgr.SendPrompt(tid, text); err != nil {
 			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
 			return
@@ -985,8 +1001,14 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), "", "")
 			return
 		}
-		if prompt != "" {
-			_ = a.mgr.SendPrompt(task.ID, prompt)
+		if prompt != "" || len(msg.Attachments) > 0 {
+			if len(msg.Attachments) > 0 {
+				if atts, err := saveUploadedImages(msg.Attachments); err == nil {
+					_ = a.mgr.SendPromptWithAttachments(task.ID, prompt, atts)
+				}
+			} else {
+				_ = a.mgr.SendPrompt(task.ID, prompt)
+			}
 		}
 		a.setClientTaskIfConnected(clientID, task.ID)
 		a.sendActionResult(clientID, msg.ReqID, true, "", task.ID, "Created "+task.Name)
@@ -1959,4 +1981,91 @@ func detectReachableAddr() (string, reachKind) {
 		return lanIP, reachLAN
 	}
 	return "127.0.0.1", reachLoopback
+}
+
+const (
+	maxUploadedImages     = 6
+	maxUploadedImageBytes = 1500 * 1024 // ~1.5 MiB decoded total per message (fits comfortably inside MaxClientFrameBytes)
+)
+
+func remoteUploadDir() (string, error) {
+	home, err := os.UserHomeDir()
+	base := ""
+	if err == nil && home != "" {
+		base = filepath.Join(home, ".dxh", "remote-uploads")
+	} else {
+		base = filepath.Join(os.TempDir(), "dxh-remote-uploads")
+	}
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", err
+	}
+	return base, nil
+}
+
+func saveUploadedImages(uploads []ImageUpload) ([]core.Attachment, error) {
+	if len(uploads) == 0 {
+		return nil, nil
+	}
+	if len(uploads) > maxUploadedImages {
+		return nil, fmt.Errorf("too many images (max %d per message)", maxUploadedImages)
+	}
+	dir, err := remoteUploadDir()
+	if err != nil {
+		return nil, fmt.Errorf("prepare upload dir: %w", err)
+	}
+
+	var totalBytes int
+	atts := make([]core.Attachment, 0, len(uploads))
+	for i, up := range uploads {
+		rawB64 := strings.TrimSpace(up.Data)
+		// Strip optional data URL prefix ("data:image/jpeg;base64,...").
+		if idx := strings.Index(rawB64, ","); strings.HasPrefix(rawB64, "data:") && idx > 0 {
+			rawB64 = rawB64[idx+1:]
+		}
+		data, err := base64.StdEncoding.DecodeString(rawB64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid image #%d encoding", i+1)
+		}
+		if len(data) == 0 {
+			return nil, fmt.Errorf("empty image #%d", i+1)
+		}
+		totalBytes += len(data)
+		if totalBytes > maxUploadedImageBytes {
+			return nil, fmt.Errorf("images exceed 1.5 MB limit")
+		}
+
+		mimeType := http.DetectContentType(data)
+		var ext string
+		switch mimeType {
+		case "image/png":
+			ext = ".png"
+		case "image/jpeg":
+			ext = ".jpg"
+		case "image/webp":
+			ext = ".webp"
+		case "image/gif":
+			ext = ".gif"
+		default:
+			return nil, fmt.Errorf("unsupported image #%d type (%s)", i+1, mimeType)
+		}
+
+		var rnd [6]byte
+		_, _ = rand.Read(rnd[:])
+		fname := fmt.Sprintf("img-%d-%s%s", time.Now().UnixMilli(), hex.EncodeToString(rnd[:]), ext)
+		fullPath := filepath.Join(dir, fname)
+		if err := os.WriteFile(fullPath, data, 0o600); err != nil {
+			return nil, fmt.Errorf("save image #%d: %w", i+1, err)
+		}
+		cleanName := filepath.Base(strings.TrimSpace(up.Name))
+		if cleanName == "" || cleanName == "." || cleanName == string(filepath.Separator) {
+			cleanName = fname
+		}
+		atts = append(atts, core.Attachment{
+			Path:     fullPath,
+			MimeType: mimeType,
+			Name:     cleanName,
+			Size:     int64(len(data)),
+		})
+	}
+	return atts, nil
 }

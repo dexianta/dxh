@@ -751,6 +751,44 @@ html.ipad-standalone .drawer {
   border-color: var(--cmd);
   background: color-mix(in srgb, var(--cmd) 14%, var(--surface-2));
 }
+.attach-strip {
+  display: flex; align-items: center; gap: 8px;
+  overflow-x: auto; padding: 2px 0 4px;
+  scrollbar-width: none;
+}
+.attach-strip::-webkit-scrollbar { display: none; }
+.attach-chip {
+  position: relative; flex-shrink: 0;
+  display: flex; align-items: center; gap: 7px;
+  padding: 4px 26px 4px 4px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.attach-chip img {
+  width: 40px; height: 40px; object-fit: cover;
+  border-radius: 7px; display: block;
+  background: var(--bg);
+}
+.attach-chip-meta {
+  display: flex; flex-direction: column; min-width: 0; max-width: 110px;
+}
+.attach-chip-name {
+  font-size: 11.5px; font-weight: 600; color: var(--bright);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.attach-chip-size {
+  font-size: 10.5px; color: var(--muted);
+}
+.attach-chip-del {
+  position: absolute; top: 3px; right: 3px;
+  width: 19px; height: 19px; border-radius: 99px;
+  border: none; background: color-mix(in srgb, var(--bg) 82%, transparent);
+  color: var(--muted); font-size: 11px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; padding: 0;
+}
+.attach-chip-del:active { color: var(--red); transform: scale(0.92); }
 .help-grid {
   display: flex; flex-direction: column; gap: 6px;
   max-height: 44dvh; overflow-y: auto;
@@ -1210,9 +1248,14 @@ html.ipad-standalone .drawer {
           <span class="cmd-hint-pill" id="cmdHintPill"></span>
           <span id="cmdHintDesc"></span>
         </div>
+        <div class="attach-strip" id="attachStrip" style="display:none"></div>
         <textarea id="promptInput" rows="1" placeholder="Send a message or /command…"></textarea>
+        <input id="imgFileInput" type="file" accept="image/*" multiple style="display:none">
         <div class="composer-bar">
           <div class="composer-left">
+            <button class="tool-pill-btn" id="btnAttachImage" type="button" title="Upload picture" aria-label="Upload picture">
+              <svg class="px-icon" width="15" height="15" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 2h14v12H1V2zm2 2v8h10V4H3zm2 1h2v2H5V5zm5 2h2v4H4V9h2V8h2v1h1V8h1V7z"/></svg>
+            </button>
             <button class="tool-pill-btn" id="btnSlashToggle" type="button" title="Slash commands" aria-label="Slash commands">/</button>
             <button class="save-note-btn" id="btnSaveComposerNote" type="button" title="Save as note" aria-label="Save as note" disabled>✎ Note</button>
             <button class="tool-pill-btn" id="btnHelpSheet" type="button" title="Commands &amp; shortcuts" aria-label="Commands &amp; shortcuts">?</button>
@@ -1604,6 +1647,7 @@ html.ipad-standalone .drawer {
     renderedDrawerMode: '',
     manualUnreadTaskId: '',
     lastSentSeenKey: '',
+    pendingImages: [],
     renderedNotesSig: '',
     userScrolledUp: false,
     hasNewBelow: false,
@@ -3567,11 +3611,14 @@ html.ipad-standalone .drawer {
   function updateComposerState() {
     const trimmed = elInput.value.trim();
     const hasText = trimmed.length > 0;
-    const isLocalCmd = /^\/(help|sessions|controls|host|scan|reload|new|sticky|unread|note|park|refresh)\b/i.test(trimmed);
+    const hasImages = state.pendingImages.length > 0;
+    const isLocalCmd = !hasImages && /^\/(help|sessions|controls|host|scan|reload|new|sticky|unread|note|park|refresh)\b/i.test(trimmed);
     const onlineTask = state.connected && state.hostOnline && !!state.task;
-    elSend.disabled = !((onlineTask && hasText) || isLocalCmd);
+    elSend.disabled = !((onlineTask && (hasText || hasImages)) || isLocalCmd);
     elSaveComposerNote.disabled = !(onlineTask && hasText);
     elSaveComposerNote.classList.toggle('ready', onlineTask && hasText);
+    const btnImg = $('btnAttachImage');
+    if (btnImg) btnImg.classList.toggle('active', hasImages);
     const isRunning = state.task && state.task.state === 'running';
     const curSummary = state.task ? state.sessions.find(s => s.task_id && s.task_id === state.task.id) : null;
     const isYourTurn = !!(state.task && !isRunning && (state.task.state === 'needs_input' || state.task.needs_reply || (curSummary && curSummary.needs_input)));
@@ -4067,18 +4114,139 @@ html.ipad-standalone .drawer {
     elBackdrop.classList.add('open');
   }
 
+  function fmtBytes(n) {
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    return Math.max(1, Math.round(n / 1024)) + ' KB';
+  }
+
+  function renderAttachStrip() {
+    const strip = $('attachStrip');
+    if (!strip) return;
+    if (state.pendingImages.length === 0) {
+      strip.style.display = 'none';
+      strip.innerHTML = '';
+      updateComposerState();
+      return;
+    }
+    strip.style.display = 'flex';
+    strip.innerHTML = state.pendingImages.map((img, i) =>
+      `<div class="attach-chip">` +
+        `<img src="${esc(img.previewUrl)}" alt="${esc(img.name)}">` +
+        `<div class="attach-chip-meta">` +
+          `<span class="attach-chip-name">${esc(img.name)}</span>` +
+          `<span class="attach-chip-size">${esc(fmtBytes(img.bytes))}</span>` +
+        `</div>` +
+        `<button class="attach-chip-del" type="button" data-idx="${i}" aria-label="Remove image">✕</button>` +
+      `</div>`
+    ).join('');
+    strip.querySelectorAll('.attach-chip-del').forEach(btn => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.idx);
+        if (!Number.isNaN(idx) && idx >= 0 && idx < state.pendingImages.length) {
+          state.pendingImages.splice(idx, 1);
+          renderAttachStrip();
+        }
+      };
+    });
+    updateComposerState();
+  }
+
+  function compressImageFile(file, maxBytesPerImg) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          let w = img.naturalWidth || img.width;
+          let h = img.naturalHeight || img.height;
+          if (!w || !h) { URL.revokeObjectURL(url); reject(new Error('empty image')); return; }
+          const maxDim = 1600;
+          if (w > maxDim || h > maxDim) {
+            const scale = maxDim / Math.max(w, h);
+            w = Math.max(1, Math.round(w * scale));
+            h = Math.max(1, Math.round(h * scale));
+          }
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          let mime = 'image/jpeg';
+          let dataUrl = '';
+          let quality = 0.84;
+          for (let attempt = 0; attempt < 5; attempt++) {
+            canvas.width = w;
+            canvas.height = h;
+            ctx.clearRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            dataUrl = canvas.toDataURL(mime, quality);
+            const approxBytes = Math.floor((dataUrl.length - (dataUrl.indexOf(',') + 1)) * 0.75);
+            if (approxBytes <= maxBytesPerImg) break;
+            if (quality > 0.56) {
+              quality -= 0.14;
+            } else {
+              w = Math.max(320, Math.round(w * 0.75));
+              h = Math.max(320, Math.round(h * 0.75));
+            }
+          }
+          URL.revokeObjectURL(url);
+          const comma = dataUrl.indexOf(',');
+          const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+          const bytes = Math.floor(b64.length * 0.75);
+          const baseName = (file.name || 'photo.jpg').replace(/\.[^.]+$/, '') + '.jpg';
+          resolve({ name: baseName, mime_type: mime, data: b64, bytes, previewUrl: dataUrl });
+        } catch (err) {
+          URL.revokeObjectURL(url);
+          reject(err);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('could not decode image'));
+      };
+      img.src = url;
+    });
+  }
+
+  async function addImageFiles(fileList) {
+    const files = Array.from(fileList || []).filter(f => f && (!f.type || f.type.startsWith('image/')));
+    if (files.length === 0) return;
+    const maxCount = 4;
+    const maxTotalBytes = 1350 * 1024;
+    for (const file of files) {
+      if (state.pendingImages.length >= maxCount) {
+        showToast(`Max ${maxCount} pictures per message`);
+        break;
+      }
+      const usedBytes = state.pendingImages.reduce((acc, it) => acc + it.bytes, 0);
+      const remSlots = Math.max(1, maxCount - state.pendingImages.length);
+      const budget = Math.min(450 * 1024, Math.max(120 * 1024, Math.floor((maxTotalBytes - usedBytes) / remSlots)));
+      try {
+        const compressed = await compressImageFile(file, budget);
+        if (usedBytes + compressed.bytes > maxTotalBytes) {
+          showToast('Image too large — remove one or send separately');
+          break;
+        }
+        state.pendingImages.push(compressed);
+        renderAttachStrip();
+      } catch (err) {
+        showToast('Could not read picture');
+      }
+    }
+  }
+
   function clearComposerInput() {
     elInput.value = '';
     elInput.style.height = 'auto';
     state.slashForced = false;
     state.slashOpen = false;
+    state.pendingImages = [];
+    renderAttachStrip();
     updateComposerState();
   }
 
   function sendPrompt() {
     const text = elInput.value.trim();
-    if (!text) return;
-    const slashM = text.match(/^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/);
+    const hasImages = state.pendingImages.length > 0;
+    if (!text && !hasImages) return;
+    const slashM = !hasImages ? text.match(/^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/) : null;
     if (slashM) {
       const cmd = slashM[1].toLowerCase();
       const arg = (slashM[2] || '').trim();
@@ -4217,7 +4385,15 @@ html.ipad-standalone .drawer {
     }
     if (!state.task) return;
     if (state.manualUnreadTaskId === state.task.id) state.manualUnreadTaskId = '';
-    if (!sendWS({ type: 'send_prompt', req_id: nextReqId(), task_id: state.task.id, text })) {
+    const payload = { type: 'send_prompt', req_id: nextReqId(), task_id: state.task.id, text };
+    if (hasImages) {
+      payload.attachments = state.pendingImages.map(img => ({
+        name: img.name,
+        mime_type: img.mime_type,
+        data: img.data,
+      }));
+    }
+    if (!sendWS(payload)) {
       showToast('Not connected');
       return;
     }
@@ -4281,6 +4457,35 @@ html.ipad-standalone .drawer {
 
   // Event wiring
   $('btnDrawer').onclick = openDrawer;
+  const elImgInput = $('imgFileInput');
+  const btnAttachImg = $('btnAttachImage');
+  if (btnAttachImg && elImgInput) {
+    btnAttachImg.onclick = () => {
+      elImgInput.value = '';
+      elImgInput.click();
+    };
+    elImgInput.onchange = () => {
+      if (elImgInput.files && elImgInput.files.length > 0) {
+        addImageFiles(elImgInput.files);
+      }
+      elImgInput.value = '';
+    };
+  }
+  elInput.addEventListener('paste', ev => {
+    const items = ev.clipboardData && ev.clipboardData.items;
+    if (!items) return;
+    const imgFiles = [];
+    for (const item of items) {
+      if (item.kind === 'file' && item.type && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) imgFiles.push(f);
+      }
+    }
+    if (imgFiles.length > 0) {
+      ev.preventDefault();
+      addImageFiles(imgFiles);
+    }
+  });
   $('headerTitle').onclick = openDrawer;
   $('btnCloseDrawer').onclick = closeOverlays;
   $('btnControls').onclick = openControls;

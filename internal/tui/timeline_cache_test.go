@@ -145,24 +145,29 @@ func TestTimelineWideGutterMarginalia(t *testing.T) {
 		t.Fatalf("expected 0 gutter at width 120, got %d", got)
 	}
 	narrow := stripANSI(strings.Join(renderTimelineAt(snap, 120, false, false, "✦", now), "\n"))
-	if strings.Contains(narrow, "#1 ·") {
+	if strings.Contains(narrow, "18s  ╰─") {
 		t.Fatalf("did not expect left gutter marginalia at width 120:\n%s", narrow)
 	}
 
-	// Wide screen (180): 14-col gutter with #N · HH:MM, edited filenames, tests/push/error badges, harness switch, ctx %, duration & live elapsed.
+	// Wide screen (180): 14-col gutter with HH:MM, edited filenames, tests/push/error badges, harness switch, ctx %, duration & live elapsed (no #N turn numbers).
 	wideLines := renderTimelineAt(snap, 180, false, false, "✦", now)
 	widePlain := stripANSI(strings.Join(wideLines, "\n"))
+	for _, unwanted := range []string{"#1 ·", "#2 ·", "#3 ·"} {
+		if strings.Contains(widePlain, unwanted) {
+			t.Fatalf("did not expect turn number %q in wide timeline:\n%s", unwanted, widePlain)
+		}
+	}
 	for _, want := range []string{
-		"#1 · 11:02",
+		"11:02  ╭─ You",
 		"📎 1 img",
 		"✓ tests",
 		"✎ prose.go +1",
 		"18s  ╰─",
-		"#2 · 11:03",
+		"11:03  ╭─ You",
 		"↳ claude",
 		"↑ pushed",
 		"8s  ╰─",
-		"#3 · 11:04",
+		"11:04  ╭─ You",
 		"✗ tests",
 		"48% ctx",
 		"12s  ╰· ✦ agy is working…",
@@ -380,4 +385,148 @@ func BenchmarkTimelineRenderUncachedVsCached(b *testing.B) {
 			_ = m.renderTimelineCached(bgSnap, 130, sp, now)
 		}
 	})
+}
+
+func TestTimelineWideGutterElapsedForOngoingBgWork(t *testing.T) {
+	now := time.Date(2026, 12, 7, 21, 14, 0, 0, time.Local)
+	snap := manager.TaskSnapshot{
+		Task: core.Task{
+			ID:            "t-bg-elapsed",
+			Name:          "work",
+			Cwd:           "/Users/dexian/code/microset",
+			ActiveHarness: core.HarnessClaude,
+			State:         core.StateIdle, // main turn finished, bg/subagents still running
+		},
+		RunningSince: now.Add(-(13*time.Minute + 8*time.Second)),
+		BgTasks:      []core.BgTaskInfo{{ID: "bg1", Command: "Install frontend deps"}},
+		Subagents:    []core.SubagentInfo{{ID: "s1", Role: "Fix triage", Status: "running"}},
+		Timeline: []manager.TimelineItem{
+			{Kind: "user", Text: "Run all the fix agents", Timestamp: now.Add(-13 * time.Minute)},
+			{Kind: "assistant", Harness: core.HarnessClaude, Text: "Still waiting on two fix agents.", Timestamp: now.Add(-43 * time.Second)},
+		},
+	}
+
+	var m Model
+	lines1 := m.renderTimelineCached(snap, 180, "✦", now)
+	if len(lines1) == 0 {
+		t.Fatalf("expected non-empty rendered lines")
+	}
+	last1 := stripANSI(lines1[len(lines1)-1])
+	if !strings.Contains(last1, "13m08s") || !strings.Contains(last1, "╰·") {
+		t.Fatalf("expected live elapsed time at bottom-left gutter for ongoing bg work, got last line %q", last1)
+	}
+
+	// Advances smoothly to 13m09s one second later.
+	lines2 := m.renderTimelineCached(snap, 180, "✦", now.Add(time.Second))
+	last2 := stripANSI(lines2[len(lines2)-1])
+	if !strings.Contains(last2, "13m09s") {
+		t.Fatalf("expected elapsed time to tick to 13m09s, got %q", last2)
+	}
+
+	// Wide footer (>=150) omits duplicate elapsed time; narrow footer (<150) keeps it.
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+	fm := NewModel(mgr)
+	snapLive := snap
+	snapLive.RunningSince = time.Now().Add(-75 * time.Second)
+	wideFoot := stripANSI(fm.renderChatFooter(snapLive, 180, "✦"))
+	if strings.Contains(wideFoot, "1m1") {
+		t.Fatalf("expected wide footer to omit duplicate elapsed time, got %q", wideFoot)
+	}
+	narrowFoot := stripANSI(fm.renderChatFooter(snapLive, 120, "✦"))
+	if !strings.Contains(narrowFoot, "1m1") {
+		t.Fatalf("expected narrow footer to keep elapsed time when no left gutter, got %q", narrowFoot)
+	}
+}
+
+func TestStickyGutterWhenAskedAndElapsedSlideWithViewport(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	now := time.Date(2026, 12, 8, 9, 58, 0, 0, time.Local)
+	var longAnswer strings.Builder
+	for i := 1; i <= 45; i++ {
+		fmt.Fprintf(&longAnswer, "Detailed explanation paragraph %d.\n\n", i)
+	}
+	task := core.Task{
+		ID:            "t-slide",
+		Name:          "long-turn",
+		Cwd:           t.TempDir(),
+		ActiveHarness: core.HarnessClaude,
+		State:         core.StateIdle,
+		CreatedAt:     now.Add(-5 * time.Minute),
+		UpdatedAt:     now,
+	}
+	if err := st.CreateTask(task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	askedAt := now.Add(-(2*time.Minute + 30*time.Second)) // 09:55
+	if _, err := st.AppendEvent(core.Event{
+		TaskID:    task.ID,
+		Harness:   core.HarnessClaude,
+		Type:      core.EventUserMessage,
+		Text:      "Walk me through the whole architecture step by step",
+		Timestamp: askedAt,
+	}); err != nil {
+		t.Fatalf("AppendEvent user: %v", err)
+	}
+	if _, err := st.AppendEvent(core.Event{
+		TaskID:    task.ID,
+		Harness:   core.HarnessClaude,
+		Type:      core.EventTextDelta,
+		Text:      longAnswer.String(),
+		Timestamp: now, // 2m30s elapsed
+	}); err != nil {
+		t.Fatalf("AppendEvent assistant: %v", err)
+	}
+
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	m := NewModel(mgr)
+	m.mode = modeChat
+	m.activeTaskID = task.ID
+	m.width = 160
+	m.height = 24
+	m.now = now
+
+	// 1. At bottom of the long turn: "09:55" slides into the top sticky header gutter, "2m30s" is at the bottom.
+	bottomLines := strings.Split(stripANSI(m.View()), "\n")
+	if !strings.Contains(bottomLines[2], "09:55") {
+		t.Fatalf("expected 'when asked' 09:55 in top-left gutter at bottom scroll, got row 2: %q", bottomLines[2])
+	}
+
+	// 2. Scrolled into the middle (both top & bottom of the turn clipped!):
+	//    "09:55" slides at top-left AND "2m30s" slides at bottom-left!
+	m.scrollFromBottom = 25
+	midLines := strings.Split(stripANSI(m.View()), "\n")
+	if !strings.Contains(midLines[2], "09:55") {
+		t.Fatalf("expected 'when asked' 09:55 pinned at top-left in middle scroll, got row 2: %q", midLines[2])
+	}
+	if !strings.Contains(midLines[m.chatProseEndY], "2m30s") {
+		t.Fatalf("expected elapsed 2m30s pinned at bottom-left in middle scroll, got row %d: %q", m.chatProseEndY, midLines[m.chatProseEndY])
+	}
+
+	// 3. Even with sticky question header hidden (/sticky off), "09:55" still slides at top-left AND "2m30s" at bottom-left!
+	m.hideStickyPrompt = true
+	midNoSticky := strings.Split(stripANSI(m.View()), "\n")
+	if !strings.Contains(midNoSticky[2], "09:55") {
+		t.Fatalf("expected 09:55 to still slide at top-left when sticky prompt is hidden, got row 2: %q", midNoSticky[2])
+	}
+	if !strings.Contains(midNoSticky[m.chatProseEndY], "2m30s") {
+		t.Fatalf("expected 2m30s to still slide at bottom-left when sticky prompt is hidden, got row %d: %q", m.chatProseEndY, midNoSticky[m.chatProseEndY])
+	}
 }

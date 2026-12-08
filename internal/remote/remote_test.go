@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -869,5 +870,43 @@ func TestSessionAttentionRespectsSeenAndAge(t *testing.T) {
 	mgr.MarkSessionSeen("claude:s1", now.Add(time.Minute))
 	if ni, un := a.classifyAttention("claude:s1", core.StateIdle, false, false, false, now.Add(-5*time.Hour)); ni || un {
 		t.Fatalf("expected MarkSessionSeen to clear MarkedUnread, got ni=%v un=%v", ni, un)
+	}
+}
+
+func TestSaveUploadedImagesValidation(t *testing.T) {
+	// Minimal valid 1x1 PNG.
+	const tinyPNGB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+	atts, err := saveUploadedImages([]ImageUpload{
+		{Name: "../../shot.png", MimeType: "image/png", Data: "data:image/png;base64," + tinyPNGB64},
+	})
+	if err != nil {
+		t.Fatalf("expected valid PNG upload to succeed, got: %v", err)
+	}
+	if len(atts) != 1 {
+		t.Fatalf("expected 1 attachment, got %d", len(atts))
+	}
+	defer os.Remove(atts[0].Path)
+	if atts[0].MimeType != "image/png" || atts[0].Name != "shot.png" || atts[0].Size <= 0 {
+		t.Fatalf("unexpected attachment metadata: %+v", atts[0])
+	}
+	if _, err := os.Stat(atts[0].Path); err != nil {
+		t.Fatalf("expected saved file at %q: %v", atts[0].Path, err)
+	}
+
+	// Reject non-image payloads even if client claims image/png.
+	if _, err := saveUploadedImages([]ImageUpload{
+		{Name: "fake.png", MimeType: "image/png", Data: "PGh0bWw+bm90IGFuIGltYWdlPC9odG1sPg=="},
+	}); err == nil {
+		t.Fatalf("expected non-image payload to be rejected")
+	}
+
+	// Reject too many images.
+	many := make([]ImageUpload, maxUploadedImages+1)
+	for i := range many {
+		many[i] = ImageUpload{Name: "a.png", Data: tinyPNGB64}
+	}
+	if _, err := saveUploadedImages(many); err == nil {
+		t.Fatalf("expected >%d images to be rejected", maxUploadedImages)
 	}
 }

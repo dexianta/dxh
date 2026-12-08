@@ -7,10 +7,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -169,6 +171,19 @@ Probe flags:
 }
 
 func runTUI() error {
+	inheritedAltScreen := os.Getenv(tui.EnvReloadAltScreen) == "1"
+	if inheritedAltScreen {
+		_ = os.Unsetenv(tui.EnvReloadAltScreen)
+	}
+	// If startup fails before Bubble Tea takes over an inherited alt-screen,
+	// leave alt-screen cleanly so the user's terminal isn't stuck.
+	altScreenHandedOff := false
+	defer func() {
+		if inheritedAltScreen && !altScreenHandedOff {
+			_, _ = io.WriteString(os.Stdout, seqExitAltScreen+seqShowCursor)
+		}
+	}()
+
 	dbPath, err := store.DefaultDBPath()
 	if err != nil {
 		return err
@@ -192,6 +207,15 @@ func runTUI() error {
 	srv, bridgeNotice := startBridge(mgr, bridge.DefaultSocketPath())
 
 	var model *tui.Model
+	var stopSlowOnce sync.Once
+	stopSlow := func() {
+		stopSlowOnce.Do(func() {
+			if srv != nil {
+				_ = srv.Close()
+			}
+			mgr.Close()
+		})
+	}
 	cleaned := false
 	cleanup := func() {
 		if cleaned {
@@ -202,15 +226,18 @@ func runTUI() error {
 		if model != nil {
 			model.Close()
 		}
-		if srv != nil {
-			_ = srv.Close()
-		}
-		mgr.Close()
+		stopSlow()
 		_ = st.Close()
 		releaseLock()
 	}
 	defer cleanup()
 
+	if sole {
+		// Pick back up whatever the previous run was doing when it died without shutting down
+		// (crash, kill, closed terminal). Only the TUI that owns the database may: a second TUI
+		// or a CLI command would mistake the live one's in-flight journal for a crash.
+		mgr.RecoverInFlightWork()
+	}
 	model = tui.NewModel(mgr)
 	if !sole {
 		bridgeNotice = strings.TrimSpace("Another dxh TUI is already running on " + shortHomeDir(dbPath) + "; sessions are not shared between the two. " + bridgeNotice)
@@ -224,9 +251,26 @@ func runTUI() error {
 		model.WatchExecutable(exePath)
 	}
 
-	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseAllMotion(), tea.WithReportFocus())
+	reloadOut := newReloadOutput(os.Stdout, inheritedAltScreen)
+	model.SetReloadHooks(stopSlow, reloadOut.KeepAltScreenOnExit)
+
+	altScreenHandedOff = true
+	p := tea.NewProgram(model, tea.WithOutput(reloadOut), tea.WithAltScreen(), tea.WithMouseAllMotion(), tea.WithReportFocus())
+	// Bubble Tea turns SIGTERM (kill, logout, shutdown) into an ordinary quit; catch it too so
+	// the work it stops is picked back up on the next start, as after a crash.
+	termSig := make(chan os.Signal, 1)
+	signal.Notify(termSig, syscall.SIGTERM)
+	defer signal.Stop(termSig)
 	finalModel, runErr := p.Run()
+	select {
+	case <-termSig:
+		mgr.MarkUncleanExit()
+	default:
+	}
 	if runErr != nil {
+		// Not a deliberate quit (the TUI panicked or was killed): resume its work next start.
+		mgr.MarkUncleanExit()
+		reloadOut.RestoreMainScreen()
 		return runErr
 	}
 
@@ -234,9 +278,14 @@ func runTUI() error {
 		if req := fm.ReloadRequest(); req != nil {
 			// syscall.Exec replaces the current process and skips deferred calls; flush & close everything first.
 			cleanup()
-			return execReload(req)
+			if err := execReload(req, reloadOut.KeptAltScreen()); err != nil {
+				reloadOut.RestoreMainScreen()
+				return err
+			}
+			return nil
 		}
 	}
+	reloadOut.RestoreMainScreen()
 	return nil
 }
 
@@ -729,9 +778,9 @@ func runUsage(args []string) error {
 					remInt := int(math.Round(rem))
 					filled := min(16, max(0, int(math.Round(rem/100.0*16))))
 					bar := strings.Repeat("█", filled) + strings.Repeat("░", 16-filled)
-					fmt.Printf("  %-8s %s %3d%% left%s%s\n", label, bar, remInt, resetStr, actSuffix)
+					fmt.Printf("  %-9s %s %3d%% left%s%s\n", label, bar, remInt, resetStr, actSuffix)
 				} else {
-					fmt.Printf("  %-8s %s%s%s\n", label, w.Status, resetStr, actSuffix)
+					fmt.Printf("  %-9s %s%s%s\n", label, w.Status, resetStr, actSuffix)
 				}
 				return
 			}
@@ -746,7 +795,7 @@ func runUsage(args []string) error {
 			if line == "" {
 				line = "—"
 			}
-			fmt.Printf("  %-8s %s\n", label, line)
+			fmt.Printf("  %-9s %s\n", label, line)
 		}
 
 		tok5h := u.Local5h.InputTokens + u.Local5h.OutputTokens + u.Local5h.CacheTokens

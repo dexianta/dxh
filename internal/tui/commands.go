@@ -179,7 +179,7 @@ var slashCommands = []slashCommand{
 			{Value: "train", Desc: "Mountain express: steam, coupling rods & telegraph wires"},
 			{Value: "factory", Desc: "Keystroke works: your typing spins the dynamo & stamps crates"},
 			{Value: "warp", Desc: "Starfield behind the whole chat — type faster to fly faster"},
-			{Value: "orbit", Desc: "A planetary system behind the chat that turns as you type"},
+			{Value: "europa", Desc: "A mission-tour trajectory plot — each loop you type joins the rosette"},
 			{Value: "blackhole", Desc: "A black hole whose accretion disk spins up as you type"},
 			{Value: "disco", Desc: "A disco room: mirror ball, beams, LED floor — your typing is the beat"},
 			{Value: "neon", Desc: "Synthwave grid racing towards a striped sunset"},
@@ -245,14 +245,9 @@ var slashCommands = []slashCommand{
 	},
 	{
 		Name:    "reload",
-		Args:    "[force]",
 		Desc:    "Restart the dxh app in-place (to reload history use Ctrl+R)",
-		Details: "Re-execs the dxh binary in-place preserving sessions & remote control.",
-		Options: []slashArgOption{
-			{Value: "force", Desc: "Restart immediately even if a turn is currently running"},
-		},
+		Details: "Re-execs the dxh binary in-place, keeping sessions & remote control. Work in progress is paused and picked back up once dxh is back — along with any background work a quit left stopped.",
 	},
-	{Name: "resume-bg", Desc: "Ask the agent to pick back up work a reload/crash stopped (turn, background agents, shells)", Details: "Sends a targeted resume prompt when a restart interrupted active work."},
 	{Name: "quit", Desc: "Exit dxh cleanly", Details: "Shuts down adapters and exits the TUI cleanly."},
 	{Name: "exit", Desc: "Exit dxh cleanly (alias for /quit)", Details: "Alias for /quit."},
 }

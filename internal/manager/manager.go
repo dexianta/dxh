@@ -45,32 +45,32 @@ type TimelineItem struct {
 
 // TaskSnapshot is an immutable snapshot of a task safe for TUI rendering.
 type TaskSnapshot struct {
-	Task             core.Task
-	NativeID         string
-	PendingInput     *core.InputRequest
-	PendingCount     int // unanswered requests including PendingInput (more may queue behind it)
-	LastActivity     string
-	LatestThought    string
-	LastMessageAt    time.Time
-	LastLocalTurnAt  time.Time
-	RunningSince     time.Time
-	Steps            []core.StepItem
-	Subagents        []core.SubagentInfo
-	RunningSubagents int
-	BgTasks          []core.BgTaskInfo
-	Summary          string
-	NeedsReply       bool
-	LastUser         string
-	LastAssistant    string
+	Task              core.Task
+	NativeID          string
+	PendingInput      *core.InputRequest
+	PendingCount      int // unanswered requests including PendingInput (more may queue behind it)
+	LastActivity      string
+	LatestThought     string
+	LastMessageAt     time.Time
+	LastLocalTurnAt   time.Time
+	RunningSince      time.Time
+	Steps             []core.StepItem
+	Subagents         []core.SubagentInfo
+	RunningSubagents  int
+	BgTasks           []core.BgTaskInfo
+	Summary           string
+	NeedsReply        bool
+	LastUser          string
+	LastAssistant     string
 	QueuedPrompts     []string
 	InterruptingQueue bool
 	QueuePaused       bool
-	Timeline         []TimelineItem
-	Live             bool
-	PendingHandoff   bool
-	ContextTokens    int
-	ContextWindow    int
-	ContextEstimated bool
+	Timeline          []TimelineItem
+	Live              bool
+	PendingHandoff    bool
+	ContextTokens     int
+	ContextWindow     int
+	ContextEstimated  bool
 }
 
 type queuedPrompt struct {
@@ -87,15 +87,15 @@ type claudeBgConflict struct {
 }
 
 type managedTask struct {
-	task            core.Task
-	bridgeToken     string // DXH_TASK_TOKEN handed to this task's harness subprocess
-	runs            []core.Run
-	nativeID        string
-	liveAdapter     adapter.Adapter
-	pendingInput    *core.InputRequest
+	task         core.Task
+	bridgeToken  string // DXH_TASK_TOKEN handed to this task's harness subprocess
+	runs         []core.Run
+	nativeID     string
+	liveAdapter  adapter.Adapter
+	pendingInput *core.InputRequest
 	// pendingQueue holds further unanswered requests behind pendingInput (e.g. parallel tool
 	// permissions, or a background subagent's prompt). Answering one shows the next.
-	pendingQueue []*core.InputRequest
+	pendingQueue    []*core.InputRequest
 	lastActivity    string
 	latestThought   string
 	lastLocalTurnAt time.Time
@@ -112,7 +112,7 @@ type managedTask struct {
 	// lastTurnCancelled marks that the current/last turn ended because the user cancelled
 	// it, so its interrupt "error" (state or TurnDone, in either order) isn't shown as a
 	// failure and the queue stays paused. Cleared when a new turn starts.
-	lastTurnCancelled bool
+	lastTurnCancelled    bool
 	steps                []core.StepItem
 	subagents            []core.SubagentInfo
 	bgTasks              []core.BgTaskInfo
@@ -128,8 +128,8 @@ type managedTask struct {
 	dispatchingQueued    bool // A prompt is pending acceptance by the adapter.
 	dispatchingQueuedAt  time.Time
 	timeline             []TimelineItem
-	pendingHandoff  string              // prepended to next user prompt after switching harness or delegating parked brief
-	pendingPark     *pendingParkRequest // armed by /park to save completed assistant summary as a Markdown brief
+	pendingHandoff       string              // prepended to next user prompt after switching harness or delegating parked brief
+	pendingPark          *pendingParkRequest // armed by /park to save completed assistant summary as a Markdown brief
 
 	// Track whether the latest timeline item is an open streaming text/thinking block.
 	streamTextIdx  int
@@ -164,21 +164,28 @@ type Manager struct {
 	// killed; discovery hides those native sessions unless they show newer activity.
 	killedNative map[string]time.Time
 	// interrupted holds work lost when dxh stopped a session's subprocess (quit, /reload
-	// force, crash) keyed by task ID, until /resume-bg picks it back up.
-	interrupted map[string]InterruptedWork
-	parked         map[string]core.ParkedItem
-	providerUsage  map[core.Harness]core.ProviderUsage
-	providerPerms  map[core.Harness]core.ProviderPermissions
-	theme          string
-	remoteURL      string
-	remoteToken    string
-	parkedDir      string
-	updates        chan Update
-	subMu          sync.RWMutex
-	subs           map[int]chan Update
-	nextSubID      int
-	stopWatch      chan struct{}
-	stopOnce       sync.Once
+	// force, crash) keyed by task ID, until a /reload picks it back up.
+	interrupted        map[string]InterruptedWork
+	resumeAfterRestart bool // the coming shutdown is a /reload: record its interruptions for automatic pickup
+	uncleanExit        bool // the coming shutdown is unplanned (panic/kill): recorded as a crash
+
+	// In-flight journal (inflight.go): only the TUI that claimed it writes and clears it.
+	journalOwner      bool
+	lastInflight      string // last journal content written (persist worker only)
+	interruptedPurged bool   // loadInterruptedWork dropped stale records; the owner persists that
+	parked             map[string]core.ParkedItem
+	providerUsage      map[core.Harness]core.ProviderUsage
+	providerPerms      map[core.Harness]core.ProviderPermissions
+	theme              string
+	remoteURL          string
+	remoteToken        string
+	parkedDir          string
+	updates            chan Update
+	subMu              sync.RWMutex
+	subs               map[int]chan Update
+	nextSubID          int
+	stopWatch          chan struct{}
+	stopOnce           sync.Once
 
 	lastStatusText string
 	hasLastStatus  bool
@@ -234,23 +241,23 @@ func New(st *store.Store, statusPath string) (*Manager, error) {
 	savedRemoteURL, _ := st.GetSetting("remote_server_url")
 	savedRemoteToken, _ := st.GetSetting("remote_host_token")
 	m := &Manager{
-		store:         st,
+		store:          st,
 		statusPath:     statusPath,
 		factory:        adapter.New,
 		stopClaudeBgFn: adapter.StopClaudeBackgroundSession,
 		tasks:          make(map[string]*managedTask),
-		sessionMeta:   meta,
-		parked:        parkedMap,
-		providerUsage: usageMap,
-		providerPerms: permsMap,
-		theme:         strings.TrimSpace(savedTheme),
-		remoteURL:     strings.TrimSpace(savedRemoteURL),
-		remoteToken:   strings.TrimSpace(savedRemoteToken),
-		updates:       make(chan Update, 256),
-		subs:          make(map[int]chan Update),
-		stopWatch:     make(chan struct{}),
-		stopPumps:     make(chan struct{}),
-		persistDone:   make(chan struct{}),
+		sessionMeta:    meta,
+		parked:         parkedMap,
+		providerUsage:  usageMap,
+		providerPerms:  permsMap,
+		theme:          strings.TrimSpace(savedTheme),
+		remoteURL:      strings.TrimSpace(savedRemoteURL),
+		remoteToken:    strings.TrimSpace(savedRemoteToken),
+		updates:        make(chan Update, 256),
+		subs:           make(map[int]chan Update),
+		stopWatch:      make(chan struct{}),
+		stopPumps:      make(chan struct{}),
+		persistDone:    make(chan struct{}),
 	}
 	m.persistCond = sync.NewCond(&m.persistMu)
 	go m.persistLoop()
@@ -317,6 +324,7 @@ func (m *Manager) saveLatestTask(snapshot core.Task) {
 	}
 	m.mu.RUnlock()
 	_ = m.store.UpdateTask(snapshot)
+	m.syncInflight() // a state change (turn started/ended) shows up in the journal too
 }
 
 func (m *Manager) closePersist() {
@@ -1871,6 +1879,7 @@ func (m *Manager) KillTask(taskID string) error {
 	t := mt.task
 	delete(m.tasks, taskID)
 	m.clearInterruptedLocked(taskID)
+	m.queueInflightSync()
 	m.writeStatusFileLocked()
 	m.mu.Unlock()
 
@@ -1914,7 +1923,6 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 	mt.queuePaused = false
 	mt.runningSince = time.Time{}
 	mt.clearPending()
-
 
 	// Reuse existing run for target harness if one exists, otherwise create a new run.
 	var targetRun *core.Run
@@ -2964,7 +2972,7 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 			return
 		}
 		if lt, ok := ad.(adapter.LiveTurnReporter); ok && lt.HasActiveTurn() {
-			// Resume re-attached to a turn that kept running: a /resume-bg prompt built
+			// Resume re-attached to a turn that kept running: a resume prompt built
 			// before we knew must not tell the harness that turn was interrupted.
 			prompt = withoutStoppedTurn(prompt)
 		}
@@ -3062,7 +3070,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		var lostNote *core.Event
 		if mt, ok := m.tasks[taskID]; ok && mt.bgOwner == ad {
 			// The subprocess went away (crash, forced restart, harness switch) while it still
-			// had background agents/shells: tell the user and offer /resume-bg.
+			// had background agents/shells: tell the user and offer /reload to pick it back up.
 			reason := string(harness) + " exited"
 			if mt.task.ActiveHarness != harness {
 				reason = "switching to " + string(mt.task.ActiveHarness)
@@ -3155,11 +3163,12 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			mt.bgOwner = ad
 			if len(ev.Subagents) > 0 || len(ev.BgTasks) > 0 {
 				// The harness has background work running again (it restarted it itself, or
-				// /resume-bg did): any pending "stopped" record is no longer actionable.
+				// a reload did): any pending "stopped" record is no longer actionable.
 				m.clearInterruptedLocked(taskID)
 			}
 			mt.subagents = append([]core.SubagentInfo(nil), ev.Subagents...)
 			mt.bgTasks = append([]core.BgTaskInfo(nil), ev.BgTasks...)
+			m.queueInflightSync()
 			if hasBackgroundWorkLocked(mt) {
 				if mt.runningSince.IsZero() {
 					mt.runningSince = ev.Timestamp
@@ -3716,6 +3725,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		}
 	}
 	m.mu.Unlock()
+	m.queueInflightSync() // the harness process is gone: nothing of it is in flight now
 	// Always close/reap the exited adapter so cmd.Wait() runs and pipes are released
 	// (prevents zombie processes when a harness exits naturally or crashes).
 	go func(old adapter.Adapter) { _ = old.Close() }(ad)
@@ -4357,19 +4367,32 @@ func (m *Manager) Counts() (needsInput, running, total int) {
 // closes its adapters and restarts. Sessions observed through native transcripts
 // are owned by another process and keep running.
 func (m *Manager) ReloadBlockingSessions() int {
+	return len(m.ReloadBlockingSessionNames())
+}
+
+// ReloadBlockingSessionNames returns display labels (e.g. "work (claude)") for every
+// managed session that would be interrupted by a dxh reload.
+func (m *Manager) ReloadBlockingSessionNames() []string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	count := 0
+	var names []string
 	for _, mt := range m.tasks {
-		if mt.launching || mt.pendingInput != nil || len(mt.queuedPrompts) > 0 {
-			count++
+		blocking := mt.launching || mt.pendingInput != nil || len(mt.queuedPrompts) > 0 ||
+			(mt.liveAdapter != nil && (mt.task.State == core.StateRunning || mt.task.State == core.StateNeedsInput || hasBackgroundWorkLocked(mt)))
+		if !blocking {
 			continue
 		}
-		if mt.liveAdapter != nil && (mt.task.State == core.StateRunning || mt.task.State == core.StateNeedsInput || hasBackgroundWorkLocked(mt)) {
-			count++
+		label := strings.TrimSpace(mt.task.Name)
+		if label == "" {
+			label = mt.task.ID
 		}
+		if mt.task.ActiveHarness != "" {
+			label = fmt.Sprintf("%s (%s)", label, mt.task.ActiveHarness)
+		}
+		names = append(names, label)
 	}
-	return count
+	sort.Strings(names)
+	return names
 }
 
 func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
@@ -4409,24 +4432,24 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 	needsReply := mt.task.State == core.StateIdle && runningSubs == 0 && len(mt.bgTasks) == 0 && discover.DetectNeedsReply(lastAssistant)
 
 	snap := TaskSnapshot{
-		Task:             mt.task,
-		NativeID:         mt.nativeID,
-		LastActivity:     mt.lastActivity,
-		LatestThought:    mt.latestThought,
-		LastMessageAt:    lastMsg,
-		LastLocalTurnAt:  mt.lastLocalTurnAt,
-		RunningSubagents: runningSubs,
-		Summary:          summary,
-		NeedsReply:       needsReply,
-		LastUser:         lastUser,
-		LastAssistant:    lastAssistant,
+		Task:              mt.task,
+		NativeID:          mt.nativeID,
+		LastActivity:      mt.lastActivity,
+		LatestThought:     mt.latestThought,
+		LastMessageAt:     lastMsg,
+		LastLocalTurnAt:   mt.lastLocalTurnAt,
+		RunningSubagents:  runningSubs,
+		Summary:           summary,
+		NeedsReply:        needsReply,
+		LastUser:          lastUser,
+		LastAssistant:     lastAssistant,
 		InterruptingQueue: mt.interruptingForQueue,
 		QueuePaused:       mt.queuePaused,
 		Live:              mt.liveAdapter != nil,
-		PendingHandoff:   mt.pendingHandoff != "",
-		ContextTokens:    mt.contextTokens,
-		ContextWindow:    mt.contextWindow,
-		ContextEstimated: mt.contextEstimated,
+		PendingHandoff:    mt.pendingHandoff != "",
+		ContextTokens:     mt.contextTokens,
+		ContextWindow:     mt.contextWindow,
+		ContextEstimated:  mt.contextEstimated,
 	}
 	if isWorking {
 		rs := mt.runningSince
@@ -4599,11 +4622,23 @@ func (m *Manager) Close() {
 	now := time.Now()
 	for taskID, mt := range m.tasks {
 		if mt.liveAdapter != nil || mt.launching {
-			// Remember what this shutdown kills (running turn — including a prompt whose
-			// subprocess is still starting — and background agents/shells) so the session
-			// shows a note after restart and /resume-bg can pick it up.
-			turn := mt.task.State == core.StateRunning || mt.task.State == core.StateNeedsInput
-			if w, ok := captureInterruptedLocked(mt, mt.task.ActiveHarness, "dxh restart", turn, now); ok {
+			// Record sessions with ongoing background agents/shells; Turn adds context when a
+			// turn was also actively running (never StateNeedsInput). A /reload also records a
+			// running turn on its own, so it's picked back up — a session merely waiting on
+			// the user never is.
+			turn := runningOwnTurn(mt)
+			reason := reasonRestart
+			if m.uncleanExit {
+				reason = reasonCrash
+			} else if m.resumeAfterRestart {
+				reason = reasonReload
+			}
+			w, ok := captureInterruptedLocked(mt, mt.task.ActiveHarness, reason, turn, now)
+			if !ok && turn && m.resumeAfterRestart {
+				w, ok = InterruptedWork{At: now, Harness: mt.task.ActiveHarness, Reason: reason, Turn: true}, true
+			}
+			if ok {
+				w.AutoResume = m.resumeAfterRestart
 				notes = append(notes, m.recordInterruptedLocked(taskID, mt, w))
 			}
 			mt.bgOwner = nil // recorded here; the pump's cleanup must not record it again
@@ -4612,6 +4647,12 @@ func (m *Manager) Close() {
 			adapters = append(adapters, mt.liveAdapter)
 			mt.liveAdapter = nil
 		}
+	}
+	if m.journalOwner {
+		// A clean shutdown: what it stopped is recorded above (queued first), so nothing is in
+		// flight. Cleared now rather than after the adapters close, so a kill during that wait
+		// can't make a quit look like a crash; shuttingDown stops later journal writes.
+		m.enqueuePersist(func() { _ = m.store.SetSetting(inflightWorkSettingKey, "{}") })
 	}
 	for _, ev := range notes {
 		evCopy := ev
@@ -4812,12 +4853,12 @@ func (m *Manager) reconcileQueuesOnce() {
 
 func (m *Manager) pollExternalOnce() {
 	type target struct {
-		taskID     string
-		harness    core.Harness
-		nativeID   string
-		cwd        string
-		path       string
-		lastMod    time.Time
+		taskID        string
+		harness       core.Harness
+		nativeID      string
+		cwd           string
+		path          string
+		lastMod       time.Time
 		lastSize      int64
 		wasActive     bool
 		hadMessage    bool

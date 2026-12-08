@@ -224,7 +224,7 @@ func (m *Model) tipCardAllowed(snap manager.TaskSnapshot) bool {
 	if m.tipsOff || m.mode != modeChat || m.sidebarFocused {
 		return false
 	}
-	if snap.PendingInput != nil {
+	if snap.PendingInput != nil || m.reloadConfirmPending {
 		return false
 	}
 	if st := m.activeBtw(); st != nil && st.Visible {

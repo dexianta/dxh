@@ -58,9 +58,8 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/native` | — | Pop out to the native harness CLI (`Ctrl+O`); auto-syncs history on return. |
 | `/cancel` | — | Cancel the currently running turn (`Ctrl+C`). |
 | `/kill` | — | Kill & archive the current session. |
-| `/update` | `[check\|vX.Y.Z\|force\|reload]` | Install a verified GitHub Release and reload `dxh`. Reload waits if it would interrupt work managed by `dxh`. |
-| `/reload` | `[force]` | Restart `dxh` in-place via `exec` and reopen the active session. |
-| `/resume-bg` | | Ask the agent to pick back up a turn or background agents/shells that a reload, quit, or crash stopped. |
+| `/update` | `[check\|vX.Y.Z\|force\|reload]` | Install a verified GitHub Release and reload `dxh` right away; work in progress is paused and picked back up after the reload. |
+| `/reload` | | Restart `dxh` in-place via `exec` and reopen the active session. Work in progress (a running turn, background agents/shells) is paused and picked back up afterwards, along with any background work a quit stopped. After a crash dxh picks running work back up on its next start by itself. |
 | `/quit` | — | Exit `dxh` cleanly (or press `Ctrl+Q` / `Ctrl+C` twice within 2s). |
 
 ## 3. Essential TUI Shortcuts

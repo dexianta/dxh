@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -104,7 +106,13 @@ func MergeUsageWindows(existing, incoming []core.UsageWindow, now time.Time) []c
 		out = append(out, byLabel[lbl])
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		// Put shorter windows (5h) before longer windows (Weekly), keeping named extras after.
+		// Put primary windows (e.g. "5h", "Weekly") before named/prefixed extra pools
+		// (e.g. "3P 5h", "3P Weekly"), sorting shorter windows first within each tier.
+		ei := strings.Contains(out[i].Label, " ")
+		ej := strings.Contains(out[j].Label, " ")
+		if ei != ej {
+			return !ei
+		}
 		wi, wj := out[i].WindowMins, out[j].WindowMins
 		if wi == 0 {
 			wi = 999999
@@ -265,9 +273,11 @@ func fetchCodexUsage(ctx context.Context, cached core.ProviderUsage) core.Provid
 	}
 
 	// 1. Live official RPC: codex app-server account/rateLimits/read.
+	// Use standalone stdio:// directly instead of `app-server proxy` so an idle/unreachable
+	// desktop daemon socket never burns 2.5s of our budget before falling back.
 	bin := resolveBin("codex")
 	rpcCtx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
-	raw, err := codexOneShot(rpcCtx, bin, false, []any{
+	raw, err := rpcOneShot(rpcCtx, bin, []string{"app-server", "--listen", "stdio://"}, []any{
 		map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
@@ -578,20 +588,204 @@ func parseClaudeUsageLine(line []byte, f *usageFile, _, now time.Time) {
 
 // --- Agy usage ---
 
-func fetchAgyUsage(_ context.Context, cached core.ProviderUsage) core.ProviderUsage {
+type agyUsageBucketWire struct {
+	ID                string  `json:"id"`
+	Name              string  `json:"name"`
+	Window            string  `json:"window"`
+	RemainingFraction float64 `json:"remaining_fraction"`
+	ResetTime         string  `json:"reset_time"`
+}
+
+type agyUsageGroupWire struct {
+	Name    string               `json:"name"`
+	Buckets []agyUsageBucketWire `json:"buckets"`
+}
+
+func agyWindowMinutes(win string) int {
+	low := strings.ToLower(strings.TrimSpace(win))
+	switch low {
+	case "weekly", "7d":
+		return 10080
+	case "daily", "24h":
+		return 1440
+	}
+	if strings.HasSuffix(low, "h") {
+		if h, err := strconv.Atoi(strings.TrimSuffix(low, "h")); err == nil && h > 0 {
+			return h * 60
+		}
+	}
+	if strings.HasSuffix(low, "m") {
+		if m, err := strconv.Atoi(strings.TrimSuffix(low, "m")); err == nil && m > 0 {
+			return m
+		}
+	}
+	return 0
+}
+
+func agyGroupPrefix(name string, buckets []agyUsageBucketWire) string {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if strings.Contains(low, "claude") || strings.Contains(low, "gpt") {
+		return "3P"
+	}
+	for _, b := range buckets {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(b.ID)), "3p-") {
+			return "3P"
+		}
+	}
+	fields := strings.Fields(strings.TrimSpace(name))
+	if len(fields) == 0 {
+		return "Other"
+	}
+	p := fields[0]
+	if len(p) > 6 {
+		p = p[:6]
+	}
+	return p
+}
+
+// ParseAgyUsageJSON parses the JSON output of `agy usage --json` into a ProviderUsage snapshot.
+func ParseAgyUsageJSON(raw []byte) (core.ProviderUsage, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if idx := bytes.IndexByte(trimmed, '{'); idx > 0 {
+		trimmed = trimmed[idx:]
+	}
+	if len(trimmed) == 0 {
+		return core.ProviderUsage{}, false
+	}
+	var env struct {
+		Status  string `json:"status"`
+		Command *struct {
+			Name string `json:"name"`
+			Data *struct {
+				Groups []agyUsageGroupWire `json:"groups"`
+			} `json:"data"`
+		} `json:"command"`
+		Groups []agyUsageGroupWire `json:"groups"`
+	}
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return core.ProviderUsage{}, false
+	}
+	var groups []agyUsageGroupWire
+	if env.Command != nil && env.Command.Data != nil && len(env.Command.Data.Groups) > 0 {
+		groups = env.Command.Data.Groups
+	} else if len(env.Groups) > 0 {
+		groups = env.Groups
+	}
+	if len(groups) == 0 {
+		return core.ProviderUsage{}, false
+	}
+
+	// Pick the primary model group (Gemini Models when present, otherwise the first group).
+	primaryIdx := 0
+	for i, g := range groups {
+		if strings.Contains(strings.ToLower(g.Name), "gemini") {
+			primaryIdx = i
+			break
+		}
+	}
+
+	now := time.Now()
+	u := core.ProviderUsage{
+		Harness:   core.HarnessAgy,
+		UpdatedAt: now,
+		Source:    "agy usage",
+	}
+	for i, g := range groups {
+		prefix := ""
+		if i != primaryIdx {
+			prefix = agyGroupPrefix(g.Name, g.Buckets)
+		}
+		for _, b := range g.Buckets {
+			mins := agyWindowMinutes(b.Window)
+			if mins == 0 {
+				lowName := strings.ToLower(b.Name)
+				switch {
+				case strings.Contains(lowName, "weekly"):
+					mins = 10080
+				case strings.Contains(lowName, "five hour") || strings.Contains(lowName, "5-hour") || strings.Contains(lowName, "5h"):
+					mins = 300
+				case strings.Contains(lowName, "daily") || strings.Contains(lowName, "24h"):
+					mins = 1440
+				}
+			}
+			lbl := FormatWindowDurationLabel(mins)
+			if prefix != "" {
+				lbl = prefix + " " + lbl
+			}
+			rem := b.RemainingFraction
+			if rem < 0 {
+				rem = 0
+			}
+			if rem > 1 {
+				rem = 1
+			}
+			usedPct := (1.0 - rem) * 100.0
+			status := "allowed"
+			if rem <= 0 {
+				status = "rejected"
+			}
+			var resetsAt time.Time
+			if rt := strings.TrimSpace(b.ResetTime); rt != "" {
+				if parsed, err := time.Parse(time.RFC3339Nano, rt); err == nil && parsed.Unix() > 0 {
+					resetsAt = parsed
+				}
+			}
+			u.Windows = append(u.Windows, core.UsageWindow{
+				Label:       lbl,
+				WindowMins:  mins,
+				UsedPercent: usedPct,
+				HasPercent:  true,
+				Status:      status,
+				ResetsAt:    resetsAt,
+			})
+		}
+	}
+	if len(u.Windows) == 0 {
+		return core.ProviderUsage{}, false
+	}
+	u.Windows = MergeUsageWindows(nil, u.Windows, now)
+	return u, true
+}
+
+func fetchAgyUsage(ctx context.Context, cached core.ProviderUsage) core.ProviderUsage {
 	now := time.Now()
 	u := core.ProviderUsage{
 		Harness:   core.HarnessAgy,
 		Plan:      cached.Plan,
-		Windows:   MergeUsageWindows(cached.Windows, nil, now),
 		UpdatedAt: now,
 		Source:    "local logs",
 	}
+
+	// 1. Live official CLI: `agy usage --json`.
+	bin := resolveBin("agy")
+	cliCtx, cancel := context.WithTimeout(ctx, 5500*time.Millisecond)
+	cmd := exec.CommandContext(cliCtx, bin, "usage", "--json")
+	cmd.Stderr = io.Discard
+	out, err := cmd.Output()
+	cancel()
+	if err == nil {
+		if parsed, ok := ParseAgyUsageJSON(out); ok {
+			u = parsed
+			if u.Plan == "" {
+				u.Plan = cached.Plan
+			}
+		}
+	}
+
+	// 2. Incremental local scan of ~/.gemini/antigravity-cli/brain for 5h/7d token & session totals.
 	b5h, b7d := scanAgyLocalUsage(now)
 	u.Local5h = b5h
 	u.Local7d = b7d
+	if len(u.Windows) == 0 && len(cached.Windows) > 0 {
+		u.Windows = MergeUsageWindows(cached.Windows, nil, now)
+		u.Source = "cached"
+	}
 	if len(u.Windows) == 0 {
-		u.Note = "Exact 5h/weekly % in native agy (Ctrl+O → /usage)"
+		if err != nil && !isMissingBinaryErr(err) {
+			u.Note = "Agy limits unavailable (" + truncateSimple(err.Error(), 40) + ")"
+		} else {
+			u.Note = "Exact 5h/weekly % in native agy (Ctrl+O → /usage)"
+		}
 	}
 	return u
 }

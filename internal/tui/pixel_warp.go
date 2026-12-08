@@ -258,10 +258,10 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an spaceAnc
 		drawLifeField(c, life)
 	case pixelSceneGalaxy:
 		drawGalaxyField(c, an, st)
-	case pixelSceneOrbit:
-		drawOrbitField(c, an, m.pixelPos, m.pixelVel, m.pixelEventTicks)
+	case pixelSceneEuropa:
+		drawEuropaField(c, an, st)
 	case pixelSceneHole:
-		drawBlackHoleField(c, an, m.pixelPos, m.pixelVel, m.pixelEventTicks)
+		drawBlackHoleField(c, an, st)
 	case pixelSceneDisco:
 		drawDiscoField(c, an, m.pixelPos, m.pixelVel, m.pixelEventTicks)
 	default:
@@ -429,6 +429,13 @@ func (m *Model) ambientReadout() string {
 		return fmt.Sprintf("gen %d · %d alive", m.life.gen, m.life.alive())
 	case pixelSceneGalaxy:
 		return fmt.Sprintf("%.0f Myr", (st.pos*0.012+st.drift*0.02)/(2*math.Pi)*250)
+	case pixelSceneEuropa:
+		return europaReadout(st.pos, st.drift, st.vel)
+	case pixelSceneHole:
+		if !moving {
+			return "holding"
+		}
+		return fmt.Sprintf("spin %.0f%%", 100*math.Min(1, m.pixelVel/pixelMaxVel))
 	}
 	return ""
 }
@@ -437,7 +444,8 @@ func (m *Model) ambientReadout() string {
 func sceneDrifts(s pixelSceneKind) bool {
 	switch s {
 	case pixelSceneWarp, pixelSceneNeon, pixelSceneRain, pixelSceneCurrents, pixelSceneAurora,
-		pixelSceneFireflies, pixelSceneSnow, pixelSceneRadar, pixelSceneLife, pixelSceneGalaxy:
+		pixelSceneFireflies, pixelSceneSnow, pixelSceneRadar, pixelSceneLife, pixelSceneGalaxy,
+		pixelSceneEuropa, pixelSceneHole:
 		return true
 	}
 	return false
@@ -518,7 +526,7 @@ func rectsHit(rs []warpRect, x, y int) bool {
 	return false
 }
 
-// spaceAnchorFor places orbit / black-hole scenes in the biggest open area: the column to
+// spaceAnchorFor places europa / black-hole scenes in the biggest open area: the column to
 // the right of the prose (whose width is capped, so the anchor stays steady as text scrolls),
 // below the Sessions box and tip card. Narrow screens fall back to the chat's centre.
 func (m *Model) spaceAnchorFor(top, bottom int) spaceAnchor {
@@ -558,9 +566,6 @@ func (m *Model) warpHUD() string {
 	switch {
 	case m.pixelHovered:
 		return title.Render(name) + dim.Render(" · click ↻ "+string(nextPixelScene(m.pixelScene)))
-	case m.pixelScene == pixelSceneOrbit:
-		year, day := orbitDay(m.pixelPos)
-		return title.Render(name) + dim.Render(fmt.Sprintf(" · year %d, day %d", year, day)+wpm)
 	case m.pixelScene != pixelSceneWarp && sceneDrifts(m.pixelScene):
 		return title.Render(name) + dim.Render(" · "+m.ambientReadout()+wpm)
 	case m.pixelScene == pixelSceneDisco:

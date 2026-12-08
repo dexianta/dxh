@@ -39,6 +39,7 @@ type timelineCacheKey struct {
 	ctxPct        int
 	spinnerChar   string
 	minuteBucket  int64
+	elapsedBucket int64
 	findActive    bool
 	findQuery     string
 	findMatchIdx  int
@@ -61,6 +62,9 @@ type timelineTurnSpan struct {
 	promptEnd  int
 	endLine    int
 	prompt     string
+	openTag    string
+	closeTag   string
+	closeLive  bool
 }
 
 type timelineRenderCache struct {
@@ -195,24 +199,31 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 		ctxPct = (snap.ContextTokens * 100) / snap.ContextWindow
 	}
 
+	isWorking := snap.Task.State == core.StateRunning || len(snap.BgTasks) > 0 || countRunningSubagents(snap.Subagents) > 0
+	var elapsedBucket int64
+	if timelineLeftGutter(paneWidth) > 0 && isWorking {
+		elapsedBucket = now.Unix()
+	}
+
 	key := timelineCacheKey{
-		taskID:       snap.Task.ID,
-		paneWidth:    paneWidth,
-		showThinking: m.showThinking,
-		expandTools:  m.expandTools,
-		themeID:      ActiveThemeID(),
-		state:        snap.Task.State,
-		timelineHash: hashTimelineItems(snap.Timeline),
-		timelineLen:  len(snap.Timeline),
-		stepsHash:    hashStepItems(snap.Steps),
-		bgCount:      len(snap.BgTasks),
-		runningSubs:  countRunningSubagents(snap.Subagents),
-		ctxPct:       ctxPct,
-		spinnerChar:  effSpin,
-		minuteBucket: now.Unix() / 60,
-		findActive:   findActive,
-		findQuery:    findQuery,
-		findMatchIdx: findIdx,
+		taskID:        snap.Task.ID,
+		paneWidth:     paneWidth,
+		showThinking:  m.showThinking,
+		expandTools:   m.expandTools,
+		themeID:       ActiveThemeID(),
+		state:         snap.Task.State,
+		timelineHash:  hashTimelineItems(snap.Timeline),
+		timelineLen:   len(snap.Timeline),
+		stepsHash:     hashStepItems(snap.Steps),
+		bgCount:       len(snap.BgTasks),
+		runningSubs:   countRunningSubagents(snap.Subagents),
+		ctxPct:        ctxPct,
+		spinnerChar:   effSpin,
+		minuteBucket:  now.Unix() / 60,
+		elapsedBucket: elapsedBucket,
+		findActive:    findActive,
+		findQuery:     findQuery,
+		findMatchIdx:  findIdx,
 	}
 
 	if m.tlCache.valid && m.tlCache.key == key {

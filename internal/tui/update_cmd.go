@@ -18,6 +18,9 @@ const (
 	EnvReloadTaskID = "DXH_RELOAD_TASK_ID"
 	// EnvReloadNote carries a post-reload toast banner across an in-place syscall.Exec reload.
 	EnvReloadNote = "DXH_RELOAD_NOTE"
+	// EnvReloadAltScreen tells the re-exec'd dxh that the terminal stayed in alt-screen across
+	// syscall.Exec so it repaints in-place without flashing the underlying shell.
+	EnvReloadAltScreen = "DXH_RELOAD_ALT_SCREEN"
 
 	autoUpdateInterval = time.Hour
 )
@@ -68,6 +71,39 @@ func (m *Model) ReloadRequest() *ReloadRequest {
 	return m.reloadReq
 }
 
+// SetReloadHooks wires lifecycle callbacks used during in-place /reload and /update:
+// cleanup runs inside the live alt-screen TUI (stopping adapters/bridge/pumps before tea.Quit)
+// and beforeQuit runs right before tea.Quit so the launcher can keep alt-screen intact across exec.
+func (m *Model) SetReloadHooks(cleanup func(), beforeQuit func()) {
+	m.reloadCleanup = cleanup
+	m.onBeforeReloadQuit = beforeQuit
+}
+
+type reloadCleanupDoneMsg struct{}
+
+func (m *Model) startReload(req *ReloadRequest) (tea.Model, tea.Cmd) {
+	if m.reloading {
+		return m, nil
+	}
+	m.reloadConfirmPending = false
+	m.reloadWhenIdle = false
+	m.prepareReload()
+	m.reloadReq = req
+	if m.reloadCleanup != nil {
+		m.reloading = true
+		m.setToastFor("↻ Reloading dxh…", 10*time.Second)
+		fn := m.reloadCleanup
+		return m, func() tea.Msg {
+			fn()
+			return reloadCleanupDoneMsg{}
+		}
+	}
+	if m.onBeforeReloadQuit != nil {
+		m.onBeforeReloadQuit()
+	}
+	return m, tea.Quit
+}
+
 
 // applyReloadEnv restores the active session and post-reload banner left by a preceding
 // /update or /reload syscall.Exec, and immediately unsets the env vars so spawned harnesses
@@ -88,18 +124,88 @@ func (m *Model) applyReloadEnv() {
 			m.scrollFromBottom = 0
 		}
 	}
-	stopped := 0
+	stopped, resuming := 0, 0
 	if m.mgr != nil {
 		stopped = m.mgr.InterruptedSessions()
+		if m.mgr.OwnsJournal() { // a second TUI or a CLI sharing the database never wakes sessions
+			resuming = m.mgr.PendingAutoResume()
+		}
+	}
+	// Work a /reload paused is picked back up automatically on the first tick.
+	m.autoResumePending = resuming > 0
+	var parts []string
+	if note != "" {
+		parts = append(parts, note)
+	}
+	if resuming > 0 {
+		parts = append(parts, "picking work back up in "+pluralize(resuming, "session", "sessions"))
 	}
 	if stopped > 0 {
-		hint := fmt.Sprintf("⏸ Restart stopped work in %s · open it and run /resume-bg", pluralize(stopped, "session", "sessions"))
-		if note != "" {
-			hint = note + " · " + hint
-		}
-		m.setToastFor(hint, 8*time.Second)
-	} else if note != "" {
-		m.setToastFor(note, 5*time.Second)
+		parts = append(parts, fmt.Sprintf("⏸ Restart stopped work in %s · /reload to pick it back up", pluralize(stopped, "session", "sessions")))
+	}
+	switch {
+	case stopped > 0:
+		m.setToastFor(strings.Join(parts, " · "), 8*time.Second)
+	case len(parts) > 0:
+		m.setToastFor(strings.Join(parts, " · "), 5*time.Second)
+	}
+}
+
+// reloadResumeDoneMsg reports the automatic pickup of work a /reload (or crash) paused.
+type reloadResumeDoneMsg struct {
+	resumed int
+	waiting int // transcript still being written: retried shortly
+	err     error
+}
+
+// reloadResumeRetryMsg retries sessions whose pickup had to wait.
+type reloadResumeRetryMsg struct{}
+
+const (
+	// reloadResumeRetryEvery outlasts the "written moments ago" window (10s for Claude) that
+	// makes a just-stopped harness's transcript look active in another process.
+	reloadResumeRetryEvery = 5 * time.Second
+	reloadResumeMaxRetries = 24 // ~2 minutes; after that the next start retries
+)
+
+// resumeAfterReloadCmd resumes, in the background, every session a /reload paused.
+func (m *Model) resumeAfterReloadCmd() tea.Cmd {
+	mgr := m.mgr
+	return func() tea.Msg {
+		n, waiting, err := mgr.ResumeAfterReload()
+		return reloadResumeDoneMsg{resumed: n, waiting: waiting, err: err}
+	}
+}
+
+func (m *Model) handleReloadResumeDone(msg reloadResumeDoneMsg) (tea.Model, tea.Cmd) {
+	var retry tea.Cmd
+	if msg.waiting > 0 && m.reloadResumeRetries < reloadResumeMaxRetries {
+		m.reloadResumeRetries++
+		retry = tea.Tick(reloadResumeRetryEvery, func(time.Time) tea.Msg { return reloadResumeRetryMsg{} })
+	} else if msg.waiting > 0 && msg.err == nil {
+		msg.err = fmt.Errorf("%s still look active in another process", pluralize(msg.waiting, "session", "sessions"))
+	}
+	m.applyReloadResumeToast(msg)
+	return m, retry
+}
+
+func (m *Model) applyReloadResumeToast(msg reloadResumeDoneMsg) {
+	switch {
+	case msg.err != nil && msg.resumed == 0:
+		m.setErrorToast("Couldn't pick paused work back up: " + msg.err.Error() + " · /reload to retry")
+	case msg.err != nil:
+		m.setToastFor(fmt.Sprintf("↻ Picked back up work in %s · some couldn't resume — /reload to retry", pluralize(msg.resumed, "session", "sessions")), 7*time.Second)
+	case msg.resumed > 0:
+		m.setToastFor(fmt.Sprintf("↻ Picked back up work in %s", pluralize(msg.resumed, "session", "sessions")), 5*time.Second)
+	}
+}
+
+// prepareReload tells the manager the coming shutdown is a reload, so any work it
+// interrupts — and anything an earlier quit or crash left stopped — is resumed automatically
+// once dxh is back.
+func (m *Model) prepareReload() {
+	if m.mgr != nil {
+		m.mgr.SetResumeAfterRestart(true)
 	}
 }
 
@@ -162,12 +268,23 @@ func (m *Model) runUpdateCmd(opts UpdateOptions) tea.Cmd {
 }
 
 func (m *Model) maybeAutoUpdate(now time.Time) tea.Cmd {
+	if m.autoResumePending && m.mgr != nil && m.reloadReq == nil {
+		m.autoResumePending = false
+		return m.resumeAfterReloadCmd()
+	}
+	if m.reloadWhenIdle && m.reloadReq == nil {
+		if len(m.ongoingReloadItems()) == 0 {
+			_, cmd := m.performReload()
+			return cmd
+		}
+		return nil
+	}
 	if m.updateRunner == nil || m.updating || m.selfExeChecking || m.reloadReq != nil {
 		return nil
 	}
 	if m.autoReloadPending {
 		if m.autoUpdateIdle() {
-			_, cmd := m.executeReloadCommand("")
+			_, cmd := m.performReload()
 			return cmd
 		}
 		return nil
@@ -212,25 +329,29 @@ func (m *Model) autoUpdateIdle() bool {
 	return m.mgr == nil || m.mgr.ReloadBlockingSessions() == 0
 }
 
-func (m *Model) executeReloadCommand(args string) (tea.Model, tea.Cmd) {
-	force := false
-	for _, f := range strings.Fields(args) {
-		switch strings.ToLower(strings.TrimSpace(f)) {
-		case "force", "--force", "-f":
-			force = true
-		default:
-			m.setToastFor("Usage: /reload [force]", 4*time.Second)
-			return m, nil
+// ongoingReloadItems lists all managed sessions / inline shells / /btw queries that
+// would be paused or interrupted by an immediate /reload.
+func (m *Model) ongoingReloadItems() []string {
+	var out []string
+	if m.mgr != nil {
+		out = append(out, m.mgr.ReloadBlockingSessionNames()...)
+	}
+	for _, run := range m.shellByTask {
+		if run.Running {
+			out = append(out, "inline shell")
+			break
 		}
 	}
-
-	if m.mgr != nil && !force {
-		if blocked := m.mgr.ReloadBlockingSessions(); blocked > 0 {
-			m.setToastFor(fmt.Sprintf("Reload would interrupt %d dxh-managed session(s) · /reload force to proceed", blocked), 6*time.Second)
-			return m, nil
+	for _, q := range m.btwByTask {
+		if q.Loading {
+			out = append(out, "/btw query")
+			break
 		}
 	}
+	return out
+}
 
+func (m *Model) performReload() (tea.Model, tea.Cmd) {
 	taskID := ""
 	if m.mode == modeChat {
 		taskID = m.activeTaskID
@@ -240,12 +361,83 @@ func (m *Model) executeReloadCommand(args string) (tea.Model, tea.Cmd) {
 		note = fmt.Sprintf("✓ Updated to dxh v%s", strings.TrimPrefix(m.pendingReloadVer, "v"))
 	}
 
-	m.reloadReq = &ReloadRequest{
+	return m.startReload(&ReloadRequest{
 		ExecutablePath: m.pendingReloadPath,
 		TaskID:         taskID,
 		Note:           note,
+	})
+}
+
+func (m *Model) executeReloadCommand(args string) (tea.Model, tea.Cmd) {
+	if strings.TrimSpace(args) != "" {
+		m.setToastFor("Usage: /reload", 4*time.Second)
+		return m, nil
 	}
-	return m, tea.Quit
+	ongoing := m.ongoingReloadItems()
+	if len(ongoing) > 0 && !m.reloadConfirmPending {
+		m.reloadConfirmPending = true
+		m.setToastFor(fmt.Sprintf("⚠ %s ongoing — confirm reload [y/w/n]", pluralize(len(ongoing), "session", "sessions")), 8*time.Second)
+		return m, nil
+	}
+	return m.performReload()
+}
+
+func (m *Model) handleReloadConfirmKey(key string) (tea.Model, tea.Cmd, bool) {
+	switch key {
+	case "y", "Y", "enter":
+		mdl, cmd := m.performReload()
+		return mdl, cmd, true
+	case "w", "W":
+		m.reloadConfirmPending = false
+		m.reloadWhenIdle = true
+		m.setToastFor("⏳ Will reload automatically once ongoing sessions finish", 6*time.Second)
+		return m, nil, true
+	case "n", "N", "esc":
+		m.reloadConfirmPending = false
+		m.setToast("Reload cancelled")
+		return m, nil, true
+	default:
+		// Any other key dismisses the prompt cleanly and falls through so the user isn't trapped.
+		m.reloadConfirmPending = false
+		return m, nil, false
+	}
+}
+
+func (m *Model) renderReloadConfirmBox(width int) []string {
+	ongoing := m.ongoingReloadItems()
+	if len(ongoing) == 0 {
+		return nil
+	}
+	innerW := max(24, min(width-4, 78))
+	var b strings.Builder
+	title := fmt.Sprintf("▲ %s ongoing — reload will pause & resume them", pluralize(len(ongoing), "session", "sessions"))
+	b.WriteString(styleWarnBadge.Render(truncateDisplay(title, innerW)))
+	b.WriteByte('\n')
+
+	shown := ongoing
+	extra := 0
+	if len(shown) > 3 {
+		extra = len(shown) - 3
+		shown = shown[:3]
+	}
+	list := strings.Join(shown, " · ")
+	if extra > 0 {
+		list += fmt.Sprintf(" +%d more", extra)
+	}
+	b.WriteString(styleMuted.Render("  " + truncateDisplay(list, max(8, innerW-2))))
+	b.WriteByte('\n')
+
+	actions := styleKeyHint.Render("[y / Enter]") + " " + styleText.Render("Reload now") +
+		"   " + styleKeyHint.Render("[w]") + " " + styleText.Render("Wait until idle") +
+		"   " + styleKeyHint.Render("[n / Esc]") + " " + styleMuted.Render("Cancel")
+	b.WriteString(truncateDisplay(actions, innerW))
+
+	box := styleInputBox.Width(innerW).Render(b.String())
+	lines := strings.Split(box, "\n")
+	for i := range lines {
+		lines[i] = " " + lines[i]
+	}
+	return lines
 }
 
 func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd) {
@@ -285,11 +477,8 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 		if !m.autoUpdateIdle() {
 			deferReason = "Reloads when idle"
 		}
-	} else if m.mgr != nil && !msg.opts.Force {
-		if blocked := m.mgr.ReloadBlockingSessions(); blocked > 0 {
-			deferReason = fmt.Sprintf("Reload would interrupt %d dxh-managed session(s)", blocked)
-		}
 	}
+	// A manual /update reloads straight away; work in flight is paused and picked back up.
 	m.autoUpdateReady = false
 	m.autoReloadPending = msg.opts.Automatic && deferReason != ""
 	if deferReason != "" {
@@ -307,12 +496,11 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 	if curVer == "" || curVer == latestVer {
 		note = fmt.Sprintf("✓ Reinstalled dxh v%s", latestVer)
 	}
-	m.reloadReq = &ReloadRequest{
+	return m.startReload(&ReloadRequest{
 		ExecutablePath: msg.res.ExecutablePath,
 		TaskID:         taskID,
 		Note:           note,
-	}
-	return m, tea.Quit
+	})
 }
 
 // selfExeCheckTicks is how often (in 120ms ticks, ~15s) dxh re-stats its own executable.

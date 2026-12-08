@@ -63,21 +63,22 @@ type ClientEnvelope struct {
 	Reason     string `json:"reason,omitempty"`
 
 	// Action request fields (client -> host).
-	ReqID    string              `json:"req_id,omitempty"`
-	TaskID   string              `json:"task_id,omitempty"`
-	ItemID   string              `json:"item_id,omitempty"`
-	Kind     string              `json:"kind,omitempty"`
-	Text     string              `json:"text,omitempty"`
-	Name     string              `json:"name,omitempty"`
-	Harness  core.Harness        `json:"harness,omitempty"`
-	Cwd      string              `json:"cwd,omitempty"`
-	Prompt   string              `json:"prompt,omitempty"`
-	NativeID string              `json:"native_id,omitempty"`
-	Title    string              `json:"title,omitempty"`
-	Mode     core.PermissionMode `json:"mode,omitempty"`
-	Model    string              `json:"model,omitempty"`
-	Effort   string              `json:"effort,omitempty"`
-	Decision *core.InputDecision `json:"decision,omitempty"`
+	ReqID       string              `json:"req_id,omitempty"`
+	TaskID      string              `json:"task_id,omitempty"`
+	ItemID      string              `json:"item_id,omitempty"`
+	Kind        string              `json:"kind,omitempty"`
+	Text        string              `json:"text,omitempty"`
+	Name        string              `json:"name,omitempty"`
+	Harness     core.Harness        `json:"harness,omitempty"`
+	Cwd         string              `json:"cwd,omitempty"`
+	Prompt      string              `json:"prompt,omitempty"`
+	NativeID    string              `json:"native_id,omitempty"`
+	Title       string              `json:"title,omitempty"`
+	Mode        core.PermissionMode `json:"mode,omitempty"`
+	Model       string              `json:"model,omitempty"`
+	Effort      string              `json:"effort,omitempty"`
+	Decision    *core.InputDecision `json:"decision,omitempty"`
+	Attachments []ImageUpload       `json:"attachments,omitempty"`
 
 	// Action result fields (host -> client).
 	OK      bool   `json:"ok,omitempty"`
@@ -90,6 +91,13 @@ type ClientEnvelope struct {
 	Sessions      []SessionSummary `json:"sessions,omitempty"`
 	Parked        []ParkedItemView `json:"parked,omitempty"`
 	Task          *TaskView        `json:"task,omitempty"`
+}
+
+// ImageUpload carries a client-compressed image uploaded from mobile to the host.
+type ImageUpload struct {
+	Name     string `json:"name,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
+	Data     string `json:"data"` // base64-encoded image bytes
 }
 
 // ParkedItemView is the JSON representation of a /note or /park item for mobile clients.

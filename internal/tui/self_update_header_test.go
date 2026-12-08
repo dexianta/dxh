@@ -39,7 +39,10 @@ func newHeaderTestModel(t *testing.T) (*Model, *manager.Manager) {
 	return m, mgr
 }
 
-func TestUpdateInstalledWhileRunningShowsPendingVersionInHeader(t *testing.T) {
+// An automatic (unattended) update never reloads mid-work: it installs, waits for idle, and
+// the header shows the pending version meanwhile. (A manual /update reloads right away and
+// picks paused work back up — see TestReloadNeverRefusesAndPicksPausedWorkBackUp.)
+func TestAutoUpdateInstalledWhileRunningShowsPendingVersionInHeader(t *testing.T) {
 	m, mgr := newHeaderTestModel(t)
 	task, err := mgr.CreateTask("busy", core.HarnessClaude, t.TempDir())
 	if err != nil {
@@ -57,14 +60,14 @@ func TestUpdateInstalledWhileRunningShowsPendingVersionInHeader(t *testing.T) {
 		}
 	}
 
-	m.handleSelfUpdateDone(selfUpdateDoneMsg{res: UpdateResult{
+	m.handleSelfUpdateDone(selfUpdateDoneMsg{opts: UpdateOptions{Automatic: true}, res: UpdateResult{
 		CurrentVersion: core.Version, LatestVersion: "v0.1.99", Updated: true, ExecutablePath: "/tmp/dxh",
 	}})
 	if m.reloadReq != nil {
 		t.Fatalf("must not reload while a session is running")
 	}
 	head := stripANSI(strings.Split(m.View(), "\n")[0])
-	if !strings.Contains(head, "→ v0.1.99 · /reload") {
+	if !strings.Contains(head, "→ v0.1.99 · reloads when idle") {
 		t.Fatalf("expected pending version in header, got %q", head)
 	}
 }

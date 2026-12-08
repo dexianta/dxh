@@ -146,56 +146,121 @@ func TestUpdateSlashCommandCheckUpToDateAndReloadWhenIdle(t *testing.T) {
 	}
 }
 
-func TestUpdateDefersReloadWhileSessionRunningUntilForced(t *testing.T) {
-	m, mgr, task := newUpdateTestModel(t, true)
+func TestReloadNeverRefusesAndPicksPausedWorkBackUp(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	events := make(chan core.Event, 8)
+	stub := func(h core.Harness) (adapter.Adapter, error) {
+		return &stubAdapter{h: h, events: events}, nil
+	}
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	mgr.SetAdapterFactory(stub)
+	task, err := mgr.CreateTask("release-work", core.HarnessAgy, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
 	if err := mgr.SendPrompt(task.ID, "keep working"); err != nil {
 		t.Fatalf("SendPrompt: %v", err)
 	}
-
+	events <- core.Event{
+		Type:      core.EventBackground,
+		Subagents: []core.SubagentInfo{{ID: "sub-rel", Role: "Release helper", Status: "running"}},
+	}
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, subs := mgr.BackgroundWork(task.ID); subs == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected running subagent to register")
+		}
+	}
+	if mgr.ReloadBlockingSessions() == 0 {
+		t.Fatalf("expected the session to be mid-turn with bg work")
+	}
+	m := NewModel(mgr)
+	m.mode = modeChat
+	m.activeTaskID = task.ID
+	m.Update(tea.WindowSizeMsg{Width: 112, Height: 28})
 	m.SetUpdateRunner(func(_ context.Context, opts UpdateOptions) (UpdateResult, error) {
-		return UpdateResult{
-			CurrentVersion: "0.1.0",
-			LatestVersion:  "0.2.0",
-			Updated:        true,
-			ExecutablePath: "/opt/bin/dxh",
-		}, nil
+		return UpdateResult{CurrentVersion: "0.1.0", LatestVersion: "0.2.0", Updated: true, ExecutablePath: "/opt/bin/dxh"}, nil
 	})
 
-	// 1. /update downloads and installs on disk, but does NOT kill running session.
+	// 1. /reload force is gone: reload takes no arguments.
+	if cmd := submitSlash(m, "/reload force"); cmd != nil || m.ReloadRequest() != nil {
+		t.Fatalf("expected /reload force to be rejected")
+	}
+	if !strings.Contains(m.toast, "Usage: /reload") {
+		t.Fatalf("expected usage toast, got %q", m.toast)
+	}
+
+	// 2. /update installs and reloads straight away even though a turn is running.
 	cmd := submitSlash(m, "/update")
 	_, followCmd := m.Update(cmd())
-	if followCmd != nil || m.ReloadRequest() != nil {
-		t.Fatalf("expected reload to be deferred while session is running")
+	if followCmd == nil {
+		t.Fatalf("expected an immediate reload while a session is busy")
 	}
-	if !strings.Contains(m.toast, "Installed v0.2.0") || !strings.Contains(m.toast, "would interrupt") {
-		t.Fatalf("expected deferred reload toast, got %q", m.toast)
-	}
-	if m.pendingReloadPath != "/opt/bin/dxh" || m.pendingReloadVer != "0.2.0" {
-		t.Fatalf("expected pending reload metadata saved, got path=%q ver=%q", m.pendingReloadPath, m.pendingReloadVer)
-	}
-
-	// 2. Plain /reload still warns while session is running.
-	if quitCmd := submitSlash(m, "/reload"); quitCmd != nil || m.ReloadRequest() != nil {
-		t.Fatalf("expected plain /reload to warn while session is running")
-	}
-	if !strings.Contains(m.toast, "/reload force") {
-		t.Fatalf("expected /reload force hint, got %q", m.toast)
-	}
-
-	// 3. /update reload force proceeds with pending binary path & updated version note.
-	quitCmd := submitSlash(m, "/update reload force")
-	if quitCmd == nil {
-		t.Fatalf("expected tea.Quit cmd on /update reload force")
-	}
-	if _, ok := quitCmd().(tea.QuitMsg); !ok {
-		t.Fatalf("expected tea.QuitMsg on /update reload force")
+	if _, ok := followCmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg")
 	}
 	req := m.ReloadRequest()
-	if req == nil || req.ExecutablePath != "/opt/bin/dxh" || req.TaskID != task.ID {
-		t.Fatalf("unexpected ReloadRequest after forced reload: %+v", req)
+	if req == nil || req.ExecutablePath != "/opt/bin/dxh" || req.TaskID != task.ID || !strings.Contains(req.Note, "v0.2.0") {
+		t.Fatalf("unexpected ReloadRequest: %+v", req)
 	}
-	if !strings.Contains(req.Note, "v0.2.0") {
-		t.Fatalf("expected updated version in reload note, got %q", req.Note)
+
+	// 3. The shutdown pauses the turn for automatic pickup instead of leaving it stopped.
+	mgr.Close()
+	mgr2, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New 2: %v", err)
+	}
+	t.Cleanup(func() { mgr2.Close() })
+	mgr2.SetAdapterFactory(stub)
+	if got := mgr2.PendingAutoResume(); got != 1 {
+		t.Fatalf("expected 1 session queued for automatic pickup, got %d", got)
+	}
+	if got := mgr2.InterruptedSessions(); got != 0 {
+		t.Fatalf("paused work must not be counted as stopped, got %d", got)
+	}
+	snap, _ := mgr2.Snapshot(task.ID)
+	noted := false
+	for _, it := range snap.Timeline {
+		if strings.Contains(it.Text, "dxh reload paused the running turn") && strings.Contains(it.Text, "picking it back up") {
+			noted = true
+		}
+	}
+	if !noted {
+		t.Fatalf("expected a 'paused · picking it back up' note in the timeline")
+	}
+
+	// 4. After the restart dxh resumes it on its own.
+	mgr2.RecoverInFlightWork() // what main does for the TUI that owns the database
+	m2 := NewModel(mgr2)
+	m2.mode = modeChat
+	m2.activeTaskID = task.ID
+	if !strings.Contains(m2.toast, "picking work back up in 1 session") {
+		t.Fatalf("expected a startup toast about picking work back up, got %q", m2.toast)
+	}
+	resume := m2.maybeAutoUpdate(time.Now())
+	if resume == nil {
+		t.Fatalf("expected the first tick to resume paused work")
+	}
+	m2.Update(resume())
+	if !strings.Contains(m2.toast, "Picked back up work in 1 session") {
+		t.Fatalf("expected a resumed toast, got %q", m2.toast)
+	}
+	if mgr2.PendingAutoResume() != 0 {
+		t.Fatalf("expected the paused record to be consumed")
+	}
+	if again := m2.maybeAutoUpdate(time.Now()); again != nil {
+		if _, isResume := again().(reloadResumeDoneMsg); isResume {
+			t.Fatalf("paused work must only be resumed once")
+		}
 	}
 }
 
@@ -359,5 +424,124 @@ func TestNewModelRestoresReloadEnvAndUnsets(t *testing.T) {
 	}
 	if got := os.Getenv(EnvReloadNote); got != "" {
 		t.Fatalf("expected %s to be unset after startup restore, got %q", EnvReloadNote, got)
+	}
+}
+
+func TestReloadAsksConfirmationWhenSessionsOngoing(t *testing.T) {
+	m, mgr, task := newUpdateTestModel(t, false)
+	events := make(chan core.Event, 8)
+	started := make(chan struct{})
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return &stubAdapter{h: h, events: events, onSend: func(_ *stubAdapter, _ string) {
+			close(started)
+		}}, nil
+	})
+	if err := mgr.SendPrompt(task.ID, "keep working"); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected managed turn to start")
+	}
+
+	// 1. First /reload while ongoing does NOT quit — opens confirmation card naming the session.
+	if cmd := submitSlash(m, "/reload"); cmd != nil || m.ReloadRequest() != nil {
+		t.Fatalf("expected /reload to ask for confirmation while session is running")
+	}
+	if !m.reloadConfirmPending {
+		t.Fatalf("expected reloadConfirmPending=true")
+	}
+	view := stripANSI(m.View())
+	assertLayoutFits(t, "reload-confirm-112x28", m.View(), 112, 28)
+	if !strings.Contains(view, "1 session ongoing") || !strings.Contains(view, task.Name) || !strings.Contains(view, "[w]") {
+		t.Fatalf("expected confirmation card with session name and [y/w/n] choices:\n%s", view)
+	}
+
+	// 2. Pressing 'n' cancels cleanly.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if m.reloadConfirmPending || m.ReloadRequest() != nil {
+		t.Fatalf("expected 'n' to cancel reload confirmation")
+	}
+
+	// 3. Running /reload again and pressing 'w' arms wait-until-idle reload.
+	_ = submitSlash(m, "/reload")
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
+	if m.reloadConfirmPending || !m.reloadWhenIdle || m.ReloadRequest() != nil {
+		t.Fatalf("expected 'w' to arm reloadWhenIdle (confirm=%v wait=%v req=%v)", m.reloadConfirmPending, m.reloadWhenIdle, m.ReloadRequest())
+	}
+	// While still running, tick does not reload.
+	if cmd := m.maybeAutoUpdate(time.Now()); cmd != nil || m.ReloadRequest() != nil {
+		t.Fatalf("must wait until ongoing session finishes before reloading")
+	}
+
+	// 4. Running /reload again and pressing 'y' confirms immediate reload.
+	m.reloadWhenIdle = false
+	_ = submitSlash(m, "/reload")
+	_, quitCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if quitCmd == nil || m.ReloadRequest() == nil {
+		t.Fatalf("expected 'y' to trigger reload")
+	}
+	if _, ok := quitCmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg after confirming reload")
+	}
+
+	// 5. Reset and verify wait-until-idle fires automatically as soon as the turn finishes.
+	m.reloadReq = nil
+	m.reloadWhenIdle = true
+	events <- core.Event{Type: core.EventTurnDone}
+	for deadline := time.Now().Add(2 * time.Second); mgr.ReloadBlockingSessions() != 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("turn never finished")
+		}
+	}
+	if cmd := m.maybeAutoUpdate(time.Now()); cmd == nil || m.ReloadRequest() == nil {
+		t.Fatalf("expected reloadWhenIdle to trigger automatically once session finished")
+	}
+}
+
+func TestReloadRunsCleanupHookBeforeQuit(t *testing.T) {
+	m, _, _ := newUpdateTestModel(t, false)
+
+	var order []string
+	m.SetReloadHooks(
+		func() { order = append(order, "cleanup") },
+		func() { order = append(order, "beforeQuit") },
+	)
+
+	cmd := submitSlash(m, "/reload")
+	if cmd == nil {
+		t.Fatalf("expected async cleanup cmd from /reload")
+	}
+	if !m.reloading || m.ReloadRequest() == nil {
+		t.Fatalf("expected reloading=true and reloadReq set while cleanup runs")
+	}
+	if !strings.Contains(m.toast, "Reloading") {
+		t.Fatalf("expected reloading toast, got %q", m.toast)
+	}
+	if len(order) != 0 {
+		t.Fatalf("hooks must not run synchronously before cmd executes, got %v", order)
+	}
+
+	// Stray keypresses during reload cleanup are ignored.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	if len(m.inputRunes) != 0 {
+		t.Fatalf("expected input to be ignored while reloading, got %q", string(m.inputRunes))
+	}
+
+	// Run the cleanup cmd and deliver reloadCleanupDoneMsg.
+	msg := cmd()
+	if _, ok := msg.(reloadCleanupDoneMsg); !ok {
+		t.Fatalf("expected reloadCleanupDoneMsg, got %T", msg)
+	}
+	_, quitCmd := m.Update(msg)
+	if quitCmd == nil {
+		t.Fatalf("expected tea.Quit cmd after reloadCleanupDoneMsg")
+	}
+	if _, ok := quitCmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg after cleanup, got %T", quitCmd())
+	}
+	if len(order) != 2 || order[0] != "cleanup" || order[1] != "beforeQuit" {
+		t.Fatalf("expected hook order [cleanup beforeQuit], got %v", order)
 	}
 }

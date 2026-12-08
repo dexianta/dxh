@@ -30,7 +30,7 @@ const (
 	pixelSceneTrain     pixelSceneKind = "train"
 	pixelSceneFactory   pixelSceneKind = "factory"
 	pixelSceneWarp      pixelSceneKind = "warp"      // global starfield behind the chat
-	pixelSceneOrbit     pixelSceneKind = "orbit"     // planetary system behind the chat
+	pixelSceneEuropa    pixelSceneKind = "europa"    // mission-tour trajectory plot behind the chat
 	pixelSceneHole      pixelSceneKind = "blackhole" // black hole behind the chat
 	pixelSceneDisco     pixelSceneKind = "disco"     // dance room behind the chat
 	pixelSceneNeon      pixelSceneKind = "neon"      // synthwave grid
@@ -47,7 +47,7 @@ const (
 // isSpaceScene reports scenes drawn behind the whole chat rather than in the corner canvas.
 func isSpaceScene(s pixelSceneKind) bool {
 	switch s {
-	case pixelSceneWarp, pixelSceneOrbit, pixelSceneHole, pixelSceneDisco, pixelSceneNeon, pixelSceneRain,
+	case pixelSceneWarp, pixelSceneEuropa, pixelSceneHole, pixelSceneDisco, pixelSceneNeon, pixelSceneRain,
 		pixelSceneCurrents, pixelSceneAurora, pixelSceneFireflies, pixelSceneSnow, pixelSceneRadar,
 		pixelSceneLife, pixelSceneGalaxy:
 		return true
@@ -60,7 +60,7 @@ var pixelSceneOrder = []pixelSceneKind{
 	pixelSceneJourney, pixelSceneRunner, pixelSceneBoat,
 	pixelScenePlane, pixelSceneTrain, pixelSceneFactory,
 	pixelSceneWarp, pixelSceneNeon, pixelSceneRain, pixelSceneCurrents, pixelSceneAurora,
-	pixelSceneFireflies, pixelSceneSnow, pixelSceneGalaxy, pixelSceneOrbit, pixelSceneHole,
+	pixelSceneFireflies, pixelSceneSnow, pixelSceneGalaxy, pixelSceneEuropa, pixelSceneHole,
 	pixelSceneRadar, pixelSceneLife, pixelSceneDisco,
 }
 
@@ -81,8 +81,8 @@ func pixelSceneAlias(raw string) (pixelSceneKind, bool) {
 		return pixelSceneFactory, true
 	case "warp", "space", "stars", "starfield", "hyperspace":
 		return pixelSceneWarp, true
-	case "orbit", "orbits", "planets", "solar", "system", "orrery":
-		return pixelSceneOrbit, true
+	case "europa", "clipper", "tour", "trajectory", "jupiter", "orbit", "orbits", "planets", "solar", "system", "orrery":
+		return pixelSceneEuropa, true
 	case "blackhole", "black-hole", "hole", "singularity", "horizon":
 		return pixelSceneHole, true
 	case "disco", "party", "club", "dance", "dancefloor":
@@ -147,8 +147,8 @@ func pixelSceneTitle(s pixelSceneKind) string {
 		return "keystroke works"
 	case pixelSceneWarp:
 		return "warp"
-	case pixelSceneOrbit:
-		return "orbit"
+	case pixelSceneEuropa:
+		return "europa"
 	case pixelSceneHole:
 		return "event horizon"
 	case pixelSceneDisco:
@@ -303,8 +303,8 @@ func (m *Model) setPixelCommand(args string) {
 		m.setToast("✦ Pixel scene in mono · /pixel color for full colour")
 	case m.pixelScene == pixelSceneWarp:
 		m.setToast("✦ warp · the faster you type, the faster you fly · Enter to jump")
-	case m.pixelScene == pixelSceneOrbit:
-		m.setToast("✦ orbit · your typing turns the planets · Enter sends a comet")
+	case m.pixelScene == pixelSceneEuropa:
+		m.setToast("✦ europa · typing is mission time — each loop joins the tour · Enter is a flyby")
 	case m.pixelScene == pixelSceneHole:
 		m.setToast("✦ event horizon · typing spins up the disk · Enter fires the jets")
 	case m.pixelScene == pixelSceneDisco:
