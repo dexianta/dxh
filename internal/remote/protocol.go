@@ -134,10 +134,13 @@ type SessionSummary struct {
 	NeedsInput    bool           `json:"needs_input,omitempty"`
 	Unread        bool           `json:"unread,omitempty"`
 	Live          bool           `json:"live,omitempty"`
-	UpdatedAt     time.Time      `json:"updated_at"`
-	RunningSince  *time.Time     `json:"running_since,omitempty"`
-	Model         string         `json:"model,omitempty"`
-	Effort        string         `json:"effort,omitempty"`
+	// Working: the turn is running or background agents/shells are (State alone says "idle"
+	// once the turn ends, even while background work goes on).
+	Working      bool       `json:"working,omitempty"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	RunningSince *time.Time `json:"running_since,omitempty"`
+	Model        string     `json:"model,omitempty"`
+	Effort       string     `json:"effort,omitempty"`
 }
 
 // ToolView is the JSON representation of a tool call inside a timeline item.

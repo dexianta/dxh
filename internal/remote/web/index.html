@@ -3174,6 +3174,12 @@ html.kb-open .composer-wrap {
     sendWS({ type: 'respond_input', req_id: nextReqId(), task_id: state.task.id, decision });
   }
 
+  // A session is working while its turn runs or its background agents/shells do (the host
+  // sends working:true; state alone reads "idle" once the turn ends).
+  function isWorkingSession(s) {
+    return s.state === 'running' || !!s.working;
+  }
+
   function folderSummaryStats(sessions) {
     const map = new Map();
     for (const s of sessions) {
@@ -3187,7 +3193,7 @@ html.kb-open .composer-wrap {
       entry.count++;
       if (s.state === 'needs_input' || s.needs_input) entry.attn++;
       else if (s.unread) entry.unread++;
-      if (s.state === 'running') entry.running++;
+      if (isWorkingSession(s)) entry.running++;
       const ts = s.updated_at ? new Date(s.updated_at).getTime() : 0;
       if (ts > entry.latest) entry.latest = ts;
     }
@@ -3242,11 +3248,11 @@ html.kb-open .composer-wrap {
     el.dataset.cwd = s.cwd || '';
     el.dataset.name = s.name || '';
     const needsTurn = isYourTurnSession(s);
-    const isUnread = !needsTurn && s.state !== 'running' && !!s.unread;
+    const isUnread = !needsTurn && !isWorkingSession(s) && !!s.unread;
     el.classList.toggle('active', !!(s.task_id && s.task_id === state.selectedTaskId));
 
     const stEl = el.querySelector('.sess-status');
-    const stKey = needsTurn ? 'needs_input' : (isUnread ? 'unread' : (s.state || 'idle'));
+    const stKey = needsTurn ? 'needs_input' : (isUnread ? 'unread' : (isWorkingSession(s) ? 'running' : (s.state || 'idle')));
     if (stEl.dataset.state !== stKey) {
       stEl.dataset.state = stKey;
       if (stKey === 'running') {
@@ -3295,7 +3301,7 @@ html.kb-open .composer-wrap {
       snipText = s.attention_note || s.last_message || s.summary || 'Waiting for your input';
       snipRole = '▲';
       snipCls = 'sess-snip attn';
-    } else if (s.state === 'running') {
+    } else if (isWorkingSession(s)) {
       const act = !isGenericAct(s.last_activity) ? s.last_activity.trim() : '';
       const msg = (s.last_message || s.summary || '').trim();
       if (act && msg && act !== msg) {
@@ -3363,8 +3369,8 @@ html.kb-open .composer-wrap {
       state.selectedFolder = '';
     }
     const allAttn = state.sessions.filter(s => s.state === 'needs_input' || s.needs_input).length;
-    const allUnread = state.sessions.filter(s => !(s.state === 'needs_input' || s.needs_input) && s.state !== 'running' && !!s.unread).length;
-    const allRun = state.sessions.filter(s => s.state === 'running').length;
+    const allUnread = state.sessions.filter(s => !(s.state === 'needs_input' || s.needs_input) && !isWorkingSession(s) && !!s.unread).length;
+    const allRun = state.sessions.filter(isWorkingSession).length;
     const tabSig = JSON.stringify([state.selectedFolder, state.sessions.length, allAttn, allUnread, allRun, folders.map(f => [f.cwd, f.name, f.count, f.attn, f.unread, f.running])]);
     if (tabSig === state.renderedFolderTabsSig) return;
     state.renderedFolderTabsSig = tabSig;
@@ -3399,7 +3405,7 @@ html.kb-open .composer-wrap {
       state.selectedFolder,
       q,
       state.selectedTaskId,
-      list.map(s => [s.kind, s.task_id, s.native_id, s.name, s.state, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
+      list.map(s => [s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
     ]);
     if (sessSig === state.renderedSessionsSig) {
       return;
