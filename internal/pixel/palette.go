@@ -245,6 +245,14 @@ const (
 	matTurPeach  // turing: rosy highlight
 
 	// ants: materials go here (at most 8; reuse matFlash and plain inks where you can)
+	matAntSoil  // ants: sparse grains of dark soil
+	matAntHome  // ants: the home trail (laid by ants heading out)
+	matAntFood  // ants: the food trail (laid by laden ants)
+	matAnt      // ants: a forager
+	matAntSugar // ants: sugar, and a grain of it carried
+	matAntSeed  // ants: seeds and crumbs, and one carried
+	matAntStone // ants: the twig and the pebbles
+	matAntNest  // ants: the nest's crater of excavated soil
 
 	// abyss: materials go here (at most 8; reuse matFlash and plain inks where you can)
 	matAbyssSnowFar  // abyss: far marine snow, the siphonophore
@@ -505,6 +513,14 @@ var pixelPaletteDark = [matCount][3]string{
 	matTurPeach:  {"#FFD4B0", "#FFD4B0", "#FFD4B0"},
 
 	// ants
+	matAntSoil:  {"#4A3D32", "#4A3D32", "#4A3D32"},
+	matAntHome:  {"#336D69", "#336D69", "#336D69"},
+	matAntFood:  {"#B98741", "#B98741", "#B98741"},
+	matAnt:      {"#D2573A", "#D2573A", "#D2573A"},
+	matAntSugar: {"#F6F0E0", "#F6F0E0", "#F6F0E0"},
+	matAntSeed:  {"#D2AE74", "#D2AE74", "#D2AE74"},
+	matAntStone: {"#7A6F63", "#7A6F63", "#7A6F63"},
+	matAntNest:  {"#94704C", "#94704C", "#94704C"},
 
 	// abyss
 	matAbyssSnowFar:  {"#2B3545", "#2B3545", "#2B3545"},
