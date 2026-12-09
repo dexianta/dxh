@@ -40,7 +40,7 @@ func catalogKeymap() []keySection {
 			{Keys: "← h t", Desc: "Focus the folder bar (type to filter)", HintKey: "←", Hint: "folders", HintPri: 5},
 			{Keys: "0", Desc: "All folders and all harnesses"},
 			{Keys: "1 2 3", Desc: "Only agy / codex / claude sessions"},
-			{Keys: "/", Desc: "Search every session (incl. older ones)", HintKey: "/", Hint: "search", HintPri: 2},
+			{Keys: "/", Desc: "Search every session (incl. older ones) · Enter opens the match · Esc clears", HintKey: "/", Hint: "search", HintPri: 2},
 		}},
 		{"SELECTED SESSION", []keyBinding{
 			{Keys: "Space", Desc: "Mark seen (clears ● ? ✗)", HintKey: "Space", Hint: "seen", HintPri: 4},

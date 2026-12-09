@@ -1934,6 +1934,12 @@ func (m *Model) openCatalog() tea.Cmd {
 	m.sidebarFocused = false
 	m.sidebarSection = sidebarSessions
 	m.catalogSearchMode = false
+	// A search is transient: coming back to the Catalog starts from the full inbox.
+	var clearSearch tea.Cmd
+	if len(m.catalogQuery) > 0 {
+		m.catalogQuery = nil
+		clearSearch = m.exitCatalogSearch()
+	}
 	m.catalogFolderFocus = false
 	m.catalogFolderQuery = nil
 	_, _, flat := m.buildCatalog()
@@ -1945,6 +1951,9 @@ func (m *Model) openCatalog() tea.Cmd {
 		}
 	}
 	var cmds []tea.Cmd
+	if clearSearch != nil {
+		cmds = append(cmds, clearSearch)
+	}
 	if cmd := m.ensureSelectedPeekCmd(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -1971,6 +1980,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.exitCatalogSearch()
 		case "enter":
 			m.catalogSearchMode = false
+			// Open the highlighted match straight away (the search clears when you come back).
+			if _, _, flat := m.buildCatalog(); len(flat) > 0 && len(m.catalogQuery) > 0 {
+				return m.updateCatalog(msg)
+			}
 		default:
 			m.catalogQuery = editLineBuf(m.catalogQuery, msg)
 			m.catalogCursor = 0
@@ -2137,6 +2150,12 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.requestQuit("Ctrl+C")
 
 	case "esc":
+		if len(m.catalogQuery) > 0 {
+			// A search is still filtering the list: Esc clears it first.
+			m.catalogQuery = nil
+			m.catalogCursor = 0
+			return m, m.exitCatalogSearch()
+		}
 		if m.activeTaskID != "" {
 			if _, ok := m.mgr.Snapshot(m.activeTaskID); ok {
 				m.mode = modeChat

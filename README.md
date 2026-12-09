@@ -136,7 +136,7 @@ dxh skill install
 | **Catalog** | `↑`/`↓` or `j`/`k`, `Enter` | Navigate and open a session |
 | | `Tab` / `Shift+Tab` | Next / previous folder tab |
 | | `←` / `t` | Focus the folder bar (type to fuzzy-filter, `*` to pin, `-` to archive) |
-| | `0`–`3` / `g` / `v` / `/` | Filter harness / cycle grouping / toggle Peek / search all sessions |
+| | `0`–`3` / `g` / `v` / `/` | Filter harness / cycle grouping / toggle Peek / search all sessions (Enter opens the match, Esc clears; the search resets when you come back) |
 | | `n` / `f` / `s` / `x` / `R` | New session / parallel child / switch harness / kill / remote control |
 | | `Space` / `*` / `Alt+P` / `u` | Mark seen / pin / Parked & Notes / usage limits |
 | | `?` / `L` | Keys for this screen (scroll with `↑`/`↓`, `PgUp`/`PgDn`; `Tab` switches to messages) / message log |
