@@ -39,6 +39,21 @@ type claudePlanUsage struct {
 	windows []core.UsageWindow
 }
 
+// ParseClaudePlanUsage turns a get_usage response (from a live Claude session or the probe)
+// into the plan name and usage windows.
+func ParseClaudePlanUsage(raw []byte) (plan string, windows []core.UsageWindow, err error) {
+	pu, err := parseClaudePlanUsage(raw)
+	return pu.plan, pu.windows, err
+}
+
+// NoteClaudePlanUsageFresh records that plan usage was just read some other way (a live
+// Claude session answered get_usage), so the probe doesn't start a claude process for it.
+func NoteClaudePlanUsageFresh(t time.Time) {
+	claudeProbeState.Lock()
+	claudeProbeState.last = t
+	claudeProbeState.Unlock()
+}
+
 // maybeProbeClaudePlanUsage runs the probe unless it ran within claudeUsageProbeInterval.
 func maybeProbeClaudePlanUsage(ctx context.Context, now time.Time) (claudePlanUsage, bool) {
 	claudeProbeState.Lock()

@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -147,6 +148,12 @@ func NativeResumeCommand(h core.Harness, sessionID, cwd string) (*exec.Cmd, erro
 		cmd.Dir = cwd
 	}
 	return cmd, nil
+}
+
+// PlanUsageReporter is implemented by adapters that can report the account's plan usage
+// (5h / weekly limits) over their live connection — Claude's get_usage control request.
+type PlanUsageReporter interface {
+	PlanUsage(ctx context.Context) (json.RawMessage, error)
 }
 
 // LiveTurnReporter is implemented by adapters that can re-attach to a turn the harness kept

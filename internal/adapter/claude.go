@@ -52,6 +52,8 @@ type ClaudeAdapter struct {
 
 	ctrlMu  sync.Mutex
 	pending map[string]claudePendingControl
+	// ctlWait holds replies awaited for control requests dxh sent (e.g. get_usage), by request id.
+	ctlWait map[string]chan claudeCtlReply
 }
 
 func NewClaudeAdapter() *ClaudeAdapter {
@@ -324,6 +326,70 @@ func (c *ClaudeAdapter) PromptMultimodal(ctx context.Context, text string, attac
 	return nil
 }
 
+type claudeCtlReply struct {
+	ok       bool
+	errMsg   string
+	response json.RawMessage
+}
+
+// deliverControlReply hands claude's reply to a control request dxh sent to whoever waits on it.
+func (c *ClaudeAdapter) deliverControlReply(raw json.RawMessage) {
+	var r struct {
+		Subtype   string          `json:"subtype"`
+		RequestID string          `json:"request_id"`
+		Error     string          `json:"error"`
+		Response  json.RawMessage `json:"response"`
+	}
+	if json.Unmarshal(raw, &r) != nil || r.RequestID == "" {
+		return
+	}
+	c.ctrlMu.Lock()
+	ch := c.ctlWait[r.RequestID]
+	delete(c.ctlWait, r.RequestID)
+	c.ctrlMu.Unlock()
+	if ch != nil {
+		ch <- claudeCtlReply{ok: r.Subtype == "success", errMsg: r.Error, response: r.Response}
+	}
+}
+
+// PlanUsage asks this claude process for the account's plan usage (the get_usage control
+// request behind Claude Code's /usage screen) over its existing control channel, and returns
+// the raw response. Works mid-turn; no model call.
+func (c *ClaudeAdapter) PlanUsage(ctx context.Context) (json.RawMessage, error) {
+	if c.closing.Load() {
+		return nil, errors.New("claude adapter closing")
+	}
+	reqID := fmt.Sprintf("dxh-usage-%d", c.reqSeq.Add(1))
+	ch := make(chan claudeCtlReply, 1)
+	c.ctrlMu.Lock()
+	if c.ctlWait == nil {
+		c.ctlWait = make(map[string]chan claudeCtlReply)
+	}
+	c.ctlWait[reqID] = ch
+	c.ctrlMu.Unlock()
+	defer func() {
+		c.ctrlMu.Lock()
+		delete(c.ctlWait, reqID)
+		c.ctrlMu.Unlock()
+	}()
+	if err := c.writeJSON(map[string]any{
+		"type":       "control_request",
+		"request_id": reqID,
+		"request":    map[string]any{"subtype": "get_usage"},
+	}); err != nil {
+		return nil, err
+	}
+	select {
+	case r := <-ch:
+		if !r.ok {
+			return nil, fmt.Errorf("claude get_usage: %s", r.errMsg)
+		}
+		return r.response, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func (c *ClaudeAdapter) Cancel(ctx context.Context) error {
 	if c.closing.Load() {
 		return errors.New("claude adapter closing")
@@ -493,6 +559,7 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		LastToolName  string          `json:"last_tool_name"`
 		Tasks         []claudeBgTask  `json:"tasks"`
 		Errors        []string        `json:"errors"`
+		Response      json.RawMessage `json:"response"`
 	}
 	if err := json.Unmarshal(line, &env); err != nil {
 		return
@@ -506,6 +573,9 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 	}
 
 	switch env.Type {
+	case "control_response":
+		c.deliverControlReply(env.Response)
+		return
 	case "system":
 		switch env.Subtype {
 		case "init":

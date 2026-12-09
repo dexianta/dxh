@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"encoding/json"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -557,7 +558,43 @@ func (m *Manager) RecordProviderUsage(u core.ProviderUsage) {
 
 // RefreshUsage probes all harnesses for fresh weekly/5h rate limits and local activity,
 // merges them with persisted live snapshots, stores them, and returns the updated map.
+// liveClaudePlanUsage asks a live Claude session for plan usage over its control channel.
+// ok=false when no Claude session is live or none answered in time.
+func (m *Manager) liveClaudePlanUsage(ctx context.Context) (json.RawMessage, bool) {
+	m.mu.RLock()
+	var reporters []adapter.PlanUsageReporter
+	for _, mt := range m.tasks {
+		if mt.task.ActiveHarness != core.HarnessClaude || mt.liveAdapter == nil {
+			continue
+		}
+		if r, ok := mt.liveAdapter.(adapter.PlanUsageReporter); ok {
+			reporters = append(reporters, r)
+		}
+	}
+	m.mu.RUnlock()
+	for i, r := range reporters {
+		if i == 2 {
+			break // one or two tries; the probe is the fallback
+		}
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		raw, err := r.PlanUsage(cctx)
+		cancel()
+		if err == nil && len(raw) > 0 {
+			return raw, true
+		}
+	}
+	return nil, false
+}
+
 func (m *Manager) RefreshUsage(ctx context.Context) map[core.Harness]core.ProviderUsage {
+	// Ask a live Claude session for plan usage first (its existing control channel, no new
+	// process); only without one does discover start its short claude probe.
+	if raw, ok := m.liveClaudePlanUsage(ctx); ok {
+		if plan, wins, err := discover.ParseClaudePlanUsage(raw); err == nil && len(wins) > 0 {
+			m.RecordProviderUsage(core.ProviderUsage{Harness: core.HarnessClaude, Plan: plan, Windows: wins, Source: "claude usage"})
+			discover.NoteClaudePlanUsageFresh(time.Now())
+		}
+	}
 	persisted := m.ProviderUsageSnapshot()
 	fresh := discover.FetchAllUsage(ctx, persisted)
 	now := time.Now()
