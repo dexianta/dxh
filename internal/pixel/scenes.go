@@ -32,6 +32,13 @@ const (
 	SceneCurrents  Scene = "currents"  // flow field
 	SceneFireflies Scene = "fireflies" // wandering lights
 	SceneStarlings Scene = "starlings" // a murmuration of starlings over a reed bed at dusk
+	SceneDNA       Scene = "dna"       // the double helix, unzipping at a replication fork
+	SceneNeuron    Scene = "neuron"    // a nerve impulse leaping down a myelinated axon to a synapse
+	SceneMitosis   Scene = "mitosis"   // a cell dividing in two
+	ScenePhysarum  Scene = "physarum"  // a slime mold growing a network between food
+	SceneTuring    Scene = "turing"    // reaction–diffusion: spots, stripes and mazes
+	SceneAnts      Scene = "ants"      // an ant colony laying pheromone trails to food
+	SceneAbyss     Scene = "abyss"     // the deep sea: jellyfish and glowing plankton
 	SceneRadar     Scene = "radar"     // sessions as blips
 	SceneDisco     Scene = "disco"     // dance room behind the chat
 )
@@ -60,6 +67,13 @@ var sceneOrder = []Scene{
 	SceneCurrents,
 	SceneFireflies,
 	SceneStarlings,
+	SceneDNA,
+	SceneNeuron,
+	SceneMitosis,
+	ScenePhysarum,
+	SceneTuring,
+	SceneAnts,
+	SceneAbyss,
 	SceneRadar,
 	SceneDisco,
 }
@@ -111,6 +125,20 @@ func Alias(raw string) (Scene, bool) {
 		return SceneFireflies, true
 	case "starlings", "starling", "murmuration", "birds", "flock", "murmur": // "murmuration" was its first name
 		return SceneStarlings, true
+	case "dna", "helix", "double-helix", "doublehelix", "genome", "gene", "genes", "replication":
+		return SceneDNA, true
+	case "neuron", "neurons", "brain", "synapse", "axon", "spike", "nerve", "neural":
+		return SceneNeuron, true
+	case "mitosis", "cell", "cells", "division", "cell-division", "celldivision", "meiosis":
+		return SceneMitosis, true
+	case "physarum", "slime", "slimemold", "slime-mold", "slimemould", "slime-mould", "mold", "mould":
+		return ScenePhysarum, true
+	case "turing", "reaction-diffusion", "reactiondiffusion", "morphogenesis", "gray-scott", "grayscott", "spots", "stripes", "leopard", "zebra":
+		return SceneTuring, true
+	case "ants", "ant", "colony", "anthill", "pheromone", "pheromones", "formica":
+		return SceneAnts, true
+	case "abyss", "deep", "deepsea", "deep-sea", "jellyfish", "jelly", "jellies", "ocean", "sea", "plankton", "bioluminescence":
+		return SceneAbyss, true
 	case "radar", "sonar", "scope":
 		return SceneRadar, true
 	case "disco", "party", "club", "dance", "dancefloor":
@@ -153,7 +181,7 @@ func Title(s Scene) string {
 	case SceneWarp, SceneEuropa, SceneQuasar, SceneSupernova, ScenePulsar, SceneBinary, SceneComet,
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
 		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings, SceneRadar,
-		SceneDisco:
+		SceneDisco, SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss:
 		return string(s)
 	default:
 		return string(SceneWarp)
@@ -221,6 +249,9 @@ func Toast(s Scene) string {
 		return "✦ radar · every session is a blip · Enter sends a ping"
 	case s == SceneDisco:
 		return "✦ disco · your typing is the beat · Enter drops the bass"
+	}
+	if t, ok := bioToast(s); ok {
+		return t
 	}
 	return "✦ " + Title(s) + " · click the HUD to switch · /pixel off to hide"
 }

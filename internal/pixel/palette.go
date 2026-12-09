@@ -194,6 +194,21 @@ const (
 	matSunGlow       // comet: the sun's breathing glow
 	matSunCorona     // comet: the sun's corona streamers, fading out
 	matSunProminence // comet: a prominence looping off the sun's limb
+
+	// dna: materials go here (at most 8; reuse matFlash and plain inks where you can)
+
+	// neuron: materials go here (at most 8; reuse matFlash and plain inks where you can)
+
+	// mitosis: materials go here (at most 8; reuse matFlash and plain inks where you can)
+
+	// physarum: materials go here (at most 8; reuse matFlash and plain inks where you can)
+
+	// turing: materials go here (at most 8; reuse matFlash and plain inks where you can)
+
+	// ants: materials go here (at most 8; reuse matFlash and plain inks where you can)
+
+	// abyss: materials go here (at most 8; reuse matFlash and plain inks where you can)
+
 	matCount
 )
 
@@ -392,6 +407,20 @@ var pixelPaletteDark = [matCount][3]string{
 	matSunGlow:          {"#FFC46A", "#FFC46A", "#FFC46A"},
 	matSunCorona:        {"#B8925C", "#B8925C", "#B8925C"},
 	matSunProminence:    {"#FF6F5E", "#FF6F5E", "#FF6F5E"},
+
+	// dna
+
+	// neuron
+
+	// mitosis
+
+	// physarum
+
+	// turing
+
+	// ants
+
+	// abyss
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

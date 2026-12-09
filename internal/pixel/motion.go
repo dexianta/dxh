@@ -21,6 +21,7 @@ type Motion struct {
 	jupiter   jupiterSky
 	supernova supernovaSky
 	starlings flock
+	bio       bioScenes // dna, neuron, mitosis, physarum, turing, ants, abyss (bio.go)
 }
 
 // EventTicks is the micro-event's length in ticks; IdleDrift is the drift added per tick.
@@ -58,6 +59,9 @@ func (mo *Motion) Send(scene Scene, active bool) {
 	case SceneStarlings:
 		mo.starlings.strike()
 	}
+	if b := mo.bio.of(scene); b != nil {
+		b.send(mo.state(scene), mo.Tick)
+	}
 }
 
 // Step advances one tick: the event counts down, a shown (active) drifting scene keeps its
@@ -77,6 +81,9 @@ func (mo *Motion) Step(scene Scene, active bool) {
 	if active && scene == SceneStarlings {
 		mo.starlings.advance(murSteps(mo.Vel), smoothstep(0, MaxVel*0.85, mo.Vel))
 	}
+	if b := mo.bio.of(scene); active && b != nil {
+		b.advance(mo.state(scene), mo.Tick)
+	}
 	if mo.Vel <= 0 {
 		mo.Vel = 0
 		return
@@ -95,6 +102,7 @@ func (mo *Motion) Reset() {
 	mo.jupiter = jupiterSky{}
 	mo.supernova = supernovaSky{}
 	mo.starlings = flock{}
+	mo.bio = bioScenes{}
 }
 
 // DriftFor is the idle drift that moves this scene's frame (0 for scenes that hold still).
@@ -216,6 +224,8 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawTransitField(c, an, st)
 	case SceneDisco:
 		drawDiscoField(c, an, mo.Pos, mo.Vel, mo.Event)
+	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss:
+		mo.bio.of(scene).draw(c, an, st, mo.Tick)
 	default:
 		drawWarpField(c, mo.Pos+mo.Drift, mo.Vel, mo.Event)
 	}
@@ -240,7 +250,7 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 // Animated reports scenes whose frame changes every tick even at rest (real-time flashes,
 // shocks and impacts), so a renderer mustn't reuse a cached frame for them.
 func Animated(scene Scene) bool {
-	return scene == SceneNebula || scene == SceneJupiter || scene == SceneStarlings
+	return scene == SceneNebula || scene == SceneJupiter || scene == SceneStarlings || bioAnimated(scene)
 }
 
 func radarBlips(blips []Blip) []radarBlip {
@@ -334,6 +344,8 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 		return collisionReadout(st.pos, st.drift)
 	case SceneTransit:
 		return transitReadout(st.pos, st.drift, st.vel)
+	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss:
+		return mo.bio.of(scene).readout(st, mo.Tick)
 	case SceneHole:
 		if !moving {
 			return "holding"
