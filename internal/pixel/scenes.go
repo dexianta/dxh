@@ -97,6 +97,14 @@ var sceneOrder = []Scene{
 	SceneAntenna,
 	SceneLorenz,
 	SceneMandelbrot,
+	SceneJulia,
+	SceneApollonian,
+	ScenePenrose,
+	ScenePrimes,
+	SceneSunflower,
+	SceneFourier,
+	SceneZeta,
+	SceneHopf,
 	SceneTesseract,
 	SceneRadar,
 	SceneDisco,
@@ -177,6 +185,22 @@ func Alias(raw string) (Scene, bool) {
 		return SceneLorenz, true
 	case "mandelbrot", "mandel", "fractal", "fractals", "seahorse", "minibrot":
 		return SceneMandelbrot, true
+	case "julia", "julia-set", "juliaset", "rabbit", "douady", "basilica", "san-marco", "siegel":
+		return SceneJulia, true
+	case "apollonian", "gasket", "apollo", "circle-packing", "descartes", "circles":
+		return SceneApollonian, true
+	case "penrose", "tiling", "tiles", "kites", "darts", "kite", "dart", "aperiodic", "quasicrystal":
+		return ScenePenrose, true
+	case "primes", "prime", "ulam", "prime-spiral", "ulam-spiral", "sacks":
+		return ScenePrimes, true
+	case "sunflower", "phyllotaxis", "golden-angle", "golden", "fibonacci", "vogel":
+		return SceneSunflower, true
+	case "fourier", "epicycles", "epicycle", "series", "dft":
+		return SceneFourier, true
+	case "zeta", "riemann", "riemann-zeta", "critical-line", "zeros", "rh":
+		return SceneZeta, true
+	case "hopf", "fibration", "hopf-fibration", "villarceau", "s3", "linked":
+		return SceneHopf, true
 	case "tesseract", "4d", "hypercube", "polytope", "polytopes", "4-cube", "24-cell", "600-cell", "120-cell":
 		return SceneTesseract, true
 	case "radar", "sonar", "scope":
