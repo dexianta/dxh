@@ -247,6 +247,18 @@ const (
 	// fourier: materials go here (at most 12)
 
 	// zeta: materials go here (at most 12)
+	matZetaGrid     // zeta: graph-paper crosses, ticks and the strip's baseline
+	matZetaAxis     // zeta: the real and imaginary axes, the phasor from 0 to ζ
+	matZetaGhostFar // zeta: the long exposure, older loops
+	matZetaGhost    // zeta: the long exposure, recent loops; the strip's last sweep
+	matZetaViolet   // zeta: the trail, oldest
+	matZetaRose     // zeta: the trail
+	matZetaAmber    // zeta: the trail, newest
+	matZetaHead     // zeta: the head, white-hot
+	matZetaZero     // zeta: the origin's target, zero marks, Gram ticks
+	matZetaFlash    // zeta: a zero's flash
+	matZetaAhead    // zeta: Enter's preview of the way to the next zero
+	matZetaScope    // zeta: Hardy's Z(t) on the strip
 
 	// hopf: materials go here (at most 12)
 
@@ -630,6 +642,18 @@ var pixelPaletteDark = [matCount][3]string{
 	// fourier
 
 	// zeta
+	matZetaGrid:     {"#232C3B", "#232C3B", "#232C3B"},
+	matZetaAxis:     {"#3B4860", "#3B4860", "#3B4860"},
+	matZetaGhostFar: {"#322E62", "#322E62", "#322E62"},
+	matZetaGhost:    {"#5046A0", "#5046A0", "#5046A0"},
+	matZetaViolet:   {"#8661D0", "#8661D0", "#8661D0"},
+	matZetaRose:     {"#D96DAE", "#D96DAE", "#D96DAE"},
+	matZetaAmber:    {"#FFB37C", "#FFB37C", "#FFB37C"},
+	matZetaHead:     {"#FFF5E6", "#FFF5E6", "#FFF5E6"},
+	matZetaZero:     {"#F2C760", "#F2C760", "#F2C760"},
+	matZetaFlash:    {"#FFF2C4", "#FFF2C4", "#FFF2C4"},
+	matZetaAhead:    {"#7EDCF2", "#7EDCF2", "#7EDCF2"},
+	matZetaScope:    {"#5FD3B0", "#5FD3B0", "#5FD3B0"},
 
 	// hopf
 
