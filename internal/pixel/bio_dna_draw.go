@@ -26,7 +26,7 @@ func dnaFrame(c *dotCanvas, an spaceAnchor) dnaGeom {
 	top, bottom := an.chatTop, math.Min(an.chatBottom, float64(c.h))
 	cx, cy, bw, bh := w/2, (top+bottom)/2, w, bottom-top
 	if openH := an.bottom - an.top; an.r >= 30 && openH >= 40 && an.cx > w*0.55 {
-		cx, cy, bw, bh = an.cx, an.top+openH*0.5, 2*an.r, openH
+		cx, cy, bw, bh = an.cx, an.top+float64(openH*0.5), 2*an.r, openH
 	}
 	need := dnaSep + 1 + 0.25 // radii either side of the axis
 	var g dnaGeom
@@ -35,15 +35,15 @@ func dnaFrame(c *dotCanvas, an spaceAnchor) dnaGeom {
 		b = clampF(math.Floor(b), 4, 8)
 		g = dnaGeom{uy: 1, vx: -1, b: b, rl: dnaRadius * b * dnaAspect}
 		// Base pairs a whole number of dots apart, each on its own cell row.
-		g.oy = math.Floor(cy-b*dnaBP/2) - 0.5*b + 1
-		g.oy -= float64(wrapMod(int(g.oy+0.5*b), 4)) - 1
+		g.oy = math.Floor(cy-float64(b*dnaBP/2)) - float64(0.5*b) + 1
+		g.oy -= float64(wrapMod(int(g.oy+float64(0.5*b)), 4)) - 1
 		g.ox = math.Floor(cx)
 	} else {
 		b := math.Min(bw*0.9/(dnaBP+1), bh*0.5*0.94/(need*dnaRadius/dnaAspect))
 		b = clampF(math.Floor(b), 3, 9)
 		g = dnaGeom{ux: 1, vy: 1, b: b, rl: dnaRadius * b / dnaAspect}
-		g.ox = math.Floor(cx-b*dnaBP/2) - 0.5*b
-		g.ox = math.Floor(g.ox+0.5*b) - 0.5*b
+		g.ox = math.Floor(cx-float64(b*dnaBP/2)) - float64(0.5*b)
+		g.ox = math.Floor(g.ox+float64(0.5*b)) - float64(0.5*b)
 		g.oy = math.Floor(cy)
 	}
 	g.sub = int(clampF(math.Ceil(g.rl*0.55), 4, 14))
@@ -62,12 +62,16 @@ type dnaPainter struct {
 	c     *dotCanvas
 	z     []int16
 	front []int32 // near backbone dots, for the crossing gaps
+	grain int     // where on the molecule the next run is: its dissolve grain moves with it
 }
 
 const dnaZNone = math.MinInt16
 
-func newDNAPainter(c *dotCanvas) *dnaPainter {
-	p := &dnaPainter{c: c, z: make([]int16, c.w*c.h)}
+func newDNAPainter(c *dotCanvas, scratch []int16) *dnaPainter {
+	if cap(scratch) < c.w*c.h {
+		scratch = make([]int16, c.w*c.h)
+	}
+	p := &dnaPainter{c: c, z: scratch[:c.w*c.h]}
 	for i := range p.z {
 		p.z[i] = dnaZNone
 	}
@@ -122,8 +126,9 @@ func (p *dnaPainter) segInk(x0, y0, z0, x1, y1, z1, dens float64, backbone bool,
 		if backbone && z < -0.35 && (x+y)&1 == 1 {
 			continue
 		}
-		// Dissolving in or out: a grain, not a lattice.
-		if dens < 1 && hash01(x*7919+y*104729, 4451) >= dens {
+		// Dissolving in or out: a grain fixed to the molecule (not to the screen, which would
+		// twinkle as the helix turns), not a lattice.
+		if dens < 1 && hash01(p.grain*64+s, 4451) >= dens {
 			continue
 		}
 		ink := fixed
@@ -164,7 +169,7 @@ func (p *dnaPainter) glow(cx, cy, r, vis float64, mat pixelMat) {
 	}
 	p.c.use(mat)
 	for y := int(math.Floor(cy - r)); y <= int(math.Ceil(cy+r)); y++ {
-		for x := int(math.Floor(cx - r*dnaAspect)); x <= int(math.Ceil(cx+r*dnaAspect)); x++ {
+		for x := int(math.Floor(cx - float64(r*dnaAspect))); x <= int(math.Ceil(cx+float64(r*dnaAspect))); x++ {
 			dx, dy := (float64(x)-cx)/dnaAspect, float64(y)-cy
 			rr := math.Sqrt(float64(dx*dx)+float64(dy*dy)) / r
 			if rr > 1 {
@@ -187,11 +192,11 @@ func (p *dnaPainter) haze(cx, cy, r, dens float64, mat pixelMat) {
 	}
 	p.c.use(mat)
 	for y := int(math.Floor(cy - r)); y <= int(math.Ceil(cy+r)); y++ {
-		for x := int(math.Floor(cx - r*dnaAspect)); x <= int(math.Ceil(cx+r*dnaAspect)); x++ {
+		for x := int(math.Floor(cx - float64(r*dnaAspect))); x <= int(math.Ceil(cx+float64(r*dnaAspect))); x++ {
 			dx, dy := (float64(x)-cx)/dnaAspect, float64(y)-cy
 			rr := math.Sqrt(float64(dx*dx)+float64(dy*dy)) / r
 			if rr <= 1 {
-				p.plot(x, y, -3, inkFar, dens*(1-rr*rr))
+				p.plot(x, y, -3, inkFar, dens*(1-float64(rr*rr)))
 			}
 		}
 	}
@@ -210,7 +215,8 @@ type dnaView struct {
 func drawDNA(c *dotCanvas, an spaceAnchor, st ambientState, s *dnaBio) {
 	clock := dnaClock(st)
 	drawDNANucleoplasm(c, clock)
-	v := &dnaView{g: dnaFrame(c, an), p: newDNAPainter(c), clock: clock, les: s.active(st)}
+	v := &dnaView{g: dnaFrame(c, an), p: newDNAPainter(c, s.zbuf), clock: clock, les: s.active(st)}
+	s.zbuf = v.p.z
 	v.psi = dnaTurn(st)
 	mols := dnaMols(dnaPhase(s.cycleTime(st)))
 	for _, m := range mols {
@@ -243,19 +249,19 @@ func drawDNANucleoplasm(c *dotCanvas, clock float64) {
 	n := int(w * h * 0.0022)
 	c.use(matNone)
 	for i := 0; i < n; i++ {
-		x := wrapModF(hash01(i, 4441)*w+float64(clock*0.004*(hash01(i, 4442)-0.5)), w)
+		x := wrapModF(float64(hash01(i, 4441)*w)+float64(clock*0.004*(hash01(i, 4442)-0.5)), w)
 		c.set(int(x), int(hash01(i, 4443)*h), inkFar)
 	}
 	for i := 0; i < int(w*h*0.00025); i++ {
 		c.use(dnaBaseMat(int(hash01(i, 4444) * 4)))
-		x := wrapModF(hash01(i, 4445)*w+float64(clock*0.01*(hash01(i, 4446)-0.5)), w)
+		x := wrapModF(float64(hash01(i, 4445)*w)+float64(clock*0.01*(hash01(i, 4446)-0.5)), w)
 		c.set(int(x), int(hash01(i, 4447)*h), inkFar)
 	}
 }
 
 // phase is strand tr's angle round its helix at axis position x.
 func (v *dnaView) phase(tr int, x float64) float64 {
-	ph := 2*math.Pi*x/dnaPerTurn + v.psi
+	ph := float64(2*math.Pi*x/dnaPerTurn) + v.psi
 	if tr == dnaTrB || tr == dnaTrA2 {
 		ph += dnaMinor * math.Pi
 	}
@@ -286,9 +292,9 @@ func dnaWindowWeight(x float64, lo, hi int) float64 {
 	a, b := float64(lo), float64(hi)+1
 	switch {
 	case x < a:
-		return smoothstep(a-1.5, a, x)
+		return dnaSmooth(a-1.5, a, x)
 	case x > b:
-		return 1 - smoothstep(b, b+1.5, x)
+		return 1 - dnaSmooth(b, b+1.5, x)
 	}
 	return 1
 }
@@ -296,7 +302,7 @@ func dnaWindowWeight(x float64, lo, hi int) float64 {
 // lat is strand tr's offset across the axis (radii) at x: its daughter's swing, any lesion's
 // kink, and the damaged strand bulging out as the repair enzyme opens the helix.
 func (v *dnaView) centre(m dnaMol, tr int, x float64) float64 {
-	c := m.sep * m.open(x)
+	c := float64(m.sep * m.open(x))
 	if tr == dnaTrB || tr == dnaTrB2 {
 		c = -c
 	}
@@ -305,8 +311,8 @@ func (v *dnaView) centre(m dnaMol, tr int, x float64) float64 {
 			continue
 		}
 		a := float64(l.age)
-		kink := 0.4 * smoothstep(dnaRpHit, dnaRpDimer, a) * (1 - smoothstep(dnaRpArrive, dnaRpOpen, a))
-		c += l.out() * kink * math.Max(0, 1-math.Abs(x-float64(l.i)-1)/4)
+		kink := 0.4 * dnaSmooth(dnaRpHit, dnaRpDimer, a) * (1 - dnaSmooth(dnaRpArrive, dnaRpOpen, a))
+		c += float64(l.out() * kink * math.Max(0, 1-math.Abs(x-float64(l.i)-1)/4))
 	}
 	return c
 }
@@ -317,7 +323,7 @@ func (v *dnaView) bulge(m dnaMol, tr int, x float64) float64 {
 			continue
 		}
 		lo, hi := l.window()
-		return l.out() * 0.6 * smoothstep(dnaRpDimer, dnaRpOpen, float64(l.age)) * dnaWindowWeight(x, lo, hi)
+		return float64(l.out() * 0.6 * dnaSmooth(dnaRpDimer, dnaRpOpen, float64(l.age)) * dnaWindowWeight(x, lo, hi))
 	}
 	return 0
 }
@@ -360,7 +366,7 @@ func (v *dnaView) mat(m dnaMol, tr, i int) pixelMat {
 
 // fade dissolves the molecule towards the ends of the view, as if it ran on beyond.
 func (v *dnaView) fade(m dnaMol, x float64) float64 {
-	ends := func(x float64) float64 { return smoothstep(0, 2.5, x) * smoothstep(dnaBP, dnaBP-2.5, x) }
+	ends := func(x float64) float64 { return dnaSmooth(0, 2.5, x) * dnaSmooth(dnaBP, dnaBP-2.5, x) }
 	return m.vis * math.Min(ends(x), ends(x+m.shift))
 }
 
@@ -386,12 +392,13 @@ func (v *dnaView) strand(m dnaMol, tr int) {
 	h := 1 / float64(v.g.sub)
 	var px, py, pz float64
 	for s := 0; s <= dnaBP*v.g.sub; s++ {
-		x := float64(s) * h
+		x := float64(float64(s) * h)
 		sx, sy, z := v.point(m, tr, x)
 		if s > 0 {
 			i := (s - 1) / v.g.sub
 			if v.has(m, tr, i) {
 				v.p.c.use(v.mat(m, tr, i))
+				v.p.grain = (m.k*8+tr)<<12 + s
 				v.p.seg(px, py, pz, sx, sy, z, v.fade(m, x-h/2), true)
 			}
 		}
@@ -406,7 +413,7 @@ func (v *dnaView) dimerTilt(m dnaMol, tr, i int) (float64, bool) {
 		if l.k != m.k || l.track != tr || l.age < dnaRpHit || l.age >= dnaRpCut || (i != l.i && i != l.i+1) {
 			continue
 		}
-		t := 0.3 * smoothstep(dnaRpHit, dnaRpDimer, float64(l.age))
+		t := 0.3 * dnaSmooth(dnaRpHit, dnaRpDimer, float64(l.age))
 		if i == l.i+1 {
 			t = -t
 		}
@@ -449,6 +456,7 @@ func (v *dnaView) rung(m dnaMol, i, t1, t2 int) {
 		if dimer {
 			ink = inkLight
 		}
+		v.p.grain = (m.k*8+tr)<<12 + i<<1 + 1<<11
 		v.p.segInk(sx, sy, sz, ex, ey, ez, dens, false, ink)
 	}
 	mx, my, mz := (x1+x2)/2, (y1+y2)/2, (z1+z2)/2
@@ -477,7 +485,7 @@ func (v *dnaView) enzymes(m dnaMol) {
 	if vis <= 0 {
 		return
 	}
-	breathe := 1 + 0.06*math.Sin(2*math.Pi*wrapModF(v.clock, 47)/47)
+	breathe := 1 + float64(0.06*math.Sin(2*math.Pi*wrapModF(v.clock, 47)/47))
 	r := math.Max(2.2, 0.4*v.g.rl/math.Sqrt(dnaAspect)) * breathe
 	for _, sgn := range [2]float64{1, -1} {
 		lead, lag := dnaTrB2, dnaTrA2
@@ -485,12 +493,12 @@ func (v *dnaView) enzymes(m dnaMol) {
 			lead, lag = dnaTrA2, dnaTrB2
 		}
 		// The helicase, prising the strands apart at the fork.
-		xf := dnaOrigin + sgn*m.e
+		xf := dnaOrigin + float64(sgn*m.e)
 		if xf > -1 && xf < dnaBP+1 {
 			v.helicase(m, xf, vis*v.fade(m, clampF(xf, 0, dnaBP)))
 		}
 		if q := m.e - dnaLead; q > 0 {
-			x := dnaOrigin + sgn*q
+			x := dnaOrigin + float64(sgn*q)
 			sx, sy := v.g.at(x+m.shift, v.centre(m, lead, x))
 			v.p.glow(sx, sy, r, vis*v.fade(m, clampF(x, 0, dnaBP)), matDNAEnzyme)
 		}
@@ -500,7 +508,7 @@ func (v *dnaView) enzymes(m dnaMol) {
 			if f < 0 || f >= 1 {
 				continue
 			}
-			x := dnaOrigin + sgn*(float64(j*dnaFrag)+0.5)
+			x := dnaOrigin + float64(sgn*(float64(j*dnaFrag)+0.5))
 			sx, sy, z := v.point(m, lag, x)
 			v.p.c.use(matFlash)
 			v.p.plot(roundInt(sx), roundInt(sy), z+2, inkLight, vis*v.fade(m, clampF(x, 0, dnaBP)))
@@ -511,7 +519,7 @@ func (v *dnaView) enzymes(m dnaMol) {
 			}
 		}
 		q, glow := dnaLagPol(m.e)
-		x := dnaOrigin + sgn*q
+		x := dnaOrigin + float64(sgn*q)
 		sx, sy := v.g.at(x+m.shift, v.centre(m, lag, x))
 		v.p.glow(sx, sy, r*0.9, vis*glow*v.fade(m, clampF(x, 0, dnaBP)), matDNAEnzyme)
 	}
@@ -527,7 +535,7 @@ func (v *dnaView) helicase(m dnaMol, x, vis float64) {
 	r := math.Max(2.6, 0.5*v.g.rl/math.Sqrt(dnaAspect))
 	v.p.c.use(matDNAEnzyme)
 	for y := int(math.Floor(cy - r)); y <= int(math.Ceil(cy+r)); y++ {
-		for x := int(math.Floor(cx - r*dnaAspect)); x <= int(math.Ceil(cx+r*dnaAspect)); x++ {
+		for x := int(math.Floor(cx - float64(r*dnaAspect))); x <= int(math.Ceil(cx+float64(r*dnaAspect))); x++ {
 			dx, dy := (float64(x)-cx)/dnaAspect, float64(y)-cy
 			rr := math.Sqrt(float64(dx*dx)+float64(dy*dy)) / r
 			switch {
@@ -550,10 +558,10 @@ func (v *dnaView) repair(m dnaMol, l dnaLesion) {
 	a := float64(l.age)
 	tx, ty, _ := v.point(m, l.track, float64(l.i)+1)
 	vis := m.vis
-	ox, oy := v.g.vx*l.out(), v.g.vy*l.out() // out from the helix
+	ox, oy := float64(v.g.vx*l.out()), float64(v.g.vy*l.out()) // out from the helix
 	// The photon: a violet streak falling on the dimer out of the open space.
 	if l.age < dnaRpHit {
-		dx, dy := ox*0.8-v.g.ux*0.6, oy*0.8-v.g.uy*0.6
+		dx, dy := float64(ox*0.8)-float64(v.g.ux*0.6), float64(oy*0.8)-float64(v.g.uy*0.6)
 		reach := math.Max(56, v.g.rl*5)
 		t := float64(l.age+1) / dnaRpHit
 		hx, hy := tx+float64(dx*reach*(1-t)), ty+float64(dy*reach*(1-t))
@@ -573,7 +581,7 @@ func (v *dnaView) repair(m dnaMol, l dnaLesion) {
 			v.p.glow(tx, ty, 2.6-f, vis, matFlash)
 		}
 		v.p.c.use(matDNAUV)
-		rr := 2.5 + 0.3*v.g.rl*f
+		rr := 2.5 + float64(0.3*v.g.rl*f)
 		n := int(rr * 7)
 		ink := uint8(inkLight)
 		if f >= 3 {
@@ -586,8 +594,8 @@ func (v *dnaView) repair(m dnaMol, l dnaLesion) {
 	}
 	// The dimer glows faintly violet until it is cut out.
 	if l.age >= dnaRpHit && l.age < dnaRpCut {
-		pulse := 0.5 + 0.5*math.Sin(a*0.5)
-		v.p.haze(tx, ty, math.Max(4, 0.55*v.g.rl), vis*(0.35+0.2*pulse), matDNAUV)
+		pulse := 0.5 + float64(0.5*math.Sin(a*0.5))
+		v.p.haze(tx, ty, math.Max(4, 0.55*v.g.rl), vis*(0.35+float64(0.2*pulse)), matDNAUV)
 	}
 	lo, hi := l.window()
 	// The incisions: a spark at each end of the stretch to come out.
@@ -602,8 +610,8 @@ func (v *dnaView) repair(m dnaMol, l dnaLesion) {
 	// The excised stretch, dimer and all, lifting away and dissolving.
 	if l.age >= dnaRpCut && l.age < dnaRpGone {
 		t := (a - dnaRpCut) / (dnaRpGone - dnaRpCut)
-		lift := 0.6 + 2.2*smoothstep(0, 1, t)
-		v.oligo(m, l, lo, hi, lift, t, vis*(1-t*t))
+		lift := 0.6 + float64(2.2*dnaSmooth(0, 1, t))
+		v.oligo(m, l, lo, hi, lift, t, vis*(1-float64(t*t)))
 	}
 	// The repair enzyme: drifts in, settles on the lesion, follows the refill, leaves.
 	var ex float64
@@ -618,9 +626,9 @@ func (v *dnaView) repair(m dnaMol, l dnaLesion) {
 			ex = float64(hi) + 1 - f
 		}
 	}
-	in := smoothstep(dnaRpDimer-4, dnaRpArrive, a)
-	leave := smoothstep(dnaRpSealed, dnaRpEnd, a)
-	off := (1-in)*3.5 + leave*2.5
+	in := dnaSmooth(dnaRpDimer-4, dnaRpArrive, a)
+	leave := dnaSmooth(dnaRpSealed, dnaRpEnd, a)
+	off := float64((1-in)*3.5) + float64(leave*2.5)
 	cx, cy := v.g.at(ex+m.shift, v.centre(m, l.track, ex)+float64(l.out()*(off+0.35)))
 	r := math.Max(2.2, 0.5*v.g.rl/math.Sqrt(dnaAspect))
 	v.p.glow(cx, cy, r, vis*in*(1-leave), matDNAEnzyme)
@@ -645,7 +653,7 @@ func (v *dnaView) oligo(m dnaMol, l dnaLesion, lo, hi int, lift, curl, vis float
 	mid := float64(lo+hi+1) / 2
 	at := func(x float64) (float64, float64) {
 		d := x - mid
-		return v.g.at(mid+m.shift+float64(d*(1-0.35*curl)), v.centre(m, l.track, x)+l.out()*(lift+float64(0.05*curl*d*d)))
+		return v.g.at(mid+m.shift+float64(d*(1-float64(0.35*curl))), v.centre(m, l.track, x)+float64(l.out()*(lift+float64(0.05*curl*d*d))))
 	}
 	v.p.c.use(matDNAStrand)
 	px, py := at(float64(lo))

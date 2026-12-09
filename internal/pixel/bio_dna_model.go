@@ -23,15 +23,15 @@ const (
 	dnaReach    = dnaOrigin + 11.0
 
 	dnaIdleRate = 10.0   // clock per unit of idle drift
-	dnaCycle    = 480.0  // clock per replication cycle
+	dnaCycle    = 540.0  // clock per replication cycle
 	dnaStart    = 0.30   // a fresh clock opens with the forks under way
 	dnaSpin     = 0.0045 // turns of the helix per unit of clock
 	dnaFire     = 0.05   // cycle phase: the forks set off from the origin…
-	dnaForkEnd  = 0.78   // …and have run out of the view
-	dnaPartFrom = 0.84   // the two daughters drift apart…
+	dnaForkEnd  = 0.74   // …and have run out of the view
+	dnaPartFrom = 0.78   // the two daughters drift apart…
 	dnaPartTo   = 0.97   // …and are gone
-	dnaInFrom   = 0.86   // a fresh parent slides in
-	dnaSlide    = 5.0    // …from this many base pairs up the axis
+	dnaInFrom   = 0.78   // a fresh parent slides in
+	dnaSlide    = 4.0    // …from this many base pairs up the axis
 )
 
 // Bases: complementary pairs differ in the low bit (A–T, G–C), pyrimidines have it set.
@@ -107,17 +107,17 @@ func dnaPhase(t float64) (u float64, k int) {
 // the end, the next parent sliding in while the two daughters drift apart.
 func dnaMols(u float64, k int) []dnaMol {
 	m := dnaMol{k: k, sep: dnaSep, vis: 1}
-	m.e = dnaReach * clampF((u-dnaFire)/(dnaForkEnd-dnaFire), 0, 1)
-	m.enz = smoothstep(0, dnaFire, u) * (1 - smoothstep(dnaForkEnd-0.04, dnaForkEnd, u))
+	m.e = float64(dnaReach * clampF((u-dnaFire)/(dnaForkEnd-dnaFire), 0, 1))
+	m.enz = dnaSmooth(0, dnaFire, u) * (1 - dnaSmooth(dnaForkEnd-0.04, dnaForkEnd, u))
 	if u > dnaPartFrom {
-		m.sep += dnaPartSep * smoothstep(dnaPartFrom, dnaPartTo, u)
-		m.vis = 1 - smoothstep(dnaPartFrom+0.02, dnaPartTo, u)
+		m.sep += float64(dnaPartSep * dnaSmooth(dnaPartFrom, dnaPartTo, u))
+		m.vis = 1 - dnaSmooth(dnaPartFrom+0.02, dnaPartTo, u)
 	}
 	out := []dnaMol{m}
 	if u > dnaInFrom {
 		t := (u - dnaInFrom) / (1 - dnaInFrom)
-		out = append(out, dnaMol{k: k + 1, sep: dnaSep, vis: smoothstep(0, 0.75, t),
-			shift: -dnaSlide * (1 - smoothstep(0, 1, t))})
+		out = append(out, dnaMol{k: k + 1, sep: dnaSep, vis: dnaSmooth(0, 0.75, t),
+			shift: float64(-dnaSlide * (1 - dnaSmooth(0, 1, t)))})
 	}
 	return out
 }
@@ -145,7 +145,7 @@ func (m dnaMol) open(x float64) float64 {
 		return 0
 	}
 	f := math.Min(1, a/dnaOpen)
-	return 1 - (1-f)*(1-f)
+	return 1 - float64((1-f)*(1-f))
 }
 
 // leading reports whether new strand tr is made continuously at pair i (towards the fork on
@@ -185,7 +185,7 @@ func dnaLagHas(q int, e float64) bool {
 	if r == 0 {
 		return e >= dnaSealAt(j)
 	}
-	g := (e - dnaFragStart(j)) * dnaLagSpeed
+	g := float64((e - dnaFragStart(j)) * dnaLagSpeed)
 	return float64(dnaFrag-1-r) < g
 }
 
@@ -198,13 +198,13 @@ func dnaLagPol(e float64) (q, glow float64) {
 		return math.Max(0, e-dnaPrime), 1
 	}
 	start := dnaFragStart(j)
-	g := (e - start) * dnaLagSpeed
+	g := float64((e - start) * dnaLagSpeed)
 	if g < dnaFrag {
 		return float64((j+1)*dnaFrag) - g, 1
 	}
 	done := start + dnaFrag/dnaLagSpeed
-	t := smoothstep(done, dnaFragStart(j+1), e)
-	return float64(j*dnaFrag) + float64(t*2*dnaFrag), 1 - 0.55*math.Sin(math.Pi*t)
+	t := dnaSmooth(done, dnaFragStart(j+1), e)
+	return float64(j*dnaFrag) + float64(t*2*dnaFrag), 1 - float64(0.55*math.Sin(math.Pi*t))
 }
 
 // --- UV damage and its repair ------------------------------------------------------------
@@ -320,7 +320,18 @@ func dnaDuplexAt(m dnaMol, tr, i int) int {
 // of the forks, nearest a spot chosen by seed. ok is false if there is nowhere (a fork
 // mid-swing everywhere).
 func dnaPickSite(m dnaMol, seed float64, others []dnaLesion) (dnaLesion, bool) {
-	target := 6 + hash01(int(wrapModF(seed*7.3, 1<<20)), 4421)*(dnaBP-12)
+	// Strictly first; then, if the forks leave no room, nearer the ends of the view; then
+	// asking only that the dimer itself sit in a double helix.
+	for strict := 2; strict >= 0; strict-- {
+		if l, ok := dnaPickSiteAt(m, seed, others, strict); ok {
+			return l, true
+		}
+	}
+	return dnaLesion{}, false
+}
+
+func dnaPickSiteAt(m dnaMol, seed float64, others []dnaLesion, strict int) (dnaLesion, bool) {
+	target := 6 + float64(hash01(int(wrapModF(seed*7.3, 1<<20)), 4421)*(dnaBP-12))
 	best, bestScore := dnaLesion{}, math.Inf(-1)
 	for _, tr := range [4]int{dnaTrA, dnaTrB, dnaTrA2, dnaTrB2} {
 		for i := 2; i < dnaBP-3; i++ {
@@ -330,7 +341,7 @@ func dnaPickSite(m dnaMol, seed float64, others []dnaLesion) (dnaLesion, bool) {
 				continue
 			}
 			b0, b1 := dnaTrackBase(m.k, tr, i), dnaTrackBase(m.k, tr, i+1)
-			if !dnaPyrimidine(b0) || !dnaPyrimidine(b1) || !dnaSiteClear(m, l, others) {
+			if !dnaPyrimidine(b0) || !dnaPyrimidine(b1) || !dnaSiteClear(m, l, others, strict) {
 				continue
 			}
 			l.tt = b0 == dnaT && b1 == dnaT
@@ -346,13 +357,16 @@ func dnaPickSite(m dnaMol, seed float64, others []dnaLesion) (dnaLesion, bool) {
 	return best, bestScore > math.Inf(-1)
 }
 
-// dnaSiteClear reports a lesion's whole repair stretch lying in one settled double helix:
-// clear of the swing behind a fork and of other lesions, and (on a daughter) with its new
-// strand complete.
-func dnaSiteClear(m dnaMol, l dnaLesion, others []dnaLesion) bool {
+// dnaSiteClear reports a lesion's repair stretch lying in one double helix, clear of the
+// forks and of other lesions, and (on a daughter) with its new strand made. strict 2 keeps
+// the stretch two pairs in from the view's ends, 1 one pair; 0 asks it only of the dimer.
+func dnaSiteClear(m dnaMol, l dnaLesion, others []dnaLesion, strict int) bool {
 	lo, hi := l.window()
-	if lo < 2 || hi > dnaBP-3 {
+	if edge := strict; lo < edge || hi > dnaBP-1-edge {
 		return false
+	}
+	if strict == 0 {
+		lo, hi = l.i, l.i+1
 	}
 	for _, o := range others {
 		if !o.on || o.k != l.k {
@@ -381,4 +395,11 @@ func dnaSiteClear(m dnaMol, l dnaLesion, others []dnaLesion) bool {
 		}
 	}
 	return true
+}
+
+// dnaSmooth is smoothstep with its product rounded on its own, so native and wasm builds
+// (with and without fused multiply-add) agree to the bit.
+func dnaSmooth(e0, e1, x float64) float64 {
+	t := clampF((x-e0)/(e1-e0), 0, 1)
+	return float64(t*t) * (3 - float64(2*t))
 }

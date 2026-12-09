@@ -19,7 +19,7 @@ import (
 // slowly. Enter sends a UV photon: it welds two neighbouring thymines on one strand into a
 // dimer that kinks the helix, and nucleotide excision repair cuts out the damaged stretch and
 // fills it back in from the intact strand, leaving a patch of new DNA. The forks wait while
-// it works (a checkpoint stall).
+// it works.
 //
 // What it gets right:
 //   - B-DNA is right-handed, ~10.5 base pairs a turn, its pitch (~34–36 Å) about 1.8 times
@@ -44,7 +44,9 @@ import (
 // eukaryotes, 1–2 kb in bacteria), the excised stretch is 6 nt (really 24–32 nt in humans,
 // 12–13 in E. coli), RNA primers, clamps and single-strand binding proteins aren't shown,
 // the enzymes are small soft beads (really much bigger than the helix is wide), the daughter
-// helices are drawn untangled (topoisomerases do that), and forks run ~1000 bp/s in bacteria.
+// helices are drawn untangled (topoisomerases do that) and part at once (sister chromatids
+// separate much later, in mitosis), forks run ~1000 bp/s in bacteria, and the forks simply
+// wait out a repair (damage does slow replication through checkpoints, but not like this).
 
 const (
 	dnaToast    = "✦ dna · typing drives the replication forks · Enter fires a UV photon"
@@ -58,6 +60,7 @@ type dnaBio struct {
 	last    float64 // the clock as of the last tick
 	held    float64 // clock the forks have waited out
 	lesions [2]dnaLesion
+	zbuf    []int16 // scratch depth buffer, reused frame to frame
 }
 
 // dnaClock is the scene's clock: distance typed, plus idle drift.
@@ -163,18 +166,19 @@ func (s *dnaBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
 }
 
 func (s *dnaBio) readout(st ambientState, tick int) string {
+	u, k := dnaPhase(s.cycleTime(st))
 	var latest *dnaLesion
 	for _, l := range s.active(st) {
-		if l.age < dnaRpEnd && (latest == nil || l.age < latest.age) {
+		shown := l.k == k && u < dnaPartTo || l.k == k+1 && u > dnaInFrom
+		if shown && l.age < dnaRpEnd && (latest == nil || l.age < latest.age) {
 			latest = &l
 		}
 	}
 	if latest != nil {
 		return dnaRepairReadout(*latest)
 	}
-	u, k := dnaPhase(s.cycleTime(st))
 	m := dnaMols(u, k)[0]
-	count := dnaCount(float64(k)*2*dnaReach + 2*m.e)
+	count := dnaCount(float64(float64(k)*2*dnaReach) + float64(2*m.e))
 	switch {
 	case u < dnaFire:
 		return "origin firing · " + count

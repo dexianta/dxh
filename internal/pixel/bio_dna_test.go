@@ -15,16 +15,16 @@ func dnaAtPhase(u float64) ambientState {
 	return ambientState{pos: u*dnaCycle - dnaStart*dnaCycle + 10*dnaCycle}
 }
 
-// cropCols cuts a canvasPNG image down to terminal columns [from, to).
-func cropCols(img *image.RGBA, from, to int) *image.RGBA {
+// dnaCropCols cuts a canvasPNG image down to terminal columns [from, to).
+func dnaCropCols(img *image.RGBA, from, to int) *image.RGBA {
 	r := image.Rect(from*8, 0, to*8, img.Bounds().Dy())
 	out := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
 	draw.Draw(out, out.Bounds(), img, r.Min, draw.Src)
 	return out
 }
 
-// grid lays frames out per rows of n.
-func grid(imgs []*image.RGBA, n int) *image.RGBA {
+// dnaGrid lays frames out per rows of n.
+func dnaGrid(imgs []*image.RGBA, n int) *image.RGBA {
 	var rows []*image.RGBA
 	for i := 0; i < len(imgs); i += n {
 		row := append([]*image.RGBA(nil), imgs[i:min(i+n, len(imgs))]...)
@@ -69,7 +69,7 @@ func TestDNAStrip(t *testing.T) {
 		shot := func(draw func(c *dotCanvas)) *image.RGBA {
 			c := newDotCanvas(sz.cols*2, sz.rows*4)
 			draw(c)
-			return cropCols(canvasPNG(c), sz.crop[0], sz.crop[1])
+			return dnaCropCols(canvasPNG(c), sz.crop[0], sz.crop[1])
 		}
 		// A whole cycle.
 		var cycle []*image.RGBA
@@ -82,7 +82,7 @@ func TestDNAStrip(t *testing.T) {
 		if sz.name == "column" {
 			per = 5
 		}
-		writePNG(t, dir+"/dna_cycle_"+sz.name+".png", grid(cycle, per))
+		writePNG(t, dir+"/dna_cycle_"+sz.name+".png", dnaGrid(cycle, per))
 
 		// Idle: a few seconds apart, then typing.
 		var idle []*image.RGBA
@@ -96,7 +96,7 @@ func TestDNAStrip(t *testing.T) {
 			}
 			idle = append(idle, shot(func(c *dotCanvas) { mo.bio.dna.draw(c, sz.an, mo.state(SceneDNA), mo.Tick) }))
 		}
-		writePNG(t, dir+"/dna_idle_"+sz.name+".png", grid(idle, per))
+		writePNG(t, dir+"/dna_idle_"+sz.name+".png", dnaGrid(idle, per))
 
 		// Enter, frame by frame.
 		var ev []*image.RGBA
@@ -116,8 +116,8 @@ func TestDNAStrip(t *testing.T) {
 		if sz.name == "column" {
 			en = 4
 		}
-		writePNG(t, dir+"/dna_enter_"+sz.name+"_a.png", grid(ev[:8], en))
-		writePNG(t, dir+"/dna_enter_"+sz.name+"_b.png", grid(ev[8:], en))
+		writePNG(t, dir+"/dna_enter_"+sz.name+"_a.png", dnaGrid(ev[:8], en))
+		writePNG(t, dir+"/dna_enter_"+sz.name+"_b.png", dnaGrid(ev[8:], en))
 	}
 }
 
@@ -140,7 +140,7 @@ func TestDNAOne(t *testing.T) {
 		}
 		c := newDotCanvas(sz.cols*2, sz.rows*4)
 		s.draw(c, sz.an, st, 0)
-		writePNG(t, dir+"/dna_one_"+sz.name+".png", cropCols(canvasPNG(c), sz.crop[0], sz.crop[1]))
+		writePNG(t, dir+"/dna_one_"+sz.name+".png", dnaCropCols(canvasPNG(c), sz.crop[0], sz.crop[1]))
 	}
 }
 
@@ -484,5 +484,134 @@ func BenchmarkDNAFrame(b *testing.B) {
 	an := CenteredAnchor(184, 44)
 	for i := 0; i < b.N; i++ {
 		mo.Frame(SceneDNA, 184, 44, an, nil)
+	}
+}
+
+// Enter always finds a site: every molecule, every phase.
+func TestDNAEnterAlwaysStrikes(t *testing.T) {
+	miss, tt, total := 0, 0, 0
+	for k := 0; k < 300; k++ {
+		for p := 0; p < 48; p++ {
+			var s dnaBio
+			st := ambientState{pos: (float64(k)+float64(p)/48)*dnaCycle - dnaStart*dnaCycle + 0.5, event: pixelEventTicks}
+			st.eventPos = st.pos
+			l, ok := s.strike(st)
+			total++
+			if !ok {
+				miss++
+				continue
+			}
+			if l.tt {
+				tt++
+			}
+		}
+	}
+	t.Logf("%d misses, %d TT of %d", miss, tt, total)
+	if miss > 0 {
+		t.Fatalf("Enter found no site %d times in %d", miss, total)
+	}
+}
+
+// TestDNALongReplay writes a long dna replay — several whole cycles, typing in bursts, Enter
+// at different phases — to compare the wasm build with native byte for byte (the shared
+// replay only covers 70 ticks):
+//
+//	DXH_DNA_REPLAY=/tmp/dna-native.bin go test ./internal/pixel -run TestDNALongReplay
+func TestDNALongReplay(t *testing.T) {
+	path := os.Getenv("DXH_DNA_REPLAY")
+	if path == "" {
+		t.Skip("set DXH_DNA_REPLAY=<file>")
+	}
+	var b []byte
+	for _, sz := range [][2]int{{184, 44}, {72, 30}, {120, 40}} {
+		var mo Motion
+		for s := 0; s < 900; s++ {
+			dnaReplayInput(&mo, s)
+			cells, _ := mo.Frame(SceneDNA, sz[0], sz[1], CenteredAnchor(sz[0], sz[1]), nil)
+			for _, c := range cells {
+				b = append(b, c.Bits, c.Ink, uint8(c.Mat))
+			}
+			cap, fig := mo.Status(SceneDNA, nil)
+			b = append(b, []byte(cap+"\t"+fig+"\n")...)
+		}
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dnaReplayInput is the long replay's script for tick s (mirrored in the node script).
+func dnaReplayInput(mo *Motion, s int) {
+	if s%60 < 35 {
+		mo.Key(false)
+		if s%3 == 0 {
+			mo.Key(s%9 == 0)
+		}
+	}
+	if s%137 == 40 {
+		mo.Send(SceneDNA, true)
+	}
+	mo.Step(SceneDNA, true)
+}
+
+// Calm all the way round: at every phase of the cycle, resting or flat out, and during a
+// repair, few cells change from one tick to the next and the slide-in stays gentle.
+func TestDNACalmAllCycleLong(t *testing.T) {
+	for _, sz := range dnaShotSizes() {
+		g := dnaFrame(newDotCanvas(sz.cols*2, sz.rows*4), sz.an)
+		for _, vel := range []float64{0, MaxVel} {
+			for p := 0; p < 32; p++ {
+				for _, enter := range []bool{false, true} {
+					mo := Motion{Pos: float64(p)/32*dnaCycle + 3*dnaCycle}
+					mo.Step(SceneDNA, true)
+					if enter {
+						mo.Send(SceneDNA, true)
+						for i := 0; i < 40; i++ { // into the slow middle of the repair
+							mo.Step(SceneDNA, true)
+						}
+					}
+					prev, _ := mo.Frame(SceneDNA, sz.cols, sz.rows, sz.an, nil)
+					var flips, lit float64
+					parting := false
+					for k := 0; k < 8; k++ {
+						u0, k0 := dnaPhase(mo.bio.dna.cycleTime(mo.state(SceneDNA)))
+						mo.Vel = vel
+						mo.Step(SceneDNA, true)
+						u1, k1 := dnaPhase(mo.bio.dna.cycleTime(mo.state(SceneDNA)))
+						if k1 == k0 && u1 > dnaPartFrom {
+							// The daughters drifting apart and the parent sliding in move
+							// whole molecules, so most cells change; bound the motion instead.
+							parting = true
+							a, b := dnaMols(u0, k0), dnaMols(u1, k1)
+							if d := math.Abs(b[0].sep-a[0].sep) * g.rl; d > 1.5 {
+								t.Fatalf("%s vel %.1f: the daughters part %.2f dots a tick", sz.name, vel, d)
+							}
+							if len(a) == 2 && len(b) == 2 {
+								if d := math.Abs(b[1].shift-a[1].shift) * g.b; d > 2 {
+									t.Fatalf("%s vel %.1f: the new parent slides %.2f dots a tick", sz.name, vel, d)
+								}
+							}
+						}
+						cells, _ := mo.Frame(SceneDNA, sz.cols, sz.rows, sz.an, nil)
+						for j := range cells {
+							if cells[j].Bits != 0 || prev[j].Bits != 0 {
+								lit++
+								if cells[j].Ink != prev[j].Ink || cells[j].Mat != prev[j].Mat {
+									flips++
+								}
+							}
+						}
+						prev = cells
+					}
+					limit := 0.15
+					if vel > 0 {
+						limit = 0.33
+					}
+					if share := flips / lit; share > limit && !(parting && vel > 0) {
+						t.Errorf("%s vel %.1f phase %d/32 enter=%v: %.0f%% of lit cells change a tick", sz.name, vel, p, enter, share*100)
+					}
+				}
+			}
+		}
 	}
 }
