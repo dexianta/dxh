@@ -162,10 +162,25 @@ type mbLayer struct {
 	ramp *[9]pixelMat
 }
 
-// paint draws dot (x, y) from the layer; faint (outside the open area) keeps only the
-// stipple, thinned.
+// paint draws dot (x, y) from the layer; faint (outside the open area) is only a sparse, dim
+// indigo stipple.
+//
+// Structure is the hero. Where the set comes within mbDust dots (the distance estimate,
+// interpolated between samples, so its contour is smooth) it is drawn as a silhouette: a
+// crisp outline in gold and amber, a dim plum half-tone inside it (at braille resolution
+// the filaments themselves are finer than a dot, so they are drawn as the shapes they make,
+// not as speckle). The set's dark body has a gold rim. Round the silhouettes a thin glow
+// fades into the open plane, which is a quiet indigo-violet stipple in the equipotential
+// bands.
 func (l *mbLayer) paint(c *dotCanvas, x, y int, faint bool) {
 	kind, nu, d := l.f.at(x, y)
+	if faint {
+		if kind != mbIn && hash01(y*7919+x, 7105) < 0.022 {
+			c.use(matMbIndigo)
+			c.set(x, y, inkFar)
+		}
+		return
+	}
 	th := (bayer4[y&3][x&3] + 0.5) / 16
 	t := 1.0
 	switch kind {
@@ -177,55 +192,45 @@ func (l *mbLayer) paint(c *dotCanvas, x, y int, faint bool) {
 		t = l.tone.tone(nu)
 	}
 	ramp := l.ramp
-	tt := float64(t * 8)
-	i := int(tt)
-	band := tt - float64(i)
-	if faint {
-		if hash01(y*7919+x, 7105) < float64(float64(0.012+float64(0.05*t))*float64(0.6+float64(0.8*band))) {
-			c.use(ramp[min(i, 5)])
-			c.set(x, y, inkFar)
-		}
-		return
-	}
-	// The rim: a dot touching the set's dark body is drawn, so every bulb has a crisp edge.
+	// The rim: a dot touching the set's dark body, so every bulb has a crisp edge.
 	if l.f.touchesInside(x, y) {
 		c.use(ramp[7])
 		c.set(x, y, inkNear)
 		return
 	}
-	// The set's dust: where filaments pass within half a dot, a lace whose density and
-	// colour follow ν.
-	if d < l.f.dust {
-		if d < 0.03 && hash01(y*7919+x, 7103) < 0.1 {
-			c.use(ramp[8])
-			c.set(x, y, inkLight)
+	dust := l.f.dust
+	if d < dust {
+		tb := l.tone.broadAt(x, y)
+		if l.f.dustEdge(x, y, dust) {
+			// The silhouette's outline: gold where the set is densest, amber elsewhere.
+			c.use(ramp[6+int(float64(tb*1.99))])
+			c.set(x, y, inkNear)
 			return
 		}
-		tb := l.tone.broadAt(x, y)
-		// Its outline solid and a shade warmer, so the shapes read; inside, an even half-tone.
-		if l.f.dustEdge(x, y) {
-			c.use(ramp[4+int(float64(tb*3.99))])
-			c.set(x, y, inkNear)
-		} else if float64(0.38+float64(0.3*tb)) > th {
-			c.use(ramp[3+int(float64(tb*4.99))])
+		// Inside it a calm half-tone, a touch denser where the filaments are closest.
+		if float64(0.14+float64(0.16*tb)+float64(0.1*clampF(1-d*2, 0, 1))) > th {
+			c.use(ramp[3+int(float64(tb*1.99))])
 			c.set(x, y, inkMid)
 		}
 		return
 	}
-	// The glow round the set, thinning out over a few dots.
-	open := float64(0.03+float64(0.1*t)) * float64(0.6+float64(0.8*band))
+	// The glow round the silhouettes, thinning out over a few dots…
+	tt := float64(t * 8)
+	i := int(tt)
+	band := tt - float64(i)
+	open := float64(0.02+float64(0.06*t)) * float64(0.6+float64(0.8*band))
 	glow := 0.0
-	if d < 12 { // (further out the glow is far fainter than the stipple)
-		glow = float64(0.42 * mbExp(-(d-l.f.dust)/2.2))
+	if d < 10 {
+		glow = float64(0.3 * mbExp(-(d-dust)/1.6))
 	}
 	if glow > open && glow > th {
-		c.use(ramp[min(i, 6)])
-		c.set(x, y, inkMid)
+		c.use(ramp[2+min(i/4, 1)])
+		c.set(x, y, inkFar)
 		return
 	}
-	// The open plane: a faint stipple in the equipotential bands.
+	// …and the open plane: a quiet stipple in the equipotential bands.
 	if open > th {
-		c.use(ramp[min(i, 5)])
+		c.use(ramp[min(i/2, 3)])
 		c.set(x, y, inkFar)
 	}
 }
@@ -335,6 +340,11 @@ func drawMandelbrot(c *dotCanvas, an spaceAnchor, st ambientState, s *mandelbrot
 		whole = s.diveLayer(c, fr, box, u-1)
 		fade = mbSmooth(mbSeamA, mbSeamB, u)
 	}
+	// The hand-over's clearing is centred on the minibrot, which (as the dive's fixed point
+	// F) sits at the same dot all the way down; it reaches the frame's far corner by the end.
+	cx, cy := mbSeahorse.view(fr, u).dot(mbSeahorse.fx, mbSeahorse.fy)
+	ex, ey := math.Abs(cx-fr.gx)+fr.hx, math.Abs(cy-fr.gy)+fr.hy
+	front := float64(float64(math.Sqrt(float64(ex*ex)+float64(ey*ey))+8) * fade)
 	// Enter's Julia set: blooming out from its c (where c lies in the view, held inside the
 	// frame), holding, then dissolving away.
 	var jl mbLayer
@@ -364,10 +374,21 @@ func drawMandelbrot(c *dotCanvas, an spaceAnchor, st ambientState, s *mandelbrot
 					continue
 				}
 			}
-			if h < fade {
+			switch {
+			case fade >= 1:
 				whole.paint(c, x, y, faint)
-			} else {
+			case fade <= 0:
 				deep.paint(c, x, y, faint)
+			default:
+				// A clearing spreads out from the minibrot: inside its soft front the
+				// whole set, beyond it the deep view's tangle.
+				dx, dy := float64(x)+0.5-cx, float64(y)+0.5-cy
+				r := math.Sqrt(float64(dx*dx) + float64(dy*dy))
+				if r < float64(front+float64(14*(h-0.5))) {
+					whole.paint(c, x, y, faint)
+				} else {
+					deep.paint(c, x, y, faint)
+				}
 			}
 		}
 	}

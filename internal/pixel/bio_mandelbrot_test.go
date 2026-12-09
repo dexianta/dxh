@@ -13,7 +13,21 @@ import (
 
 // mbState is the dive at u (0 … 1) with nothing typed: idle drift alone.
 func mbState(u float64) ambientState {
-	return ambientState{drift: wrapModF(u-mbOpenU, 1) * mbIdleLoop}
+	return ambientState{drift: wrapModF(mbLoopTime(u)-mbOpenP, 1) * mbIdleLoop}
+}
+
+// mbLoopTime inverts mbPace: the loop time p at which the dive is at u.
+func mbLoopTime(u float64) float64 {
+	lo, hi := u-0.2, u+0.2
+	for k := 0; k < 60; k++ {
+		m := (lo + hi) / 2
+		if m-mbPaceAmp*math.Sin(2*math.Pi*(m-mbPaceAt))/(2*math.Pi) < u {
+			lo = m
+		} else {
+			hi = m
+		}
+	}
+	return wrapModF(lo, 1)
 }
 
 // mbCropScale cuts r out of src and scales it up k times (nearest neighbour).
@@ -76,11 +90,17 @@ func TestMandelbrotStripPNG(t *testing.T) {
 	writePNG(t, dir+"/mandelbrot_seam.png", mbGrid(seam, 5))
 	column := proseAnchor(184, 2, 42)
 	narrow := proseAnchor(100, 2, 28)
-	var tui []*image.RGBA
+	var tui, cols []*image.RGBA
 	for _, u := range []float64{0.015, 0.2, 0.45, 0.7, 0.86} {
 		tui = append(tui, frame(184, 44, column, mbState(u), nil))
 	}
 	writePNG(t, dir+"/mandelbrot_column.png", mbGrid(tui, 2))
+	// The column alone (cols 113–184), every stretch of the dive.
+	for k := 0; k < 14; k++ {
+		img := frame(184, 44, column, mbState(float64(k)/14), nil)
+		cols = append(cols, mbCropScale(img, image.Rect(113*8, 0, 184*8, 44*16), 1))
+	}
+	writePNG(t, dir+"/mandelbrot_column_dive.png", mbGrid(cols, 7))
 	var nar []*image.RGBA
 	for _, u := range []float64{0.015, 0.3, 0.6, 0.85} {
 		nar = append(nar, frame(100, 30, narrow, mbState(u), nil))
@@ -299,8 +319,8 @@ func TestMandelbrotMovesCalmlyAndSmoothly(t *testing.T) {
 		vel   float64
 		start float64
 		limit float64
-	}{{"idle", 0, 0.3, 0.12}, {"typing", MaxVel, 0.3, 0.3}, {"idle deep", 0, 0.7, 0.12}, {"typing at the seam", MaxVel, 0.83, 0.4}, {"typing gently at the seam", 1.2, 0.83, 0.3}} {
-		mo := Motion{Drift: wrapModF(tc.start-mbOpenU, 1) * mbIdleLoop}
+	}{{"idle", 0, 0.3, 0.12}, {"typing", MaxVel, 0.3, 0.3}, {"idle deep", 0, 0.7, 0.12}, {"typing flat out at the seam", MaxVel, 0.83, 0.45}, {"typing gently at the seam", 1.2, 0.83, 0.3}} {
+		mo := Motion{Drift: mbState(tc.start).drift}
 		mo.Vel = tc.vel
 		mo.Step(SceneMandelbrot, true)
 		prev, _ := mo.Frame(SceneMandelbrot, 180, 56, an, nil)

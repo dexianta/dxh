@@ -61,8 +61,8 @@ const (
 // set near the edge of the Mandelbrot set is a dust of points itself, so there only the
 // nearest fifth of a dot is, to keep its clusters apart.
 const (
-	mbDust      = 0.5
-	mbJuliaDust = 0.2
+	mbDust      = 1.2
+	mbJuliaDust = 0.5
 )
 
 // mbBox is a rectangle of dots, [x0, x1) × [y0, y1).
@@ -341,10 +341,10 @@ func (f *mbField) touchesInside(x, y int) bool {
 	return y > 0 && f.kind[i-f.stride] == mbIn
 }
 
-// dustEdge reports a dot of the set's dust with a neighbour (left, right, up, down) out in
-// the open plane.
-func (f *mbField) dustEdge(x, y int) bool {
+// dustEdge reports a dot of the set's dust (within dust dots of it) with a neighbour (left,
+// right, up, down) out in the open plane.
+func (f *mbField) dustEdge(x, y int, dust float64) bool {
 	i := y*f.stride + x
-	open := func(j int) bool { return f.kind[j] == mbOut && f.dist[j] >= f.dust }
+	open := func(j int) bool { return f.kind[j] == mbOut && f.dist[j] >= dust }
 	return (x > 0 && open(i-1)) || open(i+1) || open(i+f.stride) || (y > 0 && open(i-f.stride))
 }

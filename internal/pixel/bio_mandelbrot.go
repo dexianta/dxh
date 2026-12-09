@@ -67,7 +67,7 @@ const (
 
 	mbTypeLoop = 2400.0 // dots typed per loop of the dive…
 	mbIdleLoop = 160.0  // …or units of idle drift (0.04 a tick: about 8 minutes)
-	mbOpenU    = 0.015  // where a fresh clock opens: just into the dive, on the whole set
+	mbOpenP    = 0.9668 // where a fresh clock opens (loop time): u ≈ 0.015, just into the dive, on the whole set
 
 	// The hand-over to the whole set: from mbSeamA the deep view dissolves into the view
 	// of the set itself (zoomed out by the same factor), done by mbSeamB.
@@ -102,10 +102,26 @@ var mbSeahorse = mbTarget{
 	},
 }
 
-// mbClock is how far through the loop the dive is (0 … 1).
+// mbClock is how far through the loop the dive is (0 … 1): the loop's time, paced by
+// mbPace.
 func mbClock(st ambientState) float64 {
-	return wrapModF(float64(st.pos/mbTypeLoop)+float64(st.drift/mbIdleLoop)+mbOpenU, 1)
+	return mbPace(wrapModF(float64(st.pos/mbTypeLoop)+float64(st.drift/mbIdleLoop)+mbOpenP, 1))
 }
+
+// mbPace turns the loop's time p into the dive's place u, lingering where the spirals are
+// big enough to read at terminal resolution (the seahorses and their tails, about ×10²–×10⁴,
+// where the dive goes at 0.6× speed) and hurrying through the finest tangle just before the
+// minibrot (1.4×). The warp is smooth and periodic, so the loop stays seamless
+// and the zoom never jerks: u = p − a·sin 2π(p − p0) / 2π.
+func mbPace(p float64) float64 {
+	sn, _ := mbSinCos(float64(mbTwoPi * (p - mbPaceAt)))
+	return wrapModF(p-float64(float64(mbPaceAmp*sn)/mbTwoPi), 1)
+}
+
+const (
+	mbPaceAt  = 0.33 // the slowest place (the fastest is half a loop on)
+	mbPaceAmp = 0.4  // 0.6× speed there, 1.4× opposite
+)
 
 // mandelbrotBio remembers Enter's Julia set and the fields last drawn (a memo: drawing the
 // same state twice draws the same frame, computed once).
