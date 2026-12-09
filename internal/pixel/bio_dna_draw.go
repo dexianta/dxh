@@ -2,58 +2,57 @@ package pixel
 
 import "math"
 
-// Drawing the dna scene: the molecule's strands and base pairs go through a small depth
-// buffer so the near side of the helix hides the far side, and a one-dot gap opens behind a
-// near backbone where it crosses something further back.
+// Drawing the dna scene. Everything is placed in "world" units — vertical dots, with x
+// divided by the dots' aspect so circles stay round — on a frame (U up the tilted axis, V
+// across it, W towards the viewer), then projected with a slight look down. A small depth
+// buffer gives the near side of the helix the last word.
 
 const dnaAspect = 1.15 // terminal dots are a little narrower than tall
 
-// dnaGeom places the molecule on the canvas.
+// dnaGeom places the helix on the canvas.
 type dnaGeom struct {
-	ox, oy float64 // where the axis is at base-pair coordinate 0
-	ux, uy float64 // along the axis
-	vx, vy float64 // across it: (across, along, towards the viewer) is right-handed
-	b      float64 // dots per base pair along the axis
-	rl     float64 // the helix radius across the axis, in dots
-	sub    int     // samples per base pair along a backbone
+	cx, cy      float64 // the middle of the axis (world)
+	ux, uy      float64 // up the axis (world, y down)
+	vx, vy      float64 // across it: (across, up, towards the viewer) is right-handed
+	b           float64 // world units per base pair along the axis
+	r           float64 // the helix radius
+	rt          float64 // the backbone tube's radius
+	half        float64 // half the axis length drawn
+	top, bottom float64 // where the helix fades out (dots)
+	ce, se      float64 // cos, sin of the look down
 }
 
-// dnaFrame lays the molecule along the open area's longer side: upright in the column beside
-// the chat, lying down on a wide screen. Its size keeps B-DNA's proportions (rise to radius)
-// and leaves room either side for the daughters.
+// dnaFrame stands the helix in the open area, top leaning right, as tall as the area and as
+// wide as B-DNA's proportions allow with ~2 turns in view (at most ~40% of the width).
 func dnaFrame(c *dotCanvas, an spaceAnchor) dnaGeom {
 	w := float64(c.w)
 	top, bottom := an.chatTop, math.Min(an.chatBottom, float64(c.h))
-	cx, cy, bw, bh := w/2, (top+bottom)/2, w, bottom-top
+	cx, bw := w/2, w
 	if openH := an.bottom - an.top; an.r >= 30 && openH >= 40 && an.cx > w*0.55 {
-		cx, cy, bw, bh = an.cx, an.top+float64(openH*0.5), 2*an.r, openH
+		cx, bw, top, bottom = an.cx, 2*an.r, an.top, math.Min(an.bottom, float64(c.h))
 	}
-	need := dnaSep + 1 + 0.25 // radii either side of the axis
-	var g dnaGeom
-	if bh >= bw/dnaAspect {
-		b := math.Min(bh*0.92/(dnaBP+1), bw*0.5*0.94/(need*dnaRadius*dnaAspect))
-		b = clampF(math.Floor(b), 4, 8)
-		g = dnaGeom{uy: 1, vx: -1, b: b, rl: dnaRadius * b * dnaAspect}
-		// Base pairs a whole number of dots apart, each on its own cell row.
-		g.oy = math.Floor(cy-float64(b*dnaBP/2)) - float64(0.5*b) + 1
-		g.oy -= float64(wrapMod(int(g.oy+float64(0.5*b)), 4)) - 1
-		g.ox = math.Floor(cx)
-	} else {
-		b := math.Min(bw*0.9/(dnaBP+1), bh*0.5*0.94/(need*dnaRadius/dnaAspect))
-		b = clampF(math.Floor(b), 3, 9)
-		g = dnaGeom{ux: 1, vy: 1, b: b, rl: dnaRadius * b / dnaAspect}
-		g.ox = math.Floor(cx-float64(b*dnaBP/2)) - float64(0.5*b)
-		g.ox = math.Floor(g.ox+float64(0.5*b)) - float64(0.5*b)
-		g.oy = math.Floor(cy)
+	bh := bottom - top
+	ct, stl := math.Cos(dnaTilt), math.Sin(dnaTilt)
+	pitchPerDiameter := dnaPerTurn / (2 * dnaRadius)
+	d := math.Min(0.42*bw/dnaAspect, bh/ct/(dnaTurns*pitchPerDiameter))
+	d = math.Max(d, 12)
+	r := d / 2
+	return dnaGeom{
+		cx: cx / dnaAspect, cy: (top + bottom) / 2,
+		ux: stl, uy: -ct, vx: ct, vy: stl,
+		b: r / dnaRadius, r: r, rt: math.Max(1.2, float64(0.12*r)),
+		half: bh/2/ct + r, top: top, bottom: bottom,
+		ce: math.Cos(dnaTipView), se: math.Sin(dnaTipView),
 	}
-	g.sub = int(clampF(math.Ceil(g.rl*0.55), 4, 14))
-	return g
 }
 
-// at maps axis position x (base pairs) and an offset across the axis (radii) to dots.
-func (g dnaGeom) at(x, lat float64) (float64, float64) {
-	a, l := float64(x*g.b), float64(lat*g.rl)
-	return g.ox + float64(a*g.ux) + float64(l*g.vx), g.oy + float64(a*g.uy) + float64(l*g.vy)
+// project maps a point on the helix's frame — a up the axis, l across, d towards the viewer
+// (world units) — to dots, and its depth.
+func (g dnaGeom) project(a, l, d float64) (x, y, z float64) {
+	s := float64(a*g.ce) - float64(d*g.se) // looking down a little: the far side rides higher
+	wx := g.cx + float64(s*g.ux) + float64(l*g.vx)
+	wy := g.cy + float64(s*g.uy) + float64(l*g.vy)
+	return float64(wx * dnaAspect), wy, float64(d*g.ce) + float64(a*g.se)
 }
 
 // --- the depth buffer ----------------------------------------------------------------------
@@ -61,13 +60,13 @@ func (g dnaGeom) at(x, lat float64) (float64, float64) {
 type dnaPainter struct {
 	c     *dotCanvas
 	z     []int16
-	front []int32 // near backbone dots, for the crossing gaps
-	grain int     // where on the molecule the next run is: its dissolve grain moves with it
+	edge  func(y int) float64 // fade at the open area's top and bottom
+	front []int32             // near backbone dots, for the crossing gaps
 }
 
 const dnaZNone = math.MinInt16
 
-func newDNAPainter(c *dotCanvas, scratch []int16) *dnaPainter {
+func newDNAPainter(c *dotCanvas, scratch []int16, top, bottom float64) *dnaPainter {
 	if cap(scratch) < c.w*c.h {
 		scratch = make([]int16, c.w*c.h)
 	}
@@ -75,29 +74,24 @@ func newDNAPainter(c *dotCanvas, scratch []int16) *dnaPainter {
 	for i := range p.z {
 		p.z[i] = dnaZNone
 	}
+	p.edge = func(y int) float64 {
+		f := float64(y)
+		return dnaSmooth(top, top+10, f) * dnaSmooth(bottom, bottom-10, f)
+	}
 	return p
 }
 
-// dnaInk is a dot's ink by depth (z in radii, +1 nearest).
-func dnaInk(z float64) uint8 {
-	switch {
-	case z > 0.3:
-		return inkNear
-	case z > -0.4:
-		return inkMid
-	}
-	return inkFar
-}
-
-// plot sets a dot if nothing nearer holds it; dens < 1 dithers it out.
+// plot sets a dot (z in world units, nearer is larger) if nothing nearer holds it. dens < 1
+// thins it with a grain fixed to the screen.
 func (p *dnaPainter) plot(x, y int, z float64, ink uint8, dens float64) bool {
-	if x < 0 || y < 0 || x >= p.c.w || y >= p.c.h || dens <= 0 {
+	if x < 0 || y < 0 || x >= p.c.w || y >= p.c.h {
 		return false
 	}
-	if dens < 1 && !dither(x, y, dens) {
+	dens *= p.edge(y)
+	if dens <= 0 || dens < 1 && hash01(x*7919+y*104729, 4451) >= dens {
 		return false
 	}
-	q := int16(clampF(math.Round(z*256), -32000, 32000))
+	q := int16(clampF(math.Round(z*64), -32000, 32000))
 	k := y*p.c.w + x
 	if q < p.z[k] {
 		return false
@@ -107,44 +101,11 @@ func (p *dnaPainter) plot(x, y int, z float64, ink uint8, dens float64) bool {
 	return true
 }
 
-// seg draws a straight run of dots from (x0, y0) at depth z0 to (x1, y1) at z1. Backbones
-// further back are dotted, so they read dimmer.
-func (p *dnaPainter) seg(x0, y0, z0, x1, y1, z1, dens float64, backbone bool) {
-	p.segInk(x0, y0, z0, x1, y1, z1, dens, backbone, inkNone)
-}
-
-// segInk is seg in a fixed ink (inkNone: by depth).
-func (p *dnaPainter) segInk(x0, y0, z0, x1, y1, z1, dens float64, backbone bool, fixed uint8) {
-	n := int(math.Ceil(math.Max(math.Abs(x1-x0), math.Abs(y1-y0))))
-	if n < 1 {
-		n = 1
-	}
-	for s := 0; s <= n; s++ {
-		t := float64(s) / float64(n)
-		x, y := roundInt(x0+float64((x1-x0)*t)), roundInt(y0+float64((y1-y0)*t))
-		z := z0 + float64((z1-z0)*t)
-		if backbone && z < -0.35 && (x+y)&1 == 1 {
-			continue
-		}
-		// Dissolving in or out: a grain fixed to the molecule (not to the screen, which would
-		// twinkle as the helix turns), not a lattice.
-		if dens < 1 && hash01(p.grain*64+s, 4451) >= dens {
-			continue
-		}
-		ink := fixed
-		if ink == inkNone {
-			ink = dnaInk(z)
-		}
-		if p.plot(x, y, z, ink, 1) && backbone && z > 0.35 {
-			p.front = append(p.front, int32(y*p.c.w+x))
-		}
-	}
-}
-
-// gaps opens a dot's gap either side of each near backbone dot over whatever lies well
-// behind it, so crossings read as over and under.
-func (p *dnaPainter) gaps() {
+// gaps opens a dot's gap beside each near backbone dot over whatever lies well behind it,
+// so crossings read as over and under.
+func (p *dnaPainter) gaps(depth float64) {
 	w := p.c.w
+	lim := int(depth * 64)
 	for _, k := range p.front {
 		zf := int(p.z[k])
 		x, y := int(k)%w, int(k)/w
@@ -153,50 +114,51 @@ func (p *dnaPainter) gaps() {
 			if nx < 0 || ny < 0 || nx >= w || ny >= p.c.h {
 				continue
 			}
-			nk := ny*w + nx
-			if zn := p.z[nk]; zn != dnaZNone && int(zn) < zf-200 {
+			if zn := p.z[ny*w+nx]; zn != dnaZNone && int(zn) < zf-lim {
 				p.c.clear(nx, ny)
-				p.z[nk] = dnaZNone
+				p.z[ny*w+nx] = dnaZNone
 			}
 		}
 	}
 }
 
-// glow is a soft bead: a bright core and a dithered halo, in front of everything.
+// glow is a soft bead (radius r world units at dots cx, cy): a bright core and a dithered
+// halo, in front of everything.
 func (p *dnaPainter) glow(cx, cy, r, vis float64, mat pixelMat) {
 	if vis <= 0 || r <= 0 {
 		return
 	}
 	p.c.use(mat)
+	rx := float64(r * dnaAspect)
 	for y := int(math.Floor(cy - r)); y <= int(math.Ceil(cy+r)); y++ {
-		for x := int(math.Floor(cx - float64(r*dnaAspect))); x <= int(math.Ceil(cx+float64(r*dnaAspect))); x++ {
+		for x := int(math.Floor(cx - rx)); x <= int(math.Ceil(cx+rx)); x++ {
 			dx, dy := (float64(x)-cx)/dnaAspect, float64(y)-cy
 			rr := math.Sqrt(float64(dx*dx)+float64(dy*dy)) / r
-			if rr > 1 {
-				continue
+			switch {
+			case rr > 1:
+			case rr < 0.42:
+				p.plot(x, y, 900, inkLight, vis)
+			default:
+				f := (1 - rr) / 0.58
+				p.plot(x, y, 890, inkMid, float64(vis*0.75*f*f))
 			}
-			if rr < 0.45 {
-				p.plot(x, y, 3, inkLight, vis)
-				continue
-			}
-			f := (1 - rr) / 0.55
-			p.plot(x, y, 2.5, inkMid, vis*0.7*f*f)
 		}
 	}
 }
 
-// haze is a faint dithered aura with no core, behind everything (it fills only empty dots).
+// haze is a faint aura with no core, behind everything (it fills only empty dots).
 func (p *dnaPainter) haze(cx, cy, r, dens float64, mat pixelMat) {
 	if dens <= 0 || r <= 0 {
 		return
 	}
 	p.c.use(mat)
+	rx := float64(r * dnaAspect)
 	for y := int(math.Floor(cy - r)); y <= int(math.Ceil(cy+r)); y++ {
-		for x := int(math.Floor(cx - float64(r*dnaAspect))); x <= int(math.Ceil(cx+float64(r*dnaAspect))); x++ {
+		for x := int(math.Floor(cx - rx)); x <= int(math.Ceil(cx+rx)); x++ {
 			dx, dy := (float64(x)-cx)/dnaAspect, float64(y)-cy
 			rr := math.Sqrt(float64(dx*dx)+float64(dy*dy)) / r
 			if rr <= 1 {
-				p.plot(x, y, -3, inkFar, dens*(1-float64(rr*rr)))
+				p.plot(x, y, -400, inkFar, dens*(1-float64(rr*rr)))
 			}
 		}
 	}
@@ -207,7 +169,7 @@ func (p *dnaPainter) haze(cx, cy, r, dens float64, mat pixelMat) {
 type dnaView struct {
 	g     dnaGeom
 	p     *dnaPainter
-	psi   float64 // the helix's turn about its axis
+	mo    dnaMotion
 	clock float64
 	les   []dnaLesion
 }
@@ -215,465 +177,509 @@ type dnaView struct {
 func drawDNA(c *dotCanvas, an spaceAnchor, st ambientState, s *dnaBio) {
 	clock := dnaClock(st)
 	drawDNANucleoplasm(c, clock)
-	v := &dnaView{g: dnaFrame(c, an), p: newDNAPainter(c, s.zbuf), clock: clock, les: s.active(st)}
+	g := dnaFrame(c, an)
+	v := &dnaView{g: g, p: newDNAPainter(c, s.zbuf, g.top, g.bottom), mo: dnaMotionAt(st), clock: clock, les: s.active(st)}
 	s.zbuf = v.p.z
-	v.psi = dnaTurn(st)
-	mols := dnaMols(dnaPhase(s.cycleTime(st)))
-	for _, m := range mols {
-		v.molecule(m)
-	}
-	v.p.gaps()
-	for _, m := range mols {
-		v.enzymes(m)
-	}
-	for _, m := range mols {
-		for _, l := range v.les {
-			if l.k == m.k {
-				v.repair(m, l)
-			}
-		}
+	v.aura()
+	v.basePairs()
+	v.backbone(dnaTrA)
+	v.backbone(dnaTrB)
+	v.phosphates()
+	v.p.gaps(0.9 * g.r)
+	for _, l := range v.les {
+		v.repair(l)
 	}
 }
 
-// dnaTurn is the helix's angle about its axis: it turns with the clock, a little less eagerly
-// with typing than the forks run (so it never strobes) and a little more at rest.
-func dnaTurn(st ambientState) float64 {
-	spin := float64(st.pos*0.8) + float64(st.drift*dnaIdleRate*1.2)
-	return 2 * math.Pi * wrapModF(float64(spin*dnaSpin), 1)
-}
-
-// drawDNANucleoplasm scatters the faint specks of the nucleus around the molecule, and a few
-// free nucleotides waiting to be built in.
+// drawDNANucleoplasm scatters the faint specks of the nucleus — water, ions — and a few free
+// nucleotides drifting by, waiting to be built in.
 func drawDNANucleoplasm(c *dotCanvas, clock float64) {
 	w, h := float64(c.w), float64(c.h)
 	n := int(w * h * 0.0022)
 	c.use(matNone)
 	for i := 0; i < n; i++ {
 		x := wrapModF(float64(hash01(i, 4441)*w)+float64(clock*0.004*(hash01(i, 4442)-0.5)), w)
-		c.set(int(x), int(hash01(i, 4443)*h), inkFar)
+		y := wrapModF(float64(hash01(i, 4443)*h)-float64(clock*0.002*hash01(i, 4448)), h)
+		c.set(int(x), int(y), inkFar)
 	}
-	for i := 0; i < int(w*h*0.00025); i++ {
+	for i := 0; i < int(w*h*0.00028); i++ {
 		c.use(dnaBaseMat(int(hash01(i, 4444) * 4)))
 		x := wrapModF(float64(hash01(i, 4445)*w)+float64(clock*0.01*(hash01(i, 4446)-0.5)), w)
-		c.set(int(x), int(hash01(i, 4447)*h), inkFar)
+		y := wrapModF(float64(hash01(i, 4447)*h)-float64(clock*0.006*hash01(i, 4449)), h)
+		c.set(int(x), int(y), inkFar)
+		if hash01(i, 4450) < 0.5 { // a few read as a base on its sugar: two dots
+			c.set(int(x)+1, int(y), inkFar)
+		}
 	}
 }
 
-// phase is strand tr's angle round its helix at axis position x.
-func (v *dnaView) phase(tr int, x float64) float64 {
-	ph := float64(2*math.Pi*x/dnaPerTurn) + v.psi
-	if tr == dnaTrB || tr == dnaTrA2 {
+// u is the axial position (base pairs up from the middle) of pair k.
+func (v *dnaView) u(k int) float64 { return v.mo.z - float64(k) }
+
+// phase is strand tr's angle round the helix at axial position u (pairs). B (running 5'→3'
+// up the axis) leads; A follows across the minor groove.
+func (v *dnaView) phase(tr int, u float64) float64 {
+	ph := 2*math.Pi*wrapModF((u-v.mo.z)/dnaPerTurn, 1) + v.mo.psi
+	if tr == dnaTrA {
 		ph += dnaMinor * math.Pi
 	}
 	return ph
 }
 
-// inDuplex reports strand tr being one of lesion l's double helix.
-func (l dnaLesion) inDuplex(tr int) bool {
-	switch l.duplex {
-	case dnaArmA:
-		return tr == dnaTrA || tr == dnaTrA2
-	case dnaArmB:
-		return tr == dnaTrB || tr == dnaTrB2
-	}
-	return tr == dnaTrA || tr == dnaTrB
-}
-
-// out is the side a lesion's kink and opened strand bulge towards (radii sign).
+// out is the side a lesion's kink and opened strand bulge towards (sign across the axis).
 func (l dnaLesion) out() float64 {
-	if l.duplex == dnaArmB || l.duplex == dnaParent && l.from < 0.5 {
+	if l.from < 0.5 {
 		return -1
 	}
 	return 1
 }
 
-// dnaWindowWeight is 1 over pairs lo..hi, easing to 0 a pair and a half beyond.
-func dnaWindowWeight(x float64, lo, hi int) float64 {
-	a, b := float64(lo), float64(hi)+1
+// dnaWindowWeight is 1 over pairs lo..hi (as axial positions ulo ≥ uhi), easing to 0 a
+// pair and a half beyond.
+func dnaWindowWeight(u, a, b float64) float64 {
 	switch {
-	case x < a:
-		return dnaSmooth(a-1.5, a, x)
-	case x > b:
-		return 1 - dnaSmooth(b, b+1.5, x)
+	case u < a:
+		return dnaSmooth(a-1.5, a, u)
+	case u > b:
+		return 1 - dnaSmooth(b, b+1.5, u)
 	}
 	return 1
 }
 
-// lat is strand tr's offset across the axis (radii) at x: its daughter's swing, any lesion's
-// kink, and the damaged strand bulging out as the repair enzyme opens the helix.
-func (v *dnaView) centre(m dnaMol, tr int, x float64) float64 {
-	c := float64(m.sep * m.open(x))
-	if tr == dnaTrB || tr == dnaTrB2 {
-		c = -c
-	}
+// offset is how far (radii, across the axis) the helix at u is pushed: a lesion's kink for
+// both strands, and the damaged strand bulging out as the repair enzyme opens the helix.
+func (v *dnaView) offset(tr int, u float64) float64 {
+	var c float64
 	for _, l := range v.les {
-		if l.k != m.k || !l.inDuplex(tr) || l.age >= dnaRpEnd {
+		if l.age >= dnaRpEnd {
 			continue
 		}
 		a := float64(l.age)
-		kink := 0.4 * dnaSmooth(dnaRpHit, dnaRpDimer, a) * (1 - dnaSmooth(dnaRpArrive, dnaRpOpen, a))
-		c += float64(l.out() * kink * math.Max(0, 1-math.Abs(x-float64(l.i)-1)/4))
+		ul := v.u(l.k) - 0.5
+		kink := float64(0.35*dnaSmooth(dnaRpHit, dnaRpDimer, a)) * (1 - dnaSmooth(dnaRpArrive, dnaRpOpen, a))
+		c += float64(l.out() * kink * math.Max(0, 1-math.Abs(u-ul)/4))
+		if l.track == tr && l.age >= dnaRpDimer && l.age < dnaRpCut {
+			lo, hi := l.window()
+			w := dnaWindowWeight(u, v.u(hi)-0.5, v.u(lo)+0.5)
+			c += float64(l.out() * 0.6 * dnaSmooth(dnaRpDimer, dnaRpOpen, a) * w)
+		}
 	}
 	return c
 }
 
-func (v *dnaView) bulge(m dnaMol, tr int, x float64) float64 {
-	for _, l := range v.les {
-		if l.k != m.k || l.track != tr || l.age < dnaRpDimer || l.age >= dnaRpCut {
-			continue
-		}
-		lo, hi := l.window()
-		return float64(l.out() * 0.6 * dnaSmooth(dnaRpDimer, dnaRpOpen, float64(l.age)) * dnaWindowWeight(x, lo, hi))
-	}
-	return 0
+// point is strand tr's backbone at axial position u, at radius rad (radii): dots and depth,
+// and its phase.
+func (v *dnaView) point(tr int, u, rad float64) (x, y, z, ph float64) {
+	ph = v.phase(tr, u)
+	r := v.g.r
+	l := float64(r*v.offset(tr, u)) + float64(r*rad*math.Sin(ph))
+	x, y, z = v.g.project(float64(u*v.g.b), l, float64(r*rad*math.Cos(ph)))
+	return x, y, z, ph
 }
 
-// point is where strand tr is at axis position x: dots, and depth in radii.
-func (v *dnaView) point(m dnaMol, tr int, x float64) (sx, sy, z float64) {
-	ph := v.phase(tr, x)
-	sx, sy = v.g.at(x+m.shift, v.centre(m, tr, x)+v.bulge(m, tr, x)+math.Sin(ph))
-	return sx, sy, math.Cos(ph)
-}
-
-// has reports strand tr having its nucleotide at pair i.
-func (v *dnaView) has(m dnaMol, tr, i int) bool {
-	if i < 0 || i >= dnaBP {
-		return false
-	}
-	if (tr == dnaTrA2 || tr == dnaTrB2) && !m.newAt(tr, i) {
-		return false
-	}
+// has reports strand tr having nucleotide k (not cut out by a repair).
+func (v *dnaView) has(tr, k int) bool {
 	for _, l := range v.les {
-		if l.k == m.k && l.track == tr && l.inGap(i) {
+		if l.track == tr && l.inGap(k) {
 			return false
 		}
 	}
 	return true
 }
 
-// mat is strand tr's backbone colour at pair i: old or new DNA.
-func (v *dnaView) mat(m dnaMol, tr, i int) pixelMat {
-	if tr == dnaTrA2 || tr == dnaTrB2 {
-		return matDNANew
-	}
+// patched reports nucleotide k of strand tr being fresh repair DNA.
+func (v *dnaView) patched(tr, k int) bool {
 	for _, l := range v.les {
-		if l.k == m.k && l.track == tr && l.patched(i) {
-			return matDNANew
+		if l.track == tr && l.patched(k) {
+			return true
 		}
 	}
-	return matDNAStrand
+	return false
 }
 
-// fade dissolves the molecule towards the ends of the view, as if it ran on beyond.
-func (v *dnaView) fade(m dnaMol, x float64) float64 {
-	ends := func(x float64) float64 { return dnaSmooth(0, 2.5, x) * dnaSmooth(dnaBP, dnaBP-2.5, x) }
-	return m.vis * math.Min(ends(x), ends(x+m.shift))
+// visible is the range of pairs on screen (axial positions within the drawn length).
+func (v *dnaView) visible() (k0, k1 int) {
+	h := v.g.half / v.g.b
+	return int(math.Floor(v.mo.z - h)), int(math.Ceil(v.mo.z + h))
 }
 
-func (v *dnaView) molecule(m dnaMol) {
-	if m.vis <= 0 {
-		return
+// aura is a faint glow along the helix, behind everything.
+func (v *dnaView) aura() {
+	g := v.g
+	v.p.c.use(matNone)
+	reach := float64(1.5 * g.r)
+	for y := int(g.top); y < int(g.bottom); y++ {
+		// The axis crosses this row at a = (y - cy)/uy.
+		a := (float64(y) - g.cy) / g.uy
+		ax := g.cx + float64(a*g.ux)
+		x0, x1 := int((ax-reach)*dnaAspect), int((ax+reach)*dnaAspect)
+		for x := x0; x <= x1; x++ {
+			l := math.Abs(float64(x)/dnaAspect-ax) / reach
+			v.p.plot(x, y, -500, inkFar, float64(0.1*(1-l))*(1-l))
+		}
 	}
-	// Base pairs first, so the backbones win where they meet.
-	for i := 0; i < dnaBP; i++ {
-		if !m.replicated(i) {
-			v.rung(m, i, dnaTrA, dnaTrB)
+}
+
+// backbone draws strand tr's sugar-phosphate backbone as a lit tube: a highlight along its
+// upper-left edge, shadow on the far edge, and the strand behind the axis dimmer.
+func (v *dnaView) backbone(tr int) {
+	g := v.g
+	// The light comes from up the axis, the left and in front.
+	const lu, lv, lw = 0.62, -0.52, 0.59
+	speed := 1 + float64(2*math.Pi*dnaRadius/dnaPerTurn)
+	step := 0.3 / speed // pairs per sample
+	h := g.half / g.b
+	n := int(2 * h / step)
+	for s := 0; s <= n; s++ {
+		u := -h + float64(float64(s)*step)
+		k := int(math.Floor(v.mo.z - u + 0.5))
+		if !v.has(tr, k) {
 			continue
 		}
-		v.rung(m, i, dnaTrA, dnaTrA2)
-		v.rung(m, i, dnaTrB, dnaTrB2)
-	}
-	for _, tr := range [4]int{dnaTrA, dnaTrB, dnaTrA2, dnaTrB2} {
-		v.strand(m, tr)
-	}
-}
-
-func (v *dnaView) strand(m dnaMol, tr int) {
-	h := 1 / float64(v.g.sub)
-	var px, py, pz float64
-	for s := 0; s <= dnaBP*v.g.sub; s++ {
-		x := float64(float64(s) * h)
-		sx, sy, z := v.point(m, tr, x)
-		if s > 0 {
-			i := (s - 1) / v.g.sub
-			if v.has(m, tr, i) {
-				v.p.c.use(v.mat(m, tr, i))
-				v.p.grain = (m.k*8+tr)<<12 + s
-				v.p.seg(px, py, pz, sx, sy, z, v.fade(m, x-h/2), true)
+		x, y, z, ph := v.point(tr, u, 1)
+		// The tube's direction on screen, from a neighbouring sample, and across it.
+		x2, y2, _, _ := v.point(tr, u+step, 1)
+		tx, ty := (x2-x)/dnaAspect, y2-y
+		tl := math.Hypot(tx, ty)
+		if tl == 0 {
+			continue
+		}
+		nx, ny := -ty/tl, tx/tl // across the tube (world, y down)
+		// Its components along the axis (up) and across it, to light it.
+		nu, nvv := float64(nx*g.ux)+float64(ny*g.uy), float64(nx*g.vx)+float64(ny*g.vy)
+		near := math.Cos(ph)
+		mat := matDNAStrand
+		if v.patched(tr, k) {
+			mat = matDNAEnzyme
+		}
+		for o := -g.rt; o <= g.rt+1e-9; o += 0.55 {
+			t := o / g.rt
+			bulge := math.Sqrt(math.Max(0, 1-float64(t*t)))
+			shade := float64(t*(float64(nu*lu)+float64(nvv*lv))) + float64(bulge*lw)
+			shade *= 0.62 + float64(0.38*(near+1)/2)
+			px := roundInt(x + float64(o*nx*dnaAspect))
+			py := roundInt(y + float64(o*ny))
+			pz := z + float64(bulge*g.rt)
+			ink, m, dens := uint8(inkNear), mat, 1.0
+			switch {
+			case near < -0.2:
+				// Behind the axis: a faint grey strand, thinning as it goes round the back.
+				ink, m, dens = inkFar, matNone, 0.35+float64(0.35*(near+1)/0.8)
+				if shade > 0.55 {
+					ink, dens = inkMid, 0.7
+				}
+			case shade > 0.86 && near > 0.2:
+				m = matDNALit // same ink as the body, so a cell turns bright only where most of it is
+			case shade > 0.3:
+				if near < 0.35 { // round the side: thinner
+					dens = 0.55 + float64(0.45*(near+0.2)/0.55)
+				}
+			default:
+				ink, m, dens = inkMid, matNone, 0.8
+			}
+			v.p.c.use(m)
+			if v.p.plot(px, py, pz, ink, dens) && near > 0.3 && math.Abs(t) < 0.5 {
+				v.p.front = append(v.p.front, int32(py*v.p.c.w+px))
 			}
 		}
-		px, py, pz = sx, sy, z
 	}
 }
 
-// dimerTilt is how far (base pairs, along the axis) a base's inner end leans towards its
-// welded neighbour: 0 for bases not in a dimer.
-func (v *dnaView) dimerTilt(m dnaMol, tr, i int) (float64, bool) {
-	for _, l := range v.les {
-		if l.k != m.k || l.track != tr || l.age < dnaRpHit || l.age >= dnaRpCut || (i != l.i && i != l.i+1) {
-			continue
-		}
-		t := 0.3 * dnaSmooth(dnaRpHit, dnaRpDimer, float64(l.age))
-		if i == l.i+1 {
-			t = -t
-		}
-		return t, true
-	}
-	return 0, false
-}
-
-// rung draws base pair i between strands t1 and t2: both halves if they're paired, else a
-// stub for each base present.
-func (v *dnaView) rung(m dnaMol, i, t1, t2 int) {
-	x := float64(i) + 0.5
-	h1, h2 := v.has(m, t1, i), v.has(m, t2, i)
-	paired := h1 && h2
-	for _, l := range v.les {
-		if l.k == m.k && l.inDuplex(t1) && l.inDuplex(t2) && l.unpaired(i) {
-			paired = false
-		}
-		if l.k == m.k && (l.track == t1 || l.track == t2) && l.age >= dnaRpHit+2 && l.age < dnaRpCut && (i == l.i || i == l.i+1) {
-			paired = false
-		}
-	}
-	x1, y1, z1 := v.point(m, t1, x)
-	x2, y2, z2 := v.point(m, t2, x)
-	dens := v.fade(m, x)
-	half := func(tr int, ax, ay, az, bx, by, bz, reach float64) {
-		mat := dnaBaseMat(dnaTrackBase(m.k, tr, i))
-		tilt, dimer := v.dimerTilt(m, tr, i)
-		if dimer {
-			mat = matDNAUV
-			// Lean the inner end along the axis towards the welded neighbour.
-			bx += float64(tilt * v.g.b * v.g.ux)
-			by += float64(tilt * v.g.b * v.g.uy)
-		}
-		v.p.c.use(mat)
-		const inset = 0.1
-		sx, sy, sz := ax+float64((bx-ax)*inset), ay+float64((by-ay)*inset), az+float64((bz-az)*inset)
-		ex, ey, ez := ax+float64((bx-ax)*reach), ay+float64((by-ay)*reach), az+float64((bz-az)*reach)
-		ink := uint8(inkNone)
-		if dimer {
-			ink = inkLight
-		}
-		v.p.grain = (m.k*8+tr)<<12 + i<<1 + 1<<11
-		v.p.segInk(sx, sy, sz, ex, ey, ez, dens, false, ink)
-	}
-	mx, my, mz := (x1+x2)/2, (y1+y2)/2, (z1+z2)/2
-	if paired {
-		// Each base reaches nearly to the middle: a hair's gap where the hydrogen bonds are.
-		gap := 0.86
-		if math.Hypot(x2-x1, y2-y1) < 6 {
-			gap = 1
-		}
-		half(t1, x1, y1, z1, mx, my, mz, gap)
-		half(t2, x2, y2, z2, mx, my, mz, gap)
-		return
-	}
-	if h1 {
-		half(t1, x1, y1, z1, mx, my, mz, 0.9)
-	}
-	if h2 {
-		half(t2, x2, y2, z2, mx, my, mz, 0.9)
-	}
-}
-
-// enzymes draws the replication machinery: a helicase at each fork, and the polymerases
-// behind them — the leading strand's close behind, the lagging strand's at its fragment.
-func (v *dnaView) enzymes(m dnaMol) {
-	vis := m.enz * m.vis
-	if vis <= 0 {
-		return
-	}
-	breathe := 1 + float64(0.06*math.Sin(2*math.Pi*wrapModF(v.clock, 47)/47))
-	r := math.Max(2.2, 0.4*v.g.rl/math.Sqrt(dnaAspect)) * breathe
-	for _, sgn := range [2]float64{1, -1} {
-		lead, lag := dnaTrB2, dnaTrA2
-		if sgn < 0 {
-			lead, lag = dnaTrA2, dnaTrB2
-		}
-		// The helicase, prising the strands apart at the fork.
-		xf := dnaOrigin + float64(sgn*m.e)
-		if xf > -1 && xf < dnaBP+1 {
-			v.helicase(m, xf, vis*v.fade(m, clampF(xf, 0, dnaBP)))
-		}
-		if q := m.e - dnaLead; q > 0 {
-			x := dnaOrigin + float64(sgn*q)
-			sx, sy := v.g.at(x+m.shift, v.centre(m, lead, x))
-			v.p.glow(sx, sy, r, vis*v.fade(m, clampF(x, 0, dnaBP)), matDNAEnzyme)
-		}
-		// Ligase sealing the nick behind a finished fragment: a brief spark.
-		for j := 0; j*dnaFrag < dnaBP; j++ {
-			f := (m.e - dnaSealAt(j)) / 0.7
-			if f < 0 || f >= 1 {
+// phosphates punctuates each backbone with a bead between nucleotides.
+func (v *dnaView) phosphates() {
+	g := v.g
+	k0, k1 := v.visible()
+	pr := math.Max(0.9, float64(0.55*g.rt))
+	for _, tr := range [2]int{dnaTrA, dnaTrB} {
+		for k := k0; k <= k1; k++ {
+			if !v.has(tr, k) || !v.has(tr, k+1) {
 				continue
 			}
-			x := dnaOrigin + float64(sgn*(float64(j*dnaFrag)+0.5))
-			sx, sy, z := v.point(m, lag, x)
-			v.p.c.use(matFlash)
-			v.p.plot(roundInt(sx), roundInt(sy), z+2, inkLight, vis*v.fade(m, clampF(x, 0, dnaBP)))
-			if f < 0.5 {
-				for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-					v.p.plot(roundInt(sx)+d[0], roundInt(sy)+d[1], z+2, inkNear, vis*v.fade(m, clampF(x, 0, dnaBP)))
+			u := v.u(k) - 0.5
+			x, y, z, ph := v.point(tr, u, 1)
+			near := math.Cos(ph)
+			ink, mat := uint8(inkNear), matDNALit
+			if near < 0 {
+				ink, mat = inkMid, matDNAStrand
+			}
+			if v.patched(tr, k) {
+				mat = matDNAEnzyme
+			}
+			v.p.c.use(mat)
+			rx := float64(pr * dnaAspect)
+			for py := int(math.Floor(y - pr)); py <= int(math.Ceil(y+pr)); py++ {
+				for px := int(math.Floor(x - rx)); px <= int(math.Ceil(x+rx)); px++ {
+					dx, dy := (float64(px)-x)/dnaAspect, float64(py)-y
+					if float64(dx*dx)+float64(dy*dy) <= float64(pr*pr)+0.15 {
+						v.p.plot(px, py, z+float64(1.15*g.rt), ink, 1)
+					}
 				}
 			}
 		}
-		q, glow := dnaLagPol(m.e)
-		x := dnaOrigin + float64(sgn*q)
-		sx, sy := v.g.at(x+m.shift, v.centre(m, lag, x))
-		v.p.glow(sx, sy, r*0.9, vis*glow*v.fade(m, clampF(x, 0, dnaBP)), matDNAEnzyme)
 	}
 }
 
-// helicase is the ring-shaped helicase at a fork: a hollow halo the parent's strands are
-// drawn into, where they part.
-func (v *dnaView) helicase(m dnaMol, x, vis float64) {
-	if vis <= 0 {
-		return
+// basePairs draws each pair as its two bases reaching in from the backbones: a stem for the
+// sugar link, then the base's rings — two (fused) for a purine, A or G, which reaches further,
+// one for a pyrimidine, C or T — and across the gap between them their hydrogen bonds, two
+// dots for A–T and three for G–C.
+func (v *dnaView) basePairs() {
+	k0, k1 := v.visible()
+	for k := k0; k <= k1; k++ {
+		v.basePair(k)
 	}
-	cx, cy := v.g.at(x+m.shift, 0)
-	r := math.Max(2.6, 0.5*v.g.rl/math.Sqrt(dnaAspect))
-	v.p.c.use(matDNAEnzyme)
-	for y := int(math.Floor(cy - r)); y <= int(math.Ceil(cy+r)); y++ {
-		for x := int(math.Floor(cx - float64(r*dnaAspect))); x <= int(math.Ceil(cx+float64(r*dnaAspect))); x++ {
-			dx, dy := (float64(x)-cx)/dnaAspect, float64(y)-cy
-			rr := math.Sqrt(float64(dx*dx)+float64(dy*dy)) / r
-			switch {
-			case rr > 1:
-			case rr > 0.62:
-				v.p.plot(x, y, 3, inkLight, vis)
-			default:
-				v.p.plot(x, y, 2.5, inkMid, vis*0.22)
+}
+
+func (v *dnaView) basePair(k int) {
+	g := v.g
+	u := v.u(k)
+	inner := 1 - float64(0.8*g.rt/g.r)
+	ax, ay, az, aph := v.point(dnaTrA, u, inner)
+	bx, by, bz, bph := v.point(dnaTrB, u, inner)
+	baseA := dnaTrackBase(dnaTrA, k)
+	hasA, hasB := v.has(dnaTrA, k), v.has(dnaTrB, k)
+	paired := hasA && hasB
+	for _, l := range v.les {
+		if l.unpaired(k) {
+			paired = false
+		}
+	}
+	// The purine takes the longer share of the span.
+	fa := 0.43
+	if !dnaPyrimidine(baseA) {
+		fa = 0.57
+	}
+	mx, my, mz := ax+float64((bx-ax)*fa), ay+float64((by-ay)*fa), az+float64((bz-az)*fa)
+	span := math.Hypot((bx-ax)/dnaAspect, by-ay)
+	gap := math.Min(1.1, float64(0.08*span)) / math.Max(span, 1e-9) // as a share of the span
+	if hasA {
+		reach := 1 - gap/fa
+		if !paired {
+			reach = 0.8
+		}
+		v.base(dnaTrA, k, ax, ay, az, mx, my, mz, reach, math.Cos(aph))
+	}
+	if hasB {
+		reach := 1 - gap/(1-fa)
+		if !paired {
+			reach = 0.8
+		}
+		v.base(dnaTrB, k, bx, by, bz, mx, my, mz, reach, math.Cos(bph))
+	}
+	// Hydrogen bonds across the middle: 2 for A–T, 3 for G–C.
+	if paired && span > 7 && g.b >= 4.5 {
+		rows := []float64{-1, 1}
+		if baseA == dnaG || baseA == dnaC {
+			rows = []float64{-1.2, 0, 1.2}
+		}
+		v.p.c.use(matNone)
+		for _, r := range rows {
+			px, py := mx+float64(r*g.ux*dnaAspect), my+float64(r*g.uy)
+			if mz > -0.4*g.r {
+				v.p.plot(roundInt(px), roundInt(py), mz, inkNear, 1)
 			}
 		}
 	}
 }
 
-// repair draws Enter's story at lesion l: the photon, the flash, the enzyme, the cut-out
-// stretch floating away, and the sparks of the cuts and the final seal.
-func (v *dnaView) repair(m dnaMol, l dnaLesion) {
+// base draws one base from its backbone end (x0, y0) towards the pair's middle (x1, y1),
+// reaching that share of the way.
+func (v *dnaView) base(tr, k int, x0, y0, z0, x1, y1, z1, reach, near float64) {
+	g := v.g
+	b := dnaTrackBase(tr, k)
+	mat := dnaBaseMat(b)
+	// A welded dimer leans towards its partner and turns violet.
+	var lean float64
+	for _, l := range v.les {
+		if l.track == tr && l.age >= dnaRpHit && l.age < dnaRpCut && (k == l.k || k == l.k+1) {
+			mat = matDNAUV
+			lean = float64(0.3*g.b) * dnaSmooth(dnaRpHit, dnaRpDimer, float64(l.age))
+			if k == l.k+1 {
+				lean = -lean
+			}
+		}
+	}
+	dx, dy, dz := float64((x1-x0)*reach), float64((y1-y0)*reach), float64((z1-z0)*reach)
+	length := math.Hypot(dx/dnaAspect, dy)
+	n := int(math.Ceil(length * 1.4))
+	if n < 1 {
+		return
+	}
+	purine := !dnaPyrimidine(b)
+	thick := g.b >= 4.5 && length > 5
+	rings := 1
+	if purine {
+		rings = 2
+	}
+	stem := 0.3 // the sugar link's share of the length
+	v.p.c.use(mat)
+	for s := 0; s <= n; s++ {
+		t := float64(s) / float64(n)
+		// The dimer's lean grows towards the base's inner end.
+		lx, ly := float64(lean*t*g.ux*dnaAspect), float64(lean*t*g.uy)
+		x, y := x0+float64(dx*t)+lx, y0+float64(dy*t)+ly
+		z := z0 + float64(dz*t)
+		ink, dens := dnaInk(z, g.r), 1.0
+		if near < -0.35 {
+			dens = 0.7
+		}
+		if !thick || t < stem {
+			v.p.plot(roundInt(x), roundInt(y), z, ink, dens)
+			continue
+		}
+		// The rings: an outline across the stem, closed at each ring's ends.
+		f := (t - stem) / (1 - stem) * float64(rings)
+		edge := f < 0.12 || f > float64(rings)-0.12 || rings == 2 && math.Abs(f-1) < 0.12
+		for _, r := range [3]float64{-1, 0, 1} {
+			if r == 0 && !edge {
+				continue
+			}
+			v.p.plot(roundInt(x+float64(r*g.ux*dnaAspect)), roundInt(y+float64(r*g.uy)), z, ink, dens)
+		}
+	}
+}
+
+// dnaInk is a dot's ink by depth (z in world units against the helix radius r).
+func dnaInk(z, r float64) uint8 {
+	switch {
+	case z > 0.3*r:
+		return inkNear
+	case z > -0.4*r:
+		return inkMid
+	}
+	return inkFar
+}
+
+// repair draws Enter's story at lesion l: the photon, the flash, the dimer's violet haze,
+// the repair enzyme, the cuts, the cut-out stretch floating away, and the final seal.
+func (v *dnaView) repair(l dnaLesion) {
 	if l.age >= dnaRpEnd {
 		return
 	}
+	g := v.g
 	a := float64(l.age)
-	tx, ty, _ := v.point(m, l.track, float64(l.i)+1)
-	vis := m.vis
-	ox, oy := float64(v.g.vx*l.out()), float64(v.g.vy*l.out()) // out from the helix
+	ul := v.u(l.k) - 0.5
+	tx, ty, _, _ := v.point(l.track, ul, 1)
+	// Out from the helix, across the axis (dots).
+	ox, oy := float64(l.out()*g.vx*dnaAspect), float64(l.out()*g.vy)
 	// The photon: a violet streak falling on the dimer out of the open space.
 	if l.age < dnaRpHit {
-		dx, dy := float64(ox*0.8)-float64(v.g.ux*0.6), float64(oy*0.8)-float64(v.g.uy*0.6)
-		reach := math.Max(56, v.g.rl*5)
+		dx, dy := float64(ox*0.8)+float64(g.ux*0.6*dnaAspect), float64(oy*0.8)+float64(g.uy*0.6)
+		reach := math.Max(56, float64(g.r*4))
 		t := float64(l.age+1) / dnaRpHit
 		hx, hy := tx+float64(dx*reach*(1-t)), ty+float64(dy*reach*(1-t))
 		v.p.c.use(matDNAUV)
-		for s := 0; s < 26; s++ {
+		for s := 0; s < 30; s++ {
 			ink, dens := uint8(inkLight), 1.0
-			if s > 8 {
-				ink, dens = inkNear, 1-float64(s-8)/18
+			if s > 9 {
+				ink, dens = inkNear, 1-float64(s-9)/21
 			}
-			v.p.plot(roundInt(hx+float64(dx*float64(s))), roundInt(hy+float64(dy*float64(s))), 4, ink, dens*vis)
+			v.p.plot(roundInt(hx+float64(dx*float64(s))), roundInt(hy+float64(dy*float64(s))), 1000, ink, dens)
 		}
 	}
 	// The flash where it lands, and a violet ring spreading from it.
 	if f := a - dnaRpHit; f >= 0 && f < 7 {
 		if f < 2 {
-			v.p.c.use(matFlash)
-			v.p.glow(tx, ty, 2.6-f, vis, matFlash)
+			v.p.glow(tx, ty, 3-f, 1, matFlash)
 		}
 		v.p.c.use(matDNAUV)
-		rr := 2.5 + float64(0.3*v.g.rl*f)
-		n := int(rr * 7)
+		rr := 3 + float64(0.3*g.r*f)
 		ink := uint8(inkLight)
 		if f >= 3 {
 			ink = inkNear
 		}
-		for s := 0; s < n; s++ {
+		for s, n := 0, int(rr*7); s < n; s++ {
 			ang := 2 * math.Pi * float64(s) / float64(n)
-			v.p.plot(roundInt(tx+float64(rr*dnaAspect*math.Cos(ang))), roundInt(ty+float64(rr*math.Sin(ang))), 3.5, ink, vis*(1-f/7))
+			v.p.plot(roundInt(tx+float64(rr*dnaAspect*math.Cos(ang))), roundInt(ty+float64(rr*math.Sin(ang))), 950, ink, 1-f/7)
 		}
 	}
-	// The dimer glows faintly violet until it is cut out.
+	// The dimer glows faintly violet until it's cut out.
 	if l.age >= dnaRpHit && l.age < dnaRpCut {
 		pulse := 0.5 + float64(0.5*math.Sin(a*0.5))
-		v.p.haze(tx, ty, math.Max(4, 0.55*v.g.rl), vis*(0.35+float64(0.2*pulse)), matDNAUV)
+		v.p.haze(tx, ty, math.Max(4, float64(0.5*g.r)), 0.35+float64(0.2*pulse), matDNAUV)
 	}
 	lo, hi := l.window()
+	ulo, uhi := v.u(lo)+0.5, v.u(hi)-0.5 // the window's ends, up the axis
 	// The incisions: a spark at each end of the stretch to come out.
 	if l.age >= dnaRpOpen && l.age < dnaRpCut+2 {
-		v.p.c.use(matFlash)
-		for _, e := range [2]float64{float64(lo), float64(hi) + 1} {
-			sx, sy, _ := v.point(m, l.track, e)
-			v.p.plot(roundInt(sx), roundInt(sy), 4, inkLight, vis)
-			v.p.plot(roundInt(sx+float64(ox)), roundInt(sy+float64(oy)), 4, inkLight, vis)
+		for _, e := range [2]float64{ulo, uhi} {
+			sx, sy, _, _ := v.point(l.track, e, 1)
+			v.p.glow(sx, sy, 1.6, 1, matFlash)
 		}
 	}
-	// The excised stretch, dimer and all, lifting away and dissolving.
+	// The excised stretch, dimer and all, curling away and dissolving.
 	if l.age >= dnaRpCut && l.age < dnaRpGone {
 		t := (a - dnaRpCut) / (dnaRpGone - dnaRpCut)
-		lift := 0.6 + float64(2.2*dnaSmooth(0, 1, t))
-		v.oligo(m, l, lo, hi, lift, t, vis*(1-float64(t*t)))
+		v.oligo(l, lo, hi, 0.9+float64(2.4*dnaSmooth(0, 1, t)), t, 1-float64(t*t))
 	}
 	// The repair enzyme: drifts in, settles on the lesion, follows the refill, leaves.
-	var ex float64
-	switch {
-	case l.age < dnaRpGone:
-		ex = float64(l.i) + 1
-	default:
+	ex := ul
+	if l.age >= dnaRpGone {
 		f := clampF(float64(l.filled())+0.5, 0, float64(hi-lo+1))
 		if dnaPlus(l.track) {
-			ex = float64(lo) + f
+			ex = ulo - f
 		} else {
-			ex = float64(hi) + 1 - f
+			ex = uhi + f
 		}
 	}
 	in := dnaSmooth(dnaRpDimer-4, dnaRpArrive, a)
 	leave := dnaSmooth(dnaRpSealed, dnaRpEnd, a)
-	off := float64((1-in)*3.5) + float64(leave*2.5)
-	cx, cy := v.g.at(ex+m.shift, v.centre(m, l.track, ex)+float64(l.out()*(off+0.35)))
-	r := math.Max(2.2, 0.5*v.g.rl/math.Sqrt(dnaAspect))
-	v.p.glow(cx, cy, r, vis*in*(1-leave), matDNAEnzyme)
+	// It sits on the damaged strand, a little out from it; it comes from and leaves for the
+	// open side.
+	off := float64((1-in)*3.2) + float64(leave*2.5) + 0.25
+	ph := v.phase(l.track, ex)
+	lat := v.offset(l.track, ex) + math.Sin(ph) + float64(l.out()*off)
+	cx, cy, _ := g.project(float64(ex*g.b), float64(g.r*lat), float64(g.r*math.Cos(ph)))
+	v.p.glow(cx, cy, math.Max(3, float64(0.42*g.r)), in*(1-leave), matDNAEnzyme)
 	// Ligase's seal: a spark where the patch meets the old strand.
 	if l.age >= dnaRpFilled && l.age < dnaRpSealed+2 {
-		e := float64(hi) + 1
-		if !dnaPlus(l.track) {
-			e = float64(lo)
+		e := ulo // the patch's 3' end: down the axis for A, up it for B
+		if dnaPlus(l.track) {
+			e = uhi
 		}
-		sx, sy, _ := v.point(m, l.track, e)
-		v.p.c.use(matFlash)
-		for _, d := range [5][2]int{{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-			v.p.plot(roundInt(sx)+d[0], roundInt(sy)+d[1], 4, inkLight, vis)
-		}
+		sx, sy, _, _ := v.point(l.track, e, 1)
+		v.p.glow(sx, sy, 1.8, 1, matFlash)
 	}
 }
 
 // oligo draws the cut-out stretch lo..hi of the damaged strand as a loose single strand,
-// lifted lift radii out from where it was, curling as it goes, its bases (the welded dimer
-// violet) pointing back at the gap.
-func (v *dnaView) oligo(m dnaMol, l dnaLesion, lo, hi int, lift, curl, vis float64) {
-	mid := float64(lo+hi+1) / 2
-	at := func(x float64) (float64, float64) {
-		d := x - mid
-		return v.g.at(mid+m.shift+float64(d*(1-float64(0.35*curl))), v.centre(m, l.track, x)+float64(l.out()*(lift+float64(0.05*curl*d*d))))
+// lifted out across the axis and curling, its bases (the dimer violet) pointing back.
+func (v *dnaView) oligo(l dnaLesion, lo, hi int, lift, curl, vis float64) {
+	g := v.g
+	mid := (v.u(lo) + v.u(hi)) / 2
+	at := func(u float64) (float64, float64, float64) {
+		d := u - mid
+		uu := mid + float64(d*(1-float64(0.35*curl)))
+		lat := float64(g.r * l.out() * (lift + float64(0.06*curl*d*d)))
+		return g.project(float64(uu*g.b), lat, float64(0.3*g.r))
 	}
 	v.p.c.use(matDNAStrand)
-	px, py := at(float64(lo))
-	for s := 1; s <= (hi-lo+1)*4; s++ {
-		x := float64(lo) + float64(s)/4
-		sx, sy := at(x)
-		v.p.seg(px, py, 1, sx, sy, 1, vis, false)
-		px, py = sx, sy
+	px, py, _ := at(v.u(lo) + 0.5)
+	for s := 1; s <= (hi-lo+1)*6; s++ {
+		x, y, _ := at(v.u(lo) + 0.5 - float64(s)/6)
+		v.seg(px, py, x, y, 800, inkNear, vis)
+		px, py = x, y
 	}
-	hx, hy := at(float64(l.i) + 1)
-	v.p.haze(hx, hy, math.Max(4, 0.5*v.g.rl), vis*0.45, matDNAUV)
-	for i := lo; i <= hi; i++ {
-		x := float64(i) + 0.5
-		ax, ay := at(x)
-		mat := dnaBaseMat(dnaTrackBase(m.k, l.track, i))
-		if i == l.i || i == l.i+1 {
+	for k := lo; k <= hi; k++ {
+		x, y, _ := at(v.u(k))
+		mat := dnaBaseMat(dnaTrackBase(l.track, k))
+		if k == l.k || k == l.k+1 {
 			mat = matDNAUV
 		}
-		bx, by := ax-float64(l.out()*0.45*v.g.rl*v.g.vx), ay-float64(l.out()*0.45*v.g.rl*v.g.vy)
 		v.p.c.use(mat)
-		v.p.seg(ax, ay, 1, bx, by, 1, vis, false)
+		bx := x - float64(l.out()*0.45*g.r*g.vx*dnaAspect)
+		by := y - float64(l.out()*0.45*g.r*g.vy)
+		v.seg(x, y, bx, by, 800, inkNear, vis)
+	}
+	hx, hy, _ := at(v.u(l.k) - 0.5)
+	v.p.haze(hx, hy, math.Max(4, float64(0.45*g.r)), float64(0.45*vis), matDNAUV)
+}
+
+// seg draws a straight run of dots at one depth.
+func (v *dnaView) seg(x0, y0, x1, y1, z float64, ink uint8, dens float64) {
+	n := int(math.Ceil(math.Max(math.Abs(x1-x0), math.Abs(y1-y0))))
+	for s := 0; s <= n; s++ {
+		t := float64(s) / float64(max(n, 1))
+		v.p.plot(roundInt(x0+float64((x1-x0)*t)), roundInt(y0+float64((y1-y0)*t)), z, ink, dens)
 	}
 }

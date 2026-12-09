@@ -196,13 +196,13 @@ const (
 	matSunProminence // comet: a prominence looping off the sun's limb
 
 	// dna: materials go here (at most 8; reuse matFlash and plain inks where you can)
-	matDNAStrand // dna: the parental (old) sugar-phosphate backbones
-	matDNANew    // dna: freshly made backbones (and repair patches)
+	matDNAStrand // dna: the sugar-phosphate backbones' lit body
+	matDNALit    // dna: the backbones' highlight and the phosphate beads
 	matDNAA      // dna: adenine
 	matDNAT      // dna: thymine
 	matDNAG      // dna: guanine
 	matDNAC      // dna: cytosine
-	matDNAEnzyme // dna: helicases, polymerases and the repair enzyme
+	matDNAEnzyme // dna: the repair enzyme, and the fresh patch it leaves
 	matDNAUV     // dna: the UV photon and the thymine dimer it welds
 
 	// neuron: materials go here (at most 8; reuse matFlash and plain inks where you can)
@@ -464,8 +464,8 @@ var pixelPaletteDark = [matCount][3]string{
 	matSunProminence:    {"#FF6F5E", "#FF6F5E", "#FF6F5E"},
 
 	// dna
-	matDNAStrand: {"#8E9DB5", "#8E9DB5", "#8E9DB5"},
-	matDNANew:    {"#DCE8F7", "#DCE8F7", "#DCE8F7"},
+	matDNAStrand: {"#7F93B8", "#7F93B8", "#7F93B8"},
+	matDNALit:    {"#E4ECF8", "#E4ECF8", "#E4ECF8"},
 	matDNAA:      {"#E3806B", "#E3806B", "#E3806B"},
 	matDNAT:      {"#E8BC6A", "#E8BC6A", "#E8BC6A"},
 	matDNAG:      {"#6EC08F", "#6EC08F", "#6EC08F"},
