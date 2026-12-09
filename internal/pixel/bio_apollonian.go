@@ -8,16 +8,51 @@ import (
 )
 
 // ---------------------------------------------------------------------------------------
-// /pixel apollonian: an endless dive into the Apollonian gasket. (Header facts: see the end
-// of this comment once the scene is final.)
+// /pixel apollonian: an endless dive into the Apollonian gasket.
+//
+// Three circles touch each other; the circle Descartes' theorem puts in each curvilinear
+// triangle between them makes three smaller triangles, and so on for ever. The scene draws
+// every circle bigger than a third of a dot as a crisp ring lit from the upper left (pale and
+// white on the big near ones, deepening to indigo in the dust of the cusps), the biggest with
+// their curvature written faintly inside, and dives — typing pushes, idle drifts — towards a
+// point the gasket's own symmetry holds fixed, so each loop lands on exactly the picture it
+// started from, a dive of ×4,867 turned by 54.6°. Its numbers are the true curvatures, whole
+// numbers all the way down (the last digits once they are too long to write). Enter lights
+// one Descartes quadruple at the middle of the picture: the curvilinear triangle between
+// three kissing circles is drawn in gold, and the circle in it is traced round in light with
+// its curvature, while the readout gives the arithmetic ("−1+2+3+2√1 = 6"). The readout
+// otherwise follows the circle at the middle: "curvature 1,503 · ×1.6e2".
+//
+// The facts, each checked in the tests:
+//   - Apollonius of Perga (c. 200 BC, "Tangencies") asked for the circles touching three given
+//     ones; the gasket is his answer applied for ever.
+//   - Descartes (1643, a letter to Princess Elisabeth of Bohemia): four mutually tangent
+//     circles' curvatures satisfy (k₁+k₂+k₃+k₄)² = 2(k₁²+k₂²+k₃²+k₄²) (an enclosing circle
+//     counts negative). Soddy rediscovered it and published it as a poem, "The Kiss Precise"
+//     (Nature, 1936). So the two circles touching three given ones have curvatures
+//     k₁+k₂+k₃ ± 2√(k₁k₂+k₂k₃+k₃k₁), and the one in a gap is 2(k₁+k₂+k₃) − k₄.
+//   - The complex Descartes theorem (Lagarias, Mallows and Wilks, 2002): the same holds for
+//     the curvature-times-centre k·z, as complex numbers — which places every circle.
+//   - Integrality: start from (−1, 2, 2, 3) — the unit circle around two of radius ½ and one
+//     of ⅓ — and every curvature, every k·z and every co-curvature is a whole number
+//     (Graham, Lagarias, Mallows, Wilks and Yan, 2003–05).
+//   - The Apollonian group: the four moves S_i (k_i → 2(the other three) − k_i), each an
+//     involution and each the inversion in a circle through three points of contact, generate
+//     the gasket's symmetries. The dive follows g = S₃S₁S₀S₂, a loxodromic Coxeter element:
+//     it fixes q ≈ 0.3516 + 0.5689i and shrinks about it by 1/69.76, turning by −152.7°; a loop
+//     is g² (curvatures ×4,867 a loop: −1, 2, 2, 3 become 1,503, 4,346, 522, 12,563).
+//   - The gasket's residual set has Hausdorff dimension δ ≈ 1.305688 (McMullen, 1998): the
+//     number of circles of curvature up to X grows like X^δ (Boyd; Kontorovich and Oh, 2011)
+//     — counting them from 2·10⁴ to 2·10⁶ gives 1.3058.
 
 const (
 	apollonianToast    = "✦ apollonian · typing dives into the gasket · Enter lights a Descartes quadruple"
 	apollonianAnimated = false
 
-	apTypeLoop = 720.0 // dots typed per loop of the dive (×4,867)…
-	apIdleLoop = 60.0  // …or units of idle drift (0.04 a tick: 1,500 ticks, 3 minutes)
-	apOpen     = 0.0   // where a fresh clock opens: the integer gasket itself
+	apTypeLoop  = 2000.0 // dots typed per loop of the dive (×4,867)…
+	apIdleLoop  = 120.0  // …or units of idle drift (0.04 a tick: 3,000 ticks, 6 minutes)
+	apOpen      = 0.0    // where a fresh clock opens: the integer gasket itself
+	apEnterSize = 0.25   // Enter's circle, as a share of the frame's short half-size
 )
 
 // apollonianBio remembers only what it can work out again: the curvatures n loops down
@@ -76,36 +111,58 @@ func (s *apollonianBio) readout(st ambientState, tick int) string {
 			return t
 		}
 	}
-	return "k ≈ " + apSci(&e.m, &q) + " · " + mbZoomText(depth)
+	if t := "k ≈ " + apSci(&e.m, &q) + " · " + mbZoomText(depth); len([]rune(t)) <= 28 {
+		return t
+	}
+	return "k ≈ " + apSci(&e.m, &q) // days down: the curvature alone
 }
 
 // apFocus is the circle the readout follows: along the nest of gaps closing in on q, the
-// first whose circle is under a third of the frame's short half-size across.
+// first whose circle is in the middle of the picture and under a third of the frame's short
+// half-size across.
 func apFocus(f float64) apCircle {
 	walk := apWalk()
 	v := apCoxeter.flow(f)
 	for i := range walk {
 		e := &walk[i].e
-		if _, r, _ := v.circle(e.centre(), e.radius()); r < apOpenRho*0.33 {
+		if r, ok := apCentral(&v, e); ok && r < apOpenRho*0.33 {
 			return *e
 		}
 	}
 	return walk[len(walk)-1].e
 }
 
+// apCentral is circle e's radius after the flow v, and whether it is in the middle of the
+// picture: its centre within the frame's short half-size of q, its disc the inside of the
+// ring. (Early circles of the nest end up far off by the end of a loop: the flow carries
+// what it doesn't magnify towards p, its other fixed point, small.)
+func apCentral(v *apFlow, e *apCircle) (float64, bool) {
+	o, r, flip := v.circle(e.centre(), e.radius())
+	d := apAbs2(apSub(o, apZ{apCoxeter.qx, apCoxeter.qy}))
+	return r, !flip && d < float64(apOpenRho*apOpenRho)
+}
+
 // apEnterGap is the gap Enter lights, chosen where the dive was when Enter fired (f0, on the
-// current loop's clock): along the nest closing in on q, the first gap whose new circle is
-// under a sixth of the frame's short half-size — big enough to see, near the middle.
+// current loop's clock): along the nest closing in on q, the gap whose new circle is nearest
+// a quarter of the frame's short half-size across — a hero, at the middle of the picture.
 func apEnterGap(f0 float64) (apGap, bool) {
 	walk := apWalk()
 	v := apCoxeter.flow(f0)
+	best, bestD := -1, 0.0
 	for i := range walk {
-		e := &walk[i].e
-		if _, r, _ := v.circle(e.centre(), e.radius()); r < apOpenRho*0.17 {
-			return walk[i], true
+		r, ok := apCentral(&v, &walk[i].e)
+		if !ok {
+			continue
+		}
+		d := math.Abs(mbLog(r / float64(apOpenRho*apEnterSize)))
+		if best < 0 || d < bestD {
+			best, bestD = i, d
 		}
 	}
-	return apGap{}, false
+	if best < 0 {
+		return apGap{}, false
+	}
+	return walk[best], true
 }
 
 // apDescartesText writes Descartes' theorem for the gap's circles at loop quadruple q:
@@ -118,7 +175,23 @@ func apDescartesText(g *apGap, q *apQuad) string {
 	}
 	a, b, c, e := g.a.label(q), g.b.label(q), g.c.label(q), g.e.label(q)
 	r := (e - a - b - c) / 2 // = √(ab + bc + ca), a whole number
-	sum := apInt(a) + "+" + apInt(b) + "+" + apInt(c)
+	ks := [3]float64{a, b, c}
+	for i := 1; i < 3; i++ { // smallest first
+		for j := i; j > 0 && ks[j] < ks[j-1]; j-- {
+			ks[j], ks[j-1] = ks[j-1], ks[j]
+		}
+	}
+	sum := ""
+	for i, k := range ks {
+		switch {
+		case k < 0:
+			sum += "−" + apInt(-k)
+		case i > 0:
+			sum += "+" + apInt(k)
+		default:
+			sum += apInt(k)
+		}
+	}
 	if r < 1<<26 {
 		if t := sum + "+2√" + apInt(float64(r*r)) + " = " + apInt(e); len([]rune(t)) <= 28 {
 			return t

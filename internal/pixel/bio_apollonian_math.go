@@ -109,8 +109,8 @@ func apDual(a, b, c, d *apCircle) apCircle {
 	}
 }
 
-func (c *apCircle) centre() apZ      { return apZ{c.x / c.k, c.y / c.k} }
-func (c *apCircle) radius() float64  { return 1 / math.Abs(c.k) }
+func (c *apCircle) centre() apZ             { return apZ{c.x / c.k, c.y / c.k} }
+func (c *apCircle) radius() float64         { return 1 / math.Abs(c.k) }
 func (c *apCircle) label(q *apQuad) float64 { return q.dot(&c.m) }
 
 // inside reports z inside the oriented circle: k|z|² − 2 Re(conj(k·centre)·z) + kb < 0.
@@ -137,12 +137,12 @@ func apTouch(a, b *apCircle) apZ {
 // spiral than g's own). Everything is worked out once, by hand-checked Möbius algebra
 // (TestApollonianTargetIsASymmetry), so no build needs to.
 type apTarget struct {
-	word    [4]int     // the dual circles, in the order the inversions are applied
-	power   int        // the loop is gᵖᵒʷᵉʳ
-	qx, qy  float64    // the attracting fixed point (the dive's centre)
-	px, py  float64    // the repelling one
-	lnScale float64    // ln|λ| for the loop's element (negative: it shrinks)
-	turn    float64    // its rotation (arg λ, on the branch nearest zero)
+	word    [4]int        // the dual circles, in the order the inversions are applied
+	power   int           // the loop is gᵖᵒʷᵉʳ
+	qx, qy  float64       // the attracting fixed point (the dive's centre)
+	px, py  float64       // the repelling one
+	lnScale float64       // ln|λ| for the loop's element (negative: it shrinks)
+	turn    float64       // its rotation (arg λ, on the branch nearest zero)
 	s       [4][4]float64 // g on Descartes quadruples: the root's images have curvatures s·(−1, 2, 2, 3)
 }
 
@@ -188,20 +188,53 @@ func apWordMatrix(w [4]int) [4][4]float64 {
 	return m
 }
 
-// flow is g⁻ᵗ as a Möbius map: a zoom by |λ|⁻ᵗ about q, turning by −t·arg λ (exactly, in w).
-func (tg *apTarget) flow(t float64) apMob {
+// apFlow is a view of the gasket's plane along the dive: g⁻ᵗ — a zoom by |λ|⁻ᵗ about q,
+// turning by −t·arg λ — and then z ↦ s·(z − q) (the frame; s = 1 for the plane itself). It is
+// kept as the chain M⁻¹∘(w ↦ μw)∘M with M(z) = (z − q)/(z − p) rather than multiplied out:
+// each link has its pole a fixed, healthy distance away, where the single Möbius map would
+// have a pole drifting off to infinity as t → 0 and lose the circles in rounding.
+type apFlow struct {
+	mu, s apZ
+}
+
+var (
+	apToW   apMob // M: q ↦ 0, p ↦ ∞
+	apFromW apMob // M⁻¹
+)
+
+func init() {
+	q, p := apZ{apCoxeter.qx, apCoxeter.qy}, apZ{apCoxeter.px, apCoxeter.py}
+	one := apZ{1, 0}
+	apToW = apMob{a: one, b: apZ{-q.x, -q.y}, c: one, d: apZ{-p.x, -p.y}}
+	apFromW = apMob{a: apZ{-p.x, -p.y}, b: q, c: apZ{-1, 0}, d: one}
+}
+
+// flow is g⁻ᵗ.
+func (tg *apTarget) flow(t float64) apFlow {
 	r := mbExp(float64(-t * tg.lnScale))
 	sn, cs := mbSinCos(float64(-t * tg.turn))
-	mu := apZ{float64(r * cs), float64(r * sn)}
-	q, p := apZ{tg.qx, tg.qy}, apZ{tg.px, tg.py}
-	one := apZ{1, 0}
-	// M⁻¹∘(w ↦ μw)∘M with M(z) = (z − q)/(z − p):
-	return apMob{
-		a: apSub(q, apMul(mu, p)),
-		b: apMul(apMul(p, q), apSub(mu, one)),
-		c: apSub(one, mu),
-		d: apSub(apMul(mu, q), p),
+	return apFlow{mu: apZ{float64(r * cs), float64(r * sn)}, s: apZ{1, 0}}
+}
+
+// at maps a point.
+func (v *apFlow) at(z apZ) apZ {
+	w := apMul(v.mu, apToW.at(z))
+	z = apFromW.at(w)
+	if v.s == (apZ{1, 0}) {
+		return z
 	}
+	return apMul(v.s, apSub(z, apZ{apCoxeter.qx, apCoxeter.qy}))
+}
+
+// circle maps the circle with centre o and radius r, as apMob.circle does.
+func (v *apFlow) circle(o apZ, r float64) (apZ, float64, bool) {
+	o, r, f1 := apToW.circle(o, r)
+	o, r = apMul(v.mu, o), float64(math.Sqrt(apAbs2(v.mu))*r)
+	o, r, f2 := apFromW.circle(o, r)
+	if v.s != (apZ{1, 0}) {
+		o, r = apMul(v.s, apSub(o, apZ{apCoxeter.qx, apCoxeter.qy})), float64(math.Sqrt(apAbs2(v.s))*r)
+	}
+	return o, r, f1 != f2
 }
 
 // --- curvatures deeper in the dive --------------------------------------------------------
@@ -214,6 +247,20 @@ type apQuad struct {
 	n int
 	v [4]float64
 	e int
+	t [4]int64 // the same curvatures modulo apTrailMod: their last digits, exact however deep
+}
+
+// apTrailMod keeps a curvature's last nine digits.
+const apTrailMod = 1_000_000_000
+
+// trail is c.m·q modulo apTrailMod: the curvature's last nine digits, exact at any depth.
+func (q *apQuad) trail(m *[4]float64) int64 {
+	var s int64
+	for i := range m {
+		mi := int64(math.Mod(m[i], apTrailMod)) // m is a whole number below 2⁵³: exact
+		s = (s + mi*q.t[i]) % apTrailMod
+	}
+	return (s + apTrailMod) % apTrailMod
 }
 
 // dot is c.m·q: the curvature (exact while q.e is 0 and it stays below 2⁵³).
@@ -244,6 +291,14 @@ func (q *apQuad) step(s *[4][4]float64) {
 		r[i] = float64(s[i][0]*q.v[0]) + float64(s[i][1]*q.v[1]) + float64(s[i][2]*q.v[2]) + float64(s[i][3]*q.v[3])
 	}
 	q.v = r
+	var t [4]int64
+	for i := 0; i < 4; i++ {
+		for j := 0; j < 4; j++ {
+			t[i] = (t[i] + int64(s[i][j])*q.t[j]) % apTrailMod
+		}
+		t[i] = (t[i] + apTrailMod) % apTrailMod
+	}
+	q.t = t
 	big := math.Max(math.Max(math.Abs(r[0]), math.Abs(r[1])), math.Max(math.Abs(r[2]), math.Abs(r[3])))
 	if big >= 1<<52 { // beyond exact whole numbers: rescale by a power of two (exactly)
 		_, ex := math.Frexp(big)
@@ -261,7 +316,7 @@ func apQuadAt(tg *apTarget, memo *apQuad, n int) apQuad {
 		n = 0
 	}
 	if memo.n > n || (memo.n == 0 && memo.v == [4]float64{}) {
-		*memo = apQuad{v: apRootK}
+		*memo = apQuad{v: apRootK, t: [4]int64{apTrailMod - 1, 2, 2, 3}}
 	}
 	for memo.n < n {
 		for k := 0; k < tg.power; k++ {
@@ -297,11 +352,13 @@ var apWalk = sync.OnceValue(func() []apGap {
 		}
 	}
 	var out []apGap
-	for len(out) < 160 {
+	for {
 		cur.e = apChild(&cur.a, &cur.b, &cur.c, &cur.d)
 		out = append(out, cur)
-		if cur.e.k > 1e12 {
-			break
+		// Down to curvature 10⁷ (three loops of the dive: more than the readout and Enter look
+		// for), well before rounding could lose q's side of a dual circle.
+		if cur.e.k > 1e7 {
+			return out
 		}
 		g := cur
 		next := [3]apGap{
@@ -309,14 +366,18 @@ var apWalk = sync.OnceValue(func() []apGap {
 			{a: g.a, b: g.e, c: g.c, d: g.b},
 			{a: g.e, b: g.b, c: g.c, d: g.a},
 		}
+		found := 0
 		for _, n := range next {
 			dual := apDual(&n.a, &n.b, &n.c, &n.d)
 			if dual.inside(q) {
 				cur = n
+				found++
 			}
 		}
+		if found != 1 {
+			panic("apollonian: the walk lost the dive's centre")
+		}
 	}
-	return out
 })
 
 // apOthers lists the root quadruple's gap opposite circle i: its three circles, then i.

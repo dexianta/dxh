@@ -9,19 +9,17 @@ import "math"
 // through its three points of contact) maps off the canvas or under a dot is not entered.
 
 const (
-	apAspect  = 1.15 // terminal dots are a little narrower than tall
-	apOpenRho = 0.16 // the stretch of the gasket's plane across the frame's short half-size, at a loop's start
-	apMinR    = 0.3  // circles under this radius (dots) are left out
-	apAngle   = 0.0  // the frame's turn at a loop's start (radians)
+	apAspect   = 1.15 // terminal dots are a little narrower than tall
+	apOpenRhoX = 0.4  // the stretch of the gasket's plane across the frame's short half-size, at a loop's start
+	apMinR     = 0.3  // circles under this radius (dots) are left out
+	apAngle    = 0.0  // the frame's turn at a loop's start (radians)
 )
-
-// apRamp is the colour by size on screen: deep for the big circles, paling as they shrink.
-var apRamp = [7]pixelMat{matApDeep, matApBlue, matApAzure, matApTeal, matApAqua, matApMint, matApPale}
 
 // apDrawn is a circle in view: its centre (dots) and radius (in dots down; ×apAspect across).
 type apDrawn struct {
 	x, y, r float64
 	c       apCircle
+	outside bool // the circle's disc is the outside of the ring on screen (no numeral)
 }
 
 // apFrame is where the dive sits on the canvas.
@@ -31,7 +29,7 @@ type apFrame struct {
 	x0, y0, x1, y1     int     // drawn in full; beyond it (in the TUI) only a faint texture
 	feather            bool    // the full box doesn't fill the canvas: its sides fade out
 	bx0, bx1, by0, by1 float64 // the canvas about the centre, in dots down (X right, Y up)
-	v                  apMob   // the gasket's plane → the canvas about the centre (X right, Y up)
+	v                  apFlow  // the gasket's plane → the canvas about the centre (X right, Y up)
 }
 
 // apGeometry frames the dive: in the TUI's open column beside the prose, centred on it;
@@ -59,19 +57,9 @@ func apGeometry(c *dotCanvas, an spaceAnchor) apFrame {
 // view sets the frame's map at fraction f of a loop: the opening frame A (q at the centre,
 // apOpenRho of the plane across the short half-size) after the flow g⁻ᶠ.
 func (fr *apFrame) view(f float64) {
-	tg := &apCoxeter
-	n := tg.flow(f)
 	sn, cs := mbSinCos(apAngle)
-	s := apScale(apZ{cs, sn}, fr.rho/apOpenRho)
-	q := apZ{tg.qx, tg.qy}
-	// A(z) = s·(z − q) after n: [[s·a − s·q·c, s·b − s·q·d], [c, d]].
-	sq := apMul(s, q)
-	fr.v = apMob{
-		a: apSub(apMul(s, n.a), apMul(sq, n.c)),
-		b: apSub(apMul(s, n.b), apMul(sq, n.d)),
-		c: n.c,
-		d: n.d,
-	}
+	fr.v = apCoxeter.flow(f)
+	fr.v.s = apScale(apZ{cs, sn}, fr.rho/apOpenRho)
 }
 
 // meets reports the disc (centre o, radius r, about the centre in dots down) reaching the
@@ -113,14 +101,16 @@ func (fr *apFrame) gap(out []apDrawn, a, b, c, d *apCircle, depth int) []apDrawn
 		return out
 	}
 	if dual := apDual(a, b, c, d); dual.k > 0 {
-		// The gap lies inside its dual circle; everything in it is smaller than a third of
-		// that circle (the gap's own circle is at most 0.27 of it, for three equal circles).
+		// The gap lies inside its dual circle, on screen too (a Möbius map keeps circles and
+		// what's inside them): nothing in it is bigger than the circle's image. (The flat
+		// ratio — the gap's circle is at most 0.27 of its dual — isn't kept by the dive's
+		// distortion, so it can't prune.)
 		o, rr, out2 := fr.v.circle(dual.centre(), dual.radius())
 		if out2 {
 			if fr.covers(o, rr) { // the gap maps beyond a circle round the whole canvas
 				return out
 			}
-		} else if float64(rr*0.35) < apMinR || !fr.meets(o, rr) {
+		} else if rr < apMinR || !fr.meets(o, rr) {
 			return out
 		}
 	}
@@ -133,15 +123,20 @@ func (fr *apFrame) gap(out []apDrawn, a, b, c, d *apCircle, depth int) []apDrawn
 
 // emit adds circle e if its ring is in view.
 func (fr *apFrame) emit(out []apDrawn, e *apCircle) []apDrawn {
-	o, r, _ := fr.v.circle(e.centre(), e.radius())
+	o, r, flip := fr.v.circle(e.centre(), e.radius())
 	if r < apMinR || r > 1e7 || !fr.meets(o, r) || fr.covers(o, r) {
 		return out
 	}
 	x, y := fr.dots(o)
-	return append(out, apDrawn{x: x, y: y, r: r, c: *e})
+	return append(out, apDrawn{x: x, y: y, r: r, c: *e, outside: (e.k < 0) != flip})
 }
 
 // --- painting --------------------------------------------------------------------------------
+
+// apRamp is the colour by size on screen, from the smallest circles (deep, far, quiet) to the
+// biggest (pale, near, lit): the dive's depth reads as atmosphere, and the eye goes to the
+// big rings first.
+var apRamp = [7]pixelMat{matApDeep, matApBlue, matApAzure, matApTeal, matApAqua, matApMint, matApPale}
 
 // apPainter draws onto the canvas, full inside the frame's box and as a faint dotted ghost
 // beyond it.
@@ -151,15 +146,29 @@ type apPainter struct {
 	pts []apDot // scratch
 }
 
+// put sets a dot unless a stronger one is there already (a big ring keeps its line where
+// smaller circles crowd against it).
 func (p *apPainter) put(x, y int, ink uint8, mat pixelMat) {
 	if x < 0 || y < 0 || x >= p.c.w || y >= p.c.h {
 		return
 	}
 	if p.faint(x, y) {
-		if ink >= inkFar && hash01(y*7919+x, 6151) < 0.3 {
+		if ink >= inkMid && p.c.at(x, y) == inkNone && hash01(y*7919+x, 6151) < 0.3 {
 			p.c.use(matApDust)
 			p.c.set(x, y, inkFar)
 		}
+		return
+	}
+	if p.c.at(x, y) > ink {
+		return
+	}
+	p.c.use(mat)
+	p.c.set(x, y, ink)
+}
+
+// over sets a dot whatever is there (Enter's light, drawn last).
+func (p *apPainter) over(x, y int, ink uint8, mat pixelMat) {
+	if x < 0 || y < 0 || x >= p.c.w || y >= p.c.h || p.faint(x, y) {
 		return
 	}
 	p.c.use(mat)
@@ -179,98 +188,135 @@ func (p *apPainter) faint(x, y int) bool {
 	return e < 12 && hash01(y*7919+x, 6157) < 1-float64(e)/12
 }
 
-// apLight is the light's direction (from the upper left), in the plane with Y up.
+// solid reports a dot on the canvas, in the frame's box and clear of its fading sides.
+func (p *apPainter) solid(x, y int) bool {
+	fr := p.fr
+	m := 0
+	if fr.feather {
+		m = 12
+	}
+	return x >= max(0, fr.x0+m) && x < min(p.c.w, fr.x1-m) && y >= max(0, fr.y0) && y < min(p.c.h, fr.y1)
+}
+
+// apLightX, apLightY is the light's direction (from the upper left), in the plane with Y up.
 var apLightX, apLightY = -0.6, 0.8
 
 // apDot is one dot of a ring on its way to the canvas.
 type apDot struct {
 	x, y int
 	lit  float64 // the light on it: 1 facing the light, −1 away
+	i    int     // its place along the ring (its column, or its row where the ring is steep)
 }
 
-// ring draws circle d as a crisp one-dot ring in its size's colour, lit from the upper left:
-// a pale highlight on the side facing the light, a deeper shade on the far side.
+// apShade is a ring's place on the ramp (0 deep … 6 pale) by its radius in dots: a step
+// for every doubling, from one dot to 64.
+func apShade(r float64) int {
+	return min(6, max(0, int(mbLog2(math.Max(r, 1)))))
+}
+
+// apInk is a ring's ink by its radius: the big rings are the strongest.
+func apInk(r float64) uint8 {
+	switch {
+	case r >= 8:
+		return inkNear
+	case r >= 2.5:
+		return inkMid
+	}
+	return inkFar
+}
+
+// ring draws circle d as a crisp one-dot ring lit from the upper left, like a glass tube bent
+// into a hoop: its colour climbs the ramp towards the light, with a white highlight on the
+// big rings and a deeper shade on the far side; big rings are a dot thicker on the lit side,
+// and the biggest carry a faint reflection just inside.
 func (p *apPainter) ring(d *apDrawn) {
 	r := d.r
-	if r < 0.75 { // under a dot and a half across: a speck
+	if r < 0.8 { // under a dot and a half across: a speck
 		p.put(int(math.Floor(d.x)), int(math.Floor(d.y)), inkFar, matApDust)
 		return
 	}
-	ri, ink := apStyle(r)
-	if r >= 24 { // the big circles' rings are two dots thick: an inner line first
+	s, ink := apShade(r), apInk(r)
+	if r >= 24 { // the reflection: a thin dotted arc inside, facing the light
+		in := *d
+		in.r = r - math.Min(6, 2+float64(r*0.05))
+		for _, pt := range p.outline(&in) {
+			if pt.lit > 0.6 && pt.i%3 == 0 {
+				p.put(pt.x, pt.y, inkFar, apRamp[max(0, s-2)])
+			}
+		}
+	}
+	if r >= 18 { // the lit side's thickness
 		in := *d
 		in.r = r - 0.9
 		for _, pt := range p.outline(&in) {
-			mat := apRamp[ri]
-			if pt.lit < -0.45 {
-				mat = apRamp[max(0, ri-1)]
+			if pt.lit > 0.2 {
+				p.put(pt.x, pt.y, ink, apRamp[max(0, s-1)])
 			}
-			p.put(pt.x, pt.y, ink, mat)
 		}
 	}
-	pts := p.outline(d)
-	for _, pt := range pts {
-		k, mat := ink, apRamp[ri]
+	for _, pt := range p.outline(d) {
+		k, i := ink, s
 		switch {
-		case pt.lit > 0.62 && r >= 10: // the highlight
-			k, mat = inkLight, matApLit
-			if r < 20 {
-				k, mat = inkNear, apRamp[min(6, ri+2)]
-			}
-		case pt.lit > 0.3 && r >= 20: // the highlight's soft edge
-			mat = apRamp[min(6, ri+1)]
-		case pt.lit < -0.45 && r >= 4: // the far side, deeper
-			mat = apRamp[max(0, ri-1)]
+		case pt.lit > 0.88 && r >= 8:
+			p.put(pt.x, pt.y, inkLight, matApLit)
+			continue
+		case pt.lit > 0.45:
+			i++
+		case pt.lit < -0.4:
+			i--
 			if k > inkFar {
 				k--
 			}
 		}
-		p.put(pt.x, pt.y, k, mat)
+		p.put(pt.x, pt.y, k, apRamp[min(6, max(0, i))])
 	}
 }
 
-// glow draws the lens edge inside a big circle: a thin arc just inside the ring on the side
-// facing the light, a shade paler, tapering off round the sides.
-func (p *apPainter) glow(d *apDrawn) {
-	if d.r < 14 {
-		return
-	}
-	ri, _ := apStyle(d.r)
-	in := *d
-	in.r = d.r - 2.6
-	if d.r >= 40 {
-		in.r = d.r - 3.4
-	}
-	for i, pt := range p.outline(&in) {
-		switch {
-		case pt.lit > 0.5:
-		case pt.lit > 0.2 && i%2 == 0:
-		default:
-			continue
-		}
-		p.put(pt.x, pt.y, inkMid, apRamp[min(6, ri+1)])
-	}
-}
-
-// apStyle is a ring's shade on the ramp (0 deep, for the biggest, … 6 pale) and its ink, by
-// its radius in dots.
-func apStyle(r float64) (int, uint8) {
-	t := clampF(float64(mbLog2(r)/6), 0, 1) // 0 at a one-dot radius, 1 at 64 dots
-	ri := min(6, max(0, int(float64((1-t)*7))))
-	switch {
-	case r >= 9:
-		return ri, inkNear
-	case r >= 3:
-		return ri, inkMid
-	}
-	return ri, inkFar
-}
-
-// outline is the ring's dots, in order round it, each once, with the corners of its staircase
-// trimmed so it reads as a one-dot line.
+// outline is the ring's dots on the canvas, each once, as a crisp one-dot line: where the
+// ring runs flatter than 45° one dot per column (where it crosses the column's middle), and
+// where it runs steeper one per row. Each dot follows the ring's size and place monotonically,
+// so a growing ring glides outwards without the shimmer of resampling.
 func (p *apPainter) outline(d *apDrawn) []apDot {
 	pts := p.pts[:0]
-	steps, from, span := p.arc(d)
+	rx, ry := float64(apAspect*d.r), d.r
+	x0, x1 := max(0, int(math.Floor(d.x-rx))), min(p.c.w-1, int(math.Floor(d.x+rx)))
+	for x := x0; x <= x1; x++ {
+		u := (float64(x) + 0.5 - d.x) / rx // cos θ
+		if u <= -1 || u >= 1 {
+			continue
+		}
+		sn := math.Sqrt(1 - float64(u*u))
+		if math.Abs(u) > float64(apAspect*sn) { // steeper than 45°: the rows have it
+			continue
+		}
+		dy := float64(ry * sn)
+		cl := float64(u * apLightX)
+		pts = append(pts, apDot{x, int(math.Floor(d.y - dy)), cl + float64(sn*apLightY), x})
+		pts = append(pts, apDot{x, int(math.Floor(d.y + dy)), cl - float64(sn*apLightY), x})
+	}
+	y0, y1 := max(0, int(math.Floor(d.y-ry))), min(p.c.h-1, int(math.Floor(d.y+ry)))
+	for y := y0; y <= y1; y++ {
+		v := (d.y - float64(y) - 0.5) / ry // sin θ (Y up)
+		if v <= -1 || v >= 1 {
+			continue
+		}
+		cs := math.Sqrt(1 - float64(v*v))
+		if cs <= float64(apAspect*math.Abs(v)) { // flatter than 45°: the columns have it
+			continue
+		}
+		dx := float64(rx * cs)
+		sl := float64(v * apLightY)
+		pts = append(pts, apDot{int(math.Floor(d.x + dx)), y, float64(cs*apLightX) + sl, y})
+		pts = append(pts, apDot{int(math.Floor(d.x - dx)), y, sl - float64(cs*apLightX), y})
+	}
+	p.pts = pts
+	return pts
+}
+
+// outlineArc steps round an arc of ring d from angle from through span, a little over a step
+// a dot, trimming the corners of its staircase (Enter's strokes, drawn in order).
+func (p *apPainter) outlineArc(d *apDrawn, steps int, from, span float64) []apDot {
+	pts := p.pts[:0]
 	sn, cs := mbSinCos(from)
 	sd, cd := mbSinCos(span / float64(steps))
 	for i := 0; i <= steps; i++ {
@@ -281,9 +327,9 @@ func (p *apPainter) outline(d *apDrawn) []apDot {
 		switch {
 		case n > 0 && pts[n-1].x == x && pts[n-1].y == y:
 		case n > 1 && absInt(pts[n-2].x-x) <= 1 && absInt(pts[n-2].y-y) <= 1:
-			pts[n-1] = apDot{x, y, lit} // the corner between them is redundant
+			pts[n-1] = apDot{x, y, lit, i} // the corner between them is redundant
 		default:
-			pts = append(pts, apDot{x, y, lit})
+			pts = append(pts, apDot{x, y, lit, i})
 		}
 		cs, sn = float64(cs*cd)-float64(sn*sd), float64(sn*cd)+float64(cs*sd)
 	}
@@ -299,7 +345,6 @@ func (p *apPainter) arc(d *apDrawn) (steps int, from, span float64) {
 	fr := p.fr
 	wx, wy := fr.bx1-fr.bx0, fr.by1-fr.by0
 	diag := math.Sqrt(float64(wx*wx) + float64(wy*wy))
-	step := 0.55 / float64(r*apAspect)
 	from, span = 0, 2*math.Pi
 	if r > 2*diag {
 		// Towards the canvas's middle from the ring's centre, and a little either side.
@@ -311,8 +356,13 @@ func (p *apPainter) arc(d *apDrawn) (steps int, from, span float64) {
 		from = apAtan2(dy/l, dx/l) - half
 		span = 2 * half
 	}
-	steps = int(span/step) + 1
-	return steps, from, span
+	return apSteps(r, span), from, span
+}
+
+// apSteps is how many steps cover an arc of the span on a ring of radius r (dots), a little
+// over one a dot.
+func apSteps(r, span float64) int {
+	return int(float64(span*float64(r*apAspect))/0.55) + 1
 }
 
 // apAtan2 is the angle of the unit vector (x, y), FMA-safe: reduced to atan t with
@@ -353,7 +403,7 @@ func apAtanSeries(t float64) float64 {
 	return float64(t * (1 - s))
 }
 
-// drawApollonian paints the frame.
+// drawApollonian paints the frame: the rings, biggest first, then the numerals, then Enter.
 func drawApollonian(c *dotCanvas, an spaceAnchor, st ambientState, s *apollonianBio) {
 	fr := apGeometry(c, an)
 	n, f := apClock(st)
@@ -362,16 +412,15 @@ func drawApollonian(c *dotCanvas, an spaceAnchor, st ambientState, s *apollonian
 	q := apQuadAt(&apCoxeter, &s.quad, n)
 	p := &apPainter{c: c, fr: &fr, pts: s.pts}
 	for i := range s.discs {
-		p.glow(&s.discs[i])
-	}
-	for i := range s.discs {
 		p.ring(&s.discs[i])
 	}
 	for i := range s.discs {
-		p.numeral(&s.discs[i], &q, 1)
+		p.numeral(&s.discs[i], &q, false)
 	}
 	if st.event > 0 {
 		p.enter(st, f, &q)
 	}
 	s.pts = p.pts
 }
+
+var apOpenRho = 0.4

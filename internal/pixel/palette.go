@@ -237,18 +237,18 @@ const (
 	// julia: materials go here (at most 12)
 
 	// apollonian: materials go here (at most 12)
-	matApDeep    // apollonian: the biggest circles' rings…
+	matApDeep    // apollonian: the smallest rings, deep and far…
 	matApBlue    // apollonian: …
 	matApAzure   // apollonian: …
 	matApTeal    // apollonian: …
 	matApAqua    // apollonian: …
 	matApMint    // apollonian: …
-	matApPale    // apollonian: …paling to the smallest rings
+	matApPale    // apollonian: …paling to the biggest, nearest rings
 	matApDust    // apollonian: circles under a dot, and the faint ghost beyond the open column
 	matApLit     // apollonian: the rings' highlights
 	matApNumeral // apollonian: the faint curvatures written in the big circles
-	matApGold    // apollonian: Enter's Descartes quadruple
-	matApGlow    // apollonian: Enter's mirror, points of contact and new circle
+	matApGold    // apollonian: Enter's curvilinear triangle
+	matApGlow    // apollonian: Enter's new circle and the points of contact
 
 	// penrose: materials go here (at most 12)
 
@@ -632,18 +632,18 @@ var pixelPaletteDark = [matCount][3]string{
 	// julia
 
 	// apollonian
-	matApDeep:    {"#5A4FC8", "#5A4FC8", "#5A4FC8"},
-	matApBlue:    {"#4774DE", "#4774DE", "#4774DE"},
-	matApAzure:   {"#3C9EDC", "#3C9EDC", "#3C9EDC"},
-	matApTeal:    {"#3FBFC6", "#3FBFC6", "#3FBFC6"},
-	matApAqua:    {"#78D7C0", "#78D7C0", "#78D7C0"},
-	matApMint:    {"#B6E9C8", "#B6E9C8", "#B6E9C8"},
-	matApPale:    {"#ECF6DA", "#ECF6DA", "#ECF6DA"},
-	matApDust:    {"#4E6390", "#4E6390", "#4E6390"},
-	matApLit:     {"#F2F7FF", "#F2F7FF", "#F2F7FF"},
-	matApNumeral: {"#7088C2", "#7088C2", "#7088C2"},
-	matApGold:    {"#F2C46D", "#F2C46D", "#F2C46D"},
-	matApGlow:    {"#FFF1CC", "#FFF1CC", "#FFF1CC"},
+	matApDeep:    {"#3D4494", "#3D4494", "#3D4494"},
+	matApBlue:    {"#4064BE", "#4064BE", "#4064BE"},
+	matApAzure:   {"#3D86D0", "#3D86D0", "#3D86D0"},
+	matApTeal:    {"#3AA6C4", "#3AA6C4", "#3AA6C4"},
+	matApAqua:    {"#55C6C0", "#55C6C0", "#55C6C0"},
+	matApMint:    {"#86DCCB", "#86DCCB", "#86DCCB"},
+	matApPale:    {"#B4EBDD", "#B4EBDD", "#B4EBDD"},
+	matApDust:    {"#34416E", "#34416E", "#34416E"},
+	matApLit:     {"#F0FCFF", "#F0FCFF", "#F0FCFF"},
+	matApNumeral: {"#5C70A6", "#5C70A6", "#5C70A6"},
+	matApGold:    {"#E8B45A", "#E8B45A", "#E8B45A"},
+	matApGlow:    {"#FFE4A3", "#FFE4A3", "#FFE4A3"},
 
 	// penrose
 
