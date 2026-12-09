@@ -168,6 +168,19 @@ const (
 	matSNShock     // the blast wave
 	matSNCompact   // the neutron star left behind
 	matSNEcho      // a light echo on the dust
+	matQCore       // quasar: the unresolved core
+	matQDisk       // quasar: the accretion disk's outer, cooler part
+	matQTorus      // quasar: the dusty torus
+	matQClouds     // quasar: broad-line clouds
+	matQCone       // quasar: ionisation cones
+	matQHost       // quasar: the host galaxy's old stars
+	matQHostCore   // quasar: the host's bright centre
+	matQJet        // quasar: synchrotron jets
+	matQKnot       // quasar: bright knots in the jets
+	matQHotspot    // quasar: hotspots where the jets end
+	matQLobe       // quasar: radio lobes (false colour)
+	matQLobeEdge   // quasar: the lobes' brighter edges
+	matQNeighbour  // quasar: neighbouring galaxies
 	matCount
 )
 
@@ -340,6 +353,19 @@ var pixelPaletteDark = [matCount][3]string{
 	matSNShock:          {"#8FBFFF", "#8FBFFF", "#8FBFFF"},
 	matSNCompact:        {"#D2E6FF", "#D2E6FF", "#D2E6FF"},
 	matSNEcho:           {"#FFE8B4", "#FFE8B4", "#FFE8B4"},
+	matQCore:            {"#F2F7FF", "#F2F7FF", "#F2F7FF"},
+	matQDisk:            {"#FFD9A0", "#FFD9A0", "#FFD9A0"},
+	matQTorus:           {"#7E5442", "#7E5442", "#7E5442"},
+	matQClouds:          {"#A6D2FF", "#A6D2FF", "#A6D2FF"},
+	matQCone:            {"#5ED6B0", "#5ED6B0", "#5ED6B0"},
+	matQHost:            {"#B8A98E", "#B8A98E", "#B8A98E"},
+	matQHostCore:        {"#E6D9BE", "#E6D9BE", "#E6D9BE"},
+	matQJet:             {"#8EBBFF", "#8EBBFF", "#8EBBFF"},
+	matQKnot:            {"#E4F0FF", "#E4F0FF", "#E4F0FF"},
+	matQHotspot:         {"#FFD37A", "#FFD37A", "#FFD37A"},
+	matQLobe:            {"#E2683C", "#E2683C", "#E2683C"},
+	matQLobeEdge:        {"#D24C8C", "#D24C8C", "#D24C8C"},
+	matQNeighbour:       {"#A59B8C", "#A59B8C", "#A59B8C"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

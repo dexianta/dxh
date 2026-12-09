@@ -13,6 +13,7 @@ const (
 	SceneWarp      Scene = "warp"      // global starfield behind the chat
 	SceneEuropa    Scene = "europa"    // mission-tour trajectory plot behind the chat
 	SceneHole      Scene = "blackhole" // black hole behind the chat
+	SceneQuasar    Scene = "quasar"    // a quasar, zooming out from its disk to its million-light-year jets
 	SceneSupernova Scene = "supernova" // a red supergiant's death: collapse, blast, remnant
 	ScenePulsar    Scene = "pulsar"    // neutron star sweeping its beams
 	SceneBinary    Scene = "binary"    // twin stars spiralling to a merger
@@ -39,6 +40,7 @@ var sceneOrder = []Scene{
 	SceneWarp,
 	SceneEuropa,
 	SceneHole,
+	SceneQuasar,
 	SceneSupernova,
 	ScenePulsar,
 	SceneBinary,
@@ -69,6 +71,8 @@ func Alias(raw string) (Scene, bool) {
 		return SceneEuropa, true
 	case "blackhole", "black-hole", "hole", "singularity", "horizon":
 		return SceneHole, true
+	case "quasar", "qso", "agn", "blazar", "3c273", "radio-galaxy", "radiogalaxy", "cygnus-a":
+		return SceneQuasar, true
 	case "supernova", "sn", "betelgeuse", "supergiant", "cas-a", "casa", "1987a", "sn1987a", "remnant":
 		return SceneSupernova, true
 	case "pulsar", "neutron", "neutronstar", "lighthouse", "magnetar":
@@ -142,7 +146,7 @@ func Title(s Scene) string {
 	switch s {
 	case SceneHole:
 		return "event horizon"
-	case SceneWarp, SceneEuropa, SceneSupernova, ScenePulsar, SceneBinary, SceneComet,
+	case SceneWarp, SceneEuropa, SceneQuasar, SceneSupernova, ScenePulsar, SceneBinary, SceneComet,
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
 		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneRadar,
 		SceneDisco:
@@ -171,6 +175,8 @@ func Toast(s Scene) string {
 		return "✦ europa · typing is mission time — each loop joins the tour · Enter is a flyby"
 	case s == SceneHole:
 		return "✦ event horizon · typing spins up the disk · Enter fires the jets"
+	case s == SceneQuasar:
+		return "✦ quasar · typing zooms out — from its disk to jets a million light-years long · Enter is a flare"
 	case s == SceneSupernova:
 		return "✦ supernova · typing is time — a giant star's last days · Enter sets it off"
 	case s == ScenePulsar:

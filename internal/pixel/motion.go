@@ -180,6 +180,8 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawGalaxyField(c, an, st)
 	case SceneEuropa:
 		drawEuropaField(c, an, st)
+	case SceneQuasar:
+		drawQuasarField(c, an, st)
 	case SceneSupernova:
 		drawSupernovaField(c, an, st, &mo.supernova)
 	case SceneHole:
@@ -300,6 +302,8 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 		return europaReadout(st.pos, st.drift, st.vel)
 	case ScenePulsar:
 		return pulsarReadout(st.vel, st.event > 0)
+	case SceneQuasar:
+		return quasarReadout(st)
 	case SceneSupernova:
 		return supernovaReadout(st, &mo.supernova)
 	case SceneBinary:
