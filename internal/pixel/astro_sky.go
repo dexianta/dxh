@@ -758,7 +758,7 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			// The north polar hexagon, its dark rim, and the vortex at the pole.
 			if lat > 60 {
 				colat := 90 - lat
-				psi := lon // the hexagon turns with the planet
+				psi := lon                                  // the hexagon turns with the planet
 				seg := wrapModF(psi, math.Pi/3) - math.Pi/6 // psi grows without bound as the planet turns
 				hex := 13.5 * math.Cos(math.Pi/6) / math.Cos(seg)
 				switch {

@@ -6,7 +6,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------------------
-// /pixel murmuration: starlings over a reed bed at dusk. A real flocking simulation in three
+// /pixel starlings: a murmuration of starlings over a reed bed at dusk. A real flocking simulation in three
 // dimensions: each bird steers by its seven nearest neighbours — a fixed number, not everyone
 // within some distance, which is what field studies of real murmurations found and why the
 // flock holds together while it constantly changes shape — matching their heading, keeping
@@ -29,12 +29,12 @@ const (
 	murGather      = 0.12 // birds arriving…
 	murRoost       = 0.80 // …the flock heads down to roost…
 	murNight       = 0.92 // …and night falls
-	murDT          = 0.1  // seconds per step
+	murDT          = 0.04 // seconds per step: small, so a tick moves a bird a dot or two
 	murCell        = 5.0  // neighbour-grid cell (world units ≈ metres)
 	murTable       = 4096 // neighbour-grid hash buckets
 	murGround      = 24.0 // the reed tops (world y; y points down)
 	murHalfW       = 60.0 // the world's half-width
-	murFalconSteps = 40
+	murFalconSteps = 60
 	murWallX       = 26.0 // birds turn back beyond this far out (world units)…
 	murWallTop     = 26.0 // …this high…
 	murWallLow     = 6.0  // …and this low, until it's time to roost
@@ -123,7 +123,7 @@ func (f *flock) reset(e, step int) {
 func (f *flock) phase() float64 { return float64(f.step) / murEvening }
 
 // murSteps is how many simulation steps a tick runs: typing makes time run quicker.
-func murSteps(vel float64) int { return 1 + int(math.Min(2, vel*0.7)) }
+func murSteps(vel float64) int { return 1 + int(math.Min(1, vel*0.45)) }
 
 // murHome is where the flock is drawn to at phase u: a target wandering the sky, so the flock
 // roams, settling to the roost over the reeds as the evening ends.
@@ -187,7 +187,7 @@ func (f *flock) stepOnce(energy float64) {
 		gx, gy, gz = float64(gx*inv), float64(gy*inv), float64(gz*inv)
 	}
 	roost := smoothstep(murRoost, murRoost+0.05, u)
-	speed := 10 + 5*energy
+	speed := 10 + 3*energy
 	wall := 2 * float64(speed/10) * float64(speed/10) // faster birds need firmer walls to turn in time
 	var nbr [murK]int32
 	var nd [murK]float64
@@ -278,25 +278,25 @@ func (f *flock) stepOnce(energy float64) {
 		if over := math.Abs(pz) - 22; over > 0 {
 			az -= math.Copysign(float64(over*0.6), pz)
 		}
-		// A little individual noise.
-		s := uint32(f.step*3 + f.evening*977)
-		ax += 0.8 * (hash01(i, s) - 0.5)
-		ay += 0.5 * (hash01(i, s+1) - 0.5)
-		az += 0.8 * (hash01(i, s+2) - 0.5)
+		// A little individual wandering, smooth in time (not re-rolled every step).
+		nt := float64(f.step)*0.03 + float64(i)*7.31 + float64(f.evening)*31
+		ax += 1.2 * (noise1(nt, 1801) - 0.5)
+		ay += 0.8 * (noise1(nt, 1802) - 0.5)
+		az += 1.2 * (noise1(nt, 1803) - 0.5)
 		// The falcon: birds near it flee, and are alarmed.
 		a := math.Max(f.agit[i]*0.93, alarm*0.86)
 		if f.falcon > 0 {
 			ex, ey, ez := px-f.fp[0], py-f.fp[1], pz-f.fp[2]
-			if d := math.Sqrt(float64(ex*ex) + float64(ey*ey) + float64(ez*ez)); d < 10 && d > 1e-6 {
-				flee := float64(90 / (d + 1) / d)
+			if d := math.Sqrt(float64(ex*ex) + float64(ey*ey) + float64(ez*ez)); d < 12 && d > 1e-6 {
+				flee := float64(160 / (d + 1) / d)
 				ax, ay, az = ax+float64(ex*flee), ay+float64(ey*flee), az+float64(ez*flee)
 				a = 1
 			}
 		}
 		// Alarmed birds roll away: a sharp turn across their heading.
 		if a > 0.05 {
-			ax += float64(-vz * a * 0.9)
-			az += float64(vx * a * 0.9)
+			ax += float64(-vz * a * 0.5)
+			az += float64(vx * a * 0.5)
 		}
 		f.agit[i] = a
 		nvx := vx + float64(ax*murDT)
@@ -304,7 +304,7 @@ func (f *flock) stepOnce(energy float64) {
 		nvz := vz + float64(az*murDT)
 		// Steady flying speed (a little faster when alarmed).
 		sp := math.Sqrt(float64(nvx*nvx) + float64(nvy*nvy) + float64(nvz*nvz))
-		want := speed + 5*a
+		want := speed + 3*a
 		if sp > 1e-6 {
 			k := float64((sp + float64((want-sp)*0.25)) / sp)
 			nvx, nvy, nvz = float64(nvx*k), float64(nvy*k), float64(nvz*k)
@@ -359,7 +359,7 @@ type murView struct {
 	ground    float64 // the reed tops, in dots
 }
 
-func murmurationFrame(c *dotCanvas, an spaceAnchor) murView {
+func starlingsFrame(c *dotCanvas, an spaceAnchor) murView {
 	cx, _, _ := astroCentre(c, an)
 	bottom := math.Min(an.chatBottom, float64(c.h))
 	ground := bottom - 6
@@ -376,12 +376,12 @@ func (v murView) at(x, y, z float64) (float64, float64) {
 	return v.cx + x*v.k*snStretch*persp, v.cy + y*v.k*persp
 }
 
-func drawMurmurationField(c *dotCanvas, an spaceAnchor, st ambientState, f *flock) {
+func drawStarlingsField(c *dotCanvas, an spaceAnchor, st ambientState, f *flock) {
 	if f == nil {
 		f = &flock{}
 	}
 	f.ensure()
-	v := murmurationFrame(c, an)
+	v := starlingsFrame(c, an)
 	u := f.phase()
 	dusk := 1 - smoothstep(murRoost-0.1, murNight, u) // how much sunset is left
 	drawBackdropStars(c, 1701, 0.0004+0.0014*(1-dusk))
@@ -410,19 +410,31 @@ func drawMurmurationField(c *dotCanvas, an spaceAnchor, st ambientState, f *floc
 		}
 		dots = append(dots, dot{ix, iy, f.agit[i]})
 	}
+	// Brightness follows the flock's local density, averaged over neighbouring cells, so it
+	// flows as the flock moves instead of flickering cell by cell.
+	at := func(cx, cy int) float64 {
+		if cx < 0 || cy < 0 || cx >= cols || cy >= rows {
+			return 0
+		}
+		return float64(count[cy*cols+cx])
+	}
 	for _, d := range dots {
-		n := count[(d.y/4)*cols+d.x/2]
+		cx, cy := d.x/2, d.y/4
+		dens := (4*at(cx, cy) + at(cx-1, cy) + at(cx+1, cy) + at(cx, cy-1) + at(cx, cy+1)) / 8
 		ink, mat := inkFar, matStarling
 		switch {
-		case n > 5:
+		case dens > 4.5:
 			ink, mat = inkLight, matStarlingDense
-		case n > 2:
+		case dens > 2.2:
 			ink, mat = inkNear, matStarlingDense
-		case n > 1:
+		case dens > 1:
 			ink = inkMid
 		}
-		if d.a > 0.3 {
-			ink, mat = max(ink, inkNear), matStarlingAlarm
+		if d.a > 0.5 { // the alarm wave: a shade brighter as it rolls through
+			ink = min(inkLight, ink+1)
+			if d.a > 0.75 {
+				mat = matStarlingAlarm
+			}
 		}
 		c.use(mat)
 		c.set(d.x, d.y, ink)
@@ -491,8 +503,8 @@ func drawMurReeds(c *dotCanvas, v murView) {
 	}
 }
 
-// murmurationReadout is the HUD: the flock's size and time to roost, the falcon, the roost.
-func murmurationReadout(st ambientState, f *flock) string {
+// starlingsReadout is the HUD: the flock's size and time to roost, the falcon, the roost.
+func starlingsReadout(st ambientState, f *flock) string {
 	if f == nil {
 		f = &flock{}
 	}
@@ -503,11 +515,11 @@ func murmurationReadout(st ambientState, f *flock) string {
 	case f.falcon > 0:
 		return "falcon!"
 	case u < murGather:
-		return "starlings gathering · " + birds
+		return "gathering · " + birds + " birds"
 	case u < murRoost:
 		left := (murRoost - u) * murEvening / float64(murSteps(st.vel)) * 0.12
 		secs := int(left)
-		return fmt.Sprintf("%s starlings · roost in %d:%02d", birds, secs/60, secs%60)
+		return fmt.Sprintf("%s birds · roost in %d:%02d", birds, secs/60, secs%60)
 	case u < murNight && f.alive > 0:
 		return "going to roost · " + birds + " still up"
 	case u < murNight:

@@ -55,7 +55,7 @@ func (mo *Motion) Send(scene Scene, active bool) {
 		mo.jupiter.impact(jupiterDays(mo.Pos, mo.DriftFor(scene)), mo.Tick)
 	case SceneSupernova:
 		mo.supernova.detonate(mo.Pos, mo.DriftFor(scene))
-	case SceneMurmuration:
+	case SceneStarlings:
 		mo.starlings.strike()
 	}
 }
@@ -74,7 +74,7 @@ func (mo *Motion) Step(scene Scene, active bool) {
 	if active && scene == SceneNebula {
 		mo.nebula.advance(mo.nebulaTime(scene), mo.Tick)
 	}
-	if active && scene == SceneMurmuration {
+	if active && scene == SceneStarlings {
 		mo.starlings.advance(murSteps(mo.Vel), smoothstep(0, MaxVel*0.85, mo.Vel))
 	}
 	if mo.Vel <= 0 {
@@ -180,8 +180,8 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawAuroraField(c, an, st)
 	case SceneFireflies:
 		drawFirefliesField(c, an, st)
-	case SceneMurmuration:
-		drawMurmurationField(c, an, st, &mo.starlings)
+	case SceneStarlings:
+		drawStarlingsField(c, an, st, &mo.starlings)
 	case SceneSnow:
 		drawSnowField(c, an, st)
 	case SceneRadar:
@@ -240,7 +240,7 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 // Animated reports scenes whose frame changes every tick even at rest (real-time flashes,
 // shocks and impacts), so a renderer mustn't reuse a cached frame for them.
 func Animated(scene Scene) bool {
-	return scene == SceneNebula || scene == SceneJupiter || scene == SceneMurmuration
+	return scene == SceneNebula || scene == SceneJupiter || scene == SceneStarlings
 }
 
 func radarBlips(blips []Blip) []radarBlip {
@@ -285,8 +285,8 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 			return "dusk"
 		}
 		return "stirring"
-	case SceneMurmuration:
-		return murmurationReadout(st, &mo.starlings)
+	case SceneStarlings:
+		return starlingsReadout(st, &mo.starlings)
 	case SceneSnow:
 		depth := math.Min(7, st.drift*0.01+st.pos*0.004)
 		if e > 0.45 {

@@ -18,7 +18,7 @@ func (f *flock) inView() float64 {
 }
 
 // The flock wheels about the sky but stays in view and in one piece, calm or restless.
-func TestMurmurationStaysInViewAndTogether(t *testing.T) {
+func TestStarlingsStaysInViewAndTogether(t *testing.T) {
 	for _, energy := range []float64{0, 1} {
 		f := &flock{}
 		for k := 0; k < 6; k++ {
@@ -43,13 +43,13 @@ func TestMurmurationStaysInViewAndTogether(t *testing.T) {
 
 // Enter sends a falcon through the flock: the birds near it are alarmed, and the alarm
 // spreads from bird to bird — far beyond the falcon's reach — then dies away.
-func TestMurmurationFalconAlarmSpreadsAsAWave(t *testing.T) {
+func TestStarlingsFalconAlarmSpreadsAsAWave(t *testing.T) {
 	var mo Motion
 	for i := 0; i < 50; i++ {
-		mo.Step(SceneMurmuration, true)
+		mo.Step(SceneStarlings, true)
 	}
-	mo.Send(SceneMurmuration, true)
-	if got := mo.Readout(SceneMurmuration, nil); got != "falcon!" {
+	mo.Send(SceneStarlings, true)
+	if got := mo.Readout(SceneStarlings, nil); got != "falcon!" {
 		t.Fatalf("Enter: %q", got)
 	}
 	alarmed := func() (n int) {
@@ -62,43 +62,43 @@ func TestMurmurationFalconAlarmSpreadsAsAWave(t *testing.T) {
 	}
 	peak := 0
 	for i := 0; i < murFalconSteps; i++ {
-		mo.Step(SceneMurmuration, true)
+		mo.Step(SceneStarlings, true)
 		peak = max(peak, alarmed())
 	}
 	if peak < 100 {
 		t.Fatalf("the alarm should spread through the flock, peaked at %d birds", peak)
 	}
 	for i := 0; i < 120; i++ {
-		mo.Step(SceneMurmuration, true)
+		mo.Step(SceneStarlings, true)
 	}
 	if n := alarmed(); n > peak/4 {
 		t.Fatalf("the alarm should die away, still %d birds", n)
 	}
-	if got := mo.Readout(SceneMurmuration, nil); !strings.Contains(got, "starlings · roost in ") {
+	if got := mo.Readout(SceneStarlings, nil); !strings.Contains(got, " birds · roost in ") {
 		t.Fatalf("after the falcon: %q", got)
 	}
 }
 
 // An evening ends with every bird down in the reeds before night; then the next evening's
 // birds arrive from the sides and come together in view.
-func TestMurmurationEveningCycle(t *testing.T) {
+func TestStarlingsEveningCycle(t *testing.T) {
 	f := &flock{}
 	f.reset(0, int(murRoost*murEvening))
-	if got := murmurationReadout(ambientState{}, f); !strings.HasPrefix(got, "going to roost · 1,200") {
+	if got := starlingsReadout(ambientState{}, f); !strings.HasPrefix(got, "going to roost · 1,200") {
 		t.Fatalf("roost: %q", got)
 	}
 	f.advance(int((murNight-murRoost)*murEvening), 0)
 	if f.alive != 0 {
 		t.Fatalf("every bird should be down by nightfall, %d still up", f.alive)
 	}
-	if got := murmurationReadout(ambientState{}, f); got != "roosting · night" {
+	if got := starlingsReadout(ambientState{}, f); got != "roosting · night" {
 		t.Fatalf("night: %q", got)
 	}
 	f.advance(int((1-murNight)*murEvening)+1, 0)
 	if f.evening != 1 || f.alive != murBirds {
 		t.Fatalf("a new evening should begin with the whole flock: evening %d, %d birds", f.evening, f.alive)
 	}
-	if got := murmurationReadout(ambientState{}, f); got != "starlings gathering · 1,200" {
+	if got := starlingsReadout(ambientState{}, f); got != "gathering · 1,200 birds" {
 		t.Fatalf("gathering: %q", got)
 	}
 	f.advance(300, 0)
@@ -108,14 +108,14 @@ func TestMurmurationEveningCycle(t *testing.T) {
 }
 
 // The flock only flies while it's shown, and the same inputs always give the same flock.
-func TestMurmurationDeterministicAndOnlyWhenShown(t *testing.T) {
+func TestStarlingsDeterministicAndOnlyWhenShown(t *testing.T) {
 	var a, b Motion
 	for i := 0; i < 30; i++ {
-		a.Step(SceneMurmuration, true)
-		b.Step(SceneMurmuration, true)
+		a.Step(SceneStarlings, true)
+		b.Step(SceneStarlings, true)
 		if i == 10 {
-			a.Send(SceneMurmuration, true)
-			b.Send(SceneMurmuration, true)
+			a.Send(SceneStarlings, true)
+			b.Send(SceneStarlings, true)
 		}
 	}
 	for i := range a.starlings.p {
@@ -124,7 +124,7 @@ func TestMurmurationDeterministicAndOnlyWhenShown(t *testing.T) {
 		}
 	}
 	step := a.starlings.step
-	a.Step(SceneMurmuration, false)
+	a.Step(SceneStarlings, false)
 	a.Step(SceneWarp, true)
 	if a.starlings.step != step {
 		t.Fatalf("the flock should hold still while another scene (or none) is shown")
@@ -132,10 +132,67 @@ func TestMurmurationDeterministicAndOnlyWhenShown(t *testing.T) {
 }
 
 // Every murmuration material has a colour.
-func TestMurmurationMaterialsHaveColours(t *testing.T) {
+func TestStarlingsMaterialsHaveColours(t *testing.T) {
 	for m := matDuskLow; m <= matFalcon; m++ {
 		if h, ok := MatHex(m); !ok || h == "" {
 			t.Fatalf("material %d has no colour", m)
 		}
+	}
+}
+
+// The flock moves calmly and smoothly: a bird travels a dot or two per tick, even when
+// typing makes it restless, and the flock's brightness flows rather than flickering cell by
+// cell. (It used to jump ~4 dots a tick at rest and ~12 when typing.)
+func TestStarlingsMoveCalmlyAndSmoothly(t *testing.T) {
+	an := CenteredAnchor(180, 56)
+	v := starlingsFrame(newDotCanvas(360, 224), an)
+	for _, tc := range []struct {
+		vel, maxMove float64
+	}{{0, 2}, {2, 2.8}} {
+		var mo Motion
+		for i := 0; i < 50; i++ {
+			mo.Vel = tc.vel
+			mo.Step(SceneStarlings, true)
+		}
+		prev := append([]float64(nil), mo.starlings.p...)
+		prevCells, _ := mo.Frame(SceneStarlings, 180, 56, an, nil)
+		var move, flips, lit float64
+		const ticks = 20
+		for k := 0; k < ticks; k++ {
+			mo.Vel = tc.vel
+			mo.Step(SceneStarlings, true)
+			for i := 0; i < murBirds; i++ {
+				x0, y0 := v.at(prev[i*3], prev[i*3+1], prev[i*3+2])
+				x1, y1 := v.at(mo.starlings.p[i*3], mo.starlings.p[i*3+1], mo.starlings.p[i*3+2])
+				move += math.Hypot(x1-x0, y1-y0)
+			}
+			prev = append(prev[:0], mo.starlings.p...)
+			cells, _ := mo.Frame(SceneStarlings, 180, 56, an, nil)
+			for j := range cells {
+				if cells[j].Bits != 0 || prevCells[j].Bits != 0 {
+					lit++
+					if cells[j].Ink != prevCells[j].Ink {
+						flips++
+					}
+				}
+			}
+			prevCells = cells
+		}
+		if perTick := move / ticks / murBirds; perTick > tc.maxMove {
+			t.Fatalf("vel %.0f: birds move %.2f dots a tick, want at most %.1f", tc.vel, perTick, tc.maxMove)
+		}
+		if share := flips / lit; share > 0.3 {
+			t.Fatalf("vel %.0f: %.0f%% of the flock's cells change brightness every tick", tc.vel, share*100)
+		}
+	}
+}
+
+// The scene was first called "murmuration": a saved setting with that name still opens it.
+func TestStarlingsAnswersToItsOldName(t *testing.T) {
+	if got := Parse("murmuration"); got != SceneStarlings {
+		t.Fatalf(`Parse("murmuration") = %q, want starlings`, got)
+	}
+	if Title(SceneStarlings) != "starlings" || !strings.HasPrefix(Toast(SceneStarlings), "✦ starlings · ") {
+		t.Fatalf("title %q, toast %q", Title(SceneStarlings), Toast(SceneStarlings))
 	}
 }

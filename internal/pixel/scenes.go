@@ -10,30 +10,30 @@ const pixelEventTicks = 18
 type Scene string
 
 const (
-	SceneWarp        Scene = "warp"        // global starfield behind the chat
-	SceneEuropa      Scene = "europa"      // mission-tour trajectory plot behind the chat
-	SceneHole        Scene = "blackhole"   // black hole behind the chat
-	SceneQuasar      Scene = "quasar"      // a quasar, zooming out from its disk to its million-light-year jets
-	SceneSupernova   Scene = "supernova"   // a red supergiant's death: collapse, blast, remnant
-	ScenePulsar      Scene = "pulsar"      // neutron star sweeping its beams
-	SceneBinary      Scene = "binary"      // twin stars spiralling to a merger
-	SceneComet       Scene = "comet"       // comet on its orbit round the sun
-	SceneJupiter     Scene = "jupiter"     // Jupiter, the Great Red Spot and the Galilean moons
-	SceneSaturn      Scene = "saturn"      // ringed planet with a probe diving through the rings
-	SceneEarth       Scene = "earth"       // Earth from orbit, day into night
-	SceneNebula      Scene = "nebula"      // star nursery: pillars of gas, newborn stars
-	SceneCollision   Scene = "collision"   // two galaxies merging (N-body)
-	SceneTransit     Scene = "transit"     // planets crossing a star, with its light curve
-	SceneGalaxy      Scene = "galaxy"      // spiral galaxy
-	SceneNeon        Scene = "neon"        // synthwave grid
-	SceneAurora      Scene = "aurora"      // northern lights
-	SceneRain        Scene = "rain"        // rainstorm
-	SceneSnow        Scene = "snow"        // snowfall / blizzard
-	SceneCurrents    Scene = "currents"    // flow field
-	SceneFireflies   Scene = "fireflies"   // wandering lights
-	SceneMurmuration Scene = "murmuration" // starlings flocking over a reed bed at dusk
-	SceneRadar       Scene = "radar"       // sessions as blips
-	SceneDisco       Scene = "disco"       // dance room behind the chat
+	SceneWarp      Scene = "warp"      // global starfield behind the chat
+	SceneEuropa    Scene = "europa"    // mission-tour trajectory plot behind the chat
+	SceneHole      Scene = "blackhole" // black hole behind the chat
+	SceneQuasar    Scene = "quasar"    // a quasar, zooming out from its disk to its million-light-year jets
+	SceneSupernova Scene = "supernova" // a red supergiant's death: collapse, blast, remnant
+	ScenePulsar    Scene = "pulsar"    // neutron star sweeping its beams
+	SceneBinary    Scene = "binary"    // twin stars spiralling to a merger
+	SceneComet     Scene = "comet"     // comet on its orbit round the sun
+	SceneJupiter   Scene = "jupiter"   // Jupiter, the Great Red Spot and the Galilean moons
+	SceneSaturn    Scene = "saturn"    // ringed planet with a probe diving through the rings
+	SceneEarth     Scene = "earth"     // Earth from orbit, day into night
+	SceneNebula    Scene = "nebula"    // star nursery: pillars of gas, newborn stars
+	SceneCollision Scene = "collision" // two galaxies merging (N-body)
+	SceneTransit   Scene = "transit"   // planets crossing a star, with its light curve
+	SceneGalaxy    Scene = "galaxy"    // spiral galaxy
+	SceneNeon      Scene = "neon"      // synthwave grid
+	SceneAurora    Scene = "aurora"    // northern lights
+	SceneRain      Scene = "rain"      // rainstorm
+	SceneSnow      Scene = "snow"      // snowfall / blizzard
+	SceneCurrents  Scene = "currents"  // flow field
+	SceneFireflies Scene = "fireflies" // wandering lights
+	SceneStarlings Scene = "starlings" // a murmuration of starlings over a reed bed at dusk
+	SceneRadar     Scene = "radar"     // sessions as blips
+	SceneDisco     Scene = "disco"     // dance room behind the chat
 )
 
 // sceneOrder is the click-to-cycle order (and the /pixel option order).
@@ -59,7 +59,7 @@ var sceneOrder = []Scene{
 	SceneSnow,
 	SceneCurrents,
 	SceneFireflies,
-	SceneMurmuration,
+	SceneStarlings,
 	SceneRadar,
 	SceneDisco,
 }
@@ -109,8 +109,8 @@ func Alias(raw string) (Scene, bool) {
 		return SceneCurrents, true
 	case "fireflies", "firefly", "glow":
 		return SceneFireflies, true
-	case "murmuration", "starlings", "starling", "birds", "flock", "murmur":
-		return SceneMurmuration, true
+	case "starlings", "starling", "murmuration", "birds", "flock", "murmur": // "murmuration" was its first name
+		return SceneStarlings, true
 	case "radar", "sonar", "scope":
 		return SceneRadar, true
 	case "disco", "party", "club", "dance", "dancefloor":
@@ -152,7 +152,7 @@ func Title(s Scene) string {
 		return "event horizon"
 	case SceneWarp, SceneEuropa, SceneQuasar, SceneSupernova, ScenePulsar, SceneBinary, SceneComet,
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
-		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneMurmuration, SceneRadar,
+		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings, SceneRadar,
 		SceneDisco:
 		return string(s)
 	default:
@@ -215,8 +215,8 @@ func Toast(s Scene) string {
 		return "✦ currents · typing stirs the flow · Enter drops a vortex"
 	case s == SceneFireflies:
 		return "✦ fireflies · typing stirs them up · Enter makes them pulse together"
-	case s == SceneMurmuration:
-		return "✦ murmuration · typing makes the flock restless · Enter sends a falcon"
+	case s == SceneStarlings:
+		return "✦ starlings · typing makes the flock restless · Enter sends a falcon"
 	case s == SceneRadar:
 		return "✦ radar · every session is a blip · Enter sends a ping"
 	case s == SceneDisco:

@@ -63,8 +63,8 @@ func drawSpaceSceneForTest(c *dotCanvas, sc Scene, an spaceAnchor, pos, vel floa
 		drawAuroraField(c, an, st)
 	case SceneFireflies:
 		drawFirefliesField(c, an, st)
-	case SceneMurmuration:
-		drawMurmurationField(c, an, st, nil)
+	case SceneStarlings:
+		drawStarlingsField(c, an, st, nil)
 	case SceneSnow:
 		drawSnowField(c, an, st)
 	case SceneRadar:
