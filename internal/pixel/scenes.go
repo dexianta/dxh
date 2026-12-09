@@ -39,14 +39,14 @@ const (
 	SceneTuring     Scene = "turing"     // reaction–diffusion: spots morph into mazes, coral, worms
 	SceneAnts       Scene = "ants"       // an ant colony finding the short way round with pheromone trails
 	SceneAbyss      Scene = "abyss"      // the deep sea: jellyfish, glowing wakes, a burglar alarm
-	SceneATP        Scene = "atp"        // ATP synthase: the rotary motor that makes ATP
-	ScenePhage      Scene = "phage"      // a bacteriophage landing and injecting its DNA
-	SceneChromatin  Scene = "chromatin"  // zoom out from DNA to nucleosomes to a chromosome
-	SceneOrbital    Scene = "orbital"    // the hydrogen atom's electron orbitals
-	SceneSlits      Scene = "slits"      // the double-slit experiment, photon by photon
-	SceneAntenna    Scene = "antenna"    // a dipole antenna radiating light
-	SceneLorenz     Scene = "lorenz"     // the Lorenz attractor: chaos as a butterfly
-	SceneMandelbrot Scene = "mandelbrot" // an endless dive into the Mandelbrot set
+	SceneATP        Scene = "atp"        // ATP synthase: protons spin the rotor, three ATP every turn
+	ScenePhage      Scene = "phage"      // bacteriophage T4 lands on E. coli and injects its genome
+	SceneChromatin  Scene = "chromatin"  // fly from the DNA helix out to a whole chromosome and back
+	SceneOrbital    Scene = "orbital"    // the hydrogen atom's electron clouds, quantum beats and photons
+	SceneSlits      Scene = "slits"      // the double slit: single photons build the fringes
+	SceneAntenna    Scene = "antenna"    // a dipole antenna: field loops pinch off and glide away as light
+	SceneLorenz     Scene = "lorenz"     // the Lorenz attractor and the butterfly effect
+	SceneMandelbrot Scene = "mandelbrot" // an endless dive into Seahorse Valley and back
 	SceneRadar      Scene = "radar"      // sessions as blips
 	SceneDisco      Scene = "disco"      // dance room behind the chat
 )
@@ -155,21 +155,21 @@ func Alias(raw string) (Scene, bool) {
 		return SceneAnts, true
 	case "abyss", "deep", "deepsea", "deep-sea", "jellyfish", "jelly", "jellies", "ocean", "sea", "plankton", "bioluminescence", "atolla", "midnight":
 		return SceneAbyss, true
-	case "atp", "atp-synthase", "atpsynthase", "synthase", "rotor", "rotary", "proton", "mitochondria", "mitochondrion":
+	case "atp", "atp-synthase", "atpsynthase", "synthase", "rotor", "rotary", "proton", "mitochondria", "mitochondrion", "atpase", "f1fo", "fof1", "complex-v":
 		return SceneATP, true
-	case "phage", "bacteriophage", "t4", "virus", "lander":
+	case "phage", "bacteriophage", "t4", "virus", "lander", "myovirus", "t-even":
 		return ScenePhage, true
-	case "chromatin", "nucleosome", "nucleosomes", "histone", "histones", "packing":
+	case "chromatin", "nucleosome", "nucleosomes", "histone", "histones", "packing", "fibre", "fiber":
 		return SceneChromatin, true
 	case "orbital", "orbitals", "atom", "hydrogen", "electron", "quantum", "wavefunction", "schrodinger", "schrödinger":
 		return SceneOrbital, true
-	case "slits", "slit", "double-slit", "doubleslit", "interference", "young", "duality", "wave-particle":
+	case "slits", "slit", "double-slit", "doubleslit", "interference", "young", "duality", "wave-particle", "fringes":
 		return SceneSlits, true
-	case "antenna", "dipole", "radiation", "radio", "hertz", "em", "electromagnetic", "maxwell":
+	case "antenna", "dipole", "radiation", "radio", "hertz", "em", "electromagnetic", "maxwell", "transmitter", "rf", "broadcast":
 		return SceneAntenna, true
-	case "lorenz", "attractor", "butterfly", "chaos", "strange-attractor":
+	case "lorenz", "attractor", "butterfly", "chaos", "strange-attractor", "butterfly-effect", "lorenz63":
 		return SceneLorenz, true
-	case "mandelbrot", "mandel", "fractal", "fractals", "seahorse", "julia":
+	case "mandelbrot", "mandel", "fractal", "fractals", "seahorse", "julia", "minibrot":
 		return SceneMandelbrot, true
 	case "radar", "sonar", "scope":
 		return SceneRadar, true
