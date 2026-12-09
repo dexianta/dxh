@@ -20,7 +20,7 @@ var apDigits = [12][5]uint8{
 const (
 	apNumMin      = 10.0 // circles this big (dots) show their curvature, faintly…
 	apNumFull     = 13.0 // …and a shade clearer from here
-	apNumBold     = 36.0 // in double-size figures from here, if they fit
+	apNumBold     = 24.0 // in double-size figures from here, if they fit
 	apNumMax      = 9    // the most glyphs written in one circle
 	apTrailDigits = 6    // the last digits written of a curvature of ten digits or more
 )

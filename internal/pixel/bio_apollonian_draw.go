@@ -9,10 +9,10 @@ import "math"
 // through its three points of contact) maps off the canvas or under a dot is not entered.
 
 const (
-	apAspect   = 1.15 // terminal dots are a little narrower than tall
-	apOpenRhoX = 0.4  // the stretch of the gasket's plane across the frame's short half-size, at a loop's start
-	apMinR     = 0.3  // circles under this radius (dots) are left out
-	apAngle    = 0.0  // the frame's turn at a loop's start (radians)
+	apAspect  = 1.15 // terminal dots are a little narrower than tall
+	apOpenRho = 0.4  // the stretch of the gasket's plane across the frame's short half-size, at a loop's start
+	apMinR    = 0.3  // circles under this radius (dots) are left out
+	apAngle   = 0.0  // the frame's turn at a loop's start (radians)
 )
 
 // apDrawn is a circle in view: its centre (dots) and radius (in dots down; ×apAspect across).
@@ -337,28 +337,6 @@ func (p *apPainter) outlineArc(d *apDrawn, steps int, from, span float64) []apDo
 	return pts
 }
 
-// arc is how to step round a ring: the number of steps, the angle to start from and the angle
-// to cover — all the way round, unless the ring is far bigger than the canvas (then only the
-// stretch that can cross it).
-func (p *apPainter) arc(d *apDrawn) (steps int, from, span float64) {
-	r := d.r
-	fr := p.fr
-	wx, wy := fr.bx1-fr.bx0, fr.by1-fr.by0
-	diag := math.Sqrt(float64(wx*wx) + float64(wy*wy))
-	from, span = 0, 2*math.Pi
-	if r > 2*diag {
-		// Towards the canvas's middle from the ring's centre, and a little either side.
-		mx, my := (fr.bx0+fr.bx1)/2, (fr.by0+fr.by1)/2
-		ox, oy := (d.x-fr.gx)/apAspect, fr.gy-d.y
-		dx, dy := mx-ox, my-oy
-		l := math.Sqrt(float64(dx*dx) + float64(dy*dy))
-		half := math.Min(math.Pi, float64(2.2*diag)/r+0.02)
-		from = apAtan2(dy/l, dx/l) - half
-		span = 2 * half
-	}
-	return apSteps(r, span), from, span
-}
-
 // apSteps is how many steps cover an arc of the span on a ring of radius r (dots), a little
 // over one a dot.
 func apSteps(r, span float64) int {
@@ -403,7 +381,8 @@ func apAtanSeries(t float64) float64 {
 	return float64(t * (1 - s))
 }
 
-// drawApollonian paints the frame: the rings, biggest first, then the numerals, then Enter.
+// drawApollonian paints the frame: the rings (a ring keeps its stronger dots where others
+// crowd it), then the numerals, then Enter.
 func drawApollonian(c *dotCanvas, an spaceAnchor, st ambientState, s *apollonianBio) {
 	fr := apGeometry(c, an)
 	n, f := apClock(st)
@@ -422,5 +401,3 @@ func drawApollonian(c *dotCanvas, an spaceAnchor, st ambientState, s *apollonian
 	}
 	s.pts = p.pts
 }
-
-var apOpenRho = 0.4

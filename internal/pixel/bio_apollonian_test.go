@@ -94,6 +94,19 @@ func TestApollonianStripPNG(t *testing.T) {
 			writePNG(t, dir+"/apollonian_enter_"+sz.name+strconv.Itoa(k)+".png", mbGrid(shots[k*9+1:k*9+9], 4))
 		}
 	}
+	var odd []*image.RGBA // Enter on the narrow fallback, and a tall portrait canvas
+	for _, age := range []int{2, 6, 10, 14} {
+		st := apState(0.3)
+		st.event, st.eventPos = pixelEventTicks-age, st.pos
+		st.drift += float64(age) * warpIdleDrift
+		odd = append(odd, apFrameAt(100, 30, narrow, st, nil))
+	}
+	writePNG(t, dir+"/apollonian_enter_narrow.png", mbGrid(odd, 2))
+	var tall []*image.RGBA
+	for _, T := range []float64{0, 0.3, 0.6, 0.9} {
+		tall = append(tall, apFrameAt(60, 80, CenteredAnchor(60, 80), apState(T), nil))
+	}
+	writePNG(t, dir+"/apollonian_tall.png", mbGrid(tall, 4))
 	var deep []*image.RGBA
 	for _, T := range []float64{1.4, 2.4, 3.4, 4.4, 5.4, 50.4, 9000.4, 1e5 + 0.4} {
 		deep = append(deep, apFrameAt(120, 40, gallery, apState(T), nil))
@@ -423,16 +436,35 @@ func TestApollonianLongClockIsQuick(t *testing.T) {
 	}
 }
 
-// TestApollonianLongReplay writes a long replay — typing in bursts across more than a whole
-// loop of the dive and its seam, Enter now and then — to compare the wasm build with native
-// byte for byte (the shared replay is only 70 ticks):
+// TestApollonianLongReplay writes a long replay — typing in bursts across three loops of the
+// dive and their seams, into the depths where the curvatures outgrow exact floats, with Enter
+// now and then — to compare the wasm build with native byte for byte (the shared replay is
+// only 70 ticks):
 //
-//	DXH_APOLLONIAN_REPLAY=/tmp/ap-native.bin go test ./internal/pixel -run TestApollonianLongReplay
-//	node replay.mjs <repo> pixel.wasm /tmp/ap-web.bin && cmp /tmp/ap-native.bin /tmp/ap-web.bin
+//	GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o /tmp/ap/pixel.wasm ./cmd/pixelweb
+//	DXH_APOLLONIAN_REPLAY=/tmp/ap/native.bin go test ./internal/pixel -run TestApollonianLongReplay
+//	node /tmp/ap/replay.mjs $PWD /tmp/ap/pixel.wasm /tmp/ap/web.bin && cmp /tmp/ap/{native,web}.bin
 //
-// A small node script (not in the repo) plays the same key/send/step script through pixel.wasm with
-// web/pixel/pixel-core.js's engine: engine.start('apollonian', cols, rows) per size, the same
-// 3,000 ticks, and frame() plus status() every 4th tick.
+// with replay.mjs playing the same script through web/pixel/pixel-core.js's engine:
+//
+//	import { readFileSync, writeFileSync } from 'node:fs';
+//	const [repo, wasm, outPath] = process.argv.slice(2);
+//	const { createEngine } = await import(`${repo}/web/pixel/pixel-core.js`);
+//	const engine = await createEngine(readFileSync(wasm));
+//	const out = [], enc = new TextEncoder();
+//	for (const [cols, rows] of [[184, 44], [72, 30], [120, 40]]) {
+//	  engine.start('apollonian', cols, rows);
+//	  for (let s = 0; s < 3000; s++) {
+//	    if (s % 40 < 30) { engine.key(false); engine.key(s % 7 === 0); }
+//	    if (s % 331 === 100) engine.send();
+//	    engine.step();
+//	    if (s % 4 !== 0) continue;
+//	    out.push(engine.frame());
+//	    const { caption, figure } = engine.status();
+//	    out.push(enc.encode(`${caption}\t${figure}\n`));
+//	  }
+//	}
+//	writeFileSync(outPath, Buffer.concat(out));
 func TestApollonianLongReplay(t *testing.T) {
 	path := os.Getenv("DXH_APOLLONIAN_REPLAY")
 	if path == "" {
@@ -463,5 +495,89 @@ func TestApollonianLongReplay(t *testing.T) {
 	}
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Every phase of the loop has a hero: a whole circle inside the frame at least 0.15 of the
+// frame's short half-size across (most phases have one past 0.2, often two), in the gallery
+// and in the TUI's column.
+func TestApollonianAlwaysHasAHero(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		w, h int
+		an   spaceAnchor
+	}{{"gallery", 240, 160, CenteredAnchor(120, 40)}, {"column", 368, 176, proseAnchor(184, 2, 42)}} {
+		c := newDotCanvas(tc.w, tc.h)
+		fr := apGeometry(c, tc.an)
+		worst, under := 1.0, 0
+		for k := 0; k < 60; k++ {
+			fr.view(float64(k) / 60)
+			big := 0.0
+			for _, d := range fr.enumerate(nil) {
+				rx := float64(apAspect * d.r)
+				if !d.outside && d.x-rx >= float64(fr.x0) && d.x+rx < float64(fr.x1) && d.y-d.r >= float64(fr.y0) && d.y+d.r < float64(fr.y1) {
+					big = math.Max(big, d.r/fr.rho)
+				}
+			}
+			worst = math.Min(worst, big)
+			if big < 0.2 {
+				under++
+			}
+		}
+		t.Logf("%s: the biggest whole circle is at least %.2f of the frame; under 0.2 in %d of 60 phases", tc.name, worst, under)
+		if worst < 0.15 || under > 8 {
+			t.Fatalf("%s: phases without a hero (smallest %.2f, %d under 0.2)", tc.name, worst, under)
+		}
+	}
+}
+
+// Enter fired just before a loop turns stays one moment: the readout's arithmetic doesn't
+// change as the loop turns under it (the circles' curvatures carry over), and its light stays
+// round the middle of the picture.
+func TestApollonianEnterAcrossTheSeam(t *testing.T) {
+	an := CenteredAnchor(120, 40)
+	for _, start := range []float64{0.997, 0.99} {
+		mo := Motion{Drift: apState(start).drift}
+		mo.Key(false)
+		mo.Step(SceneApollonian, true)
+		mo.Send(SceneApollonian, true)
+		first := ""
+		turned := false
+		for k := 0; k < pixelEventTicks-1; k++ {
+			mo.Step(SceneApollonian, true)
+			st := mo.state(SceneApollonian)
+			if n, _ := apClock(st); n >= 1 {
+				turned = true
+			}
+			r := mo.bio.apollonian.readout(st, 0)
+			if first == "" {
+				first = r
+			} else if r != first {
+				t.Fatalf("start %.3f tick %d: the readout changed from %q to %q", start, k, first, r)
+			}
+			if _, _, _, _, _, ok := apParseDescartes(r); !ok && !strings.HasPrefix(r, "Descartes") {
+				t.Fatalf("start %.3f: readout %q during Enter", start, r)
+			}
+			base := st
+			base.event = 0
+			lit, plain := apDots(240, 160, an, st), apDots(240, 160, an, base)
+			var sx, sy, n float64
+			for i := range lit.ink {
+				if lit.mat[i] != plain.mat[i] && (lit.mat[i] == matApGold || lit.mat[i] == matApGlow) {
+					sx += float64(i % 240)
+					sy += float64(i / 240)
+					n++
+				}
+			}
+			if n > 20 && st.eventAge() <= 11 { // (before the light withdraws along the sides)
+				fr := apGeometry(lit, an)
+				if math.Hypot((sx/n-fr.gx)/apAspect, sy/n-fr.gy) > 0.6*fr.rho {
+					t.Fatalf("start %.3f tick %d: Enter's light has wandered off the middle", start, k)
+				}
+			}
+		}
+		if !turned {
+			t.Fatalf("start %.3f: the loop never turned during Enter", start)
+		}
 	}
 }
