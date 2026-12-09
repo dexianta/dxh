@@ -23,6 +23,8 @@ The installer selects the build for your system, verifies its SHA-256 checksum, 
 
 With at least one of `agy`, `claude`, or `codex` on your `PATH`, run `dxh` to open the Catalog. Use `/update` in the TUI or `dxh update` in the shell to upgrade.
 
+If a harness misbehaves (the Catalog never finishes scanning it, or its models won't load), run `dxh doctor`. For agy, codex and claude it shows the version, how it was installed (npm, Homebrew or a binary) with the matching update command, and whether dxh's background calls to it answer and how fast.
+
 <details>
 <summary>Pin a version, custom directory, or build from source</summary>
 

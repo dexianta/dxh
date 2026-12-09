@@ -126,6 +126,7 @@ dxh attach <agy|codex|claude> <id>     # Import an existing native session into 
 dxh usage [--json]                     # Show 5h & weekly usage limits across harnesses
 dxh parked [id|title]                  # List or print /park Markdown briefs
 dxh ls                                 # List saved sessions from ~/.dxh/dxh.db
+dxh doctor [--json]                    # Per harness: version, install method & update command, whether dxh's background calls answer
 dxh status                             # One-line live attention summary (for tmux status bar)
 dxh mcp                                # Serve the cross-harness MCP bridge over stdio
 dxh probe <agy|codex|claude> [flags]   # Smoke-test a headless harness adapter

@@ -107,6 +107,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "server error: %v\n", err)
 			os.Exit(1)
 		}
+	case "doctor":
+		if err := runDoctor(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "doctor error: %v\n", err)
+			os.Exit(1)
+		}
 	case "status":
 		runStatus()
 	case "version", "-v", "--version":
@@ -136,6 +141,7 @@ Usage:
   dxh ls                                    List saved sessions from ~/.dxh/dxh.db
   dxh parked [id|title]                     List or print self-contained /park Markdown briefs
   dxh usage [--json]                        Show weekly & 5h usage limits across agy, codex, claude
+  dxh doctor [--json]                       Check agy, codex & claude: version, install method, update command, background calls
   dxh skill install|show|path               Install or inspect the bundled dxh agent skill
   dxh update [--check] [--version <tag>]    Update dxh from GitHub Releases (with SHA-256 verification)
   dxh server [--listen :8787] [flags]       Run the self-hostable remote relay server & mobile UI
