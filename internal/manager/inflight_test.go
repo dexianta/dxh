@@ -299,7 +299,14 @@ func reloadWithTranscript(t *testing.T, writeBeforeStop bool) (*Manager, string,
 	mgr.SetAdapterFactory(bgFactory(false, &made, &mu)) // turn never finishes
 	task, _ := mgr.CreateTaskWithOptions("x", core.HarnessClaude, t.TempDir(), "", "")
 	_ = mgr.SendPrompt(task.ID, "long job")
-	waitUntil(t, 2*time.Second, func() bool { s, _ := mgr.Snapshot(task.ID); return s.Task.State == core.StateRunning })
+	// Running is set before the harness attaches; wait for the attached process, which is
+	// what a reload stops and waits for (a session still launching isn't stamped).
+	waitUntil(t, 2*time.Second, func() bool {
+		mgr.mu.RLock()
+		defer mgr.mu.RUnlock()
+		mt := mgr.tasks[task.ID]
+		return mt.liveAdapter != nil && mt.task.State == core.StateRunning
+	})
 
 	dir := filepath.Join(home, ".claude", "projects", "proj")
 	_ = os.MkdirAll(dir, 0o755)
