@@ -175,6 +175,7 @@ var slashCommands = []slashCommand{
 			{Value: "warp", Desc: "Starfield behind the whole chat — type faster to fly faster"},
 			{Value: "europa", Desc: "A mission-tour trajectory plot — each loop you type joins the rosette"},
 			{Value: "blackhole", Desc: "A black hole whose accretion disk spins up as you type"},
+			{Value: "supernova", Desc: "A red supergiant's last days, the explosion, and the remnant it leaves"},
 			{Value: "pulsar", Desc: "A neutron star sweeping its beams — typing spins it up"},
 			{Value: "binary", Desc: "Twin stars spiralling in to a merger, then a new pair"},
 			{Value: "comet", Desc: "A comet whipping round the sun — two tails, growing as it nears"},

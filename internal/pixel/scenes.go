@@ -13,6 +13,7 @@ const (
 	SceneWarp      Scene = "warp"      // global starfield behind the chat
 	SceneEuropa    Scene = "europa"    // mission-tour trajectory plot behind the chat
 	SceneHole      Scene = "blackhole" // black hole behind the chat
+	SceneSupernova Scene = "supernova" // a red supergiant's death: collapse, blast, remnant
 	ScenePulsar    Scene = "pulsar"    // neutron star sweeping its beams
 	SceneBinary    Scene = "binary"    // twin stars spiralling to a merger
 	SceneComet     Scene = "comet"     // comet on its orbit round the sun
@@ -38,6 +39,7 @@ var sceneOrder = []Scene{
 	SceneWarp,
 	SceneEuropa,
 	SceneHole,
+	SceneSupernova,
 	ScenePulsar,
 	SceneBinary,
 	SceneComet,
@@ -67,6 +69,8 @@ func Alias(raw string) (Scene, bool) {
 		return SceneEuropa, true
 	case "blackhole", "black-hole", "hole", "singularity", "horizon":
 		return SceneHole, true
+	case "supernova", "sn", "betelgeuse", "supergiant", "cas-a", "casa", "1987a", "sn1987a", "remnant":
+		return SceneSupernova, true
 	case "pulsar", "neutron", "neutronstar", "lighthouse", "magnetar":
 		return ScenePulsar, true
 	case "binary", "twin", "twins", "binarystar", "binary-star", "merger", "kilonova", "inspiral":
@@ -138,7 +142,7 @@ func Title(s Scene) string {
 	switch s {
 	case SceneHole:
 		return "event horizon"
-	case SceneWarp, SceneEuropa, ScenePulsar, SceneBinary, SceneComet,
+	case SceneWarp, SceneEuropa, SceneSupernova, ScenePulsar, SceneBinary, SceneComet,
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
 		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneRadar,
 		SceneDisco:
@@ -167,6 +171,8 @@ func Toast(s Scene) string {
 		return "✦ europa · typing is mission time — each loop joins the tour · Enter is a flyby"
 	case s == SceneHole:
 		return "✦ event horizon · typing spins up the disk · Enter fires the jets"
+	case s == SceneSupernova:
+		return "✦ supernova · typing is time — a giant star's last days · Enter sets it off"
 	case s == ScenePulsar:
 		return "✦ pulsar · typing spins it up · Enter is a glitch"
 	case s == SceneBinary:

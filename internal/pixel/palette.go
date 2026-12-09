@@ -152,6 +152,22 @@ const (
 	matIo
 	matGanymede
 	matCallisto
+	matSNGiantCore // red supergiant: hottest rising cells
+	matSNGiant     // red supergiant: the disk
+	matSNGiantLimb // red supergiant: the darkened limb
+	matSNGiantLane // red supergiant: cool lanes between cells
+	matSNDust      // dust shed by the star, and between the stars
+	matSNRing      // the ring of gas the star threw off long ago
+	matSNHotspot   // the ring lit up by the blast wave
+	matSNFlash     // shock breakout
+	matSNFireball  // the cooling fireball
+	matSNIron      // ejecta: iron
+	matSNSulfur    // ejecta: silicon and sulfur
+	matSNOxygen    // ejecta: oxygen
+	matSNHydrogen  // ejecta: the hydrogen envelope
+	matSNShock     // the blast wave
+	matSNCompact   // the neutron star left behind
+	matSNEcho      // a light echo on the dust
 	matCount
 )
 
@@ -308,6 +324,22 @@ var pixelPaletteDark = [matCount][3]string{
 	matIo:               {"#E8C55A", "#E8C55A", "#E8C55A"},
 	matGanymede:         {"#A39582", "#A39582", "#A39582"},
 	matCallisto:         {"#6E655C", "#6E655C", "#6E655C"},
+	matSNGiantCore:      {"#FFC47E", "#FFC47E", "#FFC47E"},
+	matSNGiant:          {"#F28444", "#F28444", "#F28444"},
+	matSNGiantLimb:      {"#C44B29", "#C44B29", "#C44B29"},
+	matSNGiantLane:      {"#7C2B1D", "#7C2B1D", "#7C2B1D"},
+	matSNDust:           {"#5C4A3E", "#5C4A3E", "#5C4A3E"},
+	matSNRing:           {"#6F6A8E", "#6F6A8E", "#6F6A8E"},
+	matSNHotspot:        {"#FFF1CC", "#FFF1CC", "#FFF1CC"},
+	matSNFlash:          {"#F4F8FF", "#F4F8FF", "#F4F8FF"},
+	matSNFireball:       {"#FFE29E", "#FFE29E", "#FFE29E"},
+	matSNIron:           {"#B48BFF", "#B48BFF", "#B48BFF"},
+	matSNSulfur:         {"#FF9446", "#FF9446", "#FF9446"},
+	matSNOxygen:         {"#5ED6C4", "#5ED6C4", "#5ED6C4"},
+	matSNHydrogen:       {"#FF5C7A", "#FF5C7A", "#FF5C7A"},
+	matSNShock:          {"#8FBFFF", "#8FBFFF", "#8FBFFF"},
+	matSNCompact:        {"#D2E6FF", "#D2E6FF", "#D2E6FF"},
+	matSNEcho:           {"#FFE8B4", "#FFE8B4", "#FFE8B4"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

@@ -47,6 +47,8 @@ func drawSpaceSceneForTest(c *dotCanvas, sc Scene, an spaceAnchor, pos, vel floa
 		drawEuropaField(c, an, st)
 	case SceneHole:
 		drawBlackHoleField(c, an, st)
+	case SceneSupernova:
+		drawSupernovaField(c, an, st, nil)
 	case SceneDisco:
 		drawDiscoField(c, an, pos, vel, ev)
 	case SceneNeon:

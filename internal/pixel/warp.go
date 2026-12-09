@@ -147,7 +147,7 @@ func Drifts(s Scene) bool {
 	switch s {
 	case SceneWarp, SceneNeon, SceneRain, SceneCurrents, SceneAurora,
 		SceneFireflies, SceneSnow, SceneRadar, SceneGalaxy,
-		SceneEuropa, SceneHole, ScenePulsar, SceneBinary, SceneComet,
+		SceneEuropa, SceneHole, SceneSupernova, ScenePulsar, SceneBinary, SceneComet,
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision,
 		SceneTransit:
 		return true

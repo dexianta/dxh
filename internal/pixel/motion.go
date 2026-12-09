@@ -17,8 +17,9 @@ type Motion struct {
 	EventPos        float64 // Pos when the micro-event fired
 	Tick            int
 
-	nebula  nebulaSky
-	jupiter jupiterSky
+	nebula    nebulaSky
+	jupiter   jupiterSky
+	supernova supernovaSky
 }
 
 // EventTicks is the micro-event's length in ticks; IdleDrift is the drift added per tick.
@@ -50,6 +51,8 @@ func (mo *Motion) Send(scene Scene, active bool) {
 		mo.nebula.detonate(mo.nebulaTime(scene), mo.Tick)
 	case SceneJupiter:
 		mo.jupiter.impact(jupiterDays(mo.Pos, mo.DriftFor(scene)), mo.Tick)
+	case SceneSupernova:
+		mo.supernova.detonate(mo.Pos, mo.DriftFor(scene))
 	}
 }
 
@@ -78,10 +81,12 @@ func (mo *Motion) Step(scene Scene, active bool) {
 	}
 }
 
-// Reset forgets the stateful scenes' memory (a fresh nebula, Jupiter without scars).
+// Reset forgets the stateful scenes' memory (a fresh nebula, Jupiter without scars, the
+// supernova back on its own clock).
 func (mo *Motion) Reset() {
 	mo.nebula = nebulaSky{}
 	mo.jupiter = jupiterSky{}
+	mo.supernova = supernovaSky{}
 }
 
 // DriftFor is the idle drift that moves this scene's frame (0 for scenes that hold still).
@@ -175,6 +180,8 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawGalaxyField(c, an, st)
 	case SceneEuropa:
 		drawEuropaField(c, an, st)
+	case SceneSupernova:
+		drawSupernovaField(c, an, st, &mo.supernova)
 	case SceneHole:
 		drawBlackHoleField(c, an, st)
 	case ScenePulsar:
@@ -293,6 +300,8 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 		return europaReadout(st.pos, st.drift, st.vel)
 	case ScenePulsar:
 		return pulsarReadout(st.vel, st.event > 0)
+	case SceneSupernova:
+		return supernovaReadout(st, &mo.supernova)
 	case SceneBinary:
 		return binaryReadout(st.pos, st.drift, st.vel)
 	case SceneComet:
