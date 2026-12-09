@@ -251,6 +251,18 @@ const (
 	// hopf: materials go here (at most 12)
 
 	// tesseract: materials go here (at most 12)
+	matTesIndigoLit // tesseract: the far side of 4-space (w < 0) — highlight
+	matTesIndigo    // tesseract: far side of 4-space — tube body
+	matTesIndigoDim // tesseract: far side of 4-space — at the back in 3D
+	matTesCyanLit   // tesseract: w a little below 0 — highlight
+	matTesCyan      // tesseract: w a little below 0
+	matTesCyanDim   // tesseract: w a little below 0 — at the back
+	matTesGoldLit   // tesseract: w a little above 0 — highlight
+	matTesGold      // tesseract: w a little above 0
+	matTesGoldDim   // tesseract: w a little above 0 — at the back
+	matTesCoralLit  // tesseract: the side nearest the 4D eye (w > 0) — highlight
+	matTesCoral     // tesseract: nearest the 4D eye
+	matTesCoralDim  // tesseract: nearest the 4D eye — at the back
 
 	// dna: materials go here (at most 8; reuse matFlash and plain inks where you can)
 	matDNAStrand // dna: the sugar-phosphate backbones' lit body
@@ -634,6 +646,18 @@ var pixelPaletteDark = [matCount][3]string{
 	// hopf
 
 	// tesseract
+	matTesIndigoLit: {"#C4C9FF", "#C4C9FF", "#C4C9FF"},
+	matTesIndigo:    {"#7B83F4", "#7B83F4", "#7B83F4"},
+	matTesIndigoDim: {"#3A3F86", "#3A3F86", "#3A3F86"},
+	matTesCyanLit:   {"#C8F6FF", "#C8F6FF", "#C8F6FF"},
+	matTesCyan:      {"#4CC9E4", "#4CC9E4", "#4CC9E4"},
+	matTesCyanDim:   {"#1F5A6C", "#1F5A6C", "#1F5A6C"},
+	matTesGoldLit:   {"#FFF1C8", "#FFF1C8", "#FFF1C8"},
+	matTesGold:      {"#F0BC52", "#F0BC52", "#F0BC52"},
+	matTesGoldDim:   {"#735524", "#735524", "#735524"},
+	matTesCoralLit:  {"#FFD3D6", "#FFD3D6", "#FFD3D6"},
+	matTesCoral:     {"#FF6F7E", "#FF6F7E", "#FF6F7E"},
+	matTesCoralDim:  {"#7A2F3B", "#7A2F3B", "#7A2F3B"},
 
 	// dna
 	matDNAStrand: {"#7F93B8", "#7F93B8", "#7F93B8"},
