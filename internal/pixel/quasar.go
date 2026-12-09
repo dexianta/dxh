@@ -19,9 +19,9 @@ import (
 // at nearly c almost straight at us, as seen in 3C 273).
 
 const (
-	qCycleDots  = 3000.0
-	qIdleRate   = 6.0  // time per dot of idle drift (~20 min a zoom at rest)
-	qStart      = 0.04 // the scene opens close in, on the disk and torus
+	qCycleDots  = 1400.0
+	qIdleRate   = 6.0  // time per dot of idle drift (~12 min a zoom at rest)
+	qStart      = 0.0  // the scene opens close in, on the disk and torus
 	qOut        = 0.80 // zooming out until here…
 	qHold       = 0.86 // …lingering on the whole system…
 	qDecades    = 5.8  // …across this many powers of ten…
@@ -40,8 +40,8 @@ func quasarZoom(t float64) float64 {
 	u := t - math.Floor(t)
 	switch {
 	case u < qOut:
-		e := u / qOut
-		return qDecades * (0.5 - 0.5*math.Cos(math.Pi*e))
+		// Steady in log scale, so every keystroke widens the view by the same factor.
+		return qDecades * u / qOut
 	case u < qHold:
 		return qDecades
 	default:
