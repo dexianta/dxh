@@ -245,6 +245,18 @@ const (
 	// sunflower: materials go here (at most 12)
 
 	// fourier: materials go here (at most 12)
+	matFourierCircA // fourier: the epicycles, faint tints cycling by rank…
+	matFourierCircB // fourier: …
+	matFourierCircC // fourier: …
+	matFourierCircD // fourier: …
+	matFourierArm   // fourier: the arms, the vectors chained tip to tail
+	matFourierTip   // fourier: the pen at the end of the chain, white-hot
+	matFourierHot   // fourier: the freshest trail
+	matFourierInk   // fourier: the trail
+	matFourierOld   // fourier: the trail a loop old
+	matFourierFaint // fourier: the last drawing, fading
+	matFourierSkel  // fourier: Enter's skeleton, the few largest circles and what they draw
+	matFourierSpeck // fourier: the faint specks behind
 
 	// zeta: materials go here (at most 12)
 
@@ -653,6 +665,18 @@ var pixelPaletteDark = [matCount][3]string{
 	// sunflower
 
 	// fourier
+	matFourierCircA: {"#45558C", "#45558C", "#45558C"},
+	matFourierCircB: {"#2F6C78", "#2F6C78", "#2F6C78"},
+	matFourierCircC: {"#6A4A80", "#6A4A80", "#6A4A80"},
+	matFourierCircD: {"#7A4C5E", "#7A4C5E", "#7A4C5E"},
+	matFourierArm:   {"#C5D2EA", "#C5D2EA", "#C5D2EA"},
+	matFourierTip:   {"#FFFDF2", "#FFFDF2", "#FFFDF2"},
+	matFourierHot:   {"#FFEBB5", "#FFEBB5", "#FFEBB5"},
+	matFourierInk:   {"#F2B84B", "#F2B84B", "#F2B84B"},
+	matFourierOld:   {"#B07E34", "#B07E34", "#B07E34"},
+	matFourierFaint: {"#5C4526", "#5C4526", "#5C4526"},
+	matFourierSkel:  {"#7FE3F0", "#7FE3F0", "#7FE3F0"},
+	matFourierSpeck: {"#283142", "#283142", "#283142"},
 
 	// zeta
 
