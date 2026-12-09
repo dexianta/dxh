@@ -453,6 +453,13 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 	latestVer := strings.TrimPrefix(strings.TrimSpace(msg.res.LatestVersion), "v")
 
 	if msg.opts.CheckOnly {
+		// Remember a newer release for the header badge, so it isn't only a passing toast
+		// (automatic checks while you're busy — e.g. remote control on — were silent).
+		if msg.res.UpToDate || latestVer == "" {
+			m.updateAvailableVer = ""
+		} else {
+			m.updateAvailableVer = latestVer
+		}
 		if msg.opts.Automatic {
 			m.autoUpdateReady = !msg.res.UpToDate && latestVer != ""
 			return m, nil
@@ -480,6 +487,7 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 	}
 	// A manual /update reloads straight away; work in flight is paused and picked back up.
 	m.autoUpdateReady = false
+	m.updateAvailableVer = "" // installed: the header shows the pending reload instead
 	m.autoReloadPending = msg.opts.Automatic && deferReason != ""
 	if deferReason != "" {
 		m.pendingReloadPath = msg.res.ExecutablePath
@@ -603,6 +611,9 @@ func (m *Model) handleSelfExeChecked(msg selfExeCheckedMsg) {
 func (m *Model) brandTitle() string {
 	base := renderBrandTitle()
 	if m.pendingReloadVer == "" {
+		if m.updateAvailableVer != "" {
+			return base + " " + styleWarnBadge.Render("↑ v"+m.updateAvailableVer+" available · /update")
+		}
 		return base
 	}
 	running := strings.TrimPrefix(strings.TrimSpace(core.Version), "v")

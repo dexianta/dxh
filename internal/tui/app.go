@@ -440,6 +440,8 @@ type Model struct {
 	pendingReloadVer  string // version installed on disk but not yet running (shown in the header)
 	nextAutoUpdate    time.Time
 	autoUpdateReady   bool
+	// updateAvailableVer: a newer release a check found (header badge until installed).
+	updateAvailableVer string
 	autoReloadPending bool
 	autoResumePending bool // work a /reload paused gets picked back up on the first tick
 	reloadResumeRetries int // pickups retried while a stopped harness's transcript settles

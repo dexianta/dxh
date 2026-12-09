@@ -135,3 +135,27 @@ func TestReadBinaryVersion(t *testing.T) {
 		t.Fatalf("expected empty version for a missing binary, got %q", got)
 	}
 }
+
+// A background check that finds a newer release while dxh can't update right away (e.g.
+// remote control on) shows it in the header until installed — not just a silent flag.
+func TestHeaderShowsAvailableUpdate(t *testing.T) {
+	m, _ := newHeaderTestModel(t)
+	m.handleSelfUpdateDone(selfUpdateDoneMsg{
+		opts: UpdateOptions{Automatic: true, CheckOnly: true},
+		res:  UpdateResult{CurrentVersion: "0.2.32", LatestVersion: "v0.2.36"},
+	})
+	if got := stripANSI(m.brandTitle()); !strings.Contains(got, "↑ v0.2.36 available · /update") {
+		t.Fatalf("header should announce the newer release, got %q", got)
+	}
+	if head := stripANSI(strings.Split(m.View(), "\n")[0]); !strings.Contains(head, "v0.2.36 available") {
+		t.Fatalf("header line should show it, got %q", head)
+	}
+	// Up to date again (or installed): the badge goes away.
+	m.handleSelfUpdateDone(selfUpdateDoneMsg{
+		opts: UpdateOptions{Automatic: true, CheckOnly: true},
+		res:  UpdateResult{CurrentVersion: "0.2.36", LatestVersion: "v0.2.36", UpToDate: true},
+	})
+	if got := stripANSI(m.brandTitle()); strings.Contains(got, "available") {
+		t.Fatalf("badge should clear once up to date, got %q", got)
+	}
+}
