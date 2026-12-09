@@ -1,0 +1,220 @@
+package pixel
+
+import "strings"
+
+// The scene registry: names, aliases, captions and the throttle physics every scene shares.
+
+// pixelEventTicks is the micro-event's length (ticks) after Enter.
+const pixelEventTicks = 18
+
+type Scene string
+
+const (
+	SceneWarp      Scene = "warp"      // global starfield behind the chat
+	SceneEuropa    Scene = "europa"    // mission-tour trajectory plot behind the chat
+	SceneHole      Scene = "blackhole" // black hole behind the chat
+	ScenePulsar    Scene = "pulsar"    // neutron star sweeping its beams
+	SceneBinary    Scene = "binary"    // twin stars spiralling to a merger
+	SceneComet     Scene = "comet"     // comet on its orbit round the sun
+	SceneJupiter   Scene = "jupiter"   // Jupiter, the Great Red Spot and the Galilean moons
+	SceneSaturn    Scene = "saturn"    // ringed planet with a probe diving through the rings
+	SceneEarth     Scene = "earth"     // Earth from orbit, day into night
+	SceneNebula    Scene = "nebula"    // star nursery: pillars of gas, newborn stars
+	SceneCollision Scene = "collision" // two galaxies merging (N-body)
+	SceneTransit   Scene = "transit"   // planets crossing a star, with its light curve
+	SceneGalaxy    Scene = "galaxy"    // spiral galaxy
+	SceneNeon      Scene = "neon"      // synthwave grid
+	SceneAurora    Scene = "aurora"    // northern lights
+	SceneRain      Scene = "rain"      // rainstorm
+	SceneSnow      Scene = "snow"      // snowfall / blizzard
+	SceneCurrents  Scene = "currents"  // flow field
+	SceneFireflies Scene = "fireflies" // wandering lights
+	SceneRadar     Scene = "radar"     // sessions as blips
+	SceneDisco     Scene = "disco"     // dance room behind the chat
+)
+
+// sceneOrder is the click-to-cycle order (and the /pixel option order).
+var sceneOrder = []Scene{
+	SceneWarp,
+	SceneEuropa,
+	SceneHole,
+	ScenePulsar,
+	SceneBinary,
+	SceneComet,
+	SceneSaturn,
+	SceneJupiter,
+	SceneEarth,
+	SceneNebula,
+	SceneCollision,
+	SceneTransit,
+	SceneGalaxy,
+	SceneNeon,
+	SceneAurora,
+	SceneRain,
+	SceneSnow,
+	SceneCurrents,
+	SceneFireflies,
+	SceneRadar,
+	SceneDisco,
+}
+
+// Alias maps a /pixel argument (or a persisted value) to a scene.
+func Alias(raw string) (Scene, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "warp", "space", "stars", "starfield", "hyperspace":
+		return SceneWarp, true
+	case "europa", "clipper", "tour", "trajectory", "orbit", "orbits", "planets", "solar", "system", "orrery":
+		return SceneEuropa, true
+	case "blackhole", "black-hole", "hole", "singularity", "horizon":
+		return SceneHole, true
+	case "pulsar", "neutron", "neutronstar", "lighthouse", "magnetar":
+		return ScenePulsar, true
+	case "binary", "twin", "twins", "binarystar", "binary-star", "merger", "kilonova", "inspiral":
+		return SceneBinary, true
+	case "comet", "halley", "tail":
+		return SceneComet, true
+	case "jupiter", "jovian", "galilean", "io", "ganymede", "callisto", "redspot", "red-spot", "grs", "sl9":
+		return SceneJupiter, true
+	case "saturn", "rings", "ringed", "cassini":
+		return SceneSaturn, true
+	case "earth", "iss", "planet", "home", "blue":
+		return SceneEarth, true
+	case "nebula", "pillars", "nursery", "creation":
+		return SceneNebula, true
+	case "collision", "merger-galaxies", "antennae", "collide", "mice", "tidal":
+		return SceneCollision, true
+	case "transit", "exoplanet", "exoplanets", "kepler", "lightcurve", "planet-hunter":
+		return SceneTransit, true
+	case "galaxy", "spiral", "milkyway":
+		return SceneGalaxy, true
+	case "neon", "synthwave", "outrun", "grid", "retro":
+		return SceneNeon, true
+	case "aurora", "borealis", "northern", "lights":
+		return SceneAurora, true
+	case "rain", "storm", "rainstorm", "thunder":
+		return SceneRain, true
+	case "snow", "blizzard", "winter", "snowfall":
+		return SceneSnow, true
+	case "currents", "current", "flow", "wind", "flowfield":
+		return SceneCurrents, true
+	case "fireflies", "firefly", "glow":
+		return SceneFireflies, true
+	case "radar", "sonar", "scope":
+		return SceneRadar, true
+	case "disco", "party", "club", "dance", "dancefloor":
+		return SceneDisco, true
+	}
+	return "", false
+}
+
+// Parse resolves a scene name or alias, falling back to warp.
+func Parse(raw string) Scene {
+	if s, ok := Alias(raw); ok {
+		return s
+	}
+	return SceneWarp
+}
+
+// Next is the scene after cur in cycle order.
+func Next(cur Scene) Scene {
+	for i, s := range sceneOrder {
+		if s == cur {
+			return sceneOrder[(i+1)%len(sceneOrder)]
+		}
+	}
+	return SceneWarp
+}
+
+// Label is the scene's name (warp for the zero Scene).
+func Label(s Scene) string {
+	if s == "" {
+		return string(SceneWarp)
+	}
+	return string(s)
+}
+
+// Title is the quiet gallery-label caption in the corner HUD.
+func Title(s Scene) string {
+	switch s {
+	case SceneHole:
+		return "event horizon"
+	case SceneWarp, SceneEuropa, ScenePulsar, SceneBinary, SceneComet,
+		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
+		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneRadar,
+		SceneDisco:
+		return string(s)
+	default:
+		return string(SceneWarp)
+	}
+}
+
+const (
+	pixelImpulseKey  = 0.42 // dots/tick added per typed character
+	pixelImpulseEdit = 0.15 // backspace / deletions nudge it a little
+	MaxVel           = 3.2  // the throttle's top speed (dots per tick)
+	pixelFriction    = 0.86 // per 120ms tick → ~3s glide from cruising speed
+	pixelDrag        = 0.01
+	pixelStopVel     = 0.04
+	pixelSendBoost   = 2.4
+)
+
+// Toast is the one-line introduction shown when a scene is picked.
+func Toast(s Scene) string {
+	switch {
+	case s == SceneWarp:
+		return "✦ warp · the faster you type, the faster you fly · Enter to jump"
+	case s == SceneEuropa:
+		return "✦ europa · typing is mission time — each loop joins the tour · Enter is a flyby"
+	case s == SceneHole:
+		return "✦ event horizon · typing spins up the disk · Enter fires the jets"
+	case s == ScenePulsar:
+		return "✦ pulsar · typing spins it up · Enter is a glitch"
+	case s == SceneBinary:
+		return "✦ binary · typing is time — they spiral in and merge · Enter is a nova"
+	case s == SceneComet:
+		return "✦ comet · typing moves it along its orbit · Enter is an outburst"
+	case s == SceneJupiter:
+		return "✦ jupiter · typing is time — watch the moons cross · Enter drops a comet"
+	case s == SceneSaturn:
+		return "✦ saturn · typing flies the probe through the rings · Enter is its camera flash"
+	case s == SceneEarth:
+		return "✦ earth · typing flies the orbit, day into night · Enter is lightning below"
+	case s == SceneNebula:
+		return "✦ nebula · new stars switch on as you type · Enter is a supernova"
+	case s == SceneCollision:
+		return "✦ collision · typing is time — watch the tidal tails form · Enter is a starburst"
+	case s == SceneTransit:
+		return "✦ transit · typing is time — watch the light curve dip · Enter is a flare"
+	case s == SceneGalaxy:
+		return "✦ galaxy · typing spins it up · Enter lights a supernova"
+	case s == SceneNeon:
+		return "✦ neon · type to race the grid · Enter flares the sun"
+	case s == SceneAurora:
+		return "✦ aurora · typing brightens the lights · Enter is a solar flare"
+	case s == SceneRain:
+		return "✦ rain · type harder for a downpour · Enter brings lightning"
+	case s == SceneSnow:
+		return "✦ snow · type fast for a blizzard · Enter sends a gust"
+	case s == SceneCurrents:
+		return "✦ currents · typing stirs the flow · Enter drops a vortex"
+	case s == SceneFireflies:
+		return "✦ fireflies · typing stirs them up · Enter makes them pulse together"
+	case s == SceneRadar:
+		return "✦ radar · every session is a blip · Enter sends a ping"
+	case s == SceneDisco:
+		return "✦ disco · your typing is the beat · Enter drops the bass"
+	}
+	return "✦ " + Title(s) + " · click the HUD to switch · /pixel off to hide"
+}
+
+// Scenes lists every scene in cycle order (the /pixel option order).
+func Scenes() []Scene { return append([]Scene(nil), sceneOrder...) }
+
+// Usage is the scene list for a usage line: "warp|europa|…".
+func Usage() string {
+	names := make([]string, len(sceneOrder))
+	for i, s := range sceneOrder {
+		names[i] = string(s)
+	}
+	return strings.Join(names, "|")
+}

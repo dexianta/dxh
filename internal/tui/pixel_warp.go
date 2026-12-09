@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"hash/fnv"
 	"math"
 	"strings"
 	"unicode/utf8"
@@ -11,32 +12,25 @@ import (
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/pixel"
 )
 
-// /pixel warp: a starfield streaming out of the centre of the chat, drawn into the blank
-// space behind the conversation. Typing is the throttle — the faster you type, the faster
-// you fly forward and the longer the stars stretch; pause and they settle back into still
-// points of light. Enter is a warp jump.
-//
-// Stars only ever land in the blank runs before and after a row's text (and in empty
-// rows), a cell clear of any character, never between words, inside tables/code, or in
-// the Sessions box / tip card. Every star's depth is a pure function of distance travelled
-// (pixelPos), so the field freezes the instant the throttle reaches zero.
+// The /pixel compositor: the scene (internal/pixel) is drawn into the blank space behind
+// the conversation. Dots only ever land in the blank runs before and after a row's text (and
+// in empty rows), a cell clear of any character, never between words, inside tables/code, or
+// in the Sessions box / tip card.
 
 const (
-	warpNearZ      = 0.06 // closest a star gets before it passes us
-	warpCycleDots  = 40.0 // dots of travel for a star to fly from the far plane to us
-	warpTextGapL   = 1    // blank columns kept before a row's text
-	warpTextGapR   = 2    // blank columns kept after a row's text
-	warpMinRows    = 4    // chat rows needed before the field draws at all
-	warpMinCols    = 40   // terminal columns needed
-	warpHUDGapCols = 1    // breathing room between the HUD and the right edge
-	warpIdleDrift  = 0.04 // dots of travel per tick while holding (~2% of a cruising pace; a star takes ~2 min to cross)
+	warpTextGapL   = 1  // blank columns kept before a row's text
+	warpTextGapR   = 2  // blank columns kept after a row's text
+	warpMinRows    = 4  // chat rows needed before the field draws at all
+	warpMinCols    = 40 // terminal columns needed
+	warpHUDGapCols = 1  // breathing room between the HUD and the right edge
 )
 
 type warpCacheKey struct {
-	scene      pixelSceneKind
-	anchor     spaceAnchor
+	scene      pixel.Scene
+	anchor     pixel.Anchor
 	cols, rows int
 	pos, vel   float64
 	drift      float64
@@ -79,250 +73,73 @@ func (m *Model) warpActive(snap manager.TaskSnapshot) bool {
 	return true
 }
 
-// drawWarpField paints the stars for one frame onto c (vanishing point at the centre).
-func drawWarpField(c *dotCanvas, pos, vel float64, event int) {
-	w, h := float64(c.w), float64(c.h)
-	cx, cy := w/2, h/2
-	scale := w * 0.17 // a star at the far plane with lateral offset 1 sits this far out
-	n := int(math.Min(320, math.Max(60, w*h/230)))
-	eventAge := 0
-	if event > 0 {
-		eventAge = pixelEventTicks - event
-	}
-	// Streak length (in depth) grows with speed; a warp jump stretches everything, and deep
-	// in hyperspace the stars smear further still.
-	boost := warpBoost(vel, event)
-	dz := math.Min(0.2, vel*0.045) + boost*0.1
-	if event > 0 {
-		dz += 0.22 * math.Sin(float64(eventAge)/pixelEventTicks*math.Pi)
-	}
-	travel := pos / warpCycleDots
-	if boost > 0.02 {
-		drawHyperspaceStrips(c, cx, cy, scale, travel, boost)
-	}
-	for i := 0; i < n; i++ {
-		theta := hash01(i, 401) * 2 * math.Pi
-		lateral := 0.15 + 0.85*math.Sqrt(hash01(i, 402))
-		phase := hash01(i, 403)
-		z := 1 - (1-warpNearZ)*wrapModF(phase+travel, 1)
-		lx, ly := math.Cos(theta)*lateral, math.Sin(theta)*lateral*0.62
-		project := func(z float64) (float64, float64) {
-			return cx + lx/z*scale, cy + ly/z*scale
-		}
-		hx, hy := project(z)
-		if hx < -2 || hy < -2 || hx > w+2 || hy > h+2 {
-			continue
-		}
-		head, mat := inkFar, matWarpFar
-		switch {
-		case z < 0.22:
-			head, mat = inkLight, matWarpNear
-		case z < 0.5:
-			head, mat = inkNear, matWarpMid
-		}
-		if hash01(i, 404) < 0.1 {
-			head, mat = inkHero, matHero // a few stars carry the harness colour
-		}
-		if dz > 0.005 {
-			tz := math.Min(1, z+dz)
-			tx, ty := project(tz)
-			mx, my := (tx+hx)/2, (ty+hy)/2
-			c.use(matWarpFar)
-			c.lineF(tx, ty, mx, my, inkFar) // the tail fades…
-			c.use(mat)
-			c.lineF(mx, my, hx, hy, head) // …into a bright head
-		} else {
-			c.use(mat)
-			c.set(roundInt(hx), roundInt(hy), head)
-		}
-	}
-	if event > 0 && eventAge < 9 {
-		// Warp jump: a ring of light bursting out of the vanishing point.
-		r := 4 + float64(eventAge)*7
-		c.use(matFlash)
-		for a := 0.0; a < 2*math.Pi; a += 0.09 {
-			c.set(roundInt(cx+math.Cos(a)*r), roundInt(cy+math.Sin(a)*r*0.55), inkLight)
-		}
-	}
-}
-
-// warpDriftFor is the idle drift that affects this scene's frame (only warp drifts; the other
-// space scenes hold perfectly still at rest, so their cache isn't invalidated by it).
-func (m *Model) warpDriftFor() float64 {
-	if sceneDrifts(m.pixelScene) {
-		return m.warpDrift
-	}
-	return 0
-}
-
-// warpBoost is how deep into hyperspace we are: 0 at an ordinary pace, rising to 1 flat
-// out (very fast typing). A warp jump (Enter) briefly punches through too.
-func warpBoost(vel float64, event int) float64 {
-	b := smoothstep(1.9, 2.9, vel)
-	if event > 0 {
-		age := float64(pixelEventTicks-event) / pixelEventTicks
-		b = math.Max(b, 0.75*math.Sin(age*math.Pi))
-	}
-	return b
-}
-
-// drawHyperspaceStrips draws the tunnel: rings of evenly spaced light strips, laid out like
-// lights on tunnel walls, rushing outward past us. Unlike the random stars they're regular
-// and in step, so at speed they read as a structure you're flying through. Each strip has a
-// bright leading edge and a fading tail; they fade in with boost.
-func drawHyperspaceStrips(c *dotCanvas, cx, cy, scale, travel, boost float64) {
-	const rings, strips = 8, 16
-	maxR := math.Hypot(float64(c.w), float64(c.h))
-	for k := 0; k < rings; k++ {
-		z := 1 - (1-warpNearZ)*wrapModF(float64(k)/rings+travel, 1)
-		r := scale * 1.1 / z
-		if r > maxR {
-			continue
-		}
-		ink, mat := inkFar, matWarpFar
-		switch {
-		case z < 0.25:
-			ink, mat = inkLight, matWarpNear
-		case z < 0.55:
-			ink, mat = inkNear, matWarpStrip
-		}
-		seg := r * (0.12 + 0.3*boost) * (1 - z*0.5)
-		for s := 0; s < strips; s++ {
-			a := float64(s)*2*math.Pi/strips + float64(k%2)*math.Pi/strips
-			ca, sa := math.Cos(a), math.Sin(a)*0.62
-			px, py := -math.Sin(a), math.Cos(a)*0.62
-			sink, smat := ink, mat
-			if s%4 == 0 && k%2 == 0 {
-				sink, smat = max(ink, inkHero), matHero // some strips glow in the harness colour
-			}
-			c.use(smat)
-			for d := 0.0; d < seg; d += 0.8 {
-				f := d / seg // 0 at the tail, 1 at the leading edge
-				x, y := cx+ca*(r+d), cy+sa*(r+d)
-				dens := boost * (0.2 + 0.8*f)
-				ix, iy := roundInt(x), roundInt(y)
-				if dither(ix, iy, dens) {
-					c.set(ix, iy, sink)
-				}
-				if z < 0.55 && dither(ix+1, iy+2, dens*0.75) {
-					c.set(roundInt(x+px), roundInt(y+py), sink)
-				}
-			}
-		}
-	}
-}
-
 // warpCells renders the starfield as a grid of styled braille cells (cached while at rest).
-func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an spaceAnchor) [][]string {
-	st := ambientState{pos: m.pixelPos, drift: m.warpDriftFor(), vel: m.pixelVel, event: m.pixelEventTicks, eventPos: m.pixelEventPos}
-	var blips []radarBlip
+func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.Anchor) [][]string {
+	var blips []pixel.Blip
 	extra := uint64(0)
-	if m.pixelScene == pixelSceneRadar {
+	if m.pixelScene == pixel.SceneRadar {
 		blips = m.radarBlips()
 		for _, b := range blips {
-			extra = extra*1099511628211 + uint64(hashString(b.id+b.name)) + uint64(b.state)
+			h := fnv.New32a()
+			h.Write([]byte(b.ID + b.Name))
+			extra = extra*1099511628211 + uint64(h.Sum32()) + uint64(b.State)
 		}
 	}
-	if m.pixelScene == pixelSceneNebula || m.pixelScene == pixelSceneJupiter {
-		extra = uint64(m.pixelTick) // flashes, shocks and impacts animate in real time
+	if pixel.Animated(m.pixelScene) {
+		extra = uint64(m.pix.Tick) // flashes, shocks and impacts animate in real time
 	}
 	key := warpCacheKey{
 		scene: m.pixelScene, anchor: an,
-		cols: cols, rows: rows, pos: m.pixelPos, vel: m.pixelVel, event: m.pixelEventTicks,
-		drift: st.drift, extra: extra,
+		cols: cols, rows: rows, pos: m.pix.Pos, vel: m.pix.Vel, event: m.pix.Event,
+		drift: m.pix.DriftFor(m.pixelScene), extra: extra,
 		harness: snap.Task.ActiveHarness, theme: ActiveThemeID(), mono: m.pixelMono,
 	}
 	if m.warpCache.ok && m.warpCache.key == key {
 		return m.warpCache.cells
 	}
-	c := newDotCanvas(cols*2, rows*4)
-	var labels []radarLabel
-	switch m.pixelScene {
-	case pixelSceneNeon:
-		drawNeonField(c, an, st)
-	case pixelSceneRain:
-		drawRainField(c, an, st)
-	case pixelSceneCurrents:
-		drawCurrentsField(c, an, st)
-	case pixelSceneAurora:
-		drawAuroraField(c, an, st)
-	case pixelSceneFireflies:
-		drawFirefliesField(c, an, st)
-	case pixelSceneSnow:
-		drawSnowField(c, an, st)
-	case pixelSceneRadar:
-		labels = drawRadarField(c, an, st, blips)
-	case pixelSceneGalaxy:
-		drawGalaxyField(c, an, st)
-	case pixelSceneEuropa:
-		drawEuropaField(c, an, st)
-	case pixelSceneHole:
-		drawBlackHoleField(c, an, st)
-	case pixelScenePulsar:
-		drawPulsarField(c, an, st)
-	case pixelSceneBinary:
-		drawBinaryField(c, an, st)
-	case pixelSceneComet:
-		drawCometField(c, an, st)
-	case pixelSceneSaturn:
-		drawSaturnField(c, an, st)
-	case pixelSceneJupiter:
-		drawJupiterField(c, an, st, &m.jupiter, m.pixelTick)
-	case pixelSceneEarth:
-		drawEarthField(c, an, st)
-	case pixelSceneNebula:
-		drawNebulaField(c, an, st, &m.nebula, m.pixelTick)
-	case pixelSceneCollision:
-		drawCollisionField(c, an, st)
-	case pixelSceneTransit:
-		drawTransitField(c, an, st)
-	case pixelSceneDisco:
-		drawDiscoField(c, an, m.pixelPos, m.pixelVel, m.pixelEventTicks)
-	default:
-		drawWarpField(c, m.pixelPos+m.warpDrift, m.pixelVel, m.pixelEventTicks)
-	}
+	frame, labels := m.pix.Frame(m.pixelScene, cols, rows, an, blips)
 	hero := colorAccent
 	if snap.Task.ActiveHarness != "" {
 		hero = harnessColor(snap.Task.ActiveHarness)
 	}
-	palette := colorPalette(hero, periodNight)
+	palette := colorPalette(hero)
 	if m.pixelMono {
 		palette = monoPalette(hero)
 	}
 	type key2 struct {
 		ink uint8
-		mat pixelMat
+		mat pixel.Mat
 	}
 	styles := map[key2]lipgloss.Style{}
+	styleFor := func(ink uint8, mat pixel.Mat) lipgloss.Style {
+		k := key2{ink, mat}
+		st, ok := styles[k]
+		if !ok {
+			st = lipgloss.NewStyle().Foreground(palette(ink, mat))
+			styles[k] = st
+		}
+		return st
+	}
 	cells := make([][]string, rows)
 	for row := 0; row < rows; row++ {
 		cells[row] = make([]string, cols)
 		for col := 0; col < cols; col++ {
-			bits, ink, mat := c.cell(col, row)
-			if bits == 0 {
+			c := frame[row*cols+col]
+			if c.Bits == 0 {
 				continue
 			}
-			k := key2{ink, mat}
-			st, ok := styles[k]
-			if !ok {
-				st = lipgloss.NewStyle().Foreground(palette(ink, mat))
-				styles[k] = st
-			}
-			cells[row][col] = st.Render(string(rune(0x2800) + bits))
+			cells[row][col] = styleFor(c.Ink, c.Mat).Render(string(rune(0x2800 + int(c.Bits))))
 		}
 	}
 	// Radar labels: session names written beside their blips.
 	var placed []warpLabel
 	for _, lb := range labels {
-		style := lipgloss.NewStyle().Foreground(palette(inkMid, matRadar))
-		if lb.alert {
-			style = lipgloss.NewStyle().Foreground(palette(inkLight, matRadarAlert))
-		}
-		if lb.row < 0 || lb.row >= rows {
+		if lb.Row < 0 || lb.Row >= rows {
 			continue
 		}
-		wl := warpLabel{col: lb.col, row: lb.row}
-		for _, r := range lb.text {
+		style := styleFor(lb.Ink, lb.Mat)
+		wl := warpLabel{col: lb.Col, row: lb.Row}
+		for _, r := range lb.Text {
 			wl.glyphs = append(wl.glyphs, style.Render(string(r)))
 		}
 		placed = append(placed, wl)
@@ -358,8 +175,8 @@ func labelFits(line string, col, n, width int, blocked func(x int) bool) bool {
 }
 
 // radarBlips lists every session as a radar contact.
-func (m *Model) radarBlips() []radarBlip {
-	var out []radarBlip
+func (m *Model) radarBlips() []pixel.Blip {
+	var out []pixel.Blip
 	for _, it := range m.orderedSidebarSnapshots() {
 		s := it.snap
 		state := 0
@@ -375,109 +192,9 @@ func (m *Model) radarBlips() []radarBlip {
 		if name == "" {
 			name = s.Task.ID
 		}
-		out = append(out, radarBlip{id: s.Task.ID, name: name, state: state})
+		out = append(out, pixel.Blip{ID: s.Task.ID, Name: name, State: state})
 	}
 	return out
-}
-
-// ambientReadout is the HUD's live figure for the ambient scenes.
-func (m *Model) ambientReadout() string {
-	st := ambientState{pos: m.pixelPos, drift: m.warpDrift, vel: m.pixelVel}
-	e := st.energy()
-	moving := m.pixelVel > 0
-	switch m.pixelScene {
-	case pixelSceneNeon:
-		if !moving {
-			return "cruising"
-		}
-		return fmt.Sprintf("%.0f km/h", 60+e*180)
-	case pixelSceneRain:
-		switch {
-		case e < 0.15:
-			return "drizzle"
-		case e < 0.45:
-			return "rain"
-		case e < 0.8:
-			return "heavy rain"
-		default:
-			return "downpour"
-		}
-	case pixelSceneCurrents:
-		if !moving {
-			return "calm"
-		}
-		return fmt.Sprintf("%.0f kn", 4+e*36)
-	case pixelSceneAurora:
-		return fmt.Sprintf("kp %d", 1+int(e*8))
-	case pixelSceneFireflies:
-		if !moving {
-			return "dusk"
-		}
-		return "stirring"
-	case pixelSceneSnow:
-		depth := math.Min(7, st.drift*0.01+st.pos*0.004)
-		if e > 0.45 {
-			return fmt.Sprintf("blizzard · %.1f cm", depth*2)
-		}
-		return fmt.Sprintf("%.1f cm", depth*2)
-	case pixelSceneRadar:
-		blips := m.radarBlips()
-		need := 0
-		for _, b := range blips {
-			if b.state == 2 || b.state == 3 {
-				need++
-			}
-		}
-		contacts := fmt.Sprintf("%d contacts", len(blips))
-		if len(blips) == 1 {
-			contacts = "1 contact"
-		}
-		if need > 0 {
-			return fmt.Sprintf("%s · %d need you", contacts, need)
-		}
-		return contacts
-	case pixelSceneGalaxy:
-		return fmt.Sprintf("%.0f Myr", (st.pos*0.012+st.drift*0.02)/(2*math.Pi)*250)
-	case pixelSceneEuropa:
-		return europaReadout(st.pos, st.drift, st.vel)
-	case pixelScenePulsar:
-		return pulsarReadout(st.vel, st.event > 0)
-	case pixelSceneBinary:
-		return binaryReadout(st.pos, st.drift, st.vel)
-	case pixelSceneComet:
-		return cometReadout(st.pos, st.drift, st.vel)
-	case pixelSceneSaturn:
-		return saturnReadout(st.pos, st.drift, st.vel)
-	case pixelSceneJupiter:
-		return jupiterReadout(st.pos, st.drift, &m.jupiter, m.pixelTick)
-	case pixelSceneEarth:
-		return earthReadout(st.pos, st.drift)
-	case pixelSceneNebula:
-		return nebulaReadout(st.pos+st.drift*nebulaIdleRate, &m.nebula, m.pixelTick)
-	case pixelSceneCollision:
-		return collisionReadout(st.pos, st.drift)
-	case pixelSceneTransit:
-		return transitReadout(st.pos, st.drift, st.vel)
-	case pixelSceneHole:
-		if !moving {
-			return "holding"
-		}
-		return fmt.Sprintf("spin %.0f%%", 100*math.Min(1, m.pixelVel/pixelMaxVel))
-	}
-	return ""
-}
-
-// sceneDrifts reports scenes that keep a slow idle motion when you stop typing.
-func sceneDrifts(s pixelSceneKind) bool {
-	switch s {
-	case pixelSceneWarp, pixelSceneNeon, pixelSceneRain, pixelSceneCurrents, pixelSceneAurora,
-		pixelSceneFireflies, pixelSceneSnow, pixelSceneRadar, pixelSceneGalaxy,
-		pixelSceneEuropa, pixelSceneHole, pixelScenePulsar, pixelSceneBinary, pixelSceneComet,
-		pixelSceneSaturn, pixelSceneJupiter, pixelSceneEarth, pixelSceneNebula, pixelSceneCollision,
-		pixelSceneTransit:
-		return true
-	}
-	return false
 }
 
 type warpRect struct{ x0, x1, y0, y1 int }
@@ -558,7 +275,7 @@ func rectsHit(rs []warpRect, x, y int) bool {
 // spaceAnchorFor places europa / black-hole scenes in the biggest open area: the column to
 // the right of the prose (whose width is capped, so the anchor stays steady as text scrolls),
 // below the Sessions box and tip card. Narrow screens fall back to the chat's centre.
-func (m *Model) spaceAnchorFor(top, bottom int) spaceAnchor {
+func (m *Model) spaceAnchorFor(top, bottom int) pixel.Anchor {
 	gutter := timelineLeftGutter(m.width)
 	proseRight := gutter + 2 + min(94, m.width-gutter-6) + 3
 	openL, openR := proseRight, m.width-2
@@ -572,58 +289,39 @@ func (m *Model) spaceAnchorFor(top, bottom int) spaceAnchor {
 	if openR-openL >= 34 && bottom-openTop >= 10 {
 		cx := float64(openL+openR) / 2
 		cy := float64(openTop+bottom) / 2
-		return spaceAnchor{cx: cx*2 + 1, cy: cy*4 + 2, r: float64(openR-openL) * 0.95,
-			top: float64(openTop) * 4, bottom: float64(bottom+1) * 4,
-			chatTop: float64(top) * 4, chatBottom: float64(bottom+1) * 4}
+		return pixel.NewAnchor(cx*2+1, cy*4+2, float64(openR-openL)*0.95,
+			float64(openTop)*4, float64(bottom+1)*4, float64(top)*4, float64(bottom+1)*4)
 	}
 	cx := float64(m.width) / 2
 	cy := float64(top+bottom) / 2
-	return spaceAnchor{cx: cx * 2, cy: cy*4 + 2, r: math.Min(float64(m.width)*0.8, 140),
-		top: float64(top) * 4, bottom: float64(bottom+1) * 4,
-		chatTop: float64(top) * 4, chatBottom: float64(bottom+1) * 4}
+	return pixel.NewAnchor(cx*2, cy*4+2, math.Min(float64(m.width)*0.8, 140),
+		float64(top)*4, float64(bottom+1)*4, float64(top)*4, float64(bottom+1)*4)
 }
 
 // warpHUD is the corner readout for the space scenes.
 func (m *Model) warpHUD() string {
 	title := lipgloss.NewStyle().Foreground(colorMuted).Italic(true)
 	dim := lipgloss.NewStyle().Foreground(colorDim)
-	name := "✦ " + pixelSceneTitle(m.pixelScene)
+	name := "✦ " + pixel.Title(m.pixelScene)
 	wpm := ""
-	if w := m.pixelWPM(m.currentNow()); w > 0 && m.pixelVel > 0 {
+	if w := m.pixelWPM(m.currentNow()); w > 0 && m.pix.Vel > 0 {
 		wpm = fmt.Sprintf(" · %d wpm", w)
 	}
 	switch {
 	case m.pixelPreviewing:
 		return title.Render(name) + dim.Render(" · preview · Enter to keep")
 	case m.pixelHovered:
-		return title.Render(name) + dim.Render(" · click ↻ "+string(nextPixelScene(m.pixelScene)))
-	case m.pixelScene != pixelSceneWarp && sceneDrifts(m.pixelScene):
-		return title.Render(name) + dim.Render(" · "+m.ambientReadout()+wpm)
-	case m.pixelScene == pixelSceneDisco:
-		if m.pixelVel <= 0 {
-			return title.Render(name) + dim.Render(" · paused")
-		}
-		bpm := 90 + m.pixelVel/pixelMaxVel*70
-		return title.Render(name) + dim.Render(fmt.Sprintf(" · %.0f bpm", bpm)+wpm)
-	case m.pixelScene == pixelSceneHole:
-		state := " · holding"
-		if m.pixelVel > 0 {
-			state = fmt.Sprintf(" · spin %.0f%%", 100*math.Min(1, m.pixelVel/pixelMaxVel))
-		}
-		return title.Render(name) + dim.Render(state+wpm)
-	case m.pixelVel > 0:
-		readout := ""
-		if wpm := m.pixelWPM(m.currentNow()); wpm > 0 {
-			readout = fmt.Sprintf(" · %d wpm", wpm)
-		}
-		label := "warp"
-		if warpBoost(m.pixelVel, 0) >= 0.5 {
-			label = "hyperspace"
-		}
-		return title.Render(fmt.Sprintf("✦ %s %.1f", label, 1+m.pixelVel/pixelMaxVel*8)) + dim.Render(readout)
-	default:
-		return title.Render("✦ holding") + dim.Render(fmt.Sprintf(" · %.2f ly", m.pixelPos/4000))
+		return title.Render(name) + dim.Render(" · click ↻ "+string(pixel.Next(m.pixelScene)))
 	}
+	var blips []pixel.Blip
+	if m.pixelScene == pixel.SceneRadar {
+		blips = m.radarBlips()
+	}
+	caption, figure := m.pix.Status(m.pixelScene, blips)
+	if figure != "" {
+		figure = " · " + figure
+	}
+	return title.Render("✦ "+caption) + dim.Render(figure+wpm)
 }
 
 // warpRow writes star cells into the blank runs before and after a row's text. A cell is

@@ -1,4 +1,4 @@
-package tui
+package pixel
 
 import (
 	"fmt"
@@ -507,6 +507,7 @@ const (
 	collideCycleDots = 1700.0
 	collideIdleRate  = 5.0
 	collideFadeIn    = 0.04 // share of the cycle fading in from nothing
+	collideStart     = 0.05 // the scene opens just after the fade-in, the galaxies already in view
 	collideHold      = 0.06 // share of the cycle the merged remnant lingers and fades
 	collideMyrPerT   = 48.0 // Myr per simulation time unit (readout)
 )
@@ -718,7 +719,7 @@ func (r *collideRun) playable() int {
 }
 
 func collideFrame(pos, drift float64, n int) (f float64, vis float64) {
-	t := (pos + drift*collideIdleRate) / collideCycleDots
+	t := (pos+drift*collideIdleRate)/collideCycleDots + collideStart
 	u := t - math.Floor(t)
 	play := 1 - collideHold
 	vis = 1

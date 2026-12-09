@@ -1,4 +1,4 @@
-package tui
+package pixel
 
 import "math"
 
@@ -257,7 +257,7 @@ func drawBlackHoleField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	// Jets: a faint beam from each pole running all the way to the screen edge, brighter as
 	// you type (knots of light ride up the beam with the spin) and a bright burst on Enter.
 	w := float64(c.w)
-	energy := smoothstep(0, pixelMaxVel*0.85, st.vel)
+	energy := smoothstep(0, MaxVel*0.85, st.vel)
 	burst := 0.0
 	if st.event > 0 {
 		burst = math.Sin(st.eventPhase() * math.Pi)

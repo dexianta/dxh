@@ -1,4 +1,4 @@
-package tui
+package pixel
 
 import (
 	"fmt"
@@ -381,7 +381,7 @@ func pulsarReadout(vel float64, glitch bool) string {
 	}
 	rate := (vel + warpIdleDrift*pulsarIdleRate) / pulsarSpinDots
 	idle := warpIdleDrift * pulsarIdleRate / pulsarSpinDots
-	top := (pixelMaxVel + warpIdleDrift*pulsarIdleRate) / pulsarSpinDots
+	top := (MaxVel + warpIdleDrift*pulsarIdleRate) / pulsarSpinDots
 	k := math.Log(1.337/0.033) / math.Log(top/idle)
 	p := 1.337 * math.Pow(idle/math.Max(rate, idle), k)
 	if p >= 1 {

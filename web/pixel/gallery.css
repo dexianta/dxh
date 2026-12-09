@@ -1,0 +1,88 @@
+:root {
+  --bg: #0d1117;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --dim: #586069;
+  --subtle: #30363d;
+  --accent: #79c0ff;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--muted);
+  font: 13px/1.5 var(--mono);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+#sky {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  display: block;
+  touch-action: none;
+  cursor: crosshair;
+}
+/* The text sits on a soft fade so the dots never run under it. */
+.top, .bottom {
+  position: fixed;
+  left: 0;
+  right: 0;
+  padding: 18px max(22px, env(safe-area-inset-right)) 18px max(22px, env(safe-area-inset-left));
+  pointer-events: none;
+}
+.top {
+  top: 0;
+  padding-bottom: 40px;
+  background: linear-gradient(var(--bg) calc(100% - 40px), transparent);
+}
+.bottom {
+  bottom: 0;
+  padding-top: 44px;
+  padding-bottom: max(18px, env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, var(--bg) 44px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+}
+.brand { color: var(--text); letter-spacing: 0.04em; }
+.hint { color: var(--muted); font-style: italic; margin-top: 2px; }
+.how { color: var(--dim); margin-top: 2px; }
+.scenes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  max-width: min(760px, 64vw);
+  pointer-events: auto;
+}
+.scenes button {
+  all: unset;
+  cursor: pointer;
+  color: var(--dim);
+  padding: 2px 0;
+  transition: color 0.15s;
+}
+.scenes button:hover { color: var(--muted); }
+.scenes button:focus-visible { color: var(--text); outline: 1px dotted var(--subtle); outline-offset: 2px; }
+.scenes button[aria-current="true"] { color: var(--accent); }
+.scenes button[aria-current="true"]::before { content: "✦ "; }
+.hud { white-space: nowrap; text-align: right; }
+.hud .cap { color: var(--muted); font-style: italic; }
+.hud .fig { color: var(--dim); }
+.version {
+  position: fixed;
+  top: 18px;
+  right: max(22px, env(safe-area-inset-right));
+  color: var(--subtle);
+  pointer-events: none;
+}
+.noscript { position: fixed; inset: auto 0 45% 0; text-align: center; }
+@media (max-width: 700px) {
+  .bottom { flex-direction: column-reverse; align-items: stretch; gap: 10px; }
+  .hud { text-align: left; }
+  .scenes { max-width: none; gap: 0 12px; }
+}

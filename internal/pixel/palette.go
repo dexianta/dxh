@@ -1,10 +1,8 @@
-package tui
+package pixel
 
 import (
 	"fmt"
 	"strconv"
-
-	"github.com/charmbracelet/lipgloss"
 )
 
 // pixelMat is what a dot is made of; the palette turns (material, time of day) into colour.
@@ -310,27 +308,6 @@ var pixelPaletteDark = [matCount][3]string{
 	matIo:               {"#E8C55A", "#E8C55A", "#E8C55A"},
 	matGanymede:         {"#A39582", "#A39582", "#A39582"},
 	matCallisto:         {"#6E655C", "#6E655C", "#6E655C"},
-}
-
-// colorPalette colours a canvas by material for the given time of day. On light themes every
-// swatch is darkened so it keeps contrast against a pale background.
-func colorPalette(hero lipgloss.AdaptiveColor, period pixelPeriod) func(uint8, pixelMat) lipgloss.TerminalColor {
-	cache := map[pixelMat]lipgloss.TerminalColor{}
-	return func(ink uint8, mat pixelMat) lipgloss.TerminalColor {
-		if mat == matHero || mat == matNone || int(mat) >= int(matCount) {
-			return inkColor(ink, hero)
-		}
-		if c, ok := cache[mat]; ok {
-			return c
-		}
-		dark := pixelPaletteDark[mat][period]
-		if dark == "" {
-			return inkColor(ink, hero)
-		}
-		c := lipgloss.AdaptiveColor{Light: shadeHex(dark, 0.62), Dark: dark}
-		cache[mat] = c
-		return c
-	}
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

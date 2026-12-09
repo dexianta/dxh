@@ -19,6 +19,7 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/pixel"
 	"github.com/dexianta/dxh/internal/remote"
 )
 
@@ -221,19 +222,12 @@ type Model struct {
 	tipsOff          bool          // /tips off (persisted setting "tips")
 	pixelArtOff     bool            // /pixel off (persisted setting "pixel_art")
 	pixelMono       bool            // /pixel mono (persisted setting "pixel_color"); default full colour
-	pixelScene      pixelSceneKind  // ambient pixel scene (warp|europa|blackhole|galaxy|neon|aurora|rain|snow|currents|fireflies|radar|disco)
-	pixelPos        float64         // world distance travelled, in braille dots (drives every animation)
-	pixelVel        float64         // dots per tick; typing adds throttle, friction coasts it to 0
-	pixelEventTicks int             // micro-event countdown after a prompt is sent (Enter)
-	pixelEventPos   float64         // pixelPos when the micro-event fired
-	pixelTick       int             // ticks since start (real-time animation for stateful scenes)
-	nebula          nebulaSky       // /pixel nebula's memory: births and supernovae
-	jupiter         jupiterSky      // /pixel jupiter's memory: comet impact scars
+	pixelScene      pixel.Scene     // ambient pixel scene (warp|europa|blackhole|…; see pixel.Scenes)
+	pix             pixel.Motion    // the scene clock: distance typed, throttle, idle drift, Enter event, sky memory
 	pixelKeyTimes   []time.Time     // recent composer keystrokes (wpm readout)
 	pixelHovered    bool            // pointer is over the pixel HUD (hints at click)
 	pixelPreviewing bool            // transient: rendering a live preview while picking /pixel options
 	warpCache       warpRenderCache // last ambient scene frame (reused until something moves)
-	warpDrift       float64         // ambient scenes' slow idle drift, in dots (separate from pixelPos)
 	pixelStripX     int             // left X column of the clickable pixel HUD
 	pixelStripEndX  int             // right X column (inclusive); < pixelStripX when hidden
 	pixelStripTopY  int             // top Y row of the clickable pixel HUD
@@ -521,7 +515,7 @@ func NewModel(mgr *manager.Manager) *Model {
 	}
 	m.tipsOff = mgr.Setting(tipsSettingKey) == "off"
 	m.pixelArtOff = mgr.Setting(pixelArtSettingKey) == "off"
-	m.pixelScene = parsePixelScene(mgr.Setting(pixelSceneSettingKey))
+	m.pixelScene = pixel.Parse(mgr.Setting(pixelSceneSettingKey))
 	m.pixelMono = mgr.Setting(pixelColorSettingKey) == "mono"
 	m.grandfatherPlainHTTPRelay()
 	m.applyReloadEnv()

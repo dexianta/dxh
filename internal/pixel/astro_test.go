@@ -1,4 +1,4 @@
-package tui
+package pixel
 
 import (
 	"math"
@@ -11,7 +11,7 @@ func TestPulsarReadoutSpansFirstPulsarToCrab(t *testing.T) {
 	if got := pulsarReadout(0, false); got != "P 1.337 s" {
 		t.Fatalf("at rest: got %q", got)
 	}
-	if got := pulsarReadout(pixelMaxVel, false); got != "P 33 ms" {
+	if got := pulsarReadout(MaxVel, false); got != "P 33 ms" {
 		t.Fatalf("flat out: got %q", got)
 	}
 	if got := pulsarReadout(1, true); got != "glitch!" {

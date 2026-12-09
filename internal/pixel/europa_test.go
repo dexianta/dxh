@@ -1,4 +1,4 @@
-package tui
+package pixel
 
 import (
 	"math"
@@ -62,14 +62,8 @@ func TestEuropaFramingKeepsClipperVisible(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m := Model{
-				width:       tc.cols,
-				height:      tc.rows,
-				sidebarTopY: -1, sidebarEndY: -2,
-				tipTopY: -1, tipEndY: -2,
-			}
 			chatTopRow, chatBottomRow := 2, tc.rows-6
-			an := m.spaceAnchorFor(chatTopRow, chatBottomRow)
+			an := proseAnchor(tc.cols, chatTopRow, chatBottomRow)
 			c := newDotCanvas(tc.cols*2, tc.rows*4)
 			g := europaFrame(c, an)
 

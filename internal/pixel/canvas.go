@@ -1,10 +1,8 @@
-package tui
+package pixel
 
 import (
 	"math"
 	"strings"
-
-	"github.com/charmbracelet/lipgloss"
 )
 
 // dotCanvas is a braille-resolution drawing surface: every terminal cell holds a 2×4 grid
@@ -205,81 +203,11 @@ func dither(x, y int, density float64) bool {
 	return density > (bayer4[wrapMod(y, 4)][wrapMod(x, 4)]+0.5)/16
 }
 
-func inkColor(ink uint8, hero lipgloss.AdaptiveColor) lipgloss.AdaptiveColor {
-	switch ink {
-	case inkFar:
-		return colorSubtle
-	case inkMid:
-		return colorDim
-	case inkNear:
-		return colorMuted
-	case inkLight:
-		return colorBright
-	default:
-		return hero
-	}
-}
-
 var brailleBits = [4][2]rune{
 	{0x01, 0x08},
 	{0x02, 0x10},
 	{0x04, 0x20},
 	{0x40, 0x80},
-}
-
-// render converts the dot grid to braille rows exactly w/2 cells wide. A cell takes the
-// colour of its strongest ink (and, among those dots, its most common material). Cells that
-// hold hero/light ink drop their faint background dots so the silhouette reads cleanly (a
-// 1-cell knockout halo), and same-coloured runs share a single SGR span.
-func (c *dotCanvas) render(color func(ink uint8, mat pixelMat) lipgloss.TerminalColor) []string {
-	cols, rows := (c.w+1)/2, (c.h+3)/4
-	out := make([]string, 0, rows)
-	type key struct {
-		ink uint8
-		mat pixelMat
-	}
-	styles := map[key]lipgloss.Style{}
-	styleFor := func(k key) lipgloss.Style {
-		st, ok := styles[k]
-		if !ok {
-			st = lipgloss.NewStyle().Foreground(color(k.ink, k.mat))
-			styles[k] = st
-		}
-		return st
-	}
-	for row := 0; row < rows; row++ {
-		var b strings.Builder
-		var run strings.Builder
-		var runKey key
-		pendingSpaces := 0
-		flush := func() {
-			if run.Len() > 0 {
-				b.WriteString(styleFor(runKey).Render(run.String()))
-				run.Reset()
-			}
-		}
-		for col := 0; col < cols; col++ {
-			bits, ink, mat := c.cell(col, row)
-			if bits == 0 {
-				pendingSpaces++
-				continue
-			}
-			k := key{ink, mat}
-			if k != runKey || run.Len() == 0 {
-				flush()
-				runKey = k
-				b.WriteString(strings.Repeat(" ", pendingSpaces))
-			} else {
-				run.WriteString(strings.Repeat(" ", pendingSpaces))
-			}
-			pendingSpaces = 0
-			run.WriteRune(0x2800 + bits)
-		}
-		flush()
-		b.WriteString(strings.Repeat(" ", pendingSpaces))
-		out = append(out, b.String())
-	}
-	return out
 }
 
 // cell resolves one terminal cell: its braille dot bits, the winning ink, and the most
@@ -315,11 +243,6 @@ func (c *dotCanvas) cell(col, row int) (bits rune, ink uint8, mat pixelMat) {
 		}
 	}
 	return bits, ink, mat
-}
-
-// monoPalette colours a canvas in greys by depth, with the hero in its accent colour.
-func monoPalette(hero lipgloss.AdaptiveColor) func(uint8, pixelMat) lipgloss.TerminalColor {
-	return func(ink uint8, _ pixelMat) lipgloss.TerminalColor { return inkColor(ink, hero) }
 }
 
 // asciiDots renders the raw dot grid ('#' hero, '*' light, 'o' near, 'x' mid, ',' far)

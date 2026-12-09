@@ -1,4 +1,4 @@
-package tui
+package pixel
 
 import "math"
 
@@ -31,7 +31,7 @@ func (s ambientState) eventPhase() float64 {
 }
 
 // energy maps the throttle to 0..1 (0 holding, 1 flat out).
-func (s ambientState) energy() float64 { return smoothstep(0, pixelMaxVel*0.85, s.vel) }
+func (s ambientState) energy() float64 { return smoothstep(0, MaxVel*0.85, s.vel) }
 
 // noise2 is smooth 2-D value noise in [0, 1).
 func noise2(x, y float64, salt uint32) float64 {
@@ -54,7 +54,7 @@ func drawNeonField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	horizon := math.Round(top + (bottom-top)*0.42)
 	vx := an.cx
 	t := st.pos*0.9 + st.drift*5
-	boost := warpBoost(st.vel, 0)
+	boost := Boost(st.vel, 0)
 	flare := math.Sin(st.eventPhase() * math.Pi)
 
 	// Night sky.

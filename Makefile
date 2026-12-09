@@ -2,7 +2,7 @@ VERSION ?= 0.2.33
 PREFIX  ?= $(HOME)/.local/bin
 LDFLAGS  = -s -w -X github.com/dexianta/dxh/internal/core.Version=$(VERSION)
 
-.PHONY: build install test vet release clean
+.PHONY: build install test vet release clean pixel-web pixel-web-check
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o ./dxh.new ./cmd/dxh && mv -f ./dxh.new ./dxh
@@ -29,6 +29,27 @@ release:
 		rm -f dist/dxh; \
 	done
 	cd dist && shasum -a 256 *.tar.gz > checksums.txt
+
+# The /pixel scenes as a static web gallery (web/pixel) plus the reusable pixel.js renderer:
+#   make pixel-web DEST=<dir>
+PIXEL_WASM_BUILD = GOOS=wasip1 GOARCH=wasm go build -trimpath -buildmode=c-shared -ldflags "-s -w"
+PIXEL_WEB_FILES  = web/pixel/index.html web/pixel/gallery.css web/pixel/gallery.js web/pixel/pixel.js web/pixel/pixel-core.js
+
+pixel-web:
+	@test -n "$(DEST)" || { echo "usage: make pixel-web DEST=<dir>"; exit 2; }
+	mkdir -p "$(DEST)"
+	$(PIXEL_WASM_BUILD) -o "$(DEST)/pixel.wasm" ./cmd/pixelweb
+	cp $(PIXEL_WEB_FILES) "$(DEST)/"
+	printf 'dxh v%s %s%s\n' "$(VERSION)" "$$(git rev-parse --short HEAD)" "$$(git diff --quiet HEAD -- || echo -dirty)" > "$(DEST)/VERSION"
+	@echo "pixel-web: $(DEST) ($$(cat "$(DEST)/VERSION"))"
+
+# Checks pixel.wasm draws exactly what the native scenes draw (needs node).
+pixel-web-check:
+	@tmp=$$(mktemp -d) && \
+	$(PIXEL_WASM_BUILD) -o "$$tmp/pixel.wasm" ./cmd/pixelweb && \
+	DXH_PIXEL_REPLAY="$$tmp/native.bin" go test -count=1 -run '^TestReplay$$' ./internal/pixel >/dev/null && \
+	node web/pixel/check.mjs "$$tmp/pixel.wasm" "$$tmp/web.bin" && \
+	cmp "$$tmp/native.bin" "$$tmp/web.bin" && echo "pixel-web-check: wasm frames match native byte for byte ($$tmp)"
 
 clean:
 	rm -rf dist ./dxh ./dxh.new

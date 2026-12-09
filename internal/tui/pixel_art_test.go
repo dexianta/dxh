@@ -2,12 +2,7 @@ package tui
 
 import (
 	"fmt"
-	"image"
-	"image/color"
-	"image/draw"
-	"image/png"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +12,7 @@ import (
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/pixel"
 	"github.com/dexianta/dxh/internal/store"
 )
 
@@ -70,62 +66,62 @@ func pixelShown(m *Model) bool {
 
 func TestPixelThrottlePhysicsCoastsToStop(t *testing.T) {
 	m, _ := newPixelTestModel(t)
-	if m.pixelVel != 0 || m.pixelPos != 0 {
-		t.Fatalf("expected rest initially, got pos=%.2f vel=%.2f", m.pixelPos, m.pixelVel)
+	if m.pix.Vel != 0 || m.pix.Pos != 0 {
+		t.Fatalf("expected rest initially, got pos=%.2f vel=%.2f", m.pix.Pos, m.pix.Vel)
 	}
 	for _, r := range "typing powers the scene" {
 		m.insertInputRune(r)
 	}
-	if m.pixelVel < 2 {
-		t.Fatalf("expected typing to build speed, got vel=%.2f", m.pixelVel)
+	if m.pix.Vel < 2 {
+		t.Fatalf("expected typing to build speed, got vel=%.2f", m.pix.Vel)
 	}
-	if m.pixelVel > pixelMaxVel {
-		t.Fatalf("expected speed capped at %.1f, got %.2f", pixelMaxVel, m.pixelVel)
+	if m.pix.Vel > pixel.MaxVel {
+		t.Fatalf("expected speed capped at %.1f, got %.2f", pixel.MaxVel, m.pix.Vel)
 	}
 	m.stepPixelMotion()
-	mid := m.pixelPos
+	mid := m.pix.Pos
 	if mid <= 0 {
 		t.Fatalf("expected forward travel, got pos=%.2f", mid)
 	}
 	ticks := 0
-	for m.pixelVel > 0 && ticks < 200 {
+	for m.pix.Vel > 0 && ticks < 200 {
 		m.stepPixelMotion()
 		ticks++
 	}
-	if m.pixelVel != 0 {
-		t.Fatalf("expected a complete stop, vel=%.3f", m.pixelVel)
+	if m.pix.Vel != 0 {
+		t.Fatalf("expected a complete stop, vel=%.3f", m.pix.Vel)
 	}
 	if ticks < 12 {
 		t.Fatalf("expected a gentle multi-second coast, stopped after %d ticks", ticks)
 	}
-	if m.pixelPos <= mid {
-		t.Fatalf("expected the coast to carry it further (mid=%.2f final=%.2f)", mid, m.pixelPos)
+	if m.pix.Pos <= mid {
+		t.Fatalf("expected the coast to carry it further (mid=%.2f final=%.2f)", mid, m.pix.Pos)
 	}
-	stopped := m.pixelPos
+	stopped := m.pix.Pos
 	for i := 0; i < 10; i++ {
 		m.stepPixelMotion()
 	}
-	if m.pixelPos != stopped {
-		t.Fatalf("expected frozen position at rest, moved %.2f → %.2f", stopped, m.pixelPos)
+	if m.pix.Pos != stopped {
+		t.Fatalf("expected frozen position at rest, moved %.2f → %.2f", stopped, m.pix.Pos)
 	}
 
 	// Enter: a surge plus a short-lived micro-event.
 	m.triggerPixelSendEvent()
-	if m.pixelEventTicks != pixelEventTicks || m.pixelVel < pixelSendBoost {
-		t.Fatalf("expected send event + boost, got ticks=%d vel=%.2f", m.pixelEventTicks, m.pixelVel)
+	if m.pix.Event != pixel.EventTicks || m.pix.Vel < 2.4 {
+		t.Fatalf("expected send event + boost, got ticks=%d vel=%.2f", m.pix.Event, m.pix.Vel)
 	}
-	for i := 0; i < pixelEventTicks; i++ {
+	for i := 0; i < pixel.EventTicks; i++ {
 		m.stepPixelMotion()
 	}
-	if m.pixelEventTicks != 0 {
-		t.Fatalf("expected micro-event to finish, %d ticks left", m.pixelEventTicks)
+	if m.pix.Event != 0 {
+		t.Fatalf("expected micro-event to finish, %d ticks left", m.pix.Event)
 	}
 }
 
 func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
 	m, task := newPixelTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
-	if m.pixelScene != pixelSceneWarp {
+	if m.pixelScene != pixel.SceneWarp {
 		t.Fatalf("expected default scene warp, got %q", m.pixelScene)
 	}
 	_ = m.View()
@@ -151,7 +147,7 @@ func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
 	if !m.pixelHovered {
 		t.Fatalf("expected hover state over the pixel HUD")
 	}
-	if view := stripANSI(m.View()); !strings.Contains(view, "click ↻ "+string(nextPixelScene(pixelSceneWarp))) {
+	if view := stripANSI(m.View()); !strings.Contains(view, "click ↻ "+string(pixel.Next(pixel.SceneWarp))) {
 		t.Fatalf("expected hover hint in the HUD:\n%s", view)
 	}
 	m.updateMouseHover(10, cy)
@@ -162,8 +158,8 @@ func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
 	// Clicking the HUD cycles warp → europa.
 	_ = m.View()
 	m.Update(tea.MouseMsg{X: cx, Y: cy, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	if m.pixelScene != nextPixelScene(pixelSceneWarp) {
-		t.Fatalf("expected click to cycle warp → %s, got %q", nextPixelScene(pixelSceneWarp), m.pixelScene)
+	if m.pixelScene != pixel.Next(pixel.SceneWarp) {
+		t.Fatalf("expected click to cycle warp → %s, got %q", pixel.Next(pixel.SceneWarp), m.pixelScene)
 	}
 
 	// /pixel off hides and persists; scene choice persists too.
@@ -173,43 +169,43 @@ func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
 	if !m.pixelArtOff || pixelShown(m) {
 		t.Fatalf("expected /pixel off to hide the scene")
 	}
-	if again := NewModel(m.mgr); !again.pixelArtOff || again.pixelScene != nextPixelScene(pixelSceneWarp) {
+	if again := NewModel(m.mgr); !again.pixelArtOff || again.pixelScene != pixel.Next(pixel.SceneWarp) {
 		t.Fatalf("expected off + scene to persist, got off=%v scene=%q", again.pixelArtOff, again.pixelScene)
 	}
 	m.executeSlashCommand(snap, "pixel", "galaxy")
-	if m.pixelArtOff || m.pixelScene != pixelSceneGalaxy {
+	if m.pixelArtOff || m.pixelScene != pixel.SceneGalaxy {
 		t.Fatalf("expected /pixel galaxy to enable galaxy, got off=%v scene=%q", m.pixelArtOff, m.pixelScene)
 	}
-	if again := NewModel(m.mgr); again.pixelArtOff || again.pixelScene != pixelSceneGalaxy {
+	if again := NewModel(m.mgr); again.pixelArtOff || again.pixelScene != pixel.SceneGalaxy {
 		t.Fatalf("expected on + galaxy to persist, got off=%v scene=%q", again.pixelArtOff, again.pixelScene)
 	}
 	// Retired Gen-1 / life scenes fall back cleanly to warp when loaded from disk, and are rejected as /pixel args.
 	for _, retired := range []string{"journey", "runner", "boat", "plane", "train", "factory", "life"} {
-		if got := parsePixelScene(retired); got != pixelSceneWarp {
+		if got := pixel.Parse(retired); got != pixel.SceneWarp {
 			t.Fatalf("retired scene %q should fall back to warp, got %q", retired, got)
 		}
 		m.executeSlashCommand(snap, "pixel", retired)
-		if m.pixelScene != pixelSceneGalaxy || m.pixelArtOff {
+		if m.pixelScene != pixel.SceneGalaxy || m.pixelArtOff {
 			t.Fatalf("retired /pixel %q must not change active state", retired)
 		}
 	}
 }
 
 func TestPixelSceneCycleCoversEveryScene(t *testing.T) {
-	seen := map[pixelSceneKind]bool{}
-	s := pixelSceneWarp
-	for i := 0; i < len(pixelSceneOrder); i++ {
+	seen := map[pixel.Scene]bool{}
+	s := pixel.SceneWarp
+	for i := 0; i < len(pixel.Scenes()); i++ {
 		seen[s] = true
-		if got := parsePixelScene(string(s)); got != s {
-			t.Fatalf("parsePixelScene(%q) = %q", s, got)
+		if got := pixel.Parse(string(s)); got != s {
+			t.Fatalf("pixel.Parse(%q) = %q", s, got)
 		}
-		if pixelSceneTitle(s) == "" {
+		if pixel.Title(s) == "" {
 			t.Fatalf("scene %q has no title", s)
 		}
-		s = nextPixelScene(s)
+		s = pixel.Next(s)
 	}
-	if s != pixelSceneWarp || len(seen) != len(pixelSceneOrder) {
-		t.Fatalf("cycle should visit all %d scenes and return to warp, visited %d ending at %q", len(pixelSceneOrder), len(seen), s)
+	if s != pixel.SceneWarp || len(seen) != len(pixel.Scenes()) {
+		t.Fatalf("cycle should visit all %d scenes and return to warp, visited %d ending at %q", len(pixel.Scenes()), len(seen), s)
 	}
 }
 
@@ -260,7 +256,7 @@ func TestSlashTabShowsDetailedInfoAndSubcommands(t *testing.T) {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.pixelScene != pixelSceneGalaxy {
+	if m.pixelScene != pixel.SceneGalaxy {
 		t.Fatalf("expected Enter on filtered '/pixel ga' to switch scene to galaxy, got %q", m.pixelScene)
 	}
 	if len(m.inputRunes) != 0 {
@@ -288,133 +284,28 @@ func TestSlashTabShowsDetailedInfoAndSubcommands(t *testing.T) {
 	}
 }
 
-// TestPixelPreviewPNG renders every ambient scene as PNG previews of the coloured braille:
-//
-//	DXH_PIXEL_PNG=/tmp/px go test ./internal/tui -run TestPixelPreviewPNG
-func TestPixelPreviewPNG(t *testing.T) {
-	dir := os.Getenv("DXH_PIXEL_PNG")
-	if dir == "" {
-		t.Skip("set DXH_PIXEL_PNG=<dir> to write PNG previews")
-	}
-	hero := colorCodex
-	const gap = 6
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// Warp: rest, cruise and flat out, as full-width strips.
-	var warps []*image.RGBA
-	for _, v := range []float64{0, 1.8, 2.5, 3.2} {
-		wc := newDotCanvas(200, 80)
-		drawWarpField(wc, 900, v, 0)
-		warps = append(warps, canvasPNG(wc, colorPalette(hero, periodNight)))
-	}
-	ww, wh := warps[0].Bounds().Dx(), warps[0].Bounds().Dy()
-	wimg := image.NewRGBA(image.Rect(0, 0, ww+2*gap, len(warps)*(wh+gap)+gap))
-	draw.Draw(wimg, wimg.Bounds(), &image.Uniform{color.RGBA{0x0D, 0x11, 0x17, 0xFF}}, image.Point{}, draw.Src)
-	for i, img := range warps {
-		y := gap + i*(wh+gap)
-		draw.Draw(wimg, image.Rect(gap, y, gap+ww, y+wh), img, image.Point{}, draw.Src)
-	}
-	for _, sc := range spaceScenesForTest() {
-		if sc == pixelSceneWarp {
-			continue
-		}
-		var shots []*image.RGBA
-		for _, st := range []struct {
-			pos, vel float64
-			ev       int
-		}{{300, 0, 0}, {300, 2.2, 0}, {300, 2.4, pixelEventTicks - 7}} {
-			sc2 := newDotCanvas(240, 144)
-			an := spaceAnchor{cx: 150, cy: 76, r: 84, top: 8, bottom: 144, chatTop: 8, chatBottom: 144}
-			drawSpaceSceneForTest(sc2, sc, an, st.pos, st.vel, st.ev)
-			shots = append(shots, canvasPNG(sc2, colorPalette(hero, periodNight)))
-		}
-		sw, sh := shots[0].Bounds().Dx(), shots[0].Bounds().Dy()
-		simg := image.NewRGBA(image.Rect(0, 0, len(shots)*(sw+gap)+gap, sh+2*gap))
-		draw.Draw(simg, simg.Bounds(), &image.Uniform{color.RGBA{0x0D, 0x11, 0x17, 0xFF}}, image.Point{}, draw.Src)
-		for i, img := range shots {
-			x := gap + i*(sw+gap)
-			draw.Draw(simg, image.Rect(x, gap, x+sw, gap+sh), img, image.Point{}, draw.Src)
-		}
-		sf, err := os.Create(dir + "/pixel_" + string(sc) + ".png")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := png.Encode(sf, simg); err != nil {
-			t.Fatal(err)
-		}
-		sf.Close()
-	}
-	wf, err := os.Create(dir + "/pixel_warp.png")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer wf.Close()
-	if err := png.Encode(wf, wimg); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// canvasPNG paints each lit braille dot as a round pip in its cell's dark-theme colour.
-func canvasPNG(c *dotCanvas, pal func(uint8, pixelMat) lipgloss.TerminalColor) *image.RGBA {
-	const cellW, cellH = 8, 16
-	cols, rows := (c.w+1)/2, (c.h+3)/4
-	img := image.NewRGBA(image.Rect(0, 0, cols*cellW, rows*cellH))
-	draw.Draw(img, img.Bounds(), &image.Uniform{color.RGBA{0x0D, 0x11, 0x17, 0xFF}}, image.Point{}, draw.Src)
-	for row := 0; row < rows; row++ {
-		for col := 0; col < cols; col++ {
-			bits, ink, mat := c.cell(col, row)
-			if bits == 0 {
-				continue
-			}
-			ac, _ := pal(ink, mat).(lipgloss.AdaptiveColor)
-			v, _ := strconv.ParseUint(strings.TrimPrefix(ac.Dark, "#"), 16, 32)
-			rgb := color.RGBA{uint8(v >> 16), uint8(v >> 8), uint8(v), 0xFF}
-			for dy := 0; dy < 4; dy++ {
-				for dx := 0; dx < 2; dx++ {
-					if bits&brailleBits[dy][dx] == 0 {
-						continue
-					}
-					cx, cy := col*cellW+dx*4+2, row*cellH+dy*4+2
-					for py := -1; py <= 1; py++ {
-						for px := -1; px <= 1; px++ {
-							if px*px+py*py <= 1 {
-								img.Set(cx+px, cy+py, rgb)
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	return img
-}
-
 func TestPixelColorAndMonoPersistAndDiffer(t *testing.T) {
 	m, task := newPixelTestModel(t)
 	if m.pixelMono {
 		t.Fatalf("expected full colour by default")
 	}
 	// Resolve each cell's colour directly (tests have no colour TTY, so ANSI is stripped).
-	distinct := func(pal func(uint8, pixelMat) lipgloss.TerminalColor, c *dotCanvas) map[string]bool {
+	distinct := func(pal func(uint8, pixel.Mat) lipgloss.TerminalColor, cells []pixel.Cell) map[string]bool {
 		seen := map[string]bool{}
-		cols, rows := (c.w+1)/2, (c.h+3)/4
-		for row := 0; row < rows; row++ {
-			for col := 0; col < cols; col++ {
-				if bits, ink, mat := c.cell(col, row); bits != 0 {
-					ac, _ := pal(ink, mat).(lipgloss.AdaptiveColor)
-					seen[ac.Dark] = true
-				}
+		for _, c := range cells {
+			if c.Bits != 0 {
+				ac, _ := pal(c.Ink, c.Mat).(lipgloss.AdaptiveColor)
+				seen[ac.Dark] = true
 			}
 		}
 		return seen
 	}
-	an := spaceAnchor{cx: 150, cy: 76, r: 84, top: 8, bottom: 144, chatTop: 8, chatBottom: 144}
-	for _, sc := range []pixelSceneKind{pixelSceneNeon, pixelSceneAurora, pixelSceneEuropa, pixelSceneHole, pixelSceneGalaxy, pixelSceneDisco} {
-		c := newDotCanvas(240, 144)
-		drawSpaceSceneForTest(c, sc, an, 300, 2.0, 0)
-		col := distinct(colorPalette(colorCodex, periodNight), c)
-		mono := distinct(monoPalette(colorCodex), c)
+	an := pixel.NewAnchor(150, 76, 84, 8, 144, 8, 144)
+	for _, sc := range []pixel.Scene{pixel.SceneNeon, pixel.SceneAurora, pixel.SceneEuropa, pixel.SceneHole, pixel.SceneGalaxy, pixel.SceneDisco} {
+		mo := pixel.Motion{Pos: 300, Vel: 2, Drift: 30}
+		cells, _ := mo.Frame(sc, 120, 36, an, nil)
+		col := distinct(colorPalette(colorCodex), cells)
+		mono := distinct(monoPalette(colorCodex), cells)
 		if len(col) < 3 {
 			t.Fatalf("scene=%s: expected colour palette (%d colours)", sc, len(col))
 		}
@@ -426,7 +317,7 @@ func TestPixelColorAndMonoPersistAndDiffer(t *testing.T) {
 			}
 		}
 	}
-	if got := shadeHex("#FFFFFF", 0.5); got != "#808080" {
+	if got := pixel.ShadeHex("#FFFFFF", 0.5); got != "#808080" {
 		t.Fatalf("shadeHex: got %s", got)
 	}
 
@@ -465,15 +356,15 @@ func unwarp(s string) string {
 }
 
 func TestPixelWarpFillsBlankSpaceOnly(t *testing.T) {
-	collisionRun() // in the app the first frame is just stars while this computes
-	for _, scene := range spaceScenesForTest() {
+	pixel.Warm() // in the app the first frame is just stars while this computes
+	for _, scene := range pixel.Scenes() {
 		for _, sz := range []struct{ w, h int }{{184, 44}, {160, 40}, {100, 30}} {
 			checkSpaceSceneFrame(t, scene, sz.w, sz.h)
 		}
 	}
 }
 
-func checkSpaceSceneFrame(t *testing.T, scene pixelSceneKind, w, h int) {
+func checkSpaceSceneFrame(t *testing.T, scene pixel.Scene, w, h int) {
 	t.Helper()
 	sz := struct{ w, h int }{w, h}
 	{
@@ -488,18 +379,18 @@ func checkSpaceSceneFrame(t *testing.T, scene pixelSceneKind, w, h int) {
 		m.pixelArtOff = true
 		plain := strings.Split(stripANSI(m.View()), "\n")
 		m.pixelArtOff = false
-		m.pixelPos, m.pixelVel = 240, 2.4
+		m.pix.Pos, m.pix.Vel = 240, 2.4
 		frame := m.View()
 		assertLayoutFits(t, fmt.Sprintf("warp %dx%d", sz.w, sz.h), frame, sz.w, sz.h)
 		warp := strings.Split(stripANSI(frame), "\n")
-		if scene == pixelSceneRadar { // radar writes session names beside blips, in blank space
+		if scene == pixel.SceneRadar { // radar writes session names beside blips, in blank space
 			for y := range warp {
 				if y >= len(plain) {
 					break
 				}
 				wr, pr := []rune(warp[y]), []rune(plain[y])
-				for _, b := range m.radarBlips() {
-					name := []rune(radarName(b.name))
+				for _, lb := range m.warpCache.labels {
+					name := []rune(stripANSI(strings.Join(lb.glyphs, "")))
 					for x := 0; x+len(name) <= len(wr); x++ {
 						if string(wr[x:x+len(name)]) != string(name) {
 							continue
@@ -555,12 +446,12 @@ func checkSpaceSceneFrame(t *testing.T, scene pixelSceneKind, w, h int) {
 			t.Fatalf("%s %dx%d: expected a starfield, found %d stars", scene, sz.w, sz.h, stars)
 		}
 		hudText := warp[m.pixelStripTopY]
-		hudOK := strings.Contains(hudText, "✦ "+pixelSceneTitle(scene)) || (scene == pixelSceneWarp && strings.Contains(hudText, "✦ hyperspace"))
+		hudOK := strings.Contains(hudText, "✦ "+pixel.Title(scene)) || (scene == pixel.SceneWarp && strings.Contains(hudText, "✦ hyperspace"))
 		if !pixelShown(m) || !hudOK {
 			t.Fatalf("%s %dx%d: expected the HUD in the bottom-right corner", scene, sz.w, sz.h)
 		}
 		// The band between the prose and the Sessions box is open sky too (not "between words").
-		if scene == pixelSceneWarp && sz.w >= 160 && m.sidebarEndY >= m.sidebarTopY {
+		if scene == pixel.SceneWarp && sz.w >= 160 && m.sidebarEndY >= m.sidebarTopY {
 			upper := 0
 			for y := m.sidebarTopY; y <= m.tipEndY && y < len(warp); y++ {
 				for x, r := range []rune(warp[y]) {
@@ -585,7 +476,7 @@ func TestPixelWarpSpeedFollowsTypingAndFreezesAtRest(t *testing.T) {
 
 	// Holding: no new frame between ticks, distance doesn't grow, but the stars keep a very
 	// slow drift — no streaks, and far slower than flying.
-	m.pixelPos, m.pixelVel = 500, 0
+	m.pix.Pos, m.pix.Vel = 500, 0
 	rest := m.View()
 	if m.View() != rest {
 		t.Fatalf("expected a stable frame between ticks")
@@ -593,56 +484,22 @@ func TestPixelWarpSpeedFollowsTypingAndFreezesAtRest(t *testing.T) {
 	for i := 0; i < 150; i++ {
 		m.stepPixelMotion()
 	}
-	if m.pixelPos != 500 {
-		t.Fatalf("idle drift must not add distance, pos=%.2f", m.pixelPos)
+	if m.pix.Pos != 500 {
+		t.Fatalf("idle drift must not add distance, pos=%.2f", m.pix.Pos)
 	}
 	if m.View() == rest {
 		t.Fatalf("expected a slow drift while holding")
 	}
-	if cruisePace := 2.0; warpIdleDrift > cruisePace*0.1 {
-		t.Fatalf("idle drift (%.2f dots/tick) should be under a tenth of a cruising pace", warpIdleDrift)
-	}
-	idle := newDotCanvas(300, 120)
-	drawWarpField(idle, 500, 0, 0)
-	cruise := newDotCanvas(300, 120)
-	drawWarpField(cruise, 500, 2, 0)
-	count := func(c *dotCanvas) (n int) {
-		for _, k := range c.ink {
-			if k != inkNone {
-				n++
-			}
-		}
-		return n
-	}
-	if count(idle)*2 > count(cruise) {
-		t.Fatalf("expected point stars while holding (idle=%d cruise=%d dots)", count(idle), count(cruise))
-	}
-
-	// Typing faster flies forward faster: more travel per tick, and longer streaks.
-	streakDots := func(vel float64) int {
-		c := newDotCanvas(200, 120)
-		drawWarpField(c, 500, vel, 0)
-		n := 0
-		for _, k := range c.ink {
-			if k != inkNone {
-				n++
-			}
-		}
-		return n
-	}
-	if slow, fast := streakDots(0.6), streakDots(3); fast <= slow {
-		t.Fatalf("expected longer streaks at higher speed (slow=%d fast=%d)", slow, fast)
-	}
-	m.pixelVel = 0
+	m.pix.Vel = 0
 	for _, r := range "go" {
 		m.insertInputRune(r)
 	}
-	slowVel := m.pixelVel
+	slowVel := m.pix.Vel
 	for _, r := range "faster faster faster" {
 		m.insertInputRune(r)
 	}
-	if m.pixelVel <= slowVel {
-		t.Fatalf("expected more typing to raise speed (%.2f → %.2f)", slowVel, m.pixelVel)
+	if m.pix.Vel <= slowVel {
+		t.Fatalf("expected more typing to raise speed (%.2f → %.2f)", slowVel, m.pix.Vel)
 	}
 	before := m.View()
 	m.stepPixelMotion()
@@ -652,7 +509,7 @@ func TestPixelWarpSpeedFollowsTypingAndFreezesAtRest(t *testing.T) {
 
 	// Enter: a warp jump.
 	m.triggerPixelSendEvent()
-	if m.pixelEventTicks != pixelEventTicks {
+	if m.pix.Event != pixel.EventTicks {
 		t.Fatalf("expected a warp jump on send")
 	}
 	// Gating: a focused sidebar hides the field.
@@ -695,13 +552,13 @@ func TestPixelWarpDump(t *testing.T) {
 	}
 	m, _ := newPixelTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
-	m.pixelScene = parsePixelScene(os.Getenv("SCENE"))
+	m.pixelScene = pixel.Parse(os.Getenv("SCENE"))
 	for _, st := range []struct {
 		name string
 		vel  float64
 		ev   int
-	}{{"rest", 0, 0}, {"cruise", 1.8, 0}, {"flat out", 3.2, 0}, {"warp jump", 2.4, pixelEventTicks - 3}} {
-		m.pixelPos, m.pixelVel, m.pixelEventTicks = 900, st.vel, st.ev
+	}{{"rest", 0, 0}, {"cruise", 1.8, 0}, {"flat out", 3.2, 0}, {"warp jump", 2.4, pixel.EventTicks - 3}} {
+		m.pix.Pos, m.pix.Vel, m.pix.Event = 900, st.vel, st.ev
 		fmt.Printf("=== %s %s ===\n%s\n", m.pixelScene, st.name, stripANSI(m.View()))
 	}
 }
@@ -736,7 +593,7 @@ func TestPixelWarpHUDClickCyclesAndDockKeepsSky(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
 	snap, _ := m.mgr.Snapshot(task.ID)
 	m.executeSlashCommand(snap, "pixel", "warp")
-	m.pixelPos, m.pixelVel = 300, 1.5
+	m.pix.Pos, m.pix.Vel = 300, 1.5
 	_ = m.View()
 	if !pixelShown(m) {
 		t.Fatalf("expected a clickable warp HUD")
@@ -749,19 +606,19 @@ func TestPixelWarpHUDClickCyclesAndDockKeepsSky(t *testing.T) {
 	m.dockTopY, m.dockEndY = 0, -1
 	_ = m.View()
 	m.Update(tea.MouseMsg{X: m.pixelStripX + 1, Y: m.pixelStripTopY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	if want := nextPixelScene(pixelSceneWarp); m.pixelScene != want {
+	if want := pixel.Next(pixel.SceneWarp); m.pixelScene != want {
 		t.Fatalf("expected a HUD click to cycle warp → %s, got %q", want, m.pixelScene)
 	}
 }
 
 func TestPixelOrbitAndBlackHoleTurnWithTypingAndFreezeAtRest(t *testing.T) {
-	for _, scene := range []pixelSceneKind{pixelSceneDisco} {
+	for _, scene := range []pixel.Scene{pixel.SceneDisco} {
 		m, task := newPixelTestModel(t)
 		m.Update(tea.WindowSizeMsg{Width: 184, Height: 44})
 		snap, _ := m.mgr.Snapshot(task.ID)
 		m.executeSlashCommand(snap, "pixel", string(scene))
 		m.toast = ""
-		m.pixelPos, m.pixelVel = 700, 0
+		m.pix.Pos, m.pix.Vel = 700, 0
 		rest := m.View()
 		for i := 0; i < 8; i++ {
 			m.stepPixelMotion()
@@ -780,104 +637,26 @@ func TestPixelOrbitAndBlackHoleTurnWithTypingAndFreezeAtRest(t *testing.T) {
 		m.triggerPixelSendEvent() // comet / jets must render without trouble
 		assertLayoutFits(t, string(scene)+" event", m.View(), 184, 44)
 	}
-	if got := parsePixelScene("orbit"); got != pixelSceneEuropa {
+	if got := pixel.Parse("orbit"); got != pixel.SceneEuropa {
 		t.Fatalf("a saved \"orbit\" scene should land on europa, got %q", got)
 	}
 }
 
 func TestPixelWarpHyperspaceKicksInOnlyAtHighSpeed(t *testing.T) {
-	if b := warpBoost(1.5, 0); b != 0 {
-		t.Fatalf("expected no hyperspace at a normal pace, boost=%.2f", b)
-	}
-	if b := warpBoost(pixelMaxVel, 0); b < 0.99 {
-		t.Fatalf("expected full hyperspace flat out, boost=%.2f", b)
-	}
-	if b := warpBoost(0, pixelEventTicks/2); b < 0.5 {
-		t.Fatalf("expected a warp jump to punch into hyperspace, boost=%.2f", b)
-	}
-	// The tunnel strips add structure on top of the stars only at speed.
-	dots := func(vel float64) int {
-		c := newDotCanvas(300, 120)
-		drawHyperspaceStrips(c, 150, 60, 300*0.17, 2.3, warpBoost(vel, 0))
-		n := 0
-		for _, k := range c.ink {
-			if k != inkNone {
-				n++
-			}
-		}
-		return n
-	}
-	if slow, fast := dots(1.5), dots(pixelMaxVel); slow != 0 || fast < 100 {
-		t.Fatalf("expected strips only at high speed (slow=%d fast=%d)", slow, fast)
-	}
 	m, _ := newPixelTestModel(t)
-	m.pixelScene, m.pixelVel = pixelSceneWarp, pixelMaxVel
+	m.pixelScene, m.pix.Vel = pixel.SceneWarp, pixel.MaxVel
 	if hud := stripANSI(m.warpHUD()); !strings.Contains(hud, "hyperspace") {
 		t.Fatalf("expected the HUD to say hyperspace flat out, got %q", hud)
 	}
-	m.pixelVel = 1.2
+	m.pix.Vel = 1.2
 	if hud := stripANSI(m.warpHUD()); !strings.Contains(hud, "✦ warp") {
 		t.Fatalf("expected the HUD to say warp at cruise, got %q", hud)
 	}
 }
 
-// spaceScenesForTest lists every ambient scene.
-func spaceScenesForTest() []pixelSceneKind {
-	return append([]pixelSceneKind(nil), pixelSceneOrder...)
-}
-
-// drawSpaceSceneForTest renders one ambient scene onto c without a Model.
-func drawSpaceSceneForTest(c *dotCanvas, sc pixelSceneKind, an spaceAnchor, pos, vel float64, ev int) {
-	st := ambientState{pos: pos, drift: 30, vel: vel, event: ev, eventPos: pos}
-	switch sc {
-	case pixelSceneEuropa:
-		drawEuropaField(c, an, st)
-	case pixelSceneHole:
-		drawBlackHoleField(c, an, st)
-	case pixelSceneDisco:
-		drawDiscoField(c, an, pos, vel, ev)
-	case pixelSceneNeon:
-		drawNeonField(c, an, st)
-	case pixelSceneRain:
-		drawRainField(c, an, st)
-	case pixelSceneCurrents:
-		drawCurrentsField(c, an, st)
-	case pixelSceneAurora:
-		drawAuroraField(c, an, st)
-	case pixelSceneFireflies:
-		drawFirefliesField(c, an, st)
-	case pixelSceneSnow:
-		drawSnowField(c, an, st)
-	case pixelSceneRadar:
-		drawRadarField(c, an, st, []radarBlip{{id: "a", name: "dxh", state: 1}, {id: "b", name: "api", state: 2}, {id: "c", name: "docs"}})
-	case pixelSceneGalaxy:
-		drawGalaxyField(c, an, st)
-	case pixelScenePulsar:
-		drawPulsarField(c, an, st)
-	case pixelSceneBinary:
-		drawBinaryField(c, an, st)
-	case pixelSceneComet:
-		drawCometField(c, an, st)
-	case pixelSceneSaturn:
-		drawSaturnField(c, an, st)
-	case pixelSceneJupiter:
-		drawJupiterField(c, an, st, nil, 0)
-	case pixelSceneEarth:
-		drawEarthField(c, an, st)
-	case pixelSceneNebula:
-		drawNebulaField(c, an, st, nil, 0)
-	case pixelSceneCollision:
-		drawCollisionField(c, an, st)
-	case pixelSceneTransit:
-		drawTransitField(c, an, st)
-	default:
-		drawWarpField(c, pos, vel, ev)
-	}
-}
-
 func TestPixelAmbientScenesDriftWhenIdleAndRespondToTyping(t *testing.T) {
-	for _, scene := range spaceScenesForTest() {
-		if !sceneDrifts(scene) {
+	for _, scene := range pixel.Scenes() {
+		if !pixel.Drifts(scene) {
 			continue
 		}
 		m, task := newPixelTestModel(t)
@@ -888,7 +667,7 @@ func TestPixelAmbientScenesDriftWhenIdleAndRespondToTyping(t *testing.T) {
 			t.Fatalf("%s: expected the scene and its toast, got %q / %q", scene, m.pixelScene, m.toast)
 		}
 		m.toast = ""
-		m.pixelPos, m.pixelVel = 600, 0
+		m.pix.Pos, m.pix.Vel = 600, 0
 		rest := m.View()
 		if m.View() != rest {
 			t.Fatalf("%s: frame changed without a tick", scene)
@@ -896,7 +675,7 @@ func TestPixelAmbientScenesDriftWhenIdleAndRespondToTyping(t *testing.T) {
 		for i := 0; i < 250; i++ {
 			m.stepPixelMotion()
 		}
-		if m.pixelPos != 600 {
+		if m.pix.Pos != 600 {
 			t.Fatalf("%s: idle drift must not add distance", scene)
 		}
 		drifted := m.View()
@@ -912,15 +691,15 @@ func TestPixelAmbientScenesDriftWhenIdleAndRespondToTyping(t *testing.T) {
 			t.Fatalf("%s: expected typing to move the scene", scene)
 		}
 		m.triggerPixelSendEvent()
-		for i := 0; i < pixelEventTicks; i++ {
+		for i := 0; i < pixel.EventTicks; i++ {
 			assertLayoutFits(t, string(scene)+" event", m.View(), 184, 44)
 			m.stepPixelMotion()
 		}
-		if hud := stripANSI(m.warpHUD()); !strings.Contains(hud, "✦ "+pixelSceneTitle(scene)) && !strings.Contains(hud, "✦ hyperspace") {
+		if hud := stripANSI(m.warpHUD()); !strings.Contains(hud, "✦ "+pixel.Title(scene)) && !strings.Contains(hud, "✦ hyperspace") {
 			t.Fatalf("%s: unexpected HUD %q", scene, hud)
 		}
 		for _, vel := range []float64{0, 2} {
-			m.pixelVel = vel
+			m.pix.Vel = vel
 			if hud := strings.TrimSpace(stripANSI(m.warpHUD())); strings.HasSuffix(hud, "·") {
 				t.Fatalf("%s: HUD readout is empty at vel=%.0f: %q", scene, vel, hud)
 			}
@@ -930,7 +709,7 @@ func TestPixelAmbientScenesDriftWhenIdleAndRespondToTyping(t *testing.T) {
 
 func TestPixelDropdownLivePreview(t *testing.T) {
 	m, _ := newPixelTestModel(t)
-	m.pixelScene = pixelSceneWarp
+	m.pixelScene = pixel.SceneWarp
 	m.pixelArtOff = true // even when pixel art is off, browsing /pixel options previews live!
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 42})
 
@@ -948,7 +727,7 @@ func TestPixelDropdownLivePreview(t *testing.T) {
 	if !strings.Contains(plainEuropa, "preview · Enter to keep") {
 		t.Fatalf("expected preview HUD indicator while picking /pixel europa")
 	}
-	if m.pixelScene != pixelSceneWarp || !m.pixelArtOff || m.pixelPreviewing {
+	if m.pixelScene != pixel.SceneWarp || !m.pixelArtOff || m.pixelPreviewing {
 		t.Fatalf("preview must not mutate saved pixel state (scene=%q off=%v previewing=%v)", m.pixelScene, m.pixelArtOff, m.pixelPreviewing)
 	}
 
@@ -970,18 +749,18 @@ func TestPixelDropdownLivePreview(t *testing.T) {
 	if strings.Contains(vAfterEsc, "preview · Enter to keep") {
 		t.Fatalf("expected preview to stop after Esc")
 	}
-	if m.pixelScene != pixelSceneWarp || !m.pixelArtOff {
+	if m.pixelScene != pixel.SceneWarp || !m.pixelArtOff {
 		t.Fatalf("expected original settings preserved after Esc, got scene=%q off=%v", m.pixelScene, m.pixelArtOff)
 	}
 
 	// 4. Arrow navigation in /pixel dropdown nudges velocity so scenes animate while browsing.
-	m.pixelVel = 0
+	m.pix.Vel = 0
 	m.inputRunes = []rune("/pixel ")
 	m.inputPos = len(m.inputRunes)
 	m.slashHidden = false
 	m.slashCursor = 0
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	if m.pixelVel <= 0 {
-		t.Fatalf("expected down arrow in /pixel dropdown to nudge preview motion, got vel=%v", m.pixelVel)
+	if m.pix.Vel <= 0 {
+		t.Fatalf("expected down arrow in /pixel dropdown to nudge preview motion, got vel=%v", m.pix.Vel)
 	}
 }

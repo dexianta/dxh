@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="dxh's terminal pixel scenes — pulsars, ringed planets, colliding galaxies — drawn in braille dots. Type to fly.">
+<title>pixel</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext x='8' y='13' font-size='14' text-anchor='middle' fill='%2379C0FF'%3E✦%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="gallery.css">
+<link rel="modulepreload" href="pixel.js">
+<link rel="modulepreload" href="pixel-core.js">
+<link rel="preload" href="pixel.wasm" as="fetch" type="application/wasm" crossorigin>
+</head>
+<body>
+<canvas id="sky" aria-label="animated pixel scene"></canvas>
+<header class="top">
+  <div class="brand">✦ pixel</div>
+  <div class="hint" id="hint">loading…</div>
+  <div class="how" id="how"></div>
+</header>
+<footer class="bottom">
+  <nav class="scenes" id="scenes" aria-label="scenes"></nav>
+  <div class="hud" aria-live="off"><span class="cap" id="cap"></span><span class="fig" id="fig"></span></div>
+</footer>
+<div class="version" id="version"></div>
+<noscript><p class="noscript">The scenes need JavaScript and WebAssembly.</p></noscript>
+<script type="module" src="gallery.js"></script>
+</body>
+</html>
