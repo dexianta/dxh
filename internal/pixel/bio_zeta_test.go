@@ -110,6 +110,19 @@ func TestZetaStrip(t *testing.T) {
 		}
 		writePNG(t, dir+"/zeta_enter_"+sz.name+".png", dnaGrid(ev, per))
 
+		// Enter just before a zero: the boosted head crosses it mid-event; the target holds.
+		var cross []*image.RGBA
+		mo = zetaMotionAtS(cv.pts[cv.zeroAt[4]].s - 1.5)
+		mo.Send(SceneZeta, true)
+		for age := 0; age <= pixelEventTicks; age++ {
+			if age%2 == 0 {
+				cross = append(cross, zetaShot(sz, &mo))
+				t.Logf("%s crossing enter age %d readout %q", sz.name, age, mo.Readout(SceneZeta, nil))
+			}
+			mo.Step(SceneZeta, true)
+		}
+		writePNG(t, dir+"/zeta_entercross_"+sz.name+".png", dnaGrid(cross, per))
+
 		// Singles, full size, mid and late in the pass.
 		for _, tt := range []float64{40.2, 92} {
 			mo = zetaMotionAt(tt)
@@ -293,9 +306,9 @@ func TestZetaMaterialsAndToast(t *testing.T) {
 	}
 }
 
-// A fresh scene opens just past the first zero: the first loop drawn, the head bright, the
-// origin's target, the oscilloscope.
-func TestZetaOpensOnTheFirstLoop(t *testing.T) {
+// A fresh scene opens with eight loops of the rosette drawn: the head bright, the origin's
+// target, the oscilloscope.
+func TestZetaOpensOnARosette(t *testing.T) {
 	var mo Motion
 	cells, _ := mo.Frame(SceneZeta, 180, 56, CenteredAnchor(180, 56), nil)
 	count := map[pixelMat]int{}
@@ -315,7 +328,7 @@ func TestZetaOpensOnTheFirstLoop(t *testing.T) {
 		t.Fatalf("only %d lit cells on the opening frame", lit)
 	}
 	n := zetaAt(mo.state(SceneZeta))
-	if n.zeros != 1 || n.head.t < 15 || n.head.t > 18 {
+	if n.zeros != 8 || n.head.t < 44 || n.head.t > 47 {
 		t.Fatalf("opens at t = %.2f with %d zeros behind", n.head.t, n.zeros)
 	}
 }
@@ -495,7 +508,7 @@ func TestZetaMovesCalmlyAndSmoothly(t *testing.T) {
 			meanMove, maxMove   float64
 			meanFlip, worstFlip float64
 		}{
-			{"rest", 0, 2.5, 4, 0.06, 0.15}, // early in a pass the picture is sparse; the worst is a zero's flash
+			{"rest", 0, 2.5, 4, 0.06, 0.12}, // early in a pass the picture is sparse (5.2%); the worst is a zero's flash
 			{"typing", MaxVel, 9, 14, 0.15, 0.3},
 		} {
 			for _, start := range []float64{20, 50, 85} {
@@ -556,5 +569,58 @@ func TestZetaIsQuick(t *testing.T) {
 	t.Logf("table %v, draw at 184×44 %v", build, draw)
 	if build > 30*time.Millisecond || draw > 4*time.Millisecond {
 		t.Fatalf("too slow: table %v, draw %v", build, draw)
+	}
+}
+
+// Enter's zero is the one ahead when Enter came: it holds while the send's boost hurries the
+// head on, and once the head reaches it Enter's light is gone, never jumping to the next.
+// Typing through the event, or an Enter just before the last zero that the hurried head
+// carries through the dissolve into the next pass, doesn't change that.
+func TestZetaEnterHoldsItsZero(t *testing.T) {
+	cv := zetaData()
+	for z := 0; z < len(cv.zeros); z++ {
+		for _, tc := range []struct {
+			before float64
+			typing bool
+		}{{0.3, false}, {1.5, false}, {3, false}, {0.05, true}, {2, true}} {
+			mo := zetaMotionAtS(cv.pts[cv.zeroAt[z]].s - tc.before)
+			z, _ := zetaAt(mo.state(SceneZeta)).nextZero() // close pairs: an earlier one may come first
+			mo.Send(SceneZeta, true)
+			for mo.Event > 0 {
+				if tc.typing {
+					mo.Key(false)
+				}
+				st := mo.state(SceneZeta)
+				n := zetaAt(st)
+				if k, ok := n.target(st); ok && (k != z || n.zeros > z) {
+					t.Fatalf("Enter %+v before zero #%d: aiming at zero #%d at age %d, %d zeros passed", tc, z+1, k+1, st.eventAge(), n.zeros)
+				} else if !ok && n.zeros <= z && n.head.t > cv.zeros[0] {
+					t.Fatalf("Enter %+v before zero #%d: no target before it's reached (age %d)", tc, z+1, st.eventAge())
+				}
+				if r := mo.Readout(SceneZeta, nil); strings.HasPrefix(r, "next") && !strings.Contains(r, strconv.FormatFloat(cv.zeros[z], 'f', 3, 64)) {
+					t.Fatalf("readout %q aiming past zero #%d", r, z+1)
+				}
+				mo.Step(SceneZeta, true)
+			}
+		}
+	}
+}
+
+// An Enter whose zero lies in the last pass never lights the next one, however far the clock
+// has run on since.
+func TestZetaEnterStaysInItsPass(t *testing.T) {
+	cv := zetaData()
+	end := cv.pts[cv.zeroAt[len(cv.zeroAt)-1]].s
+	mo := zetaMotionAtS(end - 1)
+	mo.Send(SceneZeta, true)
+	mo.Event = pixelEventTicks - 4
+	mo.Pos += (zetaFadeS + 4) / zetaTypeRate // a burst of typing carries the head into the next pass
+	st := mo.state(SceneZeta)
+	n := zetaAt(st)
+	if n.fade > 0 || n.head.t > cv.zeros[0] {
+		t.Fatalf("set-up: t = %.2f, fade %.2f", n.head.t, n.fade)
+	}
+	if k, ok := n.target(st); ok {
+		t.Fatalf("aiming at zero #%d from the last pass", k+1)
 	}
 }

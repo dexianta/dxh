@@ -20,7 +20,7 @@ type zetaGeom struct {
 	ry0, ry1   float64 // its top and bottom
 	strip      bool
 	sTop, sBot float64 // the oscilloscope's top and bottom
-	sBase, sZ  float64 // its baseline, and dots per unit of Z
+	sBase, sZ  float64 // its baseline, and its half-height in dots
 }
 
 // zetaFrame fits the curve's bounding box, true to aspect, into the open area beside the chat
@@ -36,6 +36,7 @@ func zetaFrame(c *dotCanvas, an spaceAnchor, cv *zetaCurve) zetaGeom {
 	bh := bottom - top
 	plotH, stripH, gap := bh-6, 0.0, 0.0
 	if bh >= 96 {
+		bh -= 4 // the oscilloscope stays off the bottom row, where the HUD sits
 		stripH = clampF(math.Round(bh*0.14), 18, 28)
 		gap = math.Round(clampF(bh*0.04, 5, 10))
 		plotH = bh - stripH - gap - 4
@@ -59,7 +60,7 @@ func zetaFrame(c *dotCanvas, an spaceAnchor, cv *zetaCurve) zetaGeom {
 		g.sTop = g.y1 + gap
 		g.sBot = g.sTop + stripH
 		g.sBase = math.Round((g.sTop + g.sBot) / 2)
-		g.sZ = (stripH/2 - 1) / cv.maxZ
+		g.sZ = stripH/2 - 1
 	}
 	return g
 }
@@ -343,15 +344,42 @@ func (v *zetaView) origin() {
 		c.disc(float64(ox), float64(oy), 1.5, inkLight, nil)
 	}
 	if f > 0 {
-		r := 4.5 + float64((1-f)*13)
 		c.use(matZetaZero)
-		zetaRing(c, float64(ox), float64(oy), r, math.Sqrt(f), inkMid)
+		zetaHalo(c, ox, oy, 1-f)
+	}
+}
+
+// zetaHaloRings are the ripple's rings: radius (dots across, before the aspect), the
+// spacing of their dots, and the stretch of the ripple's progress (0 → 1) each is shown for.
+var zetaHaloRings = [3]struct{ r, gap, from, to float64 }{
+	{5, 1.6, 0, 0.42},
+	{8.5, 2.2, 0.2, 0.68},
+	{12, 3, 0.45, 0.92},
+}
+
+// zetaHalo is a ripple opening out from (cx, cy) as p runs 0 → 1: not a ring sliding outward
+// dot by dot, which sparkles, but three fixed rings, each lit in turn and dotted ever more
+// sparsely, so the light steps outward and thins as it goes.
+func zetaHalo(c *dotCanvas, cx, cy int, p float64) {
+	for _, h := range zetaHaloRings {
+		if p < h.from || p >= h.to {
+			continue
+		}
+		ink := uint8(inkNear)
+		if h.r > 10 {
+			ink = inkMid
+		}
+		n := int(math.Round(float64(2*math.Pi*h.r) / h.gap))
+		for i := 0; i < n; i++ {
+			a := float64(i) / float64(n) * 2 * math.Pi
+			c.set(cx+roundInt(float64(float64(h.r*math.Cos(a))*zetaAspect)), cy+roundInt(float64(h.r*math.Sin(a))), ink)
+		}
 	}
 }
 
 // zetaRing draws a soft ring of radius r, its dots kept with density dens.
 func zetaRing(c *dotCanvas, cx, cy, r, dens float64, ink uint8) {
-	n := int(math.Max(12, 2*math.Pi*r*1.2))
+	const n = 64 // a fixed set of angles, so a growing ring keeps its dots and doesn't sparkle
 	for i := 0; i < n; i++ {
 		if hash01(i, 7411) >= dens {
 			continue
@@ -384,7 +412,7 @@ func (v *zetaView) ahead() {
 	if v.st.event <= 0 {
 		return
 	}
-	k, ok := v.n.nextZero()
+	k, ok := v.n.target(v.st)
 	ph := v.st.eventPhase()
 	env := smoothstep(0, 0.1, ph) * (1 - smoothstep(0.62, 1, ph))
 	if env <= 0 {
@@ -421,10 +449,11 @@ func (v *zetaView) ahead() {
 			c.disc(float64(fx), float64(fy), 1, inkLight, nil)
 		}
 	}
-	if ph >= 0.45 { // the origin pulses as the light arrives
-		q := (ph - 0.45) / 0.55
+	// The origin pulses as the light arrives — unless the head has got there first, when the
+	// zero's own flash says it.
+	if ok && ph >= 0.45 {
 		c.use(matZetaAhead)
-		zetaRing(c, float64(v.oxI), float64(v.oyI), 4+float64(q*9), env, inkNear)
+		zetaHalo(c, v.oxI, v.oyI, (ph-0.45)/0.55)
 	}
 }
 
@@ -442,6 +471,16 @@ func (cv *zetaCurve) zAt(t float64) float64 {
 	}
 	f := (t - a.t) / (b.t - a.t)
 	return a.z + float64((b.z-a.z)*f)
+}
+
+// zetaScopeGain is the oscilloscope's gentle compression of Z (as a fraction of its largest
+// size): Z grows with t, and at a linear scale the first sweeps would be all but flat. A
+// signed power keeps the sign, so every zero crosses the baseline exactly where it is.
+func zetaScopeGain(z float64) float64 {
+	if z < 0 {
+		return -math.Pow(-z, 0.62)
+	}
+	return math.Pow(z, 0.62)
 }
 
 // scope is the strip along the bottom: Hardy's Z(t), swept left to right like a heart monitor
@@ -469,7 +508,7 @@ func (v *zetaView) scope() {
 			c.set(x, base+dy, inkFar)
 		}
 	}
-	yOf := func(t float64) int { return roundInt(g.sBase - float64(cv.zAt(t)*g.sZ)) }
+	yOf := func(t float64) int { return roundInt(g.sBase - float64(zetaScopeGain(cv.zAt(t)/cv.maxZ)*g.sZ)) }
 	// The trace, column by column, joined vertically so steep stretches stay unbroken.
 	prevY, prevOn := 0, false
 	for x := int(L); x <= int(R); x++ {
@@ -534,7 +573,7 @@ func (v *zetaView) scope() {
 		c.use(matZetaZero)
 	}
 	// Enter: the stretch ahead to the next zero, and its crossing marked.
-	if k, ok := n.nextZero(); ok && v.st.event > 0 {
+	if k, ok := n.target(v.st); ok {
 		ph := v.st.eventPhase()
 		env := smoothstep(0, 0.1, ph) * (1 - smoothstep(0.62, 1, ph))
 		gz := cv.zeros[k]

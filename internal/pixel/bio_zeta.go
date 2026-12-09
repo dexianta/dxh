@@ -2,30 +2,32 @@ package pixel
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 )
 
 // ---------------------------------------------------------------------------------------
 // /pixel zeta: the Riemann zeta function on the critical line. A bright head traces the value
-// of ζ(½ + it) in the complex plane as t climbs from 0: it sets out from ζ(½) = −1.4604 on the
+// of ζ(½ + it) in the complex plane as t climbs: each pass sets out from ζ(½) = −1.4604 on the
 // negative real axis, swings round, and then loop after loop, each wider than the last, it
 // runs back through the origin, exactly through it, at every nontrivial zero — t = 14.1347,
-// 21.0220, 25.0109, 30.4249, 32.9351, … — where the little target at the origin flashes. Its
-// trail fades from amber through rose to violet, and behind it a faint long exposure of the
-// pass so far builds up the rosette of loops. A faint phasor joins the origin to the head, so
-// you can watch |ζ| shrink to nothing at each zero. Small gold ticks collect on the positive
-// real axis where the curve has crossed it: Gram points. Along the bottom an oscilloscope
-// sweeps out Hardy's Z(t), the same function made real, crossing its baseline at the same
-// zeros. After the 29th zero (t = 98.83) the picture slowly dissolves and the head sets out
-// from ζ(½) again.
+// 21.0220, 25.0109, 30.4249, 32.9351, … — where the little target at the origin flashes and a
+// ripple steps outward. Its trail fades from amber through rose to violet, and behind it a
+// faint long exposure of the pass so far builds up the rosette of loops. A faint phasor joins
+// the origin to the head, so you can watch |ζ| shrink to nothing at each zero. Small gold
+// ticks mark the positive real axis where the curve has lately crossed it, fading a few loops
+// later: Gram points. Along the bottom an oscilloscope sweeps out Hardy's Z(t), the same
+// function made real, crossing its baseline at the same zeros. After the 29th zero
+// (t = 98.83) the picture slowly dissolves and the head sets out from ζ(½) again. A fresh
+// scene opens mid-pass (t ≈ 45.5, eight loops drawn) so the rosette is there from the start.
 //
-// At rest the head glides, a zero every ten seconds or so, a whole pass in about five
+// At rest the head glides, a zero every eleven seconds or so, a whole pass in about five
 // minutes; typing hurries it along. The head's pace follows the curve's length, not t, so it
 // never races round the big loops. Enter looks ahead: the way from the head to the next zero
 // lights up, running ahead along the curve into the origin, which pulses, and on the
 // oscilloscope the stretch of Z(t) to that crossing is drawn in and marked — for two seconds,
 // then it fades and the head carries on. The readout is "ζ(½+it) · t = 33.70", "zero #6 · t =
-// 32.935" as one is passed, and "next zero · t = 37.586" on Enter.
+// 37.586" as one is passed, and "next zero · t = 37.586" on Enter.
 //
 // What it gets right (the tests check each):
 //   - Riemann's 1859 paper "Ueber die Anzahl der Primzahlen unter einer gegebenen Grösse"
@@ -52,10 +54,11 @@ import (
 //     why the rosette leans right of the origin.
 //
 // Liberties taken: the head's pace (arc length plus a little t) is for looks, as are the
-// colours; the oscilloscope's sweep is ~20 units of t; the run stops after 29 zeros.
+// colours; the oscilloscope's sweep is ~20 units of t, its height a signed power of Z (so
+// the early, small swings still show; the zeros stay put); the run stops after 29 zeros.
 
 const (
-	zetaToast    = "✦ zeta · ζ(½+it) loops through the origin at every zero · typing hurries it · Enter looks ahead to the next zero"
+	zetaToast    = "✦ zeta · ζ(½+it) through its zeros · typing hurries it · Enter looks ahead"
 	zetaAnimated = false
 )
 
@@ -67,7 +70,7 @@ const (
 	zetaRestRate = 0.11 // pace units a tick at rest (drift grows by warpIdleDrift a tick)
 	zetaTypeRate = 0.10 // pace units per unit typed (pos grows by vel, up to MaxVel, a tick)
 	zetaFadeS    = 7.0  // the dissolve after the last zero, in pace units
-	zetaOpenT    = 16.6 // a fresh scene opens here, the first zero just behind it
+	zetaOpenT    = 45.5 // a fresh scene opens here, eight loops drawn, the ninth zero ahead
 	zetaTrailS   = 9.0  // the bright trail's length, in pace units
 	zetaFlashS   = 2.4  // how long (pace units) the origin flashes after a zero
 	zetaEaseS    = 1.2  // a new pass's head eases in over this
@@ -83,6 +86,7 @@ type zetaNow struct {
 	fade  float64   // 0 during a pass; 0 → 1 over the dissolve
 	ease  float64   // 0 → 1 as a new pass's head eases in
 	zeros int       // zeros passed this pass
+	pass  float64   // which pass this is (the clock's whole cycles)
 }
 
 func zetaAt(st ambientState) zetaNow {
@@ -92,6 +96,7 @@ func zetaAt(st ambientState) zetaNow {
 	open := c.pts[c.atT(zetaOpenT)].s
 	clock := open + float64(st.drift*(zetaRestRate/warpIdleDrift)) + float64(st.pos*zetaTypeRate)
 	n := zetaNow{c: c, end: end, u: wrapModF(clock, end+zetaFadeS)}
+	n.pass = math.Round((clock - n.u) / (end + zetaFadeS))
 	if n.u >= end {
 		n.fade = clampF((n.u-end)/zetaFadeS, 0, 1)
 		n.hi, n.head = last, c.pts[last]
@@ -121,6 +126,24 @@ func (n zetaNow) nextZero() (k int, ok bool) {
 	return n.zeros, true
 }
 
+// target is Enter's zero: the next one ahead of the head when Enter came (so it holds still
+// as the head, boosted by the send, hurries towards it), while the event lasts and until the
+// head reaches it.
+func (n zetaNow) target(st ambientState) (k int, ok bool) {
+	if st.event <= 0 {
+		return 0, false
+	}
+	then := st
+	then.pos = st.eventPos
+	then.drift = st.drift - float64(float64(st.eventAge())*warpIdleDrift)
+	was := zetaAt(then)
+	k, ok = was.nextZero()
+	if !ok || was.pass != n.pass || k < n.zeros || n.fade > 0 {
+		return 0, false
+	}
+	return k, true
+}
+
 // flash is the origin's flash after a zero, 1 → 0.
 func (n zetaNow) flash() float64 {
 	_, behind, ok := n.lastZero()
@@ -140,10 +163,8 @@ func (s *zetaBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) 
 
 func (s *zetaBio) readout(st ambientState, tick int) string {
 	n := zetaAt(st)
-	if st.event > 0 {
-		if k, ok := n.nextZero(); ok {
-			return "next zero · t = " + strconv.FormatFloat(n.c.zeros[k], 'f', 3, 64)
-		}
+	if k, ok := n.target(st); ok {
+		return "next zero · t = " + strconv.FormatFloat(n.c.zeros[k], 'f', 3, 64)
 	}
 	if k, behind, ok := n.lastZero(); ok && behind <= zetaFlashS*1.6 {
 		return fmt.Sprintf("zero #%d · t = %.3f", k+1, n.c.zeros[k])
