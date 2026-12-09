@@ -241,6 +241,18 @@ const (
 	// penrose: materials go here (at most 12)
 
 	// primes: materials go here (at most 12)
+	matPrPath      // primes: the spiral's path, faint, and the squares' corner diagonal
+	matPrComposite // primes: composite numbers (their digits, their beads on the path)
+	matPrime       // primes: a prime
+	matPrTwin      // primes: a twin prime (p and p + 2 both prime)
+	matPrWarm      // primes: a prime on a diagonal rich in primes
+	matPrHot       // primes: a prime on one of the richest diagonals
+	matPrNew       // primes: a number just landed, and the pen
+	matPrGlint     // primes: Enter's glint
+	matPrEnter     // primes: the primes on the diagonal Enter traces
+	matPrEnterLine // primes: the rest of that diagonal
+	matPrGlow      // primes: the faint glow along the richest diagonals
+	matPrimeFar    // primes: a prime out towards the rim
 
 	// sunflower: materials go here (at most 12)
 
@@ -624,6 +636,18 @@ var pixelPaletteDark = [matCount][3]string{
 	// penrose
 
 	// primes
+	matPrPath:      {"#2A3352", "#2A3352", "#2A3352"},
+	matPrComposite: {"#4A5578", "#4A5578", "#4A5578"},
+	matPrime:       {"#A9BFEA", "#A9BFEA", "#A9BFEA"},
+	matPrTwin:      {"#6FD3C0", "#6FD3C0", "#6FD3C0"},
+	matPrWarm:      {"#E9B07C", "#E9B07C", "#E9B07C"},
+	matPrHot:       {"#FFD25E", "#FFD25E", "#FFD25E"},
+	matPrNew:       {"#F4F8FF", "#F4F8FF", "#F4F8FF"},
+	matPrGlint:     {"#FFF3E6", "#FFF3E6", "#FFF3E6"},
+	matPrEnter:     {"#FF6FA6", "#FF6FA6", "#FF6FA6"},
+	matPrEnterLine: {"#7C3A60", "#7C3A60", "#7C3A60"},
+	matPrGlow:      {"#5A4A2A", "#5A4A2A", "#5A4A2A"},
+	matPrimeFar:    {"#61779F", "#61779F", "#61779F"},
 
 	// sunflower
 
