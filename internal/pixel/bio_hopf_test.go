@@ -536,6 +536,9 @@ func TestHopfIsQuick(t *testing.T) {
 		draw = max(draw, best(10, func() { mo.Frame(SceneHopf, 184, 44, a, nil) }))
 	}
 	t.Logf("first frame %v, draw at 184×44 %v", first, draw)
+	if os.Getenv("DXH_PERF") == "" { // timings only log by default: -race and loaded machines are slower
+		return
+	}
 	if first > 60*time.Millisecond || draw > 12*time.Millisecond {
 		t.Fatalf("too slow: first frame %v, draw %v", first, draw)
 	}

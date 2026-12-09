@@ -592,6 +592,9 @@ func TestZetaIsQuick(t *testing.T) {
 		draw = max(draw, best(10, func() { mo.Frame(SceneZeta, 184, 44, a, nil) }))
 	}
 	t.Logf("table %v, draw at 184×44 %v", build, draw)
+	if os.Getenv("DXH_PERF") == "" { // timings only log by default: -race and loaded machines are slower
+		return
+	}
 	if build > 30*time.Millisecond || draw > 4*time.Millisecond {
 		t.Fatalf("too slow: table %v, draw %v", build, draw)
 	}
