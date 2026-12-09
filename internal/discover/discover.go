@@ -1277,9 +1277,11 @@ func unquoteJSONArg(s string) string {
 
 // --- Helpers ---
 
-// rpcOneShot spawns a JSON-RPC stdio server, sends requests sequentially, and returns the result for targetID.
+// rpcOneShot spawns a JSON-RPC stdio server, sends requests sequentially, and returns the
+// result for targetID. It gives up when ctx ends, even if the server (or a child it started)
+// keeps its output open without answering.
 func rpcOneShot(ctx context.Context, bin string, args []string, msgs []any, targetID int) (json.RawMessage, error) {
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := harnessCmd(ctx, bin, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		if isMissingBinaryErr(err) {
@@ -1299,11 +1301,11 @@ func rpcOneShot(ctx context.Context, bin string, args []string, msgs []any, targ
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	done := make(chan struct{})
 	defer func() {
+		close(done)
 		_ = stdin.Close()
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		_ = killProcessGroup(cmd)
 		_ = cmd.Wait()
 	}()
 
@@ -1317,10 +1319,37 @@ func rpcOneShot(ctx context.Context, bin string, args []string, msgs []any, targ
 		}
 	}
 
+	// Read replies on a goroutine so a server that never answers can't block us past ctx.
+	type reply struct {
+		line []byte
+		err  error
+	}
+	replies := make(chan reply)
+	go func() {
+		br := bufio.NewReaderSize(stdout, 1024*1024)
+		for {
+			line, err := br.ReadBytes('\n')
+			select {
+			case replies <- reply{line, err}:
+			case <-done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
 	targetStr := fmt.Sprintf("%d", targetID)
-	br := bufio.NewReaderSize(stdout, 1024*1024)
 	for {
-		line, err := br.ReadBytes('\n')
+		var line []byte
+		var err error
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%s didn't answer in time: %w", filepath.Base(bin), ctx.Err())
+		case r := <-replies:
+			line, err = r.line, r.err
+		}
 		if len(line) > 0 {
 			var env struct {
 				ID     json.RawMessage `json:"id"`

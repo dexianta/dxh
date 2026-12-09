@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
@@ -73,12 +72,11 @@ func maybeProbeClaudePlanUsage(ctx context.Context, now time.Time) (claudePlanUs
 func runClaudePlanUsageProbe(ctx context.Context) (claudePlanUsage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, resolveBin("claude"), "-p",
+	cmd := harnessCmd(ctx, resolveBin("claude"), "-p",
 		"--setting-sources", "", "--strict-mcp-config",
 		"--input-format", "stream-json", "--output-format", "stream-json", "--verbose")
 	cmd.Dir = os.TempDir()
-	cmd.WaitDelay = 2 * time.Second
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.Cancel = func() error { return signalProcessGroup(cmd, syscall.SIGTERM) }
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return claudePlanUsage{}, err

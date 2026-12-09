@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -222,7 +221,7 @@ func fetchCodexModels(ctx context.Context) (ProviderModels, bool) {
 
 func fetchAgyModels(ctx context.Context) (ProviderModels, bool) {
 	bin := resolveBin("agy")
-	out, err := exec.CommandContext(ctx, bin, "models").Output()
+	out, err := harnessCmd(ctx, bin, "models").Output()
 	if err != nil {
 		return ProviderModels{}, false
 	}

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -784,7 +783,7 @@ func fetchAgyUsage(ctx context.Context, cached core.ProviderUsage) core.Provider
 	// 1. Live official CLI: `agy usage --json`.
 	bin := resolveBin("agy")
 	cliCtx, cancel := context.WithTimeout(ctx, 5500*time.Millisecond)
-	cmd := exec.CommandContext(cliCtx, bin, "usage", "--json")
+	cmd := harnessCmd(cliCtx, bin, "usage", "--json")
 	cmd.Stderr = io.Discard
 	out, err := cmd.Output()
 	cancel()
