@@ -11,7 +11,9 @@ import (
 	"github.com/dexianta/dxh/internal/discover"
 )
 
-var connectionFields = [...]string{"Name", "API base URL", "Model", "API key env var (optional)"}
+var connectionFields = [...]string{"Name", "API base URL", "Model", "API key (optional)"}
+
+const connectionKeyField = 3
 
 type connectionPickerState struct {
 	back    viewMode
@@ -79,11 +81,22 @@ func (m *Model) updateConnectionPicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			conn := catalogConnection{
 				Name: strings.TrimSpace(string(s.inputs[0])), BaseURL: strings.TrimSpace(string(s.inputs[1])),
-				Model: strings.TrimSpace(string(s.inputs[2])), APIKeyEnv: strings.TrimSpace(string(s.inputs[3])),
+				Model: strings.TrimSpace(string(s.inputs[2])),
+			}
+			// The key goes in dxh's database, not connections.json; $NAME reads it from that
+			// environment variable instead.
+			key := strings.TrimSpace(string(s.inputs[connectionKeyField]))
+			if env, ok := strings.CutPrefix(key, "$"); ok {
+				conn.APIKeyEnv, key = env, ""
 			}
 			list, err := addCatalogConnection(conn)
 			if err != nil {
 				s.err = err
+				return m, nil
+			}
+			// Saved even when empty, so a key left from an earlier connection of this name goes.
+			if err := m.mgr.SaveSetting(connectionKeySetting(conn.Name), key); err != nil {
+				s.err = fmt.Errorf("saved %s, but not its API key: %w", conn.Name, err)
 				return m, nil
 			}
 			s.options, s.adding, s.err = providerOptions(s.setting, list), false, nil
@@ -149,7 +162,11 @@ func (m *Model) viewConnectionPicker() string {
 	if s.adding {
 		for i, label := range connectionFields {
 			prefix := fmt.Sprintf("%-27s ", label)
-			input := truncateLeft(string(s.inputs[i]), max(1, width-len(prefix)-4))
+			input := string(s.inputs[i])
+			if i == connectionKeyField && !strings.HasPrefix(input, "$") {
+				input = strings.Repeat("•", len(s.inputs[i])) // never show a key on screen
+			}
+			input = truncateLeft(input, max(1, width-len(prefix)-4))
 			if i == s.field {
 				lines = append(lines, "  "+styleSelectBar.Render("› ")+styleText.Render(prefix+input)+m.endCursor())
 			} else {
@@ -157,6 +174,7 @@ func (m *Model) viewConnectionPicker() string {
 			}
 		}
 		lines = append(lines, "", "  "+styleDim.Render(truncateDisplay("OpenAI-compatible base URL, ending in /v1 for most providers.", width)))
+		lines = append(lines, "  "+styleDim.Render(truncateDisplay("The API key is saved in dxh's database. Enter $NAME to read it from an environment variable instead.", width)))
 		hint = "Tab next field · Enter next or save · Esc cancel"
 	} else {
 		budget := max(1, m.height-len(lines)-2)

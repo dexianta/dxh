@@ -24,14 +24,27 @@ const (
 	btwConnectionSetting     = "btw_connection"
 )
 
-var connectionEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var (
+	connectionEnvName  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	connectionEffortRe = regexp.MustCompile(`^[a-z_]{1,16}$`)
+)
 
 type catalogConnection struct {
 	Name      string `json:"name"`
 	BaseURL   string `json:"base_url"`
 	Model     string `json:"model"`
-	APIKeyEnv string `json:"api_key_env"`
+	APIKeyEnv string `json:"api_key_env,omitempty"`
+	// ReasoningEffort is sent as the OpenAI-style reasoning_effort when set ("none", "low", …):
+	// a thinking model answers Catalog requests several times faster with little or no reasoning.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// apiKey is the key saved in dxh's database for this connection (never in this file).
+	apiKey string
 }
+
+// connectionKeySetting is where a connection's API key is kept in dxh's database, beside the
+// remote host token: entered once in the form, it works however dxh is started, unlike an
+// environment variable, which only a dxh started from a shell that set it can see.
+func connectionKeySetting(name string) string { return "connection_api_key:" + name }
 
 type llmProviderChoice struct {
 	Harness    core.Harness `json:"harness,omitempty"`
@@ -87,6 +100,9 @@ func validateCatalogConnections(list []catalogConnection) error {
 		}
 		if conn.APIKeyEnv != "" && !connectionEnvName.MatchString(conn.APIKeyEnv) {
 			return fmt.Errorf("connection %q: enter an environment variable name for the API key", conn.Name)
+		}
+		if conn.ReasoningEffort != "" && !connectionEffortRe.MatchString(conn.ReasoningEffort) {
+			return fmt.Errorf("connection %q: reasoning_effort should be a word such as none, low or high", conn.Name)
 		}
 		names[conn.Name] = true
 	}
@@ -166,6 +182,7 @@ func (m *Model) selectedLLMProvider(setting string) (core.Harness, catalogConnec
 	}
 	for _, conn := range list {
 		if conn.Name == choice.Connection {
+			conn.apiKey = m.mgr.Setting(connectionKeySetting(conn.Name))
 			return "", conn, nil
 		}
 	}
@@ -185,10 +202,14 @@ func (c catalogConnection) synthesize(ctx context.Context, prompt string) (strin
 	if err != nil {
 		return "", err
 	}
-	body, err := json.Marshal(map[string]any{
+	request := map[string]any{
 		"model":    c.Model,
 		"messages": []map[string]string{{"role": "user", "content": prompt}},
-	})
+	}
+	if c.ReasoningEffort != "" {
+		request["reasoning_effort"] = c.ReasoningEffort
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
 		return "", err
 	}
@@ -197,11 +218,18 @@ func (c catalogConnection) synthesize(ctx context.Context, prompt string) (strin
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// An environment variable named in the file wins; otherwise the key saved in dxh.
+	key := ""
 	if c.APIKeyEnv != "" {
-		key := os.Getenv(c.APIKeyEnv)
-		if key == "" {
-			return "", fmt.Errorf("environment variable %s is unset", c.APIKeyEnv)
-		}
+		key = os.Getenv(c.APIKeyEnv)
+	}
+	if key == "" {
+		key = c.apiKey
+	}
+	if key == "" && c.APIKeyEnv != "" {
+		return "", fmt.Errorf("environment variable %s is unset, and no API key is saved for %s", c.APIKeyEnv, c.Name)
+	}
+	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

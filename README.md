@@ -49,7 +49,7 @@ make install
 - **Project tabs.** Filter by folder, pin favorites, and archive folders you want to hide from the main list.
 - **Session previews.** Recent rows show the last prompt. The Peek pane shows the last exchange, model, and any pending input.
 - **Catalog Brief.** Press `B` for all sessions or `F` on a project tab. See what needs you, what sessions reported implementing in the last two days, and what's still running.
-- **Topics.** Open the Topics tab or press `Alt+T`, then press `Enter` to group recent session discussions by topic. See which work is shipped, implemented, in progress, discussed, or awaiting approval. Select a source and press `Enter` to open it. Press `r` to refresh.
+- **Topics.** Open the Topics tab or press `Alt+T` to group recent session discussions by topic. See which work is shipped, implemented, in progress, discussed, or awaiting approval. Select a source and press `Enter` to open it. Topics updates each time you open it, folding in only the sessions with new activity since the last update (nothing new, no model call). Press `r` to rebuild from scratch.
 - **Ask Catalog.** Press `A` to open a panel alongside the session list and ask a question across projects and harnesses. Use `↑` and `↓` to select a source and `Enter` to open it. dxh searches session metadata and available transcript excerpts.
 - **Native CLI.** Press `Ctrl+O` to open a session in its own CLI. dxh syncs the transcript when you return.
 
@@ -64,11 +64,11 @@ Connections are saved in `~/.dxh/connections.json`, which you can also edit dire
 
 ```json
 [
-  {"name": "Local", "base_url": "http://127.0.0.1:11434/v1", "model": "your-local-model"}
+  {"name": "Local", "base_url": "http://127.0.0.1:11434/v1", "model": "your-local-model", "reasoning_effort": "none"}
 ]
 ```
 
-For an endpoint with authentication, enter the name of the environment variable holding the API key.
+For an endpoint with authentication, paste its API key in the form. dxh saves it in its database (`~/.dxh/dxh.db`), not in `connections.json`, so it works however dxh is started. To read the key from an environment variable instead, enter `$NAME` in the form or set `"api_key_env"` in `connections.json`; a set variable wins over a saved key. `reasoning_effort` is optional and is sent as is. For a thinking model, `none` or `low` answers Catalog requests several times faster.
 
 </details>
 

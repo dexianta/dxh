@@ -25,6 +25,7 @@ type catalogAssistantState struct {
 	exchanges    []catalogAskExchange
 	askIndex     catalogAskIndex
 	loading      bool
+	incremental  bool // the request in flight folds new activity into the current topics
 	cancel       context.CancelFunc
 	seq          int
 	sources      []catalogInsightSource
@@ -36,6 +37,9 @@ type catalogAssistantState struct {
 type catalogAssistantMsg struct {
 	ask      bool
 	topics   bool
+	full     bool                // a Topics build from scratch, not a running update
+	noop     bool                // a Topics update with nothing new worth asking the model about
+	seen     map[string][32]byte // Topics: the session activity this result folds in
 	seq      int
 	key      [32]byte
 	at       time.Time
@@ -106,17 +110,14 @@ func (m *Model) openCatalogAsk() {
 }
 
 func (m *Model) startCatalogAssistant(question string) tea.Cmd {
-	topics := m.catalogTopicsActive()
-	s, ask := m.activeCatalogAssistant(), m.catalogAsking && !topics
-	if topics && s.loading {
-		return nil
+	if m.catalogTopicsActive() {
+		return m.startTopicsRun(true, true)
 	}
+	s, ask := m.activeCatalogAssistant(), m.catalogAsking
 	s.cancelRequest()
 	s.question, s.editing = question, false
 	s.cursor, s.scroll = 0, 0
-	if !topics {
-		s.result = catalogAssistantMsg{}
-	}
+	s.result = catalogAssistantMsg{}
 	harness, conn, err := m.selectedLLMProvider(catalogConnectionSetting)
 	if harness == "" && conn.Name == "" && err == nil {
 		snap, _ := m.mgr.Snapshot(m.activeTaskID)
@@ -137,9 +138,7 @@ func (m *Model) startCatalogAssistant(question string) tea.Cmd {
 	folder := s.folder
 	var recent []catalogInsightSource
 	var key [32]byte
-	if topics {
-		recent = catalogTopicSources(entries, m.mgr.ArchivedFolders(), m.currentNow())
-	} else if question == "" {
+	if question == "" {
 		s.brief = catalogBriefEntries(entries, folder, m.currentNow())
 		recent = s.brief.recent
 		// Metadata changes invalidate the brief before spending another model call.
@@ -158,7 +157,7 @@ func (m *Model) startCatalogAssistant(question string) tea.Cmd {
 		}
 	}
 	if err != nil {
-		m.receiveCatalogAssistant(catalogAssistantMsg{ask: ask, topics: topics, seq: seq, err: err, at: time.Now()})
+		m.receiveCatalogAssistant(catalogAssistantMsg{ask: ask, seq: seq, err: err, at: time.Now()})
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 85*time.Second)
@@ -169,10 +168,8 @@ func (m *Model) startCatalogAssistant(question string) tea.Cmd {
 	}
 	return func() tea.Msg {
 		defer cancel()
-		msg := catalogAssistantMsg{ask: ask, topics: topics, seq: seq, key: key, backend: backend, provider: provider}
+		msg := catalogAssistantMsg{ask: ask, seq: seq, key: key, backend: backend, provider: provider}
 		switch {
-		case topics:
-			msg.sources = catalogEnrichRecent(ctx, recent, true)
 		case ask:
 			msg.sources, msg.note, msg.index = catalogAskSources(ctx, mgr, entries, question, index)
 			var cited []catalogInsightSource
@@ -187,7 +184,7 @@ func (m *Model) startCatalogAssistant(question string) tea.Cmd {
 			msg.at = time.Now()
 			return msg
 		}
-		prompt := catalogSynthesisPrompt(question, msg.sources, topics)
+		prompt := catalogSynthesisPrompt(question, msg.sources, false)
 		if question != "" && len(prior) > 0 {
 			prompt += "\nEarlier side exchanges, for resolving references in the question. Verify claims using the numbered sources above.\n"
 			for _, exchange := range prior {
@@ -201,7 +198,7 @@ func (m *Model) startCatalogAssistant(question string) tea.Cmd {
 			raw, msg.err = runPrivateHarness(ctx, runner, harness, prompt)
 		}
 		if msg.err == nil {
-			msg.items, msg.err = parseCatalogInsights(raw, len(msg.sources), ask, topics)
+			msg.items, msg.err = parseCatalogInsights(raw, len(msg.sources), ask, false)
 		}
 		msg.at = time.Now()
 		return msg
@@ -209,25 +206,18 @@ func (m *Model) startCatalogAssistant(question string) tea.Cmd {
 }
 
 func (m *Model) receiveCatalogAssistant(msg catalogAssistantMsg) {
+	if msg.topics {
+		m.receiveTopics(msg)
+		return
+	}
 	s := &m.catalogAssistant
-	switch {
-	case msg.topics:
-		s = &m.catalogTopics
-	case msg.ask:
+	if msg.ask {
 		s = &m.catalogAsk
 	}
 	if s.seq != msg.seq {
 		return
 	}
 	s.cancel, s.loading = nil, false
-	if msg.topics {
-		if msg.err != nil && len(s.result.items) > 0 {
-			s.result.note = "Refresh failed. Showing topics from " + s.result.at.Local().Format("Jan 2 15:04") + ". " + msg.err.Error()
-		} else {
-			s.result = msg
-		}
-		return
-	}
 	if msg.ask && !msg.index.scannedAt.IsZero() {
 		s.askIndex = msg.index
 	}
@@ -426,6 +416,8 @@ func (m *Model) viewCatalogAssistant(paneWidth, height int) string {
 			line(styleBold.Render("Recently implemented"))
 		}
 		switch {
+		case s.loading && s.incremental:
+			text(spinnerFrames[m.spinnerIdx]+" Folding in new activity…", true)
 		case s.loading:
 			text(spinnerFrames[m.spinnerIdx]+" Reading sessions…", true)
 		case s.result.err != nil:
@@ -492,7 +484,11 @@ func (m *Model) viewCatalogAssistant(paneWidth, height int) string {
 				source(src, catalogInsightLine(e.Title, 48)+detail)
 			}
 		}
-		if s.result.backend != "" && s.result.err == nil {
+		switch {
+		case topics && !s.result.at.IsZero() && s.result.err == nil:
+			line("")
+			text("Updated "+s.result.at.Local().Format("15:04")+" with "+catalogInsightLine(s.result.backend, 60)+" · updates when you open Topics · r rebuilds", true)
+		case s.result.backend != "" && s.result.err == nil:
 			line("")
 			text("Summarized with "+catalogInsightLine(s.result.backend, 80), true)
 		}

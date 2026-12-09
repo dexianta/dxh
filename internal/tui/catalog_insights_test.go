@@ -31,6 +31,7 @@ func writeCatalogFixture(t *testing.T, name, text string) string {
 func TestCatalogTopicsTabGroupsSessionsAndKeepsSources(t *testing.T) {
 	m := newSearchTestModel(t)
 	m.width, m.height = 65, 24
+	m.catalogLoading = false // the session scan has finished
 	t.Cleanup(m.Close)
 	installed := discover.HarnessInstalledFn
 	discover.HarnessInstalledFn = func(h core.Harness) bool { return h == core.HarnessCodex }
@@ -54,18 +55,18 @@ func TestCatalogTopicsTabGroupsSessionsAndKeepsSources(t *testing.T) {
 		return `{"items":[{"topic":"Export","status":"Awaiting approval","text":"The export is ready to deploy.","sources":[1,2,99]},{"topic":"Fabricated","status":"other","text":"Invalid status.","sources":[1]}]}`, nil
 	}
 	m.View()
+	var cmd tea.Cmd
 	for _, hit := range m.folderTabHits {
 		if hit.cwd == catalogTabTopics {
-			m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: hit.xStart, Y: 1})
+			_, cmd = m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: hit.xStart, Y: 1})
 			break
 		}
 	}
 	if !m.catalogTopicsActive() {
 		t.Fatal("Topics should be visible and clickable even when project tabs overflow")
 	}
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd == nil {
-		t.Fatal("Enter should generate the topics")
+		t.Fatal("opening Topics should generate the topics")
 	}
 	m.Update(cmd())
 	view := m.View()

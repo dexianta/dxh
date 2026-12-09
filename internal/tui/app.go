@@ -168,6 +168,7 @@ type Model struct {
 	catalogAssistant catalogAssistantState
 	catalogAsk       catalogAssistantState
 	catalogTopics    catalogAssistantState
+	topicsSeen       topicsSeenState
 	catalogAsking    bool
 	catalogJump      catalogSourceJump
 	connectionPicker connectionPickerState
@@ -694,6 +695,9 @@ func (m *Model) taskPermissions(t core.Task) core.ProviderPermissions {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	model, cmd := m.update(msg)
+	if topics := m.topicsOpenedCmd(); topics != nil {
+		cmd = tea.Batch(cmd, topics)
+	}
 	if _, isKey := msg.(tea.KeyMsg); isKey {
 		// Only keys open pickers or /switch; never on the spinner tick.
 		if refresh := m.refreshModelsForPickerCmd(); refresh != nil {

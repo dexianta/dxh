@@ -38,7 +38,7 @@ func TestAddConnectionFromBtwAndUseIt(t *testing.T) {
 		t.Fatal("expected /btw connection to open the picker")
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
-	for i, value := range []string{"Local Side", srv.URL + "/v1", "small-model", "DXH_BTW_TEST_TOKEN"} {
+	for i, value := range []string{"Local Side", srv.URL + "/v1", "small-model", "$DXH_BTW_TEST_TOKEN"} {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(value), Paste: true})
 		if i < 3 {
 			m.Update(tea.KeyMsg{Type: tea.KeyTab})
