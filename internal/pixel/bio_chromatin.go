@@ -1,20 +1,251 @@
 package pixel
 
-// /pixel chromatin — placeholder until the scene is drawn.
+import "math"
 
-type chromatinBio struct{}
+// ---------------------------------------------------------------------------------------
+// /pixel chromatin: how two metres of DNA fit in a nucleus — a flight from the double helix
+// out to a whole metaphase chromosome and back, through the levels of packaging, each one
+// growing out of the one before. It opens on the double helix, 2 nm wide, turning, as
+// /pixel dna draws it. Pulling back, the helix becomes linker DNA leaving a nucleosome: a
+// histone octamer (its four histones coloured) with DNA wrapped round it, linker histone H1
+// on the dyad where the DNA comes in and goes out. Further out, beads on a string — the 10 nm
+// fibre; then the beads fold up into the 30 nm fibre; that fibre loops out from a protein
+// scaffold, loop after loop all round it; and the loops, packed along two sister chromatids
+// joined at the centromere, make the X of a metaphase chromosome, banded, about 1.4 µm
+// across. Then it dives back in. Typing flies (out, then back in); at rest it drifts on
+// slowly, lingering on each level, and everything turns slowly in view.
+//
+// Enter brings a fluorescent label — dCas9 fused to GFP — onto the DNA in the middle of the
+// flight's path. It lands with a flash, and its green glow marks that locus at every level
+// after: on the helix, on its nucleosome's linker, in the fibre, in a loop, and finally as a
+// pair of green spots on the chromosome — one on each sister chromatid, since they are
+// identical copies.
+//
+// What it gets right:
+//   - B-DNA is a right-handed double helix 2 nm wide, ~10.5 base pairs a turn, 0.34 nm a
+//     pair; A–T and G–C pairs, as /pixel dna draws them.
+//   - The nucleosome core: 147 bp of DNA wrapped in ~1.65 turns of a flat, left-handed
+//     superhelix (radius ~4.2 nm, pitch ~2.4 nm) round a histone octamer — two each of H2A,
+//     H2B, H3 and H4. The whole particle is a disc ~11 nm across and ~5.5 nm tall.
+//   - The octamer's layout: the (H3–H4)₂ tetramer holds the central DNA either side of the
+//     dyad (to about SHL ±3), an H2A–H2B dimer holds each flank (SHL ±3 to ±6), one on each
+//     face of the disc, H2B next to H4; H3's N-terminal helix sits by the DNA's entry and exit.
+//     The histone tails reach out between and beyond the gyres.
+//   - Linker histone H1 sits outside the octamer, on the dyad, where the entering and leaving
+//     DNA cross, and the linker DNA runs on to the next nucleosome — a repeat of 230 bp here
+//     (147 wrapped + 53 linker; real repeats run ~160–240).
+//   - The 10 nm fibre — "beads on a string" — is nucleosomes on linker DNA, a zigzag.
+//   - The 30 nm fibre is drawn as the two-start zigzag model (six nucleosomes per 11 nm, two
+//     stacks winding round the axis, linkers crossing it). Honest note: it is well seen in vitro
+//     and in a few special nuclei (e.g. chicken red blood cells), but cryo-EM and ChromEMT find
+//     little or no regular 30 nm fibre in most living nuclei, where chromatin is an irregular,
+//     variably packed chain. This level is the textbook picture.
+//   - In mitosis, condensin extrudes the fibre into loops (~100 kb here: each loop is ~1 µm of
+//     fibre, ~500 nucleosomes) radiating from a central axis of condensin and topoisomerase IIα
+//     — the "scaffold" seen when histones are stripped away.
+//   - The metaphase chromosome is two sister chromatids, each ~0.7 µm wide (so ~1.4 µm across),
+//     identical copies held together at the centromere — the primary constriction — where the
+//     kinetochores sit on opposite faces. Their bands match, sister to sister.
+//   - Overall the DNA is packed ~10,000-fold in length, from naked double helix to metaphase
+//     chromosome.
+//
+// What it stylises: the levels are nested exactly for the flight (in a real nucleus they are
+// not so tidy); the histone surfaces are smooth coloured regions on a drum (really a knot of
+// α-helices); the octamer's colours, the DNA's blue, the band pattern (really a Giemsa stain
+// on fixed cells, here drawn as if stained) and the chromosome's DAPI blue are false colour;
+// a chromatid carries ~160 loops instead of ~1,000+, which are tidier petals than real loops,
+// and the sisters' loops are drawn as mirror images; the chromosome is a modest 4.3 µm long;
+// the label is a small glowing bead (a single dCas9–GFP is far too faint to see at the
+// chromosome's scale — live imaging uses many copies at repeats).
 
 const (
-	chromatinToast    = "✦ chromatin · (placeholder) · Enter does nothing yet"
+	chromatinToast    = "✦ chromatin · typing flies from DNA out to a whole chromosome · Enter lights up a gene"
 	chromatinAnimated = false
+
+	chrLabelFlash = 20   // ticks the label takes to land and flash
+	chrLabelSay   = 45   // the readout names it this long
+	chrLabelLife  = 6000 // ticks it glows for (12 min)…
+	chrLabelFade  = 600  // …fading out over the last of them
+	chrLabelBP    = 116  // where it binds: on N0's exit linker
 )
 
-func (s *chromatinBio) advance(st ambientState, tick int) {}
-
-func (s *chromatinBio) send(st ambientState, tick int) {}
-
-func (s *chromatinBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
-	drawBioPlaceholder(c, an, st)
+// chromatinBio remembers the label and keeps scratch buffers between frames.
+type chromatinBio struct {
+	label chrLabel
+	zbuf  []float32
+	chain *chrChain
 }
 
-func (s *chromatinBio) readout(st ambientState, tick int) string { return "chromatin" }
+// chrLabel is Enter's fluorescent label: ticks since it was brought in.
+type chrLabel struct {
+	on  bool
+	age int
+}
+
+// active is the label to show: the one remembered, or — if Enter came without a send (a
+// preview) — one made up from the event.
+func (s *chromatinBio) active(st ambientState) chrLabel {
+	if s.label.on && s.label.age < chrLabelLife {
+		return s.label
+	}
+	if st.event > 0 {
+		return chrLabel{on: true, age: st.eventAge()}
+	}
+	return chrLabel{}
+}
+
+func (s *chromatinBio) advance(st ambientState, tick int) {
+	if s.label.on && s.label.age < chrLabelLife {
+		s.label.age++
+	}
+}
+
+func (s *chromatinBio) send(st ambientState, tick int) {
+	s.label = chrLabel{on: true}
+}
+
+func (s *chromatinBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
+	drawChromatin(c, an, st, s)
+}
+
+func (s *chromatinBio) readout(st ambientState, tick int) string {
+	if l := s.active(st); l.on && l.age < chrLabelSay {
+		return "dCas9–GFP lights up a gene"
+	}
+	return chrLevelName(chrLevelAt(chrClock(st)))
+}
+
+// chrLevelName is the level in view and its scale.
+func chrLevelName(L float64) string {
+	switch {
+	case L < 0.5:
+		return "double helix · 2 nm"
+	case L < 1.5:
+		return "nucleosome · 11 nm"
+	case L < 2.5:
+		return "beads on a string · 10 nm"
+	case L < 3.5:
+		return "30 nm fibre"
+	case L < 4.5:
+		return "loops on a scaffold · 300 nm"
+	}
+	return "chromosome · 1.4 µm"
+}
+
+// --- the flight's path ----------------------------------------------------------------------
+
+// chrHomeT is where the flight looks at each level (before spin) and the opening view.
+type chrHomeT struct {
+	target [6]cv3 // 0–3 ride with chromatid A's spin; 4–5 stand still
+	link   cv3    // the linker's direction at the opening view's target
+	view0  cquat
+}
+
+var chrHome = chrBuildHome()
+
+func chrBuildHome() chrHomeT {
+	ch := new(chrChain)
+	ch.build(0, 0)
+	var h chrHomeT
+	p, t, _ := ch.axis(chrLabelBP - 3)
+	n0 := ch.n(0)
+	h.target[0], h.link = p, t
+	h.target[1] = n0.c.madd(n0.d, 1.8).madd(chrTipUp, 1.5)
+	h.target[2] = chrMol(-2, 0, 0)
+	h.target[3] = chrTip
+	h.target[4] = cv3{40, 0, 0}
+	h.target[5] = cv3{chrSisterSep / 2, chrCentroY + (chrArmP-chrArmQ)/2, 0}
+	// Open on the helix as /pixel dna stands it: upright, top leaning right, seen from a
+	// little above.
+	h.view0 = cEuler(0, 0.12, -0.21).times(cquatBetween(t, cv3{0, 1, 0}))
+	return h
+}
+
+// chrScene is one frame's setup: where we are on the flight and how the world projects.
+type chrScene struct {
+	c          *dotCanvas
+	box        chrBox
+	L, t, spin float64
+	camA, camW chrCam // chromatid A's world (spinning) and the still world
+	bg         cv3    // the point the background zooms about
+	p          *chrPainter
+	ch         *chrChain
+	light      cv3 // towards the light, in camera space
+	label      chrLabel
+}
+
+func chrSetup(c *dotCanvas, an spaceAnchor, st ambientState, s *chromatinBio) *chrScene {
+	t := chrClock(st)
+	L := chrLevelAt(t)
+	spin := chrSpin(t)
+	box := chrBoxOf(c, an)
+	sc := &chrScene{c: c, box: box, L: L, t: t, spin: spin, light: cv3{-0.52, 0.62, 0.59}.norm()}
+	i := int(math.Floor(L))
+	if i > 4 {
+		i = 4
+	}
+	if i < 0 {
+		i = 0
+	}
+	h := chrSmooth(0, 1, L-float64(i))
+	// The point looked at slides across on a curve that keeps its drift across the screen
+	// steady while the zoom changes many-fold (most of the slide comes once zoomed out).
+	pan := h
+	if r := box.k[i] / box.k[i+1]; r > 1.05 {
+		pan = (chrExp(float64(h*chrLn(r))) - 1) / (r - 1)
+	}
+	spinA := cRotY(spin)
+	at := func(j int) cv3 {
+		if j <= 3 {
+			return spinA.apply(chrHome.target[j])
+		}
+		return chrHome.target[j]
+	}
+	tgt := lerp3(at(i), at(i+1), pan)
+	sc.bg = lerp3(chrHome.target[i], chrHome.target[i+1], pan)
+	// The view: each level's angle, blended; near the helix the turn is about the linker's own
+	// axis rather than the chromatid's; out at the loops and the chromosome it rocks gently.
+	view := func(j int) cquat {
+		if j == 0 {
+			return chrHome.view0
+		}
+		v := chrViews[j]
+		return cEuler(v[0], v[1], v[2])
+	}
+	q := cnlerp(view(i), view(i+1), h)
+	rock := float64(0.34*chrSmooth(3.4, 4.6, L)) * math.Sin(2*math.Pi*wrapModF(t/chrRockT, 1))
+	q = q.times(cquatAxis(cv3{0, 1, 0}, rock))
+	if w0 := 1 - chrSmooth(0.05, 0.95, L); w0 > 0 {
+		own := cquatAxis(chrHome.link, spin).times(cquatAxis(cv3{0, 1, 0}, -spin))
+		q = q.times(cnlerp(cquat{w: 1}, own, w0))
+	}
+	rot := q.mat()
+	k := box.zoom(L)
+	sc.camW = chrCam{rot: rot, t: tgt, k: k, cx: box.cx, cy: box.cy}
+	sc.camA = chrCam{rot: rot.times(spinA), t: cRotY(-spin).apply(tgt), k: k, cx: box.cx, cy: box.cy}
+	sc.p = newChrPainter(c, s.zbuf, box.top, box.bottom)
+	s.zbuf = sc.p.z
+	if s.chain == nil {
+		s.chain = new(chrChain)
+	}
+	sc.ch = s.chain
+	sc.label = s.active(st)
+	return sc
+}
+
+func drawChromatin(c *dotCanvas, an spaceAnchor, st ambientState, s *chromatinBio) {
+	sc := chrSetup(c, an, st, s)
+	sc.background()
+	L := sc.L
+	if mol := 1 - chrSmooth(3.2, 3.62, L); mol > 0 {
+		sc.ch.build(L, float64(0.8*chrSmall(sc.camA.k)))
+		sc.molecules(mol)
+	}
+	if L > 3.15 {
+		sc.loops()
+	}
+	if L > 4.15 {
+		sc.chromosome()
+	}
+	sc.drawLabel()
+}
