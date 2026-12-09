@@ -284,14 +284,15 @@ func TestReloadSkipsObservedTurn(t *testing.T) {
 	}
 }
 
-// Right after a reload the stopped harness's transcript was written moments ago, so it looks
-// active in another process: the pickup waits (keeping the record) instead of failing, and
-// goes through once the transcript settles.
-func TestResumeWaitsWhileTranscriptSettles(t *testing.T) {
+// reloadWithTranscript runs a reload over a session mid-turn whose Claude transcript is
+// written by `write` (before or after dxh stopped the harness), and returns the restarted
+// manager with that session's native ID restored.
+func reloadWithTranscript(t *testing.T, writeBeforeStop bool) (*Manager, string, string) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	st, _ := store.Open(":memory:")
-	defer st.Close()
+	t.Cleanup(func() { st.Close() })
 	mgr, _ := New(st, "")
 	var mu sync.Mutex
 	var made []*fakeAdapter
@@ -299,31 +300,71 @@ func TestResumeWaitsWhileTranscriptSettles(t *testing.T) {
 	task, _ := mgr.CreateTaskWithOptions("x", core.HarnessClaude, t.TempDir(), "", "")
 	_ = mgr.SendPrompt(task.ID, "long job")
 	waitUntil(t, 2*time.Second, func() bool { s, _ := mgr.Snapshot(task.ID); return s.Task.State == core.StateRunning })
-	mgr.SetResumeAfterRestart(true)
-	mgr.Close()
 
 	dir := filepath.Join(home, ".claude", "projects", "proj")
 	_ = os.MkdirAll(dir, 0o755)
 	transcript := filepath.Join(dir, "native-claude.jsonl") // the fake adapter's session ID
-	_ = os.WriteFile(transcript, []byte("{}\n"), 0o644)
+	if writeBeforeStop {
+		_ = os.WriteFile(transcript, []byte("{}\n"), 0o644) // the harness's own last write
+	}
+	mgr.SetResumeAfterRestart(true)
+	mgr.Close()
+	if !writeBeforeStop {
+		time.Sleep(10 * time.Millisecond)
+		_ = os.WriteFile(transcript, []byte("{}\n"), 0o644) // someone else, after dxh stopped it
+	}
 
 	mgr2, _ := New(st, "")
-	defer mgr2.Close()
+	t.Cleanup(mgr2.Close)
 	mgr2.SetAdapterFactory(bgFactory(false, &made, &mu))
 	mgr2.mu.Lock()
 	mgr2.tasks[task.ID].nativeID = "native-claude" // the Claude session the transcript belongs to
 	mgr2.mu.Unlock()
+	return mgr2, task.ID, transcript
+}
+
+// A reload stops the harness itself, so the transcript's last writes — moments ago — are
+// that process's own: the pickup goes through at once instead of waiting them out.
+func TestReloadPickupDoesNotWaitOnItsOwnLastWrites(t *testing.T) {
+	mgr2, taskID, _ := reloadWithTranscript(t, true)
+	if w, _ := mgr2.InterruptedWork(taskID); w.Settled.IsZero() {
+		t.Fatalf("a reload should stamp when its harness had stopped: %+v", w)
+	}
+	if resumed, waiting, err := mgr2.ResumeAfterReload(); resumed != 1 || waiting != 0 || err != nil {
+		t.Fatalf("expected an immediate pickup, got resumed=%d waiting=%d err=%v", resumed, waiting, err)
+	}
+}
+
+// Written after dxh had stopped the harness means another process is driving the session:
+// the pickup waits (keeping the record) instead of failing, and goes through once it settles.
+func TestResumeWaitsWhileAnotherProcessWrites(t *testing.T) {
+	mgr2, taskID, transcript := reloadWithTranscript(t, false)
 	resumed, waiting, err := mgr2.ResumeAfterReload()
 	if resumed != 0 || waiting != 1 || err != nil {
 		t.Fatalf("expected the pickup to wait for the transcript, got resumed=%d waiting=%d err=%v", resumed, waiting, err)
 	}
-	if _, ok := mgr2.InterruptedWork(task.ID); !ok {
+	if _, ok := mgr2.InterruptedWork(taskID); !ok {
 		t.Fatalf("a waiting pickup must keep its record")
 	}
-
 	old := time.Now().Add(-time.Minute)
 	_ = os.Chtimes(transcript, old, old)
 	if resumed, waiting, err = mgr2.ResumeAfterReload(); resumed != 1 || waiting != 0 || err != nil {
 		t.Fatalf("expected the pickup once the transcript settled, got resumed=%d waiting=%d err=%v", resumed, waiting, err)
+	}
+}
+
+// After a crash nothing says the harness is gone (an orphan may still run), so a freshly
+// written transcript still makes the pickup wait.
+func TestCrashPickupStillWaitsForRecentTranscript(t *testing.T) {
+	mgr2, taskID, transcript := reloadWithTranscript(t, true)
+	mgr2.mu.Lock()
+	w := mgr2.interrupted[taskID]
+	w.Settled, w.Reason = time.Time{}, reasonCrash // as RecoverInFlightWork records it
+	mgr2.interrupted[taskID] = w
+	mgr2.mu.Unlock()
+	now := time.Now()
+	_ = os.Chtimes(transcript, now, now)
+	if resumed, waiting, _ := mgr2.ResumeAfterReload(); resumed != 0 || waiting != 1 {
+		t.Fatalf("expected a crash pickup to wait for a fresh transcript, got resumed=%d waiting=%d", resumed, waiting)
 	}
 }

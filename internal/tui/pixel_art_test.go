@@ -68,64 +68,6 @@ func pixelShown(m *Model) bool {
 	return m.pixelStripEndY >= m.pixelStripTopY && m.pixelStripEndX >= m.pixelStripX
 }
 
-func TestPixelScenesRenderExactSizeEverywhere(t *testing.T) {
-	scenes := append([]pixelSceneKind(nil), pixelSceneOrder...)
-	for _, sc := range scenes {
-		for _, cols := range []int{24, 30, 36} {
-			for _, pos := range []float64{0, 37, 333, 641, 1290, 1925, 2050, 2560, 2900, 3250} {
-				for _, hour := range []float64{3, 6.5, 12, 18.5, 22} {
-					for _, ev := range []int{0, 5, pixelEventTicks} {
-						w := newPixelWorld(cols*2, pixelCanvasRows*4, sc, pos, 1.7, ev, pos-4, ev > 0, hour)
-						palette := colorPalette(colorAccent, w.period())
-						if ev == 5 {
-							palette = monoPalette(colorAccent)
-						}
-						lines := w.draw().render(palette)
-						if len(lines) != pixelCanvasRows {
-							t.Fatalf("scene=%s cols=%d pos=%.0f: %d rows, want %d", sc, cols, pos, len(lines), pixelCanvasRows)
-						}
-						for i, ln := range lines {
-							if got := lipgloss.Width(ln); got != cols {
-								t.Fatalf("scene=%s cols=%d pos=%.0f hour=%.1f row=%d: width %d, want %d: %q", sc, cols, pos, hour, i, got, cols, stripANSI(ln))
-							}
-							if strings.ContainsRune(ln, 0x2800) {
-								t.Fatalf("scene=%s row=%d: blank braille cell should render as a plain space", sc, i)
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-}
-
-func TestPixelSceneFreezesAtRestAndMovesWhenTyping(t *testing.T) {
-	m, task := newPixelTestModel(t)
-	snap, _ := m.mgr.Snapshot(task.ID)
-	now := m.currentNow()
-	for _, sc := range pixelSceneOrder {
-		m.pixelScene = sc
-		m.pixelPos, m.pixelVel, m.pixelEventTicks = 420, 0, 0
-		m.pixelCache = pixelRenderCache{}
-		first := strings.Join(m.renderPixelCanvas(snap, 36, pixelCanvasRows, now), "\n")
-		for i := 0; i < 12; i++ {
-			m.stepPixelMotion()
-		}
-		m.pixelCache = pixelRenderCache{}
-		again := strings.Join(m.renderPixelCanvas(snap, 36, pixelCanvasRows, now), "\n")
-		if first != again {
-			t.Fatalf("scene=%s: frame changed while at rest", sc)
-		}
-		m.pixelVel = 2
-		m.stepPixelMotion()
-		m.stepPixelMotion()
-		moved := strings.Join(m.renderPixelCanvas(snap, 36, pixelCanvasRows, now), "\n")
-		if moved == first {
-			t.Fatalf("scene=%s: frame did not change while moving", sc)
-		}
-	}
-}
-
 func TestPixelThrottlePhysicsCoastsToStop(t *testing.T) {
 	m, _ := newPixelTestModel(t)
 	if m.pixelVel != 0 || m.pixelPos != 0 {
@@ -180,115 +122,15 @@ func TestPixelThrottlePhysicsCoastsToStop(t *testing.T) {
 	}
 }
 
-func TestPixelSceneNeverCoversProse(t *testing.T) {
-	m, _ := newPixelTestModel(t)
+func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
+	m, task := newPixelTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
-	on := m.View()
+	if m.pixelScene != pixelSceneWarp {
+		t.Fatalf("expected default scene warp, got %q", m.pixelScene)
+	}
+	_ = m.View()
 	if !pixelShown(m) {
-		t.Fatalf("expected the scene in the open right column at 160x40")
-	}
-	floatX := m.pixelStripX
-	proseEnd := m.chatProseEndY
-	rect := [4]int{m.pixelStripX, m.pixelStripEndX, m.pixelStripTopY, m.pixelStripEndY}
-	if rect[1]-rect[0]+1 != m.floatingBoxWidth() {
-		t.Fatalf("expected canvas width %d, got %d", m.floatingBoxWidth(), rect[1]-rect[0]+1)
-	}
-	if rect[2] <= m.sidebarEndY || (m.tipEndY >= m.tipTopY && rect[2] <= m.tipEndY) {
-		t.Fatalf("expected the scene below the Sessions box / tip card, got top=%d sidebarEnd=%d tipEnd=%d", rect[2], m.sidebarEndY, m.tipEndY)
-	}
-	if rect[3] >= m.chatComposerTopY-1 || rect[3] > proseEnd {
-		t.Fatalf("expected the scene above the composer within prose rows, got end=%d composer=%d proseEnd=%d", rect[3], m.chatComposerTopY, proseEnd)
-	}
-
-	m.pixelArtOff = true
-	off := m.View()
-	if pixelShown(m) {
-		t.Fatalf("expected no scene with pixel art off")
-	}
-	if m.chatProseEndY != proseEnd {
-		t.Fatalf("pixel scene changed the prose layout: proseEnd %d vs %d", proseEnd, m.chatProseEndY)
-	}
-	onLines, offLines := strings.Split(on, "\n"), strings.Split(off, "\n")
-	if len(onLines) != len(offLines) {
-		t.Fatalf("pixel scene changed the line count: %d vs %d", len(onLines), len(offLines))
-	}
-	for y := range onLines {
-		a := strings.TrimRight(clipANSIWidth(stripANSI(onLines[y]), floatX-1), " ")
-		b := strings.TrimRight(clipANSIWidth(stripANSI(offLines[y]), floatX-1), " ")
-		if a != b {
-			t.Fatalf("row %d left of the scene differs with pixel on:\n on: %q\noff: %q", y, a, b)
-		}
-		if y >= rect[2] && y <= rect[3] {
-			if w := lipgloss.Width(strings.TrimRight(stripANSI(offLines[y]), " ")); w > floatX-2 {
-				t.Fatalf("row %d had prose reaching col %d under the scene (floatX=%d)", y, w, floatX)
-			}
-		}
-	}
-	assertLayoutFits(t, "pixel 160x40", on, 160, 40)
-}
-
-func TestPixelOverlayRefusesNonBlankRows(t *testing.T) {
-	m, task := newPixelTestModel(t)
-	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
-	snap, _ := m.mgr.Snapshot(task.ID)
-	lines := make([]string, 30)
-	for i := range lines {
-		lines[i] = strings.Repeat(" ", 160)
-	}
-	floatW := m.floatingBoxWidth()
-	floatX := 160 - floatW - 1
-
-	m.clearPixelCanvasRect()
-	m.overlayPixelScene(append([]string(nil), lines...), snap, floatX, floatW, 5, 25, nil)
-	if !pixelShown(m) || m.pixelStripTopY != 25-pixelCanvasRows || m.pixelStripEndY != 25 {
-		t.Fatalf("expected bottom-anchored scene rows %d..25 with caption, got %d..%d", 25-pixelCanvasRows, m.pixelStripTopY, m.pixelStripEndY)
-	}
-
-	// One long prose row inside the target area → nothing is drawn at all.
-	blocked := append([]string(nil), lines...)
-	blocked[22] = strings.Repeat("x", floatX) + strings.Repeat(" ", 160-floatX)
-	snapshot := append([]string(nil), blocked...)
-	m.clearPixelCanvasRect()
-	m.overlayPixelScene(blocked, snap, floatX, floatW, 5, 25, nil)
-	if pixelShown(m) {
-		t.Fatalf("expected no scene when prose reaches into the right column")
-	}
-	for i := range blocked {
-		if blocked[i] != snapshot[i] {
-			t.Fatalf("row %d was modified despite the scene being refused", i)
-		}
-	}
-
-	// Tight space: drop the caption first, then hide entirely.
-	m.clearPixelCanvasRect()
-	m.overlayPixelScene(append([]string(nil), lines...), snap, floatX, floatW, 20, 25, nil)
-	if !pixelShown(m) || m.pixelStripEndY-m.pixelStripTopY+1 != pixelCanvasRows {
-		t.Fatalf("expected caption-less scene in exactly %d rows, got %d..%d", pixelCanvasRows, m.pixelStripTopY, m.pixelStripEndY)
-	}
-	m.clearPixelCanvasRect()
-	m.overlayPixelScene(append([]string(nil), lines...), snap, floatX, floatW, 21, 25, nil)
-	if pixelShown(m) {
-		t.Fatalf("expected no scene when fewer than %d rows are free", pixelCanvasRows)
-	}
-}
-
-func TestPixelLayoutGatingClickHoverAndPersistence(t *testing.T) {
-	m, task := newPixelTestModel(t)
-	for _, sz := range []struct {
-		w, h      int
-		wantShown bool
-	}{
-		{120, 40, false}, // Sessions box collapses to a badge below 140 cols: no open column
-		{160, 16, false}, // too short for the scene below the Sessions box
-		{160, 40, true},
-		{184, 44, true},
-	} {
-		m.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
-		view := m.View()
-		assertLayoutFits(t, fmt.Sprintf("pixel %dx%d", sz.w, sz.h), view, sz.w, sz.h)
-		if pixelShown(m) != sz.wantShown {
-			t.Fatalf("%dx%d: scene shown=%v, want %v (rect x=%d..%d y=%d..%d)", sz.w, sz.h, pixelShown(m), sz.wantShown, m.pixelStripX, m.pixelStripEndX, m.pixelStripTopY, m.pixelStripEndY)
-		}
+		t.Fatalf("expected clickable pixel HUD at 160x40")
 	}
 
 	// Competing UI hides it: a focused sidebar.
@@ -303,60 +145,59 @@ func TestPixelLayoutGatingClickHoverAndPersistence(t *testing.T) {
 		t.Fatalf("expected the scene back once the sidebar is unfocused")
 	}
 
-	// Hover shows a pointer and a hint in the caption.
-	cx, cy := m.pixelStripX+4, m.pixelStripTopY+2
+	// Hover shows a pointer and a hint in the HUD.
+	cx, cy := m.pixelStripX+2, m.pixelStripTopY
 	m.updateMouseHover(cx, cy)
 	if !m.pixelHovered {
-		t.Fatalf("expected hover state over the canvas")
+		t.Fatalf("expected hover state over the pixel HUD")
 	}
-	if view := stripANSI(m.View()); !strings.Contains(view, "click ↻ runner") {
-		t.Fatalf("expected hover hint in the caption:\n%s", view)
+	if view := stripANSI(m.View()); !strings.Contains(view, "click ↻ "+string(nextPixelScene(pixelSceneWarp))) {
+		t.Fatalf("expected hover hint in the HUD:\n%s", view)
 	}
-	m.updateMouseHover(m.pixelStripX-3, cy)
+	m.updateMouseHover(10, cy)
 	if m.pixelHovered {
-		t.Fatalf("expected no hover left of the canvas")
+		t.Fatalf("expected no hover away from the pixel HUD")
 	}
 
-	// A click on the same rows but left of the canvas is not a canvas click.
-	if m.pixelScene != pixelSceneJourney {
-		t.Fatalf("expected default scene journey, got %q", m.pixelScene)
-	}
-	m.Update(tea.MouseMsg{X: 10, Y: cy, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	if m.pixelScene != pixelSceneJourney {
-		t.Fatalf("click outside the canvas switched scene to %q", m.pixelScene)
-	}
+	// Clicking the HUD cycles warp → europa.
 	_ = m.View()
-	m.Update(tea.MouseMsg{X: cx, Y: m.pixelStripTopY + 1, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	if m.pixelScene != pixelSceneRunner {
-		t.Fatalf("expected click to cycle journey → runner, got %q", m.pixelScene)
+	m.Update(tea.MouseMsg{X: cx, Y: cy, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if m.pixelScene != nextPixelScene(pixelSceneWarp) {
+		t.Fatalf("expected click to cycle warp → %s, got %q", nextPixelScene(pixelSceneWarp), m.pixelScene)
 	}
 
-	// /pixel off hides and persists; the scene choice persists too.
+	// /pixel off hides and persists; scene choice persists too.
 	snap, _ := m.mgr.Snapshot(task.ID)
 	m.executeSlashCommand(snap, "pixel", "off")
 	_ = m.View()
 	if !m.pixelArtOff || pixelShown(m) {
 		t.Fatalf("expected /pixel off to hide the scene")
 	}
-	if again := NewModel(m.mgr); !again.pixelArtOff || again.pixelScene != pixelSceneRunner {
-		t.Fatalf("expected off + runner to persist, got off=%v scene=%q", again.pixelArtOff, again.pixelScene)
+	if again := NewModel(m.mgr); !again.pixelArtOff || again.pixelScene != nextPixelScene(pixelSceneWarp) {
+		t.Fatalf("expected off + scene to persist, got off=%v scene=%q", again.pixelArtOff, again.pixelScene)
 	}
-	m.executeSlashCommand(snap, "pixel", "train")
-	if m.pixelArtOff || m.pixelScene != pixelSceneTrain {
-		t.Fatalf("expected /pixel train to enable the train, got off=%v scene=%q", m.pixelArtOff, m.pixelScene)
+	m.executeSlashCommand(snap, "pixel", "galaxy")
+	if m.pixelArtOff || m.pixelScene != pixelSceneGalaxy {
+		t.Fatalf("expected /pixel galaxy to enable galaxy, got off=%v scene=%q", m.pixelArtOff, m.pixelScene)
 	}
-	if again := NewModel(m.mgr); again.pixelArtOff || again.pixelScene != pixelSceneTrain {
-		t.Fatalf("expected on + train to persist, got off=%v scene=%q", again.pixelArtOff, again.pixelScene)
+	if again := NewModel(m.mgr); again.pixelArtOff || again.pixelScene != pixelSceneGalaxy {
+		t.Fatalf("expected on + galaxy to persist, got off=%v scene=%q", again.pixelArtOff, again.pixelScene)
 	}
-	m.executeSlashCommand(snap, "pixel", "nonsense")
-	if m.pixelScene != pixelSceneTrain || m.pixelArtOff {
-		t.Fatalf("bad /pixel arg must not change state")
+	// Retired Gen-1 / life scenes fall back cleanly to warp when loaded from disk, and are rejected as /pixel args.
+	for _, retired := range []string{"journey", "runner", "boat", "plane", "train", "factory", "life"} {
+		if got := parsePixelScene(retired); got != pixelSceneWarp {
+			t.Fatalf("retired scene %q should fall back to warp, got %q", retired, got)
+		}
+		m.executeSlashCommand(snap, "pixel", retired)
+		if m.pixelScene != pixelSceneGalaxy || m.pixelArtOff {
+			t.Fatalf("retired /pixel %q must not change active state", retired)
+		}
 	}
 }
 
 func TestPixelSceneCycleCoversEveryScene(t *testing.T) {
 	seen := map[pixelSceneKind]bool{}
-	s := pixelSceneJourney
+	s := pixelSceneWarp
 	for i := 0; i < len(pixelSceneOrder); i++ {
 		seen[s] = true
 		if got := parsePixelScene(string(s)); got != s {
@@ -367,8 +208,8 @@ func TestPixelSceneCycleCoversEveryScene(t *testing.T) {
 		}
 		s = nextPixelScene(s)
 	}
-	if s != pixelSceneJourney || len(seen) != len(pixelSceneOrder) {
-		t.Fatalf("cycle should visit all %d scenes and return to journey, visited %d ending at %q", len(pixelSceneOrder), len(seen), s)
+	if s != pixelSceneWarp || len(seen) != len(pixelSceneOrder) {
+		t.Fatalf("cycle should visit all %d scenes and return to warp, visited %d ending at %q", len(pixelSceneOrder), len(seen), s)
 	}
 }
 
@@ -405,8 +246,8 @@ func TestSlashTabShowsDetailedInfoAndSubcommands(t *testing.T) {
 	assertLayoutFits(t, "slash arg dropdown", m.View(), 120, 30)
 	for _, want := range []string{
 		"[on|off|color|mono|<scene>]",
-		"journey",
-		"runner",
+		"warp",
+		"europa",
 		"Your typing powers the scene",
 	} {
 		if !strings.Contains(view, want) {
@@ -414,13 +255,13 @@ func TestSlashTabShowsDetailedInfoAndSubcommands(t *testing.T) {
 		}
 	}
 
-	// Filter subcommands by typing "fa" -> narrows to "factory", then Enter executes "/pixel factory"!
-	for _, r := range "fa" {
+	// Filter subcommands by typing "ga" -> narrows to "galaxy", then Enter executes "/pixel galaxy"!
+	for _, r := range "ga" {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.pixelScene != pixelSceneFactory {
-		t.Fatalf("expected Enter on filtered '/pixel fa' to switch scene to factory, got %q", m.pixelScene)
+	if m.pixelScene != pixelSceneGalaxy {
+		t.Fatalf("expected Enter on filtered '/pixel ga' to switch scene to galaxy, got %q", m.pixelScene)
 	}
 	if len(m.inputRunes) != 0 {
 		t.Fatalf("expected composer cleared after Enter, got %q", string(m.inputRunes))
@@ -447,30 +288,7 @@ func TestSlashTabShowsDetailedInfoAndSubcommands(t *testing.T) {
 	}
 }
 
-// TestPixelDump prints scenes as raw dot grids + braille for eyeballing compositions:
-//
-//	DXH_PIXEL_DUMP=1 SCENE=boat go test ./internal/tui -run TestPixelDump -v
-func TestPixelDump(t *testing.T) {
-	if os.Getenv("DXH_PIXEL_DUMP") == "" {
-		t.Skip("set DXH_PIXEL_DUMP=1 to print scene frames")
-	}
-	scene := parsePixelScene(os.Getenv("SCENE"))
-	for _, s := range []struct {
-		name     string
-		pos, vel float64
-		ev       int
-		hour     float64
-	}{{"rest", 0, 0, 0, 14}, {"cruise", 140, 1.8, 0, 18.2}, {"fast", 260, 3.2, 0, 22}, {"event", 300, 2.4, 9, 10}} {
-		c := newPixelWorld(72, pixelCanvasRows*4, scene, s.pos, s.vel, s.ev, s.pos, false, s.hour).draw()
-		fmt.Printf("=== %s %s ===\n%s", scene, s.name, c.asciiDots())
-		for _, ln := range c.render(monoPalette(colorAccent)) {
-			fmt.Println(stripANSISimple(ln) + "|")
-		}
-	}
-}
-
-// TestPixelPreviewPNG renders every scene at day / dusk / night (and mono) as PNG previews of
-// the coloured braille, for eyeballing palettes:
+// TestPixelPreviewPNG renders every ambient scene as PNG previews of the coloured braille:
 //
 //	DXH_PIXEL_PNG=/tmp/px go test ./internal/tui -run TestPixelPreviewPNG
 func TestPixelPreviewPNG(t *testing.T) {
@@ -479,45 +297,7 @@ func TestPixelPreviewPNG(t *testing.T) {
 		t.Skip("set DXH_PIXEL_PNG=<dir> to write PNG previews")
 	}
 	hero := colorCodex
-	type shot struct {
-		name     string
-		pos, vel float64
-		hour     float64
-		mono     bool
-	}
-	shots := []shot{{"day", 150, 1.6, 13, false}, {"dusk", 150, 1.6, 18.4, false}, {"night", 150, 1.6, 22, false}, {"mono", 150, 1.6, 18.4, true}}
-	var rows []*image.RGBA
-	scenes := 0
-	for _, sc := range pixelSceneOrder {
-		if isSpaceScene(sc) {
-			continue
-		}
-		scenes++
-		for _, sh := range shots {
-			pos := sh.pos
-			if sc == pixelSceneJourney {
-				pos = 1500 // out at sea
-			}
-			w := newPixelWorld(72, pixelCanvasRows*4, sc, pos, sh.vel, 0, pos, true, sh.hour)
-			c := w.draw()
-			pal := colorPalette(hero, w.period())
-			if sh.mono {
-				pal = monoPalette(hero)
-			}
-			rows = append(rows, canvasPNG(c, pal))
-		}
-	}
-	// Grid: one row per scene, one column per shot.
 	const gap = 6
-	cw, ch := rows[0].Bounds().Dx(), rows[0].Bounds().Dy()
-	cols := len(shots)
-	out := image.NewRGBA(image.Rect(0, 0, cols*(cw+gap)+gap, scenes*(ch+gap)+gap))
-	draw.Draw(out, out.Bounds(), &image.Uniform{color.RGBA{0x0D, 0x11, 0x17, 0xFF}}, image.Point{}, draw.Src)
-	for i, img := range rows {
-		x := gap + (i%cols)*(cw+gap)
-		y := gap + (i/cols)*(ch+gap)
-		draw.Draw(out, image.Rect(x, y, x+cw, y+ch), img, image.Point{}, draw.Src)
-	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +315,6 @@ func TestPixelPreviewPNG(t *testing.T) {
 		y := gap + i*(wh+gap)
 		draw.Draw(wimg, image.Rect(gap, y, gap+ww, y+wh), img, image.Point{}, draw.Src)
 	}
-	// Orbit and black hole: rest, cruise, and the Enter flourish, on a wide sky.
 	for _, sc := range spaceScenesForTest() {
 		if sc == pixelSceneWarp {
 			continue
@@ -572,14 +351,6 @@ func TestPixelPreviewPNG(t *testing.T) {
 	}
 	defer wf.Close()
 	if err := png.Encode(wf, wimg); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Create(dir + "/pixel_scenes.png")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if err := png.Encode(f, out); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -627,8 +398,9 @@ func TestPixelColorAndMonoPersistAndDiffer(t *testing.T) {
 	// Resolve each cell's colour directly (tests have no colour TTY, so ANSI is stripped).
 	distinct := func(pal func(uint8, pixelMat) lipgloss.TerminalColor, c *dotCanvas) map[string]bool {
 		seen := map[string]bool{}
-		for row := 0; row < pixelCanvasRows; row++ {
-			for col := 0; col < 36; col++ {
+		cols, rows := (c.w+1)/2, (c.h+3)/4
+		for row := 0; row < rows; row++ {
+			for col := 0; col < cols; col++ {
 				if bits, ink, mat := c.cell(col, row); bits != 0 {
 					ac, _ := pal(ink, mat).(lipgloss.AdaptiveColor)
 					seen[ac.Dark] = true
@@ -637,13 +409,14 @@ func TestPixelColorAndMonoPersistAndDiffer(t *testing.T) {
 		}
 		return seen
 	}
-	for _, sc := range pixelSceneOrder {
-		w := newPixelWorld(72, pixelCanvasRows*4, sc, 150, 1.6, 0, 150, true, 18.4)
-		c := w.draw()
-		col := distinct(colorPalette(colorCodex, w.period()), c)
+	an := spaceAnchor{cx: 150, cy: 76, r: 84, top: 8, bottom: 144, chatTop: 8, chatBottom: 144}
+	for _, sc := range []pixelSceneKind{pixelSceneNeon, pixelSceneAurora, pixelSceneEuropa, pixelSceneHole, pixelSceneGalaxy, pixelSceneDisco} {
+		c := newDotCanvas(240, 144)
+		drawSpaceSceneForTest(c, sc, an, 300, 2.0, 0)
+		col := distinct(colorPalette(colorCodex, periodNight), c)
 		mono := distinct(monoPalette(colorCodex), c)
-		if len(col) < 6 || len(col) <= len(mono) {
-			t.Fatalf("scene=%s: expected a rich colour palette (%d colours) beyond mono (%d)", sc, len(col), len(mono))
+		if len(col) < 3 {
+			t.Fatalf("scene=%s: expected colour palette (%d colours)", sc, len(col))
 		}
 		for hex := range mono {
 			switch hex {
@@ -657,6 +430,7 @@ func TestPixelColorAndMonoPersistAndDiffer(t *testing.T) {
 		t.Fatalf("shadeHex: got %s", got)
 	}
 
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
 	snap, _ := m.mgr.Snapshot(task.ID)
 	m.executeSlashCommand(snap, "pixel", "mono")
 	if !m.pixelMono || m.pixelArtOff {
@@ -665,8 +439,8 @@ func TestPixelColorAndMonoPersistAndDiffer(t *testing.T) {
 	if again := NewModel(m.mgr); !again.pixelMono {
 		t.Fatalf("expected mono to persist across restart")
 	}
-	_ = m.renderPixelCanvas(snap, 36, pixelCanvasRows, m.currentNow())
-	if !m.pixelCache.key.mono {
+	_ = m.View()
+	if !m.warpCache.key.mono {
 		t.Fatalf("expected the render cache to key on mono")
 	}
 	m.executeSlashCommand(snap, "pixel", "color")
@@ -691,6 +465,7 @@ func unwarp(s string) string {
 }
 
 func TestPixelWarpFillsBlankSpaceOnly(t *testing.T) {
+	collisionRun() // in the app the first frame is just stars while this computes
 	for _, scene := range spaceScenesForTest() {
 		for _, sz := range []struct{ w, h int }{{184, 44}, {160, 40}, {100, 30}} {
 			checkSpaceSceneFrame(t, scene, sz.w, sz.h)
@@ -921,9 +696,6 @@ func TestPixelWarpDump(t *testing.T) {
 	m, _ := newPixelTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
 	m.pixelScene = parsePixelScene(os.Getenv("SCENE"))
-	if !isSpaceScene(m.pixelScene) {
-		m.pixelScene = pixelSceneWarp
-	}
 	for _, st := range []struct {
 		name string
 		vel  float64
@@ -1049,18 +821,12 @@ func TestPixelWarpHyperspaceKicksInOnlyAtHighSpeed(t *testing.T) {
 	}
 }
 
-// spaceScenesForTest lists every scene drawn behind the whole chat.
+// spaceScenesForTest lists every ambient scene.
 func spaceScenesForTest() []pixelSceneKind {
-	var out []pixelSceneKind
-	for _, s := range pixelSceneOrder {
-		if isSpaceScene(s) {
-			out = append(out, s)
-		}
-	}
-	return out
+	return append([]pixelSceneKind(nil), pixelSceneOrder...)
 }
 
-// drawSpaceSceneForTest renders one space scene onto c without a Model (life gets a fresh soup).
+// drawSpaceSceneForTest renders one ambient scene onto c without a Model.
 func drawSpaceSceneForTest(c *dotCanvas, sc pixelSceneKind, an spaceAnchor, pos, vel float64, ev int) {
 	st := ambientState{pos: pos, drift: 30, vel: vel, event: ev, eventPos: pos}
 	switch sc {
@@ -1084,16 +850,24 @@ func drawSpaceSceneForTest(c *dotCanvas, sc pixelSceneKind, an spaceAnchor, pos,
 		drawSnowField(c, an, st)
 	case pixelSceneRadar:
 		drawRadarField(c, an, st, []radarBlip{{id: "a", name: "dxh", state: 1}, {id: "b", name: "api", state: 2}, {id: "c", name: "docs"}})
-	case pixelSceneLife:
-		l := &lifeState{w: c.w / lifeCell, h: c.h / lifeCell}
-		l.cells = make([]uint8, l.w*l.h)
-		l.soup(0, 0, l.w, l.h, 0.16, 7)
-		for i := 0; i < int(pos/lifeGenDots)%40+5; i++ {
-			l.step()
-		}
-		drawLifeField(c, l)
 	case pixelSceneGalaxy:
 		drawGalaxyField(c, an, st)
+	case pixelScenePulsar:
+		drawPulsarField(c, an, st)
+	case pixelSceneBinary:
+		drawBinaryField(c, an, st)
+	case pixelSceneComet:
+		drawCometField(c, an, st)
+	case pixelSceneSaturn:
+		drawSaturnField(c, an, st)
+	case pixelSceneEarth:
+		drawEarthField(c, an, st)
+	case pixelSceneNebula:
+		drawNebulaField(c, an, st)
+	case pixelSceneCollision:
+		drawCollisionField(c, an, st)
+	case pixelSceneTransit:
+		drawTransitField(c, an, st)
 	default:
 		drawWarpField(c, pos, vel, ev)
 	}
@@ -1152,27 +926,60 @@ func TestPixelAmbientScenesDriftWhenIdleAndRespondToTyping(t *testing.T) {
 	}
 }
 
-func TestPixelLifeSeedsFromKeystrokesAndEvolves(t *testing.T) {
-	m, task := newPixelTestModel(t)
-	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
-	snap, _ := m.mgr.Snapshot(task.ID)
-	m.executeSlashCommand(snap, "pixel", "life")
-	_ = m.View()
-	if m.life == nil || m.life.alive() == 0 {
-		t.Fatalf("expected an initial soup")
+func TestPixelDropdownLivePreview(t *testing.T) {
+	m, _ := newPixelTestModel(t)
+	m.pixelScene = pixelSceneWarp
+	m.pixelArtOff = true // even when pixel art is off, browsing /pixel options previews live!
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 42})
+
+	// 1. Filtering to "europa" previews the full-chat scene above without mutating saved state.
+	m.inputRunes = []rune("/pixel eur")
+	m.inputPos = len(m.inputRunes)
+	m.slashCursor = 0
+	m.slashHidden = false
+	vEuropa := m.View()
+	assertLayoutFits(t, "pixel-preview-europa-160x42", vEuropa, 160, 42)
+	plainEuropa := stripANSI(vEuropa)
+	if !strings.ContainsFunc(plainEuropa, isBrailleRune) {
+		t.Fatalf("expected live braille preview of europa above composer")
 	}
-	gen0, seeded0 := m.life.gen, m.life.seeded
-	for _, r := range "seed some cells please" {
-		m.insertInputRune(r)
+	if !strings.Contains(plainEuropa, "preview · Enter to keep") {
+		t.Fatalf("expected preview HUD indicator while picking /pixel europa")
 	}
-	for i := 0; i < 5; i++ {
-		m.stepPixelMotion()
+	if m.pixelScene != pixelSceneWarp || !m.pixelArtOff || m.pixelPreviewing {
+		t.Fatalf("preview must not mutate saved pixel state (scene=%q off=%v previewing=%v)", m.pixelScene, m.pixelArtOff, m.pixelPreviewing)
 	}
-	_ = m.View()
-	if m.life.seeded <= seeded0 {
-		t.Fatalf("expected keystrokes to seed cells (%d → %d)", seeded0, m.life.seeded)
+
+	// 2. Preview also works cleanly on narrower terminals (100x34).
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 34})
+	m.inputRunes = []rune("/pixel ga")
+	m.inputPos = len(m.inputRunes)
+	m.slashCursor = 0
+	vGalaxyNarrow := m.View()
+	assertLayoutFits(t, "pixel-preview-galaxy-100x34", vGalaxyNarrow, 100, 34)
+	plainGalaxyNarrow := stripANSI(vGalaxyNarrow)
+	if !strings.ContainsFunc(plainGalaxyNarrow, isBrailleRune) || !strings.Contains(plainGalaxyNarrow, "preview · Enter to keep") {
+		t.Fatalf("expected live preview above composer on narrow terminal:\n%s", plainGalaxyNarrow)
 	}
-	if m.life.gen <= gen0 {
-		t.Fatalf("expected typing to advance generations (%d → %d)", gen0, m.life.gen)
+
+	// 3. Pressing Esc closes the dropdown and immediately reverts to saved pixelArtOff=true.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	vAfterEsc := stripANSI(m.View())
+	if strings.Contains(vAfterEsc, "preview · Enter to keep") {
+		t.Fatalf("expected preview to stop after Esc")
+	}
+	if m.pixelScene != pixelSceneWarp || !m.pixelArtOff {
+		t.Fatalf("expected original settings preserved after Esc, got scene=%q off=%v", m.pixelScene, m.pixelArtOff)
+	}
+
+	// 4. Arrow navigation in /pixel dropdown nudges velocity so scenes animate while browsing.
+	m.pixelVel = 0
+	m.inputRunes = []rune("/pixel ")
+	m.inputPos = len(m.inputRunes)
+	m.slashHidden = false
+	m.slashCursor = 0
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if m.pixelVel <= 0 {
+		t.Fatalf("expected down arrow in /pixel dropdown to nudge preview motion, got vel=%v", m.pixelVel)
 	}
 }

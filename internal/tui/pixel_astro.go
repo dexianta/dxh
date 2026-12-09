@@ -1,0 +1,614 @@
+package tui
+
+import (
+	"fmt"
+	"math"
+)
+
+// Astro scenes drawn behind the whole chat, like warp and the black hole: everything is a pure
+// function of distance typed (pos) and idle drift, so typing drives the motion and the scene
+// keeps a slow idle life of its own.
+
+// astroCentre puts a scene's centrepiece in the open area right of the prose (centred on
+// narrow screens), and returns a comfortable size for it in dots.
+func astroCentre(c *dotCanvas, an spaceAnchor) (cx, cy, size float64) {
+	w := float64(c.w)
+	top, bottom := an.chatTop, math.Min(an.chatBottom, float64(c.h))
+	openH := an.bottom - an.top
+	if an.r >= 30 && openH >= 40 && an.cx > w*0.55 {
+		return an.cx, an.top + openH*0.48, clampF(math.Min(an.r, openH*0.5), 24, 110)
+	}
+	return w / 2, (top + bottom) / 2, clampF(math.Min(w*0.22, (bottom-top)*0.4), 18, 90)
+}
+
+// noiseGrid evaluates a smooth field once per 2×2 block of dots — the fields these scenes
+// threshold and dither change over a dozen dots or more — so full-screen scenes stay cheap
+// to redraw on every tick.
+type noiseGrid struct {
+	stride int
+	vals   []float32
+	fn     func(x, y float64) float64
+}
+
+func newNoiseGrid(w, h int, fn func(x, y float64) float64) *noiseGrid {
+	g := &noiseGrid{stride: w/2 + 1, fn: fn}
+	g.vals = make([]float32, g.stride*(h/2+1))
+	for i := range g.vals {
+		g.vals[i] = -1
+	}
+	return g
+}
+
+func (g *noiseGrid) at(x, y int) float64 {
+	bx, by := x>>1, y>>1
+	i := by*g.stride + bx
+	if x < 0 || y < 0 || bx >= g.stride || i >= len(g.vals) {
+		return g.fn(float64(x), float64(y))
+	}
+	if v := g.vals[i]; v >= 0 {
+		return float64(v)
+	}
+	v := g.fn(float64(bx*2), float64(by*2))
+	g.vals[i] = float32(v)
+	return v
+}
+
+// ---------------------------------------------------------------------------------------
+// /pixel pulsar: a neutron star — a tiny blazing core inside a rotating dipole magnetosphere,
+// wrapped in the wisps of the supernova that made it — whose two lighthouse beams sweep round
+// across the whole screen. The magnetic axis is tilted from the spin axis, and the spin axis
+// is tipped towards us, so once a turn the north beam brushes our line of sight and the star
+// pulses. Idle it turns slowly (the readout shows the first pulsar's 1.337 s period); typing
+// spins it up towards the Crab's 33 ms; Enter is a glitch — a starquake flash and shock ring.
+
+const (
+	pulsarIncl     = 0.8  // magnetic axis tilt from the spin axis (~46°)
+	pulsarView     = 0.72 // spin axis tipped towards us (~41°), so a beam brushes our line of sight
+	pulsarRoll     = -0.3 // the spin axis leans a little off vertical on screen
+	pulsarSpinDots = 6.0  // dots of travel per radian of spin
+	pulsarIdleRate = 6.0  // spin per dot of idle drift (~20 s a turn at rest)
+)
+
+// pulsarSpin is the spin phase (radians).
+func pulsarSpin(pos, drift float64) float64 {
+	return (pos + drift*pulsarIdleRate) / pulsarSpinDots
+}
+
+// pulsarAxis is the magnetic axis at spin phase phi as a unit vector in screen terms
+// (x right, y down, z towards the viewer).
+func pulsarAxis(phi float64) (x, y, z float64) {
+	x = math.Sin(pulsarIncl) * math.Cos(phi)
+	y = -math.Cos(pulsarIncl)
+	z = math.Sin(pulsarIncl) * math.Sin(phi)
+	cv, sv := math.Cos(pulsarView), math.Sin(pulsarView)
+	y, z = y*cv+z*sv, -y*sv+z*cv // tip the spin axis towards the viewer
+	cr, sr := math.Cos(pulsarRoll), math.Sin(pulsarRoll)
+	x, y = x*cr-y*sr, x*sr+y*cr // and lean it on screen
+	return x, y, z
+}
+
+func drawPulsarField(c *dotCanvas, an spaceAnchor, st ambientState) {
+	w, h := float64(c.w), float64(c.h)
+	cx, cy, size := astroCentre(c, an)
+	phi := pulsarSpin(st.pos, st.drift)
+	mx, my, mz := pulsarAxis(phi)
+	pulse := smoothstep(0.9, 0.995, mz) // the north beam sweeping across our line of sight
+
+	drawBackdropStars(c, 921, 0.0014)
+
+	// Supernova remnant: faint filaments in a broken ring well outside the star.
+	c.use(matPulsarField)
+	for k := 0; k < 700; k++ {
+		a := hash01(k, 922) * 2 * math.Pi
+		rr := size * (1.45 + 0.5*hash01(k, 923))
+		if noise2(math.Cos(a)*2.2+rr*0.02, math.Sin(a)*2.2, 924) < 0.58 {
+			continue
+		}
+		c.set(roundInt(cx+math.Cos(a)*rr*1.25), roundInt(cy+math.Sin(a)*rr*0.8), inkFar)
+	}
+
+	// Beams: a narrow cone along each end of the magnetic axis, out past the screen edge,
+	// foreshortened as it swings towards or away from us; faint ghosts trail the sweep.
+	diag := math.Hypot(w, h)
+	beam := func(sgn, ph float64, frac float64, ghost bool, salt uint32) {
+		bx, by, bz := pulsarAxis(ph)
+		dx, dy := sgn*bx, sgn*by
+		p := math.Hypot(dx, dy)
+		if p < 0.05 {
+			return // pointing straight at (or away from) us: the pulse flash covers it
+		}
+		ux, uy := dx/p, dy/p
+		nx, ny := -uy, ux
+		L := diag * p * 1.1
+		towards := sgn*bz > 0
+		c.use(matPulsarBeam)
+		// The core: a bright line along the axis, breaking into dashes far out.
+		if !ghost {
+			for t := 3.0; t < L; t += 1 + t/90 {
+				ink := inkMid
+				switch {
+				case t < 18 || (towards && t < L*0.35):
+					ink = inkLight
+				case t < L*0.45:
+					ink = inkNear
+				}
+				c.set(roundInt(cx+ux*t*1.15), roundInt(cy+uy*t), ink)
+			}
+		}
+		// The glow around it: a tight cone of particles, thinning with distance.
+		n := int(L * 0.9 * frac)
+		for k := 0; k < n; k++ {
+			t := L * math.Pow(hash01(k, salt), 0.85)
+			spread := 0.5 + t*0.026
+			if ghost {
+				spread = 0.4 + t*0.012
+			}
+			off := (hash01(k, salt+1) + hash01(k, salt+2) - 1) * spread
+			ink := inkFar
+			if !ghost && (t < L*0.3 || (towards && t < L*0.5)) {
+				ink = inkMid
+			}
+			c.set(roundInt(cx+(ux*t+nx*off)*1.15), roundInt(cy+uy*t+ny*off), ink)
+		}
+	}
+	ghosts := 2 + int(st.vel*1.2)
+	for g := ghosts; g >= 1; g-- {
+		gp := phi - float64(g)*0.1*(1+st.vel*0.5)
+		beam(1, gp, 0.22, true, 930+uint32(g)*4)
+		beam(-1, gp, 0.22, true, 950+uint32(g)*4)
+	}
+	beam(1, phi, 1, false, 925)
+	beam(-1, phi, 1, false, 940)
+
+	// The magnetosphere: closed dipole loops (r = L·sin²θ) around the magnetic axis, turning
+	// with the star.
+	ax, ay, az := mx, my, mz
+	e1x, e1y, e1z := ay, -ax, 0.0 // ⟂ to the axis (axis × z)
+	if n := math.Hypot(e1x, e1y); n > 1e-6 {
+		e1x, e1y = e1x/n, e1y/n
+	} else {
+		e1x, e1y = 1, 0
+	}
+	e2x, e2y := ay*e1z-az*e1y, az*e1x-ax*e1z // axis × e1 (x, y: the loops are projected flat)
+	c.use(matPulsarField)
+	for _, L := range []float64{0.32, 0.55, 0.85} {
+		loopL := size * L
+		for psi := 0.0; psi < 2*math.Pi-0.01; psi += math.Pi / 3 {
+			lx, ly := math.Inf(1), math.Inf(1)
+			cp, sp := math.Cos(psi), math.Sin(psi)
+			for th := 0.12; th < math.Pi-0.12; th += 0.02 {
+				r := loopL * math.Sin(th) * math.Sin(th)
+				px := r * (math.Cos(th)*ax + math.Sin(th)*(cp*e1x+sp*e2x))
+				py := r * (math.Cos(th)*ay + math.Sin(th)*(cp*e1y+sp*e2y))
+				x, y := cx+px*1.15, cy+py
+				if math.Hypot(x-lx, y-ly) < 2.2 || math.Hypot(px, py) < 3 {
+					continue
+				}
+				lx, ly = x, y
+				ink := inkFar
+				if r < loopL*0.3 {
+					ink = inkMid
+				}
+				c.set(roundInt(x), roundInt(y), ink)
+			}
+		}
+	}
+
+	// The star: a glow, the core, and a burst of diffraction spikes on each pulse or glitch.
+	glitch := 0.0
+	if st.event > 0 {
+		glitch = math.Max(0, 1-st.eventPhase()*4)
+	}
+	flash := math.Max(pulse, glitch)
+	rc := 2.2 + 1.3*flash
+	c.use(matPulsarGlow)
+	c.disc(cx, cy, rc*2.3, inkMid, func(x, y int) bool { return (x+y)%2 == 0 })
+	c.use(matPulsarCore)
+	c.disc(cx, cy, rc, inkLight, nil)
+	if flash > 0.05 {
+		spike := 4 + 30*flash
+		c.use(matPulsarCore)
+		for _, d := range [][2]float64{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+			for s := rc; s < spike; s += 1 {
+				ink := inkLight
+				if s > spike*0.55 {
+					ink = inkNear
+				}
+				c.set(roundInt(cx+d[0]*s*1.6), roundInt(cy+d[1]*s), ink)
+			}
+		}
+		for _, d := range [][2]float64{{1, 1}, {-1, 1}, {1, -1}, {-1, -1}} {
+			for s := rc; s < spike*0.4; s += 1 {
+				c.set(roundInt(cx+d[0]*s*0.9), roundInt(cy+d[1]*s*0.7), inkNear)
+			}
+		}
+	}
+	// Glitch: a starquake shock ring rolling out from the star.
+	if st.event > 0 {
+		p := st.eventPhase()
+		r := 3 + p*size*1.6
+		ink := inkLight
+		switch {
+		case p > 0.7:
+			ink = inkMid
+		case p > 0.35:
+			ink = inkNear
+		}
+		c.use(matPulsarGlow)
+		for _, rr := range []float64{r, r - 2.2} {
+			if rr < 2 {
+				continue
+			}
+			for a := 0.0; a < 2*math.Pi; a += 0.9 / rr {
+				if hash01(int(a*100+rr), 960) < 0.1 {
+					continue
+				}
+				c.set(roundInt(cx+math.Cos(a)*rr*1.25), roundInt(cy+math.Sin(a)*rr*0.85), ink)
+			}
+			ink = inkMid
+		}
+	}
+}
+
+// pulsarReadout is the HUD figure: the pulse period, from the first pulsar's 1.337 s at rest
+// to the Crab's 33 ms flat out.
+func pulsarReadout(vel float64, glitch bool) string {
+	if glitch {
+		return "glitch!"
+	}
+	rate := (vel + warpIdleDrift*pulsarIdleRate) / pulsarSpinDots
+	idle := warpIdleDrift * pulsarIdleRate / pulsarSpinDots
+	top := (pixelMaxVel + warpIdleDrift*pulsarIdleRate) / pulsarSpinDots
+	k := math.Log(1.337/0.033) / math.Log(top/idle)
+	p := 1.337 * math.Pow(idle/math.Max(rate, idle), k)
+	if p >= 1 {
+		return fmt.Sprintf("P %.3f s", p)
+	}
+	return fmt.Sprintf("P %.0f ms", p*1000)
+}
+
+// ---------------------------------------------------------------------------------------
+// /pixel binary: twin stars in a close orbit. The swollen orange star overflows its Roche
+// lobe and a stream of gas arcs — bent by the Coriolis force — onto the hot little companion's
+// accretion disk, while the pair, losing energy to gravitational waves (a faint two-armed
+// spiral rippling out across the whole screen), spirals in faster and faster: the chirp. They
+// merge in a flash, one big ripple sweeps the sky, a glowing shell fades, a cloud gathers and
+// a new pair forms. Typing is time; Enter sets off a nova on the companion.
+
+const (
+	binaryCycle     = 2600.0 // time per life cycle (dots of typing)
+	binaryIdleRate  = 6.0    // time per dot of idle drift
+	binaryStart     = 0.18   // the scene opens part-way into a cycle
+	binaryMergeAt   = 0.80   // share of the cycle spent spiralling in
+	binaryShellEnd  = 0.90   // merger flash and shell until here, then a new pair forms
+	binaryOrbitDots = 9.0    // time per radian of orbit at the widest separation
+	binarySquash    = 0.34   // the orbit seen at an angle
+	binaryDonorArm  = 0.625  // donor's distance from the barycentre, as a share of the separation
+	binaryPeriod0   = 9.6    // orbital period at the widest separation, hours (readout)
+)
+
+// binaryPhase is where the pair is in its life cycle: u (0..1) through the cycle, tau
+// (0..1) through the inspiral, a the separation as a share of the widest one, phi the
+// orbital phase.
+type binaryPhase struct {
+	u, tau, a, phi float64
+}
+
+func binaryAt(pos, drift float64) binaryPhase {
+	t := (pos+drift*binaryIdleRate)/binaryCycle + binaryStart
+	u := t - math.Floor(t)
+	tau := math.Min(u/binaryMergeAt, 0.9995)
+	// Gravitational-wave inspiral: a ∝ (1-τ)^¼, so ω ∝ a^-3/2 = (1-τ)^-3/8, integrated.
+	a := math.Pow(1-tau, 0.25)
+	span := binaryCycle * binaryMergeAt / binaryOrbitDots
+	phi := span * 1.6 * (1 - math.Pow(1-tau, 0.625))
+	return binaryPhase{u: u, tau: tau, a: a, phi: phi}
+}
+
+func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
+	w, h := float64(c.w), float64(c.h)
+	top, bottom := an.chatTop, math.Min(an.chatBottom, h)
+	cx, cy, size := astroCentre(c, an)
+	a0 := size * 1.25
+	bp := binaryAt(st.pos, st.drift)
+	clock := (st.pos + st.drift*binaryIdleRate) // for flows that don't care about the cycle
+
+	drawBackdropStars(c, 971, 0.0014)
+
+	inspiral := bp.u < binaryMergeAt
+	sep := a0 * math.Max(bp.a, 0.16)
+	// Positions: the donor (A, orange) and the companion (B, hot) about the barycentre.
+	angA, angB := bp.phi, bp.phi+math.Pi
+	ax, ay := cx+math.Cos(angA)*sep*binaryDonorArm*1.15, cy+math.Sin(angA)*sep*binaryDonorArm*binarySquash
+	bx, by := cx+math.Cos(angB)*sep*(1-binaryDonorArm)*1.15, cy+math.Sin(angB)*sep*(1-binaryDonorArm)*binarySquash
+
+	// Gravitational waves: a two-armed spiral of crests moving outward, its arms locked to
+	// the orbit, tightening and strengthening as the pair closes in.
+	if inspiral {
+		lambda := math.Max(7, 70*math.Pow(bp.a, 1.5))
+		k := 2 * math.Pi / lambda
+		amp := 1 / math.Max(bp.a, 0.2)
+		c.use(matGravWave)
+		for y := int(top); y < int(bottom); y++ {
+			for x := 0; x < c.w; x++ {
+				dx, dy := (float64(x)-cx)/1.15, (float64(y)-cy)/0.62
+				rr := math.Hypot(dx, dy)
+				if rr < sep*0.9 {
+					continue
+				}
+				v := math.Cos(k*rr - 2*bp.phi + 2*math.Atan2(dy, dx))
+				if v < 0.93 {
+					continue
+				}
+				if hash01(x*7919+y, 972) > clampF(amp*26/(rr+24), 0, 0.85) {
+					continue
+				}
+				ink := inkFar
+				if rr < a0*2.2 && amp > 1.6 {
+					ink = inkMid
+				}
+				c.set(x, y, ink)
+			}
+		}
+	}
+
+	if inspiral {
+		rA := sep * 0.22
+		rB := 2.6
+		rDisk := math.Max(5, sep*0.26)
+		donor := func() {
+			tx, ty := bx-ax, by-ay
+			toward := math.Atan2(ty, tx/1.15)
+			c.use(matBinaryGiant)
+			for y := int(ay - rA*1.6); y <= int(ay+rA*1.6); y++ {
+				for x := int(ax - rA*2.4); x <= int(ax+rA*2.4); x++ {
+					dx, dy := (float64(x)-ax)/1.15, float64(y)-ay
+					d := math.Hypot(dx, dy)
+					// Overflowing its Roche lobe: drawn out into a point towards the companion.
+					cosd := math.Cos(math.Atan2(dy, dx) - toward)
+					reff := rA * (1 + 0.5*math.Pow(math.Max(0, cosd), 6))
+					if d > reff {
+						continue
+					}
+					ink := inkMid
+					switch {
+					case d < reff*0.35:
+						ink = inkLight
+					case d < reff*0.7:
+						ink = inkNear
+					case hash01(x*31+y, 973) < 0.35:
+						continue // soft limb
+					}
+					c.set(x, y, ink)
+				}
+			}
+		}
+		disk := func(front bool) {
+			c.use(matBinaryDisk)
+			spin := clock * 0.09
+			for k := 0; k < 240; k++ {
+				rd := rB + 1 + (rDisk-rB-1)*math.Sqrt(hash01(k, 974))
+				ang := hash01(k, 975)*2*math.Pi + spin*math.Pow(rDisk/rd, 1.5)
+				if (math.Sin(ang) > 0) != front {
+					continue
+				}
+				ink := inkMid
+				switch {
+				case rd < rB+rDisk*0.25:
+					ink = inkLight
+				case rd < rB+rDisk*0.55:
+					ink = inkNear
+				}
+				c.set(roundInt(bx+math.Cos(ang)*rd*1.15), roundInt(by+math.Sin(ang)*rd*binarySquash*1.4), ink)
+			}
+		}
+		companion := func() {
+			disk(false)
+			c.use(matBinaryHot)
+			c.disc(bx, by, rB, inkLight, nil)
+			disk(true)
+		}
+		// Mass transfer: gas pours from the donor's tip (L1) and swings round onto the disk,
+		// deflected along the donor's motion.
+		stream := func() {
+			if bp.u < 0.05 {
+				return
+			}
+			tx, ty := bx-ax, by-ay
+			d := math.Hypot(tx, ty)
+			if d < rA+rB+3 {
+				return
+			}
+			ux, uy := tx/d, ty/d
+			sx, sy := ax+ux*rA*1.45, ay+uy*rA*1.45*binarySquash // L1 tip
+			// Donor's orbital velocity direction (dφ > 0).
+			vx, vy := -math.Sin(angA)*1.15, math.Cos(angA)*binarySquash
+			vn := math.Hypot(vx, vy)
+			vx, vy = vx/vn, vy/vn
+			ex, ey := bx-ux*rDisk*0.8+vx*rDisk*0.6, by-uy*rDisk*0.3+vy*rDisk*0.6
+			mx, my := (sx+ex)/2+vx*d*0.28, (sy+ey)/2+vy*d*0.28
+			c.use(matBinaryStream)
+			n := 60
+			if st.event > 0 {
+				n = 110
+			}
+			for k := 0; k < n; k++ {
+				s := wrapModF(hash01(k, 976)+clock*0.004, 1)
+				q := 1 - s
+				x := q*q*sx + 2*q*s*mx + s*s*ex
+				y := q*q*sy + 2*q*s*my + s*s*ey
+				ink := inkNear
+				if s > 0.6 {
+					ink = inkMid
+				}
+				c.set(roundInt(x+(hash01(k, 977)-0.5)*1.5), roundInt(y), ink)
+			}
+			c.use(matFlash)
+			c.set(roundInt(ex), roundInt(ey), inkLight) // hot spot where the stream hits the disk
+		}
+		// Far one first: the side of the orbit with sin(angle) < 0 is away from us.
+		if math.Sin(angA) < 0 {
+			donor()
+			stream()
+			companion()
+		} else {
+			companion()
+			stream()
+			donor()
+		}
+		// Enter: a nova on the companion — a flash and a shell of light.
+		if st.event > 0 {
+			p := st.eventPhase()
+			c.use(matFlash)
+			c.disc(bx, by, rB+5*math.Sin(p*math.Pi), inkLight, nil)
+			r := 3 + p*a0*0.9
+			c.use(matBinaryHot)
+			for ang := 0.0; ang < 2*math.Pi; ang += 1.5 / r {
+				if hash01(int(ang*90), 978) < 0.3 {
+					continue
+				}
+				ink := inkNear
+				if p > 0.5 {
+					ink = inkMid
+				}
+				c.set(roundInt(bx+math.Cos(ang)*r*1.15), roundInt(by+math.Sin(ang)*r*0.7), ink)
+			}
+		}
+		return
+	}
+
+	// Merger and aftermath.
+	diag := math.Hypot(w, h)
+	if bp.u < binaryShellEnd {
+		m := (bp.u - binaryMergeAt) / (binaryShellEnd - binaryMergeAt)
+		// One big ripple sweeping the whole screen.
+		if m < 0.4 {
+			r := m / 0.35 * diag
+			c.use(matGravWave)
+			for ang := 0.0; ang < 2*math.Pi; ang += 0.9 / math.Max(r, 4) {
+				for t := -1.0; t <= 1; t++ {
+					c.set(roundInt(cx+math.Cos(ang)*(r+t)*1.15), roundInt(cy+math.Sin(ang)*(r+t)*0.62), inkNear)
+				}
+			}
+		}
+		// The glowing shell flung out by the merger (a kilonova).
+		ink := inkFar
+		switch {
+		case m < 0.1:
+			ink = inkLight
+		case m < 0.35:
+			ink = inkNear
+		case m < 0.7:
+			ink = inkMid
+		}
+		for k := 0; k < 420; k++ {
+			ang := hash01(k, 979) * 2 * math.Pi
+			r := m * a0 * 2.2 * (0.55 + 0.45*hash01(k, 980))
+			if hash01(k, 981) < 0.5 {
+				c.use(matKilonova)
+			} else {
+				c.use(matBinaryStream)
+			}
+			c.set(roundInt(cx+math.Cos(ang)*r*1.15), roundInt(cy+math.Sin(ang)*r*0.85), ink)
+		}
+		// The flash itself.
+		if m < 0.12 {
+			f := math.Sin(m / 0.12 * math.Pi)
+			r := 3 + 14*f
+			c.use(matKilonova)
+			c.disc(cx, cy, r*1.5, inkMid, func(x, y int) bool { return hash01(x*131+y, 987) < 0.35 })
+			c.use(matFlash)
+			c.disc(cx, cy, r, inkNear, func(x, y int) bool {
+				d := math.Hypot((float64(x)-cx)/1.15, float64(y)-cy) / r
+				return d < 0.55 || hash01(x*137+y, 988) < 1.1-d
+			})
+			c.disc(cx, cy, r*0.5, inkLight, nil)
+			for _, d := range [][2]float64{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+				for s := 0.0; s < 10+50*f; s++ {
+					c.set(roundInt(cx+d[0]*s*1.6), roundInt(cy+d[1]*s), inkLight)
+				}
+			}
+		}
+	}
+	// The remnant glows on, fading as the new pair gathers.
+	fade := 1.0
+	if bp.u >= binaryShellEnd {
+		fade = 1 - (bp.u-binaryShellEnd)/(1-binaryShellEnd)
+	}
+	if fade > 0.15 {
+		c.use(matBinaryHot)
+		c.disc(cx, cy, 1.2+1.5*fade, inkLight, nil)
+	}
+	// A new pair forms: a cloud gathers into two clumps that swing into orbit.
+	if bp.u >= binaryShellEnd {
+		g := (bp.u - binaryShellEnd) / (1 - binaryShellEnd)
+		e := smoothstep(0, 1, g)
+		next := binaryAt(0, -binaryStart*binaryCycle/binaryIdleRate) // the pair at the start of the next cycle
+		turn := -(1 - e) * 1.4
+		nax := cx + math.Cos(next.phi+turn)*a0*binaryDonorArm*1.15
+		nay := cy + math.Sin(next.phi+turn)*a0*binaryDonorArm*binarySquash
+		nbx := cx + math.Cos(next.phi+turn+math.Pi)*a0*(1-binaryDonorArm)*1.15
+		nby := cy + math.Sin(next.phi+turn+math.Pi)*a0*(1-binaryDonorArm)*binarySquash
+		for k := 0; k < 300; k++ {
+			ang := hash01(k, 982) * 2 * math.Pi
+			r := a0 * 1.5 * math.Sqrt(hash01(k, 983))
+			sx, sy := cx+math.Cos(ang)*r*1.15, cy+math.Sin(ang)*r*0.6
+			tx, ty, mat := nax, nay, matBinaryGiant
+			if hash01(k, 984) > 0.62 {
+				tx, ty, mat = nbx, nby, matBinaryHot
+			}
+			jx, jy := (hash01(k, 985)-0.5)*4, (hash01(k, 986)-0.5)*2
+			x, y := sx+(tx+jx-sx)*e, sy+(ty+jy-sy)*e
+			ink := inkFar
+			if g > 0.6 {
+				ink = inkMid
+			}
+			c.use(mat)
+			c.set(roundInt(x), roundInt(y), ink)
+		}
+		if g > 0.7 {
+			s := (g - 0.7) / 0.3
+			c.use(matBinaryGiant)
+			c.disc(nax, nay, 1+a0*0.3*s*0.9, inkNear, nil)
+			c.use(matBinaryHot)
+			c.disc(nbx, nby, 1+1.2*s, inkLight, nil)
+		}
+	}
+	if st.event > 0 { // a flare off the remnant
+		p := st.eventPhase()
+		c.use(matFlash)
+		c.disc(cx, cy, 2+5*math.Sin(p*math.Pi), inkLight, nil)
+	}
+}
+
+// binaryReadout is the HUD figure: the orbital period and the countdown to the merger at the
+// current pace, then the aftermath.
+func binaryReadout(pos, drift, vel float64) string {
+	bp := binaryAt(pos, drift)
+	switch {
+	case bp.u >= binaryShellEnd:
+		return "new pair forming"
+	case bp.u >= binaryMergeAt+0.03:
+		return "kilonova"
+	case bp.u >= binaryMergeAt:
+		return "merger!"
+	}
+	p := binaryPeriod0 * math.Pow(bp.a, 1.5)
+	period := fmt.Sprintf("%.1f h", p)
+	switch {
+	case p < 1.0/60:
+		period = fmt.Sprintf("%.0f s", p*3600)
+	case p < 1:
+		period = fmt.Sprintf("%.0f min", p*60)
+	}
+	remaining := (binaryMergeAt - bp.u) * binaryCycle
+	perSec := (vel + warpIdleDrift*binaryIdleRate) / 0.12
+	secs := int(remaining / perSec)
+	switch {
+	case secs > 99*60:
+		return "period " + period
+	case secs < 1:
+		return "period " + period + " · merging"
+	}
+	return fmt.Sprintf("period %s · merger in %d:%02d", period, secs/60, secs%60)
+}

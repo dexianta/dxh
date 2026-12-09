@@ -162,10 +162,10 @@ type reloadResumeDoneMsg struct {
 type reloadResumeRetryMsg struct{}
 
 const (
-	// reloadResumeRetryEvery outlasts the "written moments ago" window (10s for Claude) that
-	// makes a just-stopped harness's transcript look active in another process.
-	reloadResumeRetryEvery = 5 * time.Second
-	reloadResumeMaxRetries = 24 // ~2 minutes; after that the next start retries
+	// reloadResumeRetryEvery paces retries while a session's transcript still looks written by
+	// another process (after a crash, an orphaned harness may still be finishing up).
+	reloadResumeRetryEvery = 2 * time.Second
+	reloadResumeMaxRetries = 60 // ~2 minutes; after that the next start retries
 )
 
 // resumeAfterReloadCmd resumes, in the background, every session a /reload paused.

@@ -4619,6 +4619,7 @@ func (m *Manager) Close() {
 	m.shuttingDown = true // no new pumps from here on (see startOrResumeAdapter)
 	var adapters []adapter.Adapter
 	var notes []core.Event
+	var recorded []string
 	now := time.Now()
 	for taskID, mt := range m.tasks {
 		if mt.liveAdapter != nil || mt.launching {
@@ -4640,6 +4641,9 @@ func (m *Manager) Close() {
 			if ok {
 				w.AutoResume = m.resumeAfterRestart
 				notes = append(notes, m.recordInterruptedLocked(taskID, mt, w))
+				if mt.liveAdapter != nil { // a process Close stops and waits for (not one still launching)
+					recorded = append(recorded, taskID)
+				}
 			}
 			mt.bgOwner = nil // recorded here; the pump's cleanup must not record it again
 		}
@@ -4676,6 +4680,20 @@ func (m *Manager) Close() {
 		}(ad)
 	}
 	closing.Wait()
+	if len(recorded) > 0 {
+		// Every harness process is gone now (stopProcess waits for the exit): stamp the
+		// records so the next start resumes them without waiting out their last writes.
+		settled := time.Now()
+		m.mu.Lock()
+		for _, id := range recorded {
+			if w, ok := m.interrupted[id]; ok {
+				w.Settled = settled
+				m.interrupted[id] = w
+			}
+		}
+		m.saveInterruptedWorkLocked()
+		m.mu.Unlock()
+	}
 	// Let each pump flush its buffered reply text (and stopped-work notes) into the persist
 	// queue before closing it; otherwise quitting mid-turn lost everything streamed since the
 	// last tool call. Bounded so a wedged pump can't block quitting.
@@ -5527,36 +5545,50 @@ var defaultSideEffectKeywords = []string{
 // isExternallyActive checks whether a native session's transcript file was modified
 // in the last few seconds while dxh does not own a live adapter for it.
 func isExternallyActive(h core.Harness, nativeID string) bool {
+	mod, ok := transcriptModTime(h, nativeID)
+	return ok && time.Since(mod) < externalActiveWindow(h)
+}
+
+// externalActiveWindow is how recently a transcript must have been written for its session
+// to count as driven by another process.
+func externalActiveWindow(h core.Harness) time.Duration {
+	if h == core.HarnessAgy {
+		return 6 * time.Second
+	}
+	return 10 * time.Second
+}
+
+// transcriptModTime is when a session's native transcript was last written (ok=false if it
+// can't be found, or for Codex, whose shared app-server serializes concurrent turns).
+func transcriptModTime(h core.Harness, nativeID string) (time.Time, bool) {
 	if nativeID == "" {
-		return false
+		return time.Time{}, false
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return false
+		return time.Time{}, false
 	}
 	var candidates []string
-	var window time.Duration
 	switch h {
 	case core.HarnessClaude:
 		matches, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", nativeID+".jsonl"))
 		candidates = matches
-		window = 10 * time.Second
 	case core.HarnessAgy:
 		candidates = []string{
 			filepath.Join(home, ".gemini", "antigravity-cli", "brain", nativeID, ".system_generated", "logs", "transcript.jsonl"),
 			filepath.Join(home, ".gemini", "antigravity", "brain", nativeID, ".system_generated", "logs", "transcript.jsonl"),
 		}
-		window = 6 * time.Second
 	default:
 		// Codex shares the app-server daemon via proxy so concurrent turns are serialized.
-		return false
+		return time.Time{}, false
 	}
+	var latest time.Time
 	for _, p := range candidates {
-		if info, err := os.Stat(p); err == nil && time.Since(info.ModTime()) < window {
-			return true
+		if info, err := os.Stat(p); err == nil && info.ModTime().After(latest) {
+			latest = info.ModTime()
 		}
 	}
-	return false
+	return latest, !latest.IsZero()
 }
 
 func isSideEffectRequest(req *core.InputRequest) bool {

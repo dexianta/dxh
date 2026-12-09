@@ -22,6 +22,10 @@ type InterruptedWork struct {
 	Subagents  []core.SubagentInfo `json:"subagents,omitempty"`
 	BgTasks    []core.BgTaskInfo   `json:"bg_tasks,omitempty"`
 	AutoResume bool                `json:"auto_resume,omitempty"` // paused by a reload: dxh picks it back up itself
+	// Settled is when dxh had stopped the harness process itself (Close waited for it to
+	// exit). Transcript writes up to then were that process's last ones, so the pickup needn't
+	// wait for them to settle; a write after it came from someone else.
+	Settled time.Time `json:"settled,omitempty"`
 }
 
 func (w InterruptedWork) empty() bool {
@@ -332,8 +336,15 @@ func (m *Manager) ResumeInterrupted(taskID string) (InterruptedWork, error) {
 	}
 	delete(m.interrupted, taskID)
 	m.saveInterruptedWorkLocked()
+	force := false
+	if mt := m.tasks[taskID]; mt != nil && !w.Settled.IsZero() && mt.liveAdapter == nil {
+		// dxh stopped this harness itself: its own last transcript writes don't mean another
+		// process is driving the session, unless something wrote after it was gone.
+		mod, found := transcriptModTime(mt.task.ActiveHarness, mt.nativeID)
+		force = !found || !mod.After(w.Settled)
+	}
 	m.mu.Unlock()
-	if err := m.SendPrompt(taskID, resumePrompt(w)); err != nil {
+	if err := m.sendPromptInternal(taskID, resumePrompt(w), nil, force); err != nil {
 		m.mu.Lock()
 		if _, exists := m.interrupted[taskID]; !exists {
 			if m.interrupted == nil {

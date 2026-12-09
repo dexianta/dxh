@@ -41,7 +41,7 @@ type warpCacheKey struct {
 	pos, vel   float64
 	drift      float64
 	event      int
-	extra      uint64 // scene-specific state (radar blips, life generation)
+	extra      uint64 // scene-specific state (radar blips)
 	harness    core.Harness
 	theme      string
 	mono       bool
@@ -64,7 +64,7 @@ type warpLabel struct {
 // a pending prompt, /btw or shell cards and a focused sidebar; the dock lives below the
 // composer, outside the rows the stars use, so it doesn't hide the sky.
 func (m *Model) warpActive(snap manager.TaskSnapshot) bool {
-	if !isSpaceScene(m.pixelScene) || m.pixelArtOff || m.mode != modeChat || m.sidebarFocused || m.width < warpMinCols {
+	if m.pixelArtOff || m.mode != modeChat || m.sidebarFocused || m.width < warpMinCols {
 		return false
 	}
 	if snap.PendingInput != nil {
@@ -216,17 +216,12 @@ func drawHyperspaceStrips(c *dotCanvas, cx, cy, scale, travel, boost float64) {
 func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an spaceAnchor) [][]string {
 	st := ambientState{pos: m.pixelPos, drift: m.warpDriftFor(), vel: m.pixelVel, event: m.pixelEventTicks, eventPos: m.pixelEventPos}
 	var blips []radarBlip
-	var life *lifeState
 	extra := uint64(0)
-	switch m.pixelScene {
-	case pixelSceneRadar:
+	if m.pixelScene == pixelSceneRadar {
 		blips = m.radarBlips()
 		for _, b := range blips {
 			extra = extra*1099511628211 + uint64(hashString(b.id+b.name)) + uint64(b.state)
 		}
-	case pixelSceneLife:
-		life = m.advanceLife(cols, rows, st)
-		extra = uint64(life.gen)<<32 | uint64(life.seeded)
 	}
 	key := warpCacheKey{
 		scene: m.pixelScene, anchor: an,
@@ -254,14 +249,28 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an spaceAnc
 		drawSnowField(c, an, st)
 	case pixelSceneRadar:
 		labels = drawRadarField(c, an, st, blips)
-	case pixelSceneLife:
-		drawLifeField(c, life)
 	case pixelSceneGalaxy:
 		drawGalaxyField(c, an, st)
 	case pixelSceneEuropa:
 		drawEuropaField(c, an, st)
 	case pixelSceneHole:
 		drawBlackHoleField(c, an, st)
+	case pixelScenePulsar:
+		drawPulsarField(c, an, st)
+	case pixelSceneBinary:
+		drawBinaryField(c, an, st)
+	case pixelSceneComet:
+		drawCometField(c, an, st)
+	case pixelSceneSaturn:
+		drawSaturnField(c, an, st)
+	case pixelSceneEarth:
+		drawEarthField(c, an, st)
+	case pixelSceneNebula:
+		drawNebulaField(c, an, st)
+	case pixelSceneCollision:
+		drawCollisionField(c, an, st)
+	case pixelSceneTransit:
+		drawTransitField(c, an, st)
 	case pixelSceneDisco:
 		drawDiscoField(c, an, m.pixelPos, m.pixelVel, m.pixelEventTicks)
 	default:
@@ -422,15 +431,26 @@ func (m *Model) ambientReadout() string {
 			return fmt.Sprintf("%s · %d need you", contacts, need)
 		}
 		return contacts
-	case pixelSceneLife:
-		if m.life == nil {
-			return "gen 0"
-		}
-		return fmt.Sprintf("gen %d · %d alive", m.life.gen, m.life.alive())
 	case pixelSceneGalaxy:
 		return fmt.Sprintf("%.0f Myr", (st.pos*0.012+st.drift*0.02)/(2*math.Pi)*250)
 	case pixelSceneEuropa:
 		return europaReadout(st.pos, st.drift, st.vel)
+	case pixelScenePulsar:
+		return pulsarReadout(st.vel, st.event > 0)
+	case pixelSceneBinary:
+		return binaryReadout(st.pos, st.drift, st.vel)
+	case pixelSceneComet:
+		return cometReadout(st.pos, st.drift, st.vel)
+	case pixelSceneSaturn:
+		return saturnReadout(st.pos, st.drift, st.vel)
+	case pixelSceneEarth:
+		return earthReadout(st.pos, st.drift)
+	case pixelSceneNebula:
+		return nebulaReadout(st.pos, st.drift, st.event > 0)
+	case pixelSceneCollision:
+		return collisionReadout(st.pos, st.drift)
+	case pixelSceneTransit:
+		return transitReadout(st.pos, st.drift, st.vel)
 	case pixelSceneHole:
 		if !moving {
 			return "holding"
@@ -444,8 +464,9 @@ func (m *Model) ambientReadout() string {
 func sceneDrifts(s pixelSceneKind) bool {
 	switch s {
 	case pixelSceneWarp, pixelSceneNeon, pixelSceneRain, pixelSceneCurrents, pixelSceneAurora,
-		pixelSceneFireflies, pixelSceneSnow, pixelSceneRadar, pixelSceneLife, pixelSceneGalaxy,
-		pixelSceneEuropa, pixelSceneHole:
+		pixelSceneFireflies, pixelSceneSnow, pixelSceneRadar, pixelSceneGalaxy,
+		pixelSceneEuropa, pixelSceneHole, pixelScenePulsar, pixelSceneBinary, pixelSceneComet,
+		pixelSceneSaturn, pixelSceneEarth, pixelSceneNebula, pixelSceneCollision, pixelSceneTransit:
 		return true
 	}
 	return false
@@ -455,9 +476,9 @@ type warpRect struct{ x0, x1, y0, y1 int }
 
 func (r warpRect) has(x, y int) bool { return x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1 }
 
-// composeWarp draws the starfield into the blank space of a rendered Chat frame.
+// composeWarp draws the ambient scene into the blank space of a rendered Chat frame.
 func (m *Model) composeWarp(frame string) string {
-	if !isSpaceScene(m.pixelScene) || m.mode != modeChat {
+	if m.mode != modeChat {
 		return frame
 	}
 	snap, ok := m.mgr.Snapshot(m.activeTaskID)
@@ -482,7 +503,7 @@ func (m *Model) composeWarp(frame string) string {
 	}
 	// The field spans the whole screen so its vanishing point stays put at the centre even as
 	// the composer grows or a dropdown opens mid-typing; only the chat rows are sampled. It's
-	// rendered before the HUD so stateful scenes (life) report their current state.
+	// rendered before the HUD so the readout matches the frame.
 	cells := m.warpCells(snap, m.width, m.height, m.spaceAnchorFor(top, bottom))
 	// HUD: a one-line readout at the bottom-right of the chat, if that corner is blank.
 	hud := m.warpHUD()
@@ -564,6 +585,8 @@ func (m *Model) warpHUD() string {
 		wpm = fmt.Sprintf(" · %d wpm", w)
 	}
 	switch {
+	case m.pixelPreviewing:
+		return title.Render(name) + dim.Render(" · preview · Enter to keep")
 	case m.pixelHovered:
 		return title.Render(name) + dim.Render(" · click ↻ "+string(nextPixelScene(m.pixelScene)))
 	case m.pixelScene != pixelSceneWarp && sceneDrifts(m.pixelScene):

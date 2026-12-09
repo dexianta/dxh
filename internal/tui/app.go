@@ -219,24 +219,22 @@ type Model struct {
 	toastUntil       time.Time
 	toastErr         bool         // current toast is a failure (error style, longer)
 	tipsOff          bool          // /tips off (persisted setting "tips")
-	pixelArtOff      bool          // /pixel off (persisted setting "pixel_art")
-	pixelMono        bool          // /pixel mono (persisted setting "pixel_color"); default full colour
-	pixelScene       pixelSceneKind   // right-margin pixel scene (journey|runner|bike|boat|plane|train|factory)
-	pixelPos         float64          // world distance travelled, in braille dots (drives every animation)
-	pixelVel         float64          // dots per tick; typing adds throttle, friction coasts it to 0
-	pixelEventTicks  int              // micro-event countdown after a prompt is sent (Enter)
-	pixelEventPos    float64          // pixelPos when the micro-event fired
-	pixelKeyTimes    []time.Time      // recent composer keystrokes (wpm readout)
-	pixelHovered     bool             // pointer is over the pixel canvas (caption hints at click)
-	pixelCache       pixelRenderCache // last rendered frame (reused verbatim while at rest)
-	warpCache        warpRenderCache  // last space-scene frame (reused until something moves)
-	warpDrift        float64          // ambient scenes' slow idle drift, in dots (separate from pixelPos)
-	pixelKeystrokes  int              // typed characters (seeds /pixel life)
-	life             *lifeState       // /pixel life automaton
-	pixelStripX      int              // left X column of the right-margin pixel canvas
-	pixelStripEndX   int              // right X column (inclusive); < pixelStripX when hidden
-	pixelStripTopY   int              // top Y row of the pixel canvas
-	pixelStripEndY   int              // bottom Y row (inclusive); < pixelStripTopY when hidden
+	pixelArtOff     bool            // /pixel off (persisted setting "pixel_art")
+	pixelMono       bool            // /pixel mono (persisted setting "pixel_color"); default full colour
+	pixelScene      pixelSceneKind  // ambient pixel scene (warp|europa|blackhole|galaxy|neon|aurora|rain|snow|currents|fireflies|radar|disco)
+	pixelPos        float64         // world distance travelled, in braille dots (drives every animation)
+	pixelVel        float64         // dots per tick; typing adds throttle, friction coasts it to 0
+	pixelEventTicks int             // micro-event countdown after a prompt is sent (Enter)
+	pixelEventPos   float64         // pixelPos when the micro-event fired
+	pixelKeyTimes   []time.Time     // recent composer keystrokes (wpm readout)
+	pixelHovered    bool            // pointer is over the pixel HUD (hints at click)
+	pixelPreviewing bool            // transient: rendering a live preview while picking /pixel options
+	warpCache       warpRenderCache // last ambient scene frame (reused until something moves)
+	warpDrift       float64         // ambient scenes' slow idle drift, in dots (separate from pixelPos)
+	pixelStripX     int             // left X column of the clickable pixel HUD
+	pixelStripEndX  int             // right X column (inclusive); < pixelStripX when hidden
+	pixelStripTopY  int             // top Y row of the clickable pixel HUD
+	pixelStripEndY  int             // bottom Y row (inclusive); < pixelStripTopY when hidden
 	helpView         helpSheetView
 	helpBodyRows     int // body rows the help sheet showed last frame (PgUp/PgDn step)
 	// inlinePanelMaxRows, when > 0, caps inline panels rendered below the Chat composer.
@@ -2840,9 +2838,15 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			switch key {
 			case "up", "ctrl+p":
 				m.slashCursor = (m.slashCursor + len(argOpts) - 1) % len(argOpts)
+				if argCmd.Name == "pixel" {
+					m.nudgePixelPreview()
+				}
 				return m, nil
 			case "down", "ctrl+n":
 				m.slashCursor = (m.slashCursor + 1) % len(argOpts)
+				if argCmd.Name == "pixel" {
+					m.nudgePixelPreview()
+				}
 				return m, nil
 			case "tab":
 				idx := m.slashCursor
@@ -2853,6 +2857,9 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				m.inputRunes = []rune("/" + argCmd.Name + " " + argOpts[idx].Value)
 				m.inputPos = len(m.inputRunes)
+				if argCmd.Name == "pixel" {
+					m.nudgePixelPreview()
+				}
 				return m, nil
 			case "esc":
 				m.slashHidden = true
@@ -4733,7 +4740,12 @@ func (m *Model) View() string {
 	case modeCatalog:
 		out = m.viewCatalog()
 	case modeChat:
+		origScene, origOff, origMono := m.pixelScene, m.pixelArtOff, m.pixelMono
+		if pScene, pOff, pMono, ok := m.pixelPreviewState(); ok {
+			m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelPreviewing = pScene, pOff, pMono, true
+		}
 		out = m.composeWarp(m.viewChat())
+		m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelPreviewing = origScene, origOff, origMono, false
 	default:
 		// All secondary actions (new, model, switch, rename, kill, help, parked) render
 		// as borderless inline panels below the active view (no centered popups).
@@ -5455,10 +5467,6 @@ func (m *Model) viewChat() string {
 		m.sidebarRows = nil
 		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
 		m.notesFloatRows = nil
-		// Sessions box hidden (/sidebar): the right column is all open space on wide screens.
-		if floatW > 0 && m.width >= sessionsBoxExpandMinWidth {
-			m.overlayPixelScene(mainLines, snap, max(1, m.width-floatW-1), floatW, topY, overlayLimitY-1, nil)
-		}
 		return strings.Join(mainLines, "\n")
 	}
 
@@ -5558,16 +5566,6 @@ func (m *Model) viewChat() string {
 			m.tipTopY = tipTopY
 			m.tipEndY = tipTopY + len(tipLines) - 1
 		}
-	}
-
-	// Pixel scene: borderless, in the open right column below the Sessions box / tip card,
-	// bottom-anchored above the composer. It only draws over blank space, never prose.
-	if m.sidebarEndY >= topY {
-		pixelMinY := m.sidebarEndY + 2
-		if m.tipEndY >= m.tipTopY {
-			pixelMinY = m.tipEndY + 2
-		}
-		m.overlayPixelScene(mainLines, snap, floatX, floatW, pixelMinY, overlayLimitY-1, rightBoxByY)
 	}
 
 	// When the Notes & Parked section of the top-right floating window is focused and the

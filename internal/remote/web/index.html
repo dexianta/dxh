@@ -71,7 +71,6 @@ button, input, textarea, select {
 .app {
   position: fixed; inset: 0;
   display: flex; flex-direction: column;
-  width: 100%; height: 100%;
   background: var(--bg);
 }
 .topbar {
@@ -83,10 +82,17 @@ button, input, textarea, select {
   flex-shrink: 0; min-height: 54px;
 }
 html.ipad-standalone .topbar {
-  padding-top: calc(10px + max(env(safe-area-inset-top), 24px));
+  /* Clear iPadOS 26's progressive status-bar blur (~52pt) so title & badges stay crisp. */
+  padding-top: calc(10px + max(env(safe-area-inset-top), 48px));
 }
 html.ipad-standalone .drawer {
-  padding-top: max(env(safe-area-inset-top), 24px);
+  padding-top: max(env(safe-area-inset-top), 48px);
+}
+html.ipad-standalone .composer-wrap {
+  padding-bottom: calc(8px + min(env(safe-area-inset-bottom), 16px));
+}
+html.kb-open .composer-wrap {
+  padding-bottom: 6px;
 }
 .topbar.working::after {
   content: "";
@@ -1714,26 +1720,46 @@ html.ipad-standalone .drawer {
     }
   }
 
-  // Keep fixed app frame synced cleanly with visualViewport (handles iPadOS/iOS keyboard & avoids bottom gap).
+  // Always bind .app to the actual visualViewport height/offsetTop so the composer
+  // sits right above the iOS/iPadOS software keyboard (even when window.innerHeight
+  // shrinks alongside visualViewport.height) and fills edge-to-edge when closed.
   const elApp = document.querySelector('.app');
+  let maxViewportH = 0;
   function syncAppViewport() {
-    if (!elApp || !window.visualViewport) return;
+    if (!elApp) return;
     const vv = window.visualViewport;
-    const keyboardOpen = window.innerHeight - vv.height > 120;
-    if (keyboardOpen) {
-      elApp.style.height = Math.round(vv.height) + 'px';
-      elApp.style.top = Math.round(vv.offsetTop) + 'px';
+    const h = Math.round(vv ? vv.height : window.innerHeight);
+    const top = Math.max(0, Math.round(vv ? vv.offsetTop : 0));
+    if (h > 100) {
+      if (h > maxViewportH) maxViewportH = h;
+      elApp.style.top = top + 'px';
+      elApp.style.height = h + 'px';
       elApp.style.bottom = 'auto';
-    } else {
-      elApp.style.height = '';
-      elApp.style.top = '';
-      elApp.style.bottom = '';
+      const kbOpen = maxViewportH - h > 80;
+      document.documentElement.classList.toggle('kb-open', kbOpen);
+      if (!kbOpen && window.scrollY !== 0) window.scrollTo(0, 0);
     }
   }
+  syncAppViewport();
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', syncAppViewport);
     window.visualViewport.addEventListener('scroll', syncAppViewport);
   }
+  window.addEventListener('resize', syncAppViewport);
+  window.addEventListener('orientationchange', () => {
+    maxViewportH = 0;
+    setTimeout(syncAppViewport, 120);
+    setTimeout(syncAppViewport, 350);
+  });
+  document.addEventListener('focusin', () => {
+    syncAppViewport();
+    setTimeout(syncAppViewport, 120);
+    setTimeout(syncAppViewport, 320);
+  });
+  document.addEventListener('focusout', () => {
+    setTimeout(syncAppViewport, 80);
+    setTimeout(syncAppViewport, 280);
+  });
 
   async function reloadPWAApp() {
     showToast('Reloading app…');

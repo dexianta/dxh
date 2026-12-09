@@ -7,104 +7,107 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
-
-	"github.com/dexianta/dxh/internal/core"
-	"github.com/dexianta/dxh/internal/manager"
 )
 
 const (
 	pixelArtSettingKey   = "pixel_art"
 	pixelSceneSettingKey = "pixel_scene"
 	pixelColorSettingKey = "pixel_color" // "mono" = greys + harness accent; default full colour
-	pixelCanvasRows      = 6             // terminal rows of braille art (24 dots tall); +1 caption row when it fits
-	pixelMinCols         = 24
+	pixelEventTicks      = 18            // micro-event length (ticks) after Enter
 )
 
 type pixelSceneKind string
 
 const (
-	pixelSceneJourney   pixelSceneKind = "journey"
-	pixelSceneRunner    pixelSceneKind = "runner"
-	pixelSceneBoat      pixelSceneKind = "boat"
-	pixelScenePlane     pixelSceneKind = "plane"
-	pixelSceneTrain     pixelSceneKind = "train"
-	pixelSceneFactory   pixelSceneKind = "factory"
 	pixelSceneWarp      pixelSceneKind = "warp"      // global starfield behind the chat
 	pixelSceneEuropa    pixelSceneKind = "europa"    // mission-tour trajectory plot behind the chat
 	pixelSceneHole      pixelSceneKind = "blackhole" // black hole behind the chat
-	pixelSceneDisco     pixelSceneKind = "disco"     // dance room behind the chat
-	pixelSceneNeon      pixelSceneKind = "neon"      // synthwave grid
-	pixelSceneRain      pixelSceneKind = "rain"      // rainstorm
-	pixelSceneCurrents  pixelSceneKind = "currents"  // flow field
-	pixelSceneAurora    pixelSceneKind = "aurora"    // northern lights
-	pixelSceneFireflies pixelSceneKind = "fireflies" // wandering lights
-	pixelSceneSnow      pixelSceneKind = "snow"      // snowfall / blizzard
-	pixelSceneRadar     pixelSceneKind = "radar"     // sessions as blips
-	pixelSceneLife      pixelSceneKind = "life"      // Conway's Game of Life
+	pixelScenePulsar    pixelSceneKind = "pulsar"    // neutron star sweeping its beams
+	pixelSceneBinary    pixelSceneKind = "binary"    // twin stars spiralling to a merger
+	pixelSceneComet     pixelSceneKind = "comet"     // comet on its orbit round the sun
+	pixelSceneSaturn    pixelSceneKind = "saturn"    // ringed planet with a probe diving through the rings
+	pixelSceneEarth     pixelSceneKind = "earth"     // Earth from orbit, day into night
+	pixelSceneNebula    pixelSceneKind = "nebula"    // star nursery: pillars of gas, newborn stars
+	pixelSceneCollision pixelSceneKind = "collision" // two galaxies merging (N-body)
+	pixelSceneTransit   pixelSceneKind = "transit"   // planets crossing a star, with its light curve
 	pixelSceneGalaxy    pixelSceneKind = "galaxy"    // spiral galaxy
+	pixelSceneNeon      pixelSceneKind = "neon"      // synthwave grid
+	pixelSceneAurora    pixelSceneKind = "aurora"    // northern lights
+	pixelSceneRain      pixelSceneKind = "rain"      // rainstorm
+	pixelSceneSnow      pixelSceneKind = "snow"      // snowfall / blizzard
+	pixelSceneCurrents  pixelSceneKind = "currents"  // flow field
+	pixelSceneFireflies pixelSceneKind = "fireflies" // wandering lights
+	pixelSceneRadar     pixelSceneKind = "radar"     // sessions as blips
+	pixelSceneDisco     pixelSceneKind = "disco"     // dance room behind the chat
 )
-
-// isSpaceScene reports scenes drawn behind the whole chat rather than in the corner canvas.
-func isSpaceScene(s pixelSceneKind) bool {
-	switch s {
-	case pixelSceneWarp, pixelSceneEuropa, pixelSceneHole, pixelSceneDisco, pixelSceneNeon, pixelSceneRain,
-		pixelSceneCurrents, pixelSceneAurora, pixelSceneFireflies, pixelSceneSnow, pixelSceneRadar,
-		pixelSceneLife, pixelSceneGalaxy:
-		return true
-	}
-	return false
-}
 
 // pixelSceneOrder is the click-to-cycle order (and the /pixel option order).
 var pixelSceneOrder = []pixelSceneKind{
-	pixelSceneJourney, pixelSceneRunner, pixelSceneBoat,
-	pixelScenePlane, pixelSceneTrain, pixelSceneFactory,
-	pixelSceneWarp, pixelSceneNeon, pixelSceneRain, pixelSceneCurrents, pixelSceneAurora,
-	pixelSceneFireflies, pixelSceneSnow, pixelSceneGalaxy, pixelSceneEuropa, pixelSceneHole,
-	pixelSceneRadar, pixelSceneLife, pixelSceneDisco,
+	pixelSceneWarp,
+	pixelSceneEuropa,
+	pixelSceneHole,
+	pixelScenePulsar,
+	pixelSceneBinary,
+	pixelSceneComet,
+	pixelSceneSaturn,
+	pixelSceneEarth,
+	pixelSceneNebula,
+	pixelSceneCollision,
+	pixelSceneTransit,
+	pixelSceneGalaxy,
+	pixelSceneNeon,
+	pixelSceneAurora,
+	pixelSceneRain,
+	pixelSceneSnow,
+	pixelSceneCurrents,
+	pixelSceneFireflies,
+	pixelSceneRadar,
+	pixelSceneDisco,
 }
 
 // pixelSceneAlias maps a /pixel argument (or a persisted value) to a scene.
 func pixelSceneAlias(raw string) (pixelSceneKind, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "journey", "world", "auto", "longway":
-		return pixelSceneJourney, true
-	case "runner", "run", "hero", "platformer":
-		return pixelSceneRunner, true
-	case "boat", "ship", "sail", "sailboat":
-		return pixelSceneBoat, true
-	case "plane", "airplane", "jet", "flight", "mail":
-		return pixelScenePlane, true
-	case "train", "express", "rail", "loco":
-		return pixelSceneTrain, true
-	case "factory", "works", "plant", "conveyor":
-		return pixelSceneFactory, true
 	case "warp", "space", "stars", "starfield", "hyperspace":
 		return pixelSceneWarp, true
 	case "europa", "clipper", "tour", "trajectory", "jupiter", "orbit", "orbits", "planets", "solar", "system", "orrery":
 		return pixelSceneEuropa, true
 	case "blackhole", "black-hole", "hole", "singularity", "horizon":
 		return pixelSceneHole, true
-	case "disco", "party", "club", "dance", "dancefloor":
-		return pixelSceneDisco, true
-	case "neon", "synthwave", "outrun", "grid", "retro":
-		return pixelSceneNeon, true
-	case "rain", "storm", "rainstorm", "thunder":
-		return pixelSceneRain, true
-	case "currents", "current", "flow", "wind", "flowfield":
-		return pixelSceneCurrents, true
-	case "aurora", "borealis", "northern", "lights":
-		return pixelSceneAurora, true
-	case "fireflies", "firefly", "glow":
-		return pixelSceneFireflies, true
-	case "snow", "blizzard", "winter", "snowfall":
-		return pixelSceneSnow, true
-	case "radar", "sonar", "scope":
-		return pixelSceneRadar, true
-	case "life", "gameoflife", "conway", "cells":
-		return pixelSceneLife, true
+	case "pulsar", "neutron", "neutronstar", "lighthouse", "magnetar":
+		return pixelScenePulsar, true
+	case "binary", "twin", "twins", "binarystar", "binary-star", "merger", "kilonova", "inspiral":
+		return pixelSceneBinary, true
+	case "comet", "halley", "tail":
+		return pixelSceneComet, true
+	case "saturn", "rings", "ringed", "cassini":
+		return pixelSceneSaturn, true
+	case "earth", "iss", "planet", "home", "blue":
+		return pixelSceneEarth, true
+	case "nebula", "pillars", "nursery", "creation":
+		return pixelSceneNebula, true
+	case "collision", "merger-galaxies", "antennae", "collide", "mice", "tidal":
+		return pixelSceneCollision, true
+	case "transit", "exoplanet", "exoplanets", "kepler", "lightcurve", "planet-hunter":
+		return pixelSceneTransit, true
 	case "galaxy", "spiral", "milkyway":
 		return pixelSceneGalaxy, true
+	case "neon", "synthwave", "outrun", "grid", "retro":
+		return pixelSceneNeon, true
+	case "aurora", "borealis", "northern", "lights":
+		return pixelSceneAurora, true
+	case "rain", "storm", "rainstorm", "thunder":
+		return pixelSceneRain, true
+	case "snow", "blizzard", "winter", "snowfall":
+		return pixelSceneSnow, true
+	case "currents", "current", "flow", "wind", "flowfield":
+		return pixelSceneCurrents, true
+	case "fireflies", "firefly", "glow":
+		return pixelSceneFireflies, true
+	case "radar", "sonar", "scope":
+		return pixelSceneRadar, true
+	case "disco", "party", "club", "dance", "dancefloor":
+		return pixelSceneDisco, true
 	}
 	return "", false
 }
@@ -113,7 +116,7 @@ func parsePixelScene(raw string) pixelSceneKind {
 	if s, ok := pixelSceneAlias(raw); ok {
 		return s
 	}
-	return pixelSceneJourney
+	return pixelSceneWarp
 }
 
 func nextPixelScene(cur pixelSceneKind) pixelSceneKind {
@@ -122,55 +125,28 @@ func nextPixelScene(cur pixelSceneKind) pixelSceneKind {
 			return pixelSceneOrder[(i+1)%len(pixelSceneOrder)]
 		}
 	}
-	return pixelSceneJourney
+	return pixelSceneWarp
 }
 
 func pixelSceneLabel(s pixelSceneKind) string {
 	if s == "" {
-		return string(pixelSceneJourney)
+		return string(pixelSceneWarp)
 	}
 	return string(s)
 }
 
-// pixelSceneTitle is the quiet gallery-label caption under each scene.
+// pixelSceneTitle is the quiet gallery-label caption in the corner HUD.
 func pixelSceneTitle(s pixelSceneKind) string {
 	switch s {
-	case pixelSceneRunner:
-		return "the runner"
-	case pixelSceneBoat:
-		return "harbor light"
-	case pixelScenePlane:
-		return "night mail"
-	case pixelSceneTrain:
-		return "mountain express"
-	case pixelSceneFactory:
-		return "keystroke works"
-	case pixelSceneWarp:
-		return "warp"
-	case pixelSceneEuropa:
-		return "europa"
 	case pixelSceneHole:
 		return "event horizon"
-	case pixelSceneDisco:
-		return "disco"
-	case pixelSceneNeon, pixelSceneRain, pixelSceneCurrents, pixelSceneAurora, pixelSceneFireflies,
-		pixelSceneSnow, pixelSceneRadar, pixelSceneLife, pixelSceneGalaxy:
+	case pixelSceneWarp, pixelSceneEuropa, pixelScenePulsar, pixelSceneBinary, pixelSceneComet,
+		pixelSceneSaturn, pixelSceneEarth, pixelSceneNebula, pixelSceneCollision, pixelSceneTransit, pixelSceneGalaxy, pixelSceneNeon, pixelSceneAurora,
+		pixelSceneRain, pixelSceneSnow, pixelSceneCurrents, pixelSceneFireflies, pixelSceneRadar,
+		pixelSceneDisco:
 		return string(s)
 	default:
-		return "the long way"
-	}
-}
-
-func journeyLegPhrase(b pixelBiome) string {
-	switch b {
-	case biomeSea:
-		return "by sea"
-	case biomeSky:
-		return "by air"
-	case biomeRail:
-		return "by rail"
-	default:
-		return "on foot"
+		return string(pixelSceneWarp)
 	}
 }
 
@@ -196,9 +172,6 @@ func (m *Model) noteTypingActivity(delta float64) {
 		impulse = pixelImpulseEdit
 	}
 	m.pixelVel = math.Min(pixelMaxVel, m.pixelVel+impulse)
-	if delta >= 0.08 {
-		m.pixelKeystrokes++
-	}
 	now := time.Now()
 	m.pixelKeyTimes = append(m.pixelKeyTimes, now)
 	if len(m.pixelKeyTimes) > 96 {
@@ -217,14 +190,14 @@ func (m *Model) triggerPixelSendEvent() {
 	m.pixelEventPos = m.pixelPos
 }
 
-// stepPixelMotion advances the world one tick: position integrates velocity, friction
-// glides it to a calm stop, and at zero everything holds perfectly still.
+// stepPixelMotion advances the scene one tick: position integrates velocity, friction
+// glides it to a calm stop, and ambient scenes keep a slow idle drift.
 func (m *Model) stepPixelMotion() {
 	if m.pixelEventTicks > 0 {
 		m.pixelEventTicks--
 	}
-	if sceneDrifts(m.pixelScene) && !m.pixelArtOff {
-		// Ambient scenes never quite stop: even holding, they keep a slow, gentle drift.
+	effScene, effOff, _, _ := m.pixelPreviewState()
+	if sceneDrifts(effScene) && !effOff {
 		m.warpDrift += warpIdleDrift
 	}
 	if m.pixelVel <= 0 {
@@ -235,6 +208,50 @@ func (m *Model) stepPixelMotion() {
 	m.pixelVel = m.pixelVel*pixelFriction - pixelDrag
 	if m.pixelVel < pixelStopVel {
 		m.pixelVel = 0
+	}
+}
+
+// pixelPreviewState returns the effective (scene, off, mono) while the user is picking an
+// option in the `/pixel ` dropdown, without mutating saved settings.
+func (m *Model) pixelPreviewState() (scene pixelSceneKind, off, mono, previewing bool) {
+	scene, off, mono = m.pixelScene, m.pixelArtOff, m.pixelMono
+	if m.mode != modeChat || m.slashHidden {
+		return scene, off, mono, false
+	}
+	argActive, argCmd, _, argOpts := slashArgDropdownState(string(m.inputRunes))
+	if !argActive || argCmd.Name != "pixel" || len(argOpts) == 0 {
+		return scene, off, mono, false
+	}
+	cur := m.slashCursor
+	if cur < 0 {
+		cur = 0
+	}
+	if cur >= len(argOpts) {
+		cur = len(argOpts) - 1
+	}
+	val := strings.ToLower(strings.TrimSpace(argOpts[cur].Value))
+	switch val {
+	case "on":
+		return scene, false, mono, true
+	case "off":
+		return scene, true, mono, true
+	case "color":
+		return scene, false, false, true
+	case "mono":
+		return scene, false, true, true
+	default:
+		if s, ok := pixelSceneAlias(val); ok {
+			return s, false, mono, true
+		}
+	}
+	return scene, off, mono, false
+}
+
+// nudgePixelPreview gives a gentle burst of speed when stepping through /pixel options so
+// every scene immediately comes alive as you browse them.
+func (m *Model) nudgePixelPreview() {
+	if m.pixelVel < 1.35 {
+		m.pixelVel = 1.35
 	}
 }
 
@@ -307,28 +324,42 @@ func (m *Model) setPixelCommand(args string) {
 		m.setToast("✦ europa · typing is mission time — each loop joins the tour · Enter is a flyby")
 	case m.pixelScene == pixelSceneHole:
 		m.setToast("✦ event horizon · typing spins up the disk · Enter fires the jets")
-	case m.pixelScene == pixelSceneDisco:
-		m.setToast("✦ disco · your typing is the beat · Enter drops the bass")
-	case m.pixelScene == pixelSceneNeon:
-		m.setToast("✦ neon · type to race the grid · Enter flares the sun")
-	case m.pixelScene == pixelSceneRain:
-		m.setToast("✦ rain · type harder for a downpour · Enter brings lightning")
-	case m.pixelScene == pixelSceneCurrents:
-		m.setToast("✦ currents · typing stirs the flow · Enter drops a vortex")
-	case m.pixelScene == pixelSceneAurora:
-		m.setToast("✦ aurora · typing brightens the lights · Enter is a solar flare")
-	case m.pixelScene == pixelSceneFireflies:
-		m.setToast("✦ fireflies · typing stirs them up · Enter makes them pulse together")
-	case m.pixelScene == pixelSceneSnow:
-		m.setToast("✦ snow · type fast for a blizzard · Enter sends a gust")
-	case m.pixelScene == pixelSceneRadar:
-		m.setToast("✦ radar · every session is a blip · Enter sends a ping")
-	case m.pixelScene == pixelSceneLife:
-		m.setToast("✦ life · every keystroke seeds cells · Enter launches gliders")
+	case m.pixelScene == pixelScenePulsar:
+		m.setToast("✦ pulsar · typing spins it up · Enter is a glitch")
+	case m.pixelScene == pixelSceneBinary:
+		m.setToast("✦ binary · typing is time — they spiral in and merge · Enter is a nova")
+	case m.pixelScene == pixelSceneComet:
+		m.setToast("✦ comet · typing moves it along its orbit · Enter is an outburst")
+	case m.pixelScene == pixelSceneSaturn:
+		m.setToast("✦ saturn · typing flies the probe through the rings · Enter is its camera flash")
+	case m.pixelScene == pixelSceneEarth:
+		m.setToast("✦ earth · typing flies the orbit, day into night · Enter is lightning below")
+	case m.pixelScene == pixelSceneNebula:
+		m.setToast("✦ nebula · new stars switch on as you type · Enter is a supernova")
+	case m.pixelScene == pixelSceneCollision:
+		m.setToast("✦ collision · typing is time — watch the tidal tails form · Enter is a starburst")
+	case m.pixelScene == pixelSceneTransit:
+		m.setToast("✦ transit · typing is time — watch the light curve dip · Enter is a flare")
 	case m.pixelScene == pixelSceneGalaxy:
 		m.setToast("✦ galaxy · typing spins it up · Enter lights a supernova")
+	case m.pixelScene == pixelSceneNeon:
+		m.setToast("✦ neon · type to race the grid · Enter flares the sun")
+	case m.pixelScene == pixelSceneAurora:
+		m.setToast("✦ aurora · typing brightens the lights · Enter is a solar flare")
+	case m.pixelScene == pixelSceneRain:
+		m.setToast("✦ rain · type harder for a downpour · Enter brings lightning")
+	case m.pixelScene == pixelSceneSnow:
+		m.setToast("✦ snow · type fast for a blizzard · Enter sends a gust")
+	case m.pixelScene == pixelSceneCurrents:
+		m.setToast("✦ currents · typing stirs the flow · Enter drops a vortex")
+	case m.pixelScene == pixelSceneFireflies:
+		m.setToast("✦ fireflies · typing stirs them up · Enter makes them pulse together")
+	case m.pixelScene == pixelSceneRadar:
+		m.setToast("✦ radar · every session is a blip · Enter sends a ping")
+	case m.pixelScene == pixelSceneDisco:
+		m.setToast("✦ disco · your typing is the beat · Enter drops the bass")
 	default:
-		m.setToast(fmt.Sprintf("✦ %s · type to move it · click the scene to switch", pixelSceneTitle(m.pixelScene)))
+		m.setToast(fmt.Sprintf("✦ %s · click the HUD to switch · /pixel off to hide", pixelSceneTitle(m.pixelScene)))
 	}
 }
 
@@ -340,14 +371,14 @@ func pixelSceneUsage() string {
 	return strings.Join(names, "|")
 }
 
-// cyclePixelScene switches to the next scene (click on the canvas) and remembers it.
+// cyclePixelScene switches to the next scene (click on the HUD) and remembers it.
 func (m *Model) cyclePixelScene() {
 	m.pixelScene = nextPixelScene(m.pixelScene)
 	_ = m.mgr.SaveSetting(pixelSceneSettingKey, string(m.pixelScene))
 	m.setToast(fmt.Sprintf("✦ %s · click to switch · /pixel off to hide", pixelSceneTitle(m.pixelScene)))
 }
 
-// pixelCanvasHit reports whether (x, y) is on the visible pixel canvas (Chat only, so a
+// pixelCanvasHit reports whether (x, y) is on the clickable pixel HUD (Chat only, so a
 // rect left over from the last Chat frame can't catch clicks in other views).
 func (m *Model) pixelCanvasHit(x, y int) bool {
 	return m.mode == modeChat && m.pixelStripEndX >= m.pixelStripX && m.pixelStripEndY >= m.pixelStripTopY &&
@@ -358,178 +389,9 @@ func (m *Model) clearPixelCanvasRect() {
 	m.pixelStripX, m.pixelStripEndX, m.pixelStripTopY, m.pixelStripEndY = 0, -1, 0, -1
 }
 
-// pixelRightAllowed reports whether the right-margin scene may be drawn without competing
-// with prompts, /btw or shell cards, the dock, or a focused sidebar.
-func (m *Model) pixelRightAllowed(snap manager.TaskSnapshot) bool {
-	if m.pixelArtOff || m.mode != modeChat || m.sidebarFocused {
-		return false
-	}
-	if snap.PendingInput != nil {
-		return false
-	}
-	if st := m.activeBtw(); st != nil && st.Visible {
-		return false
-	}
-	if st := m.activeShell(); st != nil && st.Visible {
-		return false
-	}
-	if m.dockEndY >= m.dockTopY {
-		return false
-	}
-	return true
-}
-
 // pixelRowClear reports whether a rendered row is blank from column maxCol rightward, so
-// the scene can sit there without hiding a single character of conversation.
+// the HUD can sit there without hiding a single character of conversation.
 func pixelRowClear(line string, maxCol int) bool {
 	plain := strings.TrimRight(stripANSISimple(line), " ")
 	return lipgloss.Width(plain) <= maxCol
-}
-
-// overlayPixelScene places the scene in the open right column of the chat, bottom-anchored
-// just above the composer and strictly below the floating Sessions box / tip card
-// (minTopY). It never moves or clips prose: when any target row isn't blank, or there
-// isn't room, it simply doesn't draw.
-func (m *Model) overlayPixelScene(mainLines []string, snap manager.TaskSnapshot, floatX, floatW, minTopY, maxBottomY int, rightBoxByY map[int]string) {
-	if isSpaceScene(m.pixelScene) || floatW < pixelMinCols || floatX < 2 || !m.pixelRightAllowed(snap) {
-		return
-	}
-	if maxBottomY >= len(mainLines) {
-		maxBottomY = len(mainLines) - 1
-	}
-	avail := maxBottomY - minTopY + 1
-	caption := true
-	switch {
-	case avail >= pixelCanvasRows+1:
-	case avail >= pixelCanvasRows:
-		caption = false
-	default:
-		return
-	}
-	n := pixelCanvasRows
-	if caption {
-		n++
-	}
-	top := maxBottomY - n + 1
-	for y := top; y <= maxBottomY; y++ {
-		if y < 0 || !pixelRowClear(mainLines[y], floatX-2) {
-			return
-		}
-	}
-	now := m.currentNow()
-	lines := m.renderPixelCanvas(snap, floatW, pixelCanvasRows, now)
-	if caption {
-		lines = append(lines, m.pixelCaption(floatW, now))
-	}
-	for i, ln := range lines {
-		y := top + i
-		mainLines[y] = overlayRightBox(mainLines[y], floatX, ln, m.width)
-		if rightBoxByY != nil {
-			rightBoxByY[y] = ln
-		}
-	}
-	m.pixelStripX, m.pixelStripEndX = floatX, floatX+floatW-1
-	m.pixelStripTopY, m.pixelStripEndY = top, top+len(lines)-1
-}
-
-// --- Rendering --------------------------------------------------------------------------
-
-type pixelCacheKey struct {
-	scene              pixelSceneKind
-	cols, rows         int
-	pos, vel, eventPos float64
-	event              int
-	working            bool
-	mono               bool
-	hourQ              int
-	theme              string
-	harness            core.Harness
-}
-
-type pixelRenderCache struct {
-	key   pixelCacheKey
-	lines []string
-	ok    bool
-}
-
-func pixelWorking(snap manager.TaskSnapshot) bool {
-	return snap.Task.State == core.StateRunning || len(snap.BgTasks) > 0 || countRunningSubagents(snap.Subagents) > 0
-}
-
-// renderPixelCanvas renders the braille scene, exactly cols wide and rows tall. At rest the
-// inputs don't change, so frames come straight from the cache (and are byte-identical).
-func (m *Model) renderPixelCanvas(snap manager.TaskSnapshot, cols, rows int, now time.Time) []string {
-	local := now.Local()
-	hourQ := local.Hour()*12 + local.Minute()/5 // 5-minute sky buckets
-	key := pixelCacheKey{
-		scene: m.pixelScene, cols: cols, rows: rows,
-		pos: m.pixelPos, vel: m.pixelVel, eventPos: m.pixelEventPos, event: m.pixelEventTicks,
-		working: pixelWorking(snap), mono: m.pixelMono, hourQ: hourQ, theme: ActiveThemeID(), harness: snap.Task.ActiveHarness,
-	}
-	if m.pixelCache.ok && m.pixelCache.key == key {
-		return append([]string(nil), m.pixelCache.lines...)
-	}
-	world := newPixelWorld(cols*2, rows*4, m.pixelScene, m.pixelPos, m.pixelVel, m.pixelEventTicks, m.pixelEventPos, key.working, float64(hourQ)/12)
-	hero := colorAccent
-	if snap.Task.ActiveHarness != "" {
-		hero = harnessColor(snap.Task.ActiveHarness)
-	}
-	palette := colorPalette(hero, world.period())
-	if m.pixelMono {
-		palette = monoPalette(hero)
-	}
-	lines := world.draw().render(palette)
-	m.pixelCache = pixelRenderCache{key: key, lines: lines, ok: true}
-	return append([]string(nil), lines...)
-}
-
-// pixelCaption is the one-line label under the scene: an italic title on the left and a
-// quiet readout on the right (wpm while typing, distance / tally at rest, a hint on hover).
-func (m *Model) pixelCaption(cols int, now time.Time) string {
-	title := pixelSceneTitle(m.pixelScene)
-	if m.pixelScene == pixelSceneJourney {
-		w := newPixelWorld(cols*2, pixelCanvasRows*4, m.pixelScene, m.pixelPos, 0, 0, 0, false, 12)
-		title += " · " + journeyLegPhrase(w.biome)
-	}
-	var right string
-	switch {
-	case m.pixelHovered:
-		right = "click ↻ " + string(nextPixelScene(m.pixelScene))
-	case m.pixelWPM(now) > 0:
-		right = fmt.Sprintf("%d wpm", m.pixelWPM(now))
-	case m.pixelScene == pixelSceneFactory:
-		right = fmt.Sprintf("%d crates", int(m.pixelPos*0.9/12))
-	case m.pixelScene == pixelSceneRunner:
-		w := newPixelWorld(cols*2, pixelCanvasRows*4, m.pixelScene, m.pixelPos, 0, 0, 0, false, 12)
-		right = fmt.Sprintf("✦ %d", w.sparksCollected())
-	default:
-		right = fmt.Sprintf("%.2f km", m.pixelPos/600)
-	}
-	rw := lipgloss.Width(right)
-	title = truncateDisplay(title, max(1, cols-rw-2))
-	gap := max(1, cols-lipgloss.Width(title)-rw)
-	line := lipgloss.NewStyle().Foreground(colorMuted).Italic(true).Render(title) +
-		strings.Repeat(" ", gap) +
-		lipgloss.NewStyle().Foreground(colorDim).Render(right)
-	if w := lipgloss.Width(line); w < cols {
-		line += strings.Repeat(" ", cols-w)
-	}
-	return line
-}
-
-// sparksCollected counts the runner's sparks behind it.
-func (p *pixelWorld) sparksCollected() int {
-	const slot = 54.0
-	hero := p.heroWX + 4
-	n := 0
-	for k := 0; float64(k)*slot <= hero; k++ {
-		ox := float64(k)*slot + 30 + hash01(k, 71)*18
-		if ox < 40 || hash01(k, 72) < 0.2 || p.biomeAt(ox) != biomeMeadow {
-			continue
-		}
-		if hero >= ox-1 {
-			n++
-		}
-	}
-	return n
 }
