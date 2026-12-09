@@ -179,6 +179,7 @@ var slashCommands = []slashCommand{
 			{Value: "binary", Desc: "Twin stars spiralling in to a merger, then a new pair"},
 			{Value: "comet", Desc: "A comet whipping round the sun — two tails, growing as it nears"},
 			{Value: "saturn", Desc: "Saturn and its rings — a probe dives through the Cassini Division"},
+			{Value: "jupiter", Desc: "Jupiter, its Great Red Spot and four moons — Enter drops a comet"},
 			{Value: "earth", Desc: "Earth from orbit — day into night, city lights, aurora, the space station"},
 			{Value: "nebula", Desc: "Pillars of gas where new stars switch on as you type"},
 			{Value: "collision", Desc: "Two spiral galaxies merging — a real N-body simulation"},

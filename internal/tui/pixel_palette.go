@@ -72,10 +72,19 @@ const (
 	matPulsarBeam
 	matPulsarGlow
 	matPulsarField
+	matPulsarTorus    // pulsar wind nebula: equatorial torus and wisps
+	matPulsarJet      // pulsar wind nebula: polar jets
+	matPulsarFilament // supernova remnant: hydrogen-alpha filaments
+	matPulsarOxygen   // supernova remnant: oxygen filaments
 	matBinaryGiant
 	matBinaryHot
 	matBinaryStream
 	matBinaryDisk
+	matBinaryDiskHot    // accretion disk, inner edge (white-blue)
+	matBinaryDiskOrange // accretion disk, outer
+	matBinaryDiskRim    // accretion disk, outer rim (red)
+	matBinaryGiantCore  // donor star, disk centre
+	matBinaryGiantLimb  // donor star, darkened limb
 	matGravWave
 	matKilonova
 	matAstroSun
@@ -86,7 +95,6 @@ const (
 	matSaturnBand
 	matSaturnNight
 	matRingBright
-	matRingDim
 	matEarthOcean
 	matEarthLand
 	matEarthCloud
@@ -94,14 +102,57 @@ const (
 	matAtmo
 	matAirglow
 	matISSPanel
+	matSaturnZone    // Saturn: bright equatorial / tropical zones
+	matSaturnShade   // Saturn: the dimmed globe towards the terminator
+	matSaturnPole    // Saturn: the blue-grey north polar hexagon
+	matRingC         // Saturn: the translucent grey C ring
+	matRingA         // Saturn: the A ring
+	matTitan         // Titan's orange haze
+	matCometGreen    // comet: C2 green coma
+	matCometDustFar  // comet: the dust tail's faint outer reaches
+	matEarthGlint    // Earth: sunglint on the ocean
+	matAtmoHaze      // Earth: bright low limb haze
+	matAtmoDeep      // Earth: deep blue upper atmosphere
+	matLimbOrange    // Earth: twilight limb, orange layer
+	matLimbRed       // Earth: twilight limb, red layer
+	matEarthCityCore // Earth: brightest metro cores
+	matEarthCityDim  // Earth: suburbs and small towns
 	matNebulaTeal
 	matNebulaOrange
 	matNebulaMagenta
 	matNebulaDust
-	matCollideB
+	matCollideOld   // old stars: yellow-orange bulges
+	matCollideDisk  // mixed disk light
+	matCollideYoung // young blue star clusters
+	matCollideKnot  // pink star-forming knots
 	matStarSurface
 	matStarLimb
 	matLightCurve
+	matLightCurveDots // photometric scatter around the light curve
+	matStarCore       // transit star, hottest centre of the disk
+	matStarSpot       // starspot penumbra
+	matStarFacula     // bright faculae near the limb
+	matStarCorona     // faint glow off the limb
+	matJupiterZone
+	matJupiterBelt
+	matJupiterDarkBelt
+	matJupiterPolar
+	matJupiterGRS
+	matJupiterFestoon
+	matJupiterScar
+	matJupiterZoneHi    // the brightest zone clouds, white ovals
+	matJupiterZoneWarm  // ochre-tinted zones
+	matJupiterBeltLight // pale belts, belt edges
+	matJupiterBarge     // the darkest brown: barges, NEB edge
+	matJupiterGRSPale   // the Great Red Spot's salmon rim, Oval BA
+	matJupiterPolarDark // mottled polar haze
+	matJupiterLimb      // limb-darkened zones
+	matJupiterLimbBelt  // limb-darkened belts
+	matJupiterScarHalo  // an impact scar's ejecta halo
+	matJupiterPlume     // an impact plume, cooling
+	matIo
+	matGanymede
+	matCallisto
 	matCount
 )
 
@@ -117,95 +168,146 @@ const (
 // stays soft and slightly desaturated so the hero (harness colour) and the lights pop;
 // dusk leans lavender and coral, night leans slate blue.
 var pixelPaletteDark = [matCount][3]string{
-	matFlash:         {"#FFFFFF", "#FFF4E0", "#FFFFFF"},
-	matWarpFar:       {"#4A5A7A", "#4A5A7A", "#4A5A7A"},
-	matWarpMid:       {"#9DB4E0", "#9DB4E0", "#9DB4E0"},
-	matWarpNear:      {"#E8F0FF", "#E8F0FF", "#E8F0FF"},
-	matDiskHot:       {"#FFF3D6", "#FFF3D6", "#FFF3D6"},
-	matDiskWarm:      {"#FFB25C", "#FFB25C", "#FFB25C"},
-	matDiskCool:      {"#D9506E", "#D9506E", "#D9506E"},
-	matJet:           {"#A8DCFF", "#A8DCFF", "#A8DCFF"},
-	matDiskEmber:     {"#7A2E4A", "#7A2E4A", "#7A2E4A"},
-	matDiscoPink:     {"#FF5FD2", "#FF5FD2", "#FF5FD2"},
-	matDiscoCyan:     {"#3FE3FF", "#3FE3FF", "#3FE3FF"},
-	matDiscoYellow:   {"#FFE14D", "#FFE14D", "#FFE14D"},
-	matDiscoGreen:    {"#5CFF9A", "#5CFF9A", "#5CFF9A"},
-	matDiscoPurple:   {"#A77BFF", "#A77BFF", "#A77BFF"},
-	matDiscoOrange:   {"#FF9A3D", "#FF9A3D", "#FF9A3D"},
-	matDiscoFloor:    {"#3A2E55", "#3A2E55", "#3A2E55"},
-	matBallSilver:    {"#C9CED8", "#C9CED8", "#C9CED8"},
-	matWarpStrip:     {"#7FE3FF", "#7FE3FF", "#7FE3FF"},
-	matEuropaGrid:    {"#26303C", "#26303C", "#26303C"},
-	matEuropaDust:    {"#3A4658", "#3A4658", "#3A4658"},
-	matEuropaLine:    {"#D6DEEA", "#D6DEEA", "#D6DEEA"},
-	matEuropaLineOld: {"#6E7A8E", "#6E7A8E", "#6E7A8E"},
-	matEuropaMoon:    {"#EFE6D2", "#EFE6D2", "#EFE6D2"},
-	matJupiter:       {"#E2C9A0", "#E2C9A0", "#E2C9A0"},
-	matJupiterBand:   {"#B88E62", "#B88E62", "#B88E62"},
-	matNeonGrid:      {"#FF4FD8", "#FF4FD8", "#FF4FD8"},
-	matNeonGridFar:   {"#7A3FB8", "#7A3FB8", "#7A3FB8"},
-	matNeonSunTop:    {"#FFE14D", "#FFE14D", "#FFE14D"},
-	matNeonSunMid:    {"#FF8C42", "#FF8C42", "#FF8C42"},
-	matNeonSunLow:    {"#FF3E8A", "#FF3E8A", "#FF3E8A"},
-	matNeonMountain:  {"#3FC8FF", "#3FC8FF", "#3FC8FF"},
-	matRain:          {"#8FB2E0", "#8FB2E0", "#8FB2E0"},
-	matRainFar:       {"#4A6488", "#4A6488", "#4A6488"},
-	matSplash:        {"#C8DCF5", "#C8DCF5", "#C8DCF5"},
-	matLightning:     {"#F2EEFF", "#F2EEFF", "#F2EEFF"},
-	matCurrentA:      {"#3FE0C8", "#3FE0C8", "#3FE0C8"},
-	matCurrentB:      {"#5FA8FF", "#5FA8FF", "#5FA8FF"},
-	matCurrentC:      {"#A77BFF", "#A77BFF", "#A77BFF"},
-	matAuroraGreen:   {"#5CFF9A", "#5CFF9A", "#5CFF9A"},
-	matAuroraTeal:    {"#3FD8D0", "#3FD8D0", "#3FD8D0"},
-	matAuroraViolet:  {"#9D6BFF", "#9D6BFF", "#9D6BFF"},
-	matAuroraPink:    {"#FF6FB5", "#FF6FB5", "#FF6FB5"},
-	matFirefly:       {"#EAFF6A", "#EAFF6A", "#EAFF6A"},
-	matFireflyHalo:   {"#7F9A3A", "#7F9A3A", "#7F9A3A"},
-	matSnow:          {"#F0F5FF", "#F0F5FF", "#F0F5FF"},
-	matSnowFar:       {"#8A9AB5", "#8A9AB5", "#8A9AB5"},
-	matSnowPile:      {"#D8E4F5", "#D8E4F5", "#D8E4F5"},
-	matRadar:         {"#5CFF8A", "#5CFF8A", "#5CFF8A"},
-	matRadarDim:      {"#2F7A4A", "#2F7A4A", "#2F7A4A"},
-	matRadarAlert:    {"#FFB347", "#FFB347", "#FFB347"},
-	matRadarRing:     {"#24543A", "#24543A", "#24543A"},
-	matGalaxyCore:    {"#FFE9B0", "#FFE9B0", "#FFE9B0"},
-	matGalaxyArm:     {"#A9C4FF", "#A9C4FF", "#A9C4FF"},
-	matGalaxyDust:    {"#4A5A8A", "#4A5A8A", "#4A5A8A"},
-	matGalaxyNebula:  {"#FF7AB8", "#FF7AB8", "#FF7AB8"},
-	matPulsarCore:    {"#F4F8FF", "#F4F8FF", "#F4F8FF"},
-	matPulsarBeam:    {"#8FD8FF", "#8FD8FF", "#8FD8FF"},
-	matPulsarGlow:    {"#B9C6FF", "#B9C6FF", "#B9C6FF"},
-	matPulsarField:   {"#6E62B8", "#6E62B8", "#6E62B8"},
-	matBinaryGiant:   {"#FF9B54", "#FF9B54", "#FF9B54"},
-	matBinaryHot:     {"#D6E8FF", "#D6E8FF", "#D6E8FF"},
-	matBinaryStream:  {"#FFC07A", "#FFC07A", "#FFC07A"},
-	matBinaryDisk:    {"#FFE6B8", "#FFE6B8", "#FFE6B8"},
-	matGravWave:      {"#4E62B0", "#4E62B0", "#4E62B0"},
-	matKilonova:      {"#FF7DB0", "#FF7DB0", "#FF7DB0"},
-	matAstroSun:      {"#FFE7A3", "#FFE7A3", "#FFE7A3"},
-	matCometIon:      {"#7FC8FF", "#7FC8FF", "#7FC8FF"},
-	matCometDust:     {"#FFD58A", "#FFD58A", "#FFD58A"},
-	matCometComa:     {"#EAF6FF", "#EAF6FF", "#EAF6FF"},
-	matSaturn:        {"#E3C58F", "#E3C58F", "#E3C58F"},
-	matSaturnBand:    {"#B8935A", "#B8935A", "#B8935A"},
-	matSaturnNight:   {"#5C4A33", "#5C4A33", "#5C4A33"},
-	matRingBright:    {"#EADBB8", "#EADBB8", "#EADBB8"},
-	matRingDim:       {"#9C8A6C", "#9C8A6C", "#9C8A6C"},
-	matEarthOcean:    {"#2A5FA8", "#2A5FA8", "#2A5FA8"},
-	matEarthLand:     {"#7E9B58", "#7E9B58", "#7E9B58"},
-	matEarthCloud:    {"#E8EEF5", "#E8EEF5", "#E8EEF5"},
-	matEarthCity:     {"#FFB347", "#FFB347", "#FFB347"},
-	matAtmo:          {"#6FB8FF", "#6FB8FF", "#6FB8FF"},
-	matAirglow:       {"#5FD38A", "#5FD38A", "#5FD38A"},
-	matISSPanel:      {"#C9A75C", "#C9A75C", "#C9A75C"},
-	matNebulaTeal:    {"#3FB5A8", "#3FB5A8", "#3FB5A8"},
-	matNebulaOrange:  {"#F0A060", "#F0A060", "#F0A060"},
-	matNebulaMagenta: {"#D45AA0", "#D45AA0", "#D45AA0"},
-	matNebulaDust:    {"#6A4A5A", "#6A4A5A", "#6A4A5A"},
-	matCollideB:      {"#C3A6FF", "#C3A6FF", "#C3A6FF"},
-	matStarSurface:   {"#FFC46B", "#FFC46B", "#FFC46B"},
-	matStarLimb:      {"#E0773A", "#E0773A", "#E0773A"},
-	matLightCurve:    {"#9FE3B0", "#9FE3B0", "#9FE3B0"},
+	matFlash:            {"#FFFFFF", "#FFF4E0", "#FFFFFF"},
+	matWarpFar:          {"#4A5A7A", "#4A5A7A", "#4A5A7A"},
+	matWarpMid:          {"#9DB4E0", "#9DB4E0", "#9DB4E0"},
+	matWarpNear:         {"#E8F0FF", "#E8F0FF", "#E8F0FF"},
+	matDiskHot:          {"#FFF3D6", "#FFF3D6", "#FFF3D6"},
+	matDiskWarm:         {"#FFB25C", "#FFB25C", "#FFB25C"},
+	matDiskCool:         {"#D9506E", "#D9506E", "#D9506E"},
+	matJet:              {"#A8DCFF", "#A8DCFF", "#A8DCFF"},
+	matDiskEmber:        {"#7A2E4A", "#7A2E4A", "#7A2E4A"},
+	matDiscoPink:        {"#FF5FD2", "#FF5FD2", "#FF5FD2"},
+	matDiscoCyan:        {"#3FE3FF", "#3FE3FF", "#3FE3FF"},
+	matDiscoYellow:      {"#FFE14D", "#FFE14D", "#FFE14D"},
+	matDiscoGreen:       {"#5CFF9A", "#5CFF9A", "#5CFF9A"},
+	matDiscoPurple:      {"#A77BFF", "#A77BFF", "#A77BFF"},
+	matDiscoOrange:      {"#FF9A3D", "#FF9A3D", "#FF9A3D"},
+	matDiscoFloor:       {"#3A2E55", "#3A2E55", "#3A2E55"},
+	matBallSilver:       {"#C9CED8", "#C9CED8", "#C9CED8"},
+	matWarpStrip:        {"#7FE3FF", "#7FE3FF", "#7FE3FF"},
+	matEuropaGrid:       {"#26303C", "#26303C", "#26303C"},
+	matEuropaDust:       {"#3A4658", "#3A4658", "#3A4658"},
+	matEuropaLine:       {"#D6DEEA", "#D6DEEA", "#D6DEEA"},
+	matEuropaLineOld:    {"#6E7A8E", "#6E7A8E", "#6E7A8E"},
+	matEuropaMoon:       {"#EFE6D2", "#EFE6D2", "#EFE6D2"},
+	matJupiter:          {"#E2C9A0", "#E2C9A0", "#E2C9A0"},
+	matJupiterBand:      {"#B88E62", "#B88E62", "#B88E62"},
+	matNeonGrid:         {"#FF4FD8", "#FF4FD8", "#FF4FD8"},
+	matNeonGridFar:      {"#7A3FB8", "#7A3FB8", "#7A3FB8"},
+	matNeonSunTop:       {"#FFE14D", "#FFE14D", "#FFE14D"},
+	matNeonSunMid:       {"#FF8C42", "#FF8C42", "#FF8C42"},
+	matNeonSunLow:       {"#FF3E8A", "#FF3E8A", "#FF3E8A"},
+	matNeonMountain:     {"#3FC8FF", "#3FC8FF", "#3FC8FF"},
+	matRain:             {"#8FB2E0", "#8FB2E0", "#8FB2E0"},
+	matRainFar:          {"#4A6488", "#4A6488", "#4A6488"},
+	matSplash:           {"#C8DCF5", "#C8DCF5", "#C8DCF5"},
+	matLightning:        {"#F2EEFF", "#F2EEFF", "#F2EEFF"},
+	matCurrentA:         {"#3FE0C8", "#3FE0C8", "#3FE0C8"},
+	matCurrentB:         {"#5FA8FF", "#5FA8FF", "#5FA8FF"},
+	matCurrentC:         {"#A77BFF", "#A77BFF", "#A77BFF"},
+	matAuroraGreen:      {"#5CFF9A", "#5CFF9A", "#5CFF9A"},
+	matAuroraTeal:       {"#3FD8D0", "#3FD8D0", "#3FD8D0"},
+	matAuroraViolet:     {"#9D6BFF", "#9D6BFF", "#9D6BFF"},
+	matAuroraPink:       {"#FF6FB5", "#FF6FB5", "#FF6FB5"},
+	matFirefly:          {"#EAFF6A", "#EAFF6A", "#EAFF6A"},
+	matFireflyHalo:      {"#7F9A3A", "#7F9A3A", "#7F9A3A"},
+	matSnow:             {"#F0F5FF", "#F0F5FF", "#F0F5FF"},
+	matSnowFar:          {"#8A9AB5", "#8A9AB5", "#8A9AB5"},
+	matSnowPile:         {"#D8E4F5", "#D8E4F5", "#D8E4F5"},
+	matRadar:            {"#5CFF8A", "#5CFF8A", "#5CFF8A"},
+	matRadarDim:         {"#2F7A4A", "#2F7A4A", "#2F7A4A"},
+	matRadarAlert:       {"#FFB347", "#FFB347", "#FFB347"},
+	matRadarRing:        {"#24543A", "#24543A", "#24543A"},
+	matGalaxyCore:       {"#FFE9B0", "#FFE9B0", "#FFE9B0"},
+	matGalaxyArm:        {"#A9C4FF", "#A9C4FF", "#A9C4FF"},
+	matGalaxyDust:       {"#4A5A8A", "#4A5A8A", "#4A5A8A"},
+	matGalaxyNebula:     {"#FF7AB8", "#FF7AB8", "#FF7AB8"},
+	matPulsarCore:       {"#F4F8FF", "#F4F8FF", "#F4F8FF"},
+	matPulsarBeam:       {"#8FD8FF", "#8FD8FF", "#8FD8FF"},
+	matPulsarGlow:       {"#B9C6FF", "#B9C6FF", "#B9C6FF"},
+	matPulsarField:      {"#6E62B8", "#6E62B8", "#6E62B8"},
+	matPulsarTorus:      {"#A8C6FF", "#A8C6FF", "#A8C6FF"},
+	matPulsarJet:        {"#7C9CFF", "#7C9CFF", "#7C9CFF"},
+	matPulsarFilament:   {"#D8604E", "#D8604E", "#D8604E"},
+	matPulsarOxygen:     {"#6FBF9C", "#6FBF9C", "#6FBF9C"},
+	matBinaryGiant:      {"#FF9B54", "#FF9B54", "#FF9B54"},
+	matBinaryHot:        {"#D6E8FF", "#D6E8FF", "#D6E8FF"},
+	matBinaryStream:     {"#FFC07A", "#FFC07A", "#FFC07A"},
+	matBinaryDisk:       {"#FFE6B8", "#FFE6B8", "#FFE6B8"},
+	matBinaryDiskHot:    {"#D4E6FF", "#D4E6FF", "#D4E6FF"},
+	matBinaryDiskOrange: {"#FFA04E", "#FFA04E", "#FFA04E"},
+	matBinaryDiskRim:    {"#C8483A", "#C8483A", "#C8483A"},
+	matBinaryGiantCore:  {"#FFD0A0", "#FFD0A0", "#FFD0A0"},
+	matBinaryGiantLimb:  {"#B44E34", "#B44E34", "#B44E34"},
+	matGravWave:         {"#4E62B0", "#4E62B0", "#4E62B0"},
+	matKilonova:         {"#FF7DB0", "#FF7DB0", "#FF7DB0"},
+	matAstroSun:         {"#FFE7A3", "#FFE7A3", "#FFE7A3"},
+	matCometIon:         {"#7FC8FF", "#7FC8FF", "#7FC8FF"},
+	matCometDust:        {"#FFD58A", "#FFD58A", "#FFD58A"},
+	matCometComa:        {"#EAF6FF", "#EAF6FF", "#EAF6FF"},
+	matSaturn:           {"#E3C58F", "#E3C58F", "#E3C58F"},
+	matSaturnBand:       {"#B8935A", "#B8935A", "#B8935A"},
+	matSaturnNight:      {"#5C4A33", "#5C4A33", "#5C4A33"},
+	matRingBright:       {"#EADBB8", "#EADBB8", "#EADBB8"},
+	matEarthOcean:       {"#2A5FA8", "#2A5FA8", "#2A5FA8"},
+	matEarthLand:        {"#7E9B58", "#7E9B58", "#7E9B58"},
+	matEarthCloud:       {"#E8EEF5", "#E8EEF5", "#E8EEF5"},
+	matEarthCity:        {"#FFB347", "#FFB347", "#FFB347"},
+	matAtmo:             {"#6FB8FF", "#6FB8FF", "#6FB8FF"},
+	matAirglow:          {"#5FD38A", "#5FD38A", "#5FD38A"},
+	matISSPanel:         {"#C9A75C", "#C9A75C", "#C9A75C"},
+	matSaturnZone:       {"#F2DDAE", "#F2DDAE", "#F2DDAE"},
+	matSaturnShade:      {"#9A7A4E", "#9A7A4E", "#9A7A4E"},
+	matSaturnPole:       {"#8FA4B0", "#8FA4B0", "#8FA4B0"},
+	matRingC:            {"#878071", "#878071", "#878071"},
+	matRingA:            {"#CDBE9C", "#CDBE9C", "#CDBE9C"},
+	matTitan:            {"#E8963C", "#E8963C", "#E8963C"},
+	matCometGreen:       {"#5FE89A", "#5FE89A", "#5FE89A"},
+	matCometDustFar:     {"#B98E55", "#B98E55", "#B98E55"},
+	matEarthGlint:       {"#FFF4D6", "#FFF4D6", "#FFF4D6"},
+	matAtmoHaze:         {"#C4E8FF", "#C4E8FF", "#C4E8FF"},
+	matAtmoDeep:         {"#2E5CC8", "#2E5CC8", "#2E5CC8"},
+	matLimbOrange:       {"#FF9440", "#FF9440", "#FF9440"},
+	matLimbRed:          {"#D9453A", "#D9453A", "#D9453A"},
+	matEarthCityCore:    {"#FFE6A6", "#FFE6A6", "#FFE6A6"},
+	matEarthCityDim:     {"#B8692E", "#B8692E", "#B8692E"},
+	matNebulaTeal:       {"#3FB5A8", "#3FB5A8", "#3FB5A8"},
+	matNebulaOrange:     {"#F0A060", "#F0A060", "#F0A060"},
+	matNebulaMagenta:    {"#D45AA0", "#D45AA0", "#D45AA0"},
+	matNebulaDust:       {"#6A4A5A", "#6A4A5A", "#6A4A5A"},
+	matCollideOld:       {"#F0AE6A", "#F0AE6A", "#F0AE6A"},
+	matCollideDisk:      {"#CFC6D8", "#CFC6D8", "#CFC6D8"},
+	matCollideYoung:     {"#7FA6FF", "#7FA6FF", "#7FA6FF"},
+	matCollideKnot:      {"#FF6AA6", "#FF6AA6", "#FF6AA6"},
+	matStarSurface:      {"#FFC46B", "#FFC46B", "#FFC46B"},
+	matStarLimb:         {"#E0773A", "#E0773A", "#E0773A"},
+	matLightCurve:       {"#9FE3B0", "#9FE3B0", "#9FE3B0"},
+	matLightCurveDots:   {"#4C7A60", "#4C7A60", "#4C7A60"},
+	matStarCore:         {"#FFE4AE", "#FFE4AE", "#FFE4AE"},
+	matStarSpot:         {"#7A3A22", "#7A3A22", "#7A3A22"},
+	matStarFacula:       {"#FFF4D6", "#FFF4D6", "#FFF4D6"},
+	matStarCorona:       {"#6E4E3E", "#6E4E3E", "#6E4E3E"},
+	matJupiterZone:      {"#E9D9BB", "#E9D9BB", "#E9D9BB"},
+	matJupiterBelt:      {"#C4834F", "#C4834F", "#C4834F"},
+	matJupiterDarkBelt:  {"#9E5B37", "#9E5B37", "#9E5B37"},
+	matJupiterPolar:     {"#8F8E9A", "#8F8E9A", "#8F8E9A"},
+	matJupiterGRS:       {"#E8673F", "#E8673F", "#E8673F"},
+	matJupiterFestoon:   {"#55678A", "#55678A", "#55678A"},
+	matJupiterScar:      {"#221816", "#221816", "#221816"},
+	matJupiterZoneHi:    {"#F7F0E3", "#F7F0E3", "#F7F0E3"},
+	matJupiterZoneWarm:  {"#DCC096", "#DCC096", "#DCC096"},
+	matJupiterBeltLight: {"#D4A776", "#D4A776", "#D4A776"},
+	matJupiterBarge:     {"#6E3824", "#6E3824", "#6E3824"},
+	matJupiterGRSPale:   {"#EDA27A", "#EDA27A", "#EDA27A"},
+	matJupiterPolarDark: {"#62616F", "#62616F", "#62616F"},
+	matJupiterLimb:      {"#A2937A", "#A2937A", "#A2937A"},
+	matJupiterLimbBelt:  {"#7A573C", "#7A573C", "#7A573C"},
+	matJupiterScarHalo:  {"#4B372D", "#4B372D", "#4B372D"},
+	matJupiterPlume:     {"#F2A65A", "#F2A65A", "#F2A65A"},
+	matIo:               {"#E8C55A", "#E8C55A", "#E8C55A"},
+	matGanymede:         {"#A39582", "#A39582", "#A39582"},
+	matCallisto:         {"#6E655C", "#6E655C", "#6E655C"},
 }
 
 // colorPalette colours a canvas by material for the given time of day. On light themes every

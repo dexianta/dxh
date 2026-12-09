@@ -25,6 +25,7 @@ const (
 	pixelScenePulsar    pixelSceneKind = "pulsar"    // neutron star sweeping its beams
 	pixelSceneBinary    pixelSceneKind = "binary"    // twin stars spiralling to a merger
 	pixelSceneComet     pixelSceneKind = "comet"     // comet on its orbit round the sun
+	pixelSceneJupiter   pixelSceneKind = "jupiter"   // Jupiter, the Great Red Spot and the Galilean moons
 	pixelSceneSaturn    pixelSceneKind = "saturn"    // ringed planet with a probe diving through the rings
 	pixelSceneEarth     pixelSceneKind = "earth"     // Earth from orbit, day into night
 	pixelSceneNebula    pixelSceneKind = "nebula"    // star nursery: pillars of gas, newborn stars
@@ -50,6 +51,7 @@ var pixelSceneOrder = []pixelSceneKind{
 	pixelSceneBinary,
 	pixelSceneComet,
 	pixelSceneSaturn,
+	pixelSceneJupiter,
 	pixelSceneEarth,
 	pixelSceneNebula,
 	pixelSceneCollision,
@@ -70,7 +72,7 @@ func pixelSceneAlias(raw string) (pixelSceneKind, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "warp", "space", "stars", "starfield", "hyperspace":
 		return pixelSceneWarp, true
-	case "europa", "clipper", "tour", "trajectory", "jupiter", "orbit", "orbits", "planets", "solar", "system", "orrery":
+	case "europa", "clipper", "tour", "trajectory", "orbit", "orbits", "planets", "solar", "system", "orrery":
 		return pixelSceneEuropa, true
 	case "blackhole", "black-hole", "hole", "singularity", "horizon":
 		return pixelSceneHole, true
@@ -80,6 +82,8 @@ func pixelSceneAlias(raw string) (pixelSceneKind, bool) {
 		return pixelSceneBinary, true
 	case "comet", "halley", "tail":
 		return pixelSceneComet, true
+	case "jupiter", "jovian", "galilean", "io", "ganymede", "callisto", "redspot", "red-spot", "grs", "sl9":
+		return pixelSceneJupiter, true
 	case "saturn", "rings", "ringed", "cassini":
 		return pixelSceneSaturn, true
 	case "earth", "iss", "planet", "home", "blue":
@@ -141,7 +145,7 @@ func pixelSceneTitle(s pixelSceneKind) string {
 	case pixelSceneHole:
 		return "event horizon"
 	case pixelSceneWarp, pixelSceneEuropa, pixelScenePulsar, pixelSceneBinary, pixelSceneComet,
-		pixelSceneSaturn, pixelSceneEarth, pixelSceneNebula, pixelSceneCollision, pixelSceneTransit, pixelSceneGalaxy, pixelSceneNeon, pixelSceneAurora,
+		pixelSceneSaturn, pixelSceneJupiter, pixelSceneEarth, pixelSceneNebula, pixelSceneCollision, pixelSceneTransit, pixelSceneGalaxy, pixelSceneNeon, pixelSceneAurora,
 		pixelSceneRain, pixelSceneSnow, pixelSceneCurrents, pixelSceneFireflies, pixelSceneRadar,
 		pixelSceneDisco:
 		return string(s)
@@ -188,17 +192,33 @@ func (m *Model) triggerPixelSendEvent() {
 	m.pixelVel = math.Max(m.pixelVel, pixelSendBoost)
 	m.pixelEventTicks = pixelEventTicks
 	m.pixelEventPos = m.pixelPos
+	switch scene, off, _, _ := m.pixelPreviewState(); {
+	case off:
+	case scene == pixelSceneNebula:
+		m.nebula.detonate(m.nebulaTime(), m.pixelTick) // the most massive star alive goes supernova
+	case scene == pixelSceneJupiter:
+		m.jupiter.impact(jupiterDays(m.pixelPos, m.warpDriftFor()), m.pixelTick) // a comet strikes
+	}
+}
+
+// nebulaTime is /pixel nebula's clock: distance typed plus its idle drift.
+func (m *Model) nebulaTime() float64 {
+	return m.pixelPos + m.warpDriftFor()*nebulaIdleRate
 }
 
 // stepPixelMotion advances the scene one tick: position integrates velocity, friction
 // glides it to a calm stop, and ambient scenes keep a slow idle drift.
 func (m *Model) stepPixelMotion() {
+	m.pixelTick++
 	if m.pixelEventTicks > 0 {
 		m.pixelEventTicks--
 	}
 	effScene, effOff, _, _ := m.pixelPreviewState()
 	if sceneDrifts(effScene) && !effOff {
 		m.warpDrift += warpIdleDrift
+	}
+	if effScene == pixelSceneNebula && !effOff {
+		m.nebula.advance(m.nebulaTime(), m.pixelTick) // births and natural supernovae
 	}
 	if m.pixelVel <= 0 {
 		m.pixelVel = 0
@@ -330,6 +350,8 @@ func (m *Model) setPixelCommand(args string) {
 		m.setToast("✦ binary · typing is time — they spiral in and merge · Enter is a nova")
 	case m.pixelScene == pixelSceneComet:
 		m.setToast("✦ comet · typing moves it along its orbit · Enter is an outburst")
+	case m.pixelScene == pixelSceneJupiter:
+		m.setToast("✦ jupiter · typing is time — watch the moons cross · Enter drops a comet")
 	case m.pixelScene == pixelSceneSaturn:
 		m.setToast("✦ saturn · typing flies the probe through the rings · Enter is its camera flash")
 	case m.pixelScene == pixelSceneEarth:

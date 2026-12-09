@@ -223,6 +223,9 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an spaceAnc
 			extra = extra*1099511628211 + uint64(hashString(b.id+b.name)) + uint64(b.state)
 		}
 	}
+	if m.pixelScene == pixelSceneNebula || m.pixelScene == pixelSceneJupiter {
+		extra = uint64(m.pixelTick) // flashes, shocks and impacts animate in real time
+	}
 	key := warpCacheKey{
 		scene: m.pixelScene, anchor: an,
 		cols: cols, rows: rows, pos: m.pixelPos, vel: m.pixelVel, event: m.pixelEventTicks,
@@ -263,10 +266,12 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an spaceAnc
 		drawCometField(c, an, st)
 	case pixelSceneSaturn:
 		drawSaturnField(c, an, st)
+	case pixelSceneJupiter:
+		drawJupiterField(c, an, st, &m.jupiter, m.pixelTick)
 	case pixelSceneEarth:
 		drawEarthField(c, an, st)
 	case pixelSceneNebula:
-		drawNebulaField(c, an, st)
+		drawNebulaField(c, an, st, &m.nebula, m.pixelTick)
 	case pixelSceneCollision:
 		drawCollisionField(c, an, st)
 	case pixelSceneTransit:
@@ -443,10 +448,12 @@ func (m *Model) ambientReadout() string {
 		return cometReadout(st.pos, st.drift, st.vel)
 	case pixelSceneSaturn:
 		return saturnReadout(st.pos, st.drift, st.vel)
+	case pixelSceneJupiter:
+		return jupiterReadout(st.pos, st.drift, &m.jupiter, m.pixelTick)
 	case pixelSceneEarth:
 		return earthReadout(st.pos, st.drift)
 	case pixelSceneNebula:
-		return nebulaReadout(st.pos, st.drift, st.event > 0)
+		return nebulaReadout(st.pos+st.drift*nebulaIdleRate, &m.nebula, m.pixelTick)
 	case pixelSceneCollision:
 		return collisionReadout(st.pos, st.drift)
 	case pixelSceneTransit:
@@ -466,7 +473,8 @@ func sceneDrifts(s pixelSceneKind) bool {
 	case pixelSceneWarp, pixelSceneNeon, pixelSceneRain, pixelSceneCurrents, pixelSceneAurora,
 		pixelSceneFireflies, pixelSceneSnow, pixelSceneRadar, pixelSceneGalaxy,
 		pixelSceneEuropa, pixelSceneHole, pixelScenePulsar, pixelSceneBinary, pixelSceneComet,
-		pixelSceneSaturn, pixelSceneEarth, pixelSceneNebula, pixelSceneCollision, pixelSceneTransit:
+		pixelSceneSaturn, pixelSceneJupiter, pixelSceneEarth, pixelSceneNebula, pixelSceneCollision,
+		pixelSceneTransit:
 		return true
 	}
 	return false

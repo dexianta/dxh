@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -92,10 +93,16 @@ func TestAstroReadouts(t *testing.T) {
 	if got := earth(0.7); !strings.HasPrefix(got, "night · sunrise in ") {
 		t.Fatalf("earth by night: %q", got)
 	}
-	if got := nebulaReadout(nebulaIgniteDots*5, 0, false); got != "6 stars born" {
-		t.Fatalf("nebula: %q", got)
+	if got := nebulaReadout(nebulaIgniteDots*0.5, nil, 0); got != "1 star born" {
+		t.Fatalf("nebula at the start: %q", got)
 	}
-	if got := nebulaReadout(0, 0, true); got != "supernova!" {
+	sky := &nebulaSky{}
+	sky.advance(nebulaIgniteDots*40, 100)
+	if got := nebulaReadout(nebulaIgniteDots*40, sky, 101); !strings.HasPrefix(got, "41 born · ") || !strings.HasSuffix(got, " supernovae") {
+		t.Fatalf("nebula after a while: %q", got)
+	}
+	sky.detonate(nebulaIgniteDots*40, 102)
+	if got := nebulaReadout(nebulaIgniteDots*40, sky, 104); got != "supernova!" {
 		t.Fatalf("nebula on Enter: %q", got)
 	}
 	if got := collisionReadout(0, 0); !strings.HasPrefix(got, "approaching") {
@@ -135,5 +142,74 @@ func TestTransitLightCurveFitsAboveTheChatBottom(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Every star's life is fixed at birth: about a third are massive, and those burn out within
+// 4–12 births' worth of time (the heavier, the sooner); small ones never die.
+func TestNebulaStarsLiveAndDie(t *testing.T) {
+	massive := 0
+	for k := 0; k < 3000; k++ {
+		s := nebulaStarAt(k)
+		if !s.massive {
+			if !math.IsInf(s.dies, 1) || s.mass >= 8 {
+				t.Fatalf("star %d: small stars outlive the nursery: %+v", k, s)
+			}
+			continue
+		}
+		massive++
+		life := (s.dies - s.born) / nebulaIgniteDots
+		if s.mass < 8 || life < 4 || life > 12 {
+			t.Fatalf("star %d: massive star with mass %.1f lives %.1f births", k, s.mass, life)
+		}
+	}
+	if share := float64(massive) / 3000; share < 0.25 || share > 0.35 {
+		t.Fatalf("massive share %.2f, want about %.2f", share, nebulaMassiveShare)
+	}
+}
+
+// A massive star explodes the tick its time comes; Enter blows up the heaviest one alive
+// early (and it stays gone), then the cluster's giants, then nothing is left to go.
+func TestNebulaSupernovae(t *testing.T) {
+	sky := &nebulaSky{}
+	// Find a massive star and watch its natural death tick by tick.
+	k := 0
+	for !nebulaStarAt(k).massive || k < 3 {
+		k++
+	}
+	dies := nebulaStarAt(k).dies
+	tick := 1
+	for tt := dies - 5; tt <= dies+5; tt += 1 {
+		sky.advance(tt, tick)
+		tick++
+	}
+	at, ok := sky.blasts[k]
+	if !ok || at < 2 || at > tick {
+		t.Fatalf("star %d should explode the tick it reaches its end: at=%d ok=%v", k, at, ok)
+	}
+
+	// Enter: the most massive living star goes, and stays gone.
+	now := dies + 5
+	best, bestMass := -1, 0.0
+	for j := max(0, int(now/nebulaIgniteDots)-nebulaKeepStars); j <= int(now/nebulaIgniteDots); j++ {
+		if s := nebulaStarAt(j); s.massive && now < s.dies && j != k && s.mass > bestMass {
+			best, bestMass = j, s.mass
+		}
+	}
+	before := sky.supernovae(now)
+	if !sky.detonate(now, tick) {
+		t.Fatalf("Enter should set off a supernova")
+	}
+	if best >= 0 && (!sky.killed[best] || sky.blasts[best] != tick) {
+		t.Fatalf("Enter should blow up the heaviest star alive (%d, %.1f M☉), got %+v", best, bestMass, sky.killed)
+	}
+	if got := sky.supernovae(now); got != before+1 {
+		t.Fatalf("supernova count %d → %d, want +1", before, got)
+	}
+	// Keep pressing Enter: every massive star, then the four cluster giants, then nothing.
+	for i := 0; i < 100 && sky.detonate(now, tick); i++ {
+	}
+	if sky.giants != nebulaGiants {
+		t.Fatalf("expected all %d giants used after the massive stars, got %d", nebulaGiants, sky.giants)
 	}
 }

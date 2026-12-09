@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"math"
+	"sort"
 	"sync"
 	"sync/atomic"
 )
@@ -10,15 +11,147 @@ import (
 // ---------------------------------------------------------------------------------------
 // /pixel nebula: a star nursery — dark pillars of dust rising from the bottom of the screen,
 // their tips lit into glowing orange and magenta rims by a hot cluster up and to the right,
-// all wrapped in drifting teal gas. Newborn stars switch on inside the pillars as you type
-// (one every few dozen keystrokes, with a little flash), and Enter sets off a supernova whose
-// shock rolls out through the gas.
+// all wrapped in drifting teal gas. New stars switch on inside the pillars as you type (one
+// every few dozen keystrokes, with a little flash), each with a mass: most are small and warm
+// and shine on, but about one in three is a massive blue star that burns out within a few
+// more births and explodes — a flash, a shock that lights up the gas and the pillar rims as
+// it rolls past, then a faint glowing remnant around the neutron star left behind. Enter
+// detonates the most massive star alive (with none, one of the cluster's giants goes).
 
 const (
-	nebulaIgniteDots = 160.0 // typing per newborn star
-	nebulaIdleRate   = 3.0
-	nebulaKeepStars  = 28
+	nebulaIgniteDots   = 160.0 // nebula time per newborn star (dots of typing)
+	nebulaIdleRate     = 3.0
+	nebulaKeepStars    = 60  // births drawn (older small stars have drifted out of the nursery)
+	nebulaMassiveShare = 0.3 // share of newborns massive enough to end as supernovae
+	nebulaIgniteTicks  = 14  // a newborn's ignition flash (~1.7 s)
+	nebulaBlastTicks   = 34  // a supernova's flash and shock (~4 s); then the remnant
+	nebulaRemnants     = 4   // remnants kept glowing
+	nebulaGiants       = 4   // the cluster's giants, which can go when no pillar star can
+	nebulaGiantAway    = 20 * nebulaBlastTicks
 )
+
+// nebulaStar is star k's life, fixed at its birth (nebula time, in dots).
+type nebulaStar struct {
+	massive    bool
+	mass       float64 // solar masses
+	born, dies float64 // dies is +Inf for small stars: they outlive any nursery
+}
+
+func nebulaStarAt(k int) nebulaStar {
+	s := nebulaStar{born: float64(k) * nebulaIgniteDots, dies: math.Inf(1)}
+	if k == 0 || hash01(k, 1320) < nebulaMassiveShare {
+		s.massive = true
+		s.mass = 8 + 32*hash01(k, 1321)
+		// The heavier, the shorter the life: from ~12 births' worth down to ~4.
+		s.dies = s.born + nebulaIgniteDots*(12-8*(s.mass-8)/32)
+	} else {
+		s.mass = 0.3 + 1.7*hash01(k, 1322)
+	}
+	return s
+}
+
+// nebulaSky is the nebula's memory, kept on the Model: the tick each star ignited and each
+// supernova went off — so a star blown up with Enter stays gone, and flashes and shocks play
+// out in real time however fast you type. Keys ≥ 0 are pillar stars; −1−n is cluster giant n.
+type nebulaSky struct {
+	births   map[int]int
+	blasts   map[int]int
+	killed   map[int]bool // pillar stars set off early with Enter
+	giants   int          // cluster giants set off with Enter
+	lastTick int
+}
+
+// advance records births and natural deaths up to nebula time t at this tick. Opening the
+// scene (or coming back to it) marks whatever already happened as long past: no flashes.
+func (s *nebulaSky) advance(t float64, tick int) {
+	if s.births == nil {
+		s.births, s.blasts, s.killed = map[int]int{}, map[int]int{}, map[int]bool{}
+	}
+	fresh := tick-s.lastTick > 2
+	s.lastTick = tick
+	at := tick
+	if fresh {
+		at = tick - 10*nebulaBlastTicks
+	}
+	born := int(t / nebulaIgniteDots)
+	for k := max(0, born-nebulaKeepStars); k <= born; k++ {
+		if _, ok := s.births[k]; !ok {
+			s.births[k] = at
+		}
+		if _, gone := s.blasts[k]; !gone && t >= nebulaStarAt(k).dies {
+			s.blasts[k] = at
+		}
+	}
+	for k := range s.births { // stars that have left the nursery
+		if k < born-nebulaKeepStars {
+			delete(s.births, k)
+			delete(s.blasts, k)
+		}
+	}
+	for k, when := range s.blasts { // a giant's place in the cluster fills again
+		if k < 0 && tick-when > nebulaGiantAway {
+			delete(s.blasts, k)
+		}
+	}
+}
+
+// detonate sets off the most massive star alive at nebula time t (Enter); with none, one of
+// the cluster's giants goes. Reports whether anything exploded.
+func (s *nebulaSky) detonate(t float64, tick int) bool {
+	s.advance(t, tick)
+	born := int(t / nebulaIgniteDots)
+	best, bestMass := 0, 0.0
+	for k := max(0, born-nebulaKeepStars); k <= born; k++ {
+		st := nebulaStarAt(k)
+		if _, gone := s.blasts[k]; gone || !st.massive || t >= st.dies {
+			continue
+		}
+		if st.mass > bestMass {
+			best, bestMass = k, st.mass
+		}
+	}
+	if bestMass > 0 {
+		s.blasts[best] = tick
+		s.killed[best] = true
+		return true
+	}
+	for n := 0; n < nebulaGiants; n++ {
+		g := -1 - (s.giants+n)%nebulaGiants
+		if _, gone := s.blasts[g]; !gone {
+			s.blasts[g] = tick
+			s.giants++
+			return true
+		}
+	}
+	return false
+}
+
+// supernovae counts every explosion so far: natural deaths plus those set off with Enter.
+func (s *nebulaSky) supernovae(t float64) int {
+	n := 0
+	if s != nil {
+		n = len(s.killed) + s.giants
+	}
+	for k := 0; k <= int(t/nebulaIgniteDots); k++ {
+		if st := nebulaStarAt(k); st.massive && t >= st.dies && (s == nil || !s.killed[k]) {
+			n++
+		}
+	}
+	return n
+}
+
+// exploding reports a supernova in its first moments (for the readout).
+func (s *nebulaSky) exploding(tick int) bool {
+	if s == nil {
+		return false
+	}
+	for _, at := range s.blasts {
+		if age := tick - at; age >= 0 && age < nebulaBlastTicks/2 {
+			return true
+		}
+	}
+	return false
+}
 
 type nebulaPillar struct {
 	x, width, height, lean float64
@@ -56,22 +189,71 @@ func (p nebulaPillar) row(rise float64) (mid, hw float64, ok bool) {
 	return mid, hw, true
 }
 
-func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState) {
+func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *nebulaSky, tick int) {
 	pillars, top, bottom := nebulaPillars(c, an)
 	t := st.pos + st.drift*nebulaIdleRate
 	flow := t * 0.0015
 	cx, _, size := astroCentre(c, an)
 	// The ionising cluster, up and to the right.
 	lx, ly := cx+size*1.3, top+(bottom-top)*0.12
+	starAt := func(k int) (float64, float64) {
+		p := pillars[int(hash01(k, 1312)*float64(len(pillars)))%len(pillars)]
+		rise := p.height * (0.35 + 0.6*hash01(k, 1313))
+		return p.x + rise*p.lean + (hash01(k, 1314)-0.5)*p.width*0.8, bottom - rise
+	}
+	giantAt := func(n int) (float64, float64) {
+		return lx + (hash01(n, 1310)-0.5)*size*0.6, ly + (hash01(n, 1311)-0.5)*size*0.3
+	}
+	blastAt := func(key int) (float64, float64) {
+		if key < 0 {
+			return giantAt(-1 - key)
+		}
+		return starAt(key)
+	}
 
 	drawBackdropStars(c, 1303, 0.0012)
 
-	// Supernova shock (Enter): the radius it has reached, to light the gas it passes.
-	shockX, shockY, shockR := 0.0, 0.0, -1.0
-	if st.event > 0 {
-		shockX = cx + size*(hash01(int(st.eventPos), 1304)-0.5)*2
-		shockY = top + (bottom-top)*(0.2+0.5*hash01(int(st.eventPos), 1305))
-		shockR = 2 + st.eventPhase()*size*1.8
+	// Supernovae: shocks still rolling out, and the remnants left behind.
+	type shock struct{ x, y, r, p float64 }
+	type remnant struct {
+		x, y float64
+		age  int
+	}
+	var shocks []shock
+	var remnants []remnant
+	if sky != nil {
+		for key, at := range sky.blasts {
+			age := tick - at
+			if age < 0 {
+				continue
+			}
+			x, y := blastAt(key)
+			if age < nebulaBlastTicks {
+				p := float64(age) / nebulaBlastTicks
+				shocks = append(shocks, shock{x, y, 2 + p*size*1.9, p})
+			} else if key >= 0 {
+				remnants = append(remnants, remnant{x, y, age})
+			}
+		}
+	} else { // no memory (previews in tests): natural deaths, already long past
+		for k := max(0, int(t/nebulaIgniteDots)-nebulaKeepStars); k <= int(t/nebulaIgniteDots); k++ {
+			if t >= nebulaStarAt(k).dies {
+				x, y := starAt(k)
+				remnants = append(remnants, remnant{x, y, 1 << 20})
+			}
+		}
+	}
+	sort.Slice(remnants, func(i, j int) bool { return remnants[i].age < remnants[j].age })
+	if len(remnants) > nebulaRemnants {
+		remnants = remnants[:nebulaRemnants]
+	}
+	shockAt := func(fx, fy, width float64) (float64, bool) {
+		for _, s := range shocks {
+			if math.Abs(math.Hypot((fx-s.x)/1.2, fy-s.y)-s.r) < width {
+				return 1 - s.p, true
+			}
+		}
+		return 0, false
 	}
 
 	gas := newNoiseGrid(c.w, c.h, func(x, y float64) float64 {
@@ -111,7 +293,11 @@ func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState) {
 					} else {
 						c.use(matNebulaMagenta)
 					}
-					c.set(x, y, inkNear)
+					ink := inkNear
+					if _, hit := shockAt(fx, fy, 6); hit {
+						ink = inkLight // a passing shock flares the rim
+					}
+					c.set(x, y, ink)
 				}
 			case inside > 0:
 				if h < 0.22 {
@@ -120,20 +306,18 @@ func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				}
 			default:
 				// Glowing gas: brightest towards the cluster, in drifting wisps.
-				if h > 0.9 && shockR < 0 {
+				boost, hit := shockAt(fx, fy, 3)
+				if h > 0.9 && !hit {
 					continue // never dense enough to draw here
 				}
 				g := gas.at(x, y)
 				near := 1 - math.Min(1, math.Hypot(fx-lx, (fy-ly)*1.6)/(size*4))
-				dens := (g - 0.5) * 1.5 * (0.25 + 0.95*near)
-				if shockR > 0 && math.Abs(math.Hypot((fx-shockX)/1.2, fy-shockY)-shockR) < 3 {
-					dens += 0.5
-				}
+				dens := (g-0.5)*1.5*(0.25+0.95*near) + 0.55*boost
 				if h > dens {
 					continue
 				}
 				mat, ink := matNebulaTeal, inkFar
-				if g > 0.72 {
+				if g > 0.72 || boost > 0.4 {
 					ink = inkMid
 				}
 				if near > 0.6 && g > 0.6 {
@@ -145,13 +329,17 @@ func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		}
 	}
 
-	// The cluster that lights it all.
+	// The cluster that lights it all (a giant that has gone leaves a gap for a while).
 	c.use(matPulsarCore)
 	for k := 0; k < 14; k++ {
-		sx := lx + (hash01(k, 1310)-0.5)*size*0.6
-		sy := ly + (hash01(k, 1311)-0.5)*size*0.3
+		if k < nebulaGiants && sky != nil {
+			if _, gone := sky.blasts[-1-k]; gone {
+				continue
+			}
+		}
+		sx, sy := giantAt(k)
 		c.set(roundInt(sx), roundInt(sy), inkLight)
-		if k < 4 {
+		if k < nebulaGiants {
 			c.set(roundInt(sx)-1, roundInt(sy), inkNear)
 			c.set(roundInt(sx)+1, roundInt(sy), inkNear)
 			c.set(roundInt(sx), roundInt(sy)-1, inkNear)
@@ -159,59 +347,151 @@ func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		}
 	}
 
-	// Newborn stars inside the pillars: one switches on every nebulaIgniteDots of typing.
+	// Remnants: a glowing shell of debris round the neutron star each explosion left — which
+	// blinks, a pulsar now.
+	for _, r := range remnants {
+		rr := 6 + 4*math.Min(1, float64(r.age-nebulaBlastTicks)/200)
+		for a := 0.0; a < 2*math.Pi; a += 0.9 / rr {
+			if hash01(int(a*97)+int(r.x), 1323) < 0.3 {
+				continue
+			}
+			wobble := 1 + 0.12*(noise1(a*3+r.x, 1324)-0.5)
+			mat := matNebulaMagenta
+			if noise1(a*2+r.y, 1325) > 0.55 {
+				mat = matNebulaTeal
+			}
+			c.use(mat)
+			c.set(roundInt(r.x+math.Cos(a)*rr*wobble*1.2), roundInt(r.y+math.Sin(a)*rr*wobble), inkMid)
+		}
+		c.use(matPulsarCore)
+		ink := inkMid
+		if (tick+int(r.x))%8 == 0 {
+			ink = inkLight
+		}
+		c.set(roundInt(r.x), roundInt(r.y), ink)
+	}
+
+	// The stars of the nursery: small warm ones that shine on, big blue ones that won't.
 	born := int(t / nebulaIgniteDots)
 	for k := max(0, born-nebulaKeepStars); k <= born; k++ {
-		p := pillars[int(hash01(k, 1312)*float64(len(pillars)))%len(pillars)]
-		rise := p.height * (0.35 + 0.6*hash01(k, 1313))
-		sx := p.x + rise*p.lean + (hash01(k, 1314)-0.5)*p.width*0.8
-		sy := bottom - rise
-		age := t - float64(k)*nebulaIgniteDots
-		c.use(matPulsarCore)
-		if age < 40 { // ignition: a flash with spikes
-			f := 1 - age/40
-			c.set(roundInt(sx), roundInt(sy), inkLight)
-			for _, d := range [][2]float64{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-				for s := 1.0; s < 2+6*f; s++ {
-					c.set(roundInt(sx+d[0]*s*1.4), roundInt(sy+d[1]*s), inkNear)
-				}
-			}
+		s := nebulaStarAt(k)
+		if t >= s.dies {
 			continue
 		}
-		ink := inkNear
-		if hash01(k, uint32(1315+int(t/12)%7)) > 0.75 {
-			ink = inkLight // twinkle
+		if sky != nil {
+			if _, gone := sky.blasts[k]; gone {
+				continue
+			}
 		}
-		c.set(roundInt(sx), roundInt(sy), inkLight)
-		for _, d := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-			c.set(roundInt(sx)+d[0], roundInt(sy)+d[1], ink)
+		sx, sy := starAt(k)
+		x, y := roundInt(sx), roundInt(sy)
+		if sky != nil {
+			if at, ok := sky.births[k]; ok && tick-at < nebulaIgniteTicks && tick >= at {
+				f := 1 - float64(tick-at)/nebulaIgniteTicks // ignition: a flash with spikes
+				c.use(matPulsarCore)
+				c.set(x, y, inkLight)
+				for _, d := range [][2]float64{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+					for sp := 1.0; sp < 2+6*f; sp++ {
+						c.set(roundInt(sx+d[0]*sp*1.4), roundInt(sy+d[1]*sp), inkNear)
+					}
+				}
+				continue
+			}
+		}
+		twinkle := hash01(k, uint32(1315+int(t/12)%7)) > 0.75
+		switch {
+		case s.massive:
+			c.use(matBinaryHot)
+			c.set(x, y, inkLight)
+			for _, d := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+				c.set(x+d[0], y+d[1], inkNear)
+			}
+			c.set(x-2, y, inkMid)
+			c.set(x+2, y, inkMid)
+		case k < born-40: // older small stars, settled and dimmer
+			c.use(matAstroSun)
+			c.set(x, y, inkMid)
+		default:
+			c.use(matAstroSun)
+			ink := inkNear
+			if twinkle {
+				ink = inkLight
+			}
+			c.set(x, y, ink)
+			c.set(x-1, y, inkMid)
+			c.set(x+1, y, inkMid)
 		}
 	}
 
-	// The supernova itself.
-	if shockR > 0 {
-		p := st.eventPhase()
-		c.use(matFlash)
-		c.disc(shockX, shockY, 1+4*math.Sin(p*math.Pi), inkLight, nil)
-		c.use(matNebulaMagenta)
-		for a := 0.0; a < 2*math.Pi; a += 1.1 / shockR {
-			if hash01(int(a*100), 1316) < 0.2 {
+	// The explosions themselves: a blinding flash, then the shock rolling out.
+	for _, s := range shocks {
+		if s.p < 0.3 {
+			f := math.Sin(s.p / 0.3 * math.Pi)
+			c.use(matBinaryHot)
+			c.disc(s.x, s.y, 3+10*f, inkNear, func(x, y int) bool { return (x+y)%2 == 0 })
+			c.use(matFlash)
+			c.disc(s.x, s.y, 1.5+5*f, inkLight, nil)
+			for _, d := range [][2]float64{{1.6, 0}, {-1.6, 0}, {0, 1}, {0, -1}, {1, 0.7}, {-1, 0.7}, {1, -0.7}, {-1, -0.7}} {
+				l := 8 + 40*f
+				if d[0] != 0 && d[1] != 0 {
+					l *= 0.45
+				}
+				for sp := 2.0; sp < l; sp++ {
+					ink := inkLight
+					if sp > l*0.5 {
+						ink = inkNear
+					}
+					c.set(roundInt(s.x+d[0]*sp), roundInt(s.y+d[1]*sp), ink)
+				}
+			}
+		} else {
+			ink := inkNear
+			if s.p > 0.7 {
+				ink = inkMid
+			}
+			c.use(matBinaryHot)
+			c.disc(s.x, s.y, 2.5*(1.2-s.p), ink, nil)
+		}
+		outer, inner := inkNear, inkMid
+		if s.p > 0.6 {
+			outer, inner = inkMid, inkFar
+		}
+		for i, rr := range []float64{s.r, s.r - 2.5} {
+			if rr < 2 {
 				continue
 			}
-			c.set(roundInt(shockX+math.Cos(a)*shockR*1.2), roundInt(shockY+math.Sin(a)*shockR), inkNear)
+			ink := outer
+			c.use(matNebulaMagenta)
+			if i == 1 {
+				ink = inner
+				c.use(matNebulaOrange)
+			}
+			for a := 0.0; a < 2*math.Pi; a += 1.1 / rr {
+				if hash01(int(a*100+rr), 1316) < 0.12 {
+					continue
+				}
+				c.set(roundInt(s.x+math.Cos(a)*rr*1.2), roundInt(s.y+math.Sin(a)*rr), ink)
+			}
 		}
 	}
 }
 
-func nebulaReadout(pos, drift float64, event bool) string {
-	if event {
+// nebulaReadout: stars born and supernovae so far ("supernova!" while one goes off).
+func nebulaReadout(t float64, sky *nebulaSky, tick int) string {
+	if sky.exploding(tick) {
 		return "supernova!"
 	}
-	born := int((pos+drift*nebulaIdleRate)/nebulaIgniteDots) + 1
-	if born == 1 {
+	born := int(t/nebulaIgniteDots) + 1
+	switch sn := sky.supernovae(t); {
+	case sn == 1:
+		return fmt.Sprintf("%d born · 1 supernova", born)
+	case sn > 1:
+		return fmt.Sprintf("%d born · %d supernovae", born, sn)
+	case born == 1:
 		return "1 star born"
+	default:
+		return fmt.Sprintf("%d stars born", born)
 	}
-	return fmt.Sprintf("%d stars born", born)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -236,9 +516,21 @@ const (
 	collideDragW = 1.5  // … and how close (squared separation) it reaches
 )
 
+// What each star particle stands for, fixed at birth by where it starts in its disk: the old
+// stars of the bulge, the mixed light of the disk, young blue clusters along the spiral arms,
+// clumps of pink star-forming knots strung along the arms, and a ring of dust round the bulge. The tags ride with the particles, so the colours and lanes follow the dynamics
+// out into the tidal tails.
+const (
+	collideTagDisk uint8 = iota
+	collideTagOld
+	collideTagYoung
+	collideTagKnot
+	collideTagDust
+)
+
 type collideRun struct {
 	frames    [][]float32 // per snapshot: projected x, y for every body (cores first)
-	inner     []bool      // particle started in the inner disk
+	tag       []uint8     // what each particle stands for (collideTag…)
 	galaxy    []uint8     // which galaxy a particle belongs to
 	sep       []float32   // core separation per snapshot
 	dtFrame   float64     // simulation time per snapshot
@@ -287,7 +579,7 @@ func simulateCollision() *collideRun {
 	cvel := [2]v3{{-vr / 2, -vt / 2, 0}, {vr / 2, vt / 2, 0}}
 
 	var pos, vel []v3
-	var inner []bool
+	var tag []uint8
 	var galaxy []uint8
 	disk := func(g int, normalTilt float64) {
 		// Disk plane basis: e1, e2 with e1 × e2 = normal (prograde = counter-clockwise).
@@ -304,7 +596,23 @@ func simulateCollision() *collideRun {
 				v := add(add(cvel[g], e1, -vc*sa), e2, vc*ca)
 				pos = append(pos, p)
 				vel = append(vel, v)
-				inner = append(inner, r < 0.55)
+				// Two trailing logarithmic arms (pitch ~22°) of young stars and knots, and a
+				// ring of dust just outside the bulge — a ring, so it stays a lane as the disk
+				// shears, crossing in front of the bulge wherever the disk is tilted to us.
+				psi := 2 * (a - math.Log(r)/0.4 + float64(g))
+				arm := math.Cos(psi)
+				t := collideTagDisk
+				switch {
+				case r < 0.5:
+					t = collideTagOld
+				case i == 4 || i == 5:
+					t = collideTagDust
+				case arm > 0.2 && hash01(i*131+k/3, uint32(1408+g)) < 0.16:
+					t = collideTagKnot // three neighbours on a ring: a clump
+				case arm > 0.4:
+					t = collideTagYoung
+				}
+				tag = append(tag, t)
 				galaxy = append(galaxy, uint8(g))
 			}
 		}
@@ -343,7 +651,7 @@ func simulateCollision() *collideRun {
 		y, _ = y*ci-p.z*si, y*si+p.z*ci
 		return float32(x), float32(-y)
 	}
-	run := &collideRun{inner: inner, galaxy: galaxy, dtFrame: dt * every, merged: -1}
+	run := &collideRun{tag: tag, galaxy: galaxy, dtFrame: dt * every, merged: -1}
 	snap := func() {
 		f := make([]float32, 0, 2*(len(pos)+2))
 		for g := 0; g < 2; g++ {
@@ -415,6 +723,15 @@ func collideFrame(pos, drift float64, n int) (f float64, vis float64) {
 	return u / play * float64(n-1), vis
 }
 
+// collideKernel spreads a particle's light over 5×5 grid cells (about 10×10 dots).
+var collideKernel = func() (k [25]float32) {
+	for i := range k {
+		dx, dy := float64(i%5-2), float64(i/5-2)
+		k[i] = float32(math.Exp(-(dx*dx + dy*dy) / 2.2))
+	}
+	return k
+}()
+
 func drawCollisionField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	run := collisionRunReady()
 	if run == nil {
@@ -434,43 +751,170 @@ func drawCollisionField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		return cx + x*scale*1.15, cy + y*scale
 	}
 	sep := float64(run.sep[i0])
+	c0x, c0y := at(0)
+	c1x, c1y := at(1)
 
 	drawBackdropStars(c, 1402, 0.0014)
 
-	// Stars.
-	c0x, c0y := at(0)
-	c1x, c1y := at(1)
+	// The galaxies' light: every particle is splatted onto a coarse grid (one cell per 2×2
+	// dots) as old, disk, young or star-forming light, or as dust; the bulges are added as
+	// smooth profiles; then each dot is dithered from the grid, dimmed where dust lies across
+	// it, and coloured by whichever population dominates.
+	gw, gh := c.w/2+2, c.h/2+2
+	type cellLight struct{ old, disk, young, knot, dust float32 }
+	grid := make([]cellLight, gw*gh)
+	wt := float32(vis * 1225 / (scale * scale)) // the same surface brightness at any size
+	minX, minY, maxX, maxY := gw, gh, 0, 0
+	splat := func(x, y float64, f func(cl *cellLight, w float32)) {
+		gx, gy := int(x/2), int(y/2)
+		if gx < 2 || gy < 2 || gx >= gw-2 || gy >= gh-2 {
+			return
+		}
+		minX, minY, maxX, maxY = min(minX, gx-2), min(minY, gy-2), max(maxX, gx+2), max(maxY, gy+2)
+		for dy := -2; dy <= 2; dy++ {
+			for dx := -2; dx <= 2; dx++ {
+				f(&grid[(gy+dy)*gw+gx+dx], collideKernel[(dy+2)*5+dx+2]*wt)
+			}
+		}
+	}
+	knotOf := func(p int, x, y float64) bool {
+		if run.tag[p] == collideTagKnot {
+			return true
+		}
+		// Starburst: where the two disks plough into each other the gas is squeezed and
+		// fresh clusters light up near the other galaxy's core.
+		ox, oy := c1x, c1y
+		if run.galaxy[p] == 1 {
+			ox, oy = c0x, c0y
+		}
+		return sep < 1.6 && math.Hypot((x-ox)/1.15, y-oy)/scale < 0.55 && hash01(p, 1405) < 0.12
+	}
+	for j := 2; j < len(a)/2; j++ {
+		p := j - 2
+		x, y := at(j)
+		switch {
+		case knotOf(p, x, y):
+			splat(x, y, func(cl *cellLight, w float32) { cl.knot += w })
+		case run.tag[p] == collideTagOld:
+			splat(x, y, func(cl *cellLight, w float32) { cl.old += w })
+		case run.tag[p] == collideTagYoung:
+			splat(x, y, func(cl *cellLight, w float32) { cl.young += w })
+		case run.tag[p] == collideTagDust:
+			splat(x, y, func(cl *cellLight, w float32) { cl.disk += w * 0.6 })
+			// Dust lies in a thinner sheet than the starlight it dims.
+			if gx, gy := int(x/2), int(y/2); gx > 0 && gy > 0 && gx < gw-1 && gy < gh-1 {
+				grid[gy*gw+gx].dust += wt
+				for _, o := range [4]int{-1, 1, -gw, gw} {
+					grid[gy*gw+gx+o].dust += wt * 0.35
+				}
+			}
+		default:
+			splat(x, y, func(cl *cellLight, w float32) { cl.disk += w })
+		}
+	}
+	// Bulges: a bright, smooth, exponential glow of old stars round each core.
+	rb := scale * 0.13
+	for g := 0; g < 2; g++ {
+		x, y := at(g)
+		gx, gy := int(x/2), int(y/2)
+		reach := int(rb*5/2) + 1
+		for yy := max(1, gy-reach); yy <= min(gh-2, gy+reach); yy++ {
+			for xx := max(1, gx-reach); xx <= min(gw-2, gx+reach); xx++ {
+				d := math.Hypot((float64(xx*2)-x)/1.15, float64(yy*2)-y) / rb
+				if d > 5 {
+					continue
+				}
+				grid[yy*gw+xx].old += float32(vis * 3.2 * math.Exp(-d))
+				minX, minY, maxX, maxY = min(minX, xx), min(minY, yy), max(maxX, xx), max(maxY, yy)
+			}
+		}
+	}
+	// A glow needs a few stars overlapping; fainter than that (the thin tails, strays), the
+	// stars are drawn one by one below.
+	glowMin := float32(0.15 + 1.1*float64(wt))
+	for gy := minY; gy <= maxY; gy++ {
+		for gx := minX; gx <= maxX; gx++ {
+			cl := grid[gy*gw+gx]
+			total := float64(cl.old + cl.disk + cl.young + cl.knot)
+			if total < float64(glowMin) {
+				continue
+			}
+			L := total * math.Exp(-1.6*math.Min(float64(cl.dust), 1.5))
+			density := 1 - math.Exp(-(L-float64(glowMin)*0.7)*0.45)
+			kf, of, yf := float64(cl.knot)/total, float64(cl.old)/total, float64(cl.young)/total
+			ink := inkFar
+			switch {
+			case L > 2.2:
+				ink = inkNear
+			case L > 0.9:
+				ink = inkMid
+			}
+			for dy := 0; dy < 2; dy++ {
+				for dx := 0; dx < 2; dx++ {
+					x, y := gx*2+dx, gy*2+dy
+					if hash01(x*7907+y*13, 1410) >= density {
+						continue // random, not ordered, dither: it reads as a haze of stars
+					}
+					// Coloured by the population that dominates (yellow bulge, white disk, blue
+					// arms, pink knots), with ragged rather than hard borders between them.
+					j := (hash01(x*7919+y, 1409) - 0.5) * 0.24
+					mat := matCollideDisk
+					switch {
+					case kf > 0.3+j:
+						mat = matCollideKnot
+					case of > 0.5+j:
+						mat = matCollideOld
+						if L > 4 {
+							mat = matGalaxyCore
+						}
+					case yf > 0.32+j:
+						mat = matCollideYoung
+					}
+					c.use(mat)
+					c.set(x, y, ink)
+				}
+			}
+		}
+	}
+	// Point sources over the glow: the brightest young clusters and the pink knots, beads
+	// strung along the arms and out into the tails.
 	for j := 2; j < len(a)/2; j++ {
 		p := j - 2
 		if hash01(p, 1403) > vis {
 			continue
 		}
 		x, y := at(j)
-		mat, ink := matGalaxyArm, inkMid
-		if run.galaxy[p] == 1 {
-			mat = matCollideB
+		gx, gy := int(x/2), int(y/2)
+		lone := gx < 0 || gy < 0 || gx >= gw || gy >= gh
+		if !lone {
+			cl := grid[gy*gw+gx]
+			lone = cl.old+cl.disk+cl.young+cl.knot < glowMin
 		}
-		if run.inner[p] {
-			mat, ink = matGalaxyCore, inkNear
+		switch {
+		case knotOf(p, x, y):
+			c.use(matCollideKnot)
+			c.set(roundInt(x), roundInt(y), inkNear)
+		case run.tag[p] == collideTagYoung && (lone || hash01(p, 1404) < 0.2):
+			c.use(matCollideYoung)
+			c.set(roundInt(x), roundInt(y), inkMid)
+		case lone:
+			c.use(matGalaxyArm) // the outer disk flung into the tails: pale blue
+			if run.tag[p] == collideTagOld {
+				c.use(matCollideOld)
+			}
+			ink := inkMid
+			d := math.Min(math.Hypot((x-c0x)/1.15, y-c0y), math.Hypot((x-c1x)/1.15, y-c1y)) / scale
+			if d > 4 && hash01(p, 1411) < 0.5 {
+				ink = inkFar // the far ends of the tails thin out
+			}
+			c.set(roundInt(x), roundInt(y), ink)
 		}
-		// Far out in the tails: fainter.
-		d := math.Min(math.Hypot(x-c0x, y-c0y), math.Hypot(x-c1x, y-c1y)) / scale
-		if d > 2.2 && !run.inner[p] && (d > 5 || hash01(p, 1404) < 0.3) {
-			ink = inkFar
-		}
-		// Starburst: young pink clusters light up where the gas is squeezed near the cores.
-		if sep < 1.4 && d < 0.6 && hash01(p, 1405) < 0.3 {
-			mat, ink = matKilonova, inkNear
-		}
-		c.use(mat)
-		c.set(roundInt(x), roundInt(y), ink)
 	}
-	// The two cores: bright bulges.
+	// The nuclei.
 	for g := 0; g < 2; g++ {
 		x, y := at(g)
 		c.use(matGalaxyCore)
-		c.disc(x, y, 3*vis+0.5, inkMid, func(px, py int) bool { return (px+py)%2 == 0 })
-		c.disc(x, y, 1.2*vis+0.3, inkLight, nil)
+		c.disc(x, y, 1.1*vis+0.3, inkLight, nil)
 	}
 	// Enter: a starburst flash in one of the cores.
 	if st.event > 0 {
@@ -509,10 +953,19 @@ func collisionReadout(pos, drift float64) string {
 // nearly edge-on orbits; each time one crosses the star its silhouette dims it, and the light
 // curve along the bottom — a live brightness trace, scrolling as time passes — dips. Typing
 // is time; Enter is a stellar flare: a prominence on the limb and a spike in the light curve.
+//
+// The light curve is computed from the same star that is drawn: a quadratic limb-darkening
+// law gives the dips their rounded bottoms and soft shoulders (exact overlap areas through
+// ingress and egress), and the starspots — turning with the star — dim it a little as they
+// come into view (the gentle wave of the baseline) and, when a planet passes over one,
+// block less light than bright photosphere would: a little bump inside the dip.
 
 const (
 	transitIdleRate = 4.0
-	transitWindow   = 2600.0 // time shown across the light curve (dots of typing)
+	transitWindow   = 1200.0 // time shown across the light curve (dots of typing)
+	transitRotation = 3200.0 // the star's rotation period (dots of typing)
+	transitU1       = 0.42   // quadratic limb-darkening coefficients (a Sun-like star in visible light)
+	transitU2       = 0.26
 )
 
 type transitPlanet struct {
@@ -553,15 +1006,85 @@ func (p transitPlanet) at(t float64) (x, y, z float64) {
 	return math.Cos(th) * p.orbit, p.impact * math.Sin(th), math.Sin(th)
 }
 
-// limb is the star's relative brightness at fraction r of its radius (limb darkening).
+// transitLimb is the star's surface brightness at fraction r of its radius, relative to the
+// centre (limb darkening: I(μ) = 1 − u₁(1−μ) − u₂(1−μ)², μ = cos of the view angle).
 func transitLimb(r float64) float64 {
-	return 1 - 0.6*(1-math.Sqrt(math.Max(0, 1-r*r)))
+	m := 1 - math.Sqrt(math.Max(0, 1-r*r))
+	return 1 - transitU1*m - transitU2*m*m
 }
 
-// transitFlux is the star's total brightness at time t (1 = no planet in front), and how
-// many planets are crossing.
+// transitDisk is the star's total light in the same units (∫ I dA over the disk, / π).
+const transitDisk = 1 - transitU1/3 - transitU2/6
+
+// transitSpot is a starspot: where it sits on the star (longitude, and its height y on the
+// disk as a share of the radius), its angular radius, and how much darker than the
+// photosphere it is. The spots sit on the planets' transit chords, so planets cross them.
+type transitSpot struct {
+	lon, y, r, contrast float64
+}
+
+var transitSpots = []transitSpot{
+	{lon: 0.3, y: 0.16, r: 0.16, contrast: 0.55},
+	{lon: 2.4, y: -0.44, r: 0.14, contrast: 0.55},
+	{lon: 4.2, y: 0.57, r: 0.15, contrast: 0.55},
+	{lon: 3.5, y: 0.08, r: 0.1, contrast: 0.5},
+	{lon: 5.4, y: -0.2, r: 0.09, contrast: 0.5},
+}
+
+// transitSpin is the star's rotation angle at time t.
+func transitSpin(t float64) float64 { return 2 * math.Pi * t / transitRotation }
+
+// spotAt is where spot s is at spin angle spin, as a point on the unit sphere in screen terms
+// (z > 0: on the visible face). The star turns the same way the planets orbit.
+func (s transitSpot) at(spin float64) (x, y, z float64) {
+	cl := math.Sqrt(1 - s.y*s.y)
+	return cl * math.Sin(s.lon-spin), s.y, cl * math.Cos(s.lon-spin)
+}
+
+// circleOverlap is the area shared by two circles of radii r1 and r2 whose centres are d apart.
+func circleOverlap(d, r1, r2 float64) float64 {
+	if d >= r1+r2 {
+		return 0
+	}
+	if d <= math.Abs(r1-r2) {
+		m := math.Min(r1, r2)
+		return math.Pi * m * m
+	}
+	a1 := r1 * r1 * math.Acos(clampF((d*d+r1*r1-r2*r2)/(2*d*r1), -1, 1))
+	a2 := r2 * r2 * math.Acos(clampF((d*d+r2*r2-r1*r1)/(2*d*r2), -1, 1))
+	k := (-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2)
+	return a1 + a2 - 0.5*math.Sqrt(math.Max(0, k))
+}
+
+// transitBaseline is the star's brightness at time t with no planet in front (1 = unspotted):
+// each spot on the visible face dims it by its foreshortened, limb-darkened area.
+func transitBaseline(t float64) float64 {
+	spin := transitSpin(t)
+	flux := 1.0
+	for _, s := range transitSpots {
+		_, _, z := s.at(spin)
+		if z <= 0 {
+			continue
+		}
+		flux -= s.r * s.r * z * transitLimb(math.Sqrt(1-z*z)) * s.contrast / transitDisk
+	}
+	return flux
+}
+
+// transitMeanBaseline is the baseline averaged over a rotation: the light curve's zero.
+var transitMeanBaseline = func() float64 {
+	sum := 0.0
+	for i := 0; i < 256; i++ {
+		sum += transitBaseline(float64(i) / 256 * transitRotation)
+	}
+	return sum / 256
+}()
+
+// transitFlux is the star's total brightness at time t (1 = unspotted, no planet in front),
+// and how many planets are crossing.
 func transitFlux(t float64) (float64, int) {
-	flux, crossing := 1.0, 0
+	flux, crossing := transitBaseline(t), 0
+	spin := transitSpin(t)
 	for _, p := range transitPlanets {
 		x, y, z := p.at(t)
 		if z <= 0 {
@@ -571,11 +1094,20 @@ func transitFlux(t float64) (float64, int) {
 		if d >= 1+p.radius {
 			continue
 		}
-		cover := 1.0
-		if d > 1-p.radius {
-			cover = (1 + p.radius - d) / (2 * p.radius) // partly on the limb
+		// The light the planet's silhouette blocks: the photosphere it covers, less the
+		// shortfall of any spot under it.
+		onDisk := circleOverlap(d, 1, p.radius)
+		blocked := onDisk * transitLimb(math.Min(d, 1-0.4*p.radius))
+		for _, s := range transitSpots {
+			sx, sy, sz := s.at(spin)
+			if sz <= 0 {
+				continue
+			}
+			rs := s.r * math.Sqrt(sz) // the foreshortened spot, as a circle of the same area
+			over := math.Min(circleOverlap(math.Hypot(x-sx, y-sy), p.radius, rs), onDisk)
+			blocked -= over * s.contrast * transitLimb(math.Sqrt(1-sz*sz))
 		}
-		flux -= p.radius * p.radius * cover * transitLimb(math.Min(d, 1)) / 0.8
+		flux -= math.Max(0, blocked) / (math.Pi * transitDisk)
 		crossing++
 	}
 	return flux, crossing
@@ -619,8 +1151,31 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		planet(p, false)
 	}
 
-	// The star: limb-darkened, with a couple of slowly turning spots.
-	spin := t * 0.0008
+	// The star: limb-darkened (a white-gold centre deepening to orange-red at the limb) and
+	// granulated, its spots turning across the face — a dark umbra in a brown penumbra — with
+	// bright faculae round them near the limb, and a faint glow just beyond the edge.
+	spin := transitSpin(t)
+	type spotNow struct{ x, y, z, umbra, penumbra, faculae float64 }
+	var spots []spotNow
+	for _, s := range transitSpots {
+		x, y, z := s.at(spin)
+		if z > -s.r*2.5 {
+			spots = append(spots, spotNow{x, y, z, math.Cos(s.r * 0.45), math.Cos(s.r), math.Cos(s.r * 2.2)})
+		}
+	}
+	c.use(matStarCorona)
+	for y := int(g.cy - g.rs*1.25); y <= int(g.cy+g.rs*1.25); y++ {
+		for x := int(g.cx - g.rs*1.15*1.25); x <= int(g.cx+g.rs*1.15*1.25); x++ {
+			r := math.Hypot((float64(x)-g.cx)/1.15/g.rs, (float64(y)-g.cy)/g.rs)
+			if r <= 1 || r > 1.2 {
+				continue
+			}
+			f := (1.2 - r) / 0.2
+			if hash01(x*389+y*7, 1509) < 0.45*f*f {
+				c.set(x, y, inkFar)
+			}
+		}
+	}
 	for y := int(g.cy - g.rs - 1); y <= int(g.cy+g.rs+1); y++ {
 		for x := int(g.cx - g.rs*1.15 - 1); x <= int(g.cx+g.rs*1.15+1); x++ {
 			dx, dy := (float64(x)-g.cx)/1.15/g.rs, (float64(y)-g.cy)/g.rs
@@ -637,25 +1192,57 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				}
 			}
 			if hole {
+				c.clear(x, y)
 				continue
 			}
-			lon := math.Asin(clampF(dx/math.Sqrt(math.Max(1e-6, 1-dy*dy)), -1, 1)) + spin
-			if noise2(lon*7, dy*8, 1502) > 0.91 && r < 0.85 {
-				continue // starspots
+			dz := math.Sqrt(1 - r*r)
+			spot := 0 // 1 faculae, 2 penumbra, 3 umbra
+			for _, sp := range spots {
+				switch dot := dx*sp.x + dy*sp.y + dz*sp.z; {
+				case dot > sp.umbra:
+					spot = 3
+				case dot > sp.penumbra:
+					spot = max(spot, 2)
+				case dot > sp.faculae && r > 0.55 && noise2(float64(x)*0.5, float64(y)*0.7, 1510) > 0.5:
+					spot = max(spot, 1)
+				}
+			}
+			switch spot {
+			case 3:
+				c.clear(x, y)
+				continue
+			case 2:
+				if (x+2*y)%3 == 0 {
+					c.clear(x, y)
+				} else {
+					c.use(matStarSpot)
+					c.set(x, y, inkNear)
+				}
+				continue
+			case 1:
+				c.use(matStarFacula)
+				c.set(x, y, inkNear)
+				continue
 			}
 			b := transitLimb(r)
-			ink, mat := inkMid, matStarLimb
-			switch {
-			case b > 0.85 && hash01(x*977+y+int(t/40), 1506) > 0.1: // granulation shimmer
-				ink, mat = inkLight, matStarSurface
-			case b > 0.6:
-				ink, mat = inkNear, matStarSurface
-			}
-			if b < 0.6 && hash01(x*131+y, 1503) > 0.8 {
+			// Granulation: a slowly boiling web of slightly darker lanes between convection
+			// cells (shaded a step down, not holes — the gas between cells is still glowing).
+			if b > 0.8 && math.Abs(noise2(float64(x)*0.3+t*0.004, float64(y)*0.45, 1502)-0.5) < 0.03 {
+				c.use(matStarSurface)
+				c.set(x, y, inkMid)
 				continue
 			}
-			c.use(mat)
-			c.set(x, y, ink)
+			switch {
+			case b > 0.88:
+				c.use(matStarCore)
+				c.set(x, y, inkNear)
+			case b > 0.64:
+				c.use(matStarSurface)
+				c.set(x, y, inkNear)
+			case b > 0.5 || hash01(x*131+y, 1503) < 0.75:
+				c.use(matStarLimb)
+				c.set(x, y, inkMid)
+			}
 		}
 	}
 	for _, p := range transitPlanets {
@@ -697,21 +1284,36 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		c.disc(g.cx+math.Cos(base)*g.rs*1.15, g.cy-math.Sin(base)*g.rs, 1.5+2*flare, inkLight, nil)
 	}
 
-	// The light curve: brightness over the last transitWindow of time, newest on the right.
+	// The light curve: brightness over the last transitWindow of time, newest on the right,
+	// measured from the star's mean brightness: a faint scatter of measurements (photometric
+	// noise) round the model trace.
 	c.use(matWarpFar)
 	for x := g.gx0; x <= g.gx1; x += 3 {
 		c.set(roundInt(x), roundInt(g.gy), inkFar)
 	}
 	maxDip := 0.0
 	for _, p := range transitPlanets {
-		maxDip = math.Max(maxDip, p.radius*p.radius/0.8)
+		maxDip = math.Max(maxDip, p.radius*p.radius/transitDisk)
+	}
+	lowest := g.gy - 1 + g.groom
+	level := func(flux float64) float64 {
+		return math.Min(g.gy-1+(transitMeanBaseline-flux)/maxDip*g.gamp, lowest)
+	}
+	span := g.gx1 - g.gx0
+	bin := transitWindow / span * 1.5 // one measurement every 1.5 dots, fixed in time so they scroll
+	c.use(matLightCurveDots)
+	for k := math.Ceil((t - transitWindow) / bin); k*bin <= t; k++ {
+		x := g.gx1 - (t-k*bin)/transitWindow*span
+		flux, _ := transitFlux(k * bin)
+		noise := hash01(int(k), 1511) + hash01(int(k), 1512) + hash01(int(k), 1513) - 1.5
+		c.set(roundInt(x), roundInt(math.Min(level(flux)+noise*4, lowest)), inkFar)
 	}
 	c.use(matLightCurve)
 	prevY := math.NaN()
 	for x := g.gx0; x <= g.gx1; x++ {
-		tt := t - (g.gx1-x)/(g.gx1-g.gx0)*transitWindow
+		tt := t - (g.gx1-x)/span*transitWindow
 		flux, _ := transitFlux(tt)
-		y := math.Min(g.gy-1+(1-flux)/maxDip*g.gamp, g.gy-1+g.groom)
+		y := level(flux)
 		if x > g.gx1-3 {
 			y -= flare * g.gamp * 0.8 // the flare's spike, right now
 		}
@@ -730,10 +1332,11 @@ func transitReadout(pos, drift, vel float64) string {
 	t := pos + drift*transitIdleRate
 	flux, crossing := transitFlux(t)
 	if crossing > 0 {
-		if (1-flux)*100 < 0.005 {
+		depth := transitBaseline(t) - flux // the dip, not the spots' slow dimming
+		if depth*100 < 0.005 {
 			return "transit · ingress"
 		}
-		return fmt.Sprintf("transit · −%.2f%%", (1-flux)*100)
+		return fmt.Sprintf("transit · −%.2f%%", depth*100)
 	}
 	// The next transit: step forward until a planet starts crossing.
 	next := 0.0

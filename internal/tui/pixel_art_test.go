@@ -860,10 +860,12 @@ func drawSpaceSceneForTest(c *dotCanvas, sc pixelSceneKind, an spaceAnchor, pos,
 		drawCometField(c, an, st)
 	case pixelSceneSaturn:
 		drawSaturnField(c, an, st)
+	case pixelSceneJupiter:
+		drawJupiterField(c, an, st, nil, 0)
 	case pixelSceneEarth:
 		drawEarthField(c, an, st)
 	case pixelSceneNebula:
-		drawNebulaField(c, an, st)
+		drawNebulaField(c, an, st, nil, 0)
 	case pixelSceneCollision:
 		drawCollisionField(c, an, st)
 	case pixelSceneTransit:

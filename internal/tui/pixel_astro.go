@@ -77,9 +77,12 @@ func pulsarSpin(pos, drift float64) float64 {
 // pulsarAxis is the magnetic axis at spin phase phi as a unit vector in screen terms
 // (x right, y down, z towards the viewer).
 func pulsarAxis(phi float64) (x, y, z float64) {
-	x = math.Sin(pulsarIncl) * math.Cos(phi)
-	y = -math.Cos(pulsarIncl)
-	z = math.Sin(pulsarIncl) * math.Sin(phi)
+	return pulsarView3(math.Sin(pulsarIncl)*math.Cos(phi), -math.Cos(pulsarIncl), math.Sin(pulsarIncl)*math.Sin(phi))
+}
+
+// pulsarView3 turns a vector from the star's own frame (spin axis along -y) into screen terms:
+// the spin axis tipped towards the viewer, then leant on screen.
+func pulsarView3(x, y, z float64) (float64, float64, float64) {
 	cv, sv := math.Cos(pulsarView), math.Sin(pulsarView)
 	y, z = y*cv+z*sv, -y*sv+z*cv // tip the spin axis towards the viewer
 	cr, sr := math.Cos(pulsarRoll), math.Sin(pulsarRoll)
@@ -95,17 +98,8 @@ func drawPulsarField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	pulse := smoothstep(0.9, 0.995, mz) // the north beam sweeping across our line of sight
 
 	drawBackdropStars(c, 921, 0.0014)
-
-	// Supernova remnant: faint filaments in a broken ring well outside the star.
-	c.use(matPulsarField)
-	for k := 0; k < 700; k++ {
-		a := hash01(k, 922) * 2 * math.Pi
-		rr := size * (1.45 + 0.5*hash01(k, 923))
-		if noise2(math.Cos(a)*2.2+rr*0.02, math.Sin(a)*2.2, 924) < 0.58 {
-			continue
-		}
-		c.set(roundInt(cx+math.Cos(a)*rr*1.25), roundInt(cy+math.Sin(a)*rr*0.8), inkFar)
-	}
+	drawPulsarRemnant(c, cx, cy, size)
+	drawPulsarWind(c, cx, cy, size, st.pos+st.drift*pulsarIdleRate)
 
 	// Beams: a narrow cone along each end of the magnetic axis, out past the screen edge,
 	// foreshortened as it swings towards or away from us; faint ghosts trail the sweep.
@@ -250,6 +244,135 @@ func drawPulsarField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	}
 }
 
+// drawPulsarRemnant draws the supernova remnant the pulsar was born in, like the Crab: a web of
+// thin filaments — glowing hydrogen red, with threads of oxygen green — through a lumpy oval
+// shell, densest towards its rim, where the line of sight runs through the most of it.
+func drawPulsarRemnant(c *dotCanvas, cx, cy, size float64) {
+	R := size * 2.1
+	n := int(R * R * 1.3)
+	for k := 0; k < n; k++ {
+		a := hash01(k, 922) * 2 * math.Pi
+		q := 0.3 + 0.7*math.Sqrt(hash01(k, 923))
+		q *= 0.88 + 0.24*noise1(a*2.5, 927) // a lumpy, not circular, shell
+		if hash01(k, 928) > 0.25+0.75*smoothstep(0.5, 0.95, q) {
+			continue
+		}
+		x := cx + math.Cos(a)*q*R*1.25
+		y := cy + math.Sin(a)*q*R*0.78
+		// Filaments: the contour lines of a smooth noise field form a tangled web.
+		if math.Abs(noise2(x*0.045+y*0.03, y*0.075-x*0.02, 924)-0.5) > 0.03 {
+			continue
+		}
+		c.use(matPulsarFilament)
+		if noise2(x*0.02+3, y*0.03, 926) > 0.62 {
+			c.use(matPulsarOxygen)
+		}
+		c.set(roundInt(x), roundInt(y), inkFar)
+	}
+}
+
+// drawPulsarWind draws the pulsar wind nebula, as X-ray images of the Crab and Vela show it:
+// the wind of particles flung out of the star's equator lights up a tilted torus (an inner ring
+// of knots, wisps rippling outward, and a broad doughnut), and two jets run out along the spin
+// axis. Both belong to the spin axis, not the magnetic one, so they stay still while the beams
+// sweep round. The near side of the torus and the jet tipped towards us shine brighter
+// (Doppler boosting of the outflow).
+func drawPulsarWind(c *dotCanvas, cx, cy, size, clock float64) {
+	sx, sy, sz := pulsarView3(0, -1, 0) // the spin axis's north pole
+	e1x, e1y, e1z := pulsarView3(1, 0, 0)
+	e2x, e2y, e2z := pulsarView3(0, 0, 1)
+	// ring maps a point in the equatorial plane (radius rr, angle th, height h above it) to
+	// the screen; z > 0 is the near side.
+	ring := func(rr, th, h float64) (x, y, z float64) {
+		ct, st := math.Cos(th), math.Sin(th)
+		x = rr*(ct*e1x+st*e2x) + h*sx
+		y = rr*(ct*e1y+st*e2y) + h*sy
+		z = rr*(ct*e1z+st*e2z) + h*sz
+		return cx + x*1.15, cy + y, z
+	}
+
+	// The torus: a thick doughnut of glowing wind, brighter on its near side.
+	c.use(matPulsarTorus)
+	rT := size * 0.95
+	n := int(size * size * 0.42)
+	for k := 0; k < n; k++ {
+		th := hash01(k, 1901) * 2 * math.Pi
+		d := hash01(k, 1902) + hash01(k, 1903) - 1 // -1..1, peaked in the middle
+		rr := rT * (1 + 0.24*d)
+		h := rT * 0.2 * (hash01(k, 1904) - 0.5) * (1 - math.Abs(d))
+		x, y, z := ring(rr, th, h)
+		boost := 0.5 + 0.5*z/rr
+		if hash01(k, 1905) > 0.25+0.75*boost*(1-0.6*math.Abs(d)) {
+			continue
+		}
+		ink := inkFar
+		if math.Abs(d) < 0.4 && hash01(k, 1906) < 0.45*boost {
+			ink = inkMid
+		}
+		c.set(roundInt(x), roundInt(y), ink)
+	}
+	// The inner ring: a thin hoop of knots where the wind hits its termination shock.
+	rI := size * 0.6
+	for th := 0.0; th < 2*math.Pi; th += 0.7 / rI {
+		knot := noise1(th*5, 1907)
+		if knot < 0.42 {
+			continue
+		}
+		x, y, z := ring(rI, th, 0)
+		ink := inkFar
+		if knot > 0.72 && z > -rI*0.3 {
+			ink = inkMid
+		}
+		c.set(roundInt(x), roundInt(y), ink)
+	}
+	// Wisps: arcs that ripple outward from the ring through the torus and fade.
+	for i := 0; i < 2; i++ {
+		f := wrapModF(clock/90+float64(i)/2, 1)
+		rr := size * (0.64 + 0.5*f)
+		for th := 0.0; th < 2*math.Pi; th += 1.1 / rr {
+			if noise1(th*2.2+float64(i)*7.3, 1908) < 0.55+0.35*f {
+				continue
+			}
+			x, y, _ := ring(rr, th, 0)
+			c.set(roundInt(x), roundInt(y), inkFar)
+		}
+	}
+
+	// Jets along the spin axis: a kinked, widening plume, the one tipped towards us brighter;
+	// the kinks travel outward.
+	pj := math.Hypot(sx, sy)
+	ux, uy := sx/pj, sy/pj
+	nx, ny := -uy, ux
+	c.use(matPulsarJet)
+	for _, sgn := range []float64{1, -1} {
+		near := sgn*sz > 0
+		L := size * 1.5 * pj
+		count := int(L * 1.6)
+		if !near {
+			L *= 0.75
+			count = int(L * 1.1)
+		}
+		salt := uint32(1910)
+		if !near {
+			salt = 1915
+		}
+		for k := 0; k < count; k++ {
+			t := 4 + L*math.Pow(hash01(k, salt), 1.3) // densest at the base
+			kink := math.Sin(t*0.1-clock*0.06) * math.Min(t*0.06, 2.5)
+			off := kink + (hash01(k, salt+1)+hash01(k, salt+2)-1)*(0.5+t*0.05)
+			ink := inkFar
+			if near && t < L*0.3 && hash01(k, salt+3) < 0.5 {
+				ink = inkMid
+			}
+			c.set(roundInt(cx+sgn*(ux*t+nx*off)*1.15), roundInt(cy+sgn*(uy*t+ny*off)), ink)
+		}
+	}
+	// The inner knot: a little bright blob just off the star along the jet.
+	c.use(matPulsarTorus)
+	kx, ky := cx+ux*size*0.13*1.15, cy+uy*size*0.13
+	c.disc(kx, ky, 1.2, inkNear, nil)
+}
+
 // pulsarReadout is the HUD figure: the pulse period, from the first pulsar's 1.337 s at rest
 // to the Crab's 33 ms flat out.
 func pulsarReadout(vel float64, glitch bool) string {
@@ -356,57 +479,111 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		rA := sep * 0.22
 		rB := 2.6
 		rDisk := math.Max(5, sep*0.26)
+		// The donor fills its Roche lobe: stretched along the line to its companion and drawn
+		// out to a point at L1, limb-darkened (a hot centre fading to a dim red rim), mottled
+		// by giant convection cells, and gravity-darkened (cooler) in the neck towards L1.
 		donor := func() {
 			tx, ty := bx-ax, by-ay
 			toward := math.Atan2(ty, tx/1.15)
-			c.use(matBinaryGiant)
-			for y := int(ay - rA*1.6); y <= int(ay+rA*1.6); y++ {
-				for x := int(ax - rA*2.4); x <= int(ax+rA*2.4); x++ {
+			for y := int(ay - rA*1.7); y <= int(ay+rA*1.7); y++ {
+				for x := int(ax - rA*2.5); x <= int(ax+rA*2.5); x++ {
 					dx, dy := (float64(x)-ax)/1.15, float64(y)-ay
 					d := math.Hypot(dx, dy)
-					// Overflowing its Roche lobe: drawn out into a point towards the companion.
 					cosd := math.Cos(math.Atan2(dy, dx) - toward)
-					reff := rA * (1 + 0.5*math.Pow(math.Max(0, cosd), 6))
+					reff := rA * (1 + 0.1*cosd*cosd + 0.5*math.Pow(math.Max(0, cosd), 6))
 					if d > reff {
 						continue
 					}
-					ink := inkMid
-					switch {
-					case d < reff*0.35:
-						ink = inkLight
-					case d < reff*0.7:
-						ink = inkNear
-					case hash01(x*31+y, 973) < 0.35:
-						continue // soft limb
+					q := d / reff
+					mu := math.Sqrt(math.Max(0, 1-q*q)) // limb darkening goes with cos(view angle)
+					b := 0.4 + 0.6*mu
+					if cosd > 0.6 && q > 0.5 {
+						b -= 0.25 * (cosd - 0.6) / 0.4 // gravity darkening at the L1 neck
 					}
-					c.set(x, y, ink)
+					b -= 0.12 * smoothstep(0.55, 0.8, noise2(dx*0.35+bp.phi, dy*0.5, 973)) // convection cells
+					switch {
+					case b > 0.86:
+						c.use(matBinaryGiantCore)
+						c.set(x, y, inkNear)
+					case b > 0.7:
+						c.use(matBinaryGiant)
+						c.set(x, y, inkNear)
+					case b > 0.5 || hash01(x*31+y, 979) < 0.6:
+						c.use(matBinaryGiantLimb)
+						c.set(x, y, inkMid)
+					default:
+						c.clear(x, y) // the dim rim breaks up, but still hides what's behind
+					}
 				}
 			}
 		}
+		// The accretion disk: hottest (white-blue) at its inner edge and cooling through
+		// yellow and orange to a dull red rim (T ∝ r^-¾), streaked by Keplerian shear.
+		diskSq := binarySquash * 1.4
+		rIn := rB + 0.6
+		spin := clock * 0.09
 		disk := func(front bool) {
-			c.use(matBinaryDisk)
-			spin := clock * 0.09
-			for k := 0; k < 240; k++ {
-				rd := rB + 1 + (rDisk-rB-1)*math.Sqrt(hash01(k, 974))
-				ang := hash01(k, 975)*2*math.Pi + spin*math.Pow(rDisk/rd, 1.5)
-				if (math.Sin(ang) > 0) != front {
+			for y := int(by - rDisk*diskSq - 1); y <= int(by+rDisk*diskSq+1); y++ {
+				dy := (float64(y) - by) / diskSq
+				if (dy > 0) != front {
 					continue
 				}
-				ink := inkMid
-				switch {
-				case rd < rB+rDisk*0.25:
-					ink = inkLight
-				case rd < rB+rDisk*0.55:
-					ink = inkNear
+				for x := int(bx - rDisk*1.15 - 1); x <= int(bx+rDisk*1.15+1); x++ {
+					dx := (float64(x) - bx) / 1.15
+					rd := math.Hypot(dx, dy)
+					if rd < rIn || rd > rDisk {
+						continue
+					}
+					s := (rd - rIn) / math.Max(rDisk-rIn, 1)
+					ang := math.Atan2(dy, dx) - spin*math.Pow(rDisk/rd, 1.5)
+					streak := noise2(math.Cos(ang)*2.5+rd*0.15, math.Sin(ang)*2.5, 974)
+					if hash01(x*7+y*131, 975) > 1.05-0.55*s+0.35*(streak-0.5) {
+						continue
+					}
+					switch {
+					case s < 0.2:
+						c.use(matBinaryDiskHot)
+						c.set(x, y, inkNear)
+					case s < 0.45:
+						c.use(matBinaryDisk)
+						c.set(x, y, inkNear)
+					case s < 0.75:
+						c.use(matBinaryDiskOrange)
+						c.set(x, y, inkMid)
+					default:
+						c.use(matBinaryDiskRim)
+						c.set(x, y, inkMid)
+					}
 				}
-				c.set(roundInt(bx+math.Cos(ang)*rd*1.15), roundInt(by+math.Sin(ang)*rd*binarySquash*1.4), ink)
 			}
+		}
+		// Where the gas stream from L1 strikes the disk's rim: on the side facing the donor,
+		// carried a little ahead along the orbit by the stream's swing (the Coriolis force).
+		tdx, tdy := (ax-bx)/1.15, (ay-by)/diskSq
+		spotAng := math.Atan2(tdy, tdx) + 0.55
+		hx := bx + math.Cos(spotAng)*rDisk*0.92*1.15
+		hy := by + math.Sin(spotAng)*rDisk*0.92*diskSq
+		hotSpot := func() {
+			// It glows, and trails heated gas downstream round the rim.
+			c.use(matBinaryDisk)
+			for a := 0.0; a < 0.9; a += 0.6 / rDisk {
+				if hash01(int(a*100), 989) < a {
+					continue
+				}
+				rr := rDisk * (0.92 - 0.1*a)
+				c.set(roundInt(bx+math.Cos(spotAng+a)*rr*1.15), roundInt(by+math.Sin(spotAng+a)*rr*diskSq), inkNear)
+			}
+			c.use(matBinaryDiskHot)
+			c.disc(hx, hy, 2.2, inkNear, func(x, y int) bool { return (x+y)%2 == 0 })
+			c.use(matFlash)
+			c.disc(hx, hy, 1.3, inkLight, nil)
 		}
 		companion := func() {
 			disk(false)
 			c.use(matBinaryHot)
 			c.disc(bx, by, rB, inkLight, nil)
 			disk(true)
+			hotSpot()
 		}
 		// Mass transfer: gas pours from the donor's tip (L1) and swings round onto the disk,
 		// deflected along the donor's motion.
@@ -425,7 +602,7 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			vx, vy := -math.Sin(angA)*1.15, math.Cos(angA)*binarySquash
 			vn := math.Hypot(vx, vy)
 			vx, vy = vx/vn, vy/vn
-			ex, ey := bx-ux*rDisk*0.8+vx*rDisk*0.6, by-uy*rDisk*0.3+vy*rDisk*0.6
+			ex, ey := hx, hy
 			mx, my := (sx+ex)/2+vx*d*0.28, (sy+ey)/2+vy*d*0.28
 			c.use(matBinaryStream)
 			n := 60
@@ -443,8 +620,6 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				}
 				c.set(roundInt(x+(hash01(k, 977)-0.5)*1.5), roundInt(y), ink)
 			}
-			c.use(matFlash)
-			c.set(roundInt(ex), roundInt(ey), inkLight) // hot spot where the stream hits the disk
 		}
 		// Far one first: the side of the orbit with sin(angle) < 0 is away from us.
 		if math.Sin(angA) < 0 {
@@ -568,8 +743,13 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		}
 		if g > 0.7 {
 			s := (g - 0.7) / 0.3
+			r := 1 + a0*0.3*s*0.9
+			c.use(matBinaryGiantLimb)
+			c.disc(nax, nay, r, inkMid, nil)
 			c.use(matBinaryGiant)
-			c.disc(nax, nay, 1+a0*0.3*s*0.9, inkNear, nil)
+			c.disc(nax, nay, r*0.86, inkNear, nil)
+			c.use(matBinaryGiantCore)
+			c.disc(nax, nay, r*0.55, inkNear, nil)
 			c.use(matBinaryHot)
 			c.disc(nbx, nby, 1+1.2*s, inkLight, nil)
 		}

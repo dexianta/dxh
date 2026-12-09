@@ -226,6 +226,9 @@ type Model struct {
 	pixelVel        float64         // dots per tick; typing adds throttle, friction coasts it to 0
 	pixelEventTicks int             // micro-event countdown after a prompt is sent (Enter)
 	pixelEventPos   float64         // pixelPos when the micro-event fired
+	pixelTick       int             // ticks since start (real-time animation for stateful scenes)
+	nebula          nebulaSky       // /pixel nebula's memory: births and supernovae
+	jupiter         jupiterSky      // /pixel jupiter's memory: comet impact scars
 	pixelKeyTimes   []time.Time     // recent composer keystrokes (wpm readout)
 	pixelHovered    bool            // pointer is over the pixel HUD (hints at click)
 	pixelPreviewing bool            // transient: rendering a live preview while picking /pixel options
