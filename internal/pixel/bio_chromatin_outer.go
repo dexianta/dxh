@@ -12,7 +12,7 @@ const chrFibreHalf = 15.0 // the 30 nm fibre's radius
 // from the resolved stretch near N0), then the rest.
 func (sc *chrScene) loops() {
 	L := sc.L
-	anchorVis := chrSmooth(3.12, 3.4, L)
+	anchorVis := chrSmooth(3.0, 3.1, L) // whole from the start, hidden inside the nucleosomes
 	otherVis := chrSmooth(3.32, 3.95, L)
 	fill := chrSmooth(4.2, 4.8, L) // the rest of the loops pack in as the chromatid condenses
 	toBody := chrSmooth(4.3, 4.85, L)
@@ -21,7 +21,7 @@ func (sc *chrScene) loops() {
 			lp := &chrLoopsA[i]
 			vis := otherVis
 			if lp.tier > 0.3 {
-				vis *= chrSmooth(lp.tier-0.3, lp.tier, float64(0.3+float64(0.71*fill)))
+				vis *= chrSmooth(lp.tier, lp.tier+0.08, float64(0.3+float64(0.78*fill)))
 			}
 			if lp.anchor && side < 0 {
 				vis = anchorVis
@@ -46,11 +46,6 @@ func chrMirror(p cv3, side int) cv3 {
 		p.x = chrSisterSep - p.x
 	}
 	return p
-}
-
-// loopAt is a point τ along loop lp on chromatid side, spun.
-func (sc *chrScene) loopAt(lp *chrLoop, side int, tau float64) cv3 {
-	return chrMirror(chrLoopPoint(lp.base, lp.alpha-sc.spin, lp.r, lp.h, lp.open, tau), side)
 }
 
 // loopPts walks a loop's points with its directions worked out once.
@@ -130,7 +125,9 @@ func (sc *chrScene) loop(lp *chrLoop, side int, vis, toBody float64) {
 			shade := float64(tt*lit) + float64(bulge*lz)
 			shade *= 0.7 + float64(0.3*clampF(near, -1, 1))
 			qx, qy := roundInt(x+float64(o*nx*chrAspect)), roundInt(y+float64(o*ny))
-			body := chrGrain(qx, qy, 4761) < toBody
+			// Choices fixed to the fibre (a patch along it and across), so they travel with it.
+			cell := int(math.Floor(u/11))*13 + int(math.Floor(float64((tt+1)*1.6)))
+			body := hash01(cell+lp.id(side), 4761) < toBody
 			ink, mat := uint8(inkNear), matChrFibre
 			switch {
 			case body && band > 0.5:
@@ -142,10 +139,9 @@ func (sc *chrScene) loop(lp *chrLoop, side int, vis, toBody float64) {
 				mat = matChrBodyLit
 			case body:
 				mat = matChrBody
-			case shade > 0.86 && chrGrain(qx, qy, 4762) < 0.5:
+			case shade > 0.86 && hash01(cell+lp.id(side), 4762) < 0.5:
 				mat = matDNALit
 			default:
-				cell := int(math.Floor(u/11))*13 + int(math.Floor(float64((tt+1)*1.6)))
 				if hash01(cell+lp.id(side), 4763) < speck {
 					mat = [4]pixelMat{matChrH3, matChrH4, matChrH2A, matChrH2B}[int(hash01(cell, 4764)*4)]
 				}
@@ -263,13 +259,13 @@ func (sc *chrScene) chromosome() {
 		// The kinetochore: a small plate on the chromatid's outer face at the centromere.
 		kc := chrScaffoldAt(side, chrCentroY).add(cv3{float64(float64(side) * (0.62*chrRadius(chrCentroY) + 40)), 0, 0})
 		x, sy, z := cam.proj(kc)
-		kr := math.Max(1.4, float64(70*k))
+		kr := math.Max(2.2, float64(90*k))
 		sc.c.use(matChrH1)
 		for qy := int(math.Floor(sy - kr)); qy <= int(math.Ceil(sy+kr)); qy++ {
 			for qx := int(math.Floor(x - kr)); qx <= int(math.Ceil(x+kr)); qx++ {
-				ddx, ddy := (float64(qx)-x)/(0.6*chrAspect), float64(qy)-sy
+				ddx, ddy := (float64(qx)-x)/(0.55*chrAspect), float64(qy)-sy
 				if float64(ddx*ddx)+float64(ddy*ddy) <= float64(kr*kr) {
-					sc.p.plot(qx, qy, z+float64(kr*0.5), inkNear, vis)
+					sc.p.plot(qx, qy, z+float64(400*k), inkLight, vis)
 				}
 			}
 		}

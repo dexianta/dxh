@@ -72,8 +72,6 @@ func (m cmat3) times(n cmat3) cmat3 {
 	return out
 }
 
-func cIdentity() cmat3 { return cmat3{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}} }
-
 // cRotY turns about the vertical (y) axis.
 func cRotY(a float64) cmat3 {
 	s, c := math.Sin(a), math.Cos(a)

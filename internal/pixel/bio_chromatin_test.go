@@ -2,6 +2,7 @@ package pixel
 
 import (
 	"image"
+	"image/draw"
 	"math"
 	"os"
 	"strconv"
@@ -10,6 +11,55 @@ import (
 	"time"
 	"unicode/utf8"
 )
+
+// chrCropCells cuts a canvasPNG image down to terminal columns [c0, c1) and rows [r0, r1).
+func chrCropCells(img *image.RGBA, c0, c1, r0, r1 int) *image.RGBA {
+	r := image.Rect(c0*8, r0*16, c1*8, r1*16).Intersect(img.Bounds())
+	out := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	draw.Draw(out, out.Bounds(), img, r.Min, draw.Src)
+	return out
+}
+
+// chrUpscale enlarges an image by n, for judging detail.
+func chrUpscale(img *image.RGBA, n int) *image.RGBA {
+	b := img.Bounds()
+	out := image.NewRGBA(image.Rect(0, 0, b.Dx()*n, b.Dy()*n))
+	for y := 0; y < b.Dy()*n; y++ {
+		for x := 0; x < b.Dx()*n; x++ {
+			out.Set(x, y, img.At(b.Min.X+x/n, b.Min.Y+y/n))
+		}
+	}
+	return out
+}
+
+// chrGrid lays frames out in rows of n.
+func chrGrid(imgs []*image.RGBA, n int) *image.RGBA {
+	var rows []*image.RGBA
+	for i := 0; i < len(imgs); i += n {
+		row := append([]*image.RGBA(nil), imgs[i:min(i+n, len(imgs))]...)
+		for len(row) < n {
+			row = append(row, image.NewRGBA(imgs[0].Bounds()))
+		}
+		rows = append(rows, stack(row, 6, true))
+	}
+	return stack(rows, 0, false)
+}
+
+type chrShotSize struct {
+	name       string
+	cols, rows int
+	an         spaceAnchor
+	crop       [2]int // columns shown
+}
+
+// chrShotSizes are the gallery, the TUI's right-hand column and a narrow terminal.
+func chrShotSizes() []chrShotSize {
+	return []chrShotSize{
+		{"gallery", 120, 40, CenteredAnchor(120, 40), [2]int{0, 120}},
+		{"column", 184, 44, proseAnchor(184, 2, 40), [2]int{118, 184}},
+		{"narrow", 100, 30, proseAnchor(100, 2, 27), [2]int{0, 100}},
+	}
+}
 
 // chrClockFor is a clock (on the way out) at which the flight is at level L.
 func chrClockFor(L float64) float64 {
@@ -25,10 +75,10 @@ func chrClockFor(L float64) float64 {
 	return (lo + hi) / 2
 }
 
-func chrShot(sz dnaShotSize, s *chromatinBio, st ambientState) *image.RGBA {
+func chrShot(sz chrShotSize, s *chromatinBio, st ambientState) *image.RGBA {
 	c := newDotCanvas(sz.cols*2, sz.rows*4)
 	s.draw(c, sz.an, st, 0)
-	return dnaCropCells(canvasPNG(c), sz.crop[0], sz.crop[1], 0, sz.rows)
+	return chrCropCells(canvasPNG(c), sz.crop[0], sz.crop[1], 0, sz.rows)
 }
 
 // TestChromatinStrip renders the chromatin scene for eyeballing:
@@ -46,7 +96,7 @@ func TestChromatinStrip(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, sz := range dnaShotSizes() {
+	for _, sz := range chrShotSizes() {
 		per := 3
 		if sz.name == "column" {
 			per = 6
@@ -56,7 +106,7 @@ func TestChromatinStrip(t *testing.T) {
 			var s chromatinBio
 			levels = append(levels, chrShot(sz, &s, ambientState{pos: chrClockFor(float64(L))}))
 		}
-		writePNG(t, dir+"/chromatin_levels_"+sz.name+".png", dnaGrid(levels, per))
+		writePNG(t, dir+"/chromatin_levels_"+sz.name+".png", chrGrid(levels, per))
 		if sz.name != "narrow" {
 			for i := 0; i < 5; i++ {
 				var tr []*image.RGBA
@@ -64,7 +114,7 @@ func TestChromatinStrip(t *testing.T) {
 					var s chromatinBio
 					tr = append(tr, chrShot(sz, &s, ambientState{pos: chrClockFor(float64(i) + f)}))
 				}
-				writePNG(t, dir+"/chromatin_trans"+strconv.Itoa(i)+"_"+sz.name+".png", dnaGrid(tr, 7))
+				writePNG(t, dir+"/chromatin_trans"+strconv.Itoa(i)+"_"+sz.name+".png", chrGrid(tr, 7))
 			}
 		}
 		// Enter: the label landing on the helix, then seen at every level.
@@ -77,15 +127,19 @@ func TestChromatinStrip(t *testing.T) {
 			s := chromatinBio{label: chrLabel{on: true, age: 40}}
 			ev = append(ev, chrShot(sz, &s, ambientState{pos: chrClockFor(float64(L))}))
 		}
-		writePNG(t, dir+"/chromatin_enter_"+sz.name+".png", dnaGrid(ev, per*2))
+		writePNG(t, dir+"/chromatin_enter_"+sz.name+".png", chrGrid(ev, per*2))
 	}
 	// The nucleosome close up.
-	sz := dnaShotSizes()[0]
+	sz := chrShotSizes()[0]
 	var s chromatinBio
 	still := chrShot(sz, &s, ambientState{pos: chrClockFor(1)})
 	b := still.Bounds()
-	zoom := dnaCropCells(still, b.Dx()/8/2-22, b.Dx()/8/2+22, sz.rows/2-12, sz.rows/2+12)
-	writePNG(t, dir+"/chromatin_zoom_nucleosome.png", dnaUpscale(zoom, 3))
+	zoom := chrCropCells(still, b.Dx()/8/2-22, b.Dx()/8/2+22, sz.rows/2-12, sz.rows/2+12)
+	writePNG(t, dir+"/chromatin_zoom_nucleosome.png", chrUpscale(zoom, 3))
+	// The chromosome's centromere close up (kinetochores, the pinch, the bands).
+	still = chrShot(sz, &chromatinBio{}, ambientState{pos: chrClockFor(5)})
+	zoom = chrCropCells(still, 120/2-16, 120/2+16, 40/2-12, 40/2+12)
+	writePNG(t, dir+"/chromatin_zoom_chromosome.png", chrUpscale(zoom, 3))
 }
 
 // TestChromatinOne writes one frame per size at level DXH_CHR_L (and spin offset DXH_CHR_T,
@@ -99,7 +153,7 @@ func TestChromatinOne(t *testing.T) {
 	L, _ := strconv.ParseFloat(ls, 64)
 	dt, _ := strconv.ParseFloat(os.Getenv("DXH_CHR_T"), 64)
 	var shots []*image.RGBA
-	for _, sz := range dnaShotSizes() {
+	for _, sz := range chrShotSizes() {
 		var s chromatinBio
 		if a := os.Getenv("DXH_CHR_AGE"); a != "" {
 			n, _ := strconv.Atoi(a)
@@ -121,8 +175,8 @@ func TestChromatinTurns(t *testing.T) {
 		t.Skip("set DXH_BIO_STRIP and DXH_CHR_L")
 	}
 	L, _ := strconv.ParseFloat(ls, 64)
-	sz := dnaShotSizes()[0]
-	for _, s := range dnaShotSizes() {
+	sz := chrShotSizes()[0]
+	for _, s := range chrShotSizes() {
 		if s.name == os.Getenv("DXH_CHR_SIZE") {
 			sz = s
 		}
@@ -132,7 +186,7 @@ func TestChromatinTurns(t *testing.T) {
 		var s chromatinBio
 		shots = append(shots, chrShot(sz, &s, ambientState{pos: chrClockFor(L) + float64(i)*chrCycle}))
 	}
-	writePNG(t, dir+"/chromatin_turns.png", dnaGrid(shots, 2))
+	writePNG(t, dir+"/chromatin_turns.png", chrGrid(shots, 2))
 }
 
 // The flight goes out from the helix to the chromosome and back in, lingering on each level,
@@ -237,9 +291,9 @@ func TestChromatinNucleosomeFacts(t *testing.T) {
 		for b := float64(j*chrRepeat) + 80; b < float64(j*chrRepeat)+150; b += 7 {
 			p, tt, nn := ch.axis(b)
 			_ = p
-			r0 := nn.mul(math.Cos(chrPhase(b, dnaTrB))).madd(tt.cross(nn), math.Sin(chrPhase(b, dnaTrB)))
+			r0 := nn.mul(math.Cos(chrPhase(b, chrTrB))).madd(tt.cross(nn), math.Sin(chrPhase(b, chrTrB)))
 			_, tt1, nn1 := ch.axis(b + 0.5)
-			r1 := nn1.mul(math.Cos(chrPhase(b+0.5, dnaTrB))).madd(tt1.cross(nn1), math.Sin(chrPhase(b+0.5, dnaTrB)))
+			r1 := nn1.mul(math.Cos(chrPhase(b+0.5, chrTrB))).madd(tt1.cross(nn1), math.Sin(chrPhase(b+0.5, chrTrB)))
 			if r0.cross(r1).dot(tt) <= 0 {
 				t.Fatalf("linker at bp %.0f: helix is left-handed", b)
 			}
@@ -270,6 +324,55 @@ func TestChromatinNucleosomeFacts(t *testing.T) {
 	}
 	if chrFibreR+5.5 > 16 {
 		t.Fatalf("fibre wider than 30 nm")
+	}
+}
+
+// Folding from beads on a string into the 30 nm fibre, every nucleosome moves in towards the
+// fibre's axis and never through it.
+func TestChromatinFoldsWithoutCrossingTheAxis(t *testing.T) {
+	for j := -chrChainN; j <= chrChainN; j++ {
+		for m := 0.0; m <= 1; m += 0.05 {
+			tw := lerpF(chrOpenTwist, chrTwist, m)
+			c := lerp3(chrOpenNucTw(j, tw).c, chrFibreNucTw(j, tw).c, m)
+			q, _, _, _ := chrAnchorAxis(float64(j) * chrFibreRise)
+			axis := lerp3(chrMol(0, c.sub(chrTip).dot(chrTipUp), 0), q, m)
+			d := c.sub(axis)
+			d = d.madd(chrTipUp, -d.dot(chrTipUp))
+			if r := d.length(); r < 4.5 {
+				t.Fatalf("nucleosome %d at compaction %.2f is %.1f nm from the fibre's axis", j, m, r)
+			}
+		}
+	}
+}
+
+// Linker histone H1 shows on the nucleosome at most turns, and the kinetochores on the
+// chromosome.
+func TestChromatinShowsH1AndKinetochores(t *testing.T) {
+	count := func(L, extra float64, mat pixelMat) int {
+		var s chromatinBio
+		c := newDotCanvas(240, 160)
+		s.draw(c, CenteredAnchor(120, 40), ambientState{pos: chrClockFor(L) + extra}, 0)
+		n := 0
+		for row := 0; row < 40; row++ {
+			for col := 0; col < 120; col++ {
+				if _, _, m := c.cell(col, row); m == mat {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	seen := 0
+	for i := 0; i < 6; i++ {
+		if count(1, float64(i)*chrCycle, matChrH1) >= 3 {
+			seen++
+		}
+	}
+	if seen < 4 {
+		t.Fatalf("H1 shows at only %d of 6 turns of the nucleosome", seen)
+	}
+	if n := count(5, 0, matChrH1); n < 2 {
+		t.Fatalf("kinetochores: %d cells", n)
 	}
 }
 
@@ -319,13 +422,14 @@ func TestChromatinLabelShowsAtEveryLevel(t *testing.T) {
 }
 
 // The flight is calm and smooth: at rest and typing, through every level and transition, the
-// structure moves a dot or two a tick, and most lit cells keep their brightness tick to tick.
+// structure moves a dot or two a tick, and most lit cells keep their brightness and colour tick
+// to tick. (For scale: /pixel dna at rest changes ~5% of its cells a tick; starlings allows 30%.)
 func TestChromatinMovesCalmlyAndSmoothly(t *testing.T) {
 	an := CenteredAnchor(180, 56)
 	c := newDotCanvas(360, 224)
 	for _, tc := range []struct {
 		vel, maxMove, maxFlip float64
-	}{{0, 0.8, 0.2}, {2, 2.6, 0.5}, {MaxVel, 4, 0.7}} {
+	}{{0, 0.8, 0.35}, {2, 2.6, 0.7}, {MaxVel, 4, 0.8}} {
 		worstMove, worstFlip, worstAt, flipAt := 0.0, 0.0, 0.0, 0.0
 		for c0 := 0.0; c0 < chrCycle; c0 += chrCycle / 48 {
 			var s chromatinBio
@@ -358,15 +462,21 @@ func TestChromatinMovesCalmlyAndSmoothly(t *testing.T) {
 				worstMove, worstAt = m, chrLevelAt(c0)
 			}
 			// Brightness flips between consecutive frames.
+			// Brightness or colour flips between consecutive frames (with a label landing, now
+			// and then, partway through).
 			var mo, mo2 Motion
 			mo.Pos, mo2.Pos = c0, c0+step
+			if int(c0/(chrCycle/48))%5 == 2 {
+				mo.bio.chromatin.label = chrLabel{on: true, age: 30}
+				mo2.bio.chromatin.label = chrLabel{on: true, age: 31}
+			}
 			a, _ := mo.Frame(SceneChromatin, 180, 56, an, nil)
 			b, _ := mo2.Frame(SceneChromatin, 180, 56, an, nil)
 			var lit, flips float64
 			for i := range a {
 				if a[i].Bits != 0 || b[i].Bits != 0 {
 					lit++
-					if a[i].Ink != b[i].Ink {
+					if a[i].Ink != b[i].Ink || a[i].Mat != b[i].Mat {
 						flips++
 					}
 				}

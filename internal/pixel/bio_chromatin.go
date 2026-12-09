@@ -25,7 +25,7 @@ import "math"
 //   - B-DNA is a right-handed double helix 2 nm wide, ~10.5 base pairs a turn, 0.34 nm a
 //     pair; A–T and G–C pairs, as /pixel dna draws them.
 //   - The nucleosome core: 147 bp of DNA wrapped in ~1.65 turns of a flat, left-handed
-//     superhelix (radius ~4.2 nm, pitch ~2.4 nm) round a histone octamer — two each of H2A,
+//     superhelix (radius ~4.2 nm, pitch ~2.5 nm) round a histone octamer — two each of H2A,
 //     H2B, H3 and H4. The whole particle is a disc ~11 nm across and ~5.5 nm tall.
 //   - The octamer's layout: the (H3–H4)₂ tetramer holds the central DNA either side of the
 //     dyad (to about SHL ±3), an H2A–H2B dimer holds each flank (SHL ±3 to ±6), one on each
@@ -40,8 +40,8 @@ import "math"
 //     and in a few special nuclei (e.g. chicken red blood cells), but cryo-EM and ChromEMT find
 //     little or no regular 30 nm fibre in most living nuclei, where chromatin is an irregular,
 //     variably packed chain. This level is the textbook picture.
-//   - In mitosis, condensin extrudes the fibre into loops (~100 kb here: each loop is ~1 µm of
-//     fibre, ~500 nucleosomes) radiating from a central axis of condensin and topoisomerase IIα
+//   - In mitosis, condensin extrudes the fibre into loops (each loop here ~1 µm of fibre, ~570
+//     nucleosomes, ~130 kb — real loops run ~50–400 kb) radiating from a central axis of condensin and topoisomerase IIα
 //     — the "scaffold" seen when histones are stripped away.
 //   - The metaphase chromosome is two sister chromatids, each ~0.7 µm wide (so ~1.4 µm across),
 //     identical copies held together at the centromere — the primary constriction — where the
@@ -241,7 +241,7 @@ func drawChromatin(c *dotCanvas, an spaceAnchor, st ambientState, s *chromatinBi
 		sc.ch.build(L, float64(0.8*chrSmall(sc.camA.k)))
 		sc.molecules(mol)
 	}
-	if L > 3.15 {
+	if L > 3.0 {
 		sc.loops()
 	}
 	if L > 4.15 {

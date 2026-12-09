@@ -81,7 +81,7 @@ func (sc *chrScene) molecules(vis float64) {
 				tv = 1
 			}
 			sc.p.fade = float64(tv * v)
-			sc.dnaTube(b0, b1, 1)
+			sc.duplexTube(b0, b1, 1)
 		}
 		sc.p.fade = 1
 	}
@@ -105,7 +105,9 @@ func (sc *chrScene) molecules(vis float64) {
 			}
 			sc.p.fade = 1
 			b := float64(j * chrRepeat)
-			dna(b-chrHalfWrap, b+chrHalfWrap, v, false)
+			if v >= 0.25 || vis >= 1 { // fading out (grey), the wrapped DNA adds nothing
+				dna(b-chrHalfWrap, b+chrHalfWrap, v, false)
+			}
 		}
 		if j == chrChainN {
 			continue
@@ -121,7 +123,7 @@ func (sc *chrScene) molecules(vis float64) {
 			case -1: // the one coming into N0
 				lv = float64(vis * focus)
 			}
-			if lv > 0 {
+			if lv > 0 && (lv >= 0.25 || vis >= 1) {
 				dna(b+chrHalfWrap, b+chrRepeat-chrHalfWrap, lv, j == 0)
 			}
 		}
@@ -135,7 +137,7 @@ func (sc *chrScene) molecules(vis float64) {
 // minor groove.
 func chrPhase(b float64, tr int) float64 {
 	ph := 2 * math.Pi * wrapModF(b/chrPerTurn, 1)
-	if tr == dnaTrA {
+	if tr == chrTrA {
 		ph += chrMinor * math.Pi
 	}
 	return ph
@@ -164,7 +166,7 @@ func (sc *chrScene) helix(b0, b1, vis float64) {
 		rt = math.Max(1.2, float64(0.12*r))
 	}
 	sc.basePairs(b0, b1, r, rt, vis)
-	for _, tr := range [2]int{dnaTrA, dnaTrB} {
+	for _, tr := range [2]int{chrTrA, chrTrB} {
 		sc.backbone(b0, b1, tr, r, rt, vis)
 	}
 	sc.phosphates(b0, b1, r, rt, vis)
@@ -235,7 +237,7 @@ func (sc *chrScene) phosphates(b0, b1, r, rt, vis float64) {
 	}
 	pr := math.Max(0.9, float64(0.55*rt))
 	rx := float64(pr * chrAspect)
-	for _, tr := range [2]int{dnaTrA, dnaTrB} {
+	for _, tr := range [2]int{chrTrA, chrTrB} {
 		for b := math.Ceil(b0); b < b1; b++ {
 			x, y, z, near := sc.strand(b+0.5, tr, 1)
 			if !sc.onCanvas(x, y, pr+2) {
@@ -266,9 +268,9 @@ func chrSeq(b int) int {
 	n := b * 7919
 	at := 0.38 + float64(0.24*chrSmooth(0.3, 0.7, chrNoise(float64(b)/23, 4405)))
 	if hash01(n, 4401) < at {
-		return dnaA + int(hash01(n, 4402)*2)
+		return chrA + int(hash01(n, 4402)*2)
 	}
-	return dnaG + int(hash01(n, 4403)*2)
+	return chrG + int(hash01(n, 4403)*2)
 }
 
 func chrBaseMat(base int) pixelMat {
@@ -288,11 +290,11 @@ func (sc *chrScene) basePairs(b0, b1, r, rt, vis float64) {
 	inner := 1 - float64(0.8*rt/r)
 	for bi := int(math.Ceil(b0)); float64(bi) <= b1; bi++ {
 		b := float64(bi)
-		ax, ay, az, anear := sc.strand(b, dnaTrA, inner)
+		ax, ay, az, anear := sc.strand(b, chrTrA, inner)
 		if !sc.onCanvas(ax, ay, 2*r) {
 			continue
 		}
-		bx, by, bz, bnear := sc.strand(b, dnaTrB, inner)
+		bx, by, bz, bnear := sc.strand(b, chrTrB, inner)
 		p, t, _ := sc.ch.axis(b)
 		_, _, cz := cam.proj(p)
 		tc := cam.rot.apply(t)
@@ -304,7 +306,7 @@ func (sc *chrScene) basePairs(b0, b1, r, rt, vis float64) {
 		}
 		baseA := chrSeq(bi)
 		fa := 0.43
-		if !dnaPyrimidine(baseA) {
+		if !chrPyrimidine(baseA) {
 			fa = 0.57
 		}
 		mx, my, mz := ax+float64((bx-ax)*fa), ay+float64((by-ay)*fa), az+float64((bz-az)*fa)
@@ -314,7 +316,7 @@ func (sc *chrScene) basePairs(b0, b1, r, rt, vis float64) {
 		sc.base(baseA^1, bx, by, bz, mx, my, mz, 1-gap/(1-fa), bnear, cz, r, gb, ux, uy, bv)
 		if span > 7 && gb >= 4.5 && mz-cz > -0.4*r {
 			rows := []float64{-1, 1}
-			if baseA == dnaG || baseA == dnaC {
+			if baseA == chrG || baseA == chrC {
 				rows = []float64{-1.2, 0, 1.2}
 			}
 			sc.p.c.use(matNone)
@@ -334,7 +336,7 @@ func (sc *chrScene) base(b int, x0, y0, z0, x1, y1, z1, reach, near, cz, r, gb, 
 		return
 	}
 	rings := 1
-	if !dnaPyrimidine(b) {
+	if !chrPyrimidine(b) {
 		rings = 2
 	}
 	thick := gb >= 4.5 && length > 5
@@ -374,11 +376,11 @@ func chrDepthInk(z, r float64) uint8 {
 	return inkFar
 }
 
-// dnaTube draws base pairs b0…b1 as the double helix's surface when it is too small for the
+// duplexTube draws base pairs b0…b1 as the double helix's surface when it is too small for the
 // full drawing: a lit tube whose two backbones wind round it as ridges, the grooves between
 // them dark, with the edges of the base pairs showing at the major groove's floor. Smaller
 // still it is a plain lit tube, drawn a step fainter so nucleosomes' colours carry.
-func (sc *chrScene) dnaTube(b0, b1, vis float64) {
+func (sc *chrScene) duplexTube(b0, b1, vis float64) {
 	if vis <= 0 {
 		return
 	}
@@ -422,7 +424,7 @@ func (sc *chrScene) dnaTube(b0, b1, vis float64) {
 		var cA, sA, cB, sB float64
 		if grooves > 0 {
 			nc, bc = rot.apply(nrm), rot.apply(t.cross(nrm))
-			phA, phB := chrPhase(b, dnaTrA), chrPhase(b, dnaTrB)
+			phA, phB := chrPhase(b, chrTrA), chrPhase(b, chrTrB)
 			cA, sA, cB, sB = math.Cos(phA), math.Sin(phA), math.Cos(phB), math.Sin(phB)
 		}
 		bp := int(math.Round(b))
@@ -614,6 +616,12 @@ func (sc *chrScene) core(n *chrNuc, j int, vis float64) {
 				shade += float64(0.7 * (lump - 0.5))
 			}
 			mat, seam := chrHistone(phi, q.z)
+			if sm > 0.5 { // too small for the four to tell apart: the faces warm, the rim rose
+				mat, seam = matChrH4, 0
+				if zout == zs1 && zs1 < zc1 {
+					mat = matChrH3
+				}
+			}
 			if zout == zs1 && zs1 < zc1 { // the two faces' histones meet round the rim's middle
 				seam = math.Max(seam, 1-math.Abs(q.z)/0.35)
 			}
@@ -623,7 +631,8 @@ func (sc *chrScene) core(n *chrNuc, j int, vis float64) {
 			}
 			switch {
 			case shade > 0.9 && !small:
-				if chrGrain(px, py, 4722) < 0.45 {
+				// A sheen fixed to the surface, so it turns with the octamer.
+				if hash01(int(math.Floor(q.x*2.5))*7919+int(math.Floor(q.y*2.5))*104729+int(math.Floor(q.z*2.5))*31+j, 4722) < 0.45 {
 					mat = matDNALit
 				}
 			case shade > 0.32:
@@ -647,7 +656,7 @@ func chrSmall(k float64) float64 { return 1 - chrSmooth(1.4, 2.8, k) }
 func (sc *chrScene) h1(n *chrNuc, j int, vis float64) {
 	cam := &sc.camA
 	k := cam.k
-	cc := cam.view(n.c.madd(n.d, chrShR+chrDNAR+float64(0.6*chrH1R)))
+	cc := cam.view(n.c.madd(n.d, chrShR+chrDNAR+float64(0.95*chrH1R)))
 	R := chrH1R
 	sx, sy, _ := cam.screen(cc)
 	rx, ry := float64(R*k*chrAspect)+1, float64(R*k)+1
@@ -667,7 +676,7 @@ func (sc *chrScene) h1(n *chrNuc, j int, vis float64) {
 			}
 			mat, ink, dens := matChrH1, uint8(inkNear), vis
 			switch {
-			case shade > 0.92 && k > 1.6 && chrGrain(px, py, 4742) < 0.5:
+			case shade > 0.92 && k > 1.6 && hash01(int(math.Floor(X*3))*7919+int(math.Floor(Y*3))*104729, 4742) < 0.5:
 				mat = matDNALit
 			case shade < 0.05:
 				mat, ink, dens = matNone, inkFar, float64(0.8*vis)

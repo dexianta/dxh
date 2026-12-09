@@ -33,7 +33,7 @@ const (
 	chrLinkBP   = chrRepeat - 2*chrHalfWrap
 	chrCoreR    = 3.3 // the histone octamer, drawn as a squat drum: radius…
 	chrCoreH    = 2.55
-	chrH1R      = 1.3 // the linker histone's globular domain
+	chrH1R      = 1.5 // the linker histone's globular domain
 
 	chrFibreR    = 9.6  // nucleosome centres in the 30 nm fibre sit this far off its axis…
 	chrFibreRise = 1.83 // …one every 1.83 nm along it (six per 11 nm)…
@@ -52,24 +52,56 @@ const (
 	chrArmQ      = 2650.0
 )
 
+// --- bases and strands (as /pixel dna numbers them) ------------------------------------
+
+// Bases: complementary pairs differ in the low bit (A–T, G–C); pyrimidines have it set.
+const (
+	chrA = iota
+	chrT
+	chrG
+	chrC
+)
+
+func chrPyrimidine(b int) bool { return b&1 == 1 }
+
+// Strands: A and B, antiparallel.
+const (
+	chrTrA = iota
+	chrTrB
+)
+
 // --- deterministic exp and log -----------------------------------------------------------
 
 // chrExp is e^x, computed the same way everywhere (math.Exp uses assembly on some targets).
 func chrExp(x float64) float64 {
 	n := math.Floor(x/math.Ln2 + 0.5)
 	r := x - float64(n*math.Ln2)
-	// Taylor series of e^r for |r| ≤ ln2/2.
+	// Taylor series of e^r for |r| ≤ ln2/2, then scaled by 2^n (exactly).
 	sum, term := 1.0, 1.0
 	for i := 1; i <= 14; i++ {
 		term = float64(term*r) / float64(i)
 		sum += term
 	}
-	return math.Ldexp(sum, int(n))
+	for ; n > 0; n-- {
+		sum *= 2
+	}
+	for ; n < 0; n++ {
+		sum *= 0.5
+	}
+	return sum
 }
 
 // chrLn is the natural log of x > 0, computed the same way everywhere.
 func chrLn(x float64) float64 {
-	m, e := math.Frexp(x) // x = m·2^e, m in [0.5, 1)
+	m, e := x, 0 // x = m·2^e, m in [0.5, 1) (halving and doubling are exact)
+	for m >= 1 {
+		m *= 0.5
+		e++
+	}
+	for m < 0.5 {
+		m *= 2
+		e--
+	}
 	s := (m - 1) / (m + 1)
 	s2 := float64(s * s)
 	sum, term := 0.0, s
@@ -84,7 +116,7 @@ func chrLn(x float64) float64 {
 
 const (
 	chrCycle    = 4800.0 // clock units for the whole flight out to the chromosome and back
-	chrIdleRate = 10.0   // clock units per unit of idle drift (~27 min a round trip at rest)
+	chrIdleRate = 10.0   // clock units per unit of idle drift (~24 min a round trip at rest)
 	chrHold     = 0.03   // share of the cycle lingering at either end
 	chrDwell    = 0.82   // how strongly the zoom lingers on each level (0 none, 1 stops)
 	chrSpinT    = 260.0  // clock units per turn of the structure in view
@@ -96,7 +128,7 @@ func chrClock(st ambientState) float64 { return st.pos + float64(st.drift*chrIdl
 
 // chrLegs are the transitions' shares of the flight (helix→nucleosome, →beads, →30 nm fibre,
 // →loops, →chromosome): longer where the zoom or the pan has further to go.
-var chrLegs = [5]float64{1.35, 1.2, 0.8, 1.55, 1.1}
+var chrLegs = [5]float64{1.35, 1.2, 1.6, 1.55, 1.1}
 
 // chrLevelAt is the level in view at clock t: out from the helix (0) to the chromosome (5),
 // then back in, lingering on each level on the way.
@@ -395,12 +427,15 @@ func (ch *chrChain) build(L, rim float64) {
 	}
 	for j := -chrChainN; j <= chrChainN; j++ {
 		m := chrCompaction(L, j)
-		open := chrOpenNuc(j)
+		// The zigzag's twist tightens as it folds, both shapes sharing it at every moment, so
+		// each nucleosome moves straight in towards the fibre's axis, never through it.
+		tw := lerpF(chrOpenTwist, chrTwist, m)
+		open := chrOpenNucTw(j, tw)
 		if m <= 0 {
 			*ch.n(j) = open
 			continue
 		}
-		fib := chrFibreNuc(j)
+		fib := chrFibreNucTw(j, tw)
 		if m >= 1 {
 			*ch.n(j) = fib
 			continue
@@ -417,8 +452,10 @@ func (ch *chrChain) build(L, rim float64) {
 
 // chrOpenNuc is nucleosome j on the open chain: a zigzag, consecutive nucleosomes on
 // opposite sides with their dyads pointing in and up the chain, the zigzag slowly twisting.
-func chrOpenNuc(j int) chrNuc {
-	ang := float64(float64(j) * (math.Pi + chrOpenTwist))
+func chrOpenNuc(j int) chrNuc { return chrOpenNucTw(j, chrOpenTwist) }
+
+func chrOpenNucTw(j int, twist float64) chrNuc {
+	ang := float64(float64(j) * (math.Pi + twist))
 	rot := cRotY(ang)
 	// N0's tilt about its dyad varies a little from bead to bead, so they show different faces.
 	beta := float64(0.55 * (hash01(j, 4611) - 0.5))
@@ -443,10 +480,12 @@ func chrMolNuc(c, d, a cv3, m float64) chrNuc {
 // chrFibreNuc is nucleosome j in the 30 nm fibre: a two-start zigzag along the anchor loop's
 // axis — consecutive nucleosomes across the axis from each other, every other one stacked
 // face to face in two columns that wind round it, dyads pointing in.
-func chrFibreNuc(j int) chrNuc {
+func chrFibreNuc(j int) chrNuc { return chrFibreNucTw(j, chrTwist) }
+
+func chrFibreNucTw(j int, twist float64) chrNuc {
 	q, t, nf, bf := chrAnchorAxis(float64(float64(j) * chrFibreRise))
 	// N0 sits across the loop plane (−bf), as on the open chain.
-	ph := -math.Pi/2 + float64(float64(j)*(math.Pi+chrTwist))
+	ph := -math.Pi/2 + float64(float64(j)*(math.Pi+twist))
 	rad := nf.mul(math.Cos(ph)).madd(bf, math.Sin(ph))
 	tan := nf.mul(-math.Sin(ph)).madd(bf, math.Cos(ph))
 	c := q.madd(rad, chrFibreR)
