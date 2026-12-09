@@ -52,6 +52,9 @@ func (o ModelOption) ResolveModelEffort(effort string) (string, string) {
 type ProviderModels struct {
 	Harness core.Harness  `json:"harness"`
 	Models  []ModelOption `json:"models"`
+	// Live: the list came from the harness itself for this account (e.g. codex model/list).
+	// The built-in fallback isn't Live, so dxh never pins a model from it on its own.
+	Live bool `json:"live,omitempty"`
 }
 
 // DefaultProviderModels returns immediate, sensible defaults before live model probing finishes.
@@ -68,10 +71,12 @@ func FetchModels(ctx context.Context, h core.Harness) ProviderModels {
 	switch h {
 	case core.HarnessCodex:
 		if pm, ok := fetchCodexModels(mCtx); ok {
+			pm.Live = true
 			return pm
 		}
 	case core.HarnessAgy:
 		if pm, ok := fetchAgyModels(mCtx); ok {
+			pm.Live = true
 			return pm
 		}
 	case core.HarnessClaude:

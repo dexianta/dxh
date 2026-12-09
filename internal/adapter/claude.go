@@ -169,7 +169,7 @@ func (c *ClaudeAdapter) launch(opts StartOptions, sessionID string, resume bool)
 	cmd.Stderr = c.stderrBuf
 
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start claude: %w", err)
+		return fmt.Errorf("start claude: %w", classifyStartErr(bin, err))
 	}
 
 	c.mu.Lock()

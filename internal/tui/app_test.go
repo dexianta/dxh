@@ -1556,6 +1556,11 @@ func TestBelowComposerDrawersUpExitsBackUp(t *testing.T) {
 	}
 
 	m := NewModel(mgr)
+	// agy confirmed its model list for this account (otherwise the first choice is "chosen by
+	// agy", which has no effort row to move to).
+	agyModels := discover.DefaultProviderModels(core.HarnessAgy)
+	agyModels.Live = true
+	m.providerModels[core.HarnessAgy] = agyModels
 	m.mode = modeChat
 	m.prevMode = modeChat
 	m.activeTaskID = task.ID

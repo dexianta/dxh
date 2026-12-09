@@ -3762,6 +3762,10 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		if args != "" {
 			fields := strings.Fields(args)
 			if h, ok := core.ParseHarness(fields[0]); ok {
+				if !discover.HarnessInstalled(h) {
+					m.setErrorToast(harnessNotInstalledHint(h, "switch to"))
+					return m, nil
+				}
 				force := len(fields) > 1 && strings.EqualFold(fields[1], "force")
 				if h != snap.Task.ActiveHarness && !force {
 					if warn := m.backgroundWorkWarning(m.activeTaskID, "/switch "+string(h)+" force"); warn != "" {
@@ -4251,6 +4255,7 @@ func (m *Model) openNewTaskModal(parallel bool, parentID, fallbackCwd string) {
 	m.newName = nil
 
 	cwd := fallbackCwd
+	m.preferInstalledNewHarness()
 	m.resetNewModelSelection()
 	if parallel && parentID != "" {
 		if snap, ok := m.mgr.Snapshot(parentID); ok {
@@ -4280,6 +4285,7 @@ func (m *Model) openDelegateParked(p core.ParkedItem) {
 	if p.SourceHarness != "" {
 		m.newHarnessIdx = harnessIndex(p.SourceHarness)
 	}
+	m.preferInstalledNewHarness()
 	m.resetNewModelSelection()
 	m.newName = []rune(p.Title)
 	cwd := p.Cwd
@@ -4297,7 +4303,7 @@ func (m *Model) currentModelOptions() []discover.ModelOption {
 	if !ok || len(pm.Models) == 0 {
 		pm = discover.DefaultProviderModels(h)
 	}
-	return pm.Models
+	return m.withAccountChoice(h, pm.Models)
 }
 
 func (m *Model) currentSelectedModel() discover.ModelOption {
@@ -4313,6 +4319,47 @@ func (m *Model) currentSelectedModel() discover.ModelOption {
 func (m *Model) resetNewModelSelection() {
 	m.newModelIdx = 0
 	m.newEffortIdx = defaultEffortIndex(m.currentSelectedModel())
+}
+
+// preferInstalledNewHarness moves the New Session harness off one whose CLI isn't installed.
+func (m *Model) preferInstalledNewHarness() {
+	if m.newHarnessIdx < 0 || m.newHarnessIdx >= len(allHarnesses) {
+		m.newHarnessIdx = 0
+	}
+	if discover.HarnessInstalled(allHarnesses[m.newHarnessIdx]) {
+		return
+	}
+	for i, h := range allHarnesses {
+		if discover.HarnessInstalled(h) {
+			m.newHarnessIdx = i
+			return
+		}
+	}
+}
+
+// modelListLive reports whether h's model list can be pinned as is: confirmed by the harness
+// for this account (codex / agy model lists), or Claude's built-in list (aliases that work on
+// every plan; a refused model still falls back at runtime).
+func (m *Model) modelListLive(h core.Harness) bool {
+	if h == core.HarnessClaude {
+		return true
+	}
+	pm, ok := m.providerModels[h]
+	return ok && pm.Live && len(pm.Models) > 0
+}
+
+// accountChoiceOption is the first model choice when a harness hasn't confirmed its model
+// list: the harness picks what this account can use (nothing is forced).
+func accountChoiceOption(h core.Harness) discover.ModelOption {
+	return discover.ModelOption{ID: "", Label: "chosen by " + string(h) + " for this account"}
+}
+
+// withAccountChoice prepends accountChoiceOption when h's list isn't confirmed.
+func (m *Model) withAccountChoice(h core.Harness, opts []discover.ModelOption) []discover.ModelOption {
+	if m.modelListLive(h) {
+		return opts
+	}
+	return append([]discover.ModelOption{accountChoiceOption(h)}, opts...)
 }
 
 func defaultEffortIndex(mod discover.ModelOption) int {
@@ -4378,6 +4425,10 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		h := allHarnesses[m.newHarnessIdx]
+		if !discover.HarnessInstalled(h) {
+			m.setErrorToast(harnessNotInstalledHint(h, "pick another harness"))
+			return m, nil
+		}
 		mod := m.currentSelectedModel()
 		effs := m.currentEffortOptions()
 		rawEff := ""
@@ -4388,6 +4439,9 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			rawEff = effs[m.newEffortIdx]
 		}
 		resolvedModel, effort := discover.ProfileFor(h).ResolveOption(mod, rawEff)
+		if mod.ID == "" {
+			effort = "" // the harness chooses for this account
+		}
 		name := strings.TrimSpace(string(m.newName))
 		rawCwd := strings.TrimSpace(string(m.newCwd))
 		cwd := expandUserPath(rawCwd)
@@ -4554,6 +4608,10 @@ func (m *Model) updateSwitchHarness(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.switchIdx = 2
 	case "enter":
 		target := allHarnesses[m.switchIdx]
+		if !discover.HarnessInstalled(target) {
+			m.setErrorToast(harnessNotInstalledHint(target, "switch to"))
+			return m, nil
+		}
 		if snap, ok := m.mgr.Snapshot(m.switchTaskID); ok && snap.Task.ActiveHarness != target {
 			if warn := m.backgroundWorkWarning(m.switchTaskID, "/switch "+string(target)+" force"); warn != "" {
 				m.setToastFor(warn, 6*time.Second)
@@ -4984,6 +5042,9 @@ func (m *Model) viewCatalog() string {
 		}
 
 		for _, h := range allHarnesses {
+			if !discover.HarnessInstalled(h) {
+				continue // the header already says it isn't installed; its scan error is noise
+			}
 			if errMsg, ok := m.discoverRes.Errors[h]; ok && errMsg != "" {
 				rows = append(rows, cRow{text: ""})
 				rows = append(rows, cRow{text: "  " + styleDim.Render(fmt.Sprintf("(%s scan note: %s)", h, truncateDisplay(errMsg, max(16, listW-22))))})
@@ -5059,6 +5120,8 @@ func (m *Model) renderScanBanner(spin string, maxW int) string {
 	var provs []string
 	for _, h := range allHarnesses {
 		switch {
+		case !discover.HarnessInstalled(h) && len(m.provSessions[h]) == 0:
+			provs = append(provs, styleDim.Render("· "+string(h)+" not installed"))
 		case m.loadingProvs[h]:
 			provs = append(provs, styleRunBadge.Render(spin)+" "+styleMuted.Render(string(h)))
 		case m.discoverRes.Errors[h] != "":
@@ -6430,6 +6493,9 @@ func (m *Model) renderInlineNewTaskPanel(width int) []string {
 	var pills []string
 	for i, h := range allHarnesses {
 		label := fmt.Sprintf("%d:%s", i+1, h)
+		if !discover.HarnessInstalled(h) {
+			label += " (not installed)"
+		}
 		if i == m.newHarnessIdx {
 			pills = append(pills, stylePillActive.Foreground(harnessColor(h)).Render(label))
 		} else {
@@ -6604,15 +6670,16 @@ func (m *Model) renderInlineModelPanel(width int) []string {
 	}
 	head := fmt.Sprintf("  %s", styleDrawerTitle.Render("Model & Effort · "+scopeLabel))
 	if snap, ok := m.mgr.Snapshot(m.modelTaskID); ok {
+		curLbl := "chosen by " + string(m.modelHarness) + " for this account"
 		if bm, ef := prof.DisplayModelEffort(snap.Task.Model, snap.Task.Effort); bm != "" {
-			curLbl := bm
+			curLbl = bm
 			if ef != "" {
 				curLbl += " · " + ef
 			}
-			extra := styleDim.Render("  (current: " + curLbl + ")")
-			if lipgloss.Width(head)+lipgloss.Width(extra) <= width {
-				head += extra
-			}
+		}
+		extra := styleDim.Render("  (current: " + curLbl + ")")
+		if lipgloss.Width(head)+lipgloss.Width(extra) <= width {
+			head += extra
 		}
 	}
 
@@ -6651,18 +6718,24 @@ func (m *Model) renderInlineModelPanel(width int) []string {
 		effLine = styleBold.Render(fmt.Sprintf("‹ %s ›", effs[m.modelEffortIdx]))
 	}
 
-	return []string{
+	lines := []string{
 		head,
 		cur(0) + styleMuted.Render(modelLabelPad) + modelText,
 		cur(1) + styleMuted.Render(effLabelPad) + effLine,
-		"  " + styleDim.Render(truncateDisplay("←/→ change · ↑/↓ row · Enter apply · Esc close", max(12, width-4))),
 	}
+	if !m.modelListLive(m.modelHarness) {
+		lines = append(lines, "  "+styleDim.Render(truncateDisplay(string(m.modelHarness)+" hasn't confirmed which of these models this account can use", max(12, width-4))))
+	}
+	return append(lines, "  "+styleDim.Render(truncateDisplay("←/→ change · ↑/↓ row · Enter apply · Esc close", max(12, width-4))))
 }
 
 func (m *Model) renderInlineSwitchPanel(width int) []string {
 	var pills []string
 	for i, h := range allHarnesses {
 		label := fmt.Sprintf("%d:%s", i+1, h)
+		if !discover.HarnessInstalled(h) {
+			label += " (not installed)"
+		}
 		if i == m.switchIdx {
 			pills = append(pills, stylePillActive.Foreground(harnessColor(h)).Render(label))
 		} else {
@@ -7407,7 +7480,8 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 func (m *Model) pinHarnessDefaultModel(taskID string, h core.Harness) string {
 	opts := m.modelOptionsForHarness(h)
 	if len(opts) == 0 || opts[0].ID == "" {
-		return ""
+		// Unconfirmed list: leave the model to the harness rather than force a guess.
+		return " · model chosen by " + string(h) + " for this account"
 	}
 	prof := discover.ProfileFor(h)
 	model, eff := prof.ResolveOption(opts[0], opts[0].DefaultEffort)
@@ -7487,9 +7561,9 @@ func sessionModelLabel(prof discover.HarnessProfile, model, effort string) strin
 
 func (m *Model) modelOptionsForHarness(h core.Harness) []discover.ModelOption {
 	if pm, ok := m.providerModels[h]; ok && len(pm.Models) > 0 {
-		return pm.Models
+		return m.withAccountChoice(h, pm.Models)
 	}
-	return discover.DefaultProviderModels(h).Models
+	return m.withAccountChoice(h, discover.DefaultProviderModels(h).Models)
 }
 
 func (m *Model) openModelModal(t core.Task) {
@@ -7669,4 +7743,20 @@ func relativeAge(t time.Time) string {
 	default:
 		return fmt.Sprintf("%dd", int(d.Hours()/24))
 	}
+}
+
+// harnessNotInstalledHint explains that h's CLI is missing and what to do instead.
+func harnessNotInstalledHint(h core.Harness, alternative string) string {
+	others := discover.InstalledHarnesses(allHarnesses)
+	var names []string
+	for _, o := range others {
+		if o != h {
+			names = append(names, string(o))
+		}
+	}
+	msg := fmt.Sprintf("%s isn't installed on this machine (no `%s` command found)", h, h)
+	if len(names) > 0 {
+		return msg + " — " + alternative + ": " + strings.Join(names, " or ")
+	}
+	return msg + " — install agy, codex or claude to use dxh"
 }

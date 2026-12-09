@@ -8,6 +8,7 @@ import (
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -29,6 +30,12 @@ func TestModelPickersAreExplicit(t *testing.T) {
 
 	m := NewModel(mgr)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	// Codex and agy confirmed their model lists for this account (live model/list).
+	for _, h := range []core.Harness{core.HarnessCodex, core.HarnessAgy} {
+		pm := discover.DefaultProviderModels(h)
+		pm.Live = true
+		m.providerModels[h] = pm
+	}
 
 	// New Session: every harness preselects an explicit model and its default effort.
 	m.openNewTaskModal(false, "", t.TempDir())
@@ -68,7 +75,7 @@ func TestModelPickersAreExplicit(t *testing.T) {
 		t.Fatalf("expected /model xhigh to pin an explicit model, got model=%q effort=%q", snap.Task.Model, snap.Task.Effort)
 	}
 
-	// /switch clears the model; dxh pins the target harness's explicit model.
+	// /switch clears the model; dxh pins the target harness's confirmed explicit model.
 	m.executeSlashCommand(snap, "switch", "codex")
 	snap, _ = mgr.Snapshot(task.ID)
 	if snap.Task.ActiveHarness != core.HarnessCodex || snap.Task.Model == "" || snap.Task.Effort == "" {

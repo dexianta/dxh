@@ -91,6 +91,9 @@ func (c *CodexAdapter) launch(ctx context.Context, opts StartOptions) error {
 		if err == nil {
 			return nil
 		}
+		if errors.Is(err, ErrHarnessNotInstalled) {
+			return err // same binary for the fallback: no point trying it
+		}
 		// Reset stderr buffer safely before falling back to standalone stdio server.
 		c.stderrBuf.Reset()
 	}
@@ -117,7 +120,7 @@ func (c *CodexAdapter) launchArgs(ctx context.Context, bin string, args []string
 	cmd.Stderr = c.stderrBuf
 
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start codex %s: %w", strings.Join(args, " "), err)
+		return fmt.Errorf("start codex %s: %w", strings.Join(args, " "), classifyStartErr(bin, err))
 	}
 
 	c.mu.Lock()

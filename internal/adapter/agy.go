@@ -141,7 +141,7 @@ func (a *AgyAdapter) launch(ctx context.Context, opts StartOptions) error {
 	if err := cmd.Start(); err != nil {
 		_ = stderrR.Close()
 		_ = stderrW.Close()
-		return fmt.Errorf("start agy acp: %w", err)
+		return fmt.Errorf("start agy acp: %w", classifyStartErr(bin, err))
 	}
 	_ = stderrW.Close()
 	stderrDone := make(chan struct{})

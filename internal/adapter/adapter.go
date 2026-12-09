@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -161,6 +162,27 @@ type PlanUsageReporter interface {
 // Resume adopted such a turn.
 type LiveTurnReporter interface {
 	HasActiveTurn() bool
+}
+
+// ErrHarnessNotInstalled reports that a harness's CLI (agy, codex, claude) couldn't be found
+// on this machine, so nothing was started. Retrying can't help.
+var ErrHarnessNotInstalled = errors.New("harness CLI not installed")
+
+// classifyStartErr marks a failed process start whose binary is missing as
+// ErrHarnessNotInstalled. A missing working folder (chdir) is a different problem and is
+// returned as is.
+func classifyStartErr(bin string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) && pe.Op == "chdir" {
+		return err
+	}
+	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s: %v", ErrHarnessNotInstalled, filepath.Base(bin), err)
+	}
+	return err
 }
 
 // ErrSessionNotFound reports that the native session/thread to resume no longer exists

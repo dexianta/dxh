@@ -50,6 +50,10 @@ func FetchAllUsage(ctx context.Context, persisted map[core.Harness]core.Provider
 
 // FetchUsage probes usage & weekly limits for a single harness.
 func FetchUsage(ctx context.Context, h core.Harness, cached core.ProviderUsage) core.ProviderUsage {
+	if !HarnessInstalled(h) {
+		// Don't start a CLI that isn't there; say so in the /usage panel instead.
+		return core.ProviderUsage{Harness: h, Note: string(h) + " isn't installed on this machine", UpdatedAt: time.Now()}
+	}
 	switch h {
 	case core.HarnessCodex:
 		return fetchCodexUsage(ctx, cached)

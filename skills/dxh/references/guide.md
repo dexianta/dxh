@@ -156,6 +156,8 @@ dxh skill show                     # Print bundled SKILL.md
 
 ## 13. Troubleshooting
 
+- **`<harness> isn't installed on this machine`**: dxh couldn't find that CLI (`agy`, `codex` or `claude`), so nothing was sent and nothing is retried. Use `/switch` to one that is installed (New Session and `/switch` mark missing ones "not installed"), or install it and send again.
+- **`<harness> can't use the model X on this account`**: the harness refused the session's model (e.g. a ChatGPT-plan Codex account). dxh dropped the model so the harness picks one this account can use, and sent your message again once. Choose a specific model with `/model`. When a harness hasn't confirmed its model list, the first model choice reads "chosen by <harness> for this account" and nothing is forced.
 - **`cannot reach running dxh bridge`**: The `dxh` TUI isn't currently running, so `~/.dxh/bridge.sock` isn't listening. Start `dxh` first.
 - **Second / nested `dxh`**: A `dxh` started while another one is running (including inside a dxh session) never takes over `~/.dxh/bridge.sock`; it serves its own sessions on `~/.dxh/bridge-<pid>.sock` and shows a toast. A second TUI on the same database also warns that the two instances don't share live session state.
 - **`unknown DXH_TASK_TOKEN`** / **`caller identity mismatch`**: The token in the environment belongs to a killed session, a previous dxh run, or a different session than the one whose process is calling.

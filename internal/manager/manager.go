@@ -120,6 +120,9 @@ type managedTask struct {
 	queuedPrompts        []queuedPrompt
 	queuePaused          bool
 	lastSentPrompt       queuedPrompt
+	// modelFallbackTried: this prompt already fell back from a model the harness refused
+	// (see modelFallbackLocked); reset by the next prompt the user sends.
+	modelFallbackTried bool
 	pendingBgConflict    *claudeBgConflict
 	forkNextResume       bool
 	launching            bool
@@ -2728,6 +2731,9 @@ func (m *Manager) sendPromptCore(taskID, text string, attachments []core.Attachm
 	m.mu.Lock()
 	if cur, ok := m.tasks[taskID]; ok {
 		cur.lastSentPrompt = queuedPrompt{text: wirePrompt, attachments: attsCopy}
+		if !shown {
+			cur.modelFallbackTried = false
+		}
 	}
 	m.mu.Unlock()
 
@@ -2850,6 +2856,9 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 			}
 			_ = ad.Close()
 			lastErr = err
+			if errors.Is(err, adapter.ErrHarnessNotInstalled) {
+				break // the CLI isn't there: retrying can't help
+			}
 		}
 		return nil, "", lastErr
 	}
@@ -2889,9 +2898,14 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 			}
 			_ = ad.Close()
 			ad = nil
-			if errors.Is(lastResumeErr, adapter.ErrSessionNotFound) {
+			if errors.Is(lastResumeErr, adapter.ErrSessionNotFound) || errors.Is(lastResumeErr, adapter.ErrHarnessNotInstalled) {
 				break // definitive: retrying can't bring the session back
 			}
+		}
+		if !resumed && errors.Is(lastResumeErr, adapter.ErrHarnessNotInstalled) {
+			// Not a missing session ("executable file not found" must not look like one):
+			// keep the session and report the missing CLI.
+			return nil, "", lastResumeErr
 		}
 		if !resumed {
 			// Only fall back to a fresh native thread when the old session is genuinely missing/expired.
@@ -3004,7 +3018,7 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 		ad, handoffPrefix, err = m.startOrResumeAdapter(ctx, taskID, runID, harness, cwd, model, effort, nativeID)
 		if err != nil {
 			if !errors.Is(err, errRunSuperseded) {
-				m.recordAdapterError(taskID, runID, harness, err.Error())
+				m.recordAdapterError(taskID, runID, harness, adapterErrorText(harness, err))
 			}
 			return
 		}
@@ -3028,6 +3042,11 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 	}
 
 	if err = sendAdapterPrompt(ctx, ad, prompt, attachments); err == nil {
+		return
+	}
+	if isModelUnavailableError(err.Error()) {
+		// The harness refused the model, not a dead pipe: reconnecting can't help.
+		m.recordAdapterError(taskID, runID, harness, err.Error())
 		return
 	}
 	if errors.Is(err, adapter.ErrTurnBusy) {
@@ -3075,7 +3094,11 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 	freshAd, handoffPrefix, startErr := m.startOrResumeAdapter(ctx, taskID, runID, harness, curCwd, curModel, curEffort, curNativeID)
 	if startErr != nil {
 		if !errors.Is(startErr, errRunSuperseded) {
-			m.recordAdapterError(taskID, runID, harness, fmt.Sprintf("reconnect after %v: %v", err, startErr))
+			if errors.Is(startErr, adapter.ErrHarnessNotInstalled) {
+				m.recordAdapterError(taskID, runID, harness, adapterErrorText(harness, startErr))
+			} else {
+				m.recordAdapterError(taskID, runID, harness, fmt.Sprintf("reconnect after %v: %v", err, startErr))
+			}
 		}
 		return
 	}
@@ -3521,6 +3544,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				} else {
 					mt.lastActivity = "Error · " + truncateLine(ev.Error, 48)
 				}
+				if resend, note := m.modelFallbackLocked(taskID, mt, harness, ev.Error+"\n"+turnErrorTextsLocked(mt), ev.Timestamp); note != nil {
+					queuedDispatch = func() { m.applyModelFallback(taskID, resend, note) }
+				}
 			} else {
 				mt.queuePaused = false
 				mt.task.State = core.StateIdle
@@ -3818,6 +3844,11 @@ func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness,
 		tCopy := mt.task
 		taskToSave = &tCopy
 	}
+	var fbResend *queuedPrompt
+	var fbNote *core.Event
+	if ok {
+		fbResend, fbNote = m.modelFallbackLocked(taskID, mt, harness, msg, now)
+	}
 	m.mu.Unlock()
 
 	errEv := core.Event{
@@ -3835,6 +3866,7 @@ func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness,
 		_, _ = m.store.AppendEvent(errEv)
 	})
 	m.notify(taskID, "event")
+	m.applyModelFallback(taskID, fbResend, fbNote)
 }
 
 // SetPermissionMode updates a task's permission mode (auto or ask).
@@ -5645,4 +5677,23 @@ func newID(prefix string) string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	return fmt.Sprintf("%s_%x", prefix, b)
+}
+
+// adapterErrorText turns a harness start error into something the user can act on. A missing
+// CLI says so and names the installed harnesses to switch to; anything else is shown as is.
+func adapterErrorText(h core.Harness, err error) string {
+	if !errors.Is(err, adapter.ErrHarnessNotInstalled) {
+		return err.Error()
+	}
+	var others []string
+	for _, o := range discover.InstalledHarnesses([]core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude}) {
+		if o != h {
+			others = append(others, "/switch "+string(o))
+		}
+	}
+	msg := fmt.Sprintf("%s isn't installed on this machine (no `%s` command found), so this message wasn't sent.", h, h)
+	if len(others) > 0 {
+		return msg + " Continue this session with " + strings.Join(others, " or ") + ", or install " + string(h) + " and send it again."
+	}
+	return msg + " Install " + string(h) + " (or codex / claude) and send it again."
 }
