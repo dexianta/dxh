@@ -277,6 +277,8 @@ const (
 	matATPProton   // atp: protons
 	matATPATP      // atp: ATP, made and released
 	matATPADP      // atp: ADP and phosphate coming in
+	matATPHeadDeep // atp: the head's core shadow
+	matATPRotorDim // atp: the rotor's shaded side
 
 	// phage: materials go here (at most 12)
 
@@ -554,9 +556,9 @@ var pixelPaletteDark = [matCount][3]string{
 
 	// atp
 	matATPAlpha:    {"#EAD0A6", "#EAD0A6", "#EAD0A6"},
-	matATPAlphaDim: {"#7C6A50", "#7C6A50", "#7C6A50"},
+	matATPAlphaDim: {"#A68D69", "#A68D69", "#A68D69"},
 	matATPBeta:     {"#E8A445", "#E8A445", "#E8A445"},
-	matATPBetaDim:  {"#7E5222", "#7E5222", "#7E5222"},
+	matATPBetaDim:  {"#A86D2A", "#A86D2A", "#A86D2A"},
 	matATPLit:      {"#FFF3D9", "#FFF3D9", "#FFF3D9"},
 	matATPRotor:    {"#46B9AE", "#46B9AE", "#46B9AE"},
 	matATPRotorLit: {"#B6F0E6", "#B6F0E6", "#B6F0E6"},
@@ -565,6 +567,8 @@ var pixelPaletteDark = [matCount][3]string{
 	matATPProton:   {"#FF6E91", "#FF6E91", "#FF6E91"},
 	matATPATP:      {"#B8F36B", "#B8F36B", "#B8F36B"},
 	matATPADP:      {"#6F9F62", "#6F9F62", "#6F9F62"},
+	matATPHeadDeep: {"#4A3626", "#4A3626", "#4A3626"},
+	matATPRotorDim: {"#2C7068", "#2C7068", "#2C7068"},
 
 	// phage
 

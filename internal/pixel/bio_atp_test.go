@@ -57,6 +57,11 @@ func TestATPStrip(t *testing.T) {
 		writePNG(t, dir+"/atp_zoom_"+sz.name+".png", dnaUpscale(zoom, 3))
 		low := dnaCropCells(still, w/2-18, w/2+18, sz.rows*11/20, sz.rows)
 		writePNG(t, dir+"/atp_zoomlow_"+sz.name+".png", dnaUpscale(low, 3))
+		g := atpFrame(newDotCanvas(sz.cols*2, sz.rows*4), sz.an)
+		_, my := g.screen(0, 0)
+		r0 := int(my)/4 - 5
+		mem := dnaCropCells(still, 0, 24, r0, r0+9)
+		writePNG(t, dir+"/atp_membrane_"+sz.name+".png", dnaUpscale(mem, 3))
 
 		per := 4
 		if sz.name == "column" {

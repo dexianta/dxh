@@ -159,6 +159,18 @@ func (p *atpPainter) solid(x, y int, z float64, id uint8, mat pixelMat, ink uint
 	}
 }
 
+// hide claims a dot for a clear part at depth z: it hides what lies behind it but leaves the
+// dot as it is.
+func (p *atpPainter) hide(x, y int, z float64, id uint8) {
+	if x < 0 || y < 0 || x >= p.c.w || y >= p.c.h {
+		return
+	}
+	k := y*p.c.w + x
+	if float32(z) > p.z[k] {
+		p.z[k], p.id[k] = float32(z), id
+	}
+}
+
 // over draws a dot on top of whatever is there if it is nearer (it doesn't hide anything).
 func (p *atpPainter) over(x, y int, z float64, mat pixelMat, ink uint8) bool {
 	if x < 0 || y < 0 || x >= p.c.w || y >= p.c.h {
@@ -205,17 +217,18 @@ func (p *atpPainter) seams() {
 
 // --- lighting -----------------------------------------------------------------------------
 
-// atpSkin is a part's materials: lit body, shaded side, highlight.
-type atpSkin struct{ body, dim, lit pixelMat }
+// atpSkin is a part's materials: lit body, shaded side, highlight, and — for the parts lit
+// as solid forms — the core shadow.
+type atpSkin struct{ body, dim, lit, deep pixelMat }
 
 // atpRim is the rim light's direction (view space).
 var atpRim = av3{0.78, 0.25, -0.57}
 
 var (
-	atpSkinAlpha  = atpSkin{matATPAlpha, matATPAlphaDim, matATPLit}
-	atpSkinBeta   = atpSkin{matATPBeta, matATPBetaDim, matATPLit}
-	atpSkinRotor  = atpSkin{matATPRotor, matNone, matATPRotorLit}
-	atpSkinStator = atpSkin{matATPStator, matNone, matATPLit}
+	atpSkinAlpha  = atpSkin{matATPAlpha, matATPAlphaDim, matATPLit, matATPHeadDeep}
+	atpSkinBeta   = atpSkin{matATPBeta, matATPBetaDim, matATPLit, matATPHeadDeep}
+	atpSkinRotor  = atpSkin{matATPRotor, matATPRotorDim, matATPRotorLit, matATPRotorDim}
+	atpSkinStator = atpSkin{matATPStator, matNone, matATPLit, matNone}
 )
 
 // shade lights one dot of a part with view-space normal n: a highlight, the lit body, then
@@ -231,6 +244,22 @@ func (v *atpView) shade(x, y int, z float64, n av3, id uint8, sk atpSkin, bias f
 	spec := 0.0
 	if h := n.dot(g.half); h > 0.8 {
 		spec = math.Pow(h, v.gloss)
+	}
+	if v.solidForm {
+		// A solid form, as the dna's tubes are lit: highlight, body, shade and core shadow
+		// in bands of solid colour, so it stays round all the way to the terminator; the rim
+		// light lifts the far edge back into the shade band.
+		switch {
+		case (spec > 0.55 || tone > v.litTone) && bias > -0.15:
+			v.p.solid(x, y, z, id, sk.lit, inkNear, 1)
+		case tone > 0.6:
+			v.p.solid(x, y, z, id, sk.body, inkNear, 1)
+		case tone > 0.4:
+			v.p.solid(x, y, z, id, sk.dim, inkNear, 1)
+		default:
+			v.p.solid(x, y, z, id, sk.deep, inkMid, 1)
+		}
+		return
 	}
 	switch {
 	case (spec > 0.55 || tone > v.litTone) && bias > -0.15:
@@ -264,7 +293,11 @@ func (v *atpView) sphere(c av3, r float64, id uint8, sk atpSkin, bias float64) {
 				continue
 			}
 			dz := math.Sqrt(r2 - d2)
-			v.shade(x, y, vc.z+dz, av3{dx / r, dy / r, dz / r}, id, sk, bias)
+			n := av3{dx / r, dy / r, dz / r}
+			if v.drumMix > 0 {
+				n = n.mul(1 - v.drumMix).add(v.drum.mul(v.drumMix)).norm()
+			}
+			v.shade(x, y, vc.z+dz, n, id, sk, bias)
 		}
 	}
 }
@@ -363,6 +396,9 @@ type atpView struct {
 	gloss     float64 // the highlight's tightness for the part being drawn…
 	litTone   float64 // …and the tone past which it is all highlight
 	rotorBias float64 // the rotor's extra light in a surge
+	solidForm bool    // light in solid bands (the head)
+	drum      av3     // when set, sphere normals lean towards this (the c-ring's outward normal)
+	drumMix   float64 // by this much
 }
 
 func drawATP(c *dotCanvas, an spaceAnchor, st ambientState, s *atpBio) {
@@ -375,15 +411,16 @@ func drawATP(c *dotCanvas, an spaceAnchor, st ambientState, s *atpBio) {
 
 	v.specks()
 	v.membrane()
-	v.gloss, v.litTone = 8, 0.71
+	v.gloss, v.litTone, v.solidForm = 8, 0.71, true
 	v.rotorBias = float64(0.14 * v.surge)
 	v.cRing()
 	v.centralStalk()
-	v.litTone = 0.8
+	v.litTone, v.solidForm = 0.8, false
 	v.subunitA()
 	v.stalk()
-	v.gloss, v.litTone = 44, 9
+	v.gloss, v.litTone, v.solidForm = 44, 9, true
 	v.head()
+	v.solidForm = false
 	v.p.seams()
 	v.flood()
 	v.protons()
@@ -444,14 +481,8 @@ func (v *atpView) membrane() {
 	yTopHi := float64(atpMem*g.cp) + float64(atpMemBack*g.sp)
 	_, py0 := g.screen(0, yTopHi)
 	_, py1 := g.screen(0, yFaceLo)
-	feather := math.Max(8, float64(0.1*(g.bandR-g.bandL)))
 	for y := int(math.Floor(py0)); y <= int(math.Ceil(py1)); y++ {
-		for x := int(g.bandL); x < int(g.bandR) && x < c.w; x++ {
-			fx := float64(x)
-			edge := dnaSmooth(g.bandL, g.bandL+feather, fx) * dnaSmooth(g.bandR, g.bandR-feather, fx)
-			if edge <= 0 {
-				continue
-			}
+		for x := max(int(g.bandL), 0); x < int(g.bandR) && x < c.w; x++ {
 			X, Y := g.unscreen(x, y)
 			if Y < yFaceLo || Y > yTopHi {
 				continue
@@ -459,59 +490,74 @@ func (v *atpView) membrane() {
 			if Y <= yFaceHi {
 				// The cut face: model y from screen Y at z = cut.
 				my := (Y + float64(atpCutZ*g.sp)) / g.cp
-				z := float64(my*g.sp) + float64(atpCutZ*g.cp)
-				v.faceDot(x, y, X, my, z, edge)
+				v.faceDot(x, y, X, my, float64(my*g.sp)+float64(atpCutZ*g.cp))
 				continue
 			}
 			// The top surface: model z from screen Y at y = +mem.
 			mz := (float64(atpMem*g.cp) - Y) / g.sp
-			z := float64(atpMem*g.sp) + float64(mz*g.cp)
-			v.topDot(x, y, X, mz, z, edge)
+			v.topDot(x, y, X, mz, float64(atpMem*g.sp)+float64(mz*g.cp))
 		}
 	}
 }
 
-// faceDot is one dot of the bilayer's cut face at model (X, my): head groups at both faces,
-// a pair of tails from each reaching in to the middle.
-func (v *atpView) faceDot(x, y int, X, my, z, edge float64) {
+// lipidShown reports lipid li (centred at model x) present: all of them in the middle of the
+// band, fewer and fewer towards its ends, so the membrane frays out rather than stopping.
+func (v *atpView) lipidShown(li int, x float64) bool {
 	g := v.g
-	i := math.Floor(X / atpLipid)
-	u := X - float64((i+0.5)*atpLipid) // across the lipid's column (Å)
+	sx := g.cx + float64(x*g.s*atpAspect)
+	feather := math.Max(14, float64(0.16*(g.bandR-g.bandL)))
+	edge := dnaSmooth(g.bandL, g.bandL+feather, sx) * dnaSmooth(g.bandR, g.bandR-feather, sx)
+	return hash01(li, 5173) < edge
+}
+
+// faceDot is one dot of the bilayer's cut face at model (X, my): in each leaflet a row of
+// round head groups, a little varied, and from each a pair of soft, wavy tails reaching in to
+// meet the other leaflet's at the midplane. The lower (intermembrane-side) leaflet is a shade
+// darker, and its lipids sit half a step along from the upper ones'. Between them the slab is
+// clear — it hides what is behind it but lets the specks show.
+func (v *atpView) faceDot(x, y int, X, my, z float64) {
+	g := v.g
+	leaf, off, mat := 0, 0.0, matATPLipid
+	if my < 0 {
+		leaf, off, mat = 1, atpLipid/2, matNone // a shade darker: the theme's grey
+	}
+	i := math.Floor((X - off) / atpLipid)
+	li := int(i)*2 + leaf
+	cx := float64((i+0.5)*atpLipid) + off + float64((hash01(li, 5171)-0.5)*1.4)
+	if !v.lipidShown(li, cx) {
+		v.p.hide(x, y, z, atpIDMem)
+		return
+	}
+	u := X - cx
 	ay := math.Abs(my)
-	ink, mat, dens := uint8(inkNone), matNone, 0.0
-	headC := atpMem - 2.6
+	rb := 2.35 + float64(0.55*hash01(li, 5172)) // the head group's radius (Å)
+	headC := atpMem - rb
 	du, dv := float64(u*g.s*atpAspect), float64((ay-headC)*g.s)
-	switch {
-	case float64(du*du)+float64(dv*dv) <= math.Max(2.2, float64(2.9*2.9*g.s*g.s)):
-		ink, mat, dens = inkNear, matATPLipid, 1
-	case ay < atpMem-5:
-		// Two tails per lipid, each its own length and kink, in grey.
-		li := int(i)*2 + int(math.Floor((my+atpMem)/atpMem)) // this leaflet's lipid
-		for t, off := range [2]float64{-1.4, 1.4} {
-			h := hash01(li*2+t, 5161)
-			if ay < float64(3*h) {
-				continue // tails end short of the middle, unevenly
-			}
-			kink := float64((h - 0.5) * 2.4)
-			bend := float64(kink * dnaSmooth(atpMem-5, 3, ay))
-			if math.Abs(float64((u-off-bend)*g.s*atpAspect)) < 0.55 {
-				ink, mat, dens = inkFar, matNone, 0.5
-				if ay > atpMem-9 {
-					ink, dens = inkMid, 0.65
-				}
+	rr := math.Max(1.3, float64(rb*g.s))
+	if d2 := float64(du*du) + float64(dv*dv); d2 <= float64(rr*rr)+0.2 {
+		ink := uint8(inkNear)
+		if leaf == 1 {
+			ink = inkMid // the theme's darker grey
+		}
+		v.p.solid(x, y, z, atpIDMem, mat, ink, 1)
+		return
+	}
+	if ay > 0.6 && ay < headC-rb+0.4 {
+		ph := float64(6.28 * hash01(li, 5174))
+		for t, side := range [2]float64{-1.2, 1.2} {
+			wave := float64(0.5 * math.Sin(float64(ay*0.8)+ph+float64(t)*1.3))
+			if math.Abs(float64((u-side-wave)*g.s*atpAspect)) < 0.5 {
+				v.p.solid(x, y, z, atpIDMem, matNone, inkFar, 1)
+				return
 			}
 		}
 	}
-	if dens == 0 {
-		v.p.solid(x, y, z, atpIDMem, matNone, inkNone, 0)
-		return
-	}
-	v.p.solid(x, y, z, atpIDMem, mat, ink, float64(dens*edge))
+	v.p.hide(x, y, z, atpIDMem)
 }
 
 // topDot is one dot of the matrix-side leaflet seen from above: head groups on a staggered
-// lattice, fading with distance.
-func (v *atpView) topDot(x, y int, X, mz, z, edge float64) {
+// lattice, fading with distance and towards the band's ends.
+func (v *atpView) topDot(x, y int, X, mz, z float64) {
 	g := v.g
 	back := -(mz - atpCutZ) // Å behind the cut
 	row := math.Floor(back / (atpLipid * 0.8))
@@ -520,24 +566,28 @@ func (v *atpView) topDot(x, y int, X, mz, z, edge float64) {
 		off = atpLipid / 2
 	}
 	i := math.Floor((X - off) / atpLipid)
-	u := X - off - float64((i+0.5)*atpLipid)
+	li := int(i)*64 + int(row)*2 + 1001
+	cx := float64((i+0.5)*atpLipid) + off
+	u := X - cx
 	vv := back - float64((row+0.5)*atpLipid*0.8)
 	du, dv := float64(u*g.s*atpAspect), float64(vv*g.sp*g.s)
-	fade := (0.85 - float64(0.6*back/atpMemBack)) * edge
-	if float64(du*du)+float64(float64(dv*dv)*3) <= math.Max(1.4, float64(1.8*1.8*g.s*g.s)) {
+	fade := 0.8 - float64(0.75*dnaSmooth(0, atpMemBack, back))
+	if hash01(li, 5175) < fade && v.lipidShown(li, cx) &&
+		float64(du*du)+float64(float64(dv*dv)*3) <= math.Max(1.4, float64(1.8*1.8*g.s*g.s)) {
 		ink := uint8(inkMid)
-		if back > atpMemBack*0.4 {
+		if back > atpMemBack*0.35 {
 			ink = inkFar
 		}
-		v.p.solid(x, y, z, atpIDMem, matATPLipid, ink, fade)
+		v.p.solid(x, y, z, atpIDMem, matATPLipid, ink, 1)
 		return
 	}
-	v.p.solid(x, y, z, atpIDMem, matNone, inkNone, 0)
+	v.p.hide(x, y, z, atpIDMem)
 }
 
 // cRing draws the c-ring: c hairpins of two α-helices each, an inner ring and an outer ring,
 // a little waisted at the membrane's middle, the loops at the top joining each pair.
 func (v *atpView) cRing() {
+	g := v.g
 	for k := 0; k < atpC; k++ {
 		az := atpCAz(v.theta, k)
 		azIn := az + atpCStep*0.35
@@ -551,12 +601,17 @@ func (v *atpView) cRing() {
 			po = append(po, out(y))
 			pi = append(pi, atpCyl(azIn, atpRingIn, y+2))
 		}
+		// Each helix is lit partly as itself and partly as a facet of the drum, so the
+		// ring turns as one cylinder: bright where it faces the light, darkening round its
+		// sides and far side, the helices crowding together towards its edges.
+		v.drum, v.drumMix = g.dir(atpCyl(az, 1, 0)), 0.55
 		v.tube(po, func(float64) float64 { return atpHelixOut }, atpIDC+uint8(2*k), atpSkinRotor, v.rotorBias)
-		v.tube(pi, func(float64) float64 { return atpHelixIn }, atpIDC+uint8(2*k+1), atpSkinRotor, v.rotorBias-0.12)
+		v.tube(pi, func(float64) float64 { return atpHelixIn }, atpIDC+uint8(2*k+1), atpSkinRotor, v.rotorBias-0.3)
 		// The polar loop over the top.
 		loop := []av3{out(atpRingTop), atpCyl((az+azIn)/2, (atpRingOut+atpRingIn)/2, atpRingTop+4), atpCyl(azIn, atpRingIn, atpRingTop+2)}
 		v.tube(loop, func(float64) float64 { return 3 }, atpIDC+uint8(2*k), atpSkinRotor, v.rotorBias)
 	}
+	v.drumMix = 0
 }
 
 // subunitA draws subunit a, the stator's foot in the membrane, pressed against the ring.
