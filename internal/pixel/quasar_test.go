@@ -108,11 +108,28 @@ func TestQuasarJetsBeamedAndFlareLaunchesAKnot(t *testing.T) {
 	}
 }
 
+func TestQuasarFlareStaysVisibleBesideChat(t *testing.T) {
+	c := newDotCanvas(368, 176)
+	an := proseAnchor(184, 2, 41)
+	cx, cy, size := astroCentre(c, an)
+	v := qView{cx: cx, cy: cy, k: size * 1.5 / qNearField, ca: math.Cos(qAxis), sa: math.Sin(qAxis)}
+	drawQFlareKnot(c, v, 0.90)
+	for i, mat := range c.mat {
+		if mat == matQKnot && c.ink[i] == inkLight && float64(i%c.w) > cx+10 {
+			return
+		}
+	}
+	t.Fatal("expected the flare to stay in view after travelling down the jet")
+}
+
 // Every quasar material has a colour.
 func TestQuasarMaterialsHaveColours(t *testing.T) {
 	for m := matQCore; m <= matQNeighbour; m++ {
 		if h, ok := MatHex(m); !ok || h == "" {
 			t.Fatalf("material %d has no colour", m)
 		}
+	}
+	if h, ok := MatHex(matQJetSheath); !ok || h == "" {
+		t.Fatal("jet sheath has no colour")
 	}
 }

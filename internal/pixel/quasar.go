@@ -89,7 +89,7 @@ func drawQuasarField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	if z > 0.6 && z < 4.2 {
 		drawQCones(c, v, smoothstep(0.6, 1.4, z)*(1-smoothstep(3.2, 4.2, z)))
 	}
-	drawQJets(c, v, z)
+	drawQJets(c, v, clock)
 	if z < 2 {
 		drawQDisk(c, v, 1-smoothstep(1.2, 2, z), clock)
 	}
@@ -111,37 +111,44 @@ func drawQDisk(c *dotCanvas, v qView, vis, clock float64) {
 		return v.at(math.Sin(a)*r*qInclDisk, math.Cos(a)*r)
 	}
 	torus := func(front bool) {
-		c.use(matQTorus)
 		for r := 0.85; r <= 1.75; r += 0.6 / (v.k + 1) * 2 {
 			thick := 1 - math.Abs(r-1.3)/0.45
 			for a := 0.0; a < 2*math.Pi; a += 0.8 / (r*v.k + 1) {
-				if (math.Sin(a) > 0) != front {
+				side := math.Sin(a)
+				if (side > 0) != front {
 					continue
 				}
 				x, y := plane(r, a)
-				d := thick * (0.35 + 0.5*noise2(a*4, r*6, 1611)) * vis
+				dust := noise2(a*5, r*12, 1611)
+				innerRim := (1 - smoothstep(0.94, 1.33, r)) * (0.42 - 0.58*side)
+				d := (thick*(0.14+0.66*dust) + 0.34*innerRim) * vis
 				if dither(roundInt(x), roundInt(y), d) {
-					ink := inkFar
-					if thick > 0.6 && front {
-						ink = inkMid
+					mat, ink := matQTorus, inkFar
+					if innerRim > 0.25 && dust > 0.30 {
+						mat, ink = matQLobe, inkMid
 					}
+					c.use(mat)
 					c.set(roundInt(x), roundInt(y), ink)
 				}
 			}
 		}
 	}
 	torus(false)
-	// The disk: hottest inside.
+	// Spiral streaks in the disk lead into its white-hot centre.
 	for r := 0.02; r <= 0.45; r += 0.5 / (v.k + 1) {
+		heat := 1 - r/0.45
+		winding := math.Log1p(r*18)*5 - clock*0.035
 		for a := 0.0; a < 2*math.Pi; a += 0.7 / (r*v.k + 1) {
 			x, y := plane(r, a)
-			hot := 1 - r/0.45
-			if !dither(roundInt(x), roundInt(y), (0.45+0.6*hot)*vis) {
+			arm := 0.5 + 0.5*math.Sin(2*a+winding)
+			if !dither(roundInt(x), roundInt(y), (0.24+0.54*heat+0.50*arm)*vis) {
 				continue
 			}
 			ink, mat := inkNear, matQDisk
-			if hot > 0.45 {
+			if heat+0.20*arm > 0.63 {
 				ink, mat = inkLight, matQCore
+			} else if heat < 0.34 && arm < 0.46 {
+				ink, mat = inkMid, matQLobe
 			}
 			c.use(mat)
 			c.set(roundInt(x), roundInt(y), ink)
@@ -254,15 +261,14 @@ func drawQHost(c *dotCanvas, v qView, vis, z float64) {
 // qKnots are where the bright knots sit along the jet (fractions of its length).
 var qKnots = [...]float64{0.004, 0.012, 0.03, 0.07, 0.13, 0.22, 0.34, 0.5, 0.66, 0.82}
 
-// drawQJets draws the two jets: straight, narrow, knotted, the approaching one (to the right)
-// bright and the receding one faint and broken — Doppler beaming.
-func drawQJets(c *dotCanvas, v qView, z float64) {
+// drawQJets draws straight jets with a bright spine and folds in the surrounding flow.
+func drawQJets(c *dotCanvas, v qView, clock float64) {
+	px, py := -v.sa*snStretch, v.ca
 	for _, side := range []float64{1, -1} {
 		near := side > 0
 		lenDots := qJetLy * v.k
 		start := math.Max(2.5, 0.08*v.k) // the jets leave from right by the black hole
-		step := 1.0
-		for s := start; s < lenDots; s += step {
+		for s := start; s < lenDots; s++ {
 			r := s / v.k // light-years from the core
 			x, y := v.at(side*r, 0)
 			if x < -4 || y < -4 || x > float64(c.w)+4 || y > float64(c.h)+4 {
@@ -272,45 +278,37 @@ func drawQJets(c *dotCanvas, v qView, z float64) {
 				continue
 			}
 			f := r / qJetLy
-			knot := 0.0
+			flow := math.Log1p(r)
+			knot := smoothstep(0.53, 0.80, noise1(flow*4, 1632)) * (1 - smoothstep(0.002, 0.025, f))
 			for _, kf := range qKnots {
-				knot = math.Max(knot, math.Exp(-math.Pow((f-kf)/(0.012+kf*0.06), 2)))
+				d := (f - kf) / (kf*0.22 + 0.001)
+				knot = math.Max(knot, math.Exp(-d*d))
 			}
-			bright := 0.55 + 0.45*knot
+			ink, mat := inkNear, matQJet
 			if !near {
-				bright *= 0.35 // beamed away from us
-				if noise1(math.Log(r+1)*5, 1631) < 0.45 {
+				if noise1(flow*5, 1631) < 0.45 {
 					continue
 				}
+				ink, mat = inkFar, matQJetSheath
+			} else if knot > 0.58 {
+				ink, mat = inkLight, matQKnot
 			}
-			ink := inkMid
-			switch {
-			case bright > 0.85:
-				ink = inkLight
-			case bright > 0.6:
-				ink = inkNear
-			case bright < 0.3:
-				ink = inkFar
-			}
-			mat := matQJet
-			if knot > 0.6 {
-				mat = matQKnot
+			if near {
+				width := min(6, (1.25+0.009*s)*(1+0.8*knot))
+				fold := math.Sin(flow*5.5 - clock*0.026)
+				c.use(matQJetSheath)
+				for o := 1.0; o < width; o++ {
+					density := (0.75 - 0.5*o/width) * (0.8 + 0.2*knot)
+					for _, edge := range []float64{1, -1} {
+						xx, yy := roundInt(x+px*o*edge), roundInt(y+py*o*edge)
+						if dither(xx, yy, density*(1+0.5*fold*edge)) && c.at(xx, yy) < inkNear {
+							c.set(xx, yy, inkMid)
+						}
+					}
+				}
 			}
 			c.use(mat)
 			c.set(roundInt(x), roundInt(y), ink)
-			// A little width, flaring slowly with distance, at knots.
-			w := (0.008*r*v.k + 0.4) * (0.6 + 0.8*knot)
-			if w > 0.8 {
-				px, py := -v.sa*snStretch, v.ca
-				for o := 1.0; o <= w && o < 6; o++ {
-					if dither(roundInt(x+px*o), roundInt(y+py*o), bright*0.8) {
-						c.set(roundInt(x+px*o), roundInt(y+py*o), max(inkFar, ink-1))
-					}
-					if dither(roundInt(x-px*o), roundInt(y-py*o), bright*0.8) {
-						c.set(roundInt(x-px*o), roundInt(y-py*o), max(inkFar, ink-1))
-					}
-				}
-			}
 		}
 	}
 }
@@ -339,14 +337,17 @@ func drawQLobes(c *dotCanvas, v qView, vis, clock float64) {
 				if shape > lumpy {
 					continue
 				}
-				edge := smoothstep(0.45, 1, shape/lumpy)
-				dens := (0.12 + 0.35*edge) * vis
+				edge := smoothstep(0.50, 1, shape/lumpy)
+				filament := noise2(u*5+clock*0.004, w*6, 1646+uint32(side+1))
+				dens := (0.10 + 0.25*edge + 0.25*filament) * vis
 				if !dither(x, y, dens) {
 					continue
 				}
-				mat, ink := matQLobe, inkFar
-				if edge > 0.7 {
+				mat, ink := matQJetSheath, inkFar
+				if edge > 0.7 && filament > 0.35 {
 					mat, ink = matQLobeEdge, inkMid
+				} else if filament > 0.52 {
+					mat, ink = matQLobe, inkMid
 				}
 				c.use(mat)
 				c.set(x, y, ink)
@@ -412,12 +413,13 @@ func drawQCore(c *dotCanvas, v qView, size, point, flare float64) {
 
 // drawQFlareKnot draws the knot a flare launches: a bright blob racing out down the near jet.
 func drawQFlareKnot(c *dotCanvas, v qView, p float64) {
-	visible := math.Min(qJetLy*v.k, float64(c.w)*0.45)
-	s := 4 + p*visible*qFlareKnots
+	visible := max(0, min(qJetLy*v.k, (float64(c.w)-1-v.cx)/(v.ca*snStretch), v.cy/-v.sa))
+	s := min(4, visible) + p*max(0, visible-4)*qFlareKnots
 	x, y := v.cx+v.ca*s*snStretch, v.cy+v.sa*s
-	c.use(matQKnot)
 	r := 3.4 - 1.4*p
+	c.use(matQJet)
 	c.disc(x, y, r*1.8*snStretch, inkNear, func(x, y int) bool { return (x+y)%2 == 0 })
+	c.use(matQKnot)
 	c.disc(x, y, r*snStretch, inkLight, nil)
 }
 

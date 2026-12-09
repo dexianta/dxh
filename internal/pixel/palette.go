@@ -190,6 +190,7 @@ const (
 	matStarlingDense // murmuration: the flock's dense folds
 	matStarlingAlarm // murmuration: birds in the alarm wave
 	matFalcon        // murmuration: the peregrine
+	matQJetSheath    // quasar: the jet's outer flow and fainter counterjet
 	matCount
 )
 
@@ -369,7 +370,7 @@ var pixelPaletteDark = [matCount][3]string{
 	matQCone:            {"#5ED6B0", "#5ED6B0", "#5ED6B0"},
 	matQHost:            {"#B8A98E", "#B8A98E", "#B8A98E"},
 	matQHostCore:        {"#E6D9BE", "#E6D9BE", "#E6D9BE"},
-	matQJet:             {"#8EBBFF", "#8EBBFF", "#8EBBFF"},
+	matQJet:             {"#8DD4FF", "#8DD4FF", "#8DD4FF"},
 	matQKnot:            {"#E4F0FF", "#E4F0FF", "#E4F0FF"},
 	matQHotspot:         {"#FFD37A", "#FFD37A", "#FFD37A"},
 	matQLobe:            {"#E2683C", "#E2683C", "#E2683C"},
@@ -384,6 +385,7 @@ var pixelPaletteDark = [matCount][3]string{
 	matStarlingDense:    {"#C9D2DF", "#C9D2DF", "#C9D2DF"},
 	matStarlingAlarm:    {"#F2F5FA", "#F2F5FA", "#F2F5FA"},
 	matFalcon:           {"#F0B35A", "#F0B35A", "#F0B35A"},
+	matQJetSheath:       {"#5773A4", "#5773A4", "#5773A4"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

@@ -124,6 +124,33 @@ func TestSupernovaEnterSetsItOffThenEchoes(t *testing.T) {
 	}
 }
 
+func TestSupernovaShockFitsInChat(t *testing.T) {
+	for _, sz := range [][2]int{{184, 44}, {100, 30}} {
+		c := newDotCanvas(sz[0]*2, sz[1]*4)
+		an := proseAnchor(sz[0], 2, sz[1]-3)
+		g := supernovaFrame(c, an)
+		drawSupernovaField(c, an, ambientState{pos: snPosAt(0.78)}, nil)
+		left, right := 0, 0
+		for i, mat := range c.mat {
+			if mat != matSNShock {
+				continue
+			}
+			x, y := i%c.w, i/c.w
+			if x == 0 || x == c.w-1 || float64(y) <= an.chatTop || float64(y) >= an.chatBottom-1 {
+				t.Fatalf("%d cols: shock front touches the viewport edge at (%d, %d)", sz[0], x, y)
+			}
+			if float64(x) < g.cx {
+				left++
+			} else {
+				right++
+			}
+		}
+		if left < 10 || right < 10 {
+			t.Fatalf("%d cols: expected visible shock on both sides of the remnant, got %d left, %d right", sz[0], left, right)
+		}
+	}
+}
+
 // Every supernova material has a colour (a missing entry would paint it in the accent).
 func TestSupernovaMaterialsHaveColours(t *testing.T) {
 	for m := matSNGiantCore; m <= matSNEcho; m++ {

@@ -21,18 +21,19 @@ import (
 // rippling out through the dust between the stars.
 
 const (
-	snCycleDots = 2400.0 // dots of travel per life
-	snIdleRate  = 6.0    // time per dot of idle drift (~17 min a life at rest)
-	snStart     = 0.30   // the scene opens on the supergiant, a while before the end
-	snNeutrinos = 0.445  // the core collapses: neutrinos stream out
-	snBreakout  = 0.452  // the shock breaks out of the surface: the flash
-	snFireball  = 0.47   // the fireball has blown out; the ejecta take over
-	snRemnant   = 0.75   // the shell has slowed; the remnant fades
-	snRebirth   = 0.95   // a new supergiant fades in
-	snPulseDots = 110.0  // the supergiant's pulsation period
-	snDimFrom   = 0.20   // a "Great Dimming": a dust cloud passes over the star…
-	snDimTo     = 0.29   // …and clears
-	snStretch   = 1.15   // terminal dots are a little narrower than tall
+	snCycleDots   = 2400.0 // dots of travel per life
+	snIdleRate    = 6.0    // time per dot of idle drift (~17 min a life at rest)
+	snStart       = 0.30   // the scene opens on the supergiant, a while before the end
+	snNeutrinos   = 0.445  // the core collapses: neutrinos stream out
+	snBreakout    = 0.452  // the shock breaks out of the surface: the flash
+	snFireball    = 0.47   // the fireball has blown out; the ejecta take over
+	snRemnant     = 0.75   // the shell has slowed; the remnant fades
+	snRebirth     = 0.95   // a new supergiant fades in
+	snPulseDots   = 110.0  // the supergiant's pulsation period
+	snDimFrom     = 0.20   // a "Great Dimming": a dust cloud passes over the star…
+	snDimTo       = 0.29   // …and clears
+	snStretch     = 1.15   // terminal dots are a little narrower than tall
+	snFireballEnd = 1.50   // radius in stellar radii at the handoff to ejecta
 )
 
 // supernovaSky remembers time skipped by setting the star off early with Enter.
@@ -101,13 +102,17 @@ type snGeom struct {
 
 func supernovaFrame(c *dotCanvas, an spaceAnchor) snGeom {
 	cx, cy, size := astroCentre(c, an)
-	return snGeom{cx: cx, cy: cy, r: size * 0.46, reach: size * 1.8, ring: size * 1.05}
+	// Leave room for the irregular edge of the shock, even beside the chat.
+	horizontal := min(cx, float64(c.w)-cx) / snStretch
+	vertical := min(cy-an.chatTop, min(an.chatBottom, float64(c.h))-cy)
+	reach := max(1, min(size*1.6, horizontal, vertical)*0.90)
+	return snGeom{cx: cx, cy: cy, r: min(size*0.46, reach*0.49), reach: reach, ring: reach * 0.83}
 }
 
 // snShell is the blast wave's radius at expansion e (0 at the fireball, 1 at rebirth): fast
 // at first, then slowing as it sweeps up the gas around it.
 func snShell(g snGeom, e float64) float64 {
-	start := g.r * 1.15
+	start := g.r * snFireballEnd
 	return start + (g.reach-start)*(1-math.Pow(1-clampF(e, 0, 1), 2.4))
 }
 
@@ -127,13 +132,12 @@ func drawSupernovaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *supe
 		drawSNGiant(c, g, star, t, u, 1, shudder)
 	case u < snFireball:
 		drawSNRing(c, g, star, 0.35, 0)
-		drawSNFlash(c, g, (u-snBreakout)/(snFireball-snBreakout))
+		drawSNFlash(c, g, star, (u-snBreakout)/(snFireball-snBreakout))
 	case u < snRebirth:
 		e := (u - snFireball) / (snRebirth - snFireball)
 		shell := snShell(g, e)
-		lit := smoothstep(g.ring*0.9, g.ring*1.1, shell) * (1 - smoothstep(0.45, 0.8, e))
-		drawSNRing(c, g, star, 0.35*(1-smoothstep(0.3, 0.7, e)), lit)
-		drawSNEjecta(c, g, star, e, shell, u)
+		lit := smoothstep(g.ring*0.92, g.ring*1.07, shell) * (1 - smoothstep(0.55, 0.88, e))
+		drawSNEjecta(c, g, star, e, shell, u, lit)
 	default:
 		next := snStarAt(life + 1)
 		grow := smoothstep(snRebirth, 1, u)
@@ -232,12 +236,14 @@ func drawSNRing(c *dotCanvas, g snGeom, star snStar, faint, lit float64) {
 		x, y := math.Cos(a)*g.ring, math.Sin(a)*g.ring*star.ringTilt
 		return roundInt(g.cx + (x*ca-y*sa)*snStretch), roundInt(g.cy + x*sa + y*ca)
 	}
-	step := 1.3 / g.ring
-	c.use(matSNRing)
-	for a := 0.0; a < 2*math.Pi; a += step {
-		x, y := at(a)
-		if dither(x, y, faint) {
-			c.set(x, y, inkFar)
+	if faint > 0.01 {
+		step := 1.3 / g.ring
+		c.use(matSNRing)
+		for a := 0.0; a < 2*math.Pi; a += step {
+			x, y := at(a)
+			if dither(x, y, faint) {
+				c.set(x, y, inkFar)
+			}
 		}
 	}
 	if lit <= 0.01 {
@@ -265,26 +271,13 @@ func drawSNRing(c *dotCanvas, g snGeom, star snStar, faint, lit float64) {
 	}
 }
 
-// drawSNFlash draws the shock breakout and fireball (f: 0 → 1): a blinding flash with
-// diffraction spikes and scattered light across the sky, then a white-hot ball swelling and
-// cooling to yellow as it thins out.
-func drawSNFlash(c *dotCanvas, g snGeom, f float64) {
+// drawSNFlash draws the white-hot breakout and the cooling fireball as it opens into a shell.
+func drawSNFlash(c *dotCanvas, g snGeom, star snStar, f float64) {
 	peak := smoothstep(0, 0.06, f) * (1 - smoothstep(0.12, 0.7, f))
-	// Scattered light: the whole sky glitters for a moment.
-	if peak > 0.05 {
-		c.use(matSNFlash)
-		n := int(float64(c.w*c.h) * 0.006 * peak)
-		for k := 0; k < n; k++ {
-			c.set(int(hash01(k, 7501)*float64(c.w)), int(hash01(k, 7502)*float64(c.h)), inkFar)
-		}
-	}
-	// The fireball.
-	rf := g.r * (1.05 + 0.45*f)
-	hot := 1 - smoothstep(0.2, 0.9, f)
-	c.use(matSNFireball)
-	if hot > 0.5 {
-		c.use(matSNFlash)
-	}
+	rf := g.r * (1.05 + (snFireballEnd-1.05)*f)
+	drawSNBlastFront(c, g, star, rf, 0.82*smoothstep(0.08, 0.65, f))
+	hollow := smoothstep(0.32, 1, f)
+	hot := 1 - smoothstep(0.16, 0.78, f)
 	for y := int(g.cy - rf); y <= int(g.cy+rf); y++ {
 		for x := int(g.cx - rf*snStretch); x <= int(g.cx+rf*snStretch); x++ {
 			dx, dy := (float64(x)-g.cx)/snStretch/rf, (float64(y)-g.cy)/rf
@@ -292,35 +285,83 @@ func drawSNFlash(c *dotCanvas, g snGeom, f float64) {
 			if rr > 1 {
 				continue
 			}
-			b := (1 - rr*rr) * (0.55 + 0.45*hot)
-			if !dither(x, y, 0.25+0.8*b) {
+			gas := noise2(dx*4.4+f*1.2, dy*4.4-f*0.8, star.cellSalt)
+			b := (1 - rr*rr) * (0.60 + 0.60*gas) * (1 - 0.92*hollow*(1-rr))
+			if !dither(x, y, b*(0.78+0.50*hot)) {
 				continue
 			}
-			ink := inkNear
-			if b > 0.45 || peak > 0.5 {
-				ink = inkLight
-			} else if b < 0.15 {
-				ink = inkMid
+			switch {
+			case b*hot > 0.48:
+				c.use(matSNFlash)
+				c.set(x, y, inkLight)
+			case b*(0.48+0.52*hot) > 0.26:
+				c.use(matSNFireball)
+				c.set(x, y, inkNear)
+			case gas > 0.54:
+				c.use(matSNSulfur)
+				c.set(x, y, inkMid)
+			default:
+				c.use(matSNHydrogen)
+				c.set(x, y, inkMid)
 			}
-			c.set(x, y, ink)
 		}
 	}
-	// Diffraction spikes.
+	// Tapered diffraction spikes and individual fragments streaming ahead of the fireball.
 	if peak > 0.02 {
 		c.use(matSNFlash)
-		L := g.reach * 1.3 * peak
-		for _, d := range [][2]float64{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-			for s := rf * 0.6; s < rf+L; s++ {
-				ink := inkLight
-				if s > rf+L*0.5 {
-					ink = inkNear
+		for k := 0; k < 4; k++ {
+			dy, dx := math.Sincos(0.23 + float64(k)*math.Pi/2)
+			length := peak * g.reach * (0.30 + 0.26*math.Abs(dx))
+			for d := rf * 0.65; d < rf+length; d++ {
+				x, y := roundInt(g.cx+dx*d*snStretch), roundInt(g.cy+dy*d)
+				if dither(x, y, 1-smoothstep(rf, rf+length, d)) {
+					c.set(x, y, inkNear)
 				}
-				c.set(roundInt(g.cx+d[0]*s*snStretch*1.4), roundInt(g.cy+d[1]*s), ink)
 			}
 		}
-		for _, d := range [][2]float64{{1, 1}, {-1, 1}, {1, -1}, {-1, -1}} {
-			for s := rf * 0.7; s < rf+L*0.3; s++ {
-				c.set(roundInt(g.cx+d[0]*s*0.75*snStretch), roundInt(g.cy+d[1]*s*0.75), inkNear)
+	}
+	for k := 0; k < 64; k++ {
+		if hash01(k, star.clumpSalt+22) > 1-0.65*f {
+			continue
+		}
+		dy, dx := math.Sincos(2 * math.Pi * hash01(k, star.clumpSalt+23))
+		d := rf * (0.9 + (0.2+0.5*hash01(k, star.clumpSalt+24))*f)
+		c.use(matSNSulfur)
+		c.lineF(g.cx+dx*(d-1-2*f)*snStretch, g.cy+dy*(d-1-2*f), g.cx+dx*d*snStretch, g.cy+dy*d, inkMid)
+		c.use(matSNFireball)
+		c.set(roundInt(g.cx+dx*d*snStretch), roundInt(g.cy+dy*d), inkNear)
+	}
+}
+
+// The outer shock is sharp and blue, with wider folds of cooling gas just inside it.
+func drawSNBlastFront(c *dotCanvas, g snGeom, star snStar, radius, strength float64) {
+	if strength <= 0.015 {
+		return
+	}
+	for a := 0.0; a < 2*math.Pi; a += 0.65 / radius {
+		dy, dx := math.Sincos(a)
+		fold := math.Sin(3*a+star.brightSpot) + 0.48*math.Sin(8*a-star.ringAngle) + 0.25*math.Sin(13*a)
+		front := radius * (1 + 0.035*fold + 0.043*math.Cos(2*a-star.brightSpot))
+		brightness := 0.36 + 0.64*smoothstep(-1.1, 0.9, fold)
+		width := max(2, radius*(0.075+0.03*fold))
+		for d := 0.0; d < width; d++ {
+			r := front - d
+			x, y := roundInt(g.cx+dx*r*snStretch), roundInt(g.cy+dy*r)
+			if !dither(x, y, strength*brightness*(1-0.68*d/width)) {
+				continue
+			}
+			mat, ink := matSNRing, inkFar
+			switch {
+			case d < 1:
+				mat, ink = matSNShock, inkNear
+			case d < width*0.53:
+				mat, ink = matSNIron, inkMid
+			case fold > 0.1:
+				mat, ink = matSNHydrogen, inkMid
+			}
+			if c.at(x, y) <= ink {
+				c.use(mat)
+				c.set(x, y, ink)
 			}
 		}
 	}
@@ -341,23 +382,11 @@ var snLayers = [...]struct {
 // drawSNEjecta draws the expanding debris at expansion e with the blast wave at radius shell:
 // clumps of each element in their layer, outer ones drawn out into fingers, all thinning and
 // dimming as the remnant ages, around the neutron star left behind.
-func drawSNEjecta(c *dotCanvas, g snGeom, star snStar, e, shell, u float64) {
+func drawSNEjecta(c *dotCanvas, g snGeom, star snStar, e, shell, u, lit float64) {
 	fade := 1 - smoothstep(snRemnant, snRebirth-0.005, u)
 	young := 1 - smoothstep(0, 0.35, e)
-	// The blast wave: a thin, broken rim of hot gas just outside the debris.
-	if e < 0.85 {
-		c.use(matSNShock)
-		dens := 0.55 * fade * (1 - smoothstep(0.5, 0.85, e))
-		for a := 0.0; a < 2*math.Pi; a += 0.9 / shell {
-			if noise1(a*7, star.clumpSalt+30) < 0.35 {
-				continue
-			}
-			x, y := roundInt(g.cx+math.Cos(a)*shell*snStretch), roundInt(g.cy+math.Sin(a)*shell)
-			if dither(x, y, dens) {
-				c.set(x, y, inkMid)
-			}
-		}
-	}
+	drawSNBlastFront(c, g, star, shell, fade*(0.84-0.36*e))
+	drawSNRing(c, g, star, 0.28*(1-smoothstep(0.3, 0.7, e)), 0)
 	// The debris: clumps scattered over a sphere, each mostly one element.
 	const clumps = 90
 	per := int(10 + g.r*0.35)
@@ -369,6 +398,20 @@ func drawSNEjecta(c *dotCanvas, g snGeom, star snStar, e, shell, u float64) {
 		size := 0.08 + 0.1*hash01(k, star.clumpSalt+44)
 		finger := layer.from >= 0.76 && hash01(k, star.clumpSalt+45) < 0.55
 		c.use(layer.mat)
+		if finger {
+			// Strands follow the same knots as the debris cloud and fan inward from them.
+			length := 0.13 + 0.22*hash01(k, star.clumpSalt+50)
+			bend := (hash01(k, star.clumpSalt+51) - 0.5) * 0.75
+			projection := math.Sqrt(1 - z*z)
+			for q := 0.0; q < 1; q += 0.75 / (shell * length) {
+				r := shell * (frac - length*q) * projection
+				dy, dx := math.Sincos(phi + bend*q*q)
+				x, y := roundInt(g.cx+dx*r*snStretch), roundInt(g.cy+dy*r)
+				if dither(x, y, fade*(1-0.72*q)) && c.at(x, y) <= inkMid {
+					c.set(x, y, inkMid)
+				}
+			}
+		}
 		for j := 0; j < per; j++ {
 			if hash01(k*131+j, star.clumpSalt+46) > fade*(0.45+0.55*(1-e*0.6)) {
 				continue // the remnant thins out as it ages
@@ -390,17 +433,9 @@ func drawSNEjecta(c *dotCanvas, g snGeom, star snStar, e, shell, u float64) {
 				ink = inkFar
 			}
 			c.set(roundInt(x), roundInt(y), ink)
-			if finger && j%5 == 0 {
-				// A Rayleigh–Taylor finger, drawn out ahead of its clump.
-				L := shell * (0.04 + 0.06*hash01(k*131+j, star.clumpSalt+50)) * (1 - 0.5*e)
-				fa := pp + (hash01(k*131+j, star.clumpSalt+51)-0.5)*0.5
-				ux, uy := math.Cos(fa), math.Sin(fa)
-				for d := 1.5; d < L*s; d += 1.6 {
-					c.set(roundInt(x+ux*d*snStretch), roundInt(y+uy*d), max(inkFar, ink-1))
-				}
-			}
 		}
 	}
+	drawSNRing(c, g, star, 0, lit)
 	// What's left of the core: a neutron star, a tiny hard point of light.
 	if e > 0.02 && fade > 0.05 {
 		c.use(matSNCompact)
