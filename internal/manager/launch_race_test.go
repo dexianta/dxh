@@ -117,8 +117,8 @@ func TestModelChangeDuringStartupRelaunchesBeforeNextPrompt(t *testing.T) {
 		return len(a) == 1 && promptsOf(a[0]) == 1 && s.Task.State == core.StateIdle
 	})
 	_ = r.mgr.SendPrompt(r.taskID, "second")
-	waitUntil(t, 2*time.Second, func() bool { a := r.adapters(); return len(a) == 2 && promptsOf(a[1]) == 1 })
-	if !closedOf(r.adapters()[0]) {
-		t.Fatalf("the adapter launched with the old model should be replaced")
-	}
+	waitUntil(t, 2*time.Second, func() bool {
+		a := r.adapters()
+		return len(a) == 2 && promptsOf(a[1]) == 1 && closedOf(a[0])
+	})
 }
