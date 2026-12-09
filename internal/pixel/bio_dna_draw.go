@@ -494,6 +494,22 @@ func (v *dnaView) enzymes(m dnaMol) {
 			sx, sy := v.g.at(x+m.shift, v.centre(m, lead, x))
 			v.p.glow(sx, sy, r, vis*v.fade(m, clampF(x, 0, dnaBP)), matDNAEnzyme)
 		}
+		// Ligase sealing the nick behind a finished fragment: a brief spark.
+		for j := 0; j*dnaFrag < dnaBP; j++ {
+			f := (m.e - dnaSealAt(j)) / 0.7
+			if f < 0 || f >= 1 {
+				continue
+			}
+			x := dnaOrigin + sgn*(float64(j*dnaFrag)+0.5)
+			sx, sy, z := v.point(m, lag, x)
+			v.p.c.use(matFlash)
+			v.p.plot(roundInt(sx), roundInt(sy), z+2, inkLight, vis*v.fade(m, clampF(x, 0, dnaBP)))
+			if f < 0.5 {
+				for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+					v.p.plot(roundInt(sx)+d[0], roundInt(sy)+d[1], z+2, inkNear, vis*v.fade(m, clampF(x, 0, dnaBP)))
+				}
+			}
+		}
 		q, glow := dnaLagPol(m.e)
 		x := dnaOrigin + sgn*q
 		sx, sy := v.g.at(x+m.shift, v.centre(m, lag, x))
