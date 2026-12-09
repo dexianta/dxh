@@ -110,9 +110,10 @@ func mbToneFor(f *mbField, box mbBox) *mbTone {
 func (m *mbTone) blur(f *mbField) {
 	m.bw, m.bh = f.w/4+2, f.h/4+2
 	raw := make([]float64, m.bw*m.bh)
+	lastX, lastY := (f.w+3)/4*4, (f.h+3)/4*4 // the field's last lattice column and row
 	for gy := 0; gy < m.bh; gy++ {
 		for gx := 0; gx < m.bw; gx++ {
-			x, y := min(gx*4, f.w+3), min(gy*4, f.h+3)
+			x, y := min(gx*4, lastX), min(gy*4, lastY)
 			kind, nu, _ := f.at(x, y)
 			v := 1.0
 			if kind == mbOut {
@@ -332,23 +333,31 @@ func drawMandelbrot(c *dotCanvas, an spaceAnchor, st ambientState, s *mandelbrot
 	default:
 		deep = s.diveLayer(c, fr, box, u)
 		whole = s.diveLayer(c, fr, box, u-1)
-		fade = smoothstep(mbSeamA, mbSeamB, u)
+		fade = mbSmooth(mbSeamA, mbSeamB, u)
 	}
-	// Enter's Julia set: blooming out from the middle, holding, then dissolving away.
+	// Enter's Julia set: blooming out from its c (where c lies in the view, held inside the
+	// frame), holding, then dissolving away.
 	var jl mbLayer
-	bloom, gone := -1.0, 0.0
+	bloom, gone, bx, by := -1.0, 0.0, fr.gx, fr.gy
 	j, hasJulia := s.activeJulia(st)
 	if hasJulia {
 		jl = s.juliaLayer(c, fr, box, j)
-		bloom = float64(math.Sqrt(float64(fr.hx*fr.hx)+float64(fr.hy*fr.hy))*1.1) * smoothstep(0, mbJuliaIn, float64(j.age+1))
+		v := mbSeahorse.view(fr, mbShownU(u))
+		px, py := v.dot(j.cx, j.cy)
+		bx = clampF(px, fr.gx-fr.hx, fr.gx+fr.hx)
+		by = clampF(py, fr.gy-fr.hy, fr.gy+fr.hy)
+		ex, ey := math.Abs(bx-fr.gx)+fr.hx, math.Abs(by-fr.gy)+fr.hy
+		reach := float64(math.Sqrt(float64(ex*ex)+float64(ey*ey)) * 1.1)
+		bloom = float64(reach * mbSmooth(0, mbJuliaIn, float64(j.age+1)))
 		gone = clampF(float64(j.age-mbJuliaIn-mbJuliaHold+1)/mbJuliaOut, 0, 1)
 	}
+	edge := mbFeather(box, c)
 	for y := 0; y < c.h; y++ {
 		for x := 0; x < c.w; x++ {
-			faint := !box.has(x, y)
+			faint := !box.has(x, y) || (edge && hash01(y*7919+x, 7117) < mbFade(box, x, y))
 			h := hash01(y*7919+x, 7111)
 			if hasJulia && hash01(y*7919+x, 7113) >= gone {
-				dx, dy := float64(x)+0.5-fr.gx, float64(y)+0.5-fr.gy
+				dx, dy := float64(x)+0.5-bx, float64(y)+0.5-by
 				r := math.Sqrt(float64(dx*dx) + float64(dy*dy))
 				if r < float64(bloom*float64(0.88+float64(0.24*h))) {
 					jl.paint(c, x, y, faint)
@@ -363,8 +372,27 @@ func drawMandelbrot(c *dotCanvas, an spaceAnchor, st ambientState, s *mandelbrot
 		}
 	}
 	if hasJulia && j.age < mbJuliaIn {
-		// The point whose Julia set it is: a ring closing in on the middle of the view.
+		// The point whose Julia set it is: a ring closing in on it as the bloom opens.
 		c.use(matMbOrbit)
-		c.ring(roundInt(fr.gx), roundInt(fr.gy), 2+(mbJuliaIn-j.age), inkLight)
+		c.ring(roundInt(bx), roundInt(by), 2+(mbJuliaIn-j.age), inkLight)
 	}
+}
+
+// mbFeather reports a detail box that doesn't fill the canvas: its edges are feathered into
+// the faint texture beyond it.
+func mbFeather(box mbBox, c *dotCanvas) bool {
+	return box.x0 > 0 || box.y0 > 0 || box.x1 < c.w || box.y1 < c.h
+}
+
+// mbFade is how far dot (x, y) has faded towards the faint texture beyond the box's left
+// and right edges: 1 at the edge, 0 from 12 dots in.
+func mbFade(box mbBox, x, y int) float64 {
+	e := min(x-box.x0, box.x1-1-x)
+	return clampF(1-float64(e)/12, 0, 1)
+}
+
+// mbSmooth is smoothstep with its products rounded on their own (FMA-safe).
+func mbSmooth(e0, e1, x float64) float64 {
+	t := clampF((x-e0)/(e1-e0), 0, 1)
+	return float64(t*t) * (3 - float64(2*t))
 }

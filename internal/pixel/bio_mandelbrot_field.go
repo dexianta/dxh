@@ -36,6 +36,15 @@ func (v mbView) at(x, y float64) (cx, cy float64) {
 	return cx, cy
 }
 
+// dot is where point (cx, cy) of the plane lies, in dot coordinates: w = (c − b)/a.
+func (v mbView) dot(cx, cy float64) (x, y float64) {
+	dx, dy := cx-v.bx, cy-v.by
+	n := float64(v.ax*v.ax) + float64(v.ay*v.ay)
+	wx := float64(float64(dx*v.ax)+float64(dy*v.ay)) / n
+	wy := float64(float64(dy*v.ax)-float64(dx*v.ay)) / n
+	return v.gx + float64(wx*mbStretch), v.gy - wy
+}
+
 // unit is the plane's length of one (vertical) dot.
 func (v mbView) unit() float64 { return math.Sqrt(float64(v.ax*v.ax) + float64(v.ay*v.ay)) }
 

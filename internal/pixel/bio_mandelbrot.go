@@ -14,9 +14,9 @@ import (
 // now the whole set again, carries the dive back to where it started, so it never ends.
 //
 // Typing dives (a loop every ~2,400 dots typed, about 800 keystrokes; flat out about 90 s);
-// at rest it creeps on by itself (a loop every ~8 minutes). Enter blooms the Julia set of
-// the point at the middle of the view over the dive, holds it for a few seconds, and lets it
-// fade back. The readout is the zoom and where you are ("×3.2e4 · seahorse tails"), and
+// at rest it creeps on by itself (a loop every ~8 minutes). Enter picks the point of the set
+// nearest the middle of the view (inside it if it can) and blooms that c's Julia set out
+// from it over the dive, holds it for a few seconds, and lets it fade back. The readout is the zoom and where you are ("×3.2e4 · seahorse tails"), and
 // during Enter the c whose Julia set is showing.
 //
 // What it gets right:
@@ -30,9 +30,9 @@ import (
 //     across the steps where the integer count n jumps; its level curves are the set's
 //     equipotentials (ν is, to within a constant, −log₂ of the Green's function, the
 //     potential of the charged set). Brightness is the distance estimate
-//     d ≈ |zₙ|·ln|zₙ| / |dzₙ/dc|, which the Koebe ¼ theorem bounds within a factor of 4 of
-//     the true distance to the set, measured in dots: the set's dust is where the boundary
-//     passes within half a dot.
+//     d ≈ |zₙ|·ln|zₙ| / |dzₙ/dc| (half the usual estimate), which the Koebe ¼ theorem puts
+//     within a factor of 2 either side of the true distance to the set; measured in dots,
+//     the set's dust is where the boundary passes within half a dot.
 //   - The main cardioid (the c with an attracting fixed point) and the period-2 disc,
 //     |c + 1| ≤ ¼, are skipped exactly without iterating.
 //   - The minibrot is real: its nucleus n ≈ −0.7472175904 + 0.1834834814i is where the
@@ -130,7 +130,7 @@ func (s *mandelbrotBio) advance(st ambientState, tick int) {
 	}
 }
 
-// send is Enter: the Julia set of the point at the middle of the view.
+// send is Enter: the Julia set of the point of the set nearest the middle of the view.
 func (s *mandelbrotBio) send(st ambientState, tick int) {
 	cx, cy := mbCentre(st)
 	s.julia = mbJulia{on: true, cx: cx, cy: cy}
