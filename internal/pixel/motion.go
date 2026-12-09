@@ -20,6 +20,7 @@ type Motion struct {
 	nebula    nebulaSky
 	jupiter   jupiterSky
 	supernova supernovaSky
+	starlings flock
 }
 
 // EventTicks is the micro-event's length in ticks; IdleDrift is the drift added per tick.
@@ -38,7 +39,8 @@ func (mo *Motion) Key(edit bool) {
 }
 
 // Send fires the micro-event (Enter): a surge of speed plus, while the scene is shown (active),
-// its flourish — the nebula's heaviest star goes supernova, a comet strikes Jupiter.
+// its flourish — the nebula's heaviest star goes supernova, a comet strikes Jupiter, a falcon
+// dives through the starlings.
 func (mo *Motion) Send(scene Scene, active bool) {
 	mo.Vel = math.Max(mo.Vel, pixelSendBoost)
 	mo.Event = pixelEventTicks
@@ -53,6 +55,8 @@ func (mo *Motion) Send(scene Scene, active bool) {
 		mo.jupiter.impact(jupiterDays(mo.Pos, mo.DriftFor(scene)), mo.Tick)
 	case SceneSupernova:
 		mo.supernova.detonate(mo.Pos, mo.DriftFor(scene))
+	case SceneMurmuration:
+		mo.starlings.strike()
 	}
 }
 
@@ -70,6 +74,9 @@ func (mo *Motion) Step(scene Scene, active bool) {
 	if active && scene == SceneNebula {
 		mo.nebula.advance(mo.nebulaTime(scene), mo.Tick)
 	}
+	if active && scene == SceneMurmuration {
+		mo.starlings.advance(murSteps(mo.Vel), smoothstep(0, MaxVel*0.85, mo.Vel))
+	}
 	if mo.Vel <= 0 {
 		mo.Vel = 0
 		return
@@ -82,11 +89,12 @@ func (mo *Motion) Step(scene Scene, active bool) {
 }
 
 // Reset forgets the stateful scenes' memory (a fresh nebula, Jupiter without scars, the
-// supernova back on its own clock).
+// supernova back on its own clock, a new flock).
 func (mo *Motion) Reset() {
 	mo.nebula = nebulaSky{}
 	mo.jupiter = jupiterSky{}
 	mo.supernova = supernovaSky{}
+	mo.starlings = flock{}
 }
 
 // DriftFor is the idle drift that moves this scene's frame (0 for scenes that hold still).
@@ -172,6 +180,8 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawAuroraField(c, an, st)
 	case SceneFireflies:
 		drawFirefliesField(c, an, st)
+	case SceneMurmuration:
+		drawMurmurationField(c, an, st, &mo.starlings)
 	case SceneSnow:
 		drawSnowField(c, an, st)
 	case SceneRadar:
@@ -230,7 +240,7 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 // Animated reports scenes whose frame changes every tick even at rest (real-time flashes,
 // shocks and impacts), so a renderer mustn't reuse a cached frame for them.
 func Animated(scene Scene) bool {
-	return scene == SceneNebula || scene == SceneJupiter
+	return scene == SceneNebula || scene == SceneJupiter || scene == SceneMurmuration
 }
 
 func radarBlips(blips []Blip) []radarBlip {
@@ -275,6 +285,8 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 			return "dusk"
 		}
 		return "stirring"
+	case SceneMurmuration:
+		return murmurationReadout(st, &mo.starlings)
 	case SceneSnow:
 		depth := math.Min(7, st.drift*0.01+st.pos*0.004)
 		if e > 0.45 {

@@ -152,35 +152,44 @@ const (
 	matIo
 	matGanymede
 	matCallisto
-	matSNGiantCore // red supergiant: hottest rising cells
-	matSNGiant     // red supergiant: the disk
-	matSNGiantLimb // red supergiant: the darkened limb
-	matSNGiantLane // red supergiant: cool lanes between cells
-	matSNDust      // dust shed by the star, and between the stars
-	matSNRing      // the ring of gas the star threw off long ago
-	matSNHotspot   // the ring lit up by the blast wave
-	matSNFlash     // shock breakout
-	matSNFireball  // the cooling fireball
-	matSNIron      // ejecta: iron
-	matSNSulfur    // ejecta: silicon and sulfur
-	matSNOxygen    // ejecta: oxygen
-	matSNHydrogen  // ejecta: the hydrogen envelope
-	matSNShock     // the blast wave
-	matSNCompact   // the neutron star left behind
-	matSNEcho      // a light echo on the dust
-	matQCore       // quasar: the unresolved core
-	matQDisk       // quasar: the accretion disk's outer, cooler part
-	matQTorus      // quasar: the dusty torus
-	matQClouds     // quasar: broad-line clouds
-	matQCone       // quasar: ionisation cones
-	matQHost       // quasar: the host galaxy's old stars
-	matQHostCore   // quasar: the host's bright centre
-	matQJet        // quasar: synchrotron jets
-	matQKnot       // quasar: bright knots in the jets
-	matQHotspot    // quasar: hotspots where the jets end
-	matQLobe       // quasar: radio lobes (false colour)
-	matQLobeEdge   // quasar: the lobes' brighter edges
-	matQNeighbour  // quasar: neighbouring galaxies
+	matSNGiantCore   // red supergiant: hottest rising cells
+	matSNGiant       // red supergiant: the disk
+	matSNGiantLimb   // red supergiant: the darkened limb
+	matSNGiantLane   // red supergiant: cool lanes between cells
+	matSNDust        // dust shed by the star, and between the stars
+	matSNRing        // the ring of gas the star threw off long ago
+	matSNHotspot     // the ring lit up by the blast wave
+	matSNFlash       // shock breakout
+	matSNFireball    // the cooling fireball
+	matSNIron        // ejecta: iron
+	matSNSulfur      // ejecta: silicon and sulfur
+	matSNOxygen      // ejecta: oxygen
+	matSNHydrogen    // ejecta: the hydrogen envelope
+	matSNShock       // the blast wave
+	matSNCompact     // the neutron star left behind
+	matSNEcho        // a light echo on the dust
+	matQCore         // quasar: the unresolved core
+	matQDisk         // quasar: the accretion disk's outer, cooler part
+	matQTorus        // quasar: the dusty torus
+	matQClouds       // quasar: broad-line clouds
+	matQCone         // quasar: ionisation cones
+	matQHost         // quasar: the host galaxy's old stars
+	matQHostCore     // quasar: the host's bright centre
+	matQJet          // quasar: synchrotron jets
+	matQKnot         // quasar: bright knots in the jets
+	matQHotspot      // quasar: hotspots where the jets end
+	matQLobe         // quasar: radio lobes (false colour)
+	matQLobeEdge     // quasar: the lobes' brighter edges
+	matQNeighbour    // quasar: neighbouring galaxies
+	matDuskLow       // murmuration: afterglow at the horizon
+	matDuskMid       // murmuration: rose above it
+	matDuskHigh      // murmuration: violet higher up
+	matReed          // murmuration: reed stems
+	matReedHead      // murmuration: reed heads
+	matStarling      // murmuration: a bird on the flock's thin edges
+	matStarlingDense // murmuration: the flock's dense folds
+	matStarlingAlarm // murmuration: birds in the alarm wave
+	matFalcon        // murmuration: the peregrine
 	matCount
 )
 
@@ -366,6 +375,15 @@ var pixelPaletteDark = [matCount][3]string{
 	matQLobe:            {"#E2683C", "#E2683C", "#E2683C"},
 	matQLobeEdge:        {"#D24C8C", "#D24C8C", "#D24C8C"},
 	matQNeighbour:       {"#A59B8C", "#A59B8C", "#A59B8C"},
+	matDuskLow:          {"#E08A5A", "#E08A5A", "#E08A5A"},
+	matDuskMid:          {"#B8607A", "#B8607A", "#B8607A"},
+	matDuskHigh:         {"#5E4E86", "#5E4E86", "#5E4E86"},
+	matReed:             {"#3F4A36", "#3F4A36", "#3F4A36"},
+	matReedHead:         {"#6E5E48", "#6E5E48", "#6E5E48"},
+	matStarling:         {"#8C97A8", "#8C97A8", "#8C97A8"},
+	matStarlingDense:    {"#C9D2DF", "#C9D2DF", "#C9D2DF"},
+	matStarlingAlarm:    {"#F2F5FA", "#F2F5FA", "#F2F5FA"},
+	matFalcon:           {"#F0B35A", "#F0B35A", "#F0B35A"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

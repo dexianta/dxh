@@ -193,6 +193,7 @@ var slashCommands = []slashCommand{
 			{Value: "snow", Desc: "Snowfall that piles up — type fast for a blizzard"},
 			{Value: "currents", Desc: "Particles riding a morphing flow field, like a live wind map"},
 			{Value: "fireflies", Desc: "Soft lights wandering and blinking; typing stirs them up"},
+			{Value: "murmuration", Desc: "Starlings over a reed bed at dusk — a real flock; Enter sends a falcon"},
 			{Value: "radar", Desc: "A radar sweep where every session is a blip"},
 			{Value: "disco", Desc: "A disco room: mirror ball, beams, LED floor — your typing is the beat"},
 		},
