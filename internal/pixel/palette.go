@@ -391,6 +391,19 @@ const (
 	matOrbRed       // orbital: a red photon (Hα 656 nm)
 	matOrbIR        // orbital: an infrared photon (Paschen, Brackett lines)
 
+	// blackhole (lensed): materials go here (at most 14)
+	matBHEmber   // blackhole: the coolest gas we see — the receding outer disk (deep ember red)
+	matBHRed     // blackhole: …
+	matBHOrange  // blackhole: …
+	matBHAmber   // blackhole: …
+	matBHGold    // blackhole: …
+	matBHPale    // blackhole: …
+	matBHCream   // blackhole: …up to the hottest, Doppler-boosted gas coming towards us (pale cream)
+	matBHWhite   // blackhole: the hot spot's blue-white glow
+	matBHFlare   // blackhole: the hot spot Enter lights
+	matBHStar    // blackhole: a background star
+	matBHStarDim // blackhole: a faint background star
+
 	matCount
 )
 
@@ -785,6 +798,19 @@ var pixelPaletteDark = [matCount][3]string{
 	matOrbCyan:      {"#3FE6EE", "#3FE6EE", "#3FE6EE"},
 	matOrbRed:       {"#FF4B3A", "#FF4B3A", "#FF4B3A"},
 	matOrbIR:        {"#D0567E", "#D0567E", "#D0567E"},
+
+	// blackhole (lensed)
+	matBHEmber:   {"#7A2A16", "#7A2A16", "#7A2A16"},
+	matBHRed:     {"#B03A1A", "#B03A1A", "#B03A1A"},
+	matBHOrange:  {"#E0601F", "#E0601F", "#E0601F"},
+	matBHAmber:   {"#F28C2E", "#F28C2E", "#F28C2E"},
+	matBHGold:    {"#F7AE4C", "#F7AE4C", "#F7AE4C"},
+	matBHPale:    {"#FBC874", "#FBC874", "#FBC874"},
+	matBHCream:   {"#FFE1A6", "#FFE1A6", "#FFE1A6"},
+	matBHWhite:   {"#E6ECFF", "#E6ECFF", "#E6ECFF"},
+	matBHFlare:   {"#FFFFFF", "#FFFFFF", "#FFFFFF"},
+	matBHStar:    {"#9AA6BE", "#9AA6BE", "#9AA6BE"},
+	matBHStarDim: {"#4B5468", "#4B5468", "#4B5468"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

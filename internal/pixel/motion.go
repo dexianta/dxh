@@ -21,6 +21,7 @@ type Motion struct {
 	jupiter   jupiterSky
 	supernova supernovaSky
 	starlings flock
+	hole      holeScene // the black hole's lensing maps and hot spots (blackhole.go)
 	bio       bioScenes // dna, neuron, mitosis, physarum, turing, ants, abyss (bio.go)
 }
 
@@ -58,6 +59,8 @@ func (mo *Motion) Send(scene Scene, active bool) {
 		mo.supernova.detonate(mo.Pos, mo.DriftFor(scene))
 	case SceneStarlings:
 		mo.starlings.strike()
+	case SceneHole:
+		mo.hole.send(mo.state(scene), mo.Tick)
 	}
 	if b := mo.bio.of(scene); b != nil {
 		b.send(mo.state(scene), mo.Tick)
@@ -102,6 +105,7 @@ func (mo *Motion) Reset() {
 	mo.jupiter = jupiterSky{}
 	mo.supernova = supernovaSky{}
 	mo.starlings = flock{}
+	mo.hole = holeScene{}
 	mo.bio = bioScenes{}
 }
 
@@ -203,7 +207,7 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 	case SceneSupernova:
 		drawSupernovaField(c, an, st, &mo.supernova)
 	case SceneHole:
-		drawBlackHoleField(c, an, st)
+		mo.hole.draw(c, an, st, mo.Tick)
 	case ScenePulsar:
 		drawPulsarField(c, an, st)
 	case SceneBinary:
@@ -353,10 +357,7 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		return mo.bio.of(scene).readout(st, mo.Tick)
 	case SceneHole:
-		if !moving {
-			return "holding"
-		}
-		return fmt.Sprintf("spin %.0f%%", 100*math.Min(1, mo.Vel/MaxVel))
+		return mo.hole.readout(mo.state(scene), mo.Tick)
 	}
 	return ""
 }
