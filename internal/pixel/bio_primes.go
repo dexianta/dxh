@@ -59,7 +59,8 @@ import (
 //     number in four near the centre, one in ten at the rim. π is counted exactly, by a
 //     sieve of Eratosthenes over the numbers on show (all integer arithmetic).
 //   - The squares sit on the corners: (2k + 1)² at (k, −k) and (2k)² at (1 − k, k).
-//   - (Each of these is checked in bio_primes_test.go.)
+//   - (The arithmetic here — numbering, π, twins, parity, Euler's run and its 581, the
+//     rich diagonals — is checked in bio_primes_test.go; the history is from the sources.)
 //
 // What it stylises: dots are a touch taller than wide, so the square spiral is a little tall;
 // a braille cell shows one colour, so at a dot a number the eight numbers in a cell share

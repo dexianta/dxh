@@ -471,11 +471,18 @@ func drawPrimesEnter(c *dotCanvas, f prFrame, g *prGroup, st ambientState) {
 	sp := f.sp
 	last := f.n + sp.start - 1
 	age := float64(st.eventAge())
-	lmax := 0
+	// The glint takes the same eleven ticks to run out whatever the length on show: it is
+	// scaled by the ray's points placed when Enter fired.
+	lmax, evLast := 0, g.placedN+sp.start-1
 	for _, i := range g.rays {
-		lmax = max(lmax, sp.rays[i].n)
+		r := &sp.rays[i]
+		j := 0
+		for j < r.n && r.value(j) <= evLast {
+			j++
+		}
+		lmax = max(lmax, j)
 	}
-	reach := float64(age/11) * float64(lmax+2)
+	reach := float64(age/11) * float64(lmax+1)
 	fade := age >= 14
 	digits := f.pitch >= 8
 	block := f.block()

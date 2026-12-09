@@ -420,13 +420,21 @@ func TestPrimesEnterIsAdditive(t *testing.T) {
 }
 
 // Calm and smooth: at rest it grows a few numbers a tick; typing drives it on visibly but
-// without strobing. (Measured away from the pitch changes, where the whole view eases.)
+// without strobing.
 func TestPrimesMovesCalmlyAndSmoothly(t *testing.T) {
 	for _, sz := range prShotSizes() {
 		fit := prFit(sz.an)
 		rf := prFullRing(fit)
 		for _, tc := range []struct{ vel, maxFlip float64 }{{0, 0.08}, {MaxVel, 0.2}} {
-			for _, ph := range []float64{0.04, 0.2, 0.33, 0.6, 0.8} {
+			phases := []float64{0.04, 0.2, 0.33, 0.6, 0.8}
+			for _, target := range []float64{2.8, 1.4} { // mid pull-back
+				ph := 0.0
+				for ph < prGrowEnd && prFramePitch(ph, fit, rf, 1) > target {
+					ph += 0.0005
+				}
+				phases = append(phases, ph)
+			}
+			for _, ph := range phases {
 				mo := Motion{Pos: (ph - primesOpen + 3) * primesTypeLoop}
 				mo.Vel = tc.vel
 				mo.Step(ScenePrimes, true)
@@ -454,10 +462,17 @@ func TestPrimesMovesCalmlyAndSmoothly(t *testing.T) {
 					}
 					prev = cells
 				}
+				maxFlip := tc.maxFlip
 				if trans {
-					continue
+					// Mid pull-back the whole view moves: every number shifts a little each
+					// tick. At rest that is still a slow drift; typing flat out it is a
+					// brisk zoom, which TestPrimesZoomIsSlow bounds instead.
+					if tc.vel > 0 {
+						continue
+					}
+					maxFlip = 0.3
 				}
-				if share := flips / lit; share > tc.maxFlip {
+				if share := flips / lit; share > maxFlip {
 					t.Errorf("%s vel %.1f ph %.2f: %.0f%% of lit cells change every tick", sz.name, tc.vel, ph, share*100)
 				}
 				t.Logf("%s vel %.1f ph %.2f: %.1f%% cells change", sz.name, tc.vel, ph, flips/lit*100)
