@@ -204,6 +204,13 @@ const (
 	// physarum: materials go here (at most 8; reuse matFlash and plain inks where you can)
 
 	// turing: materials go here (at most 8; reuse matFlash and plain inks where you can)
+	matTurGround // turing: the substrate's grain, and the pattern's faint continuation
+	matTurOchre  // turing: leopard / worms body
+	matTurGold   // turing: warm highlight
+	matTurIndigo // turing: labyrinth / mitosis body
+	matTurSilver // turing: cool highlight
+	matTurCoral  // turing: holes / coral body
+	matTurPeach  // turing: rosy highlight
 
 	// ants: materials go here (at most 8; reuse matFlash and plain inks where you can)
 
@@ -417,6 +424,13 @@ var pixelPaletteDark = [matCount][3]string{
 	// physarum
 
 	// turing
+	matTurGround: {"#5A4C3C", "#5A4C3C", "#5A4C3C"},
+	matTurOchre:  {"#D9853A", "#D9853A", "#D9853A"},
+	matTurGold:   {"#FFE7A6", "#FFE7A6", "#FFE7A6"},
+	matTurIndigo: {"#7590E6", "#7590E6", "#7590E6"},
+	matTurSilver: {"#D4EEF6", "#D4EEF6", "#D4EEF6"},
+	matTurCoral:  {"#F07C62", "#F07C62", "#F07C62"},
+	matTurPeach:  {"#FFD4B0", "#FFD4B0", "#FFD4B0"},
 
 	// ants
 
