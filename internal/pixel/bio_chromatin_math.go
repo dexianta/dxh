@@ -126,6 +126,24 @@ func cnlerp(a, b cquat, t float64) cquat {
 	return cquat{lerpF(a.w, b.w, t), lerpF(a.x, b.x, t), lerpF(a.y, b.y, t), lerpF(a.z, b.z, t)}.normed()
 }
 
+// cquatFromMat is the rotation a (proper, orthonormal) matrix makes, as a quaternion.
+func cquatFromMat(m cmat3) cquat {
+	tr := m[0].x + m[1].y + m[2].z
+	switch {
+	case tr > 0:
+		s := float64(math.Sqrt(tr+1) * 2)
+		return cquat{s / 4, (m[2].y - m[1].z) / s, (m[0].z - m[2].x) / s, (m[1].x - m[0].y) / s}.normed()
+	case m[0].x > m[1].y && m[0].x > m[2].z:
+		s := float64(math.Sqrt(1+m[0].x-m[1].y-m[2].z) * 2)
+		return cquat{(m[2].y - m[1].z) / s, s / 4, (m[0].y + m[1].x) / s, (m[0].z + m[2].x) / s}.normed()
+	case m[1].y > m[2].z:
+		s := float64(math.Sqrt(1+m[1].y-m[0].x-m[2].z) * 2)
+		return cquat{(m[0].z - m[2].x) / s, (m[0].y + m[1].x) / s, s / 4, (m[1].z + m[2].y) / s}.normed()
+	}
+	s := float64(math.Sqrt(1+m[2].z-m[0].x-m[1].y) * 2)
+	return cquat{(m[1].x - m[0].y) / s, (m[0].z + m[2].x) / s, (m[1].z + m[2].y) / s, s / 4}.normed()
+}
+
 // cquatBetween is the shortest rotation taking direction a onto direction b.
 func cquatBetween(a, b cv3) cquat {
 	a, b = a.norm(), b.norm()
@@ -192,7 +210,18 @@ type chrPainter struct {
 	// fade (0…1) brings what's drawn in (or out) by brightness, not by thinning it out: dim
 	// grey first, then mid grey, then (from 0.5) its own colours — so a fading shape stays whole.
 	fade float64
+	// keyed fades pick each dot's moment from key (a patch of the object being drawn) rather
+	// than from its place on screen, so a fading object that moves dissolves without shimmer.
+	keyed   bool
+	key     int
+	keyBase int
 }
+
+// keyTo anchors the fade to object k; sub narrows it to patch i of that object; unkey
+// returns to the screen.
+func (p *chrPainter) keyTo(k int) { p.keyed, p.key, p.keyBase = true, k, k }
+func (p *chrPainter) sub(i int)   { p.key = p.keyBase*1021 + i }
+func (p *chrPainter) unkey()      { p.keyed = false }
 
 const chrZNone = -1e30
 
@@ -236,6 +265,9 @@ func (p *chrPainter) plot(x, y int, z float64, ink uint8, dens float64) bool {
 			return false
 		}
 		g, lvl := chrGrain(x, y, 4457), float64(p.fade*6)
+		if p.keyed {
+			g = hash01(p.key, 4457)
+		}
 		stage := uint8(inkNone)
 		switch {
 		case lvl < 1:

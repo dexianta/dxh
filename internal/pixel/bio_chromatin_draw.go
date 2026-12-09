@@ -69,7 +69,7 @@ func (sc *chrScene) molecules(vis float64) {
 	detail := chrSmooth(9.5, 11.5, k)
 	tube := 1 - chrSmooth(10.5, 12.5, k)
 	// Close in, only the opening view's linker: the rest comes into focus as the flight pulls back.
-	focus := chrSmooth(0.12, 0.62, sc.L)
+	focus := chrSmooth(0.3, 0.82, sc.L)
 	// Only the opening linker is ever close enough for the full drawing; the rest is the tube.
 	dna := func(b0, b1, v float64, hero bool) {
 		if hero && detail > 0 {
@@ -87,7 +87,7 @@ func (sc *chrScene) molecules(vis float64) {
 	}
 	reach := float64(9*k*chrAspect) + 4
 	// At the nucleosome, its neighbours stand back, out of focus, until the beads come into view.
-	near := float64(0.14 + float64(0.86*chrSmooth(1.1, 1.75, sc.L)))
+	near := chrSmooth(1.5, 1.9, sc.L)
 	for j := -chrChainN; j <= chrChainN; j++ {
 		n := ch.n(j)
 		x, y, _ := cam.proj(n.c)
@@ -96,11 +96,12 @@ func (sc *chrScene) molecules(vis float64) {
 			v = float64(v * near)
 		}
 		if sc.onCanvas(x, y, reach) && v > 0 {
+			sc.p.keyTo(j*3 + 1) // the whole nucleosome fades as one
 			sc.p.fade = v
 			sc.core(n, j, 1)
 			sc.h1(n, j, 1)
 			if k >= 2.2 {
-				sc.p.fade = float64(v * chrSmooth(2.2, 4, k))
+				sc.p.fade = float64(v * chrSmooth(2.2, 4, k) * (1 - float64(0.55*chrSpool(sc.L))))
 				sc.tails(n, j, 1)
 			}
 			sc.p.fade = 1
@@ -124,10 +125,12 @@ func (sc *chrScene) molecules(vis float64) {
 				lv = float64(vis * focus)
 			}
 			if lv > 0 && (lv >= 0.25 || vis >= 1) {
+				sc.p.keyTo(j*3 + 2)
 				dna(b+chrHalfWrap, b+chrRepeat-chrHalfWrap, lv, j == 0)
 			}
 		}
 	}
+	sc.p.unkey()
 	if detail > 0 {
 		sc.p.gaps(0.9 * k * chrDNAR)
 	}
@@ -186,6 +189,7 @@ func (sc *chrScene) backbone(b0, b1 float64, tr int, r, rt, vis float64) {
 			continue
 		}
 		x2, y2, _, _ := sc.strand(b+step, tr, 1)
+		sc.p.sub(int(math.Floor(b / 4)))
 		tx, ty := (x2-x)/chrAspect, y2-y
 		tl := math.Hypot(tx, ty)
 		if tl == 0 {
@@ -386,9 +390,9 @@ func (sc *chrScene) duplexTube(b0, b1, vis float64) {
 	}
 	cam := &sc.camA
 	k := cam.k
-	r := math.Max(0.45, float64(k*chrDNAR)*(1-float64(0.45*chrSmall(k))))
-	grooves := chrSmooth(1.6, 3, r)
-	spacing := 0.7 // dots between cross-sections
+	r := math.Max(0.45, float64(k*chrDNAR)*(1-float64(0.45*chrSmall(k)))*(1-float64(0.42*chrSpool(sc.L))))
+	grooves := float64(chrSmooth(1.6, 3, r) * (1 - chrSpool(sc.L))) // the spool's thread is smooth
+	spacing := 0.7                                                  // dots between cross-sections
 	if r < 1.2 {
 		spacing = 0.95
 	}
@@ -428,6 +432,7 @@ func (sc *chrScene) duplexTube(b0, b1, vis float64) {
 			cA, sA, cB, sB = math.Cos(phA), math.Sin(phA), math.Cos(phB), math.Sin(phB)
 		}
 		bp := int(math.Round(b))
+		sc.p.sub(int(math.Floor(b / 4))) // fades in patches of four pairs
 		label := sc.labelled(b)
 		for o := -r; o <= r+1e-9; o += ostep {
 			tt := o / r
@@ -538,8 +543,9 @@ func (sc *chrScene) core(n *chrNuc, j int, vis float64) {
 	k := cam.k
 	cc := cam.view(n.c)
 	dc, ec, ac := cam.rot.apply(n.d), cam.rot.apply(n.e), cam.rot.apply(n.a)
-	sm := chrSmall(k)
-	R, H := chrCoreR+float64(1.3*sm), chrCoreH+float64(0.35*sm)
+	sm, sp := chrSmall(k), chrSpool(sc.L)
+	R := chrCoreR + float64(1.3*sm) + float64(0.45*sp)
+	H := chrCoreH + float64(0.35*sm)
 	rb := math.Sqrt(float64(R*R) + float64(H*H))
 	sx, sy, _ := cam.screen(cc)
 	x0, x1 := int(math.Floor(sx-float64(rb*k*chrAspect))), int(math.Ceil(sx+float64(rb*k*chrAspect)))
@@ -606,15 +612,16 @@ func (sc *chrScene) core(n *chrNuc, j int, vis float64) {
 			shade := ncam.dot(sc.light)
 			// Globular lumps: the protein's surface isn't smooth.
 			phi := math.Atan2(q.y, q.x)
-			if !small {
+			if !small && sp < 1 {
 				var lump float64
 				if zout == zs1 && zs1 < zc1 {
 					lump = chrNoise2(float64(phi*4.5), float64(q.z*1.3), uint32(4721+j&7))
 				} else {
 					lump = chrNoise2(float64(q.x*1.4)+float64(q.z*0.3), float64(q.y*1.4), uint32(4725+j&7))
 				}
-				shade += float64(0.7 * (lump - 0.5))
+				shade += float64(0.7 * (1 - sp) * (lump - 0.5))
 			}
+			sc.p.sub(int(math.Floor(float64((phi+math.Pi)*1.3))) + 16*int(math.Copysign(1, q.z)+1))
 			mat, seam := chrHistone(phi, q.z)
 			if sm > 0.5 { // too small for the four to tell apart: the faces warm, the rim rose
 				mat, seam = matChrH4, 0
@@ -651,13 +658,18 @@ func (sc *chrScene) core(n *chrNuc, j int, vis float64) {
 // octamer swelled to fill the disc, the DNA a thinner line round its rim.
 func chrSmall(k float64) float64 { return 1 - chrSmooth(1.4, 2.8, k) }
 
+// chrSpool is how far the nucleosome close up is drawn as a spool (around level 1): the DNA a
+// little slimmer and the octamer filling out to it, so the wrap reads as thread on a spool,
+// each turn half sunk in the rim with a gap to the next.
+func chrSpool(L float64) float64 { return chrBump(0.35, 0.8, 1.4, 1.9, L) }
+
 // h1 draws linker histone H1's globular domain sitting on the dyad, just outside the DNA,
 // where the entering and leaving linkers cross.
 func (sc *chrScene) h1(n *chrNuc, j int, vis float64) {
 	cam := &sc.camA
 	k := cam.k
-	cc := cam.view(n.c.madd(n.d, chrShR+chrDNAR+float64(0.95*chrH1R)))
 	R := chrH1R
+	cc := cam.view(n.c.madd(n.d, chrShR+chrDNAR+float64(0.8*R)))
 	sx, sy, _ := cam.screen(cc)
 	rx, ry := float64(R*k*chrAspect)+1, float64(R*k)+1
 	for py := int(math.Floor(sy - ry)); py <= int(math.Ceil(sy+ry)); py++ {

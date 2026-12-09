@@ -32,12 +32,14 @@ func (sc *chrScene) loops() {
 			}
 		}
 	}
+	sc.p.unkey()
 	if sv := chrBump(3.45, 3.9, 4.45, 4.85, L); sv > 0 {
 		sc.p.fade = sv
 		sc.scaffold(-1, 1)
 		sc.scaffold(1, 1)
 	}
 	sc.p.fade = 1
+	sc.p.unkey()
 }
 
 // chrMirror turns chromatid A's world into its sister's: B stands at A's mirror image.
@@ -88,7 +90,7 @@ func (sc *chrScene) loop(lp *chrLoop, side int, vis, toBody float64) {
 	n := max(10, int(float64(length*k)/spacing))
 	view := cam.rot[2] // towards the viewer, in the world
 	lx, ly, lz := sc.light.x, sc.light.y, sc.light.z
-	speck := float64(0.55 * chrSmooth(0.09, 0.3, k) * (1 - toBody))
+	speck := float64(0.3 * chrSmooth(0.09, 0.3, k) * (1 - toBody))
 	band := chrBand(lp.y)
 	ostep := 0.6
 	if rf > 3 {
@@ -128,6 +130,7 @@ func (sc *chrScene) loop(lp *chrLoop, side int, vis, toBody float64) {
 			// Choices fixed to the fibre (a patch along it and across), so they travel with it.
 			cell := int(math.Floor(u/11))*13 + int(math.Floor(float64((tt+1)*1.6)))
 			body := hash01(cell+lp.id(side), 4761) < toBody
+			sc.p.keyTo(lp.id(side)*131 + int(math.Floor(u/40))) // fades in patches along the loop
 			ink, mat := uint8(inkNear), matChrFibre
 			switch {
 			case body && band > 0.5:
@@ -182,6 +185,7 @@ func (sc *chrScene) scaffold(side int, vis float64) {
 		if !sc.onCanvas(x, sy, pr+2) {
 			continue
 		}
+		sc.p.keyTo(int(y)*3 + side)
 		sc.c.use(matChrScaffold)
 		rx := float64(pr * chrAspect)
 		for qy := int(math.Floor(sy - pr)); qy <= int(math.Ceil(sy+pr)); qy++ {
@@ -207,7 +211,7 @@ func (sc *chrScene) chromosome() {
 		return
 	}
 	sc.p.fade = vis
-	defer func() { sc.p.fade = 1 }()
+	defer func() { sc.p.fade = 1; sc.p.unkey() }()
 	vis = 1
 	cam := &sc.camW
 	k := cam.k
@@ -234,6 +238,7 @@ func (sc *chrScene) chromosome() {
 				continue
 			}
 			band := chrBand(y)
+			sc.p.keyTo(int(math.Floor(y/60))*5 + side + 2)
 			for o := -r; o <= r+1e-9; o += 0.6 {
 				tt := o / r
 				bulge := math.Sqrt(math.Max(0, 1-float64(tt*tt)))

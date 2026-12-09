@@ -13,7 +13,8 @@ import "math"
 // scaffold, loop after loop all round it; and the loops, packed along two sister chromatids
 // joined at the centromere, make the X of a metaphase chromosome, banded, about 1.4 µm
 // across. Then it dives back in. Typing flies (out, then back in); at rest it drifts on
-// slowly, lingering on each level, and everything turns slowly in view.
+// slowly, lingering on each level, and everything turns slowly in view (the nucleosome, held
+// at three-quarters, only rocks).
 //
 // Enter brings a fluorescent label — dCas9 fused to GFP — onto the DNA in the middle of the
 // flight's path. It lands with a flash, and its green glow marks that locus at every level
@@ -51,7 +52,9 @@ import "math"
 //
 // What it stylises: the levels are nested exactly for the flight (in a real nucleus they are
 // not so tidy); the histone surfaces are smooth coloured regions on a drum (really a knot of
-// α-helices); the octamer's colours, the DNA's blue, the band pattern (really a Giemsa stain
+// α-helices); close up, the nucleosome is drawn as a spool — its DNA a little slimmer and the
+// octamer filling out to it, so the wrap reads as thread, each turn half sunk in the rim — and
+// it holds its three-quarter view, rocking, rather than turning (the turn rests there); the octamer's colours, the DNA's blue, the band pattern (really a Giemsa stain
 // on fixed cells, here drawn as if stained) and the chromosome's DAPI blue are false colour;
 // a chromatid carries ~160 loops instead of ~1,000+, which are tidier petals than real loops,
 // and the sisters' loops are drawn as mirror images; the chromosome is a modest 4.3 µm long;
@@ -67,6 +70,7 @@ const (
 	chrLabelLife  = 6000 // ticks it glows for (12 min)…
 	chrLabelFade  = 600  // …fading out over the last of them
 	chrLabelBP    = 116  // where it binds: on N0's exit linker
+	chrRockT1     = 640  // clock units per rock of the nucleosome
 )
 
 // chromatinBio remembers the label and keeps scratch buffers between frames.
@@ -139,6 +143,27 @@ type chrHomeT struct {
 	target [6]cv3 // 0–3 ride with chromatid A's spin; 4–5 stand still
 	link   cv3    // the linker's direction at the opening view's target
 	view0  cquat
+	view1  cquat      // the nucleosome at three-quarters: its disc tilted to us, dyad up
+	yaw    [6]float64 // the yaw of the views at levels 2 and 3, turned to meet the nucleosome's
+	axis1  cv3        // the nucleosome's own axis, in the camera's frame at level 1
+}
+
+// chrQuatAngle is the angle between two rotations (radians).
+func chrQuatAngle(a, b cquat) float64 {
+	d := math.Abs(float64(a.w*b.w) + float64(a.x*b.x) + float64(a.y*b.y) + float64(a.z*b.z))
+	return 2 * math.Acos(math.Min(1, d))
+}
+
+// chrNearest is the angle (of 720 round a turn) at which view(φ) comes closest to target.
+func chrNearest(target cquat, view func(phi float64) cquat) float64 {
+	best, bestA := 0.0, math.Inf(1)
+	for i := 0; i < 720; i++ {
+		phi := float64(2*math.Pi*float64(i)) / 720
+		if a := chrQuatAngle(view(phi), target); a < bestA {
+			best, bestA = phi, a
+		}
+	}
+	return best
 }
 
 var chrHome = chrBuildHome()
@@ -150,14 +175,35 @@ func chrBuildHome() chrHomeT {
 	p, t, _ := ch.axis(chrLabelBP - 3)
 	n0 := ch.n(0)
 	h.target[0], h.link = p, t
-	h.target[1] = n0.c.madd(n0.d, 1.8).madd(chrTipUp, 1.5)
+	h.target[1] = n0.c.madd(n0.d, 0.7)
 	h.target[2] = chrMol(-2, 0, 0)
 	h.target[3] = chrTip
 	h.target[4] = cv3{40, 0, 0}
 	h.target[5] = cv3{chrSisterSep / 2, chrCentroY + (chrArmP-chrArmQ)/2, 0}
 	// Open on the helix as /pixel dna stands it: upright, top leaning right, seen from a
 	// little above.
-	h.view0 = cEuler(0, 0.12, -0.21).times(cquatBetween(t, cv3{0, 1, 0}))
+	base0 := cEuler(0, 0.12, -0.21).times(cquatBetween(t, cv3{0, 1, 0}))
+	// The nucleosome (held still there, its turn a whole number of turns): a spool standing up
+	// — its axis upright on screen, tipped 25° towards us so the top face shows — turned so the
+	// dyad (H1, the linkers) faces half towards us; the wrap reads as thread round the spool.
+	side := n0.e.mul(math.Cos(0.6)).madd(n0.d, math.Sin(0.6))
+	toward := n0.a.mul(math.Sin(0.44)).madd(side, math.Cos(0.44))
+	up := n0.a.madd(toward, -n0.a.dot(toward)).norm()
+	right := up.cross(toward)
+	// Leant over to the right, so the flight swings less to it from the helix and on to the
+	// beads.
+	h.view1 = cquatAxis(cv3{0, 0, 1}, -0.85).times(cquatFromMat(cmat3{right, up, toward}))
+	h.axis1 = h.view1.mat().apply(n0.a)
+	// The helix and the beads turn anyway, so their views may be had from any angle round
+	// their own axes: take the ones nearest the nucleosome's, so the flight swings least.
+	phi0 := chrNearest(h.view1, func(phi float64) cquat { return base0.times(cquatAxis(t, phi)) })
+	h.view0 = base0.times(cquatAxis(t, phi0))
+	v2 := chrViews[2]
+	h.yaw[2] = chrNearest(h.view1, func(phi float64) cquat { return cEuler(phi, v2[1], v2[2]) })
+	if h.yaw[2] > math.Pi {
+		h.yaw[2] -= 2 * math.Pi
+	}
+	h.yaw[3] = float64(0.5 * h.yaw[2]) // and back to facing the chromosome by the loops
 	return h
 }
 
@@ -179,7 +225,10 @@ func chrSetup(c *dotCanvas, an spaceAnchor, st ambientState, s *chromatinBio) *c
 	L := chrLevelAt(t)
 	spin := chrSpin(t)
 	box := chrBoxOf(c, an)
-	sc := &chrScene{c: c, box: box, L: L, t: t, spin: spin, light: cv3{-0.52, 0.62, 0.59}.norm()}
+	// The light, fixed to the view: from the upper left, but round to the upper right at the
+	// nucleosome, whose face leans that way.
+	light := lerp3(cv3{-0.52, 0.62, 0.59}, cv3{0.5, 0.5, 0.7}, chrSpool(L)).norm()
+	sc := &chrScene{c: c, box: box, L: L, t: t, spin: spin, light: light}
 	i := int(math.Floor(L))
 	if i > 4 {
 		i = 4
@@ -206,13 +255,21 @@ func chrSetup(c *dotCanvas, an spaceAnchor, st ambientState, s *chromatinBio) *c
 	// The view: each level's angle, blended; near the helix the turn is about the linker's own
 	// axis rather than the chromatid's; out at the loops and the chromosome it rocks gently.
 	view := func(j int) cquat {
-		if j == 0 {
+		switch j {
+		case 0:
 			return chrHome.view0
+		case 1:
+			return chrHome.view1
 		}
 		v := chrViews[j]
-		return cEuler(v[0], v[1], v[2])
+		return cEuler(v[0]+chrHome.yaw[j], v[1], v[2])
 	}
 	q := cnlerp(view(i), view(i+1), h)
+	// The nucleosome turns gently back and forth about its own axis, so its face and the wrap
+	// keep their angle to us (never face-on, never edge-on) while the spool turns.
+	if a := float64(0.55 * chrBump(0.55, 0.85, 1.3, 1.6, L)); a > 0 {
+		q = cquatAxis(chrHome.axis1, float64(a*math.Sin(2*math.Pi*wrapModF(t/chrRockT1, 1)))).times(q)
+	}
 	rock := float64(0.34*chrSmooth(3.4, 4.6, L)) * math.Sin(2*math.Pi*wrapModF(t/chrRockT, 1))
 	q = q.times(cquatAxis(cv3{0, 1, 0}, rock))
 	if w0 := 1 - chrSmooth(0.05, 0.95, L); w0 > 0 {

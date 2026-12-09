@@ -423,50 +423,48 @@ func TestChromatinLabelShowsAtEveryLevel(t *testing.T) {
 
 // The flight is calm and smooth: at rest and typing, through every level and transition, the
 // structure moves a dot or two a tick, and most lit cells keep their brightness and colour tick
-// to tick. (For scale: /pixel dna at rest changes ~5% of its cells a tick; starlings allows 30%.)
+// to tick — the hand-over from the fibre to the loops (a cross-dissolve) especially. (For
+// scale: /pixel dna at rest changes ~5% of its cells a tick; starlings allows 30%.)
 func TestChromatinMovesCalmlyAndSmoothly(t *testing.T) {
 	an := CenteredAnchor(180, 56)
 	c := newDotCanvas(360, 224)
 	for _, tc := range []struct {
-		vel, maxMove, maxFlip float64
-	}{{0, 0.8, 0.35}, {2, 2.6, 0.7}, {MaxVel, 4, 0.8}} {
-		worstMove, worstFlip, worstAt, flipAt := 0.0, 0.0, 0.0, 0.0
-		for c0 := 0.0; c0 < chrCycle; c0 += chrCycle / 48 {
+		vel, maxMove, maxFlip, maxHandover float64
+	}{{0, 0.8, 0.25, 0.2}, {2, 2.6, 0.52, 0.45}, {MaxVel, 4, 0.66, 0.6}} {
+		worstMove, worstFlip, worstAt, flipAt, handover := 0.0, 0.0, 0.0, 0.0, 0.0
+		for i := 0; i < 220; i++ {
+			c0 := float64(i) * chrCycle / 2 / 220
 			var s chromatinBio
 			step := math.Max(tc.vel, float64(warpIdleDrift*chrIdleRate))
 			st0 := ambientState{pos: c0}
 			st1 := ambientState{pos: c0 + step}
-			// Motion: points of the world (round the target, in both worlds) a tick apart.
+			// Motion: points of the world (round the target) a tick apart, in the world in view.
 			s0 := chrSetup(c, an, st0, &s)
 			s1 := chrSetup(c, an, st1, &s)
-			var move float64
-			n := 0
-			// The world in view: the spinning stretch near N0 close in, the chromosome's further out.
 			cams := [2]*chrCam{&s0.camA, &s1.camA}
 			if s0.L > 4.2 {
 				cams = [2]*chrCam{&s0.camW, &s1.camW}
 			}
+			var move float64
+			n := 0
 			for _, d := range [][2]float64{{40, 0}, {-40, 30}, {0, -50}, {25, 25}, {-30, -20}} {
-				{
-					// The world point under screen offset d at tick 0, on the target's depth.
-					a := cams[0]
-					local := cv3{d[0] / float64(a.k*chrAspect), -d[1] / a.k, 0}
-					p := a.t.add(cv3{a.rot[0].x, a.rot[1].x, a.rot[2].x}.mul(local.x)).add(cv3{a.rot[0].y, a.rot[1].y, a.rot[2].y}.mul(local.y))
-					x0, y0, _ := a.proj(p)
-					x1, y1, _ := cams[1].proj(p)
-					move += math.Hypot(x1-x0, y1-y0)
-					n++
-				}
+				a := cams[0]
+				local := cv3{d[0] / float64(a.k*chrAspect), -d[1] / a.k, 0}
+				p := a.t.add(cv3{a.rot[0].x, a.rot[1].x, a.rot[2].x}.mul(local.x)).add(cv3{a.rot[0].y, a.rot[1].y, a.rot[2].y}.mul(local.y))
+				x0, y0, _ := a.proj(p)
+				x1, y1, _ := cams[1].proj(p)
+				move += math.Hypot(x1-x0, y1-y0)
+				n++
 			}
+			L := chrLevelAt(c0)
 			if m := move / float64(n); m > worstMove {
-				worstMove, worstAt = m, chrLevelAt(c0)
+				worstMove, worstAt = m, L
 			}
-			// Brightness flips between consecutive frames.
 			// Brightness or colour flips between consecutive frames (with a label landing, now
 			// and then, partway through).
 			var mo, mo2 Motion
 			mo.Pos, mo2.Pos = c0, c0+step
-			if int(c0/(chrCycle/48))%5 == 2 {
+			if i%5 == 2 {
 				mo.bio.chromatin.label = chrLabel{on: true, age: 30}
 				mo2.bio.chromatin.label = chrLabel{on: true, age: 31}
 			}
@@ -481,16 +479,23 @@ func TestChromatinMovesCalmlyAndSmoothly(t *testing.T) {
 					}
 				}
 			}
-			if f := flips / math.Max(lit, 1); f > worstFlip {
-				worstFlip, flipAt = f, chrLevelAt(c0)
+			f := flips / math.Max(lit, 1)
+			if f > worstFlip {
+				worstFlip, flipAt = f, L
+			}
+			if L > 3 && L < 4.2 {
+				handover = math.Max(handover, f)
 			}
 		}
-		t.Logf("vel %.1f: worst %.2f dots a tick (at level %.2f), %.0f%% of lit cells change brightness (at level %.2f)", tc.vel, worstMove, worstAt, worstFlip*100, flipAt)
+		t.Logf("vel %.1f: worst %.2f dots a tick (at level %.2f); worst %.0f%% of lit cells change a tick (at level %.2f), %.0f%% in the fibre→loops hand-over", tc.vel, worstMove, worstAt, worstFlip*100, flipAt, handover*100)
 		if worstMove > tc.maxMove {
 			t.Fatalf("vel %.1f: moves %.2f dots a tick at level %.2f, want at most %.1f", tc.vel, worstMove, worstAt, tc.maxMove)
 		}
 		if worstFlip > tc.maxFlip {
-			t.Fatalf("vel %.1f: %.0f%% of lit cells change brightness in a tick at level %.2f", tc.vel, worstFlip*100, flipAt)
+			t.Fatalf("vel %.1f: %.0f%% of lit cells change in a tick at level %.2f", tc.vel, worstFlip*100, flipAt)
+		}
+		if handover > tc.maxHandover {
+			t.Fatalf("vel %.1f: %.0f%% of lit cells change in a tick in the hand-over to the loops", tc.vel, handover*100)
 		}
 	}
 }

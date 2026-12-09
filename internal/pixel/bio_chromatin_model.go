@@ -33,7 +33,7 @@ const (
 	chrLinkBP   = chrRepeat - 2*chrHalfWrap
 	chrCoreR    = 3.3 // the histone octamer, drawn as a squat drum: radius…
 	chrCoreH    = 2.55
-	chrH1R      = 1.5 // the linker histone's globular domain
+	chrH1R      = 1.2 // the linker histone's globular domain
 
 	chrFibreR    = 9.6  // nucleosome centres in the 30 nm fibre sit this far off its axis…
 	chrFibreRise = 1.83 // …one every 1.83 nm along it (six per 11 nm)…
@@ -115,8 +115,8 @@ func chrLn(x float64) float64 {
 // --- the clock ------------------------------------------------------------------------------
 
 const (
-	chrCycle    = 4800.0 // clock units for the whole flight out to the chromosome and back
-	chrIdleRate = 10.0   // clock units per unit of idle drift (~24 min a round trip at rest)
+	chrCycle    = 6200.0 // clock units for the whole flight out to the chromosome and back
+	chrIdleRate = 10.0   // clock units per unit of idle drift (~31 min a round trip at rest)
 	chrHold     = 0.03   // share of the cycle lingering at either end
 	chrDwell    = 0.82   // how strongly the zoom lingers on each level (0 none, 1 stops)
 	chrSpinT    = 260.0  // clock units per turn of the structure in view
@@ -128,7 +128,7 @@ func chrClock(st ambientState) float64 { return st.pos + float64(st.drift*chrIdl
 
 // chrLegs are the transitions' shares of the flight (helix→nucleosome, →beads, →30 nm fibre,
 // →loops, →chromosome): longer where the zoom or the pan has further to go.
-var chrLegs = [5]float64{1.35, 1.2, 1.6, 1.55, 1.1}
+var chrLegs = [5]float64{2.2, 1.55, 1.85, 1.95, 1.1}
 
 // chrLevelAt is the level in view at clock t: out from the helix (0) to the chromosome (5),
 // then back in, lingering on each level on the way.
@@ -161,8 +161,82 @@ func chrLevelAt(t float64) float64 {
 	return 5
 }
 
-// chrSpin is the turn of everything in view about its upright axis (radians, wrapped).
-func chrSpin(t float64) float64 { return 2 * math.Pi * wrapModF(t/chrSpinT, 1) }
+// chrSpinRate is how fast everything turns at level L (1 is a turn every chrSpinT): it comes
+// to rest at the nucleosome, which instead rocks gently at its best angle, and slows through
+// the hand-over to the loops so they don't sweep across. extra speeds the turn at the
+// chromosome a touch, so each cycle turns a whole number of times.
+func chrSpinRate(L, extra float64) float64 {
+	r := (1 - chrBump(0.55, 0.82, 1.32, 1.62, L)) * (1 - float64(0.85*chrBump(2.9, 3.15, 3.85, 4.1, L)))
+	return r + float64(extra*chrSmooth(4.75, 4.97, L))
+}
+
+// chrSpinTab is the turn so far at each point of a cycle (radians), tabulated once, and the
+// whole turns a cycle makes. It is built so the turn is a whole number of turns (0 mod 2π)
+// wherever the nucleosome is held still — on the way out and on the way back.
+const chrSpinN = 8192
+
+type chrSpinTable struct {
+	theta [chrSpinN + 1]float64
+	turns float64
+}
+
+var chrSpinTab = chrBuildSpin()
+
+func chrBuildSpin() chrSpinTable {
+	// The integrals of the rate (in clock units) without and with the chromosome's extra.
+	integrate := func(extra float64, upto float64) float64 {
+		sum := 0.0
+		du := 1.0 / chrSpinN
+		prev := chrSpinRate(chrLevelAt(0), extra)
+		for i := 1; i <= chrSpinN; i++ {
+			u := float64(i) * du
+			if u > upto+1e-12 {
+				break
+			}
+			cur := chrSpinRate(chrLevelAt(float64(u*chrCycle)), extra)
+			sum += float64(float64(0.5*(prev+cur)) * float64(du*chrCycle))
+			prev = cur
+		}
+		return sum
+	}
+	// Where the nucleosome is held: the clock at level 1 on the way out.
+	uHold := 0.0
+	for i := 0; i <= chrSpinN; i++ {
+		if chrLevelAt(float64(float64(i)/chrSpinN*chrCycle)) >= 1 {
+			uHold = float64(i) / chrSpinN
+			break
+		}
+	}
+	k0 := 2 * math.Pi / chrSpinT
+	iHold := integrate(0, uHold)
+	m := math.Max(1, math.Round(float64(k0*iHold)/(2*math.Pi)))
+	k := 2 * math.Pi * m / iHold // radians per unit of the integral: whole turns to the hold
+	i0 := integrate(0, 1)
+	i5 := integrate(1, 1) - i0
+	turns := math.Ceil(float64(k*i0) / (2 * math.Pi))
+	extra := (float64(2*math.Pi*turns)/k - i0) / i5
+	var t chrSpinTable
+	t.turns = turns
+	du := 1.0 / chrSpinN
+	prev := chrSpinRate(chrLevelAt(0), extra)
+	for i := 1; i <= chrSpinN; i++ {
+		cur := chrSpinRate(chrLevelAt(float64(float64(i)*du*chrCycle)), extra)
+		t.theta[i] = t.theta[i-1] + float64(k*float64(float64(0.5*(prev+cur))*float64(du*chrCycle)))
+		prev = cur
+	}
+	return t
+}
+
+// chrSpin is the turn of everything in view about its upright axis at clock t (radians,
+// wrapped): a pure function of the clock, the same every cycle.
+func chrSpin(t float64) float64 {
+	n := math.Floor(t / chrCycle)
+	u := wrapModF(t/chrCycle, 1)
+	x := float64(u * chrSpinN)
+	i := min(int(x), chrSpinN-1)
+	th := lerpF(chrSpinTab.theta[i], chrSpinTab.theta[i+1], x-float64(i))
+	return 2 * math.Pi * wrapModF(float64(n*chrSpinTab.turns)+th/(2*math.Pi), 1)
+}
 
 // --- the frame on screen --------------------------------------------------------------------
 
@@ -187,7 +261,7 @@ func chrBoxOf(c *dotCanvas, an spaceAnchor) chrBox {
 	d := math.Min(0.42*bw/chrAspect, bh/math.Cos(0.21)/(2*chrPerTurn*chrRise/(2*chrDNAR)))
 	b.k[0] = math.Max(d, 12) / (2 * chrDNAR)
 	// The rest: each level's hero extent (width, height in nm) fits the box.
-	ext := [6][2]float64{{}, {19, 22}, {46, 105}, {58, 150}, {1000, 1250}, {2500, 5150}}
+	ext := [6][2]float64{{}, {15, 16}, {46, 105}, {58, 150}, {1000, 1250}, {2500, 5150}}
 	for i := 1; i < 6; i++ {
 		k := math.Min(bw/chrAspect/ext[i][0], bh/ext[i][1])
 		b.k[i] = math.Min(k, b.k[i-1]*0.8)
