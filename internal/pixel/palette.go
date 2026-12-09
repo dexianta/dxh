@@ -279,6 +279,18 @@ const (
 	// chromatin: materials go here (at most 12)
 
 	// orbital: materials go here (at most 12)
+	matOrbPlusHi    // orbital: a + lobe, near side
+	matOrbPlus      // orbital: a + lobe, middle depth
+	matOrbPlusDeep  // orbital: a + lobe, far side
+	matOrbMinusHi   // orbital: a − lobe, near side
+	matOrbMinus     // orbital: a − lobe, middle depth
+	matOrbMinusDeep // orbital: a − lobe, far side
+	matOrbNucleus   // orbital: the proton
+	matOrbUV        // orbital: an ultraviolet photon (Lyman lines)
+	matOrbViolet    // orbital: a violet photon (Hγ 434 nm, Hδ 410 nm)
+	matOrbCyan      // orbital: a blue-green photon (Hβ 486 nm)
+	matOrbRed       // orbital: a red photon (Hα 656 nm)
+	matOrbIR        // orbital: an infrared photon (Paschen, Brackett lines)
 
 	matCount
 )
@@ -563,6 +575,18 @@ var pixelPaletteDark = [matCount][3]string{
 	// chromatin
 
 	// orbital
+	matOrbPlusHi:    {"#FFCB7A", "#FFCB7A", "#FFCB7A"},
+	matOrbPlus:      {"#E0913F", "#E0913F", "#E0913F"},
+	matOrbPlusDeep:  {"#8A5429", "#8A5429", "#8A5429"},
+	matOrbMinusHi:   {"#9CCBFF", "#9CCBFF", "#9CCBFF"},
+	matOrbMinus:     {"#4C87DE", "#4C87DE", "#4C87DE"},
+	matOrbMinusDeep: {"#2D4A7A", "#2D4A7A", "#2D4A7A"},
+	matOrbNucleus:   {"#FFF6EA", "#FFF6EA", "#FFF6EA"},
+	matOrbUV:        {"#D6C8FF", "#D6C8FF", "#D6C8FF"},
+	matOrbViolet:    {"#9A6BFF", "#9A6BFF", "#9A6BFF"},
+	matOrbCyan:      {"#3FE6EE", "#3FE6EE", "#3FE6EE"},
+	matOrbRed:       {"#FF4B3A", "#FF4B3A", "#FF4B3A"},
+	matOrbIR:        {"#D0567E", "#D0567E", "#D0567E"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).
