@@ -273,6 +273,20 @@ const (
 	matAbyssAtollaIn // abyss: the Atolla's stomach and rim
 
 	// atp: materials go here (at most 12)
+	matATPAlpha    // atp: the α subunits' lit body (amber)
+	matATPAlphaDim // atp: the α subunits' shaded side
+	matATPBeta     // atp: the β subunits' lit body (gold)
+	matATPBetaDim  // atp: the β subunits' shaded side
+	matATPLit      // atp: highlights on the head and the stator
+	matATPRotor    // atp: the rotor — c-ring, γ, δ, ε (teal)
+	matATPRotorLit // atp: the rotor's highlight
+	matATPStator   // atp: the stator — a, the peripheral stalk, OSCP
+	matATPLipid    // atp: the bilayer's head groups
+	matATPProton   // atp: protons
+	matATPATP      // atp: ATP, made and released
+	matATPADP      // atp: ADP and phosphate coming in
+	matATPHeadDeep // atp: the head's core shadow
+	matATPRotorDim // atp: the rotor's shaded side
 
 	// phage: materials go here (at most 12)
 
@@ -569,6 +583,20 @@ var pixelPaletteDark = [matCount][3]string{
 	matAbyssAtollaIn: {"#A23A4E", "#A23A4E", "#A23A4E"},
 
 	// atp
+	matATPAlpha:    {"#EAD0A6", "#EAD0A6", "#EAD0A6"},
+	matATPAlphaDim: {"#A68D69", "#A68D69", "#A68D69"},
+	matATPBeta:     {"#E8A445", "#E8A445", "#E8A445"},
+	matATPBetaDim:  {"#A86D2A", "#A86D2A", "#A86D2A"},
+	matATPLit:      {"#FFF3D9", "#FFF3D9", "#FFF3D9"},
+	matATPRotor:    {"#46B9AE", "#46B9AE", "#46B9AE"},
+	matATPRotorLit: {"#B6F0E6", "#B6F0E6", "#B6F0E6"},
+	matATPStator:   {"#A48BCB", "#A48BCB", "#A48BCB"},
+	matATPLipid:    {"#6F86A6", "#6F86A6", "#6F86A6"},
+	matATPProton:   {"#FF6E91", "#FF6E91", "#FF6E91"},
+	matATPATP:      {"#B8F36B", "#B8F36B", "#B8F36B"},
+	matATPADP:      {"#6F9F62", "#6F9F62", "#6F9F62"},
+	matATPHeadDeep: {"#4A3626", "#4A3626", "#4A3626"},
+	matATPRotorDim: {"#2C7068", "#2C7068", "#2C7068"},
 
 	// phage
 
