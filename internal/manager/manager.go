@@ -3044,7 +3044,7 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 	if err = sendAdapterPrompt(ctx, ad, prompt, attachments); err == nil {
 		return
 	}
-	if isModelUnavailableError(err.Error()) {
+	if isModelRefusal(err.Error(), model) {
 		// The harness refused the model, not a dead pipe: reconnecting can't help.
 		m.recordAdapterError(taskID, runID, harness, err.Error())
 		return
@@ -3544,8 +3544,8 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				} else {
 					mt.lastActivity = "Error · " + truncateLine(ev.Error, 48)
 				}
-				if resend, note := m.modelFallbackLocked(taskID, mt, harness, ev.Error+"\n"+turnErrorTextsLocked(mt), ev.Timestamp); note != nil {
-					queuedDispatch = func() { m.applyModelFallback(taskID, resend, note) }
+				if fb := m.modelFallbackLocked(mt, ev.Error+"\n"+turnErrorTextsLocked(mt)); fb != nil {
+					queuedDispatch = func() { m.applyModelFallback(taskID, fb) }
 				}
 			} else {
 				mt.queuePaused = false
@@ -3844,10 +3844,9 @@ func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness,
 		tCopy := mt.task
 		taskToSave = &tCopy
 	}
-	var fbResend *queuedPrompt
-	var fbNote *core.Event
+	var fb *modelFallback
 	if ok {
-		fbResend, fbNote = m.modelFallbackLocked(taskID, mt, harness, msg, now)
+		fb = m.modelFallbackLocked(mt, msg)
 	}
 	m.mu.Unlock()
 
@@ -3866,7 +3865,7 @@ func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness,
 		_, _ = m.store.AppendEvent(errEv)
 	})
 	m.notify(taskID, "event")
-	m.applyModelFallback(taskID, fbResend, fbNote)
+	m.applyModelFallback(taskID, fb)
 }
 
 // SetPermissionMode updates a task's permission mode (auto or ask).

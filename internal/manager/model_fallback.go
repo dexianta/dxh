@@ -1,14 +1,16 @@
 package manager
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 )
 
-// isModelUnavailableError reports a harness refusing the session's model for this account,
+// isModelUnavailableError reports wording a harness uses to refuse a model for this account,
 // e.g. Codex "The 'gpt-5.3-codex' model is not supported when using Codex with a ChatGPT
 // account", or Claude "There's an issue with the selected model (…). It may not exist or you
 // may not have access to it".
@@ -19,8 +21,8 @@ func isModelUnavailableError(msg string) bool {
 	}
 	for _, k := range []string{
 		"not supported", "not found", "does not exist", "may not exist", "not available",
-		"unavailable", "do not have access", "don't have access", "not have access",
-		"no access", "invalid model", "unknown model", "unsupported model",
+		"do not have access", "don't have access", "not have access", "no access",
+		"invalid model", "unknown model", "unsupported model",
 	} {
 		if strings.Contains(low, k) {
 			return true
@@ -29,50 +31,123 @@ func isModelUnavailableError(msg string) bool {
 	return false
 }
 
-// modelFallbackLocked handles a turn the harness refused because of the session's explicit
-// model: it clears the model in memory (the harness then uses its own default for this
-// account), explains it in the timeline, and returns the prompt to send again. It acts once
-// per prompt, and only for an explicitly set model, so it can't loop. The caller holds m.mu
-// and, after unlocking, passes the results to applyModelFallback.
-func (m *Manager) modelFallbackLocked(taskID string, mt *managedTask, harness core.Harness, errText string, now time.Time) (*queuedPrompt, *core.Event) {
-	rejected := strings.TrimSpace(mt.task.Model)
-	if rejected == "" || mt.modelFallbackTried || !isModelUnavailableError(errText) {
-		return nil, nil
-	}
-	mt.modelFallbackTried = true
-	var resend *queuedPrompt
-	if q := mt.lastSentPrompt; strings.TrimSpace(q.text) != "" || len(q.attachments) > 0 {
-		resend = &q
-	}
-	note := fmt.Sprintf("⚠ %s can't use the model %s on this account. This session now uses %s's own default model", harness, rejected, harness)
-	if resend != nil {
-		note += " and your message was sent again"
-	} else {
-		note += " — send your message again"
-	}
-	note += ". Pick a specific model with /model."
-	mt.streamTextIdx = -1
-	mt.streamThinkIdx = -1
-	mt.timeline = append(mt.timeline, TimelineItem{Kind: "system", Harness: harness, Text: note, Timestamp: now})
-	ev := core.Event{TaskID: taskID, RunID: mt.task.ActiveRunID, Harness: harness, Type: core.EventSystemNote, Text: note, Timestamp: now}
-	return resend, &ev
+// isModelRefusal reports that errText refuses this session's model specifically: the refusal
+// wording AND the model's own ID must both appear (Codex and Claude both name it), so a
+// transient provider error never drops a model the user chose.
+func isModelRefusal(errText, model string) bool {
+	model = strings.TrimSpace(model)
+	return model != "" && strings.Contains(strings.ToLower(errText), strings.ToLower(model)) && isModelUnavailableError(errText)
 }
 
-// applyModelFallback persists the note, drops the model (live where the harness allows it,
-// otherwise on its next launch) and sends the prompt again. Call without m.mu held.
-func (m *Manager) applyModelFallback(taskID string, resend *queuedPrompt, note *core.Event) {
-	if note == nil {
+// modelFallback is a pending recovery from a refused model.
+type modelFallback struct {
+	harness  core.Harness
+	rejected string
+	resend   *queuedPrompt
+}
+
+// modelFallbackLocked decides whether a failed turn needs a model fallback: the harness
+// refused the session's explicit model. It acts once per prompt and only for an explicit
+// model, so it can't loop. The caller holds m.mu and passes the result to applyModelFallback
+// after unlocking.
+func (m *Manager) modelFallbackLocked(mt *managedTask, errText string) *modelFallback {
+	rejected := strings.TrimSpace(mt.task.Model)
+	if rejected == "" || mt.modelFallbackTried || !isModelRefusal(errText, rejected) {
+		return nil
+	}
+	mt.modelFallbackTried = true
+	fb := &modelFallback{harness: mt.task.ActiveHarness, rejected: rejected}
+	if q := mt.lastSentPrompt; strings.TrimSpace(q.text) != "" || len(q.attachments) > 0 {
+		fb.resend = &q
+	}
+	return fb
+}
+
+// fallbackModelFor picks a model this account can use: the harness's own default from its
+// live model list (codex / agy model/list), skipping the refused one. ok=false when there is
+// no live list. Swapped in tests.
+var fallbackModelFor = func(ctx context.Context, h core.Harness, rejected string) (model, effort string, ok bool) {
+	pm := discover.FetchModels(ctx, h)
+	if !pm.Live {
+		return "", "", false
+	}
+	var pick *discover.ModelOption
+	for i := range pm.Models {
+		o := &pm.Models[i]
+		if o.ID == "" || strings.EqualFold(o.ID, rejected) {
+			continue
+		}
+		if o.IsDefault {
+			pick = o
+			break
+		}
+		if pick == nil {
+			pick = o
+		}
+	}
+	if pick == nil {
+		return "", "", false
+	}
+	return pick.ID, pick.DefaultEffort, true
+}
+
+// applyModelFallback moves the session off the refused model and, when that worked, sends the
+// message again; the timeline note says what actually happened. Call without m.mu held.
+func (m *Manager) applyModelFallback(taskID string, fb *modelFallback) {
+	if fb == nil {
 		return
 	}
-	ev := *note
-	m.enqueuePersist(func() { _, _ = m.store.AppendEvent(ev) })
-	m.notify(taskID, "event")
 	go func() {
-		_ = m.SetTaskModelEffort(taskID, "", "")
-		if resend != nil {
-			_ = m.sendPromptCore(taskID, resend.text, resend.attachments, true, true)
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		h, rejected := fb.harness, fb.rejected
+		head := fmt.Sprintf("⚠ %s can't use the model %s on this account.", h, rejected)
+		model, effort, ok := fallbackModelFor(ctx, h, rejected)
+		if !ok && h != core.HarnessClaude {
+			// Codex keeps a thread's model unless a turn names another, so clearing it
+			// wouldn't help; agy likewise keeps the session's model.
+			m.appendSystemNote(taskID, head+" dxh couldn't find another model "+string(h)+" offers this account — pick one with /model and send your message again.")
+			return
+		}
+		if err := m.SetTaskModelEffort(taskID, model, effort); err != nil {
+			m.appendSystemNote(taskID, fmt.Sprintf("%s dxh couldn't switch this session to another model (%v) — pick one with /model and send your message again.", head, err))
+			return
+		}
+		var note string
+		if model != "" {
+			note = fmt.Sprintf("%s Switched this session to %s, the model %s offers this account", head, model, h)
+		} else {
+			note = fmt.Sprintf("%s Cleared it, so %s uses the model set for this account", head, h)
+		}
+		if fb.resend != nil {
+			note += ", and sent your message again."
+		} else {
+			note += " — send your message again."
+		}
+		m.appendSystemNote(taskID, note+" Choose another with /model.")
+		if fb.resend != nil {
+			_ = m.sendPromptCore(taskID, fb.resend.text, fb.resend.attachments, true, true)
 		}
 	}()
+}
+
+// appendSystemNote adds a system note to a task's timeline and history.
+func (m *Manager) appendSystemNote(taskID, text string) {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	now := time.Now()
+	harness := mt.task.ActiveHarness
+	mt.streamTextIdx = -1
+	mt.streamThinkIdx = -1
+	mt.timeline = append(mt.timeline, TimelineItem{Kind: "system", Harness: harness, Text: text, Timestamp: now})
+	ev := core.Event{TaskID: taskID, RunID: mt.task.ActiveRunID, Harness: harness, Type: core.EventSystemNote, Text: text, Timestamp: now}
+	m.enqueuePersist(func() { _, _ = m.store.AppendEvent(ev) })
+	m.mu.Unlock()
+	m.notify(taskID, "event")
 }
 
 // turnErrorTextsLocked joins the error items shown since the last user prompt: a harness can

@@ -110,3 +110,36 @@ func TestMissingHarnessIsLabelledAndRefused(t *testing.T) {
 		t.Fatalf("/switch to a missing harness must be refused: harness=%s toast=%q", snap.Task.ActiveHarness, m.toast)
 	}
 }
+
+// The startup model fetch may fail or arrive late: an open picker asks again, switches from
+// "chosen by codex" to the confirmed default when the list lands, and a later failed fetch
+// never downgrades a confirmed list.
+func TestModelListRefreshUpdatesOpenPicker(t *testing.T) {
+	m, _ := guardrailModel(t)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}}) // New Session
+	if m.mode != modeNewTask {
+		t.Fatalf("expected New Session, mode=%v", m.mode)
+	}
+	m.newHarnessIdx = harnessIndex(core.HarnessCodex)
+	m.resetNewModelSelection()
+	m.Update(tea.KeyMsg{Type: tea.KeyDown}) // any key in the picker
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if !m.modelsFetching[core.HarnessCodex] {
+		t.Fatalf("an open picker with an unconfirmed codex list should refetch it")
+	}
+	if m.currentSelectedModel().ID != "" {
+		t.Fatalf("before the list arrives the choice is codex's own")
+	}
+	live := discover.ProviderModels{Harness: core.HarnessCodex, Live: true, Models: []discover.ModelOption{
+		{ID: "gpt-5.2", Label: "gpt-5.2", DefaultEffort: "medium", Efforts: []string{"low", "medium", "high"}, IsDefault: true},
+		{ID: "gpt-5.2-mini", Label: "gpt-5.2-mini", DefaultEffort: "low", Efforts: []string{"low"}},
+	}}
+	m.Update(providerModelsMsg{models: live})
+	if sel := m.currentSelectedModel(); sel.ID != "gpt-5.2" {
+		t.Fatalf("the confirmed default should be selected once the list lands, got %+v", sel)
+	}
+	m.Update(providerModelsMsg{models: discover.DefaultProviderModels(core.HarnessCodex)}) // failed refetch
+	if !m.modelListLive(core.HarnessCodex) || m.currentSelectedModel().ID != "gpt-5.2" {
+		t.Fatalf("a failed refetch must not downgrade the confirmed list")
+	}
+}

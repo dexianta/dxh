@@ -241,6 +241,9 @@ type Model struct {
 
 	// Cached per-provider model & reasoning effort catalogs
 	providerModels map[core.Harness]discover.ProviderModels
+	// modelsFetchedAt / modelsFetching throttle model-list refetches (refreshModelsCmd).
+	modelsFetchedAt map[core.Harness]time.Time
+	modelsFetching  map[core.Harness]bool
 
 	// Unified Catalog state (default landing screen)
 	catalogLoading      bool
@@ -535,8 +538,14 @@ func (m *Model) Init() tea.Cmd {
 
 func (m *Model) fetchModelsCmd() tea.Cmd {
 	var cmds []tea.Cmd
+	if m.modelsFetchedAt == nil {
+		m.modelsFetchedAt = map[core.Harness]time.Time{}
+		m.modelsFetching = map[core.Harness]bool{}
+	}
 	for _, h := range allHarnesses {
 		harness := h
+		m.modelsFetching[h] = true
+		m.modelsFetchedAt[h] = time.Now()
 		cmds = append(cmds, func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -664,6 +673,17 @@ func (m *Model) taskPermissions(t core.Task) core.ProviderPermissions {
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	model, cmd := m.update(msg)
+	if _, isKey := msg.(tea.KeyMsg); isKey {
+		// Only keys open pickers or /switch; never on the spinner tick.
+		if refresh := m.refreshModelsForPickerCmd(); refresh != nil {
+			cmd = tea.Batch(cmd, refresh)
+		}
+	}
+	return model, cmd
+}
+
+func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.mouseMotionNoop = false
 	if m.reloading {
 		switch msg := msg.(type) {
@@ -814,8 +834,42 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case providerModelsMsg:
-		if len(msg.models.Models) > 0 {
-			m.providerModels[msg.models.Harness] = msg.models
+		h := msg.models.Harness
+		if m.modelsFetching != nil {
+			m.modelsFetching[h] = false
+		}
+		if len(msg.models.Models) == 0 {
+			return m, nil
+		}
+		if prev, ok := m.providerModels[h]; ok && prev.Live && !msg.models.Live {
+			return m, nil // a failed refetch never downgrades a confirmed list
+		}
+		// Keep an open picker on the same choice while its list changes underneath.
+		newSel, panelSel := "", ""
+		newHere := m.mode == modeNewTask && allHarnesses[m.newHarnessIdx] == h
+		panelHere := m.mode == modeSelectModel && m.modelHarness == h
+		if newHere {
+			newSel = m.currentSelectedModel().ID
+		}
+		if panelHere {
+			if opts := m.modelOptionsForHarness(h); m.modelOptIdx < len(opts) {
+				panelSel = opts[m.modelOptIdx].ID
+			}
+		}
+		m.providerModels[h] = msg.models
+		if newHere {
+			if newSel == "" {
+				m.resetNewModelSelection()
+			} else {
+				eff := ""
+				if effs := m.currentEffortOptions(); m.newEffortIdx < len(effs) {
+					eff = effs[m.newEffortIdx]
+				}
+				m.newModelIdx, m.newEffortIdx = discover.ProfileFor(h).MatchOption(m.currentModelOptions(), newSel, eff)
+			}
+		}
+		if panelHere {
+			m.modelOptIdx, _ = discover.ProfileFor(h).MatchOption(m.modelOptionsForHarness(h), panelSel, "")
 		}
 		return m, nil
 
@@ -3778,7 +3832,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				} else {
 					m.setToast("Switched to " + string(h) + m.pinHarnessDefaultModel(m.activeTaskID, h))
 				}
-				return m, nil
+				return m, m.refreshModelsCmd(h)
 			}
 		}
 		m.prevMode = modeChat
@@ -4627,6 +4681,7 @@ func (m *Model) updateSwitchHarness(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setToast("Switched to " + string(target) + m.pinHarnessDefaultModel(m.switchTaskID, target))
 		}
 		m.mode = modeChat
+		return m, m.refreshModelsCmd(target)
 	}
 	return m, nil
 }
@@ -7759,4 +7814,41 @@ func harnessNotInstalledHint(h core.Harness, alternative string) string {
 		return msg + " — " + alternative + ": " + strings.Join(names, " or ")
 	}
 	return msg + " — install agy, codex or claude to use dxh"
+}
+
+// refreshModelsCmd refetches h's model list when it isn't confirmed yet — the startup fetch
+// may have failed or not finished — at most every 30s.
+func (m *Model) refreshModelsCmd(h core.Harness) tea.Cmd {
+	if m.modelListLive(h) {
+		return nil
+	}
+	if m.modelsFetchedAt == nil {
+		m.modelsFetchedAt = map[core.Harness]time.Time{}
+		m.modelsFetching = map[core.Harness]bool{}
+	}
+	if m.modelsFetching[h] || time.Since(m.modelsFetchedAt[h]) < 30*time.Second {
+		return nil
+	}
+	m.modelsFetching[h] = true
+	m.modelsFetchedAt[h] = time.Now()
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return providerModelsMsg{models: discover.FetchModels(ctx, h)}
+	}
+}
+
+// refreshModelsForPickerCmd asks for a fresh model list when a model choice is on screen (New
+// Session, the model panel, the switch panel) and that harness's list isn't confirmed. /switch
+// asks for its target's list itself.
+func (m *Model) refreshModelsForPickerCmd() tea.Cmd {
+	switch m.mode {
+	case modeNewTask:
+		return m.refreshModelsCmd(allHarnesses[m.newHarnessIdx])
+	case modeSelectModel:
+		return m.refreshModelsCmd(m.modelHarness)
+	case modeSwitchHarness:
+		return m.refreshModelsCmd(allHarnesses[m.switchIdx])
+	}
+	return nil
 }
