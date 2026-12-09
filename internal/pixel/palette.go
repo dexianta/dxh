@@ -216,6 +216,14 @@ const (
 	matNeuronPostGlow // neuron: its EPSP, receptors lit by transmitter
 
 	// mitosis: materials go here (at most 8; reuse matFlash and plain inks where you can)
+	matMitDNADim      // mitosis: faint chromatin, nuclei out of focus (DAPI)
+	matMitDNA         // mitosis: chromatin (DAPI blue)
+	matMitChromosome  // mitosis: condensed chromosomes, brightest DAPI
+	matMitTubuleDim   // mitosis: astral and interphase microtubules
+	matMitTubule      // mitosis: spindle fibres, central spindle, midbody
+	matMitKinetochore // mitosis: kinetochores (magenta)
+	matMitLamin       // mitosis: the nuclear envelope (lamin)
+	matMitActin       // mitosis: the contractile ring (actin)
 
 	// physarum: materials go here (at most 8; reuse matFlash and plain inks where you can)
 
@@ -445,6 +453,14 @@ var pixelPaletteDark = [matCount][3]string{
 	matNeuronPostGlow: {"#FF82C6", "#FF82C6", "#FF82C6"},
 
 	// mitosis
+	matMitDNADim:      {"#2C4A80", "#2C4A80", "#2C4A80"},
+	matMitDNA:         {"#4F8FE8", "#4F8FE8", "#4F8FE8"},
+	matMitChromosome:  {"#9FDBFF", "#9FDBFF", "#9FDBFF"},
+	matMitTubuleDim:   {"#2F6A4C", "#2F6A4C", "#2F6A4C"},
+	matMitTubule:      {"#72DE9C", "#72DE9C", "#72DE9C"},
+	matMitKinetochore: {"#FF52AA", "#FF52AA", "#FF52AA"},
+	matMitLamin:       {"#9C8CF0", "#9C8CF0", "#9C8CF0"},
+	matMitActin:       {"#E0605A", "#E0605A", "#E0605A"},
 
 	// physarum
 
