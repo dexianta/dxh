@@ -87,6 +87,9 @@ func (mo *Motion) Step(scene Scene, active bool) {
 	if b := mo.bio.of(scene); active && b != nil {
 		b.advance(mo.state(scene), mo.Tick)
 	}
+	if active && scene == SceneHole {
+		mo.hole.advance(mo.state(scene), mo.Tick)
+	}
 	if mo.Vel <= 0 {
 		mo.Vel = 0
 		return

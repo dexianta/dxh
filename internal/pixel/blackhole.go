@@ -3,11 +3,13 @@ package pixel
 import (
 	"fmt"
 	"math"
+	"strings"
 )
 
 // ---------------------------------------------------------------------------------------
-// /pixel blackhole: a Schwarzschild black hole with a thin, hot accretion disk, seen almost
-// edge-on and rolled a few degrees — ray-traced, not drawn. Every dot of the screen sends a
+// /pixel blackhole: a Schwarzschild black hole with a thin, hot accretion disk — ray-traced, not
+// drawn. It opens seen almost edge-on and rolled a few degrees, and the camera slowly tilts up to
+// nearly face-on and back, and dips just below the disk's plane (blackhole_camera.go). Every dot of the screen sends a
 // light ray back towards the hole (blackhole_lens.go) and shows what it meets first:
 //
 //   - the disk's near side, crossing in front of the shadow as a thin streaky band;
@@ -47,7 +49,10 @@ import (
 // the exact g = √(1−3M/r) / (1 + Ω·α·sin i) for every image; I ∝ g⁴F (bolometric); the disk
 // opaque, so the first crossing wins; images ordered by the number of half-turns about the hole.
 //
-// Liberties: the hole doesn't spin (Schwarzschild, not Kerr); the disk is infinitely thin and
+// Liberties: the hole doesn't spin (Schwarzschild, not Kerr); as the camera climbs towards
+// face-on it backs off a little and its exposure steepens (a photographer's choice, not
+// physics), and the band of light that went once round the hole is drawn as the photon ring's
+// thread out to 0.7 M from b_c rather than 0.3; the disk is infinitely thin and
 // ends at 28 M (softly, from 23 M); brightness goes through a tone curve (I^0.55, then a soft
 // saturation) so the receding side doesn't vanish and the bright side keeps its lanes; the
 // streaks and clumps are procedural noise, not simulated turbulence; the lensed stars sit at a
@@ -57,8 +62,8 @@ import (
 // images at once); and the hot spot laps faster than the gas around it, so you see the whole lap.
 
 const (
-	bhIncl      = 84.5 * math.Pi / 180 // inclination: 90° is exactly edge-on
-	bhRoll      = -6 * math.Pi / 180   // the whole picture rolled a little (clockwise)
+	bhIncl      = 84.5 * math.Pi / 180 // the opening inclination (90° is exactly edge-on)
+	bhRoll      = -6 * math.Pi / 180   // the opening roll (clockwise)
 	bhStretch   = 1.15                 // a dot is a little narrower than it is tall
 	bhHalfW     = 10.0                 // half-width (M) of the bright inner arcs that must fit the open area
 	bhHalfH     = 12.5                 // half-height (M) of the whole shape: arc, band, under-band
@@ -67,13 +72,12 @@ const (
 	bhShearT    = 92.0                 // a clump's life (M): one orbit at the ISCO
 	bhFlareR    = 7.5                  // the hot spot's orbit (M)
 	bhFlareLife = 64                   // ticks for its one lap
-	bhToneGamma = 0.55                 // brightness tone curve
-	bhRing      = "ISCO 6 GM/c²"
-	bhSpin      = -1.0 // the disk turns clockwise seen from above: its right side comes towards us
+	bhToneGamma = 0.55                 // brightness tone curve, at the opening view
+	bhSpin      = -1.0                 // the disk turns clockwise seen from above: its right side comes towards us
 )
 
 const (
-	holeToast = "✦ event horizon · a ray-traced black hole — typing runs time faster · Enter lights a hot spot"
+	holeToast = "✦ event horizon · a ray-traced black hole, the camera slowly tilting round it — typing runs time faster · Enter lights a hot spot"
 )
 
 // bhView is where the hole sits on a canvas and how big it is drawn.
@@ -101,12 +105,18 @@ func bhViewFor(c *dotCanvas, an spaceAnchor) bhView {
 	return bhView{w: c.w, h: c.h, cx: math.Round(cx), cy: math.Round(cy), s: math.Max(s, 1)}
 }
 
-// bhMap is the lensing map for one view: for every dot that sees the disk, which image it is
-// and where on the disk it looks, plus everything about it that doesn't change with time.
+// bhMap is the lensing map for one view and camera inclination: for every dot that sees the
+// disk, which image it is and where on the disk it looks, plus everything about it that doesn't
+// change with time. It can be traced a few rows at a time (buildRows).
 type bhMap struct {
-	v bhView
-	// disk dots
-	idx  []int32   // dot index
+	v               bhView
+	k               int // inclination k·bhCamStep
+	si, ci, sr, cr  float64
+	s, gamma, ringW float64 // ringW: how far out from b_c light that went round the hole counts as the photon ring; dots per M at this inclination (the camera backs off as it climbs) and the exposure
+	next            int     // rows traced so far
+	used            int     // when the memo last handed it out
+	at              []int32 // per dot: an entry below, or bhNothing / bhStarFar / bhStarMid
+	// disk entries
 	ord  []int8    // image order: 0 direct, 1 once round, 2 twice
 	r    []float64 // radius on the disk (M)
 	phiT []float64 // azimuth on the disk, in turns (0 the receding side, ¼ the far side)
@@ -119,15 +129,23 @@ type bhMap struct {
 	ink  []uint8
 	rc   []int32 // the thin ring of gas the dot sees (one per dot of radius)
 	nth  []int32 // the streak pattern's period round that ring
-	// stars
-	star    []int32
-	starInk []uint8
 }
 
-// holeScene remembers the lensing maps last drawn (a memo: the same view is traced once) and
-// the hot spots Enter lit.
+// What a dot sees when it misses the disk.
+const (
+	bhNothing int32 = -1
+	bhStarFar int32 = -2
+	bhStarMid int32 = -3
+)
+
+// holeScene remembers the lensing maps (a memo: each view and inclination is traced once, most
+// of them ahead of time in advance) and the hot spots Enter lit.
 type holeScene struct {
-	memo   [2]*bhMap
+	memo   [bhMemoMaps]*bhMap
+	uses   int
+	view   bhView // the view last drawn, for advance to trace ahead
+	seen   bool
+	traced int // rows draw had to trace itself (rather than advance ahead of time)
 	flares [2]bhFlare
 }
 
@@ -198,27 +216,19 @@ func bhClock(st ambientState) float64 {
 	return float64(st.drift*bhIdleRate) + float64(st.pos*bhTypeRate)
 }
 
-// lens returns the map for this view, tracing it the first time.
-func (s *holeScene) lens(v bhView) *bhMap {
-	for _, m := range s.memo {
-		if m != nil && m.v == v {
-			return m
-		}
-	}
-	m := bhBuild(v)
-	s.memo[1] = s.memo[0]
-	s.memo[0] = m
-	return m
+func (s *holeScene) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
+	_, k, f := bhCamera(st)
+	s.drawAt(c, an, st, tick, k, f)
 }
 
-func (s *holeScene) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
-	m := s.lens(bhViewFor(c, an))
-	for i, k := range m.star {
-		c.use(matBHStar)
-		if m.starInk[i] == inkFar {
-			c.use(matBHStarDim)
-		}
-		c.ink[k], c.mat[k] = m.starInk[i], c.pen
+// drawAt draws the frame with the camera f of the way from map k to map k+1.
+func (s *holeScene) drawAt(c *dotCanvas, an spaceAnchor, st ambientState, tick, k int, f float64) {
+	v := bhViewFor(c, an)
+	s.view, s.seen = v, true
+	a := s.lensAt(v, k)
+	b := a
+	if f > 0 {
+		b = s.lensAt(v, k+1)
 	}
 	t := bhClock(st)
 	// Two layers of clumps, each living bhShearT and cross-faded with the other.
@@ -236,30 +246,40 @@ func (s *holeScene) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int
 		lay[L].salt = 7100 + uint32(int64(wrapModF(cyc, 1<<20)))*2 + uint32(L)
 	}
 	spots := s.spots(st, tick)
-	for i, k := range m.idx {
+	for k := range a.at {
+		g, e := bhGasAt(a, b, k, f)
+		if e < 0 {
+			switch e {
+			case bhStarFar:
+				c.ink[k], c.mat[k] = inkFar, matBHStarDim
+			case bhStarMid:
+				c.ink[k], c.mat[k] = inkMid, matBHStar
+			}
+			continue
+		}
 		hot := 0.0
 		for _, sp := range spots {
-			hot += bhSpotGlow(m, i, sp)
+			hot += bhSpotGlow(&g, sp)
 		}
-		if m.ring[i] {
+		if g.ring {
 			if hot > 0.2 {
 				c.ink[k], c.mat[k] = inkLight, matBHFlare
 				continue
 			}
 			// The photon ring: light that went round the hole, a thin unbroken thread.
-			c.ink[k], c.mat[k] = m.ink[i], bhRamp[m.col[i]]
+			c.ink[k], c.mat[k] = g.ink, bhRamp[g.col]
 			continue
 		}
 		// Where the gas is: its co-moving angle now.
-		th := m.phiT[i] - float64(m.omT[i]*t)
+		th := g.phiT - float64(g.omT*t)
 		th -= math.Floor(th)
 		// Brightness saturates softly, so even the brightest gas keeps a few dark lanes.
-		v := float64(0.93*(1-math.Exp(-float64(1.5*m.tone[i])*bhClumps(m, i, &lay)))) + hot
+		v := float64(0.93*(1-math.Exp(-float64(1.5*g.tone)*bhClumps(&g, &lay)))) + hot
 		// Each thin ring of gas has its own threshold, varying slowly along the orbit and
 		// travelling with the gas: a ring is lit in long runs — the streaks — whose ends sweep
 		// round as the clumps pass.
-		rc := int(m.rc[i])
-		along := bhNoiseP(float64(rc)*0.61, float64(th*float64(m.nth[i])), int(m.nth[i]), 7178)
+		rc := int(g.rc)
+		along := bhNoiseP(float64(rc)*0.61, float64(th*float64(g.nth)), int(g.nth), 7178)
 		thr := 0.05 + float64(0.9*(float64(0.7*hash01(rc, 7177))+float64(0.3*along)))
 		if v <= thr {
 			continue
@@ -273,18 +293,53 @@ func (s *holeScene) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int
 			c.ink[k], c.mat[k] = ink, mat
 			continue
 		}
-		col := int(m.col[i])
+		col := int(g.col)
 		if v > 0.86 && col < len(bhRamp)-1 {
 			col++ // the brightest streaks run hotter
 		}
-		c.ink[k], c.mat[k] = m.ink[i], bhRamp[col]
+		c.ink[k], c.mat[k] = g.ink, bhRamp[col]
 	}
+}
+
+// bhGas is the gas one dot sees, as the shading needs it.
+type bhGas struct {
+	r, phiT, omT, lr, g4, tone float64
+	ring                       bool
+	ord                        int8
+	col, ink                   uint8
+	rc, nth                    int32
+}
+
+func (m *bhMap) gas(i int) bhGas {
+	return bhGas{r: m.r[i], phiT: m.phiT[i], omT: m.omT[i], lr: m.lr[i], g4: m.g4[i], tone: m.tone[i],
+		ring: m.ring[i], ord: m.ord[i], col: m.col[i], ink: m.ink[i], rc: m.rc[i], nth: m.nth[i]}
+}
+
+// bhGasAt is what dot k sees with the camera f of the way from map a to map b: e ≥ 0 and the gas
+// if it sees the disk, else e says what it sees instead. Each dot swaps from one map to the next
+// at its own fixed moment, so the picture dissolves from one inclination to the next. (Gliding
+// each dot's place on the disk between the two maps instead was tried: it changed more dots a
+// tick, not fewer — the streaks' dither re-rolls wherever a dot's ring changes.)
+func bhGasAt(a, b *bhMap, k int, f float64) (bhGas, int32) {
+	e, m := a.at[k], a
+	if f > 0 && bhPick(a, k, f) {
+		e, m = b.at[k], b
+	}
+	if e < 0 {
+		return bhGas{}, e
+	}
+	return m.gas(int(e)), e
+}
+
+// bhStreakPeriod is the streak pattern's period round ring rc: a streak every ~16 dots.
+func bhStreakPeriod(rcF float64) int32 {
+	return int32(math.Max(5, math.Round(float64(2*math.Pi)*float64(rcF+0.5)/16)))
 }
 
 // bhClumps is the brightness the gas's clumps give dot i (mean about 1): smooth noise in ln r
 // and the co-moving angle, elongated along the orbit, in two cross-faded layers whose shear is
 // bounded by their lifetime.
-func bhClumps(m *bhMap, i int, lay *[2]struct {
+func bhClumps(g *bhGas, lay *[2]struct {
 	tau, w float64
 	salt   uint32
 }) float64 {
@@ -293,28 +348,28 @@ func bhClumps(m *bhMap, i int, lay *[2]struct {
 		if L.w < 0.01 {
 			continue
 		}
-		th := m.phiT[i] - float64(m.omT[i]*L.tau)
-		a := bhNoiseP(float64(m.lr[i]*11), float64(th*7), 7, L.salt)
-		b := bhNoiseP(float64(m.lr[i]*29), float64(th*17), 17, L.salt+1)
+		th := g.phiT - float64(g.omT*L.tau)
+		a := bhNoiseP(float64(g.lr*11), float64(th*7), 7, L.salt)
+		b := bhNoiseP(float64(g.lr*29), float64(th*17), 17, L.salt+1)
 		clump += float64(L.w * (float64(0.6*a) + float64(0.4*b)))
 	}
 	return 0.3 + float64(1.4*clump)
 }
 
-// bhSpotGlow is how much a hot spot lights dot i (Doppler-boosted like the gas around it).
-func bhSpotGlow(m *bhMap, i int, sp bhSpot) float64 {
-	dr := m.r[i] - bhFlareR
+// bhSpotGlow is how much a hot spot lights the gas g (Doppler-boosted like the gas around it).
+func bhSpotGlow(g *bhGas, sp bhSpot) float64 {
+	dr := g.r - bhFlareR
 	if dr > 2.4 || dr < -2.4 || sp.amp <= 0 {
 		return 0
 	}
-	d := m.phiT[i] - sp.phiT
+	d := g.phiT - sp.phiT
 	d -= math.Round(d)
 	arc := float64(d*2*math.Pi) * bhFlareR
 	e := float64(float64(dr*dr)/0.7) + float64(arc*arc)/float64(sp.width*sp.width)
 	if e > 9 {
 		return 0
 	}
-	return float64(sp.amp*math.Exp(-e)) * m.g4[i]
+	return float64(sp.amp*math.Exp(-e)) * g.g4
 }
 
 // bhNoiseP is smooth 2-D value noise in [0, 1), periodic in y with period p, FMA-safe.
@@ -358,7 +413,11 @@ func bhTraceRay(a, be, si, ci float64) (bhHit, bool) {
 	sp, cp := be/b, a/b
 	// The ray's plane holds the line of sight and the screen direction (cp, sp); it meets the
 	// disk's plane every half-turn from φ0.
-	phi0 := math.Pi/2 + math.Atan2(float64(si*sp), ci)
+	// (From below the plane, ci < 0, the first crossing comes round the other way.)
+	phi0 := wrapModF(math.Pi/2+math.Atan2(float64(si*sp), ci), math.Pi)
+	if phi0 < 1e-12 {
+		phi0 = math.Pi // crossing at the observer: the next one is behind the hole
+	}
 	for n := 0; n < 3; n++ {
 		phi := phi0 + float64(float64(n)*math.Pi)
 		u := bhU(b, phi)
@@ -376,25 +435,60 @@ func bhTraceRay(a, be, si, ci float64) (bhHit, bool) {
 	return bhHit{}, false
 }
 
-// bhBuild traces the lensing map for a view: every dot once (and dots straddling the critical
-// curve a few times across their width, keeping the brightest light they'd catch).
-func bhBuild(v bhView) *bhMap {
-	m := &bhMap{v: v}
-	si, ci := math.Sin(bhIncl), math.Cos(bhIncl)
-	sr, cr := math.Sin(bhRoll), math.Cos(bhRoll)
-	dot := 1 / v.s // a dot, in M
+// bhNewMap starts the lensing map for view v at inclination k·bhCamStep (nothing traced yet).
+func bhNewMap(v bhView, k int) *bhMap { return bhReuseMap(nil, v, k) }
+
+// bhReuseMap is bhNewMap reusing an old map's storage (if old isn't nil), so tracing ahead tick
+// after tick doesn't keep allocating megabytes.
+func bhReuseMap(old *bhMap, v bhView, k int) *bhMap {
+	i, r := bhGridRad(k), bhGridRoll(k)
+	m := &bhMap{v: v, k: k, si: math.Sin(i), ci: math.Cos(i), sr: math.Sin(r), cr: math.Cos(r)}
+	m.s, m.gamma, m.ringW = bhGridLook(v, k)
+	if old != nil && cap(old.at) >= v.w*v.h {
+		m.at = old.at[:v.w*v.h]
+		m.ord, m.r, m.phiT, m.omT, m.lr = old.ord[:0], old.r[:0], old.phiT[:0], old.omT[:0], old.lr[:0]
+		m.g4, m.tone, m.ring, m.col, m.ink = old.g4[:0], old.tone[:0], old.ring[:0], old.col[:0], old.ink[:0]
+		m.rc, m.nth = old.rc[:0], old.nth[:0]
+		*old = bhMap{} // the old map is gone: nothing may read it any more
+	} else {
+		m.at = make([]int32, v.w*v.h)
+	}
+	return m
+}
+
+// bhBuild traces a whole map.
+func bhBuild(v bhView, k int) *bhMap {
+	m := bhNewMap(v, k)
+	m.finish()
+	return m
+}
+
+func (m *bhMap) finish() int { return m.buildRows(m.v.h) }
+
+// buildRows traces up to n more rows of the map — every dot once (and dots straddling the
+// critical curve a few times across their width, keeping the brightest light they'd catch) —
+// and says how many it traced.
+func (m *bhMap) buildRows(n int) int {
+	v := m.v
+	si, ci, sr, cr := m.si, m.ci, m.sr, m.cr
+	sc := m.s
+	dot := 1 / sc // a dot, in M
 	bright := func(h bhHit) float64 {
 		g2 := float64(h.g * h.g)
 		return float64(g2*g2) * bhFlux(h.r)
 	}
-	for y := 0; y < v.h; y++ {
+	done := 0
+	for ; done < n && m.next < v.h; done++ {
+		y := m.next
+		m.next++
 		for x := 0; x < v.w; x++ {
-			dx := (float64(x) + 0.5 - v.cx) / float64(v.s*bhStretch)
-			dy := (v.cy - float64(y) - 0.5) / v.s
+			dx := (float64(x) + 0.5 - v.cx) / float64(sc*bhStretch)
+			dy := (v.cy - float64(y) - 0.5) / sc
 			a := float64(dx*cr) + float64(dy*sr)
 			be := float64(dy*cr) - float64(dx*sr)
 			b := math.Hypot(a, be)
 			k := int32(y*v.w + x)
+			m.at[k] = bhNothing
 			if b > bhRout*1.25 {
 				m.addStar(k, b, a, be)
 				continue
@@ -426,7 +520,7 @@ func bhBuild(v bhView) *bhMap {
 			m.addDisk(k, h)
 		}
 	}
-	return m
+	return done
 }
 
 func (m *bhMap) addDisk(k int32, h bhHit) {
@@ -434,10 +528,10 @@ func (m *bhMap) addDisk(k int32, h bhHit) {
 	g2 := float64(h.g * h.g)
 	g4 := float64(g2 * g2)
 	edge := 1 - smoothstep(bhRout-5, bhRout, h.r) // the disk thins out at its edge
-	tone := math.Pow(float64(g4*f)*edge, bhToneGamma)
+	tone := math.Pow(float64(g4*f)*edge, m.gamma)
 	tau := h.g * math.Sqrt(math.Sqrt(f)) // observed temperature, T ∝ F^¼
 	lr := math.Log(h.r)
-	ring := h.ord > 0 && h.b-bhBc < math.Max(0.3, 1.6/m.v.s)
+	ring := h.ord > 0 && h.b-bhBc < math.Max(m.ringW, 1.6/m.s)
 	ink := inkFar
 	switch {
 	case ring:
@@ -447,8 +541,8 @@ func (m *bhMap) addDisk(k int32, h bhHit) {
 	case tone > 0.4:
 		ink = inkMid
 	}
-	rcF := math.Floor(float64(h.r * m.v.s))
-	m.idx = append(m.idx, k)
+	rcF := math.Floor(float64(h.r * m.v.s)) // the view's own scale, not the camera's zoom: the gas's rings stay put as it backs off
+	m.at[k] = int32(len(m.ord))
 	m.ord = append(m.ord, int8(h.ord))
 	m.r = append(m.r, h.r)
 	m.phiT = append(m.phiT, wrapModF(h.phi/(2*math.Pi), 1))
@@ -460,7 +554,7 @@ func (m *bhMap) addDisk(k int32, h bhHit) {
 	m.col = append(m.col, bhColour(tau))
 	m.ink = append(m.ink, ink)
 	m.rc = append(m.rc, int32(rcF))
-	m.nth = append(m.nth, int32(math.Max(5, math.Round(float64(2*math.Pi)*float64(rcF+0.5)/16)))) // a streak every ~16 dots
+	m.nth = append(m.nth, bhStreakPeriod(rcF))
 }
 
 // addStar decides whether dot k shows a background star: the ray's direction out at infinity
@@ -472,8 +566,8 @@ func (m *bhMap) addStar(k int32, b, a, be float64) {
 	}
 	const lensDist = 18.0 // M: sets the stars' Einstein ring, √(4·18) ≈ 8.5 M
 	src := (b - float64(lensDist*defl)) / b
-	sx := float64(float64(a*src)*m.v.s) * bhStretch
-	sy := float64(be*src) * m.v.s
+	sx := float64(float64(a*src)*m.s) * bhStretch
+	sy := float64(be*src) * m.s
 	ix, iy := int(math.Floor(sx/1.3)), int(math.Floor(sy/1.3))
 	hv := hash01(ix*92821^iy*68917, 7401)
 	if hv > 0.0016 {
@@ -483,16 +577,19 @@ func (m *bhMap) addStar(k int32, b, a, be float64) {
 	if hv < 0.0003 {
 		ink = inkMid
 	}
-	m.star = append(m.star, k)
-	m.starInk = append(m.starInk, ink)
+	m.at[k] = bhStarFar
+	if ink == inkMid {
+		m.at[k] = bhStarMid
+	}
 }
 
 // readout is the HUD figure: the hot spot while it's alight (its orbital speed and how many of
-// its images are on screen), otherwise the ISCO's laps, and how fast time is running.
+// its images are on screen), otherwise the camera's inclination, the ISCO's laps, and how fast
+// time is running.
 func (s *holeScene) readout(st ambientState, tick int) string {
 	if spots := s.spots(st, tick); len(spots) > 0 {
 		v := math.Sqrt(1 / (bhFlareR - 2)) // the local orbital speed, √(M/(r − 2M)) in c
-		if n := s.images(spots); n > 0 {
+		if n := s.images(st, spots); n > 0 {
 			word := "images"
 			if n == 1 {
 				word = "image"
@@ -508,24 +605,39 @@ func (s *holeScene) readout(st ambientState, tick int) string {
 	if laps >= 100000 {
 		lap = fmt.Sprintf("%dk", laps/1000)
 	}
+	deg, _, _ := bhCamera(st)
+	incl := strings.TrimSuffix(fmt.Sprintf("%.1f", deg), ".0")
 	if st.vel <= 0 {
-		return bhRing + " · orbit " + lap
+		return fmt.Sprintf("i = %s° · ISCO orbit %s", incl, lap)
 	}
 	rate := float64(IdleDrift*bhIdleRate) + float64(st.vel*bhTypeRate)
-	return fmt.Sprintf("ISCO orbit %s · time ×%.0f", lap, rate/float64(IdleDrift*bhIdleRate))
+	return fmt.Sprintf("i = %s° · orbit %s · ×%.0f", incl, lap, rate/float64(IdleDrift*bhIdleRate))
 }
 
 // images counts the image orders (direct, once round, twice round) in which the hot spots
-// show on the last map drawn.
-func (s *holeScene) images(spots []bhSpot) int {
-	m := s.memo[0]
+// show, on the map of the view last drawn nearest the camera now.
+func (s *holeScene) images(st ambientState, spots []bhSpot) int {
+	if !s.seen {
+		return 0
+	}
+	_, k, f := bhCamera(st)
+	if f >= 0.5 {
+		k++
+	}
+	var m *bhMap
+	for _, o := range s.memo {
+		if o != nil && o.v == s.view && o.k == k && o.next == o.v.h {
+			m = o
+		}
+	}
 	if m == nil {
 		return 0
 	}
 	var seen [3]bool
-	for i := range m.idx {
+	for i := range m.ord {
+		g := m.gas(i)
 		for _, sp := range spots {
-			if bhSpotGlow(m, i, sp) > 0.2 { // drawn in the hot spot's colours
+			if bhSpotGlow(&g, sp) > 0.2 { // drawn in the hot spot's colours
 				seen[m.ord[i]] = true
 			}
 		}

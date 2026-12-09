@@ -1,9 +1,11 @@
 package pixel
 
 import (
+	"hash/fnv"
 	"image"
 	"math"
 	"os"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +86,51 @@ func TestBlackHoleStrip(t *testing.T) {
 			mo.Step(SceneHole, true)
 		}
 		writePNG(t, dir+"/bh_enter_"+sz.name+".png", dnaGrid(ev, 6))
+	}
+	// The camera's journey: stills at the inclinations it passes, per size, and a 3× crop of the
+	// face-on ring.
+	for _, sz := range bhShotSizes() {
+		var s holeScene
+		var shots []*image.RGBA
+		for _, deg := range []float64{84.5, 75, 60, 40, 20, 90, 96} {
+			c := newDotCanvas(sz.cols*2, sz.rows*4)
+			s.drawAt(c, sz.an, ambientState{pos: 120, drift: 40}, 0, int(math.Round(deg/bhCamStep)), 0)
+			shots = append(shots, dnaCropCells(canvasPNG(c), sz.crop[0], sz.crop[1], 0, sz.rows))
+		}
+		writePNG(t, dir+"/bh_journey_"+sz.name+".png", dnaGrid(shots, 4))
+		face := shots[4]
+		writePNG(t, dir+"/bh_faceon_"+sz.name+".png", face)
+		v := bhViewFor(newDotCanvas(sz.cols*2, sz.rows*4), sz.an)
+		ccol, crow := int(v.cx/2)-sz.crop[0], int(v.cy/4)
+		half := int(v.s*bhBc*bhStretch/2) + 9
+		writePNG(t, dir+"/bh_faceon_zoom_"+sz.name+".png", dnaUpscale(dnaCropCells(face, ccol-half, ccol+half, crow-half/2-2, crow+half/2+3), 3))
+	}
+	// Enter seen from above (the 20° hold): the hot spot laps the ring.
+	for _, sz := range bhShotSizes()[:2] {
+		mo := Motion{Drift: 0.5 * bhCycle}
+		mo.Step(SceneHole, true)
+		mo.Send(SceneHole, true)
+		var ev []*image.RGBA
+		for age := 0; age < bhFlareLife; age++ {
+			if age%6 == 0 {
+				ev = append(ev, bhShot(sz, &mo.hole, mo.state(SceneHole), mo.Tick))
+			}
+			mo.Step(SceneHole, true)
+		}
+		writePNG(t, dir+"/bh_enter_faceon_"+sz.name+".png", dnaGrid(ev, 4))
+	}
+	// The camera gliding (blended maps), every 4th tick while it climbs out of the opening view.
+	{
+		sz := bhShotSizes()[0]
+		mo := Motion{Drift: 0.215 * bhCycle}
+		var frames []*image.RGBA
+		for k := 0; k < 12*8; k++ {
+			mo.Step(SceneHole, true)
+			if k%8 == 0 {
+				frames = append(frames, bhShot(sz, &mo.hole, mo.state(SceneHole), mo.Tick))
+			}
+		}
+		writePNG(t, dir+"/bh_glide.png", dnaGrid(frames, 4))
 	}
 	// A long-running clock looks like a fresh one (no wound-up texture).
 	var s holeScene
@@ -298,13 +345,13 @@ func TestBlackHoleReadoutAndToast(t *testing.T) {
 	mo.Frame(SceneHole, 120, 40, an, nil)
 	idle := mo.Readout(SceneHole, nil)
 	check(idle)
-	if !strings.HasPrefix(idle, "ISCO 6 GM/c²") {
+	if !strings.HasPrefix(idle, "i = 84.5° · ISCO orbit ") {
 		t.Fatalf("idle readout %q", idle)
 	}
 	mo.Key(false)
 	mo.Step(SceneHole, true)
 	check(mo.Readout(SceneHole, nil))
-	if !strings.Contains(mo.Readout(SceneHole, nil), "time ×") {
+	if r := mo.Readout(SceneHole, nil); !strings.HasPrefix(r, "i = 84.5° · orbit ") || !strings.Contains(r, "×") {
 		t.Fatalf("typing readout %q", mo.Readout(SceneHole, nil))
 	}
 	mo.Send(SceneHole, true)
@@ -314,7 +361,7 @@ func TestBlackHoleReadoutAndToast(t *testing.T) {
 		mo.Frame(SceneHole, 120, 40, an, nil)
 		r := mo.Readout(SceneHole, nil)
 		check(r)
-		if mo.hole.images(mo.hole.spots(mo.state(SceneHole), mo.Tick)) == 3 {
+		if mo.hole.images(mo.state(SceneHole), mo.hole.spots(mo.state(SceneHole), mo.Tick)) == 3 {
 			most = 3
 			if !strings.HasSuffix(r, "3 images") {
 				t.Fatalf("readout %q", r)
@@ -460,14 +507,15 @@ func TestBlackHoleFrameTimes(t *testing.T) {
 	t.Logf("184×44: table %v, first frame (map) %v, then %v a frame", table, first, each)
 }
 
-// TestBlackHoleLongReplay writes a long replay — typing in bursts, idling, Enter now and then —
-// to compare the wasm build with native byte for byte:
+// TestBlackHoleLongReplay writes a long replay — a whole camera lap and then some (7,800 ticks:
+// idle stretches, typing in bursts, Enter now and then) — to compare the wasm build with native
+// byte for byte:
 //
 //	DXH_BLACKHOLE_REPLAY=/tmp/bh-native.bin go test ./internal/pixel -run TestBlackHoleLongReplay
 //
 // A node script plays the same key/send/step script through pixel.wasm with
 // web/pixel/pixel-core.js's engine: engine.start('blackhole', cols, rows) per size, the same
-// 1,600 ticks, and frame() plus status() every 4th tick.
+// ticks, and frame() plus status() every 10th tick.
 func TestBlackHoleLongReplay(t *testing.T) {
 	path := os.Getenv("DXH_BLACKHOLE_REPLAY")
 	if path == "" {
@@ -476,16 +524,16 @@ func TestBlackHoleLongReplay(t *testing.T) {
 	var b []byte
 	for _, sz := range [][2]int{{184, 44}, {72, 30}, {120, 40}} {
 		var mo Motion
-		for s := 0; s < 1600; s++ {
-			if s%200 < 90 && s%3 != 0 {
+		for s := 0; s < 7800; s++ {
+			if s%400 < 60 && s%3 != 0 {
 				mo.Key(false)
 				mo.Key(s%7 == 0)
 			}
-			if s%173 == 60 {
+			if s%373 == 60 {
 				mo.Send(SceneHole, true)
 			}
 			mo.Step(SceneHole, true)
-			if s%4 != 0 {
+			if s%10 != 0 {
 				continue
 			}
 			cells, _ := mo.Frame(SceneHole, sz[0], sz[1], CenteredAnchor(sz[0], sz[1]), nil)
@@ -498,5 +546,187 @@ func TestBlackHoleLongReplay(t *testing.T) {
 	}
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// At its opening inclination the camera draws exactly what the fixed camera of v0.2.48 drew.
+func TestBlackHoleOpeningViewIsUnchanged(t *testing.T) {
+	k := int(math.Round(bhHomeDeg / bhCamStep))
+	if bhGridRad(k) != bhIncl || bhGridRoll(k) != bhRoll {
+		t.Fatalf("grid %d: i=%v roll=%v", k, bhGridRad(k), bhGridRoll(k))
+	}
+	for _, tc := range []struct {
+		cols, rows int
+		an         spaceAnchor
+		want       uint64
+	}{{120, 40, CenteredAnchor(120, 40), 0x289c5f27b6fa4857}, {184, 44, proseAnchor(184, 2, 42), 0xe2a3f6e3933c978e}} {
+		var s holeScene
+		c := newDotCanvas(tc.cols*2, tc.rows*4)
+		s.drawAt(c, tc.an, ambientState{pos: 120, drift: 40, vel: 1.5}, 0, k, 0)
+		h := fnv.New64a()
+		for i := range c.ink {
+			h.Write([]byte{c.ink[i], byte(c.mat[i]), byte(c.mat[i] >> 8)})
+		}
+		if got := h.Sum64(); got != tc.want {
+			t.Errorf("%d×%d: frame hash %#x, want %#x", tc.cols, tc.rows, got, tc.want)
+		}
+	}
+	if deg, _, f := bhCamera(ambientState{}); deg != bhHomeDeg || f != 0 {
+		t.Fatalf("a fresh clock opens at %v° (f=%v)", deg, f)
+	}
+}
+
+// The physics holds at every inclination: seen from below the plane (180° − i) the picture is
+// the mirror image, with the same light; face-on there is no left–right Doppler asymmetry; the
+// shadow's edge stays at b_c whatever the angle.
+func TestBlackHoleEveryAngle(t *testing.T) {
+	for _, deg := range []float64{20, 45, 60, 75, 84.5, 89.5} {
+		i := deg * math.Pi / 180
+		si, ci := math.Sin(i), math.Cos(i)
+		sm, cm := math.Sin(math.Pi-i), math.Cos(math.Pi-i)
+		for _, p := range [][2]float64{{0, 8}, {0, -8}, {7, 2}, {-6.5, -3}, {0, bhBc + 0.05}, {3, -1.2}, {11, 0.5}} {
+			h1, ok1 := bhTraceRay(p[0], p[1], si, ci)
+			h2, ok2 := bhTraceRay(p[0], -p[1], sm, cm)
+			if ok1 != ok2 || ok1 && (h1.ord != h2.ord || math.Abs(h1.r-h2.r) > 1e-9 || math.Abs(h1.g-h2.g) > 1e-9) {
+				t.Errorf("i=%v° %v: %+v %v, mirrored %+v %v", deg, p, h1, ok1, h2, ok2)
+			}
+		}
+	}
+	// Face-on (nearly): the same light left and right.
+	i := 1 * math.Pi / 180
+	for _, x := range []float64{8, 11, 16} {
+		l, okl := bhTraceRay(-x, 0.4, math.Sin(i), math.Cos(i))
+		r, okr := bhTraceRay(x, 0.4, math.Sin(i), math.Cos(i))
+		if !okl || !okr || math.Abs(l.g-r.g)/r.g > 0.02 || math.Abs(l.r-r.r) > 1e-6 {
+			t.Errorf("face-on x=%v: left %+v right %+v", x, l, r)
+		}
+	}
+	// The shadow and its photon ring, at every angle: along every direction on the screen, no
+	// light that went round the hole shows inside b_c; and just outside it — unless the disk in
+	// front covers it — there is light that went round, within the width drawn as the ring.
+	for _, deg := range []float64{20, 45, 60, 84.5, 90, 96} {
+		k := int(math.Round(deg / bhCamStep))
+		si, ci := math.Sin(bhGridRad(k)), math.Cos(bhGridRad(k))
+		_, _, ringW := bhGridLook(bhView{s: 5}, k)
+		for psi := 0.0; psi < 2*math.Pi; psi += 0.1 {
+			cp, sp := math.Cos(psi), math.Sin(psi)
+			if h, ok := bhTraceRay(cp*(bhBc-0.02), sp*(bhBc-0.02), si, ci); ok && h.ord > 0 {
+				t.Errorf("i=%v° ψ=%.2f: light that went round the hole inside the shadow", deg, psi)
+			}
+			covered, ring := false, false
+			for db := 1e-4; db <= ringW; db *= 1.25 {
+				h, ok := bhTraceRay(cp*(bhBc+db), sp*(bhBc+db), si, ci)
+				covered = covered || ok && h.ord == 0
+				ring = ring || ok && h.ord > 0
+			}
+			if !covered && !ring {
+				t.Errorf("i=%v° ψ=%.2f: no photon ring within %.2f M of b_c", deg, psi, ringW)
+			}
+		}
+	}
+}
+
+// The camera's lap is smooth and slow: no jumps, at most a modest step per tick even typing flat
+// out, holding at the opening view, at 60°, at 20° and at 96°.
+func TestBlackHoleCameraJourney(t *testing.T) {
+	prev := bhCamDeg(0)
+	lo, hi := prev, prev
+	for k := 1; k <= 20000; k++ {
+		d := bhCamDeg(float64(k) / 20000)
+		if math.Abs(d-prev) > 0.06 {
+			t.Fatalf("p=%.5f: the camera jumps %.3f°", float64(k)/20000, d-prev)
+		}
+		lo, hi = math.Min(lo, d), math.Max(hi, d)
+		prev = d
+	}
+	if lo != 20 || hi != 96 || math.Abs(bhCamDeg(1)-bhHomeDeg) > 1e-9 {
+		t.Fatalf("range %v…%v, end %v", lo, hi, bhCamDeg(1))
+	}
+	// Per tick: idle drift 0.04, typing flat out adds 3.2·bhCamType.
+	fast := (IdleDrift + MaxVel*bhCamType) / bhCycle
+	worst := 0.0
+	for p := 0.0; p < 1; p += fast {
+		worst = math.Max(worst, math.Abs(bhCamDeg(math.Min(1, p+fast))-bhCamDeg(p)))
+	}
+	t.Logf("worst camera step a tick, typing flat out: %.3f°", worst)
+	if worst > 0.35 {
+		t.Fatalf("camera moves %.2f° in a tick", worst)
+	}
+	sum := 0.0
+	for _, l := range bhJourney {
+		sum += l.share
+	}
+	if math.Abs(sum-1) > 1e-12 {
+		t.Fatalf("legs add up to %v", sum)
+	}
+}
+
+// Tracing ahead in advance changes nothing: the frames are the same as tracing on demand.
+func TestBlackHoleTracingAheadIsInvisible(t *testing.T) {
+	an := CenteredAnchor(120, 40)
+	var a, b Motion
+	a.Drift, b.Drift = 0.2*bhCycle, 0.2*bhCycle // leaving the opening view
+	for k := 0; k < 120; k++ {
+		a.Step(SceneHole, true)
+		b.Step(SceneHole, true)
+		b.hole = holeScene{} // b forgets everything: every frame traced from scratch
+		fa, _ := a.Frame(SceneHole, 120, 40, an, nil)
+		fb, _ := b.Frame(SceneHole, 120, 40, an, nil)
+		for j := range fa {
+			if fa[j] != fb[j] {
+				t.Fatalf("tick %d: frames differ at cell %d", k, j)
+			}
+		}
+	}
+}
+
+// A whole camera lap at 184×44, idle: the time each tick spends tracing ahead (advance) and
+// drawing, and how much of the picture changes from tick to tick as the camera moves.
+func TestBlackHoleCameraLapTimes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("timing")
+	}
+	an := proseAnchor(184, 2, 42)
+	var mo Motion
+	mo.Frame(SceneHole, 184, 44, an, nil)
+	traced := mo.hole.traced
+	n := int(bhCycle/IdleDrift) + 10
+	var ticks []time.Duration
+	var flips, lit float64
+	worstShare := 0.0
+	prev, _ := mo.Frame(SceneHole, 184, 44, an, nil)
+	for k := 0; k < n; k++ {
+		t0 := time.Now()
+		mo.Step(SceneHole, true)
+		cells, _ := mo.Frame(SceneHole, 184, 44, an, nil)
+		ticks = append(ticks, time.Since(t0))
+		var f, l float64
+		for j := range cells {
+			if cells[j].Bits != 0 || prev[j].Bits != 0 {
+				l++
+				if cells[j] != prev[j] {
+					f++
+				}
+			}
+		}
+		flips += f
+		lit += l
+		worstShare = math.Max(worstShare, f/l)
+		prev = cells
+	}
+	var sum time.Duration
+	for _, d := range ticks {
+		sum += d
+	}
+	sorted := append([]time.Duration(nil), ticks...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	t.Logf("lap of %d ticks (advance + frame): mean %v, p99 %v, max %v; %.1f%% of lit cells change a tick (worst %.1f%%)",
+		n, sum/time.Duration(n), sorted[n*99/100], sorted[n-1], 100*flips/lit, 100*worstShare)
+	if d := mo.hole.traced - traced; d != 0 {
+		t.Fatalf("draw had to trace %d rows itself: advance isn't tracing ahead", d)
+	}
+	// The camera's fastest moments (≈0.06° a tick) change about a third of the lit cells.
+	if worstShare > 0.35 || flips/lit > 0.12 {
+		t.Fatalf("idle, %.0f%% of lit cells change a tick on average, %.0f%% at worst", 100*flips/lit, 100*worstShare)
 	}
 }
