@@ -264,6 +264,14 @@ const (
 	matAbyssAtolla   // abyss: the red Atolla
 	matAbyssAtollaIn // abyss: the Atolla's stomach and rim
 
+	// atp: materials go here (at most 12)
+
+	// phage: materials go here (at most 12)
+
+	// chromatin: materials go here (at most 12)
+
+	// orbital: materials go here (at most 12)
+
 	matCount
 )
 
@@ -531,6 +539,14 @@ var pixelPaletteDark = [matCount][3]string{
 	matAbyssEmber:    {"#1F5C78", "#1F5C78", "#1F5C78"},
 	matAbyssAtolla:   {"#6E2A3C", "#6E2A3C", "#6E2A3C"},
 	matAbyssAtollaIn: {"#A23A4E", "#A23A4E", "#A23A4E"},
+
+	// atp
+
+	// phage
+
+	// chromatin
+
+	// orbital
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

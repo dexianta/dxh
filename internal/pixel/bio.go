@@ -1,6 +1,7 @@
 package pixel
 
-// The biology scenes: dna, neuron, mitosis, physarum, turing, ants and abyss. Each lives in
+// The biology and molecular scenes: dna, neuron, mitosis, physarum, turing, ants, abyss, atp,
+// phage, chromatin and orbital. Each lives in
 // its own bio_<name>.go as a <name>Bio type holding whatever it remembers between frames
 // (stateless scenes keep it empty), plus two constants:
 //
@@ -24,13 +25,17 @@ type bioScene interface {
 }
 
 type bioScenes struct {
-	dna      dnaBio
-	neuron   neuronBio
-	mitosis  mitosisBio
-	physarum physarumBio
-	turing   turingBio
-	ants     antsBio
-	abyss    abyssBio
+	dna       dnaBio
+	neuron    neuronBio
+	mitosis   mitosisBio
+	physarum  physarumBio
+	turing    turingBio
+	ants      antsBio
+	abyss     abyssBio
+	atp       atpBio
+	phage     phageBio
+	chromatin chromatinBio
+	orbital   orbitalBio
 }
 
 func (b *bioScenes) of(s Scene) bioScene {
@@ -49,13 +54,22 @@ func (b *bioScenes) of(s Scene) bioScene {
 		return &b.ants
 	case SceneAbyss:
 		return &b.abyss
+	case SceneATP:
+		return &b.atp
+	case ScenePhage:
+		return &b.phage
+	case SceneChromatin:
+		return &b.chromatin
+	case SceneOrbital:
+		return &b.orbital
 	}
 	return nil
 }
 
 func isBio(s Scene) bool {
 	switch s {
-	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss:
+	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
+		SceneATP, ScenePhage, SceneChromatin, SceneOrbital:
 		return true
 	}
 	return false
@@ -77,6 +91,14 @@ func bioToast(s Scene) (string, bool) {
 		return antsToast, true
 	case SceneAbyss:
 		return abyssToast, true
+	case SceneATP:
+		return atpToast, true
+	case ScenePhage:
+		return phageToast, true
+	case SceneChromatin:
+		return chromatinToast, true
+	case SceneOrbital:
+		return orbitalToast, true
 	}
 	return "", false
 }
@@ -97,6 +119,34 @@ func bioAnimated(s Scene) bool {
 		return antsAnimated
 	case SceneAbyss:
 		return abyssAnimated
+	case SceneATP:
+		return atpAnimated
+	case ScenePhage:
+		return phageAnimated
+	case SceneChromatin:
+		return chromatinAnimated
+	case SceneOrbital:
+		return orbitalAnimated
 	}
 	return false
+}
+
+// drawBioPlaceholder stands in for a scene that isn't drawn yet: a sparse dot field and a soft
+// disc at the anchor.
+func drawBioPlaceholder(c *dotCanvas, an spaceAnchor, st ambientState) {
+	c.use(matFlash)
+	for y := 1; y < c.h; y += 7 {
+		for x := (y * 5) % 11; x < c.w; x += 11 {
+			c.set(x, y, inkFar)
+		}
+	}
+	r := 24
+	shift := int(wrapModF(st.pos+st.drift, 8))
+	for y := -r; y <= r; y++ {
+		for x := -r; x <= r; x++ {
+			if x*x+y*y <= r*r && (x+y)%2 == 0 {
+				c.set(int(an.cx)+x+shift, int(an.cy)+y, inkMid)
+			}
+		}
+	}
 }

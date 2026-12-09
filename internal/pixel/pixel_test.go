@@ -89,7 +89,8 @@ func drawSpaceSceneForTest(c *dotCanvas, sc Scene, an spaceAnchor, pos, vel floa
 		drawCollisionField(c, an, st)
 	case SceneTransit:
 		drawTransitField(c, an, st)
-	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss:
+	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
+		SceneATP, ScenePhage, SceneChromatin, SceneOrbital:
 		var bio bioScenes
 		bio.of(sc).draw(c, an, st, 0)
 	default:

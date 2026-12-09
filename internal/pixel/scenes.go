@@ -39,6 +39,10 @@ const (
 	SceneTuring    Scene = "turing"    // reaction–diffusion: spots morph into mazes, coral, worms
 	SceneAnts      Scene = "ants"      // an ant colony finding the short way round with pheromone trails
 	SceneAbyss     Scene = "abyss"     // the deep sea: jellyfish, glowing wakes, a burglar alarm
+	SceneATP       Scene = "atp"       // ATP synthase: the rotary motor that makes ATP
+	ScenePhage     Scene = "phage"     // a bacteriophage landing and injecting its DNA
+	SceneChromatin Scene = "chromatin" // zoom out from DNA to nucleosomes to a chromosome
+	SceneOrbital   Scene = "orbital"   // the hydrogen atom's electron orbitals
 	SceneRadar     Scene = "radar"     // sessions as blips
 	SceneDisco     Scene = "disco"     // dance room behind the chat
 )
@@ -68,12 +72,16 @@ var sceneOrder = []Scene{
 	SceneFireflies,
 	SceneStarlings,
 	SceneDNA,
+	SceneChromatin,
 	SceneNeuron,
 	SceneMitosis,
 	ScenePhysarum,
 	SceneTuring,
 	SceneAnts,
 	SceneAbyss,
+	SceneATP,
+	ScenePhage,
+	SceneOrbital,
 	SceneRadar,
 	SceneDisco,
 }
@@ -139,6 +147,14 @@ func Alias(raw string) (Scene, bool) {
 		return SceneAnts, true
 	case "abyss", "deep", "deepsea", "deep-sea", "jellyfish", "jelly", "jellies", "ocean", "sea", "plankton", "bioluminescence", "atolla", "midnight":
 		return SceneAbyss, true
+	case "atp", "atp-synthase", "atpsynthase", "synthase", "rotor", "rotary", "proton", "mitochondria", "mitochondrion":
+		return SceneATP, true
+	case "phage", "bacteriophage", "t4", "virus", "lander":
+		return ScenePhage, true
+	case "chromatin", "nucleosome", "nucleosomes", "histone", "histones", "packing":
+		return SceneChromatin, true
+	case "orbital", "orbitals", "atom", "hydrogen", "electron", "quantum", "wavefunction", "schrodinger", "schrödinger":
+		return SceneOrbital, true
 	case "radar", "sonar", "scope":
 		return SceneRadar, true
 	case "disco", "party", "club", "dance", "dancefloor":
@@ -181,7 +197,8 @@ func Title(s Scene) string {
 	case SceneWarp, SceneEuropa, SceneQuasar, SceneSupernova, ScenePulsar, SceneBinary, SceneComet,
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
 		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings, SceneRadar,
-		SceneDisco, SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss:
+		SceneDisco, SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
+		SceneATP, ScenePhage, SceneChromatin, SceneOrbital:
 		return string(s)
 	default:
 		return string(SceneWarp)

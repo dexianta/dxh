@@ -224,7 +224,8 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawTransitField(c, an, st)
 	case SceneDisco:
 		drawDiscoField(c, an, mo.Pos, mo.Vel, mo.Event)
-	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss:
+	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
+		SceneATP, ScenePhage, SceneChromatin, SceneOrbital:
 		mo.bio.of(scene).draw(c, an, st, mo.Tick)
 	default:
 		drawWarpField(c, mo.Pos+mo.Drift, mo.Vel, mo.Event)
@@ -344,7 +345,8 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 		return collisionReadout(st.pos, st.drift)
 	case SceneTransit:
 		return transitReadout(st.pos, st.drift, st.vel)
-	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss:
+	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
+		SceneATP, ScenePhage, SceneChromatin, SceneOrbital:
 		return mo.bio.of(scene).readout(st, mo.Tick)
 	case SceneHole:
 		if !moving {
