@@ -63,6 +63,7 @@ type timelineTurnSpan struct {
 	endLine    int
 	prompt     string
 	openTag    string
+	ageTag     string
 	closeTag   string
 	closeLive  bool
 }

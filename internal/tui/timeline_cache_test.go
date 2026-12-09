@@ -150,7 +150,9 @@ func TestTimelineWideGutterMarginalia(t *testing.T) {
 	}
 
 	// Wide screen (180): 14-col gutter with HH:MM, edited filenames, tests/push/error badges, harness switch, ctx %, duration & live elapsed (no #N turn numbers).
-	wideLines := renderTimelineAt(snap, 180, false, false, "✦", now)
+	m := &Model{}
+	prose := m.renderTimelineCached(snap, 180, "✦", now)
+	wideLines := applyTurnGutter(prose, m.tlCache.spans, 0, 180, false)
 	widePlain := stripANSI(strings.Join(wideLines, "\n"))
 	for _, unwanted := range []string{"#1 ·", "#2 ·", "#3 ·"} {
 		if strings.Contains(widePlain, unwanted) {
@@ -158,7 +160,7 @@ func TestTimelineWideGutterMarginalia(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"11:02  ╭─ You",
+		"11:02  ╭─ You\n      ~3m ago  │",
 		"📎 1 img",
 		"✓ tests",
 		"✎ prose.go +1",
@@ -508,6 +510,9 @@ func TestStickyGutterWhenAskedAndElapsedSlideWithViewport(t *testing.T) {
 	if !strings.Contains(bottomLines[2], "09:55") {
 		t.Fatalf("expected 'when asked' 09:55 in top-left gutter at bottom scroll, got row 2: %q", bottomLines[2])
 	}
+	if !strings.Contains(bottomLines[3], "~3m ago") {
+		t.Fatalf("expected the relative age below the sticky timestamp, got row 3: %q", bottomLines[3])
+	}
 
 	// 2. Scrolled into the middle (both top & bottom of the turn clipped!):
 	//    "09:55" slides at top-left AND "2m30s" slides at bottom-left!
@@ -526,7 +531,14 @@ func TestStickyGutterWhenAskedAndElapsedSlideWithViewport(t *testing.T) {
 	if !strings.Contains(midNoSticky[2], "09:55") {
 		t.Fatalf("expected 09:55 to still slide at top-left when sticky prompt is hidden, got row 2: %q", midNoSticky[2])
 	}
+	if !strings.Contains(midNoSticky[3], "~3m ago") {
+		t.Fatalf("expected the relative age when sticky prompt is hidden, got row 3: %q", midNoSticky[3])
+	}
 	if !strings.Contains(midNoSticky[m.chatProseEndY], "2m30s") {
 		t.Fatalf("expected 2m30s to still slide at bottom-left when sticky prompt is hidden, got row %d: %q", m.chatProseEndY, midNoSticky[m.chatProseEndY])
+	}
+	m.now = now.Add(time.Minute)
+	if updated := strings.Split(stripANSI(m.View()), "\n")[3]; !strings.Contains(updated, "~4m ago") {
+		t.Fatalf("expected the relative age to update on the next minute, got row 3: %q", updated)
 	}
 }

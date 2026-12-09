@@ -6344,11 +6344,13 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 
 	var proseLines []string
+	var turnSpans []timelineTurnSpan
 	var tlHash uint64
 	if m.historyLoading && len(snap.Timeline) == 0 {
 		proseLines = []string{"", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Loading conversation history…"))}
 	} else {
 		proseLines = m.renderTimelineCached(snap, paneWidth, spin, m.currentNow())
+		turnSpans = m.tlCache.spans
 		tlHash = m.tlCache.key.timelineHash
 	}
 	totalLines := len(proseLines)
@@ -6386,8 +6388,8 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		}
 	}
 	hasStickyHeader := false
-	if !m.hideStickyPrompt && totalLines > viewportHeight && viewportHeight >= 6 && len(m.tlCache.spans) > 0 {
-		if sp, ok := findStickyTurnSpan(m.tlCache.spans, topIdx); ok {
+	if !m.hideStickyPrompt && totalLines > viewportHeight && viewportHeight >= 6 {
+		if sp, ok := findStickyTurnSpan(turnSpans, topIdx); ok {
 			maxRight := 0
 			if m.sidebarActive() && !m.sessionsBoxCollapsed() {
 				maxRight = max(0, paneWidth-m.floatingBoxWidth()-2)
@@ -6412,9 +6414,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			}
 		}
 	}
-	if totalLines > viewportHeight && len(m.tlCache.spans) > 0 {
-		visibleProse = applyStickyGutterAnchors(visibleProse, m.tlCache.spans, topIdx, paneWidth, hasStickyHeader)
-	}
+	visibleProse = applyTurnGutter(visibleProse, turnSpans, topIdx, paneWidth, hasStickyHeader)
 	composerTopRule := m.renderBottomDivider(paneWidth)
 	composerBottomRule := styleDivider.Render(strings.Repeat("─", paneWidth))
 
@@ -7784,10 +7784,14 @@ func truncateStyledHints(maxW int, styled string) string {
 }
 
 func relativeAge(t time.Time) string {
+	return relativeAgeAt(t, time.Now())
+}
+
+func relativeAgeAt(t, now time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
-	d := time.Since(t)
+	d := now.Sub(t)
 	switch {
 	case d < time.Minute:
 		return "now"

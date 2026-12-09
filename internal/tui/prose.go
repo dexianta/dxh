@@ -99,6 +99,18 @@ func formatGutterTurnOpen(_ int, ts, now time.Time, _ int) string {
 	return localTS.Format("Jan 2")
 }
 
+func formatGutterTurnAge(ts, now time.Time) string {
+	// Match the timeline cache's minute buckets so the label updates on each minute boundary.
+	switch age := relativeAgeAt(ts.Truncate(time.Minute), now.Truncate(time.Minute)); age {
+	case "":
+		return ""
+	case "now":
+		return "just now"
+	default:
+		return "~" + age + " ago"
+	}
+}
+
 func formatTurnDuration(start, end time.Time) string {
 	if start.IsZero() || end.IsZero() || !end.After(start) {
 		return ""
@@ -623,14 +635,18 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 					lines = append(lines, gutterBlank+railBlank+" "+styleUserPromptBg.Render(cell))
 				}
 			}
-			spans = append(spans, timelineTurnSpan{
+			span := timelineTurnSpan{
 				turnNum:    turnNum,
 				headerLine: headerLineIdx,
 				promptEnd:  len(lines),
 				prompt:     spanPrompt,
 				openTag:    meta.openTag,
 				closeTag:   meta.closeTag,
-			})
+			}
+			if meta.openTag != "" {
+				span.ageTag = formatGutterTurnAge(item.Timestamp, now)
+			}
+			spans = append(spans, span)
 
 		case "assistant":
 			body := trimAssistantText(item.Text)
@@ -861,10 +877,9 @@ func renderStickyPromptLine(sp timelineTurnSpan, paneWidth, maxRightCol int) (li
 	return line, sepLine, startX, endX, hideStartX, hideEndX
 }
 
-// applyStickyGutterAnchors slides each clipped turn's "when asked" timestamp to the top
-// of its visible left-gutter bracket and its elapsed duration to the bottom, so both stay
-// anchored in view while scrolling through long turns.
-func applyStickyGutterAnchors(visibleProse []string, spans []timelineTurnSpan, topIdx, paneWidth int, hasStickyHeader bool) []string {
+// applyTurnGutter places each turn's age below its timestamp and keeps the timing
+// labels in view when part of the turn is scrolled out of the viewport.
+func applyTurnGutter(visibleProse []string, spans []timelineTurnSpan, topIdx, paneWidth int, hasStickyHeader bool) []string {
 	gutterW := timelineLeftGutter(paneWidth)
 	if gutterW <= 0 || len(spans) == 0 || len(visibleProse) < 2 {
 		return visibleProse
@@ -896,22 +911,29 @@ func applyStickyGutterAnchors(visibleProse []string, spans []timelineTurnSpan, t
 	}
 
 	for _, sp := range spans {
-		if sp.endLine <= topIdx || sp.headerLine > botIdx {
+		if sp.headerLine > botIdx {
+			break
+		}
+		if sp.endLine <= topIdx {
 			continue
 		}
 		closeLine := sp.endLine - 1
 
-		// Top-clipped turn: slide "when asked" timestamp into top-most visible gutter row
-		// (when the sticky question header is showing, row 0 already carries sp.openTag).
-		if sp.headerLine < topIdx && sp.openTag != "" && !hasStickyHeader {
-			visEnd := min(len(visibleProse)-1, closeLine-topIdx)
-			if visEnd >= 1 {
-				for v := 0; v <= min(visEnd-1, 2); v++ {
+		openRow := sp.headerLine - topIdx
+		if openRow < 0 {
+			if hasStickyHeader {
+				openRow = 0 // The pinned question already carries the timestamp.
+			} else {
+				for v := 0; v <= min(2, len(visibleProse)-2, closeLine-topIdx-1); v++ {
 					if placeInBlank(v, sp.openTag, styleDim) {
+						openRow = v
 						break
 					}
 				}
 			}
+		}
+		if openRow >= 0 && openRow+1 < closeLine-topIdx {
+			placeInBlank(openRow+1, sp.ageTag, styleDim)
 		}
 
 		// Bottom-clipped turn: slide elapsed / duration into bottom-most visible gutter row.
