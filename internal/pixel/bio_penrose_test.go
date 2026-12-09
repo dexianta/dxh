@@ -200,6 +200,10 @@ func TestPenroseTwoDeflationsAreTheSunAgain(t *testing.T) {
 	}
 }
 
+// penColumn is the TUI's open column at 184×44, below the Sessions box and tip card, as the
+// TUI places it (internal/tui's spaceAnchorFor): the scene's main view.
+func penColumn() spaceAnchor { return NewAnchor(298, 96, 63.65, 40, 152, 8, 152) }
+
 // penState is the zoom at loop position u (0 … 4 generations) with nothing typed.
 func penState(u float64) ambientState {
 	return ambientState{drift: wrapModF(u-penOpen, penLoop) * penIdleLevel}
@@ -244,7 +248,7 @@ func TestPenroseStripPNG(t *testing.T) {
 	writePNG(t, dir+"/penrose_seam.png", mbGrid(seam, 5))
 	// The TUI's open column at 184×44 below the Sessions box and tip card (as the TUI places
 	// it), and the full-height column when they're gone.
-	column := NewAnchor(298, 96, 63.65, 40, 152, 8, 152)
+	column := penColumn()
 	tall := proseAnchor(184, 2, 42)
 	var tl []*image.RGBA
 	for _, u := range []float64{0.12, 1.3} {
@@ -256,6 +260,12 @@ func TestPenroseStripPNG(t *testing.T) {
 		t160 = append(t160, mbCropScale(frame(160, 40, NewAnchor(270, 88, 44.65, 40, 136, 8, 136), penState(u)), image.Rect(108*8, 0, 160*8, 40*16), 1))
 	}
 	writePNG(t, dir+"/penrose_column_160.png", mbGrid(t160, 2))
+	// The hand-over's fine half in the column: f ≈ 0.6 … 0.9, then the next generation.
+	var fine []*image.RGBA
+	for _, u := range []float64{0.6, 0.75, 0.9, 1.05} {
+		fine = append(fine, mbCropScale(frame(184, 44, penColumn(), penState(u)), image.Rect(113*8, 8*16, 184*8, 40*16), 1))
+	}
+	writePNG(t, dir+"/penrose_column_fine.png", mbGrid(fine, 4))
 	narrow := proseAnchor(100, 2, 28)
 	var tui, cols []*image.RGBA
 	for _, u := range []float64{0.12, 0.7, 1.3, 2.6} {
@@ -482,6 +492,22 @@ func TestPenroseSymmetryAndAperiodicity(t *testing.T) {
 			t.Fatalf("half %+v mirrored isn't in the tiling", h)
 		}
 	}
+	// Its centre: level 2 is the sun again (ten kite halves with their heads there), level
+	// 1 the star (ten dart halves with their tips there).
+	for lvl, dart := range map[int]bool{1: true, 2: false} {
+		n := 0
+		for _, h := range penAll(lvl, lvl, 2).at(lvl) {
+			if h.a == (pz{}) {
+				if h.dart != dart {
+					t.Fatalf("level %d: a %v half at the centre", lvl, h.dart)
+				}
+				n++
+			}
+		}
+		if n != 10 {
+			t.Fatalf("level %d: %d halves meet at the centre, want 10", lvl, n)
+		}
+	}
 	// Turned 36° it is not the same tiling (the sun turned 36° is the sun upside down).
 	missing := 0
 	for _, h := range g.at(2) {
@@ -590,7 +616,7 @@ func TestPenroseLoopsSeamlessly(t *testing.T) {
 	for _, sz := range []struct {
 		an   spaceAnchor
 		w, h int
-	}{{CenteredAnchor(120, 40), 240, 160}, {proseAnchor(184, 2, 42), 368, 176}} {
+	}{{CenteredAnchor(120, 40), 240, 160}, {proseAnchor(184, 2, 42), 368, 176}, {penColumn(), 368, 176}} {
 		draw := func(st ambientState) *dotCanvas {
 			c := newDotCanvas(sz.w, sz.h)
 			(&penroseBio{}).draw(c, sz.an, st, 0)
@@ -639,39 +665,45 @@ func TestPenroseDrawIsPure(t *testing.T) {
 // hand-over), only a modest share of the lit cells change brightness, and at rest only a
 // modest share even shift a dot — the slow crawl of lines, no shimmer.
 func TestPenroseMovesCalmlyAndSmoothly(t *testing.T) {
-	an := CenteredAnchor(180, 56)
-	for _, tc := range []struct {
-		name  string
-		vel   float64
-		start float64
-		limit float64
-	}{{"idle", 0, 0.2, 0.05}, {"idle, hand-over", 0, 0.6, 0.06}, {"typing", MaxVel, 0.1, 0.25}, {"typing, hand-over", MaxVel, 0.55, 0.3}} {
-		mo := Motion{Drift: penState(tc.start).drift}
-		mo.Vel = tc.vel
-		mo.Step(ScenePenrose, true)
-		prev, _ := mo.Frame(ScenePenrose, 180, 56, an, nil)
-		var flips, moved, lit float64
-		for k := 0; k < 16; k++ {
+	for _, view := range []struct {
+		name string
+		an   spaceAnchor
+		w, h int
+	}{{"gallery", CenteredAnchor(180, 56), 180, 56}, {"column", penColumn(), 184, 44}} {
+		an, w, h := view.an, view.w, view.h
+		for _, tc := range []struct {
+			name  string
+			vel   float64
+			start float64
+			limit float64
+		}{{"idle", 0, 0.2, 0.05}, {"idle, hand-over", 0, 0.6, 0.06}, {"typing", MaxVel, 0.1, 0.25}, {"typing, hand-over", MaxVel, 0.55, 0.3}} {
+			mo := Motion{Drift: penState(tc.start).drift}
 			mo.Vel = tc.vel
 			mo.Step(ScenePenrose, true)
-			cells, _ := mo.Frame(ScenePenrose, 180, 56, an, nil)
-			for j := range cells {
-				if cells[j].Bits != 0 || prev[j].Bits != 0 {
-					lit++
-					if cells[j].Ink != prev[j].Ink {
-						flips++
-					}
-					if cells[j].Bits != prev[j].Bits {
-						moved++
+			prev, _ := mo.Frame(ScenePenrose, w, h, an, nil)
+			var flips, moved, lit float64
+			for k := 0; k < 16; k++ {
+				mo.Vel = tc.vel
+				mo.Step(ScenePenrose, true)
+				cells, _ := mo.Frame(ScenePenrose, w, h, an, nil)
+				for j := range cells {
+					if cells[j].Bits != 0 || prev[j].Bits != 0 {
+						lit++
+						if cells[j].Ink != prev[j].Ink {
+							flips++
+						}
+						if cells[j].Bits != prev[j].Bits {
+							moved++
+						}
 					}
 				}
+				prev = cells
 			}
-			prev = cells
-		}
-		share := flips / lit
-		t.Logf("%s: %.1f%% of lit cells change brightness a tick (%.1f%% shift a dot)", tc.name, share*100, moved/lit*100)
-		if share > tc.limit || (tc.vel == 0 && moved/lit > 0.12) {
-			t.Fatalf("%s: %.0f%% of lit cells change brightness (%.0f%% their dots) every tick", tc.name, share*100, moved/lit*100)
+			share := flips / lit
+			t.Logf("%s, %s: %.1f%% of lit cells change brightness a tick (%.1f%% shift a dot)", view.name, tc.name, share*100, moved/lit*100)
+			if share > tc.limit || (tc.vel == 0 && moved/lit > 0.12) {
+				t.Fatalf("%s, %s: %.0f%% of lit cells change brightness (%.0f%% their dots) every tick", view.name, tc.name, share*100, moved/lit*100)
+			}
 		}
 	}
 }
@@ -706,7 +738,7 @@ func TestPenroseEnterLightsTheArcs(t *testing.T) {
 		name string
 		an   spaceAnchor
 		w, h int
-	}{{"gallery", CenteredAnchor(120, 40), 240, 160}, {"column", proseAnchor(184, 2, 42), 368, 176}} {
+	}{{"gallery", CenteredAnchor(120, 40), 240, 160}, {"tall column", proseAnchor(184, 2, 42), 368, 176}, {"column", penColumn(), 368, 176}} {
 		for _, u := range []float64{0.2, 0.7, 3.1} {
 			var s penroseBio
 			plain := newDotCanvas(tc.w, tc.h)
@@ -795,7 +827,7 @@ func TestPenroseEnterLightsTheArcs(t *testing.T) {
 // while the light runs. The light adds only a little to what the surge itself changes —
 // a gentle ping, even as a hand-over sets out.
 func TestPenroseEnterThroughMotionIsGentle(t *testing.T) {
-	an := proseAnchor(184, 2, 42)
+	an := penColumn()
 	run := func(start float64, enter bool) float64 {
 		mo := Motion{Drift: penState(start).drift}
 		mo.Step(ScenePenrose, true)
@@ -837,28 +869,33 @@ func TestPenroseFrameTimes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("timing")
 	}
-	an := CenteredAnchor(184, 44)
-	t0 := time.Now()
-	(&penroseBio{}).draw(newDotCanvas(368, 176), an, ambientState{}, 0)
-	first := time.Since(t0)
-	var s penroseBio
-	var worst, sum time.Duration
-	const n = 80
-	for k := 0; k < n; k++ {
-		st := penState(float64(k) * penLoop / n)
-		if k%5 == 0 {
-			st.event = pixelEventTicks - k%pixelEventTicks
-		}
-		c := newDotCanvas(368, 176)
+	for _, view := range []struct {
+		name string
+		an   spaceAnchor
+	}{{"full screen", CenteredAnchor(184, 44)}, {"column", penColumn()}} {
+		an := view.an
 		t0 := time.Now()
-		s.draw(c, an, st, 0)
-		d := time.Since(t0)
-		sum += d
-		worst = max(worst, d)
-	}
-	t.Logf("184×44: first frame %v, mean %v, worst %v", first, sum/n, worst)
-	if os.Getenv("DXH_PENROSE_STRICT") != "" && (worst > 6*time.Millisecond || first > 30*time.Millisecond) {
-		t.Fatalf("worst frame %v, first %v", worst, first)
+		(&penroseBio{}).draw(newDotCanvas(368, 176), an, ambientState{}, 0)
+		first := time.Since(t0)
+		var s penroseBio
+		var worst, sum time.Duration
+		const n = 80
+		for k := 0; k < n; k++ {
+			st := penState(float64(k) * penLoop / n)
+			if k%5 == 0 {
+				st.event = pixelEventTicks - k%pixelEventTicks
+			}
+			c := newDotCanvas(368, 176)
+			t0 := time.Now()
+			s.draw(c, an, st, 0)
+			d := time.Since(t0)
+			sum += d
+			worst = max(worst, d)
+		}
+		t.Logf("184×44 %s: first frame %v, mean %v, worst %v", view.name, first, sum/n, worst)
+		if os.Getenv("DXH_PENROSE_STRICT") != "" && (worst > 6*time.Millisecond || first > 30*time.Millisecond) {
+			t.Fatalf("%s: worst frame %v, first %v", view.name, worst, first)
+		}
 	}
 }
 

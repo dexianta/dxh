@@ -4,7 +4,7 @@ import "math"
 
 // Drawing /pixel penrose. The tiling is a round medallion centred on the sun: inside it the
 // tiles are drawn in full — fine outlines (periwinkle round the kites, rose round the darts),
-// a light wash of colour in each tile (the darts warmer and denser, so their stars and bow
+// a light wash of rose in the darts (the kites are left dark, so the darts' stars and bow
 // ties read at a glance), and over them the matching arcs, gold and teal, the brightest
 // thing in the picture. Towards the rim the arcs dim and the wash thins out, and beyond it
 // the tiling goes on as a faint dotted texture, so the medallion is a lit window onto a
@@ -20,7 +20,8 @@ const (
 	penLnPhi     = 0.48121182505960347
 	penTurn      = -math.Pi / 10 // the sun turned so one kite's axis points straight up
 	penFrontA    = 0.45          // the ring sets out from the centre at this point of a generation…
-	penFrontB    = 0.95          // …and has left the canvas by this one
+	penFrontB    = 0.92          // …crosses the medallion's rim at this one…
+	penFrontC    = 0.97          // …and hurries on through the faint texture, off the canvas by this
 	penSoft      = 4.0           // the ring's ragged edge (dots)
 	penSeamA     = 0.22          // the next generation's new edges start to show, faintly…
 	penSeamB     = 0.45          // …and are as clear as they get when the ring sets out
@@ -31,8 +32,8 @@ const (
 	penDartWash  = 0.3           // the darts' wash: dot density at full strength
 	penCore      = 0.66          // the medallion is at full strength out to this share of its radius…
 	penRim       = 1.0           // …and has faded into the texture by its rim (inside the open area)
-	penTraceV    = 11.0          // Enter: the light spreads from the centre this many dots a tick…
-	penTraceC    = 22.0          // …and runs along the curves this many…
+	penTraceV    = 8.5           // Enter: the light spreads to the rim in this many ticks…
+	penTraceC    = 4.25          // …and runs along the curves twice as fast…
 	penTraceHead = 0.6           // …a bright head (ticks)…
 	penTraceTail = 5.0           // …trailing a glow this many short edges long
 )
@@ -40,6 +41,7 @@ const (
 // penScratch is drawing's working memory, reused frame to frame.
 type penScratch struct {
 	lv    penLevels
+	still penLevels // the backdrop's
 	shine []float64 // per cell: the shimmer (NaN until needed)
 	cur   penCurves // the matching curves of the two generations in view (for Enter)
 	next  penCurves
@@ -51,6 +53,7 @@ type penView struct {
 	cx, cy    float64    // the sun's centre (dots)
 	bx, by    [4]float64 // the unit steps 1, ω, ω², ω³ on the canvas
 	box       mbBox      // the open column (beyond it only the faint texture)
+	clip      mbBox      // the halves worth generating meet this box
 	feather   bool
 	rad       float64 // the medallion's radius (dots)
 	core, rim float64 // full strength out to core, faded out by rim (dots)
@@ -58,6 +61,8 @@ type penView struct {
 	unit      float64 // a short edge of the current generation (dots)
 	front     float64 // the hand-over ring's radius (dots)
 	far       float64 // the canvas's far corner from the centre (dots)
+	traceV    float64 // Enter: how fast the light spreads (dots a tick)…
+	traceC    float64 // …and runs along the curves
 	seam      float64 // the next generation's new edges, ahead of the ring (density)
 	shineK    float64 // the shimmer's wave number (per dot)
 	shinePh   float64 // and its phase
@@ -94,15 +99,20 @@ func penGeometry(c *dotCanvas, an spaceAnchor) (cx, cy, rad float64, box mbBox) 
 
 // penEdge0 is a short edge's length, in dots, at the start of a generation (it grows to φ
 // times that before the next generation takes over).
-func penEdge0(rad float64) float64 { return clampF(rad/5.8, 8.5, 15) }
+func penEdge0(rad float64) float64 { return clampF(rad/5, 8.5, 15) }
 
 func newPenView(c *dotCanvas, an spaceAnchor, st ambientState) *penView {
+	return newPenViewAt(c, an, st, penClock(st))
+}
+
+// newPenViewAt is the view at loop position u (0 … 4).
+func newPenViewAt(c *dotCanvas, an spaceAnchor, st ambientState, u float64) *penView {
 	v := &penView{w: c.w, h: c.h, age: -1}
 	v.cx, v.cy, v.rad, v.box = penGeometry(c, an)
 	v.feather = mbFeather(v.box, c)
+	v.clip = v.box
 	v.core, v.rim = float64(v.rad*penCore), float64(v.rad*penRim)
 
-	u := penClock(st)
 	v.gen = min(int(u), 3)
 	f := u - float64(v.gen)
 	v.e0 = penEdge0(v.rad)
@@ -115,7 +125,8 @@ func newPenView(c *dotCanvas, an spaceAnchor, st ambientState) *penView {
 		v.by[i] = -float64(scale * (float64(x*sn) + float64(y*cs)))
 	}
 
-	// The ring: from the centre at penFrontA to past the canvas's far corner at penFrontB.
+	// The ring: from the centre at penFrontA out across the medallion (slowly, where it can
+	// be seen) to its rim at penFrontB, then past the canvas's far corner by penFrontC.
 	far := 0.0
 	cw, ch := float64(c.w), float64(c.h)
 	for _, p := range [4][2]float64{{0, 0}, {cw, 0}, {0, ch}, {cw, ch}} {
@@ -123,8 +134,9 @@ func newPenView(c *dotCanvas, an spaceAnchor, st ambientState) *penView {
 		far = math.Max(far, math.Sqrt(float64(dx*dx)+float64(dy*dy)))
 	}
 	v.far = far
-	reach := far + 2*penSoft
-	v.front = -penSoft - 1 + float64(reach*mbSmooth(penFrontA, penFrontB, f))
+	rim := v.rim + 2*penSoft
+	v.front = -penSoft - 1 + float64(rim*mbSmooth(penFrontA, penFrontB, f)) +
+		float64(math.Max(far+2*penSoft-rim, 0)*mbSmooth(penFrontB, penFrontC, f))
 	v.seam = float64(penSeamMax * mbSmooth(penSeamA, penSeamB, f))
 
 	// The shimmer: five plane waves at 72°, in step at the centre (so it keeps the tiling's
@@ -135,6 +147,8 @@ func newPenView(c *dotCanvas, an spaceAnchor, st ambientState) *penView {
 	travel := float64(st.drift*penShineV) + float64(st.pos*penShineVT)
 	v.shinePh = float64(2*math.Pi) * wrapModF(travel, 1)
 
+	// Enter's light is paced to the medallion, so it takes as long at every size.
+	v.traceV, v.traceC = v.rad/penTraceV, v.rad/penTraceC
 	if st.event > 0 {
 		v.age = float64(st.eventAge())
 	}
@@ -176,14 +190,15 @@ func (v *penView) finer(x, y int) bool {
 	return v.radius(x, y) < v.front+float64(penSoft*(hash01(y*7919+x, 7301)-0.5))
 }
 
-// keep culls: a half whose bounding box misses the canvas has nothing to draw.
+// keep culls: a half whose bounding box misses the clip box has nothing to draw.
 func (v *penView) keep(hf *penHalf) bool {
 	ax, ay := v.at(hf.a)
 	bx, by := v.at(hf.b)
 	cx, cy := v.at(hf.c)
 	x0, x1 := math.Min(ax, math.Min(bx, cx)), math.Max(ax, math.Max(bx, cx))
 	y0, y1 := math.Min(ay, math.Min(by, cy)), math.Max(ay, math.Max(by, cy))
-	return x1 >= -2 && y1 >= -2 && x0 <= float64(v.w)+2 && y0 <= float64(v.h)+2
+	return x1 >= float64(v.clip.x0-2) && y1 >= float64(v.clip.y0-2) &&
+		x0 <= float64(v.clip.x1+2) && y0 <= float64(v.clip.y1+2)
 }
 
 // penLine visits the dots of segment p–q, the same dots whichever way round it is given.
@@ -283,6 +298,9 @@ func (v *penView) shimmerAt(s *penScratch, col, row int) float64 {
 
 func drawPenrose(c *dotCanvas, an spaceAnchor, st ambientState, s *penScratch) {
 	v := newPenView(c, an, st)
+	if v.feather {
+		penBackdrop(c, an, st, s)
+	}
 	// Which generations show: the current one until the ring has passed the far corner,
 	// the next once the ring has set out (and, for its cracks, once they start to show).
 	showCur, showNext := v.front-penSoft/2 < v.far, v.front+penSoft/2 > 0
@@ -352,7 +370,7 @@ func drawPenrose(c *dotCanvas, an spaceAnchor, st ambientState, s *penScratch) {
 					if gl > 0 && hash01(y*7919+x, 7313) < float64(2*gl) {
 						c.use(mat)
 						c.set(x, y, inkMid)
-					} else if (x+2*y)%3 == 0 && c.at(x, y) == inkNone {
+					} else if (x+2*y)%3 == 0 && c.at(x, y) == inkNone && v.box.has(x, y) {
 						c.use(matPenFaint)
 						c.set(x, y, inkFar)
 					}
@@ -426,6 +444,25 @@ func drawPenrose(c *dotCanvas, an spaceAnchor, st ambientState, s *penScratch) {
 				})
 			}
 		}
+	}
+}
+
+// penBackdrop is the faint texture beyond the open column, among the prose: the tiling
+// going on, dotted, held still at a fixed scale (the zoom would set it crawling past the
+// text, fastest furthest from the centre).
+func penBackdrop(c *dotCanvas, an spaceAnchor, st ambientState, s *penScratch) {
+	v := newPenViewAt(c, an, st, 0.5)
+	v.clip = mbBox{0, 0, c.w, c.h}
+	s.still.build(v.gen, v.gen, v.keep)
+	c.use(matPenFaint)
+	for _, hf := range s.still.at(v.gen) {
+		dot := func(x, y int) {
+			if x >= 0 && y >= 0 && x < c.w && y < c.h && !v.box.has(x, y) && (x+2*y)%3 == 0 {
+				c.set(x, y, inkFar)
+			}
+		}
+		v.penLine(hf.a, hf.b, dot)
+		v.penLine(hf.b, hf.c, dot)
 	}
 }
 

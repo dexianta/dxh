@@ -44,7 +44,7 @@ func (cv *penCurves) build(v *penView, hs []penHalf, unit float64) {
 			for e := 0; e < 2; e++ {
 				x, y := v.at(a[1+e])
 				dx, dy := x-v.cx, y-v.cy
-				cv.when[arc][e] = math.Sqrt(float64(dx*dx)+float64(dy*dy)) / penTraceV
+				cv.when[arc][e] = math.Sqrt(float64(dx*dx)+float64(dy*dy)) / v.traceV
 			}
 			cv.length[arc] = float64(unit * penArcLen(hs[i].dart, k == 1))
 			cv.link[arc] = [2]int32{-1, -1}
@@ -76,7 +76,7 @@ func (cv *penCurves) build(v *penView, hs []penHalf, unit float64) {
 	for changed, sweeps := true, 0; changed && sweeps < n+2; sweeps++ {
 		changed = false
 		for a := 0; a < n; a++ {
-			dt := cv.length[a] / penTraceC
+			dt := cv.length[a] / v.traceC
 			w := &cv.when[a]
 			for e := 0; e < 2; e++ {
 				if t := w[e] + dt; t < w[1-e] {
@@ -102,6 +102,7 @@ type penTrace struct {
 	dt    float64    // and the time it takes to run along it
 	now   float64    // the light's age (ticks)
 	trail float64    // how long its glow lasts on a point (ticks)
+	speed float64    // how fast it spreads across the plane (dots a tick)
 	fade  float64    // 1 while it runs, falling to 0 as it fades
 }
 
@@ -111,9 +112,9 @@ func (cv *penCurves) trace(v *penView, arc int) penTrace {
 		return penTrace{}
 	}
 	return penTrace{
-		on: true, when: cv.when[arc], dt: cv.length[arc] / penTraceC, now: v.age + 1,
-		trail: float64(penTraceTail*v.e0) / penTraceC,
-		fade:  1 - mbSmooth(10, float64(pixelEventTicks)-0.5, v.age),
+		on: true, when: cv.when[arc], dt: cv.length[arc] / v.traceC, now: v.age + 1,
+		trail: float64(penTraceTail*v.e0) / v.traceC, speed: v.traceV,
+		fade: 1 - mbSmooth(10, float64(pixelEventTicks)-0.5, v.age),
 	}
 }
 
@@ -124,7 +125,7 @@ func (tr penTrace) level(t, r float64) int {
 		return 0
 	}
 	at := math.Min(tr.when[0]+float64(t*tr.dt), tr.when[1]+float64((1-t)*tr.dt))
-	at = math.Min(at, r/penTraceV)
+	at = math.Min(at, r/tr.speed)
 	switch e := tr.now - at; {
 	case e < 0 || e > tr.trail:
 		return 0
