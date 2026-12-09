@@ -198,6 +198,18 @@ const (
 	// slits: materials go here (at most 12)
 
 	// antenna: materials go here (at most 12)
+	matAntEHot    // antenna: the electric field lines near the antenna, and a spark's packet
+	matAntE       // antenna: field lines, electric cyan
+	matAntEMid    // antenna: field lines further out
+	matAntEFar    // antenna: field lines far out
+	matAntB       // antenna: the magnetic rings' near halves
+	matAntBFar    // antenna: their far halves
+	matAntPlus    // antenna: positive charge
+	matAntMinus   // antenna: negative charge
+	matAntRod     // antenna: the rod and the empty spheres
+	matAntCurrent // antenna: the rod lit by its current
+	matAntSpark   // antenna: Hertz's spark
+	matAntHaze    // antenna: specks in the doughnut of radiated power
 
 	// lorenz: materials go here (at most 12)
 
@@ -482,6 +494,18 @@ var pixelPaletteDark = [matCount][3]string{
 	// slits
 
 	// antenna
+	matAntEHot:    {"#C4F3FF", "#C4F3FF", "#C4F3FF"},
+	matAntE:       {"#4FD3F2", "#4FD3F2", "#4FD3F2"},
+	matAntEMid:    {"#2D8DB8", "#2D8DB8", "#2D8DB8"},
+	matAntEFar:    {"#22597A", "#22597A", "#22597A"},
+	matAntB:       {"#9C84F0", "#9C84F0", "#9C84F0"},
+	matAntBFar:    {"#5A4A96", "#5A4A96", "#5A4A96"},
+	matAntPlus:    {"#FF6A55", "#FF6A55", "#FF6A55"},
+	matAntMinus:   {"#5C86FF", "#5C86FF", "#5C86FF"},
+	matAntRod:     {"#B9C0CC", "#B9C0CC", "#B9C0CC"},
+	matAntCurrent: {"#FFE0A0", "#FFE0A0", "#FFE0A0"},
+	matAntSpark:   {"#F6F0FF", "#F6F0FF", "#F6F0FF"},
+	matAntHaze:    {"#26385A", "#26385A", "#26385A"},
 
 	// lorenz
 
