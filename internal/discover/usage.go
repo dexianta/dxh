@@ -90,8 +90,17 @@ func MergeUsageWindows(existing, incoming []core.UsageWindow, now time.Time) []c
 		if !w.ResetsAt.IsZero() && now.After(w.ResetsAt.Add(2*time.Minute)) {
 			return
 		}
-		if _, seen := byLabel[w.Label]; !seen {
+		prev, seen := byLabel[w.Label]
+		if !seen {
 			order = append(order, w.Label)
+		} else if !w.HasPercent && prev.HasPercent &&
+			(w.ResetsAt.IsZero() || prev.ResetsAt.IsZero() || absDuration(w.ResetsAt.Sub(prev.ResetsAt)) < 10*time.Minute) {
+			// A status-only update for the same window (Claude's rate_limit_event while far
+			// from a limit) must not blank the percentage the usage probe measured.
+			w.UsedPercent, w.HasPercent = prev.UsedPercent, true
+			if w.ResetsAt.IsZero() {
+				w.ResetsAt = prev.ResetsAt
+			}
 		}
 		byLabel[w.Label] = w
 	}
@@ -502,7 +511,7 @@ func ParseClaudeRateLimitJSON(raw []byte) (core.UsageWindow, bool) {
 	return w, true
 }
 
-func fetchClaudeUsage(_ context.Context, cached core.ProviderUsage) core.ProviderUsage {
+func fetchClaudeUsage(ctx context.Context, cached core.ProviderUsage) core.ProviderUsage {
 	now := time.Now()
 	u := core.ProviderUsage{
 		Harness:   core.HarnessClaude,
@@ -514,8 +523,20 @@ func fetchClaudeUsage(_ context.Context, cached core.ProviderUsage) core.Provide
 	u.Local5h = b5h
 	u.Local7d = b7d
 
+	if pu, ok := maybeProbeClaudePlanUsage(ctx, now); ok {
+		u.Windows = MergeUsageWindows(u.Windows, pu.windows, now)
+		if pu.plan != "" {
+			u.Plan = pu.plan
+		}
+		u.Source = "claude usage"
+		return u
+	}
 	if len(u.Windows) > 0 {
-		u.Source = "claude stream"
+		if cached.Source == "claude usage" {
+			u.Source = cached.Source
+		} else {
+			u.Source = "claude stream"
+		}
 	} else {
 		u.Source = "local logs"
 		u.Note = "Live 5h/7d % updates during Claude turns (or Ctrl+O → /usage)"
@@ -879,4 +900,11 @@ func truncateSimple(s string, maxLen int) string {
 		return s[:maxLen]
 	}
 	return s[:maxLen-1] + "…"
+}
+
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
 }
