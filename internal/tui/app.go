@@ -167,6 +167,7 @@ const (
 type Model struct {
 	catalogAssistant catalogAssistantState
 	catalogAsk       catalogAssistantState
+	catalogTopics    catalogAssistantState
 	catalogAsking    bool
 	catalogJump      catalogSourceJump
 	connectionPicker connectionPickerState
@@ -1103,14 +1104,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseMsg:
 		if m.mode == modeCatalogAssistant {
-			s := m.activeCatalogAssistant()
-			switch msg.Button {
-			case tea.MouseButtonWheelUp:
-				s.scroll -= 3
-			case tea.MouseButtonWheelDown:
-				s.scroll += 3
+			if !(m.catalogAsking && msg.Y == 1 && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft) {
+				m.scrollCatalogAssistant(msg)
+				return m, nil
 			}
-			return m, nil
 		}
 		if msg.Action == tea.MouseActionMotion {
 			prevURL, prevX, prevY := m.hoverLinkURL, m.hoverLinkX, m.hoverLinkY
@@ -1120,11 +1117,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if m.mode == modeCatalog {
+		if m.mode == modeCatalog || (m.mode == modeCatalogAssistant && m.catalogAsking && msg.Y == 1) {
 			// Click on top-level project folder tab (row Y == 1): left-click selects, right-click toggles pin.
 			if msg.Action == tea.MouseActionPress && msg.Y == 1 && (msg.Button == tea.MouseButtonLeft || msg.Button == tea.MouseButtonRight) {
 				for _, hit := range m.folderTabHits {
 					if msg.X >= hit.xStart && msg.X <= hit.xEnd {
+						m.mode = modeCatalog
+						m.catalogAsking = false
 						if hit.cwd == catalogTabNewFolder {
 							if msg.Button == tea.MouseButtonLeft {
 								m.openNewFolderSession("")
@@ -1143,6 +1142,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, m.ensureSelectedPeekCmd()
 					}
 				}
+			}
+			if m.catalogTopicsActive() {
+				m.scrollCatalogAssistant(msg)
+				return m, nil
 			}
 			// Click on any rendered link inside the Catalog Peek pane.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
@@ -1376,7 +1379,7 @@ func (m *Model) autoSelectInitialFolder() {
 		return
 	}
 	tabs, _, _ := m.buildCatalog()
-	if len(tabs) == 1 && tabs[0].Cwd == catalogTabNotes {
+	if len(tabs) == 2 && tabs[0].Cwd == catalogTabNotes {
 		m.catalogFolder = catalogTabNotes
 		m.catalogCursor = 0
 	}
@@ -1717,13 +1720,15 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		}
 	}
 
-	tabs := buildFolderTabs(tabSource, m.mgr.PinnedFolders(), archived)
+	tabs := append(buildFolderTabs(tabSource, m.mgr.PinnedFolders(), archived), folderTab{Cwd: catalogTabTopics, Label: "Topics"})
 
 	// Apply active top-level project folder filter (bypassed during active / search so
 	// searching always finds matching sessions across every project!).
 	activeFolder := m.catalogFolder
 	if q != "" {
 		activeFolder = ""
+	} else if activeFolder == catalogTabTopics {
+		return tabs, nil, nil
 	} else if activeFolder != "" {
 		foundTab := false
 		for _, t := range tabs {
@@ -2012,6 +2017,7 @@ func newestUpdatedAt(entries []catalogEntry) time.Time {
 
 func (m *Model) openCatalog() tea.Cmd {
 	m.mode = modeCatalog
+	m.catalogAsking = false
 	m.sidebarFocused = false
 	m.sidebarSection = sidebarSessions
 	m.catalogSearchMode = false
@@ -2074,6 +2080,12 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	if len(m.catalogFolderQuery) == 0 {
 		switch msg.String() {
+		case "alt+t":
+			m.catalogFolder = catalogTabTopics
+			m.catalogFolderChosen = true
+			m.catalogFolderFocus = false
+			m.catalogCursor = 0
+			return m, nil
 		case "B":
 			return m, m.openCatalogBrief("")
 		case "A":
@@ -2239,6 +2251,12 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 			return m, nil
+		}
+	}
+
+	if m.catalogTopicsActive() {
+		if cmd, handled := m.updateCatalogTopics(msg); handled {
+			return m, cmd
 		}
 	}
 
@@ -4930,7 +4948,11 @@ func (m *Model) View() string {
 	case modeCatalog:
 		out = m.viewCatalog()
 	case modeCatalogAssistant:
-		out = m.viewCatalogAssistant()
+		if m.catalogAsking {
+			out = m.viewCatalog()
+		} else {
+			out = m.viewCatalogAssistant(m.width, m.height)
+		}
 	case modeConnectionPicker:
 		out = m.viewConnectionPicker()
 	case modeChat:
@@ -5029,8 +5051,16 @@ func (m *Model) viewCatalog() string {
 	}
 
 	folderBar := m.renderFolderBar(tabs, m.width, spin)
+	if m.catalogTopicsActive() {
+		top := styleDivider.Render(strings.Repeat("─", m.width))
+		return strings.Join([]string{header, folderBar, top, m.viewCatalogAssistant(m.width, m.height-3)}, "\n")
+	}
+	askOpen := m.mode == modeCatalogAssistant && m.catalogAsking
 	listW := m.catalogListWidth()
 	peekOn := m.peekActive()
+	if askOpen && m.width >= 90 {
+		listW, peekOn = m.width*55/100, true
+	}
 	peekW := 0
 	if peekOn {
 		peekW = m.width - listW - 1
@@ -5048,7 +5078,10 @@ func (m *Model) viewCatalog() string {
 	}
 
 	var footerLines []string
-	if inlineLines := m.renderActiveInlinePanel(m.width); len(inlineLines) > 0 {
+	if askOpen && !peekOn {
+		footerLines = []string{bottomDivider}
+		footerLines = append(footerLines, strings.Split(m.viewCatalogAssistant(m.width, max(5, m.height/2)), "\n")...)
+	} else if inlineLines := m.renderActiveInlinePanel(m.width); len(inlineLines) > 0 {
 		footerLines = append([]string{bottomDivider}, inlineLines...)
 	} else if m.catalogFolderFocus {
 		ctx := "noquery"
@@ -5099,7 +5132,7 @@ func (m *Model) viewCatalog() string {
 		leftBody = append(leftBody, "", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Attaching session & loading recent history…")))
 	case len(flat) == 0 && m.catalogLoading:
 		leftBody = append(leftBody, "", "  "+styleDim.Render("Waiting for first provider to respond…"))
-	case len(tabs) == 0 && len(m.catalogQuery) == 0 && m.catalogFilterH == "" && onlyGenericLoadOlderRow(flat):
+	case len(tabs) == 1 && len(m.catalogQuery) == 0 && m.catalogFilterH == "" && onlyGenericLoadOlderRow(flat):
 		leftBody = append(leftBody, m.renderCatalogWelcome(listW, len(flat) > 0)...)
 	case len(flat) == 0:
 		leftBody = append(leftBody, "", "  "+styleMuted.Render("No matching sessions. Press [n] new or [0] all folders."))
@@ -5200,11 +5233,19 @@ func (m *Model) viewCatalog() string {
 
 	var body []string
 	if peekOn {
-		rightBody := m.renderPeekPane(selectedEntry, peekW, bodyBudget, spin)
+		var rightBody []string
+		if askOpen {
+			rightBody = strings.Split(m.viewCatalogAssistant(peekW, bodyBudget), "\n")
+		} else {
+			rightBody = m.renderPeekPane(selectedEntry, peekW, bodyBudget, spin)
+		}
 		vBar := styleDivider.Render("│")
 		body = make([]string, bodyBudget)
 		for i := 0; i < bodyBudget; i++ {
-			body[i] = padStyledWidth(leftBody[i], listW) + vBar + rightBody[i]
+			body[i] = padStyledWidth(leftBody[i], listW) + vBar
+			if i < len(rightBody) {
+				body[i] += clipANSIWidth(rightBody[i], peekW)
+			}
 		}
 	} else {
 		body = leftBody

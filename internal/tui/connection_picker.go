@@ -123,7 +123,7 @@ func (m *Model) selectLLMProvider(choice llmProviderChoice) tea.Cmd {
 		return nil
 	}
 	m.mode = s.back
-	if s.setting == catalogConnectionSetting {
+	if s.setting == catalogConnectionSetting && !m.catalogTopicsActive() {
 		if assistant := m.activeCatalogAssistant(); !assistant.editing {
 			return m.startCatalogAssistant(assistant.question)
 		}

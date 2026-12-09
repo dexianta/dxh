@@ -35,6 +35,7 @@ type catalogAssistantState struct {
 
 type catalogAssistantMsg struct {
 	ask      bool
+	topics   bool
 	seq      int
 	key      [32]byte
 	at       time.Time
@@ -69,10 +70,23 @@ func (s *catalogAssistantState) cancelRequest() {
 }
 
 func (m *Model) activeCatalogAssistant() *catalogAssistantState {
+	if m.catalogTopicsActive() {
+		return &m.catalogTopics
+	}
 	if m.catalogAsking {
 		return &m.catalogAsk
 	}
 	return &m.catalogAssistant
+}
+
+func (m *Model) scrollCatalogAssistant(msg tea.MouseMsg) {
+	s := m.activeCatalogAssistant()
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		s.scroll -= 3
+	case tea.MouseButtonWheelDown:
+		s.scroll += 3
+	}
 }
 
 func (m *Model) openCatalogBrief(folder string) tea.Cmd {
@@ -92,11 +106,17 @@ func (m *Model) openCatalogAsk() {
 }
 
 func (m *Model) startCatalogAssistant(question string) tea.Cmd {
-	s, ask := m.activeCatalogAssistant(), m.catalogAsking
+	topics := m.catalogTopicsActive()
+	s, ask := m.activeCatalogAssistant(), m.catalogAsking && !topics
+	if topics && s.loading {
+		return nil
+	}
 	s.cancelRequest()
 	s.question, s.editing = question, false
 	s.cursor, s.scroll = 0, 0
-	s.result = catalogAssistantMsg{}
+	if !topics {
+		s.result = catalogAssistantMsg{}
+	}
 	harness, conn, err := m.selectedLLMProvider(catalogConnectionSetting)
 	if harness == "" && conn.Name == "" && err == nil {
 		snap, _ := m.mgr.Snapshot(m.activeTaskID)
@@ -117,7 +137,9 @@ func (m *Model) startCatalogAssistant(question string) tea.Cmd {
 	folder := s.folder
 	var recent []catalogInsightSource
 	var key [32]byte
-	if question == "" {
+	if topics {
+		recent = catalogTopicSources(entries, m.mgr.ArchivedFolders(), m.currentNow())
+	} else if question == "" {
 		s.brief = catalogBriefEntries(entries, folder, m.currentNow())
 		recent = s.brief.recent
 		// Metadata changes invalidate the brief before spending another model call.
@@ -136,7 +158,7 @@ func (m *Model) startCatalogAssistant(question string) tea.Cmd {
 		}
 	}
 	if err != nil {
-		m.receiveCatalogAssistant(catalogAssistantMsg{ask: ask, seq: seq, err: err})
+		m.receiveCatalogAssistant(catalogAssistantMsg{ask: ask, topics: topics, seq: seq, err: err, at: time.Now()})
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 85*time.Second)
@@ -147,22 +169,25 @@ func (m *Model) startCatalogAssistant(question string) tea.Cmd {
 	}
 	return func() tea.Msg {
 		defer cancel()
-		msg := catalogAssistantMsg{ask: ask, seq: seq, key: key, backend: backend, provider: provider}
-		if question != "" {
+		msg := catalogAssistantMsg{ask: ask, topics: topics, seq: seq, key: key, backend: backend, provider: provider}
+		switch {
+		case topics:
+			msg.sources = catalogEnrichRecent(ctx, recent, true)
+		case ask:
 			msg.sources, msg.note, msg.index = catalogAskSources(ctx, mgr, entries, question, index)
 			var cited []catalogInsightSource
 			for i := len(prior) - 1; i >= 0; i-- {
 				cited = append(cited, prior[i].sources...)
 			}
 			msg.sources = addFollowUpSources(msg.sources, cited)
-		} else {
-			msg.sources = catalogEnrichRecent(ctx, recent)
+		default:
+			msg.sources = catalogEnrichRecent(ctx, recent, false)
 		}
 		if len(msg.sources) == 0 {
 			msg.at = time.Now()
 			return msg
 		}
-		prompt := catalogSynthesisPrompt(question, msg.sources)
+		prompt := catalogSynthesisPrompt(question, msg.sources, topics)
 		if question != "" && len(prior) > 0 {
 			prompt += "\nEarlier side exchanges, for resolving references in the question. Verify claims using the numbered sources above.\n"
 			for _, exchange := range prior {
@@ -176,7 +201,7 @@ func (m *Model) startCatalogAssistant(question string) tea.Cmd {
 			raw, msg.err = runPrivateHarness(ctx, runner, harness, prompt)
 		}
 		if msg.err == nil {
-			msg.items, msg.err = parseCatalogInsights(raw, len(msg.sources), question != "")
+			msg.items, msg.err = parseCatalogInsights(raw, len(msg.sources), ask, topics)
 		}
 		msg.at = time.Now()
 		return msg
@@ -185,13 +210,24 @@ func (m *Model) startCatalogAssistant(question string) tea.Cmd {
 
 func (m *Model) receiveCatalogAssistant(msg catalogAssistantMsg) {
 	s := &m.catalogAssistant
-	if msg.ask {
+	switch {
+	case msg.topics:
+		s = &m.catalogTopics
+	case msg.ask:
 		s = &m.catalogAsk
 	}
 	if s.seq != msg.seq {
 		return
 	}
 	s.cancel, s.loading = nil, false
+	if msg.topics {
+		if msg.err != nil && len(s.result.items) > 0 {
+			s.result.note = "Refresh failed. Showing topics from " + s.result.at.Local().Format("Jan 2 15:04") + ". " + msg.err.Error()
+		} else {
+			s.result = msg
+		}
+		return
+	}
 	if msg.ask && !msg.index.scannedAt.IsZero() {
 		s.askIndex = msg.index
 	}
@@ -238,7 +274,7 @@ func (m *Model) receiveCatalogAssistant(msg catalogAssistantMsg) {
 }
 
 func (m *Model) updateCatalogAssistant(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	s, ask := m.activeCatalogAssistant(), m.catalogAsking
+	s, ask := m.activeCatalogAssistant(), m.catalogAsking && !m.catalogTopicsActive()
 	key := msg.String()
 	if key == "ctrl+c" {
 		if s.loading {
@@ -253,6 +289,7 @@ func (m *Model) updateCatalogAssistant(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "esc":
 			if s.question == "" {
 				m.mode = modeCatalog
+				m.catalogAsking = false
 			} else {
 				s.editing = false
 			}
@@ -276,6 +313,7 @@ func (m *Model) updateCatalogAssistant(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			s.cancelRequest()
 		}
 		m.mode = modeCatalog
+		m.catalogAsking = false
 	case "r", "R":
 		return m, m.startCatalogAssistant(s.question)
 	case "a", "A":
@@ -293,11 +331,12 @@ func (m *Model) updateCatalogAssistant(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "pgdown":
 		s.scroll += max(1, m.height/2)
 	case "enter":
-		if s.cursor < len(s.sources) {
+		if s.cursor < len(s.sources) && !m.catalogImporting {
 			src := s.sources[s.cursor]
 			s.cancelRequest()
 			m.catalogJump = catalogSourceJump{taskID: src.entry.TaskID, anchor: src.ask}
 			m.mode = modeCatalog
+			m.catalogAsking = false
 			cmd := m.openCatalogSession(src.entry)
 			m.scrollFromBottom = 0
 			return m, cmd
@@ -306,15 +345,19 @@ func (m *Model) updateCatalogAssistant(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) viewCatalogAssistant() string {
-	s, ask := m.activeCatalogAssistant(), m.catalogAsking
-	width := min(110, max(1, m.width-4))
+func (m *Model) viewCatalogAssistant(paneWidth, height int) string {
+	topics := m.catalogTopicsActive()
+	s, ask := m.activeCatalogAssistant(), m.catalogAsking && !topics
+	width := min(110, max(1, paneWidth-4))
 	title := "Catalog Brief · All folders"
 	if s.folder != "" {
 		title = "Folder Brief · " + catalogInsightLine(filepath.Base(s.folder), 80)
 	}
 	if ask {
 		title = "Ask Catalog · All folders"
+	}
+	if topics {
+		title = "Topics · All folders"
 	}
 	header := []string{"  " + styleDrawerTitle.Render(truncateDisplay(title, width)), ""}
 	var rows []string
@@ -341,6 +384,11 @@ func (m *Model) viewCatalogAssistant() string {
 		}
 	}
 	hint := "Esc back · ↑/↓ sources · Enter open · PgUp/PgDn scroll · R refresh · C connection · A ask"
+	if ask {
+		hint = "A follow-up · Esc close · ↑/↓ sources · Enter open · c provider"
+	} else if topics {
+		hint = "↑/↓ sources · Enter open · r refresh · c provider · Tab folders"
+	}
 	switch {
 	case s.editing:
 		text("Ask about work, decisions, or blockers across all sessions.", true)
@@ -359,7 +407,7 @@ func (m *Model) viewCatalogAssistant() string {
 	default:
 		if ask {
 			text(s.question, true)
-		} else {
+		} else if !topics {
 			line(styleBold.Render(fmt.Sprintf("Needs you (%d)", s.brief.needCount)))
 			if len(s.brief.needs) == 0 {
 				text("No sessions waiting for you.", true)
@@ -383,26 +431,52 @@ func (m *Model) viewCatalogAssistant() string {
 		case s.result.err != nil:
 			text(catalogInsightLine(s.result.err.Error(), 420), true)
 		case len(s.result.items) == 0:
-			if ask {
+			switch {
+			case topics && s.result.at.IsZero():
+				text("Press Enter to group recent session discussions by topic and status.", false)
+				hint = "Enter generate · c provider · Tab folders"
+			case topics:
+				text("No topics found in recent sessions.", true)
+				hint = "r refresh · c provider · Tab folders"
+			case ask:
 				text("No answer in the session evidence.", true)
-			} else {
+			default:
 				text("No implementation outcomes in the recent replies.", true)
 			}
 		}
 		for _, item := range s.result.items {
+			if topics {
+				badge := styleDim
+				switch item.Status {
+				case "Awaiting approval":
+					badge = styleWarnBadge
+				case "In progress":
+					badge = styleRunBadge
+				case "Shipped", "Implemented":
+					badge = styleToolOK
+				}
+				line(badge.Render("["+item.Status+"]") + " " + styleBold.Render(truncateDisplay(item.Topic, max(1, width-len(item.Status)-3))))
+			}
 			text(item.Text, false)
 			for _, id := range item.Sources {
 				src := s.result.sources[id-1]
-				source(src, "↳ "+catalogInsightLine(src.entry.Title, 68)+" · "+string(src.entry.Harness))
+				label := "↳ " + catalogInsightLine(src.entry.Title, 68) + " · " + string(src.entry.Harness)
+				if topics && src.entry.Cwd != "" {
+					label += " · " + shortenPath(src.entry.Cwd)
+				}
+				source(src, label)
 				if ask && src.reply != "" {
 					text("    “"+catalogInsightLine(src.reply, 155)+"”", true)
 				}
+			}
+			if topics {
+				line("")
 			}
 		}
 		if s.result.note != "" {
 			text(catalogInsightLine(s.result.note, 420), true)
 		}
-		if !ask {
+		if !ask && !topics {
 			line("")
 			line(styleBold.Render(fmt.Sprintf("In progress (%d)", s.brief.workCount)))
 			if len(s.brief.working) == 0 {
@@ -423,14 +497,14 @@ func (m *Model) viewCatalogAssistant() string {
 			text("Summarized with "+catalogInsightLine(s.result.backend, 80), true)
 		}
 	}
-	budget := max(1, m.height-len(header)-2)
+	budget := max(1, height-len(header)-2)
 	if s.followSource && s.cursor < len(positions) {
 		pos := positions[s.cursor]
 		s.scroll = min(s.scroll, pos)
 		s.scroll = max(s.scroll, pos-budget+1)
 	}
 	s.followSource = false
-	start := 0
+	start := max(0, len(rows)-budget)
 	if !s.editing {
 		s.scroll = max(0, min(s.scroll, max(0, len(rows)-budget)))
 		start = s.scroll

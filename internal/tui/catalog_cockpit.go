@@ -24,13 +24,13 @@ type peekLoadedMsg struct {
 const (
 	catalogTabNotes     = "__notes__"
 	catalogTabArchived  = "__archived__"
+	catalogTabTopics    = "__topics__"
 	catalogTabNewFolder = "__new_folder__"
 )
 
-// isVirtualFolderTab reports whether a folder-bar tab is a bucket (Notes, Archived)
-// rather than a real project folder.
+// isVirtualFolderTab reports whether a tab represents a view instead of a folder.
 func isVirtualFolderTab(cwd string) bool {
-	return cwd == catalogTabNotes || cwd == catalogTabArchived
+	return cwd == catalogTabNotes || cwd == catalogTabArchived || cwd == catalogTabTopics
 }
 
 // inArchivedFolder reports whether a session's project folder is archived.
@@ -446,6 +446,13 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		}
 	}
 
+	// Reserve room for the global Topics tab when project tabs overflow.
+	var topicsTab folderTab
+	if width >= 24 && len(m.catalogFolderQuery) == 0 && len(tabs) > 0 && tabs[len(tabs)-1].Cwd == catalogTabTopics {
+		topicsTab = tabs[len(tabs)-1]
+		tabs = tabs[:len(tabs)-1]
+	}
+	topicsSelected := topicsTab.Cwd != "" && m.catalogFolder == catalogTabTopics
 	// Ensure active tab matches the current filter (falling back cleanly to All if none).
 	activeIdx := -1
 	for i, t := range tabs {
@@ -501,7 +508,7 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		text := t.Label
 		if t.Cwd == "" {
 			text = fmt.Sprintf("All (%d)", t.Count)
-		} else if isVirtualFolderTab(t.Cwd) {
+		} else if isVirtualFolderTab(t.Cwd) && t.Cwd != catalogTabTopics {
 			text = fmt.Sprintf("%s (%d)", t.Label, t.Count)
 		} else {
 			text = truncateMiddle(text, 18)
@@ -555,6 +562,11 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 
 	sep := styleDivider.Render("│")
 	sepW := lipgloss.Width(sep)
+	var topicsSeg string
+	if topicsTab.Cwd != "" {
+		topicsSeg = renderOne(topicsTab, topicsSelected)
+		width -= sepW + lipgloss.Width(topicsSeg)
+	}
 
 	var fitIndices []int
 	usedW := col
@@ -566,7 +578,7 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		if (idx < activeIdx && blockedLeft) || (idx > activeIdx && blockedRight) {
 			continue
 		}
-		seg := renderOne(tabs[idx], idx == activeIdx)
+		seg := renderOne(tabs[idx], idx == activeIdx && !topicsSelected)
 		extra := lipgloss.Width(seg)
 		if len(fitIndices) > 0 {
 			extra += sepW
@@ -610,7 +622,7 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 			col += sepW
 		}
 		t := tabs[idx]
-		seg := renderOne(t, idx == activeIdx)
+		seg := renderOne(t, idx == activeIdx && !topicsSelected)
 		sw := lipgloss.Width(seg)
 		if col+sw > width {
 			break
@@ -641,9 +653,18 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		col += sepW
 		hits = append(hits, folderTabHit{xStart: col, xEnd: col + plusW - 1, cwd: catalogTabNewFolder})
 		out.WriteString(plusSeg)
+		col += plusW
 	} else if len(fitIndices) == 0 && col+plusW <= width {
 		hits = append(hits, folderTabHit{xStart: col, xEnd: col + plusW - 1, cwd: catalogTabNewFolder})
 		out.WriteString(plusSeg)
+		col += plusW
+	}
+	if topicsSeg != "" {
+		out.WriteString(strings.Repeat(" ", max(0, width-col)))
+		out.WriteString(sep)
+		out.WriteString(topicsSeg)
+		x := width + sepW
+		hits = append(hits, folderTabHit{xStart: x, xEnd: x + lipgloss.Width(topicsSeg) - 1, cwd: topicsTab.Cwd})
 	}
 	m.folderTabHits = hits
 	return out.String()

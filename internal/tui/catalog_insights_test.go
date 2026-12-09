@@ -14,6 +14,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
 )
@@ -25,6 +26,74 @@ func writeCatalogFixture(t *testing.T, name, text string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestCatalogTopicsTabGroupsSessionsAndKeepsSources(t *testing.T) {
+	m := newSearchTestModel(t)
+	m.width, m.height = 65, 24
+	t.Cleanup(m.Close)
+	installed := discover.HarnessInstalledFn
+	discover.HarnessInstalledFn = func(h core.Harness) bool { return h == core.HarnessCodex }
+	t.Cleanup(func() { discover.HarnessInstalledFn = installed })
+	now := time.Now()
+	m.discoverRes.Sessions = []discover.Session{
+		{Harness: core.HarnessAgy, SessionID: "export", Title: "Build export", Cwd: "/work/alpha", UpdatedAt: now,
+			Transcript: writeCatalogFixture(t, "export.jsonl", "{\"type\":\"USER_INPUT\",\"content\":\"Add the export\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"Implemented the export.\"}\n")},
+		{Harness: core.HarnessClaude, SessionID: "deploy", Title: "Deploy export", Cwd: "/work/beta", Status: "needs_input", UpdatedAt: now,
+			Transcript: writeCatalogFixture(t, "deploy.jsonl", "{\"type\":\"user\",\"message\":{\"content\":\"Deploy the export\"}}\n{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Should I deploy the export?\"}]}}\n")},
+	}
+	for i := range 12 {
+		m.discoverRes.Sessions = append(m.discoverRes.Sessions, discover.Session{
+			Harness: core.HarnessAgy, SessionID: fmt.Sprintf("other-%d", i), Title: "Other", Cwd: fmt.Sprintf("/work/another-project-%d", i), UpdatedAt: now.Add(-time.Hour),
+		})
+	}
+	m.btwRunner = func(_ context.Context, opts adapter.BtwOptions, prompt string) (string, error) {
+		if !opts.TextOnly || !strings.Contains(prompt, "Implemented the export.") || !strings.Contains(prompt, "Should I deploy the export?") {
+			t.Fatalf("Topics did not receive both session excerpts for private synthesis:\n%s", prompt)
+		}
+		return `{"items":[{"topic":"Export","status":"Awaiting approval","text":"The export is ready to deploy.","sources":[1,2,99]},{"topic":"Fabricated","status":"other","text":"Invalid status.","sources":[1]}]}`, nil
+	}
+	m.View()
+	for _, hit := range m.folderTabHits {
+		if hit.cwd == catalogTabTopics {
+			m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: hit.xStart, Y: 1})
+			break
+		}
+	}
+	if !m.catalogTopicsActive() {
+		t.Fatal("Topics should be visible and clickable even when project tabs overflow")
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("Enter should generate the topics")
+	}
+	m.Update(cmd())
+	view := m.View()
+	assertLayoutFits(t, "topics", view, m.width, m.height)
+	for _, want := range []string{"[Awaiting approval] Export", "Deploy export", "Build export"} {
+		if !strings.Contains(stripANSI(view), want) {
+			t.Errorf("missing %q in Topics view:\n%s", want, view)
+		}
+	}
+	if len(m.catalogTopics.sources) != 2 || strings.Contains(view, "Fabricated") {
+		t.Fatal("Topics should retain only valid cited sources and statuses")
+	}
+}
+
+func TestAskCatalogKeepsSessionListVisible(t *testing.T) {
+	m := newSearchTestModel(t)
+	m.discoverRes.Sessions = []discover.Session{{
+		Harness: core.HarnessAgy, SessionID: "visible", Title: "Visible session", Cwd: "/work/alpha", UpdatedAt: time.Now(),
+	}}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'A'}})
+	for _, width := range []int{56, 120} {
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+		view := m.View()
+		if plain := stripANSI(view); !strings.Contains(plain, "Visible session") || !strings.Contains(plain, "Ask Catalog") || !strings.Contains(plain, "Topics") {
+			t.Errorf("width %d should show the session list and Ask panel:\n%s", width, plain)
+		}
+		assertLayoutFits(t, "ask panel", view, width, 24)
+	}
 }
 
 func TestCatalogBriefScopesAndCachesSelectedConnection(t *testing.T) {

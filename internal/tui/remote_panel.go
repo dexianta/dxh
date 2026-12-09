@@ -203,6 +203,7 @@ func (m *Model) stopRemoteAgent() {
 func (m *Model) Close() {
 	m.catalogAssistant.cancelRequest()
 	m.catalogAsk.cancelRequest()
+	m.catalogTopics.cancelRequest()
 	m.stopRemoteAgent()
 	m.cancelAllShellCmds()
 }

@@ -49,13 +49,14 @@ make install
 - **Project tabs.** Filter by folder, pin favorites, and archive folders you want to hide from the main list.
 - **Session previews.** Recent rows show the last prompt. The Peek pane shows the last exchange, model, and any pending input.
 - **Catalog Brief.** Press `B` for all sessions or `F` on a project tab. See what needs you, what sessions reported implementing in the last two days, and what's still running.
-- **Ask Catalog.** Press `A` to ask a question across projects and harnesses. Use `↑` and `↓` to select a source and `Enter` to open it. dxh searches session metadata and available transcript excerpts.
+- **Topics.** Open the Topics tab or press `Alt+T`, then press `Enter` to group recent session discussions by topic. See which work is shipped, implemented, in progress, discussed, or awaiting approval. Select a source and press `Enter` to open it. Press `r` to refresh.
+- **Ask Catalog.** Press `A` to open a panel alongside the session list and ask a question across projects and harnesses. Use `↑` and `↓` to select a source and `Enter` to open it. dxh searches session metadata and available transcript excerpts.
 - **Native CLI.** Press `Ctrl+O` to open a session in its own CLI. dxh syncs the transcript when you return.
 
 <details>
 <summary>Choose an LLM provider for Catalog and side questions</summary>
 
-Press `c` inside a Brief or answer, or `Ctrl+L` while typing a question, to choose Auto, a named installed harness, or a saved API endpoint. Harness requests use private one-shot calls. Press `n` to add an OpenAI-compatible API connection. In chat, `/btw connection` opens the same picker with a separate default for side questions.
+Press `c` in Topics, a Brief, or an answer, or `Ctrl+L` while typing a question, to choose Auto, a named installed harness, or a saved API endpoint. Harness requests use private one-shot calls. Press `n` to add an OpenAI-compatible API connection. In chat, `/btw connection` opens the same picker with a separate default for side questions.
 
 Ask Catalog keeps working when you close its panel. Reopen it with `A` to read the result, then press `A` again to ask a follow-up. It uses recent questions, answers, and session sources as context.
 
