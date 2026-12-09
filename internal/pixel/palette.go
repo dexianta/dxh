@@ -200,6 +200,18 @@ const (
 	// antenna: materials go here (at most 12)
 
 	// lorenz: materials go here (at most 12)
+	matLorenzColdFar   // lorenz: the left wing (round C−), dim: the far side and older trail
+	matLorenzCold      // lorenz: the left wing
+	matLorenzColdLit   // lorenz: the left wing, bright: near and recent
+	matLorenzWarmFar   // lorenz: the right wing (round C+), dim
+	matLorenzWarm      // lorenz: the right wing
+	matLorenzWarmLit   // lorenz: the right wing, bright
+	matLorenzGhostCold // lorenz: the long exposure behind the trail, left wing
+	matLorenzGhostWarm // lorenz: the long exposure, right wing
+	matLorenzHead      // lorenz: the particle, white-hot
+	matLorenzTwin      // lorenz: the twin Enter releases, and its fresh path
+	matLorenzTwinDim   // lorenz: the twin's older path
+	matLorenzFixed     // lorenz: the fixed points C± and the origin
 
 	// mandelbrot: materials go here (at most 12)
 
@@ -522,6 +534,18 @@ var pixelPaletteDark = [matCount][3]string{
 	// antenna
 
 	// lorenz
+	matLorenzColdFar:   {"#2D5280", "#2D5280", "#2D5280"},
+	matLorenzCold:      {"#4D8FD6", "#4D8FD6", "#4D8FD6"},
+	matLorenzColdLit:   {"#AEDCFF", "#AEDCFF", "#AEDCFF"},
+	matLorenzWarmFar:   {"#874A2C", "#874A2C", "#874A2C"},
+	matLorenzWarm:      {"#E38B4C", "#E38B4C", "#E38B4C"},
+	matLorenzWarmLit:   {"#FFD9A3", "#FFD9A3", "#FFD9A3"},
+	matLorenzGhostCold: {"#22344D", "#22344D", "#22344D"},
+	matLorenzGhostWarm: {"#43302A", "#43302A", "#43302A"},
+	matLorenzHead:      {"#FFFAF0", "#FFFAF0", "#FFFAF0"},
+	matLorenzTwin:      {"#7DF5A6", "#7DF5A6", "#7DF5A6"},
+	matLorenzTwinDim:   {"#3A8A5E", "#3A8A5E", "#3A8A5E"},
+	matLorenzFixed:     {"#8E94B8", "#8E94B8", "#8E94B8"},
 
 	// mandelbrot
 
