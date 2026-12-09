@@ -5,14 +5,14 @@ import "math"
 // The black hole's camera. A Schwarzschild hole with a thin disk looks the same from every
 // direction round the disk's axis, so the only way to see it from another angle is to change
 // the inclination: the camera rises slowly from the near-edge-on view (84.5°, where it opens and
-// lingers), through 60°, to 20° — almost face-on, where the arcs over and under the shadow merge
-// into one glowing ring and the Doppler asymmetry all but fades, the look of the Event Horizon
-// Telescope's M87* — and back down, then dips a little below the disk's plane (96°, the mirror
+// lingers), through 60°, to 20° — nearly face-on, where the arcs over and under the shadow merge
+// into one glowing ring round it, brighter on the side coming towards us (sin 20° still gives a
+// crescent), the look of the Event Horizon Telescope's M87* — and back down, then dips a little below the disk's plane (96°, the mirror
 // view: the band crosses above the middle and the big arc hangs underneath) and returns. The roll
 // drifts gently with it. Each leg eases in and out (smootherstep).
 //
 // The journey runs on its own clock, idle drift with a nudge from typing: a whole lap takes about
-// ten minutes at rest. Only the per-dot lensing map depends on the camera; it is traced on a
+// fifteen minutes at rest. Only the per-dot lensing map depends on the camera; it is traced on a
 // grid of inclinations every bhCamStep, ahead of time and a few rows per tick (advance), and the
 // frame blends the two nearest maps dot by dot — each dot swaps from one to the next at its own
 // fixed moment as the camera passes between them, so the picture glides rather than steps.
@@ -20,7 +20,7 @@ import "math"
 const (
 	bhHomeDeg  = 84.5  // the opening view
 	bhCamStep  = 0.5   // degrees between traced maps
-	bhCycle    = 200.0 // drift units per camera lap (≈ 10 min idle)
+	bhCycle    = 300.0 // drift units per camera lap (≈ 15 min idle)
 	bhCamType  = 0.008
 	bhMemoMaps = 6
 )
@@ -113,31 +113,49 @@ func (s *holeScene) lensAt(v bhView, k int) *bhMap {
 	s.uses++
 	for _, m := range s.memo {
 		if m != nil && m.v == v && m.k == k {
-			m.finish()
+			s.traced += m.finish()
 			m.used = s.uses
 			return m
 		}
 	}
-	m := bhNewMap(v, k)
-	m.finish()
+	m := bhReuseMap(s.victim(), v, k)
+	s.traced += m.finish()
 	m.used = s.uses
 	s.keep(m)
 	return m
 }
 
-// keep stores a map in the memo, in place of the one used longest ago.
-func (s *holeScene) keep(m *bhMap) {
+// slot is where the next map goes: an empty place, else the map used longest ago.
+func (s *holeScene) slot() int {
 	slot := 0
 	for i, o := range s.memo {
 		if o == nil {
-			slot = i
-			break
+			return i
 		}
 		if o.used < s.memo[slot].used {
 			slot = i
 		}
 	}
-	s.memo[slot] = m
+	return slot
+}
+
+// victim is the map the next one will replace (nil if there's room), for its storage. The maps
+// a frame is drawing from were just used, so they are never the victim.
+func (s *holeScene) victim() *bhMap {
+	if s.memo[0] == nil {
+		return nil
+	}
+	return s.memo[s.slot()]
+}
+
+// keep stores a map in the memo, in place of the one used longest ago.
+func (s *holeScene) keep(m *bhMap) {
+	i := s.slot()
+	if s.memo[i] != nil && s.memo[i].at == nil {
+		s.memo[i] = m // the victim, its storage now m's
+		return
+	}
+	s.memo[i] = m
 }
 
 // advance traces, a few rows a tick, the maps the camera will need next for the view last drawn.
@@ -161,12 +179,12 @@ func (s *holeScene) advance(st ambientState, tick int) {
 				m = o
 			}
 		}
+		s.uses++
 		if m == nil {
-			s.uses++
-			m = bhNewMap(s.view, kk)
-			m.used = s.uses
+			m = bhReuseMap(s.victim(), s.view, kk)
 			s.keep(m)
 		}
+		m.used = s.uses // wanted: keep it
 		budget -= m.buildRows(budget)
 		if budget <= 0 {
 			return

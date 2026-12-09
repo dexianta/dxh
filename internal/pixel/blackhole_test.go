@@ -5,6 +5,7 @@ import (
 	"image"
 	"math"
 	"os"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -344,13 +345,13 @@ func TestBlackHoleReadoutAndToast(t *testing.T) {
 	mo.Frame(SceneHole, 120, 40, an, nil)
 	idle := mo.Readout(SceneHole, nil)
 	check(idle)
-	if !strings.HasPrefix(idle, "i = 84° · ISCO orbit ") {
+	if !strings.HasPrefix(idle, "i = 84.5° · ISCO orbit ") {
 		t.Fatalf("idle readout %q", idle)
 	}
 	mo.Key(false)
 	mo.Step(SceneHole, true)
 	check(mo.Readout(SceneHole, nil))
-	if r := mo.Readout(SceneHole, nil); !strings.HasPrefix(r, "i = 84° · orbit ") || !strings.Contains(r, "×") {
+	if r := mo.Readout(SceneHole, nil); !strings.HasPrefix(r, "i = 84.5° · orbit ") || !strings.Contains(r, "×") {
 		t.Fatalf("typing readout %q", mo.Readout(SceneHole, nil))
 	}
 	mo.Send(SceneHole, true)
@@ -506,7 +507,7 @@ func TestBlackHoleFrameTimes(t *testing.T) {
 	t.Logf("184×44: table %v, first frame (map) %v, then %v a frame", table, first, each)
 }
 
-// TestBlackHoleLongReplay writes a long replay — a whole camera lap and then some (5,200 ticks:
+// TestBlackHoleLongReplay writes a long replay — a whole camera lap and then some (7,800 ticks:
 // idle stretches, typing in bursts, Enter now and then) — to compare the wasm build with native
 // byte for byte:
 //
@@ -523,7 +524,7 @@ func TestBlackHoleLongReplay(t *testing.T) {
 	var b []byte
 	for _, sz := range [][2]int{{184, 44}, {72, 30}, {120, 40}} {
 		var mo Motion
-		for s := 0; s < 5200; s++ {
+		for s := 0; s < 7800; s++ {
 			if s%400 < 60 && s%3 != 0 {
 				mo.Key(false)
 				mo.Key(s%7 == 0)
@@ -600,21 +601,26 @@ func TestBlackHoleEveryAngle(t *testing.T) {
 			t.Errorf("face-on x=%v: left %+v right %+v", x, l, r)
 		}
 	}
-	// The shadow: along every direction on the screen, the last dark ray is at b_c — inside it
-	// nothing but the disk in front; just outside it light that went round the hole.
-	for _, deg := range []float64{20, 60, 84.5, 96} {
-		i := deg * math.Pi / 180
-		si, ci := math.Sin(i), math.Cos(i)
-		for psi := 0.0; psi < 2*math.Pi; psi += 0.25 {
+	// The shadow and its photon ring, at every angle: along every direction on the screen, no
+	// light that went round the hole shows inside b_c; and just outside it — unless the disk in
+	// front covers it — there is light that went round, within the width drawn as the ring.
+	for _, deg := range []float64{20, 45, 60, 84.5, 90, 96} {
+		k := int(math.Round(deg / bhCamStep))
+		si, ci := math.Sin(bhGridRad(k)), math.Cos(bhGridRad(k))
+		_, _, ringW := bhGridLook(bhView{s: 5}, k)
+		for psi := 0.0; psi < 2*math.Pi; psi += 0.1 {
 			cp, sp := math.Cos(psi), math.Sin(psi)
 			if h, ok := bhTraceRay(cp*(bhBc-0.02), sp*(bhBc-0.02), si, ci); ok && h.ord > 0 {
 				t.Errorf("i=%v° ψ=%.2f: light that went round the hole inside the shadow", deg, psi)
 			}
-			if u := bhU(bhBc+0.02, math.Pi); u <= 0 || u >= 0.5 {
-				t.Fatalf("a ray just outside b_c should still be in flight at π")
+			covered, ring := false, false
+			for db := 1e-4; db <= ringW; db *= 1.25 {
+				h, ok := bhTraceRay(cp*(bhBc+db), sp*(bhBc+db), si, ci)
+				covered = covered || ok && h.ord == 0
+				ring = ring || ok && h.ord > 0
 			}
-			if u := bhU(bhBc-0.02, 4*math.Pi/3*2); u < 0.5 {
-				t.Errorf("a ray just inside b_c never falls in")
+			if !covered && !ring {
+				t.Errorf("i=%v° ψ=%.2f: no photon ring within %.2f M of b_c", deg, psi, ringW)
 			}
 		}
 	}
@@ -683,22 +689,17 @@ func TestBlackHoleCameraLapTimes(t *testing.T) {
 	an := proseAnchor(184, 2, 42)
 	var mo Motion
 	mo.Frame(SceneHole, 184, 44, an, nil)
+	traced := mo.hole.traced
 	n := int(bhCycle/IdleDrift) + 10
-	var stepSum, drawSum, stepWorst, drawWorst time.Duration
+	var ticks []time.Duration
 	var flips, lit float64
 	worstShare := 0.0
 	prev, _ := mo.Frame(SceneHole, 184, 44, an, nil)
 	for k := 0; k < n; k++ {
 		t0 := time.Now()
 		mo.Step(SceneHole, true)
-		d := time.Since(t0)
-		stepSum += d
-		stepWorst = max(stepWorst, d)
-		t0 = time.Now()
 		cells, _ := mo.Frame(SceneHole, 184, 44, an, nil)
-		d = time.Since(t0)
-		drawSum += d
-		drawWorst = max(drawWorst, d)
+		ticks = append(ticks, time.Since(t0))
 		var f, l float64
 		for j := range cells {
 			if cells[j].Bits != 0 || prev[j].Bits != 0 {
@@ -713,11 +714,19 @@ func TestBlackHoleCameraLapTimes(t *testing.T) {
 		worstShare = math.Max(worstShare, f/l)
 		prev = cells
 	}
-	t.Logf("lap of %d ticks: advance mean %v worst %v; frame mean %v worst %v; %.1f%% of lit cells change a tick (worst %.1f%%)",
-		n, stepSum/time.Duration(n), stepWorst, drawSum/time.Duration(n), drawWorst, 100*flips/lit, 100*worstShare)
-	// The camera's fastest moments (≈0.08° a tick, near edge-on where the foreshortened disk
-	// reshapes most) change about as much as typing flat out does.
-	if worstShare > 0.45 || flips/lit > 0.15 {
+	var sum time.Duration
+	for _, d := range ticks {
+		sum += d
+	}
+	sorted := append([]time.Duration(nil), ticks...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	t.Logf("lap of %d ticks (advance + frame): mean %v, p99 %v, max %v; %.1f%% of lit cells change a tick (worst %.1f%%)",
+		n, sum/time.Duration(n), sorted[n*99/100], sorted[n-1], 100*flips/lit, 100*worstShare)
+	if d := mo.hole.traced - traced; d != 0 {
+		t.Fatalf("draw had to trace %d rows itself: advance isn't tracing ahead", d)
+	}
+	// The camera's fastest moments (≈0.06° a tick) change about a third of the lit cells.
+	if worstShare > 0.35 || flips/lit > 0.12 {
 		t.Fatalf("idle, %.0f%% of lit cells change a tick on average, %.0f%% at worst", 100*flips/lit, 100*worstShare)
 	}
 }
