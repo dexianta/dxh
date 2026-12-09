@@ -202,6 +202,14 @@ const (
 	// mitosis: materials go here (at most 8; reuse matFlash and plain inks where you can)
 
 	// physarum: materials go here (at most 8; reuse matFlash and plain inks where you can)
+	matPhLemon  // physarum: the growing front, lemon yellow
+	matPhYellow // physarum: the plasmodium's yellow, the main tubes' cores
+	matPhGold   // physarum: tube walls
+	matPhOchre  // physarum: fine veins and old, thinning tubes
+	matPhSlime  // physarum: the slime trace it leaves where it has been
+	matPhOat    // physarum: an oat flake
+	matPhOatDim // physarum: a used-up flake's husk, the flake's shaded edge
+	matPhAgar   // physarum: agar specks, the dish's glass rim
 
 	// turing: materials go here (at most 8; reuse matFlash and plain inks where you can)
 
@@ -415,6 +423,14 @@ var pixelPaletteDark = [matCount][3]string{
 	// mitosis
 
 	// physarum
+	matPhLemon:  {"#FAF07A", "#FAF07A", "#FAF07A"},
+	matPhYellow: {"#F5CB2E", "#F5CB2E", "#F5CB2E"},
+	matPhGold:   {"#D99B1E", "#D99B1E", "#D99B1E"},
+	matPhOchre:  {"#9E6A1A", "#9E6A1A", "#9E6A1A"},
+	matPhSlime:  {"#4F4C26", "#4F4C26", "#4F4C26"},
+	matPhOat:    {"#EAD5A6", "#EAD5A6", "#EAD5A6"},
+	matPhOatDim: {"#8C7C5C", "#8C7C5C", "#8C7C5C"},
+	matPhAgar:   {"#33403C", "#33403C", "#33403C"},
 
 	// turing
 
