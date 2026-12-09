@@ -208,6 +208,14 @@ const (
 	// ants: materials go here (at most 8; reuse matFlash and plain inks where you can)
 
 	// abyss: materials go here (at most 8; reuse matFlash and plain inks where you can)
+	matAbyssSnowFar  // abyss: far marine snow, the siphonophore
+	matAbyssVeil     // abyss: tentacles, oral arms, mid-depth snow, bell interiors
+	matAbyssBell     // abyss: a translucent bell's rim, near snow
+	matAbyssGlow     // abyss: bioluminescence (~480 nm), the bell margins
+	matAbyssSpark    // abyss: a fresh flash
+	matAbyssEmber    // abyss: a flash fading out
+	matAbyssAtolla   // abyss: the red Atolla
+	matAbyssAtollaIn // abyss: the Atolla's stomach and rim
 
 	matCount
 )
@@ -421,6 +429,14 @@ var pixelPaletteDark = [matCount][3]string{
 	// ants
 
 	// abyss
+	matAbyssSnowFar:  {"#2B3545", "#2B3545", "#2B3545"},
+	matAbyssVeil:     {"#4D627C", "#4D627C", "#4D627C"},
+	matAbyssBell:     {"#A9BCD2", "#A9BCD2", "#A9BCD2"},
+	matAbyssGlow:     {"#3D9BE0", "#3D9BE0", "#3D9BE0"},
+	matAbyssSpark:    {"#9BE6FF", "#9BE6FF", "#9BE6FF"},
+	matAbyssEmber:    {"#1F5C78", "#1F5C78", "#1F5C78"},
+	matAbyssAtolla:   {"#6E2A3C", "#6E2A3C", "#6E2A3C"},
+	matAbyssAtollaIn: {"#A23A4E", "#A23A4E", "#A23A4E"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).
