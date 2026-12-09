@@ -243,6 +243,18 @@ const (
 	// primes: materials go here (at most 12)
 
 	// sunflower: materials go here (at most 12)
+	matSunEye      // sunflower: the youngest florets, closed green buds at the centre
+	matSunBud      // sunflower: older buds, yellow-green, about to open
+	matSunPollen   // sunflower: florets in bloom, the ring of pollen
+	matSunStigma   // sunflower: florets a day past, their stigmas curling orange
+	matSunSeedDeep // sunflower: ripening seeds, deep brown-black (inner)
+	matSunSeed     // sunflower: ripening seeds, brown
+	matSunSeedWarm // sunflower: the oldest seeds at the rim, warm brown
+	matSunSpiral   // sunflower: the tint along the highlighted parastichies
+	matSunPetalLit // sunflower: ray petals where the light falls
+	matSunPetal    // sunflower: ray petals, golden
+	matSunPetalDim // sunflower: ray petals in shade, and their bases
+	matSunGreen    // sunflower: bracts, stem and leaf
 
 	// fourier: materials go here (at most 12)
 	matFourierCircA // fourier: the epicycles, faint tints cycling by rank…
@@ -663,6 +675,18 @@ var pixelPaletteDark = [matCount][3]string{
 	// primes
 
 	// sunflower
+	matSunEye:      {"#4F7A32", "#4F7A32", "#4F7A32"},
+	matSunBud:      {"#A4AE45", "#A4AE45", "#A4AE45"},
+	matSunPollen:   {"#FFD84A", "#FFD84A", "#FFD84A"},
+	matSunStigma:   {"#EE9A30", "#EE9A30", "#EE9A30"},
+	matSunSeedDeep: {"#5A3522", "#5A3522", "#5A3522"},
+	matSunSeed:     {"#80502C", "#80502C", "#80502C"},
+	matSunSeedWarm: {"#AC7240", "#AC7240", "#AC7240"},
+	matSunSpiral:   {"#EDC47C", "#EDC47C", "#EDC47C"},
+	matSunPetalLit: {"#FFE98C", "#FFE98C", "#FFE98C"},
+	matSunPetal:    {"#FBC630", "#FBC630", "#FBC630"},
+	matSunPetalDim: {"#DE8E1E", "#DE8E1E", "#DE8E1E"},
+	matSunGreen:    {"#5E9238", "#5E9238", "#5E9238"},
 
 	// fourier
 	matFourierCircA: {"#45558C", "#45558C", "#45558C"},
