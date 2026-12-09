@@ -45,10 +45,31 @@ make install
   <img src="docs/images/catalog.png" alt="Session Catalog with project tabs and a preview of the selected session" width="100%">
 </p>
 
-- **Inbox groups.** `▲ NEEDS YOU` lists only sessions blocked on you: `▲` an approval or input request, `?` a question in the last reply, `✗` a failed turn you haven't looked at. `● UNREAD` lists turns that finished since you last looked. Pinned sessions (`★`) rank first in their group but never count as needing you. `Space` marks a session seen.
+- **Inbox groups.** `▲ NEEDS YOU` lists approvals, questions, and unseen failures. Opening a session clears unread status. A question stays open until you reply, the session moves on, or you dismiss it with `Space`. Pinned sessions rank first in their group.
 - **Project tabs.** Filter by folder, pin favorites, and archive folders you want to hide from the main list.
 - **Session previews.** Recent rows show the last prompt. The Peek pane shows the last exchange, model, and any pending input.
+- **Catalog Brief.** Press `B` for all sessions or `F` on a project tab. See what needs you, what sessions reported implementing in the last two days, and what's still running.
+- **Ask Catalog.** Press `A` to ask a question across projects and harnesses. Use `↑` and `↓` to select a source and `Enter` to open it. dxh searches session metadata and available transcript excerpts.
 - **Native CLI.** Press `Ctrl+O` to open a session in its own CLI. dxh syncs the transcript when you return.
+
+<details>
+<summary>Choose an LLM provider for Catalog and side questions</summary>
+
+Press `c` inside a Brief or answer, or `Ctrl+L` while typing a question, to choose Auto, a named installed harness, or a saved API endpoint. Harness requests use private one-shot calls. Press `n` to add an OpenAI-compatible API connection. In chat, `/btw connection` opens the same picker with a separate default for side questions.
+
+Ask Catalog keeps working when you close its panel. Reopen it with `A` to read the result, then press `A` again to ask a follow-up. It uses recent questions, answers, and session sources as context.
+
+Connections are saved in `~/.dxh/connections.json`, which you can also edit directly.
+
+```json
+[
+  {"name": "Local", "base_url": "http://127.0.0.1:11434/v1", "model": "your-local-model"}
+]
+```
+
+For an endpoint with authentication, enter the name of the environment variable holding the API key.
+
+</details>
 
 ## Chat and workflow
 

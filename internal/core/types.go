@@ -196,15 +196,25 @@ type SubagentInfo struct {
 // SessionMeta stores lightweight per-session inbox metadata (last seen timestamp + pinned flag)
 // keyed by "<harness>:<native_id>" or "task:<task_id>" so even unimported sessions support unread/pin.
 type SessionMeta struct {
-	Key        string    `json:"key"`
-	LastSeenAt time.Time `json:"last_seen_at,omitempty"`
-	Pinned     bool      `json:"pinned,omitempty"`
+	Key                 string    `json:"key"`
+	LastSeenAt          time.Time `json:"last_seen_at,omitempty"`
+	Pinned              bool      `json:"pinned,omitempty"`
+	QuestionDismissedAt time.Time `json:"question_dismissed_at,omitempty"`
 	// MarkedUnread is an explicit user flag ("keep unread") that stays on until the
 	// session is marked seen again.
 	MarkedUnread bool `json:"marked_unread,omitempty"`
 	// ArchivedAt marks a "folder:<cwd>" entry as archived (hidden from the Catalog folder
 	// bar into the Archived tab); zero means not archived.
 	ArchivedAt time.Time `json:"archived_at,omitempty"`
+}
+
+// PendingReply keeps a viewed question open until the user dismisses that turn.
+// The age check keeps untouched historical conversations out of the inbox.
+func (m SessionMeta) PendingReply(askedAt, now time.Time) bool {
+	if !m.QuestionDismissedAt.IsZero() && !askedAt.After(m.QuestionDismissedAt) {
+		return false
+	}
+	return askedAt.IsZero() || now.Sub(askedAt) <= 24*time.Hour || !m.LastSeenAt.Before(askedAt)
 }
 
 // BgTaskInfo tracks a non-daemon background shell command (e.g. agy run_command backgrounded

@@ -16,15 +16,16 @@ import (
 )
 
 type btwState struct {
-	TaskID   string
-	Harness  core.Harness
-	Question string
-	Answer   string
-	Err      string
-	Loading  bool
-	Visible  bool
-	Scroll   int
-	Seq      int
+	TaskID     string
+	Harness    core.Harness
+	Connection string
+	Question   string
+	Answer     string
+	Err        string
+	Loading    bool
+	Visible    bool
+	Scroll     int
+	Seq        int
 }
 
 type btwResultMsg struct {
@@ -131,13 +132,18 @@ func (m *Model) startBtwCmd(snap manager.TaskSnapshot, question string) tea.Cmd 
 	}
 	m.btwSeq++
 	seq := m.btwSeq
+	harness, conn, connErr := m.selectedLLMProvider(btwConnectionSetting)
 	st := &btwState{
-		TaskID:   snap.Task.ID,
-		Harness:  snap.Task.ActiveHarness,
-		Question: question,
-		Loading:  true,
-		Visible:  true,
-		Seq:      seq,
+		TaskID:     snap.Task.ID,
+		Harness:    snap.Task.ActiveHarness,
+		Connection: conn.Name,
+		Question:   question,
+		Loading:    true,
+		Visible:    true,
+		Seq:        seq,
+	}
+	if harness != "" {
+		st.Harness = harness
 	}
 	m.btwByTask[snap.Task.ID] = st
 
@@ -156,7 +162,17 @@ func (m *Model) startBtwCmd(snap manager.TaskSnapshot, question string) tea.Cmd 
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		ans, err := runner(ctx, opts, prompt)
+		var ans string
+		err := connErr
+		if err == nil {
+			if conn.Name != "" {
+				ans, err = conn.synthesize(ctx, prompt)
+			} else if harness != "" {
+				ans, err = runPrivateHarness(ctx, runner, harness, prompt)
+			} else {
+				ans, err = runner(ctx, opts, prompt)
+			}
+		}
 		return btwResultMsg{
 			taskID: taskID,
 			seq:    seq,
@@ -221,6 +237,9 @@ func renderBtwBox(st *btwState, width, maxBodyLines int, spin string) []string {
 	}
 
 	titleLeft := styleBrand.Render("◈ /btw") + styleDim.Render(" · ") + harnessStyle(st.Harness).Render(string(st.Harness))
+	if st.Connection != "" {
+		titleLeft = styleBrand.Render("◈ /btw") + styleDim.Render(" · ") + styleText.Render(catalogInsightLine(st.Connection, 40))
+	}
 	var titleHint string
 	if st.Loading {
 		titleHint = styleRunBadge.Render(spin + " thinking…")

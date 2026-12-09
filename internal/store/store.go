@@ -168,7 +168,32 @@ func (s *Store) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE parked_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'park';`)
 	_, _ = s.db.Exec(`ALTER TABLE session_meta ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = s.db.Exec(`ALTER TABLE session_meta ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;`)
+	if err := s.migrateQuestionDismissals(); err != nil {
+		return err
+	}
 	return s.migrateDraftsToNotes()
+}
+
+func (s *Store) migrateQuestionDismissals() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var present int
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('session_meta') WHERE name = 'question_dismissed_at'`).Scan(&present); err != nil {
+		return err
+	}
+	if present == 0 {
+		if _, err := tx.Exec(`ALTER TABLE session_meta ADD COLUMN question_dismissed_at INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+		// Keep previously seen historical questions quiet while resurfacing recent open questions.
+		if _, err := tx.Exec(`UPDATE session_meta SET question_dismissed_at = last_seen_at WHERE last_seen_at > 0 AND last_seen_at < ?`, time.Now().Add(-24*time.Hour).UnixNano()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) migrateDraftsToNotes() error {
@@ -511,7 +536,7 @@ func boolToInt(b bool) int {
 
 // ListSessionMeta loads all persisted inbox metadata (last seen & pin state) keyed by session_key.
 func (s *Store) ListSessionMeta() (map[string]core.SessionMeta, error) {
-	rows, err := s.db.Query(`SELECT session_key, last_seen_at, pinned, archived_at, marked_unread FROM session_meta`)
+	rows, err := s.db.Query(`SELECT session_key, last_seen_at, pinned, archived_at, marked_unread, question_dismissed_at FROM session_meta`)
 	if err != nil {
 		return nil, err
 	}
@@ -520,24 +545,28 @@ func (s *Store) ListSessionMeta() (map[string]core.SessionMeta, error) {
 	out := make(map[string]core.SessionMeta)
 	for rows.Next() {
 		var key string
-		var seenNs, archivedNs int64
+		var seenNs, archivedNs, dismissedNs int64
 		var pinned, markedUnread int
-		if err := rows.Scan(&key, &seenNs, &pinned, &archivedNs, &markedUnread); err != nil {
+		if err := rows.Scan(&key, &seenNs, &pinned, &archivedNs, &markedUnread, &dismissedNs); err != nil {
 			return nil, err
 		}
-		var seenAt, archivedAt time.Time
+		var seenAt, archivedAt, dismissedAt time.Time
 		if seenNs > 0 {
 			seenAt = time.Unix(0, seenNs)
 		}
 		if archivedNs > 0 {
 			archivedAt = time.Unix(0, archivedNs)
 		}
+		if dismissedNs > 0 {
+			dismissedAt = time.Unix(0, dismissedNs)
+		}
 		out[key] = core.SessionMeta{
-			Key:          key,
-			LastSeenAt:   seenAt,
-			Pinned:       pinned != 0,
-			MarkedUnread: markedUnread != 0,
-			ArchivedAt:   archivedAt,
+			Key:                 key,
+			LastSeenAt:          seenAt,
+			Pinned:              pinned != 0,
+			MarkedUnread:        markedUnread != 0,
+			ArchivedAt:          archivedAt,
+			QuestionDismissedAt: dismissedAt,
 		}
 	}
 	return out, rows.Err()
@@ -548,18 +577,22 @@ func (s *Store) UpsertSessionMeta(m core.SessionMeta) error {
 	if m.Key == "" {
 		return nil
 	}
-	var seenNs, archivedNs int64
+	var seenNs, archivedNs, dismissedNs int64
 	if !m.LastSeenAt.IsZero() {
 		seenNs = m.LastSeenAt.UnixNano()
 	}
 	if !m.ArchivedAt.IsZero() {
 		archivedNs = m.ArchivedAt.UnixNano()
 	}
+	if !m.QuestionDismissedAt.IsZero() {
+		dismissedNs = m.QuestionDismissedAt.UnixNano()
+	}
 	_, err := s.db.Exec(
-		`INSERT INTO session_meta (session_key, last_seen_at, pinned, archived_at, marked_unread)
-		 VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT(session_key) DO UPDATE SET last_seen_at = excluded.last_seen_at, pinned = excluded.pinned, archived_at = excluded.archived_at, marked_unread = excluded.marked_unread`,
-		m.Key, seenNs, boolToInt(m.Pinned), archivedNs, boolToInt(m.MarkedUnread),
+		`INSERT INTO session_meta (session_key, last_seen_at, pinned, archived_at, marked_unread, question_dismissed_at)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(session_key) DO UPDATE SET last_seen_at = excluded.last_seen_at, pinned = excluded.pinned, archived_at = excluded.archived_at, marked_unread = excluded.marked_unread,
+		 question_dismissed_at = max(session_meta.question_dismissed_at, excluded.question_dismissed_at)`,
+		m.Key, seenNs, boolToInt(m.Pinned), archivedNs, boolToInt(m.MarkedUnread), dismissedNs,
 	)
 	return err
 }

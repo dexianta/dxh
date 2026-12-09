@@ -201,6 +201,8 @@ func (m *Model) stopRemoteAgent() {
 
 // Close releases background resources owned by the TUI model (e.g. active remote control tunnel and shell commands).
 func (m *Model) Close() {
+	m.catalogAssistant.cancelRequest()
+	m.catalogAsk.cancelRequest()
 	m.stopRemoteAgent()
 	m.cancelAllShellCmds()
 }

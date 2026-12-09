@@ -43,7 +43,7 @@ func catalogKeymap() []keySection {
 			{Keys: "/", Desc: "Search every session (incl. older ones) · Enter opens the match · Esc clears", HintKey: "/", Hint: "search", HintPri: 2},
 		}},
 		{"SELECTED SESSION", []keyBinding{
-			{Keys: "Space", Desc: "Mark seen (clears ● ? ✗)", HintKey: "Space", Hint: "seen", HintPri: 4},
+			{Keys: "Space", Desc: "Dismiss a waiting question or toggle read/unread", HintKey: "Space", Hint: "seen/dismiss", HintPri: 4},
 			{Keys: "* b", Desc: "Pin / unpin ★ (ranks first, never \"needs you\")", HintKey: "*", Hint: "pin", HintPri: 6},
 			{Keys: "r", Desc: "Rename"},
 			{Keys: "f", Desc: "Parallel child session"},
@@ -63,6 +63,9 @@ func catalogKeymap() []keySection {
 			{Keys: "Ctrl+R", Desc: "Rescan for sessions"},
 		}},
 		{"PANELS & APP", []keyBinding{
+			{Keys: "B", Desc: "Summarize what needs you, landed, or is still running across Catalog", HintKey: "B", Hint: "brief", HintPri: 2},
+			{Keys: "F", Desc: "Summarize the current project folder"},
+			{Keys: "A", Desc: "Ask a question across Catalog", HintKey: "A", Hint: "ask", HintPri: 3},
 			{Keys: "u", Desc: "Usage limits (5h / weekly)", HintKey: "u", Hint: "usage", HintPri: 9},
 			{Keys: "y", Desc: "Permissions & sandbox panel"},
 			{Keys: "R", Desc: "Remote control from your phone"},

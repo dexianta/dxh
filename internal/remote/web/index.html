@@ -1355,6 +1355,7 @@ html.kb-open .composer-wrap {
   <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-top:4px">
     <div style="display:flex;gap:8px">
       <button class="opt-btn" id="btnMarkUnread" type="button">● Mark unread</button>
+      <button class="opt-btn" id="btnDismissQuestion" type="button" style="display:none">Dismiss question</button>
       <button class="opt-btn danger" id="btnKillSess">Kill &amp; Archive</button>
     </div>
     <div style="display:flex;gap:8px">
@@ -2853,7 +2854,7 @@ html.kb-open .composer-wrap {
     if (state.manualUnreadTaskId && state.manualUnreadTaskId === t.id) return;
     if (t.state === 'running' || t.state === 'needs_input' || t.pending_input) return;
     const curSummary = state.sessions.find(s => s.task_id && s.task_id === t.id);
-    const hasUnseen = !!(t.needs_reply || (curSummary && (curSummary.needs_input || curSummary.unread)));
+    const hasUnseen = !!(curSummary && curSummary.unread);
     if (!hasUnseen) return;
     const stamp = (curSummary && curSummary.updated_at) || t.updated_at || '';
     const seenKey = `${t.id}:${stamp}`;
@@ -3646,6 +3647,7 @@ html.kb-open .composer-wrap {
     const hasImages = state.pendingImages.length > 0;
     const isLocalCmd = !hasImages && /^\/(help|sessions|controls|host|scan|reload|new|sticky|unread|note|park|refresh)\b/i.test(trimmed);
     const onlineTask = state.connected && state.hostOnline && !!state.task;
+    $('btnDismissQuestion').style.display = onlineTask && state.task.needs_reply ? '' : 'none';
     elSend.disabled = !((onlineTask && (hasText || hasImages)) || isLocalCmd);
     elSaveComposerNote.disabled = !(onlineTask && hasText);
     elSaveComposerNote.classList.toggle('ready', onlineTask && hasText);
@@ -4524,6 +4526,12 @@ html.kb-open .composer-wrap {
   $('btnCloseControls').onclick = closeOverlays;
   $('btnMarkUnread').onclick = () => {
     markCurrentTaskUnread();
+    closeOverlays();
+  };
+  $('btnDismissQuestion').onclick = () => {
+    const t = state.task;
+    if (!t || !t.needs_reply) return;
+    sendWS({ type: 'dismiss_question', req_id: nextReqId(), task_id: t.id, question_at: t.updated_at });
     closeOverlays();
   };
   $('btnReloadApp').onclick = reloadPWAApp;

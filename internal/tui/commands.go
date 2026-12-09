@@ -58,11 +58,12 @@ var slashCommands = []slashCommand{
 	},
 	{
 		Name:    "btw",
-		Args:    "[side question|copy]",
+		Args:    "[side question|copy|connection]",
 		Desc:    "Ask an ephemeral side question without polluting chat history",
 		Details: "Runs a quick side query in a floating card; history of this session stays untouched.",
 		Options: []slashArgOption{
 			{Value: "copy", Desc: "Copy the latest /btw answer to clipboard"},
+			{Value: "connection", Desc: "Choose a harness or API provider for side questions"},
 		},
 	},
 	{

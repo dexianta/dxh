@@ -44,6 +44,8 @@ const (
 	modeDockInspect
 	modeRemote
 	modeRemoteServer
+	modeCatalogAssistant
+	modeConnectionPicker
 )
 
 var (
@@ -163,6 +165,11 @@ const (
 
 // Model is the root Bubble Tea model for dxh.
 type Model struct {
+	catalogAssistant catalogAssistantState
+	catalogAsk       catalogAssistantState
+	catalogAsking    bool
+	catalogJump      catalogSourceJump
+	connectionPicker connectionPickerState
 	mgr *manager.Manager
 
 	width  int
@@ -1000,6 +1007,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case catalogAssistantMsg:
+		m.receiveCatalogAssistant(msg)
+		return m, nil
+
 	case shellResultMsg:
 		recheck := m.afterShellRun(msg)
 		m.handleShellResult(msg)
@@ -1056,10 +1067,14 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case importDoneMsg:
 		m.catalogImporting = false
 		if msg.err != nil {
+			m.catalogJump = catalogSourceJump{}
 			m.setErrorToast("Import error: " + msg.err.Error())
 			return m, nil
 		}
 		m.setActiveTask(msg.task.ID)
+		if m.catalogJump.anchor != "" && m.catalogJump.taskID == "" {
+			m.catalogJump.taskID = msg.task.ID
+		}
 		if msg.openRename {
 			m.renameTaskID = msg.task.ID
 			m.renameBuf = []rune(msg.task.Name)
@@ -1087,6 +1102,16 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.resumeAfterReloadCmd()
 
 	case tea.MouseMsg:
+		if m.mode == modeCatalogAssistant {
+			s := m.activeCatalogAssistant()
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				s.scroll -= 3
+			case tea.MouseButtonWheelDown:
+				s.scroll += 3
+			}
+			return m, nil
+		}
 		if msg.Action == tea.MouseActionMotion {
 			prevURL, prevX, prevY := m.hoverLinkURL, m.hoverLinkX, m.hoverLinkY
 			m.updateMouseHover(msg.X, msg.Y)
@@ -1298,6 +1323,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch m.mode {
 		case modeCatalog:
 			return m.updateCatalog(msg)
+		case modeCatalogAssistant:
+			return m.updateCatalogAssistant(msg)
+		case modeConnectionPicker:
+			return m.updateConnectionPicker(msg)
 		case modeChat:
 			return m.updateChat(msg)
 		case modeHelp:
@@ -1424,9 +1453,8 @@ func (m *Model) ensureSelectedPeekCmd() tea.Cmd {
 	return m.ensurePeekCmd(flat[cur])
 }
 
-func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
+func (m *Model) catalogEntries() []catalogEntry {
 	snaps := m.mgr.SortedSnapshots()
-	q := strings.ToLower(strings.TrimSpace(string(m.catalogQuery)))
 
 	// Index discovered native sessions so imported dxh tasks inherit the authoritative
 	// native last-message timestamp, title, subagents, and summary.
@@ -1451,7 +1479,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			if e.LastUser == "" && cached.LastUser != "" && (e.PromptPreview == "" || cached.UpdatedAt.After(e.UpdatedAt)) {
 				e.PromptPreview = cached.LastUser
 			}
-			if !e.NeedsReply && cached.NeedsReply {
+			if e.LastUser == "" && e.LastAssistant == "" && !e.UpdatedAt.After(cached.UpdatedAt) && cached.NeedsReply {
 				e.NeedsReply = true
 			}
 			if len(e.Steps) == 0 && len(cached.Steps) > 0 {
@@ -1470,7 +1498,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			_, e.Summary = discover.FormatSubagentsOneLine(e.Subagents)
 		}
 
-		// Determine unread / waiting-on-your-reply status relative to last_seen_at.
+		// Reading and dismissing a question are independent actions.
 		isNewSinceSeen := false
 		if !e.UpdatedAt.IsZero() {
 			if !meta.LastSeenAt.IsZero() {
@@ -1486,23 +1514,9 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			e.Unread = false
 			e.NeedsReply = false
 		} else {
-			if meta.MarkedUnread {
-				e.Unread = true
-				e.NeedsReply = false
-			} else if !meta.LastSeenAt.IsZero() && !e.UpdatedAt.After(meta.LastSeenAt.Add(time.Second)) {
-				// User already saw/dismissed this turn -> clear both unread & question badges.
-				e.Unread = false
-				e.NeedsReply = false
-			} else {
-				e.Unread = isNewSinceSeen
-				// An unseen failure blocks you; once seen (Space / opened) it drops to RECENT with ✗.
-				e.Failed = e.Status == core.StateError && isNewSinceSeen
-				// Unseen older sessions (> 24h) ending in "?" (e.g. "How can I help you today?")
-				// shouldn't linger in NEEDS YOU forever.
-				if meta.LastSeenAt.IsZero() && !e.UpdatedAt.IsZero() && time.Since(e.UpdatedAt) > 24*time.Hour {
-					e.NeedsReply = false
-				}
-			}
+			e.Unread = meta.MarkedUnread || isNewSinceSeen
+			e.NeedsReply = e.NeedsReply && meta.PendingReply(e.UpdatedAt, m.currentNow())
+			e.Failed = e.Status == core.StateError && isNewSinceSeen
 		}
 		// YOUR TURN = the agent is blocked on you. Pins and plain unread replies are markers,
 		// not blockers (they used to pin sessions into YOUR TURN forever).
@@ -1549,7 +1563,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 				if summary == "" && ds.Summary != "" {
 					summary = ds.Summary
 				}
-				if !needsReply && ds.NeedsReply && status == core.StateIdle {
+				if !needsReply && ds.NeedsReply && status == core.StateIdle && !ds.UpdatedAt.Before(ts) && !s.LastLocalTurnAt.After(ds.UpdatedAt) {
 					needsReply = true
 				}
 				if !ds.UpdatedAt.IsZero() && !s.LastLocalTurnAt.After(ds.UpdatedAt) {
@@ -1608,31 +1622,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			continue
 		}
 		dsCopy := ds
-		st := core.StateIdle
-		switch ds.Status {
-		case "needs_input":
-			st = core.StateNeedsInput
-		case "running":
-			st = core.StateRunning
-		}
-		e := catalogEntry{
-			SessionKey:       key,
-			Harness:          ds.Harness,
-			Title:            core.CleanAgentLabel(ds.Title),
-			Cwd:              ds.Cwd,
-			Status:           st,
-			Activity:         ds.Status,
-			Summary:          ds.Summary,
-			PromptPreview:    ds.PromptPreview,
-			Model:            ds.Model,
-			Effort:           ds.Effort,
-			UpdatedAt:        ds.UpdatedAt,
-			NeedsReply:       ds.NeedsReply,
-			RunningSubagents: ds.RunningSubagents,
-			Subagents:        ds.Subagents,
-			NativeID:         ds.SessionID,
-			Discovered:       &dsCopy,
-		}
+		e := discoveredCatalogEntry(&dsCopy)
 		classifyInbox(&e)
 		all = append(all, e)
 	}
@@ -1655,6 +1645,29 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			Parked:     &pCopy,
 		})
 	}
+	return all
+}
+
+func discoveredCatalogEntry(ds *discover.Session) catalogEntry {
+	st := core.StateIdle
+	switch ds.Status {
+	case "needs_input":
+		st = core.StateNeedsInput
+	case "running":
+		st = core.StateRunning
+	}
+	return catalogEntry{
+		SessionKey: string(ds.Harness) + ":" + ds.SessionID, Harness: ds.Harness,
+		Title: core.CleanAgentLabel(ds.Title), Cwd: ds.Cwd, Status: st, Activity: ds.Status,
+		Summary: ds.Summary, PromptPreview: ds.PromptPreview, Model: ds.Model, Effort: ds.Effort,
+		UpdatedAt: ds.UpdatedAt, NeedsReply: ds.NeedsReply, RunningSubagents: ds.RunningSubagents,
+		Subagents: ds.Subagents, NativeID: ds.SessionID, Discovered: ds,
+	}
+}
+
+func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
+	all := m.catalogEntries()
+	q := strings.ToLower(strings.TrimSpace(string(m.catalogQuery)))
 
 	// Apply harness & search filters BEFORE building project tabs so tabs always remain browsable.
 	var baseFiltered []catalogEntry
@@ -2059,6 +2072,22 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if len(m.catalogFolderQuery) == 0 {
+		switch msg.String() {
+		case "B":
+			return m, m.openCatalogBrief("")
+		case "A":
+			m.openCatalogAsk()
+			return m, nil
+		case "F":
+			if m.catalogFolder != "" && !isVirtualFolderTab(m.catalogFolder) {
+				return m, m.openCatalogBrief(projectRootForTab(m.catalogFolder))
+			}
+			m.setToast("Select a project folder tab for a folder brief")
+			return m, nil
+		}
+	}
+
 	tabs, _, flat := m.buildCatalog()
 	if m.catalogCursor >= len(flat) && len(flat) > 0 {
 		m.catalogCursor = len(flat) - 1
@@ -2280,7 +2309,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if sel.LoadMoreOlder != 0 {
 				return m, nil
 			}
-			if sel.Unread || sel.NeedsReply || sel.Failed {
+			if sel.NeedsReply {
+				m.mgr.DismissSessionQuestion(sel.SessionKey, sel.UpdatedAt)
+				m.setToast("Dismissed question: " + truncateDisplay(sel.Title, 28))
+			} else if sel.Unread || sel.Failed {
 				seenAt := time.Now()
 				if sel.UpdatedAt.After(seenAt) {
 					seenAt = sel.UpdatedAt
@@ -2437,17 +2469,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.openDelegateParked(*sel.Parked)
 			return m, nil
 		}
-		seenAt := time.Now()
-		if sel.UpdatedAt.After(seenAt) {
-			seenAt = sel.UpdatedAt
-		}
-		m.mgr.MarkSessionSeen(sel.SessionKey, seenAt)
-		if sel.TaskID != "" {
-			m.setActiveTask(sel.TaskID)
-			m.mode = modeChat
-			return m, tea.Batch(m.syncHistoryCmd(sel.TaskID, false, false), m.ensureGitStatusCmd(sel.Cwd))
-		}
-		return m, m.importEntryCmd(sel, false)
+		return m, m.openCatalogSession(sel)
 
 	case "n":
 		cwd := m.catalogFolder
@@ -2603,6 +2625,20 @@ func (m *Model) syncHistoryCmd(taskID string, force, manual bool) tea.Cmd {
 		n, err := mgr.SyncHistory(ctx, taskID, force)
 		return historySyncMsg{taskID: taskID, count: n, manual: manual, err: err}
 	}
+}
+
+func (m *Model) openCatalogSession(e catalogEntry) tea.Cmd {
+	seenAt := time.Now()
+	if e.UpdatedAt.After(seenAt) {
+		seenAt = e.UpdatedAt
+	}
+	m.mgr.MarkSessionSeen(e.SessionKey, seenAt)
+	if e.TaskID == "" {
+		return m.importEntryCmd(e, false)
+	}
+	m.setActiveTask(e.TaskID)
+	m.mode = modeChat
+	return tea.Batch(m.syncHistoryCmd(e.TaskID, false, false), m.ensureGitStatusCmd(e.Cwd))
 }
 
 func (m *Model) importEntryCmd(e catalogEntry, openRename bool) tea.Cmd {
@@ -3721,6 +3757,10 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 
 	case "btw":
 		q := strings.TrimSpace(args)
+		if strings.EqualFold(q, "connection") {
+			m.openConnectionPicker(btwConnectionSetting)
+			return m, nil
+		}
 		if q == "" {
 			if st := m.activeBtw(); st != nil {
 				st.Visible = !st.Visible
@@ -4889,6 +4929,10 @@ func (m *Model) View() string {
 	switch m.mode {
 	case modeCatalog:
 		out = m.viewCatalog()
+	case modeCatalogAssistant:
+		out = m.viewCatalogAssistant()
+	case modeConnectionPicker:
+		out = m.viewConnectionPicker()
 	case modeChat:
 		origScene, origOff, origMono := m.pixelScene, m.pixelArtOff, m.pixelMono
 		if pScene, pOff, pMono, ok := m.pixelPreviewState(); ok {
@@ -5460,7 +5504,7 @@ func (m *Model) cycleActiveSession(delta int) {
 	next := (cur + delta + len(ordered)) % len(ordered)
 	nextSnap := ordered[next].snap
 	m.setActiveTask(nextSnap.Task.ID)
-	// Mark newly focused session as seen so its unread/question badge clears cleanly.
+	// Mark the newly focused session as read and leave its question open.
 	key := sessionKeyFor(nextSnap.Task.ActiveHarness, nextSnap.NativeID, nextSnap.Task.ID)
 	seenAt := time.Now()
 	if nextSnap.LastMessageAt.After(seenAt) {
@@ -5491,22 +5535,17 @@ func (m *Model) sessionUnreadOrQuestion(s manager.TaskSnapshot) (unread bool, ne
 	}
 	key := sessionKeyFor(s.Task.ActiveHarness, s.NativeID, s.Task.ID)
 	meta := m.mgr.SessionMeta(key)
-	if !meta.LastSeenAt.IsZero() && !ts.After(meta.LastSeenAt.Add(time.Second)) {
-		return false, false
-	}
 	needsReply = s.NeedsReply
-	if cached, ok := m.peekCache[key]; ok && cached.NeedsReply {
+	if cached, ok := m.peekCache[key]; ok && s.LastUser == "" && s.LastAssistant == "" && !ts.After(cached.UpdatedAt) && cached.NeedsReply {
 		needsReply = true
 	}
+	needsReply = needsReply && meta.PendingReply(ts, m.currentNow())
 	if meta.LastSeenAt.IsZero() {
-		if time.Since(ts) > 24*time.Hour {
-			needsReply = false
-		}
 		unread = time.Since(ts) <= 2*time.Hour
 	} else {
-		unread = true
+		unread = ts.After(meta.LastSeenAt.Add(time.Second))
 	}
-	return unread, needsReply
+	return meta.MarkedUnread || unread, needsReply
 }
 
 type sidebarItem struct {
@@ -6394,6 +6433,20 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	m.scrollAnchorWidth = paneWidth
 	m.scrollAnchorTotal = totalLines
 	m.scrollAnchorHash = tlHash
+
+	if j := m.catalogJump; j.taskID == snap.Task.ID && j.anchor != "" {
+		for i := len(turnSpans) - 1; i >= 0; i-- {
+			if turnSpans[i].prompt == j.anchor {
+				m.scrollFromBottom = max(0, totalLines-viewportHeight-turnSpans[i].headerLine)
+				m.catalogJump = catalogSourceJump{}
+				break
+			}
+		}
+		if !m.historyLoading && m.catalogJump.anchor != "" {
+			m.catalogJump = catalogSourceJump{}
+			m.setToast("Opened source session · cited turn is outside the loaded view")
+		}
+	}
 
 	visibleProse := sliceViewport(proseLines, viewportHeight, &m.scrollFromBottom)
 	if m.scrollFromBottom == 0 {

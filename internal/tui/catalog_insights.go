@@ -1,0 +1,441 @@
+package tui
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/dexianta/dxh/internal/adapter"
+)
+
+type catalogAssistantState struct {
+	folder       string
+	editing      bool
+	input        []rune
+	question     string
+	brief        catalogInsightBrief
+	result       catalogAssistantMsg
+	briefs       map[string]catalogAssistantMsg
+	exchanges    []catalogAskExchange
+	askIndex     catalogAskIndex
+	loading      bool
+	cancel       context.CancelFunc
+	seq          int
+	sources      []catalogInsightSource
+	cursor       int
+	scroll       int
+	followSource bool
+}
+
+type catalogAssistantMsg struct {
+	ask      bool
+	seq      int
+	key      [32]byte
+	at       time.Time
+	backend  string
+	provider [32]byte
+	index    catalogAskIndex
+	sources  []catalogInsightSource
+	items    []catalogInsightItem
+	note     string
+	err      error
+}
+
+type catalogAskExchange struct {
+	question string
+	answer   string
+	sources  []catalogInsightSource
+	provider [32]byte
+}
+
+type catalogSourceJump struct {
+	taskID string
+	anchor string
+}
+
+func (s *catalogAssistantState) cancelRequest() {
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	s.loading = false
+	s.seq++
+}
+
+func (m *Model) activeCatalogAssistant() *catalogAssistantState {
+	if m.catalogAsking {
+		return &m.catalogAsk
+	}
+	return &m.catalogAssistant
+}
+
+func (m *Model) openCatalogBrief(folder string) tea.Cmd {
+	m.catalogAsking = false
+	m.catalogAssistant.folder = folder
+	m.mode = modeCatalogAssistant
+	return m.startCatalogAssistant("")
+}
+
+func (m *Model) openCatalogAsk() {
+	s := &m.catalogAsk
+	if !s.loading && (s.question == "" || (m.mode == modeCatalogAssistant && m.catalogAsking)) {
+		s.editing, s.input = true, nil
+	}
+	m.catalogAsking = true
+	m.mode = modeCatalogAssistant
+}
+
+func (m *Model) startCatalogAssistant(question string) tea.Cmd {
+	s, ask := m.activeCatalogAssistant(), m.catalogAsking
+	s.cancelRequest()
+	s.question, s.editing = question, false
+	s.cursor, s.scroll = 0, 0
+	s.result = catalogAssistantMsg{}
+	harness, conn, err := m.selectedLLMProvider(catalogConnectionSetting)
+	if harness == "" && conn.Name == "" && err == nil {
+		snap, _ := m.mgr.Snapshot(m.activeTaskID)
+		harness = catalogFallbackHarness(snap.Task.ActiveHarness)
+	}
+	backend := conn.Name
+	if backend == "" {
+		backend = string(harness)
+	}
+	provider := sha256.Sum256([]byte(fmt.Sprintf("%q|%q|%q|%q", backend, conn.BaseURL, conn.Model, conn.APIKeyEnv)))
+	prior, index := s.exchanges, s.askIndex
+	if len(prior) > 0 && prior[len(prior)-1].provider != provider {
+		prior = nil
+	}
+	mgr := m.mgr
+	entries := m.catalogEntries()
+	seq := s.seq
+	folder := s.folder
+	var recent []catalogInsightSource
+	var key [32]byte
+	if question == "" {
+		s.brief = catalogBriefEntries(entries, folder, m.currentNow())
+		recent = s.brief.recent
+		// Metadata changes invalidate the brief before spending another model call.
+		var fingerprint strings.Builder
+		fmt.Fprintf(&fingerprint, "%x|%q\n", provider, folder)
+		for _, src := range recent {
+			fmt.Fprintf(&fingerprint, "%s|%d|%q|%q\n", src.entry.SessionKey, src.entry.UpdatedAt.UnixNano(), src.entry.Summary, src.reply)
+		}
+		key = sha256.Sum256([]byte(fingerprint.String()))
+		if cached, ok := s.briefs[folder]; ok && cached.key == key && err == nil {
+			s.result = cached
+			return nil
+		}
+		if len(recent) == 0 {
+			return nil
+		}
+	}
+	if err != nil {
+		m.receiveCatalogAssistant(catalogAssistantMsg{ask: ask, seq: seq, err: err})
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 85*time.Second)
+	s.cancel, s.loading = cancel, true
+	runner := m.btwRunner
+	if runner == nil {
+		runner = adapter.RunBtw
+	}
+	return func() tea.Msg {
+		defer cancel()
+		msg := catalogAssistantMsg{ask: ask, seq: seq, key: key, backend: backend, provider: provider}
+		if question != "" {
+			msg.sources, msg.note, msg.index = catalogAskSources(ctx, mgr, entries, question, index)
+			var cited []catalogInsightSource
+			for i := len(prior) - 1; i >= 0; i-- {
+				cited = append(cited, prior[i].sources...)
+			}
+			msg.sources = addFollowUpSources(msg.sources, cited)
+		} else {
+			msg.sources = catalogEnrichRecent(ctx, recent)
+		}
+		if len(msg.sources) == 0 {
+			msg.at = time.Now()
+			return msg
+		}
+		prompt := catalogSynthesisPrompt(question, msg.sources)
+		if question != "" && len(prior) > 0 {
+			prompt += "\nEarlier side exchanges, for resolving references in the question. Verify claims using the numbered sources above.\n"
+			for _, exchange := range prior {
+				prompt += fmt.Sprintf("Previous question: %q\nPrevious answer: %q\n", exchange.question, exchange.answer)
+			}
+		}
+		var raw string
+		if conn.Name != "" {
+			raw, msg.err = conn.synthesize(ctx, prompt)
+		} else {
+			raw, msg.err = runPrivateHarness(ctx, runner, harness, prompt)
+		}
+		if msg.err == nil {
+			msg.items, msg.err = parseCatalogInsights(raw, len(msg.sources), question != "")
+		}
+		msg.at = time.Now()
+		return msg
+	}
+}
+
+func (m *Model) receiveCatalogAssistant(msg catalogAssistantMsg) {
+	s := &m.catalogAssistant
+	if msg.ask {
+		s = &m.catalogAsk
+	}
+	if s.seq != msg.seq {
+		return
+	}
+	s.cancel, s.loading = nil, false
+	if msg.ask && !msg.index.scannedAt.IsZero() {
+		s.askIndex = msg.index
+	}
+	if msg.err != nil && !msg.ask {
+		if cached, ok := s.briefs[s.folder]; ok {
+			cached.note = "Using the brief from " + cached.at.Local().Format("Jan 2 15:04") + ". Refresh failed: " + msg.err.Error()
+			s.result = cached
+			return
+		}
+	}
+	s.result = msg
+	if msg.ask && msg.err == nil && len(msg.items) > 0 {
+		exchange := catalogAskExchange{question: s.question, provider: msg.provider}
+		seen := make(map[int]bool)
+		var answer []string
+		for _, item := range msg.items {
+			answer = append(answer, item.Text)
+			for _, id := range item.Sources {
+				if !seen[id] && len(exchange.sources) < 4 {
+					exchange.sources = append(exchange.sources, msg.sources[id-1])
+					seen[id] = true
+				}
+			}
+		}
+		exchange.answer = catalogInsightLine(strings.Join(answer, " "), 700)
+		history := s.exchanges
+		if len(history) > 0 {
+			last := history[len(history)-1]
+			if last.provider != msg.provider {
+				history = nil
+			} else if last.question == s.question {
+				history = history[:len(history)-1]
+			}
+		}
+		s.exchanges = append([]catalogAskExchange(nil), history[max(0, len(history)-2):]...)
+		s.exchanges = append(s.exchanges, exchange)
+	}
+	if !msg.ask && msg.err == nil {
+		if s.briefs == nil || len(s.briefs) >= 24 {
+			s.briefs = make(map[string]catalogAssistantMsg)
+		}
+		s.briefs[s.folder] = msg
+	}
+}
+
+func (m *Model) updateCatalogAssistant(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	s, ask := m.activeCatalogAssistant(), m.catalogAsking
+	key := msg.String()
+	if key == "ctrl+c" {
+		if s.loading {
+			s.cancelRequest()
+			s.result.note = "Request canceled."
+			return m, nil
+		}
+		return m.requestQuit("Ctrl+C")
+	}
+	if s.editing {
+		switch key {
+		case "esc":
+			if s.question == "" {
+				m.mode = modeCatalog
+			} else {
+				s.editing = false
+			}
+		case "enter":
+			if q := strings.TrimSpace(string(s.input)); q != "" {
+				return m, m.startCatalogAssistant(q)
+			}
+		case "ctrl+l":
+			m.openConnectionPicker(catalogConnectionSetting)
+		default:
+			s.input = editLineBuf(s.input, msg)
+			if len(s.input) > 500 {
+				s.input = s.input[:500]
+			}
+		}
+		return m, nil
+	}
+	switch key {
+	case "esc":
+		if !ask {
+			s.cancelRequest()
+		}
+		m.mode = modeCatalog
+	case "r", "R":
+		return m, m.startCatalogAssistant(s.question)
+	case "a", "A":
+		m.openCatalogAsk()
+	case "b", "B":
+		return m, m.openCatalogBrief(s.folder)
+	case "c", "C":
+		m.openConnectionPicker(catalogConnectionSetting)
+	case "up", "k":
+		s.cursor, s.followSource = max(0, s.cursor-1), true
+	case "down", "j":
+		s.cursor, s.followSource = min(max(0, len(s.sources)-1), s.cursor+1), true
+	case "pgup":
+		s.scroll -= max(1, m.height/2)
+	case "pgdown":
+		s.scroll += max(1, m.height/2)
+	case "enter":
+		if s.cursor < len(s.sources) {
+			src := s.sources[s.cursor]
+			s.cancelRequest()
+			m.catalogJump = catalogSourceJump{taskID: src.entry.TaskID, anchor: src.ask}
+			m.mode = modeCatalog
+			cmd := m.openCatalogSession(src.entry)
+			m.scrollFromBottom = 0
+			return m, cmd
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) viewCatalogAssistant() string {
+	s, ask := m.activeCatalogAssistant(), m.catalogAsking
+	width := min(110, max(1, m.width-4))
+	title := "Catalog Brief · All folders"
+	if s.folder != "" {
+		title = "Folder Brief · " + catalogInsightLine(filepath.Base(s.folder), 80)
+	}
+	if ask {
+		title = "Ask Catalog · All folders"
+	}
+	header := []string{"  " + styleDrawerTitle.Render(truncateDisplay(title, width)), ""}
+	var rows []string
+	var positions []int
+	s.sources = nil
+	line := func(styled string) { rows = append(rows, "  "+styled) }
+	text := func(value string, muted bool) {
+		for _, part := range wrapPlain(value, width) {
+			if muted {
+				part = styleMuted.Render(part)
+			}
+			line(part)
+		}
+	}
+	source := func(src catalogInsightSource, label string) {
+		i := len(s.sources)
+		s.sources = append(s.sources, src)
+		positions = append(positions, len(rows))
+		label = truncateDisplay(label, max(1, width-2))
+		if i == s.cursor {
+			line(styleSelectBar.Render("› ") + styleBold.Render(label))
+		} else {
+			line(styleDim.Render("  ") + styleText.Render(label))
+		}
+	}
+	hint := "Esc back · ↑/↓ sources · Enter open · PgUp/PgDn scroll · R refresh · C connection · A ask"
+	switch {
+	case s.editing:
+		text("Ask about work, decisions, or blockers across all sessions.", true)
+		if n := len(s.exchanges); n > 0 {
+			text("Previous question · "+catalogInsightLine(s.exchanges[n-1].question, width), true)
+		}
+		input := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, string(s.input))
+		input = truncateLeft(input, max(1, width-3))
+		line(stylePromptCaret.Render("> ") + styleText.Render(input) + m.endCursor())
+		hint = "Enter ask · Ctrl+L connection · Esc back"
+	default:
+		if ask {
+			text(s.question, true)
+		} else {
+			line(styleBold.Render(fmt.Sprintf("Needs you (%d)", s.brief.needCount)))
+			if len(s.brief.needs) == 0 {
+				text("No sessions waiting for you.", true)
+			}
+			for _, src := range s.brief.needs {
+				e := src.entry
+				glyph, _ := attentionGlyph(entryAttention(e))
+				src.ask = "" // Show the current approval or question when opened.
+				detail := catalogInsightLine(e.Summary, 95)
+				if detail != "" {
+					detail = " · " + detail
+				}
+				source(src, glyph+" "+catalogInsightLine(e.Title, 48)+detail)
+			}
+			line("")
+			line(styleBold.Render("Recently implemented"))
+		}
+		switch {
+		case s.loading:
+			text(spinnerFrames[m.spinnerIdx]+" Reading sessions…", true)
+		case s.result.err != nil:
+			text(catalogInsightLine(s.result.err.Error(), 420), true)
+		case len(s.result.items) == 0:
+			if ask {
+				text("No answer in the session evidence.", true)
+			} else {
+				text("No implementation outcomes in the recent replies.", true)
+			}
+		}
+		for _, item := range s.result.items {
+			text(item.Text, false)
+			for _, id := range item.Sources {
+				src := s.result.sources[id-1]
+				source(src, "↳ "+catalogInsightLine(src.entry.Title, 68)+" · "+string(src.entry.Harness))
+				if ask && src.reply != "" {
+					text("    “"+catalogInsightLine(src.reply, 155)+"”", true)
+				}
+			}
+		}
+		if s.result.note != "" {
+			text(catalogInsightLine(s.result.note, 420), true)
+		}
+		if !ask {
+			line("")
+			line(styleBold.Render(fmt.Sprintf("In progress (%d)", s.brief.workCount)))
+			if len(s.brief.working) == 0 {
+				text("No sessions running.", true)
+			}
+			for _, src := range s.brief.working {
+				e := src.entry
+				src.ask = ""
+				detail := catalogInsightLine(e.Summary, 95)
+				if detail != "" {
+					detail = " · " + detail
+				}
+				source(src, catalogInsightLine(e.Title, 48)+detail)
+			}
+		}
+		if s.result.backend != "" && s.result.err == nil {
+			line("")
+			text("Summarized with "+catalogInsightLine(s.result.backend, 80), true)
+		}
+	}
+	budget := max(1, m.height-len(header)-2)
+	if s.followSource && s.cursor < len(positions) {
+		pos := positions[s.cursor]
+		s.scroll = min(s.scroll, pos)
+		s.scroll = max(s.scroll, pos-budget+1)
+	}
+	s.followSource = false
+	start := 0
+	if !s.editing {
+		s.scroll = max(0, min(s.scroll, max(0, len(rows)-budget)))
+		start = s.scroll
+	}
+	out := append(header, rows[start:min(len(rows), start+budget)]...)
+	out = append(out, "", "  "+styleDim.Render(truncateDisplay(hint, width)))
+	return strings.Join(out, "\n")
+}

@@ -73,6 +73,7 @@ type ClientEnvelope struct {
 	Cwd         string              `json:"cwd,omitempty"`
 	Prompt      string              `json:"prompt,omitempty"`
 	NativeID    string              `json:"native_id,omitempty"`
+	QuestionAt  string              `json:"question_at,omitempty"`
 	Title       string              `json:"title,omitempty"`
 	Mode        core.PermissionMode `json:"mode,omitempty"`
 	Model       string              `json:"model,omitempty"`

@@ -22,6 +22,7 @@ type BtwOptions struct {
 	Cwd        string
 	Model      string
 	BinaryPath string // optional override for testing
+	TextOnly   bool   // Catalog synthesis from supplied text, with stricter tool settings
 }
 
 // RunBtw executes a single-turn, ephemeral side question against the given harness
@@ -50,6 +51,9 @@ func runBtwAgy(ctx context.Context, opts BtwOptions, prompt string) (string, err
 		bin = resolveBinary("agy")
 	}
 	modelArgs := discover.ProfileFor(core.HarnessAgy).BtwModelArgs(opts.Model)
+	if opts.TextOnly {
+		modelArgs = append(modelArgs, "--mode", "plan", "--sandbox")
+	}
 	resp, err := execBtwAgy(ctx, bin, opts.Cwd, modelArgs, prompt)
 	if err != nil && strings.Contains(err.Error(), "--effort") {
 		// Safety net: if the configured/default model rejects --effort, retry without it.
@@ -140,6 +144,9 @@ func runBtwClaude(ctx context.Context, opts BtwOptions, prompt string) (string, 
 		"--output-format", "text",
 		"--tools", "",
 	}
+	if opts.TextOnly {
+		args = append(args, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`)
+	}
 	args = append(args, discover.ProfileFor(core.HarnessClaude).BtwModelArgs(opts.Model)...)
 	args = append(args, prompt)
 
@@ -184,6 +191,9 @@ func runBtwCodex(ctx context.Context, opts BtwOptions, prompt string) (string, e
 		"--skip-git-repo-check",
 		"-s", "read-only",
 		"-o", outPath,
+	}
+	if opts.TextOnly {
+		args = append(args, "--ignore-user-config")
 	}
 	args = append(args, discover.ProfileFor(core.HarnessCodex).BtwModelArgs(opts.Model)...)
 	args = append(args, prompt)

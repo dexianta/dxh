@@ -834,10 +834,21 @@ func TestSessionAttentionRespectsSeenAndAge(t *testing.T) {
 		t.Fatalf("expected recent unseen question => needsInput=true unread=false, got ni=%v un=%v", ni, un)
 	}
 
-	// 2. Marking seen clears BOTH NeedsInput and Unread immediately.
+	// 2. Viewing clears unread but keeps the question open until explicitly dismissed.
 	mgr.MarkSessionSeen("claude:s1", now)
+	if ni, un := a.classifyAttention("claude:s1", core.StateIdle, false, true, false, now.Add(-5*time.Minute)); !ni || un {
+		t.Fatalf("expected viewed question to stay open, got ni=%v un=%v", ni, un)
+	}
+	mgr.DismissSessionQuestion("claude:s1", now.Add(-5*time.Minute))
 	if ni, un := a.classifyAttention("claude:s1", core.StateIdle, false, true, false, now.Add(-5*time.Minute)); ni || un {
-		t.Fatalf("expected seen question => needsInput=false unread=false, got ni=%v un=%v", ni, un)
+		t.Fatalf("expected dismissed question to clear, got ni=%v un=%v", ni, un)
+	}
+	meta, err := st.ListSessionMeta()
+	if err != nil || !meta["claude:s1"].QuestionDismissedAt.Equal(now.Add(-5*time.Minute)) {
+		t.Fatalf("dismissal did not persist: %+v, %v", meta["claude:s1"], err)
+	}
+	if ni, _ := a.classifyAttention("claude:s1", core.StateIdle, false, true, false, now.Add(-4*time.Minute)); !ni {
+		t.Fatal("dismissing one question also cleared the next one")
 	}
 
 	// 3. New turn arriving AFTER LastSeenAt lights up again.

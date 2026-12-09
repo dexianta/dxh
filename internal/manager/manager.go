@@ -626,8 +626,24 @@ func (m *Manager) RefreshUsage(ctx context.Context) map[core.Harness]core.Provid
 	return m.ProviderUsageSnapshot()
 }
 
-// MarkSessionSeen updates last_seen_at for a session key (clearing unread / needs-reply badges).
+// MarkSessionSeen clears the unread badge and leaves questions open.
 func (m *Manager) MarkSessionSeen(key string, at time.Time) {
+	m.markSessionSeen(key, at, time.Time{})
+}
+
+// DismissSessionQuestion acknowledges the question from a specific turn.
+func (m *Manager) DismissSessionQuestion(key string, askedAt time.Time) {
+	now := time.Now()
+	if askedAt.IsZero() {
+		askedAt = now
+	}
+	if askedAt.After(now) {
+		now = askedAt
+	}
+	m.markSessionSeen(key, now, askedAt)
+}
+
+func (m *Manager) markSessionSeen(key string, at, dismissedAt time.Time) {
 	if key == "" {
 		return
 	}
@@ -640,6 +656,10 @@ func (m *Manager) MarkSessionSeen(key string, at time.Time) {
 	changed := at.After(cur.LastSeenAt) || cur.MarkedUnread
 	if at.After(cur.LastSeenAt) {
 		cur.LastSeenAt = at
+	}
+	if dismissedAt.After(cur.QuestionDismissedAt) {
+		cur.QuestionDismissedAt = dismissedAt
+		changed = true
 	}
 	cur.MarkedUnread = false
 	m.sessionMeta[key] = cur

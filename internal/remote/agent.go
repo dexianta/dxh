@@ -625,6 +625,9 @@ func (a *Agent) classifyAttention(key string, state core.TaskState, running, raw
 		return false, false
 	}
 	meta := a.mgr.SessionMeta(key)
+	if rawNeedsReply && meta.PendingReply(updatedAt, time.Now()) {
+		return true, false
+	}
 	if meta.MarkedUnread {
 		return false, true
 	}
@@ -639,7 +642,7 @@ func (a *Agent) classifyAttention(key string, state core.TaskState, running, raw
 			isNewSinceSeen = time.Since(updatedAt) <= 2*time.Hour
 		}
 	}
-	needsReply := rawNeedsReply || state == core.StateNeedsInput
+	needsReply := state == core.StateNeedsInput
 	if meta.LastSeenAt.IsZero() && !updatedAt.IsZero() && time.Since(updatedAt) > 24*time.Hour {
 		needsReply = false
 	}
@@ -1083,6 +1086,24 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 		if msg.ReqID != "" {
 			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "")
 		}
+
+	case "dismiss_question":
+		tid := strings.TrimSpace(msg.TaskID)
+		snap, ok := a.mgr.Snapshot(tid)
+		if !ok || !snap.NeedsReply || snap.Task.State != core.StateIdle || snap.PendingInput != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "No open question to dismiss", tid, "")
+			return
+		}
+		askedAt := snap.Task.UpdatedAt
+		if snap.LastMessageAt.After(askedAt) {
+			askedAt = snap.LastMessageAt
+		}
+		if shownAt, err := time.Parse(time.RFC3339Nano, msg.QuestionAt); err != nil || !shownAt.Equal(askedAt) {
+			a.sendActionResult(clientID, msg.ReqID, false, "The question changed. Review it before dismissing.", tid, "")
+			return
+		}
+		a.mgr.DismissSessionQuestion(remoteSessionKey(snap.Task.ActiveHarness, snap.NativeID, snap.Task.ID), askedAt)
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Question dismissed")
 
 	case "mark_unread":
 		tid := strings.TrimSpace(msg.TaskID)
