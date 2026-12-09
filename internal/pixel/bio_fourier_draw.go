@@ -13,6 +13,7 @@ const (
 	fourierMinArm   = 5.0  // the shortest arm drawn on its own (dots)
 	fourierHot      = 0.012
 	fourierFresh    = 0.4
+	fourierSkelTail = 0.3 // the loop the skeleton's pen leaves bright behind it
 )
 
 // fourierGeom places a drawing on the canvas.
@@ -75,6 +76,7 @@ func drawFourier(c *dotCanvas, an spaceAnchor, st ambientState, s *fourierBio) {
 	}
 	v.chain()
 	v.circles()
+	v.skeletonCircles()
 	v.skeletonCurve()
 	v.trail()
 	v.arms()
@@ -279,8 +281,26 @@ func (v *fourierView) tip() {
 	}
 }
 
+// skeletonCircles lights the few largest circles, the skeleton of the drawing, in a cool
+// tint, each dissolving in and out dot by dot.
+func (v *fourierView) skeletonCircles() {
+	if v.enc <= 0 {
+		return
+	}
+	v.c.use(matFourierSkel)
+	for r := 0; r < min(fourierSkeleton, len(v.j)); r++ {
+		jt := v.j[r]
+		if jt.rad < 2.5 {
+			continue
+		}
+		cx, cy := v.centre(r)
+		v.ellipse(cx, cy, jt.rad, inkMid, func(i int) bool { return hash01(i+r*977, 8141) < v.enc })
+	}
+}
+
 // skeletonCurve is Enter's ghost: the rough shape the few largest circles alone draw — the
-// path of the joint after them, a second pen — dissolving in and out in dashes.
+// path of the joint after them, a second pen. The whole loop shows faintly, in dashes; the
+// stretch it has just drawn, brighter, follows the skeleton's pen.
 func (v *fourierView) skeletonCurve() {
 	if v.enc <= 0 {
 		return
@@ -288,12 +308,17 @@ func (v *fourierView) skeletonCurve() {
 	s := v.s
 	v.sh.fourierCurve(fourierSkeleton, -1, s.sre, s.sim)
 	v.c.use(matFourierSkel)
+	frac := wrapModF(s.phase, 1)
 	px, py := v.g.at(s.sre[0]+v.sh.dcRe, s.sim[0]+v.sh.dcIm)
 	for i := 1; i <= fourierM; i++ {
 		j := i % fourierM
 		x, y := v.g.at(s.sre[j]+v.sh.dcRe, s.sim[j]+v.sh.dcIm)
-		if hash01(i/8, 8131) < v.enc {
+		age := wrapModF(frac-float64(i)/fourierM, 1)
+		switch {
+		case age < fourierSkelTail*v.enc:
 			v.c.lineF(px, py, x, y, inkNear)
+		case (i/5)%2 == 0 && hash01(i/10, 8131) < v.enc:
+			v.c.lineF(px, py, x, y, inkFar)
 		}
 		px, py = x, y
 	}

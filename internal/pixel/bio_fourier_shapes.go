@@ -28,8 +28,8 @@ func fourierMirror(ax float64, right []fourierPt) []fourierPt {
 	return out
 }
 
-// A hummingbird hovering, facing left: long bill, round head, wing raised up and back, a plump
-// breast and a forked tail.
+// A hummingbird hovering, facing left: long bill, round head, wing raised up and back with its
+// primaries splayed, a plump breast and a forked tail.
 func fourierHummingbird() fourierDesign {
 	return fourierDesign{name: "hummingbird", idle: 40, pts: []fourierPt{
 		fourierC(2, 33),  // bill tip
@@ -44,17 +44,20 @@ func fourierHummingbird() fourierDesign {
 		fourierP(60, 22),
 		fourierP(67, 13),
 		fourierP(77, 6),
-		fourierC(95, 0), // wing tip
-		fourierP(89, 7),
-		fourierP(80, 16),
-		fourierP(72, 26),
+		fourierC(95, 0),  // wing tip
+		fourierC(85, 10), // the primaries' notches along the trailing edge
+		fourierC(90, 12),
+		fourierC(79, 19),
+		fourierC(83, 22),
+		fourierC(73, 27),
+		fourierP(69, 31),
 		fourierC(66, 35), // wing root, trailing edge
 		fourierP(69, 44), // back
 		fourierP(73, 53),
 		fourierC(78, 60),
-		fourierC(93, 76), // outer tail feather
-		fourierC(84, 72),
-		fourierC(85, 85), // the fork's other tip
+		fourierC(97, 73), // outer tail feather
+		fourierC(85, 72),
+		fourierC(89, 89), // the fork's other tip
 		fourierC(74, 72),
 		fourierP(64, 69), // belly
 		fourierP(52, 64),

@@ -298,7 +298,7 @@ func (sh *fourierShape) fourierEnergy(n float64) float64 {
 		}
 		// The partial sum keeps w·c_k, so it misses (1−w)·c_k of this term.
 		miss := 1 - w
-		e += float64(t.amp*t.amp) * (1 - float64(miss*miss))
+		e += float64(float64(t.amp*t.amp) * (1 - float64(miss*miss)))
 	}
 	return e / sh.energy
 }

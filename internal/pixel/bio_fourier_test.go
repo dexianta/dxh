@@ -171,18 +171,20 @@ func TestFourierStrip(t *testing.T) {
 		}
 		writePNG(t, dir+"/fourier_typing_"+sz.name+".png", dnaGrid(typing, per))
 
-		// Enter, every 3 ticks.
+		// Enter, every 3 ticks: on the clef (a stroke) and on the seahorse (an outline).
 		var ev []*image.RGBA
-		mo = Motion{}
-		fourierRunTo(&mo, 1, 1.1)
-		mo.Send(SceneFourier, true)
-		for age := 0; age <= fourierEnterLen+3; age++ {
-			if age%3 == 0 {
-				ev = append(ev, fourierShot(sz, &mo))
+		for _, d := range []int{1, 3} {
+			mo = Motion{}
+			fourierRunTo(&mo, d, 1.1)
+			mo.Send(SceneFourier, true)
+			for age := 0; age <= fourierEnterLen+3; age++ {
+				if age%3 == 0 {
+					ev = append(ev, fourierShot(sz, &mo))
+				}
+				mo.Step(SceneFourier, true)
 			}
-			mo.Step(SceneFourier, true)
 		}
-		writePNG(t, dir+"/fourier_enter_"+sz.name+".png", dnaGrid(ev, per))
+		writePNG(t, dir+"/fourier_enter_"+sz.name+".png", dnaGrid(ev, 13))
 	}
 }
 
