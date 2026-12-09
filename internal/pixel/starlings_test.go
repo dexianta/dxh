@@ -41,6 +41,61 @@ func TestStarlingsStaysInViewAndTogether(t *testing.T) {
 	}
 }
 
+// largestGroup is the share of the flying birds in the biggest group of them that are
+// linked bird to bird, each within reach (world units) of the next: one flock, not a scatter.
+func (f *flock) largestGroup(reach float64) float64 {
+	root := make([]int, murBirds)
+	for i := range root {
+		root[i] = i
+	}
+	find := func(i int) int {
+		for root[i] != i {
+			root[i] = root[root[i]]
+			i = root[i]
+		}
+		return i
+	}
+	for i := 0; i < murBirds; i++ {
+		for j := i + 1; j < murBirds && !f.landed[i]; j++ {
+			dx, dy, dz := f.p[i*3]-f.p[j*3], f.p[i*3+1]-f.p[j*3+1], f.p[i*3+2]-f.p[j*3+2]
+			if !f.landed[j] && dx*dx+dy*dy+dz*dz < reach*reach {
+				root[find(i)] = find(j)
+			}
+		}
+	}
+	size := map[int]int{}
+	best := 0
+	for i := 0; i < murBirds; i++ {
+		if !f.landed[i] {
+			r := find(i)
+			size[r]++
+			best = max(best, size[r])
+		}
+	}
+	return float64(best) / float64(max(1, f.alive))
+}
+
+// The flock stays one flock, in view, all evening, calm or restless, and comes back
+// together after every falcon (each message sent brings one). Steering only by its seven
+// nearest neighbours, it used to crumble within a minute into dozens of little clumps
+// scattered over the sky (its spread stayed small enough to pass the test above).
+func TestStarlingsStayOneFlock(t *testing.T) {
+	for _, energy := range []float64{0, 1} {
+		f := &flock{}
+		f.ensure()
+		for f.phase() < murRoost {
+			if share := f.largestGroup(3); share < 0.95 {
+				t.Fatalf("energy %.0f, step %d: the biggest group holds only %.0f%% of the flock", energy, f.step, share*100)
+			}
+			if share := f.inView(); share < 0.9 {
+				t.Fatalf("energy %.0f, step %d: only %.0f%% of the flock in view", energy, f.step, share*100)
+			}
+			f.strike()
+			f.advance(200, energy)
+		}
+	}
+}
+
 // Enter sends a falcon through the flock: the birds near it are alarmed, and the alarm
 // spreads from bird to bird — far beyond the falcon's reach — then dies away.
 func TestStarlingsFalconAlarmSpreadsAsAWave(t *testing.T) {

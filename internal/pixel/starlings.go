@@ -8,14 +8,18 @@ import (
 // ---------------------------------------------------------------------------------------
 // /pixel starlings: a murmuration of starlings over a reed bed at dusk. A real flocking simulation in three
 // dimensions: each bird steers by its seven nearest neighbours — a fixed number, not everyone
-// within some distance, which is what field studies of real murmurations found and why the
-// flock holds together while it constantly changes shape — matching their heading, keeping
-// near them and out of their way, at a steady flying speed. Seen from the ground, the flock's
-// folds, where it overlaps itself, glow denser. Over an evening the birds gather from the
-// sides, swirl as the sunset fades, then pour down into the reeds to roost; night falls, and
-// the next evening begins. Typing makes the flock restless (faster, more turns, time running
-// quicker). Enter sends a peregrine falcon diving through: the birds near it scatter, and the
-// alarm spreads bird to bird as a wave across the flock.
+// within some distance, which is what field studies of real murmurations found — matching
+// their heading, keeping near them and out of their way, at a steady flying speed. Those rules
+// alone let the flock crumble into little cliques that drift apart, so each bird also keeps
+// pace with a few birds far across the flock (it sees the whole flock, not just its
+// neighbours), which keeps it one flock. And a murmuration is less a ball than a thin, folded
+// sheet: the flock flies as one, slowly turning over, with a fold rolling along it. Seen from
+// the ground, where the sheet is edge-on or folds over itself the birds pile up into the dark
+// bands murmurations are known for; elsewhere it thins out. Over an evening the birds gather
+// from the sides, swirl as the sunset fades, then pour down into the reeds to roost; night
+// falls, and the next evening begins. Typing makes the flock restless (faster, more turns,
+// time running quicker). Enter sends a peregrine falcon diving through: the birds near it
+// scatter, and the alarm spreads bird to bird as a wave across the flock.
 //
 // The flock has memory (it can't be computed from the clock alone): Motion steps it each tick.
 // Arithmetic is written so it rounds the same everywhere (explicit float64 conversions stop a
@@ -30,14 +34,30 @@ const (
 	murRoost       = 0.80 // …the flock heads down to roost…
 	murNight       = 0.92 // …and night falls
 	murDT          = 0.04 // seconds per step: small, so a tick moves a bird a dot or two
-	murCell        = 5.0  // neighbour-grid cell (world units ≈ metres)
+	murCell        = 2.5  // neighbour-grid cell (world units ≈ metres)
 	murTable       = 4096 // neighbour-grid hash buckets
 	murGround      = 24.0 // the reed tops (world y; y points down)
 	murHalfW       = 60.0 // the world's half-width
 	murFalconSteps = 60
-	murWallX       = 26.0 // birds turn back beyond this far out (world units)…
-	murWallTop     = 26.0 // …this high…
-	murWallLow     = 6.0  // …and this low, until it's time to roost
+	murWallX       = 26.0   // birds turn back beyond this far out (world units)…
+	murWallTop     = 26.0   // …this high…
+	murWallLow     = 6.0    // …and this low, until it's time to roost
+	murFlockX      = 14.0   // the whole flock turns back once its middle is this far out…
+	murFlockTop    = 16.0   // …this high…
+	murFlockLow    = -2.0   // …or this low
+	murFriends     = 3      // far-off birds each one also keeps pace with…
+	murFriendSteps = 150    // …before it looks to others
+	murSpace       = 1.5    // personal space (world units)
+	murSheetLen    = 26.0   // the sheet's half-length…
+	murSheetWid    = 10.0   // …and half-width: birds beyond are drawn back in…
+	murSheetTall   = 14.0   // …as are birds this far above or below the flock's middle
+	murFold        = 7.0    // depth of the fold rolling along the sheet…
+	murFoldCross   = 2.5    // …and of a shallower one across it
+	murFoldK       = 0.16   // the fold's wavenumber (radians per world unit)
+	murFoldSpeed   = 0.02   // radians a step the fold rolls on
+	murTurn        = 0.0025 // how quickly the sheet turns over (noise periods a step)
+	murFaceOn      = 0.5    // how far the sheet may tip towards the viewer (sine of the angle)
+	murOpening     = 2.0    // where on its slow turning a fresh scene opens
 )
 
 // flock is the murmuration's state: every bird's position and velocity (x right, y down, z
@@ -64,7 +84,7 @@ func (f *flock) ensure() {
 }
 
 // reset starts evening e at step: before the flock has gathered, the birds come in from the
-// sides in small groups; after, they're already one flock.
+// sides in small groups; after, they're already one flock, spread over its sheet.
 func (f *flock) reset(e, step int) {
 	f.evening, f.step, f.falcon = e, step, 0
 	f.p = make([]float64, murBirds*3)
@@ -75,6 +95,8 @@ func (f *flock) reset(e, step int) {
 	f.alive = murBirds
 	salt := uint32(8000 + (e&0xFFFF)*7)
 	gathering := float64(step)/murEvening < murGather
+	hx, hy, hz := murHome(float64(step)/murEvening, e)
+	sn, st, sb, phase := murSheet(step, e)
 	for i := 0; i < murBirds; i++ {
 		h := func(k uint32) float64 { return hash01(i, salt+k) }
 		var x, y, z, vx, vy float64
@@ -99,19 +121,16 @@ func (f *flock) reset(e, step int) {
 			f.p[i*3+1] = y - 4 + float64(r*3*math.Cos(ph))
 			f.p[i*3+2] = z + float64(r*5*math.Sin(ph)*math.Sin(th))
 		} else {
-			// Already one flock: a twisting ribbon, thick in the middle and thin at the ends,
-			// the shape murmurations so often take.
-			t := h(1)
-			bulge := math.Sin(math.Pi * t)
-			ang := 2 * math.Pi * h(2)
-			rad := math.Sqrt(h(3)) * (0.8 + 5.5*bulge)
-			x = -24 + 48*t
-			y = -9 + 7*math.Sin(2*math.Pi*t*1.2)
-			z = 9 * math.Cos(2*math.Pi*t)
-			f.p[i*3] = x + float64(rad*0.6*math.Cos(ang))
-			f.p[i*3+1] = y + float64(rad*0.55*math.Sin(ang))
-			f.p[i*3+2] = z + float64(rad*math.Sin(ang))
-			vy = 1.5 * math.Cos(2*math.Pi*t*1.2) // following the ribbon's curve, gently
+			// Already one flock: packed onto the middle of its sheet, folds and all, where it's
+			// heading, about to open out.
+			r, ang := float64(math.Sqrt(h(1))*0.5), 2*math.Pi*h(2)
+			rt := float64(r*murSheetLen) * math.Cos(ang)
+			rb := float64(r*murSheetWid) * math.Sin(ang)
+			rn := murFoldAt(rt, rb, phase) + float64(0.6*(h(3)-0.5))
+			home := [3]float64{hx, hy, hz}
+			for k := 0; k < 3; k++ {
+				f.p[i*3+k] = home[k] + float64(rt*st[k]) + float64(rb*sb[k]) + float64(rn*sn[k])
+			}
 		}
 		f.v[i*3] = vx + 2*(h(4)-0.5)
 		f.v[i*3+1] = vy + 2*(h(5)-0.5)
@@ -137,6 +156,59 @@ func murHome(u float64, e int) (x, y, z float64) {
 		x, y, z = x*(1-w), y*(1-w)+(murGround+4)*w, z*(1-w)
 	}
 	return x, y, z
+}
+
+// murSheet is the flock's shape at a step: a sheet through its centre with normal n, t along
+// it (the way the fold rolls) and b across it, and how far the fold has rolled. It turns over
+// slowly, every way but one: it never tips more than murFaceOn towards the viewer, where it
+// would thin to a shimmering haze; edge-on, it reads as a dense band.
+func murSheet(step, e int) (n, t, b [3]float64, phase float64) {
+	tt := float64(float64(step)*murTurn) + float64(float64(e)*17) + murOpening
+	az := 2 * math.Pi * noise1(float64(tt*0.7), 1812)       // which way the normal points, across the view…
+	tilt := math.Asin(murFaceOn) * (2*noise1(tt, 1811) - 1) // …and how far it tips towards the viewer
+	n = [3]float64{math.Cos(az) * math.Cos(tilt), math.Sin(az) * math.Cos(tilt), math.Sin(tilt)}
+	u := unit3([3]float64{n[1], -n[0], 0}) // in the sheet and level with the view (never zero: n tips at most murFaceOn)
+	w := cross3(n, u)
+	psi := 4 * math.Pi * noise1(float64(tt*0.5), 1813)
+	c, s := math.Cos(psi), math.Sin(psi)
+	for k := 0; k < 3; k++ {
+		t[k] = float64(c*u[k]) + float64(s*w[k])
+	}
+	return n, t, cross3(n, t), float64(float64(step) * murFoldSpeed)
+}
+
+// murFoldAt is how far the sheet stands off flat at rt along it and rb across it.
+func murFoldAt(rt, rb, phase float64) float64 {
+	return float64(murFold*math.Sin(float64(rt*murFoldK)-phase)) +
+		float64(murFoldCross*math.Sin(float64(rb*murFoldK*1.6)+float64(phase*0.7)))
+}
+
+// beyond is how far r is past ±l (0 within).
+func beyond(r, l float64) float64 {
+	switch {
+	case r > l:
+		return r - l
+	case r < -l:
+		return r + l
+	}
+	return 0
+}
+
+func dot3(a, b [3]float64) float64 {
+	return float64(a[0]*b[0]) + float64(a[1]*b[1]) + float64(a[2]*b[2])
+}
+
+func cross3(a, b [3]float64) [3]float64 {
+	return [3]float64{float64(a[1]*b[2]) - float64(a[2]*b[1]), float64(a[2]*b[0]) - float64(a[0]*b[2]),
+		float64(a[0]*b[1]) - float64(a[1]*b[0])}
+}
+
+func unit3(a [3]float64) [3]float64 {
+	l := math.Sqrt(dot3(a, a))
+	if l < 1e-12 {
+		return a
+	}
+	return [3]float64{a[0] / l, a[1] / l, a[2] / l}
 }
 
 func murHash(ix, iy, iz int) int {
@@ -187,6 +259,21 @@ func (f *flock) stepOnce(energy float64) {
 		gx, gy, gz = float64(gx*inv), float64(gy*inv), float64(gz*inv)
 	}
 	roost := smoothstep(murRoost, murRoost+0.05, u)
+	// …its mean velocity, and the sheet it flies as: eased in once it has gathered, let go
+	// as it pours down to roost.
+	var gv [3]float64
+	if f.alive > 0 {
+		for i := 0; i < murBirds; i++ {
+			if !f.landed[i] {
+				gv[0], gv[1], gv[2] = gv[0]+f.v[i*3], gv[1]+f.v[i*3+1], gv[2]+f.v[i*3+2]
+			}
+		}
+		inv := 1 / float64(f.alive)
+		gv = [3]float64{float64(gv[0] * inv), float64(gv[1] * inv), float64(gv[2] * inv)}
+	}
+	sn, st, sb, phase := murSheet(f.step, f.evening)
+	sheet := float64(smoothstep(murGather*0.5, murGather, u) * (1 - roost))
+	flat := 1 - float64(0.7*sheet) // how much an offset through the sheet counts towards closeness
 	speed := 10 + 3*energy
 	wall := 2 * float64(speed/10) * float64(speed/10) // faster birds need firmer walls to turn in time
 	var nbr [murK]int32
@@ -245,21 +332,54 @@ func (f *flock) stepOnce(energy float64) {
 				mx, my, mz = mx+f.p[j*3], my+f.p[j*3+1], mz+f.p[j*3+2]
 				ux, uy, uz = ux+f.v[j*3], uy+f.v[j*3+1], uz+f.v[j*3+2]
 				alarm = math.Max(alarm, f.agit[j])
-				if d := math.Sqrt(nd[k]); d < 0.8 && d > 1e-6 {
-					push := float64((0.8 - d) / d * 6)
-					ax -= float64((f.p[j*3] - px) * push)
-					ay -= float64((f.p[j*3+1] - py) * push)
-					az -= float64((f.p[j*3+2] - pz) * push)
+				// Personal space, measured along the sheet: a bird just above or below
+				// another in it counts as close too, and they slide apart along the sheet
+				// rather than stack up through it.
+				e := [3]float64{f.p[j*3] - px, f.p[j*3+1] - py, f.p[j*3+2] - pz}
+				en := dot3(e, sn)
+				d := math.Sqrt(math.Max(0, nd[k]-float64(en*en)) + float64(float64(flat*en)*float64(flat*en)))
+				q := [3]float64{e[0] - float64(float64(en*sn[0])*sheet), e[1] - float64(float64(en*sn[1])*sheet), e[2] - float64(float64(en*sn[2])*sheet)}
+				if ql := math.Sqrt(dot3(q, q)); d < murSpace && ql > 1e-6 {
+					push := float64(6 * (murSpace - d) / ql)
+					ax, ay, az = ax-float64(q[0]*push), ay-float64(q[1]*push), az-float64(q[2]*push)
 				}
 			}
 			inv := 1 / float64(n)
-			ax += float64((float64(mx*inv)-px)*0.9) + float64((float64(ux*inv)-vx)*1.5)
-			ay += float64((float64(my*inv)-py)*0.9) + float64((float64(uy*inv)-vy)*1.5)
-			az += float64((float64(mz*inv)-pz)*0.9) + float64((float64(uz*inv)-vz)*1.5)
+			ax += float64((float64(mx*inv)-px)*0.6) + float64((float64(ux*inv)-vx)*1.5)
+			ay += float64((float64(my*inv)-py)*0.6) + float64((float64(uy*inv)-vy)*1.5)
+			az += float64((float64(mz*inv)-pz)*0.6) + float64((float64(uz*inv)-vz)*1.5)
 		}
-		ax += float64((gx - px) * 0.08)
-		ay += float64((gy - py) * 0.08)
-		az += float64((gz - pz) * 0.08)
+		// Keeping pace with a few birds far across the flock as well: the whole flock shares
+		// one heading, so no clique of neighbours wanders off on its own.
+		var fvx, fvy, fvz float64
+		nf := 0
+		win := uint32((f.step + i*37) / murFriendSteps)
+		for k := 0; k < murFriends; k++ {
+			j := int(hash01(i*murFriends+k, 9100+win*7+uint32(f.evening)*13) * murBirds)
+			if j != i && !f.landed[j] {
+				fvx, fvy, fvz = fvx+f.v[j*3], fvy+f.v[j*3+1], fvz+f.v[j*3+2]
+				nf++
+			}
+		}
+		if nf > 0 {
+			inv := 1 / float64(nf)
+			ax += float64((float64(fvx*inv) - vx) * 0.5)
+			ay += float64((float64(fvy*inv) - vy) * 0.5)
+			az += float64((float64(fvz*inv) - vz) * 0.5)
+		}
+		// Held to the sheet, folds and all, and drawn back within its length and width;
+		// while the flock gathers or goes down to roost, a plain pull towards its centre.
+		r := [3]float64{px - gx, py - gy, pz - gz}
+		rt, rb := dot3(r, st), dot3(r, sb)
+		off := dot3(r, sn) - murFoldAt(rt, rb, phase)
+		vn := dot3([3]float64{vx - gv[0], vy - gv[1], vz - gv[2]}, sn)
+		an, at, ab := -2*(off+vn), -0.5*beyond(rt, murSheetLen), -0.5*beyond(rb, murSheetWid)
+		// The sky is wider than it is tall: a sheet standing on end is held shorter.
+		up := -0.5 * beyond(r[1], murSheetTall)
+		pull := float64((1 - sheet) * 0.08)
+		ax += float64(sheet*(float64(an*sn[0])+float64(at*st[0])+float64(ab*sb[0]))) + float64(r[0]*-pull)
+		ay += float64(sheet*(float64(an*sn[1])+float64(at*st[1])+float64(ab*sb[1])+up)) + float64(r[1]*-pull)
+		az += float64(sheet*(float64(an*sn[2])+float64(at*st[2])+float64(ab*sb[2]))) + float64(r[2]*-pull)
 		// Home: the wandering target, gently; harder walls at the edges of the sky.
 		ax += float64((hx - px) * 0.03)
 		ay += float64((hy - py) * (0.035 + 0.4*roost))
@@ -277,6 +397,15 @@ func (f *flock) stepOnce(energy float64) {
 		}
 		if over := math.Abs(pz) - 22; over > 0 {
 			az -= math.Copysign(float64(over*0.6), pz)
+		}
+		// A flock flying as one would carry on out of view while only its leading birds
+		// turned, so the whole flock starts its turn as its middle nears the edge.
+		ax -= float64(beyond(gx, murFlockX) * wall)
+		if over := -murFlockTop - gy; over > 0 {
+			ay += float64(over * wall)
+		}
+		if over := gy - murFlockLow; over > 0 && roost == 0 {
+			ay -= float64(over * wall)
 		}
 		// A little individual wandering, smooth in time (not re-rolled every step).
 		nt := float64(f.step)*0.03 + float64(i)*7.31 + float64(f.evening)*31
@@ -339,15 +468,22 @@ func (f *flock) strike() {
 	if f.alive == 0 {
 		return
 	}
-	var mx, my, mz float64
+	// Aimed where the flock will be halfway through the dive (it flies on meanwhile), so the
+	// falcon goes through the middle of it, not past its tail.
+	var m, mv [3]float64
 	for i := 0; i < murBirds; i++ {
 		if !f.landed[i] {
-			mx, my, mz = mx+f.p[i*3], my+f.p[i*3+1], mz+f.p[i*3+2]
+			for k := 0; k < 3; k++ {
+				m[k], mv[k] = m[k]+f.p[i*3+k], mv[k]+f.v[i*3+k]
+			}
 		}
 	}
 	inv := 1 / float64(f.alive)
-	mx, my, mz = mx*inv, my*inv, mz*inv
-	f.fp = [3]float64{mx + 36, my - 30, mz}
+	lead := float64(murFalconSteps/2) * murDT
+	for k := 0; k < 3; k++ {
+		m[k] = float64(m[k]*inv) + float64(float64(mv[k]*inv)*lead)
+	}
+	f.fp = [3]float64{m[0] + 36, m[1] - 30, m[2]}
 	f.fv = [3]float64{-36 * 2 / (murFalconSteps * murDT), 30 * 2 / (murFalconSteps * murDT), 0}
 	f.falcon = murFalconSteps
 }
@@ -388,12 +524,34 @@ func drawStarlingsField(c *dotCanvas, an spaceAnchor, st ambientState, f *flock)
 	drawMurSunset(c, v, dusk)
 	drawMurReeds(c, v)
 
-	// Birds: each a dot, brighter where the flock is densest (and where the alarm is).
+	// Birds: each a dot, brighter where the flock is densest (and where the alarm is). Each
+	// bird is shared between the four nearest cell centres, the counts get a soft blur, and
+	// each bird reads its brightness back the same way, so brightness follows the flock's
+	// shape and changes smoothly as birds move, not as one crosses a cell's edge.
 	cols, rows := (c.w+1)/2, (c.h+3)/4
-	count := make([]uint8, cols*rows)
+	field := make([]float64, cols*rows)
+	share := func(fx, fy float64, each func(ci int, w float64)) {
+		ix, iy := int(math.Floor(fx)), int(math.Floor(fy))
+		wx, wy := fx-float64(ix), fy-float64(iy)
+		for k := 0; k < 4; k++ {
+			cx, cy, w := ix, iy, float64((1-wx)*(1-wy))
+			switch k {
+			case 1:
+				cx, w = ix+1, float64(wx*(1-wy))
+			case 2:
+				cy, w = iy+1, float64((1-wx)*wy)
+			case 3:
+				cx, cy, w = ix+1, iy+1, float64(wx*wy)
+			}
+			if cx >= 0 && cy >= 0 && cx < cols && cy < rows {
+				each(cy*cols+cx, w)
+			}
+		}
+	}
 	type dot struct {
-		x, y int
-		a    float64
+		x, y   int
+		fx, fy float64
+		a      float64
 	}
 	dots := make([]dot, 0, f.alive)
 	for i := 0; i < murBirds; i++ {
@@ -405,22 +563,26 @@ func drawStarlingsField(c *dotCanvas, an spaceAnchor, st ambientState, f *flock)
 		if ix < 0 || iy < 0 || ix >= c.w || iy >= c.h || float64(iy) >= v.ground {
 			continue
 		}
-		if ci := (iy/4)*cols + ix/2; count[ci] < 255 {
-			count[ci]++
-		}
-		dots = append(dots, dot{ix, iy, f.agit[i]})
+		d := dot{ix, iy, x/2 - 0.5, y/4 - 0.5, f.agit[i]}
+		share(d.fx, d.fy, func(ci int, w float64) { field[ci] += w })
+		dots = append(dots, d)
 	}
-	// Brightness follows the flock's local density, averaged over neighbouring cells, so it
-	// flows as the flock moves instead of flickering cell by cell.
-	at := func(cx, cy int) float64 {
-		if cx < 0 || cy < 0 || cx >= cols || cy >= rows {
-			return 0
+	blur := make([]float64, cols*rows)
+	for y := 0; y < rows; y++ {
+		for x := 0; x < cols; x++ {
+			l, r := field[y*cols+max(0, x-1)], field[y*cols+min(cols-1, x+1)]
+			blur[y*cols+x] = float64(field[y*cols+x]*0.5) + float64((l+r)*0.25)
 		}
-		return float64(count[cy*cols+cx])
+	}
+	for y := 0; y < rows; y++ {
+		for x := 0; x < cols; x++ {
+			u, d := blur[max(0, y-1)*cols+x], blur[min(rows-1, y+1)*cols+x]
+			field[y*cols+x] = float64(blur[y*cols+x]*0.5) + float64((u+d)*0.25)
+		}
 	}
 	for _, d := range dots {
-		cx, cy := d.x/2, d.y/4
-		dens := (4*at(cx, cy) + at(cx-1, cy) + at(cx+1, cy) + at(cx, cy-1) + at(cx, cy+1)) / 8
+		var dens float64
+		share(d.fx, d.fy, func(ci int, w float64) { dens += float64(field[ci] * w) })
 		ink, mat := inkFar, matStarling
 		switch {
 		case dens > 4.5:
