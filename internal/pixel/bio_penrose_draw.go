@@ -28,14 +28,13 @@ const (
 	penShineK    = 2.6           // the shimmer's wavelength, in short edges
 	penShineV    = 0.25          // wavelengths the shimmer travels per unit of drift…
 	penShineVT   = 0.004         // …and per dot typed
-	penKiteWash  = 0.0           // the tiles' wash: dot density at full strength
-	penDartWash  = 0.3
-	penCore      = 0.7  // the medallion is at full strength out to this share of its radius…
-	penRim       = 1.3  // …and has faded into the texture by this one
-	penTraceV    = 11.0 // Enter: the light spreads from the centre this many dots a tick…
-	penTraceC    = 22.0 // …and runs along the curves this many…
-	penTraceHead = 0.6  // …a bright head (ticks)…
-	penTraceTail = 5.0  // …trailing a glow this many short edges long
+	penDartWash  = 0.3           // the darts' wash: dot density at full strength
+	penCore      = 0.66          // the medallion is at full strength out to this share of its radius…
+	penRim       = 1.0           // …and has faded into the texture by its rim (inside the open area)
+	penTraceV    = 11.0          // Enter: the light spreads from the centre this many dots a tick…
+	penTraceC    = 22.0          // …and runs along the curves this many…
+	penTraceHead = 0.6           // …a bright head (ticks)…
+	penTraceTail = 5.0           // …trailing a glow this many short edges long
 )
 
 // penScratch is drawing's working memory, reused frame to frame.
@@ -58,6 +57,7 @@ type penView struct {
 	e0        float64 // a short edge at the start of a generation (dots)
 	unit      float64 // a short edge of the current generation (dots)
 	front     float64 // the hand-over ring's radius (dots)
+	far       float64 // the canvas's far corner from the centre (dots)
 	seam      float64 // the next generation's new edges, ahead of the ring (density)
 	shineK    float64 // the shimmer's wave number (per dot)
 	shinePh   float64 // and its phase
@@ -85,7 +85,7 @@ func penGeometry(c *dotCanvas, an spaceAnchor) (cx, cy, rad float64, box mbBox) 
 	if an.r >= 30 && an.bottom-an.top >= 40 && an.cx > w*0.55 { // the open column beside the prose
 		top, bottom := an.top, math.Min(an.bottom, h)
 		hy := (bottom - top) / 2
-		return an.cx, top + hy, math.Min(an.r+2, hy), mbBox{int(an.cx-an.r) - 2, int(top), int(an.cx+an.r) + 3, int(bottom)}
+		return an.cx, top + hy, math.Min(an.r, hy), mbBox{int(an.cx-an.r) - 2, int(top), int(an.cx+an.r) + 3, int(bottom)}
 	}
 	top, bottom := an.chatTop, math.Min(an.chatBottom, h)
 	hy := (bottom - top) / 2
@@ -94,7 +94,7 @@ func penGeometry(c *dotCanvas, an spaceAnchor) (cx, cy, rad float64, box mbBox) 
 
 // penEdge0 is a short edge's length, in dots, at the start of a generation (it grows to φ
 // times that before the next generation takes over).
-func penEdge0(rad float64) float64 { return clampF(rad/5.2, 8, 16) }
+func penEdge0(rad float64) float64 { return clampF(rad/5.8, 8.5, 15) }
 
 func newPenView(c *dotCanvas, an spaceAnchor, st ambientState) *penView {
 	v := &penView{w: c.w, h: c.h, age: -1}
@@ -122,6 +122,7 @@ func newPenView(c *dotCanvas, an spaceAnchor, st ambientState) *penView {
 		dx, dy := p[0]-v.cx, p[1]-v.cy
 		far = math.Max(far, math.Sqrt(float64(dx*dx)+float64(dy*dy)))
 	}
+	v.far = far
 	reach := far + 2*penSoft
 	v.front = -penSoft - 1 + float64(reach*mbSmooth(penFrontA, penFrontB, f))
 	v.seam = float64(penSeamMax * mbSmooth(penSeamA, penSeamB, f))
@@ -282,7 +283,14 @@ func (v *penView) shimmerAt(s *penScratch, col, row int) float64 {
 
 func drawPenrose(c *dotCanvas, an spaceAnchor, st ambientState, s *penScratch) {
 	v := newPenView(c, an, st)
-	s.lv.build(v.gen, v.gen+1, v.keep)
+	// Which generations show: the current one until the ring has passed the far corner,
+	// the next once the ring has set out (and, for its cracks, once they start to show).
+	showCur, showNext := v.front-penSoft/2 < v.far, v.front+penSoft/2 > 0
+	hi := v.gen
+	if showNext || showCur && v.seam > 0 {
+		hi = v.gen + 1
+	}
+	s.lv.build(v.gen, hi, v.keep)
 	cur, next := s.lv.at(v.gen), s.lv.at(v.gen+1)
 	cols, rows := (c.w+1)/2, (c.h+3)/4
 	if len(s.shine) != cols*rows {
@@ -292,28 +300,32 @@ func drawPenrose(c *dotCanvas, an spaceAnchor, st ambientState, s *penScratch) {
 		s.shine[i] = math.NaN()
 	}
 	inside := func(x, y int) bool { return x >= 0 && y >= 0 && x < c.w && y < c.h }
-	if v.age >= 0 {
+	if v.age >= 0 && showCur {
 		s.cur.build(v, cur, v.unit)
+	}
+	if v.age >= 0 && showNext {
 		s.next.build(v, next, float64(v.unit/penPhi))
 	}
 
 	for g, hs := range [2][]penHalf{cur, next} {
 		finer := g == 1
+		if finer && !showNext || !finer && !showCur {
+			continue
+		}
 		mine := func(x, y int) bool { return inside(x, y) && v.finer(x, y) == finer }
 
-		// The wash: a light stipple of each tile's colour.
+		// The darts' wash: a light stipple of rose (the kites are left dark).
+		c.use(matPenDart)
 		for i := range hs {
 			hf := &hs[i]
-			mat, dens := matPenKite, penKiteWash
-			if hf.dart {
-				mat, dens = matPenDart, penDartWash
+			if !hf.dart {
+				continue
 			}
-			c.use(mat)
 			v.fillHalf(hf, func(x, y int) {
 				if !mine(x, y) {
 					return
 				}
-				if gl := v.glow(x, y); gl > 0 && dither(x, y, float64(dens*gl)) {
+				if gl := v.glow(x, y); gl > 0 && dither(x, y, float64(penDartWash*gl)) {
 					c.set(x, y, inkFar)
 				}
 			})

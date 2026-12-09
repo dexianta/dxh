@@ -242,7 +242,20 @@ func TestPenroseStripPNG(t *testing.T) {
 		seam = append(seam, frame(120, 40, gallery, penState(u)))
 	}
 	writePNG(t, dir+"/penrose_seam.png", mbGrid(seam, 5))
-	column := proseAnchor(184, 2, 42)
+	// The TUI's open column at 184×44 below the Sessions box and tip card (as the TUI places
+	// it), and the full-height column when they're gone.
+	column := NewAnchor(298, 96, 63.65, 40, 152, 8, 152)
+	tall := proseAnchor(184, 2, 42)
+	var tl []*image.RGBA
+	for _, u := range []float64{0.12, 1.3} {
+		tl = append(tl, mbCropScale(frame(184, 44, tall, penState(u)), image.Rect(113*8, 0, 184*8, 44*16), 1))
+	}
+	writePNG(t, dir+"/penrose_column_tall.png", mbGrid(tl, 2))
+	var t160 []*image.RGBA
+	for _, u := range []float64{0.12, 1.3} {
+		t160 = append(t160, mbCropScale(frame(160, 40, NewAnchor(270, 88, 44.65, 40, 136, 8, 136), penState(u)), image.Rect(108*8, 0, 160*8, 40*16), 1))
+	}
+	writePNG(t, dir+"/penrose_column_160.png", mbGrid(t160, 2))
 	narrow := proseAnchor(100, 2, 28)
 	var tui, cols []*image.RGBA
 	for _, u := range []float64{0.12, 0.7, 1.3, 2.6} {
@@ -468,9 +481,16 @@ func TestPenroseSymmetryAndAperiodicity(t *testing.T) {
 		if !set[key{h.dart, penConj(h.a), penConj(h.b), penConj(h.c)}] {
 			t.Fatalf("half %+v mirrored isn't in the tiling", h)
 		}
-		if h.a != (pz{}) && set[key{h.dart, h.a.mulOmega(), h.b.mulOmega(), h.c.mulOmega()}] {
-			continue // turned 36° it may or may not be there; only 72° is a symmetry
+	}
+	// Turned 36° it is not the same tiling (the sun turned 36° is the sun upside down).
+	missing := 0
+	for _, h := range g.at(2) {
+		if penInside(h, 6) && !set[key{h.dart, h.a.mulOmega(), h.b.mulOmega(), h.c.mulOmega()}] {
+			missing++
 		}
+	}
+	if missing == 0 {
+		t.Fatalf("the tiling is symmetric under a 36° turn too")
 	}
 	// Vertices, and translations between them.
 	verts := map[pz]bool{}
@@ -564,7 +584,8 @@ func TestPenroseDiffractionIsTenFold(t *testing.T) {
 }
 
 // The picture repeats exactly after four generations: the last frame of the loop is the
-// first, and the zoom never jumps on the way round.
+// first, and the zoom never jumps on the way round (nor where one generation hands over to
+// the next).
 func TestPenroseLoopsSeamlessly(t *testing.T) {
 	for _, sz := range []struct {
 		an   spaceAnchor
@@ -575,18 +596,20 @@ func TestPenroseLoopsSeamlessly(t *testing.T) {
 			(&penroseBio{}).draw(c, sz.an, st, 0)
 			return c
 		}
-		a, b := draw(penState(penLoop-1e-6)), draw(penState(0))
-		changed, lit := 0, 0
-		for i := range a.ink {
-			if a.ink[i] != 0 || b.ink[i] != 0 {
-				lit++
-				if a.ink[i] != b.ink[i] {
-					changed++
+		for _, u := range []float64{1, 2, 3, penLoop} {
+			a, b := draw(penState(u-1e-6)), draw(penState(wrapModF(u, penLoop)))
+			changed, lit := 0, 0
+			for i := range a.ink {
+				if a.ink[i] != 0 || b.ink[i] != 0 {
+					lit++
+					if a.ink[i] != b.ink[i] {
+						changed++
+					}
 				}
 			}
-		}
-		if share := float64(changed) / float64(lit); share > 0.03 {
-			t.Fatalf("%d×%d: %.1f%% of lit dots jump at the loop's seam", sz.w, sz.h, share*100)
+			if share := float64(changed) / float64(lit); share > 0.03 {
+				t.Fatalf("%d×%d u=%.0f: %.1f%% of lit dots jump", sz.w, sz.h, u, share*100)
+			}
 		}
 	}
 }
@@ -670,7 +693,7 @@ func TestPenroseReadoutAndToast(t *testing.T) {
 			t.Fatalf("readout during Enter: %q", r)
 		}
 	}
-	if got := s.readout(ambientState{pos: 420 * 7}, 0); got != "×φ^7.1 · kites:darts → φ" {
+	if got := s.readout(ambientState{pos: penTypeLevel * 7}, 0); got != "×φ^7.1 · kites:darts → φ" {
 		t.Fatalf("readout %q", got)
 	}
 }
@@ -764,6 +787,47 @@ func TestPenroseEnterLightsTheArcs(t *testing.T) {
 					t.Fatalf("%s u=%.1f: the light left a trace", tc.name, u)
 				}
 			}
+		}
+	}
+}
+
+// Enter as it really comes: from Motion.Send, with its surge of speed carrying the zoom on
+// while the light runs. The light adds only a little to what the surge itself changes —
+// a gentle ping, even as a hand-over sets out.
+func TestPenroseEnterThroughMotionIsGentle(t *testing.T) {
+	an := proseAnchor(184, 2, 42)
+	run := func(start float64, enter bool) float64 {
+		mo := Motion{Drift: penState(start).drift}
+		mo.Step(ScenePenrose, true)
+		prev, _ := mo.Frame(ScenePenrose, 184, 44, an, nil)
+		if enter {
+			mo.Send(ScenePenrose, true)
+		} else {
+			mo.Vel = pixelSendBoost // the same surge, without the light
+		}
+		worst := 0.0
+		for k := 0; k < pixelEventTicks+2; k++ {
+			mo.Step(ScenePenrose, true)
+			cells, _ := mo.Frame(ScenePenrose, 184, 44, an, nil)
+			flips, lit := 0, 0
+			for j := range cells {
+				if cells[j].Bits != 0 || prev[j].Bits != 0 {
+					lit++
+					if cells[j].Ink != prev[j].Ink {
+						flips++
+					}
+				}
+			}
+			worst = math.Max(worst, float64(flips)/float64(lit))
+			prev = cells
+		}
+		return worst
+	}
+	for _, start := range []float64{0.2, 0.44, 2.9} {
+		with, without := run(start, true), run(start, false)
+		t.Logf("u=%.2f: at most %.1f%% of lit cells change brightness a tick (%.1f%% from the surge alone)", start, with*100, without*100)
+		if with > 0.4 || with-without > 0.12 {
+			t.Fatalf("u=%.2f: Enter changes %.0f%% of lit cells in a tick (the surge alone %.0f%%) — a flash", start, with*100, without*100)
 		}
 	}
 }

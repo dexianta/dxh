@@ -17,8 +17,8 @@ import (
 // the way a quasicrystal's density adds up from its five-fold diffraction peaks. Beyond the
 // medallion the tiling goes on as a faint dotted texture: the plane never ends.
 //
-// Typing zooms in (a generation every ~420 dots typed, about 140 keystrokes; flat out about
-// 16 s); at rest it creeps on by itself (a generation every ~2½ minutes, the whole loop in
+// Typing zooms in (a generation every ~560 dots typed, about 190 keystrokes; flat out about
+// 21 s); at rest it creeps on by itself (a generation every ~2½ minutes, the whole loop in
 // about 10). The tiles swell to φ times their size; the cuts the next generation will make
 // show faintly, like cracks; then a ring spreads out from the centre and behind it every
 // tile has split into the next generation's kites and darts, φ times smaller, with their
@@ -51,20 +51,21 @@ import (
 //   - Five-fold symmetry about the centre (and a mirror), and no other: it is aperiodic, no
 //     translation maps it onto itself, though every patch recurs, near any point, infinitely
 //     often.
-//   - The matching rules: the arcs. Kites and darts could tile periodically (two make a
-//     rhombus); requiring the arcs to run on across every edge forbids that and forces a
+//   - The matching rules: the arcs. Kites and darts could tile periodically (a kite and a
+//     dart make a rhombus); requiring the arcs to run on across every edge forbids that and forces a
 //     Penrose tiling. Round the kite's head the arc's radius is 1 and round its tail 1/φ;
 //     round the dart's tip 1/φ and round its notch 1/φ²: each cuts its edges in the golden
 //     ratio, and every arc meets another of its colour exactly where it leaves its tile.
 //   - Shechtman's quasicrystals (1982, Nobel Prize in Chemistry 2011): an Al–Mn alloy whose
 //     electron diffraction showed ten-fold symmetry, impossible for a periodic crystal. The
 //     tiling's vertices diffract the same way: sharp Bragg peaks, ten-fold symmetric.
-//   - Related, not drawn: Ammann bars (Robert Ammann, 1970s: straight segments in each tile
-//     that join into five grids of parallel lines spaced long and short in a Fibonacci
-//     sequence) and de Bruijn's pentagrid (1981: the rhomb tiling is the dual of five grids
-//     of parallel lines, and so a slice of a five-dimensional lattice).
 //
-// What it stylises: tiles are drawn with short edges of 8–26 dots so the arcs read; the shimmer is a
+// Related, not drawn (and not tested): Ammann bars (Robert Ammann, 1970s: straight segments
+// in each tile that join into five grids of parallel lines spaced long and short in a
+// Fibonacci sequence) and de Bruijn's pentagrid (1981: the rhomb tiling is the dual of five
+// grids of parallel lines, and so a slice of a five-dimensional lattice).
+//
+// What it stylises: tiles are drawn with short edges of about 7–24 dots so the arcs read; the shimmer is a
 // light over the tiling, not part of it; the hand-over to the next generation is a ring
 // spreading from the centre, where in the mathematics every tile splits at once.
 //
@@ -75,7 +76,7 @@ const (
 	penroseToast    = "✦ penrose · typing zooms into the kites and darts · Enter lights the matching arcs"
 	penroseAnimated = false
 
-	penTypeLevel = 420.0 // dots typed per generation of the zoom…
+	penTypeLevel = 560.0 // dots typed per generation of the zoom…
 	penIdleLevel = 48.0  // …or units of idle drift (0.04 a tick: about 2½ minutes)
 	penLoop      = 4.0   // generations before the picture repeats exactly
 	penOpen      = 0.12  // where a fresh clock opens (generations)

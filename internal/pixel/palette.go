@@ -239,8 +239,7 @@ const (
 	// apollonian: materials go here (at most 12)
 
 	// penrose: materials go here (at most 12)
-	matPenKite     // penrose: the kites' wash…
-	matPenDart     // penrose: …and the darts'
+	matPenDart     // penrose: the darts' wash (the kites are left dark)
 	matPenEdge     // penrose: the kites' outlines…
 	matPenDartEdge // penrose: …and the darts'
 	matPenGold     // penrose: the arcs round kites' heads and darts' tips…
@@ -634,7 +633,6 @@ var pixelPaletteDark = [matCount][3]string{
 	// apollonian
 
 	// penrose
-	matPenKite:     {"#3A4C82", "#3A4C82", "#3A4C82"},
 	matPenDart:     {"#9A4F86", "#9A4F86", "#9A4F86"},
 	matPenEdge:     {"#5E6FA6", "#5E6FA6", "#5E6FA6"},
 	matPenDartEdge: {"#B0619A", "#B0619A", "#B0619A"},
