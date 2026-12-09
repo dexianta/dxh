@@ -35,10 +35,9 @@ var slitsCfgs = [4]slitsCfg{
 	{nm: 532, lam: slitsLamBase, d: 1.5 * slitsD, far: true},
 }
 
-// slitsAmp is the two slits' fields at a point x across and y along from the slits (y > 0),
-// scaled by √(distance from the slits' midpoint) so the drawing doesn't fade with distance.
-// Each is returned as its real and imaginary parts plus its mean distance in wavelengths
-// (the unwrapped phase, for telling one wavefront from the next).
+// slitsAmp is the two slits' fields ψ₁, ψ₂ at a point x across and y along from the slits
+// (y > 0), each as its real and imaginary parts plus its distance from the slit's centre in
+// wavelengths (the unwrapped phase, for telling one wavefront from the next).
 type slitsAmp struct {
 	re, im [2]float64
 	cyc    [2]float64
@@ -46,7 +45,6 @@ type slitsAmp struct {
 
 func slitsField(cfg slitsCfg, x, y float64) slitsAmp {
 	var out slitsAmp
-	norm := math.Sqrt(math.Hypot(x, y)) / slitsSub
 	minR := 0.5 * cfg.lam
 	for j := 0; j < 2; j++ {
 		centre := float64(cfg.d * (float64(j) - 0.5))
@@ -54,7 +52,7 @@ func slitsField(cfg slitsCfg, x, y float64) slitsAmp {
 			xs := centre + float64(slitsWidth*((float64(i)+0.5)/slitsSub-0.5))
 			r := math.Max(minR, math.Hypot(x-xs, y))
 			ph := 2 * math.Pi * wrapModF(r/cfg.lam, 1)
-			a := norm / math.Sqrt(r)
+			a := 1 / float64(slitsSub*math.Sqrt(r))
 			out.re[j] += float64(a * math.Cos(ph))
 			out.im[j] += float64(a * math.Sin(ph))
 		}

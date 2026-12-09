@@ -112,8 +112,11 @@ func (s *slitsBio) field(c *dotCanvas, g slitsGeom, cfg int) *slitsCache {
 			i := yy*k.nw + xx
 			f := slitsField(sc, u, y)
 			k.in[i] = true
+			// Drawn with the cylindrical waves' 1/√r fall-off taken out, so the far crests
+			// stay as visible as the near ones.
+			gain := math.Sqrt(math.Hypot(u, y))
 			for j := 0; j < 2; j++ {
-				k.re[j][i], k.im[j][i], k.cyc[j][i] = float32(f.re[j]), float32(f.im[j]), float32(f.cyc[j])
+				k.re[j][i], k.im[j][i], k.cyc[j][i] = float32(f.re[j]*gain), float32(f.im[j]*gain), float32(f.cyc[j])
 			}
 		}
 	}
@@ -142,7 +145,9 @@ type slitsView struct {
 	light  float64 // the waves' strength: 0 shutter shut … 1 open
 	wp     float64 // the polarisers: 0 out … 1 in
 	ghost  float64 // the main run's marks sinking to a ghost while they're in
-	t      float64 // the waves' phase (cycles)
+	mix    float64 // the waves turning from interference to a mixture while they're in
+	t      float64 // the waves' phase (cycles, 0…1)
+	whole  int     // and its whole cycles (wrapped), numbering the wavefronts
 	energy float64
 }
 
@@ -154,28 +159,20 @@ func drawSlits(c *dotCanvas, an spaceAnchor, st ambientState, s *slitsBio) {
 	}
 	n := float64(s.now)
 	sc := slitsCfgs[v.cfg]
-	v.d = sc.d
-	v.light = smoothstep(0, slitsFadeIn, n-float64(s.main.start))
-	if s.main.start == 0 {
-		v.light = 1
-	}
-	if s.hold > 0 && !s.whichPath() {
-		age := n - float64(s.hold)
-		v.light = 1 - smoothstep(0, slitsFadeIn, age)
-		next := slitsCfgs[(v.cfg+1)%len(slitsCfgs)]
-		f := smoothstep(slitsFadeIn, slitsHold-4, age)
-		v.d = sc.d + float64((next.d-sc.d)*f)
-	}
+	v.d = s.dShown
+	v.light = smoothstep(0, 1, float64(s.light)/slitsFadeIn)
 	if s.sideOn > 0 {
 		v.wp = math.Min(smoothstep(float64(s.sideOn), float64(s.sideOn+slitsSlide), n),
 			1-smoothstep(float64(s.sideTo), float64(s.sideTo+slitsSlide), n))
+		v.mix = math.Min(smoothstep(float64(s.sideOn), float64(s.sideOn+slitsFadeIn), n),
+			1-smoothstep(float64(s.sideTo), float64(s.sideTo+slitsFadeIn), n))
 		v.ghost = math.Min(smoothstep(float64(s.sideOn), float64(s.sideOn+slitsGhost), n),
 			1-smoothstep(float64(s.sideTo), float64(s.sideTo+slitsGhost), n))
-		if s.whichPath() {
-			v.light = math.Max(v.light, smoothstep(float64(s.sideOn), float64(s.sideOn+slitsFadeIn), n))
-		}
 	}
-	v.t = wrapModF(float64(st.drift*slitsSpeed)/float64(sc.lam*g.s), 1)
+	// The waves' phase: whole cycles kept apart, so wavefronts keep their numbers as it wraps.
+	ph := float64(st.drift*slitsSpeed) / float64(sc.lam*g.s)
+	whole := math.Floor(ph)
+	v.t, v.whole = ph-whole, int(wrapModF(whole, 1<<20))
 
 	v.table()
 	v.waves()
@@ -227,25 +224,25 @@ func (v *slitsView) waves() {
 			c1 := float64(float64(k.re[0][i])*cs) + float64(float64(k.im[0][i])*sn)
 			c2 := float64(float64(k.re[1][i])*cs) + float64(float64(k.im[1][i])*sn)
 			dens := 0.0
-			if v.wp < 1 {
+			if v.mix < 1 {
 				dens = smoothstep(0.3, 1.1, c1+c2)
 			}
-			if v.wp > 0 {
+			if v.mix > 0 {
 				w := 0.0
 				for j, cj := range [2]float64{c1, c2} {
-					e := int(math.Floor(float64(k.cyc[j][i]) - v.t + 0.5))
+					e := int(math.Floor(float64(k.cyc[j][i])-v.t+0.5)) - v.whole
 					if (hash01(e, salt) < 0.5) == (j == 0) {
 						w = math.Max(w, smoothstep(0.15, 0.55, cj))
 					}
 				}
-				dens = float64(dens*(1-v.wp)) + float64(w*v.wp)
+				dens = float64(dens*(1-v.mix)) + float64(w*v.mix)
 			}
 			dens *= gain * smoothstep(slitsAcross, slitsAcross-0.14, math.Abs(u)) * smoothstep(slitsL, slitsL-0.05, along)
 			if dither(x, y, dens) {
 				// Brighter where the light is strong near the slits: a property of the place,
 				// not the moment, so crests don't flicker between inks as they pass.
 				ink := inkFar
-				if along < 0.35 && v.wp < 0.5 {
+				if along < 0.35 && v.mix < 0.5 {
 					re, im := float64(k.re[0][i]+k.re[1][i]), float64(k.im[0][i]+k.im[1][i])
 					if float64(re*re)+float64(im*im) > 1.6 {
 						ink = inkMid
@@ -429,7 +426,7 @@ func (v *slitsView) marks(r *slitsRun, top, bot float64, ghost float64) {
 			if k := hash01(i, uint32(6411+r.start)); k > 0.22 && (k-0.22)/0.78 < ghost {
 				continue
 			}
-			if ghost < 0.5 {
+			if ghost < 0.3+float64(0.6*hash01(i, uint32(6421+r.start))) { // each dims in its own time
 				v.c.use(mark)
 				v.c.set(x, y, inkNear)
 				continue
@@ -466,23 +463,27 @@ func (v *slitsView) flashes(r *slitsRun, top, bot float64) {
 }
 
 // histogram draws the counts across the detector as a bar every other dot, growing
-// towards the curve they're heading for (the intensity the photons are drawn from).
+// towards the curve they're heading for (the intensity the photons are drawn from). While
+// the polarisers go in or out, the which-path run's chart replaces the main one column by
+// column.
 func (v *slitsView) histogram() {
 	s := v.s
-	r := &s.main
-	target := float64(slitsFull)
-	if v.wp > 0.5 && s.side.hits != nil {
-		r = &s.side
-		target = float64(slitsWPTicks*slitsIdleRate) / 1000
+	if s.main.hits != nil {
+		v.chart(&s.main, float64(slitsFull), func(h float64) bool { return h >= v.ghost })
 	}
-	if r.hits == nil {
-		return
+	if s.side.hits != nil && v.ghost > 0 {
+		v.chart(&s.side, float64(slitsWPTicks*slitsIdleRate)/1000, func(h float64) bool { return h < v.ghost })
 	}
+}
+
+// chart draws run's histogram in the columns whose hash it keeps.
+func (v *slitsView) chart(r *slitsRun, target float64, keep func(h float64) bool) {
 	g := v.g
 	base := slitsL + slitsBandGap + slitsBand + slitsHistGap
 	lo := int(math.Round(float64(-1 * g.s)))
 	hi := int(math.Round(g.s))
 	n := hi - lo + 1
+	mine := func(j int) bool { return keep(hash01(j, 6501)) }
 	counts := make([]float64, n+2)
 	for _, h := range r.hits {
 		u := float64(h.x)/65535*2 - 1
@@ -491,7 +492,7 @@ func (v *slitsView) histogram() {
 			counts[j+1]++
 		}
 	}
-	tab := s.tables.of(r.cfg, r.wp)
+	tab := v.s.tables.of(r.cfg, r.wp)
 	share := make([]float64, n)
 	best := 0.0
 	for j := 0; j < n; j++ {
@@ -508,7 +509,7 @@ func (v *slitsView) histogram() {
 	px, py := 0, 0
 	for j := 0; j < n; j++ {
 		x, y := g.dot(float64(lo+j)/g.s, base+math.Round(float64(share[j]/best)*full)/g.s)
-		if j > 0 {
+		if j > 0 && mine(j) {
 			v.c.lineStep(px, py, x, y, inkFar, 2)
 		}
 		px, py = x, y
@@ -516,7 +517,7 @@ func (v *slitsView) histogram() {
 	// The bars.
 	_, mark, _ := slitsMats(r.cfg)
 	for j := 0; j < n; j++ {
-		if (lo+j)%2 != 0 {
+		if (lo+j)%2 != 0 || !mine(j) {
 			continue
 		}
 		u := float64(lo+j) / g.s

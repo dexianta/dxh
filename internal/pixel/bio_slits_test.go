@@ -130,6 +130,26 @@ func TestSlitsStrip(t *testing.T) {
 		slitsRunFor(&s, &st, 1, 0)
 	}
 	writePNG(t, dir+"/slits_crop.png", stack(crops, gap, true))
+	// Which-path, consecutive ticks across a wrap of the waves' phase (3×).
+	s = slitsBio{}
+	st = ambientState{pos: 300, drift: 30}
+	slitsRunFor(&s, &st, 10, 0)
+	s.send(st, 0)
+	slitsRunFor(&s, &st, 20, 0)
+	g := slitsLayout(newDotCanvas(240, 160), CenteredAnchor(120, 40))
+	phase := func() float64 {
+		return wrapModF(float64(st.drift*slitsSpeed)/float64(slitsCfgs[s.main.cfg].lam*g.s), 1)
+	}
+	for k := 0; k < 200 && phase() < 0.9; k++ {
+		slitsRunFor(&s, &st, 1, 0)
+	}
+	crops = crops[:0]
+	for k := 0; k < 6; k++ {
+		img := slitsShot(&s, 240, 160, CenteredAnchor(120, 40), st)
+		crops = append(crops, slitsZoom(img, image.Rect(120, 60, 520, 580), 2))
+		slitsRunFor(&s, &st, 1, 0)
+	}
+	writePNG(t, dir+"/slits_wp_wrap.png", stack(crops, gap, true))
 	// 3× crops of the TUI column: building, which-path, and a later run.
 	s = slitsBio{}
 	st = ambientState{pos: 300, drift: 30}
@@ -394,6 +414,23 @@ func TestSlitsMoveCalmly(t *testing.T) {
 		{"rest", 0, nil},
 		{"typing", 2, nil},
 		{"enter", 0, func(mo *Motion) { mo.Send(SceneSlits, true) }},
+		{"which-path", 0, func(mo *Motion) {
+			mo.Send(SceneSlits, true)
+			for i := 0; i < 40; i++ {
+				mo.Step(SceneSlits, true)
+			}
+		}},
+		{"enter in the hold", 2, func(mo *Motion) {
+			b := &mo.bio.slits
+			for b.hold == 0 {
+				mo.Vel = MaxVel
+				mo.Step(SceneSlits, true)
+			}
+			for i := 0; i < 20; i++ {
+				mo.Step(SceneSlits, true)
+			}
+			mo.Send(SceneSlits, true)
+		}},
 		{"run end", 0, func(mo *Motion) {
 			b := &mo.bio.slits
 			for b.hold == 0 {
@@ -411,7 +448,7 @@ func TestSlitsMoveCalmly(t *testing.T) {
 			tc.prep(&mo)
 		}
 		prev, _ := mo.Frame(SceneSlits, 180, 56, an, nil)
-		var flips, lit float64
+		var flips, lit, worst float64
 		still := 0
 		const ticks = 30
 		for k := 0; k < ticks; k++ {
@@ -419,24 +456,30 @@ func TestSlitsMoveCalmly(t *testing.T) {
 			mo.Step(SceneSlits, true)
 			cells, _ := mo.Frame(SceneSlits, 180, 56, an, nil)
 			changed := false
+			var tf, tl float64
 			for j := range cells {
 				if cells[j] != prev[j] {
 					changed = true
 				}
 				if cells[j].Bits != 0 || prev[j].Bits != 0 {
-					lit++
+					tl++
 					if cells[j].Ink != prev[j].Ink {
-						flips++
+						tf++
 					}
 				}
 			}
+			flips, lit = flips+tf, lit+tl
+			worst = math.Max(worst, tf/tl)
 			if !changed {
 				still++
 			}
 			prev = cells
 		}
 		share := flips / lit
-		t.Logf("%s: %.1f%% of lit cells change brightness a tick", tc.name, share*100)
+		t.Logf("%s: %.1f%% of lit cells change brightness a tick (worst tick %.1f%%)", tc.name, share*100, worst*100)
+		if worst > 0.2 {
+			t.Fatalf("%s: one tick changed %.0f%% of the lit cells", tc.name, worst*100)
+		}
 		if share > 0.1 {
 			t.Fatalf("%s: %.1f%% of lit cells change brightness every tick", tc.name, share*100)
 		}
@@ -457,22 +500,65 @@ func TestSlitsPerformance(t *testing.T) {
 	t0 := time.Now()
 	s.draw(newDotCanvas(368, 176), an, st, 0)
 	first := time.Since(t0)
-	slitsRunFor(&s, &st, 1500, 1.2)
+	for len(s.main.hits) < slitsFull-100 {
+		slitsRunFor(&s, &st, 1, 1.2)
+	}
+	s.send(st, 0) // the which-path run too, and the ghost
+	slitsRunFor(&s, &st, 120, 1.2)
 	c := newDotCanvas(368, 176)
+	s.cache = nil // a run change: the waves are recomputed
+	t0 = time.Now()
+	s.draw(c, an, st, 0)
+	rebuild := time.Since(t0)
 	t0 = time.Now()
 	const reps = 40
 	for i := 0; i < reps; i++ {
 		s.draw(c, an, st, 0)
 	}
 	draw := time.Since(t0) / reps
+	shown := [2]int{len(s.main.hits), len(s.side.hits)}
 	t0 = time.Now()
 	for i := 0; i < 200; i++ {
 		st.drift += warpIdleDrift
 		s.advance(st, 0)
 	}
 	adv := time.Since(t0) / 200
-	t.Logf("184×44: first frame %v, draw %v, advance %v (%d photons)", first, draw, adv, len(s.main.hits))
-	if first > 300*time.Millisecond || draw > 30*time.Millisecond || adv > 10*time.Millisecond {
+	t.Logf("184×44: first frame %v, run-change frame %v, draw %v, advance %v (%d + %d photons)",
+		first, rebuild, draw, adv, shown[0], shown[1])
+	if first > 300*time.Millisecond || rebuild > 300*time.Millisecond || draw > 30*time.Millisecond || adv > 10*time.Millisecond {
 		t.Fatalf("too slow: first %v, draw %v, advance %v", first, draw, adv)
+	}
+}
+
+// The screen's intensity is the plain Huygens sum Σ e^{ikr}/√r over both slits, computed
+// here independently (no display gain, no shared code).
+func TestSlitsIntensityIsTheDirectSum(t *testing.T) {
+	for _, cfg := range slitsCfgs {
+		direct := func(x float64, wp bool) float64 {
+			k := 2 * math.Pi / cfg.lam
+			var re, im [2]float64
+			for j, c := range [2]float64{-cfg.d / 2, cfg.d / 2} {
+				for i := 0; i < slitsSub; i++ {
+					xs := c + slitsWidth*((float64(i)+0.5)/slitsSub-0.5)
+					r := math.Hypot(x-xs, slitsL)
+					re[j] += math.Cos(k*r) / math.Sqrt(r)
+					im[j] += math.Sin(k*r) / math.Sqrt(r)
+				}
+			}
+			if wp {
+				return re[0]*re[0] + im[0]*im[0] + re[1]*re[1] + im[1]*im[1]
+			}
+			return (re[0]+re[1])*(re[0]+re[1]) + (im[0]+im[1])*(im[0]+im[1])
+		}
+		for _, wp := range []bool{false, true} {
+			ref, got0 := direct(0, wp), slitsIntensity(cfg, 0, wp)
+			for x := -1.0; x <= 1.0; x += 0.0137 {
+				want := direct(x, wp) / ref
+				got := slitsIntensity(cfg, x, wp) / got0
+				if math.Abs(got-want) > 1e-6 {
+					t.Fatalf("%d nm wp=%v x=%.3f: I/I0 = %.6f, direct sum %.6f", cfg.nm, wp, x, got, want)
+				}
+			}
+		}
 	}
 }

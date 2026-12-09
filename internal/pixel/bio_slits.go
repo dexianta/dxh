@@ -32,8 +32,8 @@ import "fmt"
 //     sharp as in bright light. Each photon lands whole, at one spot, at random; only the
 //     statistics follow the wave. A laser attenuated this far still emits at random
 //     (Poisson) times, so this is "on average far less than one photon in flight"; true
-//     one-photon-at-a-time interference was shown with heralded single photons by Grangier,
-//     Roger and Aspect (1986).
+//     one-photon-at-a-time interference was shown by Grangier, Roger and Aspect (1986), with
+//     heralded photons from an atomic cascade in a Mach–Zehnder interferometer.
 //   - Electrons do the same: Jönsson's double slits (1961), single-electron build-ups by
 //     Merli, Missiroli and Pozzi (1974) and Tonomura et al. (1989, with an electron biprism
 //     rather than slits), and by Bach et al. (2013) with real double slits and a movable mask.
@@ -49,15 +49,16 @@ import "fmt"
 //   - Which-path information destroys interference: with orthogonal polarisers over the
 //     slits the two paths can be told apart, and orthogonally polarised light does not
 //     interfere (Fresnel and Arago, 1819); the hits follow |ψ₁|²+|ψ₂|², the sum of the
-//     single-slit patterns, with no fringes. The marked photons are drawn as a mixture —
-//     each wavefront leaves through one slit or the other — so no nodal lines form.
+//     single-slit patterns, with no fringes.
 //
 // What it stylises: nothing is to scale. Real slits are hundreds of wavelengths wide and
 // apart with the screen millions of wavelengths away; here the slits are about a wavelength
 // wide and six apart, the screen thirteen wavelengths off, so the fringes are computed in
 // the near field of that geometry. The light's wave crawls (a third of a dot a tick) while
 // photons keep landing; a run is a few thousand photons; and the detector, edge-on to the
-// beam in reality, is turned face-on.
+// beam in reality, is turned face-on. With the polarisers in, the waves are drawn as a
+// mixture — each wavefront leaves through one slit or the other — an illustration of the
+// statistics (which are exact), not of the light's actual field.
 
 const (
 	slitsToast    = "✦ slits · typing turns the laser up — photons land faster · Enter marks which slit each takes"
@@ -106,6 +107,8 @@ type slitsBio struct {
 	sideOn int      // tick the polarisers went in (0 = never)
 	sideTo int      // tick they come out
 	hold   int      // tick the main run completed and the shutter shut (0 = open)
+	light  int      // how far the shutter is open, 0…slitsFadeIn (eased in and out a tick at a time)
+	dShown float64  // the slits' spacing as drawn (slides to the next run's between runs)
 	gone   [2]slitsRun
 
 	tables slitsTables
@@ -117,6 +120,7 @@ func (s *slitsBio) start(st ambientState, withEvent bool) {
 	*s = slitsBio{tables: tables, cache: cache, started: true}
 	s.seed = int(wrapModF(st.pos, 1<<20))
 	s.main = slitsRun{hits: make([]slitsHit, 0, slitsFull)}
+	s.light, s.dShown = slitsFadeIn, slitsCfgs[0].d
 	rest := st
 	rest.vel, rest.event = 0, 0
 	age := st.eventAge()
@@ -151,6 +155,9 @@ func (s *slitsBio) advance(st ambientState, tick int) {
 	// The polarisers come out on time; the which-path run dissolves.
 	if s.sideOn > 0 && n == s.sideTo {
 		s.retire(&s.side)
+		if s.hold > 0 {
+			s.hold = n // a complete run waiting: shut the shutter properly now
+		}
 	}
 	// A complete run: the shutter shuts, then reopens on the next apparatus.
 	if s.hold > 0 && n-s.hold >= slitsHold && !s.whichPath() {
@@ -159,6 +166,18 @@ func (s *slitsBio) advance(st ambientState, tick int) {
 		s.main = slitsRun{cfg: next, start: n, hits: make([]slitsHit, 0, slitsFull)}
 		s.hold = 0
 	}
+	// The shutter eases open or shut; between runs, once it's dark, the slits slide.
+	shut := s.hold > 0 && !s.whichPath()
+	if shut {
+		s.light = max(0, s.light-1)
+	} else {
+		s.light = min(slitsFadeIn, s.light+1)
+	}
+	d := slitsCfgs[s.main.cfg].d
+	if shut && s.light == 0 {
+		d = slitsCfgs[(s.main.cfg+1)%len(slitsCfgs)].d
+	}
+	s.dShown += clampF(d-s.dShown, -0.025, 0.025)
 	for i := range s.gone {
 		if g := &s.gone[i]; g.hits != nil && n-g.end > slitsDissolve {
 			*g = slitsRun{}
