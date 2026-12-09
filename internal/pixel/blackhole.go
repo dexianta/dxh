@@ -400,9 +400,9 @@ func bhBuild(v bhView) *bhMap {
 				continue
 			}
 			h, ok := bhTraceRay(a, be, si, ci)
-			if d := b - bhBc; d > -dot && d < dot {
-				// Straddling the critical curve: sample across the dot, and right at the
-				// curve, where the higher images pile up.
+			if d := b - bhBc; d > -dot && d < dot && (!ok || h.ord > 0) {
+				// Straddling the critical curve (and not covered by the disk in front): sample
+				// across the dot, and right at the curve, where the higher images pile up.
 				for _, db := range [...]float64{-0.5, -0.25, 0.25, 0.5, 1e-1, 1e-2, 1e-3, 1e-4} {
 					nb := b + float64(db*dot)
 					if db < 0.2 && db > 0 {

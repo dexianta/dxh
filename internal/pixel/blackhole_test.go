@@ -78,12 +78,12 @@ func TestBlackHoleStrip(t *testing.T) {
 		}
 		mo.Send(SceneHole, true)
 		for age := 0; age < bhFlareLife; age++ {
-			if age%5 == 0 {
+			if age < 12 || age%6 == 0 {
 				ev = append(ev, bhShot(sz, &mo.hole, mo.state(SceneHole), mo.Tick))
 			}
 			mo.Step(SceneHole, true)
 		}
-		writePNG(t, dir+"/bh_enter_"+sz.name+".png", dnaGrid(ev, 4))
+		writePNG(t, dir+"/bh_enter_"+sz.name+".png", dnaGrid(ev, 6))
 	}
 	// A long-running clock looks like a fresh one (no wound-up texture).
 	var s holeScene
@@ -337,11 +337,18 @@ func TestBlackHoleReadoutAndToast(t *testing.T) {
 // Enter's hot spot is drawn in the picture as it is: the frame keeps its framing (the shadow
 // stays black), the spot adds a modest number of dots, and it is gone when its lap ends.
 func TestBlackHoleEnterIsInPicture(t *testing.T) {
-	an := proseAnchor(184, 2, 42)
+	for _, an := range []spaceAnchor{proseAnchor(184, 2, 42), CenteredAnchor(184, 44)} {
+		bhCheckEnter(t, an)
+	}
+}
+
+func bhCheckEnter(t *testing.T, an spaceAnchor) {
 	mo := Motion{Pos: 100}
 	mo.Step(SceneHole, true)
 	mo.Send(SceneHole, true)
 	v := bhViewFor(newDotCanvas(368, 176), an)
+	var prev *dotCanvas
+	worst := 0.0
 	for age := 0; age < bhFlareLife+2; age++ {
 		mo.Step(SceneHole, true)
 		c := newDotCanvas(368, 176)
@@ -360,11 +367,73 @@ func TestBlackHoleEnterIsInPicture(t *testing.T) {
 				}
 			}
 		}
+		if prev != nil {
+			flips, n := 0, 0
+			for i := range c.ink {
+				if c.ink[i] != 0 || prev.ink[i] != 0 {
+					n++
+					if c.ink[i] != prev.ink[i] || c.mat[i] != prev.mat[i] {
+						flips++
+					}
+				}
+			}
+			if share := float64(flips) / float64(n); share > worst {
+				worst = share
+			}
+		}
+		prev = c
 		if age >= bhFlareLife && flare > 0 {
 			t.Fatalf("age %d: the hot spot is still drawn", age)
 		}
 		if flare > 2500 {
 			t.Fatalf("age %d: %d hot-spot dots — a flash, not a spot", age, flare)
+		}
+	}
+	t.Logf("at most %.1f%% of lit dots change in a tick during the hot spot's lap", worst*100)
+	if worst > 0.22 {
+		t.Fatalf("%.0f%% of lit dots change in a tick — a flash, not a spot", worst*100)
+	}
+}
+
+// Every dot reads its ray off the table by interpolation: it agrees with integrating the ray
+// directly, for the band in front, the arcs and the photon ring.
+func TestBlackHoleTableMatchesDirectIntegration(t *testing.T) {
+	direct := func(b, phi float64) float64 {
+		u, w := 0.0, 1/b
+		n := int(math.Ceil(phi / 0.001))
+		h := phi / float64(n)
+		for i := 0; i < n; i++ {
+			u, w = bhRK4(u, w, h)
+			if u >= 0.5 || u < 0 {
+				return u
+			}
+		}
+		return u
+	}
+	for _, tc := range []struct {
+		name     string
+		b0, b1   float64
+		phi, tol float64 // tol: relative error in r
+	}{
+		{"band", 0.63, 2.7, 0.097, 0.004},
+		{"arc over the top", 6.1, 11.9, math.Pi - 0.1, 0.004},
+		{"band under the bottom", 6.1, 11.9, math.Pi + 0.1, 0.004},
+		{"ring, once round", bhBc + 0.0013, bhBc + 0.29, 2 * math.Pi, 0.01},
+		{"ring, twice round", bhBc + 0.00013, bhBc + 0.0029, 3 * math.Pi, 0.01},
+	} {
+		worst := 0.0
+		for k := 0; k <= 40; k++ {
+			b := tc.b0 + (tc.b1-tc.b0)*float64(k)/40
+			want, got := direct(b, tc.phi), bhU(b, tc.phi)
+			if want <= 1/bhRout || want >= 1/bhRin {
+				continue // only where the disk is
+			}
+			e := math.Abs(1/got-1/want) * want
+			worst = math.Max(worst, e)
+		}
+		t.Logf("%s: worst error in r %.2g", tc.name, worst)
+		if worst > tc.tol {
+			t.Errorf("%s: interpolated r off by %.2g", tc.name, worst)
 		}
 	}
 }
