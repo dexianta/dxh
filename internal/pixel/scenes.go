@@ -32,13 +32,13 @@ const (
 	SceneCurrents  Scene = "currents"  // flow field
 	SceneFireflies Scene = "fireflies" // wandering lights
 	SceneStarlings Scene = "starlings" // a murmuration of starlings over a reed bed at dusk
-	SceneDNA       Scene = "dna"       // the double helix, unzipping at a replication fork
-	SceneNeuron    Scene = "neuron"    // a nerve impulse leaping down a myelinated axon to a synapse
-	SceneMitosis   Scene = "mitosis"   // a cell dividing in two
-	ScenePhysarum  Scene = "physarum"  // a slime mold growing a network between food
-	SceneTuring    Scene = "turing"    // reaction–diffusion: spots, stripes and mazes
-	SceneAnts      Scene = "ants"      // an ant colony laying pheromone trails to food
-	SceneAbyss     Scene = "abyss"     // the deep sea: jellyfish and glowing plankton
+	SceneDNA       Scene = "dna"       // the double helix copying itself; Enter is UV damage and its repair
+	SceneNeuron    Scene = "neuron"    // a neuron fires down a myelinated axon to a synapse
+	SceneMitosis   Scene = "mitosis"   // a fruit-fly cell dividing, as a fluorescence micrograph
+	ScenePhysarum  Scene = "physarum"  // a slime mould networking oat flakes in a dish
+	SceneTuring    Scene = "turing"    // reaction–diffusion: spots morph into mazes, coral, worms
+	SceneAnts      Scene = "ants"      // an ant colony finding the short way round with pheromone trails
+	SceneAbyss     Scene = "abyss"     // the deep sea: jellyfish, glowing wakes, a burglar alarm
 	SceneRadar     Scene = "radar"     // sessions as blips
 	SceneDisco     Scene = "disco"     // dance room behind the chat
 )
@@ -125,19 +125,19 @@ func Alias(raw string) (Scene, bool) {
 		return SceneFireflies, true
 	case "starlings", "starling", "murmuration", "birds", "flock", "murmur": // "murmuration" was its first name
 		return SceneStarlings, true
-	case "dna", "helix", "double-helix", "doublehelix", "genome", "gene", "genes", "replication":
+	case "dna", "helix", "double-helix", "doublehelix", "genome", "gene", "genes", "replication", "replisome", "okazaki":
 		return SceneDNA, true
-	case "neuron", "neurons", "brain", "synapse", "axon", "spike", "nerve", "neural":
+	case "neuron", "neurons", "brain", "synapse", "axon", "spike", "nerve", "neural", "action-potential", "myelin", "dendrite":
 		return SceneNeuron, true
-	case "mitosis", "cell", "cells", "division", "cell-division", "celldivision", "meiosis":
+	case "mitosis", "cell", "cells", "division", "cell-division", "celldivision", "chromosome", "chromosomes", "spindle", "cytokinesis":
 		return SceneMitosis, true
-	case "physarum", "slime", "slimemold", "slime-mold", "slimemould", "slime-mould", "mold", "mould":
+	case "physarum", "slime", "slimemold", "slime-mold", "slimemould", "slime-mould", "mold", "mould", "plasmodium":
 		return ScenePhysarum, true
-	case "turing", "reaction-diffusion", "reactiondiffusion", "morphogenesis", "gray-scott", "grayscott", "spots", "stripes", "leopard", "zebra":
+	case "turing", "reaction-diffusion", "reactiondiffusion", "morphogenesis", "morphogen", "gray-scott", "grayscott", "spots", "stripes", "leopard", "zebra", "labyrinth":
 		return SceneTuring, true
-	case "ants", "ant", "colony", "anthill", "pheromone", "pheromones", "formica":
+	case "ants", "ant", "colony", "anthill", "pheromone", "pheromones", "formica", "foraging", "stigmergy":
 		return SceneAnts, true
-	case "abyss", "deep", "deepsea", "deep-sea", "jellyfish", "jelly", "jellies", "ocean", "sea", "plankton", "bioluminescence":
+	case "abyss", "deep", "deepsea", "deep-sea", "jellyfish", "jelly", "jellies", "ocean", "sea", "plankton", "bioluminescence", "atolla", "midnight":
 		return SceneAbyss, true
 	case "radar", "sonar", "scope":
 		return SceneRadar, true
