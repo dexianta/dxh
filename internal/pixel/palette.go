@@ -289,6 +289,18 @@ const (
 	matATPRotorDim // atp: the rotor's shaded side
 
 	// phage: materials go here (at most 12)
+	matPhageCapLit   // phage: the capsid's lit facets and capsomer crowns (ivory)
+	matPhageCap      // phage: the capsid's body (pale silver)
+	matPhageCapShade // phage: the capsid turning away from the light (cool slate)
+	matPhageCapDeep  // phage: the capsid's shadowed side, the ghost
+	matPhageTailLit  // phage: the sheath's and fibres' highlights
+	matPhageTail     // phage: the sheath, tube and fibres (slate blue)
+	matPhageTailDim  // phage: their shade
+	matPhagePlate    // phage: the baseplate, collar and gp24 pentamers (brass)
+	matPhageDNA      // phage: the genome
+	matPhageDNADim   // phage: the genome glimpsed through the shell
+	matPhageMembrane // phage: the cell envelope's lipid head groups and LPS (apricot)
+	matPhageMemDim   // phage: lipid tails, peptidoglycan, the cytoplasm's ribosomes
 
 	// chromatin: materials go here (at most 12)
 
@@ -599,6 +611,18 @@ var pixelPaletteDark = [matCount][3]string{
 	matATPRotorDim: {"#2C7068", "#2C7068", "#2C7068"},
 
 	// phage
+	matPhageCapLit:   {"#F4EEDF", "#F4EEDF", "#F4EEDF"},
+	matPhageCap:      {"#BFC6D2", "#BFC6D2", "#BFC6D2"},
+	matPhageCapShade: {"#7A879E", "#7A879E", "#7A879E"},
+	matPhageCapDeep:  {"#465068", "#465068", "#465068"},
+	matPhageTailLit:  {"#C6D4EA", "#C6D4EA", "#C6D4EA"},
+	matPhageTail:     {"#7E93B6", "#7E93B6", "#7E93B6"},
+	matPhageTailDim:  {"#47566F", "#47566F", "#47566F"},
+	matPhagePlate:    {"#D8B577", "#D8B577", "#D8B577"},
+	matPhageDNA:      {"#6FF0D2", "#6FF0D2", "#6FF0D2"},
+	matPhageDNADim:   {"#2F8E80", "#2F8E80", "#2F8E80"},
+	matPhageMembrane: {"#E6A27C", "#E6A27C", "#E6A27C"},
+	matPhageMemDim:   {"#7C5446", "#7C5446", "#7C5446"},
 
 	// chromatin
 
