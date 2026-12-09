@@ -7318,20 +7318,25 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	sep := styleDim.Render(" · ")
 	sepW := 3
 
-	// Build right side: permission/question prompt OR elapsed · usage · ctx · mode · model (effort).
+	// Build right side: permission/question prompt OR elapsed · usage · ctx · mode · model (effort),
+	// then a small 24-hour clock at the far right.
 	var right string
+	clock := ""
+	if width >= 96 { // narrower, the session name needs the room more than the time does
+		clock = styleDim.Render(m.currentNow().Format("15:04"))
+	}
 	modeStr := styleWarnBadge.Render("auto")
 	if snap.Task.PermissionMode == core.PermAsk {
 		modeStr = styleErrBadge.Render("ask")
 	}
 	if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindPermission {
-		right = styleWarnBadge.Render("y allow · a always · n deny") + "  "
+		right = styleWarnBadge.Render("y allow · a always · n deny") + withFooterClock(clock, width >= 110)
 	} else if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion {
 		curQ := m.activeQuestion(snap.PendingInput)
 		if len(curQ.Options) > 0 {
-			right = styleWarnBadge.Render("↑/↓ · 1–N · Enter answer") + "  "
+			right = styleWarnBadge.Render("↑/↓ · 1–N · Enter answer") + withFooterClock(clock, width >= 110)
 		} else {
-			right = styleWarnBadge.Render("type answer · Enter") + "  "
+			right = styleWarnBadge.Render("type answer · Enter") + withFooterClock(clock, width >= 110)
 		}
 	} else {
 		prof := discover.ProfileFor(snap.Task.ActiveHarness)
@@ -7454,6 +7459,9 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 			if mb := formatModelBadge(withModel, withEffort); mb != "" {
 				parts = append(parts, mb)
 			}
+			if clock != "" {
+				parts = append(parts, clock)
+			}
 			return strings.Join(parts, styleDim.Render(" · ")) + "  "
 		}
 
@@ -7529,6 +7537,15 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 		return left + strings.Repeat(" ", width-leftW-rightW) + right
 	}
 	return truncateDisplay(left, width)
+}
+
+// withFooterClock ends a footer prompt with " · HH:MM" (when there's room) and the footer's
+// trailing breathing space.
+func withFooterClock(clock string, room bool) string {
+	if clock == "" || !room {
+		return "  "
+	}
+	return styleDim.Render(" · ") + clock + "  "
 }
 
 // pinHarnessDefaultModel sets a task that just switched harness (which clears its
