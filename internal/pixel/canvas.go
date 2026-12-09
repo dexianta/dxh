@@ -221,7 +221,11 @@ func (c *dotCanvas) cell(col, row int) (bits rune, ink uint8, mat pixelMat) {
 			}
 		}
 	}
-	var counts [matCount]uint8
+	// Up to 8 dots share the winning ink: tally their materials in a tiny list (first to a
+	// strictly higher count wins, so ties keep the earlier material).
+	var mats [8]pixelMat
+	var counts [8]uint8
+	kinds := 0
 	bestN := uint8(0)
 	for dy := 0; dy < 4; dy++ {
 		for dx := 0; dx < 2; dx++ {
@@ -233,10 +237,18 @@ func (c *dotCanvas) cell(col, row int) (bits rune, ink uint8, mat pixelMat) {
 			bits |= brailleBits[dy][dx]
 			if k == ink {
 				m := c.matAt(x, y)
-				if int(m) < len(counts) {
-					counts[m]++
-					if counts[m] > bestN {
-						mat, bestN = m, counts[m]
+				if m < matCount {
+					j := 0
+					for j < kinds && mats[j] != m {
+						j++
+					}
+					if j == kinds {
+						mats[j] = m
+						kinds++
+					}
+					counts[j]++
+					if counts[j] > bestN {
+						mat, bestN = m, counts[j]
 					}
 				}
 			}

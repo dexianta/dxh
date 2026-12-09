@@ -88,9 +88,11 @@ export function mount(canvas, opts = {}) {
     const rad = Math.min(sx, sy) * 0.38;
     const paths = new Map(); // one path per colour
     for (let i = 0, n = cols * rows; i < n; i++) {
-      const bits = cells[i * 3];
+      const c = i * engine.cellBytes;
+      const bits = cells[c];
       if (!bits) continue;
-      const color = engine.color(cells[i * 3 + 1], cells[i * 3 + 2], o.accent);
+      const mat = cells[c + 2] | (cells[c + 3] << 8);
+      const color = engine.color(cells[c + 1], mat, o.accent);
       let p = paths.get(color);
       if (!p) paths.set(color, (p = new Path2D()));
       const x0 = ox + (i % cols) * cellW, y0 = oy + Math.floor(i / cols) * cellH;

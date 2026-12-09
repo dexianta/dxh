@@ -2,7 +2,7 @@
 // cmd/pixelweb as a WASI reactor) with a few lines of WASI shim and wraps its exports.
 // Shared by pixel.js (browsers) and check.mjs (Node).
 
-const ABI = 1;
+const ABI = 2;
 const ENOSYS = 52;
 const EBADF = 8;
 const decoder = new TextDecoder();
@@ -97,6 +97,8 @@ export class Engine {
     const mats = ex.mat_count();
     this.palette = new Uint8Array(ex.memory.buffer, ex.palette(), (6 + mats) * 4).slice();
     this.colors = new Map(); // accent → css colour per (ink, mat)
+    // A frame cell: dot bits, ink, then the material as two bytes, low first.
+    this.cellBytes = ex.cell_bytes();
     this.cols = 0;
     this.rows = 0;
     this.scene = this.scenes[0].name;
@@ -149,7 +151,7 @@ export class Engine {
   /** The current frame: cols×rows cells, 3 bytes each — [dot bits, ink, material]. */
   frame() {
     const ptr = this.ex.frame();
-    return new Uint8Array(this.ex.memory.buffer, ptr, this.cols * this.rows * 3).slice();
+    return new Uint8Array(this.ex.memory.buffer, ptr, this.cols * this.rows * this.cellBytes).slice();
   }
 
   /** Text the last frame wrote into the sky (radar contacts). */
@@ -172,7 +174,7 @@ export class Engine {
   color(ink, mat, accent) {
     let table = this.colors.get(accent);
     if (!table) this.colors.set(accent, (table = new Map()));
-    const k = ink * 256 + mat;
+    const k = ink * 65536 + mat;
     let c = table.get(k);
     if (c === undefined) {
       const p = this.palette;

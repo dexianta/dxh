@@ -615,7 +615,7 @@ func TestAbyssLongReplay(t *testing.T) {
 			}
 			cells, _ := mo.Frame(SceneAbyss, sz[0], sz[1], CenteredAnchor(sz[0], sz[1]), nil)
 			for _, c := range cells {
-				out = append(out, c.Bits, c.Ink, uint8(c.Mat))
+				out = append(out, c.Bits, c.Ink, uint8(c.Mat), uint8(c.Mat>>8))
 			}
 			caption, figure := mo.Status(SceneAbyss, nil)
 			out = append(out, caption+"\t"+figure+"\n"...)

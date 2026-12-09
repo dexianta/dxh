@@ -6,7 +6,7 @@ import (
 )
 
 // pixelMat is what a dot is made of; the palette turns (material, time of day) into colour.
-type pixelMat uint8
+type pixelMat uint16
 
 const (
 	matNone pixelMat = iota

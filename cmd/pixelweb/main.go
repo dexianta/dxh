@@ -21,7 +21,7 @@ import (
 )
 
 // abiVersion changes whenever an export's meaning changes.
-const abiVersion = 1
+const abiVersion = 2 // 2: frame cells grew to 4 bytes (two-byte materials)
 
 var (
 	scenes     = pixel.Scenes()
@@ -99,7 +99,7 @@ func setScene(i int32) {
 //go:wasmexport resize
 func resize(c, r int32) {
 	cols, rows = max(int(c), 1), max(int(r), 1)
-	cells = make([]byte, cols*rows*3)
+	cells = make([]byte, cols*rows*cellBytes)
 }
 
 //go:wasmexport warm
@@ -131,15 +131,22 @@ func moving() int32 {
 	return 0
 }
 
-// frame draws the current frame: cols×rows cells, row by row, 3 bytes each — braille dot
-// bits (glyph U+2800+bits), ink (0 none … 5 light; 4 = accent) and material (palette index).
+// cellBytes is a frame cell's size: braille dot bits (glyph U+2800+bits), ink (0 none … 5
+// light; 4 = accent), then the material (palette index) as two bytes, low first.
+const cellBytes = 4
+
+//go:wasmexport cell_bytes
+func cellBytesExport() int32 { return cellBytes }
+
+// frame draws the current frame: cols×rows cells, row by row, cellBytes each.
 //
 //go:wasmexport frame
 func frame() unsafe.Pointer {
 	out, ls := mo.Frame(scene, cols, rows, pixel.CenteredAnchor(cols, rows), blipsFor(scene))
 	skyLabels = ls
 	for i, c := range out {
-		cells[i*3], cells[i*3+1], cells[i*3+2] = c.Bits, c.Ink, uint8(c.Mat)
+		o := i * cellBytes
+		cells[o], cells[o+1], cells[o+2], cells[o+3] = c.Bits, c.Ink, uint8(c.Mat), uint8(c.Mat>>8)
 	}
 	return unsafe.Pointer(&cells[0])
 }

@@ -385,7 +385,7 @@ func TestReplay(t *testing.T) {
 				}
 				cells, labels := mo.Frame(sc, cols, rows, CenteredAnchor(cols, rows), blips)
 				for _, c := range cells {
-					b.Write([]byte{c.Bits, c.Ink, uint8(c.Mat)})
+					b.Write([]byte{c.Bits, c.Ink, uint8(c.Mat), uint8(c.Mat >> 8)}) // as cmd/pixelweb packs it
 				}
 				caption, figure := mo.Status(sc, blips)
 				b.WriteString(caption + "\t" + figure + "\n")
