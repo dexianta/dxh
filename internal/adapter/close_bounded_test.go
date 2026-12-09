@@ -23,6 +23,10 @@ for line in sys.stdin:
 `
 
 func TestCloseIsBoundedWhenAChildHoldsStderr(t *testing.T) {
+	origWait := processWaitDelay
+	processWaitDelay = 250 * time.Millisecond
+	t.Cleanup(func() { processWaitDelay = origWait })
+
 	mock := writeMockScript(t, "mock-stderr-holder", stderrHoldingMock)
 	for _, tc := range []struct {
 		name string

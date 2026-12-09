@@ -40,6 +40,7 @@ func TestParseClaudePlanUsage(t *testing.T) {
 }
 
 func TestFetchClaudeUsageUsesThrottledProbe(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	calls := 0
 	orig, origInt := probeClaudePlanUsage, claudeUsageProbeInterval
 	probeClaudePlanUsage = func(context.Context) (claudePlanUsage, error) {

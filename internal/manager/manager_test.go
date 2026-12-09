@@ -501,6 +501,7 @@ func TestManagerAgyFollowupQueue(t *testing.T) {
 }
 
 func TestImportPreservesLastMessageTime(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatalf("open store: %v", err)

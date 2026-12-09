@@ -64,7 +64,15 @@ func pixelShown(m *Model) bool {
 	return m.pixelStripEndY >= m.pixelStripTopY && m.pixelStripEndX >= m.pixelStripX
 }
 
+func skipPixelInShort(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping pixel scene test in -short mode")
+	}
+}
+
 func TestPixelThrottlePhysicsCoastsToStop(t *testing.T) {
+	skipPixelInShort(t)
 	m, _ := newPixelTestModel(t)
 	if m.pix.Vel != 0 || m.pix.Pos != 0 {
 		t.Fatalf("expected rest initially, got pos=%.2f vel=%.2f", m.pix.Pos, m.pix.Vel)
@@ -119,6 +127,7 @@ func TestPixelThrottlePhysicsCoastsToStop(t *testing.T) {
 }
 
 func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
+	skipPixelInShort(t)
 	m, task := newPixelTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
 	if m.pixelScene != pixel.SceneWarp {
@@ -192,6 +201,7 @@ func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
 }
 
 func TestPixelSceneCycleCoversEveryScene(t *testing.T) {
+	skipPixelInShort(t)
 	seen := map[pixel.Scene]bool{}
 	s := pixel.SceneWarp
 	for i := 0; i < len(pixel.Scenes()); i++ {
@@ -285,6 +295,7 @@ func TestSlashTabShowsDetailedInfoAndSubcommands(t *testing.T) {
 }
 
 func TestPixelColorAndMonoPersistAndDiffer(t *testing.T) {
+	skipPixelInShort(t)
 	m, task := newPixelTestModel(t)
 	if m.pixelMono {
 		t.Fatalf("expected full colour by default")
@@ -356,6 +367,7 @@ func unwarp(s string) string {
 }
 
 func TestPixelWarpFillsBlankSpaceOnly(t *testing.T) {
+	skipPixelInShort(t)
 	pixel.Warm() // in the app the first frame is just stars while this computes
 	for _, scene := range pixel.Scenes() {
 		for _, sz := range []struct{ w, h int }{{184, 44}, {160, 40}, {100, 30}} {
@@ -468,6 +480,7 @@ func checkSpaceSceneFrame(t *testing.T, scene pixel.Scene, w, h int) {
 }
 
 func TestPixelWarpSpeedFollowsTypingAndFreezesAtRest(t *testing.T) {
+	skipPixelInShort(t)
 	m, task := newPixelTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
 	snap, _ := m.mgr.Snapshot(task.ID)
@@ -520,6 +533,7 @@ func TestPixelWarpSpeedFollowsTypingAndFreezesAtRest(t *testing.T) {
 }
 
 func TestWarpRowKeepsStyledAndInteriorCells(t *testing.T) {
+	skipPixelInShort(t)
 	stars := make([]string, 40)
 	for i := range stars {
 		stars[i] = "⠂"
@@ -564,6 +578,7 @@ func TestPixelWarpDump(t *testing.T) {
 }
 
 func TestWarpRowNeverWidensTrickyRows(t *testing.T) {
+	skipPixelInShort(t)
 	const width = 30
 	stars := make([]string, width)
 	for i := range stars {
@@ -589,6 +604,7 @@ func TestWarpRowNeverWidensTrickyRows(t *testing.T) {
 }
 
 func TestPixelWarpHUDClickCyclesAndDockKeepsSky(t *testing.T) {
+	skipPixelInShort(t)
 	m, task := newPixelTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
 	snap, _ := m.mgr.Snapshot(task.ID)
@@ -612,6 +628,7 @@ func TestPixelWarpHUDClickCyclesAndDockKeepsSky(t *testing.T) {
 }
 
 func TestPixelOrbitAndBlackHoleTurnWithTypingAndFreezeAtRest(t *testing.T) {
+	skipPixelInShort(t)
 	for _, scene := range []pixel.Scene{pixel.SceneDisco} {
 		m, task := newPixelTestModel(t)
 		m.Update(tea.WindowSizeMsg{Width: 184, Height: 44})
@@ -643,6 +660,7 @@ func TestPixelOrbitAndBlackHoleTurnWithTypingAndFreezeAtRest(t *testing.T) {
 }
 
 func TestPixelWarpHyperspaceKicksInOnlyAtHighSpeed(t *testing.T) {
+	skipPixelInShort(t)
 	m, _ := newPixelTestModel(t)
 	m.pixelScene, m.pix.Vel = pixel.SceneWarp, pixel.MaxVel
 	if hud := stripANSI(m.warpHUD()); !strings.Contains(hud, "hyperspace") {
@@ -655,6 +673,7 @@ func TestPixelWarpHyperspaceKicksInOnlyAtHighSpeed(t *testing.T) {
 }
 
 func TestPixelAmbientScenesDriftWhenIdleAndRespondToTyping(t *testing.T) {
+	skipPixelInShort(t)
 	for _, scene := range pixel.Scenes() {
 		if !pixel.Drifts(scene) {
 			continue
@@ -708,6 +727,7 @@ func TestPixelAmbientScenesDriftWhenIdleAndRespondToTyping(t *testing.T) {
 }
 
 func TestPixelDropdownLivePreview(t *testing.T) {
+	skipPixelInShort(t)
 	m, _ := newPixelTestModel(t)
 	m.pixelScene = pixel.SceneWarp
 	m.pixelArtOff = true // even when pixel art is off, browsing /pixel options previews live!

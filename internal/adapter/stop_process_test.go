@@ -78,6 +78,10 @@ func TestCloseLetsHarnessShutDownCleanly(t *testing.T) {
 
 // A harness that ignores SIGTERM is killed after the grace period: Close stays bounded.
 func TestCloseKillsHarnessIgnoringSigterm(t *testing.T) {
+	origGrace := processTermGrace
+	processTermGrace = 150 * time.Millisecond
+	t.Cleanup(func() { processTermGrace = origGrace })
+
 	mock := writeMockScript(t, "mock-term-aware", termAwareMock)
 	for _, tc := range termAdapters() {
 		t.Run(tc.name, func(t *testing.T) {

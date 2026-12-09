@@ -193,10 +193,10 @@ var ErrSessionNotFound = errors.New("native session not found")
 // harness process itself has exited. Without it, a child that inherited the pipe (an MCP
 // server, a background shell, Codex's shared daemon) makes Close — and quitting dxh — hang
 // for as long as that child lives.
-const processWaitDelay = 2 * time.Second
+var processWaitDelay = 2 * time.Second
 
 // processTermGrace is how long a harness gets to exit after SIGTERM before it is killed.
-const processTermGrace = 2 * time.Second
+var processTermGrace = 2 * time.Second
 
 // terminateOnCancel makes an exec.CommandContext command get SIGTERM (not SIGKILL) when its
 // context ends; exec then kills it if it is still running WaitDelay later.
