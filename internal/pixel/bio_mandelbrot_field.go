@@ -57,13 +57,8 @@ const (
 	mbQueued              // waiting in the batch
 )
 
-// mbDust is the distance (dots) inside which the set's filaments are drawn as dust; a Julia
-// set near the edge of the Mandelbrot set is a dust of points itself, so there only the
-// nearest fifth of a dot is, to keep its clusters apart.
-const (
-	mbDust      = 1.2
-	mbJuliaDust = 0.5
-)
+// mbDust is the distance (dots) inside which the set's filaments are drawn as its silhouette.
+const mbDust = 1.2
 
 // mbBox is a rectangle of dots, [x0, x1) × [y0, y1).
 type mbBox struct{ x0, y0, x1, y1 int }
@@ -116,7 +111,7 @@ func (f *mbField) queue(s *mbSolver, x, y int) {
 	}
 	cx, cy := s.v.at(float64(x)+0.5, float64(y)+0.5)
 	f.orbits++
-	if !s.k.julia && (mbInMain(cx, cy) || (s.target != nil && s.target.surelyInside(cx, cy))) {
+	if mbInMain(cx, cy) || (s.target != nil && s.target.surelyInside(cx, cy)) {
 		f.kind[i] = mbIn
 		return
 	}
@@ -129,9 +124,7 @@ func (f *mbField) run(s *mbSolver) {
 	mbBatch(f.jobs, &s.k, func(slot int32, p mbPoint) {
 		f.iters += p.steps
 		switch {
-		case p.inside && (p.period > 0 || s.k.julia):
-			// (A Julia set is computed once, at one cap: an orbit still bounded there is in
-			// its filled set or a hair from it.)
+		case p.inside && p.period > 0:
 			f.kind[slot] = mbIn
 		case p.inside:
 			f.kind[slot] = mbEdge
@@ -241,25 +234,15 @@ func mbBilerp(a, b, c, d, tx, ty float64) float64 {
 	return top + float64((bot-top)*ty)
 }
 
-// compute fills the field for view v on a w×h canvas, in full detail inside box: the
-// Mandelbrot set (target, if set, is the minibrot the view may hold), or with julia the
-// Julia set of (jx, jy).
-func (f *mbField) compute(v mbView, w, h int, box mbBox, target *mbTarget, julia bool, jx, jy float64) {
+// compute fills the field for view v on a w×h canvas, in full detail inside box (target, if
+// set, is the minibrot the view may hold).
+func (f *mbField) compute(v mbView, w, h int, box mbBox, target *mbTarget) {
 	f.reset(w, h)
 	f.dust = mbDust
-	if julia {
-		f.dust = mbJuliaDust
-	}
-	s := &mbSolver{v: v, unit: v.unit(), target: target,
-		k: mbKernel{julia: julia, jx: jx, jy: jy, maxIt: v.maxIt}}
+	s := &mbSolver{v: v, unit: v.unit(), target: target, k: mbKernel{maxIt: v.maxIt}}
 	// Brent's check: an orbit back within a thousandth of a dot of a saved point (but never
-	// looser than 1e-10) has settled on a cycle. A Julia set's plane is the orbit's own, so
-	// there a twentieth of a dot is close enough (its cycles near the edge of the set
-	// attract slowly).
+	// looser than 1e-10) has settled on a cycle.
 	e := math.Min(float64(s.unit*1e-3), 1e-10)
-	if julia {
-		e = float64(s.unit * 0.05)
-	}
 	s.k.eps2 = float64(e * e)
 
 	// Pass 1: the lattice every 4 dots.

@@ -99,7 +99,7 @@ func mbIterate(cx, cy float64, maxIt int, eps2 float64) mbPoint {
 }
 
 // mbOrbit iterates z ← z² + c from z0 = (x, y) with derivative (dx, dy), adding one to the
-// derivative each step (1 for the Mandelbrot set's dz/dc, 0 for a Julia set's dz/dz0).
+// derivative each step (1 for the Mandelbrot set's dz/dc).
 func mbOrbit(x, y, dx, dy, cx, cy, one float64, maxIt int, eps2 float64) mbPoint {
 	sx, sy := x, y        // the saved point…
 	savedAt, next := 0, 1 // …the step it was saved at, and the step the next one will be
@@ -149,27 +149,20 @@ func mbInMain(cx, cy float64) bool {
 	return float64(x1*x1)+y2 <= 0.0625
 }
 
-// mbJob is one point to iterate — c for the Mandelbrot set, z0 for a Julia set — and the
-// slot its answer goes to.
+// mbJob is one point c to iterate, and the slot its answer goes to.
 type mbJob struct {
 	px, py float64
 	slot   int32
 }
 
-// mbKernel is what mbBatch iterates: the Mandelbrot set (julia false), or the Julia set of
-// (jx, jy).
+// mbKernel is how mbBatch iterates: the step cap and Brent's tolerance.
 type mbKernel struct {
-	julia  bool
-	jx, jy float64
-	maxIt  int
-	eps2   float64
+	maxIt int
+	eps2  float64
 }
 
-// start is the orbit's opening state for job j: z0, dz0, c and the derivative's increment.
+// start is the orbit's opening state for job j: z0, dz0/dc, c and the derivative's increment.
 func (k *mbKernel) start(j mbJob) (x, y, dx, dy, cx, cy, one float64) {
-	if k.julia {
-		return j.px, j.py, 1, 0, k.jx, k.jy, 0
-	}
 	return 0, 0, 0, 0, j.px, j.py, 1
 }
 

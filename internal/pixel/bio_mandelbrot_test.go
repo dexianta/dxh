@@ -58,7 +58,7 @@ func mbGrid(imgs []*image.RGBA, perRow int) *image.RGBA {
 //	DXH_BIO_STRIP=/tmp/sci-mandelbrot go test ./internal/pixel -run TestMandelbrotStripPNG
 //
 // a full dive in the gallery (120×40), the seam, the TUI's column (184×44 with the prose to
-// the left) and the narrow fallback (100×30), Enter's Julia set, and a 3× crop.
+// the left) and the narrow fallback (100×30), Enter's pulse, and a 3× crop.
 func TestMandelbrotStripPNG(t *testing.T) {
 	dir := os.Getenv("DXH_BIO_STRIP")
 	if dir == "" {
@@ -106,42 +106,35 @@ func TestMandelbrotStripPNG(t *testing.T) {
 		nar = append(nar, frame(100, 30, narrow, mbState(u), nil))
 	}
 	writePNG(t, dir+"/mandelbrot_narrow.png", mbGrid(nar, 2))
-	var jul []*image.RGBA
-	for _, u := range []float64{0.015, 0.35, 0.6} {
-		var s mandelbrotBio
-		st := mbState(u)
-		s.send(st, 0)
-		for age := 0; age < mbJuliaEnd; age += 6 {
-			jul = append(jul, frame(120, 40, gallery, st, &s))
-			for k := 0; k < 6; k++ {
-				s.advance(st, 0)
+	// Enter's pulse at three depths — the opening, the seahorse tails, deep — in the gallery
+	// and in the TUI's column (cropped to it).
+	for _, sz := range []struct {
+		name       string
+		cols, rows int
+		an         spaceAnchor
+		crop       image.Rectangle
+	}{
+		{"gallery", 120, 40, gallery, image.Rectangle{}},
+		{"column", 184, 44, column, image.Rect(113*8, 0, 184*8, 44*16)},
+	} {
+		var shots []*image.RGBA
+		for _, u := range []float64{0.015, 0.45, 0.75} {
+			for _, age := range []int{-1, 0, 2, 4, 7, 10, 13, 16} {
+				st := mbState(u)
+				if age >= 0 {
+					st.event = pixelEventTicks - age
+				}
+				img := frame(sz.cols, sz.rows, sz.an, st, nil)
+				if !sz.crop.Empty() {
+					img = mbCropScale(img, sz.crop, 1)
+				}
+				shots = append(shots, img)
 			}
 		}
+		writePNG(t, dir+"/mandelbrot_enter_"+sz.name+".png", mbGrid(shots, 8))
 	}
-	writePNG(t, dir+"/mandelbrot_julia.png", mbGrid(jul, 5))
 	big := frame(120, 40, gallery, mbState(0.5), nil)
 	writePNG(t, dir+"/mandelbrot_crop.png", mbCropScale(big, image.Rect(240, 100, 720, 420), 3))
-}
-
-// TestMandelbrotJuliaFramePNG writes single Julia frames at full size (DXH_BIO_STRIP).
-func TestMandelbrotJuliaFramePNG(t *testing.T) {
-	dir := os.Getenv("DXH_BIO_STRIP")
-	if dir == "" {
-		t.Skip("set DXH_BIO_STRIP=<dir>")
-	}
-	var shots []*image.RGBA
-	for _, u := range []float64{0.015, 0.3, 0.5, 0.7, 0.86, 0.95} {
-		var s mandelbrotBio
-		st := mbState(u)
-		s.send(st, 0)
-		for k := 0; k < 20; k++ {
-			s.advance(st, 0)
-		}
-		c := newDotCanvas(240, 160)
-		s.draw(c, CenteredAnchor(120, 40), st, 0)
-		shots = append(shots, canvasPNG(c))
-	}
-	writePNG(t, dir+"/mandelbrot_julia_big.png", mbGrid(shots, 2))
 }
 
 // The polynomials that stand in for math.Exp, Log, Sin and Cos (FMA-safe) are accurate.
@@ -169,18 +162,18 @@ func TestMandelbrotMathIsAccurate(t *testing.T) {
 }
 
 // Iterating two orbits side by side gives exactly what iterating each alone gives, for the
-// Mandelbrot set and for a Julia set.
+// Mandelbrot set.
 func TestMandelbrotBatchMatchesSingleOrbits(t *testing.T) {
 	jobs := make([]mbJob, 501)
 	for k := range jobs {
 		jobs[k] = mbJob{px: -0.76 + float64(k)*1e-4, py: 0.1127 + float64(k%7)*1e-3, slot: int32(k)}
 	}
-	for _, k := range []mbKernel{{maxIt: 900, eps2: 1e-24}, {julia: true, jx: -0.7473, jy: 0.0366, maxIt: 400, eps2: 1e-8}} {
+	for _, k := range []mbKernel{{maxIt: 900, eps2: 1e-24}, {maxIt: 300, eps2: 1e-16}} {
 		seen := 0
 		mbBatch(jobs, &k, func(s int32, p mbPoint) {
 			x, y, dx, dy, cx, cy, one := k.start(jobs[s])
 			if q := mbOrbit(x, y, dx, dy, cx, cy, one, k.maxIt, k.eps2); p != q {
-				t.Fatalf("julia=%v job %d: %+v vs %+v", k.julia, s, p, q)
+				t.Fatalf("cap %d job %d: %+v vs %+v", k.maxIt, s, p, q)
 			}
 			seen++
 		})
@@ -368,8 +361,8 @@ func TestMandelbrotReadoutAndToast(t *testing.T) {
 		}
 	}
 	st := mbState(0.4)
-	s.send(st, 0)
-	if r := s.readout(st, 0); !strings.HasPrefix(r, "julia · ") || utf8.RuneCountInString(r) > 28 {
+	st.event = pixelEventTicks - 3
+	if r := s.readout(st, 0); r != "equipotential pulse" {
 		t.Fatalf("readout during Enter: %q", r)
 	}
 	if got := mbZoomText(5.5); got != "×3.2e5" {
@@ -377,40 +370,95 @@ func TestMandelbrotReadoutAndToast(t *testing.T) {
 	}
 }
 
-// Enter blooms a Julia set over most of the view, and it fades back to the dive.
-func TestMandelbrotEnterBloomsAJuliaSet(t *testing.T) {
-	an := CenteredAnchor(120, 40)
-	count := func(c *dotCanvas) (julia, lit int) {
-		for i, k := range c.ink {
-			if k == inkNone {
-				continue
+// Enter sends a pulse out along the equipotentials, in the picture as it is: the frame
+// keeps its framing (the set's dark body is untouched), the light it adds travels outwards —
+// to lower potential (a lower place on the view's ramp) tick by tick — and it has gone when
+// the event ends. It is a gentle
+// ping: only a modest share of the lit cells change from tick to tick because of it.
+func TestMandelbrotEnterSendsAPulseOutwards(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		an   spaceAnchor
+		w, h int
+	}{{"gallery", CenteredAnchor(120, 40), 240, 160}, {"column", proseAnchor(184, 2, 42), 368, 176}} {
+		for _, u := range []float64{0.015, 0.45, 0.75} {
+			var s mandelbrotBio
+			plain := newDotCanvas(tc.w, tc.h)
+			s.draw(plain, tc.an, mbState(u), 0)
+			prevLevel := 2.0
+			var prev *dotCanvas
+			for age := 0; age < pixelEventTicks; age++ {
+				st := mbState(u)
+				st.event = pixelEventTicks - age
+				c := newDotCanvas(tc.w, tc.h)
+				s.draw(c, tc.an, st, 0)
+				lit, added, darkChanged := 0, 0.0, 0
+				sum := 0.0
+				fl := s.memo.e // the dive's field, to read the distance of each added dot
+				var f *mbField
+				var tone *mbTone
+				for i := range fl {
+					if fl[i].tone != nil && fl[i].key.w == tc.w {
+						f, tone = &fl[i].f, fl[i].tone
+					}
+				}
+				for y := 0; y < tc.h; y++ {
+					for x := 0; x < tc.w; x++ {
+						i := y*tc.w + x
+						if kind, _, _ := f.at(x, y); kind == mbIn && c.ink[i] != plain.ink[i] {
+							darkChanged++
+						}
+						if c.ink[i] != 0 {
+							lit++
+						}
+						if c.ink[i] > plain.ink[i] && c.mat[i] != plain.mat[i] {
+							if kind, nu, _ := f.at(x, y); kind == mbOut {
+								added++
+								sum += tone.tone(nu)
+							}
+						}
+					}
+				}
+				if darkChanged > 0 {
+					t.Fatalf("%s u=%.2f age %d: the pulse drew inside the set", tc.name, u, age)
+				}
+				if age == 4 && added < float64(lit)/50 {
+					t.Fatalf("%s u=%.2f: the pulse is barely visible (%v dots of %d)", tc.name, u, added, lit)
+				}
+				if added > 50 && age >= 3 {
+					mean := sum / added
+					if mean > prevLevel+0.02 {
+						t.Fatalf("%s u=%.2f age %d: the pulse moved back towards the set (level %.2f → %.2f)", tc.name, u, age, prevLevel, mean)
+					}
+					prevLevel = mean
+				}
+				if prev != nil {
+					flips, n := 0, 0
+					for i := range c.ink {
+						if c.ink[i] != 0 || prev.ink[i] != 0 {
+							n++
+							if c.ink[i] != prev.ink[i] {
+								flips++
+							}
+						}
+					}
+					share := float64(flips) / float64(n)
+					if testing.Verbose() {
+						t.Logf("%s u=%.2f age %d: %.1f%% of lit dots change", tc.name, u, age, share*100)
+					}
+					if share > 0.22 {
+						t.Fatalf("%s u=%.2f age %d: %.0f%% of lit dots change in a tick — a flash, not a ping", tc.name, u, age, share*100)
+					}
+				}
+				prev = c
 			}
-			lit++
-			if m := c.mat[i]; m == matMbJulia || m == matMbJuliaHi {
-				julia++
+			after := newDotCanvas(tc.w, tc.h)
+			s.draw(after, tc.an, mbState(u), 0)
+			for i := range after.ink {
+				if after.ink[i] != plain.ink[i] || after.mat[i] != plain.mat[i] {
+					t.Fatalf("%s u=%.2f: the pulse left a trace", tc.name, u)
+				}
 			}
-		}
-		return julia, lit
-	}
-	for _, u := range []float64{0.015, 0.3, 0.5, 0.7, 0.86, 0.95} {
-		var s mandelbrotBio
-		st := mbState(u)
-		s.send(st, 0)
-		for k := 0; k < mbJuliaIn+4; k++ {
-			s.advance(st, 0)
-		}
-		c := newDotCanvas(240, 160)
-		s.draw(c, an, st, 0)
-		if j, lit := count(c); j < lit/4 {
-			t.Fatalf("u=%.2f: only %d of %d lit dots are the Julia set", u, j, lit)
-		}
-		for k := 0; k < mbJuliaEnd; k++ {
-			s.advance(st, 0)
-		}
-		c = newDotCanvas(240, 160)
-		s.draw(c, an, st, 0)
-		if j, _ := count(c); j != 0 {
-			t.Fatalf("u=%.2f: the Julia set is still showing after it should have faded", u)
 		}
 	}
 }
@@ -441,7 +489,7 @@ func TestMandelbrotFrameTimes(t *testing.T) {
 	}
 	var s mandelbrotBio
 	st := mbState(0.4)
-	s.send(st, 0)
+	st.event = pixelEventTicks
 	t0 = time.Now()
 	s.draw(newDotCanvas(368, 176), an, st, 0)
 	enter := time.Since(t0)

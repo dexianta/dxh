@@ -232,10 +232,7 @@ const (
 	matMbRose    // mandelbrot: …
 	matMbAmber   // mandelbrot: …
 	matMbGold    // mandelbrot: …
-	matMbPale    // mandelbrot: …up to the pale gold at the set's edge and on its filaments
-	matMbJulia   // mandelbrot: Enter's Julia set
-	matMbJuliaHi // mandelbrot: the Julia set's edge
-	matMbOrbit   // mandelbrot: the orbit of the point at the centre of the view
+	matMbPale    // mandelbrot: …up to the pale gold at the set's edge, and Enter's flare
 
 	// dna: materials go here (at most 8; reuse matFlash and plain inks where you can)
 	matDNAStrand // dna: the sugar-phosphate backbones' lit body
@@ -601,9 +598,6 @@ var pixelPaletteDark = [matCount][3]string{
 	matMbAmber:   {"#F29A58", "#F29A58", "#F29A58"},
 	matMbGold:    {"#F7CD80", "#F7CD80", "#F7CD80"},
 	matMbPale:    {"#FFF0CC", "#FFF0CC", "#FFF0CC"},
-	matMbJulia:   {"#5FA8D8", "#5FA8D8", "#5FA8D8"},
-	matMbJuliaHi: {"#C8EEFF", "#C8EEFF", "#C8EEFF"},
-	matMbOrbit:   {"#FFFFFF", "#FFFFFF", "#FFFFFF"},
 
 	// dna
 	matDNAStrand: {"#7F93B8", "#7F93B8", "#7F93B8"},
