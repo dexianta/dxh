@@ -11,10 +11,10 @@ import (
 // orbital is a fixed set of points sampled from |ψ|², so the density of dots is the
 // probability of finding the electron there; the cloud turns as one solid object, tumbling
 // slowly so its lobes swing towards you and away. A light sheet through the nucleus, facing
-// you, shows |ψ|² on that plane brighter, so the inside of the cloud can be seen. Lobes are coloured by the sign of ψ —
-// amber where it is positive, azure where negative — and shaded by depth; a tiny proton
-// sits at the centre. Empty shells inside the cloud are its radial nodes; empty planes and
-// cones are its angular nodes.
+// you, lights the plane where the electron is likely, so the inside of the cloud shows. Lobes
+// are coloured by the sign of ψ — amber where it is positive, azure where negative — and
+// shaded by depth; a tiny proton sits at the centre. Empty shells inside the cloud are its
+// radial nodes; empty planes and cones are its angular nodes.
 //
 // At rest it tours the orbitals, holding each for a while: 3d z², 4f z³, 3d xz, 4f xyz,
 // 3d xy, 2p x, 3s, 4p z, 1s, 2p z, 2s, 3p z, and round again. Between two, the atom is in a
@@ -24,7 +24,9 @@ import (
 // Enter sends a photon at it, coloured by its real wavelength: the electron absorbs it and
 // jumps to a higher orbital, holds there, then falls back and emits a photon of the same
 // line. Enter again while it is excited sends a second photon of that line, which
-// stimulates the emission: two identical photons leave together, the way a laser works.
+// stimulates the emission: two identical photons leave together, the way a laser works. (An
+// Enter while the atom is busy waits its turn: it stimulates the emission once the electron
+// is excited, or fires a new photon when the last has gone.)
 //
 // What it gets right:
 //   - ψ_nlm = R_nl(r)·Y_lm: R_nl = N (2r/n)^l e^(−r/n) L_(n−l−1)^(2l+1)(2r/n), normalised,
@@ -41,8 +43,9 @@ import (
 //     and Brackett (n = 4) infrared, 1876 nm and 4052 nm.
 //   - Every step of the tour, and every photon, is an electric-dipole transition: Δl = ±1
 //     with a non-zero angular matrix element ⟨ψ₁|r̂|ψ₂⟩ (tested). Steps within one shell
-//     (2p → 2s, 3p → 3d) join states of equal energy, so those superpositions don't beat:
-//     they lean into a hybrid and stay still.
+//     (2p → 2s, 3p → 3d) join states of equal energy (in the Schrödinger atom: fine structure
+//     and the Lamb shift split them by ~10⁻⁵ eV), so those superpositions don't beat: they
+//     lean into a hybrid and stay still.
 //   - A superposition's density is |aψ₁ + bψ₂e^(−iφ)|² = a²ψ₁² + b²ψ₂² + 2abψ₁ψ₂ cos φ, drawn
 //     exactly: the cross term is odd for Δl = ±1, so the charge oscillates as a dipole — which
 //     is why the atom radiates — and the emitted photon leaves across that dipole, never
@@ -55,13 +58,17 @@ import (
 // What it stylises: the beats are slowed ~10¹⁵× and their rates compressed (Lyman α really
 // beats 15× faster than Paschen α, drawn ~2×); excited states live seconds, not nanoseconds.
 // Each orbital is zoomed to fill the view (a 4p cloud is really ~10× wider than 1s), the zoom
-// easing during changes. The light sheet — the bright section through the nucleus, facing
-// you, that shows the nodes inside — is a way of looking, not a thing; in a change it exposes
-// each state for its own density, and each part of the cloud is coloured by the sign of the
-// state that dominates there (colouring by the turning phase would flash whole lobes at every
-// beat). The photon is a short wave whose drawn wavelength grows with the real one
-// (logarithmically) and whose colour is the line's; infrared and ultraviolet are given colours
-// they don't have; the proton is drawn ~10⁵ times too big.
+// easing over each change; Enter's jumps zoom out at most 3×, so a far-excited atom swells
+// past the frame, and a cloud magnified past the view is clipped softly to its disc. The
+// light sheet — the bright section through the nucleus, facing you, that shows the nodes
+// inside — is a way of looking, not a thing: its dots go as √|Ψ|² (lifting the faint parts),
+// and in a change it exposes each state for its own density, easing a state in and out by
+// its weight. In a change each part of the cloud is coloured by the sign of the state that
+// dominates there (colouring by the turning phase would flash whole lobes at every beat).
+// Photons favour the nearer shells a little less steeply than the real line strengths do.
+// A photon is a short wave whose drawn wavelength grows with the real one (logarithmically)
+// and whose colour is the line's; infrared and ultraviolet are given colours they don't have;
+// the proton is drawn ~10⁵ times too big.
 
 const (
 	orbitalToast    = "✦ orbital · typing tumbles the atom through its orbitals · Enter fires a photon at it"
@@ -85,7 +92,7 @@ const (
 	orbTourLen = orbStation * float64(len(orbTour))
 
 	orbZoomLead = 50.0 // the zoom starts this long before a change
-	orbZoomTail = 16   // and, for Enter's jumps, finishes this long after
+	orbZoomTail = 30   // Enter's jumps ease the zoom this much longer than the change
 
 	orbHoldBoost = 3.0
 	orbMoveBoost = 0.25
@@ -122,11 +129,15 @@ func (j orbJump) end() int { return j.emitAt + orbJEmit/2 + orbJOut }
 
 // orbitalBio remembers where the tour is, Enter's jump, and the clouds it has sampled.
 type orbitalBio struct {
-	tour   float64 // ticks along the tour (wraps at orbTourLen)
-	jump   orbJump
-	clouds orbClouds
-	dips   [orbKinds][orbKinds]orbDip
-	zbuf   []int16
+	tour    float64 // ticks along the tour (wraps at orbTourLen)
+	jump    orbJump
+	pending bool    // an Enter waiting for the jump under way (to stimulate it, or start anew)
+	pendPos float64 // …and its event's seed
+	sent    bool    // the last Enter seen by send…
+	sentPos float64 // …and its event position (never previewed)
+	clouds  orbClouds
+	dips    [orbKinds][orbKinds]orbDip
+	zbuf    []int16
 }
 
 type orbDip struct {
@@ -157,9 +168,12 @@ type orbMix struct {
 	phi  float64
 	axis int // the dipole's axis, for a change
 	// The zoom eases from fitting za to fitting zb (weight zw) over a longer stretch than
-	// the change itself, so a cloud that grows or shrinks tenfold does it gently.
+	// the change itself, so a cloud that grows or shrinks tenfold does it gently; Enter's
+	// jump scales that by (ja's fit → jb's fit, weight jw).
 	za, zb orbState
 	zw     float64
+	ja, jb orbState
+	jw     float64
 }
 
 func (m orbMix) single() bool { return m.w <= 0 }
@@ -235,10 +249,11 @@ func (s *orbitalBio) newJump(st ambientState) orbJump {
 }
 
 // pickTarget chooses the orbital the photon lifts the electron to: a shell above (up to
-// n = 5), one shell up likeliest (as the lines' strengths fall off), any shape a dipole
-// line reaches.
+// n = 5), one shell up likeliest, any shape a dipole line reaches.
 func (s *orbitalBio) pickTarget(from orbState, seed int) (orbState, int) {
-	weight := [...]float64{0, 6, 3, 1.6, 0.8}
+	// Roughly as the lines' strengths fall off (1s→2p : 3p : 4p : 5p is about
+	// 1 : 0.19 : 0.07 : 0.03), a little flattened so the bluer Balmer lines show too.
+	weight := [...]float64{0, 1, 0.35, 0.14, 0.06}
 	const most = orbMaxN * int(orbKinds)
 	var cands [most]orbState
 	var ws [most]float64
@@ -305,7 +320,7 @@ func (s *orbitalBio) active(st ambientState) (orbJump, bool) {
 	if s.jump.on {
 		return s.jump, true
 	}
-	if st.event > 0 {
+	if st.event > 0 && !(s.sent && st.eventPos == s.sentPos) {
 		j := s.newJump(st)
 		j.age = st.eventAge()
 		return j, true
@@ -326,16 +341,20 @@ func (s *orbitalBio) mixAt(st ambientState) orbMix {
 		return s.tourAt(s.tour)
 	}
 	k := orbBeats(j.from.n, j.to.n) * orbJAbsorb / orbMove // the tour's beat rate
-	switch a := j.age; {
-	case a < orbJFlight:
-		return s.tourAt(j.tourShown())
+	base := s.tourAt(j.tourShown())
+	// The jump's zoom rides on the tour's (which may itself be easing), from the photon's
+	// approach to a while after the change, and back from before the emission to the end —
+	// so it joins the tour's seamlessly at both ends.
+	up := dnaSmooth(0, orbJFlight+orbJAbsorb+orbZoomTail, float64(j.age))
+	back := float64(j.emitAt - orbZoomTail)
+	if j.stim {
+		back = float64(j.stimAt)
 	}
-	// The zoom follows each change, finishing a little after it (and leading into the
-	// emission).
-	up := dnaSmooth(orbJFlight, orbJFlight+orbJAbsorb+orbZoomTail, float64(j.age))
-	down := dnaSmooth(float64(j.emitAt-orbZoomTail), float64(j.emitAt+orbJEmit), float64(j.age))
+	down := dnaSmooth(back, float64(j.end()), float64(j.age))
 	var m orbMix
 	switch a := j.age; {
+	case a < orbJFlight:
+		m = base
 	case a < orbJFlight+orbJAbsorb:
 		m = orbChange(j.from, j.to, float64(a-orbJFlight)/orbJAbsorb, k, j.axis)
 	case a < j.emitAt:
@@ -345,7 +364,8 @@ func (s *orbitalBio) mixAt(st ambientState) orbMix {
 	default:
 		m = orbMix{a: j.from, b: j.from}
 	}
-	m.za, m.zb, m.zw = j.from, j.to, float64(up*(1-down))
+	m.za, m.zb, m.zw = base.za, base.zb, base.zw
+	m.ja, m.jb, m.jw = j.from, j.to, float64(up*(1-down))
 	return m
 }
 
@@ -357,8 +377,17 @@ func (s *orbitalBio) advance(st ambientState, tick int) {
 		if j.age == j.emitAt+orbJEmit/2 && !j.stim {
 			j.outAng = orbPhotonAngle(st, j.axis, hash01(j.lineSeed, 6303), false)
 		}
+		if s.pending && j.stimulable() {
+			s.pending = false
+			j.stimulate(st, s.pendPos)
+		}
 		if j.age >= j.end() {
 			s.jump = orbJump{}
+			if s.pending { // an Enter that came during the emission: a new photon
+				s.pending = false
+				st.eventPos = s.pendPos
+				s.start(st)
+			}
 		}
 		return
 	}
@@ -371,20 +400,37 @@ func (s *orbitalBio) advance(st ambientState, tick int) {
 }
 
 func (s *orbitalBio) send(st ambientState, tick int) {
+	s.sent, s.sentPos = true, st.eventPos
 	j := &s.jump
-	if !j.on {
-		*j = s.newJump(st)
-		s.tour = wrapModF(j.tour0+j.tourD, orbTourLen)
-		return
+	switch {
+	case !j.on:
+		s.start(st)
+	case j.stimulable():
+		j.stimulate(st, st.eventPos)
+	default: // mid-flight, mid-change or emitting: it waits its turn (one at most)
+		s.pending, s.pendPos = true, st.eventPos
 	}
-	// Excited and waiting: a second photon of the same line stimulates the emission.
-	if !j.stim && j.age >= orbJFlight+orbJAbsorb && j.age < j.emitAt-4 {
-		j.stim, j.stimAt = true, j.age
-		seed := int(wrapModF(st.eventPos*5.17, 1<<20))
-		j.stimAng = orbPhotonAngle(st, j.axis, hash01(seed, 6304), true)
-		j.outAng = wrapModF(j.stimAng+math.Pi, 2*math.Pi) // the twins carry on its way
-		j.emitAt = j.age + orbJFlight
-	}
+}
+
+// start begins a jump.
+func (s *orbitalBio) start(st ambientState) {
+	s.jump = s.newJump(st)
+	s.tour = wrapModF(s.jump.tour0+s.jump.tourD, orbTourLen)
+}
+
+// stimulable reports the electron excited and waiting, with time for a second photon.
+func (j *orbJump) stimulable() bool {
+	return !j.stim && j.age >= orbJFlight+orbJAbsorb && j.age < j.emitAt-4
+}
+
+// stimulate sends a second photon of the same line, which stimulates the emission: two
+// identical photons leave together, on its way.
+func (j *orbJump) stimulate(st ambientState, pos float64) {
+	j.stim, j.stimAt = true, j.age
+	seed := int(wrapModF(pos*5.17, 1<<20))
+	j.stimAng = orbPhotonAngle(st, j.axis, hash01(seed, 6304), true)
+	j.outAng = wrapModF(j.stimAng+math.Pi, 2*math.Pi)
+	j.emitAt = j.age + orbJFlight
 }
 
 func (s *orbitalBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {

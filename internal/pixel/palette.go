@@ -570,7 +570,7 @@ var pixelPaletteDark = [matCount][3]string{
 	matOrbViolet:    {"#9A6BFF", "#9A6BFF", "#9A6BFF"},
 	matOrbCyan:      {"#3FE6EE", "#3FE6EE", "#3FE6EE"},
 	matOrbRed:       {"#FF4B3A", "#FF4B3A", "#FF4B3A"},
-	matOrbIR:        {"#A3362C", "#A3362C", "#A3362C"},
+	matOrbIR:        {"#D0567E", "#D0567E", "#D0567E"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

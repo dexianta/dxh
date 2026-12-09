@@ -116,6 +116,9 @@ type orbView struct {
 
 const orbZNone = math.MinInt16
 
+// orbJumpZoom is the most Enter's jump zooms out (log of the factor, 3×).
+const orbJumpZoom = 1.0986
+
 // plot sets a dot at world (X, Y) at depth Z if nothing nearer holds it.
 func (v *orbView) plot(X, Y, Z float64, ink uint8) {
 	x, y := roundInt((v.g.cx+X)*dnaAspect), roundInt(v.g.cy-Y)
@@ -158,16 +161,29 @@ func orbShade(plus bool, d float64) (uint8, pixelMat) {
 	return inkFar, m[2]
 }
 
+// fit is the radius (Bohr radii) the view's disc shows for this mix. The zoom eases
+// geometrically, so a cloud growing or shrinking tenfold does it evenly.
+func (s *orbitalBio) fit(mix orbMix) float64 {
+	fit := s.clouds.pool(mix.za).rFit
+	if mix.zb != mix.za {
+		fit *= orbExp(float64(mix.zw * math.Log(s.clouds.pool(mix.zb).rFit/fit)))
+	}
+	if mix.jb != mix.ja && mix.jw > 0 {
+		// Enter's jump zooms out at most 3×: an electron lifted further swells past the view
+		// (as the excited atom really is huge), rather than the zoom racing.
+		ja := s.clouds.pool(mix.ja).rFit
+		grow := math.Min(math.Log(s.clouds.pool(mix.jb).rFit/ja), orbJumpZoom)
+		fit *= orbExp(float64(mix.jw * grow))
+	}
+	return fit
+}
+
 func drawOrbital(c *dotCanvas, an spaceAnchor, st ambientState, s *orbitalBio) {
 	drawOrbBackdrop(c, orbClock(st))
 	g := orbFrame(c, an)
 	mix := s.mixAt(st)
 	pa, pb := s.clouds.pool(mix.a), s.clouds.pool(mix.b)
-	// The zoom eases geometrically, so a cloud growing or shrinking tenfold does it evenly.
-	fit := s.clouds.pool(mix.za).rFit
-	if mix.zb != mix.za {
-		fit *= orbExp(float64(mix.zw * math.Log(s.clouds.pool(mix.zb).rFit/fit)))
-	}
+	fit := s.fit(mix)
 	if cap(s.zbuf) < c.w*c.h {
 		s.zbuf = make([]int16, c.w*c.h)
 	}
@@ -193,11 +209,12 @@ func drawOrbital(c *dotCanvas, an spaceAnchor, st ambientState, s *orbitalBio) {
 	}
 }
 
-// cloud plots n of pool p's points. Alone (other == nil) a stationary state shows the half
-// of them under threshold ½. In a superposition with weight w of this state and wo of the
-// other (whose ψ at these points is other), point i shows if its threshold is under
-// w·(1 + I)/2, I = 2√(w·wo)ψψₒcos φ / (wψ² + woψₒ²) — the interference — so the two clouds
-// together show |√w ψ + √wo ψₒ e^(∓iφ)|² exactly, and each end matches the stationary state.
+// cloud plots n of pool p's points as the translucent volume. Alone (other == nil) a
+// stationary state shows those whose threshold is under ½·orbVolume. In a superposition with
+// weight w of this state and wo of the other (whose ψ at these points is other), point i
+// shows if its threshold is under orbVolume·w·(1 + I)/2, I = 2√(w·wo)ψψₒcos φ / (wψ² + woψₒ²)
+// — the interference — so the two clouds together show |√w ψ + √wo ψₒ e^(∓iφ)|² exactly,
+// and each end matches the stationary state.
 func (v *orbView) cloud(p *orbPool, n int, other []float32, w, wo, phi float64) {
 	salt := uint32(6400 + 17*p.st.slot())
 	cosPhi := math.Cos(phi)
@@ -243,12 +260,18 @@ func orbLobeSign(w, wo, psi, po float64) float64 {
 	return po
 }
 
-// orbFlare is a flash's strength age ticks after it (1 at once, gone in ~1.2 s).
+// orbEase turns a state's amplitude √w into one proportional to w below w = 0.3.
+func orbEase(w float64) float64 { return math.Min(1, math.Sqrt(w/0.3)) }
+
+// orbFlare is a flash's strength age ticks after it: up over 3 ticks, gone in ~1.5 s.
 func orbFlare(age int) float64 {
-	if age < 0 || age >= 10 {
+	if age < 0 || age >= 13 {
 		return 0
 	}
-	f := 1 - float64(age)/10
+	if age < 3 {
+		return float64(age+1) / 4
+	}
+	f := 1 - float64(age-3)/10
 	return float64(f * f)
 }
 
@@ -274,6 +297,9 @@ func (v *orbView) sheet(mix orbMix, pa, pb *orbPool) {
 	sa, sb := 1/math.Sqrt(pa.ref), 1/math.Sqrt(pb.ref)
 	wa, wb := 1-mix.w, mix.w
 	ca, cb := math.Sqrt(wa), math.Sqrt(wb)
+	// …and a state coming or going shows in proportion to its weight (not its amplitude,
+	// √w, which would snap its lobes in and out at the ends of a change).
+	ca, cb = ca*orbEase(wa), cb*orbEase(wb)
 	cosPhi := math.Cos(mix.phi)
 	y0, y1 := int(math.Max(g.top, math.Floor(g.cy-reach))), int(math.Min(g.bottom-1, math.Ceil(g.cy+reach)))
 	x0, x1 := int(math.Floor((g.cx-reach)*dnaAspect)), int(math.Ceil((g.cx+reach)*dnaAspect))
@@ -292,8 +318,9 @@ func (v *orbView) sheet(mix orbMix, pa, pb *orbPool) {
 			dens, re := float64(psa*psa), psa
 			if !mix.single() {
 				psb := pb.psi(bx, by, bz) * sb
-				dens = float64(wa*psa*psa) + float64(wb*psb*psb) + float64(2*ca*cb*psa*psb*cosPhi)
-				re = orbLobeSign(wa, wb, psa, psb)
+				pa, pb := float64(ca*psa), float64(cb*psb)
+				dens = float64(pa*pa) + float64(pb*pb) + float64(2*pa*pb*cosPhi)
+				re = orbLobeSign(1, 1, pa, pb)
 			}
 			lv := math.Sqrt(math.Max(0, dens)) * float64(orbSheetGain*v.glow)
 			if rr > float64(0.64*reach*reach) { // the sheet fades out at its edge
@@ -351,9 +378,9 @@ func orbPhotonMat(nm float64) pixelMat {
 }
 
 // orbWaveLen is a photon's drawn wavelength (world units): longer for longer light, on a log
-// scale (97 nm → ~3, 656 nm → ~9, 1876 nm → ~13, 4052 nm → ~15).
+// scale (97 nm → ~4.7, 122 nm → ~5.4, 656 nm → ~10, 1876 nm → ~13, 4052 nm → ~15.5).
 func orbWaveLen(nm float64) float64 {
-	return 3 + float64(2.2*math.Log(nm/90)/math.Ln2)
+	return 4.5 + float64(2*math.Log(nm/90)/math.Ln2)
 }
 
 // photons draws Enter's photons: the one flying in, the stimulating one, and the emitted

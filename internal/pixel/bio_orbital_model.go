@@ -290,7 +290,7 @@ type orbPoint struct {
 
 // orbPool is an orbital's cloud: orbPoolSize points drawn from |ψ|², each a function of its
 // own index alone (so one point's rounding can never shift another). A stationary state shows
-// the half of them whose threshold is under ½; superpositions use the other half too.
+// those whose threshold is under ½ (thinned by orbVolume); superpositions use the rest too.
 type orbPool struct {
 	st   orbState
 	norm float64
@@ -326,7 +326,7 @@ const (
 	orbCDFSteps = 2048
 )
 
-// orbRMax is how far out a shell's cloud is tabulated (its tail beyond is < 10⁻⁹).
+// orbRMax is how far out a shell's cloud is tabulated (the probability beyond is < 2·10⁻⁷).
 func orbRMax(n int) float64 { return float64(4*n*n + 12) }
 
 // orbThreshold is point i's fixed threshold in [0, 1): it decides when the point shows.

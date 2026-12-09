@@ -274,6 +274,41 @@ func TestOrbitalStrip(t *testing.T) {
 			en = 8
 		}
 		writePNG(t, dir+"/orbital_enter_"+sz.name+".png", dnaGrid(ev, en))
+
+		// Each kind of line, and stimulated emission: the photon in, and the one(s) out.
+		var lines []*image.RGBA
+		for _, c := range []struct {
+			station  int
+			from, to orbState
+			stim     bool
+		}{
+			{0, orbState{3, orbDz2}, orbState{4, orbFz3}, false}, // 1876 nm IR
+			{8, orbState{1, orbS}, orbState{2, orbPz}, false},    // 122 nm UV
+			{9, orbState{2, orbPz}, orbState{4, orbDz2}, false},  // 486 nm
+			{9, orbState{2, orbPz}, orbState{5, orbDz2}, false},  // 434 nm
+			{9, orbState{2, orbPz}, orbState{3, orbDz2}, true},   // 656 nm, stimulated
+		} {
+			var s orbitalBio
+			s.tour = float64(c.station)*orbStation + 40
+			st := ambientState{pos: 60, drift: 12}
+			axis, _ := s.allowed(c.from, c.to)
+			s.jump = orbJump{on: true, from: c.from, to: c.to, axis: axis, tour0: s.tour,
+				emitAt: orbJFlight + orbJAbsorb + orbJHold, inAng: 0.35}
+			for s.jump.on {
+				a := s.jump.age
+				if c.stim && a == 70 {
+					s.jump.stimulate(st, 3)
+				}
+				out := s.jump.emitAt + orbJEmit/2
+				switch {
+				case a == 5 || a == 10 || a == 16, a == out+4 || a == out+10 || a == out+16:
+					lines = append(lines, orbShot(sz, &s, st))
+				}
+				s.advance(st, 0)
+				st.drift += IdleDrift
+			}
+		}
+		writePNG(t, dir+"/orbital_lines_"+sz.name+".png", dnaGrid(lines, 6))
 	}
 }
 
@@ -487,6 +522,121 @@ func TestOrbitalMovesCalmlyAndSmoothly(t *testing.T) {
 				t.Errorf("%s %s vel %.1f: %.0f%% of lit cells change every tick", sz.name, tc.name, tc.vel, share*100)
 			}
 		}
+	}
+}
+
+// Enter anywhere in a hold — even while the zoom is still settling from the last change or
+// leading into the next — eases the zoom smoothly in and out of the jump, with no jolt as it
+// starts or ends; and a jump to a far bigger orbital (1s → 5p) grows calmly.
+func TestOrbitalJumpsZoomSmoothly(t *testing.T) {
+	for _, station := range []int{6, 7, 8, 9} {
+		for _, f := range []float64{0, 10, 60, 100, 117} {
+			mo := Motion{Pos: 77}
+			mo.bio.orbital.tour = float64(station)*orbStation + f
+			s := &mo.bio.orbital
+			mo.Send(SceneOrbital, true)
+			prev := s.fit(s.mixAt(mo.state(SceneOrbital)))
+			for k := 0; k < 260; k++ {
+				mo.Step(SceneOrbital, true)
+				fit := s.fit(s.mixAt(mo.state(SceneOrbital)))
+				if d := math.Abs(math.Log(fit / prev)); d > 0.06 {
+					t.Fatalf("station %d f %.0f: the zoom jumps %.0f%% at tick %d (jump on %v, age %d)",
+						station, f, d*100, k, s.jump.on, s.jump.age)
+				}
+				prev = fit
+			}
+		}
+	}
+}
+
+// The biggest jump there is, 1s → 5p z, flies in, swells and falls back without strobing.
+func TestOrbitalBigJumpIsCalm(t *testing.T) {
+	for _, sz := range dnaShotSizes() {
+		var s orbitalBio
+		s.tour = 8*orbStation + 40 // 1s
+		st := ambientState{pos: 40, drift: 10}
+		s.jump = orbJump{on: true, from: orbState{1, orbS}, to: orbState{5, orbPz}, axis: 2,
+			tour0: s.tour, emitAt: orbJFlight + orbJAbsorb + orbJHold}
+		frame := func() []Cell {
+			c := newDotCanvas(sz.cols*2, sz.rows*4)
+			s.draw(c, sz.an, st, 0)
+			cells := make([]Cell, 0, sz.cols*sz.rows)
+			for r := 0; r < sz.rows; r++ {
+				for col := 0; col < sz.cols; col++ {
+					b, ink, m := c.cell(col, r)
+					cells = append(cells, Cell{Bits: uint8(b), Ink: ink, Mat: m})
+				}
+			}
+			return cells
+		}
+		prev := frame()
+		var flips, lit, worst float64
+		for s.jump.on {
+			s.advance(st, 0)
+			st.drift += IdleDrift
+			cur := frame()
+			var f, l float64
+			for j := range cur {
+				if cur[j].Bits != 0 || prev[j].Bits != 0 {
+					l++
+					if cur[j].Ink != prev[j].Ink || cur[j].Mat != prev[j].Mat {
+						f++
+					}
+				}
+			}
+			flips, lit, worst = flips+f, lit+l, math.Max(worst, f/l)
+			if f/l > 0.3 && os.Getenv("DXH_ORB_DEBUG") != "" {
+				t.Logf("%s age %d: %.0f%%", sz.name, s.jump.age, f/l*100)
+			}
+			prev = cur
+		}
+		t.Logf("%s: %.0f%% of lit cells change a tick on average, %.0f%% at worst", sz.name, flips/lit*100, worst*100)
+		if flips/lit > 0.15 || worst > 0.5 {
+			t.Errorf("%s: %.0f%% of lit cells change a tick, %.0f%% at worst", sz.name, flips/lit*100, worst*100)
+		}
+	}
+}
+
+// An Enter that comes while the jump is busy waits its turn: it never conjures a phantom
+// photon once the jump is over — it starts a real one.
+func TestOrbitalLateEnterWaitsItsTurn(t *testing.T) {
+	mo := Motion{Pos: 31}
+	s := &mo.bio.orbital
+	mo.Send(SceneOrbital, true)
+	for s.jump.age < s.jump.end()-5 {
+		mo.Step(SceneOrbital, true)
+	}
+	mo.Pos += 9
+	mo.Send(SceneOrbital, true)
+	if !s.pending {
+		t.Fatal("a late Enter was dropped")
+	}
+	started := false
+	for k := 0; k < 30; k++ {
+		mo.Step(SceneOrbital, true)
+		if s.jump.on && s.jump.age < 10 {
+			started = true
+		}
+		if r := mo.Readout(SceneOrbital, nil); !s.jump.on && strings.HasPrefix(r, "photon") {
+			t.Fatalf("tick %d: a phantom photon (%q) with no jump", k, r)
+		}
+	}
+	if !started || s.pending {
+		t.Fatal("the waiting Enter never fired")
+	}
+	// And Enter during the absorption stimulates the emission once it is excited.
+	mo2 := Motion{Pos: 50}
+	s2 := &mo2.bio.orbital
+	mo2.Send(SceneOrbital, true)
+	for i := 0; i < 20; i++ {
+		mo2.Step(SceneOrbital, true)
+	}
+	mo2.Send(SceneOrbital, true)
+	for i := 0; i < 40; i++ {
+		mo2.Step(SceneOrbital, true)
+	}
+	if !s2.jump.stim {
+		t.Fatal("an Enter during the absorption didn't stimulate the emission")
 	}
 }
 
