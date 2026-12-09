@@ -477,3 +477,136 @@ func BenchmarkPhageFrame(b *testing.B) {
 		}
 	}
 }
+
+// One handedness all over the head: each face's lattice frame (e1, e2, outward normal) is
+// right-handed, so the (3, 1) lattice runs the same way round seen from outside.
+func TestPhageLatticeHasOneHandedness(t *testing.T) {
+	for i, f := range t4Head {
+		if h := f.e1.cross(f.e2).dot(f.n); h < 0.999 {
+			t.Fatalf("face %d's lattice frame is mirrored (%.2f)", i, h)
+		}
+		// Every vertex of the face sits on the lattice anchored at its first.
+		for k := 1; k < 3; k++ {
+			if f.v[k].sub(f.v[0]).norm() > 520 { // an elongated face's long edges aren't lattice vectors
+				continue
+			}
+			rel := f.v[k].sub(f.v[0])
+			ds, dt := t4LatticeAt(rel.dot(f.e1), rel.dot(f.e2))
+			if math.Hypot(ds, dt) > 1 {
+				t.Fatalf("face %d vertex %d is %.0f Å off its lattice", i, k, math.Hypot(ds, dt))
+			}
+		}
+	}
+}
+
+// The sheath's subunits wind up it as a right-handed helix: following a groove up the near
+// face, it runs from lower left to upper right.
+func TestPhageSheathIsRightHanded(t *testing.T) {
+	p := t4Phage{amp: 1}
+	p.build()
+	// A groove keeps phi + twist(y) constant (the sheath's texture); trace one in 3-D.
+	k := (p.ringTw[t4Rings] - p.ringTw[0]) / (p.ringY[t4Rings] - p.ringY[0])
+	r := t4SheathRE
+	at := func(y float64) t4Vec {
+		phi := 1.3 - float64(k*y)
+		return p.world(t4Vec{float64(r * math.Cos(phi)), y, float64(r * math.Sin(phi))})
+	}
+	// Torsion's sign: positive for a right-handed helix.
+	h := 1.0
+	d1 := at(500 + h).sub(at(500 - h)).mul(0.5 / h)
+	d2 := at(500 + h).sub(at(500).mul(2)).add(at(500 - h)).mul(1 / (h * h))
+	d3 := at(500 + 2*h).sub(at(500 + h).mul(2)).add(at(500 - h).mul(2)).sub(at(500 - 2*h)).mul(0.5 / (h * h * h))
+	if tau := d1.cross(d2).dot(d3); tau <= 0 {
+		t.Fatalf("the sheath's helix is left-handed (torsion %.3g)", tau)
+	}
+}
+
+// Enter from rest doesn't jolt the phage: the infection starts from the pose last drawn.
+func TestPhageEnterStartsFromThePoseShown(t *testing.T) {
+	mo := Motion{Pos: 500, Drift: 40}
+	for i := 0; i < 30; i++ {
+		mo.Step(ScenePhage, true)
+	}
+	s := &mo.bio.phage
+	st := mo.state(ScenePhage)
+	before := t4FreePhage(st, t4Spin(st), s.walk(st), 0, 0)
+	mo.Send(ScenePhage, true)
+	p, _ := t4Infected(s.moment(mo.state(ScenePhage)))
+	if d := math.Abs(p.yb - before.yb); d > 5 {
+		t.Fatalf("Enter moved the phage %.0f Å", d)
+	}
+	for i := range p.tips {
+		if d := p.tips[i].sub(before.tips[i]).norm(); d > 30 {
+			t.Fatalf("Enter moved fibre %d's tip %.0f Å", i, d)
+		}
+	}
+}
+
+// An Enter late in the infection (ignored) doesn't replay it once it ends.
+func TestPhageLateEnterDoesntReplay(t *testing.T) {
+	var mo Motion
+	mo.Send(ScenePhage, true)
+	for mo.bio.phage.age < t4End-6 {
+		mo.Step(ScenePhage, true)
+	}
+	mo.Send(ScenePhage, true)
+	for i := 0; i < 20; i++ {
+		mo.Step(ScenePhage, true)
+		if mo.bio.phage.story {
+			continue
+		}
+		if m := mo.bio.phage.moment(mo.state(ScenePhage)); m.story || mo.Event == 0 && i < 12 {
+			t.Fatalf("tick %d after a late Enter: the infection shows again (age %d), event %d", i, m.age, mo.Event)
+		}
+	}
+}
+
+// The infection is calm too, but for the sheath's contraction (a deliberate snap): the scene
+// moves at most a couple of dots a tick and few cells change at once — except while the
+// surface slides on past the ghost, a camera move no faster than a walk.
+func TestPhageInfectionPlaysCalmly(t *testing.T) {
+	for _, sz := range t4Sizes() {
+		v := t4Frame(newDotCanvas(sz.cols*2, sz.rows*4), sz.an)
+		mo := Motion{Pos: 300, Drift: 10}
+		mo.Send(ScenePhage, true)
+		mo.Vel = 0
+		prev, _ := mo.Frame(ScenePhage, sz.cols, sz.rows, sz.an, nil)
+		p0, pan0 := t4Infected(mo.bio.phage.moment(mo.state(ScenePhage)))
+		var share, move, panShare, panMove float64
+		for mo.bio.phage.story {
+			mo.Step(ScenePhage, true)
+			m := mo.bio.phage.moment(mo.state(ScenePhage))
+			if !m.story {
+				break
+			}
+			p1, pan1 := t4Infected(m)
+			cells, _ := mo.Frame(ScenePhage, sz.cols, sz.rows, sz.an, nil)
+			var flips, lit float64
+			for j := range cells {
+				if cells[j].Bits != 0 || prev[j].Bits != 0 {
+					lit++
+					if cells[j].Ink != prev[j].Ink || cells[j].Mat != prev[j].Mat {
+						flips++
+					}
+				}
+			}
+			dy := math.Abs(p1.yb-p0.yb) / v.sc
+			switch {
+			case m.age >= t4Con0 && m.age <= t4Con2+1: // the snap
+			case m.age > t4Reset0:
+				panShare = math.Max(panShare, flips/lit)
+				panMove = math.Max(panMove, math.Max(dy, math.Abs(pan1-pan0)/v.sc*t4Aspect))
+			default:
+				share, move = math.Max(share, flips/lit), math.Max(move, dy)
+			}
+			prev, p0, pan0 = cells, p1, pan1
+		}
+		if share > 0.3 || move > 2.2 {
+			t.Errorf("%s: the infection moves %.2f dots and changes %.0f%% of cells in a tick", sz.name, move, share*100)
+		}
+		if panMove > 1 || panShare > 0.45 {
+			t.Errorf("%s: the slide past the ghost moves %.2f dots and changes %.0f%% of cells in a tick", sz.name, panMove, panShare*100)
+		}
+		t.Logf("%s: story %.2f dots/tick, %.0f%% cells; slide %.2f dots/tick, %.0f%%", sz.name, move, share*100, panMove, panShare*100)
+	}
+}

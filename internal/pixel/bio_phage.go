@@ -18,31 +18,35 @@ import (
 // At rest the phage hovers on its fibres, turning about once every 100 s, its fibre tips
 // brushing the LPS. Typing walks it along the surface — the fibres stepping in two alternating
 // tripods, the envelope sliding by beneath — and turns it faster. Enter is the infection, over
-// about 21 s: the long fibres bind receptors one by one, the baseplate switches from hexagon to
+// about 27 s: the long fibres bind receptors one by one, the baseplate switches from hexagon to
 // star and the fibres, used as levers, pull it down to the surface; the short tail fibres
-// unfold and grip the LPS; the sheath contracts from the baseplate up, driving the tube
+// unfold and grip the LPS; the sheath contracts from the baseplate up — its rings turning on
+// each other, so the tube and the head above spin almost a full turn as the tube drills
 // through the outer membrane; it pauses while the gp5 lysozyme at its tip digests the cell
 // wall, then the inner membrane bulges up to fuse with it, and the genome streams down the
-// tail into the cytoplasm as the head empties. The ghost is left behind on the surface, which
-// slides away with it, and a new phage drifts down to take its place.
+// tail into the cytoplasm as the head empties. The surface slides slowly on, the empty ghost
+// fading as it goes, and a new phage drifts down, fibres folded, opening them as it nears.
+// Enter during the infection is ignored.
 //
 // What it gets right (Leiman et al. 2010, Virology J 7:355; Rao et al. 2023, Viruses 15:527;
 // Hu et al. 2015, PNAS 112:E4919):
 //   - The head is a prolate icosahedron 1195 × 860 Å, elongated along a five-fold axis: two
 //     end caps of five equilateral faces and ten elongated faces round the middle, the tail
-//     at the unique portal vertex. Its capsomers are gp23* hexamers 140 Å apart on a
-//     T = 13 laevo lattice (the face's edge is the lattice vector (3, 1), so the rows run
-//     ~14° off the edges), each with a Hoc knob at its centre; the other 11 vertices are
-//     gp24* pentamers (drawn brass).
+//     at the unique portal vertex. Its capsomers are gp23* hexamers ~140 Å apart (so the
+//     head's 86 nm width falls out of T = 13: each end-cap edge is √13 spacings, the lattice
+//     vector (h, k) = (3, 1), whose rows run ~14° off the edges, with one handedness all
+//     over), each with a Hoc knob at its centre; the other 11 vertices are gp24* pentamers
+//     (drawn brass).
 //   - The tail is to scale against the head: a sheath 925 × 240 Å of 23 rings of six gp18
 //     subunits (138), each ring 40.6 Å tall and turned 17.2° on the one below — a six-start
 //     helix — round a 90 Å tube. Contracted it is 420 × 330 Å and each ring turns 32.9°. The
-//     contraction starts at the baseplate and runs up to the neck. Above the sheath sit the
-//     gp15 terminator, the neck and the 300 Å collar with six 530 Å fibritin whiskers.
+//     contraction starts at the baseplate and runs up to the neck, turning the tube almost a
+//     full turn (it drills rather than punctures). Above the sheath sit the gp15
+//     terminator, the neck and the 300 Å collar with six 530 Å fibritin whiskers.
 //   - The baseplate is a dome-like hexagon 520 Å across that opens into a flat six-armed star
 //     610 Å across. Six long tail fibres (700 Å proximal half, 740 Å distal, kinked at the
 //     knee) attach at its corners; six short fibres lie folded beneath it until the switch.
-//   - Infection: long-fibre tips (gp37) bind receptors (OmpC, LPS) reversibly, which lets the
+//   - Infection: long-fibre tips (gp37) bind OmpC or rough LPS reversibly, which lets the
 //     virion walk the surface; the baseplate's switch to the star, with the fibres as levers,
 //     pulls it down; the short fibres (gp12) bind the LPS core irreversibly; the sheath
 //     contracts, the tube crosses the outer membrane and pauses while gp5's lysozyme digests
@@ -75,26 +79,27 @@ const (
 	t4TypeSpin = 0.002 // radians per unit typed
 	t4WalkRate = 5.0   // Å walked per unit typed
 	t4Stride   = 420.0 // Å per step cycle
-	t4Pan      = 3400.0
+	t4Pan      = 900.0 // Å the surface slides as the ghost is left behind (a slow walk's pace)
 )
 
 // The infection, tick by tick (one tick is 120 ms).
 const (
-	t4Bind0   = 2  // the first long fibre binds (then one every two ticks)
-	t4Switch0 = 14 // the baseplate begins to open into the star…
-	t4Switch1 = 28 // …and has pulled the phage down to the surface
-	t4Short0  = 24 // the short fibres unfold…
-	t4Short1  = 36 // …and grip the LPS
-	t4Con0    = 38 // the sheath contracts…
-	t4Con1    = 46 // …the tube is through the outer membrane, at the cell wall
-	t4Digest1 = 56 // the lysozyme has opened the peptidoglycan
-	t4Con2    = 62 // the last of the contraction drives the tube on…
-	t4Fuse0   = 56 // …and the inner membrane bulges up to meet it
-	t4Fuse1   = 64
-	t4Inj0    = 64  // the genome streams in…
-	t4Inj1    = 124 // …all 169 kb
-	t4Reset0  = 136 // the ghost slides away; a new phage drifts down
-	t4End     = 176
+	t4Bind0   = 4  // the first long fibre binds (then one every two ticks)
+	t4Switch0 = 16 // the baseplate begins to open into the star…
+	t4Switch1 = 30 // …and has pulled the phage down to the surface
+	t4Short0  = 26 // the short fibres unfold…
+	t4Short1  = 38 // …and grip the LPS
+	t4Con0    = 40 // the sheath contracts, drilling the tube…
+	t4Con1    = 52 // …through the outer membrane, to the cell wall
+	t4Digest1 = 62 // the lysozyme has opened the peptidoglycan
+	t4Con2    = 68 // the last of the contraction drives the tube on…
+	t4Fuse0   = 62 // …and the inner membrane bulges up to meet it
+	t4Fuse1   = 70
+	t4Inj0    = 70  // the genome streams in…
+	t4Inj1    = 130 // …all 169 kb
+	t4Reset0  = 142 // the ghost slides away and fades…
+	t4Arrive0 = 160 // …as a new phage drifts down into view
+	t4End     = 222
 )
 
 // phageBio remembers the infection under way: its age, and the turn and walk it began at.
@@ -106,6 +111,8 @@ type phageBio struct {
 	yb0     float64
 	tips0   [6]t4Vec
 	walkOff float64   // walk skipped by the infection (its pan), so nothing jumps after it
+	vel     float64   // the throttle at the last tick (Enter boosts it before send)
+	sent    bool      // Enter has been seen: no more previews from the event alone
 	painter t4Painter // scratch buffers, reused frame to frame
 }
 
@@ -146,7 +153,7 @@ func t4FreePhage(st ambientState, psi, walk, x, drop float64) t4Phage {
 		p.tips[i] = t4Vec{tx, ty, rest.z}
 		// Arriving from above, the fibres are folded back along the sheath (as free virions
 		// carry them) and open as it nears the cell.
-		if fold := dnaSmooth(400, 1500, drop); fold > 0 {
+		if fold := dnaSmooth(150, 1000, drop); fold > 0 {
 			a := float64(i) * math.Pi / 3
 			h := p.hip(i)
 			in := p.world(t4Vec{float64((h.x + float64(110*math.Cos(a))) * 1), h.y - 60, h.z + float64(110*math.Sin(a))})
@@ -173,7 +180,7 @@ func (s *phageBio) moment(st ambientState) t4Moment {
 	if s.story {
 		return t4Moment{story: true, age: s.age, psi0: s.psi0, w0: s.w0, yb0: s.yb0, tips0: s.tips0}
 	}
-	if st.event > 0 { // Enter without a send (a preview): show the infection's climax
+	if st.event > 0 && !s.sent { // Enter without a send (a preview): show the infection's climax
 		m := s.start(st)
 		m.age = t4Switch1 + int(float64(st.eventAge())*1.8)
 		return m
@@ -190,6 +197,7 @@ func (s *phageBio) start(st ambientState) t4Moment {
 }
 
 func (s *phageBio) advance(st ambientState, tick int) {
+	s.vel = st.vel
 	if !s.story {
 		return
 	}
@@ -201,9 +209,12 @@ func (s *phageBio) advance(st ambientState, tick int) {
 }
 
 func (s *phageBio) send(st ambientState, tick int) {
+	s.sent = true
 	if s.story {
 		return
 	}
+	// Pose the phage as it was last drawn: Enter's surge of speed came just before this.
+	st.vel = s.vel
 	m := s.start(st)
 	s.story, s.age = true, 0
 	s.psi0, s.w0, s.yb0, s.tips0 = m.psi0, m.w0, m.yb0, m.tips0
@@ -236,7 +247,7 @@ func t4Infected(m t4Moment) (p t4Phage, pan float64) {
 		p.inject = a - t4Inj0 + 1
 	}
 	p.ghost = a >= t4Inj1
-	p.fade = 1 - dnaSmooth(t4Reset0+4, t4End-2, a)
+	p.fade = 1 - dnaSmooth(t4Reset0+4, t4End-20, a)
 	surf := t4Surface(p.x)
 	p.yb = surf + t4Lerp(m.yb0, t4Landed, dnaSmooth(t4Switch0, t4Switch1, a))
 	p.build()
@@ -293,11 +304,11 @@ func (s *phageBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int)
 			v.p.over(roundInt(x+float64(r*t4Aspect*math.Cos(ang))), roundInt(y+float64(r*math.Sin(ang))), inkLight, 1-f/5)
 		}
 	}
-	// A new phage drifts down from above as the ghost slides away.
-	if a >= t4Reset0+4 {
-		t := clampF((a-t4Reset0-4)/(t4End-t4Reset0-4), 0, 1)
-		drop := float64(2800 * (1 - dnaSmooth(0, 1, t)))
-		np := t4FreePhage(st, t4Spin(st), m.w0+pan, 0, drop)
+	// A new phage drifts down into view as the ghost slides away.
+	if a >= t4Arrive0 {
+		t := clampF((a-t4Arrive0)/(t4End-4-t4Arrive0), 0, 1)
+		np := t4FreePhage(st, t4Spin(st), m.w0+pan, 0, float64(700*(1-dnaSmooth(0, 1, t))))
+		np.fade = dnaSmooth(0, 0.6, t)
 		v.drawPhage(&np)
 	}
 	v.p.gaps(260)

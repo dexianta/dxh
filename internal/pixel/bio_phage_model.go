@@ -92,7 +92,7 @@ func (a t4Vec) lerp(b t4Vec, t float64) t4Vec {
 type t4Face struct {
 	v      [3]t4Vec
 	n      t4Vec   // outward normal
-	e1, e2 t4Vec   // in its plane: along v0→v1 (a 505 Å edge, T = 13's), and towards v2
+	e1, e2 t4Vec   // in its plane: along v0→v1 (a 505 Å edge, T = 13's), and n × e1
 	pent   [3]bool // the vertex carries a gp24 pentamer (all but the portal)
 	nb     [3]int  // the face across edge v[k]→v[k+1]
 }
@@ -121,11 +121,10 @@ func t4BuildHead() [20]t4Face {
 		if n.dot(a.sub(t4Vec{0, t4HeadLen / 2, 0})) < 0 {
 			n = n.mul(-1)
 		}
+		// e2 is e1 turned a right angle anticlockwise seen from outside, on every face, so
+		// the lattice has one handedness all over the head.
 		e1 := b.sub(a).unit()
 		e2 := n.cross(e1).unit()
-		if e2.dot(c.sub(a)) < 0 {
-			e2 = e2.mul(-1)
-		}
 		f[i] = t4Face{v: [3]t4Vec{a, b, c}, n: n, e1: e1, e2: e2, pent: [3]bool{pa, pb, pc}}
 		i++
 	}
@@ -214,6 +213,7 @@ type t4Phage struct {
 	sheath0  float64 // the sheath's foot (local y)
 	apex     float64 // the head's portal vertex (local y)
 	tubeTip  float64 // the tube's tip (local y)
+	drill    float64 // how far the contracting sheath has turned the tube, neck and head
 	built    bool
 	tipReach float64
 }
@@ -235,9 +235,20 @@ func (p *t4Phage) build() {
 		p.ringTw[k+1] = p.ringTw[k] + t4Lerp(t4TwistEx, t4TwistCo, c)
 	}
 	top := p.ringY[t4Rings]
+	// The rings turn on each other as they contract, so the top of the sheath — and the
+	// tube, neck and head fixed to it — turns almost a full turn: the tube drills through.
+	p.drill = p.ringTw[t4Rings] - t4Rings*t4TwistEx
 	p.apex = top + t4NeckH
 	p.tubeTip = top - t4TubeLen
 	p.built = true
+}
+
+// upper is the part of the phage above the sheath (and the tube), turned by the drill.
+func (p *t4Phage) upper() *t4Phage {
+	u := *p
+	u.psi += p.drill
+	u.cp, u.sp = math.Cos(u.psi), math.Sin(u.psi)
+	return &u
 }
 
 // world maps a local point to the world.

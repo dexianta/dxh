@@ -25,7 +25,6 @@ var (
 	t4TailRamp    = t4Ramp{matPhageTailLit, matPhageTail, matPhageTail, matPhageTailDim, matPhageTailDim}
 	t4PlateRamp   = t4Ramp{matPhageCapLit, matPhagePlate, matPhagePlate, matPhageTailDim, matPhageTailDim}
 	t4WhiskerRamp = t4Ramp{matPhageTail, matPhageTailDim, matPhageTailDim, matPhageTailDim, matPhageTailDim}
-	t4GhostRamp   = t4Ramp{matPhageCapShade, matPhageCapShade, matPhageCapDeep, matPhageCapDeep, matPhageTailDim}
 )
 
 // t4Shade lights a view-space unit normal: 0 (unlit) … ~1.3 (specular).
@@ -353,20 +352,14 @@ func (v *t4View) drawPhage(p *t4Phage) {
 	if p.fade <= 0 {
 		return
 	}
-	v.head(p)
-	v.genome(p)
-	v.neck(p)
+	u := p.upper()
+	v.head(u)
+	v.genome(u)
+	v.neck(u)
 	v.sheath(p)
-	v.tube(p)
+	v.tube(u)
 	v.plate(p)
 	v.fibres(p)
-}
-
-func (p *t4Phage) ramp(r t4Ramp) t4Ramp {
-	if p.ghost && p.fade < 1 {
-		return t4GhostRamp
-	}
-	return r
 }
 
 // head ray-casts the prolate icosahedron: each dot finds the facet it sees, lit as a flat
@@ -398,7 +391,7 @@ func (v *t4View) head(p *t4Phage) {
 			x0, x1, y0, y1 = math.Min(x0, x), math.Max(x1, x), math.Min(y0, y), math.Max(y1, y)
 		}
 	}
-	r := p.ramp(t4CapRamp)
+	r := t4CapRamp
 	for y := int(math.Floor(y0)); y <= int(math.Ceil(y1)); y++ {
 		if y < 0 || y >= v.h {
 			continue
@@ -550,9 +543,9 @@ func (v *t4View) cyl(p *t4Phage, y0, y1, r float64, rp t4Ramp, lid bool, bias fl
 // neck draws the tail terminator, the neck, the collar and its six fibritin whiskers.
 func (v *t4View) neck(p *t4Phage) {
 	top := p.ringY[t4Rings]
-	v.cyl(p, top, top+30, 100, p.ramp(t4TailRamp), true, 0)
-	v.cyl(p, top+30, p.apex, 68, p.ramp(t4TailRamp), false, 0)
-	v.cyl(p, p.apex-48, p.apex-10, t4CollarR, p.ramp(t4PlateRamp), true, 0)
+	v.cyl(p, top, top+30, 100, t4TailRamp, true, 0)
+	v.cyl(p, top+30, p.apex, 68, t4TailRamp, false, 0)
+	v.cyl(p, p.apex-48, p.apex-10, t4CollarR, t4PlateRamp, true, 0)
 	for i := 0; i < 6; i++ {
 		a := float64(i)*math.Pi/3 + math.Pi/6
 		dir := t4Vec{float64(math.Cos(a) * 0.74), -0.67, float64(math.Sin(a) * 0.74)}
@@ -579,7 +572,7 @@ func (v *t4View) sheath(p *t4Phage) {
 	pc := t4Vec{p.x, 0, 0}
 	_, sy1, _ := v.proj(pc.add(t4Vec{-rMax, p.yb + yLo, rMax}))
 	_, sy0, _ := v.proj(pc.add(t4Vec{0, p.yb + yHi, -rMax}))
-	rp := p.ramp(t4TailRamp)
+	rp := t4TailRamp
 	ringAt := func(y float64) int {
 		k := 0
 		for k < t4Rings-1 && p.ringY[k+1] <= y {
@@ -645,14 +638,14 @@ func (v *t4View) tube(p *t4Phage) {
 	if p.tubeTip > 0 {
 		return
 	}
-	v.cyl(p, p.tubeTip+40, math.Min(40, p.plateH), t4TubeR, p.ramp(t4TailRamp), false, 0.1)
+	v.cyl(p, p.tubeTip+40, math.Min(40, p.plateH), t4TubeR, t4TailRamp, false, 0.1)
 	// The needle: a short cone.
 	st := v.step()
 	for y := p.tubeTip - 40; y < p.tubeTip+40; y += st {
 		r := t4TubeR * (y - (p.tubeTip - 40)) / 80
 		for a := 0.0; a < 2*math.Pi; a += math.Max(0.3, st/math.Max(r, 1)) {
 			N := p.turn(t4Vec{math.Cos(a), 0.4, math.Sin(a)})
-			v.splat(p.world(t4Vec{float64(r * math.Cos(a)), y, float64(r * math.Sin(a))}), N, p.ramp(t4PlateRamp), p.fade, 0)
+			v.splat(p.world(t4Vec{float64(r * math.Cos(a)), y, float64(r * math.Sin(a))}), N, t4PlateRamp, p.fade, 0)
 		}
 	}
 }
@@ -663,7 +656,7 @@ func (v *t4View) plate(p *t4Phage) {
 	H := p.plateH
 	n := int(math.Ceil(float64(2*math.Pi*t4StarR) / st))
 	m := max(2, int(math.Ceil(H/st)))
-	rp := p.ramp(t4PlateRamp)
+	rp := t4PlateRamp
 	const da = 0.01
 	dh := math.Max(1, H/40)
 	for i := 0; i < n; i++ {
@@ -693,7 +686,7 @@ func (v *t4View) plate(p *t4Phage) {
 	}
 	// Underneath, the short tail fibres: folded in a garland under the hexagon, reaching
 	// down to the surface from the star's arms.
-	tr := p.ramp(t4TailRamp)
+	tr := t4TailRamp
 	for i := 0; i < 6; i++ {
 		a := float64(i) * math.Pi / 3
 		b := a + math.Pi/3
@@ -717,7 +710,7 @@ func (v *t4View) plate(p *t4Phage) {
 			tip := t4Vec{tipX, t4Lerp(root.y, t4Surface(tipX)+10, p.sf), root.z + float64(out.z*float64(140*p.sf))}
 			v.rod(root, tip, 12, 9, tr, p.fade, 0, false)
 			if p.sf > 0.9 {
-				v.rod(tip.add(t4Vec{-14, 0, 0}), tip.add(t4Vec{14, 0, 0}), 14, 14, p.ramp(t4PlateRamp), p.fade, 0.2, false)
+				v.rod(tip.add(t4Vec{-14, 0, 0}), tip.add(t4Vec{14, 0, 0}), 14, 14, t4PlateRamp, p.fade, 0.2, false)
 			}
 		}
 	}
@@ -774,7 +767,7 @@ func (v *t4View) beads(a, b t4Vec, r0, r1 float64, beads int, amp float64, rp t4
 // out to the knee (gp35), and the beaded distal half (gp36, gp37) down to the tip that finds
 // the receptor.
 func (v *t4View) fibres(p *t4Phage) {
-	tr := p.ramp(t4TailRamp)
+	tr := t4TailRamp
 	for i := 0; i < 6; i++ {
 		hip, knee, tip := p.knee(i)
 		v.beads(hip, knee, 20, 17, 3, 5, tr, p.fade, 0, true)
@@ -789,7 +782,7 @@ func (v *t4View) fibres(p *t4Phage) {
 		if p.bound[i] > 0.5 {
 			tp = t4PlateRamp
 		}
-		v.beads(tip.add(t4Vec{0, -10, 0}), tip.add(t4Vec{0, 10, 0}), 22, 22, 0, 0, p.ramp(tp), p.fade, 0.1, true)
+		v.beads(tip.add(t4Vec{0, -10, 0}), tip.add(t4Vec{0, 10, 0}), 22, 22, 0, 0, tp, p.fade, 0.1, true)
 		if g := p.glint[i]; g > 0 {
 			x, y, _ := v.proj(tip)
 			v.p.c.use(matFlash)
