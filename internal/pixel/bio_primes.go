@@ -13,22 +13,26 @@ import (
 //
 // Each loop opens on Ulam's own doodle, the first numbers written out in digits with the
 // primes boxed. As it grows the view pulls back, a whole pitch at a time (12 dots a number,
-// then 4 — beads on the faint spiral path — then 2, then 1), easing over one ring each time,
+// then 4 — beads on the faint spiral path — then 2, then 1), easing the zoom over the last
+// sixth of each stage's rings (never more than about 9% a tick, even typing flat out),
 // until every number is one braille dot and the spiral fills the open space: about 15,000
 // numbers in the TUI's right-hand column, 23,000 in the gallery. It rests there whole, then
-// winds back in to a single number and grows again. Every other loop starts from 41 instead
-// of 1, and there one unbroken diagonal of 40 primes runs through the centre: Euler's
-// n² + n + 41. Primes on the diagonals richest in primes are gold (with a faint glow along
+// winds back in to a single number at that same scale (the view holding still), and grows
+// again. Every other loop starts from 41 instead of 1, and there one unbroken diagonal of
+// 40 primes runs through the centre: Euler's n² + n + 41. Rays shorter than 8 numbers are
+// never coloured as rich, so the gold reads as a few long lines. Primes on the diagonals richest in primes are gold (with a faint glow along
 // the diagonal and slow sparkles drifting out along it), on rich ones amber; twin primes are
 // teal; plain primes cool from pale at the dense middle to slate at the rim; the perfect
 // squares, never prime, mark the spiral's corner diagonal with a faint line.
 //
 // Typing grows it (a loop every ~3,600 dots typed, about 1,200 keystrokes), each number
-// landing with a glow and the pen haloed; at rest it grows by itself, about a number a second
-// at first (a loop every ~12 minutes). Enter sends a rose glint out from the inner end of
-// the densest diagonal in view (Euler's, from 41) and names its polynomial for the event's
-// two seconds: "n² + n + 41 · 58 of 74 prime", or "n² + n + 41 · 40 in a row". Otherwise
-// the readout is the prime-counting function for the numbers on show: "π(14,641) = 1,715".
+// landing with a glow; at rest it grows by itself, about a number a second at first (a loop
+// every ~12 minutes). Enter sends a rose glint out from the inner end of the densest
+// diagonal in view (Euler's, from 41), re-inking its primes — their boxes in the doodle, a
+// fine thread between the beads, the dots themselves later — chosen once as it fires and
+// kept for the event's two seconds, while the readout names its polynomial: "n² + n + 41 ·
+// 58 of 74 prime", or "n² + n + 41 · 40 in a row". Otherwise the readout is the
+// prime-counting function for the numbers on show: "π(14,641) = 1,715".
 //
 // What it gets right:
 //   - Ulam, doodling through a long, dull talk at a meeting in 1963, wrote the integers on a
@@ -49,10 +53,13 @@ import (
 //     from n = 40 on run along x − y = ±40, the two richest diagonals in view.
 //   - Twin primes are pairs p, p + 2 (11 and 13, 17 and 19, …); whether there are
 //     infinitely many is still open.
+//   - Past its unbroken run Euler's polynomial stays rich: 581 of its first 1,000 values
+//     are prime, the kind of excess conjecture F quantifies.
 //   - The prime number theorem, π(n) ~ n / ln n: primes thin out slowly outward — about one
 //     number in four near the centre, one in ten at the rim. π is counted exactly, by a
 //     sieve of Eratosthenes over the numbers on show (all integer arithmetic).
 //   - The squares sit on the corners: (2k + 1)² at (k, −k) and (2k)² at (1 − k, k).
+//   - (Each of these is checked in bio_primes_test.go.)
 //
 // What it stylises: dots are a touch taller than wide, so the square spiral is a little tall;
 // a braille cell shows one colour, so at a dot a number the eight numbers in a cell share
@@ -76,6 +83,18 @@ const (
 type primesBio struct {
 	spirals [2]*prSpiral // from 1 and from 41
 	rf      int          // the full spiral's half-side at the last drawn size
+
+	// Enter's moment, pinned when it fires, so the diagonal it picked stays the one traced
+	// while the idle clock runs on under it.
+	evPos, evDrift float64
+	evSet          bool
+	// The diagonal last picked, kept so frames and readouts don't re-rank every ray.
+	pick struct {
+		sp   *prSpiral
+		n    int
+		seed float64
+		g    *prGroup
+	}
 }
 
 // primesLoop is where the clock is in the loop (0 … 1) and which loop it is.
@@ -143,8 +162,10 @@ func (s *primesBio) size() int {
 
 func (s *primesBio) advance(st ambientState, tick int) {}
 
-// send is Enter: Motion's event and its surge are all the glint needs.
-func (s *primesBio) send(st ambientState, tick int) {}
+// send is Enter: it pins the moment, so the diagonal is chosen once for the whole event.
+func (s *primesBio) send(st ambientState, tick int) {
+	s.evPos, s.evDrift, s.evSet = st.eventPos, st.drift, true
+}
 
 func (s *primesBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
 	drawPrimes(c, s.frame(an, st), st)
@@ -157,7 +178,7 @@ func (s *primesBio) readout(st ambientState, tick int) string {
 	sp := s.spiral(rf, start)
 	n := prPlaced(prGrowth(phase, rf))
 	if st.event > 0 {
-		if g := sp.enterGroup(prPlaced(prGrowth(prEventPhase(st), rf)), st.eventPos); g != nil {
+		if g := s.enterGroup(sp, st); g != nil {
 			return g.readout(sp, n)
 		}
 	}
@@ -168,11 +189,27 @@ func (s *primesBio) readout(st ambientState, tick int) string {
 	return fmt.Sprintf("%d … %s · %s primes", start, prComma(last), prComma(sp.sieve.count(last)-sp.sieve.count(start-1)))
 }
 
-// prEventPhase is the loop phase when Enter fired (the glint stays on the diagonal it chose
-// even as the spiral grows on under it).
-func prEventPhase(st ambientState) float64 {
-	t := float64(st.eventPos/primesTypeLoop) + float64(st.drift/primesIdleLoop) + primesOpen
+// eventPhase is the loop phase when Enter fired (the glint stays on the diagonal it chose
+// even as the spiral grows on under it): the drift pinned by send, or — for a state made
+// without send — the live one.
+func (s *primesBio) eventPhase(st ambientState) float64 {
+	drift := st.drift
+	if s.evSet && s.evPos == st.eventPos {
+		drift = s.evDrift
+	}
+	t := float64(st.eventPos/primesTypeLoop) + float64(drift/primesIdleLoop) + primesOpen
 	return t - math.Floor(t)
+}
+
+// enterGroup is the diagonal Enter traces on spiral sp: the densest in view when it fired.
+func (s *primesBio) enterGroup(sp *prSpiral, st ambientState) *prGroup {
+	n := prPlaced(prGrowth(s.eventPhase(st), sp.rf))
+	if p := &s.pick; p.sp == sp && p.n == n && p.seed == st.eventPos {
+		return p.g
+	}
+	g := sp.enterGroup(n, st.eventPos)
+	s.pick.sp, s.pick.n, s.pick.seed, s.pick.g = sp, n, st.eventPos, g
+	return g
 }
 
 // prComma writes 16129 as "16,129".

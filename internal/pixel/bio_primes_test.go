@@ -2,6 +2,7 @@ package pixel
 
 import (
 	"image"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ func prShotSizes() []prShotSize {
 	return []prShotSize{
 		{"gallery", 120, 40, CenteredAnchor(120, 40), [2]int{0, 120}},
 		{"column", 184, 44, proseAnchor(184, 2, 40), [2]int{112, 184}},
+		{"col56", 184, 44, NewAnchor(305, 86, 56, 8, 164, 8, 164), [2]int{120, 184}},
 		{"narrow", 100, 30, proseAnchor(100, 2, 27), [2]int{0, 100}},
 	}
 }
@@ -72,7 +74,7 @@ func TestPrimesStrip(t *testing.T) {
 		writePNG(t, dir+"/primes_loop_"+sz.name+".png", dnaGrid(back, 4))
 
 		// Enter, frame by frame, in a few places.
-		for _, ph := range []float64{0.05, 0.3, 0.8} {
+		for _, ph := range []float64{0.015, 0.05, 0.12, 0.3, 0.8} {
 			for _, loop := range []int{0, 1} {
 				var ev []*image.RGBA
 				st := prState(ph, loop)
@@ -396,7 +398,16 @@ func TestPrimesEnterIsAdditive(t *testing.T) {
 							}
 						}
 					}
-					if changed*5 > on {
+					// A fifth of the picture at most — more while it is still a small
+					// doodle (one diagonal of a 3 × 3 square is a third of it).
+					limit := 0.2
+					switch {
+					case on < 150:
+						limit = 0.4
+					case on < 400:
+						limit = 0.34
+					}
+					if float64(changed) > limit*float64(on) {
 						t.Fatalf("%s loop %d ph %.2f age %d: Enter changed %d of %d cells", sz.name, loop, ph, age, changed, on)
 					}
 				}
@@ -461,5 +472,117 @@ func BenchmarkPrimesFrame(b *testing.B) {
 	mo.Frame(ScenePrimes, 184, 44, an, nil)
 	for i := 0; i < b.N; i++ {
 		mo.Frame(ScenePrimes, 184, 44, an, nil)
+	}
+}
+
+// The pull-back is a slow zoom even at the fastest typing: the scale (numbers per dot) moves
+// a small share a tick, and while the spiral winds back in the view holds still.
+func TestPrimesZoomIsSlow(t *testing.T) {
+	rate := float64(MaxVel/primesTypeLoop) + float64(warpIdleDrift/primesIdleLoop)
+	for _, sz := range prShotSizes() {
+		fit := prFit(sz.an)
+		rf := prFullRing(fit)
+		for _, start := range []int{1, 41} {
+			worst := 0.0
+			prev := prFramePitch(0, fit, rf, start)
+			for ph := rate; ph < 1; ph += rate {
+				p := prFramePitch(ph, fit, rf, start)
+				if ph >= prHoldEnd && p != 1 {
+					t.Fatalf("%s from %d: pitch %.2f while winding back", sz.name, start, p)
+				}
+				worst = max(worst, absF(prev/p-1))
+				prev = p
+			}
+			if worst > 0.12 {
+				t.Errorf("%s from %d: the zoom jumps %.0f%% in a tick", sz.name, start, worst*100)
+			}
+			t.Logf("%s from %d: zoom moves at most %.1f%% a tick at full typing pace", sz.name, start, worst*100)
+		}
+	}
+}
+
+func absF(v float64) float64 { return math.Abs(v) }
+
+// Enter picks its diagonal once: the polynomial it names (and traces) holds for the whole
+// event, at rest or typing on, wherever in the loop it fires.
+func TestPrimesEnterHoldsItsDiagonal(t *testing.T) {
+	sz := prShotSizes()[1]
+	for _, typing := range []bool{false, true} {
+		for _, ph := range []float64{0.02, 0.06, 0.13, 0.25, 0.47, 0.83, 0.86, 0.95} {
+			for loop := 0; loop < 2; loop++ {
+				const drift = 37.0 // an idle clock already running
+				mo := Motion{Pos: (ph - primesOpen + float64(loop) + 2 - drift/primesIdleLoop) * primesTypeLoop, Drift: drift}
+				mo.Frame(ScenePrimes, sz.cols, sz.rows, sz.an, nil)
+				mo.Send(ScenePrimes, true)
+				var first string
+				for mo.Event > 0 {
+					mo.Frame(ScenePrimes, sz.cols, sz.rows, sz.an, nil)
+					got, _, _ := strings.Cut(mo.Readout(ScenePrimes, nil), " · ")
+					if first == "" {
+						first = got
+					}
+					if got != first {
+						t.Fatalf("typing %v ph %.2f loop %d: Enter switched from %q to %q", typing, ph, loop, first, got)
+					}
+					if typing {
+						mo.Key(false)
+					}
+					mo.Step(ScenePrimes, true)
+				}
+				if loop == 1 && ph < 0.9 && first != "n² + n + 41" {
+					t.Fatalf("from 41 Enter should trace Euler's diagonal, traced %q", first)
+				}
+			}
+		}
+	}
+}
+
+// The facts the header states, checked: twin primes, the chessboard parity, the prime number
+// theorem's thinning, and Euler's polynomial past its famous run (581 primes among its first
+// thousand values — the Hardy–Littlewood density for it is over three times that of random
+// numbers its size).
+func TestPrimesFacts(t *testing.T) {
+	sp := newPrSpiral(30, 1)
+	for v, twin := range map[int]bool{3: true, 5: true, 11: true, 13: true, 17: true, 19: true, 23: false, 37: false, 41: true, 43: true, 89: false} {
+		x, y := prCoord(v)
+		if got := sp.flags[sp.at(x, y)]&prfTwin != 0; got != twin {
+			t.Fatalf("%d twin = %v, want %v", v, got, twin)
+		}
+	}
+	for _, start := range []int{1, 41} {
+		sp := newPrSpiral(30, start)
+		for y := -30; y <= 30; y++ {
+			for x := -30; x <= 30; x++ {
+				if v := sp.value(x, y); v > 2 && sp.sieve.prime(v) && wrapMod(x+y, 2) != 0 {
+					t.Fatalf("from %d: odd prime %d on an odd square (%d, %d)", start, v, x, y)
+				}
+			}
+		}
+	}
+	sv := newPrSieve(1_001_100)
+	// π(n) ~ n / ln n, from above, the ratio slowly falling towards 1.
+	last := 2.0
+	for _, n := range []int{1000, 10000, 100000, 1000000} {
+		r := float64(sv.count(n)) * math.Log(float64(n)) / float64(n)
+		if r < 1 || r > 1.2 || r > last {
+			t.Fatalf("π(%d)·ln n / n = %.3f", n, r)
+		}
+		last = r
+	}
+	// One number in four near the centre is prime, about one in ten at a full spiral's rim.
+	if sv.count(100) != 25 {
+		t.Fatal("π(100) = 25")
+	}
+	if d := float64(sv.count(24000)-sv.count(22000)) / 2000; d < 0.085 || d > 0.11 {
+		t.Fatalf("prime density near 23,000: %.3f", d)
+	}
+	euler := 0
+	for n := 0; n < 1000; n++ {
+		if sv.prime(n*n + n + 41) {
+			euler++
+		}
+	}
+	if euler != 581 {
+		t.Fatalf("n² + n + 41 is prime %d times for n < 1000, want 581", euler)
 	}
 }

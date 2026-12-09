@@ -15,12 +15,14 @@ var prPitches = [...]float64{12, 4, 2, 1}
 
 type prFrame struct {
 	sp     *prSpiral
-	n      int     // numbers placed: steps 1 … n
-	g      float64 // growth in rings
-	pitch  float64 // dots a number
-	ox, oy int     // the dot of the centre number
-	fresh  int     // steps (n − fresh, n] landed in the last few ticks
-	hold   bool    // resting whole (or winding back): nothing landing
+	n      int      // numbers placed: steps 1 … n
+	g      float64  // growth in rings
+	pitch  float64  // dots a number
+	ox, oy int      // the dot of the centre number
+	fresh  int      // steps (n − fresh, n] landed in the last few ticks
+	hold   bool     // resting whole (or winding back): nothing landing
+	enter  *prGroup // the diagonal Enter is tracing, if it is
+	half   int      // half the side of the square the spiral fills now, in dots
 }
 
 // prFit is the side of the square the spiral may fill, in dots.
@@ -45,20 +47,35 @@ func prMaxRing(fit, pitch float64, start int) int {
 	return k
 }
 
-// prPitchAt is the pitch at a growth of g rings: each stage holds until its last ring is
-// one ring off, then eases to the next over that ring.
+// prPitchAt is the pitch at a growth of g rings: each stage holds until its last ring is a
+// few rings off, then eases to the next over those rings (a sixth of the stage's rings, two
+// for the doodle) — a slow camera pull-back even at a typing pace. The spiral grows more slowly
+// than the pitch falls, so it never outgrows the view on the way.
 func prPitchAt(g, fit float64, start int) float64 {
 	for i := 0; i < len(prPitches)-1; i++ {
 		m := float64(prMaxRing(fit, prPitches[i], start))
-		if g <= m-1 {
+		e := math.Max(1, math.Max(math.Min(2, m-1), math.Floor(m/6)))
+		if g <= m-e {
 			return prPitches[i]
 		}
 		if g < m {
-			t := smoothstep(0, 1, g-(m-1))
-			return prPitches[i] + float64(t*(prPitches[i+1]-prPitches[i]))
+			t := smoothstep(0, 1, (g-(m-e))/e)
+			// Ease the zoom (numbers per dot), not the pitch, so the pull-back feels even.
+			a, b := 1/prPitches[i], 1/prPitches[i+1]
+			return 1 / (a + float64(t*(b-a)))
 		}
 	}
 	return 1
+}
+
+// prFramePitch is the pitch at a loop phase: growing, it pulls back stage by stage; winding
+// back in, it stays at one dot a number — the view holds still while the spiral unwinds to
+// the centre, and the doodle's scale returns with the next loop's first number.
+func prFramePitch(phase, fit float64, rf, start int) float64 {
+	if phase >= prHoldEnd {
+		return 1
+	}
+	return prPitchAt(prGrowth(phase, rf), fit, start)
 }
 
 func (s *primesBio) frame(an spaceAnchor, st ambientState) prFrame {
@@ -70,7 +87,8 @@ func (s *primesBio) frame(an spaceAnchor, st ambientState) prFrame {
 	f := prFrame{sp: s.spiral(rf, start)}
 	f.g = prGrowth(phase, rf)
 	f.n = prPlaced(f.g)
-	f.pitch = prPitchAt(f.g, fit, start)
+	f.pitch = prFramePitch(phase, fit, rf, start)
+	f.half = int(float64(float64(prRing(f.n))*f.pitch)) + 2 + int(f.pitch*0.5)
 	// Snap the centre so whole-pitch marks sit square in the braille cells: x odd, y ≡ 1 (mod 4).
 	f.ox = 2*int(math.Floor(an.cx/2)) + 1
 	f.oy = 4*int(math.Floor((an.top+an.bottom)/8)) + 1
@@ -83,8 +101,26 @@ func (s *primesBio) frame(an spaceAnchor, st ambientState) prFrame {
 	} else {
 		f.hold = true
 	}
+	if st.event > 0 {
+		f.enter = s.enterGroup(f.sp, st)
+	}
 	return f
 }
+
+// block is the side of a prime's mark, in dots: 3 on the beaded path, 2 at two dots a
+// number, 1 at one.
+func (f *prFrame) block() int {
+	switch {
+	case f.pitch >= 3.5:
+		return 3
+	case f.pitch >= 1.75:
+		return 2
+	}
+	return 1
+}
+
+// boxed says whether the doodle's primes have room for their boxes (11 dots wide).
+func (f *prFrame) boxed() bool { return f.pitch >= 11.5 }
 
 // dot is where a grid point's mark is centred.
 func (f *prFrame) dot(x, y int) (int, int) {
@@ -146,17 +182,30 @@ func (f *prFrame) look(fl uint8, x, y int) (pixelMat, uint8) {
 	return matPrime, inkNear
 }
 
+// drawPrimesDust scatters faint, still specks round the spiral's square: the numbers that
+// go on past the view, out of focus, cleared as the spiral grows over them (and a quiet
+// texture for the blank cells of a narrow screen, where the spiral sits behind the prose).
+func drawPrimesDust(c *dotCanvas, f prFrame) {
+	w, h := float64(c.w), float64(c.h)
+	for i := 0; i < int(float64(w*h)*0.004); i++ {
+		x, y := int(float64(hash01(i, 8101)*w)), int(float64(hash01(i, 8102)*h))
+		if absInt(x-f.ox) <= f.half && absInt(y-f.oy) <= f.half {
+			continue
+		}
+		c.use(matPrPath)
+		if hash01(i, 8103) < 0.22 {
+			c.use(matPrimeFar)
+		}
+		c.set(x, y, inkFar)
+	}
+}
+
 func drawPrimes(c *dotCanvas, f prFrame, st ambientState) {
+	drawPrimesDust(c, f)
 	sp := f.sp
 	p := f.pitch
 	digits := p >= 8
-	block := 1
-	switch {
-	case p >= 3.5:
-		block = 3
-	case p >= 1.75:
-		block = 2
-	}
+	block := f.block()
 	path := p >= 2.5
 	shimmer := float64(st.drift*5) + float64(st.pos*0.08)
 
@@ -192,11 +241,14 @@ func drawPrimes(c *dotCanvas, f prFrame, st ambientState) {
 		c.use(mat)
 		switch {
 		case digits:
-			// Ulam's doodle: the number written out, a prime boxed.
+			// Ulam's doodle: the number written out, a prime boxed (the boxes go as the
+			// view starts pulling back, before they'd touch; the digits follow).
 			if fl&prfPrime == 0 {
 				ink = max(ink, inkMid)
 			} else {
-				c.rect(px-6, py-4, px+4, py+6, inkMid)
+				if f.boxed() {
+					c.rect(px-6, py-4, px+4, py+6, inkMid)
+				}
 				ink = max(ink, inkNear)
 			}
 			prDrawDigits(c, px-1, py+1, k+sp.start-1, ink)
@@ -218,8 +270,9 @@ func drawPrimes(c *dotCanvas, f prFrame, st ambientState) {
 			}
 		}
 	}
-	// The pen: a small halo round the number landing, where it's dark.
-	if !f.hold && !digits {
+	// The pen: a small halo round the number landing, where it's dark (on the beaded path
+	// the landing bead's own glow is enough).
+	if !f.hold && !path {
 		x, y := prCoord(f.n)
 		px, py := f.dot(x, y)
 		c.use(matPrNew)
@@ -230,8 +283,8 @@ func drawPrimes(c *dotCanvas, f prFrame, st ambientState) {
 			}
 		}
 	}
-	if st.event > 0 {
-		drawPrimesEnter(c, f, st)
+	if f.enter != nil {
+		drawPrimesEnter(c, f, f.enter, st)
 	}
 }
 
@@ -296,7 +349,7 @@ func (sp *prSpiral) enterGroup(n int, seed float64) *prGroup {
 				ew += sp.sieve.count(lo+2*prDensityW) - sp.sieve.count(lo)
 			}
 		}
-		if pl < 3 || pr < 2 {
+		if pl == 0 {
 			continue
 		}
 		lin, cc := r.poly()
@@ -312,14 +365,17 @@ func (sp *prSpiral) enterGroup(n int, seed float64) *prGroup {
 		g.total += pl
 		ews[k] += ew
 	}
-	if len(keys) == 0 {
-		return nil
-	}
 	var list []*prGroup
 	for _, k := range keys {
 		g := groups[k]
+		if g.total < 3 || g.primes < 2 {
+			continue // too short to call a diagonal
+		}
 		g.score = float64(g.primes+2) * prDensityW / float64(ews[k]+2*prDensityW)
 		list = append(list, g)
+	}
+	if len(list) == 0 {
+		return nil
 	}
 	sort.SliceStable(list, func(a, b int) bool {
 		if list[a].score != list[b].score {
@@ -394,13 +450,25 @@ func (g *prGroup) arg(v int) int {
 	return prIsqrt(v - g.cc)
 }
 
-func drawPrimesEnter(c *dotCanvas, f prFrame, st ambientState) {
-	sp := f.sp
-	rf := sp.rf
-	g := sp.enterGroup(prPlaced(prGrowth(prEventPhase(st), rf)), st.eventPos)
-	if g == nil {
-		return
+// emptyLine draws from (x0, y0) to (x1, y1) only through dots that are still dark, so it
+// threads between the marks already there and never covers one.
+func emptyLine(c *dotCanvas, x0, y0, x1, y1 int, ink uint8) {
+	n := max(absInt(x1-x0), absInt(y1-y0))
+	for i := 1; i < n; i++ {
+		x := x0 + roundInt(float64(float64(i*(x1-x0))/float64(n)))
+		y := y0 + roundInt(float64(float64(i*(y1-y0))/float64(n)))
+		if c.at(x, y) == inkNone {
+			c.set(x, y, ink)
+		}
 	}
+}
+
+// drawPrimesEnter is Enter: a rose glint runs out along the chosen diagonal from its inner
+// end, lighting its primes as it passes (and a fine line along it where the numbers are
+// spaced out), holds, and softens before the event ends — the same spiral, at the same
+// size, one diagonal traced.
+func drawPrimesEnter(c *dotCanvas, f prFrame, g *prGroup, st ambientState) {
+	sp := f.sp
 	last := f.n + sp.start - 1
 	age := float64(st.eventAge())
 	lmax := 0
@@ -409,41 +477,59 @@ func drawPrimesEnter(c *dotCanvas, f prFrame, st ambientState) {
 	}
 	reach := float64(age/11) * float64(lmax+2)
 	fade := age >= 14
+	digits := f.pitch >= 8
+	block := f.block()
+	lineInk := uint8(inkMid)
+	if fade {
+		lineInk = inkFar
+	}
 	for _, i := range g.rays {
 		r := &sp.rays[i]
+		px, py := 0, 0
 		for j := 0; j < r.n; j++ {
 			v := r.value(j)
-			if v > last {
-				break
-			}
 			jf := float64(j)
-			if jf > reach {
+			if v > last || jf > reach {
 				break
 			}
 			x, y := r.x0+j*r.dx, r.y0+j*r.dy
-			px, py := f.dot(x, y)
-			if sp.sieve.prime(v) {
-				ink, mat := inkHero, matPrEnter
-				if reach-jf < 2.5 && !fade {
-					ink, mat = inkLight, matPrGlint
-				}
-				if fade {
-					ink = inkNear
-				}
-				c.use(mat)
-				c.set(px, py, ink)
-				if f.pitch >= 1.75 {
-					c.set(px-1, py, ink)
-					c.set(px, py-1, ink)
-					c.set(px-1, py-1, ink)
-				}
-			} else {
+			qx, qy := f.dot(x, y)
+			if j > 0 && f.pitch >= 2.5 {
 				c.use(matPrEnterLine)
-				ink := inkMid
-				if fade {
-					ink = inkFar
+				emptyLine(c, px, py, qx, qy, lineInk)
+			}
+			px, py = qx, qy
+			if !sp.sieve.prime(v) {
+				if f.pitch < 2.5 {
+					// Packed tight, the composites carry the line: a step brighter than
+					// the thread drawn between spaced-out beads.
+					c.use(matPrEnterLine)
+					if k := lineInk + 1; c.at(qx, qy) <= k {
+						c.set(qx, qy, k)
+					}
 				}
-				c.set(px, py, ink)
+				continue
+			}
+			ink, mat := uint8(inkHero), matPrEnter
+			if reach-jf < 2.5 && !fade {
+				ink, mat = inkLight, matPrGlint
+			}
+			if fade {
+				ink = inkNear
+			}
+			c.use(mat)
+			if digits {
+				if f.boxed() {
+					c.rect(qx-6, qy-4, qx+4, qy+6, ink) // the box Ulam drew, re-inked
+				} else {
+					prDrawDigits(c, qx-1, qy+1, v, ink)
+				}
+				continue
+			}
+			for dy := 0; dy < block; dy++ {
+				for dx := 0; dx < block; dx++ {
+					c.set(qx-1+dx, qy-1+dy, ink)
+				}
 			}
 		}
 	}

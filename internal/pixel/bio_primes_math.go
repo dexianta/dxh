@@ -282,6 +282,8 @@ func (sp *prSpiral) addRay(fam, x0, y0, dir, n int) {
 	obs := (r.primes + 2) * prDensityW * 20
 	exp := ew + 2*prDensityW
 	switch {
+	case n < prTierMinLen:
+		// A stub clipped by the window's edge: too short to read as a line.
 	case ew > 0 && obs >= 42*exp:
 		r.tier = prTierHot
 	case ew > 0 && obs >= 36*exp:
@@ -304,3 +306,6 @@ func (sp *prSpiral) addRay(fam, x0, y0, dir, n int) {
 // prDensityW is the half-width of the window the local prime density is measured over: the
 // expected count is Σ (primes among the 2W numbers round v) / W, i.e. per odd number.
 const prDensityW = 300
+
+// prTierMinLen is the fewest points a ray needs to be coloured as a rich diagonal.
+const prTierMinLen = 8
