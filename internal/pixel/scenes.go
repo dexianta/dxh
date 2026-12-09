@@ -272,7 +272,7 @@ func Toast(s Scene) string {
 	case s == SceneEuropa:
 		return "✦ europa · typing is mission time — each loop joins the tour · Enter is a flyby"
 	case s == SceneHole:
-		return "✦ event horizon · typing spins up the disk · Enter fires the jets"
+		return holeToast
 	case s == SceneQuasar:
 		return "✦ quasar · typing zooms out — from its disk to jets a million light-years long · Enter is a flare"
 	case s == SceneSupernova:
