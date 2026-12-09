@@ -29,8 +29,8 @@ func antRun(n int, vel float64, typeTicks, enterAt int) *Motion {
 	return mo
 }
 
-// typeFor replays a fresh run: typing at vel from tick from for n ticks, until tick end.
-func (mo *Motion) typeFor(from, n int, vel float64, end int) *Motion {
+// antTypeRun is a fresh run to tick end, typing at vel from tick from for n ticks.
+func antTypeRun(from, n int, vel float64, end int) *Motion {
 	m := &Motion{Pos: 300}
 	for i := 0; i < end; i++ {
 		if i >= from && i < from+n {
@@ -93,10 +93,12 @@ func TestAntennaStrips(t *testing.T) {
 	gal := CenteredAnchor(120, 40)
 	tui := proseAnchor(184, 1, 42)
 	narrow := proseAnchor(100, 1, 28)
-	// One full period at rest (100 ticks), eight frames, plus a 3× crop of each.
+	// One full period at rest (1/(IdleDrift·antIdleRate) ≈ 139 ticks), eight frames, plus a
+	// 3× crop of each.
 	var period, zoom []*image.RGBA
+	ticks := 1 / (IdleDrift * antIdleRate)
 	for i := 0; i < 8; i++ {
-		mo := antRun(200+i*25/2, 0, 0, -1)
+		mo := antRun(200+int(float64(i)*ticks/8), 0, 0, -1)
 		img, c := antShot(mo, 120, 40, gal)
 		period = append(period, img)
 		zoom = append(zoom, antZoom(img, c, gal, 64, 48, 3))
@@ -110,11 +112,11 @@ func TestAntennaStrips(t *testing.T) {
 	// A burst of typing, then quiet: the louder stretch travels out.
 	var burst []*image.RGBA
 	for _, k := range []int{20, 50, 90, 140} {
-		img, _ := antShot(antRun(200+k, 2.6, 0, -1).typeFor(140, 60, 2.6, 200+k), 120, 40, gal)
+		img, _ := antShot(antTypeRun(140, 60, 2.6, 200+k), 120, 40, gal)
 		burst = append(burst, img)
 	}
 	writePNG(t, dir+"/antenna_burst.png", antGrid(burst, 2))
-	bimg, bc := antShot(antRun(1, 0, 0, -1).typeFor(140, 60, 2.6, 290), 120, 40, gal)
+	bimg, bc := antShot(antTypeRun(140, 60, 2.6, 290), 120, 40, gal)
 	writePNG(t, dir+"/antenna_burst_zoom.png", antZoom(bimg, bc, gal, 200, 40, 3))
 	// The spark and its packet.
 	var ev []*image.RGBA
@@ -355,8 +357,8 @@ func TestAntennaSparkSendsOutAPacket(t *testing.T) {
 		}
 		return n
 	}
-	calm := hot(antRun(240, 0, 0, -1))
-	after := hot(antRun(240, 0, 0, 200))
+	calm := hot(antRun(280, 0, 0, -1))
+	after := hot(antRun(280, 0, 0, 200))
 	if calm > 20 || after < 200 {
 		t.Fatalf("bright packet dots away from the antenna: %d without a spark, %d after one", calm, after)
 	}
@@ -376,13 +378,22 @@ func TestAntennaMovesCalmlyAndSmoothly(t *testing.T) {
 		{"gallery idle", 120, 40, CenteredAnchor(120, 40), 0, 0.3},
 		{"gallery typing", 120, 40, CenteredAnchor(120, 40), 2, 0.6},
 		{"column idle", 184, 44, proseAnchor(184, 1, 42), 0, 0.3},
+		{"wide idle", 184, 44, CenteredAnchor(184, 44), 0, 0.3},
+		{"large idle", 180, 56, CenteredAnchor(180, 56), 0, 0.3},
+		{"after Enter", 120, 40, CenteredAnchor(120, 40), -1, 0.6}, // the event: Send's surge and the packet
 	} {
 		mo := antRun(100, 0, 0, -1)
+		if tc.vel < 0 { // Enter, and what follows it
+			mo.Send(SceneAntenna, true)
+			tc.vel = 0
+		}
 		mo.Vel = tc.vel
 		prev, _ := mo.Frame(SceneAntenna, tc.cols, tc.rows, tc.an, nil)
 		var flips, lit float64
 		for k := 0; k < 30; k++ {
-			mo.Vel = tc.vel
+			if tc.vel > 0 {
+				mo.Vel = tc.vel
+			}
 			mo.Step(SceneAntenna, true)
 			cells, _ := mo.Frame(SceneAntenna, tc.cols, tc.rows, tc.an, nil)
 			for j := range cells {
@@ -428,5 +439,106 @@ func TestAntennaDrawsQuickly(t *testing.T) {
 	}
 	if per > 3 || full > 3 || firstMs > 30 {
 		t.Fatalf("too slow: first %.1f ms, column %.1f ms, centred %.1f ms", firstMs, per, full)
+	}
+}
+
+// Sparks only ever hurry the scene's clock on — however many Enters, it never runs back —
+// and a new spark starts at age zero.
+func TestAntennaClockNeverRunsBack(t *testing.T) {
+	mo := &Motion{Pos: 300}
+	prev := math.Inf(-1)
+	for i := 0; i < 400; i++ {
+		if i%25 == 5 {
+			mo.Send(SceneAntenna, true)
+			for _, a := range mo.bio.antenna.sparkAges(mo.state(SceneAntenna), mo.Tick) {
+				if a < 0 {
+					t.Fatalf("tick %d: a spark of age %.3f", i, a)
+				}
+			}
+		}
+		mo.Step(SceneAntenna, true)
+		now := mo.bio.antenna.clock(mo.state(SceneAntenna), mo.Tick)
+		if now < prev {
+			t.Fatalf("tick %d: the clock ran back from %.4f to %.4f", i, prev, now)
+		}
+		prev = now
+	}
+}
+
+// antPsiExact is antPsi without the table: the same point dipoles and blend, each evaluated
+// exactly.
+func antPsiExact(g antGeom, ph, X, Z float64) float64 {
+	point := func(X, Z float64) float64 {
+		r2 := X*X + Z*Z
+		return X * X / r2 * antRadialAt(g.k*math.Sqrt(r2), ph, antSteady, nil, nil).f
+	}
+	far := dnaSmooth(3.2*g.h, 4.5*g.h, math.Hypot(X, Z))
+	var line float64
+	for j := 0; j < antLineSamples; j++ {
+		line += point(X, Z-g.h*(float64(2*j+1)/antLineSamples-1)) / antLineSamples
+	}
+	return far*point(X, Z) + (1-far)*line
+}
+
+// The drawing places its lines with Ψ and its gradient read off the radial table: both match
+// the exact field (finite differences of it), close to the rod, through the blend, and out.
+func TestAntennaDrawnFieldIsPsi(t *testing.T) {
+	g := antFrame(newDotCanvas(240, 160), CenteredAnchor(120, 40))
+	var drive antDrive
+	const ph = 0.7
+	tab := antTable(nil, g, 200, 0, ph, &drive, nil)
+	for _, p := range [][2]float64{{3, 0.5}, {5, -9}, {12, 4}, {20, 30}, {33, -2}, {45, 17}, {70, -40}} {
+		X, Z := p[0], p[1]
+		psi, gx, gz := antPsi(tab, g, X, Z, math.Hypot(X, Z))
+		want := antPsiExact(g, ph, X, Z)
+		const h = 1e-4
+		fx := (antPsiExact(g, ph, X+h, Z) - antPsiExact(g, ph, X-h, Z)) / (2 * h)
+		fz := (antPsiExact(g, ph, X, Z+h) - antPsiExact(g, ph, X, Z-h)) / (2 * h)
+		if math.Abs(psi-want) > 5e-3*math.Abs(want)+1e-4 {
+			t.Fatalf("at (%.0f, %.0f): Ψ %.5f, exactly %.5f", X, Z, psi, want)
+		}
+		if d := math.Hypot(gx-fx, gz-fz); d > 0.02*math.Hypot(fx, fz)+1e-4 {
+			t.Fatalf("at (%.0f, %.0f): gradient (%.5f, %.5f), exactly (%.5f, %.5f)", X, Z, gx, gz, fx, fz)
+		}
+	}
+}
+
+// Where the drawn field's nulls are born on the equator, out in open space (beyond the rod's
+// half-length; right at the wire the end charges' field and the induction field cancel too):
+// the point dipole's pair appears at kr = √2 (0.225 λ); the drawn rod, a line of dipoles a
+// fifth of a wavelength long, brings it in a little. Logged, and kept near the point dipole's.
+func TestAntennaDrawnNullsAreBornNearRootTwo(t *testing.T) {
+	g := antFrame(newDotCanvas(240, 160), CenteredAnchor(120, 40))
+	var drive antDrive
+	best := math.Inf(1)
+	prevRoots := -1
+	for i := 0; i < 800; i++ {
+		ph := math.Pi * float64(i) / 800
+		tab := antTable(nil, g, 120, 0, ph, &drive, nil)
+		// Nulls of E on the equator are zeros of ∂Ψ/∂X there.
+		var roots []float64
+		_, prev, _ := antPsi(tab, g, g.h, 0, g.h)
+		for X := g.h + 0.05; X < g.lam; X += 0.05 {
+			_, cur, _ := antPsi(tab, g, X, 0, X)
+			if (prev < 0) != (cur < 0) {
+				roots = append(roots, X)
+			}
+			prev = cur
+		}
+		// Two more than a moment ago: a pair has just been born, between its two nulls.
+		if prevRoots >= 0 && len(roots) == prevRoots+2 {
+			gap := math.Inf(1)
+			for j := 1; j < len(roots); j++ {
+				if d := roots[j] - roots[j-1]; d < gap {
+					gap, best = d, (roots[j]+roots[j-1])/2
+				}
+			}
+		}
+		prevRoots = len(roots)
+	}
+	u := best / g.lam
+	t.Logf("drawn null pair born at %.3f λ (h = %.2f λ); point dipole: %.3f λ", u, g.h/g.lam, math.Sqrt2/twoPi)
+	if u < 0.17 || u > 0.23 {
+		t.Fatalf("drawn null pair born at %.3f λ", u)
 	}
 }

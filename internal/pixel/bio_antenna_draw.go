@@ -16,7 +16,7 @@ const (
 	antLevel   = 0.27 // Ψ between neighbouring field lines (the far-field loops peak at sin²θ)
 	antLevelN  = 40   // no lines beyond this many steps (they only crowd the antenna)
 	antSpacing = 3.0  // lines closer than this (world dots) are thinned, a level at a time
-	antTabStep = 0.5  // the radial table's step (world dots)
+	antTabStep = 0.25 // the radial table's step (world dots)
 
 	antLineCore = 0.36 // a field line is solid this close to its contour (world dots)…
 	antLineEdge = 0.72 // …and dithered away by here
@@ -51,11 +51,11 @@ func antFrame(c *dotCanvas, an spaceAnchor) antGeom {
 		long, short = hh, hw
 	}
 	reach := math.Min(long, float64(short*1.3))
-	lam := clampF(reach/1.75, 24, 60)
+	lam := clampF(reach/1.75, 24, 48)
 	return antGeom{
 		x0: int(math.Floor(cx)), y0: int(math.Floor((top + bottom) / 2)), horiz: horiz,
 		lam: lam, k: twoPi / lam,
-		h:     math.Round(clampF(float64(0.16*lam), 6, 10)),
+		h:     math.Round(clampF(float64(0.1*lam), 4, 6)),
 		reach: reach,
 	}
 }
@@ -126,7 +126,7 @@ func antRings(tab []antRadial, g antGeom) []antRing {
 		b0, b1, b2 := tab[i-1].b/tab[i-1].a, tab[i].b/tab[i].a, tab[i+1].b/tab[i+1].a
 		if (b1 > b0 && b1 >= b2 && b1 > 0) || (b1 < b0 && b1 <= b2 && b1 < 0) {
 			// A parabola through the three samples puts the crest between them.
-			den := b0 - 2*b1 + b2
+			den := b0 - float64(2*b1) + b2
 			off := 0.0
 			if den != 0 {
 				off = clampF(0.5*(b0-b2)/den, -0.5, 0.5)
@@ -175,7 +175,7 @@ func antField(c *dotCanvas, g antGeom, tab []antRadial) {
 // antFade thins everything beyond the open area: full strength within it, a faint trace
 // past it.
 func antFade(g antGeom, r float64) float64 {
-	return 1 - float64(0.9*smoothstep(g.reach*0.95, g.reach*1.6, r))
+	return 1 - float64(0.9*dnaSmooth(g.reach*0.95, g.reach*1.6, r))
 }
 
 // antPoint is a point dipole's Ψ at (X, Z) (world dots from it) and its gradient.
@@ -196,7 +196,7 @@ func antPoint(tab []antRadial, k, X, Z float64) (psi, gx, gz float64) {
 // close in, the rod — one current all along it, its charge on the end spheres — is a line
 // of point dipoles (Ψ adds up like the sources), so its lines run from sphere to sphere.
 func antPsi(tab []antRadial, g antGeom, X, Z, r float64) (psi, gx, gz float64) {
-	far := smoothstep(3.2*g.h, 4.5*g.h, r)
+	far := dnaSmooth(3.2*g.h, 4.5*g.h, r)
 	if far > 0 {
 		psi, gx, gz = antPoint(tab, g.k, X, Z)
 	}
@@ -241,8 +241,8 @@ func antLine(c *dotCanvas, g antGeom, tab []antRadial, x, y int, X, Z, r, s2, fa
 		for mi := int(math.Abs(m)); mi%2 == 0 && step < 64; mi /= 2 {
 			step *= 2
 		}
-		keep := smoothstep(antSpacing*0.55, antSpacing, float64(spacing*step))
-		cov := 1 - smoothstep(antLineCore, antLineEdge, d)
+		keep := dnaSmooth(antSpacing*0.55, antSpacing, float64(spacing*step))
+		cov := 1 - dnaSmooth(antLineCore, antLineEdge, d)
 		if v := float64(keep * cov); v > best {
 			best = v
 		}
@@ -257,13 +257,13 @@ func antLine(c *dotCanvas, g antGeom, tab []antRadial, x, y int, X, Z, r, s2, fa
 	sin := math.Sqrt(s2)
 	lum := (0.35 + float64(0.65*sin)) / (1 + float64(0.7*u))
 	lum += float64(0.55 * clampF(a-1, 0, 2.5))
-	lum += float64(0.9 * (1 - smoothstep(0.1, 0.3, u)))
+	lum += float64(0.9 * (1 - dnaSmooth(0.1, 0.3, u)))
 	dens := float64(best * fade * clampF(0.2+float64(0.9*lum), 0, 1))
-	dens *= 0.25 + float64(0.75*smoothstep(0.3, 0.7, sin)) // near the axis the field is weak
+	dens *= 0.25 + float64(0.75*dnaSmooth(0.3, 0.7, sin)) // near the axis the field is weak
 	if !dither(x, y, dens) {
 		return false
 	}
-	tier := lum + (bayer4[wrapMod(y, 4)][wrapMod(x, 4)]+0.5)/16*0.25 - 0.125
+	tier := lum + float64((bayer4[wrapMod(y, 4)][wrapMod(x, 4)]+0.5)/16*0.25) - 0.125
 	switch {
 	case tier >= 1.15:
 		c.use(matAntEHot)
@@ -326,7 +326,7 @@ func antMarks(c *dotCanvas, g antGeom, rings []antRing) {
 // antSpeck scatters the faint specks of empty space, a little denser in the doughnut where
 // the antenna's power goes (∝ sin²θ).
 func antSpeck(c *dotCanvas, g antGeom, x, y int, s2, u float64) {
-	torus := float64(s2*s2) * smoothstep(0.2, 0.7, u) / (1 + float64(0.4*u*u))
+	torus := float64(s2*s2) * dnaSmooth(0.2, 0.7, u) / (1 + float64(0.4*u*u))
 	p := 0.004 + float64(0.03*torus)
 	n := x*7919 + y*104729
 	if hash01(n, 5101) >= p {
@@ -352,11 +352,9 @@ func antAntenna(c *dotCanvas, g antGeom, st ambientState, ph float64, drive antA
 	q := p / amp                   // the charge on the +Z sphere (−1..1)
 	cur := p1 / float64(twoPi*amp) // the current along the rod (−1..1)
 	h := int(g.h)
-	// The magnetic field round the rod, in step with the current: a ring either side of the
-	// feed, drawn behind the rod then in front of it.
-	for _, zc := range [2]float64{-0.5 * g.h, 0.5 * g.h} {
-		antRodRing(c, g, zc, cur, false)
-	}
+	// The magnetic field round the rod, in step with the current: a ring round its waist,
+	// drawn behind the rod then in front of it.
+	antRodRing(c, g, 0, cur, false)
 	// The rod, lit by the current.
 	for z := -h; z <= h; z++ {
 		if absInt(z) <= 1 {
@@ -371,9 +369,7 @@ func antAntenna(c *dotCanvas, g antGeom, st ambientState, ph float64, drive antA
 		}
 		c.set(x, y, ink)
 	}
-	for _, zc := range [2]float64{-0.5 * g.h, 0.5 * g.h} {
-		antRodRing(c, g, zc, cur, true)
-	}
+	antRodRing(c, g, 0, cur, true)
 	// The spheres, + red and − blue, glowing with their charge.
 	antSphere(c, g, g.h, q, amp)
 	antSphere(c, g, -g.h, -q, amp)

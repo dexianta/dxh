@@ -40,10 +40,12 @@ import (
 //   - Close in (kr ≪ 1) Ψ → p sin²θ/r: the static dipole's lines, field ∝ 1/r³ in phase with
 //     the charge. Far out (kr ≫ 1) Ψ → k p0 sin²θ sin(kr−ωt): a transverse wave whose field
 //     falls as 1/r, with E_r/E_θ ~ 1/(kr).
-//   - Loops detach because field nulls appear on the equator, where tan(kr−ωt) = kr − 1/kr:
-//     each half cycle a pair is born at kr = √2 (r = λ/(√2·π) ≈ 0.225 λ). One is an O-point —
-//     the new loop's centre — and rides outward; the other is the X-point where the loop
-//     pinches off, which sinks into the antenna just as the charge on it passes through zero.
+//   - Loops detach because field nulls appear on the equator. For a point dipole they sit
+//     where tan(kr−ωt) = kr − 1/kr, and each half cycle a pair is born at kr = √2
+//     (r = λ/(√2·π) ≈ 0.225 λ): one is an O-point — the new loop's centre — and rides
+//     outward; the other is the X-point where the loop pinches off, sinking into the antenna
+//     just as the charge on it passes through zero. The drawn rod, a fifth of a wavelength
+//     long, brings the birth in to ≈ 0.185 λ (and right at the wire nulls come and go too).
 //   - Neighbouring loops circulate in opposite directions and, far out, sit half a wavelength
 //     apart (closer in they run ahead of c: the Ψ = 0 spheres obey kr + arctan(1/kr) = ωt + nπ).
 //   - The radiated intensity goes as sin²θ: strongest broadside, none along the axis.
@@ -52,11 +54,11 @@ import (
 //   - Magnetic field lines are circles round the axis (B_φ only): round the rod in step with
 //     the current; far out ∝ 1/r and in phase with E, into the screen on one side of the
 //     antenna and out of it on the other.
-//   - The power radiated goes as the dipole moment squared (P = p0²ω⁴/12πε0c³).
+//   - The power radiated goes as the dipole moment squared (P ∝ p0²ω⁴, Larmor).
 //
-// What it stylises: the antenna is drawn about a third of a wavelength long (a Hertzian
-// dipole is far shorter than λ); its line-of-dipoles field blends into a point dipole's a few
-// rod lengths out; lines are thinned near the antenna; brightness follows the field's strength
+// What it stylises: the antenna is drawn a fifth of a wavelength long (a Hertzian dipole is
+// far shorter than λ) with uniform current; its line-of-dipoles field blends into a point
+// dipole's two rod lengths out (the blend itself isn't a solution); lines are thinned near the antenna; brightness follows the field's strength
 // on a compressed scale and fades past the open space; the magnetic crosses ride the steady
 // carrier's crests; time runs some 10⁹ times slower than at 150 MHz, and the spark hurries it.
 
@@ -73,7 +75,7 @@ const (
 )
 
 // The scale the readout quotes: a 2 m wave, 150 MHz, radiating 5 W at rest (typing turns
-// the drive up to 1.6×, so ~13 W; a spark's surge, briefly, to ~60 W).
+// the drive up to 1.6×, so ~13 W; a spark's surge, briefly, to ~80 W).
 const (
 	antLambdaM = 2.0
 	antFreqHz  = 299792458 / antLambdaM
@@ -83,6 +85,7 @@ const (
 // antennaBio remembers Enter's sparks (in the scene's clock) and scratch for drawing.
 type antennaBio struct {
 	sparks [antSparkSlots]antSpark
+	banked float64 // the rush of sparks no longer remembered (so the clock never runs back)
 	drive  antDrive
 	tab    []antRadial // scratch: the field's radial profile, rebuilt each frame
 	ages   []float64   // scratch
@@ -109,8 +112,8 @@ func antRate(st ambientState) float64 {
 // still the exact solution — so its surge peaks within half a second and its packet is well
 // on its way after a few: antRush periods over antRushTicks ticks, easing in and out.
 const (
-	antRush      = 0.55
-	antRushTicks = 22
+	antRush      = 0.4
+	antRushTicks = 26
 )
 
 func antRushAt(ticks int) float64 {
@@ -121,18 +124,14 @@ func antRushAt(ticks int) float64 {
 }
 
 // clock is the scene's time in carrier periods at this tick: the base clock plus every
-// spark's rush (a preview's made-up spark included).
+// spark's rush. (A preview's made-up spark has none: it lasts only as long as its event, and
+// the clock must never run back.)
 func (s *antennaBio) clock(st ambientState, tick int) float64 {
-	t := antClock(st)
-	recent := false
+	t := antClock(st) + s.banked
 	for _, k := range s.sparks {
 		if k.on {
 			t += antRushAt(tick - k.tick)
-			recent = recent || k.eventPos == st.eventPos
 		}
-	}
-	if st.event > 0 && !recent {
-		t += antRushAt(st.eventAge())
 	}
 	return t
 }
@@ -153,14 +152,14 @@ func (s *antennaBio) sparkAges(st ambientState, tick int) []float64 {
 		recent = recent || k.eventPos == st.eventPos
 	}
 	if st.event > 0 && !recent {
-		out = append(out, float64(float64(st.eventAge())*antRate(st))+antRushAt(st.eventAge()))
+		out = append(out, float64(float64(st.eventAge())*antRate(st)))
 	}
 	s.ages = out
 	return out
 }
 
 func (s *antennaBio) advance(st ambientState, tick int) {
-	s.drive.step(1+float64(antDriveGain*st.energy()), s.clock(st, tick))
+	s.drive.step(1+float64(antDriveGain*dnaSmooth(0, MaxVel*0.85, st.vel)), s.clock(st, tick))
 }
 
 func (s *antennaBio) send(st ambientState, tick int) {
@@ -174,6 +173,9 @@ func (s *antennaBio) send(st ambientState, tick int) {
 		if k.at < oldest {
 			slot, oldest = i, k.at
 		}
+	}
+	if k := s.sparks[slot]; k.on {
+		s.banked += antRushAt(tick - k.tick) // keep the time it hurried on
 	}
 	s.sparks[slot] = antSpark{on: true, at: now, tick: tick, eventPos: st.eventPos}
 }
@@ -191,7 +193,7 @@ func (s *antennaBio) readout(st ambientState, tick int) string {
 		e, _, _ := antEnvelope(a)
 		amp += e
 	}
-	// The radiated power goes as the dipole moment squared (P = p0²ω⁴/12πε0c³).
+	// The radiated power goes as the dipole moment squared (P ∝ p0²ω⁴).
 	watts := float64(antWatts * float64(amp*amp))
 	switch {
 	case youngest < antSparkPeak+0.25:

@@ -159,7 +159,7 @@ func (d *antDrive) step(target, t float64) {
 			dt = antHistGap // after a long gap, just take a step towards it
 		}
 		w := antDriveRate
-		d.v += float64(float64(float64(w*w)*(target-d.a))-float64(2*w*d.v)) * dt
+		d.v += float64(float64(float64(float64(w*w)*(target-d.a))-float64(2*w*d.v)) * dt)
 		d.a += float64(d.v * dt)
 	}
 	if d.n == antHistN {
