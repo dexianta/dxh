@@ -16,7 +16,7 @@ func abyssFrame(c *dotCanvas, an spaceAnchor) abyssView {
 	openH := an.bottom - an.top
 	v := abyssView{top: top, bottom: bottom}
 	if an.r >= 30 && openH >= 40 && an.cx > w*0.55 { // the open column beside the prose
-		v.cx, v.cy, v.k = an.cx, an.top+openH*0.5, math.Min(an.r, openH*0.5)
+		v.cx, v.cy, v.k = an.cx, an.top+float64(openH*0.5), math.Min(an.r, openH*0.5)
 	} else {
 		v.cx, v.cy, v.k = w/2, (top+bottom)/2, math.Min(an.r, (bottom-top)*0.5)
 	}
@@ -35,7 +35,7 @@ func (s *abyssBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int)
 	if a := b.alarmAge(); a >= 0 { // the alarm lights up the snow around the Atolla
 		p := b.j[abyssAtolla].abyssPose
 		lamp.x, lamp.y = v.at(p.x, p.y)
-		lamp.r = float64(0.75 * v.k)
+		lamp.r = float64(1.3 * v.k)
 		lamp.in = abyssAlarmEnvelope(a) * (0.75 + float64(0.25*math.Cos(2*math.Pi*wrapModF(float64(a)/abyssAlarmLap, 1)*2)))
 	}
 	drawAbyssSnow(c, v, st.drift, lamp)
@@ -99,11 +99,11 @@ func drawAbyssSnow(c *dotCanvas, v abyssView, drift float64, lamp abyssLamp) {
 				if lamp.in > 0 {
 					if d := math.Hypot(x-lamp.x, y-lamp.y) / lamp.r; d < 1 {
 						switch in := float64(lamp.in * (1 - d) * (1 - d)); {
-						case in > 0.5:
+						case in > 0.42:
 							mat, ink = matAbyssSpark, inkNear
-						case in > 0.22:
+						case in > 0.16:
 							mat, ink = matAbyssGlow, inkMid
-						case in > 0.06:
+						case in > 0.03:
 							mat = matAbyssEmber
 						}
 					}
@@ -135,7 +135,7 @@ func drawAbyssSnow(c *dotCanvas, v abyssView, drift float64, lamp abyssLamp) {
 const abyssSiphPass = 3600.0 // ticks to cross the scene
 
 func drawAbyssSiphonophore(c *dotCanvas, v abyssView, drift float64) {
-	t := drift / warpIdleDrift
+	t := drift/warpIdleDrift + 0.36*abyssSiphPass // a fresh clock finds it already in view
 	pass := math.Floor(t / abyssSiphPass)
 	u := t/abyssSiphPass - pass
 	pi := int(wrapModF(pass, 1<<20))
@@ -144,19 +144,19 @@ func drawAbyssSiphonophore(c *dotCanvas, v abyssView, drift float64) {
 		dir = -1
 	}
 	const span, length = 2.9, 0.95
-	hx := dir * (-span + float64(2*span*u))
+	hx := float64(dir * (-span + float64(2*span*u)))
 	hy := 0.35 + float64(0.45*hash01(pi, 7501)) + float64(0.05*math.Sin(2*math.Pi*u))
 	slope := float64(0.5*hash01(pi, 7503)) - 0.3 // the stem trails off up or down
 	if math.Abs(hx)-length > float64(c.w)/v.k {
 		return // nowhere near the screen
 	}
-	wave := 2 * math.Pi * wrapModF(t/260, 1)
+	wave := float64(2 * math.Pi * wrapModF(t/260, 1))
 	at := func(s float64) (float64, float64) {
 		f := s / length
 		y := hy + float64(slope*f) + float64(0.12*math.Sin(math.Pi*f)) + float64(0.04*f*math.Sin(wave-float64(s*7)))
 		return v.at(hx-float64(dir*s), y)
 	}
-	glowAt := wrapModF(t/230, 1) * length * 1.6 // a wave of light running down the stem
+	glowAt := float64(wrapModF(t/230, 1) * length * 1.6) // a wave of light running down the stem
 	// The float and the swimming bells.
 	c.use(matAbyssVeil)
 	x, y := at(-0.012)
@@ -218,9 +218,9 @@ type abyssBell struct {
 
 func abyssBellOf(i int, c float64) abyssBell {
 	k := abyssKinds[i]
-	rc := k.r * (1 - float64(k.squeeze*c))
-	hc := k.h * (1 + float64(k.stretch*c))
-	return abyssBell{i: i, rc: rc, hc: hc, rm: rc * (1 - float64(0.05*c)), md: rc * 0.3}
+	rc := float64(k.r * (1 - float64(k.squeeze*c)))
+	hc := float64(k.h * (1 + float64(k.stretch*c)))
+	return abyssBell{i: i, rc: rc, hc: hc, rm: float64(rc * (1 - float64(0.05*c))), md: float64(rc * 0.3)}
 }
 
 // prof is the bell's height above the margin at u across it (0 beyond the edge).
@@ -231,16 +231,16 @@ func (b abyssBell) prof(u float64) float64 {
 	}
 	switch b.i {
 	case abyssHydro: // a tall bell, rounded like a thimble
-		return b.hc * math.Pow(1-math.Pow(f, 2.6), 0.7)
+		return float64(b.hc * math.Pow(1-math.Pow(f, 2.6), 0.7))
 	case abyssAtolla: // a low marginal zone, the coronal groove, then the central dome
-		h := b.hc * 0.32 * math.Sqrt(1-float64(f*f))
+		h := float64(b.hc * 0.32 * math.Sqrt(1-float64(f*f)))
 		if f < 0.6 {
 			g := f / 0.6
-			h += b.hc * 0.68 * math.Sqrt(1-float64(g*g))
+			h += float64(b.hc * 0.68 * math.Sqrt(1-float64(g*g)))
 		}
 		return h
 	}
-	return b.hc * math.Sqrt(1-float64(f*f))
+	return float64(b.hc * math.Sqrt(1-float64(f*f)))
 }
 
 // inside reports whether screen dot (x, y) lies within the bell (above its near margin).
@@ -348,14 +348,14 @@ func (s *abyssBio) drawBell(c *dotCanvas, l abyssLocal, b abyssBell, p abyssPose
 		}
 	}
 	if b.i == abyssAtolla { // the coronal groove, between the dome and the marginal zone
-		gr := 0.56 * b.rc
+		gr := float64(0.56 * b.rc)
 		c.use(rim)
 		s.ellipse(c, l, gr, gr*0.24, b.prof(gr), func(a float64, front bool) (bool, uint8) {
 			return front && wrapMod(int(a*30), 3) != 0, inkMid
 		})
 	} else { // the cavity's inner surface, seen through the bell
 		c.use(matAbyssVeil)
-		ri := b.rm * 0.78
+		ri := float64(b.rm * 0.78)
 		for n := 0; n <= 30; n++ {
 			u := -ri + float64(2*ri*float64(n)/30)
 			w := float64(b.prof(u*b.rc/ri)*0.6) - float64(b.md*0.3)
@@ -444,14 +444,14 @@ func (s *abyssBio) strand(i int, rx, ry float64, n int, seg, fan, sway, salt flo
 	length := float64(n) * seg
 	t := float64(s.now)
 	for j := 1; j <= n; j++ {
-		sj := float64(j) * seg
+		sj := float64(float64(j) * seg)
 		f := sj / length
 		hp := s.pose(i, sj/0.011) // a bend runs down at about a dot a tick
 		const drag = 180.0
 		dx, dy := 0.05-float64(hp.vx*drag), 1-float64(hp.vy*drag)
 		speed := math.Hypot(hp.vx, hp.vy)
 		spread := 1 - float64(0.8*smoothstep(0.0006, 0.0035, speed))
-		wave := math.Sin(2*math.Pi*wrapModF(t/(190+float64(90*salt))+salt, 1) - float64(sj*7))
+		wave := math.Sin(float64(2*math.Pi*wrapModF(t/(190+float64(90*salt))+salt, 1)) - float64(sj*7))
 		ang := -float64(fan*spread*(1-float64(0.4*f))) + float64(sway*f*wave)
 		ca, sa := math.Cos(ang), math.Sin(ang)
 		dx, dy = float64(dx*ca)-float64(dy*sa), float64(dx*sa)+float64(dy*ca)
@@ -539,7 +539,7 @@ func (s *abyssBio) drawOralArms(c *dotCanvas, v abyssView, l abyssLocal, b abyss
 		rx, ry := (x-v.cx)/v.k, (y-v.cy)/v.k
 		length := 0.4 + float64(0.18*hash01(a, 7320))
 		pts := s.strand(abyssMedusa, rx, ry, int(length/seg), seg, float64(0.3*side/1.5), 0.5, 0.3+float64(0.23*float64(a)))
-		twist := 2 * math.Pi * wrapModF(t/120+float64(float64(a)*0.29), 1)
+		twist := float64(2 * math.Pi * wrapModF(t/120+float64(float64(a)*0.29), 1))
 		near := a == 1 || a == 2
 		lx, ly := math.NaN(), math.NaN()
 		for j := 1; j < len(pts); j++ {
@@ -647,9 +647,9 @@ func (s *abyssBio) drawSparks(c *dotCanvas, v abyssView) {
 				id := tx*92821 ^ ty*68917
 				for q := 0; q < 1; q++ {
 					pid := id*3 + q
-					x0 := float64(float64(tx)+hash01(pid, 7401)) * abyssPlanktonTile
-					y0 := float64(float64(ty)+hash01(pid, 7402)) * abyssPlanktonTile
-					z := float64(hash01(pid, 7403)*2-1) * 0.3
+					x0 := float64(float64(float64(tx)+hash01(pid, 7401)) * abyssPlanktonTile)
+					y0 := float64(float64(float64(ty)+hash01(pid, 7402)) * abyssPlanktonTile)
+					z := float64(float64(hash01(pid, 7403)*2-1) * 0.3)
 					rx, ry := x0-r.ox, y0-r.oy
 					behind := -(float64(rx*r.ax) + float64(ry*r.ay))
 					f := behind / r.travel
@@ -657,7 +657,7 @@ func (s *abyssBio) drawSparks(c *dotCanvas, v abyssView) {
 						continue
 					}
 					f = math.Max(0, f)
-					hit := -abyssRingTau * math.Log(1-f)
+					hit := float64(-abyssRingTau * math.Log(1-f))
 					if age < hit {
 						continue
 					}
@@ -713,7 +713,7 @@ const abyssAlarmLap = 14.0 // ticks for the light to race once round the bell
 
 // abyssAlarmEnvelope is the alarm's brightness at age a: on at once, fading at the end.
 func abyssAlarmEnvelope(a int) float64 {
-	return 1 - smoothstep(abyssAlarmLen-24, abyssAlarmLen, float64(a)) // on at once
+	return 1 - float64(smoothstep(abyssAlarmLen-24, abyssAlarmLen, float64(a))) // on at once
 }
 
 func (s *abyssBio) drawAlarm(c *dotCanvas, v abyssView, age int) {
@@ -722,7 +722,7 @@ func (s *abyssBio) drawAlarm(c *dotCanvas, v abyssView, age int) {
 	l := s.local(v, p)
 	env := abyssAlarmEnvelope(age)
 	const heads = 2
-	turn := 2 * math.Pi * wrapModF(float64(age)/abyssAlarmLap, 1)
+	turn := float64(2 * math.Pi * wrapModF(float64(age)/abyssAlarmLap, 1))
 	light := func(ang float64) float64 {
 		best := 0.0
 		for h := 0; h < heads; h++ {
@@ -753,5 +753,9 @@ func (s *abyssBio) drawAlarm(c *dotCanvas, v abyssView, age int) {
 		}
 		return false, 0
 	}
-	s.ellipse(c, l, b.rm*1.02, b.md*1.02, 0, func(ang float64, front bool) (bool, uint8) { return draw(ang, front, 1) })
+	// A band of light: the margin and, a dot further out, its glow on the water.
+	s.ellipse(c, l, float64(b.rm*1.02), float64(b.md*1.02), 0, func(ang float64, front bool) (bool, uint8) { return draw(ang, front, 1) })
+	s.ellipse(c, l, float64(b.rm*1.12)+float64(1/l.k), float64(b.md*1.12)+float64(1/l.k), 0, func(ang float64, front bool) (bool, uint8) {
+		return draw(ang+0.08, front, 0.8)
+	})
 }

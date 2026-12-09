@@ -88,7 +88,7 @@ func TestAbyssStrips(t *testing.T) {
 		writePNG(t, fmt.Sprintf("%s/abyss_%s_fresh.png", dir, sz.name), abyssShot(&fresh, sz.cols, sz.rows, sz.an, false))
 		// The siphonophore passing (its crossing is a function of the idle clock).
 		sm := abyssRun(240, 0, 0, -1)
-		sm.Drift = IdleDrift * abyssSiphPass * 0.56
+		sm.Drift = IdleDrift * abyssSiphPass * 0.2
 		writePNG(t, fmt.Sprintf("%s/abyss_%s_siph.png", dir, sz.name), abyssShot(sm, sz.cols, sz.rows, sz.an, false))
 		// A close look at one moment.
 		if sz.crop || sz.name == "gallery" {
@@ -108,6 +108,9 @@ func TestAbyssStrips(t *testing.T) {
 			mo.Step(SceneAbyss, true)
 		}
 		writePNG(t, fmt.Sprintf("%s/abyss_%s_stroke.png", dir, sz.name), abyssGrid(shots, 8))
+		// One whole frame a moment into the alarm.
+		am := abyssRun(260, 0, 0, 254)
+		writePNG(t, fmt.Sprintf("%s/abyss_%s_alarmframe.png", dir, sz.name), abyssShot(am, sz.cols, sz.rows, sz.an, false))
 		// The alarm, close up, every tick.
 		mo = abyssRun(260, 0, 0, -1)
 		mo.Send(SceneAbyss, true)
@@ -416,22 +419,26 @@ func TestAbyssEnterRacesLightRoundTheAtolla(t *testing.T) {
 }
 
 // The scene is calm: a jelly moves well under a dot a tick, idle or typing, and from tick to
-// tick only a small part of the picture changes (a stroke, a wake, the odd flake).
+// tick only a small part of the picture changes (a stroke, the odd flake crossing a cell);
+// the flashes of light are the one exception, and they stay local.
 func TestAbyssMovesCalmlyAndSmoothly(t *testing.T) {
+	flash := func(m Mat) bool {
+		return m == matFlash || m == matAbyssSpark || m == matAbyssGlow || m == matAbyssEmber
+	}
 	for _, sz := range []struct {
 		cols, rows int
 		an         spaceAnchor
 	}{{184, 44, proseAnchor(184, 2, 38)}, {184, 44, CenteredAnchor(184, 44)}} {
 		k := abyssFrame(newDotCanvas(sz.cols*2, sz.rows*4), sz.an).k
 		for _, tc := range []struct {
-			vel             float64
-			maxMove         float64
-			mean, worstFlip float64
-		}{{0, 0.8, 0.1, 0.24}, {2.6, 0.9, 0.12, 0.26}} {
+			vel                   float64
+			maxMove               float64
+			mean, worst, allWorst float64
+		}{{0, 0.8, 0.08, 0.22, 0.28}, {2.6, 0.9, 0.08, 0.22, 0.3}} {
 			mo := abyssRun(150, tc.vel, 150, -1)
 			prev, _ := mo.Frame(SceneAbyss, sz.cols, sz.rows, sz.an, nil)
-			var sum, worst, fastest float64
-			const ticks = 120
+			var sum, worst, allSum, allWorst, fastest float64
+			const ticks = 240
 			for i := 0; i < ticks; i++ {
 				before := mo.bio.abyss.j
 				mo.Vel = tc.vel
@@ -441,28 +448,34 @@ func TestAbyssMovesCalmlyAndSmoothly(t *testing.T) {
 					fastest = math.Max(fastest, d)
 				}
 				cells, _ := mo.Frame(SceneAbyss, sz.cols, sz.rows, sz.an, nil)
-				var lit, flips float64
+				var lit, flips, all float64
 				for j := range cells {
-					if cells[j].Bits != 0 || prev[j].Bits != 0 {
-						lit++
-						if cells[j].Ink != prev[j].Ink || cells[j].Mat != prev[j].Mat {
+					if cells[j].Bits == 0 && prev[j].Bits == 0 {
+						continue
+					}
+					lit++
+					if cells[j].Ink != prev[j].Ink || cells[j].Mat != prev[j].Mat {
+						all++
+						if !flash(cells[j].Mat) && !flash(prev[j].Mat) {
 							flips++
 						}
 					}
 				}
 				sum += flips / lit
 				worst = math.Max(worst, flips/lit)
+				allSum += all / lit
+				allWorst = math.Max(allWorst, all/lit)
 				prev = cells
 			}
 			if fastest > tc.maxMove {
 				t.Fatalf("vel %.1f: a jelly moved %.2f dots in a tick, want ≤ %.1f", tc.vel, fastest, tc.maxMove)
 			}
-			if sum/ticks > tc.mean || worst > tc.worstFlip {
-				t.Fatalf("vel %.1f: %.1f%% of lit cells change a tick on average (worst %.1f%%), want ≤ %.0f%% (≤ %.0f%%)",
-					tc.vel, 100*sum/ticks, 100*worst, 100*tc.mean, 100*tc.worstFlip)
+			if sum/ticks > tc.mean || worst > tc.worst || allWorst > tc.allWorst {
+				t.Fatalf("vel %.1f: %.1f%% of lit cells change a tick besides the flashes (worst %.1f%%), want ≤ %.0f%% (≤ %.0f%%); with them, worst %.1f%% (≤ %.0f%%)",
+					tc.vel, 100*sum/ticks, 100*worst, 100*tc.mean, 100*tc.worst, 100*allWorst, 100*tc.allWorst)
 			}
-			t.Logf("k %.0f vel %.1f: fastest jelly %.2f dots/tick; %.1f%% of lit cells change a tick (worst %.1f%%)",
-				k, tc.vel, fastest, 100*sum/ticks, 100*worst)
+			t.Logf("k %.0f vel %.1f: fastest jelly %.2f dots/tick; lit cells changing a tick: %.1f%% besides flashes (worst %.1f%%), %.1f%% with them (worst %.1f%%)",
+				k, tc.vel, fastest, 100*sum/ticks, 100*worst, 100*allSum/ticks, 100*allWorst)
 		}
 	}
 }
@@ -529,5 +542,86 @@ func TestAbyssIsQuick(t *testing.T) {
 	t.Logf("first frame %v, advance %v, draw at 184×44 %v", first, adv, draw)
 	if first > 60*time.Millisecond || adv > 4*time.Millisecond || draw > 10*time.Millisecond {
 		t.Fatalf("too slow: first frame %v, advance %v, draw %v", first, adv, draw)
+	}
+}
+
+// Typing comes in bursts that build the throttle and let it coast away, and Enter comes
+// mid-stroke: every stroke still sheds exactly one vortex ring, and the bells never jump.
+func TestAbyssStrokesHoldTogetherThroughBursts(t *testing.T) {
+	mo := abyssRun(1, 0, 0, -1)
+	b := &mo.bio.abyss
+	var sheds, strokes [abyssJellies]int
+	var lastShed [abyssJellies]int
+	start := [abyssJellies]int{}
+	for i := range b.j {
+		start[i] = b.j[i].stroke
+	}
+	for s := 0; s < 6000; s++ {
+		if s%90 < 14 && s%2 == 0 { // a burst of typing every ~11 s
+			mo.Key(false)
+			mo.Key(s%6 == 0)
+		}
+		if s%1500 == 777 {
+			mo.Send(SceneAbyss, true)
+		}
+		before := b.j
+		mo.Step(SceneAbyss, true)
+		for i := range b.j {
+			if d := math.Abs(b.j[i].c - before[i].c); d > 0.6 {
+				t.Fatalf("tick %d: jelly %d's bell jumped by %.2f", s, i, d)
+			}
+		}
+		for _, r := range b.rings {
+			if r.used && r.born == b.now {
+				if lastShed[r.src] != 0 && b.j[r.src].stroke-strokes[r.src] != 1 {
+					t.Fatalf("tick %d: jelly %d shed a ring %d strokes after its last", s, r.src, b.j[r.src].stroke-strokes[r.src])
+				}
+				sheds[r.src]++
+				lastShed[r.src] = s
+				strokes[r.src] = b.j[r.src].stroke
+			}
+		}
+	}
+	for i := range b.j {
+		if n := b.j[i].stroke - start[i]; sheds[i] < n-1 || sheds[i] > n+1 {
+			t.Fatalf("jelly %d: %d strokes but %d rings", i, n, sheds[i])
+		}
+	}
+}
+
+// TestAbyssLongReplay writes a long replay of the scene (bursts of typing, two alarms, three
+// sizes) for comparing the WebAssembly build with native over thousands of ticks:
+//
+//	DXH_ABYSS_REPLAY=/tmp/abyss-native.bin go test ./internal/pixel -run TestAbyssLongReplay
+func TestAbyssLongReplay(t *testing.T) {
+	path := os.Getenv("DXH_ABYSS_REPLAY")
+	if path == "" {
+		t.Skip("set DXH_ABYSS_REPLAY=<file> to write the replay")
+	}
+	var out []byte
+	for _, sz := range [][2]int{{184, 44}, {72, 30}, {120, 40}} {
+		var mo Motion
+		for s := 0; s < 4000; s++ {
+			if s%97 < 12 && s%2 == 0 {
+				mo.Key(false)
+				mo.Key(s%6 == 0)
+			}
+			if s == 700 || s == 2600 {
+				mo.Send(SceneAbyss, true)
+			}
+			mo.Step(SceneAbyss, true)
+			if s%2 != 0 {
+				continue
+			}
+			cells, _ := mo.Frame(SceneAbyss, sz[0], sz[1], CenteredAnchor(sz[0], sz[1]), nil)
+			for _, c := range cells {
+				out = append(out, c.Bits, c.Ink, uint8(c.Mat))
+			}
+			caption, figure := mo.Status(SceneAbyss, nil)
+			out = append(out, caption+"\t"+figure+"\n"...)
+		}
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

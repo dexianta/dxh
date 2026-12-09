@@ -32,9 +32,9 @@ import (
 //     behind the jelly and spreads. The sparks trace it.
 //   - Tentacles stream behind and bunch together while a jelly surges, and drift out again as
 //     it glides; a bend travels down them from the bell, so the tips lag.
-//   - Stimulated bioluminescence: the plankton glow only when disturbed. At this depth the
-//     light comes mostly from small crustaceans such as copepods and ostracods rather than the
-//     dinoflagellates of a surface wake, and some copepods squirt a glowing cloud that lingers.
+//   - Stimulated bioluminescence: the plankton glow only when disturbed. Deep down the flashes
+//     come more from zooplankton such as copepods than from the dinoflagellates that light up a
+//     surface wake, and some copepods squirt a glowing cloud that lingers.
 //   - The colour: deep-sea bioluminescence is mostly blue (~470–490 nm), the light seawater
 //     absorbs least, and most deep-sea eyes are tuned to it.
 //   - Red is for hiding: red light doesn't reach this depth and most animals here can't see
@@ -44,23 +44,27 @@ import (
 //     margin of lappets, about twenty marginal tentacles and one far longer (hypertrophied)
 //     trailing tentacle. Attacked, it sets off a "burglar alarm": pinwheels of blue light race
 //     round its bell, which may startle the attacker or call in bigger predators to attack it.
-//     Edith Widder's "e-jelly", a ring of LEDs mimicking the display, drew in the first giant
-//     squid ever filmed in its deep-sea home (Japan, 2012).
+//     Edith Widder's "e-jelly", a ring of LEDs mimicking the display, drew in the giant squid
+//     of the first video of one in its deep-sea home (Ogasawara Islands, Japan, 2012).
 //   - Marine snow: flakes of dead plankton, faecal pellets and mucus sinking tens of metres a
-//     day, the deep sea's main food. It thins with depth as it's eaten on the way down (fewer
-//     flakes lower in the frame), and a few flakes glow with luminous bacteria.
+//     day, the deep sea's main food. It thins with depth as it's eaten on the way down, and
+//     some of it glows with luminous bacteria.
 //   - About 4 °C: typical of the open ocean at 1,000–1,500 m, cooling with depth.
 //   - Siphonophores: colonies of specialised zooids along a stem, with a gas float and a
 //     cluster of swimming bells at the front; many grow tens of metres long, and many glow.
 //
 // Liberties taken: the pale medusa is a composite. Frilly oral arms and a fringe of marginal
 // tentacles belong to semaeostomes that mostly live shallower, and deep-sea bells are as often
-// red or purple; it is drawn ghost-white so it reads in the dark. Its margin (and the tips of
-// the Atolla's lappets) glow faintly all the time, where real photocytes mostly flash when
-// touched. The Atolla's short tentacles are drawn curled up over its bell, one of the poses it
-// is seen in. Nothing is lit down here: we see the jellies as if by an ROV's dim red lamp. One
-// spark stands for many animals, each flashing for a fraction of a second; the jellies keep
-// their depth more tidily than real ones; and the alarm runs about eight seconds.
+// red or purple; it is drawn ghost-white so it reads in the dark. The bells' margins (and the
+// tips of the Atolla's lappets) glow faintly all the time, where real photocytes mostly flash
+// when touched. The Atolla's short tentacles are drawn curled up over its bell as a silhouette
+// choice, and during its alarm it thrashes, stroke after stroke; the alarm runs about eight
+// seconds. Nothing is lit down here: we see the jellies as if by an ROV's dim red lamp, and the
+// alarm's light on the snow is brighter than it would be. One spark stands for many animals,
+// each flashing for a fraction of a second. The frame is only a couple of metres tall, so the
+// snow thinning towards its bottom exaggerates a change that takes hundreds of metres; the
+// siphonophore's travelling wave of light is invented; the jellies keep their depth more tidily
+// than real ones, and the camera's slow wander in depth (the readout) is ours.
 
 const (
 	abyssToast    = "✦ abyss · typing sets the jellies pulsing · Enter trips the Atolla's burglar alarm"
@@ -114,6 +118,8 @@ type abyssPose struct {
 type abyssJelly struct {
 	abyssPose
 	q      float64 // ticks into the current stroke cycle
+	tc, tr float64 // this stroke's contraction and refill (ticks), set as it begins
+	amp    float64 // and how deep it is
 	rest   float64 // this cycle's pause
 	stroke int     // strokes so far
 	hist   [abyssHist]abyssPose
@@ -153,6 +159,7 @@ func (s *abyssBio) start(st ambientState) {
 		jl := &s.j[i]
 		jl.x, jl.y = k.homeX, k.homeY
 		jl.q = k.phase
+		jl.tc, jl.tr, jl.amp = k.tc, k.tr, 1
 		jl.rest = k.rest
 		for h := range jl.hist {
 			jl.hist[h] = jl.abyssPose
@@ -214,7 +221,7 @@ func abyssStroke(q, tc, tr float64) float64 {
 		u := math.Sin(q / tc * math.Pi / 2)
 		return u * u
 	case q < tc+tr:
-		return 1 - smoothstep(0, 1, (q-tc)/tr)
+		return 1 - float64(smoothstep(0, 1, (q-tc)/tr))
 	}
 	return 0
 }
@@ -227,14 +234,10 @@ func (s *abyssBio) step(energy float64) {
 	for i := range s.j {
 		k := abyssKinds[i]
 		jl := &s.j[i]
-		// Stirred up (typing), it makes quicker, shallower strokes with shorter pauses.
-		quick := 1 - float64(0.3*energy)
-		tc, tr := math.Round(float64(k.tc*quick)), math.Round(float64(k.tr*quick))
-		amp := 1 - float64(0.4*energy)
-		rate := 1 + float64(2.4*energy)
-		if i == abyssAtolla && alarm >= 0 {
-			tc, tr = 3, 7 // the alarm: it thrashes, stroke after stroke
-			rate, amp = 6, 0.8
+		thrash := i == abyssAtolla && alarm >= 0 // the alarm: it thrashes, stroke after stroke
+		rate := 1 + float64(2.4*energy)          // typing shortens the pauses at once…
+		if thrash {
+			rate = 6
 		}
 		// Where it wants to be: its home, wandering slowly, a little higher when stirred up,
 		// and clear of the others.
@@ -258,25 +261,32 @@ func (s *abyssBio) step(energy float64) {
 		lean := clampF(float64(3*(tx-jl.x)), -0.42, 0.42)
 		jl.tilt += float64((lean - jl.tilt) * 0.016)
 
-		// The stroke cycle. The pause is set at each stroke by how far above its depth it is.
+		// The stroke cycle. Each stroke's shape is set as it begins (stirred up, it makes
+		// quicker, shallower strokes), and its pause by how far above its depth it is.
 		prev := jl.c
 		switch {
-		case jl.q < tc+tr:
+		case jl.q < jl.tc+jl.tr:
 			jl.q++
-		case jl.y-k.h > -0.8 || (i == abyssAtolla && alarm >= 0): // (no stroke while its bell is up against the top)
+		case jl.y-k.h > -0.8 || thrash: // (no stroke while its bell is up against the top)
 			jl.q += rate
 		}
-		if jl.q >= tc+tr+jl.rest {
+		if thrash && jl.rest > 3 {
+			jl.rest = 3
+		}
+		if jl.q >= jl.tc+jl.tr+jl.rest {
 			jl.q = 0
 			jl.stroke++
+			quick := 1 - float64(0.3*energy)
+			jl.tc, jl.tr = math.Round(float64(k.tc*quick)), math.Round(float64(k.tr*quick))
+			jl.amp = 1 - float64(0.4*energy)
+			if thrash {
+				jl.tc, jl.tr, jl.amp = 3, 7, 0.8
+			}
 			f := clampF(1+float64(7*(ty-jl.y)), 0.3, 3.2)
 			jl.rest = float64(k.rest * f)
 		}
-		if i == abyssAtolla && alarm >= 0 && jl.rest > 3 {
-			jl.rest = 3
-		}
-		jl.c = float64(amp * abyssStroke(jl.q, tc, tr))
-		if jl.q >= tc && jl.q-1 < tc {
+		jl.c = float64(jl.amp * abyssStroke(jl.q, jl.tc, jl.tr))
+		if jl.q >= jl.tc && jl.q-1 < jl.tc {
 			s.shed(i, alarm >= 0, energy)
 		}
 		ux, uy := math.Sin(jl.tilt), -math.Cos(jl.tilt) // the swimming direction
@@ -342,7 +352,7 @@ func (s *abyssBio) pose(i int, back float64) abyssPose {
 // depth is the Atolla's depth in metres: the camera holds near 1,200 m, wandering a little
 // over the minutes, and the Atolla rises and sinks in front of it.
 func (s *abyssBio) depth() float64 {
-	cam := 1180 + float64(70*abyssNoise(float64(s.now)*0.0004, 7103))
+	cam := 1180 + float64(70*abyssNoise(float64(float64(s.now)*0.0004), 7103))
 	return cam + float64(s.j[abyssAtolla].y*0.6)
 }
 
