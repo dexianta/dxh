@@ -3,19 +3,13 @@ package pixel
 import "math"
 
 // Drawing /pixel mandelbrot. Two things are read off every dot outside the set:
-//   - its smooth escape count ν: colour and tone. The ramp runs from deep indigo far out
-//     through violet and magenta to amber and pale gold at the set, so each colour band is
-//     an equipotential wrapping round it; the bands far out are a faint stipple, denser and
-//     warmer further in.
-//   - its distance to the set, in dots. Where the boundary passes within half a dot the
-//     set's dust is drawn as a lace, its colour still following ν so the spirals inside it
-//     read; a faint glow falls off around it, and a few dots right on the filaments spark.
+//   - its distance to the set, in dots: the set's silhouettes, their outlines and glow (see
+//     paint).
+//   - its smooth escape count ν, equalised over the view into a ramp position t: the quiet
+//     stipple's equipotential bands, and the level Enter's pulse travels along.
 // The set itself is dark.
 
-var (
-	mbRamp      = [9]pixelMat{matMbIndigo, matMbViolet, matMbPurple, matMbPlum, matMbMagenta, matMbRose, matMbAmber, matMbGold, matMbPale}
-	mbJuliaRamp = [9]pixelMat{matMbIndigo, matMbIndigo, matMbViolet, matMbViolet, matMbJulia, matMbJulia, matMbJulia, matMbJuliaHi, matMbJuliaHi}
-)
+var mbRamp = [9]pixelMat{matMbIndigo, matMbViolet, matMbPurple, matMbPlum, matMbMagenta, matMbRose, matMbAmber, matMbGold, matMbPale}
 
 // mbTone turns ν into a place on the ramp (0 far out … 1 at the set) by equalising the
 // frame's own histogram of ν: each band of the ramp covers an equal share of the plane in
@@ -162,6 +156,55 @@ type mbLayer struct {
 	ramp *[9]pixelMat
 }
 
+// mbPulse is Enter's pulse at this frame: a band of light on the equipotential at ramp
+// position front (1 at the set … 0 at the far edge of the view), travelling outwards, with
+// a sharp leading edge and a fading wake; glow is its brightness, flare the rim's.
+type mbPulse struct {
+	on          bool
+	front, glow float64
+	flare       float64
+	warm        int // the band's colour on the ramp: gold leaving the set, cooling as it goes
+}
+
+// Enter's pulse: the band leaves the set, crosses the view in mbPulseCross ticks, and has
+// faded by the end of the event.
+const (
+	mbPulseCross = 16.0
+	mbPulseLead  = 0.02 // the band's leading edge (ramp units)…
+	mbPulseWake  = 0.08 // …and the wake it leaves fading behind it
+)
+
+func mbPulseAt(st ambientState) mbPulse {
+	if st.event <= 0 {
+		return mbPulse{}
+	}
+	age := float64(st.eventAge())
+	ph := st.eventPhase()
+	return mbPulse{
+		on:    true,
+		front: 0.99 - float64(age/mbPulseCross)*1.06,
+		glow:  float64(0.4 * (1 - float64(ph*ph))),
+		flare: float64(0.6 * clampF(1-age/3, 0, 1)),
+		warm:  7 - min(int(age/5), 2),
+	}
+}
+
+// band is the pulse's brightness on a dot at ramp position t (0 off the band).
+func (p mbPulse) band(t float64) float64 {
+	if !p.on {
+		return 0
+	}
+	s := t - p.front // > 0: behind the front, in its wake
+	switch {
+	case s < -mbPulseLead || s > mbPulseWake:
+		return 0
+	case s < 0:
+		return float64(p.glow * (1 + s/mbPulseLead))
+	}
+	w := 1 - s/mbPulseWake
+	return float64(p.glow * float64(w*w))
+}
+
 // paint draws dot (x, y) from the layer; faint (outside the open area) is only a sparse, dim
 // indigo stipple.
 //
@@ -172,7 +215,7 @@ type mbLayer struct {
 // not as speckle). The set's dark body has a gold rim. Round the silhouettes a thin glow
 // fades into the open plane, which is a quiet indigo-violet stipple in the equipotential
 // bands.
-func (l *mbLayer) paint(c *dotCanvas, x, y int, faint bool) {
+func (l *mbLayer) paint(c *dotCanvas, x, y int, faint bool, pulse mbPulse) {
 	kind, nu, d := l.f.at(x, y)
 	if faint {
 		if kind != mbIn && hash01(y*7919+x, 7105) < 0.022 {
@@ -192,9 +235,14 @@ func (l *mbLayer) paint(c *dotCanvas, x, y int, faint bool) {
 		t = l.tone.tone(nu)
 	}
 	ramp := l.ramp
+	// Enter's flare: the rim and outlines glint pale as the pulse leaves the set.
+	glint := pulse.flare > 0 && hash01(y*7919+x, 7121) < float64(0.55*pulse.flare)
 	// The rim: a dot touching the set's dark body, so every bulb has a crisp edge.
 	if l.f.touchesInside(x, y) {
 		c.use(ramp[7])
+		if glint {
+			c.use(ramp[8])
+		}
 		c.set(x, y, inkNear)
 		return
 	}
@@ -204,6 +252,9 @@ func (l *mbLayer) paint(c *dotCanvas, x, y int, faint bool) {
 		if l.f.dustEdge(x, y, dust) {
 			// The silhouette's outline: gold where the set is densest, amber elsewhere.
 			c.use(ramp[6+int(float64(tb*1.99))])
+			if glint {
+				c.use(ramp[8])
+			}
 			c.set(x, y, inkNear)
 			return
 		}
@@ -212,6 +263,16 @@ func (l *mbLayer) paint(c *dotCanvas, x, y int, faint bool) {
 			c.use(ramp[3+int(float64(tb*1.99))])
 			c.set(x, y, inkMid)
 		}
+		return
+	}
+	// Enter's pulse: a band of light along the equipotential it has reached.
+	if b := pulse.band(t); b > 0 && float64(0.06+b) > th {
+		c.use(ramp[pulse.warm])
+		ink := inkMid
+		if b > 0.35 {
+			ink = inkNear
+		}
+		c.set(x, y, ink)
 		return
 	}
 	// The glow round the silhouettes, thinning out over a few dots…
@@ -265,11 +326,9 @@ func mbCap(u float64) int {
 
 // The memo: a few fields, keyed by everything that decides them.
 type mbMemoKey struct {
-	w, h   int
-	v      mbView
-	box    mbBox
-	julia  bool
-	jx, jy float64
+	w, h int
+	v    mbView
+	box  mbBox
 }
 
 type mbMemoEntry struct {
@@ -299,11 +358,7 @@ func (m *mbMemo) layer(key mbMemoKey, ramp *[9]pixelMat) mbLayer {
 	}
 	e := &m.e[slot]
 	e.key, e.used = key, m.clock
-	var target *mbTarget
-	if !key.julia {
-		target = &mbSeahorse
-	}
-	e.f.compute(key.v, key.w, key.h, key.box, target, key.julia, key.jx, key.jy)
+	e.f.compute(key.v, key.w, key.h, key.box, &mbSeahorse)
 	e.tone = mbToneFor(&e.f, key.box)
 	return mbLayer{f: &e.f, tone: e.tone, ramp: ramp}
 }
@@ -313,14 +368,6 @@ func (s *mandelbrotBio) diveLayer(c *dotCanvas, fr mbFrame, box mbBox, u float64
 	v := mbSeahorse.view(fr, u)
 	v.maxIt = mbCap(u)
 	return s.memo.layer(mbMemoKey{w: c.w, h: c.h, v: v, box: box}, &mbRamp)
-}
-
-// juliaLayer is the Julia set of j, framed like the opening view.
-func (s *mandelbrotBio) juliaLayer(c *dotCanvas, fr mbFrame, box mbBox, j mbJulia) mbLayer {
-	k := fr.fit(1.7, 1.15)
-	ax, ay := fr.turn(k, 0)
-	v := mbView{gx: fr.gx, gy: fr.gy, ax: ax, ay: ay, maxIt: 900}
-	return s.memo.layer(mbMemoKey{w: c.w, h: c.h, v: v, box: box, julia: true, jx: j.cx, jy: j.cy}, &mbJuliaRamp)
 }
 
 func drawMandelbrot(c *dotCanvas, an spaceAnchor, st ambientState, s *mandelbrotBio) {
@@ -345,57 +392,30 @@ func drawMandelbrot(c *dotCanvas, an spaceAnchor, st ambientState, s *mandelbrot
 	cx, cy := mbSeahorse.view(fr, u).dot(mbSeahorse.fx, mbSeahorse.fy)
 	ex, ey := math.Abs(cx-fr.gx)+fr.hx, math.Abs(cy-fr.gy)+fr.hy
 	front := float64(float64(math.Sqrt(float64(ex*ex)+float64(ey*ey))+8) * fade)
-	// Enter's Julia set: blooming out from its c (where c lies in the view, held inside the
-	// frame), holding, then dissolving away.
-	var jl mbLayer
-	bloom, gone, bx, by := -1.0, 0.0, fr.gx, fr.gy
-	j, hasJulia := s.activeJulia(st)
-	if hasJulia {
-		jl = s.juliaLayer(c, fr, box, j)
-		v := mbSeahorse.view(fr, mbShownU(u))
-		px, py := v.dot(j.cx, j.cy)
-		bx = clampF(px, fr.gx-fr.hx, fr.gx+fr.hx)
-		by = clampF(py, fr.gy-fr.hy, fr.gy+fr.hy)
-		ex, ey := math.Abs(bx-fr.gx)+fr.hx, math.Abs(by-fr.gy)+fr.hy
-		reach := float64(math.Sqrt(float64(ex*ex)+float64(ey*ey)) * 1.1)
-		bloom = float64(reach * mbSmooth(0, mbJuliaIn, float64(j.age+1)))
-		gone = clampF(float64(j.age-mbJuliaIn-mbJuliaHold+1)/mbJuliaOut, 0, 1)
-	}
+	// Enter's pulse, rippling out along the equipotentials in the picture as it is.
+	pulse := mbPulseAt(st)
 	edge := mbFeather(box, c)
 	for y := 0; y < c.h; y++ {
 		for x := 0; x < c.w; x++ {
 			faint := !box.has(x, y) || (edge && hash01(y*7919+x, 7117) < mbFade(box, x, y))
 			h := hash01(y*7919+x, 7111)
-			if hasJulia && hash01(y*7919+x, 7113) >= gone {
-				dx, dy := float64(x)+0.5-bx, float64(y)+0.5-by
-				r := math.Sqrt(float64(dx*dx) + float64(dy*dy))
-				if r < float64(bloom*float64(0.88+float64(0.24*h))) {
-					jl.paint(c, x, y, faint)
-					continue
-				}
-			}
 			switch {
 			case fade >= 1:
-				whole.paint(c, x, y, faint)
+				whole.paint(c, x, y, faint, pulse)
 			case fade <= 0:
-				deep.paint(c, x, y, faint)
+				deep.paint(c, x, y, faint, pulse)
 			default:
 				// A clearing spreads out from the minibrot: inside its soft front the
 				// whole set, beyond it the deep view's tangle.
 				dx, dy := float64(x)+0.5-cx, float64(y)+0.5-cy
 				r := math.Sqrt(float64(dx*dx) + float64(dy*dy))
 				if r < float64(front+float64(14*(h-0.5))) {
-					whole.paint(c, x, y, faint)
+					whole.paint(c, x, y, faint, pulse)
 				} else {
-					deep.paint(c, x, y, faint)
+					deep.paint(c, x, y, faint, pulse)
 				}
 			}
 		}
-	}
-	if hasJulia && j.age < mbJuliaIn {
-		// The point whose Julia set it is: a ring closing in on it as the bloom opens.
-		c.use(matMbOrbit)
-		c.ring(roundInt(bx), roundInt(by), 2+(mbJuliaIn-j.age), inkLight)
 	}
 }
 
