@@ -54,11 +54,12 @@ type t4Painter struct {
 
 const t4ZNone = -1e30
 
-func (p *t4Painter) reset(c *dotCanvas, scratch []float32) {
-	if cap(scratch) < c.w*c.h {
-		scratch = make([]float32, c.w*c.h)
+// reset readies the painter for a frame on c, reusing its buffers.
+func (p *t4Painter) reset(c *dotCanvas) {
+	if cap(p.z) < c.w*c.h {
+		p.z = make([]float32, c.w*c.h)
 	}
-	p.c, p.z, p.front = c, scratch[:c.w*c.h], p.front[:0]
+	p.c, p.z, p.front = c, p.z[:c.w*c.h], p.front[:0]
 	for i := range p.z {
 		p.z[i] = t4ZNone
 	}
@@ -297,8 +298,8 @@ func (v *t4View) envelope(walk float64, dents []t4Dent) {
 			// The outer membrane: lipid A heads outside, phospholipid heads in, tails between.
 			dot(omO, inkNear, matPhageMembrane, 1)
 			for y := omO + 1; y < omI; y++ {
-				if ux%2 == 0 {
-					dot(y, inkFar, matPhageMemDim, 0.7)
+				if wrapMod(ux, 3) == 0 { // the lipid tails, faint
+					dot(y, inkFar, matPhageMemDim, 0.5)
 				}
 			}
 			dot(omI, inkMid, matPhageMembrane, 0.9)
@@ -325,8 +326,8 @@ func (v *t4View) envelope(walk float64, dents []t4Dent) {
 		// The inner membrane.
 		dot(imO, inkNear, matPhageMembrane, 1)
 		for y := imO + 1; y < imI; y++ {
-			if ux%2 == 0 {
-				dot(y, inkFar, matPhageMemDim, 0.7)
+			if wrapMod(ux, 3) == 0 { // the lipid tails, faint
+				dot(y, inkFar, matPhageMemDim, 0.5)
 			}
 		}
 		dot(imI, inkMid, matPhageMembrane, 0.9)

@@ -15,7 +15,7 @@ import (
 // envelope is drawn in cross-section: the LPS fringe, the outer membrane, the peptidoglycan
 // mesh, the inner membrane, and the ribosome-crowded cytoplasm beneath.
 //
-// At rest the phage hovers on its fibres, turning about once every 84 s, its fibre tips
+// At rest the phage hovers on its fibres, turning about once every 100 s, its fibre tips
 // brushing the LPS. Typing walks it along the surface — the fibres stepping in two alternating
 // tripods, the envelope sliding by beneath — and turns it faster. Enter is the infection, over
 // about 21 s: the long fibres bind receptors one by one, the baseplate switches from hexagon to
@@ -47,18 +47,22 @@ import (
 //     pulls it down; the short fibres (gp12) bind the LPS core irreversibly; the sheath
 //     contracts, the tube crosses the outer membrane and pauses while gp5's lysozyme digests
 //     the peptidoglycan; the inner membrane bulges outward to fuse with the tube's tip; the
-//     ~169 kb genome (168,903 bp) enters the cytoplasm and the head is left an empty ghost.
+//     ~169 kb genome (168,903 bp; ~171 kb packed, with its terminal redundancy) enters the
+//     cytoplasm and the head is left an empty ghost.
 //   - The envelope is to scale: outer membrane ~7.5 nm with LPS outside, a periplasm ~21 nm
-//     with the thin peptidoglycan layer near the outer membrane, an inner membrane ~7.5 nm,
-//     and E. coli's surface curving away (radius ~0.5 µm).
+//     with the thin peptidoglycan layer near the outer membrane, and an inner membrane
+//     ~7.5 nm. The LPS fringe is short: T4's classic host, E. coli B, has no O antigen.
 //
-// What it stylises: the fibres' tips are spread wider than they usually sit (free virions
-// often hold them folded back along the sheath until they bind), the fibres' globular domains
-// are beads, the short fibres are drawn shorter and simpler, the binding order and timing are
-// slowed to watchable seconds (contraction really takes milliseconds, injection tens of
-// seconds), the packed genome is shown as a few loose coils (it is a near-crystalline spool
-// 2.5 nm apart), the genome in the cell is a single wandering strand, and the head, ever
-// lit and rotating, is shown faceted rather than smoothly rounded at its vertices.
+// What it stylises: the capsid isn't see-through (the genome glimpsed through its shaded
+// facets is a window), and its capsomers are only hinted, by a pore at each hexamer's centre;
+// the fibres' tips are spread wide and down (free virions often hold them folded back along
+// the sheath until they bind — as the arriving phage does here); the walk is drawn as a
+// tripod gait, a picture of fibres binding and letting go; the fibres' globular domains are
+// beads and the short fibres are simpler; the infection is slowed to watchable seconds
+// (contraction really takes milliseconds, injection tens of seconds); the packed genome is a
+// few loose coils (really a near-crystalline spool 2.5 nm apart), it flows down the tail as
+// light, and in the cell it is one coiling strand; the section through the cell runs
+// obliquely along the rod, so its surface curves more gently than the cell's 0.5 µm radius.
 
 const (
 	phageToast    = "✦ phage · typing walks T4 across the cell · Enter lands it and injects its DNA"
@@ -67,7 +71,7 @@ const (
 
 // The scene's rates.
 const (
-	t4IdleSpin = 0.187 // radians per unit of idle drift (a turn every ~84 s at rest)
+	t4IdleSpin = 0.187 // radians per unit of idle drift (a turn every ~100 s at rest)
 	t4TypeSpin = 0.002 // radians per unit typed
 	t4WalkRate = 5.0   // Å walked per unit typed
 	t4Stride   = 420.0 // Å per step cycle
@@ -101,9 +105,8 @@ type phageBio struct {
 	w0      float64
 	yb0     float64
 	tips0   [6]t4Vec
-	walkOff float64 // walk skipped by the infection (its pan), so nothing jumps after it
-	zbuf    []float32
-	painter t4Painter
+	walkOff float64   // walk skipped by the infection (its pan), so nothing jumps after it
+	painter t4Painter // scratch buffers, reused frame to frame
 }
 
 // t4Spin is the free phage's turn.
@@ -256,8 +259,7 @@ func t4Infected(m t4Moment) (p t4Phage, pan float64) {
 
 func (s *phageBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
 	v := t4Frame(c, an)
-	s.painter.reset(c, s.zbuf)
-	s.zbuf = s.painter.z
+	s.painter.reset(c)
 	v.p = &s.painter
 	v.clock = st.pos + float64(st.drift*10)
 	v.specks()
