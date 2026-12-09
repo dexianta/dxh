@@ -191,6 +191,9 @@ const (
 	matStarlingAlarm // murmuration: birds in the alarm wave
 	matFalcon        // murmuration: the peregrine
 	matQJetSheath    // quasar: the jet's outer flow and fainter counterjet
+	matSunGlow       // comet: the sun's breathing glow
+	matSunCorona     // comet: the sun's corona streamers, fading out
+	matSunProminence // comet: a prominence looping off the sun's limb
 	matCount
 )
 
@@ -386,6 +389,9 @@ var pixelPaletteDark = [matCount][3]string{
 	matStarlingAlarm:    {"#F2F5FA", "#F2F5FA", "#F2F5FA"},
 	matFalcon:           {"#F0B35A", "#F0B35A", "#F0B35A"},
 	matQJetSheath:       {"#5773A4", "#5773A4", "#5773A4"},
+	matSunGlow:          {"#FFC46A", "#FFC46A", "#FFC46A"},
+	matSunCorona:        {"#B8925C", "#B8925C", "#B8925C"},
+	matSunProminence:    {"#FF6F5E", "#FF6F5E", "#FF6F5E"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

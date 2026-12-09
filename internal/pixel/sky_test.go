@@ -183,3 +183,76 @@ func TestSaturnHexagonSameSizeOnALongRunningClock(t *testing.T) {
 		}
 	}
 }
+
+// The comet's sun is alive: left alone (only the idle drift advancing) its rays, glow and
+// spots change, and typing moves it on too; yet it never spreads beyond its small patch of
+// sky, however long the clock has run.
+func TestCometSunMovesAtRestAndStaysInItsPatch(t *testing.T) {
+	an := spaceAnchor{cx: 470, cy: 170, r: 120, top: 50, bottom: 296, chatTop: 4, chatBottom: 296}
+	sunDots := func(st ambientState) (*dotCanvas, cometGeom) {
+		c := newDotCanvas(600, 300)
+		drawCometField(c, an, st)
+		g := cometFrame(c, an)
+		if nx, ny, _ := g.at(cometPhase(st.pos, st.drift)); math.Hypot(nx-g.sx, ny-g.sy) < 80 {
+			t.Fatalf("drift %.0f: the comet is too near the sun for this test", st.drift)
+		}
+		return c, g
+	}
+	near := func(g cometGeom, x, y int) bool {
+		return math.Abs(float64(x)-g.sx) <= cometSunReach && math.Abs(float64(y)-g.sy) <= cometSunReach
+	}
+	for _, d := range []float64{0, 4, 30, 500, 2e6} {
+		a, g := sunDots(ambientState{pos: 600, drift: d})
+		b, _ := sunDots(ambientState{pos: 600, drift: d + 1.7}) // ~5 s of rest
+		changed := 0                                            // terminal cells, as they will be seen
+		for row := 0; row < a.h/4; row++ {
+			for col := 0; col < a.w/2; col++ {
+				if !near(g, col*2, row*4) {
+					continue
+				}
+				ab, ai, am := a.cell(col, row)
+				bb, bi, bm := b.cell(col, row)
+				if ab != bb || ai != bi || am != bm {
+					changed++
+				}
+			}
+		}
+		if changed < 4 {
+			t.Fatalf("drift %.0f: only %d of the sun's cells changed after a few seconds at rest", d, changed)
+		}
+	}
+	if cometSunClock(ambientState{pos: 10}) <= cometSunClock(ambientState{}) {
+		t.Fatal("typing must move the sun's clock on")
+	}
+
+	sun := func(ts float64) (*dotCanvas, int) {
+		c := newDotCanvas(80, 60)
+		drawCometSun(c, 40, 30, ts)
+		n := 0
+		for y := 0; y < c.h; y++ {
+			for x := 0; x < c.w; x++ {
+				if c.at(x, y) == inkNone {
+					continue
+				}
+				n++
+				if dx, dy := math.Abs(float64(x)-40), math.Abs(float64(y)-30); dx > cometSunReach || dy > cometSunReach*0.8 {
+					t.Fatalf("ts %.0f: a sun dot at %+.0f,%+.0f, beyond its reach", ts, dx, dy)
+				}
+			}
+		}
+		return c, n
+	}
+	_, fresh := sun(0)
+	for _, ts := range []float64{3, 77, 219.5, 1234, 86400, 3e6, 1e9} {
+		a, n := sun(ts)
+		if n < fresh*2/3 || n > fresh*3/2 {
+			t.Fatalf("ts %.0f: %d sun dots, a fresh sun has %d", ts, n, fresh)
+		}
+		if b, _ := sun(ts); a.asciiDots() != b.asciiDots() {
+			t.Fatalf("ts %.0f: the same clock drew two different suns", ts)
+		}
+		if b, _ := sun(ts + 3); a.asciiDots() == b.asciiDots() {
+			t.Fatalf("ts %.0f: a little typing left the sun unchanged", ts)
+		}
+	}
+}

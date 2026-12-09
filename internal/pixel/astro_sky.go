@@ -89,16 +89,7 @@ func drawCometField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		c.set(roundInt(x), roundInt(y), inkFar)
 	}
 
-	// The sun.
-	c.use(matAstroSun)
-	c.disc(g.sx, g.sy, 7.5, inkMid, func(x, y int) bool { return (x+y)%2 == 0 })
-	c.disc(g.sx, g.sy, 4, inkLight, nil)
-	for i := 0; i < 8; i++ {
-		a := float64(i) * math.Pi / 4
-		for s := 5.0; s < 10; s++ {
-			c.set(roundInt(g.sx+math.Cos(a)*s*1.3), roundInt(g.sy+math.Sin(a)*s*0.9), inkNear)
-		}
-	}
+	drawCometSun(c, g.sx, g.sy, cometSunClock(st))
 
 	// Directions at the nucleus, in the orbit plane: away from the sun, and along the orbit.
 	ux, uy := ox/r, oy/r
@@ -318,6 +309,105 @@ func drawCometField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				continue
 			}
 			c.set(roundInt(nx+math.Cos(a)*rr*1.2), roundInt(ny+math.Sin(a)*rr*0.8), ink)
+		}
+	}
+}
+
+// cometSunClock is the sun's own clock: it runs at the scene's idle pace while nobody types,
+// but typing only nudges it, so the sun stays calm while the comet races round.
+func cometSunClock(st ambientState) float64 {
+	return st.pos*0.3 + st.drift*cometIdleRate
+}
+
+const (
+	cometSunBreath = 30.0  // a breath of the glow (sun-clock units)
+	cometSunTurn   = 360.0 // the spots' rotation
+	cometSunSpin   = 900.0 // the corona's slow turn
+	cometSunProm   = 220.0 // one prominence's life, rising and falling back
+	cometSunReach  = 15.0  // no dot of the sun lies further out than this (in dots)
+)
+
+// drawCometSun draws the sun at (sx, sy) at sun-clock ts: a white-gold disc with a pair of
+// spots turning across it, a softly breathing, gently boiling glow round it, a crown of rays
+// that slowly turns, each ray lengthening and shortening, and now and then a small red
+// prominence looping off the limb and sinking back. All phases are wrapped, so a clock that
+// has run for days draws the same sun as a fresh one.
+func drawCometSun(c *dotCanvas, sx, sy, ts float64) {
+	breath := 0.5 - 0.5*math.Cos(2*math.Pi*wrapModF(ts, cometSunBreath)/cometSunBreath)
+	core := 4.1 + 0.35*breath
+	glow := 7 + 1.2*breath
+	boil := ts * 0.035 // value noise: no angle, so it needs no wrapping
+
+	// Rays: eight short streamers of the corona, the crown turning slowly, each ray reaching
+	// out and drawing back on its own, brightest at the root and fading as it frays.
+	spin := 2 * math.Pi * wrapModF(ts, cometSunSpin) / cometSunSpin
+	for i := 0; i < 8; i++ {
+		a := float64(i)*math.Pi/4 + spin
+		reach := 8 + 3*noise1(boil*0.8+float64(i)*3.7, 1602) // ≤ 11
+		for s := core + 1; s < reach; s++ {
+			f := (s - core) / (reach - core)
+			ink, mat := inkNear, matAstroSun
+			switch {
+			case f > 0.75:
+				ink, mat = inkFar, matSunCorona
+			case f > 0.45:
+				ink, mat = inkMid, matSunGlow
+			}
+			c.use(mat)
+			c.set(roundInt(sx+math.Cos(a)*s*1.3), roundInt(sy+math.Sin(a)*s*0.9), ink)
+		}
+	}
+
+	// The glow: a dithered halo whose edge breathes in and out, gently mottled.
+	c.use(matSunGlow)
+	for y := int(sy - glow - 1); y <= int(sy+glow+1); y++ {
+		for x := int(sx - glow - 1); x <= int(sx+glow+1); x++ {
+			dx, dy := float64(x)-sx, float64(y)-sy
+			r := math.Hypot(dx, dy)
+			if r <= core || r > glow {
+				continue
+			}
+			dens := (0.45 + 0.15*breath) * smoothstep(glow, glow-2.5, r)
+			dens += 0.25 * (noise2(dx*0.5+boil, dy*0.5-boil*0.6, 1605) - 0.5)
+			if dither(x, y, dens) {
+				c.set(x, y, inkMid)
+			}
+		}
+	}
+
+	// A prominence: an arch of glowing gas rising off the limb, then sinking back. Most
+	// lives have one, at a fresh place on the limb each time.
+	life := math.Floor(ts / cometSunProm)
+	if k := int(wrapModF(life, 1<<20)); hash01(k, 1606) < 0.75 {
+		u := ts/cometSunProm - life
+		h := 2.6 * smoothstep(0.05, 0.4, u) * (1 - smoothstep(0.6, 0.95, u))
+		if h > 0.3 {
+			a0 := hash01(k, 1607) * 2 * math.Pi
+			span := 0.22 + 0.16*hash01(k, 1608)
+			c.use(matSunProminence)
+			for p := 0.0; p <= math.Pi; p += 0.35 {
+				a := a0 + span*math.Cos(p)
+				r := core + 0.6 + h*math.Sin(p)*(1+0.2*math.Sin(p*2+u*6))
+				c.set(roundInt(sx+math.Cos(a)*r*1.15), roundInt(sy+math.Sin(a)*r*0.9), inkNear)
+			}
+		}
+	}
+
+	// The disc, white-gold, with a pair of spots carried across it as the sun turns.
+	c.use(matAstroSun)
+	c.disc(sx, sy, core, inkLight, nil)
+	turn := wrapModF(ts, cometSunTurn) / cometSunTurn
+	for s := 0; s < 2; s++ {
+		v := (turn - 0.2 - 0.08*float64(s)) / 0.55 // crossing the visible face
+		if v <= 0 || v >= 1 {
+			continue
+		}
+		lat := (0.3 - 0.5*float64(s)) * core // the follower sits a little north of the leader
+		w := core * math.Sqrt(1-lat*lat/(core*core))
+		x := sx - math.Cos(math.Pi*v)*w*0.8
+		c.clear(roundInt(x), roundInt(sy+lat))
+		if s == 0 && v > 0.2 && v < 0.8 { // the leader is the bigger spot, seen face on mid-disc
+			c.clear(roundInt(x)+1, roundInt(sy+lat))
 		}
 	}
 }
