@@ -59,7 +59,7 @@ import "math"
 // chromosome's scale — live imaging uses many copies at repeats).
 
 const (
-	chromatinToast    = "✦ chromatin · typing flies from DNA out to a whole chromosome · Enter lights up a gene"
+	chromatinToast    = "✦ chromatin · typing flies from DNA out to a chromosome · Enter lights up a gene"
 	chromatinAnimated = false
 
 	chrLabelFlash = 20   // ticks the label takes to land and flash

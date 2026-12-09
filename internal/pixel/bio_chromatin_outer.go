@@ -99,6 +99,8 @@ func (sc *chrScene) loop(lp *chrLoop, side int, vis, toBody float64) {
 	if rf > 3 {
 		ostep = 0.85
 	}
+	// Once the chromatid's body is solid, only the loops' outer reaches show, as its fringe.
+	inner := float64(0.72 * chrRadius(lp.y) * chrSmooth(0.55, 0.9, toBody))
 	px0, py0, _ := cam.proj(walk.at(0))
 	for s := 1; s <= n; s++ {
 		tau := float64(s) / float64(n)
@@ -108,6 +110,11 @@ func (sc *chrScene) loop(lp *chrLoop, side int, vis, toBody float64) {
 		px0, py0 = x, y
 		if !sc.onCanvas(x, y, rf+2) {
 			continue
+		}
+		if inner > 0 {
+			if d := p.sub(base); float64(d.x*d.x)+float64(d.z*d.z) < float64(inner*inner) {
+				continue
+			}
 		}
 		dl := math.Hypot(dx, dy)
 		if dl < 1e-9 {
@@ -235,18 +242,19 @@ func (sc *chrScene) chromosome() {
 				tt := o / r
 				bulge := math.Sqrt(math.Max(0, 1-float64(tt*tt)))
 				shade := float64(tt*lit) + float64(bulge*lz)
-				// A faint coil in the texture: the loops' arrays wind round the axis.
-				coil := math.Sin(float64(2*math.Pi*y)/260 + float64(2.2*tt))
-				shade += float64(0.12*coil) - float64(0.38*band)
+				// A faint grain across it: the loops' arrays packed round the axis.
+				grain := chrNoise2(float64(y/55), float64(tt*3), uint32(4781+side))
+				shade += float64(0.16 * (grain - 0.5))
 				ink, mat := uint8(inkNear), matChrBody
 				switch {
-				case shade > 0.86:
-					mat = matChrBodyLit
-				case shade > 0.42:
-				case shade > 0.12:
-					mat = matChrBand
-				default:
+				case shade < 0.12:
 					ink, mat = inkMid, matNone
+				case band > 0.5:
+					mat = matChrBand
+				case shade > 0.8:
+					mat = matChrBodyLit
+				case shade < 0.36:
+					mat = matChrBand
 				}
 				sc.c.use(mat)
 				sc.p.plot(roundInt(x+float64(o*nx*chrAspect)), roundInt(sy+float64(o*ny)), z+float64(bulge*r), ink, vis)

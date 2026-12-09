@@ -40,6 +40,7 @@ const (
 	chrTwist     = 0.23 // …each a half turn and this much round from the last (two-start)
 	chrOpenRise  = 15.0 // beads on a string: rise per nucleosome
 	chrOpenTilt  = 0.62 // their dyads lean this far up the chain (radians)
+	chrOpenTwist = 0.6  // and the zigzag winds round the chain this much a bead
 	chrChainN    = 96   // nucleosomes either side of N0 in the resolved stretch
 
 	chrLoopR     = 330.0 // loops reach this far from the scaffold…
@@ -417,7 +418,7 @@ func (ch *chrChain) build(L, rim float64) {
 // chrOpenNuc is nucleosome j on the open chain: a zigzag, consecutive nucleosomes on
 // opposite sides with their dyads pointing in and up the chain, the zigzag slowly twisting.
 func chrOpenNuc(j int) chrNuc {
-	ang := float64(float64(j) * (math.Pi + chrTwist))
+	ang := float64(float64(j) * (math.Pi + chrOpenTwist))
 	rot := cRotY(ang)
 	// N0's tilt about its dyad varies a little from bead to bead, so they show different faces.
 	beta := float64(0.55 * (hash01(j, 4611) - 0.5))
@@ -565,7 +566,7 @@ func chrRadius(y float64) float64 {
 		return 0
 	}
 	dc := (y - chrCentroY) / 230
-	pinch := 1 - float64(0.42*chrExp(-float64(dc*dc)))
+	pinch := 1 - float64(0.5*chrExp(-float64(dc*dc)))
 	e := math.Min(top-y, y-bot) / 300
 	cap := 1.0
 	if e < 1 {

@@ -87,7 +87,7 @@ func (sc *chrScene) molecules(vis float64) {
 	}
 	reach := float64(9*k*chrAspect) + 4
 	// At the nucleosome, its neighbours stand back, out of focus, until the beads come into view.
-	near := float64(0.3 + float64(0.7*chrSmooth(1.1, 1.75, sc.L)))
+	near := float64(0.14 + float64(0.86*chrSmooth(1.1, 1.75, sc.L)))
 	for j := -chrChainN; j <= chrChainN; j++ {
 		n := ch.n(j)
 		x, y, _ := cam.proj(n.c)
@@ -462,10 +462,11 @@ func (sc *chrScene) dnaTube(b0, b1, vis float64) {
 				}
 				cellID := bp*29 + q
 				const open, floor = 0.71, 0.45 // cos 0.78 rad, cos 1.1 rad
-				if cosA < open && cosB < open && hash01(cellID, 4751) < grooves {
-					// A groove: open, but at the major groove's floor the base pairs' edges show.
-					minor := sinB > 0 && sinA < 0
-					if !minor && cosA < floor && cosB < floor && shade > 0.2 && hash01(cellID, 4753) < 0.5 {
+				minor := sinB > 0 && sinA < 0
+				if !minor && cosA < open && cosB < open && hash01(cellID, 4751) < grooves {
+					// The major groove: open, but at its floor the base pairs' edges show. (The
+					// minor groove, narrow, stays closed at this size.)
+					if cosA < floor && cosB < floor && shade > 0.2 && hash01(cellID, 4753) < 0.5 {
 						sc.p.c.use(chrBaseMat(chrSeq(bp) ^ int(hash01(bp, 4752)*2)))
 						sc.p.plot(px, py, pz-float64(0.3*r), inkNear, vis)
 					} else if vis >= 1 || chrGrain(px, py, 4754) < vis {
