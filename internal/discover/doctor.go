@@ -40,24 +40,12 @@ const (
 // Doctor checks one harness CLI. It runs the same background calls the Catalog and the
 // model picker make, each bounded by ctx.
 func Doctor(ctx context.Context, h core.Harness) HarnessCheck {
-	c := HarnessCheck{Harness: h}
-	bin := resolveBin(string(h))
-	if bin == string(h) {
+	p := ProbeHarness(ctx, h)
+	c := HarnessCheck{Harness: h, Installed: p.Installed, Path: p.Path, RealPath: p.RealPath,
+		Method: p.Method, Version: p.VersionLine, UpdateCmd: p.UpdateCmd}
+	if !c.Installed {
 		return c
 	}
-	c.Installed, c.Path = true, bin
-	c.RealPath = bin
-	if real, err := filepath.EvalSymlinks(bin); err == nil {
-		c.RealPath = real
-	}
-	c.Method = installMethod(c.RealPath)
-	c.UpdateCmd = updateCommand(h, c.Method)
-
-	vctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	if out, err := harnessCmd(vctx, bin, "--version").Output(); err == nil {
-		c.Version = firstLine(string(out))
-	}
-	cancel()
 
 	lctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	start := time.Now()

@@ -323,6 +323,19 @@ func TestAutoUpdateChecksHourlyAndInstallsWhenSessionFinishes(t *testing.T) {
 		return UpdateResult{CurrentVersion: "0.1.0", LatestVersion: "0.2.0", Updated: !opts.CheckOnly, ExecutablePath: "/opt/bin/dxh"}, nil
 	})
 	due := m.nextAutoUpdate
+	// Soon after start one check refreshes the update notice; it never leads to an install.
+	notice := m.maybeAutoUpdate(m.updateNoticeAt)
+	if notice == nil {
+		t.Fatal("expected a notice-only check soon after start")
+	}
+	m.Update(notice())
+	if len(seen) != 1 || !seen[0].NoticeOnly || !seen[0].CheckOnly || !seen[0].Automatic {
+		t.Fatalf("the early check should be notice-only, got %+v", seen)
+	}
+	if m.updateAvailableVer != "0.2.0" || m.autoUpdateReady {
+		t.Fatalf("the early check shows the release (%q) but must not arm an install (%v)", m.updateAvailableVer, m.autoUpdateReady)
+	}
+	seen = nil
 	if cmd := m.maybeAutoUpdate(due.Add(-time.Nanosecond)); cmd != nil {
 		t.Fatal("automatic check should wait an hour")
 	}

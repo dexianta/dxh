@@ -19,12 +19,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/tui"
 )
 
@@ -193,7 +193,22 @@ func runTUIUpdate(ctx context.Context, opts tui.UpdateOptions) (tui.UpdateResult
 		AuthToken:      token,
 		Stdout:         io.Discard,
 	}
+	// Automatic checks reuse a recent answer, so restarts and reloads don't each ask GitHub.
+	cachePath := ""
+	if homeDir != "" && apiBase == defaultUpdateAPIBase && cfg.TargetVersion == "" {
+		cachePath = filepath.Join(homeDir, ".dxh", "update-check.json")
+	}
+	if cachePath != "" && opts.Automatic && opts.CheckOnly {
+		if latest, ok := readUpdateCheckCache(cachePath, time.Now()); ok {
+			cur := strings.TrimPrefix(strings.TrimSpace(core.Version), "v")
+			cmp, comparable := compareSemver(cur, latest)
+			return tui.UpdateResult{CurrentVersion: cur, LatestVersion: latest, UpToDate: !comparable || cmp >= 0, ExecutablePath: exePath}, nil
+		}
+	}
 	res, err := executeUpdateResult(ctx, cfg)
+	if err == nil && cachePath != "" && res.LatestVersion != "" {
+		writeUpdateCheckCache(cachePath, res.LatestVersion, time.Now())
+	}
 	return tui.UpdateResult{
 		CurrentVersion: res.CurrentVersion,
 		LatestVersion:  res.LatestVersion,
@@ -202,6 +217,36 @@ func runTUIUpdate(ctx context.Context, opts tui.UpdateOptions) (tui.UpdateResult
 		ExecutablePath: res.ExecutablePath,
 		ReleaseURL:     res.ReleaseURL,
 	}, err
+}
+
+// updateCheckCacheMaxAge is how long an automatic check trusts the last answer from GitHub.
+const updateCheckCacheMaxAge = 30 * time.Minute
+
+// updateCheckCache (~/.dxh/update-check.json) holds the newest release the last check saw.
+type updateCheckCache struct {
+	Latest    string    `json:"latest"`
+	CheckedAt time.Time `json:"checkedAt"`
+}
+
+func readUpdateCheckCache(path string, now time.Time) (string, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	var c updateCheckCache
+	if json.Unmarshal(data, &c) != nil || c.Latest == "" {
+		return "", false
+	}
+	if age := now.Sub(c.CheckedAt); age < 0 || age >= updateCheckCacheMaxAge {
+		return "", false
+	}
+	return c.Latest, true
+}
+
+func writeUpdateCheckCache(path, latest string, now time.Time) {
+	if data, err := json.Marshal(updateCheckCache{Latest: latest, CheckedAt: now}); err == nil {
+		_ = discover.WriteFileAtomic(path, data)
+	}
 }
 
 func envWithReload(base []string, taskID, note string) []string {
@@ -611,70 +656,8 @@ func refreshInstalledSkills(ctx context.Context, cfg updateConfig) {
 	}
 }
 
-type parsedSemver struct {
-	nums [3]int
-	pre  string
-}
-
-func parseSemver(raw string) (parsedSemver, bool) {
-	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
-	if s == "" {
-		return parsedSemver{}, false
-	}
-	if idx := strings.IndexByte(s, '+'); idx >= 0 {
-		s = s[:idx]
-	}
-	var pre string
-	if idx := strings.IndexByte(s, '-'); idx >= 0 {
-		pre = s[idx+1:]
-		s = s[:idx]
-	}
-	parts := strings.Split(s, ".")
-	if len(parts) < 2 || len(parts) > 3 {
-		return parsedSemver{}, false
-	}
-	var pv parsedSemver
-	pv.pre = pre
-	for i := 0; i < len(parts); i++ {
-		if parts[i] == "" {
-			return parsedSemver{}, false
-		}
-		n, err := strconv.Atoi(parts[i])
-		if err != nil || n < 0 {
-			return parsedSemver{}, false
-		}
-		pv.nums[i] = n
-	}
-	return pv, true
-}
-
 // compareSemver compares two strict numeric semver strings (with optional leading "v").
 // Returns (-1, true) if a < b, (0, true) if a == b, (1, true) if a > b, or (0, false) if malformed.
 func compareSemver(a, b string) (int, bool) {
-	pa, oka := parseSemver(a)
-	pb, okb := parseSemver(b)
-	if !oka || !okb {
-		return 0, false
-	}
-	for i := 0; i < 3; i++ {
-		if pa.nums[i] < pb.nums[i] {
-			return -1, true
-		}
-		if pa.nums[i] > pb.nums[i] {
-			return 1, true
-		}
-	}
-	if pa.pre == pb.pre {
-		return 0, true
-	}
-	if pa.pre == "" {
-		return 1, true // release > prerelease
-	}
-	if pb.pre == "" {
-		return -1, true
-	}
-	if pa.pre < pb.pre {
-		return -1, true
-	}
-	return 1, true
+	return core.CompareVersions(a, b)
 }

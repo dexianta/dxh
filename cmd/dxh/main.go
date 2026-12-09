@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -252,6 +253,11 @@ func runTUI() error {
 		model.SetStartupNotice(bridgeNotice)
 	}
 	model.SetUpdateRunner(runTUIUpdate)
+	if home, err := os.UserHomeDir(); err == nil {
+		// Notice above the composer when codex or claude has a newer release.
+		checker := discover.NewUpdateChecker(filepath.Join(home, ".dxh", "harness-updates.json"))
+		model.SetHarnessUpdateChecker(checker)
+	}
 	if exePath, err := defaultExecutablePath(); err == nil {
 		// Flag "→ vX · /reload" in the header when the binary is replaced while we run.
 		model.WatchExecutable(exePath)

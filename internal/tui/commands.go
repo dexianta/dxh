@@ -239,13 +239,15 @@ var slashCommands = []slashCommand{
 	},
 	{
 		Name:    "update",
-		Args:    "[check|vX.Y.Z|force|reload]",
+		Args:    "[check|vX.Y.Z|force|reload|codex|claude]",
 		Desc:    "Download latest release and reload dxh in-place",
-		Details: "No arg downloads and applies the latest GitHub release; or pass a specific tag like v0.2.23.",
+		Details: "No arg downloads and applies the latest GitHub release; or pass a specific tag like v0.2.23. /update codex or /update claude fills in the ! command that updates that harness as installed here, for you to run with Enter.",
 		Options: []slashArgOption{
 			{Value: "check", Desc: "Check GitHub Releases for a newer version"},
 			{Value: "force", Desc: "Re-download the latest release even if already up to date"},
 			{Value: "reload", Desc: "Apply a downloaded update in-place"},
+			{Value: "codex", Desc: "Fill in the command that updates codex (Enter runs it)"},
+			{Value: "claude", Desc: "Fill in the command that updates claude (Enter runs it)"},
 		},
 	},
 	{

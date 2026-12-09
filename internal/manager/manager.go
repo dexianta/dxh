@@ -4463,6 +4463,19 @@ func (m *Manager) ReloadBlockingSessionNames() []string {
 	return names
 }
 
+// OpenSessions counts sessions with a live harness h process (busy or idle).
+func (m *Manager) OpenSessions(h core.Harness) int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	n := 0
+	for _, mt := range m.tasks {
+		if mt.liveAdapter != nil && mt.task.ActiveHarness == h {
+			n++
+		}
+	}
+	return n
+}
+
 func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 	lastMsg := latestTimelineMessageTime(mt.timeline)
 	if lastMsg.IsZero() {

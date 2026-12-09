@@ -105,7 +105,7 @@ func defaultShellRunner(ctx context.Context, cwd, command string) shellRunResult
 			runErr = errors.New("cancelled")
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			exitCode = 124
-			runErr = fmt.Errorf("timed out after %s", shellCmdTimeout)
+			runErr = fmt.Errorf("timed out after %s", dur.Round(time.Second))
 		case errors.As(err, &exitErr):
 			exitCode = exitErr.ExitCode()
 		default:
@@ -159,7 +159,11 @@ func (m *Model) startShellCmd(snap manager.TaskSnapshot, rawCmd string) tea.Cmd 
 		prev.cancel()
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), shellCmdTimeout)
+	timeout := shellCmdTimeout
+	if _, ok := m.harnessForUpdateRun(command); ok {
+		timeout = harnessUpdateTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	m.shellSeq++
 	seq := m.shellSeq
 	st := &shellState{

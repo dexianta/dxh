@@ -442,6 +442,16 @@ type Model struct {
 	autoUpdateReady   bool
 	// updateAvailableVer: a newer release a check found (header badge until installed).
 	updateAvailableVer string
+	// The first dxh release check runs soon after start, for the update notice only.
+	updateNoticeAt   time.Time
+	updateNoticeDone bool
+	// Harness CLI versions against their newest releases (the notice above the composer).
+	harnessChecker       HarnessUpdateChecker
+	harnessChecking      int
+	nextHarnessCheck     time.Time
+	harnessVersions      []discover.HarnessVersion
+	harnessUpdateRuns    map[string]core.Harness              // `!` commands /update <harness> filled in
+	harnessUpdateCommand func(core.Harness) (string, bool)    // nil: discover.HarnessUpdateCommand
 	autoReloadPending bool
 	autoResumePending bool // work a /reload paused gets picked back up on the first tick
 	reloadResumeRetries int // pickups retried while a stopped harness's transcript settles
@@ -770,6 +780,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.maybeCheckSelfExe(); cmd != nil {
 			return m, tea.Batch(tickCmd(), cmd)
 		}
+		if cmd := m.maybeCheckHarnesses(m.now); cmd != nil {
+			return m, tea.Batch(tickCmd(), cmd)
+		}
 		if m.mode == modeChat {
 			if m.remoteAgent != nil && m.activeTaskID != "" {
 				m.remoteAgent.SetDefaultTaskID(m.activeTaskID)
@@ -988,7 +1001,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case shellResultMsg:
+		recheck := m.afterShellRun(msg)
 		m.handleShellResult(msg)
+		return m, recheck
+
+	case harnessVersionsMsg:
+		m.handleHarnessVersions(msg)
 		return m, nil
 
 	case peekLoadedMsg:
@@ -6859,6 +6877,10 @@ func (m *Model) renderHeader(snap manager.TaskSnapshot, width int, spin string) 
 
 func (m *Model) renderBottomDivider(width int) string {
 	if m.scrollFromBottom <= 0 {
+		if label := m.updateNoticeLabel(width); label != "" {
+			return styleDivider.Render(strings.Repeat("─", width-utf8.RuneCountInString(label)-2)) +
+				styleMuted.Render(label) + styleDivider.Render("──")
+		}
 		return styleDivider.Render(strings.Repeat("─", width))
 	}
 	var label string

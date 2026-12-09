@@ -23,6 +23,8 @@ const (
 	EnvReloadAltScreen = "DXH_RELOAD_ALT_SCREEN"
 
 	autoUpdateInterval = time.Hour
+
+	updateUsage = "Usage: /update [check|vX.Y.Z|force|reload] · /update codex|claude for a harness"
 )
 
 // UpdateOptions controls an in-TUI self-update invocation (/update).
@@ -31,6 +33,9 @@ type UpdateOptions struct {
 	Force         bool
 	TargetVersion string
 	Automatic     bool
+	// NoticeOnly: a check that only refreshes the update notice and never leads to an automatic
+	// install (the check soon after start).
+	NoticeOnly bool
 }
 
 // UpdateResult reports the outcome of an in-TUI self-update check or install.
@@ -64,6 +69,7 @@ type selfUpdateDoneMsg struct {
 func (m *Model) SetUpdateRunner(fn UpdateRunner) {
 	m.updateRunner = fn
 	m.nextAutoUpdate = m.currentNow().Add(autoUpdateInterval)
+	m.updateNoticeAt = m.currentNow().Add(updateNoticeDelay)
 }
 
 // ReloadRequest returns the pending in-place reload request after tea.Program exits, if any.
@@ -215,6 +221,18 @@ func (m *Model) executeUpdateCommand(args string) (tea.Model, tea.Cmd) {
 		rest := strings.Join(fields[1:], " ")
 		return m.executeReloadCommand(rest)
 	}
+	if len(fields) > 0 {
+		switch h := core.Harness(strings.ToLower(fields[0])); h {
+		case "dxh":
+			fields = fields[1:]
+		case core.HarnessCodex, core.HarnessClaude, core.HarnessAgy:
+			if len(fields) > 1 {
+				m.setToastFor(updateUsage, 4*time.Second)
+				return m, nil
+			}
+			return m.prepareHarnessUpdate(h)
+		}
+	}
 
 	var opts UpdateOptions
 	for _, f := range fields {
@@ -228,7 +246,7 @@ func (m *Model) executeUpdateCommand(args string) (tea.Model, tea.Cmd) {
 			opts.Force = true
 		default:
 			if strings.HasPrefix(low, "-") || opts.TargetVersion != "" {
-				m.setToastFor("Usage: /update [check|vX.Y.Z|force|reload]", 4*time.Second)
+				m.setToastFor(updateUsage, 4*time.Second)
 				return m, nil
 			}
 			opts.TargetVersion = strings.TrimSpace(f)
@@ -293,6 +311,12 @@ func (m *Model) maybeAutoUpdate(now time.Time) tea.Cmd {
 		return nil
 	}
 	due := !now.Before(m.nextAutoUpdate)
+	if !m.updateNoticeDone && !now.Before(m.updateNoticeAt) {
+		m.updateNoticeDone = true
+		if !due && !m.autoUpdateReady {
+			return m.runUpdateCmd(UpdateOptions{Automatic: true, CheckOnly: true, NoticeOnly: true})
+		}
+	}
 	if !due && !m.autoUpdateReady {
 		return nil
 	}
@@ -461,7 +485,9 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 			m.updateAvailableVer = latestVer
 		}
 		if msg.opts.Automatic {
-			m.autoUpdateReady = !msg.res.UpToDate && latestVer != ""
+			if !msg.opts.NoticeOnly {
+				m.autoUpdateReady = !msg.res.UpToDate && latestVer != ""
+			}
 			return m, nil
 		}
 		if msg.res.UpToDate {
