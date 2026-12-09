@@ -559,13 +559,15 @@ func TestBlackHoleOpeningViewIsUnchanged(t *testing.T) {
 		cols, rows int
 		an         spaceAnchor
 		want       uint64
-	}{{120, 40, CenteredAnchor(120, 40), 0x289c5f27b6fa4857}, {184, 44, proseAnchor(184, 2, 42), 0xe2a3f6e3933c978e}} {
+	}{{120, 40, CenteredAnchor(120, 40), 0x89acb44eb3e6836c}, {184, 44, proseAnchor(184, 2, 42), 0xdfd6c82f9545f0f7}} {
 		var s holeScene
 		c := newDotCanvas(tc.cols*2, tc.rows*4)
 		s.drawAt(c, tc.an, ambientState{pos: 120, drift: 40, vel: 1.5}, 0, k, 0)
 		h := fnv.New64a()
 		for i := range c.ink {
-			h.Write([]byte{c.ink[i], byte(c.mat[i]), byte(c.mat[i] >> 8)})
+			// Hash colours, not material numbers: other scenes' palette blocks shift the numbers.
+			hex, _ := MatHex(c.mat[i])
+			h.Write(append([]byte{c.ink[i]}, hex...))
 		}
 		if got := h.Sum64(); got != tc.want {
 			t.Errorf("%d×%d: frame hash %#x, want %#x", tc.cols, tc.rows, got, tc.want)
