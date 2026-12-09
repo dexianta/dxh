@@ -130,6 +130,16 @@ func (n zetaNow) nextZero() (k int, ok bool) {
 // as the head, boosted by the send, hurries towards it), while the event lasts and until the
 // head reaches it.
 func (n zetaNow) target(st ambientState) (k int, ok bool) {
+	k, aimed := n.aim(st)
+	if !aimed || k < n.zeros || n.fade > 0 {
+		return 0, false
+	}
+	return k, true
+}
+
+// aim is the zero ahead of the head when Enter came, in this pass; aimed is false while no
+// Enter is under way, or when it came with no zero ahead (in the dissolve) or in the last pass.
+func (n zetaNow) aim(st ambientState) (k int, aimed bool) {
 	if st.event <= 0 {
 		return 0, false
 	}
@@ -137,11 +147,8 @@ func (n zetaNow) target(st ambientState) (k int, ok bool) {
 	then.pos = st.eventPos
 	then.drift = st.drift - float64(float64(st.eventAge())*warpIdleDrift)
 	was := zetaAt(then)
-	k, ok = was.nextZero()
-	if !ok || was.pass != n.pass || k < n.zeros || n.fade > 0 {
-		return 0, false
-	}
-	return k, true
+	k, aimed = was.nextZero()
+	return k, aimed && was.pass == n.pass
 }
 
 // flash is the origin's flash after a zero, 1 → 0.

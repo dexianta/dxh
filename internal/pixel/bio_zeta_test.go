@@ -129,16 +129,41 @@ func TestZetaStrip(t *testing.T) {
 			writePNG(t, dir+"/zeta_t"+strconv.Itoa(int(tt))+"_"+sz.name+".png", zetaShot(sz, &mo))
 		}
 
-		// 3× crops round the origin, early and late in the pass.
-		for i, tt := range []float64{cv.zeros[1] + 0.05, 87} {
-			mo = zetaMotionAt(tt)
+		// Enter in the dissolve, where there is no zero ahead.
+		var dis []*image.RGBA
+		mo = zetaMotionAtS(end + 2)
+		mo.Send(SceneZeta, true)
+		for age := 0; age <= pixelEventTicks; age += 2 {
+			dis = append(dis, zetaShot(sz, &mo))
+			mo.Step(SceneZeta, true)
+			mo.Step(SceneZeta, true)
+		}
+		writePNG(t, dir+"/zeta_enterfade_"+sz.name+".png", dnaGrid(dis, per))
+
+		// 3× crops round the origin: early and late in the pass, the ripple after zero #8
+		// at a third and two thirds of the way, and Enter's pulse.
+		crop := func(name string, mo *Motion) {
 			c := newDotCanvas(sz.cols*2, sz.rows*4)
 			g := zetaFrame(c, sz.an, cv)
 			ox, oy := g.at(0, 0)
 			col, row := ox/2-sz.crop[0], oy/4
-			img := zetaShot(sz, &mo)
-			writePNG(t, dir+"/zeta_origin"+string(rune('0'+i))+"_"+sz.name+".png", dnaUpscale(dnaCropCells(img, col-12, col+16, row-7, row+7), 3))
+			img := zetaShot(sz, mo)
+			writePNG(t, dir+"/zeta_"+name+"_"+sz.name+".png", dnaUpscale(dnaCropCells(img, col-12, col+16, row-7, row+7), 3))
 		}
+		for i, tt := range []float64{cv.zeros[1] + 0.05, 87} {
+			mo = zetaMotionAt(tt)
+			crop("origin"+string(rune('0'+i)), &mo)
+		}
+		for i, p := range []float64{0.35, 0.6} {
+			mo = zetaMotionAtS(cv.pts[cv.zeroAt[7]].s + p*zetaFlashS)
+			crop("ripple"+string(rune('0'+i)), &mo)
+		}
+		mo = zetaMotionAt(cv.zeros[8] - 2)
+		mo.Send(SceneZeta, true)
+		for age := 0; age < 14; age++ {
+			mo.Step(SceneZeta, true)
+		}
+		crop("pulse", &mo)
 	}
 }
 
@@ -594,7 +619,7 @@ func TestZetaEnterHoldsItsZero(t *testing.T) {
 				n := zetaAt(st)
 				if k, ok := n.target(st); ok && (k != z || n.zeros > z) {
 					t.Fatalf("Enter %+v before zero #%d: aiming at zero #%d at age %d, %d zeros passed", tc, z+1, k+1, st.eventAge(), n.zeros)
-				} else if !ok && n.zeros <= z && n.head.t > cv.zeros[0] {
+				} else if !ok && n.zeros <= z {
 					t.Fatalf("Enter %+v before zero #%d: no target before it's reached (age %d)", tc, z+1, st.eventAge())
 				}
 				if r := mo.Readout(SceneZeta, nil); strings.HasPrefix(r, "next") && !strings.Contains(r, strconv.FormatFloat(cv.zeros[z], 'f', 3, 64)) {
@@ -622,5 +647,28 @@ func TestZetaEnterStaysInItsPass(t *testing.T) {
 	}
 	if k, ok := n.target(st); ok {
 		t.Fatalf("aiming at zero #%d from the last pass", k+1)
+	}
+}
+
+// Enter always shows: the light running ahead to the next zero, or, in the dissolve with no
+// zero ahead, the origin's pulse.
+func TestZetaEnterShows(t *testing.T) {
+	cv := zetaData()
+	end := cv.pts[cv.zeroAt[len(cv.zeroAt)-1]].s
+	for _, mo := range []Motion{zetaMotionAt(27), zetaMotionAt(61), zetaMotionAtS(end + 2)} {
+		mo.Send(SceneZeta, true)
+		seen := 0
+		for mo.Event > 0 {
+			cells, _ := mo.Frame(SceneZeta, 120, 40, CenteredAnchor(120, 40), nil)
+			for _, c := range cells {
+				if c.Bits != 0 && c.Mat == matZetaAhead {
+					seen++
+				}
+			}
+			mo.Step(SceneZeta, true)
+		}
+		if seen < 40 {
+			t.Fatalf("Enter at u = %.1f lit only %d cells", mo.Drift, seen)
+		}
 	}
 }

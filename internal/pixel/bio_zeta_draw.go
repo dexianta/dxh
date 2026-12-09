@@ -372,9 +372,27 @@ func zetaHalo(c *dotCanvas, cx, cy int, p float64) {
 		n := int(math.Round(float64(2*math.Pi*h.r) / h.gap))
 		for i := 0; i < n; i++ {
 			a := float64(i) / float64(n) * 2 * math.Pi
-			c.set(cx+roundInt(float64(float64(h.r*math.Cos(a))*zetaAspect)), cy+roundInt(float64(h.r*math.Sin(a))), ink)
+			x, y := cx+roundInt(float64(float64(h.r*math.Cos(a))*zetaAspect)), cy+roundInt(float64(h.r*math.Sin(a)))
+			if !zetaCellTaken(c, x, y) {
+				c.set(x, y, ink)
+			}
 		}
 	}
+}
+
+// zetaCellTaken reports whether the terminal cell holding dot (x, y) already shows something
+// in another colour. A cell has one colour, so a bright ring dot there would repaint the
+// loops it shares the cell with; the ring passes behind them instead.
+func zetaCellTaken(c *dotCanvas, x, y int) bool {
+	x0, y0 := x-wrapMod(x, 2), y-wrapMod(y, 4)
+	for dy := 0; dy < 4; dy++ {
+		for dx := 0; dx < 2; dx++ {
+			if c.at(x0+dx, y0+dy) != inkNone && c.matAt(x0+dx, y0+dy) != c.pen {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // zetaRing draws a soft ring of radius r, its dots kept with density dens.
@@ -450,8 +468,8 @@ func (v *zetaView) ahead() {
 		}
 	}
 	// The origin pulses as the light arrives — unless the head has got there first, when the
-	// zero's own flash says it.
-	if ok && ph >= 0.45 {
+	// zero's own flash says it. An Enter with no zero ahead (in the dissolve) just pulses it.
+	if _, aimed := v.n.aim(v.st); (ok || !aimed) && ph >= 0.45 {
 		c.use(matZetaAhead)
 		zetaHalo(c, v.oxI, v.oyI, (ph-0.45)/0.55)
 	}
