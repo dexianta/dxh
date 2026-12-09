@@ -10,41 +10,45 @@ const pixelEventTicks = 18
 type Scene string
 
 const (
-	SceneWarp      Scene = "warp"      // global starfield behind the chat
-	SceneEuropa    Scene = "europa"    // mission-tour trajectory plot behind the chat
-	SceneHole      Scene = "blackhole" // black hole behind the chat
-	SceneQuasar    Scene = "quasar"    // a quasar, zooming out from its disk to its million-light-year jets
-	SceneSupernova Scene = "supernova" // a red supergiant's death: collapse, blast, remnant
-	ScenePulsar    Scene = "pulsar"    // neutron star sweeping its beams
-	SceneBinary    Scene = "binary"    // twin stars spiralling to a merger
-	SceneComet     Scene = "comet"     // comet on its orbit round the sun
-	SceneJupiter   Scene = "jupiter"   // Jupiter, the Great Red Spot and the Galilean moons
-	SceneSaturn    Scene = "saturn"    // ringed planet with a probe diving through the rings
-	SceneEarth     Scene = "earth"     // Earth from orbit, day into night
-	SceneNebula    Scene = "nebula"    // star nursery: pillars of gas, newborn stars
-	SceneCollision Scene = "collision" // two galaxies merging (N-body)
-	SceneTransit   Scene = "transit"   // planets crossing a star, with its light curve
-	SceneGalaxy    Scene = "galaxy"    // spiral galaxy
-	SceneNeon      Scene = "neon"      // synthwave grid
-	SceneAurora    Scene = "aurora"    // northern lights
-	SceneRain      Scene = "rain"      // rainstorm
-	SceneSnow      Scene = "snow"      // snowfall / blizzard
-	SceneCurrents  Scene = "currents"  // flow field
-	SceneFireflies Scene = "fireflies" // wandering lights
-	SceneStarlings Scene = "starlings" // a murmuration of starlings over a reed bed at dusk
-	SceneDNA       Scene = "dna"       // a big tilted double helix, turning; Enter is UV damage and its repair
-	SceneNeuron    Scene = "neuron"    // a neuron fires down a myelinated axon to a synapse
-	SceneMitosis   Scene = "mitosis"   // a fruit-fly cell dividing, as a fluorescence micrograph
-	ScenePhysarum  Scene = "physarum"  // a slime mould networking oat flakes in a dish
-	SceneTuring    Scene = "turing"    // reaction–diffusion: spots morph into mazes, coral, worms
-	SceneAnts      Scene = "ants"      // an ant colony finding the short way round with pheromone trails
-	SceneAbyss     Scene = "abyss"     // the deep sea: jellyfish, glowing wakes, a burglar alarm
-	SceneATP       Scene = "atp"       // ATP synthase: the rotary motor that makes ATP
-	ScenePhage     Scene = "phage"     // a bacteriophage landing and injecting its DNA
-	SceneChromatin Scene = "chromatin" // zoom out from DNA to nucleosomes to a chromosome
-	SceneOrbital   Scene = "orbital"   // the hydrogen atom's electron orbitals
-	SceneRadar     Scene = "radar"     // sessions as blips
-	SceneDisco     Scene = "disco"     // dance room behind the chat
+	SceneWarp       Scene = "warp"       // global starfield behind the chat
+	SceneEuropa     Scene = "europa"     // mission-tour trajectory plot behind the chat
+	SceneHole       Scene = "blackhole"  // black hole behind the chat
+	SceneQuasar     Scene = "quasar"     // a quasar, zooming out from its disk to its million-light-year jets
+	SceneSupernova  Scene = "supernova"  // a red supergiant's death: collapse, blast, remnant
+	ScenePulsar     Scene = "pulsar"     // neutron star sweeping its beams
+	SceneBinary     Scene = "binary"     // twin stars spiralling to a merger
+	SceneComet      Scene = "comet"      // comet on its orbit round the sun
+	SceneJupiter    Scene = "jupiter"    // Jupiter, the Great Red Spot and the Galilean moons
+	SceneSaturn     Scene = "saturn"     // ringed planet with a probe diving through the rings
+	SceneEarth      Scene = "earth"      // Earth from orbit, day into night
+	SceneNebula     Scene = "nebula"     // star nursery: pillars of gas, newborn stars
+	SceneCollision  Scene = "collision"  // two galaxies merging (N-body)
+	SceneTransit    Scene = "transit"    // planets crossing a star, with its light curve
+	SceneGalaxy     Scene = "galaxy"     // spiral galaxy
+	SceneNeon       Scene = "neon"       // synthwave grid
+	SceneAurora     Scene = "aurora"     // northern lights
+	SceneRain       Scene = "rain"       // rainstorm
+	SceneSnow       Scene = "snow"       // snowfall / blizzard
+	SceneCurrents   Scene = "currents"   // flow field
+	SceneFireflies  Scene = "fireflies"  // wandering lights
+	SceneStarlings  Scene = "starlings"  // a murmuration of starlings over a reed bed at dusk
+	SceneDNA        Scene = "dna"        // a big tilted double helix, turning; Enter is UV damage and its repair
+	SceneNeuron     Scene = "neuron"     // a neuron fires down a myelinated axon to a synapse
+	SceneMitosis    Scene = "mitosis"    // a fruit-fly cell dividing, as a fluorescence micrograph
+	ScenePhysarum   Scene = "physarum"   // a slime mould networking oat flakes in a dish
+	SceneTuring     Scene = "turing"     // reaction–diffusion: spots morph into mazes, coral, worms
+	SceneAnts       Scene = "ants"       // an ant colony finding the short way round with pheromone trails
+	SceneAbyss      Scene = "abyss"      // the deep sea: jellyfish, glowing wakes, a burglar alarm
+	SceneATP        Scene = "atp"        // ATP synthase: the rotary motor that makes ATP
+	ScenePhage      Scene = "phage"      // a bacteriophage landing and injecting its DNA
+	SceneChromatin  Scene = "chromatin"  // zoom out from DNA to nucleosomes to a chromosome
+	SceneOrbital    Scene = "orbital"    // the hydrogen atom's electron orbitals
+	SceneSlits      Scene = "slits"      // the double-slit experiment, photon by photon
+	SceneAntenna    Scene = "antenna"    // a dipole antenna radiating light
+	SceneLorenz     Scene = "lorenz"     // the Lorenz attractor: chaos as a butterfly
+	SceneMandelbrot Scene = "mandelbrot" // an endless dive into the Mandelbrot set
+	SceneRadar      Scene = "radar"      // sessions as blips
+	SceneDisco      Scene = "disco"      // dance room behind the chat
 )
 
 // sceneOrder is the click-to-cycle order (and the /pixel option order).
@@ -82,6 +86,10 @@ var sceneOrder = []Scene{
 	SceneATP,
 	ScenePhage,
 	SceneOrbital,
+	SceneSlits,
+	SceneAntenna,
+	SceneLorenz,
+	SceneMandelbrot,
 	SceneRadar,
 	SceneDisco,
 }
@@ -155,6 +163,14 @@ func Alias(raw string) (Scene, bool) {
 		return SceneChromatin, true
 	case "orbital", "orbitals", "atom", "hydrogen", "electron", "quantum", "wavefunction", "schrodinger", "schrödinger":
 		return SceneOrbital, true
+	case "slits", "slit", "double-slit", "doubleslit", "interference", "young", "duality", "wave-particle":
+		return SceneSlits, true
+	case "antenna", "dipole", "radiation", "radio", "hertz", "em", "electromagnetic", "maxwell":
+		return SceneAntenna, true
+	case "lorenz", "attractor", "butterfly", "chaos", "strange-attractor":
+		return SceneLorenz, true
+	case "mandelbrot", "mandel", "fractal", "fractals", "seahorse", "julia":
+		return SceneMandelbrot, true
 	case "radar", "sonar", "scope":
 		return SceneRadar, true
 	case "disco", "party", "club", "dance", "dancefloor":
@@ -198,7 +214,7 @@ func Title(s Scene) string {
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
 		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings, SceneRadar,
 		SceneDisco, SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
-		SceneATP, ScenePhage, SceneChromatin, SceneOrbital:
+		SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneSlits, SceneAntenna, SceneLorenz, SceneMandelbrot:
 		return string(s)
 	default:
 		return string(SceneWarp)

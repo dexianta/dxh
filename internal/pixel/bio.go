@@ -1,7 +1,7 @@
 package pixel
 
-// The biology and molecular scenes: dna, neuron, mitosis, physarum, turing, ants, abyss, atp,
-// phage, chromatin and orbital. Each lives in
+// The biology, molecular, physics and maths scenes: dna, neuron, mitosis, physarum, turing,
+// ants, abyss, atp, phage, chromatin, orbital, slits, antenna, lorenz and mandelbrot. Each lives in
 // its own bio_<name>.go as a <name>Bio type holding whatever it remembers between frames
 // (stateless scenes keep it empty), plus two constants:
 //
@@ -25,17 +25,21 @@ type bioScene interface {
 }
 
 type bioScenes struct {
-	dna       dnaBio
-	neuron    neuronBio
-	mitosis   mitosisBio
-	physarum  physarumBio
-	turing    turingBio
-	ants      antsBio
-	abyss     abyssBio
-	atp       atpBio
-	phage     phageBio
-	chromatin chromatinBio
-	orbital   orbitalBio
+	dna        dnaBio
+	neuron     neuronBio
+	mitosis    mitosisBio
+	physarum   physarumBio
+	turing     turingBio
+	ants       antsBio
+	abyss      abyssBio
+	atp        atpBio
+	phage      phageBio
+	chromatin  chromatinBio
+	orbital    orbitalBio
+	slits      slitsBio
+	antenna    antennaBio
+	lorenz     lorenzBio
+	mandelbrot mandelbrotBio
 }
 
 func (b *bioScenes) of(s Scene) bioScene {
@@ -62,6 +66,14 @@ func (b *bioScenes) of(s Scene) bioScene {
 		return &b.chromatin
 	case SceneOrbital:
 		return &b.orbital
+	case SceneSlits:
+		return &b.slits
+	case SceneAntenna:
+		return &b.antenna
+	case SceneLorenz:
+		return &b.lorenz
+	case SceneMandelbrot:
+		return &b.mandelbrot
 	}
 	return nil
 }
@@ -69,7 +81,8 @@ func (b *bioScenes) of(s Scene) bioScene {
 func isBio(s Scene) bool {
 	switch s {
 	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
-		SceneATP, ScenePhage, SceneChromatin, SceneOrbital:
+		SceneATP, ScenePhage, SceneChromatin, SceneOrbital,
+		SceneSlits, SceneAntenna, SceneLorenz, SceneMandelbrot:
 		return true
 	}
 	return false
@@ -99,6 +112,14 @@ func bioToast(s Scene) (string, bool) {
 		return chromatinToast, true
 	case SceneOrbital:
 		return orbitalToast, true
+	case SceneSlits:
+		return slitsToast, true
+	case SceneAntenna:
+		return antennaToast, true
+	case SceneLorenz:
+		return lorenzToast, true
+	case SceneMandelbrot:
+		return mandelbrotToast, true
 	}
 	return "", false
 }
@@ -127,6 +148,14 @@ func bioAnimated(s Scene) bool {
 		return chromatinAnimated
 	case SceneOrbital:
 		return orbitalAnimated
+	case SceneSlits:
+		return slitsAnimated
+	case SceneAntenna:
+		return antennaAnimated
+	case SceneLorenz:
+		return lorenzAnimated
+	case SceneMandelbrot:
+		return mandelbrotAnimated
 	}
 	return false
 }

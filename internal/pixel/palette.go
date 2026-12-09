@@ -195,6 +195,14 @@ const (
 	matSunCorona     // comet: the sun's corona streamers, fading out
 	matSunProminence // comet: a prominence looping off the sun's limb
 
+	// slits: materials go here (at most 12)
+
+	// antenna: materials go here (at most 12)
+
+	// lorenz: materials go here (at most 12)
+
+	// mandelbrot: materials go here (at most 12)
+
 	// dna: materials go here (at most 8; reuse matFlash and plain inks where you can)
 	matDNAStrand // dna: the sugar-phosphate backbones' lit body
 	matDNALit    // dna: the backbones' highlight and the phosphate beads
@@ -470,6 +478,14 @@ var pixelPaletteDark = [matCount][3]string{
 	matSunGlow:          {"#FFC46A", "#FFC46A", "#FFC46A"},
 	matSunCorona:        {"#B8925C", "#B8925C", "#B8925C"},
 	matSunProminence:    {"#FF6F5E", "#FF6F5E", "#FF6F5E"},
+
+	// slits
+
+	// antenna
+
+	// lorenz
+
+	// mandelbrot
 
 	// dna
 	matDNAStrand: {"#7F93B8", "#7F93B8", "#7F93B8"},
