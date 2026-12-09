@@ -32,7 +32,7 @@ const (
 	SceneCurrents  Scene = "currents"  // flow field
 	SceneFireflies Scene = "fireflies" // wandering lights
 	SceneStarlings Scene = "starlings" // a murmuration of starlings over a reed bed at dusk
-	SceneDNA       Scene = "dna"       // the double helix copying itself; Enter is UV damage and its repair
+	SceneDNA       Scene = "dna"       // a big tilted double helix, turning; Enter is UV damage and its repair
 	SceneNeuron    Scene = "neuron"    // a neuron fires down a myelinated axon to a synapse
 	SceneMitosis   Scene = "mitosis"   // a fruit-fly cell dividing, as a fluorescence micrograph
 	ScenePhysarum  Scene = "physarum"  // a slime mould networking oat flakes in a dish
@@ -125,7 +125,7 @@ func Alias(raw string) (Scene, bool) {
 		return SceneFireflies, true
 	case "starlings", "starling", "murmuration", "birds", "flock", "murmur": // "murmuration" was its first name
 		return SceneStarlings, true
-	case "dna", "helix", "double-helix", "doublehelix", "genome", "gene", "genes", "replication", "replisome", "okazaki":
+	case "dna", "helix", "double-helix", "doublehelix", "genome", "gene", "genes", "nucleotide", "nucleotides":
 		return SceneDNA, true
 	case "neuron", "neurons", "brain", "synapse", "axon", "spike", "nerve", "neural", "action-potential", "myelin", "dendrite":
 		return SceneNeuron, true

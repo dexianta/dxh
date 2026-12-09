@@ -195,7 +195,7 @@ var slashCommands = []slashCommand{
 			{Value: "currents", Desc: "Particles riding a morphing flow field, like a live wind map"},
 			{Value: "fireflies", Desc: "Soft lights wandering and blinking; typing stirs them up"},
 			{Value: "starlings", Desc: "A murmuration of starlings over a reed bed at dusk; Enter sends a falcon"},
-			{Value: "dna", Desc: "The double helix copying itself; Enter fires a UV photon"},
+			{Value: "dna", Desc: "A big tilted double helix, turning; Enter fires a UV photon"},
 			{Value: "neuron", Desc: "A neuron fires, spikes leaping node to node to a synapse; Enter is a burst"},
 			{Value: "mitosis", Desc: "A fruit-fly cell dividing: chromosomes, spindle, furrow"},
 			{Value: "physarum", Desc: "A slime mould networking oat flakes in a dish; Enter drops an oat"},
