@@ -249,6 +249,18 @@ const (
 	matJuMapLit // julia: c on the map, and the critical orbit Enter traces
 
 	// apollonian: materials go here (at most 12)
+	matApDeep    // apollonian: the smallest rings, deep and far…
+	matApBlue    // apollonian: …
+	matApAzure   // apollonian: …
+	matApTeal    // apollonian: …
+	matApAqua    // apollonian: …
+	matApMint    // apollonian: …
+	matApPale    // apollonian: …paling to the biggest, nearest rings
+	matApDust    // apollonian: circles under a dot, and the faint ghost beyond the open column
+	matApLit     // apollonian: the rings' highlights
+	matApNumeral // apollonian: the faint curvatures written in the big circles
+	matApGold    // apollonian: Enter's curvilinear triangle
+	matApGlow    // apollonian: Enter's new circle and the points of contact
 
 	// penrose: materials go here (at most 12)
 
@@ -717,6 +729,18 @@ var pixelPaletteDark = [matCount][3]string{
 	matJuMapLit: {"#FFD47E", "#FFD47E", "#FFD47E"},
 
 	// apollonian
+	matApDeep:    {"#3D4494", "#3D4494", "#3D4494"},
+	matApBlue:    {"#4064BE", "#4064BE", "#4064BE"},
+	matApAzure:   {"#3D86D0", "#3D86D0", "#3D86D0"},
+	matApTeal:    {"#3AA6C4", "#3AA6C4", "#3AA6C4"},
+	matApAqua:    {"#55C6C0", "#55C6C0", "#55C6C0"},
+	matApMint:    {"#86DCCB", "#86DCCB", "#86DCCB"},
+	matApPale:    {"#B4EBDD", "#B4EBDD", "#B4EBDD"},
+	matApDust:    {"#34416E", "#34416E", "#34416E"},
+	matApLit:     {"#F0FCFF", "#F0FCFF", "#F0FCFF"},
+	matApNumeral: {"#5C70A6", "#5C70A6", "#5C70A6"},
+	matApGold:    {"#E8B45A", "#E8B45A", "#E8B45A"},
+	matApGlow:    {"#FFE4A3", "#FFE4A3", "#FFE4A3"},
 
 	// penrose
 
