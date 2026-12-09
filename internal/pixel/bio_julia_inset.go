@@ -22,7 +22,7 @@ type juInset struct {
 
 // at is the dot on the canvas over parameter c.
 func (m *juInset) at(cx, cy float64) (int, int) {
-	x := float64(m.box.x0) + float64((cx-juMapX0)/m.scale)*mbStretch
+	x := float64(m.box.x0) + float64(float64((cx-juMapX0)/m.scale)*mbStretch)
 	y := float64(m.box.y0) + float64((juMapY-cy)/m.scale)
 	return int(math.Floor(x)), int(math.Floor(y))
 }
@@ -52,7 +52,7 @@ func juBuildInset(box mbBox, scale float64) *juInset {
 	in := make([]bool, (w+2)*(h+2))
 	for y := -1; y <= h; y++ {
 		for x := -1; x <= w; x++ {
-			cx := juMapX0 + float64(float64(float64(x)+0.5)/mbStretch)*scale
+			cx := juMapX0 + float64(float64(float64(float64(x)+0.5)/mbStretch)*scale)
 			cy := juMapY - float64((float64(y)+0.5)*scale)
 			p := mbIterate(cx, cy, 400, 1e-20)
 			in[(y+1)*(w+2)+x+1] = p.inside || p.de < float64(0.35*scale)

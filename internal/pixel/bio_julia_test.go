@@ -252,6 +252,21 @@ func TestJuliaFactsHold(t *testing.T) {
 	if m := cmplx.Abs(4 * (-1 + 1i) * (-1i)); m <= 1 {
 		t.Errorf("dendrite: the 2-cycle's multiplier is %v", m)
 	}
+	// The period-4 bulb the way home passes through: 0 returns after exactly four steps.
+	c = complex(juBulb4x, juBulb4y)
+	z = 0
+	for i := 1; i <= 4; i++ {
+		z = f(z, c)
+		if i < 4 && cmplx.Abs(z) < 0.1 {
+			t.Errorf("period-4 bulb: 0 returns after %d steps", i)
+		}
+	}
+	if cmplx.Abs(z) > 1e-12 {
+		t.Errorf("period-4 bulb: f⁴(0) = %v, want 0", z)
+	}
+	if d := juDynamics(juBulb4x, juBulb4y, false); d.p != 4 {
+		t.Errorf("period-4 bulb: the dynamics finds period %d", d.p)
+	}
 	// Every named c is in M (0's orbit stays bounded), and the scene's dynamics finds the
 	// cycle the facts name.
 	for k := range juStops {
@@ -396,6 +411,41 @@ func TestJuliaMovesCalmlyAndSmoothly(t *testing.T) {
 		// and changes back: only idle motion is checked for shimmer.)
 		if tc.vel == 0 && back/dots > 0.02 {
 			t.Fatalf("%s: %.1f%% of lit dots flicker", tc.name, 100*back/dots)
+		}
+	}
+}
+
+// Arriving at a hold and leaving it are seamless: the parabolic and Siegel holds iterate
+// differently from the legs beside them (their own kernel and step cap at the same c), and
+// the holds' detail eases in and out, yet no single idle tick across a hold's ends changes
+// more than a few per cent of the lit dots.
+func TestJuliaHoldsBeginAndEndSmoothly(t *testing.T) {
+	an := CenteredAnchor(180, 56)
+	dq := IdleDrift / juIdleLoop
+	for k := range juStops {
+		for _, u := range []float64{0, 1} {
+			q := juHoldQ(k, u)
+			var s juliaBio
+			var prev *dotCanvas
+			for i := -3; i <= 3; i++ {
+				c := newDotCanvas(360, 224)
+				s.draw(c, an, juState(q+float64(i)*dq), 0)
+				if prev != nil {
+					lit, flips := 0, 0
+					for j := range c.ink {
+						if c.ink[j] != 0 || prev.ink[j] != 0 {
+							lit++
+							if c.ink[j] != prev.ink[j] {
+								flips++
+							}
+						}
+					}
+					if r := float64(flips) / float64(lit); r > 0.04 {
+						t.Fatalf("%s (u=%v), tick %d: %.1f%% of lit dots change at once", juStops[k].name, u, i, 100*r)
+					}
+				}
+				prev = c
+			}
 		}
 	}
 }

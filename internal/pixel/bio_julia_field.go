@@ -41,13 +41,17 @@ func (f *juField) reset(w, h int) {
 	f.iters = 0
 }
 
-// juSolver: the view, the kernel, and the mirror (dot (x, y) and (mx − x, my − y) lie over
-// z and −z; mx < 0 when the view isn't centred on a dot boundary).
+// juSolver: the view, the kernel, and the mirrors. Dots (x, y) and (mx − x, my − y) lie over
+// z and −z (mx < 0 when the view isn't centred on a dot boundary); for real c, K_c is also
+// symmetric under z ↦ z̄ and z ↦ −z̄, which flip the view top to bottom and left to right
+// (conj). A mirror image's orbit is the orbit's own image, step for step and bit for bit,
+// so its answer is copied.
 type juSolver struct {
 	v      mbView
 	unit   float64
 	k      juKernel
 	mx, my int
+	conj   bool
 }
 
 func (f *juField) queue(s *juSolver, x, y int) {
@@ -56,22 +60,34 @@ func (f *juField) queue(s *juSolver, x, y int) {
 		return
 	}
 	if s.mx >= 0 {
-		if ox, oy := s.mx-x, s.my-y; ox >= 0 && oy >= 0 && ox < f.stride && oy < f.h+5 && (ox != x || oy != y) {
-			j := oy*f.stride + ox
-			switch f.kind[j] {
-			case juUnseen:
-			case juQueued:
-				f.kind[i] = juQueued
-				f.mirror = append(f.mirror, int32(i), int32(j))
-				return
-			default:
-				f.copy(i, j)
-				return
-			}
+		if f.wait(i, x, y, s.mx-x, s.my-y) {
+			return
+		}
+		if s.conj && (f.wait(i, x, y, x, s.my-y) || f.wait(i, x, y, s.mx-x, y)) {
+			return
 		}
 	}
 	f.kind[i] = juQueued
 	f.jobs = append(f.jobs, int32(i))
+}
+
+// wait answers dot i (at x, y) from its mirror image (ox, oy) if that is known, or has it
+// wait on it if it is queued; it reports whether it did either.
+func (f *juField) wait(i, x, y, ox, oy int) bool {
+	if ox < 0 || oy < 0 || ox >= f.stride || oy >= f.h+5 || (ox == x && oy == y) {
+		return false
+	}
+	j := oy*f.stride + ox
+	switch f.kind[j] {
+	case juUnseen:
+		return false
+	case juQueued:
+		f.kind[i] = juQueued
+		f.mirror = append(f.mirror, int32(i), int32(j))
+	default:
+		f.copy(i, j)
+	}
+	return true
 }
 
 func (f *juField) copy(i, j int) {
@@ -169,6 +185,7 @@ func (f *juField) compute(v mbView, k juKernel, w, h int, box mbBox) {
 	// The mirror: dot centre x + 0.5 ↔ 2gx − x − 0.5, a dot when 2gx is whole.
 	if gx2, gy2 := float64(2*v.gx), float64(2*v.gy); gx2 == float64(int(gx2)) && gy2 == float64(int(gy2)) {
 		s.mx, s.my = int(gx2)-1, int(gy2)-1
+		s.conj = k.d.cy == 0
 	}
 	for y := 0; y <= h+3; y += 4 {
 		for x := 0; x <= w+3; x += 4 {

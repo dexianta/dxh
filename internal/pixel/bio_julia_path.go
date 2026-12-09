@@ -2,8 +2,9 @@ package pixel
 
 // The walk: c's curated loop through the Mandelbrot set, holding at each named Julia set and
 // travelling between them along paths that stay inside the set (through the main cardioid,
-// across bulb roots, along the real axis) except on the two short legs to and from the
-// dendrite, which cross the set's complement and show K_c shattering into dust.
+// across bulb roots, along the real axis) except on the legs to and from the dendrite — c = i
+// is the tip of a filament, reachable only from outside — which cross the set's complement
+// (about a tenth of the loop) and show K_c shattering into dust and closing up again.
 //
 // Everything here is a pure, FMA-safe function of the loop's time.
 

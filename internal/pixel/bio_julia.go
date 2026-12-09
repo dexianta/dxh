@@ -12,19 +12,23 @@ import (
 // a slow loop through the Mandelbrot set and holds at the famous sets: the cauliflower, the
 // Siegel disk, San Marco, the basilica, the airplane, the Douady rabbit and the dendrite.
 // J_c is drawn as crisp ice line art (the distance estimate, as /pixel mandelbrot draws its
-// set); K_c's interior is a calm half-tone, each basin tinted by where in the attracting
-// cycle it is (the rabbit's body and its two ears, each in its own colour) and ringed by the
-// level curves of how fast its points settle; round it, the equipotentials of the exterior
-// lie as faint lines. A small map of the Mandelbrot set in the corner marks c in gold, with
-// the loop's route traced over it.
+// set); K_c's interior is a calm half-tone, a little denser just inside J_c, each basin
+// tinted by where in the attracting cycle it is (the rabbit's body and its ears, each in its
+// own colour); round it the exterior's equipotentials lie as faint lines. When the walk
+// holds, the interior blooms: the level curves of how fast its points settle (the parabolic
+// petals' Fatou levels, the Siegel disk's invariant circles) and J_c where basins of
+// different phase meet ease in, and ease out before it moves on. A small map of the
+// Mandelbrot set in the corner marks c in gold, the loop's route traced over it.
 //
-// Typing walks c on (a loop every ~3,000 dots typed, about 1,000 keystrokes; flat out about
-// two minutes); idle, it drifts round by itself (a loop every ~10 minutes, ~45 s a set).
-// Enter traces the orbit of the critical point 0 into the picture, a gold bead an iterate,
-// for two seconds: 0 → c (the gold point on the map) → c² + c → … — hopping round the
-// attracting cycle, creeping into a parabolic point, circling the Siegel disk, landing on
-// the dendrite's repelling 2-cycle. The readout is the set and c ("douady rabbit · c
-// −0.12+0.74i"), "→ basilica" on the way to one, and during Enter where 0's orbit goes.
+// Typing walks c on (a loop every ~4,000 dots typed, about 1,300 keystrokes; flat out about
+// two and a half minutes, ~8 s a set); idle, it drifts round by itself (a loop every ~13½
+// minutes, ~40 s a set). Enter traces the orbit of the critical point 0 into the picture, a
+// gold bead an iterate, for two seconds: 0 → c (the gold point on the map) → c² + c → … —
+// hopping round the attracting cycle, creeping into a parabolic point, circling the Siegel
+// disk, landing on the dendrite's repelling 2-cycle, flying off when K_c is dust. The
+// readout is the set and c ("basilica · c −1.00"; "douady rabbit · −0.12+0.74i", whose "c"
+// is dropped to fit), "→ basilica" on the way to one, "cantor dust" outside M, and during
+// Enter where 0's orbit goes ("orbit of 0 → 3-cycle").
 //
 // What it gets right (each checked numerically in bio_julia_test.go):
 //   - K_c is the set of z whose orbit under f(z) = z² + c stays bounded; J_c, the Julia set,
@@ -33,8 +37,11 @@ import (
 //     1 − log₂ of K_c's Green's function: its whole values are equipotentials G = 2⁻ᵏ·G₀.
 //     J_c's outline is the distance estimate |z|·ln|z| / |dz/dz₀|, as in /pixel mandelbrot.
 //   - K_c is connected exactly when c is in the Mandelbrot set M — when 0, the critical
-//     point, has a bounded orbit — and otherwise it is a Cantor dust (the two short legs out
-//     to the dendrite and back cross M's complement, and K_c shatters there).
+//     point, has a bounded orbit — and otherwise it is a Cantor dust. c = i is the tip of a
+//     filament of M with no interior round it, so the legs out to the dendrite and back
+//     cross M's complement (about a tenth of the loop) and K_c shatters there; the way home
+//     re-enters M through the period-4 bulb (centre ≈ 0.28227 + 0.53006i, where f⁴(0) = 0),
+//     a four-eared rabbit.
 //   - Every attracting cycle attracts the critical point (Fatou), so there is at most one, and
 //     following 0's orbit finds it. K_c's interior is then its basin: components carried
 //     round the cycle by f. A point's phase is which cycle point its orbit keeps pace with;
@@ -60,10 +67,13 @@ import (
 //     |μ| < 1), the period-2 disc |c + 1| < ¼, and the walk enters bulbs across their roots
 //     (μ = e^{2πi·p/q} on the cardioid), where the cycle's multiplier passes through 1.
 //
-// What it stylises: the interior's level curves and tints fade out as the attracting cycle
-// weakens (its multiplier |Λ| → 1, near a bulb's edge), so nothing changes at a stroke; the
-// Siegel rings and parabolic curves ease in and out at their holds; K_c is framed afresh
-// as it changes shape (from a table of its measured extents).
+// What it stylises: the interior's level curves, and J_c between basins, are drawn at the
+// holds only — while c moves they sweep through the basins (how fast an orbit settles
+// changes quickly with the cycle's multiplier) and the finest basins reshuffle at the scale
+// of a dot, which would shimmer; the tints fade out as the attracting cycle weakens (its
+// multiplier |Λ| → 1, near a bulb's edge), so no colour changes at a stroke; the legs are
+// paced so K_c changes at about the same rate all round the loop; K_c is framed afresh as it
+// changes shape (from a table of its measured extents).
 //
 // Arithmetic: bio_julia_math.go (FMA-safe, as bio_mandelbrot_math.go, whose exp, log and
 // sincos it shares), the walk in bio_julia_path.go, the adaptive field in
