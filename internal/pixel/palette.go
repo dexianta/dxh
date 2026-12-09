@@ -263,6 +263,17 @@ const (
 	matApGlow    // apollonian: Enter's new circle and the points of contact
 
 	// penrose: materials go here (at most 12)
+	matPenDart     // penrose: the darts' wash (the kites are left dark)
+	matPenEdge     // penrose: the kites' outlines…
+	matPenDartEdge // penrose: …and the darts'
+	matPenGold     // penrose: the arcs round kites' heads and darts' tips…
+	matPenGoldLit  // penrose: …where the shimmer crests (and Enter's light has passed)…
+	matPenGoldDim  // penrose: …and fading towards the medallion's rim
+	matPenTeal     // penrose: the arcs round kites' tails and darts' notches…
+	matPenTealLit  // penrose: …lit…
+	matPenTealDim  // penrose: …and fading
+	matPenTrace    // penrose: the head of Enter's light, running along the curves
+	matPenFaint    // penrose: the tiling, faintly, beyond the medallion
 
 	// primes: materials go here (at most 12)
 	matPrPath      // primes: the spiral's path, faint, and the squares' corner diagonal
@@ -755,6 +766,17 @@ var pixelPaletteDark = [matCount][3]string{
 	matApGlow:    {"#FFE4A3", "#FFE4A3", "#FFE4A3"},
 
 	// penrose
+	matPenDart:     {"#9A4F86", "#9A4F86", "#9A4F86"},
+	matPenEdge:     {"#5E6FA6", "#5E6FA6", "#5E6FA6"},
+	matPenDartEdge: {"#B0619A", "#B0619A", "#B0619A"},
+	matPenGold:     {"#F0BC5E", "#F0BC5E", "#F0BC5E"},
+	matPenGoldLit:  {"#FFD683", "#FFD683", "#FFD683"},
+	matPenGoldDim:  {"#8C6C3C", "#8C6C3C", "#8C6C3C"},
+	matPenTeal:     {"#3FA3A2", "#3FA3A2", "#3FA3A2"},
+	matPenTealLit:  {"#8FE6DC", "#8FE6DC", "#8FE6DC"},
+	matPenTealDim:  {"#2C6E70", "#2C6E70", "#2C6E70"},
+	matPenTrace:    {"#FFF7E4", "#FFF7E4", "#FFF7E4"},
+	matPenFaint:    {"#283352", "#283352", "#283352"},
 
 	// primes
 	matPrPath:      {"#2A3352", "#2A3352", "#2A3352"},
