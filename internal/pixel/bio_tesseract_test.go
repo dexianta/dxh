@@ -18,9 +18,10 @@ func tessShot(sz dnaShotSize, s *tesseractBio, st ambientState) *image.RGBA {
 //
 //	DXH_BIO_STRIP=/tmp/math-tesseract go test ./internal/pixel -run TestTesseractStrip
 //
-// each polytope at rest and a zoomed crop, the tesseract turning inside out frame by frame,
-// typing, and Enter's morph, at gallery size, in the TUI's right-hand column, and on a narrow
-// terminal.
+// each polytope at rest and zoomed crops, the tesseract at rest (the icon), turning inside out
+// frame by frame over a half turn in the xw plane, spinning under typing, and Enter's morph
+// from each polytope to the next, at gallery size, in the TUI's right-hand column, and on a
+// narrow terminal.
 func TestTesseractStrip(t *testing.T) {
 	dir := os.Getenv("DXH_BIO_STRIP")
 	if dir == "" {
@@ -52,14 +53,28 @@ func TestTesseractStrip(t *testing.T) {
 		b := icon.Bounds()
 		writePNG(t, dir+"/tess_icon_zoom_"+sz.name+".png", dnaUpscale(dnaCropCells(icon, b.Dx()/8/2-16, b.Dx()/8/2+16, sz.rows/2-10, sz.rows/2+10), 3))
 
-		// A quarter turn in the xw plane, frame by frame: the tesseract turning inside out.
+		// A half turn in the xw plane, frame by frame: the tesseract turning inside out.
 		var turn []*image.RGBA
 		for i := 0; i < 12; i++ {
 			var s tesseractBio
-			d := float64(i) * (3.1416 / 2 / 11) / tessIdleTurn
+			d := float64(i) * (math.Pi / 11) / tessIdleTurn
 			turn = append(turn, tessShot(sz, &s, ambientState{drift: d}))
 		}
 		writePNG(t, dir+"/tess_turn_"+sz.name+".png", dnaGrid(turn, per*2))
+
+		// Typing: a burst of keys spins it faster, then it glides back to the idle pace.
+		var typing []*image.RGBA
+		mo := Motion{}
+		for i := 0; i < 12; i++ {
+			for k := 0; k < 3; k++ {
+				if i < 6 {
+					mo.Key(false)
+				}
+				mo.Step(SceneTesseract, true)
+			}
+			typing = append(typing, tessShot(sz, &mo.bio.tesseract, mo.state(SceneTesseract)))
+		}
+		writePNG(t, dir+"/tess_typing_"+sz.name+".png", dnaGrid(typing, per*2))
 
 		// Enter: the morph from each polytope to the next.
 		for k := 0; k < tessTour; k++ {
@@ -389,10 +404,26 @@ func TestTesseractDrawIsPure(t *testing.T) {
 	}
 }
 
-func tessLitCells(cells []Cell) (n int) {
+// tessRestCells is how many cells polytope k (mod the tour) holds at rest, as the morph test
+// draws it.
+func tessRestCells(k int) int {
+	mo := Motion{Pos: 91}
+	mo.bio.tesseract = tesseractBio{at: k % tessTour}
+	cells, _ := mo.Frame(SceneTesseract, 120, 40, CenteredAnchor(120, 40), nil)
+	return tessFigureCells(cells)
+}
+
+// tessFigureCells counts the cells the figure itself holds (not the ring or the specks).
+func tessFigureCells(cells []Cell) (n int) {
 	for _, c := range cells {
-		if c.Bits != 0 {
-			n++
+		if c.Bits == 0 || c.Ink <= inkFar {
+			continue
+		}
+		for _, h := range tessMats {
+			if c.Mat == h[tessLit] || c.Mat == h[tessBody] {
+				n++
+				break
+			}
 		}
 	}
 	return n
@@ -407,24 +438,28 @@ func TestTesseractEnterMorphsOneStepAtATime(t *testing.T) {
 		mo.bio.tesseract = tesseractBio{at: k}
 		mo.Step(SceneTesseract, true)
 		before, _ := mo.Frame(SceneTesseract, 120, 40, an, nil)
-		base := tessLitCells(before)
+		base := tessFigureCells(before)
 		mo.Send(SceneTesseract, true)
-		prev := base
+		prev, lowest := base, base
 		for i := 0; i < tessMorphTicks+tessCoolTicks-1; i++ {
 			if i%4 == 1 {
 				mo.Send(SceneTesseract, true) // the user keeps chatting
 			}
 			mo.Step(SceneTesseract, true)
 			cells, _ := mo.Frame(SceneTesseract, 120, 40, an, nil)
-			n := tessLitCells(cells)
-			if n < 200 {
-				t.Fatalf("%d: tick %d of the morph shows only %d cells", k, i, n)
+			n := tessFigureCells(cells)
+			if n < 30 {
+				t.Fatalf("%d: tick %d of the morph shows only %d cells of figure", k, i, n)
 			}
-			if r := float64(n) / float64(prev); r < 0.6 || r > 1.7 {
-				t.Fatalf("%d: tick %d of the morph jumps from %d to %d lit cells", k, i, prev, n)
+			lowest = min(lowest, n)
+			// Each tick changes at most a fifth of the larger figure (the 120-cell holds ~7× the
+			// 5-cell's ink, so a ratio between ticks would be the wrong measure).
+			if d := absInt(n - prev); float64(d) > 0.2*float64(max(base, tessRestCells(k+1))) {
+				t.Fatalf("%d: tick %d of the morph jumps from %d to %d figure cells", k, i, prev, n)
 			}
 			prev = n
 		}
+		t.Logf("%d: at least %d figure cells through the morph (%d at rest)", k, lowest, base)
 		s := &mo.bio.tesseract
 		if s.at != (k+1)%tessTour || s.morph != 0 {
 			t.Fatalf("%d: after a burst of sends the tour is at %d (morph %d), want %d", k, s.at, s.morph, (k+1)%tessTour)

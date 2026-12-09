@@ -236,9 +236,21 @@ func (v *tessView) edge(pt *tessPoly, a, b tessProj, reach float64) {
 	lo, hi := 0.15+float64(0.25*crowd), 0.6+float64(0.2*crowd)
 	// Stubs (an edge drawing back into its vertices, or growing out of them) fade as they go.
 	fade := dnaSmooth(0, 0.35, reach)
+	// A dense figure's further edges are dotted, every step-th dot — a regular pattern that
+	// travels with the edge reads as structure where random thinning reads as noise — and
+	// the faintest are left out.
+	step := 1
+	if crowd > 0 {
+		mid := floor + float64((1-floor)*dnaSmooth(lo, hi, tessCue(pt, (a.z+b.z)/2, (a.w+b.w)/2)))
+		if mid < 0.16 {
+			return
+		}
+		step = min(6, roundInt(1/mid))
+		floor, lo, hi = 1, 0, 1
+	}
 	for s := 0; s <= n; s++ {
 		t := float64(s) / float64(n)
-		if reach < 1 && t > half && t < 1-half {
+		if reach < 1 && t > half && t < 1-half || s%step != 0 {
 			continue
 		}
 		x, y := ax+float64(dx*t), ay+float64(dy*t)
