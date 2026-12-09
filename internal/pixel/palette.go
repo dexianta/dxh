@@ -198,6 +198,14 @@ const (
 	// dna: materials go here (at most 8; reuse matFlash and plain inks where you can)
 
 	// neuron: materials go here (at most 8; reuse matFlash and plain inks where you can)
+	matNeuronMembrane // neuron: cell membrane — soma, dendrites, bare axon
+	matNeuronDeep     // neuron: faint distal neurites, glia, out-of-focus texture
+	matNeuronMyelin   // neuron: myelin sheath
+	matNeuronSpike    // neuron: the action potential, EPSPs, the scope trace
+	matNeuronRefract  // neuron: refractory membrane trailing a spike
+	matNeuronAmber    // neuron: vesicles and neurotransmitter
+	matNeuronPost     // neuron: the next neuron
+	matNeuronPostGlow // neuron: its EPSP, receptors lit by transmitter
 
 	// mitosis: materials go here (at most 8; reuse matFlash and plain inks where you can)
 
@@ -411,6 +419,14 @@ var pixelPaletteDark = [matCount][3]string{
 	// dna
 
 	// neuron
+	matNeuronMembrane: {"#7F95B8", "#7F95B8", "#7F95B8"},
+	matNeuronDeep:     {"#3D4A60", "#3D4A60", "#3D4A60"},
+	matNeuronMyelin:   {"#AFBACD", "#AFBACD", "#AFBACD"},
+	matNeuronSpike:    {"#5FE0FF", "#5FE0FF", "#5FE0FF"},
+	matNeuronRefract:  {"#7766C4", "#7766C4", "#7766C4"},
+	matNeuronAmber:    {"#F2B35E", "#F2B35E", "#F2B35E"},
+	matNeuronPost:     {"#9B5B8E", "#9B5B8E", "#9B5B8E"},
+	matNeuronPostGlow: {"#FF82C6", "#FF82C6", "#FF82C6"},
 
 	// mitosis
 
