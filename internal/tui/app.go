@@ -2066,7 +2066,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// Folder-bar focus mode: ←/→ pick folders or start typing any characters to filter folders live.
 	if m.catalogFolderFocus {
-		if len(tabs) <= 1 && len(m.catalogFolderQuery) == 0 {
+		if len(tabs) == 0 && len(m.catalogFolderQuery) == 0 {
 			m.catalogFolderFocus = false
 		} else {
 			visibleTabs := tabs
@@ -2216,7 +2216,8 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "left", "h", "t":
-		if len(tabs) > 1 {
+		// Even a single folder tab: the bar also holds "+" (a new folder) and type-to-filter.
+		if len(tabs) > 0 {
 			m.catalogFolderFocus = true
 		}
 		return m, nil
@@ -2232,7 +2233,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.catalogCursor--
 			return m, m.ensureSelectedPeekCmd()
 		}
-		if len(tabs) > 1 {
+		if len(tabs) > 0 {
 			m.catalogFolderFocus = true
 		}
 		return m, nil
