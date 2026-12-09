@@ -364,9 +364,58 @@ const (
 	saturnSunElev   = 0.26  // sun's elevation above the ring plane (radians, north)
 	saturnSunAz     = 2.1   // sun's azimuth in the ring plane (0 = right, π/2 = towards us)
 	saturnOuter     = 2.34  // outermost ring drawn (the F ring), planet radii
-	saturnTitanR    = 3.1   // Titan's orbit, compressed from 20 planet radii to fit the screen
-	saturnTitanDots = 5200.0
+
+	saturnDotsPerHour = 20.0  // typing per hour of Saturn time
+	saturnDayHours    = 10.66 // the globe's rotation
+	saturnRingHours   = 4.19  // orbital period at one planet radius (Kepler: × r^1.5)
 )
+
+// saturnMoon is a moon of Saturn: real orbit and size (the big moons' distances are drawn
+// compressed so they parade close to the planet; the shepherds sit in their real gaps).
+type saturnMoon struct {
+	name     string
+	a        float64 // orbital radius, planet radii
+	hours    float64 // orbital period
+	km       float64 // radius
+	mat      pixelMat
+	phase    float64
+	shepherd bool
+}
+
+var saturnMoons = []saturnMoon{
+	{"Pan", 2.217, 13.80, 14, matFlash, 0.4, true},             // in the Encke gap
+	{"Daphnis", 2.264, 14.15, 4, matFlash, 2.1, true},          // in the Keeler gap
+	{"Prometheus", 2.31, 14.71, 43, matFlash, 3.3, true},       // shepherding the F ring inside…
+	{"Pandora", 2.35, 15.08, 41, matFlash, 5.0, true},          // …and outside
+	{"Mimas", 3.08, 22.62, 198, matIcyMoon, 0.9, false},        //
+	{"Enceladus", 3.95, 32.89, 252, matPulsarCore, 2.6, false}, // the brightest: fresh ice
+	{"Tethys", 4.89, 45.31, 531, matPulsarCore, 4.2, false},
+	{"Dione", 6.26, 65.69, 561, matIcyMoon, 1.7, false},
+	{"Rhea", 8.74, 108.42, 764, matIcyMoon, 3.6, false},
+	{"Titan", 20.27, 382.69, 2575, matTitan, 1.35, false},
+}
+
+// at is the moon's ring-plane position (a along screen-right, m towards us) at hour h.
+func (sm saturnMoon) at(h float64) (a, m float64) {
+	d := sm.a
+	if !sm.shepherd {
+		d = 2.55 + 0.8*math.Log(sm.a/3.08)
+	}
+	lam := sm.phase + 2*math.Pi*h/sm.hours // prograde: right, front, left, behind
+	return math.Cos(lam) * d, math.Sin(lam) * d
+}
+
+// radius is the moon's drawn radius in dots (sizes exaggerated, proportions kept).
+func (sm saturnMoon) radius(g saturnGeom) float64 {
+	return math.Max(1.6, g.rp*0.075*math.Pow(sm.km/2575, 0.5))
+}
+
+// screen maps view coordinates (planet radii, before the roll) to the canvas.
+func (g saturnGeom) screen(X, Y float64) (float64, float64) {
+	px, py := X*g.rp*1.15, Y*g.rp
+	rc, rs := math.Cos(saturnRoll), math.Sin(saturnRoll)
+	return g.cx + px*rc - py*rs, g.cy + px*rs + py*rc
+}
 
 type saturnGeom struct {
 	cx, cy, rp float64
@@ -505,9 +554,20 @@ func (v saturnView) inShadow(a, m float64) bool {
 func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	g := saturnFrame(c, an)
 	t := st.pos + st.drift*saturnIdleRate
-	spin := t * 0.004
+	hours := t / saturnDotsPerHour
+	rot := 2 * math.Pi * hours / saturnDayHours // how far the globe has turned
 	v := newSaturnView()
 	drawBackdropStars(c, 1101, 0.0015)
+
+	// The big moons' positions, for the shadows they cast on the globe.
+	type moonShadow struct{ a, m, r float64 }
+	var shadows []moonShadow
+	for _, sm := range saturnMoons {
+		if !sm.shepherd {
+			a, m := sm.at(hours)
+			shadows = append(shadows, moonShadow{a, m, sm.radius(g) / g.rp})
+		}
+	}
 
 	// The ring profile, sampled once per frame (ringlets included), indexed by radius.
 	const rLo, rHi, nProf = 1.2, 2.36, 1400
@@ -537,8 +597,11 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	ex := saturnOuter*1.15*g.rp + 3
 	ey := saturnOuter*saturnTilt*g.rp + math.Abs(sr)*ex + 3
 	spokes := st.event > 0
+	spokeActivity := 0.5 + 0.5*math.Sin(hours*0.37) // spokes come and go
+	if spokes {
+		spokeActivity = 1
+	}
 	f2 := saturnFlat * saturnFlat
-	hexSpin := spin * 0.05
 	for y := int(g.cy - ey); y <= int(g.cy+ey); y++ {
 		if y < 0 || y >= c.h {
 			continue
@@ -575,12 +638,18 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				// Lit face of the rings; the planet's shadow, and spokes on the flash.
 				b := ring.bright
 				theta := math.Atan2(rm, X)
-				b *= 0.88 + 0.24*noise2(theta*5-spin/(rr*math.Sqrt(rr)), rr*12, 1103)
+				// Clumps and wakes orbiting at Kepler speed — inner ringlets lap outer ones.
+				phi := theta - 2*math.Pi*hours/(saturnRingHours*rr*math.Sqrt(rr))
+				b *= 0.78 + 0.44*noise2(math.Cos(phi)*6+rr*14, math.Sin(phi)*6, 1103)
 				if v.inShadow(X, rm) {
 					b = 0
 				}
-				if spokes && rr > 1.62 && rr < 1.92 && math.Sin(theta*9+1.3) > 0.8 {
-					b *= 0.25
+				// Spokes: dark radial wedges over the B ring, turning with the planet itself.
+				if rr > 1.62 && rr < 1.92 {
+					sp := math.Sin((theta-rot)*7 + 2*noise1(rr*3, 1111))
+					if sp > 0.84 {
+						b *= 1 - 0.65*spokeActivity*smoothstep(0.84, 0.95, sp)
+					}
 				}
 				if dither(x, y, b) {
 					ink := inkMid
@@ -621,6 +690,20 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				}
 				continue
 			}
+			// Moons' shadows: black dots where a moon blocks the sun.
+			shaded := false
+			for _, ms := range shadows {
+				dxs, dys, dzs := ms.a-pa, ms.m-pm, -pn
+				s := dxs*v.sa + dys*v.sm + dzs*v.sn
+				if s > 0 && dxs*dxs+dys*dys+dzs*dzs-s*s < ms.r*ms.r {
+					shaded = true
+					break
+				}
+			}
+			if shaded {
+				c.clear(x, y)
+				continue
+			}
 			// The rings' shadow: follow the sunbeam from here to the ring plane.
 			if pn < 0 {
 				tt := -pn / v.sn
@@ -635,8 +718,11 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			mat := matSaturn
 			// Bands: a bright equatorial zone, darker equatorial belts, then alternating
 			// temperate bands that wobble a little with longitude.
-			lon := math.Atan2(pm, pa)
-			wob := lat + 1.2*math.Sin(lon*3+spin*0.2)
+			lon := math.Atan2(pm, pa) - rot // longitude in the turning cloud deck
+			wob := lat + 1.2*math.Sin(lon*3)
+			if lat > 44 && lat < 50 {
+				wob += 1.5 * math.Sin(lon*9) // the "ribbon": a wavy jet at 47°N
+			}
 			switch al := math.Abs(wob); {
 			case al < 9:
 				mat = matSaturnZone
@@ -655,10 +741,24 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			}
 			// Fine streaks inside the bands.
 			d *= 0.9 + 0.2*noise1(wob*0.9, 1105)
+			// Storms turning with the planet: a Great White Spot at 40°N trailing a bright
+			// streak, and small dark ovals at 38°S.
+			gws := math.Remainder(lon-1.0, 2*math.Pi)
+			switch {
+			case math.Abs(gws) < 0.35 && math.Abs(lat-40) < 4.5*(1-gws*gws/0.1225):
+				mat, d = matSaturnZone, math.Min(1, d*1.35)
+			case gws > 0.35 && gws < 1.6 && math.Abs(lat-40) < 2.2:
+				mat, d = matSaturnZone, math.Min(1, d*1.12)
+			}
+			for _, ol := range []float64{0.5, 2.6, 4.4} {
+				if math.Hypot(math.Remainder(lon-ol, 2*math.Pi)/0.13, (lat+38)/2.2) < 1 {
+					mat, d = matSaturnShade, d*0.6
+				}
+			}
 			// The north polar hexagon, its dark rim, and the vortex at the pole.
 			if lat > 60 {
 				colat := 90 - lat
-				psi := lon + hexSpin
+				psi := lon // the hexagon turns with the planet
 				seg := math.Mod(psi+math.Pi*8, math.Pi/3) - math.Pi/6
 				hex := 13.5 * math.Cos(math.Pi/6) / math.Cos(seg)
 				switch {
@@ -688,18 +788,22 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		}
 	}
 
-	// Titan, in its orange haze, on its orbit in the ring plane (prograde: right, front,
-	// left, behind) — hidden while the globe is in front of it.
-	ta := 1.35 + t/saturnTitanDots*2*math.Pi
-	tx3, tm3 := math.Cos(ta)*saturnTitanR, math.Sin(ta)*saturnTitanR
-	tX, tY := tx3, tm3*v.sB
-	tZ := tm3 * v.cB
-	if zp, _, _, _, hit := v.globe(tX, tY); !hit || tZ > zp {
-		px, py := g.cx+tX*g.rp*1.15, g.cy+tY*g.rp
-		rr, rs := math.Cos(saturnRoll), math.Sin(saturnRoll)
-		px, py = g.cx+(px-g.cx)*rr-(py-g.cy)*rs, g.cy+(px-g.cx)*rs+(py-g.cy)*rr
-		tr := math.Max(1.6, g.rp*0.05)
-		c.use(matTitan)
+	// The moons in the ring plane — hidden while the globe is in front of them. Shepherds
+	// are bright specks in their gaps; the big moons are sunlit discs.
+	for _, sm := range saturnMoons {
+		ma, mm := sm.at(hours)
+		X, Y, Z := ma, mm*v.sB, mm*v.cB
+		if zp, _, _, _, hit := v.globe(X, Y); hit && Z < zp {
+			continue
+		}
+		px, py := g.screen(X, Y)
+		if sm.shepherd {
+			c.use(sm.mat)
+			c.set(roundInt(px), roundInt(py), inkLight)
+			continue
+		}
+		tr := sm.radius(g)
+		c.use(sm.mat)
 		for yy := int(py - tr - 1); yy <= int(py+tr+1); yy++ {
 			for xx := int(px - tr*1.2 - 1); xx <= int(px+tr*1.2+1); xx++ {
 				ux, uy := (float64(xx)-px)/1.15/tr, (float64(yy)-py)/tr
@@ -708,7 +812,11 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 					continue
 				}
 				uz := math.Sqrt(1 - q)
-				if ux*v.sun[0]+uy*v.sun[1]+uz*v.sun[2] > -0.15 {
+				lit := ux*v.sun[0] + uy*v.sun[1] + uz*v.sun[2]
+				switch {
+				case lit > 0.75:
+					c.set(xx, yy, inkLight) // the sunlit highlight
+				case lit > -0.15:
 					c.set(xx, yy, inkNear)
 				}
 			}
@@ -746,14 +854,57 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	}
 }
 
-// saturnReadout: where the probe is on its dive.
+// saturnMoonEvent is what a big moon is doing at hour h, if anything notable: its shadow on
+// the globe, crossing in front of it, or hidden behind it.
+func saturnMoonEvent(h float64) string {
+	v := newSaturnView()
+	f2 := saturnFlat * saturnFlat
+	var shadow, transit, hidden string
+	for _, sm := range saturnMoons {
+		if sm.shepherd {
+			continue
+		}
+		ma, mm := sm.at(h)
+		X, Y, Z := ma, mm*v.sB, mm*v.cB
+		zp, _, _, _, hit := v.globe(X, Y)
+		switch {
+		case hit && Z > zp && transit == "":
+			transit = sm.name + " crossing Saturn"
+		case hit && Z < zp && hidden == "":
+			hidden = sm.name + " behind Saturn"
+		}
+		// Its shadow: follow the sunbeam back from the moon to the globe's sunlit face.
+		A := v.sa*v.sa + v.sm*v.sm + v.sn*v.sn/f2
+		B := -2 * (ma*v.sa + mm*v.sm)
+		C := ma*ma + mm*mm - 1
+		if d := B*B - 4*A*C; d >= 0 && shadow == "" {
+			if s := (-B - math.Sqrt(d)) / (2 * A); s > 0 {
+				hm, hn := mm-s*v.sm, -s*v.sn
+				if hm*v.cB+hn*v.sB > 0 { // on the side facing us
+					shadow = sm.name + "'s shadow on Saturn"
+				}
+			}
+		}
+	}
+	for _, e := range []string{shadow, transit, hidden} {
+		if e != "" {
+			return e
+		}
+	}
+	return ""
+}
+
+// saturnReadout: the probe threading the rings, a moon event, or the probe's progress.
 func saturnReadout(pos, drift, vel float64) string {
 	t := (pos+drift*saturnIdleRate)/saturnProbeDots + 0.3
 	s := t - math.Floor(t)
-	switch {
-	case math.Abs(s-0.5) < 0.03:
+	if math.Abs(s-0.5) < 0.03 {
 		return "through the Cassini Division!"
-	case s > 0.5:
+	}
+	if e := saturnMoonEvent((pos + drift*saturnIdleRate) / saturnDotsPerHour); e != "" {
+		return e
+	}
+	if s > 0.5 {
 		return "outbound"
 	}
 	remaining := (0.5 - s) * saturnProbeDots

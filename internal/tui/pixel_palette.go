@@ -108,6 +108,7 @@ const (
 	matRingC         // Saturn: the translucent grey C ring
 	matRingA         // Saturn: the A ring
 	matTitan         // Titan's orange haze
+	matIcyMoon       // Saturn's grey-white icy moons
 	matCometGreen    // comet: C2 green coma
 	matCometDustFar  // comet: the dust tail's faint outer reaches
 	matEarthGlint    // Earth: sunglint on the ocean
@@ -263,6 +264,7 @@ var pixelPaletteDark = [matCount][3]string{
 	matRingC:            {"#878071", "#878071", "#878071"},
 	matRingA:            {"#CDBE9C", "#CDBE9C", "#CDBE9C"},
 	matTitan:            {"#E8963C", "#E8963C", "#E8963C"},
+	matIcyMoon:          {"#C9CED6", "#C9CED6", "#C9CED6"},
 	matCometGreen:       {"#5FE89A", "#5FE89A", "#5FE89A"},
 	matCometDustFar:     {"#B98E55", "#B98E55", "#B98E55"},
 	matEarthGlint:       {"#FFF4D6", "#FFF4D6", "#FFF4D6"},

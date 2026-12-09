@@ -507,7 +507,7 @@ const (
 	collideCycleDots = 1700.0
 	collideIdleRate  = 5.0
 	collideFadeIn    = 0.04 // share of the cycle fading in from nothing
-	collideHold      = 0.12 // share of the cycle the merged remnant lingers and fades
+	collideHold      = 0.06 // share of the cycle the merged remnant lingers and fades
 	collideMyrPerT   = 48.0 // Myr per simulation time unit (readout)
 )
 
@@ -708,6 +708,15 @@ func simulateCollision() *collideRun {
 
 // collideFrame maps time to a (fractional) snapshot index, and how visible the scene is
 // (fading in at the start of a cycle, out at the end).
+// playable is how many snapshots a cycle plays: the run, cut a little after the cores merge
+// — the compact remnant that follows is less to look at than the encounter and its tails.
+func (r *collideRun) playable() int {
+	if r.merged >= 0 {
+		return min(len(r.frames), r.merged+45)
+	}
+	return len(r.frames)
+}
+
 func collideFrame(pos, drift float64, n int) (f float64, vis float64) {
 	t := (pos + drift*collideIdleRate) / collideCycleDots
 	u := t - math.Floor(t)
@@ -723,15 +732,6 @@ func collideFrame(pos, drift float64, n int) (f float64, vis float64) {
 	return u / play * float64(n-1), vis
 }
 
-// collideKernel spreads a particle's light over 5×5 grid cells (about 10×10 dots).
-var collideKernel = func() (k [25]float32) {
-	for i := range k {
-		dx, dy := float64(i%5-2), float64(i/5-2)
-		k[i] = float32(math.Exp(-(dx*dx + dy*dy) / 2.2))
-	}
-	return k
-}()
-
 func drawCollisionField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	run := collisionRunReady()
 	if run == nil {
@@ -739,8 +739,10 @@ func drawCollisionField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		return
 	}
 	cx, cy, size := astroCentre(c, an)
-	scale := size * 0.5
-	f, vis := collideFrame(st.pos, st.drift, len(run.frames))
+	// Large, like the black hole's disk: the galaxies' approach and their long tidal tails
+	// sweep across the screen and behind the text.
+	scale := size * 0.8
+	f, vis := collideFrame(st.pos, st.drift, run.playable())
 	i0 := int(f)
 	i1 := min(i0+1, len(run.frames)-1)
 	k := f - float64(i0)
@@ -763,17 +765,36 @@ func drawCollisionField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	gw, gh := c.w/2+2, c.h/2+2
 	type cellLight struct{ old, disk, young, knot, dust float32 }
 	grid := make([]cellLight, gw*gh)
-	wt := float32(vis * 1225 / (scale * scale)) // the same surface brightness at any size
+	// Each star's glow grows with the scale (the same shape in galaxy units), so the stars
+	// overlap the same way and the light keeps its surface brightness at any size.
+	wt := float32(vis)
+	kr := max(2, int(math.Round(2*scale/35)))
+	kernel := make([]float32, (2*kr+1)*(2*kr+1))
+	for dy := -kr; dy <= kr; dy++ {
+		for dx := -kr; dx <= kr; dx++ {
+			d2 := float64(dx*dx+dy*dy) * 4 / float64(kr*kr)
+			kernel[(dy+kr)*(2*kr+1)+dx+kr] = float32(math.Exp(-d2 / 2.2))
+		}
+	}
 	minX, minY, maxX, maxY := gw, gh, 0, 0
 	splat := func(x, y float64, f func(cl *cellLight, w float32)) {
 		gx, gy := int(x/2), int(y/2)
-		if gx < 2 || gy < 2 || gx >= gw-2 || gy >= gh-2 {
+		if gx < -kr || gy < -kr || gx >= gw+kr || gy >= gh+kr {
 			return
 		}
-		minX, minY, maxX, maxY = min(minX, gx-2), min(minY, gy-2), max(maxX, gx+2), max(maxY, gy+2)
-		for dy := -2; dy <= 2; dy++ {
-			for dx := -2; dx <= 2; dx++ {
-				f(&grid[(gy+dy)*gw+gx+dx], collideKernel[(dy+2)*5+dx+2]*wt)
+		minX, minY = max(0, min(minX, gx-kr)), max(0, min(minY, gy-kr))
+		maxX, maxY = min(gw-1, max(maxX, gx+kr)), min(gh-1, max(maxY, gy+kr))
+		for dy := -kr; dy <= kr; dy++ {
+			yy := gy + dy
+			if yy < 0 || yy >= gh {
+				continue
+			}
+			for dx := -kr; dx <= kr; dx++ {
+				xx := gx + dx
+				if xx < 0 || xx >= gw {
+					continue
+				}
+				f(&grid[yy*gw+xx], kernel[(dy+kr)*(2*kr+1)+dx+kr]*wt)
 			}
 		}
 	}
@@ -802,10 +823,16 @@ func drawCollisionField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		case run.tag[p] == collideTagDust:
 			splat(x, y, func(cl *cellLight, w float32) { cl.disk += w * 0.6 })
 			// Dust lies in a thinner sheet than the starlight it dims.
-			if gx, gy := int(x/2), int(y/2); gx > 0 && gy > 0 && gx < gw-1 && gy < gh-1 {
-				grid[gy*gw+gx].dust += wt
-				for _, o := range [4]int{-1, 1, -gw, gw} {
-					grid[gy*gw+gx+o].dust += wt * 0.35
+			dr := max(1, kr/2)
+			gx, gy := int(x/2), int(y/2)
+			for dy := -dr; dy <= dr; dy++ {
+				for dx := -dr; dx <= dr; dx++ {
+					xx, yy := gx+dx, gy+dy
+					if xx < 0 || yy < 0 || xx >= gw || yy >= gh {
+						continue
+					}
+					d2 := float64(dx*dx+dy*dy) / float64(dr*dr)
+					grid[yy*gw+xx].dust += wt * float32(math.Exp(-d2*1.6))
 				}
 			}
 		default:
@@ -839,7 +866,10 @@ func drawCollisionField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			if total < float64(glowMin) {
 				continue
 			}
-			L := total * math.Exp(-1.6*math.Min(float64(cl.dust), 1.5))
+			// Dust only shows as a dark lane against bright starlight (lone grains flung out
+			// into the tails don't hollow out their own glow).
+			veil := smoothstep(float64(glowMin)*1.2, float64(glowMin)*4, total)
+			L := total * math.Exp(-1.6*math.Min(float64(cl.dust), 1.5)*veil)
 			density := 1 - math.Exp(-(L-float64(glowMin)*0.7)*0.45)
 			kf, of, yf := float64(cl.knot)/total, float64(cl.old)/total, float64(cl.young)/total
 			ink := inkFar
@@ -934,11 +964,11 @@ func collisionReadout(pos, drift float64) string {
 	if run == nil {
 		return "approaching"
 	}
-	f, vis := collideFrame(pos, drift, len(run.frames))
+	f, vis := collideFrame(pos, drift, run.playable())
 	i := int(f)
 	myr := f * run.dtFrame * collideMyrPerT
 	switch {
-	case vis < 1 && i >= len(run.frames)-1:
+	case vis < 1 && i >= run.playable()-1:
 		return "merged · fading"
 	case run.merged >= 0 && i >= run.merged:
 		return fmt.Sprintf("merged · %.1f Gyr", myr/1000)
