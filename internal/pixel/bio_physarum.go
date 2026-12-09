@@ -15,36 +15,39 @@ package pixel
 // What it gets right:
 //   - The organism and the setting: the plasmodium is yellow; in the lab it is grown on
 //     non-nutrient agar and fed rolled oats. Dish and flakes are to scale (flakes ~5 mm).
-//   - The model is Jones's (2010) multi-agent approximation of Physarum: each agent is a
-//     particle of plasmodium that senses a chemical trail at three points ahead (7 cells out,
-//     45° either side), turns 45° towards the strongest, steps forward if the cell ahead is
-//     free (one agent per cell; if not, it deposits nothing and faces a random new way) and
-//     deposits trail; the trail diffuses (a 3×3 mean filter) and decays by a tenth each step.
-//     Food sources feed the trail map. From these local rules alone a network of tubes
-//     condenses and then keeps minimising: thin, redundant links lose their agents and fade,
-//     and the network approaches a short tree joining the food, keeping a few loops — what
-//     Nakagaki's and Tero's experiments show the real organism does (Tero et al. 2010: oat
-//     flakes laid out like the cities around Tokyo were joined by a network comparable to
-//     the rail system's).
-//   - Chemotaxis: flakes release attractants that diffuse far through the agar, so a branch
-//     grows towards a new flake before touching it.
-//   - Externalised memory (Reid et al. 2012): the plasmodium leaves extracellular slime where
-//     it has been and, when foraging, avoids it. The foraging threads here are repelled by the
-//     slime trace, so they head out over fresh agar; old trails stay visible as that trace.
-//   - Shuttle streaming: cytoplasm flows back and forth through the tubes, reversing every
-//     minute or two, pumped by rhythmic contractions that travel across the network
-//     (Alim et al. 2013). The swelling band rides out from the oldest flake and back, and the
-//     readout follows its direction.
+//   - The core is Jones's multi-agent approximation of Physarum ("The emergence and dynamical
+//     evolution of complex transport networks from simple low-level behaviours", 2010;
+//     arXiv:1503.06579): each agent is a particle of plasmodium that senses a chemical trail at
+//     three points ahead (7 cells out, 45° either side), turns 45° towards the strongest,
+//     steps forward if the cell ahead is free (one agent per cell; if not, it deposits
+//     nothing and faces a random new way) and deposits trail; the trail diffuses (a 3×3 mean
+//     filter) and decays by a tenth each step, and food sources feed into it. From these
+//     local rules a network of tubes condenses and then keeps minimising: thin, redundant
+//     links lose their agents and fade, and the network approaches a short tree joining the
+//     food, keeping a few loops — what the real organism does in Nakagaki's and Tero's
+//     experiments (Tero et al. 2010, Science: oat flakes laid out like the cities around
+//     Tokyo were joined by a network comparable to the rail system's in cost, efficiency and
+//     fault tolerance).
+//   - Chemotaxis: the plasmodium grows towards food it has not yet touched, drawn by
+//     attractants diffusing from it through the agar.
+//   - Externalised memory (Reid et al. 2012, PNAS): the plasmodium leaves extracellular slime
+//     where it has been and, when foraging, avoids it; old trails stay visible as that trace.
+//   - Shuttle streaming: cytoplasm flows back and forth through the tubes, reversing with a
+//     period of about 100 s, pumped by contractions that sweep across the network as a
+//     peristaltic wave (Alim et al. 2013, PNAS). The swell rides out from the oldest flake
+//     and back, and the readout follows its direction.
 //
 // Liberties: it is a time-lapse, a couple of hundred times real speed at rest — a network
-// that takes hours to form here takes a minute or two, and flakes run out in minutes — while
-// the streaming cycle (~38 s) is shown at close to its real 1–2 min, so it reads as a calm
-// pulse rather than a flicker. The pulse is drawn as one band, a simplification of the
-// network-wide peristaltic wave, and does not move the agents. Tube width follows the trail's
-// strength, not Tero's flux–conductance law (Jones's model has no flux). The foraging front
-// is shown as fine threads from a share of the agents rather than a continuous fan-shaped
-// sheet; the population is fixed, where a fed plasmodium would grow; and new flakes appear on
-// their own.
+// that takes hours to form here takes a minute or two, and flakes run out in minutes. The
+// streaming cycle (~38 s) is sped up much less, about 2.5×, so it reads as a calm pulse
+// rather than a flicker; it is drawn as one band, a simplification of the network-wide wave,
+// and it does not move the agents. Two additions to Jones's model are mine: the flakes'
+// attractant is a fixed long-range gradient (the trail map alone reaches only a few cells),
+// and a share of the agents take turns as scouts that forage over fresh agar, avoiding the
+// slime trace, and are drawn as fine threads — a stand-in for the real fan-shaped foraging
+// sheet. Tube width follows the trail's strength, not Tero's flux–conductance law (Jones's
+// model has no flux); the population is fixed, where a fed plasmodium would grow; and new
+// flakes appear on their own.
 //
 // The simulation (bio_physarum_sim.go) lives on a fixed grid and is all integer arithmetic,
 // so the browser build steps exactly as native does; bio_physarum_draw.go maps it onto a

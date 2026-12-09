@@ -21,7 +21,7 @@ func physarumFrame(c *dotCanvas, an spaceAnchor) phView {
 		r := math.Min(an.r/snStretch, openH/2) * 0.94
 		return phView{cx: an.cx, cy: an.top + openH/2, rx: r * snStretch, ry: r}
 	}
-	r := math.Min(an.r/snStretch, openH/2) * 0.92
+	r := math.Max(12, math.Min(an.r/snStretch, openH/2)*0.92) // never a dish too small to draw
 	return phView{cx: an.cx, cy: an.cy, rx: r * snStretch, ry: r}
 }
 

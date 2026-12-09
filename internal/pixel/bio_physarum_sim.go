@@ -367,11 +367,17 @@ func (s *physarumSim) spreadAttractant() {
 // survey walks the network out from the pacemaker oat: the distance along it (which sets
 // where the streaming pulse is) and which oats it links.
 func (s *physarumSim) survey() {
-	// The pacemaker: the oldest live oat, deep in the network.
-	if p := &s.oats[s.pace]; !p.live() {
+	// The pacemaker: the oldest live oat the network has reached (the oldest of all while
+	// none has been).
+	if p := &s.oats[s.pace]; !p.live() || p.reached == 0 {
 		best := -1
 		for k := range s.oats {
-			if o := &s.oats[k]; o.live() && (best < 0 || o.born < s.oats[best].born) {
+			o := &s.oats[k]
+			if !o.live() {
+				continue
+			}
+			if b := &s.oats[max(best, 0)]; best < 0 || (o.reached != 0) != (b.reached != 0) && o.reached != 0 ||
+				(o.reached != 0) == (b.reached != 0) && o.born < b.born {
 				best = k
 			}
 		}
@@ -427,7 +433,10 @@ func (s *physarumSim) survey() {
 			far = max(far, raw[i])
 		}
 	}
-	s.reach += max(-16, min(16, far-s.reach))
+	if s.reach == 0 {
+		s.reach = far
+	}
+	s.reach += (far - s.reach) / 4
 	// Ease the drawn distance towards the new one, so a link appearing or breaking doesn't
 	// make the pulse jump.
 	for i := range raw {
@@ -572,9 +581,12 @@ func (s *physarumSim) dropOat(seed uint32) {
 			break
 		}
 	}
-	if slot < 0 { // a husk, then the most eaten live flake
+	if slot < 0 { // a husk, then the most eaten live flake (never the pacemaker)
 		for k := range s.oats {
 			o := &s.oats[k]
+			if k == s.pace {
+				continue
+			}
 			if slot < 0 || (!o.live() && s.oats[slot].live()) ||
 				(o.live() == s.oats[slot].live() && o.food < s.oats[slot].food) {
 				slot = k

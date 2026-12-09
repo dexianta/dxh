@@ -83,20 +83,20 @@ func TestPhysarumStrips(t *testing.T) {
 			writePNG(t, dir+"/raw.png", phGrid(raws, 7))
 		}
 	}
-	// One shuttle-streaming cycle.
-	{
+	// One shuttle-streaming cycle, ~5 s apart: on a fresh dish, and three minutes on.
+	for _, pre := range []int{0, 1500} {
 		var mo Motion
-		for i := 0; i < 900; i++ {
+		for i := 0; i < pre; i++ {
 			mo.Step(ScenePhysarum, true)
 		}
 		var shots []*image.RGBA
 		for k := 0; k < 8; k++ {
-			shots = append(shots, shot(&mo, sizes[0]))
+			shots = append(shots, phCrop(shot(&mo, sizes[0]), image.Rect(200, 40, 760, 600)))
 			for i := 0; i < phWavePeriod/8; i++ {
 				mo.Step(ScenePhysarum, true)
 			}
 		}
-		writePNG(t, dir+"/pulse.png", phGrid(shots, 4))
+		writePNG(t, fmt.Sprintf("%s/pulse_%d.png", dir, pre), phGrid(shots, 4))
 	}
 	// Typing, then Enter: an oat dropped and reached.
 	for _, sz := range sizes {
@@ -439,8 +439,7 @@ func TestPhysarumToastAndMaterials(t *testing.T) {
 
 // The budgets: the first frame (growing the dish included) must not stall the TUI, which
 // cycles through every scene when you click the HUD; a tick and a full-screen frame stay
-// cheap. Bounds are loose (a loaded machine, the race detector); the benchmarks report the
-// real numbers.
+// cheap. It logs the numbers; DXH_BIO_BUDGET=1 enforces ~30 ms / 2 ms / 3 ms.
 func TestPhysarumBudgets(t *testing.T) {
 	if testing.Short() {
 		t.Skip("timing")
@@ -466,7 +465,80 @@ func TestPhysarumBudgets(t *testing.T) {
 	})
 	frame := best(10, func() { mo.Frame(ScenePhysarum, 184, 44, CenteredAnchor(184, 44), nil) })
 	t.Logf("first frame %v, typing tick %v, 184×44 frame %v", first, tick, frame)
-	if first > 90*time.Millisecond || tick > 6*time.Millisecond || frame > 9*time.Millisecond {
+	if os.Getenv("DXH_BIO_BUDGET") == "" {
+		return // wall time on a shared CI runner proves little; set DXH_BIO_BUDGET=1 to enforce
+	}
+	if first > 30*time.Millisecond || tick > 2*time.Millisecond || frame > 3*time.Millisecond {
 		t.Fatalf("over budget: first frame %v, tick %v, frame %v", first, tick, frame)
+	}
+}
+
+// Enter pressed again and again, until the dish is full and drops replace live flakes: the
+// pulse keeps its pacemaker, the network stays linked, and each new flake must be reached.
+func TestPhysarumSurvivesEnterSpam(t *testing.T) {
+	var mo Motion
+	for i := 0; i < 100; i++ {
+		mo.Step(ScenePhysarum, true)
+	}
+	sim := mo.bio.physarum.sim
+	for d := 0; d < 12; d++ {
+		mo.Send(ScenePhysarum, true)
+		var o *phOat
+		for k := range sim.oats {
+			if p := &sim.oats[k]; p.used && p.dropped && p.born == sim.step {
+				o = p
+			}
+		}
+		for i := 0; i < 24; i++ { // three surveys, at the boosted pace
+			mo.Step(ScenePhysarum, true)
+		}
+		if o.reached != 0 && sim.netGap(o.x, o.y, 6) >= 6 {
+			t.Fatalf("drop %d: an isolated flake counts as reached", d)
+		}
+		if sim.oats[sim.pace].reached == 0 || !sim.oats[sim.pace].live() {
+			t.Fatalf("drop %d: the pacemaker is a flake the network hasn't reached", d)
+		}
+		if sim.linked < 3 {
+			t.Fatalf("drop %d: only %d flakes linked", d, sim.linked)
+		}
+	}
+}
+
+// The streaming swell really travels: over one cycle the band's distance along the network
+// goes out most of the network's reach and comes back.
+func TestPhysarumStreamingGoesOutAndBack(t *testing.T) {
+	var mo Motion
+	sim := mo.bio.physarum.ensure()
+	if sim.reach < 30*16 {
+		t.Fatalf("a fresh dish's network reaches only %d cells from the pacemaker", sim.reach/16)
+	}
+	var trace []int32
+	for k := 0; k < phWavePeriod; k++ {
+		trace = append(trace, sim.reach*(256-phCos[sim.wave*256/phWavePeriod])/512)
+		mo.Step(ScenePhysarum, true)
+	}
+	peak := 0
+	for k := range trace {
+		if trace[k] > trace[peak] {
+			peak = k
+		}
+	}
+	if trace[peak] < 25*16 || trace[0] > 4*16 || trace[len(trace)-1] > 6*16 {
+		t.Fatalf("the swell reaches %d cells out, starts at %d and ends at %d", trace[peak]/16, trace[0]/16, trace[len(trace)-1]/16)
+	}
+	if peak < phWavePeriod/3 || peak > phWavePeriod*2/3 {
+		t.Fatalf("the swell turns back at tick %d of %d", peak, phWavePeriod)
+	}
+}
+
+// Odd anchors (no open area, a zero radius) still draw, and finish.
+func TestPhysarumDegenerateAnchors(t *testing.T) {
+	var mo Motion
+	for _, an := range []spaceAnchor{
+		{cx: 50, cy: 40, r: 0, top: 40, bottom: 40, chatTop: 0, chatBottom: 80},
+		{cx: 50, cy: 40, r: 30, top: 60, bottom: 20, chatTop: 0, chatBottom: 80},
+		{cx: -500, cy: 40, r: 30, top: 0, bottom: 80, chatTop: 0, chatBottom: 80},
+	} {
+		mo.Frame(ScenePhysarum, 60, 20, an, nil)
 	}
 }
