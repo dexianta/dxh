@@ -195,20 +195,6 @@ const (
 	matSunCorona     // comet: the sun's corona streamers, fading out
 	matSunProminence // comet: a prominence looping off the sun's limb
 
-	// slits: materials go here (at most 12)
-	matSlitsSlate     // slits: the barrier and the laser's housing
-	matSlitsHist      // slits: the histogram's tips and the curve it is heading for
-	matSlitsPolar     // slits: the polarisers (which-path)
-	matSlitsGreenHit  // slits: a 532 nm photon landing
-	matSlitsGreen     // slits: 532 nm marks on the detector
-	matSlitsGreenWave // slits: the 532 nm wave
-	matSlitsRedHit    // slits: a 633 nm photon landing
-	matSlitsRed       // slits: 633 nm marks
-	matSlitsRedWave   // slits: the 633 nm wave
-	matSlitsVioHit    // slits: a 405 nm photon landing
-	matSlitsVio       // slits: 405 nm marks
-	matSlitsVioWave   // slits: the 405 nm wave
-
 	// antenna: materials go here (at most 12)
 	matAntEHot    // antenna: the electric field lines near the antenna, and a spark's packet
 	matAntE       // antenna: field lines, electric cyan
@@ -576,20 +562,6 @@ var pixelPaletteDark = [matCount][3]string{
 	matSunGlow:          {"#FFC46A", "#FFC46A", "#FFC46A"},
 	matSunCorona:        {"#B8925C", "#B8925C", "#B8925C"},
 	matSunProminence:    {"#FF6F5E", "#FF6F5E", "#FF6F5E"},
-
-	// slits
-	matSlitsSlate:     {"#6E7D94", "#6E7D94", "#6E7D94"},
-	matSlitsHist:      {"#8A97AA", "#8A97AA", "#8A97AA"},
-	matSlitsPolar:     {"#E8B04A", "#E8B04A", "#E8B04A"},
-	matSlitsGreenHit:  {"#C8FFB0", "#C8FFB0", "#C8FFB0"},
-	matSlitsGreen:     {"#55C83C", "#55C83C", "#55C83C"},
-	matSlitsGreenWave: {"#2F7034", "#2F7034", "#2F7034"},
-	matSlitsRedHit:    {"#FFC4B4", "#FFC4B4", "#FFC4B4"},
-	matSlitsRed:       {"#E8483A", "#E8483A", "#E8483A"},
-	matSlitsRedWave:   {"#8E3A30", "#8E3A30", "#8E3A30"},
-	matSlitsVioHit:    {"#E2D2FF", "#E2D2FF", "#E2D2FF"},
-	matSlitsVio:       {"#9466F0", "#9466F0", "#9466F0"},
-	matSlitsVioWave:   {"#5C46AE", "#5C46AE", "#5C46AE"},
 
 	// antenna
 	matAntEHot:    {"#C4F3FF", "#C4F3FF", "#C4F3FF"},

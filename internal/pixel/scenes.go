@@ -43,7 +43,6 @@ const (
 	ScenePhage      Scene = "phage"      // bacteriophage T4 lands on E. coli and injects its genome
 	SceneChromatin  Scene = "chromatin"  // fly from the DNA helix out to a whole chromosome and back
 	SceneOrbital    Scene = "orbital"    // the hydrogen atom's electron clouds, quantum beats and photons
-	SceneSlits      Scene = "slits"      // the double slit: single photons build the fringes
 	SceneAntenna    Scene = "antenna"    // a dipole antenna: field loops pinch off and glide away as light
 	SceneLorenz     Scene = "lorenz"     // the Lorenz attractor and the butterfly effect
 	SceneMandelbrot Scene = "mandelbrot" // an endless dive into Seahorse Valley and back
@@ -86,7 +85,6 @@ var sceneOrder = []Scene{
 	SceneATP,
 	ScenePhage,
 	SceneOrbital,
-	SceneSlits,
 	SceneAntenna,
 	SceneLorenz,
 	SceneMandelbrot,
@@ -163,8 +161,6 @@ func Alias(raw string) (Scene, bool) {
 		return SceneChromatin, true
 	case "orbital", "orbitals", "atom", "hydrogen", "electron", "quantum", "wavefunction", "schrodinger", "schrödinger":
 		return SceneOrbital, true
-	case "slits", "slit", "double-slit", "doubleslit", "interference", "young", "duality", "wave-particle", "fringes":
-		return SceneSlits, true
 	case "antenna", "dipole", "radiation", "radio", "hertz", "em", "electromagnetic", "maxwell", "transmitter", "rf", "broadcast":
 		return SceneAntenna, true
 	case "lorenz", "attractor", "butterfly", "chaos", "strange-attractor", "butterfly-effect", "lorenz63":
@@ -214,7 +210,7 @@ func Title(s Scene) string {
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
 		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings, SceneRadar,
 		SceneDisco, SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
-		SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneSlits, SceneAntenna, SceneLorenz, SceneMandelbrot:
+		SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot:
 		return string(s)
 	default:
 		return string(SceneWarp)

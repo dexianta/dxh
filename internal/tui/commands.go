@@ -206,7 +206,6 @@ var slashCommands = []slashCommand{
 			{Value: "phage", Desc: "Bacteriophage T4 over E. coli; Enter lands it to inject its genome"},
 			{Value: "chromatin", Desc: "Fly from the DNA helix out to a whole chromosome; Enter tags a gene"},
 			{Value: "orbital", Desc: "Hydrogen's electron clouds and quantum beats; Enter fires a photon"},
-			{Value: "slits", Desc: "Double slit: single photons build fringes; Enter marks which slit"},
 			{Value: "antenna", Desc: "A dipole antenna's field loops pinch off as light; Enter is a spark"},
 			{Value: "lorenz", Desc: "The Lorenz attractor in 3D; Enter shows the butterfly effect"},
 			{Value: "mandelbrot", Desc: "An endless dive into Seahorse Valley; Enter blooms a Julia set"},
