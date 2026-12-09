@@ -351,6 +351,18 @@ const (
 	matPhageMemDim   // phage: lipid tails, peptidoglycan, the cytoplasm's ribosomes
 
 	// chromatin: materials go here (at most 12)
+	matChrH3       // chromatin: histone H3
+	matChrH4       // chromatin: histone H4
+	matChrH2A      // chromatin: histone H2A
+	matChrH2B      // chromatin: histone H2B
+	matChrShade    // chromatin: the histones' shadowed side
+	matChrH1       // chromatin: linker histone H1 (and the kinetochores)
+	matChrFibre    // chromatin: the chromatin fibre in the loops
+	matChrBody     // chromatin: the chromosome (DAPI blue)
+	matChrBodyLit  // chromatin: the chromosome's lit side
+	matChrBand     // chromatin: the chromosome's dark bands and shadow
+	matChrScaffold // chromatin: the protein scaffold (condensin, topoisomerase II)
+	matChrGFP      // chromatin: the fluorescent label Enter brings
 
 	// orbital: materials go here (at most 12)
 	matOrbPlusHi    // orbital: a + lobe, near side
@@ -721,6 +733,18 @@ var pixelPaletteDark = [matCount][3]string{
 	matPhageMemDim:   {"#7C5446", "#7C5446", "#7C5446"},
 
 	// chromatin
+	matChrH3:       {"#E4788A", "#E4788A", "#E4788A"},
+	matChrH4:       {"#F2A06A", "#F2A06A", "#F2A06A"},
+	matChrH2A:      {"#E9CF7A", "#E9CF7A", "#E9CF7A"},
+	matChrH2B:      {"#C08AD6", "#C08AD6", "#C08AD6"},
+	matChrShade:    {"#6E4656", "#6E4656", "#6E4656"},
+	matChrH1:       {"#5FD0C0", "#5FD0C0", "#5FD0C0"},
+	matChrFibre:    {"#A895D6", "#A895D6", "#A895D6"},
+	matChrBody:     {"#7E8FE8", "#7E8FE8", "#7E8FE8"},
+	matChrBodyLit:  {"#CFD8FF", "#CFD8FF", "#CFD8FF"},
+	matChrBand:     {"#3E4A9A", "#3E4A9A", "#3E4A9A"},
+	matChrScaffold: {"#F6D48A", "#F6D48A", "#F6D48A"},
+	matChrGFP:      {"#6CFF9A", "#6CFF9A", "#6CFF9A"},
 
 	// orbital
 	matOrbPlusHi:    {"#FFCB7A", "#FFCB7A", "#FFCB7A"},
