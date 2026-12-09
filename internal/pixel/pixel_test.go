@@ -416,3 +416,28 @@ func TestEverySceneOpensWithSomethingToSee(t *testing.T) {
 		}
 	}
 }
+
+// Every scene still draws itself, and reads out, after days of typing and drifting: clocks
+// grow without bound, and angles or phases derived from them must keep wrapping cleanly.
+func TestScenesSurviveALongRunningClock(t *testing.T) {
+	Warm()
+	an := CenteredAnchor(180, 56)
+	for _, sc := range Scenes() {
+		mo := Motion{Pos: 2e6, Drift: 5e5, Vel: 1}
+		cells, _ := mo.Frame(sc, 180, 56, an, DemoBlips())
+		lit := 0
+		for _, c := range cells {
+			if c.Bits != 0 {
+				lit++
+			}
+		}
+		if lit < 40 {
+			t.Fatalf("%s: only %d lit cells on a long-running clock", sc, lit)
+		}
+		if Drifts(sc) && sc != SceneWarp {
+			if got := mo.Readout(sc, DemoBlips()); got == "" || strings.Contains(got, "NaN") || strings.Contains(got, "Inf") {
+				t.Fatalf("%s: readout %q on a long-running clock", sc, got)
+			}
+		}
+	}
+}

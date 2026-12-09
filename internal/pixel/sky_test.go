@@ -156,3 +156,30 @@ func TestCometTailsPointAwayFromTheSun(t *testing.T) {
 		check("dust", 0.35, matCometDust, matCometDustFar)
 	}
 }
+
+// The polar hexagon keeps its size however long the clock has run. (Its turning angle grows
+// without bound; a modulo that assumed a small angle went negative after a few hours and
+// spread a blocky blue-grey patch over the whole north of the planet.)
+func TestSaturnHexagonSameSizeOnALongRunningClock(t *testing.T) {
+	an := proseAnchor(230, 2, 54)
+	pole := func(pos float64) int {
+		c := newDotCanvas(460, 240)
+		drawSaturnField(c, an, ambientState{pos: pos, drift: 30})
+		n := 0
+		for i := range c.ink {
+			if c.ink[i] != inkNone && c.mat[i] == matSaturnPole {
+				n++
+			}
+		}
+		return n
+	}
+	fresh := pole(300)
+	if fresh < 20 {
+		t.Fatalf("expected a polar hexagon on a fresh clock, got %d dots", fresh)
+	}
+	for _, pos := range []float64{4e4, 3e5, 2e6} {
+		if n := pole(pos); float64(n) > float64(fresh)*1.4 || float64(n) < float64(fresh)*0.6 {
+			t.Fatalf("pos %.0f: the hexagon has %d dots, a fresh clock %d", pos, n, fresh)
+		}
+	}
+}

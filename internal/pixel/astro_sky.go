@@ -759,7 +759,7 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			if lat > 60 {
 				colat := 90 - lat
 				psi := lon // the hexagon turns with the planet
-				seg := math.Mod(psi+math.Pi*8, math.Pi/3) - math.Pi/6
+				seg := wrapModF(psi, math.Pi/3) - math.Pi/6 // psi grows without bound as the planet turns
 				hex := 13.5 * math.Cos(math.Pi/6) / math.Cos(seg)
 				switch {
 				case colat < 2.2:
