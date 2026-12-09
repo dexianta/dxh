@@ -91,7 +91,8 @@ func drawSpaceSceneForTest(c *dotCanvas, sc Scene, an spaceAnchor, pos, vel floa
 		drawTransitField(c, an, st)
 	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
 		SceneATP, ScenePhage, SceneChromatin, SceneOrbital,
-		SceneAntenna, SceneLorenz, SceneMandelbrot:
+		SceneAntenna, SceneLorenz, SceneMandelbrot,
+		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		var bio bioScenes
 		bio.of(sc).draw(c, an, st, 0)
 	default:

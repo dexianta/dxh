@@ -1,7 +1,8 @@
 package pixel
 
 // The biology, molecular, physics and maths scenes: dna, neuron, mitosis, physarum, turing,
-// ants, abyss, atp, phage, chromatin, orbital, antenna, lorenz and mandelbrot. Each lives in
+// ants, abyss, atp, phage, chromatin, orbital, antenna, lorenz, mandelbrot, julia, apollonian, penrose, primes, sunflower, fourier,
+// zeta, hopf and tesseract. Each lives in
 // its own bio_<name>.go as a <name>Bio type holding whatever it remembers between frames
 // (stateless scenes keep it empty), plus two constants:
 //
@@ -39,6 +40,15 @@ type bioScenes struct {
 	antenna    antennaBio
 	lorenz     lorenzBio
 	mandelbrot mandelbrotBio
+	julia      juliaBio
+	apollonian apollonianBio
+	penrose    penroseBio
+	primes     primesBio
+	sunflower  sunflowerBio
+	fourier    fourierBio
+	zeta       zetaBio
+	hopf       hopfBio
+	tesseract  tesseractBio
 }
 
 func (b *bioScenes) of(s Scene) bioScene {
@@ -71,6 +81,24 @@ func (b *bioScenes) of(s Scene) bioScene {
 		return &b.lorenz
 	case SceneMandelbrot:
 		return &b.mandelbrot
+	case SceneJulia:
+		return &b.julia
+	case SceneApollonian:
+		return &b.apollonian
+	case ScenePenrose:
+		return &b.penrose
+	case ScenePrimes:
+		return &b.primes
+	case SceneSunflower:
+		return &b.sunflower
+	case SceneFourier:
+		return &b.fourier
+	case SceneZeta:
+		return &b.zeta
+	case SceneHopf:
+		return &b.hopf
+	case SceneTesseract:
+		return &b.tesseract
 	}
 	return nil
 }
@@ -79,7 +107,8 @@ func isBio(s Scene) bool {
 	switch s {
 	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
 		SceneATP, ScenePhage, SceneChromatin, SceneOrbital,
-		SceneAntenna, SceneLorenz, SceneMandelbrot:
+		SceneAntenna, SceneLorenz, SceneMandelbrot,
+		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		return true
 	}
 	return false
@@ -115,6 +144,24 @@ func bioToast(s Scene) (string, bool) {
 		return lorenzToast, true
 	case SceneMandelbrot:
 		return mandelbrotToast, true
+	case SceneJulia:
+		return juliaToast, true
+	case SceneApollonian:
+		return apollonianToast, true
+	case ScenePenrose:
+		return penroseToast, true
+	case ScenePrimes:
+		return primesToast, true
+	case SceneSunflower:
+		return sunflowerToast, true
+	case SceneFourier:
+		return fourierToast, true
+	case SceneZeta:
+		return zetaToast, true
+	case SceneHopf:
+		return hopfToast, true
+	case SceneTesseract:
+		return tesseractToast, true
 	}
 	return "", false
 }
@@ -149,6 +196,44 @@ func bioAnimated(s Scene) bool {
 		return lorenzAnimated
 	case SceneMandelbrot:
 		return mandelbrotAnimated
+	case SceneJulia:
+		return juliaAnimated
+	case SceneApollonian:
+		return apollonianAnimated
+	case ScenePenrose:
+		return penroseAnimated
+	case ScenePrimes:
+		return primesAnimated
+	case SceneSunflower:
+		return sunflowerAnimated
+	case SceneFourier:
+		return fourierAnimated
+	case SceneZeta:
+		return zetaAnimated
+	case SceneHopf:
+		return hopfAnimated
+	case SceneTesseract:
+		return tesseractAnimated
 	}
 	return false
+}
+
+// drawBioPlaceholder stands in for a scene that isn't drawn yet: a sparse dot field and a soft
+// disc at the anchor.
+func drawBioPlaceholder(c *dotCanvas, an spaceAnchor, st ambientState) {
+	c.use(matFlash)
+	for y := 1; y < c.h; y += 7 {
+		for x := (y * 5) % 11; x < c.w; x += 11 {
+			c.set(x, y, inkFar)
+		}
+	}
+	r := 24
+	shift := int(wrapModF(st.pos+st.drift, 8))
+	for y := -r; y <= r; y++ {
+		for x := -r; x <= r; x++ {
+			if x*x+y*y <= r*r && (x+y)%2 == 0 {
+				c.set(int(an.cx)+x+shift, int(an.cy)+y, inkMid)
+			}
+		}
+	}
 }

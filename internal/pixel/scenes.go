@@ -46,6 +46,15 @@ const (
 	SceneAntenna    Scene = "antenna"    // a dipole antenna: field loops pinch off and glide away as light
 	SceneLorenz     Scene = "lorenz"     // the Lorenz attractor and the butterfly effect
 	SceneMandelbrot Scene = "mandelbrot" // an endless dive into Seahorse Valley and back
+	SceneJulia      Scene = "julia"      // Julia sets morphing as c walks the Mandelbrot set's edge
+	SceneApollonian Scene = "apollonian" // an Apollonian gasket: circles in circles, forever
+	ScenePenrose    Scene = "penrose"    // Penrose tiling: never repeating, zooming by the golden ratio
+	ScenePrimes     Scene = "primes"     // the Ulam spiral: primes and their mysterious diagonals
+	SceneSunflower  Scene = "sunflower"  // a sunflower head: seeds at the golden angle, Fibonacci spirals
+	SceneFourier    Scene = "fourier"    // Fourier epicycles: spinning circles drawing a picture
+	SceneZeta       Scene = "zeta"       // the Riemann zeta function on its critical line, through its zeros
+	SceneHopf       Scene = "hopf"       // the Hopf fibration: linked circles filling 3D space
+	SceneTesseract  Scene = "tesseract"  // a tesseract and the other 4D polytopes, rotating in 4D
 	SceneRadar      Scene = "radar"      // sessions as blips
 	SceneDisco      Scene = "disco"      // dance room behind the chat
 )
@@ -88,6 +97,15 @@ var sceneOrder = []Scene{
 	SceneAntenna,
 	SceneLorenz,
 	SceneMandelbrot,
+	SceneJulia,
+	SceneApollonian,
+	ScenePenrose,
+	ScenePrimes,
+	SceneSunflower,
+	SceneFourier,
+	SceneZeta,
+	SceneHopf,
+	SceneTesseract,
 	SceneRadar,
 	SceneDisco,
 }
@@ -165,8 +183,26 @@ func Alias(raw string) (Scene, bool) {
 		return SceneAntenna, true
 	case "lorenz", "attractor", "butterfly", "chaos", "strange-attractor", "butterfly-effect", "lorenz63":
 		return SceneLorenz, true
-	case "mandelbrot", "mandel", "fractal", "fractals", "seahorse", "julia", "minibrot":
+	case "mandelbrot", "mandel", "fractal", "fractals", "seahorse", "minibrot":
 		return SceneMandelbrot, true
+	case "julia", "julia-set", "juliaset", "rabbit", "douady", "basilica", "san-marco", "siegel":
+		return SceneJulia, true
+	case "apollonian", "gasket", "apollo", "circle-packing", "descartes", "circles":
+		return SceneApollonian, true
+	case "penrose", "tiling", "tiles", "kites", "darts", "kite", "dart", "aperiodic", "quasicrystal":
+		return ScenePenrose, true
+	case "primes", "prime", "ulam", "prime-spiral", "ulam-spiral", "sacks":
+		return ScenePrimes, true
+	case "sunflower", "phyllotaxis", "golden-angle", "golden", "fibonacci", "vogel":
+		return SceneSunflower, true
+	case "fourier", "epicycles", "epicycle", "series", "dft":
+		return SceneFourier, true
+	case "zeta", "riemann", "riemann-zeta", "critical-line", "zeros", "rh":
+		return SceneZeta, true
+	case "hopf", "fibration", "hopf-fibration", "villarceau", "s3", "linked":
+		return SceneHopf, true
+	case "tesseract", "4d", "hypercube", "polytope", "polytopes", "4-cube", "24-cell", "600-cell", "120-cell":
+		return SceneTesseract, true
 	case "radar", "sonar", "scope":
 		return SceneRadar, true
 	case "disco", "party", "club", "dance", "dancefloor":
@@ -210,7 +246,8 @@ func Title(s Scene) string {
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
 		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings, SceneRadar,
 		SceneDisco, SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
-		SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot:
+		SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot,
+		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		return string(s)
 	default:
 		return string(SceneWarp)

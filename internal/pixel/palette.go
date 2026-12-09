@@ -234,6 +234,24 @@ const (
 	matMbGold    // mandelbrot: …
 	matMbPale    // mandelbrot: …up to the pale gold at the set's edge, and Enter's flare
 
+	// julia: materials go here (at most 12)
+
+	// apollonian: materials go here (at most 12)
+
+	// penrose: materials go here (at most 12)
+
+	// primes: materials go here (at most 12)
+
+	// sunflower: materials go here (at most 12)
+
+	// fourier: materials go here (at most 12)
+
+	// zeta: materials go here (at most 12)
+
+	// hopf: materials go here (at most 12)
+
+	// tesseract: materials go here (at most 12)
+
 	// dna: materials go here (at most 8; reuse matFlash and plain inks where you can)
 	matDNAStrand // dna: the sugar-phosphate backbones' lit body
 	matDNALit    // dna: the backbones' highlight and the phosphate beads
@@ -598,6 +616,24 @@ var pixelPaletteDark = [matCount][3]string{
 	matMbAmber:   {"#F29A58", "#F29A58", "#F29A58"},
 	matMbGold:    {"#F7CD80", "#F7CD80", "#F7CD80"},
 	matMbPale:    {"#FFF0CC", "#FFF0CC", "#FFF0CC"},
+
+	// julia
+
+	// apollonian
+
+	// penrose
+
+	// primes
+
+	// sunflower
+
+	// fourier
+
+	// zeta
+
+	// hopf
+
+	// tesseract
 
 	// dna
 	matDNAStrand: {"#7F93B8", "#7F93B8", "#7F93B8"},
