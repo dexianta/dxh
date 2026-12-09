@@ -235,6 +235,18 @@ const (
 	matMbPale    // mandelbrot: …up to the pale gold at the set's edge, and Enter's flare
 
 	// julia: materials go here (at most 12)
+	matJuDeep   // julia: the far plane's stipple
+	matJuBand   // julia: the equipotential bands round K_c
+	matJuGlow   // julia: the glow hugging K_c
+	matJuEdge   // julia: J_c, K_c's crisp outline (ice)
+	matJuBright // julia: the outline's highlight, Enter's newest iterate
+	matJuBody   // julia: K_c's fill — the basins in step with the critical point's, and dust
+	matJuTintA  // julia: the basins in step with f(0) = c's
+	matJuTintB  // julia: …with f²(0)'s
+	matJuTintC  // julia: …with f³(0)'s
+	matJuRing   // julia: the Siegel disk's invariant curves, the basins' internal levels
+	matJuMap    // julia: the inset map of the Mandelbrot set
+	matJuMapLit // julia: c on the map, and the critical orbit Enter traces
 
 	// apollonian: materials go here (at most 12)
 
@@ -691,6 +703,18 @@ var pixelPaletteDark = [matCount][3]string{
 	matMbPale:    {"#FFF0CC", "#FFF0CC", "#FFF0CC"},
 
 	// julia
+	matJuDeep:   {"#1F2B4D", "#1F2B4D", "#1F2B4D"},
+	matJuBand:   {"#2E4677", "#2E4677", "#2E4677"},
+	matJuGlow:   {"#4C78B4", "#4C78B4", "#4C78B4"},
+	matJuEdge:   {"#A9DDF6", "#A9DDF6", "#A9DDF6"},
+	matJuBright: {"#F2FAFF", "#F2FAFF", "#F2FAFF"},
+	matJuBody:   {"#6F68B8", "#6F68B8", "#6F68B8"},
+	matJuTintA:  {"#C9668A", "#C9668A", "#C9668A"},
+	matJuTintB:  {"#4FAE92", "#4FAE92", "#4FAE92"},
+	matJuTintC:  {"#D2A055", "#D2A055", "#D2A055"},
+	matJuRing:   {"#B8A8F0", "#B8A8F0", "#B8A8F0"},
+	matJuMap:    {"#56658F", "#56658F", "#56658F"},
+	matJuMapLit: {"#FFD47E", "#FFD47E", "#FFD47E"},
 
 	// apollonian
 
