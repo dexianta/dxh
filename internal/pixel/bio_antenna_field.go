@@ -3,8 +3,9 @@ package pixel
 import "math"
 
 // The antenna scene's physics: the exact field of a point (Hertzian) electric dipole on the
-// z axis whose moment p(t) is any smooth function of time, here a steady carrier plus the
-// damped bursts Enter's spark adds.
+// z axis whose moment p(t) is any smooth function of time: here a carrier cos ωt whose
+// amplitude follows the typing (slowly, remembered tick by tick), plus the damped bursts
+// Enter's spark adds.
 //
 // With the Hertz vector Π = p(t − r/c)/r ẑ (Gaussian units, outside the source),
 // B = (1/c) ∂t ∇×Π and E = ∇×∇×Π. ∇×Π = −sinθ ∂rΠ φ̂ is azimuthal, so E = ∇×(Aφ φ̂) lies in
