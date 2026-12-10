@@ -54,12 +54,13 @@ import (
 //     r/v))/r with Φ the orbital phase at the retarded time — a trailing two-armed spiral that
 //     records the chirp. Free particles in the plane are stretched and squeezed across the
 //     wave's path (along circles round the binary), never along it: that is how the dots sway.
-//   - It reached Livingston first and Hanford 6.9 ms later (the sites are ~3,000 km apart, at
-//     most 10 ms at light speed); LIGO's famous plot shows H1 shifted by those 6.9 ms and
+//   - It reached Livingston first and Hanford 6.9 ms later (the sites are ~3,000 km apart, so
+//     ~10 ms is the most it could be); LIGO's famous plot shows H1 shifted by those 6.9 ms and
 //     inverted "to account for the detectors' relative orientations".
 //
 // Liberties: time is slowed — ~150× at 30 Hz, ~165× late in the inspiral and ~480× through
-// the merger and ringdown, then sped up again as the last ripples leave (the whole event takes a
+// the merger and ringdown, then sped up again once the last ripples have faded on their way out
+// (they fade rather than leave, else the speed-up would strobe them; the whole event takes a
 // quarter of a second). The waves cross the screen at a quarter of light's speed, so their spiral
 // fits (a true wavelength is 80 GM/c² at 35 Hz, wider than the view); the strain is exaggerated
 // some 10²⁰-fold; the grid's brightness shows r·h₊ (as relativists plot it) through a soft tone

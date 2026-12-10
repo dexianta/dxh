@@ -15,6 +15,8 @@ const (
 	chirpSway       = 1.3  // dots: how far the grid sways along its circles at the waves' peak
 	chirpMPerDot    = 3.0  // strip: M of physical time per dot (≈ 1 ms)
 	chirpStripPost  = 45.0 // strip: the window stops scrolling here (M after the peak)
+	chirpTailFade0  = 46.0 // M after the peak: the waves left on the grid fade from here…
+	chirpTailFade1  = 80.0 // …to here, before time speeds up again
 	chirpEnterSlide = 0.45 // Enter: H1 slides back and flips from here…
 	chirpEnterMatch = 0.75 // …to here
 )
@@ -62,7 +64,7 @@ func chirpViewFor(c *dotCanvas, an spaceAnchor) chirpView {
 		bx0: x0, bx1: x1, by0: y0, by1: y1}
 	if !column {
 		// The chat's centre, behind the prose: bright waves only round the binary.
-		v.fade = float64(1.7*halfH) * chirpAsp
+		v.fade = float64(2.4*halfH) * chirpAsp
 	}
 	return v
 }
@@ -149,6 +151,8 @@ func drawChirp(c *dotCanvas, an spaceAnchor, st ambientState, enter float64) {
 func drawChirpGrid(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame) {
 	rIn := fr.nearR(m)
 	sway := chirpSway / v.s
+	// The last ripples fade as they leave, before time speeds up again (they would strobe).
+	tail := 1 - smoothstep(chirpTailFade0, chirpTailFade1, fr.t)
 	ox, oy := wrapMod(int(v.cx), chirpGrid), wrapMod(int(v.cy), chirpGrid)
 	for Y := oy; Y < c.h; Y += chirpGrid {
 		for X := ox; X < c.w; X += chirpGrid {
@@ -159,7 +163,7 @@ func drawChirpGrid(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame) {
 			}
 			th := math.Atan2(py, px)
 			ph, amp, _ := m.at(fr.t - r/chirpWave)
-			a := amp / m.aPeak * smoothstep(float64(rIn*0.3), float64(rIn*0.8), r)
+			a := amp / m.aPeak * smoothstep(float64(rIn*0.3), float64(rIn*0.8), r) * tail
 			arg := float64(2*th) - ph
 			sn, cs := math.Sin(arg), math.Cos(arg)
 			th2 := th + float64(sway*a*sn)/r

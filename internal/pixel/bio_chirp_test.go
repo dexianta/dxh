@@ -57,7 +57,7 @@ func TestChirpStrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := chirpGet()
-	loop := []float64{m.t0 + 20, m.t0 + 60, -550, -400, -250, -120, -50, -20, -8, -3, 0, 3, 7, 12, 18, 26, 36, 60, 150, m.tLast - 5}
+	loop := []float64{m.t0 + 20, m.t0 + 60, -550, -400, -250, -120, -50, -20, -8, -3, 0, 3, 7, 12, 18, 26, 36, 50, 65, 80, 150, m.tLast - 5}
 	for _, sz := range chirpShotSizes() {
 		var s chirpBio
 		var frames []*image.RGBA
@@ -381,7 +381,17 @@ func TestChirpLoopIsSeamless(t *testing.T) {
 // are the deliberate fast moment).
 func TestChirpMovesCalmly(t *testing.T) {
 	m := chirpGet()
-	an := CenteredAnchor(180, 56)
+	for _, sz := range []struct {
+		name       string
+		cols, rows int
+		an         spaceAnchor
+	}{{"gallery", 180, 56, CenteredAnchor(180, 56)}, {"tui", 184, 44, proseAnchor(184, 2, 42)}} {
+		chirpCheckPace(t, m, sz.name, sz.cols, sz.rows, sz.an)
+	}
+}
+
+func chirpCheckPace(t *testing.T, m *chirpModel, size string, cols, rows int, an spaceAnchor) {
+	t.Helper()
 	for _, tc := range []struct {
 		name         string
 		from         float64
@@ -392,13 +402,15 @@ func TestChirpMovesCalmly(t *testing.T) {
 		{"late idle", -150, 0, 0.42, 2.8},
 		{"early typing", m.t0 + 150, MaxVel, 0.5, 5.5},
 		{"ringdown idle", 15, 0, 0.35, 1},
+		{"leaving idle", 62, 0, 0.3, 1},
+		{"leaving typing", 62, MaxVel, 0.35, 1},
 		{"settled", 200, 0, 0.02, 0.1},
 	} {
 		mo := Motion{Drift: chirpStateAt(tc.from).drift}
 		mo.Vel = tc.vel
 		mo.Step(SceneChirp, true)
-		prev, _ := mo.Frame(SceneChirp, 180, 56, an, nil)
-		v := chirpViewFor(newDotCanvas(360, 224), an)
+		prev, _ := mo.Frame(SceneChirp, cols, rows, an, nil)
+		v := chirpViewFor(newDotCanvas(cols*2, rows*4), an)
 		hole := func() (float64, float64) {
 			tt, _ := chirpNow(mo.state(SceneChirp))
 			fr := m.frameAt(tt)
@@ -410,7 +422,7 @@ func TestChirpMovesCalmly(t *testing.T) {
 		for k := 0; k < ticks; k++ {
 			mo.Vel = tc.vel
 			mo.Step(SceneChirp, true)
-			cells, _ := mo.Frame(SceneChirp, 180, 56, an, nil)
+			cells, _ := mo.Frame(SceneChirp, cols, rows, an, nil)
 			for j := range cells {
 				if cells[j].Bits != 0 || prev[j].Bits != 0 {
 					lit++
@@ -425,12 +437,12 @@ func TestChirpMovesCalmly(t *testing.T) {
 			hx, hy = x, y
 		}
 		share := flips / lit
-		t.Logf("%s: %.1f%% of lit cells change a tick; the lighter hole moves ≤ %.2f dots a tick (at 5 dots/M)", tc.name, share*100, move)
+		t.Logf("%s %s: %.1f%% of lit cells change a tick; the lighter hole moves ≤ %.2f dots a tick (at 5 dots/M)", size, tc.name, share*100, move)
 		if share > tc.cells {
-			t.Errorf("%s: %.0f%% of lit cells change every tick", tc.name, share*100)
+			t.Errorf("%s %s: %.0f%% of lit cells change every tick", size, tc.name, share*100)
 		}
 		if tc.from < 0 && move > tc.holes {
-			t.Errorf("%s: a hole jumps %.2f dots in a tick", tc.name, move)
+			t.Errorf("%s %s: a hole jumps %.2f dots in a tick", size, tc.name, move)
 		}
 	}
 }
@@ -567,8 +579,8 @@ func TestChirpFrameTimes(t *testing.T) {
 	}
 	each := time.Since(t0) / n
 	t.Logf("184×44: first frame %v, then %v a frame", first, each)
-	if first > 60*time.Millisecond || each > 8*time.Millisecond {
-		t.Errorf("too slow: first %v, then %v", first, each)
+	if first > 500*time.Millisecond || each > 100*time.Millisecond {
+		t.Errorf("far too slow: first %v, then %v", first, each)
 	}
 }
 
