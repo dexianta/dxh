@@ -67,13 +67,22 @@ type apollonianBio struct {
 func apClock(st ambientState) (int, float64) {
 	a, b := st.pos/apTypeLoop, st.drift/apIdleLoop
 	fa, fb := wrapModF(a, 1), wrapModF(b, 1)
-	f := fa + fb + apOpen
+	f := fa + fb + apOpenAt(st)
 	n := int(a-fa) + int(b-fb)
 	for f >= 1 {
 		f--
 		n++
 	}
 	return n, f
+}
+
+// apOpenAt is where this showing's dive opens (variety): the integer gasket itself at seed 0,
+// otherwise up to two thirds of a loop down (the curvatures already in the hundreds).
+func apOpenAt(st ambientState) float64 {
+	if st.seed == 0 {
+		return apOpen
+	}
+	return apOpen + float64(0.33*(st.vary(0x2A01, 0)+1))
 }
 
 // apEventStart is the fraction f at which the current Enter fired, on the current loop's
@@ -96,7 +105,7 @@ func (s *apollonianBio) readout(st ambientState, tick int) string {
 	n, f := apClock(st)
 	q := apQuadAt(&apCoxeter, &s.quad, n)
 	if st.event > 0 {
-		if g, ok := apEnterGap(apEventStart(st, f)); ok {
+		if g, ok := apEnterGapFor(st, apEventStart(st, f)); ok {
 			return apDescartesText(&g, &q)
 		}
 	}
@@ -146,6 +155,15 @@ func apCentral(v *apFlow, e *apCircle) (float64, bool) {
 // current loop's clock): along the nest closing in on q, the gap whose new circle is nearest
 // a quarter of the frame's short half-size across — a hero, at the middle of the picture.
 func apEnterGap(f0 float64) (apGap, bool) {
+	best, _ := apEnterBest(f0)
+	if best < 0 {
+		return apGap{}, false
+	}
+	return apWalk()[best], true
+}
+
+// apEnterBest is the index in apWalk of apEnterGap's gap (−1 for none), and the flow at f0.
+func apEnterBest(f0 float64) (int, apFlow) {
 	walk := apWalk()
 	v := apCoxeter.flow(f0)
 	best, bestD := -1, 0.0
@@ -159,10 +177,67 @@ func apEnterGap(f0 float64) (apGap, bool) {
 			best, bestD = i, d
 		}
 	}
+	return best, v
+}
+
+// apEnterGapFor is the gap this Enter lights (variety): apEnterGap's at seed 0; otherwise,
+// per Enter, it or one of its neighbours — the gaps beside it in the gap it was cut from, the
+// ones beside the next down, the nest's next gap up or down — any of them whose circle is
+// near the middle of the picture and between a third and three times the hero's size.
+func apEnterGapFor(st ambientState, f0 float64) (apGap, bool) {
+	if st.seed == 0 {
+		return apEnterGap(f0)
+	}
+	walk := apWalk()
+	best, v := apEnterBest(f0)
 	if best < 0 {
 		return apGap{}, false
 	}
-	return walk[best], true
+	want := float64(apOpenRho * apEnterSize)
+	cands := []apGap{walk[best]}
+	q := apZ{apCoxeter.qx, apCoxeter.qy}
+	try := func(g apGap) {
+		o, r, flip := v.circle(g.e.centre(), g.e.radius())
+		near := apAbs2(apSub(o, q)) < float64(apOpenRho*apOpenRho)*apEnterNear
+		if !flip && near && r > want*0.35 && r < want*2.8 {
+			cands = append(cands, g)
+		}
+	}
+	for _, i := range [2]int{best - 1, best} {
+		if i < 0 || i+1 >= len(walk) {
+			continue
+		}
+		for _, sib := range apSubGaps(&walk[i]) {
+			if sib.e != walk[i+1].e {
+				try(sib)
+			}
+		}
+	}
+	for _, i := range [2]int{best - 1, best + 1} {
+		if i >= 0 && i < len(walk) {
+			try(walk[i])
+		}
+	}
+	return cands[st.pick(0x2A02, st.eventKey(), len(cands))], true
+}
+
+// apEnterNear is how near the middle (squared, a share of the frame's short half-size) a
+// neighbouring gap's circle must be for Enter to light it instead of the hero.
+const apEnterNear = 0.42 * 0.42
+
+// apSubGaps are the three smaller gaps gap g's new circle cuts it into, each with its own
+// new circle.
+func apSubGaps(g *apGap) [3]apGap {
+	out := [3]apGap{
+		{a: g.a, b: g.b, c: g.e, d: g.c},
+		{a: g.a, b: g.e, c: g.c, d: g.b},
+		{a: g.e, b: g.b, c: g.c, d: g.a},
+	}
+	for i := range out {
+		n := &out[i]
+		n.e = apChild(&n.a, &n.b, &n.c, &n.d)
+	}
+	return out
 }
 
 // apDescartesText writes Descartes' theorem for the gap's circles at loop quadruple q:

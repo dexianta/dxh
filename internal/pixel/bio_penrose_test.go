@@ -734,6 +734,21 @@ func TestPenroseReadoutAndToast(t *testing.T) {
 // tiles, their outlines and the framing stay put), the light spreads outwards from the
 // centre tick by tick, no tick is a flash, and it leaves no trace.
 func TestPenroseEnterLightsTheArcs(t *testing.T) {
+	for k, seed := range varietySeeds {
+		t.Run(fmt.Sprintf("seed %x", seed), func(t *testing.T) { testPenroseEnter(t, seed, float64(3*k)) })
+	}
+}
+
+// testPenroseEnter checks Enter at one showing's seed, fired typed distance at (variety
+// moves where its light sets out, per Enter: it spreads out from there).
+func testPenroseEnter(t *testing.T, seed uint32, at float64) {
+	t.Helper()
+	state := func(u float64) ambientState {
+		st := penState(u)
+		st.seed, st.pos, st.eventPos = seed, at, at
+		st.drift -= at / penTypeLevel * penIdleLevel
+		return st
+	}
 	for _, tc := range []struct {
 		name string
 		an   spaceAnchor
@@ -742,13 +757,15 @@ func TestPenroseEnterLightsTheArcs(t *testing.T) {
 		for _, u := range []float64{0.2, 0.7, 3.1} {
 			var s penroseBio
 			plain := newDotCanvas(tc.w, tc.h)
-			s.draw(plain, tc.an, penState(u), 0)
-			v := newPenView(plain, tc.an, penState(u))
+			s.draw(plain, tc.an, state(u), 0)
+			fired := state(u)
+			fired.event = pixelEventTicks
+			v := newPenView(plain, tc.an, fired)
 			first := make([]int, tc.w*tc.h) // the tick each dot first lit up (0: never)
 			var prev *dotCanvas
 			peak := 0
 			for age := 0; age < pixelEventTicks; age++ {
-				st := penState(u)
+				st := state(u)
 				st.event = pixelEventTicks - age
 				c := newDotCanvas(tc.w, tc.h)
 				s.draw(c, tc.an, st, 0)
@@ -795,7 +812,7 @@ func TestPenroseEnterLightsTheArcs(t *testing.T) {
 			var sum, n [5]float64
 			for i, a := range first {
 				if a > 0 {
-					if b := int(v.radius(i%tc.w, i/tc.w) / 25); b < len(sum) {
+					if b := int(v.lightR(i%tc.w, i/tc.w) / 25); b < len(sum) {
 						sum[b] += float64(a)
 						n[b]++
 					}
@@ -813,7 +830,7 @@ func TestPenroseEnterLightsTheArcs(t *testing.T) {
 				}
 			}
 			after := newDotCanvas(tc.w, tc.h)
-			s.draw(after, tc.an, penState(u), 0)
+			s.draw(after, tc.an, state(u), 0)
 			for i := range after.ink {
 				if after.ink[i] != plain.ink[i] || after.mat[i] != plain.mat[i] {
 					t.Fatalf("%s u=%.1f: the light left a trace", tc.name, u)

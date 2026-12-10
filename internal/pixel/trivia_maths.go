@@ -69,7 +69,7 @@ var apollonianNotes = []string{
 func triviaApollonian(mo *Motion, st ambientState) (event string, standing []string) {
 	if st.event > 0 {
 		_, f := apClock(st)
-		if _, ok := apEnterGap(apEventStart(st, f)); ok {
+		if _, ok := apEnterGapFor(st, apEventStart(st, f)); ok {
 			return apollonianEnterNote, apollonianNotes
 		}
 	}
@@ -207,7 +207,7 @@ var fourierNotes = []string{
 
 func triviaFourier(mo *Motion, st ambientState) (event string, standing []string) {
 	s := &mo.bio.fourier
-	d := 0 // a scene not yet drawn opens on the first drawing
+	d := fourierFirst(st.seed) // a scene not yet drawn opens on the showing's first drawing
 	if s.started {
 		d = s.d
 	}
@@ -317,12 +317,13 @@ var tessStanding = func() (out [tessTour][]string) {
 
 func triviaTesseract(mo *Motion, st ambientState) (event string, standing []string) {
 	s := &mo.bio.tesseract
-	standing = tessStanding[s.at]
+	at := s.shown(st)
+	standing = tessStanding[at]
 	switch {
 	case s.morph > 0: // the next one coming in
 		return tessNotes[s.to], standing
 	case s.cool > 0: // only just arrived
-		return tessNotes[s.at], standing
+		return tessNotes[at], standing
 	}
 	return "", standing
 }

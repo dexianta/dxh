@@ -322,8 +322,8 @@ type prGroup struct {
 
 // enterGroup picks the diagonal Enter traces with n numbers placed: the rays sharing one
 // polynomial, ranked by their primes against expectation; seed varies the pick among the
-// best three.
-func (sp *prSpiral) enterGroup(n int, seed float64) *prGroup {
+// best three (and salt, the showing's mix of 7717, varies which way each Enter falls).
+func (sp *prSpiral) enterGroup(n int, seed float64, salt uint32) *prGroup {
 	last := n + sp.start - 1
 	type key struct {
 		lin bool
@@ -388,7 +388,7 @@ func (sp *prSpiral) enterGroup(n int, seed float64) *prGroup {
 	})
 	// From 41 the hero is Euler's diagonal, every time; from 1, vary among the best three.
 	pick := 0
-	h := hash01(int(wrapModF(seed*7.31, 1<<20)), 7717)
+	h := hash01(int(wrapModF(seed*7.31, 1<<20)), salt)
 	if sp.start != 1 {
 		h = 0
 	}

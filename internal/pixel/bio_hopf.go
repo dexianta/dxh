@@ -95,7 +95,7 @@ func (s *hopfBio) active(st ambientState) (hopfStory, bool) {
 		return s.story, true
 	}
 	if st.event > 0 && !(s.story.on && s.story.age < pixelEventTicks) {
-		sy := hopfPickPair(hopfPoseAt(st), st.eventPos)
+		sy := hopfPickPair(hopfPoseAt(st), st)
 		sy.age = st.eventAge()
 		return sy, true
 	}
@@ -104,8 +104,11 @@ func (s *hopfBio) active(st ambientState) (hopfStory, bool) {
 
 // hopfPickPair chooses Enter's two fibres: on the outer torus, a third of the ring apart (so
 // the two circles stand clearly apart), where the second passes through the first one's disc
-// well in front and inside the picture, varied by seed.
-func hopfPickPair(pose hopfPose, seed float64) hopfStory {
+// well in front and inside the picture, varied by the event. Variety: per Enter the pair may
+// stand a quarter or two fifths of the ring apart instead, and the showing deals the choice
+// among the best placed afresh.
+func hopfPickPair(pose hopfPose, st ambientState) hopfStory {
+	seed := st.eventPos
 	bases := hopfBases(pose)
 	rot := hopfCamera(pose, 0) // the roll doesn't change what's in front
 	outer := len(hopfRingSpecs) - 1
@@ -113,10 +116,15 @@ func hopfPickPair(pose hopfPose, seed float64) hopfStory {
 	for first < len(bases) && bases[first].ring != outer {
 		first++
 	}
-	best, bestScore := hopfStory{on: true, a: first, b: first + n/3}, math.Inf(-1)
+	apart := n / 3
+	if st.seed != 0 {
+		apart = [3]int{n / 3, n / 4, 2 * n / 5}[st.pick(0x8A01, st.eventKey(), 3)]
+	}
+	best, bestScore := hopfStory{on: true, a: first, b: first + apart}, math.Inf(-1)
 	salt := int(wrapModF(seed*7.31, 1<<20))
+	mix := st.mix(4671)
 	for j := 0; j < n; j++ {
-		for _, step := range [2]int{n / 3, -n / 3} {
+		for _, step := range [2]int{apart, -apart} {
 			k := j + step
 			if k < 0 || k >= n {
 				continue
@@ -128,7 +136,7 @@ func hopfPickPair(pose hopfPose, seed float64) hopfStory {
 			// In front, not far off centre, the disc facing the eye a little.
 			score := q.z - float64(0.35*math.Hypot(q.x, q.y))
 			score += float64(0.4 * math.Abs(ca.normal().dot(rot[2])))
-			score += float64(0.8 * hash01(salt+a*31+b*977, 4671))
+			score += float64(0.8 * hash01(salt+a*31+b*977, mix))
 			if score > bestScore {
 				best, bestScore = hopfStory{on: true, a: a, b: b}, score
 			}
@@ -144,7 +152,7 @@ func (s *hopfBio) advance(st ambientState, tick int) {
 }
 
 func (s *hopfBio) send(st ambientState, tick int) {
-	s.story = hopfPickPair(hopfPoseAt(st), st.eventPos)
+	s.story = hopfPickPair(hopfPoseAt(st), st)
 }
 
 func (s *hopfBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {

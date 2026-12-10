@@ -155,7 +155,7 @@ func (p *apPainter) side(x, y, z *apCircle, e *apDrawn) (apDrawn, float64, float
 // Descartes' theorem puts in it is traced round in light with its curvature written large;
 // then the light withdraws the way it came, and the picture is as it was.
 func (p *apPainter) enter(st ambientState, f float64, q *apQuad) {
-	g, ok := apEnterGap(apEventStart(st, f))
+	g, ok := apEnterGapFor(st, apEventStart(st, f))
 	if !ok {
 		return
 	}
@@ -202,10 +202,18 @@ func (p *apPainter) enter(st ambientState, f float64, q *apQuad) {
 			}
 		}
 	}
-	// The new circle, traced round from its top, and its curvature.
+	// The new circle, traced round from its top (per Enter, from anywhere round it, either
+	// way: variety), and its curvature.
 	lo, hi = stroke(4, 10, 12, 17.5)
 	if hi > lo {
-		pts := p.outlineArc(&e, apSteps(e.r, 2*math.Pi), math.Pi/2, 2*math.Pi)
+		from, way := math.Pi/2, 2*math.Pi
+		if st.seed != 0 {
+			from += float64(math.Pi * st.vary(0x2A03, st.eventKey()))
+			if st.chance(0x2A04, st.eventKey(), 0.5) {
+				way = -way
+			}
+		}
+		pts := p.outlineArc(&e, apSteps(e.r, 2*math.Pi), from, way)
 		n := float64(max(1, len(pts)-1))
 		for i, pt := range pts {
 			if u := float64(i) / n; u >= lo && u <= hi {

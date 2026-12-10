@@ -68,6 +68,9 @@ type penView struct {
 	shinePh   float64 // and its phase
 	age       float64 // Enter: ticks since it fired (−1 when none)
 	gen       int     // the current generation (0 … 3)
+
+	crest  [2]float64 // where the shimmer lights the gold arcs, and the teal (variety)
+	lx, ly float64    // Enter: where its light sets out from (the centre at seed 0)
 }
 
 // penDirs are the shimmer's five wave directions, 72° apart (one straight up).
@@ -146,13 +149,46 @@ func newPenViewAt(c *dotCanvas, an spaceAnchor, st ambientState, u float64) *pen
 	v.shineK = 2 * math.Pi / float64(penShineK*v.e0)
 	travel := float64(st.drift*penShineV) + float64(st.pos*penShineVT)
 	v.shinePh = float64(2*math.Pi) * wrapModF(travel, 1)
+	v.crest = [2]float64{0.55, 0.55}
 
 	// Enter's light is paced to the medallion, so it takes as long at every size.
 	v.traceV, v.traceC = v.rad/penTraceV, v.rad/penTraceC
+	v.lx, v.ly = v.cx, v.cy
 	if st.event > 0 {
 		v.age = float64(st.eventAge())
 	}
+	if st.seed != 0 {
+		v.vary(st)
+	}
 	return v
+}
+
+// vary sets this showing's small details (variety; none at seed 0): the shimmer's phase and
+// a touch of its wavelength, how readily it lights each colour of arc (so one showing leans
+// gold, another teal), and, per Enter, where the light sets out — the sun itself or a point
+// off it, paced to reach the far side of the rim as soon as it would from the centre.
+func (v *penView) vary(st ambientState) {
+	v.shineK = float64(v.shineK * (1 + float64(0.1*st.vary(0x3B01, 0))))
+	v.shinePh = wrapModF(v.shinePh+float64(math.Pi*(st.vary(0x3B02, 0)+1)), 2*math.Pi)
+	v.crest = [2]float64{0.55 + float64(0.1*st.vary(0x3B03, 0)), 0.55 + float64(0.1*st.vary(0x3B03, 1))}
+	if st.event <= 0 {
+		return
+	}
+	k := st.eventKey()
+	if st.chance(0x3B04, k, 0.25) {
+		return // from the sun, as it always did
+	}
+	off := float64(v.rad * (0.22 + float64(0.08*st.vary(0x3B05, k))))
+	sn, cs := mbSinCos(float64(math.Pi * st.vary(0x3B06, k)))
+	v.lx, v.ly = v.cx+float64(off*cs), v.cy-float64(off*sn)
+	v.traceV = (v.rad + off) / penTraceV
+	v.traceC = (v.rad + off) / penTraceC
+}
+
+// lightR is dot (x, y)'s distance from where Enter's light set out.
+func (v *penView) lightR(x, y int) float64 {
+	dx, dy := float64(x)+0.5-v.lx, float64(y)+0.5-v.ly
+	return math.Sqrt(float64(dx*dx) + float64(dy*dy))
 }
 
 // at is p on the canvas.
@@ -424,7 +460,7 @@ func drawPenrose(c *dotCanvas, an spaceAnchor, st ambientState, s *penScratch) {
 					if gl <= 0 || hash01(y*7919+x, 7319) >= float64(2.2*gl) {
 						return
 					}
-					switch lv := tr.level(t, v.radius(x, y)); {
+					switch lv := tr.level(t, v.lightR(x, y)); {
 					case lv == 2:
 						c.use(matPenTrace)
 						c.set(x, y, inkLight)
@@ -434,7 +470,7 @@ func drawPenrose(c *dotCanvas, an spaceAnchor, st ambientState, s *penScratch) {
 					case gl < 0.4:
 						c.use(dim)
 						c.set(x, y, inkHero)
-					case v.shimmerAt(s, x>>1, y>>2) > 0.55:
+					case v.shimmerAt(s, x>>1, y>>2) > v.crest[k]:
 						c.use(lit)
 						c.set(x, y, inkHero)
 					default:

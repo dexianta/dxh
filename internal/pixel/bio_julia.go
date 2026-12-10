@@ -90,9 +90,24 @@ const (
 // juOpenQ is where a fresh clock opens: into the Douady rabbit's hold.
 var juOpenQ = juHoldQ(juRabbit, 0.3)
 
+// juOpenStops are the holds a showing may open into (variety): the rabbit first (the classic
+// opening), then the other sets with an inside to bloom. The dendrite, all filaments, and the
+// dust between are left for the walk to reach.
+var juOpenStops = [...]int{juRabbit, juBasilica, juSiegel, juSanMarco, juAirplane, juCauliflower}
+
+// juOpenAt is where this showing's clock opens: the rabbit's hold at seed 0; otherwise one of
+// juOpenStops, a little earlier or later into its hold.
+func juOpenAt(st ambientState) float64 {
+	if st.seed == 0 {
+		return juOpenQ
+	}
+	k := juOpenStops[st.pick(0x1A01, 0, len(juOpenStops))]
+	return juHoldQ(k, 0.3+float64(0.12*st.vary(0x1A02, 0)))
+}
+
 // juClock is the walk's loop time (0 … 1).
 func juClock(st ambientState) float64 {
-	return wrapModF(float64(st.pos/juTypeLoop)+float64(st.drift/juIdleLoop)+juOpenQ, 1)
+	return wrapModF(float64(st.pos/juTypeLoop)+float64(st.drift/juIdleLoop)+juOpenAt(st), 1)
 }
 
 // juliaBio remembers the fields last drawn (a memo: drawing the same state twice draws the

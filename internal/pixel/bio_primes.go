@@ -98,11 +98,22 @@ type primesBio struct {
 	}
 }
 
-// primesLoop is where the clock is in the loop (0 … 1) and which loop it is.
+// primesLoop is where the clock is in the loop (0 … 1) and which loop it is (0: the spiral
+// from 1, 1: from 41). Variety: a showing may open on the spiral from 41 instead, a little
+// less or more grown.
 func primesLoop(st ambientState) (phase float64, loop int) {
-	t := float64(st.pos/primesTypeLoop) + float64(st.drift/primesIdleLoop) + primesOpen
+	t := float64(st.pos/primesTypeLoop) + float64(st.drift/primesIdleLoop) + primesOpenAt(st)
 	f := math.Floor(t)
-	return t - f, int(wrapModF(f, 2))
+	return t - f, int(wrapModF(f+float64(st.pick(0x4C01, 0, 2)), 2))
+}
+
+// primesOpenAt is where this showing's clock opens: primesOpen at seed 0, otherwise up to
+// 0.06 of a loop either side (still well grown, well short of full).
+func primesOpenAt(st ambientState) float64 {
+	if st.seed == 0 {
+		return primesOpen
+	}
+	return primesOpen + float64(0.06*st.vary(0x4C02, 0))
 }
 
 // primesStart is the number at the centre: 1 (Ulam) on even loops, 41 (Euler) on odd ones.
@@ -198,7 +209,7 @@ func (s *primesBio) eventPhase(st ambientState) float64 {
 	if s.evSet && s.evPos == st.eventPos {
 		drift = s.evDrift
 	}
-	t := float64(st.eventPos/primesTypeLoop) + float64(drift/primesIdleLoop) + primesOpen
+	t := float64(st.eventPos/primesTypeLoop) + float64(drift/primesIdleLoop) + primesOpenAt(st)
 	return t - math.Floor(t)
 }
 
@@ -208,7 +219,7 @@ func (s *primesBio) enterGroup(sp *prSpiral, st ambientState) *prGroup {
 	if p := &s.pick; p.sp == sp && p.n == n && p.seed == st.eventPos {
 		return p.g
 	}
-	g := sp.enterGroup(n, st.eventPos)
+	g := sp.enterGroup(n, st.eventPos, st.mix(7717))
 	s.pick.sp, s.pick.n, s.pick.seed, s.pick.g = sp, n, st.eventPos, g
 	return g
 }
