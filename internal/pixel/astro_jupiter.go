@@ -97,7 +97,7 @@ type jupiterLook struct {
 
 func newJupiterLook(seed uint32) jupiterLook {
 	return jupiterLook{
-		grsLon: jupiterGRSLon + float64(1.1*varyJitter(seed, 1650, 0)), // always on the face we see at first
+		grsLon: jupiterGRSLon + float64(0.9*varyJitter(seed, 1650, 0)), // always on the face we see at first
 		ba:     0.16 + float64(0.045*varyJitter(seed, 1650, 1)),
 		pearl:  0.33 + float64(0.04*varyJitter(seed, 1650, 2)),
 		barges: 5 + []int{0, 1, -1}[varyPick(seed, 1650, 3, 3)],
@@ -736,11 +736,14 @@ func drawJupiterPlume(c *dotCanvas, g jupiterGeom, im jupiterImpact, days float6
 		}
 	}
 
+	// A bigger fragment throws a bigger plume (only a little bigger, so it stays in view).
+	grow := 1 + float64(0.6*(im.size-1))
+
 	// The fireball: a compact, white-hot ball climbing out of the atmosphere.
 	if age < 18 {
 		k := age / 18
-		h := 0.28 * math.Sqrt(k) * im.size
-		rad := (0.03 + 0.08*k) * im.size
+		h := 0.28 * math.Sqrt(k) * grow
+		rad := (0.03 + 0.08*k) * grow
 		for i := 0; i < 110; i++ {
 			ang := hash01(i, 1636^im.salt) * 2 * math.Pi
 			rr := rad * math.Sqrt(hash01(i, 1637^im.salt))
@@ -764,7 +767,7 @@ func drawJupiterPlume(c *dotCanvas, g jupiterGeom, im jupiterImpact, days float6
 	// The plume: debris on ballistic arcs — the tallest launched first and fastest — mostly
 	// thrown back along the path the fragment came in on, so it lands in a crescent.
 	const flight = jupiterPlume - 6
-	hmax := 0.56 * im.size // radii (exaggerated, like the moons, so it reads)
+	hmax := 0.56 * grow // radii (exaggerated, like the moons, so it reads)
 	ps := im.salt
 	for k := 0; k < 540; k++ {
 		fr := 0.4 + 0.6*hash01(k, 1632^ps)
@@ -779,7 +782,7 @@ func drawJupiterPlume(c *dotCanvas, g jupiterGeom, im jupiterImpact, days float6
 		if hash01(k, 1639^ps) < 0.65 {
 			az = -1.3 + (hash01(k, 1634^ps)-0.5)*2
 		}
-		sp := 0.32 * fr * math.Sqrt(hash01(k, 1635^ps)) * tau * im.size
+		sp := 0.32 * fr * math.Sqrt(hash01(k, 1635^ps)) * tau * grow
 		var p [3]float64
 		for i := range p {
 			p[i] = site[i] + up[i]*h + (east[i]*math.Cos(az)+north[i]*math.Sin(az))*sp
@@ -807,11 +810,11 @@ func drawJupiterPlume(c *dotCanvas, g jupiterGeom, im jupiterImpact, days float6
 // rotates into view. In a varied showing each fragment strikes a little north or south of
 // the classic latitude and is bigger or smaller, and so are its plume and scar.
 func (s *jupiterSky) impact(days float64, tick int) {
-	lat := (jupiterImpactLat + float64(8*varyJitter(s.seed, 1652, tick)) + 5*(hash01(tick, 1610)-0.5)) * math.Pi / 180
+	lat := (jupiterImpactLat + float64(5*varyJitter(s.seed, 1652, tick)) + 5*(hash01(tick, 1610)-0.5)) * math.Pi / 180
 	// The screen longitude a little behind the left-hand limb, in System II.
 	a := -math.Pi/2 - 0.22 - 0.1*hash01(tick, 1609)
 	lon := wrapModF(a-jupiterRotation(days, 60), 2*math.Pi)
-	size := 1 + float64(0.35*varyJitter(s.seed, 1653, tick))
+	size := 1 + float64(0.3*varyJitter(s.seed, 1653, tick))
 	salt := uint32(varyPick(s.seed, 1654, tick, 1<<30))
 	s.impacts = append(s.impacts, jupiterImpact{lat: lat, lon: lon, tick: tick, size: size, salt: salt})
 	if len(s.impacts) > jupiterMaxScars {

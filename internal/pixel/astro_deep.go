@@ -232,7 +232,7 @@ func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *nebulaS
 	drawBackdropStars(c, st.mix(1303), 0.0012)
 
 	// Supernovae: shocks still rolling out, and the remnants left behind.
-	type shock struct{ x, y, r, p, turn float64 }
+	type shock struct{ x, y, r, p, grow float64 }
 	type remnant struct {
 		x, y float64
 		age  int
@@ -248,8 +248,9 @@ func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *nebulaS
 			x, y := blastAt(key)
 			if age < nebulaBlastTicks {
 				p := float64(age) / nebulaBlastTicks
-				// Each blast's flash throws its spikes at its own angle (varied showings).
-				shocks = append(shocks, shock{x, y, 2 + p*size*1.9, p, 0.3 * st.vary(1330, at)})
+				// In a varied showing each blast's flash is a little bigger or smaller, its long
+				// spikes and its short ones each their own length.
+				shocks = append(shocks, shock{x, y, 2 + p*size*1.9, p, 1 + float64(0.25*st.vary(1330, at))})
 			} else if key >= 0 {
 				remnants = append(remnants, remnant{x, y, age})
 			}
@@ -448,18 +449,24 @@ func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *nebulaS
 		if s.p < 0.3 {
 			f := math.Sin(s.p / 0.3 * math.Pi)
 			c.use(matBinaryHot)
-			c.disc(s.x, s.y, 3+10*f, inkNear, func(x, y int) bool { return (x+y)%2 == 0 })
+			fr, cr := 3+10*f, 1.5+5*f
+			if s.grow != 1 {
+				fr, cr = float64(fr*s.grow), float64(cr*s.grow)
+			}
+			c.disc(s.x, s.y, fr, inkNear, func(x, y int) bool { return (x+y)%2 == 0 })
 			c.use(matFlash)
-			c.disc(s.x, s.y, 1.5+5*f, inkLight, nil)
+			c.disc(s.x, s.y, cr, inkLight, nil)
+			short := 0.45
+			if s.grow != 1 { // the short spikes vary the other way
+				short = 0.45 - float64(0.6*(s.grow-1))
+			}
 			for _, d := range [][2]float64{{1.6, 0}, {-1.6, 0}, {0, 1}, {0, -1}, {1, 0.7}, {-1, 0.7}, {1, -0.7}, {-1, -0.7}} {
 				l := 8 + 40*f
-				if d[0] != 0 && d[1] != 0 {
-					l *= 0.45
+				if s.grow != 1 {
+					l = float64(l * s.grow)
 				}
-				if s.turn != 0 { // turn the spikes (in round terms: x is drawn 1.6 wide)
-					ux, uy := d[0]/1.6, d[1]
-					ct, sn := math.Cos(s.turn), math.Sin(s.turn)
-					d = [2]float64{(float64(ux*ct) - float64(uy*sn)) * 1.6, float64(ux*sn) + float64(uy*ct)}
+				if d[0] != 0 && d[1] != 0 {
+					l *= short
 				}
 				for sp := 2.0; sp < l; sp++ {
 					ink := inkLight
@@ -988,13 +995,13 @@ func drawCollisionField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		c.disc(x, y, 1.1*vis+0.3, inkLight, nil)
 	}
 	// Enter: a starburst flash in one of the cores. In a varied showing each Enter has its
-	// own pink, its own size and tilt of the ring, and fresh knots of new stars lighting up
-	// round the core one after another.
+	// own colour (pink, the blue of young clusters, or white), its own size and tilt of the
+	// ring, and fresh pink knots of new stars lighting up round the core one after another.
 	if st.event > 0 {
 		p := st.eventPhase()
 		ek := st.eventKey()
 		x, y := at(int(hash01(int(st.eventPos), 1406) * 2))
-		c.use([]pixelMat{matKilonova, matCollideKnot, matGalaxyNebula}[st.pick(1430, ek, 3)])
+		c.use([]pixelMat{matKilonova, matCollideYoung, matFlash}[st.pick(1430, ek, 3)])
 		c.disc(x, y, 2+6*math.Sin(p*math.Pi), inkLight, func(px, py int) bool { return (px*3+py)%2 == 0 })
 		r := 3 + p*size*0.8
 		if st.seed == 0 {
@@ -1020,8 +1027,9 @@ func drawCollisionField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				d := size * (0.12 + float64(0.4*hash01(ek*37+i, ks)))
 				kx, ky := x+float64(math.Cos(ang)*d*1.15), y+float64(math.Sin(ang)*d*0.7)
 				c.set(roundInt(kx), roundInt(ky), inkLight)
-				c.set(roundInt(kx)+1, roundInt(ky), inkNear)
-				c.set(roundInt(kx)-1, roundInt(ky), inkNear)
+				for _, o := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {2, 0}, {-2, 0}} {
+					c.set(roundInt(kx)+o[0], roundInt(ky)+o[1], inkNear)
+				}
 			}
 		}
 	}

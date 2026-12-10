@@ -6,11 +6,11 @@ import (
 	"testing"
 )
 
-// The space scenes that vary in small details (jupiter, saturn, earth, nebula, collision,
-// transit, galaxy): their invariants hold in every showing, not only the classic one.
-var astroVaried = []Scene{SceneJupiter, SceneSaturn, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy}
+// The skies that vary in small details (jupiter, saturn, earth, nebula, collision, transit,
+// galaxy): their invariants hold in every showing, not only the classic one.
+var astroBScenes = []Scene{SceneJupiter, SceneSaturn, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy}
 
-func litCells(cells []Cell) int {
+func astroBLit(cells []Cell) int {
 	n := 0
 	for _, c := range cells {
 		if c.Bits != 0 {
@@ -20,7 +20,7 @@ func litCells(cells []Cell) int {
 	return n
 }
 
-func diffCells(a, b []Cell) int {
+func astroBDiff(a, b []Cell) int {
 	n := 0
 	for i := range a {
 		if a[i] != b[i] {
@@ -32,23 +32,23 @@ func diffCells(a, b []Cell) int {
 
 // Every showing opens with something to see, differs from the classic one, and still draws
 // itself (and reads out) on a long-running clock.
-func TestAstroVarietyOpensDiffersAndSurvives(t *testing.T) {
+func TestAstroBVarietyOpensDiffersAndSurvives(t *testing.T) {
 	Warm()
 	an := CenteredAnchor(180, 56)
-	for _, sc := range astroVaried {
+	for _, sc := range astroBScenes {
 		classic, _ := (&Motion{}).Frame(sc, 180, 56, an, nil)
 		for _, seed := range varietySeeds {
 			mo := Motion{Seed: seed}
 			cells, _ := mo.Frame(sc, 180, 56, an, nil)
-			if lit := litCells(cells); lit < 200 {
+			if lit := astroBLit(cells); lit < 200 {
 				t.Fatalf("%s seed %#x: only %d lit cells on a fresh clock", sc, seed, lit)
 			}
-			if seed != 0 && diffCells(cells, classic) < 20 {
+			if seed != 0 && astroBDiff(cells, classic) < 20 {
 				t.Fatalf("%s seed %#x: the showing should differ from the classic one", sc, seed)
 			}
 			long := Motion{Seed: seed, Pos: 2e6, Drift: 5e5, Vel: 1}
 			cells, _ = long.Frame(sc, 180, 56, an, nil)
-			if lit := litCells(cells); lit < 40 {
+			if lit := astroBLit(cells); lit < 40 {
 				t.Fatalf("%s seed %#x: only %d lit cells on a long-running clock", sc, seed, lit)
 			}
 			if got := long.Readout(sc, nil); got == "" || strings.Contains(got, "NaN") || strings.Contains(got, "Inf") {
@@ -60,7 +60,7 @@ func TestAstroVarietyOpensDiffersAndSurvives(t *testing.T) {
 
 // Enter shows, in the picture, at every seed and at different moments: the frame with the
 // micro-event differs clearly from the same frame without it.
-func TestAstroVarietyEnterShows(t *testing.T) {
+func TestAstroBVarietyEnterShows(t *testing.T) {
 	Warm()
 	an := CenteredAnchor(120, 40)
 	for _, sc := range []Scene{SceneSaturn, SceneEarth, SceneCollision, SceneTransit, SceneGalaxy} {
@@ -74,7 +74,7 @@ func TestAstroVarietyEnterShows(t *testing.T) {
 				quiet := mo
 				quiet.Event = 0
 				without, _ := quiet.Frame(sc, 120, 40, an, nil)
-				if d := diffCells(with, without); d < 4 {
+				if d := astroBDiff(with, without); d < 4 {
 					t.Fatalf("%s seed %#x pos %.0f: Enter changed only %d cells", sc, seed, pos, d)
 				}
 			}
@@ -84,7 +84,7 @@ func TestAstroVarietyEnterShows(t *testing.T) {
 
 // The Galilean moons keep their 4:2:1 lock in every showing (each showing only starts them
 // at a different moment), and the readout, the notes and the picture trace the same moons.
-func TestJupiterVarietyKeepsTheLockAndAgrees(t *testing.T) {
+func TestAstroBVarietyJupiterKeepsTheLockAndAgrees(t *testing.T) {
 	lambda := func(m jupiterMoon, days float64) float64 { return 2*math.Pi*days/m.period + m.phase }
 	for _, seed := range varietySeeds {
 		for _, days := range []float64{0, 1.3, 100, 5000} {
@@ -119,7 +119,7 @@ func TestJupiterVarietyKeepsTheLockAndAgrees(t *testing.T) {
 
 // Each comet fragment, however big and wherever it strikes, lands just behind the morning
 // limb: its plume rises into view, its note shows, and its scar forms at the site.
-func TestJupiterVarietyImpacts(t *testing.T) {
+func TestAstroBVarietyJupiterImpacts(t *testing.T) {
 	an := CenteredAnchor(120, 40)
 	for _, seed := range varietySeeds {
 		for n, tick := range []int{30, 517, 1203, 2999} {
@@ -130,7 +130,7 @@ func TestJupiterVarietyImpacts(t *testing.T) {
 			if a := math.Remainder(im.lon+jupiterRotation(days, 60), 2*math.Pi); a > -math.Pi/2 || a < -math.Pi/2-0.5 {
 				t.Fatalf("seed %#x: impact at screen longitude %.2f, not just behind the left limb", seed, a)
 			}
-			if lat := im.lat * 180 / math.Pi; lat < -55 || lat > -33 || im.size < 0.6 || im.size > 1.4 {
+			if lat := im.lat * 180 / math.Pi; lat < -51.6 || lat > -36.4 || im.size < 0.7 || im.size > 1.3 {
 				t.Fatalf("seed %#x: impact at %.1f° size %.2f", seed, lat, im.size)
 			}
 			stepFor(&mo, SceneJupiter, 12)
@@ -156,7 +156,7 @@ func TestJupiterVarietyImpacts(t *testing.T) {
 
 // Every dive, at every seed, threads the Cassini Division on the near side of the rings,
 // exactly when the readout and the note say so.
-func TestSaturnVarietyProbeThreadsTheGap(t *testing.T) {
+func TestAstroBVarietySaturnProbeThreadsTheGap(t *testing.T) {
 	c := newDotCanvas(240, 160)
 	g := saturnFrame(c, CenteredAnchor(120, 40))
 	v := newSaturnView()
@@ -187,7 +187,7 @@ func TestSaturnVarietyProbeThreadsTheGap(t *testing.T) {
 
 // Whatever stretch of the world a showing flies over, the stars show only over the night
 // side and never in front of the planet.
-func TestEarthVarietyStarsOnlyAtNight(t *testing.T) {
+func TestAstroBVarietyEarthStarsOnlyAtNight(t *testing.T) {
 	an := spaceAnchor{cx: 290, cy: 110, r: 62, top: 40, bottom: 176, chatTop: 4, chatBottom: 176}
 	for _, seed := range varietySeeds {
 		for _, tc := range []struct {
@@ -218,7 +218,7 @@ func TestEarthVarietyStarsOnlyAtNight(t *testing.T) {
 
 // The notes keep their windows at every seed: the transit's dip note exactly while a planet
 // crosses, and the collision's stage notes with the shared run.
-func TestAstroVarietyNotesKeepTheirWindows(t *testing.T) {
+func TestAstroBVarietyNotesKeepTheirWindows(t *testing.T) {
 	for _, seed := range varietySeeds {
 		mo := Motion{Seed: seed}
 		for p := 0.0; p < 3000; p += 7 {
@@ -237,7 +237,7 @@ func TestAstroVarietyNotesKeepTheirWindows(t *testing.T) {
 
 // The pillars keep their order and stay on screen in every showing, so new stars and
 // supernovae are born where we can see them.
-func TestNebulaVarietyPillars(t *testing.T) {
+func TestAstroBVarietyNebulaPillars(t *testing.T) {
 	c := newDotCanvas(240, 160)
 	an := CenteredAnchor(120, 40)
 	for _, seed := range varietySeeds {
@@ -254,7 +254,7 @@ func TestNebulaVarietyPillars(t *testing.T) {
 }
 
 // Calm: at rest, a varied showing changes about as many cells per tick as the classic one.
-func TestAstroVarietyKeepsThePace(t *testing.T) {
+func TestAstroBVarietyKeepsThePace(t *testing.T) {
 	Warm()
 	an := CenteredAnchor(120, 40)
 	pace := func(sc Scene, seed uint32) int {
@@ -265,17 +265,75 @@ func TestAstroVarietyKeepsThePace(t *testing.T) {
 		for range 10 {
 			mo.Step(sc, true)
 			cells, _ := mo.Frame(sc, 120, 40, an, nil)
-			total += diffCells(prev, cells)
+			total += astroBDiff(prev, cells)
 			prev = cells
 		}
 		return total
 	}
-	for _, sc := range astroVaried {
+	for _, sc := range astroBScenes {
 		classic := pace(sc, 0)
 		for _, seed := range varietySeeds[1:] {
 			if got := pace(sc, seed); float64(got) > float64(classic)*2+40 || float64(got) < float64(classic)/2-40 {
 				t.Fatalf("%s seed %#x: %d cells changed over 10 ticks, the classic %d", sc, seed, got, classic)
 			}
+		}
+	}
+}
+
+// The biggest plume, from the southernmost strike, still falls back within 1.3 radii of the
+// disk's centre: the room there is when the disk is as big as the open area allows.
+func TestAstroBVarietyJupiterPlumeStaysInView(t *testing.T) {
+	an := CenteredAnchor(120, 40)
+	g := jupiterFrame(newDotCanvas(240, 160), an)
+	for _, tc := range []struct{ lat, size float64 }{{-51.5, 1.3}, {-46.5, 1}, {-36.5, 0.7}} {
+		low := 0.0
+		for age := 0; age < jupiterPlume; age++ {
+			c := newDotCanvas(240, 400) // room below, so nothing is clipped
+			drawJupiterPlume(c, g, jupiterImpact{lat: tc.lat * math.Pi / 180, lon: -math.Pi/2 - 0.27, size: tc.size}, 0, age)
+			for y := 0; y < c.h; y++ {
+				for x := 0; x < c.w; x++ {
+					if c.at(x, y) != inkNone {
+						low = math.Max(low, (float64(y)-g.cy)/g.rj)
+					}
+				}
+			}
+		}
+		if low > 1.3 {
+			t.Fatalf("lat %.1f size %.2f: the plume reaches %.2f radii below the centre", tc.lat, tc.size, low)
+		}
+	}
+}
+
+// Enter's supernova shows at every seed: a pillar star's, and once none is left, a cluster
+// giant's (both layouts are reseeded per showing).
+func TestAstroBVarietyNebulaEnterShows(t *testing.T) {
+	an := CenteredAnchor(120, 40)
+	flash := func(mo *Motion) int {
+		cells, _ := mo.Frame(SceneNebula, 120, 40, an, nil)
+		n := 0
+		for _, c := range cells {
+			if c.Bits != 0 && c.Mat == matFlash {
+				n++
+			}
+		}
+		return n
+	}
+	for _, seed := range varietySeeds {
+		mo := Motion{Seed: seed, Tick: 1000, Pos: 3000}
+		stepFor(&mo, SceneNebula, 3)
+		giant := false
+		for i := 0; i < 60 && !giant; i++ {
+			mo.Send(SceneNebula, true)
+			giant = mo.nebula.giants > 0
+			mo.Vel = 0
+			stepFor(&mo, SceneNebula, 2)
+			if n := flash(&mo); n < 6 {
+				t.Fatalf("seed %#x Enter %d (giant %v): only %d flash cells", seed, i, giant, n)
+			}
+			stepFor(&mo, SceneNebula, nebulaBlastTicks)
+		}
+		if !giant {
+			t.Fatalf("seed %#x: never reached the cluster's giants", seed)
 		}
 	}
 }

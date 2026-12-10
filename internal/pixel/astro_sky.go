@@ -705,9 +705,14 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	ey := saturnOuter*saturnTilt*g.rp + math.Abs(sr)*ex + 3
 	spokes := st.event > 0
 	spokeActivity := 0.5 + 0.5*math.Sin(hours*0.37) // spokes come and go
+	spokeBase := spokeActivity
 	if spokes {
 		spokeActivity = 1
 	}
+	// In a varied showing each Enter's flash catches the spokes along its own arc of the ring
+	// (on the near side), and its own burst of rays.
+	ek := st.eventKey()
+	spokeArc := math.Pi/2 + float64(1.1*st.vary(1125, ek))
 	f2 := saturnFlat * saturnFlat
 	for y := int(g.cy - ey); y <= int(g.cy+ey); y++ {
 		if y < 0 || y >= c.h {
@@ -755,7 +760,12 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				if rr > 1.62 && rr < 1.92 {
 					sp := math.Sin((theta-rot)*spokeN + 2*noise1(rr*3, st.mix(1111)) + spokePh)
 					if sp > 0.84 {
-						b *= 1 - 0.65*spokeActivity*smoothstep(0.84, 0.95, sp)
+						act := spokeActivity
+						if spokes && st.seed != 0 {
+							off := math.Abs(math.Remainder(theta-spokeArc, 2*math.Pi))
+							act = spokeBase + float64((1-spokeBase)*(1-smoothstep(0.6, 1.2, off)))
+						}
+						b *= 1 - 0.65*act*smoothstep(0.84, 0.95, sp)
 					}
 				}
 				if dither(x, y, b) {
@@ -959,7 +969,20 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		}
 		if st.event > 0 { // camera flash
 			f := math.Sin(st.eventPhase() * math.Pi)
-			c.disc(px, py, 1+4*f, inkLight, func(x, y int) bool { return (x+y)%2 == 0 })
+			if st.seed == 0 {
+				c.disc(px, py, 1+4*f, inkLight, func(x, y int) bool { return (x+y)%2 == 0 })
+			} else {
+				c.disc(px, py, 1+float64((4+1.5*st.vary(1126, ek))*f), inkLight, func(x, y int) bool { return (x+y)%2 == 0 })
+				rays := 4 + 2*st.pick(1127, ek, 3)
+				turn := math.Pi * st.vary(1128, ek)
+				for i := 0; i < rays; i++ {
+					a := turn + 2*math.Pi*float64(i)/float64(rays)
+					ca, sa := math.Cos(a), math.Sin(a)
+					for k := 2.0; k < 3+7*f; k++ {
+						c.set(roundInt(px+float64(ca*k*1.4)), roundInt(py+float64(sa*k)), inkNear)
+					}
+				}
+			}
 		}
 	}
 }
