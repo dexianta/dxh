@@ -16,6 +16,7 @@ type Motion struct {
 	Event           int     // micro-event ticks left after Enter
 	EventPos        float64 // Pos when the micro-event fired
 	Tick            int
+	part            float64 // how far into the next tick Advance has gone (0 ≤ part < 1)
 
 	nebula    nebulaSky
 	jupiter   jupiterSky
@@ -70,14 +71,38 @@ func (mo *Motion) Send(scene Scene, active bool) {
 // Step advances one tick: the event counts down, a shown (active) drifting scene keeps its
 // idle drift, the nebula records births and natural supernovae, and position integrates the
 // throttle as friction glides it to a calm stop.
-func (mo *Motion) Step(scene Scene, active bool) {
-	mo.Tick++
-	if mo.Event > 0 {
-		mo.Event--
+func (mo *Motion) Step(scene Scene, active bool) { mo.Advance(scene, active, 1) }
+
+// Advance moves the scene on by ticks, which may be a fraction (a tick is 120ms). The idle
+// drift and the distance typed move continuously, so a terminal drawing more often than once
+// a tick shows them gliding rather than stepping; what changes in whole ticks (the event
+// countdown, the throttle easing off, the skies that keep a memory) changes as each tick
+// completes. From a whole tick, Advance(1) is exactly one Step.
+func (mo *Motion) Advance(scene Scene, active bool, ticks float64) {
+	for ticks > 0 {
+		step := math.Min(ticks, 1-mo.part)
+		ticks -= step
+		mo.part += step
+		whole := mo.part >= 1-1e-9
+		if whole {
+			mo.part = 0
+			mo.Tick++
+			if mo.Event > 0 {
+				mo.Event--
+			}
+		}
+		if active && Drifts(scene) {
+			mo.Drift += float64(warpIdleDrift * step)
+		}
+		if whole {
+			mo.tickSkies(scene, active)
+		}
+		mo.glide(step, whole)
 	}
-	if active && Drifts(scene) {
-		mo.Drift += warpIdleDrift
-	}
+}
+
+// tickSkies steps the scenes that keep a memory, once a tick.
+func (mo *Motion) tickSkies(scene Scene, active bool) {
 	if active && scene == SceneNebula {
 		mo.nebula.advance(mo.nebulaTime(scene), mo.Tick)
 	}
@@ -90,11 +115,19 @@ func (mo *Motion) Step(scene Scene, active bool) {
 	if active && scene == SceneHole {
 		mo.hole.advance(mo.state(scene), mo.Tick)
 	}
+}
+
+// glide carries the position on at the current throttle for part of a tick; friction eases
+// the throttle off once a tick, gliding it to a calm stop.
+func (mo *Motion) glide(step float64, whole bool) {
 	if mo.Vel <= 0 {
 		mo.Vel = 0
 		return
 	}
-	mo.Pos += mo.Vel
+	mo.Pos += float64(mo.Vel * step)
+	if !whole {
+		return
+	}
 	mo.Vel = mo.Vel*pixelFriction - pixelDrag
 	if mo.Vel < pixelStopVel {
 		mo.Vel = 0

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dexianta/dxh/internal/pixel"
@@ -40,6 +41,57 @@ func (m *Model) triggerPixelSendEvent() {
 	}
 	scene, off, _, _ := m.pixelPreviewState()
 	m.pix.Send(scene, !off)
+}
+
+// While a scene is on screen and the terminal has focus, it's drawn about 20 times a second
+// instead of once a tick (120ms), moved on by the time that has actually passed, so the same
+// scene glides where it used to step, at the same speed. Out of focus, or with no scene
+// showing, it's back to once a tick.
+const (
+	pixelFrameEvery  = 50 * time.Millisecond
+	pixelTickLength  = 120 * time.Millisecond // one pixel.Motion tick
+	pixelFrameMaxGap = 250 * time.Millisecond // after a stall (sleep, a busy moment), don't leap
+)
+
+type pixelFrameMsg time.Time
+
+func pixelFrameCmd() tea.Cmd {
+	return tea.Tick(pixelFrameEvery, func(t time.Time) tea.Msg { return pixelFrameMsg(t) })
+}
+
+// pixelFramesWanted: the scene is on screen and the terminal has focus.
+func (m *Model) pixelFramesWanted() bool {
+	if !m.focused || m.mode != modeChat {
+		return false
+	}
+	snap, _ := m.mgr.Snapshot(m.activeTaskID)
+	return m.warpActive(snap)
+}
+
+// startPixelFrames starts the frame loop when it's wanted and not yet running.
+func (m *Model) startPixelFrames(now time.Time) tea.Cmd {
+	if m.pixelFrameOn || !m.pixelFramesWanted() {
+		return nil
+	}
+	m.pixelFrameOn, m.pixelFrameAt = true, now
+	return pixelFrameCmd()
+}
+
+// pixelFrame moves the scene on by the time since the last frame and asks for the next one;
+// when the scene is no longer wanted the loop ends and the tick moves it again.
+func (m *Model) pixelFrame(now time.Time) tea.Cmd {
+	if !m.pixelFrameOn {
+		return nil
+	}
+	if !m.pixelFramesWanted() {
+		m.pixelFrameOn = false
+		return nil
+	}
+	gap := min(max(now.Sub(m.pixelFrameAt), 0), pixelFrameMaxGap)
+	m.pixelFrameAt = now
+	scene, off, _, _ := m.pixelPreviewState()
+	m.pix.Advance(scene, !off, float64(gap)/float64(pixelTickLength))
+	return pixelFrameCmd()
 }
 
 // stepPixelMotion advances the scene one tick: position integrates velocity, friction

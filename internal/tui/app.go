@@ -236,6 +236,8 @@ type Model struct {
 	pixelScene      pixel.Scene     // ambient pixel scene (warp|europa|blackhole|…; see pixel.Scenes)
 	pix             pixel.Motion    // the scene clock: distance typed, throttle, idle drift, Enter event, sky memory
 	pixelKeyTimes   []time.Time     // recent composer keystrokes (wpm readout)
+	pixelFrameOn    bool            // the smooth frame loop is drawing the scene
+	pixelFrameAt    time.Time       // when the frame loop last moved the scene
 	pixelHovered    bool            // pointer is over the pixel HUD (hints at click)
 	pixelPreviewing bool            // transient: rendering a live preview while picking /pixel options
 	warpCache       warpRenderCache // last ambient scene frame (reused until something moves)
@@ -697,6 +699,12 @@ func (m *Model) taskPermissions(t core.Task) core.ProviderPermissions {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	model, cmd := m.update(msg)
+	if t, ok := msg.(tickMsg); ok {
+		// Alongside whatever the tick does: start drawing the scene smoothly if it's showing.
+		if frames := m.startPixelFrames(time.Time(t)); frames != nil {
+			cmd = tea.Batch(cmd, frames)
+		}
+	}
 	if topics := m.topicsOpenedCmd(); topics != nil {
 		cmd = tea.Batch(cmd, topics)
 	}
@@ -764,7 +772,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		m.now = time.Time(msg)
 		m.spinnerIdx = (m.spinnerIdx + 1) % len(spinnerFrames)
-		m.stepPixelMotion()
+		if !m.pixelFrameOn {
+			m.stepPixelMotion() // otherwise the frame loop moves the scene
+		}
 		if m.focused {
 			m.cursorBlinkTick++
 		}
@@ -1013,6 +1023,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, nil
+
+	case pixelFrameMsg:
+		return m, m.pixelFrame(time.Time(msg))
 
 	case catalogAssistantMsg:
 		m.receiveCatalogAssistant(msg)

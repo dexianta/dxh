@@ -301,6 +301,7 @@ func TestReloadAllowsExternallyRunningSession(t *testing.T) {
 
 func TestAutoUpdateChecksHourlyAndInstallsWhenSessionFinishes(t *testing.T) {
 	m, mgr, task := newUpdateTestModel(t, false)
+	m.pixelArtOff = true // the tick's commands below are the update check's, not the scene's frames
 	started := make(chan struct{})
 	events := make(chan core.Event, 8)
 	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
