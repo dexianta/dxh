@@ -14,8 +14,55 @@ const (
 	triviaShown = 125 // …of which a note shows for the first 15s
 )
 
+// triviaRead is the least time an event note stays up (from when it appeared), so one that
+// flashes by with Enter (about 2s) can still be read: ticks, 8.4s.
+const triviaRead = 70
+
+// triviaHeld is the last event note seen, kept up for triviaRead after it appeared.
+type triviaHeld struct {
+	scene       Scene
+	note        string
+	since, seen int // the tick it appeared, the tick it was last on screen
+}
+
 // Trivia is the note for what the scene shows right now, or "" for none.
 func (mo *Motion) Trivia(scene Scene) string {
+	event, standing := mo.triviaNow(scene)
+	if event != "" {
+		return event
+	}
+	return standing
+}
+
+// TriviaNote is the note to show: what the scene shows right now, except that an event note
+// stays up for triviaRead ticks after it appeared, even once its event is over, unless another
+// event note replaces it.
+func (mo *Motion) TriviaNote(scene Scene) string {
+	event, standing := mo.triviaNow(scene)
+	if event != "" {
+		return event
+	}
+	if h := mo.held; h.scene == scene && h.note != "" && mo.Tick-h.since < triviaRead {
+		return h.note
+	}
+	return standing
+}
+
+// holdTrivia records the scene's event note once a tick, for TriviaNote.
+func (mo *Motion) holdTrivia(scene Scene) {
+	event, _ := mo.triviaNow(scene)
+	if event == "" {
+		return
+	}
+	if h := &mo.held; h.scene != scene || h.note != event || h.seen < mo.Tick-1 {
+		*h = triviaHeld{scene: scene, note: event, since: mo.Tick}
+	}
+	mo.held.seen = mo.Tick
+}
+
+// triviaNow is the scene's event note ("" when none) and the standing note due now ("" when
+// it's the sky's turn to be quiet).
+func (mo *Motion) triviaNow(scene Scene) (string, string) {
 	st := mo.state(scene)
 	var event string
 	var standing []string
@@ -111,13 +158,10 @@ func (mo *Motion) Trivia(scene Scene) string {
 	case SceneTesseract:
 		event, standing = triviaTesseract(mo, st)
 	}
-	if event != "" {
-		return event
-	}
 	if len(standing) == 0 || mo.Tick%triviaEvery >= triviaShown {
-		return ""
+		return event, ""
 	}
-	return standing[(mo.Tick/triviaEvery)%len(standing)]
+	return event, standing[(mo.Tick/triviaEvery)%len(standing)]
 }
 
 const holeSpotNote = "Hot spot: gas your message lit, circling at 43% of light speed. It flares white as it swings towards you (Doppler beaming), and gravity shows it up to three times."

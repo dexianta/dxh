@@ -254,7 +254,7 @@ func (m *Model) placeTrivia(lines []string, top, right, hudY int, keepOut []warp
 	if m.pixelTriviaOff || m.pixelPreviewing {
 		return nil, 0, 0
 	}
-	text := m.pix.Trivia(m.pixelScene)
+	text := m.pix.TriviaNote(m.pixelScene)
 	width := min(warpTriviaCols, m.width/3)
 	if text == "" || width < 24 {
 		return nil, 0, 0

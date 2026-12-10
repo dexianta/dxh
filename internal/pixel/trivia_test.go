@@ -69,3 +69,36 @@ func TestTriviaNotesStayShortEverywhere(t *testing.T) {
 		}
 	}
 }
+
+// An event note stays up long enough to read, even when its event is over sooner, then gives
+// way; Trivia itself still reports only what's on screen now.
+func TestEventNotesStayUpLongEnoughToRead(t *testing.T) {
+	var mo Motion
+	for mo.Tick < triviaShown {
+		mo.Step(SceneHole, true) // past the opening standing note
+	}
+	mo.Send(SceneHole, true)
+	mo.Step(SceneHole, true)
+	since := mo.Tick
+	if got := mo.TriviaNote(SceneHole); got != holeSpotNote {
+		t.Fatalf("the hot spot's note should show, got %q", got)
+	}
+	ended := -1
+	for mo.Tick < since+triviaRead+20 {
+		mo.Step(SceneHole, true)
+		live := mo.Trivia(SceneHole) == holeSpotNote
+		if !live && ended < 0 {
+			ended = mo.Tick
+		}
+		shown := mo.TriviaNote(SceneHole) == holeSpotNote
+		if want := live || mo.Tick-since < triviaRead; shown != want {
+			t.Fatalf("tick %d (%d after it appeared, live %v): note shown %v, want %v", mo.Tick, mo.Tick-since, live, shown, want)
+		}
+	}
+	if ended < 0 || ended-since >= triviaRead {
+		t.Fatalf("the hot spot should be over before the hold ends for this test to bite (ended %d ticks in)", ended-since)
+	}
+	if got := mo.TriviaNote(SceneStarlings); got == holeSpotNote {
+		t.Fatal("a held note belongs to its own scene")
+	}
+}

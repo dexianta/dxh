@@ -22,8 +22,9 @@ type Motion struct {
 	jupiter   jupiterSky
 	supernova supernovaSky
 	starlings flock
-	hole      holeScene // the black hole's lensing maps and hot spots (blackhole.go)
-	bio       bioScenes // dna, neuron, mitosis, physarum, turing, ants, abyss (bio.go)
+	hole      holeScene  // the black hole's lensing maps and hot spots (blackhole.go)
+	bio       bioScenes  // dna, neuron, mitosis, physarum, turing, ants, abyss (bio.go)
+	held      triviaHeld // the last event note, kept up long enough to read (trivia.go)
 }
 
 // EventTicks is the micro-event's length in ticks; IdleDrift is the drift added per tick.
@@ -114,6 +115,9 @@ func (mo *Motion) tickSkies(scene Scene, active bool) {
 	}
 	if active && scene == SceneHole {
 		mo.hole.advance(mo.state(scene), mo.Tick)
+	}
+	if active {
+		mo.holdTrivia(scene)
 	}
 }
 
