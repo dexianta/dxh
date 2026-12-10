@@ -348,6 +348,22 @@ const (
 	matTesCoral     // tesseract: nearest the 4D eye
 	matTesCoralDim  // tesseract: nearest the 4D eye — at the back
 
+	// chirp: materials go here (at most 14)
+	matChirpGrid      // chirp: the faint grid of space
+	matChirpStretch   // chirp: grid stretched by a passing wave
+	matChirpStretchHi // chirp: grid stretched hard
+	matChirpCrest     // chirp: grid squeezed by a passing wave
+	matChirpCrestHi   // chirp: grid squeezed hard (and lit by the flash)
+	matChirpRing      // chirp: a photon ring
+	matChirpHalo      // chirp: a photon ring's faint glow
+	matChirpNotch     // chirp: a ring's dark image of its partner
+	matChirpFlash     // chirp: the merger's flash
+	matChirpTrace     // chirp: the strain trace so far
+	matChirpTraceDim  // chirp: the strip's baseline and the template ahead
+	matChirpMarker    // chirp: the strip's marker (now)
+	matChirpL1        // chirp: Livingston's trace (Enter)
+	matChirpH1        // chirp: Hanford's trace (Enter)
+
 	// dna: materials go here (at most 8; reuse matFlash and plain inks where you can)
 	matDNAStrand // dna: the sugar-phosphate backbones' lit body
 	matDNALit    // dna: the backbones' highlight and the phosphate beads
@@ -839,6 +855,22 @@ var pixelPaletteDark = [matCount][3]string{
 	matTesCoralLit:  {"#FFD3D6", "#FFD3D6", "#FFD3D6"},
 	matTesCoral:     {"#FF6F7E", "#FF6F7E", "#FF6F7E"},
 	matTesCoralDim:  {"#7A2F3B", "#7A2F3B", "#7A2F3B"},
+
+	// chirp
+	matChirpGrid:      {"#1F273B", "#1F273B", "#1F273B"},
+	matChirpStretch:   {"#4E3870", "#4E3870", "#4E3870"},
+	matChirpStretchHi: {"#A473C8", "#A473C8", "#A473C8"},
+	matChirpCrest:     {"#4C78CC", "#4C78CC", "#4C78CC"},
+	matChirpCrestHi:   {"#A6C8FA", "#A6C8FA", "#A6C8FA"},
+	matChirpRing:      {"#FFE1A6", "#FFE1A6", "#FFE1A6"},
+	matChirpHalo:      {"#7D6644", "#7D6644", "#7D6644"},
+	matChirpNotch:     {"#6B2A1C", "#6B2A1C", "#6B2A1C"},
+	matChirpFlash:     {"#F6F8FF", "#F6F8FF", "#F6F8FF"},
+	matChirpTrace:     {"#CFE0F7", "#CFE0F7", "#CFE0F7"},
+	matChirpTraceDim:  {"#34425C", "#34425C", "#34425C"},
+	matChirpMarker:    {"#FFD27A", "#FFD27A", "#FFD27A"},
+	matChirpL1:        {"#4DA3F0", "#4DA3F0", "#4DA3F0"},
+	matChirpH1:        {"#F26457", "#F26457", "#F26457"},
 
 	// dna
 	matDNAStrand: {"#7F93B8", "#7F93B8", "#7F93B8"},

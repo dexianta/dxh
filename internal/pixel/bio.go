@@ -40,6 +40,7 @@ type bioScenes struct {
 	antenna    antennaBio
 	lorenz     lorenzBio
 	mandelbrot mandelbrotBio
+	chirp      chirpBio
 	julia      juliaBio
 	apollonian apollonianBio
 	penrose    penroseBio
@@ -81,6 +82,8 @@ func (b *bioScenes) of(s Scene) bioScene {
 		return &b.lorenz
 	case SceneMandelbrot:
 		return &b.mandelbrot
+	case SceneChirp:
+		return &b.chirp
 	case SceneJulia:
 		return &b.julia
 	case SceneApollonian:
@@ -107,7 +110,7 @@ func isBio(s Scene) bool {
 	switch s {
 	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
 		SceneATP, ScenePhage, SceneChromatin, SceneOrbital,
-		SceneAntenna, SceneLorenz, SceneMandelbrot,
+		SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
 		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		return true
 	}
@@ -144,6 +147,8 @@ func bioToast(s Scene) (string, bool) {
 		return lorenzToast, true
 	case SceneMandelbrot:
 		return mandelbrotToast, true
+	case SceneChirp:
+		return chirpToast, true
 	case SceneJulia:
 		return juliaToast, true
 	case SceneApollonian:
@@ -196,6 +201,8 @@ func bioAnimated(s Scene) bool {
 		return lorenzAnimated
 	case SceneMandelbrot:
 		return mandelbrotAnimated
+	case SceneChirp:
+		return chirpAnimated
 	case SceneJulia:
 		return juliaAnimated
 	case SceneApollonian:
