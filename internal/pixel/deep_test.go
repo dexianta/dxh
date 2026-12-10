@@ -26,41 +26,44 @@ func TestDeepAstroMaterialsHaveColours(t *testing.T) {
 // brighter than an unspotted star — and a planet crossing a spot blocks less light than it
 // would crossing bare photosphere: a bump inside the dip.
 func TestTransitSpotsWaveTheBaselineAndBumpTheDips(t *testing.T) {
-	maxDip := 0.0
-	for _, p := range transitPlanets {
-		maxDip = math.Max(maxDip, p.radius*p.radius/transitDisk)
-	}
-	lo, hi := 2.0, 0.0
-	for i := 0; i < 200; i++ {
-		b := transitBaseline(float64(i) / 200 * transitRotation)
-		lo, hi = math.Min(lo, b), math.Max(hi, b)
-	}
-	if hi > 1 || hi-lo < 0.1*maxDip {
-		t.Fatalf("baseline should wave by a visible share of a dip and stay ≤ 1: %.4f..%.4f (dip %.4f)", lo, hi, maxDip)
-	}
-	bumps := 0
-	for tt := 0.0; tt < 3*transitRotation; tt += 3 {
-		flux, n := transitFlux(tt)
-		if n != 1 {
-			continue
+	for _, seed := range varietySeeds { // every showing's system
+		sys := transitSystemFor(seed)
+		maxDip := 0.0
+		for _, p := range sys.planets {
+			maxDip = math.Max(maxDip, p.radius*p.radius/transitDisk)
 		}
-		bare := 0.0 // the same dip on an unspotted star
-		for _, p := range transitPlanets {
-			x, y, z := p.at(tt)
-			if d := math.Hypot(x, y); z > 0 && d < 1+p.radius {
-				bare = circleOverlap(d, 1, p.radius) * transitLimb(math.Min(d, 1-0.4*p.radius)) / (math.Pi * transitDisk)
+		lo, hi := 2.0, 0.0
+		for i := 0; i < 200; i++ {
+			b := sys.baseline(float64(i) / 200 * transitRotation)
+			lo, hi = math.Min(lo, b), math.Max(hi, b)
+		}
+		if hi > 1 || hi-lo < 0.1*maxDip {
+			t.Fatalf("baseline should wave by a visible share of a dip and stay ≤ 1: %.4f..%.4f (dip %.4f)", lo, hi, maxDip)
+		}
+		bumps := 0
+		for tt := 0.0; tt < 3*transitRotation; tt += 3 {
+			flux, n := sys.flux(tt)
+			if n != 1 {
+				continue
+			}
+			bare := 0.0 // the same dip on an unspotted star
+			for _, p := range sys.planets {
+				x, y, z := p.at(tt)
+				if d := math.Hypot(x, y); z > 0 && d < 1+p.radius {
+					bare = circleOverlap(d, 1, p.radius) * transitLimb(math.Min(d, 1-0.4*p.radius)) / (math.Pi * transitDisk)
+				}
+			}
+			depth := sys.baseline(tt) - flux
+			if depth < 0 || depth > bare+1e-12 {
+				t.Fatalf("t=%.0f: dip %.5f should be positive and no deeper than on a bare star (%.5f)", tt, depth, bare)
+			}
+			if depth < bare*0.85 {
+				bumps++
 			}
 		}
-		depth := transitBaseline(tt) - flux
-		if depth < 0 || depth > bare+1e-12 {
-			t.Fatalf("t=%.0f: dip %.5f should be positive and no deeper than on a bare star (%.5f)", tt, depth, bare)
+		if bumps == 0 {
+			t.Fatalf("seed %#x: no transit ever crossed a starspot", seed)
 		}
-		if depth < bare*0.85 {
-			bumps++
-		}
-	}
-	if bumps == 0 {
-		t.Fatalf("no transit ever crossed a starspot")
 	}
 }
 
