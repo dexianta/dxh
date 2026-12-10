@@ -145,7 +145,7 @@ var orbitalNotes = []string{
 	"The dots sit where the electron is likely to be found: their density is the probability, |ψ|². There's no orbit; this cloud is all there is to say.",
 	"Amber and azure are the wavefunction's sign, plus and minus. One atom's sign can't be seen, but it decides how orbitals join into chemical bonds.",
 	"The empty shells, planes and cones in a cloud are nodes, where the electron is never found. An orbital in shell n has n − 1 of them.",
-	"The dot at the centre is the proton, drawn about 100,000 times too big. Each orbital is zoomed to fill the view: a 4p cloud is really ~10 times wider than 1s.",
+	"The dot at the centre is the proton, really some 60,000 times smaller than the 1s cloud's radius. Each cloud is zoomed to fill the view: a 4p one is ~15 times wider.",
 	"The energy of shell n is −13.6 eV / n². Low shells hold the electron tightest: it takes 13.6 eV to pull it free from 1s.",
 }
 
@@ -378,7 +378,7 @@ const mbPulseNote = "A pulse runs out along the equipotentials. If the set were 
 var mbPlaceNotes = [...]string{
 	"The whole Mandelbrot set: every c for which z → z² + c, started at 0, stays bounded. The big heart is the main cardioid, the disc beside it the period-2 bulb.",
 	"Seahorse Valley: the cleft between the main cardioid and the period-2 disc. The dive heads down into it, turning as it goes.",
-	"Down the valley walls. Every bulb you pass is a disc of points whose orbits settle into a repeating cycle.",
+	"Down the valley walls. Every bulb you pass holds the points whose orbits settle into a repeating cycle.",
 	"Seahorses: curled double spirals reaching in from both sides of the valley, named for their shape.",
 	"Down a seahorse's tail, spirals wind round spirals, each like the last but never exactly the same.",
 	"Spirals in spirals. The boundary here is as crinkly as a curve can be: its fractal dimension is 2, the same as a filled area (Shishikura, 1998).",
