@@ -60,7 +60,8 @@ func catalogKeymap() []keySection {
 			{Keys: "v", Desc: "Show / hide the Peek pane (≥116 cols)", HintKey: "v", Hint: "peek", HintPri: 8},
 			{Keys: "m", Desc: "Load / hide sessions older than 3 days"},
 			{Keys: "Alt+P", Desc: "Notes & Parked tab"},
-			{Keys: "Alt+T", Desc: "Topics across folders"},
+			{Keys: "Alt+T", Desc: "Topics: this folder's from a project tab, every folder's from All"},
+			{Keys: "a", Desc: "In Topics: this folder ↔ all folders"},
 			{Keys: "Ctrl+R", Desc: "Rescan for sessions"},
 		}},
 		{"PANELS & APP", []keyBinding{

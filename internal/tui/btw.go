@@ -168,7 +168,7 @@ func (m *Model) startBtwCmd(snap manager.TaskSnapshot, question string) tea.Cmd 
 			if conn.Name != "" {
 				ans, err = conn.synthesize(ctx, prompt)
 			} else if harness != "" {
-				ans, err = runPrivateHarness(ctx, runner, harness, prompt)
+				ans, _, err = runPrivateHarness(ctx, runner, harness, prompt, false)
 			} else {
 				ans, err = runner(ctx, opts, prompt)
 			}

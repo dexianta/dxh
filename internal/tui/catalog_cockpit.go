@@ -923,6 +923,24 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 		out = append(out, "")
 	}
 
+	// 4½. The topics this session is part of (from the running Topics list).
+	if topics := m.sessionTopics(e.SessionKey, 3); len(topics) > 0 {
+		head := "  " + styleSectionHead.Render("TOPICS")
+		if m.topicsBehind(*e) {
+			note := " · it has moved on since; open Topics to update"
+			if lipgloss.Width("TOPICS"+note) > innerW {
+				note = " · moved on since"
+			}
+			head += styleDim.Render(note)
+		}
+		out = append(out, head)
+		for _, item := range topics {
+			badge := topicBadge(item.Status).Render("[" + item.Status + "]")
+			out = append(out, "  "+badge+" "+styleText.Render(truncateDisplay(item.Topic, max(8, innerW-lipgloss.Width(badge)-1))))
+		}
+		out = append(out, "")
+	}
+
 	// 5. Last Exchange (fills remaining vertical space cleanly)
 	if m.peekPending[e.SessionKey] && peek.LastUser == "" && peek.LastAssistant == "" {
 		out = append(out, "  "+styleRunBadge.Render(spin)+" "+styleDim.Render("Loading preview…"))

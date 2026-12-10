@@ -141,7 +141,7 @@ func TestTopicsUpdateWhenOpenedWithOnlyTheNewActivity(t *testing.T) {
 
 	runTopicsCmd(m, openTopics(m))
 	calls := ts.calls()
-	if len(calls) != 1 || !strings.Contains(calls[0], "Group up to 12") {
+	if len(calls) != 1 || !strings.Contains(calls[0], "Group up to") {
 		t.Fatalf("opening Topics the first time should build it once, got %d calls", len(calls))
 	}
 	if ts.efforts[0] != "none" {
@@ -237,7 +237,7 @@ func TestTopicsKeepWhatTheyHadWhenAnUpdateFails(t *testing.T) {
 	}
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
 	runTopicsCmd(m, cmd)
-	if calls := ts.calls(); len(calls) != 5 || !strings.Contains(calls[4], "Group up to 12") || !strings.Contains(stripANSI(m.View()), "Rebuilt.") {
+	if calls := ts.calls(); len(calls) != 5 || !strings.Contains(calls[4], "Group up to") || !strings.Contains(stripANSI(m.View()), "Rebuilt.") {
 		t.Fatal("r should rebuild Topics from scratch even with nothing new")
 	}
 }
@@ -304,5 +304,146 @@ func TestTopicsOpenedDuringAScanWaitForIt(t *testing.T) {
 	runTopicsCmd(m, cmd)
 	if n := len(ts.calls()); n != 1 || !strings.Contains(stripANSI(m.View()), "[Implemented] Export") {
 		t.Fatalf("once the scan ends, Topics should update (%d calls)", n)
+	}
+}
+
+// The topics survive a restart (an /update or /reload): the next dxh shows them straight
+// away, folds in only what's new since, and opens a cited session from its saved key.
+func TestTopicsSurviveARestart(t *testing.T) {
+	m, ts := newTopicsTestModel(t, func(prompt string) (int, string) {
+		if strings.Contains(prompt, "Update a running list") {
+			return 200, fmt.Sprintf(`{"items":[{"topic":"Export","status":"Shipped","text":"Shipped.","sources":[%d]}]}`, sourceNumber(prompt, "Build export"))
+		}
+		return 200, fmt.Sprintf(`{"items":[{"topic":"Export","status":"Implemented","text":"Done.","sources":[%d]},{"topic":"Deploy","status":"Awaiting approval","text":"Waiting.","sources":[%d]}]}`,
+			sourceNumber(prompt, "Build export"), sourceNumber(prompt, "Deploy export"))
+	})
+	now := time.Now()
+	sessions := []discover.Session{
+		topicsSession(t, "export", "Build export", "idle", "Add the export", "Implemented the export.", now.Add(-time.Hour)),
+		topicsSession(t, "deploy", "Deploy export", "needs_input", "Deploy the export", "Should I deploy the export?", now.Add(-time.Hour)),
+	}
+	m.discoverRes.Sessions = sessions
+	runTopicsCmd(m, openTopics(m))
+
+	next := NewModel(m.mgr) // dxh restarted
+	next.width, next.height, next.mode, next.catalogLoading = m.width, m.height, modeCatalog, false
+	next.discoverRes.Sessions = append([]discover.Session(nil), sessions...)
+	if len(next.catalogTopics.result.items) != 2 || next.topicsSeen.seen == nil {
+		t.Fatalf("the topics should come back after a restart: %+v", next.catalogTopics.result.items)
+	}
+	if cmd := openTopics(next); cmd != nil {
+		runTopicsCmd(next, cmd)
+	}
+	if n := len(ts.calls()); n != 1 {
+		t.Fatalf("with nothing new since, the restarted dxh shouldn't call the model (%d calls)", n)
+	}
+	next.discoverRes.Sessions[0].UpdatedAt = now
+	runTopicsCmd(next, openTopics(next))
+	calls := ts.calls()
+	if len(calls) != 2 || !strings.Contains(calls[1], "Update a running list") || !strings.Contains(stripANSI(next.View()), "[Shipped] Export") {
+		t.Fatalf("new activity after a restart should be folded in, not rebuilt (%d calls)", len(calls))
+	}
+	src := next.catalogTopics.result.sources[0]
+	if live := next.liveCatalogEntry(catalogEntry{SessionKey: src.entry.SessionKey}); live.Discovered == nil {
+		t.Fatal("a saved source should open as the live session")
+	}
+}
+
+// Opened from a project tab, Topics shows that folder's topics; from All, every folder's; a
+// switches between the two.
+func TestTopicsShowTheFolderTheyWereOpenedFrom(t *testing.T) {
+	m, _ := newTopicsTestModel(t, func(prompt string) (int, string) {
+		return 200, fmt.Sprintf(`{"items":[{"topic":"Export","status":"Implemented","text":"Done.","sources":[%d]},{"topic":"Deploy","status":"Awaiting approval","text":"Waiting.","sources":[%d]}]}`,
+			sourceNumber(prompt, "Build export"), sourceNumber(prompt, "Deploy export"))
+	})
+	now := time.Now()
+	m.discoverRes.Sessions = []discover.Session{
+		topicsSession(t, "alpha", "Build export", "idle", "Add the export", "Implemented the export.", now.Add(-time.Hour)),
+		topicsSession(t, "beta", "Deploy export", "needs_input", "Deploy the export", "Should I deploy the export?", now.Add(-time.Hour)),
+	}
+	alpha := projectRootForTab("/work/alpha")
+	show := func() string { return stripANSI(m.View()) }
+	altT := func() tea.Cmd {
+		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}, Alt: true})
+		return cmd
+	}
+
+	m.catalogFolder = alpha
+	runTopicsCmd(m, altT())
+	if v := show(); !strings.Contains(v, "Topics · alpha") || !strings.Contains(v, "Export") || strings.Contains(v, "[Awaiting approval] Deploy") {
+		t.Fatalf("opened from alpha's tab, Topics should show alpha's topics only:\n%s", v)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	if v := show(); !strings.Contains(v, "Topics · All folders") || !strings.Contains(v, "[Awaiting approval] Deploy") || !strings.Contains(v, "a alpha only") {
+		t.Fatalf("a should widen to every folder:\n%s", v)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	if v := show(); !strings.Contains(v, "Topics · alpha") {
+		t.Fatalf("a again should go back to alpha:\n%s", v)
+	}
+
+	m.catalogFolder = ""
+	altT()
+	if v := show(); !strings.Contains(v, "Topics · All folders") || strings.Contains(v, "· a ") {
+		t.Fatalf("opened from All, Topics should show every folder, with nothing to widen:\n%s", v)
+	}
+
+	// Clicking the Topics tab from a project tab scopes it too.
+	m.catalogFolder = projectRootForTab("/work/beta")
+	m.View()
+	for _, hit := range m.folderTabHits {
+		if hit.cwd == catalogTabTopics {
+			m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: hit.xStart, Y: 1})
+		}
+	}
+	if v := show(); !strings.Contains(v, "Topics · beta") || strings.Contains(v, "[Implemented] Export") {
+		t.Fatalf("clicked from beta's tab, Topics should show beta's topics only:\n%s", v)
+	}
+}
+
+// A session's preview shows the topics it's part of, and says when it has moved on since.
+func TestSessionPreviewShowsItsTopics(t *testing.T) {
+	m := newSearchTestModel(t)
+	m.width, m.height = 160, 40
+	t.Cleanup(m.Close)
+	now := time.Now()
+	m.discoverRes.Sessions = []discover.Session{
+		topicsSession(t, "beta", "Deploy export", "needs_input", "Deploy the export", "Should I deploy the export?", now.Add(-time.Hour)),
+	}
+	entry := m.catalogEntries()[0]
+	m.catalogTopics.result = catalogAssistantMsg{topics: true, at: now, sources: []catalogInsightSource{{entry: entry}},
+		items: []catalogInsightItem{{Topic: "Deploy the export", Status: "Awaiting approval", Text: "Waiting.", Sources: []int{1}}}}
+	m.topicsSeen.seen = map[string][32]byte{entry.SessionKey: topicFingerprint(entry)}
+	pane := stripANSI(strings.Join(m.renderPeekPane(&entry, 70, 30, ""), "\n"))
+	if !strings.Contains(pane, "TOPICS") || !strings.Contains(pane, "[Awaiting approval] Deploy the export") || strings.Contains(pane, "moved on") {
+		t.Fatalf("the preview should list the session's topics:\n%s", pane)
+	}
+	m.discoverRes.Sessions[0].UpdatedAt = now
+	entry = m.catalogEntries()[0]
+	if pane := stripANSI(strings.Join(m.renderPeekPane(&entry, 70, 30, ""), "\n")); !strings.Contains(pane, "moved on since") {
+		t.Fatalf("a session with new activity should say its topics may be behind:\n%s", pane)
+	}
+}
+
+// The chat footer names the session's topic when there's room, dimming the status once the
+// session has moved on since Topics last updated.
+func TestChatFooterNamesTheSessionsTopic(t *testing.T) {
+	m := replyChatModel(t, 200, 30)
+	snap, _ := m.mgr.Snapshot(m.activeTaskID)
+	key := sessionKeyFor(snap.Task.ActiveHarness, snap.NativeID, snap.Task.ID)
+	entry := catalogEntry{SessionKey: key, TaskID: snap.Task.ID, LastUser: snap.LastUser, LastAssistant: snap.LastAssistant}
+	m.catalogTopics.result = catalogAssistantMsg{topics: true, at: time.Now(), sources: []catalogInsightSource{{entry: entry}},
+		items: []catalogInsightItem{{Topic: "Relay retries", Status: "Implemented", Text: "Done.", Sources: []int{1}}}}
+	m.topicsSeen.seen = map[string][32]byte{key: topicFingerprint(entry)}
+	footer := m.renderChatFooter(snap, 200, "")
+	if !strings.Contains(stripANSI(footer), "Relay retries (implemented)") || !strings.Contains(footer, topicBadge("Implemented").Render("(implemented)")) {
+		t.Fatalf("the footer should name the topic and its status: %q", stripANSI(footer))
+	}
+	if narrow := m.renderChatFooter(snap, 70, ""); strings.Contains(stripANSI(narrow), "Relay retries") {
+		t.Fatalf("on a narrow screen the footer keeps its room for the session: %q", stripANSI(narrow))
+	}
+	m.topicsSeen.seen[key] = [32]byte{1} // the session has moved on since
+	if footer := m.renderChatFooter(snap, 200, ""); !strings.Contains(footer, styleDim.Render("(implemented)")) {
+		t.Fatalf("a status that may no longer hold should be dim: %q", footer)
 	}
 }

@@ -195,7 +195,7 @@ func (m *Model) startCatalogAssistant(question string) tea.Cmd {
 		if conn.Name != "" {
 			raw, msg.err = conn.synthesize(ctx, prompt)
 		} else {
-			raw, msg.err = runPrivateHarness(ctx, runner, harness, prompt)
+			raw, msg.backend, msg.err = runPrivateHarness(ctx, runner, harness, prompt, true)
 		}
 		if msg.err == nil {
 			msg.items, msg.err = parseCatalogInsights(raw, len(msg.sources), ask, false)
@@ -323,6 +323,7 @@ func (m *Model) updateCatalogAssistant(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		if s.cursor < len(s.sources) && !m.catalogImporting {
 			src := s.sources[s.cursor]
+			src.entry = m.liveCatalogEntry(src.entry)
 			s.cancelRequest()
 			m.catalogJump = catalogSourceJump{taskID: src.entry.TaskID, anchor: src.ask}
 			m.mode = modeCatalog
@@ -348,6 +349,9 @@ func (m *Model) viewCatalogAssistant(paneWidth, height int) string {
 	}
 	if topics {
 		title = "Topics · All folders"
+		if folder := m.topicsScope(); folder != "" {
+			title = "Topics · " + catalogInsightLine(filepath.Base(folder), 60)
+		}
 	}
 	header := []string{"  " + styleDrawerTitle.Render(truncateDisplay(title, width)), ""}
 	var rows []string
@@ -378,6 +382,12 @@ func (m *Model) viewCatalogAssistant(paneWidth, height int) string {
 		hint = "A follow-up · Esc close · ↑/↓ sources · Enter open · c provider"
 	} else if topics {
 		hint = "↑/↓ sources · Enter open · r refresh · c provider · Tab folders"
+		switch {
+		case m.topicsFolder != "" && m.topicsAll:
+			hint += " · a " + catalogInsightLine(filepath.Base(m.topicsFolder), 24) + " only"
+		case m.topicsFolder != "":
+			hint += " · a all folders"
+		}
 	}
 	switch {
 	case s.editing:
@@ -436,17 +446,14 @@ func (m *Model) viewCatalogAssistant(paneWidth, height int) string {
 				text("No implementation outcomes in the recent replies.", true)
 			}
 		}
+		shown := 0
 		for _, item := range s.result.items {
+			if topics && m.topicsScope() != "" && !topicInFolder(item, s.result.sources, m.topicsScope()) {
+				continue
+			}
+			shown++
 			if topics {
-				badge := styleDim
-				switch item.Status {
-				case "Awaiting approval":
-					badge = styleWarnBadge
-				case "In progress":
-					badge = styleRunBadge
-				case "Shipped", "Implemented":
-					badge = styleToolOK
-				}
+				badge := topicBadge(item.Status)
 				line(badge.Render("["+item.Status+"]") + " " + styleBold.Render(truncateDisplay(item.Topic, max(1, width-len(item.Status)-3))))
 			}
 			text(item.Text, false)
@@ -464,6 +471,9 @@ func (m *Model) viewCatalogAssistant(paneWidth, height int) string {
 			if topics {
 				line("")
 			}
+		}
+		if topics && shown == 0 && len(s.result.items) > 0 && !s.loading {
+			text("No topics in "+catalogInsightLine(filepath.Base(m.topicsScope()), 40)+" yet. a shows all folders.", true)
 		}
 		if s.result.note != "" {
 			text(catalogInsightLine(s.result.note, 420), true)

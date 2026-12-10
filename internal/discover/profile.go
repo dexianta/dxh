@@ -401,8 +401,12 @@ func claudeAliasID(models []ModelOption, model string) string {
 }
 
 func (p claudeProfile) BtwModelArgs(model string) []string {
+	m, _ := p.NormalizeModelEffort(model, "")
+	if strings.Contains(strings.ToLower(m), "haiku") {
+		return []string{"--model", m} // Haiku has no effort levels
+	}
 	args := []string{"--effort", "low"}
-	if m, _ := p.NormalizeModelEffort(model, ""); m != "" {
+	if m != "" {
 		args = append(args, "--model", m)
 	}
 	return args

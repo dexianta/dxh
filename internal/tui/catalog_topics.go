@@ -3,20 +3,30 @@ package tui
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/manager"
 )
 
 // Topics brings itself up to date each time the tab is opened: the sessions with new activity
 // since the last update (a new input, a finished turn) are folded into the current topic list,
 // which keeps the model call small; with nothing new it doesn't call the model at all. r
 // rebuilds from scratch.
-const topicsMergeMax = 8 // more changed sessions than this, and a rebuild is simpler and cheaper
+const (
+	topicsMergeMax   = 8  // more changed sessions than this, and a rebuild is simpler and cheaper
+	topicsMax        = 24 // topics kept, enough that each folder's view has its own
+	topicsSourcesMax = 24 // sessions a rebuild reads
+)
 
 // topicsSeenState is what the topics already account for.
 type topicsSeenState struct {
@@ -38,6 +48,96 @@ func topicFingerprint(e catalogEntry) [32]byte {
 		activity = "idle\x00" + fmt.Sprint(e.UpdatedAt.UnixNano()) // sessions from outside dxh: their last message
 	}
 	return sha256.Sum256([]byte(activity))
+}
+
+// scopeTopicsFrom scopes Topics to the folder tab it was opened from: a project's own topics,
+// or every folder's from All. (From Notes or Archived it keeps the last scope.)
+func (m *Model) scopeTopicsFrom(tab string) {
+	switch {
+	case tab == "":
+		m.topicsFolder, m.topicsAll = "", false
+	case !isVirtualFolderTab(tab):
+		m.topicsFolder, m.topicsAll = tab, false
+	}
+}
+
+// topicsScope is the folder Topics is showing, or "" for all of them.
+func (m *Model) topicsScope() string {
+	if m.topicsAll {
+		return ""
+	}
+	return m.topicsFolder
+}
+
+// topicInFolder: a topic belongs to a folder when any session it cites is in that project
+// (by the folder tabs' own rule, so a project's worktrees count as the project).
+func topicInFolder(item catalogInsightItem, sources []catalogInsightSource, folder string) bool {
+	for _, id := range item.Sources {
+		if id > 0 && id <= len(sources) && projectRootForTab(sources[id-1].entry.Cwd) == folder {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionTopics are the topics that cite this session, most pressing first, at most max.
+func (m *Model) sessionTopics(key string, max int) []catalogInsightItem {
+	r := m.catalogTopics.result
+	var out []catalogInsightItem
+	for _, item := range r.items {
+		for _, id := range item.Sources {
+			if id > 0 && id <= len(r.sources) && r.sources[id-1].entry.SessionKey == key {
+				out = append(out, item)
+				break
+			}
+		}
+		if len(out) == max {
+			break
+		}
+	}
+	return out
+}
+
+// topicsBehind: the session has new activity the topics don't account for yet.
+func (m *Model) topicsBehind(e catalogEntry) bool {
+	fp, ok := m.topicsSeen.seen[e.SessionKey]
+	return ok && fp != topicFingerprint(e)
+}
+
+// footerTopic is the chat footer's note of the session's topic, "Export relay (awaiting
+// approval)", in room columns or not at all. If the session has moved on since Topics last
+// updated, the status is shown dim, as it may no longer hold.
+func (m *Model) footerTopic(snap manager.TaskSnapshot, room int) string {
+	topics := m.sessionTopics(sessionKeyFor(snap.Task.ActiveHarness, snap.NativeID, snap.Task.ID), 1)
+	if len(topics) == 0 || room < 16 {
+		return ""
+	}
+	item := topics[0]
+	status := "(" + strings.ToLower(item.Status) + ")"
+	style := topicBadge(item.Status)
+	working := snap.Task.State == core.StateRunning || (snap.Task.State == core.StateIdle && len(snap.BgTasks) > 0) || snap.RunningSubagents > 0
+	now := catalogEntry{SessionKey: sessionKeyFor(snap.Task.ActiveHarness, snap.NativeID, snap.Task.ID), TaskID: snap.Task.ID, Working: working, LastUser: snap.LastUser, LastAssistant: snap.LastAssistant}
+	if m.topicsBehind(now) {
+		style = styleDim
+	}
+	title := truncateDisplay(item.Topic, max(4, room-lipgloss.Width(status)-1))
+	if lipgloss.Width(title)+1+lipgloss.Width(status) > room {
+		return ""
+	}
+	return styleMuted.Render(title) + " " + style.Render(status)
+}
+
+// topicBadge is a status's colour, the same everywhere a topic shows.
+func topicBadge(status string) lipgloss.Style {
+	switch status {
+	case "Awaiting approval":
+		return styleWarnBadge
+	case "In progress":
+		return styleRunBadge
+	case "Shipped", "Implemented":
+		return styleToolOK
+	}
+	return styleDim
 }
 
 // topicsOpenedCmd brings Topics up to date when the tab comes into view, however it got
@@ -127,7 +227,7 @@ func (m *Model) startTopicsRun(full, byUser bool) tea.Cmd {
 		if conn.Name != "" {
 			raw, msg.err = conn.synthesize(ctx, prompt)
 		} else {
-			raw, msg.err = runPrivateHarness(ctx, runner, harness, prompt)
+			raw, msg.backend, msg.err = runPrivateHarness(ctx, runner, harness, prompt, true)
 		}
 		if msg.err == nil {
 			msg.items, msg.err = parseCatalogInsights(raw, len(msg.sources), false, true)
@@ -162,10 +262,95 @@ func (m *Model) receiveTopics(msg catalogAssistantMsg) {
 	for key, fp := range msg.seen {
 		l.seen[key] = fp
 	}
-	if msg.noop {
+	if !msg.noop {
+		s.result = msg
+	}
+	m.saveTopics()
+}
+
+// The topics are kept in dxh's database between runs (an /update or /reload restarts dxh), so
+// the folder and session views have them straight away, and the next update folds in only
+// what's new since: the topics, the sessions they cite (enough to show and find them again,
+// not their excerpts), and the activity of each that the topics already account for.
+const (
+	topicsSavedKey     = "catalog_topics"
+	topicsSavedVersion = 1
+)
+
+type topicsSaved struct {
+	Version int                  `json:"v"`
+	At      time.Time            `json:"at"`
+	Backend string               `json:"backend"`
+	Items   []catalogInsightItem `json:"items"`
+	Sources []topicsSavedSource  `json:"sources"`
+	Seen    map[string]string    `json:"seen"`
+}
+
+type topicsSavedSource struct {
+	Key      string       `json:"key"`
+	Title    string       `json:"title"`
+	Cwd      string       `json:"cwd"`
+	Harness  core.Harness `json:"harness"`
+	TaskID   string       `json:"task,omitempty"`
+	NativeID string       `json:"native,omitempty"`
+}
+
+func (m *Model) saveTopics() {
+	r := m.catalogTopics.result
+	saved := topicsSaved{Version: topicsSavedVersion, At: r.at, Backend: r.backend, Items: r.items, Seen: make(map[string]string, len(m.topicsSeen.seen))}
+	for _, src := range r.sources {
+		e := src.entry
+		saved.Sources = append(saved.Sources, topicsSavedSource{Key: e.SessionKey, Title: e.Title, Cwd: e.Cwd, Harness: e.Harness, TaskID: e.TaskID, NativeID: e.NativeID})
+	}
+	for key, fp := range m.topicsSeen.seen {
+		saved.Seen[key] = hex.EncodeToString(fp[:])
+	}
+	if raw, err := json.Marshal(saved); err == nil {
+		_ = m.mgr.SaveSetting(topicsSavedKey, string(raw))
+	}
+}
+
+// loadTopics restores the topics saved by an earlier run, if any (and readable).
+func (m *Model) loadTopics() {
+	var saved topicsSaved
+	if json.Unmarshal([]byte(m.mgr.Setting(topicsSavedKey)), &saved) != nil || saved.Version != topicsSavedVersion || saved.At.IsZero() {
 		return
 	}
-	s.result = msg
+	sources := make([]catalogInsightSource, len(saved.Sources))
+	for i, s := range saved.Sources {
+		sources[i] = catalogInsightSource{entry: catalogEntry{SessionKey: s.Key, Title: s.Title, Cwd: s.Cwd, Harness: s.Harness, TaskID: s.TaskID, NativeID: s.NativeID}}
+	}
+	var items []catalogInsightItem
+	for _, item := range saved.Items {
+		ok := len(item.Sources) > 0
+		for _, id := range item.Sources {
+			ok = ok && id > 0 && id <= len(sources)
+		}
+		if ok {
+			items = append(items, item)
+		}
+	}
+	seen := make(map[string][32]byte, len(saved.Seen))
+	for key, h := range saved.Seen {
+		var fp [32]byte
+		if b, err := hex.DecodeString(h); err == nil && len(b) == len(fp) {
+			copy(fp[:], b)
+			seen[key] = fp
+		}
+	}
+	m.catalogTopics.result = catalogAssistantMsg{topics: true, at: saved.At, backend: saved.Backend, items: items, sources: sources}
+	m.topicsSeen.seen = seen
+}
+
+// liveCatalogEntry is the session's current Catalog entry, for a source saved by an earlier run
+// (which keeps only enough to show it); the saved one if the session is gone.
+func (m *Model) liveCatalogEntry(e catalogEntry) catalogEntry {
+	for _, live := range m.catalogEntries() {
+		if live.SessionKey == e.SessionKey {
+			return live
+		}
+	}
+	return e
 }
 
 func (m *Model) catalogTopicsActive() bool {
@@ -185,6 +370,12 @@ func (m *Model) updateCatalogTopics(msg tea.KeyMsg) (tea.Cmd, bool) {
 		return cmd, true
 	case "r":
 		return m.startTopicsRun(true, true), true
+	case "a":
+		if m.topicsFolder != "" {
+			m.topicsAll = !m.topicsAll
+			m.catalogTopics.cursor, m.catalogTopics.scroll = 0, 0
+		}
+		return nil, true
 	case "c", "up", "down", "j", "k", "pgup", "pgdown", "ctrl+c":
 		_, cmd := m.updateCatalogAssistant(msg)
 		return cmd, true
@@ -207,7 +398,7 @@ func catalogTopicSources(entries []catalogEntry, archived map[string]time.Time, 
 		}
 		if e.YourTurn || e.Working || now.Sub(e.UpdatedAt) <= catalogStaleCutoff {
 			sources = append(sources, catalogSource(e))
-			if len(sources) == 16 {
+			if len(sources) == topicsSourcesMax {
 				break
 			}
 		}

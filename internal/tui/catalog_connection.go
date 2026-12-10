@@ -266,14 +266,31 @@ func catalogFallbackHarness(preferred core.Harness) core.Harness {
 	return ""
 }
 
-func runPrivateHarness(ctx context.Context, run func(context.Context, adapter.BtwOptions, string) (string, error), harness core.Harness, prompt string) (string, error) {
+// quickModels are the models the Catalog's summaries (Topics, Brief, Ask) use, by harness:
+// summarising needs no big model. codex (without the user's config) and agy already answer at
+// low effort on their default models.
+var quickModels = map[core.Harness]string{core.HarnessClaude: "haiku"}
+
+// runPrivateHarness asks a harness privately (no session, no tools). quick: on its quick model,
+// falling back to its default if the account refuses it. It returns the answer and which
+// harness and model gave it.
+func runPrivateHarness(ctx context.Context, run func(context.Context, adapter.BtwOptions, string) (string, error), harness core.Harness, prompt string, quick bool) (string, string, error) {
 	if harness == "" {
-		return "", errors.New("install a harness or choose a saved connection")
+		return "", "", errors.New("install a harness or choose a saved connection")
 	}
 	dir, err := os.MkdirTemp("", "dxh-private-")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer os.RemoveAll(dir)
-	return run(ctx, adapter.BtwOptions{Harness: harness, Cwd: dir, TextOnly: true}, prompt)
+	opts := adapter.BtwOptions{Harness: harness, Cwd: dir, TextOnly: true}
+	if model := quickModels[harness]; quick && model != "" {
+		opts.Model = model
+		if answer, err := run(ctx, opts, prompt); err == nil || ctx.Err() != nil {
+			return answer, string(harness) + " · " + model, err
+		}
+		opts.Model = ""
+	}
+	answer, err := run(ctx, opts, prompt)
+	return answer, string(harness), err
 }

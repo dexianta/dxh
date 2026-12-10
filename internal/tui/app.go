@@ -169,6 +169,8 @@ type Model struct {
 	catalogAsk       catalogAssistantState
 	catalogTopics    catalogAssistantState
 	topicsSeen       topicsSeenState
+	topicsFolder     string // the project folder Topics was opened from ("" from All)
+	topicsAll        bool   // showing every folder's topics anyway (a)
 	catalogAsking    bool
 	catalogJump      catalogSourceJump
 	connectionPicker connectionPickerState
@@ -550,6 +552,7 @@ func NewModel(mgr *manager.Manager) *Model {
 	m.pixelScene = pixel.Parse(mgr.Setting(pixelSceneSettingKey))
 	m.pixelMono = mgr.Setting(pixelColorSettingKey) == "mono"
 	m.pixelTriviaOff = mgr.Setting(pixelTriviaSettingKey) == "off"
+	m.loadTopics()
 	m.grandfatherPlainHTTPRelay()
 	m.applyReloadEnv()
 	return m
@@ -703,12 +706,16 @@ func (m *Model) taskPermissions(t core.Task) core.ProviderPermissions {
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	before := m.catalogFolder
 	model, cmd := m.update(msg)
 	if t, ok := msg.(tickMsg); ok {
 		// Alongside whatever the tick does: start drawing the scene smoothly if it's showing.
 		if frames := m.startPixelFrames(time.Time(t)); frames != nil {
 			cmd = tea.Batch(cmd, frames)
 		}
+	}
+	if m.catalogFolder == catalogTabTopics && before != catalogTabTopics {
+		m.scopeTopicsFrom(before)
 	}
 	if topics := m.topicsOpenedCmd(); topics != nil {
 		cmd = tea.Batch(cmd, topics)
@@ -7685,6 +7692,10 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 		left = prefix + styleFooterName.Render(name) + hSuffix
 	}
 
+	// The session's topic, when Topics has one and there's room left between the two sides.
+	if topic := m.footerTopic(snap, width-lipgloss.Width(left)-rightW-sepW-2); topic != "" {
+		left += sep + topic
+	}
 	leftW := lipgloss.Width(left)
 	if leftW+rightW+1 <= width {
 		return left + strings.Repeat(" ", width-leftW-rightW) + right
