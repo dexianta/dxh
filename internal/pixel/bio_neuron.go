@@ -111,6 +111,7 @@ type neuronBio struct {
 	sp      int   // half-step within a spike's template, -1 when none
 	amp     int32 // this spike's peak
 	plateau int   // half-steps of strong drive left (Enter)
+	burst   int   // the most strong drive Enter's volley can build (half-steps; 0: 18)
 	acc     int   // input accumulator (thousandths)
 	volley  int   // tick of the next spontaneous volley
 
@@ -202,7 +203,11 @@ func (s *neuronBio) advance(st ambientState, tick int) {
 		if in.used && in.born+in.travel == n {
 			s.v += in.amp
 			if in.strong {
-				s.plateau = min(18, s.plateau+6)
+				most := 18
+				if s.burst > 0 {
+					most = s.burst
+				}
+				s.plateau = min(most, s.plateau+6)
 			}
 		}
 	}
@@ -272,20 +277,38 @@ func (s *neuronBio) halfStep() {
 	s.hs++
 }
 
-// send is Enter: a strong, synchronous volley onto the proximal dendrites.
+// send is Enter: a strong, synchronous volley onto the proximal dendrites. Each Enter's
+// volley lands on its own synapses and in its own pattern (seed 0 keeps the classic one):
+// eleven inputs together, a bigger and more spread volley, a tight one, or a volley with a
+// second wave behind it, so the bursts come out longer, shorter or in two.
 func (s *neuronBio) send(st ambientState, tick int) {
 	if !s.started {
 		s.start(st, false)
 	}
-	for k := 0; k < 11; k++ {
+	ev := st.eventKey()*31 + s.now
+	count, spread, late := 11, 2, 0
+	s.burst = 0
+	switch st.pick(5126, ev, 4) {
+	case 1: // a bigger volley: a longer burst
+		count, spread, s.burst = 13, 3, 26
+	case 2: // a tight one: a short burst
+		count, spread, s.burst = 10, 1, 16
+	case 3: // a volley and a second wave: two bursts
+		count, late, s.burst = 9, 6, 16
+	}
+	for k := 0; k < count+late; k++ {
 		j := s.now*16 + 900 + k
-		s.addInput(int(s.h(j, 5121)*997), 0.3+float64(0.35*s.h(j, 5122)), 3+int(s.h(j, 5123)*2), 260, true)
+		travel := 3 + int(s.h(j, st.mix(5123))*float64(spread))
+		if k >= count { // the second wave, some 30 ms behind the first
+			travel = 18 + int(s.h(j, st.mix(5123))*2)
+		}
+		s.addInput(int(s.h(j, st.mix(5121))*997), 0.3+float64(0.35*s.h(j, st.mix(5122))), travel, 260, true)
 	}
 }
 
 func (s *neuronBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
-	if !s.geom.matches(c, an) {
-		s.geom = buildNeuronGeom(c, an)
+	if !s.geom.matches(c, an, st.seed) {
+		s.geom = buildNeuronGeom(c, an, st.seed)
 	}
 	drawNeuron(c, s.geom, s.view(st))
 }

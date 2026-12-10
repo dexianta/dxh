@@ -152,6 +152,8 @@ type antDisc struct{ x, y, r float64 }
 // antsBio is the colony: every forager, the two pheromone grids, the food, and the clocks.
 type antsBio struct {
 	started   bool
+	seed      uint32     // the showing the colony was set up for
+	lay       *antLayout // where the nest, the twig and the food behind it lie
 	step      int
 	ants      [antN]ant
 	home      []int32 // pheromone laid by outgoing ants
@@ -172,17 +174,57 @@ type antsBio struct {
 	bridge    float64 // smoothed number of ants on the twig's two ways
 }
 
-// The twig (a gently bowed stick, as a chain of segments) and the pebbles. The twig crosses
-// the line from the nest to the food behind it, near one end: round that end is the short way.
-var antTwig, antPebbles = antObstacles()
+// antLayout is where things lie: the nest, the food behind the twig and the sugar, the twig
+// (a gently bowed stick, as a chain of segments) and the pebbles. The twig crosses the line
+// from the nest to the food behind it, near one end: round that end is the short way. The
+// classic layout (seed 0) is the one the constants give; a varied showing moves the nest a
+// little and lays the twig across the way at its own spot and angle, near one end as ever.
+type antLayout struct {
+	nestX, nestY       float64
+	bridgeX, bridgeY   float64
+	sugarX, sugarY     float64
+	sugarVia           [2]float64 // where the opening route to the sugar bends
+	mx, my, ux, uy     float64    // where the twig crosses the way, and the unit along it…
+	nx, ny             float64    // …and across it, pointing to the nest's side
+	sectorLo, sectorHi float64    // the twig's sector, as bearings from the nest
+	twig               []antSeg
+	pebbles            []antDisc
+}
 
 const antTwigSegs = 8
 
-func antObstacles() ([]antSeg, []antDisc) {
-	mx, my, ux, uy, nx, ny := antBridgeFrame()
+// antClassic is the classic layout.
+var antClassic = antLayoutFor(0)
+
+func antLayoutFor(seed uint32) *antLayout {
+	l := &antLayout{nestX: antNestX, nestY: antNestY, bridgeX: antBridgeX, bridgeY: antBridgeY,
+		sugarX: antSugarX, sugarY: antSugarY, sugarVia: [2]float64{-0.36, 0.22}, sectorLo: -1.75, sectorHi: 0.45}
+	if seed != 0 {
+		dx, dy := float64(0.05*varyJitter(seed, 1601, 0)), float64(0.05*varyJitter(seed, 1601, 1))
+		l.nestX, l.nestY = antNestX+dx, antNestY+dy
+		l.sugarVia = [2]float64{-0.36 + dx, 0.22 + dy}
+		turn := math.Atan2(antBridgeY-l.nestY, antBridgeX-l.nestX) - math.Atan2(antBridgeY-antNestY, antBridgeX-antNestX)
+		l.sectorLo, l.sectorHi = l.sectorLo+turn, l.sectorHi+turn
+	}
+	// The midpoint of nest→bridge food, the unit along the twig (u), and the unit across it
+	// pointing to the nest's side (n).
+	dx, dy := l.bridgeX-l.nestX, l.bridgeY-l.nestY
+	d := math.Sqrt(float64(dx*dx) + float64(dy*dy))
+	l.mx, l.my = (l.nestX+l.bridgeX)/2, (l.nestY+l.bridgeY)/2
+	l.ux, l.uy = -dy/d, dx/d
+	l.nx, l.ny = -dx/d, -dy/d
+	if slide := varyJitter(seed, 1602, 0); slide != 0 { // where along the way it lies…
+		f := 0.5 + float64(0.07*slide)
+		l.mx, l.my = l.nestX+float64(dx*f), l.nestY+float64(dy*f)
+	}
+	if turn := float64(0.25 * varyJitter(seed, 1602, 1)); turn != 0 { // …and at what angle
+		c, s := math.Cos(turn), math.Sin(turn)
+		l.ux, l.uy = float64(l.ux*c)-float64(l.uy*s), float64(l.ux*s)+float64(l.uy*c)
+		l.nx, l.ny = float64(l.nx*c)-float64(l.ny*s), float64(l.nx*s)+float64(l.ny*c)
+	}
+	mx, my, ux, uy, nx, ny := l.mx, l.my, l.ux, l.uy, l.nx, l.ny
 	e1x, e1y := mx-float64(0.11*ux), my-float64(0.11*uy)
 	e2x, e2y := mx+float64(0.58*ux), my+float64(0.58*uy)
-	var segs []antSeg
 	px, py := e1x, e1y
 	for k := 1; k <= antTwigSegs; k++ {
 		t := float64(k) / antTwigSegs
@@ -190,30 +232,19 @@ func antObstacles() ([]antSeg, []antDisc) {
 		x := e1x + float64((e2x-e1x)*t) - float64(bow*nx)
 		y := e1y + float64((e2y-e1y)*t) - float64(bow*ny)
 		r := 0.013 - float64(0.004*t) // thicker at the butt
-		segs = append(segs, antSeg{px, py, x, y, r})
+		l.twig = append(l.twig, antSeg{px, py, x, y, r})
 		px, py = x, y
 	}
 	// A short side shoot off the twig, on the far side from the nest.
-	bx, by := segs[5].x0, segs[5].y0
-	segs = append(segs, antSeg{bx, by, bx + float64(0.07*ux) - float64(0.06*nx), by + float64(0.07*uy) - float64(0.06*ny), 0.006})
-	pebbles := []antDisc{{0.30, 0.44, 0.036}, {-0.46, -0.30, 0.022}, {0.56, -0.24, 0.015}, {-0.02, 0.50, 0.012}}
-	return segs, pebbles
+	bx, by := l.twig[5].x0, l.twig[5].y0
+	l.twig = append(l.twig, antSeg{bx, by, bx + float64(0.07*ux) - float64(0.06*nx), by + float64(0.07*uy) - float64(0.06*ny), 0.006})
+	l.pebbles = []antDisc{{0.30, 0.44, 0.036}, {-0.46, -0.30, 0.022}, {0.56, -0.24, 0.015}, {-0.02, 0.50, 0.012}}
+	return l
 }
 
-// antBridgeFrame: the midpoint of nest→bridge food, the unit along the twig (u), and the unit
-// across it pointing to the nest's side (n).
-func antBridgeFrame() (mx, my, ux, uy, nx, ny float64) {
-	dx, dy := antBridgeX-antNestX, antBridgeY-antNestY
-	l := math.Sqrt(float64(dx*dx) + float64(dy*dy))
-	mx, my = (antNestX+antBridgeX)/2, (antNestY+antBridgeY)/2
-	ux, uy = -dy/l, dx/l
-	nx, ny = -dx/l, -dy/l
-	return
-}
-
-// antTwigEnds: the twig's near end (round which is the short way) and its far end.
-func antTwigEnds() (nx, ny, fx, fy float64) {
-	return antTwig[0].x0, antTwig[0].y0, antTwig[antTwigSegs-1].x1, antTwig[antTwigSegs-1].y1
+// twigEnds: the twig's near end (round which is the short way) and its far end.
+func (l *antLayout) twigEnds() (nx, ny, fx, fy float64) {
+	return l.twig[0].x0, l.twig[0].y0, l.twig[antTwigSegs-1].x1, l.twig[antTwigSegs-1].y1
 }
 
 func antSegDist2(s antSeg, x, y float64) float64 {
@@ -224,15 +255,15 @@ func antSegDist2(s antSeg, x, y float64) float64 {
 	return float64(ex*ex) + float64(ey*ey)
 }
 
-// antBlocked reports whether (x, y) is within margin of the twig or a pebble.
-func antBlocked(x, y, margin float64) bool {
-	for _, s := range antTwig {
+// blocked reports whether (x, y) is within margin of the twig or a pebble.
+func (l *antLayout) blocked(x, y, margin float64) bool {
+	for _, s := range l.twig {
 		r := s.r + margin
 		if antSegDist2(s, x, y) < float64(r*r) {
 			return true
 		}
 	}
-	for _, p := range antPebbles {
+	for _, p := range l.pebbles {
 		dx, dy, r := x-p.x, y-p.y, p.r+margin
 		if float64(dx*dx)+float64(dy*dy) < float64(r*r) {
 			return true
@@ -347,12 +378,16 @@ func antResample(pts [][2]float64, d float64) [][4]float64 {
 
 // ensure sets the colony up the first time it is drawn, read or stepped: a painted start
 // (trails to the sugar and both ways round the twig, ants mid-journey on them), then a few
-// seconds of real steps so it is already alive. The same every time, whatever the clock.
-func (s *antsBio) ensure() {
-	if s.started {
+// seconds of real steps so it is already alive. The same every time, whatever the clock, for
+// a showing; each showing (seed) lays the twig and the nest out its own way.
+func (s *antsBio) ensure(st ambientState) {
+	if s.started && s.seed == st.seed {
 		return
 	}
-	*s = antsBio{started: true}
+	*s = antsBio{started: true, seed: st.seed, lay: antClassic}
+	if st.seed != 0 {
+		s.lay = antLayoutFor(st.seed)
+	}
 	s.home = make([]int32, antG*antG)
 	s.food = make([]int32, antG*antG)
 	s.tmp = make([]int32, antG*antG)
@@ -361,25 +396,25 @@ func (s *antsBio) ensure() {
 		for i := 0; i < antG; i++ {
 			x := float64(i)*(2.0/antG) - 1 + 1.0/antG
 			y := float64(j)*(2.0/antG) - 1 + 1.0/antG
-			s.blocked[j*antG+i] = antBlocked(x, y, 0)
+			s.blocked[j*antG+i] = s.lay.blocked(x, y, 0)
 		}
 	}
 	s.short = 0.5
 	// The food: seeds behind the twig, the sugar cube part eaten; the third source turns up
 	// a little later.
-	s.foods[0] = antFood{x: antBridgeX, y: antBridgeY, kind: foodSeeds, amount: 420, max: 420, active: true, slot: 0, born: -1000, home: antNewFind}
-	s.foods[1] = antFood{x: antSugarX, y: antSugarY, kind: foodSugar, amount: 560, max: 800, active: true, slot: 1, born: -1000, home: antNewFind}
+	s.foods[0] = antFood{x: s.lay.bridgeX, y: s.lay.bridgeY, kind: foodSeeds, amount: 420, max: 420, active: true, slot: 0, born: -1000, home: antNewFind}
+	s.foods[1] = antFood{x: s.lay.sugarX, y: s.lay.sugarY, kind: foodSugar, amount: 560, max: 800, active: true, slot: 1, born: -1000, home: antNewFind}
 	s.respawn[2] = 520
 
 	// The routes: to the sugar (gently bending), and both ways round the twig.
-	_, _, ux, uy, nx, ny := antBridgeFrame()
-	n1x, n1y, f1x, f1y := antTwigEnds()
-	short := [][2]float64{{antNestX, antNestY}, {n1x - float64(0.05*ux), n1y - float64(0.05*uy)}, {antBridgeX, antBridgeY}}
-	long := [][2]float64{{antNestX, antNestY},
+	ux, uy, nx, ny := s.lay.ux, s.lay.uy, s.lay.nx, s.lay.ny
+	n1x, n1y, f1x, f1y := s.lay.twigEnds()
+	short := [][2]float64{{s.lay.nestX, s.lay.nestY}, {n1x - float64(0.05*ux), n1y - float64(0.05*uy)}, {s.lay.bridgeX, s.lay.bridgeY}}
+	long := [][2]float64{{s.lay.nestX, s.lay.nestY},
 		{f1x + float64(0.05*ux) + float64(0.04*nx), f1y + float64(0.05*uy) + float64(0.04*ny)},
 		{f1x + float64(0.07*ux) - float64(0.03*nx), f1y + float64(0.07*uy) - float64(0.03*ny)},
-		{antBridgeX, antBridgeY}}
-	sugar := [][2]float64{{antNestX, antNestY}, {-0.36, 0.22}, {antSugarX, antSugarY}}
+		{s.lay.bridgeX, s.lay.bridgeY}}
+	sugar := [][2]float64{{s.lay.nestX, s.lay.nestY}, s.lay.sugarVia, {s.lay.sugarX, s.lay.sugarY}}
 	routes := []struct {
 		pts   [][2]float64
 		ants  int
@@ -425,7 +460,7 @@ func (s *antsBio) ensure() {
 			an.site, an.route = r.site, math.Atan2(pts[0][3], pts[0][2])
 			an.siteBorn = s.foods[r.site-1].born
 			an.left = an.route
-			if antBlocked(an.x, an.y, 0.004) {
+			if s.lay.blocked(an.x, an.y, 0.004) {
 				an.x, an.y = p[0], p[1]
 			}
 			k++
@@ -437,13 +472,13 @@ func (s *antsBio) ensure() {
 		th := float64(2*math.Pi) * hash01(k, 1321)
 		d := 0.05 + float64(0.32*hash01(k, 1322))
 		steps := int(d / 0.008)
-		px, py := antNestX, antNestY
+		px, py := s.lay.nestX, s.lay.nestY
 		for j := 1; j <= steps; j++ {
 			t := float64(j) / float64(steps)
 			curl := float64(0.9 * (antNoise(float64(t*2.5)+float64(k), 1324) - 0.5))
-			qx := antNestX + float64(float64(d*t)*math.Cos(th+curl))
-			qy := antNestY + float64(float64(d*t)*math.Sin(th+curl))
-			if antBlocked(qx, qy, 0.004) || math.Abs(qx) > antWorld || math.Abs(qy) > antWorld {
+			qx := s.lay.nestX + float64(float64(d*t)*math.Cos(th+curl))
+			qy := s.lay.nestY + float64(float64(d*t)*math.Sin(th+curl))
+			if s.lay.blocked(qx, qy, 0.004) || math.Abs(qx) > antWorld || math.Abs(qy) > antWorld {
 				break
 			}
 			antPaint(s.home, qx, qy, float64(0.35*antPow(antMarkKeep, int(float64(d*t)/antSpeed))))
@@ -459,7 +494,7 @@ func (s *antsBio) ensure() {
 	}
 	s.out = k
 	for ; k < antN; k++ {
-		s.ants[k] = ant{x: antNestX, y: antNestY, state: antIn, rest: int(hash01(k, 1331) * 200)}
+		s.ants[k] = ant{x: s.lay.nestX, y: s.lay.nestY, state: antIn, rest: int(hash01(k, 1331) * 200)}
 	}
 	for i := 0; i < antWarm; i++ {
 		s.stepSim(0)
@@ -469,15 +504,16 @@ func (s *antsBio) ensure() {
 
 // advance steps the colony one tick on.
 func (s *antsBio) advance(st ambientState, tick int) {
-	s.ensure()
+	s.ensure(st)
 	s.stepSim(st.energy())
 }
 
 // send drops a crumb somewhere open, near enough to be found.
 func (s *antsBio) send(st ambientState, tick int) {
-	s.ensure()
+	s.ensure(st)
 	s.drops++
-	seed := int(wrapModF(st.eventPos*7.31, 1<<20)) + s.drops*977
+	// Where it falls: Enter's own spot, and another in another showing.
+	seed := int(wrapModF(st.eventPos*7.31, 1<<20)) + s.drops*977 + st.pick(1414, s.drops, 1<<20)
 	// Somewhere open, a short walk from the nest and off the existing trails, so you can
 	// watch a new trail form to it.
 	var x, y float64
@@ -485,7 +521,7 @@ func (s *antsBio) send(st ambientState, tick int) {
 	for try := 0; try < 48 && !ok; try++ {
 		a := float64(2*math.Pi) * hash01(seed*53+try, 1411)
 		d := 0.28 + float64(0.2*hash01(seed*53+try, 1412))
-		x, y = antNestX+float64(d*math.Cos(a)), antNestY+float64(d*math.Sin(a))
+		x, y = s.lay.nestX+float64(d*math.Cos(a)), s.lay.nestY+float64(d*math.Sin(a))
 		ok = math.Abs(x) <= antSpot && math.Abs(y) <= antSpot && s.spotOK(x, y, 0.26, 0.15, false) && s.offTrail(x, y)
 	}
 	if !ok {
@@ -528,12 +564,12 @@ func (s *antsBio) findSpot(seed int, minNest, minFood float64) (float64, float64
 }
 
 func (s *antsBio) spotOK(x, y, minNest, minFood float64, behindTwig bool) bool {
-	dx, dy := x-antNestX, y-antNestY
-	if float64(dx*dx)+float64(dy*dy) < float64(minNest*minNest) || antBlocked(x, y, 0.06) {
+	dx, dy := x-s.lay.nestX, y-s.lay.nestY
+	if float64(dx*dx)+float64(dy*dy) < float64(minNest*minNest) || s.lay.blocked(x, y, 0.06) {
 		return false
 	}
 	// Not in the twig's sector, where a trail would tangle with the two ways round it.
-	if a := math.Atan2(dy, dx); !behindTwig && a > -1.75 && a < 0.45 {
+	if a := math.Atan2(dy, dx); !behindTwig && a > s.lay.sectorLo && a < s.lay.sectorHi {
 		return false
 	}
 	for _, f := range s.foods {
@@ -611,7 +647,7 @@ func (s *antsBio) stepSim(e float64) {
 			s.depart(i)
 			th := s.scoutBearing(i + s.step)
 			a.th, a.left, a.scout, a.scouted = th, th, antScoutSteps/2, true
-			a.x, a.y = antNestX+float64(0.02*math.Cos(th)), antNestY+float64(0.02*math.Sin(th))
+			a.x, a.y = s.lay.nestX+float64(0.02*math.Cos(th)), s.lay.nestY+float64(0.02*math.Sin(th))
 			s.out++
 			if s.burst--; s.burst%2 == 0 {
 				break
@@ -620,7 +656,7 @@ func (s *antsBio) stepSim(e float64) {
 	}
 
 	var shortN, longN float64
-	n1x, n1y, f1x, f1y := antTwigEnds()
+	n1x, n1y, f1x, f1y := s.lay.twigEnds()
 	for i := range s.ants {
 		a := &s.ants[i]
 		if a.state == antIn {
@@ -727,7 +763,7 @@ func (s *antsBio) walk(i int, a *ant, speed float64) {
 		// Path integration: the ant always knows which way the nest is. It leans on that
 		// lightly while it has a trail to follow, harder when the trail is faint, and turns
 		// round if it finds itself heading away from home; near the nest it heads straight in.
-		dx, dy := antNestX-a.x, antNestY-a.y
+		dx, dy := s.lay.nestX-a.x, s.lay.nestY-a.y
 		gain := 0.03
 		switch {
 		case float64(dx*dx)+float64(dy*dy) < 0.11*0.11:
@@ -737,7 +773,7 @@ func (s *antsBio) walk(i int, a *ant, speed float64) {
 		case !trail:
 			gain = 0.12
 		}
-		turnTo(antNestX, antNestY, gain)
+		turnTo(s.lay.nestX, s.lay.nestY, gain)
 	}
 	// The edge of the world turns ants back.
 	if math.Abs(a.x) > antWorld-0.06 || math.Abs(a.y) > antWorld-0.06 {
@@ -746,7 +782,7 @@ func (s *antsBio) walk(i int, a *ant, speed float64) {
 	a.th = antAngle(a.th + clampF(steer, -antTurn, antTurn))
 
 	nx, ny := a.x+float64(speed*math.Cos(a.th)), a.y+float64(speed*math.Sin(a.th))
-	if antBlocked(nx, ny, 0.004) || math.Abs(nx) > antWorld || math.Abs(ny) > antWorld {
+	if s.lay.blocked(nx, ny, 0.004) || math.Abs(nx) > antWorld || math.Abs(ny) > antWorld {
 		// Feel along the obstacle: the smallest turn that clears it, on the side it was
 		// already turning to first.
 		side := 1.0
@@ -758,7 +794,7 @@ func (s *antsBio) walk(i int, a *ant, speed float64) {
 			for _, sg := range [2]float64{side, -side} {
 				t := antAngle(a.th + float64(sg*float64(0.3*float64(k))))
 				tx, ty := a.x+float64(speed*math.Cos(t)), a.y+float64(speed*math.Sin(t))
-				if !antBlocked(tx, ty, 0.004) && math.Abs(tx) <= antWorld && math.Abs(ty) <= antWorld {
+				if !s.lay.blocked(tx, ty, 0.004) && math.Abs(tx) <= antWorld && math.Abs(ty) <= antWorld {
 					a.th, nx, ny, moved = t, tx, ty, true
 					break
 				}
@@ -786,7 +822,7 @@ func (s *antsBio) walk(i int, a *ant, speed float64) {
 				a.state, a.load, a.mark, a.age, a.site, a.siteBorn = antCarry, f.kind, 1, 0, int8(fi+1), f.born
 				a.route = a.left
 				if a.scouted { // a scout learns the straight way
-					a.route = math.Atan2(f.y-antNestY, f.x-antNestX)
+					a.route = math.Atan2(f.y-s.lay.nestY, f.x-s.lay.nestX)
 				}
 				a.th = antAngle(a.th + math.Pi)
 				break
@@ -797,12 +833,12 @@ func (s *antsBio) walk(i int, a *ant, speed float64) {
 	}
 	if a.state == antOut && a.age > 80 {
 		// Back at the nest without food: choose a trail out afresh.
-		if dx, dy := a.x-antNestX, a.y-antNestY; float64(dx*dx)+float64(dy*dy) < antNestR*antNestR {
+		if dx, dy := a.x-s.lay.nestX, a.y-s.lay.nestY; float64(dx*dx)+float64(dy*dy) < antNestR*antNestR {
 			s.depart(i)
 		}
 	}
 	if a.state != antOut {
-		dx, dy := a.x-antNestX, a.y-antNestY
+		dx, dy := a.x-s.lay.nestX, a.y-s.lay.nestY
 		if float64(dx*dx)+float64(dy*dy) < antNestR*antNestR {
 			excited := false // back from a new find: no rest yet
 			if a.state == antCarry {
@@ -820,7 +856,7 @@ func (s *antsBio) walk(i int, a *ant, speed float64) {
 			if (s.out > s.target() && !excited) || a.state == antHome {
 				// Into the nest to rest.
 				a.state, a.rest = antIn, 30+int(hash01(i*17+s.step, 1521)*160)
-				a.x, a.y = antNestX, antNestY
+				a.x, a.y = s.lay.nestX, s.lay.nestY
 				s.out--
 				return
 			}
@@ -834,7 +870,7 @@ func (s *antsBio) walk(i int, a *ant, speed float64) {
 func (s *antsBio) depart(i int) {
 	a := &s.ants[i]
 	th, scout := s.exitHeading(i)
-	*a = ant{x: antNestX + float64(0.02*math.Cos(th)), y: antNestY + float64(0.02*math.Sin(th)), th: th,
+	*a = ant{x: s.lay.nestX + float64(0.02*math.Cos(th)), y: s.lay.nestY + float64(0.02*math.Sin(th)), th: th,
 		mark: 1, state: antOut, scout: scout, site: a.site, siteBorn: a.siteBorn, route: a.route, left: th, scouted: scout > 0}
 }
 
@@ -866,7 +902,7 @@ func (s *antsBio) exitHeading(i int) (float64, int) {
 		if site > -10 && math.Abs(antAngle(th-site)) > antRouteCone {
 			continue
 		}
-		c := antSample(s.food, antNestX+float64(antExitR*math.Cos(th)), antNestY+float64(antExitR*math.Sin(th)))
+		c := antSample(s.food, s.lay.nestX+float64(antExitR*math.Cos(th)), s.lay.nestY+float64(antExitR*math.Sin(th)))
 		if c < 0.03 {
 			c = 0
 		}
@@ -936,8 +972,8 @@ func (s *antsBio) respawnFood() {
 		if slot == 0 {
 			// Behind the twig again, somewhere near where the last lot was.
 			for try := 0; try < 12 && !ok; try++ {
-				x = antBridgeX + float64(0.16*(hash01(s.spawns*13+try, 1541)-0.5))
-				y = antBridgeY + float64(0.12*(hash01(s.spawns*13+try, 1542)-0.5))
+				x = s.lay.bridgeX + float64(0.16*(hash01(s.spawns*13+try, 1541)-0.5))
+				y = s.lay.bridgeY + float64(0.12*(hash01(s.spawns*13+try, 1542)-0.5))
 				ok = s.spotOK(x, y, 0.3, 0.12, true)
 			}
 		} else {
@@ -1011,7 +1047,7 @@ func (s *antsBio) evaporate(g []int32, rate int64, spread bool) {
 // readout: crumbs home and foragers out, and while the twig's food lasts, how the colony
 // is choosing between the two ways round it.
 func (s *antsBio) readout(st ambientState, tick int) string {
-	s.ensure()
+	s.ensure(st)
 	for _, f := range s.foods {
 		if f.active && f.slot < 0 && s.step-f.born < pixelEventTicks {
 			return "a crumb falls · scouts out"

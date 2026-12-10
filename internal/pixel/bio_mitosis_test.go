@@ -148,8 +148,10 @@ func TestMitosisMovesCalmlyAndSmoothly(t *testing.T) {
 	an := mitTUIAnchor()
 	for _, tc := range []struct {
 		vel, worst, mean, jump float64
-	}{{0, 0.15, 0.04, 0.6}, {2, 0.25, 0.09, 1.8}, {MaxVel, 0.3, 0.11, 2.6}} {
-		mo := Motion{Pos: 600}
+		seed                   uint32
+	}{{0, 0.15, 0.04, 0.6, 0}, {2, 0.25, 0.09, 1.8, 0}, {MaxVel, 0.3, 0.11, 2.6, 0},
+		{2, 0.25, 0.09, 1.8, replaySeed}, {MaxVel, 0.3, 0.11, 2.6, 0xC0FFEE}} {
+		mo := Motion{Pos: 600, Seed: tc.seed}
 		prev, _ := mo.Frame(SceneMitosis, 184, 44, an, nil)
 		v := mitFrame(newDotCanvas(368, 176), an)
 		ticks := int(mitCycleDots/(tc.vel+warpIdleDrift*mitIdleRate)) + 20
@@ -169,7 +171,7 @@ func TestMitosisMovesCalmlyAndSmoothly(t *testing.T) {
 			// How far the chromatids' centromeres move in a tick (in dots).
 			u1, n1 := mitClock(mo.Pos, mo.Drift)
 			if n0 == n1 && u0 > mitProphase && u1 < 0.8 {
-				l := mitLifeAt(n0, v.base)
+				l := mitLifeAt(n0, v.base, mo.Seed)
 				a := mitChromatids(l, 0, 0.52, u0, T0)
 				b := mitChromatids(l, 0, 0.52, u1, mitClockT(mo.Pos, mo.Drift))
 				for j := range a {
@@ -195,12 +197,14 @@ func TestMitosisMovesCalmlyAndSmoothly(t *testing.T) {
 // picture, give or take a tick's worth of motion.
 func TestMitosisLoopsSeamlessly(t *testing.T) {
 	an := CenteredAnchor(120, 40)
-	for _, life := range []float64{1, 2, 3, 7} {
-		pos := (life-mitStart)*mitCycleDots - 0.3
-		end, _ := (&Motion{Pos: pos}).Frame(SceneMitosis, 120, 40, an, nil)
-		start, _ := (&Motion{Pos: pos + 0.6}).Frame(SceneMitosis, 120, 40, an, nil)
-		if share := mitFlips(end, start); share > 0.08 {
-			t.Fatalf("life %.0f: %.0f%% of the cells change across the seam", life, share*100)
+	for _, seed := range varietySeeds {
+		for _, life := range []float64{1, 2, 3, 7} {
+			pos := (life-mitStart)*mitCycleDots - 0.3
+			end, _ := (&Motion{Pos: pos, Seed: seed}).Frame(SceneMitosis, 120, 40, an, nil)
+			start, _ := (&Motion{Pos: pos + 0.6, Seed: seed}).Frame(SceneMitosis, 120, 40, an, nil)
+			if share := mitFlips(end, start); share > 0.08 {
+				t.Fatalf("seed %#x life %.0f: %.0f%% of the cells change across the seam", seed, life, share*100)
+			}
 		}
 	}
 }
@@ -209,25 +213,31 @@ func TestMitosisLoopsSeamlessly(t *testing.T) {
 // white or bright green dots that weren't there.
 func TestMitosisEnterIsVisibleInEveryPhase(t *testing.T) {
 	an := mitTUIAnchor()
-	for u := 0.0; u < 1; u += 0.05 {
-		p := mitPosAt(u)
-		for _, age := range []int{1, 8} {
-			st := ambientState{pos: p + float64(age), eventPos: p}
-			plain := newDotCanvas(368, 176)
-			drawMitosisField(plain, an, st)
-			st.event = pixelEventTicks - age
-			lit := newDotCanvas(368, 176)
-			drawMitosisField(lit, an, st)
-			added := 0
-			for i := range lit.ink {
-				if lit.ink[i] >= inkNear && (lit.mat[i] == matFlash || lit.mat[i] == matMitTubule) &&
-					(lit.ink[i] != plain.ink[i] || lit.mat[i] != plain.mat[i]) {
-					added++
-				}
+	for _, seed := range varietySeeds {
+		for u := 0.0; u < 1; u += 0.05 {
+			mitEnterIsVisible(t, an, seed, u)
+		}
+	}
+}
+
+func mitEnterIsVisible(t *testing.T, an spaceAnchor, seed uint32, u float64) {
+	p := mitPosAt(u)
+	for _, age := range []int{1, 8} {
+		st := ambientState{pos: p + float64(age), eventPos: p, seed: seed}
+		plain := newDotCanvas(368, 176)
+		drawMitosisField(plain, an, st)
+		st.event = pixelEventTicks - age
+		lit := newDotCanvas(368, 176)
+		drawMitosisField(lit, an, st)
+		added := 0
+		for i := range lit.ink {
+			if lit.ink[i] >= inkNear && (lit.mat[i] == matFlash || lit.mat[i] == matMitTubule) &&
+				(lit.ink[i] != plain.ink[i] || lit.mat[i] != plain.mat[i]) {
+				added++
 			}
-			if added < 25 {
-				t.Fatalf("u=%.2f age %d: Enter added only %d bright dots", u, age, added)
-			}
+		}
+		if added < 25 {
+			t.Fatalf("seed %#x u=%.2f age %d: Enter added only %d bright dots", seed, u, age, added)
 		}
 	}
 }

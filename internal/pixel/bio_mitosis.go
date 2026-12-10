@@ -115,15 +115,21 @@ type mitLife struct {
 	ca, sa float64
 	sigma  float64 // +1: the view follows the daughter along the axis; -1 the other one
 	salt   uint32
+	seed   uint32 // the showing's seed
 }
 
-func mitLifeAt(n int, base float64) mitLife {
+// mitLifeAt is life n. The spindle's direction and which daughter the view follows keep to the
+// classic framing; the seed reseeds the rest (where each chromosome lies and turns, when it's
+// caught, the cell's granules and microtubules), so every cycle of a showing plays out its
+// own way. Seed 0 is the classic run of lives.
+func mitLifeAt(n int, base float64, seed uint32) mitLife {
 	th := base + (hash01(n, 8101)-0.5)*0.55
 	sg := 1.0
 	if hash01(n, 8102) < 0.5 {
 		sg = -1
 	}
-	return mitLife{n: n, theta: th, ca: math.Cos(th), sa: math.Sin(th), sigma: sg, salt: 8200 + uint32(n&0xFFFF)*13}
+	return mitLife{n: n, theta: th, ca: math.Cos(th), sa: math.Sin(th), sigma: sg,
+		salt: varyMix(seed, 8200+uint32(n&0xFFFF)*13), seed: seed}
 }
 
 // poleAngle is the world direction of the pole on the given side of the axis.
@@ -196,7 +202,7 @@ func mitosisReadout(st ambientState) string {
 	case u < mitPrometa:
 		return "prophase · condensing"
 	case u < mitMetaphase:
-		return fmt.Sprintf("prometaphase · %d/16 attached", mitAttached(mitLifeAt(life, 0), u))
+		return fmt.Sprintf("prometaphase · %d/16 attached", mitAttached(mitLifeAt(life, 0, st.seed), u))
 	case u < mitAnaphase:
 		return "metaphase · 2n = 8 aligned"
 	case u < mitTelophase:
@@ -204,7 +210,7 @@ func mitosisReadout(st ambientState) string {
 	case u < mitCytokinesis:
 		return "telophase · nuclei re-form"
 	case u < mitAbscission-0.012:
-		m := mitMotherAt(mitLifeAt(life-1, 0), mitLifeAt(life, 0), u)
+		m := mitMotherAt(mitLifeAt(life-1, 0, st.seed), mitLifeAt(life, 0, st.seed), u)
 		if f := m.sh.furrowDepth(); f < 0.9 {
 			return fmt.Sprintf("cytokinesis · furrow %d%%", int(f*100+0.5))
 		}

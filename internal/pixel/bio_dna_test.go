@@ -229,12 +229,28 @@ func TestDNAIsBForm(t *testing.T) {
 // Every pair is A–T or G–C — a purine (two rings) with a pyrimidine (one) — held by two
 // hydrogen bonds or three.
 func TestDNAPairsAreComplementary(t *testing.T) {
+	for _, seed := range varietySeeds {
+		dnaPairsAreComplementary(t, seed)
+	}
+	// Each showing reads its own stretch of sequence.
+	same := 0
+	for k := 0; k < 200; k++ {
+		if dnaBase(0, k) == dnaBase(replaySeed, k) {
+			same++
+		}
+	}
+	if same > 120 {
+		t.Fatalf("a varied showing should read a different sequence (%d/200 alike)", same)
+	}
+}
+
+func dnaPairsAreComplementary(t *testing.T, seed uint32) {
 	letters := map[[2]byte]bool{{'A', 'T'}: true, {'T', 'A'}: true, {'G', 'C'}: true, {'C', 'G'}: true}
 	at := 0
 	for k := -5000; k < 5000; k++ {
-		a, b := dnaTrackBase(dnaTrA, k), dnaTrackBase(dnaTrB, k)
+		a, b := dnaTrackBase(seed, dnaTrA, k), dnaTrackBase(seed, dnaTrB, k)
 		if !letters[[2]byte{dnaLetter(a), dnaLetter(b)}] {
-			t.Fatalf("pair %d: %c–%c", k, dnaLetter(a), dnaLetter(b))
+			t.Fatalf("seed %#x pair %d: %c–%c", seed, k, dnaLetter(a), dnaLetter(b))
 		}
 		if dnaPyrimidine(a) == dnaPyrimidine(b) {
 			t.Fatalf("pair %d: two %v", k, dnaPyrimidine(a))
@@ -281,10 +297,21 @@ func dnaMatCells(cells []Cell, m pixelMat) (n int) {
 // strand (thymines when there are any) near the middle of the view, the dimer shows violet,
 // and the repair ends with the stretch patched.
 func TestDNAEnterRepairsAThymineDimer(t *testing.T) {
+	tt, all := 0, 0
+	for _, seed := range varietySeeds {
+		tt += dnaEnterRepairsADimer(t, seed)
+		all += 24
+	}
+	if 2*tt <= all {
+		t.Fatalf("thymine dimers should be the commonest: %d of %d", tt, all)
+	}
+}
+
+func dnaEnterRepairsADimer(t *testing.T, seed uint32) int {
 	an := CenteredAnchor(120, 40)
 	tt := 0
 	for n := 0; n < 24; n++ {
-		mo := Motion{Pos: float64(n) * 137.3, Drift: float64(n) * 11}
+		mo := Motion{Pos: float64(n) * 137.3, Drift: float64(n) * 11, Seed: seed}
 		mo.Step(SceneDNA, true)
 		mo.Send(SceneDNA, true)
 		s := &mo.bio.dna
@@ -297,7 +324,7 @@ func TestDNAEnterRepairsAThymineDimer(t *testing.T) {
 		if l == nil {
 			t.Fatalf("%d: Enter made no lesion", n)
 		}
-		b0, b1 := dnaTrackBase(l.track, l.k), dnaTrackBase(l.track, l.k+1)
+		b0, b1 := dnaTrackBase(mo.Seed, l.track, l.k), dnaTrackBase(mo.Seed, l.track, l.k+1)
 		if !dnaPyrimidine(b0) || !dnaPyrimidine(b1) || l.tt != (b0 == dnaT && b1 == dnaT) {
 			t.Fatalf("%d: dimer on %c%c", n, dnaLetter(b0), dnaLetter(b1))
 		}
@@ -337,9 +364,11 @@ func TestDNAEnterRepairsAThymineDimer(t *testing.T) {
 			t.Fatalf("%d: readout after the repair %q", n, got)
 		}
 	}
-	if tt < 18 {
-		t.Fatalf("only %d of 24 dimers were thymine dimers", tt)
+	// Thymine dimers are the commonest; a varied showing welds a C/T pair now and then.
+	if tt < 18 && (seed == 0 || tt < 8) {
+		t.Fatalf("seed %#x: only %d of 24 dimers were thymine dimers", seed, tt)
 	}
+	return tt
 }
 
 // The readout is short and alive at any clock, and reads the stretch passing the middle.
@@ -354,7 +383,7 @@ func TestDNAReadout(t *testing.T) {
 	c := dnaCentre(mo.state(SceneDNA))
 	want := ""
 	for k := c - 3; k <= c+3; k++ {
-		want += string(dnaLetter(dnaBase(k)))
+		want += string(dnaLetter(dnaBase(mo.Seed, k)))
 	}
 	if got := mo.Readout(SceneDNA, nil); !strings.HasPrefix(got, "…"+want+"…") {
 		t.Fatalf("readout %q, want the sequence %s", got, want)

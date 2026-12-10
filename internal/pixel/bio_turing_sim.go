@@ -146,10 +146,10 @@ type turBloom struct {
 
 const turBloomEdge = float32(0.22) // the border's width (in transition time)
 
-func newTurBloom(seg int) *turBloom {
+func newTurBloom(seg int, seed uint32) *turBloom {
 	b := &turBloom{phi: make([]float32, turN*turN)}
-	b.ox = turN/2 + (hash01(seg, 6121)-0.5)*36
-	b.oy = turN/2 + (hash01(seg, 6122)-0.5)*36
+	b.ox = turN/2 + (hash01(seg, varyMix(seed, 6121))-0.5)*36
+	b.oy = turN/2 + (hash01(seg, varyMix(seed, 6122))-0.5)*36
 	reach := float64(turN) * 0.62 // the front has crossed everything by here
 	for y := 0; y < turN; y++ {
 		dy := turDelta(b.oy, float64(y))
@@ -157,7 +157,7 @@ func newTurBloom(seg int) *turBloom {
 			dx := turDelta(b.ox, float64(x))
 			d := math.Sqrt(float64(dx*dx) + float64(dy*dy))
 			// A ragged front: lumps a few wavelengths across, fixed per transition.
-			rag := turLumps(x, y, uint32(seg*7+6123))
+			rag := turLumps(x, y, varyMix(seed, uint32(seg*7+6123)))
 			b.phi[y*turN+x] = float32(clampF(d/reach+float64(0.16*rag), 0, 1))
 		}
 	}

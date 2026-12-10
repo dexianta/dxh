@@ -1,6 +1,7 @@
 package pixel
 
 import (
+	"math"
 	stdslices "slices"
 	"strings"
 	"testing"
@@ -93,7 +94,13 @@ func bioStepUntil(t *testing.T, mo *Motion, sc Scene, limit int, what string, co
 }
 
 func TestTriviaBioDNARepair(t *testing.T) {
-	var mo Motion
+	for _, seed := range varietySeeds { // at every showing
+		triviaBioDNARepair(t, seed)
+	}
+}
+
+func triviaBioDNARepair(t *testing.T, seed uint32) {
+	mo := Motion{Seed: seed}
 	for range 5 {
 		mo.Step(SceneDNA, true)
 	}
@@ -135,7 +142,13 @@ func TestTriviaBioDNARepair(t *testing.T) {
 }
 
 func TestTriviaBioNeuronBurst(t *testing.T) {
-	var mo Motion
+	for _, seed := range varietySeeds { // at every showing
+		triviaBioNeuronBurst(t, seed)
+	}
+}
+
+func triviaBioNeuronBurst(t *testing.T, seed uint32) {
+	mo := Motion{Seed: seed}
 	for range 100 {
 		mo.Step(SceneNeuron, true)
 	}
@@ -161,6 +174,12 @@ func TestTriviaBioNeuronBurst(t *testing.T) {
 
 // The mitosis phases each get their note, matching the readout; interphase has none.
 func TestTriviaBioMitosisPhases(t *testing.T) {
+	for _, seed := range varietySeeds { // at every showing
+		triviaBioMitosisPhases(t, seed)
+	}
+}
+
+func triviaBioMitosisPhases(t *testing.T, seed uint32) {
 	phases := []struct {
 		u      float64
 		prefix string
@@ -176,7 +195,7 @@ func TestTriviaBioMitosisPhases(t *testing.T) {
 		{0.95, "G1", ""},
 	}
 	for _, ph := range phases {
-		var mo Motion
+		mo := Motion{Seed: seed}
 		mo.Pos = (ph.u - mitStart) * mitCycleDots
 		if ph.u < mitStart {
 			mo.Pos += mitCycleDots
@@ -195,7 +214,7 @@ func TestTriviaBioMitosisPhases(t *testing.T) {
 		u    float64
 		note string
 	}{{0.52, mitNoteFlux}, {0.10, mitNoteFade}} {
-		var mo Motion
+		mo := Motion{Seed: seed}
 		mo.Pos = (c.u - mitStart) * mitCycleDots
 		if c.u < mitStart {
 			mo.Pos += mitCycleDots
@@ -215,7 +234,13 @@ func TestTriviaBioMitosisPhases(t *testing.T) {
 }
 
 func TestTriviaBioPhysarumOat(t *testing.T) {
-	var mo Motion
+	for _, seed := range varietySeeds { // at every showing
+		triviaBioPhysarumOat(t, seed)
+	}
+}
+
+func triviaBioPhysarumOat(t *testing.T, seed uint32) {
+	mo := Motion{Seed: seed}
 	for range 20 {
 		mo.Step(ScenePhysarum, true)
 	}
@@ -247,7 +272,13 @@ func TestTriviaBioPhysarumOat(t *testing.T) {
 }
 
 func TestTriviaBioTuring(t *testing.T) {
-	var mo Motion
+	for _, seed := range varietySeeds { // at every showing
+		triviaBioTuring(t, seed)
+	}
+}
+
+func triviaBioTuring(t *testing.T, seed uint32) {
+	mo := Motion{Seed: seed}
 	for range 10 {
 		mo.Step(SceneTuring, true)
 	}
@@ -267,25 +298,36 @@ func TestTriviaBioTuring(t *testing.T) {
 	if got := mo.Trivia(SceneTuring); got == turNoteWound {
 		t.Fatal("once regrown the wound note should go")
 	}
-	// A new regime blooming: its note shows through the first part of the transition.
+	// A new regime blooming: its note shows through the first part of the transition. The
+	// classic walk goes on to the labyrinth; a varied one, wherever its order goes.
+	next := turRegimeIdx(seed, 1)
+	if seed == 0 && next != 1 {
+		t.Fatalf("the classic walk goes on to the labyrinth, not %s", turRegimes[next].name)
+	}
 	s.steps = turSegment + 100
-	if r := s.readout(mo.state(SceneTuring), mo.Tick); r != "leopard → labyrinth" {
+	if r := s.readout(mo.state(SceneTuring), mo.Tick); r != "leopard → "+turRegimes[next].name {
 		t.Fatalf("readout %q", r)
 	}
-	if got := mo.Trivia(SceneTuring); got != turingShiftNotes[1] {
-		t.Fatalf("as the labyrinth blooms the note should say so, got %q", got)
+	if got := mo.Trivia(SceneTuring); got != turingShiftNotes[next] {
+		t.Fatalf("as the %s blooms the note should say so, got %q", turRegimes[next].name, got)
 	}
 	s.steps = turSegment + turTrans*3/4
-	if got := mo.Trivia(SceneTuring); got == turingShiftNotes[1] {
+	if got := mo.Trivia(SceneTuring); got == turingShiftNotes[next] {
 		t.Fatal("late in the transition its note should give way")
 	}
-	if st := bioStanding(&mo, SceneTuring); !stdslices.Contains(st, turingRegimeNotes[1]) || stdslices.Contains(st, turingRegimeNotes[0]) {
+	if st := bioStanding(&mo, SceneTuring); !stdslices.Contains(st, turingRegimeNotes[next]) || stdslices.Contains(st, turingRegimeNotes[0]) {
 		t.Fatal("the regime note should follow the regime")
 	}
 }
 
 func TestTriviaBioAntsCrumb(t *testing.T) {
-	var mo Motion
+	for _, seed := range varietySeeds { // at every showing
+		triviaBioAntsCrumb(t, seed)
+	}
+}
+
+func triviaBioAntsCrumb(t *testing.T, seed uint32) {
+	mo := Motion{Seed: seed}
 	for range 100 {
 		mo.Step(SceneAnts, true)
 	}
@@ -313,6 +355,12 @@ func TestTriviaBioAntsCrumb(t *testing.T) {
 }
 
 func TestTriviaBioAbyss(t *testing.T) {
+	for _, seed := range varietySeeds { // at every showing
+		triviaBioAbyss(t, seed)
+	}
+}
+
+func triviaBioAbyss(t *testing.T, seed uint32) {
 	// Before the first tick the scene is drawn already running, alarm included.
 	var fresh Motion
 	fresh.Send(SceneAbyss, false)
@@ -323,7 +371,7 @@ func TestTriviaBioAbyss(t *testing.T) {
 		t.Fatal("Trivia should not start the scene")
 	}
 
-	var mo Motion
+	mo := Motion{Seed: seed}
 	for range 10 {
 		mo.Step(SceneAbyss, true)
 	}
@@ -345,13 +393,23 @@ func TestTriviaBioAbyss(t *testing.T) {
 		t.Fatal("after the alarm its note should go")
 	}
 
-	// The siphonophore's note takes a standing turn only while it crosses the middle.
-	var near, far Motion
-	near.Drift = (0.5 - 0.36) * abyssSiphPass * warpIdleDrift // the float right in the middle
-	if s := bioStanding(&near, SceneAbyss); !stdslices.Contains(s, abyssNoteSiph) {
-		t.Fatal("with the siphonophore crossing the middle its note should take a turn")
+	// The siphonophore's note takes a standing turn only while it crosses the middle: sweep a
+	// whole pass and a half, the note on exactly while the float is near the middle.
+	near, far := 0, 0
+	for k := 0; k < 540; k++ {
+		sm := Motion{Seed: seed, Drift: float64(k) * 10 * warpIdleDrift}
+		_, _, _, _, hx := abyssSiph(sm.Drift, seed)
+		on := stdslices.Contains(bioStanding(&sm, SceneAbyss), abyssNoteSiph)
+		if on != (math.Abs(hx) < abyssSiphNear) {
+			t.Fatalf("seed %#x drift %v: float at %.2f, note on %v", seed, sm.Drift, hx, on)
+		}
+		if on {
+			near++
+		} else {
+			far++
+		}
 	}
-	if s := bioStanding(&far, SceneAbyss); stdslices.Contains(s, abyssNoteSiph) || !stdslices.Contains(s, abyssNoteCold) {
-		t.Fatal("with the siphonophore off to the side its note should wait")
+	if near == 0 || far == 0 {
+		t.Fatalf("seed %#x: the siphonophore should cross the middle and leave it (%d near, %d far)", seed, near, far)
 	}
 }

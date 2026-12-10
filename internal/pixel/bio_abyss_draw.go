@@ -36,10 +36,11 @@ func (s *abyssBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int)
 		p := b.j[abyssAtolla].abyssPose
 		lamp.x, lamp.y = v.at(p.x, p.y)
 		lamp.r = float64(1.3 * v.k)
-		lamp.in = abyssAlarmEnvelope(a) * (0.75 + float64(0.25*math.Cos(2*math.Pi*wrapModF(float64(a)/abyssAlarmLap, 1)*2)))
+		lk := b.alarmLk
+		lamp.in = abyssAlarmEnvelope(a) * (0.75 + float64(0.25*math.Cos(2*math.Pi*wrapModF(float64(a)/lk.lap, 1)*float64(lk.heads))))
 	}
 	drawAbyssSnow(c, v, st.drift, lamp)
-	drawAbyssSiphonophore(c, v, st.drift)
+	drawAbyssSiphonophore(c, v, st.drift, st.seed)
 	for _, i := range [...]int{abyssHydro, abyssAtolla, abyssMedusa} { // far to near
 		b.drawJelly(c, v, i)
 	}
@@ -134,19 +135,30 @@ func drawAbyssSnow(c *dotCanvas, v abyssView, drift float64, lamp abyssLamp) {
 
 const abyssSiphPass = 3600.0 // ticks to cross the scene
 
-func drawAbyssSiphonophore(c *dotCanvas, v abyssView, drift float64) {
-	t := drift/warpIdleDrift + 0.36*abyssSiphPass // a fresh clock finds it already in view
-	pass := math.Floor(t / abyssSiphPass)
-	u := t/abyssSiphPass - pass
-	pi := int(wrapModF(pass, 1<<20))
-	dir := 1.0
-	if pi%2 == 1 {
+// abyssSiph is where the siphonophore is: the clock t (ticks), which pass it's on, how far
+// across (u, 0..1), which way it's heading, and its float's place across the scene (world
+// units from the middle). A fresh clock finds it already in view; a showing finds it at its own
+// point on its way across, maybe heading the other way, along its own depths (seed 0: the
+// classic). The drawing and the trivia note both ask here, so they always agree.
+func abyssSiph(drift float64, seed uint32) (t float64, pass int, u, dir, hx float64) {
+	t = drift/warpIdleDrift + float64(0.36+float64(0.14*varyJitter(seed, 7504, 0)))*abyssSiphPass
+	p := math.Floor(t / abyssSiphPass)
+	u = t/abyssSiphPass - p
+	pass = int(wrapModF(p, 1<<20))
+	dir = 1.0
+	if pass%2 == 1 != varyChance(seed, 7505, 0, 0.5) {
 		dir = -1
 	}
-	const span, length = 2.9, 0.95
-	hx := float64(dir * (-span + float64(2*span*u)))
-	hy := 0.35 + float64(0.45*hash01(pi, 7501)) + float64(0.05*math.Sin(2*math.Pi*u))
-	slope := float64(0.5*hash01(pi, 7503)) - 0.3 // the stem trails off up or down
+	const span = 2.9
+	hx = float64(dir * (-span + float64(2*span*u)))
+	return t, pass, u, dir, hx
+}
+
+func drawAbyssSiphonophore(c *dotCanvas, v abyssView, drift float64, seed uint32) {
+	t, pi, u, dir, hx := abyssSiph(drift, seed)
+	const length = 0.95
+	hy := 0.35 + float64(0.45*hash01(pi, varyMix(seed, 7501))) + float64(0.05*math.Sin(2*math.Pi*u))
+	slope := float64(0.5*hash01(pi, varyMix(seed, 7503))) - 0.3 // the stem trails off up or down
 	if math.Abs(hx)-length > float64(c.w)/v.k {
 		return // nowhere near the screen
 	}
@@ -721,13 +733,20 @@ func (s *abyssBio) drawAlarm(c *dotCanvas, v abyssView, age int) {
 	b := abyssBellOf(abyssAtolla, p.c)
 	l := s.local(v, p)
 	env := abyssAlarmEnvelope(age)
-	const heads = 2
-	turn := float64(2 * math.Pi * wrapModF(float64(age)/abyssAlarmLap, 1))
+	lk := s.alarmLk
+	heads := lk.heads
+	turn := float64(2 * math.Pi * wrapModF(float64(age)/lk.lap, 1))
+	if lk.dir < 0 || lk.from != 0 { // this alarm's own way round
+		turn = lk.from + float64(lk.dir*turn)
+	}
 	light := func(ang float64) float64 {
 		best := 0.0
 		for h := 0; h < heads; h++ {
-			head := turn + float64(2*math.Pi*float64(h)/heads)
+			head := turn + float64(2*math.Pi*float64(h)/float64(heads))
 			behind := wrapModF(head-ang, 2*math.Pi)
+			if lk.dir < 0 { // the trail lies the other side of a head running backwards
+				behind = wrapModF(ang-head, 2*math.Pi)
+			}
 			best = math.Max(best, math.Exp(-behind/1.1))
 		}
 		return float64(best * env)

@@ -245,15 +245,23 @@ func phCount(cells []Cell) map[Mat]int {
 
 // A fresh dish opens on a grown network: tubes joining several oats, not noise.
 func TestPhysarumOpensOnAGrownNetwork(t *testing.T) {
-	var mo Motion
-	cells, _ := mo.Frame(ScenePhysarum, 120, 40, CenteredAnchor(120, 40), nil)
-	n := phCount(cells)
-	tubes := n[matPhYellow] + n[matPhLemon] + n[matPhGold]
-	if tubes < 250 || n[matPhOat] < 8 {
-		t.Fatalf("first frame: %d tube cells, %d oat cells", tubes, n[matPhOat])
+	var oats [][2]int32
+	for _, seed := range varietySeeds { // every showing, its oats laid out its own way
+		mo := Motion{Seed: seed}
+		cells, _ := mo.Frame(ScenePhysarum, 120, 40, CenteredAnchor(120, 40), nil)
+		n := phCount(cells)
+		tubes := n[matPhYellow] + n[matPhLemon] + n[matPhGold]
+		if tubes < 250 || n[matPhOat] < 8 {
+			t.Fatalf("seed %#x first frame: %d tube cells, %d oat cells", seed, tubes, n[matPhOat])
+		}
+		sim := mo.bio.physarum.sim
+		if sim.linked < 4 {
+			t.Fatalf("seed %#x first frame links only %d oats", seed, sim.linked)
+		}
+		oats = append(oats, [2]int32{sim.oats[1].x, sim.oats[1].y})
 	}
-	if sim := mo.bio.physarum.sim; sim.linked < 4 {
-		t.Fatalf("first frame links only %d oats", sim.linked)
+	if oats[0] == oats[2] {
+		t.Fatal("a varied showing should lay its oats out elsewhere")
 	}
 }
 
@@ -333,7 +341,13 @@ func TestPhysarumGrowsCalmlyAndSmoothly(t *testing.T) {
 // network reaches it within seconds. Pressing Enter again without typing (the same eventPos)
 // drops the next one somewhere else.
 func TestPhysarumReachesADroppedOat(t *testing.T) {
-	var mo Motion
+	for _, seed := range varietySeeds {
+		phReachesADroppedOat(t, seed)
+	}
+}
+
+func phReachesADroppedOat(t *testing.T, seed uint32) {
+	mo := Motion{Seed: seed}
 	for i := 0; i < 300; i++ {
 		mo.Step(ScenePhysarum, true)
 	}
@@ -348,13 +362,13 @@ func TestPhysarumReachesADroppedOat(t *testing.T) {
 			}
 		}
 		if o == nil {
-			t.Fatalf("drop %d: no new flake", d)
+			t.Fatalf("seed %#x drop %d: no new flake", seed, d)
 		}
 		if dx, dy := o.x-phMid, o.y-phMid; dx*dx+dy*dy > phOatReach*phOatReach {
-			t.Fatalf("drop %d: flake at %d,%d is outside the agar's middle", d, o.x, o.y)
+			t.Fatalf("seed %#x drop %d: flake at %d,%d is outside the agar's middle", seed, d, o.x, o.y)
 		}
 		if got := mo.Readout(ScenePhysarum, nil); got != "reaching for the new oat" {
-			t.Fatalf("drop %d: readout %q", d, got)
+			t.Fatalf("seed %#x drop %d: readout %q", seed, d, got)
 		}
 		for _, p := range spots {
 			if p == [2]int32{o.x, o.y} {
@@ -363,11 +377,11 @@ func TestPhysarumReachesADroppedOat(t *testing.T) {
 		}
 		spots = append(spots, [2]int32{o.x, o.y})
 		ticks := 0
-		for ; ticks < 400 && o.reached == 0; ticks++ {
+		for ; ticks < 500 && o.reached == 0; ticks++ { // about a minute at most
 			mo.Step(ScenePhysarum, true)
 		}
 		if o.reached == 0 {
-			t.Fatalf("drop %d: not reached after %d ticks", d, ticks)
+			t.Fatalf("seed %#x drop %d: not reached after %d ticks", seed, d, ticks)
 		}
 		for i := 0; i < 100; i++ {
 			mo.Step(ScenePhysarum, true)
@@ -508,7 +522,7 @@ func TestPhysarumSurvivesEnterSpam(t *testing.T) {
 // goes out most of the network's reach and comes back.
 func TestPhysarumStreamingGoesOutAndBack(t *testing.T) {
 	var mo Motion
-	sim := mo.bio.physarum.ensure()
+	sim := mo.bio.physarum.ensure(mo.state(ScenePhysarum))
 	if sim.reach < 30*16 {
 		t.Fatalf("a fresh dish's network reaches only %d cells from the pacemaker", sim.reach/16)
 	}

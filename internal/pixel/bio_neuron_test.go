@@ -209,7 +209,15 @@ func TestNeuronRateCoding(t *testing.T) {
 // Enter fires a high-frequency burst that summates in the next neuron and fires it, then a
 // deeper after-hyperpolarisation.
 func TestNeuronEnterFiresABurst(t *testing.T) {
-	mo := &Motion{Pos: 300}
+	for _, seed := range varietySeeds {
+		for n := 0; n < 6; n++ { // each Enter's volley has its own pattern
+			neuronEnterFiresABurst(t, seed, 300+float64(n)*97.3)
+		}
+	}
+}
+
+func neuronEnterFiresABurst(t *testing.T, seed uint32, pos float64) {
+	mo := &Motion{Pos: pos, Seed: seed}
 	for i := 0; i < 120; i++ {
 		mo.Step(SceneNeuron, true)
 	}
@@ -235,13 +243,13 @@ func TestNeuronEnterFiresABurst(t *testing.T) {
 		}
 	}
 	if len(spikes) < 3 || spikes[2]-spikes[0] > 10 || spikes[0] > 6 {
-		t.Fatalf("expected a burst of three or more spikes soon after Enter, got %v", spikes)
+		t.Fatalf("seed %#x pos %v: expected a burst of three or more spikes soon after Enter, got %v", seed, pos, spikes)
 	}
 	if !burst || !fired {
-		t.Fatalf("burst readout %v, next neuron fired %v", burst, fired)
+		t.Fatalf("seed %#x pos %v: burst readout %v, next neuron fired %v", seed, pos, burst, fired)
 	}
 	if deepest > -7400 {
-		t.Fatalf("expected a deep after-hyperpolarisation after the burst, lowest %d", deepest)
+		t.Fatalf("seed %#x pos %v: expected a deep after-hyperpolarisation after the burst, lowest %d", seed, pos, deepest)
 	}
 }
 

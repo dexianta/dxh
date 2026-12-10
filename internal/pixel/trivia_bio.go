@@ -213,7 +213,7 @@ func triviaTuring(mo *Motion, st ambientState) (event string, standing []string)
 		return "", append(turingNotes[:len(turingNotes):len(turingNotes)], turingRegimeNotes[0])
 	}
 	seg, p := turSched(s.steps)
-	r := wrapMod(seg, len(turRegimes))
+	r := turRegimeIdx(s.seed, seg)
 	standing = append(turingNotes[:len(turingNotes):len(turingNotes)], turingRegimeNotes[r])
 	switch {
 	case s.woundAt >= 0 && s.steps-s.woundAt < turWoundSteps:
@@ -281,7 +281,7 @@ var abyssNotes = []string{
 
 func triviaAbyss(mo *Motion, st ambientState) (event string, standing []string) {
 	standing = abyssNotes
-	if math.Abs(abyssSiphHead(st.drift)) < abyssSiphNear {
+	if _, _, _, _, hx := abyssSiph(st.drift, st.seed); math.Abs(hx) < abyssSiphNear {
 		standing = append(abyssNotes[:len(abyssNotes)-1:len(abyssNotes)-1], abyssNoteSiph)
 	}
 	s := &mo.bio.abyss
@@ -289,18 +289,4 @@ func triviaAbyss(mo *Motion, st ambientState) (event string, standing []string) 
 		return abyssNoteAlarm, standing
 	}
 	return "", standing
-}
-
-// abyssSiphHead is where the siphonophore's float is across the scene (world units from the
-// middle), as drawAbyssSiphonophore places it.
-func abyssSiphHead(drift float64) float64 {
-	t := drift/warpIdleDrift + 0.36*abyssSiphPass
-	pass := math.Floor(t / abyssSiphPass)
-	u := t/abyssSiphPass - pass
-	dir := 1.0
-	if int(wrapModF(pass, 1<<20))%2 == 1 {
-		dir = -1
-	}
-	const span = 2.9
-	return float64(dir * (-span + float64(2*span*u)))
 }

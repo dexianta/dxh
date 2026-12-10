@@ -50,6 +50,7 @@ const (
 // dnaBio remembers the UV lesions under repair (and the patches they leave).
 type dnaBio struct {
 	lesions [2]dnaLesion
+	fired   int     // photons sent so far (each Enter aims differently)
 	zbuf    []int16 // scratch depth buffer, reused frame to frame
 }
 
@@ -87,8 +88,15 @@ func (s *dnaBio) strike(st ambientState) (dnaLesion, bool) {
 			others = append(others, l)
 		}
 	}
-	l, ok := dnaPickSite(dnaCentre(st), st.eventPos, others)
-	l.from = hash01(int(wrapModF(st.eventPos*13.7, 1<<20)), 4431)
+	// Each Enter (and each showing) aims somewhere else near the middle, and now and then
+	// welds a C/T pair rather than seeking out two thymines; seed 0 is the classic aim.
+	ev := st.eventKey() + s.fired*7919
+	tt := 6.0
+	if st.chance(4422, ev, 0.15) {
+		tt = -6
+	}
+	l, ok := dnaPickSite(st.seed, dnaCentre(st), st.eventPos, 4421+uint32(st.pick(4424, ev, 1<<16)), tt, others)
+	l.from = hash01(int(wrapModF(st.eventPos*13.7, 1<<20)), st.mix(4431))
 	return l, ok
 }
 
@@ -102,6 +110,7 @@ func (s *dnaBio) advance(st ambientState, tick int) {
 
 func (s *dnaBio) send(st ambientState, tick int) {
 	l, ok := s.strike(st)
+	s.fired++
 	if !ok {
 		return
 	}
@@ -139,7 +148,7 @@ func (s *dnaBio) readout(st ambientState, tick int) string {
 	c := dnaCentre(st)
 	seq := make([]byte, 0, 7)
 	for k := c - 3; k <= c+3; k++ {
-		seq = append(seq, dnaLetter(dnaBase(k)))
+		seq = append(seq, dnaLetter(dnaBase(st.seed, k)))
 	}
 	return "…" + string(seq) + "… · " + dnaCount(float64(c))
 }

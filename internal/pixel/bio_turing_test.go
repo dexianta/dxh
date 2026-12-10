@@ -235,15 +235,23 @@ func TestTuringWalksEveryRegimeAndStaysAlive(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a whole lap of the walk is slow in -short mode")
 	}
+	for _, seed := range []uint32{0, replaySeed} {
+		turWalksEveryRegime(t, seed)
+	}
+}
+
+func turWalksEveryRegime(t *testing.T, seed uint32) {
 	var s turingBio
-	st := ambientState{}
+	st := ambientState{seed: seed}
 	s.ensure(st)
+	seen := map[string]bool{}
 	for seg := 1; seg <= len(turRegimes); seg++ {
-		want := turRegimeOf(seg)
+		want := turRegimeOf(seed, seg)
+		seen[want.name] = true
 		for s.steps < seg*turSegment+turTrans/2 {
 			s.advance(st, 0)
 		}
-		if got := s.readout(st, 0); got != turRegimeOf(seg-1).name+" → "+want.name {
+		if got := s.readout(st, 0); got != turRegimeOf(seed, seg-1).name+" → "+want.name {
 			t.Fatalf("mid-transition readout %q", got)
 		}
 		if cov := turCover(s.fld); cov < 0.03 || cov > 0.85 {
@@ -259,10 +267,16 @@ func TestTuringWalksEveryRegimeAndStaysAlive(t *testing.T) {
 			t.Fatalf("%s: rates f %.4f k %.4f", want.name, s.fld.f[0], s.fld.k[0])
 		}
 		cov := turCover(s.fld)
-		t.Logf("%s holds covering %.0f%% of the skin", want.name, cov*100)
+		t.Logf("seed %#x: %s holds covering %.0f%% of the skin", seed, want.name, cov*100)
 		if cov < 0.05 || cov > 0.85 {
-			t.Fatalf("%s: cover %.0f%%", want.name, cov*100)
+			t.Fatalf("seed %#x %s: cover %.0f%%", seed, want.name, cov*100)
 		}
+	}
+	if len(seen) != len(turRegimes) {
+		t.Fatalf("seed %#x: a lap should walk every regime, saw %v", seed, seen)
+	}
+	if want := turRegimeOf(seed, 0); want.name != "leopard" {
+		t.Fatalf("seed %#x: the walk should open on leopard spots, not %s", seed, want.name)
 	}
 }
 
@@ -270,12 +284,13 @@ func TestTuringWalksEveryRegimeAndStaysAlive(t *testing.T) {
 // among stripes and among spots.
 func TestTuringEnterWipesAPatchThatRegrows(t *testing.T) {
 	for _, at := range []int{turSegment + turTrans + 2000, 6*turSegment + turTrans + 2000} { // labyrinth, a settled leopard
-		turEnterRegrows(t, at)
+		turEnterRegrows(t, at, 0)
 	}
+	turEnterRegrows(t, 2*turSegment+turTrans+2000, replaySeed) // a varied walk, its own wound
 }
 
-func turEnterRegrows(t *testing.T, at int) {
-	var mo Motion
+func turEnterRegrows(t *testing.T, at int, seed uint32) {
+	mo := Motion{Seed: seed}
 	stepTuringTo(&mo, at)
 	mo.Send(SceneTuring, true)
 	s := &mo.bio.turing
@@ -310,10 +325,12 @@ func turEnterRegrows(t *testing.T, at int) {
 
 // The HUD figure stays short, whatever the walk is doing.
 func TestTuringReadoutFits(t *testing.T) {
-	for seg := 0; seg < len(turRegimes); seg++ {
-		for _, s := range []string{turRegimeOf(seg-1).name + " → " + turRegimeOf(seg).name, turRegimeOf(seg).name + " · " + turRegimeOf(seg).fk} {
-			if n := utf8.RuneCountInString(s); n > 28 {
-				t.Fatalf("readout %q is %d characters", s, n)
+	for _, from := range turRegimes { // any regime can follow any other in a varied walk
+		for _, to := range turRegimes {
+			for _, s := range []string{from.name + " → " + to.name, to.name + " · " + to.fk} {
+				if n := utf8.RuneCountInString(s); n > 28 {
+					t.Fatalf("readout %q is %d characters", s, n)
+				}
 			}
 		}
 	}

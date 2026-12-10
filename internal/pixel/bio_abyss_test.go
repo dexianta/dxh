@@ -14,7 +14,11 @@ import (
 // abyssRun steps a fresh abyss scene: typing at vel for the first typeTicks ticks, Enter at
 // enterAt (if ≥ 0), and returns the Motion after n ticks.
 func abyssRun(n int, vel float64, typeTicks, enterAt int) *Motion {
-	mo := &Motion{Pos: 300}
+	return abyssRunSeed(0, n, vel, typeTicks, enterAt)
+}
+
+func abyssRunSeed(seed uint32, n int, vel float64, typeTicks, enterAt int) *Motion {
+	mo := &Motion{Pos: 300, Seed: seed}
 	for i := 0; i < n; i++ {
 		if i < typeTicks {
 			mo.Vel = vel
@@ -296,8 +300,17 @@ func TestAbyssTypingQuickensTheStrokes(t *testing.T) {
 
 // However long they swim, typing or not, the jellies stay in view and apart.
 func TestAbyssJelliesStayInView(t *testing.T) {
-	for _, vel := range []float64{0, 1.5, MaxVel} {
-		mo := abyssRun(1, 0, 0, -1)
+	type run struct {
+		seed uint32
+		vel  float64
+	}
+	runs := []run{{0, 0}, {0, 1.5}, {0, MaxVel}}
+	for _, seed := range varietySeeds[1:] { // each showing's jellies wander their own ways
+		runs = append(runs, run{seed, 0}, run{seed, MaxVel})
+	}
+	for _, r := range runs {
+		vel := r.vel
+		mo := abyssRunSeed(r.seed, 1, 0, 0, -1)
 		for i := 0; i < 20000; i++ {
 			mo.Vel = vel
 			if i%2000 == 999 {
@@ -307,7 +320,7 @@ func TestAbyssJelliesStayInView(t *testing.T) {
 			for j, jl := range mo.bio.abyss.j {
 				k := abyssKinds[j]
 				if jl.y-k.h < -0.97 || jl.y > 0.75 || math.Abs(jl.x) > 0.9 {
-					t.Fatalf("vel %.1f tick %d: jelly %d wandered to (%.2f, %.2f)", vel, i, j, jl.x, jl.y)
+					t.Fatalf("seed %#x vel %.1f tick %d: jelly %d wandered to (%.2f, %.2f)", r.seed, vel, i, j, jl.x, jl.y)
 				}
 			}
 		}
@@ -361,8 +374,17 @@ func TestAbyssStrokeLightsTheWake(t *testing.T) {
 // Enter sets off the Atolla's burglar alarm: bright light on its margin that races round
 // the bell (a different set of dots lit every tick), then dies away.
 func TestAbyssEnterRacesLightRoundTheAtolla(t *testing.T) {
+	for _, seed := range varietySeeds {
+		for n := 0; n < 3; n++ { // each alarm races round its own way
+			abyssEnterRacesLight(t, seed, 200+n*37)
+		}
+	}
+}
+
+func abyssEnterRacesLight(t *testing.T, seed uint32, at int) {
 	an := CenteredAnchor(120, 40)
-	mo := abyssRun(200, 0, 0, -1)
+	mo := abyssRunSeed(seed, at, 0, 0, -1)
+	mo.Pos += float64(at) // a different Enter
 	mo.Send(SceneAbyss, true)
 	lit := func() map[[2]int]bool {
 		c := newDotCanvas(240, 160)
@@ -385,13 +407,13 @@ func TestAbyssEnterRacesLightRoundTheAtolla(t *testing.T) {
 	moved := 0
 	prev := lit()
 	if len(prev) == 0 {
-		t.Fatalf("Enter: no light on the Atolla")
+		t.Fatalf("seed %#x: Enter: no light on the Atolla", seed)
 	}
 	for i := 1; i < 40; i++ {
 		mo.Step(SceneAbyss, true)
 		cur := lit()
 		if len(cur) == 0 {
-			t.Fatalf("tick %d of the alarm: no light on the Atolla", i)
+			t.Fatalf("seed %#x tick %d of the alarm: no light on the Atolla", seed, i)
 		}
 		same := 0
 		for p := range cur {
@@ -405,7 +427,7 @@ func TestAbyssEnterRacesLightRoundTheAtolla(t *testing.T) {
 		prev = cur
 	}
 	if moved < 30 {
-		t.Fatalf("the light should race round the bell, it moved on only %d ticks of 39", moved)
+		t.Fatalf("seed %#x %+v: the light should race round the bell, it moved on only %d ticks of 39", seed, mo.bio.abyss.alarmLk, moved)
 	}
 	if got := mo.Readout(SceneAbyss, nil); got != "Atolla's burglar alarm" {
 		t.Fatalf("readout %q", got)
@@ -414,7 +436,7 @@ func TestAbyssEnterRacesLightRoundTheAtolla(t *testing.T) {
 		mo.Step(SceneAbyss, true)
 	}
 	if n := len(lit()); n > 3 {
-		t.Fatalf("the alarm should be over, %d dots still flashing", n)
+		t.Fatalf("seed %#x: the alarm should be over, %d dots still flashing", seed, n)
 	}
 }
 
