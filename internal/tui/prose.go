@@ -626,7 +626,7 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 			agentFrom, agentBody, isAgentMsg := core.ParseAgentMessage(userText)
 			agentBody = strings.TrimSpace(agentBody)
 			if inTurn && !turnClosed {
-				lines = append(lines, formatGutterSlot(curTurnCloseMeta, styleDim, gutterW)+cornerBot)
+				lines = append(lines, formatGutterSlot(curTurnCloseMeta, styleTurnDuration, gutterW)+cornerBot)
 			}
 			if len(spans) > 0 {
 				spans[len(spans)-1].endLine = len(lines)
@@ -846,7 +846,7 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 				if elapsed != "" {
 					liveGutter = formatGutterSlot(elapsed, styleRunBadge, gutterW)
 				} else if curTurnCloseMeta != "" {
-					liveGutter = formatGutterSlot(curTurnCloseMeta, styleDim, gutterW)
+					liveGutter = formatGutterSlot(curTurnCloseMeta, styleTurnDuration, gutterW)
 				}
 				if liveGutter != gutterBlank {
 					lines = append(lines, liveGutter+" "+turnRailStyle.Render("╰·"))
@@ -854,7 +854,7 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 				}
 			}
 		} else {
-			lines = append(lines, formatGutterSlot(curTurnCloseMeta, styleDim, gutterW)+" "+turnRailStyle.Render("╰─"))
+			lines = append(lines, formatGutterSlot(curTurnCloseMeta, styleTurnDuration, gutterW)+" "+turnRailStyle.Render("╰─"))
 		}
 	}
 	if len(spans) > 0 {
@@ -1026,7 +1026,7 @@ func applyTurnGutter(visibleProse []string, spans []timelineTurnSpan, topIdx, pa
 			visStart := max(0, sp.headerLine-topIdx)
 			visEnd := len(visibleProse) - 1
 			if visEnd > visStart {
-				st := styleDim
+				st := styleTurnDuration
 				if sp.closeLive {
 					st = styleRunBadge
 				}

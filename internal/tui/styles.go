@@ -71,6 +71,9 @@ var (
 	styleIdleBadge = lipgloss.NewStyle().Foreground(colorDim)
 	styleErrBadge  = lipgloss.NewStyle().Bold(true).Foreground(colorRed)
 
+	// A finished turn's duration in the gutter: the theme's amber, yellow on dark backgrounds.
+	styleTurnDuration = lipgloss.NewStyle().Foreground(colorAmber)
+
 	// Inbox attention badges: each state gets its own glyph AND colour (see inbox.go).
 	styleAskBadge    = lipgloss.NewStyle().Bold(true).Foreground(colorCmd)
 	styleUnreadBadge = lipgloss.NewStyle().Bold(true).Foreground(colorGreen) // finished, new result: not working-blue
@@ -141,6 +144,7 @@ func rebuildStyles() {
 
 	styleWarnBadge = lipgloss.NewStyle().Bold(true).Foreground(colorAmber)
 	styleRunBadge = lipgloss.NewStyle().Foreground(colorAccent)
+	styleTurnDuration = lipgloss.NewStyle().Foreground(colorAmber)
 	styleIdleBadge = lipgloss.NewStyle().Foreground(colorDim)
 	styleErrBadge = lipgloss.NewStyle().Bold(true).Foreground(colorRed)
 	styleAskBadge = lipgloss.NewStyle().Bold(true).Foreground(colorCmd)
