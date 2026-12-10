@@ -264,7 +264,7 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		mo.bio.of(scene).draw(c, an, st, mo.Tick)
 	default:
-		drawWarpField(c, mo.Pos+mo.Drift, mo.Vel, mo.Event)
+		drawWarpSky(c, mo.state(SceneWarp))
 	}
 	cells := make([]Cell, cols*rows)
 	for row := 0; row < rows; row++ {
