@@ -232,14 +232,23 @@ func zetaZeroNote(k int, t float64) string {
 	if k == 0 {
 		return fmt.Sprintf("ζ is exactly 0 here, at t = %.4f: the first zero on the line. The Riemann Hypothesis says every nontrivial zero lies on this line.", t)
 	}
-	return fmt.Sprintf("Zero #%d, at t = %.3f: ζ is exactly 0. The Riemann Hypothesis says every nontrivial zero is on this line. Unproven since 1859.", k+1, t)
+	return fmt.Sprintf(zetaZeroNotes[(k-1)%len(zetaZeroNotes)], k+1, t)
+}
+
+// zetaZeroNotes take turns as the zeros pass (one every 11s or so at rest), so the note
+// doesn't repeat itself.
+var zetaZeroNotes = []string{
+	"Zero #%d, at t = %.3f: ζ is exactly 0. The Riemann Hypothesis says every nontrivial zero is on this line. Unproven since 1859.",
+	"Zero #%d, at t = %.3f. Computers have checked over ten trillion zeros, in order up the line, and every one of them lies on it.",
+	"Zero #%d, at t = %.3f. The gaps between zeros have the same statistics as the energy levels of heavy atomic nuclei, a link still unexplained.",
+	"Zero #%d, at t = %.3f. The zeros crowd closer as t climbs: near t = 100 they come about every 2.3, against 6.9 between the first two.",
 }
 
 var zetaNotes = []string{
 	"The bright head traces ζ(½ + it) as t climbs. The loops grow wider, and the curve runs exactly through 0 at every zero.",
 	"Riemann's 1859 paper tied ζ's zeros to how the primes are spread out, and guessed they all lie on this line. Still unproven; a million-dollar prize awaits.",
 	"The trace along the bottom is Hardy's Z(t), the same function made real; it crosses its line at the zeros. Hardy proved in 1914 there are infinitely many.",
-	"The gold ticks are Gram points, where the curve crosses the positive real axis. Away from the zeros, it meets the real axis only there.",
+	"The gold ticks are Gram points, where the curve crosses the real axis away from 0, almost always on the right. Apart from the zeros, it meets the axis only there.",
 	"The loops lean to the right of 0 because ζ(½ + it), averaged along the line, comes to 1.",
 }
 
@@ -287,7 +296,7 @@ var tessNotes = [tessTour]string{
 	tessT24:  "The 24-cell: 24 corners, 96 edges, 24 octahedra. It is its own dual, and the one regular 4D shape with no 3D cousin.",
 	tessT600: "The 600-cell: 120 corners, 720 edges, 600 tetrahedra, with 12 edges and 20 tetrahedra meeting at every corner.",
 	tessT120: "The 120-cell: 600 corners, 1200 edges, 120 dodecahedra. It is dual to the 600-cell: each corner sits at the centre of one of its tetrahedra.",
-	tessT5:   "The 5-cell, the simplest: 5 corners, each joined to every other, and 5 tetrahedra. It is the 4D triangle, and its own dual.",
+	tessT5:   "The 5-cell, the simplest: 5 corners, each joined to every other, and 5 tetrahedra. It is the 4D tetrahedron, and its own dual.",
 }
 
 var tesseractNotes = []string{

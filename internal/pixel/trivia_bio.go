@@ -265,7 +265,7 @@ func triviaAnts(mo *Motion, st ambientState) (event string, standing []string) {
 
 const (
 	abyssNoteAlarm = "The Atolla's burglar alarm: attacked, it sends blue light racing round its bell, which may startle the attacker or summon a bigger predator to attack it in turn."
-	abyssNoteSiph  = "The string of beads far behind is a siphonophore: a colony of specialised animals strung along one stem. Many grow tens of metres long."
+	abyssNoteSiph  = "The string of beads far behind is a siphonophore: a colony of specialised animals strung along one stem. Some grow tens of metres long."
 	abyssNoteCold  = "About 1,200 m down the water is near 4 °C and no sunlight reaches it. The only light here is made by living things."
 	abyssSiphNear  = 0.5 // how near the middle (world units) the siphonophore's float must be for its note
 )
