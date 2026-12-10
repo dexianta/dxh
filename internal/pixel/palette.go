@@ -348,6 +348,8 @@ const (
 	matTesCoral     // tesseract: nearest the 4D eye
 	matTesCoralDim  // tesseract: nearest the 4D eye — at the back
 
+	// chirp: materials go here (at most 14)
+
 	// dna: materials go here (at most 8; reuse matFlash and plain inks where you can)
 	matDNAStrand // dna: the sugar-phosphate backbones' lit body
 	matDNALit    // dna: the backbones' highlight and the phosphate beads
@@ -839,6 +841,8 @@ var pixelPaletteDark = [matCount][3]string{
 	matTesCoralLit:  {"#FFD3D6", "#FFD3D6", "#FFD3D6"},
 	matTesCoral:     {"#FF6F7E", "#FF6F7E", "#FF6F7E"},
 	matTesCoralDim:  {"#7A2F3B", "#7A2F3B", "#7A2F3B"},
+
+	// chirp
 
 	// dna
 	matDNAStrand: {"#7F93B8", "#7F93B8", "#7F93B8"},

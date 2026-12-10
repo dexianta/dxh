@@ -13,6 +13,7 @@ const (
 	SceneWarp       Scene = "warp"       // global starfield behind the chat
 	SceneEuropa     Scene = "europa"     // mission-tour trajectory plot behind the chat
 	SceneHole       Scene = "blackhole"  // black hole behind the chat
+	SceneChirp      Scene = "chirp"      // two black holes spiral in and merge, shaking spacetime with gravitational waves
 	SceneQuasar     Scene = "quasar"     // a quasar, zooming out from its disk to its million-light-year jets
 	SceneSupernova  Scene = "supernova"  // a red supergiant's death: collapse, blast, remnant
 	ScenePulsar     Scene = "pulsar"     // neutron star sweeping its beams
@@ -62,6 +63,7 @@ var sceneOrder = []Scene{
 	SceneWarp,
 	SceneEuropa,
 	SceneHole,
+	SceneChirp,
 	SceneQuasar,
 	SceneSupernova,
 	ScenePulsar,
@@ -115,6 +117,8 @@ func Alias(raw string) (Scene, bool) {
 		return SceneEuropa, true
 	case "blackhole", "black-hole", "hole", "singularity", "horizon":
 		return SceneHole, true
+	case "chirp", "gw", "gravitational", "gravitational-wave", "gravitational-waves", "gravwave", "gravwaves", "ligo", "gw150914", "ringdown", "bbh", "black-hole-merger", "bh-merger":
+		return SceneChirp, true
 	case "quasar", "qso", "agn", "blazar", "3c273", "radio-galaxy", "radiogalaxy", "cygnus-a":
 		return SceneQuasar, true
 	case "supernova", "sn", "betelgeuse", "supergiant", "cas-a", "casa", "1987a", "sn1987a", "remnant":
@@ -238,7 +242,7 @@ func Title(s Scene) string {
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
 		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings,
 		SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
-		SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot,
+		SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
 		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		return string(s)
 	default:

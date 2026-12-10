@@ -40,6 +40,7 @@ type bioScenes struct {
 	antenna    antennaBio
 	lorenz     lorenzBio
 	mandelbrot mandelbrotBio
+	chirp      chirpBio
 	julia      juliaBio
 	apollonian apollonianBio
 	penrose    penroseBio
@@ -81,6 +82,8 @@ func (b *bioScenes) of(s Scene) bioScene {
 		return &b.lorenz
 	case SceneMandelbrot:
 		return &b.mandelbrot
+	case SceneChirp:
+		return &b.chirp
 	case SceneJulia:
 		return &b.julia
 	case SceneApollonian:
@@ -107,7 +110,7 @@ func isBio(s Scene) bool {
 	switch s {
 	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
 		SceneATP, ScenePhage, SceneChromatin, SceneOrbital,
-		SceneAntenna, SceneLorenz, SceneMandelbrot,
+		SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
 		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		return true
 	}
@@ -144,6 +147,8 @@ func bioToast(s Scene) (string, bool) {
 		return lorenzToast, true
 	case SceneMandelbrot:
 		return mandelbrotToast, true
+	case SceneChirp:
+		return chirpToast, true
 	case SceneJulia:
 		return juliaToast, true
 	case SceneApollonian:
@@ -196,6 +201,8 @@ func bioAnimated(s Scene) bool {
 		return lorenzAnimated
 	case SceneMandelbrot:
 		return mandelbrotAnimated
+	case SceneChirp:
+		return chirpAnimated
 	case SceneJulia:
 		return juliaAnimated
 	case SceneApollonian:
@@ -216,4 +223,24 @@ func bioAnimated(s Scene) bool {
 		return tesseractAnimated
 	}
 	return false
+}
+
+// drawBioPlaceholder stands in for a scene that isn't drawn yet: a sparse dot field and a soft
+// disc at the anchor.
+func drawBioPlaceholder(c *dotCanvas, an spaceAnchor, st ambientState) {
+	c.use(matFlash)
+	for y := 1; y < c.h; y += 7 {
+		for x := (y * 5) % 11; x < c.w; x += 11 {
+			c.set(x, y, inkFar)
+		}
+	}
+	r := 24
+	shift := int(wrapModF(st.pos+st.drift, 8))
+	for y := -r; y <= r; y++ {
+		for x := -r; x <= r; x++ {
+			if x*x+y*y <= r*r && (x+y)%2 == 0 {
+				c.set(int(an.cx)+x+shift, int(an.cy)+y, inkMid)
+			}
+		}
+	}
 }
