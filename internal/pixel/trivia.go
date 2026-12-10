@@ -24,6 +24,92 @@ func (mo *Motion) Trivia(scene Scene) string {
 		event, standing = mo.hole.trivia(st, mo.Tick), holeNotes
 	case SceneStarlings:
 		event, standing = starlingsTrivia(&mo.starlings), starlingsNotes
+	case SceneWarp:
+		event, standing = triviaWarp(mo, st)
+	case SceneEuropa:
+		event, standing = triviaEuropa(mo, st)
+	case SceneQuasar:
+		event, standing = triviaQuasar(mo, st)
+	case SceneSupernova:
+		event, standing = triviaSupernova(mo, st)
+	case ScenePulsar:
+		event, standing = triviaPulsar(mo, st)
+	case SceneBinary:
+		event, standing = triviaBinary(mo, st)
+	case SceneComet:
+		event, standing = triviaComet(mo, st)
+	case SceneJupiter:
+		event, standing = triviaJupiter(mo, st)
+	case SceneSaturn:
+		event, standing = triviaSaturn(mo, st)
+	case SceneEarth:
+		event, standing = triviaEarth(mo, st)
+	case SceneNebula:
+		event, standing = triviaNebula(mo, st)
+	case SceneCollision:
+		event, standing = triviaCollision(mo, st)
+	case SceneTransit:
+		event, standing = triviaTransit(mo, st)
+	case SceneGalaxy:
+		event, standing = triviaGalaxy(mo, st)
+	case SceneNeon:
+		event, standing = triviaNeon(mo, st)
+	case SceneAurora:
+		event, standing = triviaAurora(mo, st)
+	case SceneRain:
+		event, standing = triviaRain(mo, st)
+	case SceneSnow:
+		event, standing = triviaSnow(mo, st)
+	case SceneCurrents:
+		event, standing = triviaCurrents(mo, st)
+	case SceneFireflies:
+		event, standing = triviaFireflies(mo, st)
+	case SceneDNA:
+		event, standing = triviaDna(mo, st)
+	case SceneNeuron:
+		event, standing = triviaNeuron(mo, st)
+	case SceneMitosis:
+		event, standing = triviaMitosis(mo, st)
+	case ScenePhysarum:
+		event, standing = triviaPhysarum(mo, st)
+	case SceneTuring:
+		event, standing = triviaTuring(mo, st)
+	case SceneAnts:
+		event, standing = triviaAnts(mo, st)
+	case SceneAbyss:
+		event, standing = triviaAbyss(mo, st)
+	case SceneATP:
+		event, standing = triviaAtp(mo, st)
+	case ScenePhage:
+		event, standing = triviaPhage(mo, st)
+	case SceneChromatin:
+		event, standing = triviaChromatin(mo, st)
+	case SceneOrbital:
+		event, standing = triviaOrbital(mo, st)
+	case SceneAntenna:
+		event, standing = triviaAntenna(mo, st)
+	case SceneLorenz:
+		event, standing = triviaLorenz(mo, st)
+	case SceneMandelbrot:
+		event, standing = triviaMandelbrot(mo, st)
+	case SceneJulia:
+		event, standing = triviaJulia(mo, st)
+	case SceneApollonian:
+		event, standing = triviaApollonian(mo, st)
+	case ScenePenrose:
+		event, standing = triviaPenrose(mo, st)
+	case ScenePrimes:
+		event, standing = triviaPrimes(mo, st)
+	case SceneSunflower:
+		event, standing = triviaSunflower(mo, st)
+	case SceneFourier:
+		event, standing = triviaFourier(mo, st)
+	case SceneZeta:
+		event, standing = triviaZeta(mo, st)
+	case SceneHopf:
+		event, standing = triviaHopf(mo, st)
+	case SceneTesseract:
+		event, standing = triviaTesseract(mo, st)
 	}
 	if event != "" {
 		return event

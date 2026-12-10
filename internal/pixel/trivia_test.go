@@ -53,3 +53,19 @@ func TestTriviaExplainsTheFalcon(t *testing.T) {
 		t.Fatalf("during the dive the note should explain it, got %q", got)
 	}
 }
+
+// Every scene's standing notes stay short (the TUI wraps them in a 46-column corner).
+func TestTriviaNotesStayShortEverywhere(t *testing.T) {
+	for _, sc := range Scenes() {
+		var mo Motion
+		for i := range triviaEvery * 8 {
+			if i%triviaEvery >= triviaShown {
+				continue
+			}
+			mo.Tick = i
+			if n := mo.Trivia(sc); len([]rune(n)) > 170 {
+				t.Errorf("%s: note too long (%d runes): %q", sc, len([]rune(n)), n)
+			}
+		}
+	}
+}
