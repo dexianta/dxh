@@ -26,6 +26,24 @@ func TestHarnessFilterIsAlwaysVisible(t *testing.T) {
 	m.catalogLoading = true // codex still scanning, as in the report
 	key := func(k string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}) }
 
+	footer := func() string {
+		for _, ln := range strings.Split(stripANSI(m.View()), "\n") {
+			if strings.Contains(ln, "Enter open") {
+				return ln
+			}
+		}
+		return ""
+	}
+	m.width, m.height = 140, 30
+	if f := footer(); !strings.Contains(f, "1-3 one tool") || strings.Contains(f, "all tools") {
+		t.Fatalf("the footer should say how to show one tool's sessions: %q", f)
+	}
+	key("1")
+	if f := footer(); !strings.Contains(f, "0 all tools") || strings.Contains(f, "one tool") {
+		t.Fatalf("while filtered, the footer should say how to show every tool: %q", f)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
 	for _, width := range []int{140, 70, 32} {
 		m.width, m.height = width, 30
 		key("1")

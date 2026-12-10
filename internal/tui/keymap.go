@@ -35,11 +35,11 @@ func catalogKeymap() []keySection {
 		{"MOVE & OPEN", []keyBinding{
 			{Keys: "↑/↓ j/k", Desc: "Move (↑ at the top focuses the folder bar)"},
 			{Keys: "Enter →", Desc: "Open session · delegate a parked brief", HintKey: "Enter", Hint: "open", HintPri: 0},
-			{Keys: "Esc", Desc: "Back to the open chat, if any"},
+			{Keys: "Esc", Desc: "Clear a search or a 1/2/3 filter, then back to the open chat"},
 			{Keys: "Tab ⇧Tab ] [", Desc: "Next / previous folder tab", HintKey: "Tab", Hint: "folder", HintPri: 3},
 			{Keys: "← h t", Desc: "Focus the folder bar (type to filter)", HintKey: "←", Hint: "folders", HintPri: 5},
-			{Keys: "0", Desc: "All folders and all harnesses"},
-			{Keys: "1 2 3", Desc: "Only agy / codex / claude sessions"},
+			{Keys: "0", Desc: "All folders and all harnesses", HintKey: "0", Hint: "all tools", HintPri: 0, Ctx: "filtered"},
+			{Keys: "1 2 3", Desc: "Only agy / codex / claude sessions", HintKey: "1-3", Hint: "one tool", HintPri: 5, Ctx: "unfiltered"},
 			{Keys: "/", Desc: "Search every session (incl. older ones) · Enter opens the match · Esc clears", HintKey: "/", Hint: "search", HintPri: 2},
 		}},
 		{"SELECTED SESSION", []keyBinding{

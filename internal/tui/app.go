@@ -5206,7 +5206,7 @@ func (m *Model) viewCatalog() string {
 	} else {
 		footerLines = []string{
 			bottomDivider,
-			" " + renderKeyHints(catalogKeymap()[:4], "", m.width-2),
+			" " + renderKeyHints(catalogKeymap()[:4], m.catalogFilterCtx(), m.width-2),
 			"",
 		}
 	}
@@ -5390,6 +5390,15 @@ func (m *Model) viewCatalog() string {
 		out = out[:m.height]
 	}
 	return strings.Join(out, "\n")
+}
+
+// catalogFilterCtx picks the footer's hint for the harness filter: how to set one, or how to
+// clear the one that's on.
+func (m *Model) catalogFilterCtx() string {
+	if m.catalogFilterH != "" {
+		return "filtered"
+	}
+	return "unfiltered"
 }
 
 func (m *Model) renderScanBanner(spin string, maxW int) string {
