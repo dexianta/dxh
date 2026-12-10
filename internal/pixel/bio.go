@@ -2,7 +2,7 @@ package pixel
 
 // The biology, molecular, physics and maths scenes: dna, neuron, mitosis, physarum, turing,
 // ants, abyss, atp, phage, chromatin, orbital, antenna, lorenz, mandelbrot, julia, apollonian, penrose, primes, sunflower, fourier,
-// zeta, hopf and tesseract, and the duel. Each lives in
+// zeta, hopf and tesseract. Each lives in
 // its own bio_<name>.go as a <name>Bio type holding whatever it remembers between frames
 // (stateless scenes keep it empty), plus two constants:
 //
@@ -50,7 +50,6 @@ type bioScenes struct {
 	zeta       zetaBio
 	hopf       hopfBio
 	tesseract  tesseractBio
-	duel       duelBio
 }
 
 func (b *bioScenes) of(s Scene) bioScene {
@@ -103,8 +102,6 @@ func (b *bioScenes) of(s Scene) bioScene {
 		return &b.hopf
 	case SceneTesseract:
 		return &b.tesseract
-	case SceneDuel:
-		return &b.duel
 	}
 	return nil
 }
@@ -114,7 +111,7 @@ func isBio(s Scene) bool {
 	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
 		SceneATP, ScenePhage, SceneChromatin, SceneOrbital,
 		SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
-		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract, SceneDuel:
+		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		return true
 	}
 	return false
@@ -170,8 +167,6 @@ func bioToast(s Scene) (string, bool) {
 		return hopfToast, true
 	case SceneTesseract:
 		return tesseractToast, true
-	case SceneDuel:
-		return duelToast, true
 	}
 	return "", false
 }
@@ -226,8 +221,6 @@ func bioAnimated(s Scene) bool {
 		return hopfAnimated
 	case SceneTesseract:
 		return tesseractAnimated
-	case SceneDuel:
-		return duelAnimated
 	}
 	return false
 }

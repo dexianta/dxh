@@ -171,8 +171,6 @@ func (mo *Motion) triviaNow(scene Scene) (string, string) {
 		event, standing = triviaTesseract(mo, st)
 	case SceneChirp:
 		event, standing = triviaChirp(mo, st)
-	case SceneDuel:
-		event, standing = triviaDuel(mo, st)
 	}
 	if len(standing) == 0 || mo.Tick%triviaEvery >= triviaShown {
 		return event, ""
