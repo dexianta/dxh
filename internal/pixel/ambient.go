@@ -180,7 +180,7 @@ func drawNeonField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	}
 	// Flat out: cyan speed lines streaking along the floor.
 	if boost > 0.02 {
-		c.use(matDiscoCyan)
+		c.use(matNeonSpeed)
 		for j := 0; j < int(boost*36); j++ {
 			y := horizon + (bottom-horizon)*(0.25+0.75*hash01(j, 911))
 			dir := 1.0
@@ -515,111 +515,6 @@ func drawSnowField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			}
 		}
 	}
-}
-
-// ---------------------------------------------------------------------------------------
-// /pixel radar — a sweep circling the open space; every session is a blip.
-
-type radarBlip struct {
-	id, name string
-	state    int // 0 idle, 1 running, 2 needs you, 3 error
-}
-
-type radarLabel struct {
-	col, row int
-	text     string
-	alert    bool
-}
-
-func drawRadarField(c *dotCanvas, an spaceAnchor, st ambientState, blips []radarBlip) []radarLabel {
-	cx, cy := an.cx, an.cy
-	R := math.Max(10, math.Min(an.r*0.85, (an.bottom-an.top)/2-3))
-	sweep := st.drift*0.6 + st.pos*0.08
-	// Rings and crosshair.
-	c.use(matRadarRing)
-	for _, rr := range []float64{R / 3, 2 * R / 3, R} {
-		for a := 0.0; a < 2*math.Pi; a += 2.4 / rr {
-			c.set(roundInt(cx+math.Cos(a)*rr), roundInt(cy+math.Sin(a)*rr), inkFar)
-		}
-	}
-	for d := -R; d <= R; d += 3 {
-		c.set(roundInt(cx+d), roundInt(cy), inkFar)
-		c.set(roundInt(cx), roundInt(cy+d), inkFar)
-	}
-	// Afterglow wedge trailing the sweep, then the beam itself.
-	c.use(matRadarDim)
-	for a := sweep - 1.2; a < sweep; a += 0.025 {
-		f := 1 - (sweep-a)/1.2
-		for d := 2.0; d < R; d += 2 {
-			x, y := roundInt(cx+math.Cos(a)*d), roundInt(cy+math.Sin(a)*d)
-			if dither(x, y, 0.32*f*f) {
-				c.set(x, y, inkMid)
-			}
-		}
-	}
-	c.use(matRadar)
-	c.lineF(cx, cy, cx+math.Cos(sweep)*R, cy+math.Sin(sweep)*R, inkLight)
-	// Blips: one per session, lit as the sweep passes; ones that need you always flash.
-	var labels []radarLabel
-	for _, b := range blips {
-		theta := hash01(int(hashString(b.id)), 981) * 2 * math.Pi
-		r := R * (0.22 + 0.7*hash01(int(hashString(b.id)), 982))
-		x, y := cx+math.Cos(theta)*r, cy+math.Sin(theta)*r
-		ago := wrapModF(sweep-theta, 2*math.Pi)
-		glow := math.Exp(-ago * 1.3)
-		alert := b.state == 2 || b.state == 3
-		size := 1.0
-		if b.state == 1 {
-			size += 0.8 * (0.5 + 0.5*math.Sin(sweep*6+theta)) // running sessions pulse
-		}
-		switch {
-		case alert:
-			c.use(matRadarAlert)
-			c.disc(x, y, size+0.5, inkLight, nil)
-		case glow > 0.15:
-			c.use(matRadar)
-			c.disc(x, y, size*(0.7+0.6*glow), inkLight, nil)
-		default:
-			c.use(matRadarDim)
-			c.set(roundInt(x), roundInt(y), inkMid)
-		}
-		if alert || glow > 0.25 {
-			labels = append(labels, radarLabel{col: roundInt(x+5) / 2, row: roundInt(y) / 4, text: radarName(b.name), alert: alert})
-		}
-	}
-	// Enter: a ping ring racing outward.
-	if st.event > 0 {
-		r := 3 + st.eventPhase()*R*1.3
-		c.use(matRadar)
-		for a := 0.0; a < 2*math.Pi; a += 1.6 / r {
-			c.set(roundInt(cx+math.Cos(a)*r), roundInt(cy+math.Sin(a)*r), inkNear)
-		}
-	}
-	return labels
-}
-
-func hashString(s string) uint32 {
-	h := uint32(2166136261)
-	for i := 0; i < len(s); i++ {
-		h ^= uint32(s[i])
-		h *= 16777619
-	}
-	return h & 0x7FFFFFFF
-}
-
-// radarName keeps labels short and single-width.
-func radarName(name string) string {
-	var out []rune
-	for _, r := range name {
-		if len(out) >= 14 {
-			break
-		}
-		if r < 0x20 || r > 0x7E {
-			r = '·'
-		}
-		out = append(out, r)
-	}
-	return string(out)
 }
 
 // ---------------------------------------------------------------------------------------

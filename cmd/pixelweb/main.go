@@ -30,7 +30,6 @@ var (
 	cols, rows int
 	cells      []byte
 	skyLabels  []pixel.SkyLabel
-	demoBlips  = pixel.DemoBlips()
 	str        []byte
 	palette    []byte
 )
@@ -41,13 +40,6 @@ func main() {}
 func cstr(s string) unsafe.Pointer {
 	str = append(append(str[:0], s...), 0)
 	return unsafe.Pointer(&str[0])
-}
-
-func blipsFor(s pixel.Scene) []pixel.Blip {
-	if s == pixel.SceneRadar {
-		return demoBlips
-	}
-	return nil
 }
 
 //go:wasmexport abi_version
@@ -142,7 +134,7 @@ func cellBytesExport() int32 { return cellBytes }
 //
 //go:wasmexport frame
 func frame() unsafe.Pointer {
-	out, ls := mo.Frame(scene, cols, rows, pixel.CenteredAnchor(cols, rows), blipsFor(scene))
+	out, ls := mo.Frame(scene, cols, rows, pixel.CenteredAnchor(cols, rows), nil)
 	skyLabels = ls
 	for i, c := range out {
 		o := i * cellBytes
@@ -151,7 +143,7 @@ func frame() unsafe.Pointer {
 	return unsafe.Pointer(&cells[0])
 }
 
-// labels is the text the last frame wrote into the sky (radar contacts), one per line:
+// labels is the text the last frame wrote into the sky (none today), one per line:
 // "col\trow\tink\tmat\ttext".
 //
 //go:wasmexport labels
@@ -170,7 +162,7 @@ func labels() unsafe.Pointer {
 //
 //go:wasmexport status
 func status() unsafe.Pointer {
-	caption, figure := mo.Status(scene, blipsFor(scene))
+	caption, figure := mo.Status(scene, nil)
 	return cstr(caption + "\t" + figure)
 }
 

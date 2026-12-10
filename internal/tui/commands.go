@@ -218,8 +218,6 @@ var slashCommands = []slashCommand{
 			{Value: "zeta", Desc: "ζ(½+it) loops through the origin at each Riemann zero"},
 			{Value: "hopf", Desc: "The Hopf fibration: nested tori of linked circles; Enter links two"},
 			{Value: "tesseract", Desc: "A tesseract and the other 4D polytopes, rotating in 4D"},
-			{Value: "radar", Desc: "A radar sweep where every session is a blip"},
-			{Value: "disco", Desc: "A disco room: mirror ball, beams, LED floor — your typing is the beat"},
 		},
 	},
 	{Name: "log", Desc: "Show recent messages and errors (toasts you may have missed)", Details: "Opens the scrollable toast & error log sheet."},

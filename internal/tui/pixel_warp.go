@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"hash/fnv"
 	"math"
 	"strings"
 	"unicode/utf8"
@@ -35,7 +34,7 @@ type warpCacheKey struct {
 	pos, vel   float64
 	drift      float64
 	event      int
-	extra      uint64 // scene-specific state (radar blips)
+	extra      uint64 // scene-specific state (the tick, for animated scenes)
 	harness    core.Harness
 	theme      string
 	mono       bool
@@ -44,7 +43,7 @@ type warpCacheKey struct {
 type warpRenderCache struct {
 	key    warpCacheKey
 	cells  [][]string  // [row][col] styled braille glyph, "" when empty
-	labels []warpLabel // text written into the sky (radar contacts), placed whole or not at all
+	labels []warpLabel // text written into the sky, placed whole or not at all
 	ok     bool
 }
 
@@ -75,16 +74,7 @@ func (m *Model) warpActive(snap manager.TaskSnapshot) bool {
 
 // warpCells renders the starfield as a grid of styled braille cells (cached while at rest).
 func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.Anchor) [][]string {
-	var blips []pixel.Blip
 	extra := uint64(0)
-	if m.pixelScene == pixel.SceneRadar {
-		blips = m.radarBlips()
-		for _, b := range blips {
-			h := fnv.New32a()
-			h.Write([]byte(b.ID + b.Name))
-			extra = extra*1099511628211 + uint64(h.Sum32()) + uint64(b.State)
-		}
-	}
 	if pixel.Animated(m.pixelScene) {
 		extra = uint64(m.pix.Tick) // flashes, shocks and impacts animate in real time
 	}
@@ -97,7 +87,7 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 	if m.warpCache.ok && m.warpCache.key == key {
 		return m.warpCache.cells
 	}
-	frame, labels := m.pix.Frame(m.pixelScene, cols, rows, an, blips)
+	frame, labels := m.pix.Frame(m.pixelScene, cols, rows, an, nil)
 	hero := colorAccent
 	if snap.Task.ActiveHarness != "" {
 		hero = harnessColor(snap.Task.ActiveHarness)
@@ -131,7 +121,7 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 			cells[row][col] = styleFor(c.Ink, c.Mat).Render(string(rune(0x2800 + int(c.Bits))))
 		}
 	}
-	// Radar labels: session names written beside their blips.
+	// Sky labels a scene wrote (none today), placed later only where they fit.
 	var placed []warpLabel
 	for _, lb := range labels {
 		if lb.Row < 0 || lb.Row >= rows {
@@ -172,29 +162,6 @@ func labelFits(line string, col, n, width int, blocked func(x int) bool) bool {
 		}
 	}
 	return first < 0 || col+n-1 < first-warpTextGapL || col > last+warpTextGapR
-}
-
-// radarBlips lists every session as a radar contact.
-func (m *Model) radarBlips() []pixel.Blip {
-	var out []pixel.Blip
-	for _, it := range m.orderedSidebarSnapshots() {
-		s := it.snap
-		state := 0
-		switch {
-		case s.Task.State == core.StateNeedsInput:
-			state = 2
-		case s.Task.State == core.StateError:
-			state = 3
-		case s.Task.State == core.StateRunning || len(s.BgTasks) > 0 || countRunningSubagents(s.Subagents) > 0:
-			state = 1
-		}
-		name := s.Task.Name
-		if name == "" {
-			name = s.Task.ID
-		}
-		out = append(out, pixel.Blip{ID: s.Task.ID, Name: name, State: state})
-	}
-	return out
 }
 
 type warpRect struct{ x0, x1, y0, y1 int }
@@ -313,11 +280,7 @@ func (m *Model) warpHUD() string {
 	case m.pixelHovered:
 		return title.Render(name) + dim.Render(" · click ↻ "+string(pixel.Next(m.pixelScene)))
 	}
-	var blips []pixel.Blip
-	if m.pixelScene == pixel.SceneRadar {
-		blips = m.radarBlips()
-	}
-	caption, figure := m.pix.Status(m.pixelScene, blips)
+	caption, figure := m.pix.Status(m.pixelScene, nil)
 	if figure != "" {
 		figure = " · " + figure
 	}

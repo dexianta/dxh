@@ -51,8 +51,6 @@ func drawSpaceSceneForTest(c *dotCanvas, sc Scene, an spaceAnchor, pos, vel floa
 		drawQuasarField(c, an, st)
 	case SceneSupernova:
 		drawSupernovaField(c, an, st, nil)
-	case SceneDisco:
-		drawDiscoField(c, an, pos, vel, ev)
 	case SceneNeon:
 		drawNeonField(c, an, st)
 	case SceneRain:
@@ -67,8 +65,6 @@ func drawSpaceSceneForTest(c *dotCanvas, sc Scene, an spaceAnchor, pos, vel floa
 		drawStarlingsField(c, an, st, nil)
 	case SceneSnow:
 		drawSnowField(c, an, st)
-	case SceneRadar:
-		drawRadarField(c, an, st, []radarBlip{{id: "a", name: "dxh", state: 1}, {id: "b", name: "api", state: 2}, {id: "c", name: "docs"}})
 	case SceneGalaxy:
 		drawGalaxyField(c, an, st)
 	case ScenePulsar:
@@ -293,8 +289,8 @@ func TestMotionThrottleCoastsAndDrifts(t *testing.T) {
 	if mo.Drift != IdleDrift || mo.Pos != pos {
 		t.Fatalf("a shown scene drifts without adding distance: drift %.2f pos %.2f", mo.Drift, mo.Pos)
 	}
-	if mo.DriftFor(SceneDisco) != 0 || mo.DriftFor(SceneHole) != mo.Drift {
-		t.Fatalf("disco holds still; the hole drifts")
+	if mo.DriftFor(SceneHole) != mo.Drift {
+		t.Fatalf("the hole drifts")
 	}
 	mo.Send(SceneHole, true)
 	if mo.Event != EventTicks || mo.Vel < pixelSendBoost || mo.EventPos != mo.Pos {
@@ -308,8 +304,8 @@ func TestMotionThrottleCoastsAndDrifts(t *testing.T) {
 	}
 }
 
-// Frame returns one cell per grid position, with dots for every scene; the radar writes its
-// contacts as labels; Readout has a figure for every drifting scene.
+// Frame returns one cell per grid position, with dots for every scene; Readout has a figure
+// for every drifting scene.
 func TestMotionFrameAndReadout(t *testing.T) {
 	Warm()
 	const cols, rows = 120, 40
@@ -317,7 +313,7 @@ func TestMotionFrameAndReadout(t *testing.T) {
 	blips := []Blip{{ID: "a", Name: "dxh", State: 1}, {ID: "b", Name: "api", State: 2}}
 	for _, sc := range Scenes() {
 		mo := Motion{Pos: 300, Vel: 2, Drift: 30}
-		cells, labels := mo.Frame(sc, cols, rows, an, blips)
+		cells, _ := mo.Frame(sc, cols, rows, an, blips)
 		if len(cells) != cols*rows {
 			t.Fatalf("%s: %d cells, want %d", sc, len(cells), cols*rows)
 		}
@@ -336,9 +332,6 @@ func TestMotionFrameAndReadout(t *testing.T) {
 		if lit < 40 {
 			t.Fatalf("%s: only %d lit cells", sc, lit)
 		}
-		if sc == SceneRadar && len(labels) == 0 {
-			t.Fatalf("radar: expected contact labels")
-		}
 		if Drifts(sc) && sc != SceneWarp && mo.Readout(sc, blips) == "" {
 			t.Fatalf("%s: empty readout", sc)
 		}
@@ -347,9 +340,6 @@ func TestMotionFrameAndReadout(t *testing.T) {
 	mo.Send(ScenePulsar, true)
 	if got := mo.Readout(ScenePulsar, nil); got != "glitch!" {
 		t.Fatalf("pulsar on Enter: got %q", got)
-	}
-	if got := (&Motion{}).Readout(SceneRadar, []Blip{{State: 2}, {State: 0}}); got != "2 contacts · 1 need you" {
-		t.Fatalf("radar readout: got %q", got)
 	}
 }
 
@@ -369,10 +359,6 @@ func TestReplay(t *testing.T) {
 	for _, sz := range [][2]int{{184, 44}, {72, 30}} {
 		cols, rows := sz[0], sz[1]
 		for _, sc := range Scenes() {
-			var blips []Blip
-			if sc == SceneRadar {
-				blips = DemoBlips()
-			}
 			var mo Motion
 			for s := 0; s < 70; s++ {
 				if s < 30 && s%2 == 0 {
@@ -386,11 +372,11 @@ func TestReplay(t *testing.T) {
 				if s%3 != 0 {
 					continue
 				}
-				cells, labels := mo.Frame(sc, cols, rows, CenteredAnchor(cols, rows), blips)
+				cells, labels := mo.Frame(sc, cols, rows, CenteredAnchor(cols, rows), nil)
 				for _, c := range cells {
 					b.Write([]byte{c.Bits, c.Ink, uint8(c.Mat), uint8(c.Mat >> 8)}) // as cmd/pixelweb packs it
 				}
-				caption, figure := mo.Status(sc, blips)
+				caption, figure := mo.Status(sc, nil)
 				b.WriteString(caption + "\t" + figure + "\n")
 				for _, l := range labels {
 					b.WriteString(strconv.Itoa(l.Col) + "\t" + strconv.Itoa(l.Row) + "\t" + strconv.Itoa(int(l.Ink)) + "\t" + strconv.Itoa(int(l.Mat)) + "\t" + l.Text + "\n")
@@ -410,7 +396,7 @@ func TestEverySceneOpensWithSomethingToSee(t *testing.T) {
 	Warm()
 	for _, sc := range Scenes() {
 		var mo Motion
-		cells, _ := mo.Frame(sc, 180, 56, CenteredAnchor(180, 56), DemoBlips())
+		cells, _ := mo.Frame(sc, 180, 56, CenteredAnchor(180, 56), nil)
 		lit := 0
 		for _, c := range cells {
 			if c.Bits != 0 {
@@ -430,7 +416,7 @@ func TestScenesSurviveALongRunningClock(t *testing.T) {
 	an := CenteredAnchor(180, 56)
 	for _, sc := range Scenes() {
 		mo := Motion{Pos: 2e6, Drift: 5e5, Vel: 1}
-		cells, _ := mo.Frame(sc, 180, 56, an, DemoBlips())
+		cells, _ := mo.Frame(sc, 180, 56, an, nil)
 		lit := 0
 		for _, c := range cells {
 			if c.Bits != 0 {
@@ -441,7 +427,7 @@ func TestScenesSurviveALongRunningClock(t *testing.T) {
 			t.Fatalf("%s: only %d lit cells on a long-running clock", sc, lit)
 		}
 		if Drifts(sc) && sc != SceneWarp {
-			if got := mo.Readout(sc, DemoBlips()); got == "" || strings.Contains(got, "NaN") || strings.Contains(got, "Inf") {
+			if got := mo.Readout(sc, nil); got == "" || strings.Contains(got, "NaN") || strings.Contains(got, "Inf") {
 				t.Fatalf("%s: readout %q on a long-running clock", sc, got)
 			}
 		}

@@ -27,21 +27,14 @@ const (
 	matDiskCool  // accretion disk, outer reaches
 	matJet       // polar jets
 	matDiskEmber // accretion disk, faint outer glow
-	matDiscoPink
-	matDiscoCyan
-	matDiscoYellow
-	matDiscoGreen
-	matDiscoPurple
-	matDiscoOrange
-	matDiscoFloor // unlit LED tiles
-	matBallSilver // mirror-ball silver
-	matWarpStrip  // hyperspace tunnel strips
+	matWarpStrip // hyperspace tunnel strips
 	matNeonGrid
 	matNeonGridFar
 	matNeonSunTop
 	matNeonSunMid
 	matNeonSunLow
 	matNeonMountain
+	matNeonSpeed // neon: speed lines streaking along the floor
 	matRain
 	matRainFar
 	matSplash
@@ -58,10 +51,6 @@ const (
 	matSnow
 	matSnowFar
 	matSnowPile
-	matRadar
-	matRadarDim
-	matRadarAlert
-	matRadarRing
 	matGalaxyCore
 	matGalaxyArm
 	matGalaxyDust
@@ -523,14 +512,6 @@ var pixelPaletteDark = [matCount][3]string{
 	matDiskCool:         {"#D9506E", "#D9506E", "#D9506E"},
 	matJet:              {"#A8DCFF", "#A8DCFF", "#A8DCFF"},
 	matDiskEmber:        {"#7A2E4A", "#7A2E4A", "#7A2E4A"},
-	matDiscoPink:        {"#FF5FD2", "#FF5FD2", "#FF5FD2"},
-	matDiscoCyan:        {"#3FE3FF", "#3FE3FF", "#3FE3FF"},
-	matDiscoYellow:      {"#FFE14D", "#FFE14D", "#FFE14D"},
-	matDiscoGreen:       {"#5CFF9A", "#5CFF9A", "#5CFF9A"},
-	matDiscoPurple:      {"#A77BFF", "#A77BFF", "#A77BFF"},
-	matDiscoOrange:      {"#FF9A3D", "#FF9A3D", "#FF9A3D"},
-	matDiscoFloor:       {"#3A2E55", "#3A2E55", "#3A2E55"},
-	matBallSilver:       {"#C9CED8", "#C9CED8", "#C9CED8"},
 	matWarpStrip:        {"#7FE3FF", "#7FE3FF", "#7FE3FF"},
 	matEuropaGrid:       {"#26303C", "#26303C", "#26303C"},
 	matEuropaDust:       {"#3A4658", "#3A4658", "#3A4658"},
@@ -545,6 +526,7 @@ var pixelPaletteDark = [matCount][3]string{
 	matNeonSunMid:       {"#FF8C42", "#FF8C42", "#FF8C42"},
 	matNeonSunLow:       {"#FF3E8A", "#FF3E8A", "#FF3E8A"},
 	matNeonMountain:     {"#3FC8FF", "#3FC8FF", "#3FC8FF"},
+	matNeonSpeed:        {"#3FE3FF", "#3FE3FF", "#3FE3FF"},
 	matRain:             {"#8FB2E0", "#8FB2E0", "#8FB2E0"},
 	matRainFar:          {"#4A6488", "#4A6488", "#4A6488"},
 	matSplash:           {"#C8DCF5", "#C8DCF5", "#C8DCF5"},
@@ -561,10 +543,6 @@ var pixelPaletteDark = [matCount][3]string{
 	matSnow:             {"#F0F5FF", "#F0F5FF", "#F0F5FF"},
 	matSnowFar:          {"#8A9AB5", "#8A9AB5", "#8A9AB5"},
 	matSnowPile:         {"#D8E4F5", "#D8E4F5", "#D8E4F5"},
-	matRadar:            {"#5CFF8A", "#5CFF8A", "#5CFF8A"},
-	matRadarDim:         {"#2F7A4A", "#2F7A4A", "#2F7A4A"},
-	matRadarAlert:       {"#FFB347", "#FFB347", "#FFB347"},
-	matRadarRing:        {"#24543A", "#24543A", "#24543A"},
 	matGalaxyCore:       {"#FFE9B0", "#FFE9B0", "#FFE9B0"},
 	matGalaxyArm:        {"#A9C4FF", "#A9C4FF", "#A9C4FF"},
 	matGalaxyDust:       {"#4A5A8A", "#4A5A8A", "#4A5A8A"},

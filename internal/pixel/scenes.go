@@ -55,8 +55,6 @@ const (
 	SceneZeta       Scene = "zeta"       // the Riemann zeta function on its critical line, through its zeros
 	SceneHopf       Scene = "hopf"       // the Hopf fibration: linked circles filling 3D space
 	SceneTesseract  Scene = "tesseract"  // a tesseract and the other 4D polytopes, rotating in 4D
-	SceneRadar      Scene = "radar"      // sessions as blips
-	SceneDisco      Scene = "disco"      // dance room behind the chat
 )
 
 // sceneOrder is the click-to-cycle order (and the /pixel option order).
@@ -106,8 +104,6 @@ var sceneOrder = []Scene{
 	SceneZeta,
 	SceneHopf,
 	SceneTesseract,
-	SceneRadar,
-	SceneDisco,
 }
 
 // Alias maps a /pixel argument (or a persisted value) to a scene.
@@ -203,10 +199,6 @@ func Alias(raw string) (Scene, bool) {
 		return SceneHopf, true
 	case "tesseract", "4d", "hypercube", "polytope", "polytopes", "4-cube", "24-cell", "600-cell", "120-cell":
 		return SceneTesseract, true
-	case "radar", "sonar", "scope":
-		return SceneRadar, true
-	case "disco", "party", "club", "dance", "dancefloor":
-		return SceneDisco, true
 	}
 	return "", false
 }
@@ -244,8 +236,8 @@ func Title(s Scene) string {
 		return "event horizon"
 	case SceneWarp, SceneEuropa, SceneQuasar, SceneSupernova, ScenePulsar, SceneBinary, SceneComet,
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
-		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings, SceneRadar,
-		SceneDisco, SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
+		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings,
+		SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
 		SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot,
 		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		return string(s)
@@ -311,10 +303,6 @@ func Toast(s Scene) string {
 		return "✦ fireflies · typing stirs them up · Enter makes them pulse together"
 	case s == SceneStarlings:
 		return "✦ starlings · typing makes the flock restless · Enter sends a falcon"
-	case s == SceneRadar:
-		return "✦ radar · every session is a blip · Enter sends a ping"
-	case s == SceneDisco:
-		return "✦ disco · your typing is the beat · Enter drops the bass"
 	}
 	if t, ok := bioToast(s); ok {
 		return t

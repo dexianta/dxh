@@ -312,7 +312,7 @@ func TestPixelColorAndMonoPersistAndDiffer(t *testing.T) {
 		return seen
 	}
 	an := pixel.NewAnchor(150, 76, 84, 8, 144, 8, 144)
-	for _, sc := range []pixel.Scene{pixel.SceneNeon, pixel.SceneAurora, pixel.SceneEuropa, pixel.SceneHole, pixel.SceneGalaxy, pixel.SceneDisco} {
+	for _, sc := range []pixel.Scene{pixel.SceneNeon, pixel.SceneAurora, pixel.SceneEuropa, pixel.SceneHole, pixel.SceneGalaxy} {
 		mo := pixel.Motion{Pos: 300, Vel: 2, Drift: 30}
 		cells, _ := mo.Frame(sc, 120, 36, an, nil)
 		col := distinct(colorPalette(colorCodex), cells)
@@ -395,34 +395,6 @@ func checkSpaceSceneFrame(t *testing.T, scene pixel.Scene, w, h int) {
 		frame := m.View()
 		assertLayoutFits(t, fmt.Sprintf("warp %dx%d", sz.w, sz.h), frame, sz.w, sz.h)
 		warp := strings.Split(stripANSI(frame), "\n")
-		if scene == pixel.SceneRadar { // radar writes session names beside blips, in blank space
-			for y := range warp {
-				if y >= len(plain) {
-					break
-				}
-				wr, pr := []rune(warp[y]), []rune(plain[y])
-				for _, lb := range m.warpCache.labels {
-					name := []rune(stripANSI(strings.Join(lb.glyphs, "")))
-					for x := 0; x+len(name) <= len(wr); x++ {
-						if string(wr[x:x+len(name)]) != string(name) {
-							continue
-						}
-						blank := true
-						for k := x; k < x+len(name) && k < len(pr); k++ {
-							if pr[k] != ' ' {
-								blank = false
-							}
-						}
-						if blank {
-							for k := x; k < x+len(name); k++ {
-								wr[k] = ' '
-							}
-						}
-					}
-				}
-				warp[y] = string(wr)
-			}
-		}
 		if len(warp) != len(plain) {
 			t.Fatalf("%dx%d: warp changed the line count %d → %d", sz.w, sz.h, len(plain), len(warp))
 		}
@@ -627,33 +599,7 @@ func TestPixelWarpHUDClickCyclesAndDockKeepsSky(t *testing.T) {
 	}
 }
 
-func TestPixelOrbitAndBlackHoleTurnWithTypingAndFreezeAtRest(t *testing.T) {
-	skipPixelInShort(t)
-	for _, scene := range []pixel.Scene{pixel.SceneDisco} {
-		m, task := newPixelTestModel(t)
-		m.Update(tea.WindowSizeMsg{Width: 184, Height: 44})
-		snap, _ := m.mgr.Snapshot(task.ID)
-		m.executeSlashCommand(snap, "pixel", string(scene))
-		m.toast = ""
-		m.pix.Pos, m.pix.Vel = 700, 0
-		rest := m.View()
-		for i := 0; i < 8; i++ {
-			m.stepPixelMotion()
-		}
-		if m.View() != rest {
-			t.Fatalf("%s: expected a frozen sky at rest", scene)
-		}
-		for _, r := range "spin it up" {
-			m.insertInputRune(r)
-		}
-		m.toast = ""
-		m.stepPixelMotion()
-		if m.View() == rest {
-			t.Fatalf("%s: expected motion while typing", scene)
-		}
-		m.triggerPixelSendEvent() // comet / jets must render without trouble
-		assertLayoutFits(t, string(scene)+" event", m.View(), 184, 44)
-	}
+func TestPixelOrbitAliasLandsOnEuropa(t *testing.T) {
 	if got := pixel.Parse("orbit"); got != pixel.SceneEuropa {
 		t.Fatalf("a saved \"orbit\" scene should land on europa, got %q", got)
 	}

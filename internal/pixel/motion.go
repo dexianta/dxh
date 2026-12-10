@@ -146,21 +146,11 @@ func CenteredAnchor(cols, rows int) Anchor {
 		top: 0, bottom: h, chatTop: 0, chatBottom: h}
 }
 
-// Blip is a session on the radar scene: State 0 idle, 1 working, 2 needs you, 3 failed.
+// Blip is a session a scene can show (State 0 idle, 1 working, 2 needs you, 3 failed); no
+// current scene uses them.
 type Blip struct {
 	ID, Name string
 	State    int
-}
-
-// DemoBlips are radar contacts for a page with no dxh sessions to show.
-func DemoBlips() []Blip {
-	return []Blip{
-		{ID: "1", Name: "dxh", State: 1},
-		{ID: "2", Name: "site", State: 2},
-		{ID: "3", Name: "notes"},
-		{ID: "4", Name: "api", State: 1},
-		{ID: "5", Name: "docs"},
-	}
 }
 
 // Cell is one terminal cell of a frame: braille dot bits (0 = empty; the glyph is
@@ -171,7 +161,8 @@ type Cell struct {
 	Mat  Mat
 }
 
-// SkyLabel is text a scene writes into the sky (radar contacts), placed whole or not at all.
+// SkyLabel is text a scene writes into the sky, placed whole or not at all (no current scene
+// writes any).
 type SkyLabel struct {
 	Col, Row int
 	Text     string
@@ -179,11 +170,11 @@ type SkyLabel struct {
 	Mat      Mat
 }
 
-// Frame draws one frame of scene on a cols×rows cell grid: cells row by row, and any labels.
+// Frame draws one frame of scene on a cols×rows cell grid: cells row by row, and any labels
+// (none of today's scenes write any).
 func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([]Cell, []SkyLabel) {
 	c := newDotCanvas(cols*2, rows*4)
 	st := mo.state(scene)
-	var labels []radarLabel
 	switch scene {
 	case SceneNeon:
 		drawNeonField(c, an, st)
@@ -199,8 +190,6 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawStarlingsField(c, an, st, &mo.starlings)
 	case SceneSnow:
 		drawSnowField(c, an, st)
-	case SceneRadar:
-		labels = drawRadarField(c, an, st, radarBlips(blips))
 	case SceneGalaxy:
 		drawGalaxyField(c, an, st)
 	case SceneEuropa:
@@ -229,8 +218,6 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawCollisionField(c, an, st)
 	case SceneTransit:
 		drawTransitField(c, an, st)
-	case SceneDisco:
-		drawDiscoField(c, an, mo.Pos, mo.Vel, mo.Event)
 	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
 		SceneATP, ScenePhage, SceneChromatin, SceneOrbital,
 		SceneAntenna, SceneLorenz, SceneMandelbrot,
@@ -246,29 +233,13 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 			cells[row*cols+col] = Cell{Bits: uint8(bits), Ink: ink, Mat: mat}
 		}
 	}
-	var out []SkyLabel
-	for _, lb := range labels {
-		l := SkyLabel{Col: lb.col, Row: lb.row, Text: lb.text, Ink: inkMid, Mat: matRadar}
-		if lb.alert {
-			l.Ink, l.Mat = inkLight, matRadarAlert
-		}
-		out = append(out, l)
-	}
-	return cells, out
+	return cells, nil // no current scene writes labels into the sky
 }
 
 // Animated reports scenes whose frame changes every tick even at rest (real-time flashes,
 // shocks and impacts), so a renderer mustn't reuse a cached frame for them.
 func Animated(scene Scene) bool {
 	return scene == SceneNebula || scene == SceneJupiter || scene == SceneStarlings || bioAnimated(scene)
-}
-
-func radarBlips(blips []Blip) []radarBlip {
-	out := make([]radarBlip, len(blips))
-	for i, b := range blips {
-		out[i] = radarBlip{id: b.ID, name: b.Name, state: b.State}
-	}
-	return out
 }
 
 // Readout is the scene's live HUD figure ("P 33 ms", "Io's shadow on Jupiter", …).
@@ -313,21 +284,6 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 			return fmt.Sprintf("blizzard · %.1f cm", depth*2)
 		}
 		return fmt.Sprintf("%.1f cm", depth*2)
-	case SceneRadar:
-		need := 0
-		for _, b := range blips {
-			if b.State == 2 || b.State == 3 {
-				need++
-			}
-		}
-		contacts := fmt.Sprintf("%d contacts", len(blips))
-		if len(blips) == 1 {
-			contacts = "1 contact"
-		}
-		if need > 0 {
-			return fmt.Sprintf("%s · %d need you", contacts, need)
-		}
-		return contacts
 	case SceneGalaxy:
 		return fmt.Sprintf("%.0f Myr", (st.pos*0.012+st.drift*0.02)/(2*math.Pi)*250)
 	case SceneEuropa:
@@ -371,11 +327,6 @@ func (mo *Motion) Status(scene Scene, blips []Blip) (caption, figure string) {
 	switch {
 	case scene != SceneWarp && Drifts(scene):
 		return Title(scene), mo.Readout(scene, blips)
-	case scene == SceneDisco:
-		if mo.Vel <= 0 {
-			return Title(scene), "paused"
-		}
-		return Title(scene), fmt.Sprintf("%.0f bpm", 90+mo.Vel/MaxVel*70)
 	case mo.Vel > 0:
 		label := "warp"
 		if Boost(mo.Vel, 0) >= 0.5 {

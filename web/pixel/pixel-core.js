@@ -154,7 +154,7 @@ export class Engine {
     return new Uint8Array(this.ex.memory.buffer, ptr, this.cols * this.rows * this.cellBytes).slice();
   }
 
-  /** Text the last frame wrote into the sky (radar contacts). */
+  /** Text the last frame wrote into the sky (no current scene writes any). */
   labels() {
     const raw = this.#str(this.ex.labels());
     if (!raw) return [];

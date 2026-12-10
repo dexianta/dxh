@@ -146,7 +146,7 @@ func drawHyperspaceStrips(c *dotCanvas, cx, cy, scale, travel, boost float64) {
 func Drifts(s Scene) bool {
 	switch s {
 	case SceneWarp, SceneNeon, SceneRain, SceneCurrents, SceneAurora,
-		SceneFireflies, SceneStarlings, SceneSnow, SceneRadar, SceneGalaxy,
+		SceneFireflies, SceneStarlings, SceneSnow, SceneGalaxy,
 		SceneEuropa, SceneHole, SceneQuasar, SceneSupernova, ScenePulsar, SceneBinary, SceneComet,
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision,
 		SceneTransit, SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
