@@ -1,20 +1,153 @@
 package pixel
 
-// /pixel chirp — placeholder until the scene is drawn.
+import (
+	"fmt"
+	"math"
+)
 
-type chirpBio struct{}
+// ---------------------------------------------------------------------------------------
+// /pixel chirp: two black holes spiral together and merge, shaking spacetime with
+// gravitational waves — GW150914, the first ever heard (LIGO, 14 September 2015).
+//
+// Seen face-on, the two holes are black shadows, each rimmed by a thin photon ring, orbiting
+// their centre of mass, closer and faster as the waves carry their orbital energy away. Space
+// is a faint grid of dots in their orbital plane; the waves pass through it as a two-armed
+// spiral of stretch and squeeze, so the dots bunch and spread as each ripple goes by. Along the
+// bottom a strip traces the strain h(t) as a detector would record it — sweeping up in
+// frequency and amplitude, the chirp — with a marker in step with the picture. At the merger
+// there is a brief flash, the two shadows run together into one larger, lopsided one that
+// rings down — a few fading rings leave — and settles. Then a new binary forms far apart and
+// the loop begins again (about a minute at rest).
+//
+// Typing runs time faster (up to 3×). Enter shows the two LIGO detectors on the strip: the
+// signal reached Livingston (L1, blue) first and Hanford (H1, red) 6.9 ms later, upside down;
+// H1's trace is then shifted back by the 6.9 ms and inverted, and lies on L1's — the same wave.
+//
+// Facts it keeps (GW150914: Abbott et al., PRL 116, 061102 and 241102 (2016)):
+//   - Masses 36 and 29 M☉ (source frame); the remnant 62 M☉ with spin 0.67; 3.0 M☉c² radiated
+//     in gravitational waves (none of it as light), peaking at ~3.6×10⁴⁹ W — more than all the
+//     stars in the observable universe together. Distance ~410 Mpc (1.3 billion light years),
+//     z ≈ 0.09, so the detectors saw everything (1+z) slower: in their frame the masses are
+//     ~39 + 32 M☉, which is what sets the frequencies below.
+//   - The inspiral follows the quadrupole formula: chirp mass ℳ = (m₁m₂)^{3/5}/(m₁+m₂)^{1/5}
+//     (28 M☉; 30.6 M☉ as measured), f = 2 f_orb, df/dt = (96/5) π^{8/3} (Gℳ/c³)^{5/3}
+//     f^{11/3}, so f ∝ τ^{−3/8} before coalescence: 165 ms from 35 Hz, where LIGO first
+//     heard it, to the peak (~150 Hz). The amplitude grows as h ∝ ℳ^{5/3} f^{2/3}/r (the
+//     strain reached Earth at 1.0×10⁻²¹). The separation is Kepler's a³ = G M/(π f)²:
+//     ~940 km at 30 Hz, 840 km at 35 Hz, ~350 km at the peak (Newtonian point masses); from
+//     30 Hz they have five and a half orbits left.
+//   - The shadows: radius 3√3 Gm/c² for each Schwarzschild hole (2.9 and 2.3 times
+//     G(m₁+m₂)/c² for these masses); the remnant, a Kerr hole seen along its spin axis,
+//     5.05 GM_f/c² (computed here from its polar photon orbits; 3√3 = 5.20 without spin).
+//   - Each hole lenses the plane it sits in (exact Schwarzschild light bending, each ray traced
+//     a quarter turn to the plane): the grid crowds onto each shadow's edge, and each photon
+//     ring carries a small dark image of its partner, on the side away from it (light that went
+//     half way round one hole saw the other).
+//   - The ringdown is the remnant's fundamental (ℓ = m = 2) quasinormal mode, from the fits of
+//     Berti, Cardoso & Will (PRD 73, 064030, 2006, Table VIII): 250 Hz, damping time 4.0 ms
+//     (Q ≈ 3.2), so each ring is about a third as strong as the one before.
+//   - The waves: in the orbital plane only the + polarization survives, h₊ ∝ cos 2(θ − Φ(t −
+//     r/v))/r with Φ the orbital phase at the retarded time — a trailing two-armed spiral that
+//     records the chirp. Free particles in the plane are stretched and squeezed across the
+//     wave's path (along circles round the binary), never along it: that is how the dots move.
+//   - Hanford heard it 6.9 ms after Livingston (3,000 km apart: at most 10 ms at light speed),
+//     and inverted: the two L-shaped detectors' arms are turned almost 90° to each other.
+//
+// Liberties: time is slowed — ~150× at 30 Hz, ~165× late in the inspiral and ~480× through
+// the merger and ringdown, then sped up again as the last ripples leave (the whole event takes
+// a quarter of a second). The waves cross the screen at a quarter of light's speed, so their
+// spiral fits (a true wavelength is 80 GM/c² at 35 Hz, wider than the view); the strain is
+// exaggerated some 10²⁰-fold, and the grid's brightness shows r·h₊ (as relativists plot it)
+// through a soft tone curve, where the dots' sway keeps the true 1/r. The merger itself is not solved (that takes numerical
+// relativity): the quadrupole chirp is followed to ~130–150 Hz, then its frequency rolls
+// smoothly up to the ringdown's 250 Hz and its amplitude over into the ringdown's decay; the
+// shadows run together as a smooth union of discs (the real shapes, traced by Bohn et al. 2015,
+// are stranger); the flash is artistic (merging black holes give out no light); the remnant's
+// lopsidedness is its ringing ℓ = m = 2 shape, exaggerated. Each ray is bent by the nearer hole
+// only (the remnant's lens is Schwarzschild's), the binary starts at 30 Hz (just below LIGO's
+// band then) and fades in as the camera eases back out, and the detector traces are
+// noise-free and the same size.
 
 const (
-	chirpToast    = "✦ chirp · (placeholder) · Enter does nothing yet"
+	chirpToast    = "✦ chirp · two black holes spiral in and merge, rippling spacetime — typing speeds the inspiral · Enter shows the two LIGO detectors"
 	chirpAnimated = false
+
+	chirpIdleRate  = 3.0   // screen seconds per unit of idle drift (drift grows 0.04 a 120 ms tick)
+	chirpTypeRate  = 0.075 // screen seconds per dot typed (flat out, 3× idle)
+	chirpEnterLife = 40.0  // ticks Enter's detector traces stay
 )
+
+// chirpBio remembers when Enter showed the detectors (by idle drift, which only runs while the
+// scene is shown, so the traces move smoothly between ticks).
+type chirpBio struct {
+	enter   bool
+	enterAt float64 // drift when Enter came
+}
+
+// chirpClock is the scene's screen clock (seconds): idle drift runs it, typing faster.
+func chirpClock(st ambientState) float64 {
+	return float64(st.drift*chirpIdleRate) + float64(st.pos*chirpTypeRate)
+}
+
+// chirpNow is where the loop is: physical time t (GM/c³, 0 near the peak) and screen time u.
+func chirpNow(st ambientState) (t, u float64) {
+	m := chirpGet()
+	u = wrapModF(chirpClock(st)+m.uOpen, m.uLoop)
+	return m.tAt(u), u
+}
 
 func (s *chirpBio) advance(st ambientState, tick int) {}
 
-func (s *chirpBio) send(st ambientState, tick int) {}
-
-func (s *chirpBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
-	drawBioPlaceholder(c, an, st)
+func (s *chirpBio) send(st ambientState, tick int) {
+	s.enter, s.enterAt = true, st.drift
 }
 
-func (s *chirpBio) readout(st ambientState, tick int) string { return "chirp" }
+// enterAge is how many ticks ago Enter showed the detectors (−1 if not now): remembered, or —
+// if Enter came without a send (a preview) — from the event.
+func (s *chirpBio) enterAge(st ambientState) float64 {
+	if s.enter {
+		if a := (st.drift - s.enterAt) / IdleDrift; a >= 0 && a < chirpEnterLife {
+			return a
+		}
+	}
+	if st.event > 0 && !s.enter {
+		return float64(st.eventAge())
+	}
+	return -1
+}
+
+func (s *chirpBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
+	drawChirp(c, an, st, s.enterAge(st))
+}
+
+// readout is the HUD figure: the detectors while Enter shows them; else the frequency and the
+// separation through the inspiral, then the merger, the ringdown and the remnant.
+func (s *chirpBio) readout(st ambientState, tick int) string {
+	if a := s.enterAge(st); a >= 0 {
+		switch p := a / chirpEnterLife; {
+		case p < chirpEnterSlide:
+			return "L1, then H1 6.9 ms later"
+		case p < chirpEnterMatch:
+			return "H1 shifted 6.9 ms, inverted"
+		default:
+			return "L1 = H1 · one wave"
+		}
+	}
+	m := chirpGet()
+	t, _ := chirpNow(st)
+	_, _, f := m.at(t)
+	switch {
+	case t < m.t0+0.8*chirpFadeM:
+		return "new binary · 36 + 29 M☉"
+	case t < m.tPeak-1:
+		km := math.Round(float64(m.sepAt(t)*chirpKmPerM)/10) * 10
+		return fmt.Sprintf("f = %.0f Hz · a = %.0f km", f/chirpMs, km)
+	case t < 6:
+		return "merger · 62 M☉"
+	case t < 50:
+		return fmt.Sprintf("ringdown · %.0f Hz", f/chirpMs)
+	case t < 250:
+		return "62 M☉ · spin 0.67"
+	}
+	return "3 M☉c² radiated as waves"
+}

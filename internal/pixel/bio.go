@@ -224,23 +224,3 @@ func bioAnimated(s Scene) bool {
 	}
 	return false
 }
-
-// drawBioPlaceholder stands in for a scene that isn't drawn yet: a sparse dot field and a soft
-// disc at the anchor.
-func drawBioPlaceholder(c *dotCanvas, an spaceAnchor, st ambientState) {
-	c.use(matFlash)
-	for y := 1; y < c.h; y += 7 {
-		for x := (y * 5) % 11; x < c.w; x += 11 {
-			c.set(x, y, inkFar)
-		}
-	}
-	r := 24
-	shift := int(wrapModF(st.pos+st.drift, 8))
-	for y := -r; y <= r; y++ {
-		for x := -r; x <= r; x++ {
-			if x*x+y*y <= r*r && (x+y)%2 == 0 {
-				c.set(int(an.cx)+x+shift, int(an.cy)+y, inkMid)
-			}
-		}
-	}
-}
