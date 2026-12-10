@@ -99,6 +99,17 @@ func TestVarietySheet(t *testing.T) {
 	}
 }
 
+// litCells counts a frame's lit cells.
+func litCells(cells []Cell) int {
+	n := 0
+	for _, c := range cells {
+		if c.Bits != 0 {
+			n++
+		}
+	}
+	return n
+}
+
 // cellsPNG paints a Frame's cells like canvasPNG paints a canvas.
 func cellsPNG(cells []Cell, cols, rows int) *image.RGBA {
 	const cellW, cellH = 8, 16

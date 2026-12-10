@@ -14,15 +14,6 @@ var ambientScenes = []Scene{SceneNeon, SceneAurora, SceneRain, SceneSnow, SceneC
 
 var ambientSizes = [][2]int{{184, 44}, {120, 40}, {72, 30}, {180, 56}}
 
-func litCells(cells []Cell) (n int) {
-	for _, c := range cells {
-		if c.Bits != 0 {
-			n++
-		}
-	}
-	return n
-}
-
 // Every showing opens with plenty to see, and still draws after days of typing.
 func TestAmbientOpensAndSurvivesAtEverySeed(t *testing.T) {
 	Warm()

@@ -14,16 +14,6 @@ var mathsScenes = []Scene{
 	SceneFourier, SceneZeta, SceneHopf, SceneTesseract,
 }
 
-func litCells(cells []Cell) int {
-	n := 0
-	for _, c := range cells {
-		if c.Bits != 0 {
-			n++
-		}
-	}
-	return n
-}
-
 // Every showing opens with plenty to see, survives a clock days long, and draws the same
 // frame twice for the same state.
 func TestMathsVarietyOpensSurvivesAndIsStable(t *testing.T) {
