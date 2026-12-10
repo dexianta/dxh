@@ -80,6 +80,35 @@ type jupiterSky struct {
 type jupiterImpact struct {
 	lat, lon float64 // radians; lon in System II
 	tick     int
+	size     float64 // the fragment's size: its plume and scar scale with it (1 is classic)
+	salt     uint32  // reshuffles its plume's debris (0 is classic)
+}
+
+// jupiterLook is one showing's small details (variety.go): where the Great Red Spot and its
+// companions start, how many barges ride the NEB, and a salt for the belts' small eddies
+// (rifts, hot spots and their festoons, barges, the Red Spot's wake, the polar storms). The
+// banding itself, its latitudes and the rates of turn never change. Seed 0 is the classic.
+type jupiterLook struct {
+	grsLon    float64 // the Great Red Spot's System II longitude (radians)
+	ba, pearl float64 // Oval BA and the first of the String of Pearls, east of it (turns)
+	barges    int
+	eddy      uint32 // xor'd into the eddies' salts
+}
+
+func newJupiterLook(seed uint32) jupiterLook {
+	return jupiterLook{
+		grsLon: jupiterGRSLon + float64(0.9*varyJitter(seed, 1650, 0)), // always on the face we see at first
+		ba:     0.16 + float64(0.045*varyJitter(seed, 1650, 1)),
+		pearl:  0.33 + float64(0.04*varyJitter(seed, 1650, 2)),
+		barges: 5 + []int{0, 1, -1}[varyPick(seed, 1650, 3, 3)],
+		eddy:   varyMix(seed, 0),
+	}
+}
+
+// jupiterMoonEpoch is how many days on the moons start in this showing: a shift in time, so
+// every moon moves on along its own orbit and the 4:2:1 lock still holds exactly.
+func jupiterMoonEpoch(seed uint32) float64 {
+	return float64(8.4 * varyJitter(seed, 1651, 0)) // up to half of Callisto's orbit either way
 }
 
 type jupiterGeom struct {
@@ -147,10 +176,11 @@ type jupiterMoonView struct {
 	transit  bool // in front of the disk
 }
 
-// jupiterMoonsAt traces every moon and its shadow at time days. Orbits run west to east, so
-// a moon crossing in front moves left to right, like the clouds.
-func jupiterMoonsAt(days float64) [4]jupiterMoonView {
+// jupiterMoonsAt traces every moon and its shadow at time days, in the showing seed picks.
+// Orbits run west to east, so a moon crossing in front moves left to right, like the clouds.
+func jupiterMoonsAt(days float64, seed uint32) [4]jupiterMoonView {
 	var out [4]jupiterMoonView
+	days += jupiterMoonEpoch(seed)
 	sun := jupiterSun
 	for i := range jupiterMoons {
 		m := &jupiterMoons[i]
@@ -306,7 +336,7 @@ func jupiterLimbTone(m pixelMat) pixelMat {
 // jupiterClouds is the cloud colour at latitude lat (degrees) and screen longitude a
 // (radians from the central meridian). minLat/minLon are a cell's size in degrees, so small
 // features never shrink below one.
-func jupiterClouds(lat, a, days, minLat, minLon float64, sky *jupiterSky, tick int) pixelMat {
+func jupiterClouds(lat, a, days, minLat, minLon float64, lk *jupiterLook, sky *jupiterSky, tick int) pixelMat {
 	lon := a - jupiterRotation(days, lat) // longitude in the band's own frame
 	u := wrapModF(lon/(2*math.Pi), 1)
 	lon2 := a - jupiterRotation(days, 60)     // System II longitude
@@ -330,20 +360,20 @@ func jupiterClouds(lat, a, days, minLat, minLon float64, sky *jupiterSky, tick i
 		d += (jupiterNoise(u*14, lat*0.3, 14, 1616) - 0.45) * 0.3
 	}
 	// White rifts in the belts.
-	if d > 0.55 && jupiterNoise(uw*31, lat*0.7, 31, 1617) > 0.8 {
+	if d > 0.55 && jupiterNoise(uw*31, lat*0.7, 31, 1617^lk.eddy) > 0.8 {
 		d -= 0.24
 	}
 	mat := jupiterTone(d)
 
 	// The poles: grey-blue, mottled with small storms.
 	pole := math.Abs(lat) + (jupiterNoise(u*7, lat*0.08, 7, 1627)-0.5)*9
-	if p := smoothstep(41, 55, pole); p > 0 && jupiterNoise(u*40, lat*0.6, 40, 1618) < p*1.2-0.1 {
+	if p := smoothstep(41, 55, pole); p > 0 && jupiterNoise(u*40, lat*0.6, 40, 1618^lk.eddy) < p*1.2-0.1 {
 		pd := 0.45 + 0.004*(math.Abs(lat)-45) + (jupiterNoise(u*34, lat*0.5, 34, 1619)-0.5)*0.6
 		mat = matJupiterPolar
 		if pd > 0.5 {
 			mat = matJupiterPolarDark
 		}
-		if jupiterNoise(u*47, lat*0.9, 47, 1620) > 0.84 {
+		if jupiterNoise(u*47, lat*0.9, 47, 1620^lk.eddy) > 0.84 {
 			mat = matJupiterZone // a little white oval
 		}
 	}
@@ -355,23 +385,23 @@ func jupiterClouds(lat, a, days, minLat, minLon float64, sky *jupiterSky, tick i
 		hu := u * n
 		k := math.Floor(hu)
 		ki := wrapMod(int(k), n)
-		f := (hu - k - 0.5 - (hash01(ki, 1621)-0.5)*0.4) * 360 / n // degrees from the hot spot
+		f := (hu - k - 0.5 - (hash01(ki, 1621^lk.eddy)-0.5)*0.4) * 360 / n // degrees from the hot spot
 		hl := math.Max(1.3, minLat*0.6)
-		hw := math.Max(2.2+3*hash01(ki, 1628), minLon)
-		if math.Hypot(f/hw, (lat-7.2-hash01(ki, 1629))/hl) < 1 {
+		hw := math.Max(2.2+3*hash01(ki, 1628^lk.eddy), minLon)
+		if math.Hypot(f/hw, (lat-7.2-hash01(ki, 1629^lk.eddy))/hl) < 1 {
 			mat = matJupiterFestoon
-		} else if hash01(ki, 1622) < 0.75 && lat < 7 {
+		} else if hash01(ki, 1622^lk.eddy) < 0.75 && lat < 7 {
 			s := (7 - lat) / 6
 			fc := -2.5 - 15*math.Pow(s, 1.3) // the plume drifts west as it reaches south
-			if math.Abs(f-fc) < math.Max(2.2-1.2*s, minLon*0.55) && s < 0.6+0.4*hash01(ki, 1623) {
+			if math.Abs(f-fc) < math.Max(2.2-1.2*s, minLon*0.55) && s < 0.6+0.4*hash01(ki, 1623^lk.eddy) {
 				mat = matJupiterFestoon
 			}
 		}
 	}
 	// Dark brown barges along the NEB's northern edge.
 	if lat > 12 && lat < 18 {
-		for i := 0; i < 5; i++ {
-			at := hash01(i, 1624)
+		for i := 0; i < lk.barges; i++ {
+			at := hash01(i, 1624^lk.eddy)
 			if math.Hypot(degFrom(u, at)/4.5, (lat-14.6)/math.Max(1.5, minLat*0.6)) < 1 {
 				mat = matJupiterBarge
 			}
@@ -379,11 +409,11 @@ func jupiterClouds(lat, a, days, minLat, minLon float64, sky *jupiterSky, tick i
 	}
 
 	// The Great Red Spot and its surroundings (System II).
-	grs := wrapModF(jupiterGRSLon/(2*math.Pi), 1)
+	grs := wrapModF(lk.grsLon/(2*math.Pi), 1)
 	dl := degFrom(u2, grs)
 	dp := lat - jupiterGRSLat
 	if math.Abs(dl) < 70 && dp > -14 && dp < 16 {
-		e := jupiterGRSEllipse(u2, lat)
+		e := jupiterGRSEllipse(u2, lat, lk.grsLon)
 		hollow := math.Hypot(dl/15.5, (dp-0.8)/8) < 1
 		switch {
 		case e < 0.55:
@@ -401,7 +431,7 @@ func jupiterClouds(lat, a, days, minLat, minLon float64, sky *jupiterSky, tick i
 		case hollow && d > 0.4:
 			mat = matJupiterZone // the Red Spot Hollow, a bay in the SEB
 		case dl < -11 && dp > 4.5 && dp < 13.5: // the turbulent wake to its west
-			w := jupiterNoise(u2*130, lat*0.9, 130, 1625)
+			w := jupiterNoise(u2*130, lat*0.9, 130, 1625^lk.eddy)
 			fade := 1 - (-dl-11)/59
 			if w > 0.68-0.12*fade {
 				mat = matJupiterZone
@@ -411,7 +441,7 @@ func jupiterClouds(lat, a, days, minLat, minLon float64, sky *jupiterSky, tick i
 		}
 	}
 	// Oval BA ("Red Spot Jr."), in the South Temperate Belt.
-	if e := math.Hypot(degFrom(u2, grs+0.16)/4.4, (lat+33.2)/math.Max(2.9, minLat*0.7)); e < 1 {
+	if e := math.Hypot(degFrom(u2, grs+lk.ba)/4.4, (lat+33.2)/math.Max(2.9, minLat*0.7)); e < 1 {
 		mat = matJupiterZoneHi
 		if e < 0.62 {
 			mat = matJupiterGRSPale
@@ -420,7 +450,7 @@ func jupiterClouds(lat, a, days, minLat, minLon float64, sky *jupiterSky, tick i
 	// The String of Pearls: white storms strung along 40°S.
 	if lat < -37 && lat > -44 {
 		for i := 0; i < 8; i++ {
-			at := grs + 0.33 + float64(i)*0.031
+			at := grs + lk.pearl + float64(i)*0.031
 			if math.Hypot(degFrom(u2, at)/math.Max(2.4, minLon*0.7), (lat+40.5)/math.Max(1.6, minLat*0.6)) < 1 {
 				mat = matJupiterZoneHi
 			}
@@ -460,7 +490,7 @@ func jupiterScar(lat, lon2, cell float64, sky *jupiterSky, tick int) int {
 			continue
 		}
 		f := float64(age) / jupiterScarTicks
-		rc := math.Max(0.042, 0.85*cell*math.Pi/180) // the core: ~2,500 km, or a cell
+		rc := math.Max(0.042*im.size, 0.85*cell*math.Pi/180) // the core: ~2,500 km, or a cell
 		dy := latR - im.lat
 		if math.Abs(dy) > 3.6*rc {
 			continue
@@ -485,17 +515,20 @@ func jupiterScar(lat, lon2, cell float64, sky *jupiterSky, tick int) int {
 }
 
 // jupiterGRSEllipse is a point's distance from the Great Red Spot's centre, in units of its
-// half-size (1 at its edge); u2 is System II longitude as a fraction of a turn.
-func jupiterGRSEllipse(u2, lat float64) float64 {
-	dl := (wrapModF(u2-jupiterGRSLon/(2*math.Pi)+0.5, 1) - 0.5) * 360
+// half-size (1 at its edge); u2 is System II longitude as a fraction of a turn, and grsLon
+// the spot's own (radians).
+func jupiterGRSEllipse(u2, lat, grsLon float64) float64 {
+	dl := (wrapModF(u2-grsLon/(2*math.Pi)+0.5, 1) - 0.5) * 360
 	return math.Hypot(dl/10.5, (lat-jupiterGRSLat)/6.6)
 }
 
 func drawJupiterField(c *dotCanvas, an spaceAnchor, st ambientState, sky *jupiterSky, tick int) {
 	g := jupiterFrame(c, an)
 	days := jupiterDays(st.pos, st.drift)
-	drawBackdropStars(c, 1601, 0.0013)
-	moons := jupiterMoonsAt(days)
+	// The showing's details come from st.seed: the sky only learns the seed on the first tick.
+	lk := newJupiterLook(st.seed)
+	drawBackdropStars(c, st.mix(1601), 0.0013)
+	moons := jupiterMoonsAt(days, st.seed)
 
 	// Moons behind the planet go first, so the disk hides them.
 	for i := range moons {
@@ -539,7 +572,7 @@ func drawJupiterField(c *dotCanvas, an spaceAnchor, st ambientState, sky *jupite
 			nz := math.Sqrt(1 - q)
 			lat := -math.Asin(ny) * 180 / math.Pi
 			a := math.Atan2(nx, nz)
-			mat := jupiterClouds(lat, a, days, minLat, minLon, sky, tick)
+			mat := jupiterClouds(lat, a, days, minLat, minLon, &lk, sky, tick)
 			light := nx*sun[0] + ny*sun[1] + nz*sun[2]
 			bright := math.Pow(math.Max(light, 0), 0.7) * (0.55 + 0.45*nz)
 			if bright < 0.42 && mat != matJupiterScar && mat != matJupiterScarHalo {
@@ -583,7 +616,7 @@ func drawJupiterField(c *dotCanvas, an spaceAnchor, st ambientState, sky *jupite
 					if mat == matJupiterGRS || mat == matJupiterGRSPale {
 						// The Great Red Spot's oval, traced dot by dot.
 						pu2 := wrapModF((math.Atan2(px, pz)-jupiterRotation(days, 60))/(2*math.Pi), 1)
-						if plat > -28 && plat < -16 && jupiterGRSEllipse(pu2, plat) > 1.04 {
+						if plat > -28 && plat < -16 && jupiterGRSEllipse(pu2, plat, lk.grsLon) > 1.04 {
 							c.clear(x, y)
 							continue
 						}
@@ -703,14 +736,17 @@ func drawJupiterPlume(c *dotCanvas, g jupiterGeom, im jupiterImpact, days float6
 		}
 	}
 
+	// A bigger fragment throws a bigger plume (only a little bigger, so it stays in view).
+	grow := 1 + float64(0.6*(im.size-1))
+
 	// The fireball: a compact, white-hot ball climbing out of the atmosphere.
 	if age < 18 {
 		k := age / 18
-		h := 0.28 * math.Sqrt(k)
-		rad := 0.03 + 0.08*k
+		h := 0.28 * math.Sqrt(k) * grow
+		rad := (0.03 + 0.08*k) * grow
 		for i := 0; i < 110; i++ {
-			ang := hash01(i, 1636) * 2 * math.Pi
-			rr := rad * math.Sqrt(hash01(i, 1637))
+			ang := hash01(i, 1636^im.salt) * 2 * math.Pi
+			rr := rad * math.Sqrt(hash01(i, 1637^im.salt))
 			var p [3]float64
 			for j := range p {
 				p[j] = site[j] + up[j]*(h+rr*math.Sin(ang)) + north[j]*rr*math.Cos(ang)
@@ -719,7 +755,7 @@ func drawJupiterPlume(c *dotCanvas, g jupiterGeom, im jupiterImpact, days float6
 				continue
 			}
 			mat := matFlash
-			if hash01(i, 1638) < k {
+			if hash01(i, 1638^im.salt) < k {
 				mat = matAstroSun
 			}
 			x, y := g.screen(p[0], p[1])
@@ -731,21 +767,22 @@ func drawJupiterPlume(c *dotCanvas, g jupiterGeom, im jupiterImpact, days float6
 	// The plume: debris on ballistic arcs — the tallest launched first and fastest — mostly
 	// thrown back along the path the fragment came in on, so it lands in a crescent.
 	const flight = jupiterPlume - 6
-	hmax := 0.56 // radii (exaggerated, like the moons, so it reads)
+	hmax := 0.56 * grow // radii (exaggerated, like the moons, so it reads)
+	ps := im.salt
 	for k := 0; k < 540; k++ {
-		fr := 0.4 + 0.6*hash01(k, 1632)
+		fr := 0.4 + 0.6*hash01(k, 1632^ps)
 		T := flight * fr
-		t0 := 6 * (1 - fr) * hash01(k, 1631)
+		t0 := 6 * (1 - fr) * hash01(k, 1631^ps)
 		tau := (age - t0) / T
 		if tau < 0 || tau > 1 {
 			continue
 		}
-		h := 4 * hmax * fr * fr * (0.4 + 0.6*hash01(k, 1633)) * tau * (1 - tau)
-		az := hash01(k, 1634) * 2 * math.Pi
-		if hash01(k, 1639) < 0.65 {
-			az = -1.3 + (hash01(k, 1634)-0.5)*2
+		h := 4 * hmax * fr * fr * (0.4 + 0.6*hash01(k, 1633^ps)) * tau * (1 - tau)
+		az := hash01(k, 1634^ps) * 2 * math.Pi
+		if hash01(k, 1639^ps) < 0.65 {
+			az = -1.3 + (hash01(k, 1634^ps)-0.5)*2
 		}
-		sp := 0.32 * fr * math.Sqrt(hash01(k, 1635)) * tau
+		sp := 0.32 * fr * math.Sqrt(hash01(k, 1635^ps)) * tau * grow
 		var p [3]float64
 		for i := range p {
 			p[i] = site[i] + up[i]*h + (east[i]*math.Cos(az)+north[i]*math.Sin(az))*sp
@@ -769,14 +806,17 @@ func drawJupiterPlume(c *dotCanvas, g jupiterGeom, im jupiterImpact, days float6
 }
 
 // impact drops a comet fragment onto Jupiter at the current time: just behind the morning
-// (left-hand) limb, at SL9's latitude, so the plume rises over the edge and the scar then
-// rotates into view.
+// (left-hand) limb, near SL9's latitude, so the plume rises over the edge and the scar then
+// rotates into view. In a varied showing each fragment strikes a little north or south of
+// the classic latitude and is bigger or smaller, and so are its plume and scar.
 func (s *jupiterSky) impact(days float64, tick int) {
-	lat := (jupiterImpactLat + 5*(hash01(tick, 1610)-0.5)) * math.Pi / 180
+	lat := (jupiterImpactLat + float64(5*varyJitter(s.seed, 1652, tick)) + 5*(hash01(tick, 1610)-0.5)) * math.Pi / 180
 	// The screen longitude a little behind the left-hand limb, in System II.
 	a := -math.Pi/2 - 0.22 - 0.1*hash01(tick, 1609)
 	lon := wrapModF(a-jupiterRotation(days, 60), 2*math.Pi)
-	s.impacts = append(s.impacts, jupiterImpact{lat: lat, lon: lon, tick: tick})
+	size := 1 + float64(0.3*varyJitter(s.seed, 1653, tick))
+	salt := uint32(varyPick(s.seed, 1654, tick, 1<<30))
+	s.impacts = append(s.impacts, jupiterImpact{lat: lat, lon: lon, tick: tick, size: size, salt: salt})
 	if len(s.impacts) > jupiterMaxScars {
 		s.impacts = s.impacts[len(s.impacts)-jupiterMaxScars:]
 	}
@@ -793,8 +833,12 @@ func jupiterReadout(pos, drift float64, sky *jupiterSky, tick int) string {
 		}
 	}
 	days := jupiterDays(pos, drift)
+	var seed uint32
+	if sky != nil {
+		seed = sky.seed
+	}
 	var shadow, transit, eclipse, hidden string
-	for _, v := range jupiterMoonsAt(days) {
+	for _, v := range jupiterMoonsAt(days, seed) {
 		name := v.m.name
 		if v.shadow && shadow == "" {
 			shadow = name + "'s shadow on Jupiter"

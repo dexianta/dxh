@@ -303,7 +303,7 @@ func triviaJupiter(mo *Motion, st ambientState) (event string, standing []string
 		}
 	}
 	moon := jupiterIoNote
-	moons := jupiterMoonsAt(days)
+	moons := jupiterMoonsAt(days, st.seed)
 	for _, v := range moons {
 		if v.eclipsed && !v.hidden {
 			moon = jupiterEclipseNote

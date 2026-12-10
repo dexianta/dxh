@@ -315,7 +315,7 @@ func TestAstroTriviaJupiterShadowSlot(t *testing.T) {
 		mo.Pos = float64(i) * 3
 		days := jupiterDays(mo.Pos, 0)
 		shadow := false
-		for _, v := range jupiterMoonsAt(days) {
+		for _, v := range jupiterMoonsAt(days, 0) {
 			shadow = shadow || v.shadow
 		}
 		has := standingHas(&mo, SceneJupiter, jupiterShadowNote)
