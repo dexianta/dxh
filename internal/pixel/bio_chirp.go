@@ -51,7 +51,8 @@ import (
 //     back by about its mass and hides what lies within ~4.3 Gm/c² of it but for the photon ring.
 //     Starlight from far behind is bent by the full angle α(b) (4Gm/(c²b) far out, growing
 //     without bound towards the shadow's edge, 3√3 Gm/c²): a star right behind a hole shows as
-//     an Einstein ring of radius √(4 Gm D/c²) for a sky a distance D behind, and the rays that
+//     an Einstein ring of radius √(4 Gm D/c²) for a sky a distance D behind (wider by a third
+//     or so this close, where the bending outgrows 4Gm/(c²b)), and the rays that
 //     graze the shadow bring light from all over the sky, squeezed into a thin bright band.
 //   - The ringdown is the remnant's fundamental (ℓ = m = 2) quasinormal mode, from Berti,
 //     Cardoso & Will's fit (Table VIII): M_f ω = 1.5251 − 1.1568 (1−χ)^0.1292, Q = 0.7 + 1.4187
@@ -82,9 +83,10 @@ import (
 // kept (the far one is the same everywhere, so unseen, and would only make the grid jitter as
 // the holes swing), the two holes' bendings are simply added, the remnant's lens is
 // Schwarzschild's, and the partner's dark image on each photon ring is drawn schematically
-// (as wide as the partner looks from the hole, on the far side). The stars sit as if 10 GM/c²
+// (as wide as the partner looks from the hole, on the far side). The stars sit as if 6 GM/c²
 // behind the binary (thin-lens geometry with the exact bending angles, the holes' bendings
-// added; rays bent past 3 radians are left dark), so the Einstein rings hug the shadows; a few
+// added; rays bent past 3 radians are left dark), so the Einstein rings sit close round the
+// shadows, 1.4–1.8 shadow radii out (a real sky, far further back, rings far wider); a few
 // shadow radii out only the pair's steady pull (all its mass at the centre) is kept, else the
 // whole sky would wobble as the holes swing; where so much sky is squeezed into a dot that its
 // stars would blur, they are drawn as a dithered glow as dense as their number; the sky drifts

@@ -328,19 +328,20 @@ func TestChirpStarlightBends(t *testing.T) {
 		}
 		weak := math.Sqrt(4 * mass * chirpStarD)
 		// Strong-field bending widens it a little past the weak-field radius.
-		if R := bhBc * mass; lo < 1.1*R || lo > 2.2*R || lo < weak || lo > 1.35*weak {
+		t.Logf("mass %.2f: Einstein ring at %.2f M, %.2f shadow radii (weak field %.2f M)", mass, lo, lo/(bhBc*mass), weak)
+		if R := bhBc * mass; lo < 1.05*R || lo > 1.8*R || lo < weak || lo > 1.5*weak {
 			t.Errorf("mass %.2f: Einstein ring at %.2f M (shadow %.2f, weak field %.2f)", mass, lo, R, weak)
 		}
 	}
 }
 
-// The stars: far from the holes they hold still as the binary swings (only the slow drift moves
-// them, a dot every second or so); near the shadows they swim.
+// The stars: far from the holes they hold still as the binary swings (only the slow drift and
+// the camera's easing move them, a dot every second or so); near the shadows they swim.
 func TestChirpStarsSwimNearTheHolesOnly(t *testing.T) {
 	m := chirpGet()
-	an := CenteredAnchor(120, 40)
+	an := CenteredAnchor(180, 56)
 	draw := func(st ambientState) *dotCanvas {
-		c := newDotCanvas(240, 160)
+		c := newDotCanvas(360, 224)
 		var s chirpBio
 		s.draw(c, an, st, 0)
 		return c
@@ -387,7 +388,7 @@ func TestChirpStarsSwimNearTheHolesOnly(t *testing.T) {
 		t.Fatalf("too few stars: %d far, %d near the holes", farStars, nearStars)
 	}
 	far, near := float64(farMoved)/float64(farStars), float64(nearMoved)/float64(nearStars)
-	if far > 0.25 || near < 3*far || near < 0.3 {
+	if far > 0.35 || near < 2.5*far || near < 0.5 {
 		t.Errorf("a tick changes %.0f%% of the far star dots and %.0f%% of those near the holes", 100*far, 100*near)
 	}
 }

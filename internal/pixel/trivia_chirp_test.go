@@ -7,7 +7,7 @@ import (
 
 // chirpAllNotes is every note the chirp can show.
 func chirpAllNotes() []string {
-	return append([]string{chirpNoteChirp, chirpNoteMerger, chirpNoteRing, chirpNoteEnter, chirpNoteRemnant}, chirpNotes...)
+	return append([]string{chirpNoteChirp, chirpNoteMerger, chirpNoteRing, chirpNoteEnter}, chirpNotes...)
 }
 
 // Every chirp note is short, plain and calm.
@@ -84,13 +84,8 @@ func TestChirpTriviaFollowsThePhases(t *testing.T) {
 			t.Errorf("t=%v: event %q", tt, e)
 		}
 	}
-	// The remnant's note takes the pair's shadows' turn once they have merged.
-	mo := Motion{Drift: chirpStateAt(30).drift}
-	if _, s := triviaChirp(&mo, mo.state(SceneChirp)); s[2] != chirpNoteRemnant {
-		t.Errorf("after the merger the third standing note is %q", s[2])
-	}
 	// Enter: the detectors' note while the traces show, gone after.
-	mo = Motion{Drift: chirpStateAt(-400).drift}
+	mo := Motion{Drift: chirpStateAt(-400).drift}
 	mo.Step(SceneChirp, true)
 	mo.Send(SceneChirp, true)
 	for k := 0; k < int(chirpEnterLife)+5; k++ {

@@ -15,7 +15,7 @@ const (
 	chirpSway        = 0.6    // dots: how far the grid sways along its circles at the waves' peak
 	chirpHaloDots    = 4.0    // the photon ring's glow fades out over this many dots
 	chirpBunch       = 0.25   // the grid's in-between dots show where the wave squeezes past this
-	chirpStarD       = 10.0   // M: how far behind the binary the stars' bending acts (sets the Einstein rings, √(4·m·D))
+	chirpStarD       = 6.0    // M: how far behind the binary the stars' bending acts (sets the Einstein rings, √(4·m·D))
 	chirpStarBendMax = 3.0    // rays bent further than this (rad) show nothing: the photon ring's own
 	chirpStarDensity = 0.009  // share of the sky's dots holding a star
 	chirpStarNear0   = 2.0    // shadow radii: out from here the stars' lensing eases…
@@ -310,9 +310,11 @@ func drawChirpStars(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame, s0
 			}
 			// Far from the holes, only the pair's steady pull (as if all its mass sat at the
 			// centre) is kept: the swing of the rest would wobble the whole sky.
+			// (the weak-field series: near the centre, between the holes, there is no shadow to
+			// fall into)
 			if far := smoothstep(chirpStarNear0, chirpStarNear1, math.Sqrt(near)); far > 0 && mono > 0 {
-				r := math.Sqrt(float64(px*px) + float64(py*py))
-				f := float64(chirpStarD*m.bend(r/mono)) / r
+				r := math.Max(math.Sqrt(float64(px*px)+float64(py*py)), 0.05)
+				f := float64(chirpStarD*chirpBendFar(r/mono)) / r
 				dx = lerpF(dx, float64(px*f), far)
 				dy = lerpF(dy, float64(py*f), far)
 			}
