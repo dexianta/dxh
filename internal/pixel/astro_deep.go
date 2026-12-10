@@ -156,17 +156,32 @@ func (s *nebulaSky) exploding(tick int) bool {
 
 type nebulaPillar struct {
 	x, width, height, lean float64
+	salt                   uint32 // reshapes its ragged outline (0 is classic)
 }
 
-func nebulaPillars(c *dotCanvas, an spaceAnchor) ([]nebulaPillar, float64, float64) {
+// nebulaPillars are the three pillars. In a varied showing (variety.go) each stands a
+// little to one side, is a little wider or narrower, taller or shorter, leans a little more
+// or less, and has its own ragged outline; they keep their order and rough proportions.
+func nebulaPillars(c *dotCanvas, an spaceAnchor, seed uint32) ([]nebulaPillar, float64, float64) {
 	top, bottom := an.chatTop, math.Min(an.chatBottom, float64(c.h))
 	cx, _, size := astroCentre(c, an)
 	H := bottom - top
-	return []nebulaPillar{
+	ps := []nebulaPillar{
 		{x: cx - size*0.95, width: size * 0.34, height: H * 0.74, lean: 0.16},
 		{x: cx - size*0.05, width: size * 0.26, height: H * 0.52, lean: 0.1},
 		{x: cx + size*0.85, width: size * 0.21, height: H * 0.6, lean: -0.06},
-	}, top, bottom
+	}
+	if seed != 0 {
+		for i := range ps {
+			p := &ps[i]
+			p.x += float64(size * 0.08 * varyJitter(seed, 1331, i))
+			p.width *= 1 + float64(0.12*varyJitter(seed, 1332, i))
+			p.height *= 1 + float64(0.1*varyJitter(seed, 1333, i))
+			p.lean += float64(0.05 * varyJitter(seed, 1334, i))
+			p.salt = varyMix(seed, uint32(i+1))
+		}
+	}
+	return ps, top, bottom
 }
 
 // row is pillar p's centre line and half-width at height rise above the floor (ok=false
@@ -176,9 +191,9 @@ func (p nebulaPillar) row(rise float64) (mid, hw float64, ok bool) {
 		return 0, 0, false
 	}
 	f := math.Min(1, rise/p.height)
-	mid = p.x + rise*p.lean + 8*(noise1(rise*0.04+p.x, 1301)-0.5)
+	mid = p.x + rise*p.lean + 8*(noise1(rise*0.04+p.x, 1301^p.salt)-0.5)
 	// A broad base tapering up the column, ragged edges, and a swollen head.
-	hw = p.width * (1.35 - 0.8*f) * (0.7 + 0.6*noise1(rise*0.09+p.x*0.3, 1302))
+	hw = p.width * (1.35 - 0.8*f) * (0.7 + 0.6*noise1(rise*0.09+p.x*0.3, 1302^p.salt))
 	if f > 0.8 {
 		hw = math.Max(hw, p.width*0.62*math.Sin((f-0.8)/0.2*math.Pi/2+0.4))
 	}
@@ -186,24 +201,26 @@ func (p nebulaPillar) row(rise float64) (mid, hw float64, ok bool) {
 		k := (rise - p.height) / (p.width * 0.75)
 		hw = p.width * 0.62 * math.Sqrt(math.Max(0, 1-k*k))
 	}
-	hw += 2.5 * (noise1(rise*0.35, 1317) - 0.5)
+	hw += 2.5 * (noise1(rise*0.35, 1317^p.salt) - 0.5)
 	return mid, hw, true
 }
 
 func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *nebulaSky, tick int) {
-	pillars, top, bottom := nebulaPillars(c, an)
+	pillars, top, bottom := nebulaPillars(c, an, st.seed)
 	t := st.pos + st.drift*nebulaIdleRate
 	flow := t * 0.0015
 	cx, _, size := astroCentre(c, an)
 	// The ionising cluster, up and to the right.
 	lx, ly := cx+size*1.3, top+(bottom-top)*0.12
+	// Where each newborn star lights up, and the cluster's layout, differ from showing to
+	// showing (variety.go); which stars are massive, and when they die, never do.
 	starAt := func(k int) (float64, float64) {
-		p := pillars[int(hash01(k, 1312)*float64(len(pillars)))%len(pillars)]
-		rise := p.height * (0.35 + 0.6*hash01(k, 1313))
-		return p.x + rise*p.lean + (hash01(k, 1314)-0.5)*p.width*0.8, bottom - rise
+		p := pillars[int(hash01(k, st.mix(1312))*float64(len(pillars)))%len(pillars)]
+		rise := p.height * (0.35 + 0.6*hash01(k, st.mix(1313)))
+		return p.x + rise*p.lean + (hash01(k, st.mix(1314))-0.5)*p.width*0.8, bottom - rise
 	}
 	giantAt := func(n int) (float64, float64) {
-		return lx + (hash01(n, 1310)-0.5)*size*0.6, ly + (hash01(n, 1311)-0.5)*size*0.3
+		return lx + (hash01(n, st.mix(1310))-0.5)*size*0.6, ly + (hash01(n, st.mix(1311))-0.5)*size*0.3
 	}
 	blastAt := func(key int) (float64, float64) {
 		if key < 0 {
@@ -212,10 +229,10 @@ func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *nebulaS
 		return starAt(key)
 	}
 
-	drawBackdropStars(c, 1303, 0.0012)
+	drawBackdropStars(c, st.mix(1303), 0.0012)
 
 	// Supernovae: shocks still rolling out, and the remnants left behind.
-	type shock struct{ x, y, r, p float64 }
+	type shock struct{ x, y, r, p, turn float64 }
 	type remnant struct {
 		x, y float64
 		age  int
@@ -231,7 +248,8 @@ func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *nebulaS
 			x, y := blastAt(key)
 			if age < nebulaBlastTicks {
 				p := float64(age) / nebulaBlastTicks
-				shocks = append(shocks, shock{x, y, 2 + p*size*1.9, p})
+				// Each blast's flash throws its spikes at its own angle (varied showings).
+				shocks = append(shocks, shock{x, y, 2 + p*size*1.9, p, 0.3 * st.vary(1330, at)})
 			} else if key >= 0 {
 				remnants = append(remnants, remnant{x, y, age})
 			}
@@ -257,8 +275,9 @@ func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *nebulaS
 		return 0, false
 	}
 
+	gasS, gasS2, rimS := st.mix(1308), st.mix(1309), st.mix(1307)
 	gas := newNoiseGrid(c.w, c.h, func(x, y float64) float64 {
-		return noise2(x*0.025+flow, y*0.04, 1308)*0.7 + noise2(x*0.07-flow, y*0.09, 1309)*0.3
+		return noise2(x*0.025+flow, y*0.04, gasS)*0.7 + noise2(x*0.07-flow, y*0.09, gasS2)*0.3
 	})
 	type pillarRow struct {
 		mid, hw float64
@@ -289,7 +308,7 @@ func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *nebulaS
 			switch {
 			case inside > 0 && inside < 2.2 && lit:
 				if h < 0.75 {
-					if noise2(fx*0.08, fy*0.08+flow, 1307) > 0.5 {
+					if noise2(fx*0.08, fy*0.08+flow, rimS) > 0.5 {
 						c.use(matNebulaOrange)
 					} else {
 						c.use(matNebulaMagenta)
@@ -436,6 +455,11 @@ func drawNebulaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *nebulaS
 				l := 8 + 40*f
 				if d[0] != 0 && d[1] != 0 {
 					l *= 0.45
+				}
+				if s.turn != 0 { // turn the spikes (in round terms: x is drawn 1.6 wide)
+					ux, uy := d[0]/1.6, d[1]
+					ct, sn := math.Cos(s.turn), math.Sin(s.turn)
+					d = [2]float64{(float64(ux*ct) - float64(uy*sn)) * 1.6, float64(ux*sn) + float64(uy*ct)}
 				}
 				for sp := 2.0; sp < l; sp++ {
 					ink := inkLight
@@ -749,16 +773,31 @@ func drawCollisionField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	i1 := min(i0+1, len(run.frames)-1)
 	k := f - float64(i0)
 	a, b := run.frames[i0], run.frames[i1]
+	// The view (variety.go): the simulation is shared, so each encounter (each lap of the
+	// cycle) is seen turned a little in the sky, and sometimes mirrored, as the same kind of
+	// collision would look elsewhere. It changes while the cycle is faded out.
+	lap := int(math.Floor((st.pos+st.drift*collideIdleRate)/collideCycleDots + collideStart))
+	roll := 0.32 * st.vary(1420, lap)
+	cr, sr := math.Cos(roll), math.Sin(roll)
+	flip := 1.0
+	if st.chance(1421, lap, 0.5) {
+		flip = -1
+	}
 	at := func(j int) (float64, float64) {
 		x := float64(a[2*j])*(1-k) + float64(b[2*j])*k
 		y := float64(a[2*j+1])*(1-k) + float64(b[2*j+1])*k
+		if st.seed != 0 {
+			x *= flip
+			x, y = float64(x*cr)-float64(y*sr), float64(x*sr)+float64(y*cr)
+			return cx + float64(x*scale*1.15), cy + float64(y*scale)
+		}
 		return cx + x*scale*1.15, cy + y*scale
 	}
 	sep := float64(run.sep[i0])
 	c0x, c0y := at(0)
 	c1x, c1y := at(1)
 
-	drawBackdropStars(c, 1402, 0.0014)
+	drawBackdropStars(c, st.mix(1402), 0.0014)
 
 	// The galaxies' light: every particle is splatted onto a coarse grid (one cell per 2×2
 	// dots) as old, disk, young or star-forming light, or as dust; the bulges are added as
@@ -810,7 +849,7 @@ func drawCollisionField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		if run.galaxy[p] == 1 {
 			ox, oy = c0x, c0y
 		}
-		return sep < 1.6 && math.Hypot((x-ox)/1.15, y-oy)/scale < 0.55 && hash01(p, 1405) < 0.12
+		return sep < 1.6 && math.Hypot((x-ox)/1.15, y-oy)/scale < 0.55 && hash01(p, st.mix(1405)) < 0.12
 	}
 	for j := 2; j < len(a)/2; j++ {
 		p := j - 2
@@ -912,7 +951,7 @@ func drawCollisionField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	// strung along the arms and out into the tails.
 	for j := 2; j < len(a)/2; j++ {
 		p := j - 2
-		if hash01(p, 1403) > vis {
+		if hash01(p, st.mix(1403)) > vis {
 			continue
 		}
 		x, y := at(j)
@@ -948,15 +987,42 @@ func drawCollisionField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		c.use(matGalaxyCore)
 		c.disc(x, y, 1.1*vis+0.3, inkLight, nil)
 	}
-	// Enter: a starburst flash in one of the cores.
+	// Enter: a starburst flash in one of the cores. In a varied showing each Enter has its
+	// own pink, its own size and tilt of the ring, and fresh knots of new stars lighting up
+	// round the core one after another.
 	if st.event > 0 {
 		p := st.eventPhase()
+		ek := st.eventKey()
 		x, y := at(int(hash01(int(st.eventPos), 1406) * 2))
-		c.use(matKilonova)
+		c.use([]pixelMat{matKilonova, matCollideKnot, matGalaxyNebula}[st.pick(1430, ek, 3)])
 		c.disc(x, y, 2+6*math.Sin(p*math.Pi), inkLight, func(px, py int) bool { return (px*3+py)%2 == 0 })
 		r := 3 + p*size*0.8
-		for ang := 0.0; ang < 2*math.Pi; ang += 1.2 / r {
-			c.set(roundInt(x+math.Cos(ang)*r*1.2), roundInt(y+math.Sin(ang)*r*0.8), inkMid)
+		if st.seed == 0 {
+			for ang := 0.0; ang < 2*math.Pi; ang += 1.2 / r {
+				c.set(roundInt(x+math.Cos(ang)*r*1.2), roundInt(y+math.Sin(ang)*r*0.8), inkMid)
+			}
+		} else {
+			r = 3 + float64(p*size*0.8*(1+float64(0.25*st.vary(1431, ek))))
+			tilt := 0.5 * st.vary(1432, ek)
+			ct, sn := math.Cos(tilt), math.Sin(tilt)
+			for ang := 0.0; ang < 2*math.Pi; ang += 1.2 / r {
+				ex, ey := math.Cos(ang)*r, math.Sin(ang)*r*0.67
+				c.set(roundInt(x+float64((float64(ex*ct)-float64(ey*sn))*1.2)), roundInt(y+float64(ex*sn)+float64(ey*ct)), inkMid)
+			}
+			c.use(matCollideKnot)
+			knots := 6 + st.pick(1433, ek, 9)
+			ks := st.mix(1434)
+			for i := 0; i < knots; i++ {
+				if p < 0.6*hash01(ek*29+i, ks) { // not lit yet
+					continue
+				}
+				ang := hash01(ek*31+i, ks) * 2 * math.Pi
+				d := size * (0.12 + float64(0.4*hash01(ek*37+i, ks)))
+				kx, ky := x+float64(math.Cos(ang)*d*1.15), y+float64(math.Sin(ang)*d*0.7)
+				c.set(roundInt(kx), roundInt(ky), inkLight)
+				c.set(roundInt(kx)+1, roundInt(ky), inkNear)
+				c.set(roundInt(kx)-1, roundInt(ky), inkNear)
+			}
 		}
 	}
 }
@@ -1148,7 +1214,9 @@ func transitFlux(t float64) (float64, int) {
 func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	g := transitFrame(c, an)
 	t := st.pos + st.drift*transitIdleRate
-	drawBackdropStars(c, 1501, 0.0013)
+	// The planets and starspots stay as they are in every showing: the readout and the notes
+	// trace them without the seed. The sky, the star's mottling and the flares vary.
+	drawBackdropStars(c, st.mix(1501), 0.0013)
 
 	// Orbits: thin, nearly edge-on ellipses.
 	c.use(matWarpFar)
@@ -1203,7 +1271,7 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				continue
 			}
 			f := (1.2 - r) / 0.2
-			if hash01(x*389+y*7, 1509) < 0.45*f*f {
+			if hash01(x*389+y*7, st.mix(1509)) < 0.45*f*f {
 				c.set(x, y, inkFar)
 			}
 		}
@@ -1235,7 +1303,7 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 					spot = 3
 				case dot > sp.penumbra:
 					spot = max(spot, 2)
-				case dot > sp.faculae && r > 0.55 && noise2(float64(x)*0.5, float64(y)*0.7, 1510) > 0.5:
+				case dot > sp.faculae && r > 0.55 && noise2(float64(x)*0.5, float64(y)*0.7, st.mix(1510)) > 0.5:
 					spot = max(spot, 1)
 				}
 			}
@@ -1259,7 +1327,7 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			b := transitLimb(r)
 			// Granulation: a slowly boiling web of slightly darker lanes between convection
 			// cells (shaded a step down, not holes — the gas between cells is still glowing).
-			if b > 0.8 && math.Abs(noise2(float64(x)*0.3+t*0.004, float64(y)*0.45, 1502)-0.5) < 0.03 {
+			if b > 0.8 && math.Abs(noise2(float64(x)*0.3+t*0.004, float64(y)*0.45, st.mix(1502))-0.5) < 0.03 {
 				c.use(matStarSurface)
 				c.set(x, y, inkMid)
 				continue
@@ -1281,19 +1349,29 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		planet(p, true)
 	}
 
-	// Enter: a flare — a prominence loop off the limb.
-	flare := 0.0
+	// Enter: a flare — a prominence loop off the limb. In a varied showing each Enter's flare
+	// has its own count of loops, size and lean, and its spike in the light curve scales with it.
+	flare, spike := 0.0, 0.0
 	if st.event > 0 {
 		p := st.eventPhase()
 		flare = math.Sin(p * math.Pi)
+		spike = flare
+		ek := st.eventKey()
+		loops := 3 + []int{0, -1, 1}[st.pick(1520, ek, 3)]
+		big := 1 + float64(0.3*st.vary(1521, ek))
+		leanK := 0.35 + float64(0.3*st.vary(1522, ek))
+		if st.seed != 0 {
+			spike = float64(flare * big)
+		}
 		// Off to one side of the limb (upper left or upper right), never dead centre.
-		base := 0.35 + hash01(int(st.eventPos), 1504)*0.7
-		if hash01(int(st.eventPos), 1507) < 0.5 {
+		base := 0.35 + hash01(int(st.eventPos), st.mix(1504))*0.7
+		if hash01(int(st.eventPos), st.mix(1507)) < 0.5 {
 			base = math.Pi - base
 		}
 		// A prominence: a few glowing loops of plasma arching off the limb, a bright footpoint.
-		for l := 0; l < 3; l++ {
+		for l := 0; l < loops; l++ {
 			rr := (0.1 + 0.3*flare) * (1 - 0.22*float64(l))
+			rr *= big
 			width := 0.5 - 0.1*float64(l)
 			ink := inkNear
 			if l == 0 {
@@ -1303,7 +1381,7 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			for a := 0.0; a <= math.Pi; a += 0.04 {
 				// Ragged, leaning plasma rather than a neat arch.
 				lift := rr * math.Sin(a) * (0.8 + 0.5*noise1(a*4+float64(l)*3+flare*2, 1508))
-				lean := rr * 0.35 * math.Sin(a) * math.Sin(a)
+				lean := rr * leanK * math.Sin(a) * math.Sin(a)
 				ox := math.Cos(base)*(1+lift) + math.Sin(base)*(rr*math.Cos(a)*width+lean)
 				oy := math.Sin(base)*(1+lift) - math.Cos(base)*(rr*math.Cos(a)*width+lean)
 				if hash01(int(a*100)+l*977, 1505) < 0.15 {
@@ -1337,7 +1415,7 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	for k := math.Ceil((t - transitWindow) / bin); k*bin <= t; k++ {
 		x := g.gx1 - (t-k*bin)/transitWindow*span
 		flux, _ := transitFlux(k * bin)
-		noise := hash01(int(k), 1511) + hash01(int(k), 1512) + hash01(int(k), 1513) - 1.5
+		noise := hash01(int(k), st.mix(1511)) + hash01(int(k), st.mix(1512)) + hash01(int(k), st.mix(1513)) - 1.5
 		c.set(roundInt(x), roundInt(math.Min(level(flux)+noise*4, lowest)), inkFar)
 	}
 	c.use(matLightCurve)
@@ -1347,7 +1425,7 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		flux, _ := transitFlux(tt)
 		y := level(flux)
 		if x > g.gx1-3 {
-			y -= flare * g.gamp * 0.8 // the flare's spike, right now
+			y -= spike * g.gamp * 0.8 // the flare's spike, right now
 		}
 		if !math.IsNaN(prevY) && math.Abs(y-prevY) > 1 {
 			c.lineF(x-1, prevY, x, y, inkNear)

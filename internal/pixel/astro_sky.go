@@ -579,14 +579,24 @@ func ringAt(r float64) saturnRing {
 	return saturnRing{0.6, b, matRingA}
 }
 
-// saturnProbe is the probe's position and its progress (0..1) along its dive.
-func (g saturnGeom) probe(pos, drift float64) (x, y, s float64) {
+// saturnProbe is the probe's position and its progress (0..1) along its dive. In a varied
+// showing each dive (each lap of t) threads the Cassini Division at a different point on
+// the near side of the rings, coming in at a slightly different angle; the timing, and so
+// the readout and the notes, never change.
+func (g saturnGeom) probe(pos, drift float64, seed uint32) (x, y, s float64) {
 	t := (pos+drift*saturnIdleRate)/saturnProbeDots + 0.3
 	s = t - math.Floor(t)
+	lap := int(math.Floor(t))
 	// Crossing point: the Cassini Division on the front-right of the rings.
-	gx, gy := g.ringPoint(saturnGap, 0.55)
+	gx, gy := g.ringPoint(saturnGap, 0.55+float64(0.28*varyJitter(seed, 1120, lap)))
 	k := math.Min(g.rp, 50)
 	x0, y0 := gx-k*3.2, gy-k*2.4
+	if seed != 0 { // the approach turns a little either way, and is a little longer or shorter
+		turn, reach := 0.3*varyJitter(seed, 1121, lap), 1+float64(0.15*varyJitter(seed, 1122, lap))
+		ct, stn := math.Cos(turn), math.Sin(turn)
+		dx, dy := float64(k*3.2)*reach, float64(k*2.4)*reach
+		x0, y0 = gx-(float64(dx*ct)-float64(dy*stn)), gy-(float64(dx*stn)+float64(dy*ct))
+	}
 	x = x0 + (gx-x0)*s*2
 	y = y0 + (gy-y0)*s*2
 	return x, y, s
@@ -647,7 +657,14 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	hours := t / saturnDotsPerHour
 	rot := 2 * math.Pi * hours / saturnDayHours // how far the globe has turned
 	v := newSaturnView()
-	drawBackdropStars(c, 1101, 0.0015)
+	drawBackdropStars(c, st.mix(1101), 0.0015)
+	// The showing's small details (variety.go): the shepherd moons' places in their gaps, the
+	// spokes' count and phase, the storms' longitudes and the ring clumps. The big moons stay
+	// put: the readout traces them without the seed.
+	spokeN := 7 + float64([]int{0, 1, -1}[st.pick(1123, 0, 3)])
+	spokePh := float64(math.Pi * st.vary(1123, 1))
+	stormLon := float64(math.Pi * st.vary(1123, 2))
+	clumps := st.mix(1103)
 
 	// The big moons' positions, for the shadows they cast on the globe.
 	type moonShadow struct{ a, m, r float64 }
@@ -730,13 +747,13 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				theta := math.Atan2(rm, X)
 				// Clumps and wakes orbiting at Kepler speed — inner ringlets lap outer ones.
 				phi := theta - 2*math.Pi*hours/(saturnRingHours*rr*math.Sqrt(rr))
-				b *= 0.78 + 0.44*noise2(math.Cos(phi)*6+rr*14, math.Sin(phi)*6, 1103)
+				b *= 0.78 + 0.44*noise2(math.Cos(phi)*6+rr*14, math.Sin(phi)*6, clumps)
 				if v.inShadow(X, rm) {
 					b = 0
 				}
 				// Spokes: dark radial wedges over the B ring, turning with the planet itself.
 				if rr > 1.62 && rr < 1.92 {
-					sp := math.Sin((theta-rot)*7 + 2*noise1(rr*3, 1111))
+					sp := math.Sin((theta-rot)*spokeN + 2*noise1(rr*3, st.mix(1111)) + spokePh)
 					if sp > 0.84 {
 						b *= 1 - 0.65*spokeActivity*smoothstep(0.84, 0.95, sp)
 					}
@@ -833,7 +850,7 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			d *= 0.9 + 0.2*noise1(wob*0.9, 1105)
 			// Storms turning with the planet: a Great White Spot at 40°N trailing a bright
 			// streak, and small dark ovals at 38°S.
-			gws := math.Remainder(lon-1.0, 2*math.Pi)
+			gws := math.Remainder(lon-1.0-stormLon, 2*math.Pi)
 			switch {
 			case math.Abs(gws) < 0.35 && math.Abs(lat-40) < 4.5*(1-gws*gws/0.1225):
 				mat, d = matSaturnZone, math.Min(1, d*1.35)
@@ -841,7 +858,7 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				mat, d = matSaturnZone, math.Min(1, d*1.12)
 			}
 			for _, ol := range []float64{0.5, 2.6, 4.4} {
-				if math.Hypot(math.Remainder(lon-ol, 2*math.Pi)/0.13, (lat+38)/2.2) < 1 {
+				if math.Hypot(math.Remainder(lon-ol+stormLon, 2*math.Pi)/0.13, (lat+38)/2.2) < 1 {
 					mat, d = matSaturnShade, d*0.6
 				}
 			}
@@ -880,7 +897,10 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 
 	// The moons in the ring plane — hidden while the globe is in front of them. Shepherds
 	// are bright specks in their gaps; the big moons are sunlit discs.
-	for _, sm := range saturnMoons {
+	for i, sm := range saturnMoons {
+		if sm.shepherd {
+			sm.phase += float64(math.Pi * st.vary(1124, i))
+		}
 		ma, mm := sm.at(hours)
 		X, Y, Z := ma, mm*v.sB, mm*v.cB
 		if zp, _, _, _, hit := v.globe(X, Y); hit && Z < zp {
@@ -914,11 +934,11 @@ func drawSaturnField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	}
 
 	// The probe: a bright point with a short trail, diving through the Cassini Division.
-	px, py, s := g.probe(st.pos, st.drift)
+	px, py, s := g.probe(st.pos, st.drift, st.seed)
 	if s < 0.75 {
 		c.use(matWarpMid)
 		for k := 1; k <= 9; k++ {
-			tx, ty, ts := g.probe(st.pos-float64(k)*5, st.drift)
+			tx, ty, ts := g.probe(st.pos-float64(k)*5, st.drift, st.seed)
 			if ts > s {
 				break // the previous pass: the trail starts fresh with each dive
 			}
@@ -1078,7 +1098,7 @@ func drawEarthField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	// Stars: only over the night side — the sunlit Earth drowns them out.
 	n := int(float64(c.w*c.h) * 0.0016)
 	for i := 0; i < n; i++ {
-		fx, fy := hash01(i, 1201)*float64(c.w), hash01(i, 1214)*float64(c.h)
+		fx, fy := hash01(i, st.mix(1201))*float64(c.w), hash01(i, st.mix(1214))*float64(c.h)
 		if fy > g.limbY(fx)-layer*3.2 {
 			continue
 		}
@@ -1095,16 +1115,20 @@ func drawEarthField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	}
 
 	surfV := func(x, y float64) float64 { return math.Pow(math.Max(0, y-g.limbY(x)), 0.75) * 2.2 }
+	// Each showing flies over a different stretch of the world, under different weather
+	// (variety.go): the land, the clouds and the cities are reseeded. The orbit itself, and so
+	// sunrise, sunset and the glint, keep their timing.
+	landS, cloudS, clumpS, clumpS2 := st.mix(1205), st.mix(1206), st.mix(1212), st.mix(1217)
 	landG := newNoiseGrid(c.w, c.h, func(x, y float64) float64 {
-		return noise2((x+scroll)*0.016, surfV(x, y)*0.05, 1205)
+		return noise2((x+scroll)*0.016, surfV(x, y)*0.05, landS)
 	})
 	cloudG := newNoiseGrid(c.w, c.h, func(x, y float64) float64 {
-		return noise2((x+scroll)*0.03+o*3, surfV(x, y)*0.09, 1206)
+		return noise2((x+scroll)*0.03+o*3, surfV(x, y)*0.09, cloudS)
 	})
 	// Where people live: metro clumps, evaluated lazily (only on night-side land).
 	clumpG := newNoiseGrid(c.w, c.h, func(x, y float64) float64 {
 		v := surfV(x, y)
-		return 0.6*noise2((x+scroll)*0.055, v*0.16, 1212) + 0.4*noise2((x+scroll)*0.14, v*0.4, 1217)
+		return 0.6*noise2((x+scroll)*0.055, v*0.16, clumpS) + 0.4*noise2((x+scroll)*0.14, v*0.4, clumpS2)
 	})
 
 	// Sunglint: the sun's reflection off the ocean below the sub-solar point.
@@ -1177,10 +1201,10 @@ func drawEarthField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				c.set(x, roundInt(ly-layer*1.6), inkFar)
 			}
 			// Aurora curtains rising off the horizon, deeper into the night.
-			a := noise1(u*0.012+st.drift*0.01, 1202)
+			a := noise1(u*0.012+st.drift*0.01, st.mix(1202))
 			deep := smoothstep(0.035, 0.12, -sd)
 			if a > 0.5 && x%2 == 0 && deep > 0 {
-				h := (6 + 22*(a-0.5)*2*noise1(u*0.07+st.pos*0.02, 1203)) * deep * (layer / 3)
+				h := (6 + 22*(a-0.5)*2*noise1(u*0.07+st.pos*0.02, st.mix(1203))) * deep * (layer / 3)
 				base := ly - layer*1.6 - 2
 				for k := 0.0; k < h; k++ {
 					if hash01(x*977+int(k), 1204) > 0.55 {
@@ -1294,11 +1318,13 @@ func drawEarthField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		}
 	}
 
-	// The space station drifting overhead.
+	// The space station drifting overhead (a little higher or lower each pass, in a varied
+	// showing: it changes while the station is off screen).
 	iss := (st.pos+st.drift*earthIdleRate)/700 + 0.4
+	pass := int(math.Floor(iss))
 	iss -= math.Floor(iss)
 	ix := float64(c.w) + 20 - iss*(float64(c.w)+40)
-	iy := top + (bottom-top)*0.18
+	iy := top + float64((bottom-top)*(0.18+float64(0.05*st.vary(1230, pass))))
 	if ix > -10 && ix < float64(c.w)+10 {
 		c.use(matPulsarCore)
 		c.lineF(ix-3, iy, ix+3, iy, inkLight)
@@ -1308,17 +1334,25 @@ func drawEarthField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		}
 	}
 
-	// Enter: lightning flickering through the clouds below.
+	// Enter: lightning flickering through the clouds below. In a varied showing each Enter
+	// has its own count of flashes, and often they bunch in one storm cell.
 	if st.event > 0 && st.eventAge()%3 != 2 {
 		c.use(matFlash)
-		for k := 0; k < 4; k++ {
-			bx := float64(c.w) * hash01(int(st.eventPos)+k, 1209)
+		ek := st.eventKey()
+		flashes := 4 + []int{0, -1, 1, 2}[st.pick(1231, ek, 4)]
+		storm := st.chance(1232, ek, 0.6)
+		stormX := float64(c.w) * (0.15 + float64(0.7*hash01(ek, st.mix(1233))))
+		for k := 0; k < flashes; k++ {
+			bx := float64(c.w) * hash01(int(st.eventPos)+k, st.mix(1209))
+			if storm {
+				bx = stormX + float64(float64(c.w)*0.14*(hash01(int(st.eventPos)+k, st.mix(1209))-0.5))
+			}
 			ly := g.limbY(bx)
 			if math.IsInf(ly, 1) || ly > bottom-3 {
 				continue
 			}
-			by := ly + 3 + (bottom-ly-3)*hash01(int(st.eventPos)+k, 1210)
-			r := 2.5 + 2.5*hash01(k+st.eventAge(), 1211)
+			by := ly + 3 + (bottom-ly-3)*hash01(int(st.eventPos)+k, st.mix(1210))
+			r := 2.5 + 2.5*hash01(k+st.eventAge(), st.mix(1211))
 			c.disc(bx, by, r*1.8, inkNear, func(x, y int) bool { return (x*3+y)%2 == 0 })
 			c.disc(bx, by, r, inkLight, nil)
 		}

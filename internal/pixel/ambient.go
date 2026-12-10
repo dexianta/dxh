@@ -527,17 +527,26 @@ func drawGalaxyField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	tilt := 0.42
 	rot := st.drift*0.02 + st.pos*0.012
 	smear := math.Min(0.05, st.vel*0.02)
-	drawBackdropStars(c, 991, 0.0012)
+	// Each showing's galaxy (variety.go): arms wound a little tighter or looser, turned to
+	// their own starting angle, with their own star-forming knots. The rate of turn, and so
+	// the 250 Myr a turn the notes and readout give, never changes.
+	pitch := 2.4 + float64(0.35*st.vary(990, 0))
+	armPh := math.Pi * st.vary(990, 1)
+	drawBackdropStars(c, st.mix(991), 0.0012)
 	n := int(math.Min(1400, math.Max(300, R*11)))
 	for i := 0; i < n; i++ {
 		u := hash01(i, 992)
 		r := R * (0.05 + 0.95*math.Pow(u, 0.85))
 		onArm := hash01(i, 993) < 0.72
 		var theta float64
-		if onArm {
+		switch {
+		case onArm && st.seed != 0:
+			arm := float64(i%2)*math.Pi + armPh
+			theta = arm + float64(pitch*math.Log(r/(R*0.05))) + float64((hash01(i, 994)-0.5)*0.55)
+		case onArm:
 			arm := float64(i%2) * math.Pi
 			theta = arm + 2.4*math.Log(r/(R*0.05)) + (hash01(i, 994)-0.5)*0.55
-		} else {
+		default:
 			theta = hash01(i, 995) * 2 * math.Pi
 		}
 		omega := 1 + 0.5*(1-u)
@@ -549,7 +558,7 @@ func drawGalaxyField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			ink, mat = inkNear, matGalaxyCore
 		case !onArm:
 			ink, mat = inkFar, matGalaxyDust
-		case hash01(i, 996) < 0.05:
+		case hash01(i, st.mix(996)) < 0.05:
 			ink, mat = inkNear, matGalaxyNebula
 		case hash01(i, 997) < 0.25:
 			ink = inkNear
@@ -569,11 +578,17 @@ func drawGalaxyField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		d := math.Hypot(float64(x)-cx, (float64(y)-cy)/tilt*0.6) / core
 		return dither(x, y, 0.9*(1-d))
 	})
-	// Enter: a supernova somewhere in the arms.
+	// Enter: a supernova somewhere in the arms (in a varied showing, right on one of them).
 	if st.event > 0 {
 		seed := int(st.eventPos)
-		r := R * (0.35 + 0.4*hash01(seed, 998))
-		th := hash01(seed, 999)*2*math.Pi + rot
+		r := R * (0.35 + 0.4*hash01(seed, st.mix(998)))
+		th := hash01(seed, st.mix(999))*2*math.Pi + rot
+		if st.seed != 0 {
+			// The arm's angle at this radius, turned as its stars there have turned.
+			u := math.Pow((r/R-0.05)/0.95, 1/0.85)
+			arm := float64(st.pick(997, st.eventKey(), 2))*math.Pi + armPh
+			th = arm + float64(pitch*math.Log(r/(R*0.05))) + float64(rot*(1+float64(0.5*(1-u)))) + float64(0.15*st.vary(998, st.eventKey()))
+		}
 		sx, sy := cx+math.Cos(th)*r, cy+math.Sin(th)*r*tilt
 		p := st.eventPhase()
 		c.use(matFlash)

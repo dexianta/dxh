@@ -25,7 +25,7 @@ func TestJupiterShadowsEclipsesAndReadoutAgree(t *testing.T) {
 	seen := map[string]bool{}
 	for i := 0; i < 20000; i++ {
 		days := float64(i) * 0.0021
-		views := jupiterMoonsAt(days)
+		views := jupiterMoonsAt(days, 0)
 		anyShadow := false
 		for _, v := range views {
 			if v.shadow {
@@ -116,11 +116,11 @@ func TestJupiterRotatesLeftToRight(t *testing.T) {
 	u2 := func(a, days float64) float64 {
 		return wrapModF((a-jupiterRotation(days, 60))/(2*math.Pi), 1)
 	}
-	if e := jupiterGRSEllipse(u2(jupiterGRSLon, 0), jupiterGRSLat); e > 0.01 {
+	if e := jupiterGRSEllipse(u2(jupiterGRSLon, 0), jupiterGRSLat, jupiterGRSLon); e > 0.01 {
 		t.Fatalf("the Great Red Spot should start at screen longitude %.2f", jupiterGRSLon)
 	}
 	dt := 0.05 * jupiterRotDays
-	if e := jupiterGRSEllipse(u2(jupiterGRSLon+2*math.Pi*0.05, dt), jupiterGRSLat); e > 0.01 {
+	if e := jupiterGRSEllipse(u2(jupiterGRSLon+2*math.Pi*0.05, dt), jupiterGRSLat, jupiterGRSLon); e > 0.01 {
 		t.Fatalf("after a twentieth of a turn the spot should have moved right (e=%.3f)", e)
 	}
 }
