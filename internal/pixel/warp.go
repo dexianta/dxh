@@ -182,7 +182,7 @@ func Drifts(s Scene) bool {
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision,
 		SceneTransit, SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
 		SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
-		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
+		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract, SceneDuel:
 		return true
 	}
 	return false

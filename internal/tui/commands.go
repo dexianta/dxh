@@ -219,6 +219,7 @@ var slashCommands = []slashCommand{
 			{Value: "zeta", Desc: "ζ(½+it) loops through the origin at each Riemann zero"},
 			{Value: "hopf", Desc: "The Hopf fibration: nested tori of linked circles; Enter links two"},
 			{Value: "tesseract", Desc: "A tesseract and the other 4D polytopes, rotating in 4D"},
+			{Value: "duel", Desc: "A samurai and a wandering monk spar, a move a keystroke; Enter is the clash"},
 			{Value: "trivia", Desc: "Show or hide notes on what the scene is showing"},
 		},
 	},
