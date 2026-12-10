@@ -110,7 +110,7 @@ func bhViewFor(c *dotCanvas, an spaceAnchor) bhView {
 // change with time. It can be traced a few rows at a time (buildRows).
 type bhMap struct {
 	v               bhView
-	k               int // inclination k·bhCamStep
+	k               int // inclination bhGridDeg(k)
 	si, ci, sr, cr  float64
 	s, gamma, ringW float64 // ringW: how far out from b_c light that went round the hole counts as the photon ring; dots per M at this inclination (the camera backs off as it climbs) and the exposure
 	next            int     // rows traced so far
@@ -145,7 +145,8 @@ type holeScene struct {
 	uses   int
 	view   bhView // the view last drawn, for advance to trace ahead
 	seen   bool
-	traced int // rows draw had to trace itself (rather than advance ahead of time)
+	cam    float64 // the camera's clock (bhCycle a lap), run on by advance while the scene is shown
+	traced int     // rows draw had to trace itself (rather than advance ahead of time)
 	flares [2]bhFlare
 }
 
@@ -217,7 +218,7 @@ func bhClock(st ambientState) float64 {
 }
 
 func (s *holeScene) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
-	_, k, f := bhCamera(st)
+	_, k, f := bhCamera(s.cam)
 	s.drawAt(c, an, st, tick, k, f)
 }
 
@@ -435,7 +436,7 @@ func bhTraceRay(a, be, si, ci float64) (bhHit, bool) {
 	return bhHit{}, false
 }
 
-// bhNewMap starts the lensing map for view v at inclination k·bhCamStep (nothing traced yet).
+// bhNewMap starts the lensing map for view v at inclination bhGridDeg(k) (nothing traced yet).
 func bhNewMap(v bhView, k int) *bhMap { return bhReuseMap(nil, v, k) }
 
 // bhReuseMap is bhNewMap reusing an old map's storage (if old isn't nil), so tracing ahead tick
@@ -605,7 +606,7 @@ func (s *holeScene) readout(st ambientState, tick int) string {
 	if laps >= 100000 {
 		lap = fmt.Sprintf("%dk", laps/1000)
 	}
-	deg, _, _ := bhCamera(st)
+	deg, _, _ := bhCamera(s.cam)
 	incl := strings.TrimSuffix(fmt.Sprintf("%.1f", deg), ".0")
 	if st.vel <= 0 {
 		return fmt.Sprintf("i = %s° · ISCO orbit %s", incl, lap)
@@ -620,7 +621,7 @@ func (s *holeScene) images(st ambientState, spots []bhSpot) int {
 	if !s.seen {
 		return 0
 	}
-	_, k, f := bhCamera(st)
+	_, k, f := bhCamera(s.cam)
 	if f >= 0.5 {
 		k++
 	}

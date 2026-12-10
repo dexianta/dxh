@@ -94,7 +94,7 @@ func TestBlackHoleStrip(t *testing.T) {
 		var shots []*image.RGBA
 		for _, deg := range []float64{84.5, 75, 60, 40, 20, 90, 96} {
 			c := newDotCanvas(sz.cols*2, sz.rows*4)
-			s.drawAt(c, sz.an, ambientState{pos: 120, drift: 40}, 0, int(math.Round(deg/bhCamStep)), 0)
+			s.drawAt(c, sz.an, ambientState{pos: 120, drift: 40}, 0, bhGridK(deg), 0)
 			shots = append(shots, dnaCropCells(canvasPNG(c), sz.crop[0], sz.crop[1], 0, sz.rows))
 		}
 		writePNG(t, dir+"/bh_journey_"+sz.name+".png", dnaGrid(shots, 4))
@@ -107,7 +107,8 @@ func TestBlackHoleStrip(t *testing.T) {
 	}
 	// Enter seen from above (the 20° hold): the hot spot laps the ring.
 	for _, sz := range bhShotSizes()[:2] {
-		mo := Motion{Drift: 0.5 * bhCycle}
+		mo := Motion{}
+		mo.hole.cam = 0.44 * bhCycle
 		mo.Step(SceneHole, true)
 		mo.Send(SceneHole, true)
 		var ev []*image.RGBA
@@ -122,7 +123,8 @@ func TestBlackHoleStrip(t *testing.T) {
 	// The camera gliding (blended maps), every 4th tick while it climbs out of the opening view.
 	{
 		sz := bhShotSizes()[0]
-		mo := Motion{Drift: 0.215 * bhCycle}
+		mo := Motion{}
+		mo.hole.cam = 0.08 * bhCycle
 		var frames []*image.RGBA
 		for k := 0; k < 12*8; k++ {
 			mo.Step(SceneHole, true)
@@ -131,6 +133,18 @@ func TestBlackHoleStrip(t *testing.T) {
 			}
 		}
 		writePNG(t, dir+"/bh_glide.png", dnaGrid(frames, 4))
+	}
+	// A whole camera lap in real time at rest: a frame every 10 s (75 ticks).
+	for _, sz := range bhShotSizes()[:2] {
+		var mo Motion
+		var frames []*image.RGBA
+		for k := 0; k <= int(bhCycle/IdleDrift); k++ {
+			if k%75 == 0 {
+				frames = append(frames, bhShot(sz, &mo.hole, mo.state(SceneHole), mo.Tick))
+			}
+			mo.Step(SceneHole, true)
+		}
+		writePNG(t, dir+"/bh_lap_"+sz.name+".png", dnaGrid(frames, 6))
 	}
 	// A long-running clock looks like a fresh one (no wound-up texture).
 	var s holeScene
@@ -507,7 +521,7 @@ func TestBlackHoleFrameTimes(t *testing.T) {
 	t.Logf("184×44: table %v, first frame (map) %v, then %v a frame", table, first, each)
 }
 
-// TestBlackHoleLongReplay writes a long replay — a whole camera lap and then some (7,800 ticks:
+// TestBlackHoleLongReplay writes a long replay — a whole camera lap and then some (4,000 ticks:
 // idle stretches, typing in bursts, Enter now and then) — to compare the wasm build with native
 // byte for byte:
 //
@@ -524,7 +538,7 @@ func TestBlackHoleLongReplay(t *testing.T) {
 	var b []byte
 	for _, sz := range [][2]int{{184, 44}, {72, 30}, {120, 40}} {
 		var mo Motion
-		for s := 0; s < 7800; s++ {
+		for s := 0; s < 4000; s++ {
 			if s%400 < 60 && s%3 != 0 {
 				mo.Key(false)
 				mo.Key(s%7 == 0)
@@ -551,7 +565,7 @@ func TestBlackHoleLongReplay(t *testing.T) {
 
 // At its opening inclination the camera draws exactly what the fixed camera of v0.2.48 drew.
 func TestBlackHoleOpeningViewIsUnchanged(t *testing.T) {
-	k := int(math.Round(bhHomeDeg / bhCamStep))
+	k := bhGridK(bhHomeDeg)
 	if bhGridRad(k) != bhIncl || bhGridRoll(k) != bhRoll {
 		t.Fatalf("grid %d: i=%v roll=%v", k, bhGridRad(k), bhGridRoll(k))
 	}
@@ -573,7 +587,7 @@ func TestBlackHoleOpeningViewIsUnchanged(t *testing.T) {
 			t.Errorf("%d×%d: frame hash %#x, want %#x", tc.cols, tc.rows, got, tc.want)
 		}
 	}
-	if deg, _, f := bhCamera(ambientState{}); deg != bhHomeDeg || f != 0 {
+	if deg, _, f := bhCamera(0); deg != bhHomeDeg || f != 0 {
 		t.Fatalf("a fresh clock opens at %v° (f=%v)", deg, f)
 	}
 }
@@ -607,7 +621,7 @@ func TestBlackHoleEveryAngle(t *testing.T) {
 	// light that went round the hole shows inside b_c; and just outside it — unless the disk in
 	// front covers it — there is light that went round, within the width drawn as the ring.
 	for _, deg := range []float64{20, 45, 60, 84.5, 90, 96} {
-		k := int(math.Round(deg / bhCamStep))
+		k := bhGridK(deg)
 		si, ci := math.Sin(bhGridRad(k)), math.Cos(bhGridRad(k))
 		_, _, ringW := bhGridLook(bhView{s: 5}, k)
 		for psi := 0.0; psi < 2*math.Pi; psi += 0.1 {
@@ -641,17 +655,17 @@ func TestBlackHoleCameraJourney(t *testing.T) {
 		lo, hi = math.Min(lo, d), math.Max(hi, d)
 		prev = d
 	}
-	if lo != 20 || hi != 96 || math.Abs(bhCamDeg(1)-bhHomeDeg) > 1e-9 {
+	if lo != 20.5 || hi != 96.5 || math.Abs(bhCamDeg(1)-bhHomeDeg) > 1e-9 {
 		t.Fatalf("range %v…%v, end %v", lo, hi, bhCamDeg(1))
 	}
-	// Per tick: idle drift 0.04, typing flat out adds 3.2·bhCamType.
-	fast := (IdleDrift + MaxVel*bhCamType) / bhCycle
+	// Per tick: the camera's clock runs at most 1 + bhCamBoost times idle.
+	fast := IdleDrift * (1 + bhCamBoost) / bhCycle
 	worst := 0.0
 	for p := 0.0; p < 1; p += fast {
 		worst = math.Max(worst, math.Abs(bhCamDeg(math.Min(1, p+fast))-bhCamDeg(p)))
 	}
 	t.Logf("worst camera step a tick, typing flat out: %.3f°", worst)
-	if worst > 0.35 {
+	if worst > 0.7 {
 		t.Fatalf("camera moves %.2f° in a tick", worst)
 	}
 	sum := 0.0
@@ -667,11 +681,11 @@ func TestBlackHoleCameraJourney(t *testing.T) {
 func TestBlackHoleTracingAheadIsInvisible(t *testing.T) {
 	an := CenteredAnchor(120, 40)
 	var a, b Motion
-	a.Drift, b.Drift = 0.2*bhCycle, 0.2*bhCycle // leaving the opening view
+	a.hole.cam, b.hole.cam = 0.2*bhCycle, 0.2*bhCycle // on the way from the opening view to 60°
 	for k := 0; k < 120; k++ {
 		a.Step(SceneHole, true)
 		b.Step(SceneHole, true)
-		b.hole = holeScene{} // b forgets everything: every frame traced from scratch
+		b.hole = holeScene{cam: b.hole.cam} // b forgets its maps: every frame traced from scratch
 		fa, _ := a.Frame(SceneHole, 120, 40, an, nil)
 		fb, _ := b.Frame(SceneHole, 120, 40, an, nil)
 		for j := range fa {
@@ -727,8 +741,10 @@ func TestBlackHoleCameraLapTimes(t *testing.T) {
 	if d := mo.hole.traced - traced; d != 0 {
 		t.Fatalf("draw had to trace %d rows itself: advance isn't tracing ahead", d)
 	}
-	// The camera's fastest moments (≈0.06° a tick) change about a third of the lit cells.
-	if worstShare > 0.35 || flips/lit > 0.12 {
+	// The camera's fastest moments (≈0.29° a tick at rest) change up to about two fifths of the lit
+	// cells: the disk visibly reshaping, structures carried from tick to tick (consecutive-tick
+	// crops show no boiling), as typing flat out spins the disk.
+	if worstShare > 0.5 || flips/lit > 0.2 {
 		t.Fatalf("idle, %.0f%% of lit cells change a tick on average, %.0f%% at worst", 100*flips/lit, 100*worstShare)
 	}
 }
