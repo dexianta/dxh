@@ -21,6 +21,11 @@ import (
 // time running quicker). Enter sends a peregrine falcon diving through: the birds near it
 // scatter, and the alarm spreads bird to bird as a wave across the flock.
 //
+// Variety (variety.go): each showing and each evening has a little of its own character —
+// where the flock roams, which way it heads as the scene opens, which side the evening's
+// arrivals lean to and how high they come in, where along the reeds it roosts — and each
+// falcon its own approach (from the upper left or right, steeper or flatter).
+//
 // The flock has memory (it can't be computed from the clock alone): Motion steps it each tick.
 // Arithmetic is written so it rounds the same everywhere (explicit float64 conversions stop a
 // compiler fusing multiply-adds), keeping the browser build's frames identical to native.
@@ -64,6 +69,8 @@ const (
 // towards the viewer), how alarmed it is, and whether it has landed.
 type flock struct {
 	seed    uint32 // Motion.Seed, for variety (variety.go)
+	eve     murEve // this evening's own character
+	strikes int    // falcons sent so far
 	evening int
 	step    int // steps into this evening
 	p, v    []float64
@@ -77,6 +84,29 @@ type flock struct {
 	next    []int32
 }
 
+// murEve is an evening's own character, picked by the seed and the evening when it begins (so a
+// new seed never jerks an evening already under way): all zero, the classic evening, at seed 0.
+type murEve struct {
+	wander  float64 // where along its wandering the flock's target starts (radians)
+	roostX  float64 // where along the reed bed it roosts (world units from the middle)
+	away    bool    // a flock already up opens heading left, not right
+	sides   float64 // arriving groups lean to the right (> 0) or the left (< 0)…
+	arriveY float64 // …and come in higher (< 0) or lower
+}
+
+func murEveFor(seed uint32, e int) murEve {
+	if seed == 0 {
+		return murEve{}
+	}
+	return murEve{
+		wander:  float64(math.Pi * varyJitter(seed, 8101, e)),
+		roostX:  float64(10 * varyJitter(seed, 8102, e)),
+		away:    varyChance(seed, 8104, e, 0.5),
+		sides:   float64(0.4 * varyJitter(seed, 8105, e)),
+		arriveY: float64(4 * varyJitter(seed, 8106, e)),
+	}
+}
+
 // ensure sets up the first evening's flock, already in the air.
 func (f *flock) ensure() {
 	if f.p == nil {
@@ -88,6 +118,7 @@ func (f *flock) ensure() {
 // sides in small groups; after, they're already one flock, spread over its sheet.
 func (f *flock) reset(e, step int) {
 	f.evening, f.step, f.falcon = e, step, 0
+	f.eve = murEveFor(f.seed, e)
 	f.p = make([]float64, murBirds*3)
 	f.v = make([]float64, murBirds*3)
 	f.nv = make([]float64, murBirds*3)
@@ -96,7 +127,7 @@ func (f *flock) reset(e, step int) {
 	f.alive = murBirds
 	salt := uint32(8000 + (e&0xFFFF)*7)
 	gathering := float64(step)/murEvening < murGather
-	hx, hy, hz := murHome(float64(step)/murEvening, e)
+	hx, hy, hz := murHome(float64(step)/murEvening, e, f.eve)
 	sn, st, sb, phase := murSheet(step, e)
 	for i := 0; i < murBirds; i++ {
 		h := func(k uint32) float64 { return hash01(i, salt+k) }
@@ -104,15 +135,21 @@ func (f *flock) reset(e, step int) {
 		if gathering {
 			g := i % 12
 			side := 1.0
-			if hash01(g, salt+20) < 0.5 {
+			if hash01(g, salt+20) < 0.5+f.eve.sides {
 				side = -1
 			}
 			x = side * (75 + 25*hash01(g, salt+21))
 			y = -18 + 24*hash01(g, salt+22)
+			if f.eve.arriveY != 0 {
+				y += f.eve.arriveY
+			}
 			z = -15 + 30*hash01(g, salt+23)
 			vx, vy = -side*10, 1-2*hash01(g, salt+24)
 		} else {
 			vx, vy = 10, 0.5
+			if f.eve.away {
+				vx = -10
+			}
 		}
 		if gathering {
 			// A loose ball around the group's centre.
@@ -147,7 +184,12 @@ func murSteps(vel float64) int { return 1 + int(math.Min(1, vel*0.45)) }
 
 // murHome is where the flock is drawn to at phase u: a target wandering the sky, so the flock
 // roams, settling to the roost over the reeds as the evening ends.
-func murHome(u float64, e int) (x, y, z float64) {
+func murHome(u float64, e int, eve murEve) (x, y, z float64) {
+	if eve != (murEve{}) {
+		return murHomeVaried(u, e, eve)
+	}
+	// The classic evening, exactly as it always was (its arithmetic left alone: rewriting it
+	// changes how the compiler fuses it, and so the classic flock).
 	k := 2 * math.Pi * u
 	o := float64(e%7) * 0.9
 	x = 16*math.Sin(k*1.7+1+o) + 6*math.Sin(k*4.3+o)
@@ -155,6 +197,23 @@ func murHome(u float64, e int) (x, y, z float64) {
 	z = 10 * math.Sin(k*1.3+o)
 	if w := smoothstep(murRoost, murRoost+0.05, u); w > 0 {
 		x, y, z = x*(1-w), y*(1-w)+(murGround+4)*w, z*(1-w)
+	}
+	return x, y, z
+}
+
+// murHomeVaried is murHome for an evening with its own character: the target wanders from
+// another place on its path, and the roost is further along the reeds. Every product rounded,
+// so the browser build flies the same flock.
+func murHomeVaried(u float64, e int, eve murEve) (x, y, z float64) {
+	k := float64(2*math.Pi) * u
+	o := float64(float64(e%7)*0.9) + eve.wander
+	x = float64(16*math.Sin(float64(k*1.7)+1+o)) + float64(6*math.Sin(float64(k*4.3)+o))
+	y = -7 + float64(5*math.Sin(float64(k*2.9)+float64(2*o)))
+	z = float64(10 * math.Sin(float64(k*1.3)+o))
+	if w := smoothstep(murRoost, murRoost+0.05, u); w > 0 {
+		x = float64(x*(1-w)) + float64(eve.roostX*w)
+		y = float64(y*(1-w)) + float64((murGround+4)*w)
+		z = float64(z * (1 - w))
 	}
 	return x, y, z
 }
@@ -247,7 +306,7 @@ func (f *flock) stepOnce(energy float64) {
 		f.next[i] = f.head[b]
 		f.head[b] = int32(i)
 	}
-	hx, hy, hz := murHome(u, f.evening)
+	hx, hy, hz := murHome(u, f.evening, f.eve)
 	// The whole flock's centre: a weak pull towards it lets fragments find each other again.
 	var gx, gy, gz float64
 	if f.alive > 0 {
@@ -484,8 +543,22 @@ func (f *flock) strike() {
 	for k := 0; k < 3; k++ {
 		m[k] = float64(m[k]*inv) + float64(float64(mv[k]*inv)*lead)
 	}
+	f.strikes++
 	f.fp = [3]float64{m[0] + 36, m[1] - 30, m[2]}
 	f.fv = [3]float64{-36 * 2 / (murFalconSteps * murDT), 30 * 2 / (murFalconSteps * murDT), 0}
+	if f.seed != 0 {
+		// Each falcon comes its own way: from the upper right or the upper left, steeper or
+		// flatter. It still passes through the flock's middle halfway, at the same speed or
+		// near it, and in the plane of the view (a dive slanting in depth splits the flock).
+		dx := 36 + float64(6*varyJitter(f.seed, 8111, f.strikes))
+		dy := 30 + float64(6*varyJitter(f.seed, 8112, f.strikes))
+		if varyChance(f.seed, 8114, f.strikes, 0.5) {
+			dx = -dx
+		}
+		f.fp = [3]float64{m[0] + dx, m[1] - dy, m[2]}
+		k := 2 / float64(murFalconSteps*murDT)
+		f.fv = [3]float64{float64(-dx * k), float64(dy * k), 0}
+	}
 	f.falcon = murFalconSteps
 }
 
@@ -516,6 +589,9 @@ func (v murView) at(x, y, z float64) (float64, float64) {
 func drawStarlingsField(c *dotCanvas, an spaceAnchor, st ambientState, f *flock) {
 	if f == nil {
 		f = &flock{}
+	}
+	if f.p == nil {
+		f.seed = st.seed // a first frame before the first tick: the showing's own evening
 	}
 	f.ensure()
 	v := starlingsFrame(c, an)
@@ -670,6 +746,9 @@ func drawMurReeds(c *dotCanvas, v murView) {
 func starlingsReadout(st ambientState, f *flock) string {
 	if f == nil {
 		f = &flock{}
+	}
+	if f.p == nil {
+		f.seed = st.seed
 	}
 	f.ensure()
 	u := f.phase()

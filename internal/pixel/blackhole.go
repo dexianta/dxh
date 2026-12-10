@@ -43,6 +43,12 @@ import (
 // swings towards you on the right (g⁴), crosses the band in front of the shadow and catches
 // the photon ring on the way — all three image orders, which the readout counts.
 //
+// Variety (variety.go): each Enter's spot is a little its own — where just behind the hole it
+// lights, how bright, plump and sheared it is; sometimes a small second clump rides with it or
+// it comes split in two, sometimes its halo burns a shade warmer — on the same 7.5 M orbit. Each
+// showing has its own clumps and streaks, and starts its camera lap at its own point in one of
+// the opening view's two holds, so it opens on the same view but climbs or dips first.
+//
 // Facts it keeps: b_c = 3√3 M (the shadow's radius, 5.196 GM/c²); the ISCO at 6 M; the orbits
 // of light, d²u/dφ² = 3Mu² − u, integrated exactly (RK4, checked against their first integral,
 // the turning points and the weak-field bending 4M/b + 15πM²/4b²); Kepler's Ω = M^½ r^{−3/2};
@@ -152,8 +158,8 @@ type holeScene struct {
 
 type bhFlare struct {
 	on   bool
-	tick int     // when Enter lit it
-	phi0 float64 // where it lit up (turns)
+	tick int    // when Enter lit it
+	look bhLook // where it lit up, and how it looks
 }
 
 func (s *holeScene) send(st ambientState, tick int) {
@@ -161,7 +167,53 @@ func (s *holeScene) send(st ambientState, tick int) {
 	if s.flares[0].on && (!s.flares[1].on || s.flares[1].tick < s.flares[0].tick) {
 		slot = 1
 	}
-	s.flares[slot] = bhFlare{on: true, tick: tick, phi0: bhFlareStart(st.eventPos)}
+	s.flares[slot] = bhFlare{on: true, tick: tick, look: bhFlareLook(st, tick)}
+}
+
+// bhLook is how one hot spot looks. Its orbit (bhFlareR, so its speed) and its one lap are
+// fixed; the rest varies a little from one Enter to the next (seed 0: always the classic spot).
+type bhLook struct {
+	phi0      float64 // where it lights (turns)
+	amp       float64 // its peak brightness
+	rad       float64 // its radial size: the Gaussian's 2σ² (M²)
+	w0, shear float64 // its length along the orbit as it lights, and how much its lap stretches it (M)
+	twin      float64 // a second clump's offset along the orbit (turns; 0, none)
+	twinAmp   float64 // the second clump's brightness, a share of the first's…
+	twinW     float64 // …and its length
+	warm      bool    // its halo pale cream rather than blue-white (its core still white)
+}
+
+// bhFlareLook is the look of the hot spot an Enter fired at tick lights. At a varied seed, each
+// Enter's spot starts somewhere in 0.31–0.43 turns — every start that still shows it within a
+// second or so in both the arc over the top and the band under the bottom — and is a little
+// brighter or fainter, plumper or slimmer, sheared more or less; sometimes a small second clump
+// rides with it, or it comes split in two; sometimes its halo burns a shade warmer.
+func bhFlareLook(st ambientState, tick int) bhLook {
+	l := bhLook{phi0: bhFlareStart(st.eventPos), amp: 1.1, rad: 0.7, w0: 1.4, shear: 2.2}
+	if st.seed == 0 {
+		return l
+	}
+	key := st.eventKey() ^ tick*7919
+	l.phi0 = 0.37 + float64(0.06*st.vary(9072, key))
+	l.amp = 1.1 + float64(0.2*st.vary(9073, key))
+	l.rad = 0.7 + float64(0.2*st.vary(9074, key))
+	l.w0 = 1.4 + float64(0.35*st.vary(9075, key))
+	l.shear = 2.2 + float64(0.8*st.vary(9076, key))
+	side := 1.0
+	if st.chance(9079, key, 0.5) {
+		side = -1
+	}
+	switch k := st.pick(9077, key, 20); {
+	case k >= 17: // split in two, nearly alike
+		l.twin = side * (0.045 + float64(0.008*st.vary(9078, key)))
+		l.twinAmp, l.twinW = 0.85, 1
+		l.w0, l.shear = float64(0.8*l.w0), float64(0.8*l.shear)
+	case k >= 12: // a small second clump, ahead or behind
+		l.twin = side * (0.075 + float64(0.015*st.vary(9078, key)))
+		l.twinAmp, l.twinW = 0.55+float64(0.1*st.vary(9080, key)), 0.7
+	}
+	l.warm = st.chance(9081, key, 0.3)
+	return l
 }
 
 // bhFlareStart is where a hot spot lights: just behind the hole, a little to the left, so it
@@ -173,8 +225,9 @@ func bhFlareStart(seed float64) float64 {
 
 // bhSpot is one hot spot in the frame: where it is and how bright.
 type bhSpot struct {
-	phiT, amp, width float64
-	age              float64
+	phiT, amp, width, rad float64
+	age                   float64
+	warm                  bool
 }
 
 // spots lists the hot spots now alight: those remembered, or — if Enter came without a send (a
@@ -191,20 +244,30 @@ func (s *holeScene) spots(st ambientState, tick int) []bhSpot {
 			continue
 		}
 		recent = recent || age < pixelEventTicks
-		out = append(out, bhSpotAt(f.phi0, float64(age)))
+		out = f.look.spots(out, float64(age))
 	}
 	if st.event > 0 && !recent {
-		out = append(out, bhSpotAt(bhFlareStart(st.eventPos), float64(st.eventAge())))
+		// Keyed on the event alone: a caller holding tick still mustn't re-roll it each frame.
+		out = bhFlareLook(st, 0).spots(out, float64(st.eventAge()))
 	}
 	return out
 }
 
-// bhSpotAt is a hot spot age ticks after it lit: it flares up fast, laps the hole once and
-// fades, stretching along its orbit as it goes (Keplerian shear).
-func bhSpotAt(phi0, age float64) bhSpot {
+// spots adds the hot spot age ticks after it lit (and its second clump, if it has one): it
+// flares up fast, laps the hole once and fades, stretching along its orbit as it goes
+// (Keplerian shear).
+func (l bhLook) spots(out []bhSpot, age float64) []bhSpot {
 	u := age / bhFlareLife
 	env := smoothstep(0, 0.1, u) * (1 - smoothstep(0.62, 1, u))
-	return bhSpot{phiT: phi0 + float64(bhSpin*u), amp: 1.1 * env, width: 1.4 + float64(2.2*u), age: age}
+	sp := bhSpot{phiT: l.phi0 + float64(bhSpin*u), amp: l.amp * env, width: l.w0 + float64(l.shear*u), rad: l.rad, age: age, warm: l.warm}
+	out = append(out, sp)
+	if l.twin != 0 {
+		sp.phiT += l.twin
+		sp.amp = float64(sp.amp * l.twinAmp)
+		sp.width = float64(sp.width * l.twinW)
+		out = append(out, sp)
+	}
+	return out
 }
 
 func drawBlackHoleField(c *dotCanvas, an spaceAnchor, st ambientState) {
@@ -218,7 +281,7 @@ func bhClock(st ambientState) float64 {
 }
 
 func (s *holeScene) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
-	_, k, f := bhCamera(s.cam)
+	_, k, f := bhCamera(s.camNow(st))
 	s.drawAt(c, an, st, tick, k, f)
 }
 
@@ -244,8 +307,10 @@ func (s *holeScene) drawAt(c *dotCanvas, an spaceAnchor, st ambientState, tick, 
 		sn := math.Sin(math.Pi * f)
 		lay[L].tau = float64(f * bhShearT)
 		lay[L].w = float64(sn * sn)
-		lay[L].salt = 7100 + uint32(int64(wrapModF(cyc, 1<<20)))*2 + uint32(L)
+		lay[L].salt = st.mix(7100) + uint32(int64(wrapModF(cyc, 1<<20)))*2 + uint32(L)
 	}
+	// Each showing's gas has its own clumps and streaks (the same at seed 0).
+	streakSalt, alongSalt := st.mix(7177), st.mix(7178)
 	spots := s.spots(st, tick)
 	for k := range a.at {
 		g, e := bhGasAt(a, b, k, f)
@@ -258,9 +323,13 @@ func (s *holeScene) drawAt(c *dotCanvas, an spaceAnchor, st ambientState, tick, 
 			}
 			continue
 		}
-		hot := 0.0
+		hot, warm := 0.0, 0.0
 		for _, sp := range spots {
-			hot += bhSpotGlow(&g, sp)
+			glow := bhSpotGlow(&g, sp)
+			hot += glow
+			if sp.warm {
+				warm += glow
+			}
 		}
 		if g.ring {
 			if hot > 0.2 {
@@ -280,14 +349,17 @@ func (s *holeScene) drawAt(c *dotCanvas, an spaceAnchor, st ambientState, tick, 
 		// travelling with the gas: a ring is lit in long runs — the streaks — whose ends sweep
 		// round as the clumps pass.
 		rc := int(g.rc)
-		along := bhNoiseP(float64(rc)*0.61, float64(th*float64(g.nth)), int(g.nth), 7178)
-		thr := 0.05 + float64(0.9*(float64(0.7*hash01(rc, 7177))+float64(0.3*along)))
+		along := bhNoiseP(float64(rc)*0.61, float64(th*float64(g.nth)), int(g.nth), alongSalt)
+		thr := 0.05 + float64(0.9*(float64(0.7*hash01(rc, streakSalt))+float64(0.3*along)))
 		if v <= thr {
 			continue
 		}
 		if hot > 0.2 {
 			// The hot spot: its gas glows white-hot, along the same streaks.
 			ink, mat := inkNear, matBHWhite
+			if warm > float64(0.5*hot) {
+				mat = matBHCream // a warmer spot: its halo the disk's own hottest colour
+			}
 			if hot > 0.55 {
 				ink, mat = inkLight, matBHFlare
 			}
@@ -366,7 +438,7 @@ func bhSpotGlow(g *bhGas, sp bhSpot) float64 {
 	d := g.phiT - sp.phiT
 	d -= math.Round(d)
 	arc := float64(d*2*math.Pi) * bhFlareR
-	e := float64(float64(dr*dr)/0.7) + float64(arc*arc)/float64(sp.width*sp.width)
+	e := float64(float64(dr*dr)/sp.rad) + float64(arc*arc)/float64(sp.width*sp.width)
 	if e > 9 {
 		return 0
 	}
@@ -606,7 +678,7 @@ func (s *holeScene) readout(st ambientState, tick int) string {
 	if laps >= 100000 {
 		lap = fmt.Sprintf("%dk", laps/1000)
 	}
-	deg, _, _ := bhCamera(s.cam)
+	deg, _, _ := bhCamera(s.camNow(st))
 	incl := strings.TrimSuffix(fmt.Sprintf("%.1f", deg), ".0")
 	if st.vel <= 0 {
 		return fmt.Sprintf("i = %s° · ISCO orbit %s", incl, lap)
@@ -621,7 +693,7 @@ func (s *holeScene) images(st ambientState, spots []bhSpot) int {
 	if !s.seen {
 		return 0
 	}
-	_, k, f := bhCamera(s.cam)
+	_, k, f := bhCamera(s.camNow(st))
 	if f >= 0.5 {
 		k++
 	}
