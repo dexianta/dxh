@@ -175,7 +175,8 @@ type Model struct {
 	catalogJump      catalogSourceJump
 	briefOpen        bool        // the brief pane is open under the session list
 	briefFocus       bool        // …and has the keys
-	briefDrawn       bool        // the last Catalog frame drew it (the window was tall enough)
+	briefDrawn       bool        // the last Catalog frame drew it
+	briefRoom        bool        // the last Catalog frame had room for it
 	briefTop         int         // its first screen row…
 	briefEnd         int         // …last row…
 	briefRight       int         // …and last column, for the mouse
@@ -5056,7 +5057,7 @@ func (m *Model) View() string {
 }
 
 func (m *Model) viewCatalog() string {
-	m.briefDrawn = false // until this frame draws the brief pane
+	m.briefDrawn, m.briefRoom = false, false // until this frame has room for the brief pane, and draws it
 	spin := spinnerFrames[m.spinnerIdx]
 	groupMode := catalogGroupOrder[m.catalogGroupIdx%len(catalogGroupOrder)]
 	tabs, groups, flat := m.buildCatalog()
@@ -5176,6 +5177,7 @@ func (m *Model) viewCatalog() string {
 
 	bodyBudget := max(1, m.height-3-len(footerLines))
 	// The brief pane takes the lower half of the list's column, under a divider.
+	m.briefRoom = bodyBudget >= briefPaneMinBody && !askOpen
 	paneH := m.briefPaneHeight(bodyBudget)
 	listBudget := bodyBudget
 	if paneH > 0 {

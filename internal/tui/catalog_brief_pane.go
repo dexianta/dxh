@@ -27,9 +27,9 @@ func briefFolderFor(tab string) (folder string, ok bool) {
 }
 
 // briefPaneHeight is how many body rows the pane takes under the list (plus one for the
-// divider above it), or 0 when it isn't drawn.
+// divider above it), or 0 when it isn't drawn. The frame has set briefRoom.
 func (m *Model) briefPaneHeight(bodyBudget int) int {
-	if !m.briefOpen || bodyBudget < briefPaneMinBody || m.catalogTopicsActive() || (m.mode == modeCatalogAssistant && m.catalogAsking) {
+	if !m.briefOpen || !m.briefRoom {
 		return 0
 	}
 	return bodyBudget / 2
@@ -37,7 +37,7 @@ func (m *Model) briefPaneHeight(bodyBudget int) int {
 
 // openBriefPane opens the pane with the keys, briefing the current folder tab.
 func (m *Model) openBriefPane() tea.Cmd {
-	m.mode, m.catalogAsking = modeCatalog, false
+	m.mode, m.catalogAsking, m.catalogFolderFocus = modeCatalog, false, false
 	m.briefOpen, m.briefFocus = true, true
 	s := &m.catalogAssistant
 	if folder, ok := briefFolderFor(m.catalogFolder); ok {
@@ -54,12 +54,16 @@ func (m *Model) closeBriefPane() {
 // toggleBriefPane is B in the session list: open the pane, or give it the keys if it's open.
 func (m *Model) toggleBriefPane() tea.Cmd {
 	switch {
+	case !m.briefRoom && m.briefOpen:
+		m.closeBriefPane() // the window got too short to draw it
+	case !m.briefRoom && m.catalogTopicsActive():
+		m.setToast("The brief pane opens beside the session list, not in Topics")
+	case !m.briefRoom:
+		m.setToast("Make the window taller for the brief pane")
 	case !m.briefOpen:
 		return m.openBriefPane()
-	case m.briefDrawn:
-		m.briefFocus = true
 	default:
-		m.closeBriefPane() // open but too short a window to draw
+		m.briefFocus, m.catalogFolderFocus = true, false
 	}
 	return nil
 }
@@ -74,8 +78,18 @@ func (m *Model) updateBriefPane(msg tea.KeyMsg) (tea.Cmd, bool) {
 		m.closeBriefPane()
 		return nil, true
 	case "enter":
-		m.briefFocus = false // back on the list when you return from the session
-		fallthrough
+		// Open the session; a brief still on its way lands while you're there.
+		s := &m.catalogAssistant
+		if s.cursor >= len(s.sources) || m.catalogImporting {
+			return nil, true
+		}
+		src := s.sources[s.cursor]
+		src.entry = m.liveCatalogEntry(src.entry)
+		m.briefFocus = false // the list has the keys when you come back
+		m.catalogJump = catalogSourceJump{taskID: src.entry.TaskID, anchor: src.ask}
+		cmd := m.openCatalogSession(src.entry)
+		m.scrollFromBottom = 0
+		return cmd, true
 	case "up", "k", "down", "j", "pgup", "pgdown", "r", "R", "ctrl+c":
 		_, cmd := m.updateCatalogAssistant(msg)
 		return cmd, true
@@ -104,6 +118,9 @@ func (m *Model) renderBriefPane(width, height int) []string {
 	// was asked for, so they agree with the list above.
 	s.brief = catalogBriefEntries(m.catalogEntries(), s.folder, m.currentNow())
 	lines := strings.Split(m.renderCatalogAssistant(width, height, true), "\n")
+	for i, ln := range lines {
+		lines[i] = clipANSIWidth(ln, width) // wide runes in the model's text can outgrow the wrap
+	}
 	if len(lines) > height {
 		lines = lines[len(lines)-height:]
 	}

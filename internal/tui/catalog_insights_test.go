@@ -136,6 +136,7 @@ func TestCatalogBriefScopesAndCachesSelectedConnection(t *testing.T) {
 		{Harness: core.HarnessAgy, SessionID: "elsewhere", Cwd: "/work/beta", Title: "Other project", Status: "running", UpdatedAt: now},
 	}
 	m.catalogFolder = "/work/alpha"
+	m.View()
 	key := func(key string) tea.Cmd {
 		t.Helper()
 		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})

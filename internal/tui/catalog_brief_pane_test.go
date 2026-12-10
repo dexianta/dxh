@@ -43,12 +43,15 @@ func briefPaneModelAsked(t *testing.T) (*Model, *[]string) {
 			folder = "beta"
 		}
 		*asked = append(*asked, folder)
-		return `{"items":[{"text":"Brief for ` + folder + `.","sources":[1]}]}`, nil
+		// Wide runes with no space to wrap at, to keep the pane honest about cells.
+		return `{"items":[{"text":"Brief for ` + folder + `. ` + strings.Repeat("界", 70) + `","sources":[1,2]}]}`, nil
 	}
 	now := time.Now()
 	sessions := []discover.Session{
 		{Harness: core.HarnessAgy, SessionID: "a", Cwd: "/work/alpha", Title: "Alpha work", Status: "idle", UpdatedAt: now,
 			Transcript: writeCatalogFixture(t, "a.jsonl", "{\"type\":\"USER_INPUT\",\"content\":\"Add it\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"Added it.\"}\n")},
+		{Harness: core.HarnessAgy, SessionID: "a2", Cwd: "/work/alpha", Title: "Alpha docs", Status: "idle", UpdatedAt: now.Add(-30 * time.Second),
+			Transcript: writeCatalogFixture(t, "a2.jsonl", "{\"type\":\"USER_INPUT\",\"content\":\"Document it\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"Documented it.\"}\n")},
 		{Harness: core.HarnessAgy, SessionID: "b", Cwd: "/work/beta", Title: "Beta work", Status: "idle", UpdatedAt: now.Add(-time.Minute),
 			Transcript: writeCatalogFixture(t, "b.jsonl", "{\"type\":\"USER_INPUT\",\"content\":\"Fix it\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"Fixed it.\"}\n")},
 	}
@@ -99,13 +102,17 @@ func TestBriefPaneSplitsTheListColumn(t *testing.T) {
 			}
 		}
 		plain := stripANSI(frame)
-		pane := strings.Index(plain, "Folder Brief · alpha")
-		selected := strings.Index(plain, flat[len(flat)-1].Title)
-		if !m.briefDrawn || pane < 0 || !strings.Contains(plain, "Brief for alpha.") {
+		if !m.briefDrawn || !strings.Contains(plain, "Folder Brief · alpha") || !strings.Contains(plain, "Brief for alpha.") {
 			t.Fatalf("%dx%d: expected alpha's brief in the pane:\n%s", m.width, m.height, plain)
 		}
-		if selected < 0 || selected > pane {
-			t.Fatalf("%dx%d: the selected session should show above the pane:\n%s", m.width, m.height, plain)
+		selected := -1
+		for i, ln := range strings.Split(plain, "\n") {
+			if strings.Contains(ln, "▌") && strings.Contains(ln, flat[len(flat)-1].Title) {
+				selected = i
+			}
+		}
+		if selected < 3 || selected >= m.briefTop-1 {
+			t.Fatalf("%dx%d: the selected session (row %d) should show above the pane (row %d):\n%s", m.width, m.height, selected, m.briefTop-1, plain)
 		}
 		if m.width >= 116 && !strings.Contains(plain, "┤") {
 			t.Fatalf("%dx%d: the pane's divider should meet the Peek pane's border:\n%s", m.width, m.height, plain)
@@ -118,11 +125,12 @@ func TestBriefPaneKeys(t *testing.T) {
 	m := briefPaneModel(t)
 	m.width, m.height = 100, 40
 	m.catalogFolder = "/work/alpha"
+	m.catalogFolderFocus = true
 	m.View()
 	runTopicsCmd(m, pressKey(m, "B"))
 	m.View()
-	if !m.briefOpen || !m.briefFocus {
-		t.Fatal("B should open the pane with the keys")
+	if !m.briefOpen || !m.briefFocus || m.catalogFolderFocus {
+		t.Fatal("B should open the pane with the keys, even from the folder bar")
 	}
 	cursor := m.catalogCursor
 	pressKey(m, "down")
@@ -160,10 +168,12 @@ func TestBriefPaneKeys(t *testing.T) {
 	if m.briefOpen || m.briefDrawn {
 		t.Fatal("B in the pane should close it")
 	}
-	// Too short a window for the pane: B leaves the list alone and doesn't take its keys.
+	// Too short a window for the pane: B says so, asks no model, and leaves the list its keys.
 	m.height = 16
 	m.View()
-	runTopicsCmd(m, pressKey(m, "B"))
+	if cmd := pressKey(m, "B"); cmd != nil || m.briefOpen || m.toast == "" {
+		t.Fatal("B in a short window should only explain why there's no pane")
+	}
 	m.View()
 	if m.briefDrawn {
 		t.Fatal("the pane should not squeeze into a short window")
@@ -201,6 +211,46 @@ func TestBriefPaneMouse(t *testing.T) {
 	m.Update(tea.MouseMsg{X: 5, Y: 5, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
 	if m.catalogCursor == cursor {
 		t.Fatal("the wheel over the list should still move it")
+	}
+	// A click on a session the brief cites picks it.
+	m.catalogAssistant.scroll = 0
+	m.View()
+	row := -1
+	for i, ln := range m.lastFrameLines {
+		if strings.Contains(stripANSI(ln), "↳ Alpha docs") {
+			row = i
+		}
+	}
+	if row < 0 {
+		t.Fatalf("no second source in the pane:\n%s", stripANSI(strings.Join(m.lastFrameLines, "\n")))
+	}
+	m.Update(tea.MouseMsg{X: 8, Y: row, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if s := m.catalogAssistant; s.cursor < 0 || s.cursor >= len(s.sources) || s.sources[s.cursor].entry.Title != "Alpha docs" {
+		t.Fatalf("the click should pick Alpha docs, got cursor %d", s.cursor)
+	}
+}
+
+// TestBriefPaneOpeningASessionKeepsTheBrief: Enter on a waiting session before the summary
+// lands opens it, and the summary still arrives for when you come back.
+func TestBriefPaneOpeningASessionKeepsTheBrief(t *testing.T) {
+	m := briefPaneModel(t)
+	m.width, m.height = 100, 40
+	m.catalogFolder = "/work/alpha"
+	m.discoverRes.Sessions[0].Status = "needs_input"
+	m.View()
+	brief := pressKey(m, "B")
+	m.View()
+	if s := m.catalogAssistant; !s.loading || len(s.sources) == 0 || s.sources[0].entry.Title != "Alpha work" {
+		t.Fatalf("expected the waiting session under the cursor while the brief loads, got %+v", s.sources)
+	}
+	pressKey(m, "enter")
+	if m.briefFocus {
+		t.Fatal("the list should have the keys when you come back")
+	}
+	m.Update(brief())
+	m.mode, m.catalogImporting = modeCatalog, false
+	if view := stripANSI(m.View()); m.catalogAssistant.loading || !strings.Contains(view, "Brief for alpha.") {
+		t.Fatalf("the brief should have landed while the session was open:\n%s", view)
 	}
 }
 
