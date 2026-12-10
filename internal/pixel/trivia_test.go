@@ -102,3 +102,35 @@ func TestEventNotesStayUpLongEnoughToRead(t *testing.T) {
 		t.Fatal("a held note belongs to its own scene")
 	}
 }
+
+// Enter's lightning is over in about 2s, and fast typing has the rain in a downpour with a
+// note of its own; the lightning note still stays up long enough to read.
+func TestEnterNotesOutlastTheirFlash(t *testing.T) {
+	var mo Motion
+	for mo.Tick < triviaShown {
+		mo.Step(SceneRain, true) // past the opening standing note
+	}
+	for range 60 {
+		mo.Key(false) // typing flat out
+	}
+	mo.Send(SceneRain, true)
+	mo.Step(SceneRain, true)
+	since, other := mo.Tick, false
+	for mo.Tick < since+triviaRead {
+		if got := mo.TriviaNote(SceneRain); got != rainLightningNote {
+			t.Fatalf("%d ticks after the flash the lightning note should still show, got %q", mo.Tick-since, got)
+		}
+		if live := mo.Trivia(SceneRain); live != "" && live != rainLightningNote {
+			other = true
+		}
+		mo.Key(false) // already typing the next message
+		mo.Key(false)
+		mo.Step(SceneRain, true)
+	}
+	if !other {
+		t.Fatal("another note should have come along during the hold for this test to bite")
+	}
+	if got := mo.TriviaNote(SceneRain); got == rainLightningNote {
+		t.Fatal("after its reading time the lightning note should give way")
+	}
+}

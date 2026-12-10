@@ -14,15 +14,15 @@ const (
 	triviaShown = 125 // …of which a note shows for the first 15s
 )
 
-// triviaRead is the least time an event note stays up (from when it appeared), so one that
-// flashes by with Enter (about 2s) can still be read: ticks, 8.4s.
+// triviaRead is the least time an event note stays up, so one that flashes by with Enter
+// (about 2s) can still be read: ticks, 8.4s.
 const triviaRead = 70
 
-// triviaHeld is the last event note seen, kept up for triviaRead after it appeared.
+// triviaHeld is the event note on show and when it went up.
 type triviaHeld struct {
 	scene       Scene
 	note        string
-	since, seen int // the tick it appeared, the tick it was last on screen
+	since, seen int // the tick it went up, the tick it was last on screen
 }
 
 // Trivia is the note for what the scene shows right now, or "" for none.
@@ -34,30 +34,42 @@ func (mo *Motion) Trivia(scene Scene) string {
 	return standing
 }
 
-// TriviaNote is the note to show: what the scene shows right now, except that an event note
-// stays up for triviaRead ticks after it appeared, even once its event is over, unless another
-// event note replaces it.
+// TriviaNote is the note to show: what the scene shows right now, except that an event note,
+// once up, stays up for triviaRead ticks, even if its event is over sooner or another event
+// note comes along; that one waits its turn.
 func (mo *Motion) TriviaNote(scene Scene) string {
+	if mo.reading(scene) {
+		return mo.held.note
+	}
 	event, standing := mo.triviaNow(scene)
 	if event != "" {
 		return event
 	}
-	if h := mo.held; h.scene == scene && h.note != "" && mo.Tick-h.since < triviaRead {
-		return h.note
-	}
 	return standing
 }
 
-// holdTrivia records the scene's event note once a tick, for TriviaNote.
+// reading reports whether the scene's held event note still has reading time left.
+func (mo *Motion) reading(scene Scene) bool {
+	h := mo.held
+	return h.scene == scene && h.note != "" && mo.Tick-h.since < triviaRead
+}
+
+// holdTrivia keeps track, once a tick, of the event note on show, for TriviaNote: the live one
+// goes up unless another still has reading time; one that comes back after a gap counts anew.
 func (mo *Motion) holdTrivia(scene Scene) {
 	event, _ := mo.triviaNow(scene)
 	if event == "" {
 		return
 	}
-	if h := &mo.held; h.scene != scene || h.note != event || h.seen < mo.Tick-1 {
+	h := &mo.held
+	switch {
+	case h.scene == scene && h.note == event && h.seen >= mo.Tick-1: // still on
+	case h.scene == scene && h.note == event, !mo.reading(scene): // back after a gap, or a new turn
 		*h = triviaHeld{scene: scene, note: event, since: mo.Tick}
+	default: // another note is still being read
+		return
 	}
-	mo.held.seen = mo.Tick
+	h.seen = mo.Tick
 }
 
 // triviaNow is the scene's event note ("" when none) and the standing note due now ("" when
