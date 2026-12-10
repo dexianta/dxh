@@ -28,9 +28,11 @@ func europaTime(pos, drift float64) float64 {
 }
 
 // europaGeom is the plot's frame: Jupiter's position, Europa's orbit radius, and the longest
-// apojove that fits inside the visible canvas above and to both sides of the planet.
+// apojove that fits inside the visible canvas above and to both sides of the planet; and the
+// showing's seed, which picks where the tour's petal swing starts (0: the classic tour).
 type europaGeom struct {
 	cx, cy, rJup, rEuropa, maxApo float64
+	seed                          uint32
 }
 
 func europaFrame(c *dotCanvas, an spaceAnchor) europaGeom {
@@ -67,10 +69,15 @@ func europaFrame(c *dotCanvas, an spaceAnchor) europaGeom {
 // europaLoop describes orbit k: perijove grazing Europa's orbit, an apojove that varies a little,
 // and a line of apsides that swings back and forth like a petal tour, so loops gather into
 // bundles rather than spinning evenly round.
+//
+// The seed starts the swing at a different point (always swinging round the top, where the
+// plot has room) and redraws the loops' small differences in size.
 func europaLoop(k int, g europaGeom) (q, apo, apsis float64) {
-	q = g.rEuropa * (0.96 + 0.08*hash01(k, 1101))
-	apo = g.maxApo * (0.74 + 0.26*noise1(float64(k)*0.45, 1102))
-	apsis = -math.Pi/2 + 0.95*math.Sin(float64(k)*0.29) + 0.12*math.Sin(float64(k)*1.9)
+	swing := math.Pi * varyJitter(g.seed, 1105, 0)
+	wobble := math.Pi * varyJitter(g.seed, 1106, 0)
+	q = g.rEuropa * (0.96 + 0.08*hash01(k, varyMix(g.seed, 1101)))
+	apo = g.maxApo * (0.74 + 0.26*noise1(float64(k)*0.45, varyMix(g.seed, 1102)))
+	apsis = -math.Pi/2 + 0.95*math.Sin(float64(float64(k)*0.29)+swing) + 0.12*math.Sin(float64(float64(k)*1.9)+wobble)
 	return q, apo, apsis
 }
 
@@ -141,6 +148,7 @@ func drawEuropaField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	w, h := float64(c.w), float64(c.h)
 	top, bottom := an.chatTop, math.Min(an.chatBottom, h)
 	g := europaFrame(c, an)
+	g.seed = st.seed
 	t := europaTime(st.pos, st.drift)
 	loop := int(math.Floor(t / europaOrbitT))
 	phase := t/europaOrbitT - float64(loop)
@@ -159,7 +167,7 @@ func drawEuropaField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	}
 	c.use(matEuropaDust)
 	for i := 0; i < int(w*(bottom-top)/150); i++ {
-		c.set(int(hash01(i, 1103)*w), int(top+hash01(i, 1104)*(bottom-top)), inkFar)
+		c.set(int(hash01(i, st.mix(1103))*w), int(top+hash01(i, st.mix(1104))*(bottom-top)), inkFar)
 	}
 
 	// The rosette: recent loops crisp, older ones sparser and fainter.
@@ -212,17 +220,40 @@ func drawEuropaField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	c.use(matFlash)
 	c.disc(sx, sy, 1.4, inkLight, nil)
 	// Natural close-approach glint right at perijove flyby, plus manual flyby ring on Enter.
+	// Each flyby's glint differs a little (keyed on the perijove it straddles): its size, how
+	// its sparks fall, and sometimes a cross of rays or a second, wider ring.
 	if phase < 0.025 || phase > 0.975 {
-		for a := 0.0; a < 2*math.Pi; a += 0.6 {
-			c.set(roundInt(ex+math.Cos(a)*3.2), roundInt(ey+math.Sin(a)*2.2), inkNear)
+		fly := int(math.Floor(t/europaOrbitT + 0.5))
+		gr := 1 + float64(0.18*st.vary(1107, fly))
+		rx, ry := 3.2*gr, 2.2*gr
+		turn := st.vary(1108, fly) * 0.3
+		step := 0.6 * (1 + float64(0.25*st.vary(1109, fly)))
+		for a := 0.0; a < 2*math.Pi; a += step {
+			c.set(roundInt(ex+math.Cos(a+turn)*rx), roundInt(ey+math.Sin(a+turn)*ry), inkNear)
+		}
+		switch st.pick(1110, fly, 3) {
+		case 1: // a cross of short rays
+			for _, d := range [][2]float64{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+				for s := 4.2 * gr; s < 6.5*gr; s++ {
+					c.set(roundInt(ex+float64(d[0]*s*1.4)), roundInt(ey+float64(d[1]*s*0.8)), inkMid)
+				}
+			}
+		case 2: // a fainter, wider ring of sparks
+			for a := 0.0; a < 2*math.Pi; a += step * 1.6 {
+				c.set(roundInt(ex+float64(math.Cos(a-turn)*5*gr)), roundInt(ey+float64(math.Sin(a-turn)*3.4*gr)), inkMid)
+			}
 		}
 	}
 	if st.event > 0 {
+		ev := st.eventKey()
 		p := st.eventPhase()
-		r := 2 + p*14
+		grow := 14 * (1 + float64(0.25*math.Abs(st.vary(1111, ev)))) // never smaller than the classic flash
+		r := 2 + p*grow
+		wide := 1.3 * (1 + float64(0.15*math.Abs(st.vary(1112, ev)))) // rounder or wider, never smaller
+		tall := 0.8 * (1 + float64(0.2*math.Abs(st.vary(1113, ev))))
 		c.use(matFlash)
 		for a := 0.0; a < 2*math.Pi; a += 1.4 / r {
-			c.set(roundInt(ex+math.Cos(a)*r*1.3), roundInt(ey+math.Sin(a)*r*0.8), inkNear)
+			c.set(roundInt(ex+math.Cos(a)*r*wide), roundInt(ey+math.Sin(a)*r*tall), inkNear)
 		}
 	}
 }

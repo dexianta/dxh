@@ -21,6 +21,16 @@ func astroCentre(c *dotCanvas, an spaceAnchor) (cx, cy, size float64) {
 	return w / 2, (top + bottom) / 2, clampF(math.Min(w*0.22, (bottom-top)*0.4), 18, 90)
 }
 
+// astroLoopSalt is a hash salt reseeded for the showing and for loop idx, so a layout drawn
+// with it comes out differently each time round: the salt itself at seed 0 (the classic
+// scene, the same every loop).
+func astroLoopSalt(st ambientState, salt uint32, idx int) uint32 {
+	if st.seed == 0 {
+		return salt
+	}
+	return st.mix(salt) ^ uint32(idx)*0x9E3779B1
+}
+
 // noiseGrid evaluates a smooth field once per 2×2 block of dots — the fields these scenes
 // threshold and dither change over a dozen dots or more — so full-screen scenes stay cheap
 // to redraw on every tick.
@@ -98,8 +108,8 @@ func drawPulsarField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	pulse := smoothstep(0.9, 0.995, mz) // the north beam sweeping across our line of sight
 
 	drawBackdropStars(c, 921, 0.0014)
-	drawPulsarRemnant(c, cx, cy, size)
-	drawPulsarWind(c, cx, cy, size, st.pos+st.drift*pulsarIdleRate)
+	drawPulsarRemnant(c, cx, cy, size, st)
+	drawPulsarWind(c, cx, cy, size, st.pos+st.drift*pulsarIdleRate, st)
 
 	// Beams: a narrow cone along each end of the magnetic axis, out past the screen edge,
 	// foreshortened as it swings towards or away from us; faint ghosts trail the sweep.
@@ -199,8 +209,13 @@ func drawPulsarField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	c.disc(cx, cy, rc*2.3, inkMid, func(x, y int) bool { return (x+y)%2 == 0 })
 	c.use(matPulsarCore)
 	c.disc(cx, cy, rc, inkLight, nil)
+	ev := st.eventKey() // each glitch is its own: its spikes, and the shape of its shock
 	if flash > 0.05 {
-		spike := 4 + 30*flash
+		reach := 30.0
+		if glitch > 0 {
+			reach *= 1 + float64(0.25*st.vary(961, ev))
+		}
+		spike := 4 + reach*flash
 		c.use(matPulsarCore)
 		for _, d := range [][2]float64{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
 			for s := rc; s < spike; s += 1 {
@@ -220,7 +235,7 @@ func drawPulsarField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	// Glitch: a starquake shock ring rolling out from the star.
 	if st.event > 0 {
 		p := st.eventPhase()
-		r := 3 + p*size*1.6
+		r := 3 + p*size*(1.6*(1+float64(0.15*st.vary(962, ev))))
 		ink := inkLight
 		switch {
 		case p > 0.7:
@@ -228,16 +243,27 @@ func drawPulsarField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		case p > 0.35:
 			ink = inkNear
 		}
+		wide := 1.25 * (1 + float64(0.12*st.vary(963, ev)))
+		tall := 0.85 * (1 + float64(0.12*st.vary(964, ev)))
+		gaps := 0.1 * (1 + float64(0.8*st.vary(965, ev))) // the share of the ring broken away
+		gapSalt := astroLoopSalt(st, 960, ev)
+		rings := []float64{r, r - 2.2}
+		switch st.pick(966, ev, 3) {
+		case 1: // a single sharp shock
+			rings = rings[:1]
+		case 2: // three, more widely spaced
+			rings = []float64{r, r - 3, r - 6}
+		}
 		c.use(matPulsarGlow)
-		for _, rr := range []float64{r, r - 2.2} {
+		for _, rr := range rings {
 			if rr < 2 {
 				continue
 			}
 			for a := 0.0; a < 2*math.Pi; a += 0.9 / rr {
-				if hash01(int(a*100+rr), 960) < 0.1 {
+				if hash01(int(a*100+rr), gapSalt) < gaps {
 					continue
 				}
-				c.set(roundInt(cx+math.Cos(a)*rr*1.25), roundInt(cy+math.Sin(a)*rr*0.85), ink)
+				c.set(roundInt(cx+math.Cos(a)*rr*wide), roundInt(cy+math.Sin(a)*rr*tall), ink)
 			}
 			ink = inkMid
 		}
@@ -246,25 +272,28 @@ func drawPulsarField(c *dotCanvas, an spaceAnchor, st ambientState) {
 
 // drawPulsarRemnant draws the supernova remnant the pulsar was born in, like the Crab: a web of
 // thin filaments — glowing hydrogen red, with threads of oxygen green — through a lumpy oval
-// shell, densest towards its rim, where the line of sight runs through the most of it.
-func drawPulsarRemnant(c *dotCanvas, cx, cy, size float64) {
+// shell, densest towards its rim, where the line of sight runs through the most of it. Each
+// showing tangles its web, and lumps its shell, afresh.
+func drawPulsarRemnant(c *dotCanvas, cx, cy, size float64, st ambientState) {
 	R := size * 2.1
 	n := int(R * R * 1.3)
+	sAng, sRad, sLump, sRim := st.mix(922), st.mix(923), st.mix(927), st.mix(928)
+	sWeb, sOxygen := st.mix(924), st.mix(926)
 	for k := 0; k < n; k++ {
-		a := hash01(k, 922) * 2 * math.Pi
-		q := 0.3 + 0.7*math.Sqrt(hash01(k, 923))
-		q *= 0.88 + 0.24*noise1(a*2.5, 927) // a lumpy, not circular, shell
-		if hash01(k, 928) > 0.25+0.75*smoothstep(0.5, 0.95, q) {
+		a := hash01(k, sAng) * 2 * math.Pi
+		q := 0.3 + 0.7*math.Sqrt(hash01(k, sRad))
+		q *= 0.88 + 0.24*noise1(a*2.5, sLump) // a lumpy, not circular, shell
+		if hash01(k, sRim) > 0.25+0.75*smoothstep(0.5, 0.95, q) {
 			continue
 		}
 		x := cx + math.Cos(a)*q*R*1.25
 		y := cy + math.Sin(a)*q*R*0.78
 		// Filaments: the contour lines of a smooth noise field form a tangled web.
-		if math.Abs(noise2(x*0.045+y*0.03, y*0.075-x*0.02, 924)-0.5) > 0.03 {
+		if math.Abs(noise2(x*0.045+y*0.03, y*0.075-x*0.02, sWeb)-0.5) > 0.03 {
 			continue
 		}
 		c.use(matPulsarFilament)
-		if noise2(x*0.02+3, y*0.03, 926) > 0.62 {
+		if noise2(x*0.02+3, y*0.03, sOxygen) > 0.62 {
 			c.use(matPulsarOxygen)
 		}
 		c.set(roundInt(x), roundInt(y), inkFar)
@@ -276,8 +305,10 @@ func drawPulsarRemnant(c *dotCanvas, cx, cy, size float64) {
 // of knots, wisps rippling outward, and a broad doughnut), and two jets run out along the spin
 // axis. Both belong to the spin axis, not the magnetic one, so they stay still while the beams
 // sweep round. The near side of the torus and the jet tipped towards us shine brighter
-// (Doppler boosting of the outflow).
-func drawPulsarWind(c *dotCanvas, cx, cy, size, clock float64) {
+// (Doppler boosting of the outflow). The seed beads the inner ring and breaks the wisps
+// differently each showing.
+func drawPulsarWind(c *dotCanvas, cx, cy, size, clock float64, st ambientState) {
+	sKnots, sWisps := st.mix(1907), st.mix(1908)
 	sx, sy, sz := pulsarView3(0, -1, 0) // the spin axis's north pole
 	e1x, e1y, e1z := pulsarView3(1, 0, 0)
 	e2x, e2y, e2z := pulsarView3(0, 0, 1)
@@ -314,7 +345,7 @@ func drawPulsarWind(c *dotCanvas, cx, cy, size, clock float64) {
 	// The inner ring: a thin hoop of knots where the wind hits its termination shock.
 	rI := size * 0.6
 	for th := 0.0; th < 2*math.Pi; th += 0.7 / rI {
-		knot := noise1(th*5, 1907)
+		knot := noise1(th*5, sKnots)
 		if knot < 0.42 {
 			continue
 		}
@@ -330,7 +361,7 @@ func drawPulsarWind(c *dotCanvas, cx, cy, size, clock float64) {
 		f := wrapModF(clock/90+float64(i)/2, 1)
 		rr := size * (0.64 + 0.5*f)
 		for th := 0.0; th < 2*math.Pi; th += 1.1 / rr {
-			if noise1(th*2.2+float64(i)*7.3, 1908) < 0.55+0.35*f {
+			if noise1(th*2.2+float64(i)*7.3, sWisps) < 0.55+0.35*f {
 				continue
 			}
 			x, y, _ := ring(rr, th, 0)
@@ -412,9 +443,10 @@ const (
 
 // binaryPhase is where the pair is in its life cycle: u (0..1) through the cycle, tau
 // (0..1) through the inspiral, a the separation as a share of the widest one, phi the
-// orbital phase.
+// orbital phase; n counts the cycles (each pair is a new one).
 type binaryPhase struct {
 	u, tau, a, phi float64
+	n              int
 }
 
 func binaryAt(pos, drift float64) binaryPhase {
@@ -425,7 +457,7 @@ func binaryAt(pos, drift float64) binaryPhase {
 	a := math.Pow(1-tau, 0.25)
 	span := binaryCycle * binaryMergeAt / binaryOrbitDots
 	phi := span * 1.6 * (1 - math.Pow(1-tau, 0.625))
-	return binaryPhase{u: u, tau: tau, a: a, phi: phi}
+	return binaryPhase{u: u, tau: tau, a: a, phi: phi, n: int(math.Floor(t))}
 }
 
 func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
@@ -435,13 +467,19 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	a0 := size * 1.25
 	bp := binaryAt(st.pos, st.drift)
 	clock := (st.pos + st.drift*binaryIdleRate) // for flows that don't care about the cycle
+	// Each pair is its own (per cycle, and per showing): where in their orbit the stars are,
+	// the mottling of the donor and the streaks of the disk, the merger's shell, and how the
+	// next pair gathers.
+	phi := bp.phi + binaryPhaseShift(st, bp.n)
+	cellSalt, streakSalt := astroLoopSalt(st, 973, bp.n), astroLoopSalt(st, 974, bp.n)
+	ev := st.eventKey()
 
 	drawBackdropStars(c, 971, 0.0014)
 
 	inspiral := bp.u < binaryMergeAt
 	sep := a0 * math.Max(bp.a, 0.16)
 	// Positions: the donor (A, orange) and the companion (B, hot) about the barycentre.
-	angA, angB := bp.phi, bp.phi+math.Pi
+	angA, angB := phi, phi+math.Pi
 	ax, ay := cx+math.Cos(angA)*sep*binaryDonorArm*1.15, cy+math.Sin(angA)*sep*binaryDonorArm*binarySquash
 	bx, by := cx+math.Cos(angB)*sep*(1-binaryDonorArm)*1.15, cy+math.Sin(angB)*sep*(1-binaryDonorArm)*binarySquash
 
@@ -459,7 +497,7 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				if rr < sep*0.9 {
 					continue
 				}
-				v := math.Cos(k*rr - 2*bp.phi + 2*math.Atan2(dy, dx))
+				v := math.Cos(k*rr - 2*phi + 2*math.Atan2(dy, dx))
 				if v < 0.93 {
 					continue
 				}
@@ -500,7 +538,7 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 					if cosd > 0.6 && q > 0.5 {
 						b -= 0.25 * (cosd - 0.6) / 0.4 // gravity darkening at the L1 neck
 					}
-					b -= 0.12 * smoothstep(0.55, 0.8, noise2(dx*0.35+bp.phi, dy*0.5, 973)) // convection cells
+					b -= 0.12 * smoothstep(0.55, 0.8, noise2(dx*0.35+phi, dy*0.5, cellSalt)) // convection cells
 					switch {
 					case b > 0.86:
 						c.use(matBinaryGiantCore)
@@ -536,7 +574,7 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 					}
 					s := (rd - rIn) / math.Max(rDisk-rIn, 1)
 					ang := math.Atan2(dy, dx) - spin*math.Pow(rDisk/rd, 1.5)
-					streak := noise2(math.Cos(ang)*2.5+rd*0.15, math.Sin(ang)*2.5, 974)
+					streak := noise2(math.Cos(ang)*2.5+rd*0.15, math.Sin(ang)*2.5, streakSalt)
 					if hash01(x*7+y*131, 975) > 1.05-0.55*s+0.35*(streak-0.5) {
 						continue
 					}
@@ -631,22 +669,34 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			stream()
 			donor()
 		}
-		// Enter: a nova on the companion — a flash and a shell of light.
+		// Enter: a nova on the companion — a flash and a shell of light. Each nova is its
+		// own: the flash's size, the shell's speed, shape and breaks, and sometimes a second,
+		// slower shell inside it.
 		if st.event > 0 {
 			p := st.eventPhase()
+			flare := 5 * (1 + float64(0.4*math.Abs(st.vary(992, ev)))) // never smaller than the classic
 			c.use(matFlash)
-			c.disc(bx, by, rB+5*math.Sin(p*math.Pi), inkLight, nil)
-			r := 3 + p*a0*0.9
+			c.disc(bx, by, rB+flare*math.Sin(p*math.Pi), inkLight, nil)
+			speed := 0.9 * (1 + float64(0.2*st.vary(993, ev))) // in a0s per event
+			wide, tall := 1.15, 0.7*(1+float64(0.2*st.vary(994, ev)))
+			gaps, gapSalt := 0.3*(1+float64(0.5*st.vary(995, ev))), astroLoopSalt(st, 978, ev)
+			shells := []float64{1}
+			if st.chance(996, ev, 0.45) {
+				shells = append(shells, 0.6)
+			}
 			c.use(matBinaryHot)
-			for ang := 0.0; ang < 2*math.Pi; ang += 1.5 / r {
-				if hash01(int(ang*90), 978) < 0.3 {
-					continue
+			for i, sp := range shells {
+				r := 3 + p*a0*(speed*sp)
+				for ang := 0.0; ang < 2*math.Pi; ang += 1.5 / r {
+					if hash01(int(ang*90), gapSalt) < gaps {
+						continue
+					}
+					ink := inkNear
+					if p > 0.5 || i > 0 {
+						ink = inkMid
+					}
+					c.set(roundInt(bx+math.Cos(ang)*r*wide), roundInt(by+math.Sin(ang)*r*tall), ink)
 				}
-				ink := inkNear
-				if p > 0.5 {
-					ink = inkMid
-				}
-				c.set(roundInt(bx+math.Cos(ang)*r*1.15), roundInt(by+math.Sin(ang)*r*0.7), ink)
 			}
 		}
 		return
@@ -676,10 +726,11 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		case m < 0.7:
 			ink = inkMid
 		}
+		sAng, sRad, sMat := astroLoopSalt(st, 979, bp.n), astroLoopSalt(st, 980, bp.n), astroLoopSalt(st, 981, bp.n)
 		for k := 0; k < 420; k++ {
-			ang := hash01(k, 979) * 2 * math.Pi
-			r := m * a0 * 2.2 * (0.55 + 0.45*hash01(k, 980))
-			if hash01(k, 981) < 0.5 {
+			ang := hash01(k, sAng) * 2 * math.Pi
+			r := m * a0 * 2.2 * (0.55 + 0.45*hash01(k, sRad))
+			if hash01(k, sMat) < 0.5 {
 				c.use(matKilonova)
 			} else {
 				c.use(matBinaryStream)
@@ -719,20 +770,27 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		g := (bp.u - binaryShellEnd) / (1 - binaryShellEnd)
 		e := smoothstep(0, 1, g)
 		next := binaryAt(0, -binaryStart*binaryCycle/binaryIdleRate) // the pair at the start of the next cycle
-		turn := -(1 - e) * 1.4
-		nax := cx + math.Cos(next.phi+turn)*a0*binaryDonorArm*1.15
-		nay := cy + math.Sin(next.phi+turn)*a0*binaryDonorArm*binarySquash
-		nbx := cx + math.Cos(next.phi+turn+math.Pi)*a0*(1-binaryDonorArm)*1.15
-		nby := cy + math.Sin(next.phi+turn+math.Pi)*a0*(1-binaryDonorArm)*binarySquash
+		n1 := bp.n + 1
+		nphi := next.phi + binaryPhaseShift(st, n1)
+		turn := -(1 - e) * 1.4 * (1 + float64(0.35*st.vary(997, n1)))
+		split := 0.62 + float64(0.08*st.vary(998, n1))       // the share of the cloud the donor gathers
+		spread := 1.5 * (1 + float64(0.12*st.vary(999, n1))) // how wide the cloud starts…
+		flat := 0.6 * (1 + float64(0.15*st.vary(1000, n1)))  // …and how flattened
+		sAng, sRad, sWho := astroLoopSalt(st, 982, n1), astroLoopSalt(st, 983, n1), astroLoopSalt(st, 984, n1)
+		sJx, sJy := astroLoopSalt(st, 985, n1), astroLoopSalt(st, 986, n1)
+		nax := cx + math.Cos(nphi+turn)*a0*binaryDonorArm*1.15
+		nay := cy + math.Sin(nphi+turn)*a0*binaryDonorArm*binarySquash
+		nbx := cx + math.Cos(nphi+turn+math.Pi)*a0*(1-binaryDonorArm)*1.15
+		nby := cy + math.Sin(nphi+turn+math.Pi)*a0*(1-binaryDonorArm)*binarySquash
 		for k := 0; k < 300; k++ {
-			ang := hash01(k, 982) * 2 * math.Pi
-			r := a0 * 1.5 * math.Sqrt(hash01(k, 983))
-			sx, sy := cx+math.Cos(ang)*r*1.15, cy+math.Sin(ang)*r*0.6
+			ang := hash01(k, sAng) * 2 * math.Pi
+			r := a0 * spread * math.Sqrt(hash01(k, sRad))
+			sx, sy := cx+math.Cos(ang)*r*1.15, cy+math.Sin(ang)*r*flat
 			tx, ty, mat := nax, nay, matBinaryGiant
-			if hash01(k, 984) > 0.62 {
+			if hash01(k, sWho) > split {
 				tx, ty, mat = nbx, nby, matBinaryHot
 			}
-			jx, jy := (hash01(k, 985)-0.5)*4, (hash01(k, 986)-0.5)*2
+			jx, jy := (hash01(k, sJx)-0.5)*4, (hash01(k, sJy)-0.5)*2
 			x, y := sx+(tx+jx-sx)*e, sy+(ty+jy-sy)*e
 			ink := inkFar
 			if g > 0.6 {
@@ -754,11 +812,30 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			c.disc(nbx, nby, 1+1.2*s, inkLight, nil)
 		}
 	}
-	if st.event > 0 { // a flare off the remnant
+	if st.event > 0 { // a flare off the remnant, each its own size, often with a puff of gas
 		p := st.eventPhase()
+		flare := 5 * (1 + float64(0.4*math.Abs(st.vary(992, ev)))) // never smaller than the classic
 		c.use(matFlash)
-		c.disc(cx, cy, 2+5*math.Sin(p*math.Pi), inkLight, nil)
+		c.disc(cx, cy, 2+flare*math.Sin(p*math.Pi), inkLight, nil)
+		if st.chance(1001, ev, 0.65) {
+			r := 3 + float64(p*a0*0.6*(1+float64(0.3*st.vary(1002, ev))))
+			tall := 0.6 * (1 + float64(0.3*st.vary(1003, ev)))
+			gapSalt := astroLoopSalt(st, 1004, ev)
+			c.use(matKilonova)
+			for ang := 0.0; ang < 2*math.Pi; ang += 1.5 / r {
+				if hash01(int(ang*90), gapSalt) < 0.4 {
+					continue
+				}
+				c.set(roundInt(cx+float64(math.Cos(ang)*r*1.15)), roundInt(cy+float64(math.Sin(ang)*r*tall)), inkMid)
+			}
+		}
 	}
+}
+
+// binaryPhaseShift is where in their orbit cycle n's stars are, on top of the classic phase
+// (0 at seed 0): it holds for the pair's whole life, so the stars never jump.
+func binaryPhaseShift(st ambientState, n int) float64 {
+	return math.Pi * st.vary(990, n)
 }
 
 // binaryReadout is the HUD figure: the orbital period and the countdown to the merger at the

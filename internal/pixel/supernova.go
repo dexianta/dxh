@@ -72,7 +72,8 @@ func (s *supernovaSky) detonate(pos, drift float64) bool {
 	return true
 }
 
-// snStar is one life's star: its mass, and the tilt of the ring it shed.
+// snStar is one life's star: its mass, the tilt of the ring it shed, and the small details
+// that make each life's star, dust and debris its own.
 type snStar struct {
 	mass       float64 // M☉
 	ringTilt   float64 // the ring's minor/major axis ratio (its inclination)
@@ -80,17 +81,56 @@ type snStar struct {
 	cellSalt   uint32
 	clumpSalt  uint32
 	brightSpot float64 // where on the disk the biggest convection cell rises
+
+	beads      int     // clumps in the ring that light up as beads
+	dust       float64 // how many dust clumps it has shed (per dot of radius)…
+	dustReach  float64 // …how far out they drift (in stellar radii past 1.2)…
+	dustPatchy float64 // …and how patchy they are (the share of directions left bare)
+	dimTurn    float64 // the Great Dimming's cloud: turned this far from the lower limb (radians)…
+	dimGrain   float64 // …its lumps this fine…
+	dimDrift   float64 // …drifting across the disk this way and this fast
+	fingers    float64 // the share of outer clumps drawn out into fingers…
+	fingerLen  float64 // …how long…
+	fingerBend float64 // …and how much they curl
 }
 
-func snStarAt(life int) snStar {
-	return snStar{
+// snStarAt is life's star. The seed (0: the classic scene) varies everything but its mass,
+// which the readout states: every life, and every showing, has its own star.
+func snStarAt(life int, seed uint32) snStar {
+	s := snStar{
 		mass:       12 + 13*hash01(life, 7001),
 		ringTilt:   0.3 + 0.2*hash01(life, 7002),
 		ringAngle:  (hash01(life, 7003) - 0.5) * 0.7,
 		cellSalt:   7100 + uint32(life&0xFFFF)*3,
 		clumpSalt:  7400 + uint32(life&0xFFFF)*5,
 		brightSpot: hash01(life, 7004) * 2 * math.Pi,
+		beads:      28, dust: 9, dustReach: 0.9, dustPatchy: 0.45,
+		dimGrain: 2.5, dimDrift: 40,
+		fingers: 0.55, fingerLen: 1, fingerBend: 1,
 	}
+	if seed == 0 {
+		return s
+	}
+	vary := func(salt uint32) float64 { return varyJitter(seed, salt, life) }
+	s.ringTilt = 0.27 + float64(0.26*hash01(life, varyMix(seed, 7002)))
+	s.ringAngle = (hash01(life, varyMix(seed, 7003)) - 0.5) * 0.9
+	s.cellSalt = varyMix(seed, 7100) + uint32(life&0xFFFF)*3
+	s.clumpSalt = varyMix(seed, 7400) + uint32(life&0xFFFF)*5
+	s.brightSpot = hash01(life, varyMix(seed, 7004)) * 2 * math.Pi
+	s.beads = 22 + varyPick(seed, 7010, life, 13) // 22–34
+	s.dust *= 1 + float64(0.3*vary(7011))
+	s.dustReach *= 1 + float64(0.3*vary(7012))
+	s.dustPatchy += float64(0.08 * vary(7013))
+	s.dimTurn = 0.8 * vary(7014)
+	s.dimGrain *= 1 + float64(0.3*vary(7015))
+	s.dimDrift *= 1 + float64(0.35*vary(7016))
+	if varyChance(seed, 7017, life, 0.4) {
+		s.dimDrift = -s.dimDrift
+	}
+	s.fingers *= 1 + float64(0.3*vary(7018))
+	s.fingerLen *= 1 + float64(0.25*vary(7019))
+	s.fingerBend *= 1 + float64(0.6*vary(7020))
+	return s
 }
 
 // snGeom is the scene's framing: the star's centre and size, and the reach of its debris.
@@ -121,10 +161,11 @@ func drawSupernovaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *supe
 	g := supernovaFrame(c, an)
 	t := sky.time(st.pos, st.drift)
 	u, life := snPhase(t)
-	star := snStarAt(life)
+	star := snStarAt(life, st.seed)
+	dust := st.mix(7602) // the interstellar dust's layout, per showing
 
 	drawBackdropStars(c, 1501, 0.0014)
-	drawSNDust(c)
+	drawSNDust(c, dust)
 
 	switch {
 	case u < snBreakout:
@@ -140,7 +181,7 @@ func drawSupernovaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *supe
 		lit := smoothstep(g.ring*0.92, g.ring*1.07, shell) * (1 - smoothstep(0.55, 0.88, e))
 		drawSNEjecta(c, g, star, e, shell, u, lit)
 	default:
-		next := snStarAt(life + 1)
+		next := snStarAt(life+1, st.seed)
 		grow := smoothstep(snRebirth, 1, u)
 		drawSNRing(c, g, next, 0.35*grow, 0)
 		drawSNGiant(c, g, next, t, u, grow, 0)
@@ -150,7 +191,8 @@ func drawSupernovaField(c *dotCanvas, an spaceAnchor, st ambientState, sky *supe
 	// off sheets of dust further and further out.
 	if st.event > 0 {
 		if eu, _ := snPhase(sky.time(st.eventPos, st.drift)); eu >= snBreakout && eu < snRebirth {
-			drawSNEcho(c, g, st.eventPhase())
+			ev := st.eventKey() // each echo sweeps out a little faster or slower, thicker or thinner
+			drawSNEcho(c, g, st.eventPhase(), dust, 1.3*(1+float64(0.15*st.vary(7021, ev))), 1+float64(0.3*st.vary(7022, ev)))
 		}
 	}
 }
@@ -186,8 +228,13 @@ func drawSNGiant(c *dotCanvas, g snGeom, star snStar, t, u, vis, shudder float64
 			spot := math.Exp(-((dx-bx)*(dx-bx) + (dy-by)*(dy-by)) * 5)
 			b := math.Pow(mu, 0.5) * (0.3 + 0.6*cell + 0.3*spot)
 			if dim > 0 {
-				cloud := smoothstep(0.1, 0.6, dy+0.25*noise2(dx*3, boil*0.2, star.cellSalt+5)) *
-					smoothstep(0.35, 0.65, noise2(dx*2.5+u*40, dy*2.5, star.cellSalt+6))
+				ddx, ddy := dx, dy // the cloud comes in over the lower limb, or turned from it
+				if star.dimTurn != 0 {
+					sn, cn := math.Sincos(star.dimTurn)
+					ddx, ddy = float64(dx*cn)-float64(dy*sn), float64(dy*cn)+float64(dx*sn)
+				}
+				cloud := smoothstep(0.1, 0.6, ddy+0.25*noise2(ddx*3, boil*0.2, star.cellSalt+5)) *
+					smoothstep(0.35, 0.65, noise2(ddx*star.dimGrain+u*star.dimDrift, ddy*star.dimGrain, star.cellSalt+6))
 				b *= 1 - 0.65*dim*cloud
 			}
 			if shudder > 0 {
@@ -215,11 +262,11 @@ func drawSNGiant(c *dotCanvas, g snGeom, star snStar, t, u, vis, shudder float64
 	}
 	// The dust it has shed: faint clumps drifting out beyond the disk.
 	c.use(matSNDust)
-	n := int(g.r * 9 * vis)
+	n := int(g.r * star.dust * vis)
 	for k := 0; k < n; k++ {
 		a := hash01(k, star.clumpSalt) * 2 * math.Pi
-		d := g.r * (1.2 + 0.9*math.Pow(hash01(k, star.clumpSalt+1), 0.7))
-		if noise2(math.Cos(a)*3+7, math.Sin(a)*3, star.clumpSalt+2) < 0.45 {
+		d := g.r * (1.2 + star.dustReach*math.Pow(hash01(k, star.clumpSalt+1), 0.7))
+		if noise2(math.Cos(a)*3+7, math.Sin(a)*3, star.clumpSalt+2) < star.dustPatchy {
 			continue
 		}
 		c.set(roundInt(g.cx+math.Cos(a)*d*snStretch), roundInt(g.cy+math.Sin(a)*d), inkFar)
@@ -251,9 +298,9 @@ func drawSNRing(c *dotCanvas, g snGeom, star snStar, faint, lit float64) {
 		return
 	}
 	c.use(matSNHotspot)
-	const beads = 28
+	beads := star.beads
 	for k := 0; k < beads; k++ {
-		a := (float64(k) + 0.6*hash01(k, star.clumpSalt+20)) / beads * 2 * math.Pi
+		a := (float64(k) + 0.6*hash01(k, star.clumpSalt+20)) / float64(beads) * 2 * math.Pi
 		on := smoothstep(hash01(k, star.clumpSalt+21)*0.6, hash01(k, star.clumpSalt+21)*0.6+0.4, lit)
 		if on <= 0.05 {
 			continue
@@ -397,12 +444,12 @@ func drawSNEjecta(c *dotCanvas, g snGeom, star snStar, e, shell, u, lit float64)
 		layer := snLayers[min(len(snLayers)-1, int(math.Pow(hash01(k, star.clumpSalt+42), 0.8)*float64(len(snLayers))))]
 		frac := layer.from + (layer.to-layer.from)*hash01(k, star.clumpSalt+43)
 		size := 0.08 + 0.1*hash01(k, star.clumpSalt+44)
-		finger := layer.from >= 0.76 && hash01(k, star.clumpSalt+45) < 0.55
+		finger := layer.from >= 0.76 && hash01(k, star.clumpSalt+45) < star.fingers
 		c.use(layer.mat)
 		if finger {
 			// Strands follow the same knots as the debris cloud and fan inward from them.
-			length := 0.13 + 0.22*hash01(k, star.clumpSalt+50)
-			bend := (hash01(k, star.clumpSalt+51) - 0.5) * 0.75
+			length := (0.13 + 0.22*hash01(k, star.clumpSalt+50)) * star.fingerLen
+			bend := (hash01(k, star.clumpSalt+51) - 0.5) * 0.75 * star.fingerBend
 			projection := math.Sqrt(1 - z*z)
 			for q := 0.0; q < 1; q += 0.75 / (shell * length) {
 				r := shell * (frac - length*q) * projection
@@ -450,12 +497,13 @@ func drawSNEjecta(c *dotCanvas, g snGeom, star snStar, e, shell, u, lit float64)
 	}
 }
 
-// drawSNDust draws faint sheets of interstellar dust across the sky (where light echoes show).
-func drawSNDust(c *dotCanvas) {
+// drawSNDust draws faint sheets of interstellar dust across the sky (where light echoes show),
+// laid out by salt (st.mix(7602): the classic sky at seed 0).
+func drawSNDust(c *dotCanvas, salt uint32) {
 	c.use(matSNDust)
 	for y := 0; y < c.h; y++ {
 		for x := (y * 7) % 5; x < c.w; x += 5 {
-			if snDustAt(float64(x), float64(y)) > 0.64 && hash01(y*c.w+x, 7601) < 0.22 {
+			if snDustAt(float64(x), float64(y), salt) > 0.64 && hash01(y*c.w+x, 7601) < 0.22 {
 				c.set(x, y, inkFar)
 			}
 		}
@@ -463,15 +511,16 @@ func drawSNDust(c *dotCanvas) {
 }
 
 // snDustAt is the interstellar dust's density at a dot, in [0, 1).
-func snDustAt(x, y float64) float64 {
-	return 0.65*noise2(x/46, y/22, 7602) + 0.35*noise2(x/13, y/8, 7603)
+func snDustAt(x, y float64, salt uint32) float64 {
+	return 0.65*noise2(x/46, y/22, salt) + 0.35*noise2(x/13, y/8, salt+1)
 }
 
 // drawSNEcho draws a light echo at event phase p: the flash's light reaching ever more distant
-// dust and scattering towards us, so a ring sweeps outward wherever there's dust to light.
-func drawSNEcho(c *dotCanvas, g snGeom, p float64) {
-	r := g.r*0.8 + p*g.reach*1.3
-	width := 2.5 + 3*p
+// dust and scattering towards us, so a ring sweeps outward wherever there's dust to light:
+// speed reaches per event (1.3 classic), its ring spread times as thick (1 classic).
+func drawSNEcho(c *dotCanvas, g snGeom, p float64, dust uint32, speed, spread float64) {
+	r := g.r*0.8 + p*g.reach*speed
+	width := (2.5 + 3*p) * spread
 	ink := inkLight
 	if p > 0.55 {
 		ink = inkNear
@@ -481,7 +530,7 @@ func drawSNEcho(c *dotCanvas, g snGeom, p float64) {
 		for w := -width; w <= width; w += 1 {
 			rr := r + w
 			x, y := g.cx+math.Cos(a)*rr*snStretch, g.cy+math.Sin(a)*rr
-			d := snDustAt(x, y)
+			d := snDustAt(x, y, dust)
 			if d < 0.5 || !dither(roundInt(x), roundInt(y), (d-0.45)*3*(1-math.Abs(w)/width)) {
 				continue
 			}
@@ -502,7 +551,7 @@ func supernovaReadout(st ambientState, sky *supernovaSky) string {
 	}
 	switch {
 	case u < snNeutrinos:
-		base := fmt.Sprintf("red supergiant · %.0f M☉", snStarAt(life).mass)
+		base := fmt.Sprintf("red supergiant · %.0f M☉", snStarAt(life, 0).mass) // the mass never varies
 		if u >= snDimFrom && u < snDimTo {
 			return base + " · dimming"
 		}

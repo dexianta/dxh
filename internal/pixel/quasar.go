@@ -76,12 +76,15 @@ func drawQuasarField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		flare = 1 - st.eventPhase()
 	}
 
+	// The lobes and the neighbours only show at the widest view, so they can change from one
+	// zoom out to the next (the lap flips when the view is closest in).
+	lap := int(math.Floor(t))
 	drawBackdropStars(c, 1601, 0.0012)
 	if z > 4.2 {
-		drawQNeighbours(c, v, smoothstep(4.2, 5, z))
+		drawQNeighbours(c, v, smoothstep(4.2, 5, z), st, lap)
 	}
 	if z > 3.4 {
-		drawQLobes(c, v, smoothstep(3.4, 4.4, z), clock)
+		drawQLobes(c, v, smoothstep(3.4, 4.4, z), clock, st, lap)
 	}
 	if z > 2.2 {
 		drawQHost(c, v, smoothstep(2.2, 3.2, z), z)
@@ -89,13 +92,15 @@ func drawQuasarField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	if z > 0.6 && z < 4.2 {
 		drawQCones(c, v, smoothstep(0.6, 1.4, z)*(1-smoothstep(3.2, 4.2, z)))
 	}
-	drawQJets(c, v, clock)
+	drawQJets(c, v, clock, st)
 	if z < 2 {
 		drawQDisk(c, v, 1-smoothstep(1.2, 2, z), clock)
 	}
-	drawQCore(c, v, size, smoothstep(0.8, 1.6, z), flare)
+	// Each flare is its own: brighter or softer, its knot bigger or smaller.
+	ev := st.eventKey()
+	drawQCore(c, v, size, smoothstep(0.8, 1.6, z), flare*(1+float64(0.2*st.vary(1671, ev))))
 	if st.event > 0 {
-		drawQFlareKnot(c, v, st.eventPhase())
+		drawQFlareKnotSized(c, v, st.eventPhase(), 1+float64(0.25*st.vary(1672, ev)), 1.8*(1+float64(0.2*st.vary(1673, ev))))
 	}
 }
 
@@ -261,9 +266,15 @@ func drawQHost(c *dotCanvas, v qView, vis, z float64) {
 // qKnots are where the bright knots sit along the jet (fractions of its length).
 var qKnots = [...]float64{0.004, 0.012, 0.03, 0.07, 0.13, 0.22, 0.34, 0.5, 0.66, 0.82}
 
-// drawQJets draws straight jets with a bright spine and folds in the surrounding flow.
-func drawQJets(c *dotCanvas, v qView, clock float64) {
+// drawQJets draws straight jets with a bright spine and folds in the surrounding flow. The
+// seed slides the bright knots a little along the jet and reshuffles the flow's texture.
+func drawQJets(c *dotCanvas, v qView, clock float64, st ambientState) {
 	px, py := -v.sa*snStretch, v.ca
+	knots := qKnots
+	for i := range knots {
+		knots[i] *= 1 + float64(0.2*st.vary(1633, i))
+	}
+	flowSalt, gapSalt := st.mix(1632), st.mix(1631)
 	for _, side := range []float64{1, -1} {
 		near := side > 0
 		lenDots := qJetLy * v.k
@@ -279,14 +290,14 @@ func drawQJets(c *dotCanvas, v qView, clock float64) {
 			}
 			f := r / qJetLy
 			flow := math.Log1p(r)
-			knot := smoothstep(0.53, 0.80, noise1(flow*4, 1632)) * (1 - smoothstep(0.002, 0.025, f))
-			for _, kf := range qKnots {
+			knot := smoothstep(0.53, 0.80, noise1(flow*4, flowSalt)) * (1 - smoothstep(0.002, 0.025, f))
+			for _, kf := range knots {
 				d := (f - kf) / (kf*0.22 + 0.001)
 				knot = math.Max(knot, math.Exp(-d*d))
 			}
 			ink, mat := inkNear, matQJet
 			if !near {
-				if noise1(flow*5, 1631) < 0.45 {
+				if noise1(flow*5, gapSalt) < 0.45 {
 					continue
 				}
 				ink, mat = inkFar, matQJetSheath
@@ -315,30 +326,37 @@ func drawQJets(c *dotCanvas, v qView, clock float64) {
 
 // drawQLobes draws where the jets end: a compact hotspot where each slams into intergalactic
 // gas, and the radio lobe billowing back from it (false colour, as radio maps show them).
-func drawQLobes(c *dotCanvas, v qView, vis, clock float64) {
+// Each zoom out (lap) billows its lobes into a slightly different shape.
+func drawQLobes(c *dotCanvas, v qView, vis, clock float64, st ambientState, lap int) {
 	if vis <= 0.02 {
 		return
 	}
 	for _, side := range []float64{1, -1} {
+		sideIdx := 2*lap + int(side+1)/2
+		long := 1.5 * (1 + float64(0.15*st.vary(1643, sideIdx)))
+		wide := 0.75 * (1 + float64(0.18*st.vary(1644, sideIdx)))
+		lumpSalt := astroLoopSalt(st, 1641+uint32(side+1), lap)
+		filSalt := astroLoopSalt(st, 1646+uint32(side+1), lap)
 		hx, hy := v.at(side*qJetLy, 0)
 		lx, ly := v.at(side*(qJetLy-qLobeLy*0.55), 0)
 		rl := qLobeLy * v.k
 		if rl < 1.5 {
 			continue
 		}
-		for y := max(0, int(ly-rl*1.3)); y <= min(c.h-1, int(ly+rl*1.3)); y++ {
-			for x := max(0, int(lx-rl*1.6*snStretch)); x <= min(c.w-1, int(lx+rl*1.6*snStretch)); x++ {
+		box := rl * max(1, long/1.5, wide/0.75) // room for a longer or wider lobe
+		for y := max(0, int(ly-box*1.3)); y <= min(c.h-1, int(ly+box*1.3)); y++ {
+			for x := max(0, int(lx-box*1.6*snStretch)); x <= min(c.w-1, int(lx+box*1.6*snStretch)); x++ {
 				// Lobe coordinates: along the jet (u) and across it (w).
 				dx, dy := (float64(x)-lx)/snStretch, float64(y)-ly
 				u := (dx*v.ca + dy*v.sa) / rl * side
 				w := (-dx*v.sa + dy*v.ca) / rl
-				shape := (u*u)/(1.5*1.5) + w*w/(0.75*0.75)
-				lumpy := 0.75 + 0.5*noise2(u*2.5+clock*0.002, w*2.5, 1641+uint32(side+1))
+				shape := (u*u)/(long*long) + w*w/(wide*wide)
+				lumpy := 0.75 + 0.5*noise2(u*2.5+clock*0.002, w*2.5, lumpSalt)
 				if shape > lumpy {
 					continue
 				}
 				edge := smoothstep(0.50, 1, shape/lumpy)
-				filament := noise2(u*5+clock*0.004, w*6, 1646+uint32(side+1))
+				filament := noise2(u*5+clock*0.004, w*6, filSalt)
 				dens := (0.10 + 0.25*edge + 0.25*filament) * vis
 				if !dither(x, y, dens) {
 					continue
@@ -360,18 +378,21 @@ func drawQLobes(c *dotCanvas, v qView, vis, clock float64) {
 }
 
 // drawQNeighbours draws the galaxies around it at the widest view: the quasar's group, and
-// fainter ones far behind.
-func drawQNeighbours(c *dotCanvas, v qView, vis float64) {
+// fainter ones far behind. Each zoom out finds a different neighbourhood.
+func drawQNeighbours(c *dotCanvas, v qView, vis float64, st ambientState, lap int) {
 	c.use(matQNeighbour)
-	for k := 0; k < 14; k++ {
-		ang := hash01(k, 1651) * 2 * math.Pi
-		dist := 0.5e6 + 2.4e6*hash01(k, 1652)
+	n := [...]int{14, 12, 16, 13, 15}[st.pick(1655, lap, 5)]
+	sAng, sDist := astroLoopSalt(st, 1651, lap), astroLoopSalt(st, 1652, lap)
+	sSize, sFlat := astroLoopSalt(st, 1653, lap), astroLoopSalt(st, 1654, lap)
+	for k := 0; k < n; k++ {
+		ang := hash01(k, sAng) * 2 * math.Pi
+		dist := 0.5e6 + 2.4e6*hash01(k, sDist)
 		x, y := v.at(math.Cos(ang)*dist, math.Sin(ang)*dist)
-		r := (12e3 + 30e3*hash01(k, 1653)) * v.k
+		r := (12e3 + 30e3*hash01(k, sSize)) * v.k
 		if r < 0.6 {
 			r = 0.6
 		}
-		q := 0.4 + 0.5*hash01(k, 1654)
+		q := 0.4 + 0.5*hash01(k, sFlat)
 		for yy := int(y - r); yy <= int(y+r); yy++ {
 			for xx := int(x - r*snStretch); xx <= int(x+r*snStretch); xx++ {
 				dx, dy := (float64(xx)-x)/snStretch/r, (float64(yy)-y)/r/q
@@ -412,13 +433,17 @@ func drawQCore(c *dotCanvas, v qView, size, point, flare float64) {
 }
 
 // drawQFlareKnot draws the knot a flare launches: a bright blob racing out down the near jet.
-func drawQFlareKnot(c *dotCanvas, v qView, p float64) {
+func drawQFlareKnot(c *dotCanvas, v qView, p float64) { drawQFlareKnotSized(c, v, p, 1, 1.8) }
+
+// drawQFlareKnotSized draws the flare's knot scaled by size, its glow reaching halo times the
+// knot's radius.
+func drawQFlareKnotSized(c *dotCanvas, v qView, p, size, halo float64) {
 	visible := max(0, min(qJetLy*v.k, (float64(c.w)-1-v.cx)/(v.ca*snStretch), v.cy/-v.sa))
 	s := min(4, visible) + p*max(0, visible-4)*qFlareKnots
 	x, y := v.cx+v.ca*s*snStretch, v.cy+v.sa*s
-	r := 3.4 - 1.4*p
+	r := (3.4 - 1.4*p) * size
 	c.use(matQJet)
-	c.disc(x, y, r*1.8*snStretch, inkNear, func(x, y int) bool { return (x+y)%2 == 0 })
+	c.disc(x, y, r*halo*snStretch, inkNear, func(x, y int) bool { return (x+y)%2 == 0 })
 	c.use(matQKnot)
 	c.disc(x, y, r*snStretch, inkLight, nil)
 }
