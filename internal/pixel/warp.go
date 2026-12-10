@@ -104,7 +104,7 @@ func drawWarpSky(c *dotCanvas, st ambientState) {
 		if st.chance(414, ev, 0.5) && eventAge >= 2 {
 			r2 := 4 + float64(float64(eventAge-2)*speed)
 			for a := 0.0; a < 2*math.Pi; a += step * 2 {
-				c.set(roundInt(cx+math.Cos(a+turn)*r2), roundInt(cy+math.Sin(a+turn)*r2*squash), inkNear)
+				c.set(roundInt(cx+float64(math.Cos(a+turn)*r2)), roundInt(cy+float64(math.Sin(a+turn)*r2*squash)), inkNear)
 			}
 		}
 	}

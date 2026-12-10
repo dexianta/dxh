@@ -38,8 +38,8 @@ func astroAFrame(mo *Motion, sc Scene, cols, rows int, an Anchor) *dotCanvas {
 	return c
 }
 
-// litCells counts the cells with any dot lit.
-func litCells(c *dotCanvas) (n int) {
+// astroALitCells counts the cells with any dot lit.
+func astroALitCells(c *dotCanvas) (n int) {
 	for row := 0; row < (c.h+3)/4; row++ {
 		for col := 0; col < (c.w+1)/2; col++ {
 			if bits, _, _ := c.cell(col, row); bits != 0 {
@@ -50,8 +50,8 @@ func litCells(c *dotCanvas) (n int) {
 	return n
 }
 
-// changedCells counts the cells that differ between two frames of the same size.
-func changedCells(a, b *dotCanvas) (n int) {
+// astroAChangedCells counts the cells that differ between two frames of the same size.
+func astroAChangedCells(a, b *dotCanvas) (n int) {
 	for row := 0; row < (a.h+3)/4; row++ {
 		for col := 0; col < (a.w+1)/2; col++ {
 			ab, ai, am := a.cell(col, row)
@@ -71,11 +71,11 @@ func TestAstroAVarietyOpensAndSurvivesALongClock(t *testing.T) {
 	for _, sc := range astroAScenes {
 		for _, seed := range varietySeeds {
 			fresh := Motion{Seed: seed}
-			if n := litCells(astroAFrame(&fresh, sc, 180, 56, an)); n < 200 {
+			if n := astroALitCells(astroAFrame(&fresh, sc, 180, 56, an)); n < 200 {
 				t.Errorf("%s seed %#x: only %d lit cells on a fresh clock", sc, seed, n)
 			}
 			old := Motion{Pos: 2e6, Drift: 5e5, Vel: 1, Seed: seed}
-			if n := litCells(astroAFrame(&old, sc, 180, 56, an)); n < 40 {
+			if n := astroALitCells(astroAFrame(&old, sc, 180, 56, an)); n < 40 {
 				t.Errorf("%s seed %#x: only %d lit cells on a long-running clock", sc, seed, n)
 			}
 		}
@@ -92,10 +92,10 @@ func TestAstroAVarietyDiffersAndRepeats(t *testing.T) {
 		for _, seed := range varietySeeds[1:] {
 			a, b := Motion{Pos: 400, Seed: seed}, Motion{Pos: 400, Seed: seed}
 			fa, fb := astroAFrame(&a, sc, 120, 40, an), astroAFrame(&b, sc, 120, 40, an)
-			if changedCells(fa, fb) != 0 {
+			if astroAChangedCells(fa, fb) != 0 {
 				t.Errorf("%s seed %#x: the same state drew two different frames", sc, seed)
 			}
-			if changedCells(fa, base) == 0 {
+			if astroAChangedCells(fa, base) == 0 {
 				t.Errorf("%s seed %#x: looks just like the classic scene", sc, seed)
 			}
 		}
@@ -125,7 +125,7 @@ func TestAstroAVarietyEnterShowsInPicture(t *testing.T) {
 	shows := func(sc Scene, pos, eventPos float64, seed uint32) (int, Motion) {
 		quiet := Motion{Pos: pos, Seed: seed}
 		event := Motion{Pos: pos, Seed: seed, Event: pixelEventTicks - 3, EventPos: eventPos}
-		return changedCells(astroAFrame(&quiet, sc, 120, 40, an), astroAFrame(&event, sc, 120, 40, an)), event
+		return astroAChangedCells(astroAFrame(&quiet, sc, 120, 40, an), astroAFrame(&event, sc, 120, 40, an)), event
 	}
 	for _, sc := range astroAScenes {
 		for _, pos := range astroAMoments[sc] {
@@ -136,7 +136,7 @@ func TestAstroAVarietyEnterShowsInPicture(t *testing.T) {
 			for _, seed := range varietySeeds {
 				for k, eventPos := range []float64{pos, pos - 13.7, pos - 91.3} {
 					n, event := shows(sc, pos, eventPos, seed)
-					if n < 6 || n < classic*6/10 {
+					if n < min(12, classic) || n < classic*6/10 {
 						t.Errorf("%s at %.0f seed %#x Enter %d: only %d cells change (classic %d)", sc, pos, seed, k, n, classic)
 					}
 					if want, ok := notes[sc]; ok && (sc != SceneBinary || pos < 1500) {
@@ -145,6 +145,22 @@ func TestAstroAVarietyEnterShowsInPicture(t *testing.T) {
 						}
 					}
 				}
+			}
+		}
+	}
+}
+
+// Every Enter is its own: at a varied seed, Enters fired at different moments draw differently.
+func TestAstroAVarietyEntersDiffer(t *testing.T) {
+	Warm()
+	an := CenteredAnchor(120, 40)
+	for _, sc := range astroAScenes {
+		pos := astroAMoments[sc][1]
+		for _, seed := range varietySeeds[1:] {
+			a := Motion{Pos: pos, Seed: seed, Event: pixelEventTicks - 3, EventPos: pos - 13.7}
+			b := Motion{Pos: pos, Seed: seed, Event: pixelEventTicks - 3, EventPos: pos - 91.3}
+			if astroAChangedCells(astroAFrame(&a, sc, 120, 40, an), astroAFrame(&b, sc, 120, 40, an)) == 0 {
+				t.Errorf("%s seed %#x: two Enters drew the same", sc, seed)
 			}
 		}
 	}
@@ -168,7 +184,7 @@ func TestAstroAVarietySeamsDontJump(t *testing.T) {
 			jump := func(seed uint32) int {
 				a := Motion{Pos: seam - step/2, Seed: seed}
 				b := Motion{Pos: seam + step/2, Seed: seed}
-				return changedCells(astroAFrame(&a, sc, 120, 40, an), astroAFrame(&b, sc, 120, 40, an))
+				return astroAChangedCells(astroAFrame(&a, sc, 120, 40, an), astroAFrame(&b, sc, 120, 40, an))
 			}
 			classic := jump(0)
 			for _, seed := range varietySeeds[1:] {
@@ -193,7 +209,7 @@ func TestAstroAVarietyKeepsThePace(t *testing.T) {
 			mo.Key(false)
 			mo.Step(sc, true)
 			next := astroAFrame(&mo, sc, 120, 40, an)
-			total += changedCells(prev, next)
+			total += astroAChangedCells(prev, next)
 			prev = next
 		}
 		return float64(total) / 24

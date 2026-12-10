@@ -235,22 +235,22 @@ func drawEuropaField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		case 1: // a cross of short rays
 			for _, d := range [][2]float64{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
 				for s := 4.2 * gr; s < 6.5*gr; s++ {
-					c.set(roundInt(ex+d[0]*s*1.4), roundInt(ey+d[1]*s*0.8), inkMid)
+					c.set(roundInt(ex+float64(d[0]*s*1.4)), roundInt(ey+float64(d[1]*s*0.8)), inkMid)
 				}
 			}
 		case 2: // a fainter, wider ring of sparks
 			for a := 0.0; a < 2*math.Pi; a += step * 1.6 {
-				c.set(roundInt(ex+math.Cos(a-turn)*5*gr), roundInt(ey+math.Sin(a-turn)*3.4*gr), inkMid)
+				c.set(roundInt(ex+float64(math.Cos(a-turn)*5*gr)), roundInt(ey+float64(math.Sin(a-turn)*3.4*gr)), inkMid)
 			}
 		}
 	}
 	if st.event > 0 {
 		ev := st.eventKey()
 		p := st.eventPhase()
-		grow := 14 * (1 + float64(0.25*st.vary(1111, ev)))
+		grow := 14 * (1 + float64(0.25*math.Abs(st.vary(1111, ev)))) // never smaller than the classic flash
 		r := 2 + p*grow
-		wide := 1.3 * (1 + float64(0.15*st.vary(1112, ev)))
-		tall := 0.8 * (1 + float64(0.15*st.vary(1113, ev)))
+		wide := 1.3 * (1 + float64(0.15*math.Abs(st.vary(1112, ev)))) // rounder or wider, never smaller
+		tall := 0.8 * (1 + float64(0.2*math.Abs(st.vary(1113, ev))))
 		c.use(matFlash)
 		for a := 0.0; a < 2*math.Pi; a += 1.4 / r {
 			c.set(roundInt(ex+math.Cos(a)*r*wide), roundInt(ey+math.Sin(a)*r*tall), inkNear)

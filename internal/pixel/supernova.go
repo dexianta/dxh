@@ -112,7 +112,7 @@ func snStarAt(life int, seed uint32) snStar {
 		return s
 	}
 	vary := func(salt uint32) float64 { return varyJitter(seed, salt, life) }
-	s.ringTilt = 0.27 + 0.26*hash01(life, varyMix(seed, 7002))
+	s.ringTilt = 0.27 + float64(0.26*hash01(life, varyMix(seed, 7002)))
 	s.ringAngle = (hash01(life, varyMix(seed, 7003)) - 0.5) * 0.9
 	s.cellSalt = varyMix(seed, 7100) + uint32(life&0xFFFF)*3
 	s.clumpSalt = varyMix(seed, 7400) + uint32(life&0xFFFF)*5
@@ -120,7 +120,7 @@ func snStarAt(life int, seed uint32) snStar {
 	s.beads = 22 + varyPick(seed, 7010, life, 13) // 22–34
 	s.dust *= 1 + float64(0.3*vary(7011))
 	s.dustReach *= 1 + float64(0.3*vary(7012))
-	s.dustPatchy += 0.08 * vary(7013)
+	s.dustPatchy += float64(0.08 * vary(7013))
 	s.dimTurn = 0.8 * vary(7014)
 	s.dimGrain *= 1 + float64(0.3*vary(7015))
 	s.dimDrift *= 1 + float64(0.35*vary(7016))

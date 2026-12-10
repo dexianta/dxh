@@ -57,11 +57,29 @@ func (g cometGeom) lapped(st ambientState) cometGeom {
 		return g
 	}
 	k, ease := cometLap(st)
-	peri := func(n int) float64 { return 0.2 + 0.15*st.vary(1020, n) }
-	squash := func(n int) float64 { return cometSquash * (1 + float64(0.12*st.vary(1021, n))) }
+	up0, down0 := cometReach(g.peri)
+	peri := func(n int) float64 { return 0.2 + float64(0.15*st.vary(1020, n)) }
+	squash := func(n int) float64 {
+		// Seen a little more or less edge-on, but never reaching higher or lower on screen
+		// than the classic orbit does, so it stays in the open area.
+		up, down := cometReach(peri(n))
+		return min(cometSquash*(1+float64(0.12*st.vary(1021, n))), cometSquash*up0/up, cometSquash*down0/down)
+	}
 	g.peri = peri(k) + float64((peri(k+1)-peri(k))*ease)
 	g.squash = squash(k) + float64((squash(k+1)-squash(k))*ease)
 	return g
+}
+
+// cometReach is how far the orbit reaches above and below the sun, unsquashed, per unit of
+// semi-major axis, with perihelion towards peri.
+func cometReach(peri float64) (up, down float64) {
+	for i := 0; i < 256; i++ {
+		nu := float64(i) / 256 * 2 * math.Pi
+		r := (1 - cometEcc*cometEcc) / (1 + cometEcc*math.Cos(nu))
+		y := float64(math.Sin(peri+nu) * r)
+		up, down = max(up, -y), max(down, y)
+	}
+	return up, down
 }
 
 // cometPhase is the orbital phase (0 at perihelion).
@@ -299,7 +317,7 @@ func drawCometField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	c.use(matCometComa)
 	spin := t * 0.05
 	lap, _ := cometLap(st)
-	jets := [...]int{3, 2, 4, 3}[st.pick(1022, lap, 4)]
+	jets := [...]int{3, 4, 3}[st.pick(1022, lap, 3)]
 	apart := 0.7 * (1 + float64(0.2*st.vary(1023, lap)))
 	curl := 0.45 * (1 + float64(0.3*st.vary(1024, lap)))
 	sway := 0.35 * (1 + float64(0.3*st.vary(1025, lap)))

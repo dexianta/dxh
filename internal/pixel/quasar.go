@@ -343,8 +343,9 @@ func drawQLobes(c *dotCanvas, v qView, vis, clock float64, st ambientState, lap 
 		if rl < 1.5 {
 			continue
 		}
-		for y := max(0, int(ly-rl*1.3)); y <= min(c.h-1, int(ly+rl*1.3)); y++ {
-			for x := max(0, int(lx-rl*1.6*snStretch)); x <= min(c.w-1, int(lx+rl*1.6*snStretch)); x++ {
+		box := rl * max(1, long/1.5, wide/0.75) // room for a longer or wider lobe
+		for y := max(0, int(ly-box*1.3)); y <= min(c.h-1, int(ly+box*1.3)); y++ {
+			for x := max(0, int(lx-box*1.6*snStretch)); x <= min(c.w-1, int(lx+box*1.6*snStretch)); x++ {
 				// Lobe coordinates: along the jet (u) and across it (w).
 				dx, dy := (float64(x)-lx)/snStretch, float64(y)-ly
 				u := (dx*v.ca + dy*v.sa) / rl * side

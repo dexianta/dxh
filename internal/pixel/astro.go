@@ -674,7 +674,7 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		// slower shell inside it.
 		if st.event > 0 {
 			p := st.eventPhase()
-			flare := 5 * (1 + float64(0.4*st.vary(992, ev)))
+			flare := 5 * (1 + float64(0.4*math.Abs(st.vary(992, ev)))) // never smaller than the classic
 			c.use(matFlash)
 			c.disc(bx, by, rB+flare*math.Sin(p*math.Pi), inkLight, nil)
 			speed := 0.9 * (1 + float64(0.2*st.vary(993, ev))) // in a0s per event
@@ -773,7 +773,7 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		n1 := bp.n + 1
 		nphi := next.phi + binaryPhaseShift(st, n1)
 		turn := -(1 - e) * 1.4 * (1 + float64(0.35*st.vary(997, n1)))
-		split := 0.62 + 0.08*st.vary(998, n1)                // the share of the cloud the donor gathers
+		split := 0.62 + float64(0.08*st.vary(998, n1))       // the share of the cloud the donor gathers
 		spread := 1.5 * (1 + float64(0.12*st.vary(999, n1))) // how wide the cloud starts…
 		flat := 0.6 * (1 + float64(0.15*st.vary(1000, n1)))  // …and how flattened
 		sAng, sRad, sWho := astroLoopSalt(st, 982, n1), astroLoopSalt(st, 983, n1), astroLoopSalt(st, 984, n1)
@@ -812,11 +812,23 @@ func drawBinaryField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			c.disc(nbx, nby, 1+1.2*s, inkLight, nil)
 		}
 	}
-	if st.event > 0 { // a flare off the remnant, each its own size
+	if st.event > 0 { // a flare off the remnant, each its own size, often with a puff of gas
 		p := st.eventPhase()
-		flare := 5 * (1 + float64(0.4*st.vary(992, ev)))
+		flare := 5 * (1 + float64(0.4*math.Abs(st.vary(992, ev)))) // never smaller than the classic
 		c.use(matFlash)
 		c.disc(cx, cy, 2+flare*math.Sin(p*math.Pi), inkLight, nil)
+		if st.chance(1001, ev, 0.65) {
+			r := 3 + float64(p*a0*0.6*(1+float64(0.3*st.vary(1002, ev))))
+			tall := 0.6 * (1 + float64(0.3*st.vary(1003, ev)))
+			gapSalt := astroLoopSalt(st, 1004, ev)
+			c.use(matKilonova)
+			for ang := 0.0; ang < 2*math.Pi; ang += 1.5 / r {
+				if hash01(int(ang*90), gapSalt) < 0.4 {
+					continue
+				}
+				c.set(roundInt(cx+float64(math.Cos(ang)*r*1.15)), roundInt(cy+float64(math.Sin(ang)*r*tall)), inkMid)
+			}
+		}
 	}
 }
 
