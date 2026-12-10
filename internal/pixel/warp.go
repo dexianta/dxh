@@ -18,12 +18,25 @@ const (
 	warpIdleDrift = 0.04 // dots of travel per tick while holding (~2% of a cruising pace; a star takes ~2 min to cross)
 )
 
-// drawWarpField paints the stars for one frame onto c (vanishing point at the centre).
+// drawWarpField paints the classic stars for one frame onto c (vanishing point at the centre).
 func drawWarpField(c *dotCanvas, pos, vel float64, event int) {
+	drawWarpSky(c, ambientState{pos: pos, vel: vel, event: event})
+}
+
+// drawWarpSky paints the stars for one frame onto c: distance travelled is pos plus idle
+// drift. The seed reshuffles the field and its mix of near, far and harness-coloured stars
+// a little for each showing, and each warp jump's ring of light bursts out a little
+// differently.
+func drawWarpSky(c *dotCanvas, st ambientState) {
+	pos, vel, event := st.pos+st.drift, st.vel, st.event
 	w, h := float64(c.w), float64(c.h)
 	cx, cy := w/2, h/2
 	scale := w * 0.17 // a star at the far plane with lateral offset 1 sits this far out
-	n := int(math.Min(320, math.Max(60, w*h/230)))
+	n := int(math.Min(320, math.Max(60, w*h/230*(1+float64(0.08*st.vary(405, 0))))))
+	sTheta, sLateral, sPhase, sHero := st.mix(401), st.mix(402), st.mix(403), st.mix(404)
+	heroShare := 0.1 * (1 + float64(0.4*st.vary(406, 0))) // the share of stars in the harness colour
+	nearZ := 0.22 * (1 + float64(0.18*st.vary(407, 0)))   // closer than this a star shines brightest…
+	midZ := 0.5 * (1 + float64(0.12*st.vary(408, 0)))     // …and closer than this, brighter than the far ones
 	eventAge := 0
 	if event > 0 {
 		eventAge = pixelEventTicks - event
@@ -37,12 +50,12 @@ func drawWarpField(c *dotCanvas, pos, vel float64, event int) {
 	}
 	travel := pos / warpCycleDots
 	if boost > 0.02 {
-		drawHyperspaceStrips(c, cx, cy, scale, travel, boost)
+		drawHyperspaceStripsTurned(c, cx, cy, scale, travel, boost, st.vary(409, 0))
 	}
 	for i := 0; i < n; i++ {
-		theta := hash01(i, 401) * 2 * math.Pi
-		lateral := 0.15 + 0.85*math.Sqrt(hash01(i, 402))
-		phase := hash01(i, 403)
+		theta := hash01(i, sTheta) * 2 * math.Pi
+		lateral := 0.15 + 0.85*math.Sqrt(hash01(i, sLateral))
+		phase := hash01(i, sPhase)
 		z := 1 - (1-warpNearZ)*wrapModF(phase+travel, 1)
 		lx, ly := math.Cos(theta)*lateral, math.Sin(theta)*lateral*0.62
 		project := func(z float64) (float64, float64) {
@@ -54,12 +67,12 @@ func drawWarpField(c *dotCanvas, pos, vel float64, event int) {
 		}
 		head, mat := inkFar, matWarpFar
 		switch {
-		case z < 0.22:
+		case z < nearZ:
 			head, mat = inkLight, matWarpNear
-		case z < 0.5:
+		case z < midZ:
 			head, mat = inkNear, matWarpMid
 		}
-		if hash01(i, 404) < 0.1 {
+		if hash01(i, sHero) < heroShare {
 			head, mat = inkHero, matHero // a few stars carry the harness colour
 		}
 		if dz > 0.005 {
@@ -76,11 +89,23 @@ func drawWarpField(c *dotCanvas, pos, vel float64, event int) {
 		}
 	}
 	if event > 0 && eventAge < 9 {
-		// Warp jump: a ring of light bursting out of the vanishing point.
-		r := 4 + float64(eventAge)*7
+		// Warp jump: a ring of light bursting out of the vanishing point (each jump's a little
+		// rounder or flatter, faster or slower, sometimes chased by a fainter second ring).
+		ev := st.eventKey()
+		speed := 7 * (1 + float64(0.2*st.vary(410, ev)))
+		squash := 0.55 * (1 + float64(0.15*st.vary(411, ev)))
+		step := 0.09 * (1 + float64(0.25*st.vary(412, ev)))
+		turn := st.vary(413, ev) * math.Pi
+		r := 4 + float64(float64(eventAge)*speed)
 		c.use(matFlash)
-		for a := 0.0; a < 2*math.Pi; a += 0.09 {
-			c.set(roundInt(cx+math.Cos(a)*r), roundInt(cy+math.Sin(a)*r*0.55), inkLight)
+		for a := 0.0; a < 2*math.Pi; a += step {
+			c.set(roundInt(cx+math.Cos(a+turn)*r), roundInt(cy+math.Sin(a+turn)*r*squash), inkLight)
+		}
+		if st.chance(414, ev, 0.5) && eventAge >= 2 {
+			r2 := 4 + float64(float64(eventAge-2)*speed)
+			for a := 0.0; a < 2*math.Pi; a += step * 2 {
+				c.set(roundInt(cx+math.Cos(a+turn)*r2), roundInt(cy+math.Sin(a+turn)*r2*squash), inkNear)
+			}
 		}
 	}
 }
@@ -101,6 +126,12 @@ func Boost(vel float64, event int) float64 {
 // and in step, so at speed they read as a structure you're flying through. Each strip has a
 // bright leading edge and a fading tail; they fade in with boost.
 func drawHyperspaceStrips(c *dotCanvas, cx, cy, scale, travel, boost float64) {
+	drawHyperspaceStripsTurned(c, cx, cy, scale, travel, boost, 0)
+}
+
+// drawHyperspaceStripsTurned draws the tunnel with its strips turned by turn (-1..1) of a
+// strip's spacing, so each showing's tunnel sits at its own angle.
+func drawHyperspaceStripsTurned(c *dotCanvas, cx, cy, scale, travel, boost, turn float64) {
 	const rings, strips = 8, 16
 	maxR := math.Hypot(float64(c.w), float64(c.h))
 	for k := 0; k < rings; k++ {
@@ -118,7 +149,7 @@ func drawHyperspaceStrips(c *dotCanvas, cx, cy, scale, travel, boost float64) {
 		}
 		seg := r * (0.12 + 0.3*boost) * (1 - z*0.5)
 		for s := 0; s < strips; s++ {
-			a := float64(s)*2*math.Pi/strips + float64(k%2)*math.Pi/strips
+			a := float64(s)*2*math.Pi/strips + float64(k%2)*math.Pi/strips + turn*math.Pi/strips
 			ca, sa := math.Cos(a), math.Sin(a)*0.62
 			px, py := -math.Sin(a), math.Cos(a)*0.62
 			sink, smat := ink, mat

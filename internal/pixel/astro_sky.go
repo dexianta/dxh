@@ -30,13 +30,38 @@ type cometGeom struct {
 	sx, sy  float64 // the sun
 	a, peri float64 // semi-major axis; direction of perihelion (radians, screen)
 	size    float64
+	squash  float64 // the orbit seen at an angle (minor over major on screen)
 }
 
 func cometFrame(c *dotCanvas, an spaceAnchor) cometGeom {
 	cx, cy, size := astroCentre(c, an)
 	sx, sy := cx+size*0.45, cy-size*0.2
 	aphelion := math.Max(sx*0.92, size*2.2) // swings out to the far left of the screen
-	return cometGeom{sx: sx, sy: sy, a: aphelion / (1 + cometEcc), peri: 0.2, size: size}
+	return cometGeom{sx: sx, sy: sy, a: aphelion / (1 + cometEcc), peri: 0.2, size: size, squash: cometSquash}
+}
+
+// cometLap counts the comet's laps from aphelion to aphelion (a little past it), and how far
+// the orbit has eased from lap k's lie towards the next (0..1), around aphelion, where the
+// comet is slowest and quietest.
+func cometLap(st ambientState) (k int, ease float64) {
+	t := (st.pos+st.drift*cometIdleRate)/cometOrbitDots + cometStart - 0.6
+	f := math.Floor(t)
+	return int(f), smoothstep(0.8, 1, t-f)
+}
+
+// lapped is the orbit as this showing and lap tilt and turn it (unchanged at seed 0): each
+// lap lies a little differently, easing from one lie to the next around aphelion. Only the
+// orbit's lie changes, never its shape or timing, which the readout and notes state.
+func (g cometGeom) lapped(st ambientState) cometGeom {
+	if st.seed == 0 {
+		return g
+	}
+	k, ease := cometLap(st)
+	peri := func(n int) float64 { return 0.2 + 0.15*st.vary(1020, n) }
+	squash := func(n int) float64 { return cometSquash * (1 + float64(0.12*st.vary(1021, n))) }
+	g.peri = peri(k) + float64((peri(k+1)-peri(k))*ease)
+	g.squash = squash(k) + float64((squash(k+1)-squash(k))*ease)
+	return g
 }
 
 // cometPhase is the orbital phase (0 at perihelion).
@@ -57,7 +82,7 @@ func (g cometGeom) orbit(ph float64) (x, y, r float64) {
 // at is the comet's screen position and distance from the sun at orbital phase ph.
 func (g cometGeom) at(ph float64) (x, y, r float64) {
 	ox, oy, r := g.orbit(ph)
-	return g.sx + ox, g.sy + oy*cometSquash, r
+	return g.sx + ox, g.sy + oy*g.squash, r
 }
 
 // activity is how strongly the nucleus outgasses at distance r: tails grow near the sun.
@@ -67,13 +92,13 @@ func (g cometGeom) activity(r float64) float64 {
 }
 
 func drawCometField(c *dotCanvas, an spaceAnchor, st ambientState) {
-	g := cometFrame(c, an)
+	g := cometFrame(c, an).lapped(st)
 	ph := cometPhase(st.pos, st.drift)
 	t := st.pos + st.drift*cometIdleRate
 	ox, oy, r := g.orbit(ph)
-	nx, ny := g.sx+ox, g.sy+oy*cometSquash
+	nx, ny := g.sx+ox, g.sy+oy*g.squash
 	act := g.activity(r)
-	proj := func(x, y float64) (float64, float64) { return nx + x, ny + y*cometSquash }
+	proj := func(x, y float64) (float64, float64) { return nx + x, ny + y*g.squash }
 
 	drawBackdropStars(c, 1001, 0.0016)
 
@@ -193,7 +218,7 @@ func drawCometField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		ix, iy = ix/n, iy/n
 	}
 	// The tail's direction on screen.
-	sdx, sdy := ix, iy*cometSquash
+	sdx, sdy := ix, iy*g.squash
 	sn := math.Hypot(sdx, sdy)
 	sdx, sdy = sdx/sn, sdy/sn
 	pxn, pyn := -sdy, sdx
@@ -238,9 +263,11 @@ func drawCometField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	}
 
 	// The coma: a green C₂ glow round the nucleus, pushed back into a hood downwind.
+	ev := st.eventKey()
 	coma := (2 + 4.5*act) * math.Max(1, g.size/70)
 	if st.event > 0 {
-		coma += 3 * math.Sin(st.eventPhase()*math.Pi)
+		swell := 3 * (1 + float64(0.3*st.vary(1030, ev))) // each outburst its own size
+		coma += swell * math.Sin(st.eventPhase()*math.Pi)
 	}
 	R := coma * 2.4
 	c.use(matCometGreen)
@@ -266,19 +293,27 @@ func drawCometField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			}
 		}
 	}
-	// Jets: fans of gas thrown sunward from active spots, curling as the nucleus turns.
+	// Jets: fans of gas thrown sunward from active spots, curling as the nucleus turns. Each
+	// lap the nucleus has its own active spots: how many, how far apart, how they curl and
+	// sway (they change round aphelion, where the coma is smallest).
 	c.use(matCometComa)
 	spin := t * 0.05
-	for jet := 0; jet < 3; jet++ {
-		base := math.Atan2(-sdy, -sdx) + (float64(jet)-1)*0.7 + 0.35*math.Sin(spin+float64(jet)*2.1)
-		if hash01(jet+int(spin/(2*math.Pi)), 1011) < 0.25 {
+	lap, _ := cometLap(st)
+	jets := [...]int{3, 2, 4, 3}[st.pick(1022, lap, 4)]
+	apart := 0.7 * (1 + float64(0.2*st.vary(1023, lap)))
+	curl := 0.45 * (1 + float64(0.3*st.vary(1024, lap)))
+	sway := 0.35 * (1 + float64(0.3*st.vary(1025, lap)))
+	nightSalt, fanSalt := astroLoopSalt(st, 1011, lap), astroLoopSalt(st, 1012, lap)
+	for jet := 0; jet < jets; jet++ {
+		base := math.Atan2(-sdy, -sdx) + (float64(jet)-float64(jets-1)/2)*apart + sway*math.Sin(spin+float64(jet)*2.1)
+		if hash01(jet+int(spin/(2*math.Pi)), nightSalt) < 0.25 {
 			continue // this spot has turned to the night side
 		}
 		for s := 1.5; s < coma*2.4; s += 0.7 {
-			a := base + s/coma*0.45 // curl
+			a := base + s/coma*curl // curl
 			w := s * 0.28           // the fan opens out
 			for k := -2.0; k <= 2; k++ {
-				if k != 0 && hash01(int(s*10)+jet*97+int(k)*13, 1012) < 0.35+0.12*math.Abs(k)+0.25*s/coma/2.4 {
+				if k != 0 && hash01(int(s*10)+jet*97+int(k)*13, fanSalt) < 0.35+0.12*math.Abs(k)+0.25*s/coma/2.4 {
 					continue
 				}
 				x := nx + (math.Cos(a)*s-math.Sin(a)*k*w*0.5)*1.15
@@ -295,20 +330,32 @@ func drawCometField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	c.disc(nx, ny, math.Max(1.2, coma*0.45), inkNear, nil)
 	c.disc(nx, ny, 1.1, inkLight, nil)
 
-	// Enter: an outburst — a shell of dust rolling out from the nucleus.
+	// Enter: an outburst — a shell of dust rolling out from the nucleus. Each is its own: how
+	// big it grows, and which side of the nucleus gave way, so the shell leans that way,
+	// thick on that side and thin on the other.
 	if st.event > 0 {
 		p := st.eventPhase()
-		rr := 2 + p*g.size*0.6
+		reach := 0.6 * (1 + float64(0.35*st.vary(1031, ev)))
+		rr := 2 + p*g.size*reach
 		ink := inkNear
 		if p > 0.5 {
 			ink = inkMid
 		}
+		dir := math.Pi * st.vary(1032, ev)
+		lean := 0.3 * math.Abs(st.vary(1033, ev))
+		ex := nx + float64(math.Cos(dir)*lean*rr*1.2)
+		ey := ny + float64(math.Sin(dir)*lean*rr*0.8)
+		gapSalt := astroLoopSalt(st, 1006, ev)
 		c.use(matCometDust)
 		for a := 0.0; a < 2*math.Pi; a += 1.2 / rr {
-			if hash01(int(a*80), 1006) < 0.3 {
+			gaps := 0.3
+			if lean > 0 {
+				gaps -= float64(lean * 1.4 * math.Cos(a-dir))
+			}
+			if hash01(int(a*80), gapSalt) < gaps {
 				continue
 			}
-			c.set(roundInt(nx+math.Cos(a)*rr*1.2), roundInt(ny+math.Sin(a)*rr*0.8), ink)
+			c.set(roundInt(ex+math.Cos(a)*rr*1.2), roundInt(ey+math.Sin(a)*rr*0.8), ink)
 		}
 	}
 }
