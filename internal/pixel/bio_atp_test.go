@@ -305,7 +305,6 @@ func TestATPReadout(t *testing.T) {
 // Enter's surge drives a turn's worth of extra protons through — three more ATP — floods
 // the intermembrane space, and keeps them when it's over (nothing jumps back).
 func TestATPEnterSurge(t *testing.T) {
-	an := CenteredAnchor(120, 40)
 	run := func(send bool) (Motion, []float64) {
 		mo := Motion{Pos: 500, Drift: 20}
 		var ps []float64
@@ -343,8 +342,16 @@ func TestATPEnterSurge(t *testing.T) {
 	if mo.bio.atp.on {
 		t.Fatalf("the surge should be over")
 	}
+	for _, seed := range varietySeeds {
+		atpSurgeLooks(t, seed)
+	}
+}
+
+// atpSurgeLooks checks a surge at one variety seed: calm enough, and clearly a flood.
+func atpSurgeLooks(t *testing.T, seed uint32) {
+	an := CenteredAnchor(120, 40)
 	// How much of the picture changes a tick while it surges (in the TUI's column).
-	sm := Motion{Pos: 500, Drift: 20}
+	sm := Motion{Pos: 500, Drift: 20, Seed: seed}
 	sm.Send(SceneATP, true)
 	an184 := proseAnchor(184, 2, 40)
 	prev, _ := sm.Frame(SceneATP, 184, 44, an184, nil)
@@ -364,9 +371,9 @@ func TestATPEnterSurge(t *testing.T) {
 		worstFlip = math.Max(worstFlip, tf/tl)
 		prev = cells
 	}
-	t.Logf("surge: at worst %.0f%% of lit cells change in a tick", worstFlip*100)
+	t.Logf("seed %#x surge: at worst %.0f%% of lit cells change in a tick", seed, worstFlip*100)
 	if worstFlip > 0.25 {
-		t.Fatalf("surge strobes: %.0f%% of lit cells change in a tick", worstFlip*100)
+		t.Fatalf("seed %#x surge strobes: %.0f%% of lit cells change in a tick", seed, worstFlip*100)
 	}
 	// Mid-surge, many more protons crowd the intermembrane space than at rest.
 	count := func(mo Motion) (n int) {
@@ -378,14 +385,14 @@ func TestATPEnterSurge(t *testing.T) {
 		}
 		return n
 	}
-	rest := Motion{Pos: 500, Drift: 20}
-	mid := Motion{Pos: 500, Drift: 20}
+	rest := Motion{Pos: 500, Drift: 20, Seed: seed}
+	mid := Motion{Pos: 500, Drift: 20, Seed: seed}
 	mid.Send(SceneATP, true)
 	for i := 0; i < 20; i++ {
 		mid.Step(SceneATP, true)
 	}
 	if a, b := count(rest), count(mid); b < a*3/2 {
-		t.Fatalf("surge: %d proton cells, at rest %d", b, a)
+		t.Fatalf("seed %#x surge: %d proton cells, at rest %d", seed, b, a)
 	}
 }
 
@@ -425,8 +432,8 @@ func TestATPMovesCalmlyAndSmoothly(t *testing.T) {
 		for _, tc := range []struct {
 			vel, maxMove, maxFlip, maxPeak float64
 		}{{0, 0.8, 0.075, 0.14}, {MaxVel, 2.7, 0.21, 0.25}} {
-			for _, start := range []float64{0, 777, 5e4} {
-				mo := Motion{Pos: start}
+			for si, start := range []float64{0, 777, 5e4, 0, 777, 5e4} {
+				mo := Motion{Pos: start, Seed: varietySeeds[si/3*2]} // seed 0, then a varied one
 				for i := 0; i < 20; i++ {
 					mo.Vel = tc.vel
 					mo.Step(SceneATP, true)
@@ -436,11 +443,11 @@ func TestATPMovesCalmlyAndSmoothly(t *testing.T) {
 				p0 := atpP(mo.state(SceneATP), &mo.bio.atp)
 				for k := 0; k < 120; k++ {
 					st0 := mo.state(SceneATP)
-					th0 := atpRotor(atpP(st0, &mo.bio.atp), atpDwell(st0.energy(), 0))
+					th0 := atpRotor(atpShown(st0, &mo.bio.atp), atpDwell(st0.energy(), 0))
 					mo.Vel = tc.vel
 					mo.Step(SceneATP, true)
 					st1 := mo.state(SceneATP)
-					th1 := atpRotor(atpP(st1, &mo.bio.atp), atpDwell(st1.energy(), 0))
+					th1 := atpRotor(atpShown(st1, &mo.bio.atp), atpDwell(st1.energy(), 0))
 					for j := 0; j < atpC; j++ {
 						x0, y0, _ := atpRimDot(g, th0, j)
 						x1, y1, _ := atpRimDot(g, th1, j)
@@ -473,7 +480,7 @@ func TestATPMovesCalmlyAndSmoothly(t *testing.T) {
 					t.Errorf("%s vel %.1f: at worst %.0f%% of lit cells change in a tick", sz.name, tc.vel, peak*100)
 				}
 				if start == 0 {
-					t.Logf("%s vel %.1f: %.2f dots/tick at the rim, %.1f%% cells change (peak %.1f%%), %.1f protons in 120 ticks", sz.name, tc.vel, worst, flips/lit*100, peak*100, steps)
+					t.Logf("seed %#x %s vel %.1f: %.2f dots/tick at the rim, %.1f%% cells change (peak %.1f%%), %.1f protons in 120 ticks", mo.Seed, sz.name, tc.vel, worst, flips/lit*100, peak*100, steps)
 				}
 			}
 		}
@@ -559,5 +566,83 @@ func TestATPFrameTime(t *testing.T) {
 			mo.Frame(SceneATP, 184, 44, an, nil)
 		}
 		t.Logf("first frame %v, then %v a frame", first, time.Since(t0)/50)
+	}
+}
+
+// molVarietyScenes are the molecular, physics and maths scenes whose details vary by seed.
+var molVarietyScenes = []Scene{SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot}
+
+// At every variety seed each of these scenes opens lit, shows Enter, survives a long-running
+// clock, and a varied showing really is a little different from the classic one.
+func TestMolScenesHoldAtEverySeed(t *testing.T) {
+	type size struct {
+		cols, rows int
+		an         spaceAnchor
+	}
+	sizes := []size{{120, 40, CenteredAnchor(120, 40)}, {184, 44, proseAnchor(184, 2, 40)}}
+	lit := func(cells []Cell) (n int) {
+		for _, c := range cells {
+			if c.Bits != 0 {
+				n++
+			}
+		}
+		return n
+	}
+	same := func(a, b []Cell) bool {
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	}
+	for _, sc := range molVarietyScenes {
+		for _, sz := range sizes {
+			var classic [2][]Cell
+			for _, seed := range varietySeeds {
+				// The opening.
+				mo := Motion{Seed: seed}
+				open, _ := mo.Frame(sc, sz.cols, sz.rows, sz.an, nil)
+				if n := lit(open); n < 200 {
+					t.Fatalf("%s seed %#x %d cols: opens with %d lit cells", sc, seed, sz.cols, n)
+				}
+				// A while in, then Enter, beside the same showing without it.
+				for mo.Tick < 60 {
+					mo.Step(sc, true)
+				}
+				calm := Motion{Seed: seed}
+				for calm.Tick < 60 {
+					calm.Step(sc, true)
+				}
+				mo.Send(sc, true)
+				calm.Vel = math.Max(calm.Vel, pixelSendBoost)
+				for range 8 { // (chromatin's label flies in from above the nucleosome's view)
+					mo.Step(sc, true)
+					calm.Step(sc, true)
+				}
+				sent, _ := mo.Frame(sc, sz.cols, sz.rows, sz.an, nil)
+				quiet, _ := calm.Frame(sc, sz.cols, sz.rows, sz.an, nil)
+				if lit(sent) < 200 || same(sent, quiet) {
+					t.Fatalf("%s seed %#x %d cols: Enter shows nothing (%d lit cells)", sc, seed, sz.cols, lit(sent))
+				}
+				if seed == 0 {
+					classic = [2][]Cell{open, sent}
+				} else if same(open, classic[0]) && same(sent, classic[1]) {
+					t.Errorf("%s seed %#x %d cols: looks just like the classic showing", sc, seed, sz.cols)
+				}
+				// A long-running clock.
+				long := Motion{Pos: 5e7, Drift: 3e6, Seed: seed}
+				for range 3 {
+					long.Step(sc, true)
+				}
+				long.Send(sc, true)
+				for range 3 {
+					long.Step(sc, true)
+				}
+				if cells, _ := long.Frame(sc, sz.cols, sz.rows, sz.an, nil); lit(cells) < 200 {
+					t.Fatalf("%s seed %#x %d cols: a long-running clock draws %d lit cells", sc, seed, sz.cols, lit(cells))
+				}
+			}
+		}
 	}
 }

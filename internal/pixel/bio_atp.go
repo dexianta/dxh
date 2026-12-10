@@ -117,7 +117,7 @@ func (s *atpBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
 }
 
 func (s *atpBio) readout(st ambientState, tick int) string {
-	n := atpCount(atpP(st, s))
+	n := atpCount(atpShown(st, s))
 	if s.on && s.age < atpSurgeTicks || !s.on && st.event > 0 {
 		return "H⁺ surge · " + atpThousands(n) + " ATP"
 	}

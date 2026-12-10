@@ -270,7 +270,8 @@ func orbJumpNote(j *orbJump) string {
 
 func triviaOrbital(mo *Motion, st ambientState) (event string, standing []string) {
 	s := &mo.bio.orbital
-	t := wrapModF(s.tour, orbTourLen)
+	tour := s.at(st) // where the tour opens, if the scene hasn't been shown yet
+	t := wrapModF(tour, orbTourLen)
 	i := min(int(t/orbStation), len(orbTour)-1)
 	standing = orbTourTrivia[i].standing
 	switch {
@@ -278,7 +279,7 @@ func triviaOrbital(mo *Motion, st ambientState) (event string, standing []string
 		return orbJumpNote(&s.jump), standing
 	case st.event > 0 && !(s.sent && st.eventPos == s.sentPos): // a preview, as active() has it
 		return orbPhotonNote, standing
-	case orbHoldPhase(s.tour) < 0:
+	case orbHoldPhase(tour) < 0:
 		return orbTourTrivia[i].beat, standing
 	}
 	return "", standing

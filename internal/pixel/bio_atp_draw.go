@@ -403,7 +403,7 @@ type atpView struct {
 
 func drawATP(c *dotCanvas, an spaceAnchor, st ambientState, s *atpBio) {
 	g := atpFrame(c, an)
-	v := &atpView{g: g, st: st, prot: atpP(st, s), e: st.energy(), surge: s.surgeLevel(st)}
+	v := &atpView{g: g, st: st, prot: atpShown(st, s), e: st.energy(), surge: s.surgeLevel(st)}
 	v.theta = atpRotor(v.prot, atpDwell(v.e, v.surge))
 	v.clock = st.pos + float64(st.drift*12)
 	v.p = newATPPainter(c, s.zbuf, s.idbuf)
@@ -437,19 +437,20 @@ func (v *atpView) specks() {
 	g := v.g
 	_, memY := g.screen(0, float64(-atpMem*g.cp))
 	n := int(w * h * 0.0016)
+	sm := v.st.mix(atpSaltSpecks) ^ atpSaltSpecks // 0 at seed 0: the classic scatter
 	c.use(matNone)
 	for i := 0; i < n; i++ {
-		x := wrapModF(float64(hash01(i, 5101)*w)+float64(v.clock*0.004*(hash01(i, 5102)-0.5)), w)
-		y := wrapModF(float64(hash01(i, 5103)*h)-float64(v.clock*0.002*hash01(i, 5104)), h)
+		x := wrapModF(float64(hash01(i, 5101^sm)*w)+float64(v.clock*0.004*(hash01(i, 5102^sm)-0.5)), w)
+		y := wrapModF(float64(hash01(i, 5103^sm)*h)-float64(v.clock*0.002*hash01(i, 5104^sm)), h)
 		c.set(int(x), int(y), inkFar)
 	}
 	// Protons: dense below the membrane, sparse above.
 	np := int(float64(w*h*0.0009) * (1 + float64(0.8*v.e) + float64(1.2*v.surge)))
 	c.use(matATPProton)
 	for i := 0; i < np; i++ {
-		x := wrapModF(float64(hash01(i, 5111)*w)+float64(v.clock*0.02*(hash01(i, 5112)-0.5)), w)
-		y := wrapModF(float64(hash01(i, 5113)*h)+float64(v.clock*0.012*(hash01(i, 5114)-0.5)), h)
-		if y < memY && hash01(i, 5115) > 0.16 {
+		x := wrapModF(float64(hash01(i, 5111^sm)*w)+float64(v.clock*0.02*(hash01(i, 5112^sm)-0.5)), w)
+		y := wrapModF(float64(hash01(i, 5113^sm)*h)+float64(v.clock*0.012*(hash01(i, 5114^sm)-0.5)), h)
+		if y < memY && hash01(i, 5115^sm) > 0.16 {
 			continue // the matrix keeps about one in six
 		}
 		c.set(int(x), int(y), inkFar)
@@ -457,13 +458,13 @@ func (v *atpView) specks() {
 	// ADP and phosphate drifting in the matrix.
 	c.use(matATPADP)
 	for i := 0; i < int(w*h*0.00022); i++ {
-		x := wrapModF(float64(hash01(i, 5121)*w)+float64(v.clock*0.008*(hash01(i, 5122)-0.5)), w)
-		y := wrapModF(float64(hash01(i, 5123)*h)+float64(v.clock*0.005*(hash01(i, 5124)-0.5)), h)
+		x := wrapModF(float64(hash01(i, 5121^sm)*w)+float64(v.clock*0.008*(hash01(i, 5122^sm)-0.5)), w)
+		y := wrapModF(float64(hash01(i, 5123^sm)*h)+float64(v.clock*0.005*(hash01(i, 5124^sm)-0.5)), h)
 		if y > memY-8 {
 			continue
 		}
 		c.set(int(x), int(y), inkFar)
-		if hash01(i, 5125) < 0.6 {
+		if hash01(i, 5125^sm) < 0.6 {
 			c.set(int(x)+1, int(y), inkFar)
 		}
 	}
@@ -776,14 +777,26 @@ func (v *atpView) flood() {
 	c := v.p.c
 	_, memBot := g.screen(0, float64(-atpMem*g.cp)-float64(atpCutZ*g.sp))
 	depth := math.Max(8, g.bottom-memBot)
+	// Each surge floods a little differently (variety, per Enter): its own grain, a bank
+	// where the protons crowd thickest somewhere along the membrane, and its own stream.
+	key := v.st.eventKey()
+	grain := uint32(v.st.pick(atpSaltHaze, key, 1<<16)) * 0x9E3779B1
+	bankAmp := float64(0.45 * math.Abs(v.st.vary(atpSaltBankW, key)))
+	bankX := g.bandL + float64((g.bandR-g.bandL)*(0.5+float64(0.4*v.st.vary(atpSaltBank, key))))
+	bankW := math.Max(8, float64((g.bandR-g.bandL)*0.3))
 	c.use(matATPProton)
 	for y := int(memBot) + 1; y < int(g.bottom) && y < c.h; y++ {
 		f := (float64(y) - memBot) / depth
 		dens := float64(v.surge*0.05) + float64(float64(v.surge*0.4)*float64((1-f)*(1-f))*(1-f))
 		// Each row drifts on its own beat, so the haze seethes rather than jumps.
-		shift := int(wrapModF(float64(v.clock*0.05)+float64(hash01(y, 5152)*8), 64))
+		shift := int(wrapModF(float64(v.clock*0.05)+float64(hash01(y, 5152^grain)*8), 64))
 		for x := max(int(g.bandL), 0); x < int(g.bandR) && x < c.w; x++ {
-			if hash01((x+shift)*7919+y*104729, 5151) < dens && v.p.z[y*c.w+x] == atpZNone {
+			d := dens
+			if bankAmp > 0 {
+				u := (float64(x) - bankX) / bankW
+				d = float64(dens * (1 - bankAmp + float64(float64(2*bankAmp)*math.Exp(-float64(u*u)))))
+			}
+			if hash01((x+shift)*7919+y*104729, 5151^grain) < d && v.p.z[y*c.w+x] == atpZNone {
 				c.set(x, y, inkFar)
 			}
 		}
@@ -792,8 +805,10 @@ func (v *atpView) flood() {
 	from := atpCyl(entry+0.25, atpRingOut+16, -48)
 	mid := atpCyl(entry+0.1, atpRingOut+9, -16)
 	to := atpCyl(entry, atpRingOut+atpHelixOut-1.2, 0)
-	for k := 0; k < 6; k++ {
-		t := wrapModF(float64(v.prot*1.5)+float64(k)/6, 1)
+	stream := 6 + v.st.pick(atpSaltStream, key, 4) - v.st.pick(atpSaltStream+1, key, 2) // 5..9
+	rate := 1.5 + float64(0.3*v.st.vary(atpSaltRate, key))
+	for k := 0; k < stream; k++ {
+		t := wrapModF(float64(v.prot*rate)+float64(k)/float64(stream), 1)
 		v.proton(atpBezier(from, mid, to, t), v.surge, 16)
 	}
 }

@@ -746,5 +746,5 @@ func (sc *chrScene) tails(n *chrNuc, j int, vis float64) {
 // labelled reports base pair b inside the label's footprint (once it has landed).
 func (sc *chrScene) labelled(b float64) bool {
 	l := sc.label
-	return l.on && l.age >= chrLabelFlash/2 && math.Abs(b-chrLabelBP) <= 5
+	return l.on && l.age >= chrLabelFlash/2 && math.Abs(b-l.bp()) <= 5
 }

@@ -113,6 +113,7 @@ type phageBio struct {
 	walkOff float64   // walk skipped by the infection (its pan), so nothing jumps after it
 	vel     float64   // the throttle at the last tick (Enter boosts it before send)
 	sent    bool      // Enter has been seen: no more previews from the event alone
+	loops   int       // infections finished (variety: each new phage and landing differs)
 	painter t4Painter // scratch buffers, reused frame to frame
 }
 
@@ -126,9 +127,10 @@ func (s *phageBio) walk(st ambientState) float64 { return float64(st.pos*t4WalkR
 
 // t4FreePhage poses a phage at rest or walking: hovering on its fibres, which brush the LPS,
 // or striding in two alternating tripods as the surface slides by. drop lifts it (arriving).
-func t4FreePhage(st ambientState, psi, walk, x, drop float64) t4Phage {
+func t4FreePhage(st ambientState, fan int, psi, walk, x, drop float64) t4Phage {
 	e := st.energy()
-	p := t4Phage{x: x, psi: psi, full: 1, fade: 1, amp: 1}
+	p := t4Phage{seed: st.seed, fan: fan, x: x, psi: psi, full: 1, fade: 1, amp: 1}
+	sway := float64(1.7 + float64(0.5*st.vary(t4SaltWiggle, 0)))
 	bob := float64(32 * math.Sin(wrapModF(float64(st.drift*1.4), 2*math.Pi)))
 	p.yb = t4Surface(x) + t4Lerp(t4Hover, t4WalkLow, e) + bob + drop
 	p.build()
@@ -146,7 +148,7 @@ func t4FreePhage(st ambientState, psi, walk, x, drop float64) t4Phage {
 			off = float64(t4Stride * (float64(stance*t) - stance/2))
 			lift = float64(80 * math.Sin(float64(math.Pi*t)))
 		}
-		idle := 48 + float64(40*math.Sin(wrapModF(float64(st.drift*1.1), 2*math.Pi)+float64(i)*1.7))
+		idle := 48 + float64(40*math.Sin(wrapModF(float64(st.drift*1.1), 2*math.Pi)+float64(float64(i)*sway)))
 		tx := rest.x + float64(off*e)
 		ty := t4Surface(tx) + t4Lerp(idle, lift, e)
 		ty = math.Max(ty, p.yb-640)
@@ -170,6 +172,8 @@ func t4FreePhage(st ambientState, psi, walk, x, drop float64) t4Phage {
 type t4Moment struct {
 	story bool
 	age   int
+	seed  uint32 // variety: the seed…
+	loop  int    // …and which infection this is
 	psi0  float64
 	w0    float64
 	yb0   float64
@@ -178,7 +182,7 @@ type t4Moment struct {
 
 func (s *phageBio) moment(st ambientState) t4Moment {
 	if s.story {
-		return t4Moment{story: true, age: s.age, psi0: s.psi0, w0: s.w0, yb0: s.yb0, tips0: s.tips0}
+		return t4Moment{story: true, age: s.age, seed: st.seed, loop: s.loops, psi0: s.psi0, w0: s.w0, yb0: s.yb0, tips0: s.tips0}
 	}
 	if st.event > 0 && !s.sent { // Enter without a send (a preview): show the infection's climax
 		m := s.start(st)
@@ -192,8 +196,8 @@ func (s *phageBio) moment(st ambientState) t4Moment {
 func (s *phageBio) start(st ambientState) t4Moment {
 	psi := t4Spin(st)
 	w := s.walk(st)
-	p := t4FreePhage(st, psi, w, 0, 0)
-	return t4Moment{story: true, psi0: psi, w0: w, yb0: p.yb, tips0: p.tips}
+	p := t4FreePhage(st, s.loops, psi, w, 0, 0)
+	return t4Moment{story: true, seed: st.seed, loop: s.loops, psi0: psi, w0: w, yb0: p.yb, tips0: p.tips}
 }
 
 func (s *phageBio) advance(st ambientState, tick int) {
@@ -204,7 +208,8 @@ func (s *phageBio) advance(st ambientState, tick int) {
 	s.age++
 	if s.age >= t4End {
 		s.story = false
-		s.walkOff += s.w0 + t4Pan - s.walk(st)
+		s.walkOff += s.w0 + t4PanFor(st.seed, s.loops) - s.walk(st)
+		s.loops++
 	}
 }
 
@@ -230,10 +235,39 @@ func t4StopTurn(a float64) float64 {
 }
 
 // infected poses the infecting phage at the moment's age, and how far the surface has panned.
+// t4PanFor is how far the surface slides on as infection loop's ghost is left behind (Å):
+// t4Pan, or (variety, per infection) 65–110% of it, so each new phage comes down on a
+// different stretch of the cell (never much further: the slide is a slow walk's pace).
+func t4PanFor(seed uint32, loop int) float64 {
+	v := varyJitter(seed, t4SaltPan, loop)
+	if v > 0 {
+		v = float64(0.1 * v)
+	} else {
+		v = float64(0.35 * v)
+	}
+	return float64(t4Pan * (1 + v))
+}
+
+// t4BindOrder is the order infection loop's long fibres bind in: alternating round the
+// baseplate (0, 3, 1, 4, 2, 5), or (variety) the same pattern begun at another fibre or run
+// the other way round.
+func t4BindOrder(seed uint32, loop int) [6]int {
+	order := [6]int{0, 3, 1, 4, 2, 5}
+	r := varyPick(seed, t4SaltOrder, loop, 12)
+	for k := range order {
+		i := order[k]
+		if r >= 6 {
+			i = 6 - i
+		}
+		order[k] = wrapMod(i+r, 6)
+	}
+	return order
+}
+
 func t4Infected(m t4Moment) (p t4Phage, pan float64) {
 	a := float64(m.age)
-	pan = float64(t4Pan * dnaSmooth(t4Reset0, t4End, a))
-	p = t4Phage{x: -pan, amp: 1, fade: 1}
+	pan = float64(t4PanFor(m.seed, m.loop) * dnaSmooth(t4Reset0, t4End, a))
+	p = t4Phage{seed: m.seed, fan: m.loop, x: -pan, amp: 1, fade: 1}
 	p.psi = m.psi0 + float64(float64(t4IdleSpin*warpIdleDrift)*t4StopTurn(a))
 	p.sw = dnaSmooth(t4Switch0, t4Switch1, a)
 	p.sf = dnaSmooth(t4Short0, t4Short1, a)
@@ -252,8 +286,7 @@ func t4Infected(m t4Moment) (p t4Phage, pan float64) {
 	p.yb = surf + t4Lerp(m.yb0, t4Landed, dnaSmooth(t4Switch0, t4Switch1, a))
 	p.build()
 	// The fibres bind in an alternating order, one every two ticks.
-	order := [6]int{0, 3, 1, 4, 2, 5}
-	for k, i := range order {
+	for k, i := range t4BindOrder(m.seed, m.loop) {
 		tb := float64(t4Bind0 + 2*k)
 		site := p.tipRest(i, t4TipLand)
 		from := m.tips0[i].add(t4Vec{p.x, surf, 0})
@@ -273,10 +306,11 @@ func (s *phageBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int)
 	s.painter.reset(c)
 	v.p = &s.painter
 	v.clock = st.pos + float64(st.drift*10)
+	v.seed = st.seed
 	v.specks()
 	m := s.moment(st)
 	if !m.story {
-		p := t4FreePhage(st, t4Spin(st), s.walk(st), 0, 0)
+		p := t4FreePhage(st, s.loops, t4Spin(st), s.walk(st), 0, 0)
 		v.envelope(s.walk(st), nil)
 		v.drawPhage(&p)
 		v.p.gaps(260)
@@ -307,7 +341,10 @@ func (s *phageBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int)
 	// A new phage drifts down into view as the ghost slides away.
 	if a >= t4Arrive0 {
 		t := clampF((a-t4Arrive0)/(t4End-4-t4Arrive0), 0, 1)
-		np := t4FreePhage(st, t4Spin(st), m.w0+pan, 0, float64(700*(1-dnaSmooth(0, 1, t))))
+		// Variety, per infection: it drifts in on a slant, from one side or the other.
+		drop := float64(700 * (1 - dnaSmooth(0, 1, t)))
+		slant := float64(0.4 * varyJitter(m.seed, t4SaltDrop, m.loop))
+		np := t4FreePhage(st, m.loop+1, t4Spin(st), m.w0+pan, float64(slant*drop), drop)
 		np.fade = dnaSmooth(0, 0.6, t)
 		v.drawPhage(&np)
 	}

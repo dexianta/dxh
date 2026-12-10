@@ -338,7 +338,14 @@ func TestTriviaAntennaSparkAndPulse(t *testing.T) {
 
 // The twin's notes follow it: one dot, peeling apart, on different wings, then gone.
 func TestTriviaLorenzFollowsTheTwin(t *testing.T) {
-	var mo Motion
+	for _, seed := range varietySeeds {
+		triviaLorenzTwin(t, seed)
+	}
+}
+
+// triviaLorenzTwin follows one twin's notes at a variety seed (each released its own way).
+func triviaLorenzTwin(t *testing.T, seed uint32) {
+	mo := Motion{Seed: seed}
 	if got := mo.Trivia(SceneLorenz); got != lorenzNotes[0] {
 		t.Fatalf("a fresh scene should open with its first note, got %q", got)
 	}
@@ -367,12 +374,12 @@ func TestTriviaLorenzFollowsTheTwin(t *testing.T) {
 			continue
 		}
 		if got != order[at+1] {
-			t.Fatalf("after %q came %q", order[at], got)
+			t.Fatalf("seed %#x: after %q came %q", seed, order[at], got)
 		}
 		at++
 	}
 	if at != len(order)-1 {
-		t.Fatalf("the twin's notes stopped at %q", order[at])
+		t.Fatalf("seed %#x: the twin's notes stopped at %q", seed, order[at])
 	}
 	if mo.bio.lorenz.sim.twin.on {
 		t.Fatal("the note went while the twin still shows")
@@ -418,6 +425,72 @@ func TestTriviaMandelbrotPulseAndPlaces(t *testing.T) {
 		mo.Tick = triviaEvery
 		if got := mo.Trivia(SceneMandelbrot); got != mandelbrotNotes[0] {
 			t.Errorf("place %d: the next turn should be a standing note, got %q", place, got)
+		}
+	}
+}
+
+// At varied seeds the notes still follow what is on screen: the orbital the tour opens on (asked
+// before the scene is first drawn, and after), the chromatin level and the label (on a gene
+// moved along the linker), and the place in a dive that opens elsewhere.
+func TestTriviaMolAtVariedSeeds(t *testing.T) {
+	an := CenteredAnchor(120, 40)
+	for _, seed := range varietySeeds[1:] {
+		// The orbital the tour opens on.
+		mo := Motion{Seed: seed}
+		before := mo.Trivia(SceneOrbital)
+		r := mo.Readout(SceneOrbital, nil)
+		mo.Frame(SceneOrbital, 120, 40, an, nil)
+		m := mo.bio.orbital.tourAt(mo.bio.orbital.tour)
+		if after := mo.Trivia(SceneOrbital); before != orbHoldNote(m.a) || after != before {
+			t.Fatalf("seed %#x: the tour opens on %s; notes %q, then %q", seed, m.a.name(), before, after)
+		}
+		if !strings.HasPrefix(r, m.a.name()+" ·") || mo.Readout(SceneOrbital, nil) != r {
+			t.Fatalf("seed %#x: the tour opens on %s; readout %q", seed, m.a.name(), r)
+		}
+		// Chromatin: the level in view, wherever the showing began, and Enter's label.
+		for level := range chrLevelNotes {
+			mo := Motion{Seed: seed}
+			found := false
+			for p := 0.0; p < chrCycle && !found; p += 2 {
+				if L := chrLevelAt(p); L > float64(level)-0.2 && L < float64(level)+0.2 {
+					mo.Pos, found = p+chrCycle-chrStart(seed), true
+				}
+			}
+			if r, want := mo.Readout(SceneChromatin, nil), chrLevelName(float64(level)); !found || r != want {
+				t.Fatalf("seed %#x level %d: readout %q, want %q", seed, level, r, want)
+			}
+			if got := mo.Trivia(SceneChromatin); got != chrLevelNotes[level] {
+				t.Errorf("seed %#x level %d: got %q", seed, level, got)
+			}
+		}
+		mo = Motion{Seed: seed}
+		mo.Step(SceneChromatin, true)
+		if got := molEvent(&mo, SceneChromatin); got != "" {
+			t.Fatalf("seed %#x: no label yet, got %q", seed, got)
+		}
+		mo.Send(SceneChromatin, true)
+		mo.Step(SceneChromatin, true)
+		if got := mo.Trivia(SceneChromatin); got != chrLabelNote {
+			t.Fatalf("seed %#x: as the label lands the note should explain it, got %q", seed, got)
+		}
+		// The Mandelbrot dive's places, in a showing that opens elsewhere.
+		for place := range mbPlaceNotes {
+			mo := Motion{Seed: seed}
+			found := false
+			for p := 0.0; p < mbTypeLoop && !found; p++ {
+				mo.Pos = p
+				found = mbTriviaPlace(mo.state(SceneMandelbrot)) == place
+			}
+			want := "whole set again"
+			if place < len(mbSeahorse.readouts) {
+				want = mbSeahorse.readouts[place].name
+			}
+			if r := mo.Readout(SceneMandelbrot, nil); !found || !strings.HasSuffix(r, want) {
+				t.Fatalf("seed %#x place %d: readout %q, want …%s", seed, place, r, want)
+			}
+			if got := mo.Trivia(SceneMandelbrot); got != mbPlaceNotes[place] {
+				t.Errorf("seed %#x place %d: got %q", seed, place, got)
+			}
 		}
 	}
 }

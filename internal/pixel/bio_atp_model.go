@@ -23,6 +23,17 @@ const (
 	atpSurgeShow    = 84  // and its glow lingers a little longer
 )
 
+// Variety salts (variety.go).
+const (
+	atpSaltArrive = 0xA7901 // each proton's timing
+	atpSaltHaze   = 0xA7902 // a surge's haze: its grain…
+	atpSaltBank   = 0xA7903 // …where along the membrane it crowds thickest, and how much
+	atpSaltBankW  = 0xA7904
+	atpSaltStream = 0xA7905 // the stream up a's channel: how many, how fast
+	atpSaltRate   = 0xA7906
+	atpSaltSpecks = 0xA7907 // the compartments' specks, per showing
+)
+
 // Where the stator sits, and the three β subunits of the still head (azimuth round the axis,
 // radians: 0 faces the viewer, positive turns the near side to the right — anticlockwise
 // seen from above, the matrix side).
@@ -42,6 +53,36 @@ func atpP(st ambientState, s *atpBio) float64 {
 		}
 	}
 	return p
+}
+
+// atpShown is the protons the picture and the readout show: atpP with each proton's step
+// moved a little earlier or later (variety: the gradient delivers protons unevenly, not on a
+// metronome, so the dwells between steps differ). Each proton's interval gets an offset; the
+// warp passes from one offset to the next only round the whole numbers, where the ring all but
+// stands still, so the steps themselves keep their pace, and it fades out as the dwells melt
+// away with typing. It never runs backwards; at seed 0 it is atpP exactly.
+func atpShown(st ambientState, s *atpBio) float64 {
+	p := atpP(st, s)
+	if st.seed == 0 {
+		return p
+	}
+	d := atpDwell(st.energy(), s.surgeLevel(st))
+	amp := float64(0.1 * clampF((d-0.3)/(atpDwellMax-0.3), 0, 1))
+	if amp <= 0 {
+		return p
+	}
+	j := math.Floor(p)
+	f := p - j
+	off := func(k float64) float64 { return st.vary(atpSaltArrive, int(wrapModF(k, 1<<20))) }
+	o := off(j)
+	switch {
+	case f < 0.15:
+		prev := off(j - 1)
+		o = prev + float64((o-prev)*(f+0.15))/0.3
+	case f > 0.85:
+		o += float64((off(j+1)-o)*(f-0.85)) / 0.3
+	}
+	return p + float64(amp*o)
 }
 
 // atpSurgeExtra is how many extra protons a surge has driven through by age (ticks): a smooth

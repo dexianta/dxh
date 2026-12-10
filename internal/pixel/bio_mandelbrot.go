@@ -97,7 +97,55 @@ var mbSeahorse = mbTarget{
 // mbClock is how far through the loop the dive is (0 … 1): the loop's time, paced by
 // mbPace.
 func mbClock(st ambientState) float64 {
-	return mbPace(wrapModF(float64(st.pos/mbTypeLoop)+float64(st.drift/mbIdleLoop)+mbOpenP, 1))
+	return mbPace(wrapModF(mbRaw(st), 1))
+}
+
+// mbRaw is the loop time unwrapped: whole loops and the time into this one.
+func mbRaw(st ambientState) float64 {
+	return float64(st.pos/mbTypeLoop) + float64(st.drift/mbIdleLoop) + mbOpenAt(st.seed)
+}
+
+// Variety salts (variety.go).
+const (
+	mbSaltOpen  = 0x3B801 // where in the dive a showing opens…
+	mbSaltWhole = 0x3B802 // …or whether on the whole set, as always
+	mbSaltBands = 0x3B803 // the equipotential bands' phase, per loop
+	mbSaltPulse = 0x3B804 // the pulse's look, per Enter
+)
+
+// mbOpenAt is where a fresh clock opens (loop time): mbOpenP, on the whole set, at seed 0 and
+// in a third of the varied showings; else somewhere down the spiralling dive, so a showing can
+// open already turned and zoomed into the valley, its seahorses or their tails.
+func mbOpenAt(seed uint32) float64 {
+	if seed == 0 || varyChance(seed, mbSaltWhole, 0, 1.0/3) {
+		return mbOpenP
+	}
+	return float64(0.35 * (varyJitter(seed, mbSaltOpen, 0) + 1)) // 0 … 0.7
+}
+
+// mbLoop is the number of the loop the dive is on (it turns over where mbClock wraps to 0).
+func mbLoop(st ambientState) int {
+	raw := mbRaw(st)
+	n := math.Floor(raw)
+	return int(wrapModF(n+math.Floor(mbPaceRaw(raw-n)), 1<<20))
+}
+
+// mbBands is the equipotential bands' phase (0..1) at this point of the dive: 0 at seed 0,
+// else each loop's own, passing from one loop's to the next over the hand-over to the whole
+// set, so the bands drift gently out (or in) to their new places rather than jumping.
+func mbBands(st ambientState) float64 {
+	if st.seed == 0 {
+		return 0
+	}
+	n := mbLoop(st)
+	ph := func(k int) float64 { return float64(0.5 * (st.vary(mbSaltBands, wrapMod(k, 1<<20)) + 1)) }
+	a := ph(n)
+	if u := mbClock(st); u > mbSeamA {
+		b := ph(n + 1)
+		d := wrapModF(b-a+0.5, 1) - 0.5 // the shorter way round
+		a += float64(d * mbSmooth(mbSeamA, mbSeamB, u))
+	}
+	return wrapModF(a, 1)
 }
 
 // mbPace turns the loop's time p into the dive's place u, lingering where the spirals are
@@ -105,9 +153,12 @@ func mbClock(st ambientState) float64 {
 // where the dive goes at 0.6× speed) and hurrying through the finest tangle just before the
 // minibrot (1.4×). The warp is smooth and periodic, so the loop stays seamless
 // and the zoom never jerks: u = p − a·sin 2π(p − p0) / 2π.
-func mbPace(p float64) float64 {
+func mbPace(p float64) float64 { return wrapModF(mbPaceRaw(p), 1) }
+
+// mbPaceRaw is mbPace before wrapping (just below 0 or past 1 near the ends of a loop).
+func mbPaceRaw(p float64) float64 {
 	sn, _ := mbSinCos(float64(mbTwoPi * (p - mbPaceAt)))
-	return wrapModF(p-float64(float64(mbPaceAmp*sn)/mbTwoPi), 1)
+	return p - float64(float64(mbPaceAmp*sn)/mbTwoPi)
 }
 
 const (

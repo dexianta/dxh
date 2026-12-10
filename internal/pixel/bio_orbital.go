@@ -135,6 +135,8 @@ type orbitalBio struct {
 	pendPos float64 // …and its event's seed
 	sent    bool    // the last Enter seen by send…
 	sentPos float64 // …and its event position (never previewed)
+	shots   int     // Enters seen (variety: each photon's line and direction)
+	begun   bool    // the tour has been set at its opening station (variety, per showing)
 	clouds  orbClouds
 	dips    [orbKinds][orbKinds]orbDip
 	zbuf    []int16
@@ -229,13 +231,48 @@ func orbHoldPhase(t float64) float64 {
 
 // newJump is the jump Enter starts from state st: the tour settles on the nearer orbital
 // while the photon flies in, then the electron is lifted to a higher one by a dipole line.
+// Variety salts (variety.go).
+const (
+	orbSaltStart = 0x0B801 // the station the tour opens at, per showing
+	orbSaltShot  = 0x0B802 // each photon's line and direction, per Enter…
+	orbSaltStim  = 0x0B803 // …and a stimulating photon's
+	orbSaltTurn  = 0x0B804 // the atom's tumble: where it starts, per showing
+	orbSaltSky   = 0x0B805 // the backdrop's specks, per showing
+)
+
+// begin sets the tour at the station a showing opens at. It runs once, before the first tick
+// or frame.
+func (s *orbitalBio) begin(st ambientState) {
+	if !s.begun {
+		s.tour, s.begun = s.at(st), true
+	}
+}
+
+// at is the tour's place now, as begin would set it if nothing has yet (so the readout and the
+// notes, which mustn't touch the scene, agree with the first frame): the first station (3d z²)
+// at seed 0, else any of them, early in its hold.
+func (s *orbitalBio) at(st ambientState) float64 {
+	if s.begun || st.seed == 0 {
+		return s.tour
+	}
+	return float64(float64(st.pick(orbSaltStart, 0, len(orbTour)))*orbStation) +
+		float64(0.15*float64(st.vary(orbSaltStart, 1)+1)*orbHold)
+}
+
+// shotSeed varies an Enter's seed (from where it fired) by how many Enters came before, so
+// photons fired without typing between still differ: unchanged at seed 0.
+func (s *orbitalBio) shotSeed(st ambientState, seed int, salt uint32) int {
+	return seed ^ st.pick(salt, s.shots, 1<<20)
+}
+
 func (s *orbitalBio) newJump(st ambientState) orbJump {
-	seed := int(wrapModF(st.eventPos*7.31, 1<<20))
-	j := orbJump{on: true, tour0: s.tour, emitAt: orbJFlight + orbJAbsorb + orbJHold, lineSeed: seed}
-	m := s.tourAt(s.tour)
+	seed := s.shotSeed(st, int(wrapModF(st.eventPos*7.31, 1<<20)), orbSaltShot)
+	tour := s.at(st)
+	j := orbJump{on: true, tour0: tour, emitAt: orbJFlight + orbJAbsorb + orbJHold, lineSeed: seed}
+	m := s.tourAt(tour)
 	j.from = m.dominant()
 	if !m.single() {
-		t := wrapModF(s.tour, orbTourLen)
+		t := wrapModF(tour, orbTourLen)
 		i := math.Floor(t / orbStation)
 		target := float64(i*orbStation) + float64(0.75*orbHold) // back into the hold
 		if m.w >= 0.5 {
@@ -302,7 +339,11 @@ func orbPhotonAngle(st ambientState, axis int, u float64, incoming bool) float64
 	if math.Hypot(X, Y) < 0.3 { // the dipole points at us: any direction is across it
 		ang = float64((u - 0.5) * 2.2)
 	} else {
-		ang = math.Atan2(-Y, X) + math.Pi/2 + float64((u-0.5)*0.5) // screen y runs down
+		spread := 0.5
+		if st.seed != 0 { // variety: up to ~30° off square to the dipole, not ~15°
+			spread = 1.0
+		}
+		ang = math.Atan2(-Y, X) + math.Pi/2 + float64((u-0.5)*spread) // screen y runs down
 	}
 	if incoming {
 		if math.Cos(ang) < 0 { // come from the right
@@ -338,7 +379,7 @@ func (j orbJump) tourShown() float64 {
 func (s *orbitalBio) mixAt(st ambientState) orbMix {
 	j, ok := s.active(st)
 	if !ok {
-		return s.tourAt(s.tour)
+		return s.tourAt(s.at(st))
 	}
 	k := orbBeats(j.from.n, j.to.n) * orbJAbsorb / orbMove // the tour's beat rate
 	base := s.tourAt(j.tourShown())
@@ -372,6 +413,7 @@ func (s *orbitalBio) mixAt(st ambientState) orbMix {
 // --- the scene interface -----------------------------------------------------------------
 
 func (s *orbitalBio) advance(st ambientState, tick int) {
+	s.begin(st)
 	if j := &s.jump; j.on {
 		j.age++
 		if j.age == j.emitAt+orbJEmit/2 && !j.stim {
@@ -379,7 +421,7 @@ func (s *orbitalBio) advance(st ambientState, tick int) {
 		}
 		if s.pending && j.stimulable() {
 			s.pending = false
-			j.stimulate(st, s.pendPos)
+			j.stimulate(st, s.shotSeed(st, int(wrapModF(s.pendPos*5.17, 1<<20)), orbSaltStim))
 		}
 		if j.age >= j.end() {
 			s.jump = orbJump{}
@@ -400,16 +442,18 @@ func (s *orbitalBio) advance(st ambientState, tick int) {
 }
 
 func (s *orbitalBio) send(st ambientState, tick int) {
+	s.begin(st)
 	s.sent, s.sentPos = true, st.eventPos
 	j := &s.jump
 	switch {
 	case !j.on:
 		s.start(st)
 	case j.stimulable():
-		j.stimulate(st, st.eventPos)
+		j.stimulate(st, s.shotSeed(st, int(wrapModF(st.eventPos*5.17, 1<<20)), orbSaltStim))
 	default: // mid-flight, mid-change or emitting: it waits its turn (one at most)
 		s.pending, s.pendPos = true, st.eventPos
 	}
+	s.shots++
 }
 
 // start begins a jump.
@@ -425,15 +469,15 @@ func (j *orbJump) stimulable() bool {
 
 // stimulate sends a second photon of the same line, which stimulates the emission: two
 // identical photons leave together, on its way.
-func (j *orbJump) stimulate(st ambientState, pos float64) {
+func (j *orbJump) stimulate(st ambientState, seed int) {
 	j.stim, j.stimAt = true, j.age
-	seed := int(wrapModF(pos*5.17, 1<<20))
 	j.stimAng = orbPhotonAngle(st, j.axis, hash01(seed, 6304), true)
 	j.outAng = wrapModF(j.stimAng+math.Pi, 2*math.Pi)
 	j.emitAt = j.age + orbJFlight
 }
 
 func (s *orbitalBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
+	s.begin(st)
 	drawOrbital(c, an, st, s)
 }
 
@@ -446,9 +490,10 @@ func (s *orbitalBio) readout(st ambientState, tick int) string {
 			return r
 		}
 	}
-	m := s.tourAt(s.tour)
+	tour := s.at(st)
+	m := s.tourAt(tour)
 	if m.single() {
-		if orbHoldPhase(s.tour) < 0.5 {
+		if orbHoldPhase(tour) < 0.5 {
 			return m.a.name() + " · " + m.a.quantum()
 		}
 		return m.a.name() + " · " + orbEV(orbEnergy(m.a.n))

@@ -16,7 +16,12 @@ import (
 // antRun steps a fresh antenna scene: typing at vel for the first typeTicks ticks, Enter at
 // enterAt (if ≥ 0), and returns the Motion after n ticks.
 func antRun(n int, vel float64, typeTicks, enterAt int) *Motion {
-	mo := &Motion{Pos: 300}
+	return antRunSeed(0, n, vel, typeTicks, enterAt)
+}
+
+// antRunSeed is antRun at a variety seed.
+func antRunSeed(seed uint32, n int, vel float64, typeTicks, enterAt int) *Motion {
+	mo := &Motion{Pos: 300, Seed: seed}
 	for i := 0; i < n; i++ {
 		if i < typeTicks {
 			mo.Vel = vel
@@ -148,7 +153,7 @@ func antPi(x, tau float64, sparkAt []float64, mod bool) float64 {
 	for _, s := range sparkAt {
 		ages = append(ages, tr-s)
 	}
-	p, _, _ := antMoment(twoPi*tr, antTestDrive(tr, mod), ages)
+	p, _, _ := antMoment(twoPi*tr, antTestDrive(tr, mod), ages, nil)
 	return p / x
 }
 
@@ -261,9 +266,9 @@ func TestAntennaNearAndFarFields(t *testing.T) {
 	}
 	// Ψ's zeros (the loops' boundaries) far out sit half a wavelength (kr = π) apart.
 	var zeros []float64
-	prev := antRadialAt(100, 0.3, antSteady, nil, nil).f
+	prev := antRadialAt(100, 0.3, antSteady, nil, nil, nil).f
 	for x := 100.001; x < 110; x += 0.001 {
-		cur := antRadialAt(x, 0.3, antSteady, nil, nil).f
+		cur := antRadialAt(x, 0.3, antSteady, nil, nil, nil).f
 		if (prev < 0) != (cur < 0) {
 			zeros = append(zeros, x)
 		}
@@ -283,9 +288,9 @@ func TestAntennaLoopsPinchOffAtRootTwo(t *testing.T) {
 	birth := math.Sqrt2 - math.Atan(math.Sqrt2-1/math.Sqrt2)
 	roots := func(ph float64) []float64 {
 		var out []float64
-		prev := antRadialAt(0.05, ph, antSteady, nil, nil).fx
+		prev := antRadialAt(0.05, ph, antSteady, nil, nil, nil).fx
 		for x := 0.051; x < 2.6; x += 0.001 {
-			cur := antRadialAt(x, ph, antSteady, nil, nil).fx
+			cur := antRadialAt(x, ph, antSteady, nil, nil, nil).fx
 			if (prev < 0) != (cur < 0) {
 				out = append(out, x)
 			}
@@ -357,10 +362,30 @@ func TestAntennaSparkSendsOutAPacket(t *testing.T) {
 		}
 		return n
 	}
-	calm := hot(antRun(280, 0, 0, -1))
-	after := hot(antRun(280, 0, 0, 200))
-	if calm > 20 || after < 200 {
-		t.Fatalf("bright packet dots away from the antenna: %d without a spark, %d after one", calm, after)
+	for _, seed := range varietySeeds {
+		calm := hot(antRunSeed(seed, 280, 0, 0, -1))
+		after := hot(antRunSeed(seed, 280, 0, 0, 200))
+		if calm > 20 || after < 200 {
+			t.Fatalf("seed %#x: bright packet dots away from the antenna: %d without a spark, %d after one", seed, calm, after)
+		}
+	}
+}
+
+// Each Enter's spark is a little stronger or weaker at a varied seed, always ringing the
+// charge three to four times the carrier (as the note says); at seed 0 every spark is alike.
+func TestAntennaSparksVaryWithinRange(t *testing.T) {
+	for _, seed := range varietySeeds {
+		gains := map[float64]bool{}
+		for key := 0; key < 40; key++ {
+			g := antSparkGainFor(ambientState{seed: seed}, key*7919)
+			gains[g] = true
+			if peak := (1 + float64(g*antSparkGain)) / 1; peak < 3 || peak > 4.05 {
+				t.Fatalf("seed %#x: a spark rings %.2f times the carrier", seed, peak)
+			}
+		}
+		if seed == 0 && len(gains) != 1 || seed != 0 && len(gains) < 10 {
+			t.Fatalf("seed %#x: %d spark strengths in 40", seed, len(gains))
+		}
 	}
 }
 
@@ -381,8 +406,13 @@ func TestAntennaMovesCalmlyAndSmoothly(t *testing.T) {
 		{"wide idle", 184, 44, CenteredAnchor(184, 44), 0, 0.3},
 		{"large idle", 180, 56, CenteredAnchor(180, 56), 0, 0.3},
 		{"after Enter", 120, 40, CenteredAnchor(120, 40), -1, 0.6}, // the event: Send's surge and the packet
+		{"after Enter, varied", 120, 40, CenteredAnchor(120, 40), -1, 0.6},
 	} {
-		mo := antRun(100, 0, 0, -1)
+		var seed uint32
+		if strings.HasSuffix(tc.name, "varied") {
+			seed = replaySeed
+		}
+		mo := antRunSeed(seed, 100, 0, 0, -1)
 		if tc.vel < 0 { // Enter, and what follows it
 			mo.Send(SceneAntenna, true)
 			tc.vel = 0
@@ -450,7 +480,8 @@ func TestAntennaClockNeverRunsBack(t *testing.T) {
 	for i := 0; i < 400; i++ {
 		if i%25 == 5 {
 			mo.Send(SceneAntenna, true)
-			for _, a := range mo.bio.antenna.sparkAges(mo.state(SceneAntenna), mo.Tick) {
+			ages, _ := mo.bio.antenna.sparkAges(mo.state(SceneAntenna), mo.Tick)
+			for _, a := range ages {
 				if a < 0 {
 					t.Fatalf("tick %d: a spark of age %.3f", i, a)
 				}
@@ -470,7 +501,7 @@ func TestAntennaClockNeverRunsBack(t *testing.T) {
 func antPsiExact(g antGeom, ph, X, Z float64) float64 {
 	point := func(X, Z float64) float64 {
 		r2 := X*X + Z*Z
-		return X * X / r2 * antRadialAt(g.k*math.Sqrt(r2), ph, antSteady, nil, nil).f
+		return X * X / r2 * antRadialAt(g.k*math.Sqrt(r2), ph, antSteady, nil, nil, nil).f
 	}
 	far := dnaSmooth(3.2*g.h, 4.5*g.h, math.Hypot(X, Z))
 	var line float64
@@ -486,7 +517,7 @@ func TestAntennaDrawnFieldIsPsi(t *testing.T) {
 	g := antFrame(newDotCanvas(240, 160), CenteredAnchor(120, 40))
 	var drive antDrive
 	const ph = 0.7
-	tab := antTable(nil, g, 200, 0, ph, &drive, nil)
+	tab := antTable(nil, g, 200, 0, ph, &drive, nil, nil)
 	for _, p := range [][2]float64{{3, 0.5}, {5, -9}, {12, 4}, {20, 30}, {33, -2}, {45, 17}, {70, -40}} {
 		X, Z := p[0], p[1]
 		psi, gx, gz := antPsi(tab, g, X, Z, math.Hypot(X, Z))
@@ -514,7 +545,7 @@ func TestAntennaDrawnNullsAreBornNearRootTwo(t *testing.T) {
 	prevRoots := -1
 	for i := 0; i < 800; i++ {
 		ph := math.Pi * float64(i) / 800
-		tab := antTable(nil, g, 120, 0, ph, &drive, nil)
+		tab := antTable(nil, g, 120, 0, ph, &drive, nil, nil)
 		// Nulls of E on the equator are zeros of ∂Ψ/∂X there.
 		var roots []float64
 		_, prev, _ := antPsi(tab, g, g.h, 0, g.h)

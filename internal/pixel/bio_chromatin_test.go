@@ -393,21 +393,38 @@ func TestChromatinDrawIsPure(t *testing.T) {
 
 // Enter's label shows at every level — on the chromosome, once on each sister chromatid.
 func TestChromatinLabelShowsAtEveryLevel(t *testing.T) {
-	an := CenteredAnchor(120, 40)
-	for _, L := range []float64{0, 1, 2, 3, 4, 5} {
-		s := chromatinBio{label: chrLabel{on: true, age: 60}}
-		c := newDotCanvas(240, 160)
-		s.draw(c, an, ambientState{pos: chrClockFor(L)}, 0)
+	for si, seed := range varietySeeds {
+		for _, shift := range []float64{0, -12, -6} {
+			if seed == 0 && shift != 0 {
+				continue
+			}
+			for _, sz := range chrShotSizes() {
+				if si > 0 && sz.name != "gallery" && shift == 0 {
+					continue
+				}
+				chrLabelAtEveryLevel(t, seed, shift, sz.an, sz.cols, sz.rows)
+			}
+		}
+	}
+}
+
+// chrLabelAtEveryLevel checks a label shifted along the linker shows at every level, for a
+// showing at seed (whose clock starts elsewhere).
+func chrLabelAtEveryLevel(t *testing.T, seed uint32, shift float64, an spaceAnchor, cols, rows int) {
+	for _, L := range []float64{0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5} {
+		s := chromatinBio{label: chrLabel{on: true, age: 60, shift: shift}}
+		c := newDotCanvas(cols*2, rows*4)
+		s.draw(c, an, ambientState{pos: chrClockFor(L) - chrStart(seed), seed: seed}, 0)
 		var xs []int
-		for row := 0; row < 40; row++ {
-			for col := 0; col < 120; col++ {
+		for row := 0; row < rows; row++ {
+			for col := 0; col < cols; col++ {
 				if _, ink, mat := c.cell(col, row); mat == matChrGFP && ink == inkLight {
 					xs = append(xs, col)
 				}
 			}
 		}
 		if len(xs) == 0 {
-			t.Fatalf("level %v: no label in view", L)
+			t.Fatalf("seed %#x shift %v, %d columns, level %v: no label in view", seed, shift, cols, L)
 		}
 		if L == 5 {
 			lo, hi := xs[0], xs[0]

@@ -282,11 +282,11 @@ func (sc *chrScene) chromosome() {
 // labelLocus is where the label sits, in chromatid A's world (before spin).
 func (sc *chrScene) labelLocus() cv3 {
 	if sc.L < 3.62 {
-		p, _, _ := sc.ch.axis(chrLabelBP)
+		p, _, _ := sc.ch.axis(sc.label.bp())
 		return p
 	}
 	n0, n1 := chrFibreNuc(0), chrFibreNuc(1)
-	p, _, _ := newChrLinker(&n0, &n1).at((chrLabelBP - chrHalfWrap) / float64(chrLinkBP))
+	p, _, _ := newChrLinker(&n0, &n1).at((sc.label.bp() - chrHalfWrap) / float64(chrLinkBP))
 	return p
 }
 
@@ -318,6 +318,12 @@ func (sc *chrScene) drawLabel() {
 	r := clampF(float64(2.6*k), 3.4, 12)
 	a := float64(l.age)
 	land := chrLabelFlash / 2.0
+	// The way it flies in from: up and to the left, turned by the event's variety.
+	dx, dy := 110.0, 70.0
+	if l.fly != 0 {
+		cf, sf := math.Cos(l.fly), math.Sin(l.fly)
+		dx, dy = float64(110*cf)-float64(70*sf), float64(110*sf)+float64(70*cf)
+	}
 	for _, sp := range spots {
 		x, y := sp[0], sp[1]
 		if !sc.onCanvas(x, y, 30) {
@@ -326,12 +332,12 @@ func (sc *chrScene) drawLabel() {
 		if a < land {
 			// Flying in from the open space above and to the left.
 			e := 1 - a/land
-			fx, fy := x-float64(110*e*e), y-float64(70*e*e)
+			fx, fy := x-float64(dx*e*e), y-float64(dy*e*e)
 			for s := 0; s < 26; s++ {
 				t := float64(s) * 0.05
 				for _, w := range [3]float64{-1, 0, 1} {
 					sc.p.c.use(matChrGFP)
-					sc.p.plot(roundInt(fx-float64(110*t*e)+float64(w*0.6)), roundInt(fy-float64(70*t*e)-float64(w*0.9)), 1e6, inkNear, 1-float64(s)/26)
+					sc.p.plot(roundInt(fx-float64(dx*t*e)+float64(w*0.6)), roundInt(fy-float64(dy*t*e)-float64(w*0.9)), 1e6, inkNear, 1-float64(s)/26)
 				}
 			}
 			sc.halo(fx, fy, 10, 0.5)

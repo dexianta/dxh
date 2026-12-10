@@ -72,19 +72,19 @@ type lorenzBio struct {
 	zbuf []int16
 }
 
-func (s *lorenzBio) ensure() *lorenzSim {
+func (s *lorenzBio) ensure(st ambientState) *lorenzSim {
 	if s.sim == nil {
-		s.sim = newLorenzSim()
+		s.sim = newLorenzSim(st.seed)
 	}
 	return s.sim
 }
 
 func (s *lorenzBio) advance(st ambientState, tick int) {
-	s.ensure().tick(lorenzThrottle(st.vel))
+	s.ensure(st).tick(lorenzThrottle(st.vel))
 }
 
 func (s *lorenzBio) send(st ambientState, tick int) {
-	s.ensure().release()
+	s.ensure(st).release(st.eventKey())
 }
 
 func (s *lorenzBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
@@ -94,12 +94,12 @@ func (s *lorenzBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int
 // view is the state to draw: the live flow, or — when Enter's event shows on a scene that has
 // never been stepped or sent to (a preview) — a copy with a twin already peeling away.
 func (s *lorenzBio) view(st ambientState) *lorenzSim {
-	sim := s.ensure()
+	sim := s.ensure(st)
 	if st.event <= 0 || sim.ticks > 0 || sim.twin.on {
 		return sim
 	}
 	pv := sim.clone()
-	pv.release()
+	pv.release(st.eventKey())
 	for i := 0; i < 3000 && pv.twin.on && pv.gap() < 2.5; i++ {
 		pv.tick(0)
 	}
@@ -107,7 +107,7 @@ func (s *lorenzBio) view(st ambientState) *lorenzSim {
 }
 
 func (s *lorenzBio) readout(st ambientState, tick int) string {
-	sim := s.ensure()
+	sim := s.ensure(st)
 	if sim.twin.on && sim.twin.visible() >= 1 {
 		return "Δ 1e−8 → " + lorenzGap(sim.gap()) + fmt.Sprintf(" · t+%.1f", sim.t-sim.twin.t0)
 	}

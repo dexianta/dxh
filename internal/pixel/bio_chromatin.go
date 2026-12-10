@@ -82,8 +82,65 @@ type chromatinBio struct {
 
 // chrLabel is Enter's fluorescent label: ticks since it was brought in.
 type chrLabel struct {
-	on  bool
-	age int
+	on    bool
+	age   int
+	shift float64 // variety, per Enter: base pairs from chrLabelBP along N0's exit linker…
+	fly   float64 // …and the turn of the way its bead flies in from
+}
+
+// bp is the base pair the label binds.
+func (l chrLabel) bp() float64 { return chrLabelBP + l.shift }
+
+// Variety salts (variety.go).
+const (
+	chrSaltGene  = 0xC4801 // which gene Enter lights, per Enter
+	chrSaltStart = 0xC4802 // the level a showing opens on…
+	chrSaltBack  = 0xC4803 // …and whether it is flying back in
+	chrSaltFly   = 0xC4804 // the way the label's bead flies in, per Enter
+)
+
+// chrGeneShift is where along N0's exit linker Enter's gene lies, base pairs from chrLabelBP:
+// 0 at seed 0, else up to 12 back towards N0 — as far as it can go and still be in view from
+// the opening helix all the way through to the nucleosome.
+func chrGeneShift(st ambientState) float64 {
+	if st.seed == 0 {
+		return 0
+	}
+	return -math.Round(float64(6 * (st.vary(chrSaltGene, st.eventKey()) + 1)))
+}
+
+// chrFlyIn is the way Enter's bead flies in from, turned from the classic up-and-left (0 at
+// seed 0): more from above or more from the left, per Enter.
+func chrFlyIn(st ambientState) float64 {
+	v := st.vary(chrSaltFly, st.eventKey())
+	if v > 0 {
+		return float64(0.45 * v) // towards straight down from above
+	}
+	return float64(0.4 * v) // towards straight in from the left
+}
+
+// chrStart is the clock a showing opens at (variety, per showing): the helix, as always, at
+// seed 0; else one of the six levels, held there, on the way out or the way back in.
+func chrStart(seed uint32) float64 {
+	if seed == 0 {
+		return 0
+	}
+	level := varyPick(seed, chrSaltStart, 0, 6)
+	total, at := 0.0, 0.0
+	for i, w := range chrLegs {
+		total += w
+		if i < level {
+			at += w
+		}
+	}
+	u := chrHold + float64((0.5-2*chrHold)*(at/total))
+	if level == 0 {
+		u = 0
+	}
+	if varyChance(seed, chrSaltBack, 0, 0.5) && level < 5 {
+		u = 1 - u
+	}
+	return float64(u * chrCycle)
 }
 
 // active is the label to show: the one remembered, or — if Enter came without a send (a
@@ -93,7 +150,7 @@ func (s *chromatinBio) active(st ambientState) chrLabel {
 		return s.label
 	}
 	if st.event > 0 {
-		return chrLabel{on: true, age: st.eventAge()}
+		return chrLabel{on: true, age: st.eventAge(), shift: chrGeneShift(st), fly: chrFlyIn(st)}
 	}
 	return chrLabel{}
 }
@@ -105,7 +162,7 @@ func (s *chromatinBio) advance(st ambientState, tick int) {
 }
 
 func (s *chromatinBio) send(st ambientState, tick int) {
-	s.label = chrLabel{on: true}
+	s.label = chrLabel{on: true, shift: chrGeneShift(st), fly: chrFlyIn(st)}
 }
 
 func (s *chromatinBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
