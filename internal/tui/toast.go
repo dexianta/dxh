@@ -55,10 +55,15 @@ func (m *Model) renderToastLine(width int) string {
 	if m.toast == "" {
 		return ""
 	}
+	return "  " + m.renderToastText(max(10, width-4))
+}
+
+// renderToastText is the toast, styled, in at most width cells.
+func (m *Model) renderToastText(width int) string {
 	if m.toastErr {
-		return "  " + styleErrBadge.Render(truncateDisplay("✗ "+m.toast, max(10, width-4)))
+		return styleErrBadge.Render(truncateDisplay("✗ "+m.toast, width))
 	}
-	return "  " + styleWarnBadge.Render(truncateDisplay(m.toast, max(10, width-4)))
+	return styleWarnBadge.Render(truncateDisplay(m.toast, width))
 }
 
 // headerPart is one status segment on the right of the Catalog header.

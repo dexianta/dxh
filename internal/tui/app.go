@@ -6490,7 +6490,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		attachLine = m.renderAttachmentLine(paneWidth)
 	}
 
-	// 2 (header + topDivider) + inputBox + reloadBox + btwBox + shellBox + queued + attach + toast + 1 (composerTopRule) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer (+ bottom padding)
+	// 2 (header + topDivider) + inputBox + reloadBox + btwBox + shellBox + queued + attach + 1 (composerTopRule, which carries the toast) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer (+ bottom padding)
 	fixedHeight := 2 + len(inputBoxLines) + len(reloadBoxLines) + len(btwBoxLines) + len(shellBoxLines) + len(queuedLines) + 1 + len(composerLines) + 1 + len(belowComposerLines)
 	if showFooter {
 		fixedHeight++
@@ -6499,9 +6499,6 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		}
 	}
 	if attachLine != "" {
-		fixedHeight++
-	}
-	if m.toast != "" {
 		fixedHeight++
 	}
 
@@ -6696,9 +6693,6 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		m.shellBoxTopY = len(out)
 		out = append(out, shellBoxLines...)
 		m.shellBoxEndY = len(out) - 1
-	}
-	if m.toast != "" {
-		out = append(out, m.renderToastLine(paneWidth))
 	}
 	if len(queuedLines) > 0 {
 		out = append(out, queuedLines...)
@@ -7107,6 +7101,21 @@ func (m *Model) renderHeader(snap manager.TaskSnapshot, width int, spin string) 
 }
 
 func (m *Model) renderBottomDivider(width int) string {
+	// A toast rides on the rule's left end rather than taking a row of its own, so showing
+	// it never moves the conversation.
+	if m.toast != "" {
+		toast := m.renderToastText(max(10, width-8))
+		if tw := lipgloss.Width(toast); tw+8 <= width {
+			return styleDivider.Render("── ") + toast + " " + m.renderBottomRule(width-tw-4)
+		}
+		return clipANSIWidth(toast, width)
+	}
+	return m.renderBottomRule(width)
+}
+
+// renderBottomRule is the rule above the composer: plain, or with the update notice, or with
+// where you are when scrolled up.
+func (m *Model) renderBottomRule(width int) string {
 	if m.scrollFromBottom <= 0 {
 		if label := m.updateNoticeLabel(width); label != "" {
 			return styleDivider.Render(strings.Repeat("─", width-utf8.RuneCountInString(label)-2)) +
