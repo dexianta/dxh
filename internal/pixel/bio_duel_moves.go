@@ -352,7 +352,7 @@ const (
 	duelRestSafe   = 38.0 // …past halfway in (a new exchange starts with iai)…
 	duelRestDone   = 44.0 // …in
 	duelRestCircle = 52.0 // circling from here
-	duelCycle      = 44.0 // ticks a circling cycle
+	duelCycle      = 50.0 // ticks a circling cycle
 	duelCircleA    = 4.5  // how far they shift either way (figure units)
 )
 
@@ -448,14 +448,15 @@ func duelCircleAt(u float64, salt uint32) (s, m duelPose) {
 	n := int(math.Floor(u / duelCycle))
 	f := u - float64(float64(n)*duelCycle)
 	o0, o1 := duelCircleShift(n-1, salt), duelCircleShift(n, salt)
-	e := smoothstep(0, 12, f)
-	lead, trail := smoothstep(0, 7, f), smoothstep(5, 12, f)
 	sRest := samRest().shift(-duelBack)
 	sRest.footF.x -= 0.5
 	sRest.footB.x -= 0.5
 	mRest := monkGassho().shift(-duelBack)
-	place := func(p duelPose, d0, d1 float64) duelPose {
+	// One fighter steps at a time, slowly: the samurai first, then the monk.
+	place := func(p duelPose, d0, d1, from float64) duelPose {
 		// d: this fighter's shift in its own frame (forward +)
+		e := smoothstep(from, from+14, f)
+		lead, trail := smoothstep(from, from+8, f), smoothstep(from+6, from+14, f)
 		q := p
 		q.hip.x += lerpF(d0, d1, e)
 		fF, fB := lead, trail
@@ -468,12 +469,12 @@ func duelCircleAt(u float64, salt uint32) (s, m duelPose) {
 		q.footB.y += duelLift(dv(d0, 0), dv(d1, 0), fB)
 		return q
 	}
-	s = place(sRest, o0, o1)
-	m = place(mRest, -o0, -o1)
+	s = place(sRest, o0, o1, 0)
+	m = place(mRest, -o0, -o1, 16)
 	// stance resets between steps: hand to hilt and back, palms lowered and raised
 	hold := func(k int) float64 { return float64(hash01(k, salt+7)) }
 	h0, h1 := hold(n-1) < 0.5, hold(n) < 0.5
-	w := smoothstep(14, 20, f)
+	w := smoothstep(33, 39, f)
 	b2f := func(b bool) float64 {
 		if b {
 			return 1

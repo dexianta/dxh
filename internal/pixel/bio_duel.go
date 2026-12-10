@@ -52,7 +52,8 @@ const (
 	duelToast    = "✦ duel · a samurai and a wandering monk spar, a move a keystroke · Enter is the clash"
 	duelAnimated = false
 
-	duelStepDots = 2.0  // distance typed per move (one keystroke from rest carries it about 2)
+	duelStepDots = 2.4  // distance typed per move (one keystroke from rest carries it about 2)
+	duelFirst    = 0.2  // from rest, the first move comes this far into the next keystroke
 	duelLag      = 3.0  // a move may queue if the one under way ends within this many ticks
 	duelFast     = 0.6  // flat out, a move takes this share of its easy time
 	duelQuiet    = 4.0  // ticks after a clash before typing starts another move
@@ -86,7 +87,7 @@ func (m duelMove) end() float64 { return m.at + m.dur }
 // next advance will, so frames between ticks agree with what follows.
 type duelBio struct {
 	init    bool
-	k       int     // steps of typing counted
+	next    float64 // the distance typed at which the next move is due
 	lastAt  float64 // the clock at the last tick
 	lastVel float64 // the throttle then (sets a new move's pace and the chance of a combination)
 	moves   [duelKeep]duelMove
@@ -97,8 +98,6 @@ type duelBio struct {
 
 // duelClock is the scene's clock in ticks shown: the idle drift, which moves continuously.
 func duelClock(st ambientState) float64 { return st.drift / IdleDrift }
-
-func duelStepOf(pos float64) int { return int(math.Floor(pos / duelStepDots)) }
 
 func (s *duelBio) list() []duelMove { return s.moves[:s.n] }
 
@@ -111,18 +110,19 @@ func (s *duelBio) push(m duelMove) {
 	s.n++
 }
 
-// caught is s with the moves typed since the last tick queued.
+// caught is s with the moves typed since the last tick queued: one each time the distance
+// typed passes the next mark. At rest the mark sits just ahead of where typing stopped, so the
+// next keystroke starts a move at once, and one keystroke (about 2.0 of distance) makes one.
 func (s duelBio) caught(st ambientState) duelBio {
-	k := duelStepOf(st.pos)
 	if !s.init {
-		s.init, s.k, s.lastAt, s.lastVel = true, k, duelClock(st), st.vel
+		s.init, s.next, s.lastAt, s.lastVel = true, st.pos+duelFirst, duelClock(st), st.vel
 		return s
 	}
-	if k-s.k > 4 { // typed elsewhere, or a long jump: only the last few count
-		s.k = k - 4
+	if st.pos-s.next > 4*duelStepDots { // typed elsewhere, or a long jump: only the last few count
+		s.next = st.pos - 4*duelStepDots
 	}
-	for s.k < k {
-		s.k++
+	for st.pos >= s.next {
+		s.next += duelStepDots
 		s.queue(st)
 	}
 	return s
@@ -188,6 +188,9 @@ func duelChoose(idx int, prev duelKind, hasPrev, sheathed bool, energy float64, 
 func (s *duelBio) advance(st ambientState, tick int) {
 	*s = s.caught(st)
 	s.lastAt, s.lastVel = duelClock(st), st.vel
+	if st.vel == 0 {
+		s.next = st.pos + duelFirst
+	}
 }
 
 // send is Enter: whatever is under way is cut short by the clash; queued beats are dropped.
@@ -198,7 +201,7 @@ func (s *duelBio) send(st ambientState, tick int) {
 		s.n--
 	}
 	d := duelMoves[duelClash].dur
-	s.push(duelMove{kind: duelClash, at: now, dur: d, idx: s.count})
+	s.push(duelMove{kind: duelClash, at: now, dur: d, idx: s.count + 131*int(hash01(st.eventKey(), 7130)*4096)})
 	s.count++
 	s.quietTo = now + d + duelQuiet
 }
@@ -217,7 +220,7 @@ func (s *duelBio) view(st ambientState) []duelMove {
 			for v.n > 0 && v.moves[v.n-1].at >= at {
 				v.n--
 			}
-			v.push(duelMove{kind: duelClash, at: at, dur: duelMoves[duelClash].dur, idx: st.eventKey() & 0xFFFF})
+			v.push(duelMove{kind: duelClash, at: at, dur: duelMoves[duelClash].dur, idx: 131 * int(hash01(st.eventKey(), 7130)*4096)})
 		}
 	}
 	out := make([]duelMove, v.n)
