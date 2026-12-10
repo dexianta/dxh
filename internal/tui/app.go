@@ -2249,6 +2249,15 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, cycleVisibleFolder(-1)
 			case "right", "tab", "]":
 				return m, cycleVisibleFolder(1)
+			case "up":
+				// ↑ from the bar goes all the way out, to the leftmost tab (All).
+				if len(visibleTabs) > 0 {
+					m.catalogFolder = visibleTabs[0].Cwd
+					m.catalogFolderChosen = true
+					m.catalogCursor = 0
+					return m, m.ensureSelectedPeekCmd()
+				}
+				return m, nil
 			case "down":
 				m.catalogFolderFocus = false
 				m.catalogFolderQuery = nil

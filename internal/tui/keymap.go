@@ -82,13 +82,14 @@ func catalogKeymap() []keySection {
 func catalogFolderBinds() []keyBinding {
 	return []keyBinding{
 		{Keys: "← → Tab", Desc: "Pick a folder", HintKey: "←/→", Hint: "pick folder", HintPri: 0},
+		{Keys: "↑", Desc: "Leftmost tab (All folders)", HintKey: "↑", Hint: "all", HintPri: 4, Ctx: "noquery"},
 		{Keys: "type", Desc: "Filter folders (prefix, substring, path, fuzzy)", HintKey: "type", Hint: "filter", HintPri: 2, Ctx: "noquery"},
 		{Keys: "Backspace Ctrl+U", Desc: "Edit / clear the filter", HintKey: "Backspace", Hint: "edit", HintPri: 2, Ctx: "query"},
 		{Keys: "↓ Enter", Desc: "Back to sessions (Enter on no match creates the folder)", HintKey: "↓/Enter", Hint: "sessions", HintPri: 0},
 		{Keys: "+ Ctrl+N", Desc: "New session in a new folder"},
 		{Keys: "*", Desc: "Pin / unpin the folder", HintKey: "*", Hint: "pin", HintPri: 3},
 		{Keys: "-", Desc: "Archive the folder"},
-		{Keys: "0", Desc: "All folders", HintKey: "0", Hint: "all", HintPri: 4, Ctx: "noquery"},
+		{Keys: "0", Desc: "All folders"},
 		{Keys: "Esc", Desc: "Clear the filter, then leave the bar", HintKey: "Esc", Hint: "clear", HintPri: 1, Ctx: "query"},
 		{Keys: "?", Desc: "This help", HintKey: "?", Hint: "keys", HintPri: 1},
 	}
