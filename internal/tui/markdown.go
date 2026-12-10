@@ -40,11 +40,42 @@ type mdRun struct {
 // italic, strikethrough, code, links) — parsing inline spans BEFORE wrapping so
 // styling carries seamlessly across wrapped lines.
 func renderMarkdownProse(text string, width int) []string {
+	lines, _ := renderMarkdownProseSel(text, width)
+	return lines
+}
+
+// mdLine is how a rendered Markdown line copies: the cells of decoration before its text
+// (indent, bullet bar, code or quote bar), how it joins the line above, and whether it's a
+// frame with nothing to copy (a code block's corners, a rule).
+type mdLine struct {
+	indent int
+	join   selJoin
+	skip   bool
+}
+
+// renderMarkdownProseSel is renderMarkdownProse with each line's mdLine.
+func renderMarkdownProseSel(text string, width int) ([]string, []mdLine) {
 	if width < 12 {
 		width = 12
 	}
 	rawLines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	var out []string
+	var metas []mdLine
+	emit := func(line string, meta mdLine) {
+		out = append(out, line)
+		metas = append(metas, meta)
+	}
+	// wrapped emits a block's wrapped lines: the first after first cells of decoration, the
+	// rest after rest cells, joined as the wrap found them.
+	wrapped := func(lines []string, joins []selJoin, first, rest string, firstW, restW int) {
+		for k, ln := range lines {
+			if k == 0 {
+				emit(first+ln, mdLine{indent: firstW})
+			} else {
+				emit(rest+ln, mdLine{indent: restW, join: joins[k]})
+			}
+		}
+	}
 	inCode := false
 	codeFence := ""
 
@@ -58,9 +89,9 @@ func renderMarkdownProse(text string, width int) []string {
 				inCode = true
 				codeFence = fence
 				if lang != "" {
-					out = append(out, "  "+styleCodeBar.Render("╭─ ")+styleCodeLang.Render(truncateDisplay(lang, max(6, width-5))))
+					emit("  "+styleCodeBar.Render("╭─ ")+styleCodeLang.Render(truncateDisplay(lang, max(6, width-5))), mdLine{skip: true})
 				} else {
-					out = append(out, "  "+styleCodeBar.Render("╭───"))
+					emit("  "+styleCodeBar.Render("╭───"), mdLine{skip: true})
 				}
 				continue
 			}
@@ -68,24 +99,28 @@ func renderMarkdownProse(text string, width int) []string {
 			if isCodeFenceClose(trimmed, codeFence) {
 				inCode = false
 				codeFence = ""
-				out = append(out, "  "+styleCodeBar.Render("╰───"))
+				emit("  "+styleCodeBar.Render("╰───"), mdLine{skip: true})
 				continue
 			}
-			for _, seg := range wrapCodeLine(raw, max(10, width-4)) {
-				out = append(out, "  "+styleCodeBar.Render("│ ")+styleCodeText.Render(seg))
+			for k, seg := range wrapCodeLine(raw, max(10, width-4)) {
+				meta := mdLine{indent: 4}
+				if k > 0 {
+					meta.join = joinTight // the code line went on; the screen wrapped it
+				}
+				emit("  "+styleCodeBar.Render("│ ")+styleCodeText.Render(seg), meta)
 			}
 			continue
 		}
 
 		if trimmed == "" {
-			out = append(out, "")
+			emit("", mdLine{})
 			continue
 		}
 
 		// Horizontal rule (---, ***, ___)
 		if isHorizontalRule(trimmed) {
 			ruleW := min(width, 40)
-			out = append(out, "  "+styleDivider.Render(strings.Repeat("─", ruleW)))
+			emit("  "+styleDivider.Render(strings.Repeat("─", ruleW)), mdLine{skip: true})
 			continue
 		}
 
@@ -100,7 +135,9 @@ func renderMarkdownProse(text string, width int) []string {
 						bodyRows = append(bodyRows, splitTableRow(strings.TrimSpace(rawLines[j])))
 						j++
 					}
-					out = append(out, renderMarkdownTable(headerCells, aligns, bodyRows, width)...)
+					for _, ln := range renderMarkdownTable(headerCells, aligns, bodyRows, width) {
+						emit(ln, mdLine{indent: 2})
+					}
 					i = j - 1
 					continue
 				}
@@ -114,16 +151,16 @@ func renderMarkdownProse(text string, width int) []string {
 				body = strings.TrimSpace(trimmed[1:])
 			}
 			if body == "" {
-				out = append(out, "  "+styleQuoteBar.Render("▎"))
+				emit("  "+styleQuoteBar.Render("▎"), mdLine{indent: 3})
 				continue
 			}
 			if alertTitle, alertBar, alertHead, ok := parseGitHubAlert(body); ok {
-				out = append(out, "  "+alertBar.Render("▎ ")+alertHead.Render(alertTitle))
+				emit("  "+alertBar.Render("▎ ")+alertHead.Render(alertTitle), mdLine{indent: 4})
 				continue
 			}
-			for _, ln := range wrapMarkdownInline(body, max(10, width-2), mdStylePlain) {
-				out = append(out, "  "+styleQuoteBar.Render("▎ ")+ln)
-			}
+			bar := "  " + styleQuoteBar.Render("▎ ")
+			lines, joins := wrapMarkdownInlineJoins(body, max(10, width-2), mdStylePlain)
+			wrapped(lines, joins, bar, bar, 4, 4)
 			continue
 		}
 
@@ -135,9 +172,8 @@ func renderMarkdownProse(text string, width int) []string {
 			} else if level >= 3 {
 				base = mdStyleHeading3
 			}
-			for _, ln := range wrapMarkdownInline(headingBody, width, base) {
-				out = append(out, "  "+ln)
-			}
+			lines, joins := wrapMarkdownInlineJoins(headingBody, width, base)
+			wrapped(lines, joins, "  ", "  ", 2, 2)
 			continue
 		}
 
@@ -159,14 +195,9 @@ func renderMarkdownProse(text string, width int) []string {
 				body = strings.TrimSpace(body[4:])
 			}
 
-			wrapped := wrapMarkdownInline(body, max(10, width-indent-2), mdStylePlain)
-			for k, ln := range wrapped {
-				prefix := pad + "  "
-				if k == 0 {
-					prefix = pad + bullet
-				}
-				out = append(out, "  "+prefix+ln)
-			}
+			// The bullet and its nesting copy too; a wrapped line's hanging indent doesn't.
+			lines, joins := wrapMarkdownInlineJoins(body, max(10, width-indent-2), mdStylePlain)
+			wrapped(lines, joins, "  "+pad+bullet, "  "+pad+"  ", 2, 2+indent+2)
 			continue
 		}
 
@@ -178,24 +209,17 @@ func renderMarkdownProse(text string, width int) []string {
 			}
 			pad := strings.Repeat(" ", indent)
 			hang := strings.Repeat(" ", indent+len(numPrefix))
-			wrapped := wrapMarkdownInline(body, max(10, width-indent-len(numPrefix)), mdStylePlain)
-			for k, ln := range wrapped {
-				prefix := hang
-				if k == 0 {
-					prefix = pad + styleMuted.Render(numPrefix)
-				}
-				out = append(out, "  "+prefix+ln)
-			}
+			lines, joins := wrapMarkdownInlineJoins(body, max(10, width-indent-len(numPrefix)), mdStylePlain)
+			wrapped(lines, joins, "  "+pad+styleMuted.Render(numPrefix), "  "+hang, 2, 2+indent+len(numPrefix))
 			continue
 		}
 
 		// Normal paragraph line (parse inline markdown BEFORE wrapping!)
-		for _, ln := range wrapMarkdownInline(trimmed, width, mdStylePlain) {
-			out = append(out, "  "+ln)
-		}
+		lines, joins := wrapMarkdownInlineJoins(trimmed, width, mdStylePlain)
+		wrapped(lines, joins, "  ", "  ", 2, 2)
 	}
 
-	return out
+	return out, metas
 }
 
 func leadingIndentCols(raw string) int {
@@ -677,24 +701,36 @@ type mdWord struct {
 // wrapMarkdownInline parses inline markdown in s and wraps the styled tokens cleanly
 // to at most width visual cells, preserving active formatting across line breaks.
 func wrapMarkdownInline(s string, width int, base mdStyleMask) []string {
+	lines, _ := wrapMarkdownInlineJoins(s, width, base)
+	return lines
+}
+
+// wrapMarkdownInlineJoins is wrapMarkdownInline with how each line joins the one before:
+// with a space where it wrapped between words, tightly where it broke a long word.
+func wrapMarkdownInlineJoins(s string, width int, base mdStyleMask) ([]string, []selJoin) {
 	if width <= 4 {
 		runs := parseInlineMarkdown(s, base)
-		return []string{renderRuns(runs)}
+		return []string{renderRuns(runs)}, []selJoin{joinBreak}
 	}
 	runs := parseInlineMarkdown(s, base)
 	words := tokenizeRunsIntoWords(runs)
 	if len(words) == 0 {
-		return []string{""}
+		return []string{""}, []selJoin{joinBreak}
 	}
 
 	var lines []string
+	var joins []selJoin
 	var cur []mdRun
 	curW := 0
+	lineJoin := joinBreak
 
-	flushLine := func() {
+	// flushLine ends the current line; next is how the line after it joins.
+	flushLine := func(next selJoin) {
 		lines = append(lines, renderRuns(cur))
+		joins = append(joins, lineJoin)
 		cur = nil
 		curW = 0
+		lineJoin = next
 	}
 
 	for _, w := range words {
@@ -720,7 +756,7 @@ func wrapMarkdownInline(s string, width int, base mdStyleMask) []string {
 				curW += 1 + w.width
 				continue
 			}
-			flushLine()
+			flushLine(joinSpace)
 			cur = append(cur, w.runs...)
 			curW = w.width
 			continue
@@ -728,7 +764,7 @@ func wrapMarkdownInline(s string, width int, base mdStyleMask) []string {
 
 		// Oversized single word (e.g. a very long path or identifier): break by visual cell width.
 		if curW > 0 {
-			flushLine()
+			flushLine(joinSpace)
 		}
 		for _, r := range w.runs {
 			for _, ch := range r.text {
@@ -738,7 +774,7 @@ func wrapMarkdownInline(s string, width int, base mdStyleMask) []string {
 					cw = 1
 				}
 				if curW+cw > width && curW > 0 {
-					flushLine()
+					flushLine(joinTight)
 				}
 				cur = appendRunText(cur, cs, r.style, r.url)
 				curW += cw
@@ -746,9 +782,9 @@ func wrapMarkdownInline(s string, width int, base mdStyleMask) []string {
 		}
 	}
 	if len(cur) > 0 || len(lines) == 0 {
-		flushLine()
+		flushLine(joinBreak)
 	}
-	return lines
+	return lines, joins
 }
 
 // tokenizeRunsIntoWords splits runs at whitespace while keeping adjacent styled
@@ -992,6 +1028,9 @@ func stripSGR(s string) string {
 
 // openLinkTarget launches a clicked URL or local file:// path using the OS default handler
 // (macOS `open`, Linux `xdg-open`), returning a concise display label for the toast.
+// openLink opens a clicked link; tests swap it out.
+var openLink = openLinkTarget
+
 func openLinkTarget(rawURL string) (string, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {

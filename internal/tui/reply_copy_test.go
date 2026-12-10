@@ -74,8 +74,11 @@ func copyIcons(view string) [][2]int {
 	return at
 }
 
+// click presses and lets go at (x, y): over the timeline a click acts when you let go, so a
+// press alone could still turn into a drag.
 func click(m *Model, x, y int) {
 	m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: x, Y: y})
+	m.Update(tea.MouseMsg{Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft, X: x, Y: y})
 }
 
 // Each finished reply has a ⧉ on its header; clicking it copies the reply exactly as written:
@@ -131,19 +134,19 @@ func TestAStreamingReplyHasNoCopyIcon(t *testing.T) {
 			{Kind: "assistant", Harness: core.HarnessClaude, Text: "Working through it", Timestamp: now},
 		},
 	}
-	lines, _, copies := renderTimelineWithSpans(snap, 100, false, false, "⠋", now, renderMarkdownCachedForTest, &timelineRenderCache{})
+	lines, _, copies, _ := renderTimelineWithSpans(snap, 100, false, false, "⠋", now, renderMarkdownCachedForTest, &timelineRenderCache{})
 	if len(copies) != 0 || strings.Contains(stripANSI(strings.Join(lines, "\n")), replyCopyIcon) {
 		t.Fatal("a streaming reply shouldn't offer a copy yet")
 	}
 	snap.Task.State = core.StateIdle
-	lines, _, copies = renderTimelineWithSpans(snap, 100, false, false, "", now, renderMarkdownCachedForTest, &timelineRenderCache{})
+	lines, _, copies, _ = renderTimelineWithSpans(snap, 100, false, false, "", now, renderMarkdownCachedForTest, &timelineRenderCache{})
 	if len(copies) != 1 || copies[0].text != "Working through it" || !strings.Contains(stripANSI(lines[copies[0].line]), "claude") || !strings.Contains(lines[copies[0].line], replyCopyIcon) {
 		t.Fatalf("a finished reply should get its icon on its header line: %+v", copies)
 	}
 }
 
-func renderMarkdownCachedForTest(body string, width int, _ bool) []string {
-	return renderMarkdownProse(body, width)
+func renderMarkdownCachedForTest(body string, width int, _ bool) ([]string, []mdLine) {
+	return renderMarkdownProseSel(body, width)
 }
 
 // While the newest reply streams, the timeline above it comes from a cache; the earlier
@@ -162,7 +165,7 @@ func TestEarlierRepliesKeepTheirIconWhileANewOneStreams(t *testing.T) {
 	cache := &timelineRenderCache{}
 	for pass := range 2 { // the second pass reuses the cached prefix
 		snap.Timeline[3].Text += "ar"
-		lines, _, copies := renderTimelineWithSpans(snap, 100, false, false, "⠋", now, renderMarkdownCachedForTest, cache)
+		lines, _, copies, _ := renderTimelineWithSpans(snap, 100, false, false, "⠋", now, renderMarkdownCachedForTest, cache)
 		if len(copies) != 1 || copies[0].text != "First answer." || !strings.Contains(lines[copies[0].line], replyCopyIcon) {
 			t.Fatalf("pass %d: the finished reply above a streaming one should keep its icon: %+v", pass, copies)
 		}

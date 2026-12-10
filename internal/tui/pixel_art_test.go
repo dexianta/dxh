@@ -166,7 +166,7 @@ func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
 
 	// Clicking the HUD cycles warp → europa.
 	_ = m.View()
-	m.Update(tea.MouseMsg{X: cx, Y: cy, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	click(m, cx, cy)
 	if m.pixelScene != pixel.Next(pixel.SceneWarp) {
 		t.Fatalf("expected click to cycle warp → %s, got %q", pixel.Next(pixel.SceneWarp), m.pixelScene)
 	}
@@ -613,7 +613,7 @@ func TestPixelWarpHUDClickCyclesAndDockKeepsSky(t *testing.T) {
 	}
 	m.dockTopY, m.dockEndY = 0, -1
 	_ = m.View()
-	m.Update(tea.MouseMsg{X: m.pixelStripX + 1, Y: m.pixelStripTopY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	click(m, m.pixelStripX+1, m.pixelStripTopY)
 	if want := pixel.Next(pixel.SceneWarp); m.pixelScene != want {
 		t.Fatalf("expected a HUD click to cycle warp → %s, got %q", want, m.pixelScene)
 	}

@@ -25,8 +25,8 @@ func renderTimeline(snap manager.TaskSnapshot, width int, showFullThinking, expa
 }
 
 func renderTimelineAt(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time) []string {
-	return renderTimelineAtWithMD(snap, width, showFullThinking, expandTools, spinnerChar, now, func(body string, w int, _ bool) []string {
-		return renderMarkdownProse(body, w)
+	return renderTimelineAtWithMD(snap, width, showFullThinking, expandTools, spinnerChar, now, func(body string, w int, _ bool) ([]string, []mdLine) {
+		return renderMarkdownProseSel(body, w)
 	})
 }
 
@@ -397,12 +397,15 @@ func computeTurnMarginalia(snap manager.TaskSnapshot, now time.Time, gutterW int
 	return out
 }
 
-func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD func(body string, width int, cacheable bool) []string) []string {
+// mdRenderer renders a Markdown body at width, with how each line copies.
+type mdRenderer func(body string, width int, cacheable bool) ([]string, []mdLine)
+
+func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD mdRenderer) []string {
 	return renderTimelineAtWithPrefixCache(snap, width, showFullThinking, expandTools, spinnerChar, now, renderMD, nil)
 }
 
-func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD func(body string, width int, cacheable bool) []string, cache *timelineRenderCache) []string {
-	lines, _, _ := renderTimelineWithSpans(snap, width, showFullThinking, expandTools, spinnerChar, now, renderMD, cache)
+func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD mdRenderer, cache *timelineRenderCache) []string {
+	lines, _, _, _ := renderTimelineWithSpans(snap, width, showFullThinking, expandTools, spinnerChar, now, renderMD, cache)
 	return lines
 }
 
@@ -416,7 +419,8 @@ type replyCopyTarget struct {
 	text string
 }
 
-func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD func(body string, width int, cacheable bool) []string, cache *timelineRenderCache) ([]string, []timelineTurnSpan, []replyCopyTarget) {
+// renderTimelineWithSpans also returns how each line copies (sels[i] for lines[i]).
+func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD mdRenderer, cache *timelineRenderCache) (lines []string, spans []timelineTurnSpan, copies []replyCopyTarget, sels []selLine) {
 	if width < 20 {
 		width = 20
 	}
@@ -436,9 +440,18 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 
 	items := snap.Timeline
 	turnStreaming := snap.Task.State == core.StateRunning
-	var lines []string
-	var spans []timelineTurnSpan
-	var copies []replyCopyTarget
+	// setSel records how line i copies; lines nobody records copy by fallbackTextStart.
+	setSel := func(i int, sl selLine) {
+		for len(sels) <= i {
+			sels = append(sels, unknownSelLine)
+		}
+		sels[i] = sl
+	}
+	padSels := func() {
+		for len(sels) < len(lines) {
+			sels = append(sels, unknownSelLine)
+		}
+	}
 
 	if !turnStreaming && len(items) == 0 && len(snap.Steps) == 0 {
 		lines = append(lines, "")
@@ -448,7 +461,7 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 		for _, ln := range wrapPlain("Ready for your prompt. Type / for commands, @session to relay, → for sessions, or ← for catalog.", proseWidth) {
 			lines = append(lines, gutterBlank+"  "+styleMuted.Render(ln))
 		}
-		return lines, nil, nil
+		return lines, nil, nil, nil
 	}
 
 	isWorking := turnStreaming || len(snap.BgTasks) > 0 || countRunningSubagents(snap.Subagents) > 0
@@ -503,7 +516,29 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 		}
 	}
 
-	appendScoped := func(rawLines ...string) {
+	// appendScopedSel appends lines that copy from text at their mdLine's indent, past the
+	// gutter and the turn's rail (which takes the place of a line's first two spaces).
+	var appendScoped func(rawLines ...string)
+	appendScopedSel := func(rawLines []string, metas []mdLine) {
+		for k, ln := range rawLines {
+			i := len(lines)
+			appendScoped(ln)
+			if k >= len(metas) {
+				continue
+			}
+			md := metas[k]
+			start := gutterW + md.indent
+			if inTurn {
+				// The rail (4 cells, or 2 on a blank line) takes the line's first two spaces.
+				start = gutterW + 4 + md.indent
+				if strings.HasPrefix(ln, "  ") {
+					start -= 2
+				}
+			}
+			setSel(i, selLine{start: start, join: md.join, skip: md.skip})
+		}
+	}
+	appendScoped = func(rawLines ...string) {
 		for _, ln := range rawLines {
 			if inTurn {
 				prefix := gutterBlank
@@ -547,6 +582,7 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 				copy(spans, cache.prefixSpans)
 			}
 			copies = append([]replyCopyTarget(nil), cache.prefixCopies...)
+			sels = append([]selLine(nil), cache.prefixSels...)
 			inTurn = cache.prefixInTurn
 			turnClosed = cache.prefixTurnClosed
 			curTurnCloseMeta = cache.prefixCloseMeta
@@ -570,6 +606,8 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 			cache.prefixLines = snapPrefix
 			cache.prefixSpans = snapSpans
 			cache.prefixCopies = append([]replyCopyTarget(nil), copies...)
+			padSels()
+			cache.prefixSels = append([]selLine(nil), sels...)
 			cache.prefixInTurn = inTurn
 			cache.prefixTurnClosed = turnClosed
 			cache.prefixCloseMeta = curTurnCloseMeta
@@ -621,22 +659,33 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 			lines = append(lines, userHeader)
 			spanPrompt := userText
 			var wrapped []string
+			var wrapJoins []selJoin
 			if isAgentMsg {
 				spanPrompt = "✉ " + agentFrom + ": " + agentBody
-				body := renderMD(agentBody, max(10, proseWidth-2), true)
+				body, metas := renderMD(agentBody, max(10, proseWidth-2), true)
+				folded := false
 				if !expandTools && len(body) > agentMsgFoldLines+2 {
 					hidden := len(body) - agentMsgFoldLines
 					body = append(body[:agentMsgFoldLines:agentMsgFoldLines],
 						"  "+styleDim.Render(fmt.Sprintf("… %d more lines · Ctrl+E to expand", hidden)))
+					folded = true
 				}
-				for _, ln := range body {
-					ln = strings.TrimPrefix(ln, "  ")
-					lines = append(lines, gutterBlank+railBlank+" "+styleAgentMsgBar.Render("▎")+" "+ln)
+				for k, ln := range body {
+					trimmed := strings.TrimPrefix(ln, "  ")
+					if k < len(metas) && !(folded && k == len(body)-1) {
+						// The gutter, rail (2 cells), a space, the bar and a space come first,
+						// then the line less its first two spaces.
+						md := metas[k]
+						setSel(len(lines), selLine{start: gutterW + 5 + md.indent - (len(ln) - len(trimmed)), join: md.join, skip: md.skip})
+					}
+					lines = append(lines, gutterBlank+railBlank+" "+styleAgentMsgBar.Render("▎")+" "+trimmed)
 				}
 			} else {
-				wrapped = wrapPlain(userText, proseWidth)
+				wrapped, wrapJoins = wrapPlainJoins(userText, proseWidth)
 			}
-			for _, ln := range wrapped {
+			for k, ln := range wrapped {
+				// The gutter, rail (2 cells), a space and the prompt cell's own space come first.
+				setSel(len(lines), selLine{start: gutterW + 4, join: wrapJoins[k]})
 				pad := proseWidth - lipgloss.Width(ln)
 				if pad < 0 {
 					pad = 0
@@ -667,7 +716,7 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 				continue
 			}
 			isStreamingLast := isLast && turnStreaming
-			rendered := renderMD(body, proseWidth, !isStreamingLast)
+			rendered, metas := renderMD(body, proseWidth, !isStreamingLast)
 			if len(rendered) == 0 {
 				continue
 			}
@@ -687,19 +736,25 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 			}
 			appendScoped(assistantHeader)
 			if isStreamingLast {
-				appendScoped(rendered[:len(rendered)-1]...)
-				appendScoped(rendered[len(rendered)-1] + styleStreamCur.Render("▍"))
+				// The streaming cursor isn't text, but it sits after the last line's text.
+				last := append(append([]string(nil), rendered[:len(rendered)-1]...), rendered[len(rendered)-1]+styleStreamCur.Render("▍"))
+				appendScopedSel(last, metas)
 			} else {
-				appendScoped(rendered...)
+				appendScopedSel(rendered, metas)
 			}
 
 		case "thinking":
 			if showFullThinking {
 				appendScoped("")
 				appendScoped("  " + styleThinking.Render("Thought"))
-				for _, ln := range wrapPlain(item.Text, max(10, proseWidth-2)) {
-					appendScoped("  " + styleQuoteBar.Render("│") + " " + styleThinking.Render(ln))
+				thought, joins := wrapPlainJoins(item.Text, max(10, proseWidth-2))
+				var thoughtLines []string
+				var thoughtMetas []mdLine
+				for k, ln := range thought {
+					thoughtLines = append(thoughtLines, "  "+styleQuoteBar.Render("│")+" "+styleThinking.Render(ln))
+					thoughtMetas = append(thoughtMetas, mdLine{indent: 4, join: joins[k]})
 				}
+				appendScopedSel(thoughtLines, thoughtMetas)
 			} else {
 				// Skip consecutive intermediate thinking snippets; only show when followed by assistant text or at start of a tool burst.
 				if idx+1 < len(items) && items[idx+1].Kind == "thinking" {
@@ -740,15 +795,11 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 
 		case "system":
 			appendScoped("")
-			for _, ln := range wrapPlain("· "+item.Text, proseWidth) {
-				appendScoped("  " + styleSystem.Render(ln))
-			}
+			appendScopedSel(plainBlock("· "+item.Text, proseWidth, styleSystem))
 
 		case "error":
 			appendScoped("")
-			for _, ln := range wrapPlain("✗ "+item.Text, proseWidth) {
-				appendScoped("  " + styleError.Render(ln))
-			}
+			appendScopedSel(plainBlock("✗ "+item.Text, proseWidth, styleError))
 		}
 	}
 
@@ -818,7 +869,20 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 	if !isWorking {
 		lines = append(lines, "")
 	}
-	return lines, spans, copies
+	padSels()
+	return lines, spans, copies, sels
+}
+
+// plainBlock wraps text at width as two-space-indented lines in style, with their joins.
+func plainBlock(text string, width int, style lipgloss.Style) ([]string, []mdLine) {
+	wrapped, joins := wrapPlainJoins(text, width)
+	lines := make([]string, len(wrapped))
+	metas := make([]mdLine, len(wrapped))
+	for k, ln := range wrapped {
+		lines[k] = "  " + style.Render(ln)
+		metas[k] = mdLine{indent: 2, join: joins[k]}
+	}
+	return lines, metas
 }
 
 // findStickyTurnSpan returns the turn whose user prompt has scrolled past topIdx
@@ -1436,40 +1500,55 @@ func splitOrderedList(s string) (prefix, body string, ok bool) {
 }
 
 func wrapPlain(text string, width int) []string {
+	lines, _ := wrapPlainJoins(text, width)
+	return lines
+}
+
+// wrapPlainJoins is wrapPlain with how each line joins the one before: a line break where the
+// text had one, a space where it wrapped between words, nothing where it broke a long word.
+func wrapPlainJoins(text string, width int) ([]string, []selJoin) {
 	if width <= 4 {
-		return []string{text}
+		return []string{text}, []selJoin{joinBreak}
 	}
 	var result []string
+	var joins []selJoin
 	for _, paragraph := range strings.Split(text, "\n") {
 		if strings.TrimSpace(paragraph) == "" {
 			result = append(result, "")
+			joins = append(joins, joinBreak)
 			continue
 		}
 		words := strings.Fields(paragraph)
 		cur := ""
+		join := joinBreak // the paragraph's first line
+		flush := func(line string, next selJoin) {
+			result = append(result, line)
+			joins = append(joins, join)
+			join = next
+		}
 		for _, w := range words {
 			if cur == "" {
 				cur = w
 			} else if utf8.RuneCountInString(cur)+1+utf8.RuneCountInString(w) <= width {
 				cur += " " + w
 			} else {
-				result = append(result, cur)
+				flush(cur, joinSpace)
 				cur = w
 			}
 			for utf8.RuneCountInString(cur) > width {
 				r := []rune(cur)
-				result = append(result, string(r[:width]))
+				flush(string(r[:width]), joinTight)
 				cur = string(r[width:])
 			}
 		}
 		if cur != "" {
-			result = append(result, cur)
+			flush(cur, joinBreak)
 		}
 	}
 	if len(result) == 0 {
-		return []string{""}
+		return []string{""}, []selJoin{joinBreak}
 	}
-	return result
+	return result, joins
 }
 
 // truncateDisplay trims s to at most maxCols visual terminal cells (handles CJK/wide runes).

@@ -227,6 +227,18 @@ type Model struct {
 	stickyPromptTargetLn int
 	stickyPromptTotalLn  int
 	stickyPromptViewH    int
+
+	// The last frame's timeline, for selecting with the mouse: its lines and how each copies,
+	// the first line shown, how many rows show, and whether the pinned prompt covers two.
+	chatViewLines  []string
+	chatViewSels   []selLine
+	chatViewTop    int
+	chatViewRows   int
+	chatViewSticky bool
+	// A drag over the timeline, and whether a press that didn't drag is being replayed.
+	chatSel      chatSelection
+	selReplaying bool
+
 	historyLoading   bool
 	showThinking     bool
 	expandTools      bool
@@ -790,6 +802,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BlurMsg:
 		m.focused = false
 		m.clearHover()
+		if m.chatSel.pressed {
+			m.clearChatSelection() // its release may happen in another window
+		}
 		return m, nil
 
 	case tickMsg:
@@ -1151,6 +1166,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+		// Before hover: a drag over the timeline selects, and must redraw.
+		if handled, cmd := m.chatSelectMouse(msg); handled {
+			return m, cmd
+		}
 		if msg.Action == tea.MouseActionMotion {
 			prevURL, prevX, prevY := m.hoverLinkURL, m.hoverLinkX, m.hoverLinkY
 			m.updateMouseHover(msg.X, msg.Y)
@@ -1195,7 +1214,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Click on any rendered link inside the Catalog Peek pane.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
-					if lbl, err := openLinkTarget(linkURL); err != nil {
+					if lbl, err := openLink(linkURL); err != nil {
 						m.setErrorToast("Open error: " + err.Error())
 					} else {
 						m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
@@ -1338,7 +1357,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Direct single-click on any Markdown link (file://, PNG screenshots, https://) opens it!
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
-					if lbl, err := openLinkTarget(linkURL); err != nil {
+					if lbl, err := openLink(linkURL); err != nil {
 						m.setErrorToast("Open error: " + err.Error())
 					} else {
 						m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
@@ -1374,6 +1393,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		// Keep cursor solid while actively typing.
 		m.cursorBlinkTick = 0
+		if !m.chatSel.pressed {
+			m.clearChatSelection() // a key puts a shown selection away, as in a terminal
+		}
 		if msg.String() == "ctrl+q" {
 			return m.requestQuit("Ctrl+Q")
 		}
@@ -6540,6 +6562,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 
 	var proseLines []string
+	var proseSels []selLine
 	var turnSpans []timelineTurnSpan
 	var replyCopies []replyCopyTarget
 	var tlHash uint64
@@ -6549,6 +6572,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		proseLines = m.renderTimelineCached(snap, paneWidth, spin, m.currentNow())
 		turnSpans = m.tlCache.spans
 		replyCopies = m.tlCache.copies
+		proseSels = m.tlCache.sels
 		tlHash = m.tlCache.key.timelineHash
 	}
 	totalLines := len(proseLines)
@@ -6628,6 +6652,12 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 	visibleProse = applyTurnGutter(visibleProse, turnSpans, topIdx, paneWidth, hasStickyHeader)
 	m.replyCopyHits = replyCopyHitsFor(visibleProse, replyCopies, topIdx, hasStickyHeader)
+	m.chatViewLines, m.chatViewSels = proseLines, proseSels
+	m.chatViewTop, m.chatViewRows, m.chatViewSticky = topIdx, len(visibleProse), hasStickyHeader
+	if _, _, ok := m.selectionRange(snap.Task.ID); ok {
+		visibleProse = append([]string(nil), visibleProse...) // the cache's lines stay unmarked
+		m.highlightSelection(visibleProse, topIdx, snap.Task.ID, hasStickyHeader)
+	}
 	composerTopRule := m.renderBottomDivider(paneWidth)
 	composerBottomRule := styleDivider.Render(strings.Repeat("─", paneWidth))
 

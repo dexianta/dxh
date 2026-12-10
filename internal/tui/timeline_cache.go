@@ -22,6 +22,7 @@ type mdCacheKey struct {
 type mdCacheEntry struct {
 	raw   string
 	lines []string
+	metas []mdLine
 }
 
 type timelineCacheKey struct {
@@ -74,11 +75,13 @@ type timelineRenderCache struct {
 	lines            []string
 	spans            []timelineTurnSpan
 	copies           []replyCopyTarget // finished replies' header lines, for their copy icons
+	sels             []selLine         // how each line copies, for selecting
 	prefixValid      bool
 	prefixKey        timelinePrefixKey
 	prefixLines      []string
 	prefixSpans      []timelineTurnSpan
 	prefixCopies     []replyCopyTarget
+	prefixSels       []selLine
 	prefixInTurn     bool
 	prefixTurnClosed bool
 	prefixTurnNum    int
@@ -154,9 +157,9 @@ func timelineNeedsSpinner(snap manager.TaskSnapshot) bool {
 	return timelineRangeHasRunningTool(snap.Timeline)
 }
 
-func (c *timelineRenderCache) renderMarkdownCached(body string, width int, cacheable bool) []string {
+func (c *timelineRenderCache) renderMarkdownCached(body string, width int, cacheable bool) ([]string, []mdLine) {
 	if !cacheable {
-		return renderMarkdownProse(body, width)
+		return renderMarkdownProseSel(body, width)
 	}
 	if c.mdCache == nil {
 		c.mdCache = make(map[mdCacheKey]mdCacheEntry, 64)
@@ -170,14 +173,14 @@ func (c *timelineRenderCache) renderMarkdownCached(body string, width int, cache
 		hash:    h.Sum64(),
 	}
 	if ent, ok := c.mdCache[k]; ok && ent.raw == body {
-		return ent.lines
+		return ent.lines, ent.metas
 	}
-	lines := renderMarkdownProse(body, width)
+	lines, metas := renderMarkdownProseSel(body, width)
 	if len(c.mdCache) >= maxMarkdownCacheEntries {
 		clear(c.mdCache)
 	}
-	c.mdCache[k] = mdCacheEntry{raw: body, lines: lines}
-	return lines
+	c.mdCache[k] = mdCacheEntry{raw: body, lines: lines, metas: metas}
+	return lines, metas
 }
 
 // renderTimelineCached returns rendered prose lines for snap, reusing the cached output
@@ -233,7 +236,7 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 		return m.tlCache.lines
 	}
 
-	lines, spans, copies := renderTimelineWithSpans(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached, &m.tlCache)
+	lines, spans, copies, sels := renderTimelineWithSpans(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached, &m.tlCache)
 	if findActive {
 		lines = markFindMatches(lines, findQuery, findIdx)
 	}
@@ -242,6 +245,7 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 	m.tlCache.lines = lines
 	m.tlCache.spans = spans
 	m.tlCache.copies = copies
+	m.tlCache.sels = sels
 	return lines
 }
 
