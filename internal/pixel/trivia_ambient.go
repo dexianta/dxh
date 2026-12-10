@@ -6,8 +6,9 @@ import "math"
 // for an event on screen now ("" for none) and the scene's standing notes; see trivia.go.
 //
 // Each event test mirrors the gate its draw function uses (ambient.go), so a note shows while
-// the thing is on screen. Enter's flourish comes first: Send also lifts the throttle, which
-// would otherwise trip the downpour, blizzard and speed-line notes for a moment.
+// the thing is on screen. Enter's flourish comes first, and the typing notes wait for the
+// micro-event to end: Send also lifts the throttle, which would otherwise trip the downpour,
+// blizzard, storm and speed-line notes for the moment before the flourish shows.
 
 // ambientSwell is the sin-shaped swell most Enter flourishes ride: 0 at the Send tick,
 // peaking midway, back to 0 as the micro-event ends.
@@ -22,7 +23,7 @@ var neonNotes = []string{
 	"Synthwave art dreams up a 1980s that never quite was. Its other name, outrun, comes from Sega's 1986 driving game Out Run.",
 	"The floor's cross lines are evenly spaced, but each one's drop below the horizon shrinks with its distance, so they crowd together as they recede.",
 	"The lanes are parallel on the floor, yet all meet at one point behind the sun. Brunelleschi showed painters this trick in Florence around 1415.",
-	"The sun's stripes grow wider towards the horizon, as if it's sinking through slats. The striped sunset is the emblem of synthwave art.",
+	"The gaps between the sun's stripes widen towards the horizon, as if it's sinking through slats. The striped sunset is the emblem of synthwave art.",
 	"The wireframe mountains nod to early 3D games like Atari's Battlezone (1980), whose vector screens could draw lines but not filled shapes.",
 }
 
@@ -30,7 +31,7 @@ func triviaNeon(mo *Motion, st ambientState) (event string, standing []string) {
 	switch {
 	case st.event > 0 && ambientSwell(st) > 0.05: // the sun's rays (drawNeonField)
 		return neonFlareNote, neonNotes
-	case int(Boost(st.vel, 0)*36) > 0: // at least one speed line
+	case st.event == 0 && int(Boost(st.vel, 0)*36) > 0: // at least one speed line
 		return neonSpeedNote, neonNotes
 	}
 	return "", neonNotes
@@ -53,7 +54,7 @@ func triviaAurora(mo *Motion, st ambientState) (event string, standing []string)
 	switch {
 	case st.event > 0 && ambientSwell(st) > 0.3: // the pink lower edge (drawAuroraField)
 		return auroraSubstormNote, auroraNotes
-	case 1+int(st.energy()*8) >= 5: // the readout's kp
+	case st.event == 0 && 1+int(st.energy()*8) >= 5: // the readout's kp
 		return auroraStormNote, auroraNotes
 	}
 	return "", auroraNotes
@@ -89,7 +90,7 @@ const (
 )
 
 var snowNotes = []string{
-	"Every snowflake has six arms, because water freezes into a hexagonal lattice. The arms grow alike since all six meet the same air on the way down.",
+	"A classic snowflake has six arms, because water freezes into a hexagonal lattice. The arms grow alike since all six meet the same air on the way down.",
 	"Snowflakes fall at about 1 m/s, slow enough to sway. The nearer, bigger flakes here fall faster than the far ones, which gives the scene its depth.",
 	"Snow is white though ice is clear: light bounces off countless crystal faces and comes back out in every colour at once.",
 	"Fresh snow can be over 90% air. The air between the crystals soaks up sound, which is why a snowy night is so quiet.",
@@ -100,20 +101,20 @@ func triviaSnow(mo *Motion, st ambientState) (event string, standing []string) {
 	switch {
 	case st.event > 0 && ambientSwell(st) > 0: // the swirl (drawSnowField)
 		return snowGustNote, snowNotes
-	case st.energy() > 0.45: // streaking flakes and the readout's "blizzard"
+	case st.event == 0 && st.energy() > 0.45: // streaking flakes and the readout's "blizzard"
 		return snowBlizzardNote, snowNotes
 	}
 	return "", snowNotes
 }
 
-const currentsVortexNote = "Your message dropped a whirlpool into the flow. Despite the myth, sinks don't drain opposite ways either side of the equator: Earth's spin is too weak."
+const currentsVortexNote = "Your message dropped a whirlpool into the flow. Despite the myth, Earth's spin is far too weak to make sinks drain opposite ways either side of the equator."
 
 var currentsNotes = []string{
 	"Each streak is a particle carried along the flow, like the animated wind maps of Earth. The field slowly morphs, and the paths bend with it.",
 	"At any instant the flow has one direction at each point, so the paths can bunch up but never cross.",
 	"The flow comes from smooth random noise, a cousin of Perlin noise, which Ken Perlin invented after working on Tron (1982) and won a technical Oscar for.",
 	"kn is knots: one nautical mile an hour, 1.852 km/h. A nautical mile is a minute of latitude, which is why ships and planes still use it.",
-	"Ocean currents flow like this, only vaster: the Gulf Stream carries about 30 million cubic metres of water a second, more than all the world's rivers.",
+	"Ocean currents flow like this, only vaster: off Florida, the Gulf Stream moves about 30 million tonnes of water a second, more than all the world's rivers.",
 }
 
 func triviaCurrents(mo *Motion, st ambientState) (event string, standing []string) {

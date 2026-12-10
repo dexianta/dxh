@@ -112,5 +112,14 @@ func TestAmbientTriviaExplainsTyping(t *testing.T) {
 		if got := mo.Trivia(c.scene); got == c.note {
 			t.Errorf("%s: once the throttle eases off its note should go", c.scene)
 		}
+		// Enter lifts the throttle too, but it's the flourish, not typing: the typing note
+		// stays away for the whole micro-event, even before the flourish shows.
+		mo.Send(c.scene, true)
+		for i := range pixelEventTicks {
+			if got := mo.Trivia(c.scene); got == c.note {
+				t.Errorf("%s: %d ticks into Enter the typing note shouldn't show", c.scene, i)
+			}
+			mo.Step(c.scene, true)
+		}
 	}
 }
