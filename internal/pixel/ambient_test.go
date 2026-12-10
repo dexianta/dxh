@@ -144,46 +144,88 @@ func TestAmbientPaceAtEverySeed(t *testing.T) {
 	}
 }
 
-// Each Enter varies: at a varied seed, successive Enters with the same throttle don't all
-// draw the same flourish.
+// Each Enter varies: at a varied seed, the same moment drawn for Enters fired at different
+// points of the chat (eventPos) comes out differently; at seed 0 only the bolt did.
 func TestAmbientEntersVary(t *testing.T) {
-	Warm()
-	const cols, rows = 120, 40
-	an := CenteredAnchor(cols, rows)
-	for _, sc := range ambientScenes {
-		mo := Motion{Seed: replaySeed}
-		seen := map[string]bool{}
-		for range 4 {
-			for range 30 {
-				mo.Key(false)
-				mo.Step(sc, true)
+	draws := map[Scene]func(*dotCanvas, spaceAnchor, ambientState){
+		SceneNeon: drawNeonField, SceneAurora: drawAuroraField, SceneRain: drawRainField,
+		SceneSnow: drawSnowField, SceneCurrents: drawCurrentsField, SceneFireflies: drawFirefliesField,
+	}
+	an := spaceAnchor{cx: 150, cy: 76, r: 84, top: 8, bottom: 144, chatTop: 8, chatBottom: 144}
+	for sc, draw := range draws {
+		for _, seed := range []uint32{0, replaySeed, 0xC0FFEE} {
+			seen := map[string]bool{}
+			for k := range 6 {
+				c := newDotCanvas(240, 144)
+				draw(c, an, ambientState{pos: 500, drift: 30, vel: 1, event: 13, eventPos: 100 + 61*float64(k), seed: seed})
+				seen[string(c.ink)] = true
 			}
-			for range 60 {
-				mo.Step(sc, true)
-			}
-			// The flourish alone: the Enter frame against the same moment without it.
-			calm := mo
-			mo.Send(sc, true)
-			calm.Vel = mo.Vel
-			for range 4 {
-				mo.Step(sc, true)
-				calm.Step(sc, true)
-			}
-			cells, _ := mo.Frame(sc, cols, rows, an, nil)
-			still, _ := calm.Frame(sc, cols, rows, an, nil)
-			var b strings.Builder
-			for i, c := range cells {
-				if c != still[i] {
-					b.WriteByte(byte(i % 251))
-				}
-			}
-			seen[b.String()] = true
-			for range pixelEventTicks {
-				mo.Step(sc, true)
+			switch {
+			case seed == 0 && sc != SceneRain && len(seen) != 1:
+				t.Errorf("%s: the classic Enter should be the same wherever it fires, got %d", sc, len(seen))
+			case seed != 0 && len(seen) < 3:
+				t.Errorf("%s seed %#x: 6 Enters drew only %d different flourishes", sc, seed, len(seen))
 			}
 		}
-		if len(seen) < 3 {
-			t.Errorf("%s: 4 Enters drew only %d different flourishes", sc, len(seen))
+	}
+}
+
+// What a varied Enter changes lands beside the prose (an.cx ± an.r) as much as the classic's
+// does, wherever it puts the gust, the whirlpool, the substorm or the flash's ripple: not
+// under the chat text. (Some flourishes, like the sky's flash, change cells everywhere; and a
+// showing's layout may put more or less of the scene there, so it's measured against that.)
+func TestAmbientEnterLandsBesideTheProse(t *testing.T) {
+	Warm()
+	for _, sc := range ambientScenes {
+		for _, size := range [][2]int{{184, 44}, {180, 56}} {
+			cols, rows := size[0], size[1]
+			an := proseAnchor(cols, 3, rows-4)
+			lo, hi := int((an.cx-an.r)/2), int((an.cx+an.r)/2)
+			beside := func(seed uint32) float64 {
+				in, all, litIn, lit := 0, 0, 0, 0
+				for k := range 6 {
+					var calm, mo Motion
+					mo.Seed, calm.Seed = seed, seed
+					for i := range 30 + 23*k {
+						if i%3 == 0 {
+							mo.Key(false)
+							calm.Key(false)
+						}
+						mo.Step(sc, true)
+						calm.Step(sc, true)
+					}
+					mo.Send(sc, true)
+					calm.Vel = mo.Vel
+					for range 9 {
+						mo.Step(sc, true)
+						calm.Step(sc, true)
+						cells, _ := mo.Frame(sc, cols, rows, an, nil)
+						still, _ := calm.Frame(sc, cols, rows, an, nil)
+						for i, c := range cells {
+							col := i % cols
+							if still[i].Bits != 0 {
+								lit++
+								if col >= lo && col <= hi {
+									litIn++
+								}
+							}
+							if c != still[i] {
+								all++
+								if col >= lo && col <= hi {
+									in++
+								}
+							}
+						}
+					}
+				}
+				return float64(in) / math.Max(1, float64(all)) / math.Max(0.01, float64(litIn)/math.Max(1, float64(lit)))
+			}
+			classic := beside(0)
+			for _, seed := range varietySeeds[1:] {
+				if got := beside(seed); got < 0.85*classic-0.05 {
+					t.Errorf("%s seed %#x %dx%d: Enter's change leans beside the prose %.2fx, the classic %.2fx", sc, seed, cols, rows, got, classic)
+				}
+			}
 		}
 	}
 }
@@ -230,9 +272,9 @@ func TestAmbientEnterNotesStillMatchTheirFlourish(t *testing.T) {
 					note, _ := triviaAurora(&mo, st)
 					c := newDotCanvas(cols*2, rows*4)
 					drawAuroraField(c, an, st)
-					pink := 0
-					for _, m := range c.mat {
-						if m == matAuroraPink {
+					pink := 0 // in the picture's span beside the prose
+					for i, m := range c.mat {
+						if x := float64(i % c.w); m == matAuroraPink && x >= an.cx-an.r && x <= an.cx+an.r {
 							pink++
 						}
 					}
@@ -245,7 +287,7 @@ func TestAmbientEnterNotesStillMatchTheirFlourish(t *testing.T) {
 		st := ambientState{seed: seed}
 		for k := range 40 {
 			st.eventPos = 100 + 37*float64(k)
-			wave := fireflyWaveFor(st, 300, 10, 150)
+			wave := fireflyWaveFor(st, spaceAnchor{cx: 150, cy: 80, r: 84}, 300, 10, 150)
 			for ev := 1; ev <= pixelEventTicks; ev++ {
 				st.event = ev
 				sync := ambientSwell(st)

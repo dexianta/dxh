@@ -231,13 +231,10 @@ func drawRainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	intensity := 0.07 + 0.93*e
 	lean := 0.22 + 0.25*e
 	if st.seed != 0 {
-		// Each showing has its own wind: from either side, and a little calmer or gustier,
-		// but always within the classic 0.22 → 0.47 slant, leaning further as the rain grows.
-		calm := 0.22 + float64(0.05*(1+st.vary(925, 0)))
+		// Each showing has its own wind, a little calmer or gustier, but always within the
+		// classic 0.22 → 0.47 slant, leaning further as the rain grows.
+		calm := 0.22 + float64(0.06*(1+st.vary(925, 0)))
 		lean = calm + float64((0.47-calm)*e)
-		if st.chance(926, 0, 0.5) {
-			lean = -lean
-		}
 	}
 	n := int(math.Min(900, w*(ground-top)/70))
 	// Puddle line.
@@ -298,12 +295,14 @@ func drawRainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		ek := st.eventKey()
 		jag := 14 + float64(6*st.vary(936, ek))
 		stride := 1 + float64(0.3*st.vary(937, ek))
-		drift := 2.2 * st.vary(938, ek)
+		drift := 1.2 * st.vary(938, ek)
 		forks := 0.18 + float64(0.1*st.vary(939, ek))
 		reach := 24 + float64(10*st.vary(940, ek))
 		x := an.cx + (hash01(seed, st.mix(931))-0.5)*an.r*1.4
+		// A varied bolt keeps to the picture's span (an.cx ± an.r), on the canvas.
+		lo, hi := math.Max(w*0.04, an.cx-an.r), math.Min(w*0.96, an.cx+an.r)
 		if st.seed != 0 {
-			x = clampF(x, w*0.08, w*0.92)
+			x = clampF(x, lo, hi)
 		}
 		y := top
 		c.use(matLightning)
@@ -312,7 +311,7 @@ func drawRainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			ny := y + 4 + hash01(seed+k, st.mix(933))*6
 			fy := ny + 10
 			if st.seed != 0 { // a varied bolt strikes the ground and stops there
-				nx = clampF(nx+drift, w*0.04, w*0.96)
+				nx = clampF(nx+drift, lo, hi)
 				ny = math.Min(ground, y+float64(stride*(ny-y)))
 				fy = math.Min(ground, ny+10)
 			}
@@ -363,8 +362,8 @@ func drawCurrentsField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			// Each Enter drops its whirlpool somewhere new, its own size, either way round.
 			ek := st.eventKey()
 			low := math.Max(top, bottom-18)
-			vortex.x = w * (0.5 + float64(0.32*st.vary(945, ek)))
-			vortex.y = low - float64((low-top)*0.55)*float64(0.5+0.5*st.vary(946, ek))
+			vortex.x = clampF(an.cx+float64(0.45*an.r*st.vary(945, ek)), w*0.05, w*0.95)
+			vortex.y = low - float64(float64((low-top)*0.55)*float64(0.5+float64(0.5*st.vary(946, ek))))
 			vortex.reach = 70 + float64(18*st.vary(947, ek))
 			if st.chance(948, ek, 0.5) {
 				vortex.spin = -1
@@ -444,8 +443,8 @@ func drawAuroraField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	stormX, stormW := 0.0, 0.0
 	if st.seed != 0 && st.event > 0 {
 		ek := st.eventKey()
-		stormX = w * (0.5 + float64(0.34*st.vary(961, ek)))
-		stormW = w * (0.2 + float64(0.06*st.vary(962, ek)))
+		stormX = clampF(an.cx+float64(0.5*an.r*st.vary(961, ek)), 0, w)
+		stormW = an.r * (0.42 + float64(0.1*st.vary(962, ek)))
 	}
 	// Two curtains: a faint violet one behind, a green one in front. Each hangs from a folded
 	// lower edge and is made of vertical rays that shimmer sideways over time.
@@ -513,23 +512,24 @@ func drawAuroraField(c *dotCanvas, an spaceAnchor, st ambientState) {
 // /pixel fireflies — soft lights wandering and blinking; typing stirs them up.
 
 // fireflyWave is how an Enter's flash spreads: the classic flash lights every firefly at once
-// (crests 0); a varied one also sends 1–3 bright crests rippling out from (or in to) one
-// firefly, over a dimmer glow that still keeps every firefly lit.
+// (crests 0); a varied one also sends 1–3 bright crests rippling out from (or in to) a spot in
+// the swarm, over a softer glow that still keeps every firefly lit.
 type fireflyWave struct {
 	crests       int
 	ox, oy, maxD float64
 	inward       bool
 }
 
-func fireflyWaveFor(st ambientState, w, top, bottom float64) fireflyWave {
+func fireflyWaveFor(st ambientState, an spaceAnchor, w, top, bottom float64) fireflyWave {
 	ek := st.eventKey()
 	fw := fireflyWave{crests: st.pick(967, ek, 4)}
 	if fw.crests == 0 {
 		return fw
 	}
-	fw.ox = w * (0.5 + float64(0.4*st.vary(968, ek)))
-	fw.oy = top + (bottom-top)*(0.5+float64(0.4*st.vary(969, ek)))
-	fw.maxD = math.Hypot(math.Max(fw.ox, w-fw.ox), math.Max(fw.oy-top, bottom-fw.oy))
+	fw.ox = clampF(an.cx+float64(0.6*an.r*st.vary(968, ek)), 0, w)
+	fw.oy = top + float64((bottom-top)*(0.5+float64(0.4*st.vary(969, ek))))
+	// The crests sweep the picture's span beside the prose (an.cx ± an.r), not the chat text.
+	fw.maxD = math.Hypot(math.Max(fw.ox-(an.cx-an.r), an.cx+an.r-fw.ox), math.Max(fw.oy-top, bottom-fw.oy))
 	fw.inward = st.chance(970, ek, 0.35)
 	return fw
 }
@@ -540,7 +540,7 @@ func (fw fireflyWave) flash(x, y, sync, phase float64) float64 {
 	if fw.crests == 0 || sync < 0.15 {
 		return sync
 	}
-	glow := 0.15 + float64(0.3*(sync-0.15))
+	glow := 0.15 + float64(0.6*(sync-0.15))
 	const gap = 0.22
 	span := 0.95 - float64(gap*float64(fw.crests-1))
 	d := math.Hypot(x-fw.ox, y-fw.oy) / fw.maxD
@@ -564,7 +564,7 @@ func drawFirefliesField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	var wave fireflyWave
 	if st.event > 0 {
 		sync = math.Sin(st.eventPhase() * math.Pi)
-		wave = fireflyWaveFor(st, w, top, bottom)
+		wave = fireflyWaveFor(st, an, w, top, bottom)
 	}
 	// Each showing has its own swarm: where each firefly hovers, how it wanders, how far.
 	rates, xs, ys, xWander, yWander, blinks := st.mix(961), st.mix(962), st.mix(964), st.mix(963), st.mix(965), st.mix(966)
@@ -628,8 +628,8 @@ func drawSnowField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		gust = math.Sin(st.eventPhase()*math.Pi) * 1.6
 		if st.seed != 0 {
 			ek := st.eventKey()
-			gx0 = w * (0.5 + float64(0.3*st.vary(976, ek)))
-			gy0 = top + (ground-top)*(0.5+float64(0.2*st.vary(977, ek)))
+			gx0 = clampF(an.cx+float64(0.35*an.r*st.vary(976, ek)), 0, w)
+			gy0 = clampF(an.cy+float64((ground-top)*0.2*st.vary(977, ek)), top, ground)
 			gr = an.r * (0.85 + float64(0.2*st.vary(978, ek)))
 			gr = math.Min(gr, math.Max(w*0.3, (ground-top)*1.2))
 			gust *= 1 + float64(0.25*st.vary(979, ek))
