@@ -52,9 +52,19 @@ func TestChirpTriviaStandingNotesAndPurity(t *testing.T) {
 
 // Each phase's note is up while the phase is on screen and gone after it.
 func TestChirpTriviaFollowsThePhases(t *testing.T) {
+	for _, seed := range varietySeeds {
+		for lap := 0; lap < 2; lap++ {
+			chirpCheckTriviaPhases(t, seed, float64(lap)*chirpGet().uLoop/chirpIdleRate)
+		}
+	}
+}
+
+// chirpCheckTriviaPhases checks the phase notes at one seed, a whole number of laps on.
+func chirpCheckTriviaPhases(t *testing.T, seed uint32, laps float64) {
+	t.Helper()
 	m := chirpGet()
 	at := func(tt float64) string {
-		mo := Motion{Drift: chirpStateAt(tt).drift}
+		mo := Motion{Drift: chirpStateAt(tt).drift + laps, Seed: seed}
 		return mo.Trivia(SceneChirp)
 	}
 	for _, c := range []struct {
@@ -79,13 +89,13 @@ func TestChirpTriviaFollowsThePhases(t *testing.T) {
 	}
 	// The inspiral before the chirp and the settled remnant have no event, only standing notes.
 	for _, tt := range []float64{m.t0 + 100, -400, chirpEndM + 20} {
-		mo := Motion{Drift: chirpStateAt(tt).drift}
+		mo := Motion{Drift: chirpStateAt(tt).drift + laps, Seed: seed}
 		if e, _ := triviaChirp(&mo, mo.state(SceneChirp)); e != "" {
 			t.Errorf("t=%v: event %q", tt, e)
 		}
 	}
 	// Enter: the detectors' note while the traces show, gone after.
-	mo := Motion{Drift: chirpStateAt(-400).drift}
+	mo := Motion{Drift: chirpStateAt(-400).drift + laps, Seed: seed}
 	mo.Step(SceneChirp, true)
 	mo.Send(SceneChirp, true)
 	for k := 0; k < int(chirpEnterLife)+5; k++ {
@@ -104,7 +114,7 @@ func TestChirpTriviaFollowsThePhases(t *testing.T) {
 // one before it.
 func TestChirpTriviaEventsTakeTurns(t *testing.T) {
 	for _, typing := range []bool{false, true} {
-		mo := Motion{Drift: chirpStateAt(-300).drift}
+		mo := Motion{Drift: chirpStateAt(-300).drift, Seed: replaySeed}
 		seen := map[string]bool{}
 		for k := 0; k < 700; k++ {
 			if typing && k%2 == 0 {

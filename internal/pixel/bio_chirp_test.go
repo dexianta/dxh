@@ -415,7 +415,33 @@ func TestChirpOpensMidInspiralAndDrawsPurely(t *testing.T) {
 	}
 	an := CenteredAnchor(184, 44)
 	var s chirpBio
-	for _, st := range []ambientState{{}, chirpStateAt(-30), chirpStateAt(2), chirpStateAt(14), {pos: 900, drift: 3, vel: 2, event: 9, eventPos: 880}} {
+	for _, seed := range varietySeeds {
+		for _, st := range []ambientState{{}, chirpStateAt(-30), chirpStateAt(2), chirpStateAt(14), {pos: 900, drift: 3, vel: 2, event: 9, eventPos: 880}, {drift: 4e7}} {
+			st.seed = seed
+			chirpCheckPure(t, &s, an, st)
+		}
+	}
+	// Waves on the grid at the opening: some dots squeezed bright.
+	for _, seed := range varietySeeds {
+		c := newDotCanvas(360, 224)
+		s.draw(c, CenteredAnchor(180, 56), ambientState{seed: seed}, 0)
+		crest := 0
+		for i, k := range c.ink {
+			if k != inkNone && (c.mat[i] == matChirpCrest || c.mat[i] == matChirpCrestHi) {
+				crest++
+			}
+		}
+		if crest < 40 {
+			t.Errorf("seed %#x: only %d squeezed grid dots at the opening", seed, crest)
+		}
+	}
+}
+
+// chirpCheckPure draws st three times (twice with the same memory, once fresh): the frames
+// match and light at least 200 cells.
+func chirpCheckPure(t *testing.T, s *chirpBio, an spaceAnchor, st ambientState) {
+	t.Helper()
+	{
 		a, b, c := newDotCanvas(368, 176), newDotCanvas(368, 176), newDotCanvas(368, 176)
 		s.draw(a, an, st, 5)
 		s.draw(b, an, st, 5)
@@ -426,20 +452,8 @@ func TestChirpOpensMidInspiralAndDrawsPurely(t *testing.T) {
 			}
 		}
 		if n := chirpLit(a); n < 200 {
-			t.Errorf("only %d lit cells", n)
+			t.Errorf("seed %#x drift %v: only %d lit cells", st.seed, st.drift, n)
 		}
-	}
-	// Waves on the grid at the opening: some dots squeezed bright.
-	c := newDotCanvas(360, 224)
-	s.draw(c, CenteredAnchor(180, 56), ambientState{}, 0)
-	crest := 0
-	for i, k := range c.ink {
-		if k != inkNone && (c.mat[i] == matChirpCrest || c.mat[i] == matChirpCrestHi) {
-			crest++
-		}
-	}
-	if crest < 40 {
-		t.Errorf("only %d squeezed grid dots at the opening", crest)
 	}
 }
 
@@ -448,27 +462,32 @@ func TestChirpLoopIsSeamless(t *testing.T) {
 	m := chirpGet()
 	an := CenteredAnchor(120, 40)
 	var s chirpBio
-	at := func(u float64) *dotCanvas {
-		c := newDotCanvas(240, 160)
-		d := u - m.uOpen
-		if d < 0 {
-			d += m.uLoop
-		}
-		s.draw(c, an, ambientState{drift: d / chirpIdleRate}, 0)
-		return c
-	}
-	a, b := at(m.uLoop-0.02), at(0.02)
-	diff, lit := 0, 0
-	for i := range a.ink {
-		if a.ink[i] != inkNone || b.ink[i] != inkNone {
-			lit++
-			if a.ink[i] != b.ink[i] {
-				diff++
+	for _, seed := range varietySeeds {
+		for lap := 0; lap < 3; lap++ { // (at a varied seed each lap turns its own way)
+			at := func(u float64) *dotCanvas {
+				c := newDotCanvas(240, 160)
+				d := u - m.uOpen
+				if d < 0 {
+					d += m.uLoop
+				}
+				d += float64(lap) * m.uLoop
+				s.draw(c, an, ambientState{drift: d / chirpIdleRate, seed: seed}, 0)
+				return c
+			}
+			a, b := at(m.uLoop-0.02), at(0.02)
+			diff, lit := 0, 0
+			for i := range a.ink {
+				if a.ink[i] != inkNone || b.ink[i] != inkNone {
+					lit++
+					if a.ink[i] != b.ink[i] {
+						diff++
+					}
+				}
+			}
+			if float64(diff) > 0.03*float64(lit) {
+				t.Errorf("seed %#x lap %d: %d of %d lit dots change across the seam", seed, lap, diff, lit)
 			}
 		}
-	}
-	if float64(diff) > 0.03*float64(lit) {
-		t.Errorf("%d of %d lit dots change across the seam", diff, lit)
 	}
 }
 
@@ -483,11 +502,13 @@ func TestChirpMovesCalmly(t *testing.T) {
 		cols, rows int
 		an         spaceAnchor
 	}{{"gallery", 180, 56, CenteredAnchor(180, 56)}, {"tui", 184, 44, proseAnchor(184, 2, 42)}} {
-		chirpCheckPace(t, m, sz.name, sz.cols, sz.rows, sz.an)
+		for _, seed := range varietySeeds {
+			chirpCheckPace(t, m, seed, sz.name, sz.cols, sz.rows, sz.an)
+		}
 	}
 }
 
-func chirpCheckPace(t *testing.T, m *chirpModel, size string, cols, rows int, an spaceAnchor) {
+func chirpCheckPace(t *testing.T, m *chirpModel, seed uint32, size string, cols, rows int, an spaceAnchor) {
 	t.Helper()
 	for _, tc := range []struct {
 		name         string
@@ -503,14 +524,15 @@ func chirpCheckPace(t *testing.T, m *chirpModel, size string, cols, rows int, an
 		{"leaving typing", 62, MaxVel, 0.35, 1},
 		{"settled", chirpEndM, 0, 0.05, 0.1}, // only the stars drifting behind
 	} {
-		mo := Motion{Drift: chirpStateAt(tc.from).drift}
+		mo := Motion{Drift: chirpStateAt(tc.from).drift, Seed: seed}
 		mo.Vel = tc.vel
 		mo.Step(SceneChirp, true)
 		prev, _ := mo.Frame(SceneChirp, cols, rows, an, nil)
 		v := chirpViewFor(newDotCanvas(cols*2, rows*4), an)
 		hole := func() (float64, float64) {
-			tt, _ := chirpNow(mo.state(SceneChirp))
-			fr := m.frameAt(tt)
+			st := mo.state(SceneChirp)
+			tt, _ := chirpNow(st)
+			fr := m.frameOf(tt, chirpOrientOf(st))
 			return v.at(fr.holes[1].x, fr.holes[1].y)
 		}
 		hx, hy := hole()
@@ -534,12 +556,12 @@ func chirpCheckPace(t *testing.T, m *chirpModel, size string, cols, rows int, an
 			hx, hy = x, y
 		}
 		share := flips / lit
-		t.Logf("%s %s: %.1f%% of lit cells change a tick; the lighter hole moves ≤ %.2f dots a tick (at 5 dots/M)", size, tc.name, share*100, move)
+		t.Logf("seed %#x %s %s: %.1f%% of lit cells change a tick; the lighter hole moves ≤ %.2f dots a tick (at 5 dots/M)", seed, size, tc.name, share*100, move)
 		if share > tc.cells {
-			t.Errorf("%s %s: %.0f%% of lit cells change every tick", size, tc.name, share*100)
+			t.Errorf("seed %#x %s %s: %.0f%% of lit cells change every tick", seed, size, tc.name, share*100)
 		}
 		if tc.from < 0 && move > tc.holes {
-			t.Errorf("%s %s: a hole jumps %.2f dots in a tick", size, tc.name, move)
+			t.Errorf("seed %#x %s %s: a hole jumps %.2f dots in a tick", seed, size, tc.name, move)
 		}
 	}
 }
@@ -573,33 +595,39 @@ func TestChirpReadoutAndToast(t *testing.T) {
 	if r := s.readout(chirpStateAt(m.tc-chirpTauOf(chirpLIGOHz*chirpMs, m.mc)), 0); r != "f = 35 Hz · a = 840 km" {
 		t.Errorf("at 35 Hz: %q", r)
 	}
-	// Enter: the detectors.
-	mo := Motion{Drift: 10}
-	mo.Step(SceneChirp, true)
-	mo.Send(SceneChirp, true)
-	var says []string
-	for k := 0; k < int(chirpEnterLife)+2; k++ {
-		r := mo.Readout(SceneChirp, nil)
-		if n := utf8.RuneCountInString(r); n > 28 {
-			t.Fatalf("readout %q is %d runes", r, n)
+	// Enter: the detectors, at every seed and for several Enters in a row.
+	for _, seed := range varietySeeds {
+		mo := Motion{Drift: 10, Seed: seed}
+		for n := 0; n < 3; n++ {
+			mo.Step(SceneChirp, true)
+			mo.Send(SceneChirp, true)
+			var says []string
+			for k := 0; k < int(chirpEnterLife)+2; k++ {
+				r := mo.Readout(SceneChirp, nil)
+				if n := utf8.RuneCountInString(r); n > 28 {
+					t.Fatalf("readout %q is %d runes", r, n)
+				}
+				if len(says) == 0 || says[len(says)-1] != r {
+					says = append(says, r)
+				}
+				mo.Step(SceneChirp, true)
+			}
+			if len(says) < 4 || !strings.Contains(says[0], "6.9 ms") || !strings.Contains(says[1], "inverted") || says[2] != "L1 = H1 · one wave" {
+				t.Errorf("seed %#x Enter %d reads %q", seed, n, says)
+			}
 		}
-		if len(says) == 0 || says[len(says)-1] != r {
-			says = append(says, r)
-		}
-		mo.Step(SceneChirp, true)
-	}
-	if len(says) < 4 || !strings.Contains(says[0], "6.9 ms") || !strings.Contains(says[1], "inverted") {
-		t.Errorf("Enter reads %q", says)
 	}
 }
 
 // Enter stays in the picture: only the strip changes (no jump of the camera or the scene), and
 // it shows two traces, the red one 6.9 ms later and inverted, then laid on the blue.
 func TestChirpEnterIsInPicture(t *testing.T) {
-	for _, an := range []spaceAnchor{CenteredAnchor(120, 40), proseAnchor(184, 2, 40)} {
+	for _, sa := range chirpSeededAnchors([]spaceAnchor{CenteredAnchor(120, 40), proseAnchor(184, 2, 40)}) {
+		an := sa.an
 		c0 := newDotCanvas(368, 176)
 		v := chirpViewFor(c0, an)
 		st := chirpStateAt(-80)
+		st.seed = sa.seed
 		var plain, ev chirpBio
 		plain.draw(c0, an, st, 0)
 		ev.send(st, 0)
@@ -628,6 +656,72 @@ func TestChirpEnterIsInPicture(t *testing.T) {
 			if age > 5 && age < 34 && (red < 20 || blue < 20) {
 				t.Errorf("age %v: %d red, %d blue trace dots", age, red, blue)
 			}
+		}
+	}
+}
+
+type chirpSeededAnchor struct {
+	seed uint32
+	an   spaceAnchor
+}
+
+// chirpSeededAnchors is every anchor at every variety seed.
+func chirpSeededAnchors(ans []spaceAnchor) []chirpSeededAnchor {
+	var out []chirpSeededAnchor
+	for _, seed := range varietySeeds {
+		for _, an := range ans {
+			out = append(out, chirpSeededAnchor{seed, an})
+		}
+	}
+	return out
+}
+
+// Variety: at seed 0 every lap is the classic one; at a varied seed each lap's orbit starts at
+// its own angle (and some turn the other way), fixed through the lap, and each showing's sky and
+// each Enter's beats differ, the beats staying near their classic timing.
+func TestChirpVariesByLapShowingAndEnter(t *testing.T) {
+	m := chirpGet()
+	lapAt := func(seed uint32, lap int, tt float64) chirpOrient {
+		// (the clock's laps run from the binary forming to the remnant's hold)
+		st := ambientState{drift: (m.uAt(tt) - m.uOpen + float64(lap+1)*m.uLoop) / chirpIdleRate, seed: seed}
+		return chirpOrientOf(st)
+	}
+	for lap := 0; lap < 4; lap++ {
+		if o := lapAt(0, lap, -300); o != (chirpOrient{0, 1}) {
+			t.Fatalf("seed 0 lap %d turns %+v", lap, o)
+		}
+	}
+	for _, seed := range varietySeeds[1:] {
+		seen := map[chirpOrient]bool{}
+		senses := map[float64]bool{}
+		for lap := 0; lap < 8; lap++ {
+			o := lapAt(seed, lap, m.t0+30)
+			for _, tt := range []float64{-500, -40, 0, 30, m.tLast - 3} {
+				if lapAt(seed, lap, tt) != o {
+					t.Fatalf("seed %#x lap %d: the orbit turns mid-lap", seed, lap)
+				}
+			}
+			seen[o], senses[o.sense] = true, true
+		}
+		if len(seen) < 6 || len(senses) < 2 {
+			t.Errorf("seed %#x: laps hardly vary (%d orientations, senses %v)", seed, len(seen), senses)
+		}
+		if l := chirpLookOf(ambientState{seed: seed}); l.sky == 5113 || l.dens < 0.8*chirpStarDensity || l.dens > 1.2*chirpStarDensity {
+			t.Errorf("seed %#x: sky %+v", seed, l)
+		}
+		var s chirpBio
+		beats := map[[2]float64]bool{}
+		for k := 0; k < 6; k++ {
+			st := ambientState{seed: seed, drift: float64(10 + 7*k)}
+			s.send(st, 0)
+			slide, match := s.enterBeats(st)
+			if slide < 0.39 || slide > 0.51 || match-slide < 0.25 || match > 0.86 {
+				t.Errorf("seed %#x Enter %d: beats %.3f, %.3f", seed, k, slide, match)
+			}
+			beats[[2]float64{slide, match}] = true
+		}
+		if len(beats) < 4 {
+			t.Errorf("seed %#x: Enters keep the same beats", seed)
 		}
 	}
 }

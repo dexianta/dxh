@@ -95,6 +95,7 @@ type chirpHole struct{ x, y, m, R float64 }
 // chirpFrame is everything about the binary at one moment.
 type chirpFrame struct {
 	t, phase float64
+	or       chirpOrient
 	holes    [2]chirpHole
 	w        float64 // binary → remnant (0 → 1)
 	vis      float64 // this binary (and its remnant) fading in as it forms
@@ -104,12 +105,17 @@ type chirpFrame struct {
 	amp      float64 // the waves' amplitude now (share of the peak)
 }
 
-func (m *chirpModel) frameAt(t float64) chirpFrame {
+func (m *chirpModel) frameAt(t float64) chirpFrame { return m.frameOf(t, chirpOrient{0, 1}) }
+
+func (m *chirpModel) frameOf(t float64, or chirpOrient) chirpFrame {
 	ph, amp, _ := m.at(t)
 	a := m.sepAt(t)
 	orb := ph / 2
+	if or.sense != 1 || or.psi != 0 {
+		orb = float64(or.sense*orb) + or.psi
+	}
 	co, si := math.Cos(orb), math.Sin(orb)
-	fr := chirpFrame{t: t, phase: ph, amp: amp / m.aPeak}
+	fr := chirpFrame{t: t, phase: ph, or: or, amp: amp / m.aPeak}
 	fr.holes[0] = chirpHole{x: -float64(chirpQ2 * a * co), y: -float64(chirpQ2 * a * si), m: chirpQ1, R: bhBc * chirpQ1}
 	fr.holes[1] = chirpHole{x: float64(chirpQ1 * a * co), y: float64(chirpQ1 * a * si), m: chirpQ2, R: bhBc * chirpQ2}
 	fr.w = smoothstep(-8, 5, t)
@@ -120,6 +126,40 @@ func (m *chirpModel) frameAt(t float64) chirpFrame {
 	fr.eps = 0.2 * fr.amp * smoothstep(-8, 0, t)
 	fr.flash = smoothstep(-5, -1, t) * (1 - smoothstep(0, 11, t))
 	return fr
+}
+
+// waveArg is 2(θ − the holes' angle) for the wave's phase ph (that orbital angle being ph/2 as
+// the classic pair turns): h₊ ∝ cos of it.
+func (fr *chirpFrame) waveArg(th, ph float64) float64 {
+	if fr.or.sense != 1 || fr.or.psi != 0 {
+		return float64(2*(th-fr.or.psi)) - float64(fr.or.sense*ph)
+	}
+	return float64(2*th) - ph
+}
+
+// chirpEnter is Enter's detector traces: how many ticks ago (−1: not now) and the beats when
+// H1 starts sliding back and when it lies on L1 (shares of the traces' life).
+type chirpEnter struct{ age, slide, match float64 }
+
+// chirpLook is a showing's small touches (all neutral at seed 0): where the grid's lines fall,
+// the stars' layout, which way they drift and how many there are.
+type chirpLook struct {
+	gx, gy         int
+	sky            uint32
+	driftX, driftY float64
+	dens           float64
+}
+
+func chirpLookOf(st ambientState) chirpLook {
+	l := chirpLook{sky: st.mix(5113), driftX: 1, dens: chirpStarDensity}
+	if st.seed == 0 {
+		return l
+	}
+	l.gx, l.gy = st.pick(chirpSaltGrid, 0, chirpGrid), st.pick(chirpSaltGrid, 1, chirpGrid)
+	a := float64(math.Pi * st.vary(chirpSaltDrift, 0))
+	l.driftX, l.driftY = math.Cos(a), math.Sin(a)
+	l.dens = float64(chirpStarDensity * (1 + float64(0.2*st.vary(chirpSaltDense, 0))))
+	return l
 }
 
 // zoomAt is how far the camera has eased in (0 … 1): with the closing binary, held through
@@ -142,15 +182,16 @@ func (fr *chirpFrame) nearR(m *chirpModel) float64 {
 	return float64(bin*(1-fr.w)) + float64(m.rShadow*fr.w)
 }
 
-func drawChirp(c *dotCanvas, an spaceAnchor, st ambientState, enter float64) {
+func drawChirp(c *dotCanvas, an spaceAnchor, st ambientState, enter chirpEnter) {
 	m := chirpGet()
 	v := chirpViewFor(c, an)
 	t, u := chirpNow(st)
-	fr := m.frameAt(t)
+	fr := m.frameOf(t, chirpOrientOf(st))
+	look := chirpLookOf(st)
 	s0 := v.s
 	v.s *= 1 + float64(chirpZoom*m.zoomAt(t))
-	drawChirpGrid(c, v, m, &fr)
-	drawChirpStars(c, v, m, &fr, s0, chirpClock(st))
+	drawChirpGrid(c, v, m, &fr, look)
+	drawChirpStars(c, v, m, &fr, look, s0, chirpClock(st))
 	drawChirpHoles(c, v, m, &fr)
 	drawChirpFlash(c, v, m, &fr)
 	drawChirpStrip(c, v, m, t, u, enter)
@@ -163,12 +204,12 @@ func drawChirp(c *dotCanvas, an spaceAnchor, st ambientState, enter float64) {
 // strain ∂ξ/r∂θ ∝ h₊ ∝ A cos 2(θ − Φ), so the dots bunch where the wave squeezes and spread where
 // it stretches. Then it is seen through the holes' lenses and tinted by h₊: blue and brighter
 // where it squeezes (with dots between the grid's, bunched), violet where it stretches.
-func drawChirpGrid(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame) {
+func drawChirpGrid(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame, look chirpLook) {
 	rIn := fr.nearR(m)
 	sway := chirpSway / v.s
 	// The last ripples fade as they leave, before time speeds up again (they would strobe).
 	tail := 1 - smoothstep(chirpTailFade0, chirpTailFade1, fr.t)
-	ox, oy := wrapMod(int(v.cx), chirpGrid), wrapMod(int(v.cy), chirpGrid)
+	ox, oy := wrapMod(int(v.cx)+look.gx, chirpGrid), wrapMod(int(v.cy)+look.gy, chirpGrid)
 	x0 := ox - chirpGrid/2
 	// The wave is read once a terminal cell (at the first of its two rows of grid points) and
 	// shared by both, so a passing crest changes each cell once, not twice.
@@ -189,7 +230,7 @@ func drawChirpGrid(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame) {
 			if first {
 				ph, amp, _ := m.at(fr.t - r/chirpWave)
 				a := amp / m.aPeak * smoothstep(float64(rIn*0.25), float64(rIn*0.6), r) * tail
-				arg := float64(2*th) - ph
+				arg := fr.waveArg(th, ph)
 				sn, cs := math.Sin(arg), math.Cos(arg)
 				// The tint shows r·h₊, as relativists plot it (the waves' own history, not their
 				// 1/r fading), its strength through a soft tone curve so the early, weaker waves
@@ -243,7 +284,7 @@ func drawChirpGrid(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame) {
 // bendings added), and the star it then points at (if any) shows there. Near each shadow the
 // sky is pulled into arcs and an Einstein ring round the photon ring; the stars swim as the
 // holes swing round, and drift slowly behind.
-func drawChirpStars(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame, s0, clock float64) {
+func drawChirpStars(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame, look chirpLook, s0, clock float64) {
 	type lens struct{ x, y, m, w, r2 float64 } // r2: the shadow's radius, squared
 	var ls [4]lens
 	n := 0
@@ -264,7 +305,11 @@ func drawChirpStars(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame, s0
 	for k := 0; k < n; k++ {
 		mono += float64(ls[k].w * ls[k].m)
 	}
-	drift := wrapModF(float64(clock*chirpStarDrift), chirpStarWrap)
+	drift := wrapModF(float64(float64(clock*chirpStarDrift)*look.driftX), chirpStarWrap)
+	driftY := 0.0
+	if look.driftY != 0 {
+		driftY = wrapModF(float64(float64(clock*chirpStarDrift)*look.driftY), chirpStarWrap)
+	}
 	x0, x1 := int(math.Ceil(v.bx0)), min(int(v.bx1), c.w-1)
 	y0, y1 := int(math.Ceil(v.by0)), int(math.Min(v.by1, float64(v.sTop-4)))
 	if x1 < x0 {
@@ -319,7 +364,7 @@ func drawChirpStars(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame, s0
 				dy = lerpF(dy, float64(py*f), far)
 			}
 			sx := float64(float64((px-dx)*s0)*chirpAsp) + drift
-			sy := float64((py - dy) * s0)
+			sy := float64((py-dy)*s0) + driftY
 			cur[i], cur[i+1] = sx, sy
 			dens := 1.0
 			if v.fade > 0 {
@@ -339,7 +384,7 @@ func drawChirpStars(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame, s0
 			ink, mat := inkFar, matBHStarDim
 			if area > chirpStarCrowd {
 				// So much sky that its stars blur into a glow, as dense as their number.
-				g := math.Min(float64(chirpStarDensity*area)*dens, 0.45)
+				g := math.Min(float64(look.dens*area)*dens, 0.45)
 				if !dither(X, Y, g) {
 					continue
 				}
@@ -349,11 +394,14 @@ func drawChirpStars(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame, s0
 			} else {
 				ix := wrapMod(int(math.Floor(sx)), int(chirpStarWrap))
 				iy := int(math.Floor(sy))
-				hv := hash01(ix*92821^iy*68917, 5113)
-				if hv >= float64(chirpStarDensity*dens) {
+				if look.driftY != 0 {
+					iy = wrapMod(iy, int(chirpStarWrap))
+				}
+				hv := hash01(ix*92821^iy*68917, look.sky)
+				if hv >= float64(look.dens*dens) {
 					continue
 				}
-				if hv < chirpStarDensity/4 {
+				if hv < look.dens/4 {
 					ink, mat = inkMid, matBHStar
 				}
 			}
@@ -454,7 +502,7 @@ func chirpShape(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame) {
 				d2 := float64(px*px) + float64(py*py)
 				R := m.rShadow
 				if fr.eps > 0 {
-					R *= 1 + float64(fr.eps*math.Cos(float64(2*math.Atan2(py, px))-fr.phase))
+					R *= 1 + float64(fr.eps*math.Cos(fr.waveArg(math.Atan2(py, px), fr.phase)))
 				}
 				q := float64(R*R) / d2
 				q2 := q * q
@@ -548,7 +596,8 @@ func chirpNotch(fr *chirpFrame, i int, px, py, sep float64) bool {
 // drawChirpStrip traces the strain along the bottom: a window of physical time that scrolls
 // with the signal until it holds the whole chirp and ringdown, the trace so far bright, what's
 // to come faint, the marker at now. Enter splits it into the two detectors.
-func drawChirpStrip(c *dotCanvas, v chirpView, m *chirpModel, t, u, enter float64) {
+func drawChirpStrip(c *dotCanvas, v chirpView, m *chirpModel, t, u float64, en chirpEnter) {
+	enter := en.age
 	x0, x1 := v.sx0, v.sx1
 	if x1-x0 < 12 {
 		return
@@ -584,7 +633,7 @@ func drawChirpStrip(c *dotCanvas, v chirpView, m *chirpModel, t, u, enter float6
 	if enter >= 0 {
 		l1 = matChirpL1
 		p := enter / chirpEnterLife
-		e := smoothstep(chirpEnterSlide, chirpEnterMatch, p)
+		e := smoothstep(en.slide, en.match, p)
 		delay := float64(chirpDelayM * (1 - e))
 		sign := -math.Cos(math.Pi * e)
 		vis := smoothstep(0, 0.1, p) * (1 - smoothstep(0.88, 1, p))
@@ -593,7 +642,7 @@ func drawChirpStrip(c *dotCanvas, v chirpView, m *chirpModel, t, u, enter float6
 		})
 	}
 	chirpTrace(c, x0, x1, at, func(tt float64) float64 { return ty(tt, 1) }, t, l1, inkNear, func(x, y int) bool {
-		return dither(x, y, fade) && (enter < 0 || enter/chirpEnterLife < chirpEnterMatch || x%2 == 1 || c.matAt(x, y) != matChirpH1)
+		return dither(x, y, fade) && (enter < 0 || enter/chirpEnterLife < en.match || x%2 == 1 || c.matAt(x, y) != matChirpH1)
 	})
 	// What's to come, faint: the template.
 	c.use(matChirpTraceDim)

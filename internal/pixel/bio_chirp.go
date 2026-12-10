@@ -26,6 +26,12 @@ import (
 // signal reached Livingston (L1, blue) first and Hanford (H1, red) 6.9 ms later, upside down;
 // H1's trace is then shifted back by the 6.9 ms and inverted, and lies on L1's — the same wave.
 //
+// Variety (variety.go; none at seed 0): each lap's orbit starts at its own angle and turns one
+// way or the other (as if seen from either side), so its spiral lies and winds differently; each
+// showing lays out its own sky, drifting its own way, a little denser or sparser, and shifts
+// where the grid's lines fall; each Enter's H1 slides back and lands at slightly different
+// moments. The 6.9 ms, the inversion, the masses, frequencies, timing and strain never vary.
+//
 // Facts it keeps (GW150914: Abbott et al., PRL 116, 061102 (2016), and the LVC's companion
 // papers; quasinormal modes: Berti, Cardoso & Will, PRD 73, 064030 (2006)):
 //   - Masses 36 and 29 M☉ (source frame); the remnant 62 M☉ with spin 0.67; 3.0 M☉c² radiated
@@ -103,6 +109,15 @@ const (
 	chirpTypeRate  = 0.045 // screen seconds per dot typed (flat out, 2.2× idle)
 	chirpEnterLife = 40.0  // ticks Enter's detector traces stay
 
+	// Variety salts (see variety.go).
+	chirpSaltTurn  = 6101 // a lap's orbit: where it starts…
+	chirpSaltSense = 6102 // …and which way it turns
+	chirpSaltSlide = 6103 // an Enter's beats
+	chirpSaltMatch = 6104
+	chirpSaltDrift = 6106 // a showing's stars: which way they drift…
+	chirpSaltDense = 6107 // …and how many
+	chirpSaltGrid  = 6108 // where the grid's lines fall
+
 	// The loop's phases, in physical time (GM/c³ from the peak), shared by the readout and the
 	// trivia notes.
 	chirpLateT   = -110.0 // the late inspiral, the chirp proper, from here (57 Hz)…
@@ -121,6 +136,30 @@ type chirpBio struct {
 // chirpClock is the scene's screen clock (seconds): idle drift runs it, typing faster.
 func chirpClock(st ambientState) float64 {
 	return float64(st.drift*chirpIdleRate) + float64(st.pos*chirpTypeRate)
+}
+
+// chirpLoop is which lap of the loop the clock is on (for per-lap variety).
+func chirpLoop(st ambientState) int {
+	m := chirpGet()
+	return int(math.Floor((chirpClock(st) + m.uOpen) / m.uLoop))
+}
+
+// chirpOrient is how a lap's binary lies: the angle its orbit starts from and which way it
+// turns (+1 anticlockwise, as classic; −1 seen from the other side), so its spiral's arms lie
+// and wind differently each lap at a varied seed. The lap changes while the last remnant (a
+// round disc, its waves long gone) dissolves, so nothing jumps.
+type chirpOrient struct{ psi, sense float64 }
+
+func chirpOrientOf(st ambientState) chirpOrient {
+	if st.seed == 0 {
+		return chirpOrient{0, 1}
+	}
+	k := chirpLoop(st)
+	o := chirpOrient{psi: float64(math.Pi * st.vary(chirpSaltTurn, k)), sense: 1}
+	if st.pick(chirpSaltSense, k, 2) == 1 {
+		o.sense = -1
+	}
+	return o
 }
 
 // chirpNow is where the loop is: physical time t (GM/c³, 0 near the peak) and screen time u.
@@ -150,18 +189,35 @@ func (s *chirpBio) enterAge(st ambientState) float64 {
 	return -1
 }
 
+// enterBeats is when, through this Enter's life (0 … 1), H1 starts sliding back and flipping,
+// and when it lies on L1: about 0.45 and 0.75, a little different each Enter at a varied seed
+// (the 6.9 ms and the inversion are facts, so only this timing varies).
+func (s *chirpBio) enterBeats(st ambientState) (slide, match float64) {
+	if st.seed == 0 {
+		return chirpEnterSlide, chirpEnterMatch
+	}
+	key := st.eventKey()
+	if s.enter {
+		key = int(math.Float64bits(s.enterAt) >> 20)
+	}
+	slide = chirpEnterSlide + float64(0.05*st.vary(chirpSaltSlide, key))
+	return slide, slide + (chirpEnterMatch - chirpEnterSlide) + float64(0.04*st.vary(chirpSaltMatch, key))
+}
+
 func (s *chirpBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
-	drawChirp(c, an, st, s.enterAge(st))
+	slide, match := s.enterBeats(st)
+	drawChirp(c, an, st, chirpEnter{s.enterAge(st), slide, match})
 }
 
 // readout is the HUD figure: the detectors while Enter shows them; else the frequency and the
 // separation through the inspiral, then the merger, the ringdown and the remnant.
 func (s *chirpBio) readout(st ambientState, tick int) string {
 	if a := s.enterAge(st); a >= 0 {
+		slide, match := s.enterBeats(st)
 		switch p := a / chirpEnterLife; {
-		case p < chirpEnterSlide:
+		case p < slide:
 			return "L1, then H1 6.9 ms later"
-		case p < chirpEnterMatch:
+		case p < match:
 			return "H1 shifted 6.9 ms, inverted"
 		default:
 			return "L1 = H1 · one wave"
