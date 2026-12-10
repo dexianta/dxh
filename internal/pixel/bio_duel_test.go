@@ -791,7 +791,7 @@ func TestDuelReadoutAndToast(t *testing.T) {
 		}
 		seen[r] = true
 	}
-	for _, want := range []string{"iai · draw and cut", "clash", "stillness", "chiburi", "nōtō"} {
+	for _, want := range []string{"Kaito · iai, draw and cut", "clash", "stillness", "Kaito · chiburi", "Kaito · nōtō"} {
 		if !seen[want] {
 			t.Errorf("expected the readout %q at some point (saw %v)", want, seen)
 		}

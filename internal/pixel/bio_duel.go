@@ -50,7 +50,7 @@ import "math"
 // rather than ring off iron again and again.
 
 const (
-	duelToast    = "✦ duel · a samurai and a wandering monk spar, a move a keystroke · Enter is the clash"
+	duelToast    = "✦ fighter · Kaito the samurai and Tetsu the monk spar, a move a keystroke · Enter is the clash"
 	duelAnimated = false
 
 	duelStepDots = 2.4  // distance typed per move (one keystroke from rest carries it about 2)
@@ -292,21 +292,21 @@ func (s *duelBio) readout(st ambientState, tick int) string {
 func duelMoveName(k duelKind, p float64) string {
 	switch k {
 	case duelIai:
-		return "iai · draw and cut"
+		return "Kaito · iai, draw and cut"
 	case duelKesa:
-		return "kesa-giri · on the iron"
+		return "Kaito · kesa-giri, on the iron"
 	case duelTsuki:
-		return "tsuki · swept aside"
+		return "Kaito · tsuki, swept aside"
 	case duelKiriage:
-		return "kiri-age · stopped low"
+		return "Kaito · kiri-age, stopped low"
 	case duelPunch:
-		return "a straight · turned aside"
+		return "Tetsu · straight, turned aside"
 	case duelPunch2:
-		return "the other hand · turned aside"
+		return "Tetsu · rear hand, parried"
 	case duelKick:
-		return "front kick · stepped back"
+		return "Tetsu · front kick, evaded"
 	case duelHighKick:
-		return "high kick · ducked"
+		return "Tetsu · high kick, ducked"
 	case duelClash:
 		switch {
 		case p < 0.12:
@@ -326,9 +326,9 @@ func duelRestName(rest float64) string {
 	case rest < duelRestFlick:
 		return "zanshin"
 	case rest < 29.5:
-		return "chiburi"
+		return "Kaito · chiburi"
 	case rest < duelRestDone+3:
-		return "nōtō"
+		return "Kaito · nōtō"
 	}
 	return "circling"
 }

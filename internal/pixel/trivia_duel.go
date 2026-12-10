@@ -21,7 +21,7 @@ const (
 )
 
 var duelNotes = []string{
-	"A sparring match of this scene's invention: a monk with iron-guarded forearms against a sword. Nobody wins; the forms come round again, as in practice.",
+	"Kaito the samurai and Tetsu the monk are this scene's own: tetsu is Japanese for iron, after his iron-guarded forearms. Nobody wins; the forms come round again.",
 	"A katana's curve, its sori, comes largely from the quench: the hard edge, cooled fast under thin clay, turns to martensite, expands and bows the blade.",
 	"Hakama: wide, pleated trousers, five pleats in front and two behind. Their wide legs are often said to hide the footwork beneath them.",
 	"The katana was worn edge up, thrust through the sash at the left hip, so that it could be drawn and cut in a single motion: the idea behind iai.",
