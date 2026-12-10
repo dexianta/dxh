@@ -4,10 +4,10 @@ import "math"
 
 // ---------------------------------------------------------------------------------------
 // /pixel duel: a samurai and a wandering monk spar at the foot of the open space, small figures
-// standing on the ground just above the composer, to the right of the conversation, clear of
-// the corner where the HUD and the note sit (bio_duel_draw.go: where the column beside it is
-// too narrow, below about 200 terminal columns, they stand on a ground line just above it). A
-// sparse, quiet backdrop: a dim moon, a few stars and cherry petals drifting down.
+// standing on the ground along its bottom edge, to the right of the conversation, on the row
+// just above the HUD's (bio_duel_draw.go). The scene's note goes above them rather than in the
+// corner beside the HUD (Motion.NoteCeiling). A sparse, quiet backdrop: a dim moon, a few
+// stars and cherry petals drifting down.
 //
 // The cast is original. The samurai wears a pale kimono and an indigo hakama (the wide, pleated
 // trousers), his hair in a topknot, the katana sheathed at his left hip, edge up. The monk is

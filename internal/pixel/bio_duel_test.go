@@ -36,7 +36,7 @@ func duelShotOf(mo *Motion, cols, rows int, an spaceAnchor) *dotCanvas {
 
 // duelCrop is the arena's cells, with a little room above for the heads and sparks.
 func duelCrop(c *dotCanvas, an spaceAnchor, st ambientState, pad int) *image.RGBA {
-	g := duelStageOf(c, an, st)
+	g := duelStageOf(c.w, c.h, an, st)
 	img := canvasPNG(c)
 	c0, c1 := int(g.x0)/2-pad, int(g.x1)/2+pad
 	r1 := int(g.ground)/4 + 2
@@ -76,8 +76,15 @@ func duelTUIFrame(c *dotCanvas, lay duelLayout, note bool) *image.RGBA {
 	right := lay.cols - 1
 	bar(right-hudW, right, lay.bot, dim)
 	if note {
+		// as the TUI places it: its last row a row of air above where the fighters reach,
+		// right-aligned at the HUD's right edge, the scene kept out of its box
+		var mo Motion
+		ceil, _ := mo.NoteCeiling(SceneDuel, lay.cols, lay.rows, lay.an)
+		end := int(ceil)/4 - 2
+		bg := color.RGBA{0x0D, 0x11, 0x17, 0xFF}
+		draw.Draw(img, image.Rect((right-47)*8, (end-3)*16, right*8, (end+1)*16), &image.Uniform{bg}, image.Point{}, draw.Src)
 		for i := 0; i < 4; i++ {
-			bar(right-46, right-[]int{0, 3, 1, 9}[i], lay.bot-4+i, dim)
+			bar(right-46, right-[]int{0, 3, 1, 9}[i], end-3+i, dim)
 		}
 	}
 	// the composer rule
@@ -96,7 +103,7 @@ func TestDuelStrip(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// TUI-like frames: placement, the note corner clear.
+	// TUI-like frames: placement, with the note above the fighters and without it.
 	for _, lay := range duelLayouts() {
 		mo := Motion{Drift: 4}
 		for i := 0; i < 30; i++ {
@@ -107,6 +114,30 @@ func TestDuelStrip(t *testing.T) {
 		}
 		c := duelShotOf(&mo, lay.cols, lay.rows, lay.an)
 		writePNG(t, dir+"/duel_tui_"+lay.name+".png", duelTUIFrame(c, lay, true))
+		writePNG(t, dir+"/duel_tui_"+lay.name+"_nonote.png", duelTUIFrame(c, lay, false))
+	}
+	// The clash on the narrow layout, as the TUI would show it, frame by frame (the open column).
+	{
+		lay := duelLayouts()[2]
+		mo := Motion{Drift: 4}
+		for i := 0; i < 70; i++ {
+			mo.Step(SceneDuel, true)
+		}
+		mo.Key(false)
+		mo.Step(SceneDuel, true)
+		mo.Send(SceneDuel, true)
+		var fr []*image.RGBA
+		for f := 0; f < 20; f++ {
+			c := duelShotOf(&mo, lay.cols, lay.rows, lay.an)
+			img := duelTUIFrame(c, lay, true)
+			fr = append(fr, dnaCropCells(img, 106, lay.cols, 8, lay.bot+3))
+			step := 50.0 / 120
+			if f >= 8 {
+				step = 1.5
+			}
+			mo.Advance(SceneDuel, true, step)
+		}
+		writePNG(t, dir+"/duel_tui_narrow_enter.png", dnaGrid(fr, 5))
 	}
 	lay := duelLayouts()[0]
 	crop := func(mo *Motion) *image.RGBA {
@@ -190,7 +221,7 @@ func TestDuelStrip(t *testing.T) {
 				st := ambientState{drift: float64((100 + 10*p) * IdleDrift)}
 				c := newDotCanvas(lay.cols*2, lay.rows*4)
 				drawDuel(c, lay.an, st, ms)
-				g := duelStageOf(c, lay.an, st)
+				g := duelStageOf(c.w, c.h, lay.an, st)
 				img := canvasPNG(c)
 				mc := int(g.mid) / 2
 				r1 := int(g.ground)/4 + 2
@@ -205,7 +236,7 @@ func TestDuelStrip(t *testing.T) {
 			st := ambientState{drift: float64((108 + tau) * IdleDrift)}
 			c := newDotCanvas(lay.cols*2, lay.rows*4)
 			drawDuel(c, lay.an, st, ms)
-			g := duelStageOf(c, lay.an, st)
+			g := duelStageOf(c.w, c.h, lay.an, st)
 			img := canvasPNG(c)
 			mc := int(g.mid) / 2
 			r1 := int(g.ground)/4 + 2
@@ -514,13 +545,13 @@ func TestDuelStaysInTheArenaAndOutOfTheCorner(t *testing.T) {
 	for _, lay := range sizes {
 		for _, seed := range varietySeeds {
 			mo := duelRun(seed, 30)
-			g := duelStageOf(newDotCanvas(lay.cols*2, lay.rows*4), lay.an, mo.state(SceneDuel))
-			if lay.name == "wide" && g.lifted {
-				t.Fatalf("%s: a wide terminal should have room beside the corner", lay.name)
+			g := duelStageOf(lay.cols*2, lay.rows*4, lay.an, mo.state(SceneDuel))
+			// they stand on the bottom edge: in the TUI on the row above the HUD's, in the
+			// gallery on the bottom row
+			if want := lay.bot - 1; lay.top > 0 && int(g.ground)/4 != want || lay.top == 0 && int(g.ground)/4 != lay.rows-1 {
+				t.Fatalf("%s: they should stand on the bottom edge (ground row %d)", lay.name, int(g.ground)/4)
 			}
-			if lay.name == "tui" && !g.lifted {
-				t.Fatalf("%s: too narrow beside the corner, they should stand above it", lay.name)
-			}
+			ground := 0
 			for s := 0; s < 900; s++ {
 				if s%300 < 120 && s%2 == 0 {
 					mo.Key(false)
@@ -544,15 +575,24 @@ func TestDuelStaysInTheArenaAndOutOfTheCorner(t *testing.T) {
 						}
 						fx := float64(x)
 						if !g.inSky(x, y) {
-							t.Fatalf("%s seed %#x tick %d: a dot outside the open area or in the note corner at %d,%d", lay.name, seed, s, x, y)
+							t.Fatalf("%s seed %#x tick %d: a dot outside the open area at %d,%d", lay.name, seed, s, x, y)
 						}
-						// the TUI's own corner: the note's 46 columns right-aligned at the HUD's
-						// right edge, its four lines and the HUD row
-						if lay.top > 0 && x/2 >= lay.cols-1-46-1 && y/4 >= lay.bot-4 {
-							t.Fatalf("%s seed %#x tick %d: a dot in the note corner at %d,%d", lay.name, seed, s, x, y)
+						// the HUD's row stays clear
+						if lay.top > 0 && y/4 >= lay.bot {
+							t.Fatalf("%s seed %#x tick %d: a dot in the HUD's row at %d,%d", lay.name, seed, s, x, y)
+						}
+						if (c.mat[i] == matDuelSkin || c.mat[i] == matDuelHakama) && y/4 == int(g.ground)/4 {
+							ground++
 						}
 						if duelFigureMat(c.mat[i]) && c.mat[i] != matDuelFlash && float64(y) <= g.top+1 {
 							t.Fatalf("%s seed %#x tick %d: a fighter reaches the open area's top at %d,%d", lay.name, seed, s, x, y)
+						}
+						// bodies keep well under the note's ceiling (only stray sparks meet it)
+						switch c.mat[i] {
+						case matDuelSkin, matDuelGi, matDuelHakama, matDuelRobe, matDuelHair:
+							if float64(y) < g.ceil+3 {
+								t.Fatalf("%s seed %#x tick %d: a body reaches the note's ceiling at %d,%d", lay.name, seed, s, x, y)
+							}
 						}
 						if duelFigureMat(c.mat[i]) && (fx < g.x0 || fx > g.x1) {
 							t.Fatalf("%s seed %#x: a fighter's dot outside the arena at %d,%d", lay.name, seed, x, y)
@@ -565,6 +605,9 @@ func TestDuelStaysInTheArenaAndOutOfTheCorner(t *testing.T) {
 						}
 					}
 				}
+			}
+			if ground == 0 {
+				t.Fatalf("%s seed %#x: no feet on the ground row", lay.name, seed)
 			}
 		}
 	}
@@ -694,10 +737,10 @@ func TestDuelNotesFollowTheMoves(t *testing.T) {
 func TestDuelVaries(t *testing.T) {
 	c := newDotCanvas(480, 200)
 	an := proseAnchor(240, 2, 45)
-	g0 := duelStageOf(c, an, ambientState{})
+	g0 := duelStageOf(c.w, c.h, an, ambientState{})
 	moved, sides := 0, map[float64]bool{}
 	for _, seed := range varietySeeds[1:] {
-		g := duelStageOf(c, an, ambientState{seed: seed})
+		g := duelStageOf(c.w, c.h, an, ambientState{seed: seed})
 		if g.moonX != g0.moonX || g.moonY != g0.moonY {
 			moved++
 		}

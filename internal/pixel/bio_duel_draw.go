@@ -6,11 +6,9 @@ import "math"
 // dot by dot, so they hold still when still), and the effects.
 
 const (
-	duelNoteCols = 48   // the HUD and note corner's width (columns), kept clear at the bottom right
-	duelNoteRows = 6    // its height (rows): the note's lines and the HUD
 	duelSpan     = 66.0 // the pair's footprint (figure units): homes, stances, scabbard, circling
-	duelNeed     = 58.0 // the narrowest arena (dots) the pair stands in beside the corner
-	duelTall     = 44.0 // the least height (dots) they stand in above it
+	duelReach    = 56.0 // how high the figures and their effects reach (figure units): raised blades, sparks, the flash
+	duelNoteRows = 6    // rows kept for the note above them (its lines and a row of air), clear of the moon
 )
 
 // duelStage is where the duel is drawn, in dots.
@@ -19,42 +17,29 @@ type duelStage struct {
 	l, r                float64 // the open area: the sky
 	top                 float64
 	ground              float64 // the dot row the feet stand on
+	ceil                float64 // the highest dot row the fighters and their effects reach
 	k                   float64 // dots per figure unit (a figure is 40 units tall)
 	mid                 float64 // halfway between the fighters' homes
 	side                float64 // +1: the samurai stands left, facing right
-	cornerX             float64 // the note corner, kept clear: right of cornerX…
-	cornerY             float64 // …and below cornerY (∞ when there is none)
-	lifted              bool    // too narrow beside the corner: they stand above it
 	moonX, moonY, moonR float64
 }
 
-func duelStageOf(c *dotCanvas, an spaceAnchor, st ambientState) duelStage {
-	w, h := float64(c.w), float64(c.h)
-	bottom := math.Min(an.bottom, h)
-	g := duelStage{top: math.Max(0, an.top), side: 1, cornerX: w + 1, cornerY: h + 1}
-	g.l, g.r = math.Max(2, an.cx-an.r), math.Min(w-3, an.cx+an.r)
-	g.ground = bottom - 3
-	g.x0, g.x1 = g.l, g.r
-	// The web gallery's anchor has no chat (top 0) and no note; in the TUI the corner where the
-	// HUD and the note sit stays clear: the arena ends short of it, or, if too little is left,
-	// the pair stands above it.
-	if an.top > 0 || an.chatTop > 0 {
-		edge := math.Min(w, an.cx+an.r/0.95)
-		g.cornerX = edge - 2*duelNoteCols
-		g.cornerY = bottom - 4*duelNoteRows
-		switch {
-		case g.cornerX-4-g.l >= duelNeed:
-			g.x1 = math.Min(g.r, g.cornerX-4)
-		case g.cornerY-3-g.top >= duelTall:
-			g.lifted = true
-			g.ground = g.cornerY - 3
-		default:
-			// Too short to stand above the corner as well: they keep to the bottom across
-			// the open area, and the note, when it shows, is drawn over them.
-			g.cornerX, g.cornerY = w+1, h+1
-		}
+// duelStageOf lays the duel out on a w×h-dot canvas. The pair stands on the bottom edge of the
+// open area across its whole width: in the TUI on the row just above the HUD's (the bottom row
+// stays the HUD's), in the web gallery on the bottom row. The TUI puts the scene's note above
+// them (Motion.NoteCeiling), so they keep to the rows under ceil.
+func duelStageOf(w, h int, an spaceAnchor, st ambientState) duelStage {
+	fw, fh := float64(w), float64(h)
+	bottom := math.Min(an.bottom, fh)
+	g := duelStage{top: math.Max(0, an.top), side: 1}
+	g.l, g.r = math.Max(2, an.cx-an.r), math.Min(fw-3, an.cx+an.r)
+	g.ground = bottom - 2
+	if an.top > 0 || an.chatTop > 0 { // the TUI: the HUD has the bottom row
+		g.ground = bottom - 6
 	}
+	g.x0, g.x1 = g.l, g.r
 	g.k = clampF(math.Min((g.x1-g.x0)/duelSpan, (g.ground-g.top)/50), 0.7, 1)
+	g.ceil = math.Max(g.top, math.Floor(g.ground-float64(duelReach*g.k)))
 	if st.pick(duelSaltSide, 0, 2) == 1 {
 		g.side = -1
 	}
@@ -62,14 +47,14 @@ func duelStageOf(c *dotCanvas, an spaceAnchor, st ambientState) duelStage {
 	// stand the pair a little either way within what's left.
 	slack := math.Max(0, (g.x1-g.x0)-float64(duelSpan*g.k))
 	g.mid = (g.x0+g.x1)/2 + float64(float64(3*g.k)*g.side) + float64(float64(0.3*slack)*st.vary(duelSaltMid, 0))
-	// The moon: high in the open sky, clear of the fighters.
+	// The moon: high in the open sky, above the fighters and the note.
 	g.moonR = math.Round(float64(6.5 * g.k))
 	fx := 0.72 + float64(0.2*st.vary(duelSaltMoon, 0))
 	if st.pick(duelSaltMoon, 1, 2) == 1 {
 		fx = 1 - fx
 	}
 	g.moonX = g.l + float64((g.r-g.l)*fx)
-	hi := g.ground - float64(52*g.k) - g.moonR
+	hi := g.ceil - 4*duelNoteRows - g.moonR
 	fy := 0.3 + float64(0.12*st.vary(duelSaltMoon, 2))
 	g.moonY = math.Max(g.top+g.moonR+3, g.top+float64((hi-g.top)*fy))
 	if g.moonY > hi {
@@ -78,18 +63,25 @@ func duelStageOf(c *dotCanvas, an spaceAnchor, st ambientState) duelStage {
 	return g
 }
 
+// NoteCeiling is, for scenes whose figures stand along the bottom of the open area (the duel),
+// the highest dot row their figures and effects can reach on a cols×rows canvas: a fixed bound,
+// so a note placed above it stays put as they move. ok is false for every other scene.
+func (mo *Motion) NoteCeiling(scene Scene, cols, rows int, an Anchor) (y float64, ok bool) {
+	if scene != SceneDuel {
+		return 0, false
+	}
+	return duelStageOf(cols*2, rows*4, an, ambientState{}).ceil, true
+}
+
 // inArena / inSky clip the figures and effects, and the backdrop.
 func (g duelStage) inArena(x, y int) bool {
 	fx, fy := float64(x), float64(y)
-	return fx >= g.x0 && fx <= g.x1 && fy >= g.top && fy <= g.ground+2
+	return fx >= g.x0 && fx <= g.x1 && fy >= g.ceil && fy <= g.ground+1
 }
 
 func (g duelStage) inSky(x, y int) bool {
 	fx, fy := float64(x), float64(y)
-	if fx < g.l || fx > g.r || fy < g.top || fy > g.ground+2 {
-		return false
-	}
-	return !(fx >= g.cornerX && fy >= g.cornerY)
+	return fx >= g.l && fx <= g.r && fy >= g.top && fy <= g.ground+1
 }
 
 // duelPen draws one fighter's shapes onto the canvas: figure units in its own frame, mapped to
@@ -299,7 +291,7 @@ func duelWorld(g *duelStage, home, face float64, v duelVec) duelVec {
 }
 
 func drawDuel(c *dotCanvas, an spaceAnchor, st ambientState, ms []duelMove) {
-	g := duelStageOf(c, an, st)
+	g := duelStageOf(c.w, c.h, an, st)
 	t := duelClock(st)
 	salt := st.mix(duelSaltCircle)
 	sx, sf, mx, mf := g.homes()
@@ -383,7 +375,7 @@ func duelBackdrop(c *dotCanvas, g *duelStage, st ambientState, t float64, clash 
 	}
 	sky := st.mix(duelSaltSky)
 	// a few faint stars, still
-	hi := g.ground - float64(54*g.k)
+	hi := g.ceil - 4*duelNoteRows
 	if hi > g.top+6 {
 		n := 4 + int(float64((g.r-g.l)*(hi-g.top))/2600)
 		for i := 0; i < min(n, 14); i++ {

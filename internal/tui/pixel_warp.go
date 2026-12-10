@@ -228,7 +228,8 @@ func (m *Model) composeWarp(frame string) string {
 	// The field spans the whole screen so its vanishing point stays put at the centre even as
 	// the composer grows or a dropdown opens mid-typing; only the chat rows are sampled. It's
 	// rendered before the HUD so the readout matches the frame.
-	cells := m.warpCells(snap, m.width, m.height, m.spaceAnchorFor(top, bottom))
+	an := m.spaceAnchorFor(top, bottom)
+	cells := m.warpCells(snap, m.width, m.height, an)
 	// HUD: a one-line readout at the bottom-right of the chat, if that corner is blank.
 	hud := m.warpHUD()
 	hudW := lipgloss.Width(hud)
@@ -245,7 +246,13 @@ func (m *Model) composeWarp(frame string) string {
 	noteX, noteY := 0, 0
 	m.pixelNoteX, m.pixelNoteTopY, m.pixelNoteEndY = -1, -1, -1
 	if hud != "" {
-		note, noteX, noteY = m.placeTrivia(lines, top, hudX+hudW, hudY, keepOut)
+		// The note sits just above the HUD; a scene whose figures stand along the bottom (the
+		// duel) has it above them instead, with a row of air.
+		above := hudY
+		if y, ok := m.pix.NoteCeiling(m.pixelScene, m.width, m.height, an); ok {
+			above = min(hudY, int(y)/4-1)
+		}
+		note, noteX, noteY = m.placeTrivia(lines, top, hudX+hudW, above, keepOut)
 		if len(note) > 0 {
 			keepOut = append(keepOut, warpRect{noteX - 1, hudX + hudW, noteY, noteY + len(note) - 1})
 			m.pixelNoteX, m.pixelNoteTopY, m.pixelNoteEndY = noteX, noteY, noteY+len(note)-1
@@ -282,10 +289,11 @@ func (m *Model) composeWarp(frame string) string {
 // warpTriviaCols is the widest a trivia note runs.
 const warpTriviaCols = 46
 
-// placeTrivia lays the scene's note out in the rows just above the HUD, its right edge on the
-// HUD's (right), and returns the styled lines and where they go; nothing if the note is off,
-// there's no note now, or any of those rows has text or a floating card in the way.
-func (m *Model) placeTrivia(lines []string, top, right, hudY int, keepOut []warpRect) ([]string, int, int) {
+// placeTrivia lays the scene's note out in the rows just above row above (the HUD's, or a
+// scene's figures'), its right edge on the HUD's (right), and returns the styled lines and
+// where they go; nothing if the note is off, there's no note now, or any of those rows has text
+// or a floating card in the way.
+func (m *Model) placeTrivia(lines []string, top, right, above int, keepOut []warpRect) ([]string, int, int) {
 	if m.pixelTriviaOff || m.pixelPreviewing {
 		return nil, 0, 0
 	}
@@ -299,11 +307,11 @@ func (m *Model) placeTrivia(lines []string, top, right, hudY int, keepOut []warp
 	for _, ln := range wrapped {
 		blockW = max(blockW, lipgloss.Width(ln))
 	}
-	x, y := right-blockW, hudY-len(wrapped)
+	x, y := right-blockW, above-len(wrapped)
 	if y < top || x <= 0 {
 		return nil, 0, 0
 	}
-	for row := y; row < hudY; row++ {
+	for row := y; row < above; row++ {
 		if !pixelRowClear(lines[row], x-warpTextGapR) || rectsHit(keepOut, x, row) || rectsHit(keepOut, right-1, row) {
 			return nil, 0, 0
 		}
