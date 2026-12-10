@@ -208,6 +208,17 @@ func (m *Model) composeWarp(frame string) string {
 	} else {
 		hud = ""
 	}
+	// Trivia: a note on what the scene shows, just above the HUD, if those rows are blank.
+	var note []string
+	noteX, noteY := 0, 0
+	m.pixelNoteX, m.pixelNoteTopY, m.pixelNoteEndY = -1, -1, -1
+	if hud != "" {
+		note, noteX, noteY = m.placeTrivia(lines, top, hudX+hudW, hudY, keepOut)
+		if len(note) > 0 {
+			keepOut = append(keepOut, warpRect{noteX - 1, hudX + hudW, noteY, noteY + len(note) - 1})
+			m.pixelNoteX, m.pixelNoteTopY, m.pixelNoteEndY = noteX, noteY, noteY+len(note)-1
+		}
+	}
 	for y := top; y <= bottom && y < len(cells); y++ {
 		blocked := func(x int) bool { return rectsHit(keepOut, x, y) }
 		row := cells[y]
@@ -227,7 +238,47 @@ func (m *Model) composeWarp(frame string) string {
 	if hud != "" {
 		lines[hudY] = overlayRightBox(lines[hudY], hudX, hud, m.width)
 	}
+	for i, ln := range note {
+		lines[noteY+i] = overlayRightBox(lines[noteY+i], noteX, ln, m.width)
+	}
 	return strings.Join(lines, "\n")
+}
+
+// warpTriviaCols is the widest a trivia note runs.
+const warpTriviaCols = 46
+
+// placeTrivia lays the scene's note out in the rows just above the HUD, its right edge on the
+// HUD's (right), and returns the styled lines and where they go; nothing if the note is off,
+// there's no note now, or any of those rows has text or a floating card in the way.
+func (m *Model) placeTrivia(lines []string, top, right, hudY int, keepOut []warpRect) ([]string, int, int) {
+	if m.pixelTriviaOff || m.pixelPreviewing {
+		return nil, 0, 0
+	}
+	text := m.pix.Trivia(m.pixelScene)
+	width := min(warpTriviaCols, m.width/3)
+	if text == "" || width < 24 {
+		return nil, 0, 0
+	}
+	wrapped := wrapPlain(text, width)
+	blockW := 0
+	for _, ln := range wrapped {
+		blockW = max(blockW, lipgloss.Width(ln))
+	}
+	x, y := right-blockW, hudY-len(wrapped)
+	if y < top || x <= 0 {
+		return nil, 0, 0
+	}
+	for row := y; row < hudY; row++ {
+		if !pixelRowClear(lines[row], x-warpTextGapR) || rectsHit(keepOut, x, row) || rectsHit(keepOut, right-1, row) {
+			return nil, 0, 0
+		}
+	}
+	style := lipgloss.NewStyle().Foreground(colorDim).Italic(true)
+	out := make([]string, len(wrapped))
+	for i, ln := range wrapped {
+		out[i] = style.Render(ln)
+	}
+	return out, x, y
 }
 
 func rectsHit(rs []warpRect, x, y int) bool {

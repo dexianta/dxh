@@ -165,7 +165,7 @@ var slashCommands = []slashCommand{
 	},
 	{
 		Name:    "pixel",
-		Args:    "[on|off|color|mono|<scene>]",
+		Args:    "[on|off|color|mono|trivia|<scene>]",
 		Desc:    "Toggle the ambient pixel scene behind the chat (remembered)",
 		Details: "Your typing powers the scene; Enter fires a little flourish. Click the corner HUD to cycle.",
 		Options: []slashArgOption{
@@ -218,6 +218,7 @@ var slashCommands = []slashCommand{
 			{Value: "zeta", Desc: "ζ(½+it) loops through the origin at each Riemann zero"},
 			{Value: "hopf", Desc: "The Hopf fibration: nested tori of linked circles; Enter links two"},
 			{Value: "tesseract", Desc: "A tesseract and the other 4D polytopes, rotating in 4D"},
+			{Value: "trivia", Desc: "Show or hide notes on what the scene is showing"},
 		},
 	},
 	{Name: "log", Desc: "Show recent messages and errors (toasts you may have missed)", Details: "Opens the scrollable toast & error log sheet."},

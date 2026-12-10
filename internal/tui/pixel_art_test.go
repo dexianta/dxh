@@ -251,7 +251,7 @@ func TestSlashTabShowsDetailedInfoAndSubcommands(t *testing.T) {
 	view := stripANSI(m.View())
 	assertLayoutFits(t, "slash arg dropdown", m.View(), 120, 30)
 	for _, want := range []string{
-		"[on|off|color|mono|<scene>]",
+		"[on|off|color|mono|trivia|<scene>]",
 		"warp",
 		"europa",
 		"Your typing powers the scene",
@@ -356,6 +356,17 @@ func TestPixelColorAndMonoPersistAndDiffer(t *testing.T) {
 
 func isBrailleRune(r rune) bool { return r >= 0x2800 && r <= 0x28FF }
 
+// cutCols splits a plain line at column x (every rune here is one column wide).
+func cutCols(line string, x int) (string, string) {
+	r := []rune(line)
+	if x > len(r) {
+		return line, ""
+	}
+	return string(r[:x]), string(r[x:])
+}
+
+func cutLeft(line string, x int) string { left, _ := cutCols(line, x); return left }
+
 // unwarp blanks every braille star so a warp frame can be compared with the plain frame.
 func unwarp(s string) string {
 	return strings.Map(func(r rune) rune {
@@ -400,6 +411,15 @@ func checkSpaceSceneFrame(t *testing.T, scene pixel.Scene, w, h int) {
 		}
 		stars := 0
 		for y := range warp {
+			if y >= m.pixelNoteTopY && y <= m.pixelNoteEndY && m.pixelNoteX > 0 {
+				// The scene's note: the chat text left of it is untouched, and where it sits
+				// the plain frame was blank.
+				left, under := cutCols(plain[y], m.pixelNoteX)
+				if strings.TrimRight(left, " ") != strings.TrimRight(cutLeft(unwarp(warp[y]), m.pixelNoteX), " ") || strings.TrimSpace(under) != "" {
+					t.Fatalf("%dx%d row %d: the scene's note covers text:\nplain: %q\n warp: %q", sz.w, sz.h, y, plain[y], warp[y])
+				}
+				continue
+			}
 			if strings.TrimRight(unwarp(warp[y]), " ") != strings.TrimRight(plain[y], " ") &&
 				!(y == m.pixelStripTopY && m.pixelStripEndY == y) {
 				t.Fatalf("%dx%d row %d: text changed under the starfield:\nplain: %q\n warp: %q", sz.w, sz.h, y, plain[y], warp[y])

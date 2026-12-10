@@ -15,9 +15,10 @@ import (
 // wires them to the composer, the settings and the slash command.
 
 const (
-	pixelArtSettingKey   = "pixel_art"
-	pixelSceneSettingKey = "pixel_scene"
-	pixelColorSettingKey = "pixel_color" // "mono" = greys + harness accent; default full colour
+	pixelArtSettingKey    = "pixel_art"
+	pixelSceneSettingKey  = "pixel_scene"
+	pixelColorSettingKey  = "pixel_color"  // "mono" = greys + harness accent; default full colour
+	pixelTriviaSettingKey = "pixel_trivia" // "off" hides the notes on what the scene shows
 )
 
 // noteTypingActivity feeds the throttle on each composer edit.
@@ -180,12 +181,24 @@ func (m *Model) setPixelCommand(args string) {
 			m.setErrorToast("Save pixel colour failed: " + err.Error())
 			return
 		}
+	case "trivia", "notes":
+		m.pixelTriviaOff = !m.pixelTriviaOff
+		val, toast := "", "✦ Notes on what the scene shows are on · /pixel trivia to hide them"
+		if m.pixelTriviaOff {
+			val, toast = "off", "✦ Scene notes hidden · /pixel trivia to show them"
+		}
+		if err := m.mgr.SaveSetting(pixelTriviaSettingKey, val); err != nil {
+			m.setErrorToast("Save pixel trivia failed: " + err.Error())
+			return
+		}
+		m.setToast(toast)
+		return
 	case "":
 		m.pixelArtOff = !m.pixelArtOff
 	default:
 		scene, ok := pixel.Alias(arg)
 		if !ok {
-			m.setErrorToast("Usage: /pixel [on|off|color|mono|" + pixel.Usage() + "]")
+			m.setErrorToast("Usage: /pixel [on|off|color|mono|trivia|" + pixel.Usage() + "]")
 			return
 		}
 		m.pixelArtOff = false

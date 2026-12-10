@@ -233,6 +233,10 @@ type Model struct {
 	tipsOff          bool          // /tips off (persisted setting "tips")
 	pixelArtOff     bool            // /pixel off (persisted setting "pixel_art")
 	pixelMono       bool            // /pixel mono (persisted setting "pixel_color"); default full colour
+	pixelTriviaOff  bool            // /pixel trivia hides the notes on what the scene shows (setting "pixel_trivia")
+	pixelNoteX      int             // where the scene's note was drawn last frame (column, first and last rows; -1 none)
+	pixelNoteTopY   int
+	pixelNoteEndY   int
 	pixelScene      pixel.Scene     // ambient pixel scene (warp|europa|blackhole|…; see pixel.Scenes)
 	pix             pixel.Motion    // the scene clock: distance typed, throttle, idle drift, Enter event, sky memory
 	pixelKeyTimes   []time.Time     // recent composer keystrokes (wpm readout)
@@ -545,6 +549,7 @@ func NewModel(mgr *manager.Manager) *Model {
 	m.pixelArtOff = mgr.Setting(pixelArtSettingKey) == "off"
 	m.pixelScene = pixel.Parse(mgr.Setting(pixelSceneSettingKey))
 	m.pixelMono = mgr.Setting(pixelColorSettingKey) == "mono"
+	m.pixelTriviaOff = mgr.Setting(pixelTriviaSettingKey) == "off"
 	m.grandfatherPlainHTTPRelay()
 	m.applyReloadEnv()
 	return m
