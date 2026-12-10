@@ -350,13 +350,14 @@ const (
 
 	// chirp: materials go here (at most 14)
 	matChirpGrid      // chirp: the faint grid of space
-	matChirpGridLo    // chirp: grid stretched by a passing wave
+	matChirpStretch   // chirp: grid stretched by a passing wave
+	matChirpStretchHi // chirp: grid stretched hard
 	matChirpCrest     // chirp: grid squeezed by a passing wave
-	matChirpCrestHi   // chirp: grid squeezed hard
+	matChirpCrestHi   // chirp: grid squeezed hard (and lit by the flash)
 	matChirpRing      // chirp: a photon ring
+	matChirpHalo      // chirp: a photon ring's faint glow
 	matChirpNotch     // chirp: a ring's dark image of its partner
 	matChirpFlash     // chirp: the merger's flash
-	matChirpFlashGlow // chirp: the grid lit by the flash
 	matChirpTrace     // chirp: the strain trace so far
 	matChirpTraceDim  // chirp: the strip's baseline and the template ahead
 	matChirpMarker    // chirp: the strip's marker (now)
@@ -856,14 +857,15 @@ var pixelPaletteDark = [matCount][3]string{
 	matTesCoralDim:  {"#7A2F3B", "#7A2F3B", "#7A2F3B"},
 
 	// chirp
-	matChirpGrid:      {"#222B40", "#222B40", "#222B40"},
-	matChirpGridLo:    {"#161B27", "#161B27", "#161B27"},
-	matChirpCrest:     {"#5179C0", "#5179C0", "#5179C0"},
-	matChirpCrestHi:   {"#A2C4F7", "#A2C4F7", "#A2C4F7"},
+	matChirpGrid:      {"#1F273B", "#1F273B", "#1F273B"},
+	matChirpStretch:   {"#4E3870", "#4E3870", "#4E3870"},
+	matChirpStretchHi: {"#A473C8", "#A473C8", "#A473C8"},
+	matChirpCrest:     {"#4C78CC", "#4C78CC", "#4C78CC"},
+	matChirpCrestHi:   {"#A6C8FA", "#A6C8FA", "#A6C8FA"},
 	matChirpRing:      {"#FFE1A6", "#FFE1A6", "#FFE1A6"},
+	matChirpHalo:      {"#7D6644", "#7D6644", "#7D6644"},
 	matChirpNotch:     {"#6B2A1C", "#6B2A1C", "#6B2A1C"},
 	matChirpFlash:     {"#F6F8FF", "#F6F8FF", "#F6F8FF"},
-	matChirpFlashGlow: {"#BFD3FF", "#BFD3FF", "#BFD3FF"},
 	matChirpTrace:     {"#CFE0F7", "#CFE0F7", "#CFE0F7"},
 	matChirpTraceDim:  {"#34425C", "#34425C", "#34425C"},
 	matChirpMarker:    {"#FFD27A", "#FFD27A", "#FFD27A"},

@@ -38,9 +38,9 @@ const (
 	chirpSq     = 0.15
 	chirpSRD    = 480.0
 	chirpSTail  = 30.0
-	chirpHoldS  = 5.5 // seconds the settled remnant holds before the next binary forms
+	chirpHoldS  = 2.0 // seconds the settled remnant holds before the next binary forms
 	chirpEndM   = 90.0
-	chirpWave   = 1.0 / 4          // the waves' speed on screen, in c (a liberty: really c)
+	chirpWave   = 1.0 / 8          // the waves' speed on screen, in c (a liberty: really c)
 	chirpDelayM = 6.9e-3 / chirpMs // L1 → H1 arrival delay (6.9 ms) in M
 )
 
@@ -104,6 +104,8 @@ type chirpModel struct {
 	uLoop                 float64 // screen seconds round the loop
 	uOpen                 float64 // where a fresh clock opens (mid-inspiral)
 	lensX, lensB          []float64
+	defl                  []float64 // a ray's full bending (radians) past one hole, by row (see buildBend)
+	bendU                 []float64 // the same by b_c/b, evenly (read without a logarithm)
 }
 
 var (
@@ -184,6 +186,7 @@ func chirpBuild() *chirpModel {
 	m.uLoop = m.u[m.n-1]
 	m.uOpen = m.uAt(m.tc - chirpTauOf(chirpOpenHz*chirpMs, m.mc)) // a fresh clock opens mid-inspiral
 	m.buildLens()
+	m.buildBend()
 	return m
 }
 
@@ -204,10 +207,9 @@ func (m *chirpModel) index(t float64) (int, float64) {
 // binary formed are the previous loop's settled tail (the loop is seamless).
 func (m *chirpModel) at(t float64) (phase, amp, freq float64) {
 	if t < m.t0 {
-		t += m.tLast - m.t0
-		if t < m.t0 {
-			return 0, 0, m.freq[0]
-		}
+		// (no further back than the remnant's settling: the strip's window reaches back past
+		// the whole of the last loop)
+		t = math.Max(t+m.tLast-m.t0, chirpEndM)
 	}
 	i, f := m.index(t)
 	return lerpF(m.phase[i], m.phase[i+1], f), lerpF(m.amp[i], m.amp[i+1], f), lerpF(m.freq[i], m.freq[i+1], f)
@@ -313,4 +315,71 @@ func (m *chirpModel) lensImage(r float64) (float64, bool) {
 	}
 	f := (r - xs[lo]) / (xs[hi] - xs[lo])
 	return lerpF(m.lensB[lo], m.lensB[hi], f), true
+}
+
+// --- the bending of starlight ------------------------------------------------------------
+
+const (
+	chirpBendD0   = 1e-3 // the bending table's rows: b − b_c from here…
+	chirpBendStep = 0.08 // …in log steps of this…
+	chirpBendRows = 140  // …out to b ≈ 77 (unit mass); the weak-field series takes over there
+	chirpBendH    = 0.004
+	chirpBendN    = 4096 // the even table's steps in b_c/b
+)
+
+// buildBend tabulates how far one Schwarzschild hole (unit mass) bends a ray that passes at
+// impact parameter b: the orbit equation d²u/dφ² = 3u² − u integrated (RK4) from far away
+// until the ray is far away again, at φ = π + α.
+func (m *chirpModel) buildBend() {
+	m.defl = make([]float64, chirpBendRows)
+	for k := range m.defl {
+		b := bhBc + float64(chirpBendD0*math.Exp(float64(k)*chirpBendStep))
+		u, w, phi := 0.0, 1/b, 0.0
+		for {
+			u1, w1 := bhRK4(u, w, chirpBendH)
+			if u1 < 0 {
+				phi += float64(chirpBendH * u / (u - u1)) // the crossing, linearly
+				break
+			}
+			u, w, phi = u1, w1, phi+chirpBendH
+		}
+		m.defl[k] = phi - math.Pi
+	}
+	m.bendU = make([]float64, chirpBendN+1)
+	for i := 1; i < chirpBendN; i++ {
+		m.bendU[i] = m.bendLog(bhBc * chirpBendN / float64(i))
+	}
+	m.bendU[chirpBendN] = m.defl[0]
+}
+
+// chirpBendFar is the weak-field bending past a unit mass: 4/b + 15π/4b² + 128/3b³.
+func chirpBendFar(b float64) float64 {
+	ib := 1 / b
+	return float64(ib * (4 + float64(ib*(float64(15*math.Pi/4)+float64(ib*128.0/3)))))
+}
+
+// bendLog is how far a ray passing a unit mass at impact parameter b is bent (radians), read
+// off the log-spaced table (only while building the even one).
+func (m *chirpModel) bendLog(b float64) float64 {
+	d := b - bhBc
+	k := math.Log(d/chirpBendD0) / chirpBendStep
+	if k <= 0 {
+		return m.defl[0]
+	}
+	if k >= chirpBendRows-1 {
+		return chirpBendFar(b)
+	}
+	i := int(k)
+	return lerpF(m.defl[i], m.defl[i+1], k-float64(i))
+}
+
+// bend is how far a ray passing a unit mass at impact parameter b is bent (radians); +Inf if
+// it falls in. It is read off a table even in b_c/b, filled from the log-spaced one.
+func (m *chirpModel) bend(b float64) float64 {
+	x := bhBc / b * chirpBendN
+	if x >= chirpBendN {
+		return math.Inf(1)
+	}
+	i := int(x)
+	return lerpF(m.bendU[i], m.bendU[i+1], x-float64(i))
 }

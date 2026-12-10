@@ -296,6 +296,102 @@ func TestChirpLens(t *testing.T) {
 	}
 }
 
+// Starlight: the full Schwarzschild bending agrees with the black hole scene's independently
+// traced table and with the weak-field series, and rays inside the shadow's edge are lost; a
+// star right behind a hole makes an Einstein ring between the shadow and about √(4mD).
+func TestChirpStarlightBends(t *testing.T) {
+	m := chirpGet()
+	for _, b := range []float64{5.3, 5.6, 6, 7, 9, 12, 20, 40, 70} {
+		got, want := m.bend(b), bhEscape(b)-math.Pi
+		if math.Abs(got/want-1) > 0.01 {
+			t.Errorf("b=%v: bent %.4f rad, the black hole's table says %.4f", b, got, want)
+		}
+	}
+	for _, b := range []float64{100, 300} {
+		if got, want := m.bend(b), chirpBendFar(b); math.Abs(got/want-1) > 1e-3 {
+			t.Errorf("b=%v: bent %.5f, weak field %.5f", b, got, want)
+		}
+	}
+	if a := m.bend(5.19); !math.IsInf(a, 1) {
+		t.Errorf("a ray inside the shadow's edge escapes (bent %v)", a)
+	}
+	// The Einstein ring of each hole: θ = D·α(θ/m), solved by bisection.
+	for _, mass := range []float64{chirpQ1, chirpQ2, chirpMf} {
+		lo, hi := float64(bhBc*mass)*1.0001, 10*mass+chirpStarD
+		for i := 0; i < 60; i++ {
+			mid := (lo + hi) / 2
+			if mid < chirpStarD*m.bend(mid/mass) {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+		weak := math.Sqrt(4 * mass * chirpStarD)
+		// Strong-field bending widens it a little past the weak-field radius.
+		if R := bhBc * mass; lo < 1.1*R || lo > 2.2*R || lo < weak || lo > 1.35*weak {
+			t.Errorf("mass %.2f: Einstein ring at %.2f M (shadow %.2f, weak field %.2f)", mass, lo, R, weak)
+		}
+	}
+}
+
+// The stars: far from the holes they hold still as the binary swings (only the slow drift moves
+// them, a dot every second or so); near the shadows they swim.
+func TestChirpStarsSwimNearTheHolesOnly(t *testing.T) {
+	m := chirpGet()
+	an := CenteredAnchor(120, 40)
+	draw := func(st ambientState) *dotCanvas {
+		c := newDotCanvas(240, 160)
+		var s chirpBio
+		s.draw(c, an, st, 0)
+		return c
+	}
+	st := chirpStateAt(-300)
+	a := draw(st)
+	st.drift += IdleDrift
+	b := draw(st)
+	tt, _ := chirpNow(st)
+	fr := m.frameAt(tt)
+	v := chirpViewFor(a, an)
+	v.s *= 1 + float64(chirpZoom*m.zoomAt(tt))
+	var farStars, farMoved, nearStars, nearMoved int
+	for y := 0; y < a.h; y++ {
+		for x := 0; x < a.w; x++ {
+			i := y*a.w + x
+			starA := a.mat[i] == matBHStar || a.mat[i] == matBHStarDim
+			starB := b.mat[i] == matBHStar || b.mat[i] == matBHStarDim
+			if !starA && !starB {
+				continue
+			}
+			px, py := v.phys(x, y)
+			near := math.MaxFloat64
+			for _, h := range fr.holes {
+				near = math.Min(near, math.Hypot(px-h.x, py-h.y)/h.R)
+			}
+			moved := starA != starB
+			switch {
+			case near > chirpStarNear1+1:
+				farStars++
+				if moved {
+					farMoved++
+				}
+			case near < 2:
+				nearStars++
+				if moved {
+					nearMoved++
+				}
+			}
+		}
+	}
+	t.Logf("far: %d star dots, %d changed a tick; near: %d, %d changed", farStars, farMoved, nearStars, nearMoved)
+	if farStars < 40 || nearStars < 40 {
+		t.Fatalf("too few stars: %d far, %d near the holes", farStars, nearStars)
+	}
+	far, near := float64(farMoved)/float64(farStars), float64(nearMoved)/float64(nearStars)
+	if far > 0.25 || near < 3*far || near < 0.3 {
+		t.Errorf("a tick changes %.0f%% of the far star dots and %.0f%% of those near the holes", 100*far, 100*near)
+	}
+}
+
 func chirpLit(c *dotCanvas) int {
 	n := 0
 	for row := 0; row < c.h/4; row++ {
@@ -399,12 +495,12 @@ func chirpCheckPace(t *testing.T, m *chirpModel, size string, cols, rows int, an
 		cells, holes float64
 	}{
 		{"early idle", m.t0 + 150, 0, 0.3, 2.4},
-		{"late idle", -150, 0, 0.42, 2.8},
+		{"late idle", -150, 0, 0.3, 2.8},
 		{"early typing", m.t0 + 150, MaxVel, 0.5, 5.5},
 		{"ringdown idle", 15, 0, 0.35, 1},
 		{"leaving idle", 62, 0, 0.3, 1},
 		{"leaving typing", 62, MaxVel, 0.35, 1},
-		{"settled", 200, 0, 0.02, 0.1},
+		{"settled", chirpEndM, 0, 0.05, 0.1}, // only the stars drifting behind
 	} {
 		mo := Motion{Drift: chirpStateAt(tc.from).drift}
 		mo.Vel = tc.vel

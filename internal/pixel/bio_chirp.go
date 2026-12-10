@@ -9,15 +9,18 @@ import (
 // /pixel chirp: two black holes spiral together and merge, shaking spacetime with
 // gravitational waves — GW150914, the first ever heard (LIGO, 14 September 2015).
 //
-// Seen face-on, the two holes are black shadows, each rimmed by a thin photon ring, orbiting
-// their centre of mass, closer and faster as the waves carry their orbital energy away. Space
-// is a faint grid of dots in their orbital plane; the waves pass through it as a two-armed
-// spiral of stretch and squeeze, so the dots bunch and spread as each ripple goes by. Along the
+// Seen face-on, the two holes are black shadows, each rimmed by a bright photon ring with a soft
+// glow, orbiting their centre of mass, closer and faster as the waves carry their orbital energy
+// away. Far behind them lies a sparse field of stars, and each hole bends their light: near a
+// shadow the sky is squeezed into a glowing band hugging the ring, stars smear into arcs, and
+// they swim as the holes swing round. Space is a faint grid of dots in the orbital plane; the
+// waves pass through it as a two-armed spiral of squeeze (blue, the dots bunched) and stretch
+// (violet, the dots spread), brightening as the chirp proceeds. Along the
 // bottom a strip traces the strain h(t) as a detector would record it — sweeping up in
 // frequency and amplitude, the chirp — with a marker in step with the picture. At the merger
 // there is a brief flash, the two shadows run together into one larger, lopsided one that
-// rings down — a few fading rings leave — and settles. Then a new binary forms far apart and
-// the loop begins again (about a minute at rest).
+// rings down — a few fading rings spread out — and settles. Then the remnant dissolves, a new binary
+// forms far apart where it was, and the loop begins again (just under a minute at rest).
 //
 // Typing runs time faster (up to 2.2×). Enter shows the two LIGO detectors on the strip: the
 // signal reached Livingston (L1, blue) first and Hanford (H1, red) 6.9 ms later, upside down;
@@ -46,6 +49,10 @@ import (
 //   - Lensing: each ray is traced (exact Schwarzschild bending, the orbit equation integrated)
 //     a quarter turn to the plane the hole sits in. Seen in its own plane a hole pushes everything
 //     back by about its mass and hides what lies within ~4.3 Gm/c² of it but for the photon ring.
+//     Starlight from far behind is bent by the full angle α(b) (4Gm/(c²b) far out, growing
+//     without bound towards the shadow's edge, 3√3 Gm/c²): a star right behind a hole shows as
+//     an Einstein ring of radius √(4 Gm D/c²) for a sky a distance D behind, and the rays that
+//     graze the shadow bring light from all over the sky, squeezed into a thin bright band.
 //   - The ringdown is the remnant's fundamental (ℓ = m = 2) quasinormal mode, from Berti,
 //     Cardoso & Will's fit (Table VIII): M_f ω = 1.5251 − 1.1568 (1−χ)^0.1292, Q = 0.7 + 1.4187
 //     (1−χ)^−0.499 — 250 Hz and a damping time of 4.0 ms (Q ≈ 3.2) for these numbers, so each
@@ -61,10 +68,11 @@ import (
 // Liberties: time is slowed — ~150× at 30 Hz, ~165× late in the inspiral and ~480× through
 // the merger and ringdown, then sped up again once the last ripples have faded on their way out
 // (they fade rather than leave, else the speed-up would strobe them; the whole event takes a
-// quarter of a second). The waves cross the screen at a quarter of light's speed, so their spiral
-// fits (a true wavelength is 80 GM/c² at 35 Hz, wider than the view); the strain is exaggerated
-// some 10²⁰-fold; the grid's brightness shows r·h₊ (as relativists plot it) through a soft tone
-// curve, while the dots' sway keeps the true 1/r. The merger itself is not solved (that takes
+// quarter of a second). The waves cross the screen at an eighth of light's speed, so their spiral
+// winds within the view (a true wavelength is 80 GM/c² at 35 Hz, wider than the view); the
+// strain is exaggerated some 10²⁰-fold; the grid's tint shows r·h₊ (as relativists plot it)
+// through a soft tone curve (√ of the amplitude), and where it squeezes hard extra dots fill in
+// between the grid's, while the dots' small sway keeps the true 1/r. The merger itself is not solved (that takes
 // numerical relativity): the quadrupole chirp is followed to the peak, then its frequency rolls
 // smoothly up to the ringdown's 250 Hz and its amplitude over into the ringdown's decay. The
 // shadows run together as a smooth union of discs, a little before the discs touch (the real
@@ -74,7 +82,14 @@ import (
 // kept (the far one is the same everywhere, so unseen, and would only make the grid jitter as
 // the holes swing), the two holes' bendings are simply added, the remnant's lens is
 // Schwarzschild's, and the partner's dark image on each photon ring is drawn schematically
-// (as wide as the partner looks from the hole, on the far side). The camera eases in a little
+// (as wide as the partner looks from the hole, on the far side). The stars sit as if 10 GM/c²
+// behind the binary (thin-lens geometry with the exact bending angles, the holes' bendings
+// added; rays bent past 3 radians are left dark), so the Einstein rings hug the shadows; a few
+// shadow radii out only the pair's steady pull (all its mass at the centre) is kept, else the
+// whole sky would wobble as the holes swing; where so much sky is squeezed into a dot that its
+// stars would blur, they are drawn as a dithered glow as dense as their number; the sky drifts
+// slowly behind so the settled remnant's lens has stars to work on; and the ring's glow is
+// drawn, not traced. At the hand-off the remnant dissolves before the new pair appears. The camera eases in a little
 // as the binary closes; the binary starts at 30 Hz (just below LIGO's band then) and fades in
 // as the camera eases back out; the detector traces are noise-free and the same size.
 
@@ -156,7 +171,7 @@ func (s *chirpBio) readout(st ambientState, tick int) string {
 		return "merger · 62 M☉"
 	case t < 50:
 		return fmt.Sprintf("ringdown · %.0f Hz", f/chirpMs)
-	case t < 250:
+	case t < chirpEndM:
 		return "62 M☉ · spin 0.67"
 	}
 	return "3 M☉c² radiated as waves"
