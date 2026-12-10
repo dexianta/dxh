@@ -239,7 +239,7 @@ func TestPhageTailContractsToScale(t *testing.T) {
 		t.Fatalf("contraction should run up from the baseplate: %.2f %.2f %.2f", p.ringC[0], p.ringC[12], p.ringC[22])
 	}
 	for _, st := range []ambientState{{}, {pos: 300, drift: 40, vel: MaxVel}} {
-		fp := t4FreePhage(st, 0.7, 1234, 0, 0)
+		fp := t4FreePhage(st, 0, 0.7, 1234, 0, 0)
 		for i := 0; i < 6; i++ {
 			hip, knee, tip := fp.knee(i)
 			if a, b := knee.sub(hip).norm(), tip.sub(knee).norm(); math.Abs(a-700) > 1 || math.Abs(b-740) > 1 {
@@ -286,8 +286,9 @@ func t4MatCells(cells []Cell, mats ...pixelMat) (n int) {
 // Enter plays the infection through: fibres bind, the sheath contracts, the genome streams
 // into the cell as the head empties, and a new phage takes over without a jump.
 func TestPhageEnterInfects(t *testing.T) {
-	for _, sz := range t4Sizes() {
-		mo := Motion{Pos: 400, Drift: 20}
+	for si, sz := range t4Sizes() {
+		seed := varietySeeds[si%len(varietySeeds)] // seed 0 at the first size, varied after
+		mo := Motion{Pos: 400, Drift: 20, Seed: seed}
 		for i := 0; i < 10; i++ {
 			mo.Key(false)
 			mo.Step(ScenePhage, true)
@@ -337,8 +338,8 @@ func TestPhageEnterInfects(t *testing.T) {
 		}
 		// The new phage carries on where the story's pan left it.
 		st := mo.state(ScenePhage)
-		if math.Abs(s.walk(st)-(s.w0+t4Pan)) > 1e-6 {
-			t.Fatalf("walk jumps after the story: %.1f vs %.1f", s.walk(st), s.w0+t4Pan)
+		if pan := t4PanFor(seed, 0); math.Abs(s.walk(st)-(s.w0+pan)) > 1e-6 {
+			t.Fatalf("walk jumps after the story: %.1f vs %.1f", s.walk(st), s.w0+pan)
 		}
 	}
 }
@@ -371,11 +372,11 @@ func TestPhageMovesCalmlyAndSmoothly(t *testing.T) {
 				for k := 0; k < 20; k++ {
 					s := &mo.bio.phage
 					st0 := mo.state(ScenePhage)
-					p0 := t4FreePhage(st0, t4Spin(st0), s.walk(st0), 0, 0)
+					p0 := t4FreePhage(st0, s.loops, t4Spin(st0), s.walk(st0), 0, 0)
 					mo.Vel = tc.vel
 					mo.Step(ScenePhage, true)
 					st1 := mo.state(ScenePhage)
-					p1 := t4FreePhage(st1, t4Spin(st1), s.walk(st1), 0, 0)
+					p1 := t4FreePhage(st1, s.loops, t4Spin(st1), s.walk(st1), 0, 0)
 					for i := 0; i < 6; i++ {
 						_, k0, _ := p0.knee(i)
 						_, k1, _ := p1.knee(i)
@@ -529,7 +530,7 @@ func TestPhageEnterStartsFromThePoseShown(t *testing.T) {
 	}
 	s := &mo.bio.phage
 	st := mo.state(ScenePhage)
-	before := t4FreePhage(st, t4Spin(st), s.walk(st), 0, 0)
+	before := t4FreePhage(st, s.loops, t4Spin(st), s.walk(st), 0, 0)
 	mo.Send(ScenePhage, true)
 	p, _ := t4Infected(s.moment(mo.state(ScenePhage)))
 	if d := math.Abs(p.yb - before.yb); d > 5 {
@@ -565,9 +566,22 @@ func TestPhageLateEnterDoesntReplay(t *testing.T) {
 // moves at most a couple of dots a tick and few cells change at once — except while the
 // surface slides on past the ghost, a camera move no faster than a walk.
 func TestPhageInfectionPlaysCalmly(t *testing.T) {
-	for _, sz := range t4Sizes() {
-		v := t4Frame(newDotCanvas(sz.cols*2, sz.rows*4), sz.an)
-		mo := Motion{Pos: 300, Drift: 10}
+	for _, seed := range varietySeeds {
+		for _, sz := range t4Sizes() {
+			phageInfectionCalm(t, seed, sz)
+		}
+	}
+}
+
+// phageInfectionCalm plays one infection at one variety seed and size, and its second
+// (another landing) at a varied seed.
+func phageInfectionCalm(t *testing.T, seed uint32, sz t4Size) {
+	v := t4Frame(newDotCanvas(sz.cols*2, sz.rows*4), sz.an)
+	mo := Motion{Pos: 300, Drift: 10, Seed: seed}
+	for lap := 0; lap < 2; lap++ {
+		if lap == 1 && seed == 0 {
+			break
+		}
 		mo.Send(ScenePhage, true)
 		mo.Vel = 0
 		prev, _ := mo.Frame(ScenePhage, sz.cols, sz.rows, sz.an, nil)
@@ -602,11 +616,11 @@ func TestPhageInfectionPlaysCalmly(t *testing.T) {
 			prev, p0, pan0 = cells, p1, pan1
 		}
 		if share > 0.3 || move > 2.2 {
-			t.Errorf("%s: the infection moves %.2f dots and changes %.0f%% of cells in a tick", sz.name, move, share*100)
+			t.Errorf("seed %#x lap %d %s: the infection moves %.2f dots and changes %.0f%% of cells in a tick", seed, lap, sz.name, move, share*100)
 		}
 		if panMove > 1 || panShare > 0.45 {
-			t.Errorf("%s: the slide past the ghost moves %.2f dots and changes %.0f%% of cells in a tick", sz.name, panMove, panShare*100)
+			t.Errorf("seed %#x lap %d %s: the slide past the ghost moves %.2f dots and changes %.0f%% of cells in a tick", seed, lap, sz.name, panMove, panShare*100)
 		}
-		t.Logf("%s: story %.2f dots/tick, %.0f%% cells; slide %.2f dots/tick, %.0f%%", sz.name, move, share*100, panMove, panShare*100)
+		t.Logf("seed %#x lap %d %s: story %.2f dots/tick, %.0f%% cells; slide %.2f dots/tick, %.0f%%", seed, lap, sz.name, move, share*100, panMove, panShare*100)
 	}
 }

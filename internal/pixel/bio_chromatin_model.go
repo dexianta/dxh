@@ -124,7 +124,9 @@ const (
 )
 
 // chrClock is the scene's clock: distance typed plus idle drift.
-func chrClock(st ambientState) float64 { return st.pos + float64(st.drift*chrIdleRate) }
+func chrClock(st ambientState) float64 {
+	return st.pos + float64(st.drift*chrIdleRate) + chrStart(st.seed)
+}
 
 // chrLegs are the transitions' shares of the flight (helix→nucleosome, →beads, →30 nm fibre,
 // →loops, →chromosome): longer where the zoom or the pan has further to go.

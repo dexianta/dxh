@@ -48,8 +48,9 @@ func orbClock(st ambientState) float64 { return st.drift + float64(st.pos*orbTyp
 func orbRotation(st ambientState) orbRot {
 	t := orbClock(st)
 	turn := func(rate, off float64) float64 { return 2 * math.Pi * wrapModF(float64(t*rate)+off, 1) }
-	spin, prec := turn(orbSpin, 0.1), turn(orbPrecess, 0.06)
-	tip := 0.8 + float64(0.42*math.Sin(turn(orbNod, 0.1)))
+	spin := turn(orbSpin, 0.1+float64(0.5*st.vary(orbSaltTurn, 0)))
+	prec := turn(orbPrecess, 0.06+float64(0.5*st.vary(orbSaltTurn, 1)))
+	tip := 0.8 + float64(0.42*math.Sin(turn(orbNod, 0.1+float64(0.5*st.vary(orbSaltTurn, 2)))))
 	cs, ss := math.Cos(spin), math.Sin(spin)
 	ct, stp := math.Cos(tip), math.Sin(tip)
 	cp, sp := math.Cos(prec), math.Sin(prec)
@@ -179,7 +180,7 @@ func (s *orbitalBio) fit(mix orbMix) float64 {
 }
 
 func drawOrbital(c *dotCanvas, an spaceAnchor, st ambientState, s *orbitalBio) {
-	drawOrbBackdrop(c, orbClock(st))
+	drawOrbBackdrop(c, orbClock(st), st.mix(orbSaltSky)^orbSaltSky)
 	g := orbFrame(c, an)
 	mix := s.mixAt(st)
 	pa, pb := s.clouds.pool(mix.a), s.clouds.pool(mix.b)
@@ -500,19 +501,19 @@ func (v *orbView) wave(ang, d, nm, vis, side, trail float64) {
 
 // drawOrbBackdrop scatters faint specks across the whole canvas, drifting very slowly: the
 // vacuum round the atom (and texture for the blank cells of a narrow screen).
-func drawOrbBackdrop(c *dotCanvas, clock float64) {
+func drawOrbBackdrop(c *dotCanvas, clock float64, sm uint32) {
 	w, h := float64(c.w), float64(c.h)
 	n := int(w * h * 0.0022)
 	c.use(matNone)
 	for i := 0; i < n; i++ {
-		x := wrapModF(float64(hash01(i, 6601)*w)+float64(clock*0.03*(hash01(i, 6602)-0.5)), w)
-		y := wrapModF(float64(hash01(i, 6603)*h)+float64(clock*0.02*(hash01(i, 6604)-0.5)), h)
+		x := wrapModF(float64(hash01(i, 6601^sm)*w)+float64(clock*0.03*(hash01(i, 6602^sm)-0.5)), w)
+		y := wrapModF(float64(hash01(i, 6603^sm)*h)+float64(clock*0.02*(hash01(i, 6604^sm)-0.5)), h)
 		c.set(int(x), int(y), inkFar)
 	}
 	c.use(matOrbMinusDeep)
 	for i := 0; i < int(w*h*0.0004); i++ {
-		x := wrapModF(float64(hash01(i, 6605)*w)+float64(clock*0.05*(hash01(i, 6606)-0.5)), w)
-		y := wrapModF(float64(hash01(i, 6607)*h)+float64(clock*0.04*(hash01(i, 6608)-0.5)), h)
+		x := wrapModF(float64(hash01(i, 6605^sm)*w)+float64(clock*0.05*(hash01(i, 6606^sm)-0.5)), w)
+		y := wrapModF(float64(hash01(i, 6607^sm)*h)+float64(clock*0.04*(hash01(i, 6608^sm)-0.5)), h)
 		c.set(int(x), int(y), inkFar)
 	}
 }

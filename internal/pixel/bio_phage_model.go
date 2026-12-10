@@ -189,6 +189,8 @@ func t4LatticeAt(s, t float64) (ds, dt float64) {
 
 // t4Phage is one virion's shape and place.
 type t4Phage struct {
+	seed     uint32  // variety (variety.go): this virion's fibre fan…
+	fan      int     // …which, numbered by the infections before it
 	x, yb    float64 // its axis (world X) and its baseplate's bottom (world Y)
 	psi      float64 // its turn about its long axis
 	cp, sp   float64
@@ -326,10 +328,25 @@ func (p *t4Phage) knee(i int) (hip, knee, tip t4Vec) {
 // tipRest is where fibre i's tip reaches at rest (world, on the surface).
 func (p *t4Phage) tipRest(i int, rho float64) t4Vec {
 	a := float64(i) * math.Pi / 3
+	// Variety: each virion splays its fibres a little unevenly, up to ±9° and ±6% in reach.
+	a += float64(0.16 * varyJitter(p.seed, t4SaltFanA, p.fan*6+i))
+	rho = float64(rho * (1 + float64(0.06*varyJitter(p.seed, t4SaltFanR, p.fan*6+i))))
 	l := p.turn(t4Vec{float64(rho * math.Cos(a)), 0, float64(rho * math.Sin(a))})
 	x := p.x + l.x
 	return t4Vec{x, t4Surface(x), l.z}
 }
+
+// Variety salts (variety.go).
+const (
+	t4SaltFanA   = 0x7A6E1 // each fibre's splay…
+	t4SaltFanR   = 0x7A6E2 // …and reach
+	t4SaltWiggle = 0x7A6E3 // the idle fibres' sway, per showing
+	t4SaltPan    = 0x7A6E4 // how far the cell slides on under each new phage
+	t4SaltDrop   = 0x7A6E5 // which side the new phage drifts in from
+	t4SaltOrder  = 0x7A6E6 // the order the fibres bind in
+	t4SaltSpecks = 0x7A6E7 // the specks, per showing
+	t4SaltSpin   = 0x7A6E8 // the turn it opens at, per showing
+)
 
 // t4Surface is the cell's surface height at X (Å): E. coli's gentle curve.
 func t4Surface(x float64) float64 { return -float64(x*x) / (2 * t4CellR) }

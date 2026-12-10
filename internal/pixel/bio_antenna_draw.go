@@ -78,7 +78,7 @@ func (g antGeom) dot(X, Z float64) (x, y int) {
 }
 
 // antTable fills tab with the radial profile out to rmax (world dots) at the given clock.
-func antTable(tab []antRadial, g antGeom, rmax, now, ph float64, drive *antDrive, ages []float64) []antRadial {
+func antTable(tab []antRadial, g antGeom, rmax, now, ph float64, drive *antDrive, ages, gains []float64) []antRadial {
 	n := int(rmax/antTabStep) + 3
 	if cap(tab) < n {
 		tab = make([]antRadial, n)
@@ -87,10 +87,10 @@ func antTable(tab []antRadial, g antGeom, rmax, now, ph float64, drive *antDrive
 	ret := make([]float64, 0, len(ages))
 	for i := range tab {
 		x := math.Max(float64(float64(i)*antTabStep), 0.25) * g.k
-		tab[i] = antRadialAt(x, ph, drive.amp(now-x/twoPi), ages, ret)
+		tab[i] = antRadialAt(x, ph, drive.amp(now-x/twoPi), ages, gains, ret)
 		// The magnetic crests are found on the steady carrier's B (smooth), and drawn as
 		// strong as the amplitude that reaches here.
-		tab[i].b = float64(antRadialAt(x, ph, antSteady, nil, nil).b * tab[i].a)
+		tab[i].b = float64(antRadialAt(x, ph, antSteady, nil, nil, nil).b * tab[i].a)
 	}
 	return tab
 }
@@ -141,15 +141,15 @@ func drawAntenna(c *dotCanvas, an spaceAnchor, st ambientState, s *antennaBio, t
 	g := antFrame(c, an)
 	now := s.clock(st, tick)
 	ph := twoPi * wrapModF(now, 1) // the carrier's phase now
-	ages := s.sparkAges(st, tick)
+	ages, gains := s.sparkAges(st, tick)
 	// The furthest dot from the antenna.
 	dx := math.Max(float64(g.x0), float64(c.w-g.x0)) / antAspect
 	dy := math.Max(float64(g.y0), float64(c.h-g.y0))
-	s.tab = antTable(s.tab, g, math.Hypot(dx, dy)+g.h+2, now, ph, &s.drive, ages)
+	s.tab = antTable(s.tab, g, math.Hypot(dx, dy)+g.h+2, now, ph, &s.drive, ages, gains)
 	rings := antRings(s.tab, g)
 	antField(c, g, s.tab)
 	antMarks(c, g, rings)
-	antAntenna(c, g, st, ph, s.drive.amp(now), ages)
+	antAntenna(c, g, st, ph, s.drive.amp(now), ages, gains)
 }
 
 // antField paints every dot: a field line, else perhaps a speck.
@@ -342,11 +342,14 @@ func antSpeck(c *dotCanvas, g antGeom, x, y int, s2, u float64) {
 
 // antAntenna draws the dipole: the rod, the feed gap, the magnetic rings round the rod, the
 // two charged spheres, and Enter's spark.
-func antAntenna(c *dotCanvas, g antGeom, st ambientState, ph float64, drive antAmp, ages []float64) {
-	p, p1, _ := antMoment(ph, drive, ages)
+func antAntenna(c *dotCanvas, g antGeom, st ambientState, ph float64, drive antAmp, ages, gains []float64) {
+	p, p1, _ := antMoment(ph, drive, ages, gains)
 	amp := drive.a
-	for _, s := range ages {
+	for i, s := range ages {
 		e, _, _ := antEnvelope(s)
+		if gn := antGainOf(gains, i); gn != 1 {
+			e = float64(gn * e)
+		}
 		amp += e
 	}
 	q := p / amp                   // the charge on the +Z sphere (−1..1)
@@ -377,14 +380,21 @@ func antAntenna(c *dotCanvas, g antGeom, st ambientState, ph float64, drive antA
 	if st.event > 0 && st.eventAge() < 7 {
 		c.use(matAntSpark)
 		k := st.eventAge()
+		// Variety, per Enter: the bolt's jags and the crackle's scatter, and a stronger spark
+		// crackles a little more.
+		jag := uint32(st.pick(antSaltBolt, st.eventKey(), 1<<16)) * 0x9E3779B1
 		for z := -2; z <= 2; z++ {
-			jog := float64(int(hash01(z+7*k, 5111)*3) - 1)
+			jog := float64(int(hash01(z+7*k, 5111^jag)*3) - 1)
 			x, y := g.dot(jog/antAspect, float64(z))
 			c.set(x, y, inkLight)
 		}
-		for i := 0; i < 10-k; i++ {
-			a := float64(hash01(i+31*k, 5112) * twoPi)
-			rr := 2 + float64(hash01(i+31*k, 5113)*float64(3+k))
+		n := 10 - k
+		if gn := antSparkGainFor(st, st.eventKey()); gn != 1 {
+			n = int(math.Round(float64(float64(n) * (1 + float64(2*(gn-1))))))
+		}
+		for i := 0; i < n; i++ {
+			a := float64(hash01(i+31*k, 5112^jag) * twoPi)
+			rr := 2 + float64(hash01(i+31*k, 5113^jag)*float64(3+k))
 			x, y := g.dot(float64(rr*math.Cos(a)), float64(rr*math.Sin(a)))
 			c.set(x, y, inkLight)
 		}

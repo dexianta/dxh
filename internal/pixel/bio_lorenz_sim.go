@@ -150,19 +150,27 @@ type lorenzSim struct {
 	loops int
 	wings uint64 // the wing of each loop, newest in bit 0 (1 = right, x > 0)
 	ticks int    // ticks stepped (the pre-warm included)
+	seed  uint32 // variety (variety.go): where the flow starts, per showing
 }
+
+// Variety salts (variety.go).
+const (
+	lorenzSaltStart = 0x10E01 // the flow's starting point, per showing
+	lorenzSaltTwin  = 0x10E02 // which way, from the head, Enter's twin is released
+)
 
 // newLorenzSim starts the flow off the attractor and runs off the transient, then plays it at
 // the resting pace until the history is full, so the very first frame already shows the whole
-// butterfly. It depends on nothing outside, so it is the same wherever it's set up.
-func newLorenzSim() *lorenzSim {
-	s := &lorenzSim{hist: make([]lorenzPt, lorenzHist), tw: make([]lorenzVec, lorenzTwinHist)}
+// butterfly. It depends on nothing outside but the seed (where it starts), so it is the same
+// wherever it's set up.
+func newLorenzSim(seed uint32) *lorenzSim {
+	s := &lorenzSim{hist: make([]lorenzPt, lorenzHist), tw: make([]lorenzVec, lorenzTwinHist), seed: seed}
 	s.reseed()
 	return s
 }
 
 func (s *lorenzSim) reseed() {
-	s.p, s.t, s.n, s.loops, s.wings, s.ticks = lorenzVec{0, 1, 1.05}, 0, 0, 0, 0, 0
+	s.p, s.t, s.n, s.loops, s.wings, s.ticks = lorenzStart(s.seed), 0, 0, 0, 0, 0
 	s.twin = lorenzTwin{}
 	for i := 0; i < lorenzWarmup; i++ {
 		s.p = lorenzRK4(s.p, lorenzStepMax)
@@ -184,6 +192,21 @@ func (s *lorenzSim) reseed() {
 		s.tick(0)
 	}
 	s.ticks = 0
+}
+
+// lorenzStart is where the flow starts, before it settles onto the attractor: Lorenz's own
+// (0, 1, 1.05) at seed 0, else somewhere near the butterfly, so each showing opens on a
+// different stretch of the path (clear of the z axis, which leads only into the origin).
+func lorenzStart(seed uint32) lorenzVec {
+	if seed == 0 {
+		return lorenzVec{0, 1, 1.05}
+	}
+	j := func(i int) float64 { return varyJitter(seed, lorenzSaltStart, i) }
+	p := lorenzVec{float64(10 * j(0)), float64(10 * j(1)), 25 + float64(15*j(2))}
+	if math.Abs(p.x)+math.Abs(p.y) < 2 {
+		p.y += 3
+	}
+	return p
 }
 
 // lorenzThrottle rounds the throttle to 1/64ths, so the simulation sees the same value on
@@ -264,9 +287,19 @@ func (s *lorenzSim) tickTwin() {
 	}
 }
 
-// release lets the twin go, a hair's breadth from the particle.
-func (s *lorenzSim) release() {
-	s.twin = lorenzTwin{on: true, q: lorenzVec{s.p.x + lorenzTwinGap, s.p.y, s.p.z}, from: s.n, t0: s.t, apart: -1}
+// release lets the twin go, a hair's breadth (lorenzTwinGap) from the particle: along x at
+// seed 0, else (variety) in a direction that differs with each Enter (key).
+func (s *lorenzSim) release(key int) {
+	q := lorenzVec{s.p.x + lorenzTwinGap, s.p.y, s.p.z}
+	if s.seed != 0 {
+		// A direction spread evenly over the sphere.
+		z := varyJitter(s.seed, lorenzSaltTwin, 2*key)
+		a := float64(math.Pi * varyJitter(s.seed, lorenzSaltTwin, 2*key+1))
+		r := math.Sqrt(math.Max(0, 1-float64(z*z)))
+		g := lorenzTwinGap
+		q = lorenzVec{s.p.x + float64(g*float64(r*math.Cos(a))), s.p.y + float64(g*float64(r*math.Sin(a))), s.p.z + float64(g*z)}
+	}
+	s.twin = lorenzTwin{on: true, q: q, from: s.n, t0: s.t, apart: -1}
 }
 
 // gap is the distance between the twin and the particle.

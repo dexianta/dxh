@@ -12,8 +12,11 @@ import (
 )
 
 // mbState is the dive at u (0 … 1) with nothing typed: idle drift alone.
-func mbState(u float64) ambientState {
-	return ambientState{drift: wrapModF(mbLoopTime(u)-mbOpenP, 1) * mbIdleLoop}
+func mbState(u float64) ambientState { return mbStateSeed(u, 0) }
+
+// mbStateSeed is the dive at u at a variety seed (whose showing opens elsewhere).
+func mbStateSeed(u float64, seed uint32) ambientState {
+	return ambientState{drift: wrapModF(mbLoopTime(u)-mbOpenAt(seed), 1) * mbIdleLoop, seed: seed}
 }
 
 // mbLoopTime inverts mbPace: the loop time p at which the dive is at u.
@@ -312,8 +315,10 @@ func TestMandelbrotMovesCalmlyAndSmoothly(t *testing.T) {
 		vel   float64
 		start float64
 		limit float64
-	}{{"idle", 0, 0.3, 0.12}, {"typing", MaxVel, 0.3, 0.3}, {"idle deep", 0, 0.7, 0.12}, {"typing flat out at the seam", MaxVel, 0.83, 0.45}, {"typing gently at the seam", 1.2, 0.83, 0.3}} {
-		mo := Motion{Drift: mbState(tc.start).drift}
+		seed  uint32
+	}{{"idle", 0, 0.3, 0.12, 0}, {"typing", MaxVel, 0.3, 0.3, 0}, {"idle deep", 0, 0.7, 0.12, 0}, {"typing flat out at the seam", MaxVel, 0.83, 0.45, 0}, {"typing gently at the seam", 1.2, 0.83, 0.3, 0},
+		{"idle, varied", 0, 0.3, 0.12, replaySeed}, {"idle at the seam, varied", 0, 0.86, 0.12, replaySeed}, {"typing flat out at the seam, varied", MaxVel, 0.83, 0.45, 0xC0FFEE}, {"typing gently at the seam, varied", 1.2, 0.83, 0.3, 0x5EED5}} {
+		mo := Motion{Drift: mbStateSeed(tc.start, tc.seed).drift, Seed: tc.seed}
 		mo.Vel = tc.vel
 		mo.Step(SceneMandelbrot, true)
 		prev, _ := mo.Frame(SceneMandelbrot, 180, 56, an, nil)
@@ -376,6 +381,18 @@ func TestMandelbrotReadoutAndToast(t *testing.T) {
 // the event ends. It is a gentle
 // ping: only a modest share of the lit cells change from tick to tick because of it.
 func TestMandelbrotEnterSendsAPulseOutwards(t *testing.T) {
+	for si, seed := range varietySeeds {
+		for enter := 0; enter < 4; enter++ {
+			if seed == 0 && enter > 0 {
+				break
+			}
+			mbPulseOutwards(t, seed, float64(si*1000+enter*137))
+		}
+	}
+}
+
+// mbPulseOutwards checks one Enter's pulse (from eventPos, at a variety seed).
+func mbPulseOutwards(t *testing.T, seed uint32, eventPos float64) {
 	for _, tc := range []struct {
 		name string
 		an   spaceAnchor
@@ -384,12 +401,12 @@ func TestMandelbrotEnterSendsAPulseOutwards(t *testing.T) {
 		for _, u := range []float64{0.015, 0.45, 0.75} {
 			var s mandelbrotBio
 			plain := newDotCanvas(tc.w, tc.h)
-			s.draw(plain, tc.an, mbState(u), 0)
+			s.draw(plain, tc.an, mbStateSeed(u, seed), 0)
 			prevLevel := 2.0
 			var prev *dotCanvas
 			for age := 0; age < pixelEventTicks; age++ {
-				st := mbState(u)
-				st.event = pixelEventTicks - age
+				st := mbStateSeed(u, seed)
+				st.event, st.eventPos = pixelEventTicks-age, eventPos
 				c := newDotCanvas(tc.w, tc.h)
 				s.draw(c, tc.an, st, 0)
 				lit, added, darkChanged := 0, 0.0, 0
@@ -420,15 +437,15 @@ func TestMandelbrotEnterSendsAPulseOutwards(t *testing.T) {
 					}
 				}
 				if darkChanged > 0 {
-					t.Fatalf("%s u=%.2f age %d: the pulse drew inside the set", tc.name, u, age)
+					t.Fatalf("seed %#x pos %v %s u=%.2f age %d: the pulse drew inside the set", seed, eventPos, tc.name, u, age)
 				}
 				if age == 4 && added < float64(lit)/50 {
-					t.Fatalf("%s u=%.2f: the pulse is barely visible (%v dots of %d)", tc.name, u, added, lit)
+					t.Fatalf("seed %#x pos %v %s u=%.2f: the pulse is barely visible (%v dots of %d)", seed, eventPos, tc.name, u, added, lit)
 				}
 				if added > 50 && age >= 3 {
 					mean := sum / added
 					if mean > prevLevel+0.02 {
-						t.Fatalf("%s u=%.2f age %d: the pulse moved back towards the set (level %.2f → %.2f)", tc.name, u, age, prevLevel, mean)
+						t.Fatalf("seed %#x pos %v %s u=%.2f age %d: the pulse moved back towards the set (level %.2f → %.2f)", seed, eventPos, tc.name, u, age, prevLevel, mean)
 					}
 					prevLevel = mean
 				}
@@ -447,13 +464,13 @@ func TestMandelbrotEnterSendsAPulseOutwards(t *testing.T) {
 						t.Logf("%s u=%.2f age %d: %.1f%% of lit dots change", tc.name, u, age, share*100)
 					}
 					if share > 0.22 {
-						t.Fatalf("%s u=%.2f age %d: %.0f%% of lit dots change in a tick — a flash, not a ping", tc.name, u, age, share*100)
+						t.Fatalf("seed %#x pos %v %s u=%.2f age %d: %.0f%% of lit dots change in a tick — a flash, not a ping", seed, eventPos, tc.name, u, age, share*100)
 					}
 				}
 				prev = c
 			}
 			after := newDotCanvas(tc.w, tc.h)
-			s.draw(after, tc.an, mbState(u), 0)
+			s.draw(after, tc.an, mbStateSeed(u, seed), 0)
 			for i := range after.ink {
 				if after.ink[i] != plain.ink[i] || after.mat[i] != plain.mat[i] {
 					t.Fatalf("%s u=%.2f: the pulse left a trace", tc.name, u)

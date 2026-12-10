@@ -151,9 +151,10 @@ func mbCumulate(cdf *[mbToneBins + 1]float64, hist *[mbToneBins]int) {
 
 // mbLayer is one picture to paint from: a field, its tone map and its colours.
 type mbLayer struct {
-	f    *mbField
-	tone *mbTone
-	ramp *[9]pixelMat
+	f     *mbField
+	tone  *mbTone
+	ramp  *[9]pixelMat
+	bands float64 // the equipotential bands' phase (variety, per loop; 0 classic)
 }
 
 // mbPulse is Enter's pulse at this frame: a band of light on the equipotential at ramp
@@ -163,7 +164,8 @@ type mbPulse struct {
 	on          bool
 	front, glow float64
 	flare       float64
-	warm        int // the band's colour on the ramp: gold leaving the set, cooling as it goes
+	warm        int     // the band's colour on the ramp: gold leaving the set, cooling as it goes
+	wake        float64 // the wake's length (0: mbPulseWake)
 }
 
 // Enter's pulse: the band leaves the set, crosses the view in mbPulseCross ticks, and has
@@ -180,6 +182,9 @@ func mbPulseAt(st ambientState) mbPulse {
 	}
 	age := float64(st.eventAge())
 	ph := st.eventPhase()
+	if st.seed != 0 {
+		return mbPulseVaried(st, age, ph)
+	}
 	return mbPulse{
 		on:    true,
 		front: 0.99 - float64(age/mbPulseCross)*1.06,
@@ -189,20 +194,44 @@ func mbPulseAt(st ambientState) mbPulse {
 	}
 }
 
+// mbPulseVaried is the pulse with its look varied per Enter (variety): its colour (gold or
+// amber as it leaves the set, cooling towards rose sooner or later), how hard the set's rim
+// glints as it goes. Its pace, width and brightness stay the classic pulse's, already as
+// busy as a ping may be and as faint as it may be in the deep views.
+func mbPulseVaried(st ambientState, age, ph float64) mbPulse {
+	k := st.eventKey()
+	return mbPulse{
+		on:    true,
+		front: 0.99 - float64(age/mbPulseCross)*1.06,
+		glow:  float64(0.4 * (1 - float64(ph*ph))),
+		flare: float64(float64(0.6*clampF(1-age/3, 0, 1)) * (1 + float64(0.4*st.vary(mbSaltPulse+3, k)))),
+		warm:  7 - st.pick(mbSaltPulse+2, k, 2) - min(int(age/float64(4+st.pick(mbSaltPulse+1, k, 4))), 2),
+	}
+}
+
 // band is the pulse's brightness on a dot at ramp position t (0 off the band).
 func (p mbPulse) band(t float64) float64 {
 	if !p.on {
 		return 0
 	}
-	s := t - p.front // > 0: behind the front, in its wake
+	return p.bandAt(t, p.front, p.glow)
+}
+
+// bandAt is one band's brightness at t, its front at front.
+func (p mbPulse) bandAt(t, front, glow float64) float64 {
+	wake := p.wake
+	if wake == 0 {
+		wake = mbPulseWake
+	}
+	s := t - front // > 0: behind the front, in its wake
 	switch {
-	case s < -mbPulseLead || s > mbPulseWake:
+	case s < -mbPulseLead || s > wake:
 		return 0
 	case s < 0:
-		return float64(p.glow * (1 + s/mbPulseLead))
+		return float64(glow * (1 + s/mbPulseLead))
 	}
-	w := 1 - s/mbPulseWake
-	return float64(p.glow * float64(w*w))
+	w := 1 - s/wake
+	return float64(glow * float64(w*w))
 }
 
 // paint draws dot (x, y) from the layer; faint (outside the open area) is only a sparse, dim
@@ -279,6 +308,9 @@ func (l *mbLayer) paint(c *dotCanvas, x, y int, faint bool, pulse mbPulse) {
 	tt := float64(t * 8)
 	i := int(tt)
 	band := tt - float64(i)
+	if l.bands != 0 { // variety: the bands' phase, per loop
+		band = wrapModF(tt+l.bands, 1)
+	}
 	open := float64(0.02+float64(0.06*t)) * float64(0.6+float64(0.8*band))
 	glow := 0.0
 	if d < 10 {
@@ -389,6 +421,7 @@ func drawMandelbrot(c *dotCanvas, an spaceAnchor, st ambientState, s *mandelbrot
 	}
 	// The hand-over's clearing is centred on the minibrot, which (as the dive's fixed point
 	// F) sits at the same dot all the way down; it reaches the frame's far corner by the end.
+	deep.bands, whole.bands = mbBands(st), mbBands(st)
 	cx, cy := mbSeahorse.view(fr, u).dot(mbSeahorse.fx, mbSeahorse.fy)
 	ex, ey := math.Abs(cx-fr.gx)+fr.hx, math.Abs(cy-fr.gy)+fr.hy
 	front := float64(float64(math.Sqrt(float64(ex*ex)+float64(ey*ey))+8) * fade)

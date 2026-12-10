@@ -136,15 +136,39 @@ func TestLorenzStrip(t *testing.T) {
 // many moments: ticks until the gap is visible (0.5, a dot or two), until the two are far apart
 // on different wings (when the twin starts to linger, then fade), and that they always get there.
 func TestLorenzEnterTiming(t *testing.T) {
+	// How many of 50 twins part onto different wings is a sample of a chaotic flow: ~45 on
+	// average, between ~39 and ~48 from one showing (or one seed's release directions) to the
+	// next. The classic showing must reach 44; the varied ones 44 on average, and none fewer
+	// than 38.
+	pooled, varied := 0, 0
+	for _, seed := range varietySeeds {
+		split := lorenzEnterTiming(t, seed)
+		switch {
+		case seed == 0 && split < 44: // all reach different wings; a few only for a moment
+			t.Errorf("the twins ended up on different wings in only %d of 50 releases", split)
+		case seed != 0 && split < 38:
+			t.Errorf("seed %#x: the twins ended up on different wings in only %d of 50 releases", seed, split)
+		case seed != 0:
+			pooled, varied = pooled+split, varied+1
+		}
+	}
+	if pooled < 44*varied {
+		t.Errorf("varied showings: the twins ended up on different wings in only %d of %d releases", pooled, 50*varied)
+	}
+}
+
+// lorenzEnterTiming releases 50 twins over a showing at seed (each its own way at a varied
+// seed), times the butterfly effect, and counts the twins that parted onto different wings.
+func lorenzEnterTiming(t *testing.T, seed uint32) int {
 	var toDot, toApart []int
 	split := 0
-	base := newLorenzSim()
+	base := newLorenzSim(seed)
 	for k := 0; k < 50; k++ {
 		s := base.clone()
 		for i := 0; i < k*37; i++ {
 			s.tick(0)
 		}
-		s.release()
+		s.release(k * 7919)
 		dot, apart, run, wings := -1, -1, 0, false
 		for age := 1; age < 3000 && s.twin.on; age++ {
 			s.tick(0)
@@ -171,15 +195,13 @@ func TestLorenzEnterTiming(t *testing.T) {
 	}
 	sort.Ints(toDot)
 	sort.Ints(toApart)
-	t.Logf("ticks to a dot apart: min %d median %d max %d", toDot[0], toDot[25], toDot[49])
-	t.Logf("ticks until far apart on different wings: min %d median %d max %d", toApart[0], toApart[25], toApart[49])
-	t.Logf("on different wings for a second or more before the twin fades: %d of 50", split)
-	if split < 44 { // all reach different wings; a few only for a moment before swapping back
-		t.Errorf("the twins ended up on different wings in only %d of 50 releases", split)
-	}
+	t.Logf("seed %#x: ticks to a dot apart: min %d median %d max %d", seed, toDot[0], toDot[25], toDot[49])
+	t.Logf("seed %#x: ticks until far apart on different wings: min %d median %d max %d", seed, toApart[0], toApart[25], toApart[49])
+	t.Logf("seed %#x: on different wings for a second or more before the twin fades: %d of 50", seed, split)
 	if toDot[0] < 30 || toDot[25] > 200 || toApart[0] < 0 || toApart[25] > 600 {
-		t.Fatalf("the butterfly effect takes too long: %v", toApart)
+		t.Fatalf("seed %#x: the butterfly effect takes too long: %v", seed, toApart)
 	}
+	return split
 }
 
 // The equations, the fixed points and the chaos, checked against the integrator the scene uses.
@@ -229,7 +251,7 @@ func TestLorenzFacts(t *testing.T) {
 
 // The loop symbols are the wing (sign of x) at each crest of z.
 func TestLorenzLoopSymbols(t *testing.T) {
-	s := newLorenzSim()
+	s := newLorenzSim(0)
 	loops := s.loops
 	for i := 0; i < 2000; i++ {
 		before := s.loops
@@ -378,7 +400,14 @@ func TestLorenzReadout(t *testing.T) {
 
 // A fresh scene opens on a whole butterfly: both wings lit, the head bright.
 func TestLorenzOpensOnTheWholeButterfly(t *testing.T) {
-	var mo Motion
+	for _, seed := range varietySeeds {
+		lorenzOpens(t, seed)
+	}
+}
+
+// lorenzOpens checks the opening frame at one variety seed.
+func lorenzOpens(t *testing.T, seed uint32) {
+	mo := Motion{Seed: seed}
 	cells, _ := mo.Frame(SceneLorenz, 120, 40, CenteredAnchor(120, 40), nil)
 	count := map[pixelMat]int{}
 	for _, c := range cells {
@@ -388,11 +417,11 @@ func TestLorenzOpensOnTheWholeButterfly(t *testing.T) {
 	}
 	for _, m := range []pixelMat{matLorenzCold, matLorenzWarm, matLorenzHead, matLorenzGhostCold, matLorenzGhostWarm, matLorenzFixed} {
 		if count[m] == 0 {
-			t.Fatalf("material %d missing from the opening frame: %v", m, count)
+			t.Fatalf("seed %#x: material %d missing from the opening frame: %v", seed, m, count)
 		}
 	}
 	if count[matLorenzColdLit]+count[matLorenzWarmLit] < 20 {
-		t.Fatalf("too little bright trail on the opening frame: %v", count)
+		t.Fatalf("seed %#x: too little bright trail on the opening frame: %v", seed, count)
 	}
 }
 
@@ -595,7 +624,7 @@ func TestLorenzLongReplay(t *testing.T) {
 // (the anchor's half-width r is 95% of the open column, so a dot or two past it is still clear
 // of the prose), and never runs off the canvas.
 func TestLorenzFitsTheOpenArea(t *testing.T) {
-	sim := newLorenzSim()
+	sim := newLorenzSim(0)
 	for _, g := range []struct {
 		name       string
 		cols, rows int

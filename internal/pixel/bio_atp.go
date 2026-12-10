@@ -77,7 +77,8 @@ const (
 type atpBio struct {
 	banked float64 // protons driven through by finished surges
 	on     bool    // a surge is under way…
-	age    int     // …this many ticks old
+	age    int     // …this many ticks old…
+	dur    int     // …lasting this many (variety; 0: atpSurgeTicks)
 	zbuf   []float32
 	idbuf  []uint8
 }
@@ -87,24 +88,32 @@ func (s *atpBio) advance(st ambientState, tick int) {
 		return
 	}
 	s.age++
-	if s.age >= atpSurgeShow {
-		s.banked += atpSurgeExtra(s.age)
+	if s.age >= s.surgeDur()+atpSurgeShow-atpSurgeTicks {
+		s.banked += atpSurgeExtraFor(s.age, s.surgeDur())
 		s.on, s.age = false, 0
 	}
 }
 
 func (s *atpBio) send(st ambientState, tick int) {
 	if s.on {
-		s.banked += atpSurgeExtra(s.age)
+		s.banked += atpSurgeExtraFor(s.age, s.surgeDur())
 	}
-	s.on, s.age = true, 0
+	s.on, s.age, s.dur = true, 0, atpSurgeDur(st)
+}
+
+// surgeDur is how long the surge under way takes to drive its protons through.
+func (s *atpBio) surgeDur() int {
+	if s.dur > 0 {
+		return s.dur
+	}
+	return atpSurgeTicks
 }
 
 // surgeLevel is how strongly a surge shows now (0..1): the one remembered, or — if Enter came
 // without a send (a preview) — one read off the event.
 func (s *atpBio) surgeLevel(st ambientState) float64 {
 	if s.on {
-		return atpSurgeGlow(s.age)
+		return atpSurgeGlowFor(s.age, s.surgeDur())
 	}
 	if st.event > 0 {
 		return atpSurgeGlow(st.eventAge() + 6)
@@ -117,8 +126,8 @@ func (s *atpBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
 }
 
 func (s *atpBio) readout(st ambientState, tick int) string {
-	n := atpCount(atpP(st, s))
-	if s.on && s.age < atpSurgeTicks || !s.on && st.event > 0 {
+	n := atpCount(atpShown(st, s))
+	if s.on && s.age < s.surgeDur() || !s.on && st.event > 0 {
 		return "H⁺ surge · " + atpThousands(n) + " ATP"
 	}
 	return atpThousands(n) + " ATP · 2.7 H⁺/ATP"

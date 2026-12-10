@@ -45,6 +45,15 @@ func antEnvelope(s float64) (e, e1, e2 float64) {
 	return e, e1, e2
 }
 
+// antGainOf is spark i's strength, as a share of antSparkGain (variety: each Enter's spark is
+// a little stronger or weaker): 1 when gains is nil or short.
+func antGainOf(gains []float64, i int) float64 {
+	if i < len(gains) {
+		return gains[i]
+	}
+	return 1
+}
+
 // antAmp is the carrier's amplitude at some moment and its first two derivatives with
 // respect to time in periods.
 type antAmp struct{ a, a1, a2 float64 }
@@ -55,10 +64,13 @@ var antSteady = antAmp{a: 1}
 // antMoment is the dipole moment at a (retarded) time: ph is the carrier's phase in radians,
 // drive its amplitude then, ages the sparks' ages then in periods. It returns p and its
 // first two derivatives with respect to time in periods.
-func antMoment(ph float64, drive antAmp, ages []float64) (p, p1, p2 float64) {
+func antMoment(ph float64, drive antAmp, ages, gains []float64) (p, p1, p2 float64) {
 	a, a1, a2 := drive.a, drive.a1, drive.a2
-	for _, s := range ages {
+	for i, s := range ages {
 		e, e1, e2 := antEnvelope(s)
+		if g := antGainOf(gains, i); g != 1 {
+			e, e1, e2 = float64(g*e), float64(g*e1), float64(g*e2)
+		}
 		a, a1, a2 = a+e, a1+e1, a2+e2
 	}
 	sn, cs := math.Sin(ph), math.Cos(ph)
@@ -80,16 +92,19 @@ type antRadial struct {
 // antRadialAt evaluates the profile at x = kr, for a carrier whose phase is ph radians now,
 // whose amplitude was drive when the light now at x left (x/2π periods ago), and sparks of
 // the given ages now (periods; ret is scratch for their retarded ages).
-func antRadialAt(x, ph float64, drive antAmp, ages, ret []float64) antRadial {
+func antRadialAt(x, ph float64, drive antAmp, ages, gains, ret []float64) antRadial {
 	dt := x / twoPi // the light-travel time out to x, in periods
 	ret = ret[:0]
 	amp := drive.a
-	for _, s := range ages {
+	for i, s := range ages {
 		ret = append(ret, s-dt)
 		e, _, _ := antEnvelope(s - dt)
+		if g := antGainOf(gains, i); g != 1 {
+			e = float64(g * e)
+		}
 		amp += e
 	}
-	p, p1, p2 := antMoment(ph-x, drive, ret)
+	p, p1, p2 := antMoment(ph-x, drive, ret, gains)
 	// Ψ/k = sin²θ [p/x + p'/(2π)] with p' per period; B_φ/k² = sinθ [p''/(4π² x) + p'/(2π x²)].
 	return antRadial{
 		f:  p/x + p1/twoPi,
@@ -102,16 +117,16 @@ func antRadialAt(x, ph float64, drive antAmp, ages, ret []float64) antRadial {
 // antStream is Ψ (over k) at x = kr and polar angle θ from the antenna's axis.
 func antStream(x, theta, ph float64, drive antAmp, ages []float64) float64 {
 	s := math.Sin(theta)
-	return float64(s*s) * antRadialAt(x, ph, drive, ages, make([]float64, 0, len(ages))).f
+	return float64(s*s) * antRadialAt(x, ph, drive, ages, nil, make([]float64, 0, len(ages))).f
 }
 
 // antNullX is where the equatorial field null nearest the antenna sits (in kr) at carrier
 // phase ph, or 0 if there is none inside x < 4: E vanishes on the equator where ∂f/∂x = 0,
 // which for the bare carrier is tan(x − ph) = x − 1/x.
 func antNullX(ph float64) float64 {
-	prev := antRadialAt(0.02, ph, antSteady, nil, nil).fx
+	prev := antRadialAt(0.02, ph, antSteady, nil, nil, nil).fx
 	for x := 0.04; x < 4; x += 0.02 {
-		cur := antRadialAt(x, ph, antSteady, nil, nil).fx
+		cur := antRadialAt(x, ph, antSteady, nil, nil, nil).fx
 		if (prev < 0) != (cur < 0) {
 			return x
 		}

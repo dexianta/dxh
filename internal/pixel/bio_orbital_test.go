@@ -297,7 +297,7 @@ func TestOrbitalStrip(t *testing.T) {
 			for s.jump.on {
 				a := s.jump.age
 				if c.stim && a == 70 {
-					s.jump.stimulate(st, 3)
+					s.jump.stimulate(st, int(wrapModF(3*5.17, 1<<20)))
 				}
 				out := s.jump.emitAt + orbJEmit/2
 				switch {
@@ -375,8 +375,8 @@ func TestOrbitalTourIsDipoleAllowed(t *testing.T) {
 func TestOrbitalEnterLiftsByADipoleLine(t *testing.T) {
 	ups := map[int]bool{}
 	for k := 0; k < 60; k++ {
-		mo := Motion{Pos: float64(k) * 97.3, Drift: float64(k) * 3.1}
-		mo.bio.orbital.tour = float64(k) * 37.7
+		mo := Motion{Pos: float64(k) * 97.3, Drift: float64(k) * 3.1, Seed: varietySeeds[k%len(varietySeeds)]}
+		mo.bio.orbital.tour, mo.bio.orbital.begun = float64(k)*37.7, true
 		mo.Step(SceneOrbital, true)
 		mo.Send(SceneOrbital, true)
 		s := &mo.bio.orbital
@@ -421,6 +421,31 @@ func TestOrbitalEnterLiftsByADipoleLine(t *testing.T) {
 	}
 	if !ups[1] || !ups[2] {
 		t.Fatalf("photons only ever lift by %v shells", ups)
+	}
+}
+
+// Enters fired from the same place (no typing between) send photons from different
+// directions, each from the left.
+func TestOrbitalPhotonsComeFromDifferentDirections(t *testing.T) {
+	for _, seed := range varietySeeds {
+		mo := Motion{Pos: 300, Seed: seed}
+		mo.Step(SceneOrbital, true)
+		angs := map[int]bool{}
+		for shot := 0; shot < 8; shot++ {
+			mo.Pos, mo.Vel = 300, 0
+			mo.Send(SceneOrbital, true)
+			j := mo.bio.orbital.jump
+			if math.Cos(j.inAng) < -1e-9 {
+				t.Fatalf("seed %#x shot %d: the photon comes from the right (%.2f rad)", seed, shot, j.inAng)
+			}
+			angs[int(math.Round(j.inAng*20))] = true
+			for mo.bio.orbital.jump.on {
+				mo.Step(SceneOrbital, true)
+			}
+		}
+		if len(angs) < 4 {
+			t.Fatalf("seed %#x: %d directions in 8 photons", seed, len(angs))
+		}
 	}
 }
 
@@ -498,7 +523,10 @@ func TestOrbitalMovesCalmlyAndSmoothly(t *testing.T) {
 			{"4p z → 1s", 7*orbStation + orbHold + 20, MaxVel, 0.3},
 		} {
 			mo := Motion{Pos: 50}
-			mo.bio.orbital.tour = tc.tour
+			if tc.vel > 0 {
+				mo.Seed = replaySeed // classic at rest, varied typing
+			}
+			mo.bio.orbital.tour, mo.bio.orbital.begun = tc.tour, true
 			mo.Vel = tc.vel
 			prev, _ := mo.Frame(SceneOrbital, sz.cols, sz.rows, sz.an, nil)
 			var flips, lit float64

@@ -89,6 +89,7 @@ type antennaBio struct {
 	drive  antDrive
 	tab    []antRadial // scratch: the field's radial profile, rebuilt each frame
 	ages   []float64   // scratch
+	gains  []float64   // scratch: the sparks' strengths, beside their ages
 }
 
 type antSpark struct {
@@ -96,11 +97,29 @@ type antSpark struct {
 	at       float64 // the clock (periods) when it fired
 	tick     int     // and the tick
 	eventPos float64 // st.eventPos of the Enter that fired it
+	gain     float64 // its strength, a share of antSparkGain (0 read as 1)
+}
+
+// Variety salts (variety.go).
+const (
+	antSaltGain  = 0xA4701 // each spark's strength, per Enter
+	antSaltBolt  = 0xA4702 // its bolt's jags and crackle, per Enter
+	antSaltPhase = 0xA4703 // the carrier's phase a showing opens at
+)
+
+// antSparkGainFor is an Enter's spark strength, as a share of antSparkGain: 1 at seed 0, else
+// 0.85–1.15, so the charge rings ~3.2–4 times the carrier at rest ("three or four times").
+func antSparkGainFor(st ambientState, key int) float64 {
+	return 1 + float64(0.15*st.vary(antSaltGain, key))
 }
 
 // antClock is the scene's time in carrier periods before any spark (grows without bound).
 func antClock(st ambientState) float64 {
-	return float64(st.drift*antIdleRate) + float64(st.pos*antTypeRate)
+	t := float64(st.drift*antIdleRate) + float64(st.pos*antTypeRate)
+	if st.seed != 0 { // variety: each showing opens at its own point of the cycle
+		t += float64(0.5 * (st.vary(antSaltPhase, 0) + 1))
+	}
+	return t
 }
 
 // antRate is the clock's pace right now, in periods per tick (ignoring a spark's rush).
@@ -138,9 +157,9 @@ func (s *antennaBio) clock(st ambientState, tick int) float64 {
 
 // sparkAges lists the live sparks' ages now (periods) into s.ages: those remembered, and — if
 // Enter came without a send (a preview) — one made up from the event.
-func (s *antennaBio) sparkAges(st ambientState, tick int) []float64 {
+func (s *antennaBio) sparkAges(st ambientState, tick int) (ages, gains []float64) {
 	now := s.clock(st, tick)
-	out := s.ages[:0]
+	out, gs := s.ages[:0], s.gains[:0]
 	recent := false
 	for _, k := range s.sparks {
 		if !k.on {
@@ -148,14 +167,20 @@ func (s *antennaBio) sparkAges(st ambientState, tick int) []float64 {
 		}
 		if age := now - k.at; age >= 0 && age < antSparkLife {
 			out = append(out, age)
+			g := k.gain
+			if g == 0 {
+				g = 1
+			}
+			gs = append(gs, g)
 		}
 		recent = recent || k.eventPos == st.eventPos
 	}
 	if st.event > 0 && !recent {
 		out = append(out, float64(float64(st.eventAge())*antRate(st)))
+		gs = append(gs, antSparkGainFor(st, st.eventKey()))
 	}
-	s.ages = out
-	return out
+	s.ages, s.gains = out, gs
+	return out, gs
 }
 
 func (s *antennaBio) advance(st ambientState, tick int) {
@@ -177,7 +202,7 @@ func (s *antennaBio) send(st ambientState, tick int) {
 	if k := s.sparks[slot]; k.on {
 		s.banked += antRushAt(tick - k.tick) // keep the time it hurried on
 	}
-	s.sparks[slot] = antSpark{on: true, at: now, tick: tick, eventPos: st.eventPos}
+	s.sparks[slot] = antSpark{on: true, at: now, tick: tick, eventPos: st.eventPos, gain: antSparkGainFor(st, st.eventKey())}
 }
 
 func (s *antennaBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
@@ -185,12 +210,15 @@ func (s *antennaBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick in
 }
 
 func (s *antennaBio) readout(st ambientState, tick int) string {
-	ages := s.sparkAges(st, tick)
+	ages, gains := s.sparkAges(st, tick)
 	youngest := math.Inf(1)
 	amp := s.drive.amp(s.clock(st, tick)).a
-	for _, a := range ages {
+	for i, a := range ages {
 		youngest = math.Min(youngest, a)
 		e, _, _ := antEnvelope(a)
+		if g := antGainOf(gains, i); g != 1 {
+			e = float64(g * e)
+		}
 		amp += e
 	}
 	// The radiated power goes as the dipole moment squared (P ∝ p0²ω⁴).

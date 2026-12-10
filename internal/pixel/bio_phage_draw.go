@@ -132,6 +132,7 @@ type t4View struct {
 	ct, st       float64 // the look down
 	w, h         int
 	clock        float64
+	seed         uint32 // variety (variety.go)
 }
 
 // t4Frame fits the scene: in the TUI's right-hand column when there is one, else centred on
@@ -225,9 +226,10 @@ func (v *t4View) specks() {
 	w, h := float64(v.w), float64(v.h)
 	c := v.p.c
 	c.use(matNone)
+	sm := varyMix(v.seed, t4SaltSpecks) ^ t4SaltSpecks // 0 at seed 0: the classic scatter
 	for i := 0; i < int(float64(w*h)*0.0021); i++ {
-		x := wrapModF(float64(hash01(i, 7711)*w)+float64(v.clock*0.006*(hash01(i, 7712)-0.5)), w)
-		y := wrapModF(float64(hash01(i, 7713)*h)+float64(v.clock*0.003*(hash01(i, 7714)-0.5)), h)
+		x := wrapModF(float64(hash01(i, 7711^sm)*w)+float64(v.clock*0.006*(hash01(i, 7712^sm)-0.5)), w)
+		y := wrapModF(float64(hash01(i, 7713^sm)*h)+float64(v.clock*0.003*(hash01(i, 7714^sm)-0.5)), h)
 		c.set(int(x), int(y), inkFar)
 	}
 }
