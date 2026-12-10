@@ -4,25 +4,29 @@ import "math"
 
 // The black hole's camera. A Schwarzschild hole with a thin disk looks the same from every
 // direction round the disk's axis, so the only way to see it from another angle is to change
-// the inclination: the camera rises slowly from the near-edge-on view (84.5°, where it opens and
-// lingers), through 60°, to 20° — nearly face-on, where the arcs over and under the shadow merge
-// into one glowing ring round it, brighter on the side coming towards us (sin 20° still gives a
-// crescent), the look of the Event Horizon Telescope's M87* — and back down, then dips a little below the disk's plane (96°, the mirror
-// view: the band crosses above the middle and the big arc hangs underneath) and returns. The roll
-// drifts gently with it. Each leg eases in and out (smootherstep).
+// the inclination: the camera rises from the near-edge-on view (84.5°, where it opens and lingers
+// for a breath), through 60°, to 20° — nearly face-on, where the arcs over and under the shadow
+// merge into one glowing ring round it, brighter on the side coming towards us (sin 20° still
+// gives a crescent), the look of the Event Horizon Telescope's M87* — and back down, then dips
+// just below the disk's plane (96°, the mirror view: the band crosses above the middle and the
+// big arc hangs underneath) and returns. The roll drifts gently with it. Each leg eases in and
+// out (smoothstep).
 //
-// The journey runs on its own clock, idle drift with a nudge from typing: a whole lap takes about
-// fifteen minutes at rest. Only the per-dot lensing map depends on the camera; it is traced on a
-// grid of inclinations every bhCamStep, ahead of time and a few rows per tick (advance), and the
-// frame blends the two nearest maps dot by dot — each dot swaps from one to the next at its own
-// fixed moment as the camera passes between them, so the picture glides rather than steps.
+// The journey runs on its own clock, kept by the scene and advanced every tick it is shown: at
+// rest it takes the camera round in about four and a half minutes (20 s at the opening view,
+// 50 s looking down on the ring), and typing swings it on — about twice as fast typing steadily,
+// at most 2.2 times flat out, so it never lurches. Only the per-dot
+// lensing map depends on the camera; it is traced on a grid of inclinations every bhCamStep (on
+// the half degree), ahead of time and as many rows a tick as the camera's speed needs (advance),
+// and the frame blends the two nearest maps dot by dot — each dot swaps from one to the next at
+// its own fixed moment as the camera passes between them, so the picture glides rather than steps.
 
 const (
-	bhHomeDeg  = 84.5  // the opening view
-	bhCamStep  = 0.5   // degrees between traced maps
-	bhCycle    = 300.0 // drift units per camera lap (≈ 15 min idle)
-	bhCamType  = 0.008
-	bhMemoMaps = 6
+	bhHomeDeg  = 84.5 // the opening view
+	bhCamStep  = 1.0  // degrees between traced maps (they sit on the half degree: 84.5°, 85.5°, …)
+	bhCycle    = 90.0 // camera-clock units per lap (the clock runs IdleDrift a tick at rest: ≈ 4.5 min)
+	bhCamBoost = 1.2  // typing runs the camera's clock up to 1 + bhCamBoost times as fast
+	bhMemoMaps = 8
 )
 
 // bhLeg is one leg of the camera's lap: over a share of the lap it eases to an inclination
@@ -32,24 +36,29 @@ type bhLeg struct {
 }
 
 var bhJourney = [...]bhLeg{
-	{0.18, 84.5}, // hold: the iconic view
-	{0.11, 60},
-	{0.05, 60}, // hold
-	{0.12, 20},
-	{0.11, 20}, // hold: face-on, the ring
-	{0.16, 84.5},
-	{0.07, 84.5}, // hold
-	{0.05, 90},   // easing through exactly edge-on, where the band vanishes and flips
-	{0.05, 96},   // just below the disk's plane: the mirror view
-	{0.03, 96},   // hold
-	{0.04, 90},
-	{0.03, 84.5}, // home
+	bhLegS(20, 84.5), // hold: the iconic view
+	bhLegS(30, 60.5),
+	bhLegS(8, 60.5), // hold
+	bhLegS(35, 20.5),
+	bhLegS(50, 20.5), // hold: nearly face-on, the ring
+	bhLegS(45, 84.5),
+	bhLegS(20, 84.5), // hold
+	bhLegS(27, 96.5), // through exactly edge-on, where the band vanishes and flips, to just below the plane: the mirror view
+	bhLegS(10, 96.5), // hold
+	bhLegS(25, 84.5), // home
 }
 
-// bhCamPhase is how far round its lap the camera is, 0…1.
-func bhCamPhase(st ambientState) float64 {
-	return wrapModF((st.drift+float64(st.pos*bhCamType))/bhCycle, 1)
+// bhLegS is a leg lasting secs seconds at idle (a lap is 270 s).
+func bhLegS(secs, deg float64) bhLeg { return bhLeg{share: secs / 270, deg: deg} }
+
+// bhCamRate is how far the camera's clock runs in a tick: IdleDrift at rest, up to
+// 1 + bhCamBoost times that typing flat out.
+func bhCamRate(st ambientState) float64 {
+	return IdleDrift * (1 + float64(bhCamBoost*st.energy()))
 }
+
+// bhCamPhase is how far round its lap a camera clock is, 0…1.
+func bhCamPhase(cam float64) float64 { return wrapModF(cam/bhCycle, 1) }
 
 // bhCamDeg is the camera's inclination (degrees) at a point of its lap.
 func bhCamDeg(p float64) float64 {
@@ -57,7 +66,7 @@ func bhCamDeg(p float64) float64 {
 	for _, l := range bhJourney {
 		if p < l.share {
 			t := p / l.share
-			e := float64(t*t) * float64(t*(10+float64(t*(float64(6*t)-15)))) // smootherstep
+			e := float64(t*t) * (3 - float64(2*t)) // smoothstep
 			return from + float64((l.deg-from)*e)
 		}
 		p -= l.share
@@ -66,13 +75,19 @@ func bhCamDeg(p float64) float64 {
 	return from
 }
 
+// bhGridDeg is the inclination of map k (degrees): the grid sits on the half degree.
+func bhGridDeg(k int) float64 { return float64(k)*bhCamStep + 0.5 }
+
+// bhGridK is the map nearest an inclination (degrees).
+func bhGridK(deg float64) int { return int(math.Round((deg - 0.5) / bhCamStep)) }
+
 // bhGridRad is the inclination of map k (radians).
-func bhGridRad(k int) float64 { return float64(k) * (math.Pi / 360) }
+func bhGridRad(k int) float64 { return bhGridDeg(k) * math.Pi / 180 }
 
 // bhGridRoll is the roll for map k: 6° clockwise at the opening view, drifting a few degrees
 // further as the camera climbs (and back as it dips below the plane).
 func bhGridRoll(k int) float64 {
-	deg := -6 - float64(0.1*(bhHomeDeg-float64(k)*bhCamStep))
+	deg := -6 - float64(0.1*(bhHomeDeg-bhGridDeg(k)))
 	return deg * (math.Pi / 180)
 }
 
@@ -90,9 +105,9 @@ func bhGridLook(v bhView, k int) (s, gamma, ringW float64) {
 }
 
 // bhCamera is where the camera is in this frame: between maps k and k+1, a share f of the way.
-func bhCamera(st ambientState) (deg float64, k int, f float64) {
-	deg = bhCamDeg(bhCamPhase(st))
-	kf := deg / bhCamStep
+func bhCamera(cam float64) (deg float64, k int, f float64) {
+	deg = bhCamDeg(bhCamPhase(cam))
+	kf := (deg - 0.5) / bhCamStep
 	k = int(math.Floor(kf))
 	f = kf - float64(k)
 	if f < 1e-9 {
@@ -158,20 +173,35 @@ func (s *holeScene) keep(m *bhMap) {
 	s.memo[i] = m
 }
 
-// advance traces, a few rows a tick, the maps the camera will need next for the view last drawn.
+// advance traces ahead the maps the camera will need over the next few ticks, for the view last
+// drawn: as many rows a tick as the camera's speed calls for (up to a map and a half), so draw
+// never has to.
 func (s *holeScene) advance(st ambientState, tick int) {
+	s.cam = wrapModF(s.cam+bhCamRate(st), bhCycle)
 	if !s.seen {
 		return
 	}
-	_, k, _ := bhCamera(st)
-	ahead := bhCamDeg(wrapModF(bhCamPhase(st)+0.004, 1))
+	_, k, _ := bhCamera(s.cam)
+	p := bhCamPhase(s.cam)
+	dp := bhCamRate(st) / bhCycle // a tick of the camera's clock, now
+	now := bhCamDeg(p)
+	soon := bhCamDeg(wrapModF(p+float64(12*dp), 1))
+	rate := math.Abs(bhCamDeg(wrapModF(p+dp, 1))-now) / bhCamStep // maps a tick
 	want := []int{k, k + 1}
-	if ahead >= float64(k+1)*bhCamStep {
-		want = append(want, k+2)
-	} else if ahead < float64(k)*bhCamStep {
-		want = append(want, k-1)
+	lo, hi := k, k+1
+	for _, kk := range [...]int{bhGridK(soon) - 1, bhGridK(soon), bhGridK(soon) + 1} {
+		for kk < lo && len(want) < 6 {
+			lo--
+			want = append(want, lo)
+		}
+		for kk > hi && len(want) < 6 {
+			hi++
+			want = append(want, hi)
+		}
 	}
-	budget := s.view.h / 3 // rows of tracing per tick
+	h := s.view.h
+	budget := h/6 + int(math.Ceil(float64(rate*float64(1.3*float64(h)))))
+	budget = min(budget, 3*h/2)
 	for _, kk := range want {
 		var m *bhMap
 		for _, o := range s.memo {
