@@ -48,16 +48,30 @@ func (m *Model) triggerPixelSendEvent() {
 // instead of once a tick (120ms), moved on by the time that has actually passed, so the same
 // scene glides where it used to step, at the same speed. Out of focus, or with no scene
 // showing, it's back to once a tick.
+//
+// A scene that fills a big screen with finely coloured dots sends the terminal a lot every
+// frame (chirp's grid at 320×90, over 200 KB), more than some terminals draw 20 times a second
+// without falling behind, and then typing lags. So frames come no faster than the terminal
+// gets pixelFrameBudget bytes a second, down to once a tick; motion keeps its speed, as each
+// frame moves on by the time that has passed.
 const (
 	pixelFrameEvery  = 50 * time.Millisecond
 	pixelTickLength  = 120 * time.Millisecond // one pixel.Motion tick
 	pixelFrameMaxGap = 250 * time.Millisecond // after a stall (sleep, a busy moment), don't leap
+	pixelFrameBudget = 2 << 20                // bytes a second the scene's rows may send
 )
 
 type pixelFrameMsg time.Time
 
-func pixelFrameCmd() tea.Cmd {
-	return tea.Tick(pixelFrameEvery, func(t time.Time) tea.Msg { return pixelFrameMsg(t) })
+func pixelFrameCmd(every time.Duration) tea.Cmd {
+	return tea.Tick(every, func(t time.Time) tea.Msg { return pixelFrameMsg(t) })
+}
+
+// pixelFrameInterval is the time to the next frame: 50ms, or longer when the last frame's
+// scene rows were big (see pixelFrameBudget), but never longer than a tick.
+func pixelFrameInterval(rowBytes int) time.Duration {
+	every := time.Duration(float64(rowBytes) / pixelFrameBudget * float64(time.Second))
+	return min(max(every, pixelFrameEvery), pixelTickLength)
 }
 
 // pixelFramesWanted: the scene is on screen and the terminal has focus.
@@ -75,7 +89,7 @@ func (m *Model) startPixelFrames(now time.Time) tea.Cmd {
 		return nil
 	}
 	m.pixelFrameOn, m.pixelFrameAt = true, now
-	return pixelFrameCmd()
+	return pixelFrameCmd(pixelFrameInterval(m.warpCache.rowBytes))
 }
 
 // pixelFrame moves the scene on by the time since the last frame and asks for the next one;
@@ -92,7 +106,7 @@ func (m *Model) pixelFrame(now time.Time) tea.Cmd {
 	m.pixelFrameAt = now
 	scene, off, _, _ := m.pixelPreviewState()
 	m.pix.Advance(scene, !off, float64(gap)/float64(pixelTickLength))
-	return pixelFrameCmd()
+	return pixelFrameCmd(pixelFrameInterval(m.warpCache.rowBytes))
 }
 
 // stepPixelMotion advances the scene one tick: position integrates velocity, friction

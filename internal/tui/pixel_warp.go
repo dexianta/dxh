@@ -42,10 +42,34 @@ type warpCacheKey struct {
 }
 
 type warpRenderCache struct {
-	key    warpCacheKey
-	cells  [][]string  // [row][col] styled braille glyph, "" when empty
-	labels []warpLabel // text written into the sky, placed whole or not at all
-	ok     bool
+	key      warpCacheKey
+	cells    [][]string  // [row][col] styled braille glyph, "" when empty
+	labels   []warpLabel // text written into the sky, placed whole or not at all
+	ok       bool
+	glyphs   warpGlyphs // styled glyphs, kept from frame to frame
+	rowBytes int        // the styled bytes of the scene's rows as last drawn (paces frames)
+}
+
+// warpGlyphs remembers each styled braille glyph (its dots, ink and material) for one palette,
+// so a frame styles a glyph once, not once per cell: a full-screen scene has thousands of lit
+// cells but a few hundred distinct glyphs, and styling each cell anew was most of a frame's
+// cost at 20 fps.
+type warpGlyphs struct {
+	harness core.Harness
+	theme   string
+	mono    bool
+	styled  map[uint32]string // ink<<24 | material<<8 | dots
+}
+
+// warpGlyphsMax bounds the cache; past it, it starts afresh.
+const warpGlyphsMax = 1 << 16
+
+// forPalette is the cache for this palette, emptied if the palette changed.
+func (g warpGlyphs) forPalette(harness core.Harness, theme string, mono bool) warpGlyphs {
+	if g.styled == nil || g.harness != harness || g.theme != theme || g.mono != mono || len(g.styled) > warpGlyphsMax {
+		return warpGlyphs{harness: harness, theme: theme, mono: mono, styled: map[uint32]string{}}
+	}
+	return g
 }
 
 // warpLabel is a short run of styled text to place in open sky at (col, row).
@@ -111,6 +135,7 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 		}
 		return st
 	}
+	glyphs := m.warpCache.glyphs.forPalette(snap.Task.ActiveHarness, ActiveThemeID(), m.pixelMono)
 	cells := make([][]string, rows)
 	for row := 0; row < rows; row++ {
 		cells[row] = make([]string, cols)
@@ -119,7 +144,13 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 			if c.Bits == 0 {
 				continue
 			}
-			cells[row][col] = styleFor(c.Ink, c.Mat).Render(string(rune(0x2800 + int(c.Bits))))
+			k := uint32(c.Ink)<<24 | uint32(c.Mat)<<8 | uint32(c.Bits)
+			g, ok := glyphs.styled[k]
+			if !ok {
+				g = styleFor(c.Ink, c.Mat).Render(string(rune(0x2800 + int(c.Bits))))
+				glyphs.styled[k] = g
+			}
+			cells[row][col] = g
 		}
 	}
 	// Sky labels a scene wrote (none today), placed later only where they fit.
@@ -135,7 +166,7 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 		}
 		placed = append(placed, wl)
 	}
-	m.warpCache = warpRenderCache{key: key, cells: cells, labels: placed, ok: true}
+	m.warpCache = warpRenderCache{key: key, cells: cells, labels: placed, ok: true, glyphs: glyphs}
 	return cells
 }
 
@@ -220,6 +251,7 @@ func (m *Model) composeWarp(frame string) string {
 			m.pixelNoteX, m.pixelNoteTopY, m.pixelNoteEndY = noteX, noteY, noteY+len(note)-1
 		}
 	}
+	rowBytes := 0
 	for y := top; y <= bottom && y < len(cells); y++ {
 		blocked := func(x int) bool { return rectsHit(keepOut, x, y) }
 		row := cells[y]
@@ -234,8 +266,10 @@ func (m *Model) composeWarp(frame string) string {
 				row[lb.col+i] = g
 			}
 		}
-		lines[y] = warpRow(lines[y], row, m.width, blocked)
+		lines[y] = mergeSGRRuns(warpRow(lines[y], row, m.width, blocked))
+		rowBytes += len(lines[y])
 	}
+	m.warpCache.rowBytes = rowBytes
 	if hud != "" {
 		lines[hudY] = overlayRightBox(lines[hudY], hudX, hud, m.width)
 	}
@@ -484,6 +518,49 @@ func scanEscape(s string) (n int, sgr, osc string) {
 	default:
 		return 2, "", ""
 	}
+}
+
+// mergeSGRRuns drops a reset that's immediately followed by the very style it ended. Each
+// styled glyph comes wrapped in its colour and a reset, so a run of one colour repeats both
+// for every glyph; a full-screen scene's rows come out much shorter, for the terminal to draw
+// 20 times a second, and look exactly the same. It merges only when that one style is all
+// that was set since the last reset, so nothing set earlier is lost.
+func mergeSGRRuns(line string) string {
+	if strings.IndexByte(line, 0x1b) < 0 {
+		return line
+	}
+	var b strings.Builder
+	b.Grow(len(line))
+	open := "" // the style sequences set since the last reset
+	for i := 0; i < len(line); {
+		if line[i] != 0x1b {
+			j := strings.IndexByte(line[i:], 0x1b)
+			if j < 0 {
+				j = len(line) - i
+			}
+			b.WriteString(line[i : i+j])
+			i += j
+			continue
+		}
+		n, sgr, _ := scanEscape(line[i:])
+		if sgr != "" && isSGRReset(sgr) && open != "" && i+n < len(line) && line[i+n] == 0x1b {
+			n2, next, _ := scanEscape(line[i+n:])
+			if next == open {
+				i += n + n2 // the same style straight back: keep it on
+				continue
+			}
+		}
+		if sgr != "" {
+			if isSGRReset(sgr) {
+				open = ""
+			} else {
+				open += sgr
+			}
+		}
+		b.WriteString(line[i : i+n])
+		i += n
+	}
+	return b.String()
 }
 
 func isSGRReset(sgr string) bool {
