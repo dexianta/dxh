@@ -134,3 +134,21 @@ func TestEnterNotesOutlastTheirFlash(t *testing.T) {
 		t.Fatal("after its reading time the lightning note should give way")
 	}
 }
+
+// Every scene has something to say: a fresh scene shows a note in its first stretch.
+func TestEverySceneHasNotes(t *testing.T) {
+	for _, sc := range Scenes() {
+		var mo Motion
+		found := false
+		for range triviaShown {
+			if mo.TriviaNote(sc) != "" {
+				found = true
+				break
+			}
+			mo.Step(sc, true)
+		}
+		if !found {
+			t.Errorf("%s: no trivia note in its first %d ticks", sc, triviaShown)
+		}
+	}
+}
