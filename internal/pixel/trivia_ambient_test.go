@@ -51,28 +51,30 @@ func TestAmbientTriviaExplainsEnter(t *testing.T) {
 		{SceneCurrents, currentsVortexNote},
 		{SceneFireflies, firefliesSyncNote},
 	}
-	for _, c := range cases {
-		var mo Motion
-		for range 30 {
-			mo.Step(c.scene, true)
-		}
-		mo.Send(c.scene, true)
-		if c.scene == SceneRain {
-			if got := mo.Trivia(c.scene); got != c.note {
-				t.Errorf("%s: the bolt strikes at once, so should its note, got %q", c.scene, got)
+	for _, seed := range varietySeeds {
+		for _, c := range cases {
+			mo := Motion{Seed: seed}
+			for range 30 {
+				mo.Step(c.scene, true)
 			}
-		}
-		for range 2 {
-			mo.Step(c.scene, true)
-		}
-		if got := mo.Trivia(c.scene); got != c.note {
-			t.Errorf("%s: during Enter's flourish want its note, got %q", c.scene, got)
-		}
-		for range pixelEventTicks {
-			mo.Step(c.scene, true)
-		}
-		if got := mo.Trivia(c.scene); got == c.note {
-			t.Errorf("%s: once the flourish is over its note should go", c.scene)
+			mo.Send(c.scene, true)
+			if c.scene == SceneRain {
+				if got := mo.Trivia(c.scene); got != c.note {
+					t.Errorf("%s seed %#x: the bolt strikes at once, so should its note, got %q", c.scene, seed, got)
+				}
+			}
+			for range 2 {
+				mo.Step(c.scene, true)
+			}
+			if got := mo.Trivia(c.scene); got != c.note {
+				t.Errorf("%s seed %#x: during Enter's flourish want its note, got %q", c.scene, seed, got)
+			}
+			for range pixelEventTicks {
+				mo.Step(c.scene, true)
+			}
+			if got := mo.Trivia(c.scene); got == c.note {
+				t.Errorf("%s seed %#x: once the flourish is over its note should go", c.scene, seed)
+			}
 		}
 	}
 }
@@ -89,37 +91,39 @@ func TestAmbientTriviaExplainsTyping(t *testing.T) {
 		{SceneRain, rainDownpourNote},
 		{SceneSnow, snowBlizzardNote},
 	}
-	for _, c := range cases {
-		var mo Motion
-		for range 30 {
-			mo.Step(c.scene, true)
-		}
-		if got := mo.Trivia(c.scene); got == c.note {
-			t.Errorf("%s: at rest the typing note shouldn't show", c.scene)
-		}
-		for range 8 {
-			mo.Key(false)
-		}
-		if got := mo.Trivia(c.scene); got != c.note {
-			t.Errorf("%s: flat out want its note, got %q", c.scene, got)
-		}
-		if again := mo.Trivia(c.scene); again != c.note {
-			t.Errorf("%s: Trivia should be pure, got %q the second time", c.scene, again)
-		}
-		for range 40 {
-			mo.Step(c.scene, true)
-		}
-		if got := mo.Trivia(c.scene); got == c.note {
-			t.Errorf("%s: once the throttle eases off its note should go", c.scene)
-		}
-		// Enter lifts the throttle too, but it's the flourish, not typing: the typing note
-		// stays away for the whole micro-event, even before the flourish shows.
-		mo.Send(c.scene, true)
-		for i := range pixelEventTicks {
-			if got := mo.Trivia(c.scene); got == c.note {
-				t.Errorf("%s: %d ticks into Enter the typing note shouldn't show", c.scene, i)
+	for _, seed := range varietySeeds {
+		for _, c := range cases {
+			mo := Motion{Seed: seed}
+			for range 30 {
+				mo.Step(c.scene, true)
 			}
-			mo.Step(c.scene, true)
+			if got := mo.Trivia(c.scene); got == c.note {
+				t.Errorf("%s seed %#x: at rest the typing note shouldn't show", c.scene, seed)
+			}
+			for range 8 {
+				mo.Key(false)
+			}
+			if got := mo.Trivia(c.scene); got != c.note {
+				t.Errorf("%s seed %#x: flat out want its note, got %q", c.scene, seed, got)
+			}
+			if again := mo.Trivia(c.scene); again != c.note {
+				t.Errorf("%s seed %#x: Trivia should be pure, got %q the second time", c.scene, seed, again)
+			}
+			for range 40 {
+				mo.Step(c.scene, true)
+			}
+			if got := mo.Trivia(c.scene); got == c.note {
+				t.Errorf("%s seed %#x: once the throttle eases off its note should go", c.scene, seed)
+			}
+			// Enter lifts the throttle too, but it's the flourish, not typing: the typing note
+			// stays away for the whole micro-event, even before the flourish shows.
+			mo.Send(c.scene, true)
+			for i := range pixelEventTicks {
+				if got := mo.Trivia(c.scene); got == c.note {
+					t.Errorf("%s seed %#x: %d ticks into Enter the typing note shouldn't show", c.scene, seed, i)
+				}
+				mo.Step(c.scene, true)
+			}
 		}
 	}
 }
