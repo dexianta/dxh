@@ -215,7 +215,7 @@ var slashCommands = []slashCommand{
 			{Value: "penrose", Desc: "Penrose kites & darts: an endless φ-zoom; Enter lights the arcs"},
 			{Value: "primes", Desc: "Ulam's spiral: primes crowd onto diagonals; Enter traces one"},
 			{Value: "sunflower", Desc: "Golden-angle seeds in Fibonacci spirals; Enter detunes into spokes"},
-			{Value: "fourier", Desc: "Fourier epicycles: circles on circles draw a clef, a leaf, π…"},
+			{Value: "fourier", Desc: "Fourier epicycles: circles on circles draw a clef, a leaf, π, random doodles…"},
 			{Value: "zeta", Desc: "ζ(½+it) loops through the origin at each Riemann zero"},
 			{Value: "hopf", Desc: "The Hopf fibration: nested tori of linked circles; Enter links two"},
 			{Value: "tesseract", Desc: "A tesseract and the other 4D polytopes, rotating in 4D"},

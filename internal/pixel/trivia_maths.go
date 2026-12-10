@@ -192,6 +192,11 @@ func fourierNewNote(name string) string {
 	return "Next, " + name + ". The chain starts with a few circles, so the trail begins as a blob; each circle added brings lumps, then corners."
 }
 
+// fourierDoodleNote is a doodle's arrival note.
+func fourierDoodleNote(name string) string {
+	return "Next, a " + name + ", made up just now. Any closed path, even one scrawled at random, can be drawn by circles turning on circles."
+}
+
 func fourierSkeletonNote(share float64) string {
 	return fmt.Sprintf("Lit: the %d largest circles, and the rough shape they draw alone. They hold %.0f%% of the energy (all the radii squared, summed).", fourierSkeleton, 100*share)
 }
@@ -207,15 +212,18 @@ var fourierNotes = []string{
 
 func triviaFourier(mo *Motion, st ambientState) (event string, standing []string) {
 	s := &mo.bio.fourier
-	d := fourierFirst(st.seed) // a scene not yet drawn opens on the showing's first drawing
+	sh := &fourierShapes()[fourierFirst(st.seed)] // a scene not yet drawn opens on the showing's first drawing
 	if s.started {
-		d = s.d
+		sh = s.shape()
 	}
 	if (s.started && s.enter < fourierEnterLen) || st.event > 0 {
-		return fourierSkeletonNote(fourierShapes()[d].cum[fourierSkeleton]), fourierNotes
+		return fourierSkeletonNote(sh.cum[fourierSkeleton]), fourierNotes
 	}
 	if s.started && s.retract == 0 && s.phase < fourierNewFor {
-		return fourierNewNote(fourierShapes()[d].name), fourierNotes
+		if s.doodle {
+			return fourierDoodleNote(sh.name), fourierNotes
+		}
+		return fourierNewNote(sh.name), fourierNotes
 	}
 	return "", fourierNotes
 }

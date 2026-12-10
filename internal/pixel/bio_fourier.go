@@ -49,6 +49,9 @@ import (
 //     the overshoot only narrowing: the Gibbs phenomenon, found by Henry Wilbraham in 1848 and
 //     again by J. Willard Gibbs in 1899 (the tests measure 8.9% on a square wave).
 //
+// Between pictures a varied showing (any seed but the classic 0) draws a doodle made up on the
+// spot (bio_fourier_doodle.go): a scribble, a spiky star, a random walk or a tangle of loops.
+//
 // Liberties: the drawings are sampled evenly along their length, so the pen keeps a steady
 // pace (a real series for a hand-drawn curve would follow the hand's speed); terms fade in by
 // weight rather than appearing whole; and only the larger, slower circles are drawn — the
@@ -89,6 +92,13 @@ type fourierBio struct {
 	enter    int     // ticks since Enter (fourierEnterLen or more: none showing)
 	seed     uint32  // the showing's seed: which drawing opens, and the order they come in
 
+	// The drawing being traced and the one fading: one of the five pictures, or at a varied
+	// seed a doodle (bio_fourier_doodle.go), every other drawing. While a doodle shows, d
+	// stays on the last picture, for the next one to follow it.
+	sh, prevSh *fourierShape
+	doodle     bool // the drawing under way is a doodle
+	doodles    int  // doodles begun this showing
+
 	re, im, sre, sim []float64 // scratch for the curves
 }
 
@@ -102,9 +112,25 @@ func (s *fourierBio) ensureSeed(seed uint32) {
 	}
 	*s = fourierBio{started: true, prev: -1, speed: 1, enter: fourierEnterLen, phase: -fourierBloom, n: fourierStartTerms,
 		seed: seed, d: fourierFirst(seed)}
+	s.sh = &fourierShapes()[s.d]
 	for i := 0; i < fourierOpenTicks; i++ {
 		s.step(0)
 	}
+}
+
+// shape is the drawing being traced; prevShape the one fading.
+func (s *fourierBio) shape() *fourierShape {
+	if s.sh != nil {
+		return s.sh
+	}
+	return &fourierShapes()[s.d]
+}
+
+func (s *fourierBio) prevShape() *fourierShape {
+	if s.prevSh != nil {
+		return s.prevSh
+	}
+	return &fourierShapes()[s.prev]
 }
 
 // fourierFirst is the drawing a showing opens on (variety): the first at seed 0, else any.
@@ -138,8 +164,7 @@ func (sh *fourierShape) fourierGain(n, vel float64) float64 {
 
 // step moves the scene one tick on at throttle vel.
 func (s *fourierBio) step(vel float64) {
-	shapes := fourierShapes()
-	sh := &shapes[s.d]
+	sh := s.shape()
 	e := smoothstep(0, MaxVel*0.85, vel)
 	s.speed += float64((1 + float64(1.2*e) - s.speed) * 0.12)
 	s.ticks++
@@ -160,8 +185,15 @@ func (s *fourierBio) step(vel float64) {
 		s.retract++
 	}
 	if s.retract > fourierRetract {
-		s.prev, s.prevN, s.prevFade = s.d, s.n, 1
-		s.d = fourierNext(s.seed, s.d)
+		s.prev, s.prevN, s.prevFade, s.prevSh = s.d, s.n, 1, s.sh
+		if s.seed != 0 && !s.doodle { // a varied showing doodles between pictures
+			s.doodle, s.sh = true, fourierDoodle(s.seed, s.doodles)
+			s.doodles++
+		} else {
+			s.doodle = false
+			s.d = fourierNext(s.seed, s.d)
+			s.sh = &fourierShapes()[s.d]
+		}
 		s.phase, s.n, s.ticks, s.retract = -fourierBloom, fourierStartTerms, 0, 0
 	}
 }
@@ -203,7 +235,7 @@ func (s *fourierBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick in
 
 func (s *fourierBio) readout(st ambientState, tick int) string {
 	s.ensureSeed(st.seed)
-	sh := &fourierShapes()[s.d]
+	sh := s.shape()
 	if e := s.enterPhase(st); e >= 0 {
 		return fmt.Sprintf("%d circles · %d%% of energy", fourierSkeleton, int(math.Round(100*sh.cum[fourierSkeleton])))
 	}

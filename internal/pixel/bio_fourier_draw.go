@@ -60,17 +60,16 @@ type fourierView struct {
 }
 
 func drawFourier(c *dotCanvas, an spaceAnchor, st ambientState, s *fourierBio) {
-	shapes := fourierShapes()
 	drawFourierSpecks(c)
 	if s.re == nil {
 		s.re, s.im = make([]float64, fourierM), make([]float64, fourierM)
 		s.sre, s.sim = make([]float64, fourierM), make([]float64, fourierM)
 	}
 	if s.prev >= 0 && s.prevFade > 0 {
-		v := newFourierView(c, an, s, &shapes[s.prev])
+		v := newFourierView(c, an, s, s.prevShape())
 		v.faded(s.prevN, s.prevFade)
 	}
-	v := newFourierView(c, an, s, &shapes[s.d])
+	v := newFourierView(c, an, s, s.shape())
 	if e := s.enterPhase(st); e >= 0 {
 		v.enc = smoothstep(0, 0.12, e) * (1 - smoothstep(0.65, 1, e))
 	}
