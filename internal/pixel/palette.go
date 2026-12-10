@@ -368,6 +368,7 @@ const (
 	matDuelSkin      // duel: faces and hands
 	matDuelHair      // duel: the samurai's hair and topknot
 	matDuelGi        // duel: the samurai's kimono
+	matDuelGiDim     // duel: the kimono's far sleeve
 	matDuelHakama    // duel: the samurai's hakama
 	matDuelHakamaDim // duel: the hakama's far leg and pleats
 	matDuelBlade     // duel: the katana's blade
@@ -375,16 +376,20 @@ const (
 	matDuelRobe      // duel: the monk's robe
 	matDuelRobeDim   // duel: the monk's far limbs
 	matDuelIron      // duel: the monk's iron forearm guards (tekkō)
+	matDuelIronDim   // duel: the far forearm's guard
 	matDuelWrap      // duel: the monk's leggings
+	matDuelWrapDim   // duel: the far legging
 	matDuelTrail     // duel: a sword's trail, fresh
 	matDuelTrailDim  // duel: a sword's trail, fading
 	matDuelSpark     // duel: sparks
 	matDuelSparkDim  // duel: sparks cooling
 	matDuelMoon      // duel: the moon
-	matDuelMoonDim   // duel: the moon's halo and maria
+	matDuelMoonDim   // duel: the moon's halo and the faint stars
+	matDuelMare      // duel: the moon's seas
 	matDuelPetal     // duel: cherry petals
 	matDuelPetalDim  // duel: far petals
-	matDuelGround    // duel: the ground and the dust
+	matDuelGround    // duel: the ground
+	matDuelDust      // duel: dust from footwork
 	matDuelShadow    // duel: the fighters silhouetted by the clash's flash
 	matDuelFlash     // duel: the clash's flash in the air
 
@@ -900,6 +905,7 @@ var pixelPaletteDark = [matCount][3]string{
 	matDuelSkin:      {"#E3B58E", "#E3B58E", "#E3B58E"},
 	matDuelHair:      {"#5B5266", "#5B5266", "#5B5266"},
 	matDuelGi:        {"#D5DCE8", "#D5DCE8", "#D5DCE8"},
+	matDuelGiDim:     {"#8B93A6", "#8B93A6", "#8B93A6"},
 	matDuelHakama:    {"#5A6DB0", "#5A6DB0", "#5A6DB0"},
 	matDuelHakamaDim: {"#3B4880", "#3B4880", "#3B4880"},
 	matDuelBlade:     {"#F2F7FF", "#F2F7FF", "#F2F7FF"},
@@ -907,16 +913,20 @@ var pixelPaletteDark = [matCount][3]string{
 	matDuelRobe:      {"#CF8A3E", "#CF8A3E", "#CF8A3E"},
 	matDuelRobeDim:   {"#8E5B2A", "#8E5B2A", "#8E5B2A"},
 	matDuelIron:      {"#A9B6CC", "#A9B6CC", "#A9B6CC"},
+	matDuelIronDim:   {"#6C778C", "#6C778C", "#6C778C"},
 	matDuelWrap:      {"#D9CDB4", "#D9CDB4", "#D9CDB4"},
+	matDuelWrapDim:   {"#8F8672", "#8F8672", "#8F8672"},
 	matDuelTrail:     {"#9DBBF0", "#9DBBF0", "#9DBBF0"},
 	matDuelTrailDim:  {"#465C86", "#465C86", "#465C86"},
 	matDuelSpark:     {"#FFD98A", "#FFD98A", "#FFD98A"},
 	matDuelSparkDim:  {"#C0763A", "#C0763A", "#C0763A"},
 	matDuelMoon:      {"#D8D2BC", "#D8D2BC", "#D8D2BC"},
 	matDuelMoonDim:   {"#4A4C58", "#4A4C58", "#4A4C58"},
+	matDuelMare:      {"#A8A38F", "#A8A38F", "#A8A38F"},
 	matDuelPetal:     {"#F0A8BE", "#F0A8BE", "#F0A8BE"},
 	matDuelPetalDim:  {"#8C5A6C", "#8C5A6C", "#8C5A6C"},
 	matDuelGround:    {"#363E4E", "#363E4E", "#363E4E"},
+	matDuelDust:      {"#7E7666", "#7E7666", "#7E7666"},
 	matDuelShadow:    {"#1B2130", "#1B2130", "#1B2130"},
 	matDuelFlash:     {"#C9D2EA", "#C9D2EA", "#C9D2EA"},
 
