@@ -6,10 +6,11 @@ import (
 )
 
 // ---------------------------------------------------------------------------------------
-// /pixel mandelbrot: an endless dive into the Mandelbrot set. It opens on the whole set and
-// flies down into Seahorse Valley, the cleft between the main cardioid and the period-2
-// disc, turning slowly as it goes: past the valley's walls, the seahorses with their curled
-// tails, the spirals inside the spirals, six and a half powers of ten down to a minibrot —
+// /pixel mandelbrot: an endless dive into the Mandelbrot set. It opens on (or, in varied
+// showings, just into) the whole set and flies down into Seahorse Valley, the cleft between
+// the main cardioid and the period-2 disc, turning slowly as it goes: past the valley's
+// walls, the seahorses with their curled tails, the spirals inside the spirals, six and a
+// half powers of ten down to a minibrot —
 // a tiny copy of the whole set, period 25. The filaments round it fall away and the minibrot,
 // now the whole set again, carries the dive back to where it started, so it never ends.
 //
@@ -65,7 +66,7 @@ const (
 
 	mbTypeLoop = 2400.0 // dots typed per loop of the dive…
 	mbIdleLoop = 160.0  // …or units of idle drift (0.04 a tick: about 8 minutes)
-	mbOpenP    = 0.9668 // where a fresh clock opens (loop time): u ≈ 0.015, just into the dive, on the whole set
+	mbOpenP    = 0.9668 // where a fresh clock opens (loop time): u ≈ 0.015, just into the dive, on the whole set (classic; see mbOpenAt)
 
 	// The hand-over to the whole set: from mbSeamA the deep view dissolves into the view
 	// of the set itself (zoomed out by the same factor), done by mbSeamB.
@@ -107,20 +108,19 @@ func mbRaw(st ambientState) float64 {
 
 // Variety salts (variety.go).
 const (
-	mbSaltOpen  = 0x3B801 // where in the dive a showing opens…
-	mbSaltWhole = 0x3B802 // …or whether on the whole set, as always
+	mbSaltOpen  = 0x3B801 // where, round the whole set, a showing opens
 	mbSaltBands = 0x3B803 // the equipotential bands' phase, per loop
 	mbSaltPulse = 0x3B804 // the pulse's look, per Enter
 )
 
-// mbOpenAt is where a fresh clock opens (loop time): mbOpenP, on the whole set, at seed 0 and
-// in a third of the varied showings; else somewhere down the spiralling dive, so a showing can
-// open already turned and zoomed into the valley, its seahorses or their tails.
+// mbOpenAt is where a fresh clock opens (loop time): mbOpenP at seed 0; else (variety, per
+// showing) a little either side of it, so the dive opens on or just into the whole set, already
+// turned by up to ~35° one way, or still settling out of the last loop's minibrot the other.
 func mbOpenAt(seed uint32) float64 {
-	if seed == 0 || varyChance(seed, mbSaltWhole, 0, 1.0/3) {
+	if seed == 0 {
 		return mbOpenP
 	}
-	return float64(0.35 * (varyJitter(seed, mbSaltOpen, 0) + 1)) // 0 … 0.7
+	return wrapModF(mbOpenP+0.012+float64(0.055*varyJitter(seed, mbSaltOpen, 0)), 1)
 }
 
 // mbLoop is the number of the loop the dive is on (it turns over where mbClock wraps to 0).

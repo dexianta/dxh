@@ -119,7 +119,11 @@ type phageBio struct {
 
 // t4Spin is the free phage's turn.
 func t4Spin(st ambientState) float64 {
-	return wrapModF(float64(st.drift*t4IdleSpin)+float64(st.pos*t4TypeSpin), 2*math.Pi)
+	spin := float64(st.drift*t4IdleSpin) + float64(st.pos*t4TypeSpin)
+	if st.seed != 0 { // variety: each showing finds the phage turned its own way
+		spin += float64(math.Pi * st.vary(t4SaltSpin, 0))
+	}
+	return wrapModF(spin, 2*math.Pi)
 }
 
 // walk is how far the free phage has walked (Å).

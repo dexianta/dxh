@@ -25,7 +25,8 @@ const (
 
 // Variety salts (variety.go).
 const (
-	atpSaltArrive = 0xA7901 // each proton's timing
+	atpSaltOpen   = 0xA7901 // where in the cycle a showing opens
+	atpSaltDur    = 0xA7908 // how long each surge takes
 	atpSaltHaze   = 0xA7902 // a surge's haze: its grain…
 	atpSaltBank   = 0xA7903 // …where along the membrane it crowds thickest, and how much
 	atpSaltBankW  = 0xA7904
@@ -49,54 +50,52 @@ func atpP(st ambientState, s *atpBio) float64 {
 	if s != nil {
 		p += s.banked
 		if s.on {
-			p += atpSurgeExtra(s.age)
+			p += atpSurgeExtraFor(s.age, s.surgeDur())
 		}
 	}
 	return p
 }
 
-// atpShown is the protons the picture and the readout show: atpP with each proton's step
-// moved a little earlier or later (variety: the gradient delivers protons unevenly, not on a
-// metronome, so the dwells between steps differ). Each proton's interval gets an offset; the
-// warp passes from one offset to the next only round the whole numbers, where the ring all but
-// stands still, so the steps themselves keep their pace, and it fades out as the dwells melt
-// away with typing. It never runs backwards; at seed 0 it is atpP exactly.
+// atpShown is the protons the picture and the readout show: atpP, plus (variety, per showing)
+// a few protons more, so a showing opens with the rotor, the β sites and the protons on the
+// ring at another point of their cycle. A constant, so nothing ever runs back; 0 at seed 0.
 func atpShown(st ambientState, s *atpBio) float64 {
 	p := atpP(st, s)
 	if st.seed == 0 {
 		return p
 	}
-	d := atpDwell(st.energy(), s.surgeLevel(st))
-	amp := float64(0.1 * clampF((d-0.3)/(atpDwellMax-0.3), 0, 1))
-	if amp <= 0 {
-		return p
+	return p + float64(4*(st.vary(atpSaltOpen, 0)+1))
+}
+
+// atpSurgeDur is how many ticks an Enter's surge takes to drive its eight protons through:
+// atpSurgeTicks at seed 0, else (variety, per Enter) 66–80, a little brisker or more drawn
+// out (never so brisk that the ring blurs).
+func atpSurgeDur(st ambientState) int {
+	v := st.vary(atpSaltDur, st.eventKey())
+	if v < 0 {
+		return atpSurgeTicks + int(math.Round(float64(6*v)))
 	}
-	j := math.Floor(p)
-	f := p - j
-	off := func(k float64) float64 { return st.vary(atpSaltArrive, int(wrapModF(k, 1<<20))) }
-	o := off(j)
-	switch {
-	case f < 0.15:
-		prev := off(j - 1)
-		o = prev + float64((o-prev)*(f+0.15))/0.3
-	case f > 0.85:
-		o += float64((off(j+1)-o)*(f-0.85)) / 0.3
-	}
-	return p + float64(amp*o)
+	return atpSurgeTicks + int(math.Round(float64(8*v)))
 }
 
 // atpSurgeExtra is how many extra protons a surge has driven through by age (ticks): a smooth
 // spin-up and wind-down.
-func atpSurgeExtra(age int) float64 {
-	t := clampF(float64(age)/atpSurgeTicks, 0, 1)
+func atpSurgeExtra(age int) float64 { return atpSurgeExtraFor(age, atpSurgeTicks) }
+
+// atpSurgeExtraFor is atpSurgeExtra for a surge lasting dur ticks.
+func atpSurgeExtraFor(age, dur int) float64 {
+	t := clampF(float64(age)/float64(dur), 0, 1)
 	t3 := float64(float64(t*t) * t)
 	return float64(atpSurgeProtons*t3) * (float64(t*float64(6*t)) - float64(15*t) + 10)
 }
 
 // atpSurgeGlow is how strongly a surge's flood shows (0..1) at age ticks.
-func atpSurgeGlow(age int) float64 {
+func atpSurgeGlow(age int) float64 { return atpSurgeGlowFor(age, atpSurgeTicks) }
+
+// atpSurgeGlowFor is atpSurgeGlow for a surge lasting dur ticks.
+func atpSurgeGlowFor(age, dur int) float64 {
 	a := float64(age)
-	return dnaSmooth(0, 5, a) * (1 - dnaSmooth(atpSurgeTicks-24, atpSurgeShow, a))
+	return dnaSmooth(0, 5, a) * (1 - dnaSmooth(float64(dur-24), float64(dur+atpSurgeShow-atpSurgeTicks), a))
 }
 
 // atpDwell is how strongly the ring pauses between protons: nearly to a stop at rest, hardly

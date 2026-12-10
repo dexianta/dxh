@@ -349,6 +349,39 @@ func TestATPEnterSurge(t *testing.T) {
 
 // atpSurgeLooks checks a surge at one variety seed: calm enough, and clearly a flood.
 func atpSurgeLooks(t *testing.T, seed uint32) {
+	// Whatever the surge's pace, it drives exactly eight more protons through, and what is
+	// shown (the rotor's protons, the ATP count) never runs back: not as Enter's boost lands
+	// from rest, nor under bursts of typing.
+	for start := 0; start < 50; start++ {
+		mo := Motion{Pos: float64(start) * 37.1, Drift: float64(start) * 1.37, Seed: seed}
+		calm := mo
+		prev := atpShown(mo.state(SceneATP), &mo.bio.atp)
+		check := func(what string) {
+			p := atpShown(mo.state(SceneATP), &mo.bio.atp)
+			if p < prev || atpCount(p) < atpCount(prev) {
+				t.Fatalf("seed %#x start %d: %s took the protons shown back from %.4f to %.4f", seed, start, what, prev, p)
+			}
+			prev = p
+		}
+		for i := 0; i < 130; i++ {
+			if i == 10 {
+				mo.Send(SceneATP, true)
+				calm.Vel = math.Max(calm.Vel, pixelSendBoost)
+				check("Enter")
+			}
+			if i > 100 && i%3 == 0 {
+				mo.Key(false)
+				calm.Key(false)
+				check("a key")
+			}
+			mo.Step(SceneATP, true)
+			calm.Step(SceneATP, true)
+			check("a tick")
+		}
+		if d := atpP(mo.state(SceneATP), &mo.bio.atp) - atpP(calm.state(SceneATP), &calm.bio.atp); math.Abs(d-atpSurgeProtons) > 1e-6 {
+			t.Fatalf("seed %#x start %d: the surge added %.3f protons", seed, start, d)
+		}
+	}
 	an := CenteredAnchor(120, 40)
 	// How much of the picture changes a tick while it surges (in the TUI's column).
 	sm := Motion{Pos: 500, Drift: 20, Seed: seed}

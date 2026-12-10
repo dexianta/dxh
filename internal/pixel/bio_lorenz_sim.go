@@ -161,7 +161,8 @@ const (
 
 // newLorenzSim starts the flow off the attractor and runs off the transient, then plays it at
 // the resting pace until the history is full, so the very first frame already shows the whole
-// butterfly. It depends on nothing outside, so it is the same wherever it's set up.
+// butterfly. It depends on nothing outside but the seed (where it starts), so it is the same
+// wherever it's set up.
 func newLorenzSim(seed uint32) *lorenzSim {
 	s := &lorenzSim{hist: make([]lorenzPt, lorenzHist), tw: make([]lorenzVec, lorenzTwinHist), seed: seed}
 	s.reseed()

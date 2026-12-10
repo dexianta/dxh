@@ -6,7 +6,8 @@ import "math"
 // /pixel chromatin: how two metres of DNA fit in a nucleus — a flight from the double helix
 // out to a whole metaphase chromosome and back, through the levels of packaging, each one
 // growing out of the one before. It opens on the double helix, 2 nm wide, turning, as
-// /pixel dna draws it. Pulling back, the helix becomes linker DNA leaving a nucleosome: a
+// /pixel dna draws it (the classic showing; others open on another level, flying out or back
+// in). Pulling back, the helix becomes linker DNA leaving a nucleosome: a
 // histone octamer (its four histones coloured) with DNA wrapped round it, linker histone H1
 // on the dyad where the DNA comes in and goes out. Further out, beads on a string — the 10 nm
 // fibre; then the beads fold up into the 30 nm fibre; that fibre loops out from a protein
@@ -17,7 +18,7 @@ import "math"
 // at three-quarters, only rocks).
 //
 // Enter brings a fluorescent label — dCas9 fused to GFP — onto the DNA in the middle of the
-// flight's path. It lands with a flash, and its green glow marks that locus at every level
+// flight's path (in varied showings a few base pairs along, from its own angle). It lands with a flash, and its green glow marks that locus at every level
 // after: on the helix, on its nucleosome's linker, in the fibre, in a loop, and finally as a
 // pair of green spots on the chromosome — one on each sister chromatid, since they are
 // identical copies.

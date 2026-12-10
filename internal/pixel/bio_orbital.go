@@ -17,7 +17,8 @@ import (
 // radial nodes; empty planes and cones are its angular nodes.
 //
 // At rest it tours the orbitals, holding each for a while: 3d z², 4f z³, 3d xz, 4f xyz,
-// 3d xy, 2p x, 3s, 4p z, 1s, 2p z, 2s, 3p z, and round again. Between two, the atom is in a
+// 3d xy, 2p x, 3s, 4p z, 1s, 2p z, 2s, 3p z, and round again (a showing may open anywhere
+// in the round). Between two, the atom is in a
 // superposition a·ψ₁e^(−iE₁t/ħ) + b·ψ₂e^(−iE₂t/ħ) while the weights shift from one to the
 // other, and its density beats — sloshes from side to side along the transition's dipole —
 // at (E₂ − E₁)/h, slowed some 10¹⁵ times. Typing tumbles it faster and moves the tour on.
@@ -76,7 +77,7 @@ const (
 )
 
 // The tour: each step is a dipole transition (Δl = ±1) to the next, and the last back to
-// the first. It opens on 3d z².
+// the first. It opens on 3d z² (the classic showing; others open at any station, see begin).
 var orbTour = [...]orbState{
 	{3, orbDz2}, {4, orbFz3}, {3, orbDxz}, {4, orbFxyz}, {3, orbDxy}, {2, orbPx},
 	{3, orbS}, {4, orbPz}, {1, orbS}, {2, orbPz}, {2, orbS}, {3, orbPz},

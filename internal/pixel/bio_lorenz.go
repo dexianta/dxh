@@ -59,7 +59,8 @@ import (
 //
 // Liberties taken: playback runs a little slower where the flow is fast and quicker where it
 // is slow, so the head glides; the time-lapse after Enter is ours; the twin is released along
-// x; and the trail's length, colours and the slow turn are for looks.
+// x (in the classic showing; others release each twin its own way, always 1e−8 away); and the
+// trail's length, colours and the slow turn are for looks.
 
 const (
 	lorenzToast    = "✦ lorenz · typing quickens the flow · Enter releases a twin 10⁻⁸ away: the butterfly effect"

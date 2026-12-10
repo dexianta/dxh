@@ -345,6 +345,7 @@ const (
 	t4SaltDrop   = 0x7A6E5 // which side the new phage drifts in from
 	t4SaltOrder  = 0x7A6E6 // the order the fibres bind in
 	t4SaltSpecks = 0x7A6E7 // the specks, per showing
+	t4SaltSpin   = 0x7A6E8 // the turn it opens at, per showing
 )
 
 // t4Surface is the cell's surface height at X (Å): E. coli's gentle curve.

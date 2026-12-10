@@ -102,8 +102,9 @@ type antSpark struct {
 
 // Variety salts (variety.go).
 const (
-	antSaltGain = 0xA4701 // each spark's strength, per Enter
-	antSaltBolt = 0xA4702 // its bolt's jags and crackle, per Enter
+	antSaltGain  = 0xA4701 // each spark's strength, per Enter
+	antSaltBolt  = 0xA4702 // its bolt's jags and crackle, per Enter
+	antSaltPhase = 0xA4703 // the carrier's phase a showing opens at
 )
 
 // antSparkGainFor is an Enter's spark strength, as a share of antSparkGain: 1 at seed 0, else
@@ -114,7 +115,11 @@ func antSparkGainFor(st ambientState, key int) float64 {
 
 // antClock is the scene's time in carrier periods before any spark (grows without bound).
 func antClock(st ambientState) float64 {
-	return float64(st.drift*antIdleRate) + float64(st.pos*antTypeRate)
+	t := float64(st.drift*antIdleRate) + float64(st.pos*antTypeRate)
+	if st.seed != 0 { // variety: each showing opens at its own point of the cycle
+		t += float64(0.5 * (st.vary(antSaltPhase, 0) + 1))
+	}
+	return t
 }
 
 // antRate is the clock's pace right now, in periods per tick (ignoring a spark's rush).
