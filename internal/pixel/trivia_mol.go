@@ -30,9 +30,9 @@ const atpSurgeNote = "A proton surge: protons pour up through subunit a, and eac
 
 var atpNotes = []string{
 	"Each pink proton rides the ring nearly a full turn inside the membrane, then leaves into the matrix above. Eight protons turn it once and make three ATP.",
-	"The amber β subunits take turns: one lets ADP and phosphate in, one holds them, one presses them into ATP. Boyer and Walker shared the 1997 Nobel Prize for it.",
+	"The amber β subunits take turns: one lets ADP and phosphate in, one holds them, one makes ATP. Boyer and Walker shared the 1997 Nobel Prize for this.",
 	"The lavender stalk down the right is a stator: it holds the six-part head still against the rotor's torque, like the housing of an electric motor.",
-	"The head doesn't turn: the teal shaft (γ) turns inside it, and its lopsided shape squeezes each β subunit in turn. That squeeze is what makes the ATP.",
+	"The head doesn't turn: the teal shaft (γ) turns inside it, its lopsided shape squeezing each β subunit in turn from open to loose to tight.",
 	"In 1997 Noji's team saw the shaft of a single enzyme turn, by fixing a glowing filament to it and filming it under a microscope.",
 	"The real enzyme spins at up to 100 or more turns a second; here it's slowed about a thousandfold so you can follow each proton.",
 }
@@ -61,7 +61,7 @@ const (
 const phageArrivalSeen = t4Arrive0 + 15
 
 var phageNotes = []string{
-	"The head is a stretched icosahedron 120 nm long and 86 nm wide, tiled with protein. Inside, its DNA is really wound into a spool packed so tight it's nearly a crystal.",
+	"The head is a stretched icosahedron, 120 by 86 nm, tiled with protein. Inside, its DNA is really wound into a spool so tight it's nearly a crystal.",
 	"The tail's sheath is 23 stacked rings of six proteins, each ring turned 17° on the one below, so its grooves wind round it like a six-start screw.",
 	"The six long, kinked tail fibres are its feelers: their tips bind the cell loosely and let go again, so the phage can walk until it finds a good spot.",
 	"Below is E. coli's envelope in cross-section: an outer membrane fringed with sugars (LPS), a thin mesh of peptidoglycan, then the inner membrane.",
@@ -158,7 +158,7 @@ var orbShapes = [orbKinds]string{
 	orbDxz:   "four lobes between its axis and x, split by two empty planes",
 	orbDxy:   "four lobes in a cross between x and y, split by two empty planes",
 	orbDx2y2: "four lobes along x and y, split by two empty planes",
-	orbFz3:   "two lobes along its axis and two cones round it, split by an empty plane and two empty cones",
+	orbFz3:   "two lobes along its axis and two cone-shaped rings round it, split by an empty plane and two empty cones",
 	orbFxyz:  "eight lobes, one in each corner of a cube, split by three empty planes",
 }
 
@@ -293,8 +293,8 @@ const (
 
 var antennaNotes = []string{
 	"Close in, the field lines run from one sphere to the other. Further out they pinch off into closed loops and glide away: that is the wave leaving.",
-	"Each loop is born about a fifth of a wavelength out, just as the charge on the spheres passes through zero. Neighbouring loops circle opposite ways.",
-	"Nothing is radiated along the antenna's own axis. The power goes as sin²θ: strongest broadside, in a doughnut round the rod.",
+	"New loops appear about a fifth of a wavelength out; each pinches off just as the spheres' charge passes through zero. Neighbours circle opposite ways.",
+	"Nothing is radiated along the antenna's own axis. The power is strongest broadside, side-on to the rod, in a doughnut all round it.",
 	"The rod glows with current and the spheres with charge, a quarter cycle apart: the current is strongest just as the spheres empty.",
 	"The ⊙ and × are the magnetic field, out of and into the screen. Far out it rises and falls in step with the electric field, at right angles to it.",
 	"This is a 2 m wave at 150 MHz, a VHF radio frequency. Here time runs about a billion times slower, so you can watch each cycle.",
@@ -344,16 +344,19 @@ const (
 )
 
 var lorenzNotes = []string{
-	"Lorenz's three equations model air in a layer heated from below, rolling over and over. The path never repeats, yet never leaves this butterfly.",
+	"Lorenz's three equations are a pared-down model of a fluid layer heated from below, rolling over and over. The path never repeats, yet never leaves this shape.",
 	"The crosshairs mark the steady states at the wings' hearts. Both are unstable: the flow spirals out round one until it's flung across to the other.",
 	"The attractor is nearly flat. Every unit of time, volumes shrink almost a million-fold, squeezing the flow onto a sheet of dimension about 2.06.",
 	"Half a turn round, the butterfly looks the same with its wings swapped: the equations don't change if x and y both flip sign.",
 	"The name came from Lorenz's 1972 talk: does the flap of a butterfly's wings in Brazil set off a tornado in Texas? The shape is a coincidence.",
-	"That it really is a strange attractor was one of Smale's problems for the 21st century, settled by Warwick Tucker's computer-assisted proof in 2002.",
+	"That it is truly chaotic, a strange attractor, was one of Smale's problems for the 21st century, settled by Warwick Tucker's computer-assisted proof in 2002.",
 }
 
 func triviaLorenz(mo *Motion, st ambientState) (event string, standing []string) {
 	sim := mo.bio.lorenz.sim // nil until the scene is first stepped or drawn
+	if st.event > 0 && (sim == nil || sim.ticks == 0 && !sim.twin.on) {
+		return lorenzPeelNote, lorenzNotes // a preview: view() draws a twin already peeling away
+	}
 	if sim == nil || !sim.twin.on || sim.twin.visible() <= 0 {
 		return "", lorenzNotes
 	}

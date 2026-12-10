@@ -345,6 +345,11 @@ func TestTriviaLorenzFollowsTheTwin(t *testing.T) {
 	if mo.bio.lorenz.sim != nil {
 		t.Fatal("trivia must not set up the flow")
 	}
+	preview := mo
+	preview.Send(SceneLorenz, false) // Enter elsewhere: shown now, the scene previews a twin
+	if got := molEvent(&preview, SceneLorenz); got != lorenzPeelNote || preview.bio.lorenz.sim != nil {
+		t.Fatalf("a preview's twin should be explained (without setting up the flow), got %q", got)
+	}
 	mo.Step(SceneLorenz, true)
 	if got := molEvent(&mo, SceneLorenz); got != "" {
 		t.Fatalf("no twin yet, got %q", got)
