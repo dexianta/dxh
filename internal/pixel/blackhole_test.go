@@ -293,7 +293,8 @@ func bhTestState(pos, drift float64) ambientState { return ambientState{pos: pos
 // Drawing is pure: twice, or with a fresh memo, the same frame.
 func TestBlackHoleDrawIsPure(t *testing.T) {
 	an := CenteredAnchor(184, 44)
-	for _, st := range []ambientState{bhTestState(120, 40), {pos: 900, drift: 3, vel: 2, event: 9, eventPos: 880}} {
+	for _, st := range []ambientState{bhTestState(120, 40), {pos: 900, drift: 3, vel: 2, event: 9, eventPos: 880},
+		{pos: 120, drift: 40, seed: replaySeed}, {pos: 900, drift: 3, vel: 2, event: 9, eventPos: 880, seed: 0xC0FFEE}} {
 		var s holeScene
 		a, b, c := newDotCanvas(368, 176), newDotCanvas(368, 176), newDotCanvas(368, 176)
 		s.draw(a, an, st, 5)
@@ -311,12 +312,18 @@ func TestBlackHoleDrawIsPure(t *testing.T) {
 // more, but never a shimmer.
 func TestBlackHoleMovesCalmly(t *testing.T) {
 	an := CenteredAnchor(180, 56)
+	for _, seed := range varietySeeds {
+		bhCheckCalm(t, an, seed)
+	}
+}
+
+func bhCheckCalm(t *testing.T, an spaceAnchor, seed uint32) {
 	for _, tc := range []struct {
 		name  string
 		vel   float64
 		limit float64
 	}{{"idle", 0, 0.08}, {"typing", 2, 0.3}, {"typing flat out", MaxVel, 0.4}} {
-		mo := Motion{Pos: 300, Drift: 20}
+		mo := Motion{Pos: 300, Drift: 20, Seed: seed}
 		mo.Vel = tc.vel
 		mo.Step(SceneHole, true)
 		prev, _ := mo.Frame(SceneHole, 180, 56, an, nil)
@@ -336,9 +343,9 @@ func TestBlackHoleMovesCalmly(t *testing.T) {
 			prev = cells
 		}
 		share := flips / lit
-		t.Logf("%s: %.1f%% of lit cells change a tick", tc.name, share*100)
+		t.Logf("seed %#x, %s: %.1f%% of lit cells change a tick", seed, tc.name, share*100)
 		if share > tc.limit {
-			t.Fatalf("%s: %.0f%% of lit cells change every tick", tc.name, share*100)
+			t.Fatalf("seed %#x, %s: %.0f%% of lit cells change every tick", seed, tc.name, share*100)
 		}
 	}
 }
@@ -349,8 +356,14 @@ func TestBlackHoleReadoutAndToast(t *testing.T) {
 	if !strings.Contains(holeToast, "Enter") || !strings.Contains(Toast(SceneHole), "Enter") {
 		t.Fatalf("toast %q", holeToast)
 	}
+	for _, seed := range varietySeeds {
+		bhCheckReadout(t, seed)
+	}
+}
+
+func bhCheckReadout(t *testing.T, seed uint32) {
 	an := CenteredAnchor(120, 40)
-	mo := Motion{Pos: 100}
+	mo := Motion{Pos: 100, Seed: seed}
 	check := func(r string) {
 		if n := utf8.RuneCountInString(r); n == 0 || n > 28 {
 			t.Fatalf("readout %q is %d runes", r, n)
@@ -375,6 +388,9 @@ func TestBlackHoleReadoutAndToast(t *testing.T) {
 		mo.Frame(SceneHole, 120, 40, an, nil)
 		r := mo.Readout(SceneHole, nil)
 		check(r)
+		if age < bhFlareLife-1 && (!strings.HasPrefix(r, "hot spot · 0.43c") || mo.hole.trivia(mo.state(SceneHole), mo.Tick) != holeSpotNote) {
+			t.Fatalf("seed %#x, age %d: the hot spot's readout %q, note %q", seed, age, r, mo.hole.trivia(mo.state(SceneHole), mo.Tick))
+		}
 		if mo.hole.images(mo.state(SceneHole), mo.hole.spots(mo.state(SceneHole), mo.Tick)) == 3 {
 			most = 3
 			if !strings.HasSuffix(r, "3 images") {
@@ -383,13 +399,16 @@ func TestBlackHoleReadoutAndToast(t *testing.T) {
 		}
 	}
 	if most != 3 {
-		t.Fatalf("the hot spot never showed in all three images")
+		t.Fatalf("seed %#x: the hot spot never showed in all three images", seed)
 	}
 	for i := 0; i < 30; i++ {
 		mo.Step(SceneHole, true)
 	}
 	if r := mo.Readout(SceneHole, nil); strings.Contains(r, "hot spot") {
-		t.Fatalf("the hot spot outlived its lap: %q", r)
+		t.Fatalf("seed %#x: the hot spot outlived its lap: %q", seed, r)
+	}
+	if n := mo.hole.trivia(mo.state(SceneHole), mo.Tick); n != "" {
+		t.Fatalf("seed %#x: the hot spot's note outlived it: %q", seed, n)
 	}
 	long := Motion{Pos: 2e6, Drift: 5e5, Vel: 1}
 	check(long.Readout(SceneHole, nil))
@@ -398,13 +417,17 @@ func TestBlackHoleReadoutAndToast(t *testing.T) {
 // Enter's hot spot is drawn in the picture as it is: the frame keeps its framing (the shadow
 // stays black), the spot adds a modest number of dots, and it is gone when its lap ends.
 func TestBlackHoleEnterIsInPicture(t *testing.T) {
-	for _, an := range []spaceAnchor{proseAnchor(184, 2, 42), CenteredAnchor(184, 44)} {
-		bhCheckEnter(t, an)
+	for _, seed := range varietySeeds {
+		for _, an := range []spaceAnchor{proseAnchor(184, 2, 42), CenteredAnchor(184, 44)} {
+			for _, pos := range []float64{100, 137.5, 412} {
+				bhCheckEnter(t, an, seed, pos)
+			}
+		}
 	}
 }
 
-func bhCheckEnter(t *testing.T, an spaceAnchor) {
-	mo := Motion{Pos: 100}
+func bhCheckEnter(t *testing.T, an spaceAnchor, seed uint32, pos float64) {
+	mo := Motion{Pos: pos, Seed: seed}
 	mo.Step(SceneHole, true)
 	mo.Send(SceneHole, true)
 	v := bhViewFor(newDotCanvas(368, 176), an)
@@ -450,7 +473,7 @@ func bhCheckEnter(t *testing.T, an spaceAnchor) {
 			t.Fatalf("age %d: %d hot-spot dots — a flash, not a spot", age, flare)
 		}
 	}
-	t.Logf("at most %.1f%% of lit dots change in a tick during the hot spot's lap", worst*100)
+	t.Logf("seed %#x, pos %v: at most %.1f%% of lit dots change in a tick during the hot spot's lap", seed, pos, worst*100)
 	if worst > 0.22 {
 		t.Fatalf("%.0f%% of lit dots change in a tick — a flash, not a spot", worst*100)
 	}
@@ -589,6 +612,89 @@ func TestBlackHoleOpeningViewIsUnchanged(t *testing.T) {
 	}
 	if deg, _, f := bhCamera(0); deg != bhHomeDeg || f != 0 {
 		t.Fatalf("a fresh clock opens at %v° (f=%v)", deg, f)
+	}
+	// Every showing opens at the same view, whichever hold its lap starts in, and stays there
+	// a few seconds.
+	for _, seed := range append([]uint32{2, 3, 4, 5, 6, 7, 8, 9}, varietySeeds...) {
+		var s holeScene
+		st := ambientState{seed: seed}
+		for k := 0; k < 25; k++ { // 3 s
+			if deg, _, f := bhCamera(s.camNow(st)); deg != bhHomeDeg || f != 0 {
+				t.Fatalf("seed %#x, tick %d: the camera is at %v° (f=%v)", seed, k, deg, f)
+			}
+			s.advance(st, k)
+		}
+	}
+}
+
+// Wherever each Enter's hot spot lights, it shows at once in the arcs: within about a second
+// and a half, in both the arc over the top (the far side bent up) and the band under the
+// bottom (light that went under the hole), at the opening view and the mirror view below the
+// plane.
+func TestBlackHoleSpotShowsAtOnceInTheArcs(t *testing.T) {
+	for _, sz := range bhShotSizes() {
+		v := bhViewFor(newDotCanvas(sz.cols*2, sz.rows*4), sz.an)
+		for _, deg := range []float64{84.5, 96.5} {
+			m := bhBuild(v, bhGridK(deg))
+			for _, seed := range varietySeeds {
+				for ev := 0; ev < 12; ev++ {
+					st := ambientState{seed: seed, eventPos: float64(37 * ev)}
+					look := bhFlareLook(st, 50*ev)
+					first := -1
+					for age := 1; age <= 12 && first < 0; age++ {
+						var arc, under int
+						for _, e := range m.at {
+							if e < 0 {
+								continue
+							}
+							g := m.gas(int(e))
+							glow := 0.0
+							for _, sp := range look.spots(nil, float64(age)) {
+								glow += bhSpotGlow(&g, sp)
+							}
+							switch {
+							case glow <= 0.2 || g.ring:
+							case g.ord == 0 && g.phiT > 0.1 && g.phiT < 0.4:
+								arc++
+							case g.ord == 1:
+								under++
+							}
+						}
+						if min(arc, under) >= 30 {
+							first = age
+						}
+					}
+					if first < 0 {
+						t.Fatalf("%s at %v°, seed %#x, Enter %d (%+v): the hot spot never showed in both arcs at once", sz.name, deg, seed, ev, look)
+					}
+				}
+			}
+		}
+	}
+}
+
+// Each Enter's hot spot differs a little at a varied seed, within its bounds; at seed 0 it is the
+// classic spot.
+func TestBlackHoleSpotVaries(t *testing.T) {
+	classic := bhFlareLook(ambientState{eventPos: 880}, 7)
+	if classic != (bhLook{phi0: bhFlareStart(880), amp: 1.1, rad: 0.7, w0: 1.4, shear: 2.2}) {
+		t.Fatalf("seed 0 should be the classic spot: %+v", classic)
+	}
+	seen := map[[3]bool]bool{}
+	starts := map[int]bool{}
+	for _, seed := range varietySeeds[1:] {
+		for ev := 0; ev < 40; ev++ {
+			st := ambientState{seed: seed, eventPos: float64(11 * ev)}
+			l := bhFlareLook(st, 3*ev)
+			if l.phi0 < 0.31 || l.phi0 >= 0.43 || l.amp < 0.9 || l.amp > 1.3 || l.rad < 0.5 || l.rad > 0.9 {
+				t.Fatalf("seed %#x: a hot spot out of bounds: %+v", seed, l)
+			}
+			seen[[3]bool{l.twin > 0, l.twin < 0, l.warm}] = true
+			starts[int(l.phi0*50)] = true
+		}
+	}
+	if len(seen) < 5 || len(starts) < 5 {
+		t.Fatalf("the hot spots hardly vary: %d kinds, %d starts", len(seen), len(starts))
 	}
 }
 

@@ -104,6 +104,31 @@ func bhGridLook(v bhView, k int) (s, gamma, ringW float64) {
 	return v.s / (1 + float64(0.6*open)), bhToneGamma + float64(0.35*open), 0.3 + float64(0.4*open)
 }
 
+// bhCamStart is where a showing's camera lap starts (camera-clock units): always at the opening
+// view, but somewhere in one of its two holds — early in the first, so the camera soon climbs
+// towards face-on, or in the one before the dip, so its first move is below the disk's plane.
+// The start stays clear of the holds' ends, where the inclination is exactly 84.5° and no map
+// blends in. 0 (the classic lap) at seed 0.
+func bhCamStart(seed uint32) float64 {
+	if seed == 0 {
+		return 0
+	}
+	hold := 0.0
+	if varyPick(seed, 9090, 0, 2) == 1 {
+		hold = 188.0 / 270 // the hold before the dip: the first five legs take 188 s of the 270
+	}
+	secs := 6.5 + float64(6*varyJitter(seed, 9091, 0)) // 0.5–12.5 s into the hold
+	return float64(hold+secs/270) * bhCycle
+}
+
+// camNow is the camera's clock for this showing: the scene's clock from where its lap starts.
+func (s *holeScene) camNow(st ambientState) float64 {
+	if st.seed == 0 {
+		return s.cam
+	}
+	return wrapModF(s.cam+bhCamStart(st.seed), bhCycle)
+}
+
 // bhCamera is where the camera is in this frame: between maps k and k+1, a share f of the way.
 func bhCamera(cam float64) (deg float64, k int, f float64) {
 	deg = bhCamDeg(bhCamPhase(cam))
@@ -181,8 +206,9 @@ func (s *holeScene) advance(st ambientState, tick int) {
 	if !s.seen {
 		return
 	}
-	_, k, _ := bhCamera(s.cam)
-	p := bhCamPhase(s.cam)
+	cam := s.camNow(st)
+	_, k, _ := bhCamera(cam)
+	p := bhCamPhase(cam)
 	dp := bhCamRate(st) / bhCycle // a tick of the camera's clock, now
 	now := bhCamDeg(p)
 	soon := bhCamDeg(wrapModF(p+float64(12*dp), 1))

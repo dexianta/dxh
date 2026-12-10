@@ -19,12 +19,20 @@ func (f *flock) inView() float64 {
 
 // The flock wheels about the sky but stays in view and in one piece, calm or restless.
 func TestStarlingsStaysInViewAndTogether(t *testing.T) {
-	for _, energy := range []float64{0, 1} {
-		f := &flock{}
+	for _, seed := range varietySeeds {
+		for _, energy := range []float64{0, 1} {
+			murCheckInView(t, seed, energy)
+		}
+	}
+}
+
+func murCheckInView(t *testing.T, seed uint32, energy float64) {
+	{
+		f := &flock{seed: seed}
 		for k := 0; k < 6; k++ {
 			f.advance(100, energy)
 			if share := f.inView(); share < 0.9 {
-				t.Fatalf("energy %.0f, step %d: only %.0f%% of the flock in view", energy, f.step, share*100)
+				t.Fatalf("seed %#x, energy %.0f, step %d: only %.0f%% of the flock in view", seed, energy, f.step, share*100)
 			}
 			var mx, sx float64
 			for i := 0; i < murBirds; i++ {
@@ -35,7 +43,7 @@ func TestStarlingsStaysInViewAndTogether(t *testing.T) {
 				sx += (f.p[i*3] - mx) * (f.p[i*3] - mx)
 			}
 			if spread := math.Sqrt(sx / murBirds); spread > 22 {
-				t.Fatalf("energy %.0f, step %d: the flock has scattered (spread %.1f)", energy, f.step, spread)
+				t.Fatalf("seed %#x, energy %.0f, step %d: the flock has scattered (spread %.1f)", seed, energy, f.step, spread)
 			}
 		}
 	}
@@ -80,18 +88,20 @@ func (f *flock) largestGroup(reach float64) float64 {
 // nearest neighbours, it used to crumble within a minute into dozens of little clumps
 // scattered over the sky (its spread stayed small enough to pass the test above).
 func TestStarlingsStayOneFlock(t *testing.T) {
-	for _, energy := range []float64{0, 1} {
-		f := &flock{}
-		f.ensure()
-		for f.phase() < murRoost {
-			if share := f.largestGroup(3); share < 0.95 {
-				t.Fatalf("energy %.0f, step %d: the biggest group holds only %.0f%% of the flock", energy, f.step, share*100)
+	for _, seed := range varietySeeds {
+		for _, energy := range []float64{0, 1} {
+			f := &flock{seed: seed}
+			f.ensure()
+			for f.phase() < murRoost {
+				if share := f.largestGroup(3); share < 0.95 {
+					t.Fatalf("seed %#x, energy %.0f, step %d: the biggest group holds only %.0f%% of the flock", seed, energy, f.step, share*100)
+				}
+				if share := f.inView(); share < 0.9 {
+					t.Fatalf("seed %#x, energy %.0f, step %d: only %.0f%% of the flock in view", seed, energy, f.step, share*100)
+				}
+				f.strike()
+				f.advance(200, energy)
 			}
-			if share := f.inView(); share < 0.9 {
-				t.Fatalf("energy %.0f, step %d: only %.0f%% of the flock in view", energy, f.step, share*100)
-			}
-			f.strike()
-			f.advance(200, energy)
 		}
 	}
 }
@@ -99,7 +109,16 @@ func TestStarlingsStayOneFlock(t *testing.T) {
 // Enter sends a falcon through the flock: the birds near it are alarmed, and the alarm
 // spreads from bird to bird — far beyond the falcon's reach — then dies away.
 func TestStarlingsFalconAlarmSpreadsAsAWave(t *testing.T) {
-	var mo Motion
+	for _, seed := range varietySeeds {
+		for strikes := 0; strikes < 3; strikes++ {
+			murCheckFalcon(t, seed, strikes)
+		}
+	}
+}
+
+func murCheckFalcon(t *testing.T, seed uint32, strikes int) {
+	mo := Motion{Seed: seed}
+	mo.starlings.strikes = strikes // as if after other falcons: each comes its own way
 	for i := 0; i < 50; i++ {
 		mo.Step(SceneStarlings, true)
 	}
@@ -121,13 +140,13 @@ func TestStarlingsFalconAlarmSpreadsAsAWave(t *testing.T) {
 		peak = max(peak, alarmed())
 	}
 	if peak < 100 {
-		t.Fatalf("the alarm should spread through the flock, peaked at %d birds", peak)
+		t.Fatalf("seed %#x, falcon %d: the alarm should spread through the flock, peaked at %d birds", seed, strikes, peak)
 	}
 	for i := 0; i < 120; i++ {
 		mo.Step(SceneStarlings, true)
 	}
 	if n := alarmed(); n > peak/4 {
-		t.Fatalf("the alarm should die away, still %d birds", n)
+		t.Fatalf("seed %#x, falcon %d: the alarm should die away, still %d birds", seed, strikes, n)
 	}
 	if got := mo.Readout(SceneStarlings, nil); !strings.Contains(got, " birds · roost in ") {
 		t.Fatalf("after the falcon: %q", got)
@@ -137,20 +156,28 @@ func TestStarlingsFalconAlarmSpreadsAsAWave(t *testing.T) {
 // An evening ends with every bird down in the reeds before night; then the next evening's
 // birds arrive from the sides and come together in view.
 func TestStarlingsEveningCycle(t *testing.T) {
-	f := &flock{}
-	f.reset(0, int(murRoost*murEvening))
+	for _, seed := range varietySeeds {
+		for _, e := range []int{0, 3} {
+			murCheckEvening(t, seed, e)
+		}
+	}
+}
+
+func murCheckEvening(t *testing.T, seed uint32, e int) {
+	f := &flock{seed: seed}
+	f.reset(e, int(murRoost*murEvening))
 	if got := starlingsReadout(ambientState{}, f); !strings.HasPrefix(got, "going to roost · 1,200") {
 		t.Fatalf("roost: %q", got)
 	}
 	f.advance(int((murNight-murRoost)*murEvening), 0)
 	if f.alive != 0 {
-		t.Fatalf("every bird should be down by nightfall, %d still up", f.alive)
+		t.Fatalf("seed %#x, evening %d: every bird should be down by nightfall, %d still up", seed, e, f.alive)
 	}
 	if got := starlingsReadout(ambientState{}, f); got != "roosting · night" {
 		t.Fatalf("night: %q", got)
 	}
 	f.advance(int((1-murNight)*murEvening)+1, 0)
-	if f.evening != 1 || f.alive != murBirds {
+	if f.evening != e+1 || f.alive != murBirds {
 		t.Fatalf("a new evening should begin with the whole flock: evening %d, %d birds", f.evening, f.alive)
 	}
 	if got := starlingsReadout(ambientState{}, f); got != "gathering · 1,200 birds" {
@@ -158,7 +185,52 @@ func TestStarlingsEveningCycle(t *testing.T) {
 	}
 	f.advance(300, 0)
 	if share := f.inView(); share < 0.85 {
-		t.Fatalf("the arriving birds should come together in view, %.0f%% are", share*100)
+		t.Fatalf("seed %#x, evening %d: the arriving birds should come together in view, %.0f%% are", seed, e+1, share*100)
+	}
+}
+
+// Each showing and each evening has a little of its own character at a varied seed — where
+// the roost is, which way the flock is heading, where its arrivals come from — and each falcon
+// its own approach, still through the middle of the flock; seed 0 is the classic evening.
+func TestStarlingsEveningsVary(t *testing.T) {
+	if murEveFor(0, 5) != (murEve{}) {
+		t.Fatal("seed 0 should be the classic evening")
+	}
+	roosts := map[int]bool{}
+	away := map[bool]bool{}
+	for _, seed := range varietySeeds[1:] {
+		for e := 0; e < 8; e++ {
+			eve := murEveFor(seed, e)
+			if math.Abs(eve.roostX) > 10 || math.Abs(eve.sides) > 0.4 || math.Abs(eve.arriveY) > 4 {
+				t.Fatalf("seed %#x, evening %d: out of bounds %+v", seed, e, eve)
+			}
+			roosts[int(eve.roostX/2)] = true
+			away[eve.away] = true
+		}
+	}
+	if len(roosts) < 6 || len(away) < 2 {
+		t.Fatalf("the evenings hardly vary: %d roosts, headings %v", len(roosts), away)
+	}
+	from := map[bool]bool{}
+	for _, seed := range varietySeeds[1:] {
+		f := &flock{seed: seed}
+		f.ensure()
+		for k := 0; k < 6; k++ {
+			f.strike()
+			from[f.fp[0] < 0] = true
+			// halfway through its dive it is at the flock's middle as aimed: its path is mirrored
+			// about that point
+			var mid [3]float64
+			for i := 0; i < 3; i++ {
+				mid[i] = f.fp[i] + float64(f.fv[i]*float64(murFalconSteps/2)*murDT)
+			}
+			if d := math.Hypot(f.fv[0], f.fv[1]); d < 30 || mid[1] > murGround {
+				t.Fatalf("seed %#x: a falcon dives at %.1f to %v", seed, d, mid)
+			}
+		}
+	}
+	if len(from) < 2 {
+		t.Fatal("the falcons always come from the same side")
 	}
 }
 
@@ -201,10 +273,16 @@ func TestStarlingsMaterialsHaveColours(t *testing.T) {
 func TestStarlingsMoveCalmlyAndSmoothly(t *testing.T) {
 	an := CenteredAnchor(180, 56)
 	v := starlingsFrame(newDotCanvas(360, 224), an)
+	for _, seed := range varietySeeds {
+		murCheckPace(t, an, v, seed)
+	}
+}
+
+func murCheckPace(t *testing.T, an spaceAnchor, v murView, seed uint32) {
 	for _, tc := range []struct {
 		vel, maxMove float64
 	}{{0, 2}, {2, 2.8}} {
-		var mo Motion
+		mo := Motion{Seed: seed}
 		for i := 0; i < 50; i++ {
 			mo.Vel = tc.vel
 			mo.Step(SceneStarlings, true)
@@ -234,10 +312,11 @@ func TestStarlingsMoveCalmlyAndSmoothly(t *testing.T) {
 			prevCells = cells
 		}
 		if perTick := move / ticks / murBirds; perTick > tc.maxMove {
-			t.Fatalf("vel %.0f: birds move %.2f dots a tick, want at most %.1f", tc.vel, perTick, tc.maxMove)
+			t.Fatalf("seed %#x, vel %.0f: birds move %.2f dots a tick, want at most %.1f", seed, tc.vel, perTick, tc.maxMove)
 		}
+		t.Logf("seed %#x, vel %.0f: %.1f%% flips, %.2f dots a tick", seed, tc.vel, 100*flips/lit, move/ticks/murBirds)
 		if share := flips / lit; share > 0.3 {
-			t.Fatalf("vel %.0f: %.0f%% of the flock's cells change brightness every tick", tc.vel, share*100)
+			t.Fatalf("seed %#x, vel %.0f: %.0f%% of the flock's cells change brightness every tick", seed, tc.vel, share*100)
 		}
 	}
 }
