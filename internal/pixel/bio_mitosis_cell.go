@@ -633,7 +633,7 @@ func drawMitosisField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	v := mitFrame(c, an)
 	T := mitClockT(st.pos, st.drift)
 	u, n := mitClock(st.pos, st.drift)
-	prev, cur, next := mitLifeAt(n-1, v.base), mitLifeAt(n, v.base), mitLifeAt(n+1, v.base)
+	prev, cur, next := mitLifeAt(n-1, v.base, st.seed), mitLifeAt(n, v.base, st.seed), mitLifeAt(n+1, v.base, st.seed)
 	drawMitBackground(c, &v)
 	v.r *= mitZoom(u, v.zoomMax)
 	if u >= mitSettle {

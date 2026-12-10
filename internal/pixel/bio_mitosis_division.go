@@ -94,14 +94,14 @@ func mitChromatids(l mitLife, rabl, rn, u, T float64) [16]mitChromatid {
 	pd := mitPoleDist(u)
 	jost := smoothstep(mitPrometa, 0.36, u) * (1 - smoothstep(0.45, 0.50, u))
 	kinVis := smoothstep(mitPrometa, mitPrometa+0.03, u) * (1 - smoothstep(mitTelophase, 0.70, u))
-	az := 2 * math.Pi * hash01(l.n, 8501)
+	az := 2 * math.Pi * hash01(l.n, varyMix(l.seed, 8501))
 	rl := rabl - l.theta
 	for i := 0; i < 8; i++ {
 		kar := mitKaryotype[i/2]
 		h := func(k uint32) float64 { return hash01(i, l.salt+50+k) }
 		tA, tB, done, first := mitChromTimes(l, i)
 		// Where it sits on the plate: pairs at the four quarters, homologues side by side.
-		slot := float64((i + 2*int(hash01(l.n, 8502)*4)) % 8)
+		slot := float64((i + 2*int(hash01(l.n, varyMix(l.seed, 8502))*4)) % 8)
 		phi := az + slot*math.Pi/4 + 0.3*(h(1)-0.5)
 		rho := kar.rho * (0.25 + 0.75*h(2))
 		plate := mitVec{0, float64(rho * math.Cos(phi)), float64(rho * math.Sin(phi))}
@@ -569,11 +569,32 @@ func drawMitPhotoactivation(c *dotCanvas, v *mitView, prev, cur, next mitLife, u
 	ph := st.eventPhase()
 	eu, _ := mitClock(st.eventPos, st.drift)
 	f := mitAxesAt(0, 0, cur.theta)
+	ev := st.eventKey()
 	if mitSpindleOn(eu) && u < mitAbscission {
 		pd := mitPoleDist(u)
-		off := 0.02 + (pd-0.15)*0.85*ph
+		// Where the laser marks: classically a bar across the middle that splits and flows to
+		// both poles; on other Enters a bar further out, on one half-spindle or both, that
+		// flows to its own pole.
+		from, sides := 0.02, [2]float64{-1, 1}
+		if st.chance(8711, ev, 0.6) {
+			from = 0.1 + float64(0.16*(st.vary(8712, ev)+1)/2)
+			if st.chance(8713, ev, 0.6) {
+				one := 1.0
+				if st.vary(8714, ev) < 0 {
+					one = -1
+				}
+				sides = [2]float64{one, one}
+			}
+		}
+		off := from + (pd-0.13-from)*0.85*ph
+		if from == 0.02 {
+			off = 0.02 + (pd-0.15)*0.85*ph
+		}
 		dens := 1 - 0.6*ph
-		for _, side := range [2]float64{-1, 1} {
+		for si, side := range sides {
+			if si == 1 && sides[0] == sides[1] {
+				break
+			}
 			p := side * off
 			half := 0.34*math.Sqrt(math.Max(0, 1-(p/pd)*(p/pd))) + 0.04
 			n := int(2*half*v.r*1.2) + 2
@@ -596,17 +617,25 @@ func drawMitPhotoactivation(c *dotCanvas, v *mitView, prev, cur, next mitLife, u
 			}
 		}
 		if age < 2 {
-			mitLaserGlint(c, v, f, 0, 0)
+			gp := 0.0
+			if sides[0] == sides[1] {
+				gp = sides[0] * from
+			}
+			mitLaserGlint(c, v, f, gp, 0)
 		}
 		return
 	}
 	// No spindle: mark a patch of the microtubule array near the centrosome (or the midbody).
 	var tx, ty float64
+	// Each Enter aims a little round from the classic spot (up to ~70° either way), a little
+	// nearer or further out.
+	turn, reach := float64(1.2*st.vary(8715, ev)), 0.2+float64(0.07*st.vary(8716, ev))
 	switch {
 	case u >= mitAbscission:
 		cl := mitCellAt(cur, next, u-mitAbscission, true)
 		x0, y0 := cl.centrosome(0)
-		tx, ty = x0+float64(0.2*math.Cos(cl.psi[0])), y0+float64(0.2*math.Sin(cl.psi[0]))
+		a := cl.psi[0] + turn
+		tx, ty = x0+float64(reach*math.Cos(a)), y0+float64(reach*math.Sin(a))
 	case u >= 0.68:
 		tx, ty = 0, 0
 	default:
@@ -614,7 +643,11 @@ func drawMitPhotoactivation(c *dotCanvas, v *mitView, prev, cur, next mitLife, u
 		m := mitMotherAt(prev, cur, u)
 		ox, oy := m.poleX[0]-m.nu.x, m.poleY[0]-m.nu.y
 		l := math.Max(1e-6, math.Hypot(ox, oy))
-		tx, ty = m.poleX[0]+float64(0.2*ox/l), m.poleY[0]+float64(0.2*oy/l)
+		if turn != 0 {
+			cs, sn := math.Cos(turn), math.Sin(turn)
+			ox, oy = float64(ox*cs)-float64(oy*sn), float64(ox*sn)+float64(oy*cs)
+		}
+		tx, ty = m.poleX[0]+float64(reach*ox/l), m.poleY[0]+float64(reach*oy/l)
 	}
 	r := (0.1 + 0.22*ph) * v.r
 	dens := 0.95 * math.Pow(1-ph, 1.1)

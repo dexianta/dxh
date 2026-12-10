@@ -56,11 +56,11 @@ func antNoise2(x, y float64, salt uint32) float64 {
 }
 
 func (s *antsBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
-	s.ensure()
+	s.ensure(st)
 	v := antsFrame(c, an)
 	s.drawGround(c, v)
 	s.drawNest(c, v)
-	drawAntObstacles(c, v)
+	drawAntObstacles(c, v, s.lay)
 	s.drawFood(c, v)
 	s.drawAnts(c, v)
 }
@@ -119,7 +119,7 @@ func (s *antsBio) drawGround(c *dotCanvas, v antView) {
 
 // drawNest: a low crater of excavated soil round a dark entrance.
 func (s *antsBio) drawNest(c *dotCanvas, v antView) {
-	px, py := v.at(antNestX, antNestY)
+	px, py := v.at(s.lay.nestX, s.lay.nestY)
 	const rIn, rOut = 0.026, 0.12
 	rx, ry := rOut*v.sx, rOut*v.sy
 	c.use(matAntNest)
@@ -129,7 +129,7 @@ func (s *antsBio) drawNest(c *dotCanvas, v antView) {
 				continue
 			}
 			wx, wy := v.world(x, y)
-			dx, dy := wx-antNestX, wy-antNestY
+			dx, dy := wx-s.lay.nestX, wy-s.lay.nestY
 			d := math.Sqrt(float64(dx*dx) + float64(dy*dy))
 			if d < rIn {
 				c.clear(x, y) // the entrance: dark
@@ -161,8 +161,8 @@ func (s *antsBio) drawNest(c *dotCanvas, v antView) {
 }
 
 // drawAntObstacles: the twig and the pebbles.
-func drawAntObstacles(c *dotCanvas, v antView) {
-	for _, sg := range antTwig {
+func drawAntObstacles(c *dotCanvas, v antView, lay *antLayout) {
+	for _, sg := range lay.twig {
 		ax, ay := v.at(sg.x0, sg.y0)
 		bx, by := v.at(sg.x1, sg.y1)
 		pad := float64(sg.r*v.sx) + 1
@@ -191,7 +191,7 @@ func drawAntObstacles(c *dotCanvas, v antView) {
 		}
 	}
 	c.use(matAntStone)
-	for i, p := range antPebbles {
+	for i, p := range lay.pebbles {
 		px, py := v.at(p.x, p.y)
 		rx, ry := float64(p.r*v.sx)+1, float64(p.r*v.sy)+1
 		for y := int(py - ry); y <= int(py+ry); y++ {

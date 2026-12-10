@@ -175,7 +175,7 @@ func TestAntsDetail(t *testing.T) {
 // shortShare is the share of the laden ants coming home from the food behind the twig, over
 // the next n steps, that came round its near end (the short way).
 func (s *antsBio) shortShare(n int, e float64) float64 {
-	nx, ny, fx, fy := antTwigEnds()
+	nx, ny, fx, fy := s.lay.twigEnds()
 	way := make([]int, antN) // 1 short, 2 long
 	var short, long float64
 	for k := 0; k < n; k++ {
@@ -192,7 +192,7 @@ func (s *antsBio) shortShare(n int, e float64) float64 {
 				way[i] = 2
 			}
 			if a.state == antCarry && a.site == 1 {
-				if dx, dy := a.x-antNestX, a.y-antNestY; dx*dx+dy*dy < 0.05*0.05 && way[i] != 0 {
+				if dx, dy := a.x-s.lay.nestX, a.y-s.lay.nestY; dx*dx+dy*dy < 0.05*0.05 && way[i] != 0 {
 					if way[i] == 1 {
 						short++
 					} else {
@@ -207,43 +207,59 @@ func (s *antsBio) shortShare(n int, e float64) float64 {
 }
 
 // Shortest-path selection (Goss et al. 1989): the colony opens using both ways round the twig,
-// and over the first few minutes its traffic converges on the short one, calm or typing.
+// and over the first few minutes its traffic converges on the short one, calm or typing, and
+// wherever a showing lays the twig.
 func TestAntsShortWayWins(t *testing.T) {
 	energies := []float64{0, 1}
+	seeds := varietySeeds
 	if testing.Short() {
-		energies = energies[:1]
+		energies, seeds = energies[:1], seeds[:2]
 	}
 	for _, e := range energies {
-		var s antsBio
-		s.ensure()
-		if s.short < 0.35 || s.short > 0.65 {
-			t.Fatalf("energy %.0f: the colony should open using both ways, short share %.2f", e, s.short)
-		}
-		early := s.shortShare(500, e)  // the first minute
-		late := s.shortShare(1000, e)  // minutes 1 to 3
-		later := s.shortShare(1000, e) // minutes 3 to 5
-		t.Logf("energy %.0f: laden ants via the short way %.0f%% → %.0f%% → %.0f%%", e, early*100, late*100, later*100)
-		if later < 0.8 || later < early {
-			t.Fatalf("energy %.0f: traffic should converge on the short way: %.0f%% → %.0f%% → %.0f%%", e, early*100, late*100, later*100)
-		}
+		antsShortWayWins(t, 0, e)
+	}
+	for _, seed := range seeds[1:] {
+		antsShortWayWins(t, seed, 0)
+	}
+}
+
+func antsShortWayWins(t *testing.T, seed uint32, e float64) {
+	var s antsBio
+	s.ensure(ambientState{seed: seed})
+	if s.short < 0.35 || s.short > 0.65 {
+		t.Fatalf("energy %.0f: the colony should open using both ways, short share %.2f", e, s.short)
+	}
+	early := s.shortShare(500, e)  // the first minute
+	late := s.shortShare(1000, e)  // minutes 1 to 3
+	later := s.shortShare(1000, e) // minutes 3 to 5
+	t.Logf("seed %#x energy %.0f: laden ants via the short way %.0f%% → %.0f%% → %.0f%%", seed, e, early*100, late*100, later*100)
+	if later < 0.8 || later < early {
+		t.Fatalf("seed %#x energy %.0f: traffic should converge on the short way: %.0f%% → %.0f%% → %.0f%%", seed, e, early*100, late*100, later*100)
 	}
 }
 
 // The colony stays alive for half an hour: food keeps coming home, no ant gets lost, food is
 // always out or on its way, and everything stays in the world.
 func TestAntsColonyKeepsForaging(t *testing.T) {
-	var s antsBio
-	s.ensure()
-	last := 0
 	steps := 15000 // half an hour
 	if testing.Short() {
 		steps = 3000
 	}
+	antsKeepForaging(t, 0, steps)
+	for _, seed := range varietySeeds[1:] {
+		antsKeepForaging(t, seed, 3000)
+	}
+}
+
+func antsKeepForaging(t *testing.T, seed uint32, steps int) {
+	var s antsBio
+	s.ensure(ambientState{seed: seed})
+	last := 0
 	for k := 1; k <= steps; k++ {
 		s.stepSim(0)
 		if k%1000 == 0 {
 			if got := s.delivered - last; got < 150 {
-				t.Fatalf("step %d: only %d crumbs home in the last 2 minutes", k, got)
+				t.Fatalf("seed %#x step %d: only %d crumbs home in the last 2 minutes", seed, k, got)
 			}
 			last = s.delivered
 		}
@@ -252,8 +268,8 @@ func TestAntsColonyKeepsForaging(t *testing.T) {
 			for _, a := range s.ants {
 				if a.state != antIn {
 					out++
-					if math.Abs(a.x) > antWorld || math.Abs(a.y) > antWorld || antBlocked(a.x, a.y, 0) {
-						t.Fatalf("step %d: an ant at (%.2f, %.2f), off the world or inside the twig", k, a.x, a.y)
+					if math.Abs(a.x) > antWorld || math.Abs(a.y) > antWorld || s.lay.blocked(a.x, a.y, 0) {
+						t.Fatalf("seed %#x step %d: an ant at (%.2f, %.2f), off the world or inside the twig", seed, k, a.x, a.y)
 					}
 					if a.state == antCarry && a.age > 2000 {
 						t.Fatalf("step %d: a laden ant lost for %d steps at (%.2f, %.2f)", k, a.age, a.x, a.y)
@@ -293,7 +309,13 @@ func TestAntsTypingBringsOutForagers(t *testing.T) {
 // Enter drops a crumb in the part of the world every view shows, a short walk from the nest;
 // scouts find it, and a trail forms to it within half a minute or so.
 func TestAntsEnterDropsACrumb(t *testing.T) {
-	var base Motion
+	for _, seed := range varietySeeds {
+		antsEnterDropsACrumb(t, seed)
+	}
+}
+
+func antsEnterDropsACrumb(t *testing.T, seed uint32) {
+	base := Motion{Seed: seed}
 	for i := 0; i < 300; i++ {
 		base.Step(SceneAnts, true)
 	}
@@ -315,8 +337,8 @@ func TestAntsEnterDropsACrumb(t *testing.T) {
 		if crumb == nil {
 			t.Fatal("Enter should drop a crumb")
 		}
-		if math.Abs(crumb.x) > antSpot || math.Abs(crumb.y) > antSpot || antBlocked(crumb.x, crumb.y, 0.05) {
-			t.Fatalf("the crumb landed somewhere hidden or on the twig: (%.2f, %.2f)", crumb.x, crumb.y)
+		if math.Abs(crumb.x) > antSpot || math.Abs(crumb.y) > antSpot || s.lay.blocked(crumb.x, crumb.y, 0.05) {
+			t.Fatalf("seed %#x: the crumb landed somewhere hidden or on the twig: (%.2f, %.2f)", seed, crumb.x, crumb.y)
 		}
 		if got := mo.Readout(SceneAnts, nil); !strings.Contains(got, "crumb") {
 			t.Fatalf("readout on Enter: %q", got)
@@ -330,8 +352,8 @@ func TestAntsEnterDropsACrumb(t *testing.T) {
 		// By now there's a food trail most of the way from the crumb to the nest.
 		on := 0
 		for j := 1; j < 10; j++ {
-			x := crumb.x + (antNestX-crumb.x)*float64(j)/10
-			y := crumb.y + (antNestY-crumb.y)*float64(j)/10
+			x := crumb.x + (s.lay.nestX-crumb.x)*float64(j)/10
+			y := crumb.y + (s.lay.nestY-crumb.y)*float64(j)/10
 			for d := -0.05; d <= 0.05; d += 0.01 {
 				if antSample(s.food, x+d, y) > 0.15 || antSample(s.food, x, y+d) > 0.15 {
 					on++
@@ -339,13 +361,13 @@ func TestAntsEnterDropsACrumb(t *testing.T) {
 				}
 			}
 		}
-		t.Logf("crumb at (%.2f, %.2f): %d loads home in 36 s, trail at %d of 9 points", crumb.x, crumb.y, crumb.home, on)
+		t.Logf("seed %#x crumb at (%.2f, %.2f): %d loads home in 36 s, trail at %d of 9 points", seed, crumb.x, crumb.y, crumb.home, on)
 		if crumb.home >= 20 && on < 6 {
 			t.Fatalf("expected a food trail between the crumb and the nest, found it at %d of 9 points", on)
 		}
 	}
 	if quick < 3 {
-		t.Fatalf("a trail should form to most crumbs within 36 s: %d of 4 did", quick)
+		t.Fatalf("seed %#x: a trail should form to most crumbs within 36 s: %d of 4 did", seed, quick)
 	}
 }
 

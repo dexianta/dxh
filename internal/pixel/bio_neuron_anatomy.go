@@ -42,6 +42,7 @@ type nBouton struct {
 type neuronGeom struct {
 	cw, ch int
 	an     spaceAnchor
+	seed   uint32 // the showing's seed: the dendrites' branching and spines differ with it
 
 	u                   float64    // scale: 1 at a ~120×140-dot open area
 	reach               [4]float64 // bounds the growing neurites keep inside (x0, y0, x1, y1)
@@ -81,8 +82,8 @@ type neuronGeom struct {
 	scopeX, scopeY, scopeW, scopeH int
 }
 
-func (g *neuronGeom) matches(c *dotCanvas, an spaceAnchor) bool {
-	return g != nil && g.cw == c.w && g.ch == c.h && g.an == an
+func (g *neuronGeom) matches(c *dotCanvas, an spaceAnchor, seed uint32) bool {
+	return g != nil && g.cw == c.w && g.ch == c.h && g.an == an && g.seed == seed
 }
 
 // at maps the open box's unit coordinates to dots.
@@ -90,8 +91,8 @@ func (g *neuronGeom) at(u, v float64) (float64, float64) {
 	return g.bx0 + float64(u*g.bw), g.by0 + float64(v*g.bh)
 }
 
-func buildNeuronGeom(c *dotCanvas, an spaceAnchor) *neuronGeom {
-	g := &neuronGeom{cw: c.w, ch: c.h, an: an}
+func buildNeuronGeom(c *dotCanvas, an spaceAnchor, seed uint32) *neuronGeom {
+	g := &neuronGeom{cw: c.w, ch: c.h, an: an, seed: seed}
 	w, h := float64(c.w), float64(c.h)
 	g.top, g.bottom = math.Max(0, an.chatTop), math.Min(h, an.chatBottom)
 	x0, x1 := math.Max(0, an.cx-an.r), math.Min(w, an.cx+an.r)
@@ -212,12 +213,14 @@ func (g *neuronGeom) buildDendrites() {
 	apL := math.Max(10, room*0.62)
 	a := g.apex
 	ex := g.somaEdge(a)
-	g.grow(&g.dend, &g.spines, sx+math.Cos(a)*ex, sy+math.Sin(a)*ex, a, apL, 1.6*u, 0.9*u, 0, depth, 4001, -1, 0, true)
+	// Each showing grows the same tree plan with its own branching, wiggles and spines.
+	mix := func(salt uint32) uint32 { return varyMix(g.seed, salt) }
+	g.grow(&g.dend, &g.spines, sx+math.Cos(a)*ex, sy+math.Sin(a)*ex, a, apL, 1.6*u, 0.9*u, 0, depth, mix(4001), -1, 0, true)
 	trunk := g.dend[0].pts
 	for k, f := range obliques {
 		p := trunk[int(f*float64(len(trunk)-1))]
 		side := float64(2*k - 1)
-		g.grow(&g.dend, &g.spines, p.x, p.y, a+side*1.0, apL*0.42, 0.75, 0.5, 2, 3, 4011+uint32(k), 0, int(f*float64(len(trunk)-1)), true)
+		g.grow(&g.dend, &g.spines, p.x, p.y, a+side*1.0, apL*0.42, 0.75, 0.5, 2, 3, mix(4011+uint32(k)), 0, int(f*float64(len(trunk)-1)), true)
 	}
 	// Basal dendrites radiate from the soma's lower half and sides.
 	basal := []struct{ ang, length float64 }{
@@ -225,10 +228,10 @@ func (g *neuronGeom) buildDendrites() {
 		{math.Pi * 0.18, 0.15}, {-math.Pi * 0.12, 0.11},
 	}
 	for k, b := range basal {
-		a := b.ang + (hash01(k, 4021)-0.5)*0.25
+		a := b.ang + (hash01(k, mix(4021))-0.5)*0.25
 		e := g.somaEdge(a)
-		l := scale * b.length * (0.85 + 0.3*hash01(k, 4022))
-		g.grow(&g.dend, &g.spines, sx+math.Cos(a)*e, sy+math.Sin(a)*e, a, l, 1.2*u, 0.7*u, 0, depth, 4031+uint32(k)*13, -1, 0, true)
+		l := scale * b.length * (0.85 + 0.3*hash01(k, mix(4022)))
+		g.grow(&g.dend, &g.spines, sx+math.Cos(a)*e, sy+math.Sin(a)*e, a, l, 1.2*u, 0.7*u, 0, depth, mix(4031+uint32(k)*13), -1, 0, true)
 	}
 	// Tip paths: from each leaf back down its ancestors to the soma.
 	isParent := make([]bool, len(g.dend))

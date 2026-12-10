@@ -66,15 +66,18 @@ const (
 )
 
 type physarumBio struct {
-	sim *physarumSim
+	sim  *physarumSim
+	seed uint32 // the showing the dish was set up for
 }
 
 // ensure sets the dish up the first time it is needed — by draw, readout, advance or Enter,
-// whichever comes first — already grown into a network. It is the same dish every time, so
-// a frame drawn before the first tick and the one after it match.
-func (s *physarumBio) ensure() *physarumSim {
-	if s.sim == nil {
-		s.sim = newPhysarumDish(0x5EED)
+// whichever comes first — already grown into a network. It is the same dish every time for a
+// showing, so a frame drawn before the first tick and the one after it match; each showing
+// (seed) lays its oat flakes out in its own places and grows its own network between them
+// (seed 0 is the classic dish).
+func (s *physarumBio) ensure(st ambientState) *physarumSim {
+	if s.sim == nil || s.seed != st.seed {
+		s.sim, s.seed = newPhysarumDish(st.mix(0x5EED)), st.seed
 	}
 	return s.sim
 }
@@ -225,7 +228,7 @@ func phDrive(st ambientState) int { return int(st.energy()*64 + 0.5) }
 func phRate(st ambientState) int { return phIdleRate + phDrive(st)*(phTypingRate-phIdleRate)/64 }
 
 func (s *physarumBio) advance(st ambientState, tick int) {
-	sim := s.ensure()
+	sim := s.ensure(st)
 	sim.eager = phDrive(st) * 4
 	sim.acc += phRate(st)
 	for ; sim.acc >= 256; sim.acc -= 256 {
@@ -237,15 +240,16 @@ func (s *physarumBio) advance(st ambientState, tick int) {
 }
 
 func (s *physarumBio) send(st ambientState, tick int) {
-	sim := s.ensure()
+	sim := s.ensure(st)
 	sim.drops++
-	sim.dropOat(uint32(int(wrapModF(st.eventPos, 1<<20))))
+	// Where it lands: Enter's own spot, different again in another showing.
+	sim.dropOat(st.mix(uint32(int(wrapModF(st.eventPos, 1<<20)))))
 }
 
 func (s *physarumBio) readout(st ambientState, tick int) string {
-	return phReadout(s.ensure())
+	return phReadout(s.ensure(st))
 }
 
 func (s *physarumBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
-	drawPhysarum(c, an, s.ensure(), st)
+	drawPhysarum(c, an, s.ensure(st), st)
 }

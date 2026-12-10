@@ -150,15 +150,49 @@ type abyssBio struct {
 
 	alarm   bool
 	alarmAt int
+	alarmLk abyssAlarmLook // how this alarm's light races round
+
+	seed   uint32    // the showing it was set up for
+	wander [2]uint32 // the salts of the jellies' slow wandering (a showing's paths)
+}
+
+// abyssAlarmLook is how one alarm plays: how many heads of light chase round the bell, which
+// way, how fast (ticks a lap) and from where. The classic alarm is two heads racing one way
+// round every 14 ticks.
+type abyssAlarmLook struct {
+	heads    int
+	dir, lap float64
+	from     float64 // radians
+}
+
+var abyssClassicAlarm = abyssAlarmLook{heads: 2, dir: 1, lap: abyssAlarmLap}
+
+// abyssAlarmFor is Enter's alarm: each one races round its own way (seed 0: the classic one).
+func abyssAlarmFor(st ambientState, n int) abyssAlarmLook {
+	if st.seed == 0 {
+		return abyssClassicAlarm
+	}
+	ev := st.eventKey()*7 + n
+	lk := abyssAlarmLook{heads: 1 + st.pick(7111, ev, 3), dir: 1, lap: abyssAlarmLap * (1 + float64(0.2*st.vary(7112, ev))),
+		from: float64(math.Pi * st.vary(7113, ev))}
+	if st.chance(7114, ev, 0.4) {
+		lk.dir = -1
+	}
+	return lk
 }
 
 func (s *abyssBio) start(st ambientState) {
-	*s = abyssBio{started: true}
+	*s = abyssBio{started: true, seed: st.seed, wander: [2]uint32{st.mix(7101), st.mix(7102)}}
 	for i := range s.j {
 		k := abyssKinds[i]
 		jl := &s.j[i]
 		jl.x, jl.y = k.homeX, k.homeY
 		jl.q = k.phase
+		// A showing finds the far jellies at their own points in their strokes (the pale
+		// medusa always opens just after one).
+		if off := st.pick(7104, i, int(k.tc+k.tr+k.rest)); off != 0 && i != abyssMedusa {
+			jl.q = wrapModF(k.phase+float64(off), k.tc+k.tr+k.rest)
+		}
 		jl.tc, jl.tr, jl.amp = k.tc, k.tr, 1
 		jl.rest = k.rest
 		for h := range jl.hist {
@@ -175,32 +209,35 @@ func (s *abyssBio) start(st ambientState) {
 	}
 }
 
+// fresh reports a scene not yet set up for this showing.
+func (s *abyssBio) fresh(st ambientState) bool { return !s.started || s.seed != st.seed }
+
 // view is the state to draw: the live one, or (before the first tick) a scene already
 // running for a few seconds with the same stimulus, alarm included.
 func (s *abyssBio) view(st ambientState) *abyssBio {
-	if s.started {
+	if !s.fresh(st) {
 		return s
 	}
 	tmp := &abyssBio{}
 	tmp.start(st)
 	if st.event > 0 {
-		tmp.alarm, tmp.alarmAt = true, tmp.now-st.eventAge()
+		tmp.alarm, tmp.alarmAt, tmp.alarmLk = true, tmp.now-st.eventAge(), abyssAlarmFor(st, 0)
 	}
 	return tmp
 }
 
 func (s *abyssBio) advance(st ambientState, tick int) {
-	if !s.started {
+	if s.fresh(st) {
 		s.start(st)
 	}
 	s.step(st.energy())
 }
 
 func (s *abyssBio) send(st ambientState, tick int) {
-	if !s.started {
+	if s.fresh(st) {
 		s.start(st)
 	}
-	s.alarm, s.alarmAt = true, s.now
+	s.alarm, s.alarmAt, s.alarmLk = true, s.now, abyssAlarmFor(st, s.now)
 }
 
 // alarmAge is the burglar alarm's age in ticks, or -1 when it isn't running.
@@ -241,8 +278,8 @@ func (s *abyssBio) step(energy float64) {
 		}
 		// Where it wants to be: its home, wandering slowly, a little higher when stirred up,
 		// and clear of the others.
-		tx := k.homeX + float64(0.2*(2*abyssNoise(float64(n*0.0021)+float64(float64(i)*17.3), 7101)-1))
-		ty := k.homeY + float64(0.12*(2*abyssNoise(float64(n*0.0017)+float64(float64(i)*5.1), 7102)-1)) - float64(0.1*energy)
+		tx := k.homeX + float64(0.2*(2*abyssNoise(float64(n*0.0021)+float64(float64(i)*17.3), s.wander[0])-1))
+		ty := k.homeY + float64(0.12*(2*abyssNoise(float64(n*0.0017)+float64(float64(i)*5.1), s.wander[1])-1)) - float64(0.1*energy)
 		ty = math.Max(ty, -0.8+float64(1.3*k.h)) // keep the bell clear of the top
 		for o := range s.j {
 			if o == i {

@@ -35,14 +35,15 @@ func dnaLetter(b int) byte      { return "ATGC"[b] }
 func dnaBaseMat(b int) pixelMat { return [4]pixelMat{matDNAA, matDNAT, matDNAG, matDNAC}[b] }
 
 // dnaBase is strand A's base at pair k, for any k: a long, gently patchy sequence (stretches
-// a little AT-rich or GC-rich, as real genomes are).
-func dnaBase(k int) int {
+// a little AT-rich or GC-rich, as real genomes are). Each showing reads a different stretch
+// of it (the seed reseeds it; seed 0 is the classic sequence).
+func dnaBase(seed uint32, k int) int {
 	n := k * 7919
-	at := 0.38 + float64(0.24*dnaSmooth(0.3, 0.7, dnaNoise(float64(k)/23, 4405)))
-	if hash01(n, 4401) < at {
-		return dnaA + int(hash01(n, 4402)*2)
+	at := 0.38 + float64(0.24*dnaSmooth(0.3, 0.7, dnaNoise(float64(k)/23, varyMix(seed, 4405))))
+	if hash01(n, varyMix(seed, 4401)) < at {
+		return dnaA + int(hash01(n, varyMix(seed, 4402))*2)
 	}
-	return dnaG + int(hash01(n, 4403)*2)
+	return dnaG + int(hash01(n, varyMix(seed, 4403))*2)
 }
 
 // Strands: A runs 5'→3' with increasing k (down the screen); B, antiparallel, pairs with it.
@@ -52,11 +53,11 @@ const (
 )
 
 // dnaTrackBase is the base strand tr carries at pair k.
-func dnaTrackBase(tr, k int) int {
+func dnaTrackBase(seed uint32, tr, k int) int {
 	if tr == dnaTrB {
-		return dnaComp(dnaBase(k))
+		return dnaComp(dnaBase(seed, k))
 	}
-	return dnaBase(k)
+	return dnaBase(seed, k)
 }
 
 // dnaPlus reports a strand running 5'→3' towards increasing k.
@@ -163,13 +164,15 @@ func (l dnaLesion) unpaired(k int) bool {
 
 // dnaPickSite chooses where a photon strikes: a pair of adjacent pyrimidines on one strand —
 // thymines if it can — near the middle of the view (pair centre), clear of other lesions.
-func dnaPickSite(centre int, seed float64, others []dnaLesion) (dnaLesion, bool) {
-	off := (hash01(int(wrapModF(seed*7.3, 1<<20)), 4421) - 0.5) * 8
+// aim salts where it aims (up to 4 pairs either way) and ttPull is how strongly it favours
+// a thymine pair (6 classically; below 0 it favours a C/T pair, still a pyrimidine dimer).
+func dnaPickSite(seq uint32, centre int, seed float64, aim uint32, ttPull float64, others []dnaLesion) (dnaLesion, bool) {
+	off := (hash01(int(wrapModF(seed*7.3, 1<<20)), aim) - 0.5) * 8
 	target := centre + int(math.Round(off))
 	best, bestScore := dnaLesion{}, math.Inf(-1)
 	for _, tr := range [2]int{dnaTrA, dnaTrB} {
 		for k := centre - 9; k <= centre+9; k++ {
-			b0, b1 := dnaTrackBase(tr, k), dnaTrackBase(tr, k+1)
+			b0, b1 := dnaTrackBase(seq, tr, k), dnaTrackBase(seq, tr, k+1)
 			if !dnaPyrimidine(b0) || !dnaPyrimidine(b1) {
 				continue
 			}
@@ -187,7 +190,7 @@ func dnaPickSite(centre int, seed float64, others []dnaLesion) (dnaLesion, bool)
 			}
 			score := -math.Abs(float64(k - target))
 			if l.tt {
-				score += 6
+				score += ttPull
 			}
 			if score > bestScore {
 				best, bestScore = l, score

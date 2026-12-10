@@ -133,7 +133,7 @@ func (s *turingBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int
 	s.fld.layers(ly)
 	tx, ty := turTaps(c.w, g.cx), turTaps(c.h, g.cy)
 	seg, p := turSched(s.steps)
-	from, to := turRegimeOf(seg-1), turRegimeOf(seg)
+	from, to := turRegimeOf(s.seed, seg-1), turRegimeOf(s.seed, seg)
 	for y := 0; y < c.h; y++ {
 		Y := float32((float64(y) + 0.5 - g.cy) / g.hy)
 		Y2 := float32(Y * Y)
@@ -207,7 +207,7 @@ func (s *turingBio) drawWound(c *dotCanvas, g turGeom, st ambientState) {
 	ph := st.eventPhase()
 	wx := g.cx + float64((s.woundX-turN/2)*turScale)
 	wy := g.cy + float64((s.woundY-turN/2)*turScale)
-	r := float64(turWound*turScale) * (0.85 + float64(0.35*ph))
+	r := float64(s.woundR*turScale) * (0.85 + float64(0.35*ph))
 	fade := 1 - ph
 	c.use(matFlash)
 	ink := inkLight

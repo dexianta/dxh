@@ -6,7 +6,9 @@ package pixel
 // they make is drawn as pigment, lit from the upper left, at full strength in a soft-edged
 // patch in the open space and faintly beyond it. Over about 23 minutes at rest the reaction's
 // rates walk round six named regimes of the Gray–Scott model: leopard spots → labyrinth →
-// holes → coral → mitosis → worms → back. Each new regime blooms out from a point near the
+// holes → coral → mitosis → worms → back. (A varied showing opens on leopard spots too, but
+// walks the other five in its own order each lap, and lays its opening spots and the points
+// the regimes bloom from out its own way.) Each new regime blooms out from a point near the
 // middle (about 100 s), then holds (about 130 s). Typing runs the chemistry faster (5 steps a
 // tick at rest, up to 20). Enter wipes a patch clean, leaving one seed in its middle, and the
 // pattern grows back into it.
@@ -111,9 +113,11 @@ type turingBio struct {
 
 	wounds         int // Enter presses (seeds where the next wound goes)
 	woundX, woundY float64
-	woundAt        int // step the last wound was made (-1: none)
+	woundR         float64 // the last wound's radius (cells)
+	woundAt        int     // step the last wound was made (-1: none)
 
 	scratch turLayers // draw's working buffers (no state: rebuilt every frame)
+	seed    uint32    // the showing the skin was set up for
 }
 
 // turSched is where the walk is at step n: segment seg (regime seg mod len, blooming out of
@@ -124,17 +128,35 @@ func turSched(n int) (seg int, p float64) {
 	return seg, clampF(float64(into)/turTrans, 0, 1)
 }
 
-func turRegimeOf(seg int) turRegime { return turRegimes[wrapMod(seg, len(turRegimes))] }
+// turRegimeIdx is which regime segment seg holds. Every lap of the walk opens on leopard
+// spots; the classic walk (seed 0) then goes labyrinth, holes, coral, mitosis, worms, and a
+// varied showing takes those five in its own order each lap.
+func turRegimeIdx(seed uint32, seg int) int {
+	n := len(turRegimes)
+	r := wrapMod(seg, n)
+	if seed == 0 || r == 0 {
+		return r
+	}
+	lap := (seg - r) / n
+	order := [len(turRegimes) - 1]int{1, 2, 3, 4, 5}
+	for i := len(order) - 1; i > 0; i-- { // a shuffle keyed on the lap
+		j := varyPick(seed, 6141, lap*8+i, i+1)
+		order[i], order[j] = order[j], order[i]
+	}
+	return order[r-1]
+}
+
+func turRegimeOf(seed uint32, seg int) turRegime { return turRegimes[turRegimeIdx(seed, seg)] }
 
 func (s *turingBio) ensure(st ambientState) {
-	if s.fld != nil {
+	if s.fld != nil && s.seed == st.seed {
 		return
 	}
-	*s = turingBio{seg: -1, woundAt: -1, scratch: s.scratch}
+	*s = turingBio{seg: -1, woundAt: -1, scratch: s.scratch, seed: st.seed}
 	s.fld = newTurField()
 	s.steps = turOpenAt - turWarm
 	s.syncParams()
-	turSeedSpots(s.fld, uint32(wrapModF(st.pos, 1<<16)))
+	turSeedSpots(s.fld, st.mix(uint32(wrapModF(st.pos, 1<<16))))
 	for i := 0; i < turWarm; i++ {
 		s.fld.step(1)
 	}
@@ -148,10 +170,10 @@ func (s *turingBio) syncParams() {
 		return
 	}
 	if seg != s.seg {
-		s.bloom = newTurBloom(seg)
+		s.bloom = newTurBloom(seg, s.seed)
 	}
 	s.seg, s.phase = seg, float32(p)
-	from, to := turRegimeOf(seg-1), turRegimeOf(seg)
+	from, to := turRegimeOf(s.seed, seg-1), turRegimeOf(s.seed, seg)
 	if p >= 1 {
 		s.fld.setFK(to.f, to.k)
 		return
@@ -207,11 +229,13 @@ func (s *turingBio) rescue() {
 func (s *turingBio) send(st ambientState, tick int) {
 	s.ensure(st)
 	s.wounds++
+	// Each wound somewhere else near the middle, and a little smaller or larger.
 	h := int(wrapModF(st.eventPos, 1<<20)) + s.wounds*31
-	s.woundX = turN/2 + (hash01(h, 6111)-0.5)*30
-	s.woundY = turN/2 + (hash01(h, 6112)-0.5)*30
+	s.woundX = turN/2 + (hash01(h, st.mix(6111))-0.5)*30
+	s.woundY = turN/2 + (hash01(h, st.mix(6112))-0.5)*30
+	s.woundR = turWound * (1 + float64(0.2*st.vary(6113, h)))
 	s.woundAt = s.steps
-	turWipe(s.fld, s.woundX, s.woundY, turWound)
+	turWipe(s.fld, s.woundX, s.woundY, s.woundR)
 	turDrop(s.fld, s.woundX, s.woundY, 3.5)
 }
 
@@ -221,9 +245,9 @@ func (s *turingBio) readout(st ambientState, tick int) string {
 		return "wiped · regrowing"
 	}
 	seg, p := turSched(s.steps)
-	to := turRegimeOf(seg)
+	to := turRegimeOf(s.seed, seg)
 	if p < 1 {
-		return turRegimeOf(seg-1).name + " → " + to.name
+		return turRegimeOf(s.seed, seg-1).name + " → " + to.name
 	}
 	return to.name + " · " + to.fk
 }

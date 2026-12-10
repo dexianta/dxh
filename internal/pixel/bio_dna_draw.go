@@ -172,13 +172,14 @@ type dnaView struct {
 	mo    dnaMotion
 	clock float64
 	les   []dnaLesion
+	seq   uint32 // the seed: which sequence this showing reads
 }
 
 func drawDNA(c *dotCanvas, an spaceAnchor, st ambientState, s *dnaBio) {
 	clock := dnaClock(st)
 	drawDNANucleoplasm(c, clock)
 	g := dnaFrame(c, an)
-	v := &dnaView{g: g, p: newDNAPainter(c, s.zbuf, g.top, g.bottom), mo: dnaMotionAt(st), clock: clock, les: s.active(st)}
+	v := &dnaView{g: g, p: newDNAPainter(c, s.zbuf, g.top, g.bottom), mo: dnaMotionAt(st), clock: clock, les: s.active(st), seq: st.seed}
 	s.zbuf = v.p.z
 	v.aura()
 	v.basePairs()
@@ -436,7 +437,7 @@ func (v *dnaView) basePair(k int) {
 	inner := 1 - float64(0.8*g.rt/g.r)
 	ax, ay, az, aph := v.point(dnaTrA, u, inner)
 	bx, by, bz, bph := v.point(dnaTrB, u, inner)
-	baseA := dnaTrackBase(dnaTrA, k)
+	baseA := dnaTrackBase(v.seq, dnaTrA, k)
 	hasA, hasB := v.has(dnaTrA, k), v.has(dnaTrB, k)
 	paired := hasA && hasB
 	for _, l := range v.les {
@@ -486,7 +487,7 @@ func (v *dnaView) basePair(k int) {
 // reaching that share of the way.
 func (v *dnaView) base(tr, k int, x0, y0, z0, x1, y1, z1, reach, near float64) {
 	g := v.g
-	b := dnaTrackBase(tr, k)
+	b := dnaTrackBase(v.seq, tr, k)
 	mat := dnaBaseMat(b)
 	// A welded dimer leans towards its partner and turns violet.
 	var lean float64
@@ -662,7 +663,7 @@ func (v *dnaView) oligo(l dnaLesion, lo, hi int, lift, curl, vis float64) {
 	}
 	for k := lo; k <= hi; k++ {
 		x, y, _ := at(v.u(k))
-		mat := dnaBaseMat(dnaTrackBase(l.track, k))
+		mat := dnaBaseMat(dnaTrackBase(v.seq, l.track, k))
 		if k == l.k || k == l.k+1 {
 			mat = matDNAUV
 		}
