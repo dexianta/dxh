@@ -260,7 +260,7 @@ func TestPhysarumOpensOnAGrownNetwork(t *testing.T) {
 		}
 		oats = append(oats, [2]int32{sim.oats[1].x, sim.oats[1].y})
 	}
-	if oats[0] == oats[2] {
+	if oats[0] == oats[len(oats)-1] {
 		t.Fatal("a varied showing should lay its oats out elsewhere")
 	}
 }

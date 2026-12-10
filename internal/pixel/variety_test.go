@@ -1,6 +1,7 @@
 package pixel
 
 import (
+	"flag"
 	"image"
 	"image/color"
 	"image/draw"
@@ -11,8 +12,17 @@ import (
 )
 
 // varietySeeds are the seeds scene tests loop their invariants over: the classic scene (0)
-// and a handful of varied showings.
+// and a handful of varied showings; with -short (as CI runs, under the race detector) just
+// the classic and one varied showing (TestMain).
 var varietySeeds = []uint32{0, 1, replaySeed, 0xC0FFEE, 0x5EED5, 0xBADC0DE}
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if testing.Short() {
+		varietySeeds = []uint32{0, replaySeed}
+	}
+	os.Exit(m.Run())
+}
 
 // At seed 0 every helper is neutral, so the classic scenes draw exactly as they always did;
 // at any other seed they vary, deterministically.

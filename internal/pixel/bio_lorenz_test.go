@@ -152,7 +152,7 @@ func TestLorenzEnterTiming(t *testing.T) {
 			pooled, varied = pooled+split, varied+1
 		}
 	}
-	if pooled < 44*varied {
+	if varied >= 3 && pooled < 44*varied { // an average needs a few showings (-short runs one)
 		t.Errorf("varied showings: the twins ended up on different wings in only %d of %d releases", pooled, 50*varied)
 	}
 }

@@ -466,7 +466,7 @@ func TestATPMovesCalmlyAndSmoothly(t *testing.T) {
 			vel, maxMove, maxFlip, maxPeak float64
 		}{{0, 0.8, 0.075, 0.14}, {MaxVel, 2.7, 0.21, 0.25}} {
 			for si, start := range []float64{0, 777, 5e4, 0, 777, 5e4} {
-				mo := Motion{Pos: start, Seed: varietySeeds[si/3*2]} // seed 0, then a varied one
+				mo := Motion{Pos: start, Seed: varietySeeds[min(si/3*2, len(varietySeeds)-1)]} // seed 0, then a varied one
 				for i := 0; i < 20; i++ {
 					mo.Vel = tc.vel
 					mo.Step(SceneATP, true)
