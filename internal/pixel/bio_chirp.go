@@ -100,6 +100,13 @@ const (
 	chirpIdleRate  = 3.0   // screen seconds per unit of idle drift (drift grows 0.04 a 120 ms tick)
 	chirpTypeRate  = 0.045 // screen seconds per dot typed (flat out, 2.2× idle)
 	chirpEnterLife = 40.0  // ticks Enter's detector traces stay
+
+	// The loop's phases, in physical time (GM/c³ from the peak), shared by the readout and the
+	// trivia notes.
+	chirpLateT   = -110.0 // the late inspiral, the chirp proper, from here (57 Hz)…
+	chirpMergeT  = -20.0  // …the shadows run together from here (98 Hz)…
+	chirpRingT   = 6.0    // …the remnant rings down from here…
+	chirpRingEnd = 50.0   // …to here; then it settles (to chirpEndM) and holds
 )
 
 // chirpBio remembers when Enter showed the detectors (by idle drift, which only runs while the
@@ -167,9 +174,9 @@ func (s *chirpBio) readout(st ambientState, tick int) string {
 	case t < m.tPeak-1:
 		km := math.Round(float64(m.sepAt(t)*chirpKmPerM)/10) * 10
 		return fmt.Sprintf("f = %.0f Hz · a = %.0f km", f/chirpMs, km)
-	case t < 6:
+	case t < chirpRingT:
 		return "merger · 62 M☉"
-	case t < 50:
+	case t < chirpRingEnd:
 		return fmt.Sprintf("ringdown · %.0f Hz", f/chirpMs)
 	case t < chirpEndM:
 		return "62 M☉ · spin 0.67"
