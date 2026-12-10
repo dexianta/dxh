@@ -2830,6 +2830,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	bridgeSock := m.bridgeSockPath
 	perms := m.providerPermissionsLocked(harness)
 	taskName := ""
+	parentTaskID := ""
 	bridgeToken := ""
 	forkSession := false
 	var priorTimeline []TimelineItem
@@ -2838,6 +2839,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 			bridgeToken = ensureBridgeTokenLocked(mt)
 		}
 		taskName = mt.task.Name
+		parentTaskID = mt.task.ParentTaskID
 		if mt.forkNextResume {
 			forkSession = true
 			mt.forkNextResume = false
@@ -2855,7 +2857,8 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	if bridgeSock != "" {
 		env = append(env, "DXH_BRIDGE_SOCK="+bridgeSock, "DXH_TASK_TOKEN="+bridgeToken)
 	}
-	opts := adapter.StartOptions{Cwd: cwd, Model: model, Effort: effort, Permissions: perms, Env: env, ForkSession: forkSession}
+	opts := adapter.StartOptions{Cwd: cwd, Model: model, Effort: effort, Permissions: perms, Env: env, ForkSession: forkSession,
+		AppendSystemPrompt: m.backgroundFirstFor(harness, parentTaskID)}
 
 	startFresh := func() (adapter.Adapter, string, error) {
 		var lastErr error

@@ -816,6 +816,16 @@ func TestAdapterPermissionArgsAndParams(t *testing.T) {
 	if !strings.Contains(clBypass, "--permission-mode bypassPermissions --allow-dangerously-skip-permissions") {
 		t.Fatalf("expected claude bypassPermissions + allow-dangerously-skip-permissions, got %q", clBypass)
 	}
+	// An instruction to append goes to claude's system prompt, on a fresh start and a resume.
+	for _, resume := range []bool{false, true} {
+		args := claudeLaunchArgs(StartOptions{AppendSystemPrompt: "run long work in the background"}, "sid-1", resume)
+		if n := len(args); n < 2 || args[n-2] != "--append-system-prompt" || args[n-1] != "run long work in the background" {
+			t.Fatalf("resume=%v: expected the instruction appended, got %q", resume, args)
+		}
+	}
+	if strings.Contains(clDef, "--append-system-prompt") {
+		t.Fatalf("with nothing to append, claude's args shouldn't carry the flag: %q", clDef)
+	}
 }
 
 func TestEventBusNeverDropsTurnDoneUnderDeltaBurst(t *testing.T) {

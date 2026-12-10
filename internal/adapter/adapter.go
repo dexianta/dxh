@@ -28,6 +28,9 @@ type StartOptions struct {
 	BinaryPath  string                   // optional override; defaults to standard PATH lookup
 	RawLog      io.Writer                // optional wire logger for raw stdin/stdout JSON lines
 	ForkSession bool                     // when resuming (e.g. Claude --fork-session), branch a new native session ID
+	// AppendSystemPrompt is added to the end of the harness's system prompt, where it supports
+	// that (claude's --append-system-prompt), on both a fresh start and a resume.
+	AppendSystemPrompt string
 }
 
 // Adapter is the minimal 6-method contract every harness backend implements.

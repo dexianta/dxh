@@ -4092,6 +4092,25 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		m.openLog(modeChat)
 		return m, nil
 
+	case "background":
+		on := !m.mgr.BackgroundFirst()
+		switch strings.ToLower(strings.TrimSpace(args)) {
+		case "on":
+			on = true
+		case "off":
+			on = false
+		}
+		if err := m.mgr.SetBackgroundFirst(on); err != nil {
+			m.setErrorToast("Save failed: " + err.Error())
+			return m, nil
+		}
+		if on {
+			m.setToast("Background-first ON · claude sessions started or resumed from now on (/reload restarts them)")
+		} else {
+			m.setToast("Background-first OFF · from the next claude session start or resume (/reload restarts them)")
+		}
+		return m, nil
+
 	case "sticky":
 		arg := strings.ToLower(strings.TrimSpace(args))
 		switch arg {

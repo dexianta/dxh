@@ -141,6 +141,9 @@ func claudeLaunchArgs(opts StartOptions, sessionID string, resume bool) []string
 			args = append(args, "--allow-dangerously-skip-permissions")
 		}
 	}
+	if opts.AppendSystemPrompt != "" {
+		args = append(args, "--append-system-prompt", opts.AppendSystemPrompt)
+	}
 	return args
 }
 

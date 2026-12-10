@@ -79,6 +79,7 @@ For an endpoint with authentication, paste its API key in the form. dxh saves it
 </p>
 
 - **Chat view.** Follow streamed replies and tool progress inside full-turn bracket rails. File reads and edits are grouped, with details available through `/expand`. On wide terminals (`≥ 150` cols), a left margin gutter shows per-turn marginalia (turn index & time, edited filenames, test/build/commit/error badges, harness switches, context %, and duration). While you scroll a long turn, when it was asked stays at the top of the gutter and its elapsed time at the bottom.
+- **Keep talking while claude works.** A claude session queues your new messages until its turn ends, so dxh asks claude to run long work (builds, test suites, long searches) in the background and end its turn: your next message goes straight in, and claude carries on when the work finishes. `/background off` lets it work in the foreground again. Sessions another agent spawned aren't asked, since that agent is waiting on their answer; codex takes new messages mid-turn anyway.
 - **Smooth reading & sticky question header.** Scrolling up pins your viewport while new output streams in (showing a clickable `↓ New content` divider) and persists your scroll spot per session. On long replies, the turn's question pins to the top of the viewport — click it to jump back, click `[✕]` to hide it, or toggle with `/sticky`.
 - **Background work.** See when subagents and shell tasks are active. Send a follow-up when the main agent is ready, even if a subagent is still running.
 - **Work survives restarts.** dxh keeps a journal of what each agent it runs is doing. `/reload` and self-updates pause running turns, background agents, and shells, then resume them once dxh is back. If dxh crashes or its terminal closes, the next start picks that work back up. Sessions only waiting on you (no background work) are never woken. A deliberate quit stops background work and marks the session `⏸` until the next `/reload`.
@@ -195,6 +196,7 @@ Type `/` at the start of the composer to see available commands.
 - `/model` / `/permission` / `/usage` / `/skills` / `/theme` — model & effort, permissions & safety guard, 5h/weekly limits, skills browser, or live color themes
 - `/diff` / `/compact` / `/copy [code|N|!]` / `/find` / `/notify` — git diffs, context compaction, clipboard copy, chat search, and desktop alerts
 - `/log` — recent toasts and errors (errors show in red for 8s, then stay here). `L` in Catalog.
+- `/background [on|off]` — ask claude to run long work in the background so you can keep talking (on by default; applies to sessions started or resumed from then on)
 - `/sticky [on|off]` — show or hide the pinned question header while scrolling through long answers (clicking `[✕]` hides it too).
 - `/pixel [on|off|color|mono|trivia|<scene>]` — ambient braille art in the blank space around the chat, driven by your typing, with notes on what it shows (remembered across restarts)
 - `/tips [on|off]` — show or hide the ✦ tip card in Chat (remembered across restarts). Tips never show while a permission prompt, question, `/btw` or shell card, or the background-task dock is up.

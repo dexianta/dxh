@@ -224,6 +224,16 @@ var slashCommands = []slashCommand{
 	},
 	{Name: "log", Desc: "Show recent messages and errors (toasts you may have missed)", Details: "Opens the scrollable toast & error log sheet."},
 	{
+		Name:    "background",
+		Args:    "[on|off]",
+		Desc:    "Ask claude to run long work in the background so you can keep talking",
+		Details: "With it on (the default), claude runs builds, test suites and long searches in the background and ends its turn, so your next message goes straight in; it carries on when the work finishes. Applies to claude sessions started or resumed from now on.",
+		Options: []slashArgOption{
+			{Value: "on", Desc: "Long work in the background, so you can keep talking (default)"},
+			{Value: "off", Desc: "Let claude work in the foreground; new messages wait for its turn"},
+		},
+	},
+	{
 		Name:    "sticky",
 		Args:    "[on|off]",
 		Desc:    "Toggle sticky question header while scrolling long answers",
