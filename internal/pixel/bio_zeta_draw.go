@@ -301,17 +301,15 @@ func (v *zetaView) trail() {
 		a := (n.u - p.s) / zetaTrailS
 		mat, ink := zetaTrailStyle(a)
 		c.use(mat)
-		wide := a < 0.3 // the newest stretch is two dots wide
-		ux, uy := 0, 1  // the second dot sits across the line
-		if absInt(y-ly) > absInt(x-lx) {
-			ux, uy = 1, 0
-		}
+		// One dot wide all along, in front of the loops it crosses: the newest stretch stands
+		// out by its colour. A terminal cell shows one colour, so older loops' dots sharing a
+		// cell with the trail would take its colour and thicken it into blocks; the trail
+		// clears them from its cells instead (a second dot beside the line, as it once had,
+		// clumped the same way).
 		zetaLine(lx, ly, x, y, func(px, py int) {
 			if v.keep(px, py) {
+				zetaClaimCell(c, px, py)
 				c.set(px, py, ink)
-				if wide && c.at(px+ux, py+uy) < inkMid {
-					c.set(px+ux, py+uy, inkMid)
-				}
 			}
 		})
 		lx, ly = x, y
@@ -375,6 +373,19 @@ func zetaHalo(c *dotCanvas, cx, cy int, p float64) {
 			x, y := cx+roundInt(float64(float64(h.r*math.Cos(a))*zetaAspect)), cy+roundInt(float64(h.r*math.Sin(a)))
 			if !zetaCellTaken(c, x, y) {
 				c.set(x, y, ink)
+			}
+		}
+	}
+}
+
+// zetaClaimCell clears the dots in (x, y)'s terminal cell drawn in another colour than the
+// pen's, so what's drawn there next shows alone, in its own colour.
+func zetaClaimCell(c *dotCanvas, x, y int) {
+	x0, y0 := x-wrapMod(x, 2), y-wrapMod(y, 4)
+	for dy := 0; dy < 4; dy++ {
+		for dx := 0; dx < 2; dx++ {
+			if c.at(x0+dx, y0+dy) != inkNone && c.matAt(x0+dx, y0+dy) != c.pen {
+				c.clear(x0+dx, y0+dy)
 			}
 		}
 	}
