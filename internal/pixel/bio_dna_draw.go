@@ -323,23 +323,34 @@ func (v *dnaView) aura() {
 
 // backbone draws strand tr's sugar-phosphate backbone as a lit tube: a highlight along its
 // upper-left edge, shadow on the far edge, and the strand behind the axis dimmer.
+// dnaSliceGap is the most dots apart the backbone's cross-sections may fall on screen.
+const dnaSliceGap = 0.5
+
 func (v *dnaView) backbone(tr int) {
 	g := v.g
 	// The light comes from up the axis, the left and in front.
 	const lu, lv, lw = 0.62, -0.52, 0.59
 	speed := 1 + float64(2*math.Pi*dnaRadius/dnaPerTurn)
-	step := 0.3 / speed // pairs per sample
+	step := 0.3 / speed // pairs per sample, at most
 	h := g.half / g.b
-	n := int(2 * h / step)
-	for s := 0; s <= n; s++ {
-		u := -h + float64(float64(s)*step)
-		k := int(math.Floor(v.mo.z - u + 0.5))
-		if !v.has(tr, k) {
-			continue
-		}
+	// Cross-sections come at most dnaSliceGap dots apart on screen, so the tube fills solid.
+	// Spaced evenly along the axis instead, they fell up to 3 dots apart where the strand
+	// sweeps sideways over a crest; the gaps between them read as stripes fixed to the
+	// screen, the strand slid under them as it turned, and the crests shimmered.
+	for u := -h; u <= h; {
 		x, y, z, ph := v.point(tr, u, 1)
 		// The tube's direction on screen, from a neighbouring sample, and across it.
 		x2, y2, _, _ := v.point(tr, u+step, 1)
+		du := step
+		if d := math.Hypot(x2-x, y2-y); d > dnaSliceGap {
+			du = float64(step*dnaSliceGap) / d
+		}
+		uNow := u
+		u += du
+		k := int(math.Floor(v.mo.z - uNow + 0.5))
+		if !v.has(tr, k) {
+			continue
+		}
 		tx, ty := (x2-x)/dnaAspect, y2-y
 		tl := math.Hypot(tx, ty)
 		if tl == 0 {
