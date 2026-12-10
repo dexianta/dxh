@@ -89,11 +89,22 @@ type zetaNow struct {
 	pass  float64   // which pass this is (the clock's whole cycles)
 }
 
+// zetaOpenAt is the t this showing opens at (variety): zetaOpenT at seed 0, with the ninth
+// zero ahead; otherwise partway between two zeros, from the fourth ahead to the twentieth,
+// so a showing may open with a few loops drawn or with most of the rosette there.
+func zetaOpenAt(st ambientState, c *zetaCurve) float64 {
+	if st.seed == 0 {
+		return zetaOpenT
+	}
+	k := 3 + st.pick(0x7F01, 0, 17)
+	return c.zeros[k-1] + float64((c.zeros[k]-c.zeros[k-1])*(0.35+float64(0.25*(st.vary(0x7F02, 0)+1))))
+}
+
 func zetaAt(st ambientState) zetaNow {
 	c := zetaData()
 	last := c.zeroAt[len(c.zeroAt)-1]
 	end := c.pts[last].s
-	open := c.pts[c.atT(zetaOpenT)].s
+	open := c.pts[c.atT(zetaOpenAt(st, c))].s
 	clock := open + float64(st.drift*(zetaRestRate/warpIdleDrift)) + float64(st.pos*zetaTypeRate)
 	n := zetaNow{c: c, end: end, u: wrapModF(clock, end+zetaFadeS)}
 	n.pass = math.Round((clock - n.u) / (end + zetaFadeS))

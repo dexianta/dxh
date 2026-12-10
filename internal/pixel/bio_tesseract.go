@@ -72,10 +72,37 @@ type tesseractBio struct {
 	morph int // ticks into the morph (0: none)
 	cool  int // ticks before Enter may step the tour again
 	held  int // ticks since the polytope last changed
+	begun bool
 	zbuf  []int16
 	front []int32
 	proj  []tessProj
 }
+
+// begin opens the tour, once, on the showing's first polytope (variety): the tesseract at
+// seed 0 (where at is left as it is), otherwise one of tessOpeners.
+func (s *tesseractBio) begin(st ambientState) {
+	if s.begun {
+		return
+	}
+	s.begun = true
+	if st.seed != 0 && s.morph == 0 {
+		s.at = tessFirst(st.seed)
+	}
+}
+
+// shown is the polytope in view, without beginning the tour (for trivia, which only reads).
+func (s *tesseractBio) shown(st ambientState) int {
+	if !s.begun && st.seed != 0 && s.morph == 0 {
+		return tessFirst(st.seed)
+	}
+	return s.at
+}
+
+// tessOpeners are the polytopes a showing may open on: all but the 120-cell, whose 600
+// corners are a lot to meet first (the tour still comes to it).
+var tessOpeners = [...]int{tessT8, tessT16, tessT24, tessT600, tessT5}
+
+func tessFirst(seed uint32) int { return tessOpeners[varyPick(seed, 0x9B01, 0, len(tessOpeners))] }
 
 func (s *tesseractBio) step() {
 	s.to = (s.at + 1) % tessTour
@@ -84,6 +111,7 @@ func (s *tesseractBio) step() {
 }
 
 func (s *tesseractBio) advance(st ambientState, tick int) {
+	s.begin(st)
 	if s.morph > 0 {
 		s.morph++
 		if s.morph >= tessMorphTicks {
@@ -102,6 +130,7 @@ func (s *tesseractBio) advance(st ambientState, tick int) {
 
 // send steps the tour on, unless a morph is under way or only just done.
 func (s *tesseractBio) send(st ambientState, tick int) {
+	s.begin(st)
 	if s.morph > 0 || s.cool > 0 {
 		return
 	}
@@ -117,10 +146,12 @@ func (s *tesseractBio) morphT() float64 {
 }
 
 func (s *tesseractBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
+	s.begin(st)
 	drawTesseract(c, an, st, s)
 }
 
 func (s *tesseractBio) readout(st ambientState, tick int) string {
+	s.begin(st)
 	ps := tessPolytopes()
 	if s.morph > 0 {
 		p := ps[s.to]

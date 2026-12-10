@@ -155,12 +155,22 @@ const (
 // next one's place; a second, slower turn leans the rings' axis a little off the pole and
 // back, the leaning axis itself wandering round, so the tori breathe into Dupin cyclides and
 // back; and the camera bobs gently up and down.
+//
+// Variety: a showing opens at its own place in each of these turns — the fibres further round,
+// the rings leaning more or less and towards another side, the camera higher or lower.
 func hopfPoseAt(st ambientState) hopfPose {
 	flow := float64(st.drift*hopfIdleSpin) + float64(st.pos*hopfTypeSpin)
 	slow := st.drift + float64(st.pos*hopfTypeSlow)
-	tw := wrapModF(slow/80+0.25, 1) // the breathing: ~4 min at rest, opening half leaned
-	td := wrapModF(slow/140, 1)     // the lean's wander: ~7 min
-	te := wrapModF(slow/110, 1)     // the camera's bob: ~5½ min
+	var ow, od, oe float64
+	if st.seed != 0 {
+		flow += float64(math.Pi * (st.vary(0x8A02, 0) + 1))
+		ow = float64(0.2 * st.vary(0x8A02, 1))
+		od = float64(0.5 * (st.vary(0x8A02, 2) + 1))
+		oe = float64(0.5 * (st.vary(0x8A02, 3) + 1))
+	}
+	tw := wrapModF(slow/80+0.25+ow, 1) // the breathing: ~4 min at rest, opening half leaned
+	td := wrapModF(slow/140+od, 1)     // the lean's wander: ~7 min
+	te := wrapModF(slow/110+oe, 1)     // the camera's bob: ~5½ min
 	return hopfPose{
 		spin: 2 * math.Pi * wrapModF(flow/(2*math.Pi), 1),
 		tilt: float64(hopfTiltMax * (0.5 - float64(0.5*math.Cos(2*math.Pi*tw)))),

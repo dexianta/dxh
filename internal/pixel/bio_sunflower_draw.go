@@ -71,13 +71,46 @@ type sfView struct {
 	owner []int16
 	flut  float64 // the petals' clock
 	amp   float64 // how far they stir
+	vy    sfVariety
+}
+
+// sfVariety is a showing's small details (variety.go): the head turned to a different angle
+// as it opens, the shading's thresholds nudged so its gold and browns sit a shade lighter or
+// darker within the palette, and the petals' lengths, widths and curls dealt afresh.
+type sfVariety struct {
+	rot        float64 // the whole head's turn (turns)
+	lit, mid   float64 // a petal is lit above lit, golden above mid, else in shade
+	deep, warm float64 // seeds are deep brown below deep, warm brown above warm
+	salt       uint32  // mixed into the petals' and bracts' hashes
+}
+
+func sfVarietyFor(st ambientState) sfVariety {
+	if st.seed == 0 {
+		return sfVariety{lit: 0.8, mid: 0.42, deep: 0.3, warm: 0.68}
+	}
+	return sfVariety{
+		rot:  float64(0.5 * (st.vary(0x5D01, 0) + 1)),
+		lit:  0.8 + float64(0.06*st.vary(0x5D02, 0)),
+		mid:  0.42 + float64(0.06*st.vary(0x5D02, 1)),
+		deep: 0.3 + float64(0.06*st.vary(0x5D03, 0)),
+		warm: 0.68 + float64(0.06*st.vary(0x5D03, 1)),
+		salt: st.mix(0),
+	}
+}
+
+// turned is angle u (turns) with the head's turn added.
+func (v *sfView) turned(u float64) float64 {
+	if v.vy.rot == 0 {
+		return u
+	}
+	return wrapModF(u+v.vy.rot, 1)
 }
 
 func drawSunflower(c *dotCanvas, an spaceAnchor, st ambientState, s *sunflowerBio) {
 	if cap(s.owner) < c.w*c.h {
 		s.owner = make([]int16, c.w*c.h)
 	}
-	v := &sfView{c: c, g: sfFrame(c, an, st), st: st, owner: s.owner[:c.w*c.h]}
+	v := &sfView{c: c, g: sfFrame(c, an, st), st: st, owner: s.owner[:c.w*c.h], vy: sfVarietyFor(st)}
 	for i := range v.owner {
 		v.owner[i] = 0
 	}
@@ -184,7 +217,7 @@ func (v *sfView) florets(seeds []sfSeed) []sfSeed {
 		}
 		rho := math.Sqrt(n / g.m)
 		r := g.R * rho
-		u := wrapModF(-float64(float64(j)*sfGolden)-float64(float64(j-1)*del), 1)
+		u := v.turned(wrapModF(-float64(float64(j)*sfGolden)-float64(float64(j-1)*del), 1))
 		sn, cs := math.Sincos(2 * math.Pi * u)
 		px, py := float64(r*cs), float64(r*sn)
 		nb := n + float64((hash01(j, 6201)-0.5)*7)
@@ -204,9 +237,9 @@ func (v *sfView) florets(seeds []sfSeed) []sfSeed {
 			light := (-float64(px*0.6) + float64(py*0.8)) / g.R
 			q := (rho-rho2)/math.Max(0.05, 1-rho2) + float64(0.16*light) + float64(0.05*(hash01(j, 6202)-0.5))
 			switch {
-			case q < 0.3:
+			case q < v.vy.deep:
 				mat = matSunSeedDeep
-			case q < 0.68:
+			case q < v.vy.warm:
 				mat = matSunSeed
 			default:
 				mat = matSunSeedWarm
@@ -409,10 +442,10 @@ func (v *sfView) petal(i int) {
 	g := &v.g
 	grow := sfGrowth(v.st)
 	unfurl := 0.82 + float64(0.18*smoothstep(0, 0.55, grow))
-	h1, h2, h3 := hash01(i, 6301), hash01(i, 6302), hash01(i, 6303)
+	h1, h2, h3 := hash01(i, 6301^v.vy.salt), hash01(i, 6302^v.vy.salt), hash01(i, 6303^v.vy.salt)
 	stir := v.amp * (2*noise1(v.flut+float64(7.3*float64(i)), 6304) - 1)
 	breathe := 1 + float64(0.03*(2*noise1(float64(v.flut*0.7)+float64(3.1*float64(i)), 6305)-1))
-	rest := 2 * math.Pi * wrapModF(float64(float64(i)*sfGolden), 1)
+	rest := 2 * math.Pi * v.turned(wrapModF(float64(float64(i)*sfGolden), 1))
 	ang := rest + float64(0.5*stir)
 	ux, uy := math.Cos(ang), math.Sin(ang)
 	lx, ly := math.Cos(rest), math.Sin(rest) // lit as it lies at rest, so a stir moves it without flickering its shading
@@ -420,7 +453,7 @@ func (v *sfView) petal(i int) {
 	l := g.R * sfPetalLen * (0.86 + float64(0.24*h1)) * unfurl * breathe
 	w := g.R * sfPetalHalf * (0.85 + float64(0.3*h2)) * (0.9 + float64(0.1*unfurl))
 	bend := l * (float64(0.16*(h3-0.5)) + stir)
-	nb := hash01(i, 6306)
+	nb := hash01(i, 6306^v.vy.salt)
 	back := 0.0 // the outer whorl, behind, a little in the shade of the inner
 	if i >= 21 {
 		back = 0.1
@@ -446,9 +479,9 @@ func (v *sfView) petal(i int) {
 			switch {
 			case t < 0.07+float64(0.04*nb):
 				return inkHero, matSunPetalDim, true
-			case lum > 0.8:
+			case lum > v.vy.lit:
 				return inkHero, matSunPetalLit, true
-			case lum > 0.42:
+			case lum > v.vy.mid:
 				return inkHero, matSunPetal, true
 			}
 			return inkHero, matSunPetalDim, true
@@ -459,14 +492,14 @@ func (v *sfView) petal(i int) {
 // bract draws involucral bract i (counting on past the rays), green, behind the petals.
 func (v *sfView) bract(i int) {
 	g := &v.g
-	h1 := hash01(i, 6311)
-	ang := 2 * math.Pi * wrapModF(float64(float64(i)*sfGolden), 1)
+	h1 := hash01(i, 6311^v.vy.salt)
+	ang := 2 * math.Pi * v.turned(wrapModF(float64(float64(i)*sfGolden), 1))
 	ux, uy := math.Cos(ang), math.Sin(ang)
 	base := g.R * 0.9
 	l := g.R * (0.3 + float64(0.12*h1))
 	v.paint(sfLeaf{
 		bx: float64(base * ux), by: float64(base * uy), ux: ux, uy: uy, l: l, w: g.R * 0.075,
-		bend: float64(l * 0.15 * (hash01(i, 6312) - 0.5)), id: int16(i + 1), profile: sfBractProfile,
+		bend: float64(l * 0.15 * (hash01(i, 6312^v.vy.salt) - 0.5)), id: int16(i + 1), profile: sfBractProfile,
 		shade: func(t, a float64) (uint8, pixelMat, bool) { return inkNear, matSunGreen, true },
 	})
 }

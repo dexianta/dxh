@@ -43,7 +43,7 @@ func (cv *penCurves) build(v *penView, hs []penHalf, unit float64) {
 			cv.ends = append(cv.ends, penEnd{a[1], int32(arc * 2)}, penEnd{a[2], int32(arc*2 + 1)})
 			for e := 0; e < 2; e++ {
 				x, y := v.at(a[1+e])
-				dx, dy := x-v.cx, y-v.cy
+				dx, dy := x-v.lx, y-v.ly
 				cv.when[arc][e] = math.Sqrt(float64(dx*dx)+float64(dy*dy)) / v.traceV
 			}
 			cv.length[arc] = float64(unit * penArcLen(hs[i].dart, k == 1))

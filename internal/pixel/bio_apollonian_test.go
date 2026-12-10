@@ -1,6 +1,7 @@
 package pixel
 
 import (
+	"fmt"
 	"image"
 	"math"
 	"os"
@@ -297,6 +298,14 @@ func TestApollonianReadoutAndToast(t *testing.T) {
 // numbers), the light only adds to the frame (nothing of the picture goes dark, the framing
 // holds), it is drawn round the middle of the frame, and it has gone when the event ends.
 func TestApollonianEnterLightsADescartesQuadruple(t *testing.T) {
+	for k, seed := range varietySeeds {
+		t.Run(fmt.Sprintf("seed %x", seed), func(t *testing.T) { testApollonianEnter(t, seed, float64(1+7*k)) })
+	}
+}
+
+// testApollonianEnter checks Enter at one showing's seed, fired typed distance at.
+func testApollonianEnter(t *testing.T, seed uint32, at float64) {
+	t.Helper()
 	for _, tc := range []struct {
 		name string
 		w, h int
@@ -312,6 +321,8 @@ func TestApollonianEnterLightsADescartesQuadruple(t *testing.T) {
 		seen := false
 		for age := 0; age <= pixelEventTicks; age++ {
 			st := apState(tc.T)
+			st.seed, st.pos = seed, at
+			st.drift -= at / apTypeLoop * apIdleLoop
 			st.eventPos = st.pos
 			st.drift += float64(age) * warpIdleDrift
 			plain := st

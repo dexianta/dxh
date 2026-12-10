@@ -87,18 +87,34 @@ type fourierBio struct {
 	prevN    float64
 	prevFade float64 // 1 → 0
 	enter    int     // ticks since Enter (fourierEnterLen or more: none showing)
+	seed     uint32  // the showing's seed: which drawing opens, and the order they come in
 
 	re, im, sre, sim []float64 // scratch for the curves
 }
 
-func (s *fourierBio) ensure() {
+// ensure starts the classic scene (seed 0), if it hasn't started.
+func (s *fourierBio) ensure() { s.ensureSeed(0) }
+
+// ensureSeed starts the scene, if it hasn't started, for a showing with this seed.
+func (s *fourierBio) ensureSeed(seed uint32) {
 	if s.started {
 		return
 	}
-	*s = fourierBio{started: true, prev: -1, speed: 1, enter: fourierEnterLen, phase: -fourierBloom, n: fourierStartTerms}
+	*s = fourierBio{started: true, prev: -1, speed: 1, enter: fourierEnterLen, phase: -fourierBloom, n: fourierStartTerms,
+		seed: seed, d: fourierFirst(seed)}
 	for i := 0; i < fourierOpenTicks; i++ {
 		s.step(0)
 	}
+}
+
+// fourierFirst is the drawing a showing opens on (variety): the first at seed 0, else any.
+func fourierFirst(seed uint32) int { return varyPick(seed, 0x6E01, 0, len(fourierShapes())) }
+
+// fourierNext is the drawing after d: the next in the list at seed 0; otherwise the showing
+// steps through the list by 1, 2, 3 or 4 (five drawings, so each stride still visits all).
+func fourierNext(seed uint32, d int) int {
+	n := len(fourierShapes())
+	return (d + 1 + varyPick(seed, 0x6E02, 0, n-1)) % n
 }
 
 // fourierGain is how many terms to add in a tick: at rest a drawing gains them until it
@@ -145,18 +161,18 @@ func (s *fourierBio) step(vel float64) {
 	}
 	if s.retract > fourierRetract {
 		s.prev, s.prevN, s.prevFade = s.d, s.n, 1
-		s.d = (s.d + 1) % len(shapes)
+		s.d = fourierNext(s.seed, s.d)
 		s.phase, s.n, s.ticks, s.retract = -fourierBloom, fourierStartTerms, 0, 0
 	}
 }
 
 func (s *fourierBio) advance(st ambientState, tick int) {
-	s.ensure()
+	s.ensureSeed(st.seed)
 	s.step(st.vel)
 }
 
 func (s *fourierBio) send(st ambientState, tick int) {
-	s.ensure()
+	s.ensureSeed(st.seed)
 	s.enter = 0
 }
 
@@ -181,12 +197,12 @@ func (s *fourierBio) grow() float64 {
 }
 
 func (s *fourierBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int) {
-	s.ensure()
+	s.ensureSeed(st.seed)
 	drawFourier(c, an, st, s)
 }
 
 func (s *fourierBio) readout(st ambientState, tick int) string {
-	s.ensure()
+	s.ensureSeed(st.seed)
 	sh := &fourierShapes()[s.d]
 	if e := s.enterPhase(st); e >= 0 {
 		return fmt.Sprintf("%d circles · %d%% of energy", fourierSkeleton, int(math.Round(100*sh.cum[fourierSkeleton])))

@@ -1,6 +1,7 @@
 package pixel
 
 import (
+	"fmt"
 	"image"
 	"math"
 	"os"
@@ -363,8 +364,15 @@ func TestHopfReadout(t *testing.T) {
 // Enter stays in the picture: the same framing, the pair lit — fibre a white, b in its own
 // colour — and over within a few seconds, back to the same picture it would have been.
 func TestHopfEnterLightsALinkedPairInPlace(t *testing.T) {
+	for _, seed := range varietySeeds {
+		t.Run(fmt.Sprintf("seed %x", seed), func(t *testing.T) { testHopfEnter(t, seed) })
+	}
+}
+
+func testHopfEnter(t *testing.T, seed uint32) {
+	t.Helper()
 	sz := hopfShotSizes()[0]
-	var mo, plain Motion
+	mo, plain := Motion{Seed: seed}, Motion{Seed: seed}
 	for i := 0; i < 40; i++ {
 		mo.Step(SceneHopf, true)
 		plain.Step(SceneHopf, true)

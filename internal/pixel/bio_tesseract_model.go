@@ -316,9 +316,16 @@ const (
 	tessYZRatio  = 0.382  // the yz plane turns this much slower (1/φ², never quite repeating)
 )
 
-// tessAngles are the xw and yz angles for a scene state, wrapped to a turn.
+// tessAngles are the xw and yz angles for a scene state, wrapped to a turn. Variety: a
+// showing opens at its own place in each turn (the same two planes, the same paces).
 func tessAngles(st ambientState) (xw, yz float64) {
 	turn := float64(st.drift*tessIdleTurn) + float64(st.pos*tessTypeTurn)
+	if st.seed != 0 {
+		a, b := float64(0.5*(st.vary(0x9B02, 0)+1)), float64(0.5*(st.vary(0x9B02, 1)+1))
+		xw = 2 * math.Pi * wrapModF(turn/(2*math.Pi)+a, 1)
+		yz = 2 * math.Pi * wrapModF(float64(turn*tessYZRatio)/(2*math.Pi)+b, 1)
+		return xw, yz
+	}
 	xw = 2 * math.Pi * wrapModF(turn/(2*math.Pi), 1)
 	yz = 2 * math.Pi * wrapModF(float64(turn*tessYZRatio)/(2*math.Pi), 1)
 	return xw, yz
