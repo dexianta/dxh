@@ -284,7 +284,7 @@ func Animated(scene Scene) bool {
 
 // Readout is the scene's live HUD figure ("P 33 ms", "Io's shadow on Jupiter", …).
 func (mo *Motion) Readout(scene Scene, blips []Blip) string {
-	st := ambientState{pos: mo.Pos, drift: mo.Drift, vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos}
+	st := ambientState{pos: mo.Pos, drift: mo.Drift, vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed}
 	e := st.energy()
 	moving := mo.Vel > 0
 	switch scene {
