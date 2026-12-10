@@ -10,9 +10,11 @@ const engine = await createEngine(readFileSync(wasmPath));
 const out = [];
 const enc = new TextEncoder();
 let worst = 0;
-for (const [cols, rows] of [[184, 44], [72, 30]]) {
+// The classic scenes (seed 0) at two sizes, then the varied ones at a fixed seed (as TestReplay).
+for (const [cols, rows, seed] of [[184, 44, 0], [72, 30, 0], [120, 40, 0x2545f491]]) {
   for (const { name } of engine.scenes) {
     engine.start(name, cols, rows);
+    if (seed) engine.seed(seed);
     for (let s = 0; s < 70; s++) {
       if (s < 30 && s % 2 === 0) {
         engine.key(false);

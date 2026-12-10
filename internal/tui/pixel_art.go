@@ -203,6 +203,7 @@ func (m *Model) setPixelCommand(args string) {
 		}
 		m.pixelArtOff = false
 		m.pixelScene = scene
+		m.pix.Seed = pixel.NextSeed(m.pix.Seed) // each showing differs in small details
 		if err := m.mgr.SaveSetting(pixelSceneSettingKey, string(scene)); err != nil {
 			m.setErrorToast("Save pixel scene failed: " + err.Error())
 			return
@@ -229,6 +230,7 @@ func (m *Model) setPixelCommand(args string) {
 // cyclePixelScene switches to the next scene (click on the HUD) and remembers it.
 func (m *Model) cyclePixelScene() {
 	m.pixelScene = pixel.Next(m.pixelScene)
+	m.pix.Seed = pixel.NextSeed(m.pix.Seed)
 	_ = m.mgr.SaveSetting(pixelSceneSettingKey, string(m.pixelScene))
 	m.setToast(fmt.Sprintf("✦ %s · click to switch · /pixel off to hide", pixel.Title(m.pixelScene)))
 }
@@ -249,4 +251,14 @@ func (m *Model) clearPixelCanvasRect() {
 func pixelRowClear(line string, maxCol int) bool {
 	plain := strings.TrimRight(stripANSISimple(line), " ")
 	return lipgloss.Width(plain) <= maxCol
+}
+
+// SeedPixel picks the small details that vary from one showing of a scene to the next (a hot
+// spot's place, a dust lane's shape); dxh calls it once at launch. Without it the scenes are
+// the classic ones, the same every time (as in tests).
+func (m *Model) SeedPixel(seed uint32) {
+	if seed == 0 {
+		seed = 1
+	}
+	m.pix.Seed = seed
 }

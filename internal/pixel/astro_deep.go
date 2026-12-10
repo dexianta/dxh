@@ -54,6 +54,7 @@ func nebulaStarAt(k int) nebulaStar {
 // supernova went off — so a star blown up with Enter stays gone, and flashes and shocks play
 // out in real time however fast you type. Keys ≥ 0 are pillar stars; −1−n is cluster giant n.
 type nebulaSky struct {
+	seed     uint32 // Motion.Seed, for variety (variety.go)
 	births   map[int]int
 	blasts   map[int]int
 	killed   map[int]bool // pillar stars set off early with Enter

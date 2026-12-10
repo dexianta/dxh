@@ -97,6 +97,12 @@ func resize(c, r int32) {
 //go:wasmexport warm
 func warm() { pixel.Warm() }
 
+// seed picks the small details that vary from one showing to the next (a hot spot's place, a
+// dust lane's shape); call it after start. 0, the default, is the classic scene.
+//
+//go:wasmexport seed
+func seed(s uint32) { mo.Seed = s }
+
 // key feeds the throttle for one keystroke (edit != 0: a deletion).
 //
 //go:wasmexport key

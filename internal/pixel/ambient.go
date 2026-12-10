@@ -13,6 +13,7 @@ type ambientState struct {
 	vel      float64 // current throttle
 	event    int     // Enter micro-event ticks remaining
 	eventPos float64 // pos when Enter fired (seeds per-event randomness)
+	seed     uint32  // Motion.Seed: picks the small details that vary (variety.go)
 }
 
 func (s ambientState) eventAge() int {

@@ -349,6 +349,9 @@ func TestMotionFrameAndReadout(t *testing.T) {
 //	DXH_PIXEL_REPLAY=/tmp/native.bin go test ./internal/pixel -run TestReplay
 //
 // web/pixel/check.mjs plays the same script through pixel.wasm.
+// replaySeed is the varied pass's seed in the replay (web/pixel/check.mjs uses the same).
+const replaySeed = 0x2545F491
+
 func TestReplay(t *testing.T) {
 	path := os.Getenv("DXH_PIXEL_REPLAY")
 	if path == "" {
@@ -356,10 +359,14 @@ func TestReplay(t *testing.T) {
 	}
 	Warm()
 	var b strings.Builder
-	for _, sz := range [][2]int{{184, 44}, {72, 30}} {
-		cols, rows := sz[0], sz[1]
+	// The classic scenes (seed 0) at two sizes, then the varied ones at a fixed seed.
+	for _, run := range []struct {
+		cols, rows int
+		seed       uint32
+	}{{184, 44, 0}, {72, 30, 0}, {120, 40, replaySeed}} {
+		cols, rows := run.cols, run.rows
 		for _, sc := range Scenes() {
-			var mo Motion
+			mo := Motion{Seed: run.seed}
 			for s := 0; s < 70; s++ {
 				if s < 30 && s%2 == 0 {
 					mo.Key(false)

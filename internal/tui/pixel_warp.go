@@ -35,6 +35,7 @@ type warpCacheKey struct {
 	drift      float64
 	event      int
 	extra      uint64 // scene-specific state (the tick, for animated scenes)
+	seed       uint32 // the showing's variety (pixel.Motion.Seed)
 	harness    core.Harness
 	theme      string
 	mono       bool
@@ -81,7 +82,7 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 	key := warpCacheKey{
 		scene: m.pixelScene, anchor: an,
 		cols: cols, rows: rows, pos: m.pix.Pos, vel: m.pix.Vel, event: m.pix.Event,
-		drift: m.pix.DriftFor(m.pixelScene), extra: extra,
+		drift: m.pix.DriftFor(m.pixelScene), extra: extra, seed: m.pix.Seed,
 		harness: snap.Task.ActiveHarness, theme: ActiveThemeID(), mono: m.pixelMono,
 	}
 	if m.warpCache.ok && m.warpCache.key == key {

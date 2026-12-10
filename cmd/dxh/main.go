@@ -246,6 +246,7 @@ func runTUI() error {
 		mgr.RecoverInFlightWork()
 	}
 	model = tui.NewModel(mgr)
+	model.SeedPixel(uint32(time.Now().UnixNano())) // each launch's /pixel scenes differ in small details
 	if !sole {
 		bridgeNotice = strings.TrimSpace("Another dxh TUI is already running on " + shortHomeDir(dbPath) + "; sessions are not shared between the two. " + bridgeNotice)
 	}

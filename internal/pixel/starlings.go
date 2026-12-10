@@ -63,6 +63,7 @@ const (
 // flock is the murmuration's state: every bird's position and velocity (x right, y down, z
 // towards the viewer), how alarmed it is, and whether it has landed.
 type flock struct {
+	seed    uint32 // Motion.Seed, for variety (variety.go)
 	evening int
 	step    int // steps into this evening
 	p, v    []float64

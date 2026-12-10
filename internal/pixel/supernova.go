@@ -39,6 +39,7 @@ const (
 // supernovaSky remembers time skipped by setting the star off early with Enter.
 type supernovaSky struct {
 	skip float64 // in lives
+	seed uint32  // Motion.Seed, for variety (variety.go)
 }
 
 // time is the scene clock in lives: the integer part counts stars, the fraction is how far

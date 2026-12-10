@@ -140,6 +140,9 @@ export class Engine {
     this.rows = rows;
   }
 
+  /** Picks the small details that vary between showings (0, the default, is the classic
+   * scene); call after start. A no-op on an older pixel.wasm without the export. */
+  seed(n) { this.ex.seed?.(n >>> 0); }
   key(edit = false) { this.ex.key(edit ? 1 : 0); }
   send() { this.ex.send(); }
   step() { this.ex.step(); }

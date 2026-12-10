@@ -158,6 +158,7 @@ export function mount(canvas, opts = {}) {
     if (destroyed) return;
     layout();
     e.start(scene, cols, rows);
+    e.seed((Math.random() * 0x100000000) >>> 0 || 1); // each visit differs in small details
     scene = e.scene;
     engine = e;
     for (const fn of queued) fn();
@@ -187,6 +188,7 @@ export function mount(canvas, opts = {}) {
       if (name === scene) return true;
       if (engine) {
         if (!engine.setScene(name)) return false;
+        engine.seed((Math.random() * 0x100000000) >>> 0 || 1);
         scene = name;
         dirty = true;
         return true;

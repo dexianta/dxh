@@ -74,6 +74,7 @@ var jupiterMoons = []jupiterMoon{
 // struck and turns with the planet.
 type jupiterSky struct {
 	impacts []jupiterImpact
+	seed    uint32 // Motion.Seed, for variety (variety.go)
 }
 
 type jupiterImpact struct {

@@ -16,6 +16,7 @@ type Motion struct {
 	Event           int     // micro-event ticks left after Enter
 	EventPos        float64 // Pos when the micro-event fired
 	Tick            int
+	Seed            uint32  // picks each showing's small details (variety.go); 0 is the classic scene
 	part            float64 // how far into the next tick Advance has gone (0 ≤ part < 1)
 
 	nebula    nebulaSky
@@ -52,6 +53,7 @@ func (mo *Motion) Send(scene Scene, active bool) {
 	if !active {
 		return
 	}
+	mo.seedSkies()
 	switch scene {
 	case SceneNebula:
 		mo.nebula.detonate(mo.nebulaTime(scene), mo.Tick)
@@ -104,6 +106,7 @@ func (mo *Motion) Advance(scene Scene, active bool, ticks float64) {
 
 // tickSkies steps the scenes that keep a memory, once a tick.
 func (mo *Motion) tickSkies(scene Scene, active bool) {
+	mo.seedSkies()
 	if active && scene == SceneNebula {
 		mo.nebula.advance(mo.nebulaTime(scene), mo.Tick)
 	}
@@ -162,7 +165,7 @@ func (mo *Motion) nebulaTime(scene Scene) float64 {
 }
 
 func (mo *Motion) state(scene Scene) ambientState {
-	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos}
+	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed}
 }
 
 // Anchor is where a scene centres itself: the open area beside the chat text and the whole
