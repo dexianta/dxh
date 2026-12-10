@@ -46,6 +46,9 @@ func TestAstroBVarietyOpensDiffersAndSurvives(t *testing.T) {
 			if seed != 0 && astroBDiff(cells, classic) < 20 {
 				t.Fatalf("%s seed %#x: the showing should differ from the classic one", sc, seed)
 			}
+			if got := mo.Readout(sc, nil); got == "" {
+				t.Fatalf("%s seed %#x: no readout", sc, seed)
+			}
 			long := Motion{Seed: seed, Pos: 2e6, Drift: 5e5, Vel: 1}
 			cells, _ = long.Frame(sc, 180, 56, an, nil)
 			if lit := astroBLit(cells); lit < 40 {
@@ -174,7 +177,7 @@ func TestAstroBVarietySaturnProbeThreadsTheGap(t *testing.T) {
 			if r := math.Hypot(X, rm); math.Abs(r-saturnGap) > 0.01 || rm <= 0 {
 				t.Fatalf("seed %#x lap %d: crossing at r=%.3f (near side %v)", seed, lap, r, rm > 0)
 			}
-			if got := saturnReadout(pos, 0, 1); got != "through the Cassini Division!" {
+			if got := saturnReadout(pos, 0, 1, seed); got != "through the Cassini Division!" {
 				t.Fatalf("seed %#x lap %d: readout %q", seed, lap, got)
 			}
 			// On its way in, it is in the picture.
@@ -216,17 +219,45 @@ func TestAstroBVarietyEarthStarsOnlyAtNight(t *testing.T) {
 	}
 }
 
-// The notes keep their windows at every seed: the transit's dip note exactly while a planet
-// crosses, and the collision's stage notes with the shared run.
+// The notes and the HUD keep their windows at every seed: the transit's dip note and readout
+// exactly while one of that showing's planets crosses, Saturn's moon-shadow note and readout
+// together, and the collision's stage notes with the shared run.
 func TestAstroBVarietyNotesKeepTheirWindows(t *testing.T) {
 	for _, seed := range varietySeeds {
 		mo := Motion{Seed: seed}
+		sys := transitSystemFor(seed)
+		saw := false
 		for p := 0.0; p < 3000; p += 7 {
 			mo.Pos = p
-			_, crossing := transitFlux(p)
+			_, crossing := sys.flux(p)
+			saw = saw || crossing > 0
 			if got := eventNote(&mo, SceneTransit); (got == transitDipNote) != (crossing > 0) {
 				t.Fatalf("seed %#x pos %.0f: crossing %d, note %q", seed, p, crossing, got)
 			}
+			if got := mo.Readout(SceneTransit, nil); strings.HasPrefix(got, "transit") != (crossing > 0) || !strings.Contains(got, "transit") && !strings.HasPrefix(got, "3 planets") {
+				t.Fatalf("seed %#x pos %.0f: crossing %d, readout %q", seed, p, crossing, got)
+			}
+		}
+		if !saw {
+			t.Fatalf("seed %#x: no planet ever crossed", seed)
+		}
+		shadows := 0
+		for p := 0.0; p < 20000; p += 13 {
+			mo.Pos = p
+			if s := wrapModF(p/saturnProbeDots+0.3, 1); math.Abs(s-0.5) < 0.04 {
+				continue // the readout is about the probe then
+			}
+			got := mo.Readout(SceneSaturn, nil)
+			has := standingHas(&mo, SceneSaturn, saturnShadowNote)
+			if has != strings.HasSuffix(got, "shadow on Saturn") {
+				t.Fatalf("seed %#x pos %.0f: readout %q, shadow note %v", seed, p, got, has)
+			}
+			if has {
+				shadows++
+			}
+		}
+		if shadows == 0 {
+			t.Fatalf("seed %#x: no moon's shadow ever fell on Saturn", seed)
 		}
 		mo.Pos = 0
 		if !standingHas(&mo, SceneCollision, collisionApproachNotes[0]) {

@@ -79,7 +79,7 @@ func TestAstroReadouts(t *testing.T) {
 	if got := comet(0.5); !strings.Contains(got, " AU") || strings.Contains(got, "!") {
 		t.Fatalf("comet far out: %q", got)
 	}
-	saturn := func(s float64) string { return saturnReadout((s-0.3+2)*saturnProbeDots, 0, 1) }
+	saturn := func(s float64) string { return saturnReadout((s-0.3+2)*saturnProbeDots, 0, 1, 0) }
 	if got := saturn(0.5); got != "through the Cassini Division!" {
 		t.Fatalf("saturn crossing: %q", got)
 	}
@@ -110,15 +110,15 @@ func TestAstroReadouts(t *testing.T) {
 	}
 	transitAt := -1.0
 	for tt := 0.0; tt < 3000; tt += 2 {
-		if _, n := transitFlux(tt); n > 0 {
+		if _, n := transitClassic.flux(tt); n > 0 {
 			transitAt = tt + 10
 			break
 		}
 	}
-	if got := transitReadout(transitAt, 0, 1); !strings.HasPrefix(got, "transit · −") {
+	if got := transitReadout(transitAt, 0, 1, 0); !strings.HasPrefix(got, "transit · −") {
 		t.Fatalf("during a transit: %q", got)
 	}
-	if got := transitReadout(transitAt-200, 0, 1); !strings.HasPrefix(got, "3 planets") {
+	if got := transitReadout(transitAt-200, 0, 1, 0); !strings.HasPrefix(got, "3 planets") {
 		t.Fatalf("between transits: %q", got)
 	}
 }

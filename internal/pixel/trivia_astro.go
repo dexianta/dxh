@@ -338,7 +338,7 @@ var saturnNotes = []string{
 func triviaSaturn(mo *Motion, st ambientState) (event string, standing []string) {
 	t := st.pos + st.drift*saturnIdleRate
 	shadow := saturnRingShadow
-	if strings.HasSuffix(saturnMoonEvent(t/saturnDotsPerHour), "shadow on Saturn") {
+	if strings.HasSuffix(saturnMoonEvent(t/saturnDotsPerHour, st.seed), "shadow on Saturn") {
 		shadow = saturnShadowNote
 	}
 	standing = []string{saturnNotes[0], saturnNotes[1], saturnNotes[2], saturnNotes[3], shadow, saturnNotes[5]}
@@ -510,7 +510,7 @@ func triviaTransit(mo *Motion, st ambientState) (event string, standing []string
 	if st.event > 0 {
 		return transitFlareNote, transitNotes
 	}
-	if _, crossing := transitFlux(st.pos + st.drift*transitIdleRate); crossing > 0 {
+	if _, crossing := transitSystemFor(st.seed).flux(st.pos + st.drift*transitIdleRate); crossing > 0 {
 		return transitDipNote, transitNotes
 	}
 	return "", transitNotes

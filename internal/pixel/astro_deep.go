@@ -1162,12 +1162,89 @@ func circleOverlap(d, r1, r2 float64) float64 {
 	return a1 + a2 - 0.5*math.Sqrt(math.Max(0, k))
 }
 
-// transitBaseline is the star's brightness at time t with no planet in front (1 = unspotted):
+// transitSystem is one showing's star and planets (variety.go): at seed 0 the classic
+// system; otherwise each planet's size and year differ by up to 15% (their order and orbits
+// kept), each starts at its own point in its orbit and crosses a little higher or lower,
+// and the starspots sit at their own longitudes and sizes — still on the planets' chords,
+// so planets still cross them. Draw, readout and notes all trace the same system.
+type transitSystem struct {
+	planets []transitPlanet
+	spots   []transitSpot
+	mean    float64 // the baseline averaged over a rotation: the light curve's zero
+}
+
+func newTransitSystem(seed uint32) transitSystem {
+	sys := transitSystem{planets: transitPlanets, spots: transitSpots}
+	if seed != 0 {
+		sys.planets = append([]transitPlanet(nil), transitPlanets...)
+		sys.spots = append([]transitSpot(nil), transitSpots...)
+		for i := range sys.planets {
+			p := &sys.planets[i]
+			p.period *= 1 + float64(0.15*varyJitter(seed, 1530, i))
+			p.radius *= 1 + float64(0.15*varyJitter(seed, 1531, i))
+			p.phase = wrapModF(p.phase+float64(0.5*varyJitter(seed, 1532, i)), 1)
+			p.impact += float64(0.08 * varyJitter(seed, 1533, i))
+		}
+		// The star starts turned to its own angle; each spot drifts a little from its place.
+		turn := math.Pi * varyJitter(seed, 1534, -1)
+		for i := range sys.spots {
+			s := &sys.spots[i]
+			s.lon = wrapModF(s.lon+turn+float64(0.5*varyJitter(seed, 1534, i)), 2*math.Pi)
+			s.r *= 1 + float64(0.15*varyJitter(seed, 1535, i))
+			if i < len(sys.planets) { // the spot on planet i's chord follows the chord
+				s.y += sys.planets[i].impact - transitPlanets[i].impact
+			} else {
+				s.y += float64(0.1 * varyJitter(seed, 1536, i))
+			}
+		}
+		// Keep the spots' wave in the light curve in proportion to the dips, as in the
+		// classic system, so the dips still stand out (and the spots stay a fair size).
+		classic := transitSystem{planets: transitPlanets, spots: transitSpots}
+		if k := math.Max(0.6, classic.wave()/sys.wave()); k < 1 {
+			for i := range sys.spots {
+				sys.spots[i].r *= math.Sqrt(k)
+			}
+		}
+	}
+	sum := 0.0
+	for i := 0; i < 256; i++ {
+		sum += sys.baseline(float64(i) / 256 * transitRotation)
+	}
+	sys.mean = sum / 256
+	return sys
+}
+
+var transitClassic = newTransitSystem(0)
+
+// wave is how far the spots swing the baseline over a rotation, in units of the deepest dip.
+func (sys *transitSystem) wave() float64 {
+	lo, hi := 2.0, 0.0
+	for i := 0; i < 128; i++ {
+		b := sys.baseline(float64(i) / 128 * transitRotation)
+		lo, hi = math.Min(lo, b), math.Max(hi, b)
+	}
+	dip := 0.0
+	for _, p := range sys.planets {
+		dip = math.Max(dip, p.radius*p.radius/transitDisk)
+	}
+	return (hi - lo) / dip
+}
+
+// transitSystemFor is the system a showing draws (the classic one, shared, at seed 0).
+func transitSystemFor(seed uint32) *transitSystem {
+	if seed == 0 {
+		return &transitClassic
+	}
+	sys := newTransitSystem(seed)
+	return &sys
+}
+
+// baseline is the star's brightness at time t with no planet in front (1 = unspotted):
 // each spot on the visible face dims it by its foreshortened, limb-darkened area.
-func transitBaseline(t float64) float64 {
+func (sys *transitSystem) baseline(t float64) float64 {
 	spin := transitSpin(t)
 	flux := 1.0
-	for _, s := range transitSpots {
+	for _, s := range sys.spots {
 		_, _, z := s.at(spin)
 		if z <= 0 {
 			continue
@@ -1177,21 +1254,12 @@ func transitBaseline(t float64) float64 {
 	return flux
 }
 
-// transitMeanBaseline is the baseline averaged over a rotation: the light curve's zero.
-var transitMeanBaseline = func() float64 {
-	sum := 0.0
-	for i := 0; i < 256; i++ {
-		sum += transitBaseline(float64(i) / 256 * transitRotation)
-	}
-	return sum / 256
-}()
-
-// transitFlux is the star's total brightness at time t (1 = unspotted, no planet in front),
-// and how many planets are crossing.
-func transitFlux(t float64) (float64, int) {
-	flux, crossing := transitBaseline(t), 0
+// flux is the star's total brightness at time t (1 = unspotted, no planet in front), and
+// how many planets are crossing.
+func (sys *transitSystem) flux(t float64) (float64, int) {
+	flux, crossing := sys.baseline(t), 0
 	spin := transitSpin(t)
-	for _, p := range transitPlanets {
+	for _, p := range sys.planets {
 		x, y, z := p.at(t)
 		if z <= 0 {
 			continue
@@ -1204,7 +1272,7 @@ func transitFlux(t float64) (float64, int) {
 		// shortfall of any spot under it.
 		onDisk := circleOverlap(d, 1, p.radius)
 		blocked := onDisk * transitLimb(math.Min(d, 1-0.4*p.radius))
-		for _, s := range transitSpots {
+		for _, s := range sys.spots {
 			sx, sy, sz := s.at(spin)
 			if sz <= 0 {
 				continue
@@ -1222,13 +1290,12 @@ func transitFlux(t float64) (float64, int) {
 func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	g := transitFrame(c, an)
 	t := st.pos + st.drift*transitIdleRate
-	// The planets and starspots stay as they are in every showing: the readout and the notes
-	// trace them without the seed. The sky, the star's mottling and the flares vary.
+	sys := transitSystemFor(st.seed)
 	drawBackdropStars(c, st.mix(1501), 0.0013)
 
 	// Orbits: thin, nearly edge-on ellipses.
 	c.use(matWarpFar)
-	for _, p := range transitPlanets {
+	for _, p := range sys.planets {
 		for a := 0.0; a < 2*math.Pi; a += 0.02 {
 			x := g.cx + math.Cos(a)*p.orbit*g.rs*1.15
 			y := g.cy + math.Sin(a)*p.impact*g.rs
@@ -1255,7 +1322,7 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		c.use(matWarpMid)
 		c.disc(px, py, pr, inkMid, nil)
 	}
-	for _, p := range transitPlanets {
+	for _, p := range sys.planets {
 		planet(p, false)
 	}
 
@@ -1265,7 +1332,7 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	spin := transitSpin(t)
 	type spotNow struct{ x, y, z, umbra, penumbra, faculae float64 }
 	var spots []spotNow
-	for _, s := range transitSpots {
+	for _, s := range sys.spots {
 		x, y, z := s.at(spin)
 		if z > -s.r*2.5 {
 			spots = append(spots, spotNow{x, y, z, math.Cos(s.r * 0.45), math.Cos(s.r), math.Cos(s.r * 2.2)})
@@ -1293,7 +1360,7 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			}
 			// Silhouettes of planets in transit.
 			hole := false
-			for _, p := range transitPlanets {
+			for _, p := range sys.planets {
 				px, py, pz := p.at(t)
 				if pz > 0 && math.Hypot(dx-px, dy-py) < p.radius {
 					hole = true
@@ -1353,7 +1420,7 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			}
 		}
 	}
-	for _, p := range transitPlanets {
+	for _, p := range sys.planets {
 		planet(p, true)
 	}
 
@@ -1410,19 +1477,19 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		c.set(roundInt(x), roundInt(g.gy), inkFar)
 	}
 	maxDip := 0.0
-	for _, p := range transitPlanets {
+	for _, p := range sys.planets {
 		maxDip = math.Max(maxDip, p.radius*p.radius/transitDisk)
 	}
 	lowest := g.gy - 1 + g.groom
 	level := func(flux float64) float64 {
-		return math.Min(g.gy-1+(transitMeanBaseline-flux)/maxDip*g.gamp, lowest)
+		return math.Min(g.gy-1+(sys.mean-flux)/maxDip*g.gamp, lowest)
 	}
 	span := g.gx1 - g.gx0
 	bin := transitWindow / span * 1.5 // one measurement every 1.5 dots, fixed in time so they scroll
 	c.use(matLightCurveDots)
 	for k := math.Ceil((t - transitWindow) / bin); k*bin <= t; k++ {
 		x := g.gx1 - (t-k*bin)/transitWindow*span
-		flux, _ := transitFlux(k * bin)
+		flux, _ := sys.flux(k * bin)
 		noise := hash01(int(k), st.mix(1511)) + hash01(int(k), st.mix(1512)) + hash01(int(k), st.mix(1513)) - 1.5
 		c.set(roundInt(x), roundInt(math.Min(level(flux)+noise*4, lowest)), inkFar)
 	}
@@ -1430,7 +1497,7 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	prevY := math.NaN()
 	for x := g.gx0; x <= g.gx1; x++ {
 		tt := t - (g.gx1-x)/span*transitWindow
-		flux, _ := transitFlux(tt)
+		flux, _ := sys.flux(tt)
 		y := level(flux)
 		if x > g.gx1-3 {
 			y -= spike * g.gamp * 0.8 // the flare's spike, right now
@@ -1446,11 +1513,12 @@ func drawTransitField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	c.disc(g.gx1, prevY, 1.2, inkLight, nil) // "now"
 }
 
-func transitReadout(pos, drift, vel float64) string {
+func transitReadout(pos, drift, vel float64, seed uint32) string {
 	t := pos + drift*transitIdleRate
-	flux, crossing := transitFlux(t)
+	sys := transitSystemFor(seed)
+	flux, crossing := sys.flux(t)
 	if crossing > 0 {
-		depth := transitBaseline(t) - flux // the dip, not the spots' slow dimming
+		depth := sys.baseline(t) - flux // the dip, not the spots' slow dimming
 		if depth*100 < 0.005 {
 			return "transit · ingress"
 		}
@@ -1459,7 +1527,7 @@ func transitReadout(pos, drift, vel float64) string {
 	// The next transit: step forward until a planet starts crossing.
 	next := 0.0
 	for dt := 4.0; dt < 2400; dt += 4 {
-		if _, n := transitFlux(t + dt); n > 0 {
+		if _, n := sys.flux(t + dt); n > 0 {
 			next = dt
 			break
 		}

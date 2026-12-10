@@ -428,7 +428,7 @@ func TestAstroTriviaTransitDip(t *testing.T) {
 	saw, quiet := false, false
 	for p := 0.0; p < 3000; p += 3 {
 		mo.Pos = p
-		_, crossing := transitFlux(p)
+		_, crossing := transitClassic.flux(p)
 		got := eventNote(&mo, SceneTransit)
 		if (got == transitDipNote) != (crossing > 0) {
 			t.Fatalf("pos %.0f: crossing %d, note %q", p, crossing, got)

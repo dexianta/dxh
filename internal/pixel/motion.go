@@ -339,7 +339,7 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 	case SceneComet:
 		return cometReadout(st.pos, st.drift, st.vel)
 	case SceneSaturn:
-		return saturnReadout(st.pos, st.drift, st.vel)
+		return saturnReadout(st.pos, st.drift, st.vel, st.seed)
 	case SceneJupiter:
 		return jupiterReadout(st.pos, st.drift, &mo.jupiter, mo.Tick)
 	case SceneEarth:
@@ -349,7 +349,7 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 	case SceneCollision:
 		return collisionReadout(st.pos, st.drift)
 	case SceneTransit:
-		return transitReadout(st.pos, st.drift, st.vel)
+		return transitReadout(st.pos, st.drift, st.vel, st.seed)
 	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
 		SceneATP, ScenePhage, SceneChromatin, SceneOrbital,
 		SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
