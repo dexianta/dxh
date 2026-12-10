@@ -8,10 +8,10 @@ package pixel
 const (
 	duelNoteIai     = "Iai: drawing the sword and cutting in one motion, straight from the scabbard. Iaidō, the art built on it, practises the draw, cut and return as set forms."
 	duelNoteKesa    = "Kesa-giri: a diagonal cut down from the shoulder, named for the line of a Buddhist monk's kesa, the robe worn draped over one shoulder."
-	duelNoteTsuki   = "Tsuki: a thrust. The katana is above all a cutting sword, but sword schools teach the thrust too, and in kendo it scores only at the throat."
+	duelNoteTsuki   = "Tsuki: a thrust. The katana is above all a cutting sword, but sword schools teach the thrust too; in kendo its target is the throat."
 	duelNoteKiriage = "Kiri-age: a cut rising from below, the reverse of a downward diagonal. Every cut is driven from the hips and the whole body, not the arms alone."
 	duelNoteParry   = "Uke-nagashi, receiving and letting flow: rather than meeting a blow head on, the raised blade lets it glance off, so the counter can follow at once."
-	duelNoteTekko   = "Tekkō: guards for the back of the hand and the forearm. Travellers in old Japan wore cloth ones with leggings (kyahan); armoured ones had iron plates."
+	duelNoteTekko   = "Tekkō: covers for the back of the hand and the wrist, of cloth in everyday dress or with iron plates in armour. The monk's are iron, up to the elbow."
 	duelNoteKick    = "A front kick drives the ball of the foot or the heel straight out from a raised knee. It reaches further than a fist, but leaves one foot on the ground."
 	duelNoteHigh    = "A high kick reaches far but is slow to land and leaves the kicker on one leg. Rather than meet it, the samurai ducks under it."
 	duelNoteClash   = "Steel striking iron throws sparks: tiny shavings torn off, hot enough to burn in the air. A real katana's hard edge would chip doing this."
@@ -22,7 +22,7 @@ const (
 
 var duelNotes = []string{
 	"A sparring match of this scene's invention: a monk with iron-guarded forearms against a sword. Nobody wins; the forms come round again, as in practice.",
-	"A katana's curve, its sori, comes mostly from the quench: the hard edge, cooled fast under a thin coat of clay, expands and bows the blade backwards.",
+	"A katana's curve, its sori, comes largely from the quench: the hard edge, cooled fast under thin clay, turns to martensite, expands and bows the blade.",
 	"Hakama: wide, pleated trousers, five pleats in front and two behind. Their wide legs are often said to hide the footwork beneath them.",
 	"The katana was worn edge up, thrust through the sash at the left hip, so that it could be drawn and cut in a single motion: the idea behind iai.",
 	"Wandering monks were a familiar sight on old Japan's roads: pilgrims, mendicants, and komusō, who played the flute under woven basket hats.",

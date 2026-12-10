@@ -10,6 +10,7 @@ const (
 	duelNoteRows = 6    // its height (rows): the note's lines and the HUD
 	duelSpan     = 66.0 // the pair's footprint (figure units): homes, stances, scabbard, circling
 	duelNeed     = 58.0 // the narrowest arena (dots) the pair stands in beside the corner
+	duelTall     = 44.0 // the least height (dots) they stand in above it
 )
 
 // duelStage is where the duel is drawn, in dots.
@@ -41,11 +42,16 @@ func duelStageOf(c *dotCanvas, an spaceAnchor, st ambientState) duelStage {
 		edge := math.Min(w, an.cx+an.r/0.95)
 		g.cornerX = edge - 2*duelNoteCols
 		g.cornerY = bottom - 4*duelNoteRows
-		if g.cornerX-4-g.l >= duelNeed {
+		switch {
+		case g.cornerX-4-g.l >= duelNeed:
 			g.x1 = math.Min(g.r, g.cornerX-4)
-		} else {
+		case g.cornerY-3-g.top >= duelTall:
 			g.lifted = true
 			g.ground = g.cornerY - 3
+		default:
+			// Too short to stand above the corner as well: they keep to the bottom across
+			// the open area, and the note, when it shows, is drawn over them.
+			g.cornerX, g.cornerY = w+1, h+1
 		}
 	}
 	g.k = clampF(math.Min((g.x1-g.x0)/duelSpan, (g.ground-g.top)/50), 0.7, 1)

@@ -93,9 +93,9 @@ func duelBuildMoves() [duelKinds]duelMoveDef {
 		s1 := sg
 		s1.grip, s1.blade, s1.lean = dv(2.5, 17.5), 2.3, -0.04
 		s1.hip.x -= 1
-		s2 := sg.shift(5.5)
+		s2 := sg.shift(4)
 		s2.footF.x += 4.5
-		s2.footB.x -= 3.5
+		s2.footB.x -= 2.5
 		s2.grip, s2.blade, s2.lean = dv(8.5, 16.5), -0.12, 0.18
 		s3 := s2
 		s3.grip, s3.blade = dv(8.5, 15.5), -0.2
@@ -260,8 +260,8 @@ func duelBuildMoves() [duelKinds]duelMoveDef {
 	// The clash: a lunging horizontal cut — drawn from the scabbard if need be — into the
 	// monk's raised forearm; they hold, then spring back to their guards.
 	{
-		s1 := sg.shift(6)
-		s1.footF.x += 5
+		s1 := sg.shift(3.5)
+		s1.footF.x += 5.5
 		s1.footB.x -= 3
 		s1.grip, s1.blade, s1.two, s1.lean = dv(10.5, 13), 0, 0, 0.2
 		s1.saya = math.Pi + 0.15

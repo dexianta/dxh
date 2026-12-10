@@ -4,9 +4,10 @@ import "math"
 
 // ---------------------------------------------------------------------------------------
 // /pixel duel: a samurai and a wandering monk spar at the foot of the open space, small figures
-// standing on the ground just above the composer, to the right of the conversation (clear of
-// the corner where the HUD and the note sit). A sparse, quiet backdrop: a dim moon, a few
-// stars and cherry petals drifting down.
+// standing on the ground just above the composer, to the right of the conversation, clear of
+// the corner where the HUD and the note sit (bio_duel_draw.go: where the column beside it is
+// too narrow, below about 200 terminal columns, they stand on a ground line just above it). A
+// sparse, quiet backdrop: a dim moon, a few stars and cherry petals drifting down.
 //
 // The cast is original. The samurai wears a pale kimono and an indigo hakama (the wide, pleated
 // trousers), his hair in a topknot, the katana sheathed at his left hip, edge up. The monk is
@@ -204,6 +205,19 @@ func (s *duelBio) send(st ambientState, tick int) {
 	s.push(duelMove{kind: duelClash, at: now, dur: d, idx: s.count + 131*int(hash01(st.eventKey(), 7130)*4096)})
 	s.count++
 	s.quietTo = now + d + duelQuiet
+	// Enter's surge of speed coasts on for a couple of seconds: only a real keystroke after it
+	// starts the next beat.
+	s.next = math.Max(s.next, st.pos+duelCoast(st.vel)+duelFirst)
+}
+
+// duelCoast is how far the throttle carries the distance typed from speed v with no more keys.
+func duelCoast(v float64) float64 {
+	d := 0.0
+	for v >= pixelStopVel {
+		d += v
+		v = float64(v*pixelFriction) - pixelDrag
+	}
+	return d
 }
 
 // view is the moves to draw now: those remembered, any typed since the last tick, and — for an

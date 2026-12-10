@@ -473,6 +473,23 @@ func TestDuelEnterClashAppearsAndResets(t *testing.T) {
 	if mo.bio.duel.count != n {
 		t.Fatal("typing during the clash should not start a beat")
 	}
+	// Enter's surge coasts on after the clash: no beat starts from it without a keystroke.
+	for i := 0; i < 48; i++ {
+		mo := duelRun(0, 60)
+		mo.Pos = float64(i) * 0.1
+		for k := 0; k < i%12; k++ {
+			mo.Key(false)
+			mo.Step(SceneDuel, true)
+		}
+		mo.Send(SceneDuel, true)
+		n := mo.bio.duel.count
+		for k := 0; k < 60; k++ {
+			mo.Step(SceneDuel, true)
+		}
+		if mo.bio.duel.count != n {
+			t.Fatalf("case %d: a beat started after the clash with no key pressed", i)
+		}
+	}
 }
 
 // duelFigureMat reports the materials of the fighters and their effects (not the backdrop).
@@ -489,7 +506,11 @@ func duelFigureMat(m pixelMat) bool {
 // and clashes, at the wide terminal, the default test size (they stand above the corner), a
 // narrower one and the web gallery.
 func TestDuelStaysInTheArenaAndOutOfTheCorner(t *testing.T) {
-	sizes := append(duelLayouts(), duelLayout{"web", 120, 40, 0, 39, CenteredAnchor(120, 40)}, duelLayout{"web-big", 180, 56, 0, 55, CenteredAnchor(180, 56)})
+	// The open area below a Sessions box and tip card: 184 columns, the open rows 18…39 (as
+	// spaceAnchorFor builds it).
+	low := NewAnchor(float64(115+182)+1, float64(18+39)*2+2, float64(182-115)*0.95, 18*4, 40*4, 2*4, 40*4)
+	sizes := append(duelLayouts(), duelLayout{"low", 184, 44, 18, 39, low},
+		duelLayout{"web", 120, 40, 0, 39, CenteredAnchor(120, 40)}, duelLayout{"web-big", 180, 56, 0, 55, CenteredAnchor(180, 56)})
 	for _, lay := range sizes {
 		for _, seed := range varietySeeds {
 			mo := duelRun(seed, 30)
@@ -524,6 +545,14 @@ func TestDuelStaysInTheArenaAndOutOfTheCorner(t *testing.T) {
 						fx := float64(x)
 						if !g.inSky(x, y) {
 							t.Fatalf("%s seed %#x tick %d: a dot outside the open area or in the note corner at %d,%d", lay.name, seed, s, x, y)
+						}
+						// the TUI's own corner: the note's 46 columns right-aligned at the HUD's
+						// right edge, its four lines and the HUD row
+						if lay.top > 0 && x/2 >= lay.cols-1-46-1 && y/4 >= lay.bot-4 {
+							t.Fatalf("%s seed %#x tick %d: a dot in the note corner at %d,%d", lay.name, seed, s, x, y)
+						}
+						if duelFigureMat(c.mat[i]) && c.mat[i] != matDuelFlash && float64(y) <= g.top+1 {
+							t.Fatalf("%s seed %#x tick %d: a fighter reaches the open area's top at %d,%d", lay.name, seed, s, x, y)
 						}
 						if duelFigureMat(c.mat[i]) && (fx < g.x0 || fx > g.x1) {
 							t.Fatalf("%s seed %#x: a fighter's dot outside the arena at %d,%d", lay.name, seed, x, y)
