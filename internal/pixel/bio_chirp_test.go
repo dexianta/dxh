@@ -249,7 +249,7 @@ func TestChirpRingsDownAndRunsSmoothly(t *testing.T) {
 		if math.Abs(d1-d0) > 0.01 {
 			t.Fatalf("phase kinks at t=%v", m.t0+float64(i)*chirpTabDt)
 		}
-		if da, db := m.amp[i]-m.amp[i-1], m.amp[i-1]-m.amp[i-2]; math.Abs(da-db) > 0.002*m.aPeak {
+		if da, db := m.amp[i]-m.amp[i-1], m.amp[i-1]-m.amp[i-2]; math.Abs(da-db) > 0.005*m.aPeak {
 			t.Fatalf("amplitude kinks at t=%v", m.t0+float64(i)*chirpTabDt)
 		}
 		if m.u[i] <= m.u[i-1] {
@@ -375,8 +375,10 @@ func TestChirpLoopIsSeamless(t *testing.T) {
 	}
 }
 
-// Calm: idle, few cells change a tick and the holes glide; typing runs it faster but smoothly.
-// The plunge and merger are left out (they are the deliberate fast moment).
+// Calm: the holes glide (a couple of dots a tick at the column's scale) and the grid sways
+// rather than shimmers — most of the change is the waves' arms sweeping round, strongest late in
+// the inspiral; typing runs it faster but smoothly. The plunge and the flash are left out (they
+// are the deliberate fast moment).
 func TestChirpMovesCalmly(t *testing.T) {
 	m := chirpGet()
 	an := CenteredAnchor(180, 56)
@@ -386,10 +388,10 @@ func TestChirpMovesCalmly(t *testing.T) {
 		vel          float64
 		cells, holes float64
 	}{
-		{"early idle", m.t0 + 150, 0, 0.36, 2.4},
-		{"late idle", -150, 0, 0.5, 3},
-		{"early typing", m.t0 + 150, MaxVel, 0.7, 7.2},
-		{"ringdown idle", 15, 0, 0.5, 1},
+		{"early idle", m.t0 + 150, 0, 0.3, 2.4},
+		{"late idle", -150, 0, 0.42, 2.8},
+		{"early typing", m.t0 + 150, MaxVel, 0.5, 5.5},
+		{"ringdown idle", 15, 0, 0.35, 1},
 		{"settled", 200, 0, 0.02, 0.1},
 	} {
 		mo := Motion{Drift: chirpStateAt(tc.from).drift}

@@ -41,7 +41,6 @@ const (
 	chirpHoldS  = 5.5 // seconds the settled remnant holds before the next binary forms
 	chirpEndM   = 90.0
 	chirpWave   = 1.0 / 4          // the waves' speed on screen, in c (a liberty: really c)
-	chirpLensK  = 8                // the shadows' smooth union: Σ(R/d)^k ≥ 1
 	chirpDelayM = 6.9e-3 / chirpMs // L1 → H1 arrival delay (6.9 ms) in M
 )
 
@@ -164,11 +163,12 @@ func chirpBuild() *chirpModel {
 		f := math.Pow(inv, -0.25)
 		// The amplitude: the chirp's, rolling over into the ringdown's exponential decay.
 		aR := a0 * math.Exp(-t/m.tauD)
-		ia := 1 / (aR * aR * aR)
+		aR2, aN2 := aR*aR, aN*aN
+		ia := 1 / (aR2 * aR2 * aR2)
 		if aN > 0 {
-			ia += 1 / (aN * aN * aN)
+			ia += 1 / (aN2 * aN2 * aN2)
 		}
-		a := math.Pow(ia, -1.0/3)
+		a := math.Pow(ia, -1.0/6)
 		a *= smoothstep(m.t0, m.t0+chirpFadeM, t)
 		s := sigma(t, f)
 		if i > 0 {

@@ -19,61 +19,70 @@ import (
 // rings down — a few fading rings leave — and settles. Then a new binary forms far apart and
 // the loop begins again (about a minute at rest).
 //
-// Typing runs time faster (up to 3×). Enter shows the two LIGO detectors on the strip: the
+// Typing runs time faster (up to 2.2×). Enter shows the two LIGO detectors on the strip: the
 // signal reached Livingston (L1, blue) first and Hanford (H1, red) 6.9 ms later, upside down;
 // H1's trace is then shifted back by the 6.9 ms and inverted, and lies on L1's — the same wave.
 //
-// Facts it keeps (GW150914: Abbott et al., PRL 116, 061102 and 241102 (2016)):
+// Facts it keeps (GW150914: Abbott et al., PRL 116, 061102 (2016), and the LVC's companion
+// papers; quasinormal modes: Berti, Cardoso & Will, PRD 73, 064030 (2006)):
 //   - Masses 36 and 29 M☉ (source frame); the remnant 62 M☉ with spin 0.67; 3.0 M☉c² radiated
-//     in gravitational waves (none of it as light), peaking at ~3.6×10⁴⁹ W — more than all the
-//     stars in the observable universe together. Distance ~410 Mpc (1.3 billion light years),
-//     z ≈ 0.09, so the detectors saw everything (1+z) slower: in their frame the masses are
-//     ~39 + 32 M☉, which is what sets the frequencies below.
+//     in gravitational waves (none of it as light), at a peak of 3.6×10⁵⁶ erg/s (3.6×10⁴⁹ W,
+//     200 M☉c² a second). Distance ~410 Mpc (1.3 billion light years), z ≈ 0.09, so the
+//     detectors saw everything (1+z) slower: in their frame the masses are ~39 + 32 M☉, which
+//     is what sets the frequencies below (LIGO: total mass ≳ 70 M☉ in the detector frame).
 //   - The inspiral follows the quadrupole formula: chirp mass ℳ = (m₁m₂)^{3/5}/(m₁+m₂)^{1/5}
-//     (28 M☉; 30.6 M☉ as measured), f = 2 f_orb, df/dt = (96/5) π^{8/3} (Gℳ/c³)^{5/3}
-//     f^{11/3}, so f ∝ τ^{−3/8} before coalescence: 165 ms from 35 Hz, where LIGO first
-//     heard it, to the peak (~150 Hz). The amplitude grows as h ∝ ℳ^{5/3} f^{2/3}/r (the
-//     strain reached Earth at 1.0×10⁻²¹). The separation is Kepler's a³ = G M/(π f)²:
-//     ~940 km at 30 Hz, 840 km at 35 Hz, ~350 km at the peak (Newtonian point masses); from
-//     30 Hz they have five and a half orbits left.
+//     (28 M☉; 30.6 M☉ as measured — LIGO read ℳ ≃ 30 M☉ straight off f and df/dt),
+//     f = 2 f_orb, df/dt = (96/5) π^{8/3} (Gℳ/c³)^{5/3} f^{11/3}, so f ∝ τ^{−3/8} before
+//     coalescence. LIGO: "over 0.2 s, the signal increases in frequency and amplitude in about
+//     8 cycles from 35 to 150 Hz, where the amplitude reaches a maximum"; here 35 Hz to the peak
+//     takes 0.16 s and the peak comes at ~135 Hz. The amplitude grows as h ∝ ℳ^{5/3} f^{2/3}/r
+//     (the strain reached Earth at 1.0×10⁻²¹). The separation is Kepler's a³ = G M/(π f)²
+//     (Newtonian point masses): ~940 km at 30 Hz, 840 km at 35 Hz, ~340 km near the peak (LIGO:
+//     "≃350 km apart" at a 75 Hz orbit); from 30 Hz they have five and a half orbits left.
 //   - The shadows: radius 3√3 Gm/c² for each Schwarzschild hole (2.9 and 2.3 times
-//     G(m₁+m₂)/c² for these masses); the remnant, a Kerr hole seen along its spin axis,
-//     5.05 GM_f/c² (computed here from its polar photon orbits; 3√3 = 5.20 without spin).
-//   - Each hole lenses the plane it sits in (exact Schwarzschild light bending, each ray traced
-//     a quarter turn to the plane): the grid crowds onto each shadow's edge, and each photon
-//     ring carries a small dark image of its partner, on the side away from it (light that went
-//     half way round one hole saw the other).
-//   - The ringdown is the remnant's fundamental (ℓ = m = 2) quasinormal mode, from the fits of
-//     Berti, Cardoso & Will (PRD 73, 064030, 2006, Table VIII): 250 Hz, damping time 4.0 ms
-//     (Q ≈ 3.2), so each ring is about a third as strong as the one before.
+//     G(m₁+m₂)/c² for these masses, so they touch at ~77 Hz, a ≈ 5.2); the remnant, a Kerr hole
+//     seen along its spin axis, 5.05 GM_f/c² (computed here from its polar photon orbits, those
+//     with no angular momentum about the axis; 3√3 = 5.20 without spin).
+//   - Lensing: each ray is traced (exact Schwarzschild bending, the orbit equation integrated)
+//     a quarter turn to the plane the hole sits in. Seen in its own plane a hole pushes everything
+//     back by about its mass and hides what lies within ~4.3 Gm/c² of it but for the photon ring.
+//   - The ringdown is the remnant's fundamental (ℓ = m = 2) quasinormal mode, from Berti,
+//     Cardoso & Will's fit (Table VIII): M_f ω = 1.5251 − 1.1568 (1−χ)^0.1292, Q = 0.7 + 1.4187
+//     (1−χ)^−0.499 — 250 Hz and a damping time of 4.0 ms (Q ≈ 3.2) for these numbers, so each
+//     ring is about a third as strong as the one before.
 //   - The waves: in the orbital plane only the + polarization survives, h₊ ∝ cos 2(θ − Φ(t −
 //     r/v))/r with Φ the orbital phase at the retarded time — a trailing two-armed spiral that
 //     records the chirp. Free particles in the plane are stretched and squeezed across the
-//     wave's path (along circles round the binary), never along it: that is how the dots move.
-//   - Hanford heard it 6.9 ms after Livingston (3,000 km apart: at most 10 ms at light speed),
-//     and inverted: the two L-shaped detectors' arms are turned almost 90° to each other.
+//     wave's path (along circles round the binary), never along it: that is how the dots sway.
+//   - It reached Livingston first and Hanford 6.9 ms later (the sites are ~3,000 km apart, at
+//     most 10 ms at light speed); LIGO's famous plot shows H1 shifted by those 6.9 ms and
+//     inverted "to account for the detectors' relative orientations".
 //
 // Liberties: time is slowed — ~150× at 30 Hz, ~165× late in the inspiral and ~480× through
-// the merger and ringdown, then sped up again as the last ripples leave (the whole event takes
-// a quarter of a second). The waves cross the screen at a quarter of light's speed, so their
-// spiral fits (a true wavelength is 80 GM/c² at 35 Hz, wider than the view); the strain is
-// exaggerated some 10²⁰-fold, and the grid's brightness shows r·h₊ (as relativists plot it)
-// through a soft tone curve, where the dots' sway keeps the true 1/r. The merger itself is not solved (that takes numerical
-// relativity): the quadrupole chirp is followed to ~130–150 Hz, then its frequency rolls
-// smoothly up to the ringdown's 250 Hz and its amplitude over into the ringdown's decay; the
-// shadows run together as a smooth union of discs (the real shapes, traced by Bohn et al. 2015,
-// are stranger); the flash is artistic (merging black holes give out no light); the remnant's
-// lopsidedness is its ringing ℓ = m = 2 shape, exaggerated. Each ray is bent by the nearer hole
-// only (the remnant's lens is Schwarzschild's), the binary starts at 30 Hz (just below LIGO's
-// band then) and fades in as the camera eases back out, and the detector traces are
-// noise-free and the same size.
+// the merger and ringdown, then sped up again as the last ripples leave (the whole event takes a
+// quarter of a second). The waves cross the screen at a quarter of light's speed, so their spiral
+// fits (a true wavelength is 80 GM/c² at 35 Hz, wider than the view); the strain is exaggerated
+// some 10²⁰-fold; the grid's brightness shows r·h₊ (as relativists plot it) through a soft tone
+// curve, while the dots' sway keeps the true 1/r. The merger itself is not solved (that takes
+// numerical relativity): the quadrupole chirp is followed to the peak, then its frequency rolls
+// smoothly up to the ringdown's 250 Hz and its amplitude over into the ringdown's decay. The
+// shadows run together as a smooth union of discs, a little before the discs touch (the real
+// shapes, traced by Bohn et al. 2015, are stranger); the remnant's lopsidedness is its ringing
+// ℓ = m = 2 shape, exaggerated; the flash, a white shell racing out faster than the waves, is
+// artistic (merging black holes give out no light). Lensing: only the push near each shadow is
+// kept (the far one is the same everywhere, so unseen, and would only make the grid jitter as
+// the holes swing), the two holes' bendings are simply added, the remnant's lens is
+// Schwarzschild's, and the partner's dark image on each photon ring is drawn schematically
+// (as wide as the partner looks from the hole, on the far side). The camera eases in a little
+// as the binary closes; the binary starts at 30 Hz (just below LIGO's band then) and fades in
+// as the camera eases back out; the detector traces are noise-free and the same size.
 
 const (
 	chirpToast    = "✦ chirp · two black holes spiral in and merge, rippling spacetime — typing speeds the inspiral · Enter shows the two LIGO detectors"
 	chirpAnimated = false
 
 	chirpIdleRate  = 3.0   // screen seconds per unit of idle drift (drift grows 0.04 a 120 ms tick)
-	chirpTypeRate  = 0.075 // screen seconds per dot typed (flat out, 3× idle)
+	chirpTypeRate  = 0.045 // screen seconds per dot typed (flat out, 2.2× idle)
 	chirpEnterLife = 40.0  // ticks Enter's detector traces stay
 )
 

@@ -12,7 +12,7 @@ const (
 	chirpFill       = 0.74 // how much of the picture's half-height the opening binary reaches
 	chirpZoom       = 0.15 // the camera eases in this much as the binary closes
 	chirpGrid       = 4    // the grid's spacing (dots)
-	chirpSway       = 2.0  // dots: how far the grid sways along its circles at the waves' peak
+	chirpSway       = 1.3  // dots: how far the grid sways along its circles at the waves' peak
 	chirpMPerDot    = 3.0  // strip: M of physical time per dot (≈ 1 ms)
 	chirpStripPost  = 45.0 // strip: the window stops scrolling here (M after the peak)
 	chirpEnterSlide = 0.45 // Enter: H1 slides back and flips from here…
@@ -31,6 +31,9 @@ type chirpView struct {
 	cx, cy, s  float64 // centre (dots) and dots per M, up the screen
 	sx0, sx1   int     // the strip's ends (dots)
 	sTop, sBot int     // its top and bottom
+	bx0, bx1   float64 // the waves show bright only between these columns (dots)…
+	by0, by1   float64 // …and rows; elsewhere (behind the prose) the grid stays faint
+	fade       float64 // on a narrow screen, the waves' brightness fades out this far from the centre (dots; 0: no fade)
 }
 
 // chirpViewFor fits the scene into the open column beside the prose when there is one, else
@@ -40,8 +43,10 @@ func chirpViewFor(c *dotCanvas, an spaceAnchor) chirpView {
 	w, h := float64(c.w), float64(c.h)
 	x0, x1 := 0.0, w
 	y0, y1 := an.chatTop, math.Min(an.chatBottom, h)
+	column := false
 	if openH := an.bottom - an.top; an.r >= 30 && openH >= 40 && an.cx > w*0.55 {
 		x0, x1, y0, y1 = an.cx-an.r, an.cx+an.r, an.top, math.Min(an.bottom, h)
+		column = true
 	}
 	stripH := clampF(math.Round(float64((y1-y0)*0.11)/2)*2, 10, 24)
 	sBot := math.Round(y1 - 7)
@@ -52,8 +57,14 @@ func chirpViewFor(c *dotCanvas, an spaceAnchor) chirpView {
 	s := chirpFill * math.Min(halfW/float64(ext*chirpAsp), halfH/ext)
 	cx := math.Round((x0 + x1) / 2)
 	sw := math.Round(math.Min(float64(0.86*(x1-x0)), 320) / 2)
-	return chirpView{cx: cx, cy: math.Round(y0 + halfH), s: math.Max(s, 1),
-		sx0: int(cx - sw), sx1: int(cx + sw), sTop: int(sTop), sBot: int(sBot)}
+	v := chirpView{cx: cx, cy: math.Round(y0 + halfH), s: math.Max(s, 1),
+		sx0: int(cx - sw), sx1: int(cx + sw), sTop: int(sTop), sBot: int(sBot),
+		bx0: x0, bx1: x1, by0: y0, by1: y1}
+	if !column {
+		// The chat's centre, behind the prose: bright waves only round the binary.
+		v.fade = float64(1.7*halfH) * chirpAsp
+	}
+	return v
 }
 
 // at maps a physical point to dots.
@@ -160,18 +171,23 @@ func drawChirpGrid(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame) {
 			// The brightness shows r·h₊, as relativists plot it: the waves' own history, not
 			// their 1/r fading.
 			hv := math.Copysign(math.Pow(math.Abs(float64(a*cs)), 0.7), cs) // a soft tone curve
+			if v.fade > 0 {
+				ex, ey := float64(X)-v.cx, float64(Y)-v.cy
+				hv *= 1 - smoothstep(float64(0.55*v.fade), v.fade, math.Sqrt(float64(ex*ex)+float64(ey*ey)))
+			}
 			ink, mat := inkFar, matChirpGrid
 			switch {
 			case hv < -0.72:
 				ink, mat = inkNear, matChirpCrestHi
 			case hv < -0.35:
 				ink, mat = inkMid, matChirpCrest
-			case hv > 0.62 && (X/chirpGrid+Y/chirpGrid)%2 == 0:
-				continue // stretched thin: every other dot of the lattice fades out
 			case hv > 0.3:
 				mat = matChirpGridLo
 			}
 			sx, sy := v.at(qx+dx, qy+dy)
+			if sx < v.bx0 || sx > v.bx1 || sy < v.by0 || sy > v.by1 {
+				ink, mat = inkFar, matChirpGrid
+			}
 			if fr.flash > 0.05 && hv < -0.4 && r < float64(m.rShadow*(1.6+float64(2.5*fr.flash))) {
 				ink, mat = inkNear, matChirpFlashGlow
 			}
@@ -183,8 +199,10 @@ func drawChirpGrid(c *dotCanvas, v chirpView, m *chirpModel, fr *chirpFrame) {
 
 // chirpLens is how far the holes' lenses shift a point of the plane at (x, y) (M), and false if
 // it is hidden (too close to a hole to be seen but in its photon ring). Each hole shifts it by
-// its own exact quarter-turn bending (a ray is bent by the nearer hole, the farther one's pull
-// small), weighted as the binary becomes the remnant and fades in and out.
+// its own exact quarter-turn bending, the shifts added, weighted as the binary becomes the
+// remnant and fades in and out. Seen in its own plane a hole pushes everything back by about
+// its mass, near and far alike; only the push near the shadow is kept (out to ~2 shadow
+// radii), so the grid crowds onto each ring and the far grid stays still as the holes swing.
 func chirpLens(m *chirpModel, fr *chirpFrame, x, y float64, X, Y int) (dx, dy float64, ok bool) {
 	shift := func(hx, hy, mass, wt float64) bool {
 		if wt <= 0.01 {
@@ -196,7 +214,8 @@ func chirpLens(m *chirpModel, fr *chirpFrame, x, y float64, X, Y int) (dx, dy fl
 		if !seen {
 			return !dither(X/chirpGrid, Y/chirpGrid, wt)
 		}
-		k := float64((b-d/mass)*mass) / d * wt
+		R := float64(bhBc * mass)
+		k := float64((b-d/mass)*mass) / d * wt * (1 - smoothstep(float64(1.1*R), float64(2*R), d))
 		dx += float64(qx * k)
 		dy += float64(qy * k)
 		return true
@@ -373,7 +392,7 @@ func drawChirpStrip(c *dotCanvas, v chirpView, m *chirpModel, t, u, enter float6
 	fade := smoothstep(0.2, 2.6, u) * (1 - smoothstep(m.uLoop-2.6, m.uLoop-0.2, u)) // fresh each loop
 	ty := func(tt, sign float64) float64 {
 		ph, a, _ := m.at(tt)
-		return yc - float64(sign*amp*a/m.aPeak)*math.Cos(ph)
+		return yc - float64(float64(sign*amp*a/m.aPeak)*math.Cos(ph))
 	}
 	at := func(x int) float64 { return start + float64((float64(x-x0)+0.5)*chirpMPerDot) }
 	// The baseline.
