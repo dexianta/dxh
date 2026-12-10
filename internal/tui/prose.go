@@ -402,11 +402,21 @@ func renderTimelineAtWithMD(snap manager.TaskSnapshot, width int, showFullThinki
 }
 
 func renderTimelineAtWithPrefixCache(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD func(body string, width int, cacheable bool) []string, cache *timelineRenderCache) []string {
-	lines, _ := renderTimelineWithSpans(snap, width, showFullThinking, expandTools, spinnerChar, now, renderMD, cache)
+	lines, _, _ := renderTimelineWithSpans(snap, width, showFullThinking, expandTools, spinnerChar, now, renderMD, cache)
 	return lines
 }
 
-func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD func(body string, width int, cacheable bool) []string, cache *timelineRenderCache) ([]string, []timelineTurnSpan) {
+// replyCopyIcon sits on a finished reply's header line; clicking it copies the reply as it was
+// written: no line breaks where the screen wrapped it, no indentation, gutter or rail.
+const replyCopyIcon = "⧉"
+
+// replyCopyTarget is a reply's header line in the rendered timeline, and the reply's text.
+type replyCopyTarget struct {
+	line int
+	text string
+}
+
+func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD func(body string, width int, cacheable bool) []string, cache *timelineRenderCache) ([]string, []timelineTurnSpan, []replyCopyTarget) {
 	if width < 20 {
 		width = 20
 	}
@@ -428,6 +438,7 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 	turnStreaming := snap.Task.State == core.StateRunning
 	var lines []string
 	var spans []timelineTurnSpan
+	var copies []replyCopyTarget
 
 	if !turnStreaming && len(items) == 0 && len(snap.Steps) == 0 {
 		lines = append(lines, "")
@@ -437,7 +448,7 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 		for _, ln := range wrapPlain("Ready for your prompt. Type / for commands, @session to relay, → for sessions, or ← for catalog.", proseWidth) {
 			lines = append(lines, gutterBlank+"  "+styleMuted.Render(ln))
 		}
-		return lines, nil
+		return lines, nil, nil
 	}
 
 	isWorking := turnStreaming || len(snap.BgTasks) > 0 || countRunningSubagents(snap.Subagents) > 0
@@ -535,6 +546,7 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 				spans = make([]timelineTurnSpan, len(cache.prefixSpans), len(cache.prefixSpans)+2)
 				copy(spans, cache.prefixSpans)
 			}
+			copies = append([]replyCopyTarget(nil), cache.prefixCopies...)
 			inTurn = cache.prefixInTurn
 			turnClosed = cache.prefixTurnClosed
 			curTurnCloseMeta = cache.prefixCloseMeta
@@ -557,6 +569,7 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 			cache.prefixKey = prefixKey
 			cache.prefixLines = snapPrefix
 			cache.prefixSpans = snapSpans
+			cache.prefixCopies = append([]replyCopyTarget(nil), copies...)
 			cache.prefixInTurn = inTurn
 			cache.prefixTurnClosed = turnClosed
 			cache.prefixCloseMeta = curTurnCloseMeta
@@ -663,7 +676,15 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 			if label == "" {
 				label = "assistant"
 			}
-			assistantHeader := appendHeaderTimestamp("  "+harnessStyle(item.Harness).Render(label), item.Timestamp, now, proseWidth+2)
+			headerWidth := proseWidth + 2
+			if !isStreamingLast {
+				headerWidth -= 3 // room for the copy icon
+			}
+			assistantHeader := appendHeaderTimestamp("  "+harnessStyle(item.Harness).Render(label), item.Timestamp, now, headerWidth)
+			if !isStreamingLast {
+				assistantHeader += "  " + styleDim.Render(replyCopyIcon)
+				copies = append(copies, replyCopyTarget{line: len(lines), text: body})
+			}
 			appendScoped(assistantHeader)
 			if isStreamingLast {
 				appendScoped(rendered[:len(rendered)-1]...)
@@ -797,7 +818,7 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 	if !isWorking {
 		lines = append(lines, "")
 	}
-	return lines, spans
+	return lines, spans, copies
 }
 
 // findStickyTurnSpan returns the turn whose user prompt has scrolled past topIdx

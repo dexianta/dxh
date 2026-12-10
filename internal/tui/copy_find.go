@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
 
 	"github.com/dexianta/dxh/internal/manager"
 )
@@ -46,6 +47,56 @@ func defaultWriteClipboard(text string) error {
 		return lastErr
 	}
 	return fmt.Errorf("no clipboard tool available")
+}
+
+// replyCopyHit is where a reply's copy icon is on screen, and the reply it copies.
+type replyCopyHit struct {
+	y, xStart, xEnd int
+	text            string
+}
+
+// chatProseTop is the screen row of the first visible timeline line (below the header and
+// its divider).
+const chatProseTop = 2
+
+// replyCopyHitsFor finds the copy icons on the visible timeline lines: line i of visible is
+// timeline line topIdx+i, and a pinned sticky header covers the first two rows.
+func replyCopyHitsFor(visible []string, copies []replyCopyTarget, topIdx int, stickyHeader bool) []replyCopyHit {
+	if len(copies) == 0 {
+		return nil
+	}
+	text := make(map[int]string, len(copies))
+	for _, c := range copies {
+		text[c.line] = c.text
+	}
+	var hits []replyCopyHit
+	for i, line := range visible {
+		reply, ok := text[topIdx+i]
+		if !ok || (stickyHeader && i < 2) {
+			continue
+		}
+		plain := []rune(stripANSISimple(line))
+		col, x := -1, 0
+		for _, r := range plain {
+			if string(r) == replyCopyIcon {
+				col = x
+			}
+			x += runewidth.RuneWidth(r)
+		}
+		if col >= 0 {
+			// A cell either side too, so the small icon is easy to hit.
+			hits = append(hits, replyCopyHit{y: chatProseTop + i, xStart: col - 1, xEnd: col + 1, text: reply})
+		}
+	}
+	return hits
+}
+
+func (m *Model) copyReply(text string) {
+	if err := clipboardWriter(text); err != nil {
+		m.setErrorToast("Copy failed: " + err.Error())
+		return
+	}
+	m.setToast(fmt.Sprintf("%s Copied reply (%d chars)", replyCopyIcon, len([]rune(text))))
 }
 
 // extractLastAssistantText returns the most recent non-empty assistant message text.

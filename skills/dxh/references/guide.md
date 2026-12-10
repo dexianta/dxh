@@ -109,7 +109,7 @@ Press `Ctrl+O` (or run `/native`) from Chat or Catalog to temporarily detach `dx
 
 - **Clickable links**: Markdown links (`[file.go](file:///...)`, `https://...`, image paths) emit OSC 8 hyperlinks. Hovering highlights the link and switches the terminal pointer to a hand cursor (OSC 22 with tmux DCS passthrough when `$TMUX` is set); single-clicking opens the target.
 - **Images**: Press `Ctrl+V` to paste a screenshot from clipboard (macOS `pngpaste`/`osascript`, Linux `wl-paste`/`xclip`) or drag-and-drop an image file path into the composer.
-- **Copy & Find**: `/copy` copies the last assistant reply, `/copy code` copies the last fenced code block, `/copy 2` copies code block `#2`; `/find <query>` highlights and jumps between matches in the conversation.
+- **Copy & Find**: click `⧉` on any reply's header to copy that reply as written (no wrap breaks); `/copy` copies the last assistant reply, `/copy code` copies the last fenced code block, `/copy 2` copies code block `#2`; `/find <query>` highlights and jumps between matches in the conversation.
 
 ## 10. Cross-Harness Delegation Patterns
 

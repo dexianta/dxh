@@ -208,6 +208,8 @@ type Model struct {
 	chatProseEndY     int                // bottom Y row of visibleProse from latest renderChatMainPane
 	hideStickyPrompt     bool // user omitted sticky question header via [✕] or /sticky off
 	stickyPromptY        int  // screen Y row of sticky question header (-1 when hidden)
+	// Where the visible replies' copy icons are on screen.
+	replyCopyHits        []replyCopyHit
 	stickyPromptStartX   int
 	stickyPromptEndX     int
 	stickyPromptHideX    int
@@ -1284,6 +1286,15 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.scrollUnreadLines = 0
 				m.scrollHasNewContent = false
 				return m, nil
+			}
+			// A click on a reply's ⧉ copies the reply as written.
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+				for _, hit := range m.replyCopyHits {
+					if msg.Y == hit.y && msg.X >= hit.xStart && msg.X <= hit.xEnd {
+						m.copyReply(hit.text)
+						return m, nil
+					}
+				}
 			}
 			// Direct single-click on any Markdown link (file://, PNG screenshots, https://) opens it!
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
@@ -6450,12 +6461,14 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 
 	var proseLines []string
 	var turnSpans []timelineTurnSpan
+	var replyCopies []replyCopyTarget
 	var tlHash uint64
 	if m.historyLoading && len(snap.Timeline) == 0 {
 		proseLines = []string{"", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Loading conversation history…"))}
 	} else {
 		proseLines = m.renderTimelineCached(snap, paneWidth, spin, m.currentNow())
 		turnSpans = m.tlCache.spans
+		replyCopies = m.tlCache.copies
 		tlHash = m.tlCache.key.timelineHash
 	}
 	totalLines := len(proseLines)
@@ -6534,6 +6547,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		}
 	}
 	visibleProse = applyTurnGutter(visibleProse, turnSpans, topIdx, paneWidth, hasStickyHeader)
+	m.replyCopyHits = replyCopyHitsFor(visibleProse, replyCopies, topIdx, hasStickyHeader)
 	composerTopRule := m.renderBottomDivider(paneWidth)
 	composerBottomRule := styleDivider.Render(strings.Repeat("─", paneWidth))
 

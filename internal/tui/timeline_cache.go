@@ -73,10 +73,12 @@ type timelineRenderCache struct {
 	key              timelineCacheKey
 	lines            []string
 	spans            []timelineTurnSpan
+	copies           []replyCopyTarget // finished replies' header lines, for their copy icons
 	prefixValid      bool
 	prefixKey        timelinePrefixKey
 	prefixLines      []string
 	prefixSpans      []timelineTurnSpan
+	prefixCopies     []replyCopyTarget
 	prefixInTurn     bool
 	prefixTurnClosed bool
 	prefixTurnNum    int
@@ -231,7 +233,7 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 		return m.tlCache.lines
 	}
 
-	lines, spans := renderTimelineWithSpans(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached, &m.tlCache)
+	lines, spans, copies := renderTimelineWithSpans(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached, &m.tlCache)
 	if findActive {
 		lines = markFindMatches(lines, findQuery, findIdx)
 	}
@@ -239,6 +241,7 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 	m.tlCache.key = key
 	m.tlCache.lines = lines
 	m.tlCache.spans = spans
+	m.tlCache.copies = copies
 	return lines
 }
 
