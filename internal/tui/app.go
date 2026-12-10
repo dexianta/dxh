@@ -173,6 +173,13 @@ type Model struct {
 	topicsAll        bool   // showing every folder's topics anyway (a)
 	catalogAsking    bool
 	catalogJump      catalogSourceJump
+	briefOpen        bool        // the brief pane is open under the session list
+	briefFocus       bool        // …and has the keys
+	briefDrawn       bool        // the last Catalog frame drew it (the window was tall enough)
+	briefTop         int         // its first screen row…
+	briefEnd         int         // …last row…
+	briefRight       int         // …and last column, for the mouse
+	briefSrcRows     map[int]int // its line → the source drawn there
 	connectionPicker connectionPickerState
 	mgr *manager.Manager
 
@@ -720,6 +727,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if topics := m.topicsOpenedCmd(); topics != nil {
 		cmd = tea.Batch(cmd, topics)
 	}
+	if brief := m.rescopeBrief(); brief != nil {
+		cmd = tea.Batch(cmd, brief)
+	}
 	if _, isKey := msg.(tea.KeyMsg); isKey {
 		// Only keys open pickers or /switch; never on the spinner tick.
 		if refresh := m.refreshModelsForPickerCmd(); refresh != nil {
@@ -1176,6 +1186,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if m.catalogTopicsActive() {
 				m.scrollCatalogAssistant(msg)
+				return m, nil
+			}
+			if m.briefPaneMouse(msg) {
 				return m, nil
 			}
 			// Click on any rendered link inside the Catalog Peek pane.
@@ -2118,6 +2131,12 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.briefFocus && m.briefDrawn && !m.catalogFolderFocus {
+		if cmd, ok := m.updateBriefPane(msg); ok {
+			return m, cmd
+		}
+	}
+
 	if len(m.catalogFolderQuery) == 0 {
 		switch msg.String() {
 		case "alt+t":
@@ -2126,16 +2145,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.catalogFolderFocus = false
 			m.catalogCursor = 0
 			return m, nil
-		case "B":
-			return m, m.openCatalogBrief("")
+		case "B", "F":
+			return m, m.toggleBriefPane()
 		case "A":
 			m.openCatalogAsk()
-			return m, nil
-		case "F":
-			if m.catalogFolder != "" && !isVirtualFolderTab(m.catalogFolder) {
-				return m, m.openCatalogBrief(projectRootForTab(m.catalogFolder))
-			}
-			m.setToast("Select a project folder tab for a folder brief")
 			return m, nil
 		}
 	}
@@ -5043,6 +5056,7 @@ func (m *Model) View() string {
 }
 
 func (m *Model) viewCatalog() string {
+	m.briefDrawn = false // until this frame draws the brief pane
 	spin := spinnerFrames[m.spinnerIdx]
 	groupMode := catalogGroupOrder[m.catalogGroupIdx%len(catalogGroupOrder)]
 	tabs, groups, flat := m.buildCatalog()
@@ -5161,6 +5175,12 @@ func (m *Model) viewCatalog() string {
 	}
 
 	bodyBudget := max(1, m.height-3-len(footerLines))
+	// The brief pane takes the lower half of the list's column, under a divider.
+	paneH := m.briefPaneHeight(bodyBudget)
+	listBudget := bodyBudget
+	if paneH > 0 {
+		listBudget = bodyBudget - paneH - 1
+	}
 	var leftBody []string
 	if m.catalogLoading {
 		leftBody = append(leftBody, m.renderScanBanner(spin, listW))
@@ -5263,7 +5283,7 @@ func (m *Model) viewCatalog() string {
 			}
 		}
 
-		budget := max(1, bodyBudget-len(leftBody))
+		budget := max(1, listBudget-len(leftBody))
 		if m.toast != "" {
 			budget = max(1, budget-2)
 		}
@@ -5283,11 +5303,21 @@ func (m *Model) viewCatalog() string {
 	if m.toast != "" {
 		leftBody = append(leftBody, "", m.renderToastLine(listW))
 	}
-	if len(leftBody) > bodyBudget {
-		leftBody = leftBody[:bodyBudget]
+	if len(leftBody) > listBudget {
+		leftBody = leftBody[:listBudget]
 	}
-	for len(leftBody) < bodyBudget {
+	for len(leftBody) < listBudget {
 		leftBody = append(leftBody, "")
+	}
+	if paneH > 0 {
+		divider := styleDivider
+		if m.briefFocus {
+			divider = styleRunBadge
+		}
+		leftBody = append(leftBody, divider.Render(strings.Repeat("─", listW)))
+		leftBody = append(leftBody, m.renderBriefPane(listW, paneH)...)
+		// Screen rows: the header, folder bar and top divider come first.
+		m.briefDrawn, m.briefTop, m.briefEnd, m.briefRight = true, 3+listBudget+1, 3+bodyBudget-1, listW-1
 	}
 
 	var body []string
@@ -5301,7 +5331,11 @@ func (m *Model) viewCatalog() string {
 		vBar := styleDivider.Render("│")
 		body = make([]string, bodyBudget)
 		for i := 0; i < bodyBudget; i++ {
-			body[i] = padStyledWidth(leftBody[i], listW) + vBar
+			bar := vBar
+			if paneH > 0 && i == listBudget {
+				bar = styleDivider.Render("┤")
+			}
+			body[i] = padStyledWidth(leftBody[i], listW) + bar
 			if i < len(rightBody) {
 				body[i] += clipANSIWidth(rightBody[i], peekW)
 			}

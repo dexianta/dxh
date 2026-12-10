@@ -99,7 +99,7 @@ func TestAskCatalogKeepsSessionListVisible(t *testing.T) {
 
 func TestCatalogBriefScopesAndCachesSelectedConnection(t *testing.T) {
 	m := newSearchTestModel(t)
-	m.width, m.height = 100, 30
+	m.width, m.height = 100, 44
 	t.Cleanup(m.Close)
 	requests := make(chan string, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +144,7 @@ func TestCatalogBriefScopesAndCachesSelectedConnection(t *testing.T) {
 	if err := m.mgr.SaveSetting(catalogConnectionSetting, "Local"); err != nil {
 		t.Fatal(err)
 	}
-	if cmd := key("F"); cmd == nil {
+	if cmd := key("B"); cmd == nil {
 		t.Fatal("folder brief did not schedule synthesis")
 	} else {
 		m.Update(cmd())
@@ -163,18 +163,25 @@ func TestCatalogBriefScopesAndCachesSelectedConnection(t *testing.T) {
 		t.Fatalf("unexpected source IDs %v", got)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if cmd := key("F"); cmd != nil {
-		t.Fatal("unchanged brief should use the cached result")
+	if !m.briefOpen || m.briefFocus {
+		t.Fatal("Esc should hand the keys back to the list and leave the brief open")
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if cmd := key("B"); cmd == nil {
-		t.Fatal("global brief did not schedule synthesis")
-	} else {
-		m.Update(cmd())
-	}
+	// The pane follows the folder tab: All briefs every folder.
+	runTopicsCmd(m, key("0"))
 	<-requests
-	if view := stripANSI(m.View()); !strings.Contains(view, "Other project") {
+	if view := stripANSI(m.View()); !strings.Contains(view, "Catalog Brief · All folders") || !strings.Contains(view, "Other project") {
 		t.Fatalf("global brief should include work outside the selected folder:\n%s", view)
+	}
+	// Back on alpha, the unchanged brief comes from the cache.
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	runTopicsCmd(m, cmd)
+	if m.catalogFolder != "/work/alpha" || m.catalogAssistant.folder != "/work/alpha" || m.catalogAssistant.loading || len(m.catalogAssistant.result.items) != 1 {
+		t.Fatalf("expected alpha's cached brief, got folder %q loading=%v", m.catalogAssistant.folder, m.catalogAssistant.loading)
+	}
+	select {
+	case prompt := <-requests:
+		t.Fatalf("an unchanged brief asked the model again: %q", prompt)
+	default:
 	}
 }
 

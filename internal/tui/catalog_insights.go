@@ -93,13 +93,6 @@ func (m *Model) scrollCatalogAssistant(msg tea.MouseMsg) {
 	}
 }
 
-func (m *Model) openCatalogBrief(folder string) tea.Cmd {
-	m.catalogAsking = false
-	m.catalogAssistant.folder = folder
-	m.mode = modeCatalogAssistant
-	return m.startCatalogAssistant("")
-}
-
 func (m *Model) openCatalogAsk() {
 	s := &m.catalogAsk
 	if !s.loading && (s.question == "" || (m.mode == modeCatalogAssistant && m.catalogAsking)) {
@@ -113,7 +106,11 @@ func (m *Model) startCatalogAssistant(question string) tea.Cmd {
 	if m.catalogTopicsActive() {
 		return m.startTopicsRun(true, true)
 	}
-	s, ask := m.activeCatalogAssistant(), m.catalogAsking
+	return m.runCatalogAssistant(m.activeCatalogAssistant(), m.catalogAsking, question)
+}
+
+// runCatalogAssistant starts s's request: the brief when question is "", otherwise Ask.
+func (m *Model) runCatalogAssistant(s *catalogAssistantState, ask bool, question string) tea.Cmd {
 	s.cancelRequest()
 	s.question, s.editing = question, false
 	s.cursor, s.scroll = 0, 0
@@ -309,7 +306,7 @@ func (m *Model) updateCatalogAssistant(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "a", "A":
 		m.openCatalogAsk()
 	case "b", "B":
-		return m, m.openCatalogBrief(s.folder)
+		return m, m.openBriefPane()
 	case "c", "C":
 		m.openConnectionPicker(catalogConnectionSetting)
 	case "up", "k":
@@ -337,8 +334,17 @@ func (m *Model) updateCatalogAssistant(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) viewCatalogAssistant(paneWidth, height int) string {
-	topics := m.catalogTopicsActive()
-	s, ask := m.activeCatalogAssistant(), m.catalogAsking && !topics
+	return m.renderCatalogAssistant(paneWidth, height, false)
+}
+
+// renderCatalogAssistant draws Topics, Ask or the brief; pane is the brief in its pane under
+// the session list, which has a one-line header and its own keys.
+func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string {
+	topics := m.catalogTopicsActive() && !pane
+	s, ask := m.activeCatalogAssistant(), m.catalogAsking && !topics && !pane
+	if pane {
+		s = &m.catalogAssistant
+	}
 	width := min(110, max(1, paneWidth-4))
 	title := "Catalog Brief · All folders"
 	if s.folder != "" {
@@ -354,6 +360,9 @@ func (m *Model) viewCatalogAssistant(paneWidth, height int) string {
 		}
 	}
 	header := []string{"  " + styleDrawerTitle.Render(truncateDisplay(title, width)), ""}
+	if pane {
+		header = header[:1]
+	}
 	var rows []string
 	var positions []int
 	s.sources = nil
@@ -371,9 +380,12 @@ func (m *Model) viewCatalogAssistant(paneWidth, height int) string {
 		s.sources = append(s.sources, src)
 		positions = append(positions, len(rows))
 		label = truncateDisplay(label, max(1, width-2))
-		if i == s.cursor {
+		switch {
+		case i == s.cursor && pane && !m.briefFocus:
+			line(styleDim.Render("› ") + styleText.Render(label))
+		case i == s.cursor:
 			line(styleSelectBar.Render("› ") + styleBold.Render(label))
-		} else {
+		default:
 			line(styleDim.Render("  ") + styleText.Render(label))
 		}
 	}
@@ -388,6 +400,10 @@ func (m *Model) viewCatalogAssistant(paneWidth, height int) string {
 		case m.topicsFolder != "":
 			hint += " · a all folders"
 		}
+	} else if pane && m.briefFocus {
+		hint = "↑/↓ sources · Enter open · r refresh · Esc session list · B close"
+	} else if pane {
+		hint = "B brief keys · follows the folder tab"
 	}
 	switch {
 	case s.editing:
@@ -504,6 +520,9 @@ func (m *Model) viewCatalogAssistant(paneWidth, height int) string {
 		}
 	}
 	budget := max(1, height-len(header)-2)
+	if pane {
+		budget = max(1, height-len(header)-1)
+	}
 	if s.followSource && s.cursor < len(positions) {
 		pos := positions[s.cursor]
 		s.scroll = min(s.scroll, pos)
@@ -516,6 +535,18 @@ func (m *Model) viewCatalogAssistant(paneWidth, height int) string {
 		start = s.scroll
 	}
 	out := append(header, rows[start:min(len(rows), start+budget)]...)
+	if pane {
+		// Which lines hold which source, for clicks; and a cursor the sources no longer reach.
+		m.briefSrcRows = make(map[int]int)
+		for i, pos := range positions {
+			if pos >= start && pos < start+budget {
+				m.briefSrcRows[len(header)+pos-start] = i
+			}
+		}
+		s.cursor = max(0, min(s.cursor, len(s.sources)-1))
+		out = append(out, "  "+styleDim.Render(truncateDisplay(hint, width)))
+		return strings.Join(out, "\n")
+	}
 	out = append(out, "", "  "+styleDim.Render(truncateDisplay(hint, width)))
 	return strings.Join(out, "\n")
 }

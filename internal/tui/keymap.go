@@ -65,8 +65,7 @@ func catalogKeymap() []keySection {
 			{Keys: "Ctrl+R", Desc: "Rescan for sessions"},
 		}},
 		{"PANELS & APP", []keyBinding{
-			{Keys: "B", Desc: "Summarize what needs you, landed, or is still running across Catalog", HintKey: "B", Hint: "brief", HintPri: 2},
-			{Keys: "F", Desc: "Summarize the current project folder"},
+			{Keys: "B", Desc: "Brief pane under the list: what needs you, landed, or is running in this folder tab (All: every folder). B again gives it the keys, Esc hands them back, B in the pane closes it", HintKey: "B", Hint: "brief", HintPri: 2},
 			{Keys: "A", Desc: "Ask a question across Catalog", HintKey: "A", Hint: "ask", HintPri: 3},
 			{Keys: "u", Desc: "Usage limits (5h / weekly)", HintKey: "u", Hint: "usage", HintPri: 9},
 			{Keys: "y", Desc: "Permissions & sandbox panel"},

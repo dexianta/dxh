@@ -120,7 +120,7 @@ func TestAskCatalogCanReopenAndFollowUpUsingThePriorSources(t *testing.T) {
 	if m.mode != modeCatalog || !m.catalogAsk.loading {
 		t.Fatal("leaving the panel should let the private question finish")
 	}
-	brief := m.openCatalogBrief("")
+	brief := m.openBriefPane()
 	m.Update(cmd())
 	if m.catalogAsk.loading || !m.catalogAssistant.loading {
 		t.Fatal("Ask and Brief should finish independently")
