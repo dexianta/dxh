@@ -2356,6 +2356,13 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.catalogCursor = 0
 			return m, m.exitCatalogSearch()
 		}
+		if m.catalogFilterH != "" {
+			// So is a harness filter (1/2/3).
+			m.catalogFilterH = ""
+			m.catalogCursor = 0
+			m.setToast("Showing every harness's sessions")
+			return m, m.ensureSelectedPeekCmd()
+		}
 		if m.activeTaskID != "" {
 			if _, ok := m.mgr.Snapshot(m.activeTaskID); ok {
 				m.mode = modeChat
@@ -2497,17 +2504,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.catalogFolderChosen = true
 		m.catalogCursor = 0
 		return m, m.ensureSelectedPeekCmd()
-	case "1":
-		m.catalogFilterH = core.HarnessAgy
+	case "1", "2", "3":
+		m.catalogFilterH = map[string]core.Harness{"1": core.HarnessAgy, "2": core.HarnessCodex, "3": core.HarnessClaude}[msg.String()]
 		m.catalogCursor = 0
-		return m, m.ensureSelectedPeekCmd()
-	case "2":
-		m.catalogFilterH = core.HarnessCodex
-		m.catalogCursor = 0
-		return m, m.ensureSelectedPeekCmd()
-	case "3":
-		m.catalogFilterH = core.HarnessClaude
-		m.catalogCursor = 0
+		m.setToast("Showing only " + harnessDisplayName(m.catalogFilterH) + " sessions · 0 or Esc shows all")
 		return m, m.ensureSelectedPeekCmd()
 
 	case "/":
@@ -5132,15 +5132,20 @@ func (m *Model) viewCatalog() string {
 	if rb := m.remoteHeaderBadge(); rb != "" {
 		rightParts = append(rightParts, headerPart{full: rb})
 	}
+	if m.catalogFilterH != "" {
+		// A harness filter hides whole providers' sessions, so it always shows, scanning or not.
+		name := harnessDisplayName(m.catalogFilterH)
+		rightParts = append(rightParts, headerPart{
+			full:  styleWarnBadge.Render("▼ "+name+" only") + styleDim.Render(" (0 shows all)"),
+			short: styleWarnBadge.Render("▼ " + name),
+			keep:  true,
+		})
+	}
 	if m.catalogLoading {
 		rightParts = append(rightParts, headerPart{full: styleRunBadge.Render(spin + " scanning…"), short: styleRunBadge.Render(spin)})
 	} else {
 		meta := fmt.Sprintf("by:%s · %d", groupMode, len(flat))
 		short := fmt.Sprintf("%d", len(flat))
-		if m.catalogFilterH != "" {
-			meta = fmt.Sprintf("by:%s · %s · %d", groupMode, m.catalogFilterH, len(flat))
-			short = fmt.Sprintf("%s · %d", m.catalogFilterH, len(flat))
-		}
 		rightParts = append(rightParts, headerPart{full: styleMuted.Render(meta), short: styleMuted.Render(short)})
 	}
 

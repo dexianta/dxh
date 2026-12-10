@@ -508,6 +508,9 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		text := t.Label
 		if t.Cwd == "" {
 			text = fmt.Sprintf("All (%d)", t.Count)
+			if m.catalogFilterH != "" {
+				text = fmt.Sprintf("All (%d %s)", t.Count, m.catalogFilterH) // the count is one harness's
+			}
 		} else if isVirtualFolderTab(t.Cwd) && t.Cwd != catalogTabTopics {
 			text = fmt.Sprintf("%s (%d)", t.Label, t.Count)
 		} else {
