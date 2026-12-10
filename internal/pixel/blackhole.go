@@ -247,7 +247,8 @@ func (s *holeScene) spots(st ambientState, tick int) []bhSpot {
 		out = f.look.spots(out, float64(age))
 	}
 	if st.event > 0 && !recent {
-		out = bhFlareLook(st, tick-st.eventAge()).spots(out, float64(st.eventAge()))
+		// Keyed on the event alone: a caller holding tick still mustn't re-roll it each frame.
+		out = bhFlareLook(st, 0).spots(out, float64(st.eventAge()))
 	}
 	return out
 }

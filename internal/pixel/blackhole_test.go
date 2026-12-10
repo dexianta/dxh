@@ -673,6 +673,26 @@ func TestBlackHoleSpotShowsAtOnceInTheArcs(t *testing.T) {
 	}
 }
 
+// A previewed hot spot (an Enter without a send) keeps its look all through the event, even
+// drawn with the tick held still.
+func TestBlackHolePreviewSpotKeepsItsLook(t *testing.T) {
+	var s holeScene
+	var first []bhSpot
+	for ev := pixelEventTicks; ev >= 1; ev-- {
+		st := ambientState{seed: replaySeed, event: ev, eventPos: 321}
+		sp := s.spots(st, 0)
+		if len(sp) == 0 {
+			t.Fatalf("event %d: no hot spot", ev)
+		}
+		if first == nil {
+			first = sp
+		}
+		if len(sp) != len(first) || sp[0].warm != first[0].warm || sp[0].phiT-first[0].phiT != float64(bhSpin*float64(pixelEventTicks-ev)/bhFlareLife) {
+			t.Fatalf("event %d: the spot re-rolled: %+v, first %+v", ev, sp[0], first[0])
+		}
+	}
+}
+
 // Each Enter's hot spot differs a little at a varied seed, within its bounds; at seed 0 it is the
 // classic spot.
 func TestBlackHoleSpotVaries(t *testing.T) {
@@ -748,6 +768,25 @@ func TestBlackHoleEveryAngle(t *testing.T) {
 	}
 }
 
+// The standing notes stay true wherever a showing's camera lap starts: idle, the note about
+// the big arc over the top never shows while the camera is below the disk's plane (where the
+// arc hangs underneath).
+func TestBlackHoleNotesMatchTheCamera(t *testing.T) {
+	for _, seed := range append([]uint32{2, 3, 4, 5}, varietySeeds...) {
+		mo := Motion{Seed: seed}
+		for k := 0; k < 2*int(bhCycle/IdleDrift); k++ {
+			mo.Step(SceneHole, true)
+			_, note := mo.triviaNow(SceneHole)
+			if !strings.Contains(note, "over the top") {
+				continue
+			}
+			if deg, _, _ := bhCamera(mo.hole.camNow(mo.state(SceneHole))); deg > 90 {
+				t.Fatalf("seed %#x, tick %d: %q shows with the camera at %.1f°", seed, mo.Tick, note, deg)
+			}
+		}
+	}
+}
+
 // The camera's lap is smooth and slow: no jumps, at most a modest step per tick even typing flat
 // out, holding at the opening view, at 60°, at 20° and at 96°.
 func TestBlackHoleCameraJourney(t *testing.T) {
@@ -785,9 +824,15 @@ func TestBlackHoleCameraJourney(t *testing.T) {
 
 // Tracing ahead in advance changes nothing: the frames are the same as tracing on demand.
 func TestBlackHoleTracingAheadIsInvisible(t *testing.T) {
+	for _, seed := range []uint32{0, replaySeed, 0xBADC0DE} {
+		bhCheckTracingAhead(t, seed)
+	}
+}
+
+func bhCheckTracingAhead(t *testing.T, seed uint32) {
 	an := CenteredAnchor(120, 40)
-	var a, b Motion
-	a.hole.cam, b.hole.cam = 0.2*bhCycle, 0.2*bhCycle // on the way from the opening view to 60°
+	a, b := Motion{Seed: seed}, Motion{Seed: seed}
+	a.hole.cam, b.hole.cam = 0.2*bhCycle, 0.2*bhCycle // on the way from the opening view to 60° (seed 0)
 	for k := 0; k < 120; k++ {
 		a.Step(SceneHole, true)
 		b.Step(SceneHole, true)
@@ -796,7 +841,7 @@ func TestBlackHoleTracingAheadIsInvisible(t *testing.T) {
 		fb, _ := b.Frame(SceneHole, 120, 40, an, nil)
 		for j := range fa {
 			if fa[j] != fb[j] {
-				t.Fatalf("tick %d: frames differ at cell %d", k, j)
+				t.Fatalf("seed %#x, tick %d: frames differ at cell %d", seed, k, j)
 			}
 		}
 	}
