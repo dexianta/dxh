@@ -92,9 +92,9 @@ func TestCheckBriefItems(t *testing.T) {
 	}
 }
 
-// TestBriefListsShowAndJump: Done, Doing and Missed come in that order, a missed item shows
+// TestBriefListsShowAndJump: Done, Doing and Dropped come in that order, a dropped item shows
 // the user's words, and Enter on it opens the session at the turn that asked. While the
-// summary loads or after it fails, there's no "nothing missed".
+// summary loads or after it fails, there's no "nothing dropped".
 func TestBriefListsShowAndJump(t *testing.T) {
 	m := briefPaneModel(t)
 	m.width, m.height = 120, 44
@@ -108,19 +108,19 @@ func TestBriefListsShowAndJump(t *testing.T) {
 	}
 	m.View()
 	brief := pressKey(m, "B")
-	if view := stripANSI(m.View()); !strings.Contains(view, "Reading recent turns") || strings.Contains(view, "Missed") || !strings.Contains(view, "Alpha docs") {
-		t.Fatalf("while loading: no Missed list, but who's waiting shows at once:\n%s", view)
+	if view := stripANSI(m.View()); !strings.Contains(view, "Reading recent turns") || strings.Contains(view, "Dropped") || !strings.Contains(view, "Alpha docs") {
+		t.Fatalf("while loading: no Dropped list, but who's waiting shows at once:\n%s", view)
 	}
 	m.Update(brief())
 	view := stripANSI(m.View())
-	d, g, x := strings.Index(view, "Done (1)"), strings.Index(view, "Doing (1)"), strings.Index(view, "Missed (1)")
+	d, g, x := strings.Index(view, "Done (1)"), strings.Index(view, "Doing (1)"), strings.Index(view, "Dropped (1)")
 	if d < 0 || g < d || x < g || !strings.Contains(view, "“test it”") {
-		t.Fatalf("expected Done, Doing, Missed in order with the user's words:\n%s", view)
+		t.Fatalf("expected Done, Doing, Dropped in order with the user's words:\n%s", view)
 	}
 	s := &m.catalogAssistant
 	last := len(s.sources) - 1
 	if last < 0 || s.sources[last].ask != "Add it and test it" {
-		t.Fatalf("the last source should be the missed ask's turn, got %+v", s.sources)
+		t.Fatalf("the last source should be the dropped ask's turn, got %+v", s.sources)
 	}
 	for s.cursor < last {
 		pressKey(m, "down")
@@ -130,14 +130,14 @@ func TestBriefListsShowAndJump(t *testing.T) {
 		t.Fatalf("Enter should open the session at the turn that asked, got anchor %q", m.catalogJump.anchor)
 	}
 
-	// A failed refresh with nothing cached: no lists that would read as "nothing missed".
+	// A failed refresh with nothing cached: no lists that would read as "nothing dropped".
 	m.mode, m.catalogImporting = modeCatalog, false
 	m.catalogAssistant.briefs = nil
 	m.btwRunner = func(context.Context, adapter.BtwOptions, string) (string, error) { return "", context.DeadlineExceeded }
 	m.View()
 	pressKey(m, "B") // the pane takes the keys again
 	runTopicsCmd(m, pressKey(m, "r"))
-	if view := stripANSI(m.View()); strings.Contains(view, "Missed") || strings.Contains(view, "Done (") || !strings.Contains(view, "Doing") {
+	if view := stripANSI(m.View()); strings.Contains(view, "Dropped") || strings.Contains(view, "Done (") || !strings.Contains(view, "Doing") {
 		t.Fatalf("after a failure only Doing (from the Catalog) should show:\n%s", view)
 	}
 }

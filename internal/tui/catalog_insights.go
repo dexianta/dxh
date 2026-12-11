@@ -528,7 +528,7 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 
 // renderBriefLists draws the brief: what's done, what's under way (who's waiting on you and
 // what's running come straight from the Catalog, so they show at once), and what you asked for
-// that was missed. Done and Missed appear only once a summary is in; while it loads or after
+// that was dropped. Done and Dropped appear only once a summary is in; while it loads or after
 // it fails, they're absent rather than empty.
 func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(string), text func(string, bool), source func(catalogInsightSource, string)) {
 	summary := !s.loading && s.result.err == nil && !s.result.at.IsZero()
@@ -585,7 +585,7 @@ func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(
 
 	switch {
 	case s.loading:
-		text(spinnerFrames[m.spinnerIdx]+" Reading recent turns for what's done, under way and missed…", true)
+		text(spinnerFrames[m.spinnerIdx]+" Reading recent turns for what's done, under way and dropped…", true)
 		line("")
 	case s.result.err != nil:
 		text(catalogInsightLine(s.result.err.Error(), 420), true)
@@ -633,7 +633,7 @@ func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(
 	}
 
 	if summary {
-		heading("Missed", len(byKind[briefForgotten]), styleWarnBadge, "nothing you asked for looks missed")
+		heading("Dropped", len(byKind[briefForgotten]), styleWarnBadge, "nothing you asked for looks dropped")
 		for _, it := range byKind[briefForgotten] {
 			item(it, styleWarnBadge)
 		}
