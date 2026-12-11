@@ -403,7 +403,7 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 	} else if pane && m.briefFocus {
 		hint = "↑/↓ sources · Enter open · r refresh · Esc session list · B close"
 	} else if pane {
-		hint = "B brief keys · follows the folder tab"
+		hint = "B focus Brief · follows the folder tab"
 	}
 	switch {
 	case s.editing:

@@ -1,14 +1,18 @@
 package tui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/peer"
 	"github.com/dexianta/dxh/internal/store"
 )
 
@@ -211,5 +215,105 @@ func TestSlashArgDropdown_PeerAutocomplete(t *testing.T) {
 	active, _, _, opts = m.slashArgDropdown("/peer ping ")
 	if !active || len(opts) != 1 || opts[0].Value != "ping dexians-mac-mini" {
 		t.Fatalf("expected ping dexians-mac-mini, got active=%v opts=%+v", active, opts)
+	}
+}
+
+func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
+	// Start a real in-process remote peer ("mini") with one session.
+	remoteDir := t.TempDir()
+	remoteSt, err := store.Open(filepath.Join(remoteDir, "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remoteSt.Close()
+	remoteMgr, err := manager.New(remoteSt, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteTask, err := remoteMgr.CreateTask("mini-work", core.HarnessClaude, remoteDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteSrv, err := peer.StartServer(peer.ServerConfig{
+		Store:        remoteSt,
+		Manager:      remoteMgr,
+		ListenAddr:   "127.0.0.1:0",
+		ReposBaseDir: filepath.Join(remoteDir, "repos"),
+		PeerName:     "mini",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remoteSrv.Close()
+
+	// Pair local laptop store with mini.
+	rawURI, _, err := remoteSrv.MintInvite(5 * time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := peer.ParseInviteURI(rawURI)
+	inv.URL = "http://" + remoteSrv.Addr()
+	pairResp, err := peer.NewClient().Pair(context.Background(), inv, peer.PairRequest{CallerName: "laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	localSt, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer localSt.Close()
+	if err := localSt.CreatePeer(store.PeerRecord{
+		ID:            "p_mini",
+		Name:          "mini",
+		URL:           inv.URL,
+		OutboundToken: pairResp.IssuedToken,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	localMgr, err := manager.New(localSt, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	localTask, err := localMgr.CreateTask("laptop-work", core.HarnessAgy, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(localMgr)
+	defer m.Close()
+	m.width = 120
+	m.height = 30
+	m.mode = modeChat
+	m.activeTaskID = localTask.ID
+	m.inputRunes = []rune("half typed draft")
+	m.inputPos = len(m.inputRunes)
+
+	// Enter /peer view mini.
+	_, connCmd := m.handlePeerCommand("view mini")
+	if connCmd == nil || m.mode != modePeerView {
+		t.Fatalf("expected modePeerView and connect cmd, got mode=%v", m.mode)
+	}
+	_, frameCmd := m.Update(connCmd())
+	if frameCmd == nil {
+		t.Fatalf("expected frame reader cmd after connect")
+	}
+	m.Update(frameCmd())
+
+	if m.peerViewTask == nil || m.peerViewTask.Task.ID != remoteTask.ID {
+		t.Fatalf("expected live snapshot for %s, got %+v", remoteTask.ID, m.peerViewTask)
+	}
+	view := stripANSI(m.View())
+	if !strings.Contains(view, "LIVE · @mini") || !strings.Contains(view, "Ctrl+C back to local") {
+		t.Fatalf("expected live remote banner in Peer View:\n%s", view)
+	}
+
+	// Ctrl+C returns immediately to the original local chat, task, and saved composer draft!
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if m.mode != modeChat || m.activeTaskID != localTask.ID {
+		t.Fatalf("expected Ctrl+C to return to modeChat (%s), got mode=%v active=%s", localTask.ID, m.mode, m.activeTaskID)
+	}
+	if string(m.inputRunes) != "half typed draft" {
+		t.Fatalf("expected local composer draft restored, got %q", string(m.inputRunes))
 	}
 }

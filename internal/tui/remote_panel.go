@@ -205,6 +205,7 @@ func (m *Model) Close() {
 	m.catalogAsk.cancelRequest()
 	m.catalogTopics.cancelRequest()
 	m.stopRemoteAgent()
+	m.closePeerStream()
 	m.stopPeerServer()
 	m.cancelAllShellCmds()
 }

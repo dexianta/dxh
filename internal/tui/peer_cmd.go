@@ -171,7 +171,7 @@ func (m *Model) slashArgDropdown(input string) (active bool, cmd slashCommand, a
 
 	case "peer":
 		lower := strings.ToLower(argQuery)
-		for _, subCmd := range []string{"ping", "tasks", "update", "remove"} {
+		for _, subCmd := range []string{"view", "ping", "tasks", "update", "remove"} {
 			prefix := subCmd + " "
 			if !strings.HasPrefix(lower, prefix) {
 				continue
@@ -183,7 +183,7 @@ func (m *Model) slashArgDropdown(input string) (active bool, cmd slashCommand, a
 			q := strings.ToLower(strings.TrimSpace(sub))
 			var subOpts []slashArgOption
 			for _, p := range m.cachedPeers {
-				if (subCmd == "ping" || subCmd == "tasks" || subCmd == "update") && p.URL == "" {
+				if (subCmd == "view" || subCmd == "ping" || subCmd == "tasks" || subCmd == "update") && p.URL == "" {
 					continue
 				}
 				if q == "" || strings.HasPrefix(strings.ToLower(p.Name), q) || strings.Contains(strings.ToLower(p.Name), q) {
@@ -413,6 +413,18 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		m.setToast("⑂ Pinging peer(s)…")
 		return m, m.pingPeersCmd(name)
 
+	case "view", "attach":
+		if len(fields) < 2 {
+			m.setErrorToast("Usage: /peer view <peer-name> [task-id]")
+			return m, nil
+		}
+		name := strings.TrimPrefix(fields[1], "@")
+		taskID := ""
+		if len(fields) > 2 {
+			taskID = fields[2]
+		}
+		return m, m.enterPeerView(name, taskID)
+
 	case "tasks":
 		if len(fields) < 2 {
 			m.setErrorToast("Usage: /peer tasks <peer-name>")
@@ -462,7 +474,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	default:
-		m.setErrorToast("Usage: /peer [list|listen [addr|off]|share|add <uri>|ping [name]|tasks <name>|update <name> [ver|check|force]|remove <name>]")
+		m.setErrorToast("Usage: /peer [view <name> [id]|list|listen [addr|off]|share|add <uri>|ping [name]|tasks <name>|update <name>|remove <name>]")
 		return m, nil
 	}
 }

@@ -185,6 +185,29 @@ func TestBriefPaneKeys(t *testing.T) {
 	}
 }
 
+func TestBriefFocusDoesNotFollowFolderNavigation(t *testing.T) {
+	m := briefPaneModel(t)
+	m.width, m.height = 100, 40
+	m.catalogFolder = "/work/alpha"
+	m.View()
+	runTopicsCmd(m, pressKey(m, "B"))
+	m.View()
+	pressKey(m, "t")
+	if !m.catalogFolderFocus || m.briefFocus {
+		t.Fatal("focusing the folder bar should release Brief focus")
+	}
+	pressKey(m, "down")
+	pressKey(m, "down")
+	if m.catalogFolderFocus || m.briefFocus || m.catalogCursor != 1 {
+		t.Fatalf("both Down presses should leave focus on the session list, cursor=%d", m.catalogCursor)
+	}
+	pressKey(m, "B")
+	pressKey(m, "tab")
+	if m.catalogFolder != "/work/beta" || !m.briefOpen || m.briefFocus {
+		t.Fatal("switching folders should keep Brief visible and give the session list focus")
+	}
+}
+
 // TestBriefPaneMouse: the wheel over the pane scrolls the brief, not the list; a click gives
 // the pane the keys and a click on the list takes them back.
 func TestBriefPaneMouse(t *testing.T) {

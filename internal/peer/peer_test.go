@@ -550,3 +550,59 @@ func TestPeerRemoteUpdate(t *testing.T) {
 		t.Fatalf("unexpected UpdatePeerResponse: %+v", resp)
 	}
 }
+
+func TestPeerStreamWS(t *testing.T) {
+	ctx := context.Background()
+	miniSrv, _, miniMgr, _ := startTestPeerNode(t, "mini")
+	cl := NewClient()
+
+	t1, err := miniMgr.CreateTask("first-session", core.HarnessAgy, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := miniMgr.CreateTask("second-session", core.HarnessCodex, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rawURI, _, err := miniSrv.MintInvite(5 * time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := ParseInviteURI(rawURI)
+	inv.URL = "http://" + miniSrv.Addr()
+	pr, err := cl.Pair(ctx, inv, PairRequest{CallerName: "laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	miniPeer := store.PeerRecord{Name: "mini", URL: inv.URL, OutboundToken: pr.IssuedToken}
+
+	stream, err := cl.DialStream(ctx, miniPeer, t1.ID)
+	if err != nil {
+		t.Fatalf("DialStream failed: %v", err)
+	}
+	defer stream.Close()
+
+	// 1. Initial state frame must include both sessions and t1 snapshot.
+	select {
+	case env := <-stream.Frames():
+		if env.Type != "state" || env.SelectedTaskID != t1.ID || len(env.Sessions) != 2 || env.Task == nil || env.Task.Task.Name != "first-session" {
+			t.Fatalf("unexpected initial stream frame: %+v", env)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial stream frame")
+	}
+
+	// 2. Switch to t2 via select_task and verify pushed state updates immediately.
+	if err := stream.Send(StreamAction{Type: "select_task", TaskID: t2.ID}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case env := <-stream.Frames():
+		if env.Type != "state" || env.SelectedTaskID != t2.ID || env.Task == nil || env.Task.Task.Name != "second-session" {
+			t.Fatalf("expected switched stream frame for t2, got %+v", env)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for select_task stream frame")
+	}
+}

@@ -273,6 +273,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/peer/tasks", s.withTransportGuard(s.withPeerAuth(s.handleTasks)))
 	mux.HandleFunc("/api/peer/export-delta", s.withTransportGuard(s.withPeerAuth(s.handleExportDelta)))
 	mux.HandleFunc("/api/peer/update", s.withTransportGuard(s.withPeerAuth(s.handleUpdate)))
+	mux.HandleFunc("/api/peer/ws", s.withTransportGuard(s.withPeerAuth(s.handleWS)))
 	return mux
 }
 

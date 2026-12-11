@@ -48,6 +48,7 @@ const (
 	modeRemoteServer
 	modeCatalogAssistant
 	modeConnectionPicker
+	modePeerView
 )
 
 var (
@@ -398,6 +399,19 @@ type Model struct {
 	cachedPeers       []cachedPeer
 	peerReloadMu      sync.Mutex
 	pendingPeerReload *peerReloadIntent
+
+	// Live remote peer stream view (/peer view <name>)
+	peerStream           *peer.StreamClient
+	peerStreamSeq        int
+	peerViewPeer         string
+	peerViewTaskID       string
+	peerViewSessions     []peer.PeerTaskSummary
+	peerViewTask         *manager.TaskSnapshot
+	peerViewConnecting   bool
+	peerViewReturnMode   viewMode
+	peerViewReturnTaskID string
+	peerViewSavedInput   []rune
+	peerViewSavedPos     int
 
 	// Rename modal state
 	renameTaskID string
@@ -1150,6 +1164,18 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setToast(fmt.Sprintf("⑂ @%s: %s · /fork pull @%s <id>", msg.peerName, strings.Join(parts, " | "), msg.peerName))
 		return m, nil
 
+	case peerStreamConnectedMsg:
+		return m.handlePeerStreamConnected(msg)
+
+	case peerStreamFrameMsg:
+		return m.handlePeerStreamFrame(msg)
+
+	case peerStreamActionErrMsg:
+		if msg.err != nil {
+			m.setErrorToast(fmt.Sprintf("@%s action error: %v", m.peerViewPeer, msg.err))
+		}
+		return m, nil
+
 	case remoteForkDoneMsg:
 		m.newForkSubmitting = false
 		if msg.err != nil {
@@ -1160,7 +1186,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.resp.Duplicate {
 			dup = " (idempotent)"
 		}
-		m.setToast(fmt.Sprintf("⑂ Forked to @%s%s: %s (%s) · pull later with /fork pull @%s %s",
+		m.setToast(fmt.Sprintf("⑂ Forked to @%s%s: %s (%s) · /peer view %s %s",
 			msg.peerName, dup, msg.resp.TaskID, msg.resp.Branch, msg.peerName, msg.resp.TaskID))
 		return m, nil
 
@@ -1588,6 +1614,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateConnectionPicker(msg)
 		case modeChat:
 			return m.updateChat(msg)
+		case modePeerView:
+			return m.updatePeerView(msg)
 		case modeHelp:
 			return m.updateHelp(msg)
 		case modeNewTask:
@@ -2377,10 +2405,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		next := (cur + delta + len(tabs)) % len(tabs)
-		m.catalogFolder = tabs[next].Cwd
-		m.catalogFolderChosen = true
-		m.catalogCursor = 0
-		return m.ensureSelectedPeekCmd()
+		return m.selectCatalogFolder(tabs[next].Cwd)
 	}
 
 	// Folder-bar focus mode: ←/→ pick folders or start typing any characters to filter folders live.
@@ -2543,7 +2568,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "left", "h", "t":
 		// Even a single folder tab: the bar also holds "+" (a new folder) and type-to-filter.
 		if len(tabs) > 0 {
-			m.catalogFolderFocus = true
+			m.catalogFolderFocus, m.briefFocus = true, false
 		}
 		return m, nil
 
@@ -2559,7 +2584,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.ensureSelectedPeekCmd()
 		}
 		if len(tabs) > 0 {
-			m.catalogFolderFocus = true
+			m.catalogFolderFocus, m.briefFocus = true, false
 		}
 		return m, nil
 
@@ -5432,6 +5457,8 @@ func (m *Model) View() string {
 		}
 		out = m.composeWarp(m.viewChat())
 		m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelPreviewing = origScene, origOff, origMono, false
+	case modePeerView:
+		out = m.renderPeerView()
 	default:
 		// All secondary actions (new, model, switch, rename, kill, help, parked) render
 		// as borderless inline panels below the active view (no centered popups).

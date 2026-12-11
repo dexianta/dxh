@@ -50,10 +50,11 @@ var slashCommands = []slashCommand{
 	},
 	{
 		Name:    "peer",
-		Args:    "[list|listen [addr|off]|share|add <uri>|ping [name]|tasks <name>|update <name>|remove <name>]",
-		Desc:    "Register and manage peer dxh instances for remote /fork",
-		Details: "Peer-to-peer pairing over Tailscale or HTTPS using short-lived one-time invites and per-peer revocable tokens.",
+		Args:    "[view <name>|list|listen [addr|off]|share|add <uri>|ping [name]|tasks <name>|update <name>|remove <name>]",
+		Desc:    "Register, stream, update, and manage peer dxh instances",
+		Details: "Peer-to-peer pairing over Tailscale or HTTPS. Use /peer view <name> to swap your TUI onto a peer's live sessions (Ctrl+C returns to local).",
 		Options: []slashArgOption{
+			{Value: "view", Desc: "Swap your TUI lens onto a peer's live sessions (Ctrl+C back to local)"},
 			{Value: "share", Desc: "Start peer listener and mint a 10m one-time dxh-peer:// invite URI"},
 			{Value: "add", Desc: "Pair with another dxh peer using its dxh-peer:// invite URI"},
 			{Value: "list", Desc: "List registered peers and local peer listener status"},

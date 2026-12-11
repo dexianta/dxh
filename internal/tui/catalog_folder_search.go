@@ -68,6 +68,7 @@ func (m *Model) selectCatalogFolder(folder string) tea.Cmd {
 	m.catalogFolder = folder
 	m.catalogFolderChosen = true
 	m.catalogCursor = 0
+	m.briefFocus = false
 	return m.ensureSelectedPeekCmd()
 }
 
