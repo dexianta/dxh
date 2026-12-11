@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/gif"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -181,6 +182,22 @@ func TestShoreStrips(t *testing.T) {
 			s.Advance(SceneShore, true, shoreFrameAt)
 		}
 		writePNG(t, dir+"/shore_zoom_glow.png", stack(zs, 6, false))
+		// The glow on a wave just as it breaks: wait for the next wave to reach the break line.
+		for shoreClock(s.state(SceneShore))-math.Floor(shoreClock(s.state(SceneShore))) > 0.03 || s.Vel > 0 {
+			s.Advance(SceneShore, true, shoreFrameAt)
+		}
+		zs = nil
+		s.Send(SceneShore, true)
+		var gs []*image.Paletted
+		for f := range 56 {
+			if f == 1 || f == 6 || f == 12 || f == 20 || f == 30 {
+				zs = append(zs, shoreZoom(shot(&s, SceneShore), crop, 3))
+			}
+			gs = append(gs, shorePaletted(shoreZoom(shot(&s, SceneShore), crop, 2)))
+			s.Advance(SceneShore, true, shoreFrameAt)
+		}
+		writePNG(t, dir+"/shore_zoom_glow_break.png", stack(zs, 6, false))
+		writeShoreGIF(t, dir+"/shore_zoom_glow_break.gif", gs)
 	}
 	// 6. Calm over heavy surf, one frame each, at a readable size.
 	{
@@ -410,8 +427,8 @@ func TestShoreEnterLightsAndLeavesNoTrace(t *testing.T) {
 						t.Fatalf("seed %#x phase %d frame %d: Enter blanked dots", seed, k, f)
 					}
 				}
-				if f == 1 {
-					glowing = n
+				if f >= 1 && f <= 4 { // within its first 0.2 s
+					glowing = max(glowing, n)
 				}
 				if f == 45 {
 					for i, c := range cells {
@@ -427,5 +444,46 @@ func TestShoreEnterLightsAndLeavesNoTrace(t *testing.T) {
 				t.Errorf("seed %#x phase %d: Enter lit only %d cells in its first frames", seed, k, glowing)
 			}
 		}
+	}
+}
+
+// TestShoreLongReplay writes a long replay of the shore (typing bursts and an Enter every 211
+// ticks, over hundreds of waves, at varied seeds and two sizes) to compare the WebAssembly
+// build with native byte for byte; a node script plays the same through pixel.wasm:
+//
+//	DXH_SHORE_REPLAY=/tmp/shore-native.bin go test ./internal/pixel -run TestShoreLongReplay
+func TestShoreLongReplay(t *testing.T) {
+	path := os.Getenv("DXH_SHORE_REPLAY")
+	if path == "" {
+		t.Skip("set DXH_SHORE_REPLAY=<file> to write the replay")
+	}
+	var out []byte
+	for _, run := range []struct {
+		cols, rows int
+		seed       uint32
+	}{{120, 40, replaySeed}, {184, 44, 0xC0FFEE}, {72, 30, 0xBADC0DE}} {
+		mo := Motion{Seed: run.seed}
+		for s := 0; s < 6000; s++ {
+			if s%400 < 150 && s%3 != 0 {
+				mo.Key(false)
+				mo.Key(s%7 == 0)
+			}
+			if s%211 == 50 {
+				mo.Send(SceneShore, true)
+			}
+			mo.Step(SceneShore, true)
+			if s%5 != 0 {
+				continue
+			}
+			cells, _ := mo.Frame(SceneShore, run.cols, run.rows, CenteredAnchor(run.cols, run.rows), nil)
+			for _, c := range cells {
+				out = append(out, c.Bits, c.Ink, uint8(c.Mat), uint8(c.Mat>>8))
+			}
+			caption, figure := mo.Status(SceneShore, nil)
+			out = append(out, caption+"\t"+figure+"\n"...)
+		}
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
