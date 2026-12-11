@@ -10,7 +10,7 @@ import (
 // from one showing and one Enter to the next (variety.go). These hold their invariants at every
 // variety seed, at the sizes the replay and the TUI use.
 
-var ambientScenes = []Scene{SceneNeon, SceneAurora, SceneRain, SceneShore, SceneSnow, SceneCurrents, SceneFireflies}
+var ambientScenes = []Scene{SceneNeon, SceneAurora, SceneRain, SceneShore, SceneEmbers, SceneSnow, SceneCurrents, SceneFireflies}
 
 var ambientSizes = [][2]int{{184, 44}, {120, 40}, {72, 30}, {180, 56}}
 
@@ -141,7 +141,7 @@ func TestAmbientEntersVary(t *testing.T) {
 	draws := map[Scene]func(*dotCanvas, spaceAnchor, ambientState){
 		SceneNeon: drawNeonField, SceneAurora: drawAuroraField, SceneRain: drawRainField,
 		SceneSnow: drawSnowField, SceneCurrents: drawCurrentsField, SceneFireflies: drawFirefliesField,
-		SceneShore: drawShoreField,
+		SceneShore: drawShoreField, SceneEmbers: drawEmbersField,
 	}
 	an := spaceAnchor{cx: 150, cy: 76, r: 84, top: 8, bottom: 144, chatTop: 8, chatBottom: 144}
 	for sc, draw := range draws {
@@ -153,7 +153,7 @@ func TestAmbientEntersVary(t *testing.T) {
 				seen[string(c.ink)] = true
 			}
 			switch {
-			case seed == 0 && sc != SceneRain && sc != SceneShore && len(seen) != 1: // their Enter strikes its own spot
+			case seed == 0 && sc != SceneRain && sc != SceneShore && sc != SceneEmbers && len(seen) != 1: // their Enter strikes its own spot
 				t.Errorf("%s: the classic Enter should be the same wherever it fires, got %d", sc, len(seen))
 			case seed != 0 && len(seen) < 3:
 				t.Errorf("%s seed %#x: 6 Enters drew only %d different flourishes", sc, seed, len(seen))
@@ -226,7 +226,7 @@ func TestAmbientEnterLandsBesideTheProse(t *testing.T) {
 // however each Enter throws them (the gust and the whirlpool move what's there instead).
 func TestAmbientEnterOnlyAddsLight(t *testing.T) {
 	draws := map[Scene]func(*dotCanvas, spaceAnchor, ambientState){
-		SceneNeon: drawNeonField, SceneRain: drawRainField, SceneShore: drawShoreField, SceneAurora: drawAuroraField, SceneFireflies: drawFirefliesField,
+		SceneNeon: drawNeonField, SceneRain: drawRainField, SceneShore: drawShoreField, SceneEmbers: drawEmbersField, SceneAurora: drawAuroraField, SceneFireflies: drawFirefliesField,
 	}
 	an := spaceAnchor{cx: 150, cy: 76, r: 84, top: 8, bottom: 144, chatTop: 8, chatBottom: 144}
 	for sc, draw := range draws {

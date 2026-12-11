@@ -4,7 +4,7 @@ package pixel
 
 const (
 	embersLogNote     = "A log settles: it cracks open fresh char, which glows at once, and stirs the updraft, so a gust of sparks flies up and the fire brightens."
-	embersRoaringNote = "A roaring fire: more heat makes a stronger updraft, so the embers rise faster and climb higher before they cool and go dark."
+	embersRoaringNote = "A roaring fire: more heat makes a stronger updraft, so more embers fly up, faster and higher, before they cool and go dark."
 )
 
 var embersNotes = []string{

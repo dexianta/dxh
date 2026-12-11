@@ -410,7 +410,7 @@ func TestEmbersOpensSurvivesAndReads(t *testing.T) {
 			t.Errorf("seed %#x: only %d lit cells on a long-running clock", seed, lit)
 		}
 		for v := 0.0; v <= MaxVel; v += 0.02 {
-			mo := Motion{Seed: seed, Pos: 400, Drift: 60, Vel: v}
+			mo := Motion{Seed: seed, Pos: 400, Drift: 60, Vel: v, Typed: v}
 			r := mo.Readout(SceneEmbers, nil)
 			if len([]rune(r)) > 30 || !strings.HasPrefix(r, "embers · ") {
 				t.Fatalf("readout %q", r)
@@ -424,5 +424,47 @@ func TestEmbersOpensSurvivesAndReads(t *testing.T) {
 		if len([]rune(note)) > 170 || strings.Contains(note, "!") {
 			t.Errorf("note too long or loud: %q", note)
 		}
+	}
+}
+
+// TestEmbersLongReplay writes a long replay of the embers (typing bursts and an Enter every
+// 211 ticks, over thousands of ember lives, at varied seeds and three sizes) to compare the
+// WebAssembly build with native byte for byte; a node script plays the same through
+// pixel.wasm (see the report for /tmp/embers-replay/replay.mjs):
+//
+//	DXH_EMBERS_REPLAY=/tmp/embers-native.bin go test ./internal/pixel -run TestEmbersLongReplay
+func TestEmbersLongReplay(t *testing.T) {
+	path := os.Getenv("DXH_EMBERS_REPLAY")
+	if path == "" {
+		t.Skip("set DXH_EMBERS_REPLAY=<file> to write the replay")
+	}
+	var out []byte
+	for _, run := range []struct {
+		cols, rows int
+		seed       uint32
+	}{{120, 40, replaySeed}, {184, 44, 0xC0FFEE}, {72, 30, 0xBADC0DE}} {
+		mo := Motion{Seed: run.seed}
+		for s := 0; s < 6000; s++ {
+			if s%400 < 150 && s%3 != 0 {
+				mo.Key(false)
+				mo.Key(s%7 == 0)
+			}
+			if s%211 == 50 {
+				mo.Send(SceneEmbers, true)
+			}
+			mo.Step(SceneEmbers, true)
+			if s%5 != 0 {
+				continue
+			}
+			cells, _ := mo.Frame(SceneEmbers, run.cols, run.rows, CenteredAnchor(run.cols, run.rows), nil)
+			for _, c := range cells {
+				out = append(out, c.Bits, c.Ink, uint8(c.Mat), uint8(c.Mat>>8))
+			}
+			caption, figure := mo.Status(SceneEmbers, nil)
+			out = append(out, caption+"\t"+figure+"\n"...)
+		}
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
