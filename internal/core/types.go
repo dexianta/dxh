@@ -83,6 +83,8 @@ type Task struct {
 	State          TaskState      `json:"state"`
 	AttentionNote  string         `json:"attention_note,omitempty"`
 	Archived       bool           `json:"archived"`
+	ForkedFrom     *ForkedFrom    `json:"forked_from,omitempty"`
+	PendingHandoff string         `json:"pending_handoff,omitempty"`
 	CreatedAt      time.Time      `json:"created_at"`
 	UpdatedAt      time.Time      `json:"updated_at"`
 }

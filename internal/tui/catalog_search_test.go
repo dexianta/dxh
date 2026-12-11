@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -122,5 +123,41 @@ func TestSearchScopeEndsWithoutEsc(t *testing.T) {
 	m.startCatalogScanCmd()
 	if opts := m.catalogScanOptions(); opts.LimitPerProv > 40 {
 		t.Fatalf("rescans stayed at search scope after search ended: %+v", opts)
+	}
+}
+
+func TestFolderSearchFindsOldProjectsAndOpensTheirSessions(t *testing.T) {
+	m := newSearchTestModel(t)
+	m.width, m.height = 110, 30
+	now := time.Now()
+	recent := discover.Session{Harness: core.HarnessCodex, SessionID: "recent", Title: "Current work", Cwd: "/work/current", UpdatedAt: now}
+	old := discover.Session{Harness: core.HarnessClaude, SessionID: "old", Title: "Older Markfile work", Cwd: "/work/markfile", UpdatedAt: now.Add(-14 * 24 * time.Hour)}
+	other := discover.Session{Harness: core.HarnessClaude, SessionID: "different", Title: "Other old work", Cwd: "/work/other-old", UpdatedAt: old.UpdatedAt}
+	m.discoverRes.Sessions = []discover.Session{recent}
+	typeKeys(m, "t")
+	typeKeys(m, "markfile")
+	if !m.catalogFolderHistory.loading {
+		t.Fatal("folder lookup should look beyond the recent inbox")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.mode != modeCatalog || !m.catalogFolderFocus {
+		t.Fatal("Enter while checking older folders must not create a duplicate")
+	}
+	m.Update(catalogFolderHistoryMsg{sessions: []discover.Session{old, other, recent}})
+	if m.catalogFolder != old.Cwd {
+		t.Fatalf("the old matching folder should be selected, got %q", m.catalogFolder)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	tabs, _, flat := m.buildCatalog()
+	if len(m.catalogFolderQuery) != 0 || !slices.ContainsFunc(tabs, func(tab folderTab) bool { return tab.Cwd == old.Cwd }) {
+		t.Fatalf("the opened folder should stay in the bar after clearing the search: %+v", tabs)
+	}
+	if len(flat) != 1 || flat[0].Title != old.Title {
+		t.Fatalf("opening the folder should show its older sessions: %+v", flat)
+	}
+	typeKeys(m, "0")
+	tabs, _, flat = m.buildCatalog()
+	if len(flat) != 1 || flat[0].Title != recent.Title || slices.ContainsFunc(tabs, func(tab folderTab) bool { return tab.Cwd == old.Cwd }) {
+		t.Fatalf("returning to All should show the recent inbox again: tabs=%+v sessions=%+v", tabs, flat)
 	}
 }

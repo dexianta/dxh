@@ -1300,7 +1300,11 @@ func (a *Agent) refreshDiscovered() {
 
 func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 	snaps := a.mgr.SortedSnapshots()
-	seenNative := make(map[string]struct{}, len(snaps))
+	linkedNative := a.mgr.AllLinkedNativeKeys()
+	seenNative := make(map[string]struct{}, len(snaps)+len(linkedNative))
+	for k := range linkedNative {
+		seenNative[k] = struct{}{}
+	}
 	folderSet := make(map[string]struct{})
 	out := make([]SessionSummary, 0, len(snaps)+16)
 
@@ -1331,7 +1335,7 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			NativeID:      s.NativeID,
 			Name:          s.Task.Name,
 			Cwd:           s.Task.Cwd,
-			Folder:        shortFolder(s.Task.Cwd),
+			Folder:        taskFolderLabel(s.Task.Cwd, s.Task.ForkedFrom),
 			Harness:       s.Task.ActiveHarness,
 			State:         s.Task.State,
 			Working:       running,
@@ -1347,6 +1351,7 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			RunningSince:  runSince,
 			Model:         s.Task.Model,
 			Effort:        s.Task.Effort,
+			ForkedFrom:    s.Task.ForkedFrom,
 		})
 	}
 
@@ -1599,7 +1604,7 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		ID:               s.Task.ID,
 		Name:             s.Task.Name,
 		Cwd:              s.Task.Cwd,
-		Folder:           shortFolder(s.Task.Cwd),
+		Folder:           taskFolderLabel(s.Task.Cwd, s.Task.ForkedFrom),
 		Harness:          s.Task.ActiveHarness,
 		State:            s.Task.State,
 		PermissionMode:   s.Task.PermissionMode,
@@ -1613,6 +1618,7 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		UpdatedAt:        upd,
 		PendingInput:     capInputRequest(s.PendingInput),
 		NeedsReply:       s.NeedsReply,
+		ForkedFrom:       s.Task.ForkedFrom,
 		Steps:            s.Steps,
 		Subagents:        s.Subagents,
 		BgTasks:          s.BgTasks,
@@ -1662,6 +1668,20 @@ func (a *Agent) buildParkedList() []ParkedItemView {
 		})
 	}
 	return out
+}
+
+func taskFolderLabel(cwd string, forkedFrom *core.ForkedFrom) string {
+	if forkedFrom != nil && forkedFrom.IsRemote() {
+		repo := strings.TrimSpace(forkedFrom.SourceRepo)
+		if repo == "" {
+			repo = shortFolder(forkedFrom.SourceCwd)
+		}
+		if repo != "" {
+			return "⑂ " + forkedFrom.SourcePeer + ":" + repo
+		}
+		return "⑂ " + forkedFrom.SourcePeer
+	}
+	return shortFolder(cwd)
 }
 
 func shortFolder(cwd string) string {

@@ -180,19 +180,21 @@ func (s *Server) callerTask(r *http.Request) (core.Task, bool, error) {
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	snaps := s.mgr.SortedSnapshots()
 	type row struct {
-		ID           string         `json:"id"`
-		ParentTaskID string         `json:"parent_task_id,omitempty"`
-		Name         string         `json:"name"`
-		Harness      core.Harness   `json:"harness"`
-		State        core.TaskState `json:"state"`
-		Cwd          string         `json:"cwd"`
-		LastActivity string         `json:"last_activity,omitempty"`
+		ID           string           `json:"id"`
+		ParentTaskID string           `json:"parent_task_id,omitempty"`
+		ForkedFrom   *core.ForkedFrom `json:"forked_from,omitempty"`
+		Name         string           `json:"name"`
+		Harness      core.Harness     `json:"harness"`
+		State        core.TaskState   `json:"state"`
+		Cwd          string           `json:"cwd"`
+		LastActivity string           `json:"last_activity,omitempty"`
 	}
 	out := make([]row, 0, len(snaps))
 	for _, sn := range snaps {
 		out = append(out, row{
 			ID:           sn.Task.ID,
 			ParentTaskID: sn.Task.ParentTaskID,
+			ForkedFrom:   sn.Task.ForkedFrom,
 			Name:         sn.Task.Name,
 			Harness:      sn.Task.ActiveHarness,
 			State:        sn.Task.State,

@@ -88,6 +88,8 @@ func (s *Store) migrate() error {
 			state TEXT NOT NULL DEFAULT 'idle',
 			attention_note TEXT NOT NULL DEFAULT '',
 			archived INTEGER NOT NULL DEFAULT 0,
+			forked_from TEXT NOT NULL DEFAULT '',
+			pending_handoff TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		);`,
@@ -153,6 +155,27 @@ func (s *Store) migrate() error {
 			value TEXT NOT NULL DEFAULT '',
 			updated_at INTEGER NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS peers (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE,
+			url TEXT NOT NULL DEFAULT '',
+			outbound_token TEXT NOT NULL DEFAULT '',
+			inbound_token_hash TEXT NOT NULL DEFAULT '',
+			max_permission TEXT NOT NULL DEFAULT '',
+			last_seen_at INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_peers_inbound_hash ON peers(inbound_token_hash);`,
+		`CREATE TABLE IF NOT EXISTS fork_requests (
+			peer_id TEXT NOT NULL,
+			fork_id TEXT NOT NULL,
+			status TEXT NOT NULL,
+			worktree_path TEXT NOT NULL DEFAULT '',
+			branch TEXT NOT NULL DEFAULT '',
+			task_id TEXT NOT NULL DEFAULT '',
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (peer_id, fork_id)
+		);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -165,6 +188,8 @@ func (s *Store) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN effort TEXT NOT NULL DEFAULT '';`)
 	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT '';`)
 	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN custom_name INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN forked_from TEXT NOT NULL DEFAULT '';`)
+	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN pending_handoff TEXT NOT NULL DEFAULT '';`)
 	_, _ = s.db.Exec(`ALTER TABLE parked_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'park';`)
 	_, _ = s.db.Exec(`ALTER TABLE session_meta ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = s.db.Exec(`ALTER TABLE session_meta ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;`)
@@ -259,11 +284,12 @@ func insertTask(db sqlExecutor, t core.Task) error {
 	if t.PermissionMode == "" {
 		t.PermissionMode = core.PermAuto
 	}
+	forkedJSON := marshalForkedFrom(t.ForkedFrom)
 	_, err := db.Exec(
-		`INSERT INTO tasks (id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO tasks (id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, forked_from, pending_handoff, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.ParentTaskID, t.Name, boolToInt(t.CustomName), t.Cwd, string(t.ActiveHarness), t.ActiveRunID, t.Model, t.Effort, string(t.PermissionMode), string(t.State),
-		t.AttentionNote, boolToInt(t.Archived), t.CreatedAt.UnixNano(), t.UpdatedAt.UnixNano(),
+		t.AttentionNote, boolToInt(t.Archived), forkedJSON, t.PendingHandoff, t.CreatedAt.UnixNano(), t.UpdatedAt.UnixNano(),
 	)
 	return err
 }
@@ -275,29 +301,30 @@ func (s *Store) UpdateTask(t core.Task) error {
 	if t.PermissionMode == "" {
 		t.PermissionMode = core.PermAuto
 	}
+	forkedJSON := marshalForkedFrom(t.ForkedFrom)
 	// Archiving (killing) is final: once a row is archived, later full-row writes — e.g. a
 	// snapshot queued before the kill that lands after it — must not resurrect it or roll
 	// back its kill time, so they match no row.
 	_, err := s.db.Exec(
 		`UPDATE tasks
-		 SET parent_task_id = ?, name = ?, custom_name = ?, cwd = ?, active_harness = ?, active_run_id = ?, model = ?, effort = ?, permission_mode = ?, state = ?, attention_note = ?, archived = ?, updated_at = ?
+		 SET parent_task_id = ?, name = ?, custom_name = ?, cwd = ?, active_harness = ?, active_run_id = ?, model = ?, effort = ?, permission_mode = ?, state = ?, attention_note = ?, archived = ?, forked_from = ?, pending_handoff = ?, updated_at = ?
 		 WHERE id = ? AND archived = 0`,
 		t.ParentTaskID, t.Name, boolToInt(t.CustomName), t.Cwd, string(t.ActiveHarness), t.ActiveRunID, t.Model, t.Effort, string(t.PermissionMode), string(t.State),
-		t.AttentionNote, boolToInt(t.Archived), t.UpdatedAt.UnixNano(), t.ID,
+		t.AttentionNote, boolToInt(t.Archived), forkedJSON, t.PendingHandoff, t.UpdatedAt.UnixNano(), t.ID,
 	)
 	return err
 }
 
 func (s *Store) GetTask(id string) (*core.Task, error) {
 	row := s.db.QueryRow(
-		`SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, created_at, updated_at
+		`SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, forked_from, pending_handoff, created_at, updated_at
 		 FROM tasks WHERE id = ?`, id,
 	)
 	var t core.Task
-	var h, pm, st string
+	var h, pm, st, forkedJSON string
 	var customName, arch int
 	var cr, up int64
-	if err := row.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &st, &t.AttentionNote, &arch, &cr, &up); err != nil {
+	if err := row.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &st, &t.AttentionNote, &arch, &forkedJSON, &t.PendingHandoff, &cr, &up); err != nil {
 		return nil, err
 	}
 	t.CustomName = customName != 0
@@ -305,13 +332,14 @@ func (s *Store) GetTask(id string) (*core.Task, error) {
 	t.PermissionMode = parsePermMode(pm)
 	t.State = core.TaskState(st)
 	t.Archived = arch != 0
+	t.ForkedFrom = unmarshalForkedFrom(forkedJSON)
 	t.CreatedAt = time.Unix(0, cr)
 	t.UpdatedAt = time.Unix(0, up)
 	return &t, nil
 }
 
 func (s *Store) ListTasks(includeArchived bool) ([]core.Task, error) {
-	q := `SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, created_at, updated_at
+	q := `SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, forked_from, pending_handoff, created_at, updated_at
 	      FROM tasks`
 	if !includeArchived {
 		q += ` WHERE archived = 0`
@@ -327,10 +355,10 @@ func (s *Store) ListTasks(includeArchived bool) ([]core.Task, error) {
 	var out []core.Task
 	for rows.Next() {
 		var t core.Task
-		var h, pm, st string
+		var h, pm, st, forkedJSON string
 		var customName, arch int
 		var cr, up int64
-		if err := rows.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &st, &t.AttentionNote, &arch, &cr, &up); err != nil {
+		if err := rows.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &st, &t.AttentionNote, &arch, &forkedJSON, &t.PendingHandoff, &cr, &up); err != nil {
 			return nil, err
 		}
 		t.CustomName = customName != 0
@@ -338,11 +366,35 @@ func (s *Store) ListTasks(includeArchived bool) ([]core.Task, error) {
 		t.PermissionMode = parsePermMode(pm)
 		t.State = core.TaskState(st)
 		t.Archived = arch != 0
+		t.ForkedFrom = unmarshalForkedFrom(forkedJSON)
 		t.CreatedAt = time.Unix(0, cr)
 		t.UpdatedAt = time.Unix(0, up)
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+func marshalForkedFrom(f *core.ForkedFrom) string {
+	if f == nil {
+		return ""
+	}
+	b, err := json.Marshal(f)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func unmarshalForkedFrom(raw string) *core.ForkedFrom {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var f core.ForkedFrom
+	if err := json.Unmarshal([]byte(raw), &f); err != nil {
+		return nil
+	}
+	return &f
 }
 
 func parsePermMode(s string) core.PermissionMode {

@@ -205,6 +205,7 @@ func (m *Model) Close() {
 	m.catalogAsk.cancelRequest()
 	m.catalogTopics.cancelRequest()
 	m.stopRemoteAgent()
+	m.stopPeerServer()
 	m.cancelAllShellCmds()
 }
 
@@ -396,9 +397,9 @@ func (m *Model) probeRemoteServerCmd(serverURL, token string, allowInsecure, sav
 func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 	if msg.err != nil {
 		if msg.saveOnSuccess {
-			m.setErrorToast("Rejected "+msg.serverURL+": "+msg.err.Error())
+			m.setErrorToast("Rejected " + msg.serverURL + ": " + msg.err.Error())
 		} else {
-			m.setErrorToast("Saved remote server "+msg.serverURL+" unreachable: "+msg.err.Error())
+			m.setErrorToast("Saved remote server " + msg.serverURL + " unreachable: " + msg.err.Error())
 		}
 		return nil
 	}
@@ -437,7 +438,7 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 	}
 
 	if err := m.mgr.SetRemoteConfig(targetURL, msg.token); err != nil {
-		m.setErrorToast("Connected, but failed to save config: "+err.Error())
+		m.setErrorToast("Connected, but failed to save config: " + err.Error())
 		return nil
 	}
 	insecureURL := ""
