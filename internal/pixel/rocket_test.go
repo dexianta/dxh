@@ -112,9 +112,7 @@ func TestRocketStrips(t *testing.T) {
 	}
 	// 5. 3x zooms: the rocket near the ground, and staging.
 	if want("zoom") {
-		c := newDotCanvas(cols*2, rows*4)
-		v := rocketLayout(c, an, ambientState{}, rocketTime{})
-		crop := image.Rect(int(v.cx-60)*4, int(v.top)*4, int(v.cx+60)*4, int(v.bottom)*4)
+		crop := image.Rect(int(an.cx-70)*4, int(an.chatTop)*4, int(an.cx+70)*4, int(an.chatBottom)*4)
 		var zs []*image.RGBA
 		for _, tm := range []float64{-1, 6, 18} {
 			var mo Motion
@@ -174,6 +172,49 @@ func TestRocketStrips(t *testing.T) {
 				mo.Advance(SceneRocket, true, shoreFrameAt)
 			}
 			writeShoreGIF(t, dir+"/rocket_"+g.name+".gif", gs)
+		}
+	}
+	// The plume's life: 10 consecutive frames at 20 fps, 3x, at four moments; and how many of
+	// its cells change a frame, and how many of those change colour rather than coming or going.
+	if want("life") {
+		for _, at := range []struct {
+			name string
+			t    float64
+		}{{"low", 20}, {"maxq", 85}, {"ball", 150}, {"j2", 320}} {
+			var mo Motion
+			rocketAt(&mo, at.t)
+			crop := image.Rect(int(an.cx-90)*4, int(an.chatTop+(an.chatBottom-an.chatTop)*0.3)*4, int(an.cx+40)*4, int(an.chatBottom)*4)
+			var zs []*image.RGBA
+			var gs []*image.Paletted
+			var prev []Cell
+			changed, flips, lit, n := 0, 0, 0, 0
+			for f := range 60 {
+				cells, _ := mo.Frame(SceneRocket, cols, rows, an, nil)
+				im := cellsPNG(cells, cols, rows)
+				if f < 10 {
+					zs = append(zs, shoreZoom(im, crop, 3))
+				}
+				gs = append(gs, shorePaletted(shoreZoom(im, crop, 2)))
+				if prev != nil {
+					n++
+					for i, c := range cells {
+						if c.Bits != 0 {
+							lit++
+						}
+						if c != prev[i] {
+							changed++
+							if c.Bits != 0 && prev[i].Bits != 0 && c.Mat != prev[i].Mat {
+								flips++
+							}
+						}
+					}
+				}
+				prev = cells
+				mo.Advance(SceneRocket, true, shoreFrameAt)
+			}
+			writePNG(t, dir+"/rocket_life_"+at.name+".png", shoreGrid(zs, 5))
+			writeShoreGIF(t, dir+"/rocket_life_"+at.name+".gif", gs)
+			fmt.Fprintf(&notes, "life at T+%.0f: %.0f lit, %.1f cells change a frame, %.1f of them change colour\n", at.t, float64(lit)/float64(n), float64(changed)/float64(n), float64(flips)/float64(n))
 		}
 	}
 	// Pace: how fast typing runs the clock.

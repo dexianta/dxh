@@ -548,6 +548,11 @@ const (
 	matRocketBlue       // rocket: a hydrogen (J-2) flame: pale blue
 	matRocketBlueDim    // rocket: a hydrogen flame's faint envelope
 	matRocketBlueHot    // rocket: a hydrogen flame at Enter's flare
+	matRocketFade       // rocket: the launch fading to night, cell by cell
+	matRocketSunset     // rocket: the atmosphere's band at an orbital sunset
+	matRocketSunGlow    // rocket: the sun's glow on the limb
+	matRocketSun        // rocket: the sun's disc at the limb
+	matRocketCity       // rocket: city lights on the night side
 
 	matCount
 )
@@ -1101,6 +1106,11 @@ var pixelPaletteDark = [matCount][3]string{
 	matRocketBlue:       {"#9CC4F0", "#9CC4F0", "#9CC4F0"},
 	matRocketBlueDim:    {"#3F5F86", "#3F5F86", "#3F5F86"},
 	matRocketBlueHot:    {"#DDEEFF", "#DDEEFF", "#DDEEFF"},
+	matRocketFade:       {"#2A2F38", "#2A2F38", "#2A2F38"},
+	matRocketSunset:     {"#E8783A", "#E8783A", "#E8783A"},
+	matRocketSunGlow:    {"#FFC870", "#FFC870", "#FFC870"},
+	matRocketSun:        {"#FFF4D8", "#FFF4D8", "#FFF4D8"},
+	matRocketCity:       {"#C9A25A", "#C9A25A", "#C9A25A"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).
