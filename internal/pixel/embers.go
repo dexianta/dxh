@@ -40,9 +40,9 @@ const (
 	fireFlow     = 11.0 // dots a fire second the flame's turbulence streams upward
 	fireTongues  = 8    // tongue slots: fireRest always burn, the rest as typing feeds the fire
 	fireRest     = 5
-	fireLean     = 0.55 // how far a full gust leans the flames: dots sideways per dot up, at the top
-	fireSolid    = 4    // flame density past which every dot is lit (below it, dithered)
-	fireBehind   = 4    // flame density that shows in front of a log leaning in the fire
+	fireLean     = 0.3 // how far a full gust leans the flames: dots sideways per dot up, at the top
+	fireSolid    = 4   // flame density past which every dot is lit (below it, dithered)
+	fireBehind   = 4   // flame density that shows in front of a log leaning in the fire
 )
 
 // emberView is the scene's layout, in dots.
@@ -137,7 +137,7 @@ func emberGustOf(st ambientState) fireGust {
 	if hash01(k, st.mix(emberSalt+30)) < 0.5 {
 		dir = -1
 	}
-	s := 0.75 + float64(0.25*hash01(k, st.mix(emberSalt+31)))
+	s := 0.6 + float64(0.4*hash01(k, st.mix(emberSalt+31)))
 	// It gets up fast, blows, and eases off, gone by tick 15.
 	g := chrSmooth(0, 2.2, ac+0.8) * (1 - chrSmooth(6, 15, ac))
 	return fireGust{g: g, dir: dir, s: s, ac: ac}
@@ -935,14 +935,14 @@ func (v emberView) drawFlames(c *dotCanvas, m *fireMask, st ambientState, T, te 
 	if gu.g > 0 {
 		gts := make([]fireTongue, len(ts))
 		for i, t := range ts {
-			t.h *= 1 + float64(0.3*gu.g*gu.s)
-			t.w *= 1 + float64(0.15*gu.g*gu.s)
+			t.h *= 1 + float64(0.2*gu.g*gu.s)
+			t.w *= 1 + float64(0.1*gu.g*gu.s)
 			gts[i] = t
 		}
 		lean := float64(gu.dir*fireLean*gu.g) * gu.s
 		gust = &fireField{v: v, ts: gts, T: T, F: calm.F, lean: lean, heat: float64(0.2 * gu.g), salt: salt}
 		gust.prepare(ws)
-		hMax *= 1 + float64(0.3*gu.g*gu.s)
+		hMax *= 1 + float64(0.2*gu.g*gu.s)
 		side := float64(math.Abs(lean) * hMax * 1.5)
 		if lean > 0 {
 			hi += side
@@ -1141,13 +1141,15 @@ const emberGustOn = 1.2
 func (v emberView) drawGustEmbers(c *dotCanvas, m *fireMask, an spaceAnchor, st ambientState, gu fireGust) {
 	ek := int(st.eventPos)
 	salt := st.mix(emberSalt + 70)
-	n := 20 + int(float64(5*hash01(ek, salt)))
+	n := 32 + int(float64(8*hash01(ek, salt)))
 	t := gu.ac + emberGustOn
 	// How far downwind they're carried: within the picture's span beside the prose.
 	down := math.Min(float64(an.r*0.7), float64(v.R*2.4)) * gu.s
 	rise := math.Max(8, v.tipY-v.top)
 	for j := 0; j < n; j++ {
-		born := float64(6*float64(j)/float64(n)) + float64(0.4*hash01(ek+j, salt+1))
+		// Front-loaded: a burst as the gust hits, then a thinning stream.
+		f := float64(j) / float64(n)
+		born := float64(6*float64(f*f)) + float64(0.4*hash01(ek+j, salt+1))
 		life := 7 + float64(3.5*hash01(ek+j, salt+2))
 		age := t - born
 		if age < 0 || age >= life || born+life > 16.5 {
@@ -1159,6 +1161,9 @@ func (v emberView) drawGustEmbers(c *dotCanvas, m *fireMask, an spaceAnchor, st 
 		g0 := chrSmooth(0, 2.2, born-emberGustOn+0.8)
 		x0 := v.fx + float64(gu.dir*float64(fireLean*gu.s*g0)*float64(v.H*0.55)) + float64(float64(v.W*0.45)*(2*hash01(k, salt+3)-1))
 		h := rise * (0.25 + float64(0.3*hash01(k, salt+4)))
+		if f < 0.35 {
+			h *= 1.35 // the burst's first embers are flung higher
+		}
 		climb := 1 - math.Pow(1-u, 1.6)
 		y := v.tipY - float64(v.H*0.1) - float64(h*climb)
 		push := float64(down*(0.55+float64(0.45*hash01(k, salt+5)))) * (1 - math.Exp(-u*2.4)) / (1 - math.Exp(-2.4))
