@@ -29,3 +29,23 @@ func TestTypedThrottleIgnoresEntersSurge(t *testing.T) {
 		t.Fatalf("both should come to rest, got Vel %v Typed %v", mo.Vel, mo.Typed)
 	}
 }
+
+// The distance typed at typing's own throttle moves only with keystrokes: Enter's surge carries
+// Pos on, but not TypedPos, so a scene's clock can follow typing alone.
+func TestTypedDistanceIgnoresEntersSurge(t *testing.T) {
+	var mo Motion
+	mo.Send(SceneRain, true)
+	for range 60 {
+		mo.Step(SceneRain, true)
+	}
+	if mo.Pos <= 0 || mo.TypedPos != 0 {
+		t.Fatalf("after Enter at rest: Pos %v, TypedPos %v; want only Pos to move", mo.Pos, mo.TypedPos)
+	}
+	for range 20 {
+		mo.Key(false)
+		mo.Step(SceneRain, true)
+	}
+	if mo.TypedPos <= 0 || mo.TypedPos > mo.Pos {
+		t.Fatalf("typing: TypedPos %v should grow and stay within Pos %v", mo.TypedPos, mo.Pos)
+	}
+}
