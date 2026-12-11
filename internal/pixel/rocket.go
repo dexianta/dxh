@@ -305,7 +305,7 @@ func (v rocketView) partAt(dd, xo, lo, hi float64) (pixelMat, bool) {
 	switch {
 	case m < 3.5 && ax > float64(v.W)/2:
 		return matRocketBlack, true // a fin
-	case band(1.5, 17) || band(39.5, rkSIC): // the S-IC's black panels, low down and at the top
+	case band(1.5, 17) || band(37.5, rkSIC): // the S-IC's black panels, low down and at the top
 		if xo >= v.split {
 			return matRocketBlack, true
 		}
@@ -491,32 +491,30 @@ func (v rocketView) drawKerosene(c *dotCanvas, an spaceAnchor, p rkPlume) {
 	if sd <= 0 || p.out > 0 {
 		return
 	}
-	sp := float64(v.W) * 1.3 * (1 + float64(1.5*p.ex))
-	for k := 0; k < 4; k++ {
-		dk := float64(float64(v.W)*0.9) + float64(float64(k)*sp)
-		if dk > L*0.7 || p.y0+dk >= p.clip {
+	// Each knot fills one cell row with a row of plain flame between, so the cells take turns
+	// (the exit plane is on a cell boundary): their pitch doubles as the air thins.
+	sp := 8 * (1 + math.Floor(2*p.ex))
+	for k := 1; k <= 5; k++ {
+		top := p.y0 + float64(float64(k)*sp) + 4
+		if top-p.y0 > L*0.72 || top+4 > p.clip {
 			break
 		}
-		a := sp * 0.36 * (1 + float64(0.3*p.flare))
-		b := math.Min(float64(hwAt(dk)*qc), float64(v.W)*0.5) * (1 - float64(0.15*float64(k))) * (1 + float64(0.45*p.flare))
+		b := math.Min(float64(hwAt(top-p.y0)*qc), float64(v.W)*0.5) * (1 - float64(0.12*float64(k-1))) * (1 + float64(0.45*p.flare))
 		ink, mat := inkNear, matRocketCore
 		if sd > 0.5 && p.flare == 0 { // the flare's pass only adds near ink, so no cell drops its faint dots
 			ink = inkLight
 		}
 		if p.flare > 0.35 {
 			mat = matFlash
-			if math.Abs(dk/L-p.knot) < 0.12 {
+			if math.Abs((top-p.y0)/L-p.knot) < 0.12 {
 				b *= 1.3
 			}
 		}
 		c.use(mat)
-		yc := p.y0 + dk
-		for yy := int(math.Ceil(yc - a)); yy <= int(math.Floor(yc+a)); yy++ {
-			span := b * (1 - math.Abs(float64(yy)-yc)/a)
+		for r, w := range [4]float64{0.45, 1, 1, 0.45} {
+			span := math.Max(0.5, b*w)
 			for x := int(math.Floor(v.cx - span)); x < int(math.Ceil(v.cx+span)); x++ {
-				if float64(yy) < p.clip {
-					rkSet(c, x, yy, ink)
-				}
+				rkSet(c, x, int(top)+r, ink)
 			}
 		}
 	}

@@ -12,6 +12,7 @@ const (
 	rocketCutoffNote  = "S-II cutoff at 9:08, about 187 km up. The second stage drops away and the S-IVB's single J-2 burns for another 2.5 minutes to reach orbit."
 	rocketOrbitNote   = "Orbit at 11:49, 191 km up at 7.8 km/s: falling around Earth as fast as the ground curves away below. Apollo 11 coasted 2.5 h before heading for the Moon."
 
+	rocketFlareBallNote  = "The F-1s flare. This high, the thin air barely hems the exhaust in, so it spreads into a wide, glowing plume, and the shock diamonds of low altitude are gone."
 	rocketFlareKeroNote  = "The F-1s flare. Shock diamonds are where shock waves in the exhaust squeeze it and heat it again, leaving a row of bright knots down the flame."
 	rocketFlareHydroNote = "The J-2s flare. Hydrogen and oxygen burn to water vapour with almost no soot, so even at full thrust the flame is pale and nearly see-through."
 	rocketGlintNote      = "Sunlight glints off the spacecraft. With no engine burning, the stack and its crew are falling freely, weightless."
@@ -33,8 +34,10 @@ func triviaRocket(mo *Motion, st ambientState) (event string, standing []string)
 	t := rocketClock(st).t
 	if rocketFlare(st) > 0 {
 		switch {
-		case t >= rocketIgnite && t < rocketOECO1:
+		case t >= rocketIgnite && t < rocketOECO1 && rocketAltKm(t) < 25:
 			return rocketFlareKeroNote, rocketNotes
+		case t >= rocketIgnite && t < rocketOECO1:
+			return rocketFlareBallNote, rocketNotes
 		case (t >= rocketIgn2 && t < rocketOECO2) || (t >= rocketIgn3 && t < rocketCut3):
 			return rocketFlareHydroNote, rocketNotes
 		case t >= rocketOECO1:

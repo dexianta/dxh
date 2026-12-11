@@ -129,6 +129,18 @@ func TestRocketStrips(t *testing.T) {
 			zs = append(zs, shoreZoom(shot(&mo), crop, 3))
 		}
 		writePNG(t, dir+"/rocket_zoom_staging.png", stack(zs, 6, true))
+		for _, z := range []struct {
+			name  string
+			times []float64
+		}{{"skirt_tower", []float64{192, 193, 195, 198.2, 199, 200.5}}, {"sii_sep", []float64{548, 549.2, 550, 552.5, 556, 562}}} {
+			zs = nil
+			for _, tm := range z.times {
+				var mo Motion
+				rocketAt(&mo, tm)
+				zs = append(zs, shoreZoom(shot(&mo), crop, 3))
+			}
+			writePNG(t, dir+"/rocket_zoom_"+z.name+".png", stack(zs, 6, true))
+		}
 		// Enter's flare up close, near the ground and on the J-2s: frames 0, 1, 3, 6, 12, 20, 30.
 		for _, at := range []struct {
 			name string
@@ -426,6 +438,37 @@ func TestRocketAmbientChecks(t *testing.T) {
 			t.Errorf("the classic Enter should be the same wherever it fires, got %d", len(seen))
 		case seed != 0 && len(seen) < 3:
 			t.Errorf("seed %#x: 6 Enters drew only %d different flourishes", seed, len(seen))
+		}
+	}
+}
+
+// Every note the rocket can show is short and plain (the shared length test only reaches the
+// standing notes from a fresh clock).
+func TestRocketNotes(t *testing.T) {
+	all := append([]string{rocketLiftoffNote, rocketMaxQNote, rocketStagingNote, rocketSkirtNote, rocketTowerNote,
+		rocketCutoffNote, rocketOrbitNote, rocketFlareKeroNote, rocketFlareBallNote, rocketFlareHydroNote, rocketGlintNote}, rocketNotes...)
+	for _, n := range all {
+		if r := len([]rune(n)); r > 170 || strings.Contains(n, "!") {
+			t.Errorf("note of %d runes (or with an exclamation mark): %q", r, n)
+		}
+	}
+	// Each event's note shows during it.
+	var mo Motion
+	for _, c := range []struct {
+		t    float64
+		note string
+		send bool
+	}{{2, rocketLiftoffNote, false}, {85, rocketMaxQNote, false}, {165, rocketStagingNote, false}, {195, rocketSkirtNote, false},
+		{200, rocketTowerNote, false}, {550, rocketCutoffNote, false}, {720, rocketOrbitNote, false},
+		{20, rocketFlareKeroNote, true}, {140, rocketFlareBallNote, true}, {300, rocketFlareHydroNote, true}, {780, rocketGlintNote, true}} {
+		rocketAt(&mo, c.t)
+		mo.Event = 0
+		if c.send {
+			mo.Send(SceneRocket, true)
+			mo.Advance(SceneRocket, true, 1)
+		}
+		if got, _ := mo.triviaNow(SceneRocket); got != c.note {
+			t.Errorf("T%+.0f: note %q, want %q", c.t, got, c.note)
 		}
 	}
 }
