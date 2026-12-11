@@ -18,6 +18,7 @@ type ambientState struct {
 	typed     float64 // the throttle from typing alone, without Enter's surge (Motion.Typed)
 	typedPos  float64 // the distance typed at that throttle: pos without Enter's surge (Motion.TypedPos)
 	typedEase float64 // typed, eased over about half a second (Motion.TypedEase)
+	sends     int     // Enters while the scene was shown (Motion.Sends): the ice fisher's catches
 }
 
 func (s ambientState) eventAge() int {

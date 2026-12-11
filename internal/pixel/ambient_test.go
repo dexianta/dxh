@@ -10,7 +10,7 @@ import (
 // from one showing and one Enter to the next (variety.go). These hold their invariants at every
 // variety seed, at the sizes the replay and the TUI use.
 
-var ambientScenes = []Scene{SceneNeon, SceneAurora, SceneRain, SceneShore, ScenePond, SceneEmbers, SceneSnow, SceneCurrents, SceneFireflies, SceneRocket}
+var ambientScenes = []Scene{SceneNeon, SceneAurora, SceneRain, SceneShore, ScenePond, SceneEmbers, SceneIcefish, SceneSnow, SceneCurrents, SceneFireflies, SceneRocket}
 
 var ambientSizes = [][2]int{{184, 44}, {120, 40}, {72, 30}, {180, 56}}
 
@@ -142,6 +142,7 @@ func TestAmbientEntersVary(t *testing.T) {
 		SceneNeon: drawNeonField, SceneAurora: drawAuroraField, SceneRain: drawRainField,
 		SceneSnow: drawSnowField, SceneCurrents: drawCurrentsField, SceneFireflies: drawFirefliesField,
 		SceneShore: drawShoreField, ScenePond: drawPondField, SceneEmbers: drawEmbersField, SceneRocket: drawRocketField,
+		SceneIcefish: drawIcefishField,
 	}
 	an := spaceAnchor{cx: 150, cy: 76, r: 84, top: 8, bottom: 144, chatTop: 8, chatBottom: 144}
 	for sc, draw := range draws {
@@ -227,6 +228,7 @@ func TestAmbientEnterLandsBesideTheProse(t *testing.T) {
 func TestAmbientEnterOnlyAddsLight(t *testing.T) {
 	draws := map[Scene]func(*dotCanvas, spaceAnchor, ambientState){
 		SceneNeon: drawNeonField, SceneRain: drawRainField, SceneShore: drawShoreField, ScenePond: drawPondField, SceneEmbers: drawEmbersField, SceneAurora: drawAuroraField, SceneFireflies: drawFirefliesField,
+		SceneIcefish: drawIcefishField,
 	}
 	an := spaceAnchor{cx: 150, cy: 76, r: 84, top: 8, bottom: 144, chatTop: 8, chatBottom: 144}
 	for sc, draw := range draws {

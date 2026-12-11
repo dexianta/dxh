@@ -10,6 +10,7 @@ var ambientTrivia = map[Scene]func(*Motion, ambientState) (string, []string){
 	SceneShore:     triviaShore,
 	ScenePond:      triviaPond,
 	SceneEmbers:    triviaEmbers,
+	SceneIcefish:   triviaIcefish,
 	SceneSnow:      triviaSnow,
 	SceneCurrents:  triviaCurrents,
 	SceneFireflies: triviaFireflies,
@@ -53,6 +54,7 @@ func TestAmbientTriviaExplainsEnter(t *testing.T) {
 		{SceneShore, shoreGlowNote},
 		{ScenePond, pondCarpNote},
 		{SceneEmbers, embersLogNote},
+		{SceneIcefish, icefishCatchNote},
 		{SceneSnow, snowGustNote},
 		{SceneCurrents, currentsVortexNote},
 		{SceneFireflies, firefliesSyncNote},
@@ -96,6 +98,7 @@ func TestAmbientTriviaExplainsTyping(t *testing.T) {
 		{SceneAurora, auroraStormNote},
 		{SceneRain, rainDownpourNote},
 		{SceneEmbers, embersRoaringNote},
+		{SceneIcefish, icefishSquallNote},
 		{SceneSnow, snowBlizzardNote},
 	}
 	for _, seed := range varietySeeds {

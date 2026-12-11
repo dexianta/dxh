@@ -550,6 +550,66 @@ const (
 	matFireSeam     // embers: a glowing crack in a log's char
 	matFireSeamDim  // embers: a crack's dull red glow
 	matFireStone    // embers: a fire-ring stone's edge, catching the light
+	// icefish: materials go here
+	matIceStar         // icefish: a faint star
+	matIceStarBright   // icefish: one of the few brighter stars
+	matIceMoon         // icefish: the crescent moon, its bright limb
+	matIceMoonDim      // icefish: the crescent's inner edge
+	matIceAurora       // icefish: the aurora's brighter lower edge
+	matIceAuroraMid    // icefish: the aurora's rays, partway up
+	matIceAuroraDim    // icefish: the aurora's rays fading at their tops
+	matIceHorizon      // icefish: the horizon, where the far ice meets the sky
+	matIceRidge        // icefish: a far, low pressure ridge on the ice
+	matIceDrift        // icefish: a low drift line on the snow
+	matIceSnow         // icefish: a near snowflake on the wind
+	matIceSnowFar      // icefish: a far snowflake
+	matIceSnowWarm     // icefish: a snowflake crossing the lantern's light
+	matIceSpindrift    // icefish: spindrift, loose snow a gust lifts off the ice in low ribbons
+	matIceIglooShade   // icefish: the igloo's snow blocks in shadow, away from the moon
+	matIceIglooDim     // icefish: the igloo's blocks, half lit
+	matIceIgloo        // icefish: the igloo's blocks in moonlight
+	matIceIglooLit     // icefish: the igloo's blocks, brightly moonlit
+	matIceIglooHi      // icefish: the igloo's crown, full in the moon
+	matIceIglooRim     // icefish: the igloo's cool rim on its shadow side
+	matIceIglooWarm    // icefish: the igloo's moonlit blocks, warmed by the doorway
+	matIceIglooWarmDim // icefish: the entrance tunnel's blocks, warmed by the doorway
+	matIceSeep         // icefish: lamplight seeping through a seam between blocks
+	matIceDoor         // icefish: the igloo's doorway, lit from inside
+	matIceDoorEdge     // icefish: the doorway's warm edge
+	matIceSpill        // icefish: the doorway's light on the snow, at its edge
+	matIceSpillNear    // icefish: the doorway's light on the snow, nearer
+	matIceSpillHot     // icefish: the doorway's light on the snow, at the door
+	matIceParkaShade   // icefish: the parka's caribou hide in shadow
+	matIceParka        // icefish: the parka's hide
+	matIceParkaLit     // icefish: the parka's hide, lit by the doorway and lantern
+	matIceParkaHi      // icefish: the parka's hide, nearest the warm light
+	matIceTrimShade    // icefish: the parka's pale hem trim, in shadow
+	matIceTrim         // icefish: the parka's pale hem trim
+	matIceTrimLit      // icefish: the hem trim, lit
+	matIceRuffShade    // icefish: the hood's fur ruff, in shadow
+	matIceRuff         // icefish: the hood's fur ruff
+	matIceRuffLit      // icefish: the fur ruff, lit
+	matIceRuffMoon     // icefish: the fur ruff's far side, catching the moon
+	matIceMitten       // icefish: his mitten
+	matIceBoot         // icefish: a boot sole under the hem
+	matIceBootLit      // icefish: a boot sole, catching a little light
+	matIceRim          // icefish: the warm light catching his edge
+	matIceMoonRim      // icefish: the moon catching his far edge
+	matIceStick        // icefish: the short jig stick
+	matIceLine         // icefish: the fishing line
+	matIceHole         // icefish: the hole's icy rim
+	matIceHoleDim      // icefish: the hole's rim, further out
+	matIceSlush        // icefish: slush round the hole
+	matIceLantern      // icefish: the lantern's frame
+	matIceFlame        // icefish: the lantern's flame
+	matIceFlameEdge    // icefish: the lantern's glass, glowing
+	matIcePool         // icefish: the lantern's pool of light on the snow, at its edge
+	matIcePoolNear     // icefish: the pool, nearer the lantern
+	matIceBreath       // icefish: a puff of breath in the cold
+	matIceFish         // icefish: Enter's fish, a silver flank
+	matIceGlint        // icefish: the fish's glint at the top of its arc
+	matIceSplash       // icefish: slush splashing at the hole
+	matIceTaut         // icefish: the line pulled taut, the stick dipping
 	// rocket: materials go here
 	matRocketWhite      // rocket: the stack's white skin
 	matRocketBlack      // rocket: the roll pattern's black panels
@@ -1140,6 +1200,66 @@ var pixelPaletteDark = [matCount][3]string{
 	matFireSeam:     {"#F27A24", "#F27A24", "#F27A24"},
 	matFireSeamDim:  {"#9A2E14", "#9A2E14", "#9A2E14"},
 	matFireStone:    {"#3D2A22", "#3D2A22", "#3D2A22"},
+	// icefish
+	matIceStar:         {"#3E4760", "#3E4760", "#3E4760"},
+	matIceStarBright:   {"#8A96B2", "#8A96B2", "#8A96B2"},
+	matIceMoon:         {"#EEF3FB", "#EEF3FB", "#EEF3FB"},
+	matIceMoonDim:      {"#9DB0D0", "#9DB0D0", "#9DB0D0"},
+	matIceAurora:       {"#4FD3A0", "#4FD3A0", "#4FD3A0"},
+	matIceAuroraMid:    {"#36957C", "#36957C", "#36957C"},
+	matIceAuroraDim:    {"#23545A", "#23545A", "#23545A"},
+	matIceHorizon:      {"#2A3550", "#2A3550", "#2A3550"},
+	matIceRidge:        {"#26314A", "#26314A", "#26314A"},
+	matIceDrift:        {"#2B3954", "#2B3954", "#2B3954"},
+	matIceSnow:         {"#C4D2E4", "#C4D2E4", "#C4D2E4"},
+	matIceSnowFar:      {"#5D6C84", "#5D6C84", "#5D6C84"},
+	matIceSnowWarm:     {"#E0B27A", "#E0B27A", "#E0B27A"},
+	matIceSpindrift:    {"#7F90AA", "#7F90AA", "#7F90AA"},
+	matIceIglooShade:   {"#3A4866", "#3A4866", "#3A4866"},
+	matIceIglooDim:     {"#5E6E8E", "#5E6E8E", "#5E6E8E"},
+	matIceIgloo:        {"#8D9DBC", "#8D9DBC", "#8D9DBC"},
+	matIceIglooLit:     {"#B3C2DC", "#B3C2DC", "#B3C2DC"},
+	matIceIglooHi:      {"#D2DDF0", "#D2DDF0", "#D2DDF0"},
+	matIceIglooRim:     {"#6F84AC", "#6F84AC", "#6F84AC"},
+	matIceIglooWarm:    {"#D2B48E", "#D2B48E", "#D2B48E"},
+	matIceIglooWarmDim: {"#8E765E", "#8E765E", "#8E765E"},
+	matIceSeep:         {"#D98A44", "#D98A44", "#D98A44"},
+	matIceDoor:         {"#FFE2A8", "#FFE2A8", "#FFE2A8"},
+	matIceDoorEdge:     {"#EE9A48", "#EE9A48", "#EE9A48"},
+	matIceSpill:        {"#5A3A26", "#5A3A26", "#5A3A26"},
+	matIceSpillNear:    {"#94623A", "#94623A", "#94623A"},
+	matIceSpillHot:     {"#D79250", "#D79250", "#D79250"},
+	matIceParkaShade:   {"#4A3526", "#4A3526", "#4A3526"},
+	matIceParka:        {"#664933", "#664933", "#664933"},
+	matIceParkaLit:     {"#8A6442", "#8A6442", "#8A6442"},
+	matIceParkaHi:      {"#B07B4C", "#B07B4C", "#B07B4C"},
+	matIceTrimShade:    {"#7E6C58", "#7E6C58", "#7E6C58"},
+	matIceTrim:         {"#B4A182", "#B4A182", "#B4A182"},
+	matIceTrimLit:      {"#DCC8A4", "#DCC8A4", "#DCC8A4"},
+	matIceRuffShade:    {"#9C907E", "#9C907E", "#9C907E"},
+	matIceRuff:         {"#D2C3A6", "#D2C3A6", "#D2C3A6"},
+	matIceRuffLit:      {"#F4E6C8", "#F4E6C8", "#F4E6C8"},
+	matIceRuffMoon:     {"#B4C4DE", "#B4C4DE", "#B4C4DE"},
+	matIceMitten:       {"#5E412C", "#5E412C", "#5E412C"},
+	matIceBoot:         {"#3A2E24", "#3A2E24", "#3A2E24"},
+	matIceBootLit:      {"#5A4838", "#5A4838", "#5A4838"},
+	matIceRim:          {"#FFC07A", "#FFC07A", "#FFC07A"},
+	matIceMoonRim:      {"#90A4C8", "#90A4C8", "#90A4C8"},
+	matIceStick:        {"#A88458", "#A88458", "#A88458"},
+	matIceLine:         {"#4F5D78", "#4F5D78", "#4F5D78"},
+	matIceHole:         {"#9DB4D6", "#9DB4D6", "#9DB4D6"},
+	matIceHoleDim:      {"#4C6286", "#4C6286", "#4C6286"},
+	matIceSlush:        {"#3D5070", "#3D5070", "#3D5070"},
+	matIceLantern:      {"#7A6650", "#7A6650", "#7A6650"},
+	matIceFlame:        {"#FFE3A0", "#FFE3A0", "#FFE3A0"},
+	matIceFlameEdge:    {"#F0A24A", "#F0A24A", "#F0A24A"},
+	matIcePool:         {"#503420", "#503420", "#503420"},
+	matIcePoolNear:     {"#8A5C32", "#8A5C32", "#8A5C32"},
+	matIceBreath:       {"#7E8AA2", "#7E8AA2", "#7E8AA2"},
+	matIceFish:         {"#E6EEF8", "#E6EEF8", "#E6EEF8"},
+	matIceGlint:        {"#FFFFFF", "#FFFFFF", "#FFFFFF"},
+	matIceSplash:       {"#B9CCE4", "#B9CCE4", "#B9CCE4"},
+	matIceTaut:         {"#C8D4E6", "#C8D4E6", "#C8D4E6"},
 	// rocket
 	matRocketWhite:      {"#E8EBF0", "#E8EBF0", "#E8EBF0"},
 	matRocketBlack:      {"#4A4F58", "#4A4F58", "#4A4F58"},

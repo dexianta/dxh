@@ -18,6 +18,7 @@ type Motion struct {
 	TypedEase       float64 // Typed eased over about half a second: follows typing without each keystroke's jolt
 	Event           int     // micro-event ticks left after Enter
 	EventPos        float64 // Pos when the micro-event fired
+	Sends           int     // Enters while the scene was shown, since it was picked (the ice fisher's catch count)
 	Tick            int
 	Seed            uint32  // picks each showing's small details (variety.go); 0 is the classic scene
 	part            float64 // how far into the next tick Advance has gone (0 ≤ part < 1)
@@ -57,6 +58,7 @@ func (mo *Motion) Send(scene Scene, active bool) {
 	if !active {
 		return
 	}
+	mo.Sends++
 	mo.seedSkies()
 	switch scene {
 	case SceneNebula:
@@ -167,6 +169,7 @@ func (mo *Motion) Reset() {
 	mo.starlings = flock{}
 	mo.hole = holeScene{}
 	mo.bio = bioScenes{}
+	mo.Sends = 0
 }
 
 // DriftFor is the idle drift that moves this scene's frame (0 for scenes that hold still).
@@ -182,7 +185,7 @@ func (mo *Motion) nebulaTime(scene Scene) float64 {
 }
 
 func (mo *Motion) state(scene Scene) ambientState {
-	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos, typedEase: mo.TypedEase, part: mo.part}
+	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos, typedEase: mo.TypedEase, part: mo.part, sends: mo.Sends}
 }
 
 // Anchor is where a scene centres itself: the open area beside the chat text and the whole
@@ -243,6 +246,8 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawPondField(c, an, st)
 	case SceneEmbers:
 		drawEmbersField(c, an, st)
+	case SceneIcefish:
+		drawIcefishField(c, an, st)
 	case SceneRocket:
 		drawRocketField(c, an, st)
 	case SceneCurrents:
@@ -309,7 +314,7 @@ func Animated(scene Scene) bool {
 
 // Readout is the scene's live HUD figure ("P 33 ms", "Io's shadow on Jupiter", …).
 func (mo *Motion) Readout(scene Scene, blips []Blip) string {
-	st := ambientState{pos: mo.Pos, drift: mo.Drift, vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos, typedEase: mo.TypedEase}
+	st := ambientState{pos: mo.Pos, drift: mo.Drift, vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos, typedEase: mo.TypedEase, sends: mo.Sends}
 	e := st.energy()
 	moving := mo.Vel > 0
 	switch scene {
@@ -335,6 +340,8 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 		return pondReadout(st)
 	case SceneEmbers:
 		return embersReadout(st)
+	case SceneIcefish:
+		return icefishReadout(st)
 	case SceneRocket:
 		return rocketReadout(st)
 	case SceneCurrents:
