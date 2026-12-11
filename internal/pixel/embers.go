@@ -32,8 +32,9 @@ const (
 
 	fireTimeIdle = 3.0  // fire seconds per unit of drift (real time: 0.12 s a tick)
 	fireTimeType = 0.03 // fire seconds per dot typed (flat out, about 1.8× the rest pace)
-	fireFlow     = 15.0 // dots a fire second the flame's turbulence streams upward
+	fireFlow     = 11.0 // dots a fire second the flame's turbulence streams upward
 	fireTongues  = 6    // tongue slots: three always burn, the rest as typing feeds the fire
+	fireLean     = 0.55 // how far a full gust leans the flames: dots sideways per dot up, at the top
 )
 
 // emberView is the scene's layout, in dots.
@@ -402,7 +403,7 @@ type fireWisp struct{ x, y, r float64 }
 // now and then, which rises, shrinks and is gone in about half a second.
 func (v emberView) wisps(st ambientState, T float64, ts []fireTongue) []fireWisp {
 	salt := st.mix(emberSalt + 45)
-	const life, slots = 0.55, 4
+	const life, slots = 0.55, 3
 	var out []fireWisp
 	for j := 0; j < slots; j++ {
 		period := 1.5 + float64(1.1*hash01(j, salt))
@@ -450,8 +451,8 @@ func (f *fireField) row(y int) {
 			continue
 		}
 		q := math.Max(0, h) / t.h
-		sw := chrNoise(float64(f.T*0.7)-h/19+float64(t.k*5.7), f.salt+3)
-		lk := chrNoise(float64(f.T*2.2)-h/8+float64(t.k*2.3), f.salt+4)
+		sw := chrNoise(float64(f.T*0.55)-h/19+float64(t.k*5.7), f.salt+3)
+		lk := chrNoise(float64(f.T*1.7)-h/8+float64(t.k*2.3), f.salt+4)
 		sway := float64(float64(t.w*1.1)*float64(q*math.Sqrt(q))*(2*sw-1)) + float64(float64(t.w*0.3)*q*(2*lk-1))
 		f.rowOff[i] = t.x + sway + float64(f.lean*float64(h*h)/f.v.H)
 		f.rowHW[i] = float64(t.w*(1-q)) * (1 + float64(1.1*q))
@@ -503,7 +504,7 @@ func (f *fireField) at(x int) float64 {
 	if edge+float64((0.25+float64(0.5*q))*n) <= 0.05 {
 		return 0
 	}
-	return math.Max(0.01, heat+float64(0.4*n)+f.heat)
+	return math.Max(0.01, heat+float64(0.28*n)+f.heat)
 }
 
 // fireBand is a flame cell's colour at heat h.
@@ -533,13 +534,13 @@ func (v emberView) drawFlames(c *dotCanvas, m *fireMask, st ambientState, T, te 
 	if gu.g > 0 {
 		gts := make([]fireTongue, len(ts))
 		for i, t := range ts {
-			t.h *= 1 + float64(0.35*gu.g*gu.s)
+			t.h *= 1 + float64(0.3*gu.g*gu.s)
 			t.w *= 1 + float64(0.15*gu.g*gu.s)
 			gts[i] = t
 		}
-		lean := float64(gu.dir*0.85*gu.g) * gu.s
+		lean := float64(gu.dir*fireLean*gu.g) * gu.s
 		gust = &fireField{v: v, ts: gts, ws: calm.ws, T: T, F: calm.F, lean: lean, heat: float64(0.2 * gu.g), salt: salt}
-		hMax *= 1 + float64(0.35*gu.g*gu.s)
+		hMax *= 1 + float64(0.3*gu.g*gu.s)
 		side := float64(math.Abs(lean) * hMax * 1.5)
 		if lean > 0 {
 			hi += side
@@ -719,10 +720,10 @@ const emberGustOn = 1.2
 func (v emberView) drawGustEmbers(c *dotCanvas, m *fireMask, an spaceAnchor, st ambientState, gu fireGust) {
 	ek := int(st.eventPos)
 	salt := st.mix(emberSalt + 70)
-	n := 16 + int(float64(4*hash01(ek, salt)))
+	n := 20 + int(float64(5*hash01(ek, salt)))
 	t := gu.ac + emberGustOn
 	// How far downwind they're carried: within the picture's span beside the prose.
-	down := math.Min(float64(an.r*0.75), float64(v.R*2.6)) * gu.s
+	down := math.Min(float64(an.r*0.7), float64(v.R*2.4)) * gu.s
 	rise := math.Max(8, v.tipY-v.top)
 	for j := 0; j < n; j++ {
 		born := float64(6*float64(j)/float64(n)) + float64(0.4*hash01(ek+j, salt+1))
@@ -733,10 +734,12 @@ func (v emberView) drawGustEmbers(c *dotCanvas, m *fireMask, an spaceAnchor, st 
 		}
 		u := age / life
 		k := ek*31 + j
-		x0 := v.fx + float64(float64(v.W*0.5)*(2*hash01(k, salt+3)-1))
+		// Torn off the leaning flame's upper half, where the gust has it at the moment it tears.
+		g0 := chrSmooth(0, 2.2, born-emberGustOn+0.8)
+		x0 := v.fx + float64(gu.dir*float64(fireLean*gu.s*g0)*float64(v.H*0.55)) + float64(float64(v.W*0.45)*(2*hash01(k, salt+3)-1))
 		h := rise * (0.25 + float64(0.3*hash01(k, salt+4)))
 		climb := 1 - math.Pow(1-u, 1.6)
-		y := v.tipY + 2 - float64(h*climb)
+		y := v.tipY - float64(v.H*0.1) - float64(h*climb)
 		push := float64(down*(0.55+float64(0.45*hash01(k, salt+5)))) * (1 - math.Exp(-u*2.4)) / (1 - math.Exp(-2.4))
 		x := x0 + float64(gu.dir*push) + emberDrift(u, 60, k, salt+6, 0)
 		if y < v.top {

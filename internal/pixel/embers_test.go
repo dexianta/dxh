@@ -519,3 +519,22 @@ func TestEmbersZoomFrames(t *testing.T) {
 		writeEmberGIF(t, dir+"/zoom_"+mode+".gif", gs)
 	}
 }
+
+// BenchmarkEmbersFrame times one 20 fps frame at 184×44 beside prose, fed and mid-gust.
+func BenchmarkEmbersFrame(b *testing.B) {
+	const cols, rows = 184, 44
+	an := proseAnchor(cols, 2, 40)
+	var mo Motion
+	for i := range 200 {
+		if i > 150 {
+			mo.Key(false)
+		}
+		mo.Step(SceneEmbers, true)
+	}
+	mo.Send(SceneEmbers, true)
+	mo.Step(SceneEmbers, true)
+	b.ResetTimer()
+	for range b.N {
+		mo.Frame(SceneEmbers, cols, rows, an, nil)
+	}
+}
