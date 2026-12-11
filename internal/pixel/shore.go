@@ -192,7 +192,7 @@ func drawShoreField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	// The sand: a sparse, grainy dark texture that thickens towards you.
 	c.use(matShoreSand)
 	for y := int(v.ys) + 1; y < int(v.bottom); y++ {
-		dens := 0.03 + 0.04*(float64(y)-v.ys)/(v.bottom-v.ys)
+		dens := 0.01 + 0.015*(float64(y)-v.ys)/(v.bottom-v.ys)
 		for x := 0; x < sw; x++ {
 			if hash01(x*7919+y*104729, st.mix(shoreSalt+12)) < dens {
 				c.set(x, y, inkFar)
@@ -225,7 +225,7 @@ func drawShoreField(c *dotCanvas, an spaceAnchor, st ambientState) {
 
 	// The waves, from the one whose wash is sliding back out to the swell near the horizon.
 	n0 := int(math.Floor(clock))
-	sprayH := 2 + 3*e
+	sprayH := 2 + 6*e
 	for n := n0 - 1; n <= n0+shoreMaxWaves; n++ {
 		u := clock - float64(n)
 		if u > shoreBore+shoreSwash+shorePeel {
@@ -251,7 +251,7 @@ func drawShoreField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			case ul < -0.15: // the swell, rolling in
 				// Far crests crowd together: thin them to a sparse texture, not a wall.
 				gap := float64((v.yb-v.hz)*shoreLambda) / float64((1-float64(u*shoreLambda))*(1-float64(u*shoreLambda)))
-				thr := shoreSwellThr + 0.2*(1-near) - 0.1*e + 0.2*(1-smoothstep(1.2, 4, gap))
+				thr := shoreSwellThr + 0.2*(1-near) - 0.25*e + 0.32*(1-smoothstep(1.2, 4, gap))
 				if nz < thr {
 					continue
 				}
@@ -262,16 +262,22 @@ func drawShoreField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				if near > 0.8 {
 					ink = inkMid
 				}
-				if inGlitter(fx, y) {
+				if near > 0.25 && inGlitter(fx, y) { // (not on the crowded far crests: it clumps)
 					ink, mat = max(ink, inkMid), matShoreGlitter
 				}
 				put(x, iy, ink, mat, wt)
+				if near > 0.7 && e > 0.3 && nz > thr+0.15 { // a heavier swell: the near crests stand taller
+					put(x, iy+1, inkFar, matShoreSwell, wt)
+				}
 			case ul < 0: // steepening as the seabed slows it
 				f := (ul + 0.15) / 0.15
-				if nz < shoreSwellThr-0.4*f-0.1*e {
+				if nz < shoreSwellThr-0.4*f-0.25*e {
 					continue
 				}
 				put(x, iy, inkMid, matShoreSwell, 0.55)
+				if e > 0.3 { // its face, darker below the crest
+					put(x, iy+1, inkFar, matShoreSwell, 0.55)
+				}
 			case ul < 0.06: // the lip curls over and throws spray
 				put(x, iy, inkNear, matShoreFoam, 1)
 				for d := 1; d <= int(sprayH); d++ {
@@ -283,11 +289,11 @@ func drawShoreField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				if nz > 0.12 {
 					put(x, iy, inkNear, matShoreFoam, 0.9)
 				}
-				depth := 3 + 3*e + 10*math.Min(ul, 0.3)
+				depth := 3 + 7*e + 10*math.Min(ul, 0.3)
 				fade := 1 - 0.5*ul/shoreBore
 				lit := 1 + 1.5*glow.at(fx) // Enter's light picks out more of the churned foam
 				for d := 1; d <= int(depth); d++ {
-					dens := float64((0.26+0.1*e)*fade*lit) * (1 - float64(d)/(depth+1))
+					dens := float64((0.24+0.22*e)*fade*lit) * (1 - float64(d)/(depth+1))
 					if foam(x, iy-d, dens) {
 						put(x, iy-d, inkMid, matShoreFoam, 0.75)
 					}
@@ -313,7 +319,7 @@ func drawShoreField(c *dotCanvas, an spaceAnchor, st ambientState) {
 						put(x, iy, inkMid, mat, 0.7)
 					}
 					for yy := int(v.ys) + 1; yy < iy; yy++ {
-						if foam(x, yy, 0.08+0.04*e) {
+						if foam(x, yy, 0.07+0.1*e) {
 							put(x, yy, inkFar, matShoreLace, 0.6)
 						}
 					}

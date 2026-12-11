@@ -182,6 +182,51 @@ func TestShoreStrips(t *testing.T) {
 		}
 		writePNG(t, dir+"/shore_zoom_glow.png", stack(zs, 6, false))
 	}
+	// 6. Calm over heavy surf, one frame each, at a readable size.
+	{
+		const cc, cr = 120, 40
+		ca := CenteredAnchor(cc, cr)
+		var calm, heavy Motion
+		warm(&calm)
+		warm(&heavy)
+		for range 40 {
+			heavy.Key(false)
+			heavy.Key(false)
+			heavy.Step(SceneShore, true)
+			calm.Step(SceneShore, true)
+		}
+		var fr []*image.RGBA
+		for _, mo := range []*Motion{&calm, &heavy} {
+			cells, _ := mo.Frame(SceneShore, cc, cr, ca, nil)
+			fr = append(fr, cellsPNG(cells, cc, cr))
+		}
+		writePNG(t, dir+"/shore_calm_vs_heavy.png", stack(fr, 6, false))
+	}
+	// Glow cells (glow and hot) at their peak over frames 2–12, for Enters at 8 phases.
+	notes.WriteString("glow peak cells by phase:")
+	for k := range 8 {
+		var mo Motion
+		for range 200 + 9*k {
+			mo.Step(SceneShore, true)
+		}
+		mo.Send(SceneShore, true)
+		peak := 0
+		for f := range 13 {
+			cells, _ := mo.Frame(SceneShore, cols, rows, an, nil)
+			n := 0
+			for _, c := range cells {
+				if c.Mat == matShoreGlow || c.Mat == matShoreGlowHot {
+					n++
+				}
+			}
+			if f >= 2 {
+				peak = max(peak, n)
+			}
+			mo.Advance(SceneShore, true, shoreFrameAt)
+		}
+		fmt.Fprintf(&notes, " %d", peak)
+	}
+	notes.WriteString("\n")
 	notes.WriteString(shorePaceReport())
 	if err := os.WriteFile(dir+"/notes.txt", []byte(notes.String()), 0o644); err != nil {
 		t.Fatal(err)
