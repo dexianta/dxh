@@ -158,8 +158,8 @@ func (v rocketView) drawKerosene(c *dotCanvas, p rkPlume) {
 			in += float64(0.3*p.fl.k) + float64(0.5*p.fl.k*mbExp(-float64(g*g)))
 		}
 		switch {
-		case in > 0.92 && q < 0.3 && f < float64(0.8-float64(0.55*ex)):
-			return rkBand{matRocketCore, inkNear, true}, true
+		case in > 0.92 && q < 0.3 && f < float64(0.8-float64(0.55*ex)) && len(knots) == 0:
+			return rkBand{matRocketCore, inkNear, true}, true // white only where no diamonds show
 		case in > 0.55:
 			return rkBand{matRocketYellow, inkNear, true}, true
 		case in > 0.25:

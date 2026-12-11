@@ -103,7 +103,7 @@ func TestRocketStrips(t *testing.T) {
 		const tc, tr = 184, 44
 		ta := proseAnchor(tc, 2, 40)
 		var fr []*image.RGBA
-		for _, tm := range []float64{-3, 20, 100, 166, 420, 790} {
+		for _, tm := range []float64{-3, 20, 100, 140, 166, 420, 790} {
 			var mo Motion
 			rocketAt(&mo, tm)
 			cells, _ := mo.Frame(SceneRocket, tc, tr, ta, nil)
@@ -193,15 +193,19 @@ func TestRocketStrips(t *testing.T) {
 		for _, at := range []struct {
 			name string
 			t    float64
-		}{{"low", 20}, {"maxq", 85}, {"ball", 150}, {"j2", 320}} {
+		}{{"low", 20}, {"maxq", 85}, {"ball", 150}, {"j2", 320}, {"pad", -6}, {"typing", 85}} {
 			var mo Motion
 			rocketAt(&mo, at.t)
+			typing := at.name == "typing"
 			crop := image.Rect(int(an.cx-90)*4, int(an.chatTop+(an.chatBottom-an.chatTop)*0.3)*4, int(an.cx+40)*4, int(an.chatBottom)*4)
 			var zs []*image.RGBA
 			var gs []*image.Paletted
 			var prev []Cell
 			changed, flips, lit, n := 0, 0, 0, 0
 			for f := range 60 {
+				if typing && f%2 == 0 { // a key every tick, flat out
+					mo.Key(false)
+				}
 				cells, _ := mo.Frame(SceneRocket, cols, rows, an, nil)
 				im := cellsPNG(cells, cols, rows)
 				if f < 10 {

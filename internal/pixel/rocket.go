@@ -54,7 +54,7 @@ const (
 	rocketCoastSwing = 40.0  // a varied pair of launches trades up to this much coast (s)
 	rocketHeight     = 110.6 // metres, base to the escape tower's tip
 	rocketFlowIdle   = 90.0  // the plume's flow clock: dots per unit of drift (30 dots a second)
-	rocketFlowType   = 1.0   // and per dot typed (typing churns it faster)
+	rocketFlowType   = 0.5   // and per dot typed (typing churns it a little faster)
 	rocketFadeOut    = 50.0  // the coast fades to night from this many seconds before its end…
 	rocketDark       = 20.0  // …is dark from here…
 	rocketDawn       = 8.0   // …and the next launch's pad fades in over the last seconds
@@ -278,7 +278,7 @@ func rocketLayout(c *dotCanvas, an spaceAnchor, st ambientState, loop int, t flo
 	// open space behind it for the plume.
 	padY := v.top + float64(v.h*0.82) - float64(rocketHeight/2*v.s0)
 	py := lerpF(padY, v.top+float64(v.h*0.42), chrSmooth(0, 25, t)) + float64(float64(v.h*0.07)*sa)
-	px := an.cx + float64(float64(an.r*0.22)*sa)
+	px := an.cx + float64(float64(an.r*0.4)*sa)
 	v.cam = rkCam{s: float64(v.s0 * zoom), sa: sa, ca: ca, px: px, py: py, pm: pm}
 	return v
 }

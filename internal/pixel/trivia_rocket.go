@@ -33,7 +33,11 @@ var rocketNotes = []string{
 
 // triviaRocket gives the note for the moment of the climb on screen, Enter's flare first.
 func triviaRocket(mo *Motion, st ambientState) (event string, standing []string) {
-	t := rocketClock(st).t
+	rt := rocketClock(st)
+	t := rt.t
+	if t-rocketOrbit > rt.coast-rocketDark { // the night and dawn between launches
+		return "", rocketNotes
+	}
 	if rocketFlare(st) > 0 {
 		switch {
 		case t >= rocketIgnite && t < rocketOECO1 && rocketAltKm(t) < 25:
@@ -70,6 +74,9 @@ func triviaRocket(mo *Motion, st ambientState) (event string, standing []string)
 // rocketSunsetOn reports whether the coast's sunset glows on the limb (drawEarth).
 func rocketSunsetOn(st ambientState) bool {
 	rt := rocketClock(st)
+	if st.pick(rocketSalt+2, rt.loop, 4) == 3 {
+		return false // a night launch: no sunset
+	}
 	tc := rt.t - rocketOrbit
 	return tc > rt.coast-140 && tc < rt.coast-62
 }

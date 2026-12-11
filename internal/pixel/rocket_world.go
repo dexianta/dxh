@@ -275,7 +275,7 @@ func (v rocketView) drawEarth(c *dotCanvas, st ambientState) {
 	coast := rocketClock(st).coast
 	sunset := 0.0
 	night := v.tod == 3
-	if tc > 0 {
+	if tc > 0 && v.tod != 3 { // (a night launch reaches orbit on the night side: no sunset)
 		sunset = chrSmooth(coast-150, coast-95, tc) * (1 - chrSmooth(coast-78, coast-58, tc))
 		if tc > coast-70 {
 			night = true
