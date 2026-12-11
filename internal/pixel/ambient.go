@@ -15,6 +15,7 @@ type ambientState struct {
 	eventPos float64 // pos when Enter fired (seeds per-event randomness)
 	seed     uint32  // Motion.Seed: picks the small details that vary (variety.go)
 	part     float64 // how far into the current tick the clock is (0 ≤ part < 1; Motion.part)
+	typed    float64 // the throttle from typing alone, without Enter's surge (Motion.Typed)
 }
 
 func (s ambientState) eventAge() int {
@@ -43,6 +44,10 @@ func (s ambientState) eventPhase() float64 {
 
 // energy maps the throttle to 0..1 (0 holding, 1 flat out).
 func (s ambientState) energy() float64 { return smoothstep(0, MaxVel*0.85, s.vel) }
+
+// typedEnergy is energy from typing alone, without Enter's surge: for calm scenes whose
+// intensity should follow the typist, not jump on every Enter (pond, embers, shore).
+func (s ambientState) typedEnergy() float64 { return smoothstep(0, MaxVel*0.85, s.typed) }
 
 // noise2 is smooth 2-D value noise in [0, 1).
 func noise2(x, y float64, salt uint32) float64 {

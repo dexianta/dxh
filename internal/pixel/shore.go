@@ -164,7 +164,7 @@ func drawShoreField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	if v.bottom-v.top < 12 {
 		return
 	}
-	e := st.energy()
+	e := st.typedEnergy() // the surf follows typing, not Enter's surge
 	clock := shoreClock(st)
 	glow := shoreGlowFor(st, an, v.w)
 

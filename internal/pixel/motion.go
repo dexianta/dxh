@@ -13,6 +13,7 @@ import (
 // keystroke and Send on Enter.
 type Motion struct {
 	Pos, Vel, Drift float64
+	Typed           float64 // the throttle from typing alone: Vel without Enter's surge, for scenes that follow typing calmly
 	Event           int     // micro-event ticks left after Enter
 	EventPos        float64 // Pos when the micro-event fired
 	Tick            int
@@ -41,6 +42,7 @@ func (mo *Motion) Key(edit bool) {
 		impulse = pixelImpulseEdit
 	}
 	mo.Vel = math.Min(MaxVel, mo.Vel+impulse)
+	mo.Typed = math.Min(MaxVel, mo.Typed+impulse)
 }
 
 // Send fires the micro-event (Enter): a surge of speed plus, while the scene is shown (active),
@@ -128,7 +130,7 @@ func (mo *Motion) tickSkies(scene Scene, active bool) {
 // the throttle off once a tick, gliding it to a calm stop.
 func (mo *Motion) glide(step float64, whole bool) {
 	if mo.Vel <= 0 {
-		mo.Vel = 0
+		mo.Vel, mo.Typed = 0, 0
 		return
 	}
 	mo.Pos += float64(mo.Vel * step)
@@ -138,6 +140,11 @@ func (mo *Motion) glide(step float64, whole bool) {
 	mo.Vel = mo.Vel*pixelFriction - pixelDrag
 	if mo.Vel < pixelStopVel {
 		mo.Vel = 0
+	}
+	// Typing's own throttle eases off the same way (written so no platform fuses it).
+	mo.Typed = min(float64(mo.Typed*pixelFriction)-pixelDrag, mo.Vel) // never above the throttle
+	if mo.Typed < pixelStopVel {
+		mo.Typed = 0
 	}
 }
 
@@ -165,7 +172,7 @@ func (mo *Motion) nebulaTime(scene Scene) float64 {
 }
 
 func (mo *Motion) state(scene Scene) ambientState {
-	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, part: mo.part}
+	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, part: mo.part}
 }
 
 // Anchor is where a scene centres itself: the open area beside the chat text and the whole
@@ -290,7 +297,7 @@ func Animated(scene Scene) bool {
 
 // Readout is the scene's live HUD figure ("P 33 ms", "Io's shadow on Jupiter", …).
 func (mo *Motion) Readout(scene Scene, blips []Blip) string {
-	st := ambientState{pos: mo.Pos, drift: mo.Drift, vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed}
+	st := ambientState{pos: mo.Pos, drift: mo.Drift, vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed}
 	e := st.energy()
 	moving := mo.Vel > 0
 	switch scene {
@@ -311,7 +318,7 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 			return "downpour"
 		}
 	case SceneShore:
-		return shoreReadout(e)
+		return shoreReadout(st.typedEnergy())
 	case ScenePond:
 		return pondReadout(st)
 	case SceneEmbers:
