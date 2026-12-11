@@ -314,7 +314,7 @@ func catalogSynthesisPrompt(question string, sources []catalogInsightSource, top
 		b.WriteString(fmt.Sprintf("Group up to %d distinct work topics across folders and harnesses. ", topicsMax) + catalogTopicRules + "If the evidence is insufficient to identify any topic, return empty items.\n")
 		b.WriteString(catalogTopicsJSON)
 	case question == "":
-		b.WriteString("Summarize up to four distinct implementation outcomes, most significant first. Combine duplicate reports. Only include work the session reports as implemented, fixed, or shipped. Keep pending merges, tests, and deployments clearly pending. If nothing qualifies, return empty items.\n")
+		b.WriteString("Summarize up to four distinct implementation outcomes, most significant first. Write one short, concrete sentence per outcome and lead with what changed. Combine duplicate reports. Only include work the session reports as implemented, fixed, or shipped. Keep pending merges, tests, and deployments clearly pending. If nothing qualifies, return empty items.\n")
 	default:
 		fmt.Fprintf(&b, "Answer this question in at most four short items, using the supplied evidence only. If evidence is insufficient, say so. Question: %q\n", question)
 	}

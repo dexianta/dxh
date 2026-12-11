@@ -401,14 +401,12 @@ func TestTopicsRebuildWithoutExpiredScratchSessions(t *testing.T) {
 	next.catalogFolder = scratchDir
 	runTopicsCmd(next, openTopics(next))
 	calls := provider.calls()
-	if next.topicsScope() != "" || len(calls) != 2 || !strings.Contains(calls[1], "Group up to") || strings.Contains(calls[1], "Build fixture") {
-		t.Fatalf("opening the old scope should rebuild with clean evidence from all folders; scope=%q, prompts=%q", next.topicsScope(), calls)
+	if len(calls) != 2 || !strings.Contains(calls[1], "Group up to") || strings.Contains(calls[1], "Build fixture") {
+		t.Fatalf("opening Topics should rebuild with clean evidence from all folders; prompts=%q", calls)
 	}
 }
 
-// Opened from a project tab, Topics shows that folder's topics; from All, every folder's; a
-// switches between the two.
-func TestTopicsShowTheFolderTheyWereOpenedFrom(t *testing.T) {
+func TestTopicsAreGlobalEvenWhenOpenedFromAProject(t *testing.T) {
 	m, _ := newTopicsTestModel(t, func(prompt string) (int, string) {
 		return 200, fmt.Sprintf(`{"items":[{"topic":"Export","status":"Implemented","text":"Done.","sources":[%d]},{"topic":"Deploy","status":"Awaiting approval","text":"Waiting.","sources":[%d]}]}`,
 			sourceNumber(prompt, "Build export"), sourceNumber(prompt, "Deploy export"))
@@ -418,43 +416,24 @@ func TestTopicsShowTheFolderTheyWereOpenedFrom(t *testing.T) {
 		topicsSession(t, "alpha", "Build export", "idle", "Add the export", "Implemented the export.", now.Add(-time.Hour)),
 		topicsSession(t, "beta", "Deploy export", "needs_input", "Deploy the export", "Should I deploy the export?", now.Add(-time.Hour)),
 	}
-	alpha := projectRootForTab("/work/alpha")
 	show := func() string { return stripANSI(m.View()) }
-	altT := func() tea.Cmd {
-		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}, Alt: true})
-		return cmd
+
+	m.catalogFolder = "/work/alpha"
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}, Alt: true})
+	runTopicsCmd(m, cmd)
+	if v := show(); !strings.Contains(v, "Topics · All folders") || !strings.Contains(v, "[Implemented] Export") || !strings.Contains(v, "[Awaiting approval] Deploy") {
+		t.Fatalf("Alt+T from alpha should show both projects:\n%s", v)
 	}
 
-	m.catalogFolder = alpha
-	runTopicsCmd(m, altT())
-	if v := show(); !strings.Contains(v, "Topics · alpha") || !strings.Contains(v, "Export") || strings.Contains(v, "[Awaiting approval] Deploy") {
-		t.Fatalf("opened from alpha's tab, Topics should show alpha's topics only:\n%s", v)
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
-	if v := show(); !strings.Contains(v, "Topics · All folders") || !strings.Contains(v, "[Awaiting approval] Deploy") || !strings.Contains(v, "a alpha only") {
-		t.Fatalf("a should widen to every folder:\n%s", v)
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
-	if v := show(); !strings.Contains(v, "Topics · alpha") {
-		t.Fatalf("a again should go back to alpha:\n%s", v)
-	}
-
-	m.catalogFolder = ""
-	altT()
-	if v := show(); !strings.Contains(v, "Topics · All folders") || strings.Contains(v, "· a ") {
-		t.Fatalf("opened from All, Topics should show every folder, with nothing to widen:\n%s", v)
-	}
-
-	// Clicking the Topics tab from a project tab scopes it too.
-	m.catalogFolder = projectRootForTab("/work/beta")
+	m.catalogFolder = "/work/beta"
 	m.View()
 	for _, hit := range m.folderTabHits {
 		if hit.cwd == catalogTabTopics {
 			m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: hit.xStart, Y: 1})
 		}
 	}
-	if v := show(); !strings.Contains(v, "Topics · beta") || strings.Contains(v, "[Implemented] Export") {
-		t.Fatalf("clicked from beta's tab, Topics should show beta's topics only:\n%s", v)
+	if v := show(); !strings.Contains(v, "Topics · All folders") || !strings.Contains(v, "[Implemented] Export") || !strings.Contains(v, "[Awaiting approval] Deploy") {
+		t.Fatalf("clicking Topics from beta should show both projects:\n%s", v)
 	}
 }
 

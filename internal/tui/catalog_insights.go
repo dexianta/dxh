@@ -363,9 +363,6 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 	}
 	if topics {
 		title = "Topics · All folders"
-		if folder := m.topicsScope(); folder != "" {
-			title = "Topics · " + catalogInsightLine(filepath.Base(folder), 60)
-		}
 	}
 	header := []string{"  " + styleDrawerTitle.Render(truncateDisplay(title, width)), ""}
 	if pane {
@@ -383,31 +380,28 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 			line(part)
 		}
 	}
-	source := func(src catalogInsightSource, label string) {
+	source := func(src catalogInsightSource, label string, citation bool) {
 		i := len(s.sources)
 		s.sources = append(s.sources, src)
 		positions = append(positions, len(rows))
 		label = truncateDisplay(label, max(1, width-2))
-		switch {
-		case i == s.cursor && pane && !m.briefFocus:
-			line(styleDim.Render("› ") + styleText.Render(label))
-		case i == s.cursor:
-			line(styleSelectBar.Render("› ") + styleBold.Render(label))
-		default:
-			line(styleDim.Render("  ") + styleText.Render(label))
+		marker, labelStyle := "  ", styleText
+		if i == s.cursor {
+			marker = styleDim.Render("› ")
+			if !pane || m.briefFocus {
+				marker, labelStyle = styleSelectBar.Render("› "), styleBold
+			}
 		}
+		if citation {
+			labelStyle = styleMuted
+		}
+		line(marker + labelStyle.Render(label))
 	}
 	hint := "Esc back · ↑/↓ sources · Enter open · PgUp/PgDn scroll · R refresh · C connection · A ask"
 	if ask {
 		hint = "A follow-up · Esc close · ↑/↓ sources · Enter open · c provider"
 	} else if topics {
 		hint = "↑/↓ sources · Enter open · r refresh · c provider · Tab folders"
-		switch {
-		case m.topicsFolder != "" && m.topicsAll:
-			hint += " · a " + catalogInsightLine(filepath.Base(m.topicsFolder), 24) + " only"
-		case m.topicsFolder != "":
-			hint += " · a all folders"
-		}
 	} else if pane && m.briefFocus {
 		hint = "↑/↓ sources · Enter open · r refresh · Esc session list · B close"
 	} else if pane {
@@ -453,12 +447,7 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 				text("No answer in the session evidence.", true)
 			}
 		}
-		shown := 0
 		for _, item := range s.result.items {
-			if topics && m.topicsScope() != "" && !topicInFolder(item, s.result.sources, m.topicsScope()) {
-				continue
-			}
-			shown++
 			if topics {
 				badge := topicBadge(item.Status)
 				line(badge.Render("["+item.Status+"]") + " " + styleBold.Render(truncateDisplay(item.Topic, max(1, width-len(item.Status)-3))))
@@ -470,17 +459,14 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 				if topics && src.entry.Cwd != "" {
 					label += " · " + shortenPath(src.entry.Cwd)
 				}
-				source(src, label)
+				source(src, label, false)
 				if ask && src.reply != "" {
 					text("    “"+catalogInsightLine(src.reply, 155)+"”", true)
 				}
 			}
-			if topics {
+			if !ask {
 				line("")
 			}
-		}
-		if topics && shown == 0 && len(s.result.items) > 0 && !s.loading {
-			text("No topics in "+catalogInsightLine(filepath.Base(m.topicsScope()), 40)+" yet. a shows all folders.", true)
 		}
 		if s.result.note != "" {
 			text(catalogInsightLine(s.result.note, 420), true)
@@ -530,7 +516,7 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 // (who's waiting on you and what's running come straight from the Catalog, so they show at
 // once), and what's done. Dropped and Done appear only once a summary is in; while it loads or
 // after it fails, they're absent rather than empty.
-func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(string), text func(string, bool), source func(catalogInsightSource, string)) {
+func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(string), text func(string, bool), source func(catalogInsightSource, string, bool)) {
 	summary := !s.loading && s.result.err == nil && !s.result.at.IsZero()
 	byKind := make(map[string][]catalogInsightItem)
 	if summary {
@@ -558,7 +544,7 @@ func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(
 			if i == 0 {
 				prefix = bullet.Render("•") + " "
 			}
-			line(prefix + styleText.Render(part))
+			line(prefix + styleBold.Render(part))
 		}
 		if it.Ask != "" {
 			text("  “"+it.Ask+"”", true)
@@ -568,7 +554,7 @@ func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(
 			if it.anchor != "" {
 				src.ask = it.anchor // Enter opens the session at the turn that asked
 			}
-			source(src, "  ↳ "+catalogInsightLine(src.entry.Title, 64)+" · "+string(src.entry.Harness))
+			source(src, "  ↳ "+catalogInsightLine(src.entry.Title, 64)+" · "+string(src.entry.Harness), true)
 		}
 	}
 	session := func(src catalogInsightSource, glyph string) {
@@ -580,7 +566,7 @@ func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(
 		if detail := catalogInsightLine(src.entry.Summary, 95); detail != "" {
 			label += " · " + detail
 		}
-		source(src, label)
+		source(src, label, false)
 	}
 
 	switch {

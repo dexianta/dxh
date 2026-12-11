@@ -173,8 +173,6 @@ type Model struct {
 	catalogAsk       catalogAssistantState
 	catalogTopics    catalogAssistantState
 	topicsSeen       topicsSeenState
-	topicsFolder     string // the project folder Topics was opened from ("" from All)
-	topicsAll        bool   // showing every folder's topics anyway (a)
 	catalogAsking    bool
 	catalogJump      catalogSourceJump
 	briefOpen        bool        // the brief pane is open under the session list
@@ -762,16 +760,12 @@ func (m *Model) taskPermissions(t core.Task) core.ProviderPermissions {
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	before := m.catalogFolder
 	model, cmd := m.update(msg)
 	if t, ok := msg.(tickMsg); ok {
 		// Alongside whatever the tick does: start drawing the scene smoothly if it's showing.
 		if frames := m.startPixelFrames(time.Time(t)); frames != nil {
 			cmd = tea.Batch(cmd, frames)
 		}
-	}
-	if m.catalogFolder == catalogTabTopics && before != catalogTabTopics {
-		m.scopeTopicsFrom(before)
 	}
 	if topics := m.topicsOpenedCmd(); topics != nil {
 		cmd = tea.Batch(cmd, topics)
@@ -5710,7 +5704,7 @@ func (m *Model) viewCatalog() string {
 			}
 			if errMsg, ok := m.discoverRes.Errors[h]; ok && errMsg != "" {
 				rows = append(rows, cRow{text: ""})
-				rows = append(rows, cRow{text: "  " + styleDim.Render(fmt.Sprintf("(%s scan note: %s)", h, truncateDisplay(errMsg, max(16, listW-22))))})
+				rows = append(rows, cRow{text: "  " + styleDim.Render(fmt.Sprintf("(%s scan note: %s)", h, catalogInsightLine(errMsg, max(16, listW-22))))})
 			}
 		}
 
@@ -6051,7 +6045,7 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 				}
 			}
 			maxSub := max(12, rowWidth-8)
-			subText := truncateDisplay(sub, maxSub)
+			subText := catalogInsightLine(sub, maxSub)
 			row2 := sp(1) + bar + sp(3) + bg(subStyle).Render(subText)
 			if rem := rowWidth - lipgloss.Width(row2); rem > 0 {
 				row2 += sp(rem)

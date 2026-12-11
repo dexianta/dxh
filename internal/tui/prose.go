@@ -1229,7 +1229,7 @@ func renderSubagentsTree(subs []core.SubagentInfo, width int, spinnerChar string
 		roleStyled := styleText.Render(roleText)
 
 		row := fmt.Sprintf("%s%s %s", branch, glyph, roleStyled)
-		act := formatCompactActivity(strings.Join(strings.Fields(s.Activity), " "))
+		act := formatCompactActivity(s.Activity)
 		if act == "" {
 			act = "✦ working…"
 		}
@@ -1576,7 +1576,7 @@ func truncateDisplay(s string, maxCols int) string {
 // formatCompactActivity turns verbose status strings like "Running · execute: go test ./..."
 // or "External · thinking…" into crisp, icon-led single-line labels ("⌘ go test ./...", "✦ thinking…").
 func formatCompactActivity(raw string) string {
-	s := strings.TrimSpace(raw)
+	s := strings.Join(strings.Fields(raw), " ")
 	if s == "" {
 		return ""
 	}

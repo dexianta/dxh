@@ -25,7 +25,7 @@ import (
 // rebuilds from scratch.
 const (
 	topicsMergeMax   = 8  // more changed sessions than this, and a rebuild is simpler and cheaper
-	topicsMax        = 24 // topics kept, enough that each folder's view has its own
+	topicsMax        = 24 // topics kept across the Catalog
 	topicsSourcesMax = 24 // sessions a rebuild reads
 )
 
@@ -49,36 +49,6 @@ func topicFingerprint(e catalogEntry) [32]byte {
 		activity = "idle\x00" + fmt.Sprint(e.UpdatedAt.UnixNano()) // sessions from outside dxh: their last message
 	}
 	return sha256.Sum256([]byte(activity))
-}
-
-// scopeTopicsFrom scopes Topics to the folder tab it was opened from: a project's own topics,
-// or every folder's from All. (From Notes or Archived it keeps the last scope.)
-func (m *Model) scopeTopicsFrom(tab string) {
-	switch {
-	case tab == "":
-		m.topicsFolder, m.topicsAll = "", false
-	case !isVirtualFolderTab(tab):
-		m.topicsFolder, m.topicsAll = tab, false
-	}
-}
-
-// topicsScope is the folder Topics is showing, or "" for all of them.
-func (m *Model) topicsScope() string {
-	if m.topicsAll {
-		return ""
-	}
-	return m.topicsFolder
-}
-
-// topicInFolder: a topic belongs to a folder when any session it cites is in that project
-// (by the folder tabs' own rule, so a project's worktrees count as the project).
-func topicInFolder(item catalogInsightItem, sources []catalogInsightSource, folder string) bool {
-	for _, id := range item.Sources {
-		if id > 0 && id <= len(sources) && projectRootForTab(sources[id-1].entry.Cwd) == folder {
-			return true
-		}
-	}
-	return false
 }
 
 // sessionTopics are the topics that cite this session, most pressing first, at most max.
@@ -348,9 +318,6 @@ func (m *Model) loadTopics() {
 }
 
 func (m *Model) pruneExpiredTopics() {
-	if expiredCatalogScratch(m.topicsFolder) {
-		m.topicsFolder = ""
-	}
 	s := &m.catalogTopics
 	expired := make(map[int]bool)
 	for i, src := range s.result.sources {
@@ -401,12 +368,6 @@ func (m *Model) updateCatalogTopics(msg tea.KeyMsg) (tea.Cmd, bool) {
 		return cmd, true
 	case "r":
 		return m.startTopicsRun(true, true), true
-	case "a":
-		if m.topicsFolder != "" {
-			m.topicsAll = !m.topicsAll
-			m.catalogTopics.cursor, m.catalogTopics.scroll = 0, 0
-		}
-		return nil, true
 	case "c", "up", "down", "j", "k", "pgup", "pgdown", "ctrl+c":
 		_, cmd := m.updateCatalogAssistant(msg)
 		return cmd, true

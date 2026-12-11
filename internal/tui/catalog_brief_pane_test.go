@@ -102,7 +102,7 @@ func TestBriefPaneSplitsTheListColumn(t *testing.T) {
 			}
 		}
 		plain := stripANSI(frame)
-		if !m.briefDrawn || !strings.Contains(plain, "Folder Brief · alpha") || !strings.Contains(plain, "Brief for alpha.") {
+		if !m.briefDrawn || !strings.Contains(plain, "Folder Brief · alpha") || !strings.Contains(plain, "• Brief for alpha.") {
 			t.Fatalf("%dx%d: expected alpha's brief in the pane:\n%s", m.width, m.height, plain)
 		}
 		selected := -1

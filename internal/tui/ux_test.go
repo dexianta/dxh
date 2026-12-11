@@ -83,6 +83,24 @@ func TestCatalogFolderTabsTruncateInTheMiddle(t *testing.T) {
 	}
 }
 
+func TestCatalogMultilineActivityKeepsFolderBarVisible(t *testing.T) {
+	m := uxCatalogModel(t, 150, 25)
+	m.catalogFolder = "/work/microset"
+	now := time.Now()
+	m.discoverRes.Sessions = []discover.Session{
+		{Harness: core.HarnessClaude, SessionID: "working", Title: "Build", Cwd: m.catalogFolder,
+			Status: "running", Summary: "Bg · cat <<'EOF'\nimport sys\nEOF", UpdatedAt: now},
+		{Harness: core.HarnessCodex, SessionID: "approval", Title: "Approval", Cwd: m.catalogFolder,
+			Status: "needs_input", Summary: "Allow command\nAfter review", UpdatedAt: now},
+	}
+	view := m.View()
+	assertLayoutFits(t, "Catalog with multiline activity", view, m.width, m.height)
+	lines := strings.Split(stripANSI(view), "\n")
+	if !strings.Contains(lines[1], "microset") || !strings.Contains(stripANSI(view), "cat <<'EOF' import sys EOF") {
+		t.Fatal("expected the folder bar and a single-line command preview")
+	}
+}
+
 func TestCatalogTitlesGetFlexibleWidthOnWideTerminals(t *testing.T) {
 	m := uxCatalogModel(t, 200, 40)
 	view := stripANSI(m.View())
