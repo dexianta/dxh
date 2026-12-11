@@ -320,7 +320,7 @@ func Toast(s Scene) string {
 	case s == ScenePond:
 		return "✦ pond · typing brings the rain · Enter: a carp rises"
 	case s == SceneEmbers:
-		return "✦ embers · typing feeds the fire · Enter: a log settles"
+		return "✦ embers · a bonfire · typing feeds it · Enter: a gust of wind"
 	case s == SceneRocket:
 		return "✦ rocket · a Saturn V climbs to orbit · typing speeds the clock · Enter flares the engines"
 	case s == SceneSnow:
