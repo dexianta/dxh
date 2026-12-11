@@ -158,7 +158,7 @@ func TestEmbersStrips(t *testing.T) {
 	{
 		var s Motion
 		warm(&s)
-		crop := image.Rect(int(an.cx-80)*4, (rows*4-70)*4, int(an.cx+80)*4, rows*4*4)
+		crop := image.Rect(int(an.cx-80)*4, (rows*4-110)*4, int(an.cx+80)*4, rows*4*4)
 		var zs []*image.RGBA
 		for range 4 {
 			zs = append(zs, emberZoom(shot(&s, SceneEmbers), crop, 3))

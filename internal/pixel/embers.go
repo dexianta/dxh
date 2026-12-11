@@ -56,8 +56,10 @@ func emberPut(c *dotCanvas, x, y int, ink uint8, mat pixelMat) {
 }
 
 // emberHeat is an ember's ink and colour at age u along its path: its temperature, cooling
-// as it rises.
-func emberHeat(u float64) (uint8, pixelMat) {
+// as it rises. A fed fire burns hotter, so its embers stay bright longer (feed only recolours
+// embers already aloft: it never adds or removes one).
+func emberHeat(u, feed float64) (uint8, pixelMat) {
+	u /= 1 + float64(0.6*feed)
 	switch {
 	case u < 0.1:
 		return inkNear, matEmberWhite
@@ -158,7 +160,7 @@ func drawEmbersField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		if y < v.top || y >= v.bottom {
 			continue
 		}
-		ink, mat := emberHeat(u)
+		ink, mat := emberHeat(u, feed)
 		gx, gy := roundInt(x), roundInt(y)
 		emberPut(c, gx, gy, ink, mat)
 		// A two-dot spark: a bigger flake, hot enough to streak.
