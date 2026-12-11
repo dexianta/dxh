@@ -143,7 +143,7 @@ func pondVelBack(vel, ago float64) float64 {
 
 // pondIntensity is how hard it's raining at the typing throttle vel (st.typed, not Enter's surge): a drizzle at rest, a shower flat out.
 func pondIntensity(vel float64) float64 {
-	return 0.08 + float64(0.92*smoothstep(0, MaxVel*0.85, vel))
+	return 0.1 + float64(0.9*smoothstep(0, MaxVel*0.85, vel))
 }
 
 // pondDrop is one drop of lane i: where it lands and when.
