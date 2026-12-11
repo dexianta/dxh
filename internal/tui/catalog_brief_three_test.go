@@ -169,3 +169,57 @@ func TestBriefReadsRunningSessions(t *testing.T) {
 		t.Fatalf("expected the running session among the ones read, got %d", len(brief.recent))
 	}
 }
+
+// TestBriefFollowUpDraftsForTheSession: f on a Dropped item opens its session with a follow-up
+// in the composer (the user's words, what the brief saw, a sub-agent to check), after anything
+// already typed there, and sends nothing. Elsewhere, f only explains itself.
+func TestBriefFollowUpDraftsForTheSession(t *testing.T) {
+	m := briefPaneModel(t)
+	m.width, m.height = 120, 44
+	m.catalogFolder = "/work/alpha"
+	m.btwRunner = func(_ context.Context, _ adapter.BtwOptions, _ string) (string, error) {
+		return `{"items":[
+			{"kind":"forgotten","text":"It was never tested.","sources":[1],"turn":1,"ask":"test it"},
+			{"kind":"done","text":"Added it.","sources":[1]}
+		]}`, nil
+	}
+	m.View()
+	runTopicsCmd(m, pressKey(m, "B"))
+	if view := stripANSI(m.View()); !strings.Contains(view, "f draft a follow-up") {
+		t.Fatalf("on a Dropped item the hint should offer f:\n%s", view)
+	}
+	if cmd := pressKey(m, "f"); cmd == nil || m.catalogDraft == "" {
+		t.Fatal("f should open the session with a follow-up waiting for it")
+	}
+	task, err := m.mgr.CreateTask("Alpha work", core.HarnessAgy, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.sessionComposers = map[string]composerBuf{task.ID: {runes: []rune("half-typed note")}}
+	m.Update(importDoneMsg{task: task})
+	draft := string(m.inputRunes)
+	for _, want := range []string{"half-typed note\n\n", "“test it”", "It was never tested.", "sub-agent", "carry on with your current work"} {
+		if !strings.Contains(draft, want) {
+			t.Fatalf("expected %q in the drafted follow-up:\n%s", want, draft)
+		}
+	}
+	if m.mode != modeChat || m.activeTaskID != task.ID || m.catalogDraft != "" || m.catalogJump.anchor != "Add it and test it" {
+		t.Fatalf("expected the session open at the ask with the draft used, got mode %v task %q anchor %q", m.mode, m.activeTaskID, m.catalogJump.anchor)
+	}
+	if snap, _ := m.mgr.Snapshot(task.ID); len(snap.Timeline) != 0 {
+		t.Fatal("drafting a follow-up must not send anything")
+	}
+
+	// On a Done item, f only says what it's for.
+	m.mode = modeCatalog
+	m.View()
+	pressKey(m, "B")
+	for i := 0; i < 3; i++ {
+		pressKey(m, "down")
+	}
+	m.View()
+	m.toast = ""
+	if cmd := pressKey(m, "f"); cmd != nil || !strings.Contains(m.toast, "Dropped") {
+		t.Fatalf("f away from a Dropped item should only explain itself, got toast %q", m.toast)
+	}
+}

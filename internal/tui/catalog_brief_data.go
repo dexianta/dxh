@@ -192,3 +192,18 @@ func quoteIn(quote, text string) bool {
 	q := norm(strings.Trim(quote, " \"'“”‘’"))
 	return q != "" && strings.Contains(norm(text), q)
 }
+
+// briefFollowUp is what f drafts for a Dropped item's session: the user's words, what the
+// brief saw, and a request to check it on the side with a sub-agent and finish it if it
+// wasn't done, without stopping the current work.
+func briefFollowUp(it catalogInsightItem) string {
+	asked := it.Ask
+	if asked == "" {
+		asked = headTail(it.anchor, 300)
+	}
+	return "The Catalog brief thinks this request of mine may have been dropped:\n" +
+		"“" + asked + "”\n" +
+		"What it saw: " + it.Text + "\n\n" +
+		"Please start a sub-agent to check in the background whether it was done (this conversation, the code, git history). " +
+		"If it wasn't, have it finish the job. Report back in a line or two, and carry on with your current work meanwhile."
+}

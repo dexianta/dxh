@@ -90,6 +90,8 @@ func (m *Model) updateBriefPane(msg tea.KeyMsg) (tea.Cmd, bool) {
 		cmd := m.openCatalogSession(src.entry)
 		m.scrollFromBottom = 0
 		return cmd, true
+	case "f":
+		return m.followUpDropped(), true
 	case "up", "k", "down", "j", "pgup", "pgdown", "r", "R", "ctrl+c":
 		_, cmd := m.updateCatalogAssistant(msg)
 		return cmd, true
@@ -157,4 +159,56 @@ func (m *Model) briefPaneMouse(msg tea.MouseMsg) bool {
 		}
 	}
 	return true
+}
+
+// followUpDropped is f on a Dropped item: open its session at the message that asked, with a
+// follow-up drafted in the composer asking the agent to check it on the side. Nothing is sent
+// until you press Enter there.
+func (m *Model) followUpDropped() tea.Cmd {
+	s := &m.catalogAssistant
+	if s.cursor >= len(s.sources) || s.sources[s.cursor].followUp == "" {
+		m.setToast("f drafts a follow-up for a Dropped item")
+		return nil
+	}
+	if m.catalogImporting {
+		return nil
+	}
+	src := s.sources[s.cursor]
+	src.entry = m.liveCatalogEntry(src.entry)
+	m.briefFocus = false
+	m.catalogJump = catalogSourceJump{taskID: src.entry.TaskID, anchor: src.ask}
+	if src.entry.TaskID == "" {
+		m.catalogDraft = src.followUp // the session isn't in dxh yet: drafted once it opens
+		return m.openCatalogSession(src.entry)
+	}
+	m.addComposerDraft(src.entry.TaskID, src.followUp)
+	cmd := m.openCatalogSession(src.entry)
+	m.scrollFromBottom = 0
+	m.setToast("Follow-up drafted below · Enter sends it")
+	return cmd
+}
+
+// addComposerDraft puts text in a session's composer, after anything already typed there.
+func (m *Model) addComposerDraft(taskID, text string) {
+	add := func(r []rune) []rune {
+		switch {
+		case strings.TrimSpace(string(r)) == "":
+			return []rune(text)
+		case strings.Contains(string(r), text):
+			return r // already drafted
+		}
+		return append(append(r, []rune("\n\n")...), []rune(text)...)
+	}
+	if taskID == m.activeTaskID {
+		m.inputRunes = add(m.inputRunes)
+		m.inputPos = len(m.inputRunes)
+		return
+	}
+	if m.sessionComposers == nil {
+		m.sessionComposers = make(map[string]composerBuf)
+	}
+	buf := m.sessionComposers[taskID]
+	buf.runes = add(buf.runes)
+	buf.pos = len(buf.runes)
+	m.sessionComposers[taskID] = buf
 }
