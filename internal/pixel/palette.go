@@ -518,6 +518,14 @@ const (
 	matShoreGlowHot  // shore: bioluminescence at its brightest
 	// pond: materials go here
 	// embers: materials go here
+	matEmberWhite   // embers: the hottest, just off the fire (yellow-white)
+	matEmberOrange  // embers: cooling (orange)
+	matEmberRed     // embers: cooler still (deep red)
+	matEmberDark    // embers: the last dull glow before it goes dark
+	matEmberFlare   // embers: Enter's sparks, fresh off the settling log
+	matEmberGlowFar // embers: the fire's faint light along the bottom edge
+	matEmberGlow    // embers: the fire's light over the fire, and Enter's glow
+	matEmberGlowHot // embers: Enter's glow at its brightest
 
 	matCount
 )
@@ -1041,6 +1049,14 @@ var pixelPaletteDark = [matCount][3]string{
 	matShoreGlowHot:  {"#9AE8FF", "#9AE8FF", "#9AE8FF"},
 	// pond
 	// embers
+	matEmberWhite:   {"#FFE9B0", "#FFE9B0", "#FFE9B0"},
+	matEmberOrange:  {"#F08A2C", "#F08A2C", "#F08A2C"},
+	matEmberRed:     {"#B03A1C", "#B03A1C", "#B03A1C"},
+	matEmberDark:    {"#5C2214", "#5C2214", "#5C2214"},
+	matEmberFlare:   {"#FFF4D6", "#FFF4D6", "#FFF4D6"},
+	matEmberGlowFar: {"#3A1D12", "#3A1D12", "#3A1D12"},
+	matEmberGlow:    {"#6E3418", "#6E3418", "#6E3418"},
+	matEmberGlowHot: {"#B5581F", "#B5581F", "#B5581F"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).
