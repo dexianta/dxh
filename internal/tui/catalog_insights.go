@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dexianta/dxh/internal/adapter"
 )
@@ -140,9 +141,10 @@ func (m *Model) runCatalogAssistant(s *catalogAssistantState, ask bool, question
 		recent = s.brief.recent
 		// Metadata changes invalidate the brief before spending another model call.
 		var fingerprint strings.Builder
-		fmt.Fprintf(&fingerprint, "%x|%q\n", provider, folder)
+		fmt.Fprintf(&fingerprint, "brief-3|%x|%q\n", provider, folder)
 		for _, src := range recent {
-			fmt.Fprintf(&fingerprint, "%s|%d|%q|%q\n", src.entry.SessionKey, src.entry.UpdatedAt.UnixNano(), src.entry.Summary, src.reply)
+			// A running session counts by what it was asked, not by every streamed line.
+			fmt.Fprintf(&fingerprint, "%s|%x|%q\n", src.entry.SessionKey, topicFingerprint(src.entry), src.entry.Summary)
 		}
 		key = sha256.Sum256([]byte(fingerprint.String()))
 		if cached, ok := s.briefs[folder]; ok && cached.key == key && err == nil {
@@ -175,13 +177,16 @@ func (m *Model) runCatalogAssistant(s *catalogAssistantState, ask bool, question
 			}
 			msg.sources = addFollowUpSources(msg.sources, cited)
 		default:
-			msg.sources = catalogEnrichRecent(ctx, recent, false)
+			msg.sources = catalogEnrichBrief(ctx, recent)
 		}
 		if len(msg.sources) == 0 {
 			msg.at = time.Now()
 			return msg
 		}
 		prompt := catalogSynthesisPrompt(question, msg.sources, false)
+		if !ask {
+			prompt = catalogBriefPrompt(msg.sources)
+		}
 		if question != "" && len(prior) > 0 {
 			prompt += "\nEarlier side exchanges, for resolving references in the question. Verify claims using the numbered sources above.\n"
 			for _, exchange := range prior {
@@ -196,6 +201,9 @@ func (m *Model) runCatalogAssistant(s *catalogAssistantState, ask bool, question
 		}
 		if msg.err == nil {
 			msg.items, msg.err = parseCatalogInsights(raw, len(msg.sources), ask, false)
+			if !ask {
+				msg.items = checkBriefItems(msg.items, msg.sources)
+			}
 		}
 		msg.at = time.Now()
 		return msg
@@ -420,26 +428,11 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 		input = truncateLeft(input, max(1, width-3))
 		line(stylePromptCaret.Render("> ") + styleText.Render(input) + m.endCursor())
 		hint = "Enter ask · Ctrl+L connection · Esc back"
+	case !ask && !topics:
+		m.renderBriefLists(s, width, line, text, source)
 	default:
 		if ask {
 			text(s.question, true)
-		} else if !topics {
-			line(styleBold.Render(fmt.Sprintf("Needs you (%d)", s.brief.needCount)))
-			if len(s.brief.needs) == 0 {
-				text("No sessions waiting for you.", true)
-			}
-			for _, src := range s.brief.needs {
-				e := src.entry
-				glyph, _ := attentionGlyph(entryAttention(e))
-				src.ask = "" // Show the current approval or question when opened.
-				detail := catalogInsightLine(e.Summary, 95)
-				if detail != "" {
-					detail = " · " + detail
-				}
-				source(src, glyph+" "+catalogInsightLine(e.Title, 48)+detail)
-			}
-			line("")
-			line(styleBold.Render("Recently implemented"))
 		}
 		switch {
 		case s.loading && s.incremental:
@@ -456,10 +449,8 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 			case topics:
 				text("No topics found in recent sessions.", true)
 				hint = "r refresh · c provider · Tab folders"
-			case ask:
-				text("No answer in the session evidence.", true)
 			default:
-				text("No implementation outcomes in the recent replies.", true)
+				text("No answer in the session evidence.", true)
 			}
 		}
 		shown := 0
@@ -493,22 +484,6 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 		}
 		if s.result.note != "" {
 			text(catalogInsightLine(s.result.note, 420), true)
-		}
-		if !ask && !topics {
-			line("")
-			line(styleBold.Render(fmt.Sprintf("In progress (%d)", s.brief.workCount)))
-			if len(s.brief.working) == 0 {
-				text("No sessions running.", true)
-			}
-			for _, src := range s.brief.working {
-				e := src.entry
-				src.ask = ""
-				detail := catalogInsightLine(e.Summary, 95)
-				if detail != "" {
-					detail = " · " + detail
-				}
-				source(src, catalogInsightLine(e.Title, 48)+detail)
-			}
 		}
 		switch {
 		case topics && !s.result.at.IsZero() && s.result.err == nil:
@@ -549,4 +524,122 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 	}
 	out = append(out, "", "  "+styleDim.Render(truncateDisplay(hint, width)))
 	return strings.Join(out, "\n")
+}
+
+// renderBriefLists draws the brief: what you asked for that was dropped, what's under way
+// (who's waiting on you and what's running come straight from the Catalog, so they show at
+// once), and what's done. Forgotten and Done appear only once a summary is in; while it loads
+// or after it fails, they're absent rather than empty.
+func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(string), text func(string, bool), source func(catalogInsightSource, string)) {
+	summary := !s.loading && s.result.err == nil && !s.result.at.IsZero()
+	byKind := make(map[string][]catalogInsightItem)
+	if summary {
+		for _, it := range s.result.items {
+			byKind[it.Kind] = append(byKind[it.Kind], it)
+		}
+	}
+	// An empty list is one line, so a short pane still reaches the lists that have something;
+	// a list with items is followed by a blank line.
+	spaced := false
+	heading := func(title string, n int, style lipgloss.Style, empty string) {
+		if spaced {
+			line("")
+		}
+		h := style.Render(title) + " " + styleMuted.Render(fmt.Sprintf("(%d)", n))
+		if n == 0 {
+			h += styleMuted.Render(" · " + empty)
+		}
+		line(h)
+		spaced = n > 0
+	}
+	item := func(it catalogInsightItem, bullet lipgloss.Style) {
+		for i, part := range wrapPlain(it.Text, max(1, width-2)) {
+			prefix := "  "
+			if i == 0 {
+				prefix = bullet.Render("•") + " "
+			}
+			line(prefix + styleText.Render(part))
+		}
+		if it.Ask != "" {
+			text("  “"+it.Ask+"”", true)
+		}
+		for _, id := range it.Sources {
+			src := s.result.sources[id-1]
+			if it.anchor != "" {
+				src.ask = it.anchor // Enter opens the session at the turn that asked
+			}
+			source(src, "  ↳ "+catalogInsightLine(src.entry.Title, 64)+" · "+string(src.entry.Harness))
+		}
+	}
+	session := func(src catalogInsightSource, glyph string) {
+		src.ask = "" // open at the session's current state
+		label := catalogInsightLine(src.entry.Title, 48)
+		if glyph != "" {
+			label = glyph + " " + label
+		}
+		if detail := catalogInsightLine(src.entry.Summary, 95); detail != "" {
+			label += " · " + detail
+		}
+		source(src, label)
+	}
+
+	switch {
+	case s.loading:
+		text(spinnerFrames[m.spinnerIdx]+" Reading recent turns for what's done, under way and forgotten…", true)
+		line("")
+	case s.result.err != nil:
+		text(catalogInsightLine(s.result.err.Error(), 420), true)
+		line("")
+	}
+	if s.result.note != "" {
+		text(catalogInsightLine(s.result.note, 420), true)
+		line("")
+	}
+
+	if summary {
+		heading("Forgotten", len(byKind[briefForgotten]), styleWarnBadge, "nothing you asked for looks dropped")
+		for _, it := range byKind[briefForgotten] {
+			item(it, styleWarnBadge)
+		}
+	}
+
+	cited := make(map[string]bool)
+	for _, it := range byKind[briefDoing] {
+		for _, id := range it.Sources {
+			cited[s.result.sources[id-1].entry.SessionKey] = true
+		}
+	}
+	var waiting, running []catalogInsightSource
+	for _, src := range s.brief.needs {
+		if !cited[src.entry.SessionKey] {
+			waiting = append(waiting, src)
+		}
+	}
+	for _, src := range s.brief.working {
+		if !cited[src.entry.SessionKey] {
+			running = append(running, src)
+		}
+	}
+	heading("Doing", len(waiting)+len(byKind[briefDoing])+len(running), styleRunBadge.Bold(true), "nothing under way")
+	for _, src := range waiting {
+		glyph, _ := attentionGlyph(entryAttention(src.entry))
+		session(src, glyph)
+	}
+	for _, it := range byKind[briefDoing] {
+		item(it, styleRunBadge)
+	}
+	for _, src := range running {
+		session(src, styleRunBadge.Render(spinnerFrames[m.spinnerIdx]))
+	}
+
+	if summary {
+		heading("Done", len(byKind[briefDone]), styleToolOK.Bold(true), "nothing reported finished in the last two days")
+		for _, it := range byKind[briefDone] {
+			item(it, styleToolOK)
+		}
+	}
+	if s.result.backend != "" && s.result.err == nil {
+		line("")
+		text("Summarized with "+catalogInsightLine(s.result.backend, 80), true)
+	}
 }

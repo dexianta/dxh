@@ -21,6 +21,7 @@ type catalogInsightSource struct {
 	reply      string
 	score      int
 	historical bool
+	turns      []briefTurn // the brief's recent turns, oldest first
 }
 
 type catalogInsightItem struct {
@@ -28,6 +29,10 @@ type catalogInsightItem struct {
 	Status  string `json:"status"`
 	Text    string `json:"text"`
 	Sources []int  `json:"sources"`
+	Kind    string `json:"kind"` // the brief's list: forgotten, doing or done
+	Turn    int    `json:"turn"` // a forgotten item's turn in its source
+	Ask     string `json:"ask"`  // …and the user's words for it
+	anchor  string // the forgotten ask's message, for jumping to its turn
 }
 
 type catalogInsightBrief struct {
@@ -95,14 +100,15 @@ func catalogBriefEntries(entries []catalogEntry, folder string, now time.Time) c
 				brief.working = append(brief.working, s)
 			}
 		}
-		if !e.Working && !e.UpdatedAt.Before(now.Add(-48*time.Hour)) {
+		// Running sessions too: an ask can be dropped in a session now busy with something else.
+		if e.Working || !e.UpdatedAt.Before(now.Add(-48*time.Hour)) {
 			brief.recent = append(brief.recent, s)
 		}
 	}
 	sort.SliceStable(brief.recent, func(i, j int) bool {
 		return brief.recent[i].entry.UpdatedAt.After(brief.recent[j].entry.UpdatedAt)
 	})
-	brief.recent = brief.recent[:min(16, len(brief.recent))]
+	brief.recent = brief.recent[:min(briefSessionsMax, len(brief.recent))]
 	return brief
 }
 
@@ -409,12 +415,22 @@ func parseCatalogInsights(raw string, count int, ask, topics bool) ([]catalogIns
 		return nil, errors.New("model returned an unreadable Catalog response")
 	}
 	var out []catalogInsightItem
+	brief := !ask && !topics
 	limit := 4
-	if topics {
+	switch {
+	case topics:
 		limit = topicsMax
+	case brief:
+		limit = 3 * briefItemsPerKind * 2 // checkBriefItems keeps briefItemsPerKind of each
 	}
 	for _, item := range result.Items[:min(limit, len(result.Items))] {
 		parsed := catalogInsightItem{Text: catalogInsightLine(item.Text, 440)}
+		if brief {
+			parsed.Kind, parsed.Turn, parsed.Ask = strings.TrimSpace(item.Kind), item.Turn, catalogInsightLine(item.Ask, 160)
+			if parsed.Kind != briefForgotten && parsed.Kind != briefDoing && parsed.Kind != briefDone {
+				continue
+			}
+		}
 		if topics {
 			parsed.Topic = catalogInsightLine(item.Topic, 90)
 			parsed.Status = strings.TrimSpace(item.Status)

@@ -120,7 +120,7 @@ func TestCatalogBriefScopesAndCachesSelectedConnection(t *testing.T) {
 		requests <- payload.Messages[0].Content
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{
 			map[string]any{"message": map[string]string{
-				"content": `{"items":[{"text":"Export landed.","sources":[1,99]}]}`,
+				"content": `{"items":[{"kind":"done","text":"Export landed.","sources":[1,99]}]}`,
 			}},
 		}})
 	}))
@@ -154,7 +154,7 @@ func TestCatalogBriefScopesAndCachesSelectedConnection(t *testing.T) {
 		t.Fatalf("folder prompt used the wrong evidence: %q", prompt)
 	}
 	view := stripANSI(m.View())
-	for _, want := range []string{"Folder Brief · alpha", "Needs you (2)", "Deployment approval", "? Export", "Export landed.", "Summarized with Local"} {
+	for _, want := range []string{"Folder Brief · alpha", "Doing (2)", "Deployment approval", "? Export", "Export landed.", "Summarized with Local"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("expected %q in:\n%s", want, view)
 		}

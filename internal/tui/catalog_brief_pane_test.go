@@ -44,12 +44,12 @@ func briefPaneModelAsked(t *testing.T) (*Model, *[]string) {
 		}
 		*asked = append(*asked, folder)
 		// Wide runes with no space to wrap at, to keep the pane honest about cells.
-		return `{"items":[{"text":"Brief for ` + folder + `. ` + strings.Repeat("界", 70) + `","sources":[1,2]}]}`, nil
+		return `{"items":[{"kind":"done","text":"Brief for ` + folder + `. ` + strings.Repeat("界", 70) + `","sources":[1,2]}]}`, nil
 	}
 	now := time.Now()
 	sessions := []discover.Session{
 		{Harness: core.HarnessAgy, SessionID: "a", Cwd: "/work/alpha", Title: "Alpha work", Status: "idle", UpdatedAt: now,
-			Transcript: writeCatalogFixture(t, "a.jsonl", "{\"type\":\"USER_INPUT\",\"content\":\"Add it\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"Added it.\"}\n")},
+			Transcript: writeCatalogFixture(t, "a.jsonl", "{\"type\":\"USER_INPUT\",\"content\":\"Add it and test it\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"Added it.\"}\n{\"type\":\"USER_INPUT\",\"content\":\"Now ship it\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"Shipped.\"}\n")},
 		{Harness: core.HarnessAgy, SessionID: "a2", Cwd: "/work/alpha", Title: "Alpha docs", Status: "idle", UpdatedAt: now.Add(-30 * time.Second),
 			Transcript: writeCatalogFixture(t, "a2.jsonl", "{\"type\":\"USER_INPUT\",\"content\":\"Document it\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"Documented it.\"}\n")},
 		{Harness: core.HarnessAgy, SessionID: "b", Cwd: "/work/beta", Title: "Beta work", Status: "idle", UpdatedAt: now.Add(-time.Minute),
@@ -309,12 +309,12 @@ func TestBriefPaneCountsFollowTheCatalog(t *testing.T) {
 	m.catalogFolder = "/work/alpha"
 	m.View()
 	runTopicsCmd(m, pressKey(m, "B"))
-	if view := stripANSI(m.View()); !strings.Contains(view, "Needs you (0)") {
+	if view := stripANSI(m.View()); !strings.Contains(view, "Doing (0)") {
 		t.Fatalf("expected nothing waiting yet:\n%s", view)
 	}
 	m.catalogAssistant.cursor = 99
 	m.discoverRes.Sessions[0].Status = "needs_input"
-	if view := stripANSI(m.View()); !strings.Contains(view, "Needs you (1)") {
+	if view := stripANSI(m.View()); !strings.Contains(view, "Doing (1)") {
 		t.Fatalf("the pane should count the session now waiting:\n%s", view)
 	}
 	if len(*asked) != 1 {
