@@ -516,6 +516,8 @@ const (
 	matShoreGlowDim  // shore: bioluminescence, faint or fading
 	matShoreGlow     // shore: bioluminescence (~475 nm)
 	matShoreGlowHot  // shore: bioluminescence at its brightest
+	// pond: materials go here
+	// embers: materials go here
 
 	matCount
 )
@@ -1037,6 +1039,8 @@ var pixelPaletteDark = [matCount][3]string{
 	matShoreGlowDim:  {"#1D6A9C", "#1D6A9C", "#1D6A9C"},
 	matShoreGlow:     {"#2FA8F0", "#2FA8F0", "#2FA8F0"},
 	matShoreGlowHot:  {"#9AE8FF", "#9AE8FF", "#9AE8FF"},
+	// pond
+	// embers
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

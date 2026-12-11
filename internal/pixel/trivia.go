@@ -119,6 +119,10 @@ func (mo *Motion) triviaNow(scene Scene) (string, string) {
 		event, standing = triviaRain(mo, st)
 	case SceneShore:
 		event, standing = triviaShore(mo, st)
+	case ScenePond:
+		event, standing = triviaPond(mo, st)
+	case SceneEmbers:
+		event, standing = triviaEmbers(mo, st)
 	case SceneSnow:
 		event, standing = triviaSnow(mo, st)
 	case SceneCurrents:

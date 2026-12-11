@@ -222,6 +222,10 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawRainField(c, an, st)
 	case SceneShore:
 		drawShoreField(c, an, st)
+	case ScenePond:
+		drawPondField(c, an, st)
+	case SceneEmbers:
+		drawEmbersField(c, an, st)
 	case SceneCurrents:
 		drawCurrentsField(c, an, st)
 	case SceneAurora:
@@ -308,6 +312,10 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 		}
 	case SceneShore:
 		return shoreReadout(e)
+	case ScenePond:
+		return pondReadout(st)
+	case SceneEmbers:
+		return embersReadout(st)
 	case SceneCurrents:
 		if !moving {
 			return "calm"

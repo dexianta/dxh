@@ -30,6 +30,8 @@ const (
 	SceneAurora     Scene = "aurora"     // northern lights
 	SceneRain       Scene = "rain"       // rainstorm
 	SceneShore      Scene = "shore"      // a night shore; Enter lights the breakers bioluminescent blue
+	ScenePond       Scene = "pond"       // rain on a still pond at night, rings spreading; Enter: a carp rises
+	SceneEmbers     Scene = "embers"     // embers drifting up from a fire just out of frame; Enter: a log settles
 	SceneSnow       Scene = "snow"       // snowfall / blizzard
 	SceneCurrents   Scene = "currents"   // flow field
 	SceneFireflies  Scene = "fireflies"  // wandering lights
@@ -81,6 +83,8 @@ var sceneOrder = []Scene{
 	SceneAurora,
 	SceneRain,
 	SceneShore,
+	ScenePond,
+	SceneEmbers,
 	SceneSnow,
 	SceneCurrents,
 	SceneFireflies,
@@ -153,6 +157,10 @@ func Alias(raw string) (Scene, bool) {
 		return SceneRain, true
 	case "shore", "waves", "surf", "beach", "tide", "seashore", "coast":
 		return SceneShore, true
+	case "pond", "ripples", "koi", "carp", "puddle":
+		return ScenePond, true
+	case "embers", "ember", "campfire", "fire", "sparks", "bonfire", "hearth":
+		return SceneEmbers, true
 	case "snow", "blizzard", "winter", "snowfall":
 		return SceneSnow, true
 	case "currents", "current", "flow", "wind", "flowfield":
@@ -244,7 +252,7 @@ func Title(s Scene) string {
 		return "event horizon"
 	case SceneWarp, SceneEuropa, SceneQuasar, SceneSupernova, ScenePulsar, SceneBinary, SceneComet,
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
-		SceneRain, SceneShore, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings,
+		SceneRain, SceneShore, ScenePond, SceneEmbers, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings,
 		SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
 		SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
 		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
@@ -305,6 +313,10 @@ func Toast(s Scene) string {
 		return "✦ rain · type harder for a downpour · Enter brings lightning"
 	case s == SceneShore:
 		return "✦ shore · typing raises the surf · Enter lights the breakers blue"
+	case s == ScenePond:
+		return "✦ pond · typing brings the rain · Enter: a carp rises"
+	case s == SceneEmbers:
+		return "✦ embers · typing feeds the fire · Enter: a log settles"
 	case s == SceneSnow:
 		return "✦ snow · type fast for a blizzard · Enter sends a gust"
 	case s == SceneCurrents:
