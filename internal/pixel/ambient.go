@@ -8,15 +8,16 @@ import "math"
 
 // ambientState is everything a scene needs to draw one frame.
 type ambientState struct {
-	pos      float64 // distance typed
-	drift    float64 // idle drift accumulated while the scene is shown
-	vel      float64 // current throttle
-	event    int     // Enter micro-event ticks remaining
-	eventPos float64 // pos when Enter fired (seeds per-event randomness)
-	seed     uint32  // Motion.Seed: picks the small details that vary (variety.go)
-	part     float64 // how far into the current tick the clock is (0 ≤ part < 1; Motion.part)
-	typed    float64 // the throttle from typing alone, without Enter's surge (Motion.Typed)
-	typedPos float64 // the distance typed at that throttle: pos without Enter's surge (Motion.TypedPos)
+	pos       float64 // distance typed
+	drift     float64 // idle drift accumulated while the scene is shown
+	vel       float64 // current throttle
+	event     int     // Enter micro-event ticks remaining
+	eventPos  float64 // pos when Enter fired (seeds per-event randomness)
+	seed      uint32  // Motion.Seed: picks the small details that vary (variety.go)
+	part      float64 // how far into the current tick the clock is (0 ≤ part < 1; Motion.part)
+	typed     float64 // the throttle from typing alone, without Enter's surge (Motion.Typed)
+	typedPos  float64 // the distance typed at that throttle: pos without Enter's surge (Motion.TypedPos)
+	typedEase float64 // typed, eased over about half a second (Motion.TypedEase)
 }
 
 func (s ambientState) eventAge() int {
@@ -49,6 +50,12 @@ func (s ambientState) energy() float64 { return smoothstep(0, MaxVel*0.85, s.vel
 // typedEnergy is energy from typing alone, without Enter's surge: for calm scenes whose
 // intensity should follow the typist, not jump on every Enter (pond, embers, shore).
 func (s ambientState) typedEnergy() float64 { return smoothstep(0, MaxVel*0.85, s.typed) }
+
+// typedEnergyEased is typedEnergy without each keystroke's jolt: for shapes that grow with
+// typing (the campfire's tongues), which would otherwise jump with every key.
+func (s ambientState) typedEnergyEased() float64 {
+	return smoothstep(0, MaxVel*0.85, s.typedEase)
+}
 
 // noise2 is smooth 2-D value noise in [0, 1).
 func noise2(x, y float64, salt uint32) float64 {

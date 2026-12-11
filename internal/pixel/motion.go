@@ -15,6 +15,7 @@ type Motion struct {
 	Pos, Vel, Drift float64
 	Typed           float64 // the throttle from typing alone: Vel without Enter's surge, for scenes that follow typing calmly
 	TypedPos        float64 // the distance typed at that throttle: Pos without Enter's surge (a clock typing alone moves)
+	TypedEase       float64 // Typed eased over about half a second: follows typing without each keystroke's jolt
 	Event           int     // micro-event ticks left after Enter
 	EventPos        float64 // Pos when the micro-event fired
 	Tick            int
@@ -130,6 +131,13 @@ func (mo *Motion) tickSkies(scene Scene, active bool) {
 // glide carries the position on at the current throttle for part of a tick; friction eases
 // the throttle off once a tick, gliding it to a calm stop.
 func (mo *Motion) glide(step float64, whole bool) {
+	// The eased throttle closes on Typed a little every step (a first-order lag of about half a
+	// second), so a shape that grows with typing swells and settles instead of jumping on each
+	// keystroke. Plain arithmetic, so it comes out the same on every platform.
+	mo.TypedEase += float64((mo.Typed - mo.TypedEase) * (step / (pixelEaseTicks + step)))
+	if mo.TypedEase < 1e-4 {
+		mo.TypedEase = 0
+	}
 	if mo.Vel <= 0 {
 		mo.Vel, mo.Typed = 0, 0
 		return
@@ -174,7 +182,7 @@ func (mo *Motion) nebulaTime(scene Scene) float64 {
 }
 
 func (mo *Motion) state(scene Scene) ambientState {
-	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos, part: mo.part}
+	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos, typedEase: mo.TypedEase, part: mo.part}
 }
 
 // Anchor is where a scene centres itself: the open area beside the chat text and the whole
@@ -301,7 +309,7 @@ func Animated(scene Scene) bool {
 
 // Readout is the scene's live HUD figure ("P 33 ms", "Io's shadow on Jupiter", …).
 func (mo *Motion) Readout(scene Scene, blips []Blip) string {
-	st := ambientState{pos: mo.Pos, drift: mo.Drift, vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos}
+	st := ambientState{pos: mo.Pos, drift: mo.Drift, vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos, typedEase: mo.TypedEase}
 	e := st.energy()
 	moving := mo.Vel > 0
 	switch scene {

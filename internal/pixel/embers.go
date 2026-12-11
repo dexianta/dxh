@@ -150,7 +150,9 @@ func drawEmbersField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		return
 	}
 	T := fireClock(st)
-	te := st.typedEnergy()
+	// The picture follows typing eased, so no keystroke jolts a tongue (the readout and notes
+	// read it straight, so they answer at once).
+	te := st.typedEnergyEased()
 	gu := emberGustOf(st)
 	logs := v.pile()
 	mask := newFireMask(c, logs)
@@ -566,7 +568,7 @@ func (v emberView) drawGlow(c *dotCanvas, m *fireMask, st ambientState, T, te fl
 // fireTongue is one tongue of flame at a moment: its base offset from the fire's middle, its
 // half-width at the base, its height, which slot it is, and which way and how far its tip
 // curls over (−1..1).
-type fireTongue struct{ x, w, h, k, hook float64 }
+type fireTongue struct{ x, w, h, k, hook, g float64 } // g: how far a fed tongue has grown in (1 at rest)
 
 // tongues are the flame's tongues at fire time T: fireRest always burn, and the rest grow in
 // (from nothing, so none pops) as typing feeds the fire. Each wanders slowly, so neighbours
@@ -615,10 +617,10 @@ func (v emberView) tongues(st ambientState, T, te float64) []fireTongue {
 		x := float64(v.W*p) + float64(float64(v.W*0.27)*(2*chrNoise(float64(T*0.13)+float64(kf*11.3), salt)-1))
 		swell := chrNoise(float64(T*0.55)+float64(kf*7.7), salt+1)
 		lick := chrNoise(float64(T*2.1)+float64(kf*5.1), salt+2)
-		h := float64(v.H*tall) * (0.76 + float64(0.32*swell) + float64(0.16*(lick-0.5))) * (1 + float64(0.45*te)) * grow
+		h := float64(v.H*tall) * (0.76 + float64(0.32*swell) + float64(0.16*(lick-0.5))) * (1 + float64(0.45*te)) * (0.5 + float64(0.5*grow))
 		hook := 2*chrNoise(float64(T*0.21)+float64(kf*3.7), salt+3) - 1
 		w := float64(v.W*width[k]) * (0.7 + float64(0.35*vk)) * (0.6 + float64(0.4*grow))
-		out = append(out, fireTongue{x: x, w: w, h: h, k: kf, hook: hook})
+		out = append(out, fireTongue{x: x, w: w, h: h, k: kf, hook: hook, g: grow})
 	}
 	return out
 }
@@ -726,7 +728,9 @@ func (f *fireField) prepare(wisps []fireArc) {
 	f.arcs = f.arcs[:0]
 	for i, t := range f.ts {
 		a := math.Abs(t.hook)
-		if a < 0.3 || t.h < float64(f.v.H*0.3) {
+		// A hook fades in as the tongue grows tall and its tip turns, never popping on.
+		fade := chrSmooth(0.2, 0.4, a) * chrSmooth(float64(f.v.H*0.22), float64(f.v.H*0.4), t.h) * t.g
+		if fade < 0.03 {
 			continue
 		}
 		// The hook leaves the tongue where it starts to curl, tangent to it, and turns over
@@ -741,7 +745,7 @@ func (f *fireField) prepare(wisps []fireArc) {
 		f.arcs = append(f.arcs, fireArc{
 			cx: f.v.fx + f.centre(i, hb) + float64(dir*r), cy: f.v.by - hb, r: r,
 			a0: a0, sweep: float64(math.Pi * (0.3 + float64(0.55*chrSmooth(0.3, 1, a)))), sgn: sgn,
-			th0: hw, th1: 0.35, fade: 1,
+			th0: hw, th1: 0.35, fade: fade,
 		})
 	}
 	f.arcs = append(f.arcs, wisps...)
@@ -837,6 +841,11 @@ func (f *fireField) at(x int, need int) float64 {
 	for i := range f.ts {
 		if hw := f.rowHW[i]; hw > 0 {
 			d := hw - math.Abs(px-f.rowOff[i])
+			if g := f.ts[i].g; g < 1 {
+				// A tongue growing in fades in from its middle, never a flat sliver at the
+				// foot: until it has grown at all it lies deeper than the turbulence reaches.
+				d -= float64((1 - g) * (f.ts[i].w + 5))
+			}
 			if d > D {
 				D = d
 			}
@@ -915,29 +924,73 @@ func (f *fireField) wisps(st ambientState) []fireArc {
 		ph := f.T + float64(period*hash01(j, salt+1))
 		gen := int(math.Floor(ph / period))
 		age := wrapModF(ph, period)
-		if age >= life || len(f.ts) == 0 {
+		if age >= life {
 			continue
 		}
 		u := age / life
-		i := int(hash01(gen*31+j, salt+2) * float64(len(f.ts)))
-		t := f.ts[i]
-		hy := float64(t.h * 0.86)
-		dir := 1.0
-		if t.hook < 0 {
-			dir = -1
+		// Each curl belongs to a tongue slot, not a place in the list (which grows as typing
+		// feeds the fire), so none jumps between tongues. A slot not yet grown in lends its
+		// curl to a resting tongue, crossfading as it grows.
+		slot := int(hash01(gen*31+j, salt+2) * fireTongues)
+		g := 0.0
+		if i := f.slot(slot); i >= 0 {
+			g = f.ts[i].g
+			out = f.wisp(out, i, u, g)
 		}
-		r := float64(t.w*0.45) * (0.8 + float64(0.6*u))
-		x := f.v.fx + f.centre(i, hy) + float64(dir*r*0.6)
-		y := f.v.by - hy - float64(float64(f.v.H*0.32)*u) - r
-		// The arc curls further round as it rises.
-		sweep := float64(math.Pi * (0.6 + float64(0.45*u)))
-		a0 := math.Pi/2 + float64(dir*math.Pi*(0.3+float64(0.6*u))) - float64(0.5*sweep)
-		th := float64(t.w*0.22) * (1 - float64(0.5*u))
-		if th > 0.6 && r > 1 {
-			out = append(out, fireArc{cx: x, cy: y, r: r, a0: a0, sweep: sweep, sgn: 1, th0: math.Max(th, 1), fade: 1 - float64(0.6*u), mid: true})
+		if g < 1 {
+			if i := f.slot(slot % fireRest); i >= 0 {
+				out = f.wisp(out, i, u, 1-g)
+			}
 		}
 	}
 	return out
+}
+
+// slot is the list index of tongue slot k, or -1 while it isn't burning.
+func (f *fireField) slot(k int) int {
+	for i, t := range f.ts {
+		if int(t.k) == k {
+			return i
+		}
+	}
+	return -1
+}
+
+// wisp adds a curl torn off tongue i's tip, u of the way through its short life, faded by
+// fade.
+func (f *fireField) wisp(out []fireArc, i int, u, fade float64) []fireArc {
+	t := f.ts[i]
+	hy := float64(t.h * 0.86)
+	dir := 1.0
+	if t.hook < 0 {
+		dir = -1
+	}
+	r := float64(t.w*0.45) * (0.8 + float64(0.6*u))
+	x := f.v.fx + f.centre(i, hy) + float64(dir*r*0.6)
+	y := f.v.by - hy - float64(float64(f.v.H*0.32)*u) - r
+	// The arc curls further round as it rises.
+	sweep := float64(math.Pi * (0.6 + float64(0.45*u)))
+	a0 := math.Pi/2 + float64(dir*math.Pi*(0.3+float64(0.6*u))) - float64(0.5*sweep)
+	th := float64(t.w*0.22) * (1 - float64(0.5*u))
+	// Thin curls fade out rather than vanish at a cut-off.
+	fade = float64(fade*(1-float64(0.6*u))) * chrSmooth(0.35, 0.9, th) * chrSmooth(0.5, 1.5, r)
+	if fade < 0.03 {
+		return out
+	}
+	return append(out, fireArc{cx: x, cy: y, r: r, a0: a0, sweep: sweep, sgn: 1, th0: math.Max(th, 1), fade: fade, mid: true})
+}
+
+// reach is how far above the flames' foot the field's tongues and curls reach, in dots,
+// with a little room over.
+func (f *fireField) reach() float64 {
+	top := 0.0
+	for _, t := range f.ts {
+		top = math.Max(top, t.h)
+	}
+	for _, a := range f.arcs {
+		top = math.Max(top, f.v.by-(a.cy-a.r-a.th0-a.th1))
+	}
+	return top + 4
 }
 
 // drawFlames draws the flames cell by cell: each dot lit where the flame is, each cell one
@@ -950,7 +1003,9 @@ func (v emberView) drawFlames(c *dotCanvas, m *fireMask, st ambientState, T, te 
 	ws := calm.wisps(st)
 	calm.prepare(ws)
 	var gust *fireField
-	hMax := v.H * (1 + float64(0.5*te)) * 1.5
+	// How high to look: as high as the tongues and curls actually reach this frame, so the
+	// scan never cuts a curl off flat (a fixed guess did, and typing moved the cut).
+	hMax := calm.reach()
 	reach := float64(v.W * 2.6)
 	lo, hi := v.fx-reach, v.fx+reach
 	if gu.g > 0 {
@@ -963,7 +1018,7 @@ func (v emberView) drawFlames(c *dotCanvas, m *fireMask, st ambientState, T, te 
 		lean := float64(gu.dir*fireLean*gu.g) * gu.s
 		gust = &fireField{v: v, ts: gts, T: T, F: calm.F, lean: lean, heat: float64(0.2 * gu.g), salt: salt}
 		gust.prepare(ws)
-		hMax *= 1 + float64(0.2*gu.g*gu.s)
+		hMax = math.Max(hMax, gust.reach())
 		side := float64(math.Abs(lean) * hMax * 1.5)
 		if lean > 0 {
 			hi += side
@@ -1178,17 +1233,36 @@ func (v emberView) drawGustEmbers(c *dotCanvas, m *fireMask, an spaceAnchor, st 
 		}
 		u := age / life
 		k := ek*31 + j
-		// Torn off the leaning flame's upper half, where the gust has it at the moment it tears.
+		// Where it tears loose: anywhere in the fire, from the coal bed (o = 0) up through the
+		// flames to their tips (o = 1). The burst stirs the whole bed, so its embers come mostly
+		// from low down and across the coals' width; the stream after it from the flames.
+		o := hash01(k, salt+7)
+		if f < 0.35 {
+			o = float64(0.85 * float64(o*o))
+		} else {
+			o = 0.25 + float64(0.75*o)
+		}
+		y0 := v.gy - float64(o*(v.gy-v.tipY))
+		half := v.Wb*0.85 + float64(o*(float64(v.W*0.55)-float64(v.Wb*0.85)))
+		side := 2*hash01(k, salt+3) - 1
+		// Higher up, where the gust has the flame leaning at the moment it tears.
 		g0 := chrSmooth(0, 2.2, born-emberGustOn+0.8)
-		x0 := v.fx + float64(gu.dir*float64(fireLean*gu.s*g0)*float64(v.H*0.55)) + float64(float64(v.W*0.45)*(2*hash01(k, salt+3)-1))
+		x0 := v.fx + float64(float64(gu.dir*float64(fireLean*gu.s*g0))*float64(float64(o*v.H)*0.55)) + float64(half*side)
 		h := rise * (0.25 + float64(0.3*hash01(k, salt+4)))
 		if f < 0.35 {
 			h *= 1.35 // the burst's first embers are flung higher
 		}
+		// Embers from low down climb past the flames as well.
+		h += float64(0.8 * (y0 - v.tipY))
 		climb := 1 - math.Pow(1-u, 1.6)
-		y := v.tipY - float64(v.H*0.1) - float64(h*climb)
+		y := y0 - float64(h*climb)
 		push := float64(down*(0.55+float64(0.45*hash01(k, salt+5)))) * (1 - math.Exp(-u*2.4)) / (1 - math.Exp(-2.4))
-		x := x0 + float64(gu.dir*push) + emberDrift(u, 60, k, salt+6, 0)
+		// The burst fans out as it lifts, each ember thrown away from the middle.
+		fan := 0.0
+		if f < 0.35 {
+			fan = float64(float64(side*v.W*(1+float64(0.8*hash01(k, salt+8)))) * climb)
+		}
+		x := x0 + fan + float64(gu.dir*push) + emberDrift(u, 60, k, salt+6, 0)
 		if y < v.top {
 			continue
 		}

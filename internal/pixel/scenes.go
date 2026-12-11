@@ -273,6 +273,7 @@ const (
 	pixelFriction    = 0.86 // per 120ms tick → ~3s glide from cruising speed
 	pixelDrag        = 0.01
 	pixelStopVel     = 0.04
+	pixelEaseTicks   = 4.0 // Motion.TypedEase's lag, in ticks (about half a second)
 	pixelSendBoost   = 2.4
 )
 

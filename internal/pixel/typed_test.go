@@ -1,6 +1,9 @@
 package pixel
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // Typing's own throttle rises with keystrokes and eases off with the throttle, but Enter's
 // surge doesn't touch it: calm scenes can follow the typist without jumping on every Enter.
@@ -47,5 +50,28 @@ func TestTypedDistanceIgnoresEntersSurge(t *testing.T) {
 	}
 	if mo.TypedPos <= 0 || mo.TypedPos > mo.Pos {
 		t.Fatalf("typing: TypedPos %v should grow and stay within Pos %v", mo.TypedPos, mo.Pos)
+	}
+}
+
+// The eased throttle follows typing without each keystroke's jolt: it rises and settles over
+// about half a second, never stepping by more than a fraction of a keystroke in one frame.
+func TestTypedEaseFollowsTypingSmoothly(t *testing.T) {
+	var mo Motion
+	prev := 0.0
+	for f := 0; f < 400; f++ {
+		if f < 200 && f%3 == 0 {
+			mo.Key(false)
+		}
+		mo.Advance(SceneEmbers, true, 0.05/0.12)
+		if d := math.Abs(mo.TypedEase - prev); d > pixelImpulseKey*0.2 {
+			t.Fatalf("frame %d: eased throttle stepped %.3f", f, d)
+		}
+		prev = mo.TypedEase
+		if f == 199 && mo.TypedEase < mo.Typed*0.6 {
+			t.Fatalf("eased throttle %.2f lags typing %.2f too far", mo.TypedEase, mo.Typed)
+		}
+	}
+	if mo.TypedEase > 0.05 {
+		t.Fatalf("eased throttle %.3f hasn't settled after typing stops", mo.TypedEase)
 	}
 }

@@ -646,3 +646,47 @@ func BenchmarkEmbersFrameIdle(b *testing.B) {
 		mo.Frame(SceneEmbers, cols, rows, an, nil)
 	}
 }
+
+// Typing never flashes thin lines: no run of cells lights for a single frame at 20 fps while
+// someone types in bursts (a fed tongue once grew in as a flat sliver at the flames' foot,
+// and each keystroke's jolt made it blink).
+func TestEmbersTypingNeverFlashesLines(t *testing.T) {
+	for _, size := range [][2]int{{184, 44}, {120, 40}} {
+		cols, rows := size[0], size[1]
+		an := CenteredAnchor(cols, rows)
+		for _, seed := range []uint32{0, 777} {
+			mo := Motion{Seed: seed}
+			for range 100 {
+				mo.Step(SceneEmbers, true)
+			}
+			var frames [][]Cell
+			for f := 0; f < 720; f++ {
+				if f%180 < 120 && f%3 == 0 {
+					mo.Key(false)
+				}
+				mo.Advance(SceneEmbers, true, 0.05/0.12)
+				cells, _ := mo.Frame(SceneEmbers, cols, rows, an, nil)
+				frames = append(frames, cells)
+			}
+			for f := 1; f+1 < len(frames); f++ {
+				a, b, c := frames[f-1], frames[f], frames[f+1]
+				for y := 0; y < rows; y++ {
+					run := 0
+					for x := 0; x <= cols; x++ {
+						if x < cols {
+							i := y*cols + x
+							if b[i].Bits != 0 && a[i].Bits == 0 && c[i].Bits == 0 {
+								run++
+								continue
+							}
+						}
+						if run >= 4 {
+							t.Fatalf("%dx%d seed %d: frame %d row %d flashes %d cells for one frame", cols, rows, seed, f, y, run)
+						}
+						run = 0
+					}
+				}
+			}
+		}
+	}
+}
