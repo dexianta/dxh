@@ -129,6 +129,24 @@ func TestRocketStrips(t *testing.T) {
 			zs = append(zs, shoreZoom(shot(&mo), crop, 3))
 		}
 		writePNG(t, dir+"/rocket_zoom_staging.png", stack(zs, 6, true))
+		// Enter's flare up close, near the ground and on the J-2s: frames 0, 1, 3, 6, 12, 20, 30.
+		for _, at := range []struct {
+			name string
+			t    float64
+		}{{"low", 25}, {"j2", 300}, {"pad", -3}} {
+			var mo Motion
+			rocketAt(&mo, at.t)
+			mo.Send(SceneRocket, true)
+			zs = nil
+			for f := range 31 {
+				switch f {
+				case 0, 1, 3, 6, 12, 20, 30:
+					zs = append(zs, shoreZoom(shot(&mo), crop, 3))
+				}
+				mo.Advance(SceneRocket, true, shoreFrameAt)
+			}
+			writePNG(t, dir+"/rocket_zoom_enter_"+at.name+".png", stack(zs, 6, true))
+		}
 	}
 	// 6. GIFs at 20 fps: liftoff (T-9 to T+16) and staging (T+2:40 to T+2:52), at idle pace.
 	if want("gif") {

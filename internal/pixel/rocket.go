@@ -392,6 +392,7 @@ type rkPlume struct {
 	clip   float64 // nothing below this (the launch platform's deck, on the pad)
 	knot   float64 // Enter's brightest knot along the flame, as a share of its length
 	centre bool    // the centre engine is burning
+	out    float64 // 0..1: how far the flame has gone out after cutoff (it fades and falls away)
 }
 
 // drawKerosene draws the F-1s' flame: bright orange-yellow, with shock diamonds and a dark,
@@ -418,7 +419,7 @@ func (v rocketView) drawKerosene(c *dotCanvas, an spaceAnchor, p rkPlume) {
 	soot := (3 + float64(2*(1-p.ex))) * (1 - smoothstep(0.2, 0.5, p.ex))
 	hwAt := func(d float64) float64 {
 		f := d / L
-		hc := half0 + 0.5 + float64(d*0.05)
+		hc := half0 + 1.5 + float64(d*0.07)
 		if f > 0.7 {
 			hc *= 1 - float64((f-0.7)/0.3*0.75)
 		}
@@ -437,10 +438,13 @@ func (v rocketView) drawKerosene(c *dotCanvas, an spaceAnchor, p rkPlume) {
 		for x := int(math.Floor(v.cx - hw - 1)); x <= int(math.Ceil(v.cx+hw+1)); x++ {
 			xo := float64(x) + 0.5 - v.cx
 			q := math.Abs(xo) / hw
-			if q > 1 || q > qs {
+			if q > 1 || q > qs || (p.out > 0.6 && q > qc) {
 				continue
 			}
 			switch {
+			case p.out > 0.3: // going out: what's left glows dull red
+				c.use(matRocketRed)
+				rkSet(c, x, int(y), inkMid)
 			case d < soot && q > qc*0.7:
 				c.use(matRocketSoot)
 				rkSet(c, x, int(y), inkMid)
@@ -461,7 +465,7 @@ func (v rocketView) drawKerosene(c *dotCanvas, an spaceAnchor, p rkPlume) {
 			}
 		}
 		// The plume ball's soft edge: a thin glowing contour, and a fainter one inside it.
-		if p.ex > 0.2 && hw > half0+1 {
+		if p.ex > 0.2 && hw > half0+1 && p.out == 0 {
 			l, r := v.cx-hw, v.cx+hw
 			ink := inkMid
 			if p.flare > 0.35 {
@@ -484,7 +488,7 @@ func (v rocketView) drawKerosene(c *dotCanvas, an spaceAnchor, p rkPlume) {
 	// Shock diamonds: a row of bright knots down the core, close-packed at sea level, drawn
 	// out and gone as the air thins.
 	sd := 1 - smoothstep(0.1, 0.4, p.ex)
-	if sd <= 0 {
+	if sd <= 0 || p.out > 0 {
 		return
 	}
 	sp := float64(v.W) * 1.3 * (1 + float64(1.5*p.ex))
@@ -493,8 +497,8 @@ func (v rocketView) drawKerosene(c *dotCanvas, an spaceAnchor, p rkPlume) {
 		if dk > L*0.7 || p.y0+dk >= p.clip {
 			break
 		}
-		a := sp * 0.3 * (1 + float64(0.3*p.flare))
-		b := math.Min(float64(hwAt(dk)*qc), float64(v.W)*0.4) * (1 - float64(0.15*float64(k))) * (1 + float64(0.45*p.flare))
+		a := sp * 0.36 * (1 + float64(0.3*p.flare))
+		b := math.Min(float64(hwAt(dk)*qc), float64(v.W)*0.5) * (1 - float64(0.15*float64(k))) * (1 + float64(0.45*p.flare))
 		ink, mat := inkNear, matRocketCore
 		if sd > 0.5 && p.flare == 0 { // the flare's pass only adds near ink, so no cell drops its faint dots
 			ink = inkLight
@@ -909,12 +913,13 @@ func drawRocketField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	deck := v.yb + float64(altKm*1000*v.s)
 	ex := smoothstep(6, 62, altKm)
 	if t < rocketOECO1+0.9 {
-		y0, thrust := v.yb, k1
+		k := smoothstep(rocketIgnite, rocketThrust, t)
+		y0, out := v.yb, 0.0
 		if t > rocketOECO1 {
-			y0 += float64((t - rocketOECO1) * 40)
-			thrust = math.Max(k1, 0.35*(1-(t-rocketOECO1)/0.9))
+			out = (t - rocketOECO1) / 0.9
+			y0 += float64((t - rocketOECO1) * 30)
 		}
-		v.drawKerosene(c, an, rkPlume{y0: y0, thrust: thrust, ex: ex, te: te, flare: flare, clip: deck, knot: knot, centre: t < rocketCECO1})
+		v.drawKerosene(c, an, rkPlume{y0: y0, thrust: k, ex: ex, te: te, flare: flare, clip: deck, knot: knot, centre: t < rocketCECO1, out: out})
 	}
 	// The J-2s: five under the S-II (the centre one stops at 7:40), then the S-IVB's one.
 	third := float64(v.W) / 3
