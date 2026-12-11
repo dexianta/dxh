@@ -33,18 +33,18 @@ import (
 const (
 	iceSalt = 0x1CEF00 // base salt for the scene's hashes
 
-	iceSecs      = 3.0   // seconds per unit of drift (0.12 s a tick)
-	iceWindIdle  = 20.0  // dots of wind travel per unit of drift (about 7 dots a second at rest)
-	iceWindType  = 1.6   // dots of wind travel per dot typed (flat out about 4× the rest pace)
-	iceFallIdle  = 6.0   // dots a flake falls per unit of drift (2 dots a second)
-	iceFallType  = 0.25  // dots a flake falls per dot typed
-	iceSnowRest  = 0.025 // the share of snow slots falling at rest (typing raises it to all)
-	iceJigEvery  = 3.6   // seconds between jigs
-	iceJigLen    = 0.9   // how long a jig takes (seconds)
-	iceBreathGap = 6.4   // seconds between breaths that show
-	iceBreathLen = 2.4   // how long a breath takes to rise and vanish (seconds)
-	iceGustEvery = 11.0  // seconds between gusts at rest
-	iceGustLen   = 4.0   // how long a gust blows (seconds)
+	iceSecs      = 3.0  // seconds per unit of drift (0.12 s a tick)
+	iceWindIdle  = 20.0 // dots of wind travel per unit of drift (about 7 dots a second at rest)
+	iceWindType  = 1.6  // dots of wind travel per dot typed (flat out about 4× the rest pace)
+	iceFallIdle  = 6.0  // dots a flake falls per unit of drift (2 dots a second)
+	iceFallType  = 0.25 // dots a flake falls per dot typed
+	iceSnowRest  = 0.02 // the share of snow slots falling at rest (typing raises it to all)
+	iceJigEvery  = 3.6  // seconds between jigs
+	iceJigLen    = 0.9  // how long a jig takes (seconds)
+	iceBreathGap = 6.4  // seconds between breaths that show
+	iceBreathLen = 2.4  // how long a breath takes to rise and vanish (seconds)
+	iceGustEvery = 11.0 // seconds between gusts at rest
+	iceGustLen   = 4.0  // how long a gust blows (seconds)
 
 	// The aurora: time is cut into slots; some slots (never the first two) host a display that
 	// fades in, holds and fades out within the slot.
@@ -156,13 +156,15 @@ type iceView struct {
 	dir            float64 // +1: the group reads left to right (igloo, him, hole); -1 mirrored
 	wind           float64 // which way the wind blows (+1 to the right)
 	k              float64 // the group's scale (1 at 184×44 beside the prose)
+	rich           float64 // how much room there is for the fuller look (0 a tight terminal … 1)
 	s              float64 // dots a figure unit
 	lo, hi         float64 // the open space's span (an.cx ± an.r, on the canvas)
 	edge           float64 // the open space's edge on the prose side, where the land starts
 	fx, by         float64 // the figure's middle and his hem line
 	hz             float64 // the horizon
-	gx, gy, gr     float64 // the igloo: middle, base and radius
+	gx, gy, gr, gh float64 // the igloo: middle, base, radius and height
 	courses        int     // the igloo's courses of blocks
+	ox, ob         float64 // its doorway: middle and foot
 	lx, ly         float64 // the lantern's foot
 	hx, hy         float64 // the hole's middle
 	mx, my, mr     float64 // the moon
@@ -182,23 +184,40 @@ func iceLayout(c *dotCanvas, an spaceAnchor, st ambientState) iceView {
 	band := v.bottom - v.top
 	v.lo, v.hi = math.Max(1, an.cx-an.r), math.Min(v.w-2, an.cx+an.r)
 	span := v.hi - v.lo
-	v.k = clampF(math.Min(band/156, span/124), 0.5, 1.3)
+	v.k = clampF(math.Min(band/156, span/128), 0.5, 1.3)
 	v.s = float64(iceFigScale * v.k)
+	// The room for detail. The clutter budget is twice rain's lit cells at rest, which grow
+	// with the columns (and a little with the rows); the thinned scene's own cells grow with
+	// the group's size (k²) and the columns, and the fuller look costs more on top. Estimated
+	// (a little on the safe side, from measuring both at sizes from 100×36 to 260×60), the
+	// share of the fuller look that fits: tight terminals (120×40 and smaller) get the thinned
+	// look, wide ones the full one, the igloo's blocks drawn as densely as the sketch and the
+	// sky and the snow richer.
+	cols, dr := float64(c.w)/2, clampF(float64(c.h)/4-36, 0, 24)
+	k2 := float64(v.k * v.k)
+	budget := float64((2.2-float64(0.018*dr))*cols) + 23 + float64(5.1*dr)
+	thin := float64(180*k2) + float64(0.25*cols) + 93 + float64(1.5*math.Max(0, dr-8))
+	full := 20 + float64(k2*(55+float64(0.3*cols)))
+	v.rich = clampF((budget-12-thin)/float64(0.88*full), 0, 1)
 	v.edge = v.lo
 	if v.dir < 0 {
 		v.edge = v.hi
 	}
-	// The group runs from the igloo's far side (-70k) to the furthest landing (+36k), centred
+	// The group runs from the igloo's far side (-87k) to the furthest landing (+36k), centred
 	// in the open space.
 	mid := (v.lo + v.hi) / 2
-	v.fx = math.Round(mid + float64(v.dir*float64(17*v.k)))
+	v.fx = math.Round(mid + float64(v.dir*float64(25.5*v.k)))
 	v.by = math.Round(v.bottom - float64(20*v.k))
-	v.hz = math.Round(v.by - float64(41*v.k))
-	v.gr = math.Round(float64(23 * v.k))
-	v.gx = math.Round(v.fx - float64(v.dir*float64(45*v.k)))
-	v.gy = v.by - 2
-	v.courses = int(clampF(math.Round(float64(0.92*v.gr)/4.2), 3, 6))
-	v.lx, v.ly = math.Round(v.fx-float64(v.dir*float64(15*v.k))), v.by+2
+	v.hz = math.Round(v.by - float64(31*v.k)) // low enough to pass behind the dome
+	// The igloo: about 1.6 times his height, set a little back (its foot a few dots up the
+	// ice from his), with room between them for the lantern and the dog.
+	v.gr = math.Round(float64(30 * v.k))
+	v.gh = math.Round(float64(1.12 * v.gr))
+	v.gx = math.Round(v.fx - float64(v.dir*float64(56*v.k)))
+	v.gy = math.Round(v.by - float64(8*v.k))
+	v.courses = int(clampF(math.Round(v.gh/lerpF(6.8, 5.6, v.rich)), 3, 6))
+	v.ox, v.ob = math.Round(v.gx+float64(v.dir*float64(0.5*v.gr))), v.gy+math.Round(float64(2.5*v.k))
+	v.lx, v.ly = math.Round(v.fx-float64(v.dir*(float64(31*v.k)+float64(20*huskyGrow(v.k))))), v.by+2
 	v.hx, v.hy = v.at(iceHoleAt[0], iceHoleAt[1])
 	// The moon, high over the open side: its light rims the igloo and his far side.
 	v.mr = math.Max(3, math.Round(float64(6*v.k)))
@@ -300,6 +319,7 @@ func drawIcefishField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	v.drawIgloo(c)
 	v.drawPool(c)
 	v.drawHole(c)
+	v.drawHusky(c, st)
 	v.drawFisher(c, st, T, e)
 	v.drawLantern(c)
 	v.drawBreath(c, st, T, e)
@@ -312,12 +332,12 @@ func drawIcefishField(c *dotCanvas, an spaceAnchor, st ambientState) {
 
 // drawSky: sparse stars, most over the open space, and the crescent moon.
 func (v iceView) drawSky(c *dotCanvas, st ambientState) {
-	sky := v.hz - v.top - 10
+	sky := v.by - float64(41*v.k) - v.top - 10 // clear of the dome's crown and the haze over the horizon
 	if sky <= 0 {
 		return
 	}
 	span := v.hi - v.lo
-	open := int(float64(span*sky) / 900 * (1 + float64(0.1*st.vary(iceSalt+12, 0))))
+	open := int(float64(span*sky) / lerpF(1800, 850, v.rich) * (1 + float64(0.1*st.vary(iceSalt+12, 0))))
 	rest := int(float64((v.w-span)*sky) / 2000)
 	for i := 0; i < open+rest; i++ {
 		var x float64
@@ -459,23 +479,23 @@ func (v iceView) drawLand(c *dotCanvas, st ambientState) {
 	for d := 0.0; d <= v.reach(); d++ {
 		x := roundInt(v.fromEdge(d))
 		fade := chrSmooth(0, float64(28*v.k), d)
-		if int(d)%2 == 0 && iceHash(int(d), int(v.hz), salt) < float64(0.3*fade) {
+		if int(d)%2 == 0 && iceHash(int(d), int(v.hz), salt) < float64(lerpF(0.13, 0.3, v.rich)*fade) {
 			icePut(c, x, int(v.hz), inkFar, matIceHorizon)
 		}
 		ridge := float64(math.Max(0, shoreNoise(d/26, salt+1)-0.5) * float64(14*v.k) * (0.7 + float64(0.3*shoreNoise(d/7, salt+2))))
-		if ridge > 0.8 && iceHash(int(d), 7, salt) < float64(0.3*fade) {
+		if ridge > 0.8 && (int(d)%2 == 0 || v.rich > 0.5) && iceHash(int(d), 7, salt) < float64(lerpF(0.2, 0.3, v.rich)*fade) {
 			icePut(c, x, roundInt(v.hz-ridge), inkFar, matIceRidge)
 		}
 	}
 	// Drift lines: short, dotted, thickest in their middles.
-	ys := [2]float64{v.by - float64(29*v.k), v.by + float64(15*v.k)}
+	ys := [2]float64{v.by - float64(19*v.k), v.by + float64(12*v.k)}
 	for i, y0 := range ys {
 		y := int(math.Round(y0))
 		if float64(y) >= v.bottom-1 || float64(y) <= v.hz+1 {
 			continue
 		}
 		start := float64(12*v.k) + float64(hash01(i, st.mix(iceSalt+21))*math.Max(1, v.reach()-float64(80*v.k)))
-		length := float64(v.k * (18 + float64(34*hash01(i, st.mix(iceSalt+22)))))
+		length := float64(v.k * (lerpF(16, 18, v.rich) + float64(lerpF(26, 34, v.rich)*hash01(i, st.mix(iceSalt+22)))))
 		for d := start; d < start+length && d < v.reach(); d++ {
 			t := (d - start) / length
 			if int(d)%2 != 0 || iceHash(int(d), y, salt+3) >= float64(0.7*math.Sin(float64(t*math.Pi))) {
@@ -486,137 +506,244 @@ func (v iceView) drawLand(c *dotCanvas, st ambientState) {
 	}
 }
 
-// drawIgloo: a snow-block dome lit from the moon's side, its courses picked out by 1-dot
-// gaps; the entrance tunnel towards him, its doorway glowing warm, a little amber seeping
-// through the seams near it and spilling across the snow towards him.
+// drawIgloo: a tall snow-block dome, opaque (nothing behind it shows through), moonlit from
+// the moon's side. Its blocks are drawn by their joints: the courses and the staggered joints
+// between blocks are lit lines over a sparse, soft fill, and a firm rim keeps its outline;
+// amber leaks through a few joints low on the doorway's side. The doorway faces us: an arch of
+// snow blocks round a warm glow, brightest low and deeper amber up under the arch, a dark dot
+// of depth between the glow and the arch, and a dark edge so the arch stands in front of the
+// dome. Its light spills across the snow towards him and the lantern.
 func (v iceView) drawIgloo(c *dotCanvas) {
-	R := v.gr
-	Hh := float64(0.92 * R)
+	R, Hh := v.gr, v.gh
 	courses := float64(v.courses)
 	// The light, in the igloo's frame (+x towards the door and the moon, +y up, +z to us).
 	const lX, lY, lZ = 0.55, 0.75, 0.45
 	ln := math.Sqrt(float64(lX*lX) + float64(lY*lY) + float64(lZ*lZ))
-	shade := func(x, y int, nx, ny float64, tunnel bool) {
-		r2 := float64(nx*nx) + float64(ny*ny)
-		nz := math.Sqrt(math.Max(0, 1-r2))
-		light := clampF((float64(nx*lX)+float64(ny*lY)+float64(nz*lZ))/ln, 0, 1)
-		dens := 0.4 + float64(0.45*light)
-		warm := 0.35
-		if !tunnel {
-			warm = float64(chrSmooth(0.1, 0.9, nx)*(1-chrSmooth(0.1, 0.7, ny))) * 0.45
-		}
-		rim := r2 > 0.8
-		if rim {
-			dens = math.Max(dens, 0.8)
-		}
-		if !tunnel { // the courses: a 1-dot gap between them, and joints on every other one
-			phi := math.Asin(clampF(ny, 0, 1))
-			kf := float64(phi / (math.Pi / 2) * courses)
-			k := math.Floor(kf)
-			cphi := math.Cos(phi)
-			seam := float64((kf-k)*(Hh/courses)) < 0.9
-			if !seam && cphi > 0.25 && int(k)%2 == 0 {
-				th := math.Asin(clampF(nx/cphi, -1, 1))
-				jf := th/(math.Pi/7) + float64(0.5*float64((int(k)/2)%2))
-				seam = float64((jf-math.Floor(jf))*float64(R*cphi*(math.Pi/7))) < 0.9
+	// First each dot's place on the dome: a block's face, a joint between blocks (a course line
+	// or a joint across), or the rim; then, cell by cell (a terminal cell shows any lit dot),
+	// which joints show. On the moonlit side they run nearly unbroken; towards the shadow they
+	// break up, the block faces there stay dark, and only the rim holds the outline.
+	x0, x1 := int(v.gx-R-1), int(v.gx+R+1)
+	y0, y1 := int(v.gy-Hh-1), int(v.gy)
+	gw := x1 - x0 + 1
+	const (
+		domeOff = iota
+		domeFace
+		domeJoint  // a joint across, between two blocks of a course
+		domeCourse // a course line
+		domeRim
+	)
+	cls := make([]uint8, gw*(y1-y0+1))
+	lit := make([]float64, len(cls))
+	warmth := make([]float64, len(cls))
+	inside := func(x, y int) bool {
+		nx, ny := (float64(x)-v.gx)/R, (v.gy-float64(y))/Hh
+		return ny >= 0 && float64(nx*nx)+float64(ny*ny) <= 1
+	}
+	// The course lines, each one dot high (so it takes a single row of cells), at the courses'
+	// tops: equal blocks up the curve, closer together towards the crown. The last is left to
+	// the rim.
+	courseOf := func(y int) (int, bool) {
+		ny := (v.gy - float64(y)) / Hh
+		k := int(math.Floor(float64(math.Asin(clampF(ny, 0, 1)) / (math.Pi / 2) * courses)))
+		for j := 0; j < v.courses; j++ {
+			if y == int(math.Round(v.gy-float64(Hh*math.Sin(float64(j)/courses*math.Pi/2)))) {
+				return j, j < v.courses-1 || j == 0
 			}
-			if seam {
-				if nx > 0.3 && ny < 0.75 && iceHash(x, y, iceSalt+6) < 0.4 {
-					mat := matIceSeep
-					if iceHash(x, y, iceSalt+8) < 0.4 {
-						mat = matIceDoorEdge
+		}
+		return k, false
+	}
+	for y := y0; y <= y1; y++ {
+		k, course := courseOf(y)
+		ny := (v.gy - float64(y)) / Hh
+		cphi := math.Sqrt(math.Max(0, 1-float64(ny*ny)))
+		// The joints across this row: staggered course to course, each one dot wide.
+		var joints [16]int
+		nj := 0
+		if !course && cphi > 0.3 {
+			for j := -6; j <= 6 && nj < len(joints); j++ {
+				th := float64((float64(j) - float64(0.5*float64(k%2))) * (math.Pi / 6))
+				if math.Abs(th) >= math.Pi/2 {
+					continue
+				}
+				joints[nj] = roundInt(v.gx + float64(v.dir*float64(float64(R*cphi)*math.Sin(th))))
+				nj++
+			}
+		}
+		for x := x0; x <= x1; x++ {
+			if !inside(x, y) {
+				continue
+			}
+			c.clear(x, y) // the dome is solid: the sky, the horizon and the snow stop at it
+			v.block(x, y)
+			i := (y-y0)*gw + x - x0
+			nx := float64(v.dir*(float64(x)-v.gx)) / R
+			nz := math.Sqrt(math.Max(0, 1-float64(nx*nx)-float64(ny*ny)))
+			lit[i] = clampF((float64(nx*lX)+float64(ny*lY)+float64(nz*lZ))/ln, 0, 1)
+			warmth[i] = float64(chrSmooth(0.1, 0.9, nx)*(1-chrSmooth(0.05, 0.6, ny))) * 0.4
+			cls[i] = domeFace
+			switch {
+			case !inside(x-1, y) || !inside(x+1, y) || !inside(x, y-1):
+				cls[i] = domeRim
+			case course:
+				cls[i] = domeCourse
+			default:
+				for _, jx := range joints[:nj] {
+					if x == jx {
+						cls[i] = domeJoint
+					}
+				}
+			}
+		}
+	}
+	for cy := y0 - wrapMod(y0, 4); cy <= y1; cy += 4 {
+		for cx := x0 - wrapMod(x0, 2); cx <= x1; cx += 2 {
+			// The cell's most telling dot (rim over joint over face), and its light.
+			top, n, light, warm := uint8(domeOff), 0, 0.0, 0.0
+			for d := 0; d < 8; d++ {
+				x, y := cx+d%2, cy+d/2
+				if x < x0 || x > x1 || y < y0 || y > y1 {
+					continue
+				}
+				i := (y-y0)*gw + x - x0
+				if cls[i] == domeOff {
+					continue
+				}
+				top = max(top, cls[i])
+				n++
+				light += lit[i]
+				warm += warmth[i]
+			}
+			if n == 0 {
+				continue
+			}
+			light, warm = light/float64(n), warm/float64(n)
+			h := iceHash(cx/2, cy/4, iceSalt+7)
+			// With room to spare the joints run unbroken into the shadow too, as in the sketch.
+			lt := light + float64(0.9*v.rich)
+			show := false
+			switch top {
+			case domeRim:
+				show = true
+			case domeCourse: // unbroken in the moonlight, then dashed, then every other cell
+				run := wrapMod(cx/2, 4)
+				switch {
+				case cy+4 > y1: // the foot, where the dome meets the snow: every other cell
+					show = run%2 == 0 || h < v.rich
+				case lt > 0.7+float64(0.08*h):
+					show = true
+				case lt > 0.5:
+					show = run != 3
+				case lt > 0.3:
+					show = run%2 == 0
+				default:
+					show = run == 0
+				}
+			case domeJoint:
+				show = lt > 0.42+float64(0.12*h) || h < float64(0.15*v.rich)
+			case domeFace: // the blocks' sparse fill, given cells of its own only with room to spare
+				show = h < float64(0.7*v.rich)
+			}
+			if !show {
+				continue
+			}
+			// The cell's dots: any it holds of the rim (thickened to two dots, inside the cell),
+			// the joints, and of the blocks' sparse fill, which costs no cell of its own here.
+			for d := 0; d < 8; d++ {
+				x, y := cx+d%2, cy+d/2
+				if x < x0 || x > x1 || y < y0 || y > y1 {
+					continue
+				}
+				i := (y-y0)*gw + x - x0
+				if cls[i] == domeOff {
+					continue
+				}
+				nx, ny := float64(v.dir*(float64(x)-v.gx))/R, (v.gy-float64(y))/Hh
+				ink, mat := iceIglooMat(lit[i], warmth[i])
+				rim := cls[i] == domeRim || (top == domeRim && float64(nx*nx)+float64(ny*ny) > 0.86)
+				switch {
+				case rim: // the rim, firm all round
+					if lit[i] < 0.5 {
+						ink, mat = inkMid, matIceIglooRim
+					}
+					iceSet(c, x, y, ink, mat)
+				case cls[i] == domeJoint && nx > 0.15 && ny < 0.55 && h < 0.3:
+					iceSet(c, x, y, inkNear, matIceSeep) // the lamp's light leaking through
+				case cls[i] != domeFace:
+					if iceDither(x, y, 0.7+float64(0.6*lit[i]), iceSalt+4) {
+						iceSet(c, x, y, ink, mat)
+					}
+				default: // the blocks' faces: a sparse, soft fill
+					if iceDither(x, y, lerpF(0.08, 0.12, v.rich)+float64(lerpF(0.2, 0.24, v.rich)*lit[i]), iceSalt+3) {
+						fm := matIceIglooShade
+						if lit[i] > 0.55 {
+							fm = matIceIglooDim
+						}
+						fi := uint8(inkFar)
+						if top == domeFace {
+							fi = inkMid
+						}
+						iceSet(c, x, y, fi, fm)
+					}
+				}
+			}
+		}
+	}
+	// The doorway, head on: a short tunnel whose snow arch frames the glow.
+	ox, ob := v.ox, v.ob
+	arx, ary := float64(0.3*R), float64(0.42*R)
+	irx, iry := float64(0.16*R), float64(0.29*R)
+	for y := int(ob - ary - 2); y <= int(ob); y++ {
+		for x := int(ox - arx - 2); x <= int(ox+arx+2); x++ {
+			dx, dy := float64(x)-ox, ob-float64(y)
+			if dy < 0 {
+				continue
+			}
+			do := math.Hypot(dx/arx, dy/ary)
+			di := math.Hypot(dx/irx, dy/iry)
+			switch {
+			case di <= 1: // the glow: brightest low in the doorway, deeper amber up under the arch
+				mat := matIceDoor
+				switch t := dy / iry; {
+				case t > 0.72:
+					mat = matIceDoorDeep
+				case t > 0.42:
+					mat = matIceDoorEdge
+				}
+				iceSet(c, x, y, inkNear, mat)
+			case di <= 1.25: // the tunnel's depth: a dark rim inside the arch
+				c.clear(x, y)
+			case do <= 1: // the arch's blocks, cool, catching a little warmth by the opening
+				if iceDither(x, y, 0.85, iceSalt+5) {
+					mat := matIceIgloo
+					switch t := (di - 1.25) / 1.3; {
+					case t < 0.3:
+						mat = matIceIglooWarm
+					case t < 0.65:
+						mat = matIceIglooLit
 					}
 					iceSet(c, x, y, inkNear, mat)
 				} else {
 					c.clear(x, y)
 				}
-				return
-			}
-		}
-		if !iceDither(x, y, dens, iceSalt+3) {
-			c.clear(x, y)
-			return
-		}
-		ink, mat := inkMid, matIceIgloo
-		switch {
-		case tunnel && light > 0.45:
-			mat = matIceIglooWarm
-		case tunnel:
-			mat = matIceIglooWarmDim
-		case rim && light < 0.5:
-			ink, mat = inkNear, matIceIglooRim
-		case warm > 0.2 && light > 0.45:
-			ink, mat = inkNear, matIceIglooWarm
-		case warm > 0.2:
-			mat = matIceIglooWarmDim
-		case light < 0.25:
-			ink, mat = inkFar, matIceIglooShade
-		case light < 0.45:
-			mat = matIceIglooDim
-		case light < 0.65:
-			mat = matIceIgloo
-		case light < 0.82:
-			ink, mat = inkNear, matIceIglooLit
-		default:
-			ink, mat = inkNear, matIceIglooHi
-		}
-		iceSet(c, x, y, ink, mat)
-	}
-	// The dome.
-	for y := int(v.gy - Hh - 1); y <= int(v.gy); y++ {
-		for x := int(v.gx - R - 1); x <= int(v.gx+R+1); x++ {
-			nx, ny := float64(v.dir*(float64(x)-v.gx))/R, (v.gy-float64(y))/Hh
-			if float64(nx*nx)+float64(ny*ny) <= 1 && ny >= 0 {
-				shade(x, y, nx, ny, false)
-				v.block(x, y)
-			}
-		}
-	}
-	// The entrance tunnel, a small half-dome in front of the main one, with a dark edge so it
-	// reads in front.
-	tx, tb := v.gx+float64(v.dir*float64(0.8*R)), v.gy+2
-	rx, ry := float64(0.36*R), float64(0.34*R)
-	for y := int(tb - ry - 2); y <= int(tb); y++ {
-		for x := int(tx - rx - 2); x <= int(tx+rx+2); x++ {
-			nx, ny := float64(v.dir*(float64(x)-tx))/rx, (tb-float64(y))/ry
-			r2 := float64(nx*nx) + float64(ny*ny)
-			if ny < 0 || r2 > 1.25 {
-				continue
-			}
-			if r2 > 1 {
+			case do <= 1.22: // a dark edge, so the arch stands in front of the dome
 				c.clear(x, y)
+			default:
 				continue
 			}
-			shade(x, y, nx, ny, true)
 			v.block(x, y)
 		}
 	}
-	// The doorway, glowing.
-	ox, oy := tx+float64(v.dir*float64(0.3*rx)), tb
-	orx, ory := float64(0.17*R), float64(0.25*R)
-	for y := int(oy - ory - 1); y <= int(oy); y++ {
-		for x := int(ox - orx - 1); x <= int(ox+orx+1); x++ {
-			d := math.Hypot((float64(x)-ox)/orx, (oy-float64(y))/ory)
-			if d > 1 || oy-float64(y) < 0 || iceHash(x, y, iceSalt+9) >= 0.95 {
-				continue
-			}
-			mat := matIceDoor
-			if d > 0.78 {
-				mat = matIceDoorEdge
-			}
-			iceSet(c, x, y, inkNear, mat)
-		}
-	}
-	// Its light spilling across the snow, towards him.
-	sx, sy := ox+float64(v.dir*float64(0.45*R)), oy+3
-	srx, sry := float64(1.05*R), math.Max(2, float64(0.2*R))
+	// Its light spilling across the snow, towards him and the lantern.
+	sx, sy := ox+float64(v.dir*float64(0.25*R)), ob+3
+	srx, sry := float64(0.95*R), math.Max(2, float64(0.18*R))
 	for y := int(sy - sry - 1); y <= int(sy+sry+1); y++ {
-		if float64(y) <= oy || float64(y) >= v.bottom {
+		if float64(y) <= ob || float64(y) >= v.bottom {
 			continue
 		}
 		for x := int(sx - srx - 1); x <= int(sx+srx+1); x++ {
 			d := math.Hypot((float64(x)-sx)/srx, (float64(y)-sy)/sry)
-			if d >= 1 || iceHash(x, y, iceSalt+10) >= float64(0.36*math.Pow(1-d, 1.5)) {
+			if d >= 1 || iceHash(x, y, iceSalt+10) >= float64(lerpF(0.2, 0.42, v.rich)*math.Pow(1-d, 1.5)) {
 				continue
 			}
 			ink, mat := inkFar, matIceSpill
@@ -629,6 +756,26 @@ func (v iceView) drawIgloo(c *dotCanvas) {
 			icePut(c, x, y, ink, mat)
 		}
 	}
+}
+
+// iceIglooMat is the snow's material where the moonlight is light (0..1) and the doorway's
+// warmth warm.
+func iceIglooMat(light, warm float64) (uint8, pixelMat) {
+	switch {
+	case warm > 0.2 && light > 0.45:
+		return inkNear, matIceIglooWarm
+	case warm > 0.2:
+		return inkMid, matIceIglooWarmDim
+	case light < 0.25:
+		return inkFar, matIceIglooShade
+	case light < 0.45:
+		return inkMid, matIceIglooDim
+	case light < 0.65:
+		return inkMid, matIceIgloo
+	case light < 0.82:
+		return inkNear, matIceIglooLit
+	}
+	return inkNear, matIceIglooHi
 }
 
 // drawPool is the lantern's faint pool on the snow: sparse warm dots on a still grain.
@@ -899,7 +1046,8 @@ func (v iceView) drawBreath(c *dotCanvas, st ambientState, T, e float64) {
 func (v iceView) drawSnow(c *dotCanvas, st ambientState, T, e float64) {
 	band := v.bottom - v.top
 	n := int(math.Min(800, float64(v.w*band)/55))
-	intensity := iceSnowRest + float64((1-iceSnowRest)*e)
+	rest := lerpF(iceSnowRest, 0.025, v.rich)
+	intensity := rest + float64((1-rest)*e)
 	wind := float64(st.drift*iceWindIdle) + float64(st.typedPos*iceWindType)
 	fall := float64(st.drift*iceFallIdle) + float64(st.typedPos*iceFallType)
 	span := band + 8
