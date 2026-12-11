@@ -401,6 +401,11 @@ func (v rocketView) drawKerosene(c *dotCanvas, an spaceAnchor, p rkPlume) {
 	if p.thrust <= 0 {
 		return
 	}
+	if p.flare > 0 { // Enter only adds light: the flame as it is, then the flare over it
+		calm := p
+		calm.flare = 0
+		v.drawKerosene(c, an, calm)
+	}
 	hr := float64(rocketHeight * v.s)
 	half0 := float64(v.W) / 2
 	L := hr * (0.95 + float64(0.6*p.ex)) * (1 + float64(0.15*p.te)) * (1 + float64(0.12*p.flare)) * p.thrust
@@ -421,6 +426,7 @@ func (v rocketView) drawKerosene(c *dotCanvas, an spaceAnchor, p rkPlume) {
 		return float64(hc*(1-p.ex)) + float64(hb*p.ex)
 	}
 	var prevL, prevR float64
+	edge := false // the contour has started
 	for d := 0.0; d < L; d++ {
 		y := p.y0 + d
 		if y >= p.clip || y >= v.bottom {
@@ -441,7 +447,7 @@ func (v rocketView) drawKerosene(c *dotCanvas, an spaceAnchor, p rkPlume) {
 			case q <= qc && f < 0.8:
 				if p.flare > 0.35 {
 					c.use(matRocketCore)
-					rkSet(c, x, int(y), inkLight)
+					rkSet(c, x, int(y), inkNear)
 				} else {
 					c.use(matRocketYellow)
 					rkSet(c, x, int(y), inkNear)
@@ -462,10 +468,11 @@ func (v rocketView) drawKerosene(c *dotCanvas, an spaceAnchor, p rkPlume) {
 				ink = inkNear
 			}
 			c.use(matRocketBall)
-			if d > 0 {
-				rkLine(c, prevL, y-1, l, y, ink)
-				rkLine(c, prevR-1, y-1, r-1, y, ink)
+			if !edge {
+				prevL, prevR, edge = l, r, true
 			}
+			rkLine(c, prevL, y-1, l, y, ink)
+			rkLine(c, prevR-1, y-1, r-1, y, ink)
 			if p.ex > 0.5 {
 				c.use(matRocketBallDim)
 				rkSet(c, roundInt(v.cx-float64(hw*0.78)), int(y), inkFar)
@@ -489,7 +496,7 @@ func (v rocketView) drawKerosene(c *dotCanvas, an spaceAnchor, p rkPlume) {
 		a := sp * 0.3 * (1 + float64(0.3*p.flare))
 		b := math.Min(float64(hwAt(dk)*qc), float64(v.W)*0.4) * (1 - float64(0.15*float64(k))) * (1 + float64(0.45*p.flare))
 		ink, mat := inkNear, matRocketCore
-		if sd > 0.5 || p.flare > 0.2 {
+		if sd > 0.5 && p.flare == 0 { // the flare's pass only adds near ink, so no cell drops its faint dots
 			ink = inkLight
 		}
 		if p.flare > 0.35 {
@@ -517,6 +524,11 @@ func (v rocketView) drawHydrogen(c *dotCanvas, an spaceAnchor, p rkPlume, engine
 	if p.thrust <= 0 {
 		return
 	}
+	if p.flare > 0 {
+		calm := p
+		calm.flare = 0
+		v.drawHydrogen(c, an, calm, engines, scale)
+	}
 	hr := float64(rocketHeight * v.s)
 	L := hr * 0.3 * scale * (1 + float64(0.25*p.te)) * (1 + float64(0.6*p.flare)) * p.thrust
 	for _, e := range engines {
@@ -530,15 +542,18 @@ func (v rocketView) drawHydrogen(c *dotCanvas, an spaceAnchor, p rkPlume, engine
 			ink, mat := inkMid, matRocketBlue
 			switch {
 			case p.flare > 0.3 && f < 0.5:
-				ink, mat = inkLight, matRocketBlueHot
+				ink, mat = inkNear, matRocketBlueHot
 			case f > 0.4:
 				if wrapMod(int(d), 2) == 1 {
 					continue
 				}
 				ink, mat = inkFar, matRocketBlueDim
 			}
-			if p.flare > 0.3 && math.Abs(f-p.knot) < 0.08 {
-				ink, mat = inkLight, matRocketBlueHot
+			if p.flare > 0.05 && math.Abs(f-p.knot) < 0.08 {
+				ink, mat = max(ink, inkNear), matRocketBlueHot
+				if p.flare > 0.3 {
+					ink = inkNear
+				}
 			}
 			c.use(mat)
 			rkSet(c, x, int(y), ink)
@@ -547,9 +562,10 @@ func (v rocketView) drawHydrogen(c *dotCanvas, an spaceAnchor, p rkPlume, engine
 			}
 		}
 	}
-	// The envelope: a dotted, ball-shaped outline, nearly transparent.
+	// The envelope: two dotted curves flaring out below the engines and fading, nearly
+	// transparent (open at the bottom, where the exhaust thins to nothing).
 	rb := math.Min(float64(hr*0.3*scale), float64(an.r*0.7)) * (1 + float64(0.15*p.flare))
-	le := hr * 0.8 * scale * p.thrust
+	le := hr * 0.7 * scale * p.thrust
 	ink := inkFar
 	if p.flare > 0.3 {
 		ink = inkMid
@@ -563,7 +579,11 @@ func (v rocketView) drawHydrogen(c *dotCanvas, an spaceAnchor, p rkPlume, engine
 		if wrapMod(int(d), 3) != 0 {
 			continue
 		}
-		hw := float64(v.W)/2 + float64(rb*math.Sqrt(math.Sin(math.Pi*d/le)))
+		f := d / le
+		if f > 0.55 && ink == inkFar && wrapMod(int(d), 6) != 0 {
+			continue // thinning out
+		}
+		hw := float64(v.W)/2 + float64(rb*math.Sqrt(f))
 		rkSet(c, roundInt(v.cx-hw), int(y), ink)
 		rkSet(c, roundInt(v.cx+hw)-1, int(y), ink)
 	}
@@ -714,10 +734,8 @@ func (v rocketView) drawPad(c *dotCanvas, t, altKm, thrust, te, flare float64) {
 			rkSet(c, x, int(hz), inkFar)
 		}
 		c.use(mat)
-		for i, off := range []float64{5, 12} {
-			for x := i; x < int(v.w); x += 3 + i*2 {
-				rkSet(c, x, int(hz-off), inkFar)
-			}
+		for x := 1; x < int(v.w); x += 4 {
+			rkSet(c, x, int(hz-6), inkFar)
 		}
 	}
 	// The ground, and the launch platform under the rocket on its pedestals.
@@ -763,8 +781,11 @@ func (v rocketView) drawPad(c *dotCanvas, t, altKm, thrust, te, flare float64) {
 	reach := float64(v.w * 0.32)
 	for _, side := range []float64{-1, 1} {
 		ox := v.cx + float64(side*float64(14*v.s))
-		jet := thrust * (1 - smoothstep(0.03, 0.15, altKm)) * (1 + float64(0.25*te)) * (1 + float64(0.35*flare))
-		if jet > 0 {
+		for _, fl := range []float64{0, flare} { // the jet as it is, then Enter's flare over it
+			jet := thrust * (1 - smoothstep(0.03, 0.15, altKm)) * (1 + float64(0.25*te)) * (1 + float64(0.35*fl))
+			if jet <= 0 {
+				continue
+			}
 			jl := float64(reach*0.55) * jet
 			for d := 0.0; d < jl; d++ {
 				f := d / jl
@@ -775,8 +796,8 @@ func (v rocketView) drawPad(c *dotCanvas, t, altKm, thrust, te, flare float64) {
 					switch {
 					case f < 0.5 && float64(yy) > ground-float64(hh*0.6):
 						ink, mat = inkNear, matRocketYellow
-						if flare > 0.35 {
-							ink, mat = inkLight, matRocketCore
+						if fl > 0.35 {
+							ink, mat = inkNear, matRocketCore
 						}
 					case f > 0.75:
 						mat = matRocketRed
@@ -784,6 +805,9 @@ func (v rocketView) drawPad(c *dotCanvas, t, altKm, thrust, te, flare float64) {
 					c.use(mat)
 					rkSet(c, x, yy, ink)
 				}
+			}
+			if flare == 0 {
+				break
 			}
 		}
 		// Smoke and steam billow outward in a chain of puffs that grows from ignition.
@@ -794,13 +818,13 @@ func (v rocketView) drawPad(c *dotCanvas, t, altKm, thrust, te, flare float64) {
 				break
 			}
 			g := math.Min(1, (grow-fj)*4)
-			r := (5 + float64(float64(j)*3)) * v.s / 0.6 * g
+			r := (6 + float64(float64(j)*3.5)) * v.s / 0.6 * g
 			bx := ox + float64(side*float64(reach*float64(0.25+float64(0.22*float64(j))))*grow)
 			prevX, prevY := 0.0, 0.0
 			for a := 0; a <= 14; a++ {
 				th := math.Pi * float64(a) / 14
 				x := bx - float64(r*math.Cos(th))
-				y := ground - float64(r*0.75*math.Sin(th)) - float64(float64(j)*1.5*g)
+				y := ground - float64(r*math.Sin(th)) - float64(float64(j)*1.5*g)
 				if a > 0 {
 					rkLine(c, prevX, prevY, x, y, inkMid)
 				}
@@ -850,7 +874,7 @@ func rocketFlare(st ambientState) float64 {
 		return 0
 	}
 	ec := st.eventClock()
-	f := clampF(ec/0.8, 0, 1) * math.Exp(-math.Max(0, ec-0.8)/4.5) * (1 - smoothstep(11, 16, ec))
+	f := clampF(ec/0.8, 0, 1) * math.Exp(-math.Max(0, ec-0.8)/5) * (1 - smoothstep(13, 17.5, ec))
 	if st.seed != 0 {
 		f *= 1 + float64(0.12*st.vary(rocketSalt+6, st.eventKey()))
 	}
@@ -1007,12 +1031,12 @@ func drawRocketField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		gx, gy := v.cx, v.yb-float64(m*v.s)
 		r := 2 + float64(6*flare)
 		c.use(matFlash)
-		rkLine(c, gx-r, gy, gx+r, gy, inkLight)
-		rkLine(c, gx, gy-r, gx, gy+r, inkLight)
+		rkLine(c, gx-r, gy, gx+r, gy, inkNear)
+		rkLine(c, gx, gy-r, gx, gy+r, inkNear)
 		if flare > 0.5 {
 			d := r * 0.35
-			rkLine(c, gx-d, gy-d, gx+d, gy+d, inkLight)
-			rkLine(c, gx-d, gy+d, gx+d, gy-d, inkLight)
+			rkLine(c, gx-d, gy-d, gx+d, gy+d, inkNear)
+			rkLine(c, gx-d, gy+d, gx+d, gy-d, inkNear)
 		}
 	}
 

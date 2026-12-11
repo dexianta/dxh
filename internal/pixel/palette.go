@@ -1073,7 +1073,7 @@ var pixelPaletteDark = [matCount][3]string{
 	// embers
 	// rocket
 	matRocketWhite:      {"#E8EBF0", "#E8EBF0", "#E8EBF0"},
-	matRocketBlack:      {"#2F333A", "#2F333A", "#2F333A"},
+	matRocketBlack:      {"#4A4F58", "#4A4F58", "#4A4F58"},
 	matRocketMetal:      {"#7A828E", "#7A828E", "#7A828E"},
 	matRocketTower:      {"#7E4634", "#7E4634", "#7E4634"},
 	matRocketGround:     {"#3E3B33", "#3E3B33", "#3E3B33"},
