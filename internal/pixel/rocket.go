@@ -42,7 +42,7 @@ const (
 
 const (
 	rocketIdleRate   = 3.0   // mission seconds per unit of drift (0.04 a 120 ms tick: real time)
-	rocketTypeRate   = 0.3   // mission seconds per dot typed (a fast typist runs it ~5x faster)
+	rocketTypeRate   = 0.3   // mission seconds per dot typed, at typing's own throttle (Enter never moves it)
 	rocketLoop       = 900.0 // seconds a launch takes, pad to the end of its coast (classic)
 	rocketPad        = 10.0  // seconds on the pad before range zero
 	rocketCoastSwing = 40.0  // a varied pair of launches trades up to this much coast (s)
@@ -61,7 +61,7 @@ type rocketTime struct {
 // fixed total length, so a varied coast is one launch's gain and the next one's loss, and the
 // launch is found without counting them.
 func rocketClock(st ambientState) rocketTime {
-	c := float64(st.drift*rocketIdleRate) + float64(st.pos*rocketTypeRate)
+	c := float64(st.drift*rocketIdleRate) + float64(st.typedPos*rocketTypeRate)
 	const pair = 2 * rocketLoop
 	k := math.Floor(c / pair)
 	u := wrapModF(c, pair)

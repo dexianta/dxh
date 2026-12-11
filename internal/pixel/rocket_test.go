@@ -11,7 +11,7 @@ import (
 
 // rocketAt sets a fresh classic clock to mission time t of the first launch.
 func rocketAt(mo *Motion, t float64) {
-	mo.Pos, mo.Vel, mo.Typed = 0, 0, 0
+	mo.Pos, mo.Vel, mo.Typed, mo.TypedPos = 0, 0, 0, 0
 	mo.Drift = (t + rocketPad) / rocketIdleRate
 }
 
