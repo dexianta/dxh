@@ -16,6 +16,7 @@ type ambientState struct {
 	seed     uint32  // Motion.Seed: picks the small details that vary (variety.go)
 	part     float64 // how far into the current tick the clock is (0 ≤ part < 1; Motion.part)
 	typed    float64 // the throttle from typing alone, without Enter's surge (Motion.Typed)
+	typedPos float64 // the distance typed at that throttle: pos without Enter's surge (Motion.TypedPos)
 }
 
 func (s ambientState) eventAge() int {
