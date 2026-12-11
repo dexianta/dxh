@@ -175,6 +175,18 @@ func TestRocketStrips(t *testing.T) {
 			writeShoreGIF(t, dir+"/rocket_"+g.name+".gif", gs)
 		}
 	}
+	// The loop: the coast's sunset, the fade to night and dawn on the pad, every 4 s over the
+	// coast's last 2.5 minutes, then the first seconds of the next launch.
+	if want("loop") {
+		var mo Motion
+		var fr []*image.RGBA
+		coast := rocketClock(mo.state(SceneRocket)).coast
+		for tm := rocketOrbit + coast - 150; tm < rocketOrbit+coast+12; tm += 4 {
+			rocketAt(&mo, tm)
+			fr = append(fr, shot(&mo))
+		}
+		writePNG(t, dir+"/rocket_loop.png", shoreGrid(fr, 7))
+	}
 	// The plume's life: 10 consecutive frames at 20 fps, 3x, at four moments; and how many of
 	// its cells change a frame, and how many of those change colour rather than coming or going.
 	if want("life") {
@@ -376,7 +388,7 @@ func TestRocketEnterAddsLightAndLeavesNoTrace(t *testing.T) {
 // standing notes from a fresh clock).
 func TestRocketNotes(t *testing.T) {
 	all := append([]string{rocketLiftoffNote, rocketMaxQNote, rocketStagingNote, rocketSkirtNote, rocketTowerNote,
-		rocketCutoffNote, rocketOrbitNote, rocketFlareKeroNote, rocketFlareBallNote, rocketFlareHydroNote, rocketGlintNote}, rocketNotes...)
+		rocketCutoffNote, rocketOrbitNote, rocketSunsetNote, rocketFlareKeroNote, rocketFlareBallNote, rocketFlareHydroNote, rocketGlintNote}, rocketNotes...)
 	for _, n := range all {
 		if r := len([]rune(n)); r > 170 || strings.Contains(n, "!") {
 			t.Errorf("note of %d runes (or with an exclamation mark): %q", r, n)
