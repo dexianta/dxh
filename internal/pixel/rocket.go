@@ -730,16 +730,11 @@ func (v rocketView) drawPad(c *dotCanvas, t, altKm, thrust, te, flare float64) {
 		return
 	}
 	ground := deck + float64(12*v.s)
-	// The horizon and the haze above it sink far more slowly than the pad.
-	hz := deck - 3 + float64(altM*v.s/25)
-	if mat, ok := v.skyMat(0); ok && hz < v.bottom {
+	// The sea's horizon sinks far more slowly than the pad.
+	if hz := deck - 3 + float64(altM*v.s/25); hz < v.bottom {
 		c.use(matRocketSea)
-		for x := 0; x < int(v.w); x += 2 {
+		for x := 0; x < int(v.w); x += 3 {
 			rkSet(c, x, int(hz), inkFar)
-		}
-		c.use(mat)
-		for x := 1; x < int(v.w); x += 4 {
-			rkSet(c, x, int(hz-6), inkFar)
 		}
 	}
 	// The ground, and the launch platform under the rocket on its pedestals.
@@ -852,7 +847,7 @@ func (v rocketView) drawLimb(c *dotCanvas, altKm float64) {
 		off float64
 		mat pixelMat
 		ink uint8
-	}{{0, matRocketEarth, inkMid}, {-2, matRocketAtmo, inkMid}, {-4, matRocketAtmoDim, inkFar}}
+	}{{0, matRocketEarth, inkMid}, {-3, matRocketAtmo, inkMid}}
 	if v.tod == 3 {
 		bands[1].mat, bands[1].ink = matRocketAtmoDim, inkFar
 	}
