@@ -277,7 +277,7 @@ func rocketLayout(c *dotCanvas, an spaceAnchor, st ambientState, loop int, t flo
 	// the vehicle a little above the middle, and drifts right as it pitches over, leaving the
 	// open space behind it for the plume.
 	padY := v.top + float64(v.h*0.82) - float64(rocketHeight/2*v.s0)
-	py := lerpF(padY, v.top+float64(v.h*0.42), chrSmooth(0, 25, t))
+	py := lerpF(padY, v.top+float64(v.h*0.42), chrSmooth(0, 25, t)) + float64(float64(v.h*0.07)*sa)
 	px := an.cx + float64(float64(an.r*0.22)*sa)
 	v.cam = rkCam{s: float64(v.s0 * zoom), sa: sa, ca: ca, px: px, py: py, pm: pm}
 	return v

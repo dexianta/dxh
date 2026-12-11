@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // rocketAt sets a fresh classic clock to mission time t of the first launch.
@@ -371,118 +372,6 @@ func TestRocketEnterAddsLightAndLeavesNoTrace(t *testing.T) {
 	}
 }
 
-// The shared ambient checks (ambient_test.go), run for the rocket until it joins their lists.
-func TestRocketAmbientChecks(t *testing.T) {
-	sc := SceneRocket
-	for _, seed := range varietySeeds {
-		mo := Motion{Seed: seed}
-		cells, _ := mo.Frame(sc, 180, 56, CenteredAnchor(180, 56), nil)
-		if lit := litCells(cells); lit < 200 {
-			t.Errorf("seed %#x: only %d lit cells on a fresh clock", seed, lit)
-		}
-		mo = Motion{Seed: seed, Pos: 2e6, Drift: 5e5, Vel: 1}
-		cells, _ = mo.Frame(sc, 180, 56, CenteredAnchor(180, 56), nil)
-		if lit := litCells(cells); lit < 40 {
-			t.Errorf("seed %#x: only %d lit cells on a long-running clock", seed, lit)
-		}
-		if got := mo.Readout(sc, nil); got == "" || strings.Contains(got, "NaN") || strings.Contains(got, "Inf") {
-			t.Errorf("seed %#x: readout %q on a long-running clock", seed, got)
-		}
-	}
-	for _, seed := range varietySeeds {
-		for _, size := range ambientSizes {
-			cols, rows := size[0], size[1]
-			top, bottom := 3, rows-4
-			an := proseAnchor(cols, top, bottom)
-			for k := range 3 {
-				var calm, mo Motion
-				mo.Seed, calm.Seed = seed, seed
-				for i := range 30 + 25*k {
-					if i%3 == 0 {
-						mo.Key(false)
-						calm.Key(false)
-					}
-					mo.Step(sc, true)
-					calm.Step(sc, true)
-				}
-				mo.Send(sc, true)
-				calm.Vel = mo.Vel
-				differs := false
-				for age := 0; age < pixelEventTicks; age++ {
-					mo.Step(sc, true)
-					calm.Step(sc, true)
-					cells, _ := mo.Frame(sc, cols, rows, an, nil)
-					again, _ := mo.Frame(sc, cols, rows, an, nil)
-					still, _ := calm.Frame(sc, cols, rows, an, nil)
-					for i, c := range cells {
-						if c != again[i] {
-							t.Fatalf("seed %#x %dx%d: a frame drawn twice differs", seed, cols, rows)
-						}
-						if c == still[i] {
-							continue
-						}
-						differs = true
-						added := c.Bits &^ still[i].Bits
-						if row := i / cols; row == bottom+1 {
-							added &^= 0x09
-						}
-						if row := i / cols; seed != 0 && added != 0 && (row < top || row > bottom) {
-							t.Fatalf("seed %#x %dx%d Enter %d: Enter lit a cell outside the chat band (row %d)", seed, cols, rows, k, row)
-						}
-					}
-				}
-				if !differs {
-					t.Errorf("seed %#x %dx%d Enter %d: Enter changed nothing", seed, cols, rows, k)
-				}
-			}
-		}
-	}
-	pace := func(seed uint32, typing bool) float64 {
-		mo := Motion{Seed: seed}
-		var prev []Cell
-		changed := 0
-		for i := range 80 {
-			if typing {
-				mo.Key(false)
-			}
-			mo.Step(sc, true)
-			cells, _ := mo.Frame(sc, 120, 40, CenteredAnchor(120, 40), nil)
-			if i >= 20 {
-				for j, c := range cells {
-					if c.Bits != prev[j].Bits {
-						changed++
-					}
-				}
-			}
-			prev = cells
-		}
-		return float64(changed) / 60
-	}
-	for _, typing := range []bool{false, true} {
-		classic := pace(0, typing)
-		for _, seed := range varietySeeds[1:] {
-			if r := pace(seed, typing) / math.Max(classic, 1); r < 0.6 || r > 1.6 {
-				t.Errorf("seed %#x typing=%v: pace %.2f of the classic's", seed, typing, r)
-			}
-		}
-	}
-	an := spaceAnchor{cx: 150, cy: 76, r: 84, top: 8, bottom: 144, chatTop: 8, chatBottom: 144}
-	for _, seed := range []uint32{0, replaySeed, 0xC0FFEE} {
-		seen := map[string]bool{}
-		for k := range 6 {
-			c := newDotCanvas(240, 144)
-			drawRocketField(c, an, ambientState{pos: 500, drift: 30, vel: 1, event: 13, eventPos: 100 + 61*float64(k), seed: seed})
-			seen[string(c.ink)] = true
-		}
-		switch {
-		case seed == 0 && len(seen) != 1:
-			t.Errorf("the classic Enter should be the same wherever it fires, got %d", len(seen))
-		case seed != 0 && len(seen) < 3:
-			t.Errorf("seed %#x: 6 Enters drew only %d different flourishes", seed, len(seen))
-		}
-	}
-}
-
 // Every note the rocket can show is short and plain (the shared length test only reaches the
 // standing notes from a fresh clock).
 func TestRocketNotes(t *testing.T) {
@@ -554,5 +443,47 @@ func TestRocketLongReplay(t *testing.T) {
 	}
 	if err := os.WriteFile(path, out, 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Enter never moves the mission clock: after a burst of typing and an Enter, the clock reads the
+// same as without the Enter (the throttles are not equalised here).
+func TestRocketEnterLeavesTheClock(t *testing.T) {
+	for _, seed := range varietySeeds {
+		a, b := Motion{Seed: seed}, Motion{Seed: seed}
+		for i := range 300 {
+			if i < 100 && i%2 == 0 {
+				a.Key(false)
+				b.Key(false)
+			}
+			if i == 120 || i == 200 {
+				a.Send(SceneRocket, true)
+			}
+			a.Step(SceneRocket, true)
+			b.Step(SceneRocket, true)
+			if ta, tb := rocketMission(&a), rocketMission(&b); ta != tb {
+				t.Fatalf("seed %#x tick %d: Enter moved the clock from T%+.2f to T%+.2f", seed, i, tb, ta)
+			}
+		}
+	}
+}
+
+// A frame at the largest test size draws well within the TUI's 50 ms frame interval, at the
+// busiest moments of the climb.
+func TestRocketFrameTime(t *testing.T) {
+	an := proseAnchor(184, 2, 40)
+	for _, tm := range []float64{-3, 20, 85, 150, 163, 300, 560, 760} {
+		var mo Motion
+		rocketAt(&mo, tm)
+		mo.Send(SceneRocket, true)
+		start := time.Now()
+		for range 10 {
+			mo.Frame(SceneRocket, 184, 44, an, nil)
+		}
+		if per := time.Since(start) / 10; per > 25*time.Millisecond {
+			t.Errorf("T%+.0f: a frame takes %v", tm, per)
+		} else {
+			t.Logf("T%+.0f: %v a frame", tm, per)
+		}
 	}
 }

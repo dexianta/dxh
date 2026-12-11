@@ -285,8 +285,8 @@ func (v rocketView) drawEarth(c *dotCanvas, st ambientState) {
 	// The surface below the limb: rows of cloud (or city lights) receding to the horizon,
 	// nearer rows drifting back faster as the vehicle flies on.
 	scroll := float64(v.down * 0.4)
-	for k := 1; k <= 6; k++ {
-		gap := float64(3.5 * mbExp(float64(1.3*mbLog(float64(k)))))
+	for k := 1; k <= 4; k++ {
+		gap := float64(4 * mbExp(float64(1.4*mbLog(float64(k)))))
 		speed := 1 + float64(0.45*float64(k))
 		for x := 0; x < int(v.w); x++ {
 			y := limb(float64(x)) + gap
@@ -301,7 +301,7 @@ func (v rocketView) drawEarth(c *dotCanvas, st ambientState) {
 				}
 				continue
 			}
-			if chrNoise(X/float64(7+float64(2*float64(k))), v.salt+60+uint32(k)) > 0.64 {
+			if chrNoise(X/float64(7+float64(2*float64(k))), v.salt+60+uint32(k)) > 0.7 {
 				c.use(matRocketCloud)
 				rkSet(c, x, int(y), inkFar)
 			}
