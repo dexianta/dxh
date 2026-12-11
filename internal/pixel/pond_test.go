@@ -432,7 +432,48 @@ func TestPondReadout(t *testing.T) {
 	if got := pondReadout(ambientState{}); got != "pond · still" {
 		t.Errorf("at rest: %q", got)
 	}
-	if got := pondReadout(ambientState{vel: MaxVel}); got != "pond · shower" {
+	if got := pondReadout(ambientState{vel: MaxVel, typed: MaxVel}); got != "pond · shower" {
 		t.Errorf("flat out: %q", got)
+	}
+}
+
+// TestPondLongReplay writes a long replay of the pond (typing bursts and an Enter every 211
+// ticks, through thousands of drops, at varied seeds and three sizes) to compare the
+// WebAssembly build with native byte for byte; a node script plays the same through pixel.wasm:
+//
+//	DXH_POND_REPLAY=/tmp/pond-native.bin go test ./internal/pixel -run TestPondLongReplay
+func TestPondLongReplay(t *testing.T) {
+	path := os.Getenv("DXH_POND_REPLAY")
+	if path == "" {
+		t.Skip("set DXH_POND_REPLAY=<file> to write the replay")
+	}
+	var out []byte
+	for _, run := range []struct {
+		cols, rows int
+		seed       uint32
+	}{{120, 40, replaySeed}, {184, 44, 0xC0FFEE}, {72, 30, 0xBADC0DE}} {
+		mo := Motion{Seed: run.seed}
+		for s := 0; s < 6000; s++ {
+			if s%400 < 150 && s%3 != 0 {
+				mo.Key(false)
+				mo.Key(s%7 == 0)
+			}
+			if s%211 == 50 {
+				mo.Send(ScenePond, true)
+			}
+			mo.Step(ScenePond, true)
+			if s%5 != 0 {
+				continue
+			}
+			cells, _ := mo.Frame(ScenePond, run.cols, run.rows, CenteredAnchor(run.cols, run.rows), nil)
+			for _, c := range cells {
+				out = append(out, c.Bits, c.Ink, uint8(c.Mat), uint8(c.Mat>>8))
+			}
+			caption, figure := mo.Status(ScenePond, nil)
+			out = append(out, caption+"\t"+figure+"\n"...)
+		}
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

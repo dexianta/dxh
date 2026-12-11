@@ -19,16 +19,18 @@ const (
 	pondWrap     = 1 << 20 // the real-time clock wraps (in ticks: about 35 hours)
 	pondBankY    = 0.13    // the far bank, as a share of the chat band from its top
 	pondVanish   = 0.16    // the vanishing line sits this share of the water's depth above the bank
-	pondLaneArea = 340.0   // dots² of water per lane
+	pondLaneArea = 380.0   // dots² of water per lane
 	pondMaxLanes = 200     // safety cap on lanes
 	pondLifeMin  = 12.0    // a ring's life, in ticks (small drops)
 	pondLifeMax  = 22.0    // … and big drops
-	pondReach    = 0.2     // how far a ring spreads in 22 ticks at the bottom of the view (share of the water's depth)
+	pondReach    = 0.17    // how far a ring spreads in 22 ticks at the bottom of the view (share of the water's depth)
 	pondGate     = 0.12    // how softly a lane fades in as the rain grows
 	pondInner    = 0.35    // how often a drop sends a faint second ring inside the first
 	pondStreak   = 0.35    // how often a falling drop shows as a faint streak
+	pondBreak    = 0.3     // a ring this faint starts breaking up into dashes
 	pondSegs     = 48      // segments in a ring's outline (fixed, so a fading ring's dashes hold still)
-	pondCarpEnd  = 17.0    // the carp's ring is gone by this tick of the micro-event
+	pondGlintEnd = 2.6     // the carp's glint is gone by this tick of the micro-event, and its ring sets out
+	pondCarpEnd  = 17.0    // the carp's ring is gone by this tick
 )
 
 // pondView is the pond's layout on the canvas, in dots.
@@ -109,9 +111,10 @@ func (p pondPlot) line(x0, y0, x1, y1 float64, ink uint8, mat pixelMat) {
 // a0 for span radians (2π: the whole ring). dens < 1 dashes it, keyed to the ring's own
 // segments (key), so a fading ring's gaps spread with it rather than crawl.
 func (p pondPlot) ellipse(cx, cy, a, b, a0, span float64, ink uint8, mat pixelMat, dens float64, key int, salt uint32) {
-	if a < 0.6 {
+	if a < 1.5 {
 		return
 	}
+	b = math.Max(b, 1) // at least three dot rows, so a far ring still reads as a ring
 	segs := pondSegs
 	if span < 2*math.Pi {
 		segs = max(4, int(float64(pondSegs)*span/(2*math.Pi)))
@@ -138,7 +141,7 @@ func pondVelBack(vel, ago float64) float64 {
 	return math.Min(MaxVel, float64((vel+k)*math.Pow(pixelFriction, -ago))-k)
 }
 
-// pondIntensity is how hard it's raining at throttle vel: a drizzle at rest, a shower flat out.
+// pondIntensity is how hard it's raining at the typing throttle vel (st.typed, not Enter's surge): a drizzle at rest, a shower flat out.
 func pondIntensity(vel float64) float64 {
 	return 0.08 + float64(0.92*smoothstep(0, MaxVel*0.85, vel))
 }
@@ -163,7 +166,7 @@ func drawPondField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	// The far bank: a faint dotted line with a gentle lie to it.
 	bankSalt := st.mix(pondSalt + 2)
 	c.use(matPondBank)
-	for x := 0; x < sw; x += 4 {
+	for x := 0; x < sw; x += 6 {
 		y := v.bank - math.Round(float64(2*noise1(float64(x)*0.025, bankSalt)))
 		c.set(x, int(y), inkFar)
 	}
@@ -202,7 +205,9 @@ func drawPondField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		return d
 	}
 	for i := 0; i < n; i++ {
-		thr := hash01(i, gate) - 0.1
+		// Lanes join the rain at evenly spread thresholds (a golden-ratio sequence), so every
+		// showing has as many drops falling at rest; which lanes those are varies.
+		thr := wrapModF(float64(float64(i)*0.6180339887)+hash01(0, gate), 1) - 0.1
 		life := pondLifeMin + float64((pondLifeMax-pondLifeMin)*hash01(i, lifeS))
 		period := life * (1.3 + float64(1.7*hash01(i, gapS)))
 		t := tau + float64(period*hash01(i, phaseS))
@@ -210,14 +215,14 @@ func drawPondField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		age := t - float64(k*period)
 		// This lane's current ring, if it was raining hard enough when it landed.
 		if age < life {
-			lvl := smoothstep(thr, thr+pondGate, pondIntensity(pondVelBack(st.vel, age)))
+			lvl := smoothstep(thr, thr+pondGate, pondIntensity(pondVelBack(st.typed, age)))
 			if lvl > 0 {
 				drawPondRing(plot, drop(i, k, age, life), lvl, v, dashS)
 			}
 		}
 		// The next drop, falling (only a few show at all, faintly).
 		if ahead := period - age; ahead < 1.6 {
-			if lvl := smoothstep(thr, thr+pondGate, pondIntensity(st.vel)); lvl > 0.5 {
+			if lvl := smoothstep(thr, thr+pondGate, pondIntensity(st.typed)); lvl > 0.5 {
 				if d := drop(i, k+1, -ahead, life); d.vis {
 					fall := 12 + float64(10*v.scale(d.y))
 					tip := d.y - float64(fall*ahead)
@@ -249,11 +254,11 @@ func drawPondRing(p pondPlot, d pondDrop, lvl float64, v pondView, dashS uint32)
 		switch {
 		case b > 0.6:
 			mat = matPondRingNew
-		case b > 0.35:
-		case b > 0.14:
+		case b > 0.4:
+		case b > pondBreak:
 			ink, mat = inkFar, matPondRingFar
-		default:
-			ink, mat, dens = inkFar, matPondRingFar, b/0.14
+		default: // widening further, it breaks up into dashes and is gone
+			ink, mat, dens = inkFar, matPondRingFar, b/pondBreak
 		}
 		p.ellipse(d.x, d.y, a, a*v.flat(d.y), 0, 2*math.Pi, ink, mat, dens, key, dashS)
 	}
@@ -298,50 +303,44 @@ func drawPondCarp(p pondPlot, an spaceAnchor, st ambientState, v pondView) {
 	p.moon = false
 	half := 4 + float64(9*cp.s) // half the flank's length
 
-	// The glint: a bent stroke whose bend rolls over as the fish turns, shortening as it dives.
-	if ac < 4.5 {
-		mat := matPondCarp
-		ink := inkNear
-		if ac > 3 {
+	// The glint: one thin bent stroke whose bend rolls over as the fish turns, shortening as
+	// it dives; bright for an instant, then dimming, gone before the ring sets out.
+	if ac < pondGlintEnd {
+		mat, ink := matPondCarp, inkNear
+		if ac > pondGlintEnd-0.8 {
 			mat, ink = matPondRingNew, inkMid
 		}
 		roll := math.Cos(ac * math.Pi / 3.2)
-		l := half * (1 - float64(0.45*smoothstep(1.5, 4.5, ac)))
+		l := half * (1 - float64(0.35*smoothstep(0.8, pondGlintEnd, ac)))
 		ca, sa := math.Cos(cp.tilt), math.Sin(cp.tilt)
 		px, py := 0.0, 0.0
-		const n = 14
+		const n = 24
 		for k := 0; k <= n; k++ {
 			u := float64(2*float64(k)/n) - 1 // -1 … 1 along the flank
 			lx := cp.dir * l * u
-			ly := -float64(float64(roll*l*0.45) * (1 - u*u))
+			ly := -float64(float64(roll*l*0.4) * (1 - u*u))
 			x := cp.x + float64(lx*ca) - float64(ly*sa)
 			y := cp.y + float64(lx*sa) + float64(ly*ca)
 			if k > 0 {
 				p.line(px, py, x, y, ink, mat)
-				if k > n/4 && k <= 3*n/4 && ac < 3 { // the flank's broadest part, a dot thicker
-					p.line(px, py+1, x, y+1, ink, mat)
-				}
 			}
 			px, py = x, y
 		}
 	}
-	// The swirl where it went down: two short arcs winding round, fading.
-	if ac > 2 && ac < 7.5 {
-		ink, mat := inkMid, matPondRingNew
-		if ac > 5 {
-			ink, mat = inkFar, matPondRingFar
-		}
-		r := half*0.7 + float64(0.8*(ac-2))
+	// The swirl where it went down: two faint short arcs winding round inside the ring.
+	if ac > pondGlintEnd && ac < 6.5 {
+		r := half*0.6 + float64(0.7*(ac-pondGlintEnd))
 		th := cp.dir * float64(0.9*ac)
 		for j := 0; j < 2; j++ {
-			p.ellipse(cp.x, cp.y, r, r*v.flat(cp.y), th+float64(j)*math.Pi, 1.5, ink, mat, 1, 0, 0)
+			p.ellipse(cp.x, cp.y, r, r*v.flat(cp.y), th+float64(j)*math.Pi, 1.3, inkFar, matPondRingFar, 1, 0, 0)
 		}
 	}
-	// The ring: one wide bright ring spreading from where it rose, gone by the event's end.
-	if ac > 1.2 && ac < pondCarpEnd {
-		g := (ac - 1.2) / (pondCarpEnd - 1.2)
+	// The ring: one wide bright ring spreading from where it rose, once the glint has gone,
+	// and gone itself by the event's end.
+	if ac > pondGlintEnd && ac < pondCarpEnd {
+		g := (ac - pondGlintEnd) / (pondCarpEnd - pondGlintEnd)
 		reach := clampF(float64((v.bottom-v.bank)*0.95), 44, 150) * cp.s
-		a := half*0.8 + float64((reach-half*0.8)*g)
+		a := half + float64((reach-half)*g)
 		ink, mat, dens := inkNear, matPondFlash, 1.0
 		switch {
 		case g < 0.22:
@@ -358,7 +357,7 @@ func drawPondCarp(p pondPlot, an spaceAnchor, st ambientState, v pondView) {
 
 // pondReadout is the HUD figure: how hard it's raining on the pond.
 func pondReadout(st ambientState) string {
-	switch e := st.energy(); {
+	switch e := st.typedEnergy(); { // typing brings the rain, not Enter's surge
 	case e < 0.1:
 		return "pond · still"
 	case e < 0.45:
