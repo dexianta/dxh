@@ -192,6 +192,7 @@ var slashCommands = []slashCommand{
 			{Value: "neon", Desc: "Synthwave grid racing towards a striped sunset"},
 			{Value: "aurora", Desc: "Northern lights rippling across the sky"},
 			{Value: "rain", Desc: "A rainstorm — type harder for a downpour, Enter for lightning"},
+			{Value: "shore", Desc: "A night shore — typing raises the surf, Enter lights the breakers blue"},
 			{Value: "snow", Desc: "Snowfall that piles up — type fast for a blizzard"},
 			{Value: "currents", Desc: "Particles riding a morphing flow field, like a live wind map"},
 			{Value: "fireflies", Desc: "Soft lights wandering and blinking; typing stirs them up"},

@@ -165,7 +165,7 @@ func (mo *Motion) nebulaTime(scene Scene) float64 {
 }
 
 func (mo *Motion) state(scene Scene) ambientState {
-	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed}
+	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, part: mo.part}
 }
 
 // Anchor is where a scene centres itself: the open area beside the chat text and the whole
@@ -220,6 +220,8 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawNeonField(c, an, st)
 	case SceneRain:
 		drawRainField(c, an, st)
+	case SceneShore:
+		drawShoreField(c, an, st)
 	case SceneCurrents:
 		drawCurrentsField(c, an, st)
 	case SceneAurora:
@@ -304,6 +306,8 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 		default:
 			return "downpour"
 		}
+	case SceneShore:
+		return shoreReadout(e)
 	case SceneCurrents:
 		if !moving {
 			return "calm"

@@ -140,3 +140,20 @@ func triviaFireflies(mo *Motion, st ambientState) (event string, standing []stri
 	}
 	return "", firefliesNotes
 }
+
+const shoreGlowNote = "The breaker shears the water, and dinoflagellates in it flash blue: luciferase makes luciferin glow. Each flash lasts about a tenth of a second."
+
+var shoreNotes = []string{
+	"Blue nights on the beach often follow red tides: blooms of dinoflagellates such as Lingulodinium polyedra, dense enough to tint the water rust-red by day.",
+	"Each glowing speck is a single cell. Stir or shear the water around a dinoflagellate and it flashes; leave it be and it stays dark.",
+	"Noctiluca scintillans, the 'sea sparkle', is a dinoflagellate too. Its name means 'night light that twinkles'.",
+	"A wave breaks when the seabed slows its base: the crest outruns the water beneath it, steepens and topples over into foam.",
+	"Swell lines crowd together towards the horizon, by perspective, and fade into one dark band. Type faster and the surf builds.",
+}
+
+func triviaShore(mo *Motion, st ambientState) (event string, standing []string) {
+	if st.event > 0 && shoreGlowLevel(st) > 0 { // the glow on the breakers (drawShoreField)
+		return shoreGlowNote, shoreNotes
+	}
+	return "", shoreNotes
+}

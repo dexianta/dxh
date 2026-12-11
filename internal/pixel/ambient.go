@@ -14,6 +14,7 @@ type ambientState struct {
 	event    int     // Enter micro-event ticks remaining
 	eventPos float64 // pos when Enter fired (seeds per-event randomness)
 	seed     uint32  // Motion.Seed: picks the small details that vary (variety.go)
+	part     float64 // how far into the current tick the clock is (0 ≤ part < 1; Motion.part)
 }
 
 func (s ambientState) eventAge() int {
@@ -21,6 +22,15 @@ func (s ambientState) eventAge() int {
 		return 0
 	}
 	return pixelEventTicks - s.event
+}
+
+// eventClock is eventAge carried on through the current tick, so a flourish drawn at 20 fps
+// glides between ticks instead of stepping (0 when none).
+func (s ambientState) eventClock() float64 {
+	if s.event <= 0 {
+		return 0
+	}
+	return float64(s.eventAge()) + s.part
 }
 
 // eventPhase runs 0 → 1 over the micro-event (0 when none).

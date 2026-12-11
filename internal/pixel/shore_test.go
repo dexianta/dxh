@@ -1,0 +1,386 @@
+package pixel
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/gif"
+	"os"
+	"strings"
+	"testing"
+)
+
+// shoreFrameAt is the 20 fps frame step (the TUI draws every 50 ms; a tick is 120 ms).
+const shoreFrameAt = 50.0 / 120
+
+// TestShoreStrips writes motion strips of the shore beside rain's, for eyeballing:
+//
+//	DXH_SHORE_STRIP=/tmp/shore go test ./internal/pixel -run TestShoreStrips
+func TestShoreStrips(t *testing.T) {
+	dir := os.Getenv("DXH_SHORE_STRIP")
+	if dir == "" {
+		t.Skip("set DXH_SHORE_STRIP=<dir> to write strips")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const cols, rows = 100, 30
+	an := CenteredAnchor(cols, rows)
+	shot := func(mo *Motion, sc Scene) *image.RGBA {
+		cells, _ := mo.Frame(sc, cols, rows, an, nil)
+		return cellsPNG(cells, cols, rows)
+	}
+	pair := func(a, b *Motion) *image.RGBA {
+		return stack([]*image.RGBA{shot(a, SceneShore), shot(b, SceneRain)}, 4, true)
+	}
+	warm := func(mo *Motion) {
+		for range 200 {
+			mo.Step(SceneShore, true)
+		}
+	}
+	var notes strings.Builder
+
+	// 1. Idle: 12 frames about 0.5 s apart (4 frames at 20 fps), shore | rain.
+	{
+		var s, r Motion
+		warm(&s)
+		warm(&r)
+		var pairs []*image.RGBA
+		for k := range 12 {
+			if k > 0 {
+				for range 10 {
+					s.Advance(SceneShore, true, shoreFrameAt)
+					r.Advance(SceneRain, true, shoreFrameAt)
+				}
+			}
+			pairs = append(pairs, pair(&s, &r))
+		}
+		writePNG(t, dir+"/shore_idle.png", shoreGrid(pairs, 2))
+	}
+	// 2. Typing: calm to heavy surf over about 8 s, every 0.6 s; then easing off.
+	{
+		var s, r Motion
+		warm(&s)
+		warm(&r)
+		var pairs []*image.RGBA
+		fmt.Fprintf(&notes, "typing readouts:")
+		for k := range 16 {
+			// keystrokes per tick ramp from none up to a fast typist's 3, then stop at k=12
+			for i := range 5 {
+				keys := 0
+				if k < 12 {
+					keys = (k*5 + i) / 18
+				}
+				for range keys {
+					s.Key(false)
+					r.Key(false)
+				}
+				s.Step(SceneShore, true)
+				r.Step(SceneRain, true)
+			}
+			fmt.Fprintf(&notes, " %q/%q", s.Readout(SceneShore, nil), r.Readout(SceneRain, nil))
+			pairs = append(pairs, pair(&s, &r))
+		}
+		notes.WriteString("\n")
+		writePNG(t, dir+"/shore_typing.png", shoreGrid(pairs, 2))
+	}
+	// 3. Enter at 20 fps from the moment it fires until it has faded (2.8 s), shore | rain.
+	{
+		var s, r Motion
+		warm(&s)
+		warm(&r)
+		s.Send(SceneShore, true)
+		r.Send(SceneRain, true)
+		var ss, rs []*image.RGBA
+		var gs []*image.Paletted
+		for range 56 {
+			ss = append(ss, shot(&s, SceneShore))
+			rs = append(rs, shot(&r, SceneRain))
+			s.Advance(SceneShore, true, shoreFrameAt)
+			r.Advance(SceneRain, true, shoreFrameAt)
+		}
+		for _, im := range ss {
+			gs = append(gs, shorePaletted(im))
+		}
+		writePNG(t, dir+"/shore_enter.png", shoreGrid(ss, 7))
+		writePNG(t, dir+"/rain_enter.png", shoreGrid(rs, 7))
+		writeShoreGIF(t, dir+"/shore_enter.gif", gs)
+	}
+	// An idle minute as a GIF at 20 fps (the first 12 s), and typing.
+	{
+		var s Motion
+		warm(&s)
+		var gs []*image.Paletted
+		for range 240 {
+			gs = append(gs, shorePaletted(shot(&s, SceneShore)))
+			s.Advance(SceneShore, true, shoreFrameAt)
+		}
+		writeShoreGIF(t, dir+"/shore_idle.gif", gs)
+		gs = nil
+		for f := range 200 {
+			if f < 140 && f%2 == 0 {
+				s.Key(false)
+			}
+			if f == 150 {
+				s.Send(SceneShore, true)
+			}
+			gs = append(gs, shorePaletted(shot(&s, SceneShore)))
+			s.Advance(SceneShore, true, shoreFrameAt)
+		}
+		writeShoreGIF(t, dir+"/shore_typing.gif", gs)
+	}
+	// 4. A TUI-like frame: prose down the left, the scene only in the blank cells; shore over rain.
+	{
+		const tc, tr = 184, 44
+		ta := proseAnchor(tc, 2, 40)
+		var s, r Motion
+		warm(&s)
+		warm(&r)
+		var frames []*image.RGBA
+		for _, sc := range []Scene{SceneShore, SceneRain} {
+			mo := &s
+			if sc == SceneRain {
+				mo = &r
+			}
+			cells, _ := mo.Frame(sc, tc, tr, ta, nil)
+			frames = append(frames, shoreProse(cells, tc, tr, 2, 40))
+		}
+		s.Send(SceneShore, true)
+		for range 8 {
+			s.Advance(SceneShore, true, shoreFrameAt)
+		}
+		cells, _ := s.Frame(SceneShore, tc, tr, ta, nil)
+		frames = append(frames, shoreProse(cells, tc, tr, 2, 40))
+		writePNG(t, dir+"/shore_tui.png", stack(frames, 6, false))
+	}
+	// 5. 3× zooms: the breaking wave at rest, and the glow at a few moments.
+	{
+		var s Motion
+		warm(&s)
+		for range 30 {
+			s.Step(SceneShore, true)
+		}
+		c := newDotCanvas(cols*2, rows*4)
+		v := shoreLayout(c, an, s.state(SceneShore))
+		crop := image.Rect(int(an.cx-70)*4, int(v.hz-6)*4, int(an.cx+70)*4, int(v.bottom)*4)
+		var zs []*image.RGBA
+		for range 4 {
+			zs = append(zs, shoreZoom(shot(&s, SceneShore), crop, 3))
+			for range 12 {
+				s.Advance(SceneShore, true, shoreFrameAt)
+			}
+		}
+		writePNG(t, dir+"/shore_zoom_break.png", stack(zs, 6, false))
+		zs = nil
+		s.Send(SceneShore, true)
+		for f := range 40 {
+			if f == 2 || f == 8 || f == 16 || f == 26 {
+				zs = append(zs, shoreZoom(shot(&s, SceneShore), crop, 3))
+			}
+			s.Advance(SceneShore, true, shoreFrameAt)
+		}
+		writePNG(t, dir+"/shore_zoom_glow.png", stack(zs, 6, false))
+	}
+	notes.WriteString(shorePaceReport())
+	if err := os.WriteFile(dir+"/notes.txt", []byte(notes.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("\n" + notes.String())
+}
+
+// shorePaceReport measures, at 20 fps, the share of lit cells that change from one frame to
+// the next: idle, typing and through Enter, for shore and rain alike.
+func shorePaceReport() string {
+	var b strings.Builder
+	for _, size := range [][2]int{{120, 40}, {184, 44}} {
+		cols, rows := size[0], size[1]
+		an := CenteredAnchor(cols, rows)
+		if cols == 184 {
+			an = proseAnchor(cols, 2, 40)
+		}
+		for _, sc := range []Scene{SceneShore, SceneRain} {
+			for _, mode := range []string{"idle", "typing", "enter"} {
+				var mo Motion
+				for range 200 {
+					mo.Step(sc, true)
+				}
+				if mode == "enter" {
+					mo.Send(sc, true)
+				}
+				var prev []Cell
+				changed, lit, frames := 0, 0, 0
+				for f := range 120 {
+					if mode == "typing" && f%3 == 0 {
+						mo.Key(false)
+					}
+					if mode == "enter" && f >= 44 {
+						break
+					}
+					cells, _ := mo.Frame(sc, cols, rows, an, nil)
+					if prev != nil {
+						frames++
+						for i, c := range cells {
+							if c.Bits != 0 || prev[i].Bits != 0 {
+								lit++
+							}
+							if c != prev[i] {
+								changed++
+							}
+						}
+					}
+					prev = cells
+					mo.Advance(sc, true, shoreFrameAt)
+				}
+				fmt.Fprintf(&b, "pace %dx%d %-5s %-6s: %5.1f%% of lit cells change a frame (%.0f of %.0f)\n",
+					cols, rows, sc, mode, 100*float64(changed)/float64(max(lit, 1)), float64(changed)/float64(frames), float64(lit)/float64(frames))
+			}
+		}
+	}
+	return b.String()
+}
+
+// shoreGrid lays images out n to a row.
+func shoreGrid(imgs []*image.RGBA, n int) *image.RGBA {
+	var rows []*image.RGBA
+	for i := 0; i < len(imgs); i += n {
+		row := imgs[i:min(i+n, len(imgs))]
+		for len(row) < n {
+			blank := image.NewRGBA(imgs[0].Bounds())
+			draw.Draw(blank, blank.Bounds(), &image.Uniform{pngBackground}, image.Point{}, draw.Src)
+			row = append(row, blank)
+		}
+		rows = append(rows, stack(row, 4, true))
+	}
+	return stack(rows, 0, false)
+}
+
+// shoreZoom crops r out of src and scales it up k times.
+func shoreZoom(src *image.RGBA, r image.Rectangle, k int) *image.RGBA {
+	r = r.Intersect(src.Bounds())
+	out := image.NewRGBA(image.Rect(0, 0, r.Dx()*k, r.Dy()*k))
+	for y := 0; y < r.Dy()*k; y++ {
+		for x := 0; x < r.Dx()*k; x++ {
+			out.Set(x, y, src.At(r.Min.X+x/k, r.Min.Y+y/k))
+		}
+	}
+	return out
+}
+
+// shoreProse paints a frame as the TUI would show it beside prose: fake paragraphs down the
+// left (light grey glyphs), and the scene only in the blank runs before and after each row's
+// text (a column clear on the left, two on the right), or across empty rows.
+func shoreProse(cells []Cell, cols, rows, top, bottom int) *image.RGBA {
+	const cellW, cellH = 8, 16
+	img := cellsPNG(cells, cols, rows)
+	left := 18
+	glyph := color.RGBA{0xC9, 0xD1, 0xD9, 0xFF}
+	line := 0
+	for row := top; row <= bottom; row++ {
+		par := line % 6
+		line++
+		if par == 5 { // a blank row between paragraphs
+			continue
+		}
+		n := 60 + int(hash01(row, 77)*34)
+		if par == 4 {
+			n = 20 + int(hash01(row, 78)*40)
+		}
+		first, last := left, left+n-1
+		for col := 0; col < cols; col++ {
+			if col < first-1 || col > last+2 {
+				continue
+			}
+			draw.Draw(img, image.Rect(col*cellW, row*cellH, (col+1)*cellW, (row+1)*cellH), &image.Uniform{pngBackground}, image.Point{}, draw.Src)
+			if col >= first && col <= last && hash01(col*31+row, 79) > 0.17 {
+				draw.Draw(img, image.Rect(col*cellW+1, row*cellH+4, col*cellW+7, row*cellH+13), &image.Uniform{glyph}, image.Point{}, draw.Src)
+			}
+		}
+	}
+	return img
+}
+
+// shorePaletted converts a frame for a GIF (the scenes use far fewer than 256 colours).
+func shorePaletted(src *image.RGBA) *image.Paletted {
+	seen := map[color.RGBA]bool{}
+	pal := color.Palette{pngBackground}
+	seen[pngBackground] = true
+	b := src.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			c := src.RGBAAt(x, y)
+			if !seen[c] && len(pal) < 256 {
+				seen[c] = true
+				pal = append(pal, c)
+			}
+		}
+	}
+	out := image.NewPaletted(b, pal)
+	draw.Draw(out, b, src, b.Min, draw.Src)
+	return out
+}
+
+func writeShoreGIF(t *testing.T, path string, frames []*image.Paletted) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	g := &gif.GIF{}
+	for _, fr := range frames {
+		g.Image = append(g.Image, fr)
+		g.Delay = append(g.Delay, 5)
+	}
+	if err := gif.EncodeAll(f, g); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Enter lights something at once wherever the waves are in their cycle, the glow only adds
+// light, and once it has faded the picture is exactly as it would have been without it.
+func TestShoreEnterLightsAndLeavesNoTrace(t *testing.T) {
+	const cols, rows = 120, 40
+	an := proseAnchor(cols, 2, 36)
+	for _, seed := range varietySeeds {
+		for k := range 8 {
+			var mo, calm Motion
+			mo.Seed, calm.Seed = seed, seed
+			for range 200 + 9*k {
+				mo.Step(SceneShore, true)
+				calm.Step(SceneShore, true)
+			}
+			mo.Send(SceneShore, true)
+			calm.Vel = mo.Vel
+			glowing := 0
+			for f := range 46 {
+				cells, _ := mo.Frame(SceneShore, cols, rows, an, nil)
+				still, _ := calm.Frame(SceneShore, cols, rows, an, nil)
+				n := 0
+				for i, c := range cells {
+					if c.Mat == matShoreGlow || c.Mat == matShoreGlowHot {
+						n++
+					}
+					if still[i].Bits&^c.Bits != 0 {
+						t.Fatalf("seed %#x phase %d frame %d: Enter blanked dots", seed, k, f)
+					}
+				}
+				if f == 1 {
+					glowing = n
+				}
+				if f == 45 {
+					for i, c := range cells {
+						if c != still[i] {
+							t.Fatalf("seed %#x phase %d: the glow left a trace after it faded", seed, k)
+						}
+					}
+				}
+				mo.Advance(SceneShore, true, shoreFrameAt)
+				calm.Advance(SceneShore, true, shoreFrameAt)
+			}
+			if glowing < 3 {
+				t.Errorf("seed %#x phase %d: Enter lit only %d cells in its first frames", seed, k, glowing)
+			}
+		}
+	}
+}

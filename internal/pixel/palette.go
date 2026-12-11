@@ -504,6 +504,19 @@ const (
 	matBHStar    // blackhole: a background star
 	matBHStarDim // blackhole: a faint background star
 
+	// shore: materials go here
+	matShoreStar     // shore: a faint star
+	matShoreMoon     // shore: the moon
+	matShoreGlitter  // shore: moonlight glinting on the swell
+	matShoreSwellFar // shore: far swell lines, near the horizon
+	matShoreSwell    // shore: nearer swell lines
+	matShoreFoam     // shore: a breaker's lip and whitewater
+	matShoreLace     // shore: the wash's thin foam on the sand
+	matShoreSand     // shore: dark sand
+	matShoreGlowDim  // shore: bioluminescence, faint or fading
+	matShoreGlow     // shore: bioluminescence (~475 nm)
+	matShoreGlowHot  // shore: bioluminescence at its brightest
+
 	matCount
 )
 
@@ -1011,6 +1024,19 @@ var pixelPaletteDark = [matCount][3]string{
 	matBHFlare:   {"#FFFFFF", "#FFFFFF", "#FFFFFF"},
 	matBHStar:    {"#9AA6BE", "#9AA6BE", "#9AA6BE"},
 	matBHStarDim: {"#4B5468", "#4B5468", "#4B5468"},
+
+	// shore
+	matShoreStar:     {"#3E4760", "#3E4760", "#3E4760"},
+	matShoreMoon:     {"#B9C0CC", "#B9C0CC", "#B9C0CC"},
+	matShoreGlitter:  {"#8A93A6", "#8A93A6", "#8A93A6"},
+	matShoreSwellFar: {"#26354A", "#26354A", "#26354A"},
+	matShoreSwell:    {"#3D5373", "#3D5373", "#3D5373"},
+	matShoreFoam:     {"#8797AC", "#8797AC", "#8797AC"},
+	matShoreLace:     {"#5E6C80", "#5E6C80", "#5E6C80"},
+	matShoreSand:     {"#3A342C", "#3A342C", "#3A342C"},
+	matShoreGlowDim:  {"#1D6A9C", "#1D6A9C", "#1D6A9C"},
+	matShoreGlow:     {"#2FA8F0", "#2FA8F0", "#2FA8F0"},
+	matShoreGlowHot:  {"#9AE8FF", "#9AE8FF", "#9AE8FF"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

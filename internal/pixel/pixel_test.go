@@ -55,6 +55,8 @@ func drawSpaceSceneForTest(c *dotCanvas, sc Scene, an spaceAnchor, pos, vel floa
 		drawNeonField(c, an, st)
 	case SceneRain:
 		drawRainField(c, an, st)
+	case SceneShore:
+		drawShoreField(c, an, st)
 	case SceneCurrents:
 		drawCurrentsField(c, an, st)
 	case SceneAurora:

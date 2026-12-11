@@ -29,6 +29,7 @@ const (
 	SceneNeon       Scene = "neon"       // synthwave grid
 	SceneAurora     Scene = "aurora"     // northern lights
 	SceneRain       Scene = "rain"       // rainstorm
+	SceneShore      Scene = "shore"      // a night shore; Enter lights the breakers bioluminescent blue
 	SceneSnow       Scene = "snow"       // snowfall / blizzard
 	SceneCurrents   Scene = "currents"   // flow field
 	SceneFireflies  Scene = "fireflies"  // wandering lights
@@ -79,6 +80,7 @@ var sceneOrder = []Scene{
 	SceneNeon,
 	SceneAurora,
 	SceneRain,
+	SceneShore,
 	SceneSnow,
 	SceneCurrents,
 	SceneFireflies,
@@ -149,6 +151,8 @@ func Alias(raw string) (Scene, bool) {
 		return SceneAurora, true
 	case "rain", "storm", "rainstorm", "thunder":
 		return SceneRain, true
+	case "shore", "waves", "surf", "beach", "tide", "seashore", "coast":
+		return SceneShore, true
 	case "snow", "blizzard", "winter", "snowfall":
 		return SceneSnow, true
 	case "currents", "current", "flow", "wind", "flowfield":
@@ -240,7 +244,7 @@ func Title(s Scene) string {
 		return "event horizon"
 	case SceneWarp, SceneEuropa, SceneQuasar, SceneSupernova, ScenePulsar, SceneBinary, SceneComet,
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
-		SceneRain, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings,
+		SceneRain, SceneShore, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings,
 		SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
 		SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
 		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
@@ -299,6 +303,8 @@ func Toast(s Scene) string {
 		return "✦ aurora · typing brightens the lights · Enter is a solar flare"
 	case s == SceneRain:
 		return "✦ rain · type harder for a downpour · Enter brings lightning"
+	case s == SceneShore:
+		return "✦ shore · typing raises the surf · Enter lights the breakers blue"
 	case s == SceneSnow:
 		return "✦ snow · type fast for a blizzard · Enter sends a gust"
 	case s == SceneCurrents:
