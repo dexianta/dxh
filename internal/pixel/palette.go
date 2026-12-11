@@ -537,6 +537,15 @@ const (
 	matEmberGlowFar // embers: the fire's faint light along the bottom edge
 	matEmberGlow    // embers: the fire's light over the fire, and Enter's glow
 	matEmberGlowHot // embers: Enter's glow at its brightest
+	matFireCore     // embers: the flame's white-yellow core, low over the logs
+	matFireYellow   // embers: the flame's yellow body
+	matFireOrange   // embers: the flame thinning to orange
+	matFireRed      // embers: the flame's red tips and torn-off wisps
+	matFireLog      // embers: a log's dark bark
+	matFireLogLit   // embers: firelight catching a log's edge
+	matFireCoal     // embers: the coal bed, glowing red
+	matFireCoalHot  // embers: the coal bed where it's hottest
+	matFireCoalDim  // embers: the coal bed's dull edges
 	// rocket: materials go here
 	matRocketWhite      // rocket: the stack's white skin
 	matRocketBlack      // rocket: the roll pattern's black panels
@@ -1114,6 +1123,15 @@ var pixelPaletteDark = [matCount][3]string{
 	matEmberGlowFar: {"#3A1D12", "#3A1D12", "#3A1D12"},
 	matEmberGlow:    {"#6E3418", "#6E3418", "#6E3418"},
 	matEmberGlowHot: {"#B5581F", "#B5581F", "#B5581F"},
+	matFireCore:     {"#FFF2C6", "#FFF2C6", "#FFF2C6"},
+	matFireYellow:   {"#FFC845", "#FFC845", "#FFC845"},
+	matFireOrange:   {"#F5852A", "#F5852A", "#F5852A"},
+	matFireRed:      {"#C23E1C", "#C23E1C", "#C23E1C"},
+	matFireLog:      {"#3A2419", "#3A2419", "#3A2419"},
+	matFireLogLit:   {"#6B3219", "#6B3219", "#6B3219"},
+	matFireCoal:     {"#A8321A", "#A8321A", "#A8321A"},
+	matFireCoalHot:  {"#EE7426", "#EE7426", "#EE7426"},
+	matFireCoalDim:  {"#5E1E12", "#5E1E12", "#5E1E12"},
 	// rocket
 	matRocketWhite:      {"#E8EBF0", "#E8EBF0", "#E8EBF0"},
 	matRocketBlack:      {"#4A4F58", "#4A4F58", "#4A4F58"},

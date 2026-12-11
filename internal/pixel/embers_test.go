@@ -158,7 +158,7 @@ func TestEmbersStrips(t *testing.T) {
 	{
 		var s Motion
 		warm(&s)
-		crop := image.Rect(int(an.cx-80)*4, (rows*4-110)*4, int(an.cx+80)*4, rows*4*4)
+		crop := image.Rect(int(an.cx-56)*4, (rows*4-84)*4, int(an.cx+56)*4, rows*4*4)
 		var zs []*image.RGBA
 		for range 4 {
 			zs = append(zs, emberZoom(shot(&s, SceneEmbers), crop, 3))
@@ -214,7 +214,7 @@ func emberPaceReport() string {
 		if cols == 184 {
 			an = proseAnchor(cols, 2, 40)
 		}
-		for _, sc := range []Scene{SceneEmbers, SceneRain} {
+		for _, sc := range []Scene{SceneEmbers, SceneRain, SceneRocket} {
 			for _, mode := range []string{"idle", "typing", "enter"} {
 				var mo Motion
 				for range 200 {
@@ -412,10 +412,10 @@ func TestEmbersOpensSurvivesAndReads(t *testing.T) {
 		for v := 0.0; v <= MaxVel; v += 0.02 {
 			mo := Motion{Seed: seed, Pos: 400, Drift: 60, Vel: v, Typed: v}
 			r := mo.Readout(SceneEmbers, nil)
-			if len([]rune(r)) > 30 || !strings.HasPrefix(r, "embers · ") {
+			if len([]rune(r)) > 30 || !strings.HasPrefix(r, "bonfire · ") {
 				t.Fatalf("readout %q", r)
 			}
-			if got, want := mo.Trivia(SceneEmbers) == embersRoaringNote, r == "embers · roaring"; got != want {
+			if got, want := mo.Trivia(SceneEmbers) == embersRoaringNote, r == "bonfire · roaring"; got != want {
 				t.Errorf("seed %#x vel %.2f: roaring note %v but readout %q", seed, v, got, r)
 			}
 		}
