@@ -31,7 +31,7 @@ const (
 	SceneRain       Scene = "rain"       // rainstorm
 	SceneShore      Scene = "shore"      // a night shore; Enter lights the breakers bioluminescent blue
 	ScenePond       Scene = "pond"       // rain on a still pond at night, rings spreading; Enter: a carp rises
-	SceneEmbers     Scene = "embers"     // embers drifting up from a fire just out of frame; Enter: a log settles
+	SceneEmbers     Scene = "embers"     // a bonfire: crossed logs, flickering flames, embers rising; Enter: a gust of wind
 	SceneRocket     Scene = "rocket"     // a Saturn V climbing to orbit in about 12 minutes, then a coast: a 15-minute loop; Enter: the engines flare
 	SceneSnow       Scene = "snow"       // snowfall / blizzard
 	SceneCurrents   Scene = "currents"   // flow field
