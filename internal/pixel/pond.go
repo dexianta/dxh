@@ -166,7 +166,7 @@ func drawPondField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	// The far bank: a faint dotted line with a gentle lie to it.
 	bankSalt := st.mix(pondSalt + 2)
 	c.use(matPondBank)
-	for x := 0; x < sw; x += 6 {
+	for x := 0; x < sw; x += 4 {
 		y := v.bank - math.Round(float64(2*noise1(float64(x)*0.025, bankSalt)))
 		c.set(x, int(y), inkFar)
 	}
@@ -195,10 +195,14 @@ func drawPondField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	n := int(math.Min(pondMaxLanes, v.w*(v.bottom-v.bank)/pondLaneArea))
 	gate, lifeS, gapS, phaseS := st.mix(pondSalt+10), st.mix(pondSalt+11), st.mix(pondSalt+12), st.mix(pondSalt+13)
 	xs, ys, innerS, streakS, dashS := st.mix(pondSalt+14), st.mix(pondSalt+15), st.mix(pondSalt+16), st.mix(pondSalt+17), st.mix(pondSalt+18)
-	drop := func(i int, k float64, age, life float64) pondDrop {
+	drop := func(i int, k, thr, age, life float64) pondDrop {
 		id := i*104729 + int(wrapModF(k, pondWrap))*7919
 		d := pondDrop{id: id, age: age, life: life}
-		d.x = hash01(id, xs) * v.w
+		// Where it lands across the pond: the lanes falling at any intensity start out evenly
+		// spread (their thresholds are), and each drop steps on by the golden ratio from the
+		// last, give or take, so the rings land all over rather than bunching by chance.
+		u := float64(float64(thr+0.1)*6.25) + float64(wrapModF(k, pondWrap)*0.6180339887) + float64(0.12*(hash01(id, xs)-0.5))
+		d.x = wrapModF(u, 1) * v.w
 		d.y = v.bank + 3 + float64((v.bottom-v.bank-5)*math.Pow(hash01(id, ys), 0.75))
 		d.inner = hash01(id, innerS) < pondInner
 		d.vis = hash01(id, streakS) < pondStreak
@@ -208,22 +212,24 @@ func drawPondField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		// Lanes join the rain at evenly spread thresholds (a golden-ratio sequence), so every
 		// showing has as many drops falling at rest; which lanes those are varies.
 		thr := wrapModF(float64(float64(i)*0.6180339887)+hash01(0, gate), 1) - 0.1
-		life := pondLifeMin + float64((pondLifeMax-pondLifeMin)*hash01(i, lifeS))
-		period := life * (1.3 + float64(1.7*hash01(i, gapS)))
-		t := tau + float64(period*hash01(i, phaseS))
+		life := pondLifeMin + float64((pondLifeMax-pondLifeMin)*wrapModF(float64(float64(i)*0.5698402910)+hash01(0, lifeS), 1))
+		period := life * (1.3 + float64(1.7*wrapModF(float64(float64(i)*0.4142135624)+hash01(0, gapS), 1)))
+		// Phases spread evenly too (a second low-discrepancy sequence), so the rain is never
+		// bunched in time: any moment, a fresh one included, has its share of rings.
+		t := tau + float64(period*wrapModF(float64(float64(i)*0.7548776662)+hash01(0, phaseS), 1))
 		k := math.Floor(t / period)
 		age := t - float64(k*period)
 		// This lane's current ring, if it was raining hard enough when it landed.
 		if age < life {
 			lvl := smoothstep(thr, thr+pondGate, pondIntensity(pondVelBack(st.typed, age)))
 			if lvl > 0 {
-				drawPondRing(plot, drop(i, k, age, life), lvl, v, dashS)
+				drawPondRing(plot, drop(i, k, thr, age, life), lvl, v, dashS)
 			}
 		}
 		// The next drop, falling (only a few show at all, faintly).
 		if ahead := period - age; ahead < 1.6 {
 			if lvl := smoothstep(thr, thr+pondGate, pondIntensity(st.typed)); lvl > 0.5 {
-				if d := drop(i, k+1, -ahead, life); d.vis {
+				if d := drop(i, k+1, thr, -ahead, life); d.vis {
 					fall := 12 + float64(10*v.scale(d.y))
 					tip := d.y - float64(fall*ahead)
 					c.use(matPondStreak)
@@ -281,7 +287,7 @@ func pondCarpFor(st ambientState, an spaceAnchor, v pondView) pondCarp {
 	seed := int(st.eventPos)
 	ek := st.eventKey()
 	lo, hi := math.Max(v.w*0.06, an.cx-an.r), math.Min(v.w*0.94, an.cx+an.r)
-	x := an.cx + float64((hash01(seed, st.mix(pondSalt+30))-0.5)*float64(an.r*1.2))
+	x := an.cx + float64((hash01(seed, st.mix(pondSalt+30))-0.5)*float64(an.r*0.8))
 	y := v.bank + float64((v.bottom-v.bank)*(0.4+float64(0.32*hash01(seed, st.mix(pondSalt+31)))))
 	cp := pondCarp{x: clampF(x, lo, hi), y: y, dir: 1, tilt: 0.25 * st.vary(pondSalt+32, ek)}
 	if hash01(seed, st.mix(pondSalt+33)) < 0.5 {
@@ -340,6 +346,8 @@ func drawPondCarp(p pondPlot, an spaceAnchor, st ambientState, v pondView) {
 	if ac > pondGlintEnd && ac < pondCarpEnd {
 		g := (ac - pondGlintEnd) / (pondCarpEnd - pondGlintEnd)
 		reach := clampF(float64((v.bottom-v.bank)*0.95), 44, 150) * cp.s
+		// It spreads across the picture beside the prose (an.cx ± an.r), not under the chat text.
+		reach = math.Max(half*2, math.Min(reach, math.Min(cp.x-(an.cx-an.r), an.cx+an.r-cp.x)))
 		a := half + float64((reach-half)*g)
 		ink, mat, dens := inkNear, matPondFlash, 1.0
 		switch {
