@@ -327,18 +327,15 @@ func rectsHit(rs []warpRect, x, y int) bool {
 
 // spaceAnchorFor places europa / black-hole scenes in the biggest open area: the column to
 // the right of the prose (whose width is capped, so the anchor stays steady as text scrolls),
-// below the Sessions box and tip card. Narrow screens fall back to the chat's centre.
+// full height: the Sessions box and tip card float over it. Narrow screens fall back to the
+// chat's centre.
 func (m *Model) spaceAnchorFor(top, bottom int) pixel.Anchor {
 	gutter := timelineLeftGutter(m.width)
 	proseRight := gutter + 2 + min(94, m.width-gutter-6) + 3
 	openL, openR := proseRight, m.width-2
+	// The Sessions box and tip card float over the scene rather than pushing it down: the
+	// scene keeps the column's full height, and cells under a card are simply not drawn.
 	openTop := top
-	if m.sidebarEndY >= m.sidebarTopY && m.sidebarTopY >= top {
-		openTop = max(openTop, m.sidebarEndY+1)
-	}
-	if m.tipEndY >= m.tipTopY {
-		openTop = max(openTop, m.tipEndY+1)
-	}
 	if openR-openL >= 34 && bottom-openTop >= 10 {
 		cx := float64(openL+openR) / 2
 		cy := float64(openTop+bottom) / 2
