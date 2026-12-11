@@ -529,6 +529,7 @@ const (
 	matPondFlash   // pond: the carp's ring, at its brightest
 	matPondBig     // pond: the carp's ring, spreading
 	// embers: materials go here
+	// rocket: materials go here
 
 	matCount
 )
@@ -1063,6 +1064,7 @@ var pixelPaletteDark = [matCount][3]string{
 	matPondFlash:   {"#DCE8F8", "#DCE8F8", "#DCE8F8"},
 	matPondBig:     {"#9FB6D6", "#9FB6D6", "#9FB6D6"},
 	// embers
+	// rocket
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

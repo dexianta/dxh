@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/gif"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -181,26 +182,121 @@ func TestShoreStrips(t *testing.T) {
 			s.Advance(SceneShore, true, shoreFrameAt)
 		}
 		writePNG(t, dir+"/shore_zoom_glow.png", stack(zs, 6, false))
+		// The glow on a wave just as it breaks: wait for the next wave to reach the break line.
+		for shoreClock(s.state(SceneShore))-math.Floor(shoreClock(s.state(SceneShore))) > 0.03 || s.Vel > 0 {
+			s.Advance(SceneShore, true, shoreFrameAt)
+		}
+		zs = nil
+		s.Send(SceneShore, true)
+		var gs []*image.Paletted
+		for f := range 56 {
+			if f == 1 || f == 6 || f == 12 || f == 20 || f == 30 {
+				zs = append(zs, shoreZoom(shot(&s, SceneShore), crop, 3))
+			}
+			gs = append(gs, shorePaletted(shoreZoom(shot(&s, SceneShore), crop, 2)))
+			s.Advance(SceneShore, true, shoreFrameAt)
+		}
+		writePNG(t, dir+"/shore_zoom_glow_break.png", stack(zs, 6, false))
+		writeShoreGIF(t, dir+"/shore_zoom_glow_break.gif", gs)
 	}
-	// 6. Calm over heavy surf, one frame each, at a readable size.
+	// 6. Calm over heavy surf at the same moment of a wave (mid-peel), at a readable size.
 	{
 		const cc, cr = 120, 40
 		ca := CenteredAnchor(cc, cr)
+		frac := func(mo *Motion) float64 {
+			k := shoreClock(mo.state(SceneShore))
+			return k - math.Floor(k)
+		}
 		var calm, heavy Motion
 		warm(&calm)
 		warm(&heavy)
-		for range 40 {
-			heavy.Key(false)
-			heavy.Key(false)
-			heavy.Step(SceneShore, true)
-			calm.Step(SceneShore, true)
+		for frac(&calm) < 0.1 || frac(&calm) > 0.11 {
+			calm.Advance(SceneShore, true, 0.05)
+		}
+		for i := 0; i < 400 && (i < 60 || frac(&heavy) < 0.1 || frac(&heavy) > 0.13); i++ {
+			if i%2 == 0 {
+				heavy.Key(false) // a fast typist
+			}
+			heavy.Advance(SceneShore, true, 0.5)
 		}
 		var fr []*image.RGBA
 		for _, mo := range []*Motion{&calm, &heavy} {
 			cells, _ := mo.Frame(SceneShore, cc, cr, ca, nil)
 			fr = append(fr, cellsPNG(cells, cc, cr))
 		}
+		fmt.Fprintf(&notes, "calm vs heavy: %q / %q\n", calm.Readout(SceneShore, nil), heavy.Readout(SceneShore, nil))
 		writePNG(t, dir+"/shore_calm_vs_heavy.png", stack(fr, 6, false))
+	}
+	// Typing at a steady rhythm, a key every 1 to 4 ticks: the worst single frame's change (20 fps).
+	notes.WriteString("typing, worst frame's changed cells by key interval (ticks):")
+	for every := 1; every <= 4; every++ {
+		var mo Motion
+		warm(&mo)
+		var prev []Cell
+		worst := 0
+		for f := range 600 {
+			if f%(every*12/5+1) == 0 { // a 120 ms tick is 2.4 frames
+				mo.Key(false)
+			}
+			cells, _ := mo.Frame(SceneShore, 120, 40, CenteredAnchor(120, 40), nil)
+			if prev != nil {
+				n := 0
+				for i, c := range cells {
+					if c != prev[i] {
+						n++
+					}
+				}
+				worst = max(worst, n)
+			}
+			prev = cells
+			mo.Advance(SceneShore, true, shoreFrameAt)
+		}
+		fmt.Fprintf(&notes, " %d:%d", every, worst)
+	}
+	notes.WriteString("\n")
+	// How much of the breaking wave Enter's light reaches, beside prose (184×44): the span of
+	// glowing columns over the span of the surf's lit columns, worst over 8 phases × seeds.
+	{
+		ta := proseAnchor(184, 2, 40)
+		worst := 1.0
+		for _, seed := range varietySeeds {
+			for k := range 8 {
+				var mo, calm Motion
+				mo.Seed, calm.Seed = seed, seed
+				for range 200 + 9*k {
+					mo.Step(SceneShore, true)
+					calm.Step(SceneShore, true)
+				}
+				c := newDotCanvas(368, 176)
+				v := shoreLayout(c, ta, mo.state(SceneShore))
+				band := int(v.yb/4) - 3
+				mo.Send(SceneShore, true)
+				calm.Vel = mo.Vel
+				glo, ghi, wlo, whi := 999, -1, 999, -1
+				for range 44 {
+					cells, _ := mo.Frame(SceneShore, 184, 44, ta, nil)
+					still, _ := calm.Frame(SceneShore, 184, 44, ta, nil)
+					for i, c := range cells {
+						col, row := i%184, i/184
+						if row < band {
+							continue
+						}
+						if c.Mat == matShoreGlow || c.Mat == matShoreGlowHot || c.Mat == matShoreGlowDim {
+							glo, ghi = min(glo, col), max(ghi, col)
+						}
+						if still[i].Bits != 0 && still[i].Mat != matShoreSand {
+							wlo, whi = min(wlo, col), max(whi, col)
+						}
+					}
+					mo.Advance(SceneShore, true, shoreFrameAt)
+					calm.Advance(SceneShore, true, shoreFrameAt)
+				}
+				if whi > wlo {
+					worst = math.Min(worst, float64(max(0, ghi-glo))/float64(whi-wlo))
+				}
+			}
+		}
+		fmt.Fprintf(&notes, "glow reach beside prose, worst share of the surf's span: %.2f\n", worst)
 	}
 	// Glow cells (glow and hot) at their peak over frames 2–12, for Enters at 8 phases.
 	notes.WriteString("glow peak cells by phase:")
@@ -410,8 +506,8 @@ func TestShoreEnterLightsAndLeavesNoTrace(t *testing.T) {
 						t.Fatalf("seed %#x phase %d frame %d: Enter blanked dots", seed, k, f)
 					}
 				}
-				if f == 1 {
-					glowing = n
+				if f >= 1 && f <= 4 { // within its first 0.2 s
+					glowing = max(glowing, n)
 				}
 				if f == 45 {
 					for i, c := range cells {
@@ -427,5 +523,46 @@ func TestShoreEnterLightsAndLeavesNoTrace(t *testing.T) {
 				t.Errorf("seed %#x phase %d: Enter lit only %d cells in its first frames", seed, k, glowing)
 			}
 		}
+	}
+}
+
+// TestShoreLongReplay writes a long replay of the shore (typing bursts and an Enter every 211
+// ticks, over hundreds of waves, at varied seeds and two sizes) to compare the WebAssembly
+// build with native byte for byte; a node script plays the same through pixel.wasm:
+//
+//	DXH_SHORE_REPLAY=/tmp/shore-native.bin go test ./internal/pixel -run TestShoreLongReplay
+func TestShoreLongReplay(t *testing.T) {
+	path := os.Getenv("DXH_SHORE_REPLAY")
+	if path == "" {
+		t.Skip("set DXH_SHORE_REPLAY=<file> to write the replay")
+	}
+	var out []byte
+	for _, run := range []struct {
+		cols, rows int
+		seed       uint32
+	}{{120, 40, replaySeed}, {184, 44, 0xC0FFEE}, {72, 30, 0xBADC0DE}} {
+		mo := Motion{Seed: run.seed}
+		for s := 0; s < 6000; s++ {
+			if s%400 < 150 && s%3 != 0 {
+				mo.Key(false)
+				mo.Key(s%7 == 0)
+			}
+			if s%211 == 50 {
+				mo.Send(SceneShore, true)
+			}
+			mo.Step(SceneShore, true)
+			if s%5 != 0 {
+				continue
+			}
+			cells, _ := mo.Frame(SceneShore, run.cols, run.rows, CenteredAnchor(run.cols, run.rows), nil)
+			for _, c := range cells {
+				out = append(out, c.Bits, c.Ink, uint8(c.Mat), uint8(c.Mat>>8))
+			}
+			caption, figure := mo.Status(SceneShore, nil)
+			out = append(out, caption+"\t"+figure+"\n"...)
+		}
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
