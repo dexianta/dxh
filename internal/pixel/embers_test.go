@@ -468,3 +468,54 @@ func TestEmbersLongReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestEmbersZoomFrames writes 3× zooms of the fire, 20 consecutive 20 fps frames each, at
+// rest, fed flat out, and through a gust, with a GIF of each, for eyeballing the flicker:
+//
+//	DXH_EMBERS_ZOOM=/tmp/bonfire go test ./internal/pixel -run TestEmbersZoomFrames
+func TestEmbersZoomFrames(t *testing.T) {
+	dir := os.Getenv("DXH_EMBERS_ZOOM")
+	if dir == "" {
+		t.Skip("set DXH_EMBERS_ZOOM=<dir> to write zooms")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const cols, rows = 120, 40
+	an := CenteredAnchor(cols, rows)
+	v := emberLayout(newDotCanvas(cols*2, rows*4), an, ambientState{})
+	// The crop, in pixels (4 a dot): the fire and a little above.
+	x0, x1 := int(v.fx-v.R*1.5)*4, int(v.fx+v.R*1.5)*4
+	y0, y1 := int(v.by-v.H*1.9)*4, int(v.gy+8)*4
+	crop := image.Rect(x0, y0, x1, y1)
+	for _, mode := range []string{"rest", "fed", "gust"} {
+		var mo Motion
+		for i := range 200 {
+			if mode == "fed" && i > 120 {
+				mo.Key(false)
+				mo.Key(false)
+			}
+			mo.Step(SceneEmbers, true)
+		}
+		if mode == "gust" {
+			mo.Send(SceneEmbers, true)
+		}
+		var zs []*image.RGBA
+		var gs []*image.Paletted
+		for f := range 60 {
+			if mode == "fed" && f%2 == 0 {
+				mo.Key(false)
+			}
+			cells, _ := mo.Frame(SceneEmbers, cols, rows, an, nil)
+			z := emberZoom(cellsPNG(cells, cols, rows), crop, 3)
+			if f < 20 {
+				zs = append(zs, z)
+			}
+			gs = append(gs, emberPaletted(z))
+			mo.Advance(SceneEmbers, true, emberFrameAt)
+		}
+		writePNG(t, dir+"/zoom_"+mode+".png", emberGrid(zs, 5))
+		writePNG(t, dir+"/zoom_"+mode+"_first4.png", emberGrid(zs[:4], 2))
+		writeEmberGIF(t, dir+"/zoom_"+mode+".gif", gs)
+	}
+}

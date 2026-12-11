@@ -53,13 +53,13 @@ func emberLayout(c *dotCanvas, an spaceAnchor, st ambientState) emberView {
 	v := emberView{w: float64(c.w), top: an.chatTop, bottom: math.Min(an.chatBottom, float64(c.h))}
 	band := v.bottom - v.top
 	S := math.Min(an.r, float64(band*0.62))
-	v.R = clampF(float64(S*0.32), 10, 46)
+	v.R = clampF(float64(S*0.34), 10, 46)
 	v.fx = clampF(an.cx+float64(0.08*an.r*st.vary(emberSalt+1, 0)), v.R, v.w-v.R)
 	v.gy = v.bottom - clampF(float64(v.R*0.32), 4, 12)
-	v.by = v.gy - 1
-	v.W = float64(v.R * 0.62)
-	v.H = float64(v.R * 1.45)
-	v.tipY = v.by - float64(v.H*0.55)
+	v.by = v.gy - float64(v.R*0.12)
+	v.W = float64(v.R * 0.55)
+	v.H = float64(v.R * 1.7)
+	v.tipY = v.by - float64(v.H*0.6)
 	v.spread = float64(v.W * 0.55)
 	return v
 }
@@ -143,12 +143,12 @@ func drawEmbersField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	v.drawGlow(c, st, T, te)
 	v.drawBackSticks(c)
 	v.drawCoals(c, mask, st, T, gu)
+	v.drawFlames(c, mask, st, T, te, gu)
 	v.drawEmbers(c, mask, st, te)
 	if st.event > 0 {
 		v.drawGustEmbers(c, mask, an, st, gu)
 	}
-	v.drawFlames(c, mask, st, T, te, gu)
-	v.drawLogs(c, logs, T)
+	v.drawLogs(c, mask, logs, T)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -160,10 +160,10 @@ type fireLog struct{ x0, y0, x1, y1, th float64 }
 // frontLogs are the two crossed logs in front of the flames.
 func (v emberView) frontLogs() [2]fireLog {
 	R := v.R
-	th := clampF(float64(R*0.17), 3.5, 7)
+	th := clampF(float64(R*0.15), 4, 6.5)
 	return [2]fireLog{
-		{v.fx - float64(R*0.98), v.gy - float64(th*0.5), v.fx + float64(R*0.86), v.gy - float64(R*0.44), th},
-		{v.fx + float64(R*0.98), v.gy - float64(th*0.5), v.fx - float64(R*0.82), v.gy - float64(R*0.36), th},
+		{v.fx - float64(R*0.82), v.gy - float64(th*0.5), v.fx + float64(R*0.7), v.gy - float64(R*0.86), th},
+		{v.fx + float64(R*0.82), v.gy - float64(th*0.5), v.fx - float64(R*0.66), v.gy - float64(R*0.8), th},
 	}
 }
 
@@ -182,22 +182,30 @@ func (l fireLog) box(c *dotCanvas) (x0, y0, x1, y1 int) {
 	return
 }
 
-// fireMask marks the cells the front logs hold: nothing glowing is drawn in them, so each
-// log stays a dark silhouette in front of the fire (a cell shows its brightest dot's colour).
+// fireMask is where the front logs are, dot by dot. A cell shows one colour, its brightest
+// dot's, so a log can't be drawn dark over the fire in a cell it shares with flame. Cells
+// mostly log show bark and nothing else; at a log's edges, where the calm fire glows behind
+// it, its dots are left dark, a silhouette cut out of the light, and where nothing glows
+// behind, its bark is drawn.
 type fireMask struct {
-	cols, rows int
-	on         []bool
+	w, cols, rows int
+	log           []bool  // a front log covers the dot
+	logs          []uint8 // how many of the cell's dots a log covers
+	glow          []bool  // the calm fire glows in the cell
 }
 
-func newFireMask(c *dotCanvas, logs [2]fireLog) fireMask {
-	m := fireMask{cols: (c.w + 1) / 2, rows: (c.h + 3) / 4}
-	m.on = make([]bool, m.cols*m.rows)
+func newFireMask(c *dotCanvas, logs [2]fireLog) *fireMask {
+	m := &fireMask{w: c.w, cols: (c.w + 1) / 2, rows: (c.h + 3) / 4}
+	m.log = make([]bool, c.w*c.h)
+	m.logs = make([]uint8, m.cols*m.rows)
+	m.glow = make([]bool, m.cols*m.rows)
 	for _, l := range logs {
 		x0, y0, x1, y1 := l.box(c)
 		for y := y0; y <= y1; y++ {
 			for x := x0; x <= x1; x++ {
-				if l.dist(float64(x)+0.5, float64(y)+0.5) <= l.th/2 {
-					m.on[(y/4)*m.cols+x/2] = true
+				if !m.log[y*c.w+x] && l.dist(float64(x)+0.5, float64(y)+0.5) <= l.th/2 {
+					m.log[y*c.w+x] = true
+					m.logs[(y/4)*m.cols+x/2]++
 				}
 			}
 		}
@@ -205,35 +213,56 @@ func newFireMask(c *dotCanvas, logs [2]fireLog) fireMask {
 	return m
 }
 
-func (m fireMask) at(x, y int) bool {
-	if x < 0 || y < 0 || x/2 >= m.cols || y/4 >= m.rows {
+func (m *fireMask) cell(x, y int) int { return (y/4)*m.cols + x/2 }
+
+func (m *fireMask) in(x, y int) bool { return x >= 0 && y >= 0 && x < m.w && y/4 < m.rows }
+
+func (m *fireMask) isLog(x, y int) bool { return m.in(x, y) && m.log[y*m.w+x] }
+
+// solid reports whether a log fills most of the cell: it shows bark, and nothing glows there.
+func (m *fireMask) solid(x, y int) bool { return m.in(x, y) && m.logs[m.cell(x, y)] >= 4 }
+
+// bark reports whether the cell shows a log's bark: mostly log, or with no calm glow behind.
+func (m *fireMask) bark(x, y int) bool {
+	if !m.in(x, y) {
 		return false
 	}
-	return m.on[(y/4)*m.cols+x/2]
+	i := m.cell(x, y)
+	return m.logs[i] >= 4 || (m.logs[i] > 0 && !m.glow[i])
 }
 
-// put lights a dot like emberPut, outside the logs' cells.
-func (m fireMask) put(c *dotCanvas, x, y int, ink uint8, mat pixelMat) {
-	if m.at(x, y) {
+// put lights a dot like emberPut, but never on a log or where its bark shows.
+func (m *fireMask) put(c *dotCanvas, x, y int, ink uint8, mat pixelMat) {
+	if m.isLog(x, y) || m.bark(x, y) {
 		return
 	}
 	emberPut(c, x, y, ink, mat)
 }
 
+// glowPut lights a dot of the calm fire (coals, flames) off the logs, and marks its cell as
+// glowing behind them.
+func (m *fireMask) glowPut(c *dotCanvas, x, y int, ink uint8, mat pixelMat) {
+	if !m.in(x, y) || y >= len(m.log)/m.w || m.isLog(x, y) || m.solid(x, y) {
+		return
+	}
+	m.glow[m.cell(x, y)] = true
+	emberPut(c, x, y, ink, mat)
+}
+
 // drawLogs draws the front logs: dark bark, its upper edge catching the firelight where it
 // faces the flames, the light breathing with them.
-func (v emberView) drawLogs(c *dotCanvas, logs [2]fireLog, T float64) {
+func (v emberView) drawLogs(c *dotCanvas, m *fireMask, logs [2]fireLog, T float64) {
 	for li, l := range logs {
 		reach := 1.1 + float64(0.25*chrNoise(float64(T*0.8)+float64(li*17), emberSalt+60))
 		x0, y0, x1, y1 := l.box(c)
 		for y := y0; y <= y1; y++ {
 			for x := x0; x <= x1; x++ {
 				px, py := float64(x)+0.5, float64(y)+0.5
-				if l.dist(px, py) > l.th/2 {
+				if l.dist(px, py) > l.th/2 || !m.bark(x, y) {
 					continue
 				}
 				// The rim facing up into the fire, nearest the flames, is lit.
-				lit := l.dist(px, py+1.2) > l.th/2 && math.Abs(px-v.fx)/v.W < reach
+				lit := l.dist(px, py+1) > l.th/2 && math.Abs(px-v.fx)/v.W < float64(0.75*reach)
 				c.use(matFireLog)
 				ink := inkFar
 				if lit {
@@ -274,9 +303,9 @@ func (v emberView) drawBackSticks(c *dotCanvas) {
 
 // drawCoals lays the coal bed under the logs: a low mound glowing red to orange, its colour
 // drifting slowly across it as the coals breathe; Enter's gust makes them flare.
-func (v emberView) drawCoals(c *dotCanvas, m fireMask, st ambientState, T float64, gu fireGust) {
-	hw := float64(v.R * 0.78)
-	ch := clampF(float64(v.R*0.14), 2.5, 6)
+func (v emberView) drawCoals(c *dotCanvas, m *fireMask, st ambientState, T float64, gu fireGust) {
+	hw := float64(v.R * 0.66)
+	ch := clampF(float64(v.R*0.16), 3, 7)
 	salt := st.mix(emberSalt + 50)
 	for x := int(v.fx - hw); x <= int(v.fx+hw); x++ {
 		dx := (float64(x) + 0.5 - v.fx) / hw
@@ -291,11 +320,11 @@ func (v emberView) drawCoals(c *dotCanvas, m fireMask, st ambientState, T float6
 			heat += float64(0.25*(1-math.Abs((cx-v.fx)/hw))) + float64(0.5*gu.g*gu.s)
 			switch {
 			case heat > 0.95:
-				m.put(c, x, y, inkNear, matFireCoalHot)
+				m.glowPut(c, x, y, inkNear, matFireCoalHot)
 			case heat > 0.5:
-				m.put(c, x, y, inkNear, matFireCoal)
+				m.glowPut(c, x, y, inkNear, matFireCoal)
 			default:
-				m.put(c, x, y, inkMid, matFireCoalDim)
+				m.glowPut(c, x, y, inkMid, matFireCoalDim)
 			}
 		}
 	}
@@ -343,9 +372,9 @@ type fireTongue struct{ x, w, h, k float64 }
 // grow in (from nothing, so none pops) as typing feeds the fire. Each wanders slowly, so
 // neighbours merge and split, and its height breathes on a slow swell and a faster lick.
 func (v emberView) tongues(st ambientState, T, te float64) []fireTongue {
-	place := [fireTongues]float64{0, -0.5, 0.48, -0.85, 0.82, 0.18}
-	size := [fireTongues]float64{1, 0.78, 0.74, 0.55, 0.52, 0.86}
-	width := [fireTongues]float64{0.46, 0.4, 0.4, 0.32, 0.32, 0.36}
+	place := [fireTongues]float64{0, -0.58, 0.55, -0.98, 0.95, 0.3}
+	size := [fireTongues]float64{1, 0.72, 0.68, 0.5, 0.48, 0.82}
+	width := [fireTongues]float64{0.44, 0.37, 0.37, 0.28, 0.28, 0.32}
 	salt := st.mix(emberSalt + 40)
 	out := make([]fireTongue, 0, fireTongues)
 	for k := 0; k < fireTongues; k++ {
@@ -387,7 +416,7 @@ func (v emberView) wisps(st ambientState, T float64, ts []fireTongue) []fireWisp
 		t := ts[int(hash01(gen*31+j, salt+2)*float64(len(ts)))]
 		x := v.fx + t.x + float64(float64(t.w*0.6)*(2*hash01(gen*31+j, salt+3)-1))
 		y := v.by - float64(t.h*0.92) - float64(float64(v.H*0.35)*u)
-		r := float64(t.w*0.42) * (1 - float64(0.7*u))
+		r := float64(t.w*0.3) * (1 - float64(0.7*u))
 		if r > 0.8 {
 			out = append(out, fireWisp{x, y, r})
 		}
@@ -407,78 +436,84 @@ type fireField struct {
 	rowY   int
 	rowOff [fireTongues]float64 // each tongue's centre in the current row (from the fire's middle)
 	rowHW  [fireTongues]float64 // and its half-width there (0: the tongue doesn't reach it)
-	bodyHW float64
+	rowQ   [fireTongues]float64 // and how far up it the row is (0..1)
 }
 
 // row prepares the tongues' shape for dot row y: each sways on a slow wave and a faster lick
-// that travel up it, more the higher up, and tapers to a point at its tip.
+// that travel up it, more the higher up, and tapers from a full belly to a point at its tip.
 func (f *fireField) row(y int) {
 	f.rowY = y
 	h := f.v.by - (float64(y) + 0.5)
 	for i, t := range f.ts {
 		f.rowHW[i] = 0
-		if h < -1 || h >= t.h {
+		if h < -2 || h >= t.h {
 			continue
 		}
 		q := math.Max(0, h) / t.h
-		sw := chrNoise(float64(f.T*0.85)-h/17+float64(t.k*5.7), f.salt+3)
-		lk := chrNoise(float64(f.T*2.9)-h/7+float64(t.k*2.3), f.salt+4)
-		sway := float64(float64(t.w*1.05)*float64(q*math.Sqrt(q))*(2*sw-1)) + float64(float64(t.w*0.3)*q*(2*lk-1))
+		sw := chrNoise(float64(f.T*0.7)-h/19+float64(t.k*5.7), f.salt+3)
+		lk := chrNoise(float64(f.T*2.2)-h/8+float64(t.k*2.3), f.salt+4)
+		sway := float64(float64(t.w*1.1)*float64(q*math.Sqrt(q))*(2*sw-1)) + float64(float64(t.w*0.3)*q*(2*lk-1))
 		f.rowOff[i] = t.x + sway + float64(f.lean*float64(h*h)/f.v.H)
-		f.rowHW[i] = float64(t.w*math.Sqrt(1-q)) * (1 - float64(0.2*q)) * (1 + float64(0.25*(1-chrSmooth(0, 0.12, q))))
-	}
-	// The body low down, spanning the stack.
-	hb := float64(f.v.H * 0.28)
-	f.bodyHW = 0
-	if h < hb {
-		f.bodyHW = float64(f.v.W*1.02) * math.Sqrt(1-math.Max(0, h)/hb)
+		f.rowHW[i] = float64(t.w*(1-q)) * (1 + float64(1.1*q))
+		f.rowQ[i] = q
 	}
 }
 
-// at is the flame at dot x in the current row: heat > 0 where it's lit.
+// at is the flame at dot x in the current row: its heat, > 0 where it's lit.
 func (f *fireField) at(x int) float64 {
 	px := float64(x) + 0.5 - f.v.fx
 	py := float64(f.rowY) + 0.5
 	h := f.v.by - py
-	val := -1.0
-	if f.bodyHW > 0 {
-		val = 1 - math.Abs(px)/f.bodyHW
-	}
+	edge, heat := -1.0, 0.0
 	for i := range f.ts {
 		if hw := f.rowHW[i]; hw > 0 {
-			if s := 1 - math.Abs(px-f.rowOff[i])/hw; s > val {
-				val = s
+			s := 1 - math.Abs(px-f.rowOff[i])/hw
+			if s > edge {
+				edge = s
+			}
+			if hs := float64(s * (1.12 - float64(1.05*f.rowQ[i]))); hs > heat {
+				heat = hs
 			}
 		}
 	}
 	for _, w := range f.ws {
-		dx, dy := (px+f.v.fx-w.x)/w.r, (py-w.y)/float64(1.7*w.r)
-		if s := float64(0.85 * (1 - math.Sqrt(float64(dx*dx)+float64(dy*dy)))); s > val {
-			val = s
+		// A small flame of its own: round below, drawn up to a point.
+		dy := (py - w.y) / float64(2.2*w.r)
+		if dy < -1 || dy > 0.5 {
+			continue
+		}
+		hw := w.r
+		if dy < 0 {
+			hw = float64(w.r * (1 + dy))
+		} else {
+			hw = float64(w.r * math.Sqrt(1-float64(4*dy*dy)))
+		}
+		if s := 1 - math.Abs(px+f.v.fx-w.x)/math.Max(hw, 0.3); s > edge {
+			edge = s
+			heat = math.Max(heat, float64(0.3*s))
 		}
 	}
-	if val <= -0.5 {
+	if edge <= -0.6 {
 		return 0
 	}
 	// Turbulence carried upward on the flow clock: ragged edges that stream up, and the upper
 	// flame torn into scraps.
 	q := clampF(h/f.v.H, 0, 1.4)
-	n := chrNoise2((px+f.v.fx)/4.2, (py+f.F)/5.5, f.salt+5)
-	val += float64((0.22 + float64(0.5*q)) * (n - 0.5))
-	if val <= 0.06 {
+	n := chrNoise2((px+f.v.fx)/4.2, (py+f.F)/5.5, f.salt+5) - 0.5
+	if edge+float64((0.25+float64(0.5*q))*n) <= 0.05 {
 		return 0
 	}
-	return float64(val*(1.3-float64(0.85*q))) + f.heat
+	return math.Max(0.01, heat+float64(0.4*n)+f.heat)
 }
 
 // fireBand is a flame cell's colour at heat h.
 func fireBand(h float64) (uint8, pixelMat) {
 	switch {
-	case h > 0.92:
+	case h > 0.88:
 		return inkNear, matFireCore
-	case h > 0.6:
+	case h > 0.58:
 		return inkNear, matFireYellow
-	case h > 0.32:
+	case h > 0.3:
 		return inkNear, matFireOrange
 	}
 	return inkMid, matFireRed
@@ -487,7 +522,7 @@ func fireBand(h float64) (uint8, pixelMat) {
 // drawFlames draws the flames cell by cell: each dot lit where the flame is, each cell one
 // colour from its hottest dot. Under Enter's gust a second, leaning, stretched and hotter flame
 // is laid over the calm one (Enter only adds light).
-func (v emberView) drawFlames(c *dotCanvas, m fireMask, st ambientState, T, te float64, gu fireGust) {
+func (v emberView) drawFlames(c *dotCanvas, m *fireMask, st ambientState, T, te float64, gu fireGust) {
 	ts := v.tongues(st, T, te)
 	salt := st.mix(emberSalt + 41)
 	calm := &fireField{v: v, ts: ts, ws: v.wisps(st, T, ts), T: T, F: float64(T * fireFlow), salt: salt}
@@ -520,28 +555,49 @@ func (v emberView) drawFlames(c *dotCanvas, m fireMask, st ambientState, T, te f
 	cw := (x1-x0)/2 + 1
 	// One pass a cell row: sample the 4×2 dots of every cell along it, then colour each cell.
 	heat := make([]float64, cw*8)
+	var gheat []float64
+	if gust != nil {
+		gheat = make([]float64, cw*8)
+	}
 	for cy := y0; cy <= y1; cy += 4 {
 		for dy := 0; dy < 4; dy++ {
-			calm.row(cy + dy)
+			y := cy + dy
+			calm.row(y)
 			if gust != nil {
-				gust.row(cy + dy)
+				gust.row(y)
 			}
 			for x := x0; x < x0+cw*2; x++ {
-				hv := calm.at(x)
-				if gust != nil {
-					hv = math.Max(hv, gust.at(x))
+				j := ((x-x0)/2)*8 + dy*2 + (x-x0)%2
+				if float64(y) < v.top || y > y1 || x >= c.w || m.isLog(x, y) || m.solid(x, y) {
+					heat[j] = 0
+					if gust != nil {
+						gheat[j] = 0
+					}
+					continue
 				}
-				heat[((x-x0)/2)*8+dy*2+(x-x0)%2] = hv
+				heat[j] = calm.at(x)
+				if gust != nil {
+					gheat[j] = gust.at(x)
+				}
 			}
 		}
 		for i := 0; i < cw; i++ {
 			cx := x0 + i*2
-			if m.at(cx, cy) {
-				continue
-			}
 			top := 0.0
 			for _, hv := range heat[i*8 : i*8+8] {
 				top = math.Max(top, hv)
+			}
+			if top > 0 {
+				m.glow[m.cell(cx, cy)] = true
+			}
+			// The gust lays its flame over the calm one.
+			if gust != nil {
+				for d, hv := range gheat[i*8 : i*8+8] {
+					if hv > heat[i*8+d] {
+						heat[i*8+d] = hv
+					}
+					top = math.Max(top, hv)
+				}
 			}
 			if top <= 0 {
 				continue
@@ -551,8 +607,7 @@ func (v emberView) drawFlames(c *dotCanvas, m fireMask, st ambientState, T, te f
 				if heat[i*8+d] <= 0 {
 					continue
 				}
-				x, y := cx+d%2, cy+d/2
-				if y <= y1 && float64(y) >= v.top && x < c.w && ink >= c.at(x, y) {
+				if x, y := cx+d%2, cy+d/2; ink >= c.at(x, y) {
 					c.use(mat)
 					c.set(x, y, ink)
 				}
@@ -567,7 +622,7 @@ func (v emberView) drawFlames(c *dotCanvas, m fireMask, st ambientState, T, te f
 // drawEmbers sends the embers up off the flame tips: n0 slots always burn; as many again
 // twice over light as typing feeds the fire (typing alone, so Enter never lights or puts out
 // an ember).
-func (v emberView) drawEmbers(c *dotCanvas, m fireMask, st ambientState, te float64) {
+func (v emberView) drawEmbers(c *dotCanvas, m *fireMask, st ambientState, te float64) {
 	clock := emberClock(st)
 	rise := v.tipY - v.top
 	if rise < 8 {
@@ -661,7 +716,7 @@ const emberGustOn = 1.2
 // drawGustEmbers is Enter's stream of extra embers: torn off the flames one after another
 // while the gust blows, each rising, swaying and cooling as embers do, and carried downwind.
 // All are gone before the gust's ticks run out.
-func (v emberView) drawGustEmbers(c *dotCanvas, m fireMask, an spaceAnchor, st ambientState, gu fireGust) {
+func (v emberView) drawGustEmbers(c *dotCanvas, m *fireMask, an spaceAnchor, st ambientState, gu fireGust) {
 	ek := int(st.eventPos)
 	salt := st.mix(emberSalt + 70)
 	n := 16 + int(float64(4*hash01(ek, salt)))
