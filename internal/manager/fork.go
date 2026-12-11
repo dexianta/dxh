@@ -1,0 +1,1475 @@
+package manager
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/store"
+)
+
+const (
+	// DefaultForkMaxUntrackedFileBytes skips individual untracked files larger than 10 MiB
+	// unless the user explicitly opts in, avoiding accidentally snapshotting dumps or builds.
+	DefaultForkMaxUntrackedFileBytes = 10 << 20
+
+	// maxPersistedHandoffBytes bounds tasks.pending_handoff in SQLite.
+	maxPersistedHandoffBytes = 24 << 10
+)
+
+// ForkPreflight describes repository state and potential warnings before forking.
+type ForkPreflight struct {
+	IsGitRepo      bool
+	HasCommits     bool
+	HasConflicts   bool
+	IsShallow      bool
+	UsesLFS        bool
+	MainRepoRoot   string
+	WorktreeTop    string
+	RelDir         string
+	Branch         string
+	BaseCommit     string
+	OriginURL      string
+	RootCommit     string
+	DirtyTracked   bool
+	UntrackedCount int
+	UntrackedBytes int64
+	LargeFiles     []string // repo-relative untracked paths > DefaultForkMaxUntrackedFileBytes
+	SecretFiles    []string // repo-relative untracked paths matching likely secret patterns
+	Warnings       []string
+}
+
+// GitSnapshot holds the immutable commit objects produced by SnapshotRepoState.
+type GitSnapshot struct {
+	MainRepoRoot string
+	WorktreeTop  string
+	CommonDir    string
+	RelDir       string
+	Branch       string
+	OriginURL    string
+	RootCommit   string
+	BaseCommit   string
+	WIPCommit    string // empty when working tree matched HEAD
+	TipCommit    string // WIPCommit if dirty, else BaseCommit
+	HasDirtyWIP  bool
+	DiffStat     string
+	SkippedFiles []string
+	UsesLFS      bool
+}
+
+// SnapshotOptions configures SnapshotRepoState.
+type SnapshotOptions struct {
+	IncludeLargeFiles bool
+	ExcludeSecrets    bool  // when true (default for remote transfers), skip untracked files matching looksLikeSecretFile
+	MaxFileBytes      int64 // 0 -> DefaultForkMaxUntrackedFileBytes
+}
+
+// ForkRequest describes a local session fork operation.
+type ForkRequest struct {
+	// Source identification (at most one of SourceTaskID or SourceSession; both empty = blank fork in Cwd).
+	SourceTaskID  string
+	SourceSession *discover.Session
+
+	// Fallback directory when no source is set.
+	Cwd string
+
+	// Target task overrides (empty = inherit from source / defaults).
+	Name           string
+	Harness        core.Harness
+	Model          string
+	Effort         string
+	PermissionMode core.PermissionMode
+
+	// Fork behavior.
+	Worktree          bool // true = isolated git worktree with dirty snapshot; false = shared folder
+	CarryContext      bool // true = carry path-rewritten conversation handoff
+	IncludeLargeFiles bool // true = include untracked files above DefaultForkMaxUntrackedFileBytes
+	AllowRunning      bool // true = allow snapshotting even if source task is currently running
+
+	// Optional initial prompt to dispatch immediately after creation.
+	Prompt string
+}
+
+// ForkResult reports the created task and workspace details.
+type ForkResult struct {
+	Task             core.Task
+	Branch           string
+	WorktreePath     string
+	UsedSharedFolder bool
+	Notes            []string
+}
+
+// GCResult summarizes /fork gc worktree cleanup.
+type GCResult struct {
+	Removed []string
+	Skipped []string // worktrees kept because active, dirty, or containing unmerged commits
+}
+
+// PreflightFork inspects cwd without mutating git state.
+func PreflightFork(ctx context.Context, cwd string) (ForkPreflight, error) {
+	var pf ForkPreflight
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return pf, errors.New("empty directory")
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+	}
+
+	top, err := runGitReadOnly(ctx, cwd, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return pf, nil // not a git repo
+	}
+	pf.IsGitRepo = true
+	pf.WorktreeTop = filepath.Clean(top)
+
+	commonDir, _ := resolveGitCommonDir(ctx, pf.WorktreeTop)
+	pf.MainRepoRoot = mainRepoRootFromCommonDir(pf.WorktreeTop, commonDir)
+
+	if prefix, err := runGitReadOnly(ctx, cwd, "rev-parse", "--show-prefix"); err == nil {
+		pf.RelDir = strings.Trim(strings.TrimSpace(prefix), "/")
+	}
+
+	if shallow, err := runGitReadOnly(ctx, pf.WorktreeTop, "rev-parse", "--is-shallow-repository"); err == nil && shallow == "true" {
+		pf.IsShallow = true
+		pf.Warnings = append(pf.Warnings, "shallow clone detected")
+	}
+
+	if head, err := runGitReadOnly(ctx, pf.WorktreeTop, "rev-parse", "--verify", "HEAD^{commit}"); err == nil && head != "" {
+		pf.HasCommits = true
+		pf.BaseCommit = head
+	}
+	if br, err := runGitReadOnly(ctx, pf.WorktreeTop, "rev-parse", "--abbrev-ref", "HEAD"); err == nil && br != "" && br != "HEAD" {
+		pf.Branch = br
+	}
+	if origin, err := runGitReadOnly(ctx, pf.WorktreeTop, "remote", "get-url", "origin"); err == nil {
+		pf.OriginURL = normalizeOriginURL(origin)
+	}
+	if pf.HasCommits {
+		pf.RootCommit = resolveFirstRootCommit(ctx, pf.WorktreeTop)
+	}
+
+	// Check unresolved merge conflicts.
+	if unmerged, err := runGitReadOnly(ctx, pf.WorktreeTop, "diff", "--name-only", "--diff-filter=U"); err == nil && strings.TrimSpace(unmerged) != "" {
+		pf.HasConflicts = true
+		pf.Warnings = append(pf.Warnings, "unresolved merge conflicts present")
+	}
+
+	// Check LFS usage in .gitattributes.
+	if attrData, err := os.ReadFile(filepath.Join(pf.WorktreeTop, ".gitattributes")); err == nil {
+		if strings.Contains(string(attrData), "filter=lfs") {
+			pf.UsesLFS = true
+			pf.Warnings = append(pf.Warnings, "Git LFS detected (checkout skips LFS smudge)")
+		}
+	}
+
+	// Check tracked modifications without touching the index.
+	if statusOut, err := runGitReadOnly(ctx, pf.WorktreeTop, "status", "--porcelain", "--untracked-files=no"); err == nil && strings.TrimSpace(statusOut) != "" {
+		pf.DirtyTracked = true
+	}
+
+	// Scan untracked non-ignored files for size & secret warnings.
+	if rawUntracked, err := runGitReadOnlyRaw(ctx, pf.WorktreeTop, "ls-files", "--others", "--exclude-standard", "-z"); err == nil && len(rawUntracked) > 0 {
+		for _, part := range bytes.Split(rawUntracked, []byte{0}) {
+			rel := string(part)
+			if rel == "" {
+				continue
+			}
+			full := filepath.Join(pf.WorktreeTop, filepath.FromSlash(rel))
+			info, statErr := os.Lstat(full)
+			if statErr != nil || info.IsDir() {
+				continue
+			}
+			pf.UntrackedCount++
+			pf.UntrackedBytes += info.Size()
+			if info.Size() > DefaultForkMaxUntrackedFileBytes {
+				pf.LargeFiles = append(pf.LargeFiles, rel)
+			}
+			if looksLikeSecretFile(rel) {
+				pf.SecretFiles = append(pf.SecretFiles, rel)
+			}
+		}
+	}
+	if len(pf.LargeFiles) > 0 {
+		pf.Warnings = append(pf.Warnings, fmt.Sprintf("%d untracked file(s) >10 MiB will be skipped by default", len(pf.LargeFiles)))
+	}
+	if len(pf.SecretFiles) > 0 {
+		pf.Warnings = append(pf.Warnings, fmt.Sprintf("%d untracked file(s) look like local secrets (%s)", len(pf.SecretFiles), strings.Join(pf.SecretFiles[:min(3, len(pf.SecretFiles))], ", ")))
+	}
+	return pf, nil
+}
+
+// SnapshotRepoState captures HEAD plus Git-visible working-tree changes into a synthetic WIP commit
+// using a temporary GIT_INDEX_FILE so the source repository's index, working tree, HEAD, and branch
+// are never modified.
+func SnapshotRepoState(ctx context.Context, cwd string, opts SnapshotOptions) (GitSnapshot, error) {
+	var snap GitSnapshot
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+	}
+
+	pf, err := PreflightFork(ctx, cwd)
+	if err != nil {
+		return snap, err
+	}
+	if !pf.IsGitRepo {
+		return snap, errors.New("not a git repository")
+	}
+	if !pf.HasCommits {
+		return snap, errors.New("repository has no commits yet (unborn HEAD)")
+	}
+	if pf.HasConflicts {
+		return snap, errors.New("repository has unresolved merge conflicts — resolve them before forking")
+	}
+	if pf.IsShallow {
+		return snap, errors.New("shallow clone cannot be safely forked — unshallow first")
+	}
+
+	commonDir, err := resolveGitCommonDir(ctx, pf.WorktreeTop)
+	if err != nil {
+		return snap, fmt.Errorf("resolve git common dir: %w", err)
+	}
+
+	snap = GitSnapshot{
+		MainRepoRoot: pf.MainRepoRoot,
+		WorktreeTop:  pf.WorktreeTop,
+		CommonDir:    commonDir,
+		RelDir:       pf.RelDir,
+		Branch:       pf.Branch,
+		OriginURL:    pf.OriginURL,
+		RootCommit:   pf.RootCommit,
+		BaseCommit:   pf.BaseCommit,
+		TipCommit:    pf.BaseCommit,
+		UsesLFS:      pf.UsesLFS,
+	}
+
+	// Resolve real index path (handles linked worktrees where .git is a file).
+	idxPath, err := runGitReadOnly(ctx, pf.WorktreeTop, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil || idxPath == "" {
+		idxPath, err = runGitReadOnly(ctx, pf.WorktreeTop, "rev-parse", "--git-path", "index")
+		if err != nil {
+			return snap, fmt.Errorf("resolve git index path: %w", err)
+		}
+		if !filepath.IsAbs(idxPath) {
+			idxPath = filepath.Join(pf.WorktreeTop, idxPath)
+		}
+	}
+
+	tmpDir, err := os.MkdirTemp("", "dxh-fork-idx-*")
+	if err != nil {
+		return snap, fmt.Errorf("create temp index dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	tmpIdx := filepath.Join(tmpDir, "index")
+	if err := copyFilePrivate(idxPath, tmpIdx); err != nil && !os.IsNotExist(err) {
+		return snap, fmt.Errorf("copy git index: %w", err)
+	}
+
+	maxBytes := opts.MaxFileBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultForkMaxUntrackedFileBytes
+	}
+
+	idxEnv := append(os.Environ(),
+		"GIT_INDEX_FILE="+tmpIdx,
+		"GIT_AUTHOR_NAME=dxh",
+		"GIT_AUTHOR_EMAIL=dxh@local",
+		"GIT_COMMITTER_NAME=dxh",
+		"GIT_COMMITTER_EMAIL=dxh@local",
+	)
+
+	// Stage tracked modifications & deletions into the temp index first.
+	if _, err := runGitWithEnv(ctx, pf.WorktreeTop, idxEnv, "add", "-u"); err != nil {
+		return snap, fmt.Errorf("stage tracked files into temp index: %w", err)
+	}
+
+	// Stage untracked non-ignored files, skipping oversized files unless explicitly included.
+	if rawUntracked, err := runGitReadOnlyRaw(ctx, pf.WorktreeTop, "ls-files", "--others", "--exclude-standard", "-z"); err == nil && len(rawUntracked) > 0 {
+		var toAdd []string
+		for _, part := range bytes.Split(rawUntracked, []byte{0}) {
+			rel := string(part)
+			if rel == "" {
+				continue
+			}
+			full := filepath.Join(pf.WorktreeTop, filepath.FromSlash(rel))
+			info, statErr := os.Lstat(full)
+			if statErr != nil || info.IsDir() {
+				continue
+			}
+			if !opts.IncludeLargeFiles && info.Size() > maxBytes {
+				snap.SkippedFiles = append(snap.SkippedFiles, rel)
+				continue
+			}
+			if opts.ExcludeSecrets && looksLikeSecretFile(rel) {
+				snap.SkippedFiles = append(snap.SkippedFiles, rel)
+				continue
+			}
+			toAdd = append(toAdd, rel)
+		}
+		if len(toAdd) > 0 {
+			if err := gitAddPathsFromStdin(ctx, pf.WorktreeTop, idxEnv, toAdd); err != nil {
+				return snap, fmt.Errorf("stage untracked files into temp index: %w", err)
+			}
+		}
+	}
+
+	treeSHA, err := runGitWithEnv(ctx, pf.WorktreeTop, idxEnv, "write-tree")
+	if err != nil {
+		return snap, fmt.Errorf("git write-tree: %w", err)
+	}
+	headTree, err := runGitReadOnly(ctx, pf.WorktreeTop, "rev-parse", "HEAD^{tree}")
+	if err != nil {
+		return snap, fmt.Errorf("resolve HEAD tree: %w", err)
+	}
+
+	if treeSHA != headTree {
+		wipSHA, err := runGitWithEnv(ctx, pf.WorktreeTop, idxEnv,
+			"commit-tree", treeSHA, "-p", pf.BaseCommit, "--no-gpg-sign", "-m", "dxh: fork WIP snapshot")
+		if err != nil {
+			return snap, fmt.Errorf("git commit-tree: %w", err)
+		}
+		snap.WIPCommit = wipSHA
+		snap.TipCommit = wipSHA
+		snap.HasDirtyWIP = true
+		if stat, err := runGitReadOnly(ctx, pf.WorktreeTop, "diff", "--stat", pf.BaseCommit, wipSHA); err == nil {
+			snap.DiffStat = strings.TrimSpace(stat)
+		}
+	}
+
+	return snap, nil
+}
+
+// MaterializeLocalWorktree checks out snap into a unique worktree under
+// <MainRepoRoot>/.dxh/worktrees/<slug> on branch dxh/fork-<slug>, restoring dirty changes
+// cleanly on top of BaseCommit.
+func MaterializeLocalWorktree(ctx context.Context, snap GitSnapshot, label string) (wtPath, workCwd, branch string, err error) {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+	}
+	if snap.MainRepoRoot == "" || snap.TipCommit == "" {
+		return "", "", "", errors.New("incomplete git snapshot")
+	}
+
+	if snap.CommonDir != "" {
+		ensureGitInfoExclude(snap.CommonDir, ".dxh/worktrees/")
+	}
+
+	wtBase := filepath.Join(snap.MainRepoRoot, ".dxh", "worktrees")
+	if err := os.MkdirAll(wtBase, 0o755); err != nil {
+		return "", "", "", fmt.Errorf("create worktree dir: %w", err)
+	}
+
+	env := append(os.Environ(), "GIT_LFS_SKIP_SMUDGE=1")
+	cleanLabel := strings.TrimSpace(label)
+	cleanLabel = strings.TrimPrefix(strings.TrimPrefix(cleanLabel, "fork:"), "fork-")
+	baseSlug := sanitizeWorktreeSlug(cleanLabel)
+	if !strings.HasPrefix(baseSlug, "fork-") {
+		baseSlug = "fork-" + baseSlug
+		if len(baseSlug) > 36 {
+			baseSlug = strings.TrimRight(baseSlug[:36], "-")
+		}
+	}
+
+	for i := 0; i < 50; i++ {
+		slug := baseSlug
+		if i > 0 {
+			slug = fmt.Sprintf("%s-%d", baseSlug, i+1)
+		}
+		candPath := filepath.Join(wtBase, slug)
+		candBranch := "dxh/" + slug
+		if _, statErr := os.Stat(candPath); statErr == nil {
+			continue
+		}
+		if _, refErr := runGitReadOnly(ctx, snap.MainRepoRoot, "show-ref", "--verify", "--quiet", "refs/heads/"+candBranch); refErr == nil {
+			continue
+		}
+		if _, addErr := runGitWithEnv(ctx, snap.MainRepoRoot, env, "worktree", "add", "-b", candBranch, candPath, snap.TipCommit); addErr != nil {
+			return "", "", "", fmt.Errorf("git worktree add: %w", addErr)
+		}
+		if snap.HasDirtyWIP && snap.BaseCommit != "" {
+			if _, resetErr := runGitWithEnv(ctx, candPath, env, "reset", "--mixed", snap.BaseCommit); resetErr != nil {
+				// Clean up worktree on reset failure.
+				_, _ = runGitWithEnv(ctx, snap.MainRepoRoot, env, "worktree", "remove", "--force", candPath)
+				return "", "", "", fmt.Errorf("restore dirty working tree: %w", resetErr)
+			}
+		}
+		workDir := candPath
+		if snap.RelDir != "" {
+			sub := filepath.Join(candPath, filepath.FromSlash(snap.RelDir))
+			if st, statErr := os.Stat(sub); statErr == nil && st.IsDir() {
+				workDir = sub
+			}
+		}
+		return candPath, workDir, candBranch, nil
+	}
+	return "", "", "", fmt.Errorf("could not allocate unique fork worktree for %q", baseSlug)
+}
+
+// ForkTask creates a new independent session forked from an existing managed task or a
+// native-only discovered session, optionally snapshotting its git working tree into a new
+// isolated worktree and persisting a path-rewritten handoff context.
+func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, error) {
+	var res ForkResult
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var (
+		sourceName     string
+		sourceCwd      string
+		sourceHarness  core.Harness
+		sourceModel    string
+		sourceEffort   string
+		sourcePerm     core.PermissionMode
+		sourceTimeline []TimelineItem
+		sourceTaskID   string
+		sourceNativeID string
+		sourceRunning  bool
+	)
+
+	if req.SourceTaskID != "" {
+		m.mu.RLock()
+		mt, ok := m.tasks[req.SourceTaskID]
+		if !ok {
+			m.mu.RUnlock()
+			return res, fmt.Errorf("source task %q not found", req.SourceTaskID)
+		}
+		sourceTaskID = mt.task.ID
+		sourceNativeID = mt.nativeID
+		sourceName = mt.task.Name
+		sourceCwd = mt.task.Cwd
+		sourceHarness = mt.task.ActiveHarness
+		sourceModel = mt.task.Model
+		sourceEffort = mt.task.Effort
+		sourcePerm = mt.task.PermissionMode
+		sourceRunning = mt.task.State == core.StateRunning
+		if req.CarryContext && len(mt.timeline) > 0 {
+			// Deep-copy TimelineItem (including mutable *ToolEntry) while holding m.mu.RLock
+			// so concurrent adapter tool updates cannot race with BuildForkHandoff.
+			sourceTimeline = deepCopyTimeline(mt.timeline)
+		}
+		m.mu.RUnlock()
+		// If the managed task is backed by a native session and has sparse/no local turns in memory,
+		// hydrate from the native transcript so the fork gets full conversation history.
+		if req.CarryContext && sourceNativeID != "" && countConversationTurns(sourceTimeline) < 2 {
+			s := discover.Session{
+				Harness:    sourceHarness,
+				SessionID:  sourceNativeID,
+				Cwd:        sourceCwd,
+				Transcript: discover.LocateTranscript(sourceHarness, sourceNativeID),
+			}
+			if hist := discover.HydrateHistory(ctx, s, 120); len(hist) > 0 {
+				sourceTimeline = historyToTimeline(sourceHarness, hist)
+			}
+		}
+	} else if req.SourceSession != nil {
+		s := *req.SourceSession
+		sourceName = strings.TrimSpace(s.Title)
+		sourceCwd = strings.TrimSpace(s.Cwd)
+		sourceHarness = s.Harness
+		sourceModel = strings.TrimSpace(s.Model)
+		sourceEffort = strings.TrimSpace(s.Effort)
+		if req.CarryContext {
+			if s.Transcript == "" {
+				s.Transcript = discover.LocateTranscript(s.Harness, s.SessionID)
+			}
+			hist := discover.HydrateHistory(ctx, s, 120)
+			sourceTimeline = historyToTimeline(s.Harness, hist)
+		}
+	} else {
+		sourceCwd = strings.TrimSpace(req.Cwd)
+	}
+
+	if sourceRunning && !req.AllowRunning {
+		return res, errors.New("source session is currently running — wait for the turn to finish (or cancel it) before forking")
+	}
+
+	if sourceCwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			sourceCwd = wd
+		} else {
+			sourceCwd = "."
+		}
+	}
+	if abs, err := filepath.Abs(sourceCwd); err == nil {
+		sourceCwd = abs
+	}
+
+	harness := req.Harness
+	if harness == "" {
+		harness = sourceHarness
+	}
+	if harness == "" {
+		harness = core.HarnessAgy
+	}
+	model := strings.TrimSpace(req.Model)
+	effort := strings.TrimSpace(req.Effort)
+	if model == "" && harness == sourceHarness {
+		model = sourceModel
+		if effort == "" {
+			effort = sourceEffort
+		}
+	}
+	model, effort = discover.ProfileFor(harness).NormalizeModelEffort(model, effort)
+
+	permMode := req.PermissionMode
+	if permMode == "" {
+		permMode = sourcePerm
+	}
+	if permMode == "" {
+		permMode = m.ProviderPermissions(harness).DefaultMode
+	}
+	if permMode == "" {
+		permMode = core.PermAuto
+	}
+
+	name := strings.TrimSpace(req.Name)
+	customNamed := name != ""
+	if name == "" {
+		if sourceName != "" {
+			name = trimTaskName("fork: " + sourceName)
+		} else {
+			name = fmt.Sprintf("%s-%s", filepath.Base(sourceCwd), string(harness))
+		}
+	}
+
+	targetCwd := sourceCwd
+	sourceTop := sourceCwd
+	targetTop := sourceCwd
+	var snap GitSnapshot
+	usedWorktree := false
+
+	if req.Worktree {
+		m.forkMu.Lock()
+		defer m.forkMu.Unlock()
+		pf, pfErr := PreflightFork(ctx, sourceCwd)
+		if pfErr != nil {
+			return res, pfErr
+		}
+		if !pf.IsGitRepo {
+			res.UsedSharedFolder = true
+			res.Notes = append(res.Notes, "Not a git repository — forked in shared folder.")
+		} else if !pf.HasCommits {
+			res.UsedSharedFolder = true
+			res.Notes = append(res.Notes, "Repository has no commits yet — forked in shared folder.")
+		} else {
+			var snapErr error
+			snap, snapErr = SnapshotRepoState(ctx, sourceCwd, SnapshotOptions{
+				IncludeLargeFiles: req.IncludeLargeFiles,
+			})
+			if snapErr != nil {
+				return res, snapErr
+			}
+			wtPath, workCwd, branch, matErr := MaterializeLocalWorktree(ctx, snap, name)
+			if matErr != nil {
+				return res, matErr
+			}
+			targetCwd = workCwd
+			sourceTop = snap.WorktreeTop
+			targetTop = wtPath
+			res.WorktreePath = wtPath
+			res.Branch = branch
+			usedWorktree = true
+			if len(snap.SkippedFiles) > 0 {
+				res.Notes = append(res.Notes, fmt.Sprintf("Skipped %d large untracked file(s) (>10 MiB): %s",
+					len(snap.SkippedFiles), strings.Join(snap.SkippedFiles[:min(3, len(snap.SkippedFiles))], ", ")))
+			}
+			if snap.UsesLFS {
+				res.Notes = append(res.Notes, "Git LFS detected — checkout skipped LFS smudge.")
+			}
+		}
+	} else {
+		res.UsedSharedFolder = true
+		if pf, err := PreflightFork(ctx, sourceCwd); err == nil && pf.IsGitRepo {
+			snap.MainRepoRoot = pf.MainRepoRoot
+			snap.WorktreeTop = pf.WorktreeTop
+			snap.RelDir = pf.RelDir
+			snap.Branch = pf.Branch
+			snap.OriginURL = pf.OriginURL
+			snap.BaseCommit = pf.BaseCommit
+			sourceTop = pf.WorktreeTop
+			targetTop = pf.WorktreeTop
+		}
+	}
+
+	now := time.Now()
+	forkID := newID("fk")
+	repoName := filepath.Base(sourceCwd)
+	if snap.MainRepoRoot != "" {
+		repoName = filepath.Base(snap.MainRepoRoot)
+	}
+	origin := &core.ForkedFrom{
+		SourcePeer:     "local",
+		SourceCwd:      sourceCwd,
+		SourceRelDir:   snap.RelDir,
+		SourceRepo:     repoName,
+		OriginURL:      snap.OriginURL,
+		SourceBranch:   snap.Branch,
+		BaseCommit:     snap.BaseCommit,
+		WIPCommit:      snap.WIPCommit,
+		SourceTaskID:   sourceTaskID,
+		SourceTaskName: sourceName,
+		Isolated:       false,
+		ForkID:         forkID,
+		ForkedAt:       now,
+	}
+
+	var handoff string
+	var seedHistory []core.ForkHistoryItem
+	if req.CarryContext {
+		seedHistory = ExtractForkHistory(sourceTimeline, sourceTop, targetTop, 30)
+		handoff = BuildForkHandoff(ForkHandoffInput{
+			TaskName:    sourceName,
+			From:        sourceHarness,
+			Origin:      origin,
+			SourceTop:   sourceTop,
+			TargetTop:   targetTop,
+			TargetCwd:   targetCwd,
+			DiffStat:    snap.DiffStat,
+			Timeline:    sourceTimeline,
+			HasWorktree: usedWorktree,
+		})
+	} else if usedWorktree {
+		// Even in fresh-context mode, inject the workspace boundary so the agent never edits source.
+		handoff = forkBoundaryNotice(origin, sourceTop, targetTop, targetCwd)
+	}
+	handoff = clampStringBytes(handoff, maxPersistedHandoffBytes)
+
+	taskID := newID("t")
+	runID := newID("r")
+	task := core.Task{
+		ID:             taskID,
+		ParentTaskID:   "", // Keep independent: lineage lives in ForkedFrom.
+		Name:           name,
+		CustomName:     customNamed,
+		Cwd:            targetCwd,
+		ActiveHarness:  harness,
+		ActiveRunID:    runID,
+		Model:          model,
+		Effort:         effort,
+		PermissionMode: permMode,
+		State:          core.StateIdle,
+		ForkedFrom:     origin,
+		PendingHandoff: handoff,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	run := core.Run{
+		ID:        runID,
+		TaskID:    taskID,
+		Harness:   harness,
+		Cwd:       targetCwd,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := m.store.CreateTaskAndRun(task, run); err != nil {
+		return res, err
+	}
+
+	timeline := m.persistSeededHistory(taskID, runID, harness, seedHistory, now)
+
+	note := formatForkCreatedNote(origin, res.Branch, usedWorktree, req.CarryContext, res.Notes)
+	ev := core.Event{
+		TaskID:    taskID,
+		RunID:     runID,
+		Harness:   harness,
+		Type:      core.EventSystemNote,
+		Text:      note,
+		Timestamp: now,
+	}
+	_, _ = m.store.AppendEvent(ev)
+	timeline = append(timeline, TimelineItem{
+		Kind:      "system",
+		Harness:   harness,
+		Text:      note,
+		Timestamp: now,
+	})
+
+	mt := &managedTask{
+		task:           task,
+		runs:           []core.Run{run},
+		pendingHandoff: handoff,
+		lastActivity:   "Fork ready",
+		streamTextIdx:  -1,
+		streamThinkIdx: -1,
+		toolIndex:      make(map[string]int),
+		timeline:       timeline,
+	}
+
+	m.mu.Lock()
+	m.tasks[task.ID] = mt
+	m.writeStatusFileLocked()
+	m.mu.Unlock()
+
+	m.notify(task.ID, "tasks")
+	res.Task = task
+
+	if prompt := strings.TrimSpace(req.Prompt); prompt != "" {
+		if err := m.SendPrompt(task.ID, prompt); err != nil {
+			return res, fmt.Errorf("fork created (%s) but initial prompt failed: %w", task.ID, err)
+		}
+	}
+	return res, nil
+}
+
+// CreateForkedTask registers a pre-materialized forked task (e.g. received from a remote peer)
+// into Manager and SQLite atomically, seeding carried conversation history into the visible
+// timeline above the fork divider, without dispatching the initial prompt yet.
+// When forkReq is non-nil, task + run + fork_requests are committed in one SQLite transaction.
+func (m *Manager) CreateForkedTask(task core.Task, history []core.ForkHistoryItem, note string, forkReq *store.ForkRequestRecord) (core.Task, error) {
+	now := time.Now()
+	if task.ID == "" {
+		task.ID = newID("t")
+	}
+	if task.ActiveRunID == "" {
+		task.ActiveRunID = newID("r")
+	}
+	if task.CreatedAt.IsZero() {
+		task.CreatedAt = now
+	}
+	if task.UpdatedAt.IsZero() {
+		task.UpdatedAt = now
+	}
+	task.ParentTaskID = "" // Always independent; lineage lives in ForkedFrom.
+	task.State = core.StateIdle
+	task.PendingHandoff = clampStringBytes(task.PendingHandoff, maxPersistedHandoffBytes)
+
+	run := core.Run{
+		ID:        task.ActiveRunID,
+		TaskID:    task.ID,
+		Harness:   task.ActiveHarness,
+		Cwd:       task.Cwd,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if forkReq != nil {
+		fr := *forkReq
+		fr.TaskID = task.ID
+		fr.Status = "created"
+		if err := m.store.CreateTaskRunAndForkRequest(task, run, fr); err != nil {
+			return core.Task{}, err
+		}
+	} else {
+		if err := m.store.CreateTaskAndRun(task, run); err != nil {
+			return core.Task{}, err
+		}
+	}
+
+	timeline := m.persistSeededHistory(task.ID, run.ID, task.ActiveHarness, history, now)
+	if strings.TrimSpace(note) != "" {
+		ev := core.Event{
+			TaskID:    task.ID,
+			RunID:     run.ID,
+			Harness:   task.ActiveHarness,
+			Type:      core.EventSystemNote,
+			Text:      note,
+			Timestamp: now,
+		}
+		_, _ = m.store.AppendEvent(ev)
+		timeline = append(timeline, TimelineItem{
+			Kind:      "system",
+			Harness:   task.ActiveHarness,
+			Text:      note,
+			Timestamp: now,
+		})
+	}
+
+	mt := &managedTask{
+		task:           task,
+		runs:           []core.Run{run},
+		pendingHandoff: task.PendingHandoff,
+		lastActivity:   "Remote fork ready",
+		streamTextIdx:  -1,
+		streamThinkIdx: -1,
+		toolIndex:      make(map[string]int),
+		timeline:       timeline,
+	}
+
+	m.mu.Lock()
+	m.tasks[task.ID] = mt
+	m.writeStatusFileLocked()
+	m.mu.Unlock()
+
+	m.notify(task.ID, "tasks")
+	return task, nil
+}
+
+// TasksForSourcePeer returns snapshots of active tasks whose ForkedFrom.SourcePeerID matches peerID.
+func (m *Manager) TasksForSourcePeer(peerID string) []TaskSnapshot {
+	if strings.TrimSpace(peerID) == "" {
+		return nil
+	}
+	snaps := m.SortedSnapshots()
+	var out []TaskSnapshot
+	for _, s := range snaps {
+		if s.Task.ForkedFrom != nil && s.Task.ForkedFrom.SourcePeerID == peerID {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// Store returns the backing SQLite store owned by this Manager.
+func (m *Manager) Store() *store.Store {
+	return m.store
+}
+
+// AllLinkedNativeKeys returns every "<harness>:<native_session_id>" linked to any run of an active task,
+// preventing earlier runs from reappearing as stray discovered rows after /switch.
+func (m *Manager) AllLinkedNativeKeys() map[string]bool {
+	out := make(map[string]bool)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, mt := range m.tasks {
+		if mt.task.Archived {
+			continue
+		}
+		if mt.nativeID != "" {
+			out[string(mt.task.ActiveHarness)+":"+mt.nativeID] = true
+		}
+		for _, r := range mt.runs {
+			if r.NativeSessionID != "" {
+				out[string(r.Harness)+":"+r.NativeSessionID] = true
+			}
+		}
+	}
+	return out
+}
+
+// NormalizeOriginURL normalizes a git remote URL for cross-machine repo matching.
+func NormalizeOriginURL(raw string) string {
+	return normalizeOriginURL(raw)
+}
+
+// ForkHandoffInput configures BuildForkHandoff.
+type ForkHandoffInput struct {
+	TaskName    string
+	From        core.Harness
+	Origin      *core.ForkedFrom
+	SourceTop   string
+	TargetTop   string
+	TargetCwd   string
+	DiffStat    string
+	Timeline    []TimelineItem
+	HasWorktree bool
+}
+
+// BuildForkHandoff builds a bounded, path-rewritten handoff context for a forked session.
+func BuildForkHandoff(in ForkHandoffInput) string {
+	var b strings.Builder
+	if banner := forkBoundaryNotice(in.Origin, in.SourceTop, in.TargetTop, in.TargetCwd); banner != "" {
+		b.WriteString(banner)
+		b.WriteString("\n\n")
+	}
+
+	fromLabel := string(in.From)
+	if fromLabel == "" {
+		fromLabel = "previous"
+	}
+	fmt.Fprintf(&b, "Forked conversation context from %s session %q:\n\n", fromLabel, in.TaskName)
+
+	if len(in.Timeline) > 0 {
+		// Select the last 16 user/assistant messages so tool bursts from the final turn
+		// never crowd out earlier conversation history.
+		var msgs []TimelineItem
+		var lastTurnTools []TimelineItem
+		for _, item := range in.Timeline {
+			switch item.Kind {
+			case "user":
+				if strings.TrimSpace(item.Text) != "" {
+					msgs = append(msgs, item)
+					lastTurnTools = nil
+				}
+			case "assistant":
+				if strings.TrimSpace(item.Text) != "" {
+					msgs = append(msgs, item)
+				}
+			case "tool":
+				if item.Tool != nil {
+					lastTurnTools = append(lastTurnTools, item)
+				}
+			}
+		}
+		if len(msgs) > 16 {
+			msgs = msgs[len(msgs)-16:]
+		}
+		if len(msgs) > 0 {
+			b.WriteString("## Conversation history\n")
+			for _, item := range msgs {
+				if item.Kind == "user" {
+					txt := rewriteSourcePaths(truncateLine(item.Text, 600), in.SourceTop, in.TargetTop)
+					fmt.Fprintf(&b, "- User: %s\n", txt)
+				} else {
+					txt := rewriteSourcePaths(truncateLine(item.Text, 1200), in.SourceTop, in.TargetTop)
+					hName := string(item.Harness)
+					if hName == "" {
+						hName = fromLabel
+					}
+					fmt.Fprintf(&b, "- %s: %s\n", hName, txt)
+				}
+			}
+		}
+		if len(lastTurnTools) > 0 {
+			if len(lastTurnTools) > 6 {
+				lastTurnTools = lastTurnTools[len(lastTurnTools)-6:]
+			}
+			b.WriteString("\n## Recent tool actions\n")
+			for _, item := range lastTurnTools {
+				info := rewriteSourcePaths(truncateLine(item.Tool.Info, 160), in.SourceTop, in.TargetTop)
+				fmt.Fprintf(&b, "- Tool [%s] %s %s\n", item.Tool.Status, item.Tool.Name, info)
+			}
+		}
+	}
+
+	if in.DiffStat != "" {
+		b.WriteString("\n## Uncommitted changes carried into this fork\n")
+		ds := in.DiffStat
+		if len(ds) > 1000 {
+			ds = ds[:1000] + "\n..."
+		}
+		b.WriteString(ds + "\n")
+	} else if in.TargetCwd != "" {
+		gitCtx, cancel := context.WithTimeout(context.Background(), handoffGitTimeout)
+		defer cancel()
+		if out, err := runGitReadOnly(gitCtx, in.TargetCwd, "status", "--short"); err == nil && out != "" {
+			b.WriteString("\n## Working tree (git status --short)\n")
+			if len(out) > 800 {
+				out = out[:800] + "\n..."
+			}
+			b.WriteString(out + "\n")
+		}
+	}
+
+	return strings.TrimSpace(b.String())
+}
+
+func forkBoundaryNotice(origin *core.ForkedFrom, sourceTop, targetTop, targetCwd string) string {
+	if origin == nil {
+		return ""
+	}
+	srcDesc := origin.SourceCwd
+	if origin.SourcePeer != "" && origin.SourcePeer != "local" {
+		srcDesc = origin.SourcePeer + ":" + origin.SourceCwd
+	}
+	branchPart := ""
+	if origin.SourceBranch != "" {
+		branchPart = fmt.Sprintf(" (branch %s)", origin.SourceBranch)
+	}
+	if sourceTop != "" && targetTop != "" && filepath.Clean(sourceTop) != filepath.Clean(targetTop) {
+		return fmt.Sprintf("WORKSPACE BOUNDARY: This session is a fork of %s%s. Your working directory is %s. %s is the original checkout — do not read or modify files there.",
+			srcDesc, branchPart, targetCwd, sourceTop)
+	}
+	return fmt.Sprintf("Forked from %s%s.", srcDesc, branchPart)
+}
+
+func forkSystemPromptBanner(origin *core.ForkedFrom, cwd string) string {
+	if origin == nil || origin.SourceCwd == "" || cwd == "" {
+		return ""
+	}
+	// Only inject the strict "never edit original" rule when the fork is in a distinct worktree.
+	if filepath.Clean(origin.SourceCwd) == filepath.Clean(cwd) {
+		return ""
+	}
+	src := origin.SourceCwd
+	if origin.SourcePeer != "" && origin.SourcePeer != "local" {
+		src = origin.SourcePeer + ":" + origin.SourceCwd
+	}
+	return fmt.Sprintf("You are working in a forked worktree at %s. The original checkout (%s) is separate — keep all file reads and edits strictly inside %s.", cwd, src, cwd)
+}
+
+// rewriteSourcePaths replaces occurrences of the source worktree top-level path (both absolute
+// and ~-shortened) with targetTop so carried context doesn't point agents back at the source repo.
+func rewriteSourcePaths(text, sourceTop, targetTop string) string {
+	if text == "" || sourceTop == "" || targetTop == "" {
+		return text
+	}
+	src := filepath.Clean(sourceTop)
+	dst := filepath.Clean(targetTop)
+	if src == dst {
+		return text
+	}
+	out := strings.ReplaceAll(text, src, dst)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		homeClean := filepath.Clean(home)
+		if strings.HasPrefix(src, homeClean+string(filepath.Separator)) {
+			shortSrc := "~" + strings.TrimPrefix(src, homeClean)
+			shortDst := dst
+			if strings.HasPrefix(dst, homeClean+string(filepath.Separator)) {
+				shortDst = "~" + strings.TrimPrefix(dst, homeClean)
+			}
+			out = strings.ReplaceAll(out, shortSrc, shortDst)
+		}
+	}
+	return out
+}
+
+func formatForkCreatedNote(origin *core.ForkedFrom, branch string, usedWorktree, carriedContext bool, notes []string) string {
+	var parts []string
+	src := origin.SourceCwd
+	if origin.SourcePeer != "" && origin.SourcePeer != "local" {
+		src = origin.SourcePeer + ":" + origin.SourceCwd
+	}
+	if origin.SourceBranch != "" {
+		src += " (" + origin.SourceBranch + ")"
+	}
+	head := fmt.Sprintf("⑂ Forked from %s", src)
+	if usedWorktree && branch != "" {
+		head += fmt.Sprintf(" → branch %s", branch)
+	}
+	if carriedContext {
+		head += " · context ready for next prompt"
+	}
+	parts = append(parts, head)
+	parts = append(parts, notes...)
+	return strings.Join(parts, "\n")
+}
+
+// GCWorktrees removes orphaned worktrees under <repo>/.dxh/worktrees/ and ~/.dxh/repos/*/worktrees/.
+// A worktree is only considered orphaned when no active (unarchived) task references it and —
+// unless force is true — it has no uncommitted changes and no commits unique to its branch.
+func (m *Manager) GCWorktrees(ctx context.Context, repoDir string, force bool) (GCResult, error) {
+	var res GCResult
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+	}
+
+	m.forkMu.Lock()
+	defer m.forkMu.Unlock()
+
+	activeCwds := make(map[string]bool)
+	m.mu.RLock()
+	for _, mt := range m.tasks {
+		if mt.task.Archived {
+			continue
+		}
+		if mt.task.Cwd != "" {
+			activeCwds[filepath.Clean(mt.task.Cwd)] = true
+		}
+	}
+	m.mu.RUnlock()
+	// Also consult SQLite directly so worktrees owned by another process or recently committed are never removed.
+	if dbTasks, err := m.store.ListTasks(false); err == nil {
+		for _, t := range dbTasks {
+			if t.Cwd != "" {
+				activeCwds[filepath.Clean(t.Cwd)] = true
+			}
+		}
+	}
+
+	isActive := func(wtPath string) bool {
+		cleanWT := filepath.Clean(wtPath)
+		prefix := cleanWT + string(filepath.Separator)
+		for cwd := range activeCwds {
+			if cwd == cleanWT || strings.HasPrefix(cwd, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+
+	cleanDirGroup := func(parentRepo, wtBase string) {
+		entries, err := os.ReadDir(wtBase)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			wtPath := filepath.Join(wtBase, e.Name())
+			if isActive(wtPath) {
+				res.Skipped = append(res.Skipped, wtPath+" (active session)")
+				continue
+			}
+			if !force {
+				if dirty, err := runGitReadOnly(ctx, wtPath, "status", "--porcelain"); err == nil && dirty != "" {
+					res.Skipped = append(res.Skipped, wtPath+" (uncommitted changes)")
+					continue
+				}
+				if br, err := runGitReadOnly(ctx, wtPath, "rev-parse", "--abbrev-ref", "HEAD"); err == nil && br != "" && br != "HEAD" {
+					if hasUniqueCommits(ctx, parentRepo, br) {
+						res.Skipped = append(res.Skipped, wtPath+" (unmerged commits on "+br+")")
+						continue
+					}
+				}
+			}
+			args := []string{"worktree", "remove"}
+			if force {
+				args = append(args, "--force")
+			}
+			args = append(args, wtPath)
+			if _, err := runGitWithEnv(ctx, parentRepo, os.Environ(), args...); err != nil {
+				res.Skipped = append(res.Skipped, wtPath+" ("+err.Error()+")")
+				continue
+			}
+			res.Removed = append(res.Removed, wtPath)
+		}
+		_, _ = runGitWithEnv(ctx, parentRepo, os.Environ(), "worktree", "prune")
+	}
+
+	if strings.TrimSpace(repoDir) != "" {
+		if top, err := runGitReadOnly(ctx, repoDir, "rev-parse", "--show-toplevel"); err == nil {
+			commonDir, _ := resolveGitCommonDir(ctx, top)
+			mainRoot := mainRepoRootFromCommonDir(top, commonDir)
+			cleanDirGroup(mainRoot, filepath.Join(mainRoot, ".dxh", "worktrees"))
+		}
+	}
+
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		reposDir := filepath.Join(home, ".dxh", "repos")
+		if repoEntries, err := os.ReadDir(reposDir); err == nil {
+			for _, re := range repoEntries {
+				if !re.IsDir() {
+					continue
+				}
+				bare := filepath.Join(reposDir, re.Name(), "bare.git")
+				wtBase := filepath.Join(reposDir, re.Name(), "worktrees")
+				if _, statErr := os.Stat(bare); statErr == nil {
+					cleanDirGroup(bare, wtBase)
+				}
+			}
+		}
+	}
+
+	return res, nil
+}
+
+func hasUniqueCommits(ctx context.Context, repoDir, branch string) bool {
+	// List all local & remote branches except `branch`; check whether `branch` has commits not reachable from them.
+	out, err := runGitReadOnly(ctx, repoDir, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes")
+	if err != nil {
+		return true // fail safe
+	}
+	selfRef := "refs/heads/" + branch
+	var others []string
+	for _, ref := range strings.Split(out, "\n") {
+		ref = strings.TrimSpace(ref)
+		if ref == "" || ref == selfRef {
+			continue
+		}
+		others = append(others, ref)
+	}
+	if len(others) == 0 {
+		return true
+	}
+	args := []string{"rev-list", "--count", selfRef, "--not"}
+	args = append(args, others...)
+	cnt, err := runGitReadOnly(ctx, repoDir, args...)
+	if err != nil {
+		return true
+	}
+	return strings.TrimSpace(cnt) != "0"
+}
+
+func historyToTimeline(h core.Harness, hist []discover.HistoryMessage) []TimelineItem {
+	out := make([]TimelineItem, 0, len(hist))
+	for _, e := range hist {
+		switch e.Role {
+		case "user":
+			out = append(out, TimelineItem{
+				Kind:      "user",
+				Harness:   h,
+				Text:      e.Text,
+				Timestamp: e.Timestamp,
+			})
+		case "assistant":
+			out = append(out, TimelineItem{
+				Kind:      "assistant",
+				Harness:   h,
+				Text:      e.Text,
+				Timestamp: e.Timestamp,
+			})
+		case "tool":
+			out = append(out, TimelineItem{
+				Kind:    "tool",
+				Harness: h,
+				Tool: &ToolEntry{
+					Name:   e.ToolName,
+					Info:   e.ToolInfo,
+					Status: e.ToolState,
+				},
+				Timestamp: e.Timestamp,
+			})
+		}
+	}
+	return out
+}
+
+func resolveGitCommonDir(ctx context.Context, dir string) (string, error) {
+	out, err := runGitReadOnly(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err == nil && out != "" {
+		return filepath.Clean(out), nil
+	}
+	out, err = runGitReadOnly(ctx, dir, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(out) {
+		out = filepath.Join(dir, out)
+	}
+	return filepath.Clean(out), nil
+}
+
+func mainRepoRootFromCommonDir(top, commonDir string) string {
+	if commonDir != "" && filepath.Base(commonDir) == ".git" {
+		return filepath.Dir(commonDir)
+	}
+	return filepath.Clean(top)
+}
+
+func resolveFirstRootCommit(ctx context.Context, dir string) string {
+	out, err := runGitReadOnly(ctx, dir, "rev-list", "--max-parents=0", "HEAD")
+	if err != nil || out == "" {
+		return ""
+	}
+	lines := strings.Fields(out)
+	if len(lines) == 0 {
+		return ""
+	}
+	sort.Strings(lines)
+	return lines[0]
+}
+
+func normalizeOriginURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimSuffix(s, "/")
+	s = strings.TrimSuffix(s, ".git")
+	s = strings.TrimSuffix(s, "/")
+	// Normalize git@github.com:org/repo -> https://github.com/org/repo for matching.
+	if strings.HasPrefix(s, "git@") {
+		rest := strings.TrimPrefix(s, "git@")
+		if idx := strings.IndexByte(rest, ':'); idx > 0 {
+			s = "https://" + rest[:idx] + "/" + rest[idx+1:]
+		}
+	}
+	// Strip any embedded userinfo/credentials (e.g. https://token@github.com/...) so secrets never leak.
+	if u, err := url.Parse(s); err == nil && u.Scheme != "" && u.Host != "" {
+		u.User = nil
+		s = u.String()
+	}
+	return strings.ToLower(s)
+}
+
+func deepCopyTimeline(src []TimelineItem) []TimelineItem {
+	out := make([]TimelineItem, len(src))
+	for i, item := range src {
+		if item.Tool != nil {
+			cp := *item.Tool
+			item.Tool = &cp
+		}
+		out[i] = item
+	}
+	return out
+}
+
+func looksLikeSecretFile(rel string) bool {
+	base := strings.ToLower(filepath.Base(rel))
+	if base == ".env" || strings.HasPrefix(base, ".env.") {
+		return true
+	}
+	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".jks"} {
+		if strings.HasSuffix(base, ext) {
+			return true
+		}
+	}
+	return base == "id_rsa" || base == "id_ed25519" || base == "credentials.json" || base == "secrets.json"
+}
+
+func copyFilePrivate(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func runGitReadOnly(ctx context.Context, dir string, args ...string) (string, error) {
+	b, err := runGitReadOnlyRaw(ctx, dir, args...)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+func runGitReadOnlyRaw(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	full := append([]string{"--no-optional-locks", "-C", dir}, args...)
+	cmd := exec.CommandContext(ctx, "git", full...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, errors.New(msg)
+	}
+	return stdout.Bytes(), nil
+}
+
+func runGitWithEnv(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	full := append([]string{"-C", dir}, args...)
+	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd.Env = env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", errors.New(msg)
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+func gitAddPathsFromStdin(ctx context.Context, dir string, env []string, paths []string) error {
+	var in bytes.Buffer
+	for _, p := range paths {
+		in.WriteString(p)
+		in.WriteByte(0)
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "add", "--pathspec-from-file=-", "--pathspec-file-nul")
+	cmd.Env = env
+	cmd.Stdin = &in
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return errors.New(msg)
+	}
+	return nil
+}
+
+// ExtractForkHistory extracts up to maxMsgs user/assistant messages from timeline for seeding
+// into a forked session's visible chat history, rewriting source paths to targetTop.
+func ExtractForkHistory(timeline []TimelineItem, sourceTop, targetTop string, maxMsgs int) []core.ForkHistoryItem {
+	if maxMsgs <= 0 {
+		maxMsgs = 30
+	}
+	var all []core.ForkHistoryItem
+	for _, item := range timeline {
+		if item.Kind != "user" && item.Kind != "assistant" {
+			continue
+		}
+		txt := strings.TrimSpace(item.Text)
+		if txt == "" {
+			continue
+		}
+		txt = rewriteSourcePaths(txt, sourceTop, targetTop)
+		const maxPerMsg = 8000
+		if len(txt) > maxPerMsg {
+			txt = txt[:maxPerMsg] + "\n…"
+		}
+		all = append(all, core.ForkHistoryItem{
+			Kind:      item.Kind,
+			Harness:   item.Harness,
+			Text:      txt,
+			Timestamp: item.Timestamp,
+		})
+	}
+	if len(all) > maxMsgs {
+		all = all[len(all)-maxMsgs:]
+	}
+	return all
+}
+
+func countConversationTurns(timeline []TimelineItem) int {
+	n := 0
+	for _, item := range timeline {
+		if (item.Kind == "user" || item.Kind == "assistant") && strings.TrimSpace(item.Text) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Manager) persistSeededHistory(taskID, runID string, fallbackHarness core.Harness, history []core.ForkHistoryItem, fallbackTime time.Time) []TimelineItem {
+	if len(history) == 0 {
+		return nil
+	}
+	timeline := make([]TimelineItem, 0, len(history)+1)
+	for _, item := range history {
+		txt := strings.TrimSpace(item.Text)
+		if txt == "" {
+			continue
+		}
+		h := item.Harness
+		if h == "" {
+			h = fallbackHarness
+		}
+		ts := item.Timestamp
+		if ts.IsZero() {
+			ts = fallbackTime
+		}
+		evType := core.EventTextDelta
+		kind := "assistant"
+		if item.Kind == "user" {
+			evType = core.EventUserMessage
+			kind = "user"
+		}
+		_, _ = m.store.AppendEvent(core.Event{
+			TaskID:    taskID,
+			RunID:     runID,
+			Harness:   h,
+			Type:      evType,
+			Text:      txt,
+			Timestamp: ts,
+		})
+		if kind == "assistant" {
+			_, _ = m.store.AppendEvent(core.Event{
+				TaskID:    taskID,
+				RunID:     runID,
+				Harness:   h,
+				Type:      core.EventTurnDone,
+				Timestamp: ts,
+			})
+		}
+		timeline = append(timeline, TimelineItem{
+			Kind:      kind,
+			Harness:   h,
+			Text:      txt,
+			Timestamp: ts,
+		})
+	}
+	return timeline
+}
+
+func clampStringBytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	return s[:maxBytes]
+}

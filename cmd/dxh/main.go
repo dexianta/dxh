@@ -108,6 +108,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "server error: %v\n", err)
 			os.Exit(1)
 		}
+	case "peer":
+		if err := runPeerCLI(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "peer error: %v\n", err)
+			os.Exit(1)
+		}
 	case "doctor":
 		if err := runDoctor(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "doctor error: %v\n", err)
@@ -195,7 +200,7 @@ func runTUI() error {
 	if err != nil {
 		return err
 	}
-	releaseLock, sole := acquireTUILock(dbPath)
+	releaseLock, sole, confirmedLock := acquireExclusiveTUILock(dbPath)
 	st, err := store.Open(dbPath)
 	if err != nil {
 		releaseLock()
@@ -246,6 +251,7 @@ func runTUI() error {
 		mgr.RecoverInFlightWork()
 	}
 	model = tui.NewModel(mgr)
+	model.SetExclusiveLock(confirmedLock)
 	model.SeedPixel(uint32(time.Now().UnixNano())) // each launch's /pixel scenes differ in small details
 	if !sole {
 		bridgeNotice = strings.TrimSpace("Another dxh TUI is already running on " + shortHomeDir(dbPath) + "; sessions are not shared between the two. " + bridgeNotice)
@@ -515,6 +521,11 @@ func runDiscover(args []string) error {
 	case "server":
 		if err := runServer(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "server error: %v\n", err)
+			os.Exit(1)
+		}
+	case "peer":
+		if err := runPeerCLI(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "peer error: %v\n", err)
 			os.Exit(1)
 		}
 	case "status":

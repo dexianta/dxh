@@ -1,0 +1,308 @@
+# `dxh` Session Fork & Peer-to-Peer Spec
+
+## 1. Goal
+
+Make **`/fork`** a first-class primitive in `dxh` (replacing `/parallel`, keeping the `f` shortcut): branch any session — carrying its conversation context and Git-visible working-tree state — into a new, completely independent session either **locally** or on another registered **`dxh` peer** over the network.
+
+Core principles:
+- **Fork, don't migrate:** the source session's index, working tree, `HEAD`, and checked-out branch are never modified; the forked session runs independently with lightweight `ForkedFrom` lineage.
+- **Peer-to-peer, not client/daemon:** every `dxh` instance is a normal `dxh` owning its own SQLite DB lock (e.g. normal `dxh` in `tmux` on a Mac mini). Any two instances can register each other symmetrically (`laptop` ↔ `mini`).
+- **Clean disk & UI separation:** isolated remote forks live under `~/.dxh/repos/` and route to a dedicated **`⑂ Remote`** Catalog tab, while always displaying their exact origin (`laptop:~/code/dxh · branch`).
+
+---
+
+## 2. Non-Goals (v1)
+
+- Not live mid-turn process migration or KV-cache teleportation across machines.
+- Not continuous background filesystem sync or distributed locks between peers.
+- Not a separate `--headless` multi-process daemon mode in v1 (`dxh` uses a single-owner SQLite + in-memory `Manager` lock per `tui_lock.go`; run normal `dxh` in `tmux` on an always-on Mac mini).
+- Not raw directory copying (`node_modules`, build caches, submodules, Git LFS blobs, and native harness DBs stay local).
+- Not transferring native harness transcripts (`.claude` / `.codex` / `.gemini` internals) — structured handoff context is portable across machines *and* across harnesses.
+
+---
+
+## 3. Mental Model & Command Surface
+
+| Command | Shortcut | Behavior |
+| --- | --- | --- |
+| `/new` | `n` | Start a blank session from scratch |
+| `/fork` | `f` | Branch the current session (context + working-tree snapshot) locally or to `@<peer>` |
+| `/switch` | `s` | Hand off the current session in-place to another harness |
+| `/park` | — | Distill the current session into a saved Markdown brief |
+| `/peer` | — | Register, inspect, share, and manage peer `dxh` instances |
+
+### `/fork` invocation & grammar
+- **Interactive modal:** bare `/fork` or pressing `f` (in Catalog or Chat).
+  - If invoked on a **native-only discovered row** in Catalog (`TaskID == ""`), `dxh` hydrates native history via the existing hydration path before building the handoff context.
+  - Modal fields:
+    - **Target:** `local` or any registered peer (`@mini`, `@laptop`, …)
+    - **Destination (when remote):**
+      1. **Isolated fork** (`~/.dxh/repos/<repo>/worktrees/<slug>`) — clean v1 default, appears under **`⑂ Remote`**
+      2. **Existing repo on peer** *(Phase 3b — shown only when peer's `resolve-repo` returns a matching known repo, e.g. `~/code/dxh`)* — creates a safe worktree at `~/code/dxh/.dxh/worktrees/<slug>` without touching its main checkout
+      3. **New folder on peer** *(Phase 3b — user-specified path within receiver-approved roots)* — `git init` + `git fetch` from bundle + `git remote add origin`, opening it as a normal project folder
+    - **Worktree (when local):** isolated `.dxh/worktrees/<slug>` (default on in git repos; falls back to shared folder for non-git dirs or unborn `HEAD`) vs. shared folder (conversation fork sharing checkout)
+    - **Context:** carry session context (default on) vs. fresh slate
+    - **Harness / Model / Effort / Permission mode:** inherit from current session or override
+    - **Instruction:** optional prompt sent immediately to the forked session
+- **Quick slash form (unambiguous flags):**
+  - `/fork [@peer] [--harness agy|codex|claude] [--auto|--ask] [--no-context] [--shared] [prompt]`
+  - Keep `/parallel [agy|codex|claude] [name]` as a backwards-compatible alias so existing callers/Muscle memory don't break.
+- **Garbage collection:** `/fork gc [--force]` prunes deleted/orphaned worktrees under `.dxh/worktrees/` and `~/.dxh/repos/` (`git worktree remove` + `git worktree prune`), where "orphaned" means no active/unarchived task references it AND it has no uncommitted changes and no commits unmerged/unpulled elsewhere (unless `--force` is passed). `KillTask` can offer cleanup when the fork is clean.
+
+---
+
+## 4. Peer Registration, Auth & Listener Lifecycle
+
+### Independent Peer Listener (Decoupled from `/remote-control`)
+- The peer HTTP server has its **own dedicated port and opt-in lifecycle**, completely separate from `remote.Agent` (because hosted `/remote-control` opens no local HTTP port, and `/remote-control off` shuts down embedded local mode).
+- Only the `dxh` process with **confirmed exclusive ownership** of the workspace/DB lock (`tui_lock.go` — fail closed if lock acquisition fails) may run the peer listener.
+- **No agent-accessible peer management:** `bridge.sock` MUST NOT expose peer-management mutations (`share`, `add`, `remove`, `listen`) to launched agent sessions (which could otherwise be abused via prompt injection to mint invites or register attacker peers). Peer management runs interactively inside the user's TUI (`/peer ...`); `dxh peer list/ping` can read SQLite directly, while invite minting happens only in the user's TUI.
+- **Network binding & transport policy:**
+  - Listens on a dedicated stable port (persisted in `app_settings` as `peer_port`), accepting `/api/peer/*` requests **only** when `http.LocalAddrContextKey` is loopback (`127.0.0.0/8`, `::1`), Tailscale CGNAT (`100.64.0.0/10`), or TLS-terminated. Plain HTTP on public/arbitrary LAN interfaces is rejected (no `insecure` bypass for peers in v1).
+  - Outbound peer HTTP clients reject HTTP redirects on authenticated requests (`CheckRedirect` returns error).
+
+### Per-Peer Revocable Credentials (Not One Shared Token)
+Holding a peer credential authorizes remote task execution on the host (equivalent to SSH access). Therefore each peer gets its own revocable credential:
+- `/peer share` mints a **short-lived, one-time invite token** (e.g. 10-minute TTL, single-use) and prints:
+  `dxh-peer://<name>@<host>:<port>#<invite_token>`
+- `POST /api/peer/pair` consumes the one-time invite and exchanges long-lived per-peer credentials:
+  - Receiver generates a fresh random `inbound_token` scoped solely to the caller's peer record and stores `SHA-256(inbound_token)` in `peers.inbound_token_hash`.
+  - If the caller also advertises a reachable peer endpoint, the receiver can store the caller's `outbound_token` (without silently overwriting an existing peer of the same name).
+- **Ownership & revocation:**
+  - Every peer record has an immutable `peer_id` (UUID). Inbound `/api/peer/*` requests authenticate to `(peer_id, peer_name)` via `inbound_token_hash` (constant-time compare). Lineage (`SourcePeerID`, `SourcePeer`) and task ownership are derived strictly from the authenticated `peer_id` — never trusted from the request body, and removing/re-adding an alias never inherits old tasks.
+  - `/peer remove <name>` immediately revokes that peer's inbound access without affecting any other peer.
+  - `local` is a reserved name; duplicate peer names are rejected.
+
+### Peer Registry Schema (`peers`)
+```sql
+CREATE TABLE IF NOT EXISTS peers (
+    id                 TEXT PRIMARY KEY,               -- immutable UUID used for task ownership
+    name               TEXT NOT NULL UNIQUE,
+    url                TEXT NOT NULL DEFAULT '',       -- outbound endpoint (may be empty if inbound-only)
+    outbound_token     TEXT NOT NULL DEFAULT '',       -- bearer token we send to this peer
+    inbound_token_hash TEXT NOT NULL DEFAULT '',       -- SHA-256 hex of token this peer sends to us
+    max_permission     TEXT NOT NULL DEFAULT '',       -- receiver permission ceiling ("ask" | "auto" | "" = harness default)
+    last_seen_at       INTEGER NOT NULL DEFAULT 0,
+    created_at         INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fork_requests (
+    peer_id       TEXT NOT NULL,
+    fork_id       TEXT NOT NULL,
+    status        TEXT NOT NULL,                       -- 'pending' | 'created' | 'dispatched'
+    worktree_path TEXT NOT NULL DEFAULT '',
+    branch        TEXT NOT NULL DEFAULT '',
+    task_id       TEXT NOT NULL DEFAULT '',
+    updated_at    INTEGER NOT NULL,
+    PRIMARY KEY (peer_id, fork_id)
+);
+```
+
+### Registration UX (`/peer` and `dxh peer`)
+
+| Command | Action |
+| --- | --- |
+| `/peer listen [addr]` | Starts/configures the dedicated peer listener on this `dxh` instance |
+| `/peer share` | Ensures peer listener is running, mints a short-lived one-time invite URI (`dxh-peer://<name>@<host>:<port>#<invite>`) |
+| `/peer add <uri>` | Connects to the peer, exchanges per-peer credentials via `POST /api/peer/pair`, verifies `GET /api/peer/info`, and saves the peer |
+| `/peer list` | Lists registered peers with version, reachability, and last-seen timestamp |
+| `/peer ping [name]` | Checks peer health, `dxh` version, and installed harnesses |
+| `/peer remove <name>` | Deletes peer record and revokes its inbound token |
+
+---
+
+## 5. Data Model: Lineage, Persisted Handoff & `ForkBundle`
+
+All shared fork structs live in **`internal/core`** (a leaf package — avoiding any `manager` ↔ `remote` import cycle).
+
+### Task Lineage & Persisted Handoff (`internal/core/types.go`, `internal/store/store.go`)
+- Add `ForkedFrom *core.ForkedFrom` (stored as JSON in `tasks.forked_from`) and `PendingHandoff string` (stored in `tasks.pending_handoff`, bounded and cleared atomically once the first prompt is dispatched) to `core.Task`.
+  - Persisting `pending_handoff` ensures a fork created without an immediate prompt survives `/reload` or restart without losing its carried context.
+- **Leave `Task.ParentTaskID = ""` on forks.** Lineage lives in `ForkedFrom.SourceTaskID`. Keeping `ParentTaskID` empty guarantees:
+  - Forks appear as independent top-level sessions (not nested child subagents).
+  - Forks do **not** accidentally disable Claude's background-first mode (`internal/manager/background_first.go`).
+  - Permission clamping is handled explicitly by fork/peer policy rather than side-effecting `ParentTaskID`.
+
+```go
+type ForkedFrom struct {
+    SourcePeerID   string    `json:"source_peer_id,omitempty"`  // immutable peer UUID (empty for local)
+    SourcePeer     string    `json:"source_peer"`               // "local" or authenticated peer alias
+    SourceCwd      string    `json:"source_cwd"`                // original cwd on source (e.g. "/Users/dexian/code/dxh")
+    SourceRelDir   string    `json:"source_rel_dir,omitempty"`  // repo-relative subdir if cwd != repo root
+    SourceRepo     string    `json:"source_repo,omitempty"`     // logical repo name
+    OriginURL      string    `json:"origin_url,omitempty"`      // normalized git remote origin URL
+    SourceBranch   string    `json:"source_branch,omitempty"`   // branch at fork time
+    BaseCommit     string    `json:"base_commit,omitempty"`     // HEAD commit SHA before WIP snapshot
+    WIPCommit      string    `json:"wip_commit,omitempty"`      // synthetic WIP commit SHA (if dirty)
+    SourceTaskID   string    `json:"source_task_id,omitempty"`
+    SourceTaskName string    `json:"source_task_name,omitempty"`
+    Isolated       bool      `json:"isolated,omitempty"`        // true when placed under ~/.dxh/repos/
+    ForkID         string    `json:"fork_id,omitempty"`         // idempotency key for remote creation
+    ForkedAt       time.Time `json:"forked_at"`
+}
+```
+
+### Portable `ForkBundle` (`internal/core/fork.go`)
+```go
+type ForkAttachment struct {
+    Name     string `json:"name,omitempty"`
+    MimeType string `json:"mime_type,omitempty"`
+    Data     string `json:"data"` // base64
+}
+
+type ForkBundle struct {
+    Version int    `json:"version"` // 1 (unknown versions rejected; unknown fields ignored)
+    ForkID  string `json:"fork_id"` // client-generated UUID for idempotent retries
+
+    // Code identity & git snapshot
+    RepoName     string `json:"repo_name,omitempty"`
+    OriginURL    string `json:"origin_url,omitempty"`
+    RootCommit   string `json:"root_commit,omitempty"` // lexicographically first root commit (matching hint only)
+    BaseCommit   string `json:"base_commit,omitempty"`
+    WIPCommit    string `json:"wip_commit,omitempty"`
+    HasDirtyWIP  bool   `json:"has_dirty_wip,omitempty"`
+    Branch       string `json:"branch,omitempty"`
+    RelDir       string `json:"rel_dir,omitempty"`      // repo-relative subdirectory to preserve cwd
+    TargetBranch string `json:"target_branch,omitempty"` // suggested dxh/fork-<slug>
+
+    // Destination preference (remote)
+    DestMode string `json:"dest_mode,omitempty"` // "isolated" (v1) | "existing" | "new_dir" (Phase 3b)
+    DestPath string `json:"dest_path,omitempty"` // unexpanded (~ expanded on receiver)
+
+    // Session context & runtime settings
+    Title          string              `json:"title"`
+    HandoffContext string              `json:"handoff_context,omitempty"` // path-rewritten summary + diffstat
+    Prompt         string              `json:"prompt,omitempty"`
+    Harness        Harness             `json:"harness"`
+    Model          string              `json:"model,omitempty"`
+    Effort         string              `json:"effort,omitempty"`
+    PermissionMode PermissionMode      `json:"permission_mode"`
+    Attachments    []ForkAttachment    `json:"attachments,omitempty"`
+
+    // Origin hints (receiver overwrites SourcePeer from authenticated identity)
+    Origin ForkedFrom `json:"origin"`
+}
+```
+
+---
+
+## 6. Git Snapshot, Context Hygiene & Materialization
+
+All git work runs off the TUI event loop (never inside Bubble Tea `Update`).
+
+### Preconditions & Explicit Edge Cases
+- **Running turn:** warn or require an idle/paused source session before snapshotting (avoid inconsistent mid-edit snapshots).
+- **Non-git directory or unborn `HEAD` (zero commits):**
+  - Local `/fork`: fall back cleanly to shared-folder conversation fork (no worktree).
+  - Remote `/fork`: reject clearly in v1 ("remote fork requires a git repository with at least one commit").
+- **Unresolved merge conflicts / shallow or partial clones:** refuse with an actionable error.
+- **Large untracked files & secret warning:** before `git add -A`, scan untracked non-ignored files; show count + total size in the modal, skip/warn on files above threshold (default 10 MiB) or likely secret filenames (`.env*`, `*.pem`, `*.key`) unless confirmed.
+- **Submodules & Git LFS:** document that submodules aren't initialized automatically and pass `GIT_LFS_SKIP_SMUDGE=1` on checkout with a note if `.gitattributes` uses LFS.
+- **Read-only status checks:** use `git --no-optional-locks status --short` in `buildHandoffPrompt` so handoff generation never refreshes the source repo's real index.
+
+### Capturing Git-Visible State (Works Inside Linked Worktrees Too)
+Note: this snapshots **Git-visible files** (staged + unstaged + untracked non-ignored files); staged vs. unstaged granularity flattens to unstaged/untracked on restore.
+
+1. Resolve canonical repo paths:
+   - Common git dir: `git rev-parse --path-format=absolute --git-common-dir` (parent of `.git` is the main repo root — prevents nested `.dxh/worktrees/a/.dxh/worktrees/b` when forking a fork!).
+   - Real index path: `git rev-parse --git-path index` (works inside linked worktrees where `.git` is a file!).
+   - Repo-relative subdir: `git rev-parse --show-prefix` (preserved as `RelDir` so the forked session lands in the exact same subdirectory).
+2. Copy the resolved index file to a private temp file (`GIT_INDEX_FILE=<tmp>`).
+3. Run `git add -A` against the temp index, then `git write-tree`.
+4. Compare against `HEAD^{tree}`:
+   - If clean: `tip = base_commit`, `HasDirtyWIP = false`.
+   - If dirty: run `git commit-tree <tree> -p <base_commit> --no-gpg-sign -m "dxh: fork WIP snapshot"` with explicit `GIT_AUTHOR_NAME/EMAIL` and `GIT_COMMITTER_NAME/EMAIL` env vars (so repos with no configured git identity never fail).
+5. **Local `/fork`:**
+   - Create worktree under `<mainRepoRoot>/.dxh/worktrees/<slug>` on branch `dxh/fork-<slug>` at `<tip>`.
+   - If `HasDirtyWIP`, run `git reset --mixed <base_commit>` inside the new worktree.
+   - Set task `Cwd = filepath.Join(wtPath, RelDir)`.
+6. **Remote `/fork @<peer>` (Named Ref + No-Bundle / Incremental / Full Bundle):**
+   - Ask the peer during preflight whether it already has `base_commit` (`git cat-file -e <base_commit>^{commit}`):
+     - **Clean fork & peer already has `base_commit` (`!HasDirtyWIP && peerHasBase`):** skip bundle upload entirely (`bundle_mode = "none"`); receiver checks out `base_commit` directly (avoids git rejecting an empty `base..base` bundle).
+     - **Dirty fork & peer already has `base_commit`:** pin `<tip>` to `refs/dxh/fork/<fork_id>` (always cleaned up via `defer git update-ref -d`) and create incremental bundle `^<base_commit> refs/dxh/fork/<fork_id>`.
+     - **Peer lacks `base_commit`:** pin `<tip>` to `refs/dxh/fork/<fork_id>` and create a self-contained single-ref bundle `refs/dxh/fork/<fork_id>` (never `--all`), with automatic full-bundle fallback if verification reports a missing prerequisite.
+
+### Context Path-Rewriting & Safety Banner
+To prevent a forked agent from reading/editing the original checkout path:
+- Rewrite occurrences of the **source worktree's top-level path** (`git rev-parse --show-toplevel`, not just `source_cwd`, so subfolder sessions don't leak sibling repo paths!) inside `HandoffContext` to the new worktree root, and include a compact `git diff --stat <base_commit>` + bounded recent turns/plan summary.
+- Pass an explicit boundary via `StartOptions.AppendSystemPrompt` (or handoff preamble):
+  *"You are running in a forked worktree at `<new_cwd>`. `<source_top>` is the original checkout — do not read or modify files there."*
+
+### Materializing on the Receiving Peer
+Protected by a **per-repo mutex**, an **in-flight `(peer_id, fork_id)` lock** (rejecting/coalescing concurrent retries while the first build is still running), and durable crash-recovery state in `fork_requests`:
+1. Insert/check `fork_requests (peer_id, fork_id, status='pending')` **before** creating any worktree:
+   - If `status == 'dispatched'`: return the persisted `{task_id, branch, cwd, state}` immediately.
+   - If `status == 'created'`: skip git materialization, ensure initial prompt dispatch is completed (idempotently), transition to `'dispatched'`, and return.
+   - If `status == 'pending'` (prior crash mid-build): remove any partial `worktree_path` cleanly before retrying.
+2. When a bundle is attached (`bundle_mode != "none"`), stream upload to a private `0600` temp file with `http.MaxBytesReader` + per-request `http.ResponseController` deadline, run `git bundle verify`, and verify the advertised `refs/dxh/fork/<fork_id>` tip and WIP parent commit match `ForkBundle`.
+3. Fetch with `-c transfer.fsckObjects=true` (and `GIT_LFS_SKIP_SMUDGE=1`), or check out `base_commit` directly when `bundle_mode == "none"`:
+   - **`isolated` (v1):** bare mirror at `~/.dxh/repos/<repo-slug>-<short-root>/bare.git` → `git worktree add -b dxh/fork-<slug> <mirror>/worktrees/<slug> <tip>` → if `HasDirtyWIP`, `git reset --mixed <base_commit>`.
+   - **`existing` (Phase 3b):** accept **only** canonical paths the receiver itself returned from `resolve-repo` → fetch ref into that repo → `git worktree add -b dxh/fork-<slug> <repo>/.dxh/worktrees/<slug> <tip>` → reset to `<base_commit>` if dirty.
+   - **`new_dir` (Phase 3b):** validate canonical path (no `..`/symlink escape, inside receiver-approved base dir, does not exist or is empty) → `git init` → `git fetch <bundle> refs/dxh/fork/<fork_id>:refs/dxh/incoming/<fork_id>` → if `OriginURL != ""`, `git remote add origin <OriginURL>` → `git checkout -b dxh/fork-<slug> <tip>` → reset to `<base_commit>` if dirty. *(Never uses `git clone <bundle>` because bundles without `HEAD` leave an empty checkout.)*
+4. Persist `Task` + initial `Run` + `ForkedFrom` + `PendingHandoff` in one SQLite transaction (along with the `(peer, fork_id) -> task_id` idempotency record).
+5. Apply receiver permission ceiling (`min(requested, peer.max_permission, harness_default)`), verify requested harness/model availability (falling back gracefully with a system note), and dispatch `Prompt` if non-empty.
+
+---
+
+## 7. Peer HTTP API (`/api/peer/*`)
+
+All endpoints (except `POST /api/peer/pair` which consumes a one-time invite token) require `Authorization: Bearer <peer_token>` verified via `inbound_token_hash`.
+
+| Method & Path | Purpose |
+| --- | --- |
+| `GET /api/peer/info` | Returns peer name, `dxh` version, protocol version, and installed harnesses/models |
+| `POST /api/peer/pair` | Consumes a one-time `/peer share` invite token and exchanges long-lived per-peer credentials |
+| `POST /api/peer/resolve-repo` | Input `{repo_name, origin_url, root_commit, base_commit}` → queries receiver's **SQLite store** (`tasks.cwd` + pinned folders, deduplicated by `--git-common-dir` — never runs slow `discover`!) plus `~/.dxh/repos/` mirror; returns `{isolated_has_base, matches: [{path, has_base, match_by}]}` |
+| `POST /api/peer/fork` | Idempotent (`(peer, fork_id)`) multipart upload (`metadata` JSON + `bundle` binary) → materializes worktree, creates independent `Task`, returns `{task_id, branch, cwd, state}` |
+| `GET /api/peer/tasks` | Returns lightweight summaries (`task_id`, `title`, `state`, `needs_input`, `branch`, `updated_at`) for tasks owned by the authenticated peer (enables attention surfacing on the source machine) |
+| `POST /api/peer/export-delta` | Input `{task_id, since_commit}` (verifies authenticated peer owns `task_id`) → snapshots `since_commit..HEAD` + optional temp-index WIP into a named-ref bundle and streams it back; source laptop fetches into `refs/heads/dxh/from-<peer>/<slug>` without touching its checked-out branch |
+
+---
+
+## 8. Catalog, Discover & Phone PWA Integration
+
+### Path-Based Routing for `⑂ Remote` (`internal/tui/catalog_cockpit.go`)
+Because Catalog merges managed `Manager` tasks with native sessions discovered by `internal/discover` (which carry only `cwd`, not `ForkedFrom` — e.g. after `/switch` or native CLI resume), routing **must** be based on canonical path containment rather than only `Task.ForkedFrom`:
+
+- Add `catalogTabRemoteForks = "__remote_forks__"` (`Label: "⑂ Remote"`) to `isVirtualFolderTab`.
+- Update `projectRootForTab(cwd)` (covering all Catalog, archive, topics, insights, and badge call sites):
+  - Any canonical path under `~/.dxh/repos/` maps to `catalogTabRemoteForks` (never creates per-slug top-level project tabs!).
+  - Local `.dxh/worktrees/` and `.claude/worktrees/` continue rolling up to their main project root.
+- Extend `expiredCatalogScratch(cwd)` to also treat deleted worktrees under `~/.dxh/repos/` and `.dxh/worktrees/` as expired so cleaned-up forks don't leave ghost entries.
+- Deduplicate Catalog & PWA discovered entries against **all linked `Run` native IDs** on managed tasks (not only the currently active run) so post-`/switch` runs don't reappear as stray native rows.
+- Use `Task.ForkedFrom` for rich origin badges in Catalog rows, chat header, and Phone PWA (`internal/remote/protocol.go` `SessionSummary`/`TaskView` + `shortFolder` override so the phone shows `⑂ laptop:dxh` instead of the raw worktree slug).
+- Scope of `⑂ Remote` tab in v1: shows isolated remote forks **hosted on this machine** (with outbound fork status optionally polled via `GET /api/peer/tasks` in a follow-up indicator).
+
+---
+
+## 9. Phased Implementation Plan
+
+### Phase 1 — Local `/fork`, `ForkedFrom` Lineage & Persisted Handoff
+- Add `core.ForkedFrom`, `core.ForkBundle`, `core.ForkAttachment` in `internal/core`.
+- Add SQLite columns `tasks.forked_from` and `tasks.pending_handoff` in `internal/store` (update all task CRUD queries, bridge snapshots, and remote `TaskView`).
+- Implement `internal/manager/fork.go`:
+  - Canonical `--git-common-dir` + `--git-path index` + `--show-prefix` temp-index WIP snapshot (no source index mutation, `--no-gpg-sign`, explicit identity env, `git reset --mixed <base_commit>`).
+  - Untracked file size/secret preflight check; graceful fallback for non-git / unborn `HEAD`.
+  - Upgraded handoff builder with `--no-optional-locks`, diffstat, source-cwd path rewriting, and fork boundary banner.
+  - Native-only Catalog row hydration before forking; keep `ParentTaskID = ""` so forks stay independent and keep Claude background-first intact.
+  - `/fork gc` worktree cleanup helper.
+- Replace `/parallel` → `/fork` (`f` shortcut; keep `/parallel` alias) in `internal/tui` with modal toggles + `⑂` lineage badges.
+- Full unit & integration tests (including fork-of-a-fork, linked worktree index, unborn `HEAD`, restart before first prompt, path rewriting).
+
+### Phase 2 — Peer Registration & Dedicated Peer Listener
+- Add `peers` table and local peer settings (`peer_name`, `peer_port`) in `internal/store`.
+- Add `internal/peer`:
+  - Dedicated HTTP server lifecycle owned by the lock-holding `dxh` process; loopback/Tailscale/TLS enforcement; redirect-rejecting client.
+  - Short-lived one-time invite tokens + per-peer `outbound_token` / `inbound_token_hash` exchange (`GET /api/peer/info`, `POST /api/peer/pair`).
+  - `POST /api/peer/resolve-repo` (fast SQLite + `~/.dxh/repos/` lookup + `git cat-file -e` base check).
+- Add `/peer` TUI commands and `dxh peer` CLI subcommands (talking to the running `dxh` via `bridge.sock`).
+
+### Phase 3a — Remote `/fork @<peer>` (Isolated), `⑂ Remote` Tab & Pull-Back
+- Named-ref git bundle creation (`refs/dxh/fork/<id>`, incremental when peer has `base_commit`, full single-ref otherwise) + streaming multipart `POST /api/peer/fork` with `(peer, fork_id)` idempotency, `MaxBytesReader`, `ResponseController` deadline, `git bundle verify`, `transfer.fsckObjects=true`, and receiver `max_permission` ceiling.
+- Wire `@<peer>` target selection into the `/fork` modal.
+- Add `catalogTabRemoteForks` (`⑂ Remote`) path-based routing in `projectRootForTab`, `expiredCatalogScratch` cleanup, multi-run deduplication, and Phone PWA origin badges.
+- Implement `GET /api/peer/tasks` + `POST /api/peer/export-delta` + `/fork pull` (fetches into `refs/heads/dxh/from-<peer>/<slug>`).
+
+### Phase 3b — Remote `existing` & `new_dir` Destinations
+- Surface `resolve-repo` matches in the `/fork` modal (normalized `origin_url` match first, sorted root-commit match second) and accept only receiver-returned paths for `existing`.
+- Add `new_dir` materialization via `git init` + `git fetch <bundle>` + `git remote add origin` inside receiver-approved canonical roots.

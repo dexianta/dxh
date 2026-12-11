@@ -77,15 +77,25 @@ func CreateWorktree(repoDir, label string) (wtPath, branch string, err error) {
 	if err != nil {
 		return "", "", fmt.Errorf("not a git repo: %w", err)
 	}
-	commonDir, err := runGit(top, "rev-parse", "--git-common-dir")
-	if err == nil && commonDir != "" {
-		if !filepath.IsAbs(commonDir) {
+	commonDir, err := runGit(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || commonDir == "" {
+		commonDir, err = runGit(top, "rev-parse", "--git-common-dir")
+		if err == nil && commonDir != "" && !filepath.IsAbs(commonDir) {
 			commonDir = filepath.Join(top, commonDir)
 		}
+	}
+	mainRoot := top
+	if commonDir != "" {
+		commonDir = filepath.Clean(commonDir)
 		ensureGitInfoExclude(commonDir, ".dxh/worktrees/")
+		// Inside a linked worktree, --show-toplevel is the worktree itself; placing new
+		// worktrees under the main repo root avoids nesting .dxh/worktrees/a/.dxh/worktrees/b.
+		if filepath.Base(commonDir) == ".git" {
+			mainRoot = filepath.Dir(commonDir)
+		}
 	}
 
-	wtBase := filepath.Join(top, ".dxh", "worktrees")
+	wtBase := filepath.Join(mainRoot, ".dxh", "worktrees")
 	if err := os.MkdirAll(wtBase, 0o755); err != nil {
 		return "", "", fmt.Errorf("create worktree dir: %w", err)
 	}

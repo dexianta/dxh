@@ -137,11 +137,12 @@ type SessionSummary struct {
 	Live          bool           `json:"live,omitempty"`
 	// Working: the turn is running or background agents/shells are (State alone says "idle"
 	// once the turn ends, even while background work goes on).
-	Working      bool       `json:"working,omitempty"`
-	UpdatedAt    time.Time  `json:"updated_at"`
-	RunningSince *time.Time `json:"running_since,omitempty"`
-	Model        string     `json:"model,omitempty"`
-	Effort       string     `json:"effort,omitempty"`
+	Working      bool             `json:"working,omitempty"`
+	UpdatedAt    time.Time        `json:"updated_at"`
+	RunningSince *time.Time       `json:"running_since,omitempty"`
+	Model        string           `json:"model,omitempty"`
+	Effort       string           `json:"effort,omitempty"`
+	ForkedFrom   *core.ForkedFrom `json:"forked_from,omitempty"`
 }
 
 // ToolView is the JSON representation of a tool call inside a timeline item.
@@ -187,6 +188,7 @@ type TaskView struct {
 	ContextTokens    int                 `json:"context_tokens,omitempty"`
 	ContextWindow    int                 `json:"context_window,omitempty"`
 	ContextEstimated bool                `json:"context_estimated,omitempty"`
+	ForkedFrom       *core.ForkedFrom    `json:"forked_from,omitempty"`
 	Timeline         []TimelineItemView  `json:"timeline"`
 }
 

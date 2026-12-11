@@ -1,0 +1,414 @@
+package peer
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/store"
+)
+
+const (
+	maxPeerStreamFrameBytes = 4 << 20
+	maxPeerTimelineItems    = 120
+	maxPeerItemTextBytes    = 32 << 10
+	peerStreamDebounce      = 80 * time.Millisecond
+)
+
+// StreamEnvelope is sent from the peer server to a viewing client over GET /api/peer/ws.
+type StreamEnvelope struct {
+	Type           string                `json:"type"` // "state" | "action_result" | "error"
+	PeerName       string                `json:"peer_name,omitempty"`
+	DXHVersion     string                `json:"dxh_version,omitempty"`
+	SelectedTaskID string                `json:"selected_task_id,omitempty"`
+	Sessions       []PeerTaskSummary     `json:"sessions,omitempty"`
+	Task           *manager.TaskSnapshot `json:"task,omitempty"`
+	OK             bool                  `json:"ok,omitempty"`
+	Message        string                `json:"message,omitempty"`
+	Error          string                `json:"error,omitempty"`
+}
+
+// StreamAction is sent from a viewing client to the peer server over GET /api/peer/ws.
+type StreamAction struct {
+	Type     string              `json:"type"` // "select_task" | "send_prompt" | "answer_input" | "cancel" | "set_permission"
+	TaskID   string              `json:"task_id,omitempty"`
+	Text     string              `json:"text,omitempty"`
+	Mode     core.PermissionMode `json:"mode,omitempty"`
+	Decision *core.InputDecision `json:"decision,omitempty"`
+}
+
+func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRecord) {
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		CompressionMode: websocket.CompressionContextTakeover,
+	})
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(2 << 20)
+	defer conn.Close(websocket.StatusNormalClosure, "closed")
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	var (
+		selMu          sync.Mutex
+		selectedTaskID = strings.TrimSpace(r.URL.Query().Get("task_id"))
+		writeMu        sync.Mutex
+	)
+
+	writeFrame := func(env StreamEnvelope) error {
+		b, err := json.Marshal(env)
+		if err != nil {
+			return err
+		}
+		if len(b) > maxPeerStreamFrameBytes {
+			// Fallback: trim timeline more aggressively if a single snapshot is huge.
+			if env.Task != nil && len(env.Task.Timeline) > 20 {
+				env.Task.Timeline = env.Task.Timeline[len(env.Task.Timeline)-20:]
+				b, err = json.Marshal(env)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		wCtx, wCancel := context.WithTimeout(ctx, 10*time.Second)
+		defer wCancel()
+		return conn.Write(wCtx, websocket.MessageText, b)
+	}
+
+	buildState := func() StreamEnvelope {
+		snaps := s.mgr.SortedSnapshots()
+		summaries := make([]PeerTaskSummary, 0, len(snaps))
+		var bestDefault string
+		var selectedFound bool
+
+		selMu.Lock()
+		curSel := selectedTaskID
+		selMu.Unlock()
+
+		for _, sn := range snaps {
+			if sn.Task.Archived {
+				continue
+			}
+			needsInput := sn.Task.State == core.StateNeedsInput || sn.PendingInput != nil
+			summaries = append(summaries, PeerTaskSummary{
+				TaskID:        sn.Task.ID,
+				Name:          sn.Task.Name,
+				State:         sn.Task.State,
+				NeedsInput:    needsInput,
+				AttentionNote: sn.Task.AttentionNote,
+				Cwd:           sn.Task.Cwd,
+				UpdatedAt:     sn.Task.UpdatedAt,
+			})
+			if curSel != "" && sn.Task.ID == curSel {
+				selectedFound = true
+			}
+			if bestDefault == "" {
+				bestDefault = sn.Task.ID
+			} else if needsInput {
+				// Prefer a session needing attention if nothing was explicitly selected yet.
+				if curSel == "" {
+					bestDefault = sn.Task.ID
+				}
+			}
+		}
+		if !selectedFound {
+			curSel = bestDefault
+			selMu.Lock()
+			selectedTaskID = curSel
+			selMu.Unlock()
+		}
+
+		var taskSnap *manager.TaskSnapshot
+		if curSel != "" {
+			if sn, ok := s.mgr.Snapshot(curSel); ok {
+				trimmed := trimSnapshotForWire(sn)
+				taskSnap = &trimmed
+			}
+		}
+		return StreamEnvelope{
+			Type:           "state",
+			PeerName:       s.peerName,
+			DXHVersion:     core.Version,
+			SelectedTaskID: curSel,
+			Sessions:       summaries,
+			Task:           taskSnap,
+		}
+	}
+
+	// Push initial state immediately.
+	if err := writeFrame(buildState()); err != nil {
+		return
+	}
+
+	// Subscribe to Manager updates and coalesce rapid streaming deltas cleanly.
+	subCh, unsub := s.mgr.SubscribeUpdates()
+	defer unsub()
+
+	pushCh := make(chan struct{}, 1)
+	triggerPush := func() {
+		select {
+		case pushCh <- struct{}{}:
+		default:
+		}
+	}
+
+	go func() {
+		defer cancel()
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		for {
+			select {
+			case <-ctx.Done():
+				if timer != nil {
+					timer.Stop()
+				}
+				return
+			case <-subCh:
+				if timer == nil {
+					timer = time.NewTimer(peerStreamDebounce)
+					timerC = timer.C
+				}
+			case <-timerC:
+				timer = nil
+				timerC = nil
+				if err := writeFrame(buildState()); err != nil {
+					return
+				}
+			case <-pushCh:
+				if timer != nil {
+					timer.Stop()
+					timer = nil
+					timerC = nil
+				}
+				if err := writeFrame(buildState()); err != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	// Read client actions until disconnect.
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		var act StreamAction
+		if err := json.Unmarshal(data, &act); err != nil {
+			_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "invalid action JSON"})
+			continue
+		}
+		tid := strings.TrimSpace(act.TaskID)
+		if tid == "" {
+			selMu.Lock()
+			tid = selectedTaskID
+			selMu.Unlock()
+		}
+		switch act.Type {
+		case "select_task":
+			if tid != "" {
+				selMu.Lock()
+				selectedTaskID = tid
+				selMu.Unlock()
+				triggerPush()
+			}
+		case "send_prompt":
+			if tid == "" || strings.TrimSpace(act.Text) == "" {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "task_id and text required"})
+				continue
+			}
+			if err := s.mgr.SendPrompt(tid, act.Text); err != nil {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: err.Error()})
+			} else {
+				triggerPush()
+			}
+		case "answer_input":
+			if tid == "" || act.Decision == nil {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "task_id and decision required"})
+				continue
+			}
+			if err := s.mgr.RespondInput(tid, *act.Decision); err != nil {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: err.Error()})
+			} else {
+				triggerPush()
+			}
+		case "cancel":
+			if tid != "" {
+				if err := s.mgr.CancelTurn(tid); err != nil {
+					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: err.Error()})
+				} else {
+					triggerPush()
+				}
+			}
+		case "set_permission":
+			if tid == "" || (act.Mode != core.PermAuto && act.Mode != core.PermAsk) {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "invalid permission mode"})
+				continue
+			}
+			// Respect receiver's peer ceiling.
+			if sn, ok := s.mgr.Snapshot(tid); ok {
+				eff := applyReceiverPermissionCeiling(act.Mode, p.MaxPermission, s.mgr.ProviderPermissions(sn.Task.ActiveHarness).DefaultMode)
+				if err := s.mgr.SetPermissionMode(tid, eff); err != nil {
+					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: err.Error()})
+				} else {
+					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: true, Message: fmt.Sprintf("Permission mode: %s", eff)})
+					triggerPush()
+				}
+			}
+		default:
+			_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: fmt.Sprintf("unknown action %q", act.Type)})
+		}
+	}
+}
+
+func trimSnapshotForWire(sn manager.TaskSnapshot) manager.TaskSnapshot {
+	if len(sn.Timeline) > maxPeerTimelineItems {
+		sn.Timeline = append([]manager.TimelineItem(nil), sn.Timeline[len(sn.Timeline)-maxPeerTimelineItems:]...)
+	} else {
+		sn.Timeline = append([]manager.TimelineItem(nil), sn.Timeline...)
+	}
+	for i := range sn.Timeline {
+		if len(sn.Timeline[i].Text) > maxPeerItemTextBytes {
+			sn.Timeline[i].Text = sn.Timeline[i].Text[:maxPeerItemTextBytes] + "\n…"
+		}
+	}
+	if len(sn.LatestThought) > 4096 {
+		sn.LatestThought = sn.LatestThought[:4096] + "…"
+	}
+	return sn
+}
+
+// StreamClient holds an active live WebSocket connection to a remote peer's /api/peer/ws.
+type StreamClient struct {
+	peerName string
+	conn     *websocket.Conn
+	ctx      context.Context
+	cancel   context.CancelFunc
+	frames   chan StreamEnvelope
+
+	mu     sync.Mutex
+	err    error
+	closed bool
+}
+
+// DialStream opens a live /api/peer/ws stream to peer p (optionally pre-selecting initialTaskID).
+func (c *Client) DialStream(ctx context.Context, p store.PeerRecord, initialTaskID string) (*StreamClient, error) {
+	base, err := ValidatePeerURL(p.URL)
+	if err != nil {
+		return nil, err
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, err
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		u.Scheme = "wss"
+	} else {
+		u.Scheme = "ws"
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/api/peer/ws"
+	if strings.TrimSpace(initialTaskID) != "" {
+		q := u.Query()
+		q.Set("task_id", strings.TrimSpace(initialTaskID))
+		u.RawQuery = q.Encode()
+	}
+
+	dialCtx, dialCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer dialCancel()
+
+	hdr := http.Header{}
+	hdr.Set("Authorization", "Bearer "+p.OutboundToken)
+	conn, _, err := websocket.Dial(dialCtx, u.String(), &websocket.DialOptions{
+		HTTPClient: c.http,
+		HTTPHeader: hdr,
+	})
+	if err != nil {
+		return nil, err
+	}
+	conn.SetReadLimit(maxPeerStreamFrameBytes)
+
+	sCtx, sCancel := context.WithCancel(context.Background())
+	sc := &StreamClient{
+		peerName: p.Name,
+		conn:     conn,
+		ctx:      sCtx,
+		cancel:   sCancel,
+		frames:   make(chan StreamEnvelope, 32),
+	}
+
+	go sc.readLoop()
+	return sc, nil
+}
+
+func (sc *StreamClient) readLoop() {
+	defer close(sc.frames)
+	for {
+		_, data, err := sc.conn.Read(sc.ctx)
+		if err != nil {
+			sc.mu.Lock()
+			if !sc.closed {
+				sc.err = err
+			}
+			sc.mu.Unlock()
+			return
+		}
+		var env StreamEnvelope
+		if err := json.Unmarshal(data, &env); err != nil {
+			continue
+		}
+		select {
+		case sc.frames <- env:
+		case <-sc.ctx.Done():
+			return
+		}
+	}
+}
+
+func (sc *StreamClient) PeerName() string              { return sc.peerName }
+func (sc *StreamClient) Frames() <-chan StreamEnvelope { return sc.frames }
+
+func (sc *StreamClient) Err() error {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	return sc.err
+}
+
+func (sc *StreamClient) Send(act StreamAction) error {
+	b, err := json.Marshal(act)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(sc.ctx, 10*time.Second)
+	defer cancel()
+	return sc.conn.Write(ctx, websocket.MessageText, b)
+}
+
+func (sc *StreamClient) Close() error {
+	sc.mu.Lock()
+	if sc.closed {
+		sc.mu.Unlock()
+		return nil
+	}
+	sc.closed = true
+	sc.mu.Unlock()
+	sc.cancel()
+	if sc.conn != nil {
+		return sc.conn.Close(websocket.StatusNormalClosure, "client closed")
+	}
+	return nil
+}
+
+var _ = errors.New

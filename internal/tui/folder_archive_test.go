@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -66,6 +67,11 @@ func TestArchiveFolderFromCatalogAndRestore(t *testing.T) {
 
 	root := t.TempDir()
 	dirA, dirB := filepath.Join(root, "alpha"), filepath.Join(root, "bravo")
+	for _, path := range []string{dirA, dirB} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := mgr.CreateTask("a-task", core.HarnessClaude, dirA); err != nil {
 		t.Fatalf("CreateTask A: %v", err)
 	}

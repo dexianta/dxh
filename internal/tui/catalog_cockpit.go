@@ -22,15 +22,62 @@ type peekLoadedMsg struct {
 }
 
 const (
-	catalogTabNotes     = "__notes__"
-	catalogTabArchived  = "__archived__"
-	catalogTabTopics    = "__topics__"
-	catalogTabNewFolder = "__new_folder__"
+	catalogTabNotes       = "__notes__"
+	catalogTabArchived    = "__archived__"
+	catalogTabTopics      = "__topics__"
+	catalogTabRemoteForks = "__remote_forks__"
+	catalogTabNewFolder   = "__new_folder__"
 )
 
 // isVirtualFolderTab reports whether a tab represents a view instead of a folder.
 func isVirtualFolderTab(cwd string) bool {
-	return cwd == catalogTabNotes || cwd == catalogTabArchived || cwd == catalogTabTopics
+	return cwd == catalogTabNotes || cwd == catalogTabArchived || cwd == catalogTabTopics || cwd == catalogTabRemoteForks
+}
+
+// isIsolatedRemoteForkPath reports whether cwd lives inside the canonical ~/.dxh/repos/ directory.
+func isIsolatedRemoteForkPath(cwd string) bool {
+	dir := strings.TrimSpace(cwd)
+	if dir == "" {
+		return false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	reposDir := filepath.Clean(filepath.Join(home, ".dxh", "repos"))
+	clean := filepath.Clean(dir)
+	if strings.HasPrefix(clean, reposDir+string(filepath.Separator)) {
+		return true
+	}
+	if realRepos, err := filepath.EvalSymlinks(reposDir); err == nil {
+		if realDir, err := filepath.EvalSymlinks(clean); err == nil {
+			if strings.HasPrefix(filepath.Clean(realDir), filepath.Clean(realRepos)+string(filepath.Separator)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Harness transcripts can outlive their scratch directories, including directories created by tests
+// and pruned fork worktrees under .dxh/worktrees/ or ~/.dxh/repos/.
+func expiredCatalogScratch(cwd string) bool {
+	if !filepath.IsAbs(cwd) {
+		return false
+	}
+	dir := filepath.Clean(cwd)
+	if isIsolatedRemoteForkPath(dir) || strings.Contains(dir, string(filepath.Separator)+".dxh"+string(filepath.Separator)+"worktrees"+string(filepath.Separator)) {
+		_, err := os.Stat(dir)
+		return os.IsNotExist(err)
+	}
+	for _, root := range []string{os.TempDir(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"} {
+		if !strings.HasPrefix(dir, filepath.Clean(root)+string(filepath.Separator)) {
+			continue
+		}
+		_, err := os.Stat(dir)
+		return os.IsNotExist(err)
+	}
+	return false
 }
 
 // inArchivedFolder reports whether a session's project folder is archived.
@@ -184,6 +231,9 @@ func projectRootForTab(cwd string) string {
 	if dir == "" {
 		return ""
 	}
+	if dir == catalogTabRemoteForks || isIsolatedRemoteForkPath(dir) {
+		return catalogTabRemoteForks
+	}
 	dir = filepath.Clean(dir)
 	for _, marker := range []string{
 		string(filepath.Separator) + ".claude" + string(filepath.Separator) + "worktrees",
@@ -221,6 +271,7 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 	allTab := folderTab{Cwd: "", Label: "All"}
 	var parkCount, noteCount int
 	var latestParked time.Time
+	remoteTab := folderTab{Cwd: catalogTabRemoteForks, Label: "⑂ Remote"}
 	archTab := folderTab{Cwd: catalogTabArchived, Label: "⊘ Archived"}
 
 	for _, e := range entries {
@@ -261,6 +312,22 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 			allTab.Working++
 		}
 		dir := projectRootForTab(e.Cwd)
+		if dir == catalogTabRemoteForks {
+			remoteTab.Count++
+			if e.YourTurn {
+				remoteTab.YourTurn++
+			}
+			if isUnread {
+				remoteTab.Unread++
+			}
+			if e.Working {
+				remoteTab.Working++
+			}
+			if e.UpdatedAt.After(remoteTab.Latest) {
+				remoteTab.Latest = e.UpdatedAt
+			}
+			continue
+		}
 		a, ok := byCwd[dir]
 		if !ok {
 			pinAt, isPin := pinned[dir]
@@ -321,8 +388,12 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 		baseCounts[baseFor(a.cwd)]++
 	}
 
-	tabs := make([]folderTab, 0, len(list)+2)
-	if len(list) > 1 {
+	tabs := make([]folderTab, 0, len(list)+3)
+	totalBuckets := len(list)
+	if remoteTab.Count > 0 {
+		totalBuckets++
+	}
+	if totalBuckets > 1 {
 		tabs = append(tabs, allTab)
 	}
 	for _, a := range list {
@@ -343,6 +414,9 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 			Latest:   a.latest,
 			Pinned:   a.pinned,
 		})
+	}
+	if remoteTab.Count > 0 {
+		tabs = append(tabs, remoteTab)
 	}
 	if totalNotes := parkCount + noteCount; totalNotes > 0 {
 		lbl := "❖ Notes & Parked"
@@ -438,9 +512,13 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 			m.folderTabHits = nil
 			rem := width - col
 			if rem > 4 {
-				cand := m.resolveNewFolderCandidate(string(m.catalogFolderQuery))
-				hint := fmt.Sprintf("+ Enter to create %s", cand)
-				out.WriteString(styleToolOK.Render(truncateDisplay(hint, rem-1)))
+				if m.catalogFolderHistory.loading {
+					out.WriteString(styleMuted.Render(truncateDisplay("Searching older folders…", rem-1)))
+				} else {
+					cand := m.resolveNewFolderCandidate(string(m.catalogFolderQuery))
+					hint := fmt.Sprintf("+ Enter to create %s", cand)
+					out.WriteString(styleToolOK.Render(truncateDisplay(hint, rem-1)))
+				}
 			}
 			return out.String()
 		}

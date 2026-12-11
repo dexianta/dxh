@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -158,6 +159,8 @@ func (m *Model) topicsOpenedCmd() tea.Cmd {
 // leaves the cursor where it was.
 func (m *Model) startTopicsRun(full, byUser bool) tea.Cmd {
 	s, l := &m.catalogTopics, &m.topicsSeen
+	m.pruneExpiredTopics()
+	full = full || l.seen == nil
 	harness, conn, err := m.selectedLLMProvider(catalogConnectionSetting)
 	if harness == "" && conn.Name == "" && err == nil {
 		snap, _ := m.mgr.Snapshot(m.activeTaskID)
@@ -265,6 +268,7 @@ func (m *Model) receiveTopics(msg catalogAssistantMsg) {
 	if !msg.noop {
 		s.result = msg
 	}
+	m.pruneExpiredTopics()
 	m.saveTopics()
 }
 
@@ -340,6 +344,33 @@ func (m *Model) loadTopics() {
 	}
 	m.catalogTopics.result = catalogAssistantMsg{topics: true, at: saved.At, backend: saved.Backend, items: items, sources: sources}
 	m.topicsSeen.seen = seen
+	m.pruneExpiredTopics()
+}
+
+func (m *Model) pruneExpiredTopics() {
+	if expiredCatalogScratch(m.topicsFolder) {
+		m.topicsFolder = ""
+	}
+	s := &m.catalogTopics
+	expired := make(map[int]bool)
+	for i, src := range s.result.sources {
+		if expiredCatalogScratch(src.entry.Cwd) {
+			expired[i+1] = true
+		}
+	}
+	if len(expired) == 0 {
+		return
+	}
+	// Rebuild from clean evidence. Keep showing unaffected topics while the provider runs.
+	items := make([]catalogInsightItem, 0, len(s.result.items))
+	for _, item := range s.result.items {
+		if !slices.ContainsFunc(item.Sources, func(id int) bool { return expired[id] }) {
+			items = append(items, item)
+		}
+	}
+	s.result.items = items
+	s.cursor, s.scroll = 0, 0
+	m.topicsSeen.seen = nil
 }
 
 // liveCatalogEntry is the session's current Catalog entry, for a source saved by an earlier run

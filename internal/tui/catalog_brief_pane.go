@@ -150,7 +150,8 @@ func (m *Model) briefPaneMouse(msg tea.MouseMsg) bool {
 	case msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown:
 		m.scrollCatalogAssistant(msg)
 	case press:
-		m.briefFocus = true
+		m.briefFocus, m.catalogFolderFocus = true, false
+		m.catalogFolderQuery = nil
 		if i, ok := m.briefSrcRows[msg.Y-m.briefTop]; ok {
 			m.catalogAssistant.cursor = i
 		}

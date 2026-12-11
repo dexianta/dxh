@@ -1,0 +1,319 @@
+package tui
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/peer"
+	"github.com/dexianta/dxh/internal/store"
+)
+
+func TestRemoteForkCatalogTabRouting(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("no home dir")
+	}
+	remoteWT := filepath.Join(home, ".dxh", "repos", "dxh-deadbeef", "worktrees", "fork-commute")
+	localRepo := filepath.Join(home, "code", "dxh")
+	localWT := filepath.Join(localRepo, ".dxh", "worktrees", "fork-local-try")
+
+	// Path-based routing must send isolated remote forks (both managed & native-only!) to catalogTabRemoteForks.
+	if got := projectRootForTab(remoteWT); got != catalogTabRemoteForks {
+		t.Fatalf("projectRootForTab(%q) = %q, want %q", remoteWT, got, catalogTabRemoteForks)
+	}
+	// Local worktrees must still roll up to their local project root.
+	if got := projectRootForTab(localWT); got != localRepo {
+		t.Fatalf("projectRootForTab(%q) = %q, want %q", localWT, got, localRepo)
+	}
+
+	now := time.Now()
+	entries := []catalogEntry{
+		{
+			SessionKey: "task:t_local",
+			Harness:    core.HarnessAgy,
+			Title:      "local work",
+			Cwd:        localRepo,
+			Status:     core.StateIdle,
+			UpdatedAt:  now,
+			TaskID:     "t_local",
+		},
+		{
+			SessionKey: "claude:native_remote_1", // native-only discovered session with NO ForkedFrom!
+			Harness:    core.HarnessClaude,
+			Title:      "commute fork",
+			Cwd:        remoteWT,
+			Status:     core.StateRunning,
+			Working:    true,
+			UpdatedAt:  now,
+		},
+	}
+
+	tabs := buildFolderTabs(entries, nil, nil)
+	var sawAll, sawLocal, sawRemote bool
+	for _, tab := range tabs {
+		switch tab.Cwd {
+		case "":
+			sawAll = true
+			if tab.Count != 2 || tab.Working != 1 {
+				t.Fatalf("All tab counts wrong: %+v", tab)
+			}
+		case localRepo:
+			sawLocal = true
+			if tab.Count != 1 {
+				t.Fatalf("local tab should not include remote fork: %+v", tab)
+			}
+		case catalogTabRemoteForks:
+			sawRemote = true
+			if tab.Label != "⑂ Remote" || tab.Count != 1 || tab.Working != 1 {
+				t.Fatalf("Remote tab wrong: %+v", tab)
+			}
+		default:
+			t.Fatalf("unexpected stray tab created for remote worktree: %+v", tab)
+		}
+	}
+	if !sawAll || !sawLocal || !sawRemote {
+		t.Fatalf("missing expected tabs (all=%v local=%v remote=%v): %+v", sawAll, sawLocal, sawRemote, tabs)
+	}
+}
+
+func TestParseForkArgs(t *testing.T) {
+	p1 := parseForkArgs("@mini --harness codex --auto --no-context finish the refactor")
+	if p1.Err != "" || p1.Peer != "mini" || p1.Harness != core.HarnessCodex || p1.PermMode != core.PermAuto || !p1.NoContext || p1.Prompt != "finish the refactor" {
+		t.Fatalf("unexpected parse result: %+v", p1)
+	}
+
+	p2 := parseForkArgs("pull @mini t_abc123")
+	if p2.Err != "" || !p2.IsPull || p2.Peer != "mini" || p2.PullTaskID != "t_abc123" {
+		t.Fatalf("unexpected pull parse: %+v", p2)
+	}
+
+	p3 := parseForkArgs("gc --force")
+	if p3.Err != "" || !p3.IsGC || !p3.ForceGC {
+		t.Fatalf("unexpected gc parse: %+v", p3)
+	}
+
+	p4 := parseForkArgs("@mini --existing ~/code/dxh continue tests")
+	if p4.Err != "" || p4.DestMode != "existing" || p4.DestPath != "~/code/dxh" || p4.Prompt != "continue tests" {
+		t.Fatalf("unexpected existing dest parse: %+v", p4)
+	}
+}
+
+func TestPeerCommandRequiresConfirmedLock(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(mgr)
+	defer m.Close()
+
+	// Without confirmed exclusive lock, /peer share must refuse to open a listener.
+	m.SetExclusiveLock(false)
+	_, _ = m.handlePeerCommand("share")
+	if m.peerServer != nil {
+		t.Fatalf("expected peer listener refused without confirmed exclusive lock")
+	}
+
+	// With confirmed exclusive lock, /peer share starts dedicated listener & persists auto-start.
+	m.SetExclusiveLock(true)
+	_, _ = m.handlePeerCommand("share")
+	if m.peerServer == nil {
+		t.Fatalf("expected peer listener started when exclusive lock is confirmed")
+	}
+	m.Close()
+
+	// Fresh Model with confirmed lock auto-resumes listener; unconfirmed lock does NOT.
+	m2 := NewModel(mgr)
+	m2.SetExclusiveLock(false)
+	if m2.peerServer != nil {
+		t.Fatalf("expected unconfirmed lock NOT to auto-start peer listener")
+	}
+	m2.SetExclusiveLock(true)
+	if m2.peerServer == nil {
+		t.Fatalf("expected confirmed lock to auto-resume sticky peer listener")
+	}
+	_, _ = m2.handlePeerCommand("listen off")
+	if m2.peerServer != nil {
+		t.Fatalf("expected /peer listen off to stop listener")
+	}
+	m2.Close()
+
+	// After listen off, fresh Model must NOT auto-start.
+	m3 := NewModel(mgr)
+	defer m3.Close()
+	m3.SetExclusiveLock(true)
+	if m3.peerServer != nil {
+		t.Fatalf("expected peer listener NOT to auto-start after /peer listen off")
+	}
+}
+
+func TestSlashArgDropdown_PeerAutocomplete(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreatePeer(store.PeerRecord{
+		ID:            "p_1",
+		Name:          "dexians-mac-mini",
+		URL:           "http://100.84.26.86:58805",
+		OutboundToken: "tok",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(mgr)
+	defer m.Close()
+
+	// 1. "/fork " puts registered @peer right at the top of suggestions.
+	active, _, _, opts := m.slashArgDropdown("/fork ")
+	if !active || len(opts) == 0 || opts[0].Value != "@dexians-mac-mini" {
+		t.Fatalf("expected @dexians-mac-mini first in /fork autocomplete, got active=%v opts=%+v", active, opts)
+	}
+
+	// 2. "/fork @mini" filters directly to @dexians-mac-mini.
+	active, _, _, opts = m.slashArgDropdown("/fork @mini")
+	if !active || len(opts) != 1 || opts[0].Value != "@dexians-mac-mini" {
+		t.Fatalf("expected filtered @dexians-mac-mini, got active=%v opts=%+v", active, opts)
+	}
+
+	// 2b. Plain non-@ word ("/fork mini") must NOT hijack into @dexians-mac-mini!
+	_, _, _, opts = m.slashArgDropdown("/fork mini")
+	for _, o := range opts {
+		if strings.HasPrefix(o.Value, "@") {
+			t.Fatalf("plain prompt word must not suggest @peer, got %+v", opts)
+		}
+	}
+
+	// 2c. Legacy /parallel stays recognized as a built-in command.
+	if !isBuiltinSlashCommand("parallel") || !isBuiltinSlashCommand("fork") || !isBuiltinSlashCommand("peer") {
+		t.Fatalf("expected parallel, fork, and peer recognized as built-in commands")
+	}
+
+	// 3. "/fork pull " autocompletes "pull @dexians-mac-mini".
+	active, _, _, opts = m.slashArgDropdown("/fork pull ")
+	if !active || len(opts) != 1 || opts[0].Value != "pull @dexians-mac-mini" {
+		t.Fatalf("expected pull @dexians-mac-mini, got active=%v opts=%+v", active, opts)
+	}
+
+	// 4. "/peer ping " autocompletes "ping dexians-mac-mini".
+	active, _, _, opts = m.slashArgDropdown("/peer ping ")
+	if !active || len(opts) != 1 || opts[0].Value != "ping dexians-mac-mini" {
+		t.Fatalf("expected ping dexians-mac-mini, got active=%v opts=%+v", active, opts)
+	}
+}
+
+func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
+	// Start a real in-process remote peer ("mini") with one session.
+	remoteDir := t.TempDir()
+	remoteSt, err := store.Open(filepath.Join(remoteDir, "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remoteSt.Close()
+	remoteMgr, err := manager.New(remoteSt, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteTask, err := remoteMgr.CreateTask("mini-work", core.HarnessClaude, remoteDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteSrv, err := peer.StartServer(peer.ServerConfig{
+		Store:        remoteSt,
+		Manager:      remoteMgr,
+		ListenAddr:   "127.0.0.1:0",
+		ReposBaseDir: filepath.Join(remoteDir, "repos"),
+		PeerName:     "mini",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remoteSrv.Close()
+
+	// Pair local laptop store with mini.
+	rawURI, _, err := remoteSrv.MintInvite(5 * time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := peer.ParseInviteURI(rawURI)
+	inv.URL = "http://" + remoteSrv.Addr()
+	pairResp, err := peer.NewClient().Pair(context.Background(), inv, peer.PairRequest{CallerName: "laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	localSt, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer localSt.Close()
+	if err := localSt.CreatePeer(store.PeerRecord{
+		ID:            "p_mini",
+		Name:          "mini",
+		URL:           inv.URL,
+		OutboundToken: pairResp.IssuedToken,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	localMgr, err := manager.New(localSt, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	localTask, err := localMgr.CreateTask("laptop-work", core.HarnessAgy, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(localMgr)
+	defer m.Close()
+	m.width = 120
+	m.height = 30
+	m.mode = modeChat
+	m.activeTaskID = localTask.ID
+	m.inputRunes = []rune("half typed draft")
+	m.inputPos = len(m.inputRunes)
+
+	// Enter /peer view mini.
+	_, connCmd := m.handlePeerCommand("view mini")
+	if connCmd == nil || m.mode != modePeerView {
+		t.Fatalf("expected modePeerView and connect cmd, got mode=%v", m.mode)
+	}
+	_, frameCmd := m.Update(connCmd())
+	if frameCmd == nil {
+		t.Fatalf("expected frame reader cmd after connect")
+	}
+	m.Update(frameCmd())
+
+	if m.peerViewTask == nil || m.peerViewTask.Task.ID != remoteTask.ID {
+		t.Fatalf("expected live snapshot for %s, got %+v", remoteTask.ID, m.peerViewTask)
+	}
+	view := stripANSI(m.View())
+	if !strings.Contains(view, "LIVE · @mini") || !strings.Contains(view, "Ctrl+C back to local") {
+		t.Fatalf("expected live remote banner in Peer View:\n%s", view)
+	}
+
+	// Ctrl+C returns immediately to the original local chat, task, and saved composer draft!
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if m.mode != modeChat || m.activeTaskID != localTask.ID {
+		t.Fatalf("expected Ctrl+C to return to modeChat (%s), got mode=%v active=%s", localTask.ID, m.mode, m.activeTaskID)
+	}
+	if string(m.inputRunes) != "half typed draft" {
+		t.Fatalf("expected local composer draft restored, got %q", string(m.inputRunes))
+	}
+}

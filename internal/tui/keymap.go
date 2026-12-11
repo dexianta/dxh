@@ -46,7 +46,7 @@ func catalogKeymap() []keySection {
 			{Keys: "Space", Desc: "Dismiss a waiting question or toggle read/unread", HintKey: "Space", Hint: "seen/dismiss", HintPri: 4},
 			{Keys: "* b", Desc: "Pin / unpin ★ (ranks first, never \"needs you\")", HintKey: "*", Hint: "pin", HintPri: 6},
 			{Keys: "r", Desc: "Rename"},
-			{Keys: "f", Desc: "Parallel child session"},
+			{Keys: "f", Desc: "Fork session (context + isolated worktree)"},
 			{Keys: "s", Desc: "Switch harness (dxh sessions)"},
 			{Keys: "p", Desc: "Toggle auto / ask permissions"},
 			{Keys: "x d", Desc: "Kill & archive · remove parked item"},
@@ -136,7 +136,7 @@ func chatKeymap() []keySection {
 		{"SESSIONS BOX (focused)", []keyBinding{
 			{Keys: "↑/↓ j/k 1-9", Desc: "Switch session"},
 			{Keys: "Tab →", Desc: "Sessions ↔ Notes & Parked"},
-			{Keys: "n f r s", Desc: "New / parallel / rename / switch harness"},
+			{Keys: "n f r s", Desc: "New / fork / rename / switch harness"},
 			{Keys: "x o p y", Desc: "Kill / native CLI / auto-ask / permissions"},
 			{Keys: "c /", Desc: "Catalog"},
 			{Keys: "Enter ← Esc", Desc: "Back to the composer"},

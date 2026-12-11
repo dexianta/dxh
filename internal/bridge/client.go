@@ -16,13 +16,14 @@ import (
 
 // SessionInfo describes one live session exposed by the running dxh TUI.
 type SessionInfo struct {
-	ID           string         `json:"id"`
-	ParentTaskID string         `json:"parent_task_id,omitempty"`
-	Name         string         `json:"name"`
-	Harness      core.Harness   `json:"harness"`
-	State        core.TaskState `json:"state"`
-	Cwd          string         `json:"cwd"`
-	LastActivity string         `json:"last_activity,omitempty"`
+	ID           string           `json:"id"`
+	ParentTaskID string           `json:"parent_task_id,omitempty"`
+	ForkedFrom   *core.ForkedFrom `json:"forked_from,omitempty"`
+	Name         string           `json:"name"`
+	Harness      core.Harness     `json:"harness"`
+	State        core.TaskState   `json:"state"`
+	Cwd          string           `json:"cwd"`
+	LastActivity string           `json:"last_activity,omitempty"`
 }
 
 // ListSessionsResponse is returned by /sessions.

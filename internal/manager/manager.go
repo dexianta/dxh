@@ -1,9 +1,9 @@
 package manager
 
 import (
-	"encoding/json"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -113,16 +113,16 @@ type managedTask struct {
 	// lastTurnCancelled marks that the current/last turn ended because the user cancelled
 	// it, so its interrupt "error" (state or TurnDone, in either order) isn't shown as a
 	// failure and the queue stays paused. Cleared when a new turn starts.
-	lastTurnCancelled    bool
-	steps                []core.StepItem
-	subagents            []core.SubagentInfo
-	bgTasks              []core.BgTaskInfo
-	queuedPrompts        []queuedPrompt
-	queuePaused          bool
-	lastSentPrompt       queuedPrompt
+	lastTurnCancelled bool
+	steps             []core.StepItem
+	subagents         []core.SubagentInfo
+	bgTasks           []core.BgTaskInfo
+	queuedPrompts     []queuedPrompt
+	queuePaused       bool
+	lastSentPrompt    queuedPrompt
 	// modelFallbackTried: this prompt already fell back from a model the harness refused
 	// (see modelFallbackLocked); reset by the next prompt the user sends.
-	modelFallbackTried bool
+	modelFallbackTried   bool
 	pendingBgConflict    *claudeBgConflict
 	forkNextResume       bool
 	launching            bool
@@ -157,6 +157,7 @@ type AdapterFactory func(core.Harness) (adapter.Adapter, error)
 // Manager supervises multiple parallel harness adapters and persists normalized state.
 type Manager struct {
 	mu             sync.RWMutex
+	forkMu         sync.Mutex // serializes worktree creation & /fork gc
 	store          *store.Store
 	statusPath     string
 	bridgeSockPath string
@@ -177,19 +178,19 @@ type Manager struct {
 	journalOwner      bool
 	lastInflight      string // last journal content written (persist worker only)
 	interruptedPurged bool   // loadInterruptedWork dropped stale records; the owner persists that
-	parked             map[string]core.ParkedItem
-	providerUsage      map[core.Harness]core.ProviderUsage
-	providerPerms      map[core.Harness]core.ProviderPermissions
-	theme              string
-	remoteURL          string
-	remoteToken        string
-	parkedDir          string
-	updates            chan Update
-	subMu              sync.RWMutex
-	subs               map[int]chan Update
-	nextSubID          int
-	stopWatch          chan struct{}
-	stopOnce           sync.Once
+	parked            map[string]core.ParkedItem
+	providerUsage     map[core.Harness]core.ProviderUsage
+	providerPerms     map[core.Harness]core.ProviderPermissions
+	theme             string
+	remoteURL         string
+	remoteToken       string
+	parkedDir         string
+	updates           chan Update
+	subMu             sync.RWMutex
+	subs              map[int]chan Update
+	nextSubID         int
+	stopWatch         chan struct{}
+	stopOnce          sync.Once
 
 	lastStatusText string
 	hasLastStatus  bool
@@ -863,6 +864,7 @@ func (m *Manager) loadFromStore() error {
 			task:           t,
 			runs:           runs,
 			nativeID:       nativeID,
+			pendingHandoff: t.PendingHandoff,
 			lastActivity:   "Idle",
 			streamTextIdx:  -1,
 			streamThinkIdx: -1,
@@ -2019,6 +2021,7 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 	mt.task.UpdatedAt = now
 	mt.nativeID = targetRun.NativeSessionID
 	mt.pendingHandoff = handoff
+	mt.task.PendingHandoff = handoff
 	mt.lastActivity = fmt.Sprintf("Switched to %s (handoff ready)", target)
 	mt.streamTextIdx = -1
 	mt.streamThinkIdx = -1
@@ -2107,6 +2110,7 @@ func (m *Manager) CompactTask(taskID, focus string) error {
 	mt.contextWindow = discover.ContextWindowForModel(harness, mt.task.Model)
 	mt.contextEstimated = false
 	mt.pendingHandoff = handoff
+	mt.task.PendingHandoff = handoff
 	mt.lastActivity = "Context compacted (fresh thread ready)"
 	mt.streamTextIdx = -1
 	mt.streamThinkIdx = -1
@@ -2683,6 +2687,7 @@ func (m *Manager) sendPromptCore(taskID, text string, attachments []core.Attachm
 	ad := mt.liveAdapter
 	handoff := mt.pendingHandoff
 	mt.pendingHandoff = ""
+	mt.task.PendingHandoff = ""
 
 	mt.externalActive = false
 	mt.interruptingForQueue = false
@@ -2833,6 +2838,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	parentTaskID := ""
 	bridgeToken := ""
 	forkSession := false
+	var forkedFrom *core.ForkedFrom
 	var priorTimeline []TimelineItem
 	if mt, ok := m.tasks[taskID]; ok {
 		if bridgeSock != "" {
@@ -2840,6 +2846,10 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 		}
 		taskName = mt.task.Name
 		parentTaskID = mt.task.ParentTaskID
+		if mt.task.ForkedFrom != nil {
+			cp := *mt.task.ForkedFrom
+			forkedFrom = &cp
+		}
 		if mt.forkNextResume {
 			forkSession = true
 			mt.forkNextResume = false
@@ -2857,8 +2867,16 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	if bridgeSock != "" {
 		env = append(env, "DXH_BRIDGE_SOCK="+bridgeSock, "DXH_TASK_TOKEN="+bridgeToken)
 	}
+	appendSys := m.backgroundFirstFor(harness, parentTaskID)
+	if banner := forkSystemPromptBanner(forkedFrom, cwd); banner != "" {
+		if appendSys != "" {
+			appendSys += "\n\n" + banner
+		} else {
+			appendSys = banner
+		}
+	}
 	opts := adapter.StartOptions{Cwd: cwd, Model: model, Effort: effort, Permissions: perms, Env: env, ForkSession: forkSession,
-		AppendSystemPrompt: m.backgroundFirstFor(harness, parentTaskID)}
+		AppendSystemPrompt: appendSys}
 
 	startFresh := func() (adapter.Adapter, string, error) {
 		var lastErr error
@@ -3622,10 +3640,14 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				qNativeID := mt.nativeID
 				qp := *nextQueued
 				qWire := qp.text
+				var clearedHandoffTask *core.Task
 				if h := mt.pendingHandoff; h != "" {
-					// A /switch or parked-brief handoff applies to whichever prompt goes next,
+					// A /switch, /fork, or parked-brief handoff applies to whichever prompt goes next,
 					// queued or not.
 					mt.pendingHandoff = ""
+					mt.task.PendingHandoff = ""
+					tc := mt.task
+					clearedHandoffTask = &tc
 					qWire = h + "\n\n---\nUser request:\n" + qp.text
 				}
 				qAd := ad
@@ -3641,6 +3663,12 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				}
 				qShown := nextQueued.shown
 				queuedDispatch = func() {
+					if clearedHandoffTask != nil {
+						tc := *clearedHandoffTask
+						m.enqueuePersist(func() {
+							_ = m.store.UpdateTask(tc)
+						})
+					}
 					if !qShown {
 						m.enqueuePersist(func() {
 							_, _ = m.store.AppendEvent(qUserEv)
@@ -5527,7 +5555,7 @@ func buildHandoffPrompt(taskName string, from core.Harness, cwd string, timeline
 	// Best-effort git status snapshot.
 	gitCtx, gitCancel := context.WithTimeout(context.Background(), handoffGitTimeout)
 	defer gitCancel()
-	gitCmd := exec.CommandContext(gitCtx, "git", "-C", cwd, "status", "--short")
+	gitCmd := exec.CommandContext(gitCtx, "git", "--no-optional-locks", "-C", cwd, "status", "--short")
 	gitCmd.WaitDelay = 300 * time.Millisecond // don't wait on pipes held by a killed git's children
 	if out, err := gitCmd.Output(); err == nil {
 		s := strings.TrimSpace(string(out))

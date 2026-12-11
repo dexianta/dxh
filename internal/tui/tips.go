@@ -36,7 +36,7 @@ var dxhTips = []floatingTip{
 	{Trigger: "/update", Body: "download the latest dxh release & reload in-place", IsCmd: true},
 	{Trigger: "/update codex", Body: "fill in the command that updates codex (or claude) as installed here", IsCmd: true},
 	{Trigger: "/compact", Body: "start a fresh thread with a compact summary when context fills", IsCmd: true},
-	{Trigger: "/parallel", Body: "spawn a child session (optional isolated git worktree)", IsCmd: true},
+	{Trigger: "/fork", Body: "branch a session with context & dirty worktree snapshot (f in Catalog)", IsCmd: true},
 	{Trigger: "@file", Body: "fuzzy-pick repo files or @session to relay mid-prompt"},
 	{Trigger: "→", Body: "on empty input focuses Sessions & Notes (Tab switches)"},
 	{Trigger: "←", Body: "on empty input jumps back to the Session Catalog"},

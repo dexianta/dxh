@@ -185,7 +185,7 @@ func catalogAskSources(ctx context.Context, mgr *manager.Manager, entries []cata
 	for i := range index.sessions {
 		ds := &index.sessions[i]
 		e := discoveredCatalogEntry(ds)
-		if !seen[e.SessionKey] && !mgr.IsKilledNative(ds.Harness, ds.SessionID, ds.UpdatedAt) {
+		if !seen[e.SessionKey] && !mgr.IsKilledNative(ds.Harness, ds.SessionID, ds.UpdatedAt) && !expiredCatalogScratch(ds.Cwd) {
 			entries = append(entries, e)
 			seen[e.SessionKey] = true
 		}
@@ -296,7 +296,7 @@ func rankCatalogSources(ctx context.Context, mgr *manager.Manager, entries []cat
 
 // catalogTopicRules is how a topic's status is judged, shared by a full Topics build and a
 // running update.
-const catalogTopicRules = "Combine sessions only when they clearly refer to the same deliverable. Use the latest relevant evidence to set each topic's status. Use Shipped only for confirmed releases or deployments, Implemented for finished work awaiting a merge or release without an explicit request for approval, Awaiting approval for an unanswered decision or permission request that blocks the work, In progress for work underway, or Discussed for ideas without evidence of implementation. Keep the title and detail short. Mention what's waiting on the user when applicable. Cite the numbered sessions that establish the status.\n"
+const catalogTopicRules = "Combine sessions only when they clearly refer to the same deliverable. Omit test fixtures, smoke-test conversations, and one-off command checks unless they provide evidence about a real project deliverable. Use the latest relevant evidence to set each topic's status. Use Shipped only for confirmed releases or deployments, Implemented for completed project changes (a successful command or placeholder build alone is insufficient), Awaiting approval for an unanswered decision or permission request that blocks the work, In progress for work underway, or Discussed for ideas without evidence of implementation. Keep the title and detail short. Mention what's waiting on the user when applicable. Cite the numbered sessions that establish the status.\n"
 
 const catalogTopicsJSON = "Return only JSON like {\"items\":[{\"topic\":\"Export relay\",\"status\":\"Awaiting approval\",\"text\":\"Export is implemented and waiting for approval to deploy.\",\"sources\":[1,2]}]}.\n"
 

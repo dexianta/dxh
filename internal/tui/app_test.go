@@ -35,9 +35,11 @@ type stubAdapter struct {
 	onResp func(*stubAdapter, core.InputDecision)
 }
 
-func (s *stubAdapter) Harness() core.Harness                                      { return s.h }
-func (s *stubAdapter) Events() <-chan core.Event                                  { return s.events }
-func (s *stubAdapter) Start(context.Context, adapter.StartOptions) (string, error) { return "sess-" + string(s.h), nil }
+func (s *stubAdapter) Harness() core.Harness     { return s.h }
+func (s *stubAdapter) Events() <-chan core.Event { return s.events }
+func (s *stubAdapter) Start(context.Context, adapter.StartOptions) (string, error) {
+	return "sess-" + string(s.h), nil
+}
 func (s *stubAdapter) Resume(context.Context, string, adapter.StartOptions) error { return nil }
 func (s *stubAdapter) Cancel(context.Context) error                               { return nil }
 func (s *stubAdapter) Respond(_ context.Context, d core.InputDecision) error {
@@ -46,7 +48,7 @@ func (s *stubAdapter) Respond(_ context.Context, d core.InputDecision) error {
 	}
 	return nil
 }
-func (s *stubAdapter) Close() error                                               { return nil }
+func (s *stubAdapter) Close() error { return nil }
 func (s *stubAdapter) Prompt(_ context.Context, text string) error {
 	if s.onSend != nil {
 		go s.onSend(s, text)
@@ -2365,6 +2367,7 @@ func TestCatalogFolderBarTypeToFilter(t *testing.T) {
 	for _, r := range []rune("zzz") {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
+	m.Update(catalogFolderHistoryMsg{})
 	emptyView := m.View()
 	assertLayoutFits(t, "catalog-folder-filter-empty-100x24", emptyView, 100, 24)
 	if !m.catalogFolderFocus || !strings.Contains(stripANSI(emptyView), "+ Enter to create") {
@@ -2547,6 +2550,7 @@ func TestFolderBarCreateNewFolderAndStartSession(t *testing.T) {
 	for _, r := range []rune("gamma") {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
+	m.Update(catalogFolderHistoryMsg{})
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.mode != modeNewTask {
 		t.Fatalf("expected Enter on unmatched folder name to open modeNewTask, got %v", m.mode)
@@ -3122,26 +3126,44 @@ func TestCoreDailyDriverFeatures(t *testing.T) {
 		t.Fatalf("expected no alert when focused, got %+v", alerts)
 	}
 
-	// 5. /parallel in a git repo shows Worktree toggle and spawns isolated worktree child.
-	m.openNewTaskModal(true, task.ID, repo)
-	if !m.newCanWorktree {
-		t.Fatalf("expected newCanWorktree=true for parallel session in git repo")
+	// 5. /fork in a git repo shows Context & Worktree toggles and creates an isolated worktree fork.
+	pfCmd := m.openForkModal(task.ID, nil, repo)
+	if pfCmd == nil {
+		t.Fatalf("expected async preflight cmd for fork modal")
+	}
+	m.Update(pfCmd())
+	if !m.newCanWorktree || !m.newWorktree {
+		t.Fatalf("expected newCanWorktree=true and newWorktree=true for fork in git repo")
 	}
 	m.newName = []rune("wt-agent")
-	m.newField = 5
-	m.Update(tea.KeyMsg{Type: tea.KeyRight}) // toggle Worktree: on
+	m.newField = 6
+	m.Update(tea.KeyMsg{Type: tea.KeyRight}) // toggle Worktree: off
+	if m.newWorktree {
+		t.Fatalf("expected Right on field 6 to toggle newWorktree=false")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRight}) // toggle Worktree: back on
 	if !m.newWorktree {
-		t.Fatalf("expected Right on field 5 to toggle newWorktree=true")
+		t.Fatalf("expected Right on field 6 to toggle newWorktree=true")
 	}
 	wtModalView := m.View()
-	assertLayoutFits(t, "chat-parallel-worktree-124x28", wtModalView, 124, 28)
-	if !strings.Contains(stripANSI(wtModalView), "Worktree:") || !strings.Contains(stripANSI(wtModalView), "isolated git worktree") {
-		t.Fatalf("expected Worktree toggle row in /parallel panel:\n%s", stripANSI(wtModalView))
+	assertLayoutFits(t, "chat-fork-worktree-124x28", wtModalView, 124, 28)
+	if !strings.Contains(stripANSI(wtModalView), "Context:") || !strings.Contains(stripANSI(wtModalView), "Worktree:") {
+		t.Fatalf("expected Context & Worktree toggle rows in /fork panel:\n%s", stripANSI(wtModalView))
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_, forkCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if forkCmd == nil {
+		t.Fatalf("expected async fork cmd on Enter")
+	}
+	m.Update(forkCmd())
 	wtSnap, ok := mgr.Snapshot(m.activeTaskID)
-	if !ok || !strings.Contains(wtSnap.Task.Cwd, filepath.Join(".dxh", "worktrees", "wt-agent")) {
-		t.Fatalf("expected parallel task spawned in .dxh/worktrees/wt-agent, got ok=%v cwd=%q", ok, wtSnap.Task.Cwd)
+	if !ok || !strings.Contains(wtSnap.Task.Cwd, filepath.Join(".dxh", "worktrees", "fork-wt-agent")) {
+		t.Fatalf("expected forked task in .dxh/worktrees/fork-wt-agent, got ok=%v cwd=%q", ok, wtSnap.Task.Cwd)
+	}
+	if wtSnap.Task.ForkedFrom == nil || wtSnap.Task.ForkedFrom.SourceTaskID != task.ID {
+		t.Fatalf("expected ForkedFrom lineage pointing to %s, got %+v", task.ID, wtSnap.Task.ForkedFrom)
+	}
+	if wtSnap.Task.ParentTaskID != "" {
+		t.Fatalf("expected independent fork with empty ParentTaskID, got %q", wtSnap.Task.ParentTaskID)
 	}
 }
 
@@ -3357,7 +3379,7 @@ func TestTimelineFullTurnBracketScope(t *testing.T) {
 			ActiveHarness: core.HarnessAgy,
 			State:         core.StateRunning,
 		},
-		RunningSince: now.Add(-12 * time.Second),
+		RunningSince:  now.Add(-12 * time.Second),
 		LatestThought: "checking layout widths",
 		Timeline: []manager.TimelineItem{
 			{Kind: "system", Text: "Session started", Timestamp: now.Add(-15 * time.Minute)},

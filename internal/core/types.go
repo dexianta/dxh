@@ -6,7 +6,7 @@ import (
 )
 
 // Version is the current dxh release version (overridable via -ldflags "-X github.com/dexianta/dxh/internal/core.Version=...").
-var Version = "0.2.64"
+var Version = "0.2.66"
 
 // Harness identifies one of the supported coding-agent CLI backends.
 type Harness string
@@ -83,6 +83,8 @@ type Task struct {
 	State          TaskState      `json:"state"`
 	AttentionNote  string         `json:"attention_note,omitempty"`
 	Archived       bool           `json:"archived"`
+	ForkedFrom     *ForkedFrom    `json:"forked_from,omitempty"`
+	PendingHandoff string         `json:"pending_handoff,omitempty"`
 	CreatedAt      time.Time      `json:"created_at"`
 	UpdatedAt      time.Time      `json:"updated_at"`
 }

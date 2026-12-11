@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -19,6 +20,7 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/peer"
 	"github.com/dexianta/dxh/internal/pixel"
 	"github.com/dexianta/dxh/internal/remote"
 )
@@ -46,6 +48,7 @@ const (
 	modeRemoteServer
 	modeCatalogAssistant
 	modeConnectionPicker
+	modePeerView
 )
 
 var (
@@ -86,13 +89,13 @@ type catalogDiskRefreshMsg struct {
 // catalogEntry unifies local dxh tasks and discovered native sessions into one seamless catalog row.
 type catalogEntry struct {
 	// Always set
-	SessionKey string
-	Harness    core.Harness
-	Title      string
-	Cwd        string
-	Status     core.TaskState // needs_input | running | error | idle
-	Activity   string
-	Summary    string
+	SessionKey   string
+	Harness      core.Harness
+	Title        string
+	Cwd          string
+	Status       core.TaskState // needs_input | running | error | idle
+	Activity     string
+	Summary      string
 	Model        string
 	Effort       string
 	UpdatedAt    time.Time
@@ -116,6 +119,7 @@ type catalogEntry struct {
 	// Set when backed by a dxh Task
 	TaskID         string
 	PermissionMode core.PermissionMode
+	ForkedFrom     *core.ForkedFrom
 
 	// Set when backed by (or linked to) a native harness session
 	NativeID    string
@@ -182,13 +186,13 @@ type Model struct {
 	briefRight       int         // …and last column, for the mouse
 	briefSrcRows     map[int]int // its line → the source drawn there
 	connectionPicker connectionPickerState
-	mgr *manager.Manager
+	mgr              *manager.Manager
 
 	width  int
 	height int
 
-	mode             viewMode
-	prevMode         viewMode // restored when closing ? shortcuts overlay
+	mode                viewMode
+	prevMode            viewMode // restored when closing ? shortcuts overlay
 	activeTaskID        string
 	scrollFromBottom    int
 	scrollAnchorTaskID  string
@@ -198,26 +202,26 @@ type Model struct {
 	scrollUnreadLines   int
 	scrollHasNewContent bool
 	sessionScrolls      map[string]scrollState
-	showSidebar       bool
-	sidebarFocused    bool               // true when keyboard focus is on the unified top-right floating window
-	sidebarSection    sidebarSection
-	sidebarRows       []sidebarHitRow    // maps Y screen row -> taskID for mouse clicks
-	sidebarX          int                // left X column of unified top-right floating window
-	sidebarEndX       int                // right X column (inclusive)
-	sidebarTopY       int                // top Y row
-	sidebarEndY       int                // bottom Y row (inclusive)
-	notesFloatCursor  int                // selected index inside Parked & Notes section of floating window
-	notesFloatRows    []notesFloatHitRow // maps Y screen row -> parkedID for mouse clicks
-	tipIdx            int                // active random tip shown below the top-right floating window
-	tipTicks          int                // tick counter for gentle automatic tip rotation
-	tipX              int                // left X column of floating tip card
-	tipEndX           int                // right X column (inclusive); < tipX when hidden
-	tipTopY           int                // top Y row of floating tip card
-	tipEndY           int                // bottom Y row (inclusive); < tipTopY when hidden
-	chatComposerTopY  int                // Y row of composerTopRule from latest renderChatMainPane
-	chatProseEndY     int                // bottom Y row of visibleProse from latest renderChatMainPane
-	hideStickyPrompt     bool // user omitted sticky question header via [✕] or /sticky off
-	stickyPromptY        int  // screen Y row of sticky question header (-1 when hidden)
+	showSidebar         bool
+	sidebarFocused      bool // true when keyboard focus is on the unified top-right floating window
+	sidebarSection      sidebarSection
+	sidebarRows         []sidebarHitRow    // maps Y screen row -> taskID for mouse clicks
+	sidebarX            int                // left X column of unified top-right floating window
+	sidebarEndX         int                // right X column (inclusive)
+	sidebarTopY         int                // top Y row
+	sidebarEndY         int                // bottom Y row (inclusive)
+	notesFloatCursor    int                // selected index inside Parked & Notes section of floating window
+	notesFloatRows      []notesFloatHitRow // maps Y screen row -> parkedID for mouse clicks
+	tipIdx              int                // active random tip shown below the top-right floating window
+	tipTicks            int                // tick counter for gentle automatic tip rotation
+	tipX                int                // left X column of floating tip card
+	tipEndX             int                // right X column (inclusive); < tipX when hidden
+	tipTopY             int                // top Y row of floating tip card
+	tipEndY             int                // bottom Y row (inclusive); < tipTopY when hidden
+	chatComposerTopY    int                // Y row of composerTopRule from latest renderChatMainPane
+	chatProseEndY       int                // bottom Y row of visibleProse from latest renderChatMainPane
+	hideStickyPrompt    bool               // user omitted sticky question header via [✕] or /sticky off
+	stickyPromptY       int                // screen Y row of sticky question header (-1 when hidden)
 	// Where the visible replies' copy icons are on screen.
 	replyCopyHits        []replyCopyHit
 	stickyPromptStartX   int
@@ -239,24 +243,24 @@ type Model struct {
 	chatSel      chatSelection
 	selReplaying bool
 
-	historyLoading   bool
-	showThinking     bool
-	expandTools      bool
-	spinnerIdx       int
-	focused          bool
-	cursorBlinkTick  int
-	hoverPointer     bool   // true while terminal pointer shape is set to "pointer"
-	hoverLinkURL     string // OSC 8 link URL currently under the mouse pointer
-	hoverLinkX       int
-	hoverLinkY       int
-	toast            string
-	toastUntil       time.Time
-	toastErr         bool         // current toast is a failure (error style, longer)
-	tipsOff          bool          // /tips off (persisted setting "tips")
-	pixelArtOff     bool            // /pixel off (persisted setting "pixel_art")
-	pixelMono       bool            // /pixel mono (persisted setting "pixel_color"); default full colour
-	pixelTriviaOff  bool            // /pixel trivia hides the notes on what the scene shows (setting "pixel_trivia")
-	pixelNoteX      int             // where the scene's note was drawn last frame (column, first and last rows; -1 none)
+	historyLoading  bool
+	showThinking    bool
+	expandTools     bool
+	spinnerIdx      int
+	focused         bool
+	cursorBlinkTick int
+	hoverPointer    bool   // true while terminal pointer shape is set to "pointer"
+	hoverLinkURL    string // OSC 8 link URL currently under the mouse pointer
+	hoverLinkX      int
+	hoverLinkY      int
+	toast           string
+	toastUntil      time.Time
+	toastErr        bool // current toast is a failure (error style, longer)
+	tipsOff         bool // /tips off (persisted setting "tips")
+	pixelArtOff     bool // /pixel off (persisted setting "pixel_art")
+	pixelMono       bool // /pixel mono (persisted setting "pixel_color"); default full colour
+	pixelTriviaOff  bool // /pixel trivia hides the notes on what the scene shows (setting "pixel_trivia")
+	pixelNoteX      int  // where the scene's note was drawn last frame (column, first and last rows; -1 none)
 	pixelNoteTopY   int
 	pixelNoteEndY   int
 	pixelScene      pixel.Scene     // ambient pixel scene (warp|europa|blackhole|…; see pixel.Scenes)
@@ -271,12 +275,12 @@ type Model struct {
 	pixelStripEndX  int             // right X column (inclusive); < pixelStripX when hidden
 	pixelStripTopY  int             // top Y row of the clickable pixel HUD
 	pixelStripEndY  int             // bottom Y row (inclusive); < pixelStripTopY when hidden
-	helpView         helpSheetView
-	helpBodyRows     int // body rows the help sheet showed last frame (PgUp/PgDn step)
+	helpView        helpSheetView
+	helpBodyRows    int // body rows the help sheet showed last frame (PgUp/PgDn step)
 	// inlinePanelMaxRows, when > 0, caps inline panels rendered below the Chat composer.
 	inlinePanelMaxRows int
-	helpScroll       int
-	toastLog         []toastEntry // recent toasts, newest last (/log)
+	helpScroll         int
+	toastLog           []toastEntry // recent toasts, newest last (/log)
 
 	// Cached per-provider model & reasoning effort catalogs
 	providerModels map[core.Harness]discover.ProviderModels
@@ -285,31 +289,32 @@ type Model struct {
 	modelsFetching  map[core.Harness]bool
 
 	// Unified Catalog state (default landing screen)
-	catalogLoading      bool
-	lastCatalogScan     time.Time
-	catalogPollTicks    int
-	catalogPollBusy     bool
-	loadingProvs        map[core.Harness]bool
-	provSessions      map[core.Harness][]discover.Session
-	catalogImporting  bool
-	discoverRes       discover.Result
-	catalogGroupIdx   int // 0=inbox, 1=folder, 2=provider
-	catalogFilterH      core.Harness
-	catalogFolder       string // active top-level project folder tab ("" = All)
-	catalogFolderChosen bool   // true once user explicitly picks a tab or All
-	catalogFolderFocus  bool   // true when keyboard focus is on the top folder tab bar (←/→ or type to filter)
-	catalogFolderQuery  []rune // live type-to-filter query while catalogFolderFocus is active
-	folderTabHits       []folderTabHit
-	showPeek          bool // right-side Live Peek pane on wide screens
-	peekCache         map[string]discover.PeekData
-	peekPending       map[string]bool
-	catalogSearchMode  bool
-	catalogQuery       []rune
-	catalogCursor      int
-	catalogShowOlder   bool // false by default: hides idle sessions untouched for >3 days
-	catalogOlderLoaded bool // true once older (>3d) sessions have been scanned from providers
-	catalogUsedMaxAge  bool // true when the latest scan filtered to <=3d sessions for fast startup
-	catalogDeepLoaded  bool // true while `/` search scope asks providers for (nearly) every session
+	catalogLoading           bool
+	lastCatalogScan          time.Time
+	catalogPollTicks         int
+	catalogPollBusy          bool
+	loadingProvs             map[core.Harness]bool
+	provSessions             map[core.Harness][]discover.Session
+	catalogImporting         bool
+	discoverRes              discover.Result
+	catalogGroupIdx          int // 0=inbox, 1=folder, 2=provider
+	catalogFilterH           core.Harness
+	catalogFolder            string // active top-level project folder tab ("" = All)
+	catalogFolderChosen      bool   // true once user explicitly picks a tab or All
+	catalogFolderFocus       bool   // true when keyboard focus is on the top folder tab bar (←/→ or type to filter)
+	catalogFolderQuery       []rune // live type-to-filter query while catalogFolderFocus is active
+	catalogFolderHistory     catalogFolderHistory
+	folderTabHits            []folderTabHit
+	showPeek                 bool // right-side Live Peek pane on wide screens
+	peekCache                map[string]discover.PeekData
+	peekPending              map[string]bool
+	catalogSearchMode        bool
+	catalogQuery             []rune
+	catalogCursor            int
+	catalogShowOlder         bool // false by default: hides idle sessions untouched for >3 days
+	catalogOlderLoaded       bool // true once older (>3d) sessions have been scanned from providers
+	catalogUsedMaxAge        bool // true when the latest scan filtered to <=3d sessions for fast startup
+	catalogDeepLoaded        bool // true while `/` search scope asks providers for (nearly) every session
 	catalogOlderBeforeSearch bool // catalogOlderLoaded before search widened the scan
 
 	// Multi-question stepping state for active InputKindQuestion prompts
@@ -320,9 +325,9 @@ type Model struct {
 	// stray keystroke can never grant a permanent permission.
 	permAlwaysArmedID string
 	permAlwaysArmedAt time.Time
-	qAnswers   map[string]string
-	qMultiSel  map[string]map[int]bool
-	qOptHits   []questionOptHit
+	qAnswers          map[string]string
+	qMultiSel         map[string]map[int]bool
+	qOptHits          []questionOptHit
 
 	// Ephemeral per-session `/btw` side-question state (never persisted or added to timeline)
 	btwByTask  map[string]*btwState
@@ -365,18 +370,48 @@ type Model struct {
 	confirmForceTxt  string
 	confirmForceAtts []core.Attachment
 
-	// New / parallel task modal state
-	newHarnessIdx int
-	newModelIdx   int
-	newEffortIdx  int
-	newName       []rune
-	newCwd        []rune
-	newField       int // 0=harness, 1=model, 2=effort, 3=name, 4=cwd, 5=worktree (parallel git repo)
-	newIsParallel  bool
-	newParentID    string
-	newParkedID    string // non-empty when delegating a /park brief to a new session
-	newWorktree    bool   // when true on /parallel, spawn in an isolated git worktree under .dxh/worktrees/
-	newCanWorktree bool
+	// New / fork / delegate modal state
+	newHarnessIdx       int
+	newModelIdx         int
+	newEffortIdx        int
+	newName             []rune
+	newCwd              []rune
+	newField            int // 0=harness, 1=model, 2=effort, 3=name, 4=cwd, 5=context (fork), 6=worktree (fork git repo)
+	newIsParallel       bool
+	newParentID         string
+	newSourceSession    *discover.Session // non-nil when forking a native-only Catalog row
+	newParkedID         string            // non-empty when delegating a /park brief to a new session
+	newCarryContext     bool              // when true on /fork, carry path-rewritten conversation handoff
+	newWorktree         bool              // when true on /fork, snapshot into an isolated git worktree under .dxh/worktrees/
+	newCanWorktree      bool
+	newForkPreflight    *manager.ForkPreflight
+	newForkPreflightSeq int
+	newPeerNames        []string                  // ["local", "mini", ...] populated when opening /fork modal
+	newPeerIdx          int                       // 0 = local, >0 = remote peer
+	newPeerResolve      *peer.ResolveRepoResponse // populated async when targeting a remote peer
+	newPeerDestIdx      int                       // 0 = isolated, 1..K = existing matches, K+1 = new_dir
+	newPeerDestPath     []rune                    // editable path when new_dir is selected
+	newForkSubmitting   bool                      // guards against double-Enter duplicate forks
+
+	// Dedicated peer-to-peer HTTP listener (decoupled from /remote-control)
+	peerServer        *peer.Server
+	hasExclusiveLock  bool
+	cachedPeers       []cachedPeer
+	peerReloadMu      sync.Mutex
+	pendingPeerReload *peerReloadIntent
+
+	// Live remote peer stream view (/peer view <name>)
+	peerStream           *peer.StreamClient
+	peerStreamSeq        int
+	peerViewPeer         string
+	peerViewTaskID       string
+	peerViewSessions     []peer.PeerTaskSummary
+	peerViewTask         *manager.TaskSnapshot
+	peerViewConnecting   bool
+	peerViewReturnMode   viewMode
+	peerViewReturnTaskID string
+	peerViewSavedInput   []rune
+	peerViewSavedPos     int
 
 	// Rename modal state
 	renameTaskID string
@@ -467,18 +502,18 @@ type Model struct {
 	now time.Time
 
 	// In-TUI self-update & in-place reload (/update, /reload)
-	updateRunner       UpdateRunner
-	updating           bool
-	reloadReq          *ReloadRequest
-	reloading          bool   // running slow shutdown (adapters/pumps) in alt-screen before tea.Quit
-	reloadCleanup      func() // optional hook run before tea.Quit during /reload or /update
-	onBeforeReloadQuit func() // optional hook called right before tea.Quit for a reload (keeps alt-screen)
-	reloadConfirmPending bool // waiting on y/w/n confirmation for /reload while sessions are ongoing
-	reloadWhenIdle       bool // user chose [w] Wait until idle; reloads automatically once ongoing work finishes
-	pendingReloadPath string
-	pendingReloadVer  string // version installed on disk but not yet running (shown in the header)
-	nextAutoUpdate    time.Time
-	autoUpdateReady   bool
+	updateRunner         UpdateRunner
+	updating             bool
+	reloadReq            *ReloadRequest
+	reloading            bool   // running slow shutdown (adapters/pumps) in alt-screen before tea.Quit
+	reloadCleanup        func() // optional hook run before tea.Quit during /reload or /update
+	onBeforeReloadQuit   func() // optional hook called right before tea.Quit for a reload (keeps alt-screen)
+	reloadConfirmPending bool   // waiting on y/w/n confirmation for /reload while sessions are ongoing
+	reloadWhenIdle       bool   // user chose [w] Wait until idle; reloads automatically once ongoing work finishes
+	pendingReloadPath    string
+	pendingReloadVer     string // version installed on disk but not yet running (shown in the header)
+	nextAutoUpdate       time.Time
+	autoUpdateReady      bool
 	// updateAvailableVer: a newer release a check found (header badge until installed).
 	updateAvailableVer string
 	// The first dxh release check runs soon after start, for the update notice only.
@@ -489,12 +524,12 @@ type Model struct {
 	harnessChecking      int
 	nextHarnessCheck     time.Time
 	harnessVersions      []discover.HarnessVersion
-	harnessUpdateRuns    map[string]core.Harness              // `!` commands /update <harness> filled in
-	harnessUpdateCommand func(core.Harness) (string, bool)    // nil: discover.HarnessUpdateCommand
-	autoReloadPending bool
-	autoResumePending bool // work a /reload paused gets picked back up on the first tick
-	reloadResumeRetries int // pickups retried while a stopped harness's transcript settles
-	quitArmedAt       time.Time // first quit keypress, awaiting confirmation
+	harnessUpdateRuns    map[string]core.Harness           // `!` commands /update <harness> filled in
+	harnessUpdateCommand func(core.Harness) (string, bool) // nil: discover.HarnessUpdateCommand
+	autoReloadPending    bool
+	autoResumePending    bool      // work a /reload paused gets picked back up on the first tick
+	reloadResumeRetries  int       // pickups retried while a stopped harness's transcript settles
+	quitArmedAt          time.Time // first quit keypress, awaiting confirmation
 
 	// Watch our own executable so a binary replaced underneath us (/update with sessions
 	// running, `dxh update` elsewhere, a local rebuild) is flagged as "/reload to switch".
@@ -532,37 +567,37 @@ func NewModel(mgr *manager.Manager) *Model {
 	}
 	initW, initH := initialTerminalSize()
 	m := &Model{
-		mgr:            mgr,
-		width:          initW,
-		height:         initH,
-		mode:           modeCatalog,
-		showSidebar:    true,
-		showPeek:       true,
-		focused:        true,
-		histIdx:        -1,
-		catalogLoading: true,
-		loadingProvs:   map[core.Harness]bool{core.HarnessAgy: true, core.HarnessCodex: true, core.HarnessClaude: true},
-		provSessions:   make(map[core.Harness][]discover.Session),
-		discoverRes:    discover.Result{Errors: make(map[core.Harness]string)},
-		peekCache:      make(map[string]discover.PeekData),
-		peekPending:    make(map[string]bool),
-		providerModels: pms,
-		providerUsage:  mgr.ProviderUsageSnapshot(),
+		mgr:              mgr,
+		width:            initW,
+		height:           initH,
+		mode:             modeCatalog,
+		showSidebar:      true,
+		showPeek:         true,
+		focused:          true,
+		histIdx:          -1,
+		catalogLoading:   true,
+		loadingProvs:     map[core.Harness]bool{core.HarnessAgy: true, core.HarnessCodex: true, core.HarnessClaude: true},
+		provSessions:     make(map[core.Harness][]discover.Session),
+		discoverRes:      discover.Result{Errors: make(map[core.Harness]string)},
+		peekCache:        make(map[string]discover.PeekData),
+		peekPending:      make(map[string]bool),
+		providerModels:   pms,
+		providerUsage:    mgr.ProviderUsageSnapshot(),
 		btwByTask:        make(map[string]*btwState),
 		btwRunner:        adapter.RunBtw,
 		sessionComposers: make(map[string]composerBuf),
 		dockEndY:         -1,
 		dockLogs:         make(map[string][]string),
 		dockLogErr:       make(map[string]string),
-		fileCache:      make(map[string]fileCacheEntry),
-		notifyEnabled:  true,
-		notifyTasks:    make(map[string]taskNotifyTrack),
-		tipIdx:          pickRandomTipIdx(-1),
-		tipEndX:         -1,
-		tipEndY:         -1,
+		fileCache:        make(map[string]fileCacheEntry),
+		notifyEnabled:    true,
+		notifyTasks:      make(map[string]taskNotifyTrack),
+		tipIdx:           pickRandomTipIdx(-1),
+		tipEndX:          -1,
+		tipEndY:          -1,
 		pixelStripEndX:   -1,
 		pixelStripEndY:   -1,
-		stickyPromptY:   -1,
+		stickyPromptY:    -1,
 	}
 	if snaps := mgr.SortedSnapshots(); len(snaps) > 0 {
 		m.activeTaskID = snaps[0].Task.ID
@@ -575,6 +610,7 @@ func NewModel(mgr *manager.Manager) *Model {
 	m.loadTopics()
 	m.grandfatherPlainHTTPRelay()
 	m.applyReloadEnv()
+	m.refreshCachedPeers()
 	return m
 }
 
@@ -819,6 +855,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.toast != "" && time.Now().After(m.toastUntil) {
 			m.toast = ""
 		}
+		if cmd := m.maybeHandlePeerReload(m.now); cmd != nil {
+			if m.reloadReq != nil {
+				return m, cmd
+			}
+			return m, tea.Batch(tickCmd(), cmd)
+		}
 		if cmd := m.maybeAutoUpdate(m.now); cmd != nil {
 			if m.reloadReq != nil {
 				return m, cmd
@@ -1003,6 +1045,163 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case forkPreflightMsg:
+		if msg.seq == m.newForkPreflightSeq && m.mode == modeNewTask && m.newIsParallel {
+			pf := msg.preflight
+			m.newForkPreflight = &pf
+			canWT := msg.err == nil && pf.IsGitRepo && pf.HasCommits && !pf.HasConflicts && !pf.IsShallow
+			m.newCanWorktree = canWT
+			m.newWorktree = canWT
+		}
+		return m, nil
+
+	case forkDoneMsg:
+		m.newForkSubmitting = false
+		if msg.err != nil {
+			m.setErrorToast("Fork error: " + msg.err.Error())
+			return m, nil
+		}
+		task := msg.res.Task
+		if task.Cwd != "" {
+			m.catalogFolder = projectRootForTab(task.Cwd)
+			m.catalogFolderChosen = true
+		}
+		m.activeTaskID = task.ID
+		m.scrollFromBottom = 0
+		m.mode = modeChat
+		toast := fmt.Sprintf("⑂ Forked %s", truncateDisplay(task.Name, 36))
+		if msg.res.Branch != "" {
+			toast += " (" + msg.res.Branch + ")"
+		}
+		if len(msg.res.Notes) > 0 {
+			toast += " · " + msg.res.Notes[0]
+		}
+		m.setToast(toast)
+		return m, m.ensureGitStatusCmd(task.Cwd)
+
+	case forkGCDoneMsg:
+		if msg.err != nil {
+			m.setErrorToast("Fork GC error: " + msg.err.Error())
+			return m, nil
+		}
+		if len(msg.res.Removed) == 0 && len(msg.res.Skipped) == 0 {
+			m.setToast("⑂ No orphaned fork worktrees to clean up")
+		} else {
+			m.setToast(fmt.Sprintf("⑂ Fork GC: removed %d, kept %d", len(msg.res.Removed), len(msg.res.Skipped)))
+		}
+		return m, nil
+
+	case peerResolveDoneMsg:
+		if msg.seq == m.newForkPreflightSeq && m.mode == modeNewTask && m.newIsParallel && m.newPeerIdx > 0 && m.newPeerIdx < len(m.newPeerNames) && m.newPeerNames[m.newPeerIdx] == msg.peerName {
+			if msg.err == nil {
+				cp := msg.resp
+				m.newPeerResolve = &cp
+				m.newPeerDestIdx = 0
+				if cp.DefaultBaseDir != "" && len(m.newPeerDestPath) == 0 {
+					repoName := filepath.Base(strings.TrimSpace(string(m.newCwd)))
+					m.newPeerDestPath = []rune(filepath.Join(cp.DefaultBaseDir, repoName))
+				}
+			}
+		}
+		return m, nil
+
+	case peerPairDoneMsg:
+		if msg.err != nil {
+			m.setErrorToast("Peer pair error: " + msg.err.Error())
+			return m, nil
+		}
+		m.refreshCachedPeers()
+		extra := ""
+		if msg.mutualPaired {
+			extra = " (mutual)"
+		}
+		m.setToast(fmt.Sprintf("⑂ Paired with @%s (%s)%s — use /fork @%s", msg.peerName, msg.peerURL, extra, msg.peerName))
+		return m, nil
+
+	case peerPingDoneMsg:
+		if msg.err != nil {
+			m.setErrorToast("Peer ping error: " + msg.err.Error())
+			return m, nil
+		}
+		m.setToast("⑂ " + msg.summary)
+		return m, nil
+
+	case peerUpdateDoneMsg:
+		if msg.err != nil {
+			m.setErrorToast(fmt.Sprintf("Peer update (@%s) error: %v", msg.peerName, msg.err))
+			return m, nil
+		}
+		r := msg.resp
+		switch {
+		case r.Updated && r.Reloading:
+			m.setToast(fmt.Sprintf("⑂ @%s updated v%s → v%s (reloading…)", msg.peerName, strings.TrimPrefix(r.PreviousVersion, "v"), strings.TrimPrefix(r.LatestVersion, "v")))
+		case r.Updated:
+			m.setToast(fmt.Sprintf("⑂ @%s updated v%s → v%s", msg.peerName, strings.TrimPrefix(r.PreviousVersion, "v"), strings.TrimPrefix(r.LatestVersion, "v")))
+		case r.UpToDate:
+			m.setToast(fmt.Sprintf("⑂ @%s is already up to date (v%s)", msg.peerName, strings.TrimPrefix(r.LatestVersion, "v")))
+		default:
+			m.setToast(fmt.Sprintf("⑂ @%s: latest is v%s (current v%s)", msg.peerName, strings.TrimPrefix(r.LatestVersion, "v"), strings.TrimPrefix(r.PreviousVersion, "v")))
+		}
+		return m, nil
+
+	case peerTasksDoneMsg:
+		if msg.err != nil {
+			m.setErrorToast(fmt.Sprintf("Peer tasks (@%s): %v", msg.peerName, msg.err))
+			return m, nil
+		}
+		if len(msg.tasks) == 0 {
+			m.setToast(fmt.Sprintf("⑂ No forked tasks on @%s", msg.peerName))
+			return m, nil
+		}
+		var parts []string
+		for _, t := range msg.tasks {
+			tag := string(t.State)
+			if t.NeedsInput {
+				tag = "▲ needs_input"
+			}
+			parts = append(parts, fmt.Sprintf("%s [%s] (%s)", t.TaskID, tag, truncateDisplay(t.Name, 24)))
+		}
+		m.setToast(fmt.Sprintf("⑂ @%s: %s · /fork pull @%s <id>", msg.peerName, strings.Join(parts, " | "), msg.peerName))
+		return m, nil
+
+	case peerStreamConnectedMsg:
+		return m.handlePeerStreamConnected(msg)
+
+	case peerStreamFrameMsg:
+		return m.handlePeerStreamFrame(msg)
+
+	case peerStreamActionErrMsg:
+		if msg.err != nil {
+			m.setErrorToast(fmt.Sprintf("@%s action error: %v", m.peerViewPeer, msg.err))
+		}
+		return m, nil
+
+	case remoteForkDoneMsg:
+		m.newForkSubmitting = false
+		if msg.err != nil {
+			m.setErrorToast(fmt.Sprintf("Remote fork (@%s) error: %v", msg.peerName, msg.err))
+			return m, nil
+		}
+		dup := ""
+		if msg.resp.Duplicate {
+			dup = " (idempotent)"
+		}
+		m.setToast(fmt.Sprintf("⑂ Forked to @%s%s: %s (%s) · /peer view %s %s",
+			msg.peerName, dup, msg.resp.TaskID, msg.resp.Branch, msg.peerName, msg.resp.TaskID))
+		return m, nil
+
+	case remotePullDoneMsg:
+		if msg.err != nil {
+			m.setErrorToast(fmt.Sprintf("Pull from @%s error: %v", msg.peerName, msg.err))
+			return m, nil
+		}
+		if !msg.hasChanges {
+			m.setToast(fmt.Sprintf("⑂ No new changes to pull from @%s", msg.peerName))
+			return m, nil
+		}
+		m.setToast(fmt.Sprintf("⑂ Pulled into branch %s (your checked-out branch is untouched)", msg.localBranch))
+		return m, nil
+
 	case managerUpdateMsg:
 		if msg.Kind == "usage" {
 			m.providerUsage = m.mgr.ProviderUsageSnapshot()
@@ -1091,6 +1290,15 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.discoverRes = msg.res
 		m.autoSelectInitialFolder()
 		return m, m.ensureSelectedPeekCmd()
+
+	case catalogFolderHistoryMsg:
+		m.catalogFolderHistory.loading = false
+		m.catalogFolderHistory.scannedAt = time.Now()
+		m.catalogFolderHistory.sessions = msg.sessions
+		if m.mode == modeCatalog && m.catalogFolderFocus && len(m.catalogFolderQuery) > 0 {
+			return m, m.selectFolderSearchMatch(true)
+		}
+		return m, nil
 
 	case providerDiscoverMsg:
 		if m.catalogDeepLoaded != msg.deep {
@@ -1195,12 +1403,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							m.toggleFolderPin(hit.cwd)
 							return m, nil
 						}
-						m.catalogFolder = hit.cwd
-						m.catalogFolderChosen = true
+						cmd := m.selectCatalogFolder(hit.cwd)
 						m.catalogFolderFocus = false
 						m.catalogFolderQuery = nil
-						m.catalogCursor = 0
-						return m, m.ensureSelectedPeekCmd()
+						return m, cmd
 					}
 				}
 			}
@@ -1408,6 +1614,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateConnectionPicker(msg)
 		case modeChat:
 			return m.updateChat(msg)
+		case modePeerView:
+			return m.updatePeerView(msg)
 		case modeHelp:
 			return m.updateHelp(msg)
 		case modeNewTask:
@@ -1534,11 +1742,12 @@ func (m *Model) ensureSelectedPeekCmd() tea.Cmd {
 
 func (m *Model) catalogEntries() []catalogEntry {
 	snaps := m.mgr.SortedSnapshots()
+	sessions := m.catalogNativeSessions()
 
 	// Index discovered native sessions so imported dxh tasks inherit the authoritative
 	// native last-message timestamp, title, subagents, and summary.
-	discoveredByKey := make(map[string]discover.Session, len(m.discoverRes.Sessions))
-	for _, ds := range m.discoverRes.Sessions {
+	discoveredByKey := make(map[string]discover.Session, len(sessions))
+	for _, ds := range sessions {
 		discoveredByKey[string(ds.Harness)+":"+ds.SessionID] = ds
 	}
 
@@ -1603,10 +1812,13 @@ func (m *Model) catalogEntries() []catalogEntry {
 	}
 
 	// Track which native sessions are already backed by a dxh Task so we never show duplicates.
-	seenNative := make(map[string]bool)
+	seenNative := m.mgr.AllLinkedNativeKeys()
 	var all []catalogEntry
 
 	for _, s := range snaps {
+		if expiredCatalogScratch(s.Task.Cwd) {
+			continue
+		}
 		ts := s.LastMessageAt
 		if ts.IsZero() {
 			ts = s.Task.UpdatedAt
@@ -1678,6 +1890,7 @@ func (m *Model) catalogEntries() []catalogEntry {
 			PromptPreview:    promptPreview,
 			TaskID:           s.Task.ID,
 			PermissionMode:   s.Task.PermissionMode,
+			ForkedFrom:       s.Task.ForkedFrom,
 			NativeID:         s.NativeID,
 			NativeTitle:      nativeTitle,
 		}
@@ -1693,11 +1906,9 @@ func (m *Model) catalogEntries() []catalogEntry {
 		all = append(all, e)
 	}
 
-	for i := range m.discoverRes.Sessions {
-		ds := m.discoverRes.Sessions[i]
+	for _, ds := range sessions {
 		key := string(ds.Harness) + ":" + ds.SessionID
-		if seenNative[key] || m.mgr.IsKilledNative(ds.Harness, ds.SessionID, ds.UpdatedAt) {
-			// Backed by a live dxh task, or killed in dxh (its transcript stays on disk).
+		if seenNative[key] || m.mgr.IsKilledNative(ds.Harness, ds.SessionID, ds.UpdatedAt) || expiredCatalogScratch(ds.Cwd) {
 			continue
 		}
 		dsCopy := ds
@@ -1785,12 +1996,13 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		return e.Parked == nil && inArchivedFolder(e.Cwd, archived)
 	}
 
+	showFolderHistory := m.catalogFolderHistory.opened != "" && m.catalogFolderHistory.opened == m.catalogFolder
 	var tabSource []catalogEntry
-	if q != "" || m.catalogShowOlder {
+	if q != "" || m.catalogShowOlder || len(m.catalogFolderQuery) > 0 {
 		tabSource = baseFiltered
 	} else {
 		for _, e := range baseFiltered {
-			if !isStale(e) || isArchived(e) {
+			if !isStale(e) || isArchived(e) || (showFolderHistory && projectRootForTab(e.Cwd) == m.catalogFolder) {
 				tabSource = append(tabSource, e)
 			}
 		}
@@ -1866,7 +2078,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 				continue
 			}
 			if isStale(e) {
-				if !m.catalogShowOlder {
+				if !m.catalogShowOlder && !showFolderHistory {
 					hiddenOlderCount++
 					continue
 				}
@@ -2193,10 +2405,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		next := (cur + delta + len(tabs)) % len(tabs)
-		m.catalogFolder = tabs[next].Cwd
-		m.catalogFolderChosen = true
-		m.catalogCursor = 0
-		return m.ensureSelectedPeekCmd()
+		return m.selectCatalogFolder(tabs[next].Cwd)
 	}
 
 	// Folder-bar focus mode: ←/→ pick folders or start typing any characters to filter folders live.
@@ -2209,13 +2418,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				visibleTabs = filterFolderTabs(tabs, string(m.catalogFolderQuery))
 			}
 			cycleVisibleFolder := func(delta int) tea.Cmd {
-				if len(visibleTabs) <= 1 {
-					if len(visibleTabs) == 1 {
-						m.catalogFolder = visibleTabs[0].Cwd
-						m.catalogFolderChosen = true
-						m.catalogCursor = 0
-						return m.ensureSelectedPeekCmd()
-					}
+				if len(visibleTabs) == 0 {
 					return nil
 				}
 				cur := 0
@@ -2226,20 +2429,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					}
 				}
 				next := (cur + delta + len(visibleTabs)) % len(visibleTabs)
-				m.catalogFolder = visibleTabs[next].Cwd
-				m.catalogFolderChosen = true
-				m.catalogCursor = 0
-				return m.ensureSelectedPeekCmd()
+				return m.selectCatalogFolder(visibleTabs[next].Cwd)
 			}
 			applyFolderQuery := func() tea.Cmd {
-				filtered := filterFolderTabs(tabs, string(m.catalogFolderQuery))
-				if len(filtered) > 0 {
-					m.catalogFolder = filtered[0].Cwd
-					m.catalogFolderChosen = true
-					m.catalogCursor = 0
-					return m.ensureSelectedPeekCmd()
-				}
-				return nil
+				return tea.Batch(m.selectFolderSearchMatch(false), m.scanCatalogFolderHistory())
 			}
 
 			switch msg.String() {
@@ -2252,10 +2445,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case "up":
 				// ↑ from the bar goes all the way out, to the leftmost tab (All).
 				if len(visibleTabs) > 0 {
-					m.catalogFolder = visibleTabs[0].Cwd
-					m.catalogFolderChosen = true
-					m.catalogCursor = 0
-					return m, m.ensureSelectedPeekCmd()
+					return m, m.selectCatalogFolder(visibleTabs[0].Cwd)
 				}
 				return m, nil
 			case "down":
@@ -2264,6 +2454,9 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, m.ensureSelectedPeekCmd()
 			case "enter":
 				if len(m.catalogFolderQuery) > 0 && len(visibleTabs) == 0 {
+					if m.catalogFolderHistory.loading {
+						return m, nil
+					}
 					m.openNewFolderSession(string(m.catalogFolderQuery))
 					return m, nil
 				}
@@ -2375,7 +2568,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "left", "h", "t":
 		// Even a single folder tab: the bar also holds "+" (a new folder) and type-to-filter.
 		if len(tabs) > 0 {
-			m.catalogFolderFocus = true
+			m.catalogFolderFocus, m.briefFocus = true, false
 		}
 		return m, nil
 
@@ -2391,7 +2584,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.ensureSelectedPeekCmd()
 		}
 		if len(tabs) > 0 {
-			m.catalogFolderFocus = true
+			m.catalogFolderFocus, m.briefFocus = true, false
 		}
 		return m, nil
 
@@ -2586,12 +2779,11 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "f":
-		if len(flat) > 0 {
+		if len(flat) > 0 && flat[m.catalogCursor].LoadMoreOlder == 0 {
 			sel := flat[m.catalogCursor]
-			m.openNewTaskModal(true, sel.TaskID, sel.Cwd)
-		} else {
-			m.openNewTaskModal(false, "", "")
+			return m, m.openForkModal(sel.TaskID, sel.Discovered, sel.Cwd)
 		}
+		m.openNewTaskModal(false, "", "")
 		return m, nil
 
 	case "r":
@@ -3057,7 +3249,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Detailed subcommand / argument dropdown after "/<cmd> " (e.g. after pressing Tab).
-	if argActive, argCmd, argQuery, argOpts := slashArgDropdownState(string(m.inputRunes)); argActive && !m.slashHidden {
+	if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(string(m.inputRunes)); argActive && !m.slashHidden {
 		if len(argOpts) > 0 {
 			if m.slashCursor >= len(argOpts) {
 				m.slashCursor = len(argOpts) - 1
@@ -3686,8 +3878,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
 			cwd = snap.Task.Cwd
 		}
-		m.openNewTaskModal(true, m.activeTaskID, cwd)
-		return m, nil
+		return m, m.openForkModal(m.activeTaskID, nil, cwd)
 
 	case "r":
 		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
@@ -3758,7 +3949,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func isBuiltinSlashCommand(name string) bool {
-	if name == "catalog" || name == "parked" || name == "notes" || name == "draft" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" {
+	if name == "catalog" || name == "parked" || name == "notes" || name == "draft" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" || name == "parallel" {
 		return true
 	}
 	for _, c := range slashCommands {
@@ -3795,6 +3986,61 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		m.openNewTaskModal(false, "", snap.Task.Cwd)
 		return m, nil
 
+	case "peer":
+		return m.handlePeerCommand(args)
+
+	case "fork":
+		parsed := parseForkArgs(args)
+		if parsed.Err != "" {
+			m.setErrorToast("Fork error: " + parsed.Err)
+			return m, nil
+		}
+		if !parsed.HasAnyInput {
+			return m, m.openForkModal(m.activeTaskID, nil, snap.Task.Cwd)
+		}
+		if parsed.IsGC {
+			m.setToast("⑂ Cleaning orphaned fork worktrees…")
+			return m, m.forkGCCmd(snap.Task.Cwd, parsed.ForceGC)
+		}
+		if parsed.IsPull {
+			m.setToast(fmt.Sprintf("⑂ Pulling delta from @%s (%s)…", parsed.Peer, parsed.PullTaskID))
+			return m, m.remotePullCmd(parsed.Peer, parsed.PullTaskID, snap.Task.Cwd)
+		}
+		if parsed.Peer != "" {
+			m.setToast(fmt.Sprintf("⑂ Forking session to @%s…", parsed.Peer))
+			return m, m.remoteForkCmd(
+				parsed.Peer,
+				m.activeTaskID,
+				nil,
+				snap.Task.Cwd,
+				parsed.Name,
+				parsed.Harness,
+				"",
+				"",
+				parsed.PermMode,
+				!parsed.NoContext,
+				parsed.Prompt,
+				parsed.DestMode,
+				parsed.DestPath,
+			)
+		}
+		req := manager.ForkRequest{
+			SourceTaskID:   m.activeTaskID,
+			Cwd:            snap.Task.Cwd,
+			Name:           parsed.Name,
+			Harness:        parsed.Harness,
+			PermissionMode: parsed.PermMode,
+			Worktree:       !parsed.SharedDir,
+			CarryContext:   !parsed.NoContext,
+			Prompt:         parsed.Prompt,
+		}
+		if req.Harness != "" && !discover.HarnessInstalled(req.Harness) {
+			m.setErrorToast(harnessNotInstalledHint(req.Harness, "pick another harness"))
+			return m, nil
+		}
+		m.setToast("⑂ Forking session…")
+		return m, m.forkTaskCmd(req)
+
 	case "parallel":
 		fields := strings.Fields(args)
 		if len(fields) > 0 {
@@ -3813,8 +4059,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				return m, nil
 			}
 		}
-		m.openNewTaskModal(true, m.activeTaskID, snap.Task.Cwd)
-		return m, nil
+		return m, m.openForkModal(m.activeTaskID, nil, snap.Task.Cwd)
 
 	case "draft":
 		switch strings.ToLower(strings.TrimSpace(args)) {
@@ -4477,8 +4722,44 @@ func (m *Model) jumpToNeedsInput() bool {
 
 // --- Shortcuts help modal ---
 
-
 // --- New / Parallel / Delegate Parked inline panel ---
+
+func (m *Model) openForkModal(sourceTaskID string, sourceSession *discover.Session, fallbackCwd string) tea.Cmd {
+	m.openNewTaskModal(true, sourceTaskID, fallbackCwd)
+	if sourceSession != nil {
+		cp := *sourceSession
+		m.newSourceSession = &cp
+		if sourceTaskID == "" {
+			if cp.Harness != "" {
+				m.newHarnessIdx = harnessIndex(cp.Harness)
+				m.newModelIdx, m.newEffortIdx = discover.ProfileFor(cp.Harness).MatchOption(m.currentModelOptions(), cp.Model, cp.Effort)
+			}
+			if cp.Cwd != "" {
+				m.newCwd = []rune(cp.Cwd)
+			}
+		}
+	}
+	m.newCarryContext = true
+	m.newForkPreflight = nil
+	m.newPeerResolve = nil
+	m.newPeerIdx = 0
+	m.newPeerDestIdx = 0
+	m.newPeerDestPath = nil
+	m.newPeerNames = []string{"local"}
+	if peers, err := m.mgr.Store().ListPeers(); err == nil {
+		for _, p := range peers {
+			if p.URL != "" {
+				m.newPeerNames = append(m.newPeerNames, p.Name)
+			}
+		}
+	}
+	m.newForkPreflightSeq++
+	cwd := strings.TrimSpace(string(m.newCwd))
+	if cwd == "" {
+		return nil
+	}
+	return forkPreflightCmd(m.newForkPreflightSeq, expandUserPath(cwd))
+}
 
 func (m *Model) openNewTaskModal(parallel bool, parentID, fallbackCwd string) {
 	if m.mode == modeChat || m.mode == modeCatalog {
@@ -4487,9 +4768,13 @@ func (m *Model) openNewTaskModal(parallel bool, parentID, fallbackCwd string) {
 	m.mode = modeNewTask
 	m.newIsParallel = parallel
 	m.newParentID = parentID
+	m.newSourceSession = nil
 	m.newParkedID = ""
 	m.newField = 0
 	m.newName = nil
+	m.newCarryContext = parallel
+	m.newForkPreflight = nil
+	m.newForkSubmitting = false
 
 	cwd := fallbackCwd
 	m.preferInstalledNewHarness()
@@ -4498,7 +4783,7 @@ func (m *Model) openNewTaskModal(parallel bool, parentID, fallbackCwd string) {
 		if snap, ok := m.mgr.Snapshot(parentID); ok {
 			cwd = snap.Task.Cwd
 			m.newHarnessIdx = harnessIndex(snap.Task.ActiveHarness)
-			// Preselect the parent's explicit model & effort for the sibling.
+			// Preselect the parent's explicit model & effort for the fork.
 			m.newModelIdx, m.newEffortIdx = discover.ProfileFor(snap.Task.ActiveHarness).MatchOption(m.currentModelOptions(), snap.Task.Model, snap.Task.Effort)
 		}
 	}
@@ -4507,7 +4792,7 @@ func (m *Model) openNewTaskModal(parallel bool, parentID, fallbackCwd string) {
 	}
 	m.newCwd = []rune(cwd)
 	m.newWorktree = false
-	m.newCanWorktree = parallel && manager.IsGitRepo(cwd)
+	m.newCanWorktree = false
 }
 
 func (m *Model) openDelegateParked(p core.ParkedItem) {
@@ -4618,12 +4903,55 @@ func (m *Model) currentEffortOptions() []string {
 	return mod.Efforts
 }
 
+func (m *Model) peerDestOptions() []struct{ mode, path, label string } {
+	opts := []struct{ mode, path, label string }{
+		{mode: "isolated", label: "isolated (⑂ Remote tab)"},
+	}
+	if m.newPeerResolve != nil {
+		for _, match := range m.newPeerResolve.Matches {
+			opts = append(opts, struct{ mode, path, label string }{
+				mode:  "existing",
+				path:  match.Path,
+				label: shortenPath(match.Path) + " (existing repo)",
+			})
+		}
+	}
+	opts = append(opts, struct{ mode, path, label string }{
+		mode:  "new_dir",
+		label: "new folder on peer",
+	})
+	return opts
+}
+
 func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	isRemoteFork := m.newIsParallel && m.newPeerIdx > 0 && m.newPeerIdx < len(m.newPeerNames)
+	hasPeers := m.newIsParallel && len(m.newPeerNames) > 1
+	destOpts := m.peerDestOptions()
+	isNewDirDest := isRemoteFork && m.newPeerDestIdx == len(destOpts)-1
+
 	totalFields := 5
-	if m.newIsParallel && m.newCanWorktree {
-		totalFields = 6
+	if m.newIsParallel {
+		totalFields = 6 // field 5 = context
+		if isRemoteFork || m.newCanWorktree {
+			totalFields = 7 // field 6 = worktree (local) or dest (remote)
+		}
+		if hasPeers {
+			totalFields = 8 // field 7 = target (local / @peer)
+		}
+		if isNewDirDest {
+			totalFields = 9 // field 8 = new folder path on peer
+		}
 	}
 	hasEfforts := len(m.currentEffortOptions()) > 0
+	skipField := func(f int) bool {
+		if f == 2 && !hasEfforts {
+			return true
+		}
+		if f == 6 && m.newIsParallel && !isRemoteFork && !m.newCanWorktree {
+			return true
+		}
+		return false
+	}
 	switch msg.String() {
 	case "ctrl+c":
 		return m.requestQuit("Ctrl+C")
@@ -4635,24 +4963,27 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "tab", "down":
-		m.newField = (m.newField + 1) % totalFields
-		if m.newField == 2 && !hasEfforts {
-			m.newField = 3
+		for i := 0; i < totalFields; i++ {
+			m.newField = (m.newField + 1) % totalFields
+			if !skipField(m.newField) {
+				break
+			}
 		}
 		return m, nil
 	case "shift+tab":
-		m.newField = (m.newField + totalFields - 1) % totalFields
-		if m.newField == 2 && !hasEfforts {
-			m.newField = 1
+		for i := 0; i < totalFields; i++ {
+			m.newField = (m.newField + totalFields - 1) % totalFields
+			if !skipField(m.newField) {
+				break
+			}
 		}
 		return m, nil
 	case "up":
-		if m.newField > 0 {
+		for m.newField > 0 {
 			m.newField--
-			if m.newField == 2 && !hasEfforts {
-				m.newField = 1
+			if !skipField(m.newField) {
+				return m, nil
 			}
-			return m, nil
 		}
 		if m.prevMode == modeChat && m.activeTaskID != "" {
 			m.mode = modeChat
@@ -4662,7 +4993,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		h := allHarnesses[m.newHarnessIdx]
-		if !discover.HarnessInstalled(h) {
+		if !isRemoteFork && !discover.HarnessInstalled(h) {
 			m.setErrorToast(harnessNotInstalledHint(h, "pick another harness"))
 			return m, nil
 		}
@@ -4710,24 +5041,49 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.newParkedID = ""
 				m.setToast("❖ Loaded parked discussion — send your direction to continue")
 			}
-		} else if m.newIsParallel && m.newParentID != "" {
-			if m.newWorktree && m.newCanWorktree {
-				label := name
-				if label == "" {
-					label = string(h)
-				}
-				wtPath, branch, wtErr := manager.CreateWorktree(cwd, label)
-				if wtErr != nil {
-					m.setErrorToast("Worktree error: " + wtErr.Error())
-					return m, nil
-				}
-				task, err = m.mgr.SpawnParallelInDir(m.newParentID, name, h, wtPath, resolvedModel, effort)
-				if err == nil {
-					m.setToast("Created worktree " + branch)
-				}
-			} else {
-				task, err = m.mgr.SpawnParallelWithOptions(m.newParentID, name, h, resolvedModel, effort)
+		} else if m.newIsParallel {
+			if m.newForkSubmitting {
+				return m, nil
 			}
+			if isRemoteFork {
+				peerName := m.newPeerNames[m.newPeerIdx]
+				selDest := destOpts[min(m.newPeerDestIdx, len(destOpts)-1)]
+				destPath := selDest.path
+				if selDest.mode == "new_dir" {
+					destPath = strings.TrimSpace(string(m.newPeerDestPath))
+					if destPath == "" {
+						m.setErrorToast("Enter a destination folder path on @" + peerName)
+						return m, nil
+					}
+				}
+				m.newForkSubmitting = true
+				m.mode = m.prevMode
+				m.setToast(fmt.Sprintf("⑂ Forking session to @%s (%s)…", peerName, selDest.mode))
+				return m, m.remoteForkCmd(peerName, m.newParentID, m.newSourceSession, cwd, name, h, resolvedModel, effort, "", m.newCarryContext, "", selDest.mode, destPath)
+			}
+			// Guard against submitting before git preflight finishes (avoids silently sharing the original checkout).
+			if m.newForkPreflight == nil && cwd != "" {
+				m.setToast("⑂ Checking repository state… press Enter again in a moment")
+				return m, nil
+			}
+			if m.newForkPreflight != nil && (m.newForkPreflight.HasConflicts || m.newForkPreflight.IsShallow) && m.newWorktree {
+				m.setErrorToast("Cannot isolate worktree: " + strings.Join(m.newForkPreflight.Warnings, " · "))
+				return m, nil
+			}
+			req := manager.ForkRequest{
+				SourceTaskID:  m.newParentID,
+				SourceSession: m.newSourceSession,
+				Cwd:           cwd,
+				Name:          name,
+				Harness:       h,
+				Model:         resolvedModel,
+				Effort:        effort,
+				Worktree:      m.newWorktree && m.newCanWorktree,
+				CarryContext:  m.newCarryContext,
+			}
+			m.newForkSubmitting = true
+			m.setToast("⑂ Forking session…")
+			return m, m.forkTaskCmd(req)
 		} else {
 			task, err = m.mgr.CreateTaskWithOptions(name, h, cwd, resolvedModel, effort)
 			if err == nil && createdDir {
@@ -4790,11 +5146,46 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.newName = editLineBuf(m.newName, msg)
 	case 4: // Dir
 		m.newCwd = editLineBuf(m.newCwd, msg)
-	case 5: // Isolated Git Worktree toggle (parallel sessions in git repos)
+	case 5: // Context carry toggle (fork mode)
 		switch msg.String() {
 		case "left", "right", "h", "l", " ":
-			m.newWorktree = !m.newWorktree
+			m.newCarryContext = !m.newCarryContext
 		}
+	case 6: // Isolated Git Worktree toggle (local) OR Destination picker (remote peer)
+		if isRemoteFork {
+			switch msg.String() {
+			case "left", "h":
+				m.newPeerDestIdx = (m.newPeerDestIdx + len(destOpts) - 1) % len(destOpts)
+			case "right", "l", " ":
+				m.newPeerDestIdx = (m.newPeerDestIdx + 1) % len(destOpts)
+			}
+		} else {
+			switch msg.String() {
+			case "left", "right", "h", "l", " ":
+				m.newWorktree = !m.newWorktree
+			}
+		}
+	case 7: // Target peer selector (local vs registered @peers)
+		if len(m.newPeerNames) > 1 {
+			prev := m.newPeerIdx
+			switch msg.String() {
+			case "left", "h":
+				m.newPeerIdx = (m.newPeerIdx + len(m.newPeerNames) - 1) % len(m.newPeerNames)
+			case "right", "l", " ":
+				m.newPeerIdx = (m.newPeerIdx + 1) % len(m.newPeerNames)
+			}
+			if m.newPeerIdx != prev {
+				m.newPeerResolve = nil
+				m.newPeerDestIdx = 0
+				if m.newPeerIdx > 0 {
+					m.newForkPreflightSeq++
+					cwd := expandUserPath(strings.TrimSpace(string(m.newCwd)))
+					return m, m.peerResolveRepoCmd(m.newForkPreflightSeq, m.newPeerNames[m.newPeerIdx], cwd)
+				}
+			}
+		}
+	case 8: // New folder path on peer (when dest_mode == new_dir)
+		m.newPeerDestPath = editLineBuf(m.newPeerDestPath, msg)
 	}
 	return m, nil
 }
@@ -5066,6 +5457,8 @@ func (m *Model) View() string {
 		}
 		out = m.composeWarp(m.viewChat())
 		m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelPreviewing = origScene, origOff, origMono, false
+	case modePeerView:
+		out = m.renderPeerView()
 	default:
 		// All secondary actions (new, model, switch, rename, kill, help, parked) render
 		// as borderless inline panels below the active view (no centered popups).
@@ -6474,7 +6867,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 				cur = len(matches) - 1
 			}
 			belowComposerLines = renderSlashDropdown(prefix, matches, cur, string(snap.Task.ActiveHarness), paneWidth)
-		} else if argActive, argCmd, argQuery, argOpts := slashArgDropdownState(string(m.inputRunes)); argActive && !m.slashHidden && len(argOpts) > 0 {
+		} else if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(string(m.inputRunes)); argActive && !m.slashHidden && len(argOpts) > 0 {
 			cur := m.slashCursor
 			if cur >= len(argOpts) {
 				cur = len(argOpts) - 1
@@ -6486,7 +6879,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 				cur = len(mMatches) - 1
 			}
 			belowComposerLines = renderMentionDropdown(mQuery, mMatches, cur, mLoading, paneWidth)
-		} else if argActive, argCmd, argQuery, argOpts := slashArgDropdownState(string(m.inputRunes)); argActive && !m.slashHidden {
+		} else if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(string(m.inputRunes)); argActive && !m.slashHidden {
 			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, 0, paneWidth)
 		}
 	}
@@ -6791,7 +7184,8 @@ func (m *Model) renderInlineNewTaskPanel(width int) []string {
 		heading = "Delegate Parked Discussion"
 		subtitle = "  (choose any agent, model, effort)"
 	} else if m.newIsParallel {
-		heading = "Spawn Parallel Session"
+		heading = "⑂ Fork Session"
+		subtitle = "  (independent branch · source checkout stays untouched)"
 	}
 	head := "  " + styleDrawerTitle.Render(heading)
 	if sub := styleDim.Render(subtitle); lipgloss.Width(head)+lipgloss.Width(sub) <= width {
@@ -6904,22 +7298,94 @@ func (m *Model) renderInlineNewTaskPanel(width int) []string {
 	}
 
 	rows := []string{head, harnessLine, modelLine, effortRow, nameRow, dirRow}
-	if m.newIsParallel && m.newCanWorktree {
-		var wtVal string
-		if m.newWorktree {
+	if m.newIsParallel {
+		var ctxVal string
+		if m.newCarryContext {
 			if m.newField == 5 {
-				wtVal = styleDim.Render("off") + "  " + stylePillActive.Foreground(colorGreen).Render("on (isolated git worktree)")
+				ctxVal = stylePillActive.Foreground(colorGreen).Render("carry (recent turns + diff)") + "  " + styleDim.Render("fresh")
 			} else {
-				wtVal = styleDim.Render("off") + "  " + styleToolOK.Render("on (isolated git worktree)")
+				ctxVal = styleToolOK.Render("carry (recent turns + diff)") + "  " + styleDim.Render("fresh")
 			}
 		} else {
 			if m.newField == 5 {
-				wtVal = stylePillActive.Foreground(colorAccent).Render("off (shared dir)") + "  " + styleDim.Render("on")
+				ctxVal = styleDim.Render("carry") + "  " + stylePillActive.Foreground(colorAccent).Render("fresh (blank thread)")
 			} else {
-				wtVal = styleBold.Render("off") + styleDim.Render(" (shared dir)  on")
+				ctxVal = styleDim.Render("carry  ") + styleBold.Render("fresh") + styleDim.Render(" (blank thread)")
 			}
 		}
-		rows = append(rows, truncateANSIWidth(cur(5)+styleMuted.Render(padRightDisplay("Worktree:", 11))+wtVal, width))
+		rows = append(rows, truncateANSIWidth(cur(5)+styleMuted.Render(padRightDisplay("Context:", 11))+ctxVal, width))
+
+		isRemoteFork := m.newPeerIdx > 0 && m.newPeerIdx < len(m.newPeerNames)
+		if isRemoteFork {
+			destOpts := m.peerDestOptions()
+			sel := destOpts[min(m.newPeerDestIdx, len(destOpts)-1)]
+			destText := fmt.Sprintf("‹ %s ›", truncateDisplay(sel.label, max(14, width-20)))
+			if m.newField == 6 {
+				destText = stylePillActive.Foreground(colorGreen).Render(destText)
+			} else {
+				destText = styleToolOK.Render(destText)
+			}
+			rows = append(rows, truncateANSIWidth(cur(6)+styleMuted.Render(padRightDisplay("Dest:", 11))+destText, width))
+		} else if m.newCanWorktree {
+			wtNote := "on (isolated worktree + dirty snapshot)"
+			if m.newForkPreflight != nil && m.newForkPreflight.UntrackedCount > 0 {
+				wtNote = fmt.Sprintf("on (isolated worktree · +%d untracked, %s)",
+					m.newForkPreflight.UntrackedCount, formatBytesShort(m.newForkPreflight.UntrackedBytes))
+			}
+			var wtVal string
+			if m.newWorktree {
+				if m.newField == 6 {
+					wtVal = styleDim.Render("off") + "  " + stylePillActive.Foreground(colorGreen).Render(wtNote)
+				} else {
+					wtVal = styleDim.Render("off") + "  " + styleToolOK.Render(wtNote)
+				}
+			} else {
+				if m.newField == 6 {
+					wtVal = stylePillActive.Foreground(colorAccent).Render("off (shared dir)") + "  " + styleDim.Render("on")
+				} else {
+					wtVal = styleBold.Render("off") + styleDim.Render(" (shared dir)  on")
+				}
+			}
+			rows = append(rows, truncateANSIWidth(cur(6)+styleMuted.Render(padRightDisplay("Worktree:", 11))+wtVal, width))
+		}
+		if len(m.newPeerNames) > 1 {
+			var peerPills []string
+			for i, pn := range m.newPeerNames {
+				lbl := pn
+				if i > 0 {
+					lbl = "@" + pn
+				}
+				if i == m.newPeerIdx {
+					if m.newField == 7 {
+						peerPills = append(peerPills, stylePillActive.Foreground(colorAccent).Render(lbl))
+					} else {
+						peerPills = append(peerPills, styleBold.Render(lbl))
+					}
+				} else {
+					peerPills = append(peerPills, styleDim.Render(lbl))
+				}
+			}
+			rows = append(rows, truncateANSIWidth(cur(7)+styleMuted.Render(padRightDisplay("Target:", 11))+strings.Join(peerPills, " "), width))
+		}
+		if isRemoteFork {
+			destOpts := m.peerDestOptions()
+			if m.newPeerDestIdx == len(destOpts)-1 {
+				pdShown := truncateLeft(string(m.newPeerDestPath), max(8, valMax-1))
+				var pdVal string
+				if m.newField == 8 {
+					pdVal = styleText.Render(pdShown) + m.endCursor()
+				} else if pdShown == "" {
+					pdVal = styleDim.Render("~/code/<repo>")
+				} else {
+					pdVal = styleMuted.Render(pdShown)
+				}
+				rows = append(rows, truncateANSIWidth(cur(8)+styleMuted.Render(padRightDisplay("Peer Dir:", 11))+pdVal, width))
+			}
+		}
+		if m.newForkPreflight != nil && len(m.newForkPreflight.Warnings) > 0 {
+			warnLine := "   " + styleWarnBadge.Render("⚠ "+truncateDisplay(strings.Join(m.newForkPreflight.Warnings, " · "), max(16, width-6)))
+			rows = append(rows, warnLine)
+		}
 	}
 	hintRow := "  " + styleDim.Render(truncateDisplay("←/→ option · Tab/↑↓ field · Enter start · Esc cancel", max(12, width-4)))
 	rows = append(rows, hintRow)
@@ -6952,7 +7418,6 @@ func (m *Model) renderInlineConfirmKillPanel(width int) []string {
 	row3 := "  " + styleKeyHint.Render("[y]") + styleMuted.Render(" Kill   ") + styleKeyHint.Render("[n]") + styleMuted.Render(" Cancel")
 	return []string{row1, row2, row3}
 }
-
 
 func (m *Model) renderInlineModelPanel(width int) []string {
 	models := m.modelOptionsForHarness(m.modelHarness)
@@ -7779,6 +8244,13 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	availLeft := width - rightW - 2 // at least 2-space breathing gap before right
 	name := strings.TrimSpace(snap.Task.Name)
 	cwd := shortenPath(snap.Task.Cwd)
+	if snap.Task.ForkedFrom != nil {
+		if snap.Task.ForkedFrom.IsRemote() {
+			cwd = formatForkOriginLabel(snap.Task.ForkedFrom)
+		} else if cwd != "" {
+			cwd = "⑂ " + cwd
+		}
+	}
 
 	rem := availLeft - prefixW - hSuffixW
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -346,6 +347,62 @@ func TestTopicsSurviveARestart(t *testing.T) {
 	src := next.catalogTopics.result.sources[0]
 	if live := next.liveCatalogEntry(catalogEntry{SessionKey: src.entry.SessionKey}); live.Discovered == nil {
 		t.Fatal("a saved source should open as the live session")
+	}
+}
+
+func TestTopicsRebuildWithoutExpiredScratchSessions(t *testing.T) {
+	m, provider := newTopicsTestModel(t, func(prompt string) (int, string) {
+		items := []catalogInsightItem{{Topic: "Export", Status: "Implemented", Text: "Export is ready.", Sources: []int{sourceNumber(prompt, "Build export")}}}
+		if source := sourceNumber(prompt, "Build fixture"); source != 0 {
+			items = append(items, catalogInsightItem{Topic: "Stand-in build", Status: "Implemented", Text: "Placeholder passed.", Sources: []int{source}})
+		}
+		data, err := json.Marshal(map[string][]catalogInsightItem{"items": items})
+		if err != nil {
+			t.Error(err)
+			return 500, ""
+		}
+		return 200, string(data)
+	})
+	scratchDir := filepath.Join(t.TempDir(), "001")
+	if err := os.Mkdir(scratchDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	sessions := []discover.Session{
+		topicsSession(t, "export", "Build export", "idle", "Add export", "Implemented export.", now),
+		topicsSession(t, "fixture", "Build fixture", "idle", "Run the stub", "Placeholder passed.", now),
+	}
+	sessions[1].Cwd = scratchDir
+	m.discoverRes.Sessions = sessions
+	runTopicsCmd(m, openTopics(m))
+	if len(m.catalogTopics.result.items) != 2 {
+		t.Fatal("an existing scratch directory should still be eligible")
+	}
+	if _, err := m.mgr.CreateTask("Managed scratch session", core.HarnessAgy, scratchDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(scratchDir); err != nil {
+		t.Fatal(err)
+	}
+
+	next := NewModel(m.mgr)
+	t.Cleanup(next.Close)
+	next.mode, next.catalogLoading = modeCatalog, false
+	next.discoverRes.Sessions = sessions
+	items := next.catalogTopics.result.items
+	if len(items) != 1 || items[0].Topic != "Export" {
+		t.Fatalf("the saved fixture topic should disappear while the export stays visible: %+v", items)
+	}
+	for _, entry := range next.catalogEntries() {
+		if entry.Cwd == scratchDir {
+			t.Fatalf("expired scratch session should not make a Catalog tab: %s", entry.Title)
+		}
+	}
+	next.catalogFolder = scratchDir
+	runTopicsCmd(next, openTopics(next))
+	calls := provider.calls()
+	if next.topicsScope() != "" || len(calls) != 2 || !strings.Contains(calls[1], "Group up to") || strings.Contains(calls[1], "Build fixture") {
+		t.Fatalf("opening the old scope should rebuild with clean evidence from all folders; scope=%q, prompts=%q", next.topicsScope(), calls)
 	}
 }
 

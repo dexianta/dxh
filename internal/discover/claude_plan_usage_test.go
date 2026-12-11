@@ -10,10 +10,10 @@ import (
 
 // Trimmed from a real `get_usage` control_response (claude 2.1.x, Max plan).
 const claudeGetUsageSample = `{"session":{"total_cost_usd":0},"subscription_type":"max","rate_limits_available":true,
-"rate_limits":{"five_hour":null,"seven_day":{"utilization":48,"utilization_precise":47.8,"resets_at":"2026-12-11T10:00:00.170726+00:00"},
+"rate_limits":{"five_hour":null,"seven_day":{"utilization":48,"utilization_precise":47.8,"resets_at":"2099-12-11T10:00:00.170726+00:00"},
 "seven_day_opus":null,"seven_day_sonnet":null,"pace":null,"extra_usage":{"is_enabled":false},
-"limits":[{"kind":"weekly_all","group":"weekly","percent":48,"resets_at":"2026-12-11T10:00:00.170726+00:00","scope":null,"is_active":true,"percent_precise":47.8},
-{"kind":"weekly_scoped","group":"weekly","percent":6,"resets_at":"2026-12-11T10:00:00.170896+00:00","scope":{"model":{"id":null,"display_name":"Fable"},"surface":null},"is_active":false,"percent_precise":5.1}],
+"limits":[{"kind":"weekly_all","group":"weekly","percent":48,"resets_at":"2099-12-11T10:00:00.170726+00:00","scope":null,"is_active":true,"percent_precise":47.8},
+{"kind":"weekly_scoped","group":"weekly","percent":6,"resets_at":"2099-12-11T10:00:00.170896+00:00","scope":{"model":{"id":null,"display_name":"Fable"},"surface":null},"is_active":false,"percent_precise":5.1}],
 "spend":{"percent":0}}}`
 
 func TestParseClaudePlanUsage(t *testing.T) {
