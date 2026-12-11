@@ -533,19 +533,23 @@ const (
 	matEmberOrange  // embers: cooling (orange)
 	matEmberRed     // embers: cooler still (deep red)
 	matEmberDark    // embers: the last dull glow before it goes dark
-	matEmberFlare   // embers: Enter's sparks, fresh off the settling log
-	matEmberGlowFar // embers: the fire's faint light along the bottom edge
-	matEmberGlow    // embers: the fire's light over the fire, and Enter's glow
-	matEmberGlowHot // embers: Enter's glow at its brightest
+	matEmberFlare   // embers: Enter's sparks, fresh off the gusting fire
+	matEmberGlowFar // embers: the firelight's pool on the ground, at its edge
+	matEmberGlow    // embers: the firelight's pool, nearer
+	matEmberGlowHot // embers: the firelight's pool, nearest the fire
 	matFireCore     // embers: the flame's white-yellow core, low over the logs
 	matFireYellow   // embers: the flame's yellow body
 	matFireOrange   // embers: the flame thinning to orange
 	matFireRed      // embers: the flame's red tips and torn-off wisps
-	matFireLog      // embers: a log's dark bark
-	matFireLogLit   // embers: firelight catching a log's edge
+	matFireLog      // embers: a charred log's faint edge
+	matFireLogLit   // embers: firelight catching a log's top edge
 	matFireCoal     // embers: the coal bed, glowing red
 	matFireCoalHot  // embers: the coal bed where it's hottest
 	matFireCoalDim  // embers: the coal bed's dull edges
+	matFireCoalChar // embers: the coal bed's dark char, speckled between the glowing coals
+	matFireSeam     // embers: a glowing crack in a log's char
+	matFireSeamDim  // embers: a crack's dull red glow
+	matFireStone    // embers: a fire-ring stone's edge, catching the light
 	// rocket: materials go here
 	matRocketWhite      // rocket: the stack's white skin
 	matRocketBlack      // rocket: the roll pattern's black panels
@@ -1127,11 +1131,15 @@ var pixelPaletteDark = [matCount][3]string{
 	matFireYellow:   {"#FFC845", "#FFC845", "#FFC845"},
 	matFireOrange:   {"#F5852A", "#F5852A", "#F5852A"},
 	matFireRed:      {"#C23E1C", "#C23E1C", "#C23E1C"},
-	matFireLog:      {"#3A2419", "#3A2419", "#3A2419"},
-	matFireLogLit:   {"#6B3219", "#6B3219", "#6B3219"},
+	matFireLog:      {"#5A2616", "#5A2616", "#5A2616"},
+	matFireLogLit:   {"#8C3A16", "#8C3A16", "#8C3A16"},
 	matFireCoal:     {"#A8321A", "#A8321A", "#A8321A"},
 	matFireCoalHot:  {"#EE7426", "#EE7426", "#EE7426"},
 	matFireCoalDim:  {"#5E1E12", "#5E1E12", "#5E1E12"},
+	matFireCoalChar: {"#41160E", "#41160E", "#41160E"},
+	matFireSeam:     {"#F27A24", "#F27A24", "#F27A24"},
+	matFireSeamDim:  {"#9A2E14", "#9A2E14", "#9A2E14"},
+	matFireStone:    {"#3D2A22", "#3D2A22", "#3D2A22"},
 	// rocket
 	matRocketWhite:      {"#E8EBF0", "#E8EBF0", "#E8EBF0"},
 	matRocketBlack:      {"#4A4F58", "#4A4F58", "#4A4F58"},

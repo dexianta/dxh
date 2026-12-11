@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/gif"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -485,8 +486,8 @@ func TestEmbersZoomFrames(t *testing.T) {
 	an := CenteredAnchor(cols, rows)
 	v := emberLayout(newDotCanvas(cols*2, rows*4), an, ambientState{})
 	// The crop, in pixels (4 a dot): the fire and a little above.
-	x0, x1 := int(v.fx-v.R*1.5)*4, int(v.fx+v.R*1.5)*4
-	y0, y1 := int(v.by-v.H*1.9)*4, int(v.gy+8)*4
+	x0, x1 := int(v.fx-v.Wb*1.25)*4, int(v.fx+v.Wb*1.25)*4
+	y0, y1 := int(v.by-v.H*1.5)*4, rows*4*4
 	crop := image.Rect(x0, y0, x1, y1)
 	for _, mode := range []string{"rest", "fed", "gust"} {
 		var mo Motion
@@ -533,6 +534,113 @@ func BenchmarkEmbersFrame(b *testing.B) {
 	}
 	mo.Send(SceneEmbers, true)
 	mo.Step(SceneEmbers, true)
+	b.ResetTimer()
+	for range b.N {
+		mo.Frame(SceneEmbers, cols, rows, an, nil)
+	}
+}
+
+// TestEmbersLook writes single frames for eyeballing a change quickly: the fire at 120×40,
+// beside prose at 184×44, and a 3× zoom of the fire at 120×40:
+//
+//	DXH_EMBERS_LOOK=/tmp/bonfire go test ./internal/pixel -run TestEmbersLook
+func TestEmbersLook(t *testing.T) {
+	dir := os.Getenv("DXH_EMBERS_LOOK")
+	if dir == "" {
+		t.Skip("set DXH_EMBERS_LOOK=<dir> to write frames")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var mo Motion
+	for range 200 {
+		mo.Step(SceneEmbers, true)
+	}
+	const cols, rows = 120, 40
+	an := CenteredAnchor(cols, rows)
+	cells, _ := mo.Frame(SceneEmbers, cols, rows, an, nil)
+	full := cellsPNG(cells, cols, rows)
+	writePNG(t, dir+"/look_120.png", full)
+	v := emberLayout(newDotCanvas(cols*2, rows*4), an, ambientState{})
+	crop := image.Rect(int(v.fx-v.Wb*1.25)*4, int(v.by-v.H*1.45)*4, int(v.fx+v.Wb*1.25)*4, rows*4*4)
+	writePNG(t, dir+"/look_zoom.png", emberZoom(full, crop, 3))
+	// The logs alone, front ones brighter, over the frame.
+	m := newFireMask(newDotCanvas(cols*2, rows*4), v.pile())
+	withLogs := image.NewRGBA(full.Bounds())
+	draw.Draw(withLogs, full.Bounds(), full, image.Point{}, draw.Src)
+	for y := 0; y < rows*4; y++ {
+		for x := 0; x < cols*2; x++ {
+			if cv := m.cover(x, y); cv > 0 {
+				col := color.RGBA{0x40, 0x60, 0x90, 0xFF}
+				if cv == 2 {
+					col = color.RGBA{0x60, 0xA0, 0xE0, 0xFF}
+				}
+				draw.Draw(withLogs, image.Rect(x*4+1, y*4+1, x*4+3, y*4+3), &image.Uniform{col}, image.Point{}, draw.Src)
+			}
+		}
+	}
+	writePNG(t, dir+"/look_logs.png", emberZoom(withLogs, crop, 3))
+	const tc, tr = 184, 44
+	ta := proseAnchor(tc, 2, 40)
+	pc, _ := mo.Frame(SceneEmbers, tc, tr, ta, nil)
+	writePNG(t, dir+"/look_tui.png", emberProse(pc, tc, tr, 2, 40))
+}
+
+// The flames are the hero: over a few seconds their tips reach, on average, at least twice the
+// pile's height above the ground, and the logs in front never carry a flame's dot.
+func TestEmbersFlamesTowerOverThePile(t *testing.T) {
+	for _, size := range [][2]int{{120, 40}, {184, 44}} {
+		cols, rows := size[0], size[1]
+		an := CenteredAnchor(cols, rows)
+		if cols == 184 {
+			an = proseAnchor(cols, 2, 40)
+		}
+		var mo Motion
+		for range 200 {
+			mo.Step(SceneEmbers, true)
+		}
+		c := newDotCanvas(cols*2, rows*4)
+		v := emberLayout(c, an, mo.state(SceneEmbers))
+		m := newFireMask(c, v.pile())
+		sum := 0.0
+		const frames = 100
+		for range frames {
+			c := newDotCanvas(cols*2, rows*4)
+			drawEmbersField(c, an, mo.state(SceneEmbers))
+			top := v.gy
+			for y := 0; y < c.h; y++ {
+				for x := 0; x < c.w; x++ {
+					switch c.matAt(x, y) {
+					case matFireCore, matFireYellow, matFireOrange, matFireRed:
+						if c.at(x, y) == inkNone {
+							continue
+						}
+						if m.cover(x, y) == coverFront {
+							t.Fatalf("%dx%d: a flame dot at (%d, %d) on a front log", cols, rows, x, y)
+						}
+						top = math.Min(top, float64(y))
+					}
+				}
+			}
+			sum += v.gy - top
+			mo.Advance(SceneEmbers, true, emberFrameAt)
+		}
+		if mean := sum / frames; mean < 2*v.P {
+			t.Errorf("%dx%d: the flames reach %.0f dots above the ground on average, under twice the pile's %.0f", cols, rows, mean, v.P)
+		} else {
+			t.Logf("%dx%d: flames reach %.0f dots on average, the pile %.0f (%.1f×)", cols, rows, mean, v.P, mean/v.P)
+		}
+	}
+}
+
+// BenchmarkEmbersFrameIdle times one 20 fps frame at 184×44 beside prose, at rest.
+func BenchmarkEmbersFrameIdle(b *testing.B) {
+	const cols, rows = 184, 44
+	an := proseAnchor(cols, 2, 40)
+	var mo Motion
+	for range 200 {
+		mo.Step(SceneEmbers, true)
+	}
 	b.ResetTimer()
 	for range b.N {
 		mo.Frame(SceneEmbers, cols, rows, an, nil)
