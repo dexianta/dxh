@@ -5,7 +5,7 @@ import (
 	"math"
 )
 
-// Trivia notes for the molecular, physics and maths scenes (atp, phage, chromatin, orbital, antenna, lorenz, mandelbrot). Each function returns the note
+// Trivia notes for the molecular, physics and maths scenes (chromatin, orbital, antenna, lorenz, mandelbrot). Each function returns the note
 // for an event on screen now ("" for none) and the scene's standing notes; see trivia.go.
 //
 // Each reads its scene's memory without touching it (no lazy set-up, no scratch writes), and
@@ -22,76 +22,6 @@ func triviaAlternate(lead string, notes []string) []string {
 		out = append(out, lead, n)
 	}
 	return out
-}
-
-// --- atp ----------------------------------------------------------------------------------
-
-const atpSurgeNote = "A proton surge: protons pour up through subunit a, and each one turns the teal ring 45°. Eight make a full turn, and the head lets go of three ATP."
-
-var atpNotes = []string{
-	"Each pink proton rides the ring nearly a full turn inside the membrane, then leaves into the matrix above. Eight protons turn it once and make three ATP.",
-	"The amber β subunits take turns: one lets ADP and phosphate in, one holds them, one makes ATP. Boyer and Walker shared the 1997 Nobel Prize for this.",
-	"The lavender stalk down the right is a stator: it holds the six-part head still against the rotor's torque, like the housing of an electric motor.",
-	"The head doesn't turn: the teal shaft (γ) turns inside it, its lopsided shape squeezing each β subunit in turn from open to loose to tight.",
-	"In 1997 Noji's team saw the shaft of a single enzyme turn, by fixing a glowing filament to it and filming it under a microscope.",
-	"The real enzyme spins at up to 100 or more turns a second; here it's slowed about a thousandfold so you can follow each proton.",
-}
-
-func triviaAtp(mo *Motion, st ambientState) (event string, standing []string) {
-	if mo.bio.atp.on || st.event > 0 {
-		return atpSurgeNote, atpNotes
-	}
-	return "", atpNotes
-}
-
-// --- phage --------------------------------------------------------------------------------
-
-// The infection's stages. The readout names nine, some only a second long; the notes take
-// them a few at a time, so each stays up long enough to read.
-const (
-	phageLandNote    = "Landing: the long fibres bind the cell one by one, the baseplate opens from a hexagon into a star, and short fibres unfold to grip the cell for good."
-	phageDrillNote   = "The sheath contracts, from 93 nm long to 42, and twists, drilling the tube through the outer membrane. An enzyme at its tip eats through the cell wall."
-	phageInjectNote  = "The genome streams down the tail into the cell: one DNA molecule of 169,000 base pairs, about 57 µm long, nearly 500 times the length of the head."
-	phageGhostNote   = "Delivered. The empty coat, now called a ghost, stays outside. The phage's genes take over the cell, which soon bursts with a hundred or more new phages."
-	phageArrivalNote = "A new T4 drifts down with its fibres folded back along the sheath, as free phages often carry them, and opens them as it nears the cell."
-)
-
-// phageArrivalSeen is the infection's age from which the new phage has faded in enough to
-// be the thing to explain.
-const phageArrivalSeen = t4Arrive0 + 15
-
-var phageNotes = []string{
-	"The head is a stretched icosahedron, 120 by 86 nm, tiled with protein. Inside, its DNA is really wound into a spool so tight it's nearly a crystal.",
-	"The tail's sheath is 23 stacked rings of six proteins, each ring turned 17° on the one below, so its grooves wind round it like a six-start screw.",
-	"The six long, kinked tail fibres are its feelers: their tips bind the cell loosely and let go again, so the phage can walk until it finds a good spot.",
-	"Below is E. coli's envelope in cross-section: an outer membrane fringed with sugars (LPS), a thin mesh of peptidoglycan, then the inner membrane.",
-	"T4's classic host, E. coli B, has only a short sugar fringe: it lacks the long O-antigen chains that wild E. coli wear.",
-}
-
-// phageStage is the note for the infection at age a (ticks).
-func phageStage(a int) string {
-	switch {
-	case a < t4Con0: // the long fibres bind, the baseplate switches, the short fibres grip
-		return phageLandNote
-	case a < t4Inj0: // the sheath contracts, gp5 digests the wall, the membranes fuse
-		return phageDrillNote
-	case a < t4Inj1:
-		return phageInjectNote
-	case a < phageArrivalSeen:
-		return phageGhostNote
-	}
-	return phageArrivalNote
-}
-
-func triviaPhage(mo *Motion, st ambientState) (event string, standing []string) {
-	s := &mo.bio.phage
-	switch {
-	case s.story:
-		return phageStage(s.age), phageNotes
-	case st.event > 0 && !s.sent: // a preview, posed as moment() poses it
-		return phageStage(t4Switch1 + int(float64(st.eventAge())*1.8)), phageNotes
-	}
-	return "", phageNotes
 }
 
 // --- chromatin ----------------------------------------------------------------------------

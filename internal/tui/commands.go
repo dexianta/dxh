@@ -229,8 +229,6 @@ var slashCommands = []slashCommand{
 			{Value: "turing", Desc: "Reaction–diffusion: leopard spots morph into mazes, coral, worms"},
 			{Value: "ants", Desc: "An ant colony finds the short way round; Enter drops a crumb"},
 			{Value: "abyss", Desc: "The deep sea: jellyfish, glowing wakes; Enter trips a burglar alarm"},
-			{Value: "atp", Desc: "ATP synthase: protons spin the rotor, three ATP a turn; Enter is a surge"},
-			{Value: "phage", Desc: "Bacteriophage T4 over E. coli; Enter lands it to inject its genome"},
 			{Value: "chromatin", Desc: "Fly from the DNA helix out to a whole chromosome; Enter tags a gene"},
 			{Value: "orbital", Desc: "Hydrogen's electron clouds and quantum beats; Enter fires a photon"},
 			{Value: "antenna", Desc: "A dipole antenna's field loops pinch off as light; Enter is a spark"},

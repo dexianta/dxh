@@ -1,7 +1,7 @@
 package pixel
 
 // The biology, molecular, physics and maths scenes: dna, neuron, mitosis, physarum, turing,
-// ants, abyss, atp, phage, chromatin, orbital, antenna, lorenz, mandelbrot, julia, apollonian, penrose, primes, sunflower, fourier,
+// ants, abyss, chromatin, orbital, antenna, lorenz, mandelbrot, julia, apollonian, penrose, primes, sunflower, fourier,
 // zeta, hopf and tesseract. Each lives in
 // its own bio_<name>.go as a <name>Bio type holding whatever it remembers between frames
 // (stateless scenes keep it empty), plus two constants:
@@ -33,8 +33,6 @@ type bioScenes struct {
 	turing     turingBio
 	ants       antsBio
 	abyss      abyssBio
-	atp        atpBio
-	phage      phageBio
 	chromatin  chromatinBio
 	orbital    orbitalBio
 	antenna    antennaBio
@@ -68,10 +66,6 @@ func (b *bioScenes) of(s Scene) bioScene {
 		return &b.ants
 	case SceneAbyss:
 		return &b.abyss
-	case SceneATP:
-		return &b.atp
-	case ScenePhage:
-		return &b.phage
 	case SceneChromatin:
 		return &b.chromatin
 	case SceneOrbital:
@@ -109,7 +103,7 @@ func (b *bioScenes) of(s Scene) bioScene {
 func isBio(s Scene) bool {
 	switch s {
 	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
-		SceneATP, ScenePhage, SceneChromatin, SceneOrbital,
+		SceneChromatin, SceneOrbital,
 		SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
 		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		return true
@@ -133,10 +127,6 @@ func bioToast(s Scene) (string, bool) {
 		return antsToast, true
 	case SceneAbyss:
 		return abyssToast, true
-	case SceneATP:
-		return atpToast, true
-	case ScenePhage:
-		return phageToast, true
 	case SceneChromatin:
 		return chromatinToast, true
 	case SceneOrbital:
@@ -187,10 +177,6 @@ func bioAnimated(s Scene) bool {
 		return antsAnimated
 	case SceneAbyss:
 		return abyssAnimated
-	case SceneATP:
-		return atpAnimated
-	case ScenePhage:
-		return phageAnimated
 	case SceneChromatin:
 		return chromatinAnimated
 	case SceneOrbital:

@@ -147,10 +147,6 @@ func (mo *Motion) triviaNow(scene Scene) (string, string) {
 		event, standing = triviaAnts(mo, st)
 	case SceneAbyss:
 		event, standing = triviaAbyss(mo, st)
-	case SceneATP:
-		event, standing = triviaAtp(mo, st)
-	case ScenePhage:
-		event, standing = triviaPhage(mo, st)
 	case SceneChromatin:
 		event, standing = triviaChromatin(mo, st)
 	case SceneOrbital:

@@ -45,8 +45,6 @@ const (
 	SceneTuring     Scene = "turing"     // reaction–diffusion: spots morph into mazes, coral, worms
 	SceneAnts       Scene = "ants"       // an ant colony finding the short way round with pheromone trails
 	SceneAbyss      Scene = "abyss"      // the deep sea: jellyfish, glowing wakes, a burglar alarm
-	SceneATP        Scene = "atp"        // ATP synthase: protons spin the rotor, three ATP every turn
-	ScenePhage      Scene = "phage"      // bacteriophage T4 lands on E. coli and injects its genome
 	SceneChromatin  Scene = "chromatin"  // fly from the DNA helix out to a whole chromosome and back
 	SceneOrbital    Scene = "orbital"    // the hydrogen atom's electron clouds, quantum beats and photons
 	SceneAntenna    Scene = "antenna"    // a dipole antenna: field loops pinch off and glide away as light
@@ -101,8 +99,6 @@ var sceneOrder = []Scene{
 	SceneTuring,
 	SceneAnts,
 	SceneAbyss,
-	SceneATP,
-	ScenePhage,
 	SceneOrbital,
 	SceneAntenna,
 	SceneLorenz,
@@ -191,10 +187,6 @@ func Alias(raw string) (Scene, bool) {
 		return SceneAnts, true
 	case "abyss", "deep", "deepsea", "deep-sea", "jellyfish", "jelly", "jellies", "ocean", "sea", "plankton", "bioluminescence", "atolla", "midnight":
 		return SceneAbyss, true
-	case "atp", "atp-synthase", "atpsynthase", "synthase", "rotor", "rotary", "proton", "mitochondria", "mitochondrion", "atpase", "f1fo", "fof1", "complex-v":
-		return SceneATP, true
-	case "phage", "bacteriophage", "t4", "virus", "lander", "myovirus", "t-even":
-		return ScenePhage, true
 	case "chromatin", "nucleosome", "nucleosomes", "histone", "histones", "packing", "fibre", "fiber":
 		return SceneChromatin, true
 	case "orbital", "orbitals", "atom", "hydrogen", "electron", "quantum", "wavefunction", "schrodinger", "schrödinger":
@@ -262,7 +254,7 @@ func Title(s Scene) string {
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision, SceneTransit, SceneGalaxy, SceneNeon, SceneAurora,
 		SceneRain, SceneShore, ScenePond, SceneEmbers, SceneIcefish, SceneRocket, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings,
 		SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
-		SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
+		SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
 		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		return string(s)
 	default:

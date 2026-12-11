@@ -8,17 +8,11 @@ import (
 )
 
 // molTriviaScenes are the scenes whose notes live in trivia_mol.go.
-var molTriviaScenes = []Scene{SceneATP, ScenePhage, SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot}
+var molTriviaScenes = []Scene{SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot}
 
 // molTriviaNotes is every note trivia_mol.go can show.
 func molTriviaNotes() []string {
 	var all []string
-	all = append(all, atpSurgeNote)
-	all = append(all, atpNotes...)
-	for a := 0; a <= t4End; a++ {
-		all = append(all, phageStage(a))
-	}
-	all = append(all, phageNotes...)
 	all = append(all, chrLabelNote)
 	all = append(all, chrLevelNotes[:]...)
 	all = append(all, chromatinNotes...)
@@ -85,10 +79,6 @@ func TestTriviaMolStandingNotes(t *testing.T) {
 func molTrivia(mo *Motion, sc Scene) (string, []string) {
 	st := mo.state(sc)
 	switch sc {
-	case SceneATP:
-		return triviaAtp(mo, st)
-	case ScenePhage:
-		return triviaPhage(mo, st)
 	case SceneChromatin:
 		return triviaChromatin(mo, st)
 	case SceneOrbital:
@@ -107,72 +97,6 @@ func molTrivia(mo *Motion, sc Scene) (string, []string) {
 func molEvent(mo *Motion, sc Scene) string {
 	e, _ := molTrivia(mo, sc)
 	return e
-}
-
-func TestTriviaATPExplainsTheSurge(t *testing.T) {
-	var mo Motion
-	for range 10 {
-		mo.Step(SceneATP, true)
-	}
-	if got := molEvent(&mo, SceneATP); got != "" {
-		t.Fatalf("no surge yet, got %q", got)
-	}
-	mo.Send(SceneATP, true)
-	mo.Step(SceneATP, true)
-	if got := mo.Trivia(SceneATP); got != atpSurgeNote {
-		t.Fatalf("during the surge the note should explain it, got %q", got)
-	}
-	for range atpSurgeShow {
-		mo.Step(SceneATP, true)
-	}
-	if got := molEvent(&mo, SceneATP); got != "" {
-		t.Fatalf("once the surge has gone its note should go too, got %q", got)
-	}
-}
-
-// The infection's notes follow its stages, as the readout names them.
-func TestTriviaPhageFollowsTheInfection(t *testing.T) {
-	var mo Motion
-	for range 10 {
-		mo.Step(ScenePhage, true)
-	}
-	if got := molEvent(&mo, ScenePhage); got != "" {
-		t.Fatalf("no infection yet, got %q", got)
-	}
-	mo.Send(ScenePhage, true)
-	stages := []struct {
-		age     int
-		readout string
-		note    string
-	}{
-		{5, "long fibres bound", phageLandNote},
-		{20, "baseplate", phageLandNote},
-		{35, "short fibres", phageLandNote},
-		{45, "sheath contracting", phageDrillNote},
-		{58, "gp5 lysozyme", phageDrillNote},
-		{65, "tube meets inner membrane", phageDrillNote},
-		{100, "injecting", phageInjectNote},
-		{135, "169 kb delivered", phageGhostNote},
-		{200, "a new T4", phageArrivalNote},
-	}
-	for _, s := range stages {
-		for mo.bio.phage.age < s.age {
-			mo.Step(ScenePhage, true)
-		}
-		st := mo.state(ScenePhage)
-		if r := mo.bio.phage.readout(st, mo.Tick); !strings.HasPrefix(r, s.readout) {
-			t.Fatalf("age %d: readout %q, want %q…", s.age, r, s.readout)
-		}
-		if got := mo.Trivia(ScenePhage); got != s.note {
-			t.Fatalf("age %d (%s): got %q", s.age, s.readout, got)
-		}
-	}
-	for mo.bio.phage.story {
-		mo.Step(ScenePhage, true)
-	}
-	if got := molEvent(&mo, ScenePhage); got != "" {
-		t.Fatalf("after the infection the note should go, got %q", got)
-	}
 }
 
 // Enter's label is explained as it lands; the level in view takes every other standing turn.

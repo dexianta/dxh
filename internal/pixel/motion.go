@@ -289,7 +289,7 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 	case SceneTransit:
 		drawTransitField(c, an, st)
 	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
-		SceneATP, ScenePhage, SceneChromatin, SceneOrbital,
+		SceneChromatin, SceneOrbital,
 		SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
 		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		mo.bio.of(scene).draw(c, an, st, mo.Tick)
@@ -391,7 +391,7 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 	case SceneTransit:
 		return transitReadout(st.pos, st.drift, st.vel, st.seed)
 	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
-		SceneATP, ScenePhage, SceneChromatin, SceneOrbital,
+		SceneChromatin, SceneOrbital,
 		SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
 		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
 		return mo.bio.of(scene).readout(st, mo.Tick)
