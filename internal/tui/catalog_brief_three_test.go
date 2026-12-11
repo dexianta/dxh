@@ -92,7 +92,7 @@ func TestCheckBriefItems(t *testing.T) {
 	}
 }
 
-// TestBriefListsShowAndJump: Done, Doing and Dropped come in that order, a dropped item shows
+// TestBriefListsShowAndJump: Dropped, Doing and Done come in that order, a dropped item shows
 // the user's words, and Enter on it opens the session at the turn that asked. While the
 // summary loads or after it fails, there's no "nothing dropped".
 func TestBriefListsShowAndJump(t *testing.T) {
@@ -113,17 +113,12 @@ func TestBriefListsShowAndJump(t *testing.T) {
 	}
 	m.Update(brief())
 	view := stripANSI(m.View())
-	d, g, x := strings.Index(view, "Done (1)"), strings.Index(view, "Doing (1)"), strings.Index(view, "Dropped (1)")
-	if d < 0 || g < d || x < g || !strings.Contains(view, "“test it”") {
-		t.Fatalf("expected Done, Doing, Dropped in order with the user's words:\n%s", view)
+	x, g, d := strings.Index(view, "Dropped (1)"), strings.Index(view, "Doing (1)"), strings.Index(view, "Done (1)")
+	if x < 0 || g < x || d < g || !strings.Contains(view, "“test it”") {
+		t.Fatalf("expected Dropped, Doing, Done in order with the user's words:\n%s", view)
 	}
-	s := &m.catalogAssistant
-	last := len(s.sources) - 1
-	if last < 0 || s.sources[last].ask != "Add it and test it" {
-		t.Fatalf("the last source should be the dropped ask's turn, got %+v", s.sources)
-	}
-	for s.cursor < last {
-		pressKey(m, "down")
+	if s := m.catalogAssistant; s.cursor != 0 || len(s.sources) == 0 || s.sources[0].ask != "Add it and test it" {
+		t.Fatalf("the first source should be the dropped ask's turn, got %+v", s.sources)
 	}
 	pressKey(m, "enter")
 	if m.catalogJump.anchor != "Add it and test it" {
