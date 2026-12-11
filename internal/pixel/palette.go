@@ -519,6 +519,35 @@ const (
 	// pond: materials go here
 	// embers: materials go here
 	// rocket: materials go here
+	matRocketWhite      // rocket: the stack's white skin
+	matRocketBlack      // rocket: the roll pattern's black panels
+	matRocketMetal      // rocket: engine bells, the instrument ring, the escape tower's lattice
+	matRocketTower      // rocket: the launch umbilical tower
+	matRocketGround     // rocket: the pad and the ground
+	matRocketSea        // rocket: the sea's horizon
+	matRocketSmoke      // rocket: exhaust clouds billowing from the flame trench
+	matRocketCloud      // rocket: a cumulus outline by day
+	matRocketCloudDusk  // rocket: a cumulus outline at dusk
+	matRocketCloudNight // rocket: a cumulus outline at night
+	matRocketSkyBlue    // rocket: low sky: haze and wisps in daylight
+	matRocketSkyDusk    // rocket: low sky at dusk
+	matRocketIndigo     // rocket: the sky deepening to indigo
+	matRocketIndigoDim  // rocket: the last of the sky before black
+	matRocketStar       // rocket: a star
+	matRocketStarDim    // rocket: a faint star
+	matRocketEarth      // rocket: Earth's limb
+	matRocketAtmo       // rocket: the thin blue band of atmosphere on the limb
+	matRocketAtmoDim    // rocket: the atmosphere's faint outer glow
+	matRocketCore       // rocket: a kerosene plume's white-hot core and shock diamonds
+	matRocketYellow     // rocket: a kerosene plume's yellow body
+	matRocketOrange     // rocket: a kerosene plume's orange edges
+	matRocketRed        // rocket: a kerosene plume's cooling tail
+	matRocketSoot       // rocket: the dark fuel-rich exhaust just below the F-1s
+	matRocketBall       // rocket: the plume ball's glowing edge high up
+	matRocketBallDim    // rocket: the plume ball's faint inner contour
+	matRocketBlue       // rocket: a hydrogen (J-2) flame: pale blue
+	matRocketBlueDim    // rocket: a hydrogen flame's faint envelope
+	matRocketBlueHot    // rocket: a hydrogen flame at Enter's flare
 
 	matCount
 )
@@ -1043,6 +1072,35 @@ var pixelPaletteDark = [matCount][3]string{
 	// pond
 	// embers
 	// rocket
+	matRocketWhite:      {"#E8EBF0", "#E8EBF0", "#E8EBF0"},
+	matRocketBlack:      {"#2F333A", "#2F333A", "#2F333A"},
+	matRocketMetal:      {"#7A828E", "#7A828E", "#7A828E"},
+	matRocketTower:      {"#7E4634", "#7E4634", "#7E4634"},
+	matRocketGround:     {"#3E3B33", "#3E3B33", "#3E3B33"},
+	matRocketSea:        {"#29476A", "#29476A", "#29476A"},
+	matRocketSmoke:      {"#8C8F94", "#8C8F94", "#8C8F94"},
+	matRocketCloud:      {"#A9B6C6", "#A9B6C6", "#A9B6C6"},
+	matRocketCloudDusk:  {"#C9907A", "#C9907A", "#C9907A"},
+	matRocketCloudNight: {"#4A5262", "#4A5262", "#4A5262"},
+	matRocketSkyBlue:    {"#6E9FD6", "#6E9FD6", "#6E9FD6"},
+	matRocketSkyDusk:    {"#C47A86", "#C47A86", "#C47A86"},
+	matRocketIndigo:     {"#4B47A0", "#4B47A0", "#4B47A0"},
+	matRocketIndigoDim:  {"#2E2B66", "#2E2B66", "#2E2B66"},
+	matRocketStar:       {"#9AA6BE", "#9AA6BE", "#9AA6BE"},
+	matRocketStarDim:    {"#4B5468", "#4B5468", "#4B5468"},
+	matRocketEarth:      {"#2F4F73", "#2F4F73", "#2F4F73"},
+	matRocketAtmo:       {"#6FB6F2", "#6FB6F2", "#6FB6F2"},
+	matRocketAtmoDim:    {"#2E5E8C", "#2E5E8C", "#2E5E8C"},
+	matRocketCore:       {"#FFF5D6", "#FFF5D6", "#FFF5D6"},
+	matRocketYellow:     {"#FFD45E", "#FFD45E", "#FFD45E"},
+	matRocketOrange:     {"#F39A2E", "#F39A2E", "#F39A2E"},
+	matRocketRed:        {"#B9531F", "#B9531F", "#B9531F"},
+	matRocketSoot:       {"#5A3826", "#5A3826", "#5A3826"},
+	matRocketBall:       {"#C8702E", "#C8702E", "#C8702E"},
+	matRocketBallDim:    {"#6E3A1E", "#6E3A1E", "#6E3A1E"},
+	matRocketBlue:       {"#9CC4F0", "#9CC4F0", "#9CC4F0"},
+	matRocketBlueDim:    {"#3F5F86", "#3F5F86", "#3F5F86"},
+	matRocketBlueHot:    {"#DDEEFF", "#DDEEFF", "#DDEEFF"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).
