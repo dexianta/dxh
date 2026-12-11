@@ -141,14 +141,15 @@ func triviaFireflies(mo *Motion, st ambientState) (event string, standing []stri
 	return "", firefliesNotes
 }
 
-const shoreGlowNote = "The breaker shears the water, and dinoflagellates in it flash blue: luciferase makes luciferin glow. Each flash lasts about a tenth of a second."
+const shoreGlowNote = "Stirred by the breaking wave, dinoflagellates flash blue: in each cell the enzyme luciferase makes luciferin give off light, in flashes about a tenth of a second long."
 
 var shoreNotes = []string{
-	"Blue nights on the beach often follow red tides: blooms of dinoflagellates such as Lingulodinium polyedra, dense enough to tint the water rust-red by day.",
-	"Each glowing speck is a single cell. Stir or shear the water around a dinoflagellate and it flashes; leave it be and it stays dark.",
-	"Noctiluca scintillans, the 'sea sparkle', is a dinoflagellate too. Its name means 'night light that twinkles'.",
-	"A wave breaks when the seabed slows its base: the crest outruns the water beneath it, steepens and topples over into foam.",
-	"Swell lines crowd together towards the horizon, by perspective, and fade into one dark band. Type faster and the surf builds.",
+	"Blue nights on the beach often come with red tides: blooms of dinoflagellates such as Lingulodinium polyedra, dense enough to tint the water red-brown by day.",
+	"Dinoflagellates are single-celled plankton. They flash when the water around them is sheared or stirred: by a breaking wave, a swimmer's hand, a boat's wake.",
+	"Noctiluca scintillans, known as sea sparkle, is another dinoflagellate that lights up breaking waves.",
+	"In shallow water a wave slows and steepens. When its crest outruns the water beneath it, the crest pitches forward and the wave breaks.",
+	"A wave often breaks first at its peak, and the break then runs along the crest either way. Surfers call this peeling, and ride just ahead of it.",
+	"Swell lines crowd together towards the horizon: evenly spaced waves look closer together the further away they are. Type faster and the surf builds.",
 }
 
 func triviaShore(mo *Motion, st ambientState) (event string, standing []string) {

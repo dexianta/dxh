@@ -195,6 +195,7 @@ var slashCommands = []slashCommand{
 			{Value: "shore", Desc: "A night shore — typing raises the surf, Enter lights the breakers blue"},
 			{Value: "pond", Desc: "Rain on a still pond at night — rings spread; Enter: a carp rises"},
 			{Value: "embers", Desc: "Embers drift up from a fire just out of frame; Enter: a log settles"},
+			{Value: "rocket", Desc: "A Saturn V climbs to orbit over about 12 minutes; Enter flares the engines"},
 			{Value: "snow", Desc: "Snowfall that piles up — type fast for a blizzard"},
 			{Value: "currents", Desc: "Particles riding a morphing flow field, like a live wind map"},
 			{Value: "fireflies", Desc: "Soft lights wandering and blinking; typing stirs them up"},
