@@ -61,6 +61,8 @@ func drawSpaceSceneForTest(c *dotCanvas, sc Scene, an spaceAnchor, pos, vel floa
 		drawPondField(c, an, st)
 	case SceneEmbers:
 		drawEmbersField(c, an, st)
+	case SceneRocket:
+		drawRocketField(c, an, st)
 	case SceneCurrents:
 		drawCurrentsField(c, an, st)
 	case SceneAurora:
