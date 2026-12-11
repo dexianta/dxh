@@ -537,7 +537,6 @@ const (
 	matEmberGlowFar // embers: the fire's faint light along the bottom edge
 	matEmberGlow    // embers: the fire's light over the fire, and Enter's glow
 	matEmberGlowHot // embers: Enter's glow at its brightest
-	// rocket: materials go here
 
 	matCount
 )
@@ -1080,7 +1079,6 @@ var pixelPaletteDark = [matCount][3]string{
 	matEmberGlowFar: {"#3A1D12", "#3A1D12", "#3A1D12"},
 	matEmberGlow:    {"#6E3418", "#6E3418", "#6E3418"},
 	matEmberGlowHot: {"#B5581F", "#B5581F", "#B5581F"},
-	// rocket
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).

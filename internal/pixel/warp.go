@@ -176,7 +176,7 @@ func drawHyperspaceStripsTurned(c *dotCanvas, cx, cy, scale, travel, boost, turn
 // Drifts reports scenes that keep a slow idle motion when you stop typing.
 func Drifts(s Scene) bool {
 	switch s {
-	case SceneWarp, SceneNeon, SceneRain, SceneShore, ScenePond, SceneEmbers, SceneRocket, SceneCurrents, SceneAurora,
+	case SceneWarp, SceneNeon, SceneRain, SceneShore, ScenePond, SceneEmbers, SceneCurrents, SceneAurora,
 		SceneFireflies, SceneStarlings, SceneSnow, SceneGalaxy,
 		SceneEuropa, SceneHole, SceneQuasar, SceneSupernova, ScenePulsar, SceneBinary, SceneComet,
 		SceneSaturn, SceneJupiter, SceneEarth, SceneNebula, SceneCollision,
