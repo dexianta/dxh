@@ -345,7 +345,7 @@ func (v emberView) drawGlow(c *dotCanvas, st ambientState, T, te float64) {
 		rx := float64(v.R * rg.r)
 		ry := float64(rx * 0.2)
 		// How far round from the front the ring shows (radians either side), breathing.
-		reach := 1.3 + float64(0.55*te) + float64(0.5*(chrNoise(float64(T*0.45)+float64(i*13), salt)-0.5))
+		reach := math.Min(1.45, 1.05+float64(0.3*te)+float64(0.4*(chrNoise(float64(T*0.45)+float64(i*13), salt)-0.5)))
 		n := int(math.Ceil(float64(math.Pi*rx) / rg.gap))
 		for k := -n; k <= n; k++ {
 			a := float64(k) * math.Pi / float64(n) // 0 is the front (nearest us, lowest)
@@ -472,7 +472,7 @@ func (f *fireField) at(x int) float64 {
 			if s > edge {
 				edge = s
 			}
-			if hs := float64(s * (1.12 - float64(1.05*f.rowQ[i]))); hs > heat {
+			if hs := float64(s * (1.22 - float64(1.05*f.rowQ[i]))); hs > heat {
 				heat = hs
 			}
 		}
@@ -529,7 +529,7 @@ func (v emberView) drawFlames(c *dotCanvas, m *fireMask, st ambientState, T, te 
 	calm := &fireField{v: v, ts: ts, ws: v.wisps(st, T, ts), T: T, F: float64(T * fireFlow), salt: salt}
 	var gust *fireField
 	hMax := v.H * (1 + float64(0.55*te)) * 1.45
-	reach := float64(v.W * 1.5)
+	reach := float64(v.W * 2.4)
 	lo, hi := v.fx-reach, v.fx+reach
 	if gu.g > 0 {
 		gts := make([]fireTongue, len(ts))
