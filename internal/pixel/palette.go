@@ -517,6 +517,17 @@ const (
 	matShoreGlow     // shore: bioluminescence (~475 nm)
 	matShoreGlowHot  // shore: bioluminescence at its brightest
 	// pond: materials go here
+	matPondBank    // pond: the far bank, a faint dotted line
+	matPondMoon    // pond: the moon's broken reflection
+	matPondStreak  // pond: a falling drop, barely there
+	matPondSplash  // pond: a drop's impact, a bright point for an instant
+	matPondRingNew // pond: a ring just spreading out
+	matPondRing    // pond: a ring
+	matPondRingFar // pond: a ring fading as it widens
+	matPondGlint   // pond: a ring catching the moon's reflection
+	matPondCarp    // pond: the carp's silver flank turning
+	matPondFlash   // pond: the carp's ring, at its brightest
+	matPondBig     // pond: the carp's ring, spreading
 	// embers: materials go here
 
 	matCount
@@ -1040,6 +1051,17 @@ var pixelPaletteDark = [matCount][3]string{
 	matShoreGlow:     {"#2FA8F0", "#2FA8F0", "#2FA8F0"},
 	matShoreGlowHot:  {"#9AE8FF", "#9AE8FF", "#9AE8FF"},
 	// pond
+	matPondBank:    {"#2C3646", "#2C3646", "#2C3646"},
+	matPondMoon:    {"#4F5A6E", "#4F5A6E", "#4F5A6E"},
+	matPondStreak:  {"#344257", "#344257", "#344257"},
+	matPondSplash:  {"#C8D6EA", "#C8D6EA", "#C8D6EA"},
+	matPondRingNew: {"#7489A8", "#7489A8", "#7489A8"},
+	matPondRing:    {"#55688A", "#55688A", "#55688A"},
+	matPondRingFar: {"#34435C", "#34435C", "#34435C"},
+	matPondGlint:   {"#8C97AD", "#8C97AD", "#8C97AD"},
+	matPondCarp:    {"#F4F7FC", "#F4F7FC", "#F4F7FC"},
+	matPondFlash:   {"#DCE8F8", "#DCE8F8", "#DCE8F8"},
+	matPondBig:     {"#9FB6D6", "#9FB6D6", "#9FB6D6"},
 	// embers
 }
 
