@@ -175,6 +175,7 @@ type Model struct {
 	topicsSeen       topicsSeenState
 	catalogAsking    bool
 	catalogJump      catalogSourceJump
+	catalogDraft     string      // a follow-up the brief drafted, for the session it's opening
 	briefOpen        bool        // the brief pane is open under the session list
 	briefFocus       bool        // …and has the keys
 	briefDrawn       bool        // the last Catalog frame drew it
@@ -1328,12 +1329,20 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.catalogImporting = false
 		if msg.err != nil {
 			m.catalogJump = catalogSourceJump{}
+			m.catalogDraft = ""
 			m.setErrorToast("Import error: " + msg.err.Error())
 			return m, nil
 		}
 		m.setActiveTask(msg.task.ID)
 		if m.catalogJump.anchor != "" && m.catalogJump.taskID == "" {
 			m.catalogJump.taskID = msg.task.ID
+		}
+		if m.catalogDraft != "" {
+			m.addComposerDraft(msg.task.ID, m.catalogDraft)
+			m.catalogDraft = ""
+			m.mode = modeChat
+			m.setToast("Follow-up drafted below · Enter sends it")
+			return m, nil
 		}
 		if msg.openRename {
 			m.renameTaskID = msg.task.ID

@@ -505,6 +505,9 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 			}
 		}
 		s.cursor = max(0, min(s.cursor, len(s.sources)-1))
+		if m.briefFocus && s.cursor < len(s.sources) && s.sources[s.cursor].followUp != "" {
+			hint = "↑/↓ sources · Enter open at the ask · f draft a follow-up · r refresh · Esc list · B close"
+		}
 		out = append(out, "  "+styleDim.Render(truncateDisplay(hint, width)))
 		return strings.Join(out, "\n")
 	}
@@ -553,6 +556,7 @@ func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(
 			src := s.result.sources[id-1]
 			if it.anchor != "" {
 				src.ask = it.anchor // Enter opens the session at the turn that asked
+				src.followUp = briefFollowUp(it)
 			}
 			source(src, "  ↳ "+catalogInsightLine(src.entry.Title, 64)+" · "+string(src.entry.Harness), true)
 		}

@@ -22,6 +22,7 @@ type catalogInsightSource struct {
 	score      int
 	historical bool
 	turns      []briefTurn // the brief's recent turns, oldest first
+	followUp   string      // a Dropped item's follow-up for its session (f)
 }
 
 type catalogInsightItem struct {
