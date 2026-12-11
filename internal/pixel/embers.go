@@ -572,11 +572,29 @@ type fireTongue struct{ x, w, h, k, hook float64 }
 // (from nothing, so none pops) as typing feeds the fire. Each wanders slowly, so neighbours
 // merge and split, its height breathes on a slow swell and a faster lick, and its tip curls
 // over one way, straightens, and curls the other.
+//
+// Which tongues lead wanders too: each has its own slow vigour (it reshapes every several
+// seconds), so the fire is now one tall spire with small licks beside it, now two or three
+// of a height, now a broad ragged crown, and the tallest stands in a different place each
+// time. The leader is lifted to full height, so the fire never sags as a whole.
 func (v emberView) tongues(st ambientState, T, te float64) []fireTongue {
 	place := [fireTongues]float64{0.04, -0.42, 0.44, -0.74, 0.72, -0.95, 0.92, 0.22}
-	size := [fireTongues]float64{1, 0.84, 0.78, 0.46, 0.5, 0.55, 0.6, 0.85}
-	width := [fireTongues]float64{0.44, 0.34, 0.32, 0.22, 0.22, 0.22, 0.22, 0.26}
+	size := [fireTongues]float64{1, 0.94, 0.94, 0.78, 0.78, 0.6, 0.65, 0.9}
+	width := [fireTongues]float64{0.4, 0.34, 0.34, 0.26, 0.26, 0.22, 0.22, 0.26}
 	salt := st.mix(emberSalt + 40)
+	var vig [fireTongues]float64
+	peak := 0.0
+	for k := 0; k < fireTongues; k++ {
+		n := chrNoise(float64(T*0.13)+float64(float64(k)*17.9), salt+5)
+		vig[k] = 0.45 + float64(0.65*chrSmooth(0.2, 0.85, n))
+		if k < fireRest {
+			peak = math.Max(peak, float64(size[k]*vig[k]))
+		}
+	}
+	lift := math.Min(2.4, 1.02/peak)
+	if lift < 1 {
+		lift = 1
+	}
 	out := make([]fireTongue, 0, fireTongues)
 	for k := 0; k < fireTongues; k++ {
 		grow := 1.0
@@ -588,16 +606,19 @@ func (v emberView) tongues(st ambientState, T, te float64) []fireTongue {
 			}
 		}
 		kf := float64(k)
-		p := place[k]
+		vk := math.Min(1.3, vig[k]*lift)
+		tall := math.Min(1.08, float64(size[k]*vk))
+		p := place[k] + float64(0.08*st.vary(emberSalt+44, k))
 		if v.mirror {
 			p = -p
 		}
-		x := float64(v.W*p) + float64(float64(v.W*0.22)*(2*chrNoise(float64(T*0.13)+float64(kf*11.3), salt)-1))
+		x := float64(v.W*p) + float64(float64(v.W*0.27)*(2*chrNoise(float64(T*0.13)+float64(kf*11.3), salt)-1))
 		swell := chrNoise(float64(T*0.55)+float64(kf*7.7), salt+1)
 		lick := chrNoise(float64(T*2.1)+float64(kf*5.1), salt+2)
-		h := float64(v.H*size[k]) * (0.72 + float64(0.38*swell) + float64(0.16*(lick-0.5))) * (1 + float64(0.45*te)) * grow
+		h := float64(v.H*tall) * (0.76 + float64(0.32*swell) + float64(0.16*(lick-0.5))) * (1 + float64(0.45*te)) * grow
 		hook := 2*chrNoise(float64(T*0.21)+float64(kf*3.7), salt+3) - 1
-		out = append(out, fireTongue{x: x, w: float64(v.W*width[k]) * (0.6 + float64(0.4*grow)), h: h, k: kf, hook: hook})
+		w := float64(v.W*width[k]) * (0.7 + float64(0.35*vk)) * (0.6 + float64(0.4*grow))
+		out = append(out, fireTongue{x: x, w: w, h: h, k: kf, hook: hook})
 	}
 	return out
 }
