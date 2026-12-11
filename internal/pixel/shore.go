@@ -75,7 +75,7 @@ func (v shoreView) base(u, run float64) float64 {
 		return v.hz + (v.yb-v.hz)/shoreDepth(u)
 	case u < shoreBore:
 		f := u / shoreBore
-		return v.yb + float64((v.ys-v.yb)*float64(f*(1.2-0.2*f)))
+		return v.yb + float64((v.ys-v.yb)*float64(f*(1.2-float64(0.2*f))))
 	}
 	return v.ys + float64(run*math.Sin(shoreSwashPhase(u)*math.Pi))
 }
@@ -111,7 +111,7 @@ func shoreGlowFor(st ambientState, an spaceAnchor, w float64) shoreGlow {
 		x0:  clampF(x0, lo, hi),
 		ac:  st.eventClock(),
 		run: shoreGlowRun * (1 + float64(0.25*st.vary(shoreSalt+3, ek))),
-		max: an.r,
+		max: float64(an.r * 1.6), // the wave itself bounds where the light lands
 	}
 }
 
@@ -154,7 +154,7 @@ func (v shoreView) wave(n int, an spaceAnchor, st ambientState, e float64) shore
 		// (as wide as the picture's span allows: beside prose, its open column)
 		half: math.Max(24, math.Min(float64(v.w*(0.2+float64(0.1*hs(1)))), float64(an.r*(0.65+float64(0.3*hs(1)))))),
 		run:  math.Min(float64((v.bottom-v.top)*(0.065+float64(0.03*hs(2)))), v.bottom-v.ys-2),
-		h:    3.5 + float64(1.5*hs(3)) + float64(2.5*e),
+		h:    3.5 + float64(1.5*hs(3)) + float64(1.5*e),
 		ph:   float64(2 * math.Pi * hs(4)),
 	}
 }
@@ -221,7 +221,7 @@ func drawShoreField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			fy := hash01(i, st.mix(shoreSalt+13))
 			y := v.hz + 2 + float64((v.yb-v.hz-2)*float64(fy*fy))
 			half := float64(v.rm*1.5) + float64((y-v.hz)*0.3)
-			x := v.mx + float64((2*hash01(i, st.mix(shoreSalt+14))-1)*half)
+			x := v.mx + float64((float64(2*hash01(i, st.mix(shoreSalt+14)))-1)*half)
 			slot := int(math.Floor(tk/4 + float64(4*hash01(i, st.mix(shoreSalt+15)))))
 			if hash01(i*131+slot, st.mix(shoreSalt+16)) < 0.4 {
 				c.set(roundInt(x), roundInt(y), inkFar)
@@ -289,7 +289,7 @@ func (v shoreView) drawSwell(put shorePut, n int, u float64, w shoreWave, y, z, 
 			mat = matShoreGlitter
 		}
 		put(x, roundInt(yy), ink, mat, lit, 0)
-		if e > 0.5 && near > 0.6 && d < half*0.7 { // a heavier swell stands a little taller
+		if near > 0.6 && d < float64(half*0.7)*shoreHeavy(e) { // a heavier swell stands a little taller
 			put(x, roundInt(yy)+1, inkFar, matShoreSwellFar, 0, 0)
 		}
 	}
@@ -332,7 +332,7 @@ func (v shoreView) drawBreaker(put shorePut, u float64, w shoreWave, e, lit floa
 			// a thin line of whitewater, gently uneven
 			yy := y + float64(1.4*shoreNoise(float64(fx*0.15)+float64(w.ph*10), shoreSalt+30))
 			put(x, roundInt(yy), inkMid, matShoreFoam, lit, 0)
-			if e > 0.45 {
+			if d < float64(half*0.8)*shoreHeavy(e) {
 				put(x, roundInt(yy)-1, inkFar, matShoreLace, lit, 0)
 			}
 			continue
@@ -346,7 +346,7 @@ func (v shoreView) drawBreaker(put shorePut, u float64, w shoreWave, e, lit floa
 			ink, mat = inkNear, matShoreFoam
 		}
 		put(x, roundInt(yy), ink, mat, lit, 0)
-		if e > 0.45 && d < half*0.8 { // heavier surf: a thicker crest
+		if d < float64(half*0.8)*shoreHeavy(e) { // heavier surf: a thicker crest
 			put(x, roundInt(yy)+1, inkFar, matShoreSwell, lit, 0)
 		}
 	}
@@ -370,11 +370,8 @@ func (v shoreView) drawBreaker(put shorePut, u float64, w shoreWave, e, lit floa
 			ay := y + wob - ry - float64(ry*math.Cos(th))
 			put(roundInt(ax), roundInt(ay), inkNear, matShoreFoam, lit, 0)
 		}
-		// A wisp of spray off the lip, and a little more in heavier surf.
+		// A wisp of spray off the lip.
 		put(roundInt(pp-float64(side*2)), roundInt(y+wob-top-2), inkMid, matShoreFoam, lit, 0)
-		if e > 0.4 {
-			put(roundInt(pp-float64(side*5)), roundInt(y+wob-top-1), inkMid, matShoreFoam, lit, 0)
-		}
 	}
 }
 
@@ -404,7 +401,7 @@ func (v shoreView) drawLace(put shorePut, n int, u float64, w shoreWave, e float
 				mat = matShoreGlowDim
 			}
 			put(x, roundInt(y), inkMid, mat, 0.8, shoreSpill)
-			if e > 0.45 {
+			if d < float64(half*0.8)*shoreHeavy(e) {
 				put(x, roundInt(y)-1, inkFar, matShoreLace, 0.6, shoreSpill)
 			}
 		} else if d < float64(half*(1-float64(0.6*back))) { // the backwash, shortening as it slides back
@@ -422,6 +419,11 @@ func shoreNoise(x float64, salt uint32) float64 {
 	t := (1 - math.Cos(float64(f*math.Pi))) / 2
 	return float64(a*(1-t)) + float64(b*t)
 }
+
+// shoreHeavy is how much of a line heavier surf doubles (0 calm … 1 heavy): it grows from
+// the middle out as the throttle rises, so a keystroke lengthens it by a few dots rather than
+// switching a whole row on.
+func shoreHeavy(e float64) float64 { return shoreStep(0.35, 0.95, e) }
 
 // shoreStep is smoothstep with its product-sum wrapped (see shoreNoise).
 func shoreStep(e0, e1, x float64) float64 {
