@@ -472,3 +472,46 @@ func TestRocketNotes(t *testing.T) {
 		}
 	}
 }
+
+// TestRocketLongReplay writes a long replay of the rocket (typing bursts and an Enter every 211
+// ticks, through staging, orbit and into the next launch, at varied seeds and three sizes) to
+// compare the WebAssembly build with native byte for byte; a node script outside the repo plays
+// the same through pixel.wasm:
+//
+//	DXH_ROCKET_REPLAY=/tmp/rocket-native.bin go test ./internal/pixel -run TestRocketLongReplay
+func TestRocketLongReplay(t *testing.T) {
+	path := os.Getenv("DXH_ROCKET_REPLAY")
+	if path == "" {
+		t.Skip("set DXH_ROCKET_REPLAY=<file> to write the replay")
+	}
+	var out []byte
+	for _, run := range []struct {
+		cols, rows int
+		seed       uint32
+	}{{120, 40, replaySeed}, {184, 44, 0xC0FFEE}, {72, 30, 0}} {
+		mo := Motion{Seed: run.seed}
+		for s := 0; s < 12000; s++ {
+			if s%500 < 200 && s%3 != 0 {
+				mo.Key(false)
+				mo.Key(s%7 == 0)
+			}
+			if s%211 == 50 {
+				mo.Send(SceneRocket, true)
+			}
+			mo.Step(SceneRocket, true)
+			if s%12 != 0 {
+				continue
+			}
+			cells, _ := mo.Frame(SceneRocket, run.cols, run.rows, CenteredAnchor(run.cols, run.rows), nil)
+			for _, c := range cells {
+				out = append(out, c.Bits, c.Ink, uint8(c.Mat), uint8(c.Mat>>8))
+			}
+			caption, figure := mo.Status(SceneRocket, nil)
+			out = append(out, caption+"\t"+figure+"\n"...)
+		}
+		t.Logf("%dx%d seed %#x: replay reached launch %d, T%+.0f", run.cols, run.rows, run.seed, rocketClock(mo.state(SceneRocket)).loop, rocketMission(&mo))
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
