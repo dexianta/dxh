@@ -26,16 +26,16 @@ const (
 
 	huskyScale  = 0.88 // dots a dog unit at layout scale 1 (it stands about half his height)
 	huskyMinSc  = 0.66 // …but out on the snow never fewer than this, so it still reads as a dog
-	huskySpeed  = 9.0  // its trot, dots a second at layout scale 1
-	huskyStride = 7.0  // dots it moves a stride at layout scale 1
-	huskyAccel  = 0.8  // seconds it takes to get going (and to slow to a stop)
+	huskySpeed  = 9.0  // its trot, dots a second over the ground at layout scale 1
+	huskySlow   = 0.5  // stepping out of the doorway (and back in) it walks at this share of that
+	huskyStride = 7.0  // dots a stride at layout scale 1
+	huskyAccel  = 0.8  // seconds it takes to slow to a stop (or get going from one)
 	huskyAppear = 0.6  // seconds its shape takes to show against the glow (and to go)
-	huskyStep   = 1.6  // seconds it takes to step out of the doorway (or back in)
-	huskyDown   = 1.0  // seconds it takes to sit down (and to get up)
-	huskyTurn   = 1.0  // seconds it takes to turn round
-	huskyLegR   = 0.62 // a leg's thickness (dog units)
-	huskySwing  = 1.75 // how far a foot swings fore and aft of its hip at a full trot (units)
-	huskyLift   = 1.3  // how high a swinging foot lifts (units)
+	huskyDown   = 1.2  // seconds it takes to sit down (and to get up)
+	huskyStand  = 2.1  // seconds it stands, up again, before it sets off back (turning back to go)
+	huskyTurn   = 1.8  // seconds it takes to turn to face us (to sit), and back
+	huskyTilt   = 0.3  // the view's tilt: screen dots down for each dot nearer us on the snow
+	huskyLift   = 1.2  // how high a swinging foot lifts (dog units)
 )
 
 // huskyVisit is the visit under way (on false when there's none): t seconds into it.
@@ -71,101 +71,146 @@ func iceHuskyVisit(st ambientState) huskyVisit {
 
 func (hv huskyVisit) h(k uint32) float64 { return hash01(hv.slot, hv.salt+k) }
 
-// The dog's shape, in dog units (dots at huskyScale 1): u forward (the way it faces), w up from
-// its feet. A pose is a flat list of numbers, so two of them blend field by field.
-const (
-	hpBX = iota // the body: its middle, radii and tilt (front up > 0)
-	hpBY
-	hpBRX
-	hpBRY
-	hpBTilt
-	hpCX // the chest
-	hpCY
-	hpCRX
-	hpCRY
-	hpQX // the haunch
-	hpQY
-	hpQRX
-	hpQRY
-	hpN0X // the neck, from the withers to the head
-	hpN0Y
-	hpN1X
-	hpN1Y
-	hpNR
-	hpHX // the head
-	hpHY
-	hpHRX
-	hpHRY
-	hpMX // the muzzle's tip
-	hpMY
-	hpMR
-	hpEarH // the ears' height above the head, and how far they lean back
-	hpEarLean
-	hpT0X // the tail, a cubic curve from its root
-	hpT0Y
-	hpT1X
-	hpT1Y
-	hpT2X
-	hpT2Y
-	hpT3X
-	hpT3Y
-	hpTR
-	hpFSX // a front leg: the shoulder, and the foot's x at rest
-	hpFSY
-	hpFFX
-	hpHSX // a hind leg: the hip, the hock, and the foot at rest
-	hpHSY
-	hpHKX
-	hpHKY
-	hpHFX
-	hpHFY
-	hpN
-)
+// The dog is a small rigid model: a skeleton of fixed-length bones (spine, neck, legs, tail)
+// with round parts on it (the haunch, the body, the chest, the head and muzzle, the ears), in
+// dog units: u forward, w up from its feet, z across (+z its near side, facing right). It's
+// posed by its joints' angles (so standing, sitting and between, nothing stretches) and seen
+// from a little above at any heading: from the side, three-quarters, head on as it comes out of
+// the doorway and through the middle of its turn, or from behind going back in. Each dot shows
+// whichever part is nearest us there, its coat and light by the way that part's surface faces.
 
-type huskyPose [hpN]float64
+type hv3 struct{ u, w, z float64 }
 
-var (
-	huskyStand = huskyPose{
-		hpBX: -0.6, hpBY: 6.8, hpBRX: 5.4, hpBRY: 2.4, hpBTilt: 0.04,
-		hpCX: 3.6, hpCY: 6.4, hpCRX: 2.1, hpCRY: 2.6,
-		hpQX: -4.0, hpQY: 6.8, hpQRX: 2.3, hpQRY: 2.4,
-		hpN0X: 3.8, hpN0Y: 8.0, hpN1X: 6.0, hpN1Y: 10.0, hpNR: 1.6,
-		hpHX: 6.8, hpHY: 10.6, hpHRX: 1.9, hpHRY: 1.7,
-		hpMX: 9.6, hpMY: 9.6, hpMR: 0.75,
-		hpEarH: 2.6, hpEarLean: 0.3,
-		hpT0X: -5.8, hpT0Y: 8.6, hpT1X: -9.6, hpT1Y: 12.6, hpT2X: -5.8, hpT2Y: 16.2, hpT3X: -2.8, hpT3Y: 11.8, hpTR: 1.1,
-		hpFSX: 3.4, hpFSY: 6.0, hpFFX: 3.6,
-		hpHSX: -4.2, hpHSY: 6.4, hpHKX: -5.0, hpHKY: 2.6, hpHFX: -4.4, hpHFY: 0,
-	}
-	// huskySit: haunches down, chest up, front legs straight, the tail curled up behind.
-	huskySit = huskyPose{
-		hpBX: -1.4, hpBY: 5.6, hpBRX: 4.4, hpBRY: 2.5, hpBTilt: 0.85,
-		hpCX: 1.6, hpCY: 7.0, hpCRX: 2.0, hpCRY: 2.8,
-		hpQX: -3.2, hpQY: 3.0, hpQRX: 3.0, hpQRY: 2.8,
-		hpN0X: 1.6, hpN0Y: 7.6, hpN1X: 3.2, hpN1Y: 8.0, hpNR: 1.6,
-		hpHX: 4.0, hpHY: 8.0, hpHRX: 1.9, hpHRY: 1.7,
-		hpMX: 6.8, hpMY: 7.2, hpMR: 0.75,
-		hpEarH: 2.6, hpEarLean: 0.3,
-		hpT0X: -5.6, hpT0Y: 3.0, hpT1X: -7.8, hpT1Y: 5.4, hpT2X: -6.2, hpT2Y: 8.0, hpT3X: -4.6, hpT3Y: 6.6, hpTR: 1.35,
-		hpFSX: 2.0, hpFSY: 6.0, hpFFX: 2.4,
-		hpHSX: -2.8, hpHSY: 3.2, hpHKX: -4.6, hpHKY: 0.8, hpHFX: -1.2, hpHFY: 0,
-	}
-)
-
-func lerpHusky(a, b huskyPose, t float64) huskyPose {
-	var p huskyPose
-	for i := range p {
-		p[i] = lerpF(a[i], b[i], t)
-	}
-	return p
+// huskyPose is the skeleton's free angles and the one point it's hung from.
+type huskyPose struct {
+	sx, sw   float64 // the withers (the top of the shoulders)
+	pitch    float64 // the spine's pitch at the shoulders (rad, front up)
+	lumbar   float64 // how much more its loins pitch, down to the hips (rad; sitting, they curl under)
+	neck     float64 // the neck's angle up from forward (rad)
+	head     float64 // how far the muzzle points down from forward (rad)
+	headYaw  float64 // how far its head turns towards us, at most (rad)
+	atHim    float64 // how much it looks up at him instead (0…1)
+	ear      float64 // how far the ears lean back (rad)
+	tail0    float64 // the tail's root angle from the spine (rad)
+	tailK    float64 // how much it curls up and forward each segment (rad)
+	tailLie  float64 // how flat it lies past its root (0 as curled … 1 along the snow)
+	tailCurl float64 // how far it curls round to its near side each segment (rad; lying)
+	tailYaw  float64 // a wag: how far it swings to one side (rad)
+	tailSide float64 // how far round to its near side it lies (rad; lying)
+	meta     float64 // how far the hind feet's long bones lean back from upright (rad)
+	hindFwd  float64 // how far forward the hind feet are tucked (units; sitting)
+	hindOut  float64 // how far out to either side they're set (units; sitting)
+	splay    float64 // how far out its stifles turn (units; sitting, its haunches spread)
 }
 
-// lift raises everything but the feet by dy units (the legs stretch to keep the feet down).
-func (p huskyPose) lift(dy float64) huskyPose {
-	for _, i := range []int{hpBY, hpCY, hpQY, hpN0Y, hpN1Y, hpHY, hpMY, hpT0Y, hpT1Y, hpT2Y, hpT3Y, hpFSY, hpHSY, hpHKY} {
-		p[i] += dy
+const (
+	huskySpine = 6.8 // withers to hips: its back…
+	huskyLoins = 3.0 // …the last of it its loins
+	huskyNeckL = 2.6
+	huskyArm   = 3.25 // a front leg's two bones
+	huskyThigh = 2.6  // a hind leg's three
+	huskyShin  = 2.9
+	huskyMeta  = 2.0
+	huskyTailL = 1.15 // a tail segment
+)
+
+var (
+	// Standing alert (and on the trot): its tail up in a sickle, lying forward over its rump.
+	huskyStandPose = huskyPose{sx: 3.6, sw: 6.8, pitch: 0.03, neck: 0.95, head: 0.25, ear: 0.2, tail0: 1.87, tailK: 0.5, meta: 0.3}
+	// Standing at ease: its tail let down, a bushy sickle trailing behind it.
+	huskyEasePose = huskyPose{sx: 3.6, sw: 6.8, pitch: 0.03, neck: 0.9, head: 0.3, headYaw: 0.35, ear: 0.25, tail0: 4.01, tailK: 0.3, meta: 0.3}
+	// Sitting: its haunches round on the snow and its loins curled down to them, its back up at
+	// about 35° to the shoulders (its rump straight up, about 80°), its front
+	// legs straight and upright under its chest, its head up and level, the hind legs folded
+	// (the thigh along the snow, the hock down behind), its tail curled round beside its feet.
+	huskySitPose = huskyPose{sx: 2.59, sw: 6.88, pitch: 0.95, lumbar: 0.55, neck: 0.6, head: 0.1, headYaw: 0.7, ear: 0.3, tail0: 0.1, tailLie: 1, tailCurl: 0.3, tailSide: 0.9, meta: 1.35, hindFwd: 4.95, hindOut: 0.8, splay: 1.3}
+)
+
+// The feet at rest (dog units): the near and far front, the near and far hind; and when each
+// lifts in the trot (diagonal pairs together, half a stride apart).
+var (
+	huskyRest  = [4]hv3{{3.6, 0, 1.45}, {3.6, 0, -1.45}, {-4.0, 0, 1.4}, {-4.0, 0, -1.4}}
+	huskyPhase = [4]float64{0, 0.5, 0.5, 0}
+)
+
+func lerpPose(a, b huskyPose, t float64) huskyPose {
+	return huskyPose{
+		sx: lerpF(a.sx, b.sx, t), sw: lerpF(a.sw, b.sw, t), pitch: lerpF(a.pitch, b.pitch, t), lumbar: lerpF(a.lumbar, b.lumbar, t),
+		neck: lerpF(a.neck, b.neck, t), head: lerpF(a.head, b.head, t), headYaw: lerpF(a.headYaw, b.headYaw, t), ear: lerpF(a.ear, b.ear, t),
+		tail0: lerpF(a.tail0, b.tail0, t), tailK: lerpF(a.tailK, b.tailK, t), tailYaw: lerpF(a.tailYaw, b.tailYaw, t),
+		tailLie: lerpF(a.tailLie, b.tailLie, t), tailCurl: lerpF(a.tailCurl, b.tailCurl, t), tailSide: lerpF(a.tailSide, b.tailSide, t),
+		meta: lerpF(a.meta, b.meta, t), hindFwd: lerpF(a.hindFwd, b.hindFwd, t),
+		atHim: lerpF(a.atHim, b.atHim, t), hindOut: lerpF(a.hindOut, b.hindOut, t), splay: lerpF(a.splay, b.splay, t),
 	}
-	return p
+}
+
+// rot2 turns (u, w) by angle a (front up).
+func rot2(u, w, a float64) (float64, float64) {
+	sn, cs := mbSinCos(a)
+	return float64(u*cs) - float64(w*sn), float64(u*sn) + float64(w*cs)
+}
+
+// huskyIK places a two-bone limb's middle joint (bones a and b) from root r to foot f, bent
+// forward (fwd) or back; if the foot is out of reach the limb reaches straight towards it.
+func huskyIK(r, f hv3, a, b float64, fwd bool) (joint, foot hv3) {
+	du, dw := f.u-r.u, f.w-r.w
+	d := math.Sqrt(float64(du*du) + float64(dw*dw))
+	z := lerpF(r.z, f.z, a/(a+b))
+	if d >= a+b-1e-6 || d < 1e-6 {
+		if d < 1e-6 {
+			du, dw, d = 0, -1, 1
+		}
+		eu, ew := du/d, dw/d
+		return hv3{r.u + float64(a*eu), r.w + float64(a*ew), z}, hv3{r.u + float64((a+b)*eu), r.w + float64((a+b)*ew), f.z}
+	}
+	d = math.Max(d, math.Abs(a-b)+1e-3)
+	ca := clampF((float64(a*a)+float64(d*d)-float64(b*b))/float64(2*a*d), -1, 1)
+	sa := math.Sqrt(math.Max(0, 1-float64(ca*ca)))
+	eu, ew := du/d, dw/d
+	// The two ways it can bend: the elbow back, or the stifle forward and up (folded under
+	// it sitting, never down into the snow).
+	u1, w1 := float64(eu*ca)-float64(ew*sa), float64(eu*sa)+float64(ew*ca)
+	u2, w2 := float64(eu*ca)+float64(ew*sa), float64(ew*ca)-float64(eu*sa)
+	if fwd {
+		if u1+w1 < u2+w2 {
+			u1, w1 = u2, w2
+		}
+	} else if u1 > u2 {
+		u1, w1 = u2, w2
+	}
+	return hv3{r.u + float64(a*u1), r.w + float64(a*w1), z}, f
+}
+
+const huskyTuck = 0.3
+
+// huskyIK3 is huskyIK in 3D: the middle joint bent towards pole (as near as the limb's line
+// allows), then swung twist radians round that line (to its near side for twist > 0).
+func huskyIK3(r, f, pole hv3, a, b, twist float64) (joint, foot hv3) {
+	dot := func(p, q hv3) float64 { return float64(p.u*q.u) + float64(p.w*q.w) + float64(p.z*q.z) }
+	sc := func(p hv3, k float64) hv3 { return hv3{float64(p.u * k), float64(p.w * k), float64(p.z * k)} }
+	add := func(p, q hv3) hv3 { return hv3{p.u + q.u, p.w + q.w, p.z + q.z} }
+	d := hv3{f.u - r.u, f.w - r.w, f.z - r.z}
+	l := math.Sqrt(dot(d, d))
+	if l < 1e-6 {
+		d, l = hv3{0, -1, 0}, 1
+	}
+	e := sc(d, 1/l)
+	if l >= a+b-1e-6 {
+		return add(r, sc(e, a)), add(r, sc(e, a+b))
+	}
+	l = math.Max(l, math.Abs(a-b)+1e-3)
+	ca := clampF((float64(a*a)+float64(l*l)-float64(b*b))/float64(2*a*l), -1, 1)
+	sa := math.Sqrt(math.Max(0, 1-float64(ca*ca)))
+	n := add(pole, sc(e, -dot(pole, e)))
+	if dot(n, n) < 1e-9 {
+		n = hv3{0, 0, 1} // (its line along the pole: any way round it will do)
+	}
+	n = sc(n, 1/math.Sqrt(dot(n, n)))
+	// Swung round e: n turns towards e × n.
+	x := hv3{float64(e.w*n.z) - float64(e.z*n.w), float64(e.z*n.u) - float64(e.u*n.z), float64(e.u*n.w) - float64(e.w*n.u)}
+	ts, tc := mbSinCos(twist)
+	n = add(sc(n, tc), sc(x, ts))
+	return add(r, add(sc(e, float64(a*ca)), sc(n, float64(a*sa)))), f
 }
 
 // The dog's parts.
@@ -181,370 +226,574 @@ const (
 	huskyEar
 	huskyHead
 	huskyMuzzle
+	huskyEye // (a dot left dark in its mask: its colour is its cell's, so an eye is a gap)
 )
 
-type huskyPt struct{ u, w float64 }
-
-// huskyShape is a pose laid out for testing points: its legs (where the feet are, walking),
-// ears and the tail's curve.
-type huskyShape struct {
-	p      huskyPose
-	legs   [4][3]huskyPt // shoulder or hip, knee or hock, foot: near front, far front, near hind, far hind
-	ears   [2][3]huskyPt
-	tail   [11]huskyPt
-	lo, hi huskyPt
+// huskyBall is one round part: a sphere (a = b) or a tapered rod from a to b.
+type huskyBall struct {
+	part   uint8
+	front  bool    // one of its front parts (the lamplight's warmth is kept to these)
+	side   float64 // a leg's side (+1 near, -1 far, facing right; 0 not a leg)
+	a, b   hv3
+	ra, rb float64
 }
 
-// The trot: diagonal pairs move together (near fore with far hind, far fore with near hind),
-// half a stride apart; each foot is down half the stride, pushing back, then lifts and swings
-// forward.
-var huskyLegs = [4]struct {
-	front, near bool
-	off, ph     float64
-}{{true, true, 0.3, 0}, {true, false, -0.5, 0.5}, {false, true, 0.3, 0.5}, {false, false, -0.5, 0}}
-
-func (p huskyPose) shape(gait, swing float64) *huskyShape {
-	s := &huskyShape{p: p}
-	for i, l := range huskyLegs {
-		u := wrapModF(gait+l.ph, 1)
-		dx, dy := 0.0, 0.0
-		if swing > 0 {
-			if u < 0.5 {
-				dx = float64(swing * (1 - float64(4*u)))
-			} else {
-				w := (u - 0.5) / 0.5
-				dx = float64(swing * (float64(2*chrSmooth(0, 1, w)) - 1))
-				sn, _ := mbSinCos(float64(w * math.Pi))
-				dy = float64(float64(huskyLift*sn) * swing / huskySwing)
+// huskyBuild lays out the posed dog's parts, its feet where the trot (or rest) puts them.
+func huskyBuild(p huskyPose, feet [4]hv3) []huskyBall {
+	var bs []huskyBall
+	side := 0.0
+	add := func(part uint8, front bool, a, b hv3, ra, rb float64) {
+		bs = append(bs, huskyBall{part: part, front: front, side: side, a: a, b: b, ra: ra, rb: rb})
+	}
+	at := func(o hv3, u, w, a float64) hv3 { // o plus (u, w) turned by a
+		du, dw := rot2(u, w, a)
+		return hv3{o.u + du, o.w + dw, o.z}
+	}
+	wi := hv3{p.sx, p.sw, 0} // the withers
+	cu, cw := rot2(huskySpine-huskyLoins, 0, p.pitch)
+	mid := hv3{wi.u - cu, wi.w - cw, 0} // where its back meets its loins
+	rp := p.pitch + p.lumbar            // its loins' (and hips') pitch
+	lu, lw := rot2(huskyLoins, 0, rp)
+	hip := hv3{mid.u - lu, mid.w - lw, 0}
+	add(huskyBody, false, at(hip, 0.4, 0.15, rp), mid, 2.15, 2.18)
+	add(huskyBody, false, mid, at(wi, 0, -0.15, p.pitch), 2.18, 2.2)
+	add(huskyHaunch, false, at(hip, -0.3, 0.75, rp), at(hip, -0.3, 0.75, rp), 2.5, 2.5)
+	chest := at(wi, 0.4, -0.5, p.pitch)
+	add(huskyChest, true, chest, chest, 2.4, 2.4)
+	// Its shoulders, either side: a husky is deep and broad in the chest (seen head on).
+	for _, s := range [2]float64{1, -1} {
+		sh := at(wi, 0.5, -1.3, p.pitch)
+		sh.z = float64(1.5 * s)
+		add(huskyChest, true, sh, sh, 2.0, 2.0)
+	}
+	// The neck and head.
+	nb := at(wi, 0.5, 1.2, p.pitch)
+	nu, nw := rot2(huskyNeckL, 0, p.neck)
+	hd := hv3{nb.u + nu, nb.w + nw, 0}
+	add(huskyNeck, true, nb, hd, 1.55, 1.3)
+	add(huskyHead, true, hd, hd, 1.95, 1.95)
+	ys, yc := mbSinCos(p.headYaw)
+	turn := func(q hv3) hv3 { // turned with its head, towards us
+		du, dz := q.u-hd.u, q.z-hd.z
+		return hv3{hd.u + float64(du*yc) - float64(dz*ys), q.w, hd.z + float64(du*ys) + float64(dz*yc)}
+	}
+	add(huskyMuzzle, true, turn(at(hd, 0.75, -0.65, -p.head)), turn(at(hd, 2.15, -0.9, -p.head)), 1.1, 0.85) // short, blunt, below its brow
+	for _, s := range [2]float64{1, -1} {                                                                    // its eyes, dark in its white mask
+		e := at(hd, 1.5, 0.35, -p.head)
+		e.z = float64(0.8 * s)
+		add(huskyEye, true, turn(e), turn(e), 0.55, 0.55)
+	}
+	for _, s := range [2]float64{1, -1} {
+		base := at(hd, -0.35, 1.25, 0)
+		base.z = float64(1.4 * s)
+		eu, ew := rot2(0, 2.4, p.ear)
+		add(huskyEar, true, turn(base), turn(hv3{base.u + eu, base.w + ew, float64(1.8 * s)}), 0.95, 0.45)
+	}
+	// The legs: two bones in front (the elbow bending back), three behind (the stifle forward,
+	// the long foot bone leaning back from the foot to the hock).
+	for i, f := range feet {
+		front := i < 2
+		part := uint8(huskyLeg)
+		side = 1
+		if huskyRest[i].z < 0 {
+			side = -1
+		}
+		if front {
+			r := at(wi, 0.2, -1.1, p.pitch)
+			r.z = huskyRest[i].z
+			j, ft := huskyIK(r, f, huskyArm, huskyArm, false)
+			add(part, true, r, j, 0.72, 0.62)
+			add(part, true, j, ft, 0.62, 0.55)
+			continue
+		}
+		r := at(hip, 0, -0.7, rp)
+		r.z = huskyRest[i].z
+		mu, mw := rot2(0, huskyMeta, p.meta)
+		hock := hv3{f.u + mu, f.w + mw, f.z}
+		j, hk := huskyIK(r, hock, huskyThigh, huskyShin, true)
+		if p.splay != 0 || p.hindOut != 0 {
+			// Sitting, its feet set out and its stifles turned out (its haunches spread): the
+			// same two bones in 3D, the stifle swung out round the hip-to-hock line.
+			sp := p.splay
+			if float64(side*p.tailCurl) > 0 {
+				sp = float64(sp * huskyTuck) // (its tail's side tucked in, its tail curled round it)
 			}
+			j, hk = huskyIK3(r, hock, hv3{1, 1, 0}, huskyThigh, huskyShin, float64(-side*sp))
 		}
-		if l.front {
-			top := huskyPt{p[hpFSX] + l.off, p[hpFSY]}
-			foot := huskyPt{p[hpFFX] + l.off + dx, dy}
-			s.legs[i] = [3]huskyPt{top, {lerpF(top.u, foot.u, 0.5), lerpF(top.w, foot.w, 0.5)}, foot}
-		} else {
-			top := huskyPt{p[hpHSX] + l.off, p[hpHSY]}
-			foot := huskyPt{p[hpHFX] + l.off + dx, p[hpHFY] + dy}
-			hock := huskyPt{p[hpHKX] + l.off + float64(0.5*dx), p[hpHKY] + float64(0.6*dy)}
-			s.legs[i] = [3]huskyPt{top, hock, foot}
+		add(part, false, r, j, 0.8, 0.65)
+		// The thigh's muscle, its coat dark outside like its haunch (sitting, the round of it
+		// on the snow, the stifle forward).
+		add(huskyHaunch, false, r, hv3{lerpF(r.u, j.u, 0.7), lerpF(r.w, j.w, 0.7), lerpF(r.z, j.z, 0.7)}, 1.35, 1.0)
+		add(part, false, j, hk, 0.62, 0.55)
+		add(part, false, hk, hv3{hk.u - mu, hk.w - mw, f.z}, 0.55, 0.5)
+	}
+	side = 0
+	// The tail: fixed segments from the rump, each turned a little from the last: up and
+	// forward (curling over the rump), or past its root lying along the snow and curling round
+	// to the near side; the wag swings the whole of it to and fro about its root.
+	tp := at(hip, -1.6, 1.4, rp)
+	a := rp + p.tail0
+	for i := 0; i < 5; i++ {
+		ai := a
+		if i > 0 {
+			ai = lerpF(a, math.Pi-0.2, p.tailLie) // (lying, its tip turned up a little)
 		}
+		sa, ca := mbSinCos(ai)
+		sb, cb := mbSinCos(float64(float64(i)*p.tailCurl) + p.tailYaw + p.tailSide)
+		h := float64(huskyTailL * ca)
+		nx := hv3{tp.u + float64(h*cb), tp.w + float64(huskyTailL*sa), tp.z - float64(h*sb)}
+		ra, rb := float64(1.3-float64(0.07*float64(i))), float64(1.3-float64(0.07*float64(i+1))) // bushy
+		add(huskyTail, false, tp, nx, ra, rb)
+		tp = nx
+		a -= p.tailK
 	}
-	// The ears: pricked triangles on the head's crown, the far one a little behind the near.
-	for i, e := range [2]struct{ at, back float64 }{{-0.05, 0}, {-0.55, 0.35}} {
-		bu, bw := p[hpHX]+float64(e.at*p[hpHRX]), p[hpHY]+float64(0.65*p[hpHRY])
-		w := float64(0.5 * p[hpHRX])
-		s.ears[i] = [3]huskyPt{{bu - w, bw}, {bu + w, bw}, {bu - p[hpEarLean] - e.back, bw + p[hpEarH] + float64(0.35*p[hpHRY]) - float64(0.3*e.back)}}
-	}
-	for i := range s.tail {
-		u := float64(i) / float64(len(s.tail)-1)
-		a, b, c, d := float64((1-u)*(1-u)*(1-u)), float64(3*(1-u)*(1-u)*u), float64(3*(1-u)*u*u), float64(u*u*u)
-		s.tail[i] = huskyPt{
-			float64(a*p[hpT0X]) + float64(b*p[hpT1X]) + float64(c*p[hpT2X]) + float64(d*p[hpT3X]),
-			float64(a*p[hpT0Y]) + float64(b*p[hpT1Y]) + float64(c*p[hpT2Y]) + float64(d*p[hpT3Y]),
-		}
-	}
-	s.lo, s.hi = huskyPt{1e9, 0}, huskyPt{-1e9, -1e9}
-	grow := func(u, w, r float64) {
-		s.lo.u, s.hi.u = math.Min(s.lo.u, u-r), math.Max(s.hi.u, u+r)
-		s.lo.w, s.hi.w = math.Min(s.lo.w, w-r), math.Max(s.hi.w, w+r)
-	}
-	r := math.Max(p[hpBRX], p[hpBRY])
-	grow(p[hpBX], p[hpBY], r)
-	grow(p[hpQX], p[hpQY], math.Max(p[hpQRX], p[hpQRY]))
-	grow(p[hpCX], p[hpCY], math.Max(p[hpCRX], p[hpCRY]))
-	grow(p[hpHX], p[hpHY], math.Max(p[hpHRX], p[hpHRY]))
-	grow(p[hpMX], p[hpMY], 1.2)
-	for _, e := range s.ears {
-		for _, q := range e {
-			grow(q.u, q.w, 0)
-		}
-	}
-	for _, l := range s.legs {
-		for _, q := range l {
-			grow(q.u, q.w, huskyLegR)
-		}
-	}
-	for _, q := range s.tail {
-		grow(q.u, q.w, p[hpTR])
-	}
-	return s
+	return bs
 }
 
-func huskySegD2(q, a, b huskyPt) float64 {
-	du, dw := b.u-a.u, b.w-a.w
-	l2 := float64(du*du) + float64(dw*dw)
-	t := 0.0
-	if l2 > 0 {
-		t = clampF((float64((q.u-a.u)*du)+float64((q.w-a.w)*dw))/l2, 0, 1)
-	}
-	eu, ew := q.u-(a.u+float64(t*du)), q.w-(a.w+float64(t*dw))
-	return float64(eu*eu) + float64(ew*ew)
+// --- Its way across the snow -------------------------------------------------------------
+
+// The snow's ground: x as on the canvas, z towards us in dots (a dot nearer us is huskyTilt
+// dots lower on the canvas). Its ways are smooth curves through a few points: straight runs
+// joined by rounded corners, so it heads where it's going.
+type hp2 struct{ x, z float64 }
+
+type huskyPiece struct {
+	a, c, b hp2
+	quad    bool
 }
 
-func huskyEllipse(q huskyPt, cu, cw, ru, rw, tilt float64) (float64, float64, bool) {
-	du, dw := q.u-cu, q.w-cw
-	sn, cs := mbSinCos(tilt)
-	lu := (float64(du*cs) + float64(dw*sn)) / ru
-	lw := (float64(dw*cs) - float64(du*sn)) / rw
-	return lu, lw, float64(lu*lu)+float64(lw*lw) <= 1
+type huskySmp struct {
+	s     float64
+	piece int
+	t     float64
 }
 
-func huskyTri(q huskyPt, t [3]huskyPt) bool {
-	side := func(a, b huskyPt) float64 {
-		return float64((b.u-a.u)*(q.w-a.w)) - float64((b.w-a.w)*(q.u-a.u))
-	}
-	d0, d1, d2 := side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])
-	return (d0 >= 0 && d1 >= 0 && d2 >= 0) || (d0 <= 0 && d1 <= 0 && d2 <= 0)
-}
-
-// at is the dog's part at q, and whether its coat there is the dark grey (else white).
-func (s *huskyShape) at(q huskyPt) (part uint8, dark bool) {
-	if q.u < s.lo.u || q.u > s.hi.u || q.w < s.lo.w || q.w > s.hi.w {
-		return huskyOff, false
-	}
-	p := s.p
-	// The head: the muzzle (white), the mask and the dark cap, the ears.
-	hu, hw := p[hpHX], p[hpHY]
-	if r := lerpF(1.15, p[hpMR], clampF((q.u-hu)/math.Max(0.1, p[hpMX]-hu), 0, 1)); huskySegD2(q, huskyPt{hu + float64(0.4*p[hpHRX]), hw - float64(0.25*p[hpHRY])}, huskyPt{p[hpMX], p[hpMY]}) <= float64(r*r) {
-		return huskyMuzzle, false
-	}
-	if _, _, in := huskyEllipse(q, hu, hw, p[hpHRX], p[hpHRY], 0); in {
-		return huskyHead, q.w > hw+float64(0.05*p[hpHRY]) && q.u < hu+float64(0.55*p[hpHRX])
-	}
-	for _, e := range s.ears {
-		if huskyTri(q, e) {
-			return huskyEar, true
-		}
-	}
-	legR2 := float64(huskyLegR * huskyLegR)
-	for _, i := range [2]int{0, 2} {
-		l := s.legs[i]
-		if huskySegD2(q, l[0], l[1]) <= legR2 || huskySegD2(q, l[1], l[2]) <= legR2 {
-			return huskyLeg, false
-		}
-	}
-	if _, _, in := huskyEllipse(q, p[hpCX], p[hpCY], p[hpCRX], p[hpCRY], 0); in {
-		return huskyChest, false
-	}
-	n0, n1 := huskyPt{p[hpN0X], p[hpN0Y]}, huskyPt{p[hpN1X], p[hpN1Y]}
-	if huskySegD2(q, n0, n1) <= float64(p[hpNR]*p[hpNR]) {
-		// the back of the neck dark, the throat white
-		return huskyNeck, float64((n1.u-n0.u)*(q.w-n0.w))-float64((n1.w-n0.w)*(q.u-n0.u)) > 0
-	}
-	for i := 0; i+1 < len(s.tail); i++ {
-		u := float64(i) / float64(len(s.tail)-1)
-		r := float64(p[hpTR] * (1 - float64(0.35*u)))
-		if huskySegD2(q, s.tail[i], s.tail[i+1]) <= float64(r*r) {
-			return huskyTail, false // lighter than its back, so the curl shows over it
-		}
-	}
-	if _, lw, in := huskyEllipse(q, p[hpQX], p[hpQY], p[hpQRX], p[hpQRY], 0); in {
-		return huskyHaunch, lw > -0.2
-	}
-	if _, lw, in := huskyEllipse(q, p[hpBX], p[hpBY], p[hpBRX], p[hpBRY], p[hpBTilt]); in {
-		return huskyBody, lw > -0.45
-	}
-	for _, i := range [2]int{1, 3} {
-		l := s.legs[i]
-		if huskySegD2(q, l[0], l[1]) <= legR2 || huskySegD2(q, l[1], l[2]) <= legR2 {
-			return huskyLegFar, false
-		}
-	}
-	return huskyOff, false
-}
-
-// huskyMoment is the dog at a moment of its visit.
-type huskyMoment struct {
-	x, y     float64 // its middle, at its feet (dots)
-	sc       float64 // dots a dog unit
-	kx       float64 // how much of its length shows (turning, it narrows)
-	face     float64 // which way it faces on the canvas (+1 right)
-	pose     huskyPose
-	gait     float64 // strides trotted (the stride's phase)
-	swing    float64 // how far its feet swing (units; 0 standing)
-	fur      float64 // how much of its coat shows (0 a dark shape against the glow … 1)
-	presence float64 // how much of that dark shape shows (it gathers out of the glow, and goes)
-	out      bool    // out of the doorway (else partly inside it, seen through the opening)
-	reveal   float64 // how far round the opening it shows, stepping out (1.25 the opening)
-}
-
-// huskyPath is its way out: from inside the doorway, out towards us, then across the snow to
-// its spot beside him (and back the same way).
 type huskyPath struct {
-	p [3][2]float64
-	l [2]float64 // the legs' lengths
+	pieces []huskyPiece
+	smp    []huskySmp
+	L      float64
+	lDoor  float64 // the first run's length: out of the doorway, towards us
 }
 
-func (v iceView) huskyPath() huskyPath {
-	k := v.k
-	var hp huskyPath
-	hp.p[0] = [2]float64{v.ox, v.ob}
-	hp.p[1] = [2]float64{v.ox + float64(v.dir*float64(2*k)), v.ob + float64(3*k)}
-	hp.p[2] = [2]float64{v.huskySpotX(), v.huskySpotY()}
-	for i := 0; i < 2; i++ {
-		hp.l[i] = math.Hypot(hp.p[i+1][0]-hp.p[i][0], hp.p[i+1][1]-hp.p[i][1])
+func (pc huskyPiece) at(t float64) (hp2, hp2) {
+	if !pc.quad {
+		return hp2{pc.a.x + float64((pc.b.x-pc.a.x)*t), pc.a.z + float64((pc.b.z-pc.a.z)*t)}, hp2{pc.b.x - pc.a.x, pc.b.z - pc.a.z}
 	}
+	u := 1 - t
+	p := hp2{
+		float64(float64(u*u)*pc.a.x) + float64(float64(2*u*t)*pc.c.x) + float64(float64(t*t)*pc.b.x),
+		float64(float64(u*u)*pc.a.z) + float64(float64(2*u*t)*pc.c.z) + float64(float64(t*t)*pc.b.z),
+	}
+	d := hp2{
+		float64(float64(2*u)*(pc.c.x-pc.a.x)) + float64(float64(2*t)*(pc.b.x-pc.c.x)),
+		float64(float64(2*u)*(pc.c.z-pc.a.z)) + float64(float64(2*t)*(pc.b.z-pc.c.z)),
+	}
+	return p, d
+}
+
+func newHuskyPath(pts []hp2) huskyPath {
+	var hp huskyPath
+	mid := func(i int) hp2 { return hp2{(pts[i].x + pts[i+1].x) / 2, (pts[i].z + pts[i+1].z) / 2} }
+	n := len(pts)
+	hp.pieces = append(hp.pieces, huskyPiece{a: pts[0], b: mid(0)})
+	for i := 1; i < n-1; i++ {
+		hp.pieces = append(hp.pieces, huskyPiece{a: mid(i - 1), c: pts[i], b: mid(i), quad: true})
+	}
+	hp.pieces = append(hp.pieces, huskyPiece{a: mid(n - 2), b: pts[n-1]})
+	s := 0.0
+	for k, pc := range hp.pieces {
+		steps := 1
+		if pc.quad {
+			steps = 16
+		}
+		prev, _ := pc.at(0)
+		hp.smp = append(hp.smp, huskySmp{s, k, 0})
+		for i := 1; i <= steps; i++ {
+			t := float64(i) / float64(steps)
+			q, _ := pc.at(t)
+			s += math.Hypot(q.x-prev.x, q.z-prev.z)
+			hp.smp = append(hp.smp, huskySmp{s, k, t})
+			prev = q
+		}
+		if k == 0 {
+			hp.lDoor = s
+		}
+	}
+	hp.L = s
 	return hp
+}
+
+// at is the point s along the way, and the way's heading there (a unit vector); beyond either
+// end it carries straight on.
+func (hp huskyPath) at(s float64) (hp2, hp2) {
+	unit := func(d hp2) hp2 {
+		l := math.Max(1e-9, math.Hypot(d.x, d.z))
+		return hp2{d.x / l, d.z / l}
+	}
+	if s <= 0 || s >= hp.L {
+		pc, t, e := hp.pieces[0], 0.0, s
+		if s > 0 {
+			pc, t, e = hp.pieces[len(hp.pieces)-1], 1, s-hp.L
+		}
+		p, d := pc.at(t)
+		d = unit(d)
+		return hp2{p.x + float64(e*d.x), p.z + float64(e*d.z)}, d
+	}
+	for i := 0; i+1 < len(hp.smp); i++ {
+		a, b := hp.smp[i], hp.smp[i+1]
+		if a.piece != b.piece || s > b.s {
+			continue
+		}
+		f := (s - a.s) / math.Max(1e-9, b.s-a.s)
+		p, d := hp.pieces[a.piece].at(lerpF(a.t, b.t, f))
+		return p, unit(d)
+	}
+	p, d := hp.pieces[len(hp.pieces)-1].at(1)
+	return p, unit(d)
+}
+
+// ground and screen convert between the canvas and the snow's ground.
+func (v iceView) ground(x, y float64) hp2 { return hp2{x, (y - v.huskySpotY()) / huskyTilt} }
+func (v iceView) screen(g hp2) (float64, float64) {
+	return g.x, v.huskySpotY() + float64(g.z*huskyTilt)
 }
 
 // huskySpotX is where it stands beside him: between the lantern and his igloo-side edge (a
 // little further from him where it keeps its minimum size).
 func (v iceView) huskySpotX() float64 {
-	return math.Round(v.fx - float64(v.dir*(float64(19.5*v.k)+float64(10*huskyGrow(v.k)))))
+	return math.Round(v.fx - float64(v.dir*(float64(20.5*v.k)+float64(10*huskyGrow(v.k)))))
 }
+
+// huskySpotY: its feet a dot or so up the ice from his hem.
+func (v iceView) huskySpotY() float64 { return v.by - math.Round(v.k) }
 
 // huskyFull is the dog's size out on the snow, in dots a dog unit, and huskyGrow how much
 // that's over its size at the layout's scale (0 but in narrow layouts).
 func huskyFull(k float64) float64 { return math.Max(float64(huskyScale*k), huskyMinSc) }
 func huskyGrow(k float64) float64 { return huskyFull(k) - float64(huskyScale*k) }
 
-// huskySpotY: its feet a dot or so up the ice from his hem.
-func (v iceView) huskySpotY() float64 { return v.by - math.Round(v.k) }
+// huskyOut is its way out: from inside the doorway straight out towards us, then round and
+// across the snow to its spot beside him, coming in level.
+func (v iceView) huskyOut() huskyPath {
+	k, sx, sy := v.k, v.huskySpotX(), v.huskySpotY()
+	return newHuskyPath([]hp2{
+		v.ground(v.ox, v.ob),
+		v.ground(v.ox+float64(v.dir*float64(2*k)), v.ob+float64(3*k)),
+		v.ground(sx-float64(v.dir*float64(8*k)), sy),
+		v.ground(sx, sy),
+	})
+}
 
-func (hp huskyPath) length() float64 { return hp.l[0] + hp.l[1] }
+// huskyBack is its way back, from the doorway's end (it's walked from its spot back to the
+// door): from its spot it trots on a step, curves round towards us and back the other way,
+// and so home, last of all straight away from us into the doorway.
+func (v iceView) huskyBack() huskyPath {
+	k, sx, sy := v.k, v.huskySpotX(), v.huskySpotY()
+	p2 := v.ground(sx, sy)
+	fwd, deep := float64(4*k), float64(6*k)
+	return newHuskyPath([]hp2{
+		v.ground(v.ox, v.ob),
+		v.ground(v.ox+float64(v.dir*float64(2*k)), v.ob+float64(3*k)),
+		{p2.x - float64(v.dir*float64(4*k)), p2.z + deep},
+		{p2.x + float64(v.dir*fwd), p2.z + deep},
+		{p2.x + float64(v.dir*fwd), p2.z},
+		p2,
+	})
+}
 
-func (hp huskyPath) at(s float64) (float64, float64) {
-	i := 0
-	if s > hp.l[0] {
-		s -= hp.l[0]
-		i = 1
+// --- How fast it goes -----------------------------------------------------------------------
+
+// huskyWalk is a walk along a way from the doorway: unhurried out of the doorway (the first
+// run), then picking up to a trot and slowing to a stop at the end.
+type huskyWalk struct {
+	L, ld, vs, vt      float64
+	ta, t2, tb, t4, tc float64
+	T                  float64
+	stride             float64 // a stride, fitted so the walk ends with its feet square
+}
+
+func (v iceView) huskyWalkOf(hp huskyPath, ld float64) huskyWalk {
+	w := huskyWalk{L: hp.L, ld: ld, vt: float64(huskySpeed * v.k)}
+	w.vs = float64(huskySlow * w.vt)
+	w.ta, w.tb, w.tc = 0.5, 0.6, huskyAccel
+	s1 := float64(w.vs*w.ta) / 2
+	w.t2 = math.Max(0, (w.ld-s1)/w.vs)
+	sb := float64((w.vs+w.vt)*w.tb) / 2
+	sc := float64(w.vt*w.tc) / 2
+	w.t4 = math.Max(0, (w.L-s1-float64(w.vs*w.t2)-sb-sc)/w.vt)
+	w.T = w.ta + w.t2 + w.tb + w.t4 + w.tc
+	s0 := float64(huskyStride * huskyFull(v.k) / huskyScale)
+	w.stride = 2 * w.L / math.Max(1, math.Round(2*w.L/s0))
+	return w
+}
+
+// huskyWalkOut is its walk out: unhurried out of the doorway, then a trot to its spot.
+func (v iceView) huskyWalkOut() huskyWalk {
+	hp := v.huskyOut()
+	return v.huskyWalkOf(hp, hp.lDoor)
+}
+
+// huskyWalkBack is its walk home (along huskyBack from its far end): unhurried round its turn,
+// then a trot, slowing into the doorway.
+func (v iceView) huskyWalkBack() huskyWalk {
+	hp := v.huskyBack()
+	u := hp.L
+	for _, sm := range hp.smp {
+		if sm.piece == len(hp.pieces)-3 { // the turn's second corner, back the other way
+			u = sm.s
+			break
+		}
 	}
-	t := clampF(s/math.Max(1e-9, hp.l[i]), 0, 1)
-	return lerpF(hp.p[i][0], hp.p[i+1][0], t), lerpF(hp.p[i][1], hp.p[i+1][1], t)
+	return v.huskyWalkOf(hp, hp.L-u)
 }
 
-// huskyWalkFor is how long the trot between the doorstep and its spot takes: getting going at
-// the start and slowing to a stop at the end. (Stepping out of the doorway, or in, takes
-// huskyStep.)
-func (v iceView) huskyWalkFor(hp huskyPath) float64 {
-	return hp.l[1]/float64(huskySpeed*v.k) + huskyAccel
-}
-
-// huskyAlong is how far along a walk of length L taking T seconds it is at t, and its pace (0..1).
-func huskyAlong(L, T, t float64) (float64, float64) {
-	vmax := L / (T - huskyAccel)
-	a := huskyAccel
+// at is how far along it is t seconds in, and its pace (0..1 of a trot).
+func (w huskyWalk) at(t float64) (float64, float64) {
+	var s, vel float64
 	switch {
 	case t <= 0:
 		return 0, 0
-	case t >= T:
-		return L, 0
-	case t < a:
-		return float64(vmax*t*t) / (2 * a), t / a
-	case t > T-a:
-		r := T - t
-		return L - float64(vmax*r*r)/(2*a), r / a
+	case t < w.ta:
+		vel = float64(w.vs*t) / w.ta
+		s = float64(vel*t) / 2
+	case t < w.ta+w.t2:
+		vel = w.vs
+		s = float64(w.vs*w.ta)/2 + float64(w.vs*(t-w.ta))
+	case t < w.ta+w.t2+w.tb:
+		u := t - w.ta - w.t2
+		vel = w.vs + float64((w.vt-w.vs)*u)/w.tb
+		s = float64(w.vs*w.ta)/2 + float64(w.vs*w.t2) + float64((w.vs+vel)*u)/2
+	case t < w.T-w.tc:
+		u := t - w.ta - w.t2 - w.tb
+		vel = w.vt
+		s = float64(w.vs*w.ta)/2 + float64(w.vs*w.t2) + float64((w.vs+w.vt)*w.tb)/2 + float64(w.vt*u)
+	case t < w.T:
+		r := w.T - t
+		vel = float64(w.vt*r) / w.tc
+		s = w.L - float64(vel*r)/2
+	default:
+		return w.L, 0
 	}
-	return float64(vmax * (t - a/2)), 1
+	return s, vel / w.vt
 }
+
+// --- The visit's beats --------------------------------------------------------------------
 
 // huskyBeats is when the visit's beats fall, in seconds from its start.
 type huskyBeats struct {
-	walk                                                 float64 // each trot's length (s)
+	walk                                                 float64 // the walk out's length (s)
 	outEnd, sitFrom, sitAt, upFrom, upAt, turnFrom, back float64
 	goneFrom                                             float64
+	frontFrom, sideFrom                                  float64 // it turns to face us (and back) from these
 }
 
 func (v iceView) huskyBeats(hv huskyVisit) huskyBeats {
 	var b huskyBeats
-	b.walk = v.huskyWalkFor(v.huskyPath())
-	b.outEnd = huskyAppear + huskyStep + b.walk
+	b.walk = v.huskyWalkOut().T
+	b.outEnd = huskyAppear + b.walk
 	b.sitFrom = b.outEnd + 5 + float64(4*hv.h(3))
 	b.sitAt = b.sitFrom + huskyDown
 	b.goneFrom = hv.stay - huskyAppear
-	b.back = b.goneFrom - huskyStep - b.walk
-	b.turnFrom = b.back - huskyTurn
-	b.upAt = b.turnFrom - 2.5
+	b.back = b.goneFrom - v.huskyWalkBack().T // it sets off back, turning as it goes
+	b.turnFrom = b.back
+	b.upAt = b.back - huskyStand
 	b.upFrom = b.upAt - huskyDown
+	b.frontFrom = b.sitFrom - huskyTurn - 0.15
+	b.sideFrom = b.upAt + 0.1
 	return b
 }
 
-// moment is the dog at its visit's moment.
+// huskyMoment is the dog at a moment of its visit.
+type huskyMoment struct {
+	x, y     float64 // its middle, at its feet (dots)
+	sc       float64 // dots a dog unit
+	yaw      float64 // its heading on the snow (0 to the right, π/2 towards us)
+	pose     huskyPose
+	feet     [4]hv3  // its feet (dog units)
+	fur      float64 // how much of its coat shows (0 a dark shape against the glow … 1)
+	presence float64 // how much of that dark shape shows (it gathers out of the glow, and goes)
+	out      bool    // out of the doorway (else partly inside it, seen through the opening)
+	reveal   float64 // how far round the opening it shows, stepping out (1.25 the opening)
+}
+
+func huskyEase(t float64) float64 { return chrSmooth(0, 1, t) }
+
 func (v iceView) huskyMoment(hv huskyVisit) huskyMoment {
-	hp := v.huskyPath()
 	b := v.huskyBeats(hv)
 	t := hv.t
-	L := hp.length()
-	m := huskyMoment{sc: float64(huskyScale * v.k), kx: 1, face: v.dir, pose: huskyStand, fur: 1, presence: 1, out: true}
-	along := L
-	pace := 0.0
+	m := huskyMoment{presence: 1, fur: 1, feet: huskyRest}
+	full := huskyFull(v.k)
+	// Where on which way, how far from the doorway, and walking (how far it's come and how fast).
+	hp := v.huskyOut()
+	back := false
+	var s, pace, walked float64
+	var w huskyWalk
 	switch {
 	case t < huskyAppear: // its shape gathers in the glow
-		along = 0
 		m.presence = chrSmooth(0, huskyAppear, t)
-	case t < huskyAppear+huskyStep: // stepping out of the doorway, unhurried
-		u := (t - huskyAppear) / huskyStep
-		along = float64(hp.l[0] * chrSmooth(0, 1, u))
-		pace = clampF(float64(float64(hp.l[0]*6*u)*(1-u))/huskyStep/float64(huskySpeed*v.k), 0, 1)
 	case t < b.outEnd:
-		var s float64
-		s, pace = huskyAlong(hp.l[1], b.walk, t-huskyAppear-huskyStep)
-		along = hp.l[0] + s
-	case t >= b.goneFrom: // gone into the glow
-		along = 0
-		m.face = -v.dir
-		m.presence = 1 - chrSmooth(0, huskyAppear, t-b.goneFrom)
-	case t >= b.back+b.walk: // stepping back into the doorway
-		u := (t - b.back - b.walk) / huskyStep
-		along = float64(hp.l[0] * (1 - chrSmooth(0, 1, u)))
-		pace = clampF(float64(float64(hp.l[0]*6*u)*(1-u))/huskyStep/float64(huskySpeed*v.k), 0, 1)
-		m.face = -v.dir
-	case t >= b.back:
-		var s float64
-		s, pace = huskyAlong(hp.l[1], b.walk, t-b.back)
-		along = L - s
-		m.face = -v.dir
-	case t >= b.turnFrom: // it turns round where it stands: narrowing, then filling out the other way
-		u := (t - b.turnFrom) / huskyTurn
-		m.kx = math.Max(0.4, math.Abs(math.Cos(float64(u*math.Pi))))
-		if u >= 0.5 {
-			m.face = -v.dir
+		w = v.huskyWalkOut()
+		s, pace = w.at(t - huskyAppear)
+		walked = s
+	case t < b.back:
+		s = hp.L
+	default:
+		hp, back = v.huskyBack(), true
+		w = v.huskyWalkBack()
+		d, p := w.at(t - b.back) // how far it's come from its spot
+		s, pace, walked = w.L-d, p, d
+		if t >= b.goneFrom {
+			s, pace, walked = 0, 0, w.L
+			m.presence = 1 - chrSmooth(0, huskyAppear, t-b.goneFrom)
 		}
 	}
-	m.x, m.y = hp.at(along)
-	// Near the door it's smaller (further off), and a dark shape: it takes on its coat as it
-	// steps out of the doorway.
-	l0 := hp.l[0]
-	// (In the doorway it's to the layout's scale; out on the snow it keeps its minimum size.)
-	m.sc = lerpF(float64(0.45*m.sc), huskyFull(v.k), chrSmooth(0, l0+float64(4*v.k), along))
-	m.fur = chrSmooth(float64(0.3*l0), l0+float64(3*v.k), along)
+	pos, head := hp.at(s)
+	if back {
+		head = hp2{-head.x, -head.z}
+	}
+	m.yaw = math.Atan2(head.z, head.x)
+	m.x, m.y = v.screen(pos)
+	// Near the door it's smaller (further off) and a dark shape: it takes on its coat as it
+	// steps out of the doorway. (In the doorway it's to the layout's scale; out on the snow it
+	// keeps its minimum size.)
+	l0 := hp.lDoor
+	m.sc = lerpF(float64(0.45*float64(huskyScale*v.k)), full, chrSmooth(0, l0+float64(4*v.k), s))
+	m.fur = chrSmooth(float64(0.3*l0), l0+float64(4*v.k), s)
 	// Inside, it's seen only through the opening; stepping out, more of it shows round the
 	// arch's edge, a little at a time, until it's clear of the doorway.
 	z := m.y - v.ob
 	m.reveal = 1.25 + float64(2.5*chrSmooth(float64(0.4*v.k), float64(2.6*v.k), z))
 	m.out = z >= float64(2.6*v.k)
-	// Its gait: strides trotted along the way, and the feet swinging with its pace.
-	m.gait = along / float64(huskyStride*huskyFull(v.k)/huskyScale)
-	m.swing = float64(huskySwing * pace)
-	// The pose: standing, sitting, and between.
+	// The pose: standing, sitting and between, eased; then its small life while it waits.
 	sit := 0.0
 	switch {
 	case t >= b.sitFrom && t < b.upFrom:
-		sit = chrSmooth(b.sitFrom, b.sitAt, t)
+		sit = huskyEase((t - b.sitFrom) / huskyDown)
 	case t >= b.upFrom && t < b.upAt:
-		sit = 1 - chrSmooth(b.upFrom, b.upAt, t)
+		sit = 1 - huskyEase((t-b.upFrom)/huskyDown)
 	}
-	p := lerpHusky(huskyStand, huskySit, sit)
-	if pace > 0 {
-		// A slight bob: it rises a dot at the middle of each step, held for half the step.
-		if wrapModF(float64(2*m.gait), 1) >= 0.25 && wrapModF(float64(2*m.gait), 1) < 0.75 && pace > 0.5 {
-			p = p.lift(1 / m.sc)
+	// Stopped, it stands at ease (its tail let down) until it's about to set off again.
+	ease := float64(chrSmooth(b.outEnd+0.3, b.outEnd+1.8, t) * (1 - chrSmooth(b.upAt, b.back, t)))
+	p := lerpPose(lerpPose(huskyStandPose, huskyEasePose, ease), huskySitPose, sit)
+	// (Its tail curls round to its side early, sitting down, so it never sweeps out behind.)
+	curl := chrSmooth(0, 0.5, sit)
+	// (Facing us, round to his side of it, away from the lantern.)
+	p.tailCurl, p.tailSide = float64(float64(huskySitPose.tailCurl*curl)*-v.dir), float64(float64(huskySitPose.tailSide*curl)*-v.dir)
+	if t >= b.outEnd && t < b.upFrom {
+		// (Eased in once it's stopped, and settled again before it gets up.)
+		in := float64(chrSmooth(b.outEnd, b.outEnd+0.6, t) * (1 - chrSmooth(b.upFrom-0.8, b.upFrom, t)))
+		p = lerpPose(p, hv.life(p, t, b), in)
+	}
+	// Sitting, its hind feet step forward under it and out a little (a small lift, not a slide).
+	for i := 2; i < 4; i++ {
+		m.feet[i].u += p.hindFwd
+		m.feet[i].z += math.Copysign(p.hindOut, huskyRest[i].z)
+		lift := float64(0.6 * math.Sin(float64(math.Pi*clampF(p.hindFwd/huskySitPose.hindFwd, 0, 1))))
+		m.feet[i].w += lift
+	}
+	if t >= b.frontFrom && t < b.back {
+		// It turns where it stands to face us (to sit), and back again (to go): its feet step
+		// round in diagonal pairs, each planted on the snow until it lifts.
+		side, front := m.yaw, float64(math.Pi/2)+float64(0.18*v.dir)
+		from, to, at := side, front, t-b.frontFrom
+		if t >= b.sideFrom {
+			from, to, at = front, side, t-b.sideFrom
 		}
-		sw := float64(0.35 * math.Sin(float64(wrapModF(m.gait, 1)*2*math.Pi)))
-		p[hpT2X] += sw
-		p[hpT3X] += sw
+		q := math.Min(at/huskyTurn, 1)
+		m.yaw = lerpF(from, to, huskyEase(q))
+		if q < 1 {
+			fs, fc := mbSinCos(from)
+			ts, tc := mbSinCos(to)
+			ys, yc := mbSinCos(m.yaw)
+			for i, r := range huskyRest {
+				s0 := 0.0
+				if huskyPhase[i] > 0 {
+					s0 = 0.5
+				}
+				sw := clampF((q-s0)/0.5, 0, 1)
+				e := huskyEase(sw)
+				X := lerpF(float64(r.u*fc)-float64(r.z*fs), float64(r.u*tc)-float64(r.z*ts), e)
+				Z := lerpF(float64(r.u*fs)+float64(r.z*fc), float64(r.u*ts)+float64(r.z*tc), e)
+				m.feet[i] = hv3{float64(X*yc) + float64(Z*ys), float64(0.5 * math.Sin(float64(math.Pi*sw))), float64(Z*yc) - float64(X*ys)}
+			}
+		}
 	}
-	if t >= b.outEnd && t < b.turnFrom {
-		p = hv.life(p, t, b)
+	if w.L > 0 && (t < b.outEnd || t >= b.back) && t < b.goneFrom {
+		// The trot: each foot planted where it came down until it lifts and swings to its next
+		// place, so no foot slides while it's on the snow; the body rides a little higher
+		// between footfalls.
+		g := walked/w.stride + 0.25
+		lift := chrSmooth(0, 0.3, pace)
+		fwdOf := func(d float64) (hp2, hp2) { // where it is, and facing, having walked d
+			q, h := hp.at(d)
+			if back {
+				q, h = hp.at(w.L - d)
+				h = hp2{-h.x, -h.z}
+			}
+			return q, h
+		}
+		place := func(i int, n float64) hp2 { // where foot i comes down the n-th time (n whole):
+			// under its shoulder or hip as they'll be halfway through its time on the snow
+			d := float64((n - huskyPhase[i]) * w.stride)
+			q, h := fwdOf(d)
+			r := huskyRest[i]
+			ru, rz := float64(r.u*full), float64(r.z*full)
+			return hp2{q.x + float64(ru*h.x) - float64(rz*h.z), q.z + float64(ru*h.z) + float64(rz*h.x)}
+		}
+		for i := range m.feet {
+			q := g + huskyPhase[i]
+			n := math.Floor(q)
+			c := q - n
+			f, hgt := place(i, n), 0.0
+			if c >= 0.5 {
+				// Swinging: carried along the way (round a corner, round it) to the next place.
+				u := (c - 0.5) / 0.5
+				f = place(i, n+huskyEase(u))
+				hgt = float64(float64(huskyLift*lift) * math.Sin(float64(u*math.Pi)))
+			}
+			// Into the dog's own frame.
+			dx, dz := f.x-pos.x, f.z-pos.z
+			m.feet[i] = hv3{(float64(dx*head.x) + float64(dz*head.z)) / full, hgt, (float64(dz*head.x) - float64(dx*head.z)) / full}
+		}
+		ca := wrapModF(g, 1)
+		p.sw += float64(float64(0.35*pace) * (0.5 + float64(0.5*math.Cos(float64(4*math.Pi*ca)))))
 	}
+	// Its head turns to us as much as it's posed to, or up to him; never more than a dog can.
+	him := 0.0
+	if v.dir < 0 {
+		him = math.Pi
+	}
+	us, at := clampF(math.Remainder(math.Pi/2-m.yaw, 2*math.Pi), -p.headYaw, p.headYaw), math.Remainder(him-m.yaw, 2*math.Pi)
+	p.headYaw = clampF(lerpF(us, at, p.atHim), -1.1, 1.1)
 	m.pose = p
 	return m
 }
 
+// glance is how much, sat facing us, it's looking round at us (0…1): two or three glances of
+// 3 to 6 s through its sit, never more than a fifth of it, each turning over most of a second.
+func (hv huskyVisit) glance(t float64, b huskyBeats) float64 {
+	from, to := b.sitAt+2, b.upFrom-2 // (settled first, and before it gets up)
+	d := to - from
+	if d <= 0 {
+		return 0
+	}
+	n := 2 + int(2*hv.h(40)) // two or three
+	if float64(float64(n)*7) > d {
+		n = max(1, int(d/7))
+	}
+	g, seg := 0.0, d/float64(n)
+	for i := 0; i < n; i++ {
+		l := math.Min(3+float64(3*hv.h(41+uint32(2*i))), float64(0.2*d)/float64(n))
+		a := from + float64(float64(i)*seg) + float64((seg-l)*hv.h(42+uint32(2*i)))
+		g = math.Max(g, chrSmooth(a, a+0.8, t)*(1-chrSmooth(a+l-0.8, a+l, t)))
+	}
+	return g
+}
+
 // life is the small life of a dog waiting: now and then it looks up at him (else at the hole),
-// twitches an ear, or wags its tail.
+// twitches an ear, or wags its tail; each eased in and out, small.
 func (hv huskyVisit) life(p huskyPose, t float64, b huskyBeats) huskyPose {
-	// Where it looks: a new glance every 6 s, turning over half a second.
+	// Where it looks: a new glance every 6 s, turning over most of a second.
 	const lookEvery = 6.0
 	n := math.Floor(t / lookEvery)
 	up := func(n float64) float64 {
@@ -553,19 +802,20 @@ func (hv huskyVisit) life(p huskyPose, t float64, b huskyBeats) huskyPose {
 		}
 		return 1
 	}
-	lk := lerpF(up(n-1), up(n), chrSmooth(0, 0.6, t-float64(n*lookEvery)))
-	p[hpHY] += float64(0.5 * lk)
-	p[hpMY] += float64(2.0 * lk)
-	p[hpMX] -= float64(0.6 * lk)
-	p[hpEarLean] += float64(0.4 * lk)
+	lk := lerpF(up(n-1), up(n), chrSmooth(0, 0.8, t-float64(n*lookEvery)))
+	// Sat facing us, it looks up at him, but for a glance or two round at us.
+	lk = lerpF(lk, 1-hv.glance(t, b), chrSmooth(b.sitFrom, b.sitAt, t))
+	p.head -= float64(0.55 * lk)
+	p.atHim = lk
+	p.neck += float64(0.12 * lk)
+	p.ear += float64(0.15 * lk)
 	// An ear twitch: a slot every 4 s, about a third of them.
 	const earEvery = 4.0
 	if e := math.Floor(t / earEvery); hash01(int(e), hv.salt+21) < 0.35 {
 		at := t - float64(e*earEvery) - float64(1+float64(2*hash01(int(e), hv.salt+22)))
-		if at > 0 && at < 0.4 {
-			sn, _ := mbSinCos(float64(at / 0.4 * math.Pi))
-			p[hpEarLean] += float64(1.1 * sn)
-			p[hpEarH] -= float64(0.5 * sn)
+		if at > 0 && at < 0.5 {
+			sn, _ := mbSinCos(float64(at / 0.5 * math.Pi))
+			p.ear += float64(0.55 * float64(sn*sn))
 		}
 	}
 	// A wag: a slot every 10 s, half of them, a few seconds of it.
@@ -573,21 +823,25 @@ func (hv huskyVisit) life(p huskyPose, t float64, b huskyBeats) huskyPose {
 	if g := math.Floor(t / wagEvery); hash01(int(g), hv.salt+23) < 0.5 {
 		at := t - float64(g*wagEvery) - float64(2*hash01(int(g), hv.salt+24))
 		if at > 0 && at < 3 {
-			env := float64(chrSmooth(0, 0.4, at) * (1 - chrSmooth(2.6, 3, at)))
-			w := float64(float64(0.9*env) * math.Sin(float64(at*2.5*2*math.Pi)))
-			p[hpT2X] += w
-			p[hpT3X] += float64(1.2 * w)
+			env := float64(chrSmooth(0, 0.6, at) * (1 - chrSmooth(2.3, 3, at)))
+			p.tailYaw += float64(float64(0.5*env) * math.Sin(float64(at*2.2*2*math.Pi)))
 		}
 	}
 	return p
 }
 
-// huskyGrid is the dog's dots over its box: which part each is on, and its coat.
+// --- Seeing it --------------------------------------------------------------------------------
+
+// huskyGrid is the dog's dots over its box: which part each is on, its coat, and how its
+// surface there faces the lamplight and the moon.
 type huskyGrid struct {
 	x0, y0, w, h int
 	ox, oy       int
 	part         []uint8
 	dark         []bool
+	front        []bool
+	warm, moon   []float32 // the surface's facing the lamplight, and the moon (-1..1)
+	up, across   []float32 // …and up, and across the canvas (+1 right)
 }
 
 func (g *huskyGrid) at(x, y int) uint8 {
@@ -599,32 +853,119 @@ func (g *huskyGrid) at(x, y int) uint8 {
 	return g.part[y*g.w+x]
 }
 
-// grid samples the dog's shape at every dot of its box, its middle snapped to a whole dot so it
-// moves a dot at a time rather than shimmering.
-func (m huskyMoment) grid() *huskyGrid {
-	s := m.pose.shape(m.gait, m.swing)
-	sx := float64(m.sc * m.kx)
-	ox, oy := roundInt(m.x), roundInt(m.y)
-	mx, my := float64(ox), float64(oy)
-	var xa, xb float64
-	if m.face > 0 {
-		xa, xb = mx+float64(s.lo.u*sx), mx+float64(s.hi.u*sx)
-	} else {
-		xa, xb = mx-float64(s.hi.u*sx), mx-float64(s.lo.u*sx)
+// huskyLights are the lamplight's and the moon's directions (x right, up, towards us) where
+// the group reads left to right; mirrored they swap sides.
+func huskyLights(dir float64) ([3]float64, [3]float64) {
+	n := func(a, b, c float64) [3]float64 {
+		l := math.Sqrt(float64(a*a) + float64(b*b) + float64(c*c))
+		return [3]float64{a / l, b / l, c / l}
 	}
-	g := &huskyGrid{x0: int(math.Floor(xa)) - 1, y0: int(math.Floor(my-float64(s.hi.w*m.sc))) - 1, ox: ox, oy: oy}
-	g.w = int(math.Ceil(xb)) + 2 - g.x0
-	g.h = oy + 1 - g.y0
-	g.part = make([]uint8, g.w*g.h)
-	g.dark = make([]bool, g.w*g.h)
+	return n(-dir, 0.35, 0.6), n(float64(0.5*dir), 0.75, 0.45)
+}
+
+// grid samples the dog at every dot of its box, its middle snapped to a whole dot.
+func (m huskyMoment) grid(dir float64) *huskyGrid {
+	bs := huskyBuild(m.pose, m.feet)
+	sy, cy := mbSinCos(m.yaw)
+	ox, oy := roundInt(m.x), roundInt(m.y)
+	type proj struct{ x, up, d float64 }
+	pr := func(q hv3) proj {
+		X := float64(float64(q.u*cy)-float64(q.z*sy)) * m.sc
+		Z := float64(float64(q.u*sy)+float64(q.z*cy)) * m.sc
+		W := float64(q.w * m.sc)
+		return proj{X, W - float64(Z*huskyTilt), Z + float64(W*huskyTilt)}
+	}
+	type seen struct {
+		a, b   proj
+		ra, rb float64
+	}
+	ps := make([]seen, len(bs))
+	lo, hi := [2]float64{1e9, 1e9}, [2]float64{-1e9, -1e9}
+	for i, bl := range bs {
+		a, b := pr(bl.a), pr(bl.b)
+		ps[i] = seen{a, b, float64(bl.ra * m.sc), float64(bl.rb * m.sc)}
+		r := math.Max(ps[i].ra, ps[i].rb)
+		lo[0], hi[0] = math.Min(lo[0], math.Min(a.x, b.x)-r), math.Max(hi[0], math.Max(a.x, b.x)+r)
+		lo[1], hi[1] = math.Min(lo[1], math.Min(a.up, b.up)-r), math.Max(hi[1], math.Max(a.up, b.up)+r)
+	}
+	g := &huskyGrid{x0: ox + int(math.Floor(lo[0])) - 1, y0: oy - int(math.Ceil(hi[1])) - 1, ox: ox, oy: oy}
+	g.w = ox + int(math.Ceil(hi[0])) + 2 - g.x0
+	g.h = oy - int(math.Floor(lo[1])) + 2 - g.y0
+	n := g.w * g.h
+	g.part, g.dark, g.front = make([]uint8, n), make([]bool, n), make([]bool, n)
+	g.warm, g.moon, g.up, g.across = make([]float32, n), make([]float32, n), make([]float32, n), make([]float32, n)
+	lw, lm := huskyLights(dir)
 	for j := 0; j < g.h; j++ {
-		w := (my - float64(g.y0+j)) / m.sc
+		py := float64(oy - (g.y0 + j))
 		for i := 0; i < g.w; i++ {
-			u := float64(m.face*(float64(g.x0+i)-mx)) / sx
-			g.part[j*g.w+i], g.dark[j*g.w+i] = s.at(huskyPt{u, w})
+			px := float64(g.x0 + i - ox)
+			best, bd := -1, -1e9
+			var bn [3]float64
+			for k, q := range ps {
+				du, dv := q.b.x-q.a.x, q.b.up-q.a.up
+				l2 := float64(du*du) + float64(dv*dv)
+				t := 0.0
+				if l2 > 1e-9 {
+					t = clampF((float64((px-q.a.x)*du)+float64((py-q.a.up)*dv))/l2, 0, 1)
+				}
+				cx, cv := q.a.x+float64(t*du), q.a.up+float64(t*dv)
+				r := lerpF(q.ra, q.rb, t)
+				ex, ev := px-cx, py-cv
+				d2 := float64(ex*ex) + float64(ev*ev)
+				if d2 > float64(r*r) {
+					continue
+				}
+				h := math.Sqrt(float64(r*r) - d2)
+				dep := lerpF(q.a.d, q.b.d, t) + h
+				// Nothing of it below the snow: sitting, its rump rests flat on it.
+				if bs[k].part != huskyLeg && float64(py+float64(dep*huskyTilt)) < 0 {
+					continue
+				}
+				if dep > bd {
+					best, bd = k, dep
+					bn = [3]float64{ex / r, ev / r, h / r}
+				}
+			}
+			if best < 0 {
+				continue
+			}
+			idx := j*g.w + i
+			bl := bs[best]
+			g.part[idx], g.front[idx] = bl.part, bl.front
+			if bl.part == huskyLeg && float64(bl.side*cy) < -0.3 {
+				g.part[idx] = huskyLegFar // a leg on its far side
+			}
+			// The surface's facing in the dog's own frame: forward, up, across.
+			nu := float64(bn[0]*cy) + float64(bn[2]*sy)
+			nw := bn[1]
+			g.dark[idx] = huskyCoatDark(bl.part, nu, nw)
+			g.warm[idx] = float32(float64(bn[0]*lw[0]) + float64(bn[1]*lw[1]) + float64(bn[2]*lw[2]))
+			g.moon[idx] = float32(float64(bn[0]*lm[0]) + float64(bn[1]*lm[1]) + float64(bn[2]*lm[2]))
+			g.up[idx], g.across[idx] = float32(nw), float32(bn[0])
 		}
 	}
 	return g
+}
+
+// huskyCoatDark is whether its coat is the dark grey where part's surface faces (nu forward,
+// nw up): its back and the top of its haunches, its cap, ears and the back of its neck; the
+// rest (its mask, chest, throat, belly and legs) is white, and its tail a paler grey.
+func huskyCoatDark(part uint8, nu, nw float64) bool {
+	switch part {
+	case huskyBody:
+		return nw > -0.15
+	case huskyHaunch:
+		return nw > -0.05
+	case huskyChest:
+		return nw > 0.35 && nu < 0.5
+	case huskyNeck:
+		return nw > 0.1 || nu < -0.35
+	case huskyHead: // its cap; its face (its mask) white
+		return nw > 0.45 || (nw > 0.2 && nu < 0.3)
+	case huskyEar:
+		return true
+	}
+	return false
 }
 
 // huskyInDoor reports whether dot (x, y) is in the doorway's opening (the glow and the dark
@@ -635,18 +976,21 @@ func (v iceView) huskyInDoor(x, y int, reveal float64) bool {
 }
 
 // drawHusky draws the dog, if it's out: a dark dot of knockout round it once it's out of the
-// doorway, then its coat, fill-lit like him: warm on the side towards the igloo and the
-// lantern, a cool rim of moonlight on its far side.
+// doorway, then its coat, lit like him: a warm fill from the igloo and the lantern on its head
+// and shoulders, the moon's cool light on its far side.
 func (v iceView) drawHusky(c *dotCanvas, st ambientState) {
 	hv := iceHuskyVisit(st)
 	if !hv.on {
 		return
 	}
-	m := v.huskyMoment(hv)
-	if m.presence <= 0 {
-		return
+	if m := v.huskyMoment(hv); m.presence > 0 {
+		v.drawHuskyAt(c, m)
 	}
-	g := m.grid()
+}
+
+// drawHuskyAt draws the dog at moment m.
+func (v iceView) drawHuskyAt(c *dotCanvas, m huskyMoment) {
+	g := m.grid(v.dir)
 	in := func(i int) bool { return g.part[i] != huskyOff }
 	show := func(x, y int) bool { return m.out || v.huskyInDoor(x, y, m.reveal) }
 	if m.out {
@@ -664,19 +1008,10 @@ func (v iceView) drawHusky(c *dotCanvas, st ambientState) {
 			}
 		}
 	}
-	x0, x1 := g.x0+g.w, g.x0
-	for i := range g.part {
-		if in(i) {
-			x0, x1 = min(x0, g.x0+i%g.w), max(x1, g.x0+i%g.w)
-		}
-	}
 	// Out on the snow it wins any cell it touches, so it never thins against the arch, the
-	// spill or the lantern's pool; in the doorway it shares cells with the glow.
-	ink := uint8(inkNear)
-	if m.out {
-		ink = inkHero
-	}
-	mid, half := float64(x0+x1)/2, math.Max(1, float64(x1-x0)/2)
+	// spill or the lantern's pool; in the doorway it shares cells with the glow, and stepping
+	// out it takes them a few dots at a time (so its shape never jumps out of the glow at once).
+	take := clampF((m.reveal-1.25)/2.5*2-1, 0, 1)
 	for j := 0; j < g.h; j++ {
 		for i := 0; i < g.w; i++ {
 			k := j*g.w + i
@@ -686,26 +1021,18 @@ func (v iceView) drawHusky(c *dotCanvas, st ambientState) {
 				continue
 			}
 			// Its own still grain, so its coat and its shape's edges don't shimmer as it moves.
-			lx := x - g.ox
-			if m.face < 0 {
-				lx = -lx
-			}
-			grain := iceHash(lx, y-g.oy, huskySalt+30)
+			grain := iceHash(x-g.ox, y-g.oy, huskySalt+30)
 			if m.presence < 1 && grain >= m.presence {
 				continue
 			}
 			v.block(x, y)
-			if grain >= m.fur {
-				c.clear(x, y) // still a dark shape against the glow
+			if grain >= m.fur || part == huskyEye {
+				c.clear(x, y) // still a dark shape against the glow (or its eye)
 				continue
 			}
 			edge := g.at(x-1, y) == huskyOff || g.at(x+1, y) == huskyOff || g.at(x, y-1) == huskyOff
-			a := clampF(float64(-v.dir*(float64(x)-mid))/half, -1, 1) // +1 towards the igloo and the lantern
-			w := float64(g.oy-y) / m.sc
-			// The warm light only on its front half (its head and shoulders), so a lit rump never
-			// reads as a head.
-			front := float64(lx) > float64(-0.5*m.sc)
-			lit := a > 0.55 && front
+			warm, moon := float64(g.warm[k]), float64(g.moon[k])
+			lit := warm > 0.55 && g.front[k] && part != huskyMuzzle // (its mask stays white)
 			var mat pixelMat
 			switch {
 			case part == huskyTail:
@@ -717,7 +1044,7 @@ func (v iceView) drawHusky(c *dotCanvas, st ambientState) {
 				switch {
 				case lit:
 					mat = matIceHuskyDarkLit
-				case a < -0.45:
+				case moon < -0.2:
 					mat = matIceHuskyDarkShade
 				}
 			case part == huskyLegFar:
@@ -725,19 +1052,23 @@ func (v iceView) drawHusky(c *dotCanvas, st ambientState) {
 			default:
 				mat = matIceHuskyWhite
 				switch {
-				case a > 0.5 && front:
+				case lit:
 					mat = matIceHuskyWhiteLit
-				case a < -0.55:
+				case moon < -0.3:
 					mat = matIceHuskyWhiteShade
 				}
 			}
 			if edge {
 				switch {
-				case a > 0.6 && front && part != huskyLegFar && part != huskyEar:
+				case warm > 0.3 && g.front[k] && part != huskyLegFar && part != huskyEar && part != huskyMuzzle:
 					mat = matIceHuskyRim // the lamplight catching its edge
-				case a < -0.35 && w > 5 && g.at(x, y-1) == huskyOff && part != huskyEar:
+				case moon > 0.45 && g.up[k] > 0.2 && float64(float64(g.across[k])*v.dir) > 0.35 && part != huskyEar:
 					mat = matIceHuskyMoonRim // the moon, on its far side
 				}
+			}
+			ink := uint8(inkNear)
+			if m.out || iceHash(x-g.ox, y-g.oy, huskySalt+33) < take {
+				ink = inkHero
 			}
 			iceSet(c, x, y, ink, mat)
 		}

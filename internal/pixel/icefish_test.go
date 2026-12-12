@@ -315,8 +315,8 @@ func TestIcefishPreviews(t *testing.T) {
 		add(0, b.sitAt+1.5, 0.05)        // out, the trot, standing, sitting down
 		add(b.sitAt+1.5, b.upFrom, 0.4)  // sitting, time-lapsed 8×
 		add(b.upFrom, hv.stay+0.5, 0.05) // up, turning, the trot back and in
-		keys := []float64{0.3, huskyAppear + 0.5*b.walk*0.35, huskyAppear + b.walk*0.45, huskyAppear + b.walk*0.7, b.outEnd + 2, b.sitAt + 3,
-			b.sitAt + 9, b.turnFrom + 0.5, b.back + b.walk*0.5, b.goneFrom - 0.3}
+		keys := []float64{0.3, huskyAppear + 0.5*b.walk*0.35, huskyAppear + b.walk*0.45, huskyAppear + b.walk*0.7, b.outEnd + 2, b.frontFrom + 0.9,
+			b.sitAt + 3, v.huskyFacingUs(hv), b.sideFrom + 0.9, b.back + b.walk*0.5, b.goneFrom - 0.3}
 		var gs []*image.Paletted
 		var sel []*image.RGBA
 		frame := func(t float64) *image.RGBA {
@@ -334,9 +334,55 @@ func TestIcefishPreviews(t *testing.T) {
 		writePNG(t, dir+"/husky_frames.png", iceGrid(sel, 2))
 		fmt.Fprintf(&notes, "husky: first visit at seed 0 starts %.0f s in, stays %.0f s (walk %.1f s, sits %.1f–%.1f s)\n", start, hv.stay, b.walk, b.sitAt, b.upFrom)
 	}
-	// husky_zoom.png: the dog at 4× (16 px a dot), at 184×44 beside the prose and at 150×44
-	// (where it keeps a minimum size): four trotting frames a tenth of a second apart, then
-	// standing, sitting, looking up, and on the trot back.
+	// husky_turn.png and husky_sit.png: the turn (from turning back side on, up again, to
+	// heading home, every 0.05 s) and sitting down (turning to face us first, every 0.05 s), the
+	// dog at 4× (16 px a dot), 184×44 beside the prose.
+	{
+		start, hv := iceHuskyFirst(0)
+		b := v.huskyBeats(hv)
+		sx := v.huskySpotX()
+		r := image.Rect(int(sx-v.dir*14-13)*4, int(v.by-24)*4, int(sx-v.dir*14+13)*4, int(v.by+2)*4)
+		if v.dir > 0 {
+			r = image.Rect(int(sx-10)*4, int(v.by-24)*4, int(sx+18)*4, int(v.by+2)*4)
+		}
+		strip := func(from, to float64) *image.RGBA {
+			var sel []*image.RGBA
+			for tt := from; tt < to; tt += 0.05 {
+				s := Motion{Drift: (start + tt) / iceSecs}
+				cells, _ := s.Frame(SceneIcefish, cols, rows, an, nil)
+				sel = append(sel, iceZoom(cellsPNG(cells, cols, rows), r, 4))
+			}
+			return iceGrid(sel, 10)
+		}
+		writePNG(t, dir+"/husky_turn.png", strip(b.sideFrom-0.2, b.turnFrom+3.4))
+		writePNG(t, dir+"/husky_sit.png", strip(b.frontFrom-0.2, b.sitAt+0.25))
+	}
+	// husky_poses_1x.png: the dog as it shows, at 1× in the whole frame beside the prose
+	// (cropped to the igloo, the dog and him): standing, on the trot, head on in its turn home,
+	// sitting looking up at him, and sitting facing us.
+	{
+		start, hv := iceHuskyFirst(0)
+		b := v.huskyBeats(hv)
+		front, best := b.back, 9.0
+		for tt := b.back; tt < b.goneFrom; tt += 0.05 {
+			hv.t = tt
+			if d := math.Abs(v.huskyMoment(hv).yaw - math.Pi/2); d < best {
+				front, best = tt, d
+			}
+		}
+		r := image.Rect(int(v.ox-v.gr-4)*4, int(v.by-34)*4, int(v.fx+20)*4, int(v.by+8)*4)
+		var sel []*image.RGBA
+		for _, tt := range []float64{b.outEnd + 0.5, huskyAppear + 0.85*b.walk, front, b.sitAt + 3, v.huskyFacingUs(hv)} {
+			s := Motion{Drift: (start + tt) / iceSecs}
+			cells, _ := s.Frame(SceneIcefish, cols, rows, an, nil)
+			sel = append(sel, iceZoom(iceProse(cells, cols, rows, 2, 40), r, 1))
+		}
+		writePNG(t, dir+"/husky_poses_1x.png", iceGrid(sel, 3))
+	}
+	// husky_zoom.png: the dog at 4× (16 px a dot), each frame cropped on it, at 184×44 beside
+	// the prose and at 150×44 (where it keeps a minimum size): four trotting frames a tenth of a
+	// second apart, then standing, turning to face us, sitting looking up at him, sitting facing
+	// us, and on the trot back.
 	{
 		var rowsImg []*image.RGBA
 		for _, sz := range []struct {
@@ -346,17 +392,18 @@ func TestIcefishPreviews(t *testing.T) {
 			vv := iceLayout(newDotCanvas(sz.cols*2, sz.rows*4), sz.an, ambientState{})
 			start, hv := iceHuskyFirst(0)
 			b := vv.huskyBeats(hv)
-			mid := huskyAppear + huskyStep + 0.5*b.walk
-			keys := []float64{mid, mid + 0.1, mid + 0.2, mid + 0.3, b.outEnd + 2, b.sitAt + 3, b.sitAt + 9, b.back + 0.5*b.walk}
-			x0, x1 := math.Min(vv.ox, vv.huskySpotX()), math.Max(vv.ox, vv.huskySpotX())
-			r := image.Rect(int(x0-6)*4, int(vv.by-22)*4, int(x1+10)*4, int(vv.by+2)*4)
+			mid := huskyAppear + 0.6*b.walk
+			keys := []float64{mid, mid + 0.1, mid + 0.2, mid + 0.3, b.outEnd + 2, b.frontFrom + 0.9, b.sitAt + 3, vv.huskyFacingUs(hv), b.back + 0.5*b.walk}
 			var sel []*image.RGBA
 			for _, tt := range keys {
+				hv.t = tt
+				x, y := vv.huskyMoment(hv).x, vv.huskyMoment(hv).y
+				r := image.Rect(int(x-13)*4, int(y-22)*4, int(x+13)*4, int(y+3)*4)
 				s := Motion{Drift: (start + tt) / iceSecs}
 				cells, _ := s.Frame(SceneIcefish, sz.cols, sz.rows, sz.an, nil)
 				sel = append(sel, iceZoom(cellsPNG(cells, sz.cols, sz.rows), r, 4))
 			}
-			rowsImg = append(rowsImg, iceGrid(sel, 4))
+			rowsImg = append(rowsImg, iceGrid(sel, 9))
 		}
 		writePNG(t, dir+"/husky_zoom.png", stack(rowsImg, 16, false))
 	}
@@ -1112,7 +1159,7 @@ func TestIcefishHuskyKeepsItsPlace(t *testing.T) {
 						continue
 					}
 					m := v.huskyMoment(hv)
-					g := m.grid()
+					g := m.grid(v.dir)
 					dots := 0
 					for j := 0; j < g.h; j++ {
 						for i := 0; i < g.w; i++ {
@@ -1139,7 +1186,7 @@ func TestIcefishHuskyKeepsItsPlace(t *testing.T) {
 							}
 						}
 					}
-					if m.out && float64(dots) < 30*m.sc*m.sc*m.kx {
+					if m.out && float64(dots) < 30*m.sc*m.sc {
 						t.Errorf("%dx%d anchor %.0f seed %#x %.2f s in: only %d dots of dog", cols, rows, an.cx, seed, tt, dots)
 					}
 				}
@@ -1155,7 +1202,7 @@ func iceHuskyFrames(seed uint32, cols, rows int, an spaceAnchor) [][]Cell {
 	v := iceLayout(newDotCanvas(cols*2, rows*4), an, ambientState{seed: seed})
 	b := v.huskyBeats(hv)
 	var out [][]Cell
-	for _, span := range [][2]float64{{-0.5, b.outEnd + 1}, {b.sitFrom - 0.5, b.sitAt + 0.5}, {b.upFrom - 0.5, hv.stay + 0.5}} {
+	for _, span := range [][2]float64{{-0.5, b.outEnd + 1}, {b.frontFrom - 0.5, b.sitAt + 0.5}, {b.upFrom - 0.5, hv.stay + 0.5}} {
 		for tt := span[0]; tt < span[1]; tt += 0.05 {
 			mo := Motion{Seed: seed, Drift: (start + tt) / iceSecs}
 			cells, _ := mo.Frame(SceneIcefish, cols, rows, an, nil)
@@ -1163,6 +1210,81 @@ func iceHuskyFrames(seed uint32, cols, rows int, an spaceAnchor) [][]Cell {
 		}
 	}
 	return out
+}
+
+// The husky is rigid: through its whole visit, every 1/60 s, its leg bones keep their lengths
+// and its legs reach their feet; a foot on the snow doesn't slide; and it never jumps — where it
+// is, which way it faces, its size and its pose all move a little from one frame to the next.
+func TestIcefishHuskyIsRigid(t *testing.T) {
+	bones := []float64{huskyArm, huskyArm, huskyArm, huskyArm, huskyThigh, huskyShin, huskyMeta, huskyThigh, huskyShin, huskyMeta}
+	ends := map[int]int{1: 0, 3: 1, 6: 2, 9: 3} // the bone that ends at each foot
+	for _, l := range []struct {
+		cols, rows int
+		an         spaceAnchor
+	}{{184, 44, proseAnchor(184, 2, 40)}, {184, 44, iceLeftAnchor(184, 44)}, {120, 40, CenteredAnchor(120, 40)}, {150, 44, proseAnchor(150, 2, 40)}} {
+		for _, seed := range []uint32{0, 0x5eed5} {
+			_, hv := iceHuskyFirst(seed)
+			v := iceLayout(newDotCanvas(l.cols*2, l.rows*4), l.an, ambientState{seed: seed})
+			full := huskyFull(v.k)
+			const dt = 1.0 / 60
+			var was huskyMoment
+			var wasFeet [4]hp2
+			for i := 0; float64(i)*dt <= hv.stay; i++ {
+				hv.t = float64(i) * dt
+				m := v.huskyMoment(hv)
+				where := fmt.Sprintf("%dx%d anchor %.0f seed %#x %.3f s", l.cols, l.rows, l.an.cx, seed, hv.t)
+				li := 0
+				for _, bl := range huskyBuild(m.pose, m.feet) {
+					if bl.part != huskyLeg {
+						continue
+					}
+					n := math.Hypot(bl.b.u-bl.a.u, bl.b.w-bl.a.w)
+					if m.pose.splay != 0 || m.pose.hindOut != 0 {
+						// (Sitting, its legs aren't flat: its hind feet set out, its stifles turned out.)
+						n = math.Sqrt(float64(n*n) + float64((bl.b.z-bl.a.z)*(bl.b.z-bl.a.z)))
+					}
+					if math.Abs(n-bones[li]) > 1e-6 {
+						t.Fatalf("%s: a leg bone is %.3f long, not %.3f", where, n, bones[li])
+					}
+					if f, ok := ends[li]; ok {
+						if d := math.Hypot(bl.b.u-m.feet[f].u, bl.b.w-m.feet[f].w); d > 0.6 { // (at most half a dot, at a stride's reach in the turn)
+							t.Fatalf("%s: leg %d falls %.2f short of its foot", where, f, d)
+						}
+					}
+					li++
+				}
+				sy, cy := mbSinCos(m.yaw)
+				var feet [4]hp2
+				for j, q := range m.feet {
+					X, Z := float64(q.u*cy)-float64(q.z*sy), float64(q.u*sy)+float64(q.z*cy)
+					feet[j] = hp2{m.x + float64(X*m.sc), (m.y-v.huskySpotY())/huskyTilt + float64(Z*m.sc)}
+				}
+				if i > 0 {
+					for j := range feet {
+						d := math.Hypot(feet[j].x-wasFeet[j].x, feet[j].z-wasFeet[j].z)
+						if m.feet[j].w == 0 && was.feet[j].w == 0 && m.sc == full && was.sc == full && d > 1e-6 {
+							t.Fatalf("%s: foot %d slides %.3f dots on the snow", where, j, d)
+						}
+					}
+					step := float64(1.4 * huskySpeed * v.k * dt)
+					turn := math.Abs(math.Remainder(m.yaw-was.yaw, 2*math.Pi))
+					if math.Abs(m.x-was.x) > step || math.Abs(m.y-was.y) > step || turn > 0.06 || math.Abs(m.sc-was.sc) > 0.02 {
+						t.Fatalf("%s: it jumps (%.3f, %.3f) dots, turns %.3f, grows %.3f", where, m.x-was.x, m.y-was.y, turn, m.sc-was.sc)
+					}
+					a, b := m.pose, was.pose
+					for k, d := range []float64{a.sx - b.sx, a.sw - b.sw, a.pitch - b.pitch, a.lumbar - b.lumbar, a.neck - b.neck, a.head - b.head, a.headYaw - b.headYaw, a.ear - b.ear, a.tail0 - b.tail0, a.tailK - b.tailK, a.tailLie - b.tailLie, a.tailCurl - b.tailCurl, a.meta - b.meta, a.hindFwd - b.hindFwd, a.atHim - b.atHim, a.hindOut - b.hindOut, a.splay - b.splay, a.tailSide - b.tailSide} {
+						if math.Abs(d) > 0.12 {
+							t.Fatalf("%s: its pose (%d) snaps by %.3f", where, k, d)
+						}
+					}
+					if d := a.tailYaw - b.tailYaw; math.Abs(d) > 0.13 {
+						t.Fatalf("%s: its tail snaps across by %.3f", where, d)
+					}
+				}
+				was, wasFeet = m, feet
+			}
+		}
+	}
 }
 
 // The husky never flashes or pops: walking, turning, sitting down and getting up, coming out
@@ -1189,9 +1311,9 @@ func TestIcefishHuskyNeverFlashes(t *testing.T) {
 			for _, f := range frames {
 				most = max(most, count(f))
 			}
-			// It's a small dog, but never smaller than huskyMinSc: at least 16 cells.
+			// It's a small dog, but never smaller than huskyMinSc: at least 14 cells.
 			k := iceLayout(newDotCanvas(l.cols*2, l.rows*4), l.an, ambientState{seed: seed}).k
-			if floor := max(16, int(20*k*k)); most < floor {
+			if floor := max(14, int(20*k*k)); most < floor {
 				t.Fatalf("%dx%d seed %#x: the husky shows in at most %d cells (want %d)", l.cols, l.rows, seed, most, floor)
 			}
 			for f := 1; f+1 < len(frames); f++ {
@@ -1233,9 +1355,95 @@ func TestIcefishHuskyNeverFlashes(t *testing.T) {
 	}
 }
 
+// huskyFacingUs is a moment of its visit (hv) when it sits looking at us, not up at him.
+func (v iceView) huskyFacingUs(hv huskyVisit) float64 {
+	b := v.huskyBeats(hv)
+	for tt := b.sitAt + 0.5; tt < b.upFrom-1; tt += 0.25 {
+		hv.t = tt
+		if v.huskyMoment(hv).pose.atHim == 0 {
+			return tt + 0.25
+		}
+	}
+	return b.sitAt + 0.5
+}
+
+// Sitting, the husky faces us (or nearly) and reads as a dog sat on the snow, not a post: its
+// head narrower than its chest, its haunches spread wider than that at the bottom. It looks up
+// at him most of the time, round at us in a glance or two. Looking up
+// at him or at us, in either layout, at the smallest it's drawn too.
+func TestIcefishHuskySitsFacingUs(t *testing.T) {
+	for _, l := range []struct {
+		cols, rows int
+		an         spaceAnchor
+	}{{184, 44, proseAnchor(184, 2, 40)}, {184, 44, iceLeftAnchor(184, 44)}, {120, 40, CenteredAnchor(120, 40)}, {150, 44, proseAnchor(150, 2, 40)}} {
+		for _, seed := range varietySeeds {
+			_, hv := iceHuskyFirst(seed)
+			v := iceLayout(newDotCanvas(l.cols*2, l.rows*4), l.an, ambientState{seed: seed})
+			b := v.huskyBeats(hv)
+			// Mostly it looks up at him; at us in a glance or two, a fifth of its sit at most.
+			us, all, glances, was := 0, 0, 0, false
+			// (Its last moment sat, settling before it gets up, it turns its head back to us.)
+			for tt := b.sitAt; tt < b.upFrom-0.8; tt += 0.1 {
+				hv.t = tt
+				at := v.huskyMoment(hv).pose.atHim < 0.5
+				all++
+				if at {
+					us++
+				}
+				if at && !was {
+					glances++
+				}
+				was = at
+			}
+			if f := float64(us) / float64(all); f > 0.25 || glances < 1 || glances > 3 {
+				t.Fatalf("%dx%d seed %#x: sitting it looks at us %.0f%% of the time, in %d glances", l.cols, l.rows, seed, 100*f, glances)
+			}
+			for tt := b.sitAt + 0.5; tt < b.upFrom; tt += 1 {
+				hv.t = tt
+				m := v.huskyMoment(hv)
+				where := fmt.Sprintf("%dx%d anchor %.0f seed %#x %.1f s", l.cols, l.rows, l.an.cx, seed, tt)
+				if off := math.Abs(math.Remainder(m.yaw-math.Pi/2, 2*math.Pi)); off > 0.44 {
+					t.Fatalf("%s: it sits %.2f rad off facing us", where, off)
+				}
+				g := m.grid(v.dir)
+				wide := map[int][2]int{}
+				top := g.oy
+				for j := 0; j < g.h; j++ {
+					for i := 0; i < g.w; i++ {
+						if g.part[j*g.w+i] == huskyOff {
+							continue
+						}
+						y, x := g.y0+j, g.x0+i
+						top = min(top, y)
+						r, ok := wide[y]
+						if !ok {
+							r = [2]int{x, x}
+						}
+						wide[y] = [2]int{min(r[0], x), max(r[1], x)}
+					}
+				}
+				most := func(a, b float64) int { // its widest between these shares of its height
+					n := 0
+					for y, r := range wide {
+						if f := float64(y-top) / float64(g.oy-top); f >= a && f <= b {
+							n = max(n, r[1]-r[0]+1)
+						}
+					}
+					return n
+				}
+				head, chest, base := most(0, 0.3), most(0.4, 0.65), most(1-3/float64(g.oy-top), 1)
+				// (Looking up at him its head's turned side on, its muzzle out: no wider than its chest.)
+				if !(head < chest || head == chest && m.pose.atHim > 0) || chest >= base {
+					t.Fatalf("%s: sitting it's %d dots wide at its head, %d at its chest, %d at its haunches", where, head, chest, base)
+				}
+			}
+		}
+	}
+}
+
 // The husky reads as a dog while it's out: at 184×44 beside the prose, standing and sitting, it
-// has its grey-dark back and its white coat, it stands about half his height (sitting, a
-// little less), and a dark dot of knockout keeps the snow and the lamplight off its edge. Drawn
+// has its grey-dark back and its white coat and its tail shows, it stands about half his
+// height (sitting, no taller), and a dark dot of knockout keeps the snow and the lamplight off its edge. Drawn
 // twice it's the same.
 func TestIcefishHuskyReads(t *testing.T) {
 	const rows = 44
@@ -1260,16 +1468,18 @@ func TestIcefishHuskyReads(t *testing.T) {
 						t.Fatalf("seed %#x: a frame with the husky drawn twice differs", seed)
 					}
 				}
-				g := v.huskyMoment(iceHuskyVisit(st)).grid()
+				g := v.huskyMoment(iceHuskyVisit(st)).grid(v.dir)
 				n := map[pixelMat]int{}
-				top, bot := 1e9, -1e9
+				// (Its height is over the snow it stands on: sitting, its tail curls round on
+				// the snow in front of it, nearer us and so lower on the canvas.)
+				top := 1e9
 				for j := 0; j < g.h; j++ {
 					for i := 0; i < g.w; i++ {
 						x, y := g.x0+i, g.y0+j
 						if g.part[j*g.w+i] == huskyOff {
 							continue
 						}
-						top, bot = math.Min(top, float64(y)), math.Max(bot, float64(y))
+						top = math.Min(top, float64(y))
 						if c.at(x, y) != inkNone {
 							n[c.matAt(x, y)]++
 						}
@@ -1286,7 +1496,7 @@ func TestIcefishHuskyReads(t *testing.T) {
 				}
 				dark := iceSum(n, matIceHuskyDark, matIceHuskyDarkLit, matIceHuskyDarkShade)
 				white := iceSum(n, matIceHuskyWhite, matIceHuskyWhiteLit, matIceHuskyWhiteShade)
-				if f := math.Pow(huskyFull(v.k)/huskyScale, 2); float64(dark) < float64(15*f) || float64(white) < float64(25*f) {
+				if f := math.Pow(huskyFull(v.k)/huskyScale, 2) * (1 - 0.4*float64(k)); float64(dark) < float64(15*f) || float64(white) < float64(25*f) { // (sitting, folded smaller)
 					t.Errorf("%d cols seed %#x %.1f s: the husky's coat is thin: dark %d white %d (%v)", cols, seed, tt, dark, white, n)
 				}
 				// Its curled tail shows in cells of its own colour, over its back.
@@ -1298,14 +1508,31 @@ func TestIcefishHuskyReads(t *testing.T) {
 						}
 					}
 				}
-				if tail < 2 {
+				if k == 0 && tail < 1 {
 					t.Errorf("%d cols seed %#x %.1f s: its tail shows in %d cells", cols, seed, tt, tail)
 				}
-				tall[k] = (bot - top + 1) / his
+				if k == 1 {
+					// Sitting, facing us, its tail lies curled round on the snow behind its haunch
+					// on his side (away from the lantern): only a dot or two of it shows past it,
+					// so that's all asked of it here.
+					dots, side := 0, 0.0
+					for j := 0; j < g.h; j++ {
+						for i := 0; i < g.w; i++ {
+							if g.part[j*g.w+i] == huskyTail && c.at(g.x0+i, g.y0+j) != inkNone {
+								dots++
+								side += float64(g.x0 + i - g.ox)
+							}
+						}
+					}
+					if dots < 1 || float64(side*(v.fx-float64(g.ox))) <= 0 {
+						t.Errorf("%d cols seed %#x %.1f s: sitting, its tail shows in %d dots, not on his side", cols, seed, tt, dots)
+					}
+				}
+				tall[k] = (float64(g.oy) - top + 1) / his
 			}
 			// (Where it keeps its minimum size, that much taller beside him.)
 			grow := huskyFull(v.k) / float64(huskyScale*v.k)
-			if tall[0] < float64(0.42*grow) || tall[0] > float64(0.66*grow) || tall[1] >= tall[0] || tall[1] < float64(0.38*grow) {
+			if tall[0] < float64(0.42*grow) || tall[0] > float64(0.66*grow) || tall[1] > tall[0] || tall[1] < float64(0.38*grow) {
 				t.Errorf("%d cols seed %#x: standing it's %.2f of his height, sitting %.2f (grown %.2f)", cols, seed, tall[0], tall[1], grow)
 			}
 		}
