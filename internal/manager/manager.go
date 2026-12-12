@@ -702,6 +702,7 @@ func (m *Manager) ToggleSessionPin(key string) bool {
 	m.sessionMeta[key] = cur
 	m.mu.Unlock()
 	_ = m.store.UpsertSessionMeta(cur)
+	m.notify("", "tasks")
 	return cur.Pinned
 }
 
@@ -725,6 +726,7 @@ func (m *Manager) ToggleFolderPin(cwd string) bool {
 	m.sessionMeta[key] = cur
 	m.mu.Unlock()
 	_ = m.store.UpsertSessionMeta(cur)
+	m.notify("", "tasks")
 	return cur.Pinned
 }
 

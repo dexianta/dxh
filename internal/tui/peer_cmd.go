@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
@@ -28,7 +29,149 @@ type peerPairDoneMsg struct {
 
 type peerPingDoneMsg struct {
 	summary string
+	lines   []string
 	err     error
+}
+
+type peerCardState struct {
+	Title   string
+	Lines   []string
+	Err     string
+	Loading bool
+	Visible bool
+	Scroll  int
+}
+
+func (m *Model) showPeerCard(title string, lines []string) {
+	if st := m.activeBtw(); st != nil {
+		st.Visible = false
+	}
+	m.peerCard = &peerCardState{
+		Title:   title,
+		Lines:   lines,
+		Visible: true,
+	}
+}
+
+func (m *Model) showPeerCardLoading(title, status string) {
+	if st := m.activeBtw(); st != nil {
+		st.Visible = false
+	}
+	m.peerCard = &peerCardState{
+		Title:   title,
+		Lines:   []string{status},
+		Loading: true,
+		Visible: true,
+	}
+}
+
+func (m *Model) showPeerCardErr(title, errMsg string) {
+	if st := m.activeBtw(); st != nil {
+		st.Visible = false
+	}
+	m.peerCard = &peerCardState{
+		Title:   title,
+		Err:     errMsg,
+		Visible: true,
+	}
+}
+
+func renderPeerCard(st *peerCardState, width, maxBodyLines int, spin string) []string {
+	if st == nil || !st.Visible {
+		return nil
+	}
+	innerW := max(16, width-4)
+	if maxBodyLines < 2 {
+		maxBodyLines = 2
+	}
+
+	var wrapped []string
+	switch {
+	case st.Loading:
+		msg := "Working…"
+		if len(st.Lines) > 0 && strings.TrimSpace(st.Lines[0]) != "" {
+			msg = st.Lines[0]
+		}
+		wrapped = []string{styleRunBadge.Render(spin) + " " + styleMuted.Render(truncateDisplay(msg, max(8, innerW-2)))}
+	case st.Err != "":
+		for _, ln := range wrapPlain("✗ "+st.Err, innerW) {
+			wrapped = append(wrapped, styleError.Render(ln))
+		}
+	default:
+		for _, raw := range st.Lines {
+			if raw == "" {
+				wrapped = append(wrapped, "")
+				continue
+			}
+			// Preserve already-styled lines (ANSI escapes), wrap plain text cleanly.
+			if strings.Contains(raw, "\x1b[") {
+				wrapped = append(wrapped, truncateDisplay(raw, innerW))
+				continue
+			}
+			for _, wl := range wrapPlain(raw, innerW) {
+				wrapped = append(wrapped, styleText.Render(wl))
+			}
+		}
+		if len(wrapped) == 0 {
+			wrapped = []string{styleMuted.Render("(no output)")}
+		}
+	}
+
+	var bodyLines []string
+	var scrollable bool
+	var scrollNote string
+	total := len(wrapped)
+	if total > maxBodyLines {
+		scrollable = true
+		maxScroll := total - maxBodyLines
+		if st.Scroll < 0 {
+			st.Scroll = 0
+		}
+		if st.Scroll > maxScroll {
+			st.Scroll = maxScroll
+		}
+		end := min(total, st.Scroll+maxBodyLines)
+		bodyLines = wrapped[st.Scroll:end]
+		scrollNote = fmt.Sprintf("lines %d–%d/%d · Ctrl+↑/↓ or wheel", st.Scroll+1, end, total)
+	} else {
+		st.Scroll = 0
+		bodyLines = wrapped
+	}
+
+	titleLeft := styleBrand.Render("⑂ /peer")
+	if st.Title != "" {
+		titleLeft += styleDim.Render(" · ") + styleDrawerTitle.Render(st.Title)
+	}
+	var titleHint string
+	if st.Loading {
+		titleHint = styleRunBadge.Render(spin + " working…")
+	} else if scrollable {
+		titleHint = styleDim.Render("Esc dismiss · Ctrl+↑/↓")
+	} else {
+		titleHint = styleDim.Render("Esc dismiss")
+	}
+
+	headerRow := "  " + titleLeft
+	if gap := innerW - lipgloss.Width(titleLeft) - lipgloss.Width(titleHint); gap >= 2 {
+		headerRow = "  " + titleLeft + strings.Repeat(" ", gap) + titleHint
+	} else if shortHint := styleDim.Render("Esc"); innerW-lipgloss.Width(titleLeft)-lipgloss.Width(shortHint) >= 2 {
+		gap2 := innerW - lipgloss.Width(titleLeft) - lipgloss.Width(shortHint)
+		headerRow = "  " + titleLeft + strings.Repeat(" ", gap2) + shortHint
+	}
+
+	out := make([]string, 0, len(bodyLines)+3)
+	out = append(out, headerRow)
+	for _, bl := range bodyLines {
+		if bl == "" {
+			out = append(out, "")
+		} else {
+			out = append(out, "  "+bl)
+		}
+	}
+	if scrollNote != "" {
+		out = append(out, "  "+styleDim.Render(truncateDisplay(scrollNote, innerW)))
+	}
+	return out
 }
 
 type peerUpdateDoneMsg struct {
@@ -329,33 +472,50 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 	case "list", "ls":
 		peers, err := m.mgr.Store().ListPeers()
 		if err != nil {
-			m.setErrorToast("Peer list error: " + err.Error())
+			m.showPeerCardErr("list", err.Error())
 			return m, nil
 		}
-		listenerInfo := "listener: off (/peer listen)"
+		var lines []string
 		if m.peerServer != nil {
-			listenerInfo = fmt.Sprintf("listening as %s at %s", m.peerServer.PeerName(), m.peerServer.AdvertisedBaseURL())
+			lines = append(lines, styleToolOK.Render("●")+" "+styleMuted.Render("Listener active: ")+styleBold.Render(m.peerServer.PeerName())+styleDim.Render(" · ")+styleText.Render(m.peerServer.AdvertisedBaseURL()))
+		} else {
+			lines = append(lines, styleDim.Render("○ Listener off · run /peer listen to accept connections"))
 		}
 		if len(peers) == 0 {
-			m.setToast("⑂ No peers registered · " + listenerInfo)
-			return m, nil
+			lines = append(lines, styleMuted.Render("No peers registered yet · use /peer share or /peer add <uri>"))
+		} else {
+			lines = append(lines, "")
+			for _, p := range peers {
+				addr := p.URL
+				if addr == "" {
+					addr = "inbound-only"
+				}
+				meta := ""
+				if !p.LastSeenAt.IsZero() {
+					if age := relativeAge(p.LastSeenAt); age != "" {
+						if age == "now" {
+							meta = " · seen just now"
+						} else {
+							meta = " · seen " + age + " ago"
+						}
+					}
+				}
+				lines = append(lines, styleBrand.Render("@"+p.Name)+"  "+styleMuted.Render(addr)+styleDim.Render(meta))
+			}
+			lines = append(lines, styleDim.Render("Commands: /peer ping · /peer tasks <name> · /peer view <name> · /fork @<name>"))
 		}
-		var names []string
-		for _, p := range peers {
-			names = append(names, "@"+p.Name)
-		}
-		m.setToast(fmt.Sprintf("⑂ Peers (%d): %s · %s", len(peers), strings.Join(names, ", "), listenerInfo))
+		m.showPeerCard(fmt.Sprintf("list (%d)", len(peers)), lines)
 		return m, nil
 
 	case "listen":
 		if len(fields) > 1 && strings.EqualFold(fields[1], "off") {
 			if !m.hasExclusiveLock {
-				m.setErrorToast("Cannot stop peer listener: another dxh instance holds the database lock")
+				m.showPeerCardErr("listen", "Cannot stop peer listener: another dxh instance holds the database lock")
 				return m, nil
 			}
 			m.stopPeerServer()
 			_ = m.mgr.Store().SetSetting(settingPeerListenEnabled, "0")
-			m.setToast("⑂ Peer listener stopped (auto-start disabled)")
+			m.showPeerCard("listen", []string{styleDim.Render("○ Peer listener stopped (auto-start disabled)")})
 			return m, nil
 		}
 		addr := ""
@@ -364,45 +524,53 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		}
 		srv, err := m.ensurePeerServer(addr)
 		if err != nil {
-			m.setErrorToast("Peer listen error: " + err.Error())
+			m.showPeerCardErr("listen", err.Error())
 			return m, nil
 		}
 		_ = m.mgr.Store().SetSetting(settingPeerListenEnabled, "1")
-		m.setToast(fmt.Sprintf("⑂ Peer listener active: %s (%s)", srv.PeerName(), srv.AdvertisedBaseURL()))
+		m.showPeerCard("listen", []string{
+			styleToolOK.Render("●") + " " + styleText.Render("Peer listener active: ") + styleBold.Render(srv.PeerName()),
+			styleMuted.Render("URL: ") + styleText.Render(srv.AdvertisedBaseURL()),
+			styleDim.Render("Auto-start enabled · run /peer share to mint a 10m one-time invite"),
+		})
 		return m, nil
 
 	case "share":
 		srv, err := m.ensurePeerServer("")
 		if err != nil {
-			m.setErrorToast("Peer share error: " + err.Error())
+			m.showPeerCardErr("share", err.Error())
 			return m, nil
 		}
 		_ = m.mgr.Store().SetSetting(settingPeerListenEnabled, "1")
 		uri, _, err := srv.MintInvite(peer.DefaultInviteTTL)
 		if err != nil {
-			m.setErrorToast("Mint invite error: " + err.Error())
+			m.showPeerCardErr("share", err.Error())
 			return m, nil
 		}
 		copied := ""
 		if clipboardWriter(uri) == nil {
-			copied = " (copied)"
+			copied = " · copied to clipboard"
 		}
-		// Display only in user's TUI toast/log — never injected into any agent session transcript.
-		m.setToast(fmt.Sprintf("⑂ 10m one-time invite%s: %s", copied, uri))
+		// Display only in user's TUI card — never injected into any agent session transcript.
+		m.showPeerCard("share", []string{
+			styleToolOK.Render("✓") + " " + styleText.Render("10m one-time invite") + styleDim.Render(copied),
+			uri,
+			styleDim.Render("On another machine run: /peer add <uri>"),
+		})
 		return m, nil
 
 	case "add":
 		if len(fields) < 2 {
-			m.setErrorToast("Usage: /peer add dxh-peer://<name>@<host>:<port>#<token>")
+			m.showPeerCardErr("add", "Usage: /peer add dxh-peer://<name>@<host>:<port>#<token>")
 			return m, nil
 		}
 		rawURI := fields[1]
 		inv, err := peer.ParseInviteURI(rawURI)
 		if err != nil {
-			m.setErrorToast("Invalid invite URI: " + err.Error())
+			m.showPeerCardErr("add", "Invalid invite URI: "+err.Error())
 			return m, nil
 		}
-		m.setToast(fmt.Sprintf("⑂ Pairing with @%s…", inv.Name))
+		m.showPeerCardLoading("add", fmt.Sprintf("Pairing with @%s…", inv.Name))
 		return m, m.pairPeerCmd(inv)
 
 	case "ping":
@@ -410,12 +578,16 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		if len(fields) > 1 {
 			name = strings.TrimPrefix(fields[1], "@")
 		}
-		m.setToast("⑂ Pinging peer(s)…")
+		title := "ping"
+		if name != "" {
+			title = "ping · @" + name
+		}
+		m.showPeerCardLoading(title, "Pinging peer(s)…")
 		return m, m.pingPeersCmd(name)
 
 	case "view", "attach":
 		if len(fields) < 2 {
-			m.setErrorToast("Usage: /peer view <peer-name> [task-id]")
+			m.showPeerCardErr("view", "Usage: /peer view <peer-name> [task-id]")
 			return m, nil
 		}
 		name := strings.TrimPrefix(fields[1], "@")
@@ -423,20 +595,23 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		if len(fields) > 2 {
 			taskID = fields[2]
 		}
+		if m.peerCard != nil {
+			m.peerCard.Visible = false
+		}
 		return m, m.enterPeerView(name, taskID)
 
 	case "tasks":
 		if len(fields) < 2 {
-			m.setErrorToast("Usage: /peer tasks <peer-name>")
+			m.showPeerCardErr("tasks", "Usage: /peer tasks <peer-name>")
 			return m, nil
 		}
 		name := strings.TrimPrefix(fields[1], "@")
-		m.setToast(fmt.Sprintf("⑂ Fetching tasks on @%s…", name))
+		m.showPeerCardLoading("tasks · @"+name, fmt.Sprintf("Fetching tasks on @%s…", name))
 		return m, m.listPeerTasksCmd(name)
 
 	case "update":
 		if len(fields) < 2 {
-			m.setErrorToast("Usage: /peer update <peer-name> [vX.Y.Z|check|force]")
+			m.showPeerCardErr("update", "Usage: /peer update <peer-name> [vX.Y.Z|check|force]")
 			return m, nil
 		}
 		name := strings.TrimPrefix(fields[1], "@")
@@ -451,30 +626,30 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 				req.TargetVersion = tok
 			}
 		}
-		m.setToast(fmt.Sprintf("⑂ Updating @%s…", name))
+		m.showPeerCardLoading("update · @"+name, fmt.Sprintf("Updating @%s…", name))
 		return m, m.updatePeerCmd(name, req)
 
 	case "remove", "rm", "delete":
 		if len(fields) < 2 {
-			m.setErrorToast("Usage: /peer remove <peer-name>")
+			m.showPeerCardErr("remove", "Usage: /peer remove <peer-name>")
 			return m, nil
 		}
 		name := strings.TrimPrefix(fields[1], "@")
 		ok, err := m.mgr.Store().DeletePeerByName(name)
 		if err != nil {
-			m.setErrorToast("Remove peer error: " + err.Error())
+			m.showPeerCardErr("remove", err.Error())
 			return m, nil
 		}
 		if !ok {
-			m.setErrorToast(fmt.Sprintf("Peer %q not found", name))
+			m.showPeerCardErr("remove", fmt.Sprintf("Peer %q not found", name))
 			return m, nil
 		}
 		m.refreshCachedPeers()
-		m.setToast(fmt.Sprintf("⑂ Removed & revoked @%s", name))
+		m.showPeerCard("remove", []string{styleToolOK.Render("✓") + " " + styleText.Render(fmt.Sprintf("Removed & revoked @%s", name))})
 		return m, nil
 
 	default:
-		m.setErrorToast("Usage: /peer [view <name> [id]|list|listen [addr|off]|share|add <uri>|ping [name]|tasks <name>|update <name>|remove <name>]")
+		m.showPeerCardErr("usage", "/peer [list|listen [addr|off]|share|add <uri>|ping [name]|tasks <name>|view <name> [id]|update <name>|remove <name>]")
 		return m, nil
 	}
 }
@@ -578,7 +753,7 @@ func (m *Model) pingPeersCmd(targetName string) tea.Cmd {
 				parts = append(parts, fmt.Sprintf("✓ @%s v%s (%v)", p.Name, strings.TrimPrefix(info.DXHVersion, "v"), time.Since(t0).Round(time.Millisecond)))
 			}
 		}
-		return peerPingDoneMsg{summary: strings.Join(parts, " · ")}
+		return peerPingDoneMsg{summary: strings.Join(parts, " · "), lines: parts}
 	}
 }
 

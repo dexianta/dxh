@@ -921,3 +921,222 @@ func TestSaveUploadedImagesValidation(t *testing.T) {
 		t.Fatalf("expected >%d images to be rejected", maxUploadedImages)
 	}
 }
+
+func TestRemotePinnedFoldersSyncAndToggle(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	dirA := filepath.Join(t.TempDir(), "alpha")
+	dirB := filepath.Join(t.TempDir(), "beta")
+	dirArchived := filepath.Join(t.TempDir(), "archived")
+	// Pin alpha first, then beta, then an archived folder (archived should be excluded).
+	if !mgr.ToggleFolderPin(dirA) {
+		t.Fatal("expected alpha pinned")
+	}
+	time.Sleep(5 * time.Millisecond)
+	if !mgr.ToggleFolderPin(dirB) {
+		t.Fatal("expected beta pinned")
+	}
+	time.Sleep(5 * time.Millisecond)
+	if !mgr.ToggleFolderPin(dirArchived) {
+		t.Fatal("expected archived pinned")
+	}
+	if !mgr.ToggleFolderArchive(dirArchived) {
+		t.Fatal("expected archived folder archived")
+	}
+
+	task, err := mgr.CreateTask("t1", core.HarnessClaude, dirA)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	agent, err := StartAgent(mgr, AgentConfig{
+		ServerURL:     ts.URL,
+		DefaultTaskID: task.ID,
+		DefaultCwd:    dirA,
+	})
+	if err != nil {
+		t.Fatalf("start agent: %v", err)
+	}
+	defer agent.Stop()
+
+	deadline := time.Now().Add(5 * time.Second)
+	var shareURL string
+	for time.Now().Before(deadline) {
+		if st := agent.Status(); st.Connected && st.ShareURL != "" {
+			shareURL = st.ShareURL
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if shareURL == "" {
+		t.Fatalf("agent did not register")
+	}
+	tunnelID, secret := parseShareURL(t, shareURL)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/client?tunnel=" + tunnelID
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial client: %v", err)
+	}
+	defer conn.CloseNow()
+
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
+		t.Fatalf("write auth: %v", err)
+	}
+	_ = waitForClientType(t, conn, "auth_ok", nil)
+	syncEnv := waitForClientType(t, conn, "state_sync", nil)
+	if len(syncEnv.PinnedFolders) != 2 || syncEnv.PinnedFolders[0] != dirA || syncEnv.PinnedFolders[1] != dirB {
+		t.Fatalf("expected pinned_folders [%q, %q], got %v", dirA, dirB, syncEnv.PinnedFolders)
+	}
+
+	// Unpin alpha from mobile -> persists in manager and broadcasts updated pinned_folders.
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "toggle_folder_pin", ReqID: "pf1", Cwd: dirA}); err != nil {
+		t.Fatal(err)
+	}
+	waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+		return len(e.PinnedFolders) == 1 && e.PinnedFolders[0] == dirB
+	})
+	if _, stillPinned := mgr.PinnedFolders()[dirA]; stillPinned {
+		t.Fatalf("expected %q to be unpinned in manager", dirA)
+	}
+
+	// Unpin last active pinned folder (beta) -> broadcasts empty pinned_folders.
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "toggle_folder_pin", ReqID: "pf2", Cwd: dirB}); err != nil {
+		t.Fatal(err)
+	}
+	waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+		return len(e.PinnedFolders) == 0
+	})
+
+	// Pinning from desktop notifies mobile automatically.
+	if !mgr.ToggleFolderPin(dirA) {
+		t.Fatal("expected desktop re-pin to return true")
+	}
+	waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+		return len(e.PinnedFolders) == 1 && e.PinnedFolders[0] == dirA
+	})
+}
+
+func TestRemoteReadFilePreview(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	root := t.TempDir()
+	subDir := filepath.Join(root, "pkg")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	subFile := filepath.Join(subDir, "hello.go")
+	if err := os.WriteFile(subFile, []byte("package pkg\n\nfunc Hello() string {\n\treturn \"hi\"\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	binFile := filepath.Join(root, "data.bin")
+	if err := os.WriteFile(binFile, []byte{0x00, 0x01, 0x02, 0x03}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	task, err := mgr.CreateTask("t1", core.HarnessClaude, root)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	agent, err := StartAgent(mgr, AgentConfig{
+		ServerURL:     ts.URL,
+		DefaultTaskID: task.ID,
+		DefaultCwd:    root,
+	})
+	if err != nil {
+		t.Fatalf("start agent: %v", err)
+	}
+	defer agent.Stop()
+
+	deadline := time.Now().Add(5 * time.Second)
+	var shareURL string
+	for time.Now().Before(deadline) {
+		if st := agent.Status(); st.Connected && st.ShareURL != "" {
+			shareURL = st.ShareURL
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if shareURL == "" {
+		t.Fatalf("agent did not register")
+	}
+	tunnelID, secret := parseShareURL(t, shareURL)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/client?tunnel=" + tunnelID
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial client: %v", err)
+	}
+	defer conn.CloseNow()
+
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
+		t.Fatal(err)
+	}
+	_ = waitForClientType(t, conn, "auth_ok", nil)
+	_ = waitForClientType(t, conn, "state_sync", nil)
+
+	// 1. Relative path with line range.
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "read_file", ReqID: "f1", TaskID: task.ID, Path: "pkg/hello.go:3-5"}); err != nil {
+		t.Fatal(err)
+	}
+	resp := waitForClientType(t, conn, "file_content", func(e ClientEnvelope) bool { return e.ReqID == "f1" })
+	if !resp.OK || resp.File == nil || resp.File.RelPath != "pkg/hello.go" || resp.File.FocusStart != 3 || resp.File.FocusEnd != 5 || resp.File.TotalLines != 5 {
+		t.Fatalf("unexpected file preview: %+v (file=%+v)", resp, resp.File)
+	}
+
+	// 2. Bare basename resolved inside project folder.
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "read_file", ReqID: "f2", TaskID: task.ID, Path: "hello.go:4"}); err != nil {
+		t.Fatal(err)
+	}
+	resp2 := waitForClientType(t, conn, "file_content", func(e ClientEnvelope) bool { return e.ReqID == "f2" })
+	if !resp2.OK || resp2.File == nil || resp2.File.Path != subFile || resp2.File.FocusStart != 4 {
+		t.Fatalf("expected bare basename resolution to %q, got %+v", subFile, resp2.File)
+	}
+
+	// 3. Directory listing.
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "read_file", ReqID: "f3", TaskID: task.ID, Path: root}); err != nil {
+		t.Fatal(err)
+	}
+	resp3 := waitForClientType(t, conn, "file_content", func(e ClientEnvelope) bool { return e.ReqID == "f3" })
+	if !resp3.OK || resp3.File == nil || !resp3.File.IsDir || len(resp3.File.Entries) < 2 || !resp3.File.Entries[0].IsDir {
+		t.Fatalf("expected directory entries with dirs first, got %+v", resp3.File)
+	}
+
+	// 4. Binary file rejected cleanly.
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "read_file", ReqID: "f4", TaskID: task.ID, Path: binFile}); err != nil {
+		t.Fatal(err)
+	}
+	resp4 := waitForClientType(t, conn, "file_content", func(e ClientEnvelope) bool { return e.ReqID == "f4" })
+	if resp4.OK || !strings.Contains(resp4.Error, "binary") {
+		t.Fatalf("expected binary rejection, got ok=%v err=%q", resp4.OK, resp4.Error)
+	}
+}

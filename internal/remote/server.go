@@ -322,6 +322,8 @@ func (s *Server) pageCSP(r *http.Request) string {
 		// Older Safari doesn't treat ws(s): as covered by 'self'.
 		connect += " wss://" + host + " ws://" + host
 	}
+	// Allow direct Tailscale MagicDNS WSS connections for Tailscale-first routing.
+	connect += " wss://*.ts.net:* wss://*.ts.net"
 	// 'self' covers the page's own script files (the QR scanner loads /jsqr.min.js on demand);
 	// inline scripts are allowed only by hash.
 	scripts := "'self'"

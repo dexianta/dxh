@@ -87,3 +87,82 @@ func TestEscClearsActiveSearchFilter(t *testing.T) {
 		t.Fatalf("Esc while typing should clear the search")
 	}
 }
+
+// Down/Up/Ctrl+N/Ctrl+P/PgDn/PgUp navigate search matches without exiting search mode,
+// and Enter opens the selected match (not just the first one).
+func TestSearchArrowKeysNavigateMatchesAndOpenSelected(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Close)
+
+	for _, name := range []string{"ui first", "ui second", "ui third"} {
+		if _, err := mgr.CreateTask(name, core.HarnessClaude, t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := NewModel(mgr)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m.Update(discoverDoneMsg{})
+	m.mode = modeCatalog
+	m.catalogFolder = ""
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	typeKeys(m, "ui")
+	_, _, flat := m.buildCatalog()
+	if len(flat) != 3 {
+		t.Fatalf("expected 3 matches for 'ui', got %d", len(flat))
+	}
+	if m.catalogCursor != 0 || !m.catalogSearchMode {
+		t.Fatalf("expected cursor=0 in search mode, got cursor=%d search=%v", m.catalogCursor, m.catalogSearchMode)
+	}
+
+	// Down arrow moves to match 1 while keeping search mode active.
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if m.catalogCursor != 1 || !m.catalogSearchMode {
+		t.Fatalf("Down should advance cursor to 1 in search mode, got cursor=%d search=%v", m.catalogCursor, m.catalogSearchMode)
+	}
+
+	// Ctrl+N moves to match 2; Down at the end clamps cleanly.
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if m.catalogCursor != 2 {
+		t.Fatalf("expected cursor clamped at 2, got %d", m.catalogCursor)
+	}
+
+	// Unrelated non-edit key (Left) must not reset cursor back to 0.
+	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if m.catalogCursor != 2 {
+		t.Fatalf("non-editing key must preserve search cursor, got %d", m.catalogCursor)
+	}
+
+	// Up arrow moves back to match 1; Enter opens match 1.
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if m.catalogCursor != 1 {
+		t.Fatalf("Up should move cursor back to 1, got %d", m.catalogCursor)
+	}
+	wantTaskID := flat[1].TaskID
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.mode != modeChat || m.activeTaskID != wantTaskID {
+		t.Fatalf("Enter should open selected match %q, got mode=%v active=%q", wantTaskID, m.mode, m.activeTaskID)
+	}
+
+	// Typing a new character after moving down resets cursor back to 0.
+	m.openCatalog()
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	typeKeys(m, "ui")
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if m.catalogCursor != 1 {
+		t.Fatalf("expected cursor=1 before editing query, got %d", m.catalogCursor)
+	}
+	typeKeys(m, " ")
+	if m.catalogCursor != 0 {
+		t.Fatalf("editing query should reset cursor to 0, got %d", m.catalogCursor)
+	}
+}

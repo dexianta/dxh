@@ -335,6 +335,11 @@ type Model struct {
 	btwBoxEndY int
 	btwRunner  func(context.Context, adapter.BtwOptions, string) (string, error)
 
+	// Persistent `/peer` result card rendered below the composer until dismissed with Esc
+	peerCard     *peerCardState
+	peerCardTopY int
+	peerCardEndY int
+
 	// Ephemeral per-session `!<cmd>` local shell escape state
 	shellByTask  map[string]*shellState
 	shellSeq     int
@@ -1102,61 +1107,87 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case peerPairDoneMsg:
 		if msg.err != nil {
-			m.setErrorToast("Peer pair error: " + msg.err.Error())
+			m.showPeerCardErr("add", msg.err.Error())
 			return m, nil
 		}
 		m.refreshCachedPeers()
 		extra := ""
 		if msg.mutualPaired {
-			extra = " (mutual)"
+			extra = " · mutual"
 		}
-		m.setToast(fmt.Sprintf("⑂ Paired with @%s (%s)%s — use /fork @%s", msg.peerName, msg.peerURL, extra, msg.peerName))
+		ver := ""
+		if msg.dxhVersion != "" {
+			ver = " · v" + strings.TrimPrefix(msg.dxhVersion, "v")
+		}
+		m.showPeerCard("add", []string{
+			styleToolOK.Render("✓") + " " + styleText.Render("Paired with ") + styleBrand.Render("@"+msg.peerName) + styleDim.Render(ver+extra),
+			styleMuted.Render("URL: ") + styleText.Render(msg.peerURL),
+			styleDim.Render(fmt.Sprintf("Run /fork @%s or /peer view %s", msg.peerName, msg.peerName)),
+		})
 		return m, nil
 
 	case peerPingDoneMsg:
 		if msg.err != nil {
-			m.setErrorToast("Peer ping error: " + msg.err.Error())
+			m.showPeerCardErr("ping", msg.err.Error())
 			return m, nil
 		}
-		m.setToast("⑂ " + msg.summary)
+		lines := msg.lines
+		if len(lines) == 0 && msg.summary != "" {
+			lines = []string{msg.summary}
+		}
+		m.showPeerCard("ping", lines)
 		return m, nil
 
 	case peerUpdateDoneMsg:
 		if msg.err != nil {
-			m.setErrorToast(fmt.Sprintf("Peer update (@%s) error: %v", msg.peerName, msg.err))
+			m.showPeerCardErr("update · @"+msg.peerName, msg.err.Error())
 			return m, nil
 		}
 		r := msg.resp
+		var line string
 		switch {
 		case r.Updated && r.Reloading:
-			m.setToast(fmt.Sprintf("⑂ @%s updated v%s → v%s (reloading…)", msg.peerName, strings.TrimPrefix(r.PreviousVersion, "v"), strings.TrimPrefix(r.LatestVersion, "v")))
+			line = styleToolOK.Render("✓") + " " + styleText.Render(fmt.Sprintf("@%s updated v%s → v%s (reloading…)", msg.peerName, strings.TrimPrefix(r.PreviousVersion, "v"), strings.TrimPrefix(r.LatestVersion, "v")))
 		case r.Updated:
-			m.setToast(fmt.Sprintf("⑂ @%s updated v%s → v%s", msg.peerName, strings.TrimPrefix(r.PreviousVersion, "v"), strings.TrimPrefix(r.LatestVersion, "v")))
+			line = styleToolOK.Render("✓") + " " + styleText.Render(fmt.Sprintf("@%s updated v%s → v%s", msg.peerName, strings.TrimPrefix(r.PreviousVersion, "v"), strings.TrimPrefix(r.LatestVersion, "v")))
 		case r.UpToDate:
-			m.setToast(fmt.Sprintf("⑂ @%s is already up to date (v%s)", msg.peerName, strings.TrimPrefix(r.LatestVersion, "v")))
+			line = styleToolOK.Render("✓") + " " + styleText.Render(fmt.Sprintf("@%s is already up to date (v%s)", msg.peerName, strings.TrimPrefix(r.LatestVersion, "v")))
 		default:
-			m.setToast(fmt.Sprintf("⑂ @%s: latest is v%s (current v%s)", msg.peerName, strings.TrimPrefix(r.LatestVersion, "v"), strings.TrimPrefix(r.PreviousVersion, "v")))
+			line = styleMuted.Render(fmt.Sprintf("@%s: latest is v%s (current v%s)", msg.peerName, strings.TrimPrefix(r.LatestVersion, "v"), strings.TrimPrefix(r.PreviousVersion, "v")))
 		}
+		m.showPeerCard("update · @"+msg.peerName, []string{line})
 		return m, nil
 
 	case peerTasksDoneMsg:
 		if msg.err != nil {
-			m.setErrorToast(fmt.Sprintf("Peer tasks (@%s): %v", msg.peerName, msg.err))
+			m.showPeerCardErr("tasks · @"+msg.peerName, msg.err.Error())
 			return m, nil
 		}
 		if len(msg.tasks) == 0 {
-			m.setToast(fmt.Sprintf("⑂ No forked tasks on @%s", msg.peerName))
+			m.showPeerCard("tasks · @"+msg.peerName, []string{styleMuted.Render(fmt.Sprintf("No tasks on @%s", msg.peerName))})
 			return m, nil
 		}
-		var parts []string
+		var lines []string
 		for _, t := range msg.tasks {
-			tag := string(t.State)
+			tag := styleDim.Render("[" + string(t.State) + "]")
 			if t.NeedsInput {
-				tag = "▲ needs_input"
+				tag = styleWarnBadge.Render("[▲ needs_input]")
+			} else if t.State == core.StateRunning {
+				tag = styleRunBadge.Render("[running]")
 			}
-			parts = append(parts, fmt.Sprintf("%s [%s] (%s)", t.TaskID, tag, truncateDisplay(t.Name, 24)))
+			extra := ""
+			if t.SourceRepo != "" {
+				extra = "  " + styleDim.Render(t.SourceRepo)
+				if t.Branch != "" {
+					extra += styleDim.Render(":" + t.Branch)
+				}
+			} else if t.Branch != "" {
+				extra = "  " + styleDim.Render(t.Branch)
+			}
+			lines = append(lines, styleBrand.Render(t.TaskID)+"  "+tag+"  "+styleText.Render(truncateDisplay(t.Name, 36))+extra)
 		}
-		m.setToast(fmt.Sprintf("⑂ @%s: %s · /fork pull @%s <id>", msg.peerName, strings.Join(parts, " | "), msg.peerName))
+		lines = append(lines, styleDim.Render(fmt.Sprintf("Commands: /peer view %s <id> · /fork pull @%s <id>", msg.peerName, msg.peerName)))
+		m.showPeerCard(fmt.Sprintf("tasks · @%s (%d)", msg.peerName, len(msg.tasks)), lines)
 		return m, nil
 
 	case peerStreamConnectedMsg:
@@ -1423,7 +1454,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Click on any rendered link inside the Catalog Peek pane.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
-					if lbl, err := openLink(linkURL); err != nil {
+					cwd := m.activeTaskCwd()
+					if _, _, flat := m.buildCatalog(); m.catalogCursor >= 0 && m.catalogCursor < len(flat) && flat[m.catalogCursor].Cwd != "" {
+						cwd = flat[m.catalogCursor].Cwd
+					}
+					if lbl, err := openLink(resolveClickedLink(linkURL, cwd)); err != nil {
 						m.setErrorToast("Open error: " + err.Error())
 					} else {
 						m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
@@ -1563,10 +1598,14 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
-			// Direct single-click on any Markdown link (file://, PNG screenshots, https://) opens it!
+			// Direct single-click on any Markdown link (file://, inline file paths, PNG screenshots, https://) opens it!
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
-					if lbl, err := openLink(linkURL); err != nil {
+					cwd := m.activeTaskCwd()
+					if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok && snap.Task.Cwd != "" {
+						cwd = snap.Task.Cwd
+					}
+					if lbl, err := openLink(resolveClickedLink(linkURL, cwd)); err != nil {
 						m.setErrorToast("Open error: " + err.Error())
 					} else {
 						m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
@@ -1578,6 +1617,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tea.MouseButtonWheelUp:
 				if m.mode == modeDockInspect && msg.Y > m.chatComposerTopY {
 					m.dockScroll += 3
+				} else if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading && m.peerCardTopY >= 0 && msg.Y >= m.peerCardTopY && msg.Y <= m.peerCardEndY {
+					m.peerCard.Scroll = max(0, m.peerCard.Scroll-3)
 				} else if st := m.activeShell(); st != nil && st.Visible && !st.Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
 					st.Scroll = max(0, st.Scroll-3)
 				} else if st := m.activeBtw(); st != nil && st.Visible && !st.Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
@@ -1588,6 +1629,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tea.MouseButtonWheelDown:
 				if m.mode == modeDockInspect && msg.Y > m.chatComposerTopY {
 					m.dockScroll = max(0, m.dockScroll-3)
+				} else if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading && m.peerCardTopY >= 0 && msg.Y >= m.peerCardTopY && msg.Y <= m.peerCardEndY {
+					m.peerCard.Scroll += 3
 				} else if st := m.activeShell(); st != nil && st.Visible && !st.Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
 					st.Scroll += 3
 				} else if st := m.activeBtw(); st != nil && st.Visible && !st.Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
@@ -2351,11 +2394,37 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	if m.catalogSearchMode {
 		switch msg.String() {
+		case "ctrl+c":
+			return m.requestQuit("Ctrl+C")
 		case "esc":
 			m.catalogSearchMode = false
 			m.catalogQuery = nil
 			m.catalogCursor = 0
 			return m, m.exitCatalogSearch()
+		case "down", "ctrl+n":
+			_, _, flat := m.buildCatalog()
+			if m.catalogCursor < len(flat)-1 {
+				m.catalogCursor++
+			}
+			return m, m.ensureSelectedPeekCmd()
+		case "up", "ctrl+p":
+			if m.catalogCursor > 0 {
+				m.catalogCursor--
+			}
+			return m, m.ensureSelectedPeekCmd()
+		case "pgdown":
+			_, _, flat := m.buildCatalog()
+			if len(flat) > 0 {
+				step := max(1, (m.height-8)/2)
+				m.catalogCursor = min(len(flat)-1, m.catalogCursor+step)
+			}
+			return m, m.ensureSelectedPeekCmd()
+		case "pgup":
+			if m.catalogCursor > 0 {
+				step := max(1, (m.height-8)/2)
+				m.catalogCursor = max(0, m.catalogCursor-step)
+			}
+			return m, m.ensureSelectedPeekCmd()
 		case "enter":
 			m.catalogSearchMode = false
 			// Open the highlighted match straight away (the search clears when you come back).
@@ -2363,8 +2432,12 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m.updateCatalog(msg)
 			}
 		default:
+			prev := string(m.catalogQuery)
 			m.catalogQuery = editLineBuf(m.catalogQuery, msg)
-			m.catalogCursor = 0
+			if string(m.catalogQuery) != prev {
+				m.catalogCursor = 0
+				return m, m.ensureSelectedPeekCmd()
+			}
 		}
 		return m, nil
 	}
@@ -2956,8 +3029,11 @@ func (m *Model) importEntryCmd(e catalogEntry, openRename bool) tea.Cmd {
 
 // --- Chat mode ---
 
-// chatCardVisible reports whether a /btw or shell card is open (Esc closes it first).
+// chatCardVisible reports whether a /peer, /btw, or shell card is open (Esc closes it first).
 func (m *Model) chatCardVisible() bool {
+	if m.peerCard != nil && m.peerCard.Visible {
+		return true
+	}
 	if st := m.activeShell(); st != nil && st.Visible {
 		return true
 	}
@@ -3359,6 +3435,10 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if key == "esc" {
+		if m.peerCard != nil && m.peerCard.Visible {
+			m.peerCard.Visible = false
+			return m, nil
+		}
 		if st := m.activeShell(); st != nil && st.Visible {
 			if st.Running && st.cancel != nil {
 				st.cancel()
@@ -3378,6 +3458,10 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if key == "ctrl+up" {
+		if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading {
+			m.peerCard.Scroll = max(0, m.peerCard.Scroll-3)
+			return m, nil
+		}
 		if st := m.activeShell(); st != nil && st.Visible && !st.Running {
 			st.Scroll = max(0, st.Scroll-3)
 			return m, nil
@@ -3388,6 +3472,10 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if key == "ctrl+down" {
+		if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading {
+			m.peerCard.Scroll += 3
+			return m, nil
+		}
 		if st := m.activeShell(); st != nil && st.Visible && !st.Running {
 			st.Scroll += 3
 			return m, nil
@@ -4115,6 +4203,9 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		if q == "" {
 			if st := m.activeBtw(); st != nil {
 				st.Visible = !st.Visible
+				if st.Visible && m.peerCard != nil {
+					m.peerCard.Visible = false
+				}
 				return m, nil
 			}
 			m.setToast("Usage: /btw <side question>")
@@ -6837,13 +6928,10 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		inputBoxLines = strings.Split(m.renderPendingInputBox(snap.PendingInput, paneWidth), "\n")
 	}
 
-	var btwBoxLines []string
 	m.btwBoxTopY = -1
 	m.btwBoxEndY = -1
-	if st := m.activeBtw(); st != nil && st.Visible {
-		maxBtwBody := min(10, max(3, m.height/3))
-		btwBoxLines = renderBtwBox(st, paneWidth, maxBtwBody, spin)
-	}
+	m.peerCardTopY = -1
+	m.peerCardEndY = -1
 
 	var shellBoxLines []string
 	m.shellBoxTopY = -1
@@ -6858,11 +6946,24 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		reloadBoxLines = m.renderReloadConfirmBox(paneWidth)
 	}
 
-	// Rows an inline panel below the composer may use without pushing the header off-screen
-	// (header + divider + boxes + toast/queue/attachment + composer and rules + 3 prose rows).
-	m.inlinePanelMaxRows = m.height - (2 + len(inputBoxLines) + len(reloadBoxLines) + len(btwBoxLines) + len(shellBoxLines) + min(6, len(snap.QueuedPrompts)) + 2 + 3 + 3)
+	composerLines := m.renderComposer(snap, paneWidth)
+	maxQueuedRows := min(6, max(1, m.height/4))
+	queuedLines := renderQueuedLines(snap, paneWidth, maxQueuedRows)
+	var attachLine string
+	if len(m.attachments) > 0 {
+		attachLine = m.renderAttachmentLine(paneWidth)
+	}
+	attachRows := 0
+	if attachLine != "" {
+		attachRows = 1
+	}
+
+	// Rows an inline panel or result card below the composer may use without pushing the header off-screen.
+	aboveComposerRows := 2 + len(inputBoxLines) + len(reloadBoxLines) + len(shellBoxLines) + len(queuedLines) + attachRows + 1 + len(composerLines) + 1
+	m.inlinePanelMaxRows = m.height - (aboveComposerRows + 3)
 	belowComposerLines := m.renderActiveInlinePanel(paneWidth)
 	m.inlinePanelMaxRows = 0
+	belowCardKind := ""
 	if len(belowComposerLines) == 0 && m.mode == modeChat {
 		if active, prefix, matches := slashDropdownState(string(m.inputRunes)); active && !m.slashHidden {
 			cur := m.slashCursor
@@ -6884,32 +6985,30 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			belowComposerLines = renderMentionDropdown(mQuery, mMatches, cur, mLoading, paneWidth)
 		} else if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(string(m.inputRunes)); argActive && !m.slashHidden {
 			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, 0, paneWidth)
+		} else if m.peerCard != nil && m.peerCard.Visible {
+			availBelow := m.height - aboveComposerRows - 4
+			maxPeerBody := max(2, min(14, availBelow-2))
+			belowComposerLines = renderPeerCard(m.peerCard, paneWidth, maxPeerBody, spin)
+			belowCardKind = "peer"
+		} else if st := m.activeBtw(); st != nil && st.Visible {
+			availBelow := m.height - aboveComposerRows - 4
+			maxBtwBody := max(2, min(12, availBelow-6))
+			belowComposerLines = renderBtwBox(st, paneWidth, maxBtwBody, spin)
+			belowCardKind = "btw"
 		}
 	}
 
-	composerLines := m.renderComposer(snap, paneWidth)
 	footer := m.renderChatFooter(snap, paneWidth, spin)
 	showFooter := len(belowComposerLines) == 0
 	footerPadBottom := showFooter && m.height >= 12
 
-	maxQueuedRows := min(6, max(1, m.height/4))
-	queuedLines := renderQueuedLines(snap, paneWidth, maxQueuedRows)
-
-	var attachLine string
-	if len(m.attachments) > 0 {
-		attachLine = m.renderAttachmentLine(paneWidth)
-	}
-
-	// 2 (header + topDivider) + inputBox + reloadBox + btwBox + shellBox + queued + attach + 1 (composerTopRule, which carries the toast) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer (+ bottom padding)
-	fixedHeight := 2 + len(inputBoxLines) + len(reloadBoxLines) + len(btwBoxLines) + len(shellBoxLines) + len(queuedLines) + 1 + len(composerLines) + 1 + len(belowComposerLines)
+	// 2 (header + topDivider) + inputBox + reloadBox + shellBox + queued + attach + 1 (composerTopRule, which carries the toast) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer (+ bottom padding)
+	fixedHeight := aboveComposerRows + len(belowComposerLines)
 	if showFooter {
 		fixedHeight++
 		if footerPadBottom {
 			fixedHeight++
 		}
-	}
-	if attachLine != "" {
-		fixedHeight++
 	}
 
 	// Render docked status blocks (live subagents + parked shelf) directly below the composer
@@ -7094,11 +7193,6 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	if len(reloadBoxLines) > 0 {
 		out = append(out, reloadBoxLines...)
 	}
-	if len(btwBoxLines) > 0 {
-		m.btwBoxTopY = len(out)
-		out = append(out, btwBoxLines...)
-		m.btwBoxEndY = len(out) - 1
-	}
 	if len(shellBoxLines) > 0 {
 		m.shellBoxTopY = len(out)
 		out = append(out, shellBoxLines...)
@@ -7119,7 +7213,18 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	out = append(out, composerBottomRule)
 	m.dockTopY, m.dockEndY = 0, -1
 	if len(belowComposerLines) > 0 {
-		out = append(out, belowComposerLines...)
+		switch belowCardKind {
+		case "btw":
+			m.btwBoxTopY = len(out)
+			out = append(out, belowComposerLines...)
+			m.btwBoxEndY = len(out) - 1
+		case "peer":
+			m.peerCardTopY = len(out)
+			out = append(out, belowComposerLines...)
+			m.peerCardEndY = len(out) - 1
+		default:
+			out = append(out, belowComposerLines...)
+		}
 	} else {
 		if len(dockLines) > 0 {
 			m.dockTopY = len(out)

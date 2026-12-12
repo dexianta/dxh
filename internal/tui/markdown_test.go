@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -164,5 +166,49 @@ func TestRenderMarkdownBlocksTableChecklistCodeAndStreaming(t *testing.T) {
 				t.Fatalf("width=%d: line %d exceeded max width %d (got %d): %q", w, i, w+2, lw, stripANSI(ln))
 			}
 		}
+	}
+}
+
+func TestInlineCodeFilePathsClickable(t *testing.T) {
+	lines := renderMarkdownProse("Updated `internal/tui/app.go:42` and ran `/reload` (see `console.log`, `v0.2.75`).", 120)
+	if len(lines) == 0 {
+		t.Fatal("expected rendered line")
+	}
+	plain := stripANSI(lines[0])
+	col := strings.Index(plain, "internal/tui/app.go:42")
+	if col < 0 {
+		t.Fatalf("missing inline file path in %q", plain)
+	}
+	if got, ok := extractOSC8LinkAt(lines[0], col+2); !ok || got != "internal/tui/app.go:42" {
+		t.Fatalf("expected inline file path to be clickable OSC 8 link, got ok=%v url=%q", ok, got)
+	}
+	for _, nonFile := range []string{"/reload", "console.log", "v0.2.75"} {
+		c := strings.Index(plain, nonFile)
+		if c < 0 {
+			t.Fatalf("missing %q in %q", nonFile, plain)
+		}
+		if got, ok := extractOSC8LinkAt(lines[0], c+1); ok {
+			t.Fatalf("non-file %q should not be clickable, got url=%q", nonFile, got)
+		}
+	}
+
+	// Verify resolveClickedLink resolves relative paths and basenames against cwd.
+	root := t.TempDir()
+	sub := filepath.Join(root, "internal", "tui")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(sub, "app.go")
+	if err := os.WriteFile(target, []byte("package tui\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveClickedLink("internal/tui/app.go:42", root); got != "file://"+target {
+		t.Fatalf("expected relative path resolution to %q, got %q", "file://"+target, got)
+	}
+	if got := resolveClickedLink("app.go:42", root); got != "file://"+target {
+		t.Fatalf("expected basename resolution to %q, got %q", "file://"+target, got)
+	}
+	if got := resolveClickedLink("https://example.com/a", root); got != "https://example.com/a" {
+		t.Fatalf("expected web URL unchanged, got %q", got)
 	}
 }

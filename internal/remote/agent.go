@@ -53,15 +53,18 @@ type AgentConfig struct {
 	// the caller can persist it.
 	Identity   Identity
 	OnIdentity func(Identity)
+	// DirectTLS optionally overrides automatic Tailscale HTTPS direct listener setup (used by tests).
+	DirectTLS *DirectTLSConfig
 }
 
 // Identity is what makes a share link stable: the tunnel ID and secrets the relay knows this
-// host by (plus the port in local mode).
+// host by (plus the port in local mode and optional Tailscale direct listener port).
 type Identity struct {
 	TunnelID        string `json:"tunnel_id,omitempty"`
 	ClientSecret    string `json:"client_secret,omitempty"`
 	ReconnectSecret string `json:"reconnect_secret,omitempty"`
 	LocalPort       int    `json:"local_port,omitempty"`
+	DirectPort      int    `json:"direct_port,omitempty"`
 }
 
 // AgentStatus is an immutable snapshot of the live remote tunnel for TUI rendering.
@@ -70,6 +73,7 @@ type AgentStatus struct {
 	Connected   bool
 	LocalMode   bool
 	ServerURL   string
+	DirectURL   string
 	TunnelID    string
 	ShareURL    string
 	ClientCount int
@@ -78,27 +82,33 @@ type AgentStatus struct {
 	Warning string
 }
 
-// Agent bridges a local manager.Manager to a remote relay Server over an outbound WebSocket.
+// Agent bridges a local manager.Manager to a remote relay Server over an outbound WebSocket,
+// and optionally serves a direct Tailscale HTTPS WebSocket for low-latency peer connections.
 type Agent struct {
 	mgr *manager.Manager
 	cfg AgentConfig
 
-	mu              sync.RWMutex
-	status          AgentStatus
-	defaultTaskID   string
-	tunnelID        string
-	clientSecret    string
-	reconnectSecret string
-	localPort       int // local-mode listen port (persisted so local links survive restarts)
-	hostName        string
+	mu               sync.RWMutex
+	status           AgentStatus
+	defaultTaskID    string
+	tunnelID         string
+	clientSecret     string
+	reconnectSecret  string
+	localPort        int    // local-mode listen port (persisted so local links survive restarts)
+	directPort       int    // Tailscale direct TLS listen port (persisted across restarts)
+	directURL        string // e.g. "https://macbook-pro.tail3bebb9.ts.net:18789"
+	relayClientCount int
+	hostName         string
 
 	// Per-client state & active outbound channel.
-	connMu       sync.Mutex
-	wsSendCh     chan []byte
-	wsRevokeCh   chan struct{}
-	clientTasks  map[string]string // clientID -> selected taskID
-	discovered   []discover.Session
-	discoveredAt time.Time
+	connMu        sync.Mutex
+	wsSendCh      chan []byte
+	wsRevokeCh    chan struct{}
+	clientTasks   map[string]string        // clientID -> selected taskID
+	directClients map[string]*directClient // "ts:<id>" -> direct Tailscale WS client
+	directHTTP    *http.Server
+	discovered    []discover.Session
+	discoveredAt  time.Time
 
 	localServer *Server
 	localHTTP   *http.Server
@@ -148,7 +158,9 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		reconnectSecret: reconnSec,
 		tunnelID:        tunnelID,
 		hostName:        hostName,
+		directPort:      cfg.Identity.DirectPort,
 		clientTasks:     make(map[string]string),
+		directClients:   make(map[string]*directClient),
 		ctx:             ctx,
 		cancel:          cancel,
 	}
@@ -206,6 +218,16 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 	go a.connectLoop()
 	go a.updateLoop()
 
+	// Start a direct Tailscale HTTPS listener in the background whenever running against a
+	// non-loopback relay (or when explicitly configured via DirectTLS in tests).
+	if cfg.DirectTLS != nil || (serverURL != "" && !isLoopbackServerURL(serverURL)) {
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			a.startDirectTailscaleListener()
+		}()
+	}
+
 	a.emitStatus()
 	a.persistIdentity()
 	return a, nil
@@ -215,7 +237,13 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 func (a *Agent) CurrentIdentity() Identity {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return Identity{TunnelID: a.tunnelID, ClientSecret: a.clientSecret, ReconnectSecret: a.reconnectSecret, LocalPort: a.localPort}
+	return Identity{
+		TunnelID:        a.tunnelID,
+		ClientSecret:    a.clientSecret,
+		ReconnectSecret: a.reconnectSecret,
+		LocalPort:       a.localPort,
+		DirectPort:      a.directPort,
+	}
 }
 
 func (a *Agent) persistIdentity() {
@@ -257,12 +285,15 @@ func (a *Agent) Rotate() (string, error) {
 	}
 	tid := a.tunnelID
 	baseURL := a.status.ServerURL
+	a.relayClientCount = 0
 	a.status.ClientCount = 0
 	if tid != "" && baseURL != "" {
 		a.status.ShareURL = fmt.Sprintf("%s/r/%s#%s", strings.TrimRight(baseURL, "/"), tid, newSec)
 	}
 	shareURL := a.status.ShareURL
 	a.mu.Unlock()
+
+	a.closeAllDirectClients("Remote link rotated by host")
 
 	a.connMu.Lock()
 	a.clientTasks = make(map[string]string)
@@ -286,7 +317,9 @@ func (a *Agent) Stop() {
 		a.connMu.Lock()
 		a.stopping = true
 		revokeCh := a.wsRevokeCh
+		directHTTP := a.directHTTP
 		a.connMu.Unlock()
+		a.closeAllDirectClients("Host disconnected")
 		if revokeCh != nil {
 			select {
 			case revokeCh <- struct{}{}:
@@ -299,6 +332,11 @@ func (a *Agent) Stop() {
 			}
 		}
 		a.cancel()
+		if directHTTP != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = directHTTP.Shutdown(ctx)
+			cancel()
+		}
 		if a.localHTTP != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = a.localHTTP.Shutdown(ctx)
@@ -411,8 +449,15 @@ func (a *Agent) runOneConnection() (bool, error) {
 		if a.wsSendCh == sendCh {
 			a.wsSendCh = nil
 			a.wsRevokeCh = nil
+			for cid := range a.clientTasks {
+				if _, isDirect := a.directClients[cid]; !isDirect {
+					delete(a.clientTasks, cid)
+				}
+			}
 		}
+		directCount := len(a.directClients)
 		a.connMu.Unlock()
+		a.updateClientCount(directCount, true, 0)
 	}()
 
 	writerDone := make(chan struct{})
@@ -473,6 +518,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 		switch env.Type {
 		case "registered":
 			wasConnected = true
+			a.connMu.Lock()
+			directCount := len(a.directClients)
+			a.connMu.Unlock()
 			a.mu.Lock()
 			if env.TunnelID != "" {
 				a.tunnelID = env.TunnelID
@@ -484,15 +532,20 @@ func (a *Agent) runOneConnection() (bool, error) {
 			} else if a.tunnelID != "" && a.status.ServerURL != "" {
 				a.status.ShareURL = fmt.Sprintf("%s/r/%s#%s", strings.TrimRight(a.status.ServerURL, "/"), a.tunnelID, a.clientSecret)
 			}
-			a.status.ClientCount = env.ClientCount
+			a.relayClientCount = env.ClientCount
+			a.status.ClientCount = env.ClientCount + directCount
 			a.status.LastError = ""
 			a.mu.Unlock()
 			a.emitStatus()
 			a.persistIdentity() // the relay confirmed (or assigned) our tunnel ID
 
 		case "client_joined":
+			a.connMu.Lock()
+			directCount := len(a.directClients)
+			a.connMu.Unlock()
 			a.mu.Lock()
-			a.status.ClientCount = env.ClientCount
+			a.relayClientCount = env.ClientCount
+			a.status.ClientCount = env.ClientCount + directCount
 			defTask := a.defaultTaskID
 			a.mu.Unlock()
 			a.emitStatus()
@@ -510,10 +563,12 @@ func (a *Agent) runOneConnection() (bool, error) {
 		case "client_left":
 			a.connMu.Lock()
 			delete(a.clientTasks, env.ClientID)
+			directCount := len(a.directClients)
 			a.connMu.Unlock()
 
 			a.mu.Lock()
-			a.status.ClientCount = env.ClientCount
+			a.relayClientCount = env.ClientCount
+			a.status.ClientCount = env.ClientCount + directCount
 			a.mu.Unlock()
 			a.emitStatus()
 
@@ -589,7 +644,7 @@ func (a *Agent) updateLoop() {
 
 func (a *Agent) refreshDiscoveredFromDisk() bool {
 	a.connMu.Lock()
-	hasClients := a.wsSendCh != nil && len(a.clientTasks) > 0
+	hasClients := (a.wsSendCh != nil || len(a.directClients) > 0) && len(a.clientTasks) > 0
 	disc := append([]discover.Session(nil), a.discovered...)
 	a.connMu.Unlock()
 	if !hasClients || len(disc) == 0 {
@@ -683,8 +738,7 @@ func (a *Agent) buildTaskView(snap manager.TaskSnapshot) TaskView {
 
 func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 	a.connMu.Lock()
-	ch := a.wsSendCh
-	if ch == nil || len(a.clientTasks) == 0 {
+	if (a.wsSendCh == nil && len(a.directClients) == 0) || len(a.clientTasks) == 0 {
 		a.connMu.Unlock()
 		return
 	}
@@ -694,7 +748,12 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 	}
 	a.connMu.Unlock()
 
+	a.mu.RLock()
+	directURL := a.directURL
+	a.mu.RUnlock()
+
 	sessions, folders := a.buildSessionList()
+	pinnedFolders := a.orderedPinnedFolders()
 	parked := a.buildParkedList()
 	taskCache := make(map[string]*TaskView)
 
@@ -712,11 +771,13 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 			}
 		}
 		a.sendToClient(cid, ClientEnvelope{
-			Type:     "task_update",
-			Sessions: sessions,
-			Folders:  folders,
-			Parked:   parked,
-			Task:     tv,
+			Type:          "task_update",
+			DirectURL:     directURL,
+			Sessions:      sessions,
+			Folders:       folders,
+			PinnedFolders: pinnedFolders,
+			Parked:        parked,
+			Task:          tv,
 		})
 	}
 }
@@ -725,12 +786,14 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 	a.mu.RLock()
 	defTask := a.defaultTaskID
 	hostName := a.hostName
+	directURL := a.directURL
 	a.mu.RUnlock()
 
 	if selectedTaskID == "" {
 		selectedTaskID = defTask
 	}
 	sessions, folders := a.buildSessionList()
+	pinnedFolders := a.orderedPinnedFolders()
 	parked := a.buildParkedList()
 	var tv *TaskView
 	if selectedTaskID != "" {
@@ -763,7 +826,9 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 		HostName:      hostName,
 		DXHVersion:    core.Version,
 		DefaultTaskID: selectedTaskID,
+		DirectURL:     directURL,
 		Folders:       folders,
+		PinnedFolders: pinnedFolders,
 		Sessions:      sessions,
 		Parked:        parked,
 		Task:          tv,
@@ -1128,6 +1193,71 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Marked unread")
 		}
 
+	case "toggle_folder_pin":
+		cwd := strings.TrimSpace(msg.Cwd)
+		if cwd == "" {
+			if msg.ReqID != "" {
+				a.sendActionResult(clientID, msg.ReqID, false, "cwd is required", "", "")
+			}
+			return
+		}
+		cwd = filepath.Clean(cwd)
+		pinned := a.mgr.ToggleFolderPin(cwd)
+		label := shortFolder(cwd)
+		if label == "" {
+			label = cwd
+		}
+		if msg.ReqID != "" {
+			toast := "Unpinned " + label
+			if pinned {
+				toast = "★ Pinned " + label
+			}
+			a.sendActionResult(clientID, msg.ReqID, true, "", "", toast)
+		}
+
+	case "read_file":
+		reqPath := strings.TrimSpace(msg.Path)
+		if reqPath == "" {
+			reqPath = strings.TrimSpace(msg.Cwd)
+		}
+		taskID := strings.TrimSpace(msg.TaskID)
+		a.spawn(func() {
+			cwd := strings.TrimSpace(msg.Cwd)
+			var recentPaths []string
+			if taskID == "" {
+				a.connMu.Lock()
+				taskID = a.clientTasks[clientID]
+				a.connMu.Unlock()
+			}
+			if taskID != "" {
+				if snap, ok := a.mgr.Snapshot(taskID); ok {
+					if cwd == "" {
+						cwd = snap.Task.Cwd
+					}
+					recentPaths = collectRecentTaskPaths(snap)
+				}
+			}
+			if cwd == "" {
+				cwd = a.cfg.DefaultCwd
+			}
+			fv, err := readFileForRemote(reqPath, cwd, recentPaths)
+			if err != nil {
+				a.sendToClient(clientID, ClientEnvelope{
+					Type:  "file_content",
+					ReqID: msg.ReqID,
+					OK:    false,
+					Error: err.Error(),
+				})
+				return
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:  "file_content",
+				ReqID: msg.ReqID,
+				OK:    true,
+				File:  fv,
+			})
+		})
+
 	case "refresh":
 		a.spawn(func() {
 			a.refreshDiscovered()
@@ -1197,14 +1327,22 @@ func (a *Agent) sendActionResult(clientID, reqID string, ok bool, errMsg, taskID
 
 func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) {
 	a.connMu.Lock()
+	dc := a.directClients[clientID]
 	ch := a.wsSendCh
 	a.connMu.Unlock()
-	if ch == nil {
+	if dc == nil && ch == nil {
 		return
 	}
 	raw, ok := fitClientPayload(payload, maxHostSendBytes-hostEnvelopeSlack)
 	if !ok {
 		return // still too large even after trimming; skipping beats a relay disconnect loop
+	}
+	if dc != nil {
+		select {
+		case dc.sendCh <- raw:
+		default:
+		}
+		return
 	}
 	trySendJSON(ch, HostEnvelope{
 		Type:     "relay",
@@ -1431,12 +1569,63 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 	if a.cfg.DefaultCwd != "" {
 		folderSet[a.cfg.DefaultCwd] = struct{}{}
 	}
+	for _, pf := range a.orderedPinnedFolders() {
+		folderSet[pf] = struct{}{}
+	}
 	folders := make([]string, 0, len(folderSet))
 	for f := range folderSet {
 		folders = append(folders, f)
 	}
 	sort.Strings(folders)
 	return out, folders
+}
+
+// orderedPinnedFolders returns active (non-archived) pinned folder paths in the same
+// stable pin-time order used by desktop Catalog folder tabs.
+func (a *Agent) orderedPinnedFolders() []string {
+	pinned := a.mgr.PinnedFolders()
+	if len(pinned) == 0 {
+		return nil
+	}
+	archived := a.mgr.ArchivedFolders()
+	type entry struct {
+		cwd string
+		at  time.Time
+	}
+	list := make([]entry, 0, len(pinned))
+	for raw, at := range pinned {
+		cwd := strings.TrimSpace(raw)
+		if cwd == "" {
+			continue
+		}
+		cwd = filepath.Clean(cwd)
+		if _, isArch := archived[cwd]; isArch {
+			continue
+		}
+		if _, isArch := archived[raw]; isArch {
+			continue
+		}
+		list = append(list, entry{cwd: cwd, at: at})
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].at.Equal(list[j].at) {
+			return list[i].at.Before(list[j].at)
+		}
+		return list[i].cwd < list[j].cwd
+	})
+	out := make([]string, 0, len(list))
+	seen := make(map[string]struct{}, len(list))
+	for _, e := range list {
+		if _, dup := seen[e.cwd]; dup {
+			continue
+		}
+		seen[e.cwd] = struct{}{}
+		out = append(out, e.cwd)
+	}
+	return out
 }
 
 func snapshotPreview(s manager.TaskSnapshot) (msg, role string) {

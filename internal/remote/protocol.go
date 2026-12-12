@@ -71,6 +71,7 @@ type ClientEnvelope struct {
 	Name        string              `json:"name,omitempty"`
 	Harness     core.Harness        `json:"harness,omitempty"`
 	Cwd         string              `json:"cwd,omitempty"`
+	Path        string              `json:"path,omitempty"`
 	Prompt      string              `json:"prompt,omitempty"`
 	NativeID    string              `json:"native_id,omitempty"`
 	QuestionAt  string              `json:"question_at,omitempty"`
@@ -88,10 +89,39 @@ type ClientEnvelope struct {
 
 	// State sync fields (host -> client).
 	DefaultTaskID string           `json:"default_task_id,omitempty"`
+	DirectURL     string           `json:"direct_url,omitempty"`
 	Folders       []string         `json:"folders,omitempty"`
+	PinnedFolders []string         `json:"pinned_folders,omitempty"`
 	Sessions      []SessionSummary `json:"sessions,omitempty"`
 	Parked        []ParkedItemView `json:"parked,omitempty"`
 	Task          *TaskView        `json:"task,omitempty"`
+	File          *FileContentView `json:"file,omitempty"`
+}
+
+// FileEntryView represents one entry inside a directory preview sent to mobile clients.
+type FileEntryView struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	IsDir bool   `json:"is_dir,omitempty"`
+	Size  int64  `json:"size,omitempty"`
+}
+
+// FileContentView carries a read-only file or directory preview for mobile code/doc review.
+type FileContentView struct {
+	Path       string          `json:"path"`
+	RelPath    string          `json:"rel_path,omitempty"`
+	Name       string          `json:"name"`
+	Content    string          `json:"content,omitempty"`
+	StartLine  int             `json:"start_line,omitempty"`
+	FocusStart int             `json:"focus_start,omitempty"`
+	FocusEnd   int             `json:"focus_end,omitempty"`
+	TotalLines int             `json:"total_lines,omitempty"`
+	Size       int64           `json:"size,omitempty"`
+	Truncated  bool            `json:"truncated,omitempty"`
+	IsDir      bool            `json:"is_dir,omitempty"`
+	Entries    []FileEntryView `json:"entries,omitempty"`
+	MimeType   string          `json:"mime_type,omitempty"`
+	ImageData  string          `json:"image_data,omitempty"`
 }
 
 // ImageUpload carries a client-compressed image uploaded from mobile to the host.

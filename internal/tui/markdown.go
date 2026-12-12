@@ -1,9 +1,13 @@
 package tui
 
 import (
+	"fmt"
+	"io/fs"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"unicode"
@@ -369,7 +373,11 @@ func parseInlineMarkdown(s string, base mdStyleMask) []mdRun {
 				if ticks >= 2 && len(code) >= 2 && code[0] == ' ' && code[len(code)-1] == ' ' && strings.TrimSpace(code) != "" {
 					code = code[1 : len(code)-1]
 				}
-				runs = append(runs, mdRun{text: code, style: base | mdStyleCode})
+				linkURL := ""
+				if looksLikeInlineFilePath(code) {
+					linkURL = strings.TrimSpace(code)
+				}
+				runs = append(runs, mdRun{text: code, style: base | mdStyleCode, url: linkURL})
 				i = end + ticks
 				continue
 			}
@@ -1026,6 +1034,174 @@ func stripSGR(s string) string {
 	return b.String()
 }
 
+var (
+	reInlineLineSuffix  = regexp.MustCompile(`(?i)(?:#L?\d+(?:-L?\d+)?|:\d+(?:-\d+|:\d+)?)$`)
+	reInlineVersionOnly = regexp.MustCompile(`^\d+(?:\.\d+)+$`)
+	knownInlineFileExts = map[string]struct{}{
+		"go": {}, "ts": {}, "tsx": {}, "js": {}, "jsx": {}, "mjs": {}, "cjs": {}, "mts": {}, "cts": {},
+		"py": {}, "rs": {}, "rb": {}, "java": {}, "kt": {}, "kts": {}, "swift": {},
+		"c": {}, "cc": {}, "cpp": {}, "cxx": {}, "h": {}, "hh": {}, "hpp": {}, "cs": {}, "php": {},
+		"scala": {}, "zig": {}, "lua": {}, "ex": {}, "exs": {}, "erl": {}, "hs": {}, "ml": {},
+		"html": {}, "htm": {}, "css": {}, "scss": {}, "sass": {}, "less": {}, "vue": {}, "svelte": {}, "astro": {}, "svg": {},
+		"md": {}, "mdx": {}, "txt": {}, "rst": {}, "json": {}, "jsonc": {}, "yaml": {}, "yml": {}, "toml": {}, "ini": {}, "xml": {}, "csv": {}, "tsv": {},
+		"sql": {}, "graphql": {}, "gql": {}, "prisma": {}, "proto": {}, "tf": {}, "hcl": {},
+		"sh": {}, "bash": {}, "zsh": {}, "fish": {}, "ps1": {}, "dockerfile": {}, "makefile": {}, "mk": {}, "cmake": {}, "gradle": {}, "mod": {}, "sum": {}, "lock": {},
+		"env": {}, "gitignore": {}, "editorconfig": {}, "prettierrc": {}, "eslintrc": {},
+		"png": {}, "jpg": {}, "jpeg": {}, "gif": {}, "webp": {}, "pdf": {}, "log": {},
+	}
+	knownBareFilenames = map[string]struct{}{
+		"Makefile": {}, "Dockerfile": {}, "Containerfile": {}, "Gemfile": {}, "Rakefile": {}, "Procfile": {},
+		"README": {}, "LICENSE": {}, "CHANGELOG": {}, "go.mod": {}, "go.sum": {},
+	}
+	nonFileObjPrefixes = []string{
+		"console.", "window.", "document.", "Math.", "Object.", "Array.", "JSON.", "Promise.",
+		"Number.", "String.", "Boolean.", "Error.", "process.", "this.", "self.", "state.",
+		"msg.", "err.", "req.", "res.", "ctx.", "fmt.", "os.", "io.",
+	}
+)
+
+// looksLikeInlineFilePath reports whether an inline backtick code span looks like a
+// clickable source/doc/image file path (optionally with :line or #Lline).
+func looksLikeInlineFilePath(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 260 {
+		return false
+	}
+	if strings.ContainsAny(s, " \t\r\n()[]{}=;$<>?*\"'`|\\") {
+		return false
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") ||
+		strings.HasPrefix(low, "mailto:") || strings.HasPrefix(low, "ws://") || strings.HasPrefix(low, "wss://") {
+		return false
+	}
+	if strings.HasPrefix(low, "file://") {
+		return true
+	}
+	stripped := reInlineLineSuffix.ReplaceAllString(s, "")
+	if stripped == "" || stripped == "/" || stripped == "." || stripped == ".." {
+		return false
+	}
+	if strings.HasPrefix(stripped, "-") || reInlineVersionOnly.MatchString(stripped) {
+		return false
+	}
+	// Reject single-segment slash commands like /reload, /diff, /model.
+	if strings.HasPrefix(stripped, "/") && strings.IndexByte(stripped[1:], '/') < 0 {
+		return false
+	}
+	hasSlash := strings.ContainsRune(stripped, '/')
+	base := stripped
+	if idx := strings.LastIndexByte(stripped, '/'); idx >= 0 {
+		base = stripped[idx+1:]
+	}
+	if base == "" || base == "." || base == ".." {
+		return false
+	}
+	if _, ok := knownBareFilenames[base]; ok {
+		return true
+	}
+	if dot := strings.LastIndexByte(base, '.'); dot > 0 && dot < len(base)-1 {
+		ext := strings.ToLower(base[dot+1:])
+		if _, ok := knownInlineFileExts[ext]; !ok {
+			return false
+		}
+		if !hasSlash {
+			for _, pre := range nonFileObjPrefixes {
+				if strings.HasPrefix(base, pre) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if strings.HasPrefix(base, ".") && len(base) > 1 {
+		head := strings.SplitN(base[1:], ".", 2)[0]
+		if _, ok := knownInlineFileExts[strings.ToLower(head)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveClickedLink resolves relative or ~/-prefixed file references against cwd into a
+// file:// URI while leaving web URLs untouched.
+func resolveClickedLink(rawURL, cwd string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return ""
+	}
+	low := strings.ToLower(rawURL)
+	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "mailto:") {
+		return rawURL
+	}
+	p := rawURL
+	if strings.HasPrefix(low, "file://") {
+		if u, err := url.Parse(rawURL); err == nil && u.Path != "" {
+			p = u.Path
+		} else {
+			p = rawURL[len("file://"):]
+		}
+	}
+	p = reInlineLineSuffix.ReplaceAllString(p, "")
+	if dec, err := url.PathUnescape(p); err == nil && dec != "" {
+		p = dec
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				p = home
+			} else {
+				p = filepath.Join(home, p[2:])
+			}
+		}
+	}
+	if filepath.IsAbs(p) {
+		if strings.HasPrefix(low, "file://") {
+			return rawURL
+		}
+		return "file://" + filepath.Clean(p)
+	}
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return rawURL
+	}
+	cand := filepath.Clean(filepath.Join(cwd, p))
+	if _, err := os.Stat(cand); err == nil {
+		return "file://" + cand
+	}
+	// Fast bounded fallback inside cwd for bare basenames (e.g. `app.go:42`).
+	normSuffix := "/" + filepath.ToSlash(filepath.Clean(p))
+	var found string
+	visited := 0
+	_ = filepath.WalkDir(cwd, func(cur string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		visited++
+		if visited > 2500 {
+			return fs.SkipAll
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "node_modules", ".next", "dist", "build", "vendor", ".venv", "__pycache__", ".cache", "target":
+				if cur != cwd {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		if strings.HasSuffix(filepath.ToSlash(cur), normSuffix) {
+			found = cur
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if found != "" {
+		return "file://" + found
+	}
+	return rawURL
+}
+
 // openLinkTarget launches a clicked URL or local file:// path using the OS default handler
 // (macOS `open`, Linux `xdg-open`), returning a concise display label for the toast.
 // openLink opens a clicked link; tests swap it out.
@@ -1038,25 +1214,29 @@ func openLinkTarget(rawURL string) (string, error) {
 	}
 	target := rawURL
 	label := rawURL
+	isLocal := false
 	if strings.HasPrefix(rawURL, "file://") {
+		isLocal = true
 		if u, err := url.Parse(rawURL); err == nil && u.Path != "" {
 			target = u.Path
-			label = filepath.Base(u.Path)
 		} else {
-			p := strings.TrimPrefix(rawURL, "file://")
-			if hash := strings.IndexByte(p, '#'); hash >= 0 {
-				p = p[:hash]
-			}
-			target = p
-			label = filepath.Base(p)
+			target = strings.TrimPrefix(rawURL, "file://")
 		}
+		target = reInlineLineSuffix.ReplaceAllString(target, "")
+		label = filepath.Base(target)
 	} else if strings.HasPrefix(rawURL, "/") {
-		p := rawURL
-		if hash := strings.IndexByte(p, '#'); hash >= 0 {
-			p = p[:hash]
+		isLocal = true
+		target = reInlineLineSuffix.ReplaceAllString(rawURL, "")
+		label = filepath.Base(target)
+	} else if !strings.Contains(rawURL, "://") && !strings.HasPrefix(strings.ToLower(rawURL), "mailto:") {
+		isLocal = true
+		target = reInlineLineSuffix.ReplaceAllString(rawURL, "")
+		label = filepath.Base(target)
+	}
+	if isLocal {
+		if _, err := os.Stat(target); err != nil {
+			return label, fmt.Errorf("file not found: %s", target)
 		}
-		target = p
-		label = filepath.Base(p)
 	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {

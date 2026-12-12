@@ -898,6 +898,17 @@ html.kb-open .composer-wrap {
   padding: 12px 14px; border-bottom: 1px solid var(--border);
 }
 .brand { font-weight: 800; color: var(--cmd); letter-spacing: 0.3px; }
+.route-pill {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 10.5px; font-weight: 700; padding: 1px 6px; margin-left: 5px;
+  border-radius: 99px; border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--muted); vertical-align: middle;
+}
+.route-pill.direct {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 42%, var(--border));
+  background: color-mix(in srgb, var(--green) 12%, var(--surface-2));
+}
 .drawer-tools {
   padding: 10px 12px 8px; display: flex; gap: 8px; align-items: center;
 }
@@ -905,18 +916,6 @@ html.kb-open .composer-wrap {
   flex: 1; min-width: 0; padding: 7px 10px;
   border-radius: 9px; border: 1px solid var(--border);
   background: var(--bg); font-size: 14px; outline: none;
-}
-.view-toggle {
-  display: inline-flex; border: 1px solid var(--border);
-  border-radius: 9px; overflow: hidden; flex-shrink: 0;
-  background: var(--bg);
-}
-.view-toggle button {
-  border: none; background: transparent; color: var(--muted);
-  padding: 6px 9px; font-size: 12px; font-weight: 600; cursor: pointer;
-}
-.view-toggle button.active {
-  background: var(--surface-2); color: var(--accent);
 }
 .folder-tabs {
   display: flex; gap: 6px; padding: 0 12px 10px;
@@ -935,36 +934,35 @@ html.kb-open .composer-wrap {
   background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
   border-color: var(--accent); color: var(--bright);
 }
+.folder-pill.pinned {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
+  color: var(--text);
+}
+.folder-pill.pinned.active {
+  border-color: var(--accent); color: var(--bright);
+}
+.folder-pill .pin-star {
+  color: var(--amber); font-size: 11px; line-height: 1;
+}
 .folder-pill .fc { font-size: 11px; opacity: 0.75; }
-.folder-group {
-  border: 1px solid var(--border); border-radius: 10px;
-  background: color-mix(in srgb, var(--bg) 55%, var(--surface));
-  overflow: hidden; margin-bottom: 4px; flex-shrink: 0;
+.folder-pill-group {
+  display: inline-flex; align-items: stretch; flex-shrink: 0;
+  border-radius: 99px; overflow: hidden;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
 }
-.folder-group > summary {
-  list-style: none; cursor: pointer; user-select: none;
-  display: flex; align-items: center; gap: 6px;
-  padding: 8px 10px; font-size: 12.5px; font-weight: 700; color: var(--bright);
-  background: var(--surface-2);
+.folder-pill-group .folder-pill {
+  border: none; border-radius: 0; background: transparent;
+  color: var(--bright); padding-right: 7px;
 }
-.folder-group > summary::-webkit-details-marker { display: none; }
-.fg-chev {
-  display: inline-block; font-size: 11px; color: var(--muted);
-  transition: transform 150ms var(--ease-out);
+.folder-pill-pin {
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-left: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: transparent; color: var(--muted);
+  padding: 0 9px 0 7px; font-size: 12px; line-height: 1; cursor: pointer;
 }
-.folder-group[open] > summary .fg-chev { transform: rotate(90deg); }
-.folder-group-path {
-  font-weight: 400; color: var(--muted); font-size: 11px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1;
-}
-.folder-group-new {
-  border: 1px solid var(--border); background: var(--surface);
-  color: var(--accent); border-radius: 6px; padding: 1px 6px;
-  font-size: 12px; font-weight: 700; cursor: pointer;
-}
-.folder-group-body {
-  padding: 4px; display: flex; flex-direction: column; gap: 4px;
-}
+.folder-pill-pin.pinned { color: var(--amber); }
+.folder-pill-pin:active { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .drawer-list {
   flex: 1; overflow-y: auto; padding: 8px;
   display: flex; flex-direction: column; gap: 6px;
@@ -1103,6 +1101,105 @@ html.kb-open .composer-wrap {
 }
 .sheet.open { transform: translate(-50%, 0); }
 .sheet h3 { margin: 0; font-size: 16px; color: var(--bright); }
+.file-sheet {
+  width: min(100vw, 860px); height: 88dvh; max-height: 88dvh;
+  overflow: hidden; gap: 10px;
+  padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
+}
+.file-sheet-head {
+  display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+}
+.file-sheet-titles {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px;
+}
+.file-sheet-name {
+  font-size: 14.5px; font-weight: 700; color: var(--bright);
+  display: flex; align-items: center; gap: 6px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.file-sheet-range {
+  font-family: var(--mono); font-size: 11.5px; font-weight: 600;
+  color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent);
+  padding: 1px 6px; border-radius: 99px; flex-shrink: 0;
+}
+.file-sheet-path {
+  font-family: var(--mono); font-size: 11px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.file-sheet-actions {
+  display: flex; align-items: center; gap: 5px; flex-shrink: 0;
+}
+.file-act-btn {
+  border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--text); border-radius: 8px; padding: 5px 9px;
+  font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.file-act-btn.active {
+  border-color: var(--accent); color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-2));
+}
+.file-sheet-meta {
+  font-size: 11.5px; color: var(--muted);
+  padding: 5px 9px; border-radius: 8px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  flex-shrink: 0; display: none;
+}
+.file-viewer-body {
+  flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg);
+}
+.fv-code-wrap {
+  font-family: var(--mono); font-size: 12px; line-height: 1.5;
+  padding: 6px 0; min-width: 100%; width: max-content;
+}
+.fv-code-wrap.wrap {
+  width: 100%; min-width: 0;
+}
+.fv-line {
+  display: flex; align-items: baseline; padding: 0 12px 0 0;
+}
+.fv-line.focus {
+  background: color-mix(in srgb, var(--amber) 18%, transparent);
+}
+.fv-ln {
+  user-select: none; -webkit-user-select: none;
+  flex-shrink: 0; width: 46px; padding: 0 10px 0 8px;
+  text-align: right; color: var(--dim); font-size: 11px;
+}
+.fv-line.focus .fv-ln {
+  color: var(--amber); font-weight: 700;
+}
+.fv-code {
+  white-space: pre; color: var(--text); flex: 1; min-width: 0;
+}
+.fv-code-wrap.wrap .fv-code {
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.fv-md { padding: 14px 16px; }
+.fv-img-wrap {
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px; min-height: 100%;
+}
+.fv-img {
+  max-width: 100%; max-height: 70dvh; border-radius: 8px;
+  border: 1px solid var(--border); object-fit: contain;
+}
+.fv-dir {
+  display: flex; flex-direction: column; padding: 6px; gap: 3px;
+}
+.fv-dir-item {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  text-align: left; padding: 9px 10px; border-radius: 8px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--text); font-family: var(--mono); font-size: 12.5px; cursor: pointer;
+}
+.fv-dir-item:active { background: var(--surface-2); border-color: var(--border); }
+.fv-dir-sz { margin-left: auto; font-size: 11px; color: var(--muted); }
+.fv-status {
+  padding: 28px 16px; text-align: center; color: var(--muted); font-size: 13px;
+}
+.fv-status.err { color: var(--red); }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
 .field input, .field select, .field textarea {
@@ -1280,9 +1377,10 @@ html.kb-open .composer-wrap {
 
 <aside class="drawer" id="drawer">
   <div class="drawer-head">
-    <div>
+    <div style="display:flex;align-items:center;min-width:0">
       <span class="brand">◈ DXH</span>
-      <span id="hostLabel" style="font-size:12px;color:var(--muted);margin-left:6px"></span>
+      <span id="hostLabel" style="font-size:12px;color:var(--muted);margin-left:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+      <span class="route-pill" id="routePill" style="display:none"></span>
     </div>
     <div style="display:flex;gap:6px">
       <button class="icon-btn" id="btnRefresh" title="Refresh sessions" aria-label="Refresh sessions">
@@ -1298,10 +1396,6 @@ html.kb-open .composer-wrap {
   </div>
   <div class="drawer-tools">
     <input id="sessFilter" type="search" placeholder="Filter sessions or folders…">
-    <div class="view-toggle" id="drawerViewToggle">
-      <button type="button" data-mode="list" class="active" title="Flat list">List</button>
-      <button type="button" data-mode="folders" title="Grouped by folder">Folders</button>
-    </div>
   </div>
   <div class="folder-tabs" id="folderTabs"></div>
   <div class="drawer-list" id="sessList"></div>
@@ -1481,11 +1575,29 @@ html.kb-open .composer-wrap {
       <div><strong>/</strong> button — open slash command palette above input</div>
       <div><strong>✎ Note</strong> — stash input text as a folder note without sending</div>
       <div><strong>Sticky question</strong> — tap text to expand, <strong>↑</strong> jump, <strong>✕</strong> hide</div>
-      <div><strong>File chips</strong> — tap any highlighted file link to copy its path</div>
+      <div><strong>File chips</strong> — tap any file link or path to preview it right here</div>
       <div><strong>Queued bar</strong> — tap <strong>Send now</strong> to interrupt &amp; steer immediately</div>
       <div><strong>⌘/Ctrl + Enter</strong> — send message with hardware keyboard</div>
     </div>
   </div>
+</section>
+
+<section class="sheet file-sheet" id="fileSheet" aria-label="File viewer">
+  <div class="file-sheet-head">
+    <button class="icon-btn" id="btnFileBack" type="button" title="Back" aria-label="Back" style="display:none;min-width:34px;height:34px">←</button>
+    <div class="file-sheet-titles">
+      <div class="file-sheet-name"><span id="fileSheetName">File</span><span class="file-sheet-range" id="fileSheetRange" style="display:none"></span></div>
+      <div class="file-sheet-path" id="fileSheetPath"></div>
+    </div>
+    <div class="file-sheet-actions">
+      <button class="file-act-btn" id="btnFileMdMode" type="button" style="display:none">Preview</button>
+      <button class="file-act-btn" id="btnFileWrap" type="button" title="Toggle line wrap">Wrap</button>
+      <button class="file-act-btn" id="btnFileCopy" type="button" title="Copy path">Copy</button>
+      <button class="icon-btn" id="btnCloseFile" type="button" title="Close" aria-label="Close" style="min-width:34px;height:34px">✕</button>
+    </div>
+  </div>
+  <div class="file-sheet-meta" id="fileSheetMeta"></div>
+  <div class="file-viewer-body" id="fileViewerBody"></div>
 </section>
 
 <div class="toast" id="toast"></div>
@@ -1520,14 +1632,16 @@ html.kb-open .composer-wrap {
     } catch (_) {}
   }
 
-  function upsertSavedHost(tid, sec, hostName) {
+  function upsertSavedHost(tid, sec, hostName, directUrl) {
     if (!tid || !sec) return;
-    const hosts = loadSavedHosts().filter(h => h.tunnelId !== tid);
-    const prev = loadSavedHosts().find(h => h.tunnelId === tid);
+    const all = loadSavedHosts();
+    const prev = all.find(h => h.tunnelId === tid);
+    const hosts = all.filter(h => h.tunnelId !== tid);
     hosts.unshift({
       tunnelId: tid,
       secret: sec,
       hostName: hostName || (prev && prev.hostName) || '',
+      directUrl: directUrl !== undefined ? directUrl : ((prev && prev.directUrl) || ''),
       updatedAt: Date.now(),
     });
     writeSavedHosts(hosts);
@@ -1599,6 +1713,9 @@ html.kb-open .composer-wrap {
     }
   }
 
+  const initialSavedHost = tunnelId ? loadSavedHosts().find(h => h.tunnelId === tunnelId) : null;
+  const initialDirectUrl = (initialSavedHost && initialSavedHost.directUrl) || '';
+
   const MOBILE_COMMANDS = [
     { name: 'note', args: '[text]', desc: 'Save quick note or open Notes', needsArgs: false },
     { name: 'park', args: '[topic]', desc: 'Park a topic or open Parked list', needsArgs: false },
@@ -1628,16 +1745,18 @@ html.kb-open .composer-wrap {
     hostOnline: false,
     revoked: false,
     hostName: '',
+    directUrl: initialDirectUrl,
+    connRoute: '',
+    directSkipUntil: 0,
     sessions: [],
     folders: [],
+    pinnedFolders: [],
     parked: [],
     notesTab: 'note',
     noteEditID: '',
     pendingNoteSave: null,
     selectedTaskId: '',
     selectedFolder: '',
-    drawerView: 'list',
-    closedFolders: new Set(),
     task: null,
     newHarness: 'agy',
     reqSeq: 1,
@@ -1665,6 +1784,12 @@ html.kb-open .composer-wrap {
     slashCursor: 0,
     slashForced: false,
     openDetails: new Set(),
+    fileReqId: '',
+    fileView: null,
+    fileCopyPath: '',
+    fileHistory: [],
+    fileWrap: false,
+    fileMdPreview: false,
   };
 
   const $ = id => document.getElementById(id);
@@ -1705,6 +1830,7 @@ html.kb-open .composer-wrap {
   const elQRFile = $('qrFileInput');
   const elNotes = $('notesSheet');
   const elHelp = $('helpSheet');
+  const elFileSheet = $('fileSheet');
   const elToast = $('toast');
 
   const isStandalone = () =>
@@ -1771,10 +1897,11 @@ html.kb-open .composer-wrap {
       }
       if ('serviceWorker' in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map(r => r.update().catch(() => {})));
+        await Promise.all(regs.map(r => r.unregister().catch(() => {})));
       }
     } catch (_) {}
-    location.reload();
+    const url = location.pathname + '?_r=' + Date.now() + (location.hash || '');
+    location.replace(url);
   }
 
   let deferredInstallPrompt = null;
@@ -1846,9 +1973,57 @@ html.kb-open .composer-wrap {
     return true;
   }
 
+  let directFallbackTimer = null;
+  let directProbeWS = null;
+  let directProbeTimer = null;
+
+  function clearDirectProbe() {
+    clearTimeout(directProbeTimer);
+    directProbeTimer = null;
+    if (directProbeWS) {
+      const p = directProbeWS;
+      directProbeWS = null;
+      p.onopen = null;
+      p.onmessage = null;
+      p.onerror = null;
+      p.onclose = null;
+      try { p.close(); } catch (_) {}
+    }
+  }
+
+  function updateRouteUI() {
+    const el = $('routePill');
+    if (!el) return;
+    if (!state.connected || !state.connRoute) {
+      el.style.display = 'none';
+      return;
+    }
+    el.style.display = 'inline-flex';
+    const isDirect = state.connRoute === 'direct';
+    el.className = 'route-pill' + (isDirect ? ' direct' : '');
+    el.textContent = isDirect ? '⚡ Direct' : 'Relay';
+    el.title = isDirect ? 'Connected directly over Tailscale' : 'Connected via relay server';
+  }
+
+  function buildDirectWSURL(baseUrl, tid) {
+    const raw = String(baseUrl || '').trim();
+    if (!raw || !tid) return '';
+    try {
+      const u = new URL(raw);
+      if (location.protocol === 'https:' && u.protocol === 'http:') return '';
+      const wsProto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${wsProto}//${u.host}/ws/client?tunnel=${encodeURIComponent(tid)}`;
+    } catch (_) {
+      return '';
+    }
+  }
+
   function switchConnection(newTid, newSec) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
+    clearTimeout(directFallbackTimer);
+    directFallbackTimer = null;
+    clearDirectProbe();
     if (state.ws) {
       const old = state.ws;
       state.ws = null;
@@ -1858,13 +2033,19 @@ html.kb-open .composer-wrap {
     }
     tunnelId = newTid;
     secret = newSec;
+    const saved = loadSavedHosts().find(h => h.tunnelId === tunnelId);
     upsertSavedHost(tunnelId, secret, '');
     state.connected = false;
     state.hostOnline = false;
     state.revoked = false;
     state.hostName = '';
+    state.directUrl = (saved && saved.directUrl) || '';
+    state.connRoute = '';
+    state.directSkipUntil = 0;
+    updateRouteUI();
     state.sessions = [];
     state.folders = [];
+    state.pinnedFolders = [];
     state.parked = [];
     state.pendingNoteSave = null;
     state.noteEditID = '';
@@ -1891,31 +2072,9 @@ html.kb-open .composer-wrap {
     connect();
   }
 
-  function connect() {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-    if (state.revoked) return;
-    if (!tunnelId || !secret) {
-      setBanner('', false);
-      $('sessTitle').textContent = 'dxh remote';
-      $('sessSub').textContent = 'Paste a /remote-control link to connect';
-      renderTimeline();
-      return;
-    }
-    if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
-      return;
-    }
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsURL = `${proto}//${location.host}/ws/client?tunnel=${encodeURIComponent(tunnelId)}`;
-    setBanner(state.reconnectAttempt > 0 ? 'Reconnecting…' : 'Connecting…', false);
-
-    const ws = new WebSocket(wsURL);
+  function attachActiveSocket(ws, route) {
     state.ws = ws;
-
-    ws.onopen = () => {
-      if (state.ws !== ws) return;
-      ws.send(JSON.stringify({ type: 'auth', token: secret }));
-    };
+    state.connRoute = route;
 
     ws.onmessage = ev => {
       if (state.ws !== ws) return;
@@ -1927,18 +2086,187 @@ html.kb-open .composer-wrap {
     ws.onclose = () => {
       state.pendingNoteSave = null;
       if (state.ws !== ws) return;
+      const droppedRoute = state.connRoute;
       state.ws = null;
       state.connected = false;
+      state.connRoute = '';
+      updateRouteUI();
       updateComposerState();
       if (state.revoked) return;
+      // If a direct Tailscale connection just dropped (e.g. Tailscale toggled off),
+      // skip direct briefly so the immediate reconnect falls straight over to the relay.
+      if (droppedRoute === 'direct') {
+        state.directSkipUntil = Date.now() + 15000;
+      }
       state.reconnectAttempt++;
       // While dxh itself is offline/restarting (e.g. /reload), keep retrying quietly: the
       // same link works again as soon as it re-registers.
       const cap = state.hostGone ? 15000 : 8000;
-      const delay = Math.min(cap, 700 * Math.pow(1.5, Math.min(state.reconnectAttempt, 8)));
+      const delay = droppedRoute === 'direct'
+        ? 400
+        : Math.min(cap, 700 * Math.pow(1.5, Math.min(state.reconnectAttempt, 8)));
       setBanner(state.hostGone ? 'dxh is offline — reconnecting automatically…' : 'Disconnected — reconnecting…', false, state.hostGone || state.reconnectAttempt >= 3);
       reconnectTimer = setTimeout(connect, delay);
     };
+  }
+
+  function connectRelay() {
+    clearTimeout(directFallbackTimer);
+    directFallbackTimer = null;
+    if (state.revoked || !tunnelId || !secret) return;
+    if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsURL = `${proto}//${location.host}/ws/client?tunnel=${encodeURIComponent(tunnelId)}`;
+    const ws = new WebSocket(wsURL);
+    attachActiveSocket(ws, 'relay');
+    ws.onopen = () => {
+      if (state.ws !== ws) return;
+      ws.send(JSON.stringify({ type: 'auth', token: secret }));
+    };
+  }
+
+  function connect() {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    clearTimeout(directFallbackTimer);
+    directFallbackTimer = null;
+    clearDirectProbe();
+    if (state.revoked) return;
+    if (!tunnelId || !secret) {
+      setBanner('', false);
+      $('sessTitle').textContent = 'dxh remote';
+      $('sessSub').textContent = 'Paste a /remote-control link to connect';
+      renderTimeline();
+      return;
+    }
+    if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    setBanner(state.reconnectAttempt > 0 ? 'Reconnecting…' : 'Connecting…', false);
+
+    // Prioritize direct Tailscale WSS when known and not recently failed; fall back to relay quickly.
+    const directWSURL = buildDirectWSURL(state.directUrl, tunnelId);
+    if (directWSURL && Date.now() >= state.directSkipUntil) {
+      let settled = false;
+      const ws = new WebSocket(directWSURL);
+      state.ws = ws;
+      state.connRoute = 'direct';
+
+      const fallbackToRelay = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(directFallbackTimer);
+        directFallbackTimer = null;
+        if (state.ws === ws) {
+          state.ws = null;
+          state.connRoute = '';
+        }
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        try { ws.close(); } catch (_) {}
+        state.directSkipUntil = Date.now() + 30000;
+        connectRelay();
+      };
+
+      directFallbackTimer = setTimeout(fallbackToRelay, 1400);
+
+      ws.onopen = () => {
+        if (settled || state.ws !== ws) return;
+        ws.send(JSON.stringify({ type: 'auth', token: secret }));
+      };
+      ws.onerror = () => fallbackToRelay();
+      ws.onclose = () => fallbackToRelay();
+      ws.onmessage = ev => {
+        if (settled || state.ws !== ws) return;
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (_) { return; }
+        if (msg.type === 'auth_ok') {
+          settled = true;
+          clearTimeout(directFallbackTimer);
+          directFallbackTimer = null;
+          attachActiveSocket(ws, 'direct');
+          handleMessage(msg);
+        } else if (msg.type === 'auth_err' && !isLinkGone(msg.error)) {
+          fallbackToRelay();
+        } else {
+          settled = true;
+          clearTimeout(directFallbackTimer);
+          directFallbackTimer = null;
+          attachActiveSocket(ws, 'direct');
+          handleMessage(msg);
+        }
+      };
+      return;
+    }
+
+    connectRelay();
+  }
+
+  function maybeUpgradeToDirect(directUrl) {
+    if (!directUrl || !state.connected || state.connRoute !== 'relay' || state.revoked) return;
+    if (directProbeWS || Date.now() < state.directSkipUntil) return;
+    const directWSURL = buildDirectWSURL(directUrl, tunnelId);
+    if (!directWSURL) return;
+
+    let done = false;
+    const probe = new WebSocket(directWSURL);
+    directProbeWS = probe;
+
+    const fail = () => {
+      if (done) return;
+      done = true;
+      state.directSkipUntil = Date.now() + 30000;
+      clearDirectProbe();
+    };
+
+    directProbeTimer = setTimeout(fail, 1800);
+    probe.onopen = () => {
+      if (done || directProbeWS !== probe) return;
+      probe.send(JSON.stringify({ type: 'auth', token: secret }));
+    };
+    probe.onerror = () => fail();
+    probe.onclose = () => fail();
+    probe.onmessage = ev => {
+      if (done || directProbeWS !== probe) return;
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (_) { return; }
+      if (msg.type !== 'auth_ok') {
+        fail();
+        return;
+      }
+      done = true;
+      clearTimeout(directProbeTimer);
+      directProbeTimer = null;
+      directProbeWS = null;
+      // Hot-swap from relay socket to direct Tailscale socket cleanly.
+      if (state.ws && state.ws !== probe) {
+        const old = state.ws;
+        old.onopen = null;
+        old.onmessage = null;
+        old.onerror = null;
+        old.onclose = null;
+        try { old.close(); } catch (_) {}
+      }
+      attachActiveSocket(probe, 'direct');
+      handleMessage(msg);
+    };
+  }
+
+  function learnDirectURL(directUrl) {
+    const clean = String(directUrl || '').trim();
+    if (!clean) return;
+    if (clean !== state.directUrl) {
+      state.directUrl = clean;
+      state.directSkipUntil = 0;
+      upsertSavedHost(tunnelId, secret, state.hostName, clean);
+    }
+    if (state.connRoute === 'relay') {
+      maybeUpgradeToDirect(clean);
+    }
   }
 
   // Only a rotated/revoked link is final; anything else (host offline, tunnel expired while
@@ -1955,8 +2283,9 @@ html.kb-open .composer-wrap {
         state.hostGone = false;
         state.hostName = msg.host_name || '';
         state.hostOnline = !!msg.online;
-        upsertSavedHost(tunnelId, secret, state.hostName);
+        upsertSavedHost(tunnelId, secret, state.hostName, state.directUrl);
         $('hostLabel').textContent = state.hostName;
+        updateRouteUI();
         if (!state.hostOnline) {
           setBanner('Waiting for local dxh host to come back online…', false, true);
         } else {
@@ -2011,13 +2340,15 @@ html.kb-open .composer-wrap {
         if (msg.host_name) {
           state.hostName = msg.host_name;
           $('hostLabel').textContent = state.hostName;
-          upsertSavedHost(tunnelId, secret, state.hostName);
+          upsertSavedHost(tunnelId, secret, state.hostName, msg.direct_url || state.directUrl);
         }
+        if (msg.direct_url) learnDirectURL(msg.direct_url);
         if (Array.isArray(msg.sessions)) state.sessions = msg.sessions;
+        state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
         if (Array.isArray(msg.folders)) {
           state.folders = msg.folders;
-          populateFolderSelect();
         }
+        populateFolderSelect();
         state.parked = Array.isArray(msg.parked) ? msg.parked : [];
         if (!state.selectedTaskId && msg.default_task_id) {
           state.selectedTaskId = msg.default_task_id;
@@ -2034,11 +2365,13 @@ html.kb-open .composer-wrap {
         break;
 
       case 'task_update':
+        if (msg.direct_url) learnDirectURL(msg.direct_url);
         if (Array.isArray(msg.sessions)) state.sessions = msg.sessions;
+        state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
         if (Array.isArray(msg.folders)) {
           state.folders = msg.folders;
-          populateFolderSelect();
         }
+        populateFolderSelect();
         state.parked = Array.isArray(msg.parked) ? msg.parked : [];
         if (msg.task && (!state.selectedTaskId || msg.task.id === state.selectedTaskId)) {
           state.selectedTaskId = msg.task.id;
@@ -2060,6 +2393,10 @@ html.kb-open .composer-wrap {
         }
         break;
       }
+
+      case 'file_content':
+        handleFileContent(msg);
+        break;
     }
   }
 
@@ -2366,6 +2703,51 @@ html.kb-open .composer-wrap {
     return h;
   }
 
+  const KNOWN_FILE_EXTS = new Set([
+    'go','ts','tsx','js','jsx','mjs','cjs','mts','cts','py','rs','rb','java','kt','kts','swift',
+    'c','cc','cpp','cxx','h','hh','hpp','cs','php','scala','zig','lua','ex','exs','erl','hs','ml',
+    'html','htm','css','scss','sass','less','vue','svelte','astro','svg',
+    'md','mdx','txt','rst','json','jsonc','yaml','yml','toml','ini','xml','csv','tsv',
+    'sql','graphql','gql','prisma','proto','tf','hcl',
+    'sh','bash','zsh','fish','ps1','dockerfile','makefile','mk','cmake','gradle','mod','sum','lock',
+    'env','gitignore','editorconfig','prettierrc','eslintrc',
+    'png','jpg','jpeg','gif','webp','pdf','log',
+  ]);
+  const KNOWN_BARE_FILES = new Set([
+    'Makefile','Dockerfile','Containerfile','Gemfile','Rakefile','Procfile','README','LICENSE','CHANGELOG','go.mod','go.sum',
+  ]);
+
+  function looksLikeInlineFilePath(raw) {
+    const s = String(raw || '').trim();
+    if (!s || s.length > 260) return false;
+    if (/[\s()[\]{}=;$<>?*'"`|\\]/.test(s)) return false;
+    if (/^(?:https?|mailto|ws|wss):\/\//i.test(s)) return false;
+    if (/^file:\/\//i.test(s)) return true;
+    const stripped = s.replace(/(?:#L?\d+(?:-L?\d+)?|:\d+(?:-\d+|:\d+)?)$/i, '');
+    if (!stripped || stripped === '/' || stripped === '.' || stripped === '..') return false;
+    if (/^-[a-zA-Z0-9-]/.test(stripped)) return false;
+    if (/^\d+(?:\.\d+)+$/.test(stripped)) return false;
+    const hasSlash = stripped.includes('/');
+    if (stripped.startsWith('/') && stripped.indexOf('/', 1) < 0) return false;
+    const base = stripped.slice(stripped.lastIndexOf('/') + 1);
+    if (!base || base === '.' || base === '..') return false;
+    if (KNOWN_BARE_FILES.has(base)) return true;
+    const dot = base.lastIndexOf('.');
+    if (dot > 0 && dot < base.length - 1) {
+      const ext = base.slice(dot + 1).toLowerCase();
+      if (!KNOWN_FILE_EXTS.has(ext)) return false;
+      if (!hasSlash && /^(?:console|window|document|Math|Object|Array|JSON|Promise|Number|String|Boolean|Error|process|this|self|state|msg|err|req|res|ctx|fmt|os|io)\./.test(base)) {
+        return false;
+      }
+      return true;
+    }
+    if (base.startsWith('.') && base.length > 1) {
+      const ext = base.slice(1).split('.')[0].toLowerCase();
+      if (KNOWN_FILE_EXTS.has(ext)) return true;
+    }
+    return false;
+  }
+
   function inlineMD(s) {
     const tokens = [];
     const stash = html => {
@@ -2380,6 +2762,10 @@ html.kb-open .composer-wrap {
     // 1. Tokenize inline code spans and markdown links before emphasis formatting.
     txt = txt.replace(/`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/g, (m, code, label, href) => {
       if (code !== undefined) {
+        if (looksLikeInlineFilePath(code)) {
+          const chip = renderFileChip(code, code);
+          if (chip) return stash(chip);
+        }
         return stash(`<code>${esc(code)}</code>`);
       }
       if (/^https?:\/\//i.test(href)) {
@@ -3181,14 +3567,51 @@ html.kb-open .composer-wrap {
     return s.state === 'running' || !!s.working;
   }
 
-  function folderSummaryStats(sessions) {
+  function normFolderCwd(cwd) {
+    const s = String(cwd || '').trim();
+    if (s.length > 1) return s.replace(/\/+$/, '');
+    return s;
+  }
+
+  function folderBaseLabel(cwd) {
+    const norm = normFolderCwd(cwd);
+    if (!norm) return '(other)';
+    if (norm === '/' || norm === '~') return norm;
+    const idx = norm.lastIndexOf('/');
+    return idx >= 0 ? norm.slice(idx + 1) : norm;
+  }
+
+  function pinnedIndexMap() {
+    const map = new Map();
+    (state.pinnedFolders || []).forEach((cwd, idx) => {
+      const norm = normFolderCwd(cwd);
+      if (norm && !map.has(norm)) map.set(norm, idx);
+    });
+    return map;
+  }
+
+  function toggleFolderPin(cwd) {
+    const norm = normFolderCwd(cwd);
+    if (!norm) return;
+    const cur = Array.isArray(state.pinnedFolders) ? state.pinnedFolders.slice() : [];
+    const idx = cur.findIndex(f => normFolderCwd(f) === norm);
+    if (idx >= 0) cur.splice(idx, 1);
+    else cur.push(norm);
+    state.pinnedFolders = cur;
+    populateFolderSelect();
+    renderSessions();
+    sendWS({ type: 'toggle_folder_pin', req_id: nextReqId(), cwd: norm });
+  }
+
+  function folderSummaryStats(sessions, includeEmptyPinned) {
+    const pinMap = pinnedIndexMap();
     const map = new Map();
     for (const s of sessions) {
-      const cwd = s.cwd || '';
-      const name = s.folder || cwd || '(other)';
+      const cwd = normFolderCwd(s.cwd || '');
+      const name = s.folder || folderBaseLabel(cwd);
       let entry = map.get(cwd);
       if (!entry) {
-        entry = { cwd, name, count: 0, attn: 0, unread: 0, running: 0, latest: 0 };
+        entry = { cwd, name, count: 0, attn: 0, unread: 0, running: 0, latest: 0, pinned: false, pinIdx: -1 };
         map.set(cwd, entry);
       }
       entry.count++;
@@ -3198,7 +3621,22 @@ html.kb-open .composer-wrap {
       const ts = s.updated_at ? new Date(s.updated_at).getTime() : 0;
       if (ts > entry.latest) entry.latest = ts;
     }
+    if (includeEmptyPinned) {
+      for (const [cwd] of pinMap) {
+        if (!map.has(cwd)) {
+          map.set(cwd, { cwd, name: folderBaseLabel(cwd), count: 0, attn: 0, unread: 0, running: 0, latest: 0, pinned: true, pinIdx: pinMap.get(cwd) });
+        }
+      }
+    }
+    for (const entry of map.values()) {
+      if (pinMap.has(entry.cwd)) {
+        entry.pinned = true;
+        entry.pinIdx = pinMap.get(entry.cwd);
+      }
+    }
     return Array.from(map.values()).sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      if (a.pinned) return a.pinIdx - b.pinIdx;
       if ((b.attn > 0) !== (a.attn > 0)) return b.attn - a.attn;
       if ((b.running > 0) !== (a.running > 0)) return b.running - a.running;
       if ((b.unread > 0) !== (a.unread > 0)) return b.unread - a.unread;
@@ -3365,36 +3803,54 @@ html.kb-open .composer-wrap {
 
   function renderFolderTabs() {
     const tabsEl = $('folderTabs');
-    const folders = folderSummaryStats(state.sessions);
-    if (state.selectedFolder && !folders.some(f => f.cwd === state.selectedFolder)) {
+    const folders = folderSummaryStats(state.sessions, true);
+    const selFolder = normFolderCwd(state.selectedFolder);
+    if (selFolder && !folders.some(f => f.cwd === selFolder)) {
       state.selectedFolder = '';
+    } else if (selFolder !== state.selectedFolder) {
+      state.selectedFolder = selFolder;
     }
     const allAttn = state.sessions.filter(s => s.state === 'needs_input' || s.needs_input).length;
     const allUnread = state.sessions.filter(s => !(s.state === 'needs_input' || s.needs_input) && !isWorkingSession(s) && !!s.unread).length;
     const allRun = state.sessions.filter(isWorkingSession).length;
-    const tabSig = JSON.stringify([state.selectedFolder, state.sessions.length, allAttn, allUnread, allRun, folders.map(f => [f.cwd, f.name, f.count, f.attn, f.unread, f.running])]);
+    const tabSig = JSON.stringify([state.selectedFolder, state.pinnedFolders, state.sessions.length, allAttn, allUnread, allRun, folders.map(f => [f.cwd, f.name, f.count, f.attn, f.unread, f.running, f.pinned])]);
     if (tabSig === state.renderedFolderTabsSig) return;
     state.renderedFolderTabsSig = tabSig;
     const pills = [
-      `<button class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All${renderFolderBadges(allAttn, allUnread, allRun)}<span class="fc">${state.sessions.length}</span></button>`,
+      `<button type="button" class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All${renderFolderBadges(allAttn, allUnread, allRun)}<span class="fc">${state.sessions.length}</span></button>`,
       ...folders.map(f => {
         const badges = renderFolderBadges(f.attn, f.unread, f.running);
-        return `<button class="folder-pill${state.selectedFolder === f.cwd ? ' active' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}">${esc(f.name)}${badges}<span class="fc">${f.count}</span></button>`;
+        const isActive = state.selectedFolder === f.cwd;
+        const star = f.pinned ? '<span class="pin-star" aria-hidden="true">★</span>' : '';
+        const btn = `<button type="button" class="folder-pill${isActive ? ' active' : ''}${f.pinned ? ' pinned' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}">${star}${esc(f.name)}${badges}<span class="fc">${f.count}</span></button>`;
+        if (isActive && f.cwd) {
+          const pinLabel = f.pinned ? 'Unpin folder' : 'Pin folder';
+          return `<div class="folder-pill-group">${btn}<button type="button" class="folder-pill-pin${f.pinned ? ' pinned' : ''}" data-pin-folder="${esc(f.cwd)}" title="${pinLabel}" aria-label="${pinLabel}">${f.pinned ? '★' : '☆'}</button></div>`;
+        }
+        return btn;
       }),
     ];
     tabsEl.innerHTML = pills.join('');
     tabsEl.querySelectorAll('.folder-pill').forEach(btn => {
       btn.onclick = () => {
-        state.selectedFolder = btn.dataset.folder || '';
+        state.selectedFolder = normFolderCwd(btn.dataset.folder || '');
         renderSessions();
+      };
+    });
+    tabsEl.querySelectorAll('.folder-pill-pin').forEach(btn => {
+      btn.onclick = ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggleFolderPin(btn.dataset.pinFolder || '');
       };
     });
   }
 
   function renderSessions() {
     const q = ($('sessFilter').value || '').trim().toLowerCase();
+    const selFolder = normFolderCwd(state.selectedFolder);
     const list = state.sessions.filter(s => {
-      if (state.selectedFolder && (s.cwd || '') !== state.selectedFolder) return false;
+      if (selFolder && normFolderCwd(s.cwd || '') !== selFolder) return false;
       if (!q) return true;
       return (s.name || '').toLowerCase().includes(q)
         || (s.folder || '').toLowerCase().includes(q)
@@ -3402,8 +3858,8 @@ html.kb-open .composer-wrap {
         || (s.harness || '').toLowerCase().includes(q);
     });
     const sessSig = JSON.stringify([
-      state.drawerView,
-      state.selectedFolder,
+      selFolder,
+      state.pinnedFolders,
       q,
       state.selectedTaskId,
       list.map(s => [s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
@@ -3417,119 +3873,81 @@ html.kb-open .composer-wrap {
     const listEl = $('sessList');
     if (list.length === 0) {
       state.renderedDrawerMode = 'empty';
-      listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px">No matching sessions</div>`;
+      if (selFolder && !q) {
+        listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px;display:flex;flex-direction:column;align-items:center;gap:10px"><div>No sessions in ${esc(folderBaseLabel(selFolder))}</div><button type="button" class="drawer-foot-btn accent" id="btnEmptyNewInFolder" style="flex:0 0 auto;padding:7px 14px">＋ New session</button></div>`;
+        const newBtn = $('btnEmptyNewInFolder');
+        if (newBtn) newBtn.onclick = () => openNewSheet(selFolder);
+      } else {
+        listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px">No matching sessions</div>`;
+      }
       return;
     }
 
-    if (state.drawerView === 'folders') {
-      if (state.renderedDrawerMode !== 'folders') {
-        listEl.innerHTML = '';
-        state.renderedDrawerMode = 'folders';
+    const waiting = list.filter(isYourTurnSession);
+    const rest = list.filter(s => !isYourTurnSession(s));
+    const modeKey = waiting.length > 0 ? 'list-grouped' : 'list';
+    if (state.renderedDrawerMode !== modeKey) {
+      listEl.innerHTML = '';
+      state.renderedDrawerMode = modeKey;
+    }
+    if (waiting.length > 0) {
+      let secWait = listEl.querySelector('[data-sec="waiting"]');
+      if (!secWait) {
+        secWait = document.createElement('div');
+        secWait.dataset.sec = 'waiting';
+        secWait.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+        secWait.innerHTML = '<div class="sess-sec-head attn"></div><div class="sess-sec-body" style="display:flex;flex-direction:column;gap:6px"></div>';
+        listEl.appendChild(secWait);
       }
-      const groups = new Map();
-      for (const s of list) {
-        const cwd = s.cwd || '';
-        if (!groups.has(cwd)) groups.set(cwd, []);
-        groups.get(cwd).push(s);
-      }
-      const ordered = folderSummaryStats(list);
-      const existingGroups = new Map();
-      Array.from(listEl.children).forEach(ch => {
-        if (ch.dataset && typeof ch.dataset.fcwd === 'string') existingGroups.set(ch.dataset.fcwd, ch);
-      });
-      const wantedCwds = new Set(ordered.map(f => f.cwd));
-      Array.from(listEl.children).forEach(ch => {
-        if (!ch.dataset || !wantedCwds.has(ch.dataset.fcwd)) ch.remove();
-      });
+      secWait.querySelector('.sess-sec-head').textContent = `▲ NEEDS YOU (${waiting.length})`;
+      patchSessionList(secWait.querySelector('.sess-sec-body'), waiting, !!state.selectedFolder);
 
-      ordered.forEach((f, idx) => {
-        const items = groups.get(f.cwd) || [];
-        let det = existingGroups.get(f.cwd);
-        if (!det) {
-          det = document.createElement('details');
-          det.className = 'folder-group';
-          det.dataset.fcwd = f.cwd;
-          det.open = !!state.selectedFolder || !state.closedFolders.has(f.cwd);
-          det.innerHTML =
-            '<summary><span class="fg-chev">▸</span><span class="fg-name"></span><span class="fg-badges"></span><span class="folder-group-path"></span><span class="fg-count" style="color:var(--muted);font-size:11px"></span><button type="button" class="folder-group-new">＋</button></summary>' +
-            '<div class="folder-group-body"></div>';
-          det.ontoggle = () => {
-            if (det.open) state.closedFolders.delete(det.dataset.fcwd);
-            else state.closedFolders.add(det.dataset.fcwd);
-          };
-          const newBtn = det.querySelector('.folder-group-new');
-          newBtn.onclick = ev => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            openNewSheet(det.dataset.fcwd);
-          };
-        } else if (state.selectedFolder && !det.open) {
-          det.open = true;
+      let secRest = listEl.querySelector('[data-sec="rest"]');
+      if (rest.length > 0) {
+        if (!secRest) {
+          secRest = document.createElement('div');
+          secRest.dataset.sec = 'rest';
+          secRest.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+          secRest.innerHTML = '<div class="sess-sec-head"></div><div class="sess-sec-body" style="display:flex;flex-direction:column;gap:6px"></div>';
+          listEl.appendChild(secRest);
         }
-        const fgName = det.querySelector('.fg-name');
-        if (fgName.textContent !== f.name) fgName.textContent = f.name;
-        const fgPath = det.querySelector('.folder-group-path');
-        if (fgPath.textContent !== f.cwd) fgPath.textContent = f.cwd;
-        const fgCount = det.querySelector('.fg-count');
-        const cntTxt = String(items.length);
-        if (fgCount.textContent !== cntTxt) fgCount.textContent = cntTxt;
-        const fgBadges = det.querySelector('.fg-badges');
-        const badgeSig = `${f.attn}:${f.unread}:${f.running}`;
-        if (fgBadges.dataset.bsig !== badgeSig) {
-          fgBadges.dataset.bsig = badgeSig;
-          fgBadges.innerHTML = renderFolderBadges(f.attn, f.unread, f.running);
-        }
-        patchSessionList(det.querySelector('.folder-group-body'), items, true);
-        const cur = listEl.children[idx];
-        if (cur !== det) listEl.insertBefore(det, cur || null);
-      });
+        secRest.querySelector('.sess-sec-head').textContent = `SESSIONS (${rest.length})`;
+        patchSessionList(secRest.querySelector('.sess-sec-body'), rest, !!state.selectedFolder);
+      } else if (secRest) {
+        secRest.remove();
+      }
     } else {
-      const waiting = list.filter(isYourTurnSession);
-      const rest = list.filter(s => !isYourTurnSession(s));
-      const modeKey = waiting.length > 0 ? 'list-grouped' : 'list';
-      if (state.renderedDrawerMode !== modeKey) {
-        listEl.innerHTML = '';
-        state.renderedDrawerMode = modeKey;
-      }
-      if (waiting.length > 0) {
-        let secWait = listEl.querySelector('[data-sec="waiting"]');
-        if (!secWait) {
-          secWait = document.createElement('div');
-          secWait.dataset.sec = 'waiting';
-          secWait.style.cssText = 'display:flex;flex-direction:column;gap:6px';
-          secWait.innerHTML = '<div class="sess-sec-head attn"></div><div class="sess-sec-body" style="display:flex;flex-direction:column;gap:6px"></div>';
-          listEl.appendChild(secWait);
-        }
-        secWait.querySelector('.sess-sec-head').textContent = `▲ NEEDS YOU (${waiting.length})`;
-        patchSessionList(secWait.querySelector('.sess-sec-body'), waiting, !!state.selectedFolder);
-
-        let secRest = listEl.querySelector('[data-sec="rest"]');
-        if (rest.length > 0) {
-          if (!secRest) {
-            secRest = document.createElement('div');
-            secRest.dataset.sec = 'rest';
-            secRest.style.cssText = 'display:flex;flex-direction:column;gap:6px';
-            secRest.innerHTML = '<div class="sess-sec-head"></div><div class="sess-sec-body" style="display:flex;flex-direction:column;gap:6px"></div>';
-            listEl.appendChild(secRest);
-          }
-          secRest.querySelector('.sess-sec-head').textContent = `SESSIONS (${rest.length})`;
-          patchSessionList(secRest.querySelector('.sess-sec-body'), rest, !!state.selectedFolder);
-        } else if (secRest) {
-          secRest.remove();
-        }
-      } else {
-        patchSessionList(listEl, list, !!state.selectedFolder);
-      }
+      patchSessionList(listEl, list, !!state.selectedFolder);
     }
   }
 
   function populateFolderSelect() {
     const sel = $('newFolderSelect');
     const prev = sel.value;
-    const opts = state.folders.length ? state.folders : [''];
-    sel.innerHTML = opts.map(f => `<option value="${esc(f)}">${esc(f || '(current working directory)')}</option>`).join('');
+    const pinMap = pinnedIndexMap();
+    const seen = new Set();
+    const opts = [];
+    for (const pf of (state.pinnedFolders || [])) {
+      const norm = normFolderCwd(pf);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        opts.push(norm);
+      }
+    }
+    for (const f of (state.folders || [])) {
+      const norm = normFolderCwd(f);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        opts.push(norm);
+      }
+    }
+    if (opts.length === 0) opts.push('');
+    sel.innerHTML = opts.map(f => {
+      const label = f ? (pinMap.has(f) ? `★ ${f}` : f) : '(current working directory)';
+      return `<option value="${esc(f)}">${esc(label)}</option>`;
+    }).join('');
     if (prev && opts.includes(prev)) sel.value = prev;
-    else if (state.task && state.task.cwd && opts.includes(state.task.cwd)) sel.value = state.task.cwd;
+    else if (state.task && state.task.cwd && opts.includes(normFolderCwd(state.task.cwd))) sel.value = normFolderCwd(state.task.cwd);
   }
 
   function parseLeadingSlash(raw) {
@@ -3688,8 +4106,173 @@ html.kb-open .composer-wrap {
     if (elQR) elQR.classList.remove('open');
     elNotes.classList.remove('open');
     if (elHelp) elHelp.classList.remove('open');
+    if (elFileSheet) elFileSheet.classList.remove('open');
     elBackdrop.classList.remove('open');
     scheduleMarkSeen();
+  }
+
+  function formatFileSize(bytes) {
+    if (!bytes || bytes < 0) return '';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  function openFileViewer(fpath, opts) {
+    const target = String(fpath || '').trim();
+    if (!target) return;
+    if (!state.connected || !state.hostOnline) {
+      showToast('Host offline — cannot load file');
+      return;
+    }
+    const pushHist = opts && opts.pushHistory;
+    if (pushHist && state.fileView && state.fileView.path) {
+      state.fileHistory.push(state.fileView.path);
+    } else if (!opts || !opts.keepHistory) {
+      state.fileHistory = [];
+    }
+    const reqId = nextReqId();
+    state.fileReqId = reqId;
+    state.fileView = null;
+    state.fileCopyPath = target;
+    state.fileMdPreview = false;
+
+    const cleanTarget = target.replace(/(?:#L?\d+(?:-L?\d+)?|:\d+(?:-\d+|:\d+)?)$/i, '');
+    const guessName = cleanTarget.split('/').pop() || cleanTarget;
+    $('fileSheetName').textContent = guessName;
+    $('fileSheetPath').textContent = target;
+    $('fileSheetRange').style.display = 'none';
+    $('fileSheetMeta').style.display = 'none';
+    $('btnFileMdMode').style.display = 'none';
+    $('btnFileWrap').style.display = 'none';
+    $('btnFileBack').style.display = state.fileHistory.length > 0 ? '' : 'none';
+    $('fileViewerBody').innerHTML = `<div class="fv-status">Loading ${esc(guessName)}…</div>`;
+
+    closeOverlays();
+    elFileSheet.classList.add('open');
+    elBackdrop.classList.add('open');
+
+    sendWS({
+      type: 'read_file',
+      req_id: reqId,
+      task_id: state.selectedTaskId || '',
+      cwd: (state.task && state.task.cwd) || '',
+      path: target,
+    });
+  }
+
+  function handleFileContent(msg) {
+    if (!msg || (state.fileReqId && msg.req_id && msg.req_id !== state.fileReqId)) return;
+    if (!msg.ok || !msg.file) {
+      const errTxt = (msg && msg.error) || 'Unable to load file';
+      $('fileViewerBody').innerHTML = `<div class="fv-status err">${esc(errTxt)}</div>`;
+      return;
+    }
+    state.fileView = msg.file;
+    const f = msg.file;
+    const isMd = /\.(?:md|mdx)$/i.test(f.name || '');
+    state.fileMdPreview = isMd && !f.focus_start;
+    renderFileViewer();
+  }
+
+  function renderFileViewer() {
+    const f = state.fileView;
+    if (!f) return;
+    const rangeStr = f.focus_start
+      ? (f.focus_end && f.focus_end !== f.focus_start ? `L${f.focus_start}-${f.focus_end}` : `L${f.focus_start}`)
+      : '';
+    const relDisplay = (f.rel_path || f.path || '') + (f.focus_start ? `:${f.focus_start}${f.focus_end && f.focus_end !== f.focus_start ? '-' + f.focus_end : ''}` : '');
+    state.fileCopyPath = relDisplay;
+
+    $('fileSheetName').textContent = f.name || 'File';
+    $('fileSheetPath').textContent = f.rel_path || f.path || '';
+    const rangeEl = $('fileSheetRange');
+    if (rangeStr) {
+      rangeEl.textContent = rangeStr;
+      rangeEl.style.display = '';
+    } else {
+      rangeEl.style.display = 'none';
+    }
+    $('btnFileBack').style.display = state.fileHistory.length > 0 ? '' : 'none';
+
+    const bodyEl = $('fileViewerBody');
+    const metaEl = $('fileSheetMeta');
+    const mdBtn = $('btnFileMdMode');
+    const wrapBtn = $('btnFileWrap');
+
+    if (f.is_dir) {
+      mdBtn.style.display = 'none';
+      wrapBtn.style.display = 'none';
+      const entries = Array.isArray(f.entries) ? f.entries : [];
+      metaEl.style.display = f.truncated ? 'block' : 'none';
+      if (f.truncated) metaEl.textContent = `Showing first ${entries.length} entries`;
+      if (entries.length === 0) {
+        bodyEl.innerHTML = '<div class="fv-status">Empty directory</div>';
+        return;
+      }
+      bodyEl.innerHTML = `<div class="fv-dir">${entries.map(e =>
+        `<button type="button" class="fv-dir-item" data-entry-path="${esc(e.path)}"><span>${e.is_dir ? '📁' : '📄'}</span><span>${esc(e.name)}${e.is_dir ? '/' : ''}</span><span class="fv-dir-sz">${e.is_dir ? '' : esc(formatFileSize(e.size))}</span></button>`
+      ).join('')}</div>`;
+      bodyEl.querySelectorAll('.fv-dir-item').forEach(btn => {
+        btn.onclick = () => openFileViewer(btn.dataset.entryPath || '', { pushHistory: true });
+      });
+      return;
+    }
+
+    if (f.image_data && f.mime_type) {
+      mdBtn.style.display = 'none';
+      wrapBtn.style.display = 'none';
+      metaEl.style.display = f.size ? 'block' : 'none';
+      if (f.size) metaEl.textContent = `${f.mime_type} · ${formatFileSize(f.size)}`;
+      bodyEl.innerHTML = `<div class="fv-img-wrap"><img class="fv-img" src="data:${esc(f.mime_type)};base64,${f.image_data}" alt="${esc(f.name || 'image')}"></div>`;
+      return;
+    }
+
+    const isMd = /\.(?:md|mdx)$/i.test(f.name || '');
+    mdBtn.style.display = isMd ? '' : 'none';
+    mdBtn.textContent = state.fileMdPreview ? 'Raw' : 'Preview';
+    mdBtn.classList.toggle('active', !!state.fileMdPreview);
+    wrapBtn.style.display = state.fileMdPreview ? 'none' : '';
+    wrapBtn.classList.toggle('active', !!state.fileWrap);
+
+    const startLine = f.start_line || 1;
+    const lines = String(f.content || '').split('\n');
+    const endLine = startLine + lines.length - 1;
+    const metaParts = [];
+    if (f.truncated && f.total_lines) {
+      metaParts.push(`Showing lines ${startLine}–${endLine} of ${f.total_lines}`);
+    } else if (f.total_lines) {
+      metaParts.push(`${f.total_lines} lines`);
+    }
+    if (f.size) metaParts.push(formatFileSize(f.size));
+    metaEl.style.display = metaParts.length > 0 ? 'block' : 'none';
+    metaEl.textContent = metaParts.join(' · ');
+
+    if (isMd && state.fileMdPreview) {
+      bodyEl.innerHTML = `<div class="prose fv-md">${renderMarkdown(f.content || '')}</div>`;
+      bodyEl.scrollTop = 0;
+      return;
+    }
+
+    const fStart = f.focus_start || 0;
+    const fEnd = f.focus_end || fStart;
+    const rows = lines.map((line, i) => {
+      const ln = startLine + i;
+      const isFocus = fStart > 0 && ln >= fStart && ln <= fEnd;
+      return `<div class="fv-line${isFocus ? ' focus' : ''}" data-ln="${ln}"><span class="fv-ln">${ln}</span><span class="fv-code">${esc(line || ' ')}</span></div>`;
+    }).join('');
+    bodyEl.innerHTML = `<div class="fv-code-wrap${state.fileWrap ? ' wrap' : ''}">${rows}</div>`;
+    if (fStart > 0) {
+      const targetRow = bodyEl.querySelector(`.fv-line[data-ln="${fStart}"]`);
+      if (targetRow) {
+        requestAnimationFrame(() => {
+          const top = Math.max(0, targetRow.offsetTop - Math.floor(bodyEl.clientHeight * 0.3));
+          bodyEl.scrollTop = top;
+        });
+      }
+    } else {
+      bodyEl.scrollTop = 0;
+    }
   }
 
   let qrStream = null;
@@ -4474,11 +5057,33 @@ html.kb-open .composer-wrap {
     if (!fl) return;
     const fpath = fl.dataset.fpath || '';
     if (!fpath) return;
-    let display = fpath;
-    const cwd = (state.task && state.task.cwd) ? state.task.cwd.replace(/\/+$/, '') : '';
-    if (cwd && display.startsWith(cwd + '/')) {
-      display = display.slice(cwd.length + 1);
-    }
+    openFileViewer(fpath);
+  });
+
+  $('fileViewerBody').addEventListener('click', ev => {
+    const fl = ev.target && ev.target.closest ? ev.target.closest('.file-link') : null;
+    if (!fl) return;
+    const fpath = fl.dataset.fpath || '';
+    if (!fpath) return;
+    openFileViewer(fpath, { pushHistory: true });
+  });
+  $('btnCloseFile').onclick = closeOverlays;
+  $('btnFileBack').onclick = () => {
+    if (state.fileHistory.length === 0) return;
+    const prev = state.fileHistory.pop();
+    openFileViewer(prev, { keepHistory: true });
+  };
+  $('btnFileWrap').onclick = () => {
+    state.fileWrap = !state.fileWrap;
+    renderFileViewer();
+  };
+  $('btnFileMdMode').onclick = () => {
+    state.fileMdPreview = !state.fileMdPreview;
+    renderFileViewer();
+  };
+  $('btnFileCopy').onclick = () => {
+    const display = state.fileCopyPath || '';
+    if (!display) return;
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(display).then(
         () => showToast('Copied ' + display),
@@ -4487,7 +5092,7 @@ html.kb-open .composer-wrap {
     } else {
       showToast(display);
     }
-  });
+  };
 
   // Event wiring
   $('btnDrawer').onclick = openDrawer;
@@ -4571,7 +5176,7 @@ html.kb-open .composer-wrap {
     }
     if (state.noteEditID) saveNoteText(input, 'update_note', text, state.noteEditID);
   };
-  $('btnNewDrawer').onclick = () => openNewSheet();
+  $('btnNewDrawer').onclick = () => openNewSheet(state.selectedFolder || '');
   $('btnCancelNew').onclick = closeOverlays;
   $('btnSwitchHost').onclick = openConnectSheet;
   $('btnDrawerScan').onclick = openQRScanner;
@@ -4624,19 +5229,6 @@ html.kb-open .composer-wrap {
   };
   elBackdrop.onclick = closeOverlays;
   $('sessFilter').oninput = renderSessions;
-  $('drawerViewToggle').querySelectorAll('button').forEach(btn => {
-    btn.onclick = () => {
-      const mode = btn.dataset.mode || 'list';
-      state.drawerView = mode;
-      if (mode === 'folders') {
-        state.selectedFolder = '';
-      }
-      $('drawerViewToggle').querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
-      state.renderedSessionsSig = '';
-      renderSessions();
-      $('sessList').scrollTop = 0;
-    };
-  });
 
   $('btnRefresh').onclick = () => {
     sendWS({ type: 'refresh', req_id: nextReqId() });
@@ -4773,8 +5365,11 @@ html.kb-open .composer-wrap {
   };
 
   function resumeConnection() {
+    state.directSkipUntil = 0;
     if (!state.connected && !state.revoked && tunnelId && secret) {
       connect();
+    } else if (state.connected && state.connRoute === 'relay' && state.directUrl) {
+      maybeUpgradeToDirect(state.directUrl);
     }
   }
   document.addEventListener('visibilitychange', () => {

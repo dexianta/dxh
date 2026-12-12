@@ -317,3 +317,83 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 		t.Fatalf("expected local composer draft restored, got %q", string(m.inputRunes))
 	}
 }
+
+func TestPeerAndBtwCardsRenderBelowInputAndPushUp(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreatePeer(store.PeerRecord{
+		ID:            "p1",
+		Name:          "mini",
+		URL:           "http://100.84.20.1:8790",
+		OutboundToken: "tok",
+		CreatedAt:     time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	task, err := mgr.CreateTask("demo", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(mgr)
+	defer m.Close()
+	m.width = 100
+	m.height = 28
+	m.mode = modeChat
+	m.activeTaskID = task.ID
+
+	// Baseline composer Y with no below-composer card.
+	_ = m.View()
+	baseComposerY := m.chatComposerTopY
+
+	// 1. /peer list opens persistently BELOW the input box and pushes the input box UP.
+	_, _ = m.handlePeerCommand("list")
+	peerView := m.View()
+	assertLayoutFits(t, "chat-peer-card-100x28", peerView, 100, 28)
+	if !strings.Contains(stripANSI(peerView), "@mini") || !strings.Contains(stripANSI(peerView), "Esc dismiss") {
+		t.Fatalf("expected /peer list card rendered:\n%s", stripANSI(peerView))
+	}
+	if m.peerCardTopY <= m.chatComposerTopY {
+		t.Fatalf("expected /peer card below composer: peerCardTopY=%d chatComposerTopY=%d", m.peerCardTopY, m.chatComposerTopY)
+	}
+	if m.chatComposerTopY >= baseComposerY {
+		t.Fatalf("expected /peer card to push input box up: before=%d after=%d", baseComposerY, m.chatComposerTopY)
+	}
+
+	// Esc dismisses /peer card while staying in modeChat and restores composer position.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.mode != modeChat || (m.peerCard != nil && m.peerCard.Visible) {
+		t.Fatalf("expected Esc to dismiss /peer card and stay in modeChat, got mode=%v card=%+v", m.mode, m.peerCard)
+	}
+	_ = m.View()
+	if m.chatComposerTopY != baseComposerY {
+		t.Fatalf("expected composer to return to baseline Y=%d, got %d", baseComposerY, m.chatComposerTopY)
+	}
+
+	// 2. /btw ALSO renders BELOW the input box and pushes the input box UP.
+	m.btwByTask = map[string]*btwState{
+		task.ID: {
+			TaskID:   task.ID,
+			Harness:  core.HarnessClaude,
+			Question: "where does /btw sit?",
+			Answer:   "Right below the input box, pushing the composer upward.",
+			Visible:  true,
+		},
+	}
+	btwView := m.View()
+	assertLayoutFits(t, "chat-btw-below-100x28", btwView, 100, 28)
+	if m.btwBoxTopY <= m.chatComposerTopY {
+		t.Fatalf("expected /btw card below composer: btwBoxTopY=%d chatComposerTopY=%d", m.btwBoxTopY, m.chatComposerTopY)
+	}
+	if m.chatComposerTopY >= baseComposerY {
+		t.Fatalf("expected /btw card to push input box up: before=%d after=%d", baseComposerY, m.chatComposerTopY)
+	}
+}
