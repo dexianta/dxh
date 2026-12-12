@@ -156,6 +156,7 @@ func drawEmbersField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	gu := emberGustOf(st)
 	logs := v.pile()
 	mask := newFireMask(c, logs)
+	v.drawCat(c, mask, an, st) // now and then a cat naps by the fire (embers_cat.go)
 
 	v.drawGlow(c, mask, st, T, te, gu)
 	v.drawStones(c, mask, st)

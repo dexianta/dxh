@@ -590,6 +590,19 @@ const (
 	matIceHuskyRim        // icefish: the lamplight catching the husky's edge
 	matIceHuskyMoonRim    // icefish: the moon catching the husky's far edge
 	matIceHuskyTail       // icefish: the husky's tail, curled up over its back, lighter than its back
+	// embers: the cat (embers_cat.go)
+	matCatDarkRim     // embers: a dark cat's bright rim along its edge facing the fire
+	matCatDarkLit     // embers: a dark cat's fur on the side facing the fire
+	matCatDarkFur     // embers: a dark cat's fur, half lit
+	matCatDarkShade   // embers: a dark cat's fur on the far side, in shadow
+	matCatGingerRim   // embers: a ginger cat's bright rim along its edge facing the fire
+	matCatGingerLit   // embers: a ginger cat's fur on the side facing the fire
+	matCatGingerFur   // embers: a ginger cat's fur, half lit
+	matCatGingerShade // embers: a ginger cat's fur on the far side, in shadow
+	matCatDarkDim     // embers: a dark cat's faint rim, still out in the dark
+	matCatGingerDim   // embers: a ginger cat's faint rim, still out in the dark
+	matCatDarkDeep    // embers: a dark cat's shape, far out in the dark
+	matCatGingerDeep  // embers: a ginger cat's shape, far out in the dark
 	// rocket: materials go here
 	matRocketWhite      // rocket: the stack's white skin
 	matRocketBlack      // rocket: the roll pattern's black panels
@@ -1220,6 +1233,19 @@ var pixelPaletteDark = [matCount][3]string{
 	matIceHuskyRim:        {"#FFC583", "#FFC583", "#FFC583"},
 	matIceHuskyMoonRim:    {"#A2B6DA", "#A2B6DA", "#A2B6DA"},
 	matIceHuskyTail:       {"#A9B1C0", "#A9B1C0", "#A9B1C0"},
+	// embers: the cat (embers_cat.go)
+	matCatDarkRim:     {"#D99558", "#D99558", "#D99558"},
+	matCatDarkLit:     {"#8A7A6C", "#8A7A6C", "#8A7A6C"},
+	matCatDarkFur:     {"#5E534A", "#5E534A", "#5E534A"},
+	matCatDarkShade:   {"#3A332E", "#3A332E", "#3A332E"},
+	matCatGingerRim:   {"#F2AE5C", "#F2AE5C", "#F2AE5C"},
+	matCatGingerLit:   {"#D9822F", "#D9822F", "#D9822F"},
+	matCatGingerFur:   {"#A0582A", "#A0582A", "#A0582A"},
+	matCatGingerShade: {"#5C341C", "#5C341C", "#5C341C"},
+	matCatDarkDim:     {"#5C4230", "#5C4230", "#5C4230"},
+	matCatGingerDim:   {"#6E4426", "#6E4426", "#6E4426"},
+	matCatDarkDeep:    {"#2B2622", "#2B2622", "#2B2622"},
+	matCatGingerDeep:  {"#3B2417", "#3B2417", "#3B2417"},
 	// rocket
 	matRocketWhite:      {"#E8EBF0", "#E8EBF0", "#E8EBF0"},
 	matRocketBlack:      {"#4A4F58", "#4A4F58", "#4A4F58"},

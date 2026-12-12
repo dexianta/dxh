@@ -23,6 +23,8 @@ func triviaEmbers(mo *Motion, st ambientState) (event string, standing []string)
 		return embersLogNote, embersNotes
 	case embersReadout(st) == "bonfire · roaring":
 		return embersRoaringNote, embersNotes
+	case embersCatVisit(st).stage != catGone: // the cat, below the gust and the roar (embers_cat.go)
+		return embersCatNote, embersNotes
 	}
 	return "", embersNotes
 }
