@@ -1193,3 +1193,155 @@ func TestRemoteReadFilePreview(t *testing.T) {
 		t.Fatalf("expected huge single-line file capped <= %d bytes, got ok=%v trunc=%v len=%d", maxFilePreviewBytes, resp8.OK, resp8.File != nil && resp8.File.Truncated, len(resp8.File.Content))
 	}
 }
+
+func TestRemoteCreateTaskPromptsAndCreatesMissingFolder(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	root := t.TempDir()
+	existingFile := filepath.Join(root, "not-a-dir.txt")
+	if err := os.WriteFile(existingFile, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	task, err := mgr.CreateTask("base", core.HarnessClaude, root)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	agent, err := StartAgent(mgr, AgentConfig{
+		ServerURL:     ts.URL,
+		DefaultTaskID: task.ID,
+		DefaultCwd:    root,
+	})
+	if err != nil {
+		t.Fatalf("start agent: %v", err)
+	}
+	defer agent.Stop()
+
+	deadline := time.Now().Add(5 * time.Second)
+	var shareURL string
+	for time.Now().Before(deadline) {
+		if status := agent.Status(); status.Connected && status.ShareURL != "" {
+			shareURL = status.ShareURL
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if shareURL == "" {
+		t.Fatalf("agent did not register")
+	}
+	tunnelID, secret := parseShareURL(t, shareURL)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/client?tunnel=" + tunnelID
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial client: %v", err)
+	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(4 << 20)
+
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
+		t.Fatal(err)
+	}
+	_ = waitForClientType(t, conn, "auth_ok", nil)
+	_ = waitForClientType(t, conn, "state_sync", nil)
+
+	// 1. Missing folder without create_dir returns structured folder_not_found + resolved cwd, and does NOT create it.
+	newDir := filepath.Join(root, "nested", "new-app")
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{
+		Type:    "create_task",
+		ReqID:   "c1",
+		Harness: core.HarnessCodex,
+		Cwd:     newDir,
+		Name:    "new-app-task",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res1 := waitForClientType(t, conn, "action_result", func(e ClientEnvelope) bool { return e.ReqID == "c1" })
+	if res1.OK || res1.ErrorCode != ErrCodeFolderNotFound || res1.Cwd != newDir {
+		t.Fatalf("expected folder_not_found for %q, got %+v", newDir, res1)
+	}
+	if _, statErr := os.Stat(newDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected missing folder NOT to be created before confirmation, statErr=%v", statErr)
+	}
+
+	// 2. Confirming with create_dir=true creates the folder on disk and starts the task there.
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{
+		Type:      "create_task",
+		ReqID:     "c2",
+		Harness:   core.HarnessCodex,
+		Cwd:       newDir,
+		Name:      "new-app-task",
+		CreateDir: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res2 := waitForClientType(t, conn, "action_result", func(e ClientEnvelope) bool { return e.ReqID == "c2" })
+	if !res2.OK || res2.TaskID == "" || !strings.Contains(res2.Message, "Created folder") {
+		t.Fatalf("expected folder creation + task creation success, got %+v", res2)
+	}
+	info, statErr := os.Stat(newDir)
+	if statErr != nil || !info.IsDir() {
+		t.Fatalf("expected created directory %q on disk, err=%v", newDir, statErr)
+	}
+	snap, ok := mgr.Snapshot(res2.TaskID)
+	if !ok || snap.Task.Cwd != newDir {
+		t.Fatalf("expected task cwd=%q, got ok=%v cwd=%q", newDir, ok, snap.Task.Cwd)
+	}
+
+	// 3. Relative path resolves against DefaultCwd before prompting and creating.
+	wantRel := filepath.Join(root, "rel-proj")
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{
+		Type:    "create_task",
+		ReqID:   "c3",
+		Harness: core.HarnessClaude,
+		Cwd:     "rel-proj",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res3 := waitForClientType(t, conn, "action_result", func(e ClientEnvelope) bool { return e.ReqID == "c3" })
+	if res3.OK || res3.ErrorCode != ErrCodeFolderNotFound || res3.Cwd != wantRel {
+		t.Fatalf("expected resolved relative folder_not_found %q, got %+v", wantRel, res3)
+	}
+
+	// 4. Regular file path must never trigger folder_not_found (even with create_dir=true).
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{
+		Type:      "create_task",
+		ReqID:     "c4",
+		Harness:   core.HarnessClaude,
+		Cwd:       existingFile,
+		CreateDir: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res4 := waitForClientType(t, conn, "action_result", func(e ClientEnvelope) bool { return e.ReqID == "c4" })
+	if res4.OK || res4.ErrorCode != "" || !strings.Contains(res4.Error, "not a folder") {
+		t.Fatalf("expected non-folder error without folder_not_found, got %+v", res4)
+	}
+
+	// 5. Mobile web UI embeds the inline create-folder confirmation flow.
+	rawHTML, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	html := string(rawHTML)
+	for _, needle := range []string{"newFolderConfirm", "btnNewFolderCreate", "btnNewFolderEdit", "folder_not_found", "create_dir"} {
+		if !strings.Contains(html, needle) {
+			t.Fatalf("expected mobile UI index.html to contain %q", needle)
+		}
+	}
+}

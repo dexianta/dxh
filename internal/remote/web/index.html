@@ -1210,6 +1210,34 @@ html.kb-open .composer-wrap {
   padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border);
   background: var(--bg); outline: none;
 }
+.new-folder-confirm {
+  display: none; flex-direction: column; gap: 8px;
+  padding: 10px 12px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--amber) 48%, var(--border));
+  background: color-mix(in srgb, var(--amber) 10%, var(--surface-2));
+}
+.new-folder-confirm.open { display: flex; }
+.new-folder-confirm-title {
+  font-size: 13px; font-weight: 700; color: var(--amber);
+}
+.new-folder-confirm-path {
+  font-family: var(--mono); font-size: 12px; color: var(--bright);
+  word-break: break-all; line-height: 1.4;
+}
+.new-folder-confirm-hint {
+  font-size: 12.5px; color: var(--muted); line-height: 1.35;
+}
+.new-folder-confirm-actions {
+  display: flex; gap: 8px; justify-content: flex-end; margin-top: 2px;
+}
+.sheet-error {
+  display: none; padding: 8px 10px; border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--red) 45%, var(--border));
+  background: color-mix(in srgb, var(--red) 10%, var(--surface-2));
+  color: var(--red); font-size: 12.5px; line-height: 1.4;
+  word-break: break-word;
+}
+.sheet-error.open { display: block; }
 .seg-row { display: flex; gap: 8px; }
 .seg-btn {
   flex: 1; padding: 9px; border-radius: 10px;
@@ -1470,16 +1498,27 @@ html.kb-open .composer-wrap {
   <div class="field">
     <label>Harness</label>
     <div class="seg-row" id="newHarnessSeg">
-      <button class="seg-btn active" data-h="agy">agy</button>
-      <button class="seg-btn" data-h="codex">codex</button>
-      <button class="seg-btn" data-h="claude">claude</button>
+      <button class="seg-btn active" type="button" data-h="agy">agy</button>
+      <button class="seg-btn" type="button" data-h="codex">codex</button>
+      <button class="seg-btn" type="button" data-h="claude">claude</button>
     </div>
   </div>
   <div class="field">
     <label>Project Folder</label>
     <select id="newFolderSelect"></select>
-    <input id="newFolderCustom" placeholder="Or type custom folder path…" style="margin-top:4px">
+    <input id="newFolderCustom" autocomplete="off" autocapitalize="off" spellcheck="false"
+           placeholder="Or type custom folder path…" style="margin-top:4px">
   </div>
+  <div class="new-folder-confirm" id="newFolderConfirm" role="alert">
+    <div class="new-folder-confirm-title">Folder doesn't exist</div>
+    <div class="new-folder-confirm-path" id="newFolderConfirmPath"></div>
+    <div class="new-folder-confirm-hint">Create this folder on host and start the session?</div>
+    <div class="new-folder-confirm-actions">
+      <button class="opt-btn" id="btnNewFolderEdit" type="button">Edit path</button>
+      <button class="opt-btn primary" id="btnNewFolderCreate" type="button">Create folder</button>
+    </div>
+  </div>
+  <div class="sheet-error" id="newSheetError" role="alert"></div>
   <div class="field">
     <label>Name (optional)</label>
     <input id="newName" placeholder="Auto-named from prompt if blank">
@@ -1489,8 +1528,8 @@ html.kb-open .composer-wrap {
     <textarea id="newPrompt" rows="3" placeholder="What should the agent work on?"></textarea>
   </div>
   <div style="display:flex;gap:8px;justify-content:flex-end">
-    <button class="opt-btn" id="btnCancelNew">Cancel</button>
-    <button class="opt-btn primary" id="btnCreateNew">Create</button>
+    <button class="opt-btn" id="btnCancelNew" type="button">Cancel</button>
+    <button class="opt-btn primary" id="btnCreateNew" type="button">Create</button>
   </div>
 </section>
 
@@ -1761,6 +1800,8 @@ html.kb-open .composer-wrap {
     notesTab: 'note',
     noteEditID: '',
     pendingNoteSave: null,
+    pendingCreateTask: null,
+    confirmCreateFolder: null,
     selectedTaskId: '',
     pendingSelectTaskId: '',
     selectedFolder: '',
@@ -2079,6 +2120,8 @@ html.kb-open .composer-wrap {
     state.pinnedFolders = [];
     state.parked = [];
     state.pendingNoteSave = null;
+    state.pendingCreateTask = null;
+    state.confirmCreateFolder = null;
     state.noteEditID = '';
     $('noteQuickInput').value = '';
     $('noteEditInput').value = '';
@@ -2118,6 +2161,14 @@ html.kb-open .composer-wrap {
     ws.onclose = () => {
       if (state.ws !== ws) return;
       state.pendingNoteSave = null;
+      if (state.pendingCreateTask) {
+        state.pendingCreateTask = null;
+        if (elNew.classList.contains('open')) {
+          showNewSheetError('Connection lost — try again when reconnected');
+        } else {
+          syncNewSheetUI();
+        }
+      }
       clearDirectProbe();
       const droppedRoute = state.connRoute;
       const wasConnected = state.connected;
@@ -2252,6 +2303,7 @@ html.kb-open .composer-wrap {
 
   function hasInFlightModalRequest() {
     if (state.pendingNoteSave) return true;
+    if (state.pendingCreateTask) return true;
     if (state.fileReqId && elFileSheet && elFileSheet.classList.contains('open') && !state.fileView) return true;
     return false;
   }
@@ -2457,6 +2509,10 @@ html.kb-open .composer-wrap {
 
       case 'action_result': {
         const noteSave = finishNoteSave(msg);
+        const createRes = finishCreateTask(msg);
+        if (createRes === 'handled') {
+          break;
+        }
         if (!msg.ok && msg.error) {
           showToast('Error: ' + msg.error);
         } else if (msg.message) {
@@ -3949,7 +4005,8 @@ html.kb-open .composer-wrap {
   function renderSessions() {
     // Always keep folder tabs & badges fresh first (and validate selectedFolder before filtering).
     renderFolderTabs();
-    const q = ($('sessFilter').value || '').trim().toLowerCase();
+    const rawQ = ($('sessFilter').value || '').trim();
+    const q = rawQ.toLowerCase();
     const selFolder = projectRootForCwd(state.selectedFolder);
     const list = state.sessions.filter(s => {
       if (selFolder && projectRootForCwd(s.cwd || '') !== selFolder) return false;
@@ -3962,7 +4019,7 @@ html.kb-open .composer-wrap {
     const sessSig = JSON.stringify([
       selFolder,
       state.pinnedFolders,
-      q,
+      rawQ,
       state.selectedTaskId,
       list.map(s => [s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
     ]);
@@ -3978,6 +4035,10 @@ html.kb-open .composer-wrap {
         listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px;display:flex;flex-direction:column;align-items:center;gap:10px"><div>No sessions in ${esc(folderBaseLabel(selFolder))}</div><button type="button" class="drawer-foot-btn accent" id="btnEmptyNewInFolder" style="flex:0 0 auto;padding:7px 14px">＋ New session</button></div>`;
         const newBtn = $('btnEmptyNewInFolder');
         if (newBtn) newBtn.onclick = () => openNewSheet(selFolder);
+      } else if (rawQ && (rawQ.startsWith('~/') || rawQ.startsWith('/') || rawQ.startsWith('./') || rawQ.startsWith('../') || rawQ.includes('/'))) {
+        listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px;display:flex;flex-direction:column;align-items:center;gap:10px"><div>No matching sessions</div><button type="button" class="drawer-foot-btn accent" id="btnEmptyNewCustomPath" style="flex:0 0 auto;padding:7px 14px;max-width:100%;overflow:hidden;text-overflow:ellipsis">＋ New session in ${esc(rawQ)}</button></div>`;
+        const newBtn = $('btnEmptyNewCustomPath');
+        if (newBtn) newBtn.onclick = () => openNewSheet(rawQ);
       } else {
         listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px">No matching sessions</div>`;
       }
@@ -4209,6 +4270,8 @@ html.kb-open .composer-wrap {
     if (elHelp) elHelp.classList.remove('open');
     if (elFileSheet) elFileSheet.classList.remove('open');
     state.fileReqId = '';
+    state.pendingCreateTask = null;
+    clearNewSheetFeedback();
     elBackdrop.classList.remove('open');
     scheduleMarkSeen();
   }
@@ -4852,16 +4915,131 @@ html.kb-open .composer-wrap {
     });
   }
 
+  function syncNewSheetUI() {
+    const busy = !!state.pendingCreateTask;
+    const confirming = !!state.confirmCreateFolder;
+    const confirmBox = $('newFolderConfirm');
+    if (confirmBox) {
+      confirmBox.classList.toggle('open', confirming);
+      if (confirming) {
+        $('newFolderConfirmPath').textContent = state.confirmCreateFolder.displayPath || state.confirmCreateFolder.cwd || '';
+      }
+      $('btnNewFolderCreate').disabled = busy;
+      $('btnNewFolderCreate').textContent = (busy && state.pendingCreateTask && state.pendingCreateTask.createDir) ? 'Creating…' : 'Create folder';
+      $('btnNewFolderEdit').disabled = busy;
+    }
+    const createBtn = $('btnCreateNew');
+    if (createBtn) {
+      createBtn.style.display = confirming ? 'none' : '';
+      createBtn.disabled = busy;
+      createBtn.textContent = busy ? 'Creating…' : 'Create';
+    }
+  }
+
+  function clearNewSheetFeedback() {
+    state.confirmCreateFolder = null;
+    const errEl = $('newSheetError');
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.classList.remove('open');
+    }
+    syncNewSheetUI();
+  }
+
+  function showNewSheetError(message) {
+    state.confirmCreateFolder = null;
+    const errEl = $('newSheetError');
+    if (errEl) {
+      errEl.textContent = message || '';
+      errEl.classList.toggle('open', !!message);
+    }
+    syncNewSheetUI();
+  }
+
+  function submitNewSession(createDir) {
+    if (state.pendingCreateTask) return;
+    const cwd = ($('newFolderCustom').value || '').trim() || $('newFolderSelect').value || '';
+    const name = ($('newName').value || '').trim();
+    const prompt = ($('newPrompt').value || '').trim();
+    const harness = state.newHarness;
+    if (!createDir) {
+      clearNewSheetFeedback();
+    } else {
+      const errEl = $('newSheetError');
+      if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.remove('open');
+      }
+    }
+    const reqID = nextReqId();
+    const payload = {
+      type: 'create_task',
+      req_id: reqID,
+      harness,
+      cwd,
+      name,
+      prompt,
+    };
+    if (createDir) payload.create_dir = true;
+    if (!sendWS(payload)) {
+      showNewSheetError('Not connected to host');
+      showToast('Not connected');
+      return;
+    }
+    state.pendingCreateTask = { reqID, harness, cwd, name, prompt, createDir: !!createDir };
+    syncNewSheetUI();
+  }
+
+  function finishCreateTask(msg) {
+    const pending = state.pendingCreateTask;
+    if (!pending || msg.req_id !== pending.reqID) return '';
+    state.pendingCreateTask = null;
+    if (msg.ok) {
+      clearNewSheetFeedback();
+      if (elNew.classList.contains('open')) {
+        closeOverlays();
+      }
+      return 'ok';
+    }
+    if (msg.error_code === 'folder_not_found' && elNew.classList.contains('open')) {
+      const errEl = $('newSheetError');
+      if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.remove('open');
+      }
+      state.confirmCreateFolder = {
+        cwd: pending.cwd,
+        displayPath: msg.cwd || pending.cwd,
+      };
+      syncNewSheetUI();
+      return 'handled';
+    }
+    if (elNew.classList.contains('open')) {
+      showNewSheetError(msg.error || 'Failed to create session');
+      return 'handled';
+    }
+    syncNewSheetUI();
+    return '';
+  }
+
   function openNewSheet(preferredCwd) {
     closeOverlays();
     populateFolderSelect();
-    const pick = preferredCwd || state.selectedFolder || '';
-    if (pick && state.folders.includes(pick)) {
-      $('newFolderSelect').value = pick;
+    const sel = $('newFolderSelect');
+    const explicit = String(preferredCwd || '').trim();
+    const pick = explicit || state.selectedFolder || '';
+    const optExists = pick && Array.from(sel.options).some(o => o.value === pick);
+    if (optExists) {
+      sel.value = pick;
+      $('newFolderCustom').value = '';
+    } else if (explicit) {
+      $('newFolderCustom').value = explicit;
+    } else {
+      $('newFolderCustom').value = '';
     }
     $('newName').value = '';
     $('newPrompt').value = '';
-    $('newFolderCustom').value = '';
+    clearNewSheetFeedback();
     elNew.classList.add('open');
     elBackdrop.classList.add('open');
   }
@@ -5500,17 +5678,28 @@ html.kb-open .composer-wrap {
       elNew.querySelectorAll('#newHarnessSeg .seg-btn').forEach(x => x.classList.toggle('active', x === b));
     };
   });
-  $('btnCreateNew').onclick = () => {
-    const cwd = ($('newFolderCustom').value || '').trim() || $('newFolderSelect').value || '';
-    const name = ($('newName').value || '').trim();
-    const prompt = ($('newPrompt').value || '').trim();
-    sendWS({
-      type: 'create_task', req_id: nextReqId(),
-      harness: state.newHarness, cwd, name, prompt,
-    });
-    closeOverlays();
-    showToast('Creating session…');
+  $('newFolderCustom').addEventListener('input', () => {
+    if (!state.pendingCreateTask) clearNewSheetFeedback();
+  });
+  $('newFolderCustom').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !state.confirmCreateFolder && !state.pendingCreateTask) {
+      e.preventDefault();
+      submitNewSession(false);
+    }
+  });
+  $('newFolderSelect').addEventListener('change', () => {
+    $('newFolderCustom').value = '';
+    if (!state.pendingCreateTask) clearNewSheetFeedback();
+  });
+  $('btnNewFolderEdit').onclick = () => {
+    if (state.pendingCreateTask) return;
+    clearNewSheetFeedback();
+    const inp = $('newFolderCustom');
+    inp.focus();
+    inp.select();
   };
+  $('btnNewFolderCreate').onclick = () => submitNewSession(true);
+  $('btnCreateNew').onclick = () => submitNewSession(false);
 
   function resumeConnection() {
     state.directSkipUntil = 0;

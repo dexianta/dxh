@@ -32,6 +32,10 @@ const (
 	// maxHostSendBytes is the most a host ever puts in one frame. It stays below the legacy
 	// 4 MiB limit so new hosts work with old relays too.
 	maxHostSendBytes = 3 << 20
+
+	// ErrCodeFolderNotFound is returned in action_result.error_code when create_task targets a
+	// directory that does not exist yet and create_dir was not confirmed by the user.
+	ErrCodeFolderNotFound = "folder_not_found"
 )
 
 // HostEnvelope is the wire frame exchanged between a local dxh host and the relay server.
@@ -71,6 +75,7 @@ type ClientEnvelope struct {
 	Name        string              `json:"name,omitempty"`
 	Harness     core.Harness        `json:"harness,omitempty"`
 	Cwd         string              `json:"cwd,omitempty"`
+	CreateDir   bool                `json:"create_dir,omitempty"`
 	Path        string              `json:"path,omitempty"`
 	Prompt      string              `json:"prompt,omitempty"`
 	NativeID    string              `json:"native_id,omitempty"`
@@ -83,9 +88,10 @@ type ClientEnvelope struct {
 	Attachments []ImageUpload       `json:"attachments,omitempty"`
 
 	// Action result fields (host -> client).
-	OK      bool   `json:"ok,omitempty"`
-	Error   string `json:"error,omitempty"`
-	Message string `json:"message,omitempty"`
+	OK        bool   `json:"ok,omitempty"`
+	Error     string `json:"error,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
+	Message   string `json:"message,omitempty"`
 
 	// State sync fields (host -> client).
 	DefaultTaskID string           `json:"default_task_id,omitempty"`

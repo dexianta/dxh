@@ -1054,8 +1054,43 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 		if cwd == "" {
 			cwd, _ = os.Getwd()
 		}
-		if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
-			a.sendActionResult(clientID, msg.ReqID, false, "folder does not exist: "+cwd, "", "")
+		if cwd != "" && !filepath.IsAbs(cwd) {
+			base := a.cfg.DefaultCwd
+			if base == "" {
+				base, _ = os.Getwd()
+			}
+			if base != "" {
+				cwd = filepath.Join(base, cwd)
+			}
+		}
+		if cwd != "" {
+			cwd = filepath.Clean(cwd)
+		}
+		createdDir := false
+		if info, err := os.Stat(cwd); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if !msg.CreateDir {
+					a.sendToClient(clientID, ClientEnvelope{
+						Type:      "action_result",
+						ReqID:     msg.ReqID,
+						OK:        false,
+						Error:     "folder does not exist: " + cwd,
+						ErrorCode: ErrCodeFolderNotFound,
+						Cwd:       cwd,
+					})
+					return
+				}
+				if mkErr := os.MkdirAll(cwd, 0o755); mkErr != nil {
+					a.sendActionResult(clientID, msg.ReqID, false, "failed to create folder: "+mkErr.Error(), "", "")
+					return
+				}
+				createdDir = true
+			} else {
+				a.sendActionResult(clientID, msg.ReqID, false, "cannot access folder: "+err.Error(), "", "")
+				return
+			}
+		} else if !info.IsDir() {
+			a.sendActionResult(clientID, msg.ReqID, false, "path is not a folder: "+cwd, "", "")
 			return
 		}
 		name := strings.TrimSpace(msg.Name)
@@ -1081,7 +1116,11 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 			}
 		}
 		a.setClientTaskIfConnected(clientID, task.ID)
-		a.sendActionResult(clientID, msg.ReqID, true, "", task.ID, "Created "+task.Name)
+		createdMsg := "Created " + task.Name
+		if createdDir {
+			createdMsg = "Created folder & " + task.Name
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", task.ID, createdMsg)
 		a.sendFullState(clientID, task.ID)
 
 	case "switch_harness":
@@ -1323,7 +1362,7 @@ func expandHomePath(p string) string {
 	if p == "" {
 		return ""
 	}
-	if p == "~" || strings.HasPrefix(p, "~/") {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "~\\") {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			if p == "~" {
 				return home
