@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -1123,29 +1124,37 @@ func looksLikeInlineFilePath(raw string) bool {
 	return false
 }
 
-// resolveClickedLink resolves relative or ~/-prefixed file references against cwd into a
-// file:// URI while leaving web URLs untouched.
-func resolveClickedLink(rawURL, cwd string) string {
+// fileURIForAbsPath formats an absolute local path as a valid file:// URI (escaping #, %, ?).
+func fileURIForAbsPath(abs string) string {
+	return (&url.URL{Scheme: "file", Path: filepath.Clean(abs)}).String()
+}
+
+// resolveClickedLinkFast resolves web URLs, file:// URIs, ~/, absolute paths, and direct
+// cwd-relative stat hits synchronously without walking the filesystem. When needsWalk is true,
+// callers should complete resolution asynchronously (via resolveClickedLink) so the UI thread
+// never stalls on large repos or slow disks.
+func resolveClickedLinkFast(rawURL, cwd string) (resolved string, needsWalk bool) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
-		return ""
+		return "", false
 	}
 	low := strings.ToLower(rawURL)
 	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "mailto:") {
-		return rawURL
+		return rawURL, false
 	}
 	p := rawURL
-	if strings.HasPrefix(low, "file://") {
+	isFileURI := strings.HasPrefix(low, "file://")
+	if isFileURI {
 		if u, err := url.Parse(rawURL); err == nil && u.Path != "" {
 			p = u.Path
 		} else {
 			p = rawURL[len("file://"):]
+			if dec, err := url.PathUnescape(p); err == nil && dec != "" {
+				p = dec
+			}
 		}
 	}
 	p = reInlineLineSuffix.ReplaceAllString(p, "")
-	if dec, err := url.PathUnescape(p); err == nil && dec != "" {
-		p = dec
-	}
 	if p == "~" || strings.HasPrefix(p, "~/") {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			if p == "~" {
@@ -1156,21 +1165,34 @@ func resolveClickedLink(rawURL, cwd string) string {
 		}
 	}
 	if filepath.IsAbs(p) {
-		if strings.HasPrefix(low, "file://") {
-			return rawURL
+		if isFileURI {
+			return rawURL, false
 		}
-		return "file://" + filepath.Clean(p)
+		return fileURIForAbsPath(p), false
 	}
 	cwd = strings.TrimSpace(cwd)
 	if cwd == "" {
-		return rawURL
+		return rawURL, false
 	}
 	cand := filepath.Clean(filepath.Join(cwd, p))
 	if _, err := os.Stat(cand); err == nil {
-		return "file://" + cand
+		return fileURIForAbsPath(cand), false
 	}
+	return rawURL, true
+}
+
+// resolveClickedLink resolves relative or ~/-prefixed file references against cwd into a
+// file:// URI while leaving web URLs untouched. Never falls back to dxh's process CWD.
+func resolveClickedLink(rawURL, cwd string) string {
+	resolved, needsWalk := resolveClickedLinkFast(rawURL, cwd)
+	if !needsWalk {
+		return resolved
+	}
+	cwd = strings.TrimSpace(cwd)
+	p := reInlineLineSuffix.ReplaceAllString(strings.TrimSpace(rawURL), "")
 	// Fast bounded fallback inside cwd for bare basenames (e.g. `app.go:42`).
 	normSuffix := "/" + filepath.ToSlash(filepath.Clean(p))
+	deadline := time.Now().Add(1500 * time.Millisecond)
 	var found string
 	visited := 0
 	_ = filepath.WalkDir(cwd, func(cur string, d fs.DirEntry, err error) error {
@@ -1178,13 +1200,13 @@ func resolveClickedLink(rawURL, cwd string) string {
 			return nil
 		}
 		visited++
-		if visited > 2500 {
+		if visited > 2500 || (visited%128 == 0 && time.Now().After(deadline)) {
 			return fs.SkipAll
 		}
 		if d.IsDir() {
-			switch d.Name() {
-			case ".git", "node_modules", ".next", "dist", "build", "vendor", ".venv", "__pycache__", ".cache", "target":
-				if cur != cwd {
+			if cur != cwd {
+				name := d.Name()
+				if strings.HasPrefix(name, ".") || name == "node_modules" || name == "dist" || name == "build" || name == "vendor" || name == "__pycache__" || name == "target" || name == "Library" {
 					return filepath.SkipDir
 				}
 			}
@@ -1197,9 +1219,11 @@ func resolveClickedLink(rawURL, cwd string) string {
 		return nil
 	})
 	if found != "" {
-		return "file://" + found
+		return fileURIForAbsPath(found)
 	}
-	return rawURL
+	// Return an explicit non-existent path rooted inside cwd so openLinkTarget never
+	// accidentally opens a same-named file from dxh's own process CWD.
+	return fileURIForAbsPath(filepath.Join(cwd, p))
 }
 
 // openLinkTarget launches a clicked URL or local file:// path using the OS default handler

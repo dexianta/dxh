@@ -337,6 +337,7 @@ type Model struct {
 
 	// Persistent `/peer` result card rendered below the composer until dismissed with Esc
 	peerCard     *peerCardState
+	peerCardSeq  int
 	peerCardTopY int
 	peerCardEndY int
 
@@ -1105,12 +1106,28 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case linkOpenedMsg:
+		if msg.err != nil {
+			m.setErrorToast("Open error: " + msg.err.Error())
+		} else if msg.label != "" {
+			m.setToast("↗ Opened " + truncateDisplay(msg.label, 36))
+		}
+		return m, nil
+
 	case peerPairDoneMsg:
 		if msg.err != nil {
+			if msg.seq != m.peerCardSeq || m.mode != modeChat {
+				m.setErrorToast("Peer pair error: " + msg.err.Error())
+				return m, nil
+			}
 			m.showPeerCardErr("add", msg.err.Error())
 			return m, nil
 		}
 		m.refreshCachedPeers()
+		if msg.seq != m.peerCardSeq || m.mode != modeChat {
+			m.setToast(fmt.Sprintf("⑂ Paired with @%s (%s)", msg.peerName, msg.peerURL))
+			return m, nil
+		}
 		extra := ""
 		if msg.mutualPaired {
 			extra = " · mutual"
@@ -1127,8 +1144,19 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case peerPingDoneMsg:
+		if msg.seq != m.peerCardSeq {
+			return m, nil
+		}
 		if msg.err != nil {
+			if m.mode != modeChat {
+				m.setErrorToast("Peer ping error: " + msg.err.Error())
+				return m, nil
+			}
 			m.showPeerCardErr("ping", msg.err.Error())
+			return m, nil
+		}
+		if m.mode != modeChat {
+			m.setToast("⑂ " + msg.summary)
 			return m, nil
 		}
 		lines := msg.lines
@@ -1140,27 +1168,50 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case peerUpdateDoneMsg:
 		if msg.err != nil {
+			if msg.seq != m.peerCardSeq || m.mode != modeChat {
+				m.setErrorToast(fmt.Sprintf("Peer update (@%s): %v", msg.peerName, msg.err))
+				return m, nil
+			}
 			m.showPeerCardErr("update · @"+msg.peerName, msg.err.Error())
 			return m, nil
 		}
 		r := msg.resp
-		var line string
+		var plain, line string
 		switch {
 		case r.Updated && r.Reloading:
-			line = styleToolOK.Render("✓") + " " + styleText.Render(fmt.Sprintf("@%s updated v%s → v%s (reloading…)", msg.peerName, strings.TrimPrefix(r.PreviousVersion, "v"), strings.TrimPrefix(r.LatestVersion, "v")))
+			plain = fmt.Sprintf("@%s updated v%s → v%s (reloading…)", msg.peerName, strings.TrimPrefix(r.PreviousVersion, "v"), strings.TrimPrefix(r.LatestVersion, "v"))
+			line = styleToolOK.Render("✓") + " " + styleText.Render(plain)
 		case r.Updated:
-			line = styleToolOK.Render("✓") + " " + styleText.Render(fmt.Sprintf("@%s updated v%s → v%s", msg.peerName, strings.TrimPrefix(r.PreviousVersion, "v"), strings.TrimPrefix(r.LatestVersion, "v")))
+			plain = fmt.Sprintf("@%s updated v%s → v%s", msg.peerName, strings.TrimPrefix(r.PreviousVersion, "v"), strings.TrimPrefix(r.LatestVersion, "v"))
+			line = styleToolOK.Render("✓") + " " + styleText.Render(plain)
 		case r.UpToDate:
-			line = styleToolOK.Render("✓") + " " + styleText.Render(fmt.Sprintf("@%s is already up to date (v%s)", msg.peerName, strings.TrimPrefix(r.LatestVersion, "v")))
+			plain = fmt.Sprintf("@%s is already up to date (v%s)", msg.peerName, strings.TrimPrefix(r.LatestVersion, "v"))
+			line = styleToolOK.Render("✓") + " " + styleText.Render(plain)
 		default:
-			line = styleMuted.Render(fmt.Sprintf("@%s: latest is v%s (current v%s)", msg.peerName, strings.TrimPrefix(r.LatestVersion, "v"), strings.TrimPrefix(r.PreviousVersion, "v")))
+			plain = fmt.Sprintf("@%s: latest is v%s (current v%s)", msg.peerName, strings.TrimPrefix(r.LatestVersion, "v"), strings.TrimPrefix(r.PreviousVersion, "v"))
+			line = styleMuted.Render(plain)
+		}
+		if msg.seq != m.peerCardSeq || m.mode != modeChat {
+			m.setToast("⑂ " + plain)
+			return m, nil
 		}
 		m.showPeerCard("update · @"+msg.peerName, []string{line})
 		return m, nil
 
 	case peerTasksDoneMsg:
+		if msg.seq != m.peerCardSeq {
+			return m, nil
+		}
 		if msg.err != nil {
+			if m.mode != modeChat {
+				m.setErrorToast(fmt.Sprintf("Peer tasks (@%s): %v", msg.peerName, msg.err))
+				return m, nil
+			}
 			m.showPeerCardErr("tasks · @"+msg.peerName, msg.err.Error())
+			return m, nil
+		}
+		if m.mode != modeChat {
+			m.setToast(fmt.Sprintf("⑂ @%s: %d task(s)", msg.peerName, len(msg.tasks)))
 			return m, nil
 		}
 		if len(msg.tasks) == 0 {
@@ -1458,12 +1509,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if _, _, flat := m.buildCatalog(); m.catalogCursor >= 0 && m.catalogCursor < len(flat) && flat[m.catalogCursor].Cwd != "" {
 						cwd = flat[m.catalogCursor].Cwd
 					}
-					if lbl, err := openLink(resolveClickedLink(linkURL, cwd)); err != nil {
-						m.setErrorToast("Open error: " + err.Error())
-					} else {
-						m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
-					}
-					return m, nil
+					return m, m.openClickedLinkCmd(linkURL, cwd)
 				}
 			}
 			switch msg.Button {
@@ -1605,12 +1651,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok && snap.Task.Cwd != "" {
 						cwd = snap.Task.Cwd
 					}
-					if lbl, err := openLink(resolveClickedLink(linkURL, cwd)); err != nil {
-						m.setErrorToast("Open error: " + err.Error())
-					} else {
-						m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
-					}
-					return m, nil
+					return m, m.openClickedLinkCmd(linkURL, cwd)
 				}
 			}
 			switch msg.Button {
@@ -3442,6 +3483,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "esc" {
 		if m.peerCard != nil && m.peerCard.Visible {
 			m.peerCard.Visible = false
+			m.peerCardSeq++
 			return m, nil
 		}
 		if st := m.activeShell(); st != nil && st.Visible {
@@ -7244,9 +7286,64 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 
 	if len(out) > m.height {
-		out = out[len(out)-m.height:]
+		trim := len(out) - m.height
+		out = out[trim:]
+		shiftY := func(y *int) {
+			if *y >= 0 {
+				*y -= trim
+				if *y < 0 {
+					*y = -1
+				}
+			}
+		}
+		shiftY(&m.chatProseEndY)
+		shiftY(&m.chatComposerTopY)
+		shiftY(&m.stickyPromptY)
+		shiftY(&m.btwBoxTopY)
+		shiftY(&m.btwBoxEndY)
+		shiftY(&m.peerCardTopY)
+		shiftY(&m.peerCardEndY)
+		shiftY(&m.shellBoxTopY)
+		shiftY(&m.shellBoxEndY)
+		if m.dockEndY >= m.dockTopY {
+			m.dockTopY -= trim
+			m.dockEndY -= trim
+			if m.dockEndY < 0 {
+				m.dockTopY, m.dockEndY = 0, -1
+			}
+		}
+		for i := range m.qOptHits {
+			m.qOptHits[i].yStart -= trim
+			m.qOptHits[i].yEnd -= trim
+		}
+		for i := range m.replyCopyHits {
+			m.replyCopyHits[i].y -= trim
+		}
 	}
 	return out
+}
+
+type linkOpenedMsg struct {
+	label string
+	err   error
+}
+
+// openClickedLinkCmd opens web URLs and direct stat hits synchronously (zero lag) and
+// runs slow repo WalkDir fallback asynchronously so Bubble Tea's UI loop never freezes.
+func (m *Model) openClickedLinkCmd(linkURL, cwd string) tea.Cmd {
+	resolved, needsWalk := resolveClickedLinkFast(linkURL, cwd)
+	if !needsWalk {
+		if lbl, err := openLink(resolved); err != nil {
+			m.setErrorToast("Open error: " + err.Error())
+		} else {
+			m.setToast("↗ Opened " + truncateDisplay(lbl, 36))
+		}
+		return nil
+	}
+	return func() tea.Msg {
+		lbl, err := openLink(resolveClickedLink(linkURL, cwd))
+		return linkOpenedMsg{label: lbl, err: err}
+	}
 }
 
 // Inline borderless panels rendered directly beneath the composer (in Chat) or

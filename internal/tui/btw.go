@@ -199,49 +199,53 @@ func renderBtwBox(st *btwState, width, maxBodyLines int, spin string) []string {
 	var scrollable bool
 	var scrollNote string
 
+	var allLines []string
 	switch {
 	case st.Loading:
-		bodyLines = []string{styleMuted.Render(truncateDisplay(
+		allLines = []string{styleMuted.Render(truncateDisplay(
 			fmt.Sprintf("%s Answering without interrupting or polluting this session…", spin), innerW,
 		))}
 	case st.Err != "":
 		for _, ln := range wrapPlain("✗ "+st.Err, innerW) {
-			bodyLines = append(bodyLines, styleError.Render(ln))
+			allLines = append(allLines, styleError.Render(ln))
 		}
 	default:
 		ans := trimAssistantText(st.Answer)
 		if ans == "" {
-			bodyLines = []string{styleMuted.Render("(empty response)")}
+			allLines = []string{styleMuted.Render("(empty response)")}
 		} else {
 			rendered := renderMarkdownProse(ans, innerW)
 			// Strip the 2-space prose margin inside the padded box so content sits flush.
-			trimmed := make([]string, 0, len(rendered))
+			allLines = make([]string, 0, len(rendered))
 			for _, ln := range rendered {
-				trimmed = append(trimmed, strings.TrimPrefix(ln, "  "))
-			}
-			total := len(trimmed)
-			if total > maxBodyLines {
-				scrollable = true
-				maxScroll := total - maxBodyLines
-				if st.Scroll < 0 {
-					st.Scroll = 0
-				}
-				if st.Scroll > maxScroll {
-					st.Scroll = maxScroll
-				}
-				end := min(total, st.Scroll+maxBodyLines)
-				bodyLines = trimmed[st.Scroll:end]
-				scrollNote = fmt.Sprintf("lines %d–%d/%d · Ctrl+↑/↓ or wheel", st.Scroll+1, end, total)
-			} else {
-				st.Scroll = 0
-				bodyLines = trimmed
+				allLines = append(allLines, strings.TrimPrefix(ln, "  "))
 			}
 		}
+	}
+
+	if total := len(allLines); total > maxBodyLines {
+		scrollable = true
+		maxScroll := total - maxBodyLines
+		if st.Scroll < 0 {
+			st.Scroll = 0
+		}
+		if st.Scroll > maxScroll {
+			st.Scroll = maxScroll
+		}
+		end := min(total, st.Scroll+maxBodyLines)
+		bodyLines = allLines[st.Scroll:end]
+		scrollNote = fmt.Sprintf("lines %d–%d/%d · Ctrl+↑/↓ or wheel", st.Scroll+1, end, total)
+	} else {
+		st.Scroll = 0
+		bodyLines = allLines
 	}
 
 	titleLeft := styleBrand.Render("◈ /btw") + styleDim.Render(" · ") + harnessStyle(st.Harness).Render(string(st.Harness))
 	if st.Connection != "" {
 		titleLeft = styleBrand.Render("◈ /btw") + styleDim.Render(" · ") + styleText.Render(catalogInsightLine(st.Connection, 40))
+	}
+	if lipgloss.Width(titleLeft) > innerW {
+		titleLeft = truncateDisplay(titleLeft, innerW)
 	}
 	var titleHint string
 	if st.Loading {

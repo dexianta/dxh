@@ -20,6 +20,7 @@ import (
 )
 
 type peerPairDoneMsg struct {
+	seq          int
 	peerName     string
 	peerURL      string
 	mutualPaired bool
@@ -28,6 +29,7 @@ type peerPairDoneMsg struct {
 }
 
 type peerPingDoneMsg struct {
+	seq     int
 	summary string
 	lines   []string
 	err     error
@@ -42,38 +44,44 @@ type peerCardState struct {
 	Scroll  int
 }
 
-func (m *Model) showPeerCard(title string, lines []string) {
+func (m *Model) showPeerCard(title string, lines []string) int {
 	if st := m.activeBtw(); st != nil {
 		st.Visible = false
 	}
+	m.peerCardSeq++
 	m.peerCard = &peerCardState{
 		Title:   title,
 		Lines:   lines,
 		Visible: true,
 	}
+	return m.peerCardSeq
 }
 
-func (m *Model) showPeerCardLoading(title, status string) {
+func (m *Model) showPeerCardLoading(title, status string) int {
 	if st := m.activeBtw(); st != nil {
 		st.Visible = false
 	}
+	m.peerCardSeq++
 	m.peerCard = &peerCardState{
 		Title:   title,
 		Lines:   []string{status},
 		Loading: true,
 		Visible: true,
 	}
+	return m.peerCardSeq
 }
 
-func (m *Model) showPeerCardErr(title, errMsg string) {
+func (m *Model) showPeerCardErr(title, errMsg string) int {
 	if st := m.activeBtw(); st != nil {
 		st.Visible = false
 	}
+	m.peerCardSeq++
 	m.peerCard = &peerCardState{
 		Title:   title,
 		Err:     errMsg,
 		Visible: true,
 	}
+	return m.peerCardSeq
 }
 
 func renderPeerCard(st *peerCardState, width, maxBodyLines int, spin string) []string {
@@ -142,6 +150,9 @@ func renderPeerCard(st *peerCardState, width, maxBodyLines int, spin string) []s
 	if st.Title != "" {
 		titleLeft += styleDim.Render(" · ") + styleDrawerTitle.Render(st.Title)
 	}
+	if lipgloss.Width(titleLeft) > innerW {
+		titleLeft = truncateDisplay(titleLeft, innerW)
+	}
 	var titleHint string
 	if st.Loading {
 		titleHint = styleRunBadge.Render(spin + " working…")
@@ -175,6 +186,7 @@ func renderPeerCard(st *peerCardState, width, maxBodyLines int, spin string) []s
 }
 
 type peerUpdateDoneMsg struct {
+	seq      int
 	peerName string
 	resp     peer.UpdatePeerResponse
 	err      error
@@ -187,6 +199,7 @@ type peerReloadIntent struct {
 }
 
 type peerTasksDoneMsg struct {
+	seq      int
 	peerName string
 	tasks    []peer.PeerTaskSummary
 	err      error
@@ -435,20 +448,20 @@ func (m *Model) maybeHandlePeerReload(now time.Time) tea.Cmd {
 	return cmd
 }
 
-func (m *Model) updatePeerCmd(peerName string, req peer.UpdatePeerRequest) tea.Cmd {
+func (m *Model) updatePeerCmd(seq int, peerName string, req peer.UpdatePeerRequest) tea.Cmd {
 	st := m.mgr.Store()
 	return func() tea.Msg {
 		p, err := st.GetPeerByName(peerName)
 		if err != nil {
-			return peerUpdateDoneMsg{peerName: peerName, err: fmt.Errorf("peer %q not found", peerName)}
+			return peerUpdateDoneMsg{seq: seq, peerName: peerName, err: fmt.Errorf("peer %q not found", peerName)}
 		}
 		if p.URL == "" {
-			return peerUpdateDoneMsg{peerName: peerName, err: fmt.Errorf("peer %q has no outbound URL", peerName)}
+			return peerUpdateDoneMsg{seq: seq, peerName: peerName, err: fmt.Errorf("peer %q has no outbound URL", peerName)}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		resp, err := peer.NewClient().Update(ctx, *p, req)
-		return peerUpdateDoneMsg{peerName: peerName, resp: resp, err: err}
+		return peerUpdateDoneMsg{seq: seq, peerName: peerName, resp: resp, err: err}
 	}
 }
 
@@ -570,8 +583,8 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 			m.showPeerCardErr("add", "Invalid invite URI: "+err.Error())
 			return m, nil
 		}
-		m.showPeerCardLoading("add", fmt.Sprintf("Pairing with @%s…", inv.Name))
-		return m, m.pairPeerCmd(inv)
+		seq := m.showPeerCardLoading("add", fmt.Sprintf("Pairing with @%s…", inv.Name))
+		return m, m.pairPeerCmd(seq, inv)
 
 	case "ping":
 		name := ""
@@ -582,8 +595,8 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		if name != "" {
 			title = "ping · @" + name
 		}
-		m.showPeerCardLoading(title, "Pinging peer(s)…")
-		return m, m.pingPeersCmd(name)
+		seq := m.showPeerCardLoading(title, "Pinging peer(s)…")
+		return m, m.pingPeersCmd(seq, name)
 
 	case "view", "attach":
 		if len(fields) < 2 {
@@ -597,6 +610,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		}
 		if m.peerCard != nil {
 			m.peerCard.Visible = false
+			m.peerCardSeq++
 		}
 		return m, m.enterPeerView(name, taskID)
 
@@ -606,8 +620,8 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		name := strings.TrimPrefix(fields[1], "@")
-		m.showPeerCardLoading("tasks · @"+name, fmt.Sprintf("Fetching tasks on @%s…", name))
-		return m, m.listPeerTasksCmd(name)
+		seq := m.showPeerCardLoading("tasks · @"+name, fmt.Sprintf("Fetching tasks on @%s…", name))
+		return m, m.listPeerTasksCmd(seq, name)
 
 	case "update":
 		if len(fields) < 2 {
@@ -626,8 +640,8 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 				req.TargetVersion = tok
 			}
 		}
-		m.showPeerCardLoading("update · @"+name, fmt.Sprintf("Updating @%s…", name))
-		return m, m.updatePeerCmd(name, req)
+		seq := m.showPeerCardLoading("update · @"+name, fmt.Sprintf("Updating @%s…", name))
+		return m, m.updatePeerCmd(seq, name, req)
 
 	case "remove", "rm", "delete":
 		if len(fields) < 2 {
@@ -654,7 +668,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 	}
 }
 
-func (m *Model) pairPeerCmd(inv peer.InviteURI) tea.Cmd {
+func (m *Model) pairPeerCmd(seq int, inv peer.InviteURI) tea.Cmd {
 	st := m.mgr.Store()
 	srv := m.peerServer
 	return func() tea.Msg {
@@ -687,12 +701,12 @@ func (m *Model) pairPeerCmd(inv peer.InviteURI) tea.Cmd {
 		cl := peer.NewClient()
 		resp, err := cl.Pair(ctx, inv, req)
 		if err != nil {
-			return peerPairDoneMsg{err: err}
+			return peerPairDoneMsg{seq: seq, err: err}
 		}
 
 		peerID, err := peer.NewPeerID()
 		if err != nil {
-			return peerPairDoneMsg{err: err}
+			return peerPairDoneMsg{seq: seq, err: err}
 		}
 		rec := store.PeerRecord{
 			ID:               peerID,
@@ -704,9 +718,10 @@ func (m *Model) pairPeerCmd(inv peer.InviteURI) tea.Cmd {
 			CreatedAt:        time.Now(),
 		}
 		if err := st.CreatePeer(rec); err != nil {
-			return peerPairDoneMsg{err: err}
+			return peerPairDoneMsg{seq: seq, err: err}
 		}
 		return peerPairDoneMsg{
+			seq:          seq,
 			peerName:     rec.Name,
 			peerURL:      rec.URL,
 			mutualPaired: resp.MutualPaired,
@@ -715,62 +730,68 @@ func (m *Model) pairPeerCmd(inv peer.InviteURI) tea.Cmd {
 	}
 }
 
-func (m *Model) pingPeersCmd(targetName string) tea.Cmd {
+func (m *Model) pingPeersCmd(seq int, targetName string) tea.Cmd {
 	st := m.mgr.Store()
 	return func() tea.Msg {
 		var peers []store.PeerRecord
 		if targetName != "" {
 			p, err := st.GetPeerByName(targetName)
 			if err != nil {
-				return peerPingDoneMsg{err: fmt.Errorf("peer %q not found", targetName)}
+				return peerPingDoneMsg{seq: seq, err: fmt.Errorf("peer %q not found", targetName)}
 			}
 			peers = append(peers, *p)
 		} else {
 			var err error
 			peers, err = st.ListPeers()
 			if err != nil {
-				return peerPingDoneMsg{err: err}
+				return peerPingDoneMsg{seq: seq, err: err}
 			}
 		}
 		if len(peers) == 0 {
-			return peerPingDoneMsg{summary: "No registered peers to ping"}
+			return peerPingDoneMsg{seq: seq, summary: "No registered peers to ping"}
 		}
 		cl := peer.NewClient()
-		var parts []string
-		for _, p := range peers {
-			if p.URL == "" {
-				parts = append(parts, "@"+p.Name+" (inbound-only)")
-				continue
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			t0 := time.Now()
-			info, err := cl.Info(ctx, p)
-			cancel()
-			if err != nil {
-				parts = append(parts, fmt.Sprintf("✗ @%s (%v)", p.Name, err))
-			} else {
-				_ = st.TouchPeerLastSeen(p.ID, time.Now())
-				parts = append(parts, fmt.Sprintf("✓ @%s v%s (%v)", p.Name, strings.TrimPrefix(info.DXHVersion, "v"), time.Since(t0).Round(time.Millisecond)))
-			}
+		parts := make([]string, len(peers))
+		var wg sync.WaitGroup
+		for i, p := range peers {
+			wg.Add(1)
+			go func(idx int, pr store.PeerRecord) {
+				defer wg.Done()
+				if pr.URL == "" {
+					parts[idx] = "@" + pr.Name + " (inbound-only)"
+					return
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				t0 := time.Now()
+				info, err := cl.Info(ctx, pr)
+				cancel()
+				if err != nil {
+					parts[idx] = fmt.Sprintf("✗ @%s (%v)", pr.Name, err)
+				} else {
+					_ = st.TouchPeerLastSeen(pr.ID, time.Now())
+					parts[idx] = fmt.Sprintf("✓ @%s v%s (%v)", pr.Name, strings.TrimPrefix(info.DXHVersion, "v"), time.Since(t0).Round(time.Millisecond))
+				}
+			}(i, p)
 		}
-		return peerPingDoneMsg{summary: strings.Join(parts, " · "), lines: parts}
+		wg.Wait()
+		return peerPingDoneMsg{seq: seq, summary: strings.Join(parts, " · "), lines: parts}
 	}
 }
 
-func (m *Model) listPeerTasksCmd(peerName string) tea.Cmd {
+func (m *Model) listPeerTasksCmd(seq int, peerName string) tea.Cmd {
 	st := m.mgr.Store()
 	return func() tea.Msg {
 		p, err := st.GetPeerByName(peerName)
 		if err != nil {
-			return peerTasksDoneMsg{peerName: peerName, err: fmt.Errorf("peer %q not found", peerName)}
+			return peerTasksDoneMsg{seq: seq, peerName: peerName, err: fmt.Errorf("peer %q not found", peerName)}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		resp, err := peer.NewClient().ListTasks(ctx, *p)
 		if err != nil {
-			return peerTasksDoneMsg{peerName: peerName, err: err}
+			return peerTasksDoneMsg{seq: seq, peerName: peerName, err: err}
 		}
-		return peerTasksDoneMsg{peerName: peerName, tasks: resp.Tasks}
+		return peerTasksDoneMsg{seq: seq, peerName: peerName, tasks: resp.Tasks}
 	}
 }
 

@@ -690,6 +690,21 @@ func (m *Manager) MarkSessionUnread(key string) {
 	}
 }
 
+// saveLatestSessionMeta persists the latest session_meta snapshot for key through persistLoop.
+func (m *Manager) saveLatestSessionMeta(key string) {
+	if key == "" || m.store == nil {
+		return
+	}
+	m.enqueuePersist(func() {
+		m.mu.RLock()
+		cur, ok := m.sessionMeta[key]
+		m.mu.RUnlock()
+		if ok && m.store != nil {
+			_ = m.store.UpsertSessionMeta(cur)
+		}
+	})
+}
+
 // ToggleSessionPin toggles the pinned star for a session key and returns the new pinned state.
 func (m *Manager) ToggleSessionPin(key string) bool {
 	if key == "" {
@@ -701,7 +716,7 @@ func (m *Manager) ToggleSessionPin(key string) bool {
 	cur.Pinned = !cur.Pinned
 	m.sessionMeta[key] = cur
 	m.mu.Unlock()
-	_ = m.store.UpsertSessionMeta(cur)
+	m.saveLatestSessionMeta(key)
 	m.notify("", "tasks")
 	return cur.Pinned
 }
@@ -715,6 +730,7 @@ func (m *Manager) ToggleFolderPin(cwd string) bool {
 	if cwd == "" {
 		return false
 	}
+	cwd = filepath.Clean(cwd)
 	key := folderMetaPrefix + cwd
 	m.mu.Lock()
 	cur := m.sessionMeta[key]
@@ -725,7 +741,7 @@ func (m *Manager) ToggleFolderPin(cwd string) bool {
 	}
 	m.sessionMeta[key] = cur
 	m.mu.Unlock()
-	_ = m.store.UpsertSessionMeta(cur)
+	m.saveLatestSessionMeta(key)
 	m.notify("", "tasks")
 	return cur.Pinned
 }
@@ -738,6 +754,7 @@ func (m *Manager) ToggleFolderArchive(cwd string) bool {
 	if cwd == "" {
 		return false
 	}
+	cwd = filepath.Clean(cwd)
 	key := folderMetaPrefix + cwd
 	m.mu.Lock()
 	cur := m.sessionMeta[key]
@@ -749,7 +766,8 @@ func (m *Manager) ToggleFolderArchive(cwd string) bool {
 	}
 	m.sessionMeta[key] = cur
 	m.mu.Unlock()
-	_ = m.store.UpsertSessionMeta(cur)
+	m.saveLatestSessionMeta(key)
+	m.notify("", "tasks")
 	return !cur.ArchivedAt.IsZero()
 }
 
@@ -2698,7 +2716,11 @@ func (m *Manager) sendPromptCore(taskID, text string, attachments []core.Attachm
 	mt.lastTurnCancelled = false
 	// A trailing Idle can still be in the event stream when a sequential turn is submitted.
 	mt.dispatchingQueued = harnessQueuesMidTurn(harness) || ad == nil
-	mt.dispatchingQueuedAt = time.Time{}
+	if mt.dispatchingQueued {
+		mt.dispatchingQueuedAt = now
+	} else {
+		mt.dispatchingQueuedAt = time.Time{}
+	}
 	mt.queuePaused = false
 	mt.pendingBgConflict = nil
 	mt.forkNextResume = false
@@ -2991,7 +3013,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	mt.liveAdapter = ad
 	// Start and Resume can report Idle before the first prompt is accepted.
 	mt.dispatchingQueued = true
-	mt.dispatchingQueuedAt = time.Time{}
+	mt.dispatchingQueuedAt = time.Now()
 	mt.nativeID = nativeID
 	for i := range mt.runs {
 		if mt.runs[i].ID == runID {
@@ -4655,8 +4677,11 @@ func (m *Manager) writeStatusFileLocked() {
 	}
 	m.lastStatusText = out
 	m.hasLastStatus = true
-	_ = os.MkdirAll(filepath.Dir(m.statusPath), 0o755)
-	_ = os.WriteFile(m.statusPath, []byte(out), 0o644)
+	statusPath := m.statusPath
+	m.enqueuePersist(func() {
+		_ = os.MkdirAll(filepath.Dir(statusPath), 0o755)
+		_ = os.WriteFile(statusPath, []byte(out), 0o644)
+	})
 }
 
 // addPending queues req behind the request currently shown (replacing one with the same ID).
@@ -4865,6 +4890,21 @@ const pumpNaturalDrain = 300 * time.Millisecond
 // watchExternalLoop polls dormant tasks' native transcript files every 1.5s via cheap os.Stat
 // so sessions actively running in another agy/claude/codex window update live in dxh.
 func (m *Manager) watchExternalLoop() {
+	// Run the queue/cancel watchdog on an independent ticker so slow external transcript
+	// hydration never delays self-healing escalation.
+	go func() {
+		wt := time.NewTicker(1500 * time.Millisecond)
+		defer wt.Stop()
+		for {
+			select {
+			case <-m.stopWatch:
+				return
+			case <-wt.C:
+				m.reconcileQueuesOnce()
+			}
+		}
+	}()
+
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -4881,7 +4921,6 @@ func (m *Manager) watchExternalLoop() {
 		case <-m.stopWatch:
 			return
 		case <-ticker.C:
-			m.reconcileQueuesOnce()
 			m.pollExternalOnce()
 		}
 	}

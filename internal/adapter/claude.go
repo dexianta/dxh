@@ -491,8 +491,24 @@ func (c *ClaudeAdapter) Respond(ctx context.Context, decision core.InputDecision
 	return err
 }
 
+func (c *ClaudeAdapter) failPendingCtlWait(errMsg string) {
+	c.ctrlMu.Lock()
+	pending := c.ctlWait
+	c.ctlWait = nil
+	c.ctrlMu.Unlock()
+	for _, ch := range pending {
+		select {
+		case ch <- claudeCtlReply{ok: false, errMsg: errMsg}:
+		default:
+		}
+	}
+}
+
 func (c *ClaudeAdapter) readLoop(r io.Reader) {
-	defer c.bus.Finish()
+	defer func() {
+		c.failPendingCtlWait("claude process exited")
+		c.bus.Finish()
+	}()
 
 	br := bufio.NewReaderSize(r, 1024*1024)
 	for {

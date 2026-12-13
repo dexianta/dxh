@@ -412,9 +412,12 @@ func (m *Manager) finalizePendingParkLocked(mt *managedTask, now time.Time) *cor
 		m.parked = make(map[string]core.ParkedItem)
 	}
 	m.parked[item.ID] = item
-	go func(p core.ParkedItem) {
-		_ = m.store.SaveParkedItem(p)
-	}(item)
+	pCopy := item
+	m.enqueuePersist(func() {
+		if m.store != nil {
+			_ = m.store.SaveParkedItem(pCopy)
+		}
+	})
 
 	loc := ""
 	if filePath != "" {
