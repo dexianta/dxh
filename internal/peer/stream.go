@@ -230,6 +230,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "task_id and text required"})
 				continue
 			}
+			// Enforce peer MaxPermission ceiling: a PermAsk-capped peer cannot drive a PermAuto task.
+			if p.MaxPermission == core.PermAsk {
+				if sn, ok := s.mgr.Snapshot(tid); ok && sn.Task.PermissionMode == core.PermAuto {
+					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "peer max_permission=ask cannot prompt an auto-permission session"})
+					continue
+				}
+			}
 			if err := s.mgr.SendPrompt(tid, act.Text); err != nil {
 				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: err.Error()})
 			} else {
@@ -240,7 +247,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "task_id and decision required"})
 				continue
 			}
-			if err := s.mgr.RespondInput(tid, *act.Decision); err != nil {
+			// A PermAsk-capped peer cannot elevate tool permissions via allow_always.
+			dec := *act.Decision
+			if p.MaxPermission == core.PermAsk && dec.Action == "allow_always" {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "peer max_permission=ask cannot grant allow_always"})
+				continue
+			}
+			if err := s.mgr.RespondInput(tid, dec); err != nil {
 				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: err.Error()})
 			} else {
 				triggerPush()

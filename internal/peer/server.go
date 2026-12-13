@@ -281,13 +281,21 @@ func (s *Server) withTransportGuard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.allowAnyLocalAddr && r.TLS == nil {
 			localAddr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
-			if !isAllowedLocalAddr(localAddr) {
+			if !isAllowedLocalAddr(localAddr) || !isAllowedRemoteAddr(r.RemoteAddr) {
 				writeJSONError(w, http.StatusForbidden, "peer API requires loopback, Tailscale (100.64.0.0/10), or TLS")
 				return
 			}
 		}
 		next(w, r)
 	}
+}
+
+func isAllowedRemoteAddr(raw string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(raw))
+	if err != nil {
+		host = strings.TrimSpace(raw)
+	}
+	return IsAllowedPeerIP(net.ParseIP(host))
 }
 
 func isAllowedLocalAddr(addr net.Addr) bool {

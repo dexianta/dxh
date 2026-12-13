@@ -769,6 +769,7 @@ func TestRemoteNotesEndToEnd(t *testing.T) {
 		t.Fatalf("dial client: %v", err)
 	}
 	defer conn.CloseNow()
+	conn.SetReadLimit(4 << 20)
 
 	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
 		t.Fatalf("write auth: %v", err)
@@ -993,6 +994,7 @@ func TestRemotePinnedFoldersSyncAndToggle(t *testing.T) {
 		t.Fatalf("dial client: %v", err)
 	}
 	defer conn.CloseNow()
+	conn.SetReadLimit(4 << 20)
 
 	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
 		t.Fatalf("write auth: %v", err)
@@ -1097,6 +1099,7 @@ func TestRemoteReadFilePreview(t *testing.T) {
 		t.Fatalf("dial client: %v", err)
 	}
 	defer conn.CloseNow()
+	conn.SetReadLimit(4 << 20)
 
 	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
 		t.Fatal(err)
@@ -1117,9 +1120,13 @@ func TestRemoteReadFilePreview(t *testing.T) {
 	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "read_file", ReqID: "f2", TaskID: task.ID, Path: "hello.go:4"}); err != nil {
 		t.Fatal(err)
 	}
+	wantSubFile, _ := filepath.EvalSymlinks(subFile)
+	if wantSubFile == "" {
+		wantSubFile = subFile
+	}
 	resp2 := waitForClientType(t, conn, "file_content", func(e ClientEnvelope) bool { return e.ReqID == "f2" })
-	if !resp2.OK || resp2.File == nil || resp2.File.Path != subFile || resp2.File.FocusStart != 4 {
-		t.Fatalf("expected bare basename resolution to %q, got %+v", subFile, resp2.File)
+	if !resp2.OK || resp2.File == nil || resp2.File.Path != wantSubFile || resp2.File.FocusStart != 4 {
+		t.Fatalf("expected bare basename resolution to %q, got %+v", wantSubFile, resp2.File)
 	}
 
 	// 3. Directory listing.
@@ -1138,5 +1145,51 @@ func TestRemoteReadFilePreview(t *testing.T) {
 	resp4 := waitForClientType(t, conn, "file_content", func(e ClientEnvelope) bool { return e.ReqID == "f4" })
 	if resp4.OK || !strings.Contains(resp4.Error, "binary") {
 		t.Fatalf("expected binary rejection, got ok=%v err=%q", resp4.OK, resp4.Error)
+	}
+
+	// 5. Files outside allowed project roots (absolute, ../ traversal, and symlink escape) must be denied.
+	outsideDir := t.TempDir()
+	secretFile := filepath.Join(outsideDir, "secret.key")
+	if err := os.WriteFile(secretFile, []byte("TOP-SECRET-KEY\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "read_file", ReqID: "f5", TaskID: task.ID, Path: secretFile}); err != nil {
+		t.Fatal(err)
+	}
+	resp5 := waitForClientType(t, conn, "file_content", func(e ClientEnvelope) bool { return e.ReqID == "f5" })
+	if resp5.OK {
+		t.Fatalf("expected outside-root absolute path rejected, got %+v", resp5.File)
+	}
+	// Symlink inside project pointing outside must also be rejected.
+	escapeLink := filepath.Join(root, "escape.key")
+	if err := os.Symlink(secretFile, escapeLink); err == nil {
+		if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "read_file", ReqID: "f6", TaskID: task.ID, Path: "escape.key"}); err != nil {
+			t.Fatal(err)
+		}
+		resp6 := waitForClientType(t, conn, "file_content", func(e ClientEnvelope) bool { return e.ReqID == "f6" })
+		if resp6.OK {
+			t.Fatalf("expected symlink escape rejected, got %+v", resp6.File)
+		}
+	}
+	// Client-supplied msg.Cwd outside project roots must not widen the sandbox.
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "read_file", ReqID: "f7", TaskID: task.ID, Cwd: outsideDir, Path: "secret.key"}); err != nil {
+		t.Fatal(err)
+	}
+	resp7 := waitForClientType(t, conn, "file_content", func(e ClientEnvelope) bool { return e.ReqID == "f7" })
+	if resp7.OK {
+		t.Fatalf("expected client-supplied Cwd outside roots rejected, got %+v", resp7.File)
+	}
+
+	// 6. Huge single-line minified file is capped instead of overflowing WS frame budget.
+	bigLine := strings.Repeat("a", maxFilePreviewBytes*2)
+	if err := os.WriteFile(filepath.Join(root, "minified.js"), []byte(bigLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "read_file", ReqID: "f8", TaskID: task.ID, Path: "minified.js"}); err != nil {
+		t.Fatal(err)
+	}
+	resp8 := waitForClientType(t, conn, "file_content", func(e ClientEnvelope) bool { return e.ReqID == "f8" })
+	if !resp8.OK || resp8.File == nil || !resp8.File.Truncated || len(resp8.File.Content) > maxFilePreviewBytes {
+		t.Fatalf("expected huge single-line file capped <= %d bytes, got ok=%v trunc=%v len=%d", maxFilePreviewBytes, resp8.OK, resp8.File != nil && resp8.File.Truncated, len(resp8.File.Content))
 	}
 }

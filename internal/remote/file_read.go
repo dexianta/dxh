@@ -2,6 +2,7 @@ package remote
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/dexianta/dxh/internal/manager"
@@ -25,12 +27,24 @@ const (
 	maxImagePreviewBytes = 1500 << 10 // ~1.5MB raw -> ~2MB base64, well below maxHostSendBytes
 	maxDirPreviewEntries = 200
 	maxWalkSearchEntries = 3000
+	fileWalkTimeout      = 2 * time.Second
 )
 
 var (
 	reFileLineHash  = regexp.MustCompile(`(?i)#L?(\d+)(?:-L?(\d+))?$`)
 	reFileLineColon = regexp.MustCompile(`:(\d+)(?:(?:-(\d+))|(?::\d+))?$`)
 	reHintPathToken = regexp.MustCompile(`(?:file://)?(?:~\/|\/|\.\.?\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+`)
+
+	deniedHomeSubdirs = []string{
+		".dxh",
+		".ssh",
+		".aws",
+		".gnupg",
+		".kube",
+		".docker",
+		".config/gh",
+		".netrc",
+	}
 )
 
 // parseFileRef splits a raw path or file:// URI into a clean filesystem path and optional 1-based line range.
@@ -39,8 +53,11 @@ func parseFileRef(raw string) (cleanPath string, focusStart, focusEnd int) {
 	if s == "" {
 		return "", 0, 0
 	}
-	if strings.HasPrefix(strings.ToLower(s), "file://") {
+	isFileURI := strings.HasPrefix(strings.ToLower(s), "file://")
+	uriParsed := false
+	if isFileURI {
 		if u, err := url.Parse(s); err == nil && u.Path != "" {
+			uriParsed = true
 			if u.Fragment != "" {
 				if m := reFileLineHash.FindStringSubmatch("#" + u.Fragment); m != nil {
 					focusStart, _ = strconv.Atoi(m[1])
@@ -74,8 +91,11 @@ func parseFileRef(raw string) (cleanPath string, focusStart, focusEnd int) {
 			s = s[:m[0]]
 		}
 	}
-	if dec, err := url.PathUnescape(s); err == nil && dec != "" {
-		s = dec
+	// Only unescape file:// URIs that failed url.Parse; never corrupt literal '%' in local paths.
+	if isFileURI && !uriParsed {
+		if dec, err := url.PathUnescape(s); err == nil && dec != "" {
+			s = dec
+		}
 	}
 	if focusEnd > 0 && focusEnd < focusStart {
 		focusStart, focusEnd = focusEnd, focusStart
@@ -120,74 +140,179 @@ func collectRecentTaskPaths(snap manager.TaskSnapshot) []string {
 	return out
 }
 
-func resolveReadablePath(cleanPath, taskCwd string, recentPaths []string) (string, error) {
+func canonicalAllowedRoots(roots []string) []string {
+	seen := make(map[string]struct{}, len(roots))
+	out := make([]string, 0, len(roots))
+	for _, r := range roots {
+		r = expandHomePath(strings.TrimSpace(r))
+		if r == "" {
+			continue
+		}
+		abs, err := filepath.Abs(r)
+		if err != nil {
+			continue
+		}
+		realPath, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			continue
+		}
+		fi, err := os.Stat(realPath)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		realPath = filepath.Clean(realPath)
+		if _, dup := seen[realPath]; dup {
+			continue
+		}
+		seen[realPath] = struct{}{}
+		out = append(out, realPath)
+	}
+	return out
+}
+
+func isWithinDir(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func isDeniedSensitivePath(realTarget string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	if realHome, err := filepath.EvalSymlinks(home); err == nil && realHome != "" {
+		home = realHome
+	}
+	for _, sub := range deniedHomeSubdirs {
+		denied := filepath.Join(home, filepath.FromSlash(sub))
+		if isWithinDir(denied, realTarget) {
+			return true
+		}
+		if realDenied, err := filepath.EvalSymlinks(denied); err == nil && realDenied != "" {
+			if isWithinDir(realDenied, realTarget) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// validateReadableTarget canonicalizes cand via EvalSymlinks and enforces that it lies
+// inside at least one server-authorized project root and is not in a sensitive dot-directory.
+func validateReadableTarget(cand string, allowedRoots []string) (string, error) {
+	abs, err := filepath.Abs(cand)
+	if err != nil {
+		return "", fmt.Errorf("invalid path")
+	}
+	realTarget, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	realTarget = filepath.Clean(realTarget)
+	if isDeniedSensitivePath(realTarget) {
+		return "", fmt.Errorf("access denied for sensitive path")
+	}
+	for _, root := range allowedRoots {
+		if isWithinDir(root, realTarget) {
+			return realTarget, nil
+		}
+	}
+	return "", fmt.Errorf("path is outside allowed project folders")
+}
+
+func resolveReadablePath(ctx context.Context, cleanPath, baseCwd string, allowedRoots []string, recentPaths []string) (string, error) {
 	if cleanPath == "" {
 		return "", fmt.Errorf("file path is required")
 	}
+	roots := canonicalAllowedRoots(allowedRoots)
+	if len(roots) == 0 {
+		return "", fmt.Errorf("no project folder configured")
+	}
+
+	// Only accept baseCwd if it itself resolves inside an allowed root.
+	effectiveBase := ""
+	if baseCwd = expandHomePath(strings.TrimSpace(baseCwd)); baseCwd != "" {
+		if vb, err := validateReadableTarget(baseCwd, roots); err == nil {
+			effectiveBase = vb
+		}
+	}
+	if effectiveBase == "" {
+		effectiveBase = roots[0]
+	}
+
 	p := expandHomePath(cleanPath)
 	if filepath.IsAbs(p) {
 		p = filepath.Clean(p)
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
+		if _, err := os.Stat(p); err != nil {
+			return "", fmt.Errorf("file not found: %s", cleanPath)
 		}
-		return "", fmt.Errorf("file not found: %s", cleanPath)
+		return validateReadableTarget(p, roots)
 	}
 
-	taskCwd = expandHomePath(strings.TrimSpace(taskCwd))
-	if taskCwd != "" {
-		cand := filepath.Clean(filepath.Join(taskCwd, p))
-		if _, err := os.Stat(cand); err == nil {
-			return cand, nil
-		}
+	cand := filepath.Clean(filepath.Join(effectiveBase, p))
+	if _, err := os.Stat(cand); err == nil {
+		return validateReadableTarget(cand, roots)
 	}
 
 	// Match against paths recently referenced in the active task (helps bare basenames like "agent.go").
 	normSuffix := "/" + filepath.ToSlash(filepath.Clean(p))
 	for _, hint := range recentPaths {
 		hp := expandHomePath(hint)
-		if !filepath.IsAbs(hp) && taskCwd != "" {
-			hp = filepath.Join(taskCwd, hp)
+		if !filepath.IsAbs(hp) {
+			hp = filepath.Join(effectiveBase, hp)
 		}
 		hp = filepath.Clean(hp)
 		slash := filepath.ToSlash(hp)
 		if slash == filepath.ToSlash(p) || strings.HasSuffix(slash, normSuffix) {
 			if _, err := os.Stat(hp); err == nil {
-				return hp, nil
+				if resolved, err := validateReadableTarget(hp, roots); err == nil {
+					return resolved, nil
+				}
 			}
 		}
 	}
 
 	// Fast bounded search inside the active project folder as a fallback.
-	if taskCwd != "" {
-		var found string
-		visited := 0
-		_ = filepath.WalkDir(taskCwd, func(cur string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			visited++
-			if visited > maxWalkSearchEntries {
-				return fs.SkipAll
-			}
-			if d.IsDir() {
-				switch d.Name() {
-				case ".git", "node_modules", ".next", "dist", "build", "vendor", ".venv", "__pycache__", ".cache", "target":
-					if cur != taskCwd {
-						return filepath.SkipDir
-					}
+	walkCtx, cancel := context.WithTimeout(ctx, fileWalkTimeout)
+	defer cancel()
+	var found string
+	visited := 0
+	_ = filepath.WalkDir(effectiveBase, func(cur string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if walkCtx.Err() != nil {
+			return fs.SkipAll
+		}
+		visited++
+		if visited > maxWalkSearchEntries {
+			return fs.SkipAll
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", ".dxh", "node_modules", ".next", "dist", "build", "vendor", ".venv", "__pycache__", ".cache", "target":
+				if cur != effectiveBase {
+					return filepath.SkipDir
 				}
-				return nil
-			}
-			slash := filepath.ToSlash(cur)
-			if strings.HasSuffix(slash, normSuffix) {
-				found = cur
-				return fs.SkipAll
 			}
 			return nil
-		})
-		if found != "" {
-			return found, nil
 		}
+		if strings.HasSuffix(filepath.ToSlash(cur), normSuffix) {
+			if resolved, vErr := validateReadableTarget(cur, roots); vErr == nil {
+				found = resolved
+				return fs.SkipAll
+			}
+		}
+		return nil
+	})
+	if found != "" {
+		return found, nil
 	}
 	return "", fmt.Errorf("file not found: %s", cleanPath)
 }
@@ -207,9 +332,9 @@ func imageMimeForExt(ext string) string {
 	}
 }
 
-func readFileForRemote(rawPath, taskCwd string, recentPaths []string) (*FileContentView, error) {
+func readFileForRemote(ctx context.Context, rawPath, baseCwd string, allowedRoots []string, recentPaths []string) (*FileContentView, error) {
 	cleanPath, focusStart, focusEnd := parseFileRef(rawPath)
-	resolved, err := resolveReadablePath(cleanPath, taskCwd, recentPaths)
+	resolved, err := resolveReadablePath(ctx, cleanPath, baseCwd, allowedRoots, recentPaths)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +343,10 @@ func readFileForRemote(rawPath, taskCwd string, recentPaths []string) (*FileCont
 		return nil, err
 	}
 	rel := resolved
-	if cwd := expandHomePath(strings.TrimSpace(taskCwd)); cwd != "" {
+	if cwd := expandHomePath(strings.TrimSpace(baseCwd)); cwd != "" {
+		if realCwd, err := filepath.EvalSymlinks(cwd); err == nil && realCwd != "" {
+			cwd = realCwd
+		}
 		if r, err := filepath.Rel(cwd, resolved); err == nil && r != "" && !strings.HasPrefix(r, "..") {
 			rel = filepath.ToSlash(r)
 		}
@@ -230,29 +358,37 @@ func readFileForRemote(rawPath, taskCwd string, recentPaths []string) (*FileCont
 		if err != nil {
 			return nil, err
 		}
-		entries := make([]FileEntryView, 0, min(len(dirEntries), maxDirPreviewEntries))
+		// Sort before calling de.Info() so huge directories don't stat thousands of ignored entries.
+		sort.Slice(dirEntries, func(i, j int) bool {
+			di, dj := dirEntries[i].IsDir(), dirEntries[j].IsDir()
+			if di != dj {
+				return di
+			}
+			return strings.ToLower(dirEntries[i].Name()) < strings.ToLower(dirEntries[j].Name())
+		})
+		truncated := false
+		if len(dirEntries) > maxDirPreviewEntries {
+			dirEntries = dirEntries[:maxDirPreviewEntries]
+			truncated = true
+		}
+		entries := make([]FileEntryView, 0, len(dirEntries))
 		for _, de := range dirEntries {
+			entryPath := filepath.Join(resolved, de.Name())
+			if isDeniedSensitivePath(entryPath) {
+				continue
+			}
 			var sz int64
-			if fi, err := de.Info(); err == nil {
-				sz = fi.Size()
+			if !de.IsDir() {
+				if fi, err := de.Info(); err == nil {
+					sz = fi.Size()
+				}
 			}
 			entries = append(entries, FileEntryView{
 				Name:  de.Name(),
-				Path:  filepath.Join(resolved, de.Name()),
+				Path:  entryPath,
 				IsDir: de.IsDir(),
 				Size:  sz,
 			})
-		}
-		sort.Slice(entries, func(i, j int) bool {
-			if entries[i].IsDir != entries[j].IsDir {
-				return entries[i].IsDir
-			}
-			return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
-		})
-		truncated := false
-		if len(entries) > maxDirPreviewEntries {
-			entries = entries[:maxDirPreviewEntries]
-			truncated = true
 		}
 		return &FileContentView{
 			Path:      resolved,
@@ -264,23 +400,9 @@ func readFileForRemote(rawPath, taskCwd string, recentPaths []string) (*FileCont
 		}, nil
 	}
 
-	// Preview common image files inline on mobile.
-	if mime := imageMimeForExt(filepath.Ext(resolved)); mime != "" {
-		if info.Size() > maxImagePreviewBytes {
-			return nil, fmt.Errorf("image is too large to preview (%d KB)", info.Size()/1024)
-		}
-		data, err := os.ReadFile(resolved)
-		if err != nil {
-			return nil, err
-		}
-		return &FileContentView{
-			Path:      resolved,
-			RelPath:   rel,
-			Name:      name,
-			Size:      info.Size(),
-			MimeType:  mime,
-			ImageData: base64.StdEncoding.EncodeToString(data),
-		}, nil
+	// Reject non-regular files (FIFOs, sockets, devices) before opening so reads can never block forever.
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("cannot preview non-regular file (%s)", name)
 	}
 
 	f, err := os.Open(resolved)
@@ -288,6 +410,37 @@ func readFileForRemote(rawPath, taskCwd string, recentPaths []string) (*FileCont
 		return nil, err
 	}
 	defer f.Close()
+
+	// Re-check opened descriptor to close any TOCTOU swap to a FIFO/device.
+	finfo, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !finfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("cannot preview non-regular file (%s)", name)
+	}
+
+	// Preview common image files inline on mobile using a bounded LimitReader.
+	if mime := imageMimeForExt(filepath.Ext(resolved)); mime != "" {
+		if finfo.Size() > maxImagePreviewBytes {
+			return nil, fmt.Errorf("image is too large to preview (%d KB)", finfo.Size()/1024)
+		}
+		data, err := io.ReadAll(io.LimitReader(f, maxImagePreviewBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(data) > maxImagePreviewBytes {
+			return nil, fmt.Errorf("image is too large to preview")
+		}
+		return &FileContentView{
+			Path:      resolved,
+			RelPath:   rel,
+			Name:      name,
+			Size:      int64(len(data)),
+			MimeType:  mime,
+			ImageData: base64.StdEncoding.EncodeToString(data),
+		}, nil
+	}
 
 	raw, err := io.ReadAll(io.LimitReader(f, maxFileReadBytes+1))
 	if err != nil {
@@ -298,9 +451,8 @@ func readFileForRemote(rawPath, taskCwd string, recentPaths []string) (*FileCont
 		raw = raw[:maxFileReadBytes]
 	}
 
-	// Reject binary files cleanly.
-	sampleLen := min(len(raw), 8192)
-	if sampleLen > 0 && bytes.IndexByte(raw[:sampleLen], 0) >= 0 {
+	// Reject binary files cleanly across the entire read buffer (NUL bytes expand 6x in JSON).
+	if len(raw) > 0 && bytes.IndexByte(raw, 0) >= 0 {
 		return nil, fmt.Errorf("binary file (%s) cannot be previewed as text", name)
 	}
 	if !utf8.Valid(raw) {
@@ -315,7 +467,7 @@ func readFileForRemote(rawPath, taskCwd string, recentPaths []string) (*FileCont
 	totalLines := len(lines)
 
 	startIdx := 0
-	if focusStart > 0 && totalLines > maxFilePreviewLines {
+	if focusStart > 0 && (totalLines > maxFilePreviewLines || len(raw) > maxFilePreviewBytes) {
 		startIdx = max(0, focusStart-1-200)
 		if startIdx > totalLines-1 {
 			startIdx = max(0, totalLines-maxFilePreviewLines)
@@ -324,19 +476,34 @@ func readFileForRemote(rawPath, taskCwd string, recentPaths []string) (*FileCont
 
 	var b strings.Builder
 	endIdx := startIdx
+	lineClipped := false
 	for endIdx < totalLines && (endIdx-startIdx) < maxFilePreviewLines {
 		line := lines[endIdx]
-		addBytes := len(line) + 1
-		if b.Len() > 0 && b.Len()+addBytes > maxFilePreviewBytes {
+		rem := maxFilePreviewBytes - b.Len()
+		if endIdx > startIdx {
+			rem--
+		}
+		if rem <= 0 {
 			break
+		}
+		if len(line) > rem {
+			if b.Len() > 0 {
+				break
+			}
+			// Even a huge single-line minified file must stay within maxFilePreviewBytes.
+			line = capText(line, max(64, rem-len(truncatedMarker)))
+			lineClipped = true
 		}
 		if endIdx > startIdx {
 			b.WriteByte('\n')
 		}
 		b.WriteString(line)
 		endIdx++
+		if lineClipped {
+			break
+		}
 	}
-	truncated := readTruncated || startIdx > 0 || endIdx < totalLines
+	truncated := readTruncated || lineClipped || startIdx > 0 || endIdx < totalLines
 
 	return &FileContentView{
 		Path:       resolved,
@@ -347,7 +514,7 @@ func readFileForRemote(rawPath, taskCwd string, recentPaths []string) (*FileCont
 		FocusStart: focusStart,
 		FocusEnd:   focusEnd,
 		TotalLines: totalLines,
-		Size:       info.Size(),
+		Size:       finfo.Size(),
 		Truncated:  truncated,
 	}, nil
 }

@@ -16,14 +16,17 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 )
 
 const (
-	defaultDirectTSPort  = 18789
-	directTSCertMinValid = 14 * 24 * time.Hour
+	defaultDirectTSPort       = 18789
+	directTSCertMinValid      = 14 * 24 * time.Hour
+	directTSCertRenewInterval = 12 * time.Hour
+	maxPendingDirectClients   = 32
 )
 
 // DirectTLSConfig optionally overrides automatic Tailscale discovery/cert issuance
@@ -36,9 +39,10 @@ type DirectTLSConfig struct {
 }
 
 type directClient struct {
-	id     string
-	sendCh chan []byte
-	cancel context.CancelFunc
+	id       string
+	sendCh   chan []byte
+	revokeCh chan []byte
+	cancel   context.CancelFunc
 }
 
 type tailscaleStatusJSON struct {
@@ -114,18 +118,29 @@ func tailscaleCertDir() (string, error) {
 	return dir, nil
 }
 
+func populateLeaf(cert *tls.Certificate) (*x509.Certificate, error) {
+	if cert.Leaf != nil {
+		return cert.Leaf, nil
+	}
+	if len(cert.Certificate) == 0 {
+		return nil, errors.New("empty certificate chain")
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return nil, err
+	}
+	cert.Leaf = leaf
+	return leaf, nil
+}
+
 func loadValidCachedCert(crtPath, keyPath, domain string) (tls.Certificate, bool) {
 	cert, err := tls.LoadX509KeyPair(crtPath, keyPath)
-	if err != nil || len(cert.Certificate) == 0 {
+	if err != nil {
 		return tls.Certificate{}, false
 	}
-	leaf := cert.Leaf
-	if leaf == nil {
-		leaf, err = x509.ParseCertificate(cert.Certificate[0])
-		if err != nil {
-			return tls.Certificate{}, false
-		}
-		cert.Leaf = leaf
+	leaf, err := populateLeaf(&cert)
+	if err != nil {
+		return tls.Certificate{}, false
 	}
 	now := time.Now()
 	if now.Before(leaf.NotBefore) || now.Add(directTSCertMinValid).After(leaf.NotAfter) {
@@ -151,30 +166,47 @@ func ensureTailscaleCert(ctx context.Context, domain string) (tls.Certificate, e
 	if bin == "" {
 		return tls.Certificate{}, errors.New("tailscale binary not found")
 	}
-	tmpCrt := crtPath + ".tmp"
-	tmpKey := keyPath + ".tmp"
-	_ = os.Remove(tmpCrt)
-	_ = os.Remove(tmpKey)
+	tmpCrtFile, err := os.CreateTemp(dir, ".ts-crt-*")
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	tmpCrt := tmpCrtFile.Name()
+	_ = tmpCrtFile.Close()
+	tmpKeyFile, err := os.CreateTemp(dir, ".ts-key-*")
+	if err != nil {
+		_ = os.Remove(tmpCrt)
+		return tls.Certificate{}, err
+	}
+	tmpKey := tmpKeyFile.Name()
+	_ = tmpKeyFile.Close()
+	defer func() {
+		_ = os.Remove(tmpCrt)
+		_ = os.Remove(tmpKey)
+	}()
+
 	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, "cert", "--cert-file", tmpCrt, "--key-file", tmpKey, domain)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		_ = os.Remove(tmpCrt)
-		_ = os.Remove(tmpKey)
 		return tls.Certificate{}, fmt.Errorf("tailscale cert: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	_ = os.Chmod(tmpCrt, 0o600)
 	_ = os.Chmod(tmpKey, 0o600)
+	// Validate the generated pair before atomically promoting into place.
+	cert, err := tls.LoadX509KeyPair(tmpCrt, tmpKey)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("invalid tailscale cert pair: %w", err)
+	}
+	if _, err := populateLeaf(&cert); err != nil {
+		return tls.Certificate{}, err
+	}
 	if err := os.Rename(tmpCrt, crtPath); err != nil {
-		_ = os.Remove(tmpCrt)
-		_ = os.Remove(tmpKey)
 		return tls.Certificate{}, err
 	}
 	if err := os.Rename(tmpKey, keyPath); err != nil {
-		_ = os.Remove(tmpKey)
 		return tls.Certificate{}, err
 	}
-	return tls.LoadX509KeyPair(crtPath, keyPath)
+	return cert, nil
 }
 
 func isLoopbackServerURL(raw string) bool {
@@ -199,8 +231,35 @@ func listenDirectTCP(ip string, preferredPort int, allowDefault bool) (net.Liste
 	return net.Listen("tcp4", net.JoinHostPort(ip, "0"))
 }
 
+func (a *Agent) directAllowedOriginPatterns(publicHost string, port int) []string {
+	var patterns []string
+	seen := make(map[string]struct{})
+	add := func(host string) {
+		host = strings.TrimSpace(host)
+		if host == "" {
+			return
+		}
+		if _, dup := seen[host]; dup {
+			return
+		}
+		seen[host] = struct{}{}
+		patterns = append(patterns, host)
+	}
+	if publicHost != "" {
+		add(net.JoinHostPort(publicHost, strconv.Itoa(port)))
+		add(publicHost)
+	}
+	if a.cfg.ServerURL != "" {
+		if u, err := url.Parse(normalizeServerURL(a.cfg.ServerURL)); err == nil && u.Host != "" {
+			add(u.Host)
+		}
+	}
+	return patterns
+}
+
 // startDirectTailscaleListener runs in the background so Tailscale cert issuance never blocks
-// startup or relay registration. Once ready, it publishes DirectURL to connected mobile clients.
+// startup or relay registration. Once ready, it publishes DirectURL to connected mobile clients
+// and periodically renews the Tailscale TLS certificate in-place via GetCertificate.
 func (a *Agent) startDirectTailscaleListener() {
 	var (
 		listenIP      string
@@ -208,6 +267,7 @@ func (a *Agent) startDirectTailscaleListener() {
 		preferredPort int
 		allowDefault  bool
 		cert          tls.Certificate
+		autoRenewDom  string
 	)
 	if a.cfg.DirectTLS != nil {
 		listenIP = strings.TrimSpace(a.cfg.DirectTLS.ListenIP)
@@ -220,6 +280,7 @@ func (a *Agent) startDirectTailscaleListener() {
 		}
 		preferredPort = a.cfg.DirectTLS.Port
 		cert = a.cfg.DirectTLS.Certificate
+		_, _ = populateLeaf(&cert)
 	} else {
 		domain, tsIP, ok := discoverTailscaleHTTPS(a.ctx)
 		if !ok {
@@ -234,6 +295,7 @@ func (a *Agent) startDirectTailscaleListener() {
 		preferredPort = a.cfg.Identity.DirectPort
 		allowDefault = true
 		cert = c
+		autoRenewDom = domain
 	}
 
 	if a.ctx.Err() != nil {
@@ -244,23 +306,62 @@ func (a *Agent) startDirectTailscaleListener() {
 		return
 	}
 	port := tcpLn.Addr().(*net.TCPAddr).Port
+
+	var activeCert atomic.Pointer[tls.Certificate]
+	activeCert.Store(&cert)
+
+	if autoRenewDom != "" {
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			ticker := time.NewTicker(directTSCertRenewInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-a.ctx.Done():
+					return
+				case <-ticker.C:
+					cur := activeCert.Load()
+					if cur != nil && cur.Leaf != nil && time.Now().Add(directTSCertMinValid).Before(cur.Leaf.NotAfter) {
+						continue
+					}
+					if fresh, err := ensureTailscaleCert(a.ctx, autoRenewDom); err == nil {
+						activeCert.Store(&fresh)
+					}
+				}
+			}
+		}()
+	}
+
 	tlsLn := tls.NewListener(tcpLn, &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS12,
+		MinVersion: tls.VersionTLS12,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if c := activeCert.Load(); c != nil {
+				return c, nil
+			}
+			return nil, errors.New("no TLS certificate loaded")
+		},
 	})
+
+	originPatterns := a.directAllowedOriginPatterns(publicHost, port)
+	pendingSem := make(chan struct{}, maxPendingDirectClients)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(`{"status":"ok","direct":true}`))
 	})
-	mux.HandleFunc("/ws/client", a.handleDirectClientWS)
+	mux.HandleFunc("/ws/client", func(w http.ResponseWriter, r *http.Request) {
+		a.handleDirectClientWS(w, r, originPatterns, pendingSem)
+	})
 
 	httpSrv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+		BaseContext:       func(net.Listener) context.Context { return a.ctx },
 	}
 
 	directURL := "https://" + net.JoinHostPort(publicHost, strconv.Itoa(port))
@@ -287,13 +388,43 @@ func (a *Agent) startDirectTailscaleListener() {
 	_ = httpSrv.Serve(tlsLn)
 }
 
-func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request) {
-	// Cross-origin WebSocket upgrades are expected because the PWA is installed from the
-	// relay origin (https://...) while connecting directly to wss://<host>.ts.net:<port>.
-	// Access is guarded by Tailscale WireGuard (bound to 100.x.x.x) + constant-time secret auth.
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
+func writePreAuthJSON(parent context.Context, conn *websocket.Conn, v any) error {
+	wctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	return writeWSJSON(wctx, conn, v)
+}
+
+func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, originPatterns []string, pendingSem chan struct{}) {
+	a.connMu.Lock()
+	if a.stopping {
+		a.connMu.Unlock()
+		http.Error(w, "shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	a.wg.Add(1)
+	a.connMu.Unlock()
+	defer a.wg.Done()
+
+	select {
+	case pendingSem <- struct{}{}:
+	default:
+		http.Error(w, "too many pending connections", http.StatusServiceUnavailable)
+		return
+	}
+	semHeld := true
+	releaseSem := func() {
+		if semHeld {
+			semHeld = false
+			<-pendingSem
+		}
+	}
+	defer releaseSem()
+
+	var acceptOpts *websocket.AcceptOptions
+	if len(originPatterns) > 0 {
+		acceptOpts = &websocket.AcceptOptions{OriginPatterns: originPatterns}
+	}
+	conn, err := websocket.Accept(w, r, acceptOpts)
 	if err != nil {
 		return
 	}
@@ -308,38 +439,13 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request) {
 	}
 	var authMsg ClientEnvelope
 	if err := json.Unmarshal(data, &authMsg); err != nil || authMsg.Type != "auth" {
-		_ = writeWSJSON(r.Context(), conn, ClientEnvelope{Type: "auth_err", Error: "Expected auth message"})
+		_ = writePreAuthJSON(r.Context(), conn, ClientEnvelope{Type: "auth_err", Error: "Expected auth message"})
 		_ = conn.Close(websocket.StatusPolicyViolation, "expected auth")
 		return
 	}
 
 	reqTunnel := strings.TrimSpace(r.URL.Query().Get("tunnel"))
-	a.mu.RLock()
-	wantSecret := a.clientSecret
-	wantTunnel := a.tunnelID
-	hostName := a.hostName
-	defTask := a.defaultTaskID
-	a.mu.RUnlock()
-
-	if reqTunnel != "" && wantTunnel != "" && reqTunnel != wantTunnel {
-		_ = writeWSJSON(r.Context(), conn, ClientEnvelope{Type: "auth_err", Error: "Unknown remote tunnel"})
-		_ = conn.Close(websocket.StatusPolicyViolation, "unknown tunnel")
-		return
-	}
-	if len(authMsg.Token) == 0 || subtle.ConstantTimeCompare([]byte(authMsg.Token), []byte(wantSecret)) != 1 {
-		_ = writeWSJSON(r.Context(), conn, ClientEnvelope{Type: "auth_err", Error: "Invalid remote token"})
-		_ = conn.Close(websocket.StatusPolicyViolation, "invalid token")
-		return
-	}
-
-	if err := writeWSJSON(r.Context(), conn, ClientEnvelope{
-		Type:     "auth_ok",
-		HostName: hostName,
-		Online:   true,
-	}); err != nil {
-		return
-	}
-	conn.SetReadLimit(MaxClientFrameBytes)
+	reqTaskID := strings.TrimSpace(authMsg.TaskID)
 
 	cidTok, err := randomToken(8)
 	if err != nil {
@@ -350,36 +456,79 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request) {
 	defer ccancel()
 
 	dc := &directClient{
-		id:     clientID,
-		sendCh: make(chan []byte, 64),
-		cancel: ccancel,
+		id:       clientID,
+		sendCh:   make(chan []byte, 64),
+		revokeCh: make(chan []byte, 1),
+		cancel:   ccancel,
+	}
+
+	// Atomically verify secret + secretGen + capacity and register BEFORE sending auth_ok
+	// so Rotate() cannot race past an in-flight handshake.
+	a.mu.RLock()
+	wantSecret := a.clientSecret
+	wantTunnel := a.tunnelID
+	hostName := a.hostName
+	defTask := a.defaultTaskID
+
+	if reqTunnel != "" && wantTunnel != "" && reqTunnel != wantTunnel {
+		a.mu.RUnlock()
+		_ = writePreAuthJSON(r.Context(), conn, ClientEnvelope{Type: "auth_err", Error: "Unknown remote tunnel"})
+		_ = conn.Close(websocket.StatusPolicyViolation, "unknown tunnel")
+		return
+	}
+	if len(authMsg.Token) == 0 || subtle.ConstantTimeCompare([]byte(authMsg.Token), []byte(wantSecret)) != 1 {
+		a.mu.RUnlock()
+		_ = writePreAuthJSON(r.Context(), conn, ClientEnvelope{Type: "auth_err", Error: remoteErrLinkRevoked})
+		_ = conn.Close(websocket.StatusPolicyViolation, "invalid token")
+		return
+	}
+
+	sel := defTask
+	if reqTaskID != "" {
+		if _, ok := a.mgr.Snapshot(reqTaskID); ok {
+			sel = reqTaskID
+		}
 	}
 
 	a.connMu.Lock()
 	if a.stopping || len(a.directClients) >= maxClientsPerTunnel {
 		a.connMu.Unlock()
+		a.mu.RUnlock()
+		_ = writePreAuthJSON(r.Context(), conn, ClientEnvelope{Type: "auth_err", Error: "Host busy or shutting down"})
+		_ = conn.Close(websocket.StatusTryAgainLater, "busy")
 		return
 	}
 	a.directClients[clientID] = dc
-	if defTask != "" {
-		a.clientTasks[clientID] = defTask
-	} else {
-		a.clientTasks[clientID] = ""
-	}
-	sel := a.clientTasks[clientID]
-	directCount := len(a.directClients)
+	a.clientTasks[clientID] = sel
+	directCount := a.directClientCount.Add(1)
 	a.connMu.Unlock()
+	a.mu.RUnlock()
 
-	a.updateClientCount(directCount, false, 0)
+	releaseSem()
+	a.updateClientCount(int(directCount), false, 0)
 
 	defer func() {
 		a.connMu.Lock()
-		delete(a.directClients, clientID)
-		delete(a.clientTasks, clientID)
-		remDirect := len(a.directClients)
+		_, existed := a.directClients[clientID]
+		if existed {
+			delete(a.directClients, clientID)
+			delete(a.clientTasks, clientID)
+		}
 		a.connMu.Unlock()
-		a.updateClientCount(remDirect, false, 0)
+		if existed {
+			rem := a.directClientCount.Add(-1)
+			a.updateClientCount(int(rem), false, 0)
+		}
 	}()
+
+	if err := writePreAuthJSON(cctx, conn, ClientEnvelope{
+		Type:     "auth_ok",
+		HostName: hostName,
+		Online:   true,
+	}); err != nil {
+		return
+	}
+	conn.SetReadLimit(MaxClientFrameBytes)
 
 	writerDone := make(chan struct{})
 	go func() {
@@ -388,6 +537,15 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request) {
 		defer ticker.Stop()
 		for {
 			select {
+			case revPayload := <-dc.revokeCh:
+				if len(revPayload) > 0 {
+					wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
+					_ = conn.Write(wctx, websocket.MessageText, revPayload)
+					_ = conn.Close(websocket.StatusNormalClosure, "revoked")
+					wcancel()
+				}
+				ccancel()
+				return
 			case <-cctx.Done():
 				return
 			case payload := <-dc.sendCh:
@@ -424,16 +582,23 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request) {
 	<-writerDone
 }
 
-func (a *Agent) closeAllDirectClients(reason string) {
-	a.connMu.Lock()
+// closeAllDirectClientsLocked drains all active direct clients under connMu (caller holds connMu),
+// returning them so the caller can deliver revoke frames outside the lock.
+func (a *Agent) drainDirectClientsLocked() []*directClient {
+	if len(a.directClients) == 0 {
+		return nil
+	}
 	clients := make([]*directClient, 0, len(a.directClients))
 	for id, dc := range a.directClients {
 		clients = append(clients, dc)
 		delete(a.directClients, id)
 		delete(a.clientTasks, id)
+		a.directClientCount.Add(-1)
 	}
-	a.connMu.Unlock()
+	return clients
+}
 
+func revokeDirectClients(clients []*directClient, reason string) {
 	if len(clients) == 0 {
 		return
 	}
@@ -444,7 +609,8 @@ func (a *Agent) closeAllDirectClients(reason string) {
 	for _, dc := range clients {
 		if len(revPayload) > 0 {
 			select {
-			case dc.sendCh <- revPayload:
+			case dc.revokeCh <- revPayload:
+				continue
 			default:
 			}
 		}
@@ -456,6 +622,13 @@ func (a *Agent) updateClientCount(directCount int, setRelay bool, relayCount int
 	a.mu.Lock()
 	if setRelay {
 		a.relayClientCount = relayCount
+	}
+	if !a.status.Active {
+		a.mu.Unlock()
+		return
+	}
+	if directCount < 0 {
+		directCount = 0
 	}
 	a.status.ClientCount = a.relayClientCount + directCount
 	a.mu.Unlock()

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -105,9 +106,11 @@ type Agent struct {
 	wsSendCh      chan []byte
 	wsRevokeCh    chan struct{}
 	clientTasks   map[string]string        // clientID -> selected taskID
-	directClients map[string]*directClient // "ts:<id>" -> direct Tailscale WS client
-	directHTTP    *http.Server
-	discovered    []discover.Session
+	directClients     map[string]*directClient // "ts:<id>" -> direct Tailscale WS client
+	directClientCount atomic.Int32
+	directHTTP        *http.Server
+	readFileSem       chan struct{}
+	discovered        []discover.Session
 	discoveredAt  time.Time
 
 	localServer *Server
@@ -161,6 +164,7 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		directPort:      cfg.Identity.DirectPort,
 		clientTasks:     make(map[string]string),
 		directClients:   make(map[string]*directClient),
+		readFileSem:     make(chan struct{}, 4),
 		ctx:             ctx,
 		cancel:          cancel,
 	}
@@ -291,14 +295,15 @@ func (a *Agent) Rotate() (string, error) {
 		a.status.ShareURL = fmt.Sprintf("%s/r/%s#%s", strings.TrimRight(baseURL, "/"), tid, newSec)
 	}
 	shareURL := a.status.ShareURL
-	a.mu.Unlock()
-
-	a.closeAllDirectClients("Remote link rotated by host")
 
 	a.connMu.Lock()
+	revokedDirect := a.drainDirectClientsLocked()
 	a.clientTasks = make(map[string]string)
 	ch := a.wsSendCh
 	a.connMu.Unlock()
+	a.mu.Unlock()
+
+	revokeDirectClients(revokedDirect, "Remote link rotated by host")
 
 	if ch != nil {
 		trySendJSON(ch, HostEnvelope{
@@ -318,8 +323,9 @@ func (a *Agent) Stop() {
 		a.stopping = true
 		revokeCh := a.wsRevokeCh
 		directHTTP := a.directHTTP
+		revokedDirect := a.drainDirectClientsLocked()
 		a.connMu.Unlock()
-		a.closeAllDirectClients("Host disconnected")
+		revokeDirectClients(revokedDirect, "Host disconnected")
 		if revokeCh != nil {
 			select {
 			case revokeCh <- struct{}{}:
@@ -455,7 +461,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 				}
 			}
 		}
-		directCount := len(a.directClients)
+		directCount := int(a.directClientCount.Load())
 		a.connMu.Unlock()
 		a.updateClientCount(directCount, true, 0)
 	}()
@@ -518,9 +524,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 		switch env.Type {
 		case "registered":
 			wasConnected = true
-			a.connMu.Lock()
-			directCount := len(a.directClients)
-			a.connMu.Unlock()
+			directCount := int(a.directClientCount.Load())
 			a.mu.Lock()
 			if env.TunnelID != "" {
 				a.tunnelID = env.TunnelID
@@ -540,9 +544,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 			a.persistIdentity() // the relay confirmed (or assigned) our tunnel ID
 
 		case "client_joined":
-			a.connMu.Lock()
-			directCount := len(a.directClients)
-			a.connMu.Unlock()
+			directCount := int(a.directClientCount.Load())
 			a.mu.Lock()
 			a.relayClientCount = env.ClientCount
 			a.status.ClientCount = env.ClientCount + directCount
@@ -552,7 +554,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 
 			if env.ClientID != "" {
 				a.connMu.Lock()
-				if _, exists := a.clientTasks[env.ClientID]; !exists && defTask != "" {
+				if _, exists := a.clientTasks[env.ClientID]; !exists {
 					a.clientTasks[env.ClientID] = defTask
 				}
 				sel := a.clientTasks[env.ClientID]
@@ -563,9 +565,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 		case "client_left":
 			a.connMu.Lock()
 			delete(a.clientTasks, env.ClientID)
-			directCount := len(a.directClients)
 			a.connMu.Unlock()
 
+			directCount := int(a.directClientCount.Load())
 			a.mu.Lock()
 			a.relayClientCount = env.ClientCount
 			a.status.ClientCount = env.ClientCount + directCount
@@ -816,9 +818,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 		}
 	}
 	if selectedTaskID != "" {
-		a.connMu.Lock()
-		a.clientTasks[clientID] = selectedTaskID
-		a.connMu.Unlock()
+		a.setClientTaskIfConnected(clientID, selectedTaskID)
 	}
 
 	a.sendToClient(clientID, ClientEnvelope{
@@ -844,9 +844,9 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 	switch msg.Type {
 	case "select_task":
 		tid := strings.TrimSpace(msg.TaskID)
-		a.connMu.Lock()
-		a.clientTasks[clientID] = tid
-		a.connMu.Unlock()
+		if !a.setClientTaskIfConnected(clientID, tid) {
+			return
+		}
 		if tid != "" {
 			a.markTaskSeen(tid)
 			if snap, ok := a.mgr.Snapshot(tid); ok && len(snap.Timeline) == 0 && snap.NativeID != "" {
@@ -1217,12 +1217,16 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 
 	case "read_file":
 		reqPath := strings.TrimSpace(msg.Path)
-		if reqPath == "" {
-			reqPath = strings.TrimSpace(msg.Cwd)
-		}
+		hintCwd := strings.TrimSpace(msg.Cwd)
 		taskID := strings.TrimSpace(msg.TaskID)
 		a.spawn(func() {
-			cwd := strings.TrimSpace(msg.Cwd)
+			select {
+			case a.readFileSem <- struct{}{}:
+				defer func() { <-a.readFileSem }()
+			case <-a.ctx.Done():
+				return
+			}
+			var taskCwd string
 			var recentPaths []string
 			if taskID == "" {
 				a.connMu.Lock()
@@ -1231,16 +1235,32 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 			}
 			if taskID != "" {
 				if snap, ok := a.mgr.Snapshot(taskID); ok {
-					if cwd == "" {
-						cwd = snap.Task.Cwd
-					}
+					taskCwd = snap.Task.Cwd
 					recentPaths = collectRecentTaskPaths(snap)
 				}
 			}
-			if cwd == "" {
-				cwd = a.cfg.DefaultCwd
+			_, folders := a.buildSessionList()
+			allowedRoots := make([]string, 0, len(folders)+2)
+			if taskCwd != "" {
+				allowedRoots = append(allowedRoots, taskCwd)
 			}
-			fv, err := readFileForRemote(reqPath, cwd, recentPaths)
+			if a.cfg.DefaultCwd != "" {
+				allowedRoots = append(allowedRoots, a.cfg.DefaultCwd)
+			}
+			allowedRoots = append(allowedRoots, folders...)
+
+			// Base dir defaults to server-side taskCwd; hintCwd is only honored inside allowedRoots.
+			baseCwd := taskCwd
+			if hintCwd != "" {
+				baseCwd = hintCwd
+			}
+			if baseCwd == "" {
+				baseCwd = a.cfg.DefaultCwd
+			}
+			if reqPath == "" {
+				reqPath = baseCwd
+			}
+			fv, err := readFileForRemote(a.ctx, reqPath, baseCwd, allowedRoots, recentPaths)
 			if err != nil {
 				a.sendToClient(clientID, ClientEnvelope{
 					Type:  "file_content",
@@ -1250,12 +1270,19 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 				})
 				return
 			}
-			a.sendToClient(clientID, ClientEnvelope{
+			if !a.sendToClient(clientID, ClientEnvelope{
 				Type:  "file_content",
 				ReqID: msg.ReqID,
 				OK:    true,
 				File:  fv,
-			})
+			}) {
+				a.sendToClient(clientID, ClientEnvelope{
+					Type:  "file_content",
+					ReqID: msg.ReqID,
+					OK:    false,
+					Error: "file preview is too large to send",
+				})
+			}
 		})
 
 	case "refresh":
@@ -1325,30 +1352,41 @@ func (a *Agent) sendActionResult(clientID, reqID string, ok bool, errMsg, taskID
 	})
 }
 
-func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) {
+func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) bool {
+	isDirectID := strings.HasPrefix(clientID, "ts:")
 	a.connMu.Lock()
 	dc := a.directClients[clientID]
 	ch := a.wsSendCh
 	a.connMu.Unlock()
-	if dc == nil && ch == nil {
-		return
+	if isDirectID {
+		// Never leak a disconnected direct Tailscale client's payload onto the public relay.
+		if dc == nil {
+			return false
+		}
+		raw, ok := fitClientPayload(payload, maxHostSendBytes-hostEnvelopeSlack)
+		if !ok {
+			return false
+		}
+		select {
+		case dc.sendCh <- raw:
+			return true
+		default:
+			return false
+		}
+	}
+	if ch == nil {
+		return false
 	}
 	raw, ok := fitClientPayload(payload, maxHostSendBytes-hostEnvelopeSlack)
 	if !ok {
-		return // still too large even after trimming; skipping beats a relay disconnect loop
-	}
-	if dc != nil {
-		select {
-		case dc.sendCh <- raw:
-		default:
-		}
-		return
+		return false // still too large even after trimming; skipping beats a relay disconnect loop
 	}
 	trySendJSON(ch, HostEnvelope{
 		Type:     "relay",
 		ClientID: clientID,
 		Payload:  raw,
 	})
+	return true
 }
 
 // Per-field caps for state sent to phones. A single huge prompt / tool output must never make
@@ -1534,7 +1572,7 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			Folder:      shortFolder(d.Cwd),
 			Harness:     d.Harness,
 			State:       st,
-			Working:     st == core.StateRunning,
+			Working:     running,
 			Summary:     d.Summary,
 			LastMessage: lastMsg,
 			LastRole:    lastRole,

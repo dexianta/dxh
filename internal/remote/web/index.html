@@ -1762,6 +1762,7 @@ html.kb-open .composer-wrap {
     noteEditID: '',
     pendingNoteSave: null,
     selectedTaskId: '',
+    pendingSelectTaskId: '',
     selectedFolder: '',
     task: null,
     newHarness: 'agy',
@@ -2058,6 +2059,7 @@ html.kb-open .composer-wrap {
     $('noteQuickInput').value = '';
     $('noteEditInput').value = '';
     state.selectedTaskId = '';
+    state.pendingSelectTaskId = '';
     state.selectedFolder = '';
     state.task = null;
     state.reconnectAttempt = 0;
@@ -2090,9 +2092,11 @@ html.kb-open .composer-wrap {
     };
 
     ws.onclose = () => {
-      state.pendingNoteSave = null;
       if (state.ws !== ws) return;
+      state.pendingNoteSave = null;
+      clearDirectProbe();
       const droppedRoute = state.connRoute;
+      const wasConnected = state.connected;
       state.ws = null;
       state.connected = false;
       state.connRoute = '';
@@ -2101,8 +2105,11 @@ html.kb-open .composer-wrap {
       if (state.revoked) return;
       // If a direct Tailscale connection just dropped (e.g. Tailscale toggled off),
       // skip direct briefly so the immediate reconnect falls straight over to the relay.
+      // Conversely, if a relay connect failed before auth_ok, retry direct on next attempt!
       if (droppedRoute === 'direct') {
         state.directSkipUntil = Date.now() + 15000;
+      } else if (droppedRoute === 'relay' && !wasConnected) {
+        state.directSkipUntil = 0;
       }
       state.reconnectAttempt++;
       // While dxh itself is offline/restarting (e.g. /reload), keep retrying quietly: the
@@ -2129,7 +2136,7 @@ html.kb-open .composer-wrap {
     attachActiveSocket(ws, 'relay');
     ws.onopen = () => {
       if (state.ws !== ws) return;
-      ws.send(JSON.stringify({ type: 'auth', token: secret }));
+      ws.send(JSON.stringify({ type: 'auth', token: secret, task_id: state.selectedTaskId || '' }));
     };
   }
 
@@ -2156,7 +2163,14 @@ html.kb-open .composer-wrap {
     const directWSURL = buildDirectWSURL(state.directUrl, tunnelId);
     if (directWSURL && Date.now() >= state.directSkipUntil) {
       let settled = false;
-      const ws = new WebSocket(directWSURL);
+      let ws;
+      try {
+        ws = new WebSocket(directWSURL);
+      } catch (_) {
+        state.directSkipUntil = Date.now() + 30000;
+        connectRelay();
+        return;
+      }
       state.ws = ws;
       state.connRoute = 'direct';
 
@@ -2182,7 +2196,7 @@ html.kb-open .composer-wrap {
 
       ws.onopen = () => {
         if (settled || state.ws !== ws) return;
-        ws.send(JSON.stringify({ type: 'auth', token: secret }));
+        ws.send(JSON.stringify({ type: 'auth', token: secret, task_id: state.selectedTaskId || '' }));
       };
       ws.onerror = () => fallbackToRelay();
       ws.onclose = () => fallbackToRelay();
@@ -2212,14 +2226,26 @@ html.kb-open .composer-wrap {
     connectRelay();
   }
 
+  function hasInFlightModalRequest() {
+    if (state.pendingNoteSave) return true;
+    if (state.fileReqId && elFileSheet && elFileSheet.classList.contains('open') && !state.fileView) return true;
+    return false;
+  }
+
   function maybeUpgradeToDirect(directUrl) {
     if (!directUrl || !state.connected || state.connRoute !== 'relay' || state.revoked) return;
-    if (directProbeWS || Date.now() < state.directSkipUntil) return;
+    if (directProbeWS || Date.now() < state.directSkipUntil || hasInFlightModalRequest()) return;
     const directWSURL = buildDirectWSURL(directUrl, tunnelId);
     if (!directWSURL) return;
 
     let done = false;
-    const probe = new WebSocket(directWSURL);
+    let probe;
+    try {
+      probe = new WebSocket(directWSURL);
+    } catch (_) {
+      state.directSkipUntil = Date.now() + 30000;
+      return;
+    }
     directProbeWS = probe;
 
     const fail = () => {
@@ -2232,12 +2258,16 @@ html.kb-open .composer-wrap {
     directProbeTimer = setTimeout(fail, 1800);
     probe.onopen = () => {
       if (done || directProbeWS !== probe) return;
-      probe.send(JSON.stringify({ type: 'auth', token: secret }));
+      probe.send(JSON.stringify({ type: 'auth', token: secret, task_id: state.selectedTaskId || '' }));
     };
     probe.onerror = () => fail();
     probe.onclose = () => fail();
     probe.onmessage = ev => {
       if (done || directProbeWS !== probe) return;
+      if (state.revoked || state.connRoute === 'direct' || hasInFlightModalRequest()) {
+        fail();
+        return;
+      }
       let msg;
       try { msg = JSON.parse(ev.data); } catch (_) { return; }
       if (msg.type !== 'auth_ok') {
@@ -2245,6 +2275,8 @@ html.kb-open .composer-wrap {
         return;
       }
       done = true;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
       clearTimeout(directProbeTimer);
       directProbeTimer = null;
       directProbeWS = null;
@@ -2278,7 +2310,7 @@ html.kb-open .composer-wrap {
   // Only a rotated/revoked link is final; anything else (host offline, tunnel expired while
   // dxh was restarting) is retried with the same link.
   function isLinkGone(reason) {
-    return /rotated|revoked/i.test(reason || '');
+    return /rotated|revoked|invalid.*token/i.test(reason || '');
   }
 
   function handleMessage(msg) {
@@ -2298,6 +2330,7 @@ html.kb-open .composer-wrap {
           setBanner('', false);
         }
         if (state.selectedTaskId) {
+          state.pendingSelectTaskId = state.selectedTaskId;
           sendWS({ type: 'select_task', task_id: state.selectedTaskId });
         }
         updateComposerState();
@@ -2306,6 +2339,7 @@ html.kb-open .composer-wrap {
       case 'auth_err':
         if (isLinkGone(msg.error)) {
           state.revoked = true;
+          clearDirectProbe();
           setBanner(msg.error || 'Invalid or expired remote link', true, true);
         } else {
           // Unknown tunnel: dxh is offline or restarting — keep retrying this link.
@@ -2315,6 +2349,7 @@ html.kb-open .composer-wrap {
         break;
 
       case 'revoked':
+        clearDirectProbe();
         if (isLinkGone(msg.reason)) {
           state.revoked = true;
           setBanner(msg.reason || 'Remote session ended by host', true, true);
@@ -2360,10 +2395,20 @@ html.kb-open .composer-wrap {
           state.selectedTaskId = msg.default_task_id;
         }
         if (msg.task) {
-          state.selectedTaskId = msg.task.id;
-          state.task = msg.task;
+          const wantTid = state.pendingSelectTaskId;
+          const wantStillExists = wantTid && state.sessions.some(s => s.task_id === wantTid);
+          if (wantTid && msg.task.id !== wantTid && wantStillExists) {
+            // Ignore initial default_task_id snapshot while our select_task is in flight.
+          } else {
+            if (!wantTid || msg.task.id === wantTid || !wantStillExists) {
+              state.pendingSelectTaskId = '';
+            }
+            state.selectedTaskId = msg.task.id;
+            state.task = msg.task;
+          }
         } else if (!state.task && state.sessions.length > 0 && state.sessions[0].task_id) {
           state.selectedTaskId = state.sessions[0].task_id;
+          state.pendingSelectTaskId = state.selectedTaskId;
           sendWS({ type: 'select_task', task_id: state.selectedTaskId });
         }
         setBanner('', false);
