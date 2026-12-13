@@ -33,6 +33,17 @@ jobs:
             gobuild-race-${{ runner.os }}-
       - name: Vet
         run: go vet ./...
+      - name: Validate mobile PWA JS syntax
+        run: |
+          node -e '
+            const fs = require("fs");
+            const html = fs.readFileSync("internal/remote/web/index.html", "utf8");
+            const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]);
+            if (scripts.length === 0) throw new Error("no inline scripts found");
+            scripts.forEach((s, i) => { new Function(s); });
+            new Function(fs.readFileSync("internal/remote/web/sw.js", "utf8"));
+            console.log("PWA JS syntax OK (" + scripts.length + " script blocks + sw.js)");
+          '
       - name: Test (race)
         run: |
           pkgs=$(go list ./... | grep -v '/internal/pixel$')

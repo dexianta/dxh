@@ -69,6 +69,7 @@ type Server struct {
 	invites       []pendingInvite
 	inflightForks map[string]bool
 	repoMuMap     map[string]*sync.Mutex
+	lastSeenTouch map[string]time.Time
 	stopped       bool
 }
 
@@ -327,8 +328,26 @@ func (s *Server) withPeerAuth(next func(http.ResponseWriter, *http.Request, stor
 			writeJSONError(w, http.StatusUnauthorized, "invalid or revoked peer token")
 			return
 		}
-		_ = s.store.TouchPeerLastSeen(p.ID, time.Now())
+		s.maybeTouchPeerLastSeen(p.ID, time.Now())
 		next(w, r, *p)
+	}
+}
+
+const peerLastSeenThrottle = time.Minute
+
+func (s *Server) maybeTouchPeerLastSeen(peerID string, now time.Time) {
+	s.mu.Lock()
+	if s.lastSeenTouch == nil {
+		s.lastSeenTouch = make(map[string]time.Time)
+	}
+	if prev, ok := s.lastSeenTouch[peerID]; ok && now.Sub(prev) < peerLastSeenThrottle {
+		s.mu.Unlock()
+		return
+	}
+	s.lastSeenTouch[peerID] = now
+	s.mu.Unlock()
+	if err := s.store.TouchPeerLastSeen(peerID, now); err != nil {
+		core.LogWarn("touch peer last_seen failed", "peer_id", peerID, "err", err)
 	}
 }
 

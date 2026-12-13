@@ -72,6 +72,7 @@ func (s *Store) Close() error {
 func (s *Store) migrate() error {
 	stmts := []string{
 		`PRAGMA journal_mode = WAL;`,
+		`PRAGMA synchronous = NORMAL;`,
 		`PRAGMA busy_timeout = 5000;`,
 		`PRAGMA foreign_keys = ON;`,
 		`CREATE TABLE IF NOT EXISTS tasks (
@@ -182,21 +183,50 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migrate (%s): %w", stmt[:min(40, len(stmt))], err)
 		}
 	}
-	// Idempotent schema upgrades for pre-existing databases.
-	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'auto';`)
-	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN model TEXT NOT NULL DEFAULT '';`)
-	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN effort TEXT NOT NULL DEFAULT '';`)
-	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT '';`)
-	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN custom_name INTEGER NOT NULL DEFAULT 0;`)
-	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN forked_from TEXT NOT NULL DEFAULT '';`)
-	_, _ = s.db.Exec(`ALTER TABLE tasks ADD COLUMN pending_handoff TEXT NOT NULL DEFAULT '';`)
-	_, _ = s.db.Exec(`ALTER TABLE parked_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'park';`)
-	_, _ = s.db.Exec(`ALTER TABLE session_meta ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0;`)
-	_, _ = s.db.Exec(`ALTER TABLE session_meta ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;`)
+	// Checked column upgrades for pre-existing databases (never swallow real SQLite errors).
+	colMigrations := []struct {
+		table, col, alter string
+	}{
+		{"tasks", "permission_mode", `ALTER TABLE tasks ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'auto'`},
+		{"tasks", "model", `ALTER TABLE tasks ADD COLUMN model TEXT NOT NULL DEFAULT ''`},
+		{"tasks", "effort", `ALTER TABLE tasks ADD COLUMN effort TEXT NOT NULL DEFAULT ''`},
+		{"tasks", "parent_task_id", `ALTER TABLE tasks ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT ''`},
+		{"tasks", "custom_name", `ALTER TABLE tasks ADD COLUMN custom_name INTEGER NOT NULL DEFAULT 0`},
+		{"tasks", "forked_from", `ALTER TABLE tasks ADD COLUMN forked_from TEXT NOT NULL DEFAULT ''`},
+		{"tasks", "pending_handoff", `ALTER TABLE tasks ADD COLUMN pending_handoff TEXT NOT NULL DEFAULT ''`},
+		{"parked_items", "kind", `ALTER TABLE parked_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'park'`},
+		{"session_meta", "archived_at", `ALTER TABLE session_meta ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0`},
+		{"session_meta", "marked_unread", `ALTER TABLE session_meta ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0`},
+	}
+	for _, cm := range colMigrations {
+		if err := s.ensureColumn(cm.table, cm.col, cm.alter); err != nil {
+			return err
+		}
+	}
 	if err := s.migrateQuestionDismissals(); err != nil {
 		return err
 	}
-	return s.migrateDraftsToNotes()
+	if err := s.migrateDraftsToNotes(); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`PRAGMA user_version = 1;`); err != nil {
+		return fmt.Errorf("set schema user_version: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ensureColumn(table, column, alterStmt string) error {
+	var present int
+	if err := s.db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&present); err != nil {
+		return fmt.Errorf("check column %s.%s: %w", table, column, err)
+	}
+	if present > 0 {
+		return nil
+	}
+	if _, err := s.db.Exec(alterStmt); err != nil {
+		return fmt.Errorf("add column %s.%s: %w", table, column, err)
+	}
+	return nil
 }
 
 func (s *Store) migrateQuestionDismissals() error {

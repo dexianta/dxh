@@ -295,9 +295,14 @@ func (m *Manager) persistLoop() {
 		}
 		m.persistMu.Unlock()
 		if fn != nil {
-			fn()
+			runPersistFn(fn)
 		}
 	}
+}
+
+func runPersistFn(fn func()) {
+	defer core.RecoverPanic("manager.persist")
+	fn()
 }
 
 // enqueuePersist appends a SQLite write onto a single FIFO worker so background
@@ -3074,6 +3079,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 }
 
 func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd, model, effort, nativeID string, ad adapter.Adapter, prompt string, attachments []core.Attachment) {
+	defer core.RecoverPanic("manager.dispatchPrompt")
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
@@ -3185,6 +3191,7 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 }
 
 func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adapter.Adapter) {
+	defer core.RecoverPanic("manager.pumpEvents")
 	var textBuf strings.Builder
 	var detectedBgConflictID string
 
@@ -4890,9 +4897,10 @@ const pumpNaturalDrain = 300 * time.Millisecond
 // watchExternalLoop polls dormant tasks' native transcript files every 1.5s via cheap os.Stat
 // so sessions actively running in another agy/claude/codex window update live in dxh.
 func (m *Manager) watchExternalLoop() {
+	defer core.RecoverPanic("manager.watchExternal")
 	// Run the queue/cancel watchdog on an independent ticker so slow external transcript
 	// hydration never delays self-healing escalation.
-	go func() {
+	core.SafeGo("manager.reconcileQueues", func() {
 		wt := time.NewTicker(1500 * time.Millisecond)
 		defer wt.Stop()
 		for {
@@ -4903,7 +4911,7 @@ func (m *Manager) watchExternalLoop() {
 				m.reconcileQueuesOnce()
 			}
 		}
-	}()
+	})
 
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()

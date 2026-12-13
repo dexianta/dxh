@@ -29,6 +29,7 @@ import (
 )
 
 func main() {
+	core.InitDefaultLog()
 	if len(os.Args) < 2 {
 		if err := runTUI(); err != nil {
 			fmt.Fprintf(os.Stderr, "dxh error: %v\n", err)

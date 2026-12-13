@@ -371,6 +371,7 @@ func (a *Agent) spawn(fn func()) {
 	a.connMu.Unlock()
 	go func() {
 		defer a.wg.Done()
+		defer core.RecoverPanic("remote.agent")
 		fn()
 	}()
 }
@@ -384,6 +385,7 @@ func (a *Agent) emitStatus() {
 
 func (a *Agent) connectLoop() {
 	defer a.wg.Done()
+	defer core.RecoverPanic("remote.connectLoop")
 	const minBackoff = 600 * time.Millisecond
 	backoff := minBackoff
 	for {

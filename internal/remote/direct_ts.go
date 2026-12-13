@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/dexianta/dxh/internal/core"
 )
 
 const (
@@ -261,6 +263,7 @@ func (a *Agent) directAllowedOriginPatterns(publicHost string, port int) []strin
 // startup or relay registration. Once ready, it publishes DirectURL to connected mobile clients
 // and periodically renews the Tailscale TLS certificate in-place via GetCertificate.
 func (a *Agent) startDirectTailscaleListener() {
+	defer core.RecoverPanic("remote.directTS")
 	var (
 		listenIP      string
 		publicHost    string
@@ -288,6 +291,7 @@ func (a *Agent) startDirectTailscaleListener() {
 		}
 		c, err := ensureTailscaleCert(a.ctx, domain)
 		if err != nil {
+			core.LogWarn("direct tailscale cert unavailable", "domain", domain, "err", err)
 			return
 		}
 		listenIP = tsIP
@@ -303,6 +307,7 @@ func (a *Agent) startDirectTailscaleListener() {
 	}
 	tcpLn, err := listenDirectTCP(listenIP, preferredPort, allowDefault)
 	if err != nil {
+		core.LogWarn("direct tailscale listener bind failed", "ip", listenIP, "port", preferredPort, "err", err)
 		return
 	}
 	port := tcpLn.Addr().(*net.TCPAddr).Port
@@ -314,6 +319,7 @@ func (a *Agent) startDirectTailscaleListener() {
 		a.wg.Add(1)
 		go func() {
 			defer a.wg.Done()
+			defer core.RecoverPanic("remote.directTS.renew")
 			ticker := time.NewTicker(directTSCertRenewInterval)
 			defer ticker.Stop()
 			for {
@@ -327,6 +333,8 @@ func (a *Agent) startDirectTailscaleListener() {
 					}
 					if fresh, err := ensureTailscaleCert(a.ctx, autoRenewDom); err == nil {
 						activeCert.Store(&fresh)
+					} else {
+						core.LogWarn("direct tailscale cert renewal failed", "domain", autoRenewDom, "err", err)
 					}
 				}
 			}

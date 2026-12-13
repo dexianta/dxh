@@ -166,6 +166,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 	}
 
 	go func() {
+		defer core.RecoverPanic("peer.stream")
 		defer cancel()
 		var timer *time.Timer
 		var timerC <-chan time.Time
