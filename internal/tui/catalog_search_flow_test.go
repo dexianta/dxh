@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -164,5 +166,73 @@ func TestSearchArrowKeysNavigateMatchesAndOpenSelected(t *testing.T) {
 	typeKeys(m, " ")
 	if m.catalogCursor != 0 {
 		t.Fatalf("editing query should reset cursor to 0, got %d", m.catalogCursor)
+	}
+}
+
+func TestSearchUnderFolderShowsOnlyThatFolder(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	microsetDir := filepath.Join(t.TempDir(), "microset")
+	dxhDir := filepath.Join(t.TempDir(), "dxh")
+	if err := os.MkdirAll(microsetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dxhDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tMicro, err := mgr.CreateTask("UI improve", core.HarnessAgy, microsetDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = mgr.CreateTask("UI", core.HarnessAgy, dxhDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(mgr)
+	defer m.Close()
+	m.mode = modeCatalog
+	m.catalogFolder = microsetDir
+	m.catalogFolderChosen = true
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	typeKeys(m, "UI")
+
+	tabs, _, flat := m.buildCatalog()
+	if len(flat) != 1 || flat[0].TaskID != tMicro.ID {
+		t.Fatalf("expected search under microset to return only microset match, got %+v", flat)
+	}
+	// Searching for something absent in microset must return 0 matches (not leak dxh) while keeping the folder tab visible.
+	m.catalogQuery = []rune("dxh")
+	tabs, _, flat = m.buildCatalog()
+	if len(flat) != 0 {
+		t.Fatalf("expected 0 matches for 'dxh' under microset, got %+v", flat)
+	}
+	foundMicroTab := false
+	for _, tab := range tabs {
+		if tab.Cwd == microsetDir {
+			foundMicroTab = true
+			break
+		}
+	}
+	if !foundMicroTab {
+		t.Fatalf("expected microset tab to remain visible in tab bar while searching, got %+v", tabs)
+	}
+
+	// Switching to All searches across every folder.
+	m.catalogFolder = ""
+	m.catalogQuery = []rune("UI")
+	_, _, allFlat := m.buildCatalog()
+	if len(allFlat) != 2 {
+		t.Fatalf("expected search on All to return both folders' UI matches, got %d", len(allFlat))
 	}
 }

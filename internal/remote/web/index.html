@@ -894,21 +894,25 @@ html.kb-open .composer-wrap {
 }
 .drawer.open { transform: translateX(0); }
 .drawer-head {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 12px 14px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 11px 14px; border-bottom: 1px solid var(--border);
 }
-.brand { font-weight: 800; color: var(--cmd); letter-spacing: 0.3px; }
-.route-pill {
-  display: inline-flex; align-items: center; gap: 3px;
-  font-size: 10.5px; font-weight: 700; padding: 1px 6px; margin-left: 5px;
-  border-radius: 99px; border: 1px solid var(--border);
-  background: var(--surface-2); color: var(--muted); vertical-align: middle;
+.drawer-brand-col {
+  display: flex; flex-direction: column; min-width: 0; gap: 2px;
 }
-.route-pill.direct {
-  color: var(--green);
-  border-color: color-mix(in srgb, var(--green) 42%, var(--border));
-  background: color-mix(in srgb, var(--green) 12%, var(--surface-2));
+.brand { font-weight: 800; color: var(--cmd); letter-spacing: 0.3px; white-space: nowrap; line-height: 1.15; }
+.drawer-host-row {
+  display: flex; align-items: center; gap: 5px; min-width: 0;
+  font-size: 11.5px; color: var(--muted); line-height: 1.2;
 }
+#hostLabel {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.route-tag {
+  font-size: 11px; font-weight: 600; white-space: nowrap; flex-shrink: 0;
+  color: var(--dim);
+}
+.route-tag.direct { color: var(--green); }
 .drawer-tools {
   padding: 10px 12px 8px; display: flex; gap: 8px; align-items: center;
 }
@@ -1377,12 +1381,14 @@ html.kb-open .composer-wrap {
 
 <aside class="drawer" id="drawer">
   <div class="drawer-head">
-    <div style="display:flex;align-items:center;min-width:0">
+    <div class="drawer-brand-col">
       <span class="brand">◈ DXH</span>
-      <span id="hostLabel" style="font-size:12px;color:var(--muted);margin-left:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
-      <span class="route-pill" id="routePill" style="display:none"></span>
+      <div class="drawer-host-row">
+        <span id="hostLabel"></span>
+        <span class="route-tag" id="routePill" style="display:none"></span>
+      </div>
     </div>
-    <div style="display:flex;gap:6px">
+    <div style="display:flex;gap:6px;flex-shrink:0">
       <button class="icon-btn" id="btnRefresh" title="Refresh sessions" aria-label="Refresh sessions">
         <svg class="px-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M5 2h6v2h2v3h-2V5H9v1H8V5H5v2H3V4h2V2zm8 7v3h-2v2H5v-2H3V9h2v3h6V9h2z"/></svg>
       </button>
@@ -1998,10 +2004,10 @@ html.kb-open .composer-wrap {
       el.style.display = 'none';
       return;
     }
-    el.style.display = 'inline-flex';
+    el.style.display = 'inline';
     const isDirect = state.connRoute === 'direct';
-    el.className = 'route-pill' + (isDirect ? ' direct' : '');
-    el.textContent = isDirect ? '⚡ Direct' : 'Relay';
+    el.className = 'route-tag' + (isDirect ? ' direct' : '');
+    el.textContent = isDirect ? '· Direct' : '· Relay';
     el.title = isDirect ? 'Connected directly over Tailscale' : 'Connected via relay server';
   }
 

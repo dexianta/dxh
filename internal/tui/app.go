@@ -2005,12 +2005,14 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 	all := m.catalogEntries()
 	q := strings.ToLower(strings.TrimSpace(string(m.catalogQuery)))
 
-	// Apply harness & search filters BEFORE building project tabs so tabs always remain browsable.
+	// Apply harness filter first (keeps folder tabs stable during / search), then search query.
+	var harnessFiltered []catalogEntry
 	var baseFiltered []catalogEntry
 	for _, e := range all {
 		if m.catalogFilterH != "" && e.Harness != m.catalogFilterH {
 			continue
 		}
+		harnessFiltered = append(harnessFiltered, e)
 		if q != "" {
 			hay := strings.ToLower(e.Title + " " + e.NativeTitle + " " + e.Cwd + " " + string(e.Harness) + " " + string(e.Status) + " " + e.NativeID + " " + e.Activity + " " + e.Summary)
 			if !strings.Contains(hay, q) {
@@ -2045,9 +2047,9 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 	showFolderHistory := m.catalogFolderHistory.opened != "" && m.catalogFolderHistory.opened == m.catalogFolder
 	var tabSource []catalogEntry
 	if q != "" || m.catalogShowOlder || len(m.catalogFolderQuery) > 0 {
-		tabSource = baseFiltered
+		tabSource = harnessFiltered
 	} else {
-		for _, e := range baseFiltered {
+		for _, e := range harnessFiltered {
 			if !isStale(e) || isArchived(e) || (showFolderHistory && projectRootForTab(e.Cwd) == m.catalogFolder) {
 				tabSource = append(tabSource, e)
 			}
@@ -2056,14 +2058,15 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 
 	tabs := append(buildFolderTabs(tabSource, m.mgr.PinnedFolders(), archived), folderTab{Cwd: catalogTabTopics, Label: "Topics"})
 
-	// Apply active top-level project folder filter (bypassed during active / search so
-	// searching always finds matching sessions across every project!).
+	// Apply active top-level project folder filter (preserved during / search so searching
+	// under one folder shows matches for just that folder; All searches across every folder).
 	activeFolder := m.catalogFolder
-	if q != "" {
+	if activeFolder == catalogTabTopics {
+		if q == "" {
+			return tabs, nil, nil
+		}
 		activeFolder = ""
-	} else if activeFolder == catalogTabTopics {
-		return tabs, nil, nil
-	} else if activeFolder != "" {
+	} else if activeFolder != "" && q == "" {
 		foundTab := false
 		for _, t := range tabs {
 			if t.Cwd == activeFolder {
@@ -2080,9 +2083,6 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 	hiddenOlderCount := 0
 	shownOlderCount := 0
 	switch {
-	case q != "":
-		// Active search finds matching sessions, parked briefs, and notes across every project (including >3d).
-		filtered = baseFiltered
 	case activeFolder == catalogTabNotes:
 		// Dedicated Notes & Parked tab: show all cross-project parked briefs & notes (current project ranked on top).
 		for _, e := range baseFiltered {
@@ -2098,32 +2098,37 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			}
 		}
 	case activeFolder == "":
-		// All tab: 100% pure sessions (parked & notes live in their own tab). Archived folders
-		// stay out, except sessions waiting on your input so blocked work is never hidden.
-		for _, e := range baseFiltered {
-			if e.Parked != nil {
-				continue
-			}
-			if isArchived(e) && e.Status != core.StateNeedsInput {
-				continue
-			}
-			if isStale(e) {
-				if !m.catalogShowOlder {
-					hiddenOlderCount++
+		if q != "" {
+			// Active search on All finds matching sessions, parked briefs, and notes across every project (including >3d).
+			filtered = baseFiltered
+		} else {
+			// All tab: 100% pure sessions (parked & notes live in their own tab). Archived folders
+			// stay out, except sessions waiting on your input so blocked work is never hidden.
+			for _, e := range baseFiltered {
+				if e.Parked != nil {
 					continue
 				}
-				shownOlderCount++
+				if isArchived(e) && e.Status != core.StateNeedsInput {
+					continue
+				}
+				if isStale(e) {
+					if !m.catalogShowOlder {
+						hiddenOlderCount++
+						continue
+					}
+					shownOlderCount++
+				}
+				filtered = append(filtered, e)
 			}
-			filtered = append(filtered, e)
 		}
 	default:
-		// Project folder tab: 100% pure sessions for that folder (never hijacked by notes/parked at startup).
+		// Project folder tab: 100% pure sessions for that folder (including >3d during / search).
 		wantDir := projectRootForTab(activeFolder)
 		for _, e := range baseFiltered {
 			if e.Parked != nil || projectRootForTab(e.Cwd) != wantDir {
 				continue
 			}
-			if isStale(e) {
+			if q == "" && isStale(e) {
 				if !m.catalogShowOlder && !showFolderHistory {
 					hiddenOlderCount++
 					continue

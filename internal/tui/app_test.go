@@ -721,11 +721,17 @@ func TestCatalogFolderTabsInboxAndPeekPane(t *testing.T) {
 	if got := projectRootForTab("/Users/demo/Documents/Codex/2026-12-01/is-t"); got != "/Users/demo/Documents/Codex" {
 		t.Fatalf("expected Codex date dir rolled up to Codex, got %q", got)
 	}
+	// Search under one folder is scoped to just that folder; All searches across every project.
 	m.catalogFolder = "/Users/demo/code/myservice"
 	m.catalogQuery = []rune("refactor")
+	_, _, scopedFlat := m.buildCatalog()
+	if len(scopedFlat) != 0 {
+		t.Fatalf("expected / search under myservice to exclude 'refactor' from other folders, got %+v", scopedFlat)
+	}
+	m.catalogFolder = ""
 	_, _, searchFlat := m.buildCatalog()
 	if len(searchFlat) != 1 || searchFlat[0].Title != "refactor" {
-		t.Fatalf("expected / search to find 'refactor' across projects even when scoped to myservice, got %+v", searchFlat)
+		t.Fatalf("expected / search on All to find 'refactor' across projects, got %+v", searchFlat)
 	}
 
 	// Verify borderless inline slash commands & inline /model panel below composer (pushing input up, no popup).
