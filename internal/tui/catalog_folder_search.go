@@ -65,6 +65,10 @@ func (m *Model) selectCatalogFolder(folder string) tea.Cmd {
 	if len(m.catalogFolderQuery) > 0 && !isVirtualFolderTab(folder) {
 		m.catalogFolderHistory.opened = folder
 	}
+	if folder == catalogTabTopics {
+		m.catalogSearchMode = false
+		m.catalogQuery = nil
+	}
 	m.catalogFolder = folder
 	m.catalogFolderChosen = true
 	m.catalogCursor = 0

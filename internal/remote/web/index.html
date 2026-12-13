@@ -890,7 +890,6 @@ html.kb-open .composer-wrap {
   transition: transform 260ms var(--ease-drawer);
   display: flex; flex-direction: column;
   padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
 }
 .drawer.open { transform: translateX(0); }
 .drawer-head {
@@ -1149,6 +1148,7 @@ html.kb-open .composer-wrap {
   flex-shrink: 0; display: none;
 }
 .file-viewer-body {
+  position: relative;
   flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border); border-radius: 10px;
   background: var(--bg);
@@ -1895,7 +1895,29 @@ html.kb-open .composer-wrap {
     setTimeout(syncAppViewport, 280);
   });
 
+  // Strip cache-buster ?_r=... left over from Reload App so the address bar stays clean.
+  try {
+    const sp = new URLSearchParams(location.search);
+    if (sp.has('_r') && Array.from(sp.keys()).length === 1) {
+      history.replaceState(null, '', location.pathname + (location.hash || ''));
+    }
+  } catch (_) {}
+
   async function reloadPWAApp() {
+    showToast('Checking server…');
+    try {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 3500) : null;
+      const probe = await fetch('/?_r=' + Date.now(), { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+      if (timer) clearTimeout(timer);
+      if (!probe || !probe.ok) {
+        showToast('Relay unreachable — keeping cached app');
+        return;
+      }
+    } catch (_) {
+      showToast('Relay unreachable — keeping cached app');
+      return;
+    }
     showToast('Reloading app…');
     try {
       if ('caches' in window) {
@@ -2008,7 +2030,8 @@ html.kb-open .composer-wrap {
     el.style.display = 'inline';
     const isDirect = state.connRoute === 'direct';
     el.className = 'route-tag' + (isDirect ? ' direct' : '');
-    el.textContent = isDirect ? '· Direct' : '· Relay';
+    const sep = state.hostName ? '· ' : '';
+    el.textContent = sep + (isDirect ? 'Direct' : 'Relay');
     el.title = isDirect ? 'Connected directly over Tailscale' : 'Connected via relay server';
   }
 
@@ -2046,6 +2069,7 @@ html.kb-open .composer-wrap {
     state.hostOnline = false;
     state.revoked = false;
     state.hostName = '';
+    $('hostLabel').textContent = '';
     state.directUrl = (saved && saved.directUrl) || '';
     state.connRoute = '';
     state.directSkipUntil = 0;
@@ -2704,7 +2728,7 @@ html.kb-open .composer-wrap {
       }
     }
     if (!lineRef) {
-      const cm = href.match(/:(\d+)(?:-(\d+))?$/);
+      const cm = href.match(/:(\d+)(?:(?:-(\d+))|(?::\d+))?$/);
       if (cm) {
         lineRef = cm[2] ? `L${cm[1]}-L${cm[2]}` : `L${cm[1]}`;
         href = href.slice(0, cm.index);
@@ -2727,7 +2751,7 @@ html.kb-open .composer-wrap {
     }
 
     let lineRef = info.lineRef;
-    const labelLineM = label.match(/(?:#(L?\d+(?:-L?\d+)?)|:(\d+(?:-\d+)?))$/i);
+    const labelLineM = label.match(/(?:#(L?\d+(?:-L?\d+)?)|:(\d+(?:-\d+)?)(?::\d+)?)$/i);
     if (labelLineM) {
       const rawRef = labelLineM[1] || labelLineM[2];
       if (!lineRef) lineRef = /^L/i.test(rawRef) ? rawRef : ('L' + rawRef);
@@ -2757,15 +2781,18 @@ html.kb-open .composer-wrap {
   const KNOWN_FILE_EXTS = new Set([
     'go','ts','tsx','js','jsx','mjs','cjs','mts','cts','py','rs','rb','java','kt','kts','swift',
     'c','cc','cpp','cxx','h','hh','hpp','cs','php','scala','zig','lua','ex','exs','erl','hs','ml',
-    'html','htm','css','scss','sass','less','vue','svelte','astro','svg',
+    'html','htm','css','scss','sass','less','vue','svelte','astro','svg','webmanifest',
     'md','mdx','txt','rst','json','jsonc','yaml','yml','toml','ini','xml','csv','tsv',
     'sql','graphql','gql','prisma','proto','tf','hcl',
     'sh','bash','zsh','fish','ps1','dockerfile','makefile','mk','cmake','gradle','mod','sum','lock',
-    'env','gitignore','editorconfig','prettierrc','eslintrc',
+    'env','gitignore','editorconfig','prettierrc','eslintrc','npmrc','gitconfig','zshrc',
     'png','jpg','jpeg','gif','webp','pdf','log',
   ]);
   const KNOWN_BARE_FILES = new Set([
-    'Makefile','Dockerfile','Containerfile','Gemfile','Rakefile','Procfile','README','LICENSE','CHANGELOG','go.mod','go.sum',
+    'Makefile','Dockerfile','Containerfile','Justfile','Gemfile','Rakefile','Procfile','README','LICENSE','CHANGELOG','go.mod','go.sum',
+  ]);
+  const NON_FILE_BARE_NAMES = new Set([
+    'next.js','node.js','vue.js','react.js','express.js','three.js','bun.sh','docs.rs',
   ]);
 
   function looksLikeInlineFilePath(raw) {
@@ -2783,18 +2810,21 @@ html.kb-open .composer-wrap {
     const base = stripped.slice(stripped.lastIndexOf('/') + 1);
     if (!base || base === '.' || base === '..') return false;
     if (KNOWN_BARE_FILES.has(base)) return true;
+    if (base.startsWith('.') && base.length > 1) {
+      const head = base.slice(1).split('.')[0].toLowerCase();
+      if (KNOWN_FILE_EXTS.has(head)) return true;
+    }
     const dot = base.lastIndexOf('.');
     if (dot > 0 && dot < base.length - 1) {
       const ext = base.slice(dot + 1).toLowerCase();
       if (!KNOWN_FILE_EXTS.has(ext)) return false;
-      if (!hasSlash && /^(?:console|window|document|Math|Object|Array|JSON|Promise|Number|String|Boolean|Error|process|this|self|state|msg|err|req|res|ctx|fmt|os|io)\./.test(base)) {
-        return false;
+      if (!hasSlash) {
+        if (NON_FILE_BARE_NAMES.has(base.toLowerCase())) return false;
+        if (/^(?:console|window|document|Math|Object|Array|JSON|Promise|Number|String|Boolean|Error|process|this|self|state|msg|err|req|res|ctx|fmt|os|io)\./.test(base)) {
+          return false;
+        }
       }
       return true;
-    }
-    if (base.startsWith('.') && base.length > 1) {
-      const ext = base.slice(1).split('.')[0].toLowerCase();
-      if (KNOWN_FILE_EXTS.has(ext)) return true;
     }
     return false;
   }
@@ -3624,8 +3654,22 @@ html.kb-open .composer-wrap {
     return s;
   }
 
+  // Mirror desktop Catalog's projectRootForTab so ephemeral git worktrees & Codex scratch dirs
+  // roll into their logical project root pill (matching desktop's pinned folders 1:1).
+  function projectRootForCwd(cwd) {
+    const dir = normFolderCwd(cwd);
+    if (!dir) return '';
+    for (const marker of ['/.claude/worktrees', '/.dxh/worktrees']) {
+      const idx = dir.indexOf(marker);
+      if (idx > 0) return normFolderCwd(dir.slice(0, idx));
+    }
+    const codexIdx = dir.indexOf('/Documents/Codex/');
+    if (codexIdx > 0) return normFolderCwd(dir.slice(0, codexIdx + '/Documents/Codex'.length));
+    return dir;
+  }
+
   function folderBaseLabel(cwd) {
-    const norm = normFolderCwd(cwd);
+    const norm = projectRootForCwd(cwd);
     if (!norm) return '(other)';
     if (norm === '/' || norm === '~') return norm;
     const idx = norm.lastIndexOf('/');
@@ -3635,31 +3679,34 @@ html.kb-open .composer-wrap {
   function pinnedIndexMap() {
     const map = new Map();
     (state.pinnedFolders || []).forEach((cwd, idx) => {
-      const norm = normFolderCwd(cwd);
+      const norm = projectRootForCwd(cwd);
       if (norm && !map.has(norm)) map.set(norm, idx);
     });
     return map;
   }
 
   function toggleFolderPin(cwd) {
-    const norm = normFolderCwd(cwd);
+    const norm = projectRootForCwd(cwd);
     if (!norm) return;
+    if (!sendWS({ type: 'toggle_folder_pin', req_id: nextReqId(), cwd: norm })) {
+      showToast('Host offline — cannot update pin');
+      return;
+    }
     const cur = Array.isArray(state.pinnedFolders) ? state.pinnedFolders.slice() : [];
-    const idx = cur.findIndex(f => normFolderCwd(f) === norm);
+    const idx = cur.findIndex(f => projectRootForCwd(f) === norm);
     if (idx >= 0) cur.splice(idx, 1);
     else cur.push(norm);
     state.pinnedFolders = cur;
     populateFolderSelect();
     renderSessions();
-    sendWS({ type: 'toggle_folder_pin', req_id: nextReqId(), cwd: norm });
   }
 
   function folderSummaryStats(sessions, includeEmptyPinned) {
     const pinMap = pinnedIndexMap();
     const map = new Map();
     for (const s of sessions) {
-      const cwd = normFolderCwd(s.cwd || '');
-      const name = s.folder || folderBaseLabel(cwd);
+      const cwd = projectRootForCwd(s.cwd || '');
+      const name = folderBaseLabel(cwd);
       let entry = map.get(cwd);
       if (!entry) {
         entry = { cwd, name, count: 0, attn: 0, unread: 0, running: 0, latest: 0, pinned: false, pinIdx: -1 };
@@ -3855,7 +3902,7 @@ html.kb-open .composer-wrap {
   function renderFolderTabs() {
     const tabsEl = $('folderTabs');
     const folders = folderSummaryStats(state.sessions, true);
-    const selFolder = normFolderCwd(state.selectedFolder);
+    const selFolder = projectRootForCwd(state.selectedFolder);
     if (selFolder && !folders.some(f => f.cwd === selFolder)) {
       state.selectedFolder = '';
     } else if (selFolder !== state.selectedFolder) {
@@ -3867,12 +3914,13 @@ html.kb-open .composer-wrap {
     const tabSig = JSON.stringify([state.selectedFolder, state.pinnedFolders, state.sessions.length, allAttn, allUnread, allRun, folders.map(f => [f.cwd, f.name, f.count, f.attn, f.unread, f.running, f.pinned])]);
     if (tabSig === state.renderedFolderTabsSig) return;
     state.renderedFolderTabsSig = tabSig;
+    const prevScroll = tabsEl.scrollLeft;
     const pills = [
       `<button type="button" class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All${renderFolderBadges(allAttn, allUnread, allRun)}<span class="fc">${state.sessions.length}</span></button>`,
       ...folders.map(f => {
         const badges = renderFolderBadges(f.attn, f.unread, f.running);
         const isActive = state.selectedFolder === f.cwd;
-        const star = f.pinned ? '<span class="pin-star" aria-hidden="true">★</span>' : '';
+        const star = (f.pinned && !isActive) ? '<span class="pin-star" aria-hidden="true">★</span>' : '';
         const btn = `<button type="button" class="folder-pill${isActive ? ' active' : ''}${f.pinned ? ' pinned' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}">${star}${esc(f.name)}${badges}<span class="fc">${f.count}</span></button>`;
         if (isActive && f.cwd) {
           const pinLabel = f.pinned ? 'Unpin folder' : 'Pin folder';
@@ -3882,9 +3930,10 @@ html.kb-open .composer-wrap {
       }),
     ];
     tabsEl.innerHTML = pills.join('');
+    tabsEl.scrollLeft = prevScroll;
     tabsEl.querySelectorAll('.folder-pill').forEach(btn => {
       btn.onclick = () => {
-        state.selectedFolder = normFolderCwd(btn.dataset.folder || '');
+        state.selectedFolder = projectRootForCwd(btn.dataset.folder || '');
         renderSessions();
       };
     });
@@ -3898,10 +3947,12 @@ html.kb-open .composer-wrap {
   }
 
   function renderSessions() {
+    // Always keep folder tabs & badges fresh first (and validate selectedFolder before filtering).
+    renderFolderTabs();
     const q = ($('sessFilter').value || '').trim().toLowerCase();
-    const selFolder = normFolderCwd(state.selectedFolder);
+    const selFolder = projectRootForCwd(state.selectedFolder);
     const list = state.sessions.filter(s => {
-      if (selFolder && normFolderCwd(s.cwd || '') !== selFolder) return false;
+      if (selFolder && projectRootForCwd(s.cwd || '') !== selFolder) return false;
       if (!q) return true;
       return (s.name || '').toLowerCase().includes(q)
         || (s.folder || '').toLowerCase().includes(q)
@@ -3919,7 +3970,6 @@ html.kb-open .composer-wrap {
       return;
     }
     state.renderedSessionsSig = sessSig;
-    renderFolderTabs();
 
     const listEl = $('sessList');
     if (list.length === 0) {
@@ -4158,6 +4208,7 @@ html.kb-open .composer-wrap {
     elNotes.classList.remove('open');
     if (elHelp) elHelp.classList.remove('open');
     if (elFileSheet) elFileSheet.classList.remove('open');
+    state.fileReqId = '';
     elBackdrop.classList.remove('open');
     scheduleMarkSeen();
   }
@@ -4178,7 +4229,11 @@ html.kb-open .composer-wrap {
     }
     const pushHist = opts && opts.pushHistory;
     if (pushHist && state.fileView && state.fileView.path) {
-      state.fileHistory.push(state.fileView.path);
+      state.fileHistory.push({
+        path: state.fileCopyPath || state.fileView.path,
+        scrollTop: $('fileViewerBody').scrollTop,
+        mdPreview: state.fileMdPreview,
+      });
     } else if (!opts || !opts.keepHistory) {
       state.fileHistory = [];
     }
@@ -4186,6 +4241,7 @@ html.kb-open .composer-wrap {
     state.fileReqId = reqId;
     state.fileView = null;
     state.fileCopyPath = target;
+    state.filePendingRestore = (opts && opts.restore) ? opts.restore : null;
     state.fileMdPreview = false;
 
     const cleanTarget = target.replace(/(?:#L?\d+(?:-L?\d+)?|:\d+(?:-\d+|:\d+)?)$/i, '');
@@ -4199,21 +4255,25 @@ html.kb-open .composer-wrap {
     $('btnFileBack').style.display = state.fileHistory.length > 0 ? '' : 'none';
     $('fileViewerBody').innerHTML = `<div class="fv-status">Loading ${esc(guessName)}…</div>`;
 
-    closeOverlays();
-    elFileSheet.classList.add('open');
-    elBackdrop.classList.add('open');
+    if (!elFileSheet.classList.contains('open')) {
+      closeOverlays();
+      state.fileReqId = reqId;
+      elFileSheet.classList.add('open');
+      elBackdrop.classList.add('open');
+    }
 
+    const reqCwd = (opts && opts.baseDir) || (state.task && state.task.cwd) || '';
     sendWS({
       type: 'read_file',
       req_id: reqId,
       task_id: state.selectedTaskId || '',
-      cwd: (state.task && state.task.cwd) || '',
+      cwd: reqCwd,
       path: target,
     });
   }
 
   function handleFileContent(msg) {
-    if (!msg || (state.fileReqId && msg.req_id && msg.req_id !== state.fileReqId)) return;
+    if (!msg || !state.fileReqId || (msg.req_id && msg.req_id !== state.fileReqId)) return;
     if (!msg.ok || !msg.file) {
       const errTxt = (msg && msg.error) || 'Unable to load file';
       $('fileViewerBody').innerHTML = `<div class="fv-status err">${esc(errTxt)}</div>`;
@@ -4222,8 +4282,17 @@ html.kb-open .composer-wrap {
     state.fileView = msg.file;
     const f = msg.file;
     const isMd = /\.(?:md|mdx)$/i.test(f.name || '');
-    state.fileMdPreview = isMd && !f.focus_start;
+    if (state.filePendingRestore && typeof state.filePendingRestore.mdPreview === 'boolean') {
+      state.fileMdPreview = isMd && state.filePendingRestore.mdPreview;
+    } else {
+      state.fileMdPreview = isMd && !f.focus_start;
+    }
     renderFileViewer();
+    if (state.filePendingRestore && typeof state.filePendingRestore.scrollTop === 'number') {
+      const savedTop = state.filePendingRestore.scrollTop;
+      requestAnimationFrame(() => { $('fileViewerBody').scrollTop = savedTop; });
+    }
+    state.filePendingRestore = null;
   }
 
   function renderFileViewer() {
@@ -4275,7 +4344,19 @@ html.kb-open .composer-wrap {
       wrapBtn.style.display = 'none';
       metaEl.style.display = f.size ? 'block' : 'none';
       if (f.size) metaEl.textContent = `${f.mime_type} · ${formatFileSize(f.size)}`;
-      bodyEl.innerHTML = `<div class="fv-img-wrap"><img class="fv-img" src="data:${esc(f.mime_type)};base64,${f.image_data}" alt="${esc(f.name || 'image')}"></div>`;
+      if (!/^image\/(png|jpeg|gif|webp)$/i.test(f.mime_type)) {
+        bodyEl.innerHTML = '<div class="fv-status err">Unsupported image type</div>';
+        return;
+      }
+      bodyEl.innerHTML = '';
+      const wrap = document.createElement('div');
+      wrap.className = 'fv-img-wrap';
+      const img = document.createElement('img');
+      img.className = 'fv-img';
+      img.src = `data:${f.mime_type};base64,${f.image_data}`;
+      img.alt = f.name || 'image';
+      wrap.appendChild(img);
+      bodyEl.appendChild(wrap);
       return;
     }
 
@@ -4301,6 +4382,7 @@ html.kb-open .composer-wrap {
 
     if (isMd && state.fileMdPreview) {
       bodyEl.innerHTML = `<div class="prose fv-md">${renderMarkdown(f.content || '')}</div>`;
+      bindCodeCopyButtons(bodyEl);
       bodyEl.scrollTop = 0;
       return;
     }
@@ -4320,6 +4402,8 @@ html.kb-open .composer-wrap {
           const top = Math.max(0, targetRow.offsetTop - Math.floor(bodyEl.clientHeight * 0.3));
           bodyEl.scrollTop = top;
         });
+      } else {
+        bodyEl.scrollTop = 0;
       }
     } else {
       bodyEl.scrollTop = 0;
@@ -5116,17 +5200,30 @@ html.kb-open .composer-wrap {
     if (!fl) return;
     const fpath = fl.dataset.fpath || '';
     if (!fpath) return;
-    openFileViewer(fpath, { pushHistory: true });
+    let baseDir = '';
+    if (state.fileView && state.fileView.path) {
+      const p = state.fileView.path;
+      const slash = p.lastIndexOf('/');
+      if (slash > 0) baseDir = p.slice(0, slash);
+    }
+    openFileViewer(fpath, { pushHistory: true, baseDir });
   });
   $('btnCloseFile').onclick = closeOverlays;
   $('btnFileBack').onclick = () => {
     if (state.fileHistory.length === 0) return;
     const prev = state.fileHistory.pop();
-    openFileViewer(prev, { keepHistory: true });
+    if (typeof prev === 'string') {
+      openFileViewer(prev, { keepHistory: true });
+    } else if (prev && prev.path) {
+      openFileViewer(prev.path, { keepHistory: true, restore: prev });
+    }
   };
   $('btnFileWrap').onclick = () => {
     state.fileWrap = !state.fileWrap;
-    renderFileViewer();
+    $('btnFileWrap').classList.toggle('active', !!state.fileWrap);
+    const wrapEl = $('fileViewerBody').querySelector('.fv-code-wrap');
+    if (wrapEl) wrapEl.classList.toggle('wrap', !!state.fileWrap);
+    else renderFileViewer();
   };
   $('btnFileMdMode').onclick = () => {
     state.fileMdPreview = !state.fileMdPreview;

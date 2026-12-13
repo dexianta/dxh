@@ -1471,6 +1471,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.mode == modeRemote && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
+			if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
+				return m, m.openClickedLinkCmd(linkURL, m.activeTaskCwd())
+			}
+		}
 		if m.mode == modeCatalog || (m.mode == modeCatalogAssistant && m.catalogAsking && msg.Y == 1) {
 			// Click on top-level project folder tab (row Y == 1): left-click selects, right-click toggles pin.
 			if msg.Action == tea.MouseActionPress && msg.Y == 1 && (msg.Button == tea.MouseButtonLeft || msg.Button == tea.MouseButtonRight) {
@@ -2447,14 +2452,49 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.catalogQuery = nil
 			m.catalogCursor = 0
 			return m, m.exitCatalogSearch()
+		case "tab", "shift+tab":
+			tabs, _, _ := m.buildCatalog()
+			var searchTabs []folderTab
+			for _, t := range tabs {
+				if t.Cwd != catalogTabTopics {
+					searchTabs = append(searchTabs, t)
+				}
+			}
+			if len(searchTabs) > 1 {
+				idx := 0
+				for i, t := range searchTabs {
+					if t.Cwd == m.catalogFolder {
+						idx = i
+						break
+					}
+				}
+				if msg.String() == "tab" {
+					idx = (idx + 1) % len(searchTabs)
+				} else {
+					idx = (idx - 1 + len(searchTabs)) % len(searchTabs)
+				}
+				m.catalogFolder = searchTabs[idx].Cwd
+				m.catalogFolderChosen = true
+				m.catalogCursor = 0
+			}
+			return m, m.ensureSelectedPeekCmd()
 		case "down", "ctrl+n":
 			_, _, flat := m.buildCatalog()
-			if m.catalogCursor < len(flat)-1 {
+			if len(flat) == 0 {
+				m.catalogCursor = 0
+			} else if m.catalogCursor >= len(flat) {
+				m.catalogCursor = len(flat) - 1
+			} else if m.catalogCursor < len(flat)-1 {
 				m.catalogCursor++
 			}
 			return m, m.ensureSelectedPeekCmd()
 		case "up", "ctrl+p":
-			if m.catalogCursor > 0 {
+			_, _, flat := m.buildCatalog()
+			if len(flat) == 0 {
+				m.catalogCursor = 0
+			} else if m.catalogCursor >= len(flat) {
+				m.catalogCursor = len(flat) - 1
+			} else if m.catalogCursor > 0 {
 				m.catalogCursor--
 			}
 			return m, m.ensureSelectedPeekCmd()
@@ -5737,6 +5777,12 @@ func (m *Model) viewCatalog() string {
 			" " + renderKeyHints([]keySection{{Binds: catalogFolderBinds()}}, ctx, m.width-2),
 			"",
 		}
+	} else if m.catalogSearchMode {
+		footerLines = []string{
+			bottomDivider,
+			" " + styleDim.Render(truncateDisplay("↑/↓ move · Tab switch folder · Enter open · Esc clear search", max(16, m.width-2))),
+			"",
+		}
 	} else {
 		footerLines = []string{
 			bottomDivider,
@@ -5762,18 +5808,34 @@ func (m *Model) viewCatalog() string {
 		if m.catalogSearchMode {
 			qStr += m.endCursor()
 		}
-		leftBody = append(leftBody, "  "+stylePromptCaret.Render("/ ")+qStr)
+		scope := "in All"
+		if m.catalogFolder != "" && m.catalogFolder != catalogTabTopics {
+			scopeLbl := filepath.Base(shortenPath(m.catalogFolder))
+			for _, t := range tabs {
+				if t.Cwd == m.catalogFolder && t.Label != "" {
+					scopeLbl = t.Label
+					if t.Pinned {
+						scopeLbl = "★ " + scopeLbl
+					}
+					break
+				}
+			}
+			scope = "in " + scopeLbl
+		}
+		leftBody = append(leftBody, "  "+stylePromptCaret.Render("/ ")+qStr+"  "+styleDim.Render(scope))
 	}
 
 	var selectedEntry *catalogEntry
+	cur := 0
 	if len(flat) > 0 {
-		cur := m.catalogCursor
+		cur = m.catalogCursor
 		if cur >= len(flat) {
 			cur = len(flat) - 1
 		}
 		if cur < 0 {
 			cur = 0
 		}
+		m.catalogCursor = cur
 		eCopy := flat[cur]
 		selectedEntry = &eCopy
 	}
@@ -5786,7 +5848,15 @@ func (m *Model) viewCatalog() string {
 	case len(tabs) == 1 && len(m.catalogQuery) == 0 && m.catalogFilterH == "" && onlyGenericLoadOlderRow(flat):
 		leftBody = append(leftBody, m.renderCatalogWelcome(listW, len(flat) > 0)...)
 	case len(flat) == 0:
-		leftBody = append(leftBody, "", "  "+styleMuted.Render("No matching sessions. Press [n] new or [0] all folders."))
+		if m.catalogSearchMode || len(m.catalogQuery) > 0 {
+			if m.catalogFolder != "" && m.catalogFolder != catalogTabTopics {
+				leftBody = append(leftBody, "", "  "+styleMuted.Render("No matches in this folder · Tab to switch folder · Esc to clear"))
+			} else {
+				leftBody = append(leftBody, "", "  "+styleMuted.Render("No matching sessions · Esc to clear search"))
+			}
+		} else {
+			leftBody = append(leftBody, "", "  "+styleMuted.Render("No matching sessions. Press [n] new or [0] all folders."))
+		}
 	default:
 		type cRow struct{ text string }
 		var rows []cRow
@@ -7046,8 +7116,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 
 	footer := m.renderChatFooter(snap, paneWidth, spin)
-	showFooter := len(belowComposerLines) == 0
-	footerPadBottom := showFooter && m.height >= 12
+	// Keep the 1-line status footer visible beneath persistent /peer and /btw cards too.
+	showFooter := len(belowComposerLines) == 0 || (belowCardKind != "" && m.height >= 14)
+	footerPadBottom := len(belowComposerLines) == 0 && m.height >= 12
 
 	// 2 (header + topDivider) + inputBox + reloadBox + shellBox + queued + attach + 1 (composerTopRule, which carries the toast) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer (+ bottom padding)
 	fixedHeight := aboveComposerRows + len(belowComposerLines)
@@ -7271,6 +7342,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			m.peerCardEndY = len(out) - 1
 		default:
 			out = append(out, belowComposerLines...)
+		}
+		if showFooter {
+			out = append(out, footer)
 		}
 	} else {
 		if len(dockLines) > 0 {

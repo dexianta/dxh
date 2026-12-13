@@ -235,4 +235,21 @@ func TestSearchUnderFolderShowsOnlyThatFolder(t *testing.T) {
 	if len(allFlat) != 2 {
 		t.Fatalf("expected search on All to return both folders' UI matches, got %d", len(allFlat))
 	}
+
+	// Tab inside search mode cycles folder tabs (skipping Topics) without dropping the query.
+	m.catalogFolder = microsetDir
+	m.catalogSearchMode = true
+	m.catalogQuery = []rune("UI")
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if !m.catalogSearchMode || string(m.catalogQuery) != "UI" {
+		t.Fatalf("Tab in search should keep search mode and query, got mode=%v query=%q", m.catalogSearchMode, string(m.catalogQuery))
+	}
+	if m.catalogFolder == catalogTabTopics {
+		t.Fatalf("Tab in search should skip Topics tab")
+	}
+	// Selecting Topics clears search mode so keyboard input isn't trapped.
+	m.selectCatalogFolder(catalogTabTopics)
+	if m.catalogSearchMode || len(m.catalogQuery) != 0 {
+		t.Fatalf("selecting Topics should clear search mode and query, got mode=%v query=%q", m.catalogSearchMode, string(m.catalogQuery))
+	}
 }

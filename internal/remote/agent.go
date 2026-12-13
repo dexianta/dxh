@@ -1201,7 +1201,7 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 			}
 			return
 		}
-		cwd = filepath.Clean(cwd)
+		cwd = projectRootForRemoteFolder(cwd)
 		pinned := a.mgr.ToggleFolderPin(cwd)
 		label := shortFolder(cwd)
 		if label == "" {
@@ -1616,6 +1616,27 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 	}
 	sort.Strings(folders)
 	return out, folders
+}
+
+// projectRootForRemoteFolder mirrors desktop's projectRootForTab so ephemeral git worktrees
+// and Codex scratch folders roll up cleanly into their logical project root when pinning.
+func projectRootForRemoteFolder(cwd string) string {
+	dir := filepath.Clean(strings.TrimSpace(cwd))
+	if dir == "" || dir == "." {
+		return ""
+	}
+	for _, marker := range []string{
+		string(filepath.Separator) + ".claude" + string(filepath.Separator) + "worktrees",
+		string(filepath.Separator) + ".dxh" + string(filepath.Separator) + "worktrees",
+	} {
+		if idx := strings.Index(dir, marker); idx > 0 {
+			return filepath.Clean(dir[:idx])
+		}
+	}
+	if idx := strings.Index(dir, "/Documents/Codex/"); idx > 0 {
+		return filepath.Clean(dir[:idx+len("/Documents/Codex")])
+	}
+	return dir
 }
 
 // orderedPinnedFolders returns active (non-archived) pinned folder paths in the same

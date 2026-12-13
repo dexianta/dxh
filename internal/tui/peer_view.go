@@ -404,6 +404,9 @@ func (m *Model) handlePeerViewSubmit(txt string) (tea.Model, tea.Cmd) {
 	case low == "/local" || low == "/back" || low == "/peer local":
 		m.exitPeerView("⑂ Returned to local view")
 		return m, nil
+	case strings.HasPrefix(low, "/peer ") || low == "/peer":
+		m.setToast("⑂ /peer commands run in local view — use /local or Ctrl+C first")
+		return m, nil
 	case low == "/cancel":
 		m.setToast("⑂ Cancelling remote turn on @" + m.peerViewPeer + "…")
 		return m, m.sendPeerActionCmd(peer.StreamAction{Type: "cancel", TaskID: m.peerViewTaskID})

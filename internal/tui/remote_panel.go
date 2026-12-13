@@ -622,6 +622,9 @@ func (m *Model) renderInlineRemotePanel(width int) []string {
 	} else if st.ServerURL != "" {
 		lines = append(lines, "  "+styleMuted.Render("Server: "+truncateDisplay(st.ServerURL, max(20, width-12))))
 	}
+	if st.DirectURL != "" {
+		lines = append(lines, "  "+styleToolOK.Render("●")+" "+styleMuted.Render("Direct (Tailscale): ")+styleText.Render(truncateDisplay(st.DirectURL, max(20, width-26))))
+	}
 
 	if st.LastError != "" && !st.Connected {
 		lines = append(lines, "  "+styleError.Render("✕ "+truncateDisplay(st.LastError, max(20, width-6))))
