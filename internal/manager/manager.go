@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/dexianta/dxh/internal/adapter"
@@ -1983,9 +1985,9 @@ func (m *Manager) KillTask(taskID string) error {
 
 // SwitchHarness moves a task to a different harness while keeping prior Run IDs and building a handoff prompt.
 func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
-	// Build the handoff (which shells out to git) before taking the write lock: holding
-	// m.mu across a slow `git status` would freeze every session.
-	handoff := m.handoffSnapshot(taskID)
+	// Build the conversation handoff immediately in memory so SwitchHarness never blocks
+	// callers (TUI / remote) on a slow `git status`; git status is appended asynchronously.
+	handoff := m.handoffTextSnapshot(taskID)
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
 	if !ok {
@@ -2067,6 +2069,8 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 		Timestamp: now,
 	})
 	t := mt.task
+	runID := targetRun.ID
+	cwd := mt.task.Cwd
 	m.writeStatusFileLocked()
 	m.enqueuePersist(func() {
 		m.saveLatestTask(t)
@@ -2077,6 +2081,9 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 	if oldAdapter != nil {
 		go func(a adapter.Adapter) { _ = a.Close() }(oldAdapter)
 	}
+	if handoff != "" && cwd != "" {
+		go m.appendHandoffGitStatusAsync(taskID, runID, cwd)
+	}
 	m.notify(taskID, "tasks")
 	return nil
 }
@@ -2085,7 +2092,7 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 // a compact summary of recent conversation context (+ optional focus directive),
 // resetting the session's context window cleanly across agy, codex, and claude.
 func (m *Manager) CompactTask(taskID, focus string) error {
-	handoff := m.handoffSnapshot(taskID) // git runs outside m.mu (see SwitchHarness)
+	handoff := m.handoffTextSnapshot(taskID) // git status is appended asynchronously below
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
 	if !ok {
@@ -2159,6 +2166,8 @@ func (m *Manager) CompactTask(taskID, focus string) error {
 		Timestamp: now,
 	})
 	t := mt.task
+	runID := r.ID
+	cwd := mt.task.Cwd
 	m.writeStatusFileLocked()
 	m.enqueuePersist(func() {
 		m.saveLatestTask(t)
@@ -2168,6 +2177,9 @@ func (m *Manager) CompactTask(taskID, focus string) error {
 
 	if oldAdapter != nil {
 		go func(a adapter.Adapter) { _ = a.Close() }(oldAdapter)
+	}
+	if handoff != "" && cwd != "" {
+		go m.appendHandoffGitStatusAsync(taskID, runID, cwd)
 	}
 	m.notify(taskID, "tasks")
 	return nil
@@ -2831,25 +2843,31 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 }
 
 func isMissingSessionError(err error) bool {
+	return errors.Is(err, adapter.ErrSessionNotFound)
+}
+
+func isDeadAdapterError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, adapter.ErrSessionNotFound) {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, os.ErrClosed) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
 		return true
 	}
 	low := strings.ToLower(err.Error())
 	for _, marker := range []string{
-		"no rollout found", // codex: "no rollout found for thread id …"
-		"not found",
-		"no such",
-		"does not exist",
-		"unknown session",
-		"unknown thread",
-		"invalid session",
-		"session expired",
-		"cannot find",
-		"no conversation found",
-		"404",
+		"broken pipe",
+		"epipe",
+		"eof",
+		"pipe closed",
+		"closed pipe",
+		"peer closed",
+		"connection closed",
+		"connection reset",
+		"not started",
+		"process exited",
+		"file already closed",
+		"stdin closed",
 	} {
 		if strings.Contains(low, marker) {
 			return true
@@ -3080,13 +3098,13 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 
 func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd, model, effort, nativeID string, ad adapter.Adapter, prompt string, attachments []core.Attachment) {
 	defer core.RecoverPanic("manager.dispatchPrompt")
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
 
 	var err error
 	if ad == nil {
+		startCtx, startCancel := context.WithTimeout(context.Background(), 45*time.Second)
 		var handoffPrefix string
-		ad, handoffPrefix, err = m.startOrResumeAdapter(ctx, taskID, runID, harness, cwd, model, effort, nativeID)
+		ad, handoffPrefix, err = m.startOrResumeAdapter(startCtx, taskID, runID, harness, cwd, model, effort, nativeID)
+		startCancel()
 		if err != nil {
 			if !errors.Is(err, errRunSuperseded) {
 				m.recordAdapterError(taskID, runID, harness, adapterErrorText(harness, err))
@@ -3112,7 +3130,10 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 		}
 	}
 
-	if err = sendAdapterPrompt(ctx, ad, prompt, attachments); err == nil {
+	promptCtx, promptCancel := context.WithTimeout(context.Background(), 45*time.Second)
+	err = sendAdapterPrompt(promptCtx, ad, prompt, attachments)
+	promptCancel()
+	if err == nil {
 		return
 	}
 	if isModelRefusal(err.Error(), model) {
@@ -3133,6 +3154,12 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 		}
 		m.mu.Unlock()
 		m.notify(taskID, "event")
+		return
+	}
+	if !isDeadAdapterError(err) {
+		// Non-transport errors (e.g. invalid request, auth, timeout) should surface without
+		// killing a live adapter that may have active background work or state.
+		m.recordAdapterError(taskID, runID, harness, err.Error())
 		return
 	}
 
@@ -3157,12 +3184,14 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 	go func(old adapter.Adapter) { _ = old.Close() }(ad)
 	m.notify(taskID, "event")
 
-	if sErr := sleepWithContext(ctx, retryBackoff); sErr != nil {
+	reconnStartCtx, reconnStartCancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer reconnStartCancel()
+	if sErr := sleepWithContext(reconnStartCtx, retryBackoff); sErr != nil {
 		m.recordAdapterError(taskID, runID, harness, err.Error())
 		return
 	}
 
-	freshAd, handoffPrefix, startErr := m.startOrResumeAdapter(ctx, taskID, runID, harness, curCwd, curModel, curEffort, curNativeID)
+	freshAd, handoffPrefix, startErr := m.startOrResumeAdapter(reconnStartCtx, taskID, runID, harness, curCwd, curModel, curEffort, curNativeID)
 	if startErr != nil {
 		if !errors.Is(startErr, errRunSuperseded) {
 			if errors.Is(startErr, adapter.ErrHarnessNotInstalled) {
@@ -3177,7 +3206,10 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 	if handoffPrefix != "" {
 		retryPrompt = handoffPrefix + "\n\n---\nUser request:\n" + prompt
 	}
-	if retryErr := sendAdapterPrompt(ctx, freshAd, retryPrompt, attachments); retryErr != nil {
+	retryCtx, retryCancel := context.WithTimeout(context.Background(), 45*time.Second)
+	retryErr := sendAdapterPrompt(retryCtx, freshAd, retryPrompt, attachments)
+	retryCancel()
+	if retryErr != nil {
 		m.mu.RLock()
 		stillCurrent := false
 		if cur, ok := m.tasks[taskID]; ok && cur.liveAdapter == freshAd {
@@ -3289,6 +3321,8 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		var taskToSave *core.Task
 		var queuedDispatch func()
 		shouldSteerQueued := false
+		var agyBgScanNeeded bool
+		var agyBgTrPath, agyBgNativeID string
 		mt.lastAdapterEventAt = ev.Timestamp
 		switch ev.Type {
 		case core.EventBackground:
@@ -3374,9 +3408,10 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			}
 			mt.task.State = ev.State
 			mt.task.UpdatedAt = ev.Timestamp
-			// A harness that resumes running while one of its requests is still unanswered is
-			// still blocked on you: keep the request (and NeedsInput) instead of hiding it.
-			stillBlocked := ev.State == core.StateRunning && mt.pendingInput != nil
+			// A harness that reports Running or Idle while one of its requests (e.g. a
+			// background subagent's permission) is still unanswered is still blocked on you:
+			// keep pending requests (and NeedsInput) until answered, withdrawn, or process exit.
+			stillBlocked := (ev.State == core.StateRunning || ev.State == core.StateIdle) && mt.pendingInput != nil
 			if stillBlocked {
 				mt.task.State = core.StateNeedsInput
 			} else {
@@ -3496,7 +3531,6 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			// enabled) external/destructive side-effect tools.
 			guardOn := m.providerPermissionsLocked(mt.task.ActiveHarness).SideEffectGuard
 			if m.autoApprovableLocked(mt, ev.InputReq) {
-				reqID := ev.InputReq.ID
 				label := ev.InputReq.Title
 				if ev.InputReq.Details != "" {
 					label += ": " + truncateLine(ev.InputReq.Details, 40)
@@ -3508,15 +3542,31 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 					mt.task.State = core.StateRunning
 				}
 				mt.task.UpdatedAt = ev.Timestamp
-				go func(a adapter.Adapter, id string) {
+				reqCopy := *ev.InputReq
+				go func(a adapter.Adapter, req core.InputRequest) {
 					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 					defer cancel()
-					_ = a.Respond(ctx, core.InputDecision{RequestID: id, Action: "allow_once"})
-				}(ad, reqID)
+					if err := a.Respond(ctx, core.InputDecision{RequestID: req.ID, Action: "allow_once"}); err != nil {
+						core.LogWarn("auto-approve Respond failed", "task", taskID, "req_id", req.ID, "err", err)
+						m.mu.Lock()
+						if cur, ok := m.tasks[taskID]; ok && cur.liveAdapter == a {
+							cur.addPending(&req)
+							cur.task.State = core.StateNeedsInput
+							note := pendingAttentionNote(cur.pendingInput)
+							cur.task.AttentionNote = note
+							cur.lastActivity = "Needs input · " + note
+							m.writeStatusFileLocked()
+						}
+						m.mu.Unlock()
+						m.notify(taskID, "state")
+					}
+				}(ad, reqCopy)
 				break
 			}
-			if ev.InputReq != nil && ev.InputReq.Kind == core.InputKindPermission && mt.task.PermissionMode != core.PermAsk && guardOn && isSideEffectRequest(ev.InputReq) {
-				ev.InputReq.Title = "Side-effect guard · " + ev.InputReq.Title
+			if ev.InputReq != nil && ev.InputReq.Kind == core.InputKindPermission && mt.task.PermissionMode != core.PermAsk && guardOn {
+				if reason, matched := sideEffectMatchReason(ev.InputReq); matched {
+					ev.InputReq.Title = fmt.Sprintf("Side-effect guard (%s) · %s", reason, ev.InputReq.Title)
+				}
 			}
 			mt.addPending(ev.InputReq)
 			mt.task.State = core.StateNeedsInput
@@ -3536,8 +3586,13 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		case core.EventTurnDone:
 			flushedChunk = takeTextChunk()
 			mt.applyHistoricalEvent(ev)
-			mt.clearPending()
-			mt.task.AttentionNote = ""
+			// Keep pending requests alive if background work (e.g. Claude subagents) is still
+			// running on this adapter; only drop them when no background work exists or on error.
+			keepBgPending := ev.Error == "" && hasBackgroundWorkLocked(mt) && mt.pendingInput != nil
+			if !keepBgPending {
+				mt.clearPending()
+				mt.task.AttentionNote = ""
+			}
 			mt.dispatchingQueued = false
 			mt.dispatchingQueuedAt = time.Time{}
 
@@ -3625,17 +3680,18 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				mt.lastActivity = "Idle"
 				mt.latestThought = ""
 				if mt.task.ActiveHarness == core.HarnessAgy {
-					trPath := mt.transcriptPath
-					if trPath == "" && mt.nativeID != "" {
-						trPath = discover.LocateTranscript(core.HarnessAgy, mt.nativeID)
-						mt.transcriptPath = trPath
-					}
-					if trPath != "" {
-						mt.bgTasks = discover.DiscoverAgyBgTasks(trPath)
-					}
+					agyBgScanNeeded = true
+					agyBgTrPath = mt.transcriptPath
+					agyBgNativeID = mt.nativeID
 				}
-				if n, _ := discover.FormatSubagentsOneLine(mt.subagents); n == 0 && len(mt.bgTasks) == 0 {
+				if n, _ := discover.FormatSubagentsOneLine(mt.subagents); n == 0 && len(mt.bgTasks) == 0 && !agyBgScanNeeded {
 					mt.runningSince = time.Time{}
+				}
+				if keepBgPending && mt.pendingInput != nil {
+					note := pendingAttentionNote(mt.pendingInput)
+					mt.task.State = core.StateNeedsInput
+					mt.task.AttentionNote = note
+					mt.lastActivity = "Needs input · " + note
 				}
 			}
 			mt.task.UpdatedAt = ev.Timestamp
@@ -3761,6 +3817,31 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 
 		m.mu.Unlock()
 
+		if agyBgScanNeeded {
+			trPath := agyBgTrPath
+			if trPath == "" && agyBgNativeID != "" {
+				trPath = discover.LocateTranscript(core.HarnessAgy, agyBgNativeID)
+			}
+			var foundBg []core.BgTaskInfo
+			if trPath != "" {
+				foundBg = discover.DiscoverAgyBgTasks(trPath)
+			}
+			m.mu.Lock()
+			if cur, ok := m.tasks[taskID]; ok && cur.liveAdapter == ad {
+				if trPath != "" && cur.transcriptPath == "" {
+					cur.transcriptPath = trPath
+				}
+				cur.bgTasks = foundBg
+				if cur.task.State == core.StateIdle {
+					if n, _ := discover.FormatSubagentsOneLine(cur.subagents); n == 0 && len(cur.bgTasks) == 0 {
+						cur.runningSince = time.Time{}
+					}
+				}
+				m.writeStatusFileLocked()
+			}
+			m.mu.Unlock()
+		}
+
 		if shouldSteerQueued {
 			m.mu.Lock()
 			if mt := m.tasks[taskID]; mt != nil && len(mt.queuedPrompts) > 0 && canSteerForBackgroundWorkLocked(mt) {
@@ -3784,7 +3865,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			})
 		}
 		if persistNow {
-			evCopy := ev
+			evCopy := redactEventForPersistence(ev)
 			m.enqueuePersist(func() {
 				_, _ = m.store.AppendEvent(evCopy)
 			})
@@ -4233,7 +4314,22 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return ad.Respond(ctx, decision)
+	if err := ad.Respond(ctx, decision); err != nil {
+		// Restore the pending request if the adapter is still live so the prompt isn't lost.
+		m.mu.Lock()
+		if cur, ok := m.tasks[taskID]; ok && cur.liveAdapter == ad {
+			cur.restorePendingFront(pendingReq)
+			cur.task.State = core.StateNeedsInput
+			note := pendingAttentionNote(cur.pendingInput)
+			cur.task.AttentionNote = note
+			cur.lastActivity = "Needs input · " + note
+			m.writeStatusFileLocked()
+		}
+		m.mu.Unlock()
+		m.notify(taskID, "state")
+		return err
+	}
+	return nil
 }
 
 func formatQuestionTimelineAnswer(req *core.InputRequest, decision core.InputDecision) string {
@@ -4728,6 +4824,22 @@ func (mt *managedTask) takePending(id string) *core.InputRequest {
 		}
 	}
 	return nil
+}
+
+// restorePendingFront puts a request back at the front of the pending queue (e.g. after Respond error).
+func (mt *managedTask) restorePendingFront(req *core.InputRequest) {
+	if req == nil {
+		return
+	}
+	if mt.pendingInput == nil {
+		mt.pendingInput = req
+		return
+	}
+	if mt.pendingInput.ID == req.ID {
+		return
+	}
+	mt.pendingQueue = append([]*core.InputRequest{mt.pendingInput}, mt.pendingQueue...)
+	mt.pendingInput = req
 }
 
 // clearPending drops every pending request (the turn ended, the process went away, …).
@@ -5575,14 +5687,48 @@ func (m *Manager) handoffSnapshot(taskID string) string {
 	return buildHandoffPrompt(name, from, cwd, timeline)
 }
 
+func (m *Manager) handoffTextSnapshot(taskID string) string {
+	m.mu.RLock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.RUnlock()
+		return ""
+	}
+	name, from, cwd := mt.task.Name, mt.task.ActiveHarness, mt.task.Cwd
+	timeline := append([]TimelineItem(nil), mt.timeline...)
+	m.mu.RUnlock()
+	return buildHandoffText(name, from, cwd, timeline)
+}
+
+func (m *Manager) appendHandoffGitStatusAsync(taskID, runID, cwd string) {
+	defer core.RecoverPanic("manager.appendHandoffGitStatusAsync")
+	gitBlock := buildHandoffGitStatus(cwd)
+	if gitBlock == "" {
+		return
+	}
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok || mt.task.ActiveRunID != runID || mt.pendingHandoff == "" {
+		m.mu.Unlock()
+		return
+	}
+	mt.pendingHandoff += gitBlock
+	mt.task.PendingHandoff = mt.pendingHandoff
+	t := mt.task
+	m.enqueuePersist(func() {
+		m.saveLatestTask(t)
+	})
+	m.mu.Unlock()
+}
+
 // handoffGitTimeout bounds the best-effort `git status` in a handoff (huge repos, hung NFS).
 const handoffGitTimeout = 1500 * time.Millisecond
 
-func buildHandoffPrompt(taskName string, from core.Harness, cwd string, timeline []TimelineItem) string {
+func buildHandoffText(taskName string, from core.Harness, cwd string, timeline []TimelineItem) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Handoff context from previous %s session for task %q (cwd: %s):\n\n", from, taskName, cwd)
 
-	// Include up to the last 8 user/assistant messages, bounded in length.
+	// Include up to the last 12 timeline items, bounded in length.
 	start := 0
 	if len(timeline) > 12 {
 		start = len(timeline) - 12
@@ -5600,8 +5746,13 @@ func buildHandoffPrompt(taskName string, from core.Harness, cwd string, timeline
 			}
 		}
 	}
+	return b.String()
+}
 
-	// Best-effort git status snapshot.
+func buildHandoffGitStatus(cwd string) string {
+	if strings.TrimSpace(cwd) == "" {
+		return ""
+	}
 	gitCtx, gitCancel := context.WithTimeout(context.Background(), handoffGitTimeout)
 	defer gitCancel()
 	gitCmd := exec.CommandContext(gitCtx, "git", "--no-optional-locks", "-C", cwd, "status", "--short")
@@ -5609,14 +5760,17 @@ func buildHandoffPrompt(taskName string, from core.Harness, cwd string, timeline
 	if out, err := gitCmd.Output(); err == nil {
 		s := strings.TrimSpace(string(out))
 		if s != "" {
-			b.WriteString("\n## Working tree (git status --short)\n")
 			if len(s) > 800 {
 				s = s[:800] + "\n..."
 			}
-			b.WriteString(s + "\n")
+			return "\n## Working tree (git status --short)\n" + s + "\n"
 		}
 	}
-	return b.String()
+	return ""
+}
+
+func buildHandoffPrompt(taskName string, from core.Harness, cwd string, timeline []TimelineItem) string {
+	return buildHandoffText(taskName, from, cwd, timeline) + buildHandoffGitStatus(cwd)
 }
 
 func truncateLine(s string, max int) string {
@@ -5715,14 +5869,6 @@ func isAlwaysPromptRequest(req *core.InputRequest) bool {
 	return strings.Contains(hay, "exitplanmode") || strings.Contains(hay, "approve plan")
 }
 
-// defaultSideEffectKeywords lists external/destructive actions that always pause for approval
-// even in auto mode (useful when agents control browser, email, or desktop apps).
-var defaultSideEffectKeywords = []string{
-	"send_email", "gmail_send", "send_message", "post_message", "publish_",
-	"submit_form", "purchase", "checkout", "pay_", "transfer_",
-	"delete_email", "trash_email", "drop table", "rm -rf", "git push --force", "git push -f",
-}
-
 // isExternallyActive checks whether a native session's transcript file was modified
 // in the last few seconds while dxh does not own a live adapter for it.
 func isExternallyActive(h core.Harness, nativeID string) bool {
@@ -5770,19 +5916,6 @@ func transcriptModTime(h core.Harness, nativeID string) (time.Time, bool) {
 		}
 	}
 	return latest, !latest.IsZero()
-}
-
-func isSideEffectRequest(req *core.InputRequest) bool {
-	if req == nil {
-		return false
-	}
-	hay := strings.ToLower(req.Title + " " + req.Details)
-	for _, kw := range defaultSideEffectKeywords {
-		if strings.Contains(hay, kw) {
-			return true
-		}
-	}
-	return false
 }
 
 func newID(prefix string) string {

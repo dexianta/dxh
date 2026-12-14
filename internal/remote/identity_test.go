@@ -82,8 +82,19 @@ func TestRemoteLinkSurvivesHostRestart(t *testing.T) {
 		_ = writeWSJSON(context.Background(), c, ClientEnvelope{Type: "auth", Token: tok})
 		return readClientEnvelope(t, c, 3*time.Second)
 	}
-	if env := auth(tunnelID, secret); env.Type != "auth_ok" || !env.Online {
+	if env := auth(tunnelID, DeriveRelayAuthToken(secret)); env.Type != "auth_ok" || !env.Online {
 		t.Fatalf("old link should reconnect after restart, got %+v", env)
+	}
+	// Cached pre-upgrade PWA sending raw secret stays compatible during rolling upgrades,
+	// while the relay itself only ever stores the HMAC-derived token (never the raw secret).
+	if env := auth(tunnelID, secret); env.Type != "auth_ok" || !env.Online {
+		t.Fatalf("cached PWA raw secret should remain backward-compatible, got %+v", env)
+	}
+	srv.mu.Lock()
+	stored := srv.tunnels[tunnelID].clientSecret
+	srv.mu.Unlock()
+	if stored == secret || stored != DeriveRelayAuthToken(secret) {
+		t.Fatalf("relay must store HMAC-derived token, not raw secret")
 	}
 	// Wrong secret on a live tunnel = revoked (final); unknown tunnel = host offline (retry).
 	if env := auth(tunnelID, "wrong-secret"); env.Type != "auth_err" || !strings.Contains(env.Error, "revoked") {

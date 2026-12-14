@@ -9,8 +9,9 @@ build:
 
 install: build
 	mkdir -p "$(PREFIX)"
-	cp -f ./dxh "$(PREFIX)/dxh"
-	chmod +x "$(PREFIX)/dxh"
+	cp -f ./dxh "$(PREFIX)/.dxh.new"
+	chmod +x "$(PREFIX)/.dxh.new"
+	mv -f "$(PREFIX)/.dxh.new" "$(PREFIX)/dxh"
 
 vet:
 	go vet ./...

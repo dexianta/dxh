@@ -62,6 +62,7 @@ type updateConfig struct {
 	AuthToken      string
 	Stdout         io.Writer
 	RunSkillSync   func(ctx context.Context, binPath, targetName string) error
+	SmokeTest      func(ctx context.Context, stagedPath string) error
 }
 
 func runUpdate(args []string, stdout io.Writer) error {
@@ -79,11 +80,24 @@ func runUpdate(args []string, stdout io.Writer) error {
 	force := fs.Bool("force", false, "Reinstall even if already on the target version")
 	repo := fs.String("repo", defaultUpdateRepo, "GitHub repository in owner/name format")
 	noSkill := fs.Bool("no-skill", false, "Skip refreshing already-installed dxh agent skill copies")
+	rollback := fs.Bool("rollback", false, "Restore the previous dxh binary saved before the last update")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q (use --version <tag> to pin a release)", fs.Arg(0))
+	}
+
+	exePath, err := defaultExecutablePath()
+	if err != nil {
+		return err
+	}
+	homeDir, _ := os.UserHomeDir()
+	if *rollback {
+		if err := rollbackExecutable(exePath, homeDir, stdout); err != nil {
+			return err
+		}
+		return nil
 	}
 
 	apiBase := strings.TrimSpace(os.Getenv("DXH_UPDATE_API_BASE"))
@@ -94,12 +108,6 @@ func runUpdate(args []string, stdout io.Writer) error {
 	if token == "" {
 		token = strings.TrimSpace(os.Getenv("GH_TOKEN"))
 	}
-
-	exePath, err := defaultExecutablePath()
-	if err != nil {
-		return err
-	}
-	homeDir, _ := os.UserHomeDir()
 
 	cfg := updateConfig{
 		CurrentVersion: core.Version,
@@ -132,7 +140,8 @@ Flags:
   --version <tag>     Install a specific release version (e.g. v0.2.0 or 0.2.0)
   --force             Reinstall even if already on the latest/target version
   --repo <owner/repo> GitHub repository to fetch releases from (default: dexianta/dxh)
-  --no-skill          Skip refreshing already-installed dxh agent skill copies`)
+  --no-skill          Skip refreshing already-installed dxh agent skill copies
+  --rollback          Restore the previous dxh binary saved before the last update`)
 }
 
 type updateResult struct {
@@ -367,7 +376,7 @@ func executeUpdateResult(ctx context.Context, cfg updateConfig) (updateResult, e
 		return res, err
 	}
 	checksumURL := findAssetURL(rel.Assets, "checksums.txt")
-	if cfg.Automatic && checksumURL == "" {
+	if checksumURL == "" {
 		return res, fmt.Errorf("release v%s is missing checksums.txt", latestVer)
 	}
 
@@ -377,23 +386,21 @@ func executeUpdateResult(ctx context.Context, cfg updateConfig) (updateResult, e
 		return res, fmt.Errorf("download %s: %w", assetName, err)
 	}
 
-	if checksumURL != "" {
-		if err := validateUpdateURL(checksumURL); err != nil {
-			return res, err
-		}
-		checksumBytes, err := downloadBytes(ctx, cfg.HTTPClient, checksumURL, "", 1<<20)
-		if err != nil {
-			return res, fmt.Errorf("download checksums.txt: %w", err)
-		}
-		expectedHex, ok := parseChecksumFile(checksumBytes, assetName)
-		if !ok {
-			return res, fmt.Errorf("checksums.txt does not list %s", assetName)
-		}
-		sum := sha256.Sum256(archiveBytes)
-		actualHex := hex.EncodeToString(sum[:])
-		if !strings.EqualFold(actualHex, expectedHex) {
-			return res, fmt.Errorf("checksum mismatch for %s: got %s, want %s", assetName, actualHex, expectedHex)
-		}
+	if err := validateUpdateURL(checksumURL); err != nil {
+		return res, err
+	}
+	checksumBytes, err := downloadBytes(ctx, cfg.HTTPClient, checksumURL, "", 1<<20)
+	if err != nil {
+		return res, fmt.Errorf("download checksums.txt: %w", err)
+	}
+	expectedHex, ok := parseChecksumFile(checksumBytes, assetName)
+	if !ok {
+		return res, fmt.Errorf("checksums.txt does not list %s", assetName)
+	}
+	sum := sha256.Sum256(archiveBytes)
+	actualHex := hex.EncodeToString(sum[:])
+	if !strings.EqualFold(actualHex, expectedHex) {
+		return res, fmt.Errorf("checksum mismatch for %s: got %s, want %s", assetName, actualHex, expectedHex)
 	}
 
 	binBytes, err := extractBinaryFromTarGz(archiveBytes, "dxh")
@@ -401,7 +408,11 @@ func executeUpdateResult(ctx context.Context, cfg updateConfig) (updateResult, e
 		return res, fmt.Errorf("extract %s: %w", assetName, err)
 	}
 
-	if err := replaceExecutableAtomically(cfg.ExecutablePath, binBytes); err != nil {
+	smokeFn := cfg.SmokeTest
+	if smokeFn == nil {
+		smokeFn = defaultUpdateSmokeTest
+	}
+	if err := replaceExecutableAtomically(ctx, cfg.ExecutablePath, cfg.HomeDir, binBytes, smokeFn); err != nil {
 		return res, err
 	}
 	res.Updated = true
@@ -576,7 +587,92 @@ func extractBinaryFromTarGz(archive []byte, wantBase string) ([]byte, error) {
 	return nil, fmt.Errorf("binary %q not found in archive", wantBase)
 }
 
-func replaceExecutableAtomically(targetPath string, binBytes []byte) error {
+func defaultUpdateSmokeTest(ctx context.Context, stagedPath string) error {
+	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(sctx, stagedPath, "version").CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("staged binary failed smoke test: %w (%s)", err, msg)
+		}
+		return fmt.Errorf("staged binary failed smoke test: %w", err)
+	}
+	if len(bytes.TrimSpace(out)) == 0 {
+		return errors.New("staged binary failed smoke test: empty version output")
+	}
+	return nil
+}
+
+func updateBackupPath(homeDir string) string {
+	homeDir = strings.TrimSpace(homeDir)
+	if homeDir == "" {
+		return ""
+	}
+	return filepath.Join(homeDir, ".dxh", "dxh.prev")
+}
+
+func savePreviousExecutable(targetPath, homeDir string) {
+	backupPath := updateBackupPath(homeDir)
+	if backupPath == "" {
+		return
+	}
+	oldBytes, err := os.ReadFile(targetPath)
+	if err != nil || len(oldBytes) == 0 {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(backupPath), 0o700); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(backupPath), ".dxh-prev-*")
+	if err != nil {
+		return
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(oldBytes); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	_ = tmp.Chmod(0o755)
+	_ = tmp.Sync()
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := os.Rename(tmpPath, backupPath); err != nil {
+		_ = os.Remove(tmpPath)
+	}
+}
+
+func rollbackExecutable(targetPath, homeDir string, stdout io.Writer) error {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	backupPath := updateBackupPath(homeDir)
+	if backupPath == "" {
+		return errors.New("cannot locate backup binary: home directory unavailable")
+	}
+	prevBytes, err := os.ReadFile(backupPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("no previous dxh backup found at %s", backupPath)
+		}
+		return fmt.Errorf("read backup binary %s: %w", backupPath, err)
+	}
+	if len(prevBytes) == 0 {
+		return fmt.Errorf("backup binary %s is empty", backupPath)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := replaceExecutableAtomically(ctx, targetPath, "", prevBytes, defaultUpdateSmokeTest); err != nil {
+		return fmt.Errorf("rollback failed: %w", err)
+	}
+	fmt.Fprintf(stdout, "Rolled back dxh binary (%s) from %s\n", targetPath, backupPath)
+	return nil
+}
+
+func replaceExecutableAtomically(ctx context.Context, targetPath, homeDir string, binBytes []byte, smokeTest func(context.Context, string) error) error {
 	dir := filepath.Dir(targetPath)
 	tmp, err := os.CreateTemp(dir, ".dxh-update-*")
 	if err != nil {
@@ -608,6 +704,12 @@ func replaceExecutableAtomically(targetPath string, binBytes []byte) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close staging binary: %w", err)
 	}
+	if smokeTest != nil {
+		if err := smokeTest(ctx, tmpPath); err != nil {
+			return err
+		}
+	}
+	savePreviousExecutable(targetPath, homeDir)
 	if err := os.Rename(tmpPath, targetPath); err != nil {
 		return fmt.Errorf("replace %s: %w", targetPath, err)
 	}

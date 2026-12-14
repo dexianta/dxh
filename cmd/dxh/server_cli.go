@@ -27,10 +27,15 @@ func runServer(args []string, out io.Writer) error {
 	}
 	defPublic := strings.TrimSpace(os.Getenv("DXH_SERVER_PUBLIC_URL"))
 	defToken := strings.TrimSpace(os.Getenv("DXH_SERVER_HOST_TOKEN"))
+	defTrustProxy := func() bool {
+		v := strings.ToLower(strings.TrimSpace(os.Getenv("DXH_SERVER_TRUST_PROXY")))
+		return v == "1" || v == "true" || v == "yes" || v == "on"
+	}()
 
 	listen := fs.String("listen", defListen, "TCP address to listen on (env: DXH_SERVER_LISTEN)")
 	publicURL := fs.String("public-url", defPublic, "External public base URL, e.g. https://dxh.example.com (env: DXH_SERVER_PUBLIC_URL)")
 	hostToken := fs.String("host-token", defToken, "Optional host auth code (pass 'auto' to generate one; env: DXH_SERVER_HOST_TOKEN)")
+	trustProxy := fs.Bool("trust-proxy", defTrustProxy, "Trust X-Forwarded-Host/Proto headers from a reverse proxy (env: DXH_SERVER_TRUST_PROXY)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -45,8 +50,9 @@ func runServer(args []string, out io.Writer) error {
 	}
 
 	srv := remote.NewServer(remote.ServerConfig{
-		PublicURL: *publicURL,
-		HostToken: resolvedToken,
+		PublicURL:         *publicURL,
+		HostToken:         resolvedToken,
+		TrustProxyHeaders: *trustProxy,
 	})
 	defer srv.Close()
 

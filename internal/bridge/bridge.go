@@ -396,9 +396,29 @@ func serveMCPWithClient(r io.Reader, w io.Writer, client *http.Client, token str
 	br := bufio.NewReaderSize(r, 1024*1024)
 	enc := json.NewEncoder(w)
 
+	const maxMCPLineBytes = 8 << 20
 	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
+		var buf bytes.Buffer
+		truncated := false
+		var err error
+		for {
+			frag, rErr := br.ReadSlice('\n')
+			if !truncated {
+				if buf.Len()+len(frag) > maxMCPLineBytes {
+					truncated = true
+					buf.Reset()
+				} else if len(frag) > 0 {
+					buf.Write(frag)
+				}
+			}
+			if errors.Is(rErr, bufio.ErrBufferFull) {
+				continue
+			}
+			err = rErr
+			break
+		}
+		line := buf.Bytes()
+		if !truncated && len(line) > 0 {
 			var req struct {
 				JSONRPC string          `json:"jsonrpc"`
 				ID      json.RawMessage `json:"id"`
@@ -522,7 +542,7 @@ func mcpTools() []map[string]any {
 		},
 		{
 			"name":        "dxh_send_message",
-			"description": "Send a message to another named dxh session (can be on a different harness: agy, codex, or claude). Rejected if the target runs with looser permissions than the calling session.",
+			"description": "Send a message to another named dxh session (can be on a different harness: agy, codex, or claude). Sender identity is verified from DXH_TASK_TOKEN and the caller process tree.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

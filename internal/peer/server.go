@@ -908,9 +908,13 @@ func (s *Server) handleExportDelta(w http.ResponseWriter, r *http.Request, p sto
 	_, _ = io.Copy(w, f)
 }
 
-func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request, _ store.PeerRecord) {
+func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request, p store.PeerRecord) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if p.MaxPermission == core.PermAsk {
+		writeJSONError(w, http.StatusForbidden, "peer max_permission=ask cannot trigger host updates")
 		return
 	}
 	if s.onUpdate == nil {
@@ -926,6 +930,21 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request, _ store.Pe
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
+	}
+	if req.Force {
+		writeJSONError(w, http.StatusForbidden, "remote peer updates do not permit force reinstall")
+		return
+	}
+	if target := strings.TrimSpace(req.TargetVersion); target != "" {
+		cmp, ok := core.CompareVersions(target, core.Version)
+		if !ok {
+			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid target_version %q", target))
+			return
+		}
+		if cmp < 0 {
+			writeJSONError(w, http.StatusForbidden, fmt.Sprintf("remote peer downgrade to %s is not permitted (running v%s)", target, strings.TrimPrefix(core.Version, "v")))
+			return
+		}
 	}
 	resp, err := s.onUpdate(r.Context(), req)
 	if err != nil {

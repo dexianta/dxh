@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -76,11 +78,15 @@ type ServerConfig struct {
 	// DisconnectGrace is how long a tunnel stays reserved for host reconnect after an unexpected drop.
 	// Defaults to 5 minutes.
 	DisconnectGrace time.Duration
+	// TrustProxyHeaders enables reading X-Forwarded-Host / X-Forwarded-Proto when PublicURL is empty.
+	// Leave false unless running strictly behind a trusted reverse proxy that strips client-supplied headers.
+	TrustProxyHeaders bool
 }
 
 type tunnelClient struct {
 	id       string
-	sendCh   chan []byte
+	e2e      bool
+	sendQ    *boundedQueue
 	revokeCh chan []byte
 	cancel   context.CancelFunc
 }
@@ -105,7 +111,7 @@ type tunnel struct {
 	dxhVersion      string
 	shareBaseURL    string
 
-	hostSendCh    chan []byte
+	hostSendQ     *boundedQueue
 	hostCancel    context.CancelFunc
 	hostOnline    bool
 	hostOfflineAt time.Time
@@ -243,6 +249,7 @@ func (s *Server) handleHostCheck(w http.ResponseWriter, r *http.Request) {
 		"status":        "ok",
 		"version":       core.Version,
 		"auth_required": s.cfg.HostToken != "",
+		"hmac_auth":     true,
 	})
 }
 
@@ -305,6 +312,19 @@ func inlineScriptSources(html []byte) []string {
 	}
 }
 
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(remoteAddr)
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) trustProxyHeaders(r *http.Request) bool {
+	return s.cfg.TrustProxyHeaders || isLoopbackRemoteAddr(r.RemoteAddr)
+}
+
 // pageCSP is the Content-Security-Policy for the phone page: only its own inline script, inline
 // styles (style attributes are used throughout), Google Fonts, and WebSockets to this origin.
 func (s *Server) pageCSP(r *http.Request) string {
@@ -314,9 +334,19 @@ func (s *Server) pageCSP(r *http.Request) string {
 		}
 	})
 	connect := "'self'"
-	host := r.Host
-	if xfHost := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); xfHost != "" {
-		host = xfHost
+	host := ""
+	if s.cfg.PublicURL != "" {
+		if u, err := url.Parse(s.cfg.PublicURL); err == nil && u.Host != "" {
+			host = u.Host
+		}
+	}
+	if host == "" {
+		host = r.Host
+		if s.trustProxyHeaders(r) {
+			if xfHost := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); xfHost != "" && safeHostPattern.MatchString(xfHost) {
+				host = xfHost
+			}
+		}
 	}
 	if host != "" && safeHostPattern.MatchString(host) {
 		// Older Safari doesn't treat ws(s): as covered by 'self'.
@@ -354,12 +384,16 @@ func (s *Server) publicBaseURL(r *http.Request) string {
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	if xfProto := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])); xfProto == "http" || xfProto == "https" {
-		scheme = xfProto
+	if s.trustProxyHeaders(r) {
+		if xfProto := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])); xfProto == "http" || xfProto == "https" {
+			scheme = xfProto
+		}
 	}
 	host := r.Host
-	if xfHost := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); xfHost != "" {
-		host = xfHost
+	if s.trustProxyHeaders(r) {
+		if xfHost := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); xfHost != "" && safeHostPattern.MatchString(xfHost) {
+			host = xfHost
+		}
 	}
 	return scheme + "://" + host
 }
@@ -446,10 +480,10 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		reg.ReconnectSecret = sec
 	}
 
-	sendCh := make(chan []byte, 128)
+	sendQ := newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes)
 	baseURL := s.publicBaseURL(r)
 
-	t, reconnectedClientIDs, err := s.registerHost(reg, baseURL, sendCh, cancel)
+	t, reconnectedClients, err := s.registerHost(reg, baseURL, sendQ, cancel)
 	if err != nil {
 		_ = writeWSJSON(ctx, conn, HostEnvelope{Type: "error", Error: err.Error()})
 		_ = conn.Close(websocket.StatusPolicyViolation, err.Error())
@@ -460,13 +494,11 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
+		defer sendQ.Close()
 		pingTicker := time.NewTicker(25 * time.Second)
 		defer pingTicker.Stop()
 		for {
-			select {
-			case <-ctx.Done():
-				return
-			case msg := <-sendCh:
+			if msg, ok := sendQ.Pop(); ok {
 				wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
 				err := conn.Write(wctx, websocket.MessageText, msg)
 				wcancel()
@@ -474,6 +506,12 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 					cancel()
 					return
 				}
+				continue
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-sendQ.Notify():
 			case <-pingTicker.C:
 				pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
 				err := conn.Ping(pctx)
@@ -490,21 +528,22 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.PublicURL != "" {
 		shareURL = fmt.Sprintf("%s/r/%s#%s", s.cfg.PublicURL, t.id, t.clientSecret)
 	}
-	trySendJSON(sendCh, HostEnvelope{
+	sendQ.PushJSON(HostEnvelope{
 		Type:        "registered",
 		Protocol:    ProtocolVersion,
 		TunnelID:    t.id,
 		ShareURL:    shareURL,
-		ClientCount: len(reconnectedClientIDs),
-	})
+		ClientCount: len(reconnectedClients),
+	}, "")
 
 	// If clients were already waiting during a brief reconnect, let both sides resync immediately.
-	for _, cid := range reconnectedClientIDs {
-		trySendJSON(sendCh, HostEnvelope{
+	for _, rc := range reconnectedClients {
+		sendQ.PushJSON(HostEnvelope{
 			Type:        "client_joined",
-			ClientID:    cid,
-			ClientCount: len(reconnectedClientIDs),
-		})
+			ClientID:    rc.id,
+			ClientCount: len(reconnectedClients),
+			E2E:         rc.e2e,
+		}, "")
 	}
 
 	revoked := false
@@ -519,33 +558,37 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		}
 		switch env.Type {
 		case "relay":
-			s.relayHostToClients(t.id, sendCh, env.ClientID, env.Payload)
+			s.relayHostToClients(t.id, sendQ, env.ClientID, env.Payload)
 		case "rotate":
 			if newSec := strings.TrimSpace(env.ClientSecret); newSec != "" {
-				newURL := s.rotateTunnelSecret(t.id, sendCh, newSec)
+				newURL := s.rotateTunnelSecret(t.id, sendQ, newSec)
 				if newURL != "" {
-					trySendJSON(sendCh, HostEnvelope{
+					sendQ.PushJSON(HostEnvelope{
 						Type:        "registered",
 						Protocol:    ProtocolVersion,
 						TunnelID:    t.id,
 						ShareURL:    newURL,
 						ClientCount: 0,
-					})
+					}, "")
 				}
+			}
+		case "revoke_client":
+			if cid := strings.TrimSpace(env.ClientID); cid != "" {
+				s.revokeClient(t.id, sendQ, cid, "Device disconnected by host")
 			}
 		case "revoke":
 			revoked = true
-			s.revokeTunnel(t.id, sendCh, "Remote control stopped by host")
+			s.revokeTunnel(t.id, sendQ, "Remote control stopped by host")
 			cancel()
 		case "ping":
-			trySendJSON(sendCh, HostEnvelope{Type: "pong"})
+			sendQ.PushJSON(HostEnvelope{Type: "pong"}, "")
 		}
 	}
 
 	cancel()
 	<-writerDone
 	if !revoked {
-		s.markHostOffline(t.id, sendCh)
+		s.markHostOffline(t.id, sendQ)
 	}
 }
 
@@ -556,7 +599,12 @@ const (
 	remoteErrLinkRevoked = "This link was revoked or rotated — scan the new QR"
 )
 
-func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendCh chan []byte, cancel context.CancelFunc) (*tunnel, []string, error) {
+type reconnectedClient struct {
+	id  string
+	e2e bool
+}
+
+func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQueue, cancel context.CancelFunc) (*tunnel, []reconnectedClient, error) {
 	tid := strings.TrimSpace(reg.TunnelID)
 	if tid != "" && !ValidTunnelID(tid) {
 		return nil, nil, errors.New("invalid tunnel_id (want 6-64 chars of A-Z a-z 0-9 _ -)")
@@ -584,7 +632,7 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendCh chan []by
 			if existing.hostCancel != nil {
 				existing.hostCancel()
 			}
-			existing.hostSendCh = sendCh
+			existing.hostSendQ = sendQ
 			existing.hostCancel = cancel
 			existing.hostOnline = true
 			existing.hostOfflineAt = time.Time{}
@@ -604,16 +652,16 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendCh chan []by
 					delete(existing.clients, cid)
 				}
 			}
-			cids := make([]string, 0, len(existing.clients))
+			rcs := make([]reconnectedClient, 0, len(existing.clients))
 			for cid, c := range existing.clients {
-				cids = append(cids, cid)
-				trySendJSON(c.sendCh, ClientEnvelope{
+				rcs = append(rcs, reconnectedClient{id: cid, e2e: c.e2e})
+				c.sendQ.PushJSON(ClientEnvelope{
 					Type:     "host_status",
 					Online:   true,
 					HostName: existing.hostName,
-				})
+				}, "")
 			}
-			return existing, cids, nil
+			return existing, rcs, nil
 		}
 	} else {
 		if len(s.tunnels) >= maxTunnelsPerServer {
@@ -645,7 +693,7 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendCh chan []by
 		hostName:        reg.HostName,
 		dxhVersion:      reg.DXHVersion,
 		shareBaseURL:    baseURL,
-		hostSendCh:      sendCh,
+		hostSendQ:       sendQ,
 		hostCancel:      cancel,
 		hostOnline:      true,
 		clients:         make(map[string]*tunnelClient),
@@ -654,13 +702,13 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendCh chan []by
 	return t, nil, nil
 }
 
-func (s *Server) relayHostToClients(tunnelID string, ownerCh chan []byte, targetClientID string, payload json.RawMessage) {
+func (s *Server) relayHostToClients(tunnelID string, ownerQ *boundedQueue, targetClientID string, payload json.RawMessage) {
 	if len(payload) == 0 {
 		return
 	}
 	s.mu.Lock()
 	t, ok := s.tunnels[tunnelID]
-	if !ok || t.hostSendCh != ownerCh {
+	if !ok || t.hostSendQ != ownerQ {
 		s.mu.Unlock()
 		return
 	}
@@ -677,16 +725,24 @@ func (s *Server) relayHostToClients(tunnelID string, ownerCh chan []byte, target
 	}
 	s.mu.Unlock()
 
+	// Coalesce task_update frames (unencrypted) per client; E2E frames are opaque and ordered.
+	var hdr struct {
+		Type string `json:"type"`
+	}
+	replaceKey := ""
+	if json.Unmarshal(payload, &hdr) == nil && hdr.Type == "task_update" {
+		replaceKey = "task_update"
+	}
 	for _, c := range targets {
-		trySendBytes(c.sendCh, payload)
+		c.sendQ.Push(payload, replaceKey)
 	}
 }
 
-func (s *Server) rotateTunnelSecret(tunnelID string, ownerCh chan []byte, newSecret string) string {
+func (s *Server) rotateTunnelSecret(tunnelID string, ownerQ *boundedQueue, newSecret string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.tunnels[tunnelID]
-	if !ok || t.hostSendCh != ownerCh {
+	if !ok || t.hostSendQ != ownerQ {
 		return ""
 	}
 	t.clientSecret = newSecret
@@ -700,11 +756,28 @@ func (s *Server) rotateTunnelSecret(tunnelID string, ownerCh chan []byte, newSec
 	return ""
 }
 
-func (s *Server) revokeTunnel(tunnelID string, ownerCh chan []byte, reason string) {
+func (s *Server) revokeClient(tunnelID string, ownerQ *boundedQueue, clientID, reason string) {
+	s.mu.Lock()
+	t, ok := s.tunnels[tunnelID]
+	if !ok || t.hostSendQ != ownerQ {
+		s.mu.Unlock()
+		return
+	}
+	c, exists := t.clients[clientID]
+	if !exists {
+		s.mu.Unlock()
+		return
+	}
+	delete(t.clients, clientID)
+	s.mu.Unlock()
+	c.revoke(reason)
+}
+
+func (s *Server) revokeTunnel(tunnelID string, ownerQ *boundedQueue, reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.tunnels[tunnelID]
-	if !ok || t.hostSendCh != ownerCh {
+	if !ok || t.hostSendQ != ownerQ {
 		return
 	}
 	for _, c := range t.clients {
@@ -713,23 +786,23 @@ func (s *Server) revokeTunnel(tunnelID string, ownerCh chan []byte, reason strin
 	delete(s.tunnels, tunnelID)
 }
 
-func (s *Server) markHostOffline(tunnelID string, ownerCh chan []byte) {
+func (s *Server) markHostOffline(tunnelID string, ownerQ *boundedQueue) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.tunnels[tunnelID]
-	if !ok || t.hostSendCh != ownerCh {
+	if !ok || t.hostSendQ != ownerQ {
 		return
 	}
 	t.hostOnline = false
 	t.hostOfflineAt = time.Now()
-	t.hostSendCh = nil
+	t.hostSendQ = nil
 	t.hostCancel = nil
 	for _, c := range t.clients {
-		trySendJSON(c.sendCh, ClientEnvelope{
+		c.sendQ.PushJSON(ClientEnvelope{
 			Type:     "host_status",
 			Online:   false,
 			HostName: t.hostName,
-		})
+		}, "")
 	}
 }
 
@@ -788,10 +861,10 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	sendCh := make(chan []byte, 128)
+	sendQ := newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes)
 	revokeCh := make(chan []byte, 1)
 
-	hostName, hostOnline, ok := s.attachClient(tunnelID, authMsg.Token, cid, sendCh, revokeCh, cancel)
+	hostName, hostOnline, ok := s.attachClient(tunnelID, authMsg.Token, cid, authMsg.E2E, sendQ, revokeCh, cancel)
 	if !ok {
 		// Tell the phone which failure this is: an unknown tunnel just means the dxh host is
 		// offline/restarting (the same link works again once it re-registers), while a known
@@ -812,9 +885,30 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
+		defer sendQ.Close()
 		pingTicker := time.NewTicker(25 * time.Second)
 		defer pingTicker.Stop()
 		for {
+			select {
+			case finalMsg := <-revokeCh:
+				wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = conn.Write(wctx, websocket.MessageText, finalMsg)
+				_ = conn.Close(websocket.StatusNormalClosure, "revoked")
+				wcancel()
+				cancel()
+				return
+			default:
+			}
+			if msg, ok := sendQ.Pop(); ok {
+				wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+				err := conn.Write(wctx, websocket.MessageText, msg)
+				wcancel()
+				if err != nil {
+					cancel()
+					return
+				}
+				continue
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -825,14 +919,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 				wcancel()
 				cancel()
 				return
-			case msg := <-sendCh:
-				wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
-				err := conn.Write(wctx, websocket.MessageText, msg)
-				wcancel()
-				if err != nil {
-					cancel()
-					return
-				}
+			case <-sendQ.Notify():
 			case <-pingTicker.C:
 				pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
 				err := conn.Ping(pctx)
@@ -845,13 +932,14 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	trySendJSON(sendCh, ClientEnvelope{
+	sendQ.PushJSON(ClientEnvelope{
 		Type:       "auth_ok",
 		TunnelID:   tunnelID,
 		HostName:   hostName,
 		DXHVersion: core.Version,
 		Online:     hostOnline,
-	})
+		E2E:        authMsg.E2E,
+	}, "")
 
 	for {
 		_, data, err := conn.Read(ctx)
@@ -863,7 +951,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if env.Type == "ping" {
-			trySendJSON(sendCh, ClientEnvelope{Type: "pong"})
+			sendQ.PushJSON(ClientEnvelope{Type: "pong"}, "")
 			continue
 		}
 		s.relayClientToHost(tunnelID, cid, data)
@@ -873,14 +961,17 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 	<-writerDone
 }
 
-func (s *Server) attachClient(tunnelID, token, cid string, sendCh, revokeCh chan []byte, cancel context.CancelFunc) (hostName string, hostOnline bool, ok bool) {
+func (s *Server) attachClient(tunnelID, token, cid string, e2e bool, sendQ *boundedQueue, revokeCh chan []byte, cancel context.CancelFunc) (hostName string, hostOnline bool, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, exists := s.tunnels[tunnelID]
 	if !exists {
 		return "", false, false
 	}
-	if len(token) != len(t.clientSecret) || subtle.ConstantTimeCompare([]byte(token), []byte(t.clientSecret)) != 1 {
+	derived := DeriveRelayAuthToken(token)
+	directMatch := len(token) == len(t.clientSecret) && subtle.ConstantTimeCompare([]byte(token), []byte(t.clientSecret)) == 1
+	legacyMatch := len(derived) == len(t.clientSecret) && subtle.ConstantTimeCompare([]byte(derived), []byte(t.clientSecret)) == 1
+	if !directMatch && !legacyMatch {
 		return "", false, false
 	}
 	if len(t.clients) >= maxClientsPerTunnel {
@@ -888,16 +979,18 @@ func (s *Server) attachClient(tunnelID, token, cid string, sendCh, revokeCh chan
 	}
 	t.clients[cid] = &tunnelClient{
 		id:       cid,
-		sendCh:   sendCh,
+		e2e:      e2e,
+		sendQ:    sendQ,
 		revokeCh: revokeCh,
 		cancel:   cancel,
 	}
-	if t.hostOnline && t.hostSendCh != nil {
-		trySendJSON(t.hostSendCh, HostEnvelope{
+	if t.hostOnline && t.hostSendQ != nil {
+		t.hostSendQ.PushJSON(HostEnvelope{
 			Type:        "client_joined",
 			ClientID:    cid,
 			ClientCount: len(t.clients),
-		})
+			E2E:         e2e,
+		}, "")
 	}
 	return t.hostName, t.hostOnline, true
 }
@@ -913,30 +1006,30 @@ func (s *Server) detachClient(tunnelID, cid string) {
 		return
 	}
 	delete(t.clients, cid)
-	if t.hostOnline && t.hostSendCh != nil {
-		trySendJSON(t.hostSendCh, HostEnvelope{
+	if t.hostOnline && t.hostSendQ != nil {
+		t.hostSendQ.PushJSON(HostEnvelope{
 			Type:        "client_left",
 			ClientID:    cid,
 			ClientCount: len(t.clients),
-		})
+		}, "")
 	}
 }
 
 func (s *Server) relayClientToHost(tunnelID, cid string, rawPayload []byte) {
 	s.mu.Lock()
 	t, exists := s.tunnels[tunnelID]
-	if !exists || !t.hostOnline || t.hostSendCh == nil {
+	if !exists || !t.hostOnline || t.hostSendQ == nil {
 		s.mu.Unlock()
 		return
 	}
-	hostCh := t.hostSendCh
+	hostQ := t.hostSendQ
 	s.mu.Unlock()
 
-	trySendJSON(hostCh, HostEnvelope{
+	hostQ.PushJSON(HostEnvelope{
 		Type:     "relay",
 		ClientID: cid,
 		Payload:  json.RawMessage(append([]byte(nil), rawPayload...)),
-	})
+	}, "")
 }
 
 func writeWSJSON(ctx context.Context, conn *websocket.Conn, v any) error {

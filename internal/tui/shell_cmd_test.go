@@ -2,13 +2,18 @@ package tui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -120,5 +125,92 @@ func TestDefaultShellRunnerRealCommand(t *testing.T) {
 	failRes := defaultShellRunner(ctx, dir, "exit 7")
 	if failRes.ExitCode != 7 {
 		t.Fatalf("expected exit code 7, got %d", failRes.ExitCode)
+	}
+}
+
+func TestDefaultShellRunnerKillsProcessGroupOnCancel(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan shellRunResult, 1)
+	go func() {
+		done <- defaultShellRunner(ctx, dir, "sleep 30 & echo $! > "+pidFile+"; wait")
+	}()
+
+	var childPID int
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if p, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && p > 0 {
+				childPID = p
+				break
+			}
+		}
+	}
+	if childPID == 0 {
+		cancel()
+		t.Fatal("child process did not write pid file")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("defaultShellRunner did not return after cancel")
+	}
+	// Verify child process in the group was also terminated (ESRCH).
+	alive := true
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		if err := syscall.Kill(childPID, 0); err != nil {
+			alive = false
+			break
+		}
+	}
+	if alive {
+		_ = syscall.Kill(childPID, syscall.SIGKILL)
+		t.Fatalf("orphan child process %d survived shell cancel", childPID)
+	}
+}
+
+func TestOptionCharsInsertNormallyMidTypingAndStaleRefreshIgnored(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	task, err := mgr.CreateTask("typing-test", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(mgr)
+	m.mode = modeChat
+	m.activeTaskID = task.ID
+	m.inputRunes = []rune("Stra")
+	m.inputPos = len(m.inputRunes)
+
+	// Typing ß, π, √ mid-sentence must insert the characters instead of triggering shortcuts.
+	for _, r := range []rune{'ß', 'π', '√'} {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if got := string(m.inputRunes); got != "Straßπ√" {
+		t.Fatalf("expected Option chars inserted mid-typing, got %q (mode=%v)", got, m.mode)
+	}
+	if m.mode != modeChat {
+		t.Fatalf("expected to stay in modeChat, got %v", m.mode)
+	}
+
+	// Stale catalogDiskRefreshMsg with older generation must not overwrite newer sessions.
+	m.discoverRes.Sessions = []discover.Session{{Harness: core.HarnessAgy, SessionID: "fresh"}}
+	m.catalogScanGen = 5
+	m.Update(catalogDiskRefreshMsg{
+		gen:      4,
+		changed:  true,
+		sessions: []discover.Session{{Harness: core.HarnessAgy, SessionID: "stale"}},
+	})
+	if len(m.discoverRes.Sessions) != 1 || m.discoverRes.Sessions[0].SessionID != "fresh" {
+		t.Fatalf("stale catalogDiskRefreshMsg overwrote fresher sessions: %+v", m.discoverRes.Sessions)
 	}
 }

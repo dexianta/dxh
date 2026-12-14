@@ -78,7 +78,11 @@ func execBtwAgy(ctx context.Context, bin, cwd string, modelArgs []string, prompt
 		"--disable-slash-commands",
 	}
 	args = append(args, modelArgs...)
-	args = append(args, "--print", prompt)
+	if strings.HasPrefix(prompt, "-") {
+		args = append(args, "--print="+prompt)
+	} else {
+		args = append(args, "--print", prompt)
+	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = processWaitDelay
@@ -148,7 +152,7 @@ func runBtwClaude(ctx context.Context, opts BtwOptions, prompt string) (string, 
 		args = append(args, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`)
 	}
 	args = append(args, discover.ProfileFor(core.HarnessClaude).BtwModelArgs(opts.Model)...)
-	args = append(args, prompt)
+	args = append(args, "--", prompt)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = processWaitDelay
@@ -196,7 +200,7 @@ func runBtwCodex(ctx context.Context, opts BtwOptions, prompt string) (string, e
 		args = append(args, "--ignore-user-config")
 	}
 	args = append(args, discover.ProfileFor(core.HarnessCodex).BtwModelArgs(opts.Model)...)
-	args = append(args, prompt)
+	args = append(args, "--", prompt)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = processWaitDelay

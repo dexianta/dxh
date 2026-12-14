@@ -137,12 +137,44 @@ html.kb-open .composer-wrap {
 .session-title {
   font-weight: 650; color: var(--bright); font-size: 15px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  min-width: 0;
 }
+/* Folder chip: the project you're in, so it reads first and can't be mistaken for metadata. */
+.sess-folder {
+  display: inline-flex; align-items: center; gap: 4px;
+  max-width: 48%; flex-shrink: 0;
+  padding: 1px 7px 1px 6px; border-radius: 6px;
+  font-size: 12.5px; font-weight: 650; line-height: 18px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+}
+.sess-folder > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sess-folder .px-icon { flex-shrink: 0; opacity: .85; }
 .sub-row {
   display: flex; align-items: center; gap: 6px;
+  margin-top: 2px;
   font-size: 12px; color: var(--muted);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; overflow: hidden;
 }
+.sub-row .sub-meta { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sub-harness { font-weight: 650; flex-shrink: 0; }
+.sub-harness.agy { color: var(--agy); }
+.sub-harness.codex { color: var(--codex); }
+.sub-harness.claude { color: var(--claude); }
+.sess-state { display: inline-flex; align-items: center; flex-shrink: 0; }
+.sess-state.idle .idle-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  border: 1.5px solid var(--dim);
+}
+.sess-state.needs_input, .sess-state.error {
+  padding: 0 6px; border-radius: 99px; font-size: 10.5px; font-weight: 700; line-height: 16px;
+}
+.sess-state.needs_input { color: #111; background: var(--amber); }
+.sess-state.error { color: var(--red); border: 1px solid color-mix(in srgb, var(--red) 50%, var(--border)); }
+.sub-meta .perm-ask { color: var(--cmd); font-weight: 600; }
+.sub-meta .ctx-warn { color: var(--amber); }
+.sub-meta .ctx-hot { color: var(--red); }
 .pill {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 1px 7px; border-radius: 99px;
@@ -338,6 +370,13 @@ html.kb-open .composer-wrap {
   font-size: 12px; color: var(--muted);
 }
 .msg-head .who { font-weight: 700; }
+.turn-foot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px;
+  font-size: 11.5px; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.turn-foot .tf-dur { color: var(--amber); font-weight: 600; }
+.turn-foot .tf-sep { opacity: .5; }
 .msg-head .who.you { color: var(--accent); }
 .msg-head .who.agy { color: var(--agy); }
 .msg-head .who.codex { color: var(--codex); }
@@ -1244,7 +1283,68 @@ html.kb-open .composer-wrap {
   border: 1px solid var(--border); background: var(--surface-2);
   font-weight: 600; cursor: pointer; text-align: center;
 }
+/* Session Controls footer: equal-width 2-col grid so buttons line up with the seg rows above. */
+.ctl-actions {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  margin-top: 6px; padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.ctl-actions .opt-btn { text-align: center; padding: 11px 10px; white-space: nowrap; }
+.ctl-actions .ctl-wide { grid-column: 1 / -1; }
+.ctl-actions .ctl-done { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--surface-2)); }
 .seg-btn.active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--surface-2)); }
+.usage-sub {
+  font-size: 12px; color: var(--muted); margin-top: -6px;
+}
+.usage-list {
+  display: flex; flex-direction: column; gap: 10px;
+}
+.usage-card {
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 11px; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.usage-card-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  flex-wrap: wrap;
+}
+.usage-harness {
+  font-weight: 700; font-size: 13.5px; text-transform: lowercase;
+}
+.usage-harness.agy { color: var(--agy); }
+.usage-harness.codex { color: var(--codex); }
+.usage-harness.claude { color: var(--claude); }
+.usage-meta {
+  font-size: 11.5px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.usage-row {
+  display: flex; flex-direction: column; gap: 4px;
+}
+.usage-row-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 12.5px; font-variant-numeric: tabular-nums;
+}
+.usage-win-lbl { color: var(--muted); font-weight: 600; min-width: 56px; }
+.usage-pct { font-weight: 700; }
+.usage-pct.ok { color: var(--green); }
+.usage-pct.warn { color: var(--amber); }
+.usage-pct.err { color: var(--red); }
+.usage-bar {
+  height: 7px; border-radius: 99px;
+  background: color-mix(in srgb, var(--border) 70%, var(--bg));
+  overflow: hidden;
+}
+.usage-bar-fill {
+  height: 100%; border-radius: 99px; transition: width 200ms var(--ease-out);
+}
+.usage-bar-fill.ok { background: var(--green); }
+.usage-bar-fill.warn { background: var(--amber); }
+.usage-bar-fill.err { background: var(--red); }
+.usage-row-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex-wrap: wrap; font-size: 11.5px; color: var(--muted);
+}
 .toast {
   position: fixed; left: 50%; bottom: 78px; transform: translate(-50%, 8px);
   background: var(--surface-2); color: var(--bright);
@@ -1321,11 +1421,14 @@ html.kb-open .composer-wrap {
     </button>
     <div class="title-wrap" id="headerTitle">
       <div class="title-row">
+        <span class="sess-folder" id="sessFolder" style="display:none"><svg class="px-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 3h6l1 2h7v9H1V3z"/></svg><span id="sessFolderName"></span></span>
         <span class="session-title" id="sessTitle">Connecting…</span>
-        <span class="pill" id="sessHarness" style="display:none"></span>
-        <span class="pill" id="sessState" style="display:none"></span>
       </div>
-      <div class="sub-row" id="sessSub">dxh remote control</div>
+      <div class="sub-row">
+        <span class="sess-state" id="sessState" style="display:none"></span>
+        <span class="sub-harness" id="sessHarness" style="display:none"></span>
+        <span class="sub-meta" id="sessSub">dxh remote control</span>
+      </div>
     </div>
     <button class="icon-btn" id="btnNotesTop" title="Notes &amp; Parked" aria-label="Notes &amp; Parked">
       <svg class="px-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 1h8v2h2v2h2v10H2V1zm2 2v10h8V6h-3V3H4zm1 4h6v1H5V7zm0 3h5v1H5v-1z"/></svg>
@@ -1436,6 +1539,7 @@ html.kb-open .composer-wrap {
   <div class="drawer-foot">
     <button class="drawer-foot-btn" id="btnDrawerScan" type="button">📷 Scan</button>
     <button class="drawer-foot-btn" id="btnDrawerNotes" type="button">✎ Notes</button>
+    <button class="drawer-foot-btn" id="btnDrawerUsage" type="button">◔ Usage</button>
     <button class="drawer-foot-btn" id="btnSwitchHost" type="button">⇄ Host</button>
     <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" style="display:none">📲 Install</button>
   </div>
@@ -1480,16 +1584,12 @@ html.kb-open .composer-wrap {
       <button class="seg-btn" type="button" data-sticky="off">Hide</button>
     </div>
   </div>
-  <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-top:4px">
-    <div style="display:flex;gap:8px">
-      <button class="opt-btn" id="btnMarkUnread" type="button">● Mark unread</button>
-      <button class="opt-btn" id="btnDismissQuestion" type="button" style="display:none">Dismiss question</button>
-      <button class="opt-btn danger" id="btnKillSess">Kill &amp; Archive</button>
-    </div>
-    <div style="display:flex;gap:8px">
-      <button class="opt-btn" id="btnReloadApp" type="button">↻ Reload App</button>
-      <button class="opt-btn" id="btnCloseControls">Done</button>
-    </div>
+  <div class="ctl-actions">
+    <button class="opt-btn" id="btnMarkUnread" type="button">● Mark unread</button>
+    <button class="opt-btn" id="btnReloadApp" type="button">↻ Reload app</button>
+    <button class="opt-btn ctl-wide" id="btnDismissQuestion" type="button" style="display:none">Dismiss question</button>
+    <button class="opt-btn danger" id="btnKillSess" type="button">Kill &amp; archive</button>
+    <button class="opt-btn ctl-done" id="btnCloseControls" type="button">Done</button>
   </div>
 </section>
 
@@ -1603,6 +1703,18 @@ html.kb-open .composer-wrap {
     </div>
   </div>
   <div class="notes-list" id="notesList"></div>
+</section>
+
+<section class="sheet" id="usageSheet" aria-label="Usage & Limits">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <h3>◔ Usage &amp; Limits</h3>
+    <div style="display:flex;gap:6px">
+      <button class="icon-btn" id="btnRefreshUsage" type="button" title="Refresh usage" aria-label="Refresh usage" style="min-width:34px;height:34px">↻</button>
+      <button class="icon-btn" id="btnCloseUsage" type="button" title="Close" aria-label="Close" style="min-width:34px;height:34px">✕</button>
+    </div>
+  </div>
+  <div class="usage-sub" id="usageSub">Remaining quota across harnesses</div>
+  <div class="usage-list" id="usageList"></div>
 </section>
 
 <section class="sheet" id="helpSheet">
@@ -1740,6 +1852,8 @@ html.kb-open .composer-wrap {
   let secret = location.hash ? location.hash.slice(1) : '';
   if (tunnelId && secret) {
     upsertSavedHost(tunnelId, secret, '');
+    // Strip the secret from the address bar and browser history once persisted locally.
+    try { history.replaceState(null, '', location.pathname); } catch (_) {}
   } else if (tunnelId) {
     try { secret = sessionStorage.getItem('dxh_remote_secret_' + tunnelId) || ''; } catch (_) {}
     if (!secret) {
@@ -1774,6 +1888,7 @@ html.kb-open .composer-wrap {
     { name: 'sticky', args: '[on|off]', desc: 'Toggle sticky question header', needsArgs: false },
     { name: 'unread', args: '', desc: 'Keep this session marked unread', needsArgs: false },
     { name: 'sessions', args: '', desc: 'Open Sessions drawer', needsArgs: false },
+    { name: 'usage', args: '', desc: 'Show 5h & weekly usage limits', needsArgs: false },
     { name: 'controls', args: '', desc: 'Open Session Controls', needsArgs: false },
     { name: 'refresh', args: '', desc: 'Refresh sessions from host', needsArgs: false },
     { name: 'stop', args: '', desc: 'Cancel the running turn', needsArgs: false },
@@ -1792,11 +1907,16 @@ html.kb-open .composer-wrap {
     hostName: '',
     directUrl: initialDirectUrl,
     connRoute: '',
+    e2eEnabled: false,
+    pendingPrompt: null,
     directSkipUntil: 0,
     sessions: [],
     folders: [],
     pinnedFolders: [],
     parked: [],
+    usage: [],
+    usageLoading: false,
+    usageUpdatedAt: 0,
     notesTab: 'note',
     noteEditID: '',
     pendingNoteSave: null,
@@ -1877,6 +1997,7 @@ html.kb-open .composer-wrap {
   const elQRStatus = $('qrStatus');
   const elQRFile = $('qrFileInput');
   const elNotes = $('notesSheet');
+  const elUsage = $('usageSheet');
   const elHelp = $('helpSheet');
   const elFileSheet = $('fileSheet');
   const elToast = $('toast');
@@ -1940,7 +2061,7 @@ html.kb-open .composer-wrap {
   try {
     const sp = new URLSearchParams(location.search);
     if (sp.has('_r') && Array.from(sp.keys()).length === 1) {
-      history.replaceState(null, '', location.pathname + (location.hash || ''));
+      history.replaceState(null, '', location.pathname);
     }
   } catch (_) {}
 
@@ -1970,7 +2091,7 @@ html.kb-open .composer-wrap {
         await Promise.all(regs.map(r => r.unregister().catch(() => {})));
       }
     } catch (_) {}
-    const url = location.pathname + '?_r=' + Date.now() + (location.hash || '');
+    const url = location.pathname + '?_r=' + Date.now();
     location.replace(url);
   }
 
@@ -2037,9 +2158,194 @@ html.kb-open .composer-wrap {
 
   function nextReqId() { return 'req_' + (state.reqSeq++); }
 
+  // Pure-JS SHA-256 + HMAC-SHA256 so relay auth tokens work even on plain HTTP LAN
+  // (where window.crypto.subtle is unavailable), keeping the raw secret off the wire.
+  function utf8Bytes(str) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str);
+    const out = [];
+    for (let i = 0; i < str.length; i++) {
+      let c = str.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+      else out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    }
+    return new Uint8Array(out);
+  }
+  const SHA256_K = new Uint32Array([
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
+  ]);
+  function sha256Bytes(msg) {
+    const bitLen = msg.length * 8;
+    const padLen = ((msg.length + 9 + 63) & ~63);
+    const buf = new Uint8Array(padLen);
+    buf.set(msg);
+    buf[msg.length] = 0x80;
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+    dv.setUint32(padLen - 4, bitLen >>> 0, false);
+    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    const w = new Uint32Array(64);
+    for (let off = 0; off < padLen; off += 64) {
+      for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+      for (let i = 16; i < 64; i++) {
+        const s0 = ((w[i-15] >>> 7) | (w[i-15] << 25)) ^ ((w[i-15] >>> 18) | (w[i-15] << 14)) ^ (w[i-15] >>> 3);
+        const s1 = ((w[i-2] >>> 17) | (w[i-2] << 15)) ^ ((w[i-2] >>> 19) | (w[i-2] << 13)) ^ (w[i-2] >>> 10);
+        w[i] = (w[i-16] + s0 + w[i-7] + s1) >>> 0;
+      }
+      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (let i = 0; i < 64; i++) {
+        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        const ch = (e & f) ^ ((~e) & g);
+        const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+      h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+    }
+    const out = new Uint8Array(32);
+    const ov = new DataView(out.buffer);
+    ov.setUint32(0, h0, false); ov.setUint32(4, h1, false); ov.setUint32(8, h2, false); ov.setUint32(12, h3, false);
+    ov.setUint32(16, h4, false); ov.setUint32(20, h5, false); ov.setUint32(24, h6, false); ov.setUint32(28, h7, false);
+    return out;
+  }
+  function hmacSha256(keyStr, msgStr) {
+    let k = utf8Bytes(keyStr);
+    if (k.length > 64) k = sha256Bytes(k);
+    const ipad = new Uint8Array(64), opad = new Uint8Array(64);
+    for (let i = 0; i < 64; i++) {
+      const b = i < k.length ? k[i] : 0;
+      ipad[i] = b ^ 0x36;
+      opad[i] = b ^ 0x5c;
+    }
+    const msg = utf8Bytes(msgStr);
+    const inner = new Uint8Array(64 + msg.length);
+    inner.set(ipad); inner.set(msg, 64);
+    const ih = sha256Bytes(inner);
+    const outer = new Uint8Array(96);
+    outer.set(opad); outer.set(ih, 64);
+    return sha256Bytes(outer);
+  }
+  function bytesToB64(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+  function bytesToB64URL(bytes) {
+    return bytesToB64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function b64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function deriveRelayAuthToken(sec) {
+    return bytesToB64URL(hmacSha256(sec, 'dxh-relay-auth-v1'));
+  }
+  function hasWebCrypto() {
+    return typeof crypto !== 'undefined' && !!crypto.subtle && typeof crypto.getRandomValues === 'function';
+  }
+  let cachedE2ESecret = '';
+  let cachedE2EKeyPromise = null;
+  function getE2EKey(sec) {
+    if (!hasWebCrypto() || !sec) return null;
+    if (cachedE2ESecret === sec && cachedE2EKeyPromise) return cachedE2EKeyPromise;
+    cachedE2ESecret = sec;
+    const rawKey = hmacSha256(sec, 'dxh-e2e-aes256-v1');
+    cachedE2EKeyPromise = crypto.subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    return cachedE2EKeyPromise;
+  }
+  async function encryptE2EEnvelope(sec, obj) {
+    const key = await getE2EKey(sec);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const plain = utf8Bytes(JSON.stringify(obj));
+    const ctBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain);
+    return { type: 'e2e', iv: bytesToB64(iv), ct: bytesToB64(new Uint8Array(ctBuf)) };
+  }
+  async function decryptE2EEnvelope(sec, msg) {
+    const key = await getE2EKey(sec);
+    const iv = b64ToBytes(msg.iv || '');
+    const ct = b64ToBytes(msg.ct || '');
+    const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+    return JSON.parse(new TextDecoder().decode(plainBuf));
+  }
+
+  let heartbeatTimer = null;
+  let pongDeadlineTimer = null;
+  function stopHeartbeat() {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+    clearTimeout(pongDeadlineTimer);
+    pongDeadlineTimer = null;
+  }
+  function markSocketAlive() {
+    clearTimeout(pongDeadlineTimer);
+    pongDeadlineTimer = null;
+  }
+  function sendPingProbe(timeoutMs) {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    const ws = state.ws;
+    try { ws.send(JSON.stringify({ type: 'ping' })); } catch (_) { return; }
+    clearTimeout(pongDeadlineTimer);
+    pongDeadlineTimer = setTimeout(() => {
+      if (state.ws === ws) {
+        try { ws.close(); } catch (_) {}
+      }
+    }, timeoutMs || 10000);
+  }
+  function startHeartbeat() {
+    stopHeartbeat();
+    heartbeatTimer = setInterval(() => {
+      if (state.connected && state.ws && state.ws.readyState === WebSocket.OPEN) {
+        sendPingProbe(10000);
+      }
+    }, 20000);
+  }
+
+  function restorePendingPrompt(reason) {
+    const pp = state.pendingPrompt;
+    if (!pp) return;
+    state.pendingPrompt = null;
+    clearTimeout(pp.timer);
+    if (!elInput.value.trim() && pp.text) {
+      elInput.value = pp.text;
+      autoGrow();
+    }
+    if (state.pendingImages.length === 0 && pp.images && pp.images.length > 0) {
+      state.pendingImages = pp.images;
+      renderPendingImages();
+    }
+    updateComposerState();
+    if (reason) showToast(reason);
+  }
+
+  let sendChain = Promise.resolve();
   function sendWS(obj) {
-    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return false;
-    state.ws.send(JSON.stringify(obj));
+    const ws = state.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (state.connRoute === 'relay' && state.e2eEnabled && obj && obj.type !== 'ping' && obj.type !== 'auth' && hasWebCrypto()) {
+      const sec = secret;
+      sendChain = sendChain.then(async () => {
+        if (state.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+        const enc = await encryptE2EEnvelope(sec, obj);
+        if (state.ws === ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(enc));
+        }
+      }).catch(() => {});
+      return true;
+    }
+    ws.send(JSON.stringify(obj));
     return true;
   }
 
@@ -2119,6 +2425,9 @@ html.kb-open .composer-wrap {
     state.folders = [];
     state.pinnedFolders = [];
     state.parked = [];
+    state.usage = [];
+    state.usageLoading = false;
+    state.usageUpdatedAt = 0;
     state.pendingNoteSave = null;
     state.pendingCreateTask = null;
     state.confirmCreateFolder = null;
@@ -2150,16 +2459,33 @@ html.kb-open .composer-wrap {
   function attachActiveSocket(ws, route) {
     state.ws = ws;
     state.connRoute = route;
+    state.e2eEnabled = false;
+    let recvChain = Promise.resolve();
 
     ws.onmessage = ev => {
       if (state.ws !== ws) return;
+      markSocketAlive();
       let msg;
       try { msg = JSON.parse(ev.data); } catch (_) { return; }
-      handleMessage(msg);
+      if (msg.type === 'pong') return;
+      if (msg.type === 'e2e') {
+        const sec = secret;
+        recvChain = recvChain.then(async () => {
+          if (state.ws !== ws) return;
+          const inner = await decryptE2EEnvelope(sec, msg);
+          if (state.ws === ws) handleMessage(inner);
+        }).catch(() => {});
+        return;
+      }
+      recvChain = recvChain.then(() => {
+        if (state.ws === ws) handleMessage(msg);
+      });
     };
 
     ws.onclose = () => {
       if (state.ws !== ws) return;
+      stopHeartbeat();
+      restorePendingPrompt('Connection dropped before prompt was acknowledged — draft restored');
       state.pendingNoteSave = null;
       if (state.pendingCreateTask) {
         state.pendingCreateTask = null;
@@ -2211,7 +2537,7 @@ html.kb-open .composer-wrap {
     attachActiveSocket(ws, 'relay');
     ws.onopen = () => {
       if (state.ws !== ws) return;
-      ws.send(JSON.stringify({ type: 'auth', token: secret, task_id: state.selectedTaskId || '' }));
+      ws.send(JSON.stringify({ type: 'auth', token: deriveRelayAuthToken(secret), e2e: hasWebCrypto(), task_id: state.selectedTaskId || '' }));
     };
   }
 
@@ -2271,7 +2597,7 @@ html.kb-open .composer-wrap {
 
       ws.onopen = () => {
         if (settled || state.ws !== ws) return;
-        ws.send(JSON.stringify({ type: 'auth', token: secret, task_id: state.selectedTaskId || '' }));
+        ws.send(JSON.stringify({ type: 'auth', token: deriveRelayAuthToken(secret), task_id: state.selectedTaskId || '' }));
       };
       ws.onerror = () => fallbackToRelay();
       ws.onclose = () => fallbackToRelay();
@@ -2334,7 +2660,7 @@ html.kb-open .composer-wrap {
     directProbeTimer = setTimeout(fail, 1800);
     probe.onopen = () => {
       if (done || directProbeWS !== probe) return;
-      probe.send(JSON.stringify({ type: 'auth', token: secret, task_id: state.selectedTaskId || '' }));
+      probe.send(JSON.stringify({ type: 'auth', token: deriveRelayAuthToken(secret), task_id: state.selectedTaskId || '' }));
     };
     probe.onerror = () => fail();
     probe.onclose = () => fail();
@@ -2393,10 +2719,12 @@ html.kb-open .composer-wrap {
     switch (msg.type) {
       case 'auth_ok':
         state.connected = true;
+        state.e2eEnabled = !!(msg.e2e && state.connRoute === 'relay' && hasWebCrypto());
         state.reconnectAttempt = 0;
         state.hostGone = false;
         state.hostName = msg.host_name || '';
         state.hostOnline = !!msg.online;
+        startHeartbeat();
         upsertSavedHost(tunnelId, secret, state.hostName, state.directUrl);
         $('hostLabel').textContent = state.hostName;
         updateRouteUI();
@@ -2508,6 +2836,15 @@ html.kb-open .composer-wrap {
         break;
 
       case 'action_result': {
+        if (state.pendingPrompt && msg.req_id && msg.req_id === state.pendingPrompt.reqId) {
+          if (msg.ok) {
+            clearTimeout(state.pendingPrompt.timer);
+            state.pendingPrompt = null;
+          } else {
+            restorePendingPrompt(msg.error ? ('Error: ' + msg.error) : 'Prompt failed — draft restored');
+            break;
+          }
+        }
         const noteSave = finishNoteSave(msg);
         const createRes = finishCreateTask(msg);
         if (createRes === 'handled') {
@@ -2528,6 +2865,17 @@ html.kb-open .composer-wrap {
       case 'file_content':
         handleFileContent(msg);
         break;
+
+      case 'usage_data':
+        if (Array.isArray(msg.usage)) {
+          state.usage = msg.usage;
+          state.usageUpdatedAt = Date.now();
+        }
+        state.usageLoading = !!msg.loading;
+        if (elUsage && elUsage.classList.contains('open')) {
+          renderUsageSheet();
+        }
+        break;
     }
   }
 
@@ -2537,10 +2885,39 @@ html.kb-open .composer-wrap {
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
+  // tsMs parses an ISO timestamp to epoch ms; returns 0 for missing/invalid values and
+  // Go's zero time ("0001-01-01T00:00:00Z"), which the server sends for unset timestamps.
+  function tsMs(iso) {
+    if (!iso) return 0;
+    const ms = new Date(iso).getTime();
+    if (isNaN(ms) || ms < 946684800000) return 0; // before 2000-01-01 → treat as unset
+    return ms;
+  }
+
+  // formatTurnDuration mirrors the TUI's turn close tag (prose.go formatTurnDuration):
+  // "42s", "3m07s", "1h05m"; empty when under 1s or 24h+.
+  function formatTurnDuration(ms) {
+    if (!(ms >= 1000) || ms >= 86400000) return '';
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return sec + 's';
+    const m = Math.floor(sec / 60);
+    if (m < 60) return m + 'm' + String(sec % 60).padStart(2, '0') + 's';
+    return Math.floor(m / 60) + 'h' + String(m % 60).padStart(2, '0') + 'm';
+  }
+
+  // clockTime renders a local wall-clock time ("3:42 PM"), prefixed with a short date
+  // ("Dec 12, 3:42 PM") when it isn't today.
+  function clockTime(ms) {
+    if (!ms) return '';
+    const d = new Date(ms);
+    const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    if (d.toDateString() === new Date().toDateString()) return time;
+    return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + time;
+  }
+
   function relTime(iso) {
-    if (!iso) return '';
+    if (!tsMs(iso)) return '';
     const d = new Date(iso);
-    if (isNaN(d.getTime())) return '';
     const diff = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
     if (diff < 45) return 'just now';
     if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
@@ -2965,7 +3342,7 @@ html.kb-open .composer-wrap {
       blocks.push({
         key: 'user',
         sig: JSON.stringify([turn.user.timestamp, turn.user.text]),
-        html: `<div class="msg-head"><span class="who you">You</span><span>${esc(relTime(turn.user.timestamp))}</span></div><div class="user-bubble">${formatUserPromptHTML(turn.user.text)}</div>`,
+        html: `<div class="msg-head"><span class="who you">You</span><span data-rel-ts="${esc(turn.user.timestamp)}">${esc(relTime(turn.user.timestamp))}</span></div><div class="user-bubble">${formatUserPromptHTML(turn.user.text)}</div>`,
       });
     }
     const items = turn.items;
@@ -3012,7 +3389,7 @@ html.kb-open .composer-wrap {
         blocks.push({
           key: `asst:${i}`,
           sig: JSON.stringify([h, it.timestamp, it.text || '', isStreamingItem]),
-          html: `<div class="msg-head"><span class="who ${esc(h)}">${esc(h)}</span><span>${esc(relTime(it.timestamp))}</span></div><div class="prose">${renderMarkdown(it.text || '')}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`,
+          html: `<div class="msg-head"><span class="who ${esc(h)}">${esc(h)}</span><span data-rel-ts="${esc(it.timestamp)}">${esc(relTime(it.timestamp))}</span></div><div class="prose">${renderMarkdown(it.text || '')}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`,
         });
       } else if (it.kind === 'error') {
         blocks.push({
@@ -3025,6 +3402,35 @@ html.kb-open .composer-wrap {
           key: `sys:${i}`,
           sig: it.text || '',
           html: `<div class="sys-note">· ${esc(it.text || '')}</div>`,
+        });
+      }
+    }
+    // Turn footer: how long the turn took and when it last produced output, so the latest
+    // timestamp sits at the bottom instead of only in the header above a long reply.
+    // Skipped while the turn is still running — the working bar shows live elapsed then.
+    if (items.length && !(isLast && t.state === 'running')) {
+      let endMs = 0;
+      let endIso = '';
+      for (const it of items) {
+        const ms = tsMs(it.timestamp);
+        if (ms > endMs) { endMs = ms; endIso = it.timestamp; }
+      }
+      // A last turn that's paused on input or still has background work isn't finished, so a
+      // "took" figure would be partial — show only when it last produced output.
+      const bgActive = (Array.isArray(t.subagents) && t.subagents.some(s => s.status === 'running' || s.status === 'in_progress'))
+        || (Array.isArray(t.bg_tasks) && t.bg_tasks.length > 0);
+      const unfinished = isLast && (t.state === 'needs_input' || bgActive);
+      const startMs = turn.user && !unfinished ? tsMs(turn.user.timestamp) : 0;
+      if (endMs) {
+        const dur = startMs ? formatTurnDuration(endMs - startMs) : '';
+        const parts = [];
+        if (dur) parts.push(`<span class="tf-dur">took ${esc(dur)}</span>`);
+        parts.push(`<span>${esc(clockTime(endMs))}</span>`);
+        parts.push(`<span data-rel-ts="${esc(endIso)}">${esc(relTime(endIso))}</span>`);
+        blocks.push({
+          key: 'foot',
+          sig: JSON.stringify([startMs, endMs]),
+          html: `<div class="turn-foot">${parts.join('<span class="tf-sep">·</span>')}</div>`,
         });
       }
     }
@@ -3359,6 +3765,17 @@ html.kb-open .composer-wrap {
   }
   setInterval(tickLiveElapsed, 1000);
 
+  // Relative ages ("just now", "5m ago") are baked into block HTML that only re-renders when
+  // the block's content changes, so refresh them in place or they go stale.
+  function tickRelTimes() {
+    document.querySelectorAll('[data-rel-ts]').forEach(el => {
+      const txt = relTime(el.dataset.relTs);
+      if (el.textContent !== txt) el.textContent = txt;
+    });
+  }
+  setInterval(tickRelTimes, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tickRelTimes(); });
+
   function isYourTurnSession(s) {
     return !!(s && (s.state === 'needs_input' || s.needs_input));
   }
@@ -3480,6 +3897,7 @@ html.kb-open .composer-wrap {
       }
       $('sessHarness').style.display = 'none';
       $('sessState').style.display = 'none';
+      $('sessFolder').style.display = 'none';
       return;
     }
 
@@ -3492,35 +3910,56 @@ html.kb-open .composer-wrap {
     }
 
     $('sessTitle').textContent = t.name;
-    const hPill = $('sessHarness');
-    hPill.textContent = t.harness;
-    hPill.className = 'pill ' + t.harness;
-    hPill.style.display = 'inline-flex';
 
-    const sPill = $('sessState');
+    // Row 1: [folder chip] session name. The folder is the "where am I" anchor.
+    const folderName = t.folder || String(t.cwd || '').replace(/\/+$/, '').split('/').pop() || '';
+    const fChip = $('sessFolder');
+    $('sessFolderName').textContent = folderName;
+    fChip.title = t.cwd || folderName;
+    fChip.style.display = folderName ? 'inline-flex' : 'none';
+
+    // Row 2: status · harness · model · permission · context.
+    const sEl = $('sessState');
     const effState = (isYourTurn && t.state !== 'running' && t.state !== 'error') ? 'needs_input' : t.state;
-    if (sPill.dataset.state !== effState) {
-      sPill.dataset.state = effState;
+    if (sEl.dataset.state !== effState) {
+      sEl.dataset.state = effState;
       if (effState === 'running') {
-        sPill.innerHTML = '<span class="live-dot" aria-hidden="true"></span><span>running</span>';
+        sEl.innerHTML = '<span class="live-dot" aria-hidden="true"></span>';
+        sEl.title = 'Running';
       } else if (effState === 'needs_input') {
-        sPill.innerHTML = '<span>▲ Needs you</span>';
+        sEl.textContent = '▲ Needs you';
+        sEl.title = '';
       } else if (effState === 'error') {
-        sPill.textContent = '✕ error';
+        sEl.textContent = '✕ error';
+        sEl.title = '';
       } else {
-        sPill.textContent = '○ idle';
+        sEl.innerHTML = '<span class="idle-dot" aria-hidden="true"></span>';
+        sEl.title = 'Idle';
       }
-      sPill.className = 'pill ' + effState;
+      sEl.setAttribute('aria-label', effState === 'needs_input' ? 'Needs you' : effState);
+      sEl.className = 'sess-state ' + effState;
     }
-    sPill.style.display = 'inline-flex';
+    sEl.style.display = 'inline-flex';
 
-    const subParts = [t.folder || t.cwd];
-    if (t.model) subParts.push(t.model + (t.effort ? ' (' + t.effort + ')' : ''));
-    subParts.push(t.permission_mode === 'ask' ? 'ask' : 'auto');
-    if (t.context_tokens > 0 && t.context_window > 0) {
-      subParts.push(Math.round((t.context_tokens * 100) / t.context_window) + '% ctx');
+    const hEl = $('sessHarness');
+    hEl.textContent = t.harness;
+    hEl.className = 'sub-harness ' + t.harness;
+    hEl.style.display = 'inline';
+
+    const subParts = [];
+    if (t.model) {
+      // The harness is already shown, so drop a redundant "claude-" style prefix from the model id.
+      const model = t.harness && t.model.startsWith(t.harness + '-') ? t.model.slice(t.harness.length + 1) : t.model;
+      subParts.push(esc(model + (t.effort ? ' (' + t.effort + ')' : '')));
     }
-    $('sessSub').textContent = subParts.join(' · ');
+    // Auto is the default; only call out "ask" so the line has room for context %.
+    if (t.permission_mode === 'ask') subParts.push('<span class="perm-ask">ask</span>');
+    if (t.context_tokens > 0 && t.context_window > 0) {
+      const pct = Math.round((t.context_tokens * 100) / t.context_window);
+      const cls = pct >= 90 ? 'ctx-hot' : (pct >= 70 ? 'ctx-warn' : '');
+      subParts.push(cls ? `<span class="${cls}">${pct}% ctx</span>` : `${pct}% ctx`);
+    }
+    $('sessSub').innerHTML = subParts.length ? '· ' + subParts.join(' · ') : '';
   }
 
   function renderStrips() {
@@ -4198,6 +4637,136 @@ html.kb-open .composer-wrap {
     sendPrompt();
   }
 
+  function formatCompactTokens(n) {
+    if (!n || n <= 0) return '0';
+    if (n >= 1e9) return (n / 1e9).toFixed(1) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+    if (n >= 1e3) return Math.round(n / 1e3) + 'k';
+    return String(n);
+  }
+  function formatLocalBucket(b) {
+    if (!b) return '';
+    const tok = (b.input_tokens || 0) + (b.output_tokens || 0) + (b.cache_tokens || 0);
+    const sess = b.sessions || 0;
+    const cost = b.cost_usd || 0;
+    if (tok === 0 && sess === 0 && cost < 0.01) return '';
+    let s = `${formatCompactTokens(tok)} tok · ${sess} sess`;
+    if (cost >= 0.01) s += ` · $${cost.toFixed(2)}`;
+    return s;
+  }
+  function formatUsageReset(iso) {
+    const ms = tsMs(iso);
+    if (!ms) return '';
+    const diff = ms - Date.now();
+    if (diff <= 0) return 'resets soon';
+    const mins = Math.max(1, Math.floor(diff / 60000));
+    if (mins < 60) return `resets in ${mins}m`;
+    const hours = Math.floor(mins / 60);
+    const remM = mins % 60;
+    if (hours < 24) return remM > 0 ? `resets in ${hours}h ${remM}m` : `resets in ${hours}h`;
+    const days = Math.floor(hours / 24);
+    const remH = hours % 24;
+    const dStr = new Date(ms).toLocaleDateString([], { weekday: 'short', month: 'short', day: '2-digit' });
+    return `resets in ${days}d ${remH}h (${dStr})`;
+  }
+  function isFiveHourWin(w) {
+    const low = String(w.label || '').trim().toLowerCase();
+    return low === '5h' || (w.window_mins > 0 && w.window_mins <= 360 && !low.includes(' '));
+  }
+  function isWeeklyWin(w) {
+    const low = String(w.label || '').trim().toLowerCase();
+    return low === 'weekly' || low === '7d' || (w.window_mins >= 9000 && w.window_mins <= 11520 && !low.includes(' '));
+  }
+  function renderUsageWindowHTML(label, w, fallback, localBrief) {
+    if (w) {
+      const rejected = w.status === 'rejected';
+      const rem = rejected ? 0 : Math.max(0, Math.min(100, 100 - (Number(w.used_percent) || 0)));
+      const remInt = Math.round(rem);
+      const cls = (rejected || rem <= 10) ? 'err' : (rem <= 35 ? 'warn' : 'ok');
+      const rst = formatUsageReset(w.resets_at);
+      let right = '';
+      let barHtml = '';
+      if (w.has_percent) {
+        right = `<span class="usage-pct ${cls}">${rejected ? '0% left (LIMIT)' : `${remInt}% left`}</span>`;
+        barHtml = `<div class="usage-bar"><div class="usage-bar-fill ${cls}" style="width:${remInt}%"></div></div>`;
+      } else if (w.status) {
+        const stCls = rejected ? 'err' : (w.status === 'allowed_warning' ? 'warn' : '');
+        right = `<span class="usage-pct ${stCls}">${esc(w.status)}</span>`;
+      }
+      const footParts = [];
+      if (rst) footParts.push(`<span>${esc(rst)}</span>`);
+      if (localBrief) footParts.push(`<span>${esc(localBrief)}</span>`);
+      const foot = footParts.length ? `<div class="usage-row-foot">${footParts.join('')}</div>` : '';
+      return `<div class="usage-row"><div class="usage-row-top"><span class="usage-win-lbl">${esc(label)}</span>${right}</div>${barHtml}${foot}</div>`;
+    }
+    const parts = [];
+    if (fallback) parts.push(fallback);
+    if (localBrief) parts.push(localBrief);
+    return `<div class="usage-row"><div class="usage-row-top"><span class="usage-win-lbl">${esc(label)}</span><span class="usage-meta">${esc(parts.join(' · ') || '—')}</span></div></div>`;
+  }
+  function renderUsageSheet() {
+    const sub = $('usageSub');
+    const list = $('usageList');
+    if (!sub || !list) return;
+    if (state.usageLoading) {
+      sub.textContent = 'Refreshing usage & limits…';
+    } else if (state.usageUpdatedAt) {
+      sub.textContent = 'Remaining quota · updated ' + relTime(new Date(state.usageUpdatedAt).toISOString());
+    } else {
+      sub.textContent = 'Remaining quota across harnesses';
+    }
+    const raw = Array.isArray(state.usage) ? state.usage.slice() : [];
+    if (raw.length === 0) {
+      list.innerHTML = `<div class="usage-card"><div class="usage-meta">${state.usageLoading ? 'Loading usage from host…' : 'No usage data yet. Tap ↻ to refresh.'}</div></div>`;
+      return;
+    }
+    const activeH = state.task && state.task.harness;
+    if (activeH) {
+      raw.sort((a, b) => (a.harness === activeH ? -1 : (b.harness === activeH ? 1 : 0)));
+    }
+    list.innerHTML = raw.map(u => {
+      const h = String(u.harness || '');
+      const wins = Array.isArray(u.windows) ? u.windows : [];
+      let win5h = null, winWeekly = null;
+      const extras = [];
+      for (const w of wins) {
+        if (!win5h && isFiveHourWin(w)) win5h = w;
+        else if (!winWeekly && isWeeklyWin(w)) winWeekly = w;
+        else extras.push(w);
+      }
+      const meta = [];
+      if (u.plan) meta.push(u.plan);
+      if (u.reset_credits > 0) meta.push(`${u.reset_credits} ${u.reset_credits === 1 ? 'reset credit' : 'reset credits'}`);
+      if (u.extra_credits) meta.push('credits: ' + u.extra_credits);
+      if (wins.length === 0) {
+        if (u.note) meta.push(u.note);
+        else if (h === 'agy') meta.push('5h/weekly % in native agy /usage');
+        else if (h === 'claude') meta.push('5h/weekly % updates on turns');
+      }
+      let fb5h = '—';
+      if (h === 'codex' && winWeekly && !win5h) {
+        fb5h = u.plan ? `no 5h cap on ${u.plan}` : 'no 5h cap';
+      }
+      const rows = [
+        renderUsageWindowHTML('5h', win5h, fb5h, formatLocalBucket(u.local_5h)),
+        renderUsageWindowHTML('Weekly', winWeekly, '—', formatLocalBucket(u.local_7d)),
+        ...extras.map(ew => renderUsageWindowHTML(ew.label || 'Limit', ew, '', '')),
+      ].join('');
+      return `<div class="usage-card"><div class="usage-card-head"><span class="usage-harness ${esc(h)}">${esc(h)}</span>${meta.length ? `<span class="usage-meta">${esc(meta.join(' · '))}</span>` : ''}</div>${rows}</div>`;
+    }).join('');
+  }
+  function openUsageSheet(forceRefresh) {
+    closeOverlays();
+    if (!elUsage) return;
+    elUsage.classList.add('open');
+    elBackdrop.classList.add('open');
+    if (state.connected && state.hostOnline) {
+      state.usageLoading = true;
+      sendWS({ type: 'get_usage', req_id: nextReqId(), refresh: !!forceRefresh });
+    }
+    renderUsageSheet();
+  }
+
   function openHelpSheet() {
     closeOverlays();
     const listEl = $('helpCmdList');
@@ -4267,6 +4836,7 @@ html.kb-open .composer-wrap {
     elConnect.classList.remove('open');
     if (elQR) elQR.classList.remove('open');
     elNotes.classList.remove('open');
+    if (elUsage) elUsage.classList.remove('open');
     if (elHelp) elHelp.classList.remove('open');
     if (elFileSheet) elFileSheet.classList.remove('open');
     state.fileReqId = '';
@@ -4753,7 +5323,7 @@ html.kb-open .composer-wrap {
         `<div class="note-card-body">` +
           `<div class="note-card-text">${esc(bodyTxt)}</div>` +
           `<div class="note-card-actions">` +
-            (state.task ? `<button class="queue-btn" type="button" data-note-copy="${esc(p.id)}">Insert into composer</button>` : '') +
+            (state.task ? `<button class="queue-btn" type="button" data-note-copy="${esc(p.id)}" title="Add to your message">Use</button>` : '') +
             (isNote ? `<button class="queue-btn" type="button" data-note-edit="${esc(p.id)}">Edit</button>`
               : (state.task ? `<button class="queue-btn primary" type="button" data-note-load="${esc(p.id)}">Load into chat</button>` : '')) +
             `<button class="queue-btn" type="button" style="color:var(--red)" data-note-del="${esc(p.id)}">Delete</button>` +
@@ -4774,7 +5344,7 @@ html.kb-open .composer-wrap {
         updateComposerState();
         closeOverlays();
         elInput.focus();
-        showToast('Inserted into composer');
+        showToast('Added to your message');
       };
     });
     listEl.querySelectorAll('[data-note-edit]').forEach(btn => {
@@ -5190,6 +5760,11 @@ html.kb-open .composer-wrap {
           clearComposerInput();
           openDrawer();
           return;
+        case 'usage':
+        case 'limits':
+          clearComposerInput();
+          openUsageSheet(false);
+          return;
         case 'controls':
           clearComposerInput();
           openControls();
@@ -5315,9 +5890,11 @@ html.kb-open .composer-wrap {
     }
     if (!state.task) return;
     if (state.manualUnreadTaskId === state.task.id) state.manualUnreadTaskId = '';
-    const payload = { type: 'send_prompt', req_id: nextReqId(), task_id: state.task.id, text };
+    const reqId = nextReqId();
+    const payload = { type: 'send_prompt', req_id: reqId, task_id: state.task.id, text };
+    const savedImages = hasImages ? state.pendingImages.slice() : [];
     if (hasImages) {
-      payload.attachments = state.pendingImages.map(img => ({
+      payload.attachments = savedImages.map(img => ({
         name: img.name,
         mime_type: img.mime_type,
         data: img.data,
@@ -5327,6 +5904,17 @@ html.kb-open .composer-wrap {
       showToast('Not connected');
       return;
     }
+    if (state.pendingPrompt) clearTimeout(state.pendingPrompt.timer);
+    state.pendingPrompt = {
+      reqId,
+      text,
+      images: savedImages,
+      timer: setTimeout(() => {
+        if (state.pendingPrompt && state.pendingPrompt.reqId === reqId) {
+          restorePendingPrompt('Host did not acknowledge prompt — draft restored');
+        }
+      }, 10000),
+    };
     clearComposerInput();
     scrollTimelineToBottom(true);
   }
@@ -5469,6 +6057,9 @@ html.kb-open .composer-wrap {
   $('btnNewTop').onclick = () => openNewSheet();
   $('btnNotesTop').onclick = () => openNotesSheet();
   $('btnDrawerNotes').onclick = () => openNotesSheet();
+  $('btnDrawerUsage').onclick = () => openUsageSheet(false);
+  $('btnRefreshUsage').onclick = () => openUsageSheet(true);
+  $('btnCloseUsage').onclick = closeOverlays;
   $('btnCloseNotes').onclick = closeOverlays;
   $('notesTabSeg').querySelectorAll('.seg-btn').forEach(b => {
     b.onclick = () => {
@@ -5705,8 +6296,11 @@ html.kb-open .composer-wrap {
     state.directSkipUntil = 0;
     if (!state.connected && !state.revoked && tunnelId && secret) {
       connect();
-    } else if (state.connected && state.connRoute === 'relay' && state.directUrl) {
-      maybeUpgradeToDirect(state.directUrl);
+    } else if (state.connected) {
+      sendPingProbe(5000);
+      if (state.connRoute === 'relay' && state.directUrl) {
+        maybeUpgradeToDirect(state.directUrl);
+      }
     }
   }
   document.addEventListener('visibilitychange', () => {

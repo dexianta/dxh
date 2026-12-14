@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -452,5 +453,47 @@ sys.exit(1)
 	_, err := a.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock})
 	if err == nil || !strings.Contains(err.Error(), "not logged in") {
 		t.Fatalf("Start err = %v, want agy's stderr in it", err)
+	}
+}
+
+func TestAgyResumeClassifiesMissingSessionOnlyFromRPCError(t *testing.T) {
+	missingMock := writeMockScript(t, "mock-agy-resume-missing", `
+import sys, json
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}) + "\n")
+    elif m in ("session/resume", "session/load"):
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "session not found"}}) + "\n")
+    sys.stdout.flush()
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a := NewAgyAdapter()
+	defer a.Close()
+	if err := a.Resume(ctx, "gone-1", StartOptions{Cwd: t.TempDir(), BinaryPath: missingMock}); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("expected ErrSessionNotFound for missing agy session, got %v", err)
+	}
+
+	transientMock := writeMockScript(t, "mock-agy-resume-transient", `
+import sys, json
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}) + "\n")
+    elif m in ("session/resume", "session/load"):
+        sys.stderr.write("WARN plugin not found (404)\n")
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "daemon temporarily busy"}}) + "\n")
+    sys.stdout.flush()
+`)
+	a2 := NewAgyAdapter()
+	defer a2.Close()
+	err := a2.Resume(ctx, "busy-1", StartOptions{Cwd: t.TempDir(), BinaryPath: transientMock})
+	if err == nil || errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("transient RPC error with 'not found' on stderr must NOT be ErrSessionNotFound, got %v", err)
 	}
 }

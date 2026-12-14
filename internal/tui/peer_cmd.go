@@ -399,8 +399,8 @@ func (m *Model) handleInboundPeerUpdate(ctx context.Context, req peer.UpdatePeer
 		return peer.UpdatePeerResponse{}, fmt.Errorf("self-update runner is not configured on this peer")
 	}
 	res, err := runner(ctx, UpdateOptions{
+		Automatic:     true,
 		CheckOnly:     req.CheckOnly,
-		Force:         req.Force,
 		TargetVersion: strings.TrimSpace(req.TargetVersion),
 	})
 	if err != nil {

@@ -104,8 +104,90 @@ func TestAutomaticUpdateRequiresChecksums(t *testing.T) {
 	if res, err := executeUpdateResult(context.Background(), cfg); err == nil || res.Updated || !strings.Contains(err.Error(), "missing checksums.txt") {
 		t.Fatalf("expected automatic install to reject a release without checksums, got %+v, %v", res, err)
 	}
+	// Manual updates must ALSO require checksums.txt.
+	cfg.Automatic = false
+	if res, err := executeUpdateResult(context.Background(), cfg); err == nil || res.Updated || !strings.Contains(err.Error(), "missing checksums.txt") {
+		t.Fatalf("expected manual install to reject a release without checksums, got %+v, %v", res, err)
+	}
 	if bin, err := os.ReadFile(binPath); err != nil || string(bin) != "old binary" {
 		t.Fatalf("expected to keep original binary, got %q, %v", bin, err)
+	}
+}
+
+func TestUpdateSmokeTestAndRollback(t *testing.T) {
+	badBin := []byte("#!/bin/sh\nexit 1\n")
+	badArchive := buildTestTarGz(t, "dxh", badBin)
+	badSum := sha256.Sum256(badArchive)
+
+	goodBin := []byte("#!/bin/sh\necho dxh v0.2.0\n")
+	goodArchive := buildTestTarGz(t, "dxh", goodBin)
+	goodSum := sha256.Sum256(goodArchive)
+
+	serveGood := false
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assetName := "dxh_0.2.0_darwin_arm64.tar.gz"
+		switch r.URL.Path {
+		case "/repos/dexianta/dxh/releases/latest":
+			_ = json.NewEncoder(w).Encode(ghRelease{
+				TagName: "v0.2.0",
+				Assets: []ghAsset{
+					{Name: assetName, BrowserDownloadURL: srv.URL + "/archive"},
+					{Name: "checksums.txt", BrowserDownloadURL: srv.URL + "/checksums.txt"},
+				},
+			})
+		case "/archive":
+			if serveGood {
+				_, _ = w.Write(goodArchive)
+			} else {
+				_, _ = w.Write(badArchive)
+			}
+		case "/checksums.txt":
+			sum := badSum
+			if serveGood {
+				sum = goodSum
+			}
+			fmt.Fprintf(w, "%s  %s\n", hex.EncodeToString(sum[:]), assetName)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	binDir := t.TempDir()
+	homeDir := t.TempDir()
+	binPath := filepath.Join(binDir, "dxh")
+	origBin := []byte("#!/bin/sh\necho dxh v0.1.0\n")
+	if err := os.WriteFile(binPath, origBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Failing smoke test aborts before replacing the binary.
+	cfg := updateConfig{
+		CurrentVersion: "0.1.0", APIBase: srv.URL, GOOS: "darwin", GOARCH: "arm64",
+		ExecutablePath: binPath, HomeDir: homeDir, HTTPClient: srv.Client(),
+	}
+	if _, err := executeUpdateResult(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "smoke test") {
+		t.Fatalf("expected smoke test failure, got %v", err)
+	}
+	if got, _ := os.ReadFile(binPath); !bytes.Equal(got, origBin) {
+		t.Fatalf("failed smoke test must leave original binary untouched, got %q", string(got))
+	}
+
+	// 2. Valid update saves ~/.dxh/dxh.prev and --rollback restores the original binary.
+	serveGood = true
+	if res, err := executeUpdateResult(context.Background(), cfg); err != nil || !res.Updated {
+		t.Fatalf("expected valid update to succeed, got %+v, %v", res, err)
+	}
+	if got, _ := os.ReadFile(binPath); !bytes.Equal(got, goodBin) {
+		t.Fatalf("expected updated binary, got %q", string(got))
+	}
+	var rbOut bytes.Buffer
+	if err := rollbackExecutable(binPath, homeDir, &rbOut); err != nil {
+		t.Fatalf("rollbackExecutable failed: %v", err)
+	}
+	if got, _ := os.ReadFile(binPath); !bytes.Equal(got, origBin) {
+		t.Fatalf("rollback did not restore original binary, got %q", string(got))
 	}
 }
 

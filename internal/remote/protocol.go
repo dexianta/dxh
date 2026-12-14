@@ -50,6 +50,7 @@ type HostEnvelope struct {
 	ShareURL        string          `json:"share_url,omitempty"`
 	ClientID        string          `json:"client_id,omitempty"`
 	ClientCount     int             `json:"client_count,omitempty"`
+	E2E             bool            `json:"e2e,omitempty"`
 	Error           string          `json:"error,omitempty"`
 	Payload         json.RawMessage `json:"payload,omitempty"`
 }
@@ -65,6 +66,9 @@ type ClientEnvelope struct {
 	DXHVersion string `json:"dxh_version,omitempty"`
 	Online     bool   `json:"online,omitempty"`
 	Reason     string `json:"reason,omitempty"`
+	E2E        bool   `json:"e2e,omitempty"`
+	IV         string `json:"iv,omitempty"`
+	CT         string `json:"ct,omitempty"`
 
 	// Action request fields (client -> host).
 	ReqID       string              `json:"req_id,omitempty"`
@@ -84,6 +88,7 @@ type ClientEnvelope struct {
 	Mode        core.PermissionMode `json:"mode,omitempty"`
 	Model       string              `json:"model,omitempty"`
 	Effort      string              `json:"effort,omitempty"`
+	Refresh     bool                `json:"refresh,omitempty"`
 	Decision    *core.InputDecision `json:"decision,omitempty"`
 	Attachments []ImageUpload       `json:"attachments,omitempty"`
 
@@ -100,8 +105,10 @@ type ClientEnvelope struct {
 	PinnedFolders []string         `json:"pinned_folders,omitempty"`
 	Sessions      []SessionSummary `json:"sessions,omitempty"`
 	Parked        []ParkedItemView `json:"parked,omitempty"`
-	Task          *TaskView        `json:"task,omitempty"`
-	File          *FileContentView `json:"file,omitempty"`
+	Task          *TaskView            `json:"task,omitempty"`
+	File          *FileContentView     `json:"file,omitempty"`
+	Usage         []core.ProviderUsage `json:"usage,omitempty"`
+	Loading       bool                 `json:"loading,omitempty"`
 }
 
 // FileEntryView represents one entry inside a directory preview sent to mobile clients.

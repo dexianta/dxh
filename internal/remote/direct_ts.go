@@ -42,7 +42,7 @@ type DirectTLSConfig struct {
 
 type directClient struct {
 	id       string
-	sendCh   chan []byte
+	sendQ    *boundedQueue
 	revokeCh chan []byte
 	cancel   context.CancelFunc
 }
@@ -465,7 +465,7 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 
 	dc := &directClient{
 		id:       clientID,
-		sendCh:   make(chan []byte, 64),
+		sendQ:    newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes),
 		revokeCh: make(chan []byte, 1),
 		cancel:   ccancel,
 	}
@@ -484,7 +484,10 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 		_ = conn.Close(websocket.StatusPolicyViolation, "unknown tunnel")
 		return
 	}
-	if len(authMsg.Token) == 0 || subtle.ConstantTimeCompare([]byte(authMsg.Token), []byte(wantSecret)) != 1 {
+	wantDerived := DeriveRelayAuthToken(wantSecret)
+	tokMatch := (len(authMsg.Token) == len(wantDerived) && subtle.ConstantTimeCompare([]byte(authMsg.Token), []byte(wantDerived)) == 1) ||
+		(len(authMsg.Token) == len(wantSecret) && subtle.ConstantTimeCompare([]byte(authMsg.Token), []byte(wantSecret)) == 1)
+	if len(authMsg.Token) == 0 || !tokMatch {
 		a.mu.RUnlock()
 		_ = writePreAuthJSON(r.Context(), conn, ClientEnvelope{Type: "auth_err", Error: remoteErrLinkRevoked})
 		_ = conn.Close(websocket.StatusPolicyViolation, "invalid token")
@@ -506,8 +509,15 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 		_ = conn.Close(websocket.StatusTryAgainLater, "busy")
 		return
 	}
+	now := time.Now()
 	a.directClients[clientID] = dc
 	a.clientTasks[clientID] = sel
+	a.devices[clientID] = ConnectedDevice{
+		ClientID:    clientID,
+		Route:       "direct",
+		ConnectedAt: now,
+		LastSeenAt:  now,
+	}
 	directCount := a.directClientCount.Add(1)
 	a.connMu.Unlock()
 	a.mu.RUnlock()
@@ -521,6 +531,8 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 		if existed {
 			delete(a.directClients, clientID)
 			delete(a.clientTasks, clientID)
+			delete(a.e2eClients, clientID)
+			delete(a.devices, clientID)
 		}
 		a.connMu.Unlock()
 		if existed {
@@ -541,6 +553,7 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
+		defer dc.sendQ.Close()
 		ticker := time.NewTicker(25 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -554,9 +567,9 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 				}
 				ccancel()
 				return
-			case <-cctx.Done():
-				return
-			case payload := <-dc.sendCh:
+			default:
+			}
+			if payload, ok := dc.sendQ.Pop(); ok {
 				wctx, wcancel := context.WithTimeout(cctx, 10*time.Second)
 				err := conn.Write(wctx, websocket.MessageText, payload)
 				wcancel()
@@ -564,6 +577,21 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 					ccancel()
 					return
 				}
+				continue
+			}
+			select {
+			case revPayload := <-dc.revokeCh:
+				if len(revPayload) > 0 {
+					wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
+					_ = conn.Write(wctx, websocket.MessageText, revPayload)
+					_ = conn.Close(websocket.StatusNormalClosure, "revoked")
+					wcancel()
+				}
+				ccancel()
+				return
+			case <-cctx.Done():
+				return
+			case <-dc.sendQ.Notify():
 			case <-ticker.C:
 				pctx, pcancel := context.WithTimeout(cctx, 8*time.Second)
 				err := conn.Ping(pctx)
@@ -601,6 +629,8 @@ func (a *Agent) drainDirectClientsLocked() []*directClient {
 		clients = append(clients, dc)
 		delete(a.directClients, id)
 		delete(a.clientTasks, id)
+		delete(a.e2eClients, id)
+		delete(a.devices, id)
 		a.directClientCount.Add(-1)
 	}
 	return clients

@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -742,6 +743,49 @@ print(json.dumps({"conversation_id": "ephem-strict", "status": "SUCCESS", "respo
 	}
 	if got != "gemini-pro-orchestrator|" {
 		t.Fatalf("expected orchestrator without --effort, got %q", got)
+	}
+
+	// 5. Leading-dash prompts are protected from CLI flag parsing across all harnesses.
+	claudeDashMock := writeMockScript(t, "mock-claude-dash", `
+import sys
+args = sys.argv[1:]
+assert "--" in args and args[args.index("--") + 1] == "--version", args
+print("dash-ok")
+`)
+	if got, err := RunBtw(ctx, BtwOptions{Harness: core.HarnessClaude, Cwd: tmpDir, BinaryPath: claudeDashMock}, "--version"); err != nil || got != "dash-ok" {
+		t.Fatalf("claude dash prompt failed: got=%q err=%v", got, err)
+	}
+	codexDashMock := writeMockScript(t, "mock-codex-dash", `
+import sys
+args = sys.argv[1:]
+assert "--" in args and args[args.index("--") + 1] == "--help", args
+with open(args[args.index("-o") + 1], "w") as f:
+    f.write("codex-dash-ok")
+`)
+	if got, err := RunBtw(ctx, BtwOptions{Harness: core.HarnessCodex, Cwd: tmpDir, BinaryPath: codexDashMock}, "--help"); err != nil || got != "codex-dash-ok" {
+		t.Fatalf("codex dash prompt failed: got=%q err=%v", got, err)
+	}
+	agyDashMock := writeMockScript(t, "mock-agy-dash", `
+import sys, json
+args = sys.argv[1:]
+assert "--print=--help" in args, args
+print(json.dumps({"status": "SUCCESS", "response": "agy-dash-ok"}))
+`)
+	if got, err := RunBtw(ctx, BtwOptions{Harness: core.HarnessAgy, Cwd: tmpDir, BinaryPath: agyDashMock}, "--help"); err != nil || got != "agy-dash-ok" {
+		t.Fatalf("agy dash prompt failed: got=%q err=%v", got, err)
+	}
+}
+
+func TestReadLineLimitedSkipsOversizedLine(t *testing.T) {
+	input := strings.Repeat("a", 128) + "\n" + "ok\n"
+	br := bufio.NewReaderSize(strings.NewReader(input), 16)
+	line, trunc, err := readLineLimited(br, 64)
+	if err != nil || !trunc || len(line) != 0 {
+		t.Fatalf("expected oversized line truncated without error, got len=%d trunc=%v err=%v", len(line), trunc, err)
+	}
+	line, trunc, err = readLineLimited(br, 64)
+	if err != nil || trunc || string(line) != "ok\n" {
+		t.Fatalf("expected following line intact, got %q trunc=%v err=%v", string(line), trunc, err)
 	}
 }
 

@@ -27,9 +27,10 @@ type fakeAdapter struct {
 	onCancel  func(f *fakeAdapter)
 	startErr  error
 	resumeErr error
-	promptErr error
-	cancelErr error
-	resumedID string
+	promptErr  error
+	cancelErr  error
+	respondErr error
+	resumedID  string
 	closed    bool
 	cbWg      sync.WaitGroup
 }
@@ -105,10 +106,14 @@ func (f *fakeAdapter) Respond(ctx context.Context, d core.InputDecision) error {
 	f.mu.Lock()
 	closed := f.closed
 	onResp := f.onResp
-	if !closed && onResp != nil {
+	respErr := f.respondErr
+	if !closed && respErr == nil && onResp != nil {
 		f.cbWg.Add(1)
 	}
 	f.mu.Unlock()
+	if respErr != nil {
+		return respErr
+	}
 	if !closed && onResp != nil {
 		go func() {
 			defer f.cbWg.Done()
@@ -1993,7 +1998,7 @@ func TestTransientResumeErrorPreservesNativeIDAndOnlyMissingFallsBack(t *testing
 			f.events <- core.Event{Type: core.EventTurnDone}
 			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
 		}, nil)
-		fa.resumeErr = errors.New("rpc error -32001: session not found")
+		fa.resumeErr = adapter.ErrSessionNotFound
 		return fa, nil
 	})
 

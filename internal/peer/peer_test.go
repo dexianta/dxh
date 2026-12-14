@@ -542,12 +542,33 @@ func TestPeerRemoteUpdate(t *testing.T) {
 	}
 	peerRec := store.PeerRecord{Name: "mini", URL: inv.URL, OutboundToken: pr.IssuedToken}
 
-	resp, err := cl.Update(ctx, peerRec, UpdatePeerRequest{TargetVersion: "v0.2.65"})
+	resp, err := cl.Update(ctx, peerRec, UpdatePeerRequest{TargetVersion: "v99.0.0"})
 	if err != nil {
 		t.Fatalf("Update failed: %v", err)
 	}
 	if !called || !resp.Updated || !resp.Reloading || resp.LatestVersion != "0.2.65" {
 		t.Fatalf("unexpected UpdatePeerResponse: %+v", resp)
+	}
+
+	// Downgrade and Force reinstall must be rejected.
+	called = false
+	if _, err := cl.Update(ctx, peerRec, UpdatePeerRequest{TargetVersion: "v0.1.0"}); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 for downgrade, got %v", err)
+	}
+	if _, err := cl.Update(ctx, peerRec, UpdatePeerRequest{Force: true}); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 for force reinstall, got %v", err)
+	}
+	// PermAsk-capped peer cannot trigger host updates.
+	pRec, _ := st.GetPeerByName("laptop")
+	pRec.MaxPermission = core.PermAsk
+	if err := st.UpdatePeer(*pRec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.Update(ctx, peerRec, UpdatePeerRequest{}); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 for PermAsk peer update, got %v", err)
+	}
+	if called {
+		t.Fatalf("OnUpdate must not be invoked for rejected peer update requests")
 	}
 }
 
@@ -604,5 +625,92 @@ func TestPeerStreamWS(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for select_task stream frame")
+	}
+}
+
+func TestPeerStreamWS_CrossPeerIsolationAndPermAsk(t *testing.T) {
+	ctx := context.Background()
+	miniSrv, miniStore, miniMgr, _ := startTestPeerNode(t, "mini")
+	cl := NewClient()
+
+	// Create a task forked from peerB.
+	peerBTask, err := miniMgr.CreateForkedTask(core.Task{
+		Name:           "peer-b-secret",
+		Cwd:            t.TempDir(),
+		ActiveHarness:  core.HarnessAgy,
+		PermissionMode: core.PermAsk,
+		ForkedFrom:     &core.ForkedFrom{SourcePeerID: "peer-b-id", SourcePeer: "peer-b"},
+	}, nil, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoTask, err := miniMgr.CreateTask("local-auto", core.HarnessAgy, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = miniMgr.SetPermissionMode(autoTask.ID, core.PermAuto)
+
+	rawURI, _, err := miniSrv.MintInvite(5 * time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := ParseInviteURI(rawURI)
+	inv.URL = "http://" + miniSrv.Addr()
+	pr, err := cl.Pair(ctx, inv, PairRequest{CallerName: "peer-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pRec, _ := miniStore.GetPeerByName("peer-a")
+	pRec.MaxPermission = core.PermAsk
+	if err := miniStore.UpdatePeer(*pRec); err != nil {
+		t.Fatal(err)
+	}
+	peerA := store.PeerRecord{Name: "mini", URL: inv.URL, OutboundToken: pr.IssuedToken}
+
+	stream, err := cl.DialStream(ctx, peerA, peerBTask.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+
+	// Initial frame must NOT include peerB's forked task.
+	select {
+	case env := <-stream.Frames():
+		for _, s := range env.Sessions {
+			if s.TaskID == peerBTask.ID {
+				t.Fatalf("peer-a must not see peer-b's forked task %s", peerBTask.ID)
+			}
+		}
+		if env.SelectedTaskID == peerBTask.ID {
+			t.Fatalf("peer-a must not select peer-b's forked task")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial stream frame")
+	}
+
+	// Selecting or cancelling peerB's task must fail.
+	if err := stream.Send(StreamAction{Type: "select_task", TaskID: peerBTask.ID}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case env := <-stream.Frames():
+		if env.Type != "action_result" || env.OK {
+			t.Fatalf("expected action_result error for peer-b task, got %+v", env)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for select_task denial")
+	}
+
+	// PermAsk peer must be blocked from cancelling or modifying PermAuto tasks.
+	if err := stream.Send(StreamAction{Type: "cancel", TaskID: autoTask.ID}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case env := <-stream.Frames():
+		if env.Type != "action_result" || env.OK || !strings.Contains(env.Error, "max_permission=ask") {
+			t.Fatalf("expected max_permission=ask denial for cancel, got %+v", env)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for cancel denial")
 	}
 }

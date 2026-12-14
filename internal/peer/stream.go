@@ -47,6 +47,13 @@ type StreamAction struct {
 	Decision *core.InputDecision `json:"decision,omitempty"`
 }
 
+func peerCanAccessTask(p store.PeerRecord, t core.Task) bool {
+	if t.ForkedFrom != nil && t.ForkedFrom.SourcePeerID != "" && t.ForkedFrom.SourcePeerID != p.ID {
+		return false
+	}
+	return true
+}
+
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRecord) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		CompressionMode: websocket.CompressionContextTakeover,
@@ -99,7 +106,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 		selMu.Unlock()
 
 		for _, sn := range snaps {
-			if sn.Task.Archived {
+			if sn.Task.Archived || !peerCanAccessTask(p, sn.Task) {
 				continue
 			}
 			needsInput := sn.Task.State == core.StateNeedsInput || sn.PendingInput != nil
@@ -133,7 +140,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 
 		var taskSnap *manager.TaskSnapshot
 		if curSel != "" {
-			if sn, ok := s.mgr.Snapshot(curSel); ok {
+			if sn, ok := s.mgr.Snapshot(curSel); ok && peerCanAccessTask(p, sn.Task) {
 				trimmed := trimSnapshotForWire(sn)
 				taskSnap = &trimmed
 			}
@@ -221,6 +228,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 		switch act.Type {
 		case "select_task":
 			if tid != "" {
+				sn, ok := s.mgr.Snapshot(tid)
+				if !ok || !peerCanAccessTask(p, sn.Task) {
+					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "task is not accessible to this peer"})
+					continue
+				}
 				selMu.Lock()
 				selectedTaskID = tid
 				selMu.Unlock()
@@ -231,12 +243,15 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "task_id and text required"})
 				continue
 			}
+			sn, ok := s.mgr.Snapshot(tid)
+			if !ok || !peerCanAccessTask(p, sn.Task) {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "task is not accessible to this peer"})
+				continue
+			}
 			// Enforce peer MaxPermission ceiling: a PermAsk-capped peer cannot drive a PermAuto task.
-			if p.MaxPermission == core.PermAsk {
-				if sn, ok := s.mgr.Snapshot(tid); ok && sn.Task.PermissionMode == core.PermAuto {
-					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "peer max_permission=ask cannot prompt an auto-permission session"})
-					continue
-				}
+			if p.MaxPermission == core.PermAsk && sn.Task.PermissionMode == core.PermAuto {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "peer max_permission=ask cannot prompt an auto-permission session"})
+				continue
 			}
 			if err := s.mgr.SendPrompt(tid, act.Text); err != nil {
 				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: err.Error()})
@@ -248,11 +263,22 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "task_id and decision required"})
 				continue
 			}
-			// A PermAsk-capped peer cannot elevate tool permissions via allow_always.
-			dec := *act.Decision
-			if p.MaxPermission == core.PermAsk && dec.Action == "allow_always" {
-				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "peer max_permission=ask cannot grant allow_always"})
+			sn, ok := s.mgr.Snapshot(tid)
+			if !ok || !peerCanAccessTask(p, sn.Task) {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "task is not accessible to this peer"})
 				continue
+			}
+			// A PermAsk-capped peer cannot answer approvals on an auto-permission session or grant allow_always.
+			dec := *act.Decision
+			if p.MaxPermission == core.PermAsk {
+				if sn.Task.PermissionMode == core.PermAuto {
+					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "peer max_permission=ask cannot answer input on an auto-permission session"})
+					continue
+				}
+				if dec.Action == "allow_always" {
+					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "peer max_permission=ask cannot grant allow_always"})
+					continue
+				}
 			}
 			if err := s.mgr.RespondInput(tid, dec); err != nil {
 				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: err.Error()})
@@ -261,6 +287,15 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 			}
 		case "cancel":
 			if tid != "" {
+				sn, ok := s.mgr.Snapshot(tid)
+				if !ok || !peerCanAccessTask(p, sn.Task) {
+					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "task is not accessible to this peer"})
+					continue
+				}
+				if p.MaxPermission == core.PermAsk && sn.Task.PermissionMode == core.PermAuto {
+					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "peer max_permission=ask cannot cancel an auto-permission session"})
+					continue
+				}
 				if err := s.mgr.CancelTurn(tid); err != nil {
 					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: err.Error()})
 				} else {
@@ -272,15 +307,22 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "invalid permission mode"})
 				continue
 			}
+			sn, ok := s.mgr.Snapshot(tid)
+			if !ok || !peerCanAccessTask(p, sn.Task) {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "task is not accessible to this peer"})
+				continue
+			}
+			if p.MaxPermission == core.PermAsk && sn.Task.PermissionMode == core.PermAuto {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "peer max_permission=ask cannot modify an auto-permission session"})
+				continue
+			}
 			// Respect receiver's peer ceiling.
-			if sn, ok := s.mgr.Snapshot(tid); ok {
-				eff := applyReceiverPermissionCeiling(act.Mode, p.MaxPermission, s.mgr.ProviderPermissions(sn.Task.ActiveHarness).DefaultMode)
-				if err := s.mgr.SetPermissionMode(tid, eff); err != nil {
-					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: err.Error()})
-				} else {
-					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: true, Message: fmt.Sprintf("Permission mode: %s", eff)})
-					triggerPush()
-				}
+			eff := applyReceiverPermissionCeiling(act.Mode, p.MaxPermission, s.mgr.ProviderPermissions(sn.Task.ActiveHarness).DefaultMode)
+			if err := s.mgr.SetPermissionMode(tid, eff); err != nil {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: err.Error()})
+			} else {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: true, Message: fmt.Sprintf("Permission mode: %s", eff)})
+				triggerPush()
 			}
 		default:
 			_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: fmt.Sprintf("unknown action %q", act.Type)})

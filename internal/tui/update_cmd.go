@@ -285,6 +285,11 @@ func (m *Model) runUpdateCmd(opts UpdateOptions) tea.Cmd {
 	}
 }
 
+func autoUpdateDisabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("DXH_NO_AUTO_UPDATE")))
+	return v != "" && v != "0" && v != "false" && v != "off" && v != "no"
+}
+
 func (m *Model) maybeAutoUpdate(now time.Time) tea.Cmd {
 	if m.autoResumePending && m.mgr != nil && m.reloadReq == nil {
 		m.autoResumePending = false
@@ -297,7 +302,7 @@ func (m *Model) maybeAutoUpdate(now time.Time) tea.Cmd {
 		}
 		return nil
 	}
-	if m.updateRunner == nil || m.updating || m.selfExeChecking || m.reloadReq != nil {
+	if m.updateRunner == nil || m.updating || m.selfExeChecking || m.reloadReq != nil || autoUpdateDisabled() {
 		return nil
 	}
 	if m.autoReloadPending {

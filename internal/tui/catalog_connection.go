@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -189,10 +190,24 @@ func (m *Model) selectedLLMProvider(setting string) (core.Harness, catalogConnec
 	return "", catalogConnection{}, fmt.Errorf("saved connection %q is unavailable", choice.Connection)
 }
 
+func isLoopbackHostname(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
 func (c catalogConnection) endpoint() (string, error) {
 	u, err := url.Parse(c.BaseURL)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return "", errors.New("base_url must be an HTTP(S) API base URL without credentials or a query")
+	}
+	if u.Scheme == "http" && !isLoopbackHostname(u.Hostname()) {
+		return "", errors.New("base_url must use https:// for non-loopback hosts")
 	}
 	return strings.TrimRight(u.String(), "/") + "/chat/completions", nil
 }

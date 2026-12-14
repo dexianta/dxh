@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/url"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/dexianta/dxh/internal/core"
 )
+
+const clipboardReadTimeout = 5 * time.Second
 
 func imageMimeForExt(ext string) string {
 	switch strings.ToLower(ext) {
@@ -288,9 +291,12 @@ func readClipboardImageOrText() (att *core.Attachment, text string, err error) {
 
 	dst := filepath.Join(attachmentsDir(), fmt.Sprintf("clip-%d.png", time.Now().UnixNano()))
 
+	ctx, cancel := context.WithTimeout(context.Background(), clipboardReadTimeout)
+	defer cancel()
+
 	// 1. Fast path: pngpaste if installed.
 	if bin, lookErr := exec.LookPath("pngpaste"); lookErr == nil {
-		if err := exec.Command(bin, dst).Run(); err == nil {
+		if err := exec.CommandContext(ctx, bin, dst).Run(); err == nil {
 			if st, statErr := os.Stat(dst); statErr == nil && st.Size() > 0 {
 				return &core.Attachment{
 					Path:     dst,
@@ -327,11 +333,11 @@ on error
 end try
 `, dst, dst+".tiff")
 
-	if out, runErr := exec.Command("osascript", "-e", script).Output(); runErr == nil {
+	if out, runErr := exec.CommandContext(ctx, "osascript", "-e", script).Output(); runErr == nil {
 		kind := strings.TrimSpace(string(out))
 		if kind == "tiff" {
 			tiffPath := dst + ".tiff"
-			_ = exec.Command("sips", "-s", "format", "png", tiffPath, "--out", dst).Run()
+			_ = exec.CommandContext(ctx, "sips", "-s", "format", "png", tiffPath, "--out", dst).Run()
 			_ = os.Remove(tiffPath)
 		}
 		if kind == "png" || kind == "tiff" {
@@ -347,7 +353,7 @@ end try
 	}
 
 	// 3. Fallback: plain text from pbpaste (which itself might be an image path!).
-	if out, pbErr := exec.Command("pbpaste").Output(); pbErr == nil {
+	if out, pbErr := exec.CommandContext(ctx, "pbpaste").Output(); pbErr == nil {
 		txt := string(out)
 		if atts, ok := extractPastedImageAttachments(txt); ok && len(atts) > 0 {
 			a := atts[0]

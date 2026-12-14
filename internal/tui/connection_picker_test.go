@@ -154,3 +154,18 @@ func TestAskCatalogCanReopenAndFollowUpUsingThePriorSources(t *testing.T) {
 		t.Fatal("follow-up should reuse fresh Catalog discovery")
 	}
 }
+
+func TestCatalogConnectionBlocksNonLoopbackHTTP(t *testing.T) {
+	for _, okURL := range []string{"https://api.openai.com/v1", "http://127.0.0.1:11434/v1", "http://localhost:11434/v1", "http://[::1]:11434/v1"} {
+		c := catalogConnection{Name: "ok", BaseURL: okURL, Model: "m"}
+		if _, err := c.endpoint(); err != nil {
+			t.Errorf("expected %q allowed, got %v", okURL, err)
+		}
+	}
+	for _, badURL := range []string{"http://api.example.com/v1", "http://192.168.1.50:8080/v1"} {
+		c := catalogConnection{Name: "bad", BaseURL: badURL, Model: "m"}
+		if _, err := c.endpoint(); err == nil {
+			t.Errorf("expected non-loopback plaintext HTTP %q rejected", badURL)
+		}
+	}
+}

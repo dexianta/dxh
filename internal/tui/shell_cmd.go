@@ -81,6 +81,7 @@ func defaultShellRunner(ctx context.Context, cwd, command string) shellRunResult
 		shellPath = "/bin/sh"
 	}
 	cmd := exec.CommandContext(ctx, shellPath, "-c", command)
+	configureShellCmdProcessGroup(cmd)
 	if cwd != "" {
 		cmd.Dir = cwd
 	}

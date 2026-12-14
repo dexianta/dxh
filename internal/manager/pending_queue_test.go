@@ -167,12 +167,72 @@ func TestAutoApprovalDoesNotHideGuardedRequest(t *testing.T) {
 	}
 }
 
-func TestMissingSessionErrorRecognisesCodexRollout(t *testing.T) {
-	if !isMissingSessionError(errors.New("codex thread/resume x: rpc: no rollout found for thread id x")) {
-		t.Fatalf("codex 'no rollout found' must count as a missing session")
+func TestMissingSessionErrorOnlyMatchesSentinel(t *testing.T) {
+	if isMissingSessionError(errors.New("codex thread/resume x: rpc busy (stderr: plugin not found 404)")) {
+		t.Fatalf("unrelated error with 'not found'/'404' in stderr must NOT count as missing session")
 	}
 	if !isMissingSessionError(fmt.Errorf("wrapped: %w", adapter.ErrSessionNotFound)) {
 		t.Fatalf("ErrSessionNotFound must count as a missing session")
+	}
+}
+
+func TestIdleAndBackgroundTurnDonePreservePendingRequests(t *testing.T) {
+	r := newPendingRig(t, core.PermAsk)
+	// Simulate a Claude background subagent running alongside two queued permissions.
+	r.ad().events <- core.Event{Type: core.EventBackground, Subagents: []core.SubagentInfo{{ID: "sub1", Role: "Review", Status: "running"}}}
+	r.emit(t, core.Event{Type: core.EventInputRequest, InputReq: perm("A", "Allow Bash")}, func(s TaskSnapshot) bool { return s.PendingInput != nil })
+	r.emit(t, core.Event{Type: core.EventInputRequest, InputReq: perm("B", "Allow Edit")}, func(s TaskSnapshot) bool { return s.PendingCount == 2 })
+
+	// Main turn finishes while bg subagent still has pending approvals.
+	r.ad().events <- core.Event{Type: core.EventTurnDone}
+	// Claude Respond also emits StateIdle when no main turn is active.
+	r.ad().events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+	time.Sleep(80 * time.Millisecond)
+
+	snap, _ := r.mgr.Snapshot(r.taskID)
+	if snap.PendingInput == nil || snap.PendingInput.ID != "A" || snap.PendingCount != 2 || snap.Task.State != core.StateNeedsInput {
+		t.Fatalf("Idle/TurnDone with bg work must preserve pending queue, got state=%s pending=%+v count=%d", snap.Task.State, snap.PendingInput, snap.PendingCount)
+	}
+}
+
+func TestRespondInputRestoresPendingOnError(t *testing.T) {
+	r := newPendingRig(t, core.PermAsk)
+	r.emit(t, core.Event{Type: core.EventInputRequest, InputReq: perm("A", "Allow Bash")}, func(s TaskSnapshot) bool { return s.PendingInput != nil })
+	r.emit(t, core.Event{Type: core.EventInputRequest, InputReq: perm("B", "Allow Edit")}, func(s TaskSnapshot) bool { return s.PendingCount == 2 })
+
+	r.ad().mu.Lock()
+	r.ad().respondErr = errors.New("temporary write error")
+	r.ad().mu.Unlock()
+
+	if err := r.mgr.RespondInput(r.taskID, core.InputDecision{RequestID: "A", Action: "allow_once"}); err == nil {
+		t.Fatalf("expected RespondInput error")
+	}
+	snap, _ := r.mgr.Snapshot(r.taskID)
+	if snap.PendingInput == nil || snap.PendingInput.ID != "A" || snap.PendingCount != 2 || snap.Task.State != core.StateNeedsInput {
+		t.Fatalf("failed RespondInput must restore A to front of pending queue, got state=%s pending=%+v count=%d", snap.Task.State, snap.PendingInput, snap.PendingCount)
+	}
+}
+
+func TestNonTransportPromptErrorDoesNotKillAdapter(t *testing.T) {
+	r := newPendingRig(t, core.PermAsk)
+	r.emit(t, core.Event{Type: core.EventTurnDone}, func(s TaskSnapshot) bool { return s.Task.State == core.StateIdle })
+	ad1 := r.ad()
+	ad1.mu.Lock()
+	ad1.promptErr = errors.New("rpc error -32602: invalid params")
+	ad1.mu.Unlock()
+
+	if err := r.mgr.SendPrompt(r.taskID, "bad prompt"); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, _ := r.mgr.Snapshot(r.taskID)
+		return s.Task.State == core.StateError
+	})
+	ad1.mu.Lock()
+	closed := ad1.closed
+	ad1.mu.Unlock()
+	if closed || r.ad() != ad1 {
+		t.Fatalf("non-transport prompt error must not kill/reconnect a live adapter (closed=%v)", closed)
 	}
 }
 

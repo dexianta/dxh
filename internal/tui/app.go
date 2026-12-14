@@ -82,8 +82,15 @@ type historySyncMsg struct {
 	err    error
 }
 type catalogDiskRefreshMsg struct {
+	gen      int
 	sessions []discover.Session
 	changed  bool
+}
+type clipboardPasteMsg struct {
+	taskID string
+	att    *core.Attachment
+	text   string
+	err    error
 }
 
 // catalogEntry unifies local dxh tasks and discovered native sessions into one seamless catalog row.
@@ -292,6 +299,7 @@ type Model struct {
 	lastCatalogScan          time.Time
 	catalogPollTicks         int
 	catalogPollBusy          bool
+	catalogScanGen           int
 	loadingProvs             map[core.Harness]bool
 	provSessions             map[core.Harness][]discover.Session
 	catalogImporting         bool
@@ -743,6 +751,7 @@ func (m *Model) rebuildDiscoveredMerged() {
 		return merged[i].UpdatedAt.After(merged[j].UpdatedAt)
 	})
 	m.discoverRes.Sessions = merged
+	m.catalogScanGen++
 }
 
 func waitForManagerUpdate(ch <-chan manager.Update) tea.Cmd {
@@ -875,10 +884,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.catalogPollTicks >= 42 {
 				m.catalogPollTicks = 0
 				m.catalogPollBusy = true
+				gen := m.catalogScanGen
 				snapshot := append([]discover.Session(nil), m.discoverRes.Sessions...)
 				return m, tea.Batch(tickCmd(), func() tea.Msg {
 					updated, changed := discover.RefreshSessionsFromDisk(snapshot)
-					return catalogDiskRefreshMsg{sessions: updated, changed: changed}
+					return catalogDiskRefreshMsg{gen: gen, sessions: updated, changed: changed}
 				})
 			}
 		}
@@ -947,9 +957,29 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case catalogDiskRefreshMsg:
 		m.catalogPollBusy = false
-		if msg.changed && len(msg.sessions) > 0 {
+		if msg.gen == m.catalogScanGen && msg.changed && len(msg.sessions) > 0 {
 			m.discoverRes.Sessions = msg.sessions
 			return m, m.ensureSelectedPeekCmd()
+		}
+		return m, nil
+
+	case clipboardPasteMsg:
+		if msg.err != nil {
+			m.setErrorToast("Clipboard: " + msg.err.Error())
+			return m, nil
+		}
+		if m.mode != modeChat || (msg.taskID != "" && msg.taskID != m.activeTaskID) {
+			return m, nil
+		}
+		if msg.att != nil {
+			m.attachments = append(m.attachments, *msg.att)
+			return m, nil
+		}
+		if msg.text != "" {
+			m.resetPromptHistory()
+			for _, r := range []rune(msg.text) {
+				m.insertInputRune(r)
+			}
 		}
 		return m, nil
 
@@ -3248,7 +3278,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.syncHistoryCmd(m.activeTaskID, true, true)
 	}
 
-	if key == "alt+p" || key == "π" {
+	if key == "alt+p" || (key == "π" && len(m.inputRunes) == 0) {
 		m.openParkedDrawer(snap.Task.Cwd)
 		return m, nil
 	}
@@ -3710,25 +3740,19 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "ctrl+v", "alt+v", "√":
-		att, clipTxt, err := readClipboardImageOrText()
-		if err != nil {
-			m.setErrorToast("Clipboard: " + err.Error())
-			return m, nil
-		}
-		if att != nil {
-			m.attachments = append(m.attachments, *att)
-			return m, nil
-		}
-		if clipTxt != "" {
+		if key == "√" && len(m.inputRunes) > 0 {
 			m.resetPromptHistory()
-			for _, r := range []rune(clipTxt) {
-				m.insertInputRune(r)
-			}
+			m.insertInputRune('√')
+			return m, nil
 		}
-		return m, nil
+		tid := m.activeTaskID
+		return m, func() tea.Msg {
+			att, clipTxt, err := readClipboardImageOrText()
+			return clipboardPasteMsg{taskID: tid, att: att, text: clipTxt, err: err}
+		}
 
 	case "alt+s", "ß":
-		if key == "ß" && snap.Task.State != core.StateRunning && len(snap.QueuedPrompts) == 0 {
+		if key == "ß" && (len(m.inputRunes) > 0 || (snap.Task.State != core.StateRunning && len(snap.QueuedPrompts) == 0)) {
 			m.resetPromptHistory()
 			m.insertInputRune('ß')
 			return m, nil

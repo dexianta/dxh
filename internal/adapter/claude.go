@@ -512,8 +512,10 @@ func (c *ClaudeAdapter) readLoop(r io.Reader) {
 
 	br := bufio.NewReaderSize(r, 1024*1024)
 	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
+		line, truncated, err := readLineLimited(br, maxAdapterLineBytes)
+		if truncated {
+			core.LogWarn("claude stream-json line exceeded size cap; skipped", "max_bytes", maxAdapterLineBytes)
+		} else if len(line) > 0 {
 			c.logRaw("<<", line)
 			c.handleLine(line)
 		}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -34,6 +35,11 @@ func isVirtualFolderTab(cwd string) bool {
 	return cwd == catalogTabNotes || cwd == catalogTabArchived || cwd == catalogTabTopics || cwd == catalogTabRemoteForks
 }
 
+var (
+	remoteForkPathCacheMu sync.RWMutex
+	remoteForkPathCache   = make(map[string]bool)
+)
+
 // isIsolatedRemoteForkPath reports whether cwd lives inside the canonical ~/.dxh/repos/ directory.
 func isIsolatedRemoteForkPath(cwd string) bool {
 	dir := strings.TrimSpace(cwd)
@@ -49,14 +55,29 @@ func isIsolatedRemoteForkPath(cwd string) bool {
 	if strings.HasPrefix(clean, reposDir+string(filepath.Separator)) {
 		return true
 	}
+	cacheKey := reposDir + "\x00" + clean
+	remoteForkPathCacheMu.RLock()
+	if cached, ok := remoteForkPathCache[cacheKey]; ok {
+		remoteForkPathCacheMu.RUnlock()
+		return cached
+	}
+	remoteForkPathCacheMu.RUnlock()
+
+	res := false
 	if realRepos, err := filepath.EvalSymlinks(reposDir); err == nil {
 		if realDir, err := filepath.EvalSymlinks(clean); err == nil {
 			if strings.HasPrefix(filepath.Clean(realDir), filepath.Clean(realRepos)+string(filepath.Separator)) {
-				return true
+				res = true
 			}
 		}
 	}
-	return false
+	remoteForkPathCacheMu.Lock()
+	if len(remoteForkPathCache) >= 512 {
+		clear(remoteForkPathCache)
+	}
+	remoteForkPathCache[cacheKey] = res
+	remoteForkPathCacheMu.Unlock()
+	return res
 }
 
 // Harness transcripts can outlive their scratch directories, including directories created by tests

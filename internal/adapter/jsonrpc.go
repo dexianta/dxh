@@ -122,8 +122,10 @@ func (p *rpcPeer) readLoop(r io.Reader) {
 	br := bufio.NewReaderSize(r, 1024*1024)
 	var readErr error
 	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
+		line, truncated, err := readLineLimited(br, maxAdapterLineBytes)
+		if truncated {
+			// Skip oversized line instead of OOMing.
+		} else if len(line) > 0 {
 			p.logRaw("<<", line)
 			var msg rpcMessage
 			if uErr := json.Unmarshal(line, &msg); uErr == nil {

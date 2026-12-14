@@ -372,7 +372,7 @@ func TestHostNeverSendsOversizedFrames(t *testing.T) {
 	}
 	defer phone.CloseNow()
 	phone.SetReadLimit(64 << 20)
-	if err := writeWSJSON(ctx, phone, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
+	if err := writeWSJSON(ctx, phone, ClientEnvelope{Type: "auth", Token: DeriveRelayAuthToken(secret)}); err != nil {
 		t.Fatal(err)
 	}
 	_ = waitForClientType(t, phone, "auth_ok", nil)

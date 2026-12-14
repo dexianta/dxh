@@ -58,6 +58,20 @@ func submitSlash(m *Model, text string) tea.Cmd {
 	return cmd
 }
 
+func TestAutoUpdateDisabledByEnv(t *testing.T) {
+	t.Setenv("DXH_NO_AUTO_UPDATE", "1")
+	m, _, _ := newUpdateTestModel(t, false)
+	called := false
+	m.SetUpdateRunner(func(_ context.Context, _ UpdateOptions) (UpdateResult, error) {
+		called = true
+		return UpdateResult{}, nil
+	})
+	m.nextAutoUpdate = time.Now().Add(-time.Minute)
+	if cmd := m.maybeAutoUpdate(time.Now()); cmd != nil || called {
+		t.Fatalf("expected DXH_NO_AUTO_UPDATE=1 to disable auto-update, got cmd=%v called=%v", cmd != nil, called)
+	}
+}
+
 func TestUpdateSlashCommandCheckUpToDateAndReloadWhenIdle(t *testing.T) {
 	m, _, task := newUpdateTestModel(t, false)
 

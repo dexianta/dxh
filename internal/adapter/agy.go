@@ -368,6 +368,9 @@ func (a *AgyAdapter) Resume(ctx context.Context, sessionID string, opts StartOpt
 		if loadErr := a.peer.Call(ctx, "session/load", params, &res); loadErr != nil {
 			a.replaying.Store(false)
 			_ = a.Close()
+			if isAgyMissingSessionErr(resumeErr) && isAgyMissingSessionErr(loadErr) {
+				return fmt.Errorf("agy resume/load %s: %w: %v / %v", sessionID, ErrSessionNotFound, resumeErr, loadErr)
+			}
 			return fmt.Errorf("agy resume/load %s: %v / %w", sessionID, resumeErr, loadErr)
 		}
 	}
@@ -385,6 +388,32 @@ func (a *AgyAdapter) Resume(ctx context.Context, sessionID string, opts StartOpt
 		a.emit(core.Event{Type: core.EventSystemNote, Text: note})
 	}
 	return nil
+}
+
+func isAgyMissingSessionErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rErr *rpcError
+	if !errors.As(err, &rErr) {
+		return false
+	}
+	low := strings.ToLower(rErr.Message)
+	for _, marker := range []string{
+		"session not found",
+		"conversation not found",
+		"no conversation found",
+		"unknown session",
+		"invalid session",
+		"session expired",
+		"not found",
+		"does not exist",
+	} {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *AgyAdapter) Prompt(ctx context.Context, text string) error {

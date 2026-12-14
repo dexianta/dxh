@@ -263,7 +263,7 @@ func TestRemoteServerAndAgentEndToEnd(t *testing.T) {
 	}
 	defer phone.CloseNow()
 
-	if err := writeWSJSON(context.Background(), phone, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
+	if err := writeWSJSON(context.Background(), phone, ClientEnvelope{Type: "auth", Token: DeriveRelayAuthToken(secret)}); err != nil {
 		t.Fatalf("send auth: %v", err)
 	}
 	authOK := readClientEnvelope(t, phone, 3*time.Second)
@@ -411,7 +411,7 @@ func TestRemoteServerAndAgentEndToEnd(t *testing.T) {
 		t.Fatalf("dial phone2 ws: %v", err)
 	}
 	defer phone2.CloseNow()
-	_ = writeWSJSON(context.Background(), phone2, ClientEnvelope{Type: "auth", Token: newSecret})
+	_ = writeWSJSON(context.Background(), phone2, ClientEnvelope{Type: "auth", Token: DeriveRelayAuthToken(newSecret)})
 	authOK2 := readClientEnvelope(t, phone2, 3*time.Second)
 	if authOK2.Type != "auth_ok" {
 		t.Fatalf("expected auth_ok with rotated secret, got %+v", authOK2)
@@ -490,17 +490,32 @@ func TestRemoteHelpersAndValidation(t *testing.T) {
 		t.Fatalf("expected 12 runes before ellipsis, got %q", got)
 	}
 
-	// Spoofed X-Forwarded-Proto must be ignored in publicBaseURL.
+	// Untrusted X-Forwarded-* headers must be ignored by default in publicBaseURL and pageCSP.
 	srv := NewServer(ServerConfig{})
 	defer srv.Close()
 	req := httptest.NewRequest("GET", "http://relay.local/ws/host", nil)
-	req.Header.Set("X-Forwarded-Proto", "javascript")
-	if base := srv.publicBaseURL(req); !strings.HasPrefix(base, "http://") {
-		t.Fatalf("expected spoofed X-Forwarded-Proto to be rejected, got %q", base)
-	}
 	req.Header.Set("X-Forwarded-Proto", "https")
-	if base := srv.publicBaseURL(req); base != "https://relay.local" {
-		t.Fatalf("expected valid https X-Forwarded-Proto, got %q", base)
+	req.Header.Set("X-Forwarded-Host", "evil.example.com")
+	if base := srv.publicBaseURL(req); base != "http://relay.local" {
+		t.Fatalf("expected untrusted X-Forwarded-* ignored, got %q", base)
+	}
+	if csp := srv.pageCSP(req); strings.Contains(csp, "evil.example.com") {
+		t.Fatalf("expected untrusted X-Forwarded-Host ignored in CSP, got %q", csp)
+	}
+
+	// With TrustProxyHeaders=true, valid headers are honored while spoofed/invalid ones are rejected.
+	proxySrv := NewServer(ServerConfig{TrustProxyHeaders: true})
+	defer proxySrv.Close()
+	reqProxy := httptest.NewRequest("GET", "http://relay.local/ws/host", nil)
+	reqProxy.Header.Set("X-Forwarded-Proto", "javascript")
+	reqProxy.Header.Set("X-Forwarded-Host", "evil.com; script-src 'unsafe-inline'")
+	if base := proxySrv.publicBaseURL(reqProxy); base != "http://relay.local" {
+		t.Fatalf("expected spoofed forwarded headers rejected, got %q", base)
+	}
+	reqProxy.Header.Set("X-Forwarded-Proto", "https")
+	reqProxy.Header.Set("X-Forwarded-Host", "dxh.example.com")
+	if base := proxySrv.publicBaseURL(reqProxy); base != "https://dxh.example.com" {
+		t.Fatalf("expected valid trusted forwarded headers, got %q", base)
 	}
 
 	// ProbeServer: verifies connectivity, relay identity, and host auth code.
@@ -771,7 +786,7 @@ func TestRemoteNotesEndToEnd(t *testing.T) {
 	defer conn.CloseNow()
 	conn.SetReadLimit(4 << 20)
 
-	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: DeriveRelayAuthToken(secret)}); err != nil {
 		t.Fatalf("write auth: %v", err)
 	}
 	_ = waitForClientType(t, conn, "auth_ok", nil)
@@ -996,7 +1011,7 @@ func TestRemotePinnedFoldersSyncAndToggle(t *testing.T) {
 	defer conn.CloseNow()
 	conn.SetReadLimit(4 << 20)
 
-	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: DeriveRelayAuthToken(secret)}); err != nil {
 		t.Fatalf("write auth: %v", err)
 	}
 	_ = waitForClientType(t, conn, "auth_ok", nil)
@@ -1101,7 +1116,7 @@ func TestRemoteReadFilePreview(t *testing.T) {
 	defer conn.CloseNow()
 	conn.SetReadLimit(4 << 20)
 
-	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: DeriveRelayAuthToken(secret)}); err != nil {
 		t.Fatal(err)
 	}
 	_ = waitForClientType(t, conn, "auth_ok", nil)
@@ -1254,7 +1269,7 @@ func TestRemoteCreateTaskPromptsAndCreatesMissingFolder(t *testing.T) {
 	defer conn.CloseNow()
 	conn.SetReadLimit(4 << 20)
 
-	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: DeriveRelayAuthToken(secret)}); err != nil {
 		t.Fatal(err)
 	}
 	_ = waitForClientType(t, conn, "auth_ok", nil)

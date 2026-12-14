@@ -83,6 +83,15 @@ type AgentStatus struct {
 	Warning string
 }
 
+// ConnectedDevice describes a currently attached mobile client.
+type ConnectedDevice struct {
+	ClientID    string
+	Route       string // "relay" or "direct"
+	E2E         bool
+	ConnectedAt time.Time
+	LastSeenAt  time.Time
+}
+
 // Agent bridges a local manager.Manager to a remote relay Server over an outbound WebSocket,
 // and optionally serves a direct Tailscale HTTPS WebSocket for low-latency peer connections.
 type Agent struct {
@@ -98,18 +107,23 @@ type Agent struct {
 	localPort        int    // local-mode listen port (persisted so local links survive restarts)
 	directPort       int    // Tailscale direct TLS listen port (persisted across restarts)
 	directURL        string // e.g. "https://macbook-pro.tail3bebb9.ts.net:18789"
-	relayClientCount int
-	hostName         string
+	relayClientCount  int
+	relaySupportsHMAC bool
+	hostName          string
 
 	// Per-client state & active outbound channel.
 	connMu        sync.Mutex
-	wsSendCh      chan []byte
+	wsSendQ       *boundedQueue
 	wsRevokeCh    chan struct{}
-	clientTasks   map[string]string        // clientID -> selected taskID
-	directClients     map[string]*directClient // "ts:<id>" -> direct Tailscale WS client
+	clientTasks   map[string]string          // clientID -> selected taskID
+	e2eClients    map[string]bool            // clientID -> E2E AES-256-GCM enabled
+	devices       map[string]ConnectedDevice // clientID -> connected device metadata
+	directClients map[string]*directClient   // "ts:<id>" -> direct Tailscale WS client
 	directClientCount atomic.Int32
 	directHTTP        *http.Server
 	readFileSem       chan struct{}
+	lastUsageRefresh  time.Time
+	usageRefreshing   bool
 	discovered        []discover.Session
 	discoveredAt  time.Time
 
@@ -163,6 +177,8 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		hostName:        hostName,
 		directPort:      cfg.Identity.DirectPort,
 		clientTasks:     make(map[string]string),
+		e2eClients:      make(map[string]bool),
+		devices:         make(map[string]ConnectedDevice),
 		directClients:   make(map[string]*directClient),
 		readFileSem:     make(chan struct{}, 4),
 		ctx:             ctx,
@@ -296,24 +312,80 @@ func (a *Agent) Rotate() (string, error) {
 	}
 	shareURL := a.status.ShareURL
 
+	useHMAC := a.relaySupportsHMAC
 	a.connMu.Lock()
 	revokedDirect := a.drainDirectClientsLocked()
 	a.clientTasks = make(map[string]string)
-	ch := a.wsSendCh
+	a.e2eClients = make(map[string]bool)
+	a.devices = make(map[string]ConnectedDevice)
+	q := a.wsSendQ
 	a.connMu.Unlock()
 	a.mu.Unlock()
 
 	revokeDirectClients(revokedDirect, "Remote link rotated by host")
 
-	if ch != nil {
-		trySendJSON(ch, HostEnvelope{
+	if q != nil {
+		wireSecret := newSec
+		if useHMAC {
+			wireSecret = DeriveRelayAuthToken(newSec)
+		}
+		q.PushJSON(HostEnvelope{
 			Type:         "rotate",
-			ClientSecret: newSec,
-		})
+			ClientSecret: wireSecret,
+		}, "")
 	}
 	a.emitStatus()
 	a.persistIdentity() // a rotated link must stay rotated after a restart
 	return shareURL, nil
+}
+
+// ConnectedDevices returns a snapshot of currently connected mobile devices.
+func (a *Agent) ConnectedDevices() []ConnectedDevice {
+	a.connMu.Lock()
+	out := make([]ConnectedDevice, 0, len(a.devices))
+	for _, d := range a.devices {
+		out = append(out, d)
+	}
+	a.connMu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].ConnectedAt.Before(out[j].ConnectedAt)
+	})
+	return out
+}
+
+// RevokeClient disconnects a single connected mobile device without rotating the link for others.
+func (a *Agent) RevokeClient(clientID string) bool {
+	clientID = strings.TrimSpace(clientID)
+	if clientID == "" {
+		return false
+	}
+	a.connMu.Lock()
+	if dc, ok := a.directClients[clientID]; ok {
+		delete(a.directClients, clientID)
+		delete(a.clientTasks, clientID)
+		delete(a.e2eClients, clientID)
+		delete(a.devices, clientID)
+		rem := a.directClientCount.Add(-1)
+		a.connMu.Unlock()
+		revokeDirectClients([]*directClient{dc}, "Device disconnected by host")
+		a.updateClientCount(int(rem), false, 0)
+		return true
+	}
+	_, known := a.devices[clientID]
+	q := a.wsSendQ
+	if known {
+		delete(a.clientTasks, clientID)
+		delete(a.e2eClients, clientID)
+		delete(a.devices, clientID)
+	}
+	a.connMu.Unlock()
+	if !known || q == nil {
+		return false
+	}
+	return q.PushJSON(HostEnvelope{
+		Type:     "revoke_client",
+		ClientID: clientID,
+	}, "")
 }
 
 // Stop revokes the active tunnel, disconnects all phones, and releases all resources.
@@ -446,20 +518,22 @@ func (a *Agent) runOneConnection() (bool, error) {
 	connCtx, connCancel := context.WithCancel(a.ctx)
 	defer connCancel()
 
-	sendCh := make(chan []byte, 128)
+	sendQ := newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes)
 	revokeCh := make(chan struct{}, 1)
 	a.connMu.Lock()
-	a.wsSendCh = sendCh
+	a.wsSendQ = sendQ
 	a.wsRevokeCh = revokeCh
 	a.connMu.Unlock()
 	defer func() {
 		a.connMu.Lock()
-		if a.wsSendCh == sendCh {
-			a.wsSendCh = nil
+		if a.wsSendQ == sendQ {
+			a.wsSendQ = nil
 			a.wsRevokeCh = nil
 			for cid := range a.clientTasks {
 				if _, isDirect := a.directClients[cid]; !isDirect {
 					delete(a.clientTasks, cid)
+					delete(a.e2eClients, cid)
+					delete(a.devices, cid)
 				}
 			}
 		}
@@ -471,7 +545,28 @@ func (a *Agent) runOneConnection() (bool, error) {
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
+		defer sendQ.Close()
 		for {
+			select {
+			case <-revokeCh:
+				wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = writeWSJSON(wctx, conn, HostEnvelope{Type: "revoke"})
+				_ = conn.Close(websocket.StatusNormalClosure, "revoked")
+				wcancel()
+				connCancel()
+				return
+			default:
+			}
+			if msg, ok := sendQ.Pop(); ok {
+				wctx, wcancel := context.WithTimeout(connCtx, 10*time.Second)
+				err := conn.Write(wctx, websocket.MessageText, msg)
+				wcancel()
+				if err != nil {
+					connCancel()
+					return
+				}
+				continue
+			}
 			select {
 			case <-connCtx.Done():
 				return
@@ -482,30 +577,29 @@ func (a *Agent) runOneConnection() (bool, error) {
 				wcancel()
 				connCancel()
 				return
-			case msg := <-sendCh:
-				wctx, wcancel := context.WithTimeout(connCtx, 10*time.Second)
-				err := conn.Write(wctx, websocket.MessageText, msg)
-				wcancel()
-				if err != nil {
-					connCancel()
-					return
-				}
+			case <-sendQ.Notify():
 			}
 		}
 	}()
 
-	a.mu.RLock()
+	useHMAC := a.status.LocalMode || probeRelayHMAC(a.ctx, a.cfg.ServerURL, a.cfg.HostToken)
+	a.mu.Lock()
+	a.relaySupportsHMAC = useHMAC
+	wireSecret := a.clientSecret
+	if useHMAC {
+		wireSecret = DeriveRelayAuthToken(a.clientSecret)
+	}
 	reg := HostEnvelope{
 		Type:            "register",
 		Protocol:        ProtocolVersion,
 		TunnelID:        a.tunnelID,
-		ClientSecret:    a.clientSecret,
+		ClientSecret:    wireSecret,
 		ReconnectSecret: a.reconnectSecret,
 		HostName:        a.hostName,
 		DXHVersion:      core.Version,
 	}
-	a.mu.RUnlock()
-	trySendJSON(sendCh, reg)
+	a.mu.Unlock()
+	sendQ.PushJSON(reg, "")
 
 	var (
 		readErr      error
@@ -533,10 +627,14 @@ func (a *Agent) runOneConnection() (bool, error) {
 			}
 			a.status.Connected = true
 			a.status.TunnelID = a.tunnelID
+			baseURL := strings.TrimRight(a.status.ServerURL, "/")
 			if env.ShareURL != "" {
-				a.status.ShareURL = env.ShareURL
-			} else if a.tunnelID != "" && a.status.ServerURL != "" {
-				a.status.ShareURL = fmt.Sprintf("%s/r/%s#%s", strings.TrimRight(a.status.ServerURL, "/"), a.tunnelID, a.clientSecret)
+				if idx := strings.Index(env.ShareURL, "/r/"); idx > 0 {
+					baseURL = strings.TrimRight(env.ShareURL[:idx], "/")
+				}
+			}
+			if a.tunnelID != "" && baseURL != "" {
+				a.status.ShareURL = fmt.Sprintf("%s/r/%s#%s", baseURL, a.tunnelID, a.clientSecret)
 			}
 			a.relayClientCount = env.ClientCount
 			a.status.ClientCount = env.ClientCount + directCount
@@ -555,9 +653,22 @@ func (a *Agent) runOneConnection() (bool, error) {
 			a.emitStatus()
 
 			if env.ClientID != "" {
+				now := time.Now()
 				a.connMu.Lock()
 				if _, exists := a.clientTasks[env.ClientID]; !exists {
 					a.clientTasks[env.ClientID] = defTask
+				}
+				if env.E2E {
+					a.e2eClients[env.ClientID] = true
+				} else {
+					delete(a.e2eClients, env.ClientID)
+				}
+				a.devices[env.ClientID] = ConnectedDevice{
+					ClientID:    env.ClientID,
+					Route:       "relay",
+					E2E:         env.E2E,
+					ConnectedAt: now,
+					LastSeenAt:  now,
 				}
 				sel := a.clientTasks[env.ClientID]
 				a.connMu.Unlock()
@@ -567,6 +678,8 @@ func (a *Agent) runOneConnection() (bool, error) {
 		case "client_left":
 			a.connMu.Lock()
 			delete(a.clientTasks, env.ClientID)
+			delete(a.e2eClients, env.ClientID)
+			delete(a.devices, env.ClientID)
 			a.connMu.Unlock()
 
 			directCount := int(a.directClientCount.Load())
@@ -597,6 +710,38 @@ func (a *Agent) runOneConnection() (bool, error) {
 	connCancel()
 	<-writerDone
 	return wasConnected, readErr
+}
+
+func probeRelayHMAC(parent context.Context, serverURL, hostToken string) bool {
+	base := normalizeServerURL(serverURL)
+	if base == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/host/check", nil)
+	if err != nil {
+		return false
+	}
+	if tok := strings.TrimSpace(hostToken); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	hc := &http.Client{Timeout: 2 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var body struct {
+		HMACAuth bool `json:"hmac_auth"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return false
+	}
+	return body.HMACAuth
 }
 
 func (a *Agent) updateLoop() {
@@ -648,7 +793,7 @@ func (a *Agent) updateLoop() {
 
 func (a *Agent) refreshDiscoveredFromDisk() bool {
 	a.connMu.Lock()
-	hasClients := (a.wsSendCh != nil || len(a.directClients) > 0) && len(a.clientTasks) > 0
+	hasClients := (a.wsSendQ != nil || len(a.directClients) > 0) && len(a.clientTasks) > 0
 	disc := append([]discover.Session(nil), a.discovered...)
 	a.connMu.Unlock()
 	if !hasClients || len(disc) == 0 {
@@ -742,7 +887,7 @@ func (a *Agent) buildTaskView(snap manager.TaskSnapshot) TaskView {
 
 func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 	a.connMu.Lock()
-	if (a.wsSendCh == nil && len(a.directClients) == 0) || len(a.clientTasks) == 0 {
+	if (a.wsSendQ == nil && len(a.directClients) == 0) || len(a.clientTasks) == 0 {
 		a.connMu.Unlock()
 		return
 	}
@@ -840,6 +985,43 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 	var msg ClientEnvelope
 	if err := json.Unmarshal(raw, &msg); err != nil {
+		return
+	}
+
+	a.connMu.Lock()
+	expectE2E := a.e2eClients[clientID]
+	if dev, ok := a.devices[clientID]; ok {
+		dev.LastSeenAt = time.Now()
+		a.devices[clientID] = dev
+	}
+	a.connMu.Unlock()
+
+	if msg.Type == "ping" {
+		a.sendToClient(clientID, ClientEnvelope{Type: "pong"})
+		return
+	}
+
+	if msg.Type == "e2e" {
+		a.mu.RLock()
+		key := DeriveE2EKey(a.clientSecret)
+		a.mu.RUnlock()
+		plain, err := DecryptE2E(key, msg.IV, msg.CT)
+		if err != nil {
+			a.sendActionResult(clientID, "", false, "e2e decryption failed", "", "")
+			return
+		}
+		var inner ClientEnvelope
+		if err := json.Unmarshal(plain, &inner); err != nil {
+			return
+		}
+		msg = inner
+		if msg.Type == "ping" {
+			a.sendToClient(clientID, ClientEnvelope{Type: "pong"})
+			return
+		}
+	} else if expectE2E {
+		// An E2E-negotiated client must not downgrade to plaintext action frames.
+		a.sendActionResult(clientID, msg.ReqID, false, "encrypted frame required", "", "")
 		return
 	}
 
@@ -1256,6 +1438,50 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 			a.sendActionResult(clientID, msg.ReqID, true, "", "", toast)
 		}
 
+	case "get_usage":
+		reqID := msg.ReqID
+		cached := a.mgr.ProviderUsageSnapshot()
+		now := time.Now()
+		a.connMu.Lock()
+		stale := a.lastUsageRefresh.IsZero() || now.Sub(a.lastUsageRefresh) > 20*time.Second || len(cached) == 0
+		shouldRefresh := (msg.Refresh || stale) && !a.usageRefreshing
+		if shouldRefresh {
+			a.usageRefreshing = true
+		}
+		loading := a.usageRefreshing
+		a.connMu.Unlock()
+
+		a.sendToClient(clientID, ClientEnvelope{
+			Type:    "usage_data",
+			ReqID:   reqID,
+			Usage:   buildRemoteUsageList(cached, now),
+			Loading: loading,
+		})
+		if shouldRefresh {
+			a.spawn(func() {
+				defer func() {
+					a.connMu.Lock()
+					a.usageRefreshing = false
+					a.connMu.Unlock()
+				}()
+				ctx, cancel := context.WithTimeout(a.ctx, 8*time.Second)
+				defer cancel()
+				fresh := a.mgr.RefreshUsage(ctx)
+				doneAt := time.Now()
+				a.connMu.Lock()
+				a.lastUsageRefresh = doneAt
+				a.connMu.Unlock()
+				if a.isClientConnected(clientID) {
+					a.sendToClient(clientID, ClientEnvelope{
+						Type:    "usage_data",
+						ReqID:   reqID,
+						Usage:   buildRemoteUsageList(fresh, doneAt),
+						Loading: false,
+					})
+				}
+			})
+		}
+
 	case "read_file":
 		reqPath := strings.TrimSpace(msg.Path)
 		hintCwd := strings.TrimSpace(msg.Cwd)
@@ -1382,6 +1608,22 @@ func truncateRunesSingleLine(s string, maxRunes int) string {
 	return strings.TrimSpace(string(r[:maxRunes])) + "…"
 }
 
+func buildRemoteUsageList(usageMap map[core.Harness]core.ProviderUsage, now time.Time) []core.ProviderUsage {
+	order := []core.Harness{core.HarnessCodex, core.HarnessClaude, core.HarnessAgy}
+	out := make([]core.ProviderUsage, 0, len(order))
+	for _, h := range order {
+		u, ok := usageMap[h]
+		if !ok {
+			u = core.ProviderUsage{Harness: h}
+		} else {
+			u.Harness = h
+		}
+		u.Windows = discover.MergeUsageWindows(u.Windows, nil, now)
+		out = append(out, u)
+	}
+	return out
+}
+
 func (a *Agent) sendActionResult(clientID, reqID string, ok bool, errMsg, taskID, message string) {
 	a.sendToClient(clientID, ClientEnvelope{
 		Type:    "action_result",
@@ -1397,8 +1639,15 @@ func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) bool {
 	isDirectID := strings.HasPrefix(clientID, "ts:")
 	a.connMu.Lock()
 	dc := a.directClients[clientID]
-	ch := a.wsSendCh
+	q := a.wsSendQ
+	useE2E := a.e2eClients[clientID]
 	a.connMu.Unlock()
+
+	replaceKey := ""
+	if payload.Type == "task_update" {
+		replaceKey = "tu:" + clientID
+	}
+
 	if isDirectID {
 		// Never leak a disconnected direct Tailscale client's payload onto the public relay.
 		if dc == nil {
@@ -1408,26 +1657,43 @@ func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) bool {
 		if !ok {
 			return false
 		}
-		select {
-		case dc.sendCh <- raw:
-			return true
-		default:
-			return false
-		}
+		return dc.sendQ.Push(raw, replaceKey)
 	}
-	if ch == nil {
+	if q == nil {
 		return false
 	}
-	raw, ok := fitClientPayload(payload, maxHostSendBytes-hostEnvelopeSlack)
+	// Reserve headroom for AES-GCM + base64 expansion (~34%) when E2E is enabled.
+	budget := maxHostSendBytes - hostEnvelopeSlack
+	if useE2E {
+		budget = (budget * 3) / 4
+	}
+	raw, ok := fitClientPayload(payload, budget)
 	if !ok {
 		return false // still too large even after trimming; skipping beats a relay disconnect loop
 	}
-	trySendJSON(ch, HostEnvelope{
+	if useE2E && payload.Type != "pong" {
+		a.mu.RLock()
+		key := DeriveE2EKey(a.clientSecret)
+		a.mu.RUnlock()
+		iv, ct, err := EncryptE2E(key, raw)
+		if err != nil {
+			return false
+		}
+		encBytes, err := json.Marshal(ClientEnvelope{
+			Type: "e2e",
+			IV:   iv,
+			CT:   ct,
+		})
+		if err != nil {
+			return false
+		}
+		raw = encBytes
+	}
+	return q.PushJSON(HostEnvelope{
 		Type:     "relay",
 		ClientID: clientID,
 		Payload:  raw,
-	})
-	return true
+	}, replaceKey)
 }
 
 // Per-field caps for state sent to phones. A single huge prompt / tool output must never make

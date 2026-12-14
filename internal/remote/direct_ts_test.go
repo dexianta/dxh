@@ -116,7 +116,7 @@ func TestDirectTailscaleTLSAndRelayIndependence(t *testing.T) {
 		t.Fatalf("dial relay client: %v", err)
 	}
 	defer relayConn.CloseNow()
-	if err := writeWSJSON(ctx, relayConn, ClientEnvelope{Type: "auth", Token: secret}); err != nil {
+	if err := writeWSJSON(ctx, relayConn, ClientEnvelope{Type: "auth", Token: DeriveRelayAuthToken(secret)}); err != nil {
 		t.Fatal(err)
 	}
 	_ = waitForClientType(t, relayConn, "auth_ok", nil)
