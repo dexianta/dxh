@@ -2868,6 +2868,8 @@ func isDeadAdapterError(err error) bool {
 		"process exited",
 		"file already closed",
 		"stdin closed",
+		"not running", // agy/codex: "… adapter not running" once the process is gone
+		"closing",     // claude: "claude adapter closing"
 	} {
 		if strings.Contains(low, marker) {
 			return true
