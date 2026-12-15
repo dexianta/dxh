@@ -697,10 +697,21 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 	}
 	a.permMu.Unlock()
 	if !ok {
-		return fmt.Errorf("no pending agy permission request %q", decision.RequestID)
+		return fmt.Errorf("%w: agy permission request %q", ErrNoPendingRequest, decision.RequestID)
 	}
 	if p.isQuestion {
 		a.settleQuestionTool(p.toolCallID)
+	}
+
+	// A permission reply that wasn't delivered keeps its request answerable, so the caller can
+	// show it again. (A question has already been settled above; it isn't put back.)
+	keep := func(err error) error {
+		if err != nil && !p.isQuestion {
+			a.permMu.Lock()
+			a.pending[decision.RequestID] = p
+			a.permMu.Unlock()
+		}
+		return err
 	}
 
 	if decision.Action == "cancel" {
@@ -708,7 +719,7 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 			"outcome": map[string]any{"outcome": "cancelled"},
 		})
 		a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
-		return err
+		return keep(err)
 	}
 
 	if p.isQuestion && decision.Action == "deny" {
@@ -753,7 +764,7 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 	if optID == "" && decision.Action == "deny" {
 		err := a.replyACPDeny(p)
 		a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
-		return err
+		return keep(err)
 	}
 	if optID == "" {
 		optID = matchACPOption(p.options, decision.Action)
@@ -769,7 +780,7 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 		},
 	})
 	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
-	return err
+	return keep(err)
 }
 
 // settleQuestionTool disarms the ask_question tracking for a question that was answered

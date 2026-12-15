@@ -3549,7 +3549,8 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 					if err := a.Respond(ctx, core.InputDecision{RequestID: req.ID, Action: "allow_once"}); err != nil {
 						core.LogWarn("auto-approve Respond failed", "task", taskID, "req_id", req.ID, "err", err)
 						m.mu.Lock()
-						if cur, ok := m.tasks[taskID]; ok && cur.liveAdapter == a {
+						// Show it to the user instead, unless the harness no longer holds it.
+						if cur, ok := m.tasks[taskID]; ok && cur.liveAdapter == a && !errors.Is(err, adapter.ErrNoPendingRequest) {
 							cur.addPending(&req)
 							cur.task.State = core.StateNeedsInput
 							note := pendingAttentionNote(cur.pendingInput)
@@ -4297,14 +4298,6 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 		mt.lastActivity = "Running..."
 	}
 	m.writeStatusFileLocked()
-	tCopy := mt.task
-	if answerEv != nil {
-		ansCopy := *answerEv
-		m.enqueuePersist(func() {
-			m.saveLatestTask(tCopy)
-			_, _ = m.store.AppendEvent(ansCopy)
-		})
-	}
 	m.mu.Unlock()
 
 	if answerEv != nil {
@@ -4315,21 +4308,67 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := ad.Respond(ctx, decision); err != nil {
-		// Restore the pending request if the adapter is still live so the prompt isn't lost.
 		m.mu.Lock()
-		if cur, ok := m.tasks[taskID]; ok && cur.liveAdapter == ad {
-			cur.restorePendingFront(pendingReq)
-			cur.task.State = core.StateNeedsInput
-			note := pendingAttentionNote(cur.pendingInput)
-			cur.task.AttentionNote = note
-			cur.lastActivity = "Needs input · " + note
-			m.writeStatusFileLocked()
+		if cur, ok := m.tasks[taskID]; ok {
+			if answerEv != nil {
+				// The answer never reached the harness: take it back out of the timeline (it
+				// was shown at once, but is only saved once delivered).
+				cur.dropTimelineUser(answerEv.Text, answerEv.Timestamp)
+			}
+			// Put the request back in front of the user if the harness still holds it, so the
+			// prompt isn't lost. One it no longer holds (withdrawn, already answered) can't be
+			// answered, so showing it again would leave the session stuck on it.
+			if cur.liveAdapter == ad && !errors.Is(err, adapter.ErrNoPendingRequest) {
+				cur.restorePendingFront(pendingReq)
+				cur.task.State = core.StateNeedsInput
+				note := pendingAttentionNote(cur.pendingInput)
+				cur.task.AttentionNote = note
+				cur.lastActivity = "Needs input · " + note
+				m.writeStatusFileLocked()
+			}
 		}
 		m.mu.Unlock()
 		m.notify(taskID, "state")
 		return err
 	}
+	if answerEv != nil {
+		ansCopy := *answerEv
+		m.mu.Lock()
+		var tCopy core.Task
+		if cur, ok := m.tasks[taskID]; ok {
+			tCopy = cur.task
+		}
+		m.mu.Unlock()
+		m.enqueuePersist(func() {
+			if tCopy.ID != "" {
+				m.saveLatestTask(tCopy)
+			}
+			_, _ = m.store.AppendEvent(ansCopy)
+		})
+	}
 	return nil
+}
+
+// dropTimelineUser removes the latest user item with exactly this text and time: an answer
+// shown at once whose delivery then failed.
+func (mt *managedTask) dropTimelineUser(text string, at time.Time) {
+	for i := len(mt.timeline) - 1; i >= 0; i-- {
+		it := mt.timeline[i]
+		if it.Kind == "user" && it.Text == text && it.Timestamp.Equal(at) {
+			mt.timeline = append(mt.timeline[:i], mt.timeline[i+1:]...)
+			shift := func(idx int) int {
+				switch {
+				case idx == i:
+					return -1
+				case idx > i:
+					return idx - 1
+				}
+				return idx
+			}
+			mt.streamTextIdx, mt.streamThinkIdx = shift(mt.streamTextIdx), shift(mt.streamThinkIdx)
+			return
+		}
+	}
 }
 
 func formatQuestionTimelineAnswer(req *core.InputRequest, decision core.InputDecision) string {

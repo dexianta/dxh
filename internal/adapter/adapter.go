@@ -192,6 +192,11 @@ func classifyStartErr(bin string, err error) error {
 // (deleted, archived, or from another machine), so the caller should start a fresh one.
 var ErrSessionNotFound = errors.New("native session not found")
 
+// ErrNoPendingRequest: Respond named a request the harness no longer holds (it withdrew it,
+// or it was already answered). The caller must not put it back in front of the user, since
+// no answer to it can be delivered.
+var ErrNoPendingRequest = errors.New("no such pending request")
+
 // processWaitDelay bounds how long cmd.Wait keeps waiting for stdout/stderr pipes after the
 // harness process itself has exited. Without it, a child that inherited the pipe (an MCP
 // server, a background shell, Codex's shared daemon) makes Close — and quitting dxh — hang

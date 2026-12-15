@@ -415,7 +415,7 @@ func (c *ClaudeAdapter) Respond(ctx context.Context, decision core.InputDecision
 	}
 	c.ctrlMu.Unlock()
 	if !ok {
-		return fmt.Errorf("no pending claude control request %q", decision.RequestID)
+		return fmt.Errorf("%w: claude control request %q", ErrNoPendingRequest, decision.RequestID)
 	}
 
 	var respBody map[string]any
@@ -481,6 +481,13 @@ func (c *ClaudeAdapter) Respond(ctx context.Context, decision core.InputDecision
 			"response":   respBody,
 		},
 	})
+	if err != nil {
+		// Not delivered: keep the request answerable, so the caller can show it again.
+		c.ctrlMu.Lock()
+		c.pending[decision.RequestID] = ctrl
+		c.ctrlMu.Unlock()
+		return err
+	}
 	// Only transition back to Running if a main turn is actually active; background
 	// subagents can request permissions after the parent turn has ended.
 	if c.inTurn.Load() {

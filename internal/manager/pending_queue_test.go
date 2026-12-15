@@ -3,6 +3,7 @@ package manager
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -247,5 +248,104 @@ func TestWithdrawnRequestLeavesTheUI(t *testing.T) {
 	snap = r.emit(t, core.Event{Type: core.EventInputCancelled, InputReq: &core.InputRequest{ID: "B"}}, func(s TaskSnapshot) bool { return s.PendingInput == nil })
 	if snap.Task.State != core.StateRunning {
 		t.Fatalf("with nothing left to answer the session should be Running, got %s", snap.Task.State)
+	}
+}
+
+// TestRespondToAWithdrawnRequestDoesNotStick: when the harness no longer holds the request
+// (it withdrew it, or it was already answered), a failed answer must not put it back: no
+// answer could ever be delivered, so the session would sit on "Needs input" for good.
+func TestRespondToAWithdrawnRequestDoesNotStick(t *testing.T) {
+	r := newPendingRig(t, core.PermAsk)
+	r.emit(t, core.Event{Type: core.EventInputRequest, InputReq: perm("A", "Allow Bash")}, func(s TaskSnapshot) bool { return s.PendingInput != nil })
+
+	r.ad().mu.Lock()
+	r.ad().respondErr = fmt.Errorf("%w: claude control request %q", adapter.ErrNoPendingRequest, "A")
+	r.ad().mu.Unlock()
+
+	if err := r.mgr.RespondInput(r.taskID, core.InputDecision{RequestID: "A", Action: "allow_once"}); err == nil {
+		t.Fatal("expected the answer to fail")
+	}
+	snap, _ := r.mgr.Snapshot(r.taskID)
+	if snap.PendingInput != nil || snap.Task.State == core.StateNeedsInput {
+		t.Fatalf("a request the harness no longer holds must not come back, got state=%s pending=%+v", snap.Task.State, snap.PendingInput)
+	}
+}
+
+// TestFailedAnswerIsNotSaved: a question's answer shows at once, but if it never reaches the
+// harness it's taken back out of the timeline and never saved, and the question is asked
+// again.
+func TestFailedAnswerIsNotSaved(t *testing.T) {
+	r := newPendingRig(t, core.PermAsk)
+	q := &core.InputRequest{ID: "Q", Kind: core.InputKindQuestion, Title: "Which env?"}
+	r.emit(t, core.Event{Type: core.EventInputRequest, InputReq: q}, func(s TaskSnapshot) bool { return s.PendingInput != nil })
+
+	r.ad().mu.Lock()
+	r.ad().respondErr = errors.New("temporary write error")
+	r.ad().mu.Unlock()
+
+	if err := r.mgr.RespondInput(r.taskID, core.InputDecision{RequestID: "Q", Action: "answer", Text: "staging-zebra"}); err == nil {
+		t.Fatal("expected the answer to fail")
+	}
+	snap, _ := r.mgr.Snapshot(r.taskID)
+	for _, it := range snap.Timeline {
+		if it.Kind == "user" && strings.Contains(it.Text, "staging-zebra") {
+			t.Fatalf("an undelivered answer should leave the timeline, found %+v", it)
+		}
+	}
+	if snap.PendingInput == nil || snap.PendingInput.ID != "Q" {
+		t.Fatalf("the question should be asked again, got %+v", snap.PendingInput)
+	}
+	flushPersist(r.mgr)
+	evs, err := r.mgr.store.ListEvents(r.taskID, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range evs {
+		if strings.Contains(ev.Text, "staging-zebra") {
+			t.Fatalf("an undelivered answer must not be saved, found %+v", ev)
+		}
+	}
+
+	// Delivered, it's kept and saved.
+	r.ad().mu.Lock()
+	r.ad().respondErr = nil
+	r.ad().mu.Unlock()
+	if err := r.mgr.RespondInput(r.taskID, core.InputDecision{RequestID: "Q", Action: "answer", Text: "staging-zebra"}); err != nil {
+		t.Fatal(err)
+	}
+	flushPersist(r.mgr)
+	evs, _ = r.mgr.store.ListEvents(r.taskID, 200)
+	saved := false
+	for _, ev := range evs {
+		saved = saved || strings.Contains(ev.Text, "staging-zebra")
+	}
+	if !saved {
+		t.Fatal("a delivered answer should be saved")
+	}
+}
+
+// TestAutoApproveOfAWithdrawnRequestDoesNotStick: in auto mode, an approval the harness no
+// longer holds isn't handed to the user either; one whose reply merely failed is.
+func TestAutoApproveOfAWithdrawnRequestDoesNotStick(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantBack bool
+	}{
+		{"withdrawn", fmt.Errorf("%w: codex request %q", adapter.ErrNoPendingRequest, "A"), false},
+		{"write failed", errors.New("temporary write error"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPendingRig(t, core.PermAuto)
+			r.ad().mu.Lock()
+			r.ad().respondErr = tc.err
+			r.ad().mu.Unlock()
+			r.ad().events <- core.Event{Type: core.EventInputRequest, InputReq: perm("A", "Allow Bash")}
+			time.Sleep(150 * time.Millisecond)
+			snap, _ := r.mgr.Snapshot(r.taskID)
+			if back := snap.PendingInput != nil && snap.PendingInput.ID == "A"; back != tc.wantBack {
+				t.Fatalf("handed back to the user: %v, want %v (state %s)", back, tc.wantBack, snap.Task.State)
+			}
+		})
 	}
 }

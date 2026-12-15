@@ -458,7 +458,7 @@ func (c *CodexAdapter) Respond(ctx context.Context, decision core.InputDecision)
 	}
 	c.reqMu.Unlock()
 	if !ok {
-		return fmt.Errorf("no pending codex request %q", decision.RequestID)
+		return fmt.Errorf("%w: codex request %q", ErrNoPendingRequest, decision.RequestID)
 	}
 
 	var err error
@@ -512,6 +512,13 @@ func (c *CodexAdapter) Respond(ctx context.Context, decision core.InputDecision)
 
 	default:
 		err = c.peer.ReplyError(req.rpcID, -32601, "unhandled codex request method: "+req.method)
+	}
+	if err != nil {
+		// Not delivered: keep the request answerable, so the caller can show it again.
+		c.reqMu.Lock()
+		c.pending[decision.RequestID] = req
+		c.reqMu.Unlock()
+		return err
 	}
 
 	c.mu.Lock()
