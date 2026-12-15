@@ -53,6 +53,85 @@ func TestSideEffectGuardTokenAware(t *testing.T) {
 	}
 }
 
+// TestSideEffectGuardSeesThroughWrappers: a destructive command wrapped in a shell, a
+// wrapper or a substitution still prompts (codex runs every command as /bin/zsh -lc '…'),
+// while the same wrappers around harmless or temp-cleanup commands don't.
+func TestSideEffectGuardSeesThroughWrappers(t *testing.T) {
+	prompt := map[string]string{
+		`/bin/zsh -lc 'rm -rf ~/proj'`:                                    "rm -rf",
+		`bash -c "rm -rf src"`:                                            "rm -rf",
+		`find . -name '*.o' | xargs rm -rf`:                               "rm -rf",
+		`timeout 5 rm -rf build`:                                          "rm -rf",
+		`(rm -rf build)`:                                                  "rm -rf",
+		`{ rm -rf build; }`:                                               "rm -rf",
+		`find . -exec rm -rf {} +`:                                        "rm -rf",
+		`find . -type d -execdir rm -rf {} \;`:                            "rm -rf",
+		`echo $(rm -rf build)`:                                            "rm -rf",
+		"echo `rm -rf build`":                                             "rm -rf",
+		`bash -lc 'git push --force origin main'`:                         "git push --force",
+		`sudo -u root bash -c 'rm -rf /srv/app'`:                          "rm -rf",
+		`nice -n 10 rm -rf build`:                                         "rm -rf",
+		`eval "rm -rf build"`:                                             "rm -rf",
+		`ssh deploy@host 'rm -rf /srv/app'`:                               "rm -rf",
+		`if true; then rm -rf build; fi`:                                  "rm -rf",
+		`/bin/zsh -lc 'rm -rf build' — Clean the build`:                   "rm -rf",
+		`bash -c "sh -c 'git push -f origin main'"`:                       "git push --force",
+		`python3 -c "import os; os.system('rm -rf build')"`:               "rm -rf",           // backstop
+		`node -e "require('child_process').execSync('git push --force')"`: "git push --force", // backstop
+	}
+	for cmd, want := range prompt {
+		reason, ok := sideEffectMatchReason(&core.InputRequest{Title: "Approve command", Details: cmd})
+		if !ok || reason != want {
+			t.Errorf("%s: got ok=%v reason=%q, want %q", cmd, ok, reason, want)
+		}
+	}
+	allow := []string{
+		`/bin/zsh -lc 'ls -la'`,
+		`bash -c 'rm -rf /tmp/dxh-x'`,
+		`D=$(mktemp -d) && bash -c "rm -rf $D"`,
+		`timeout 5 go test ./...`,
+		`find . -name '*.go' -exec gofmt -l {} +`,
+		`git ls-files | xargs wc -l`,
+		`(cd web && npm run build)`,
+		`echo $(git rev-parse HEAD)`,
+		`/bin/zsh -lc 'git push origin feature'`,
+	}
+	for _, cmd := range allow {
+		if reason, ok := sideEffectMatchReason(&core.InputRequest{Title: "Approve command", Details: cmd}); ok {
+			t.Errorf("%s: unexpected prompt (reason %q)", cmd, reason)
+		}
+	}
+}
+
+// TestShellScanUnwraps checks the parser on its own, without the literal backstop, so each
+// wrapper is really read (and `rm -r -f`, which the backstop's literal misses, is caught).
+func TestShellScanUnwraps(t *testing.T) {
+	for _, cmd := range []string{
+		`/bin/zsh -lc 'rm -r -f ~/proj'`,
+		`find . -name '*.o' | xargs -0 rm -r -f`,
+		`timeout -s KILL 5 rm -r -f build`,
+		`(rm -r -f build)`,
+		`{ rm -r -f build; }`,
+		`find . -exec rm -r -f {} +`,
+		`echo $(rm -r -f build)`,
+		"echo `rm -r -f build`",
+		`diff <(rm -r -f build) other`,
+		`ssh -p 22 deploy@host 'rm -r -f /srv/app'`,
+		`eval "rm -r -f build"`,
+		`if true; then rm -r -f build; fi`,
+		`nice -n 10 rm -r -f build`,
+		`git -C repo push --force-with-lease`,
+	} {
+		sc := &shellScan{vars: map[string]bool{}}
+		if _, ok := sc.scan(cmd); !ok {
+			t.Errorf("the parser should see the destructive command in %s", cmd)
+		}
+		if _, ok := sideEffectMatchReason(&core.InputRequest{Title: "Approve command", Details: cmd}); !ok {
+			t.Errorf("the guard should prompt for %s", cmd)
+		}
+	}
+}
+
 func TestRedactEventForPersistence(t *testing.T) {
 	ev := core.Event{
 		Type:     core.EventToolActivity,
