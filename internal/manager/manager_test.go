@@ -209,7 +209,7 @@ func TestManagerParallelAttentionSwitchAndKill(t *testing.T) {
 	if err := mgr.SetPermissionMode(t1.ID, core.PermAsk); err != nil {
 		t.Fatalf("SetPermissionMode: %v", err)
 	}
-	t2, err := mgr.SpawnParallel(t1.ID, "api-review", core.HarnessCodex)
+	t2, err := mgr.SpawnParallelInDir(t1.ID, "api-review", core.HarnessCodex, "", "", "")
 	if err != nil {
 		t.Fatalf("SpawnParallel: %v", err)
 	}

@@ -1664,16 +1664,10 @@ func applyHydratedItems(mt *managedTask, taskID, runID string, harness core.Harn
 }
 
 // SpawnParallel creates a sibling task sharing parentTask's working directory.
-func (m *Manager) SpawnParallel(parentTaskID, name string, harness core.Harness) (core.Task, error) {
-	return m.SpawnParallelWithOptions(parentTaskID, name, harness, "", "")
-}
 
 // SpawnParallelWithOptions creates a sibling task with optional model and reasoning effort overrides.
 // SpawnParallelWithOptions creates a child session linked to parentTaskID in the same cwd
 // with an explicit optional model and reasoning effort.
-func (m *Manager) SpawnParallelWithOptions(parentTaskID, name string, harness core.Harness, model, effort string) (core.Task, error) {
-	return m.SpawnParallelInDir(parentTaskID, name, harness, "", model, effort)
-}
 
 // SpawnParallelInDir creates a child session linked to parentTaskID, optionally in a custom
 // working directory (such as a fresh git worktree under .dxh/worktrees/).
@@ -5754,18 +5748,6 @@ func subagentsEqual(a, b []core.SubagentInfo) bool {
 
 // handoffSnapshot builds a task's handoff text from a copy of its state, without holding
 // m.mu while buildHandoffPrompt shells out to git.
-func (m *Manager) handoffSnapshot(taskID string) string {
-	m.mu.RLock()
-	mt, ok := m.tasks[taskID]
-	if !ok {
-		m.mu.RUnlock()
-		return ""
-	}
-	name, from, cwd := mt.task.Name, mt.task.ActiveHarness, mt.task.Cwd
-	timeline := append([]TimelineItem(nil), mt.timeline...)
-	m.mu.RUnlock()
-	return buildHandoffPrompt(name, from, cwd, timeline)
-}
 
 func (m *Manager) handoffTextSnapshot(taskID string) string {
 	m.mu.RLock()

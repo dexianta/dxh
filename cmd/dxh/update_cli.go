@@ -210,7 +210,7 @@ func runTUIUpdate(ctx context.Context, opts tui.UpdateOptions) (tui.UpdateResult
 	if cachePath != "" && opts.Automatic && opts.CheckOnly {
 		if latest, ok := readUpdateCheckCache(cachePath, time.Now()); ok {
 			cur := strings.TrimPrefix(strings.TrimSpace(core.Version), "v")
-			cmp, comparable := compareSemver(cur, latest)
+			cmp, comparable := core.CompareVersions(cur, latest)
 			return tui.UpdateResult{CurrentVersion: cur, LatestVersion: latest, UpToDate: !comparable || cmp >= 0, ExecutablePath: exePath}, nil
 		}
 	}
@@ -256,10 +256,6 @@ func writeUpdateCheckCache(path, latest string, now time.Time) {
 	if data, err := json.Marshal(updateCheckCache{Latest: latest, CheckedAt: now}); err == nil {
 		_ = discover.WriteFileAtomic(path, data)
 	}
-}
-
-func envWithReload(base []string, taskID, note string) []string {
-	return envWithReloadAlt(base, taskID, note, false)
 }
 
 func envWithReloadAlt(base []string, taskID, note string, keepAltScreen bool) []string {
@@ -330,7 +326,7 @@ func executeUpdateResult(ctx context.Context, cfg updateConfig) (updateResult, e
 		return updateResult{}, errors.New("release metadata returned empty tag_name")
 	}
 
-	cmp, comparable := compareSemver(curVer, latestVer)
+	cmp, comparable := core.CompareVersions(curVer, latestVer)
 	upToDate := false
 	if cfg.Automatic {
 		upToDate = !comparable || cmp >= 0
@@ -760,6 +756,3 @@ func refreshInstalledSkills(ctx context.Context, cfg updateConfig) {
 
 // compareSemver compares two strict numeric semver strings (with optional leading "v").
 // Returns (-1, true) if a < b, (0, true) if a == b, (1, true) if a > b, or (0, false) if malformed.
-func compareSemver(a, b string) (int, bool) {
-	return core.CompareVersions(a, b)
-}

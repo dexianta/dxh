@@ -4259,7 +4259,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				if len(fields) > 1 {
 					taskName = strings.Join(fields[1:], " ")
 				}
-				t, err := m.mgr.SpawnParallel(m.activeTaskID, taskName, h)
+				t, err := m.mgr.SpawnParallelInDir(m.activeTaskID, taskName, h, "", "", "")
 				if err != nil {
 					m.setErrorToast("Spawn error: " + err.Error())
 					return m, nil
@@ -6444,13 +6444,6 @@ func (m *Model) orderedSidebarSnapshots() []sidebarItem {
 
 func (m *Model) sidebarActive() bool {
 	return m.showSidebar && m.width >= 76 && m.height >= 12
-}
-
-func (m *Model) sidebarWidth() int {
-	if !m.sidebarActive() {
-		return 0
-	}
-	return m.floatingBoxWidth()
 }
 
 func (m *Model) viewChat() string {

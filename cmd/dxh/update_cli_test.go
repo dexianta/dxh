@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/dexianta/dxh/internal/core"
 )
 
 func buildTestTarGz(t *testing.T, binName string, content []byte) []byte {
@@ -58,9 +60,9 @@ func TestCompareSemver(t *testing.T) {
 		{"0.1.x", "0.1.0", 0, false},
 	}
 	for _, tc := range cases {
-		got, ok := compareSemver(tc.a, tc.b)
+		got, ok := core.CompareVersions(tc.a, tc.b)
 		if ok != tc.wantOK || got != tc.want {
-			t.Fatalf("compareSemver(%q, %q) = (%d, %v), want (%d, %v)", tc.a, tc.b, got, ok, tc.want, tc.wantOK)
+			t.Fatalf("core.CompareVersions(%q, %q) = (%d, %v), want (%d, %v)", tc.a, tc.b, got, ok, tc.want, tc.wantOK)
 		}
 	}
 }
@@ -404,7 +406,7 @@ func TestEnvWithReloadReplacesAndSetsVars(t *testing.T) {
 		"DXH_RELOAD_NOTE=old-note",
 		"HOME=/tmp/home",
 	}
-	got := envWithReload(base, "task-42", "✓ Updated dxh v0.1.0 → v0.2.0")
+	got := envWithReloadAlt(base, "task-42", "✓ Updated dxh v0.1.0 → v0.2.0", false)
 
 	found := map[string]int{}
 	values := map[string]string{}

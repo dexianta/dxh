@@ -84,8 +84,6 @@ type timelineRenderCache struct {
 	prefixSels       []selLine
 	prefixInTurn     bool
 	prefixTurnClosed bool
-	prefixTurnNum    int
-	prefixPrevHarn   core.Harness
 	prefixCloseMeta  string
 	mdCache          map[mdCacheKey]mdCacheEntry
 }

@@ -156,7 +156,7 @@ func PreflightFork(ctx context.Context, cwd string) (ForkPreflight, error) {
 		pf.Branch = br
 	}
 	if origin, err := runGitReadOnly(ctx, pf.WorktreeTop, "remote", "get-url", "origin"); err == nil {
-		pf.OriginURL = normalizeOriginURL(origin)
+		pf.OriginURL = NormalizeOriginURL(origin)
 	}
 	if pf.HasCommits {
 		pf.RootCommit = resolveFirstRootCommit(ctx, pf.WorktreeTop)
@@ -854,9 +854,6 @@ func (m *Manager) AllLinkedNativeKeys() map[string]bool {
 }
 
 // NormalizeOriginURL normalizes a git remote URL for cross-machine repo matching.
-func NormalizeOriginURL(raw string) string {
-	return normalizeOriginURL(raw)
-}
 
 // ForkHandoffInput configures BuildForkHandoff.
 type ForkHandoffInput struct {
@@ -1249,7 +1246,7 @@ func resolveFirstRootCommit(ctx context.Context, dir string) string {
 	return lines[0]
 }
 
-func normalizeOriginURL(raw string) string {
+func NormalizeOriginURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimSuffix(s, "/")
 	s = strings.TrimSuffix(s, ".git")

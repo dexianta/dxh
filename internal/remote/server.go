@@ -1049,21 +1049,3 @@ func writeWSJSON(ctx context.Context, conn *websocket.Conn, v any) error {
 	}
 	return conn.Write(ctx, websocket.MessageText, b)
 }
-
-func trySendJSON(ch chan []byte, v any) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return
-	}
-	trySendBytes(ch, b)
-}
-
-func trySendBytes(ch chan []byte, b []byte) {
-	if ch == nil {
-		return
-	}
-	select {
-	case ch <- b:
-	default:
-	}
-}
