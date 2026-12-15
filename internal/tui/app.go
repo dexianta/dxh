@@ -15,6 +15,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
@@ -8860,15 +8861,25 @@ func shortenPath(p string) string {
 	return filepath.Clean(p)
 }
 
-func truncateLeft(s string, maxRunes int) string {
-	if maxRunes <= 1 {
+// truncateLeft keeps the end of s within maxCols display cells, eliding the start with "…".
+func truncateLeft(s string, maxCols int) string {
+	if maxCols <= 1 {
 		return ""
 	}
-	r := []rune(s)
-	if len(r) <= maxRunes {
+	if ansi.StringWidth(s) <= maxCols {
 		return s
 	}
-	return "…" + string(r[len(r)-(maxRunes-1):])
+	r := []rune(s)
+	i, cols := len(r), 0
+	for i > 0 {
+		rw := ansi.StringWidth(string(r[i-1]))
+		if cols+rw > maxCols-1 {
+			break
+		}
+		cols += rw
+		i--
+	}
+	return "…" + string(r[i:])
 }
 
 func truncateStyledHints(maxW int, styled string) string {

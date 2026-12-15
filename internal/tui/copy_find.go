@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 
 	"github.com/dexianta/dxh/internal/manager"
@@ -75,7 +76,7 @@ func replyCopyHitsFor(visible []string, copies []replyCopyTarget, topIdx int, st
 		if !ok || (stickyHeader && i < 2) {
 			continue
 		}
-		plain := []rune(stripANSISimple(line))
+		plain := []rune(ansi.Strip(line))
 		col, x := -1, 0
 		for _, r := range plain {
 			if string(r) == replyCopyIcon {
@@ -228,52 +229,12 @@ func (m *Model) findMatchingLineIndices(snap manager.TaskSnapshot, query string)
 		return proseLines, nil
 	}
 	for i := len(proseLines) - 1; i >= 0; i-- {
-		plain := strings.ToLower(stripANSISimple(proseLines[i]))
+		plain := strings.ToLower(ansi.Strip(proseLines[i]))
 		if strings.Contains(plain, q) {
 			matches = append(matches, i)
 		}
 	}
 	return proseLines, matches
-}
-
-// stripANSISimple removes CSI and OSC escape sequences for plain-text search matching.
-func stripANSISimple(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] == '\x1b' && i+1 < len(s) {
-			if s[i+1] == '[' {
-				j := i + 2
-				for j < len(s) && !((s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= 'a' && s[j] <= 'z')) {
-					j++
-				}
-				if j < len(s) {
-					j++
-				}
-				i = j
-				continue
-			}
-			if s[i+1] == ']' {
-				j := i + 2
-				for j < len(s) {
-					if s[j] == '\x07' {
-						j++
-						break
-					}
-					if s[j] == '\x1b' && j+1 < len(s) && s[j+1] == '\\' {
-						j += 2
-						break
-					}
-					j++
-				}
-				i = j
-				continue
-			}
-		}
-		b.WriteByte(s[i])
-		i++
-	}
-	return b.String()
 }
 
 func (m *Model) syncFindScroll() {
@@ -371,7 +332,7 @@ func markFindMatches(lines []string, query string, activeMatchOrdinal int) []str
 	copy(out, lines)
 	ord := 0
 	for i := len(out) - 1; i >= 0; i-- {
-		plain := strings.ToLower(stripANSISimple(out[i]))
+		plain := strings.ToLower(ansi.Strip(out[i]))
 		if !strings.Contains(plain, q) {
 			continue
 		}

@@ -7,6 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dexianta/dxh/internal/pixel"
 )
@@ -263,7 +264,7 @@ func (m *Model) clearPixelCanvasRect() {
 // pixelRowClear reports whether a rendered row is blank from column maxCol rightward, so
 // the HUD can sit there without hiding a single character of conversation.
 func pixelRowClear(line string, maxCol int) bool {
-	plain := strings.TrimRight(stripANSISimple(line), " ")
+	plain := strings.TrimRight(ansi.Strip(line), " ")
 	return lipgloss.Width(plain) <= maxCol
 }
 

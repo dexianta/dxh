@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
@@ -1529,16 +1530,29 @@ func wrapPlainJoins(text string, width int) ([]string, []selJoin) {
 		for _, w := range words {
 			if cur == "" {
 				cur = w
-			} else if utf8.RuneCountInString(cur)+1+utf8.RuneCountInString(w) <= width {
+			} else if ansi.StringWidth(cur)+1+ansi.StringWidth(w) <= width {
 				cur += " " + w
 			} else {
 				flush(cur, joinSpace)
 				cur = w
 			}
-			for utf8.RuneCountInString(cur) > width {
-				r := []rune(cur)
-				flush(string(r[:width]), joinTight)
-				cur = string(r[width:])
+			// A word wider than the line breaks at the last whole character that fits; widths
+			// are display cells, so CJK and emoji (two cells each) don't overflow.
+			for ansi.StringWidth(cur) > width {
+				head, cols := 0, 0
+				for i, r := range cur {
+					if rw := ansi.StringWidth(string(r)); cols+rw > width {
+						head = i
+						break
+					} else {
+						cols += rw
+					}
+				}
+				if head == 0 {
+					_, head = utf8.DecodeRuneInString(cur) // never stall on one over-wide character
+				}
+				flush(cur[:head], joinTight)
+				cur = cur[head:]
 			}
 		}
 		if cur != "" {
@@ -1558,6 +1572,10 @@ func truncateDisplay(s string, maxCols int) string {
 	}
 	if lipgloss.Width(s) <= maxCols {
 		return s
+	}
+	if strings.Contains(s, "\x1b") {
+		// Styled text: cut by visible cells and keep its escape sequences whole.
+		return clipANSIWidth(s, maxCols-1) + "…"
 	}
 	var b strings.Builder
 	cols := 0
