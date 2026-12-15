@@ -1,11 +1,9 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/dexianta/dxh/internal/peer"
 	"github.com/dexianta/dxh/internal/store"
@@ -66,38 +64,26 @@ func runPeerCLI(args []string, out io.Writer) error {
 		}
 		defer st.Close()
 
-		var targets []store.PeerRecord
+		name := ""
 		if len(args) > 1 {
-			p, err := st.GetPeerByName(args[1])
-			if err != nil {
-				return fmt.Errorf("peer %q not found", args[1])
-			}
-			targets = append(targets, *p)
-		} else {
-			peers, err := st.ListPeers()
-			if err != nil {
-				return err
-			}
-			targets = peers
+			name = args[1]
 		}
-		if len(targets) == 0 {
+		results, err := peer.PingPeers(st, name)
+		if err != nil {
+			return err
+		}
+		if len(results) == 0 {
 			fmt.Fprintln(out, "No registered peers to ping.")
 			return nil
 		}
-		cl := peer.NewClient()
-		for _, p := range targets {
-			if p.URL == "" {
-				fmt.Fprintf(out, "  %-14s inbound-only (no outbound URL)\n", p.Name)
-				continue
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			t0 := time.Now()
-			info, err := cl.Info(ctx, p)
-			cancel()
-			if err != nil {
-				fmt.Fprintf(out, "  ✗ %-14s %v\n", p.Name, err)
-			} else {
-				fmt.Fprintf(out, "  ✓ %-14s v%s (%s, %v)\n", p.Name, strings.TrimPrefix(info.DXHVersion, "v"), p.URL, time.Since(t0).Round(time.Millisecond))
+		for _, r := range results {
+			switch {
+			case r.InboundOnly():
+				fmt.Fprintf(out, "  %-14s inbound-only (no outbound URL)\n", r.Peer.Name)
+			case r.Err != nil:
+				fmt.Fprintf(out, "  ✗ %-14s %v\n", r.Peer.Name, r.Err)
+			default:
+				fmt.Fprintf(out, "  ✓ %-14s v%s (%s, %v)\n", r.Peer.Name, r.Version, r.Peer.URL, r.Latency)
 			}
 		}
 		return nil

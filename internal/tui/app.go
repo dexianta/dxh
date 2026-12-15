@@ -15,6 +15,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
@@ -4289,7 +4290,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				if len(fields) > 1 {
 					taskName = strings.Join(fields[1:], " ")
 				}
-				t, err := m.mgr.SpawnParallel(m.activeTaskID, taskName, h)
+				t, err := m.mgr.SpawnParallelInDir(m.activeTaskID, taskName, h, "", "", "")
 				if err != nil {
 					m.setErrorToast("Spawn error: " + err.Error())
 					return m, nil
@@ -5001,7 +5002,7 @@ func (m *Model) openForkModal(sourceTaskID string, sourceSession *discover.Sessi
 	if cwd == "" {
 		return nil
 	}
-	return forkPreflightCmd(m.newForkPreflightSeq, expandUserPath(cwd))
+	return forkPreflightCmd(m.newForkPreflightSeq, core.ExpandHome(cwd))
 }
 
 func (m *Model) openNewTaskModal(parallel bool, parentID, fallbackCwd string) {
@@ -5255,7 +5256,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		name := strings.TrimSpace(string(m.newName))
 		rawCwd := strings.TrimSpace(string(m.newCwd))
-		cwd := expandUserPath(rawCwd)
+		cwd := core.ExpandHome(rawCwd)
 		createdDir := false
 		if cwd != "" && !(m.newIsParallel && m.newParentID != "") {
 			if st, statErr := os.Stat(cwd); statErr != nil {
@@ -5422,7 +5423,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.newPeerDestIdx = 0
 				if m.newPeerIdx > 0 {
 					m.newForkPreflightSeq++
-					cwd := expandUserPath(strings.TrimSpace(string(m.newCwd)))
+					cwd := core.ExpandHome(strings.TrimSpace(string(m.newCwd)))
 					return m, m.peerResolveRepoCmd(m.newForkPreflightSeq, m.newPeerNames[m.newPeerIdx], cwd)
 				}
 			}
@@ -6478,13 +6479,6 @@ func (m *Model) orderedSidebarSnapshots() []sidebarItem {
 
 func (m *Model) sidebarActive() bool {
 	return m.showSidebar && m.width >= 76 && m.height >= 12
-}
-
-func (m *Model) sidebarWidth() int {
-	if !m.sidebarActive() {
-		return 0
-	}
-	return m.floatingBoxWidth()
 }
 
 func (m *Model) viewChat() string {
@@ -7636,7 +7630,7 @@ func (m *Model) renderInlineNewTaskPanel(width int) []string {
 	rawDirStr := strings.TrimSpace(string(m.newCwd))
 	willCreateTag := ""
 	if rawDirStr != "" && !strings.HasSuffix(rawDirStr, string(filepath.Separator)) {
-		if expanded := expandUserPath(rawDirStr); expanded != "" {
+		if expanded := core.ExpandHome(rawDirStr); expanded != "" {
 			if _, err := os.Stat(expanded); errors.Is(err, os.ErrNotExist) {
 				willCreateTag = " " + styleToolOK.Render("(will create)")
 			}
@@ -8895,15 +8889,25 @@ func shortenPath(p string) string {
 	return filepath.Clean(p)
 }
 
-func truncateLeft(s string, maxRunes int) string {
-	if maxRunes <= 1 {
+// truncateLeft keeps the end of s within maxCols display cells, eliding the start with "…".
+func truncateLeft(s string, maxCols int) string {
+	if maxCols <= 1 {
 		return ""
 	}
-	r := []rune(s)
-	if len(r) <= maxRunes {
+	if ansi.StringWidth(s) <= maxCols {
 		return s
 	}
-	return "…" + string(r[len(r)-(maxRunes-1):])
+	r := []rune(s)
+	i, cols := len(r), 0
+	for i > 0 {
+		rw := ansi.StringWidth(string(r[i-1]))
+		if cols+rw > maxCols-1 {
+			break
+		}
+		cols += rw
+		i--
+	}
+	return "…" + string(r[i:])
 }
 
 func truncateStyledHints(maxW int, styled string) string {

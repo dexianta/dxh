@@ -229,39 +229,16 @@ func formatUsageReset(resetsAt time.Time, now time.Time) string {
 	return fmt.Sprintf("resets in %dd %dh (%s)", days, hours, resetsAt.Local().Format("Mon Jan 02"))
 }
 
-func formatCompactTokens(n int64) string {
-	switch {
-	case n >= 1_000_000_000:
-		return fmt.Sprintf("%.1fB", float64(n)/1_000_000_000)
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
-	case n >= 1_000:
-		return fmt.Sprintf("%.0fk", float64(n)/1_000)
-	default:
-		return fmt.Sprintf("%d", n)
-	}
-}
-
 func formatBucketBrief(b core.LocalUsageBucket) string {
 	tok := b.InputTokens + b.OutputTokens + b.CacheTokens
 	if tok == 0 && b.Sessions == 0 && b.CostUSD < 0.01 {
 		return ""
 	}
-	s := fmt.Sprintf("%s tok · %d sess", formatCompactTokens(tok), b.Sessions)
+	s := fmt.Sprintf("%s tok · %d sess", core.CompactTokens(tok), b.Sessions)
 	if b.CostUSD >= 0.01 {
 		s += fmt.Sprintf(" · $%.2f", b.CostUSD)
 	}
 	return s
-}
-
-func isFiveHourWindow(w core.UsageWindow) bool {
-	low := strings.ToLower(strings.TrimSpace(w.Label))
-	return low == "5h" || (w.WindowMins > 0 && w.WindowMins <= 360 && !strings.Contains(low, " "))
-}
-
-func isWeeklyWindow(w core.UsageWindow) bool {
-	low := strings.ToLower(strings.TrimSpace(w.Label))
-	return low == "weekly" || low == "7d" || (w.WindowMins >= 9000 && w.WindowMins <= 11520 && !strings.Contains(low, " "))
 }
 
 func renderUsageWindowRow(label string, w *core.UsageWindow, fallbackMsg, localBrief string, barW, width int, now time.Time) string {
@@ -389,10 +366,10 @@ func (m *Model) renderInlineUsagePanel(width int) []string {
 		for i := range wins {
 			w := wins[i]
 			switch {
-			case win5h == nil && isFiveHourWindow(w):
+			case win5h == nil && w.IsFiveHour():
 				wCopy := w
 				win5h = &wCopy
-			case winWeekly == nil && isWeeklyWindow(w):
+			case winWeekly == nil && w.IsWeekly():
 				wCopy := w
 				winWeekly = &wCopy
 			default:

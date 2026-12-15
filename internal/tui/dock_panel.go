@@ -12,6 +12,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
@@ -182,49 +183,17 @@ func readTailTextFile(path string, maxBytes int64, maxLines int) ([]string, erro
 // stripANSIForDock strips raw ANSI escapes from background command logs so they never
 // corrupt the TUI layout or terminal state.
 func stripANSIForDock(s string) string {
+	s = ansi.Strip(s)
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] == '\x1b' && i+1 < len(s) {
-			if s[i+1] == '[' {
-				j := i + 2
-				for j < len(s) && !((s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= 'a' && s[j] <= 'z')) {
-					j++
-				}
-				if j < len(s) {
-					j++
-				}
-				i = j
-				continue
-			}
-			if s[i+1] == ']' {
-				j := i + 2
-				for j < len(s) {
-					if s[j] == '\x07' {
-						j++
-						break
-					}
-					if s[j] == '\x1b' && j+1 < len(s) && s[j+1] == '\\' {
-						j += 2
-						break
-					}
-					j++
-				}
-				i = j
-				continue
-			}
-		}
-		if s[i] == '\t' {
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\t':
 			b.WriteString("  ")
-			i++
-			continue
+		case c < 0x20: // other control bytes would corrupt the layout
+		default:
+			b.WriteByte(c)
 		}
-		if s[i] < 0x20 {
-			i++
-			continue
-		}
-		b.WriteByte(s[i])
-		i++
 	}
 	return b.String()
 }

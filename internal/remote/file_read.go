@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 )
 
@@ -153,7 +154,7 @@ func canonicalAllowedRoots(roots []string) []string {
 	seen := make(map[string]struct{}, len(roots))
 	out := make([]string, 0, len(roots))
 	for _, r := range roots {
-		r = expandHomePath(strings.TrimSpace(r))
+		r = core.ExpandHome(strings.TrimSpace(r))
 		if r == "" {
 			continue
 		}
@@ -255,7 +256,7 @@ func resolveReadablePath(ctx context.Context, cleanPath, baseCwd string, allowed
 
 	// Only accept baseCwd if it itself resolves inside an allowed root.
 	effectiveBase := ""
-	if baseCwd = expandHomePath(strings.TrimSpace(baseCwd)); baseCwd != "" {
+	if baseCwd = core.ExpandHome(strings.TrimSpace(baseCwd)); baseCwd != "" {
 		if vb, err := validateReadableTarget(baseCwd, roots); err == nil {
 			effectiveBase = vb
 		}
@@ -264,7 +265,7 @@ func resolveReadablePath(ctx context.Context, cleanPath, baseCwd string, allowed
 		effectiveBase = roots[0]
 	}
 
-	p := expandHomePath(cleanPath)
+	p := core.ExpandHome(cleanPath)
 	if filepath.IsAbs(p) {
 		p = filepath.Clean(p)
 		if _, err := os.Stat(p); err != nil {
@@ -281,7 +282,7 @@ func resolveReadablePath(ctx context.Context, cleanPath, baseCwd string, allowed
 	// Match against paths recently referenced in the active task (helps bare basenames like "agent.go").
 	normSuffix := "/" + filepath.ToSlash(filepath.Clean(p))
 	for _, hint := range recentPaths {
-		hp := expandHomePath(hint)
+		hp := core.ExpandHome(hint)
 		if !filepath.IsAbs(hp) {
 			hp = filepath.Join(effectiveBase, hp)
 		}
@@ -361,7 +362,7 @@ func readFileForRemote(ctx context.Context, rawPath, baseCwd string, allowedRoot
 		return nil, err
 	}
 	rel := resolved
-	if cwd := expandHomePath(strings.TrimSpace(baseCwd)); cwd != "" {
+	if cwd := core.ExpandHome(strings.TrimSpace(baseCwd)); cwd != "" {
 		if realCwd, err := filepath.EvalSymlinks(cwd); err == nil && realCwd != "" {
 			cwd = realCwd
 		}

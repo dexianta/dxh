@@ -332,7 +332,7 @@ func fetchCodexUsage(ctx context.Context, cached core.ProviderUsage) core.Provid
 		u.Source = "cached"
 	}
 	if len(u.Windows) == 0 && err != nil && !isMissingBinaryErr(err) {
-		u.Note = "Codex limits unavailable (" + truncateSimple(err.Error(), 40) + ")"
+		u.Note = "Codex limits unavailable (" + core.Truncate(err.Error(), 40) + ")"
 	}
 	return u
 }
@@ -806,7 +806,7 @@ func fetchAgyUsage(ctx context.Context, cached core.ProviderUsage) core.Provider
 	}
 	if len(u.Windows) == 0 {
 		if err != nil && !isMissingBinaryErr(err) {
-			u.Note = "Agy limits unavailable (" + truncateSimple(err.Error(), 40) + ")"
+			u.Note = "Agy limits unavailable (" + core.Truncate(err.Error(), 40) + ")"
 		} else {
 			u.Note = "Exact 5h/weekly % in native agy (Ctrl+O → /usage)"
 		}
@@ -893,16 +893,6 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-func truncateSimple(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	if maxLen <= 1 {
-		return s[:maxLen]
-	}
-	return s[:maxLen-1] + "…"
 }
 
 func absDuration(d time.Duration) time.Duration {

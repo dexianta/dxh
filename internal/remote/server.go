@@ -466,14 +466,14 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(reg.ClientSecret) == "" {
-		sec, err := randomToken(24)
+		sec, err := core.RandomToken(24)
 		if err != nil {
 			return
 		}
 		reg.ClientSecret = sec
 	}
 	if strings.TrimSpace(reg.ReconnectSecret) == "" {
-		sec, err := randomToken(24)
+		sec, err := core.RandomToken(24)
 		if err != nil {
 			return
 		}
@@ -678,7 +678,7 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 			return nil, nil, errors.New("server tunnel limit reached")
 		}
 		for range 8 {
-			cand, err := randomToken(8)
+			cand, err := core.RandomToken(8)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -867,7 +867,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cid, err := randomToken(8)
+	cid, err := core.RandomToken(8)
 	if err != nil {
 		return
 	}
@@ -1048,22 +1048,4 @@ func writeWSJSON(ctx context.Context, conn *websocket.Conn, v any) error {
 		return err
 	}
 	return conn.Write(ctx, websocket.MessageText, b)
-}
-
-func trySendJSON(ch chan []byte, v any) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return
-	}
-	trySendBytes(ch, b)
-}
-
-func trySendBytes(ch chan []byte, b []byte) {
-	if ch == nil {
-		return
-	}
-	select {
-	case ch <- b:
-	default:
-	}
 }

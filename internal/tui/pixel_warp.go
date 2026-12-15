@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 
 	"github.com/dexianta/dxh/internal/core"
@@ -174,7 +175,7 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 // rendered line (with a column of air either side), clear of the floating cards, and wholly
 // outside the row's text span — so a label is drawn whole or not at all.
 func labelFits(line string, col, n, width int, blocked func(x int) bool) bool {
-	plain := stripANSISimple(line)
+	plain := ansi.Strip(line)
 	runes := []rune(plain)
 	if lipgloss.Width(plain) != len(runes) {
 		return false

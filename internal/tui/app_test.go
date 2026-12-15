@@ -348,7 +348,7 @@ func TestTUILayoutInvariantsAndVisualFrames(t *testing.T) {
 	dir := t.TempDir()
 	t1, _ := mgr.CreateTask("auth-refactor", core.HarnessAgy, dir)
 	_ = mgr.SetPermissionMode(t1.ID, core.PermAsk)
-	_, _ = mgr.SpawnParallel(t1.ID, "api-review", core.HarnessCodex)
+	_, _ = mgr.SpawnParallelInDir(t1.ID, "api-review", core.HarnessCodex, "", "", "")
 
 	_ = mgr.SendPrompt(t1.ID, "Check why token refresh races when two requests hit at once.")
 
@@ -1654,23 +1654,6 @@ func TestBelowComposerDrawersUpExitsBackUp(t *testing.T) {
 }
 
 func TestGitStatusUnreadFloatCopyAndFind(t *testing.T) {
-	// 1. parseGitPorcelainBranch covers clean, dirty, detached, and initial commit states.
-	for _, tc := range []struct {
-		raw        string
-		wantBranch string
-		wantDirty  bool
-	}{
-		{"## main...origin/main\n", "main", false},
-		{"## feat/ducklake...origin/feat/ducklake\n M internal/tui/app.go\n", "feat/ducklake", true},
-		{"## HEAD (no branch)\n?? tmp.txt\n", "detached", true},
-		{"## No commits yet on main\n", "main", false},
-	} {
-		b, d := parseGitPorcelainBranch(tc.raw)
-		if b != tc.wantBranch || d != tc.wantDirty {
-			t.Fatalf("parseGitPorcelainBranch(%q) = (%q, %v), want (%q, %v)", tc.raw, b, d, tc.wantBranch, tc.wantDirty)
-		}
-	}
-
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -2543,7 +2526,7 @@ func TestFolderBarCreateNewFolderAndStartSession(t *testing.T) {
 	if m.mode != modeNewTask || m.newField != 4 {
 		t.Fatalf("expected '+' on folder bar to open modeNewTask at Dir field (4), got mode=%v field=%d", m.mode, m.newField)
 	}
-	if got := expandUserPath(string(m.newCwd)); got != filepath.Clean(baseRoot) {
+	if got := core.ExpandHome(string(m.newCwd)); got != filepath.Clean(baseRoot) {
 		t.Fatalf("expected Dir prefilled with parent base %q, got %q", baseRoot, string(m.newCwd))
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -2562,7 +2545,7 @@ func TestFolderBarCreateNewFolderAndStartSession(t *testing.T) {
 		t.Fatalf("expected Enter on unmatched folder name to open modeNewTask, got %v", m.mode)
 	}
 	wantNewDir := filepath.Join(baseRoot, "gamma")
-	if got := expandUserPath(string(m.newCwd)); got != wantNewDir {
+	if got := core.ExpandHome(string(m.newCwd)); got != wantNewDir {
 		t.Fatalf("expected newCwd=%q, got %q (raw=%q)", wantNewDir, got, string(m.newCwd))
 	}
 	newView := m.View()

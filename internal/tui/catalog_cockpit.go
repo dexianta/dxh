@@ -153,22 +153,6 @@ func inArchivedFolder(cwd string, archived map[string]time.Time) bool {
 	return ok
 }
 
-func expandUserPath(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return ""
-	}
-	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "~\\") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			if p == "~" {
-				return filepath.Clean(home)
-			}
-			return filepath.Clean(filepath.Join(home, p[2:]))
-		}
-	}
-	return filepath.Clean(p)
-}
-
 func (m *Model) defaultNewFolderBase() string {
 	home, _ := os.UserHomeDir()
 	homeClean := ""

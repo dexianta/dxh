@@ -1,8 +1,6 @@
 package remote
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"time"
 
@@ -242,13 +240,5 @@ type TaskView struct {
 
 // GenerateHostToken returns a fresh 192-bit URL-safe random host auth code.
 func GenerateHostToken() (string, error) {
-	return randomToken(24)
-}
-
-func randomToken(numBytes int) (string, error) {
-	b := make([]byte, numBytes)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
+	return core.RandomToken(24)
 }

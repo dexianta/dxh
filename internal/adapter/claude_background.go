@@ -394,7 +394,7 @@ func claudeToolActivity(name string, input json.RawMessage) string {
 		for _, k := range []string{"command", "file_path", "pattern", "path", "url", "query", "description"} {
 			if v, ok := in[k].(string); ok && strings.TrimSpace(v) != "" {
 				arg := strings.SplitN(strings.TrimSpace(v), "\n", 2)[0]
-				return name + " " + truncateRunes(arg, 60)
+				return name + " " + core.Truncate(arg, 60)
 			}
 		}
 	}
@@ -424,12 +424,4 @@ func claudeToolResultText(content json.RawMessage) string {
 		}
 	}
 	return b.String()
-}
-
-func truncateRunes(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max-1]) + "…"
 }

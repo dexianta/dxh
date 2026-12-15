@@ -827,11 +827,10 @@ func runUsage(args []string) error {
 		var extras []core.UsageWindow
 		for _, w := range wins {
 			wCopy := w
-			low := strings.ToLower(strings.TrimSpace(w.Label))
 			switch {
-			case win5h == nil && (low == "5h" || (w.WindowMins > 0 && w.WindowMins <= 360 && !strings.Contains(low, " "))):
+			case win5h == nil && w.IsFiveHour():
 				win5h = &wCopy
-			case winWeekly == nil && (low == "weekly" || low == "7d" || (w.WindowMins >= 9000 && w.WindowMins <= 11520 && !strings.Contains(low, " "))):
+			case winWeekly == nil && w.IsWeekly():
 				winWeekly = &wCopy
 			default:
 				extras = append(extras, wCopy)
@@ -889,11 +888,11 @@ func runUsage(args []string) error {
 		tok7d := u.Local7d.InputTokens + u.Local7d.OutputTokens + u.Local7d.CacheTokens
 		act5h := ""
 		if tok5h > 0 || u.Local5h.Sessions > 0 {
-			act5h = fmt.Sprintf("%s tok · %d sess", formatTokensCLI(tok5h), u.Local5h.Sessions)
+			act5h = fmt.Sprintf("%s tok · %d sess", core.CompactTokens(tok5h), u.Local5h.Sessions)
 		}
 		act7d := ""
 		if tok7d > 0 || u.Local7d.Sessions > 0 || u.Local7d.CostUSD >= 0.01 {
-			act7d = fmt.Sprintf("%s tok · %d sess", formatTokensCLI(tok7d), u.Local7d.Sessions)
+			act7d = fmt.Sprintf("%s tok · %d sess", core.CompactTokens(tok7d), u.Local7d.Sessions)
 			if u.Local7d.CostUSD >= 0.01 {
 				act7d += fmt.Sprintf(" · $%.2f", u.Local7d.CostUSD)
 			}
@@ -910,17 +909,4 @@ func runUsage(args []string) error {
 		}
 	}
 	return nil
-}
-
-func formatTokensCLI(n int64) string {
-	switch {
-	case n >= 1_000_000_000:
-		return fmt.Sprintf("%.1fB", float64(n)/1_000_000_000)
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
-	case n >= 1_000:
-		return fmt.Sprintf("%.0fk", float64(n)/1_000)
-	default:
-		return fmt.Sprintf("%d", n)
-	}
 }

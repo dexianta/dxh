@@ -148,7 +148,7 @@ func probeAgyTranscriptActivity(path string, age time.Duration) (bool, string) {
 			return false, ""
 		}
 		if _, desc, _, ok := parseAgyBgTaskStart(last.Content); ok && desc != "" {
-			return true, "Bg · " + compactOneLine(desc, 48)
+			return true, "Bg · " + core.OneLine(desc, 48)
 		}
 		return true, "External · working…"
 	}
@@ -221,7 +221,7 @@ func detectAgyPendingBgTask(rows []agyActivityRow, transcriptAge time.Duration) 
 			label = label[slash+1:]
 		}
 	}
-	return true, "Bg · " + compactOneLine(label, 48)
+	return true, "Bg · " + core.OneLine(label, 48)
 }
 
 func extractAgyPendingBgTasks(rows []agyActivityRow, transcriptMod time.Time, transcriptAge time.Duration) []core.BgTaskInfo {

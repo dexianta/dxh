@@ -921,7 +921,7 @@ func claudeTaskNotificationNote(status, description, summary string) string {
 	if label == "" {
 		label = "background task"
 	}
-	label = truncateRunes(label, 80)
+	label = core.Truncate(label, 80)
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "completed", "":
 		return "Background task finished · " + label

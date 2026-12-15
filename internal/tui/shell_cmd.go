@@ -13,6 +13,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dexianta/dxh/internal/manager"
 )
@@ -125,7 +126,7 @@ func defaultShellRunner(ctx context.Context, cwd, command string) shellRunResult
 }
 
 func cleanShellOutput(raw string) string {
-	s := stripANSISimple(raw)
+	s := ansi.Strip(raw)
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
 	return strings.TrimRight(s, "\n")

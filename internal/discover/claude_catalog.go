@@ -211,22 +211,22 @@ func parseClaudeSessionInfo(path string, modTime time.Time) claudeSessionInfo {
 		sess.SessionID = tailID
 	}
 	sess.Model = model
-	sess.PromptPreview = compactOneLine(LastUserPrompt(core.HarnessClaude, path), promptPreviewLimit)
+	sess.PromptPreview = core.OneLine(LastUserPrompt(core.HarnessClaude, path), promptPreviewLimit)
 	if sess.PromptPreview == "" && firstUserText != "" {
-		sess.PromptPreview = compactOneLine(genuinePrompt(firstUserText), promptPreviewLimit)
+		sess.PromptPreview = core.OneLine(genuinePrompt(firstUserText), promptPreviewLimit)
 	}
 
 	switch {
 	case customTitle != "":
-		sess.Title = compactOneLine(customTitle, 80)
+		sess.Title = core.OneLine(customTitle, 80)
 	case headCustomTitle != "":
-		sess.Title = compactOneLine(headCustomTitle, 80)
+		sess.Title = core.OneLine(headCustomTitle, 80)
 	case summaryTitle != "":
-		sess.Title = compactOneLine(summaryTitle, 80)
+		sess.Title = core.OneLine(summaryTitle, 80)
 	case headSummary != "":
-		sess.Title = compactOneLine(headSummary, 80)
+		sess.Title = core.OneLine(headSummary, 80)
 	case firstUserText != "":
-		sess.Title = compactOneLine(firstUserText, 80)
+		sess.Title = core.OneLine(firstUserText, 80)
 	default:
 		return claudeSessionInfo{}
 	}

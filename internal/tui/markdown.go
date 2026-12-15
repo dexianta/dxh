@@ -1538,11 +1538,3 @@ func renderMarkdownTable(header []string, aligns []tableAlign, rows [][]string, 
 
 // stripInlineMarkdownToPlain converts markdown text into clean single-line plain text
 // (stripping **bold**, `code`, [label](url), etc.) for compact 1-line previews.
-func stripInlineMarkdownToPlain(s string) string {
-	runs := parseInlineMarkdown(s, mdStylePlain)
-	var b strings.Builder
-	for _, r := range runs {
-		b.WriteString(r.text)
-	}
-	return b.String()
-}

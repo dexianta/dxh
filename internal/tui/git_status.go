@@ -110,27 +110,3 @@ func parseGitPorcelainV2(out string) (branch, hash string, dirty bool) {
 	}
 	return branch, hash, dirty
 }
-
-func parseGitPorcelainBranch(out string) (branch string, dirty bool) {
-	lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
-	for i, line := range lines {
-		if i == 0 && strings.HasPrefix(line, "## ") {
-			head := strings.TrimSpace(strings.TrimPrefix(line, "## "))
-			head = strings.TrimPrefix(head, "No commits yet on ")
-			head = strings.TrimPrefix(head, "Initial commit on ")
-			if idx := strings.Index(head, "..."); idx >= 0 {
-				head = head[:idx]
-			}
-			if strings.HasPrefix(head, "HEAD ") || head == "HEAD" {
-				branch = "detached"
-			} else {
-				branch = strings.TrimSpace(head)
-			}
-			continue
-		}
-		if strings.TrimSpace(line) != "" {
-			dirty = true
-		}
-	}
-	return branch, dirty
-}

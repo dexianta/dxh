@@ -1032,13 +1032,6 @@ func defaultPermOptions() []core.InputOption {
 	}
 }
 
-func (c *CodexAdapter) onExit(err error) {
-	c.mu.Lock()
-	gen := c.launchGen
-	c.mu.Unlock()
-	c.onExitGen(gen, err)
-}
-
 func (c *CodexAdapter) onExitGen(gen uint64, err error) {
 	c.mu.Lock()
 	if gen != c.launchGen || c.cmd == nil || c.fallbackAllowed {

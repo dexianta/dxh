@@ -147,6 +147,24 @@ func TestDirectTailscaleTLSAndRelayIndependence(t *testing.T) {
 	}
 	_ = badConn.CloseNow()
 
+	// 2b. …and an empty one; while today's phones, which send the derived token, get in.
+	for _, c := range []struct {
+		token string
+		want  string
+	}{{"", "auth_err"}, {DeriveRelayAuthToken(secret), "auth_ok"}} {
+		conn, _, err := websocket.Dial(ctx, directWSURL, &websocket.DialOptions{HTTPClient: insecureClient})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth", Token: c.token}); err != nil {
+			t.Fatal(err)
+		}
+		if got := readClientEnvelope(t, conn, 3*time.Second); got.Type != c.want {
+			t.Fatalf("direct auth with token %q: want %s, got %+v", c.token, c.want, got)
+		}
+		_ = conn.CloseNow()
+	}
+
 	// 3. Direct TLS endpoint accepts valid token and serves full protocol.
 	directConn, _, err := websocket.Dial(ctx, directWSURL, &websocket.DialOptions{HTTPClient: insecureClient})
 	if err != nil {

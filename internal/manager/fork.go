@@ -156,7 +156,7 @@ func PreflightFork(ctx context.Context, cwd string) (ForkPreflight, error) {
 		pf.Branch = br
 	}
 	if origin, err := runGitReadOnly(ctx, pf.WorktreeTop, "remote", "get-url", "origin"); err == nil {
-		pf.OriginURL = normalizeOriginURL(origin)
+		pf.OriginURL = NormalizeOriginURL(origin)
 	}
 	if pf.HasCommits {
 		pf.RootCommit = resolveFirstRootCommit(ctx, pf.WorktreeTop)
@@ -854,9 +854,6 @@ func (m *Manager) AllLinkedNativeKeys() map[string]bool {
 }
 
 // NormalizeOriginURL normalizes a git remote URL for cross-machine repo matching.
-func NormalizeOriginURL(raw string) string {
-	return normalizeOriginURL(raw)
-}
 
 // ForkHandoffInput configures BuildForkHandoff.
 type ForkHandoffInput struct {
@@ -914,10 +911,10 @@ func BuildForkHandoff(in ForkHandoffInput) string {
 			b.WriteString("## Conversation history\n")
 			for _, item := range msgs {
 				if item.Kind == "user" {
-					txt := rewriteSourcePaths(truncateLine(item.Text, 600), in.SourceTop, in.TargetTop)
+					txt := rewriteSourcePaths(core.OneLine(item.Text, 600), in.SourceTop, in.TargetTop)
 					fmt.Fprintf(&b, "- User: %s\n", txt)
 				} else {
-					txt := rewriteSourcePaths(truncateLine(item.Text, 1200), in.SourceTop, in.TargetTop)
+					txt := rewriteSourcePaths(core.OneLine(item.Text, 1200), in.SourceTop, in.TargetTop)
 					hName := string(item.Harness)
 					if hName == "" {
 						hName = fromLabel
@@ -932,7 +929,7 @@ func BuildForkHandoff(in ForkHandoffInput) string {
 			}
 			b.WriteString("\n## Recent tool actions\n")
 			for _, item := range lastTurnTools {
-				info := rewriteSourcePaths(truncateLine(item.Tool.Info, 160), in.SourceTop, in.TargetTop)
+				info := rewriteSourcePaths(core.OneLine(item.Tool.Info, 160), in.SourceTop, in.TargetTop)
 				fmt.Fprintf(&b, "- Tool [%s] %s %s\n", item.Tool.Status, item.Tool.Name, info)
 			}
 		}
@@ -1249,7 +1246,7 @@ func resolveFirstRootCommit(ctx context.Context, dir string) string {
 	return lines[0]
 }
 
-func normalizeOriginURL(raw string) string {
+func NormalizeOriginURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimSuffix(s, "/")
 	s = strings.TrimSuffix(s, ".git")
