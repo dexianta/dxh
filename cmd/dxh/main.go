@@ -28,10 +28,18 @@ import (
 	"github.com/dexianta/dxh/internal/tui"
 )
 
+func isGlobalFlag(arg string) bool {
+	switch arg {
+	case "-h", "--help", "-v", "--version":
+		return true
+	}
+	return false
+}
+
 func main() {
 	core.InitDefaultLog()
-	if len(os.Args) < 2 {
-		if err := runTUI(); err != nil {
+	if len(os.Args) < 2 || (strings.HasPrefix(os.Args[1], "-") && !isGlobalFlag(os.Args[1])) {
+		if err := runTUI(os.Args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "dxh error: %v\n", err)
 			os.Exit(1)
 		}
@@ -136,7 +144,7 @@ func printUsage() {
 	fmt.Println(`dxh — Dexian Harness (unified prose-first TUI for agy, codex, and claude)
 
 Usage:
-  dxh                                       Launch the interactive TUI (ideal inside tmux)
+  dxh [--db <path>] [--no-attach]           Launch the interactive TUI (attaches to existing tmux dxh if running)
   dxh sessions [--json]                     List live sessions in the running dxh TUI (alias: ps)
   dxh read <session> [--limit N] [--json]   Read recent turns from another dxh session
   dxh send <session> <msg...> [--no-wait]   Send a message to another session (waits by default)
@@ -183,7 +191,32 @@ Probe flags:
   --timeout duration     Overall timeout (default: 60s)`)
 }
 
-func runTUI() error {
+type tuiOptions struct {
+	dbPath   string
+	noAttach bool
+}
+
+func parseTUIFlags(args []string) (tuiOptions, error) {
+	var opts tuiOptions
+	fs := flag.NewFlagSet("dxh", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&opts.dbPath, "db", "", "Path to an isolated SQLite database")
+	fs.BoolVar(&opts.noAttach, "no-attach", false, "Do not auto-attach to an already-running tmux dxh session")
+	if err := fs.Parse(args); err != nil {
+		return opts, err
+	}
+	if fs.NArg() > 0 {
+		return opts, fmt.Errorf("unexpected argument %q (run `dxh --help` for usage)", fs.Arg(0))
+	}
+	opts.dbPath = strings.TrimSpace(opts.dbPath)
+	return opts, nil
+}
+
+func runTUI(args []string) error {
+	opts, err := parseTUIFlags(args)
+	if err != nil {
+		return err
+	}
 	inheritedAltScreen := os.Getenv(tui.EnvReloadAltScreen) == "1"
 	if inheritedAltScreen {
 		_ = os.Unsetenv(tui.EnvReloadAltScreen)
@@ -197,18 +230,50 @@ func runTUI() error {
 		}
 	}()
 
-	dbPath, err := store.DefaultDBPath()
+	defaultDBPath, err := store.DefaultDBPath()
 	if err != nil {
 		return err
 	}
-	releaseLock, sole, confirmedLock := acquireExclusiveTUILock(dbPath)
+	dbPath := defaultDBPath
+	customDB := false
+	if opts.dbPath != "" {
+		dbPath, err = filepath.Abs(opts.dbPath)
+		if err != nil {
+			return err
+		}
+		customDB = filepath.Clean(dbPath) != filepath.Clean(defaultDBPath)
+	}
+
+	releaseLock, sole, confirmedLock, lockOwner := acquireExclusiveTUILock(dbPath)
+	if !sole && inheritedAltScreen {
+		// Brief grace window right after /reload in case the exec'd predecessor's fd is still closing.
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for !sole && time.Now().Before(deadline) {
+			time.Sleep(25 * time.Millisecond)
+			releaseLock, sole, confirmedLock, lockOwner = acquireExclusiveTUILock(dbPath)
+		}
+	}
+	if !sole {
+		if !opts.noAttach && tryAttachExistingTmux(lockOwner) {
+			return nil
+		}
+		return errors.New(formatAlreadyRunningMessage(dbPath, lockOwner))
+	}
+
 	st, err := store.Open(dbPath)
 	if err != nil {
 		releaseLock()
 		return err
 	}
 
-	mgr, err := manager.New(st, manager.DefaultStatusPath())
+	statusPath := manager.DefaultStatusPath()
+	sockPath := bridge.DefaultSocketPath()
+	if customDB {
+		statusPath = ""
+		sockPath = filepath.Join(filepath.Dir(dbPath), "bridge.sock")
+	}
+
+	mgr, err := manager.New(st, statusPath)
 	if err != nil {
 		_ = st.Close()
 		releaseLock()
@@ -217,7 +282,7 @@ func runTUI() error {
 
 	// Start the local cross-harness bridge socket (~/.dxh/bridge.sock) used by
 	// both `dxh sessions/read/send/spawn` CLI commands and `dxh mcp`.
-	srv, bridgeNotice := startBridge(mgr, bridge.DefaultSocketPath())
+	srv, bridgeNotice := startBridge(mgr, sockPath)
 
 	var model *tui.Model
 	var stopSlowOnce sync.Once
@@ -254,9 +319,6 @@ func runTUI() error {
 	model = tui.NewModel(mgr)
 	model.SetExclusiveLock(confirmedLock)
 	model.SeedPixel(uint32(time.Now().UnixNano())) // each launch's /pixel scenes differ in small details
-	if !sole {
-		bridgeNotice = strings.TrimSpace("Another dxh TUI is already running on " + shortHomeDir(dbPath) + "; sessions are not shared between the two. " + bridgeNotice)
-	}
 	if bridgeNotice != "" {
 		model.SetStartupNotice(bridgeNotice)
 	}

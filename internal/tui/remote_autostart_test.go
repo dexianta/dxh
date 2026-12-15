@@ -47,11 +47,20 @@ func TestRemoteControlComesBackAfterReloadWithSameLink(t *testing.T) {
 	}
 
 	m1 := NewModel(mgr)
+	m1.SetExclusiveLock(true)
 	m1.executeRemoteCommand("on")
 	link := waitRemoteShare(t, m1)
 	m1.Close() // /reload or quit: the TUI goes away with remote control on
 
+	// A secondary instance without exclusive lock must NOT auto-start remote control.
+	mNoLock := NewModel(mgr)
+	mNoLock.SetExclusiveLock(false)
+	if mNoLock.remoteAutostartCmd() != nil || mNoLock.remoteAgent != nil {
+		t.Fatalf("instance without exclusive lock must not auto-start remote control")
+	}
+
 	m2 := NewModel(mgr)
+	m2.SetExclusiveLock(true)
 	if m2.remoteAutostartCmd() == nil {
 		t.Fatalf("remote control should restart on its own after a reload")
 	}
@@ -62,6 +71,7 @@ func TestRemoteControlComesBackAfterReloadWithSameLink(t *testing.T) {
 	// An explicit off sticks and revokes the link.
 	m2.executeRemoteCommand("off")
 	m3 := NewModel(mgr)
+	m3.SetExclusiveLock(true)
 	if m3.remoteAutostartCmd() != nil || m3.remoteAgent != nil {
 		t.Fatalf("after /remote-control off, remote control must not come back on restart")
 	}

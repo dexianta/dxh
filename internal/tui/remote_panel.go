@@ -163,8 +163,10 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 
 // remoteAutostartCmd restarts remote control at startup if it was on when dxh last exited
 // (including /reload), reusing the saved identity so the phone reconnects on its own.
+// Only the confirmed exclusive lock holder may auto-start remote control so a secondary
+// instance never steals the host's relay tunnel or direct Tailscale port.
 func (m *Model) remoteAutostartCmd() tea.Cmd {
-	if m.remoteAgent != nil || m.mgr == nil {
+	if m.remoteAgent != nil || m.mgr == nil || !m.hasExclusiveLock {
 		return nil
 	}
 	mode := strings.TrimSpace(m.mgr.Setting(remoteAutostartKey))
