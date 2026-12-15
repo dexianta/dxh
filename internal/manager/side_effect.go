@@ -94,54 +94,175 @@ func looksLikeFilePathToken(s, word string) bool {
 	return strings.Contains(s, "/"+word) || strings.Contains(s, word+"/") || strings.Contains(s, word+".")
 }
 
-// matchDangerousShellCommand splits a shell command line into simple command segments and
-// inspects tokenized argv for destructive invocations (`rm -rf` variants, `git push --force`).
+// matchDangerousShellCommand looks for destructive invocations (`rm -rf` variants,
+// `git push --force`) in a shell command line. It reads the line the way a shell would:
+// simple command segments, then each one's argv. It also looks inside wrappers (sudo, env,
+// timeout, xargs, nice, …), `sh/bash/zsh -c '…'` strings, `eval`, `ssh host '…'`,
+// `find … -exec`, subshells `( … )` and `{ …; }`, and command substitutions `$( … )`,
+// backticks and `<( … )`. So `/bin/zsh -lc 'rm -rf x'` (how codex runs everything) is
+// caught, while `rm -rf "$D"` on a `D=$(mktemp -d)` of the same line is not.
+//
+// Whatever the parser can't read is caught by a backstop on the literal text: an
+// `rm -rf`/`rm -fr` it didn't clear as a temp cleanup, or any `git push --force`/`-f`,
+// still prompts. When in doubt, the guard prompts rather than auto-approves.
 func matchDangerousShellCommand(cmdLine string) (string, bool) {
 	if strings.TrimSpace(cmdLine) == "" {
 		return "", false
 	}
-	mktempVars := make(map[string]bool)
+	sc := &shellScan{vars: make(map[string]bool)}
 	for _, m := range reMktempVar.FindAllStringSubmatch(cmdLine, -1) {
 		if len(m) > 1 {
-			mktempVars[m[1]] = true
+			sc.vars[m[1]] = true
 		}
 	}
+	if reason, ok := sc.scan(cmdLine); ok {
+		return reason, true
+	}
+	if len(reRmRFLiteral.FindAllStringIndex(cmdLine, -1)) > sc.safeRms {
+		return "rm -rf", true
+	}
+	if reGitPushForceLiteral.MatchString(cmdLine) {
+		return "git push --force", true
+	}
+	return "", false
+}
 
-	segments := splitShellSegments(cmdLine)
-	for _, seg := range segments {
-		toks := tokenizeShellSegment(seg)
+var (
+	reRmRFLiteral         = regexp.MustCompile(`(?i)\brm\s+-(?:rf|fr)\b`)
+	reGitPushForceLiteral = regexp.MustCompile(`(?i)\bgit\b[^\n;&|]*\bpush\b[^\n;&|]*\s(?:--force(?:-with-lease)?\b|-f\b)`)
+)
+
+// shellScan walks a command line and what it wraps. safeRms counts the `rm -rf`s it cleared
+// as temp cleanups, which the literal backstop then allows for.
+type shellScan struct {
+	vars    map[string]bool // variables set from mktemp on the line
+	safeRms int
+	depth   int
+}
+
+// maxShellDepth bounds nested wrappers (bash -c "sh -c '…'"); deeper text is left to the
+// literal backstop.
+const maxShellDepth = 6
+
+func (sc *shellScan) scan(cmdLine string) (string, bool) {
+	if sc.depth >= maxShellDepth {
+		return "", false
+	}
+	sc.depth++
+	defer func() { sc.depth-- }()
+	for _, inner := range commandSubstitutions(cmdLine) {
+		if reason, ok := sc.scan(inner); ok {
+			return reason, true
+		}
+	}
+	for _, seg := range splitShellSegments(cmdLine) {
+		toks := trimShellGrouping(tokenizeShellSegment(seg))
 		if len(toks) == 0 {
 			continue
 		}
-		// Unwrap trap '...' EXIT / sh -c '...' inner commands.
-		if toks[0] == "trap" && len(toks) >= 2 {
-			if reason, ok := matchDangerousShellCommandWithVars(toks[1], mktempVars); ok {
-				return reason, true
+		// trap '…' EXIT runs its first argument as a command.
+		if toks[0] == "trap" {
+			if len(toks) >= 2 {
+				if reason, ok := sc.scan(toks[1]); ok {
+					return reason, true
+				}
 			}
 			continue
 		}
-		if reason, ok := inspectShellTokens(toks, mktempVars); ok {
+		if reason, ok := sc.inspect(toks); ok {
 			return reason, true
 		}
 	}
 	return "", false
 }
 
-func matchDangerousShellCommandWithVars(cmdLine string, mktempVars map[string]bool) (string, bool) {
-	for _, seg := range splitShellSegments(cmdLine) {
-		toks := tokenizeShellSegment(seg)
-		if len(toks) == 0 {
-			continue
-		}
-		if reason, ok := inspectShellTokens(toks, mktempVars); ok {
-			return reason, true
+// commandSubstitutions returns the insides of `$( … )`, `<( … )`, `>( … )` and backticks,
+// outside single quotes (where a shell doesn't expand them).
+func commandSubstitutions(s string) []string {
+	var out []string
+	inSingle := false
+	for i := 0; i < len(s); i++ {
+		switch ch := s[i]; {
+		case ch == '\\' && !inSingle:
+			i++
+		case ch == '\'':
+			inSingle = !inSingle
+		case inSingle:
+		case ch == '`':
+			if end := strings.IndexByte(s[i+1:], '`'); end >= 0 {
+				out = append(out, s[i+1:i+1+end])
+				i += end + 1
+			}
+		case (ch == '$' || ch == '<' || ch == '>') && i+1 < len(s) && s[i+1] == '(':
+			depth := 0
+			for j := i + 1; j < len(s); j++ {
+				if s[j] == '(' {
+					depth++
+				} else if s[j] == ')' {
+					depth--
+					if depth == 0 {
+						out = append(out, s[i+2:j])
+						i = j
+						break
+					}
+				}
+			}
 		}
 	}
-	return "", false
+	return out
 }
 
-func inspectShellTokens(toks []string, mktempVars map[string]bool) (string, bool) {
-	// Skip leading env assignments (FOO=bar) and wrappers (sudo, env, command, noglob, timeout).
+// trimShellGrouping drops the grouping a segment can carry: `(`/`{` before the command (or
+// stuck to it) and `)`/`}` after its last argument.
+func trimShellGrouping(toks []string) []string {
+	for len(toks) > 0 && (toks[0] == "(" || toks[0] == "{" || toks[0] == "((") {
+		toks = toks[1:]
+	}
+	if len(toks) > 0 {
+		toks[0] = strings.TrimLeft(toks[0], "({")
+	}
+	for len(toks) > 0 && (toks[len(toks)-1] == ")" || toks[len(toks)-1] == "}") {
+		toks = toks[:len(toks)-1]
+	}
+	if n := len(toks); n > 0 {
+		toks[n-1] = strings.TrimRight(toks[n-1], ")}")
+		if toks[n-1] == "" {
+			toks = toks[:n-1]
+		}
+	}
+	return toks
+}
+
+// shellBase is a command word without its directory (/bin/rm → rm).
+func shellBase(t string) string {
+	if slash := strings.LastIndexByte(t, '/'); slash >= 0 {
+		return t[slash+1:]
+	}
+	return t
+}
+
+// skipFlags returns the index of the first non-flag token from i, stepping over a value for
+// each flag in valued (e.g. sudo -u root).
+func skipFlags(toks []string, i int, valued ...string) int {
+	for i < len(toks) && strings.HasPrefix(toks[i], "-") && toks[i] != "-" {
+		flag := toks[i]
+		i++
+		if flag == "--" {
+			break
+		}
+		for _, v := range valued {
+			if flag == v && i < len(toks) {
+				i++
+				break
+			}
+		}
+	}
+	return i
+}
+
+func (sc *shellScan) inspect(toks []string) (string, bool) {
+	// Step over env assignments (FOO=bar), shell keywords and wrappers that run the rest of
+	// their argv as a command.
 	i := 0
 	for i < len(toks) {
 		t := toks[i]
@@ -149,18 +270,60 @@ func inspectShellTokens(toks []string, mktempVars map[string]bool) (string, bool
 			i++
 			continue
 		}
-		switch t {
-		case "sudo", "env", "command", "builtin", "noglob", "nohup", "exec":
+		switch shellBase(t) {
+		case "then", "else", "do", "if", "elif", "while", "until", "!", "time":
 			i++
-			// Skip short flags on sudo/env (e.g. sudo -u root, env -i).
-			for i < len(toks) && strings.HasPrefix(toks[i], "-") {
-				flag := toks[i]
-				i++
-				if t == "sudo" && (flag == "-u" || flag == "-g" || flag == "-C") && i < len(toks) {
-					i++
-				}
+			continue
+		case "sudo":
+			i = skipFlags(toks, i+1, "-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t")
+			continue
+		case "env":
+			i = skipFlags(toks, i+1, "-u", "-C", "-S")
+			continue
+		case "command", "builtin", "noglob", "nohup", "exec", "caffeinate", "unbuffer", "chronic":
+			i = skipFlags(toks, i+1)
+			continue
+		case "nice", "ionice", "stdbuf":
+			i = skipFlags(toks, i+1, "-n", "-c", "-i", "-o", "-e", "-p")
+			continue
+		case "timeout", "gtimeout":
+			i = skipFlags(toks, i+1, "-s", "-k", "--signal", "--kill-after")
+			if i < len(toks) {
+				i++ // the duration
 			}
 			continue
+		case "xargs", "gxargs":
+			i = skipFlags(toks, i+1, "-n", "-L", "-P", "-I", "-d", "-E", "-s", "-a", "-J", "-R", "-S")
+			continue
+		case "watch":
+			i = skipFlags(toks, i+1, "-n", "-d")
+			continue
+		case "sh", "bash", "zsh", "dash", "ksh", "mksh", "fish":
+			// sh -c 'cmd' / zsh -lc 'cmd': the first operand after a flag cluster with c.
+			hasC := false
+			j := i + 1
+			for j < len(toks) && strings.HasPrefix(toks[j], "-") && !strings.HasPrefix(toks[j], "--") {
+				if strings.ContainsRune(toks[j][1:], 'c') {
+					hasC = true
+				}
+				j++
+				if toks[j-1] == "-o" && j < len(toks) {
+					j++ // sh -o option
+				}
+			}
+			if hasC && j < len(toks) {
+				return sc.scan(toks[j])
+			}
+			return "", false // a script file: its contents aren't in the request
+		case "eval":
+			return sc.scan(strings.Join(toks[i+1:], " "))
+		case "ssh":
+			// ssh [opts] host cmd…: the remote command runs in the remote shell.
+			j := skipFlags(toks, i+1, "-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-E", "-e", "-I", "-m", "-O", "-Q", "-S", "-W", "-w", "-B")
+			if j+1 < len(toks) {
+				return sc.scan(strings.Join(toks[j+1:], " "))
+			}
+			return "", false
 		}
 		break
 	}
@@ -168,11 +331,7 @@ func inspectShellTokens(toks []string, mktempVars map[string]bool) (string, bool
 		return "", false
 	}
 
-	cmd := toks[i]
-	// Strip path prefix (e.g. /bin/rm -> rm).
-	if slash := strings.LastIndexByte(cmd, '/'); slash >= 0 {
-		cmd = cmd[slash+1:]
-	}
+	cmd := shellBase(toks[i])
 	args := toks[i+1:]
 
 	switch cmd {
@@ -209,10 +368,27 @@ func inspectShellTokens(toks []string, mktempVars map[string]bool) (string, bool
 			targets = append(targets, a)
 		}
 		if recursive && force {
-			if len(targets) > 0 && allSafeTempCleanupTargets(targets, mktempVars) {
+			if len(targets) > 0 && allSafeTempCleanupTargets(targets, sc.vars) {
+				sc.safeRms++
 				return "", false
 			}
 			return "rm -rf", true
+		}
+
+	case "find":
+		// find … -exec cmd … ; / + runs cmd on every match.
+		for k := 0; k < len(args); k++ {
+			switch args[k] {
+			case "-exec", "-execdir", "-ok", "-okdir":
+				end := k + 1
+				for end < len(args) && args[end] != ";" && args[end] != "+" {
+					end++
+				}
+				if reason, ok := sc.inspect(args[k+1 : end]); ok {
+					return reason, true
+				}
+				k = end
+			}
 		}
 
 	case "git":

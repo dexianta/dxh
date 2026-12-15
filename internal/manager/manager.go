@@ -2868,6 +2868,8 @@ func isDeadAdapterError(err error) bool {
 		"process exited",
 		"file already closed",
 		"stdin closed",
+		"not running", // agy/codex: "… adapter not running" once the process is gone
+		"closing",     // claude: "claude adapter closing"
 	} {
 		if strings.Contains(low, marker) {
 			return true
@@ -3097,7 +3099,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 }
 
 func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd, model, effort, nativeID string, ad adapter.Adapter, prompt string, attachments []core.Attachment) {
-	defer core.RecoverPanic("manager.dispatchPrompt")
+	defer core.CrashOnPanic("manager.dispatchPrompt")
 
 	var err error
 	if ad == nil {
@@ -3222,8 +3224,14 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 	}
 }
 
+// pumpEventHook runs inside the pump's locked section for every event; tests only.
+var pumpEventHook func(core.Event)
+
 func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adapter.Adapter) {
-	defer core.RecoverPanic("manager.pumpEvents")
+	// held tracks whether this goroutine holds m.mu, so a panic can release it before the
+	// cleanup below (which takes m.mu) runs: otherwise the pump deadlocks on itself while
+	// panicking, and every other caller blocks on m.mu behind it.
+	held := false
 	var textBuf strings.Builder
 	var detectedBgConflictID string
 
@@ -3286,6 +3294,19 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		})
 	}
 
+	// A bug in the pump crashes dxh loudly (logged with its stack) rather than leaving the
+	// task half-updated with no pump reading its adapter. Registered last, so it runs first:
+	// it releases m.mu before the cleanup above needs it.
+	defer func() {
+		if r := recover(); r != nil {
+			if held {
+				m.mu.Unlock()
+			}
+			core.LogPanic("manager.pumpEvents", r)
+			panic(r)
+		}
+	}()
+
 	events := ad.Events()
 	for {
 		var ev core.Event
@@ -3308,13 +3329,18 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		}
 
 		m.mu.Lock()
+		held = true
 		mt, ok := m.tasks[taskID]
 		if !ok || mt.liveAdapter != ad {
+			held = false
 			m.mu.Unlock()
 			persistTextChunk(takeTextChunk())
 			return
 		}
 
+		if pumpEventHook != nil {
+			pumpEventHook(ev) // tests only
+		}
 		persistNow := false
 		var flushedChunk string
 		var runSessionToSave string
@@ -3549,7 +3575,8 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 					if err := a.Respond(ctx, core.InputDecision{RequestID: req.ID, Action: "allow_once"}); err != nil {
 						core.LogWarn("auto-approve Respond failed", "task", taskID, "req_id", req.ID, "err", err)
 						m.mu.Lock()
-						if cur, ok := m.tasks[taskID]; ok && cur.liveAdapter == a {
+						// Show it to the user instead, unless the harness no longer holds it.
+						if cur, ok := m.tasks[taskID]; ok && cur.liveAdapter == a && !errors.Is(err, adapter.ErrNoPendingRequest) {
 							cur.addPending(&req)
 							cur.task.State = core.StateNeedsInput
 							note := pendingAttentionNote(cur.pendingInput)
@@ -3789,6 +3816,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				if uCopy.Harness == "" {
 					uCopy.Harness = harness
 				}
+				held = false
 				m.mu.Unlock()
 				m.RecordProviderUsage(uCopy)
 				continue
@@ -3815,6 +3843,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			persistNow = true
 		}
 
+		held = false
 		m.mu.Unlock()
 
 		if agyBgScanNeeded {
@@ -3827,6 +3856,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				foundBg = discover.DiscoverAgyBgTasks(trPath)
 			}
 			m.mu.Lock()
+			held = true
 			if cur, ok := m.tasks[taskID]; ok && cur.liveAdapter == ad {
 				if trPath != "" && cur.transcriptPath == "" {
 					cur.transcriptPath = trPath
@@ -3839,14 +3869,18 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				}
 				m.writeStatusFileLocked()
 			}
+			held = false
 			m.mu.Unlock()
 		}
 
 		if shouldSteerQueued {
 			m.mu.Lock()
+			held = true
 			if mt := m.tasks[taskID]; mt != nil && len(mt.queuedPrompts) > 0 && canSteerForBackgroundWorkLocked(mt) {
+				held = false // sendQueuedNowLocked releases it
 				_ = m.sendQueuedNowLocked(mt)
 			} else {
+				held = false
 				m.mu.Unlock()
 			}
 		}
@@ -3883,6 +3917,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 	var exitTaskToSave *core.Task
 	var nextQueuedAfterExit *queuedPrompt
 	m.mu.Lock()
+	held = true
 	if mt, ok := m.tasks[taskID]; ok && mt.liveAdapter == ad {
 		mt.liveAdapter = nil
 		mt.launching = false
@@ -3950,6 +3985,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			exitTaskToSave = &tCopy
 		}
 	}
+	held = false
 	m.mu.Unlock()
 	m.queueInflightSync() // the harness process is gone: nothing of it is in flight now
 	// Always close/reap the exited adapter so cmd.Wait() runs and pipes are released
@@ -4297,14 +4333,6 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 		mt.lastActivity = "Running..."
 	}
 	m.writeStatusFileLocked()
-	tCopy := mt.task
-	if answerEv != nil {
-		ansCopy := *answerEv
-		m.enqueuePersist(func() {
-			m.saveLatestTask(tCopy)
-			_, _ = m.store.AppendEvent(ansCopy)
-		})
-	}
 	m.mu.Unlock()
 
 	if answerEv != nil {
@@ -4315,21 +4343,67 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := ad.Respond(ctx, decision); err != nil {
-		// Restore the pending request if the adapter is still live so the prompt isn't lost.
 		m.mu.Lock()
-		if cur, ok := m.tasks[taskID]; ok && cur.liveAdapter == ad {
-			cur.restorePendingFront(pendingReq)
-			cur.task.State = core.StateNeedsInput
-			note := pendingAttentionNote(cur.pendingInput)
-			cur.task.AttentionNote = note
-			cur.lastActivity = "Needs input · " + note
-			m.writeStatusFileLocked()
+		if cur, ok := m.tasks[taskID]; ok {
+			if answerEv != nil {
+				// The answer never reached the harness: take it back out of the timeline (it
+				// was shown at once, but is only saved once delivered).
+				cur.dropTimelineUser(answerEv.Text, answerEv.Timestamp)
+			}
+			// Put the request back in front of the user if the harness still holds it, so the
+			// prompt isn't lost. One it no longer holds (withdrawn, already answered) can't be
+			// answered, so showing it again would leave the session stuck on it.
+			if cur.liveAdapter == ad && !errors.Is(err, adapter.ErrNoPendingRequest) {
+				cur.restorePendingFront(pendingReq)
+				cur.task.State = core.StateNeedsInput
+				note := pendingAttentionNote(cur.pendingInput)
+				cur.task.AttentionNote = note
+				cur.lastActivity = "Needs input · " + note
+				m.writeStatusFileLocked()
+			}
 		}
 		m.mu.Unlock()
 		m.notify(taskID, "state")
 		return err
 	}
+	if answerEv != nil {
+		ansCopy := *answerEv
+		m.mu.Lock()
+		var tCopy core.Task
+		if cur, ok := m.tasks[taskID]; ok {
+			tCopy = cur.task
+		}
+		m.mu.Unlock()
+		m.enqueuePersist(func() {
+			if tCopy.ID != "" {
+				m.saveLatestTask(tCopy)
+			}
+			_, _ = m.store.AppendEvent(ansCopy)
+		})
+	}
 	return nil
+}
+
+// dropTimelineUser removes the latest user item with exactly this text and time: an answer
+// shown at once whose delivery then failed.
+func (mt *managedTask) dropTimelineUser(text string, at time.Time) {
+	for i := len(mt.timeline) - 1; i >= 0; i-- {
+		it := mt.timeline[i]
+		if it.Kind == "user" && it.Text == text && it.Timestamp.Equal(at) {
+			mt.timeline = append(mt.timeline[:i], mt.timeline[i+1:]...)
+			shift := func(idx int) int {
+				switch {
+				case idx == i:
+					return -1
+				case idx > i:
+					return idx - 1
+				}
+				return idx
+			}
+			mt.streamTextIdx, mt.streamThinkIdx = shift(mt.streamTextIdx), shift(mt.streamThinkIdx)
+			return
+		}
+	}
 }
 
 func formatQuestionTimelineAnswer(req *core.InputRequest, decision core.InputDecision) string {
@@ -4751,8 +4825,8 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 }
 
 func (m *Manager) writeStatusFileLocked() {
-	if m.statusPath == "" {
-		return
+	if m.statusPath == "" || m.shuttingDown {
+		return // after Close the status line stays empty
 	}
 	var needs, running int
 	for _, mt := range m.tasks {
@@ -4977,6 +5051,11 @@ func (m *Manager) Close() {
 	// last tool call. Bounded so a wedged pump can't block quitting.
 	m.waitForPumps(pumpDrainTimeout)
 	m.closePersist()
+	// Status writes go through the persist queue, so one queued before Close can land after
+	// the empty write above. The queue is drained now: empty the status line for good.
+	if m.statusPath != "" {
+		_ = os.WriteFile(m.statusPath, []byte(""), 0o644)
+	}
 }
 
 // pumpDrainTimeout bounds how long Close waits for event pumps to flush.
@@ -5009,10 +5088,11 @@ const pumpNaturalDrain = 300 * time.Millisecond
 // watchExternalLoop polls dormant tasks' native transcript files every 1.5s via cheap os.Stat
 // so sessions actively running in another agy/claude/codex window update live in dxh.
 func (m *Manager) watchExternalLoop() {
-	defer core.RecoverPanic("manager.watchExternal")
+	defer core.CrashOnPanic("manager.watchExternal")
 	// Run the queue/cancel watchdog on an independent ticker so slow external transcript
 	// hydration never delays self-healing escalation.
-	core.SafeGo("manager.reconcileQueues", func() {
+	go func() {
+		defer core.CrashOnPanic("manager.reconcileQueues")
 		wt := time.NewTicker(1500 * time.Millisecond)
 		defer wt.Stop()
 		for {
@@ -5023,7 +5103,7 @@ func (m *Manager) watchExternalLoop() {
 				m.reconcileQueuesOnce()
 			}
 		}
-	})
+	}()
 
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
@@ -5707,9 +5787,9 @@ func (m *Manager) appendHandoffGitStatusAsync(taskID, runID, cwd string) {
 		return
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock() // a recovered panic must not leave m.mu held
 	mt, ok := m.tasks[taskID]
 	if !ok || mt.task.ActiveRunID != runID || mt.pendingHandoff == "" {
-		m.mu.Unlock()
 		return
 	}
 	mt.pendingHandoff += gitBlock
@@ -5718,7 +5798,6 @@ func (m *Manager) appendHandoffGitStatusAsync(taskID, runID, cwd string) {
 	m.enqueuePersist(func() {
 		m.saveLatestTask(t)
 	})
-	m.mu.Unlock()
 }
 
 // handoffGitTimeout bounds the best-effort `git status` in a handoff (huge repos, hung NFS).
