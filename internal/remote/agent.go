@@ -443,7 +443,7 @@ func (a *Agent) spawn(fn func()) {
 	a.connMu.Unlock()
 	go func() {
 		defer a.wg.Done()
-		defer core.RecoverPanic("remote.agent")
+		defer core.CrashOnPanic("remote.agent")
 		fn()
 	}()
 }
@@ -457,7 +457,7 @@ func (a *Agent) emitStatus() {
 
 func (a *Agent) connectLoop() {
 	defer a.wg.Done()
-	defer core.RecoverPanic("remote.connectLoop")
+	defer core.CrashOnPanic("remote.connectLoop") // a stopped loop would leave the phone link silently dead
 	const minBackoff = 600 * time.Millisecond
 	backoff := minBackoff
 	for {
