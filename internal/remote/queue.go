@@ -116,6 +116,16 @@ func (q *boundedQueue) PushJSON(v any, replaceableKey string) bool {
 	return q.Push(b, replaceableKey)
 }
 
+// Len is how many frames are waiting.
+func (q *boundedQueue) Len() int {
+	if q == nil {
+		return 0
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.items)
+}
+
 // Pop removes and returns the next queued frame.
 func (q *boundedQueue) Pop() ([]byte, bool) {
 	if q == nil {

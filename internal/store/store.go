@@ -870,6 +870,25 @@ func (s *Store) GetSetting(key string) (string, error) {
 	return val, err
 }
 
+// SettingKeysWithPrefix lists the non-empty settings whose key starts with prefix, the most
+// recently saved first.
+func (s *Store) SettingKeysWithPrefix(prefix string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT key FROM app_settings WHERE substr(key, 1, ?) = ? AND value != '' ORDER BY updated_at DESC`, len(prefix), prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, err
+		}
+		keys = append(keys, k)
+	}
+	return keys, rows.Err()
+}
+
 // SetSetting persists a global app setting value in SQLite.
 func (s *Store) SetSetting(key, value string) error {
 	key = strings.TrimSpace(key)

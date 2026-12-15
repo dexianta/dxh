@@ -131,6 +131,15 @@ Paste the relay URL and host code into your local dxh. It checks the connection 
 
 Run `/remote-server` with no arguments to view the saved setup link, then press `c` to copy it. Run `/remote-control` to create the separate phone link.
 
+The phone link survives restarts, `/reload`, dxh updates on either side, and relay moves. dxh keeps one link for every relay. When `/remote-server` switches to a new address while remote control is on, phones that are connected are told the new address and follow it. A phone that reaches dxh directly over Tailscale is offered the new address too.
+
+Give the relay an address that doesn't change, because a phone's home-screen app belongs to the address it was opened from:
+
+- **Tailscale Funnel** on the relay machine: `tailscale funnel --bg 8787` serves it at `https://<machine>.<tailnet>.ts.net`.
+- **A named Cloudflare tunnel** on your own domain.
+
+Avoid a `trycloudflare.com` quick tunnel: it gets a new random address every time it restarts. Run `dxh server` under launchd or systemd with KeepAlive, so it comes back after a crash or reboot.
+
 dxh refuses `http://` relays on other machines, because the host code and phone link secret would travel unencrypted. To accept that risk, for example on a trusted Tailscale network, add `insecure`: `/remote-server http://100.64.0.5:8787:your-host-code insecure`. You can also set `DXH_REMOTE_ALLOW_INSECURE=1`.
 
 ## Cross-Harness Delegation (CLI & MCP)

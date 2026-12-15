@@ -2143,6 +2143,22 @@ html.kb-open .composer-wrap {
     toastTimer = setTimeout(() => elToast.classList.remove('show'), 2600);
   }
 
+  // offerRelayMove: this app was opened from an older relay address than the one the host
+  // uses now (it may have reached the host directly over Tailscale). Offer to open the same
+  // link on the current address, once per address, so it keeps working when the old one goes.
+  function offerRelayMove(relayUrl) {
+    let origin = '';
+    try { origin = new URL(relayUrl).origin; } catch (_) { return; }
+    if (!origin || origin === location.origin || state.relayMoveOffered === origin || !tunnelId || !secret) return;
+    state.relayMoveOffered = origin;
+    const href = `${origin}/r/${tunnelId}#${secret}`;
+    elBanner.className = 'conn-banner';
+    elBanner.innerHTML = `<span>${esc('dxh now uses a new address. Open this link there so it keeps working.')}</span><button class="banner-btn" id="btnBannerMove" type="button">Open</button>`;
+    elBanner.style.display = 'flex';
+    const b = $('btnBannerMove');
+    if (b) b.onclick = () => { try { location.replace(href); } catch (_) {} };
+  }
+
   function setBanner(msg, isErr, showSwitch) {
     if (!msg) { elBanner.style.display = 'none'; elBanner.innerHTML = ''; return; }
     elBanner.className = 'conn-banner' + (isErr ? ' err' : '');
@@ -2742,7 +2758,20 @@ html.kb-open .composer-wrap {
         updateComposerState();
         break;
 
+      case 'relay_moved': {
+        // The host moved to another relay address with the same link: follow it there, so
+        // the secret lands in that address's storage and the link keeps working.
+        const link = parseRemoteLink(msg.share_url || '');
+        if (!link || link.tunnelId !== tunnelId || link.origin === location.origin) break;
+        state.moving = true;
+        clearDirectProbe();
+        setBanner('This dxh moved to a new address — opening it…', false);
+        setTimeout(() => { try { location.replace(link.href); } catch (_) {} }, 600);
+        break;
+      }
+
       case 'auth_err':
+        if (state.moving) break;
         if (isLinkGone(msg.error)) {
           state.revoked = true;
           clearDirectProbe();
@@ -2755,6 +2784,7 @@ html.kb-open .composer-wrap {
         break;
 
       case 'revoked':
+        if (state.moving) break;
         clearDirectProbe();
         if (isLinkGone(msg.reason)) {
           state.revoked = true;
@@ -2819,6 +2849,7 @@ html.kb-open .composer-wrap {
         }
         setBanner('', false);
         renderAll();
+        if (msg.relay_url) offerRelayMove(msg.relay_url);
         break;
 
       case 'task_update':
