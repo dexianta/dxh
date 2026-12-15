@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 )
@@ -67,7 +69,7 @@ func TestSubagentsGCCommand(t *testing.T) {
 		}
 		return cmd.Details
 	}
-	if !strings.Contains(help(), "Now: after 24h idle.") {
+	if !strings.HasPrefix(help(), "Now: after 24h idle.") {
 		t.Fatalf("help should show the default, got %q", help())
 	}
 	m.executeSlashCommand(manager.TaskSnapshot{}, "subagents", "gc off")
@@ -82,8 +84,38 @@ func TestSubagentsGCCommand(t *testing.T) {
 	if m.mgr.SubagentGCHours() != 12 || !m.toastErr {
 		t.Fatalf("a bad value must not change the window (hours %d, toast %q)", m.mgr.SubagentGCHours(), m.toast)
 	}
+	m.executeSlashCommand(manager.TaskSnapshot{}, "subagents", "gc 3000000")
+	if m.mgr.SubagentGCHours() != 12 || !m.toastErr {
+		t.Fatalf("a window past the cap must be refused (hours %d, toast %q)", m.mgr.SubagentGCHours(), m.toast)
+	}
 	m.executeSlashCommand(manager.TaskSnapshot{}, "subagents", "")
 	if !strings.Contains(m.toast, "after 12h idle") {
 		t.Fatalf("bare /subagents should show the setting, got %q", m.toast)
+	}
+}
+
+// TestSubagentsHelpRendersCurrentValue: Tab after /subagents shows the current window in the
+// dropdown as drawn, not just in the command's data.
+func TestSubagentsHelpRendersCurrentValue(t *testing.T) {
+	m := newSearchTestModel(t)
+	task, err := m.mgr.CreateTask("cmd-test", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mode = modeChat
+	m.activeTaskID = task.ID
+	if err := m.mgr.SetSubagentGCHours(36); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	for _, r := range "/subagents" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if got := string(m.inputRunes); got != "/subagents " {
+		t.Fatalf("Tab after /subagents gave %q", got)
+	}
+	if view := stripANSI(m.View()); !strings.Contains(view, "Now: after 36h idle") {
+		t.Fatalf("the /subagents help should show the current window:\n%s", view)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/dexianta/dxh/internal/manager"
 )
 
 // reportOpenSession tells the manager which session the TUI has open, so the sub-agent
@@ -45,7 +47,7 @@ func (m *Model) subagentsHelpDetails(details string) string {
 	if m.mgr == nil {
 		return details
 	}
-	return details + " Now: " + subagentGCLabel(m.mgr.SubagentGCHours()) + "."
+	return "Now: " + subagentGCLabel(m.mgr.SubagentGCHours()) + ". " + details
 }
 
 // setSubagentsCommand handles /subagents gc <hours>|off (no value shows the setting).
@@ -60,8 +62,8 @@ func (m *Model) setSubagentsCommand(args string) {
 	case "off", "0":
 	default:
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 0 {
-			m.setErrorToast("Usage: /subagents gc <hours>|off (e.g. /subagents gc 24)")
+		if err != nil || n < 0 || n > manager.MaxSubagentGCHours {
+			m.setErrorToast(fmt.Sprintf("Usage: /subagents gc <hours>|off, up to %d hours (e.g. /subagents gc 24)", manager.MaxSubagentGCHours))
 			return
 		}
 		hours = n

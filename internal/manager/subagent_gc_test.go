@@ -195,6 +195,24 @@ func TestSubagentGCKeepsBusyPinnedAndOpen(t *testing.T) {
 			f.with(id, func(mt *managedTask) { mt.queuedPrompts = []queuedPrompt{{text: "next"}} })
 		},
 		"running elsewhere": func(id string) { f.with(id, func(mt *managedTask) { mt.externalActive = true }) },
+		"running subagent": func(id string) {
+			f.with(id, func(mt *managedTask) {
+				mt.subagents = []core.SubagentInfo{{ID: "s1", Role: "explore", Status: "running"}}
+			})
+		},
+		"queued approval": func(id string) {
+			f.with(id, func(mt *managedTask) {
+				mt.pendingQueue = []*core.InputRequest{{ID: "q2", Kind: core.InputKindPermission, Title: "Run tests?"}}
+			})
+		},
+		"background conflict": func(id string) {
+			f.with(id, func(mt *managedTask) {
+				mt.pendingBgConflict = &claudeBgConflict{reqID: "r", bgID: "b", prompt: "go on"}
+			})
+		},
+		"launching":    func(id string) { f.with(id, func(mt *managedTask) { mt.launching = true }) },
+		"dispatching":  func(id string) { f.with(id, func(mt *managedTask) { mt.dispatchingQueued = true }) },
+		"interrupting": func(id string) { f.with(id, func(mt *managedTask) { mt.interruptingForQueue = true }) },
 		"stopped by restart": func(id string) {
 			f.mgr.mu.Lock()
 			defer f.mgr.mu.Unlock()
@@ -314,7 +332,21 @@ func TestSubagentGCSetting(t *testing.T) {
 		t.Fatalf("the notice should carry the window used (1h), got %dh", h)
 	}
 
-	for in, want := range map[string]int{"": 24, "off": 0, "0": 0, "12": 12, " 6 ": 6, "junk": 24, "-3": 0} {
+	// A huge window is capped, never overflowed into a negative one that sweeps everything.
+	other := f.task(parent, "other")
+	f.idleSince(other, gcNow.Add(-48*time.Hour))
+	if err := f.mgr.SetSubagentGCHours(3000000); err != nil {
+		t.Fatalf("SetSubagentGCHours: %v", err)
+	}
+	if h := f.mgr.SubagentGCHours(); h != MaxSubagentGCHours {
+		t.Fatalf("window = %dh, want the cap %d", h, MaxSubagentGCHours)
+	}
+	if n := f.mgr.SweepIdleSubagents(gcNow); n != 0 {
+		t.Fatalf("a huge window archived %d sub-agents", n)
+	}
+
+	for in, want := range map[string]int{"": 24, "off": 0, "0": 0, "12": 12, " 6 ": 6, "junk": 24, "-3": 0,
+		"8760": 8760, "3000000": MaxSubagentGCHours, "9999999999999": MaxSubagentGCHours} {
 		if got := parseSubagentGCHours(in); got != want {
 			t.Fatalf("parseSubagentGCHours(%q) = %d, want %d", in, got, want)
 		}
@@ -342,5 +374,40 @@ func TestSubagentGCRechecksBeforeArchiving(t *testing.T) {
 	}
 	if !f.present(woke) || !f.present(pinned) {
 		t.Fatalf("a sub-agent that woke up or got pinned mid-sweep must stay (woke %v, pinned %v)", f.present(woke), f.present(pinned))
+	}
+}
+
+// TestSubagentGCLoop: StartSubagentGC sweeps at startup and again when the window changes;
+// a manager that never started it (a CLI command's) sweeps nothing.
+func TestSubagentGCLoop(t *testing.T) {
+	oldDelay, oldInterval := subagentGCStartDelay, subagentGCInterval
+	subagentGCStartDelay, subagentGCInterval = 10*time.Millisecond, time.Hour
+	t.Cleanup(func() { subagentGCStartDelay, subagentGCInterval = oldDelay, oldInterval })
+
+	cli := newGCFixture(t)
+	cliChild := cli.task(cli.task("", "lead"), "helper")
+	cli.idleSince(cliChild, time.Now().Add(-48*time.Hour))
+
+	f := newGCFixture(t)
+	parent := f.task("", "lead")
+	stale := f.task(parent, "stale")
+	middling := f.task(parent, "middling")
+	f.idleSince(stale, time.Now().Add(-100*time.Hour))
+	f.idleSince(middling, time.Now().Add(-48*time.Hour))
+	if err := f.mgr.SetSubagentGCHours(72); err != nil {
+		t.Fatal(err)
+	}
+	<-f.mgr.subagentGCKick // only the startup sweep may archive "stale"
+	f.mgr.StartSubagentGC()
+	waitUntil(t, 2*time.Second, func() bool { return !f.present(stale) })
+	if !f.present(middling) {
+		t.Fatalf("the startup sweep used the wrong window")
+	}
+	if err := f.mgr.SetSubagentGCHours(24); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool { return !f.present(middling) })
+	if !cli.present(cliChild) {
+		t.Fatalf("a manager that never started the sweep archived a sub-agent")
 	}
 }

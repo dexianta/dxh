@@ -17,7 +17,14 @@ import (
 const (
 	subagentGCSettingKey   = "subagent_gc_hours"
 	defaultSubagentGCHours = 24
-	subagentGCInterval     = 10 * time.Minute
+	// MaxSubagentGCHours (a year) keeps the window a sane duration: a bigger number must
+	// never overflow into a negative window that sweeps everything.
+	MaxSubagentGCHours = 24 * 365
+)
+
+// Sweep timing; variables so tests can run the loop quickly.
+var (
+	subagentGCInterval = 10 * time.Minute
 	// subagentGCStartDelay lets the TUI report its open session and the first transcript
 	// poll notice sessions running elsewhere before the startup sweep.
 	subagentGCStartDelay = 10 * time.Second
@@ -36,7 +43,7 @@ func parseSubagentGCHours(v string) int {
 	if err != nil {
 		return defaultSubagentGCHours
 	}
-	return max(n, 0)
+	return min(max(n, 0), MaxSubagentGCHours)
 }
 
 // SubagentGCHours is how long a sub-agent may sit idle before it is archived (0 = never).
@@ -46,7 +53,7 @@ func (m *Manager) SubagentGCHours() int {
 
 // SetSubagentGCHours saves the clean-up window (0 turns it off) and sweeps soon with it.
 func (m *Manager) SetSubagentGCHours(hours int) error {
-	hours = max(hours, 0)
+	hours = min(max(hours, 0), MaxSubagentGCHours)
 	if err := m.SaveSetting(subagentGCSettingKey, strconv.Itoa(hours)); err != nil {
 		return err
 	}
@@ -83,13 +90,14 @@ func (m *Manager) StartSubagentGC() {
 
 func (m *Manager) subagentGCLoop() {
 	defer core.CrashOnPanic("manager.subagentGC")
+	delay, interval := subagentGCStartDelay, subagentGCInterval
 	select {
-	case <-time.After(subagentGCStartDelay):
+	case <-time.After(delay):
 	case <-m.stopWatch:
 		return
 	}
 	m.SweepIdleSubagents(time.Now())
-	ticker := time.NewTicker(subagentGCInterval)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -120,10 +128,7 @@ func (m *Manager) SweepIdleSubagents(now time.Time) int {
 	}
 	var ids []string
 	for id, mt := range m.tasks {
-		if mt.task.ParentTaskID == "" {
-			continue
-		}
-		if _, ok := m.tasks[mt.task.ParentTaskID]; !ok {
+		if _, ok := m.tasks[mt.task.ParentTaskID]; !ok { // no parent ("" included): not a sub-agent
 			continue
 		}
 		if m.subagentCollectableLocked(mt, now, window) {
