@@ -804,7 +804,7 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 
 // ensurePeekCmd returns an async tea.Cmd to load PeekData for entry if not yet freshly cached.
 func (m *Model) ensurePeekCmd(e catalogEntry) tea.Cmd {
-	if !m.peekActive() || e.SessionKey == "" || e.Parked != nil || e.LoadMoreOlder != 0 {
+	if !m.peekActive() || e.SessionKey == "" || e.Parked != nil || e.isToggleRow() {
 		return nil
 	}
 	if cached, ok := m.peekCache[e.SessionKey]; ok {
@@ -868,12 +868,20 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 		return out
 	}
 
-	if e.LoadMoreOlder != 0 {
+	if e.isToggleRow() {
 		title := "Older sessions (>3 days)"
 		desc := "Idle sessions untouched for more than 3 days are hidden by default to keep your inbox focused."
 		action := "Press Enter (or m) to load them."
 		if e.LoadMoreOlder < 0 {
 			action = "Press Enter (or m) to hide them again."
+		}
+		if e.SubagentsMore != 0 {
+			title = "More sub-agents"
+			desc = fmt.Sprintf("SUB-AGENTS shows every working sub-agent and fills up to %d rows with the newest others, so the list stays short.", catalogSubagentCap)
+			action = "Press Enter to show them all."
+			if e.SubagentsMore < 0 {
+				action = "Press Enter to show fewer."
+			}
 		}
 		out = append(out,
 			"",

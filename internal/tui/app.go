@@ -146,6 +146,15 @@ type catalogEntry struct {
 	// Non-zero for the interactive "Load N older sessions (>3d)" / "Hide older" toggle row at the bottom of Catalog.
 	// Positive = count of hidden >3d sessions; -1 = currently showing older sessions (Enter hides them).
 	LoadMoreOlder int
+
+	// Non-zero for the "N more sub-agents" / "Show fewer" toggle row closing the SUB-AGENTS
+	// section. Positive = count of hidden sub-agents; -1 = showing them all (Enter collapses).
+	SubagentsMore int
+}
+
+// isToggleRow reports whether e is one of the Catalog's expand/collapse rows rather than a session.
+func (e catalogEntry) isToggleRow() bool {
+	return e.LoadMoreOlder != 0 || e.SubagentsMore != 0
 }
 
 type sidebarHitRow struct {
@@ -166,6 +175,7 @@ type catalogGroup struct {
 	Kind    string // "your_turn" | "unread" | "working" | "recent" | "folder" | "provider"
 	Pinned  bool   // true for YOUR TURN / WORKING pinned at top
 	Entries []catalogEntry
+	Total   int // the header's count when Entries is capped (SUB-AGENTS); 0 means len(Entries)
 }
 
 type questionOptHit struct {
@@ -327,6 +337,7 @@ type Model struct {
 	catalogQuery             []rune
 	catalogCursor            int
 	catalogShowOlder         bool // false by default: hides idle sessions untouched for >3 days
+	catalogSubagentsAll      bool // false by default: SUB-AGENTS shows its working and newest few
 	catalogOlderLoaded       bool // true once older (>3d) sessions have been scanned from providers
 	catalogUsedMaxAge        bool // true when the latest scan filtered to <=3d sessions for fast startup
 	catalogDeepLoaded        bool // true while `/` search scope asks providers for (nearly) every session
@@ -1852,7 +1863,7 @@ func (m *Model) toggleFolderArchive(cwd string) {
 // active folder tab.
 func (m *Model) archiveTargetCwd(flat []catalogEntry) string {
 	if len(flat) > 0 && m.catalogCursor < len(flat) {
-		if sel := flat[m.catalogCursor]; sel.Parked == nil && sel.LoadMoreOlder == 0 && sel.Cwd != "" {
+		if sel := flat[m.catalogCursor]; sel.Parked == nil && !sel.isToggleRow() && sel.Cwd != "" {
 			return sel.Cwd
 		}
 	}
@@ -2391,7 +2402,8 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 		groups = append(groups, catalogGroup{
 			Label:   "SUB-AGENTS",
 			Kind:    "subagents",
-			Entries: subagents,
+			Entries: capSubagents(subagents, m.catalogSubagentsAll),
+			Total:   len(subagents),
 		})
 	}
 	if len(parked) > 0 {
@@ -2449,6 +2461,72 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 		flat = append(flat, g.Entries...)
 	}
 	return tabs, groups, flat
+}
+
+// catalogSubagentCap is how many sub-agents the SUB-AGENTS section shows before the rest
+// fold into one "N more sub-agents" row; working ones are always shown on top of it.
+const catalogSubagentCap = 5
+
+// capSubagents trims the SUB-AGENTS section (newest first) to every working sub-agent plus
+// the newest others up to catalogSubagentCap, in their original order, and closes it with a
+// toggle row: "N more sub-agents", or "Show fewer" while all are shown. Nothing hidden, no row.
+func capSubagents(subagents []catalogEntry, showAll bool) []catalogEntry {
+	keep := make([]bool, len(subagents))
+	budget := catalogSubagentCap
+	for i, e := range subagents {
+		if e.Working {
+			keep[i] = true
+			budget--
+		}
+	}
+	for i := range subagents {
+		if !keep[i] && budget > 0 {
+			keep[i] = true
+			budget--
+		}
+	}
+	var shown []catalogEntry
+	for i, e := range subagents {
+		if keep[i] {
+			shown = append(shown, e)
+		}
+	}
+	hidden := len(subagents) - len(shown)
+	if hidden == 0 {
+		return subagents
+	}
+	if showAll {
+		return append(append([]catalogEntry(nil), subagents...), catalogEntry{
+			SessionKey:    "__subagents_fewer__",
+			Title:         "Show fewer",
+			SubagentsMore: -1,
+		})
+	}
+	noun := "sub-agents"
+	if hidden == 1 {
+		noun = "sub-agent"
+	}
+	return append(shown, catalogEntry{
+		SessionKey:    "__subagents_more__",
+		Title:         fmt.Sprintf("%d more %s", hidden, noun),
+		SubagentsMore: hidden,
+	})
+}
+
+// toggleCatalogSubagents expands or collapses the SUB-AGENTS section from its toggle row. A
+// collapse hides the rows below the cursor's, so the cursor follows the row to its new place.
+func (m *Model) toggleCatalogSubagents(sel catalogEntry) tea.Cmd {
+	m.catalogSubagentsAll = sel.SubagentsMore > 0
+	if !m.catalogSubagentsAll {
+		_, _, flat := m.buildCatalog()
+		for i, e := range flat {
+			if e.SubagentsMore != 0 {
+				m.catalogCursor = i
+				break
+			}
+		}
+	}
+	return m.ensureSelectedPeekCmd()
 }
 
 // needsYouWord is the header label for n sessions blocked on the user ("1 needs you").
@@ -2840,7 +2918,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case " ":
 		if len(flat) > 0 {
 			sel := flat[m.catalogCursor]
-			if sel.LoadMoreOlder != 0 {
+			if sel.isToggleRow() {
 				return m, nil
 			}
 			if sel.NeedsReply {
@@ -2863,7 +2941,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "*", "b":
 		if len(flat) > 0 {
 			sel := flat[m.catalogCursor]
-			if sel.LoadMoreOlder != 0 {
+			if sel.isToggleRow() {
 				return m, nil
 			}
 			if m.mgr.ToggleSessionPin(sel.SessionKey) {
@@ -2897,7 +2975,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.ensureSelectedPeekCmd()
 
 	case "ctrl+o":
-		if len(flat) > 0 {
+		if len(flat) > 0 && !flat[m.catalogCursor].isToggleRow() {
 			sel := flat[m.catalogCursor]
 			seenAt := time.Now()
 			if sel.UpdatedAt.After(seenAt) {
@@ -2981,6 +3059,9 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		sel := flat[m.catalogCursor]
+		if sel.SubagentsMore != 0 {
+			return m, m.toggleCatalogSubagents(sel)
+		}
 		if sel.LoadMoreOlder != 0 {
 			m.catalogShowOlder = sel.LoadMoreOlder > 0
 			if m.catalogShowOlder && m.catalogUsedMaxAge {
@@ -3010,7 +3091,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "f":
-		if len(flat) > 0 && flat[m.catalogCursor].LoadMoreOlder == 0 {
+		if len(flat) > 0 && !flat[m.catalogCursor].isToggleRow() {
 			sel := flat[m.catalogCursor]
 			return m, m.openForkModal(sel.TaskID, sel.Discovered, sel.Cwd)
 		}
@@ -3018,7 +3099,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "r":
-		if len(flat) == 0 || flat[m.catalogCursor].LoadMoreOlder != 0 {
+		if len(flat) == 0 || flat[m.catalogCursor].isToggleRow() {
 			return m, nil
 		}
 		sel := flat[m.catalogCursor]
@@ -3089,6 +3170,9 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		sel := flat[m.catalogCursor]
+		if sel.SubagentsMore != 0 {
+			return m, m.toggleCatalogSubagents(sel)
+		}
 		if sel.LoadMoreOlder != 0 {
 			m.catalogShowOlder = sel.LoadMoreOlder > 0
 			if m.catalogShowOlder && m.catalogUsedMaxAge {
@@ -5961,7 +6045,11 @@ func (m *Model) viewCatalog() string {
 				}
 				head = fmt.Sprintf("  %s %s", styleSectionHead.Render(lbl), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
 			default:
-				head = fmt.Sprintf("  %s %s", styleSectionHead.Render(strings.ToUpper(g.Label)), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
+				n := len(g.Entries)
+				if g.Total > 0 {
+					n = g.Total
+				}
+				head = fmt.Sprintf("  %s %s", styleSectionHead.Render(strings.ToUpper(g.Label)), styleDim.Render(fmt.Sprintf("(%d)", n)))
 			}
 			rows = append(rows, cRow{text: head})
 
@@ -6135,9 +6223,10 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 	}
 
 	// Interactive "Load N older sessions (>3d)" / "Hide older sessions (>3d)" footer row.
-	if e.LoadMoreOlder != 0 {
+	// The SUB-AGENTS section's "N more sub-agents" / "Show fewer" row works the same way.
+	if e.isToggleRow() {
 		arrow := "▸"
-		if e.LoadMoreOlder < 0 {
+		if e.LoadMoreOlder < 0 || e.SubagentsMore < 0 {
 			arrow = "▾"
 		}
 		lblStyle := styleMuted
@@ -6145,6 +6234,9 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 			lblStyle = styleSelectName
 		}
 		hint := " (Enter · m)"
+		if e.SubagentsMore != 0 {
+			hint = " (Enter)"
+		}
 		maxLbl := max(10, rowWidth-lipgloss.Width(hint)-8)
 		row := sp(1) + bar + sp(1) + bg(styleRunBadge).Render(arrow) + sp(1) + bg(lblStyle).Render(truncateDisplay(e.Title, maxLbl)) + bg(styleDim).Render(hint)
 		if rem := rowWidth - lipgloss.Width(row); rem > 0 {

@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dexianta/dxh/internal/core"
@@ -215,5 +217,183 @@ func TestSubagentWhoseParentIsGoneIsOrdinary(t *testing.T) {
 	}
 	if _, ok := got["root"]; ok || len(got) != 2 {
 		t.Fatalf("only the two children are sub-agents, got %v", got)
+	}
+}
+
+// manySubagents: the parent, then n idle sub-agents a minute apart (sub-0 newest), plus the
+// sub-agents named in working, which are an hour old and working.
+func manySubagents(now time.Time, n int, working ...string) []catalogEntry {
+	out := []catalogEntry{{SessionKey: "p", TaskID: "p", Title: "agentic system", Cwd: "/work/microset", Harness: core.HarnessAgy, UpdatedAt: now}}
+	child := func(title string, at time.Time, working bool) catalogEntry {
+		return catalogEntry{SessionKey: title, TaskID: title, Title: title, Cwd: "/work/microset-ui", Harness: core.HarnessClaude, Working: working, UpdatedAt: at,
+			ParentTaskID: "p", ParentName: "agentic system", ParentRootCwd: "/work/microset"}
+	}
+	for i := 0; i < n; i++ {
+		out = append(out, child(fmt.Sprintf("sub-%d", i), now.Add(-time.Duration(i+1)*time.Minute), false))
+	}
+	for i, title := range working {
+		out = append(out, child(title, now.Add(-time.Hour-time.Duration(i)*time.Minute), true))
+	}
+	return out
+}
+
+func subagentsGroup(t *testing.T, groups []catalogGroup) catalogGroup {
+	t.Helper()
+	for _, g := range groups {
+		if g.Kind == "subagents" {
+			return g
+		}
+	}
+	t.Fatalf("no SUB-AGENTS group in %v", groupKinds(groups))
+	return catalogGroup{}
+}
+
+func entryTitles(entries []catalogEntry) string {
+	var out []string
+	for _, e := range entries {
+		out = append(out, e.Title)
+	}
+	return strings.Join(out, ",")
+}
+
+// TestSubagentsSectionIsCapped: SUB-AGENTS shows every working sub-agent, then the newest
+// others up to the cap, newest first, and folds the rest into one "N more" row; the header
+// keeps the total; expanded, it lists them all and closes with "Show fewer".
+func TestSubagentsSectionIsCapped(t *testing.T) {
+	m := newSearchTestModel(t)
+	now := time.Now()
+
+	_, groups, flat := m.buildCatalogFrom(manySubagents(now, 9, "old-but-working"))
+	g := subagentsGroup(t, groups)
+	if got := entryTitles(g.Entries); got != "sub-0,sub-1,sub-2,sub-3,old-but-working,5 more sub-agents" {
+		t.Fatalf("collapsed SUB-AGENTS: want the 4 newest, the working one past them, and a 5 more row, got %s", got)
+	}
+	if last := g.Entries[len(g.Entries)-1]; last.SubagentsMore != 5 || flat[len(flat)-1].SubagentsMore != 5 {
+		t.Fatalf("the section should close with a row hiding 5, got %+v", last)
+	}
+	if g.Total != 10 {
+		t.Fatalf("the header should count all 10 sub-agents, got %d", g.Total)
+	}
+
+	// More working than the cap: all of them, nothing idle.
+	_, groups, _ = m.buildCatalogFrom(manySubagents(now, 2, "w0", "w1", "w2", "w3", "w4", "w5"))
+	if got := entryTitles(subagentsGroup(t, groups).Entries); got != "w0,w1,w2,w3,w4,w5,2 more sub-agents" {
+		t.Fatalf("every working sub-agent stays shown, got %s", got)
+	}
+
+	// At the cap: no row.
+	_, groups, _ = m.buildCatalogFrom(manySubagents(now, 5))
+	if got := entryTitles(subagentsGroup(t, groups).Entries); got != "sub-0,sub-1,sub-2,sub-3,sub-4" {
+		t.Fatalf("five sub-agents need no more row, got %s", got)
+	}
+	_, groups, _ = m.buildCatalogFrom(manySubagents(now, 6))
+	if got := entryTitles(subagentsGroup(t, groups).Entries); got != "sub-0,sub-1,sub-2,sub-3,sub-4,1 more sub-agent" {
+		t.Fatalf("one past the cap, got %s", got)
+	}
+
+	m.catalogSubagentsAll = true
+	_, groups, _ = m.buildCatalogFrom(manySubagents(now, 9, "old-but-working"))
+	g = subagentsGroup(t, groups)
+	want := "sub-0,sub-1,sub-2,sub-3,sub-4,sub-5,sub-6,sub-7,sub-8,old-but-working,Show fewer"
+	if got := entryTitles(g.Entries); got != want || g.Entries[len(g.Entries)-1].SubagentsMore != -1 || g.Total != 10 {
+		t.Fatalf("expanded SUB-AGENTS: want %s, got %s (total %d)", want, got, g.Total)
+	}
+	m.catalogSubagentsAll = false
+
+	// A search stays complete and mixed: every match, no toggle row, collapsed or not.
+	m.catalogQuery = []rune("sub-")
+	_, _, flat = m.buildCatalogFrom(manySubagents(now, 9, "sub-working"))
+	if len(flat) != 10 {
+		t.Fatalf("a search should list all 10 matching sub-agents, got %s", entryTitles(flat))
+	}
+	for _, e := range flat {
+		if e.isToggleRow() || e.ParentTaskID == "" {
+			t.Fatalf("a search lists sessions only, got %s", entryTitles(flat))
+		}
+	}
+}
+
+// TestSubagentsMoreRowToggles: Enter on the "N more" row lists every sub-agent, Enter on
+// "Show fewer" folds them again and leaves the cursor on the "N more" row; the header keeps
+// the total and the frame fits the window either way.
+func TestSubagentsMoreRowToggles(t *testing.T) {
+	m := newSearchTestModel(t)
+	base := t.TempDir()
+	microset, worktree := filepath.Join(base, "microset"), filepath.Join(base, "microset-wt")
+	for _, d := range []string{microset, worktree} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent, err := m.mgr.CreateTask("agentic system", core.HarnessAgy, microset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 8; i++ {
+		if _, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: parent.ID, Name: fmt.Sprintf("helper-%d", i), Harness: core.HarnessClaude, Cwd: worktree}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	toggleAt := func() int {
+		_, _, flat := m.buildCatalog()
+		for i, e := range flat {
+			if e.SubagentsMore != 0 {
+				return i
+			}
+		}
+		t.Fatalf("no toggle row in %s", entryTitles(flat))
+		return -1
+	}
+	fits := func(state string) string {
+		t.Helper()
+		var view string
+		for _, size := range [][2]int{{140, 40}, {120, 40}, {80, 24}} {
+			m.width, m.height = size[0], size[1]
+			lines := strings.Split(m.View(), "\n")
+			if len(lines) != m.height {
+				t.Fatalf("%s %dx%d: frame has %d lines", state, m.width, m.height, len(lines))
+			}
+			for i, ln := range lines {
+				if w := lipgloss.Width(ln); w > m.width {
+					t.Fatalf("%s %dx%d: line %d is %d wide:\n%s", state, m.width, m.height, i, w, stripANSI(ln))
+				}
+			}
+			if size[1] == 40 {
+				view = stripANSI(m.View())
+			}
+		}
+		m.width, m.height = 140, 40
+		return view
+	}
+
+	for _, folder := range []string{"", microset} {
+		m.catalogFolder = folder
+		m.catalogSubagentsAll = false
+		view := fits("collapsed")
+		if !strings.Contains(view, "SUB-AGENTS (8)") || !strings.Contains(view, "▸ 3 more sub-agents (Enter)") || strings.Count(view, "for agentic system") != 5 {
+			t.Fatalf("tab %q: want 5 of 8 sub-agents and a 3 more row:\n%s", folder, view)
+		}
+
+		more := toggleAt()
+		m.catalogCursor = more
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if !m.catalogSubagentsAll || m.mode != modeCatalog {
+			t.Fatalf("tab %q: Enter on the more row should expand the section in place", folder)
+		}
+		view = fits("expanded")
+		if !strings.Contains(view, "SUB-AGENTS (8)") || !strings.Contains(view, "▾ Show fewer (Enter)") || strings.Count(view, "for agentic system") != 8 {
+			t.Fatalf("tab %q: want all 8 sub-agents and a Show fewer row:\n%s", folder, view)
+		}
+
+		fewer := toggleAt()
+		if fewer != more+3 {
+			t.Fatalf("tab %q: Show fewer should sit 3 rows below where the more row was, got %d vs %d", folder, fewer, more)
+		}
+		m.catalogCursor = fewer
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		_, _, flat := m.buildCatalog()
+		if m.catalogSubagentsAll || m.catalogCursor >= len(flat) || flat[m.catalogCursor].SubagentsMore != 3 {
+			t.Fatalf("tab %q: collapsing should leave the cursor on the 3 more row, cursor %d of %s", folder, m.catalogCursor, entryTitles(flat))
+		}
 	}
 }
