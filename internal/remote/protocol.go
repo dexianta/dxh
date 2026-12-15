@@ -99,12 +99,17 @@ type ClientEnvelope struct {
 	Message   string `json:"message,omitempty"`
 
 	// State sync fields (host -> client).
-	DefaultTaskID string           `json:"default_task_id,omitempty"`
-	DirectURL     string           `json:"direct_url,omitempty"`
-	Folders       []string         `json:"folders,omitempty"`
-	PinnedFolders []string         `json:"pinned_folders,omitempty"`
-	Sessions      []SessionSummary `json:"sessions,omitempty"`
-	Parked        []ParkedItemView `json:"parked,omitempty"`
+	DefaultTaskID string `json:"default_task_id,omitempty"`
+	DirectURL     string `json:"direct_url,omitempty"`
+	// RelayURL is the relay this host is registered on now (no secret), so a phone whose app
+	// was loaded from an older relay address can offer to move. ShareURL, in relay_moved, is
+	// the full link (same tunnel and secret) on the relay the host is moving to.
+	RelayURL      string               `json:"relay_url,omitempty"`
+	ShareURL      string               `json:"share_url,omitempty"`
+	Folders       []string             `json:"folders,omitempty"`
+	PinnedFolders []string             `json:"pinned_folders,omitempty"`
+	Sessions      []SessionSummary     `json:"sessions,omitempty"`
+	Parked        []ParkedItemView     `json:"parked,omitempty"`
 	Task          *TaskView            `json:"task,omitempty"`
 	File          *FileContentView     `json:"file,omitempty"`
 	Usage         []core.ProviderUsage `json:"usage,omitempty"`

@@ -841,6 +841,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case remoteServerProbeMsg:
 		return m, m.handleRemoteServerProbe(msg)
 
+	case remoteRelayMovedMsg:
+		return m, m.handleRemoteRelayMoved(msg)
+
 	case tea.FocusMsg:
 		m.focused = true
 		m.cursorBlinkTick = 0

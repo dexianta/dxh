@@ -135,6 +135,8 @@ type Agent struct {
 	cancel   context.CancelFunc
 	stopOnce sync.Once
 	stopping bool
+	// keepLink: Stop leaves the tunnel to the next agent (a relay move) instead of revoking it.
+	keepLink bool
 	wg       sync.WaitGroup
 }
 
@@ -389,11 +391,82 @@ func (a *Agent) RevokeClient(clientID string) bool {
 }
 
 // Stop revokes the active tunnel, disconnects all phones, and releases all resources.
+// AnnounceRelayMove tells every connected phone this host's link on newServerURL (the same
+// tunnel and secret), so a phone opened from the old relay address can follow, and waits
+// briefly for the notices to go out. It returns how many phones were told.
+func (a *Agent) AnnounceRelayMove(newServerURL string) int {
+	base := relayHTTPBase(newServerURL)
+	a.mu.RLock()
+	tid, sec, local := a.tunnelID, a.clientSecret, a.status.LocalMode
+	a.mu.RUnlock()
+	if base == "" || tid == "" || sec == "" || local {
+		return 0
+	}
+	share := fmt.Sprintf("%s/r/%s#%s", base, tid, sec)
+	a.connMu.Lock()
+	ids := make([]string, 0, len(a.devices))
+	for id := range a.devices {
+		ids = append(ids, id)
+	}
+	a.connMu.Unlock()
+	told := 0
+	for _, id := range ids {
+		if a.sendToClient(id, ClientEnvelope{Type: "relay_moved", ShareURL: share}) {
+			told++
+		}
+	}
+	if told > 0 {
+		a.flushSends(1500 * time.Millisecond)
+	}
+	return told
+}
+
+// flushSends waits up to max for queued frames to phones to be written.
+func (a *Agent) flushSends(max time.Duration) {
+	for deadline := time.Now().Add(max); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		a.connMu.Lock()
+		pending := a.wsSendQ.Len()
+		for _, dc := range a.directClients {
+			pending += dc.sendQ.Len()
+		}
+		a.connMu.Unlock()
+		if pending == 0 {
+			time.Sleep(150 * time.Millisecond) // the writer may still be sending the last frame
+			return
+		}
+	}
+}
+
+// StopKeepingLink stops this agent without revoking its tunnel, for a move to another relay
+// that carries on with the same tunnel and secret: phones still on this relay see the host
+// go offline, not their link revoked.
+func (a *Agent) StopKeepingLink() {
+	a.connMu.Lock()
+	a.keepLink = true
+	a.connMu.Unlock()
+	a.Stop()
+}
+
+// relayBaseLocked is the relay this host is registered on, without the secret ("" in local
+// mode). The caller holds a.mu.
+func (a *Agent) relayBaseLocked() string {
+	if a.status.LocalMode {
+		return ""
+	}
+	if i := strings.Index(a.status.ShareURL, "/r/"); i > 0 {
+		return a.status.ShareURL[:i]
+	}
+	return ""
+}
+
 func (a *Agent) Stop() {
 	a.stopOnce.Do(func() {
 		a.connMu.Lock()
 		a.stopping = true
 		revokeCh := a.wsRevokeCh
+		if a.keepLink {
+			revokeCh = nil // just disconnect: the same tunnel and secret carry on elsewhere
+		}
 		directHTTP := a.directHTTP
 		revokedDirect := a.drainDirectClientsLocked()
 		a.connMu.Unlock()
@@ -950,6 +1023,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 	defTask := a.defaultTaskID
 	hostName := a.hostName
 	directURL := a.directURL
+	relayURL := a.relayBaseLocked()
 	a.mu.RUnlock()
 
 	if selectedTaskID == "" {
@@ -988,6 +1062,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 		DXHVersion:    core.Version,
 		DefaultTaskID: selectedTaskID,
 		DirectURL:     directURL,
+		RelayURL:      relayURL,
 		Folders:       folders,
 		PinnedFolders: pinnedFolders,
 		Sessions:      sessions,

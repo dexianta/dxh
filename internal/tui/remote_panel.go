@@ -17,6 +17,28 @@ type remoteStatusMsg struct {
 	status remote.AgentStatus
 }
 
+// remoteRelayMovedMsg: the old relay agent has told its phones the new address and stopped.
+type remoteRelayMovedMsg struct {
+	serverURL, token string
+	told             int
+}
+
+// handleRemoteRelayMoved starts remote control on the new relay with the same link.
+func (m *Model) handleRemoteRelayMoved(msg remoteRelayMovedMsg) tea.Cmd {
+	if m.remoteAgent != nil {
+		return nil // remote control was restarted meanwhile
+	}
+	note := "📱 Phone link moved to " + msg.serverURL + " — same link"
+	if msg.told > 0 {
+		note += fmt.Sprintf(" · told %d phone(s)", msg.told)
+	}
+	cmd := m.startRemoteAgent(msg.serverURL, msg.token, "")
+	if m.remoteAgent != nil {
+		m.setToastFor(note, 6*time.Second)
+	}
+	return cmd
+}
+
 type remoteServerProbeMsg struct {
 	serverURL     string
 	token         string
@@ -108,22 +130,75 @@ func (m *Model) remoteRelayInsecureOK(serverURL string) bool {
 	return srv != "" && strings.TrimRight(strings.TrimSpace(m.mgr.Setting(remoteInsecureKey)), "/") == srv
 }
 
+// remoteIdentityKey is where the phone-link identity is saved: one for every relay (so moving
+// to a new relay address keeps the same link) and one for local mode.
 func remoteIdentityKey(serverURL string) string {
-	if srv := strings.TrimRight(strings.TrimSpace(serverURL), "/"); srv != "" {
-		return remoteIdentityPrefix + srv
+	if strings.TrimSpace(serverURL) != "" {
+		return remoteIdentityPrefix + "relay"
 	}
 	return remoteIdentityPrefix + "local"
+}
+
+// legacyRemoteIdentityKeys are identities older versions saved per relay URL
+// ("remote_identity:<url>"), the most recently saved first.
+func (m *Model) legacyRemoteIdentityKeys() []string {
+	var keys []string
+	for _, k := range m.mgr.SettingKeysWithPrefix(remoteIdentityPrefix) {
+		if k != remoteIdentityKey("relay") && k != remoteIdentityKey("") {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
+// loadRemoteIdentity is the saved phone-link identity for remote control on serverURL, and the
+// key it's saved under. A relay identity saved per URL by an older version is adopted: the one
+// for this URL first, otherwise the most recent, so upgrading or moving keeps the link.
+func (m *Model) loadRemoteIdentity(serverURL string) (remote.Identity, string) {
+	key := remoteIdentityKey(serverURL)
+	raw := m.mgr.Setting(key)
+	if raw == "" && strings.TrimSpace(serverURL) != "" {
+		legacy := m.legacyRemoteIdentityKeys()
+		pick := ""
+		if len(legacy) > 0 {
+			pick = legacy[0]
+		}
+		cur := remoteIdentityPrefix + strings.TrimRight(strings.TrimSpace(serverURL), "/")
+		for _, k := range legacy {
+			if k == cur {
+				pick = k
+			}
+		}
+		if pick != "" {
+			raw = m.mgr.Setting(pick)
+			_ = m.mgr.SaveSetting(key, raw)
+		}
+	}
+	var ident remote.Identity
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &ident)
+	}
+	return ident, key
+}
+
+// forgetRemoteIdentity revokes the saved link for local mode or for relays (including any
+// identities older versions saved per relay URL, which would otherwise be adopted again).
+func (m *Model) forgetRemoteIdentity(local bool) {
+	if local {
+		_ = m.mgr.SaveSetting(remoteIdentityKey(""), "")
+		return
+	}
+	_ = m.mgr.SaveSetting(remoteIdentityKey("relay"), "")
+	for _, k := range m.legacyRemoteIdentityKeys() {
+		_ = m.mgr.SaveSetting(k, "")
+	}
 }
 
 func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.Cmd {
 	m.stopRemoteAgent()
 	m.ensureRemoteStatusChan()
 
-	idKey := remoteIdentityKey(serverURL)
-	var ident remote.Identity
-	if raw := m.mgr.Setting(idKey); raw != "" {
-		_ = json.Unmarshal([]byte(raw), &ident)
-	}
+	ident, idKey := m.loadRemoteIdentity(serverURL)
 	mgr := m.mgr
 	defCwd := m.activeTaskCwd()
 	agent, err := remote.StartAgent(m.mgr, remote.AgentConfig{
@@ -242,16 +317,12 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 			m.setToast("Remote control is not running")
 			return nil
 		}
-		idKey := remoteIdentityKey("")
-		if !m.remoteAgent.Status().LocalMode {
-			srv, _ := m.mgr.RemoteConfig()
-			idKey = remoteIdentityKey(srv)
-		}
+		local := m.remoteAgent.Status().LocalMode
 		m.stopRemoteAgent()
 		// Explicitly off: don't come back on restart, and really revoke the link (forget the
 		// saved identity, so turning it on again issues a new link/QR).
 		_ = m.mgr.SaveSetting(remoteAutostartKey, "")
-		_ = m.mgr.SaveSetting(idKey, "")
+		m.forgetRemoteIdentity(local)
 		if m.mode == modeRemote {
 			m.closeRemotePanel()
 		}
@@ -440,6 +511,7 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 		return nil
 	}
 
+	prevServer, _ := m.mgr.RemoteConfig()
 	if err := m.mgr.SetRemoteConfig(targetURL, msg.token); err != nil {
 		m.setErrorToast("Connected, but failed to save config: " + err.Error())
 		return nil
@@ -450,7 +522,20 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 		detail += " · ⚠ plain HTTP (insecure)"
 	}
 	_ = m.mgr.SaveSetting(remoteInsecureKey, insecureURL)
-	if m.remoteAgent != nil {
+	if old := m.remoteAgent; old != nil {
+		if !old.Status().LocalMode && strings.TrimRight(prevServer, "/") != strings.TrimRight(targetURL, "/") {
+			// A relay move: the same link carries on at the new address. Tell connected phones
+			// where it is, leave the tunnel to the next agent (don't revoke it), then start.
+			m.remoteAgent = nil
+			m.remoteStatus = remote.AgentStatus{}
+			m.setToastFor("✓ Remote server saved: "+targetURL+detail+" — moving the phone link…", 6*time.Second)
+			serverURL, token := targetURL, msg.token
+			return func() tea.Msg {
+				told := old.AnnounceRelayMove(serverURL)
+				old.StopKeepingLink()
+				return remoteRelayMovedMsg{serverURL: serverURL, token: token, told: told}
+			}
+		}
 		m.setToastFor("✓ Remote server saved: "+targetURL+detail+" — reconnecting…", 6*time.Second)
 		return m.startRemoteAgent(targetURL, msg.token, "")
 	}

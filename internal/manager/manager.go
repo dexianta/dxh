@@ -388,6 +388,16 @@ func (m *Manager) Setting(key string) string {
 	return v
 }
 
+// SettingKeysWithPrefix lists the non-empty settings whose key starts with prefix, the most
+// recently saved first.
+func (m *Manager) SettingKeysWithPrefix(prefix string) []string {
+	if m.store == nil {
+		return nil
+	}
+	keys, _ := m.store.SettingKeysWithPrefix(prefix)
+	return keys
+}
+
 // SaveSetting writes a value to the persistent key-value settings table.
 func (m *Manager) SaveSetting(key, value string) error {
 	if m.store == nil {
