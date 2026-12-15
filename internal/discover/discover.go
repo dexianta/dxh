@@ -401,12 +401,12 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 			needsReply = status == "idle" && peek.NeedsReply
 		}
 		if summary == "" && strings.TrimSpace(c.summary) != title {
-			summary = compactOneLine(c.summary, 96)
+			summary = core.OneLine(c.summary, 96)
 		}
 		out = append(out, Session{
 			Harness:          core.HarnessAgy,
 			SessionID:        id,
-			Title:            compactOneLine(title, 80),
+			Title:            core.OneLine(title, 80),
 			Cwd:              c.cwd,
 			Status:           status,
 			Model:            modelName,
@@ -562,12 +562,12 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 		}
 		summary := peek.Summary
 		if summary == "" && strings.TrimSpace(th.Preview) != title {
-			summary = compactOneLine(th.Preview, 96)
+			summary = core.OneLine(th.Preview, 96)
 		}
 		out = append(out, Session{
 			Harness:       core.HarnessCodex,
 			SessionID:     th.ID,
-			Title:         compactOneLine(title, 80),
+			Title:         core.OneLine(title, 80),
 			Cwd:           th.Cwd,
 			Status:        status,
 			Summary:       summary,
@@ -1254,7 +1254,7 @@ func summarizeToolArgs(raw json.RawMessage) string {
 					s = unquoteJSONArg(s)
 					if strings.TrimSpace(s) != "" {
 						// Preserve full path (no early truncation) so the renderer can extract clean basenames!
-						return compactOneLine(s, 220)
+						return core.OneLine(s, 220)
 					}
 				}
 			}
@@ -1494,15 +1494,6 @@ func resolveBin(name string) string {
 		}
 	}
 	return name
-}
-
-func compactOneLine(s string, maxLen int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	r := []rune(s)
-	if len(r) <= maxLen {
-		return s
-	}
-	return string(r[:maxLen-1]) + "…"
 }
 
 func shortID(id string) string {

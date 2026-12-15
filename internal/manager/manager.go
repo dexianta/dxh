@@ -2149,7 +2149,7 @@ func (m *Manager) CompactTask(taskID, focus string) error {
 
 	note := fmt.Sprintf("Compacted context into a fresh %s thread — next prompt continues seamlessly with a compact summary", harness)
 	if focus != "" {
-		note += fmt.Sprintf(" (focus: %s)", truncateLine(focus, 60))
+		note += fmt.Sprintf(" (focus: %s)", core.OneLine(focus, 60))
 	}
 	ev := core.Event{
 		TaskID:    taskID,
@@ -3009,7 +3009,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 			if err != nil {
 				return nil, "", err
 			}
-			fallbackNote = fmt.Sprintf("Previous %s session (%s) was not found — started a fresh thread with recent context attached.", harness, truncateLine(oldID, 16))
+			fallbackNote = fmt.Sprintf("Previous %s session (%s) was not found — started a fresh thread with recent context attached.", harness, core.OneLine(oldID, 16))
 			if len(priorTimeline) > 0 {
 				handoffPrefix = buildHandoffPrompt(taskName, harness, cwd, priorTimeline)
 			}
@@ -3522,7 +3522,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			}
 			label := name
 			if ev.ToolInfo != "" {
-				label = fmt.Sprintf("%s: %s", name, truncateLine(ev.ToolInfo, 40))
+				label = fmt.Sprintf("%s: %s", name, core.OneLine(ev.ToolInfo, 40))
 			}
 			mt.lastActivity = "Running · " + label
 			persistNow = true
@@ -3559,7 +3559,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			if m.autoApprovableLocked(mt, ev.InputReq) {
 				label := ev.InputReq.Title
 				if ev.InputReq.Details != "" {
-					label += ": " + truncateLine(ev.InputReq.Details, 40)
+					label += ": " + core.OneLine(ev.InputReq.Details, 40)
 				}
 				mt.lastActivity = "Auto-approved · " + label
 				if mt.pendingInput != nil {
@@ -3696,7 +3696,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 					mt.queuePaused = true
 					mt.lastActivity = fmt.Sprintf("Error · %d queued (paused)", len(mt.queuedPrompts))
 				} else {
-					mt.lastActivity = "Error · " + truncateLine(ev.Error, 48)
+					mt.lastActivity = "Error · " + core.OneLine(ev.Error, 48)
 				}
 				if fb := m.modelFallbackLocked(mt, ev.Error+"\n"+turnErrorTextsLocked(mt)); fb != nil {
 					queuedDispatch = func() { m.applyModelFallback(taskID, fb) }
@@ -4025,13 +4025,13 @@ func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness,
 		mt.cancelRequestedAt = time.Time{}
 		mt.runningSince = time.Time{}
 		mt.task.State = core.StateError
-		mt.task.AttentionNote = truncateLine(msg, 48)
+		mt.task.AttentionNote = core.OneLine(msg, 48)
 		mt.task.UpdatedAt = now
 		if len(mt.queuedPrompts) > 0 {
 			mt.queuePaused = true
 			mt.lastActivity = fmt.Sprintf("Error · %d queued (paused)", len(mt.queuedPrompts))
 		} else {
-			mt.lastActivity = "Error · " + truncateLine(msg, 48)
+			mt.lastActivity = "Error · " + core.OneLine(msg, 48)
 		}
 		mt.timeline = append(mt.timeline, TimelineItem{
 			Kind:      "error",
@@ -4933,7 +4933,7 @@ func (mt *managedTask) pendingRequests() []*core.InputRequest {
 func pendingAttentionNote(req *core.InputRequest) string {
 	note := req.Title
 	if req.Details != "" {
-		note += ": " + truncateLine(req.Details, 48)
+		note += ": " + core.OneLine(req.Details, 48)
 	}
 	return note
 }
@@ -5816,12 +5816,12 @@ func buildHandoffText(taskName string, from core.Harness, cwd string, timeline [
 	for _, item := range timeline[start:] {
 		switch item.Kind {
 		case "user":
-			fmt.Fprintf(&b, "- User: %s\n", truncateLine(item.Text, 300))
+			fmt.Fprintf(&b, "- User: %s\n", core.OneLine(item.Text, 300))
 		case "assistant":
-			fmt.Fprintf(&b, "- %s: %s\n", item.Harness, truncateLine(item.Text, 500))
+			fmt.Fprintf(&b, "- %s: %s\n", item.Harness, core.OneLine(item.Text, 500))
 		case "tool":
 			if item.Tool != nil {
-				fmt.Fprintf(&b, "- Tool [%s] %s %s\n", item.Tool.Status, item.Tool.Name, truncateLine(item.Tool.Info, 120))
+				fmt.Fprintf(&b, "- Tool [%s] %s %s\n", item.Tool.Status, item.Tool.Name, core.OneLine(item.Tool.Info, 120))
 			}
 		}
 	}
@@ -5850,14 +5850,6 @@ func buildHandoffGitStatus(cwd string) string {
 
 func buildHandoffPrompt(taskName string, from core.Harness, cwd string, timeline []TimelineItem) string {
 	return buildHandoffText(taskName, from, cwd, timeline) + buildHandoffGitStatus(cwd)
-}
-
-func truncateLine(s string, max int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) <= max {
-		return s
-	}
-	return s[:max-1] + "…"
 }
 
 func buildClaudeBgConflictRequest(bgID string) *core.InputRequest {

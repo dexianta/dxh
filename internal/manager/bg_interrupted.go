@@ -151,10 +151,10 @@ func interruptedNoteText(w InterruptedWork, resumable bool) string {
 		parts = append(parts, "the running turn")
 	}
 	for _, s := range w.Subagents {
-		parts = append(parts, fmt.Sprintf("agent “%s”", truncateLine(subagentLabel(s), 48)))
+		parts = append(parts, fmt.Sprintf("agent “%s”", core.OneLine(subagentLabel(s), 48)))
 	}
 	for _, b := range w.BgTasks {
-		parts = append(parts, fmt.Sprintf("shell “%s”", truncateLine(bgTaskLabel(b), 48)))
+		parts = append(parts, fmt.Sprintf("shell “%s”", core.OneLine(bgTaskLabel(b), 48)))
 	}
 	if len(parts) > 4 {
 		parts = append(parts[:3], fmt.Sprintf("%d more", len(parts)-3))

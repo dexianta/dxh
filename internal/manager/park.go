@@ -179,7 +179,7 @@ func (m *Manager) SaveNote(taskID, text string) (core.ParkedItem, error) {
 
 func noteTitleAndContent(text string) (string, string) {
 	firstLine, _, _ := strings.Cut(text, "\n")
-	title := truncateLine(strings.TrimSpace(firstLine), 90)
+	title := core.OneLine(strings.TrimSpace(firstLine), 90)
 	return title, fmt.Sprintf("# %s\n\n%s\n", title, text)
 }
 
@@ -267,7 +267,7 @@ func (m *Manager) QuickPark(taskID, topic string) (core.ParkedItem, error) {
 		req.branch = currentGitBranch(req.cwd)
 	}
 
-	title := truncateLine(topic, 90)
+	title := core.OneLine(topic, 90)
 	var body strings.Builder
 	fmt.Fprintf(&body, "# %s\n\n## Goal & Context\n%s\n\n## Next Steps\n- Pick up and discuss this parked topic.\n", title, topic)
 	raw := body.String()
@@ -395,7 +395,7 @@ func (m *Manager) finalizePendingParkLocked(mt *managedTask, now time.Time) *cor
 
 	item := core.ParkedItem{
 		ID:             id,
-		Title:          truncateLine(title, 90),
+		Title:          core.OneLine(title, 90),
 		Note:           req.topic,
 		Cwd:            req.cwd,
 		Branch:         req.branch,

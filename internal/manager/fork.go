@@ -914,10 +914,10 @@ func BuildForkHandoff(in ForkHandoffInput) string {
 			b.WriteString("## Conversation history\n")
 			for _, item := range msgs {
 				if item.Kind == "user" {
-					txt := rewriteSourcePaths(truncateLine(item.Text, 600), in.SourceTop, in.TargetTop)
+					txt := rewriteSourcePaths(core.OneLine(item.Text, 600), in.SourceTop, in.TargetTop)
 					fmt.Fprintf(&b, "- User: %s\n", txt)
 				} else {
-					txt := rewriteSourcePaths(truncateLine(item.Text, 1200), in.SourceTop, in.TargetTop)
+					txt := rewriteSourcePaths(core.OneLine(item.Text, 1200), in.SourceTop, in.TargetTop)
 					hName := string(item.Harness)
 					if hName == "" {
 						hName = fromLabel
@@ -932,7 +932,7 @@ func BuildForkHandoff(in ForkHandoffInput) string {
 			}
 			b.WriteString("\n## Recent tool actions\n")
 			for _, item := range lastTurnTools {
-				info := rewriteSourcePaths(truncateLine(item.Tool.Info, 160), in.SourceTop, in.TargetTop)
+				info := rewriteSourcePaths(core.OneLine(item.Tool.Info, 160), in.SourceTop, in.TargetTop)
 				fmt.Fprintf(&b, "- Tool [%s] %s %s\n", item.Tool.Status, item.Tool.Name, info)
 			}
 		}

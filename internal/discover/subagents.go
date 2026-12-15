@@ -357,7 +357,7 @@ func probeAgySubagentTranscript(path string) (status string, activity string, mo
 					arg = filepath.Base(arg)
 				}
 				if arg != "" {
-					latestTool = tc.Name + " " + compactOneLine(arg, 44)
+					latestTool = tc.Name + " " + core.OneLine(arg, 44)
 				} else {
 					latestTool = tc.Name
 				}
@@ -374,10 +374,10 @@ func probeAgySubagentTranscript(path string) (status string, activity string, mo
 		if ok, bgNote := detectAgyPendingBgTask(parsed, age); ok {
 			return "running", bgNote, modTime
 		}
-		return "done", compactOneLine(CleanUserPrompt(last.Content), 54), modTime
+		return "done", core.OneLine(CleanUserPrompt(last.Content), 54), modTime
 	}
 	if (lastStatus == "ERROR" || lastStatus == "CANCELLED" || lastStatus == "CANCELED") && age > 10*time.Second {
-		return "error", compactOneLine(last.Content, 50), modTime
+		return "error", core.OneLine(last.Content, 50), modTime
 	}
 	if last.Type == "PLANNER_RESPONSE" && len(last.ToolCalls) > 0 {
 		act := latestTool

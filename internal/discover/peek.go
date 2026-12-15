@@ -48,12 +48,12 @@ func FormatSubagentsOneLine(subs []core.SubagentInfo) (int, string) {
 			parts = append(parts, fmt.Sprintf("+%d more", len(running)-2))
 			break
 		}
-		item := compactOneLine(s.Role, 22)
+		item := core.OneLine(s.Role, 22)
 		if act := strings.TrimSpace(s.Activity); act != "" && act != "working…" {
 			// Take just the leading tool/verb for compactness.
 			fields := strings.Fields(act)
 			if len(fields) > 0 {
-				item += " (" + compactOneLine(fields[0], 16) + ")"
+				item += " (" + core.OneLine(fields[0], 16) + ")"
 			}
 		}
 		parts = append(parts, item)
@@ -129,10 +129,10 @@ func ExtractQuestionOrTakeaway(lastAssistant string) string {
 		if idx := strings.LastIndex(last[:max(0, len(last)-2)], ". "); idx >= 0 && idx+2 < len(last) {
 			last = strings.TrimSpace(last[idx+2:])
 		}
-		return compactOneLine(last, 96)
+		return core.OneLine(last, 96)
 	}
 	// Otherwise prefer the opening takeaway line (skipping filler like "Done —" is fine, keep concise).
-	return compactOneLine(proseLines[0], 96)
+	return core.OneLine(proseLines[0], 96)
 }
 
 func stripMarkdownLinks(s string) string {
@@ -171,7 +171,7 @@ func BuildOneLineSummary(steps []core.StepItem, subagents []core.SubagentInfo, l
 			}
 		}
 		if activeTitle != "" {
-			return compactOneLine(fmt.Sprintf("%d/%d · %s", done, len(steps), activeTitle), 96)
+			return core.OneLine(fmt.Sprintf("%d/%d · %s", done, len(steps), activeTitle), 96)
 		}
 	}
 	return ExtractQuestionOrTakeaway(lastAssistant)
@@ -314,7 +314,7 @@ func QuickTailPeek(h core.Harness, path string) PeekData {
 	out.NeedsReply = DetectNeedsReply(out.LastAssistant)
 	out.Summary = BuildOneLineSummary(out.Steps, out.Subagents, out.LastAssistant, false)
 	if out.Summary == "" && out.LastUser != "" {
-		out.Summary = compactOneLine(out.LastUser, 96)
+		out.Summary = core.OneLine(out.LastUser, 96)
 	}
 	return out
 }
@@ -353,7 +353,7 @@ func PeekSession(ctx context.Context, s Session) PeekData {
 	out.NeedsReply = !isRunning && DetectNeedsReply(out.LastAssistant)
 	out.Summary = BuildOneLineSummary(out.Steps, out.Subagents, out.LastAssistant, isRunning)
 	if out.Summary == "" && out.LastUser != "" {
-		out.Summary = compactOneLine(out.LastUser, 96)
+		out.Summary = core.OneLine(out.LastUser, 96)
 	}
 	return out
 }
@@ -487,5 +487,5 @@ func previewPrompt(h core.Harness, path, peekLastUser string) string {
 	if lp == "" {
 		lp = peekLastUser
 	}
-	return compactOneLine(lp, promptPreviewLimit)
+	return core.OneLine(lp, promptPreviewLimit)
 }
