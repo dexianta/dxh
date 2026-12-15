@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -24,8 +25,14 @@ func fakeLauncher(t *testing.T, name string) (bin, pidFile string) {
 	dir := t.TempDir()
 	bin = filepath.Join(dir, name)
 	pidFile = filepath.Join(dir, "child.pid")
-	script := "#!/bin/sh\nsleep 30 &\necho $! > " + pidFile + "\nwait\n"
+	script := "#!/bin/sh\n[ \"$1\" = warm ] && exit 0\nsleep 30 &\necho $! > " + pidFile + "\nwait\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Run it once first: macOS checks a new executable on its first launch, which can take
+	// longer than the deadlines under test (about 0.5 s on some Macs), so the launcher would
+	// never start and never write its child's PID.
+	if err := exec.Command(bin, "warm").Run(); err != nil {
 		t.Fatal(err)
 	}
 	return bin, pidFile
