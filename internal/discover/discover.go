@@ -38,6 +38,9 @@ type Session struct {
 	Imported     bool         `json:"imported,omitempty"`
 	DxhTaskID    string       `json:"dxh_task_id,omitempty"`
 	DxhTaskName  string       `json:"dxh_task_name,omitempty"`
+
+	// probedModTime is the transcript mtime RefreshSessionsFromDisk last read it at.
+	probedModTime time.Time
 }
 
 const promptPreviewLimit = 160

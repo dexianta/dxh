@@ -412,7 +412,13 @@ func RefreshSessionsFromDisk(sessions []Session) ([]Session, bool) {
 		if err != nil {
 			continue
 		}
+		// UpdatedAt is the last message's time, not the file's: Claude appends bookkeeping rows
+		// (cost, session owner, last prompt) when a session is resumed or exits. So once this
+		// refresh has read a transcript, only a change to the file itself warrants another read.
 		fileNewer := st.ModTime().After(s.UpdatedAt.Add(500 * time.Millisecond))
+		if !s.probedModTime.IsZero() {
+			fileNewer = !st.ModTime().Equal(s.probedModTime)
+		}
 		needCheck := fileNewer || s.Status == "running" || s.RunningSubagents > 0
 		if !needCheck {
 			continue
@@ -425,7 +431,14 @@ func RefreshSessionsFromDisk(sessions []Session) ([]Session, bool) {
 		prevNeedsReply := s.NeedsReply
 		prevUpdated := s.UpdatedAt
 
+		s.probedModTime = st.ModTime()
+
 		newStatus := "idle"
+		if prevStatus == "needs_input" {
+			// Only the harness's own session list knows it's waiting on an approval: a transcript
+			// can't tell that from idle, so keep it unless the session is visibly working again.
+			newStatus = prevStatus
+		}
 		var bgNote string
 		if active, actNote := ProbeTranscriptActivity(s.Harness, tr); active {
 			newStatus = "running"
@@ -434,6 +447,7 @@ func RefreshSessionsFromDisk(sessions []Session) ([]Session, bool) {
 			}
 		}
 		peek := QuickTailPeek(s.Harness, tr)
+		needsReply := peek.NeedsReply
 		if lp := previewPrompt(s.Harness, tr, peek.LastUser); lp != "" {
 			s.PromptPreview = lp
 		}
@@ -464,13 +478,20 @@ func RefreshSessionsFromDisk(sessions []Session) ([]Session, bool) {
 				}
 			}
 		} else {
-			if fileNewer && st.ModTime().After(s.UpdatedAt) {
-				s.UpdatedAt = st.ModTime()
+			// Read the transcript the way the catalog scan does, so both report the same last
+			// message time and last answer. (Using the file's mtime here made an idle session's
+			// time jump to whenever Claude last touched the file and back on the next scan, so a
+			// dismissed or seen question kept coming back into NEEDS YOU.)
+			lastAssistant := peek.LastAssistant
+			if info := cachedClaudeSessionInfo(tr, st.ModTime(), st.Size()); info.ok {
+				s.UpdatedAt = info.sess.UpdatedAt
+				lastAssistant = info.lastAssistant
 			}
-			s.Summary = BuildOneLineSummary(peek.Steps, nil, peek.LastAssistant, newStatus == "running")
+			needsReply = DetectNeedsReply(lastAssistant)
+			s.Summary = BuildOneLineSummary(peek.Steps, nil, lastAssistant, newStatus == "running")
 		}
 		s.Status = newStatus
-		s.NeedsReply = newStatus == "idle" && peek.NeedsReply
+		s.NeedsReply = newStatus == "idle" && needsReply
 
 		if s.Status != prevStatus || s.RunningSubagents != prevSubs || s.Summary != prevSummary || s.PromptPreview != prevPreview || s.NeedsReply != prevNeedsReply || !s.UpdatedAt.Equal(prevUpdated) {
 			changed = true

@@ -47,18 +47,7 @@ type claudeInfoCacheEntry struct {
 // answer, last prompt), so the cost stays flat for 100 MB transcripts and every "latest" field
 // really comes from the end of the file.
 func parseClaudeSessionFile(path string, modTime time.Time, size int64) (Session, bool) {
-	claudeInfoCache.Lock()
-	ent, hit := claudeInfoCache.m[path]
-	claudeInfoCache.Unlock()
-	var info claudeSessionInfo
-	if hit && ent.size == size && ent.modTime.Equal(modTime) {
-		info = ent.info
-	} else {
-		info = parseClaudeSessionInfo(path, modTime)
-		claudeInfoCache.Lock()
-		claudeInfoCache.m[path] = claudeInfoCacheEntry{size: size, modTime: modTime, info: info}
-		claudeInfoCache.Unlock()
-	}
+	info := cachedClaudeSessionInfo(path, modTime, size)
 	if !info.ok {
 		return Session{}, false
 	}
@@ -72,6 +61,23 @@ func parseClaudeSessionFile(path string, modTime time.Time, size int64) (Session
 		sess.NeedsReply = sess.Status == "idle" && DetectNeedsReply(info.lastAssistant)
 	}
 	return sess, true
+}
+
+// cachedClaudeSessionInfo parses a Claude transcript once per size and mtime. The catalog
+// scan and the periodic disk refresh both read a transcript's state through it, so they
+// agree on when it was last updated and on whether its last answer asks the user something.
+func cachedClaudeSessionInfo(path string, modTime time.Time, size int64) claudeSessionInfo {
+	claudeInfoCache.Lock()
+	ent, hit := claudeInfoCache.m[path]
+	claudeInfoCache.Unlock()
+	if hit && ent.size == size && ent.modTime.Equal(modTime) {
+		return ent.info
+	}
+	info := parseClaudeSessionInfo(path, modTime)
+	claudeInfoCache.Lock()
+	claudeInfoCache.m[path] = claudeInfoCacheEntry{size: size, modTime: modTime, info: info}
+	claudeInfoCache.Unlock()
+	return info
 }
 
 type claudeCatalogRow struct {
