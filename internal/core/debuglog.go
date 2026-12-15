@@ -156,6 +156,26 @@ func RecoverPanic(name string) {
 	}
 }
 
+// LogPanic records a panic value with the current stack in the debug log.
+func LogPanic(name string, r any) {
+	Log().Error("goroutine panic",
+		"goroutine", name,
+		"panic", r,
+		"stack", string(debug.Stack()),
+	)
+}
+
+// CrashOnPanic logs a panic with its stack and then lets it go on, so the process still
+// crashes loudly. Use it where carrying on after a panic is unsafe: a goroutine that may
+// hold a lock (with explicit unlocks) or that other code relies on to keep running.
+// RecoverPanic is for work whose failure is self-contained.
+func CrashOnPanic(name string) {
+	if r := recover(); r != nil {
+		LogPanic(name, r)
+		panic(r)
+	}
+}
+
 // SafeGo runs fn in a goroutine guarded by RecoverPanic.
 func SafeGo(name string, fn func()) {
 	go func() {
