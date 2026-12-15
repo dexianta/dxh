@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,6 +45,14 @@ var (
 		".docker",
 		".config/gh",
 		".netrc",
+		// Credentials other tools keep in plain files.
+		".codex/auth.json",
+		".claude/.credentials.json",
+		".config/gcloud",
+		".azure",
+		".git-credentials",
+		".npmrc",
+		".pypirc",
 	}
 )
 
@@ -191,16 +200,25 @@ func isDeniedSensitivePath(realTarget string) bool {
 	}
 	for _, sub := range deniedHomeSubdirs {
 		denied := filepath.Join(home, filepath.FromSlash(sub))
-		if isWithinDir(denied, realTarget) {
+		if isWithinDirFold(denied, realTarget) {
 			return true
 		}
 		if realDenied, err := filepath.EvalSymlinks(denied); err == nil && realDenied != "" {
-			if isWithinDir(realDenied, realTarget) {
+			if isWithinDirFold(realDenied, realTarget) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// isWithinDirFold is isWithinDir ignoring case where the filesystem usually does (macOS,
+// Windows): there ~/.SSH/id_rsa is ~/.ssh/id_rsa, and EvalSymlinks keeps the caller's casing.
+func isWithinDirFold(root, target string) bool {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		root, target = strings.ToLower(root), strings.ToLower(target)
+	}
+	return isWithinDir(root, target)
 }
 
 // validateReadableTarget canonicalizes cand via EvalSymlinks and enforces that it lies

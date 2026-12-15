@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 )
@@ -22,6 +23,29 @@ func DeriveRelayAuthToken(clientSecret string) string {
 	mac := hmac.New(sha256.New, []byte(clientSecret))
 	_, _ = mac.Write([]byte(relayAuthHMACLabel))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// relaySecretMatches reports whether a phone's token proves the same client secret the relay
+// holds for a tunnel. Either side may use the raw secret or its DeriveRelayAuthToken form:
+// a host registers the derived form only when its probe says the relay supports it, and a
+// phone app sends the derived form from v0.2.80 on. So token and stored can each be raw or
+// derived, and all four pairings of one secret must match.
+func relaySecretMatches(stored, token string) bool {
+	if stored == "" || token == "" {
+		return false
+	}
+	eq := func(a, b string) bool {
+		return len(a) == len(b) && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+	}
+	return eq(token, stored) || // same form
+		eq(DeriveRelayAuthToken(token), stored) || // raw token, derived stored
+		eq(token, DeriveRelayAuthToken(stored)) // derived token, raw stored
+}
+
+// sameRelaySecret reports whether two secrets a host registered are one secret, raw or
+// derived, so a host re-registering in the other form isn't mistaken for a rotation.
+func sameRelaySecret(a, b string) bool {
+	return relaySecretMatches(a, b) || relaySecretMatches(b, a)
 }
 
 // DeriveE2EKey derives a 256-bit AES-GCM key from the phone-link client secret.

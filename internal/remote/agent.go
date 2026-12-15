@@ -582,7 +582,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 		}
 	}()
 
-	useHMAC := a.status.LocalMode || probeRelayHMAC(a.ctx, a.cfg.ServerURL, a.cfg.HostToken)
+	useHMAC := a.relayUsesHMAC()
 	a.mu.Lock()
 	a.relaySupportsHMAC = useHMAC
 	wireSecret := a.clientSecret
@@ -712,8 +712,22 @@ func (a *Agent) runOneConnection() (bool, error) {
 	return wasConnected, readErr
 }
 
-func probeRelayHMAC(parent context.Context, serverURL, hostToken string) bool {
-	base := normalizeServerURL(serverURL)
+// relayHMACProbe is probeRelayHMAC; tests replace it.
+var relayHMACProbe = probeRelayHMAC
+
+// relayUsesHMAC decides whether to register the derived form of the client secret. Once this
+// relay has said it supports derived tokens, keep using them: a probe that fails or is slow on
+// a later reconnect (sleep, flaky Wi-Fi) must not downgrade the registration to the raw
+// secret, which an older relay would take as a rotation.
+func (a *Agent) relayUsesHMAC() bool {
+	a.mu.Lock()
+	sticky := a.relaySupportsHMAC
+	a.mu.Unlock()
+	return a.status.LocalMode || sticky || relayHMACProbe(a.ctx, a.cfg.ServerURL, a.cfg.HostToken, a.cfg.AllowInsecure)
+}
+
+func probeRelayHMAC(parent context.Context, serverURL, hostToken string, allowInsecure bool) bool {
+	base := relayHTTPBase(serverURL)
 	if base == "" {
 		return false
 	}
@@ -726,7 +740,7 @@ func probeRelayHMAC(parent context.Context, serverURL, hostToken string) bool {
 	if tok := strings.TrimSpace(hostToken); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	hc := &http.Client{Timeout: 2 * time.Second}
+	hc := &http.Client{Timeout: 2 * time.Second, CheckRedirect: relayRedirectGuard(allowInsecure)}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return false
@@ -2441,6 +2455,23 @@ func normalizeServerURL(raw string) string {
 		}
 	}
 	return strings.TrimRight(raw, "/")
+}
+
+// relayHTTPBase is the relay's URL for plain HTTP requests: a ws:// or wss:// server URL
+// becomes http:// or https://.
+func relayHTTPBase(serverURL string) string {
+	base := normalizeServerURL(serverURL)
+	u, err := url.Parse(base)
+	if err != nil || base == "" {
+		return ""
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "ws":
+		u.Scheme = "http"
+	case "wss":
+		u.Scheme = "https"
+	}
+	return strings.TrimRight(u.String(), "/")
 }
 
 func buildHostWSURL(serverURL string) (string, error) {

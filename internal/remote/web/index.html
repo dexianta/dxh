@@ -2611,7 +2611,9 @@ html.kb-open .composer-wrap {
           directFallbackTimer = null;
           attachActiveSocket(ws, 'direct');
           handleMessage(msg);
-        } else if (msg.type === 'auth_err' && !isLinkGone(msg.error)) {
+        } else if (msg.type === 'auth_err') {
+          // Only the relay's answer is final: a direct route can refuse a good link (an older
+          // dxh on that machine, or a stale port another dxh now holds), so try the relay.
           fallbackToRelay();
         } else {
           settled = true;

@@ -597,6 +597,8 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 const (
 	remoteErrHostOffline = "dxh host is offline — waiting for it to come back"
 	remoteErrLinkRevoked = "This link was revoked or rotated — scan the new QR"
+	// Not "revoked": the phone keeps retrying, and gets in once another device leaves.
+	remoteErrTooManyClients = "Too many devices are connected to this dxh — retrying"
 )
 
 type reconnectedClient struct {
@@ -644,8 +646,16 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 				existing.dxhVersion = reg.DXHVersion
 			}
 			// If the host rotated its client secret while offline, apply it and revoke stale clients.
-			if reg.ClientSecret != "" && (len(reg.ClientSecret) != len(existing.clientSecret) ||
-				subtle.ConstantTimeCompare([]byte(reg.ClientSecret), []byte(existing.clientSecret)) != 1) {
+			// The same secret in its other form (raw ↔ derived, when the host's capability probe
+			// comes out differently on a reconnect) is not a rotation: keep the phones, and keep
+			// the derived form, which never reveals the raw secret.
+			switch {
+			case reg.ClientSecret == "":
+			case sameRelaySecret(reg.ClientSecret, existing.clientSecret):
+				if relaySecretMatches(existing.clientSecret, reg.ClientSecret) && reg.ClientSecret == DeriveRelayAuthToken(existing.clientSecret) {
+					existing.clientSecret = reg.ClientSecret // upgrade a raw secret to its derived form
+				}
+			default:
 				existing.clientSecret = reg.ClientSecret
 				for cid, c := range existing.clients {
 					c.revoke("Share link rotated by host")
@@ -871,8 +881,11 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 		// tunnel with a wrong secret means the link was rotated or revoked.
 		msg := remoteErrHostOffline
 		s.mu.Lock()
-		if _, exists := s.tunnels[tunnelID]; exists {
+		if t, exists := s.tunnels[tunnelID]; exists {
 			msg = remoteErrLinkRevoked
+			if relaySecretMatches(t.clientSecret, authMsg.Token) {
+				msg = remoteErrTooManyClients // a good link: only the device cap stopped it
+			}
 		}
 		s.mu.Unlock()
 		_ = writeWSJSON(ctx, conn, ClientEnvelope{Type: "auth_err", Error: msg})
@@ -968,10 +981,7 @@ func (s *Server) attachClient(tunnelID, token, cid string, e2e bool, sendQ *boun
 	if !exists {
 		return "", false, false
 	}
-	derived := DeriveRelayAuthToken(token)
-	directMatch := len(token) == len(t.clientSecret) && subtle.ConstantTimeCompare([]byte(token), []byte(t.clientSecret)) == 1
-	legacyMatch := len(derived) == len(t.clientSecret) && subtle.ConstantTimeCompare([]byte(derived), []byte(t.clientSecret)) == 1
-	if !directMatch && !legacyMatch {
+	if !relaySecretMatches(t.clientSecret, token) {
 		return "", false, false
 	}
 	if len(t.clients) >= maxClientsPerTunnel {
