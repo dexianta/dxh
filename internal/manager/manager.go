@@ -4825,8 +4825,8 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 }
 
 func (m *Manager) writeStatusFileLocked() {
-	if m.statusPath == "" {
-		return
+	if m.statusPath == "" || m.shuttingDown {
+		return // after Close the status line stays empty
 	}
 	var needs, running int
 	for _, mt := range m.tasks {
@@ -5051,6 +5051,11 @@ func (m *Manager) Close() {
 	// last tool call. Bounded so a wedged pump can't block quitting.
 	m.waitForPumps(pumpDrainTimeout)
 	m.closePersist()
+	// Status writes go through the persist queue, so one queued before Close can land after
+	// the empty write above. The queue is drained now: empty the status line for good.
+	if m.statusPath != "" {
+		_ = os.WriteFile(m.statusPath, []byte(""), 0o644)
+	}
 }
 
 // pumpDrainTimeout bounds how long Close waits for event pumps to flush.
