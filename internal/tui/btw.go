@@ -145,9 +145,7 @@ func (m *Model) startBtwCmd(snap manager.TaskSnapshot, question string) tea.Cmd 
 	if harness != "" {
 		st.Harness = harness
 	}
-	if m.peerCard != nil {
-		m.peerCard.Visible = false
-	}
+	m.hidePeerCard()
 	m.btwByTask[snap.Task.ID] = st
 
 	prompt := buildBtwPrompt(snap, question)

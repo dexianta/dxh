@@ -44,6 +44,15 @@ type peerCardState struct {
 	Scroll  int
 }
 
+// hidePeerCard hides the /peer card for something else (/btw) to use the slot. The card's
+// pending result, if any, no longer owns it: a late result toasts instead of reappearing.
+func (m *Model) hidePeerCard() {
+	if m.peerCard != nil && m.peerCard.Visible {
+		m.peerCard.Visible = false
+		m.peerCardSeq++
+	}
+}
+
 func (m *Model) showPeerCard(title string, lines []string) int {
 	if st := m.activeBtw(); st != nil {
 		st.Visible = false

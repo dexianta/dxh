@@ -404,9 +404,9 @@ func parseInlineMarkdown(s string, base mdStyleMask) []mdRun {
 				if label != "" {
 					inner := parseInlineMarkdown(label, base|mdStyleLink)
 					for k := range inner {
-						if inner[k].url == "" {
-							inner[k].url = rawURL
-						}
+						// The link's own URL wins, even over a code span that looks like a
+						// file path ([`app.go`](https://…#L42) opens the web page).
+						inner[k].url = rawURL
 					}
 					runs = append(runs, inner...)
 				}
@@ -1141,6 +1141,9 @@ func resolveClickedLinkFast(rawURL, cwd string) (resolved string, needsWalk bool
 	low := strings.ToLower(rawURL)
 	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "mailto:") {
 		return rawURL, false
+	}
+	if strings.Contains(low, "://") && !strings.HasPrefix(low, "file://") {
+		return rawURL, false // any other scheme (vscode://, obsidian://, slack://): the opener's job
 	}
 	p := rawURL
 	isFileURI := strings.HasPrefix(low, "file://")
