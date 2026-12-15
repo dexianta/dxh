@@ -15,6 +15,7 @@ import (
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/manager"
 )
 
 type peekLoadedMsg struct {
@@ -99,6 +100,48 @@ func expiredCatalogScratch(cwd string) bool {
 		return os.IsNotExist(err)
 	}
 	return false
+}
+
+// catalogTabDir is the folder tab a session belongs to: its own project folder, or for a
+// sub-agent its top-level parent's, so a sub-agent's worktree doesn't get a tab of its own.
+func catalogTabDir(e catalogEntry) string {
+	if e.ParentRootCwd != "" {
+		return projectRootForTab(e.ParentRootCwd)
+	}
+	return projectRootForTab(e.Cwd)
+}
+
+// subagentParent is who started a sub-agent: its parent's name, and its top-level
+// ancestor's folder.
+type subagentParent struct {
+	name    string
+	rootCwd string
+}
+
+// subagentParents maps each sub-agent (a task whose parent is still a live task) to its
+// parent. A task whose parent is gone is an ordinary session again.
+func subagentParents(snaps []manager.TaskSnapshot) map[string]subagentParent {
+	byID := make(map[string]core.Task, len(snaps))
+	for _, s := range snaps {
+		byID[s.Task.ID] = s.Task
+	}
+	out := make(map[string]subagentParent)
+	for _, s := range snaps {
+		parent, ok := byID[s.Task.ParentTaskID]
+		if s.Task.ParentTaskID == "" || !ok {
+			continue
+		}
+		root := parent
+		for hops := 0; hops < 16 && root.ParentTaskID != ""; hops++ {
+			up, ok := byID[root.ParentTaskID]
+			if !ok || up.ID == s.Task.ID {
+				break
+			}
+			root = up
+		}
+		out[s.Task.ID] = subagentParent{name: parent.Name, rootCwd: root.Cwd}
+	}
+	return out
 }
 
 // inArchivedFolder reports whether a session's project folder is archived.
@@ -322,17 +365,20 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 			continue
 		}
 		allTab.Count++
-		isUnread := e.Unread && !e.YourTurn && !e.Working
+		// A sub-agent's unread and working don't light up badges: they're not the user's own
+		// sessions. What needs the user (▲) still counts.
+		isUnread := e.Unread && !e.YourTurn && !e.Working && e.ParentTaskID == ""
+		isWorking := e.Working && e.ParentTaskID == ""
 		if e.YourTurn {
 			allTab.YourTurn++
 		}
 		if isUnread {
 			allTab.Unread++
 		}
-		if e.Working {
+		if isWorking {
 			allTab.Working++
 		}
-		dir := projectRootForTab(e.Cwd)
+		dir := catalogTabDir(e)
 		if dir == catalogTabRemoteForks {
 			remoteTab.Count++
 			if e.YourTurn {
@@ -341,7 +387,7 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 			if isUnread {
 				remoteTab.Unread++
 			}
-			if e.Working {
+			if isWorking {
 				remoteTab.Working++
 			}
 			if e.UpdatedAt.After(remoteTab.Latest) {
@@ -362,7 +408,7 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 		if isUnread {
 			a.unread++
 		}
-		if e.Working {
+		if isWorking {
 			a.working++
 		}
 		if e.UpdatedAt.After(a.latest) {

@@ -56,7 +56,7 @@ func catalogKeymap() []keySection {
 			{Keys: "n", Desc: "New session in this folder", HintKey: "n", Hint: "new", HintPri: 1},
 			{Keys: "P", Desc: "Pin / unpin the current folder tab"},
 			{Keys: "H -", Desc: "Archive the session's folder ⊘ (H in Archived restores)"},
-			{Keys: "g", Desc: "Group by inbox → folder → provider", HintKey: "g", Hint: "group", HintPri: 7},
+			{Keys: "g", Desc: "Group by inbox → folder → provider (sub-agents stay in their own section)", HintKey: "g", Hint: "group", HintPri: 7},
 			{Keys: "v", Desc: "Show / hide the Peek pane (≥116 cols)", HintKey: "v", Hint: "peek", HintPri: 8},
 			{Keys: "m", Desc: "Load / hide sessions older than 3 days"},
 			{Keys: "Alt+P", Desc: "Notes & Parked tab"},

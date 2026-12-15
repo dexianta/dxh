@@ -128,6 +128,12 @@ type catalogEntry struct {
 	PermissionMode core.PermissionMode
 	ForkedFrom     *core.ForkedFrom
 
+	// Set for a sub-agent: a dxh task another live session started (its ParentTaskID). It
+	// lives in its parent's folder tab, in the SUB-AGENTS section, labelled "for <parent>".
+	ParentTaskID  string
+	ParentName    string // the session that started it
+	ParentRootCwd string // its top-level ancestor's folder, which decides its folder tab
+
 	// Set when backed by (or linked to) a native harness session
 	NativeID    string
 	NativeTitle string
@@ -1941,6 +1947,7 @@ func (m *Model) catalogEntries() []catalogEntry {
 	// Track which native sessions are already backed by a dxh Task so we never show duplicates.
 	seenNative := m.mgr.AllLinkedNativeKeys()
 	var all []catalogEntry
+	subagentParent := subagentParents(snaps)
 
 	for _, s := range snaps {
 		if expiredCatalogScratch(s.Task.Cwd) {
@@ -2021,6 +2028,9 @@ func (m *Model) catalogEntries() []catalogEntry {
 			NativeID:         s.NativeID,
 			NativeTitle:      nativeTitle,
 		}
+		if p, ok := subagentParent[s.Task.ID]; ok {
+			e.ParentTaskID, e.ParentName, e.ParentRootCwd = s.Task.ParentTaskID, p.name, p.rootCwd
+		}
 		classifyInbox(&e)
 		if !e.Working && e.Status != core.StateNeedsInput {
 			if _, stopped := m.mgr.InterruptedWork(s.Task.ID); stopped {
@@ -2083,7 +2093,11 @@ func discoveredCatalogEntry(ds *discover.Session) catalogEntry {
 }
 
 func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
-	all := m.catalogEntries()
+	return m.buildCatalogFrom(m.catalogEntries())
+}
+
+// buildCatalogFrom groups the given Catalog entries into folder tabs and list sections.
+func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGroup, []catalogEntry) {
 	q := strings.ToLower(strings.TrimSpace(string(m.catalogQuery)))
 
 	// Apply harness filter first (keeps folder tabs stable during / search), then search query.
@@ -2131,7 +2145,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		tabSource = harnessFiltered
 	} else {
 		for _, e := range harnessFiltered {
-			if !isStale(e) || isArchived(e) || (showFolderHistory && projectRootForTab(e.Cwd) == m.catalogFolder) {
+			if !isStale(e) || isArchived(e) || (showFolderHistory && catalogTabDir(e) == m.catalogFolder) {
 				tabSource = append(tabSource, e)
 			}
 		}
@@ -2208,7 +2222,7 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 		// Project folder tab: 100% pure sessions for that folder (including >3d during / search).
 		wantDir := projectRootForTab(activeFolder)
 		for _, e := range baseFiltered {
-			if e.Parked != nil || projectRootForTab(e.Cwd) != wantDir {
+			if e.Parked != nil || catalogTabDir(e) != wantDir {
 				continue
 			}
 			if q == "" && isStale(e) {
@@ -2225,9 +2239,13 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 	// Split out YOUR TURN (blocked: approval / unseen error / question), UNREAD (finished since you
 	// looked), WORKING (parent or subagents active), PARKED (self-contained /park briefs), and
 	// NOTES (/note quick notes). Pinned sessions stay in their natural group, ranked first.
-	var yourTurn, unread, working, parked, notes, rest []catalogEntry
+	var yourTurn, unread, working, parked, notes, rest, subagents []catalogEntry
 	for _, e := range filtered {
 		switch {
+		case e.ParentTaskID != "" && !e.YourTurn && q == "":
+			// Sessions another session started keep out of the user's own: one section, below.
+			// One that needs you still goes to NEEDS YOU; a search shows them where they match.
+			subagents = append(subagents, e)
 		case e.Parked != nil && e.Parked.Kind == "note":
 			notes = append(notes, e)
 		case e.Parked != nil:
@@ -2361,6 +2379,16 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 				Entries: buckets[k],
 			})
 		}
+	}
+	if len(subagents) > 0 {
+		sort.SliceStable(subagents, func(i, j int) bool {
+			return subagents[i].UpdatedAt.After(subagents[j].UpdatedAt)
+		})
+		groups = append(groups, catalogGroup{
+			Label:   "SUB-AGENTS",
+			Kind:    "subagents",
+			Entries: subagents,
+		})
 	}
 	if len(parked) > 0 {
 		groups = append(groups, catalogGroup{
@@ -6202,7 +6230,7 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		// (RECENT, folder/provider) give the title less so the preview keeps ~24 cells.
 		flexible := rowWidth - rightW - lipgloss.Width(hCell) - 9
 		pct := 45
-		if groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes" {
+		if groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes" || groupKind == "subagents" {
 			pct = 60
 		}
 		titleMax = min(80, max(28, flexible*pct/100))
@@ -6224,7 +6252,8 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		left += sp(2) + hTag
 	}
 	avail := rowWidth - lipgloss.Width(left) - rightW - 3
-	showSummary := groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes"
+	// A sub-agent always gets the detail line: it says whose it is, however narrow the row.
+	showSummary := groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes" || e.ParentTaskID != ""
 	preview := ""
 	if e.Parked == nil && !showSummary {
 		preview = e.LastUser
@@ -6278,6 +6307,9 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 			sub = "Waiting on your reply"
 		} else if sub == "" && e.Unread {
 			sub = "Finished while you were away"
+		}
+		if e.ParentTaskID != "" {
+			sub = strings.TrimSuffix("for "+e.ParentName+" · "+sub, " · ")
 		}
 		if sub != "" {
 			subStyle := styleDim
