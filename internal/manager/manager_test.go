@@ -230,9 +230,16 @@ func TestManagerParallelAttentionSwitchAndKill(t *testing.T) {
 	if sorted[0].Task.ID != t1.ID {
 		t.Fatalf("expected needs_input task %s first, got %s", t1.ID, sorted[0].Task.ID)
 	}
-	b, _ := os.ReadFile(statusPath)
-	if !strings.Contains(string(b), "▲1") {
-		t.Fatalf("expected status file to contain ▲1, got %q", string(b))
+	// The status file is written off the manager's lock (enqueuePersist), so it lands a
+	// moment after the state changes: wait for it rather than reading it once.
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		b, _ := os.ReadFile(statusPath)
+		if strings.Contains(string(b), "▲1") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected status file to contain ▲1, got %q", string(b))
+		}
 	}
 
 	// Approve permission -> should stream text and finish turn.
