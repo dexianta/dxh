@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -210,6 +211,15 @@ type Manager struct {
 	stopPumps     chan struct{}
 	stopPumpsOnce sync.Once
 	shuttingDown  bool // set by Close under mu; startOrResumeAdapter then refuses to pump
+
+	// Sub-agent clean-up (subagent_gc.go).
+	subagentGCHours       atomic.Int32  // idle hours before a sub-agent is archived; 0 = off
+	subagentGCKick        chan struct{} // sweep now (the window changed)
+	subagentGCOnce        sync.Once
+	subagentGCArchived    int    // archived since the TUI last showed a notice (under mu)
+	subagentGCNoticeHours int    // the window those sweeps used (under mu)
+	openTaskID            string // the session open in the TUI; never swept (under mu)
+	afterSubagentGCPlan   func() // tests: runs between a sweep's plan and its archiving
 }
 
 func DefaultStatusPath() string {
@@ -265,7 +275,10 @@ func New(st *store.Store, statusPath string) (*Manager, error) {
 		stopWatch:      make(chan struct{}),
 		stopPumps:      make(chan struct{}),
 		persistDone:    make(chan struct{}),
+		subagentGCKick: make(chan struct{}, 1),
 	}
+	savedGCHours, _ := st.GetSetting(subagentGCSettingKey)
+	m.subagentGCHours.Store(int32(parseSubagentGCHours(savedGCHours)))
 	m.persistCond = sync.NewCond(&m.persistMu)
 	go m.persistLoop()
 	if err := m.loadFromStore(); err != nil {
@@ -1935,11 +1948,18 @@ func (m *Manager) RenameTask(taskID, newName string) error {
 
 // KillTask terminates any live subprocess for taskID and archives the task.
 func (m *Manager) KillTask(taskID string) error {
+	_, err := m.killTask(taskID, nil)
+	return err
+}
+
+// killTask is KillTask; when allow is set it is checked under m.mu first and a false leaves
+// the task alone. Reports whether the task was archived.
+func (m *Manager) killTask(taskID string, allow func(*managedTask) bool) (bool, error) {
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
-	if !ok {
+	if !ok || (allow != nil && !allow(mt)) {
 		m.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	ad := mt.liveAdapter
 	mt.liveAdapter = nil
@@ -1981,10 +2001,10 @@ func (m *Manager) KillTask(taskID string) error {
 		go func(a adapter.Adapter) { _ = a.Close() }(ad)
 	}
 	if err := m.store.UpdateTask(t); err != nil {
-		return err
+		return true, err
 	}
 	m.notify(taskID, "tasks")
-	return nil
+	return true, nil
 }
 
 // SwitchHarness moves a task to a different harness while keeping prior Run IDs and building a handoff prompt.

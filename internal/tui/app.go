@@ -217,6 +217,7 @@ type Model struct {
 	mode                viewMode
 	prevMode            viewMode // restored when closing ? shortcuts overlay
 	activeTaskID        string
+	reportedOpenTask    string // activeTaskID last reported to the manager (SetOpenTask)
 	scrollFromBottom    int
 	scrollAnchorTaskID  string
 	scrollAnchorWidth   int
@@ -796,6 +797,7 @@ func (m *Model) taskPermissions(t core.Task) core.ProviderPermissions {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	model, cmd := m.update(msg)
+	m.reportOpenSession()
 	if t, ok := msg.(tickMsg); ok {
 		// Alongside whatever the tick does: start drawing the scene smoothly if it's showing.
 		if frames := m.startPixelFrames(time.Time(t)); frames != nil {
@@ -1341,6 +1343,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.lastUsageRefresh = time.Now()
 		}
 		m.checkTaskAlerts()
+		m.showSubagentGCNotice()
 		if m.activeTaskID == "" {
 			if snaps := m.mgr.SortedSnapshots(); len(snaps) > 0 {
 				m.activeTaskID = snaps[0].Task.ID
@@ -4727,6 +4730,10 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		} else {
 			m.setToast("Background-first OFF · from the next claude session start or resume (/reload restarts them)")
 		}
+		return m, nil
+
+	case "subagents":
+		m.setSubagentsCommand(args)
 		return m, nil
 
 	case "sticky":

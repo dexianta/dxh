@@ -315,6 +315,8 @@ func runTUI(args []string) error {
 		// (crash, kill, closed terminal). Only the TUI that owns the database may: a second TUI
 		// or a CLI command would mistake the live one's in-flight journal for a crash.
 		mgr.RecoverInFlightWork()
+		// Archive sub-agents idle past subagent_gc_hours (startup, then every 10 minutes).
+		mgr.StartSubagentGC()
 	}
 	model = tui.NewModel(mgr)
 	model.SetExclusiveLock(confirmedLock)

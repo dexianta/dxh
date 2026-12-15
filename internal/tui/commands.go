@@ -258,6 +258,15 @@ var slashCommands = []slashCommand{
 		},
 	},
 	{
+		Name:    "subagents",
+		Args:    "gc [<hours>|off]",
+		Desc:    "Archive sub-agents left idle (default after 24h; off keeps them)",
+		Details: "Sub-agents (sessions another session started) idle longer than this are killed & archived like x in the Catalog: never one that's working, needs you, is pinned, is open, or has an active sub-agent of its own. Transcripts and worktrees stay on disk.",
+		Options: []slashArgOption{
+			{Value: "gc", Desc: "Hours idle before archiving (gc 24, the default) or gc off"},
+		},
+	},
+	{
 		Name:    "sticky",
 		Args:    "[on|off]",
 		Desc:    "Toggle sticky question header while scrolling long answers",

@@ -282,6 +282,9 @@ func (m *Model) refreshCachedPeers() {
 // for /fork (@peer, pull @peer) and /peer (ping/tasks/remove <peer>).
 func (m *Model) slashArgDropdown(input string) (active bool, cmd slashCommand, argQuery string, opts []slashArgOption) {
 	active, cmd, argQuery, opts = slashArgDropdownState(input)
+	if active && cmd.Name == "subagents" {
+		cmd.Details = m.subagentsHelpDetails(cmd.Details)
+	}
 	if !active || len(m.cachedPeers) == 0 {
 		return active, cmd, argQuery, opts
 	}
