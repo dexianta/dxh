@@ -1,9 +1,7 @@
 package peer
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -32,9 +30,6 @@ const (
 )
 
 var peerNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,47}$`)
-
-// tailscalePrefix is the CGNAT range used by Tailscale (100.64.0.0/10).
-var tailscalePrefix = netip.MustParsePrefix("100.64.0.0/10")
 
 // ValidPeerName checks whether name is a valid, non-reserved peer alias.
 func ValidPeerName(name string) bool {
@@ -70,20 +65,10 @@ func SanitizePeerName(raw string) string {
 }
 
 // RandomToken returns a URL-safe random secret with n random bytes.
-func RandomToken(n int) (string, error) {
-	if n < 16 {
-		n = 24
-	}
-	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
-}
 
 // NewPeerID returns an immutable peer UUID-like identifier.
 func NewPeerID() (string, error) {
-	tok, err := RandomToken(16)
+	tok, err := core.RandomToken(16)
 	if err != nil {
 		return "", err
 	}
@@ -109,7 +94,7 @@ func IsAllowedPeerIP(ip net.IP) bool {
 		return false
 	}
 	addr = addr.Unmap()
-	return tailscalePrefix.Contains(addr)
+	return core.TailscalePrefix.Contains(addr)
 }
 
 // IsAllowedPeerHost reports whether a URL host is loopback or a Tailscale IP/MagicDNS host.

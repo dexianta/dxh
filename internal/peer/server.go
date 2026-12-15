@@ -11,7 +11,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -204,7 +203,7 @@ func (s *Server) MintInvite(ttl time.Duration) (uri string, expiresAt time.Time,
 	if ttl <= 0 {
 		ttl = DefaultInviteTTL
 	}
-	tok, err := RandomToken(24)
+	tok, err := core.RandomToken(24)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -386,7 +385,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to allocate peer ID")
 		return
 	}
-	issuedToken, err := RandomToken(32)
+	issuedToken, err := core.RandomToken(32)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to mint peer token")
 		return
@@ -883,7 +882,7 @@ func (s *Server) handleExportDelta(w http.ResponseWriter, r *http.Request, p sto
 	if since == "" {
 		since = snap.Task.ForkedFrom.BaseCommit
 	}
-	exportID, _ := RandomToken(12)
+	exportID, _ := core.RandomToken(24)
 	bundlePath, _, tipCommit, hasChanges, err := ExportDeltaBundle(r.Context(), snap.Task.Cwd, since, exportID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "export delta: "+err.Error())
@@ -961,7 +960,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request, p store.Pe
 }
 
 func (s *Server) validateExistingRepoDest(ctx context.Context, b core.ForkBundle) (string, error) {
-	raw := expandHome(b.DestPath)
+	raw := core.ExpandHome(b.DestPath)
 	if raw == "" {
 		return "", errors.New("dest_path required for dest_mode=existing")
 	}
@@ -997,7 +996,7 @@ func validateNewDirDest(raw string) (string, error) {
 	if strings.Contains(raw, "..") {
 		return "", errors.New("dest_path must not contain '..'")
 	}
-	expanded := expandHome(raw)
+	expanded := core.ExpandHome(raw)
 	if !filepath.IsAbs(expanded) {
 		return "", errors.New("dest_path must be absolute or start with ~/")
 	}
@@ -1041,19 +1040,6 @@ func validateNewDirDest(raw string) (string, error) {
 		}
 	}
 	return clean, nil
-}
-
-func expandHome(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			if p == "~" {
-				return filepath.Clean(home)
-			}
-			return filepath.Clean(filepath.Join(home, p[2:]))
-		}
-	}
-	return p
 }
 
 func resolveInstalledHarness(want core.Harness) (core.Harness, string) {
@@ -1108,30 +1094,9 @@ func bearerToken(hdr string) string {
 }
 
 func detectTailscaleIPv4() string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return ""
-	}
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if !ok || ipNet.IP == nil {
-				continue
-			}
-			v4 := ipNet.IP.To4()
-			if v4 == nil {
-				continue
-			}
-			if addr, ok := netip.AddrFromSlice(v4); ok && tailscalePrefix.Contains(addr) {
-				return v4.String()
-			}
+	for _, ip4 := range core.LocalIPv4s() {
+		if core.IsTailscaleIP(ip4) {
+			return ip4.String()
 		}
 	}
 	return ""

@@ -4971,7 +4971,7 @@ func (m *Model) openForkModal(sourceTaskID string, sourceSession *discover.Sessi
 	if cwd == "" {
 		return nil
 	}
-	return forkPreflightCmd(m.newForkPreflightSeq, expandUserPath(cwd))
+	return forkPreflightCmd(m.newForkPreflightSeq, core.ExpandHome(cwd))
 }
 
 func (m *Model) openNewTaskModal(parallel bool, parentID, fallbackCwd string) {
@@ -5225,7 +5225,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		name := strings.TrimSpace(string(m.newName))
 		rawCwd := strings.TrimSpace(string(m.newCwd))
-		cwd := expandUserPath(rawCwd)
+		cwd := core.ExpandHome(rawCwd)
 		createdDir := false
 		if cwd != "" && !(m.newIsParallel && m.newParentID != "") {
 			if st, statErr := os.Stat(cwd); statErr != nil {
@@ -5392,7 +5392,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.newPeerDestIdx = 0
 				if m.newPeerIdx > 0 {
 					m.newForkPreflightSeq++
-					cwd := expandUserPath(strings.TrimSpace(string(m.newCwd)))
+					cwd := core.ExpandHome(strings.TrimSpace(string(m.newCwd)))
 					return m, m.peerResolveRepoCmd(m.newForkPreflightSeq, m.newPeerNames[m.newPeerIdx], cwd)
 				}
 			}
@@ -7595,7 +7595,7 @@ func (m *Model) renderInlineNewTaskPanel(width int) []string {
 	rawDirStr := strings.TrimSpace(string(m.newCwd))
 	willCreateTag := ""
 	if rawDirStr != "" && !strings.HasSuffix(rawDirStr, string(filepath.Separator)) {
-		if expanded := expandUserPath(rawDirStr); expanded != "" {
+		if expanded := core.ExpandHome(rawDirStr); expanded != "" {
 			if _, err := os.Stat(expanded); errors.Is(err, os.ErrNotExist) {
 				willCreateTag = " " + styleToolOK.Render("(will create)")
 			}

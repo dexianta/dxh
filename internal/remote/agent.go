@@ -150,10 +150,10 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 	if clientSec == "" || reconnSec == "" {
 		// No saved identity: mint one (a new link).
 		var err error
-		if clientSec, err = randomToken(24); err != nil {
+		if clientSec, err = core.RandomToken(24); err != nil {
 			return nil, err
 		}
-		if reconnSec, err = randomToken(24); err != nil {
+		if reconnSec, err = core.RandomToken(24); err != nil {
 			return nil, err
 		}
 		tunnelID = ""
@@ -288,7 +288,7 @@ func (a *Agent) SetDefaultTaskID(taskID string) {
 
 // Rotate mints a fresh capability secret, revoking all previously issued share links and connected phones.
 func (a *Agent) Rotate() (string, error) {
-	newSec, err := randomToken(24)
+	newSec, err := core.RandomToken(24)
 	if err != nil {
 		return "", err
 	}
@@ -297,7 +297,7 @@ func (a *Agent) Rotate() (string, error) {
 	if !a.status.Connected {
 		// Not registered right now (e.g. our tunnel ID is held by another registration):
 		// a deliberate rotate also takes a fresh tunnel so the new link can connect.
-		if reconn, err := randomToken(24); err == nil {
+		if reconn, err := core.RandomToken(24); err == nil {
 			a.tunnelID = ""
 			a.reconnectSecret = reconn
 			a.status.ShareURL = ""
@@ -1243,7 +1243,7 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 			}
 			h = parsed
 		}
-		cwd := expandHomePath(strings.TrimSpace(msg.Cwd))
+		cwd := core.ExpandHome(strings.TrimSpace(msg.Cwd))
 		if cwd == "" {
 			cwd = a.cfg.DefaultCwd
 		}
@@ -1596,21 +1596,6 @@ func (a *Agent) setClientTaskIfConnected(clientID, taskID string) bool {
 	}
 	a.clientTasks[clientID] = taskID
 	return true
-}
-
-func expandHomePath(p string) string {
-	if p == "" {
-		return ""
-	}
-	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "~\\") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			if p == "~" {
-				return home
-			}
-			return filepath.Join(home, p[2:])
-		}
-	}
-	return p
 }
 
 func truncateRunesSingleLine(s string, maxRunes int) string {
@@ -2297,7 +2282,7 @@ func isTailscaleHost(host string) bool {
 		return true
 	}
 	ip := net.ParseIP(host)
-	return ip != nil && isTailscaleIP(ip)
+	return ip != nil && core.IsTailscaleIP(ip)
 }
 
 // CheckRelayURL rejects relay URLs that would carry the host code and the phone's link secret
@@ -2528,7 +2513,7 @@ func listenLocalRelay(addr string, savedPort int) (lns []net.Listener, pubHost, 
 		case bound.IsLoopback():
 			return []net.Listener{ln}, bound.String(), bound.String(), "", nil
 		default:
-			if !isTailscaleIP(bound) {
+			if !core.IsTailscaleIP(bound) {
 				warning = localPlainLANWarning(bound.String())
 			}
 			return []net.Listener{ln}, bound.String(), bound.String(), warning, nil
@@ -2558,49 +2543,18 @@ func listenLocalRelay(addr string, savedPort int) (lns []net.Listener, pubHost, 
 	return []net.Listener{ln}, ip, "127.0.0.1", warning, nil
 }
 
-var tailscaleNet = func() *net.IPNet {
-	_, n, _ := net.ParseCIDR("100.64.0.0/10")
-	return n
-}()
-
-func isTailscaleIP(ip net.IP) bool {
-	ip4 := ip.To4()
-	return ip4 != nil && tailscaleNet.Contains(ip4)
-}
-
 // detectReachableAddr picks the best non-loopback IPv4 address for LAN/Tailscale phone access
 // (preferring Tailscale CGNAT 100.64.0.0/10, then standard RFC1918 LAN addresses, then 127.0.0.1).
 func detectReachableAddr() (string, reachKind) {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return "127.0.0.1", reachLoopback
-	}
 	var tailscaleIP, lanIP string
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+	for _, ip4 := range core.LocalIPv4s() {
+		if ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
 			continue
 		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, addr := range addrs {
-			var ip net.IP
-			switch v := addr.(type) {
-			case *net.IPNet:
-				ip = v.IP
-			case *net.IPAddr:
-				ip = v.IP
-			}
-			ip4 := ip.To4()
-			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
-				continue
-			}
-			if isTailscaleIP(ip4) && tailscaleIP == "" {
-				tailscaleIP = ip4.String()
-			} else if ip4.IsPrivate() && lanIP == "" {
-				lanIP = ip4.String()
-			}
+		if core.IsTailscaleIP(ip4) && tailscaleIP == "" {
+			tailscaleIP = ip4.String()
+		} else if ip4.IsPrivate() && lanIP == "" {
+			lanIP = ip4.String()
 		}
 	}
 	if tailscaleIP != "" {

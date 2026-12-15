@@ -2,7 +2,6 @@ package remote
 
 import (
 	"context"
-	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -97,7 +96,7 @@ func discoverTailscaleHTTPS(ctx context.Context) (domain, tsIP string, ok bool) 
 	}
 	for _, rawIP := range st.Self.TailscaleIPs {
 		ip := net.ParseIP(strings.TrimSpace(rawIP))
-		if ip4 := ip.To4(); ip4 != nil && isTailscaleIP(ip4) {
+		if ip4 := ip.To4(); ip4 != nil && core.IsTailscaleIP(ip4) {
 			tsIP = ip4.String()
 			break
 		}
@@ -455,7 +454,7 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 	reqTunnel := strings.TrimSpace(r.URL.Query().Get("tunnel"))
 	reqTaskID := strings.TrimSpace(authMsg.TaskID)
 
-	cidTok, err := randomToken(8)
+	cidTok, err := core.RandomToken(8)
 	if err != nil {
 		return
 	}
@@ -484,10 +483,8 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 		_ = conn.Close(websocket.StatusPolicyViolation, "unknown tunnel")
 		return
 	}
-	wantDerived := DeriveRelayAuthToken(wantSecret)
-	tokMatch := (len(authMsg.Token) == len(wantDerived) && subtle.ConstantTimeCompare([]byte(authMsg.Token), []byte(wantDerived)) == 1) ||
-		(len(authMsg.Token) == len(wantSecret) && subtle.ConstantTimeCompare([]byte(authMsg.Token), []byte(wantSecret)) == 1)
-	if len(authMsg.Token) == 0 || !tokMatch {
+	// The host holds the raw secret; a phone sends the raw secret or (from v0.2.80) its derived form.
+	if !relaySecretMatches(wantSecret, authMsg.Token) {
 		a.mu.RUnlock()
 		_ = writePreAuthJSON(r.Context(), conn, ClientEnvelope{Type: "auth_err", Error: remoteErrLinkRevoked})
 		_ = conn.Close(websocket.StatusPolicyViolation, "invalid token")

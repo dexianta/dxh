@@ -700,7 +700,7 @@ func (m *Model) pairPeerCmd(seq int, inv peer.InviteURI) tea.Cmd {
 		}
 		var localInboundHash string
 		if srv != nil {
-			if tok, err := peer.RandomToken(32); err == nil {
+			if tok, err := core.RandomToken(32); err == nil {
 				req.CallerURL = srv.AdvertisedBaseURL()
 				req.CallerToken = tok
 				localInboundHash = peer.TokenHash(tok)
@@ -742,47 +742,24 @@ func (m *Model) pairPeerCmd(seq int, inv peer.InviteURI) tea.Cmd {
 func (m *Model) pingPeersCmd(seq int, targetName string) tea.Cmd {
 	st := m.mgr.Store()
 	return func() tea.Msg {
-		var peers []store.PeerRecord
-		if targetName != "" {
-			p, err := st.GetPeerByName(targetName)
-			if err != nil {
-				return peerPingDoneMsg{seq: seq, err: fmt.Errorf("peer %q not found", targetName)}
-			}
-			peers = append(peers, *p)
-		} else {
-			var err error
-			peers, err = st.ListPeers()
-			if err != nil {
-				return peerPingDoneMsg{seq: seq, err: err}
-			}
+		results, err := peer.PingPeers(st, targetName)
+		if err != nil {
+			return peerPingDoneMsg{seq: seq, err: err}
 		}
-		if len(peers) == 0 {
+		if len(results) == 0 {
 			return peerPingDoneMsg{seq: seq, summary: "No registered peers to ping"}
 		}
-		cl := peer.NewClient()
-		parts := make([]string, len(peers))
-		var wg sync.WaitGroup
-		for i, p := range peers {
-			wg.Add(1)
-			go func(idx int, pr store.PeerRecord) {
-				defer wg.Done()
-				if pr.URL == "" {
-					parts[idx] = "@" + pr.Name + " (inbound-only)"
-					return
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				t0 := time.Now()
-				info, err := cl.Info(ctx, pr)
-				cancel()
-				if err != nil {
-					parts[idx] = fmt.Sprintf("✗ @%s (%v)", pr.Name, err)
-				} else {
-					_ = st.TouchPeerLastSeen(pr.ID, time.Now())
-					parts[idx] = fmt.Sprintf("✓ @%s v%s (%v)", pr.Name, strings.TrimPrefix(info.DXHVersion, "v"), time.Since(t0).Round(time.Millisecond))
-				}
-			}(i, p)
+		parts := make([]string, len(results))
+		for i, r := range results {
+			switch {
+			case r.InboundOnly():
+				parts[i] = "@" + r.Peer.Name + " (inbound-only)"
+			case r.Err != nil:
+				parts[i] = fmt.Sprintf("✗ @%s (%v)", r.Peer.Name, r.Err)
+			default:
+				parts[i] = fmt.Sprintf("✓ @%s v%s (%v)", r.Peer.Name, r.Version, r.Latency)
+			}
 		}
-		wg.Wait()
 		return peerPingDoneMsg{seq: seq, summary: strings.Join(parts, " · "), lines: parts}
 	}
 }
@@ -958,7 +935,7 @@ func (m *Model) remoteForkCmd(peerName, sourceTaskID string, sourceSession *disc
 			}
 		}
 
-		forkTok, _ := peer.RandomToken(12)
+		forkTok, _ := core.RandomToken(24)
 		forkID := "fk_" + forkTok
 		bundleRes, err := peer.CreateForkBundle(ctx, gitSnap, forkID, peerHasBase)
 		if err != nil {

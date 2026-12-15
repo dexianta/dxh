@@ -2526,7 +2526,7 @@ func TestFolderBarCreateNewFolderAndStartSession(t *testing.T) {
 	if m.mode != modeNewTask || m.newField != 4 {
 		t.Fatalf("expected '+' on folder bar to open modeNewTask at Dir field (4), got mode=%v field=%d", m.mode, m.newField)
 	}
-	if got := expandUserPath(string(m.newCwd)); got != filepath.Clean(baseRoot) {
+	if got := core.ExpandHome(string(m.newCwd)); got != filepath.Clean(baseRoot) {
 		t.Fatalf("expected Dir prefilled with parent base %q, got %q", baseRoot, string(m.newCwd))
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -2545,7 +2545,7 @@ func TestFolderBarCreateNewFolderAndStartSession(t *testing.T) {
 		t.Fatalf("expected Enter on unmatched folder name to open modeNewTask, got %v", m.mode)
 	}
 	wantNewDir := filepath.Join(baseRoot, "gamma")
-	if got := expandUserPath(string(m.newCwd)); got != wantNewDir {
+	if got := core.ExpandHome(string(m.newCwd)); got != wantNewDir {
 		t.Fatalf("expected newCwd=%q, got %q (raw=%q)", wantNewDir, got, string(m.newCwd))
 	}
 	newView := m.View()
