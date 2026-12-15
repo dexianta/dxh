@@ -60,27 +60,30 @@ const (
 // chatTimelinePos maps a screen cell to the timeline under it, clamped to the prose rows the
 // last frame drew. ok is false when there's no timeline there.
 func (m *Model) chatTimelinePos(x, y int) (selPos, bool) {
-	first := chatProseTop
+	top := chatProseTop - m.chatViewShift // a frame too tall for the window loses its top rows
+	first := top
 	if m.chatViewSticky {
 		first += 2 // the pinned prompt covers the first two prose rows
 	}
-	last := chatProseTop + m.chatViewRows - 1
-	if lastLine := chatProseTop + (len(m.chatViewLines) - 1 - m.chatViewTop); lastLine < last {
+	first = max(first, 0)
+	last := top + m.chatViewRows - 1
+	if lastLine := top + (len(m.chatViewLines) - 1 - m.chatViewTop); lastLine < last {
 		last = lastLine // a short timeline leaves blank rows below it
 	}
 	if last < first {
 		return selPos{}, false
 	}
 	y = max(first, min(last, y))
-	return selPos{line: m.chatViewTop + (y - chatProseTop), col: max(0, x)}, true
+	return selPos{line: m.chatViewTop + (y - top), col: max(0, x)}, true
 }
 
 // inChatProse is whether a press at (x, y) lands on the timeline rather than a box over it.
 func (m *Model) inChatProse(x, y int) bool {
-	if m.mode != modeChat || y < chatProseTop || y > m.chatProseEndY || y >= chatProseTop+m.chatViewRows {
+	top := chatProseTop - m.chatViewShift
+	if m.mode != modeChat || y < top || y > m.chatProseEndY || y >= top+m.chatViewRows {
 		return false
 	}
-	if m.chatViewSticky && y < chatProseTop+2 {
+	if m.chatViewSticky && y < top+2 {
 		return false // the pinned prompt has its own clicks
 	}
 	if m.sidebarActive() && x >= m.sidebarX && x <= m.sidebarEndX && y >= m.sidebarTopY && y <= m.sidebarEndY {

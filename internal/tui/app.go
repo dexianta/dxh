@@ -245,6 +245,7 @@ type Model struct {
 	chatViewTop    int
 	chatViewRows   int
 	chatViewSticky bool
+	chatViewShift  int // rows the frame trimmed off its top to fit the window
 	// A drag over the timeline, and whether a press that didn't drag is being replayed.
 	chatSel      chatSelection
 	selReplaying bool
@@ -1145,17 +1146,22 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case peerPairDoneMsg:
+		// Away from chat the result is a toast; the card still gets it, so it isn't left
+		// spinning when you come back.
 		if msg.err != nil {
 			if msg.seq != m.peerCardSeq || m.mode != modeChat {
 				m.setErrorToast("Peer pair error: " + msg.err.Error())
-				return m, nil
 			}
-			m.showPeerCardErr("add", msg.err.Error())
+			if msg.seq == m.peerCardSeq {
+				m.showPeerCardErr("add", msg.err.Error())
+			}
 			return m, nil
 		}
 		m.refreshCachedPeers()
 		if msg.seq != m.peerCardSeq || m.mode != modeChat {
 			m.setToast(fmt.Sprintf("⑂ Paired with @%s (%s)", msg.peerName, msg.peerURL))
+		}
+		if msg.seq != m.peerCardSeq {
 			return m, nil
 		}
 		extra := ""
@@ -1180,14 +1186,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			if m.mode != modeChat {
 				m.setErrorToast("Peer ping error: " + msg.err.Error())
-				return m, nil
 			}
 			m.showPeerCardErr("ping", msg.err.Error())
 			return m, nil
 		}
 		if m.mode != modeChat {
 			m.setToast("⑂ " + msg.summary)
-			return m, nil
 		}
 		lines := msg.lines
 		if len(lines) == 0 && msg.summary != "" {
@@ -1200,9 +1204,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			if msg.seq != m.peerCardSeq || m.mode != modeChat {
 				m.setErrorToast(fmt.Sprintf("Peer update (@%s): %v", msg.peerName, msg.err))
-				return m, nil
 			}
-			m.showPeerCardErr("update · @"+msg.peerName, msg.err.Error())
+			if msg.seq == m.peerCardSeq {
+				m.showPeerCardErr("update · @"+msg.peerName, msg.err.Error())
+			}
 			return m, nil
 		}
 		r := msg.resp
@@ -1223,6 +1228,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.seq != m.peerCardSeq || m.mode != modeChat {
 			m.setToast("⑂ " + plain)
+		}
+		if msg.seq != m.peerCardSeq {
 			return m, nil
 		}
 		m.showPeerCard("update · @"+msg.peerName, []string{line})
@@ -1235,14 +1242,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			if m.mode != modeChat {
 				m.setErrorToast(fmt.Sprintf("Peer tasks (@%s): %v", msg.peerName, msg.err))
-				return m, nil
 			}
 			m.showPeerCardErr("tasks · @"+msg.peerName, msg.err.Error())
 			return m, nil
 		}
 		if m.mode != modeChat {
 			m.setToast(fmt.Sprintf("⑂ @%s: %d task(s)", msg.peerName, len(msg.tasks)))
-			return m, nil
 		}
 		if len(msg.tasks) == 0 {
 			m.showPeerCard("tasks · @"+msg.peerName, []string{styleMuted.Render(fmt.Sprintf("No tasks on @%s", msg.peerName))})
@@ -2142,7 +2147,9 @@ func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
 			return tabs, nil, nil
 		}
 		activeFolder = ""
-	} else if activeFolder != "" && q == "" {
+	} else if activeFolder != "" {
+		// A folder with no tab (its sessions hidden by a harness filter, or all stale) shows
+		// All, with or without a search: searching it would only ever find nothing.
 		foundTab := false
 		for _, t := range tabs {
 			if t.Cwd == activeFolder {
@@ -4314,8 +4321,8 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		if q == "" {
 			if st := m.activeBtw(); st != nil {
 				st.Visible = !st.Visible
-				if st.Visible && m.peerCard != nil {
-					m.peerCard.Visible = false
+				if st.Visible {
+					m.hidePeerCard()
 				}
 				return m, nil
 			}
@@ -7311,6 +7318,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	m.replyCopyHits = replyCopyHitsFor(visibleProse, replyCopies, topIdx, hasStickyHeader)
 	m.chatViewLines, m.chatViewSels = proseLines, proseSels
 	m.chatViewTop, m.chatViewRows, m.chatViewSticky = topIdx, len(visibleProse), hasStickyHeader
+	m.chatViewShift = 0
 	if _, _, ok := m.selectionRange(snap.Task.ID); ok {
 		visibleProse = append([]string(nil), visibleProse...) // the cache's lines stay unmarked
 		m.highlightSelection(visibleProse, topIdx, snap.Task.ID, hasStickyHeader)
@@ -7394,15 +7402,22 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 				}
 			}
 		}
+		// A box whose top went off screen keeps its visible rows (top 0), so the wheel still
+		// scrolls it; one that went off entirely has none.
+		shiftBox := func(top, end *int) {
+			shiftY(top)
+			shiftY(end)
+			if *top < 0 && *end >= 0 {
+				*top = 0
+			}
+		}
+		m.chatViewShift = trim
 		shiftY(&m.chatProseEndY)
 		shiftY(&m.chatComposerTopY)
 		shiftY(&m.stickyPromptY)
-		shiftY(&m.btwBoxTopY)
-		shiftY(&m.btwBoxEndY)
-		shiftY(&m.peerCardTopY)
-		shiftY(&m.peerCardEndY)
-		shiftY(&m.shellBoxTopY)
-		shiftY(&m.shellBoxEndY)
+		shiftBox(&m.btwBoxTopY, &m.btwBoxEndY)
+		shiftBox(&m.peerCardTopY, &m.peerCardEndY)
+		shiftBox(&m.shellBoxTopY, &m.shellBoxEndY)
 		if m.dockEndY >= m.dockTopY {
 			m.dockTopY -= trim
 			m.dockEndY -= trim
