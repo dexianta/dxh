@@ -335,8 +335,21 @@ func TestForkToPeer_ReportsSkippedFilesAndHarnessFallback(t *testing.T) {
 	if !strings.Contains(notes, "fell back to codex") {
 		t.Errorf("notes don't mention the harness fallback: %q", notes)
 	}
-	if got := r.miniTask(t, resp.TaskID).Task.ActiveHarness; got != core.HarnessCodex {
-		t.Errorf("mini harness = %s, want codex fallback", got)
+	got := r.miniTask(t, resp.TaskID)
+	if got.Task.ActiveHarness != core.HarnessCodex {
+		t.Errorf("mini harness = %s, want codex fallback", got.Task.ActiveHarness)
+	}
+	if !strings.Contains(got.Task.PendingHandoff, "not copied to this machine\n- .env") {
+		t.Errorf("handoff doesn't tell the agent .env was left behind:\n%s", got.Task.PendingHandoff)
+	}
+}
+
+func TestCheckBundleSize(t *testing.T) {
+	if err := checkBundleSize(MaxForkBundleBytes); err != nil {
+		t.Fatalf("bundle at the limit rejected: %v", err)
+	}
+	if err := checkBundleSize(MaxForkBundleBytes + 1); err == nil || !strings.Contains(err.Error(), "100 MiB") {
+		t.Fatalf("oversized bundle not rejected clearly: %v", err)
 	}
 }
 
@@ -540,5 +553,24 @@ func TestDiscardMaterializedFork_RemovesWorktreeAndBranch(t *testing.T) {
 	}
 	if out, _ := manager.GitReadOnly(context.Background(), bare, "worktree", "list", "--porcelain"); strings.Contains(out, mat.WorktreePath) {
 		t.Errorf("worktree still registered:\n%s", out)
+	}
+}
+
+// A native row without a recorded cwd forks the folder the user picked in the modal, not
+// whatever directory dxh itself was started in.
+func TestForkToPeer_NativeSessionWithoutCwdUsesRequestCwd(t *testing.T) {
+	r := newRemoteForkRig(t)
+	repo := initPeerTestRepo(t, "")
+	gitT(t, repo, "commit", "--allow-empty", "-m", "picked repo marker")
+	t.Chdir(initPeerTestRepo(t, ""))
+	resp, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{
+		SourceSession: &discover.Session{Harness: core.HarnessCodex, SessionID: "no-cwd", Title: "agy row"},
+		Cwd:           repo,
+	}, "", "")
+	if err != nil {
+		t.Fatalf("ForkToPeer: %v", err)
+	}
+	if got := r.miniTask(t, resp.TaskID).Task.ForkedFrom.SourceCwd; got != repo {
+		t.Fatalf("forked %q, want the requested %q", got, repo)
 	}
 }

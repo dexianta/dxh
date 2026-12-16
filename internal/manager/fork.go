@@ -798,6 +798,9 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 		s := *req.SourceSession
 		sourceName = strings.TrimSpace(s.Title)
 		sourceCwd = strings.TrimSpace(s.Cwd)
+		if sourceCwd == "" {
+			sourceCwd = strings.TrimSpace(req.Cwd) // the folder the user picked, not dxh's own cwd
+		}
 		sourceHarness = s.Harness
 		sourceModel = strings.TrimSpace(s.Model)
 		sourceEffort = strings.TrimSpace(s.Effort)
