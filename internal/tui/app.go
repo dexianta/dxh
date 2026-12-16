@@ -1321,8 +1321,15 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.resp.Duplicate {
 			dup = " (idempotent)"
 		}
-		m.setToast(fmt.Sprintf("⑂ Forked to @%s%s: %s (%s) · /peer view %s %s",
-			msg.peerName, dup, msg.resp.TaskID, msg.resp.Branch, msg.peerName, msg.resp.TaskID))
+		toast := fmt.Sprintf("⑂ Forked to @%s%s: %s (%s) · /peer view %s %s",
+			msg.peerName, dup, msg.resp.TaskID, msg.resp.Branch, msg.peerName, msg.resp.TaskID)
+		if len(msg.resp.Notes) == 0 {
+			m.setToast(toast)
+			return m, nil
+		}
+		// Files left behind, a harness fallback or a failed first prompt: keep it up long
+		// enough to read.
+		m.setToastFor(toast+" · "+strings.Join(msg.resp.Notes, " · "), toastErrorDuration)
 		return m, nil
 
 	case remotePullDoneMsg:
