@@ -366,7 +366,11 @@ func TestPeerFork_ExistingAndNewDirModes(t *testing.T) {
 
 	origin := "https://github.com/dexianta/demo-existing.git"
 	laptopRepo := initPeerTestRepo(t, origin)
-	miniExistingRepo := initPeerTestRepo(t, origin)
+	// mini's copy is a clone (same root commit), not a second `git init` whose root only
+	// matches when both commits land in the same second.
+	miniExistingRepo := filepath.Join(realTempDir(t), "demo-existing")
+	gitT(t, filepath.Dir(miniExistingRepo), "clone", "--quiet", laptopRepo, miniExistingRepo)
+	gitT(t, miniExistingRepo, "remote", "set-url", "origin", origin)
 	// Register miniExistingRepo as a known task folder in mini's SQLite store.
 	if _, err := miniMgr.CreateTask("mini-local", core.HarnessAgy, miniExistingRepo); err != nil {
 		t.Fatal(err)
