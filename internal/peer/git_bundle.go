@@ -1,14 +1,11 @@
 package peer
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -58,13 +55,13 @@ func CreateForkBundle(ctx context.Context, snap manager.GitSnapshot, forkID stri
 
 	// Pin tip to a unique temporary ref so git bundle create always has a named ref
 	// (bare SHAs fail with "Refusing to create empty bundle").
-	if _, err := runGit(ctx, snap.WorktreeTop, nil, "update-ref", refName, snap.TipCommit); err != nil {
+	if _, err := manager.GitWithEnv(ctx, snap.WorktreeTop, nil, "update-ref", refName, snap.TipCommit); err != nil {
 		return res, fmt.Errorf("pin temp fork ref: %w", err)
 	}
 	defer func() {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, _ = runGit(cleanCtx, snap.WorktreeTop, nil, "update-ref", "-d", refName)
+		_, _ = manager.GitWithEnv(cleanCtx, snap.WorktreeTop, nil, "update-ref", "-d", refName)
 	}()
 
 	tmpFile, err := os.CreateTemp("", "dxh-fork-bundle-*.bundle")
@@ -83,7 +80,7 @@ func CreateForkBundle(ctx context.Context, snap manager.GitSnapshot, forkID stri
 		res.Mode = "full"
 		args = append(args, refName)
 	}
-	if _, err := runGit(ctx, snap.WorktreeTop, nil, args...); err != nil {
+	if _, err := manager.GitWithEnv(ctx, snap.WorktreeTop, nil, args...); err != nil {
 		_ = os.Remove(bundlePath)
 		return res, fmt.Errorf("git bundle create (%s): %w", res.Mode, err)
 	}
@@ -176,7 +173,7 @@ func MaterializeIsolatedFork(ctx context.Context, reposBaseDir string, b core.Fo
 		return res, fmt.Errorf("create worktree base: %w", err)
 	}
 	if _, err := os.Stat(filepath.Join(bareDir, "HEAD")); os.IsNotExist(err) {
-		if _, err := runGit(ctx, mirrorRoot, nil, "init", "--bare", bareDir); err != nil {
+		if _, err := manager.GitWithEnv(ctx, mirrorRoot, nil, "init", "--bare", bareDir); err != nil {
 			return res, fmt.Errorf("init bare mirror: %w", err)
 		}
 	}
@@ -208,15 +205,15 @@ func MaterializeExistingFork(ctx context.Context, repoDir string, b core.ForkBun
 		ctx, cancel = context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 	}
-	top, err := runGitReadOnly(ctx, repoDir, "rev-parse", "--show-toplevel")
+	top, err := manager.GitReadOnly(ctx, repoDir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return res, fmt.Errorf("target path is not a git repo: %w", err)
 	}
-	commonDir, _ := runGitReadOnly(ctx, top, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	commonDir, _ := manager.GitReadOnly(ctx, top, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	mainRoot := top
 	if commonDir != "" && filepath.Base(commonDir) == ".git" {
 		mainRoot = filepath.Dir(commonDir)
-		ensureExclude(commonDir, ".dxh/worktrees/")
+		manager.EnsureGitInfoExclude(commonDir, ".dxh/worktrees/")
 	}
 	wtBase := filepath.Join(mainRoot, ".dxh", "worktrees")
 	if err := os.MkdirAll(wtBase, 0o755); err != nil {
@@ -241,8 +238,7 @@ func MaterializeExistingFork(ctx context.Context, repoDir string, b core.ForkBun
 
 // MaterializeNewDirFork initializes a brand-new repository at destDir using git init + git fetch <bundle>
 // (never git clone <bundle>, which fails on non-HEAD single-ref bundles), restores origin, and checks out the branch.
-func MaterializeNewDirFork(ctx context.Context, destDir string, b core.ForkBundle, bundlePath string) (MaterializeResult, error) {
-	var res MaterializeResult
+func MaterializeNewDirFork(ctx context.Context, destDir string, b core.ForkBundle, bundlePath string) (res MaterializeResult, err error) {
 	if ctx == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.Background(), 45*time.Second)
@@ -251,6 +247,24 @@ func MaterializeNewDirFork(ctx context.Context, destDir string, b core.ForkBundl
 	if bundlePath == "" {
 		return res, errors.New("new_dir fork requires a full git bundle")
 	}
+	_, statErr := os.Stat(destDir)
+	createdDir := os.IsNotExist(statErr)
+	cleanupOnErr := false // set only once destDir is known to be absent or empty
+	defer func() {
+		if err == nil || !cleanupOnErr {
+			return
+		}
+		// Leave the destination as we found it (absent or empty) so a retry can succeed.
+		if createdDir {
+			_ = os.RemoveAll(destDir)
+			return
+		}
+		if entries, readErr := os.ReadDir(destDir); readErr == nil {
+			for _, e := range entries {
+				_ = os.RemoveAll(filepath.Join(destDir, e.Name()))
+			}
+		}
+	}()
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return res, fmt.Errorf("create destination folder: %w", err)
 	}
@@ -261,8 +275,9 @@ func MaterializeNewDirFork(ctx context.Context, destDir string, b core.ForkBundl
 	if len(entries) > 0 {
 		return res, fmt.Errorf("destination folder %q is not empty", destDir)
 	}
+	cleanupOnErr = true
 
-	if _, err := runGit(ctx, destDir, nil, "init"); err != nil {
+	if _, err := manager.GitWithEnv(ctx, destDir, nil, "init"); err != nil {
 		return res, fmt.Errorf("git init: %w", err)
 	}
 	tip, err := ingestBundleIntoRepo(ctx, destDir, b, bundlePath)
@@ -270,7 +285,7 @@ func MaterializeNewDirFork(ctx context.Context, destDir string, b core.ForkBundl
 		return res, err
 	}
 	if strings.TrimSpace(b.OriginURL) != "" {
-		_, _ = runGit(ctx, destDir, nil, "remote", "add", "origin", strings.TrimSpace(b.OriginURL))
+		_, _ = manager.GitWithEnv(ctx, destDir, nil, "remote", "add", "origin", strings.TrimSpace(b.OriginURL))
 	}
 
 	rawBr := strings.TrimSpace(b.TargetBranch)
@@ -287,11 +302,11 @@ func MaterializeNewDirFork(ctx context.Context, destDir string, b core.ForkBundl
 	}
 	branch := "dxh/fork-" + slug
 	env := append(os.Environ(), "GIT_LFS_SKIP_SMUDGE=1")
-	if _, err := runGit(ctx, destDir, env, "checkout", "-b", branch, tip); err != nil {
+	if _, err := manager.GitWithEnv(ctx, destDir, env, "checkout", "-b", branch, tip); err != nil {
 		return res, fmt.Errorf("git checkout branch: %w", err)
 	}
 	if b.HasDirtyWIP && b.BaseCommit != "" {
-		if _, err := runGit(ctx, destDir, env, "reset", "--mixed", b.BaseCommit); err != nil {
+		if _, err := manager.GitWithEnv(ctx, destDir, env, "reset", "--mixed", b.BaseCommit); err != nil {
 			return res, fmt.Errorf("restore dirty working tree: %w", err)
 		}
 	}
@@ -325,7 +340,7 @@ func ingestBundleIntoRepo(ctx context.Context, repoDir string, b core.ForkBundle
 	}
 
 	// Verify bundle heads and prerequisites against target repo.
-	headsOut, err := runGit(ctx, repoDir, nil, "bundle", "list-heads", bundlePath)
+	headsOut, err := manager.GitWithEnv(ctx, repoDir, nil, "bundle", "list-heads", bundlePath)
 	if err != nil {
 		return "", fmt.Errorf("invalid git bundle: %w", err)
 	}
@@ -344,23 +359,23 @@ func ingestBundleIntoRepo(ctx context.Context, repoDir string, b core.ForkBundle
 		return "", fmt.Errorf("bundle tip %s does not match declared tip %s", foundTip, expectedTip)
 	}
 
-	if _, err := runGit(ctx, repoDir, nil, "bundle", "verify", bundlePath); err != nil {
+	if _, err := manager.GitWithEnv(ctx, repoDir, nil, "bundle", "verify", bundlePath); err != nil {
 		return "", fmt.Errorf("git bundle verify failed: %w", err)
 	}
 
 	incomingRef := "refs/dxh/incoming/" + sanitizeSlug(b.ForkID)
-	if _, err := runGit(ctx, repoDir, nil, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", bundlePath, expectedRef+":"+incomingRef); err != nil {
+	if _, err := manager.GitWithEnv(ctx, repoDir, nil, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", bundlePath, expectedRef+":"+incomingRef); err != nil {
 		return "", fmt.Errorf("fetch fork bundle: %w", err)
 	}
 	defer func() {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, _ = runGit(cleanCtx, repoDir, nil, "update-ref", "-d", incomingRef)
+		_, _ = manager.GitWithEnv(cleanCtx, repoDir, nil, "update-ref", "-d", incomingRef)
 	}()
 
 	// If dirty WIP commit was sent, verify its first parent is BaseCommit.
 	if b.HasDirtyWIP && b.BaseCommit != "" {
-		parent, err := runGitReadOnly(ctx, repoDir, "rev-parse", foundTip+"^1")
+		parent, err := manager.GitReadOnly(ctx, repoDir, "rev-parse", foundTip+"^1")
 		if err != nil || parent != b.BaseCommit {
 			return "", fmt.Errorf("WIP commit parent mismatch (got %q, expected %q)", parent, b.BaseCommit)
 		}
@@ -383,6 +398,9 @@ func addForkWorktree(ctx context.Context, gitRepoDir, wtBase string, b core.Fork
 		}
 		baseSlug = sanitizeSlug(rawTitle)
 	}
+	if baseSlug == "" {
+		baseSlug = "session" // e.g. a title with no ASCII letters or digits
+	}
 	if !strings.HasPrefix(baseSlug, "fork-") {
 		baseSlug = "fork-" + baseSlug
 	}
@@ -400,15 +418,15 @@ func addForkWorktree(ctx context.Context, gitRepoDir, wtBase string, b core.Fork
 		if _, statErr := os.Stat(candPath); statErr == nil {
 			continue
 		}
-		if _, refErr := runGitReadOnly(ctx, gitRepoDir, "show-ref", "--verify", "--quiet", "refs/heads/"+candBranch); refErr == nil {
+		if _, refErr := manager.GitReadOnly(ctx, gitRepoDir, "show-ref", "--verify", "--quiet", "refs/heads/"+candBranch); refErr == nil {
 			continue
 		}
-		if _, addErr := runGit(ctx, gitRepoDir, env, "worktree", "add", "-b", candBranch, candPath, tip); addErr != nil {
+		if _, addErr := manager.GitWithEnv(ctx, gitRepoDir, env, "worktree", "add", "-b", candBranch, candPath, tip); addErr != nil {
 			return "", "", "", fmt.Errorf("git worktree add: %w", addErr)
 		}
 		if b.HasDirtyWIP && b.BaseCommit != "" {
-			if _, resetErr := runGit(ctx, candPath, env, "reset", "--mixed", b.BaseCommit); resetErr != nil {
-				_, _ = runGit(ctx, gitRepoDir, env, "worktree", "remove", "--force", candPath)
+			if _, resetErr := manager.GitWithEnv(ctx, candPath, env, "reset", "--mixed", b.BaseCommit); resetErr != nil {
+				_, _ = manager.GitWithEnv(ctx, gitRepoDir, env, "worktree", "remove", "--force", candPath)
 				return "", "", "", fmt.Errorf("restore dirty working tree: %w", resetErr)
 			}
 		}
@@ -435,13 +453,13 @@ func ExportDeltaBundle(ctx context.Context, taskCwd, sinceCommit, exportID strin
 	}
 
 	refName = "refs/dxh/export/" + sanitizeSlug(exportID)
-	if _, err := runGit(ctx, snap.WorktreeTop, nil, "update-ref", refName, snap.TipCommit); err != nil {
+	if _, err := manager.GitWithEnv(ctx, snap.WorktreeTop, nil, "update-ref", refName, snap.TipCommit); err != nil {
 		return "", "", "", false, fmt.Errorf("pin export ref: %w", err)
 	}
 	defer func() {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, _ = runGit(cleanCtx, snap.WorktreeTop, nil, "update-ref", "-d", refName)
+		_, _ = manager.GitWithEnv(cleanCtx, snap.WorktreeTop, nil, "update-ref", "-d", refName)
 	}()
 
 	tmpFile, err := os.CreateTemp("", "dxh-export-*.bundle")
@@ -458,7 +476,7 @@ func ExportDeltaBundle(ctx context.Context, taskCwd, sinceCommit, exportID strin
 	} else {
 		args = append(args, refName)
 	}
-	if _, err := runGit(ctx, snap.WorktreeTop, nil, args...); err != nil {
+	if _, err := manager.GitWithEnv(ctx, snap.WorktreeTop, nil, args...); err != nil {
 		_ = os.Remove(bundlePath)
 		return "", "", "", false, fmt.Errorf("git bundle create (export): %w", err)
 	}
@@ -473,7 +491,7 @@ func FetchDeltaBundle(ctx context.Context, localRepoDir, bundlePath, peerName, s
 		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 	}
-	headsOut, err := runGit(ctx, localRepoDir, nil, "bundle", "list-heads", bundlePath)
+	headsOut, err := manager.GitWithEnv(ctx, localRepoDir, nil, "bundle", "list-heads", bundlePath)
 	if err != nil {
 		return "", fmt.Errorf("inspect delta bundle: %w", err)
 	}
@@ -488,7 +506,7 @@ func FetchDeltaBundle(ctx context.Context, localRepoDir, bundlePath, peerName, s
 	if srcRef == "" {
 		return "", errors.New("delta bundle missing refs/dxh/export/* ref")
 	}
-	if _, err := runGit(ctx, localRepoDir, nil, "bundle", "verify", bundlePath); err != nil {
+	if _, err := manager.GitWithEnv(ctx, localRepoDir, nil, "bundle", "verify", bundlePath); err != nil {
 		return "", fmt.Errorf("verify delta bundle: %w", err)
 	}
 
@@ -505,7 +523,7 @@ func FetchDeltaBundle(ctx context.Context, localRepoDir, bundlePath, peerName, s
 			cand = fmt.Sprintf("%s-%d", baseBranch, i+1)
 		}
 		refSpec := fmt.Sprintf("%s:refs/heads/%s", srcRef, cand)
-		if _, err := runGit(ctx, localRepoDir, nil, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", bundlePath, refSpec); err == nil {
+		if _, err := manager.GitWithEnv(ctx, localRepoDir, nil, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", bundlePath, refSpec); err == nil {
 			return cand, nil
 		}
 	}
@@ -553,11 +571,11 @@ func ResolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir str
 		if st, err := os.Stat(cleanCwd); err != nil || !st.IsDir() {
 			continue
 		}
-		top, err := runGitReadOnly(ctx, cleanCwd, "rev-parse", "--show-toplevel")
+		top, err := manager.GitReadOnly(ctx, cleanCwd, "rev-parse", "--show-toplevel")
 		if err != nil {
 			continue
 		}
-		commonDir, err := runGitReadOnly(ctx, top, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		commonDir, err := manager.GitReadOnly(ctx, top, "rev-parse", "--path-format=absolute", "--git-common-dir")
 		if err != nil || commonDir == "" {
 			commonDir = top
 		}
@@ -574,14 +592,14 @@ func ResolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir str
 
 		matchedBy := ""
 		if wantOrigin != "" {
-			if rawOrigin, err := runGitReadOnly(ctx, mainRoot, "remote", "get-url", "origin"); err == nil {
+			if rawOrigin, err := manager.GitReadOnly(ctx, mainRoot, "remote", "get-url", "origin"); err == nil {
 				if manager.NormalizeOriginURL(rawOrigin) == wantOrigin {
 					matchedBy = "origin"
 				}
 			}
 		}
 		if matchedBy == "" && wantRoot != "" {
-			if firstRoot := firstRootCommit(ctx, mainRoot); firstRoot != "" && firstRoot == wantRoot {
+			if firstRoot := manager.FirstRootCommit(ctx, mainRoot); firstRoot != "" && firstRoot == wantRoot {
 				matchedBy = "root_commit"
 			}
 		}
@@ -609,41 +627,8 @@ func repoHasCommit(ctx context.Context, repoDir, sha string) bool {
 	if sha == "" || repoDir == "" {
 		return false
 	}
-	_, err := runGitReadOnly(ctx, repoDir, "cat-file", "-e", sha+"^{commit}")
+	_, err := manager.GitReadOnly(ctx, repoDir, "cat-file", "-e", sha+"^{commit}")
 	return err == nil
-}
-
-func firstRootCommit(ctx context.Context, repoDir string) string {
-	out, err := runGitReadOnly(ctx, repoDir, "rev-list", "--max-parents=0", "HEAD")
-	if err != nil || out == "" {
-		return ""
-	}
-	lines := strings.Fields(out)
-	if len(lines) == 0 {
-		return ""
-	}
-	sort.Strings(lines)
-	return lines[0]
-}
-
-func ensureExclude(gitCommonDir, entry string) {
-	excludePath := filepath.Join(gitCommonDir, "info", "exclude")
-	_ = os.MkdirAll(filepath.Dir(excludePath), 0o755)
-	b, _ := os.ReadFile(excludePath)
-	for _, ln := range strings.Split(string(b), "\n") {
-		if strings.TrimSpace(ln) == entry {
-			return
-		}
-	}
-	f, err := os.OpenFile(excludePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	if len(b) > 0 && b[len(b)-1] != '\n' {
-		_, _ = f.WriteString("\n")
-	}
-	_, _ = f.WriteString(entry + "\n")
 }
 
 func sanitizeSlug(s string) string {
@@ -663,39 +648,4 @@ func sanitizeSlug(s string) string {
 		}
 	}
 	return strings.Trim(b.String(), "-")
-}
-
-func runGitReadOnly(ctx context.Context, dir string, args ...string) (string, error) {
-	full := append([]string{"--no-optional-locks", "-C", dir}, args...)
-	cmd := exec.CommandContext(ctx, "git", full...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", errors.New(msg)
-	}
-	return strings.TrimSpace(stdout.String()), nil
-}
-
-func runGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {
-	full := append([]string{"-C", dir}, args...)
-	cmd := exec.CommandContext(ctx, "git", full...)
-	if env != nil {
-		cmd.Env = env
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", errors.New(msg)
-	}
-	return strings.TrimSpace(stdout.String()), nil
 }

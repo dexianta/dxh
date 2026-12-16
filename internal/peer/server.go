@@ -629,7 +629,10 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 		case "pending":
 			// Prior crash mid-materialization (no task committed yet): clean partial worktree path if any.
 			if existingReq.TaskID == "" && existingReq.WorktreePath != "" {
-				_ = os.RemoveAll(existingReq.WorktreePath)
+				discardMaterializedFork(r.Context(), strings.ToLower(strings.TrimSpace(bundle.DestMode)), MaterializeResult{
+					WorktreePath: existingReq.WorktreePath,
+					Branch:       existingReq.Branch,
+				})
 			}
 		}
 	}
@@ -727,8 +730,8 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 
 	handoff := strings.TrimSpace(bundle.HandoffContext)
 	if origin.SourceCwd != "" && mat.WorkCwd != "" {
-		boundary := fmt.Sprintf("WORKSPACE BOUNDARY: This session is a remote fork from %s:%s (branch %s). Your working directory is %s. Work strictly inside %s.",
-			p.Name, origin.SourceCwd, origin.SourceBranch, mat.WorkCwd, mat.WorkCwd)
+		boundary := fmt.Sprintf("WORKSPACE BOUNDARY: This session is a remote fork from %s:%s%s. Your working directory is %s. Work strictly inside %s.",
+			p.Name, origin.SourceCwd, branchSuffix(origin.SourceBranch, " (branch %s)"), mat.WorkCwd, mat.WorkCwd)
 		if handoff != "" {
 			handoff = boundary + "\n\n" + handoff
 		} else {
@@ -744,7 +747,7 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 	if harnessNote != "" {
 		notes = append(notes, harnessNote)
 	}
-	sysNote := fmt.Sprintf("⑂ Remote fork from %s:%s (%s) → branch %s", p.Name, origin.SourceCwd, origin.SourceBranch, mat.Branch)
+	sysNote := fmt.Sprintf("⑂ Remote fork from %s:%s%s → branch %s", p.Name, origin.SourceCwd, branchSuffix(origin.SourceBranch, " (%s)"), mat.Branch)
 	if len(notes) > 0 {
 		sysNote += "\n" + strings.Join(notes, "\n")
 	}
@@ -763,6 +766,8 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 	// Commit task, initial run, and fork_requests(status="created") atomically in one SQLite transaction.
 	createdTask, err := s.mgr.CreateForkedTask(task, bundle.History, sysNote, &reqRec)
 	if err != nil {
+		// No task points at the worktree: remove it so failures don't pile up on disk.
+		discardMaterializedFork(context.Background(), destMode, mat)
 		writeJSONError(w, http.StatusInternalServerError, "create forked task: "+err.Error())
 		return
 	}
@@ -834,7 +839,7 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request, p store.Pee
 	snaps := s.mgr.TasksForSourcePeer(p.ID)
 	out := make([]PeerTaskSummary, 0, len(snaps))
 	for _, sn := range snaps {
-		branch, _ := runGitReadOnly(r.Context(), sn.Task.Cwd, "rev-parse", "--abbrev-ref", "HEAD")
+		branch, _ := manager.GitReadOnly(r.Context(), sn.Task.Cwd, "rev-parse", "--abbrev-ref", "HEAD")
 		summary := PeerTaskSummary{
 			TaskID:        sn.Task.ID,
 			Name:          sn.Task.Name,
@@ -1113,3 +1118,37 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 }
 
 var _ = sql.ErrNoRows
+
+// branchSuffix formats branch with layout, or returns "" for a detached HEAD.
+func branchSuffix(branch, layout string) string {
+	if strings.TrimSpace(branch) == "" {
+		return ""
+	}
+	return fmt.Sprintf(layout, branch)
+}
+
+// discardMaterializedFork removes a worktree (and its fork branch) that was materialized
+// for a fork whose task could not be created. new_dir destinations were validated empty
+// or absent, so the whole folder goes.
+func discardMaterializedFork(ctx context.Context, destMode string, mat MaterializeResult) {
+	if mat.WorktreePath == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if destMode == "new_dir" {
+		_ = os.RemoveAll(mat.WorktreePath)
+		return
+	}
+	commonDir, err := manager.GitReadOnly(ctx, mat.WorktreePath, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || commonDir == "" {
+		_ = os.RemoveAll(mat.WorktreePath)
+		return
+	}
+	_, _ = manager.GitWithEnv(ctx, commonDir, nil, "worktree", "remove", "--force", mat.WorktreePath)
+	_ = os.RemoveAll(mat.WorktreePath)
+	_, _ = manager.GitWithEnv(ctx, commonDir, nil, "worktree", "prune")
+	if strings.HasPrefix(mat.Branch, "dxh/fork-") {
+		_, _ = manager.GitWithEnv(ctx, commonDir, nil, "branch", "-D", mat.Branch)
+	}
+}

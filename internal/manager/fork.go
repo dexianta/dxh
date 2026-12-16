@@ -431,124 +431,14 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 		ctx = context.Background()
 	}
 
-	var (
-		sourceName     string
-		sourceCwd      string
-		sourceHarness  core.Harness
-		sourceModel    string
-		sourceEffort   string
-		sourcePerm     core.PermissionMode
-		sourceTimeline []TimelineItem
-		sourceTaskID   string
-		sourceNativeID string
-		sourceRunning  bool
-	)
-
-	if req.SourceTaskID != "" {
-		m.mu.RLock()
-		mt, ok := m.tasks[req.SourceTaskID]
-		if !ok {
-			m.mu.RUnlock()
-			return res, fmt.Errorf("source task %q not found", req.SourceTaskID)
-		}
-		sourceTaskID = mt.task.ID
-		sourceNativeID = mt.nativeID
-		sourceName = mt.task.Name
-		sourceCwd = mt.task.Cwd
-		sourceHarness = mt.task.ActiveHarness
-		sourceModel = mt.task.Model
-		sourceEffort = mt.task.Effort
-		sourcePerm = mt.task.PermissionMode
-		sourceRunning = mt.task.State == core.StateRunning
-		if req.CarryContext && len(mt.timeline) > 0 {
-			// Deep-copy TimelineItem (including mutable *ToolEntry) while holding m.mu.RLock
-			// so concurrent adapter tool updates cannot race with BuildForkHandoff.
-			sourceTimeline = deepCopyTimeline(mt.timeline)
-		}
-		m.mu.RUnlock()
-		// If the managed task is backed by a native session and has sparse/no local turns in memory,
-		// hydrate from the native transcript so the fork gets full conversation history.
-		if req.CarryContext && sourceNativeID != "" && countConversationTurns(sourceTimeline) < 2 {
-			s := discover.Session{
-				Harness:    sourceHarness,
-				SessionID:  sourceNativeID,
-				Cwd:        sourceCwd,
-				Transcript: discover.LocateTranscript(sourceHarness, sourceNativeID),
-			}
-			if hist := discover.HydrateHistory(ctx, s, 120); len(hist) > 0 {
-				sourceTimeline = historyToTimeline(sourceHarness, hist)
-			}
-		}
-	} else if req.SourceSession != nil {
-		s := *req.SourceSession
-		sourceName = strings.TrimSpace(s.Title)
-		sourceCwd = strings.TrimSpace(s.Cwd)
-		sourceHarness = s.Harness
-		sourceModel = strings.TrimSpace(s.Model)
-		sourceEffort = strings.TrimSpace(s.Effort)
-		if req.CarryContext {
-			if s.Transcript == "" {
-				s.Transcript = discover.LocateTranscript(s.Harness, s.SessionID)
-			}
-			hist := discover.HydrateHistory(ctx, s, 120)
-			sourceTimeline = historyToTimeline(s.Harness, hist)
-		}
-	} else {
-		sourceCwd = strings.TrimSpace(req.Cwd)
+	fp, err := m.resolveFork(ctx, req)
+	if err != nil {
+		return res, err
 	}
-
-	if sourceRunning && !req.AllowRunning {
-		return res, errors.New("source session is currently running — wait for the turn to finish (or cancel it) before forking")
-	}
-
-	if sourceCwd == "" {
-		if wd, err := os.Getwd(); err == nil {
-			sourceCwd = wd
-		} else {
-			sourceCwd = "."
-		}
-	}
-	if abs, err := filepath.Abs(sourceCwd); err == nil {
-		sourceCwd = abs
-	}
-
-	harness := req.Harness
-	if harness == "" {
-		harness = sourceHarness
-	}
-	if harness == "" {
-		harness = core.HarnessAgy
-	}
-	model := strings.TrimSpace(req.Model)
-	effort := strings.TrimSpace(req.Effort)
-	if model == "" && harness == sourceHarness {
-		model = sourceModel
-		if effort == "" {
-			effort = sourceEffort
-		}
-	}
-	model, effort = discover.ProfileFor(harness).NormalizeModelEffort(model, effort)
-
-	permMode := req.PermissionMode
-	if permMode == "" {
-		permMode = sourcePerm
-	}
-	if permMode == "" {
-		permMode = m.ProviderPermissions(harness).DefaultMode
-	}
-	if permMode == "" {
-		permMode = core.PermAuto
-	}
-
-	name := strings.TrimSpace(req.Name)
-	customNamed := name != ""
-	if name == "" {
-		if sourceName != "" {
-			name = trimTaskName("fork: " + sourceName)
-		} else {
-			name = fmt.Sprintf("%s-%s", filepath.Base(sourceCwd), string(harness))
-		}
-	}
+	sourceName, sourceCwd, sourceHarness := fp.sourceName, fp.sourceCwd, fp.sourceHarness
+	sourceTimeline, sourceTaskID := fp.sourceTimeline, fp.sourceTaskID
+	name, customNamed := fp.name, fp.customNamed
+	harness, model, effort, permMode := fp.harness, fp.model, fp.effort, fp.perm
 
 	targetCwd := sourceCwd
 	sourceTop := sourceCwd
@@ -727,6 +617,288 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 		}
 	}
 	return res, nil
+}
+
+// RemoteForkPlan is everything a remote fork sends to a peer, built from the same source
+// resolution as a local fork (resolveFork). Bundle is complete except for BundleMode,
+// DestMode and DestPath, which depend on what the peer already has.
+type RemoteForkPlan struct {
+	Bundle   core.ForkBundle
+	Snapshot GitSnapshot
+	Notes    []string // shown to the user who started the fork
+}
+
+// PrepareRemoteFork resolves req like ForkTask and snapshots the source repository for a
+// fork onto another machine. It differs from a local fork only where it must:
+//   - the source must be a git repository with a commit (there's no shared folder to fall back to);
+//   - untracked likely-secret files (.env*, *.pem, ...) are left behind, and reported in Notes;
+//   - the target path is unknown here, so source paths in the handoff are rewritten to "."
+//     and the receiver adds the workspace boundary naming its real worktree.
+func (m *Manager) PrepareRemoteFork(ctx context.Context, req ForkRequest) (RemoteForkPlan, error) {
+	var plan RemoteForkPlan
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	fp, err := m.resolveFork(ctx, req)
+	if err != nil {
+		return plan, err
+	}
+	snap, err := SnapshotRepoState(ctx, fp.sourceCwd, SnapshotOptions{
+		ExcludeSecrets:    true,
+		IncludeLargeFiles: req.IncludeLargeFiles,
+	})
+	if err != nil {
+		return plan, fmt.Errorf("remote fork needs a git repository with at least one commit (%s): %w", fp.sourceCwd, err)
+	}
+	tok, err := core.RandomToken(24)
+	if err != nil {
+		return plan, err
+	}
+	forkID := "fk_" + tok
+	repoName := filepath.Base(snap.MainRepoRoot)
+	origin := core.ForkedFrom{
+		SourceCwd:      fp.sourceCwd,
+		SourceRelDir:   snap.RelDir,
+		SourceRepo:     repoName,
+		OriginURL:      snap.OriginURL,
+		SourceBranch:   snap.Branch,
+		BaseCommit:     snap.BaseCommit,
+		WIPCommit:      snap.WIPCommit,
+		SourceTaskID:   fp.sourceTaskID,
+		SourceTaskName: fp.sourceName,
+		ForkID:         forkID,
+		ForkedAt:       time.Now(),
+	}
+
+	if len(snap.SkippedFiles) > 0 {
+		plan.Notes = append(plan.Notes, fmt.Sprintf("Not carried: %d untracked file(s) that look like secrets or exceed 10 MiB (%s)",
+			len(snap.SkippedFiles), strings.Join(snap.SkippedFiles[:min(5, len(snap.SkippedFiles))], ", ")))
+	}
+	if snap.UsesLFS {
+		plan.Notes = append(plan.Notes, "Git LFS detected — LFS objects are not transferred.")
+	}
+
+	var handoff string
+	var history []core.ForkHistoryItem
+	if req.CarryContext {
+		history = ExtractForkHistory(fp.sourceTimeline, snap.WorktreeTop, ".", 30)
+		handoff = BuildForkHandoff(ForkHandoffInput{
+			TaskName:  fp.sourceName,
+			From:      fp.sourceHarness,
+			SourceTop: snap.WorktreeTop,
+			TargetTop: ".",
+			// No Origin: the receiver writes the one boundary notice with its real path.
+			// No TargetCwd: it would `git status` this process's cwd, not the fork.
+			DiffStat: snap.DiffStat,
+			Timeline: fp.sourceTimeline,
+		})
+	}
+	if len(snap.SkippedFiles) > 0 {
+		var b strings.Builder
+		b.WriteString("## Untracked files not copied to this machine\n")
+		for _, f := range snap.SkippedFiles[:min(20, len(snap.SkippedFiles))] {
+			b.WriteString("- " + f + "\n")
+		}
+		handoff = strings.TrimSpace(handoff + "\n\n" + b.String())
+	}
+
+	plan.Snapshot = snap
+	plan.Bundle = core.ForkBundle{
+		Version:        core.ForkBundleVersion,
+		ForkID:         forkID,
+		RepoName:       repoName,
+		OriginURL:      snap.OriginURL,
+		RootCommit:     snap.RootCommit,
+		BaseCommit:     snap.BaseCommit,
+		WIPCommit:      snap.WIPCommit,
+		HasDirtyWIP:    snap.HasDirtyWIP,
+		Branch:         snap.Branch,
+		RelDir:         snap.RelDir,
+		TargetBranch:   "dxh/fork-" + fp.name,
+		Title:          fp.name,
+		HandoffContext: handoff,
+		History:        history,
+		Prompt:         req.Prompt,
+		Harness:        fp.harness,
+		Model:          fp.model,
+		Effort:         fp.effort,
+		PermissionMode: fp.perm,
+		Origin:         origin,
+	}
+	return plan, nil
+}
+
+// forkPlan is a fork's resolved source and target settings. Local (ForkTask) and remote
+// (PrepareRemoteFork) forks both build it with resolveFork so the two can't drift.
+type forkPlan struct {
+	sourceTaskID   string
+	sourceName     string
+	sourceCwd      string
+	sourceHarness  core.Harness
+	sourceTimeline []TimelineItem
+
+	name        string
+	customNamed bool
+	harness     core.Harness
+	model       string
+	effort      string
+	perm        core.PermissionMode
+}
+
+// forkHydrateBelowTurns: a managed source with fewer user/assistant turns than this in
+// memory (adopted native sessions, sessions started outside dxh) is re-read from its native
+// transcript; the transcript replaces memory only when it holds more turns.
+const forkHydrateBelowTurns = 4
+
+// resolveFork looks up the fork source (managed task, native-only session, or a bare cwd),
+// hydrates sparse history, refuses a running source unless allowed, and fills in the target
+// name, harness, model, effort and permission mode from the request, the source and the
+// provider defaults.
+func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, error) {
+	var fp forkPlan
+	var (
+		sourceName     string
+		sourceCwd      string
+		sourceHarness  core.Harness
+		sourceModel    string
+		sourceEffort   string
+		sourcePerm     core.PermissionMode
+		sourceTimeline []TimelineItem
+		sourceTaskID   string
+		sourceNativeID string
+		sourceRunning  bool
+	)
+
+	if req.SourceTaskID != "" {
+		m.mu.RLock()
+		mt, ok := m.tasks[req.SourceTaskID]
+		if !ok {
+			m.mu.RUnlock()
+			return fp, fmt.Errorf("source task %q not found", req.SourceTaskID)
+		}
+		sourceTaskID = mt.task.ID
+		sourceNativeID = mt.nativeID
+		sourceName = mt.task.Name
+		sourceCwd = mt.task.Cwd
+		sourceHarness = mt.task.ActiveHarness
+		sourceModel = mt.task.Model
+		sourceEffort = mt.task.Effort
+		sourcePerm = mt.task.PermissionMode
+		sourceRunning = mt.task.State == core.StateRunning
+		if req.CarryContext && len(mt.timeline) > 0 {
+			// Deep-copy TimelineItem (including mutable *ToolEntry) while holding m.mu.RLock
+			// so concurrent adapter tool updates cannot race with BuildForkHandoff.
+			sourceTimeline = deepCopyTimeline(mt.timeline)
+		}
+		m.mu.RUnlock()
+		if req.CarryContext {
+			sourceTimeline = hydrateSparseTimeline(ctx, sourceHarness, sourceNativeID, sourceCwd, sourceTimeline)
+		}
+	} else if req.SourceSession != nil {
+		s := *req.SourceSession
+		sourceName = strings.TrimSpace(s.Title)
+		sourceCwd = strings.TrimSpace(s.Cwd)
+		sourceHarness = s.Harness
+		sourceModel = strings.TrimSpace(s.Model)
+		sourceEffort = strings.TrimSpace(s.Effort)
+		if req.CarryContext {
+			if s.Transcript == "" {
+				s.Transcript = discover.LocateTranscript(s.Harness, s.SessionID)
+			}
+			hist := discover.HydrateHistory(ctx, s, 120)
+			sourceTimeline = historyToTimeline(s.Harness, hist)
+		}
+	} else {
+		sourceCwd = strings.TrimSpace(req.Cwd)
+	}
+
+	if sourceRunning && !req.AllowRunning {
+		return fp, errors.New("source session is currently running — wait for the turn to finish (or cancel it) before forking")
+	}
+
+	if sourceCwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			sourceCwd = wd
+		} else {
+			sourceCwd = "."
+		}
+	}
+	if abs, err := filepath.Abs(sourceCwd); err == nil {
+		sourceCwd = abs
+	}
+
+	harness := req.Harness
+	if harness == "" {
+		harness = sourceHarness
+	}
+	if harness == "" {
+		harness = core.HarnessAgy
+	}
+	model := strings.TrimSpace(req.Model)
+	effort := strings.TrimSpace(req.Effort)
+	if model == "" && harness == sourceHarness {
+		model = sourceModel
+		if effort == "" {
+			effort = sourceEffort
+		}
+	}
+	model, effort = discover.ProfileFor(harness).NormalizeModelEffort(model, effort)
+
+	permMode := req.PermissionMode
+	if permMode == "" {
+		permMode = sourcePerm
+	}
+	if permMode == "" {
+		permMode = m.ProviderPermissions(harness).DefaultMode
+	}
+	if permMode == "" {
+		permMode = core.PermAuto
+	}
+
+	name := strings.TrimSpace(req.Name)
+	customNamed := name != ""
+	if name == "" {
+		if sourceName != "" {
+			name = trimTaskName("fork: " + sourceName)
+		} else {
+			name = fmt.Sprintf("%s-%s", filepath.Base(sourceCwd), string(harness))
+		}
+	}
+
+	fp = forkPlan{
+		sourceTaskID:   sourceTaskID,
+		sourceName:     sourceName,
+		sourceCwd:      sourceCwd,
+		sourceHarness:  sourceHarness,
+		sourceTimeline: sourceTimeline,
+		name:           name,
+		customNamed:    customNamed,
+		harness:        harness,
+		model:          model,
+		effort:         effort,
+		perm:           permMode,
+	}
+	return fp, nil
+}
+
+// hydrateSparseTimeline swaps a sparse in-memory timeline for the native transcript's
+// history when the transcript holds more conversation turns. After /switch the native
+// session only covers the latest harness, so memory wins whenever it has more.
+func hydrateSparseTimeline(ctx context.Context, h core.Harness, nativeID, cwd string, mem []TimelineItem) []TimelineItem {
+	have := countConversationTurns(mem)
+	if nativeID == "" || have >= forkHydrateBelowTurns {
+		return mem
+	}
+	s := discover.Session{
+		Harness:    h,
+		SessionID:  nativeID,
+		Cwd:        cwd,
+		Transcript: discover.LocateTranscript(h, nativeID),
+	}
+	if hydrated := historyToTimeline(h, discover.HydrateHistory(ctx, s, 120)); countConversationTurns(hydrated) > have {
+		return hydrated
+	}
+	return mem
 }
 
 // CreateForkedTask registers a pre-materialized forked task (e.g. received from a remote peer)

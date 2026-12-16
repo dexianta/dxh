@@ -269,7 +269,7 @@ func TestPeerPair_Revoke_Fork_Idempotency_CleanBase_And_PullBack(t *testing.T) {
 	// 4. Clean fork when receiver already has base_commit -> bundle_mode="none" (no empty bundle error!).
 	cleanRepo := initPeerTestRepo(t, "https://github.com/dexianta/sample.git")
 	// Use laptopRepo reset cleanly so it shares the exact base commit mini already fetched.
-	_, _ = runGit(ctx, laptopRepo, nil, "checkout", "--", "main.go")
+	_, _ = manager.GitWithEnv(ctx, laptopRepo, nil, "checkout", "--", "main.go")
 	_ = os.Remove(filepath.Join(laptopRepo, "untracked.txt"))
 	_ = cleanRepo
 	cleanSnap, err := manager.SnapshotRepoState(ctx, laptopRepo, manager.SnapshotOptions{})
@@ -328,11 +328,11 @@ func TestPeerPair_Revoke_Fork_Idempotency_CleanBase_And_PullBack(t *testing.T) {
 		t.Fatalf("unexpected pulled branch %q", pulledBranch)
 	}
 	// Verify file exists on pulledBranch without modifying laptop's checked-out branch!
-	content, err := runGitReadOnly(ctx, laptopRepo, "show", pulledBranch+":commute_result.txt")
+	content, err := manager.GitReadOnly(ctx, laptopRepo, "show", pulledBranch+":commute_result.txt")
 	if err != nil || content != "finished on mini" {
 		t.Fatalf("pulled branch missing commute_result.txt: %q err=%v", content, err)
 	}
-	curBr, _ := runGitReadOnly(ctx, laptopRepo, "rev-parse", "--abbrev-ref", "HEAD")
+	curBr, _ := manager.GitReadOnly(ctx, laptopRepo, "rev-parse", "--abbrev-ref", "HEAD")
 	if curBr != "main" {
 		t.Fatalf("laptop checked-out branch changed to %q", curBr)
 	}
