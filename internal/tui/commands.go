@@ -255,6 +255,7 @@ var slashCommands = []slashCommand{
 			{Value: "zeta", Desc: "ζ(½+it) loops through the origin at each Riemann zero"},
 			{Value: "hopf", Desc: "The Hopf fibration: nested tori of linked circles; Enter links two"},
 			{Value: "tesseract", Desc: "A tesseract and the other 4D polytopes, rotating in 4D"},
+			{Value: "ripple", Desc: "Water drops into a 2D surface-wave simulation — type faster for more drops, Enter drops a big one"},
 			{Value: "trivia", Desc: "Show or hide notes on what the scene is showing"},
 		},
 	},
