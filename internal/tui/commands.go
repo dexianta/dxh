@@ -95,6 +95,17 @@ var slashCommands = []slashCommand{
 		Details: "No arg opens the interactive model & effort picker. Example: /model gpt-5.4 high",
 	},
 	{
+		Name:    "brief",
+		Args:    "[focus|copy|connection|close]",
+		Desc:    "Summarize what's latest in this session without polluting chat history",
+		Details: "Shows a quick catch-up card (latest status, done, open/next) below the input box.",
+		Options: []slashArgOption{
+			{Value: "copy", Desc: "Copy the latest /brief summary to clipboard"},
+			{Value: "connection", Desc: "Choose the LLM connection used for briefs"},
+			{Value: "close", Desc: "Hide the /brief card"},
+		},
+	},
+	{
 		Name:    "permission",
 		Args:    "[agy|codex|claude|auto|ask]",
 		Desc:    "Tune per-provider permissions, sandbox & safety guard",

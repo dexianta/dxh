@@ -4466,6 +4466,33 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		return m, m.startBtwCmd(snap, q)
 
+	case "brief":
+		q := strings.TrimSpace(args)
+		if strings.EqualFold(q, "connection") {
+			m.openConnectionPicker(catalogConnectionSetting)
+			return m, nil
+		}
+		if strings.EqualFold(q, "close") || strings.EqualFold(q, "clear") {
+			if st := m.activeBtw(); st != nil {
+				st.Visible = false
+			}
+			return m, nil
+		}
+		if strings.EqualFold(q, "copy") {
+			st := m.activeBtw()
+			if st == nil || strings.TrimSpace(st.Answer) == "" {
+				m.setToast("No /brief summary to copy")
+				return m, nil
+			}
+			if err := clipboardWriter(st.Answer); err != nil {
+				m.setErrorToast("Clipboard error: " + err.Error())
+			} else {
+				m.setToast("Copied /brief summary to clipboard")
+			}
+			return m, nil
+		}
+		return m, m.startSessionBriefCmd(snap, q)
+
 	case "copy":
 		m.executeCopyCommand(snap, args)
 		return m, nil

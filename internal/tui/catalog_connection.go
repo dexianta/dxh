@@ -254,6 +254,9 @@ func (c catalogConnection) synthesize(ctx context.Context, prompt string) (strin
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if msg := readConnectionErrorMessage(resp.Body); msg != "" {
+			return "", fmt.Errorf("connection returned HTTP %d: %s", resp.StatusCode, msg)
+		}
 		return "", fmt.Errorf("connection returned HTTP %d", resp.StatusCode)
 	}
 	var result struct {
@@ -270,6 +273,28 @@ func (c catalogConnection) synthesize(ctx context.Context, prompt string) (strin
 		return "", errors.New("connection returned no answer")
 	}
 	return result.Choices[0].Message.Content, nil
+}
+
+func readConnectionErrorMessage(r io.Reader) string {
+	raw, err := io.ReadAll(io.LimitReader(r, 4096))
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	var envelope struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &envelope) == nil {
+		if msg := strings.TrimSpace(envelope.Error.Message); msg != "" {
+			return catalogInsightLine(msg, 220)
+		}
+		if msg := strings.TrimSpace(envelope.Message); msg != "" {
+			return catalogInsightLine(msg, 220)
+		}
+	}
+	return catalogInsightLine(string(raw), 220)
 }
 
 func catalogFallbackHarness(preferred core.Harness) core.Harness {
