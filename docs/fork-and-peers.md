@@ -242,6 +242,15 @@ Protected by a **per-repo mutex**, an **in-flight `(peer_id, fork_id)` lock** (r
 4. Persist `Task` + initial `Run` + `ForkedFrom` + `PendingHandoff` in one SQLite transaction (along with the `(peer, fork_id) -> task_id` idempotency record).
 5. Apply receiver permission ceiling (`min(requested, peer.max_permission, harness_default)`), verify requested harness/model availability (falling back gracefully with a system note), and dispatch `Prompt` if non-empty.
 
+### Local vs. Remote: One Source Resolution, Deliberate Differences
+`ForkTask` (local) and `PrepareRemoteFork` → `peer.ForkToPeer` (remote) share `manager.resolveFork`. It looks up the source and refuses a missing task or a running source. A sparse managed timeline (fewer than 4 turns) is hydrated from the native transcript, but only when the transcript holds more turns. It then fills in the name (`trimTaskName`), harness, model and effort (`NormalizeModelEffort`), and permission (explicit, then the source's, then the provider default). The remote fork differs only where it has to:
+- **Git:** it needs a repository with a commit, because there is no shared folder to fall back to.
+- **Secrets:** untracked likely-secret files are left behind. Like gitignored files, they are never copied. Everything left behind is listed in the toast and in the fork's handoff.
+- **Boundary:** the sender doesn't know the target path. It rewrites source paths to `.` and writes no boundary of its own. The receiver adds the single boundary with its real worktree path.
+- **Notes:** the success toast lists the sender's notes and the receiver's (harness fallback, failed first prompt).
+
+The `/switch` handoff (`buildHandoffText` in `manager.go`) is a separate digest on purpose. It continues in the same checkout, so it has no path rewriting and no boundary.
+
 ---
 
 ## 7. Peer HTTP API (`/api/peer/*`)
