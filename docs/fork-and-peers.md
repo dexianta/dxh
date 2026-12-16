@@ -7,7 +7,8 @@ Make **`/fork`** a first-class primitive in `dxh` (replacing `/parallel`, keepin
 Core principles:
 - **Fork, don't migrate:** the source session's index, working tree, `HEAD`, and checked-out branch are never modified; the forked session runs independently with lightweight `ForkedFrom` lineage.
 - **Peer-to-peer, not client/daemon:** every `dxh` instance is a normal `dxh` owning its own SQLite DB lock (e.g. normal `dxh` in `tmux` on a Mac mini). Any two instances can register each other symmetrically (`laptop` ↔ `mini`).
-- **Clean disk & UI separation:** isolated remote forks live under `~/.dxh/repos/` and route to a dedicated **`⑂ Remote`** Catalog tab, while always displaying their exact origin (`laptop:~/code/dxh · branch`).
+- **Land where the code already is:** a remote fork defaults to a worktree of the peer's own clone of the repository (`<repo>/.dxh/worktrees/<slug>`, like a local fork), fetching from the peer's matching remote whatever it lacks, so only unpushed commits and work in progress travel. The peer's main checkout is never touched.
+- **Clean disk & UI separation:** when the peer has no clone, isolated remote forks live under `~/.dxh/repos/` and route to a dedicated **`⑂ Remote`** Catalog tab, while always displaying their exact origin (`laptop:~/code/dxh · branch`).
 
 ---
 
@@ -36,16 +37,17 @@ Core principles:
   - If invoked on a **native-only discovered row** in Catalog (`TaskID == ""`), `dxh` hydrates native history via the existing hydration path before building the handoff context.
   - Modal fields:
     - **Target:** `local` or any registered peer (`@mini`, `@laptop`, …)
-    - **Destination (when remote):**
-      1. **Isolated fork** (`~/.dxh/repos/<repo>/worktrees/<slug>`) — clean v1 default, appears under **`⑂ Remote`**
-      2. **Existing repo on peer** *(Phase 3b — shown only when peer's `resolve-repo` returns a matching known repo, e.g. `~/code/dxh`)* — creates a safe worktree at `~/code/dxh/.dxh/worktrees/<slug>` without touching its main checkout
-      3. **New folder on peer** *(Phase 3b — user-specified path within receiver-approved roots)* — `git init` + `git fetch` from bundle + `git remote add origin`, opening it as a normal project folder
+    - **Destination (when remote)**, the default first. Below it the modal shows exactly where the fork will land, as `mini: <full path> (branch dxh/fork-<slug>)`:
+      1. **The peer's own clone** *(default; one entry per `resolve-repo` match, e.g. `~/code/dxh`)* — a worktree at `~/code/dxh/.dxh/worktrees/<slug>` on `dxh/fork-<slug>`, without touching its main checkout. If the clone lacks the fork's commits, the peer fetches them first (see §6).
+      2. **Isolated mirror** (`~/.dxh/repos/<repo>-<root8>/worktrees/<slug>`) — the default only when the peer has no matching clone; appears under **`⑂ Remote`**
+      3. **New folder on peer** *(user-specified path within receiver-approved roots)* — `git init` + `git fetch` from bundle + `git remote add origin`, opening it as a normal project folder
+      - Until `resolve-repo` answers, the first entry reads **auto**: confirming then lets the sender pick the same default.
     - **Worktree (when local):** isolated `.dxh/worktrees/<slug>` (default on in git repos; falls back to shared folder for non-git dirs or unborn `HEAD`) vs. shared folder (conversation fork sharing checkout)
     - **Context:** carry session context (default on) vs. fresh slate
     - **Harness / Model / Effort / Permission mode:** inherit from current session or override
     - **Instruction:** optional prompt sent immediately to the forked session
 - **Quick slash form (unambiguous flags):**
-  - `/fork [@peer] [--harness agy|codex|claude] [--auto|--ask] [--no-context] [--shared] [prompt]`
+  - `/fork [@peer [--isolated|--existing <path>|--new-dir <path>]] [--harness agy|codex|claude] [--auto|--ask] [--no-context] [--shared] [prompt]` — `@peer` alone uses the default destination above
   - Keep `/parallel [agy|codex|claude] [name]` as a backwards-compatible alias so existing callers/Muscle memory don't break.
 - **Garbage collection:** `/fork gc [--force]` prunes deleted/orphaned worktrees under `.dxh/worktrees/` and `~/.dxh/repos/` (`git worktree remove` + `git worktree prune`), where "orphaned" means no active/unarchived task references it AND it has no uncommitted changes and no commits unmerged/unpulled elsewhere (unless `--force` is passed). `KillTask` can offer cleanup when the fork is clean.
 
@@ -217,10 +219,19 @@ Note: this snapshots **Git-visible files** (staged + unstaged + untracked non-ig
    - If `HasDirtyWIP`, run `git reset --mixed <base_commit>` inside the new worktree.
    - Set task `Cwd = filepath.Join(wtPath, RelDir)`.
 6. **Remote `/fork @<peer>` (Named Ref + No-Bundle / Incremental / Full Bundle):**
-   - Ask the peer during preflight whether it already has `base_commit` (`git cat-file -e <base_commit>^{commit}`):
-     - **Clean fork & peer already has `base_commit` (`!HasDirtyWIP && peerHasBase`):** skip bundle upload entirely (`bundle_mode = "none"`); receiver checks out `base_commit` directly (avoids git rejecting an empty `base..base` bundle).
-     - **Dirty fork & peer already has `base_commit`:** pin `<tip>` to `refs/dxh/fork/<fork_id>` (always cleaned up via `defer git update-ref -d`) and create incremental bundle `^<base_commit> refs/dxh/fork/<fork_id>`.
-     - **Peer lacks `base_commit`:** pin `<tip>` to `refs/dxh/fork/<fork_id>` and create a self-contained single-ref bundle `refs/dxh/fork/<fork_id>` (never `--all`). *(Not implemented yet: a full-bundle fallback when the receiver reports a missing prerequisite. Today the fork fails with that error.)*
+   - **Destination:** `resolve-repo` lists the peer's clones of the same repository (§7). With no explicit destination, the first match wins, otherwise the isolated mirror; the sender always sends an explicit `dest_mode`.
+   - **Remote base:** the snapshot also records `RemoteBase`, the merge-base of `HEAD` with the branch's upstream when that upstream is on `origin`. For a branch with no upstream, it uses `refs/remotes/origin/HEAD` (origin's default branch). It is read from local remote-tracking refs, without any network access. Commits after it are the ones origin doesn't have.
+   - **Catch-up fetch (into the peer's clone):** when the chosen clone lacks `base_commit`, the sender calls `resolve-repo` again with `fetch_into: <that clone>` and `want: [base_commit, RemoteBase]`. The peer accepts only a path it returned itself and holds that repo's fork lock. If the clone has none of `want`, it looks for its own remote whose URL normalizes to the source's origin, preferring one named `origin`, and runs `git fetch --no-tags --no-recurse-submodules <remote>`:
+     - It uses only the remote's configured refspec, and refuses to fetch when any refspec writes outside `refs/remotes/`, so a mirror-style refspec can never move local branches.
+     - It runs with a 60 s timeout, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and `credential.interactive=never`. It also sets `ssh -o BatchMode=yes`, unless the user configured their own ssh command. The process runs in its own session with no controlling terminal, so nothing can prompt on the peer's TUI.
+     - Auto gc and maintenance are off for the fetch.
+     - The peer then checks again and reports which `want` commits it has, the commits newly reachable from that remote's tracking refs, and any error, trimmed and with URL credentials removed.
+     - The sender adds a fork note such as `mini fetched 12 commits from origin` or `mini couldn't fetch from origin (…); sent the full history.`
+     - Credential helpers stay enabled, so keychain-backed HTTPS still works unattended.
+   - **Bundle**, built on the best commit the peer has (`base_commit`, else `RemoteBase`, else none):
+     - **Clean fork & peer has `base_commit`:** skip bundle upload entirely (`bundle_mode = "none"`); receiver checks out `base_commit` directly (avoids git rejecting an empty `base..base` bundle).
+     - **Peer has `base_commit` or `RemoteBase`:** pin `<tip>` to `refs/dxh/fork/<fork_id>` (always cleaned up via `defer git update-ref -d`) and create incremental bundle `^<that commit> refs/dxh/fork/<fork_id>` — only unpushed commits and work in progress travel.
+     - **Peer has neither (no clone, no matching remote, fetch failed):** pin `<tip>` and create a self-contained single-ref bundle `refs/dxh/fork/<fork_id>` (never `--all`). This is also what an older peer without `fetch_into` support gets.
 
 ### Context Path-Rewriting & Safety Banner
 To prevent a forked agent from reading/editing the original checkout path:
@@ -237,7 +248,7 @@ Protected by a **per-repo mutex**, an **in-flight `(peer_id, fork_id)` lock** (r
 2. When a bundle is attached (`bundle_mode != "none"`), stream upload to a private `0600` temp file with `http.MaxBytesReader` + per-request `http.ResponseController` deadline, run `git bundle verify`, and verify the advertised `refs/dxh/fork/<fork_id>` tip and WIP parent commit match `ForkBundle`.
 3. Fetch with `-c transfer.fsckObjects=true` (and `GIT_LFS_SKIP_SMUDGE=1`), or check out `base_commit` directly when `bundle_mode == "none"`:
    - **`isolated` (v1):** bare mirror at `~/.dxh/repos/<repo-slug>-<short-root>/bare.git` → `git worktree add -b dxh/fork-<slug> <mirror>/worktrees/<slug> <tip>` → if `HasDirtyWIP`, `git reset --mixed <base_commit>`.
-   - **`existing` (Phase 3b):** accept **only** canonical paths the receiver itself returned from `resolve-repo` → fetch ref into that repo → `git worktree add -b dxh/fork-<slug> <repo>/.dxh/worktrees/<slug> <tip>` → reset to `<base_commit>` if dirty.
+   - **`existing` (the default when the peer has a clone):** accept **only** canonical paths the receiver itself returned from `resolve-repo` → fetch the bundle ref into `refs/dxh/incoming/<fork_id>` (deleted afterwards) → `git worktree add -b dxh/fork-<slug> <repo>/.dxh/worktrees/<slug> <tip>` → reset to `<base_commit>` if dirty. The main checkout's `HEAD`, branch, index and working tree are never touched; the only changes in that repo are remote-tracking refs (catch-up fetch), the new worktree and its `dxh/fork-<slug>` branch.
    - **`new_dir` (Phase 3b):** validate canonical path (no `..`/symlink escape, inside receiver-approved base dir, does not exist or is empty) → `git init` → `git fetch <bundle> refs/dxh/fork/<fork_id>:refs/dxh/incoming/<fork_id>` → if `OriginURL != ""`, `git remote add origin <OriginURL>` → `git checkout -b dxh/fork-<slug> <tip>` → reset to `<base_commit>` if dirty. *(Never uses `git clone <bundle>` because bundles without `HEAD` leave an empty checkout.)*
 4. Persist `Task` + initial `Run` + `ForkedFrom` + `PendingHandoff` in one SQLite transaction (along with the `(peer, fork_id) -> task_id` idempotency record).
 5. Apply receiver permission ceiling (`min(requested, peer.max_permission, harness_default)`), verify requested harness/model availability (falling back gracefully with a system note), and dispatch `Prompt` if non-empty.
@@ -247,7 +258,9 @@ Protected by a **per-repo mutex**, an **in-flight `(peer_id, fork_id)` lock** (r
 - **Git:** it needs a repository with a commit, because there is no shared folder to fall back to.
 - **Secrets:** untracked likely-secret files are left behind. Like gitignored files, they are never copied. Everything left behind is listed in the toast and in the fork's handoff.
 - **Boundary:** the sender doesn't know the target path. It rewrites source paths to `.` and writes no boundary of its own. The receiver adds the single boundary with its real worktree path.
-- **Notes:** the success toast lists the sender's notes and the receiver's (harness fallback, failed first prompt).
+- **Destination:** a local fork always lands in `<repo>/.dxh/worktrees/<slug>`. A remote fork lands in the same place inside the peer's own clone when it has one, else in the isolated mirror.
+- **Dependencies:** after the boundary, the receiver adds a line saying this is a fresh worktree, so dependencies (`node_modules`, a venv, …) must be installed before building or testing if they're missing.
+- **Notes:** the success toast leads with where the fork landed (`mini: <full path> (branch dxh/fork-<slug>)`), then lists the sender's notes (files left behind, what the peer fetched) and the receiver's (harness fallback, failed first prompt).
 
 The `/switch` handoff (`buildHandoffText` in `manager.go`) is a separate digest on purpose. It continues in the same checkout, so it has no path rewriting and no boundary.
 
@@ -261,8 +274,8 @@ All endpoints (except `POST /api/peer/pair` which consumes a one-time invite tok
 | --- | --- |
 | `GET /api/peer/info` | Returns peer name, `dxh` version, protocol version, and installed harnesses/models |
 | `POST /api/peer/pair` | Consumes a one-time `/peer share` invite token and exchanges long-lived per-peer credentials |
-| `POST /api/peer/resolve-repo` | Input `{repo_name, origin_url, root_commit, base_commit}` → queries receiver's **SQLite store** (`tasks.cwd` + pinned folders, deduplicated by `--git-common-dir` — never runs slow `discover`!) plus `~/.dxh/repos/` mirror; returns `{isolated_has_base, matches: [{path, has_base, match_by}]}` |
-| `POST /api/peer/fork` | Idempotent (`(peer, fork_id)`) multipart upload (`metadata` JSON + `bundle` binary) → materializes worktree, creates independent `Task`, returns `{task_id, branch, cwd, state}` |
+| `POST /api/peer/resolve-repo` | Input `{repo_name, origin_url, root_commit, base_commit}` → queries receiver's **SQLite store** (`tasks.cwd` most recently used first, then pinned folders, deduplicated by `--git-common-dir` — never runs slow `discover`!) plus `~/.dxh/repos/` mirror; returns `{isolated_has_base, isolated_dir, matches: [{path, has_base, match_by}]}`. A match needs the same root commit; `match_by` is `origin` when the origin URL matches too (listed first) else `root_commit`. Optional `{fetch_into, want}` (sender's fork only, never the modal's preview) runs the catch-up fetch of §6 in that approved clone and adds `fetch: {path, have, remote, attempted, commits, error}` |
+| `POST /api/peer/fork` | Idempotent (`(peer, fork_id)`) multipart upload (`metadata` JSON + `bundle` binary) → materializes worktree, creates independent `Task`, returns `{task_id, branch, cwd, worktree_path, state, notes}` |
 | `GET /api/peer/tasks` | Returns lightweight summaries (`task_id`, `title`, `state`, `needs_input`, `branch`, `updated_at`) for tasks owned by the authenticated peer (enables attention surfacing on the source machine) |
 | `POST /api/peer/export-delta` | Input `{task_id, since_commit}` (verifies authenticated peer owns `task_id`) → snapshots `since_commit..HEAD` + optional temp-index WIP into a named-ref bundle and streams it back; source laptop fetches into `refs/heads/dxh/from-<peer>/<slug>` without touching its checked-out branch |
 
@@ -313,5 +326,5 @@ Because Catalog merges managed `Manager` tasks with native sessions discovered b
 - Implement `GET /api/peer/tasks` + `POST /api/peer/export-delta` + `/fork pull` (fetches into `refs/heads/dxh/from-<peer>/<slug>`).
 
 ### Phase 3b — Remote `existing` & `new_dir` Destinations
-- Surface `resolve-repo` matches in the `/fork` modal (normalized `origin_url` match first, sorted root-commit match second) and accept only receiver-returned paths for `existing`.
+- Surface `resolve-repo` matches in the `/fork` modal (same root commit required; normalized `origin_url` match first, then most recently used) and accept only receiver-returned paths for `existing`. *(Done: `existing` is now the default when the peer has a clone, with the catch-up fetch of §6.)*
 - Add `new_dir` materialization via `git init` + `git fetch <bundle>` + `git remote add origin` inside receiver-approved canonical roots.
