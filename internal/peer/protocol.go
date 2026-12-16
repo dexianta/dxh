@@ -269,7 +269,7 @@ type FetchReport struct {
 	Remote    string   `json:"remote,omitempty"`    // name of the remote fetched (or that would have been)
 	Attempted bool     `json:"attempted,omitempty"` // a fetch ran
 	Commits   int      `json:"commits,omitempty"`   // commits newly reachable from that remote's tracking refs
-	Error     string   `json:"error,omitempty"`     // why no fetch ran or why it failed (no URLs or raw credentials)
+	Error     string   `json:"error,omitempty"`     // why no fetch ran or why it failed: git's own reason, URL credentials removed
 }
 
 type ForkResponse struct {

@@ -133,7 +133,8 @@ func runPeerFetch(ctx context.Context, repoDir, remote string) error {
 	}
 	cmd := exec.CommandContext(ctx, "git", "-C", repoDir,
 		"-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "credential.interactive=never",
-		"fetch", "--no-tags", "--no-recurse-submodules", "--quiet", remote)
+		// --no-prune-tags: fetch.pruneTags would otherwise delete the repo's local-only tags.
+		"fetch", "--no-tags", "--no-prune-tags", "--no-recurse-submodules", "--quiet", remote)
 	cmd.Env = env
 	cmd.Stdin = nil
 	var stderr bytes.Buffer
@@ -148,17 +149,28 @@ func runPeerFetch(ctx context.Context, repoDir, remote string) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return fmt.Errorf("git fetch %s timed out after %s", remote, peerFetchTimeout)
 	}
-	return fmt.Errorf("git fetch %s failed: %s", remote, scrubGitError(stderr.String(), err))
+	return errors.New(scrubGitError(stderr.String(), err))
 }
 
 var urlUserinfo = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@`)
 
-// scrubGitError keeps the last meaningful stderr line, drops URL credentials and bounds the
-// length, so a note shown on another machine never carries a token.
+// scrubGitError picks git's most specific complaint (the first "fatal:", "error:" or
+// "ssh:" line, before the generic "Could not read from remote repository" and the access
+// hint), drops URL credentials and bounds the length, so a note shown on another machine
+// is readable and never carries a token.
 func scrubGitError(stderr string, err error) string {
 	msg := ""
 	for _, ln := range strings.Split(strings.TrimSpace(stderr), "\n") {
-		if ln = strings.TrimSpace(ln); ln != "" {
+		ln = strings.TrimSpace(ln)
+		if rest, ok := cutAnyPrefix(ln, "fatal:", "error:"); ok {
+			msg = strings.TrimSpace(rest)
+			break
+		}
+		if strings.HasPrefix(ln, "ssh:") {
+			msg = ln
+			break
+		}
+		if msg == "" {
 			msg = ln
 		}
 	}
@@ -166,8 +178,17 @@ func scrubGitError(stderr string, err error) string {
 		msg = err.Error()
 	}
 	msg = urlUserinfo.ReplaceAllString(msg, "$1")
-	if r := []rune(msg); len(r) > 160 {
-		msg = string(r[:159]) + "…"
+	if r := []rune(msg); len(r) > 240 {
+		msg = string(r[:239]) + "…"
 	}
 	return msg
+}
+
+func cutAnyPrefix(s string, prefixes ...string) (string, bool) {
+	for _, p := range prefixes {
+		if rest, ok := strings.CutPrefix(s, p); ok {
+			return rest, true
+		}
+	}
+	return s, false
 }

@@ -1132,11 +1132,9 @@ func TestForkToPeer_FetchFailureFallsBackToFullBundle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForkToPeer: %v", err)
 	}
-	if !hasNote(resp.Notes, "mini couldn't fetch from origin") || !hasNote(resp.Notes, "sent the full history") {
+	// git's specific reason, not its generic trailing access hint.
+	if !hasNote(resp.Notes, "mini couldn't fetch from origin (") || !hasNote(resp.Notes, "does not appear to be a git repository); sent the full history.") {
 		t.Errorf("notes %q don't explain the failed fetch", resp.Notes)
-	}
-	if hasNote(resp.Notes, so.origin) {
-		t.Errorf("note leaks the remote URL: %q", resp.Notes)
 	}
 	if b := (*bundles)[0]; b.res.Mode != "full" || len(b.prereqs) != 0 {
 		t.Errorf("bundle mode=%s prereqs=%v, want full", b.res.Mode, b.prereqs)
@@ -1162,6 +1160,9 @@ func TestForkToPeer_PeerMainCheckoutUntouched(t *testing.T) {
 	writeFileT(t, filepath.Join(so.mini, "main.go"), "package main\n// mini unstaged edit\n")
 	writeFileT(t, filepath.Join(so.mini, "scratch", "untracked.txt"), "untracked\n")
 	gitT(t, so.mini, "tag", "mini-tag")
+	// A user's prune settings must not let the catch-up fetch delete local-only tags.
+	gitT(t, so.mini, "config", "fetch.prune", "true")
+	gitT(t, so.mini, "config", "fetch.pruneTags", "true")
 	r.registerMiniRepo(t, "t_mini_clone", so.mini, time.Now())
 	originMainBefore := gitT(t, so.mini, "rev-parse", "refs/remotes/origin/main")
 
@@ -1183,6 +1184,7 @@ func TestForkToPeer_PeerMainCheckoutUntouched(t *testing.T) {
 
 // A remote-tracking-only refspec is required: a mirror-style one would move local branches.
 func TestEnsureForkCommits_RefusesRefspecOutsideRemotes(t *testing.T) {
+	t.Setenv("HOME", realTempDir(t))
 	so := newSharedOrigin(t)
 	gitT(t, so.mini, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/heads/*")
 	rep := ensureForkCommits(context.Background(), so.mini, so.origin, []string{so.head, so.pushed})
@@ -1194,9 +1196,43 @@ func TestEnsureForkCommits_RefusesRefspecOutsideRemotes(t *testing.T) {
 	}
 }
 
+// A clean, fully pushed source and a peer clone behind origin: the peer fetches and nothing
+// needs to travel at all.
+func TestForkToPeer_CleanPushedSourceSendsNoBundle(t *testing.T) {
+	r := newRemoteForkRig(t)
+	so := newSharedOrigin(t)
+	gitT(t, so.laptop, "stash", "--include-untracked", "--quiet")
+	gitT(t, so.laptop, "push", "--quiet", "origin", "main")
+	r.registerMiniRepo(t, "t_mini_clone", so.mini, time.Now())
+	src := sourceTask(t, r.laptop, "clean and pushed", so.laptop, core.HarnessAgy, "", "", core.PermAsk, 2)
+	bundles := captureBundles(t)
+
+	resp, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID, CarryContext: true}, "", "")
+	if err != nil {
+		t.Fatalf("ForkToPeer: %v", err)
+	}
+	if want := fmt.Sprintf("mini fetched %d commits from origin", so.behind+1); !hasNote(resp.Notes, want) {
+		t.Errorf("notes %q lack %q", resp.Notes, want)
+	}
+	if b := (*bundles)[0]; b.res.Mode != "none" || b.res.Path != "" {
+		t.Errorf("bundle mode=%s path=%q, want none", b.res.Mode, b.res.Path)
+	}
+	if got := gitT(t, resp.WorktreePath, "rev-parse", "HEAD"); got != so.head {
+		t.Errorf("fork HEAD = %s, want %s", got, so.head)
+	}
+	if st := gitT(t, resp.WorktreePath, "--no-optional-locks", "status", "--porcelain"); st != "" {
+		t.Errorf("clean fork has changes:\n%s", st)
+	}
+}
+
 func TestScrubGitError(t *testing.T) {
-	got := scrubGitError("remote: nope\nfatal: unable to access 'https://user:ghp_secret@github.com/a/b.git/': 403\n", nil)
-	if strings.Contains(got, "ghp_secret") || strings.Contains(got, "user:") || !strings.Contains(got, "https://github.com/a/b.git") {
-		t.Errorf("scrubGitError = %q", got)
+	for _, c := range []struct{ stderr, want string }{
+		{"remote: nope\nfatal: unable to access 'https://user:ghp_secret@github.com/a/b.git/': 403\n", "unable to access 'https://github.com/a/b.git/': 403"},
+		{"ssh: Could not resolve hostname gh.example: nodename nor servname provided\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n", "ssh: Could not resolve hostname gh.example: nodename nor servname provided"},
+		{"git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n", "Could not read from remote repository."},
+	} {
+		if got := scrubGitError(c.stderr, nil); got != c.want {
+			t.Errorf("scrubGitError(%q) = %q, want %q", c.stderr, got, c.want)
+		}
 	}
 }
