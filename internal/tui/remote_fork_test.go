@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -94,9 +95,72 @@ func TestRemoteForkSlashCommandSurfacesNotes(t *testing.T) {
 	if strings.Contains(m.toast, "error") {
 		t.Fatalf("fork failed: %s", m.toast)
 	}
-	for _, want := range []string{"Forked to @mini", ".env.local", "fell back to codex"} {
+	for _, want := range []string{".env.local", "fell back to codex"} {
 		if !strings.Contains(m.toast, want) {
 			t.Errorf("toast %q lacks %q", m.toast, want)
 		}
+	}
+	// Where it landed comes first, as "<peer>: <full path> (branch …)", and the path is real.
+	loc := regexp.MustCompile(`^⑂ Forked to mini: (/\S+/worktrees/fork-laptop-work) \(branch dxh/fork-laptop-work\)`).FindStringSubmatch(m.toast)
+	if loc == nil {
+		t.Fatalf("toast %q doesn't start with the fork's location", m.toast)
+	}
+	if st, err := os.Stat(loc[1]); err != nil || !st.IsDir() {
+		t.Errorf("toast path %s is not the fork's worktree: %v", loc[1], err)
+	}
+}
+
+// The fork modal shows where a remote fork will land before you confirm: the peer's clone
+// by default once resolve-repo answers, the isolated mirror or a new folder when picked.
+func TestRemoteForkModalShowsDestination(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	st, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreatePeer(store.PeerRecord{ID: "p_mini", Name: "mini", URL: "http://127.0.0.1:1", OutboundToken: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	task, err := mgr.CreateTask("laptop-work", core.HarnessAgy, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(mgr)
+	defer m.Close()
+	m.width, m.height = 100, 40
+	m.mode = modeChat
+	m.activeTaskID = task.ID
+	_ = m.openForkModal(task.ID, nil, repo)
+	m.newPeerIdx = 1 // @mini
+	// The preview wraps rather than cutting the path: compare with whitespace collapsed.
+	render := func() string {
+		return strings.Join(strings.Fields(strings.Join(m.renderInlineNewTaskPanel(m.width), "\n")), " ")
+	}
+
+	if out := render(); !strings.Contains(out, "auto (its own clone if it has one, else isolated)") {
+		t.Errorf("before resolve-repo answers, the default should read auto:\n%s", out)
+	}
+	m.Update(peerResolveDoneMsg{seq: m.newForkPreflightSeq, peerName: "mini", resp: peer.ResolveRepoResponse{
+		IsolatedDir: "/Users/mini/.dxh/repos/app-1234abcd",
+		Matches:     []peer.RepoMatch{{Path: "/Users/mini/code/app", MatchBy: "origin"}},
+	}})
+	out := render()
+	if !strings.Contains(out, "its clone /Users/mini/code/app") || !strings.Contains(out, "mini: /Users/mini/code/app/.dxh/worktrees/fork-laptop-work") || !strings.Contains(out, "(branch dxh/fork-laptop-work)") {
+		t.Errorf("default destination should be the peer's clone, with the full path:\n%s", out)
+	}
+	m.newPeerDestIdx = 1 // isolated
+	if out := render(); !strings.Contains(out, "mini: /Users/mini/.dxh/repos/app-1234abcd/worktrees/fork-laptop-work") {
+		t.Errorf("isolated destination path missing:\n%s", out)
+	}
+	m.newPeerDestIdx = 2 // new folder
+	m.newPeerDestPath = []rune("~/code/app-try")
+	if out := render(); !strings.Contains(out, "mini: ~/code/app-try (branch dxh/fork-laptop-work)") {
+		t.Errorf("new-folder destination missing:\n%s", out)
 	}
 }

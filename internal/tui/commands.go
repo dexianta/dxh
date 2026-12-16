@@ -35,12 +35,13 @@ var slashCommands = []slashCommand{
 	},
 	{
 		Name:    "fork",
-		Args:    "[@peer] [--harness agy|codex|claude] [--auto|--ask] [--no-context] [--shared] [prompt] | pull @peer <id> | gc",
+		Args:    "[@peer [--isolated]] [--harness agy|codex|claude] [--auto|--ask] [--no-context] [--shared] [prompt] | pull @peer <id> | gc",
 		Desc:    "Fork this session locally or to a registered peer (context + worktree snapshot)",
-		Details: "No arg opens the fork modal. Leaves your original checkout and session untouched.",
+		Details: "No arg opens the fork modal. Leaves your original checkout and session untouched. @peer forks into a worktree of the peer's own clone when it has one (fetching what it lacks), else into an isolated mirror.",
 		Options: []slashArgOption{
 			{Value: "--harness", Desc: "Fork onto another harness (agy, codex, or claude)"},
 			{Value: "--shared", Desc: "Share the current folder instead of creating a new worktree"},
+			{Value: "--isolated", Desc: "With @peer: use an isolated mirror even if the peer has a clone"},
 			{Value: "--no-context", Desc: "Start with a fresh conversation (no carried context)"},
 			{Value: "--auto", Desc: "Start forked session in auto-approve mode"},
 			{Value: "--ask", Desc: "Start forked session in ask permission mode"},

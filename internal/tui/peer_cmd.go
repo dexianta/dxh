@@ -792,7 +792,8 @@ func (m *Model) remoteForkCmd(peerName, sourceTaskID string, sourceSession *disc
 		if err != nil {
 			return remoteForkDoneMsg{peerName: peerName, err: fmt.Errorf("peer %q not found — register it with /peer add", peerName)}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		// Room for the peer's catch-up fetch (up to a minute) plus the upload.
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		defer cancel()
 		resp, err := peer.ForkToPeer(ctx, mgr, *p, manager.ForkRequest{
 			SourceTaskID:   sourceTaskID,

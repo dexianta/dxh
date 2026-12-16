@@ -25,15 +25,29 @@ func DefaultReposDir() (string, error) {
 // BundleResult describes a temporary git bundle file produced for remote transfer.
 type BundleResult struct {
 	Mode      string // "none" | "incremental" | "full"
+	Prereq    string // the commit the bundle builds on ("" for a full bundle)
 	Path      string // temp file path (empty when Mode == "none"); caller must remove
 	RefName   string // refs/dxh/fork/<forkID>
 	TipCommit string
 	SizeBytes int64
 }
 
-// CreateForkBundle creates a named-ref git bundle for snap.
-// When !snap.HasDirtyWIP && peerHasBase, returns Mode="none" with no bundle file (avoids empty git bundle error).
+// CreateForkBundle creates a named-ref git bundle for snap: incremental from BaseCommit
+// when peerHasBase, else self-contained. When !snap.HasDirtyWIP && peerHasBase, returns
+// Mode="none" with no bundle file (avoids git's empty-bundle error).
 func CreateForkBundle(ctx context.Context, snap manager.GitSnapshot, forkID string, peerHasBase bool) (BundleResult, error) {
+	prereq := ""
+	if peerHasBase {
+		prereq = snap.BaseCommit
+	}
+	return CreateForkBundleFrom(ctx, snap, forkID, prereq)
+}
+
+// CreateForkBundleFrom creates a bundle holding only what the peer lacks beyond prereq, a
+// commit the peer has and that is an ancestor of (or equal to) the tip: Mode="none" when
+// prereq is the tip, "incremental" (^prereq) otherwise, and a self-contained "full" bundle
+// when prereq is empty.
+func CreateForkBundleFrom(ctx context.Context, snap manager.GitSnapshot, forkID, prereq string) (BundleResult, error) {
 	var res BundleResult
 	if snap.WorktreeTop == "" || snap.TipCommit == "" || forkID == "" {
 		return res, errors.New("incomplete snapshot or fork ID")
@@ -47,8 +61,9 @@ func CreateForkBundle(ctx context.Context, snap manager.GitSnapshot, forkID stri
 	refName := "refs/dxh/fork/" + sanitizeSlug(forkID)
 	res.RefName = refName
 	res.TipCommit = snap.TipCommit
+	res.Prereq = prereq
 
-	if !snap.HasDirtyWIP && peerHasBase {
+	if prereq != "" && prereq == snap.TipCommit {
 		res.Mode = "none"
 		return res, nil
 	}
@@ -73,9 +88,9 @@ func CreateForkBundle(ctx context.Context, snap manager.GitSnapshot, forkID stri
 	_ = os.Chmod(bundlePath, 0o600)
 
 	args := []string{"bundle", "create", bundlePath}
-	if peerHasBase && snap.BaseCommit != "" && snap.TipCommit != snap.BaseCommit {
+	if prereq != "" {
 		res.Mode = "incremental"
-		args = append(args, "^"+snap.BaseCommit, refName)
+		args = append(args, "^"+prereq, refName)
 	} else {
 		res.Mode = "full"
 		args = append(args, refName)
@@ -383,8 +398,11 @@ func ingestBundleIntoRepo(ctx context.Context, repoDir string, b core.ForkBundle
 	return foundTip, nil
 }
 
-func addForkWorktree(ctx context.Context, gitRepoDir, wtBase string, b core.ForkBundle, tip string) (wtPath, workCwd, branch string, err error) {
-	rawLabel := strings.TrimSpace(b.TargetBranch)
+// ForkWorktreeSlug is the worktree folder and branch suffix a fork gets on the peer
+// (".dxh/worktrees/<slug>", branch "dxh/<slug>"), before any "-2" collision suffix. The
+// TUI uses it to show the destination before the fork is made.
+func ForkWorktreeSlug(targetBranch, title string) string {
+	rawLabel := strings.TrimSpace(targetBranch)
 	rawLabel = strings.TrimPrefix(rawLabel, "dxh/")
 	rawLabel = strings.TrimPrefix(rawLabel, "dxh-")
 	for strings.HasPrefix(strings.ToLower(rawLabel), "fork-") || strings.HasPrefix(strings.ToLower(rawLabel), "fork:") {
@@ -392,7 +410,7 @@ func addForkWorktree(ctx context.Context, gitRepoDir, wtBase string, b core.Fork
 	}
 	baseSlug := sanitizeSlug(rawLabel)
 	if baseSlug == "" {
-		rawTitle := strings.TrimSpace(b.Title)
+		rawTitle := strings.TrimSpace(title)
 		for strings.HasPrefix(strings.ToLower(rawTitle), "fork-") || strings.HasPrefix(strings.ToLower(rawTitle), "fork:") {
 			rawTitle = strings.TrimSpace(rawTitle[5:])
 		}
@@ -407,6 +425,11 @@ func addForkWorktree(ctx context.Context, gitRepoDir, wtBase string, b core.Fork
 	if len(baseSlug) > 36 {
 		baseSlug = strings.TrimRight(baseSlug[:36], "-")
 	}
+	return baseSlug
+}
+
+func addForkWorktree(ctx context.Context, gitRepoDir, wtBase string, b core.ForkBundle, tip string) (wtPath, workCwd, branch string, err error) {
+	baseSlug := ForkWorktreeSlug(b.TargetBranch, b.Title)
 	env := append(os.Environ(), "GIT_LFS_SKIP_SMUDGE=1")
 	for i := 0; i < 50; i++ {
 		slug := baseSlug
@@ -531,6 +554,8 @@ func FetchDeltaBundle(ctx context.Context, localRepoDir, bundlePath, peerName, s
 }
 
 // ResolveKnownRepos scans SQLite-recorded cwds + the isolated mirror without running slow harness discovery.
+// knownCwds come most recently used first; matches keep that order within each MatchBy
+// group, origin matches first.
 func ResolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir string, req ResolveRepoRequest) ResolveRepoResponse {
 	if ctx == nil {
 		var cancel context.CancelFunc
@@ -546,8 +571,11 @@ func ResolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir str
 	}
 
 	// Check isolated mirror first.
+	if reposBaseDir != "" {
+		resp.IsolatedDir = IsolatedMirrorDir(reposBaseDir, req.RepoName, req.RootCommit)
+	}
 	if reposBaseDir != "" && req.BaseCommit != "" {
-		bareDir := filepath.Join(IsolatedMirrorDir(reposBaseDir, req.RepoName, req.RootCommit), "bare.git")
+		bareDir := filepath.Join(resp.IsolatedDir, "bare.git")
 		if repoHasCommit(ctx, bareDir, req.BaseCommit) {
 			resp.IsolatedHasBase = true
 		}
@@ -590,6 +618,11 @@ func ResolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir str
 			mainRoot = filepath.Dir(commonDir)
 		}
 
+		// The same repository means the same root commit; a matching origin URL only ranks
+		// it first. (Without a root commit to compare, an origin match has to do.)
+		if wantRoot != "" && manager.FirstRootCommit(ctx, mainRoot) != wantRoot {
+			continue
+		}
 		matchedBy := ""
 		if wantOrigin != "" {
 			if rawOrigin, err := manager.GitReadOnly(ctx, mainRoot, "remote", "get-url", "origin"); err == nil {
@@ -599,9 +632,7 @@ func ResolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir str
 			}
 		}
 		if matchedBy == "" && wantRoot != "" {
-			if firstRoot := manager.FirstRootCommit(ctx, mainRoot); firstRoot != "" && firstRoot == wantRoot {
-				matchedBy = "root_commit"
-			}
+			matchedBy = "root_commit"
 		}
 		if matchedBy == "" {
 			continue

@@ -191,7 +191,8 @@ func (s *Store) CreateTaskRunAndForkRequest(t core.Task, r core.Run, fr ForkRequ
 }
 
 // ListKnownRepoCwds returns distinct working directories recorded in SQLite (tasks + pinned folders),
-// enabling millisecond repo resolution without invoking slow native harness discovery.
+// enabling millisecond repo resolution without invoking slow native harness discovery. Task
+// folders come first, most recently used first; pinned folders follow.
 func (s *Store) ListKnownRepoCwds() ([]string, error) {
 	seen := make(map[string]bool)
 	var out []string
@@ -204,7 +205,7 @@ func (s *Store) ListKnownRepoCwds() ([]string, error) {
 		out = append(out, p)
 	}
 
-	rows, err := s.db.Query(`SELECT DISTINCT cwd FROM tasks WHERE cwd != '' ORDER BY updated_at DESC`)
+	rows, err := s.db.Query(`SELECT cwd FROM tasks WHERE cwd != '' GROUP BY cwd ORDER BY MAX(updated_at) DESC`)
 	if err != nil {
 		return nil, err
 	}

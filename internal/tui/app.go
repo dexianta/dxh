@@ -422,7 +422,7 @@ type Model struct {
 	newPeerNames        []string                  // ["local", "mini", ...] populated when opening /fork modal
 	newPeerIdx          int                       // 0 = local, >0 = remote peer
 	newPeerResolve      *peer.ResolveRepoResponse // populated async when targeting a remote peer
-	newPeerDestIdx      int                       // 0 = isolated, 1..K = existing matches, K+1 = new_dir
+	newPeerDestIdx      int                       // index into peerDestOptions(): default first, new_dir last
 	newPeerDestPath     []rune                    // editable path when new_dir is selected
 	newForkSubmitting   bool                      // guards against double-Enter duplicate forks
 
@@ -1317,19 +1317,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setErrorToast(fmt.Sprintf("Remote fork (@%s) error: %v", msg.peerName, msg.err))
 			return m, nil
 		}
-		dup := ""
-		if msg.resp.Duplicate {
-			dup = " (idempotent)"
-		}
-		toast := fmt.Sprintf("⑂ Forked to @%s%s: %s (%s) · /peer view %s %s",
-			msg.peerName, dup, msg.resp.TaskID, msg.resp.Branch, msg.peerName, msg.resp.TaskID)
-		if len(msg.resp.Notes) == 0 {
-			m.setToast(toast)
-			return m, nil
-		}
-		// Files left behind, a harness fallback or a failed first prompt: keep it up long
-		// enough to read.
-		m.setToastFor(toast+" · "+strings.Join(msg.resp.Notes, " · "), toastErrorDuration)
+		// The path is worth reading, and notes (files left behind, what the peer fetched, a
+		// harness fallback, a failed first prompt) more so: keep it up long enough.
+		m.setToastFor(remoteForkToast(msg.peerName, msg.resp), toastErrorDuration)
 		return m, nil
 
 	case remotePullDoneMsg:
@@ -5245,24 +5235,98 @@ func (m *Model) currentEffortOptions() []string {
 	return mod.Efforts
 }
 
-func (m *Model) peerDestOptions() []struct{ mode, path, label string } {
-	opts := []struct{ mode, path, label string }{
-		{mode: "isolated", label: "isolated (⑂ Remote tab)"},
-	}
-	if m.newPeerResolve != nil {
+// peerDest is one remote-fork destination in the fork modal.
+type peerDest struct {
+	mode  string // "" (auto: the peer decides once resolve-repo answers) | "existing" | "isolated" | "new_dir"
+	path  string // the peer's repo for "existing"
+	label string
+}
+
+// peerDestOptions lists the remote-fork destinations, the default first: the peer's own
+// clones (resolve-repo's order: origin match, then most recently used), then the isolated
+// mirror, and always last a new folder. Until resolve-repo answers, the first option is
+// "auto", which lets ForkToPeer pick the same default.
+func (m *Model) peerDestOptions() []peerDest {
+	var opts []peerDest
+	if m.newPeerResolve == nil {
+		opts = append(opts, peerDest{label: "auto (its own clone if it has one, else isolated)"})
+	} else {
 		for _, match := range m.newPeerResolve.Matches {
-			opts = append(opts, struct{ mode, path, label string }{
-				mode:  "existing",
-				path:  match.Path,
-				label: shortenPath(match.Path) + " (existing repo)",
-			})
+			opts = append(opts, peerDest{mode: "existing", path: match.Path, label: "its clone " + match.Path})
+		}
+		opts = append(opts, peerDest{mode: "isolated", label: "isolated mirror (⑂ Remote tab)"})
+	}
+	return append(opts, peerDest{mode: "new_dir", label: "new folder on peer"})
+}
+
+// remoteForkSlug predicts the worktree folder and branch suffix the peer will use, from the
+// name the fork will get (the modal's, or the default ForkToPeer derives).
+func (m *Model) remoteForkSlug() string {
+	name := strings.TrimSpace(string(m.newName))
+	if name == "" {
+		sourceName := ""
+		if m.newParentID != "" {
+			if snap, ok := m.mgr.Snapshot(m.newParentID); ok {
+				sourceName = snap.Task.Name
+			}
+		} else if m.newSourceSession != nil {
+			sourceName = m.newSourceSession.Title
+		}
+		cwd := core.ExpandHome(strings.TrimSpace(string(m.newCwd)))
+		name = manager.DefaultForkName(sourceName, cwd, allHarnesses[m.newHarnessIdx])
+	}
+	return peer.ForkWorktreeSlug("dxh/fork-"+name, name)
+}
+
+// peerDestPreview is where a remote fork to d will land, as "<peer>: <path> (branch …)",
+// or "" while that isn't known yet.
+func (m *Model) peerDestPreview(peerName string, d peerDest) string {
+	slug := m.remoteForkSlug()
+	switch d.mode {
+	case "existing":
+		return formatPeerDest(peerName, filepath.Join(d.path, ".dxh", "worktrees", slug), "dxh/"+slug)
+	case "isolated":
+		dir := ""
+		if m.newPeerResolve != nil {
+			dir = m.newPeerResolve.IsolatedDir
+		}
+		if dir == "" {
+			dir = filepath.Join("~/.dxh/repos", filepath.Base(core.ExpandHome(strings.TrimSpace(string(m.newCwd)))))
+		}
+		return formatPeerDest(peerName, filepath.Join(dir, "worktrees", slug), "dxh/"+slug)
+	case "new_dir":
+		if p := strings.TrimSpace(string(m.newPeerDestPath)); p != "" {
+			return formatPeerDest(peerName, p, "dxh/"+slug)
 		}
 	}
-	opts = append(opts, struct{ mode, path, label string }{
-		mode:  "new_dir",
-		label: "new folder on peer",
-	})
-	return opts
+	return ""
+}
+
+// formatPeerDest renders a remote fork's location the same way in the modal and the toast.
+func formatPeerDest(peerName, path, branch string) string {
+	s := peerName + ": " + path
+	if branch != "" {
+		s += " (branch " + branch + ")"
+	}
+	return s
+}
+
+// remoteForkToast is the success toast: where the fork landed first (toasts truncate), then
+// how to open it, then the notes.
+func remoteForkToast(peerName string, resp peer.ForkResponse) string {
+	where := resp.WorktreePath
+	if where == "" {
+		where = resp.Cwd // an older peer
+	}
+	s := "⑂ Forked to " + formatPeerDest(peerName, where, resp.Branch)
+	if resp.Duplicate {
+		s += " (already created)"
+	}
+	s += fmt.Sprintf(" · /peer view %s %s", peerName, resp.TaskID)
+	if len(resp.Notes) > 0 {
+		s += " · " + strings.Join(resp.Notes, " · ")
+	}
+	return s
 }
 
 func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -5400,7 +5464,11 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				m.newForkSubmitting = true
 				m.mode = m.prevMode
-				m.setToast(fmt.Sprintf("⑂ Forking session to @%s (%s)…", peerName, selDest.mode))
+				where := m.peerDestPreview(peerName, selDest)
+				if where == "" {
+					where = peerName + ": its own clone if it has one, else the isolated mirror"
+				}
+				m.setToast("⑂ Forking to " + where + "…")
 				return m, m.remoteForkCmd(peerName, m.newParentID, m.newSourceSession, cwd, name, h, resolvedModel, effort, "", m.newCarryContext, "", selDest.mode, destPath)
 			}
 			// Guard against submitting before git preflight finishes (avoids silently sharing the original checkout).
@@ -7784,6 +7852,16 @@ func (m *Model) renderInlineNewTaskPanel(width int) []string {
 				destText = styleToolOK.Render(destText)
 			}
 			rows = append(rows, truncateANSIWidth(cur(6)+styleMuted.Render(padRightDisplay("Dest:", 11))+destText, width))
+			// Where it will land, in full: wrap rather than cut the path.
+			if where := m.peerDestPreview(m.newPeerNames[m.newPeerIdx], sel); where != "" {
+				lines := wrapPlain("→ "+where, max(16, width-15))
+				for i, ln := range lines[:min(3, len(lines))] {
+					if i > 0 {
+						ln = "  " + ln
+					}
+					rows = append(rows, strings.Repeat(" ", 13)+styleDim.Render(ln))
+				}
+			}
 		} else if m.newCanWorktree {
 			wtNote := "on (isolated worktree + dirty snapshot)"
 			if m.newForkPreflight != nil && m.newForkPreflight.UntrackedCount > 0 {

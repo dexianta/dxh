@@ -239,28 +239,48 @@ type ResolveRepoRequest struct {
 	OriginURL  string `json:"origin_url,omitempty"`
 	RootCommit string `json:"root_commit,omitempty"`
 	BaseCommit string `json:"base_commit,omitempty"`
+
+	// FetchInto, when set, must be a path this peer returns in Matches. The peer then
+	// reports which Want commits that repo has and, when it has none of them, first runs
+	// `git fetch --no-tags` from its own remote whose URL matches OriginURL (remote-tracking
+	// refs only). Only the sender's fork sets it; previews never fetch.
+	FetchInto string   `json:"fetch_into,omitempty"`
+	Want      []string `json:"want,omitempty"` // candidate bundle bases, most useful first (HEAD, then the merge-base with origin)
 }
 
 type RepoMatch struct {
 	Path    string `json:"path"`
 	HasBase bool   `json:"has_base"`
-	MatchBy string `json:"match_by"` // "origin" | "root_commit"
+	MatchBy string `json:"match_by"` // "origin" (same root commit and origin URL) | "root_commit"
 }
 
 type ResolveRepoResponse struct {
-	IsolatedHasBase bool        `json:"isolated_has_base"`
-	Matches         []RepoMatch `json:"matches,omitempty"`
-	DefaultBaseDir  string      `json:"default_base_dir,omitempty"` // e.g. "~/code" hint for new_dir
+	IsolatedHasBase bool         `json:"isolated_has_base"`
+	IsolatedDir     string       `json:"isolated_dir,omitempty"`     // this peer's ~/.dxh/repos/<repo>-<root8> for the request
+	Matches         []RepoMatch  `json:"matches,omitempty"`          // origin matches first, then most recently used
+	DefaultBaseDir  string       `json:"default_base_dir,omitempty"` // e.g. "~/code" hint for new_dir
+	Fetch           *FetchReport `json:"fetch,omitempty"`            // answer to FetchInto
+}
+
+// FetchReport says what a peer did to make a fork's commits available in FetchInto.
+type FetchReport struct {
+	Path      string   `json:"path"`
+	Have      []string `json:"have,omitempty"`      // the Want commits present after any fetch
+	Remote    string   `json:"remote,omitempty"`    // name of the remote fetched (or that would have been)
+	Attempted bool     `json:"attempted,omitempty"` // a fetch ran
+	Commits   int      `json:"commits,omitempty"`   // commits newly reachable from that remote's tracking refs
+	Error     string   `json:"error,omitempty"`     // why no fetch ran or why it failed (no URLs or raw credentials)
 }
 
 type ForkResponse struct {
-	TaskID    string         `json:"task_id"`
-	Branch    string         `json:"branch"`
-	Cwd       string         `json:"cwd"`
-	State     core.TaskState `json:"state"`
-	Isolated  bool           `json:"isolated"`
-	Duplicate bool           `json:"duplicate,omitempty"`
-	Notes     []string       `json:"notes,omitempty"`
+	TaskID       string         `json:"task_id"`
+	Branch       string         `json:"branch"`
+	Cwd          string         `json:"cwd"`
+	WorktreePath string         `json:"worktree_path,omitempty"` // the new worktree's root (Cwd may be a subfolder of it)
+	State        core.TaskState `json:"state"`
+	Isolated     bool           `json:"isolated"`
+	Duplicate    bool           `json:"duplicate,omitempty"`
+	Notes        []string       `json:"notes,omitempty"`
 }
 
 type PeerTaskSummary struct {

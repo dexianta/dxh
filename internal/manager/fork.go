@@ -68,6 +68,11 @@ type GitSnapshot struct {
 	BaseCommit   string
 	WIPCommit    string // empty when working tree matched HEAD
 	TipCommit    string // WIPCommit if dirty, else BaseCommit
+	// RemoteBase is the merge-base of HEAD with the branch's upstream on origin (or, with
+	// no upstream, with origin's default branch): the newest commit origin already holds.
+	// A peer that has it, or can fetch it, needs only the commits after it. Empty when
+	// there is no such remote-tracking ref.
+	RemoteBase   string
 	HasDirtyWIP  bool
 	DiffStat     string
 	SkippedFiles []string
@@ -261,6 +266,7 @@ func SnapshotRepoState(ctx context.Context, cwd string, opts SnapshotOptions) (G
 		RootCommit:   pf.RootCommit,
 		BaseCommit:   pf.BaseCommit,
 		TipCommit:    pf.BaseCommit,
+		RemoteBase:   resolveRemoteBase(ctx, pf.WorktreeTop, pf.Branch),
 		UsesLFS:      pf.UsesLFS,
 	}
 
@@ -870,11 +876,7 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 	name := strings.TrimSpace(req.Name)
 	customNamed := name != ""
 	if name == "" {
-		if sourceName != "" {
-			name = trimTaskName("fork: " + sourceName)
-		} else {
-			name = fmt.Sprintf("%s-%s", filepath.Base(sourceCwd), string(harness))
-		}
+		name = DefaultForkName(sourceName, sourceCwd, harness)
 	}
 
 	fp = forkPlan{
@@ -891,6 +893,16 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 		perm:           permMode,
 	}
 	return fp, nil
+}
+
+// DefaultForkName is the name a fork gets when none is given: "fork: <source name>"
+// (trimmed like any task name), or "<folder>-<harness>" for a source without a name. The
+// TUI uses it to preview a remote fork's worktree path before the fork is made.
+func DefaultForkName(sourceName, sourceCwd string, harness core.Harness) string {
+	if sourceName = strings.TrimSpace(sourceName); sourceName != "" {
+		return trimTaskName("fork: " + sourceName)
+	}
+	return fmt.Sprintf("%s-%s", filepath.Base(sourceCwd), string(harness))
 }
 
 // hydrateSparseTimeline swaps a sparse in-memory timeline for the native transcript's
@@ -1393,6 +1405,33 @@ func historyToTimeline(h core.Harness, hist []discover.HistoryMessage) []Timelin
 		}
 	}
 	return out
+}
+
+// resolveRemoteBase returns the merge-base of HEAD with the current branch's upstream when
+// that upstream lives on origin, else with origin's default branch (refs/remotes/origin/HEAD),
+// else "". Read-only: it only consults refs the last fetch left behind.
+func resolveRemoteBase(ctx context.Context, top, branch string) string {
+	var tracking string
+	if branch != "" {
+		if remote, err := runGitReadOnly(ctx, top, "config", "--get", "branch."+branch+".remote"); err == nil && remote == "origin" {
+			if ref, err := runGitReadOnly(ctx, top, "rev-parse", "--symbolic-full-name", "@{upstream}"); err == nil && strings.HasPrefix(ref, "refs/remotes/origin/") {
+				tracking = ref
+			}
+		}
+	}
+	if tracking == "" {
+		if _, err := runGitReadOnly(ctx, top, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"); err == nil {
+			tracking = "refs/remotes/origin/HEAD"
+		}
+	}
+	if tracking == "" {
+		return ""
+	}
+	mb, err := runGitReadOnly(ctx, top, "merge-base", "HEAD", tracking)
+	if err != nil {
+		return ""
+	}
+	return mb
 }
 
 func resolveGitCommonDir(ctx context.Context, dir string) (string, error) {

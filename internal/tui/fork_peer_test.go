@@ -104,6 +104,13 @@ func TestParseForkArgs(t *testing.T) {
 	if p4.Err != "" || p4.DestMode != "existing" || p4.DestPath != "~/code/dxh" || p4.Prompt != "continue tests" {
 		t.Fatalf("unexpected existing dest parse: %+v", p4)
 	}
+
+	if p := parseForkArgs("@mini try it"); p.DestMode != "" {
+		t.Fatalf("/fork @peer should leave the destination to the default, got %+v", p)
+	}
+	if p := parseForkArgs("@mini --isolated try it"); p.Err != "" || p.DestMode != "isolated" || p.Prompt != "try it" {
+		t.Fatalf("unexpected isolated dest parse: %+v", p)
+	}
 }
 
 func TestPeerCommandRequiresConfirmedLock(t *testing.T) {

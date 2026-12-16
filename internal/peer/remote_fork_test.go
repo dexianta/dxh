@@ -1,12 +1,18 @@
 package peer
 
 import (
+	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -743,5 +749,454 @@ func TestForkToPeer_ReportsHarnessLaunchFailure(t *testing.T) {
 	}
 	if notes := strings.Join(resp.Notes, "\n"); !strings.Contains(notes, "executable file not found") {
 		t.Fatalf("launch failure not reported: notes=%q state=%s", notes, resp.State)
+	}
+}
+
+// --- Forking into the peer's own clone ---
+
+// sharedOrigin is a bare "origin" that both machines cloned: laptop has pushed `behind`
+// commits mini hasn't fetched (one carries a large incompressible blob), plus one unpushed
+// commit and uncommitted work (a modified tracked file and a new untracked file).
+type sharedOrigin struct {
+	origin   string
+	laptop   string
+	mini     string
+	pushed   string // origin's main tip = laptop's merge-base with origin/main
+	head     string // laptop HEAD (unpushed commit)
+	behind   int
+	blobSize int
+}
+
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	if real, err := filepath.EvalSymlinks(d); err == nil {
+		d = real
+	}
+	return d
+}
+
+func writeFileT(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newSharedOrigin(t *testing.T) sharedOrigin {
+	t.Helper()
+	base := realTempDir(t)
+	so := sharedOrigin{origin: filepath.Join(base, "origin.git"), behind: 3, blobSize: 256 << 10}
+	gitT(t, base, "init", "--bare", "-b", "main", so.origin)
+
+	gitT(t, base, "clone", "--quiet", so.origin, "laptop")
+	so.laptop = filepath.Join(base, "laptop")
+	gitT(t, so.laptop, "checkout", "-B", "main")
+	writeFileT(t, filepath.Join(so.laptop, "main.go"), "package main\n")
+	gitT(t, so.laptop, "add", ".")
+	// Not initPeerTestRepo's commit: identical content and second would share its SHA.
+	gitT(t, so.laptop, "commit", "-m", "shared origin root")
+	gitT(t, so.laptop, "push", "--quiet", "-u", "origin", "main")
+
+	gitT(t, base, "clone", "--quiet", so.origin, "mini")
+	so.mini = filepath.Join(base, "mini")
+
+	// History mini lacks: pushed from the laptop after mini cloned.
+	blob := make([]byte, so.blobSize)
+	if _, err := rand.Read(blob); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(so.laptop, "assets.bin"), blob, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, so.laptop, "add", "assets.bin")
+	gitT(t, so.laptop, "commit", "-m", "pushed 1: large asset")
+	for i := 2; i <= so.behind; i++ {
+		writeFileT(t, filepath.Join(so.laptop, fmt.Sprintf("pushed%d.txt", i)), fmt.Sprintf("pushed %d\n", i))
+		gitT(t, so.laptop, "add", ".")
+		gitT(t, so.laptop, "commit", "-m", fmt.Sprintf("pushed %d", i))
+	}
+	gitT(t, so.laptop, "push", "--quiet", "origin", "main")
+	so.pushed = gitT(t, so.laptop, "rev-parse", "HEAD")
+
+	// Unpushed commit + work in progress.
+	writeFileT(t, filepath.Join(so.laptop, "unpushed.txt"), "local only\n")
+	gitT(t, so.laptop, "add", "unpushed.txt")
+	gitT(t, so.laptop, "commit", "-m", "unpushed")
+	so.head = gitT(t, so.laptop, "rev-parse", "HEAD")
+	writeFileT(t, filepath.Join(so.laptop, "main.go"), "package main\n// laptop wip\n")
+	writeFileT(t, filepath.Join(so.laptop, "notes.txt"), "untracked wip\n")
+	return so
+}
+
+// registerMiniRepo records dir as a folder mini has used, updatedAt deciding recency.
+func (r *rfRig) registerMiniRepo(t *testing.T, id, dir string, updatedAt time.Time) {
+	t.Helper()
+	if err := r.miniStore.CreateTask(core.Task{
+		ID: id, Name: id, Cwd: dir, ActiveHarness: core.HarnessAgy,
+		CreatedAt: updatedAt, UpdatedAt: updatedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// checkoutState is everything a fork must leave alone in the peer's main checkout.
+type checkoutState struct {
+	head, symref, index, status string
+	refs                        string
+	files                       map[string]string
+}
+
+func captureCheckout(t *testing.T, dir string) checkoutState {
+	t.Helper()
+	// Hash the index before any git command could refresh it.
+	idx, err := os.ReadFile(filepath.Join(dir, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(idx)
+	st := checkoutState{
+		index:  hex.EncodeToString(sum[:]),
+		head:   gitT(t, dir, "rev-parse", "HEAD"),
+		symref: gitT(t, dir, "symbolic-ref", "-q", "HEAD"),
+		status: gitT(t, dir, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all"),
+		files:  map[string]string{},
+	}
+	var refs []string
+	for _, ln := range strings.Split(gitT(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags"), "\n") {
+		if ln != "" && !strings.HasPrefix(ln, "refs/heads/dxh/fork-") {
+			refs = append(refs, ln)
+		}
+	}
+	st.refs = strings.Join(refs, "\n")
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		if d.IsDir() && (rel == ".git" || rel == ".dxh") {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() {
+			b, _ := os.ReadFile(p)
+			st.files[rel] = string(b)
+		}
+		return nil
+	})
+	return st
+}
+
+func assertCheckoutUntouched(t *testing.T, dir string, before checkoutState) {
+	t.Helper()
+	after := captureCheckout(t, dir)
+	if after.index != before.index {
+		t.Errorf("peer's index changed")
+	}
+	if after.head != before.head || after.symref != before.symref {
+		t.Errorf("peer's HEAD moved: %s %s -> %s %s", before.symref, before.head, after.symref, after.head)
+	}
+	if after.status != before.status {
+		t.Errorf("peer's status changed:\n%s\n->\n%s", before.status, after.status)
+	}
+	if after.refs != before.refs {
+		t.Errorf("peer's branches/tags changed:\n%s\n->\n%s", before.refs, after.refs)
+	}
+	if len(after.files) != len(before.files) {
+		t.Errorf("peer's working tree file set changed: %d -> %d files", len(before.files), len(after.files))
+	}
+	for f, c := range before.files {
+		if after.files[f] != c {
+			t.Errorf("peer's working tree file %s changed", f)
+		}
+	}
+}
+
+// bundlePrereqs reads the prerequisite commits ("-<sha>" lines) from a bundle's header.
+func bundlePrereqs(t *testing.T, path string) []string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var out []string
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		ln := sc.Text()
+		if ln == "" {
+			break
+		}
+		if strings.HasPrefix(ln, "-") {
+			out = append(out, strings.Fields(ln[1:])[0])
+		}
+	}
+	return out
+}
+
+type seenBundle struct {
+	res     BundleResult
+	prereqs []string
+}
+
+func captureBundles(t *testing.T) *[]seenBundle {
+	t.Helper()
+	var seen []seenBundle
+	bundleCreatedHook = func(b BundleResult) {
+		sb := seenBundle{res: b}
+		if b.Path != "" {
+			sb.prereqs = bundlePrereqs(t, b.Path)
+		}
+		seen = append(seen, sb)
+	}
+	t.Cleanup(func() { bundleCreatedHook = nil })
+	return &seen
+}
+
+func hasNote(notes []string, sub string) bool {
+	for _, n := range notes {
+		if strings.Contains(n, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// assertForkWorktree checks the fork landed at laptop's HEAD with its uncommitted work.
+func assertForkWorktree(t *testing.T, resp ForkResponse, so sharedOrigin) {
+	t.Helper()
+	wt := resp.WorktreePath
+	if got := gitT(t, wt, "rev-parse", "HEAD"); got != so.head {
+		t.Errorf("fork HEAD = %s, want laptop HEAD %s", got, so.head)
+	}
+	if got := gitT(t, wt, "rev-parse", "--abbrev-ref", "HEAD"); got != resp.Branch || !strings.HasPrefix(got, "dxh/fork-") {
+		t.Errorf("fork branch = %q (response %q)", got, resp.Branch)
+	}
+	if b, _ := os.ReadFile(filepath.Join(wt, "main.go")); string(b) != "package main\n// laptop wip\n" {
+		t.Errorf("dirty main.go not carried: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(wt, "unpushed.txt")); string(b) != "local only\n" {
+		t.Errorf("unpushed commit's file missing: %q", b)
+	}
+	st := gitT(t, wt, "--no-optional-locks", "status", "--porcelain=v1")
+	if !regexp.MustCompile(`(?m)^ ?M main\.go$`).MatchString(st) || !strings.Contains(st, "?? notes.txt") || strings.Contains(st, "unpushed.txt") {
+		t.Errorf("fork should hold the work in progress uncommitted, status:\n%s", st)
+	}
+}
+
+// The peer's clone is behind origin: it fetches, and only the unpushed commit and the
+// work in progress travel in the bundle.
+func TestForkToPeer_BehindOriginFetchesAndSendsOnlyUnpushed(t *testing.T) {
+	r := newRemoteForkRig(t)
+	so := newSharedOrigin(t)
+	r.registerMiniRepo(t, "t_mini_clone", so.mini, time.Now())
+	src := sourceTask(t, r.laptop, "speed up the relay", so.laptop, core.HarnessCodex, "", "", core.PermAsk, 2)
+	bundles := captureBundles(t)
+
+	resp, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID, CarryContext: true}, "", "")
+	if err != nil {
+		t.Fatalf("ForkToPeer: %v", err)
+	}
+	if !strings.HasPrefix(resp.WorktreePath, filepath.Join(so.mini, ".dxh", "worktrees")+string(filepath.Separator)) || resp.Isolated {
+		t.Fatalf("fork landed at %q (isolated=%v), want under %s/.dxh/worktrees", resp.WorktreePath, resp.Isolated, so.mini)
+	}
+	if want := fmt.Sprintf("mini fetched %d commits from origin", so.behind); !hasNote(resp.Notes, want) {
+		t.Errorf("notes %q lack %q", resp.Notes, want)
+	}
+	if got := gitT(t, so.mini, "rev-parse", "refs/remotes/origin/main"); got != so.pushed {
+		t.Errorf("mini's origin/main = %s, want fetched %s", got, so.pushed)
+	}
+
+	if len(*bundles) != 1 {
+		t.Fatalf("want one bundle, got %d", len(*bundles))
+	}
+	b := (*bundles)[0]
+	if b.res.Mode != "incremental" || len(b.prereqs) != 1 || b.prereqs[0] != so.pushed {
+		t.Errorf("bundle mode=%s prerequisites=%v, want incremental on the pushed tip %s", b.res.Mode, b.prereqs, so.pushed)
+	}
+	if b.res.SizeBytes >= int64(so.blobSize/4) {
+		t.Errorf("bundle is %d bytes: it carried pushed history (the %d-byte asset)", b.res.SizeBytes, so.blobSize)
+	}
+	assertForkWorktree(t, resp, so)
+	if h := r.miniTask(t, resp.TaskID).Task.PendingHandoff; !strings.Contains(h, "install them before building or testing") && !strings.Contains(h, "Install them before building or testing") {
+		t.Errorf("handoff lacks the dependency line:\n%s", h)
+	}
+}
+
+// With a matching clone the fork defaults into it; among several, the one whose origin
+// URL matches wins over a more recent root-commit-only match, the most recently used
+// origin match wins, and a repo with another root commit never matches.
+func TestForkToPeer_DefaultsToPeerClone(t *testing.T) {
+	r := newRemoteForkRig(t)
+	so := newSharedOrigin(t)
+	gitT(t, so.mini, "fetch", "--quiet", "origin") // up to date: no fetch needed
+	base := filepath.Dir(so.mini)
+	gitT(t, base, "clone", "--quiet", so.origin, "mini-old")
+	gitT(t, base, "clone", "--quiet", so.origin, "mini-fork-of-other-origin")
+	rootOnly := filepath.Join(base, "mini-fork-of-other-origin")
+	gitT(t, rootOnly, "remote", "set-url", "origin", "https://example.invalid/someone-else/fork.git")
+	impostor := initPeerTestRepo(t, so.origin) // same origin URL, different root commit
+
+	now := time.Now()
+	r.registerMiniRepo(t, "t_old", filepath.Join(base, "mini-old"), now.Add(-3*time.Hour))
+	r.registerMiniRepo(t, "t_main", so.mini, now.Add(-2*time.Hour))
+	r.registerMiniRepo(t, "t_rootonly", rootOnly, now.Add(-1*time.Hour))
+	r.registerMiniRepo(t, "t_impostor", impostor, now)
+
+	res, err := NewClient().ResolveRepo(context.Background(), r.miniPeer, ResolveRepoRequest{
+		RepoName: "laptop", OriginURL: manager.NormalizeOriginURL(so.origin),
+		RootCommit: manager.FirstRootCommit(context.Background(), so.laptop), BaseCommit: so.head,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, m := range res.Matches {
+		order = append(order, filepath.Base(m.Path)+"/"+m.MatchBy)
+	}
+	if got, want := strings.Join(order, ","), "mini/origin,mini-old/origin,mini-fork-of-other-origin/root_commit"; got != want {
+		t.Fatalf("matches = %s, want %s", got, want)
+	}
+
+	before := captureCheckout(t, so.mini)
+	src := sourceTask(t, r.laptop, "try the cache", so.laptop, core.HarnessAgy, "", "", core.PermAsk, 2)
+	bundles := captureBundles(t)
+	resp, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID, CarryContext: true}, "", "")
+	if err != nil {
+		t.Fatalf("ForkToPeer: %v", err)
+	}
+	if want := filepath.Join(so.mini, ".dxh", "worktrees", "fork-try-the-cache"); resp.WorktreePath != want || resp.Branch != "dxh/fork-try-the-cache" || resp.Isolated {
+		t.Fatalf("fork at %q branch %q isolated=%v, want %s", resp.WorktreePath, resp.Branch, resp.Isolated, want)
+	}
+	if hasNote(resp.Notes, "fetched") {
+		t.Errorf("an up-to-date clone shouldn't fetch: %q", resp.Notes)
+	}
+	if b := (*bundles)[0]; b.res.Mode != "incremental" || len(b.prereqs) != 1 || b.prereqs[0] != so.pushed {
+		t.Errorf("bundle mode=%s prereqs=%v, want incremental on %s", b.res.Mode, b.prereqs, so.pushed)
+	}
+	assertForkWorktree(t, resp, so)
+	assertCheckoutUntouched(t, so.mini, before)
+	if entries, _ := os.ReadDir(r.reposDir); len(entries) != 0 {
+		t.Errorf("isolated mirror created although mini has the repo: %v", entries)
+	}
+}
+
+// No matching repo on the peer: the isolated mirror, as before.
+func TestForkToPeer_NoMatchUsesIsolatedMirror(t *testing.T) {
+	r := newRemoteForkRig(t)
+	so := newSharedOrigin(t)
+	r.registerMiniRepo(t, "t_other", initPeerTestRepo(t, "https://example.invalid/other.git"), time.Now())
+	src := sourceTask(t, r.laptop, "isolated please", so.laptop, core.HarnessAgy, "", "", core.PermAsk, 2)
+	bundles := captureBundles(t)
+
+	resp, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID, CarryContext: true}, "", "")
+	if err != nil {
+		t.Fatalf("ForkToPeer: %v", err)
+	}
+	mirror := IsolatedMirrorDir(r.reposDir, "laptop", manager.FirstRootCommit(context.Background(), so.laptop))
+	if !resp.Isolated || !strings.HasPrefix(resp.WorktreePath, filepath.Join(mirror, "worktrees")+string(filepath.Separator)) {
+		t.Fatalf("fork at %q isolated=%v, want under %s/worktrees", resp.WorktreePath, resp.Isolated, mirror)
+	}
+	if b := (*bundles)[0]; b.res.Mode != "full" || len(b.prereqs) != 0 {
+		t.Errorf("bundle mode=%s prereqs=%v, want full", b.res.Mode, b.prereqs)
+	}
+	assertForkWorktree(t, resp, so)
+
+	// An explicit isolated destination stays isolated even when the peer has a clone.
+	r.registerMiniRepo(t, "t_clone", so.mini, time.Now())
+	resp2, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID, CarryContext: true}, "isolated", "")
+	if err != nil {
+		t.Fatalf("ForkToPeer(isolated): %v", err)
+	}
+	if !resp2.Isolated || !strings.HasPrefix(resp2.WorktreePath, mirror) {
+		t.Errorf("explicit isolated fork landed at %q", resp2.WorktreePath)
+	}
+}
+
+// The peer's remote is unreachable: the fork falls back to a self-contained bundle,
+// still succeeds and says why.
+func TestForkToPeer_FetchFailureFallsBackToFullBundle(t *testing.T) {
+	r := newRemoteForkRig(t)
+	so := newSharedOrigin(t)
+	if err := os.Rename(so.origin, so.origin+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	r.registerMiniRepo(t, "t_mini_clone", so.mini, time.Now())
+	before := captureCheckout(t, so.mini)
+	src := sourceTask(t, r.laptop, "offline origin", so.laptop, core.HarnessAgy, "", "", core.PermAsk, 2)
+	bundles := captureBundles(t)
+
+	resp, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID, CarryContext: true}, "", "")
+	if err != nil {
+		t.Fatalf("ForkToPeer: %v", err)
+	}
+	if !hasNote(resp.Notes, "mini couldn't fetch from origin") || !hasNote(resp.Notes, "sent the full history") {
+		t.Errorf("notes %q don't explain the failed fetch", resp.Notes)
+	}
+	if hasNote(resp.Notes, so.origin) {
+		t.Errorf("note leaks the remote URL: %q", resp.Notes)
+	}
+	if b := (*bundles)[0]; b.res.Mode != "full" || len(b.prereqs) != 0 {
+		t.Errorf("bundle mode=%s prereqs=%v, want full", b.res.Mode, b.prereqs)
+	}
+	if !strings.HasPrefix(resp.WorktreePath, filepath.Join(so.mini, ".dxh", "worktrees")) {
+		t.Errorf("fork at %q, want in mini's clone", resp.WorktreePath)
+	}
+	assertForkWorktree(t, resp, so)
+	assertCheckoutUntouched(t, so.mini, before)
+}
+
+// The peer's main checkout is mid-work on its own branch with staged, unstaged and
+// untracked changes; a fork that fetches into it and adds a worktree leaves all of it alone.
+func TestForkToPeer_PeerMainCheckoutUntouched(t *testing.T) {
+	r := newRemoteForkRig(t)
+	so := newSharedOrigin(t)
+	gitT(t, so.mini, "checkout", "--quiet", "-b", "mini-work")
+	writeFileT(t, filepath.Join(so.mini, "mini.txt"), "committed on mini\n")
+	gitT(t, so.mini, "add", "mini.txt")
+	gitT(t, so.mini, "commit", "--quiet", "-m", "mini's own work")
+	writeFileT(t, filepath.Join(so.mini, "staged.txt"), "staged\n")
+	gitT(t, so.mini, "add", "staged.txt")
+	writeFileT(t, filepath.Join(so.mini, "main.go"), "package main\n// mini unstaged edit\n")
+	writeFileT(t, filepath.Join(so.mini, "scratch", "untracked.txt"), "untracked\n")
+	gitT(t, so.mini, "tag", "mini-tag")
+	r.registerMiniRepo(t, "t_mini_clone", so.mini, time.Now())
+	originMainBefore := gitT(t, so.mini, "rev-parse", "refs/remotes/origin/main")
+
+	before := captureCheckout(t, so.mini)
+	src := sourceTask(t, r.laptop, "hands off", so.laptop, core.HarnessAgy, "", "", core.PermAsk, 2)
+	resp, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID, CarryContext: true}, "", "")
+	if err != nil {
+		t.Fatalf("ForkToPeer: %v", err)
+	}
+	if !hasNote(resp.Notes, "mini fetched") {
+		t.Fatalf("expected a fetch (notes %q)", resp.Notes)
+	}
+	assertCheckoutUntouched(t, so.mini, before)
+	if got := gitT(t, so.mini, "rev-parse", "refs/remotes/origin/main"); got == originMainBefore || got != so.pushed {
+		t.Errorf("origin/main %s -> %s, want the fetched %s", originMainBefore, got, so.pushed)
+	}
+	assertForkWorktree(t, resp, so)
+}
+
+// A remote-tracking-only refspec is required: a mirror-style one would move local branches.
+func TestEnsureForkCommits_RefusesRefspecOutsideRemotes(t *testing.T) {
+	so := newSharedOrigin(t)
+	gitT(t, so.mini, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/heads/*")
+	rep := ensureForkCommits(context.Background(), so.mini, so.origin, []string{so.head, so.pushed})
+	if rep.Attempted || !strings.Contains(rep.Error, "outside refs/remotes/") || len(rep.Have) != 0 {
+		t.Errorf("report = %+v, want a refused fetch", rep)
+	}
+	if got := gitT(t, so.mini, "rev-parse", "refs/heads/main"); got == so.pushed {
+		t.Error("local main was moved by the fetch")
+	}
+}
+
+func TestScrubGitError(t *testing.T) {
+	got := scrubGitError("remote: nope\nfatal: unable to access 'https://user:ghp_secret@github.com/a/b.git/': 403\n", nil)
+	if strings.Contains(got, "ghp_secret") || strings.Contains(got, "user:") || !strings.Contains(got, "https://github.com/a/b.git") {
+		t.Errorf("scrubGitError = %q", got)
 	}
 }

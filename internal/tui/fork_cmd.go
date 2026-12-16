@@ -35,7 +35,7 @@ type parsedForkCommand struct {
 	IsPull      bool
 	PullTaskID  string
 	Peer        string // without leading '@'
-	DestMode    string // "isolated" | "existing" | "new_dir"
+	DestMode    string // "" (default: the peer's own clone, else isolated) | "isolated" | "existing" | "new_dir"
 	DestPath    string
 	Harness     core.Harness
 	PermMode    core.PermissionMode
@@ -121,6 +121,10 @@ func parseForkArgs(raw string) parsedForkCommand {
 				}
 				i++
 				out.Name = fields[i]
+				continue
+			case "--isolated":
+				out.DestMode = "isolated"
+				out.DestPath = ""
 				continue
 			case "--existing":
 				if i+1 >= len(fields) {

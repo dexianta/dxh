@@ -454,9 +454,54 @@ func (s *Server) handleResolveRepo(w http.ResponseWriter, r *http.Request, _ sto
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
+	for _, sha := range req.Want {
+		if !IsValidHexSHA(sha) {
+			writeJSONError(w, http.StatusBadRequest, "invalid want SHA")
+			return
+		}
+	}
+	if len(req.Want) > 4 {
+		req.Want = req.Want[:4]
+	}
 	knownCwds, _ := s.store.ListKnownRepoCwds()
 	resp := ResolveKnownRepos(r.Context(), knownCwds, s.reposBaseDir, req)
+	if strings.TrimSpace(req.FetchInto) != "" {
+		path, ok := approvedMatch(resp.Matches, req.FetchInto)
+		if !ok {
+			writeJSONError(w, http.StatusForbidden, fmt.Sprintf("fetch_into %q is not an approved known repository on this peer", req.FetchInto))
+			return
+		}
+		// Same lock as a fork into this repo, so a fetch never races a worktree add.
+		repoMu := s.repoMutex("existing:" + req.FetchInto)
+		repoMu.Lock()
+		rep := ensureForkCommits(r.Context(), path, req.OriginURL, req.Want)
+		repoMu.Unlock()
+		resp.Fetch = &rep
+	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// approvedMatch returns the canonical path of the match equal to raw (after ~ expansion
+// and symlink resolution): only repos this peer itself reports may be written to.
+func approvedMatch(matches []RepoMatch, raw string) (string, bool) {
+	raw = core.ExpandHome(strings.TrimSpace(raw))
+	if raw == "" {
+		return "", false
+	}
+	want := filepath.Clean(raw)
+	if real, err := filepath.EvalSymlinks(want); err == nil {
+		want = real
+	}
+	for _, m := range matches {
+		cand := filepath.Clean(m.Path)
+		if real, err := filepath.EvalSymlinks(cand); err == nil {
+			cand = real
+		}
+		if cand == want {
+			return cand, true
+		}
+	}
+	return "", false
 }
 
 func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.PeerRecord) {
@@ -589,12 +634,13 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 				cwd = snap.Task.Cwd
 			}
 			writeJSON(w, http.StatusOK, ForkResponse{
-				TaskID:    existingReq.TaskID,
-				Branch:    existingReq.Branch,
-				Cwd:       cwd,
-				State:     state,
-				Isolated:  bundle.DestMode == "" || bundle.DestMode == "isolated",
-				Duplicate: true,
+				TaskID:       existingReq.TaskID,
+				Branch:       existingReq.Branch,
+				Cwd:          cwd,
+				WorktreePath: existingReq.WorktreePath,
+				State:        state,
+				Isolated:     bundle.DestMode == "" || bundle.DestMode == "isolated",
+				Duplicate:    true,
 			})
 			return
 		case "created":
@@ -618,12 +664,13 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 				cwd = snap.Task.Cwd
 			}
 			writeJSON(w, http.StatusOK, ForkResponse{
-				TaskID:    existingReq.TaskID,
-				Branch:    existingReq.Branch,
-				Cwd:       cwd,
-				State:     state,
-				Isolated:  bundle.DestMode == "" || bundle.DestMode == "isolated",
-				Duplicate: true,
+				TaskID:       existingReq.TaskID,
+				Branch:       existingReq.Branch,
+				Cwd:          cwd,
+				WorktreePath: existingReq.WorktreePath,
+				State:        state,
+				Isolated:     bundle.DestMode == "" || bundle.DestMode == "isolated",
+				Duplicate:    true,
 			})
 			return
 		case "pending":
@@ -732,6 +779,7 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 	if origin.SourceCwd != "" && mat.WorkCwd != "" {
 		boundary := fmt.Sprintf("WORKSPACE BOUNDARY: This session is a remote fork from %s:%s%s. Your working directory is %s. Work strictly inside %s.",
 			p.Name, origin.SourceCwd, branchSuffix(origin.SourceBranch, " (branch %s)"), mat.WorkCwd, mat.WorkCwd)
+		boundary += "\n" + forkDependencyNote
 		if handoff != "" {
 			handoff = boundary + "\n\n" + handoff
 		} else {
@@ -796,12 +844,13 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 		state = snap.Task.State
 	}
 	writeJSON(w, http.StatusOK, ForkResponse{
-		TaskID:   createdTask.ID,
-		Branch:   mat.Branch,
-		Cwd:      mat.WorkCwd,
-		State:    state,
-		Isolated: mat.Isolated,
-		Notes:    notes,
+		TaskID:       createdTask.ID,
+		Branch:       mat.Branch,
+		Cwd:          mat.WorkCwd,
+		WorktreePath: mat.WorktreePath,
+		State:        state,
+		Isolated:     mat.Isolated,
+		Notes:        notes,
 	})
 }
 
@@ -971,13 +1020,8 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request, p store.Pe
 }
 
 func (s *Server) validateExistingRepoDest(ctx context.Context, b core.ForkBundle) (string, error) {
-	raw := core.ExpandHome(b.DestPath)
-	if raw == "" {
+	if strings.TrimSpace(core.ExpandHome(b.DestPath)) == "" {
 		return "", errors.New("dest_path required for dest_mode=existing")
-	}
-	want := filepath.Clean(raw)
-	if real, err := filepath.EvalSymlinks(want); err == nil {
-		want = real
 	}
 	// Only permit paths that this receiver's own resolve-repo returns!
 	knownCwds, _ := s.store.ListKnownRepoCwds()
@@ -987,14 +1031,8 @@ func (s *Server) validateExistingRepoDest(ctx context.Context, b core.ForkBundle
 		RootCommit: b.RootCommit,
 		BaseCommit: b.BaseCommit,
 	})
-	for _, m := range resolved.Matches {
-		cand := filepath.Clean(m.Path)
-		if real, err := filepath.EvalSymlinks(cand); err == nil {
-			cand = real
-		}
-		if cand == want {
-			return cand, nil
-		}
+	if path, ok := approvedMatch(resolved.Matches, b.DestPath); ok {
+		return path, nil
 	}
 	return "", fmt.Errorf("dest_path %q is not an approved known repository on this peer", b.DestPath)
 }
@@ -1128,6 +1166,10 @@ var _ = sql.ErrNoRows
 // forkLaunchWait bounds how long a prompted fork waits for its harness to start, so a
 // harness that can't launch on this peer is reported instead of answered with "running".
 var forkLaunchWait = 10 * time.Second
+
+// forkDependencyNote follows the workspace boundary in every remote fork's handoff: git
+// carries only tracked and untracked source files, never installed dependencies.
+const forkDependencyNote = "DEPENDENCIES: This is a fresh worktree, so installed dependencies (node_modules, a Python venv, vendor/ or build caches) are not here. Install them before building or testing if they're missing."
 
 // awaitForkLaunch waits until the task's harness has a native session (launched) or the
 // task errors, returning the error text; "" when launched or still starting at the deadline.
