@@ -28,6 +28,12 @@ const (
 	maxPersistedHandoffBytes = 24 << 10
 )
 
+// Snapshot errors for folders a remote fork cannot carry at all.
+var (
+	ErrNotGitRepo = errors.New("not a git repository")
+	ErrUnbornHead = errors.New("repository has no commits yet (unborn HEAD)")
+)
+
 // ForkPreflight describes repository state and potential warnings before forking.
 type ForkPreflight struct {
 	IsGitRepo      bool
@@ -228,10 +234,10 @@ func SnapshotRepoState(ctx context.Context, cwd string, opts SnapshotOptions) (G
 		return snap, err
 	}
 	if !pf.IsGitRepo {
-		return snap, errors.New("not a git repository")
+		return snap, ErrNotGitRepo
 	}
 	if !pf.HasCommits {
-		return snap, errors.New("repository has no commits yet (unborn HEAD)")
+		return snap, ErrUnbornHead
 	}
 	if pf.HasConflicts {
 		return snap, errors.New("repository has unresolved merge conflicts — resolve them before forking")
@@ -647,8 +653,11 @@ func (m *Manager) PrepareRemoteFork(ctx context.Context, req ForkRequest) (Remot
 		ExcludeSecrets:    true,
 		IncludeLargeFiles: req.IncludeLargeFiles,
 	})
-	if err != nil {
+	if errors.Is(err, ErrNotGitRepo) || errors.Is(err, ErrUnbornHead) {
 		return plan, fmt.Errorf("remote fork needs a git repository with at least one commit (%s): %w", fp.sourceCwd, err)
+	}
+	if err != nil {
+		return plan, fmt.Errorf("snapshot %s: %w", fp.sourceCwd, err)
 	}
 	tok, err := core.RandomToken(24)
 	if err != nil {

@@ -220,7 +220,7 @@ Note: this snapshots **Git-visible files** (staged + unstaged + untracked non-ig
    - Ask the peer during preflight whether it already has `base_commit` (`git cat-file -e <base_commit>^{commit}`):
      - **Clean fork & peer already has `base_commit` (`!HasDirtyWIP && peerHasBase`):** skip bundle upload entirely (`bundle_mode = "none"`); receiver checks out `base_commit` directly (avoids git rejecting an empty `base..base` bundle).
      - **Dirty fork & peer already has `base_commit`:** pin `<tip>` to `refs/dxh/fork/<fork_id>` (always cleaned up via `defer git update-ref -d`) and create incremental bundle `^<base_commit> refs/dxh/fork/<fork_id>`.
-     - **Peer lacks `base_commit`:** pin `<tip>` to `refs/dxh/fork/<fork_id>` and create a self-contained single-ref bundle `refs/dxh/fork/<fork_id>` (never `--all`), with automatic full-bundle fallback if verification reports a missing prerequisite.
+     - **Peer lacks `base_commit`:** pin `<tip>` to `refs/dxh/fork/<fork_id>` and create a self-contained single-ref bundle `refs/dxh/fork/<fork_id>` (never `--all`). *(Not implemented yet: a full-bundle fallback when the receiver reports a missing prerequisite. Today the fork fails with that error.)*
 
 ### Context Path-Rewriting & Safety Banner
 To prevent a forked agent from reading/editing the original checkout path:

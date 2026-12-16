@@ -50,10 +50,28 @@ func (f *rfAdapter) Cancel(context.Context) error                      { return 
 func (f *rfAdapter) Respond(context.Context, core.InputDecision) error { return nil }
 func (f *rfAdapter) Close() error                                      { return nil }
 
-func installFakeAdapters(mgr *manager.Manager) {
+// installFakeAdapters returns a func listing every prompt the fakes have received.
+func installFakeAdapters(mgr *manager.Manager) func() []string {
+	var mu sync.Mutex
+	var made []*rfAdapter
 	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
-		return &rfAdapter{h: h, events: make(chan core.Event, 16)}, nil
+		a := &rfAdapter{h: h, events: make(chan core.Event, 16)}
+		mu.Lock()
+		made = append(made, a)
+		mu.Unlock()
+		return a, nil
 	})
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		var out []string
+		for _, a := range made {
+			a.mu.Lock()
+			out = append(out, a.prompts...)
+			a.mu.Unlock()
+		}
+		return out
+	}
 }
 
 // onlyInstalled pins which harnesses count as installed so assertions don't depend on
@@ -78,6 +96,7 @@ type rfRig struct {
 	miniStore *store.Store
 	miniSrv   *Server
 	miniPeer  store.PeerRecord // laptop's record for mini (outbound)
+	miniSeen  func() []string  // prompts mini's fake harnesses received
 	reposDir  string
 	home      string
 }
@@ -106,7 +125,7 @@ func newRemoteForkRig(t *testing.T) *rfRig {
 	installFakeAdapters(laptop)
 
 	srv, mst, mini, reposDir := startTestPeerNode(t, "mini")
-	installFakeAdapters(mini)
+	miniSeen := installFakeAdapters(mini)
 
 	raw, _, err := srv.MintInvite(5 * time.Minute)
 	if err != nil {
@@ -127,6 +146,7 @@ func newRemoteForkRig(t *testing.T) *rfRig {
 		miniStore: mst,
 		miniSrv:   srv,
 		miniPeer:  store.PeerRecord{Name: "mini", URL: inv.URL, OutboundToken: pr.IssuedToken},
+		miniSeen:  miniSeen,
 		reposDir:  reposDir,
 		home:      home,
 	}
@@ -572,5 +592,156 @@ func TestForkToPeer_NativeSessionWithoutCwdUsesRequestCwd(t *testing.T) {
 	}
 	if got := r.miniTask(t, resp.TaskID).Task.ForkedFrom.SourceCwd; got != repo {
 		t.Fatalf("forked %q, want the requested %q", got, repo)
+	}
+}
+
+// Folders a remote fork can't carry fail clearly and create nothing on the peer; other
+// snapshot failures keep their own message instead of claiming "not a repository".
+func TestForkToPeer_UnforkableSources(t *testing.T) {
+	r := newRemoteForkRig(t)
+	unborn := t.TempDir()
+	gitT(t, unborn, "init", "-b", "main")
+	shallow := filepath.Join(t.TempDir(), "shallow")
+	src := initPeerTestRepo(t, "")
+	gitT(t, src, "commit", "--allow-empty", "-m", "second")
+	gitT(t, filepath.Dir(shallow), "clone", "-q", "--depth", "1", "file://"+src, shallow)
+
+	for _, tc := range []struct{ dir, want, notWant string }{
+		{t.TempDir(), "needs a git repository with at least one commit", ""},
+		{unborn, "needs a git repository with at least one commit", ""},
+		{shallow, "shallow", "needs a git repository"},
+	} {
+		_, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{Cwd: tc.dir}, "", "")
+		if err == nil || !strings.Contains(err.Error(), tc.want) || (tc.notWant != "" && strings.Contains(err.Error(), tc.notWant)) {
+			t.Errorf("%s: err = %v, want %q", tc.dir, err, tc.want)
+		}
+	}
+	if n := len(r.mini.SortedSnapshots()); n != 0 {
+		t.Fatalf("mini created %d task(s) for failed forks", n)
+	}
+}
+
+// With a prompt the fork starts on the peer: the first turn carries the handoff (with the
+// receiver's boundary) followed by the prompt, in the same subdirectory as the source.
+func TestForkToPeer_PromptStartsInSameSubdir(t *testing.T) {
+	r := newRemoteForkRig(t)
+	repo := initPeerTestRepo(t, "")
+	if err := os.MkdirAll(filepath.Join(repo, "pkg", "api"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "pkg", "api", "api.go"), []byte("package api\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-m", "api")
+	src := sourceTask(t, r.laptop, "subdir", filepath.Join(repo, "pkg", "api"), core.HarnessCodex, "", "", core.PermAuto, 2)
+	resp, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{
+		SourceTaskID: src.ID, CarryContext: true, Prompt: "please continue with the api",
+	}, "", "")
+	if err != nil {
+		t.Fatalf("ForkToPeer: %v", err)
+	}
+	if !strings.HasSuffix(resp.Cwd, filepath.Join("pkg", "api")) {
+		t.Errorf("fork cwd %q is not the source's pkg/api subdirectory", resp.Cwd)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(r.miniSeen()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	seen := r.miniSeen()
+	if len(seen) != 1 {
+		t.Fatalf("mini harness got %d prompts, want 1", len(seen))
+	}
+	if !strings.Contains(seen[0], "WORKSPACE BOUNDARY") || !strings.Contains(seen[0], "user turn A") || !strings.HasSuffix(strings.TrimSpace(seen[0]), "please continue with the api") {
+		t.Fatalf("first prompt lacks handoff or prompt:\n%s", seen[0])
+	}
+}
+
+// A receiver permission ceiling that lowers auto to ask is reported, not silent.
+func TestForkToPeer_ReportsPermissionClamp(t *testing.T) {
+	r := newRemoteForkRig(t)
+	rec, err := r.miniStore.GetPeerByName("laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.MaxPermission = core.PermAsk
+	if err := r.miniStore.UpdatePeer(*rec); err != nil {
+		t.Fatal(err)
+	}
+	repo := initPeerTestRepo(t, "")
+	src := sourceTask(t, r.laptop, "clamp", repo, core.HarnessCodex, "", "", core.PermAuto, 2)
+	resp, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID}, "", "")
+	if err != nil {
+		t.Fatalf("ForkToPeer: %v", err)
+	}
+	if got := r.miniTask(t, resp.TaskID).Task.PermissionMode; got != core.PermAsk {
+		t.Fatalf("permission = %s, want ask", got)
+	}
+	if notes := strings.Join(resp.Notes, "\n"); !strings.Contains(notes, "lowered from auto to ask") {
+		t.Fatalf("clamp not reported: %q", notes)
+	}
+}
+
+// A retried fork whose earlier attempt crashed mid-build (pending row with a worktree)
+// removes that worktree and its branch before building again.
+func TestPeerFork_PendingRetryDiscardsPartialWorktree(t *testing.T) {
+	r := newRemoteForkRig(t)
+	repo := initPeerTestRepo(t, "")
+	snap, err := manager.SnapshotRepoState(context.Background(), repo, manager.SnapshotOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bres, err := CreateForkBundle(context.Background(), snap, "fk_pending", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(bres.Path)
+	fb := core.ForkBundle{
+		Version: core.ForkBundleVersion, ForkID: "fk_pending", RepoName: "sample", RootCommit: snap.RootCommit,
+		BaseCommit: snap.BaseCommit, BundleMode: bres.Mode, Title: "crashed attempt", Harness: core.HarnessCodex,
+	}
+	partial, err := MaterializeIsolatedFork(context.Background(), r.reposDir, fb, bres.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := r.miniStore.GetPeerByName("laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.miniStore.UpsertForkRequest(store.ForkRequestRecord{PeerID: rec.ID, ForkID: "fk_pending", Status: "pending", WorktreePath: partial.WorktreePath, Branch: partial.Branch}); err != nil {
+		t.Fatal(err)
+	}
+	fb.Title = "retried attempt"
+	resp, err := NewClient().SendFork(context.Background(), r.miniPeer, fb, bres.Path)
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if _, err := os.Stat(partial.WorktreePath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("partial worktree %s survived the retry (err=%v)", partial.WorktreePath, err)
+	}
+	bare := filepath.Join(IsolatedMirrorDir(r.reposDir, "sample", snap.RootCommit), "bare.git")
+	if _, err := manager.GitReadOnly(context.Background(), bare, "show-ref", "--verify", "refs/heads/"+partial.Branch); err == nil {
+		t.Errorf("partial branch %s survived the retry", partial.Branch)
+	}
+	if resp.Branch == partial.Branch || resp.TaskID == "" {
+		t.Errorf("unexpected retry response %+v", resp)
+	}
+}
+
+// A harness that can't start on the peer is reported back with the fork, rather than the
+// fork answering "running" and the task erroring there a moment later.
+func TestForkToPeer_ReportsHarnessLaunchFailure(t *testing.T) {
+	r := newRemoteForkRig(t)
+	r.mini.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return nil, errors.New("codex: executable file not found in $PATH")
+	})
+	repo := initPeerTestRepo(t, "")
+	src := sourceTask(t, r.laptop, "launch", repo, core.HarnessCodex, "", "", core.PermAuto, 2)
+	resp, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID, Prompt: "go"}, "", "")
+	if err != nil {
+		t.Fatalf("ForkToPeer: %v", err)
+	}
+	if notes := strings.Join(resp.Notes, "\n"); !strings.Contains(notes, "executable file not found") {
+		t.Fatalf("launch failure not reported: notes=%q state=%s", notes, resp.State)
 	}
 }

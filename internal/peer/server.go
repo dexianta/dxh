@@ -747,6 +747,10 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 	if harnessNote != "" {
 		notes = append(notes, harnessNote)
 	}
+	if bundle.PermissionMode != "" && perm != bundle.PermissionMode {
+		// Otherwise an unattended fork just sits waiting for approvals nobody expects.
+		notes = append(notes, fmt.Sprintf("Permission mode lowered from %s to %s by this peer's limits.", bundle.PermissionMode, perm))
+	}
 	sysNote := fmt.Sprintf("⑂ Remote fork from %s:%s%s → branch %s", p.Name, origin.SourceCwd, branchSuffix(origin.SourceBranch, " (%s)"), mat.Branch)
 	if len(notes) > 0 {
 		sysNote += "\n" + strings.Join(notes, "\n")
@@ -777,6 +781,8 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 	if strings.TrimSpace(bundle.Prompt) != "" {
 		if err := s.dispatchForkPrompt(createdTask.ID, bundle.Prompt, bundle.Attachments); err != nil {
 			notes = append(notes, "initial prompt dispatch failed: "+err.Error())
+		} else if failure := s.awaitForkLaunch(r.Context(), createdTask.ID, forkLaunchWait); failure != "" {
+			notes = append(notes, "initial prompt failed on this peer: "+failure)
 		}
 	}
 	reqRec.Status = "dispatched"
@@ -1118,6 +1124,40 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 }
 
 var _ = sql.ErrNoRows
+
+// forkLaunchWait bounds how long a prompted fork waits for its harness to start, so a
+// harness that can't launch on this peer is reported instead of answered with "running".
+var forkLaunchWait = 10 * time.Second
+
+// awaitForkLaunch waits until the task's harness has a native session (launched) or the
+// task errors, returning the error text; "" when launched or still starting at the deadline.
+func (s *Server) awaitForkLaunch(ctx context.Context, taskID string, wait time.Duration) string {
+	deadline := time.Now().Add(wait)
+	for {
+		snap, ok := s.mgr.Snapshot(taskID)
+		if !ok || snap.NativeID != "" {
+			return ""
+		}
+		if snap.Task.State == core.StateError {
+			note := strings.TrimSpace(snap.Task.AttentionNote)
+			// AttentionNote is shortened with "…"; prefer the full timeline line it came from.
+			prefix := strings.TrimSuffix(note, "…")
+			for i := len(snap.Timeline) - 1; i >= 0 && prefix != ""; i-- {
+				if txt := strings.TrimSpace(snap.Timeline[i].Text); strings.HasPrefix(txt, prefix) {
+					return txt
+				}
+			}
+			if note != "" {
+				return note
+			}
+			return "harness failed to start"
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return ""
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
 
 // branchSuffix formats branch with layout, or returns "" for a detached HEAD.
 func branchSuffix(branch, layout string) string {
