@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#1b1f27" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -122,10 +122,6 @@ html.kb-open .composer-wrap {
 }
 .badge-dot.soft {
   background: var(--accent); color: #0a1018;
-}
-@media (max-width: 430px) {
-  .topbar { gap: 6px; padding: calc(8px + env(safe-area-inset-top)) 10px 8px; }
-  .topbar .icon-btn { min-width: 34px; height: 36px; padding: 0 8px; }
 }
 .title-wrap {
   flex: 1; min-width: 0; cursor: pointer;
@@ -1121,17 +1117,16 @@ html.kb-open .composer-wrap {
   display: flex; flex-direction: column; gap: 6px;
 }
 .drawer-foot {
-  display: flex; gap: 8px; align-items: center;
-  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  display: flex; align-items: center;
+  padding: 10px 6px calc(10px + env(safe-area-inset-bottom));
   border-top: 1px solid var(--border);
   background: var(--surface);
   flex-shrink: 0;
 }
 .drawer-foot-btn {
-  flex: 1; padding: 8px 10px; border-radius: 10px;
-  border: 1px solid var(--border); background: var(--surface-2);
-  color: var(--text); font-size: 12.5px; font-weight: 600;
-  cursor: pointer; text-align: center; white-space: nowrap;
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 4px; padding: 4px 0; border: 0; background: transparent;
+  color: var(--text); font-size: 11px; font-weight: 600; cursor: pointer;
 }
 .drawer-foot-btn.accent {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
@@ -1560,6 +1555,101 @@ html.kb-open .composer-wrap {
   flex-shrink: 0;
 }
 
+/* Phone layouts */
+@media (max-width: 600px) {
+  .topbar { gap: 0; padding: calc(8px + env(safe-area-inset-top)) 6px 8px; border: 0; }
+  .icon-btn { min-width: 42px; height: 42px; padding: 0; background: transparent; border: 0; }
+  .icon-btn:active, .composer-left button:active { background: var(--surface-2); }
+  .badge-dot { top: -1px; right: 0; box-shadow: 0 0 0 2px var(--surface); }
+  .title-wrap { display: grid; grid-template-columns: auto minmax(0, 1fr); margin: 0 4px; }
+  .title-row { display: contents; }
+  .session-title { grid-area: 1 / 1 / 2 / -1; font-size: 16px; letter-spacing: -.25px; }
+  .sess-folder {
+    grid-area: 2 / 1; align-self: center; max-width: 20vw; margin-right: 6px;
+    background: none; border: 0; padding: 0; font-size: 12px;
+  }
+  .sub-row { grid-area: 2 / 2; margin: 0; gap: 4px; }
+  .host-bar {
+    min-height: 40px; padding-inline: 16px; background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+  .host-bar-right { font-size: 12px; }
+  .attn-bar {
+    min-height: 42px; padding-inline: 15px;
+    background: color-mix(in srgb, var(--amber) 9%, var(--bg));
+    border-bottom: 1px solid color-mix(in srgb, var(--amber) 25%, var(--bg));
+  }
+  .attn-bar-tag, .attn-bar-jump {
+    background: none; color: var(--amber); border: none; padding: 0; font-size: 12px;
+  }
+
+  .timeline { padding: 18px 16px; }
+  .timeline-inner { gap: 24px; }
+  .turn { padding: 0; border: 0; }
+  .turn.active.running::before { display: none; }
+  .working-bar { border: 0; padding-left: 0; }
+  .prose h1 { font-size: 20px; }
+  .prose h2 { font-size: 18px; }
+  .prose h3 { font-size: 16px; }
+  .msg-head { margin-bottom: 5px; font-size: 12px; }
+  .msg-head .who { font-size: 13px; }
+  .user-bubble {
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    padding: 11px 14px; border-radius: 4px 16px 16px; font-size: 16px;
+  }
+  .prose { font-size: 16px; }
+  .turn-foot .tf-dur { color: var(--muted); }
+  .tool-group summary, .think-box summary { min-height: 40px; overflow-wrap: anywhere; }
+  .tool-group summary::after, .think-box summary::after {
+    content: ""; flex: none; width: 6px; height: 6px; margin: 0 4px 3px;
+    border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+  }
+  details[open] > summary::after { transform: rotate(225deg); margin-bottom: -3px; }
+
+  .composer-wrap { background: var(--bg); border: 0; padding-top: 4px; }
+  .composer {
+    background: var(--surface); border-radius: 22px; padding: 10px 8px 7px;
+    box-shadow: 0 3px 14px #0000000d;
+  }
+  .composer textarea { padding-inline: 7px; font-size: 16px; }
+  .composer textarea::placeholder, .drawer-tools input::placeholder { color: var(--muted); }
+  .composer-bar, .composer-left { gap: 2px; }
+  .composer-right { gap: 8px; }
+  .composer-bar button { min-width: 42px; height: 42px; padding: 0 8px; }
+  .composer-left button:not(.ready):not(.active):not(:active) { background: transparent; border-color: transparent; color: var(--text); }
+  .tool-pill-btn { font-size: 17px; }
+  .composer-bar .send-btn { padding: 0; }
+  .send-btn:disabled { background: var(--surface-2); color: var(--muted); opacity: 1; }
+
+  .drawer-tools input, .sheet input, .sheet textarea, .sheet select { font-size: 16px; }
+  .drawer-tools input:focus { border-color: var(--accent); }
+  .folder-pill, .host-check-btn, .jump-bottom-btn, .banner-btn { min-height: 40px; }
+  .banner-btn { padding-inline: 7px; }
+  .sess-name {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  .host-pick-top { width: 100%; }
+  .host-cur-tag { font-size: 0; padding: 0; border: 0; }
+  .host-cur-tag::before { content: "✓"; font-size: 13px; }
+  .host-pick-meta { max-width: 100%; }
+  .sess-item.active {
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    border-color: transparent; box-shadow: inset 3px 0 var(--accent);
+  }
+  .host-del { width: 40px; height: 40px; }
+  .host-row { padding-right: 2px; gap: 4px; }
+}
+@media (max-width: 374px) {
+  .composer-bar button { min-width: 40px; padding-inline: 5px; }
+  .composer-bar .action-label { display: none; }
+  .icon-btn { min-width: 40px; }
+}
+@media (prefers-color-scheme: light) {
+  .send-btn, .opt-btn.primary, .badge-dot, .pill.needs_input, .sess-state.needs_input,
+  .attn-badge, .sess-turn-badge { color: white; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .topbar.working::after, .turn.active.running::before,
   .dot.run::after, .live-dot::after, .host-dot.connecting, .spinner, .run-star,
@@ -1580,7 +1670,7 @@ html.kb-open .composer-wrap {
 <div class="app">
   <header class="topbar">
     <button class="icon-btn" id="btnDrawer" title="Sessions" aria-label="Sessions">
-      <svg class="px-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 3h12v2H2V3zm0 4h12v2H2V7zm0 4h12v2H2v-2z"/></svg>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h13M3 18h18"/></svg>
       <span class="badge-dot" id="attnBadge" style="display:none">0</span>
     </button>
     <div class="title-wrap" id="headerTitle">
@@ -1595,14 +1685,14 @@ html.kb-open .composer-wrap {
       </div>
     </div>
     <button class="icon-btn" id="btnNotesTop" title="Notes &amp; Parked" aria-label="Notes &amp; Parked">
-      <svg class="px-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 1h8v2h2v2h2v10H2V1zm2 2v10h8V6h-3V3H4zm1 4h6v1H5V7zm0 3h5v1H5v-1z"/></svg>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg>
       <span class="badge-dot soft" id="notesBadge" style="display:none">0</span>
     </button>
     <button class="icon-btn" id="btnNewTop" title="New session" aria-label="New session">
-      <svg class="px-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M7 2h2v5h5v2H9v5H7V9H2V7h5V2z"/></svg>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
     </button>
     <button class="icon-btn" id="btnControls" title="Session controls" aria-label="Session controls">
-      <svg class="px-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M7 1h2v2h2V2h2v2h-1v2h2v2h-2v2h1v2h-2v-1H9v2H7v-2H5v1H3v-2h1v-2H2V6h2V4H3V2h2v1h2V1zm0 5v4h2V6H7z"/></svg>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0"/></svg>
     </button>
   </header>
 
@@ -1665,15 +1755,15 @@ html.kb-open .composer-wrap {
         <div class="composer-bar">
           <div class="composer-left">
             <button class="tool-pill-btn" id="btnAttachImage" type="button" title="Upload picture" aria-label="Upload picture">
-              <svg class="px-icon" width="15" height="15" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 2h14v12H1V2zm2 2v8h10V4H3zm2 1h2v2H5V5zm5 2h2v4H4V9h2V8h2v1h1V8h1V7z"/></svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2M3 17l5-5 4 4 5-6 4 5M8 8h.1"/></svg>
             </button>
             <button class="tool-pill-btn" id="btnSlashToggle" type="button" title="Slash commands" aria-label="Slash commands">/</button>
-            <button class="save-note-btn" id="btnSaveComposerNote" type="button" title="Save as note" aria-label="Save as note" disabled>✎ Note</button>
+            <button class="save-note-btn" id="btnSaveComposerNote" type="button" title="Save as note" aria-label="Save as note" disabled><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16 16 4q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4"/></svg><span class="action-label">Note</span></button>
             <button class="tool-pill-btn" id="btnHelpSheet" type="button" title="Commands &amp; shortcuts" aria-label="Commands &amp; shortcuts">?</button>
           </div>
           <div class="composer-right">
-            <button class="stop-btn" id="btnStop" type="button" style="display:none">■ Stop</button>
-            <button class="send-btn" id="btnSend" type="button" disabled>Send ↑</button>
+            <button class="stop-btn" id="btnStop" type="button" style="display:none" aria-label="Stop"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v14H5z"/></svg><span class="action-label">Stop</span></button>
+            <button class="send-btn" id="btnSend" type="button" disabled aria-label="Send" title="Send"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
           </div>
         </div>
       </div>
@@ -1690,13 +1780,13 @@ html.kb-open .composer-wrap {
     </div>
     <div style="display:flex;gap:6px;flex-shrink:0">
       <button class="icon-btn" id="btnRefresh" title="Refresh sessions" aria-label="Refresh sessions">
-        <svg class="px-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M5 2h6v2h2v3h-2V5H9v1H8V5H5v2H3V4h2V2zm8 7v3h-2v2H5v-2H3V9h2v3h6V9h2z"/></svg>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1 5"/></svg>
       </button>
       <button class="icon-btn" id="btnNewDrawer" title="New session" aria-label="New session">
-        <svg class="px-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M7 2h2v5h5v2H9v5H7V9H2V7h5V2z"/></svg>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
       </button>
       <button class="icon-btn" id="btnCloseDrawer" title="Close" aria-label="Close">
-        <svg class="px-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M3 3h2v2H3V3zm8 0h2v2h-2V3zM5 5h2v2H5V5zm4 0h2v2H9V5zM7 7h2v2H7V7zM5 9h2v2H5V9zm4 0h2v2H9V9zm-6 2h2v2H3v-2zm8 0h2v2h-2v-2z"/></svg>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6"/></svg>
       </button>
     </div>
   </div>
@@ -1718,11 +1808,11 @@ html.kb-open .composer-wrap {
   <div class="folder-tabs" id="folderTabs"></div>
   <div class="drawer-list" id="sessList"></div>
   <div class="drawer-foot">
-    <button class="drawer-foot-btn" id="btnDrawerScan" type="button">📷 Scan</button>
-    <button class="drawer-foot-btn" id="btnDrawerNotes" type="button">✎ Notes</button>
-    <button class="drawer-foot-btn" id="btnDrawerUsage" type="button">◔ Usage</button>
-    <button class="drawer-foot-btn" id="btnSwitchHost" type="button">⇄ Host</button>
-    <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" style="display:none">📲 Install</button>
+    <button class="drawer-foot-btn" id="btnDrawerScan" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H4v5m11-5h5v5M4 16v5h5m11-5v5h-5M2 12h20"/></svg> Scan</button>
+    <button class="drawer-foot-btn" id="btnDrawerNotes" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg> Notes</button>
+    <button class="drawer-foot-btn" id="btnDrawerUsage" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M5 15v-4m7 4V4m7 11V8"/></svg> Usage</button>
+    <button class="drawer-foot-btn" id="btnSwitchHost" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h18l-5-5M21 16H3l5 5"/></svg> Hosts</button>
+    <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" style="display:none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg><span id="installLabel">Install</span></button>
   </div>
 </aside>
 
@@ -1828,7 +1918,7 @@ html.kb-open .composer-wrap {
   </div>
   <div class="sheet-divider" id="connectNewSection">
     <div style="display:flex;gap:8px">
-      <button class="opt-btn primary" id="btnConnectScan" type="button" style="flex:1;text-align:center">📷 Scan QR Code</button>
+      <button class="opt-btn primary" id="btnConnectScan" type="button" style="flex:1;text-align:center">Scan QR code</button>
       <button class="opt-btn" id="btnPasteLink" type="button">Paste link</button>
     </div>
     <div class="field">
@@ -1838,7 +1928,7 @@ html.kb-open .composer-wrap {
     </div>
   </div>
   <div id="iosInstallTip" class="pwa-tip" style="display:none">
-    <strong>iPhone / iPad PWA:</strong> tap <strong>Share → Add to Home Screen</strong>, then open the installed app and tap <strong>📷 Scan QR</strong> to connect directly inside fullscreen mode.
+    <strong>iPhone / iPad PWA:</strong> tap <strong>Share → Add to Home Screen</strong>, then open the installed app and tap <strong>Scan QR code</strong> to connect directly inside fullscreen mode.
   </div>
   <div style="display:flex;gap:8px;justify-content:flex-end">
     <button class="opt-btn" id="btnCancelConnect" type="button">Close</button>
@@ -1848,7 +1938,7 @@ html.kb-open .composer-wrap {
 
 <section class="sheet" id="qrSheet">
   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-    <h3>📷 Scan dxh QR</h3>
+    <h3>Scan dxh QR</h3>
     <button class="icon-btn" id="btnCloseQR" type="button" title="Close" style="min-width:34px;height:34px">✕</button>
   </div>
   <div class="qr-stage" id="qrStage">
@@ -2302,12 +2392,14 @@ html.kb-open .composer-wrap {
       return;
     }
     if (deferredInstallPrompt) {
-      btn.textContent = '📲 Install app';
-      btn.style.display = 'block';
+      $('installLabel').textContent = 'Install';
+      btn.setAttribute('aria-label', 'Install app');
+      btn.style.display = '';
       iosTip.style.display = 'none';
     } else if (isIOS()) {
-      btn.textContent = '📲 Add to Home';
-      btn.style.display = 'block';
+      $('installLabel').textContent = 'Add';
+      btn.setAttribute('aria-label', 'Add to Home');
+      btn.style.display = '';
       iosTip.style.display = 'block';
     } else {
       btn.style.display = 'none';
@@ -2362,7 +2454,7 @@ html.kb-open .composer-wrap {
       btns += `<button class="banner-btn" id="btnBannerReconnect" type="button">↻ Reconnect</button>`;
     }
     if (showSwitch) {
-      btns += `<button class="banner-btn" id="btnBannerSwitch" type="button">⇄ Hosts</button><button class="banner-btn" id="btnBannerScan" type="button">📷 Scan QR</button>`;
+      btns += `<button class="banner-btn" id="btnBannerSwitch" type="button">⇄ Hosts</button><button class="banner-btn" id="btnBannerScan" type="button">Scan QR</button>`;
     }
     elBanner.innerHTML = `<span>${esc(msg)}</span>` + btns;
     elBanner.style.display = 'flex';
@@ -4046,7 +4138,7 @@ html.kb-open .composer-wrap {
         const dotCls = anyRun ? 'run' : (anyErr ? 'err' : 'ok');
         const label = burst.length === 1 && burst[0].tool
           ? `${burst[0].tool.name}${burst[0].tool.info ? ' ' + burst[0].tool.info : ''}`
-          : `${burst.length} tool actions`;
+          : (burst.length === 1 ? '1 tool action' : `${burst.length} tool actions`);
         const rows = burst.map(x => {
           const tl = x.tool || {};
           const st = tl.status === 'failed' ? '✗' : (tl.status === 'running' ? '✦' : '●');
@@ -4309,7 +4401,7 @@ html.kb-open .composer-wrap {
         const sig = 'unpaired:' + loadSavedHosts().length;
         if (state.renderedSignature !== sig) {
           state.renderedSignature = sig;
-          elTimelineInner.innerHTML = `<div class="empty-state"><h2>◈ dxh remote</h2><p>Run <code>/remote-control</code> in your local <code>dxh</code> TUI, then scan the QR code or paste the link below.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">📷 Scan QR Code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
+          elTimelineInner.innerHTML = `<div class="empty-state"><h2>◈ dxh remote</h2><p>Run <code>/remote-control</code> in your local <code>dxh</code> TUI, then scan the QR code or paste the link below.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
           const scanBtn = $('btnEmptyScan');
           if (scanBtn) scanBtn.onclick = () => openQRScanner();
           const btn = $('btnEmptyConnect');
