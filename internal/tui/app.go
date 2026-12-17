@@ -429,7 +429,9 @@ type Model struct {
 	newForkSubmitting   bool                      // guards against double-Enter duplicate forks
 
 	// Dedicated peer-to-peer HTTP listener (decoupled from /remote-control)
+	peerServerMu      sync.Mutex
 	peerServer        *peer.Server
+	relayPeerServer   *peer.Server
 	hasExclusiveLock  bool
 	cachedPeers       []cachedPeer
 	peerReloadMu      sync.Mutex
@@ -578,6 +580,8 @@ type Model struct {
 	remoteAgent    *remote.Agent
 	remoteStatus   remote.AgentStatus
 	remoteStatusCh chan remote.AgentStatus
+	relayPeers     []remote.RelayPeerInfo
+	relayPeersCh   chan []remote.RelayPeerInfo
 	remoteHideQR   bool
 }
 
@@ -858,6 +862,14 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.waitForRemoteStatusCmd()
 		}
 		m.remoteStatus = msg.status
+		return m, nil
+
+	case relayPeersUpdatedMsg:
+		m.relayPeers = msg.peers
+		m.refreshCachedPeers()
+		if m.remoteAgent != nil {
+			return m, m.waitForRelayPeersCmd()
+		}
 		return m, nil
 
 	case remoteServerProbeMsg:
@@ -5139,11 +5151,9 @@ func (m *Model) openForkModal(sourceTaskID string, sourceSession *discover.Sessi
 	m.newPeerDestIdx = 0
 	m.newPeerDestPath = nil
 	m.newPeerNames = []string{"local"}
-	if peers, err := m.mgr.Store().ListPeers(); err == nil {
-		for _, p := range peers {
-			if p.URL != "" {
-				m.newPeerNames = append(m.newPeerNames, p.Name)
-			}
+	for _, rp := range m.mergedPeers() {
+		if rp.Record.URL != "" {
+			m.newPeerNames = append(m.newPeerNames, rp.Record.Name)
 		}
 	}
 	m.newForkPreflightSeq++

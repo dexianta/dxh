@@ -1,0 +1,254 @@
+package peer_test
+
+import (
+	"context"
+	"net"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/peer"
+	"github.com/dexianta/dxh/internal/remote"
+	"github.com/dexianta/dxh/internal/store"
+)
+
+func runGitTest(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, desc string, fn func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if fn() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+// TestRelayPeerEndToEndForkPullAndStream exercises the entire cross-machine workflow
+// (auto-discovery, ping/info, resolve-repo, dirty git bundle fork, tasks list, pull delta,
+// live /api/peer/ws stream, and local max_permission ceiling) using ONLY an authenticated
+// remote.Server WSS rendezvous bridge — zero TCP peer listeners and zero manual pairing.
+func TestRelayPeerEndToEndForkPullAndStream(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	// 1. Central authenticated relay server.
+	relaySrv := remote.NewServer(remote.ServerConfig{HostToken: "hub-e2e-secret"})
+	defer relaySrv.Close()
+	relayTS := httptest.NewServer(relaySrv.Handler())
+	defer relayTS.Close()
+
+	// 2. Two independent dxh nodes (laptop + mini) with NO TCP peer listeners.
+	laptopStore, err := store.Open(filepath.Join(t.TempDir(), "laptop.db"))
+	if err != nil {
+		t.Fatalf("open laptop store: %v", err)
+	}
+	defer laptopStore.Close()
+	laptopMgr, err := manager.New(laptopStore, "")
+	if err != nil {
+		t.Fatalf("laptop manager.New: %v", err)
+	}
+
+	miniStore, err := store.Open(filepath.Join(t.TempDir(), "mini.db"))
+	if err != nil {
+		t.Fatalf("open mini store: %v", err)
+	}
+	defer miniStore.Close()
+	miniMgr, err := manager.New(miniStore, "")
+	if err != nil {
+		t.Fatalf("mini manager.New: %v", err)
+	}
+
+	miniRepos := filepath.Join(t.TempDir(), "mini-repos")
+	miniWorktrees := filepath.Join(t.TempDir(), "mini-worktrees")
+	miniPeerSrv, err := peer.NewRelayServer(peer.ServerConfig{
+		Store:            miniStore,
+		Manager:          miniMgr,
+		ReposBaseDir:     miniRepos,
+		WorktreesBaseDir: miniWorktrees,
+		PeerName:         "mini",
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	defer miniPeerSrv.Close()
+	if miniPeerSrv.Port() != 0 || miniPeerSrv.Addr() != "" {
+		t.Fatalf("relay-only peer server must not bind TCP port: port=%d addr=%q", miniPeerSrv.Port(), miniPeerSrv.Addr())
+	}
+
+	laptopAgent, err := remote.StartAgent(laptopMgr, remote.AgentConfig{
+		ServerURL: relayTS.URL,
+		HostToken: "hub-e2e-secret",
+		PeerName:  "laptop",
+		PeerID:    "p_laptop_relay",
+	})
+	if err != nil {
+		t.Fatalf("start laptop agent: %v", err)
+	}
+	defer laptopAgent.Stop()
+
+	miniAgent, err := remote.StartAgent(miniMgr, remote.AgentConfig{
+		ServerURL: relayTS.URL,
+		HostToken: "hub-e2e-secret",
+		PeerName:  "mini",
+		PeerID:    "p_mini_relay",
+		OnPeerBridge: func(ctx context.Context, conn net.Conn, fromID, fromName string) {
+			miniPeerSrv.ServeRelayConn(ctx, conn, fromID, fromName)
+		},
+	})
+	if err != nil {
+		t.Fatalf("start mini agent: %v", err)
+	}
+	defer miniAgent.Stop()
+
+	// 3. Laptop automatically discovers mini over the relay.
+	waitUntil(t, 5*time.Second, "laptop discovers mini via relay", func() bool {
+		ps := laptopAgent.RelayPeers()
+		return len(ps) == 1 && ps[0].Name == "mini"
+	})
+	rp := laptopAgent.RelayPeers()[0]
+	miniPeer := store.PeerRecord{
+		ID:   rp.PeerID,
+		Name: rp.Name,
+		URL:  peer.FormatRelayPeerURL(rp.TunnelID),
+	}
+
+	// Register process-wide dialer (so ForkToPeer and PingPeerList use it transparently).
+	peer.SetRelayDialer(laptopAgent.DialPeerConn)
+	t.Cleanup(func() { peer.SetRelayDialer(nil) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// 4. Ping / Info over relay.
+	cl := peer.NewClient()
+	info, err := cl.Info(ctx, miniPeer)
+	if err != nil {
+		t.Fatalf("Info over relay: %v", err)
+	}
+	if info.PeerName != "mini" {
+		t.Fatalf("expected peer name mini, got %q", info.PeerName)
+	}
+
+	pingRes := peer.PingPeerList(laptopStore, []store.PeerRecord{miniPeer}, cl)
+	if len(pingRes) != 1 || pingRes[0].Err != nil || pingRes[0].Version == "" {
+		t.Fatalf("PingPeerList over relay failed: %+v", pingRes)
+	}
+
+	// 5. Create a local git repo on laptop with an uncommitted dirty file, then ForkToPeer over relay!
+	repoDir := filepath.Join(t.TempDir(), "demo-repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	runGitTest(t, repoDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hello relay\n"), 0o644); err != nil {
+		t.Fatalf("write readme: %v", err)
+	}
+	runGitTest(t, repoDir, "add", "README.md")
+	runGitTest(t, repoDir, "commit", "-m", "initial commit")
+	// Add uncommitted dirty change to test WIP bundle transfer through WSS bridge.
+	if err := os.WriteFile(filepath.Join(repoDir, "dirty.txt"), []byte("wip-over-relay\n"), 0o644); err != nil {
+		t.Fatalf("write dirty: %v", err)
+	}
+
+	forkResp, err := peer.ForkToPeer(ctx, laptopMgr, miniPeer, manager.ForkRequest{
+		Cwd:            repoDir,
+		Name:           "relay-feature",
+		Harness:        core.HarnessClaude,
+		PermissionMode: core.PermAsk,
+	}, "isolated", "")
+	if err != nil {
+		t.Fatalf("ForkToPeer over relay: %v", err)
+	}
+	if forkResp.TaskID == "" || forkResp.Cwd == "" {
+		t.Fatalf("unexpected fork response: %+v", forkResp)
+	}
+
+	// Verify dirty file landed in mini's materialized worktree and task records laptop's relay identity.
+	gotDirty, err := os.ReadFile(filepath.Join(forkResp.Cwd, "dirty.txt"))
+	if err != nil || string(gotDirty) != "wip-over-relay\n" {
+		t.Fatalf("dirty file not materialized on mini: content=%q err=%v", string(gotDirty), err)
+	}
+	miniSnap, ok := miniMgr.Snapshot(forkResp.TaskID)
+	if !ok {
+		t.Fatalf("forked task %s missing on mini", forkResp.TaskID)
+	}
+	if miniSnap.Task.ForkedFrom == nil || miniSnap.Task.ForkedFrom.SourcePeer != "laptop" || miniSnap.Task.ForkedFrom.SourcePeerID != "p_laptop_relay" {
+		t.Fatalf("unexpected ForkedFrom attribution: %+v", miniSnap.Task.ForkedFrom)
+	}
+
+	// 6. ListTasks over relay should return our forked task.
+	tasksResp, err := cl.ListTasks(ctx, miniPeer)
+	if err != nil {
+		t.Fatalf("ListTasks over relay: %v", err)
+	}
+	if len(tasksResp.Tasks) != 1 || tasksResp.Tasks[0].TaskID != forkResp.TaskID {
+		t.Fatalf("unexpected remote tasks: %+v", tasksResp.Tasks)
+	}
+
+	// 7. Make a commit on mini's fork worktree and pull delta back to laptop over relay!
+	if err := os.WriteFile(filepath.Join(forkResp.Cwd, "mini_work.txt"), []byte("done on mini\n"), 0o644); err != nil {
+		t.Fatalf("write mini_work: %v", err)
+	}
+	runGitTest(t, forkResp.Cwd, "add", "mini_work.txt")
+	runGitTest(t, forkResp.Cwd, "commit", "-m", "work on mini")
+
+	bundlePath, _, hasChanges, err := cl.ExportDelta(ctx, miniPeer, forkResp.TaskID, "")
+	if err != nil {
+		t.Fatalf("ExportDelta over relay: %v", err)
+	}
+	if !hasChanges || bundlePath == "" {
+		t.Fatalf("expected delta changes from mini")
+	}
+	defer os.Remove(bundlePath)
+
+	localBranch, err := peer.FetchDeltaBundle(ctx, repoDir, bundlePath, "mini", forkResp.TaskID)
+	if err != nil {
+		t.Fatalf("FetchDeltaBundle: %v", err)
+	}
+	gotMiniFile := runGitTest(t, repoDir, "show", localBranch+":mini_work.txt")
+	if gotMiniFile != "done on mini" {
+		t.Fatalf("unexpected pulled file content: %q", gotMiniFile)
+	}
+
+	// 8. Live /api/peer/ws (/peer view) over relay WSS bridge!
+	sc, err := cl.DialStream(ctx, miniPeer, forkResp.TaskID)
+	if err != nil {
+		t.Fatalf("DialStream over relay: %v", err)
+	}
+	defer sc.Close()
+
+	select {
+	case frame, ok := <-sc.Frames():
+		if !ok {
+			t.Fatalf("peer stream closed before initial state: err=%v", sc.Err())
+		}
+		if frame.Type != "state" || frame.PeerName != "mini" || frame.SelectedTaskID != forkResp.TaskID {
+			t.Fatalf("unexpected initial peer stream state: %+v", frame)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial peer stream frame over relay")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -366,29 +367,56 @@ func (c *Client) DialStream(ctx context.Context, p store.PeerRecord, initialTask
 	if err != nil {
 		return nil, err
 	}
-	u, err := url.Parse(base)
-	if err != nil {
-		return nil, err
-	}
-	if strings.EqualFold(u.Scheme, "https") {
-		u.Scheme = "wss"
+	var (
+		u  *url.URL
+		hc = c.http
+	)
+	if targetID, ok := ParseRelayTargetID(base); ok {
+		dialer := c.effectiveRelayDialer()
+		if dialer == nil {
+			return nil, fmt.Errorf("relay peer %q unavailable — connect to your remote server first", p.Name)
+		}
+		u = &url.URL{
+			Scheme: "ws",
+			Host:   "relay.peer",
+			Path:   "/api/peer/ws",
+		}
+		hc = &http.Client{
+			Transport: &http.Transport{
+				DisableKeepAlives: true,
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return dialer(ctx, targetID)
+				},
+			},
+			CheckRedirect: rejectPeerRedirect,
+		}
 	} else {
-		u.Scheme = "ws"
+		u, err = url.Parse(base)
+		if err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			u.Scheme = "wss"
+		} else {
+			u.Scheme = "ws"
+		}
+		u.Path = strings.TrimRight(u.Path, "/") + "/api/peer/ws"
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/api/peer/ws"
 	if strings.TrimSpace(initialTaskID) != "" {
 		q := u.Query()
 		q.Set("task_id", strings.TrimSpace(initialTaskID))
 		u.RawQuery = q.Encode()
 	}
 
-	dialCtx, dialCancel := context.WithTimeout(ctx, 10*time.Second)
+	dialCtx, dialCancel := context.WithTimeout(ctx, 20*time.Second)
 	defer dialCancel()
 
 	hdr := http.Header{}
-	hdr.Set("Authorization", "Bearer "+p.OutboundToken)
+	if p.OutboundToken != "" {
+		hdr.Set("Authorization", "Bearer "+p.OutboundToken)
+	}
 	conn, _, err := websocket.Dial(dialCtx, u.String(), &websocket.DialOptions{
-		HTTPClient: c.http,
+		HTTPClient: hc,
 		HTTPHeader: hdr,
 	})
 	if err != nil {

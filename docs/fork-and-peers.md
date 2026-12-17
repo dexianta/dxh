@@ -6,7 +6,8 @@ Make **`/fork`** a first-class primitive in `dxh` (replacing `/parallel`, keepin
 
 Core principles:
 - **Fork, don't migrate:** the source session's index, working tree, `HEAD`, and checked-out branch are never modified; the forked session runs independently with lightweight `ForkedFrom` lineage.
-- **Peer-to-peer, not client/daemon:** every `dxh` instance is a normal `dxh` owning its own SQLite DB lock (e.g. normal `dxh` in `tmux` on a Mac mini). Any two instances can register each other symmetrically (`laptop` ↔ `mini`).
+- **Relay-hub peer discovery & WSS tunneling (recommended):** when two or more `dxh` hosts connect to the same `--host-token`-authenticated `dxh server`, the relay acts as a network-agnostic central hub: it broadcasts the live peer roster (`peers_update`) to every host sharing that token and brokers on-demand WSS rendezvous bridges (`/ws/peer-tunnel` + `/ws/peer-bridge`) for `/fork`, `/fork pull`, `/peer ping|tasks|view|update` — no Tailscale-specific IPs, no open inbound ports, and no manual `/peer share` + `/peer add`. Open relays without `--host-token` never broadcast peers or bridge peer traffic. Direct `/peer share` / `/peer add` remains available as an optional fallback when not using a relay server.
+- **Peer-to-peer, not client/daemon:** every `dxh` instance is a normal `dxh` owning its own SQLite DB lock (e.g. normal `dxh` in `tmux` on a Mac mini). Any two instances can reach each other symmetrically (`laptop` ↔ `mini`) via the relay hub or direct pairing.
 - **Land outside the project, linked to the right repo:** every fork — local or remote — is a git worktree at `~/.dxh/worktrees/<repo>-<root8>/<name>` on branch `dxh/fork-<name>` (matching `-2`, `-3`, … suffixes on collision). Nothing is ever created inside the user's checkout. A local fork attaches to the source repo; a remote fork defaults to attaching to the peer's own clone when both root commit and origin URL match, fetching from the peer's matching remote whatever it lacks so only unpushed commits and work in progress travel. The peer's main checkout and `FETCH_HEAD` are never touched.
 - **Clean disk & UI separation:** when the peer has no origin-matching clone, isolated remote forks attach to a bare mirror at `~/.dxh/repos/<repo>-<root8>/bare.git` (only their worktrees live under `~/.dxh/worktrees/`) and route to a dedicated **`⑂ Remote`** Catalog tab, while always displaying their exact origin (`laptop:~/code/dxh · branch`). Forks attached to a project clone appear under that project's Catalog tab on both machines.
 
@@ -54,9 +55,18 @@ Core principles:
 
 ---
 
-## 4. Peer Registration, Auth & Listener Lifecycle
+## 4. Peer Discovery, Auth & Transport
 
-### Independent Peer Listener (Decoupled from `/remote-control`)
+### Relay-Backed Peer Hub (Default When Using `dxh server --host-token`)
+- When `dxh server` runs with `--host-token <secret>`, hosts connected to `/ws/host` advertise their `(peer_id, peer_name, dxh_version, harnesses)` and receive live `peers_update` roster frames whenever other hosts on that server connect or disconnect (duplicate names are deterministically disambiguated with `-2`, `-3`, …).
+- **On-demand WSS rendezvous bridge:** when host A calls `/fork @B`, `/peer ping B`, `/peer tasks B`, `/fork pull @B`, or `/peer view B`, host A dials `wss://<server>/ws/peer-tunnel?target=<tunnelID>&from=<myTunnelID>` (authenticated with `Authorization: Bearer <host_token>`). The relay sends a single-use `peer_dial` (`stream_id`, verified `from_id` + `from_name`) to host B over `/ws/host`; host B dials back `wss://<server>/ws/peer-bridge?stream_id=<id>&tunnel_id=<B>`, wraps the socket as a `net.Conn`, and serves it in-process through `peer.Server.ServeRelayConn` (no inbound TCP port needed). The relay splices the two binary WebSocket streams with 32 KiB buffers (zero full-body RAM buffering, even for 100 MiB git bundles).
+- **Security invariants:**
+  - Peer discovery and `/ws/peer-tunnel` / `/ws/peer-bridge` are disabled (`403 Forbidden`) on open relays without `--host-token`.
+  - Every `stream_id` is 192-bit random, single-use, bound to `targetTunnelID`, and expires after 15 s. Self-dialing is rejected.
+  - Receiver `max_permission` ceilings (when configured for a peer name) and `SourcePeerID` task ownership scoping still apply identically to direct peers.
+  - `POST /api/hosts/status` lets the Phone PWA batch-check live online/offline/revoked status of its saved hosts by proving possession of each saved host's HMAC-derived capability token (never exposing an unauthenticated host directory).
+
+### Direct Peer Listener (Optional Fallback Without `dxh server`)
 - The peer HTTP server has its **own dedicated port and opt-in lifecycle**, completely separate from `remote.Agent` (because hosted `/remote-control` opens no local HTTP port, and `/remote-control off` shuts down embedded local mode).
 - Only the `dxh` process with **confirmed exclusive ownership** of the workspace/DB lock (`tui_lock.go` — fail closed if lock acquisition fails) may run the peer listener.
 - **No agent-accessible peer management:** `bridge.sock` MUST NOT expose peer-management mutations (`share`, `add`, `remove`, `listen`) to launched agent sessions (which could otherwise be abused via prompt injection to mint invites or register attacker peers). Peer management runs interactively inside the user's TUI (`/peer ...`); `dxh peer list/ping` can read SQLite directly, while invite minting happens only in the user's TUI.

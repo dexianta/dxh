@@ -132,8 +132,14 @@ func ValidatePeerURL(raw string) (string, error) {
 		if !IsAllowedPeerHost(u.Hostname()) {
 			return "", fmt.Errorf("plain http:// peer URL %q is only allowed on loopback or Tailscale (100.64.0.0/10 / *.ts.net); use https:// elsewhere", raw)
 		}
+	case RelayURLScheme:
+		id, ok := ParseRelayTargetID(raw)
+		if !ok {
+			return "", fmt.Errorf("invalid relay peer URL %q", raw)
+		}
+		return FormatRelayPeerURL(id), nil
 	default:
-		return "", fmt.Errorf("unsupported peer URL scheme %q (use http or https)", u.Scheme)
+		return "", fmt.Errorf("unsupported peer URL scheme %q (use http, https, or dxh-relay)", u.Scheme)
 	}
 	u.Fragment = ""
 	return strings.TrimRight(u.String(), "/"), nil

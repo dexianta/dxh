@@ -4,17 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/dexianta/dxh/internal/peer"
 	"github.com/dexianta/dxh/internal/remote"
 )
 
 type remoteStatusMsg struct {
 	status remote.AgentStatus
+}
+
+type relayPeersUpdatedMsg struct {
+	peers []remote.RelayPeerInfo
 }
 
 // remoteRelayMovedMsg: the old relay agent has told its phones the new address and stopped.
@@ -68,6 +74,42 @@ func (m *Model) waitForRemoteStatusCmd() tea.Cmd {
 func (m *Model) ensureRemoteStatusChan() {
 	if m.remoteStatusCh == nil {
 		m.remoteStatusCh = make(chan remote.AgentStatus, 16)
+	}
+	if m.relayPeersCh == nil {
+		m.relayPeersCh = make(chan []remote.RelayPeerInfo, 8)
+	}
+}
+
+func (m *Model) waitForRelayPeersCmd() tea.Cmd {
+	ch := m.relayPeersCh
+	if ch == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		peers, ok := <-ch
+		if !ok {
+			return nil
+		}
+		return relayPeersUpdatedMsg{peers: peers}
+	}
+}
+
+func (m *Model) pushRelayPeers(peers []remote.RelayPeerInfo) {
+	ch := m.relayPeersCh
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- peers:
+	default:
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- peers:
+		default:
+		}
 	}
 }
 
@@ -201,6 +243,18 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 	ident, idKey := m.loadRemoteIdentity(serverURL)
 	mgr := m.mgr
 	defCwd := m.activeTaskCwd()
+	peerID, peerName := m.localPeerIdentity()
+	var onPeerBridge func(ctx context.Context, conn net.Conn, fromID, fromName string)
+	if strings.TrimSpace(serverURL) != "" && strings.TrimSpace(hostToken) != "" {
+		onPeerBridge = func(ctx context.Context, conn net.Conn, fromID, fromName string) {
+			srv := m.activePeerHandlerForRelay()
+			if srv == nil {
+				_ = conn.Close()
+				return
+			}
+			srv.ServeRelayConn(ctx, conn, fromID, fromName)
+		}
+	}
 	agent, err := remote.StartAgent(m.mgr, remote.AgentConfig{
 		ServerURL:       serverURL,
 		HostToken:       hostToken,
@@ -208,10 +262,16 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 		LocalListenAddr: localListen,
 		DefaultTaskID:   m.activeTaskID,
 		DefaultCwd:      defCwd,
+		PeerName:        peerName,
+		PeerID:          peerID,
 		OnStatus: func(st remote.AgentStatus) {
 			m.pushRemoteStatus(st)
 		},
-		Identity: ident,
+		OnPeersChanged: func(peers []remote.RelayPeerInfo) {
+			m.pushRelayPeers(peers)
+		},
+		OnPeerBridge: onPeerBridge,
+		Identity:     ident,
 		OnIdentity: func(id remote.Identity) {
 			if b, err := json.Marshal(id); err == nil {
 				_ = mgr.SaveSetting(idKey, string(b))
@@ -233,7 +293,13 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 	_ = m.mgr.SaveSetting(remoteAutostartKey, autostart)
 	m.remoteAgent = agent
 	m.remoteStatus = agent.Status()
-	return m.waitForRemoteStatusCmd()
+	if !m.remoteStatus.LocalMode && strings.TrimSpace(hostToken) != "" {
+		peer.SetRelayDialer(agent.DialPeerConn)
+	} else {
+		peer.SetRelayDialer(nil)
+	}
+	m.refreshCachedPeers()
+	return tea.Batch(m.waitForRemoteStatusCmd(), m.waitForRelayPeersCmd())
 }
 
 // remoteAutostartCmd restarts remote control at startup if it was on when dxh last exited
@@ -269,11 +335,14 @@ func (m *Model) remoteAutostartCmd() tea.Cmd {
 }
 
 func (m *Model) stopRemoteAgent() {
+	peer.SetRelayDialer(nil)
 	if m.remoteAgent != nil {
 		m.remoteAgent.Stop()
 		m.remoteAgent = nil
 	}
 	m.remoteStatus = remote.AgentStatus{}
+	m.relayPeers = nil
+	m.refreshCachedPeers()
 }
 
 // Close releases background resources owned by the TUI model (e.g. active remote control tunnel and shell commands).
@@ -284,6 +353,7 @@ func (m *Model) Close() {
 	m.stopRemoteAgent()
 	m.closePeerStream()
 	m.stopPeerServer()
+	m.stopRelayPeerServer()
 	m.cancelAllShellCmds()
 }
 
@@ -526,8 +596,11 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 		if !old.Status().LocalMode && strings.TrimRight(prevServer, "/") != strings.TrimRight(targetURL, "/") {
 			// A relay move: the same link carries on at the new address. Tell connected phones
 			// where it is, leave the tunnel to the next agent (don't revoke it), then start.
+			peer.SetRelayDialer(nil)
 			m.remoteAgent = nil
 			m.remoteStatus = remote.AgentStatus{}
+			m.relayPeers = nil
+			m.refreshCachedPeers()
 			m.setToastFor("✓ Remote server saved: "+targetURL+detail+" — moving the phone link…", 6*time.Second)
 			serverURL, token := targetURL, msg.token
 			return func() tea.Msg {
@@ -711,6 +784,13 @@ func (m *Model) renderInlineRemotePanel(width int) []string {
 	}
 	if st.DirectURL != "" {
 		lines = append(lines, "  "+styleToolOK.Render("●")+" "+styleMuted.Render("Direct (Tailscale): ")+styleText.Render(truncateDisplay(st.DirectURL, max(20, width-26))))
+	}
+	if rpeers := m.liveRelayPeers(); len(rpeers) > 0 {
+		names := make([]string, 0, len(rpeers))
+		for _, rp := range rpeers {
+			names = append(names, "@"+rp.Name)
+		}
+		lines = append(lines, "  "+styleToolOK.Render("●")+" "+styleMuted.Render(fmt.Sprintf("Peers on relay (%d): ", len(rpeers)))+styleText.Render(truncateDisplay(strings.Join(names, ", "), max(20, width-28))))
 	}
 
 	if st.LastError != "" && !st.Connected {

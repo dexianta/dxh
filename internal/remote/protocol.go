@@ -36,6 +36,15 @@ const (
 	ErrCodeFolderNotFound = "folder_not_found"
 )
 
+// RelayPeerInfo describes another dxh host online on the same authenticated relay server.
+type RelayPeerInfo struct {
+	TunnelID   string         `json:"tunnel_id"`
+	PeerID     string         `json:"peer_id,omitempty"`
+	Name       string         `json:"name"`
+	DXHVersion string         `json:"dxh_version,omitempty"`
+	Harnesses  []core.Harness `json:"harnesses,omitempty"`
+}
+
 // HostEnvelope is the wire frame exchanged between a local dxh host and the relay server.
 type HostEnvelope struct {
 	Type            string          `json:"type"`
@@ -51,6 +60,15 @@ type HostEnvelope struct {
 	E2E             bool            `json:"e2e,omitempty"`
 	Error           string          `json:"error,omitempty"`
 	Payload         json.RawMessage `json:"payload,omitempty"`
+
+	// Relay peer hub fields (only active when the relay requires --host-token).
+	PeerName  string          `json:"peer_name,omitempty"`
+	PeerID    string          `json:"peer_id,omitempty"`
+	Harnesses []core.Harness  `json:"harnesses,omitempty"`
+	Peers     []RelayPeerInfo `json:"peers,omitempty"`
+	StreamID  string          `json:"stream_id,omitempty"`
+	FromID    string          `json:"from_id,omitempty"`
+	FromName  string          `json:"from_name,omitempty"`
 }
 
 // ClientEnvelope is the wire frame exchanged between a phone browser client and the host (via relay).

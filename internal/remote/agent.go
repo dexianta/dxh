@@ -56,6 +56,15 @@ type AgentConfig struct {
 	OnIdentity func(Identity)
 	// DirectTLS optionally overrides automatic Tailscale HTTPS direct listener setup (used by tests).
 	DirectTLS *DirectTLSConfig
+	// PeerName is the sanitized peer alias advertised to other hosts on an authenticated relay.
+	PeerName string
+	// PeerID is this host's stable peer identifier advertised on an authenticated relay.
+	PeerID string
+	// OnPeersChanged is invoked whenever the live peer roster on an authenticated relay changes.
+	OnPeersChanged func([]RelayPeerInfo)
+	// OnPeerBridge handles an incoming tunneled peer connection from another host on the relay.
+	// The callback owns conn and should close it when finished.
+	OnPeerBridge func(ctx context.Context, conn net.Conn, fromID, fromName string)
 }
 
 // Identity is what makes a share link stable: the tunnel ID and secrets the relay knows this
@@ -110,6 +119,10 @@ type Agent struct {
 	relayClientCount  int
 	relaySupportsHMAC bool
 	hostName          string
+	peerName          string
+	peerID            string
+	relayPeers        []RelayPeerInfo
+	peerBridgeSem     chan struct{}
 
 	// Per-client state & active outbound channel.
 	connMu        sync.Mutex
@@ -177,6 +190,9 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		reconnectSecret: reconnSec,
 		tunnelID:        tunnelID,
 		hostName:        hostName,
+		peerName:        sanitizeRelayPeerName(cfg.PeerName, hostName),
+		peerID:          strings.TrimSpace(cfg.PeerID),
+		peerBridgeSem:   make(chan struct{}, maxPeerBridgeConnsPerAgent),
 		directPort:      cfg.Identity.DirectPort,
 		clientTasks:     make(map[string]string),
 		e2eClients:      make(map[string]bool),
@@ -501,8 +517,13 @@ func (a *Agent) Stop() {
 		a.status.Active = false
 		a.status.Connected = false
 		a.status.ClientCount = 0
+		hadPeers := len(a.relayPeers) > 0
+		a.relayPeers = nil
 		a.mu.Unlock()
 		a.emitStatus()
+		if hadPeers {
+			a.emitPeersChanged()
+		}
 	})
 }
 
@@ -613,6 +634,13 @@ func (a *Agent) runOneConnection() (bool, error) {
 		directCount := int(a.directClientCount.Load())
 		a.connMu.Unlock()
 		a.updateClientCount(directCount, true, 0)
+		a.mu.Lock()
+		hadPeers := len(a.relayPeers) > 0
+		a.relayPeers = nil
+		a.mu.Unlock()
+		if hadPeers {
+			a.emitPeersChanged()
+		}
 	}()
 
 	writerDone := make(chan struct{})
@@ -669,6 +697,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 		ClientSecret:    wireSecret,
 		ReconnectSecret: a.reconnectSecret,
 		HostName:        a.hostName,
+		PeerName:        a.peerName,
+		PeerID:          a.peerID,
+		Harnesses:       installedRelayHarnesses(),
 		DXHVersion:      core.Version,
 	}
 	a.mu.Unlock()
@@ -765,6 +796,25 @@ func (a *Agent) runOneConnection() (bool, error) {
 		case "relay":
 			if env.ClientID != "" && len(env.Payload) > 0 {
 				a.handleClientPayload(env.ClientID, env.Payload)
+			}
+
+		case "peers_update":
+			a.mu.Lock()
+			a.relayPeers = cloneRelayPeers(env.Peers)
+			a.mu.Unlock()
+			a.emitPeersChanged()
+
+		case "peer_dial":
+			if a.cfg.OnPeerBridge != nil && !a.status.LocalMode && strings.TrimSpace(a.cfg.HostToken) != "" && strings.TrimSpace(env.StreamID) != "" {
+				select {
+				case a.peerBridgeSem <- struct{}{}:
+					sid, fid, fname := env.StreamID, env.FromID, env.FromName
+					a.spawn(func() {
+						defer func() { <-a.peerBridgeSem }()
+						a.handleIncomingPeerDial(sid, fid, fname)
+					})
+				default:
+				}
 			}
 
 		case "error":

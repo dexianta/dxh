@@ -84,8 +84,7 @@ type Server struct {
 	stopped       bool
 }
 
-// StartServer starts a dedicated peer listener owned by this lock-holding dxh instance.
-func StartServer(cfg ServerConfig) (*Server, error) {
+func newServer(cfg ServerConfig) (*Server, error) {
 	if cfg.Store == nil || cfg.Manager == nil {
 		return nil, errors.New("store and manager are required")
 	}
@@ -116,7 +115,7 @@ func StartServer(cfg ServerConfig) (*Server, error) {
 			worktreesDir = wtDir
 		}
 	}
-	s := &Server{
+	return &Server{
 		store:             cfg.Store,
 		mgr:               cfg.Manager,
 		reposBaseDir:      reposDir,
@@ -127,6 +126,14 @@ func StartServer(cfg ServerConfig) (*Server, error) {
 		inflightForks:     make(map[string]bool),
 		repoLocks:         make(map[string]*repoLock),
 		fetchLast:         make(map[string]time.Time),
+	}, nil
+}
+
+// StartServer starts a dedicated peer listener owned by this lock-holding dxh instance.
+func StartServer(cfg ServerConfig) (*Server, error) {
+	s, err := newServer(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	listenAddr := strings.TrimSpace(cfg.ListenAddr)
@@ -337,6 +344,10 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) withTransportGuard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := relayPeerFromContext(r.Context()); ok {
+			next(w, r)
+			return
+		}
 		if !s.allowAnyLocalAddr && r.TLS == nil {
 			localAddr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
 			if !isAllowedLocalAddr(localAddr) || !isAllowedRemoteAddr(r.RemoteAddr) {
@@ -374,6 +385,10 @@ func isAllowedLocalAddr(addr net.Addr) bool {
 
 func (s *Server) withPeerAuth(next func(http.ResponseWriter, *http.Request, store.PeerRecord)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if rp, ok := relayPeerFromContext(r.Context()); ok {
+			next(w, r, s.resolveRelayPeerRecord(rp))
+			return
+		}
 		tok := bearerToken(r.Header.Get("Authorization"))
 		if tok == "" {
 			writeJSONError(w, http.StatusUnauthorized, "missing peer bearer token")
@@ -409,6 +424,10 @@ func (s *Server) maybeTouchPeerLastSeen(peerID string, now time.Time) {
 }
 
 func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
+	if _, ok := relayPeerFromContext(r.Context()); ok {
+		writeJSONError(w, http.StatusForbidden, "pairing is not used over relay connections")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
 		return

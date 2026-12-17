@@ -108,9 +108,10 @@ func printServerBanner(out io.Writer, listenAddr, displayURL, token string) {
 	}
 	if token != "" {
 		fmt.Fprintf(out, "  Host code : %s\n", token)
+		fmt.Fprintf(out, "  Peer hub  : enabled (hosts sharing this code auto-discover & tunnel /fork and /peer)\n")
 		fmt.Fprintf(out, "\nConfigure local dxh once, then run /remote-control:\n  /remote-server %s:%s%s\n", displayURL, token, insecureArg)
 	} else {
-		fmt.Fprintf(out, "  Host auth : open (use --host-token auto or <code> when exposing publicly)\n")
+		fmt.Fprintf(out, "  Host auth : open (use --host-token auto or <code> to enable peer hub & protect public relays)\n")
 		fmt.Fprintf(out, "\nConfigure local dxh once, then run /remote-control:\n  /remote-server %s%s\n", displayURL, insecureArg)
 	}
 }

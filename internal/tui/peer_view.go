@@ -57,16 +57,15 @@ func (m *Model) enterPeerView(peerName, taskID string) tea.Cmd {
 	m.scrollFromBottom = 0
 	m.mode = modePeerView
 
-	st := m.mgr.Store()
+	p, ok := m.resolvePeerRecord(peerName)
 	return func() tea.Msg {
-		p, err := st.GetPeerByName(peerName)
-		if err != nil {
+		if !ok {
 			return peerStreamConnectedMsg{seq: seq, peerName: peerName, err: fmt.Errorf("peer %q not found", peerName)}
 		}
 		if p.URL == "" {
 			return peerStreamConnectedMsg{seq: seq, peerName: peerName, err: fmt.Errorf("peer %q has no outbound URL", peerName)}
 		}
-		sc, err := peer.NewClient().DialStream(context.Background(), *p, taskID)
+		sc, err := peer.NewClient().DialStream(context.Background(), p, taskID)
 		return peerStreamConnectedMsg{seq: seq, peerName: peerName, stream: sc, err: err}
 	}
 }

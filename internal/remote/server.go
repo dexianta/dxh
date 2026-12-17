@@ -108,6 +108,9 @@ type tunnel struct {
 	clientSecret    string
 	reconnectSecret string
 	hostName        string
+	peerName        string
+	peerID          string
+	harnesses       []core.Harness
 	dxhVersion      string
 	shareBaseURL    string
 
@@ -121,12 +124,13 @@ type tunnel struct {
 
 // Server is a stateless, in-memory WebSocket relay between local dxh instances and mobile browsers.
 type Server struct {
-	cfg      ServerConfig
-	mu       sync.Mutex
-	tunnels  map[string]*tunnel
-	mux      *http.ServeMux
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	cfg            ServerConfig
+	mu             sync.Mutex
+	tunnels        map[string]*tunnel
+	pendingBridges map[string]*pendingPeerBridge
+	mux            *http.ServeMux
+	stopCh         chan struct{}
+	stopOnce       sync.Once
 	// Semaphores of not-yet-authenticated phone / not-yet-registered host WebSocket connections.
 	pendingClients chan struct{}
 	pendingUnknown chan struct{}
@@ -144,6 +148,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s := &Server{
 		cfg:            cfg,
 		tunnels:        make(map[string]*tunnel),
+		pendingBridges: make(map[string]*pendingPeerBridge),
 		mux:            http.NewServeMux(),
 		stopCh:         make(chan struct{}),
 		pendingClients: make(chan struct{}, maxPendingConns),
@@ -152,6 +157,7 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
+	s.mux.HandleFunc("POST /api/hosts/status", s.handleHostsStatus)
 	s.mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
 	s.mux.HandleFunc("GET /sw.js", s.handleServiceWorker)
 	s.mux.HandleFunc("GET /jsqr.min.js", s.handleJsQR)
@@ -165,6 +171,8 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("GET /r/{tunnelID}", s.handleRemotePage)
 	s.mux.HandleFunc("GET /ws/host", s.handleHostWS)
 	s.mux.HandleFunc("GET /ws/client", s.handleClientWS)
+	s.mux.HandleFunc("GET /ws/peer-tunnel", s.handlePeerTunnel)
+	s.mux.HandleFunc("GET /ws/peer-bridge", s.handlePeerBridge)
 
 	go s.reapLoop()
 	return s
@@ -250,6 +258,7 @@ func (s *Server) handleHostCheck(w http.ResponseWriter, r *http.Request) {
 		"version":       core.Version,
 		"auth_required": s.cfg.HostToken != "",
 		"hmac_auth":     true,
+		"peer_hub":      s.peerHubEnabled(),
 	})
 }
 
@@ -536,6 +545,9 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		ClientCount: len(reconnectedClients),
 	}, "")
 
+	// Announce updated peer roster to all hosts sharing this authenticated relay.
+	s.broadcastPeers()
+
 	// If clients were already waiting during a brief reconnect, let both sides resync immediately.
 	for _, rc := range reconnectedClients {
 		sendQ.PushJSON(HostEnvelope{
@@ -642,6 +654,17 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 			if reg.HostName != "" {
 				existing.hostName = reg.HostName
 			}
+			if reg.PeerName != "" {
+				existing.peerName = sanitizeRelayPeerName(reg.PeerName, existing.hostName)
+			} else if existing.peerName == "" {
+				existing.peerName = sanitizeRelayPeerName("", existing.hostName)
+			}
+			if pid := strings.TrimSpace(reg.PeerID); pid != "" && len(pid) <= 64 {
+				existing.peerID = pid
+			}
+			if len(reg.Harnesses) > 0 {
+				existing.harnesses = sanitizeRelayHarnesses(reg.Harnesses)
+			}
 			if reg.DXHVersion != "" {
 				existing.dxhVersion = reg.DXHVersion
 			}
@@ -696,11 +719,18 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 		return nil, nil, errors.New("server tunnel limit reached")
 	}
 
+	pid := strings.TrimSpace(reg.PeerID)
+	if len(pid) > 64 {
+		pid = pid[:64]
+	}
 	t := &tunnel{
 		id:              tid,
 		clientSecret:    reg.ClientSecret,
 		reconnectSecret: reg.ReconnectSecret,
 		hostName:        reg.HostName,
+		peerName:        sanitizeRelayPeerName(reg.PeerName, reg.HostName),
+		peerID:          pid,
+		harnesses:       sanitizeRelayHarnesses(reg.Harnesses),
 		dxhVersion:      reg.DXHVersion,
 		shareBaseURL:    baseURL,
 		hostSendQ:       sendQ,
@@ -785,22 +815,24 @@ func (s *Server) revokeClient(tunnelID string, ownerQ *boundedQueue, clientID, r
 
 func (s *Server) revokeTunnel(tunnelID string, ownerQ *boundedQueue, reason string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	t, ok := s.tunnels[tunnelID]
 	if !ok || t.hostSendQ != ownerQ {
+		s.mu.Unlock()
 		return
 	}
 	for _, c := range t.clients {
 		c.revoke(reason)
 	}
 	delete(s.tunnels, tunnelID)
+	s.mu.Unlock()
+	s.broadcastPeers()
 }
 
 func (s *Server) markHostOffline(tunnelID string, ownerQ *boundedQueue) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	t, ok := s.tunnels[tunnelID]
 	if !ok || t.hostSendQ != ownerQ {
+		s.mu.Unlock()
 		return
 	}
 	t.hostOnline = false
@@ -814,6 +846,8 @@ func (s *Server) markHostOffline(tunnelID string, ownerQ *boundedQueue) {
 			HostName: t.hostName,
 		}, "")
 	}
+	s.mu.Unlock()
+	s.broadcastPeers()
 }
 
 func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {

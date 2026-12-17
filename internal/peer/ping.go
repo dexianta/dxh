@@ -37,7 +37,15 @@ func PingPeers(st *store.Store, name string) ([]PingResult, error) {
 			return nil, err
 		}
 	}
-	cl := NewClient()
+	return PingPeerList(st, peers, nil), nil
+}
+
+// PingPeerList pings every peer in peers concurrently. When st is non-nil, direct peers
+// (non-relay) update their last_seen_at timestamp in SQLite upon answering.
+func PingPeerList(st *store.Store, peers []store.PeerRecord, cl *Client) []PingResult {
+	if cl == nil {
+		cl = NewClient()
+	}
 	out := make([]PingResult, len(peers))
 	var wg sync.WaitGroup
 	for i, p := range peers {
@@ -48,7 +56,7 @@ func PingPeers(st *store.Store, name string) ([]PingResult, error) {
 		wg.Add(1)
 		go func(r *PingResult) {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
 			t0 := time.Now()
 			info, err := cl.Info(ctx, r.Peer)
@@ -58,9 +66,11 @@ func PingPeers(st *store.Store, name string) ([]PingResult, error) {
 				return
 			}
 			r.Version = strings.TrimPrefix(info.DXHVersion, "v")
-			_ = st.TouchPeerLastSeen(r.Peer.ID, time.Now())
+			if st != nil && !IsRelayPeerURL(r.Peer.URL) {
+				_ = st.TouchPeerLastSeen(r.Peer.ID, time.Now())
+			}
 		}(&out[i])
 	}
 	wg.Wait()
-	return out, nil
+	return out
 }

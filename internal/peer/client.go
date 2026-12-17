@@ -22,34 +22,44 @@ import (
 // Client talks to remote peer dxh instances over /api/peer/*.
 // Redirects are explicitly rejected so bearer tokens are never forwarded across hosts.
 type Client struct {
-	http *http.Client
+	http        *http.Client
+	relayDialer RelayDialFunc
 }
 
 // NewClient creates a peer HTTP client with strict redirect refusal.
 func NewClient() *Client {
 	return &Client{
 		http: &http.Client{
-			Timeout: 2 * time.Minute,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return errors.New("redirects are not allowed on authenticated peer requests")
-			},
+			Timeout:       2 * time.Minute,
+			CheckRedirect: rejectPeerRedirect,
 		},
 	}
+}
+
+// NewClientWithRelayDialer creates a peer Client using fn for dxh-relay:// peers
+// instead of the process-wide default relay dialer.
+func NewClientWithRelayDialer(fn RelayDialFunc) *Client {
+	cl := NewClient()
+	cl.relayDialer = fn
+	return cl
 }
 
 // Info pings GET /api/peer/info on p.
 func (c *Client) Info(ctx context.Context, p store.PeerRecord) (InfoResponse, error) {
 	var resp InfoResponse
-	base, err := ValidatePeerURL(p.URL)
+	reqURL, hc, cleanup, err := c.prepareRequest(p, "/api/peer/info")
 	if err != nil {
 		return resp, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/peer/info", nil)
+	defer cleanup()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return resp, err
 	}
-	req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
-	httpResp, err := c.http.Do(req)
+	if p.OutboundToken != "" {
+		req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
+	}
+	httpResp, err := hc.Do(req)
 	if err != nil {
 		return resp, err
 	}
@@ -98,21 +108,24 @@ func (c *Client) Pair(ctx context.Context, inv InviteURI, reqBody PairRequest) (
 // ResolveRepo queries POST /api/peer/resolve-repo on p.
 func (c *Client) ResolveRepo(ctx context.Context, p store.PeerRecord, body ResolveRepoRequest) (ResolveRepoResponse, error) {
 	var resp ResolveRepoResponse
-	base, err := ValidatePeerURL(p.URL)
+	reqURL, hc, cleanup, err := c.prepareRequest(p, "/api/peer/resolve-repo")
 	if err != nil {
 		return resp, err
 	}
+	defer cleanup()
 	bodyBytes, err := json.Marshal(body)
 	if err != nil {
 		return resp, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/peer/resolve-repo", bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return resp, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
-	httpResp, err := c.http.Do(req)
+	if p.OutboundToken != "" {
+		req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
+	}
+	httpResp, err := hc.Do(req)
 	if err != nil {
 		return resp, err
 	}
@@ -129,10 +142,11 @@ func (c *Client) ResolveRepo(ctx context.Context, p store.PeerRecord, body Resol
 // SendFork streams metadata + optional git bundle file to POST /api/peer/fork.
 func (c *Client) SendFork(ctx context.Context, p store.PeerRecord, b core.ForkBundle, bundlePath string) (ForkResponse, error) {
 	var resp ForkResponse
-	base, err := ValidatePeerURL(p.URL)
+	reqURL, hc, cleanup, err := c.prepareRequest(p, "/api/peer/fork")
 	if err != nil {
 		return resp, err
 	}
+	defer cleanup()
 	b.Version = core.ForkBundleVersion
 	metaBytes, err := json.Marshal(b)
 	if err != nil {
@@ -172,15 +186,17 @@ func (c *Client) SendFork(ctx context.Context, p store.PeerRecord, b core.ForkBu
 		}
 	}()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/peer/fork", pr)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, pr)
 	if err != nil {
 		_ = pr.Close()
 		return resp, err
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
+	if p.OutboundToken != "" {
+		req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
+	}
 
-	httpResp, err := c.http.Do(req)
+	httpResp, err := hc.Do(req)
 	if err != nil {
 		return resp, err
 	}
@@ -198,17 +214,19 @@ func (c *Client) SendFork(ctx context.Context, p store.PeerRecord, b core.ForkBu
 // peer has no record of forkID (HTTP 404).
 func (c *Client) ForkStatus(ctx context.Context, p store.PeerRecord, forkID string) (ForkStatusResponse, bool, error) {
 	var resp ForkStatusResponse
-	base, err := ValidatePeerURL(p.URL)
+	reqURL, hc, cleanup, err := c.prepareRequest(p, "/api/peer/fork?fork_id="+url.QueryEscape(strings.TrimSpace(forkID)))
 	if err != nil {
 		return resp, false, err
 	}
-	u := base + "/api/peer/fork?fork_id=" + url.QueryEscape(strings.TrimSpace(forkID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	defer cleanup()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return resp, false, err
 	}
-	req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
-	httpResp, err := c.http.Do(req)
+	if p.OutboundToken != "" {
+		req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
+	}
+	httpResp, err := hc.Do(req)
 	if err != nil {
 		return resp, false, err
 	}
@@ -228,16 +246,19 @@ func (c *Client) ForkStatus(ctx context.Context, p store.PeerRecord, forkID stri
 // ListTasks fetches summaries of tasks forked by us onto p.
 func (c *Client) ListTasks(ctx context.Context, p store.PeerRecord) (TasksResponse, error) {
 	var resp TasksResponse
-	base, err := ValidatePeerURL(p.URL)
+	reqURL, hc, cleanup, err := c.prepareRequest(p, "/api/peer/tasks")
 	if err != nil {
 		return resp, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/peer/tasks", nil)
+	defer cleanup()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return resp, err
 	}
-	req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
-	httpResp, err := c.http.Do(req)
+	if p.OutboundToken != "" {
+		req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
+	}
+	httpResp, err := hc.Do(req)
 	if err != nil {
 		return resp, err
 	}
@@ -254,21 +275,24 @@ func (c *Client) ListTasks(ctx context.Context, p store.PeerRecord) (TasksRespon
 // ExportDelta downloads a git delta bundle for taskID into a private temp file (caller must remove).
 // Returns empty path and hasChanges=false when no new commits/edits exist since sinceCommit.
 func (c *Client) ExportDelta(ctx context.Context, p store.PeerRecord, taskID, sinceCommit string) (bundlePath, tipCommit string, hasChanges bool, err error) {
-	base, err := ValidatePeerURL(p.URL)
+	reqURL, hc, cleanup, err := c.prepareRequest(p, "/api/peer/export-delta")
 	if err != nil {
 		return "", "", false, err
 	}
+	defer cleanup()
 	bodyBytes, err := json.Marshal(ExportDeltaRequest{TaskID: taskID, SinceCommit: sinceCommit})
 	if err != nil {
 		return "", "", false, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/peer/export-delta", bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return "", "", false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
-	httpResp, err := c.http.Do(req)
+	if p.OutboundToken != "" {
+		req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
+	}
+	httpResp, err := hc.Do(req)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -300,21 +324,24 @@ func (c *Client) ExportDelta(ctx context.Context, p store.PeerRecord, taskID, si
 // Update asks peer p to run its verified GitHub Release self-updater and reload cleanly.
 func (c *Client) Update(ctx context.Context, p store.PeerRecord, body UpdatePeerRequest) (UpdatePeerResponse, error) {
 	var resp UpdatePeerResponse
-	base, err := ValidatePeerURL(p.URL)
+	reqURL, hc, cleanup, err := c.prepareRequest(p, "/api/peer/update")
 	if err != nil {
 		return resp, err
 	}
+	defer cleanup()
 	bodyBytes, err := json.Marshal(body)
 	if err != nil {
 		return resp, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/peer/update", bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return resp, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
-	httpResp, err := c.http.Do(req)
+	if p.OutboundToken != "" {
+		req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
+	}
+	httpResp, err := hc.Do(req)
 	if err != nil {
 		return resp, err
 	}
