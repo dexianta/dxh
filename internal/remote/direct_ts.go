@@ -232,6 +232,19 @@ func listenDirectTCP(ip string, preferredPort int, allowDefault bool) (net.Liste
 	return net.Listen("tcp4", net.JoinHostPort(ip, "0"))
 }
 
+func directOriginAllowed(origin string, patterns []string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return false
+	}
+	for _, p := range patterns {
+		if strings.EqualFold(u.Host, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *Agent) directAllowedOriginPatterns(publicHost string, port int) []string {
 	var patterns []string
 	seen := make(map[string]struct{})
@@ -355,6 +368,15 @@ func (a *Agent) startDirectTailscaleListener() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && directOriginAllowed(origin, originPatterns) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(`{"status":"ok","direct":true}`))

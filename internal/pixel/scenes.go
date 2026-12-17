@@ -59,6 +59,7 @@ const (
 	SceneZeta       Scene = "zeta"       // the Riemann zeta function on its critical line, through its zeros
 	SceneHopf       Scene = "hopf"       // the Hopf fibration: linked circles filling 3D space
 	SceneTesseract  Scene = "tesseract"  // a tesseract and the other 4D polytopes, rotating in 4D
+	SceneRipple     Scene = "ripple"     // water drops into a 2D surface-wave tank; Enter drops a big one
 )
 
 // sceneOrder is the click-to-cycle order (and the /pixel option order).
@@ -112,6 +113,7 @@ var sceneOrder = []Scene{
 	SceneZeta,
 	SceneHopf,
 	SceneTesseract,
+	SceneRipple,
 }
 
 // Alias maps a /pixel argument (or a persisted value) to a scene.
@@ -215,6 +217,8 @@ func Alias(raw string) (Scene, bool) {
 		return SceneHopf, true
 	case "tesseract", "4d", "hypercube", "polytope", "polytopes", "4-cube", "24-cell", "600-cell", "120-cell":
 		return SceneTesseract, true
+	case "ripple", "drop", "drops", "droplet", "droplets", "water", "splash", "wavetank", "tank":
+		return SceneRipple, true
 	}
 	return "", false
 }
@@ -255,7 +259,7 @@ func Title(s Scene) string {
 		SceneRain, SceneShore, ScenePond, SceneEmbers, SceneIcefish, SceneRocket, SceneSnow, SceneCurrents, SceneFireflies, SceneStarlings,
 		SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
 		SceneChromatin, SceneOrbital, SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
-		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
+		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract, SceneRipple:
 		return string(s)
 	default:
 		return string(SceneWarp)

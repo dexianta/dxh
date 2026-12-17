@@ -106,6 +106,17 @@ var slashCommands = []slashCommand{
 		},
 	},
 	{
+		Name:    "review",
+		Args:    "[agy|codex|claude...] [focus]",
+		Desc:    "Spawn one read-only reviewer sub-agent per installed harness",
+		Details: "Carries this session's implementation idea + git context into 1 sub-agent per available harness (agy, codex, claude). Pass harness names to subset or add a focus prompt.",
+		Options: []slashArgOption{
+			{Value: "agy", Desc: "Review with Antigravity"},
+			{Value: "codex", Desc: "Review with Codex"},
+			{Value: "claude", Desc: "Review with Claude Code"},
+		},
+	},
+	{
 		Name:    "permission",
 		Args:    "[agy|codex|claude|auto|ask]",
 		Desc:    "Tune per-provider permissions, sandbox & safety guard",
@@ -255,6 +266,7 @@ var slashCommands = []slashCommand{
 			{Value: "zeta", Desc: "ζ(½+it) loops through the origin at each Riemann zero"},
 			{Value: "hopf", Desc: "The Hopf fibration: nested tori of linked circles; Enter links two"},
 			{Value: "tesseract", Desc: "A tesseract and the other 4D polytopes, rotating in 4D"},
+			{Value: "ripple", Desc: "Water drops into a 2D surface-wave simulation — type faster for more drops, Enter drops a big one"},
 			{Value: "trivia", Desc: "Show or hide notes on what the scene is showing"},
 		},
 	},

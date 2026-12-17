@@ -803,7 +803,8 @@ type HostStatusView struct {
 }
 
 type hostStatusResponse struct {
-	Hosts []HostStatusView `json:"hosts"`
+	Results []HostStatusView `json:"results"`
+	Hosts   []HostStatusView `json:"hosts"`
 }
 
 // handleHostsStatus lets the PWA batch-check live online/offline status of its saved hosts
@@ -838,6 +839,11 @@ func (s *Server) handleHostsStatus(w http.ResponseWriter, r *http.Request) {
 	for _, item := range req.Hosts {
 		tid := strings.TrimSpace(item.TunnelID)
 		if !ValidTunnelID(tid) {
+			out = append(out, HostStatusView{
+				TunnelID: tid,
+				Status:   "invalid",
+				Online:   false,
+			})
 			continue
 		}
 		v := HostStatusView{
@@ -845,7 +851,7 @@ func (s *Server) handleHostsStatus(w http.ResponseWriter, r *http.Request) {
 			Status:   "offline",
 			Online:   false,
 		}
-		if t, exists := s.tunnels[tid]; exists && relaySecretMatches(t.clientSecret, item.Token) {
+		if t, exists := s.tunnels[tid]; exists && relaySecretMatches(t.clientSecret, strings.TrimSpace(item.Token)) {
 			v.HostName = t.hostName
 			v.PeerName = t.peerName
 			v.DXHVersion = sanitizePrintableASCII(t.dxhVersion, 32)
@@ -869,5 +875,5 @@ func (s *Server) handleHostsStatus(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(hostStatusResponse{Hosts: out})
+	_ = json.NewEncoder(w).Encode(hostStatusResponse{Results: out, Hosts: out})
 }

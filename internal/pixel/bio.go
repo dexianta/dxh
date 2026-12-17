@@ -48,6 +48,7 @@ type bioScenes struct {
 	zeta       zetaBio
 	hopf       hopfBio
 	tesseract  tesseractBio
+	ripple     rippleBio
 }
 
 func (b *bioScenes) of(s Scene) bioScene {
@@ -96,6 +97,8 @@ func (b *bioScenes) of(s Scene) bioScene {
 		return &b.hopf
 	case SceneTesseract:
 		return &b.tesseract
+	case SceneRipple:
+		return &b.ripple
 	}
 	return nil
 }
@@ -105,7 +108,7 @@ func isBio(s Scene) bool {
 	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
 		SceneChromatin, SceneOrbital,
 		SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
-		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
+		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract, SceneRipple:
 		return true
 	}
 	return false
@@ -157,6 +160,8 @@ func bioToast(s Scene) (string, bool) {
 		return hopfToast, true
 	case SceneTesseract:
 		return tesseractToast, true
+	case SceneRipple:
+		return rippleToast, true
 	}
 	return "", false
 }
@@ -207,6 +212,8 @@ func bioAnimated(s Scene) bool {
 		return hopfAnimated
 	case SceneTesseract:
 		return tesseractAnimated
+	case SceneRipple:
+		return rippleAnimated
 	}
 	return false
 }

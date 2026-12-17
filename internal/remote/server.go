@@ -369,8 +369,8 @@ func (s *Server) pageCSP(r *http.Request) string {
 		// Older Safari doesn't treat ws(s): as covered by 'self'.
 		connect += " wss://" + host + " ws://" + host
 	}
-	// Allow direct Tailscale MagicDNS WSS connections for Tailscale-first routing.
-	connect += " wss://*.ts.net:* wss://*.ts.net"
+	// Allow direct Tailscale MagicDNS WSS and HTTPS health probes for Tailscale-first routing.
+	connect += " wss://*.ts.net:* wss://*.ts.net https://*.ts.net:* https://*.ts.net"
 	// 'self' covers the page's own script files (the QR scanner loads /jsqr.min.js on demand);
 	// inline scripts are allowed only by hash.
 	scripts := "'self'"
@@ -929,8 +929,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 	sendQ := newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes)
 	revokeCh := make(chan []byte, 1)
 
-	hostName, hostOnline, ok := s.attachClient(tunnelID, authMsg.Token, cid, authMsg.E2E, sendQ, revokeCh, cancel)
-	if !ok {
+	if _, _, attached := s.attachClient(tunnelID, authMsg.Token, cid, authMsg.E2E, sendQ, revokeCh, cancel); !attached {
 		// Tell the phone which failure this is: an unknown tunnel just means the dxh host is
 		// offline/restarting (the same link works again once it re-registers), while a known
 		// tunnel with a wrong secret means the link was rotated or revoked.
@@ -1000,15 +999,6 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	sendQ.PushJSON(ClientEnvelope{
-		Type:       "auth_ok",
-		TunnelID:   tunnelID,
-		HostName:   hostName,
-		DXHVersion: core.Version,
-		Online:     hostOnline,
-		E2E:        authMsg.E2E,
-	}, "")
-
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
@@ -1042,6 +1032,16 @@ func (s *Server) attachClient(tunnelID, token, cid string, e2e bool, sendQ *boun
 	if len(t.clients) >= maxClientsPerTunnel {
 		return "", false, false
 	}
+	// Enqueue auth_ok BEFORE exposing this client to the host (t.clients + client_joined)
+	// so auth_ok is strictly guaranteed to precede the host's initial state_sync frame.
+	sendQ.PushJSON(ClientEnvelope{
+		Type:       "auth_ok",
+		TunnelID:   tunnelID,
+		HostName:   t.hostName,
+		DXHVersion: core.Version,
+		Online:     t.hostOnline,
+		E2E:        e2e,
+	}, "")
 	t.clients[cid] = &tunnelClient{
 		id:       cid,
 		e2e:      e2e,

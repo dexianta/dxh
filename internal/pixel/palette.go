@@ -638,6 +638,12 @@ const (
 	matRocketSunGlow    // rocket: the sun's glow on the limb
 	matRocketSun        // rocket: the sun's disc at the limb
 	matRocketCity       // rocket: city lights on the night side
+	matRippleDeep       // ripple: shaded wave trough
+	matRippleMid        // ripple: mid-slope water curvature
+	matRippleCyan       // ripple: lit wave flank
+	matRippleCrest      // ripple: bright ripple crest
+	matRippleGlint      // ripple: moonlight specular glint on crest
+	matRippleDrop       // ripple: falling water droplet & splash beads
 
 	matCount
 )
@@ -1281,6 +1287,12 @@ var pixelPaletteDark = [matCount][3]string{
 	matRocketSunGlow:    {"#FFC870", "#FFC870", "#FFC870"},
 	matRocketSun:        {"#FFF4D8", "#FFF4D8", "#FFF4D8"},
 	matRocketCity:       {"#C9A25A", "#C9A25A", "#C9A25A"},
+	matRippleDeep:       {"#1B314A", "#1B314A", "#1B314A"},
+	matRippleMid:        {"#2D5275", "#2D5275", "#2D5275"},
+	matRippleCyan:       {"#4B7FA3", "#4B7FA3", "#4B7FA3"},
+	matRippleCrest:      {"#7EB4D4", "#7EB4D4", "#7EB4D4"},
+	matRippleGlint:      {"#CFE8F7", "#CFE8F7", "#CFE8F7"},
+	matRippleDrop:       {"#A9D5EC", "#A9D5EC", "#A9D5EC"},
 }
 
 // shadeHex scales a #RRGGBB colour's channels by f (f < 1 darkens).
