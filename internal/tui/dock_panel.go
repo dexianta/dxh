@@ -23,13 +23,22 @@ type dockItemKind int
 const (
 	dockItemBgTask dockItemKind = iota
 	dockItemSubagent
+	dockItemChildTask
 )
 
 type dockItem struct {
-	Kind     dockItemKind
-	Key      string
-	BgTask   core.BgTaskInfo
-	Subagent core.SubagentInfo
+	Kind      dockItemKind
+	Key       string
+	BgTask    core.BgTaskInfo
+	Subagent  core.SubagentInfo
+	ChildTask manager.TaskSnapshot
+}
+
+type dockRowHit struct {
+	y           int
+	kind        dockItemKind
+	childTaskID string
+	itemIndex   int
 }
 
 type dockDetailLoadedMsg struct {
@@ -38,7 +47,22 @@ type dockDetailLoadedMsg struct {
 	err   string
 }
 
+func (m *Model) childTasksOf(parentID string) []manager.TaskSnapshot {
+	if m.mgr == nil || parentID == "" {
+		return nil
+	}
+	return childTasksForParent(m.mgr.SortedSnapshots(), parentID)
+}
+
+func (m *Model) dockInspectItems(snap manager.TaskSnapshot) []dockItem {
+	return dockInspectItemsWithChildren(snap, m.childTasksOf(snap.Task.ID))
+}
+
 func dockInspectItems(snap manager.TaskSnapshot) []dockItem {
+	return dockInspectItemsWithChildren(snap, nil)
+}
+
+func dockInspectItemsWithChildren(snap manager.TaskSnapshot, children []manager.TaskSnapshot) []dockItem {
 	var out []dockItem
 	for _, bt := range snap.BgTasks {
 		key := "bg:" + bt.ID
@@ -51,6 +75,15 @@ func dockInspectItems(snap manager.TaskSnapshot) []dockItem {
 			BgTask: bt,
 		})
 	}
+	var needsInputChildren, runningChildren []manager.TaskSnapshot
+	for _, ch := range children {
+		switch ch.Task.State {
+		case core.StateNeedsInput:
+			needsInputChildren = append(needsInputChildren, ch)
+		case core.StateRunning:
+			runningChildren = append(runningChildren, ch)
+		}
+	}
 	var runningSubs, otherSubs []core.SubagentInfo
 	for _, s := range snap.Subagents {
 		if s.Status == "running" {
@@ -59,8 +92,17 @@ func dockInspectItems(snap manager.TaskSnapshot) []dockItem {
 			otherSubs = append(otherSubs, s)
 		}
 	}
+	// Keep the exact same order as renderSubagentsDock:
+	// 1. child tasks needing input, 2. running native subagents, 3. running child tasks.
+	for _, ch := range needsInputChildren {
+		out = append(out, dockItem{
+			Kind:      dockItemChildTask,
+			Key:       "child:" + ch.Task.ID,
+			ChildTask: ch,
+		})
+	}
 	subs := runningSubs
-	if len(subs) == 0 && len(out) == 0 {
+	if len(subs) == 0 && len(out) == 0 && len(runningChildren) == 0 {
 		subs = otherSubs
 	}
 	for _, s := range subs {
@@ -74,11 +116,39 @@ func dockInspectItems(snap manager.TaskSnapshot) []dockItem {
 			Subagent: s,
 		})
 	}
+	for _, ch := range runningChildren {
+		out = append(out, dockItem{
+			Kind:      dockItemChildTask,
+			Key:       "child:" + ch.Task.ID,
+			ChildTask: ch,
+		})
+	}
 	return out
 }
 
+func (m *Model) jumpToTask(taskID string) tea.Cmd {
+	m.mode = modeChat
+	m.sidebarFocused = false
+	if taskID == "" || taskID == m.activeTaskID {
+		return nil
+	}
+	m.setActiveTask(taskID)
+	if m.mgr != nil {
+		if s, ok := m.mgr.Snapshot(taskID); ok {
+			key := sessionKeyFor(s.Task.ActiveHarness, s.NativeID, s.Task.ID)
+			seenAt := time.Now()
+			if s.LastMessageAt.After(seenAt) {
+				seenAt = s.LastMessageAt
+			}
+			m.mgr.MarkSessionSeen(key, seenAt)
+			return tea.Batch(m.syncHistoryCmd(taskID, false, false), m.ensureGitStatusCmd(s.Task.Cwd))
+		}
+	}
+	return m.syncHistoryCmd(taskID, false, false)
+}
+
 func (m *Model) openDockInspect(snap manager.TaskSnapshot, cursor int) tea.Cmd {
-	items := dockInspectItems(snap)
+	items := m.dockInspectItems(snap)
 	if len(items) == 0 {
 		return nil
 	}
@@ -100,7 +170,8 @@ func (m *Model) openDockInspect(snap manager.TaskSnapshot, cursor int) tea.Cmd {
 
 func (m *Model) loadDockDetailCmd(item dockItem) tea.Cmd {
 	key := item.Key
-	if item.Kind == dockItemBgTask {
+	switch item.Kind {
+	case dockItemBgTask:
 		logPath := item.BgTask.LogPath
 		if logPath == "" {
 			return nil
@@ -112,6 +183,8 @@ func (m *Model) loadDockDetailCmd(item dockItem) tea.Cmd {
 			}
 			return dockDetailLoadedMsg{key: key, lines: lines}
 		}
+	case dockItemChildTask:
+		return nil
 	}
 	trPath := item.Subagent.Transcript
 	if trPath == "" {
@@ -329,7 +402,7 @@ func (m *Model) updateDockInspect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.mode = modeChat
 		return m, nil
 	}
-	items := dockInspectItems(snap)
+	items := m.dockInspectItems(snap)
 	if len(items) == 0 {
 		m.mode = modeChat
 		return m, nil
@@ -366,7 +439,17 @@ func (m *Model) updateDockInspect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.dockScroll = max(0, m.dockScroll-2)
 		}
 		return m, nil
-	case "enter", " ":
+	case "enter":
+		if it := items[m.dockCursor]; it.Kind == dockItemChildTask && it.ChildTask.Task.ID != "" {
+			return m, m.jumpToTask(it.ChildTask.Task.ID)
+		}
+		m.dockExpanded = !m.dockExpanded
+		if m.dockExpanded {
+			m.dockScroll = 0
+			return m, m.loadDockDetailCmd(items[m.dockCursor])
+		}
+		return m, nil
+	case " ":
 		m.dockExpanded = !m.dockExpanded
 		if m.dockExpanded {
 			m.dockScroll = 0
@@ -384,6 +467,9 @@ func (m *Model) updateDockInspect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.loadDockDetailCmd(items[m.dockCursor])
 	case "o":
 		it := items[m.dockCursor]
+		if it.Kind == dockItemChildTask && it.ChildTask.Task.ID != "" {
+			return m, m.jumpToTask(it.ChildTask.Task.ID)
+		}
 		target := ""
 		if it.Kind == dockItemBgTask && it.BgTask.LogPath != "" {
 			target = "file://" + it.BgTask.LogPath
@@ -403,7 +489,8 @@ func (m *Model) updateDockInspect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "c":
 		it := items[m.dockCursor]
 		var toCopy string
-		if it.Kind == dockItemBgTask {
+		switch it.Kind {
+		case dockItemBgTask:
 			if it.BgTask.FullCommand != "" {
 				toCopy = it.BgTask.FullCommand
 			} else {
@@ -412,7 +499,16 @@ func (m *Model) updateDockInspect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if lines := m.dockLogs[it.Key]; len(lines) > 0 {
 				toCopy += "\n\n--- log tail ---\n" + strings.Join(lines, "\n")
 			}
-		} else {
+		case dockItemChildTask:
+			ch := it.ChildTask
+			if full, ok := m.mgr.Snapshot(ch.Task.ID); ok {
+				ch = full
+			}
+			toCopy = fmt.Sprintf("%s (%s · %s): %s", ch.Task.Name, ch.Task.ActiveHarness, ch.Task.State, childTaskActivity(ch))
+			if preview := childTaskPreviewLines(ch); len(preview) > 0 {
+				toCopy += "\n\n" + strings.Join(preview, "\n")
+			}
+		default:
 			toCopy = it.Subagent.Role + ": " + it.Subagent.Activity
 		}
 		if err := clipboardWriter(toCopy); err != nil {
@@ -425,15 +521,56 @@ func (m *Model) updateDockInspect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func childTaskPreviewLines(snap manager.TaskSnapshot) []string {
+	var out []string
+	for _, item := range snap.Timeline {
+		switch item.Kind {
+		case "user":
+			if txt := strings.TrimSpace(item.Text); txt != "" {
+				out = append(out, "┃ "+strings.SplitN(txt, "\n", 2)[0])
+			}
+		case "assistant":
+			if txt := strings.TrimSpace(item.Text); txt != "" {
+				out = append(out, "▸ "+strings.SplitN(txt, "\n", 2)[0])
+			}
+		case "tool":
+			if item.Tool != nil && item.Tool.Name != "" {
+				line := "● " + item.Tool.Name
+				if info := strings.TrimSpace(item.Tool.Info); info != "" {
+					line += " " + strings.SplitN(info, "\n", 2)[0]
+				}
+				out = append(out, line)
+			}
+		case "error":
+			if txt := strings.TrimSpace(item.Text); txt != "" {
+				out = append(out, "✗ "+strings.SplitN(txt, "\n", 2)[0])
+			}
+		}
+	}
+	if len(out) == 0 {
+		if u := strings.TrimSpace(snap.LastUser); u != "" {
+			out = append(out, "┃ "+strings.SplitN(u, "\n", 2)[0])
+		}
+		if a := strings.TrimSpace(snap.LastAssistant); a != "" {
+			out = append(out, "▸ "+strings.SplitN(a, "\n", 2)[0])
+		}
+	}
+	if len(out) > 24 {
+		out = out[len(out)-24:]
+	}
+	return out
+}
+
 func (m *Model) renderInlineDockPanel(width int) []string {
+	m.dockPanelRowHits = nil
 	snap, ok := m.mgr.Snapshot(m.activeTaskID)
 	if !ok {
 		return nil
 	}
-	items := dockInspectItems(snap)
+	items := m.dockInspectItems(snap)
 	if len(items) == 0 {
 		return []string{
-			"  " + styleMuted.Render("All background tasks & subagents finished — press Esc or ↑ to return"),
+			"  " + styleMuted.Render(truncateDisplay("All background tasks & subagents finished — press Esc or ↑ to return", max(10, width-4))),
 		}
 	}
 	if m.dockCursor >= len(items) {
@@ -443,8 +580,12 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 		m.dockCursor = 0
 	}
 
+	now := m.currentNow()
 	spin := spinnerFrames[m.spinnerIdx]
 	maxPanelLines := min(18, max(8, m.height/2))
+	if m.inlinePanelMaxRows > 0 && maxPanelLines > m.inlinePanelMaxRows {
+		maxPanelLines = max(4, m.inlinePanelMaxRows)
+	}
 
 	// Title row
 	bgCount := len(snap.BgTasks)
@@ -452,7 +593,7 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 	var titleText string
 	switch {
 	case bgCount > 0 && subCount > 0:
-		titleText = fmt.Sprintf("%d background · %d subagent", bgCount, subCount)
+		titleText = fmt.Sprintf("%d background · %d %s", bgCount, subCount, pluralizeWord(subCount, "subagent", "subagents"))
 	case bgCount == 1:
 		titleText = "1 background task"
 	case bgCount > 1:
@@ -462,9 +603,30 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 	default:
 		titleText = fmt.Sprintf("%d subagents", subCount)
 	}
-	leftHead := "  " + styleRunBadge.Render(spin+" "+titleText)
-	hint := styleDim.Render("↑ back · ↑↓ pick · PgUp/Dn log · o open · c copy · Esc close")
-	if width < 96 {
+	allNeedsInput := bgCount == 0 && len(items) > 0
+	for _, it := range items {
+		if it.Kind != dockItemChildTask || it.ChildTask.Task.State != core.StateNeedsInput {
+			allNeedsInput = false
+			break
+		}
+	}
+	headStyle := styleRunBadge
+	headIcon := spin
+	if allNeedsInput {
+		headStyle = styleWarnBadge
+		headIcon = "▲"
+	}
+	leftHead := "  " + headStyle.Render(truncateDisplay(headIcon+" "+titleText, max(8, width-4)))
+	selIsChild := items[m.dockCursor].Kind == dockItemChildTask
+	var hint string
+	switch {
+	case selIsChild && width >= 96:
+		hint = styleDim.Render("↑ back · ↑↓ pick · Enter jump · c copy · Esc close")
+	case selIsChild:
+		hint = styleDim.Render("↑ back · Enter jump · Esc")
+	case width >= 96:
+		hint = styleDim.Render("↑ back · ↑↓ pick · PgUp/Dn log · o open · c copy · Esc close")
+	default:
 		hint = styleDim.Render("↑ back · PgUp/Dn log · o open · Esc")
 	}
 	headRow := leftHead
@@ -505,8 +667,9 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 		if selected {
 			bar = bg(styleSelectBar).Render("▌")
 		}
-		var glyph, primary, meta string
-		if it.Kind == dockItemBgTask {
+		var glyph, primary, meta, badgeStr string
+		switch it.Kind {
+		case dockItemBgTask:
 			glyph = bg(styleRunBadge).Render("◷")
 			if it.BgTask.Summary != "" {
 				primary = it.BgTask.Summary + " · " + strings.Join(strings.Fields(it.BgTask.Command), " ")
@@ -514,9 +677,35 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 				primary = strings.Join(strings.Fields(it.BgTask.Command), " ")
 			}
 			if !it.BgTask.UpdatedAt.IsZero() {
-				meta = formatRelativeTime(it.BgTask.UpdatedAt, time.Now())
+				meta = formatRelativeTime(it.BgTask.UpdatedAt, now)
 			}
-		} else {
+		case dockItemChildTask:
+			ch := it.ChildTask
+			glyph = stateGlyphBg(ch.Task.State, spin, selected)
+			name := strings.Join(strings.Fields(ch.Task.Name), " ")
+			if name == "" {
+				name = ch.Task.ID
+			}
+			primary = name
+			if act := childTaskActivity(ch); act != "" {
+				primary += " · " + act
+			}
+			if h := string(ch.Task.ActiveHarness); h != "" {
+				badgeStr = sp(1) + bg(harnessStyle(ch.Task.ActiveHarness)).Render(h)
+			}
+			el := childTaskElapsed(ch, now)
+			if ch.Task.State == core.StateNeedsInput {
+				if el != "" {
+					meta = "needs input · " + el
+				} else {
+					meta = "needs input"
+				}
+			} else if el != "" {
+				meta = el
+			} else {
+				meta = string(ch.Task.State)
+			}
+		default:
 			glyph = bg(styleRunBadge).Render("◈")
 			primary = it.Subagent.Role
 			if primary == "" {
@@ -530,18 +719,45 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 		metaStr := ""
 		metaW := 0
 		if meta != "" {
-			metaStr = sp(2) + bg(styleDim).Render(meta)
+			metaStyle := styleDim
+			if it.Kind == dockItemChildTask && it.ChildTask.Task.State == core.StateNeedsInput {
+				metaStyle = styleWarnBadge
+			}
+			metaStr = sp(2) + bg(metaStyle).Render(meta)
 			metaW = lipgloss.Width(metaStr)
 		}
-		avail := max(10, width-8-metaW)
+		badgeW := lipgloss.Width(badgeStr)
+		avail := width - 8 - metaW - badgeW
+		if avail < 8 && metaW > 0 {
+			metaStr = ""
+			metaW = 0
+			avail = width - 8 - badgeW
+		}
+		if avail < 6 && badgeW > 0 {
+			badgeStr = ""
+			badgeW = 0
+			avail = width - 8
+		}
+		if avail < 4 {
+			avail = 4
+		}
 		lblStyle := styleText
 		if selected {
 			lblStyle = styleSelectName
 		}
-		row := sp(1) + bar + sp(1) + glyph + sp(1) + bg(lblStyle).Render(truncateDisplay(primary, avail)) + metaStr
+		row := sp(1) + bar + sp(1) + glyph + sp(1) + bg(lblStyle).Render(truncateDisplay(primary, avail)) + badgeStr + metaStr
 		if rem := width - lipgloss.Width(row) - 1; rem > 0 {
 			row += sp(rem)
 		}
+		if lipgloss.Width(row) > width {
+			row = clipANSIWidth(row, width)
+		}
+		m.dockPanelRowHits = append(m.dockPanelRowHits, dockRowHit{
+			y:           len(out),
+			kind:        it.Kind,
+			childTaskID: it.ChildTask.Task.ID,
+			itemIndex:   i,
+		})
 		out = append(out, row)
 	}
 
@@ -554,7 +770,8 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 	out = append(out, "  "+styleDivider.Render(strings.Repeat("─", max(10, width-4))))
 
 	detailW := max(16, width-6)
-	if sel.Kind == dockItemBgTask {
+	switch sel.Kind {
+	case dockItemBgTask:
 		bt := sel.BgTask
 		// Metadata line: short task ID + clickable log path link
 		shortID := bt.ID
@@ -566,7 +783,7 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 			metaParts = append(metaParts, styleMuted.Render("Task "+shortID))
 		}
 		if !bt.UpdatedAt.IsZero() {
-			metaParts = append(metaParts, styleDim.Render("updated "+formatRelativeTime(bt.UpdatedAt, time.Now())))
+			metaParts = append(metaParts, styleDim.Render("updated "+formatRelativeTime(bt.UpdatedAt, now)))
 		}
 		if bt.LogPath != "" {
 			logLabel := filepath.Base(bt.LogPath)
@@ -578,7 +795,7 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 			}
 		}
 		if len(metaParts) > 0 {
-			out = append(out, "  "+strings.Join(metaParts, styleDim.Render(" · ")))
+			out = append(out, clipANSIWidth("  "+strings.Join(metaParts, styleDim.Render(" · ")), width))
 		}
 
 		// Command preview (full command wrapped up to 3 lines)
@@ -606,9 +823,9 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 			case logErr != "":
 				out = append(out, "  "+styleError.Render(truncateDisplay("Log error: "+logErr, detailW)))
 			case bt.LogPath == "":
-				out = append(out, "  "+styleDim.Render("(no log file reported for this task)"))
+				out = append(out, "  "+styleDim.Render(truncateDisplay("(no log file reported for this task)", detailW)))
 			case len(logLines) == 0:
-				out = append(out, "  "+styleDim.Render("(no output yet — waiting for command output…)"))
+				out = append(out, "  "+styleDim.Render(truncateDisplay("(no output yet — waiting for command output…)", detailW)))
 			default:
 				// Wrap long log lines cleanly, then slice from bottom using m.dockScroll.
 				var wrapped []string
@@ -630,7 +847,72 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 				}
 			}
 		}
-	} else {
+	case dockItemChildTask:
+		ch := sel.ChildTask
+		if full, ok := m.mgr.Snapshot(ch.Task.ID); ok {
+			ch = full
+		}
+		var metaParts []string
+		if name := strings.Join(strings.Fields(ch.Task.Name), " "); name != "" {
+			metaParts = append(metaParts, styleBold.Render(truncateDisplay(name, max(12, detailW/2))))
+		}
+		if h := string(ch.Task.ActiveHarness); h != "" {
+			metaParts = append(metaParts, harnessStyle(ch.Task.ActiveHarness).Render(h))
+		}
+		switch ch.Task.State {
+		case core.StateNeedsInput:
+			metaParts = append(metaParts, styleWarnBadge.Render("needs input"))
+		case core.StateRunning:
+			metaParts = append(metaParts, styleRunBadge.Render("running"))
+		case core.StateError:
+			metaParts = append(metaParts, styleErrBadge.Render("error"))
+		default:
+			metaParts = append(metaParts, styleMuted.Render(string(ch.Task.State)))
+		}
+		if el := childTaskElapsed(ch, now); el != "" {
+			metaParts = append(metaParts, styleDim.Render(el))
+		}
+		if ch.Task.Cwd != "" && width >= 88 {
+			metaParts = append(metaParts, styleDim.Render(truncateLeft(shortenPath(ch.Task.Cwd), max(12, width/4))))
+		}
+		if len(metaParts) > 0 {
+			out = append(out, clipANSIWidth("  "+strings.Join(metaParts, styleDim.Render(" · ")), width))
+		}
+		if act := strings.TrimSpace(childTaskActivity(ch)); act != "" {
+			actStyle := styleText
+			switch ch.Task.State {
+			case core.StateNeedsInput:
+				actStyle = styleWarnBadge
+			case core.StateError:
+				actStyle = styleErrBadge
+			}
+			actLines := wrapPlain(act, detailW)
+			if len(actLines) > 2 {
+				actLines = actLines[:2]
+				actLines[1] = truncateDisplay(actLines[1], max(6, detailW-1)) + "…"
+			}
+			for _, al := range actLines {
+				out = append(out, "  "+actStyle.Render(al))
+			}
+		}
+		remLines := maxPanelLines - len(out)
+		if remLines >= 2 {
+			preview := childTaskPreviewLines(ch)
+			if len(preview) > 0 {
+				maxScroll := max(0, len(preview)-remLines)
+				if m.dockScroll > maxScroll {
+					m.dockScroll = maxScroll
+				}
+				end := len(preview) - m.dockScroll
+				start := max(0, end-remLines)
+				for _, pl := range preview[start:end] {
+					out = append(out, "  "+styleQuoteBar.Render("│ ")+styleMuted.Render(truncateDisplay(pl, detailW)))
+				}
+			} else {
+				out = append(out, "  "+styleDim.Render(truncateDisplay("Press Enter to jump directly into this session", detailW)))
+			}
+		}
+	default:
 		sub := sel.Subagent
 		var metaParts []string
 		if sub.Role != "" {
@@ -643,10 +925,10 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 			metaParts = append(metaParts, styleRunBadge.Render(sub.Status))
 		}
 		if !sub.UpdatedAt.IsZero() {
-			metaParts = append(metaParts, styleDim.Render("updated "+formatRelativeTime(sub.UpdatedAt, time.Now())))
+			metaParts = append(metaParts, styleDim.Render("updated "+formatRelativeTime(sub.UpdatedAt, now)))
 		}
 		if len(metaParts) > 0 {
-			out = append(out, "  "+strings.Join(metaParts, styleDim.Render(" · ")))
+			out = append(out, clipANSIWidth("  "+strings.Join(metaParts, styleDim.Render(" · ")), width))
 		}
 		if act := strings.TrimSpace(sub.Activity); act != "" {
 			for _, al := range wrapPlain(act, detailW) {
@@ -673,4 +955,11 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 	}
 
 	return out
+}
+
+func pluralizeWord(n int, singular, plural string) string {
+	if n == 1 {
+		return singular
+	}
+	return plural
 }

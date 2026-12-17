@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -1172,75 +1173,352 @@ func shouldShowSubagents(subs []core.SubagentInfo) bool {
 	return countRunningSubagents(subs) > 0
 }
 
+// isChildTaskActive reports whether a cross-harness child task should keep the
+// below-composer sub-agent dock visible.
+func isChildTaskActive(s manager.TaskSnapshot) bool {
+	return s.Task.State == core.StateRunning || s.Task.State == core.StateNeedsInput
+}
+
+// countActiveChildTasks summarizes child task states for the sub-agent dock.
+func countActiveChildTasks(children []manager.TaskSnapshot) (running, needsInput, done int) {
+	for _, ch := range children {
+		switch ch.Task.State {
+		case core.StateRunning:
+			running++
+		case core.StateNeedsInput:
+			needsInput++
+		default:
+			done++
+		}
+	}
+	return running, needsInput, done
+}
+
+func shouldShowSubagentsDock(subs []core.SubagentInfo, children []manager.TaskSnapshot) bool {
+	if countRunningSubagents(subs) > 0 {
+		return true
+	}
+	running, needsInput, _ := countActiveChildTasks(children)
+	return running+needsInput > 0
+}
+
+// childTasksForParent collects all non-archived descendant tasks of parentID via
+// ParentTaskID links, skipping cycles, ordered by attention priority then recency.
+func childTasksForParent(snaps []manager.TaskSnapshot, parentID string) []manager.TaskSnapshot {
+	if parentID == "" || len(snaps) == 0 {
+		return nil
+	}
+	byParent := make(map[string][]manager.TaskSnapshot)
+	for _, s := range snaps {
+		if s.Task.Archived || s.Task.ID == "" || s.Task.ParentTaskID == "" {
+			continue
+		}
+		byParent[s.Task.ParentTaskID] = append(byParent[s.Task.ParentTaskID], s)
+	}
+	if len(byParent[parentID]) == 0 {
+		return nil
+	}
+
+	visited := map[string]bool{parentID: true}
+	queue := []string{parentID}
+	var out []manager.TaskSnapshot
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, ch := range byParent[cur] {
+			if visited[ch.Task.ID] {
+				continue
+			}
+			visited[ch.Task.ID] = true
+			out = append(out, ch)
+			queue = append(queue, ch.Task.ID)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		pi, pj := out[i].Task.State.Priority(), out[j].Task.State.Priority()
+		if pi != pj {
+			return pi < pj
+		}
+		ti := out[i].LastMessageAt
+		if ti.IsZero() {
+			ti = out[i].Task.UpdatedAt
+		}
+		tj := out[j].LastMessageAt
+		if tj.IsZero() {
+			tj = out[j].Task.UpdatedAt
+		}
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return out[i].Task.ID < out[j].Task.ID
+	})
+	return out
+}
+
+func childTaskActivity(ch manager.TaskSnapshot) string {
+	singleLine := func(s string) string {
+		return strings.Join(strings.Fields(s), " ")
+	}
+	switch ch.Task.State {
+	case core.StateNeedsInput:
+		if ch.PendingInput != nil {
+			if title := singleLine(ch.PendingInput.Title); title != "" {
+				return "waiting: " + title
+			}
+			if len(ch.PendingInput.Questions) > 0 {
+				if q := singleLine(ch.PendingInput.Questions[0].Question); q != "" {
+					return "waiting: " + q
+				}
+			}
+			if det := singleLine(ch.PendingInput.Details); det != "" {
+				return "waiting: " + det
+			}
+		}
+		if note := singleLine(ch.Task.AttentionNote); note != "" {
+			return "waiting: " + note
+		}
+		return "waiting for input"
+	case core.StateError:
+		if note := singleLine(ch.Task.AttentionNote); note != "" {
+			return "error: " + note
+		}
+		if act := formatCompactActivity(ch.LastActivity); act != "" {
+			return act
+		}
+		return "error"
+	case core.StateRunning:
+		if act := formatCompactActivity(ch.LastActivity); act != "" {
+			return act
+		}
+		if th := singleLine(ch.LatestThought); th != "" {
+			return "✦ " + th
+		}
+		return "✦ working…"
+	default:
+		if sum := singleLine(ch.Summary); sum != "" {
+			return sum
+		}
+		if act := formatCompactActivity(ch.LastActivity); act != "" {
+			return act
+		}
+		return "done"
+	}
+}
+
+func childTaskElapsed(ch manager.TaskSnapshot, now time.Time) string {
+	if ch.Task.State == core.StateRunning || (ch.Task.State == core.StateNeedsInput && !ch.RunningSince.IsZero()) {
+		start := ch.RunningSince
+		if start.IsZero() {
+			start = ch.Task.UpdatedAt
+		}
+		if start.IsZero() {
+			start = ch.Task.CreatedAt
+		}
+		return formatElapsed(start, now)
+	}
+	if !ch.LastMessageAt.IsZero() {
+		return formatRelativeTime(ch.LastMessageAt, now)
+	}
+	if !ch.Task.UpdatedAt.IsZero() {
+		return formatRelativeTime(ch.Task.UpdatedAt, now)
+	}
+	return ""
+}
+
+type subagentDockRow struct {
+	isChild bool
+	sub     core.SubagentInfo
+	child   manager.TaskSnapshot
+}
+
 func renderSubagentsTree(subs []core.SubagentInfo, width int, spinnerChar string, maxRows int) []string {
-	var running []core.SubagentInfo
+	lines, _ := renderSubagentsDock(subs, nil, width, spinnerChar, maxRows, time.Now(), 0)
+	return lines
+}
+
+func renderSubagentsDock(subs []core.SubagentInfo, children []manager.TaskSnapshot, width int, spinnerChar string, maxRows int, now time.Time, baseItemIdx int) ([]string, []dockRowHit) {
+	var runningSubs []core.SubagentInfo
 	doneCount := 0
 	for _, s := range subs {
 		switch s.Status {
 		case "running":
-			running = append(running, s)
+			runningSubs = append(runningSubs, s)
 		case "done":
 			doneCount++
 		}
 	}
-	if len(running) == 0 {
-		return nil
+	var needsInputChildren, runningChildren []manager.TaskSnapshot
+	for _, ch := range children {
+		switch ch.Task.State {
+		case core.StateNeedsInput:
+			needsInputChildren = append(needsInputChildren, ch)
+		case core.StateRunning:
+			runningChildren = append(runningChildren, ch)
+		default:
+			doneCount++
+		}
+	}
+	activeTotal := len(needsInputChildren) + len(runningSubs) + len(runningChildren)
+	if activeTotal == 0 {
+		return nil, nil
 	}
 
-	// Only render actively running subagents (completed subagents are hidden to keep the UI calm).
+	// Build unified active list in the exact order used by dockInspectItems:
+	// 1. child tasks needing input, 2. running native subagents, 3. running child tasks.
+	active := make([]subagentDockRow, 0, activeTotal)
+	for _, ch := range needsInputChildren {
+		active = append(active, subagentDockRow{isChild: true, child: ch})
+	}
+	for _, s := range runningSubs {
+		active = append(active, subagentDockRow{sub: s})
+	}
+	for _, ch := range runningChildren {
+		active = append(active, subagentDockRow{isChild: true, child: ch})
+	}
+
+	// Only render actively running / needs-input subagents (completed ones fold into header count).
 	if maxRows < 0 {
 		maxRows = 8
 	}
-	var visible []core.SubagentInfo
+	var visible []subagentDockRow
 	if maxRows > 0 {
-		visible = append(visible, running...)
+		visible = active
 		if len(visible) > maxRows {
 			visible = visible[:maxRows]
 		}
 	}
 
-	lead := styleRunBadge.Render(spinnerChar)
+	runningTotal := len(runningSubs) + len(runningChildren)
+	needsInputTotal := len(needsInputChildren)
 	noun := "subagents"
-	if len(running) == 1 {
+	if activeTotal == 1 {
 		noun = "subagent"
 	}
-	var title string
-	if doneCount > 0 {
-		title = fmt.Sprintf("%d %s active (%d done)", len(running), noun, doneCount)
+
+	var lead, title string
+	var titleStyle lipgloss.Style
+	if runningTotal > 0 {
+		lead = styleRunBadge.Render(spinnerChar)
+		titleStyle = styleRunBadge
+		switch {
+		case needsInputTotal > 0 && doneCount > 0:
+			title = fmt.Sprintf("%d %s active (%d needs input, %d done)", activeTotal, noun, needsInputTotal, doneCount)
+		case needsInputTotal > 0:
+			title = fmt.Sprintf("%d %s active (%d needs input)", activeTotal, noun, needsInputTotal)
+		case doneCount > 0:
+			title = fmt.Sprintf("%d %s active (%d done)", activeTotal, noun, doneCount)
+		default:
+			title = fmt.Sprintf("%d %s active", activeTotal, noun)
+		}
 	} else {
-		title = fmt.Sprintf("%d %s active", len(running), noun)
+		lead = styleWarnBadge.Render("▲")
+		titleStyle = styleWarnBadge
+		verb := "need input"
+		if needsInputTotal == 1 {
+			verb = "needs input"
+		}
+		if doneCount > 0 {
+			title = fmt.Sprintf("%d %s %s (%d done)", needsInputTotal, noun, verb, doneCount)
+		} else {
+			title = fmt.Sprintf("%d %s %s", needsInputTotal, noun, verb)
+		}
 	}
-	title = styleRunBadge.Render(truncateDisplay(title, max(8, width-5)))
+	title = titleStyle.Render(truncateDisplay(title, max(8, width-5)))
 	headLine := fmt.Sprintf("  %s %s", lead, title)
 	if hint := styleDim.Render("  ↓ inspect"); lipgloss.Width(headLine)+lipgloss.Width(hint) <= width {
 		headLine += hint
 	}
 	out := []string{headLine}
+	hits := []dockRowHit{{y: 0, kind: dockItemSubagent, itemIndex: baseItemIdx}}
+
 	roleMax := max(12, width/3)
 	if limit := max(4, width-7); roleMax > limit {
 		roleMax = limit
 	}
-	for i, s := range visible {
+	for i, r := range visible {
 		branch := "    "
 		if i == 0 {
 			branch = "  " + styleDim.Render("└ ")
 		}
-		roleText := truncateDisplay(strings.Join(strings.Fields(s.Role), " "), roleMax)
-		glyph := styleRunBadge.Render(spinnerChar)
-		roleStyled := styleText.Render(roleText)
+		if !r.isChild {
+			s := r.sub
+			roleText := truncateDisplay(strings.Join(strings.Fields(s.Role), " "), roleMax)
+			glyph := styleRunBadge.Render(spinnerChar)
+			roleStyled := styleText.Render(roleText)
 
-		row := fmt.Sprintf("%s%s %s", branch, glyph, roleStyled)
-		act := formatCompactActivity(s.Activity)
-		if act == "" {
-			act = "✦ working…"
+			row := fmt.Sprintf("%s%s %s", branch, glyph, roleStyled)
+			act := formatCompactActivity(s.Activity)
+			if act == "" {
+				act = "✦ working…"
+			}
+			avail := width - lipgloss.Width(row) - 4
+			if avail >= 8 {
+				row += styleDim.Render(" · ") + styleMuted.Render(truncateDisplay(act, avail))
+			}
+			out = append(out, row)
+			hits = append(hits, dockRowHit{
+				y:         len(out) - 1,
+				kind:      dockItemSubagent,
+				itemIndex: baseItemIdx + i,
+			})
+			continue
 		}
-		avail := width - lipgloss.Width(row) - 4
-		if avail >= 8 {
-			row += styleDim.Render(" · ") + styleMuted.Render(truncateDisplay(act, avail))
+
+		ch := r.child
+		name := strings.Join(strings.Fields(ch.Task.Name), " ")
+		if name == "" {
+			name = ch.Task.ID
+		}
+		glyph := stateGlyph(ch.Task.State, spinnerChar)
+		prefix := branch + glyph + " "
+
+		badgeStr := ""
+		if h := string(ch.Task.ActiveHarness); h != "" {
+			badgeStr = " " + harnessStyle(ch.Task.ActiveHarness).Render(h)
+		}
+		elapsedStr := ""
+		if el := childTaskElapsed(ch, now); el != "" {
+			elapsedStr = "  " + styleDim.Render(el)
+		}
+		availName := width - lipgloss.Width(prefix) - lipgloss.Width(badgeStr) - lipgloss.Width(elapsedStr)
+		if availName < 6 && elapsedStr != "" {
+			elapsedStr = ""
+			availName = width - lipgloss.Width(prefix) - lipgloss.Width(badgeStr)
+		}
+		if availName < 6 && badgeStr != "" {
+			badgeStr = ""
+			availName = width - lipgloss.Width(prefix)
+		}
+		nameMax := max(12, width/3)
+		if nameMax > availName {
+			nameMax = max(1, availName)
+		}
+		row := prefix + styleText.Render(truncateDisplay(name, nameMax)) + badgeStr
+
+		act := childTaskActivity(ch)
+		availAct := width - lipgloss.Width(row) - lipgloss.Width(elapsedStr) - 3
+		if act != "" && availAct >= 6 {
+			actStyle := styleMuted
+			switch ch.Task.State {
+			case core.StateNeedsInput:
+				actStyle = styleWarnBadge
+			case core.StateError:
+				actStyle = styleErrBadge
+			}
+			row += styleDim.Render(" · ") + actStyle.Render(truncateDisplay(act, availAct))
+		}
+		if elapsedStr != "" && lipgloss.Width(row)+lipgloss.Width(elapsedStr) <= width {
+			row += elapsedStr
 		}
 		out = append(out, row)
+		hits = append(hits, dockRowHit{
+			y:           len(out) - 1,
+			kind:        dockItemChildTask,
+			childTaskID: ch.Task.ID,
+			itemIndex:   baseItemIdx + i,
+		})
 	}
-	return out
+	return out, hits
 }
 
 func renderBgTasksTree(tasks []core.BgTaskInfo, width int, spinnerChar string, maxRows int) []string {
