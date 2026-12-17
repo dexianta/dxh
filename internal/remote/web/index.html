@@ -2501,11 +2501,39 @@ html.kb-open .composer-wrap {
 
   let heartbeatTimer = null;
   let pongDeadlineTimer = null;
+  let connectSeq = 0;
+  let pendingAttempts = [];
+  let relayHeadStartTimer = null;
   let relayConnectTimer = null;
+
+  function detachAndCloseWS(ws) {
+    if (!ws) return;
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    try { ws.close(); } catch (_) {}
+  }
+
   function clearRelayConnectTimer() {
+    clearTimeout(relayHeadStartTimer);
+    relayHeadStartTimer = null;
     clearTimeout(relayConnectTimer);
     relayConnectTimer = null;
   }
+
+  function cancelPendingConnect() {
+    connectSeq++;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    clearRelayConnectTimer();
+    if (pendingAttempts.length > 0) {
+      const old = pendingAttempts;
+      pendingAttempts = [];
+      for (const a of old) detachAndCloseWS(a.ws);
+    }
+  }
+
   function stopHeartbeat() {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
@@ -2520,9 +2548,7 @@ html.kb-open .composer-wrap {
   // slow TCP FIN / CLOSING onclose callbacks (common after flight mode / network switches).
   function forceDropSocket(ws, opts) {
     const o = opts || {};
-    clearTimeout(directFallbackTimer);
-    directFallbackTimer = null;
-    clearRelayConnectTimer();
+    cancelPendingConnect();
     stopHeartbeat();
     clearDirectProbe();
     const target = ws || state.ws;
@@ -2530,11 +2556,7 @@ html.kb-open .composer-wrap {
       if (state.ws === target) {
         state.ws = null;
       }
-      target.onopen = null;
-      target.onmessage = null;
-      target.onerror = null;
-      target.onclose = null;
-      try { target.close(); } catch (_) {}
+      detachAndCloseWS(target);
     }
     const wasConnected = state.connected;
     state.connected = false;
@@ -2591,18 +2613,18 @@ html.kb-open .composer-wrap {
     clearTimeout(pongDeadlineTimer);
     pongDeadlineTimer = setTimeout(() => {
       if (state.ws === ws) {
-        forceDropSocket(ws);
+        forceDropSocket(ws, { quiet: true });
         state.directSkipUntil = 0;
         state.reconnectAttempt = 0;
         connect();
       }
-    }, timeoutMs || 10000);
+    }, timeoutMs || 6000);
   }
   function startHeartbeat() {
     stopHeartbeat();
     heartbeatTimer = setInterval(() => {
       if (state.connected && state.ws && state.ws.readyState === WebSocket.OPEN) {
-        sendPingProbe(10000);
+        sendPingProbe(6000);
       }
     }, 20000);
   }
@@ -2643,7 +2665,6 @@ html.kb-open .composer-wrap {
     return true;
   }
 
-  let directFallbackTimer = null;
   let directProbeWS = null;
   let directProbeTimer = null;
 
@@ -2653,11 +2674,7 @@ html.kb-open .composer-wrap {
     if (directProbeWS) {
       const p = directProbeWS;
       directProbeWS = null;
-      p.onopen = null;
-      p.onmessage = null;
-      p.onerror = null;
-      p.onclose = null;
-      try { p.close(); } catch (_) {}
+      detachAndCloseWS(p);
     }
   }
 
@@ -2998,10 +3015,33 @@ html.kb-open .composer-wrap {
     connect();
   }
 
+  function scheduleReconnect(wasConnected, droppedRoute, timeoutMsg) {
+    if (state.revoked) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      state.netOffline = true;
+      updateHostUI();
+      setBanner('Phone is offline — will reconnect when back online', false, true, true);
+      return;
+    }
+    state.reconnectAttempt++;
+    const cap = state.hostGone ? 12000 : 6000;
+    const delay = (state.reconnectAttempt === 1 && (wasConnected || droppedRoute === 'direct'))
+      ? 150
+      : Math.min(cap, 450 * Math.pow(1.5, Math.min(state.reconnectAttempt - 1, 8)));
+    const hName = formatHostName(state.hostName, tunnelId);
+    const msg = timeoutMsg || (state.hostGone
+      ? `${hName} is down — reconnecting automatically…`
+      : `Disconnected from ${hName} — reconnecting…`);
+    setBanner(msg, false, state.hostGone || state.reconnectAttempt >= 2, true);
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(connect, delay);
+  }
+
   function attachActiveSocket(ws, route) {
     state.ws = ws;
     state.connRoute = route;
     state.e2eEnabled = false;
+    markSocketAlive();
     let recvChain = Promise.resolve();
 
     ws.onmessage = ev => {
@@ -3048,83 +3088,17 @@ html.kb-open .composer-wrap {
       updateHostUI();
       updateComposerState();
       if (state.revoked) return;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        state.netOffline = true;
-        updateHostUI();
-        setBanner('Phone is offline — will reconnect when back online', false, true, true);
-        return;
-      }
-      // If a direct Tailscale connection just dropped (e.g. Tailscale toggled off),
-      // skip direct briefly so the immediate reconnect falls straight over to the relay.
-      // Conversely, if a relay connect failed before auth_ok, retry direct on next attempt!
       if (droppedRoute === 'direct') {
-        state.directSkipUntil = Date.now() + 15000;
+        state.directSkipUntil = Date.now() + 8000;
       } else if (droppedRoute === 'relay' && !wasConnected) {
         state.directSkipUntil = 0;
       }
-      state.reconnectAttempt++;
-      // While dxh itself is offline/restarting (e.g. /reload), keep retrying quietly: the
-      // same link works again as soon as it re-registers.
-      const cap = state.hostGone ? 15000 : 8000;
-      const delay = droppedRoute === 'direct'
-        ? 400
-        : Math.min(cap, 700 * Math.pow(1.5, Math.min(state.reconnectAttempt, 8)));
-      const hName = formatHostName(state.hostName, tunnelId);
-      setBanner(
-        state.hostGone ? `${hName} is down — reconnecting automatically…` : `Disconnected from ${hName} — reconnecting…`,
-        false,
-        state.hostGone || state.reconnectAttempt >= 2,
-        true
-      );
-      reconnectTimer = setTimeout(connect, delay);
-    };
-  }
-
-  function connectRelay() {
-    clearTimeout(directFallbackTimer);
-    directFallbackTimer = null;
-    clearRelayConnectTimer();
-    if (state.revoked || !tunnelId || !secret) return;
-    if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
-      return;
-    }
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsURL = `${proto}//${location.host}/ws/client?tunnel=${encodeURIComponent(tunnelId)}`;
-    let ws;
-    try {
-      ws = new WebSocket(wsURL);
-    } catch (_) {
-      state.reconnectAttempt++;
-      reconnectTimer = setTimeout(connect, Math.min(8000, 1000 * state.reconnectAttempt));
-      return;
-    }
-    state.wsDialStartedAt = Date.now();
-    attachActiveSocket(ws, 'relay');
-    updateHostUI();
-    // Guard against sockets wedged in CONNECTING or unauthenticated OPEN after flight mode / network switches.
-    relayConnectTimer = setTimeout(() => {
-      if (state.ws === ws && !state.connected && !state.revoked) {
-        forceDropSocket(ws, { quiet: true });
-        state.directSkipUntil = 0;
-        state.reconnectAttempt++;
-        const delay = Math.min(8000, 800 * Math.pow(1.5, Math.min(state.reconnectAttempt, 6)));
-        const hName = formatHostName(state.hostName, tunnelId);
-        setBanner(`Connection to ${hName} timed out — retrying…`, false, true, true);
-        reconnectTimer = setTimeout(connect, delay);
-      }
-    }, 8000);
-    ws.onopen = () => {
-      if (state.ws !== ws) return;
-      ws.send(JSON.stringify({ type: 'auth', token: deriveRelayAuthToken(secret), e2e: hasWebCrypto(), task_id: state.selectedTaskId || '' }));
+      scheduleReconnect(wasConnected, droppedRoute, '');
     };
   }
 
   function connect() {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-    clearTimeout(directFallbackTimer);
-    directFallbackTimer = null;
-    clearRelayConnectTimer();
+    cancelPendingConnect();
     clearDirectProbe();
     if (state.revoked) return;
     if (!tunnelId || !secret) {
@@ -3142,9 +3116,15 @@ html.kb-open .composer-wrap {
       return;
     }
     state.netOffline = false;
-    if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN && state.connected) {
       return;
     }
+    if (state.ws) {
+      const stale = state.ws;
+      state.ws = null;
+      detachAndCloseWS(stale);
+    }
+    state.wsDialStartedAt = Date.now();
     updateHostUI();
     const hName = formatHostName(state.hostName, tunnelId);
     setBanner(
@@ -3154,74 +3134,134 @@ html.kb-open .composer-wrap {
       state.reconnectAttempt > 0
     );
 
-    // Prioritize direct Tailscale WSS when known and not recently failed; fall back to relay quickly.
+    const mySeq = connectSeq;
+    let settled = false;
+    let relayStarted = false;
+
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const relayWSURL = `${proto}//${location.host}/ws/client?tunnel=${encodeURIComponent(tunnelId)}`;
     const directWSURL = buildDirectWSURL(state.directUrl, tunnelId);
-    if (directWSURL && Date.now() >= state.directSkipUntil) {
-      let settled = false;
-      let ws;
-      try {
-        ws = new WebSocket(directWSURL);
-      } catch (_) {
-        state.directSkipUntil = Date.now() + 30000;
-        connectRelay();
+    const tryDirect = !!(directWSURL && Date.now() >= state.directSkipUntil);
+
+    const finishLose = (attempt) => {
+      pendingAttempts = pendingAttempts.filter(a => a !== attempt);
+      detachAndCloseWS(attempt.ws);
+      if (settled || mySeq !== connectSeq) return;
+      if (attempt.route === 'direct') {
+        state.directSkipUntil = Date.now() + 12000;
+        if (!relayStarted) {
+          clearTimeout(relayHeadStartTimer);
+          relayHeadStartTimer = null;
+          startAttempt(relayWSURL, 'relay');
+          return;
+        }
+      }
+      if (relayStarted && pendingAttempts.length === 0) {
+        settled = true;
+        clearRelayConnectTimer();
+        state.wsDialStartedAt = 0;
+        updateHostUI();
+        if (attempt.route === 'relay') {
+          state.directSkipUntil = 0;
+        }
+        scheduleReconnect(false, attempt.route, '');
+      }
+    };
+
+    const win = (attempt, firstMsg) => {
+      if (settled || mySeq !== connectSeq) {
+        detachAndCloseWS(attempt.ws);
         return;
       }
-      state.ws = ws;
-      state.connRoute = 'direct';
-      state.wsDialStartedAt = Date.now();
+      settled = true;
+      clearRelayConnectTimer();
+      for (const other of pendingAttempts) {
+        if (other !== attempt) detachAndCloseWS(other.ws);
+      }
+      pendingAttempts = [];
+      state.wsDialStartedAt = 0;
+      attachActiveSocket(attempt.ws, attempt.route);
+      handleMessage(firstMsg);
+    };
 
-      const fallbackToRelay = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(directFallbackTimer);
-        directFallbackTimer = null;
-        if (state.ws === ws) {
-          state.ws = null;
-          state.connRoute = '';
+    const startAttempt = (wsURL, route) => {
+      if (settled || mySeq !== connectSeq) return;
+      if (route === 'relay') relayStarted = true;
+      let ws;
+      try {
+        ws = new WebSocket(wsURL);
+      } catch (_) {
+        if (route === 'direct') {
+          state.directSkipUntil = Date.now() + 15000;
+          if (!relayStarted) startAttempt(relayWSURL, 'relay');
+        } else if (pendingAttempts.length === 0) {
+          settled = true;
+          clearRelayConnectTimer();
+          state.wsDialStartedAt = 0;
+          updateHostUI();
+          scheduleReconnect(false, 'relay', '');
         }
-        ws.onopen = null;
-        ws.onmessage = null;
-        ws.onerror = null;
-        ws.onclose = null;
-        try { ws.close(); } catch (_) {}
-        state.directSkipUntil = Date.now() + 30000;
-        connectRelay();
-      };
-
-      directFallbackTimer = setTimeout(fallbackToRelay, 1400);
+        return;
+      }
+      const attempt = { ws, route };
+      pendingAttempts.push(attempt);
 
       ws.onopen = () => {
-        if (settled || state.ws !== ws) return;
-        ws.send(JSON.stringify({ type: 'auth', token: deriveRelayAuthToken(secret), task_id: state.selectedTaskId || '' }));
+        if (settled || mySeq !== connectSeq) {
+          detachAndCloseWS(ws);
+          return;
+        }
+        const auth = {
+          type: 'auth',
+          token: deriveRelayAuthToken(secret),
+          task_id: state.selectedTaskId || '',
+        };
+        if (route === 'relay') auth.e2e = hasWebCrypto();
+        try { ws.send(JSON.stringify(auth)); } catch (_) { finishLose(attempt); }
       };
-      ws.onerror = () => fallbackToRelay();
-      ws.onclose = () => fallbackToRelay();
+      ws.onerror = () => finishLose(attempt);
+      ws.onclose = () => finishLose(attempt);
       ws.onmessage = ev => {
-        if (settled || state.ws !== ws) return;
+        if (settled || mySeq !== connectSeq) {
+          detachAndCloseWS(ws);
+          return;
+        }
         let msg;
         try { msg = JSON.parse(ev.data); } catch (_) { return; }
-        if (msg.type === 'auth_ok') {
-          settled = true;
-          clearTimeout(directFallbackTimer);
-          directFallbackTimer = null;
-          attachActiveSocket(ws, 'direct');
-          handleMessage(msg);
-        } else if (msg.type === 'auth_err') {
-          // Only the relay's answer is final: a direct route can refuse a good link (an older
-          // dxh on that machine, or a stale port another dxh now holds), so try the relay.
-          fallbackToRelay();
-        } else {
-          settled = true;
-          clearTimeout(directFallbackTimer);
-          directFallbackTimer = null;
-          attachActiveSocket(ws, 'direct');
-          handleMessage(msg);
+        if (msg.type === 'auth_err' && route === 'direct') {
+          // Only the relay's auth refusal is authoritative; direct might be an older/stale instance.
+          finishLose(attempt);
+          return;
         }
+        win(attempt, msg);
       };
-      return;
+    };
+
+    // Happy Eyeballs: give Tailscale Direct a crisp 350ms head start; if it hasn't authed yet,
+    // race the relay in parallel without aborting Direct. First route to auth_ok wins!
+    if (tryDirect) {
+      startAttempt(directWSURL, 'direct');
+      relayHeadStartTimer = setTimeout(() => {
+        relayHeadStartTimer = null;
+        if (!settled && mySeq === connectSeq && !relayStarted) {
+          startAttempt(relayWSURL, 'relay');
+        }
+      }, 350);
+    } else {
+      startAttempt(relayWSURL, 'relay');
     }
 
-    connectRelay();
+    // Bounded connect watchdog so a blackholed mobile/cellular SYN never stalls forever.
+    relayConnectTimer = setTimeout(() => {
+      relayConnectTimer = null;
+      if (settled || mySeq !== connectSeq) return;
+      settled = true;
+      cancelPendingConnect();
+      state.wsDialStartedAt = 0;
+      state.directSkipUntil = 0;
+      updateHostUI();
+      scheduleReconnect(false, '', `Connection to ${hName} timed out — retrying…`);
+    }, 6000);
   }
 
   function hasInFlightModalRequest() {
@@ -7030,19 +7070,16 @@ html.kb-open .composer-wrap {
     }
     state.netOffline = false;
     if (!state.connected) {
-      if (networkChanged) state.reconnectAttempt = 0;
-      // Tear down any socket stuck in CONNECTING/CLOSING/unauthenticated OPEN from before flight mode.
-      const ws = state.ws;
-      const staleDial = ws && (
+      state.reconnectAttempt = 0;
+      const staleDial = (state.ws || pendingAttempts.length > 0) && (
         networkChanged ||
-        ws.readyState === WebSocket.CLOSING ||
-        ws.readyState === WebSocket.CLOSED ||
-        (state.wsDialStartedAt > 0 && (Date.now() - state.wsDialStartedAt) > 2500)
+        (state.ws && (state.ws.readyState === WebSocket.CLOSING || state.ws.readyState === WebSocket.CLOSED)) ||
+        (state.wsDialStartedAt > 0 && (Date.now() - state.wsDialStartedAt) > 800)
       );
-      if (staleDial) {
-        forceDropSocket(ws, { quiet: true });
+      if (staleDial || !pendingAttempts.length) {
+        forceDropSocket(state.ws, { quiet: true });
+        connect();
       }
-      connect();
     } else {
       const ws = state.ws;
       if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -7050,7 +7087,8 @@ html.kb-open .composer-wrap {
         state.reconnectAttempt = 0;
         connect();
       } else {
-        sendPingProbe(networkChanged ? 2500 : 4000);
+        // Fast zombie-socket probe on resume (0.7–1.1s instead of 2.5–4s).
+        sendPingProbe(networkChanged ? 700 : 1100);
         if (state.connRoute === 'relay' && state.directUrl) {
           maybeUpgradeToDirect(state.directUrl);
         }
@@ -7072,16 +7110,18 @@ html.kb-open .composer-wrap {
       stopQRScanner();
     }
   });
-  window.addEventListener('focus', scheduleMarkSeen);
+  window.addEventListener('pagehide', () => { state.lastHiddenAt = Date.now(); });
+  window.addEventListener('focus', () => {
+    if (document.visibilityState === 'visible' && !state.connected) {
+      resumeConnection(true);
+    }
+    scheduleMarkSeen();
+  });
   window.addEventListener('pageshow', () => resumeConnection(true));
   window.addEventListener('online', () => resumeConnection(true));
   window.addEventListener('offline', () => {
     state.netOffline = true;
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-    clearRelayConnectTimer();
-    clearTimeout(directFallbackTimer);
-    directFallbackTimer = null;
+    cancelPendingConnect();
     clearDirectProbe();
     updateHostUI();
     if (!state.revoked && tunnelId && secret) {

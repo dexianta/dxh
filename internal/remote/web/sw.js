@@ -1,7 +1,7 @@
 // dxh remote PWA Service Worker
 // Network-first for app shell pages with bounded timeout + 5xx/offline fallback so Tailscale-direct
 // sessions still boot cleanly when the relay is temporarily unreachable.
-const CACHE_NAME = 'dxh-pwa-v44';
+const CACHE_NAME = 'dxh-pwa-v45';
 const SECONDARY_ASSETS = [
   '/manifest.webmanifest',
   '/jsqr.min.js',
@@ -68,31 +68,36 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Network-first for HTML navigations (/ and /r/*) with a 2.5s timeout and cached fallback on
-  // network errors OR HTTP 5xx (e.g. relay 502/503 while Tailscale-direct is still online).
+  // Fast network-first for HTML navigations (/ and /r/*): if cached, race network against
+  // a crisp 450ms budget so cold PWA launches open sub-second on mobile while still updating
+  // the cached shell in the background. Explicit ?_r= reloads wait up to 3s for fresh HTML.
   if (req.mode === 'navigate' || url.pathname === '/' || url.pathname.startsWith('/r/')) {
+    const forceFresh = url.searchParams.has('_r');
     event.respondWith((async () => {
       const cached = await caches.match('/');
-      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = (ctrl && cached) ? setTimeout(() => ctrl.abort(), 2500) : null;
-      try {
-        const resp = await fetch(req, ctrl && cached ? { signal: ctrl.signal } : undefined);
-        if (timer) clearTimeout(timer);
+      const networkPromise = fetch(req).then(resp => {
         if (resp && resp.ok) {
           const copy = resp.clone();
           caches.open(CACHE_NAME).then(c => c.put('/', copy)).catch(() => {});
-          return resp;
         }
-        if (cached) return cached;
         return resp;
-      } catch (_) {
-        if (timer) clearTimeout(timer);
-        if (cached) return cached;
-        return new Response('Offline — open again when connected to relay.', {
+      }).catch(() => null);
+
+      if (!cached) {
+        const resp = await networkPromise;
+        return resp || new Response('Offline — open again when connected to relay.', {
           status: 503,
           headers: { 'Content-Type': 'text/plain; charset=utf-8' },
         });
       }
+
+      const budgetMs = forceFresh ? 3000 : 450;
+      const raced = await Promise.race([
+        networkPromise,
+        new Promise(resolve => setTimeout(() => resolve(null), budgetMs)),
+      ]);
+      if (raced && raced.ok) return raced;
+      return cached;
     })());
   }
 });
