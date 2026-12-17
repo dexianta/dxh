@@ -28,6 +28,56 @@ function packet(host) {
   };
 }
 
+async function checkComposer(page) {
+  const prompt = page.locator('#promptInput');
+  const timeline = page.locator('#timeline');
+  const assertFits = async bottom => {
+    await page.waitForFunction(edge => {
+      const box = document.querySelector('#composerBox').getBoundingClientRect();
+      const send = document.querySelector('#btnSend').getBoundingClientRect();
+      const chat = document.querySelector('#timeline');
+      return box.bottom <= edge - 6 && send.bottom <= box.bottom && send.top >= box.top &&
+        chat.scrollHeight - chat.scrollTop - chat.clientHeight <= 1;
+    }, bottom);
+  };
+  await page.setViewportSize({width: 450, height: 892});
+  await prompt.tap();
+  await timeline.evaluate(chat => { chat.scrollTop = chat.scrollHeight; });
+  // During keyboard animation the visual viewport can still include the
+  // last 24px behind the keyboard. Only the keyboard boundary has moved.
+  await page.evaluate(() => {
+    Object.defineProperty(visualViewport, 'height', {configurable: true, value: 547});
+    visualViewport.dispatchEvent(new Event('resize'));
+    navigator.virtualKeyboard.boundingRect = new DOMRect(0, 523, 450, 369);
+    navigator.virtualKeyboard.dispatchEvent(new Event('geometrychange'));
+  });
+  await assertFits(523);
+  // Layout caught up. Clear the keyboard bounds while the visual viewport lags.
+  await page.setViewportSize({width: 450, height: 523});
+  await page.evaluate(() => {
+    navigator.virtualKeyboard.boundingRect = new DOMRect();
+    navigator.virtualKeyboard.dispatchEvent(new Event('geometrychange'));
+  });
+  await prompt.fill('A longer draft\n'.repeat(12));
+  await assertFits(523);
+  await page.evaluate(() => {
+    delete visualViewport.height;
+    visualViewport.dispatchEvent(new Event('resize'));
+  });
+  await page.setViewportSize({width: 320, height: 330});
+  await prompt.fill('/');
+  await page.locator('#slashMenu').waitFor();
+  await assertFits(330);
+  await prompt.fill('');
+  await page.waitForFunction(() => document.querySelector('#timeline').scrollTop > 200);
+  await timeline.evaluate(chat => { chat.scrollTop = 90; });
+  await page.locator('#jumpBottomBtn.show').waitFor();
+  await prompt.blur();
+  await page.setViewportSize({width: 320, height: 780});
+  await page.waitForFunction(() => document.querySelector('.app').clientHeight === 780);
+  assert.equal(await timeline.evaluate(chat => chat.scrollTop), 90);
+}
+
 async function check(browser) {
   const page = await browser.newPage({
     viewport: {width: 320, height: 780}, isMobile: true, hasTouch: true, serviceWorkers: 'block',
@@ -37,6 +87,9 @@ async function check(browser) {
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', {value: {readText: async () => ''}});
+    const keyboard = new EventTarget();
+    keyboard.boundingRect = new DOMRect();
+    Object.defineProperty(navigator, 'virtualKeyboard', {value: keyboard});
   });
   await page.route(origin + '/**', route => {
     const req = route.request();
@@ -58,7 +111,9 @@ async function check(browser) {
       ws.send(JSON.stringify({type: 'auth_ok', online: true, host_name: host.name}));
       ws.send(JSON.stringify({
         type: 'state_sync', sessions: host.sessions, default_task_id: 'a',
-        task: {...host.sessions[0], timeline: []},
+        task: {...host.sessions[0], timeline: Array.from({length: 24}, (_, i) => ({
+          kind: i % 2 ? 'assistant' : 'user', text: 'Message ' + i,
+        }))},
       }));
     });
   });
@@ -76,6 +131,7 @@ async function check(browser) {
   await page.getByText('Studio is offline.').waitFor();
   await tap('.drawer-empty button');
   await tap('#btnCloseDrawer');
+  await checkComposer(page);
   await draft.fill('MacBook draft');
   await tap('#btnDrawer');
   await el('#sessFilter').fill('Review');
