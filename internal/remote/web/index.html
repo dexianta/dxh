@@ -128,19 +128,6 @@ html.kb-open .composer-wrap {
 button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 75%, transparent); outline-offset: 2px;
 }
-/* Connection dot on the ☰ button: host presence at a glance on phones. */
-.conn-dot {
-  position: absolute; right: -3px; bottom: -3px;
-  width: 11px; height: 11px; border-radius: 50%;
-  border: 2px solid var(--surface);
-  background: var(--dim);
-  display: none;
-}
-.conn-dot.show { display: block; }
-.conn-dot.online { background: var(--green); }
-.conn-dot.connecting { background: var(--amber); animation: pulse 1.2s ease-in-out infinite; }
-.conn-dot.offline { background: var(--dim); }
-.conn-dot.revoked { background: var(--red); }
 /* Host presence: one vocabulary (dot + label) shared by the topbar chip, drawer host bar, and Hosts sheet. */
 .hs-dot {
   position: relative; display: inline-block; flex-shrink: 0;
@@ -176,6 +163,26 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
 @media (min-width: 680px) {
   .host-chip { display: inline-flex; }
 }
+/* Phones: the host rides in the title's second row as a small pill (tap → Hosts). */
+.host-inline {
+  display: none; align-items: center; gap: 5px;
+  flex-shrink: 0; min-width: 0; max-width: 46%;
+  padding: 0 7px 0 6px; border-radius: 99px; line-height: 17px;
+  font-size: 11.5px; font-weight: 650; color: var(--text);
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.host-inline.show { display: inline-flex; }
+.host-inline .hs-dot { width: 7px; height: 7px; }
+.host-inline .hs-dot.online, .host-inline .hs-dot.revoked { box-shadow: none; }
+.host-inline .hs-dot.offline, .host-inline .hs-dot.unknown { border-width: 1.5px; }
+.host-inline .hin-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.host-inline.offline .hin-name { color: var(--muted); }
+.host-inline.connecting .hin-name { color: var(--amber); }
+.host-inline.revoked { border-color: color-mix(in srgb, var(--red) 50%, var(--border)); }
+.host-inline.revoked .hin-name { color: var(--red); }
+@media (min-width: 680px) {
+  .host-inline.show { display: none; }
+}
 .badge-dot {
   position: absolute; top: -4px; right: -4px;
   min-width: 18px; height: 18px; padding: 0 4px;
@@ -188,7 +195,7 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
 }
 @media (max-width: 430px) {
   .topbar { gap: 6px; padding: calc(7px + env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 7px max(10px, env(safe-area-inset-left)); }
-  .topbar .icon-btn { min-width: 38px; height: 38px; padding: 0 8px; }
+  .topbar .icon-btn { min-width: 40px; height: 40px; padding: 0 8px; }
 }
 .title-wrap {
   flex: 1; min-width: 0; cursor: pointer;
@@ -317,7 +324,7 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   color: var(--red);
 }
 .banner-btn {
-  padding: 3px 10px; border-radius: 99px;
+  min-height: 34px; padding: 4px 13px; border-radius: 99px;
   border: 1px solid currentColor; background: transparent; color: inherit;
   font-size: 12px; font-weight: 650; cursor: pointer;
 }
@@ -746,7 +753,7 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   color: var(--accent);
 }
 .save-note-btn {
-  height: 34px; padding: 0 11px; border-radius: 99px;
+  height: 40px; padding: 0 12px; border-radius: 99px;
   border: 1px solid var(--border); background: var(--surface-2);
   color: var(--muted); font-size: 12.5px; font-weight: 600;
   cursor: pointer; flex-shrink: 0;
@@ -811,7 +818,7 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   max-width: 820px; margin: 0 auto;
   display: flex; flex-direction: column; gap: 4px;
   background: var(--bg); border: 1px solid var(--border);
-  border-radius: 16px; padding: 8px 10px 6px;
+  border-radius: 18px; padding: 8px 8px 6px 10px;
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 .composer:focus-within {
@@ -863,7 +870,7 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .tool-pill-btn {
-  height: 34px; min-width: 34px; padding: 0 10px; border-radius: 99px;
+  height: 40px; min-width: 40px; padding: 0 10px; border-radius: 99px;
   border: 1px solid var(--border); background: var(--surface-2);
   color: var(--muted); font-family: var(--mono); font-size: 13px; font-weight: 700;
   cursor: pointer; flex-shrink: 0;
@@ -973,13 +980,13 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
 }
 .composer-bar {
   display: flex; align-items: center; justify-content: space-between;
-  gap: 8px; padding-top: 2px;
+  gap: 8px; padding-top: 0;
 }
 .composer-left, .composer-right {
   display: flex; align-items: center; gap: 6px;
 }
 .send-btn {
-  height: 34px; padding: 0 16px; border-radius: 99px; border: none;
+  height: 40px; padding: 0 18px; border-radius: 99px; border: none;
   background: var(--accent); color: #0a1018; font-size: 13px; font-weight: 700;
   cursor: pointer; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
@@ -988,7 +995,7 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
 .send-btn:active:not(:disabled) { transform: scale(0.95); }
 .send-btn:disabled { opacity: 0.35; cursor: default; }
 .stop-btn {
-  height: 34px; padding: 0 12px; border-radius: 99px;
+  height: 40px; padding: 0 13px; border-radius: 99px;
   border: 1px solid color-mix(in srgb, var(--red) 55%, var(--border));
   background: color-mix(in srgb, var(--red) 15%, var(--surface-2));
   color: var(--red); font-size: 12.5px; font-weight: 700; cursor: pointer; flex-shrink: 0;
@@ -996,6 +1003,13 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   transition: transform 120ms var(--ease-out), opacity 120ms ease;
 }
 .stop-btn:active { transform: scale(0.95); }
+@media (max-width: 360px) {
+  .composer-left { gap: 4px; }
+  .tool-pill-btn { min-width: 36px; padding: 0 8px; }
+  .save-note-btn { padding: 0 9px; }
+  .send-btn { padding: 0 12px; }
+  .stop-btn { padding: 0 10px; }
+}
 /* Slide-over drawer & modals */
 .backdrop {
   position: fixed; inset: 0; background: rgba(0,0,0,0.55);
@@ -1012,9 +1026,8 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   display: flex; flex-direction: column;
   padding-top: env(safe-area-inset-top);
   padding-left: env(safe-area-inset-left);
-  box-shadow: var(--shadow);
 }
-.drawer.open { transform: translateX(0); }
+.drawer.open { transform: translateX(0); box-shadow: var(--shadow); }
 .drawer-head {
   display: flex; flex-direction: column; gap: 10px;
   padding: 10px 12px 12px; border-bottom: 1px solid var(--border);
@@ -1091,7 +1104,7 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
 .folder-tabs::-webkit-scrollbar { display: none; }
 .folder-pill {
   display: inline-flex; align-items: center; gap: 5px;
-  min-height: 32px; padding: 4px 11px; border-radius: 99px; flex-shrink: 0;
+  min-height: 36px; padding: 4px 12px; border-radius: 99px; flex-shrink: 0;
   border: 1px solid var(--border); background: var(--bg);
   color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
 }
@@ -1158,7 +1171,8 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   border-color: transparent; background: transparent; color: var(--muted);
   font-size: 11px; font-weight: 650; letter-spacing: 0.1px;
 }
-.drawer-foot .drawer-foot-btn .ft-ico { font-size: 16px; line-height: 1; height: 16px; color: var(--text); }
+.drawer-foot .drawer-foot-btn .ft-ico { font-size: 15px; line-height: 16px; height: 16px; color: var(--text); }
+.drawer-foot .drawer-foot-btn { overflow: hidden; text-overflow: ellipsis; }
 .drawer-foot .drawer-foot-btn:active { background: var(--surface-2); opacity: 1; }
 @media (hover: hover) { .drawer-foot .drawer-foot-btn:hover { background: var(--surface-2); color: var(--text); } }
 .drawer-foot .drawer-foot-btn.accent { color: var(--accent); }
@@ -1382,8 +1396,8 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   padding: 20px max(16px, env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   z-index: 60; transition: transform 260ms var(--ease-drawer);
   display: flex; flex-direction: column; gap: 14px;
-  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.3);
 }
+.sheet.open { box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.3); }
 /* Grab handle so bottom sheets read as sheets. */
 .sheet::before {
   content: ""; position: absolute; top: 7px; left: 50%;
@@ -1655,8 +1669,9 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   .app { left: var(--dock-w); }
   .drawer {
     width: var(--dock-w); transform: none; transition: none;
-    z-index: 30; box-shadow: none;
+    z-index: 30;
   }
+  .drawer, .drawer.open { box-shadow: none; }
   #btnDrawer, #btnCloseDrawer, .host-chip { display: none !important; }
   .toast { left: calc(50% + var(--dock-w) / 2); }
 }
@@ -1669,12 +1684,12 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
     padding: 18px 20px 20px;
     transform: translate(-50%, -48%) scale(0.98);
     opacity: 0; visibility: hidden; pointer-events: none;
-    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.5);
     transition: transform 200ms var(--ease-out), opacity 160ms ease, visibility 0s linear 200ms;
   }
   .sheet::before { display: none; }
   .sheet.open {
     transform: translate(-50%, -50%); opacity: 1; visibility: visible; pointer-events: auto;
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.5);
     transition: transform 200ms var(--ease-out), opacity 160ms ease, visibility 0s;
   }
   .file-sheet { width: min(94vw, 980px); height: 86dvh; max-height: 86dvh; padding: 14px 16px; }
@@ -1693,7 +1708,7 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   .drawer, .sheet, .backdrop, .toast, .icon-btn, .opt-btn, .send-btn, .stop-btn, .host-bar, .host-chip {
     transition: none !important;
   }
-  .hs-dot::after, .hs-dot.connecting, .conn-dot.connecting, .icon-btn.spinning .px-icon { animation: none !important; }
+  .hs-dot::after, .hs-dot.connecting, .icon-btn.spinning .px-icon { animation: none !important; }
 }
 </style>
 </head>
@@ -1703,7 +1718,6 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
     <button class="icon-btn" id="btnDrawer" title="Sessions" aria-label="Sessions">
       <svg class="px-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 3h12v2H2V3zm0 4h12v2H2V7zm0 4h12v2H2v-2z"/></svg>
       <span class="badge-dot" id="attnBadge" style="display:none">0</span>
-      <span class="conn-dot" id="drawerConnDot" aria-hidden="true"></span>
     </button>
     <div class="title-wrap" id="headerTitle">
       <div class="title-row">
@@ -1711,6 +1725,7 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
         <span class="session-title" id="sessTitle">Connecting…</span>
       </div>
       <div class="sub-row">
+        <span class="host-inline" id="hostInline" title="Hosts"><span class="hs-dot unknown" id="hostInlineDot" aria-hidden="true"></span><span class="hin-name" id="hostInlineName"></span></span>
         <span class="sess-state" id="sessState" style="display:none"></span>
         <span class="sub-harness" id="sessHarness" style="display:none"></span>
         <span class="sub-meta" id="sessSub">dxh remote control</span>
@@ -2122,12 +2137,14 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
 
   // patchSavedHostMeta updates display metadata in place: unlike upsertSavedHost it keeps the
   // saved order and never changes which host is active. Empty values never overwrite known ones.
-  function patchSavedHostMeta(updates) {
+  // When expectedSecrets is provided, rows whose credential rotated in-flight are skipped.
+  function patchSavedHostMeta(updates, expectedSecrets) {
     const all = loadSavedHosts();
     let changed = false;
     all.forEach(h => {
       const u = updates[h.tunnelId];
       if (!u) return;
+      if (expectedSecrets && expectedSecrets[h.tunnelId] !== h.secret) return;
       Object.keys(u).forEach(k => {
         const v = u[k];
         if (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0)) return;
@@ -2454,9 +2471,13 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
     if (hostStatus.unsupported || typeof fetch !== 'function') return Promise.resolve();
     const hosts = loadSavedHosts();
     if (hosts.length === 0) return Promise.resolve();
-    if (hostStatus.inflight) return hostStatus.inflight;
+    if (hostStatus.inflight) {
+      if (force) hostStatus.rerunPending = true;
+      return hostStatus.inflight;
+    }
     if (!force && Date.now() - hostStatus.lastTry < 4000) return Promise.resolve();
     hostStatus.lastTry = Date.now();
+    hostStatus.rerunPending = false;
     const sentSecrets = {};
     const body = {
       hosts: hosts.slice(0, 16).map(h => {
@@ -2486,10 +2507,14 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
       const data = await resp.json();
       const list = data && Array.isArray(data.hosts) ? data.hosts : [];
       const now = Date.now();
+      const currentSecrets = {};
+      loadSavedHosts().forEach(h => { currentSecrets[h.tunnelId] = h.secret; });
       const next = {};
       const metaUpdates = {};
       list.forEach(v => {
         if (!v || typeof v.tunnel_id !== 'string' || !Object.prototype.hasOwnProperty.call(sentSecrets, v.tunnel_id)) return;
+        // Drop stale results if this host's saved credential changed while the poll was in flight.
+        if (currentSecrets[v.tunnel_id] !== sentSecrets[v.tunnel_id]) return;
         const status = v.status === 'online' || v.status === 'revoked' ? v.status : 'offline';
         const harnesses = Array.isArray(v.harnesses)
           ? v.harnesses.map(x => String(x || '').toLowerCase()).filter(x => KNOWN_HARNESSES.includes(x))
@@ -2518,15 +2543,20 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
       hostStatus.byTid = next;
       hostStatus.okAt = now;
       hostStatus.failed = false;
-      patchSavedHostMeta(metaUpdates);
+      patchSavedHostMeta(metaUpdates, sentSecrets);
     }).catch(() => {
       hostStatus.failed = true;
     }).then(() => {
       if (timer) clearTimeout(timer);
+      const rerun = !!hostStatus.rerunPending;
+      hostStatus.rerunPending = false;
       hostStatus.inflight = null;
       hostStatus.loading = false;
       syncHostRefreshSpinner();
       renderHostPresence();
+      if (rerun && !hostStatus.unsupported) {
+        return refreshHostStatuses(true);
+      }
     });
     return hostStatus.inflight;
   }
@@ -2561,8 +2591,13 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
     const isDirect = state.connRoute === 'direct';
     const routeTitle = isDirect ? 'Connected directly over Tailscale' : 'Connected via relay server';
 
-    const cd = $('drawerConnDot');
-    if (cd) cd.className = 'conn-dot' + (hasHost ? ' show ' + cur.kind : '');
+    const hin = $('hostInline');
+    if (hin) {
+      hin.className = 'host-inline ' + cur.kind + (hasHost && state.task ? ' show' : '');
+      $('hostInlineDot').className = hostDotClass(hasHost ? cur.kind : 'unknown', false);
+      $('hostInlineName').textContent = cur.kind === 'online' || !cur.short ? name : `${name} · ${cur.short}`;
+      hin.title = `${name} — ${cur.label} · tap to switch hosts`;
+    }
 
     const chip = $('hostChip');
     if (chip) {
@@ -2630,7 +2665,7 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
     const st = savedHostState(h);
     const polled = hostStatus.byTid[h.tunnelId];
     const fresh = polled && polled.secret === h.secret ? polled : null;
-    const name = savedHostDisplayName(h);
+    const name = isCur && h.secret === secret ? currentHostDisplayName() : savedHostDisplayName(h);
     const version = (isCur && state.hostVersion) || (fresh && fresh.dxh_version) || h.dxhVersion || '';
     const harnesses = ((fresh && fresh.harnesses && fresh.harnesses.length) ? fresh.harnesses : (Array.isArray(h.harnesses) ? h.harnesses : []))
       .filter(x => KNOWN_HARNESSES.includes(x));
@@ -2804,12 +2839,12 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
       return;
     }
     if (deferredInstallPrompt) {
-      btn.textContent = '📲 Install app';
-      btn.style.display = 'block';
+      btn.innerHTML = '<span class="ft-ico" aria-hidden="true">📲</span>Install';
+      btn.style.display = '';
       iosTip.style.display = 'none';
     } else if (isIOS()) {
-      btn.textContent = '📲 Add to Home';
-      btn.style.display = 'block';
+      btn.innerHTML = '<span class="ft-ico" aria-hidden="true">📲</span>Add app';
+      btn.style.display = '';
       iosTip.style.display = 'block';
     } else {
       btn.style.display = 'none';
@@ -3098,11 +3133,25 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   }
 
   function switchConnection(newTid, newSec) {
+    const hostChanged = newTid !== tunnelId || newSec !== secret;
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
     clearTimeout(directFallbackTimer);
     directFallbackTimer = null;
     clearDirectProbe();
+    if (state.pendingPrompt) {
+      clearTimeout(state.pendingPrompt.timer);
+      state.pendingPrompt = null;
+    }
+    if (hostChanged) {
+      elInput.value = '';
+      autoGrow();
+      if (state.pendingImages.length > 0) {
+        state.pendingImages = [];
+        renderPendingImages();
+      }
+      updateComposerState();
+    }
     if (state.ws) {
       const old = state.ws;
       state.ws = null;
@@ -3112,6 +3161,12 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
     }
     tunnelId = newTid;
     secret = newSec;
+    // Update the secret-free URL path so a page reload stays on the newly selected host.
+    try {
+      if (tunnelId && typeof history !== 'undefined' && history.replaceState) {
+        history.replaceState(null, '', '/r/' + encodeURIComponent(tunnelId));
+      }
+    } catch (_) {}
     const saved = loadSavedHosts().find(h => h.tunnelId === tunnelId);
     upsertSavedHost(tunnelId, secret, '');
     state.connected = false;
@@ -3420,7 +3475,7 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   // Only a rotated/revoked link is final; anything else (host offline, tunnel expired while
   // dxh was restarting) is retried with the same link.
   function isLinkGone(reason) {
-    return /rotated|revoked|invalid.*token/i.test(reason || '');
+    return /rotated|revoked|stopped by host|invalid.*token/i.test(reason || '');
   }
 
   function handleMessage(msg) {
@@ -4599,6 +4654,8 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   function renderHeader() {
     const t = state.task;
     const topbar = document.querySelector('.topbar');
+    const hin = $('hostInline');
+    if (hin) hin.classList.toggle('show', !!(t && tunnelId && secret));
     const waitingSessions = state.sessions.filter(isYourTurnSession);
     const attnCount = waitingSessions.length;
     const badge = $('attnBadge');
@@ -6225,6 +6282,10 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
     const h = loadSavedHosts().find(x => x.tunnelId === tid);
     if (!h) return;
     const name = savedHostDisplayName(h);
+    if (tid === tunnelId && h.secret === secret && !state.revoked) {
+      showToast(`Switch to another host before forgetting ${name}`);
+      return;
+    }
     if (!confirm(`Forget ${name}? You’ll need its QR or link to reconnect.`)) return;
     removeSavedHost(tid);
     delete hostStatus.byTid[tid];
@@ -6843,7 +6904,13 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
       addImageFiles(imgFiles);
     }
   });
-  $('headerTitle').onclick = openDrawer;
+  $('headerTitle').onclick = ev => {
+    if (ev.target && ev.target.closest && ev.target.closest('#hostInline')) {
+      openConnectSheet();
+      return;
+    }
+    openDrawer();
+  };
   $('btnCloseDrawer').onclick = closeOverlays;
   $('btnControls').onclick = openControls;
   $('btnCloseControls').onclick = closeOverlays;
@@ -6974,6 +7041,7 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
 
   $('btnRefresh').onclick = () => {
     sendWS({ type: 'refresh', req_id: nextReqId() });
+    refreshHostStatuses(true);
     showToast('Refreshing sessions…');
   };
 

@@ -62,13 +62,15 @@ type HostEnvelope struct {
 	Payload         json.RawMessage `json:"payload,omitempty"`
 
 	// Relay peer hub fields (only active when the relay requires --host-token).
-	PeerName  string          `json:"peer_name,omitempty"`
-	PeerID    string          `json:"peer_id,omitempty"`
-	Harnesses []core.Harness  `json:"harnesses,omitempty"`
-	Peers     []RelayPeerInfo `json:"peers,omitempty"`
-	StreamID  string          `json:"stream_id,omitempty"`
-	FromID    string          `json:"from_id,omitempty"`
-	FromName  string          `json:"from_name,omitempty"`
+	PeerName     string          `json:"peer_name,omitempty"`
+	PeerID       string          `json:"peer_id,omitempty"`
+	Harnesses    []core.Harness  `json:"harnesses,omitempty"`
+	PeerHub      bool            `json:"peer_hub,omitempty"`
+	BridgeSecret string          `json:"bridge_secret,omitempty"`
+	Peers        []RelayPeerInfo `json:"peers,omitempty"`
+	StreamID     string          `json:"stream_id,omitempty"`
+	FromID       string          `json:"from_id,omitempty"`
+	FromName     string          `json:"from_name,omitempty"`
 }
 
 // ClientEnvelope is the wire frame exchanged between a phone browser client and the host (via relay).

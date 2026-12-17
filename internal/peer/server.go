@@ -75,6 +75,10 @@ type Server struct {
 	ln      net.Listener
 	port    int
 
+	relayCtx    context.Context
+	relayCancel context.CancelFunc
+	relayWG     sync.WaitGroup
+
 	mu            sync.Mutex
 	invites       []pendingInvite
 	inflightForks map[string]bool
@@ -115,6 +119,7 @@ func newServer(cfg ServerConfig) (*Server, error) {
 			worktreesDir = wtDir
 		}
 	}
+	relayCtx, relayCancel := context.WithCancel(context.Background())
 	return &Server{
 		store:             cfg.Store,
 		mgr:               cfg.Manager,
@@ -123,6 +128,8 @@ func newServer(cfg ServerConfig) (*Server, error) {
 		peerName:          peerName,
 		onUpdate:          cfg.OnUpdate,
 		allowAnyLocalAddr: cfg.AllowAnyLocalAddr,
+		relayCtx:          relayCtx,
+		relayCancel:       relayCancel,
 		inflightForks:     make(map[string]bool),
 		repoLocks:         make(map[string]*repoLock),
 		fetchLast:         make(map[string]time.Time),
@@ -182,7 +189,7 @@ func StartServer(cfg ServerConfig) (*Server, error) {
 	return s, nil
 }
 
-// Close gracefully shuts down the peer HTTP listener.
+// Close gracefully shuts down the peer HTTP listener and all active relay-bridged connections.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	if s.stopped {
@@ -191,13 +198,20 @@ func (s *Server) Close() error {
 	}
 	s.stopped = true
 	srv := s.httpSrv
+	cancelRelay := s.relayCancel
 	s.mu.Unlock()
-	if srv == nil {
-		return nil
+
+	if cancelRelay != nil {
+		cancelRelay()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	return srv.Shutdown(ctx)
+	var err error
+	if srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		err = srv.Shutdown(ctx)
+	}
+	s.relayWG.Wait()
+	return err
 }
 
 func (s *Server) PeerName() string { return s.peerName }

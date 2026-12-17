@@ -24,6 +24,7 @@ import (
 	"github.com/dexianta/dxh/internal/peer"
 	"github.com/dexianta/dxh/internal/pixel"
 	"github.com/dexianta/dxh/internal/remote"
+	"github.com/dexianta/dxh/internal/store"
 )
 
 type viewMode int
@@ -422,6 +423,8 @@ type Model struct {
 	newForkPreflight    *manager.ForkPreflight
 	newForkPreflightSeq int
 	newPeerNames        []string                  // ["local", "mini", ...] populated when opening /fork modal
+	newPeerRecords      []store.PeerRecord        // parallel to newPeerNames (pinned at modal open so submit never diverts)
+	newPeerDialer       peer.RelayDialFunc        // pinned relay dialer captured when opening /fork modal
 	newPeerIdx          int                       // 0 = local, >0 = remote peer
 	newPeerResolve      *peer.ResolveRepoResponse // populated async when targeting a remote peer
 	newPeerDestIdx      int                       // index into peerDestOptions(): default first, new_dir last
@@ -578,6 +581,7 @@ type Model struct {
 
 	// Remote phone control (/remote)
 	remoteAgent    *remote.Agent
+	remoteAgentSeq uint64
 	remoteStatus   remote.AgentStatus
 	remoteStatusCh chan remote.AgentStatus
 	relayPeers     []remote.RelayPeerInfo
@@ -857,18 +861,24 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case remoteStatusMsg:
+		if msg.seq != 0 && msg.seq != m.remoteAgentSeq {
+			return m, nil
+		}
 		if m.remoteAgent != nil {
 			m.remoteStatus = m.remoteAgent.Status()
-			return m, m.waitForRemoteStatusCmd()
+			return m, m.waitForRemoteStatusCmd(m.remoteAgentSeq, m.remoteStatusCh)
 		}
 		m.remoteStatus = msg.status
 		return m, nil
 
 	case relayPeersUpdatedMsg:
+		if msg.seq != 0 && msg.seq != m.remoteAgentSeq {
+			return m, nil
+		}
 		m.relayPeers = msg.peers
 		m.refreshCachedPeers()
 		if m.remoteAgent != nil {
-			return m, m.waitForRelayPeersCmd()
+			return m, m.waitForRelayPeersCmd(m.remoteAgentSeq, m.relayPeersCh)
 		}
 		return m, nil
 
@@ -1162,6 +1172,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case peerResolveDoneMsg:
 		if msg.seq == m.newForkPreflightSeq && m.mode == modeNewTask && m.newIsParallel && m.newPeerIdx > 0 && m.newPeerIdx < len(m.newPeerNames) && m.newPeerNames[m.newPeerIdx] == msg.peerName {
+			// Verify the pinned peer identity still matches what was preflighted.
+			if m.newPeerIdx < len(m.newPeerRecords) {
+				pinned := m.newPeerRecords[m.newPeerIdx]
+				if (msg.peerID != "" && pinned.ID != msg.peerID) || (msg.peerURL != "" && pinned.URL != msg.peerURL) {
+					return m, nil
+				}
+			}
 			if msg.err == nil {
 				cp := msg.resp
 				m.newPeerResolve = &cp
@@ -5151,9 +5168,12 @@ func (m *Model) openForkModal(sourceTaskID string, sourceSession *discover.Sessi
 	m.newPeerDestIdx = 0
 	m.newPeerDestPath = nil
 	m.newPeerNames = []string{"local"}
+	m.newPeerRecords = []store.PeerRecord{{}}
+	m.newPeerDialer = m.activeRelayDialer()
 	for _, rp := range m.mergedPeers() {
 		if rp.Record.URL != "" {
 			m.newPeerNames = append(m.newPeerNames, rp.Record.Name)
+			m.newPeerRecords = append(m.newPeerRecords, rp.Record)
 		}
 	}
 	m.newForkPreflightSeq++
@@ -5549,6 +5569,10 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			if isRemoteFork {
 				peerName := m.newPeerNames[m.newPeerIdx]
+				var pinned store.PeerRecord
+				if m.newPeerIdx < len(m.newPeerRecords) {
+					pinned = m.newPeerRecords[m.newPeerIdx]
+				}
 				selDest := destOpts[min(m.newPeerDestIdx, len(destOpts)-1)]
 				destPath := selDest.path
 				if selDest.mode == "new_dir" {
@@ -5565,6 +5589,9 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					where = peerName + ": its own clone if it has one, else the isolated mirror"
 				}
 				m.setToast("⑂ Forking to " + where + "…")
+				if pinned.URL != "" {
+					return m, m.remoteForkPinnedCmd(pinned, m.newPeerDialer, m.newParentID, m.newSourceSession, cwd, name, h, resolvedModel, effort, "", m.newCarryContext, "", selDest.mode, destPath)
+				}
 				return m, m.remoteForkCmd(peerName, m.newParentID, m.newSourceSession, cwd, name, h, resolvedModel, effort, "", m.newCarryContext, "", selDest.mode, destPath)
 			}
 			// Guard against submitting before git preflight finishes (avoids silently sharing the original checkout).
@@ -5686,6 +5713,9 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if m.newPeerIdx > 0 {
 					m.newForkPreflightSeq++
 					cwd := core.ExpandHome(strings.TrimSpace(string(m.newCwd)))
+					if m.newPeerIdx < len(m.newPeerRecords) && m.newPeerRecords[m.newPeerIdx].URL != "" {
+						return m, m.peerResolveRepoPinnedCmd(m.newForkPreflightSeq, m.newPeerRecords[m.newPeerIdx], m.newPeerDialer, cwd)
+					}
 					return m, m.peerResolveRepoCmd(m.newForkPreflightSeq, m.newPeerNames[m.newPeerIdx], cwd)
 				}
 			}

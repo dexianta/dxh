@@ -195,8 +195,9 @@ func TestRelayPeerEndToEndForkPullAndStream(t *testing.T) {
 	if !ok {
 		t.Fatalf("forked task %s missing on mini", forkResp.TaskID)
 	}
-	if miniSnap.Task.ForkedFrom == nil || miniSnap.Task.ForkedFrom.SourcePeer != "laptop" || miniSnap.Task.ForkedFrom.SourcePeerID != "p_laptop_relay" {
-		t.Fatalf("unexpected ForkedFrom attribution: %+v", miniSnap.Task.ForkedFrom)
+	wantSourceID := "relay:" + laptopAgent.Status().TunnelID
+	if miniSnap.Task.ForkedFrom == nil || miniSnap.Task.ForkedFrom.SourcePeer != "laptop" || miniSnap.Task.ForkedFrom.SourcePeerID != wantSourceID {
+		t.Fatalf("unexpected ForkedFrom attribution: %+v (want source_peer_id=%q)", miniSnap.Task.ForkedFrom, wantSourceID)
 	}
 
 	// 6. ListTasks over relay should return our forked task.
@@ -250,5 +251,123 @@ func TestRelayPeerEndToEndForkPullAndStream(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for initial peer stream frame over relay")
+	}
+}
+
+func TestParseRelayTargetIDStrict(t *testing.T) {
+	if id, ok := peer.ParseRelayTargetID("dxh-relay://tunAbc_123-4"); !ok || id != "tunAbc_123-4" {
+		t.Fatalf("expected valid canonical relay URL, got id=%q ok=%v", id, ok)
+	}
+	for _, bad := range []string{
+		"dxh-relay://tunAbc123#frag",
+		"dxh-relay://tunAbc123?",
+		"dxh-relay://tunAbc123?a=1",
+		"dxh-relay://tunAbc123/",
+		"dxh-relay://tunAbc123/path",
+		"dxh-relay://user@tunAbc123",
+		"dxh-relay://tunAbc123:8080",
+		"dxh-relay://short",
+	} {
+		if id, ok := peer.ParseRelayTargetID(bad); ok {
+			t.Fatalf("expected %q to be rejected, got id=%q", bad, id)
+		}
+	}
+}
+
+func TestServeRelayConnCloseUnblocksIdlePipe(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	st, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	srv, err := peer.NewRelayServer(peer.ServerConfig{Store: st, Manager: mgr, PeerName: "mini"})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+
+	done := make(chan struct{})
+	go func() {
+		srv.ServeRelayConn(context.Background(), c1, "relay:tunA1234", "laptop")
+		close(done)
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	closeDone := make(chan struct{})
+	go func() {
+		_ = srv.Close()
+		close(closeDone)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ServeRelayConn did not exit after Server.Close()")
+	}
+	select {
+	case <-closeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Server.Close() hung waiting for idle relay conn")
+	}
+}
+
+func TestRelayPeerMaxPermissionPreservedAcrossDottedAndDisambiguatedAliases(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	st, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+
+	// Configure a PermAsk ceiling for "office.lab" in SQLite.
+	if err := st.CreatePeer(store.PeerRecord{
+		ID:            "p_office",
+		Name:          "office.lab",
+		MaxPermission: core.PermAsk,
+		CreatedAt:     time.Now(),
+	}); err != nil {
+		t.Fatalf("CreatePeer: %v", err)
+	}
+
+	srv, err := peer.NewRelayServer(peer.ServerConfig{
+		Store:    st,
+		Manager:  mgr,
+		PeerName: "mini",
+		OnUpdate: func(context.Context, peer.UpdatePeerRequest) (peer.UpdatePeerResponse, error) {
+			return peer.UpdatePeerResponse{UpToDate: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	defer srv.Close()
+
+	// Both exact dotted name "office.lab" and collision-disambiguated "office.lab-2" must stay capped at PermAsk
+	// (so POST /api/peer/update is refused with 403).
+	for _, alias := range []string{"office.lab", "office.lab-2"} {
+		cl := peer.NewClientWithRelayDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			a, b := net.Pipe()
+			go srv.ServeRelayConn(ctx, b, "relay:tunOffice1", alias)
+			return a, nil
+		})
+		_, err := cl.Update(context.Background(), store.PeerRecord{
+			ID:   "relay:tunOffice1",
+			Name: alias,
+			URL:  peer.FormatRelayPeerURL("tunOffice1"),
+		}, peer.UpdatePeerRequest{CheckOnly: true})
+		if err == nil || !strings.Contains(err.Error(), "403") {
+			t.Fatalf("alias %q bypassed max_permission=ask ceiling on /api/peer/update: err=%v", alias, err)
+		}
 	}
 }

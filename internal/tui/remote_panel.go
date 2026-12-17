@@ -16,10 +16,12 @@ import (
 )
 
 type remoteStatusMsg struct {
+	seq    uint64
 	status remote.AgentStatus
 }
 
 type relayPeersUpdatedMsg struct {
+	seq   uint64
 	peers []remote.RelayPeerInfo
 }
 
@@ -57,8 +59,7 @@ type remoteServerProbeMsg struct {
 // remoteServerProber is overridable in tests.
 var remoteServerProber = remote.ProbeServer
 
-func (m *Model) waitForRemoteStatusCmd() tea.Cmd {
-	ch := m.remoteStatusCh
+func (m *Model) waitForRemoteStatusCmd(seq uint64, ch chan remote.AgentStatus) tea.Cmd {
 	if ch == nil {
 		return nil
 	}
@@ -67,21 +68,11 @@ func (m *Model) waitForRemoteStatusCmd() tea.Cmd {
 		if !ok {
 			return nil
 		}
-		return remoteStatusMsg{status: st}
+		return remoteStatusMsg{seq: seq, status: st}
 	}
 }
 
-func (m *Model) ensureRemoteStatusChan() {
-	if m.remoteStatusCh == nil {
-		m.remoteStatusCh = make(chan remote.AgentStatus, 16)
-	}
-	if m.relayPeersCh == nil {
-		m.relayPeersCh = make(chan []remote.RelayPeerInfo, 8)
-	}
-}
-
-func (m *Model) waitForRelayPeersCmd() tea.Cmd {
-	ch := m.relayPeersCh
+func (m *Model) waitForRelayPeersCmd(seq uint64, ch chan []remote.RelayPeerInfo) tea.Cmd {
 	if ch == nil {
 		return nil
 	}
@@ -90,31 +81,11 @@ func (m *Model) waitForRelayPeersCmd() tea.Cmd {
 		if !ok {
 			return nil
 		}
-		return relayPeersUpdatedMsg{peers: peers}
+		return relayPeersUpdatedMsg{seq: seq, peers: peers}
 	}
 }
 
-func (m *Model) pushRelayPeers(peers []remote.RelayPeerInfo) {
-	ch := m.relayPeersCh
-	if ch == nil {
-		return
-	}
-	select {
-	case ch <- peers:
-	default:
-		select {
-		case <-ch:
-		default:
-		}
-		select {
-		case ch <- peers:
-		default:
-		}
-	}
-}
-
-func (m *Model) pushRemoteStatus(st remote.AgentStatus) {
-	ch := m.remoteStatusCh
+func pushRemoteStatusTo(ch chan remote.AgentStatus, st remote.AgentStatus) {
 	if ch == nil {
 		return
 	}
@@ -127,6 +98,24 @@ func (m *Model) pushRemoteStatus(st remote.AgentStatus) {
 		}
 		select {
 		case ch <- st:
+		default:
+		}
+	}
+}
+
+func pushRelayPeersTo(ch chan []remote.RelayPeerInfo, peers []remote.RelayPeerInfo) {
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- peers:
+	default:
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- peers:
 		default:
 		}
 	}
@@ -238,7 +227,10 @@ func (m *Model) forgetRemoteIdentity(local bool) {
 
 func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.Cmd {
 	m.stopRemoteAgent()
-	m.ensureRemoteStatusChan()
+	m.remoteAgentSeq++
+	seq := m.remoteAgentSeq
+	statusCh := make(chan remote.AgentStatus, 16)
+	peersCh := make(chan []remote.RelayPeerInfo, 8)
 
 	ident, idKey := m.loadRemoteIdentity(serverURL)
 	mgr := m.mgr
@@ -265,10 +257,10 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 		PeerName:        peerName,
 		PeerID:          peerID,
 		OnStatus: func(st remote.AgentStatus) {
-			m.pushRemoteStatus(st)
+			pushRemoteStatusTo(statusCh, st)
 		},
 		OnPeersChanged: func(peers []remote.RelayPeerInfo) {
-			m.pushRelayPeers(peers)
+			pushRelayPeersTo(peersCh, peers)
 		},
 		OnPeerBridge: onPeerBridge,
 		Identity:     ident,
@@ -279,6 +271,8 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 		},
 	})
 	if err != nil {
+		close(statusCh)
+		close(peersCh)
 		m.setErrorToast("Remote error: " + err.Error())
 		return nil
 	}
@@ -291,6 +285,8 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 		autostart = "local:" + strings.TrimSpace(localListen)
 	}
 	_ = m.mgr.SaveSetting(remoteAutostartKey, autostart)
+	m.remoteStatusCh = statusCh
+	m.relayPeersCh = peersCh
 	m.remoteAgent = agent
 	m.remoteStatus = agent.Status()
 	if !m.remoteStatus.LocalMode && strings.TrimSpace(hostToken) != "" {
@@ -299,7 +295,7 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 		peer.SetRelayDialer(nil)
 	}
 	m.refreshCachedPeers()
-	return tea.Batch(m.waitForRemoteStatusCmd(), m.waitForRelayPeersCmd())
+	return tea.Batch(m.waitForRemoteStatusCmd(seq, statusCh), m.waitForRelayPeersCmd(seq, peersCh))
 }
 
 // remoteAutostartCmd restarts remote control at startup if it was on when dxh last exited
@@ -336,9 +332,19 @@ func (m *Model) remoteAutostartCmd() tea.Cmd {
 
 func (m *Model) stopRemoteAgent() {
 	peer.SetRelayDialer(nil)
+	m.remoteAgentSeq++
 	if m.remoteAgent != nil {
 		m.remoteAgent.Stop()
 		m.remoteAgent = nil
+	}
+	// Safe to close now: Agent.Stop() waited for all agent goroutines and final callbacks to finish.
+	if m.remoteStatusCh != nil {
+		close(m.remoteStatusCh)
+		m.remoteStatusCh = nil
+	}
+	if m.relayPeersCh != nil {
+		close(m.relayPeersCh)
+		m.relayPeersCh = nil
 	}
 	m.remoteStatus = remote.AgentStatus{}
 	m.relayPeers = nil
@@ -597,6 +603,11 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 			// A relay move: the same link carries on at the new address. Tell connected phones
 			// where it is, leave the tunnel to the next agent (don't revoke it), then start.
 			peer.SetRelayDialer(nil)
+			m.remoteAgentSeq++
+			oldStatusCh := m.remoteStatusCh
+			oldPeersCh := m.relayPeersCh
+			m.remoteStatusCh = nil
+			m.relayPeersCh = nil
 			m.remoteAgent = nil
 			m.remoteStatus = remote.AgentStatus{}
 			m.relayPeers = nil
@@ -606,6 +617,12 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 			return func() tea.Msg {
 				told := old.AnnounceRelayMove(serverURL)
 				old.StopKeepingLink()
+				if oldStatusCh != nil {
+					close(oldStatusCh)
+				}
+				if oldPeersCh != nil {
+					close(oldPeersCh)
+				}
 				return remoteRelayMovedMsg{serverURL: serverURL, token: token, told: told}
 			}
 		}

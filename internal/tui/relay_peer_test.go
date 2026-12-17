@@ -85,4 +85,32 @@ func TestRelayPeersFlowIntoTUIAutocompleteModalAndPeerList(t *testing.T) {
 	if m.peerCard == nil || !strings.Contains(m.peerCard.Err, "live relay peer") {
 		t.Fatalf("expected helpful error on /peer remove relay peer, got %+v", m.peerCard)
 	}
+
+	// 6. Adding a saved direct SQLite peer with the same name keeps BOTH selectable
+	// (@mac-mini via relay, @mac-mini-direct via direct) and prevents accidental silent deletion.
+	if err := st.CreatePeer(store.PeerRecord{
+		ID:            "p_direct_mini",
+		Name:          "mac-mini",
+		URL:           "http://100.64.1.2:8790",
+		OutboundToken: "tok-direct",
+	}); err != nil {
+		t.Fatalf("CreatePeer: %v", err)
+	}
+	directRec, ok := m.resolvePeerRecord("mac-mini-direct")
+	if !ok || directRec.ID != "p_direct_mini" || directRec.URL != "http://100.64.1.2:8790" {
+		t.Fatalf("expected shadowed direct peer to remain selectable as mac-mini-direct, got ok=%v rec=%+v", ok, directRec)
+	}
+	_, _ = m.handlePeerCommand("remove mac-mini")
+	if m.peerCard == nil || !strings.Contains(m.peerCard.Err, "mac-mini-direct") {
+		t.Fatalf("expected /peer remove mac-mini to guard shadowed direct peer, got %+v", m.peerCard)
+	}
+	// Verify fork modal pins the peer record at open time so a later roster swap cannot divert submit.
+	_ = m.openForkModal("", nil, t.TempDir())
+	if len(m.newPeerRecords) < 2 || m.newPeerRecords[1].URL != peer.FormatRelayPeerURL("tunMini1234") {
+		t.Fatalf("expected pinned relay peer record in modal, got %+v", m.newPeerRecords)
+	}
+	m.relayPeers = []remote.RelayPeerInfo{{TunnelID: "tunOther9999", PeerID: "relay:tunOther9999", Name: "mac-mini"}}
+	if m.newPeerRecords[1].URL != peer.FormatRelayPeerURL("tunMini1234") {
+		t.Fatalf("pinned modal peer record should not mutate when relay roster changes: %+v", m.newPeerRecords[1])
+	}
 }

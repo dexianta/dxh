@@ -2,6 +2,7 @@ package peer
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -13,12 +14,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/store"
 )
 
 // RelayURLScheme identifies a peer reachable through an authenticated dxh relay server
 // using an on-demand WSS rendezvous bridge (dxh-relay://<target-tunnel-id>).
 const RelayURLScheme = "dxh-relay"
+
+const settingRelayPeerMaxPermission = "relay_peer_max_permission"
 
 var relayTargetIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{6,64}$`)
 
@@ -32,7 +36,8 @@ func IsRelayPeerURL(raw string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), RelayURLScheme+"://")
 }
 
-// ParseRelayTargetID extracts and validates the target tunnel ID from a dxh-relay://<id> URL.
+// ParseRelayTargetID extracts and validates the target tunnel ID from a strictly canonical
+// dxh-relay://<tunnelID> URL (rejecting paths, ports, userinfo, queries, or fragments).
 func ParseRelayTargetID(raw string) (string, bool) {
 	raw = strings.TrimSpace(raw)
 	if !IsRelayPeerURL(raw) {
@@ -42,11 +47,14 @@ func ParseRelayTargetID(raw string) (string, bool) {
 	if err != nil || !strings.EqualFold(u.Scheme, RelayURLScheme) {
 		return "", false
 	}
-	if u.Port() != "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
+	if u.Opaque != "" || u.Port() != "" || u.User != nil || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return "", false
 	}
 	id := strings.TrimSpace(u.Host)
 	if !relayTargetIDPattern.MatchString(id) {
+		return "", false
+	}
+	if !strings.EqualFold(raw, RelayURLScheme+"://"+id) {
 		return "", false
 	}
 	return id, true
@@ -94,18 +102,22 @@ func NewRelayServer(cfg ServerConfig) (*Server, error) {
 }
 
 // ServeRelayConn serves a single HTTP/1.1 or WebSocket peer connection arriving over an
-// authenticated relay bridge. It blocks until the connection closes or ctx is cancelled.
+// authenticated relay bridge. It blocks until the connection and its internal pumps exit
+// completely, and is cleanly torn down by either ctx cancellation or Server.Close().
 func (s *Server) ServeRelayConn(ctx context.Context, conn net.Conn, fromPeerID, fromPeerName string) {
 	if s == nil || conn == nil {
 		return
 	}
 	s.mu.Lock()
-	stopped := s.stopped
-	s.mu.Unlock()
-	if stopped {
+	if s.stopped {
+		s.mu.Unlock()
 		_ = conn.Close()
 		return
 	}
+	s.relayWG.Add(1)
+	serverCtx := s.relayCtx
+	s.mu.Unlock()
+	defer s.relayWG.Done()
 
 	if ctx == nil {
 		ctx = context.Background()
@@ -116,24 +128,19 @@ func (s *Server) ServeRelayConn(ctx context.Context, conn net.Conn, fromPeerID, 
 	// Bridge through net.Pipe so http.Server.Hijack()'s SetReadDeadline(past) only aborts
 	// net/http's background reader instead of cancelling websocket.NetConn's lifetime context.
 	srvConn, pumpConn := net.Pipe()
+	var pumpWG sync.WaitGroup
+	pumpWG.Add(2)
 	go func() {
-		defer pumpConn.Close()
-		defer conn.Close()
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			buf := make([]byte, 32*1024)
-			_, _ = io.CopyBuffer(pumpConn, conn, buf)
-			_ = pumpConn.Close()
-		}()
-		go func() {
-			defer wg.Done()
-			buf := make([]byte, 32*1024)
-			_, _ = io.CopyBuffer(conn, pumpConn, buf)
-			_ = conn.Close()
-		}()
-		wg.Wait()
+		defer pumpWG.Done()
+		buf := make([]byte, 32*1024)
+		_, _ = io.CopyBuffer(pumpConn, conn, buf)
+		_ = pumpConn.Close()
+	}()
+	go func() {
+		defer pumpWG.Done()
+		buf := make([]byte, 32*1024)
+		_, _ = io.CopyBuffer(conn, pumpConn, buf)
+		_ = conn.Close()
 	}()
 
 	ln := newSingleConnListener(connCtx, srvConn)
@@ -155,19 +162,35 @@ func (s *Server) ServeRelayConn(ctx context.Context, conn net.Conn, fromPeerID, 
 	go func() {
 		select {
 		case <-connCtx.Done():
-			_ = srv.Close()
-			_ = ln.Close()
+		case <-serverCtx.Done():
+			connCancel()
 		case <-done:
+			return
 		}
+		_ = srv.Close()
+		_ = ln.Close()
+		_ = srvConn.Close()
+		_ = pumpConn.Close()
+		_ = conn.Close()
 	}()
 
 	_ = srv.Serve(ln)
 	close(done)
+	connCancel()
+	_ = srv.Close()
 	_ = ln.Close()
+	_ = srvConn.Close()
+	_ = pumpConn.Close()
+	_ = conn.Close()
+	pumpWG.Wait()
 }
 
 func (s *Server) resolveRelayPeerRecord(rp relayPeerInfo) store.PeerRecord {
-	name := SanitizePeerName(rp.Name)
+	rawName := strings.ToLower(strings.TrimSpace(rp.Name))
+	name := rawName
+	if !ValidPeerName(name) {
+		name = SanitizePeerName(rawName)
+	}
 	id := strings.TrimSpace(rp.ID)
 	if id == "" {
 		id = "relay:" + name
@@ -176,13 +199,65 @@ func (s *Server) resolveRelayPeerRecord(rp relayPeerInfo) store.PeerRecord {
 		ID:   id,
 		Name: name,
 	}
-	// Honor any local max_permission ceiling configured for a peer of the same name.
-	if s.store != nil {
-		if existing, err := s.store.GetPeerByName(name); err == nil && existing != nil && existing.MaxPermission != "" {
-			rec.MaxPermission = existing.MaxPermission
+	if s.store == nil {
+		return rec
+	}
+
+	// 1. Check optional global relay peer ceiling (e.g. relay_peer_max_permission=ask).
+	if defPerm, err := s.store.GetSetting(settingRelayPeerMaxPermission); err == nil {
+		if strings.EqualFold(strings.TrimSpace(defPerm), string(core.PermAsk)) {
+			rec.MaxPermission = core.PermAsk
+		}
+	}
+
+	// 2. Check verified principal first (relay:<tunnelID>); fail closed to PermAsk on DB errors.
+	if byID, err := s.store.GetPeerByID(id); err == nil && byID != nil {
+		if byID.MaxPermission == core.PermAsk {
+			rec.MaxPermission = core.PermAsk
+		} else if byID.MaxPermission != "" && rec.MaxPermission == "" {
+			rec.MaxPermission = byID.MaxPermission
+		}
+		return rec
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		rec.MaxPermission = core.PermAsk
+		return rec
+	}
+
+	// 3. Fallback: honor a configured ceiling on an exact matching alias (including base alias before -N disambiguation).
+	candidates := []string{name}
+	if base := stripDisambiguationSuffix(name); base != "" && base != name {
+		candidates = append(candidates, base)
+	}
+	for _, cand := range candidates {
+		existing, err := s.store.GetPeerByName(cand)
+		if err == nil && existing != nil {
+			if existing.MaxPermission == core.PermAsk {
+				rec.MaxPermission = core.PermAsk
+			} else if existing.MaxPermission != "" && rec.MaxPermission == "" {
+				rec.MaxPermission = existing.MaxPermission
+			}
+			break
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			rec.MaxPermission = core.PermAsk
+			break
 		}
 	}
 	return rec
+}
+
+// stripDisambiguationSuffix strips a trailing "-<digits>" suffix added by relay name disambiguation.
+func stripDisambiguationSuffix(name string) string {
+	idx := strings.LastIndexByte(name, '-')
+	if idx <= 0 || idx == len(name)-1 {
+		return name
+	}
+	for i := idx + 1; i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return name
+		}
+	}
+	return name[:idx]
 }
 
 // notifyCloseConn wraps a net.Conn and closes doneCh the first time Close is called.

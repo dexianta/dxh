@@ -38,6 +38,12 @@ import (
 // The returned Notes merge sender-side notes (files left behind, what the peer fetched) with
 // the receiver's (harness fallback, prompt dispatch failure) so the caller can show them.
 func ForkToPeer(ctx context.Context, mgr *manager.Manager, p store.PeerRecord, req manager.ForkRequest, destMode, destPath string) (ForkResponse, error) {
+	return ForkToPeerWithClient(ctx, mgr, nil, p, req, destMode, destPath)
+}
+
+// ForkToPeerWithClient is ForkToPeer using a caller-supplied peer Client (e.g. pinned to a
+// specific remote.Agent's RelayDialFunc so a mid-fork relay reconnect cannot divert requests).
+func ForkToPeerWithClient(ctx context.Context, mgr *manager.Manager, cl *Client, p store.PeerRecord, req manager.ForkRequest, destMode, destPath string) (ForkResponse, error) {
 	if p.URL == "" {
 		return ForkResponse{}, fmt.Errorf("peer %q has no outbound URL", p.Name)
 	}
@@ -48,7 +54,9 @@ func ForkToPeer(ctx context.Context, mgr *manager.Manager, p store.PeerRecord, r
 	fb, snap := plan.Bundle, plan.Snapshot
 	notes := append([]string(nil), plan.Notes...)
 
-	cl := newForkClient()
+	if cl == nil {
+		cl = newForkClient()
+	}
 	// Key retries on the user's requested destination (before resolve-repo maps "" to
 	// isolated vs existing) so a clone appearing between attempts still reuses the fork_id.
 	reqDestMode, reqDestPath := destMode, destPath
@@ -236,6 +244,9 @@ func recoverForkAfterError(cl *Client, p store.PeerRecord, forkID string, sendEr
 		return ForkResponse{}, false
 	}
 	checkClient := NewClient()
+	if cl != nil {
+		checkClient.relayDialer = cl.relayDialer
+	}
 	checkClient.http.Timeout = 5 * time.Second
 	for attempt := 0; attempt < 4; attempt++ {
 		checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

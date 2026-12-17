@@ -80,14 +80,14 @@ func TestPeerHubRosterBroadcastAndDisconnect(t *testing.T) {
 	}
 	defer agentB.Stop()
 
-	// Both hosts should discover each other via peers_update.
+	// Both hosts should discover each other via peers_update with relay-scoped principals.
 	waitForCondition(t, 5*time.Second, "agentA sees mac-mini", func() bool {
 		ps := agentA.RelayPeers()
-		return len(ps) == 1 && ps[0].Name == "mac-mini" && ps[0].PeerID == "p_mini_1" && ps[0].TunnelID != ""
+		return len(ps) == 1 && ps[0].Name == "mac-mini" && ps[0].PeerID == "relay:"+agentB.Status().TunnelID && ps[0].TunnelID != ""
 	})
 	waitForCondition(t, 5*time.Second, "agentB sees macbook", func() bool {
 		ps := agentB.RelayPeers()
-		return len(ps) == 1 && ps[0].Name == "macbook" && ps[0].PeerID == "p_macbook"
+		return len(ps) == 1 && ps[0].Name == "macbook" && ps[0].PeerID == "relay:"+agentA.Status().TunnelID
 	})
 
 	// Third host with colliding name "mac-mini" gets deterministic disambiguation ("mac-mini-2").
@@ -118,7 +118,7 @@ func TestPeerHubRosterBroadcastAndDisconnect(t *testing.T) {
 	agentB.Stop()
 	waitForCondition(t, 5*time.Second, "agentA roster drops stopped agentB", func() bool {
 		ps := agentA.RelayPeers()
-		return len(ps) == 1 && ps[0].PeerID == "p_mini_2"
+		return len(ps) == 1 && ps[0].PeerID == "relay:"+agentC.Status().TunnelID
 	})
 }
 
@@ -181,13 +181,32 @@ func TestPeerBridgeAuthAndValidation(t *testing.T) {
 		t.Fatalf("start agentA: %v", err)
 	}
 	defer agentA.Stop()
-	waitForCondition(t, 5*time.Second, "agentA connected", func() bool { return agentA.Status().Connected })
+	mgrB := newTestManagerForRelay(t)
+	agentB, err := StartAgent(mgrB, AgentConfig{ServerURL: ts.URL, HostToken: "tok-xyz", PeerName: "beta"})
+	if err != nil {
+		t.Fatalf("start agentB: %v", err)
+	}
+	defer agentB.Stop()
+	waitForCondition(t, 5*time.Second, "agents connected", func() bool {
+		return agentA.Status().Connected && agentB.Status().Connected
+	})
 	tidA := agentA.Status().TunnelID
+	tidB := agentB.Status().TunnelID
 
-	doReq := func(path, auth string) int {
+	agentA.mu.RLock()
+	secA := agentA.bridgeSecret
+	agentA.mu.RUnlock()
+	agentB.mu.RLock()
+	secB := agentB.bridgeSecret
+	agentB.mu.RUnlock()
+
+	doReq := func(path, auth, bridgeSec string) int {
 		req, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
 		if auth != "" {
 			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		if bridgeSec != "" {
+			req.Header.Set(bridgeSecretHeader, bridgeSec)
 		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -197,20 +216,38 @@ func TestPeerBridgeAuthAndValidation(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	if code := doReq("/ws/peer-tunnel?target=offline1&from="+tidA, ""); code != http.StatusUnauthorized {
+	if code := doReq("/ws/peer-tunnel?target=offline1&from="+tidA, "", ""); code != http.StatusUnauthorized {
 		t.Fatalf("missing token: want 401, got %d", code)
 	}
-	if code := doReq("/ws/peer-tunnel?target=offline1&from="+tidA, "wrong"); code != http.StatusUnauthorized {
+	if code := doReq("/ws/peer-tunnel?target=offline1&from="+tidA, "wrong", ""); code != http.StatusUnauthorized {
 		t.Fatalf("wrong token: want 401, got %d", code)
 	}
-	if code := doReq("/ws/peer-tunnel?target="+tidA+"&from="+tidA, "tok-xyz"); code != http.StatusBadRequest {
+	if code := doReq("/ws/peer-tunnel?target="+tidA+"&from="+tidA, "tok-xyz", secA); code != http.StatusBadRequest {
 		t.Fatalf("self-dial: want 400, got %d", code)
 	}
-	if code := doReq("/ws/peer-tunnel?target=offline99&from="+tidA, "tok-xyz"); code != http.StatusNotFound {
+	// Impersonation: claiming from=tidA with missing or agentB's bridgeSecret must be 403.
+	if code := doReq("/ws/peer-tunnel?target="+tidB+"&from="+tidA, "tok-xyz", ""); code != http.StatusForbidden {
+		t.Fatalf("missing bridge secret: want 403, got %d", code)
+	}
+	if code := doReq("/ws/peer-tunnel?target="+tidB+"&from="+tidA, "tok-xyz", secB); code != http.StatusForbidden {
+		t.Fatalf("forged caller bridge secret: want 403, got %d", code)
+	}
+	if code := doReq("/ws/peer-tunnel?target=offline99&from="+tidA, "tok-xyz", secA); code != http.StatusNotFound {
 		t.Fatalf("offline target: want 404, got %d", code)
 	}
-	if code := doReq("/ws/peer-bridge?stream_id=nonexistent&tunnel_id="+tidA, "tok-xyz"); code != http.StatusNotFound {
+	if code := doReq("/ws/peer-bridge?stream_id=nonexistent&tunnel_id="+tidA, "tok-xyz", ""); code != http.StatusForbidden {
+		t.Fatalf("missing target bridge secret: want 403, got %d", code)
+	}
+	if code := doReq("/ws/peer-bridge?stream_id=nonexistent&tunnel_id="+tidA, "tok-xyz", secA); code != http.StatusNotFound {
 		t.Fatalf("unknown stream_id: want 404, got %d", code)
+	}
+	// Target with no OnPeerBridge handler rejects immediately (503) instead of waiting 15s.
+	start := time.Now()
+	if code := doReq("/ws/peer-tunnel?target="+tidB+"&from="+tidA, "tok-xyz", secA); code != http.StatusServiceUnavailable {
+		t.Fatalf("target without bridge handler: want 503, got %d", code)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("expected fast rejection on peer_dial_reject, took %v", time.Since(start))
 	}
 }
 
@@ -296,8 +333,9 @@ func TestPeerBridgeLargeBidirectionalStream(t *testing.T) {
 
 	gotFromMu.Lock()
 	defer gotFromMu.Unlock()
-	if gotFromID != "p_laptop" || gotFromName != "laptop" {
-		t.Fatalf("unexpected caller identity on target: id=%q name=%q", gotFromID, gotFromName)
+	wantFromID := "relay:" + agentA.Status().TunnelID
+	if gotFromID != wantFromID || gotFromName != "laptop" {
+		t.Fatalf("unexpected caller identity on target: id=%q (want %q) name=%q", gotFromID, wantFromID, gotFromName)
 	}
 }
 
@@ -380,8 +418,9 @@ func TestHostsStatusEndpoint(t *testing.T) {
 	if out.Hosts[1].Status != "offline" || out.Hosts[1].Online || out.Hosts[1].PeerName != "mac-mini" {
 		t.Fatalf("host B mismatch: %+v", out.Hosts[1])
 	}
-	if out.Hosts[2].Status != "revoked" || out.Hosts[2].Online || out.Hosts[2].HostName != "" || out.Hosts[2].PeerName != "" {
-		t.Fatalf("wrong secret leaked metadata or wrong status: %+v", out.Hosts[2])
+	// Wrong secret and unknown tunnel must return identical metadata-free "offline" (no existence oracle).
+	if out.Hosts[2].Status != "offline" || out.Hosts[2].Online || out.Hosts[2].HostName != "" || out.Hosts[2].PeerName != "" {
+		t.Fatalf("wrong secret leaked metadata or status: %+v", out.Hosts[2])
 	}
 	if out.Hosts[3].Status != "offline" || out.Hosts[3].Online || out.Hosts[3].HostName != "" {
 		t.Fatalf("unknown tunnel mismatch: %+v", out.Hosts[3])

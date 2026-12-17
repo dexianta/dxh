@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,26 +24,74 @@ import (
 const (
 	// maxPendingPeerBridges caps simultaneous in-flight rendezvous dials waiting for a target host.
 	maxPendingPeerBridges = 64
+	// maxActivePeerBridges caps simultaneous spliced peer streams relay-wide.
+	maxActivePeerBridges = 256
+	// maxActivePeerBridgesPerHost caps simultaneous spliced peer streams involving a single host.
+	maxActivePeerBridgesPerHost = 32
 	// peerBridgeTimeout is how long /ws/peer-tunnel waits for the target host to connect /ws/peer-bridge.
 	peerBridgeTimeout = 15 * time.Second
 	// maxPeerBridgeFrameBytes caps individual WebSocket frames on /ws/peer-tunnel and /ws/peer-bridge.
 	maxPeerBridgeFrameBytes = 1 << 20
+	// peerBridgeWriteChunkBytes bounds each outbound binary WebSocket frame well below maxPeerBridgeFrameBytes.
+	peerBridgeWriteChunkBytes = 64 * 1024
 	// maxPeerBridgeConnsPerAgent caps concurrent inbound tunneled peer requests handled by one host.
 	maxPeerBridgeConnsPerAgent = 16
+	// maxConcurrentStatusQueries caps simultaneous POST /api/hosts/status requests.
+	maxConcurrentStatusQueries = 32
+	// bridgeSecretHeader authenticates /ws/peer-tunnel and /ws/peer-bridge to the live /ws/host session.
+	bridgeSecretHeader = "X-DXH-Bridge-Secret"
+)
+
+type bridgeHandoffState int
+
+const (
+	bridgeWaiting bridgeHandoffState = iota
+	bridgeDelivered
+	bridgeCanceled
+	bridgeRejected
 )
 
 type pendingPeerBridge struct {
+	mu             sync.Mutex
+	state          bridgeHandoffState
 	streamID       string
 	targetTunnelID string
+	targetGen      uint64
 	fromTunnelID   string
-	readyCh        chan *websocket.Conn // buffered 1; nil signals accept failure
-	doneCh         chan struct{}        // closed when splice completes
+	fromGen        uint64
+	deadline       time.Time
+	readyCh        chan *websocket.Conn // buffered 1; nil signals rejection/accept failure
+	doneCh         chan struct{}        // closed once when terminal
+	doneOnce       sync.Once
+}
+
+func (pb *pendingPeerBridge) closeDone() {
+	pb.doneOnce.Do(func() { close(pb.doneCh) })
 }
 
 // peerHubEnabled reports whether this relay server acts as an authenticated peer hub.
 // Open/unauthenticated relays (HostToken == "") never broadcast peer rosters or bridge peer traffic.
 func (s *Server) peerHubEnabled() bool {
 	return s.cfg.HostToken != ""
+}
+
+// sanitizePrintableASCII strips control characters and non-printable bytes and bounds length.
+func sanitizePrintableASCII(raw string, maxLen int) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c >= 0x20 && c <= 0x7e {
+			b.WriteByte(c)
+			if maxLen > 0 && b.Len() >= maxLen {
+				break
+			}
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // sanitizeRelayPeerName turns a host-supplied peer name or hostname into a clean peer alias.
@@ -79,24 +128,23 @@ func sanitizeRelayHarnesses(in []core.Harness) []core.Harness {
 	if len(in) == 0 {
 		return nil
 	}
-	if len(in) > 8 {
-		in = in[:8]
-	}
-	out := make([]core.Harness, 0, len(in))
-	seen := make(map[core.Harness]bool, len(in))
+	out := make([]core.Harness, 0, 3)
+	seen := make(map[core.Harness]bool, 3)
 	for _, h := range in {
-		if h == "" || seen[h] {
-			continue
+		switch h {
+		case core.HarnessAgy, core.HarnessCodex, core.HarnessClaude:
+			if !seen[h] {
+				seen[h] = true
+				out = append(out, h)
+			}
 		}
-		seen[h] = true
-		out = append(out, h)
 	}
 	return out
 }
 
-// buildPeerRosterLocked returns the deduplicated online peer roster sorted deterministically.
-// Caller must hold s.mu.
-func (s *Server) buildPeerRosterLocked() (byTunnel map[string]RelayPeerInfo, ordered []RelayPeerInfo) {
+// buildPeerRosterLocked computes the deduplicated online peer roster sorted deterministically,
+// updating each online tunnel's resolvedPeerName. Caller must hold s.mu.
+func (s *Server) buildPeerRosterLocked() []RelayPeerInfo {
 	type onlineEntry struct {
 		t        *tunnel
 		baseName string
@@ -119,8 +167,7 @@ func (s *Server) buildPeerRosterLocked() (byTunnel map[string]RelayPeerInfo, ord
 	})
 
 	used := make(map[string]bool, len(entries))
-	byTunnel = make(map[string]RelayPeerInfo, len(entries))
-	ordered = make([]RelayPeerInfo, 0, len(entries))
+	ordered := make([]RelayPeerInfo, 0, len(entries))
 	for _, e := range entries {
 		name := e.baseName
 		if used[name] {
@@ -133,63 +180,88 @@ func (s *Server) buildPeerRosterLocked() (byTunnel map[string]RelayPeerInfo, ord
 			}
 		}
 		used[name] = true
-		pid := strings.TrimSpace(e.t.peerID)
-		if pid == "" {
-			pid = "relay:" + e.t.id
-		}
+		e.t.resolvedPeerName = name
 		var harnesses []core.Harness
 		if len(e.t.harnesses) > 0 {
 			harnesses = append([]core.Harness(nil), e.t.harnesses...)
 		}
-		info := RelayPeerInfo{
+		// Principal is always relay-scoped to the verified tunnel ID (never caller-chosen).
+		ordered = append(ordered, RelayPeerInfo{
 			TunnelID:   e.t.id,
-			PeerID:     pid,
+			PeerID:     "relay:" + e.t.id,
 			Name:       name,
-			DXHVersion: e.t.dxhVersion,
+			DXHVersion: sanitizePrintableASCII(e.t.dxhVersion, 32),
 			Harnesses:  harnesses,
-		}
-		byTunnel[e.t.id] = info
-		ordered = append(ordered, info)
+		})
 	}
-	return byTunnel, ordered
+	return ordered
 }
 
-// broadcastPeers pushes an updated peer roster to every online host on an authenticated relay.
-func (s *Server) broadcastPeers() {
+// broadcastPeersLocked enqueues an ordered peers_update snapshot to every online host while
+// holding s.mu so concurrent connects/disconnects can never deliver an older roster after a newer one.
+// boundedQueue.PushJSON is non-blocking and never acquires s.mu.
+func (s *Server) broadcastPeersLocked() {
 	if !s.peerHubEnabled() {
 		return
 	}
-	type targetHost struct {
-		id    string
-		sendQ *boundedQueue
-	}
-	s.mu.Lock()
-	_, ordered := s.buildPeerRosterLocked()
-	hosts := make([]targetHost, 0, len(ordered))
+	ordered := s.buildPeerRosterLocked()
 	for _, info := range ordered {
-		if t, ok := s.tunnels[info.TunnelID]; ok && t.hostOnline && t.hostSendQ != nil {
-			hosts = append(hosts, targetHost{id: t.id, sendQ: t.hostSendQ})
+		t, ok := s.tunnels[info.TunnelID]
+		if !ok || !t.hostOnline || t.hostSendQ == nil {
+			continue
 		}
-	}
-	s.mu.Unlock()
-
-	for _, h := range hosts {
 		others := make([]RelayPeerInfo, 0, max(0, len(ordered)-1))
-		for _, info := range ordered {
-			if info.TunnelID == h.id {
+		for _, other := range ordered {
+			if other.TunnelID == t.id {
 				continue
 			}
-			others = append(others, info)
+			others = append(others, other)
 		}
-		h.sendQ.PushJSON(HostEnvelope{
+		t.hostSendQ.PushJSON(HostEnvelope{
 			Type:  "peers_update",
 			Peers: others,
 		}, "peers_update")
 	}
 }
 
-// handlePeerTunnel accepts an outbound tunnel request from a calling host, asks the target host
-// to open a matching /ws/peer-bridge WebSocket, and splices the two binary WebSocket streams.
+func (s *Server) broadcastPeers() {
+	if !s.peerHubEnabled() {
+		return
+	}
+	s.mu.Lock()
+	s.broadcastPeersLocked()
+	s.mu.Unlock()
+}
+
+func checkBridgeSecret(expected, got string) bool {
+	if expected == "" || len(got) != len(expected) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(got)) == 1
+}
+
+func (s *Server) rejectPendingBridge(targetTunnelID, streamID string) {
+	s.mu.Lock()
+	pb, ok := s.pendingBridges[streamID]
+	if !ok || pb.targetTunnelID != targetTunnelID {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.pendingBridges, streamID)
+	s.mu.Unlock()
+
+	pb.mu.Lock()
+	if pb.state == bridgeWaiting {
+		pb.state = bridgeRejected
+		pb.readyCh <- nil
+	}
+	pb.closeDone()
+	pb.mu.Unlock()
+}
+
+// handlePeerTunnel accepts an outbound tunnel request from a calling host, verifies its
+// per-session bridge secret, asks the target host to open a matching /ws/peer-bridge socket,
+// and splices the two binary WebSocket streams.
 func (s *Server) handlePeerTunnel(w http.ResponseWriter, r *http.Request) {
 	if !s.peerHubEnabled() {
 		http.Error(w, "peer hub requires server --host-token", http.StatusForbidden)
@@ -209,6 +281,7 @@ func (s *Server) handlePeerTunnel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cannot dial self", http.StatusBadRequest)
 		return
 	}
+	gotBridgeSec := strings.TrimSpace(r.Header.Get(bridgeSecretHeader))
 
 	streamID, err := core.RandomToken(24)
 	if err != nil {
@@ -216,49 +289,91 @@ func (s *Server) handlePeerTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pb := &pendingPeerBridge{
-		streamID:       streamID,
-		targetTunnelID: targetID,
-		fromTunnelID:   fromID,
-		readyCh:        make(chan *websocket.Conn, 1),
-		doneCh:         make(chan struct{}),
-	}
-
 	s.mu.Lock()
 	fromT, fromOK := s.tunnels[fromID]
-	if !fromOK || !fromT.hostOnline || fromT.hostSendQ == nil {
+	if !fromOK || !fromT.hostOnline || fromT.hostSendQ == nil || fromT.hostCtx == nil {
 		s.mu.Unlock()
 		http.Error(w, "caller host is not online on this relay", http.StatusForbidden)
 		return
 	}
+	if !checkBridgeSecret(fromT.bridgeSecret, gotBridgeSec) {
+		s.mu.Unlock()
+		http.Error(w, "unauthorized caller bridge session", http.StatusForbidden)
+		return
+	}
 	targetT, targetOK := s.tunnels[targetID]
-	if !targetOK || !targetT.hostOnline || targetT.hostSendQ == nil {
+	if !targetOK || !targetT.hostOnline || targetT.hostSendQ == nil || targetT.hostCtx == nil {
 		s.mu.Unlock()
 		http.Error(w, "target peer is offline", http.StatusNotFound)
 		return
 	}
-	if len(s.pendingBridges) >= maxPendingPeerBridges {
+	if len(s.pendingBridges) >= maxPendingPeerBridges ||
+		s.activeBridges >= maxActivePeerBridges ||
+		s.activeByHost[fromID] >= maxActivePeerBridgesPerHost ||
+		s.activeByHost[targetID] >= maxActivePeerBridgesPerHost {
 		s.mu.Unlock()
-		http.Error(w, "too many pending peer bridges", http.StatusServiceUnavailable)
+		http.Error(w, "peer bridge capacity reached", http.StatusServiceUnavailable)
 		return
 	}
-	roster, _ := s.buildPeerRosterLocked()
-	fromInfo := roster[fromID]
+
+	fromName := fromT.resolvedPeerName
+	if fromName == "" {
+		fromName = sanitizeRelayPeerName(fromT.peerName, fromT.hostName)
+	}
+	fromPrincipal := "relay:" + fromT.id
+	fromCtx := fromT.hostCtx
+	targetCtx := targetT.hostCtx
 	targetQ := targetT.hostSendQ
+
+	pb := &pendingPeerBridge{
+		streamID:       streamID,
+		targetTunnelID: targetID,
+		targetGen:      targetT.hostGen,
+		fromTunnelID:   fromID,
+		fromGen:        fromT.hostGen,
+		deadline:       time.Now().Add(peerBridgeTimeout),
+		readyCh:        make(chan *websocket.Conn, 1),
+		doneCh:         make(chan struct{}),
+	}
 	s.pendingBridges[streamID] = pb
+	s.activeBridges++
+	s.activeByHost[fromID]++
+	s.activeByHost[targetID]++
 	s.mu.Unlock()
 
-	cleanupPending := func() {
+	defer func() {
+		s.mu.Lock()
+		s.activeBridges--
+		if s.activeByHost[fromID] <= 1 {
+			delete(s.activeByHost, fromID)
+		} else {
+			s.activeByHost[fromID]--
+		}
+		if s.activeByHost[targetID] <= 1 {
+			delete(s.activeByHost, targetID)
+		} else {
+			s.activeByHost[targetID]--
+		}
+		s.mu.Unlock()
+	}()
+
+	cancelPending := func() {
 		s.mu.Lock()
 		delete(s.pendingBridges, streamID)
 		s.mu.Unlock()
-		// If handlePeerBridge raced and delivered a conn, tear it down cleanly.
+
+		pb.mu.Lock()
+		if pb.state == bridgeWaiting {
+			pb.state = bridgeCanceled
+		}
+		pb.closeDone()
+		pb.mu.Unlock()
+
 		select {
 		case c := <-pb.readyCh:
 			if c != nil {
 				_ = c.CloseNow()
 			}
-			close(pb.doneCh)
 		default:
 		}
 	}
@@ -266,10 +381,10 @@ func (s *Server) handlePeerTunnel(w http.ResponseWriter, r *http.Request) {
 	if !targetQ.PushJSON(HostEnvelope{
 		Type:     "peer_dial",
 		StreamID: streamID,
-		FromID:   fromInfo.PeerID,
-		FromName: fromInfo.Name,
+		FromID:   fromPrincipal,
+		FromName: fromName,
 	}, "") {
-		cleanupPending()
+		cancelPending()
 		http.Error(w, "target peer control channel closed", http.StatusBadGateway)
 		return
 	}
@@ -281,36 +396,65 @@ func (s *Server) handlePeerTunnel(w http.ResponseWriter, r *http.Request) {
 	select {
 	case targetConn = <-pb.readyCh:
 		if targetConn == nil {
-			close(pb.doneCh)
-			http.Error(w, "target peer bridge failed", http.StatusBadGateway)
+			pb.mu.Lock()
+			rejected := pb.state == bridgeRejected
+			pb.closeDone()
+			pb.mu.Unlock()
+			if rejected {
+				http.Error(w, "target peer is busy", http.StatusServiceUnavailable)
+			} else {
+				http.Error(w, "target peer bridge failed", http.StatusBadGateway)
+			}
 			return
 		}
 	case <-timer.C:
-		cleanupPending()
+		cancelPending()
 		http.Error(w, "timed out waiting for target peer to bridge", http.StatusGatewayTimeout)
 		return
 	case <-r.Context().Done():
-		cleanupPending()
+		cancelPending()
+		return
+	case <-fromCtx.Done():
+		cancelPending()
+		http.Error(w, "caller host disconnected", http.StatusBadGateway)
+		return
+	case <-targetCtx.Done():
+		cancelPending()
+		http.Error(w, "target peer disconnected", http.StatusBadGateway)
 		return
 	case <-s.stopCh:
-		cleanupPending()
+		cancelPending()
 		http.Error(w, "relay server shutting down", http.StatusServiceUnavailable)
 		return
 	}
 
-	defer close(pb.doneCh)
+	defer pb.closeDone()
 	defer targetConn.CloseNow()
 
 	callerConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Non-browser CLI host authenticated with HostToken.
+		InsecureSkipVerify: true, // Non-browser CLI host authenticated with HostToken + BridgeSecret.
 	})
 	if err != nil {
 		return
 	}
-	callerConn.SetReadLimit(maxPeerBridgeFrameBytes)
 	defer callerConn.CloseNow()
 
-	splicePeerConns(r.Context(), s.stopCh, callerConn, targetConn)
+	// Bind spliced bridge lifetime to both control sessions as well as the HTTP request & server stop.
+	spliceCtx, spliceCancel := context.WithCancel(r.Context())
+	defer spliceCancel()
+	go func() {
+		select {
+		case <-fromCtx.Done():
+			spliceCancel()
+		case <-targetCtx.Done():
+			spliceCancel()
+		case <-s.stopCh:
+			spliceCancel()
+		case <-spliceCtx.Done():
+		}
+	}()
+
+	splicePeerConns(spliceCtx, callerConn, targetConn)
 }
 
 // handlePeerBridge accepts the target host's outbound rendezvous WebSocket for a pending stream_id
@@ -330,10 +474,17 @@ func (s *Server) handlePeerBridge(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing stream_id or tunnel_id", http.StatusBadRequest)
 		return
 	}
+	gotBridgeSec := strings.TrimSpace(r.Header.Get(bridgeSecretHeader))
 
 	s.mu.Lock()
+	targetT, targetOK := s.tunnels[tunnelID]
+	if !targetOK || !targetT.hostOnline || !checkBridgeSecret(targetT.bridgeSecret, gotBridgeSec) {
+		s.mu.Unlock()
+		http.Error(w, "unauthorized target bridge session", http.StatusForbidden)
+		return
+	}
 	pb, ok := s.pendingBridges[streamID]
-	if !ok || pb.targetTunnelID != tunnelID {
+	if !ok || pb.targetTunnelID != tunnelID || pb.targetGen != targetT.hostGen || time.Now().After(pb.deadline) {
 		s.mu.Unlock()
 		http.Error(w, "unknown or expired peer bridge stream", http.StatusNotFound)
 		return
@@ -342,16 +493,28 @@ func (s *Server) handlePeerBridge(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	targetConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Non-browser CLI host authenticated with HostToken.
+		InsecureSkipVerify: true, // Non-browser CLI host authenticated with HostToken + BridgeSecret.
 	})
 	if err != nil {
-		pb.readyCh <- nil
+		pb.mu.Lock()
+		if pb.state == bridgeWaiting {
+			pb.state = bridgeCanceled
+			pb.readyCh <- nil
+		}
+		pb.closeDone()
+		pb.mu.Unlock()
 		return
 	}
-	targetConn.SetReadLimit(maxPeerBridgeFrameBytes)
 	defer targetConn.CloseNow()
 
+	pb.mu.Lock()
+	if pb.state != bridgeWaiting {
+		pb.mu.Unlock()
+		return
+	}
+	pb.state = bridgeDelivered
 	pb.readyCh <- targetConn
+	pb.mu.Unlock()
 
 	select {
 	case <-pb.doneCh:
@@ -361,22 +524,16 @@ func (s *Server) handlePeerBridge(w http.ResponseWriter, r *http.Request) {
 }
 
 // splicePeerConns bidirectionally copies raw byte streams between two WebSocket connections
-// using 32 KiB buffers (zero full-body buffering). When one direction hits clean EOF, the
-// opposite WebSocket receives a graceful NormalClosure frame so all trailing bytes flush.
-func splicePeerConns(parentCtx context.Context, stopCh <-chan struct{}, a, b *websocket.Conn) {
+// using 32 KiB buffers (zero full-body buffering) while enforcing maxPeerBridgeFrameBytes.
+func splicePeerConns(parentCtx context.Context, a, b *websocket.Conn) {
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	go func() {
-		select {
-		case <-stopCh:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-
 	na := websocket.NetConn(ctx, a, websocket.MessageBinary)
 	nb := websocket.NetConn(ctx, b, websocket.MessageBinary)
+	// Restore per-frame read limits AFTER websocket.NetConn (which resets SetReadLimit to -1).
+	a.SetReadLimit(maxPeerBridgeFrameBytes)
+	b.SetReadLimit(maxPeerBridgeFrameBytes)
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -423,14 +580,32 @@ func buildRelayWSURL(serverURL, endpointPath string, query url.Values) (string, 
 	return u.String(), nil
 }
 
-// cancelOnCloseConn wraps a net.Conn so closing it cancels the underlying context.
-type cancelOnCloseConn struct {
+// bridgeNetConn wraps a websocket.NetConn so outbound writes are chunked below maxPeerBridgeFrameBytes
+// and closing the connection cancels its lifetime context.
+type bridgeNetConn struct {
 	net.Conn
 	cancel context.CancelFunc
 	once   sync.Once
 }
 
-func (c *cancelOnCloseConn) Close() error {
+func (c *bridgeNetConn) Write(p []byte) (int, error) {
+	total := 0
+	for len(p) > 0 {
+		chunk := p
+		if len(chunk) > peerBridgeWriteChunkBytes {
+			chunk = chunk[:peerBridgeWriteChunkBytes]
+		}
+		n, err := c.Conn.Write(chunk)
+		total += n
+		if err != nil {
+			return total, err
+		}
+		p = p[n:]
+	}
+	return total, nil
+}
+
+func (c *bridgeNetConn) Close() error {
 	err := c.Conn.Close()
 	c.once.Do(func() {
 		if c.cancel != nil {
@@ -473,11 +648,11 @@ func (a *Agent) RelayPeers() []RelayPeerInfo {
 }
 
 // RelayPeerHubActive reports whether this agent is connected to a HostToken-authenticated
-// relay server capable of brokering peer discovery and WSS peer bridges.
+// relay server that confirmed peer hub support.
 func (a *Agent) RelayPeerHubActive() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.status.Connected && !a.status.LocalMode && strings.TrimSpace(a.cfg.HostToken) != ""
+	return a.status.Connected && !a.status.LocalMode && strings.TrimSpace(a.cfg.HostToken) != "" && a.relayPeerHub
 }
 
 func (a *Agent) emitPeersChanged() {
@@ -498,6 +673,8 @@ func (a *Agent) DialPeerConn(ctx context.Context, targetTunnelID string) (net.Co
 	localMode := a.status.LocalMode
 	connected := a.status.Connected
 	myTunnelID := a.tunnelID
+	bridgeSec := a.bridgeSecret
+	sessionCtx := a.connCtx
 	a.mu.RUnlock()
 
 	if localMode {
@@ -507,8 +684,8 @@ func (a *Agent) DialPeerConn(ctx context.Context, targetTunnelID string) (net.Co
 	if tok == "" {
 		return nil, fmt.Errorf("relay peer tunnel requires a server --host-token")
 	}
-	if !connected || myTunnelID == "" {
-		return nil, fmt.Errorf("not connected to remote relay server")
+	if !connected || myTunnelID == "" || bridgeSec == "" || sessionCtx == nil {
+		return nil, fmt.Errorf("not connected to a peer-hub-enabled remote relay server")
 	}
 	if err := CheckRelayURL(a.cfg.ServerURL, a.cfg.AllowInsecure); err != nil {
 		return nil, err
@@ -528,7 +705,8 @@ func (a *Agent) DialPeerConn(ctx context.Context, targetTunnelID string) (net.Co
 	opts := &websocket.DialOptions{
 		HTTPClient: &http.Client{CheckRedirect: relayRedirectGuard(a.cfg.AllowInsecure)},
 		HTTPHeader: http.Header{
-			"Authorization": []string{"Bearer " + tok},
+			"Authorization":    []string{"Bearer " + tok},
+			bridgeSecretHeader: []string{bridgeSec},
 		},
 	}
 	wsConn, resp, err := websocket.Dial(dialCtx, wsURL, opts)
@@ -544,19 +722,20 @@ func (a *Agent) DialPeerConn(ctx context.Context, targetTunnelID string) (net.Co
 		}
 		return nil, fmt.Errorf("relay peer dial: %w", err)
 	}
-	wsConn.SetReadLimit(maxPeerBridgeFrameBytes)
 
-	connCtx, connCancel := context.WithCancel(a.ctx)
+	connCtx, connCancel := context.WithCancel(sessionCtx)
 	nc := websocket.NetConn(connCtx, wsConn, websocket.MessageBinary)
-	return &cancelOnCloseConn{Conn: nc, cancel: connCancel}, nil
+	wsConn.SetReadLimit(maxPeerBridgeFrameBytes)
+	return &bridgeNetConn{Conn: nc, cancel: connCancel}, nil
 }
 
-func (a *Agent) handleIncomingPeerDial(streamID, fromID, fromName string) {
+func (a *Agent) handleIncomingPeerDial(sessionCtx context.Context, streamID, fromID, fromName string) {
 	a.mu.RLock()
 	myTunnelID := a.tunnelID
+	bridgeSec := a.bridgeSecret
 	a.mu.RUnlock()
 	tok := strings.TrimSpace(a.cfg.HostToken)
-	if myTunnelID == "" || tok == "" {
+	if myTunnelID == "" || tok == "" || bridgeSec == "" {
 		return
 	}
 	if err := CheckRelayURL(a.cfg.ServerURL, a.cfg.AllowInsecure); err != nil {
@@ -570,11 +749,12 @@ func (a *Agent) handleIncomingPeerDial(streamID, fromID, fromName string) {
 		return
 	}
 
-	dialCtx, dialCancel := context.WithTimeout(a.ctx, 10*time.Second)
+	dialCtx, dialCancel := context.WithTimeout(sessionCtx, 10*time.Second)
 	opts := &websocket.DialOptions{
 		HTTPClient: &http.Client{CheckRedirect: relayRedirectGuard(a.cfg.AllowInsecure)},
 		HTTPHeader: http.Header{
-			"Authorization": []string{"Bearer " + tok},
+			"Authorization":    []string{"Bearer " + tok},
+			bridgeSecretHeader: []string{bridgeSec},
 		},
 	}
 	wsConn, _, err := websocket.Dial(dialCtx, wsURL, opts)
@@ -582,13 +762,13 @@ func (a *Agent) handleIncomingPeerDial(streamID, fromID, fromName string) {
 	if err != nil {
 		return
 	}
-	wsConn.SetReadLimit(maxPeerBridgeFrameBytes)
 
-	bridgeCtx, bridgeCancel := context.WithCancel(a.ctx)
-	nc := &cancelOnCloseConn{
+	bridgeCtx, bridgeCancel := context.WithCancel(sessionCtx)
+	nc := &bridgeNetConn{
 		Conn:   websocket.NetConn(bridgeCtx, wsConn, websocket.MessageBinary),
 		cancel: bridgeCancel,
 	}
+	wsConn.SetReadLimit(maxPeerBridgeFrameBytes)
 	defer nc.Close()
 
 	a.cfg.OnPeerBridge(bridgeCtx, nc, fromID, fromName)
@@ -612,7 +792,7 @@ type hostStatusRequest struct {
 // proved possession of that host's capability token.
 type HostStatusView struct {
 	TunnelID   string         `json:"tunnel_id"`
-	Status     string         `json:"status"` // "online" | "offline" | "revoked"
+	Status     string         `json:"status"` // "online" | "offline"
 	Online     bool           `json:"online"`
 	HostName   string         `json:"host_name,omitempty"`
 	PeerName   string         `json:"peer_name,omitempty"`
@@ -626,10 +806,22 @@ type hostStatusResponse struct {
 	Hosts []HostStatusView `json:"hosts"`
 }
 
-// handleHostsStatus lets the PWA batch-check live online/offline/revoked status of its
-// saved hosts without exposing any unauthenticated host directory. Each entry must prove
-// possession of that tunnel's capability token (HMAC-derived or raw).
+// handleHostsStatus lets the PWA batch-check live online/offline status of its saved hosts
+// without exposing any unauthenticated host directory or tunnel-existence oracle. Each entry
+// must prove possession of that tunnel's capability token (HMAC-derived or raw); unknown IDs
+// and invalid tokens return the exact same metadata-free "offline" result.
 func (s *Server) handleHostsStatus(w http.ResponseWriter, r *http.Request) {
+	release, ok := acquirePending(s.statusSem)
+	if !ok {
+		http.Error(w, "too many concurrent status requests", http.StatusServiceUnavailable)
+		return
+	}
+	defer release()
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxHostStatusBodyBytes)
 	var req hostStatusRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -653,26 +845,21 @@ func (s *Server) handleHostsStatus(w http.ResponseWriter, r *http.Request) {
 			Status:   "offline",
 			Online:   false,
 		}
-		t, exists := s.tunnels[tid]
-		if exists {
-			if !relaySecretMatches(t.clientSecret, item.Token) {
-				v.Status = "revoked"
+		if t, exists := s.tunnels[tid]; exists && relaySecretMatches(t.clientSecret, item.Token) {
+			v.HostName = t.hostName
+			v.PeerName = t.peerName
+			v.DXHVersion = sanitizePrintableASCII(t.dxhVersion, 32)
+			if len(t.harnesses) > 0 {
+				v.Harnesses = append([]core.Harness(nil), t.harnesses...)
+			}
+			v.Clients = len(t.clients)
+			if t.hostOnline {
+				v.Status = "online"
+				v.Online = true
 			} else {
-				v.HostName = t.hostName
-				v.PeerName = t.peerName
-				v.DXHVersion = t.dxhVersion
-				if len(t.harnesses) > 0 {
-					v.Harnesses = append([]core.Harness(nil), t.harnesses...)
-				}
-				v.Clients = len(t.clients)
-				if t.hostOnline {
-					v.Status = "online"
-					v.Online = true
-				} else {
-					v.Status = "offline"
-					if !t.hostOfflineAt.IsZero() && now.After(t.hostOfflineAt) {
-						v.OfflineSec = int64(now.Sub(t.hostOfflineAt).Seconds())
-					}
+				v.Status = "offline"
+				if !t.hostOfflineAt.IsZero() && now.After(t.hostOfflineAt) {
+					v.OfflineSec = int64(now.Sub(t.hostOfflineAt).Seconds())
 				}
 			}
 		}

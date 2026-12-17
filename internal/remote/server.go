@@ -104,17 +104,20 @@ func (c *tunnelClient) revoke(reason string) {
 }
 
 type tunnel struct {
-	id              string
-	clientSecret    string
-	reconnectSecret string
-	hostName        string
-	peerName        string
-	peerID          string
-	harnesses       []core.Harness
-	dxhVersion      string
-	shareBaseURL    string
+	id               string
+	clientSecret     string
+	reconnectSecret  string
+	bridgeSecret     string // per-control-session secret proving /ws/peer-tunnel & /ws/peer-bridge ownership
+	hostGen          uint64
+	hostName         string
+	peerName         string
+	resolvedPeerName string // current disambiguated name on the relay roster
+	harnesses        []core.Harness
+	dxhVersion       string
+	shareBaseURL     string
 
 	hostSendQ     *boundedQueue
+	hostCtx       context.Context
 	hostCancel    context.CancelFunc
 	hostOnline    bool
 	hostOfflineAt time.Time
@@ -128,6 +131,8 @@ type Server struct {
 	mu             sync.Mutex
 	tunnels        map[string]*tunnel
 	pendingBridges map[string]*pendingPeerBridge
+	activeBridges  int
+	activeByHost   map[string]int
 	mux            *http.ServeMux
 	stopCh         chan struct{}
 	stopOnce       sync.Once
@@ -135,6 +140,7 @@ type Server struct {
 	pendingClients chan struct{}
 	pendingUnknown chan struct{}
 	pendingHosts   chan struct{}
+	statusSem      chan struct{}
 }
 
 // NewServer constructs a relay Server ready to mount on an http.Server or httptest.Server.
@@ -149,11 +155,13 @@ func NewServer(cfg ServerConfig) *Server {
 		cfg:            cfg,
 		tunnels:        make(map[string]*tunnel),
 		pendingBridges: make(map[string]*pendingPeerBridge),
+		activeByHost:   make(map[string]int),
 		mux:            http.NewServeMux(),
 		stopCh:         make(chan struct{}),
 		pendingClients: make(chan struct{}, maxPendingConns),
 		pendingUnknown: make(chan struct{}, maxPendingUnknownTunnel),
 		pendingHosts:   make(chan struct{}, maxPendingConns),
+		statusSem:      make(chan struct{}, maxConcurrentStatusQueries),
 	}
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
@@ -492,7 +500,7 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	sendQ := newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes)
 	baseURL := s.publicBaseURL(r)
 
-	t, reconnectedClients, err := s.registerHost(reg, baseURL, sendQ, cancel)
+	t, reconnectedClients, bridgeSec, err := s.registerHost(reg, baseURL, sendQ, ctx, cancel)
 	if err != nil {
 		_ = writeWSJSON(ctx, conn, HostEnvelope{Type: "error", Error: err.Error()})
 		_ = conn.Close(websocket.StatusPolicyViolation, err.Error())
@@ -538,11 +546,13 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		shareURL = fmt.Sprintf("%s/r/%s#%s", s.cfg.PublicURL, t.id, t.clientSecret)
 	}
 	sendQ.PushJSON(HostEnvelope{
-		Type:        "registered",
-		Protocol:    ProtocolVersion,
-		TunnelID:    t.id,
-		ShareURL:    shareURL,
-		ClientCount: len(reconnectedClients),
+		Type:         "registered",
+		Protocol:     ProtocolVersion,
+		TunnelID:     t.id,
+		ShareURL:     shareURL,
+		ClientCount:  len(reconnectedClients),
+		PeerHub:      s.peerHubEnabled(),
+		BridgeSecret: bridgeSec,
 	}, "")
 
 	// Announce updated peer roster to all hosts sharing this authenticated relay.
@@ -592,6 +602,10 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 			revoked = true
 			s.revokeTunnel(t.id, sendQ, "Remote control stopped by host")
 			cancel()
+		case "peer_dial_reject":
+			if sid := strings.TrimSpace(env.StreamID); sid != "" {
+				s.rejectPendingBridge(t.id, sid)
+			}
 		case "ping":
 			sendQ.PushJSON(HostEnvelope{Type: "pong"}, "")
 		}
@@ -618,19 +632,26 @@ type reconnectedClient struct {
 	e2e bool
 }
 
-func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQueue, cancel context.CancelFunc) (*tunnel, []reconnectedClient, error) {
+func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQueue, hostCtx context.Context, cancel context.CancelFunc) (*tunnel, []reconnectedClient, string, error) {
 	tid := strings.TrimSpace(reg.TunnelID)
 	if tid != "" && !ValidTunnelID(tid) {
-		return nil, nil, errors.New("invalid tunnel_id (want 6-64 chars of A-Z a-z 0-9 _ -)")
+		return nil, nil, "", errors.New("invalid tunnel_id (want 6-64 chars of A-Z a-z 0-9 _ -)")
 	}
 	if len(reg.ClientSecret) > maxSecretLen || len(reg.ReconnectSecret) > maxSecretLen {
-		return nil, nil, errors.New("secret too long")
+		return nil, nil, "", errors.New("secret too long")
 	}
 	if len(reg.HostName) > maxHostNameLen {
 		reg.HostName = truncateRunesSingleLine(reg.HostName, maxHostNameLen/4)
 	}
-	if len(reg.DXHVersion) > maxHostNameLen {
-		reg.DXHVersion = reg.DXHVersion[:maxHostNameLen]
+	reg.DXHVersion = sanitizePrintableASCII(reg.DXHVersion, 32)
+
+	var bridgeSec string
+	if s.peerHubEnabled() {
+		var err error
+		bridgeSec, err = core.RandomToken(24)
+		if err != nil {
+			return nil, nil, "", err
+		}
 	}
 
 	s.mu.Lock()
@@ -640,14 +661,17 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 		if existing, ok := s.tunnels[tid]; ok {
 			if len(existing.reconnectSecret) != len(reg.ReconnectSecret) ||
 				subtle.ConstantTimeCompare([]byte(existing.reconnectSecret), []byte(reg.ReconnectSecret)) != 1 {
-				return nil, nil, errors.New("tunnel_id already in use")
+				return nil, nil, "", errors.New("tunnel_id already in use")
 			}
 			// Reclaim existing tunnel cleanly.
 			if existing.hostCancel != nil {
 				existing.hostCancel()
 			}
 			existing.hostSendQ = sendQ
+			existing.hostCtx = hostCtx
 			existing.hostCancel = cancel
+			existing.hostGen++
+			existing.bridgeSecret = bridgeSec
 			existing.hostOnline = true
 			existing.hostOfflineAt = time.Time{}
 			existing.shareBaseURL = baseURL
@@ -658,9 +682,6 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 				existing.peerName = sanitizeRelayPeerName(reg.PeerName, existing.hostName)
 			} else if existing.peerName == "" {
 				existing.peerName = sanitizeRelayPeerName("", existing.hostName)
-			}
-			if pid := strings.TrimSpace(reg.PeerID); pid != "" && len(pid) <= 64 {
-				existing.peerID = pid
 			}
 			if len(reg.Harnesses) > 0 {
 				existing.harnesses = sanitizeRelayHarnesses(reg.Harnesses)
@@ -694,16 +715,16 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 					HostName: existing.hostName,
 				}, "")
 			}
-			return existing, rcs, nil
+			return existing, rcs, bridgeSec, nil
 		}
 	} else {
 		if len(s.tunnels) >= maxTunnelsPerServer {
-			return nil, nil, errors.New("server tunnel limit reached")
+			return nil, nil, "", errors.New("server tunnel limit reached")
 		}
 		for range 8 {
 			cand, err := core.RandomToken(8)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, "", err
 			}
 			if _, exists := s.tunnels[cand]; !exists {
 				tid = cand
@@ -711,35 +732,33 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 			}
 		}
 		if tid == "" {
-			return nil, nil, errors.New("could not allocate tunnel id")
+			return nil, nil, "", errors.New("could not allocate tunnel id")
 		}
 	}
 
 	if len(s.tunnels) >= maxTunnelsPerServer {
-		return nil, nil, errors.New("server tunnel limit reached")
+		return nil, nil, "", errors.New("server tunnel limit reached")
 	}
 
-	pid := strings.TrimSpace(reg.PeerID)
-	if len(pid) > 64 {
-		pid = pid[:64]
-	}
 	t := &tunnel{
 		id:              tid,
 		clientSecret:    reg.ClientSecret,
 		reconnectSecret: reg.ReconnectSecret,
+		bridgeSecret:    bridgeSec,
+		hostGen:         1,
 		hostName:        reg.HostName,
 		peerName:        sanitizeRelayPeerName(reg.PeerName, reg.HostName),
-		peerID:          pid,
 		harnesses:       sanitizeRelayHarnesses(reg.Harnesses),
 		dxhVersion:      reg.DXHVersion,
 		shareBaseURL:    baseURL,
 		hostSendQ:       sendQ,
+		hostCtx:         hostCtx,
 		hostCancel:      cancel,
 		hostOnline:      true,
 		clients:         make(map[string]*tunnelClient),
 	}
 	s.tunnels[tid] = t
-	return t, nil, nil
+	return t, nil, bridgeSec, nil
 }
 
 func (s *Server) relayHostToClients(tunnelID string, ownerQ *boundedQueue, targetClientID string, payload json.RawMessage) {
@@ -824,8 +843,8 @@ func (s *Server) revokeTunnel(tunnelID string, ownerQ *boundedQueue, reason stri
 		c.revoke(reason)
 	}
 	delete(s.tunnels, tunnelID)
+	s.broadcastPeersLocked()
 	s.mu.Unlock()
-	s.broadcastPeers()
 }
 
 func (s *Server) markHostOffline(tunnelID string, ownerQ *boundedQueue) {
@@ -838,7 +857,9 @@ func (s *Server) markHostOffline(tunnelID string, ownerQ *boundedQueue) {
 	t.hostOnline = false
 	t.hostOfflineAt = time.Now()
 	t.hostSendQ = nil
+	t.hostCtx = nil
 	t.hostCancel = nil
+	t.bridgeSecret = ""
 	for _, c := range t.clients {
 		c.sendQ.PushJSON(ClientEnvelope{
 			Type:     "host_status",
@@ -846,8 +867,8 @@ func (s *Server) markHostOffline(tunnelID string, ownerQ *boundedQueue) {
 			HostName: t.hostName,
 		}, "")
 	}
+	s.broadcastPeersLocked()
 	s.mu.Unlock()
-	s.broadcastPeers()
 }
 
 func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {

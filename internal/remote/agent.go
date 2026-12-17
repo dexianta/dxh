@@ -118,6 +118,9 @@ type Agent struct {
 	directURL        string // e.g. "https://macbook-pro.tail3bebb9.ts.net:18789"
 	relayClientCount  int
 	relaySupportsHMAC bool
+	relayPeerHub      bool
+	bridgeSecret      string
+	connCtx           context.Context
 	hostName          string
 	peerName          string
 	peerID            string
@@ -637,6 +640,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 		a.mu.Lock()
 		hadPeers := len(a.relayPeers) > 0
 		a.relayPeers = nil
+		a.relayPeerHub = false
+		a.bridgeSecret = ""
+		a.connCtx = nil
 		a.mu.Unlock()
 		if hadPeers {
 			a.emitPeersChanged()
@@ -729,6 +735,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 			if env.TunnelID != "" {
 				a.tunnelID = env.TunnelID
 			}
+			a.relayPeerHub = env.PeerHub
+			a.bridgeSecret = strings.TrimSpace(env.BridgeSecret)
+			a.connCtx = connCtx
 			a.status.Connected = true
 			a.status.TunnelID = a.tunnelID
 			baseURL := strings.TrimRight(a.status.ServerURL, "/")
@@ -800,6 +809,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 
 		case "peers_update":
 			a.mu.Lock()
+			a.relayPeerHub = true
 			a.relayPeers = cloneRelayPeers(env.Peers)
 			a.mu.Unlock()
 			a.emitPeersChanged()
@@ -809,12 +819,23 @@ func (a *Agent) runOneConnection() (bool, error) {
 				select {
 				case a.peerBridgeSem <- struct{}{}:
 					sid, fid, fname := env.StreamID, env.FromID, env.FromName
+					sessionCtx := connCtx
 					a.spawn(func() {
 						defer func() { <-a.peerBridgeSem }()
-						a.handleIncomingPeerDial(sid, fid, fname)
+						a.handleIncomingPeerDial(sessionCtx, sid, fid, fname)
 					})
 				default:
+					// Target host is saturated: tell the relay immediately instead of making the caller wait 15s.
+					sendQ.PushJSON(HostEnvelope{
+						Type:     "peer_dial_reject",
+						StreamID: env.StreamID,
+					}, "")
 				}
+			} else if strings.TrimSpace(env.StreamID) != "" {
+				sendQ.PushJSON(HostEnvelope{
+					Type:     "peer_dial_reject",
+					StreamID: env.StreamID,
+				}, "")
 			}
 
 		case "error":
