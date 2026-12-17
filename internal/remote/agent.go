@@ -1869,8 +1869,9 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 		if s.NativeID != "" {
 			seenNative[string(s.Task.ActiveHarness)+":"+s.NativeID] = struct{}{}
 		}
-		if s.Task.Cwd != "" {
-			folderSet[s.Task.Cwd] = struct{}{}
+		projRoot := projectRootForRemoteFolder(s.Task.Cwd)
+		if projRoot != "" && projRoot != manager.CatalogTabRemoteForks {
+			folderSet[projRoot] = struct{}{}
 		}
 		var runSince *time.Time
 		if !s.RunningSince.IsZero() {
@@ -1892,6 +1893,7 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			NativeID:      s.NativeID,
 			Name:          s.Task.Name,
 			Cwd:           s.Task.Cwd,
+			ProjectRoot:   projRoot,
 			Folder:        taskFolderLabel(s.Task.Cwd, s.Task.ForkedFrom),
 			Harness:       s.Task.ActiveHarness,
 			State:         s.Task.State,
@@ -1927,8 +1929,9 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 		if a.mgr.IsKilledNative(d.Harness, d.SessionID, d.UpdatedAt) {
 			continue
 		}
-		if d.Cwd != "" {
-			folderSet[d.Cwd] = struct{}{}
+		projRoot := projectRootForRemoteFolder(d.Cwd)
+		if projRoot != "" && projRoot != manager.CatalogTabRemoteForks {
+			folderSet[projRoot] = struct{}{}
 		}
 		name := strings.TrimSpace(d.Title)
 		if name == "" {
@@ -1950,6 +1953,7 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			NativeID:    d.SessionID,
 			Name:        name,
 			Cwd:         d.Cwd,
+			ProjectRoot: projRoot,
 			Folder:      shortFolder(d.Cwd),
 			Harness:     d.Harness,
 			State:       st,
@@ -2000,24 +2004,10 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 }
 
 // projectRootForRemoteFolder mirrors desktop's projectRootForTab so ephemeral git worktrees
-// and Codex scratch folders roll up cleanly into their logical project root when pinning.
+// (including outside ~/.dxh/worktrees/<repo>-<root8>/<name>), isolated mirrors, and Codex
+// scratch folders roll up cleanly into their logical project root on the phone PWA too.
 func projectRootForRemoteFolder(cwd string) string {
-	dir := filepath.Clean(strings.TrimSpace(cwd))
-	if dir == "" || dir == "." {
-		return ""
-	}
-	for _, marker := range []string{
-		string(filepath.Separator) + ".claude" + string(filepath.Separator) + "worktrees",
-		string(filepath.Separator) + ".dxh" + string(filepath.Separator) + "worktrees",
-	} {
-		if idx := strings.Index(dir, marker); idx > 0 {
-			return filepath.Clean(dir[:idx])
-		}
-	}
-	if idx := strings.Index(dir, "/Documents/Codex/"); idx > 0 {
-		return filepath.Clean(dir[:idx+len("/Documents/Codex")])
-	}
-	return dir
+	return manager.ResolveProjectRootForCwd(cwd)
 }
 
 // orderedPinnedFolders returns active (non-archived) pinned folder paths in the same
@@ -2233,6 +2223,7 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		ID:               s.Task.ID,
 		Name:             s.Task.Name,
 		Cwd:              s.Task.Cwd,
+		ProjectRoot:      projectRootForRemoteFolder(s.Task.Cwd),
 		Folder:           taskFolderLabel(s.Task.Cwd, s.Task.ForkedFrom),
 		Harness:          s.Task.ActiveHarness,
 		State:            s.Task.State,

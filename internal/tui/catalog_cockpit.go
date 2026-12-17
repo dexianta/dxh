@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -27,7 +26,7 @@ const (
 	catalogTabNotes       = "__notes__"
 	catalogTabArchived    = "__archived__"
 	catalogTabTopics      = "__topics__"
-	catalogTabRemoteForks = "__remote_forks__"
+	catalogTabRemoteForks = manager.CatalogTabRemoteForks
 	catalogTabNewFolder   = "__new_folder__"
 )
 
@@ -36,149 +35,13 @@ func isVirtualFolderTab(cwd string) bool {
 	return cwd == catalogTabNotes || cwd == catalogTabArchived || cwd == catalogTabTopics || cwd == catalogTabRemoteForks
 }
 
-var (
-	remoteForkPathCacheMu sync.RWMutex
-	remoteForkPathCache   = make(map[string]bool)
-
-	wtBaseRealCacheMu sync.RWMutex
-	wtBaseRealCache   = make(map[string]string)
-
-	outsideWTPathCacheMu sync.RWMutex
-	outsideWTPathCache   = make(map[string]string)
-)
-
-func cachedRealWTBase(wtBase string) string {
-	wtBaseRealCacheMu.RLock()
-	if real, ok := wtBaseRealCache[wtBase]; ok {
-		wtBaseRealCacheMu.RUnlock()
-		return real
-	}
-	wtBaseRealCacheMu.RUnlock()
-
-	real, err := filepath.EvalSymlinks(wtBase)
-	if err != nil {
-		return ""
-	}
-	real = filepath.Clean(real)
-	wtBaseRealCacheMu.Lock()
-	if len(wtBaseRealCache) >= 32 {
-		clear(wtBaseRealCache)
-	}
-	wtBaseRealCache[wtBase] = real
-	wtBaseRealCacheMu.Unlock()
-	return real
-}
-
-// outsideForkWorktreeRoot returns the worktree root (~/.dxh/worktrees/<container>/<name>)
-// if dir sits inside ~/.dxh/worktrees/, or "" otherwise. Uses a cached real base path so
-// normal project paths never run EvalSymlinks on render.
 func outsideForkWorktreeRoot(dir string) string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	clean := filepath.Clean(dir)
-	wtBase := filepath.Clean(filepath.Join(home, ".dxh", "worktrees"))
-	extract := func(base, target string) string {
-		prefix := base + string(filepath.Separator)
-		if !strings.HasPrefix(target, prefix) {
-			return ""
-		}
-		rest := strings.TrimPrefix(target, prefix)
-		parts := strings.Split(rest, string(filepath.Separator))
-		if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
-			return ""
-		}
-		return filepath.Join(base, parts[0], parts[1])
-	}
-	if root := extract(wtBase, clean); root != "" {
-		return root
-	}
-	if realBase := cachedRealWTBase(wtBase); realBase != "" && realBase != wtBase {
-		if root := extract(realBase, clean); root != "" {
-			return root
-		}
-	}
-	return ""
-}
-
-// resolveOutsideForkTab maps a worktree under ~/.dxh/worktrees/<repo>-<root8>/<name> to
-// its Catalog tab (its attached repo's project root, or catalogTabRemoteForks when
-// attached to an isolated bare mirror under ~/.dxh/repos/) without spawning git.
-// Keys on the .git file's mtime+size so path reuse after GC immediately reflects the new repo.
-func resolveOutsideForkTab(wtRoot string) string {
-	gitFile := filepath.Join(wtRoot, ".git")
-	st, err := os.Stat(gitFile)
-	if err != nil || st.IsDir() {
-		return ""
-	}
-	cacheKey := fmt.Sprintf("%s\x00%d\x00%d", wtRoot, st.ModTime().UnixNano(), st.Size())
-	outsideWTPathCacheMu.RLock()
-	if cached, ok := outsideWTPathCache[cacheKey]; ok {
-		outsideWTPathCacheMu.RUnlock()
-		return cached
-	}
-	outsideWTPathCacheMu.RUnlock()
-
-	projRoot, gitDir := manager.ReadWorktreeProjectRoot(wtRoot)
-	var tab string
-	switch {
-	case gitDir != "" && isIsolatedRemoteForkPath(gitDir):
-		tab = catalogTabRemoteForks
-	case projRoot != "":
-		tab = projRoot
-	}
-	if tab == "" {
-		return ""
-	}
-
-	outsideWTPathCacheMu.Lock()
-	if len(outsideWTPathCache) >= 512 {
-		clear(outsideWTPathCache)
-	}
-	outsideWTPathCache[cacheKey] = tab
-	outsideWTPathCacheMu.Unlock()
-	return tab
+	return manager.OutsideForkWorktreeRoot(dir)
 }
 
 // isIsolatedRemoteForkPath reports whether cwd lives inside the canonical ~/.dxh/repos/ directory.
 func isIsolatedRemoteForkPath(cwd string) bool {
-	dir := strings.TrimSpace(cwd)
-	if dir == "" {
-		return false
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return false
-	}
-	reposDir := filepath.Clean(filepath.Join(home, ".dxh", "repos"))
-	clean := filepath.Clean(dir)
-	if strings.HasPrefix(clean, reposDir+string(filepath.Separator)) {
-		return true
-	}
-	cacheKey := reposDir + "\x00" + clean
-	remoteForkPathCacheMu.RLock()
-	if cached, ok := remoteForkPathCache[cacheKey]; ok {
-		remoteForkPathCacheMu.RUnlock()
-		return cached
-	}
-	remoteForkPathCacheMu.RUnlock()
-
-	res := false
-	if realRepos, err := filepath.EvalSymlinks(reposDir); err == nil {
-		if realDir, err := filepath.EvalSymlinks(clean); err == nil {
-			if strings.HasPrefix(filepath.Clean(realDir), filepath.Clean(realRepos)+string(filepath.Separator)) {
-				res = true
-			}
-		}
-	}
-	remoteForkPathCacheMu.Lock()
-	if len(remoteForkPathCache) >= 512 {
-		clear(remoteForkPathCache)
-	}
-	remoteForkPathCache[cacheKey] = res
-	remoteForkPathCacheMu.Unlock()
-	return res
+	return manager.IsIsolatedRemoteForkPath(cwd)
 }
 
 // Harness transcripts can outlive their scratch directories, including directories created by tests
@@ -375,34 +238,7 @@ func (m *Model) catalogListWidth() int {
 // .dxh/worktrees/...) and Codex scratch date folders (~/Documents/Codex/2026-...) into their
 // logical project root so the top-level Project Tab Bar stays clean and focused on real projects.
 func projectRootForTab(cwd string) string {
-	dir := strings.TrimSpace(cwd)
-	if dir == "" {
-		return ""
-	}
-	if dir == catalogTabRemoteForks || isIsolatedRemoteForkPath(dir) {
-		return catalogTabRemoteForks
-	}
-	dir = filepath.Clean(dir)
-	if wtRoot := outsideForkWorktreeRoot(dir); wtRoot != "" {
-		if tab := resolveOutsideForkTab(wtRoot); tab != "" {
-			return tab
-		}
-		// Never fall through to the legacy "/.dxh/worktrees" marker (which would return $HOME).
-		return wtRoot
-	}
-	for _, marker := range []string{
-		string(filepath.Separator) + ".claude" + string(filepath.Separator) + "worktrees",
-		string(filepath.Separator) + ".dxh" + string(filepath.Separator) + "worktrees",
-	} {
-		if idx := strings.Index(dir, marker); idx > 0 {
-			return filepath.Clean(dir[:idx])
-		}
-	}
-	// Roll ~/Documents/Codex/<date>/<slug> scratch directories into a single "Codex" tab.
-	if idx := strings.Index(dir, "/Documents/Codex/"); idx > 0 {
-		return filepath.Clean(dir[:idx+len("/Documents/Codex")])
-	}
-	return dir
+	return manager.ResolveProjectRootForCwd(cwd)
 }
 
 // buildFolderTabs computes top-level project tabs with pinned folders fixed first

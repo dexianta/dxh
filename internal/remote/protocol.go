@@ -170,6 +170,7 @@ type SessionSummary struct {
 	NativeID      string         `json:"native_id,omitempty"`
 	Name          string         `json:"name"`
 	Cwd           string         `json:"cwd"`
+	ProjectRoot   string         `json:"project_root,omitempty"`
 	Folder        string         `json:"folder"`
 	Harness       core.Harness   `json:"harness"`
 	State         core.TaskState `json:"state"`
@@ -213,6 +214,7 @@ type TaskView struct {
 	ID               string              `json:"id"`
 	Name             string              `json:"name"`
 	Cwd              string              `json:"cwd"`
+	ProjectRoot      string              `json:"project_root,omitempty"`
 	Folder           string              `json:"folder"`
 	Harness          core.Harness        `json:"harness"`
 	State            core.TaskState      `json:"state"`

@@ -9,7 +9,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dexianta/dxh/internal/core"
 )
+
+// CatalogTabRemoteForks is the virtual folder tab ID for isolated remote forks attached
+// to a bare mirror under ~/.dxh/repos/.
+const CatalogTabRemoteForks = "__remote_forks__"
 
 // worktreeAllocMu serializes fork worktree name reservation across local forks and the
 // peer server within one dxh process so concurrent forks targeting the same outside
@@ -180,6 +186,185 @@ func ReadWorktreeProjectRoot(wtPath string) (projectRoot, gitDir string) {
 		return filepath.Clean(gitDir[:idx]), gitDir
 	}
 	return "", gitDir
+}
+
+var (
+	isolatedForkPathCacheMu sync.RWMutex
+	isolatedForkPathCache   = make(map[string]bool)
+
+	wtBaseRealCacheMu sync.RWMutex
+	wtBaseRealCache   = make(map[string]string)
+
+	outsideWTPathCacheMu sync.RWMutex
+	outsideWTPathCache   = make(map[string]string)
+)
+
+func cachedRealWTBase(wtBase string) string {
+	wtBaseRealCacheMu.RLock()
+	if real, ok := wtBaseRealCache[wtBase]; ok {
+		wtBaseRealCacheMu.RUnlock()
+		return real
+	}
+	wtBaseRealCacheMu.RUnlock()
+
+	real, err := filepath.EvalSymlinks(wtBase)
+	if err != nil {
+		return ""
+	}
+	real = filepath.Clean(real)
+	wtBaseRealCacheMu.Lock()
+	if len(wtBaseRealCache) >= 32 {
+		clear(wtBaseRealCache)
+	}
+	wtBaseRealCache[wtBase] = real
+	wtBaseRealCacheMu.Unlock()
+	return real
+}
+
+// IsIsolatedRemoteForkPath reports whether cwd lives inside ~/.dxh/repos/.
+func IsIsolatedRemoteForkPath(cwd string) bool {
+	dir := core.ExpandHome(strings.TrimSpace(cwd))
+	if dir == "" {
+		return false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	reposDir := filepath.Clean(filepath.Join(home, ".dxh", "repos"))
+	clean := filepath.Clean(dir)
+	if strings.HasPrefix(clean, reposDir+string(filepath.Separator)) {
+		return true
+	}
+	cacheKey := reposDir + "\x00" + clean
+	isolatedForkPathCacheMu.RLock()
+	if cached, ok := isolatedForkPathCache[cacheKey]; ok {
+		isolatedForkPathCacheMu.RUnlock()
+		return cached
+	}
+	isolatedForkPathCacheMu.RUnlock()
+
+	res := false
+	if realRepos, err := filepath.EvalSymlinks(reposDir); err == nil {
+		if realDir, err := filepath.EvalSymlinks(clean); err == nil {
+			if strings.HasPrefix(filepath.Clean(realDir), filepath.Clean(realRepos)+string(filepath.Separator)) {
+				res = true
+			}
+		}
+	}
+	isolatedForkPathCacheMu.Lock()
+	if len(isolatedForkPathCache) >= 512 {
+		clear(isolatedForkPathCache)
+	}
+	isolatedForkPathCache[cacheKey] = res
+	isolatedForkPathCacheMu.Unlock()
+	return res
+}
+
+// OutsideForkWorktreeRoot returns the worktree root (~/.dxh/worktrees/<container>/<name>)
+// if dir sits inside ~/.dxh/worktrees/, or "" otherwise. Uses a cached real base path so
+// normal project paths never run EvalSymlinks on render.
+func OutsideForkWorktreeRoot(dir string) string {
+	dir = core.ExpandHome(strings.TrimSpace(dir))
+	if dir == "" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	clean := filepath.Clean(dir)
+	wtBase := filepath.Clean(filepath.Join(home, ".dxh", "worktrees"))
+	extract := func(base, target string) string {
+		prefix := base + string(filepath.Separator)
+		if !strings.HasPrefix(target, prefix) {
+			return ""
+		}
+		rest := strings.TrimPrefix(target, prefix)
+		parts := strings.Split(rest, string(filepath.Separator))
+		if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+			return ""
+		}
+		return filepath.Join(base, parts[0], parts[1])
+	}
+	if root := extract(wtBase, clean); root != "" {
+		return root
+	}
+	if realBase := cachedRealWTBase(wtBase); realBase != "" && realBase != wtBase {
+		if root := extract(realBase, clean); root != "" {
+			return root
+		}
+	}
+	return ""
+}
+
+func resolveOutsideForkTab(wtRoot string) string {
+	gitFile := filepath.Join(wtRoot, ".git")
+	st, err := os.Stat(gitFile)
+	if err != nil || st.IsDir() {
+		return ""
+	}
+	cacheKey := fmt.Sprintf("%s\x00%d\x00%d", wtRoot, st.ModTime().UnixNano(), st.Size())
+	outsideWTPathCacheMu.RLock()
+	if cached, ok := outsideWTPathCache[cacheKey]; ok {
+		outsideWTPathCacheMu.RUnlock()
+		return cached
+	}
+	outsideWTPathCacheMu.RUnlock()
+
+	projRoot, gitDir := ReadWorktreeProjectRoot(wtRoot)
+	var tab string
+	switch {
+	case gitDir != "" && IsIsolatedRemoteForkPath(gitDir):
+		tab = CatalogTabRemoteForks
+	case projRoot != "":
+		tab = projRoot
+	}
+	if tab == "" {
+		return ""
+	}
+
+	outsideWTPathCacheMu.Lock()
+	if len(outsideWTPathCache) >= 512 {
+		clear(outsideWTPathCache)
+	}
+	outsideWTPathCache[cacheKey] = tab
+	outsideWTPathCacheMu.Unlock()
+	return tab
+}
+
+// ResolveProjectRootForCwd rolls ephemeral worktrees (~/.dxh/worktrees/...,
+// .claude/worktrees/..., legacy .dxh/worktrees/...), isolated mirrors (~/.dxh/repos/...),
+// and Codex scratch date folders (~/Documents/Codex/...) into their logical project root
+// (or CatalogTabRemoteForks for isolated remote forks) without running git.
+func ResolveProjectRootForCwd(cwd string) string {
+	dir := strings.TrimSpace(cwd)
+	if dir == "" {
+		return ""
+	}
+	if dir == CatalogTabRemoteForks || IsIsolatedRemoteForkPath(dir) {
+		return CatalogTabRemoteForks
+	}
+	dir = filepath.Clean(core.ExpandHome(dir))
+	if wtRoot := OutsideForkWorktreeRoot(dir); wtRoot != "" {
+		if tab := resolveOutsideForkTab(wtRoot); tab != "" {
+			return tab
+		}
+		// Never fall through to the legacy "/.dxh/worktrees" marker (which would return $HOME).
+		return wtRoot
+	}
+	for _, marker := range []string{
+		string(filepath.Separator) + ".claude" + string(filepath.Separator) + "worktrees",
+		string(filepath.Separator) + ".dxh" + string(filepath.Separator) + "worktrees",
+	} {
+		if idx := strings.Index(dir, marker); idx > 0 {
+			return filepath.Clean(dir[:idx])
+		}
+	}
+	if idx := strings.Index(dir, "/Documents/Codex/"); idx > 0 {
+		return filepath.Clean(dir[:idx+len("/Documents/Codex")])
+	}
+	return dir
 }
 
 // AllocateForkWorktree creates a unique git worktree at <wtBase>/<name> on branch

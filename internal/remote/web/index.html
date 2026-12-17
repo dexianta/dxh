@@ -4182,23 +4182,40 @@ html.kb-open .composer-wrap {
     return s;
   }
 
+  const REMOTE_FORKS_TAB = '__remote_forks__';
+
   // Mirror desktop Catalog's projectRootForTab so ephemeral git worktrees & Codex scratch dirs
   // roll into their logical project root pill (matching desktop's pinned folders 1:1).
   function projectRootForCwd(cwd) {
     const dir = normFolderCwd(cwd);
     if (!dir) return '';
-    for (const marker of ['/.claude/worktrees', '/.dxh/worktrees']) {
-      const idx = dir.indexOf(marker);
-      if (idx > 0) return normFolderCwd(dir.slice(0, idx));
+    if (dir === REMOTE_FORKS_TAB) return REMOTE_FORKS_TAB;
+    const claudeIdx = dir.indexOf('/.claude/worktrees');
+    if (claudeIdx > 0) return normFolderCwd(dir.slice(0, claudeIdx));
+    const dxhIdx = dir.indexOf('/.dxh/worktrees');
+    if (dxhIdx > 0) {
+      const prefix = normFolderCwd(dir.slice(0, dxhIdx));
+      // Outside worktrees live at ~/.dxh/worktrees/<repo>-<root8>/<name>: never collapse
+      // them into $HOME (/Users/<user> or /home/<user> or ~). Hosts send s.project_root.
+      if (prefix !== '~' && !/^\/(Users|home)\/[^/]+$/.test(prefix)) {
+        return prefix;
+      }
+      return dir;
     }
     const codexIdx = dir.indexOf('/Documents/Codex/');
     if (codexIdx > 0) return normFolderCwd(dir.slice(0, codexIdx + '/Documents/Codex'.length));
     return dir;
   }
 
+  function sessionProjectRoot(s) {
+    if (s && s.project_root) return normFolderCwd(s.project_root);
+    return projectRootForCwd((s && s.cwd) || '');
+  }
+
   function folderBaseLabel(cwd) {
     const norm = projectRootForCwd(cwd);
     if (!norm) return '(other)';
+    if (norm === REMOTE_FORKS_TAB) return '⑂ Remote';
     if (norm === '/' || norm === '~') return norm;
     const idx = norm.lastIndexOf('/');
     return idx >= 0 ? norm.slice(idx + 1) : norm;
@@ -4233,7 +4250,7 @@ html.kb-open .composer-wrap {
     const pinMap = pinnedIndexMap();
     const map = new Map();
     for (const s of sessions) {
-      const cwd = projectRootForCwd(s.cwd || '');
+      const cwd = sessionProjectRoot(s);
       const name = folderBaseLabel(cwd);
       let entry = map.get(cwd);
       if (!entry) {
@@ -4450,7 +4467,7 @@ html.kb-open .composer-wrap {
         const isActive = state.selectedFolder === f.cwd;
         const star = (f.pinned && !isActive) ? '<span class="pin-star" aria-hidden="true">★</span>' : '';
         const btn = `<button type="button" class="folder-pill${isActive ? ' active' : ''}${f.pinned ? ' pinned' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}">${star}${esc(f.name)}${badges}<span class="fc">${f.count}</span></button>`;
-        if (isActive && f.cwd) {
+        if (isActive && f.cwd && f.cwd !== REMOTE_FORKS_TAB) {
           const pinLabel = f.pinned ? 'Unpin folder' : 'Pin folder';
           return `<div class="folder-pill-group">${btn}<button type="button" class="folder-pill-pin${f.pinned ? ' pinned' : ''}" data-pin-folder="${esc(f.cwd)}" title="${pinLabel}" aria-label="${pinLabel}">${f.pinned ? '★' : '☆'}</button></div>`;
         }
@@ -4481,7 +4498,7 @@ html.kb-open .composer-wrap {
     const q = rawQ.toLowerCase();
     const selFolder = projectRootForCwd(state.selectedFolder);
     const list = state.sessions.filter(s => {
-      if (selFolder && projectRootForCwd(s.cwd || '') !== selFolder) return false;
+      if (selFolder && sessionProjectRoot(s) !== selFolder) return false;
       if (!q) return true;
       return (s.name || '').toLowerCase().includes(q)
         || (s.folder || '').toLowerCase().includes(q)
@@ -4581,7 +4598,10 @@ html.kb-open .composer-wrap {
       return `<option value="${esc(f)}">${esc(label)}</option>`;
     }).join('');
     if (prev && opts.includes(prev)) sel.value = prev;
-    else if (state.task && state.task.cwd && opts.includes(normFolderCwd(state.task.cwd))) sel.value = normFolderCwd(state.task.cwd);
+    else if (state.task) {
+      const tr = sessionProjectRoot(state.task);
+      if (tr && opts.includes(tr)) sel.value = tr;
+    }
   }
 
   function parseLeadingSlash(raw) {
