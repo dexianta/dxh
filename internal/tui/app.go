@@ -379,6 +379,8 @@ type Model struct {
 	// Below-composer background task & subagent inspector drawer (`↓` from empty composer)
 	dockTopY         int
 	dockEndY         int
+	dockRowHits      []dockRowHit
+	dockPanelRowHits []dockRowHit
 	dockCursor       int
 	dockScroll       int
 	dockExpanded     bool
@@ -939,7 +941,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.dockRefreshTicks >= 10 {
 				m.dockRefreshTicks = 0
 				if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
-					items := dockInspectItems(snap)
+					items := m.dockInspectItems(snap)
 					if len(items) > 0 {
 						idx := min(max(0, m.dockCursor), len(items)-1)
 						if cmd := m.loadDockDetailCmd(items[idx]); cmd != nil {
@@ -1645,9 +1647,41 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.sidebarFocused {
 					m.sidebarFocused = false
 				}
-				// Click directly on the docked background tasks / subagents below the composer to expand details.
+				// Click directly on a row inside the expanded dock inspector drawer.
+				if m.mode == modeDockInspect && len(m.dockPanelRowHits) > 0 {
+					for _, hit := range m.dockPanelRowHits {
+						if msg.Y == hit.y {
+							if hit.itemIndex == m.dockCursor && hit.kind == dockItemChildTask && hit.childTaskID != "" {
+								return m, m.jumpToTask(hit.childTaskID)
+							}
+							if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+								items := m.dockInspectItems(snap)
+								if hit.itemIndex >= 0 && hit.itemIndex < len(items) {
+									m.dockCursor = hit.itemIndex
+									m.dockScroll = 0
+									return m, m.loadDockDetailCmd(items[hit.itemIndex])
+								}
+							}
+							return m, nil
+						}
+					}
+				}
+				// Click directly on the docked background tasks / subagents below the composer.
+				// Clicking a specific child task row jumps straight into that child session;
+				// clicking the header or a native/bg row opens the inspector drawer.
 				if m.mode == modeChat && m.dockEndY >= m.dockTopY && msg.Y >= m.dockTopY && msg.Y <= m.dockEndY {
-					if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok && len(dockInspectItems(snap)) > 0 {
+					for _, hit := range m.dockRowHits {
+						if msg.Y == hit.y {
+							if hit.kind == dockItemChildTask && hit.childTaskID != "" {
+								return m, m.jumpToTask(hit.childTaskID)
+							}
+							if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok && len(m.dockInspectItems(snap)) > 0 {
+								return m, m.openDockInspect(snap, hit.itemIndex)
+							}
+							break
+						}
+					}
+					if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok && len(m.dockInspectItems(snap)) > 0 {
 						return m, m.openDockInspect(snap, 0)
 					}
 				}
@@ -3740,7 +3774,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.navigatePromptHistory(snap, 1)
 			return m, nil
 		}
-		if len(m.inputRunes) == 0 && len(dockInspectItems(snap)) > 0 {
+		if len(m.inputRunes) == 0 && len(m.dockInspectItems(snap)) > 0 {
 			return m, m.openDockInspect(snap, 0)
 		}
 		return m, nil
@@ -5874,6 +5908,13 @@ func (m *Model) updateMouseHover(x, y int) {
 						break
 					}
 				}
+			} else if m.mode == modeDockInspect {
+				for _, hit := range m.dockPanelRowHits {
+					if y == hit.y {
+						wantPointer = true
+						break
+					}
+				}
 			}
 		}
 	}
@@ -7363,6 +7404,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 
 	// Rows an inline panel or result card below the composer may use without pushing the header off-screen.
 	aboveComposerRows := 2 + len(inputBoxLines) + len(reloadBoxLines) + len(shellBoxLines) + len(queuedLines) + attachRows + 1 + len(composerLines) + 1
+	m.dockPanelRowHits = nil
 	m.inlinePanelMaxRows = m.height - (aboveComposerRows + 3)
 	belowComposerLines := m.renderActiveInlinePanel(paneWidth)
 	m.inlinePanelMaxRows = 0
@@ -7415,9 +7457,11 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		}
 	}
 
-	// Render docked status blocks (live subagents + parked shelf) directly below the composer
+	// Render docked status blocks (live subagents + child sessions + parked shelf) directly below the composer
 	// when no transient inline panel or slash dropdown is occupying the below-composer slot.
+	childTasks := m.childTasksOf(snap.Task.ID)
 	var dockLines []string
+	var dockHits []dockRowHit
 	if len(belowComposerLines) == 0 {
 		minViewport := max(4, m.height/3)
 		// Reserve 1 row for the divider separating the dock from the bottom footer.
@@ -7426,7 +7470,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			availDock = m.height - fixedHeight - 3 - 1
 		}
 		if availDock >= 1 {
-			hasSubagents := len(snap.Subagents) > 0 && shouldShowSubagents(snap.Subagents)
+			hasSubagents := shouldShowSubagentsDock(snap.Subagents, childTasks)
 			hasBgTasks := len(snap.BgTasks) > 0
 			// Only fall back to the bottom composer dock on truly narrow terminals where the
 			// unified top-right floating window cannot fit (never re-clutter when hidden via Ctrl+\).
@@ -7444,7 +7488,15 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 					bgBudget = availDock - 1
 				}
 				maxBgRows := min(4, bgBudget-1)
-				dockLines = append(dockLines, renderBgTasksTree(snap.BgTasks, paneWidth, spin, maxBgRows)...)
+				bgStart := len(dockLines)
+				bgLines := renderBgTasksTree(snap.BgTasks, paneWidth, spin, maxBgRows)
+				if len(bgLines) > 0 {
+					dockHits = append(dockHits, dockRowHit{y: bgStart, kind: dockItemBgTask, itemIndex: 0})
+					for i := 1; i < len(bgLines); i++ {
+						dockHits = append(dockHits, dockRowHit{y: bgStart + i, kind: dockItemBgTask, itemIndex: i - 1})
+					}
+					dockLines = append(dockLines, bgLines...)
+				}
 			}
 			if remSub := availDock - len(dockLines); hasSubagents && remSub >= 1 {
 				subBudget := remSub
@@ -7452,7 +7504,13 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 					subBudget = remSub - 1
 				}
 				maxRows := min(8, subBudget-1)
-				dockLines = append(dockLines, renderSubagentsTree(snap.Subagents, paneWidth, spin, maxRows)...)
+				subStart := len(dockLines)
+				subLines, subHits := renderSubagentsDock(snap.Subagents, childTasks, paneWidth, spin, maxRows, m.currentNow(), len(snap.BgTasks))
+				for i := range subHits {
+					subHits[i].y += subStart
+				}
+				dockHits = append(dockHits, subHits...)
+				dockLines = append(dockLines, subLines...)
 			}
 			remDock := availDock - len(dockLines)
 			if parkedTotal > 0 && remDock >= 1 {
@@ -7470,7 +7528,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 
 	var backgroundStatus string
-	if len(dockLines) == 0 && snap.Task.State == core.StateIdle && (len(snap.BgTasks) > 0 || shouldShowSubagents(snap.Subagents)) {
+	if len(dockLines) == 0 && snap.Task.State == core.StateIdle && (len(snap.BgTasks) > 0 || shouldShowSubagentsDock(snap.Subagents, childTasks)) {
 		backgroundStatus = "  " + styleRunBadge.Render(spin) + " " + styleThinking.Render(truncateDisplay("Background work running", paneWidth-4))
 		fixedHeight++
 	}
@@ -7617,6 +7675,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	out = append(out, composerLines...)
 	out = append(out, composerBottomRule)
 	m.dockTopY, m.dockEndY = 0, -1
+	m.dockRowHits = nil
 	if len(belowComposerLines) > 0 {
 		switch belowCardKind {
 		case "btw":
@@ -7628,6 +7687,12 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			out = append(out, belowComposerLines...)
 			m.peerCardEndY = len(out) - 1
 		default:
+			if m.mode == modeDockInspect {
+				panelTopY := len(out)
+				for i := range m.dockPanelRowHits {
+					m.dockPanelRowHits[i].y += panelTopY
+				}
+			}
 			out = append(out, belowComposerLines...)
 		}
 		if showFooter {
@@ -7636,6 +7701,10 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	} else {
 		if len(dockLines) > 0 {
 			m.dockTopY = len(out)
+			for i := range dockHits {
+				dockHits[i].y += m.dockTopY
+			}
+			m.dockRowHits = dockHits
 			out = append(out, dockLines...)
 			m.dockEndY = len(out) - 1
 			out = append(out, composerBottomRule)
@@ -7679,6 +7748,12 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			if m.dockEndY < 0 {
 				m.dockTopY, m.dockEndY = 0, -1
 			}
+		}
+		for i := range m.dockRowHits {
+			m.dockRowHits[i].y -= trim
+		}
+		for i := range m.dockPanelRowHits {
+			m.dockPanelRowHits[i].y -= trim
 		}
 		for i := range m.qOptHits {
 			m.qOptHits[i].yStart -= trim
@@ -8646,8 +8721,9 @@ func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
 // renderChatFooter renders the active session identity (state, harness, name, folder, git)
 // prominently on the left and runtime status + mode + model (effort) on the right.
 func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin string) string {
+	runningChildren, _, _ := countActiveChildTasks(m.childTasksOf(snap.Task.ID))
 	glyph := stateGlyph(snap.Task.State, spin)
-	if snap.Task.State == core.StateIdle && (countRunningSubagents(snap.Subagents) > 0 || len(snap.BgTasks) > 0) {
+	if snap.Task.State == core.StateIdle && (countRunningSubagents(snap.Subagents) > 0 || runningChildren > 0 || len(snap.BgTasks) > 0) {
 		glyph = styleRunBadge.Render(spin)
 	}
 
@@ -8723,7 +8799,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 			return b
 		}
 
-		isWorking := snap.Task.State == core.StateRunning || countRunningSubagents(snap.Subagents) > 0 || len(snap.BgTasks) > 0
+		isWorking := snap.Task.State == core.StateRunning || countRunningSubagents(snap.Subagents) > 0 || runningChildren > 0 || len(snap.BgTasks) > 0
 		elapsedStr := ""
 		if isWorking && !snap.RunningSince.IsZero() && width >= 62 && timelineLeftGutter(width) == 0 {
 			elapsedStr = styleRunBadge.Render(formatElapsed(snap.RunningSince, time.Now()))
