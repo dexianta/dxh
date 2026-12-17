@@ -2,9 +2,17 @@ package peer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"strings"
+	"sync"
+	"time"
 
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -14,12 +22,18 @@ import (
 // smallest git bundle the peer needs and asks it to create (and, with a prompt, start) the
 // task.
 //
-// destMode "" picks the default: a worktree of the peer's own copy of the repository (the
-// first resolve-repo match: same root commit, origin URL matches first, then most recently
-// used), else the isolated mirror. Explicit modes are "isolated", "existing" (destPath from
-// the peer's resolve-repo) and "new_dir". When the peer's copy lacks the fork's commits it
-// is asked to fetch from its matching remote first, so the bundle carries only unpushed
-// commits and work in progress; when that fails the bundle is self-contained as before.
+// destMode "" picks the default: a worktree attached to the peer's own copy of the
+// repository when it matches by origin URL (most recently used first), else the isolated
+// mirror. A match on root commit alone is never chosen silently as the default (the modal
+// still offers it explicitly). Explicit modes are "isolated", "existing" (destPath
+// canonicalised and approved by the peer) and "new_dir". When the peer's copy lacks the
+// fork's commits it is asked to fetch from its matching remote first, so the bundle carries
+// only unpushed commits and work in progress; when that fails the bundle is self-contained.
+//
+// Retries of the same source and settings within forkRetryWindow reuse the same fork_id,
+// and after a timeout or network error on SendFork, ForkToPeer queries GET /api/peer/fork
+// before reporting failure so a fork that succeeded on the peer is never reported as failed
+// or duplicated.
 //
 // The returned Notes merge sender-side notes (files left behind, what the peer fetched) with
 // the receiver's (harness fallback, prompt dispatch failure) so the caller can show them.
@@ -34,7 +48,7 @@ func ForkToPeer(ctx context.Context, mgr *manager.Manager, p store.PeerRecord, r
 	fb, snap := plan.Bundle, plan.Snapshot
 	notes := append([]string(nil), plan.Notes...)
 
-	cl := NewClient()
+	cl := newForkClient()
 	resolveReq := ResolveRepoRequest{
 		RepoName:   fb.RepoName,
 		OriginURL:  fb.OriginURL,
@@ -48,7 +62,9 @@ func ForkToPeer(ctx context.Context, mgr *manager.Manager, p store.PeerRecord, r
 
 	if destMode == "" {
 		destMode, destPath = "isolated", ""
-		if len(resolved.Matches) > 0 {
+		// Only default to the peer's own clone when its origin URL matches too; a
+		// root_commit-only match (e.g. an upstream/fork repo) falls back to isolated.
+		if len(resolved.Matches) > 0 && resolved.Matches[0].MatchBy == "origin" {
 			destMode, destPath = "existing", resolved.Matches[0].Path
 		}
 	}
@@ -66,19 +82,26 @@ func ForkToPeer(ctx context.Context, mgr *manager.Manager, p store.PeerRecord, r
 				break
 			}
 		}
-		switch {
-		case match == nil:
-			// The receiver rejects a path it didn't return; let it say so.
-		case match.HasBase:
+		if match != nil && match.HasBase {
 			prereq = fb.BaseCommit
-		default:
-			var note string
-			prereq, note = catchUpPeerRepo(ctx, cl, p, resolveReq, destPath, snap)
+		} else {
+			// Also run catchUpPeerRepo when destPath isn't an exact string match (e.g.
+			// ~/code/repo, trailing slash or symlink): the peer canonicalises it through
+			// approvedMatch, reports whether it already has the commits, and fetches if needed.
+			var canonPath, note string
+			prereq, canonPath, note = catchUpPeerRepo(ctx, cl, p, resolveReq, destPath, snap)
+			if canonPath != "" {
+				destPath = canonPath
+			}
 			if note != "" {
 				notes = append(notes, note)
 			}
 		}
 	}
+
+	retryKey := forkRetryKey(p, req, fb, snap, destMode, destPath)
+	fb.ForkID = checkoutForkID(retryKey, fb.ForkID)
+	fb.Origin.ForkID = fb.ForkID
 
 	bundleRes, err := CreateForkBundleFrom(ctx, snap, fb.ForkID, prereq)
 	if err != nil {
@@ -99,8 +122,16 @@ func ForkToPeer(ctx context.Context, mgr *manager.Manager, p store.PeerRecord, r
 
 	resp, err := cl.SendFork(ctx, p, fb, bundleRes.Path)
 	if err != nil {
+		// If SendFork failed on a timeout/disconnect/5xx (not a clear 4xx refusal), ask
+		// the peer whether it already created this fork_id before reporting failure.
+		if recovered, ok := recoverForkAfterError(cl, p, fb.ForkID, err); ok {
+			clearForkID(retryKey)
+			recovered.Notes = append(notes, recovered.Notes...)
+			return recovered, nil
+		}
 		return ForkResponse{}, err
 	}
+	clearForkID(retryKey)
 	resp.Notes = append(notes, resp.Notes...)
 	return resp, nil
 }
@@ -108,11 +139,112 @@ func ForkToPeer(ctx context.Context, mgr *manager.Manager, p store.PeerRecord, r
 // bundleCreatedHook lets tests inspect the bundle ForkToPeer is about to upload.
 var bundleCreatedHook func(BundleResult)
 
+// newForkClient is a test seam so tests can inject a shorter HTTP timeout.
+var newForkClient = NewClient
+
+// forkRetryWindow bounds how long a failed/timed-out remote fork's fork_id is reused on retry.
+var forkRetryWindow = 10 * time.Minute
+
+type cachedForkID struct {
+	forkID    string
+	createdAt time.Time
+}
+
+var (
+	recentForkIDsMu sync.Mutex
+	recentForkIDs   = make(map[string]cachedForkID)
+)
+
+func forkRetryKey(p store.PeerRecord, req manager.ForkRequest, fb core.ForkBundle, snap manager.GitSnapshot, destMode, destPath string) string {
+	h := sha256.New()
+	write := func(s string) {
+		_, _ = h.Write([]byte(s))
+		_, _ = h.Write([]byte{0})
+	}
+	write(p.ID)
+	write(p.Name)
+	write(p.URL)
+	write(req.SourceTaskID)
+	write(snap.WorktreeTop)
+	write(snap.RelDir)
+	write(snap.BaseCommit)
+	write(snap.TreeSHA)
+	write(destMode)
+	write(destPath)
+	write(string(fb.Harness))
+	write(fb.Model)
+	write(fb.Effort)
+	write(string(fb.PermissionMode))
+	if req.CarryContext {
+		write("ctx:1")
+	} else {
+		write("ctx:0")
+	}
+	write(fb.Title)
+	write(fb.Prompt)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func checkoutForkID(key, freshID string) string {
+	now := time.Now()
+	recentForkIDsMu.Lock()
+	defer recentForkIDsMu.Unlock()
+	if ent, ok := recentForkIDs[key]; ok && now.Sub(ent.createdAt) <= forkRetryWindow {
+		return ent.forkID
+	}
+	if len(recentForkIDs) >= 64 {
+		for k, v := range recentForkIDs {
+			if now.Sub(v.createdAt) > forkRetryWindow {
+				delete(recentForkIDs, k)
+			}
+		}
+		if len(recentForkIDs) >= 64 {
+			clear(recentForkIDs)
+		}
+	}
+	recentForkIDs[key] = cachedForkID{forkID: freshID, createdAt: now}
+	return freshID
+}
+
+func clearForkID(key string) {
+	recentForkIDsMu.Lock()
+	delete(recentForkIDs, key)
+	recentForkIDsMu.Unlock()
+}
+
+// recoverForkAfterError asks the peer whether forkID already succeeded when SendFork hit a
+// timeout, connection drop, or 5xx error. Polls briefly if the fork is still in flight.
+func recoverForkAfterError(cl *Client, p store.PeerRecord, forkID string, sendErr error) (ForkResponse, bool) {
+	var httpErr *peerHTTPError
+	if errors.As(sendErr, &httpErr) && httpErr.StatusCode >= 400 && httpErr.StatusCode < 500 && httpErr.StatusCode != http.StatusConflict {
+		return ForkResponse{}, false
+	}
+	checkClient := NewClient()
+	checkClient.http.Timeout = 5 * time.Second
+	for attempt := 0; attempt < 4; attempt++ {
+		checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		st, found, err := checkClient.ForkStatus(checkCtx, p, forkID)
+		cancel()
+		if err != nil || !found {
+			return ForkResponse{}, false
+		}
+		if st.Status == "dispatched" && st.Fork != nil {
+			return *st.Fork, true
+		}
+		if st.Status != "in_flight" {
+			return ForkResponse{}, false
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+	return ForkResponse{}, false
+}
+
 // catchUpPeerRepo asks the peer to make the fork's commits available in its repo at path:
 // it reports which of HEAD and the merge-base with origin it has, fetching from its own
 // matching remote first when it has neither. It returns the best of those to build the
-// bundle on ("" for a self-contained bundle) and a note on what the peer did.
-func catchUpPeerRepo(ctx context.Context, cl *Client, p store.PeerRecord, req ResolveRepoRequest, path string, snap manager.GitSnapshot) (prereq, note string) {
+// bundle on ("" for a self-contained bundle), the canonical repo path the peer approved
+// ("" if unknown), and a note on what the peer did.
+func catchUpPeerRepo(ctx context.Context, cl *Client, p store.PeerRecord, req ResolveRepoRequest, path string, snap manager.GitSnapshot) (prereq, canonPath, note string) {
 	want := []string{snap.BaseCommit}
 	if snap.RemoteBase != "" && snap.RemoteBase != snap.BaseCommit {
 		want = append(want, snap.RemoteBase)
@@ -121,12 +253,19 @@ func catchUpPeerRepo(ctx context.Context, cl *Client, p store.PeerRecord, req Re
 	req.Want = want
 	resp, err := cl.ResolveRepo(ctx, p, req)
 	if err != nil {
-		return "", fmt.Sprintf("Couldn't ask %s to fetch (%v); sent the full history.", p.Name, err)
+		// If the path itself isn't approved on the peer, SendFork will return that clear 403;
+		// avoid cluttering notes with a duplicate message before SendFork rejects it.
+		var httpErr *peerHTTPError
+		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusForbidden && strings.Contains(httpErr.Message, "not an approved known repository") {
+			return "", "", ""
+		}
+		return "", "", fmt.Sprintf("Couldn't ask %s to fetch (%v); sent the full history.", p.Name, err)
 	}
 	rep := resp.Fetch
 	if rep == nil {
-		return "", "" // an older peer: no fetch support, full bundle as before
+		return "", "", "" // an older peer: no fetch support, full bundle as before
 	}
+	canonPath = rep.Path
 	for _, w := range want {
 		for _, h := range rep.Have {
 			if h == w {
@@ -149,7 +288,7 @@ func catchUpPeerRepo(ctx context.Context, cl *Client, p store.PeerRecord, req Re
 	case prereq == "" && rep.Error != "":
 		note = fmt.Sprintf("%s didn't fetch (%s); sent the full history.", p.Name, rep.Error)
 	}
-	return prereq, note
+	return prereq, canonPath, note
 }
 
 func plural(n int) string {

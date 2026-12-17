@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -193,6 +194,37 @@ func (c *Client) SendFork(ctx context.Context, p store.PeerRecord, b core.ForkBu
 	return resp, nil
 }
 
+// ForkStatus queries GET /api/peer/fork?fork_id=<id> on p. Returns found=false when the
+// peer has no record of forkID (HTTP 404).
+func (c *Client) ForkStatus(ctx context.Context, p store.PeerRecord, forkID string) (ForkStatusResponse, bool, error) {
+	var resp ForkStatusResponse
+	base, err := ValidatePeerURL(p.URL)
+	if err != nil {
+		return resp, false, err
+	}
+	u := base + "/api/peer/fork?fork_id=" + url.QueryEscape(strings.TrimSpace(forkID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return resp, false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
+	httpResp, err := c.http.Do(req)
+	if err != nil {
+		return resp, false, err
+	}
+	defer httpResp.Body.Close()
+	if httpResp.StatusCode == http.StatusNotFound {
+		return resp, false, nil
+	}
+	if httpResp.StatusCode != http.StatusOK {
+		return resp, false, readPeerError(httpResp)
+	}
+	if err := json.NewDecoder(io.LimitReader(httpResp.Body, 1<<20)).Decode(&resp); err != nil {
+		return resp, false, fmt.Errorf("decode fork status response: %w", err)
+	}
+	return resp, true, nil
+}
+
 // ListTasks fetches summaries of tasks forked by us onto p.
 func (c *Client) ListTasks(ctx context.Context, p store.PeerRecord) (TasksResponse, error) {
 	var resp TasksResponse
@@ -296,17 +328,26 @@ func (c *Client) Update(ctx context.Context, p store.PeerRecord, body UpdatePeer
 	return resp, nil
 }
 
+type peerHTTPError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *peerHTTPError) Error() string {
+	return fmt.Sprintf("peer HTTP %d: %s", e.StatusCode, e.Message)
+}
+
 func readPeerError(resp *http.Response) error {
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
 	var payload struct {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(raw, &payload) == nil && strings.TrimSpace(payload.Error) != "" {
-		return fmt.Errorf("peer HTTP %d: %s", resp.StatusCode, payload.Error)
+		return &peerHTTPError{StatusCode: resp.StatusCode, Message: payload.Error}
 	}
 	msg := strings.TrimSpace(string(raw))
 	if msg == "" {
 		msg = resp.Status
 	}
-	return fmt.Errorf("peer HTTP %d: %s", resp.StatusCode, msg)
+	return &peerHTTPError{StatusCode: resp.StatusCode, Message: msg}
 }

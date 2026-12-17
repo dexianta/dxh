@@ -11,8 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
@@ -66,6 +69,7 @@ type GitSnapshot struct {
 	OriginURL    string
 	RootCommit   string
 	BaseCommit   string
+	TreeSHA      string // deterministic tree SHA of the working tree snapshot
 	WIPCommit    string // empty when working tree matched HEAD
 	TipCommit    string // WIPCommit if dirty, else BaseCommit
 	// RemoteBase is the merge-base of HEAD with the branch's upstream on origin (or, with
@@ -344,6 +348,7 @@ func SnapshotRepoState(ctx context.Context, cwd string, opts SnapshotOptions) (G
 	if err != nil {
 		return snap, fmt.Errorf("git write-tree: %w", err)
 	}
+	snap.TreeSHA = treeSHA
 	headTree, err := runGitReadOnly(ctx, pf.WorktreeTop, "rev-parse", "HEAD^{tree}")
 	if err != nil {
 		return snap, fmt.Errorf("resolve HEAD tree: %w", err)
@@ -367,8 +372,8 @@ func SnapshotRepoState(ctx context.Context, cwd string, opts SnapshotOptions) (G
 }
 
 // MaterializeLocalWorktree checks out snap into a unique worktree under
-// <MainRepoRoot>/.dxh/worktrees/<slug> on branch dxh/fork-<slug>, restoring dirty changes
-// cleanly on top of BaseCommit.
+// ~/.dxh/worktrees/<repo-slug>-<root8>/<name> on branch dxh/fork-<name>, restoring dirty
+// changes cleanly on top of BaseCommit without creating anything inside the project folder.
 func MaterializeLocalWorktree(ctx context.Context, snap GitSnapshot, label string) (wtPath, workCwd, branch string, err error) {
 	if ctx == nil {
 		var cancel context.CancelFunc
@@ -379,59 +384,31 @@ func MaterializeLocalWorktree(ctx context.Context, snap GitSnapshot, label strin
 		return "", "", "", errors.New("incomplete git snapshot")
 	}
 
-	if snap.CommonDir != "" {
-		ensureGitInfoExclude(snap.CommonDir, ".dxh/worktrees/")
+	wtRootDir, err := DefaultWorktreesDir()
+	if err != nil {
+		return "", "", "", fmt.Errorf("resolve worktrees dir: %w", err)
+	}
+	wtBase := WorktreeContainerDir(wtRootDir, filepath.Base(snap.MainRepoRoot), snap.RootCommit)
+	baseName := ForkWorktreeName("", label)
+	gitRepoDir := snap.WorktreeTop
+	if gitRepoDir == "" {
+		gitRepoDir = snap.MainRepoRoot
 	}
 
-	wtBase := filepath.Join(snap.MainRepoRoot, ".dxh", "worktrees")
-	if err := os.MkdirAll(wtBase, 0o755); err != nil {
-		return "", "", "", fmt.Errorf("create worktree dir: %w", err)
+	wtPath, branch, err = AllocateForkWorktree(ctx, gitRepoDir, wtBase, baseName, snap.TipCommit, snap.BaseCommit, snap.HasDirtyWIP, nil)
+	if err != nil {
+		return "", "", "", err
 	}
+	WriteWorktreeProjectRoot(wtPath, snap.MainRepoRoot)
 
-	env := append(os.Environ(), "GIT_LFS_SKIP_SMUDGE=1")
-	cleanLabel := strings.TrimSpace(label)
-	cleanLabel = strings.TrimPrefix(strings.TrimPrefix(cleanLabel, "fork:"), "fork-")
-	baseSlug := sanitizeWorktreeSlug(cleanLabel)
-	if !strings.HasPrefix(baseSlug, "fork-") {
-		baseSlug = "fork-" + baseSlug
-		if len(baseSlug) > 36 {
-			baseSlug = strings.TrimRight(baseSlug[:36], "-")
+	workDir := wtPath
+	if snap.RelDir != "" {
+		sub := filepath.Join(wtPath, filepath.FromSlash(snap.RelDir))
+		if st, statErr := os.Stat(sub); statErr == nil && st.IsDir() {
+			workDir = sub
 		}
 	}
-
-	for i := 0; i < 50; i++ {
-		slug := baseSlug
-		if i > 0 {
-			slug = fmt.Sprintf("%s-%d", baseSlug, i+1)
-		}
-		candPath := filepath.Join(wtBase, slug)
-		candBranch := "dxh/" + slug
-		if _, statErr := os.Stat(candPath); statErr == nil {
-			continue
-		}
-		if _, refErr := runGitReadOnly(ctx, snap.MainRepoRoot, "show-ref", "--verify", "--quiet", "refs/heads/"+candBranch); refErr == nil {
-			continue
-		}
-		if _, addErr := runGitWithEnv(ctx, snap.MainRepoRoot, env, "worktree", "add", "-b", candBranch, candPath, snap.TipCommit); addErr != nil {
-			return "", "", "", fmt.Errorf("git worktree add: %w", addErr)
-		}
-		if snap.HasDirtyWIP && snap.BaseCommit != "" {
-			if _, resetErr := runGitWithEnv(ctx, candPath, env, "reset", "--mixed", snap.BaseCommit); resetErr != nil {
-				// Clean up worktree on reset failure.
-				_, _ = runGitWithEnv(ctx, snap.MainRepoRoot, env, "worktree", "remove", "--force", candPath)
-				return "", "", "", fmt.Errorf("restore dirty working tree: %w", resetErr)
-			}
-		}
-		workDir := candPath
-		if snap.RelDir != "" {
-			sub := filepath.Join(candPath, filepath.FromSlash(snap.RelDir))
-			if st, statErr := os.Stat(sub); statErr == nil && st.IsDir() {
-				workDir = sub
-			}
-		}
-		return candPath, workDir, candBranch, nil
-	}
-	return "", "", "", fmt.Errorf("could not allocate unique fork worktree for %q", baseSlug)
+	return wtPath, workDir, branch, nil
 }
 
 // ForkTask creates a new independent session forked from an existing managed task or a
@@ -582,6 +559,9 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 		UpdatedAt: now,
 	}
 	if err := m.store.CreateTaskAndRun(task, run); err != nil {
+		if usedWorktree && res.WorktreePath != "" {
+			RemoveWorktreeAndBranch(snap.MainRepoRoot, res.WorktreePath, res.Branch)
+		}
 		return res, err
 	}
 
@@ -704,17 +684,12 @@ func (m *Manager) PrepareRemoteFork(ctx context.Context, req ForkRequest) (Remot
 			TargetTop: ".",
 			// No Origin: the receiver writes the one boundary notice with its real path.
 			// No TargetCwd: it would `git status` this process's cwd, not the fork.
-			DiffStat: snap.DiffStat,
-			Timeline: fp.sourceTimeline,
+			DiffStat:     snap.DiffStat,
+			Timeline:     fp.sourceTimeline,
+			SkippedFiles: snap.SkippedFiles,
 		})
-	}
-	if len(snap.SkippedFiles) > 0 {
-		var b strings.Builder
-		b.WriteString("## Untracked files not copied to this machine\n")
-		for _, f := range snap.SkippedFiles[:min(20, len(snap.SkippedFiles))] {
-			b.WriteString("- " + f + "\n")
-		}
-		handoff = strings.TrimSpace(handoff + "\n\n" + b.String())
+	} else if len(snap.SkippedFiles) > 0 {
+		handoff = strings.TrimSpace(formatSkippedFilesSection(snap.SkippedFiles))
 	}
 
 	plan.Snapshot = snap
@@ -1053,15 +1028,28 @@ func (m *Manager) AllLinkedNativeKeys() map[string]bool {
 
 // ForkHandoffInput configures BuildForkHandoff.
 type ForkHandoffInput struct {
-	TaskName    string
-	From        core.Harness
-	Origin      *core.ForkedFrom
-	SourceTop   string
-	TargetTop   string
-	TargetCwd   string
-	DiffStat    string
-	Timeline    []TimelineItem
-	HasWorktree bool
+	TaskName     string
+	From         core.Harness
+	Origin       *core.ForkedFrom
+	SourceTop    string
+	TargetTop    string
+	TargetCwd    string
+	DiffStat     string
+	Timeline     []TimelineItem
+	HasWorktree  bool
+	SkippedFiles []string
+}
+
+func formatSkippedFilesSection(skipped []string) string {
+	if len(skipped) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## Untracked files not copied to this machine\n")
+	for _, f := range skipped[:min(20, len(skipped))] {
+		b.WriteString("- " + f + "\n")
+	}
+	return b.String()
 }
 
 // BuildForkHandoff builds a bounded, path-rewritten handoff context for a forked session.
@@ -1077,6 +1065,12 @@ func BuildForkHandoff(in ForkHandoffInput) string {
 		fromLabel = "previous"
 	}
 	fmt.Fprintf(&b, "Forked conversation context from %s session %q:\n\n", fromLabel, in.TaskName)
+
+	// Place skipped-files list BEFORE conversation history so it survives the 24 KiB handoff clamp.
+	if sec := formatSkippedFilesSection(in.SkippedFiles); sec != "" {
+		b.WriteString(sec)
+		b.WriteString("\n")
+	}
 
 	if len(in.Timeline) > 0 {
 		// Select the last 16 user/assistant messages so tool bursts from the final turn
@@ -1135,7 +1129,7 @@ func BuildForkHandoff(in ForkHandoffInput) string {
 		b.WriteString("\n## Uncommitted changes carried into this fork\n")
 		ds := in.DiffStat
 		if len(ds) > 1000 {
-			ds = ds[:1000] + "\n..."
+			ds = clampStringBytes(ds, 1000) + "\n..."
 		}
 		b.WriteString(ds + "\n")
 	} else if in.TargetCwd != "" {
@@ -1144,7 +1138,7 @@ func BuildForkHandoff(in ForkHandoffInput) string {
 		if out, err := runGitReadOnly(gitCtx, in.TargetCwd, "status", "--short"); err == nil && out != "" {
 			b.WriteString("\n## Working tree (git status --short)\n")
 			if len(out) > 800 {
-				out = out[:800] + "\n..."
+				out = clampStringBytes(out, 800) + "\n..."
 			}
 			b.WriteString(out + "\n")
 		}
@@ -1234,9 +1228,12 @@ func formatForkCreatedNote(origin *core.ForkedFrom, branch string, usedWorktree,
 	return strings.Join(parts, "\n")
 }
 
-// GCWorktrees removes orphaned worktrees under <repo>/.dxh/worktrees/ and ~/.dxh/repos/*/worktrees/.
-// A worktree is only considered orphaned when no active (unarchived) task references it and —
-// unless force is true — it has no uncommitted changes and no commits unique to its branch.
+// GCWorktrees removes orphaned worktrees under ~/.dxh/worktrees/, legacy
+// <repo>/.dxh/worktrees/, and legacy ~/.dxh/repos/*/worktrees/. A worktree is only
+// considered orphaned when no active (unarchived) task references it and — unless force
+// is true — it has no uncommitted changes and no commits unique to its branch. Removed
+// worktrees also have their dxh/fork-* branch deleted; locked worktrees are removed with
+// -f -f when forced (or when left locked-initializing by a crashed fork).
 func (m *Manager) GCWorktrees(ctx context.Context, repoDir string, force bool) (GCResult, error) {
 	var res GCResult
 	if ctx == nil {
@@ -1279,6 +1276,86 @@ func (m *Manager) GCWorktrees(ctx context.Context, repoDir string, force bool) (
 		return false
 	}
 
+	worktreeBranch := func(wtPath string) string {
+		if br, err := runGitReadOnly(ctx, wtPath, "rev-parse", "--abbrev-ref", "HEAD"); err == nil && br != "" && br != "HEAD" {
+			return br
+		}
+		if gitDir := ReadWorktreeGitDir(wtPath); gitDir != "" {
+			if raw, err := os.ReadFile(filepath.Join(gitDir, "HEAD")); err == nil {
+				line := strings.TrimSpace(string(raw))
+				if ref, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
+					return strings.TrimSpace(ref)
+				}
+			}
+		}
+		return ""
+	}
+
+	isLockedInitializing := func(wtPath string) bool {
+		gitDir := ReadWorktreeGitDir(wtPath)
+		if gitDir == "" {
+			return false
+		}
+		raw, err := os.ReadFile(filepath.Join(gitDir, "locked"))
+		if err != nil {
+			return false
+		}
+		return strings.Contains(strings.ToLower(strings.TrimSpace(string(raw))), "initializing")
+	}
+
+	prunedRepos := make(map[string]bool)
+	pruneRepo := func(parentRepo string) {
+		if parentRepo == "" || prunedRepos[parentRepo] {
+			return
+		}
+		prunedRepos[parentRepo] = true
+		_, _ = runGitWithEnv(ctx, parentRepo, os.Environ(), "worktree", "prune")
+	}
+
+	cleanOne := func(parentRepo, wtPath string) {
+		if isActive(wtPath) {
+			res.Skipped = append(res.Skipped, wtPath+" (active session)")
+			return
+		}
+		branch := worktreeBranch(wtPath)
+		if !force {
+			if dirty, err := runGitReadOnly(ctx, wtPath, "status", "--porcelain"); err == nil && dirty != "" {
+				res.Skipped = append(res.Skipped, wtPath+" (uncommitted changes)")
+				return
+			}
+			if branch != "" && parentRepo != "" && hasUniqueCommits(ctx, parentRepo, branch) {
+				res.Skipped = append(res.Skipped, wtPath+" (unmerged commits on "+branch+")")
+				return
+			}
+		}
+		if parentRepo == "" {
+			if !force {
+				res.Skipped = append(res.Skipped, wtPath+" (unknown parent repository)")
+				return
+			}
+			if err := os.RemoveAll(wtPath); err != nil {
+				res.Skipped = append(res.Skipped, wtPath+" ("+err.Error()+")")
+				return
+			}
+			res.Removed = append(res.Removed, wtPath)
+			return
+		}
+		args := []string{"worktree", "remove"}
+		if force || isLockedInitializing(wtPath) {
+			// Double --force removes locked worktrees too (e.g. locked initializing leftovers).
+			args = append(args, "--force", "--force")
+		}
+		args = append(args, wtPath)
+		if _, err := runGitWithEnv(ctx, parentRepo, os.Environ(), args...); err != nil {
+			res.Skipped = append(res.Skipped, wtPath+" ("+err.Error()+")")
+			return
+		}
+		if strings.HasPrefix(branch, "dxh/fork-") {
+			_, _ = runGitWithEnv(ctx, parentRepo, os.Environ(), "branch", "-D", branch)
+		}
+		res.Removed = append(res.Removed, wtPath)
+	}
+
 	cleanDirGroup := func(parentRepo, wtBase string) {
 		entries, err := os.ReadDir(wtBase)
 		if err != nil {
@@ -1288,35 +1365,9 @@ func (m *Manager) GCWorktrees(ctx context.Context, repoDir string, force bool) (
 			if !e.IsDir() {
 				continue
 			}
-			wtPath := filepath.Join(wtBase, e.Name())
-			if isActive(wtPath) {
-				res.Skipped = append(res.Skipped, wtPath+" (active session)")
-				continue
-			}
-			if !force {
-				if dirty, err := runGitReadOnly(ctx, wtPath, "status", "--porcelain"); err == nil && dirty != "" {
-					res.Skipped = append(res.Skipped, wtPath+" (uncommitted changes)")
-					continue
-				}
-				if br, err := runGitReadOnly(ctx, wtPath, "rev-parse", "--abbrev-ref", "HEAD"); err == nil && br != "" && br != "HEAD" {
-					if hasUniqueCommits(ctx, parentRepo, br) {
-						res.Skipped = append(res.Skipped, wtPath+" (unmerged commits on "+br+")")
-						continue
-					}
-				}
-			}
-			args := []string{"worktree", "remove"}
-			if force {
-				args = append(args, "--force")
-			}
-			args = append(args, wtPath)
-			if _, err := runGitWithEnv(ctx, parentRepo, os.Environ(), args...); err != nil {
-				res.Skipped = append(res.Skipped, wtPath+" ("+err.Error()+")")
-				continue
-			}
-			res.Removed = append(res.Removed, wtPath)
+			cleanOne(parentRepo, filepath.Join(wtBase, e.Name()))
 		}
-		_, _ = runGitWithEnv(ctx, parentRepo, os.Environ(), "worktree", "prune")
+		pruneRepo(parentRepo)
 	}
 
 	if strings.TrimSpace(repoDir) != "" {
@@ -1328,6 +1379,43 @@ func (m *Manager) GCWorktrees(ctx context.Context, repoDir string, force bool) (
 	}
 
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		// New outside worktrees: ~/.dxh/worktrees/<repo>-<root8>/<name>
+		worktreesDir := filepath.Join(home, ".dxh", "worktrees")
+		if containers, err := os.ReadDir(worktreesDir); err == nil {
+			for _, ce := range containers {
+				if !ce.IsDir() {
+					continue
+				}
+				containerDir := filepath.Join(worktreesDir, ce.Name())
+				entries, err := os.ReadDir(containerDir)
+				if err != nil {
+					continue
+				}
+				var touchedParents []string
+				for _, e := range entries {
+					if !e.IsDir() {
+						continue
+					}
+					wtPath := filepath.Join(containerDir, e.Name())
+					parentRepo := ReadWorktreeCommonDir(wtPath)
+					if parentRepo == "" {
+						if cd, cdErr := runGitReadOnly(ctx, wtPath, "rev-parse", "--path-format=absolute", "--git-common-dir"); cdErr == nil && cd != "" {
+							parentRepo = cd
+						}
+					}
+					cleanOne(parentRepo, wtPath)
+					if parentRepo != "" {
+						touchedParents = append(touchedParents, parentRepo)
+					}
+				}
+				for _, pr := range touchedParents {
+					pruneRepo(pr)
+				}
+				_ = os.Remove(containerDir) // best-effort remove empty container dir
+			}
+		}
+
+		// Legacy isolated mirrors: ~/.dxh/repos/<repo>-<root8>/worktrees/<slug>
 		reposDir := filepath.Join(home, ".dxh", "repos")
 		if repoEntries, err := os.ReadDir(reposDir); err == nil {
 			for _, re := range repoEntries {
@@ -1408,8 +1496,10 @@ func historyToTimeline(h core.Harness, hist []discover.HistoryMessage) []Timelin
 }
 
 // resolveRemoteBase returns the merge-base of HEAD with the current branch's upstream when
-// that upstream lives on origin, else with origin's default branch (refs/remotes/origin/HEAD),
-// else "". Read-only: it only consults refs the last fetch left behind.
+// that upstream lives on origin, else with origin's default branch (refs/remotes/origin/HEAD,
+// falling back to origin/main, origin/master, or a remote-tracking ref on origin that
+// contains HEAD or shares the closest merge-base), else "". Read-only: it only consults
+// refs the last fetch left behind.
 func resolveRemoteBase(ctx context.Context, top, branch string) string {
 	var tracking string
 	if branch != "" {
@@ -1420,18 +1510,56 @@ func resolveRemoteBase(ctx context.Context, top, branch string) string {
 		}
 	}
 	if tracking == "" {
-		if _, err := runGitReadOnly(ctx, top, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"); err == nil {
-			tracking = "refs/remotes/origin/HEAD"
+		for _, cand := range []string{"refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"} {
+			if _, err := runGitReadOnly(ctx, top, "rev-parse", "--verify", "--quiet", cand+"^{commit}"); err == nil {
+				tracking = cand
+				break
+			}
 		}
 	}
-	if tracking == "" {
+	if tracking != "" {
+		if mb, err := runGitReadOnly(ctx, top, "merge-base", "HEAD", tracking); err == nil && mb != "" {
+			return mb
+		}
+	}
+	// Fallback: any origin remote-tracking ref that already contains HEAD (HEAD itself is pushed),
+	// or otherwise the closest merge-base across origin's remote-tracking refs.
+	if out, err := runGitReadOnly(ctx, top, "for-each-ref", "--contains", "HEAD", "--count=1", "--format=%(refname)", "refs/remotes/origin/"); err == nil && strings.TrimSpace(out) != "" {
+		if mb, err := runGitReadOnly(ctx, top, "merge-base", "HEAD", strings.TrimSpace(out)); err == nil && mb != "" {
+			return mb
+		}
+	}
+	out, err := runGitReadOnly(ctx, top, "for-each-ref", "--sort=-committerdate", "--count=20", "--format=%(refname)", "refs/remotes/origin/")
+	if err != nil || strings.TrimSpace(out) == "" {
 		return ""
 	}
-	mb, err := runGitReadOnly(ctx, top, "merge-base", "HEAD", tracking)
-	if err != nil {
-		return ""
+	bestMB := ""
+	bestDist := -1
+	for _, ref := range strings.Fields(out) {
+		mb, err := runGitReadOnly(ctx, top, "merge-base", "HEAD", ref)
+		if err != nil || mb == "" {
+			continue
+		}
+		cntStr, err := runGitReadOnly(ctx, top, "rev-list", "--count", mb+"..HEAD")
+		if err != nil {
+			if bestMB == "" {
+				bestMB = mb
+			}
+			continue
+		}
+		dist, convErr := strconv.Atoi(strings.TrimSpace(cntStr))
+		if convErr != nil {
+			continue
+		}
+		if bestDist < 0 || dist < bestDist {
+			bestDist = dist
+			bestMB = mb
+			if dist == 0 {
+				break
+			}
+		}
 	}
-	return mb
+	return bestMB
 }
 
 func resolveGitCommonDir(ctx context.Context, dir string) (string, error) {
@@ -1469,22 +1597,118 @@ func resolveFirstRootCommit(ctx context.Context, dir string) string {
 	return lines[0]
 }
 
+var (
+	sshAliasCacheMu sync.RWMutex
+	sshAliasCache   = make(map[string]string)
+)
+
+// resolveSSHHostAlias resolves an SSH host alias via `ssh -G -F ~/.ssh/config <alias>` on
+// a best-effort basis (500ms timeout, no network access). Returns host unchanged when no
+// ~/.ssh/config exists, ssh fails, or no HostName override applies.
+func resolveSSHHostAlias(host string) string {
+	host = strings.TrimSpace(host)
+	if host == "" || strings.HasPrefix(host, "-") {
+		return host
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return host
+	}
+	cfgPath := filepath.Join(home, ".ssh", "config")
+	st, err := os.Stat(cfgPath)
+	if err != nil || st.IsDir() {
+		return host
+	}
+	cacheKey := fmt.Sprintf("%s\x00%d\x00%s", cfgPath, st.ModTime().UnixNano(), strings.ToLower(host))
+	sshAliasCacheMu.RLock()
+	if cached, ok := sshAliasCache[cacheKey]; ok {
+		sshAliasCacheMu.RUnlock()
+		return cached
+	}
+	sshAliasCacheMu.RUnlock()
+
+	resolved := host
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ssh", "-G", "-F", cfgPath, "--", host)
+	cmd.Env = NoPromptEnv(nil)
+	prepareGitCmd(cmd)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if cmd.Run() == nil {
+		for _, ln := range strings.Split(stdout.String(), "\n") {
+			if after, ok := strings.CutPrefix(strings.TrimSpace(ln), "hostname "); ok {
+				if h := strings.TrimSpace(after); h != "" {
+					resolved = h
+				}
+				break
+			}
+		}
+	}
+
+	sshAliasCacheMu.Lock()
+	if len(sshAliasCache) >= 128 {
+		clear(sshAliasCache)
+	}
+	sshAliasCache[cacheKey] = resolved
+	sshAliasCacheMu.Unlock()
+	return resolved
+}
+
+// NormalizeOriginURL normalizes equivalent git remote URLs (`git@host:o/r`,
+// `ssh://git@host/o/r`, `https://host/o/r`, SSH host aliases in `~/.ssh/config`) to a
+// canonical lowercase form without credentials so cross-machine repo matching works
+// regardless of transport.
 func NormalizeOriginURL(raw string) string {
 	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
 	s = strings.TrimSuffix(s, "/")
 	s = strings.TrimSuffix(s, ".git")
 	s = strings.TrimSuffix(s, "/")
-	// Normalize git@github.com:org/repo -> https://github.com/org/repo for matching.
-	if strings.HasPrefix(s, "git@") {
-		rest := strings.TrimPrefix(s, "git@")
-		if idx := strings.IndexByte(rest, ':'); idx > 0 {
-			s = "https://" + rest[:idx] + "/" + rest[idx+1:]
+
+	// Handle SCP-style SSH URLs: [user@]host:owner/repo (e.g. git@github.com:o/r or github-work:o/r).
+	// Exclude URLs with "://", absolute paths ("/..."), relative paths ("./..."), and Windows drive letters ("C:\...").
+	if !strings.Contains(s, "://") && !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, ".") {
+		if colon := strings.IndexByte(s, ':'); colon > 1 {
+			hostPart := s[:colon]
+			pathPart := s[colon+1:]
+			if !strings.ContainsAny(hostPart, "/\\") && pathPart != "" && !strings.HasPrefix(pathPart, "\\") {
+				if at := strings.LastIndexByte(hostPart, '@'); at >= 0 {
+					hostPart = hostPart[at+1:]
+				}
+				hostPart = resolveSSHHostAlias(hostPart)
+				pathPart = strings.TrimLeft(pathPart, "/")
+				return strings.ToLower("https://" + hostPart + "/" + pathPart)
+			}
 		}
 	}
-	// Strip any embedded userinfo/credentials (e.g. https://token@github.com/...) so secrets never leak.
+
 	if u, err := url.Parse(s); err == nil && u.Scheme != "" && u.Host != "" {
+		scheme := strings.ToLower(u.Scheme)
 		u.User = nil
-		s = u.String()
+		switch scheme {
+		case "ssh", "https", "http", "git":
+			host := u.Hostname()
+			port := u.Port()
+			if scheme == "ssh" {
+				host = resolveSSHHostAlias(host)
+				if port == "22" {
+					port = ""
+				}
+			} else if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+				port = ""
+			}
+			hostPort := host
+			if port != "" {
+				hostPort = host + ":" + port
+			}
+			pathPart := strings.TrimLeft(u.Path, "/")
+			return strings.ToLower("https://" + hostPort + "/" + pathPart)
+		default:
+			return strings.ToLower(u.String())
+		}
 	}
 	return strings.ToLower(s)
 }
@@ -1536,21 +1760,27 @@ func runGitReadOnly(ctx context.Context, dir string, args ...string) (string, er
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(b)), nil
+	return trimOutput(b), nil
+}
+
+func trimOutput(b []byte) string {
+	return strings.TrimSpace(string(b))
 }
 
 func runGitReadOnlyRaw(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return runGitReadOnlyRawEnv(ctx, dir, nil, args...)
+}
+
+func runGitReadOnlyRawEnv(ctx context.Context, dir string, extraEnv []string, args ...string) ([]byte, error) {
 	full := append([]string{"--no-optional-locks", "-C", dir}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd.Env = append(NoPromptEnv(nil), extraEnv...)
+	prepareGitCmd(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return nil, errors.New(msg)
+		return nil, gitError(&stderr, err)
 	}
 	return stdout.Bytes(), nil
 }
@@ -1558,18 +1788,23 @@ func runGitReadOnlyRaw(ctx context.Context, dir string, args ...string) ([]byte,
 func runGitWithEnv(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	full := append([]string{"-C", dir}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.Env = env
+	cmd.Env = NoPromptEnv(env)
+	prepareGitCmd(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", errors.New(msg)
+		return "", gitError(&stderr, err)
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+func gitError(stderr *bytes.Buffer, err error) error {
+	msg := strings.TrimSpace(stderr.String())
+	if msg == "" {
+		msg = err.Error()
+	}
+	return errors.New(msg)
 }
 
 func gitAddPathsFromStdin(ctx context.Context, dir string, env []string, paths []string) error {
@@ -1579,16 +1814,13 @@ func gitAddPathsFromStdin(ctx context.Context, dir string, env []string, paths [
 		in.WriteByte(0)
 	}
 	cmd := exec.CommandContext(ctx, "git", "-C", dir, "add", "--pathspec-from-file=-", "--pathspec-file-nul")
-	cmd.Env = env
+	cmd.Env = NoPromptEnv(env)
+	prepareGitCmd(cmd)
 	cmd.Stdin = &in
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return errors.New(msg)
+		return gitError(&stderr, err)
 	}
 	return nil
 }
@@ -1611,7 +1843,7 @@ func ExtractForkHistory(timeline []TimelineItem, sourceTop, targetTop string, ma
 		txt = rewriteSourcePaths(txt, sourceTop, targetTop)
 		const maxPerMsg = 8000
 		if len(txt) > maxPerMsg {
-			txt = txt[:maxPerMsg] + "\n…"
+			txt = clampStringBytes(txt, maxPerMsg) + "\n…"
 		}
 		all = append(all, core.ForkHistoryItem{
 			Kind:      item.Kind,
@@ -1691,5 +1923,9 @@ func clampStringBytes(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
 	}
-	return s[:maxBytes]
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

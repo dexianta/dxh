@@ -257,6 +257,7 @@ type RepoMatch struct {
 type ResolveRepoResponse struct {
 	IsolatedHasBase bool         `json:"isolated_has_base"`
 	IsolatedDir     string       `json:"isolated_dir,omitempty"`     // this peer's ~/.dxh/repos/<repo>-<root8> for the request
+	WorktreesDir    string       `json:"worktrees_dir,omitempty"`    // this peer's ~/.dxh/worktrees/<repo>-<root8> for the request
 	Matches         []RepoMatch  `json:"matches,omitempty"`          // origin matches first, then most recently used
 	DefaultBaseDir  string       `json:"default_base_dir,omitempty"` // e.g. "~/code" hint for new_dir
 	Fetch           *FetchReport `json:"fetch,omitempty"`            // answer to FetchInto
@@ -281,6 +282,12 @@ type ForkResponse struct {
 	Isolated     bool           `json:"isolated"`
 	Duplicate    bool           `json:"duplicate,omitempty"`
 	Notes        []string       `json:"notes,omitempty"`
+}
+
+// ForkStatusResponse reports the receiver's recorded state for a client's fork_id.
+type ForkStatusResponse struct {
+	Status string        `json:"status"` // "in_flight" | "pending" | "created" | "dispatched"
+	Fork   *ForkResponse `json:"fork,omitempty"`
 }
 
 type PeerTaskSummary struct {

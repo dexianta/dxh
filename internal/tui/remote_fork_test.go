@@ -101,7 +101,7 @@ func TestRemoteForkSlashCommandSurfacesNotes(t *testing.T) {
 		}
 	}
 	// Where it landed comes first, as "<peer>: <full path> (branch …)", and the path is real.
-	loc := regexp.MustCompile(`^⑂ Forked to mini: (/\S+/worktrees/fork-laptop-work) \(branch dxh/fork-laptop-work\)`).FindStringSubmatch(m.toast)
+	loc := regexp.MustCompile(`^⑂ Forked to mini: (/\S+/\.dxh/worktrees/[^/]+/laptop-work) \(branch dxh/fork-laptop-work\)`).FindStringSubmatch(m.toast)
 	if loc == nil {
 		t.Fatalf("toast %q doesn't start with the fork's location", m.toast)
 	}
@@ -143,24 +143,43 @@ func TestRemoteForkModalShowsDestination(t *testing.T) {
 		return strings.Join(strings.Fields(strings.Join(m.renderInlineNewTaskPanel(m.width), "\n")), " ")
 	}
 
-	if out := render(); !strings.Contains(out, "auto (its own clone if it has one, else isolated)") {
+	if out := render(); !strings.Contains(out, "auto (its own clone if origin matches, else isolated)") {
 		t.Errorf("before resolve-repo answers, the default should read auto:\n%s", out)
 	}
 	m.Update(peerResolveDoneMsg{seq: m.newForkPreflightSeq, peerName: "mini", resp: peer.ResolveRepoResponse{
-		IsolatedDir: "/Users/mini/.dxh/repos/app-1234abcd",
-		Matches:     []peer.RepoMatch{{Path: "/Users/mini/code/app", MatchBy: "origin"}},
+		IsolatedDir:  "/Users/mini/.dxh/repos/app-1234abcd",
+		WorktreesDir: "/Users/mini/.dxh/worktrees/app-1234abcd",
+		Matches: []peer.RepoMatch{
+			{Path: "/Users/mini/code/app", MatchBy: "origin"},
+			{Path: "/Users/mini/code/upstream-app", MatchBy: "root_commit"},
+		},
 	}})
 	out := render()
-	if !strings.Contains(out, "its clone /Users/mini/code/app") || !strings.Contains(out, "mini: /Users/mini/code/app/.dxh/worktrees/fork-laptop-work") || !strings.Contains(out, "(branch dxh/fork-laptop-work)") {
-		t.Errorf("default destination should be the peer's clone, with the full path:\n%s", out)
+	if !strings.Contains(out, "its clone /Users/mini/code/app") || !strings.Contains(out, "mini: /Users/mini/.dxh/worktrees/app-1234abcd/laptop-work") || !strings.Contains(out, "(branch dxh/fork-laptop-work; suffix added if taken)") {
+		t.Errorf("default destination should be the peer's origin-matching clone, with the outside worktree path:\n%s", out)
 	}
 	m.newPeerDestIdx = 1 // isolated
-	if out := render(); !strings.Contains(out, "mini: /Users/mini/.dxh/repos/app-1234abcd/worktrees/fork-laptop-work") {
+	if out := render(); !strings.Contains(out, "mini: /Users/mini/.dxh/worktrees/app-1234abcd/laptop-work") {
 		t.Errorf("isolated destination path missing:\n%s", out)
 	}
-	m.newPeerDestIdx = 2 // new folder
+	m.newPeerDestIdx = 2 // root_commit-only match offered explicitly after isolated
+	if out := render(); !strings.Contains(out, "same history /Users/mini/code/upstream-app (different origin)") {
+		t.Errorf("root-commit-only clone should still be offered after isolated:\n%s", out)
+	}
+	m.newPeerDestIdx = 3 // new folder
 	m.newPeerDestPath = []rune("~/code/app-try")
 	if out := render(); !strings.Contains(out, "mini: ~/code/app-try (branch dxh/fork-laptop-work)") {
 		t.Errorf("new-folder destination missing:\n%s", out)
+	}
+
+	// When the peer only has a root_commit match (no origin match), the default must be isolated.
+	m.Update(peerResolveDoneMsg{seq: m.newForkPreflightSeq, peerName: "mini", resp: peer.ResolveRepoResponse{
+		IsolatedDir:  "/Users/mini/.dxh/repos/app-1234abcd",
+		WorktreesDir: "/Users/mini/.dxh/worktrees/app-1234abcd",
+		Matches:      []peer.RepoMatch{{Path: "/Users/mini/code/upstream-app", MatchBy: "root_commit"}},
+	}})
+	m.newPeerDestIdx = 0
+	if out := render(); !strings.Contains(out, "isolated mirror (⑂ Remote tab)") {
+		t.Errorf("root-commit-only match must NOT be the default destination:\n%s", out)
 	}
 }

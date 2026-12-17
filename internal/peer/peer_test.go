@@ -111,6 +111,7 @@ func TestValidatePeerURL_And_RedirectRejection(t *testing.T) {
 }
 
 func TestPeerPair_Revoke_Fork_Idempotency_CleanBase_And_PullBack(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	ctx := context.Background()
 	miniSrv, miniStore, miniMgr, _ := startTestPeerNode(t, "mini")
 	client := NewClient()
@@ -348,6 +349,7 @@ func TestPeerPair_Revoke_Fork_Idempotency_CleanBase_And_PullBack(t *testing.T) {
 }
 
 func TestPeerFork_ExistingAndNewDirModes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	ctx := context.Background()
 	miniSrv, miniStore, miniMgr, _ := startTestPeerNode(t, "mini")
 	client := NewClient()

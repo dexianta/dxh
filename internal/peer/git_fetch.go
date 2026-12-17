@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -20,9 +19,13 @@ var peerFetchTimeout = 60 * time.Second
 
 // ensureForkCommits reports which of want (candidate bundle bases, most useful first) the
 // repo at repoDir already has. When it has none of them, it fetches from the repo's own
-// remote whose URL matches originURL and checks again. The fetch only moves that remote's
-// remote-tracking refs: the repo's branches, HEAD, index and working tree are untouched.
-func ensureForkCommits(ctx context.Context, repoDir, originURL string, want []string) FetchReport {
+// remote whose URL matches originURL and checks again. If allowFetch is non-nil it is
+// consulted right before a network fetch runs; returning false skips the fetch and returns
+// errFetchRateLimited. The fetch only moves that remote's remote-tracking refs: the repo's
+// branches, HEAD, index and working tree are untouched.
+var errFetchRateLimited = errors.New("repository fetch rate-limited; try again shortly")
+
+func ensureForkCommits(ctx context.Context, repoDir, originURL string, want []string, allowFetch func() bool) (FetchReport, error) {
 	rep := FetchReport{Path: repoDir}
 	have := func() []string {
 		var out []string
@@ -34,33 +37,37 @@ func ensureForkCommits(ctx context.Context, repoDir, originURL string, want []st
 		return out
 	}
 	if rep.Have = have(); len(rep.Have) > 0 || len(want) == 0 {
-		return rep
+		return rep, nil
 	}
 
 	wantOrigin := manager.NormalizeOriginURL(originURL)
 	if wantOrigin == "" {
 		rep.Error = "the source repository has no origin remote"
-		return rep
+		return rep, nil
 	}
 	remote := matchingRemote(ctx, repoDir, wantOrigin)
 	if remote == "" {
 		rep.Error = "no remote here matches the source's origin"
-		return rep
+		return rep, nil
 	}
 	rep.Remote = remote
 	trackPrefix := "refs/remotes/" + remote + "/"
 	specs, _ := manager.GitReadOnly(ctx, repoDir, "config", "--get-all", "remote."+remote+".fetch")
 	if strings.TrimSpace(specs) == "" {
 		rep.Error = fmt.Sprintf("remote %s has no fetch refspec", remote)
-		return rep
+		return rep, nil
 	}
 	for _, spec := range strings.Fields(specs) {
 		_, dst, ok := strings.Cut(strings.TrimPrefix(spec, "+"), ":")
 		if !ok || !strings.HasPrefix(dst, "refs/remotes/") {
 			// A mirror-style refspec would move local branches; never fetch with it.
 			rep.Error = fmt.Sprintf("remote %s fetches into refs outside refs/remotes/", remote)
-			return rep
+			return rep, nil
 		}
+	}
+
+	if allowFetch != nil && !allowFetch() {
+		return rep, errFetchRateLimited
 	}
 
 	before := refTips(ctx, repoDir, trackPrefix)
@@ -68,7 +75,7 @@ func ensureForkCommits(ctx context.Context, repoDir, originURL string, want []st
 	if err := runPeerFetch(ctx, repoDir, remote); err != nil {
 		rep.Error = err.Error()
 		rep.Have = have()
-		return rep
+		return rep, nil
 	}
 	after := refTips(ctx, repoDir, trackPrefix)
 	if len(after) > 0 {
@@ -81,7 +88,7 @@ func ensureForkCommits(ctx context.Context, repoDir, originURL string, want []st
 		}
 	}
 	rep.Have = have()
-	return rep
+	return rep, nil
 }
 
 // matchingRemote returns the name of repoDir's remote whose normalized URL equals
@@ -115,33 +122,24 @@ func refTips(ctx context.Context, repoDir, prefix string) []string {
 	return strings.Fields(out)
 }
 
-// runPeerFetch runs `git fetch --no-tags <remote>` with the configured remote-tracking
-// refspec, never prompting: no terminal prompts, ssh in batch mode, detached from the TUI's
-// terminal, and killed after peerFetchTimeout.
+// runPeerFetch runs `git fetch --no-tags --no-prune-tags --no-write-fetch-head <remote>`
+// with the configured remote-tracking refspec, never prompting: no terminal prompts, empty
+// GIT_ASKPASS, ssh in batch mode, detached from the TUI's terminal, and terminated with
+// SIGTERM to its process group on timeout or cancellation.
 func runPeerFetch(ctx context.Context, repoDir, remote string) error {
 	ctx, cancel := context.WithTimeout(ctx, peerFetchTimeout)
 	defer cancel()
-	env := append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GCM_INTERACTIVE=never",
-		"GIT_LFS_SKIP_SMUDGE=1",
-	)
-	if os.Getenv("GIT_SSH_COMMAND") == "" && os.Getenv("GIT_SSH") == "" {
-		if custom, _ := manager.GitReadOnly(ctx, repoDir, "config", "--get", "core.sshCommand"); custom == "" {
-			env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
-		}
-	}
+	env := append(append(manager.NoPromptEnv(nil), manager.SSHBatchEnv(ctx, repoDir)...), "GIT_LFS_SKIP_SMUDGE=1")
 	cmd := exec.CommandContext(ctx, "git", "-C", repoDir,
 		"-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "credential.interactive=never",
 		// --no-prune-tags: fetch.pruneTags would otherwise delete the repo's local-only tags.
-		"fetch", "--no-tags", "--no-prune-tags", "--no-recurse-submodules", "--quiet", remote)
+		// --no-write-fetch-head: never clobber the peer user's FETCH_HEAD.
+		"fetch", "--no-tags", "--no-prune-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--quiet", remote)
 	cmd.Env = env
 	cmd.Stdin = nil
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	// A killed git can leave an ssh child holding the pipes; don't wait on it forever.
-	cmd.WaitDelay = 5 * time.Second
-	detachFromTerminal(cmd)
+	manager.PrepareGitCmd(cmd)
 	err := cmd.Run()
 	if err == nil {
 		return nil

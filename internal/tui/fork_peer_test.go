@@ -404,3 +404,102 @@ func TestPeerAndBtwCardsRenderBelowInputAndPushUp(t *testing.T) {
 		t.Fatalf("expected /btw card to push input box up: before=%d after=%d", baseComposerY, m.chatComposerTopY)
 	}
 }
+
+func TestOutsideForkWorktrees_CatalogGroupingAndSubagents(t *testing.T) {
+	home := t.TempDir()
+	if real, err := filepath.EvalSymlinks(home); err == nil {
+		home = real
+	}
+	t.Setenv("HOME", home)
+
+	// 1. Standard repo + outside worktree under ~/.dxh/worktrees/<repo>-<root8>/<name>.
+	projDir := filepath.Join(home, "code", "dxh")
+	wtGitDir := filepath.Join(projDir, ".git", "worktrees", "fix-auth")
+	wtDir := filepath.Join(home, ".dxh", "worktrees", "dxh-1a2b3c4d", "fix-auth")
+	wtSubDir := filepath.Join(wtDir, "internal", "tui")
+	for _, d := range []string{wtGitDir, wtSubDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, ".git"), []byte("gitdir: "+wtGitDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := projectRootForTab(wtDir); got != projDir {
+		t.Fatalf("projectRootForTab(outside worktree) = %q, want %q", got, projDir)
+	}
+	if got := projectRootForTab(wtSubDir); got != projDir {
+		t.Fatalf("projectRootForTab(outside worktree subdir) = %q, want %q", got, projDir)
+	}
+
+	// 2. Bare+worktrees layout using dxh-project-root marker inside git admin dir.
+	bareCheckout := filepath.Join(home, "code", "bareproj", "main")
+	bareGitDir := filepath.Join(home, "code", "bareproj", ".bare", "worktrees", "feature-x")
+	bareWT := filepath.Join(home, ".dxh", "worktrees", "bareproj-deadbeef", "feature-x")
+	for _, d := range []string{bareCheckout, bareGitDir, bareWT} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(bareWT, ".git"), []byte("gitdir: "+bareGitDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manager.WriteWorktreeProjectRoot(bareWT, bareCheckout)
+	if got := projectRootForTab(bareWT); got != bareCheckout {
+		t.Fatalf("projectRootForTab(bare+worktree outside fork) = %q, want %q", got, bareCheckout)
+	}
+
+	// 3. Isolated bare mirror worktree under ~/.dxh/worktrees/ -> rolls up to catalogTabRemoteForks.
+	isoGitDir := filepath.Join(home, ".dxh", "repos", "other-cafe0123", "bare.git", "worktrees", "try-remote")
+	isoWT := filepath.Join(home, ".dxh", "worktrees", "other-cafe0123", "try-remote")
+	for _, d := range []string{isoGitDir, isoWT} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(isoWT, ".git"), []byte("gitdir: "+isoGitDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectRootForTab(isoWT); got != catalogTabRemoteForks {
+		t.Fatalf("projectRootForTab(isolated outside worktree) = %q, want %q", got, catalogTabRemoteForks)
+	}
+
+	// 4. Sub-agent spawned from an outside fork worktree still rolls up to the project tab,
+	//    and native-only discovered sessions in outside worktrees group properly too.
+	now := time.Now()
+	entries := []catalogEntry{
+		{SessionKey: "task:t_main", Harness: core.HarnessAgy, Title: "main", Cwd: projDir, Status: core.StateIdle, UpdatedAt: now, TaskID: "t_main"},
+		{SessionKey: "claude:native_fork", Harness: core.HarnessClaude, Title: "fork", Cwd: wtDir, Status: core.StateIdle, UpdatedAt: now},
+		{SessionKey: "task:t_sub", Harness: core.HarnessCodex, Title: "sub", Cwd: wtDir, ParentRootCwd: wtDir, ParentName: "fork", Status: core.StateIdle, UpdatedAt: now, TaskID: "t_sub"},
+		{SessionKey: "claude:native_iso", Harness: core.HarnessClaude, Title: "iso", Cwd: isoWT, Status: core.StateIdle, UpdatedAt: now},
+	}
+	tabs := buildFolderTabs(entries, nil, nil)
+	var projTab, remoteTab folderTab
+	for _, tab := range tabs {
+		switch tab.Cwd {
+		case projDir:
+			projTab = tab
+		case catalogTabRemoteForks:
+			remoteTab = tab
+		case "":
+		default:
+			t.Fatalf("unexpected stray folder tab: %+v", tab)
+		}
+	}
+	if projTab.Count != 3 {
+		t.Fatalf("expected main + outside fork + sub-agent grouped under project tab (%s), got count=%d", projDir, projTab.Count)
+	}
+	if remoteTab.Count != 1 {
+		t.Fatalf("expected isolated outside fork under Remote tab, got count=%d", remoteTab.Count)
+	}
+
+	// 5. expiredCatalogScratch treats deleted ~/.dxh/worktrees/* as expired and existing ones as live.
+	if expiredCatalogScratch(wtDir) {
+		t.Fatalf("existing outside worktree should not be expired")
+	}
+	deletedWT := filepath.Join(home, ".dxh", "worktrees", "dxh-1a2b3c4d", "already-pruned")
+	if !expiredCatalogScratch(deletedWT) {
+		t.Fatalf("deleted outside worktree should be treated as expired scratch")
+	}
+}

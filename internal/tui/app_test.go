@@ -2983,6 +2983,8 @@ func TestInlinePermissionsPanelAndFooterBadge(t *testing.T) {
 }
 
 func TestCoreDailyDriverFeatures(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	// Set up a real temporary git repo so @file, /diff, and /parallel worktree all exercise real git.
 	repo := t.TempDir()
 	runGit := func(args ...string) {
@@ -3145,8 +3147,9 @@ func TestCoreDailyDriverFeatures(t *testing.T) {
 	}
 	m.Update(forkCmd())
 	wtSnap, ok := mgr.Snapshot(m.activeTaskID)
-	if !ok || !strings.Contains(wtSnap.Task.Cwd, filepath.Join(".dxh", "worktrees", "fork-wt-agent")) {
-		t.Fatalf("expected forked task in .dxh/worktrees/fork-wt-agent, got ok=%v cwd=%q", ok, wtSnap.Task.Cwd)
+	wantWTPrefix := filepath.Join(home, ".dxh", "worktrees") + string(filepath.Separator)
+	if !ok || !strings.HasPrefix(wtSnap.Task.Cwd, wantWTPrefix) || filepath.Base(wtSnap.Task.Cwd) != "wt-agent" {
+		t.Fatalf("expected forked task under %s*/wt-agent, got ok=%v cwd=%q", wantWTPrefix, ok, wtSnap.Task.Cwd)
 	}
 	if wtSnap.Task.ForkedFrom == nil || wtSnap.Task.ForkedFrom.SourceTaskID != task.ID {
 		t.Fatalf("expected ForkedFrom lineage pointing to %s, got %+v", task.ID, wtSnap.Task.ForkedFrom)

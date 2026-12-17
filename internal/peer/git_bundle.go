@@ -111,16 +111,7 @@ func CreateForkBundleFrom(ctx context.Context, snap manager.GitSnapshot, forkID,
 
 // IsValidHexSHA reports whether s is a canonical 40-character hexadecimal Git object ID.
 func IsValidHexSHA(s string) bool {
-	if len(s) != 40 {
-		return false
-	}
-	for i := 0; i < 40; i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	return true
+	return manager.IsValidHexSHA(s)
 }
 
 // IsolatedMirrorDir computes the stable bare-mirror container directory under reposBaseDir.
@@ -173,19 +164,32 @@ type MaterializeResult struct {
 	Isolated     bool
 }
 
-// MaterializeIsolatedFork unpacks a fork bundle into ~/.dxh/repos/<repo>/bare.git + worktrees/<slug>.
+// MaterializeIsolatedFork unpacks a fork bundle into the bare mirror at
+// ~/.dxh/repos/<repo>-<root8>/bare.git and checks out a worktree under
+// ~/.dxh/worktrees/<repo>-<root8>/<name>.
 func MaterializeIsolatedFork(ctx context.Context, reposBaseDir string, b core.ForkBundle, bundlePath string) (MaterializeResult, error) {
+	return materializeIsolatedFork(ctx, reposBaseDir, "", b, bundlePath, nil)
+}
+
+func materializeIsolatedFork(ctx context.Context, reposBaseDir, worktreesBaseDir string, b core.ForkBundle, bundlePath string, onAlloc func(wtPath, branch string)) (MaterializeResult, error) {
 	var res MaterializeResult
 	if ctx == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 	}
+	if worktreesBaseDir == "" {
+		var err error
+		worktreesBaseDir, err = manager.DefaultWorktreesDir()
+		if err != nil {
+			return res, fmt.Errorf("resolve worktrees dir: %w", err)
+		}
+	}
 	mirrorRoot := IsolatedMirrorDir(reposBaseDir, b.RepoName, b.RootCommit)
 	bareDir := filepath.Join(mirrorRoot, "bare.git")
-	wtBase := filepath.Join(mirrorRoot, "worktrees")
-	if err := os.MkdirAll(wtBase, 0o755); err != nil {
-		return res, fmt.Errorf("create worktree base: %w", err)
+	wtBase := manager.WorktreeContainerDir(worktreesBaseDir, b.RepoName, b.RootCommit)
+	if err := os.MkdirAll(mirrorRoot, 0o755); err != nil {
+		return res, fmt.Errorf("create mirror root: %w", err)
 	}
 	if _, err := os.Stat(filepath.Join(bareDir, "HEAD")); os.IsNotExist(err) {
 		if _, err := manager.GitWithEnv(ctx, mirrorRoot, nil, "init", "--bare", bareDir); err != nil {
@@ -198,7 +202,7 @@ func MaterializeIsolatedFork(ctx context.Context, reposBaseDir string, b core.Fo
 		return res, err
 	}
 
-	wtPath, workCwd, branch, err := addForkWorktree(ctx, bareDir, wtBase, b, tip)
+	wtPath, workCwd, branch, err := addForkWorktree(ctx, bareDir, wtBase, b, tip, onAlloc)
 	if err != nil {
 		return res, err
 	}
@@ -212,13 +216,25 @@ func MaterializeIsolatedFork(ctx context.Context, reposBaseDir string, b core.Fo
 }
 
 // MaterializeExistingFork fetches the fork bundle into an already-validated existing repo on the peer
-// and creates a clean isolated worktree under <repoDir>/.dxh/worktrees/<slug> without touching its main checkout.
+// and creates a clean worktree outside the project at ~/.dxh/worktrees/<repo>-<root8>/<name>
+// without touching the peer's checkout or creating anything inside it.
 func MaterializeExistingFork(ctx context.Context, repoDir string, b core.ForkBundle, bundlePath string) (MaterializeResult, error) {
+	return materializeExistingFork(ctx, repoDir, "", b, bundlePath, nil)
+}
+
+func materializeExistingFork(ctx context.Context, repoDir, worktreesBaseDir string, b core.ForkBundle, bundlePath string, onAlloc func(wtPath, branch string)) (MaterializeResult, error) {
 	var res MaterializeResult
 	if ctx == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
+	}
+	if worktreesBaseDir == "" {
+		var err error
+		worktreesBaseDir, err = manager.DefaultWorktreesDir()
+		if err != nil {
+			return res, fmt.Errorf("resolve worktrees dir: %w", err)
+		}
 	}
 	top, err := manager.GitReadOnly(ctx, repoDir, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -228,21 +244,26 @@ func MaterializeExistingFork(ctx context.Context, repoDir string, b core.ForkBun
 	mainRoot := top
 	if commonDir != "" && filepath.Base(commonDir) == ".git" {
 		mainRoot = filepath.Dir(commonDir)
-		manager.EnsureGitInfoExclude(commonDir, ".dxh/worktrees/")
 	}
-	wtBase := filepath.Join(mainRoot, ".dxh", "worktrees")
-	if err := os.MkdirAll(wtBase, 0o755); err != nil {
-		return res, fmt.Errorf("create worktree dir: %w", err)
+	repoName := strings.TrimSpace(b.RepoName)
+	if repoName == "" {
+		repoName = filepath.Base(mainRoot)
 	}
+	rootCommit := strings.TrimSpace(b.RootCommit)
+	if rootCommit == "" {
+		rootCommit = manager.FirstRootCommit(ctx, mainRoot)
+	}
+	wtBase := manager.WorktreeContainerDir(worktreesBaseDir, repoName, rootCommit)
 
-	tip, err := ingestBundleIntoRepo(ctx, mainRoot, b, bundlePath)
+	tip, err := ingestBundleIntoRepo(ctx, top, b, bundlePath)
 	if err != nil {
 		return res, err
 	}
-	wtPath, workCwd, branch, err := addForkWorktree(ctx, mainRoot, wtBase, b, tip)
+	wtPath, workCwd, branch, err := addForkWorktree(ctx, top, wtBase, b, tip, onAlloc)
 	if err != nil {
 		return res, err
 	}
+	manager.WriteWorktreeProjectRoot(wtPath, mainRoot)
 	return MaterializeResult{
 		WorktreePath: wtPath,
 		WorkCwd:      workCwd,
@@ -379,7 +400,13 @@ func ingestBundleIntoRepo(ctx context.Context, repoDir string, b core.ForkBundle
 	}
 
 	incomingRef := "refs/dxh/incoming/" + sanitizeSlug(b.ForkID)
-	if _, err := manager.GitWithEnv(ctx, repoDir, nil, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", bundlePath, expectedRef+":"+incomingRef); err != nil {
+	fetchEnv := append(manager.NoPromptEnv(nil), manager.SSHBatchEnv(ctx, repoDir)...)
+	if _, err := manager.GitWithEnv(ctx, repoDir, fetchEnv,
+		"-c", "transfer.fsckObjects=true",
+		"-c", "gc.auto=0",
+		"-c", "maintenance.auto=false",
+		"-c", "credential.interactive=never",
+		"fetch", "--no-tags", "--no-write-fetch-head", bundlePath, expectedRef+":"+incomingRef); err != nil {
 		return "", fmt.Errorf("fetch fork bundle: %w", err)
 	}
 	defer func() {
@@ -398,65 +425,21 @@ func ingestBundleIntoRepo(ctx context.Context, repoDir string, b core.ForkBundle
 	return foundTip, nil
 }
 
-// ForkWorktreeSlug is the worktree folder and branch suffix a fork gets on the peer
-// (".dxh/worktrees/<slug>", branch "dxh/<slug>"), before any "-2" collision suffix. The
-// TUI uses it to show the destination before the fork is made.
-func ForkWorktreeSlug(targetBranch, title string) string {
-	rawLabel := strings.TrimSpace(targetBranch)
-	rawLabel = strings.TrimPrefix(rawLabel, "dxh/")
-	rawLabel = strings.TrimPrefix(rawLabel, "dxh-")
-	for strings.HasPrefix(strings.ToLower(rawLabel), "fork-") || strings.HasPrefix(strings.ToLower(rawLabel), "fork:") {
-		rawLabel = strings.TrimSpace(rawLabel[5:])
-	}
-	baseSlug := sanitizeSlug(rawLabel)
-	if baseSlug == "" {
-		rawTitle := strings.TrimSpace(title)
-		for strings.HasPrefix(strings.ToLower(rawTitle), "fork-") || strings.HasPrefix(strings.ToLower(rawTitle), "fork:") {
-			rawTitle = strings.TrimSpace(rawTitle[5:])
-		}
-		baseSlug = sanitizeSlug(rawTitle)
-	}
-	if baseSlug == "" {
-		baseSlug = "session" // e.g. a title with no ASCII letters or digits
-	}
-	if !strings.HasPrefix(baseSlug, "fork-") {
-		baseSlug = "fork-" + baseSlug
-	}
-	if len(baseSlug) > 36 {
-		baseSlug = strings.TrimRight(baseSlug[:36], "-")
-	}
-	return baseSlug
+// ForkWorktreeName is the base worktree folder name a fork gets on the peer
+// ("~/.dxh/worktrees/<repo>-<root8>/<name>", branch "dxh/fork-<name>"), before any "-2"
+// collision suffix. The TUI uses it to preview the destination before the fork is made.
+func ForkWorktreeName(targetBranch, title string) string {
+	return manager.ForkWorktreeName(targetBranch, title)
 }
 
-func addForkWorktree(ctx context.Context, gitRepoDir, wtBase string, b core.ForkBundle, tip string) (wtPath, workCwd, branch string, err error) {
-	baseSlug := ForkWorktreeSlug(b.TargetBranch, b.Title)
-	env := append(os.Environ(), "GIT_LFS_SKIP_SMUDGE=1")
-	for i := 0; i < 50; i++ {
-		slug := baseSlug
-		if i > 0 {
-			slug = fmt.Sprintf("%s-%d", baseSlug, i+1)
-		}
-		candPath := filepath.Join(wtBase, slug)
-		candBranch := "dxh/" + slug
-		if _, statErr := os.Stat(candPath); statErr == nil {
-			continue
-		}
-		if _, refErr := manager.GitReadOnly(ctx, gitRepoDir, "show-ref", "--verify", "--quiet", "refs/heads/"+candBranch); refErr == nil {
-			continue
-		}
-		if _, addErr := manager.GitWithEnv(ctx, gitRepoDir, env, "worktree", "add", "-b", candBranch, candPath, tip); addErr != nil {
-			return "", "", "", fmt.Errorf("git worktree add: %w", addErr)
-		}
-		if b.HasDirtyWIP && b.BaseCommit != "" {
-			if _, resetErr := manager.GitWithEnv(ctx, candPath, env, "reset", "--mixed", b.BaseCommit); resetErr != nil {
-				_, _ = manager.GitWithEnv(ctx, gitRepoDir, env, "worktree", "remove", "--force", candPath)
-				return "", "", "", fmt.Errorf("restore dirty working tree: %w", resetErr)
-			}
-		}
-		workDir := resolveContainedRelDir(candPath, b.RelDir)
-		return candPath, workDir, candBranch, nil
+func addForkWorktree(ctx context.Context, gitRepoDir, wtBase string, b core.ForkBundle, tip string, onAlloc func(wtPath, branch string)) (wtPath, workCwd, branch string, err error) {
+	baseName := ForkWorktreeName(b.TargetBranch, b.Title)
+	wtPath, branch, err = manager.AllocateForkWorktree(ctx, gitRepoDir, wtBase, baseName, tip, b.BaseCommit, b.HasDirtyWIP, onAlloc)
+	if err != nil {
+		return "", "", "", err
 	}
-	return "", "", "", fmt.Errorf("could not allocate unique worktree for %q", baseSlug)
+	workDir := resolveContainedRelDir(wtPath, b.RelDir)
+	return wtPath, workDir, branch, nil
 }
 
 // ExportDeltaBundle bundles commits since sinceCommit (plus a temp-index WIP snapshot if dirty)
@@ -546,7 +529,11 @@ func FetchDeltaBundle(ctx context.Context, localRepoDir, bundlePath, peerName, s
 			cand = fmt.Sprintf("%s-%d", baseBranch, i+1)
 		}
 		refSpec := fmt.Sprintf("%s:refs/heads/%s", srcRef, cand)
-		if _, err := manager.GitWithEnv(ctx, localRepoDir, nil, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", bundlePath, refSpec); err == nil {
+		if _, err := manager.GitWithEnv(ctx, localRepoDir, nil,
+			"-c", "transfer.fsckObjects=true",
+			"-c", "gc.auto=0",
+			"-c", "maintenance.auto=false",
+			"fetch", "--no-tags", "--no-write-fetch-head", bundlePath, refSpec); err == nil {
 			return cand, nil
 		}
 	}
@@ -557,6 +544,10 @@ func FetchDeltaBundle(ctx context.Context, localRepoDir, bundlePath, peerName, s
 // knownCwds come most recently used first; matches keep that order within each MatchBy
 // group, origin matches first.
 func ResolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir string, req ResolveRepoRequest) ResolveRepoResponse {
+	return resolveKnownRepos(ctx, knownCwds, reposBaseDir, "", req)
+}
+
+func resolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir, worktreesBaseDir string, req ResolveRepoRequest) ResolveRepoResponse {
 	if ctx == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
@@ -568,6 +559,14 @@ func ResolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir str
 		if st, err := os.Stat(codeDir); err == nil && st.IsDir() {
 			resp.DefaultBaseDir = "~/code"
 		}
+	}
+	if worktreesBaseDir == "" {
+		if wtDir, err := manager.DefaultWorktreesDir(); err == nil {
+			worktreesBaseDir = wtDir
+		}
+	}
+	if worktreesBaseDir != "" {
+		resp.WorktreesDir = manager.WorktreeContainerDir(worktreesBaseDir, req.RepoName, req.RootCommit)
 	}
 
 	// Check isolated mirror first.
@@ -586,14 +585,35 @@ func ResolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir str
 	seenCommon := make(map[string]bool)
 	var originMatches, rootMatches []RepoMatch
 
-	reposBaseClean := filepath.Clean(reposBaseDir)
+	reposBaseClean := ""
+	if reposBaseDir != "" {
+		reposBaseClean = filepath.Clean(reposBaseDir)
+		if real, err := filepath.EvalSymlinks(reposBaseClean); err == nil {
+			reposBaseClean = filepath.Clean(real)
+		}
+	}
+	isUnderReposBase := func(p string) bool {
+		if reposBaseClean == "" {
+			return false
+		}
+		clean := filepath.Clean(p)
+		if clean == reposBaseClean || strings.HasPrefix(clean, reposBaseClean+string(filepath.Separator)) {
+			return true
+		}
+		if real, err := filepath.EvalSymlinks(clean); err == nil {
+			real = filepath.Clean(real)
+			return real == reposBaseClean || strings.HasPrefix(real, reposBaseClean+string(filepath.Separator))
+		}
+		return false
+	}
+
 	for _, cwd := range knownCwds {
 		cwd = strings.TrimSpace(cwd)
 		if cwd == "" {
 			continue
 		}
 		cleanCwd := filepath.Clean(cwd)
-		if reposBaseClean != "" && strings.HasPrefix(cleanCwd, reposBaseClean+string(filepath.Separator)) {
+		if isUnderReposBase(cleanCwd) {
 			continue // skip ~/.dxh/repos mirrors
 		}
 		if st, err := os.Stat(cleanCwd); err != nil || !st.IsDir() {
@@ -608,6 +628,10 @@ func ResolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir str
 			commonDir = top
 		}
 		commonDir = filepath.Clean(commonDir)
+		if isUnderReposBase(commonDir) {
+			// Skip worktrees (even under ~/.dxh/worktrees/) whose backing repo is an isolated bare mirror.
+			continue
+		}
 		if seenCommon[commonDir] {
 			continue
 		}
@@ -616,11 +640,16 @@ func ResolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir str
 		mainRoot := top
 		if filepath.Base(commonDir) == ".git" {
 			mainRoot = filepath.Dir(commonDir)
+		} else if projRoot, _ := manager.ReadWorktreeProjectRoot(top); projRoot != "" {
+			if st, err := os.Stat(projRoot); err == nil && st.IsDir() {
+				mainRoot = projRoot
+			}
 		}
 
-		// The same repository means the same root commit; a matching origin URL only ranks
-		// it first. (Without a root commit to compare, an origin match has to do.)
-		if wantRoot != "" && manager.FirstRootCommit(ctx, mainRoot) != wantRoot {
+		// The same repository means the repo contains the source's root commit (anywhere in
+		// its object store, not only reachable from HEAD, so orphan branches like gh-pages
+		// still match). Shallow peer clones lack the root commit and intentionally don't match.
+		if wantRoot != "" && !repoHasCommit(ctx, mainRoot, wantRoot) {
 			continue
 		}
 		matchedBy := ""
@@ -658,25 +687,10 @@ func repoHasCommit(ctx context.Context, repoDir, sha string) bool {
 	if sha == "" || repoDir == "" {
 		return false
 	}
-	_, err := manager.GitReadOnly(ctx, repoDir, "cat-file", "-e", sha+"^{commit}")
+	_, err := manager.GitProbe(ctx, repoDir, "cat-file", "-e", sha+"^{commit}")
 	return err == nil
 }
 
 func sanitizeSlug(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	var b strings.Builder
-	lastDash := false
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-			lastDash = false
-		} else if !lastDash && b.Len() > 0 {
-			b.WriteByte('-')
-			lastDash = true
-		}
-		if b.Len() >= 36 {
-			break
-		}
-	}
-	return strings.Trim(b.String(), "-")
+	return manager.SanitizeSlug(s, 36)
 }

@@ -48,6 +48,8 @@ func initTestGitRepo(t *testing.T) string {
 }
 
 func TestForkTask_DirtySnapshot_And_ForkOfFork(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	repo := initTestGitRepo(t)
 	dbPath := filepath.Join(t.TempDir(), "dxh.db")
 	st, err := store.Open(dbPath)
@@ -149,9 +151,16 @@ func TestForkTask_DirtySnapshot_And_ForkOfFork(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForkTask #2 (fork of fork) failed: %v", err)
 	}
-	wantParent := filepath.Join(repo, ".dxh", "worktrees")
+	pf, err := PreflightFork(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantParent := WorktreeContainerDir(filepath.Join(home, ".dxh", "worktrees"), filepath.Base(repo), pf.RootCommit)
 	if filepath.Dir(res2.WorktreePath) != wantParent {
 		t.Fatalf("fork-of-fork nested! got %q, want parent %q", res2.WorktreePath, wantParent)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".dxh")); !os.IsNotExist(err) {
+		t.Fatalf("expected nothing created inside repo checkout, found %s", filepath.Join(repo, ".dxh"))
 	}
 	gotNested, err := os.ReadFile(filepath.Join(res2.WorktreePath, "nested.txt"))
 	if err != nil || string(gotNested) != "from fork 1\n" {
@@ -224,6 +233,7 @@ func TestForkTask_UnbornHead_And_NonGit_Fallback(t *testing.T) {
 }
 
 func TestPreflightFork_LargeAndSecretWarnings_And_GC(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	repo := initTestGitRepo(t)
 	if err := os.WriteFile(filepath.Join(repo, ".env.local"), []byte("SECRET=1\n"), 0o644); err != nil {
 		t.Fatal(err)

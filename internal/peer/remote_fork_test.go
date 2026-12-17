@@ -570,7 +570,7 @@ func TestDiscardMaterializedFork_RemovesWorktreeAndBranch(t *testing.T) {
 	if _, err := manager.GitReadOnly(context.Background(), bare, "show-ref", "--verify", "refs/heads/"+mat.Branch); err != nil {
 		t.Fatalf("precondition: branch missing: %v", err)
 	}
-	discardMaterializedFork(context.Background(), "isolated", mat)
+	discardMaterializedFork("isolated", bare, mat)
 	if _, err := os.Stat(mat.WorktreePath); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("worktree still on disk: %v", err)
 	}
@@ -999,8 +999,15 @@ func TestForkToPeer_BehindOriginFetchesAndSendsOnlyUnpushed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForkToPeer: %v", err)
 	}
-	if !strings.HasPrefix(resp.WorktreePath, filepath.Join(so.mini, ".dxh", "worktrees")+string(filepath.Separator)) || resp.Isolated {
-		t.Fatalf("fork landed at %q (isolated=%v), want under %s/.dxh/worktrees", resp.WorktreePath, resp.Isolated, so.mini)
+	wtContainer := manager.WorktreeContainerDir(filepath.Join(r.home, ".dxh", "worktrees"), "laptop", manager.FirstRootCommit(context.Background(), so.laptop))
+	if !strings.HasPrefix(resp.WorktreePath, wtContainer+string(filepath.Separator)) || resp.Isolated {
+		t.Fatalf("fork landed at %q (isolated=%v), want under %s", resp.WorktreePath, resp.Isolated, wtContainer)
+	}
+	if got := manager.ReadWorktreeCommonDir(resp.WorktreePath); got != filepath.Join(so.mini, ".git") {
+		t.Fatalf("worktree common dir = %q, want attached to %s/.git", got, so.mini)
+	}
+	if _, err := os.Stat(filepath.Join(so.mini, ".dxh")); !os.IsNotExist(err) {
+		t.Fatalf("expected nothing created inside peer checkout %s/.dxh", so.mini)
 	}
 	if want := fmt.Sprintf("mini fetched %d commits from origin", so.behind); !hasNote(resp.Notes, want) {
 		t.Errorf("notes %q lack %q", resp.Notes, want)
@@ -1067,8 +1074,12 @@ func TestForkToPeer_DefaultsToPeerClone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForkToPeer: %v", err)
 	}
-	if want := filepath.Join(so.mini, ".dxh", "worktrees", "fork-try-the-cache"); resp.WorktreePath != want || resp.Branch != "dxh/fork-try-the-cache" || resp.Isolated {
+	wtContainer := manager.WorktreeContainerDir(filepath.Join(r.home, ".dxh", "worktrees"), "laptop", manager.FirstRootCommit(context.Background(), so.laptop))
+	if want := filepath.Join(wtContainer, "try-the-cache"); resp.WorktreePath != want || resp.Branch != "dxh/fork-try-the-cache" || resp.Isolated {
 		t.Fatalf("fork at %q branch %q isolated=%v, want %s", resp.WorktreePath, resp.Branch, resp.Isolated, want)
+	}
+	if got := manager.ReadWorktreeCommonDir(resp.WorktreePath); got != filepath.Join(so.mini, ".git") {
+		t.Fatalf("worktree common dir = %q, want attached to %s/.git", got, so.mini)
 	}
 	if hasNote(resp.Notes, "fetched") {
 		t.Errorf("an up-to-date clone shouldn't fetch: %q", resp.Notes)
@@ -1095,9 +1106,20 @@ func TestForkToPeer_NoMatchUsesIsolatedMirror(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForkToPeer: %v", err)
 	}
-	mirror := IsolatedMirrorDir(r.reposDir, "laptop", manager.FirstRootCommit(context.Background(), so.laptop))
-	if !resp.Isolated || !strings.HasPrefix(resp.WorktreePath, filepath.Join(mirror, "worktrees")+string(filepath.Separator)) {
-		t.Fatalf("fork at %q isolated=%v, want under %s/worktrees", resp.WorktreePath, resp.Isolated, mirror)
+	root := manager.FirstRootCommit(context.Background(), so.laptop)
+	mirror := IsolatedMirrorDir(r.reposDir, "laptop", root)
+	wtContainer := manager.WorktreeContainerDir(filepath.Join(r.home, ".dxh", "worktrees"), "laptop", root)
+	bare := filepath.Join(mirror, "bare.git")
+	if realBare, err := filepath.EvalSymlinks(bare); err == nil {
+		bare = realBare
+	}
+	if !resp.Isolated || !strings.HasPrefix(resp.WorktreePath, wtContainer+string(filepath.Separator)) {
+		t.Fatalf("fork at %q isolated=%v, want under %s", resp.WorktreePath, resp.Isolated, wtContainer)
+	}
+	if got := manager.ReadWorktreeCommonDir(resp.WorktreePath); got != bare {
+		if realGot, err := filepath.EvalSymlinks(got); err != nil || realGot != bare {
+			t.Fatalf("isolated worktree common dir = %q, want bare mirror %q", got, bare)
+		}
 	}
 	if b := (*bundles)[0]; b.res.Mode != "full" || len(b.prereqs) != 0 {
 		t.Errorf("bundle mode=%s prereqs=%v, want full", b.res.Mode, b.prereqs)
@@ -1110,8 +1132,13 @@ func TestForkToPeer_NoMatchUsesIsolatedMirror(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForkToPeer(isolated): %v", err)
 	}
-	if !resp2.Isolated || !strings.HasPrefix(resp2.WorktreePath, mirror) {
-		t.Errorf("explicit isolated fork landed at %q", resp2.WorktreePath)
+	if !resp2.Isolated || !strings.HasPrefix(resp2.WorktreePath, wtContainer+string(filepath.Separator)) {
+		t.Errorf("explicit isolated fork landed at %q (isolated=%v), want under %s", resp2.WorktreePath, resp2.Isolated, wtContainer)
+	}
+	if got := manager.ReadWorktreeCommonDir(resp2.WorktreePath); got != bare {
+		if realGot, err := filepath.EvalSymlinks(got); err != nil || realGot != bare {
+			t.Errorf("explicit isolated worktree common dir = %q, want bare mirror %q", got, bare)
+		}
 	}
 }
 
@@ -1139,8 +1166,12 @@ func TestForkToPeer_FetchFailureFallsBackToFullBundle(t *testing.T) {
 	if b := (*bundles)[0]; b.res.Mode != "full" || len(b.prereqs) != 0 {
 		t.Errorf("bundle mode=%s prereqs=%v, want full", b.res.Mode, b.prereqs)
 	}
-	if !strings.HasPrefix(resp.WorktreePath, filepath.Join(so.mini, ".dxh", "worktrees")) {
-		t.Errorf("fork at %q, want in mini's clone", resp.WorktreePath)
+	wtContainer := manager.WorktreeContainerDir(filepath.Join(r.home, ".dxh", "worktrees"), "laptop", manager.FirstRootCommit(context.Background(), so.laptop))
+	if !strings.HasPrefix(resp.WorktreePath, wtContainer+string(filepath.Separator)) || resp.Isolated {
+		t.Errorf("fork at %q (isolated=%v), want under %s", resp.WorktreePath, resp.Isolated, wtContainer)
+	}
+	if got := manager.ReadWorktreeCommonDir(resp.WorktreePath); got != filepath.Join(so.mini, ".git") {
+		t.Errorf("worktree common dir = %q, want attached to %s/.git", got, so.mini)
 	}
 	assertForkWorktree(t, resp, so)
 	assertCheckoutUntouched(t, so.mini, before)
@@ -1187,7 +1218,7 @@ func TestEnsureForkCommits_RefusesRefspecOutsideRemotes(t *testing.T) {
 	t.Setenv("HOME", realTempDir(t))
 	so := newSharedOrigin(t)
 	gitT(t, so.mini, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/heads/*")
-	rep := ensureForkCommits(context.Background(), so.mini, so.origin, []string{so.head, so.pushed})
+	rep, _ := ensureForkCommits(context.Background(), so.mini, so.origin, []string{so.head, so.pushed}, nil)
 	if rep.Attempted || !strings.Contains(rep.Error, "outside refs/remotes/") || len(rep.Have) != 0 {
 		t.Errorf("report = %+v, want a refused fetch", rep)
 	}

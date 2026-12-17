@@ -2300,15 +2300,20 @@ func (a *Agent) buildParkedList() []ParkedItemView {
 }
 
 func taskFolderLabel(cwd string, forkedFrom *core.ForkedFrom) string {
-	if forkedFrom != nil && forkedFrom.IsRemote() {
-		repo := strings.TrimSpace(forkedFrom.SourceRepo)
-		if repo == "" {
-			repo = shortFolder(forkedFrom.SourceCwd)
+	if forkedFrom != nil {
+		if forkedFrom.IsRemote() {
+			repo := strings.TrimSpace(forkedFrom.SourceRepo)
+			if repo == "" {
+				repo = shortFolder(forkedFrom.SourceCwd)
+			}
+			if repo != "" {
+				return "⑂ " + forkedFrom.SourcePeer + ":" + repo
+			}
+			return "⑂ " + forkedFrom.SourcePeer
 		}
-		if repo != "" {
-			return "⑂ " + forkedFrom.SourcePeer + ":" + repo
+		if repo := strings.TrimSpace(forkedFrom.SourceRepo); repo != "" {
+			return repo
 		}
-		return "⑂ " + forkedFrom.SourcePeer
 	}
 	return shortFolder(cwd)
 }

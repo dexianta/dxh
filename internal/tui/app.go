@@ -5270,25 +5270,34 @@ type peerDest struct {
 }
 
 // peerDestOptions lists the remote-fork destinations, the default first: the peer's own
-// clones (resolve-repo's order: origin match, then most recently used), then the isolated
-// mirror, and always last a new folder. Until resolve-repo answers, the first option is
-// "auto", which lets ForkToPeer pick the same default.
+// clones that match by origin URL (most recently used first), then the isolated mirror,
+// then any root_commit-only clones (offered explicitly but never chosen silently), and
+// always last a new folder. Until resolve-repo answers, the first option is "auto", which
+// lets ForkToPeer pick the same default.
 func (m *Model) peerDestOptions() []peerDest {
 	var opts []peerDest
 	if m.newPeerResolve == nil {
-		opts = append(opts, peerDest{label: "auto (its own clone if it has one, else isolated)"})
+		opts = append(opts, peerDest{label: "auto (its own clone if origin matches, else isolated)"})
 	} else {
+		var rootOnly []peer.RepoMatch
 		for _, match := range m.newPeerResolve.Matches {
-			opts = append(opts, peerDest{mode: "existing", path: match.Path, label: "its clone " + match.Path})
+			if match.MatchBy == "origin" {
+				opts = append(opts, peerDest{mode: "existing", path: match.Path, label: "its clone " + match.Path})
+			} else {
+				rootOnly = append(rootOnly, match)
+			}
 		}
 		opts = append(opts, peerDest{mode: "isolated", label: "isolated mirror (⑂ Remote tab)"})
+		for _, match := range rootOnly {
+			opts = append(opts, peerDest{mode: "existing", path: match.Path, label: "same history " + match.Path + " (different origin)"})
+		}
 	}
 	return append(opts, peerDest{mode: "new_dir", label: "new folder on peer"})
 }
 
-// remoteForkSlug predicts the worktree folder and branch suffix the peer will use, from the
-// name the fork will get (the modal's, or the default ForkToPeer derives).
-func (m *Model) remoteForkSlug() string {
+// forkWorktreeName predicts the worktree folder name <name> (and branch dxh/fork-<name>)
+// from the modal's name or the default fork name, before any -2/-3 collision suffix.
+func (m *Model) forkWorktreeName() string {
 	name := strings.TrimSpace(string(m.newName))
 	if name == "" {
 		sourceName := ""
@@ -5302,28 +5311,44 @@ func (m *Model) remoteForkSlug() string {
 		cwd := core.ExpandHome(strings.TrimSpace(string(m.newCwd)))
 		name = manager.DefaultForkName(sourceName, cwd, allHarnesses[m.newHarnessIdx])
 	}
-	return peer.ForkWorktreeSlug("dxh/fork-"+name, name)
+	return peer.ForkWorktreeName("dxh/fork-"+name, name)
+}
+
+func (m *Model) localWorktreeContainerPreview() string {
+	repoName := ""
+	rootCommit := ""
+	if m.newForkPreflight != nil {
+		if m.newForkPreflight.MainRepoRoot != "" {
+			repoName = filepath.Base(m.newForkPreflight.MainRepoRoot)
+		}
+		rootCommit = m.newForkPreflight.RootCommit
+	}
+	if repoName == "" {
+		repoName = filepath.Base(core.ExpandHome(strings.TrimSpace(string(m.newCwd))))
+	}
+	return manager.WorktreeContainerDir("~/.dxh/worktrees", repoName, rootCommit)
 }
 
 // peerDestPreview is where a remote fork to d will land, as "<peer>: <path> (branch …)",
 // or "" while that isn't known yet.
 func (m *Model) peerDestPreview(peerName string, d peerDest) string {
-	slug := m.remoteForkSlug()
+	wtName := m.forkWorktreeName()
+	branch := "dxh/fork-" + wtName
+	wtContainer := ""
+	if m.newPeerResolve != nil {
+		wtContainer = m.newPeerResolve.WorktreesDir
+	}
+	if wtContainer == "" {
+		wtContainer = m.localWorktreeContainerPreview()
+	}
 	switch d.mode {
 	case "existing":
-		return formatPeerDest(peerName, filepath.Join(d.path, ".dxh", "worktrees", slug), "dxh/"+slug)
+		return formatPeerDest(peerName, filepath.Join(wtContainer, wtName), branch+"; suffix added if taken")
 	case "isolated":
-		dir := ""
-		if m.newPeerResolve != nil {
-			dir = m.newPeerResolve.IsolatedDir
-		}
-		if dir == "" {
-			dir = filepath.Join("~/.dxh/repos", filepath.Base(core.ExpandHome(strings.TrimSpace(string(m.newCwd)))))
-		}
-		return formatPeerDest(peerName, filepath.Join(dir, "worktrees", slug), "dxh/"+slug)
+		return formatPeerDest(peerName, filepath.Join(wtContainer, wtName), branch+"; suffix added if taken")
 	case "new_dir":
 		if p := strings.TrimSpace(string(m.newPeerDestPath)); p != "" {
-			return formatPeerDest(peerName, p, "dxh/"+slug)
+			return formatPeerDest(peerName, p, branch)
 		}
 	}
 	return ""
@@ -7910,6 +7935,17 @@ func (m *Model) renderInlineNewTaskPanel(width int) []string {
 				}
 			}
 			rows = append(rows, truncateANSIWidth(cur(6)+styleMuted.Render(padRightDisplay("Worktree:", 11))+wtVal, width))
+			if m.newWorktree {
+				wtName := m.forkWorktreeName()
+				where := filepath.Join(m.localWorktreeContainerPreview(), wtName) + " (branch dxh/fork-" + wtName + "; suffix added if taken)"
+				lines := wrapPlain("→ "+where, max(16, width-15))
+				for i, ln := range lines[:min(3, len(lines))] {
+					if i > 0 {
+						ln = "  " + ln
+					}
+					rows = append(rows, strings.Repeat(" ", 13)+styleDim.Render(ln))
+				}
+			}
 		}
 		if len(m.newPeerNames) > 1 {
 			var peerPills []string
