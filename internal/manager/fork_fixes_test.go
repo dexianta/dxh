@@ -152,7 +152,22 @@ func TestNormalizeOriginURL_AllFormsAndSSHAlias(t *testing.T) {
 	if err := os.MkdirAll(sshDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfg := "Host github-work\n  HostName github.com\n  User git\n"
+	cfg := strings.Join([]string{
+		"Host github.com",
+		"  HostName ssh.github.com",
+		"  Port 443",
+		"  User git",
+		"Host github-work",
+		"  HostName github.com",
+		"  User git",
+		"Host corp-a",
+		"  HostName git.corp.internal",
+		"  Port 2222",
+		"Host corp-b",
+		"  HostName git.corp.internal",
+		"  Port 2223",
+		"",
+	}, "\n")
 	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -179,14 +194,22 @@ func TestNormalizeOriginURL_AllFormsAndSSHAlias(t *testing.T) {
 	}
 
 	if _, err := exec.LookPath("ssh"); err == nil {
+		// GitHub port-443 config must NOT break matching git@github.com against https://github.com.
+		if !OriginURLsMatch("git@github.com:dexianta/dxh.git", "https://github.com/dexianta/dxh.git") {
+			t.Errorf("expected git@github.com to match https://github.com even with HostName ssh.github.com")
+		}
 		for _, aliasURL := range []string{
 			"git@github-work:dexianta/dxh.git",
 			"github-work:dexianta/dxh.git",
 			"ssh://github-work/dexianta/dxh.git",
 		} {
-			if got := NormalizeOriginURL(aliasURL); got != want {
-				t.Errorf("NormalizeOriginURL(%q) with ~/.ssh/config alias = %q, want %q", aliasURL, got, want)
+			if !OriginURLsMatch(aliasURL, want) {
+				t.Errorf("OriginURLsMatch(%q, %q) = false, want true", aliasURL, want)
 			}
+		}
+		// Distinct SSH ports on the same hostname must NOT collide.
+		if OriginURLsMatch("git@corp-a:team/app.git", "git@corp-b:team/app.git") {
+			t.Errorf("expected distinct SSH alias ports (2222 vs 2223) not to match")
 		}
 	}
 }
@@ -308,5 +331,165 @@ func TestNoPromptEnvOverridesAskpass(t *testing.T) {
 	}
 	if vals["GCM_INTERACTIVE"] != "never" {
 		t.Errorf("GCM_INTERACTIVE = %q, want never", vals["GCM_INTERACTIVE"])
+	}
+}
+
+func TestSnapshot_LiteralPathspecsDoNotStageSkippedSecrets(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	repo := initTestGitRepo(t)
+	// Create a secret file (.env) and an allowed file whose name contains a wildcard (*.env).
+	if err := os.WriteFile(filepath.Join(repo, ".env"), []byte("TOP_SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "x*.env"), []byte("harmless\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "*.env"), []byte("wildcard name\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := SnapshotRepoState(context.Background(), repo, SnapshotOptions{ExcludeSecrets: true})
+	if err != nil {
+		t.Fatalf("SnapshotRepoState: %v", err)
+	}
+	files, err := runGitReadOnly(context.Background(), repo, "ls-tree", "-r", "--name-only", snap.TipCommit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ln := range strings.Split(files, "\n") {
+		if strings.TrimSpace(ln) == ".env" {
+			t.Fatalf("secret .env leaked into WIP commit via wildcard pathspec! tree:\n%s", files)
+		}
+	}
+}
+
+func TestAllocateForkWorktree_ConcurrentAllocationDoesNotDeleteWinner(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	repoA := initTestGitRepo(t)
+	repoB := initTestGitRepo(t)
+	headA, err := runGitReadOnly(context.Background(), repoA, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	headB, err := runGitReadOnly(context.Background(), repoB, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedBase := filepath.Join(home, ".dxh", "worktrees", "shared-container")
+
+	type res struct {
+		wt  string
+		br  string
+		err error
+	}
+	ch := make(chan res, 2)
+	go func() {
+		wt, br, err := AllocateForkWorktree(context.Background(), repoA, sharedBase, "same-name", headA, headA, false, nil)
+		ch <- res{wt, br, err}
+	}()
+	go func() {
+		wt, br, err := AllocateForkWorktree(context.Background(), repoB, sharedBase, "same-name", headB, headB, false, nil)
+		ch <- res{wt, br, err}
+	}()
+	r1, r2 := <-ch, <-ch
+	if r1.err != nil || r2.err != nil {
+		t.Fatalf("concurrent allocation failed: r1=%+v r2=%+v", r1, r2)
+	}
+	if r1.wt == r2.wt {
+		t.Fatalf("both allocations got the same path %q", r1.wt)
+	}
+	for _, r := range []res{r1, r2} {
+		if st, err := os.Stat(filepath.Join(r.wt, ".git")); err != nil || st.IsDir() {
+			t.Fatalf("allocated worktree %s missing .git file: %v", r.wt, err)
+		}
+	}
+}
+
+func TestGCWorktrees_ProtectsInFlightDetachedAndUnmergedBranches(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	repo := initTestGitRepo(t)
+	dbPath := filepath.Join(t.TempDir(), "dxh.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	// 1. Tracked pending fork worktree is skipped by GC even when no task exists yet.
+	pf, _ := PreflightFork(context.Background(), repo)
+	wtBase := WorktreeContainerDir(filepath.Join(home, ".dxh", "worktrees"), filepath.Base(repo), pf.RootCommit)
+	wtInFlight, _, err := AllocateForkWorktree(context.Background(), repo, wtBase, "inflight", pf.BaseCommit, pf.BaseCommit, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untrack := mgr.TrackPendingForkWorktree(wtInFlight)
+	gcInFlight, err := mgr.GCWorktrees(context.Background(), repo, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gcInFlight.Removed) != 0 {
+		t.Fatalf("GC removed in-flight tracked worktree: %+v", gcInFlight)
+	}
+	untrack()
+
+	// 2. Clean detached-HEAD worktree with unique commit is preserved by non-forced GC.
+	wtDetached, brDetached, err := AllocateForkWorktree(context.Background(), repo, wtBase, "detached", pf.BaseCommit, pf.BaseCommit, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGitWithEnv(context.Background(), wtDetached, nil, "checkout", "--detach", "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGitWithEnv(context.Background(), repo, nil, "branch", "-D", brDetached); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDetached, "detached.txt"), []byte("unique\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGitWithEnv(context.Background(), wtDetached, nil, "add", "detached.txt"); err != nil {
+		t.Fatal(err)
+	}
+	env := append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@e", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@e")
+	if _, err := runGitWithEnv(context.Background(), wtDetached, env, "commit", "-m", "detached work"); err != nil {
+		t.Fatal(err)
+	}
+	gcDet, err := mgr.GCWorktrees(context.Background(), repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range gcDet.Removed {
+		if r == wtDetached {
+			t.Fatalf("non-forced GC removed detached-HEAD worktree with unmerged commit!")
+		}
+	}
+
+	// 3. Forced GC removes a worktree with unmerged commits on dxh/fork-*, but preserves its branch!
+	wtUnmerged, brUnmerged, err := AllocateForkWorktree(context.Background(), repo, wtBase, "keep-branch", pf.BaseCommit, pf.BaseCommit, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtUnmerged, "keep.txt"), []byte("committed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGitWithEnv(context.Background(), wtUnmerged, nil, "add", "keep.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGitWithEnv(context.Background(), wtUnmerged, env, "commit", "-m", "unmerged fork commit"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.GCWorktrees(context.Background(), repo, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wtUnmerged); !os.IsNotExist(err) {
+		t.Errorf("expected forced GC to remove worktree %s", wtUnmerged)
+	}
+	if _, err := runGitReadOnly(context.Background(), repo, "show-ref", "--verify", "refs/heads/"+brUnmerged); err != nil {
+		t.Errorf("forced GC deleted branch %s even though it had unmerged commits!", brUnmerged)
 	}
 }

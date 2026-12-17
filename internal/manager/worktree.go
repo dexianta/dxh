@@ -2,12 +2,19 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
+
+// worktreeAllocMu serializes fork worktree name reservation across local forks and the
+// peer server within one dxh process so concurrent forks targeting the same outside
+// container (~/.dxh/worktrees/<repo>-<root8>/) can never pick or delete each other's path.
+var worktreeAllocMu sync.Mutex
 
 // DefaultWorktreesDir returns ~/.dxh/worktrees where local and remote fork worktrees live,
 // keeping project checkouts completely untouched.
@@ -176,15 +183,20 @@ func ReadWorktreeProjectRoot(wtPath string) (projectRoot, gitDir string) {
 }
 
 // AllocateForkWorktree creates a unique git worktree at <wtBase>/<name> on branch
-// dxh/fork-<name> (adding a matching -2, -3, ... suffix to both on collision). If onAlloc
-// is non-nil it is called with the chosen path and branch BEFORE git worktree add runs.
-// On any failure after allocation (failing hook, cancelled context, reset error), the
-// worktree (even if locked) and its branch are cleaned up using a fresh context.
+// dxh/fork-<name> (adding a matching -2, -3, ... suffix to both on collision). It claims
+// the destination directory atomically with os.Mkdir before running git so concurrent
+// callers (including isolated vs existing forks sharing ~/.dxh/worktrees/<repo>-<root8>/)
+// never collide or delete another fork's checkout.
+//
+// If onAlloc is non-nil it is called with the claimed path and branch BEFORE git worktree
+// add runs; returning a non-nil error aborts allocation and removes the empty claimed dir.
+// On any failure after allocation (failing hook, cancelled context, reset error), only
+// worktrees and branches created by this call are cleaned up using a fresh context.
 func AllocateForkWorktree(
 	ctx context.Context,
 	gitRepoDir, wtBase, baseName, tip, baseCommit string,
 	hasDirtyWIP bool,
-	onAlloc func(wtPath, branch string),
+	onAlloc func(wtPath, branch string) error,
 ) (wtPath, branch string, err error) {
 	if err := os.MkdirAll(wtBase, 0o755); err != nil {
 		return "", "", fmt.Errorf("create worktree dir: %w", err)
@@ -203,16 +215,42 @@ func AllocateForkWorktree(
 		}
 		candPath := filepath.Join(wtBase, name)
 		candBranch := "dxh/fork-" + name
-		if _, statErr := os.Lstat(candPath); statErr == nil {
-			continue
+
+		// Atomically reserve candPath and verify candBranch doesn't already exist under
+		// the process-wide allocation mutex before releasing it for the slower git checkout.
+		worktreeAllocMu.Lock()
+		mkErr := os.Mkdir(candPath, 0o755)
+		if mkErr != nil {
+			worktreeAllocMu.Unlock()
+			if errors.Is(mkErr, os.ErrExist) {
+				continue
+			}
+			return "", "", fmt.Errorf("reserve worktree dir: %w", mkErr)
 		}
 		if _, refErr := runGitReadOnly(ctx, gitRepoDir, "show-ref", "--verify", "--quiet", "refs/heads/"+candBranch); refErr == nil {
+			_ = os.Remove(candPath)
+			worktreeAllocMu.Unlock()
 			continue
 		}
+		var allocErr error
 		if onAlloc != nil {
-			onAlloc(candPath, candBranch)
+			allocErr = onAlloc(candPath, candBranch)
 		}
+		if allocErr != nil {
+			_ = os.Remove(candPath)
+			worktreeAllocMu.Unlock()
+			return "", "", fmt.Errorf("record fork allocation: %w", allocErr)
+		}
+		worktreeAllocMu.Unlock()
+
 		if _, addErr := runGitWithEnv(ctx, gitRepoDir, env, "-c", "credential.interactive=never", "worktree", "add", "-b", candBranch, candPath, tip); addErr != nil {
+			// If an external git process created candBranch right after our show-ref check
+			// and candPath is still empty, do NOT delete that pre-existing branch — release
+			// our empty placeholder dir and try the next suffix instead.
+			if isEmptyDir(candPath) && strings.Contains(strings.ToLower(addErr.Error()), "already exists") {
+				_ = os.Remove(candPath)
+				continue
+			}
 			RemoveWorktreeAndBranch(gitRepoDir, candPath, candBranch)
 			return "", "", fmt.Errorf("git worktree add: %w", addErr)
 		}
@@ -225,6 +263,33 @@ func AllocateForkWorktree(
 		return candPath, candBranch, nil
 	}
 	return "", "", fmt.Errorf("could not allocate unique fork worktree for %q", baseName)
+}
+
+func isEmptyDir(path string) bool {
+	entries, err := os.ReadDir(path)
+	return err == nil && len(entries) == 0
+}
+
+// RemoveWorktreeIfBranchMatches removes wtPath and branch only if wtPath does not belong
+// to a different branch (guarding pending-recovery cleanup from deleting a live worktree
+// that later reused the same directory name).
+func RemoveWorktreeIfBranchMatches(gitRepoDir, wtPath, branch string) {
+	if wtPath == "" {
+		return
+	}
+	if branch != "" {
+		if gitDir := ReadWorktreeGitDir(wtPath); gitDir != "" {
+			if raw, err := os.ReadFile(filepath.Join(gitDir, "HEAD")); err == nil {
+				line := strings.TrimSpace(string(raw))
+				if ref, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
+					if strings.TrimSpace(ref) != branch {
+						return // Another fork now owns this directory on a different branch.
+					}
+				}
+			}
+		}
+	}
+	RemoveWorktreeAndBranch(gitRepoDir, wtPath, branch)
 }
 
 // RemoveWorktreeAndBranch forcefully removes a fork worktree (including locked ones via

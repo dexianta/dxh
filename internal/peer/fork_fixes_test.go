@@ -275,14 +275,14 @@ func TestForkToPeer_RetryIdempotencyAndStatusRecovery(t *testing.T) {
 		t.Fatalf("expected 404 for unknown fork_id, got found=%v err=%v", foundUnknown, err)
 	}
 
-	// Simulate user retrying after a transient failure: cache the forkID under the retry key,
-	// then call ForkToPeer again with the exact same request -> must reuse forkID and return
-	// Duplicate=true with the SAME TaskID and NO second worktree!
+	// Simulate user retrying after a transient failure: cache the forkID under the retry key
+	// (keyed on the requested "", "" destination), then call ForkToPeer again with the exact
+	// same request -> must reuse forkID and return Duplicate=true with the SAME TaskID and NO second worktree!
 	plan, err := r.laptop.PrepareRemoteFork(context.Background(), manager.ForkRequest{SourceTaskID: src.ID, Name: "idemp-manual"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := forkRetryKey(r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID, Name: "idemp-manual"}, plan.Bundle, plan.Snapshot, "existing", so.mini)
+	key := forkRetryKey(r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID, Name: "idemp-manual"}, plan.Bundle, plan.Snapshot, "", "")
 	checkoutForkID(key, forkID)
 
 	resp2, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID, Name: "idemp-manual"}, "", "")
@@ -486,7 +486,10 @@ func TestResolveRepo_PermissionCapAndFetchRateLimit(t *testing.T) {
 	so := newSharedOrigin(t)
 	r.registerMiniRepo(t, "t_mini_clone", so.mini, time.Now())
 
-	// 1. Cap laptop's peer record on mini at max_permission=ask -> fetch_into returns 403.
+	// 1. Cap laptop's peer record on mini at max_permission=ask:
+	//    - If the peer already has one of want (no network fetch needed), it still returns 200
+	//      with Have populated so incremental bundles keep working!
+	//    - If none of want is present and a network fetch would be needed, it returns 403.
 	peers, err := r.miniStore.ListPeers()
 	if err != nil || len(peers) != 1 {
 		t.Fatalf("ListPeers: %v (%d)", err, len(peers))
@@ -506,15 +509,21 @@ func TestResolveRepo_PermissionCapAndFetchRateLimit(t *testing.T) {
 	}
 	originBefore := gitT(t, so.mini, "rev-parse", "refs/remotes/origin/main")
 	_, err = NewClient().ResolveRepo(context.Background(), r.miniPeer, req)
-	var httpErr *peerHTTPError
 	if err == nil || !strings.Contains(err.Error(), "max_permission=ask") {
-		t.Fatalf("expected 403 for max_permission=ask peer, got %v", err)
+		t.Fatalf("expected 403 for max_permission=ask peer needing fetch, got %v", err)
 	}
-	if _, ok := err.(*peerHTTPError); !ok || err.(*peerHTTPError).StatusCode != http.StatusForbidden {
+	if he, ok := err.(*peerHTTPError); !ok || he.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected HTTP 403, got %T %v", err, err)
 	}
 	if got := gitT(t, so.mini, "rev-parse", "refs/remotes/origin/main"); got != originBefore {
 		t.Fatalf("fetch ran despite max_permission=ask cap")
+	}
+	// When mini already has a candidate commit (originBefore), ask-capped peer gets 200 + Have.
+	reqHave := req
+	reqHave.Want = []string{so.head, originBefore}
+	respHave, err := NewClient().ResolveRepo(context.Background(), r.miniPeer, reqHave)
+	if err != nil || respHave.Fetch == nil || respHave.Fetch.Attempted || len(respHave.Fetch.Have) != 1 || respHave.Fetch.Have[0] != originBefore {
+		t.Fatalf("expected ask-capped peer to receive Have=[%s] without fetching, got resp=%+v err=%v", originBefore, respHave, err)
 	}
 
 	// 2. Lift the cap: first fetch for a missing SHA runs; immediate second fetch for a
@@ -536,7 +545,6 @@ func TestResolveRepo_PermissionCapAndFetchRateLimit(t *testing.T) {
 		t.Fatalf("expected 429 rate-limit error on immediate second fetch")
 	}
 	if he, ok := err.(*peerHTTPError); !ok || he.StatusCode != http.StatusTooManyRequests {
-		_ = httpErr
 		t.Fatalf("expected HTTP 429, got %T %v", err, err)
 	}
 
@@ -545,5 +553,47 @@ func TestResolveRepo_PermissionCapAndFetchRateLimit(t *testing.T) {
 	respOK, err := NewClient().ResolveRepo(context.Background(), r.miniPeer, req)
 	if err != nil || respOK.Fetch == nil || respOK.Fetch.Attempted || len(respOK.Fetch.Have) != 1 {
 		t.Fatalf("expected 200 with Have=[pushed] and Attempted=false, got resp=%+v err=%v", respOK, err)
+	}
+}
+
+func TestEnsureForkCommits_AllowsNegativeRefspecAndScrubsQueryTokens(t *testing.T) {
+	t.Setenv("HOME", realTempDir(t))
+	so := newSharedOrigin(t)
+	gitT(t, so.mini, "config", "--add", "remote.origin.fetch", "^refs/heads/ignore/*")
+	rep, err := ensureForkCommits(context.Background(), so.mini, so.origin, []string{so.head, so.pushed}, nil)
+	if err != nil || !rep.Attempted || rep.Error != "" || len(rep.Have) == 0 {
+		t.Fatalf("expected fetch to succeed with safe negative refspec, got rep=%+v err=%v", rep, err)
+	}
+	got := scrubGitError("fatal: unable to access 'https://git.example/o/r.git?token=supersecret123': 403\n", nil)
+	if strings.Contains(got, "supersecret123") || !strings.Contains(got, "?<redacted>") {
+		t.Errorf("query token not redacted: %q", got)
+	}
+}
+
+func TestForkToPeer_IsolatedMirrorUsesRemoteBaseForIncrementalBundle(t *testing.T) {
+	r := newRemoteForkRig(t)
+	so := newSharedOrigin(t)
+	src := sourceTask(t, r.laptop, "iso-inc-1", so.laptop, core.HarnessAgy, "", "", core.PermAuto, 2)
+	bundles := captureBundles(t)
+
+	// 1st isolated fork populates the bare mirror with so.pushed and so.head.
+	if _, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID}, "isolated", ""); err != nil {
+		t.Fatalf("first isolated fork: %v", err)
+	}
+	if (*bundles)[0].res.Mode != "full" {
+		t.Fatalf("expected first isolated fork to send full bundle, got %s", (*bundles)[0].res.Mode)
+	}
+
+	// Make a new unpushed commit on laptop (so HEAD moves past mirror's tip, while RemoteBase=so.pushed is in mirror).
+	writeFileT(t, filepath.Join(so.laptop, "extra.txt"), "new local commit\n")
+	gitT(t, so.laptop, "add", "extra.txt")
+	gitT(t, so.laptop, "commit", "-m", "second unpushed")
+
+	if _, err := ForkToPeer(context.Background(), r.laptop, r.miniPeer, manager.ForkRequest{SourceTaskID: src.ID, Name: "iso-inc-2"}, "isolated", ""); err != nil {
+		t.Fatalf("second isolated fork: %v", err)
+	}
+	b2 := (*bundles)[1]
+	if b2.res.Mode != "incremental" || len(b2.prereqs) != 1 || b2.prereqs[0] != so.pushed {
+		t.Fatalf("expected second isolated fork to use incremental bundle on RemoteBase %s, got mode=%s prereqs=%v", so.pushed, b2.res.Mode, b2.prereqs)
 	}
 }

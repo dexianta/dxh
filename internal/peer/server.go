@@ -518,27 +518,39 @@ func (s *Server) handleResolveRepo(w http.ResponseWriter, r *http.Request, p sto
 			return
 		}
 	}
+	if req.RemoteBase != "" && !IsValidHexSHA(req.RemoteBase) {
+		writeJSONError(w, http.StatusBadRequest, "invalid remote_base SHA")
+		return
+	}
 	if len(req.Want) > 4 {
 		req.Want = req.Want[:4]
 	}
 	knownCwds, _ := s.store.ListKnownRepoCwds()
 	resp := resolveKnownRepos(r.Context(), knownCwds, s.reposBaseDir, s.worktreesBaseDir, req)
 	if strings.TrimSpace(req.FetchInto) != "" {
-		if p.MaxPermission == core.PermAsk {
-			writeJSONError(w, http.StatusForbidden, "peer max_permission=ask cannot trigger repository fetches")
-			return
-		}
 		path, ok := approvedMatch(resp.Matches, req.FetchInto)
 		if !ok {
 			writeJSONError(w, http.StatusForbidden, fmt.Sprintf("fetch_into %q is not an approved known repository on this peer", req.FetchInto))
 			return
 		}
-		// Same canonical lock key as a fork into this repo, so a fetch never races a worktree add.
-		unlock := s.lockRepo("existing:" + path)
-		rep, fetchErr := ensureForkCommits(r.Context(), path, req.OriginURL, req.Want, func() bool {
-			return s.allowRepoFetch(path)
+		// Key lock & rate limit on canonical --git-common-dir so all checkouts of one repo
+		// (e.g. bare+worktrees) share one lock and fetch throttle.
+		canonCommon := canonicalRepoCommonDir(r.Context(), path)
+		unlock := s.lockRepo("existing:" + canonCommon)
+		rep, fetchErr := ensureForkCommits(r.Context(), path, req.OriginURL, req.Want, func() error {
+			if p.MaxPermission == core.PermAsk {
+				return errFetchPermissionDenied
+			}
+			if !s.allowRepoFetch(canonCommon) {
+				return errFetchRateLimited
+			}
+			return nil
 		})
 		unlock()
+		if errors.Is(fetchErr, errFetchPermissionDenied) {
+			writeJSONError(w, http.StatusForbidden, fetchErr.Error())
+			return
+		}
 		if errors.Is(fetchErr, errFetchRateLimited) {
 			writeJSONError(w, http.StatusTooManyRequests, fetchErr.Error())
 			return
@@ -669,6 +681,11 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 			}
 			hasMeta = true
 		case "bundle":
+			if tmpBundlePath != "" {
+				_ = part.Close()
+				writeJSONError(w, http.StatusBadRequest, "duplicate bundle part")
+				return
+			}
 			tmp, tmpErr := os.CreateTemp("", "dxh-in-bundle-*.bundle")
 			if tmpErr != nil {
 				_ = part.Close()
@@ -738,8 +755,9 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 		s.mu.Unlock()
 	}()
 
-	// Check durable idempotency & crash-recovery state.
-	if existingReq, err := s.store.GetForkRequest(p.ID, bundle.ForkID); err == nil && existingReq != nil {
+	// Check durable idempotency for already-created/dispatched forks BEFORE destination validation.
+	existingReq, _ := s.store.GetForkRequest(p.ID, bundle.ForkID)
+	if existingReq != nil {
 		switch existingReq.Status {
 		case "dispatched":
 			state := core.StateIdle
@@ -763,9 +781,15 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 			})
 			return
 		case "created":
-			// Task was committed atomically before a prior crash; finish prompt dispatch explicitly
-			// (never inspect snap.LastUser because seeded history already populates LastUser).
-			if strings.TrimSpace(bundle.Prompt) != "" {
+			// Task was committed atomically before a prior crash; dispatch initial prompt only
+			// if it wasn't already accepted by the manager (which clears PendingHandoff / starts run).
+			alreadyDispatched := false
+			if snap, ok := s.mgr.Snapshot(existingReq.TaskID); ok {
+				if snap.NativeID != "" || snap.Task.State == core.StateRunning || (strings.TrimSpace(bundle.HandoffContext) != "" && !snap.PendingHandoff) {
+					alreadyDispatched = true
+				}
+			}
+			if !alreadyDispatched && strings.TrimSpace(bundle.Prompt) != "" {
 				if err := s.dispatchForkPrompt(existingReq.TaskID, bundle.Prompt, bundle.Attachments); err != nil {
 					writeJSONError(w, http.StatusInternalServerError, "retry initial prompt dispatch: "+err.Error())
 					return
@@ -796,14 +820,6 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 				Duplicate:    true,
 			})
 			return
-		case "pending":
-			// Prior crash mid-materialization (no task committed yet): clean partial worktree path if any.
-			if existingReq.TaskID == "" && existingReq.WorktreePath != "" {
-				discardMaterializedFork(strings.ToLower(strings.TrimSpace(bundle.DestMode)), "", MaterializeResult{
-					WorktreePath: existingReq.WorktreePath,
-					Branch:       existingReq.Branch,
-				})
-			}
 		}
 	}
 
@@ -812,8 +828,8 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 		destMode = "isolated"
 	}
 
-	// Validate & canonicalise destination BEFORE persisting or acquiring a per-repo lock so
-	// invalid/unapproved paths can never pollute repoLocks and equivalent spellings serialize.
+	// Validate & canonicalise destination BEFORE pending cleanup or acquiring a per-repo lock
+	// so invalid/unapproved paths can never pollute repoLocks and equivalent checkouts serialize.
 	var (
 		validPath     string
 		repoKey       string
@@ -831,19 +847,45 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 			writeJSONError(w, http.StatusForbidden, vErr.Error())
 			return
 		}
-		repoKey = "existing:" + validPath
-		parentRepoDir = validPath
+		canonCommon := canonicalRepoCommonDir(r.Context(), validPath)
+		repoKey = "existing:" + canonCommon
+		parentRepoDir = canonCommon
 	case "new_dir":
 		var vErr error
 		validPath, vErr = validateNewDirDest(bundle.DestPath)
 		if vErr != nil {
-			writeJSONError(w, http.StatusForbidden, vErr.Error())
-			return
+			// If a prior pending crash initialized this exact new_dir, clean it before re-validating.
+			if existingReq != nil && existingReq.Status == "pending" && existingReq.TaskID == "" && existingReq.WorktreePath != "" {
+				exp := filepath.Clean(core.ExpandHome(strings.TrimSpace(bundle.DestPath)))
+				if real, err := filepath.EvalSymlinks(exp); err == nil {
+					exp = real
+				}
+				if filepath.Clean(existingReq.WorktreePath) == exp {
+					_ = os.RemoveAll(existingReq.WorktreePath)
+					validPath, vErr = validateNewDirDest(bundle.DestPath)
+				}
+			}
+			if vErr != nil {
+				writeJSONError(w, http.StatusForbidden, vErr.Error())
+				return
+			}
 		}
 		repoKey = "new_dir:" + validPath
 	default:
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("unknown dest_mode %q", destMode))
 		return
+	}
+
+	// Acquire per-repo mutex on the canonical repo key BEFORE pending cleanup & materialization.
+	unlock := s.lockRepo(repoKey)
+
+	// Prior crash mid-materialization (no task committed yet): clean partial worktree under
+	// the repo lock, checking that the worktree's branch still matches before deleting.
+	if existingReq != nil && existingReq.Status == "pending" && existingReq.TaskID == "" && existingReq.WorktreePath != "" {
+		discardMaterializedForkIfBranchMatches(destMode, parentRepoDir, MaterializeResult{
+			WorktreePath: existingReq.WorktreePath,
+			Branch:       existingReq.Branch,
+		})
 	}
 
 	// Record durable pending state BEFORE creating any worktree on disk.
@@ -852,19 +894,39 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 		ForkID: bundle.ForkID,
 		Status: "pending",
 	}
+	if destMode == "new_dir" {
+		reqRec.WorktreePath = validPath
+	}
 	if err := s.store.UpsertForkRequest(reqRec); err != nil {
+		unlock()
 		writeJSONError(w, http.StatusInternalServerError, "persist fork request: "+err.Error())
 		return
 	}
 
-	onAlloc := func(wtPath, branch string) {
+	// Protect the allocated worktree from concurrent /fork gc until CreateForkedTask commits or fails.
+	var untrackPending func()
+	releasePending := func() {
+		if untrackPending != nil {
+			untrackPending()
+			untrackPending = nil
+		}
+	}
+	defer releasePending()
+
+	if destMode == "new_dir" {
+		untrackPending = s.mgr.TrackPendingForkWorktree(validPath)
+	}
+	onAlloc := func(wtPath, branch string) error {
 		reqRec.WorktreePath = wtPath
 		reqRec.Branch = branch
-		_ = s.store.UpsertForkRequest(reqRec)
+		if err := s.store.UpsertForkRequest(reqRec); err != nil {
+			return err
+		}
+		releasePending()
+		untrackPending = s.mgr.TrackPendingForkWorktree(wtPath)
+		return nil
 	}
 
-	// Acquire per-repo mutex on the canonical repo key to serialize mirror / worktree operations.
-	unlock := s.lockRepo(repoKey)
 	var mat MaterializeResult
 	switch destMode {
 	case "isolated":
@@ -878,7 +940,7 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 		// Belt-and-suspenders cleanup under the repo lock with a fresh context so a failed
 		// or cancelled materialize leaves no worktree, lockfile or dxh/fork-* branch behind.
 		if reqRec.WorktreePath != "" {
-			discardMaterializedFork(destMode, parentRepoDir, MaterializeResult{
+			discardMaterializedForkIfBranchMatches(destMode, parentRepoDir, MaterializeResult{
 				WorktreePath: reqRec.WorktreePath,
 				Branch:       reqRec.Branch,
 			})
@@ -895,6 +957,10 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 	reqRec.WorktreePath = mat.WorktreePath
 	reqRec.Branch = mat.Branch
 	if err := s.store.UpsertForkRequest(reqRec); err != nil {
+		discardMaterializedForkIfBranchMatches(destMode, parentRepoDir, mat)
+		reqRec.WorktreePath = ""
+		reqRec.Branch = ""
+		_ = s.store.UpsertForkRequest(reqRec)
 		writeJSONError(w, http.StatusInternalServerError, "update fork request: "+err.Error())
 		return
 	}
@@ -970,25 +1036,38 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request, p store.Peer
 	// Commit task, initial run, and fork_requests(status="created") atomically in one SQLite transaction.
 	createdTask, err := s.mgr.CreateForkedTask(task, bundle.History, sysNote, &reqRec)
 	if err != nil {
-		// No task points at the worktree: remove it so failures don't pile up on disk.
+		// No task points at the worktree: remove it and clear the pending record so a later
+		// retry can never delete another fork that reuses the freed name.
 		discardMaterializedFork(destMode, parentRepoDir, mat)
+		reqRec.WorktreePath = ""
+		reqRec.Branch = ""
+		_ = s.store.UpsertForkRequest(reqRec)
 		writeJSONError(w, http.StatusInternalServerError, "create forked task: "+err.Error())
 		return
 	}
+	releasePending()
 	reqRec.TaskID = createdTask.ID
 	reqRec.Status = "created"
 
+	dispatchedPrompt := false
 	if strings.TrimSpace(bundle.Prompt) != "" {
 		if err := s.dispatchForkPrompt(createdTask.ID, bundle.Prompt, bundle.Attachments); err != nil {
 			notes = append(notes, "initial prompt dispatch failed: "+err.Error())
-		} else if failure := s.awaitForkLaunch(r.Context(), createdTask.ID, forkLaunchWait); failure != "" {
-			notes = append(notes, "initial prompt failed on this peer: "+failure)
+		} else {
+			dispatchedPrompt = true
 		}
 	}
+	// Persist "dispatched" BEFORE awaitForkLaunch so a client timeout or process restart
+	// during the 10s launch wait never leaves status="created" or double-dispatches the prompt.
 	reqRec.Status = "dispatched"
 	if err := s.store.UpsertForkRequest(reqRec); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "persist dispatched fork state: "+err.Error())
 		return
+	}
+	if dispatchedPrompt {
+		if failure := s.awaitForkLaunch(r.Context(), createdTask.ID, forkLaunchWait); failure != "" {
+			notes = append(notes, "initial prompt failed on this peer: "+failure)
+		}
 	}
 
 	state := createdTask.State
@@ -1373,4 +1452,15 @@ func discardMaterializedFork(destMode, parentRepoDir string, mat MaterializeResu
 		return
 	}
 	manager.RemoveWorktreeAndBranch(parentRepoDir, mat.WorktreePath, mat.Branch)
+}
+
+func discardMaterializedForkIfBranchMatches(destMode, parentRepoDir string, mat MaterializeResult) {
+	if mat.WorktreePath == "" {
+		return
+	}
+	if destMode == "new_dir" {
+		_ = os.RemoveAll(mat.WorktreePath)
+		return
+	}
+	manager.RemoveWorktreeIfBranchMatches(parentRepoDir, mat.WorktreePath, mat.Branch)
 }

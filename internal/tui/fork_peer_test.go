@@ -502,4 +502,22 @@ func TestOutsideForkWorktrees_CatalogGroupingAndSubagents(t *testing.T) {
 	if !expiredCatalogScratch(deletedWT) {
 		t.Fatalf("deleted outside worktree should be treated as expired scratch")
 	}
+	// A deleted/unresolvable outside worktree must NEVER fall through to legacy /.dxh/worktrees and return $HOME.
+	if got := projectRootForTab(filepath.Join(deletedWT, "sub")); got == home {
+		t.Fatalf("deleted outside worktree rolled up to $HOME (%q), want worktree root %q", got, deletedWT)
+	} else if got != deletedWT {
+		t.Fatalf("projectRootForTab(deleted outside worktree subdir) = %q, want %q", got, deletedWT)
+	}
+
+	// 6. Reusing the exact same outside worktree path after GC (e.g. existing -> isolated)
+	//    must immediately update routing rather than serving a stale cached project root.
+	if err := os.WriteFile(filepath.Join(wtDir, ".git"), []byte("gitdir: "+isoGitDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Bump mtime explicitly in case filesystem mtime resolution is coarse.
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(filepath.Join(wtDir, ".git"), future, future)
+	if got := projectRootForTab(wtDir); got != catalogTabRemoteForks {
+		t.Fatalf("reused outside worktree path kept stale tab %q, want %q", got, catalogTabRemoteForks)
+	}
 }

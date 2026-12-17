@@ -152,6 +152,28 @@ func (s *Store) UpsertForkRequest(r ForkRequestRecord) error {
 	return upsertForkRequestExec(s.db, r)
 }
 
+// ListActiveForkWorktreePaths returns non-empty worktree_path values for fork_requests
+// that are still in flight (pending or created) so /fork gc never removes a remote fork
+// while it is being materialized or registered.
+func (s *Store) ListActiveForkWorktreePaths() ([]string, error) {
+	rows, err := s.db.Query(
+		`SELECT DISTINCT worktree_path FROM fork_requests
+		 WHERE worktree_path != '' AND status IN ('pending', 'created')`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err == nil && strings.TrimSpace(p) != "" {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 func upsertForkRequestExec(db sqlExecutor, r ForkRequestRecord) error {
 	if r.UpdatedAt.IsZero() {
 		r.UpdatedAt = time.Now()

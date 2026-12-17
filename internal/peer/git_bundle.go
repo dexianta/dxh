@@ -171,7 +171,7 @@ func MaterializeIsolatedFork(ctx context.Context, reposBaseDir string, b core.Fo
 	return materializeIsolatedFork(ctx, reposBaseDir, "", b, bundlePath, nil)
 }
 
-func materializeIsolatedFork(ctx context.Context, reposBaseDir, worktreesBaseDir string, b core.ForkBundle, bundlePath string, onAlloc func(wtPath, branch string)) (MaterializeResult, error) {
+func materializeIsolatedFork(ctx context.Context, reposBaseDir, worktreesBaseDir string, b core.ForkBundle, bundlePath string, onAlloc func(wtPath, branch string) error) (MaterializeResult, error) {
 	var res MaterializeResult
 	if ctx == nil {
 		var cancel context.CancelFunc
@@ -222,7 +222,7 @@ func MaterializeExistingFork(ctx context.Context, repoDir string, b core.ForkBun
 	return materializeExistingFork(ctx, repoDir, "", b, bundlePath, nil)
 }
 
-func materializeExistingFork(ctx context.Context, repoDir, worktreesBaseDir string, b core.ForkBundle, bundlePath string, onAlloc func(wtPath, branch string)) (MaterializeResult, error) {
+func materializeExistingFork(ctx context.Context, repoDir, worktreesBaseDir string, b core.ForkBundle, bundlePath string, onAlloc func(wtPath, branch string) error) (MaterializeResult, error) {
 	var res MaterializeResult
 	if ctx == nil {
 		var cancel context.CancelFunc
@@ -401,12 +401,15 @@ func ingestBundleIntoRepo(ctx context.Context, repoDir string, b core.ForkBundle
 
 	incomingRef := "refs/dxh/incoming/" + sanitizeSlug(b.ForkID)
 	fetchEnv := append(manager.NoPromptEnv(nil), manager.SSHBatchEnv(ctx, repoDir)...)
+	// Use forced refspec (+) so a surviving incoming ref from a prior crashed attempt never
+	// rejects a dirty retry whose synthetic WIP commit has a newer timestamp, and disable
+	// submodule recursion so fetch.recurseSubmodules=yes never contacts submodule remotes.
 	if _, err := manager.GitWithEnv(ctx, repoDir, fetchEnv,
 		"-c", "transfer.fsckObjects=true",
 		"-c", "gc.auto=0",
 		"-c", "maintenance.auto=false",
 		"-c", "credential.interactive=never",
-		"fetch", "--no-tags", "--no-write-fetch-head", bundlePath, expectedRef+":"+incomingRef); err != nil {
+		"fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", bundlePath, "+"+expectedRef+":"+incomingRef); err != nil {
 		return "", fmt.Errorf("fetch fork bundle: %w", err)
 	}
 	defer func() {
@@ -432,7 +435,7 @@ func ForkWorktreeName(targetBranch, title string) string {
 	return manager.ForkWorktreeName(targetBranch, title)
 }
 
-func addForkWorktree(ctx context.Context, gitRepoDir, wtBase string, b core.ForkBundle, tip string, onAlloc func(wtPath, branch string)) (wtPath, workCwd, branch string, err error) {
+func addForkWorktree(ctx context.Context, gitRepoDir, wtBase string, b core.ForkBundle, tip string, onAlloc func(wtPath, branch string) error) (wtPath, workCwd, branch string, err error) {
 	baseName := ForkWorktreeName(b.TargetBranch, b.Title)
 	wtPath, branch, err = manager.AllocateForkWorktree(ctx, gitRepoDir, wtBase, baseName, tip, b.BaseCommit, b.HasDirtyWIP, onAlloc)
 	if err != nil {
@@ -572,15 +575,16 @@ func resolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir, wo
 	// Check isolated mirror first.
 	if reposBaseDir != "" {
 		resp.IsolatedDir = IsolatedMirrorDir(reposBaseDir, req.RepoName, req.RootCommit)
-	}
-	if reposBaseDir != "" && req.BaseCommit != "" {
 		bareDir := filepath.Join(resp.IsolatedDir, "bare.git")
-		if repoHasCommit(ctx, bareDir, req.BaseCommit) {
+		if req.BaseCommit != "" && repoHasCommit(ctx, bareDir, req.BaseCommit) {
 			resp.IsolatedHasBase = true
+		}
+		if req.RemoteBase != "" && req.RemoteBase != req.BaseCommit && repoHasCommit(ctx, bareDir, req.RemoteBase) {
+			resp.IsolatedHasRemoteBase = true
 		}
 	}
 
-	wantOrigin := manager.NormalizeOriginURL(req.OriginURL)
+	wantOrigin := strings.TrimSpace(req.OriginURL)
 	wantRoot := strings.TrimSpace(req.RootCommit)
 	seenCommon := make(map[string]bool)
 	var originMatches, rootMatches []RepoMatch
@@ -655,7 +659,7 @@ func resolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir, wo
 		matchedBy := ""
 		if wantOrigin != "" {
 			if rawOrigin, err := manager.GitReadOnly(ctx, mainRoot, "remote", "get-url", "origin"); err == nil {
-				if manager.NormalizeOriginURL(rawOrigin) == wantOrigin {
+				if manager.OriginURLsMatch(rawOrigin, wantOrigin) {
 					matchedBy = "origin"
 				}
 			}
@@ -680,6 +684,20 @@ func resolveKnownRepos(ctx context.Context, knownCwds []string, reposBaseDir, wo
 
 	resp.Matches = append(originMatches, rootMatches...)
 	return resp
+}
+
+// canonicalRepoCommonDir resolves repoDir's canonical --git-common-dir so locks and fetch
+// rate limits serialize across all checkouts sharing one repository (e.g. bare+worktrees).
+func canonicalRepoCommonDir(ctx context.Context, repoDir string) string {
+	cd, err := manager.GitReadOnly(ctx, repoDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || strings.TrimSpace(cd) == "" {
+		cd = repoDir
+	}
+	cd = filepath.Clean(cd)
+	if real, err := filepath.EvalSymlinks(cd); err == nil {
+		cd = filepath.Clean(real)
+	}
+	return cd
 }
 
 func repoHasCommit(ctx context.Context, repoDir, sha string) bool {

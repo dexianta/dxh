@@ -239,6 +239,7 @@ type ResolveRepoRequest struct {
 	OriginURL  string `json:"origin_url,omitempty"`
 	RootCommit string `json:"root_commit,omitempty"`
 	BaseCommit string `json:"base_commit,omitempty"`
+	RemoteBase string `json:"remote_base,omitempty"`
 
 	// FetchInto, when set, must be a path this peer returns in Matches. The peer then
 	// reports which Want commits that repo has and, when it has none of them, first runs
@@ -255,12 +256,13 @@ type RepoMatch struct {
 }
 
 type ResolveRepoResponse struct {
-	IsolatedHasBase bool         `json:"isolated_has_base"`
-	IsolatedDir     string       `json:"isolated_dir,omitempty"`     // this peer's ~/.dxh/repos/<repo>-<root8> for the request
-	WorktreesDir    string       `json:"worktrees_dir,omitempty"`    // this peer's ~/.dxh/worktrees/<repo>-<root8> for the request
-	Matches         []RepoMatch  `json:"matches,omitempty"`          // origin matches first, then most recently used
-	DefaultBaseDir  string       `json:"default_base_dir,omitempty"` // e.g. "~/code" hint for new_dir
-	Fetch           *FetchReport `json:"fetch,omitempty"`            // answer to FetchInto
+	IsolatedHasBase       bool         `json:"isolated_has_base"`
+	IsolatedHasRemoteBase bool         `json:"isolated_has_remote_base,omitempty"`
+	IsolatedDir           string       `json:"isolated_dir,omitempty"`     // this peer's ~/.dxh/repos/<repo>-<root8> for the request
+	WorktreesDir          string       `json:"worktrees_dir,omitempty"`    // this peer's ~/.dxh/worktrees/<repo>-<root8> for the request
+	Matches               []RepoMatch  `json:"matches,omitempty"`          // origin matches first, then most recently used
+	DefaultBaseDir        string       `json:"default_base_dir,omitempty"` // e.g. "~/code" hint for new_dir
+	Fetch                 *FetchReport `json:"fetch,omitempty"`            // answer to FetchInto
 }
 
 // FetchReport says what a peer did to make a fork's commits available in FetchInto.

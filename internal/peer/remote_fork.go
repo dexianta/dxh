@@ -49,11 +49,29 @@ func ForkToPeer(ctx context.Context, mgr *manager.Manager, p store.PeerRecord, r
 	notes := append([]string(nil), plan.Notes...)
 
 	cl := newForkClient()
+	// Key retries on the user's requested destination (before resolve-repo maps "" to
+	// isolated vs existing) so a clone appearing between attempts still reuses the fork_id.
+	reqDestMode, reqDestPath := destMode, destPath
+	retryKey := forkRetryKey(p, req, fb, snap, reqDestMode, reqDestPath)
+	reusedID, wasRetry := checkoutForkID(retryKey, fb.ForkID)
+	fb.ForkID = reusedID
+	fb.Origin.ForkID = reusedID
+	if wasRetry {
+		// Before resolving/rebuilding a bundle on retry, check if the peer already finished it.
+		if st, found, err := cl.ForkStatus(ctx, p, fb.ForkID); err == nil && found && st.Status == "dispatched" && st.Fork != nil {
+			clearForkID(retryKey)
+			recovered := *st.Fork
+			recovered.Notes = append(notes, recovered.Notes...)
+			return recovered, nil
+		}
+	}
+
 	resolveReq := ResolveRepoRequest{
 		RepoName:   fb.RepoName,
 		OriginURL:  fb.OriginURL,
 		RootCommit: fb.RootCommit,
 		BaseCommit: fb.BaseCommit,
+		RemoteBase: snap.RemoteBase,
 	}
 	resolved, err := cl.ResolveRepo(ctx, p, resolveReq)
 	if err != nil {
@@ -73,6 +91,8 @@ func ForkToPeer(ctx context.Context, mgr *manager.Manager, p store.PeerRecord, r
 	case "isolated":
 		if resolved.IsolatedHasBase {
 			prereq = fb.BaseCommit
+		} else if resolved.IsolatedHasRemoteBase && snap.RemoteBase != "" {
+			prereq = snap.RemoteBase
 		}
 	case "existing":
 		var match *RepoMatch
@@ -98,10 +118,6 @@ func ForkToPeer(ctx context.Context, mgr *manager.Manager, p store.PeerRecord, r
 			}
 		}
 	}
-
-	retryKey := forkRetryKey(p, req, fb, snap, destMode, destPath)
-	fb.ForkID = checkoutForkID(retryKey, fb.ForkID)
-	fb.Origin.ForkID = fb.ForkID
 
 	bundleRes, err := CreateForkBundleFrom(ctx, snap, fb.ForkID, prereq)
 	if err != nil {
@@ -185,12 +201,12 @@ func forkRetryKey(p store.PeerRecord, req manager.ForkRequest, fb core.ForkBundl
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func checkoutForkID(key, freshID string) string {
+func checkoutForkID(key, freshID string) (string, bool) {
 	now := time.Now()
 	recentForkIDsMu.Lock()
 	defer recentForkIDsMu.Unlock()
 	if ent, ok := recentForkIDs[key]; ok && now.Sub(ent.createdAt) <= forkRetryWindow {
-		return ent.forkID
+		return ent.forkID, true
 	}
 	if len(recentForkIDs) >= 64 {
 		for k, v := range recentForkIDs {
@@ -203,7 +219,7 @@ func checkoutForkID(key, freshID string) string {
 		}
 	}
 	recentForkIDs[key] = cachedForkID{forkID: freshID, createdAt: now}
-	return freshID
+	return freshID, false
 }
 
 func clearForkID(key string) {

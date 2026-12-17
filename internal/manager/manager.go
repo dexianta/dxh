@@ -159,15 +159,16 @@ type AdapterFactory func(core.Harness) (adapter.Adapter, error)
 
 // Manager supervises multiple parallel harness adapters and persists normalized state.
 type Manager struct {
-	mu             sync.RWMutex
-	forkMu         sync.Mutex // serializes worktree creation & /fork gc
-	store          *store.Store
-	statusPath     string
-	bridgeSockPath string
-	factory        AdapterFactory
-	stopClaudeBgFn func(ctx context.Context, bgID string) error
-	tasks          map[string]*managedTask
-	sessionMeta    map[string]core.SessionMeta
+	mu               sync.RWMutex
+	forkMu           sync.Mutex     // serializes worktree creation & /fork gc
+	pendingForkPaths map[string]int // in-flight remote fork worktree paths protected from /fork gc
+	store            *store.Store
+	statusPath       string
+	bridgeSockPath   string
+	factory          AdapterFactory
+	stopClaudeBgFn   func(ctx context.Context, bgID string) error
+	tasks            map[string]*managedTask
+	sessionMeta      map[string]core.SessionMeta
 	// killedNative maps "<harness>:<native_id>" of killed (archived) tasks to when they were
 	// killed; discovery hides those native sessions unless they show newer activity.
 	killedNative map[string]time.Time

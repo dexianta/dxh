@@ -1228,12 +1228,36 @@ func formatForkCreatedNote(origin *core.ForkedFrom, branch string, usedWorktree,
 	return strings.Join(parts, "\n")
 }
 
+// TrackPendingForkWorktree marks wtPath as actively being created (e.g. by the peer
+// server) so a concurrent /fork gc skips it until the returned release func is called.
+func (m *Manager) TrackPendingForkWorktree(wtPath string) func() {
+	clean := filepath.Clean(strings.TrimSpace(wtPath))
+	if clean == "" || clean == "." {
+		return func() {}
+	}
+	m.mu.Lock()
+	if m.pendingForkPaths == nil {
+		m.pendingForkPaths = make(map[string]int)
+	}
+	m.pendingForkPaths[clean]++
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		if n := m.pendingForkPaths[clean]; n <= 1 {
+			delete(m.pendingForkPaths, clean)
+		} else {
+			m.pendingForkPaths[clean] = n - 1
+		}
+		m.mu.Unlock()
+	}
+}
+
 // GCWorktrees removes orphaned worktrees under ~/.dxh/worktrees/, legacy
 // <repo>/.dxh/worktrees/, and legacy ~/.dxh/repos/*/worktrees/. A worktree is only
-// considered orphaned when no active (unarchived) task references it and — unless force
-// is true — it has no uncommitted changes and no commits unique to its branch. Removed
-// worktrees also have their dxh/fork-* branch deleted; locked worktrees are removed with
-// -f -f when forced (or when left locked-initializing by a crashed fork).
+// considered orphaned when no active (unarchived) task or in-flight remote fork references
+// it and — unless force is true — it has no uncommitted changes and no commits unique to
+// its branch (or detached HEAD). Removed worktrees delete their dxh/fork-* branch only
+// when it has no unmerged unique commits, so --force never destroys committed fork work.
 func (m *Manager) GCWorktrees(ctx context.Context, repoDir string, force bool) (GCResult, error) {
 	var res GCResult
 	if ctx == nil {
@@ -1255,13 +1279,22 @@ func (m *Manager) GCWorktrees(ctx context.Context, repoDir string, force bool) (
 			activeCwds[filepath.Clean(mt.task.Cwd)] = true
 		}
 	}
+	for p := range m.pendingForkPaths {
+		activeCwds[p] = true
+	}
 	m.mu.RUnlock()
-	// Also consult SQLite directly so worktrees owned by another process or recently committed are never removed.
+	// Also consult SQLite directly so worktrees owned by another process, recently committed,
+	// or currently in-flight in fork_requests are never removed.
 	if dbTasks, err := m.store.ListTasks(false); err == nil {
 		for _, t := range dbTasks {
 			if t.Cwd != "" {
 				activeCwds[filepath.Clean(t.Cwd)] = true
 			}
+		}
+	}
+	if pendingPaths, err := m.store.ListActiveForkWorktreePaths(); err == nil {
+		for _, p := range pendingPaths {
+			activeCwds[filepath.Clean(p)] = true
 		}
 	}
 
@@ -1291,18 +1324,6 @@ func (m *Manager) GCWorktrees(ctx context.Context, repoDir string, force bool) (
 		return ""
 	}
 
-	isLockedInitializing := func(wtPath string) bool {
-		gitDir := ReadWorktreeGitDir(wtPath)
-		if gitDir == "" {
-			return false
-		}
-		raw, err := os.ReadFile(filepath.Join(gitDir, "locked"))
-		if err != nil {
-			return false
-		}
-		return strings.Contains(strings.ToLower(strings.TrimSpace(string(raw))), "initializing")
-	}
-
 	prunedRepos := make(map[string]bool)
 	pruneRepo := func(parentRepo string) {
 		if parentRepo == "" || prunedRepos[parentRepo] {
@@ -1318,14 +1339,23 @@ func (m *Manager) GCWorktrees(ctx context.Context, repoDir string, force bool) (
 			return
 		}
 		branch := worktreeBranch(wtPath)
+		hasUnmergedBranch := branch != "" && parentRepo != "" && hasUniqueCommits(ctx, parentRepo, branch)
 		if !force {
 			if dirty, err := runGitReadOnly(ctx, wtPath, "status", "--porcelain"); err == nil && dirty != "" {
 				res.Skipped = append(res.Skipped, wtPath+" (uncommitted changes)")
 				return
 			}
-			if branch != "" && parentRepo != "" && hasUniqueCommits(ctx, parentRepo, branch) {
+			if hasUnmergedBranch {
 				res.Skipped = append(res.Skipped, wtPath+" (unmerged commits on "+branch+")")
 				return
+			}
+			if branch == "" && parentRepo != "" {
+				if headSHA, err := runGitReadOnly(ctx, wtPath, "rev-parse", "--verify", "HEAD^{commit}"); err == nil && headSHA != "" {
+					if hasUniqueDetachedCommit(ctx, parentRepo, headSHA) {
+						res.Skipped = append(res.Skipped, wtPath+" (unmerged detached commits)")
+						return
+					}
+				}
 			}
 		}
 		if parentRepo == "" {
@@ -1341,8 +1371,8 @@ func (m *Manager) GCWorktrees(ctx context.Context, repoDir string, force bool) (
 			return
 		}
 		args := []string{"worktree", "remove"}
-		if force || isLockedInitializing(wtPath) {
-			// Double --force removes locked worktrees too (e.g. locked initializing leftovers).
+		if force {
+			// Double --force removes locked worktrees too.
 			args = append(args, "--force", "--force")
 		}
 		args = append(args, wtPath)
@@ -1350,7 +1380,9 @@ func (m *Manager) GCWorktrees(ctx context.Context, repoDir string, force bool) (
 			res.Skipped = append(res.Skipped, wtPath+" ("+err.Error()+")")
 			return
 		}
-		if strings.HasPrefix(branch, "dxh/fork-") {
+		// Only delete the branch when it has no unmerged commits unique to it, so --force
+		// cleans up dirty/locked worktrees without silently stranding committed fork work.
+		if strings.HasPrefix(branch, "dxh/fork-") && !hasUnmergedBranch {
 			_, _ = runGitWithEnv(ctx, parentRepo, os.Environ(), "branch", "-D", branch)
 		}
 		res.Removed = append(res.Removed, wtPath)
@@ -1432,6 +1464,28 @@ func (m *Manager) GCWorktrees(ctx context.Context, repoDir string, force bool) (
 	}
 
 	return res, nil
+}
+
+func hasUniqueDetachedCommit(ctx context.Context, repoDir, headSHA string) bool {
+	out, err := runGitReadOnly(ctx, repoDir, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes")
+	if err != nil {
+		return true // fail safe
+	}
+	var refs []string
+	for _, ref := range strings.Split(out, "\n") {
+		if ref = strings.TrimSpace(ref); ref != "" {
+			refs = append(refs, ref)
+		}
+	}
+	if len(refs) == 0 {
+		return true
+	}
+	args := append([]string{"rev-list", "--count", headSHA, "--not"}, refs...)
+	cnt, err := runGitReadOnly(ctx, repoDir, args...)
+	if err != nil {
+		return true
+	}
+	return strings.TrimSpace(cnt) != "0"
 }
 
 func hasUniqueCommits(ctx context.Context, repoDir, branch string) bool {
@@ -1581,6 +1635,11 @@ func mainRepoRootFromCommonDir(top, commonDir string) string {
 	if commonDir != "" && filepath.Base(commonDir) == ".git" {
 		return filepath.Dir(commonDir)
 	}
+	if projRoot, _ := ReadWorktreeProjectRoot(top); projRoot != "" {
+		if st, err := os.Stat(projRoot); err == nil && st.IsDir() {
+			return projRoot
+		}
+	}
 	return filepath.Clean(top)
 }
 
@@ -1597,37 +1656,47 @@ func resolveFirstRootCommit(ctx context.Context, dir string) string {
 	return lines[0]
 }
 
+type sshResolvedHost struct {
+	host string
+	port string
+}
+
 var (
 	sshAliasCacheMu sync.RWMutex
-	sshAliasCache   = make(map[string]string)
+	sshAliasCache   = make(map[string]sshResolvedHost)
 )
 
-// resolveSSHHostAlias resolves an SSH host alias via `ssh -G -F ~/.ssh/config <alias>` on
-// a best-effort basis (500ms timeout, no network access). Returns host unchanged when no
-// ~/.ssh/config exists, ssh fails, or no HostName override applies.
-func resolveSSHHostAlias(host string) string {
+// resolveSSHHostAlias resolves an SSH host alias via `ssh -G -F ~/.ssh/config -- <alias>`
+// on a best-effort basis (500ms timeout, no network access), returning both HostName and
+// Port so aliases on different ports never collapse. Returns (host, explicitPort) unchanged
+// when no ~/.ssh/config exists or ssh fails.
+func resolveSSHHostAlias(host, explicitPort string) (string, string) {
 	host = strings.TrimSpace(host)
 	if host == "" || strings.HasPrefix(host, "-") {
-		return host
+		return host, explicitPort
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return host
+		return host, explicitPort
 	}
 	cfgPath := filepath.Join(home, ".ssh", "config")
 	st, err := os.Stat(cfgPath)
 	if err != nil || st.IsDir() {
-		return host
+		return host, explicitPort
 	}
 	cacheKey := fmt.Sprintf("%s\x00%d\x00%s", cfgPath, st.ModTime().UnixNano(), strings.ToLower(host))
 	sshAliasCacheMu.RLock()
 	if cached, ok := sshAliasCache[cacheKey]; ok {
 		sshAliasCacheMu.RUnlock()
-		return cached
+		p := explicitPort
+		if p == "" {
+			p = cached.port
+		}
+		return cached.host, p
 	}
 	sshAliasCacheMu.RUnlock()
 
-	resolved := host
+	resolved := sshResolvedHost{host: host}
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ssh", "-G", "-F", cfgPath, "--", host)
@@ -1637,11 +1706,15 @@ func resolveSSHHostAlias(host string) string {
 	cmd.Stdout = &stdout
 	if cmd.Run() == nil {
 		for _, ln := range strings.Split(stdout.String(), "\n") {
-			if after, ok := strings.CutPrefix(strings.TrimSpace(ln), "hostname "); ok {
+			trimmed := strings.TrimSpace(ln)
+			if after, ok := strings.CutPrefix(trimmed, "hostname "); ok {
 				if h := strings.TrimSpace(after); h != "" {
-					resolved = h
+					resolved.host = h
 				}
-				break
+			} else if after, ok := strings.CutPrefix(trimmed, "port "); ok {
+				if p := strings.TrimSpace(after); p != "" && p != "22" {
+					resolved.port = p
+				}
 			}
 		}
 	}
@@ -1652,14 +1725,18 @@ func resolveSSHHostAlias(host string) string {
 	}
 	sshAliasCache[cacheKey] = resolved
 	sshAliasCacheMu.Unlock()
-	return resolved
+	p := explicitPort
+	if p == "" {
+		p = resolved.port
+	}
+	return resolved.host, p
 }
 
-// NormalizeOriginURL normalizes equivalent git remote URLs (`git@host:o/r`,
-// `ssh://git@host/o/r`, `https://host/o/r`, SSH host aliases in `~/.ssh/config`) to a
-// canonical lowercase form without credentials so cross-machine repo matching works
-// regardless of transport.
-func NormalizeOriginURL(raw string) string {
+// normalizeOriginVariant normalizes a git remote URL with optional SSH alias resolution.
+// Credentials and default ports are stripped; hostnames are lowercased, and paths on
+// well-known case-insensitive hosts (github.com, gitlab.com, bitbucket.org) are lowercased
+// while preserving path case on self-hosted servers.
+func normalizeOriginVariant(raw string, resolveAlias bool) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
@@ -1667,6 +1744,19 @@ func NormalizeOriginURL(raw string) string {
 	s = strings.TrimSuffix(s, "/")
 	s = strings.TrimSuffix(s, ".git")
 	s = strings.TrimSuffix(s, "/")
+
+	formatCanonical := func(host, port, pathPart string) string {
+		host = strings.ToLower(strings.TrimSpace(host))
+		pathPart = strings.TrimLeft(pathPart, "/")
+		switch host {
+		case "github.com", "gitlab.com", "bitbucket.org":
+			pathPart = strings.ToLower(pathPart)
+		}
+		if port != "" {
+			return "https://" + host + ":" + port + "/" + pathPart
+		}
+		return "https://" + host + "/" + pathPart
+	}
 
 	// Handle SCP-style SSH URLs: [user@]host:owner/repo (e.g. git@github.com:o/r or github-work:o/r).
 	// Exclude URLs with "://", absolute paths ("/..."), relative paths ("./..."), and Windows drive letters ("C:\...").
@@ -1678,9 +1768,11 @@ func NormalizeOriginURL(raw string) string {
 				if at := strings.LastIndexByte(hostPart, '@'); at >= 0 {
 					hostPart = hostPart[at+1:]
 				}
-				hostPart = resolveSSHHostAlias(hostPart)
-				pathPart = strings.TrimLeft(pathPart, "/")
-				return strings.ToLower("https://" + hostPart + "/" + pathPart)
+				port := ""
+				if resolveAlias {
+					hostPart, port = resolveSSHHostAlias(hostPart, "")
+				}
+				return formatCanonical(hostPart, port, pathPart)
 			}
 		}
 	}
@@ -1693,24 +1785,49 @@ func NormalizeOriginURL(raw string) string {
 			host := u.Hostname()
 			port := u.Port()
 			if scheme == "ssh" {
-				host = resolveSSHHostAlias(host)
 				if port == "22" {
 					port = ""
+				}
+				if resolveAlias {
+					host, port = resolveSSHHostAlias(host, port)
 				}
 			} else if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
 				port = ""
 			}
-			hostPort := host
-			if port != "" {
-				hostPort = host + ":" + port
-			}
-			pathPart := strings.TrimLeft(u.Path, "/")
-			return strings.ToLower("https://" + hostPort + "/" + pathPart)
+			return formatCanonical(host, port, u.Path)
 		default:
 			return strings.ToLower(u.String())
 		}
 	}
 	return strings.ToLower(s)
+}
+
+// NormalizeOriginURL normalizes equivalent git remote URLs (`git@host:o/r`,
+// `ssh://git@host/o/r`, `https://host/o/r`) to a canonical form without credentials.
+// It preserves the raw host (so e.g. GitHub's `Host github.com / HostName ssh.github.com`
+// config does not rewrite github.com into ssh.github.com); use OriginURLsMatch when
+// comparing two URLs so SSH host aliases (e.g. `Host github-work / HostName github.com`)
+// still match cleanly.
+func NormalizeOriginURL(raw string) string {
+	return normalizeOriginVariant(raw, false)
+}
+
+// OriginURLsMatch reports whether rawA and rawB refer to the same remote repository,
+// matching either directly after normalization OR after best-effort ~/.ssh/config alias
+// resolution (so both `Host github.com -> ssh.github.com:443` and `Host github-work ->
+// github.com` match `https://github.com/org/repo`).
+func OriginURLsMatch(rawA, rawB string) bool {
+	aRaw := normalizeOriginVariant(rawA, false)
+	bRaw := normalizeOriginVariant(rawB, false)
+	if aRaw == "" || bRaw == "" {
+		return false
+	}
+	if aRaw == bRaw {
+		return true
+	}
+	aRes := normalizeOriginVariant(rawA, true)
+	bRes := normalizeOriginVariant(rawB, true)
+	return aRes == bRaw || aRaw == bRes || aRes == bRes
 }
 
 func deepCopyTimeline(src []TimelineItem) []TimelineItem {
@@ -1813,7 +1930,7 @@ func gitAddPathsFromStdin(ctx context.Context, dir string, env []string, paths [
 		in.WriteString(p)
 		in.WriteByte(0)
 	}
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "add", "--pathspec-from-file=-", "--pathspec-file-nul")
+	cmd := exec.CommandContext(ctx, "git", "--literal-pathspecs", "-C", dir, "add", "--pathspec-from-file=-", "--pathspec-file-nul")
 	cmd.Env = NoPromptEnv(env)
 	prepareGitCmd(cmd)
 	cmd.Stdin = &in

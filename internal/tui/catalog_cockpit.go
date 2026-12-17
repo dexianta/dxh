@@ -40,12 +40,38 @@ var (
 	remoteForkPathCacheMu sync.RWMutex
 	remoteForkPathCache   = make(map[string]bool)
 
+	wtBaseRealCacheMu sync.RWMutex
+	wtBaseRealCache   = make(map[string]string)
+
 	outsideWTPathCacheMu sync.RWMutex
 	outsideWTPathCache   = make(map[string]string)
 )
 
+func cachedRealWTBase(wtBase string) string {
+	wtBaseRealCacheMu.RLock()
+	if real, ok := wtBaseRealCache[wtBase]; ok {
+		wtBaseRealCacheMu.RUnlock()
+		return real
+	}
+	wtBaseRealCacheMu.RUnlock()
+
+	real, err := filepath.EvalSymlinks(wtBase)
+	if err != nil {
+		return ""
+	}
+	real = filepath.Clean(real)
+	wtBaseRealCacheMu.Lock()
+	if len(wtBaseRealCache) >= 32 {
+		clear(wtBaseRealCache)
+	}
+	wtBaseRealCache[wtBase] = real
+	wtBaseRealCacheMu.Unlock()
+	return real
+}
+
 // outsideForkWorktreeRoot returns the worktree root (~/.dxh/worktrees/<container>/<name>)
-// if dir sits inside ~/.dxh/worktrees/, or "" otherwise.
+// if dir sits inside ~/.dxh/worktrees/, or "" otherwise. Uses a cached real base path so
+// normal project paths never run EvalSymlinks on render.
 func outsideForkWorktreeRoot(dir string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
@@ -68,11 +94,9 @@ func outsideForkWorktreeRoot(dir string) string {
 	if root := extract(wtBase, clean); root != "" {
 		return root
 	}
-	if realBase, err := filepath.EvalSymlinks(wtBase); err == nil {
-		if realDir, err := filepath.EvalSymlinks(clean); err == nil {
-			if root := extract(filepath.Clean(realBase), filepath.Clean(realDir)); root != "" {
-				return root
-			}
+	if realBase := cachedRealWTBase(wtBase); realBase != "" && realBase != wtBase {
+		if root := extract(realBase, clean); root != "" {
+			return root
 		}
 	}
 	return ""
@@ -81,9 +105,16 @@ func outsideForkWorktreeRoot(dir string) string {
 // resolveOutsideForkTab maps a worktree under ~/.dxh/worktrees/<repo>-<root8>/<name> to
 // its Catalog tab (its attached repo's project root, or catalogTabRemoteForks when
 // attached to an isolated bare mirror under ~/.dxh/repos/) without spawning git.
+// Keys on the .git file's mtime+size so path reuse after GC immediately reflects the new repo.
 func resolveOutsideForkTab(wtRoot string) string {
+	gitFile := filepath.Join(wtRoot, ".git")
+	st, err := os.Stat(gitFile)
+	if err != nil || st.IsDir() {
+		return ""
+	}
+	cacheKey := fmt.Sprintf("%s\x00%d\x00%d", wtRoot, st.ModTime().UnixNano(), st.Size())
 	outsideWTPathCacheMu.RLock()
-	if cached, ok := outsideWTPathCache[wtRoot]; ok {
+	if cached, ok := outsideWTPathCache[cacheKey]; ok {
 		outsideWTPathCacheMu.RUnlock()
 		return cached
 	}
@@ -105,7 +136,7 @@ func resolveOutsideForkTab(wtRoot string) string {
 	if len(outsideWTPathCache) >= 512 {
 		clear(outsideWTPathCache)
 	}
-	outsideWTPathCache[wtRoot] = tab
+	outsideWTPathCache[cacheKey] = tab
 	outsideWTPathCacheMu.Unlock()
 	return tab
 }
@@ -356,6 +387,8 @@ func projectRootForTab(cwd string) string {
 		if tab := resolveOutsideForkTab(wtRoot); tab != "" {
 			return tab
 		}
+		// Never fall through to the legacy "/.dxh/worktrees" marker (which would return $HOME).
+		return wtRoot
 	}
 	for _, marker := range []string{
 		string(filepath.Separator) + ".claude" + string(filepath.Separator) + "worktrees",
