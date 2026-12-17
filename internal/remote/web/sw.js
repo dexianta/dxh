@@ -1,7 +1,7 @@
 // dxh remote PWA Service Worker
 // Network-first for app shell pages with bounded timeout + 5xx/offline fallback so Tailscale-direct
 // sessions still boot cleanly when the relay is temporarily unreachable.
-const CACHE_NAME = 'dxh-pwa-v43';
+const CACHE_NAME = 'dxh-pwa-v44';
 const SECONDARY_ASSETS = [
   '/manifest.webmanifest',
   '/jsqr.min.js',

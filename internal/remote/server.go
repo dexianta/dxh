@@ -152,6 +152,7 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
+	s.mux.HandleFunc("POST /api/hosts/status", s.handleHostsStatus)
 	s.mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
 	s.mux.HandleFunc("GET /sw.js", s.handleServiceWorker)
 	s.mux.HandleFunc("GET /jsqr.min.js", s.handleJsQR)
@@ -250,6 +251,87 @@ func (s *Server) handleHostCheck(w http.ResponseWriter, r *http.Request) {
 		"version":       core.Version,
 		"auth_required": s.cfg.HostToken != "",
 		"hmac_auth":     true,
+	})
+}
+
+type hostStatusQuery struct {
+	TunnelID string `json:"tunnel_id"`
+	Token    string `json:"token"`
+}
+
+type hostStatusRequest struct {
+	Hosts []hostStatusQuery `json:"hosts"`
+}
+
+type hostStatusResult struct {
+	TunnelID string `json:"tunnel_id"`
+	Status   string `json:"status"` // "online", "offline", "revoked", "invalid"
+	Online   bool   `json:"online"`
+	HostName string `json:"host_name,omitempty"`
+}
+
+const (
+	maxHostStatusBodyBytes = 16 << 10
+	maxHostStatusBatch     = 16
+)
+
+func (s *Server) handleHostsStatus(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxHostStatusBodyBytes)
+	var req hostStatusRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json body", http.StatusBadRequest)
+		return
+	}
+	if len(req.Hosts) > maxHostStatusBatch {
+		req.Hosts = req.Hosts[:maxHostStatusBatch]
+	}
+
+	results := make([]hostStatusResult, 0, len(req.Hosts))
+	s.mu.Lock()
+	for _, h := range req.Hosts {
+		tid := strings.TrimSpace(h.TunnelID)
+		if !ValidTunnelID(tid) {
+			results = append(results, hostStatusResult{
+				TunnelID: tid,
+				Status:   "invalid",
+				Online:   false,
+			})
+			continue
+		}
+		t, exists := s.tunnels[tid]
+		if !exists {
+			results = append(results, hostStatusResult{
+				TunnelID: tid,
+				Status:   "offline",
+				Online:   false,
+			})
+			continue
+		}
+		if !relaySecretMatches(t.clientSecret, strings.TrimSpace(h.Token)) {
+			results = append(results, hostStatusResult{
+				TunnelID: tid,
+				Status:   "revoked",
+				Online:   false,
+			})
+			continue
+		}
+		status := "offline"
+		if t.hostOnline {
+			status = "online"
+		}
+		results = append(results, hostStatusResult{
+			TunnelID: tid,
+			Status:   status,
+			Online:   t.hostOnline,
+			HostName: t.hostName,
+		})
+	}
+	s.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"results": results,
 	})
 }
 
@@ -352,8 +434,8 @@ func (s *Server) pageCSP(r *http.Request) string {
 		// Older Safari doesn't treat ws(s): as covered by 'self'.
 		connect += " wss://" + host + " ws://" + host
 	}
-	// Allow direct Tailscale MagicDNS WSS connections for Tailscale-first routing.
-	connect += " wss://*.ts.net:* wss://*.ts.net"
+	// Allow direct Tailscale MagicDNS WSS and HTTPS health probes for Tailscale-first routing.
+	connect += " wss://*.ts.net:* wss://*.ts.net https://*.ts.net:* https://*.ts.net"
 	// 'self' covers the page's own script files (the QR scanner loads /jsqr.min.js on demand);
 	// inline scripts are allowed only by hash.
 	scripts := "'self'"

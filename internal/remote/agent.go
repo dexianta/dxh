@@ -619,6 +619,8 @@ func (a *Agent) runOneConnection() (bool, error) {
 	go func() {
 		defer close(writerDone)
 		defer sendQ.Close()
+		pingTicker := time.NewTicker(30 * time.Second)
+		defer pingTicker.Stop()
 		for {
 			select {
 			case <-revokeCh:
@@ -651,6 +653,14 @@ func (a *Agent) runOneConnection() (bool, error) {
 				connCancel()
 				return
 			case <-sendQ.Notify():
+			case <-pingTicker.C:
+				pctx, pcancel := context.WithTimeout(connCtx, 10*time.Second)
+				err := conn.Ping(pctx)
+				pcancel()
+				if err != nil {
+					connCancel()
+					return
+				}
 			}
 		}
 	}()

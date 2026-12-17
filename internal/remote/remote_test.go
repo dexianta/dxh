@@ -1360,3 +1360,115 @@ func TestRemoteCreateTaskPromptsAndCreatesMissingFolder(t *testing.T) {
 		}
 	}
 }
+
+func TestHostsStatusAPIAndMobileHostUI(t *testing.T) {
+	srv := NewServer(ServerConfig{DisconnectGrace: 2 * time.Minute})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Register two hosts: one stays online, one drops into disconnect grace (offline).
+	onlineSecret := "online-raw-secret-123456"
+	offlineSecret := "offline-raw-secret-123456"
+
+	q1 := newBoundedQueue(16, 64<<10)
+	_, c1 := context.WithCancel(context.Background())
+	t1, _, err := srv.registerHost(HostEnvelope{
+		Type:            "register",
+		TunnelID:        "host-online-1",
+		ClientSecret:    DeriveRelayAuthToken(onlineSecret),
+		ReconnectSecret: "reconn-1",
+		HostName:        "dexians-Mac-Mini.local",
+	}, ts.URL, q1, c1)
+	if err != nil {
+		t.Fatalf("register online host: %v", err)
+	}
+
+	q2 := newBoundedQueue(16, 64<<10)
+	_, c2 := context.WithCancel(context.Background())
+	t2, _, err := srv.registerHost(HostEnvelope{
+		Type:            "register",
+		TunnelID:        "host-offline-2",
+		ClientSecret:    DeriveRelayAuthToken(offlineSecret),
+		ReconnectSecret: "reconn-2",
+		HostName:        "macbook-pro.local",
+	}, ts.URL, q2, c2)
+	if err != nil {
+		t.Fatalf("register offline host: %v", err)
+	}
+	srv.markHostOffline(t2.id, q2)
+
+	body := map[string]any{
+		"hosts": []map[string]string{
+			{"tunnel_id": t1.id, "token": DeriveRelayAuthToken(onlineSecret)},
+			{"tunnel_id": t2.id, "token": DeriveRelayAuthToken(offlineSecret)},
+			{"tunnel_id": t1.id, "token": "wrong-token"},
+			{"tunnel_id": "unknown-tunnel-99", "token": "any-token"},
+			{"tunnel_id": "bad id!", "token": "any-token"},
+		},
+	}
+	rawReq, _ := json.Marshal(body)
+	resp, err := http.Post(ts.URL+"/api/hosts/status", "application/json", strings.NewReader(string(rawReq)))
+	if err != nil {
+		t.Fatalf("POST /api/hosts/status: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d, want 200", resp.StatusCode)
+	}
+	var out struct {
+		Results []hostStatusResult `json:"results"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(out.Results) != 5 {
+		t.Fatalf("got %d results, want 5: %+v", len(out.Results), out.Results)
+	}
+	if out.Results[0].Status != "online" || !out.Results[0].Online || out.Results[0].HostName != "dexians-Mac-Mini.local" {
+		t.Fatalf("result[0] = %+v, want online with host_name", out.Results[0])
+	}
+	if out.Results[1].Status != "offline" || out.Results[1].Online || out.Results[1].HostName != "macbook-pro.local" {
+		t.Fatalf("result[1] = %+v, want offline with host_name", out.Results[1])
+	}
+	if out.Results[2].Status != "revoked" || out.Results[2].Online || out.Results[2].HostName != "" {
+		t.Fatalf("result[2] = %+v, want revoked without leaking host_name", out.Results[2])
+	}
+	if out.Results[3].Status != "offline" || out.Results[3].Online {
+		t.Fatalf("result[3] = %+v, want offline for unknown tunnel", out.Results[3])
+	}
+	if out.Results[4].Status != "invalid" || out.Results[4].Online {
+		t.Fatalf("result[4] = %+v, want invalid for malformed tunnel id", out.Results[4])
+	}
+
+	// Bad JSON body returns 400.
+	badResp, err := http.Post(ts.URL+"/api/hosts/status", "application/json", strings.NewReader("{bad"))
+	if err != nil {
+		t.Fatalf("POST bad json: %v", err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad json status=%d, want 400", badResp.StatusCode)
+	}
+
+	// Mobile PWA shell includes prominent host bar, drawer host card, status probing, and flight-mode reconnect guards.
+	rawHTML, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	html := string(rawHTML)
+	for _, needle := range []string{
+		`id="hostBar"`,
+		`id="drawerHostCard"`,
+		`id="btnCheckHosts"`,
+		`/api/hosts/status`,
+		`forceDropSocket`,
+		`forceReconnectNow`,
+		`relayConnectTimer`,
+		`window.addEventListener('offline'`,
+	} {
+		if !strings.Contains(html, needle) {
+			t.Fatalf("expected mobile UI index.html to contain %q", needle)
+		}
+	}
+}

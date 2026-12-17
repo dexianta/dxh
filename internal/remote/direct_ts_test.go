@@ -204,7 +204,30 @@ func TestDirectTailscaleTLSAndRelayIndependence(t *testing.T) {
 		return len(e.PinnedFolders) == 1 && e.PinnedFolders[0] == root
 	})
 
-	// 5. Rotating the link revokes active direct clients and rejects the old secret.
+	// 5. Direct /healthz returns CORS header only for allowed origins.
+	reqAllowed, _ := http.NewRequest(http.MethodGet, directURL+"/healthz", nil)
+	reqAllowed.Header.Set("Origin", directURL)
+	respAllowed, err := insecureClient.Do(reqAllowed)
+	if err != nil {
+		t.Fatalf("GET direct /healthz (allowed origin): %v", err)
+	}
+	respAllowed.Body.Close()
+	if got := respAllowed.Header.Get("Access-Control-Allow-Origin"); got != directURL {
+		t.Fatalf("allowed origin ACAO = %q, want %q", got, directURL)
+	}
+
+	reqDenied, _ := http.NewRequest(http.MethodGet, directURL+"/healthz", nil)
+	reqDenied.Header.Set("Origin", "https://evil.example.com")
+	respDenied, err := insecureClient.Do(reqDenied)
+	if err != nil {
+		t.Fatalf("GET direct /healthz (denied origin): %v", err)
+	}
+	respDenied.Body.Close()
+	if got := respDenied.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("disallowed origin ACAO = %q, want empty", got)
+	}
+
+	// 6. Rotating the link revokes active direct clients and rejects the old secret.
 	if _, err := agent.Rotate(); err != nil {
 		t.Fatalf("rotate: %v", err)
 	}

@@ -253,6 +253,80 @@ html.kb-open .composer-wrap {
   background: color-mix(in srgb, var(--red) 16%, var(--surface));
   color: var(--red);
 }
+.host-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 5px 12px;
+  background: color-mix(in srgb, var(--surface-2) 65%, var(--surface));
+  border: none; border-bottom: 1px solid var(--border);
+  color: var(--text); cursor: pointer; text-align: left;
+  flex-shrink: 0; min-height: 30px;
+  transition: background 120ms ease;
+}
+.host-bar:active { background: var(--surface-2); }
+.host-bar.state-warn {
+  background: color-mix(in srgb, var(--amber) 11%, var(--surface));
+  border-bottom-color: color-mix(in srgb, var(--amber) 35%, var(--border));
+}
+.host-bar.state-down {
+  background: color-mix(in srgb, var(--red) 12%, var(--surface));
+  border-bottom-color: color-mix(in srgb, var(--red) 38%, var(--border));
+}
+.host-bar-left {
+  display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1;
+}
+.host-bar-name {
+  font-size: 12.5px; font-weight: 700; color: var(--bright);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+.host-bar-state {
+  font-size: 11px; font-weight: 650; line-height: 16px;
+  padding: 0 7px; border-radius: 99px; flex-shrink: 0; white-space: nowrap;
+  background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+}
+.host-bar-state.direct {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--green) 38%, var(--border));
+}
+.host-bar-state.relay {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
+}
+.host-bar-state.warn {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--amber) 40%, var(--border));
+}
+.host-bar-state.down {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--red) 42%, var(--border));
+}
+.host-bar-right {
+  display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+  font-size: 11.5px; font-weight: 600; color: var(--muted); white-space: nowrap;
+}
+.host-dot {
+  width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; display: inline-block;
+  background: var(--dim);
+}
+.host-dot.up {
+  background: var(--green);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 22%, transparent);
+}
+.host-dot.connecting {
+  background: var(--amber);
+  animation: host-pulse 1.3s ease-in-out infinite;
+}
+.host-dot.down {
+  background: var(--red);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--red) 20%, transparent);
+}
+@keyframes host-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.85); }
+}
 .banner-btn {
   padding: 3px 10px; border-radius: 99px;
   border: 1px solid currentColor; background: transparent; color: inherit;
@@ -939,18 +1013,55 @@ html.kb-open .composer-wrap {
   display: flex; flex-direction: column; min-width: 0; gap: 2px;
 }
 .brand { font-weight: 800; color: var(--cmd); letter-spacing: 0.3px; white-space: nowrap; line-height: 1.15; }
-.drawer-host-row {
-  display: flex; align-items: center; gap: 5px; min-width: 0;
-  font-size: 11.5px; color: var(--muted); line-height: 1.2;
+.drawer-host-card {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 10px 12px 2px; padding: 9px 11px;
+  border-radius: 10px; border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--text);
+  cursor: pointer; text-align: left; flex-shrink: 0;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.drawer-host-card:active { opacity: 0.85; }
+.drawer-host-card.state-up {
+  border-color: color-mix(in srgb, var(--green) 36%, var(--border));
+}
+.drawer-host-card.state-warn {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
+  background: color-mix(in srgb, var(--amber) 10%, var(--surface-2));
+}
+.drawer-host-card.state-down {
+  border-color: color-mix(in srgb, var(--red) 48%, var(--border));
+  background: color-mix(in srgb, var(--red) 10%, var(--surface-2));
+}
+.drawer-host-main {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1;
+}
+.drawer-host-top {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
 }
 #hostLabel {
+  font-size: 13.5px; font-weight: 700; color: var(--bright);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
 }
+.drawer-host-sub {
+  display: flex; align-items: center; gap: 6px; padding-left: 15px;
+  font-size: 11.5px; color: var(--muted); line-height: 1.25;
+}
 .route-tag {
-  font-size: 11px; font-weight: 600; white-space: nowrap; flex-shrink: 0;
-  color: var(--dim);
+  font-size: 11px; font-weight: 650; white-space: nowrap; flex-shrink: 0;
+  color: var(--muted);
 }
 .route-tag.direct { color: var(--green); }
+.route-tag.relay { color: var(--accent); }
+.route-tag.warn { color: var(--amber); }
+.route-tag.down { color: var(--red); }
+.drawer-host-switch {
+  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
+  font-size: 11.5px; font-weight: 650; color: var(--accent);
+  padding: 3px 8px; border-radius: 99px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+}
 .drawer-tools {
   padding: 10px 12px 8px; display: flex; gap: 8px; align-items: center;
 }
@@ -1028,26 +1139,79 @@ html.kb-open .composer-wrap {
 }
 .drawer-foot-btn:active { opacity: 0.75; }
 .host-list {
-  display: flex; flex-direction: column; gap: 6px;
-  max-height: 200px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 7px;
+  max-height: 260px; overflow-y: auto;
 }
+.host-list-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.host-list-head-left {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+}
+.host-summary-pill {
+  font-size: 11px; font-weight: 650; color: var(--muted);
+  padding: 1px 7px; border-radius: 99px;
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.host-check-btn {
+  padding: 3px 9px; border-radius: 99px;
+  border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--text); font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.host-check-btn:disabled { opacity: 0.55; cursor: default; }
+.host-check-btn:active { opacity: 0.75; }
 .host-row {
   display: flex; align-items: center; gap: 8px;
   padding: 9px 11px; border-radius: 10px;
   border: 1px solid var(--border); background: var(--surface-2);
 }
 .host-row.active { border-color: var(--accent); }
+.host-row.down { opacity: 0.84; }
 .host-pick {
   flex: 1; min-width: 0; text-align: left; background: none; border: none;
-  padding: 0; cursor: pointer; display: flex; flex-direction: column; gap: 2px;
+  padding: 0; cursor: pointer; display: flex; flex-direction: column; gap: 3px;
 }
-.host-pick-name { font-weight: 650; color: var(--bright); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.host-pick-meta { font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
+.host-pick-top {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+}
+.host-pick-name { font-weight: 700; color: var(--bright); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.host-cur-tag {
+  font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.2px;
+  padding: 1px 6px; border-radius: 99px; flex-shrink: 0;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border));
+}
+.host-status-pill {
+  margin-left: auto; flex-shrink: 0;
+  font-size: 11px; font-weight: 650; line-height: 16px;
+  padding: 1px 7px; border-radius: 99px;
+  background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+}
+.host-status-pill.up {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--green) 38%, var(--border));
+}
+.host-status-pill.connecting {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--amber) 40%, var(--border));
+}
+.host-status-pill.down {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--red) 42%, var(--border));
+}
+.host-pick-meta { font-size: 11.5px; color: var(--muted); font-family: var(--mono); padding-left: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host-del {
   background: none; border: none; color: var(--muted); cursor: pointer;
-  padding: 4px 6px; border-radius: 6px; font-size: 13px;
+  padding: 4px 6px; border-radius: 6px; font-size: 13px; flex-shrink: 0;
 }
 .host-del:active { color: var(--red); }
+.sheet-divider {
+  border-top: 1px solid var(--border); padding-top: 10px;
+  display: flex; flex-direction: column; gap: 10px;
+}
 .pwa-tip {
   font-size: 12.5px; color: var(--muted); line-height: 1.45;
   padding: 10px 12px; border-radius: 10px;
@@ -1398,7 +1562,7 @@ html.kb-open .composer-wrap {
 
 @media (prefers-reduced-motion: reduce) {
   .topbar.working::after, .turn.active.running::before,
-  .dot.run::after, .live-dot::after, .spinner, .run-star,
+  .dot.run::after, .live-dot::after, .host-dot.connecting, .spinner, .run-star,
   .shimmer-text, .tool-running, .stream-cursor, .input-card {
     animation: none !important;
   }
@@ -1441,6 +1605,15 @@ html.kb-open .composer-wrap {
       <svg class="px-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M7 1h2v2h2V2h2v2h-1v2h2v2h-2v2h1v2h-2v-1H9v2H7v-2H5v1H3v-2h1v-2H2V6h2V4H3V2h2v1h2V1zm0 5v4h2V6H7z"/></svg>
     </button>
   </header>
+
+  <button class="host-bar" id="hostBar" type="button" title="Switch host or check host status">
+    <span class="host-bar-left">
+      <span class="host-dot" id="hostBarDot" aria-hidden="true"></span>
+      <span class="host-bar-name" id="hostBarName">No host</span>
+      <span class="host-bar-state" id="hostBarState">Not connected</span>
+    </span>
+    <span class="host-bar-right" id="hostBarRight">⇄ Hosts</span>
+  </button>
 
   <div class="conn-banner" id="connBanner" style="display:none"></div>
   <div class="attn-bar" id="attnBar" style="display:none" role="button" tabindex="0"></div>
@@ -1514,10 +1687,6 @@ html.kb-open .composer-wrap {
   <div class="drawer-head">
     <div class="drawer-brand-col">
       <span class="brand">◈ DXH</span>
-      <div class="drawer-host-row">
-        <span id="hostLabel"></span>
-        <span class="route-tag" id="routePill" style="display:none"></span>
-      </div>
     </div>
     <div style="display:flex;gap:6px;flex-shrink:0">
       <button class="icon-btn" id="btnRefresh" title="Refresh sessions" aria-label="Refresh sessions">
@@ -1531,6 +1700,18 @@ html.kb-open .composer-wrap {
       </button>
     </div>
   </div>
+  <button class="drawer-host-card" id="drawerHostCard" type="button" title="Switch host or check host status">
+    <span class="drawer-host-main">
+      <span class="drawer-host-top">
+        <span class="host-dot" id="drawerHostDot" aria-hidden="true"></span>
+        <span id="hostLabel">No host</span>
+      </span>
+      <span class="drawer-host-sub">
+        <span class="route-tag" id="routePill">Not connected</span>
+      </span>
+    </span>
+    <span class="drawer-host-switch" id="drawerHostSwitch">⇄ Switch</span>
+  </button>
   <div class="drawer-tools">
     <input id="sessFilter" type="search" placeholder="Filter sessions or folders…">
   </div>
@@ -1634,25 +1815,33 @@ html.kb-open .composer-wrap {
 </section>
 
 <section class="sheet" id="connectSheet">
-  <h3>Connect to dxh</h3>
-  <div style="display:flex;gap:8px">
-    <button class="opt-btn primary" id="btnConnectScan" type="button" style="flex:1;text-align:center">📷 Scan QR Code</button>
-    <button class="opt-btn" id="btnPasteLink" type="button">Paste link</button>
-  </div>
-  <div class="field">
-    <label>Remote Control Link</label>
-    <input id="connectUrlInput" type="url" autocomplete="off" autocapitalize="off" spellcheck="false"
-           placeholder="Paste /remote-control link (…/r/id#secret)">
-  </div>
+  <h3>Hosts &amp; Connection</h3>
   <div id="savedHostsWrap" class="field" style="display:none">
-    <label>Saved Hosts</label>
+    <div class="host-list-head">
+      <div class="host-list-head-left">
+        <label style="margin:0">Saved Hosts</label>
+        <span class="host-summary-pill" id="savedHostsSummary" style="display:none"></span>
+      </div>
+      <button class="host-check-btn" id="btnCheckHosts" type="button">↻ Check status</button>
+    </div>
     <div class="host-list" id="savedHostsList"></div>
+  </div>
+  <div class="sheet-divider" id="connectNewSection">
+    <div style="display:flex;gap:8px">
+      <button class="opt-btn primary" id="btnConnectScan" type="button" style="flex:1;text-align:center">📷 Scan QR Code</button>
+      <button class="opt-btn" id="btnPasteLink" type="button">Paste link</button>
+    </div>
+    <div class="field">
+      <label>Remote Control Link</label>
+      <input id="connectUrlInput" type="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+             placeholder="Paste /remote-control link (…/r/id#secret)">
+    </div>
   </div>
   <div id="iosInstallTip" class="pwa-tip" style="display:none">
     <strong>iPhone / iPad PWA:</strong> tap <strong>Share → Add to Home Screen</strong>, then open the installed app and tap <strong>📷 Scan QR</strong> to connect directly inside fullscreen mode.
   </div>
   <div style="display:flex;gap:8px;justify-content:flex-end">
-    <button class="opt-btn" id="btnCancelConnect" type="button">Cancel</button>
+    <button class="opt-btn" id="btnCancelConnect" type="button">Close</button>
     <button class="opt-btn primary" id="btnDoConnect" type="button">Connect</button>
   </div>
 </section>
@@ -1904,9 +2093,15 @@ html.kb-open .composer-wrap {
     connected: false,
     hostOnline: false,
     revoked: false,
-    hostName: '',
+    netOffline: typeof navigator !== 'undefined' && navigator.onLine === false,
+    wsDialStartedAt: 0,
+    lastHiddenAt: 0,
+    hostName: (initialSavedHost && initialSavedHost.hostName) || '',
     directUrl: initialDirectUrl,
     connRoute: '',
+    hostHealth: {},
+    hostProbeInFlight: false,
+    hostProbeAt: 0,
     e2eEnabled: false,
     pendingPrompt: null,
     directSkipUntil: 0,
@@ -2159,13 +2354,20 @@ html.kb-open .composer-wrap {
     if (b) b.onclick = () => { try { location.replace(href); } catch (_) {} };
   }
 
-  function setBanner(msg, isErr, showSwitch) {
+  function setBanner(msg, isErr, showSwitch, showReconnect) {
     if (!msg) { elBanner.style.display = 'none'; elBanner.innerHTML = ''; return; }
     elBanner.className = 'conn-banner' + (isErr ? ' err' : '');
-    elBanner.innerHTML = `<span>${esc(msg)}</span>` + (showSwitch
-      ? `<button class="banner-btn" id="btnBannerScan" type="button">📷 Scan QR</button><button class="banner-btn" id="btnBannerSwitch" type="button">Switch link</button>`
-      : '');
+    let btns = '';
+    if (showReconnect && !state.revoked && tunnelId && secret) {
+      btns += `<button class="banner-btn" id="btnBannerReconnect" type="button">↻ Reconnect</button>`;
+    }
+    if (showSwitch) {
+      btns += `<button class="banner-btn" id="btnBannerSwitch" type="button">⇄ Hosts</button><button class="banner-btn" id="btnBannerScan" type="button">📷 Scan QR</button>`;
+    }
+    elBanner.innerHTML = `<span>${esc(msg)}</span>` + btns;
     elBanner.style.display = 'flex';
+    const br = $('btnBannerReconnect');
+    if (br) br.onclick = () => forceReconnectNow('Reconnecting…');
     const bs = $('btnBannerScan');
     if (bs) bs.onclick = () => openQRScanner();
     const b = $('btnBannerSwitch');
@@ -2299,6 +2501,11 @@ html.kb-open .composer-wrap {
 
   let heartbeatTimer = null;
   let pongDeadlineTimer = null;
+  let relayConnectTimer = null;
+  function clearRelayConnectTimer() {
+    clearTimeout(relayConnectTimer);
+    relayConnectTimer = null;
+  }
   function stopHeartbeat() {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
@@ -2309,14 +2516,85 @@ html.kb-open .composer-wrap {
     clearTimeout(pongDeadlineTimer);
     pongDeadlineTimer = null;
   }
+  // Immediately detach a dead or hung WebSocket without waiting for mobile browsers'
+  // slow TCP FIN / CLOSING onclose callbacks (common after flight mode / network switches).
+  function forceDropSocket(ws, opts) {
+    const o = opts || {};
+    clearTimeout(directFallbackTimer);
+    directFallbackTimer = null;
+    clearRelayConnectTimer();
+    stopHeartbeat();
+    clearDirectProbe();
+    const target = ws || state.ws;
+    if (target) {
+      if (state.ws === target) {
+        state.ws = null;
+      }
+      target.onopen = null;
+      target.onmessage = null;
+      target.onerror = null;
+      target.onclose = null;
+      try { target.close(); } catch (_) {}
+    }
+    const wasConnected = state.connected;
+    state.connected = false;
+    state.connRoute = '';
+    state.wsDialStartedAt = 0;
+    if (wasConnected && !o.quiet) {
+      restorePendingPrompt('Connection dropped before prompt was acknowledged — draft restored');
+      state.pendingNoteSave = null;
+      if (state.pendingCreateTask) {
+        state.pendingCreateTask = null;
+        if (elNew.classList.contains('open')) {
+          showNewSheetError('Connection lost — try again when reconnected');
+        } else {
+          syncNewSheetUI();
+        }
+      }
+    }
+    updateHostUI();
+    updateComposerState();
+  }
+  function forceReconnectNow(toastMsg) {
+    if (state.revoked || !tunnelId || !secret) {
+      openConnectSheet();
+      return;
+    }
+    state.netOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    state.reconnectAttempt = 0;
+    state.directSkipUntil = 0;
+    state.hostGone = false;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    forceDropSocket(state.ws, { quiet: true });
+    if (toastMsg) showToast(toastMsg);
+    connect();
+  }
   function sendPingProbe(timeoutMs) {
-    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
     const ws = state.ws;
-    try { ws.send(JSON.stringify({ type: 'ping' })); } catch (_) { return; }
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      if (state.connected && !state.revoked) {
+        forceDropSocket(ws);
+        state.directSkipUntil = 0;
+        connect();
+      }
+      return;
+    }
+    try {
+      ws.send(JSON.stringify({ type: 'ping' }));
+    } catch (_) {
+      forceDropSocket(ws);
+      state.directSkipUntil = 0;
+      connect();
+      return;
+    }
     clearTimeout(pongDeadlineTimer);
     pongDeadlineTimer = setTimeout(() => {
       if (state.ws === ws) {
-        try { ws.close(); } catch (_) {}
+        forceDropSocket(ws);
+        state.directSkipUntil = 0;
+        state.reconnectAttempt = 0;
+        connect();
       }
     }, timeoutMs || 10000);
   }
@@ -2383,19 +2661,276 @@ html.kb-open .composer-wrap {
     }
   }
 
+  function formatHostName(rawName, tid) {
+    const clean = String(rawName || '').trim();
+    if (clean) {
+      const stripped = clean.replace(/\.local\.?$/i, '');
+      return stripped || clean;
+    }
+    if (tid) return 'Host ' + tid.slice(0, 8);
+    return 'No host';
+  }
+
+  function getCurrentHostStatus() {
+    if (!tunnelId || !secret) {
+      return { status: 'none', dotCls: '', stateText: 'Not paired', stateCls: '', barCls: '', cardCls: '' };
+    }
+    if (state.netOffline) {
+      return { status: 'offline', dotCls: 'down', stateText: 'Phone offline', stateCls: 'down', barCls: 'state-down', cardCls: 'state-down' };
+    }
+    if (state.revoked) {
+      return { status: 'revoked', dotCls: 'down', stateText: 'Link revoked', stateCls: 'down', barCls: 'state-down', cardCls: 'state-down' };
+    }
+    if (state.connected && state.hostOnline) {
+      const isDirect = state.connRoute === 'direct';
+      return {
+        status: 'online',
+        dotCls: 'up',
+        stateText: isDirect ? 'Direct' : 'Relay',
+        stateCls: isDirect ? 'direct' : 'relay',
+        barCls: '',
+        cardCls: 'state-up',
+      };
+    }
+    if (state.connected && !state.hostOnline) {
+      return { status: 'offline', dotCls: 'down', stateText: 'Host down', stateCls: 'down', barCls: 'state-down', cardCls: 'state-down' };
+    }
+    if (state.hostGone) {
+      return { status: 'offline', dotCls: 'down', stateText: 'Host down', stateCls: 'down', barCls: 'state-down', cardCls: 'state-down' };
+    }
+    return {
+      status: 'connecting',
+      dotCls: 'connecting',
+      stateText: state.reconnectAttempt > 0 ? 'Reconnecting…' : 'Connecting…',
+      stateCls: 'warn',
+      barCls: 'state-warn',
+      cardCls: 'state-warn',
+    };
+  }
+
+  function getHostEffectiveStatus(h) {
+    if (!h || !h.tunnelId) return { status: 'unknown', route: '' };
+    if (h.tunnelId === tunnelId) {
+      const cur = getCurrentHostStatus();
+      return {
+        status: cur.status,
+        route: state.connected && state.hostOnline ? state.connRoute : '',
+        label: cur.stateText,
+      };
+    }
+    const info = state.hostHealth[h.tunnelId];
+    if (!info) return { status: state.hostProbeInFlight ? 'checking' : 'unknown', route: '' };
+    return info;
+  }
+
+  function getSavedHostsSummary() {
+    const hosts = loadSavedHosts();
+    let up = 0;
+    let known = 0;
+    for (const h of hosts) {
+      const eff = getHostEffectiveStatus(h);
+      if (eff.status === 'online') { up++; known++; }
+      else if (eff.status === 'offline' || eff.status === 'revoked') { known++; }
+    }
+    return { total: hosts.length, up, known };
+  }
+
+  function updateHostUI() {
+    const cur = getCurrentHostStatus();
+    const rawName = state.hostName || ((loadSavedHosts().find(h => h.tunnelId === tunnelId) || {}).hostName) || '';
+    const displayName = formatHostName(rawName, tunnelId);
+    const summary = getSavedHostsSummary();
+
+    const bar = $('hostBar');
+    if (bar) {
+      bar.className = 'host-bar' + (cur.barCls ? ' ' + cur.barCls : '');
+      bar.title = (rawName || displayName) + ' — tap to switch host or check status';
+    }
+    const barDot = $('hostBarDot');
+    if (barDot) barDot.className = 'host-dot' + (cur.dotCls ? ' ' + cur.dotCls : '');
+    const barName = $('hostBarName');
+    if (barName) barName.textContent = displayName;
+    const barState = $('hostBarState');
+    if (barState) {
+      barState.className = 'host-bar-state' + (cur.stateCls ? ' ' + cur.stateCls : '');
+      barState.textContent = cur.stateText;
+    }
+    const barRight = $('hostBarRight');
+    if (barRight) {
+      if (summary.total > 1 && summary.known > 0) {
+        barRight.textContent = `${summary.up}/${summary.total} up ▾`;
+      } else if (summary.total > 1) {
+        barRight.textContent = `${summary.total} hosts ▾`;
+      } else {
+        barRight.textContent = '⇄ Hosts';
+      }
+    }
+
+    const card = $('drawerHostCard');
+    if (card) {
+      card.className = 'drawer-host-card' + (cur.cardCls ? ' ' + cur.cardCls : '');
+      card.title = rawName || displayName;
+    }
+    const cardDot = $('drawerHostDot');
+    if (cardDot) cardDot.className = 'host-dot' + (cur.dotCls ? ' ' + cur.dotCls : '');
+    const hostEl = $('hostLabel');
+    if (hostEl) hostEl.textContent = displayName;
+    const pill = $('routePill');
+    if (pill) {
+      pill.style.display = 'inline';
+      pill.className = 'route-tag' + (cur.stateCls ? ' ' + cur.stateCls : '');
+      let sub = cur.stateText;
+      if (cur.status === 'online') {
+        sub = cur.stateText === 'Direct' ? 'Up · Direct (Tailscale)' : 'Up · Relay';
+      }
+      pill.textContent = sub;
+      pill.title = cur.stateText === 'Direct' ? 'Connected directly over Tailscale' : (cur.stateText === 'Relay' ? 'Connected via relay server' : cur.stateText);
+    }
+    const sw = $('drawerHostSwitch');
+    if (sw) {
+      sw.textContent = (summary.total > 1 && summary.known > 0)
+        ? `${summary.up}/${summary.total} up ⇄`
+        : '⇄ Switch';
+    }
+    if (elConnect && elConnect.classList.contains('open')) {
+      renderSavedHosts();
+    }
+  }
+
   function updateRouteUI() {
-    const el = $('routePill');
-    if (!el) return;
-    if (!state.connected || !state.connRoute) {
-      el.style.display = 'none';
+    updateHostUI();
+  }
+
+  let hostProbeSeq = 0;
+  async function probeDirectHealth(directUrl, timeoutMs) {
+    const clean = String(directUrl || '').trim().replace(/\/+$/, '');
+    if (!clean) return false;
+    try {
+      const u = new URL(clean);
+      if (location.protocol === 'https:' && u.protocol === 'http:') return false;
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs || 2200) : null;
+      const resp = await fetch(`${u.origin}/healthz`, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      return !!(resp && resp.ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function probeSavedHosts(opts) {
+    const o = opts || {};
+    const hosts = loadSavedHosts();
+    if (hosts.length === 0) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      state.netOffline = true;
+      updateHostUI();
       return;
     }
-    el.style.display = 'inline';
-    const isDirect = state.connRoute === 'direct';
-    el.className = 'route-tag' + (isDirect ? ' direct' : '');
-    const sep = state.hostName ? '· ' : '';
-    el.textContent = sep + (isDirect ? 'Direct' : 'Relay');
-    el.title = isDirect ? 'Connected directly over Tailscale' : 'Connected via relay server';
+    const seq = ++hostProbeSeq;
+    state.hostProbeInFlight = true;
+    const btn = $('btnCheckHosts');
+    if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+    if (!o.silent) renderSavedHosts();
+
+    let relayOk = false;
+    const relayResults = new Map();
+    try {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
+      const resp = await fetch('/api/hosts/status', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hosts: hosts.map(h => ({
+            tunnel_id: h.tunnelId,
+            token: deriveRelayAuthToken(h.secret),
+          })),
+        }),
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (resp && resp.ok) {
+        const data = await resp.json();
+        if (data && Array.isArray(data.results)) {
+          relayOk = true;
+          for (const item of data.results) {
+            if (item && item.tunnel_id) relayResults.set(item.tunnel_id, item);
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (seq !== hostProbeSeq) return;
+
+    const now = Date.now();
+    const directCandidates = [];
+    let hostsModified = false;
+    const savedCopy = loadSavedHosts();
+    for (const h of hosts) {
+      const r = relayResults.get(h.tunnelId);
+      if (relayOk && r) {
+        const prev = state.hostHealth[h.tunnelId] || {};
+        const status = r.status === 'online' ? 'online' : (r.status === 'revoked' ? 'revoked' : 'offline');
+        const hostName = r.host_name || h.hostName || prev.hostName || '';
+        state.hostHealth[h.tunnelId] = {
+          status,
+          route: status === 'online' ? 'relay' : '',
+          hostName,
+          checkedAt: now,
+        };
+        if (r.host_name && r.host_name !== h.hostName) {
+          const idx = savedCopy.findIndex(x => x.tunnelId === h.tunnelId);
+          if (idx >= 0) { savedCopy[idx].hostName = r.host_name; hostsModified = true; }
+        }
+        if (status === 'offline' && h.directUrl) {
+          directCandidates.push(h);
+        }
+      } else if (h.directUrl) {
+        directCandidates.push(h);
+      } else if (!relayOk) {
+        state.hostHealth[h.tunnelId] = {
+          status: 'unknown',
+          route: '',
+          hostName: h.hostName || '',
+          checkedAt: now,
+        };
+      }
+    }
+    if (hostsModified) writeSavedHosts(savedCopy);
+
+    if (directCandidates.length > 0) {
+      await Promise.all(directCandidates.map(async h => {
+        const up = await probeDirectHealth(h.directUrl, 2200);
+        if (seq !== hostProbeSeq) return;
+        if (up) {
+          state.hostHealth[h.tunnelId] = {
+            status: 'online',
+            route: 'direct',
+            hostName: h.hostName || '',
+            checkedAt: Date.now(),
+          };
+        } else if (!relayOk) {
+          state.hostHealth[h.tunnelId] = {
+            status: 'offline',
+            route: '',
+            hostName: h.hostName || '',
+            checkedAt: Date.now(),
+          };
+        }
+      }));
+    }
+
+    if (seq !== hostProbeSeq) return;
+    state.hostProbeInFlight = false;
+    state.hostProbeAt = Date.now();
+    if (btn) { btn.disabled = false; btn.textContent = '↻ Check status'; }
+    updateHostUI();
   }
 
   function buildDirectWSURL(baseUrl, tid) {
@@ -2414,16 +2949,7 @@ html.kb-open .composer-wrap {
   function switchConnection(newTid, newSec) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
-    clearTimeout(directFallbackTimer);
-    directFallbackTimer = null;
-    clearDirectProbe();
-    if (state.ws) {
-      const old = state.ws;
-      state.ws = null;
-      old.onclose = null;
-      old.onmessage = null;
-      try { old.close(); } catch (_) {}
-    }
+    forceDropSocket(state.ws, { quiet: true });
     tunnelId = newTid;
     secret = newSec;
     const saved = loadSavedHosts().find(h => h.tunnelId === tunnelId);
@@ -2431,12 +2957,12 @@ html.kb-open .composer-wrap {
     state.connected = false;
     state.hostOnline = false;
     state.revoked = false;
-    state.hostName = '';
-    $('hostLabel').textContent = '';
+    state.hostGone = false;
+    state.hostName = (saved && saved.hostName) || '';
     state.directUrl = (saved && saved.directUrl) || '';
     state.connRoute = '';
     state.directSkipUntil = 0;
-    updateRouteUI();
+    updateHostUI();
     state.sessions = [];
     state.folders = [];
     state.pinnedFolders = [];
@@ -2500,6 +3026,7 @@ html.kb-open .composer-wrap {
 
     ws.onclose = () => {
       if (state.ws !== ws) return;
+      clearRelayConnectTimer();
       stopHeartbeat();
       restorePendingPrompt('Connection dropped before prompt was acknowledged — draft restored');
       state.pendingNoteSave = null;
@@ -2517,9 +3044,16 @@ html.kb-open .composer-wrap {
       state.ws = null;
       state.connected = false;
       state.connRoute = '';
-      updateRouteUI();
+      state.wsDialStartedAt = 0;
+      updateHostUI();
       updateComposerState();
       if (state.revoked) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        state.netOffline = true;
+        updateHostUI();
+        setBanner('Phone is offline — will reconnect when back online', false, true, true);
+        return;
+      }
       // If a direct Tailscale connection just dropped (e.g. Tailscale toggled off),
       // skip direct briefly so the immediate reconnect falls straight over to the relay.
       // Conversely, if a relay connect failed before auth_ok, retry direct on next attempt!
@@ -2535,7 +3069,13 @@ html.kb-open .composer-wrap {
       const delay = droppedRoute === 'direct'
         ? 400
         : Math.min(cap, 700 * Math.pow(1.5, Math.min(state.reconnectAttempt, 8)));
-      setBanner(state.hostGone ? 'dxh is offline — reconnecting automatically…' : 'Disconnected — reconnecting…', false, state.hostGone || state.reconnectAttempt >= 3);
+      const hName = formatHostName(state.hostName, tunnelId);
+      setBanner(
+        state.hostGone ? `${hName} is down — reconnecting automatically…` : `Disconnected from ${hName} — reconnecting…`,
+        false,
+        state.hostGone || state.reconnectAttempt >= 2,
+        true
+      );
       reconnectTimer = setTimeout(connect, delay);
     };
   }
@@ -2543,14 +3083,36 @@ html.kb-open .composer-wrap {
   function connectRelay() {
     clearTimeout(directFallbackTimer);
     directFallbackTimer = null;
+    clearRelayConnectTimer();
     if (state.revoked || !tunnelId || !secret) return;
     if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsURL = `${proto}//${location.host}/ws/client?tunnel=${encodeURIComponent(tunnelId)}`;
-    const ws = new WebSocket(wsURL);
+    let ws;
+    try {
+      ws = new WebSocket(wsURL);
+    } catch (_) {
+      state.reconnectAttempt++;
+      reconnectTimer = setTimeout(connect, Math.min(8000, 1000 * state.reconnectAttempt));
+      return;
+    }
+    state.wsDialStartedAt = Date.now();
     attachActiveSocket(ws, 'relay');
+    updateHostUI();
+    // Guard against sockets wedged in CONNECTING or unauthenticated OPEN after flight mode / network switches.
+    relayConnectTimer = setTimeout(() => {
+      if (state.ws === ws && !state.connected && !state.revoked) {
+        forceDropSocket(ws, { quiet: true });
+        state.directSkipUntil = 0;
+        state.reconnectAttempt++;
+        const delay = Math.min(8000, 800 * Math.pow(1.5, Math.min(state.reconnectAttempt, 6)));
+        const hName = formatHostName(state.hostName, tunnelId);
+        setBanner(`Connection to ${hName} timed out — retrying…`, false, true, true);
+        reconnectTimer = setTimeout(connect, delay);
+      }
+    }, 8000);
     ws.onopen = () => {
       if (state.ws !== ws) return;
       ws.send(JSON.stringify({ type: 'auth', token: deriveRelayAuthToken(secret), e2e: hasWebCrypto(), task_id: state.selectedTaskId || '' }));
@@ -2562,19 +3124,35 @@ html.kb-open .composer-wrap {
     reconnectTimer = null;
     clearTimeout(directFallbackTimer);
     directFallbackTimer = null;
+    clearRelayConnectTimer();
     clearDirectProbe();
     if (state.revoked) return;
     if (!tunnelId || !secret) {
       setBanner('', false);
+      updateHostUI();
       $('sessTitle').textContent = 'dxh remote';
       $('sessSub').textContent = 'Paste a /remote-control link to connect';
       renderTimeline();
       return;
     }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      state.netOffline = true;
+      updateHostUI();
+      setBanner('Phone is offline — will reconnect when back online', false, true, true);
+      return;
+    }
+    state.netOffline = false;
     if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
-    setBanner(state.reconnectAttempt > 0 ? 'Reconnecting…' : 'Connecting…', false);
+    updateHostUI();
+    const hName = formatHostName(state.hostName, tunnelId);
+    setBanner(
+      state.reconnectAttempt > 0 ? `Reconnecting to ${hName}…` : `Connecting to ${hName}…`,
+      false,
+      state.reconnectAttempt >= 2,
+      state.reconnectAttempt > 0
+    );
 
     // Prioritize direct Tailscale WSS when known and not recently failed; fall back to relay quickly.
     const directWSURL = buildDirectWSURL(state.directUrl, tunnelId);
@@ -2590,6 +3168,7 @@ html.kb-open .composer-wrap {
       }
       state.ws = ws;
       state.connRoute = 'direct';
+      state.wsDialStartedAt = Date.now();
 
       const fallbackToRelay = () => {
         if (settled) return;
@@ -2736,24 +3315,34 @@ html.kb-open .composer-wrap {
   function handleMessage(msg) {
     switch (msg.type) {
       case 'auth_ok':
+        clearRelayConnectTimer();
         state.connected = true;
+        state.netOffline = false;
         state.e2eEnabled = !!(msg.e2e && state.connRoute === 'relay' && hasWebCrypto());
         state.reconnectAttempt = 0;
         state.hostGone = false;
-        state.hostName = msg.host_name || '';
+        state.hostName = msg.host_name || state.hostName || '';
         state.hostOnline = !!msg.online;
         startHeartbeat();
         upsertSavedHost(tunnelId, secret, state.hostName, state.directUrl);
-        $('hostLabel').textContent = state.hostName;
-        updateRouteUI();
+        state.hostHealth[tunnelId] = {
+          status: state.hostOnline ? 'online' : 'offline',
+          route: state.hostOnline ? state.connRoute : '',
+          hostName: state.hostName,
+          checkedAt: Date.now(),
+        };
+        updateHostUI();
         if (!state.hostOnline) {
-          setBanner('Waiting for local dxh host to come back online…', false, true);
+          setBanner(`Waiting for ${formatHostName(state.hostName, tunnelId)} to come back online…`, false, true, true);
         } else {
           setBanner('', false);
         }
         if (state.selectedTaskId) {
           state.pendingSelectTaskId = state.selectedTaskId;
           sendWS({ type: 'select_task', task_id: state.selectedTaskId });
+        }
+        if (loadSavedHosts().length > 1 && (Date.now() - state.hostProbeAt) > 30000) {
+          probeSavedHosts({ silent: true });
         }
         updateComposerState();
         break;
@@ -2771,28 +3360,38 @@ html.kb-open .composer-wrap {
       }
 
       case 'auth_err':
+        clearRelayConnectTimer();
         if (state.moving) break;
         if (isLinkGone(msg.error)) {
           state.revoked = true;
+          state.hostHealth[tunnelId] = { status: 'revoked', route: '', hostName: state.hostName, checkedAt: Date.now() };
           clearDirectProbe();
-          setBanner(msg.error || 'Invalid or expired remote link', true, true);
+          updateHostUI();
+          setBanner(msg.error || 'Invalid or expired remote link', true, true, false);
         } else {
           // Unknown tunnel: dxh is offline or restarting — keep retrying this link.
           state.hostGone = true;
-          setBanner('dxh is offline — reconnecting automatically…', false, true);
+          state.hostHealth[tunnelId] = { status: 'offline', route: '', hostName: state.hostName, checkedAt: Date.now() };
+          updateHostUI();
+          setBanner(`${formatHostName(state.hostName, tunnelId)} is down — reconnecting automatically…`, false, true, true);
         }
         break;
 
       case 'revoked':
+        clearRelayConnectTimer();
         if (state.moving) break;
         clearDirectProbe();
         if (isLinkGone(msg.reason)) {
           state.revoked = true;
-          setBanner(msg.reason || 'Remote session ended by host', true, true);
+          state.hostHealth[tunnelId] = { status: 'revoked', route: '', hostName: state.hostName, checkedAt: Date.now() };
+          updateHostUI();
+          setBanner(msg.reason || 'Remote session ended by host', true, true, false);
         } else {
           // e.g. "Host disconnected" after dxh was offline for a while: not the end.
           state.hostGone = true;
-          setBanner('dxh went offline — reconnecting automatically…', false, true);
+          state.hostHealth[tunnelId] = { status: 'offline', route: '', hostName: state.hostName, checkedAt: Date.now() };
+          updateHostUI();
+          setBanner(`${formatHostName(state.hostName, tunnelId)} went down — reconnecting automatically…`, false, true, true);
         }
         if (state.ws) try { state.ws.close(); } catch (_) {}
         break;
@@ -2801,13 +3400,19 @@ html.kb-open .composer-wrap {
         state.hostOnline = !!msg.online;
         if (msg.host_name) {
           state.hostName = msg.host_name;
-          $('hostLabel').textContent = state.hostName;
         }
+        state.hostHealth[tunnelId] = {
+          status: state.hostOnline ? 'online' : 'offline',
+          route: state.hostOnline ? state.connRoute : '',
+          hostName: state.hostName,
+          checkedAt: Date.now(),
+        };
+        updateHostUI();
         if (state.hostOnline) {
           setBanner('', false);
-          showToast('Host reconnected');
+          showToast(`${formatHostName(state.hostName, tunnelId)} is back online`);
         } else {
-          setBanner('Local dxh host temporarily offline — waiting for reconnect…', false);
+          setBanner(`${formatHostName(state.hostName, tunnelId)} is offline — waiting for reconnect…`, false, true, true);
         }
         updateComposerState();
         break;
@@ -2816,9 +3421,15 @@ html.kb-open .composer-wrap {
         state.hostOnline = true;
         if (msg.host_name) {
           state.hostName = msg.host_name;
-          $('hostLabel').textContent = state.hostName;
           upsertSavedHost(tunnelId, secret, state.hostName, msg.direct_url || state.directUrl);
         }
+        state.hostHealth[tunnelId] = {
+          status: 'online',
+          route: state.connRoute,
+          hostName: state.hostName,
+          checkedAt: Date.now(),
+        };
+        updateHostUI();
         if (msg.direct_url) learnDirectURL(msg.direct_url);
         if (Array.isArray(msg.sessions)) state.sessions = msg.sessions;
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
@@ -5453,20 +6064,66 @@ html.kb-open .composer-wrap {
     const hosts = loadSavedHosts();
     const wrap = $('savedHostsWrap');
     const list = $('savedHostsList');
+    const sumEl = $('savedHostsSummary');
+    const divEl = $('connectNewSection');
     if (hosts.length === 0) {
       wrap.style.display = 'none';
+      if (sumEl) sumEl.style.display = 'none';
+      if (divEl) divEl.classList.remove('sheet-divider');
       list.innerHTML = '';
       return;
     }
     wrap.style.display = 'flex';
+    if (divEl) divEl.classList.add('sheet-divider');
+    const summary = getSavedHostsSummary();
+    if (sumEl) {
+      if (summary.known > 0) {
+        sumEl.textContent = `${summary.up}/${summary.total} up`;
+        sumEl.style.display = 'inline';
+      } else if (state.hostProbeInFlight) {
+        sumEl.textContent = 'Checking…';
+        sumEl.style.display = 'inline';
+      } else {
+        sumEl.style.display = 'none';
+      }
+    }
     list.innerHTML = hosts.map(h => {
       const isCur = h.tunnelId === tunnelId;
-      const title = h.hostName || ('Host ' + h.tunnelId.slice(0, 8));
-      const meta = h.tunnelId.slice(0, 10) + (isCur ? ' · current' : '');
-      return `<div class="host-row${isCur ? ' active' : ''}">` +
+      const eff = getHostEffectiveStatus(h);
+      const title = formatHostName(h.hostName || (eff.hostName || ''), h.tunnelId);
+      let dotCls = '';
+      let pillCls = '';
+      let pillText = 'Unknown';
+      if (eff.status === 'online') {
+        dotCls = 'up';
+        pillCls = 'up';
+        pillText = eff.route === 'direct' ? 'Up · Direct' : (eff.route === 'relay' ? 'Up · Relay' : 'Up');
+      } else if (eff.status === 'connecting' || eff.status === 'checking') {
+        dotCls = 'connecting';
+        pillCls = 'connecting';
+        pillText = eff.status === 'checking' ? 'Checking…' : (eff.label || 'Connecting…');
+      } else if (eff.status === 'revoked') {
+        dotCls = 'down';
+        pillCls = 'down';
+        pillText = 'Revoked';
+      } else if (eff.status === 'offline') {
+        dotCls = 'down';
+        pillCls = 'down';
+        pillText = (isCur && state.netOffline) ? 'Phone offline' : 'Down';
+      }
+      const metaParts = [h.tunnelId.slice(0, 10)];
+      if (h.directUrl) metaParts.push('Tailscale');
+      if (isCur && eff.status !== 'online' && !state.revoked) metaParts.push('tap to reconnect');
+      const rowCls = 'host-row' + (isCur ? ' active' : '') + (eff.status === 'offline' || eff.status === 'revoked' ? ' down' : '');
+      return `<div class="${rowCls}">` +
         `<button class="host-pick" type="button" data-pick-host="${esc(h.tunnelId)}">` +
-        `<span class="host-pick-name">${esc(title)}</span>` +
-        `<span class="host-pick-meta">${esc(meta)}</span>` +
+        `<span class="host-pick-top">` +
+          `<span class="host-dot${dotCls ? ' ' + dotCls : ''}" aria-hidden="true"></span>` +
+          `<span class="host-pick-name">${esc(title)}</span>` +
+          (isCur ? `<span class="host-cur-tag">Active</span>` : '') +
+          `<span class="host-status-pill${pillCls ? ' ' + pillCls : ''}">${esc(pillText)}</span>` +
+        `</span>` +
+        `<span class="host-pick-meta">${esc(metaParts.join(' · '))}</span>` +
         `</button>` +
         `<button class="host-del" type="button" title="Remove" data-del-host="${esc(h.tunnelId)}">✕</button>` +
         `</div>`;
@@ -5475,15 +6132,24 @@ html.kb-open .composer-wrap {
       btn.onclick = () => {
         const picked = loadSavedHosts().find(x => x.tunnelId === btn.dataset.pickHost);
         if (!picked) return;
+        if (picked.tunnelId === tunnelId) {
+          closeOverlays();
+          if (!state.connected || !state.hostOnline) {
+            forceReconnectNow('Reconnecting to ' + formatHostName(picked.hostName, picked.tunnelId) + '…');
+          }
+          return;
+        }
         switchConnection(picked.tunnelId, picked.secret);
-        showToast('Switching to ' + (picked.hostName || picked.tunnelId.slice(0, 8)));
+        showToast('Switching to ' + formatHostName(picked.hostName, picked.tunnelId));
       };
     });
     list.querySelectorAll('[data-del-host]').forEach(btn => {
       btn.onclick = () => {
         const tid = btn.dataset.delHost;
         removeSavedHost(tid);
+        delete state.hostHealth[tid];
         renderSavedHosts();
+        updateHostUI();
         showToast('Removed saved host');
       };
     });
@@ -5496,6 +6162,7 @@ html.kb-open .composer-wrap {
     updateInstallButton();
     elConnect.classList.add('open');
     elBackdrop.classList.add('open');
+    probeSavedHosts({ silent: false });
   }
 
   function submitConnectLink() {
@@ -5517,6 +6184,10 @@ html.kb-open .composer-wrap {
     elDrawer.classList.add('open');
     elBackdrop.classList.add('open');
     renderSessions();
+    updateHostUI();
+    if (loadSavedHosts().length > 1 && (Date.now() - state.hostProbeAt) > 15000) {
+      probeSavedHosts({ silent: true });
+    }
   }
 
   function openControls() {
@@ -6149,6 +6820,9 @@ html.kb-open .composer-wrap {
   $('btnNewDrawer').onclick = () => openNewSheet(state.selectedFolder || '');
   $('btnCancelNew').onclick = closeOverlays;
   $('btnSwitchHost').onclick = openConnectSheet;
+  $('hostBar').onclick = openConnectSheet;
+  $('drawerHostCard').onclick = openConnectSheet;
+  $('btnCheckHosts').onclick = () => probeSavedHosts({ silent: false });
   $('btnDrawerScan').onclick = openQRScanner;
   $('btnConnectScan').onclick = openQRScanner;
   $('btnCloseQR').onclick = closeOverlays;
@@ -6345,30 +7019,77 @@ html.kb-open .composer-wrap {
   $('btnNewFolderCreate').onclick = () => submitNewSession(true);
   $('btnCreateNew').onclick = () => submitNewSession(false);
 
-  function resumeConnection() {
+  function resumeConnection(networkChanged) {
     state.directSkipUntil = 0;
-    if (!state.connected && !state.revoked && tunnelId && secret) {
-      connect();
-    } else if (state.connected) {
-      sendPingProbe(5000);
-      if (state.connRoute === 'relay' && state.directUrl) {
-        maybeUpgradeToDirect(state.directUrl);
+    if (state.revoked || !tunnelId || !secret) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      state.netOffline = true;
+      updateHostUI();
+      setBanner('Phone is offline — will reconnect when back online', false, true, true);
+      return;
+    }
+    state.netOffline = false;
+    if (!state.connected) {
+      if (networkChanged) state.reconnectAttempt = 0;
+      // Tear down any socket stuck in CONNECTING/CLOSING/unauthenticated OPEN from before flight mode.
+      const ws = state.ws;
+      const staleDial = ws && (
+        networkChanged ||
+        ws.readyState === WebSocket.CLOSING ||
+        ws.readyState === WebSocket.CLOSED ||
+        (state.wsDialStartedAt > 0 && (Date.now() - state.wsDialStartedAt) > 2500)
+      );
+      if (staleDial) {
+        forceDropSocket(ws, { quiet: true });
       }
+      connect();
+    } else {
+      const ws = state.ws;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        forceDropSocket(ws, { quiet: true });
+        state.reconnectAttempt = 0;
+        connect();
+      } else {
+        sendPingProbe(networkChanged ? 2500 : 4000);
+        if (state.connRoute === 'relay' && state.directUrl) {
+          maybeUpgradeToDirect(state.directUrl);
+        }
+      }
+    }
+    if (loadSavedHosts().length > 1 && (networkChanged || (Date.now() - state.hostProbeAt) > 30000)) {
+      probeSavedHosts({ silent: true });
     }
   }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      resumeConnection();
+      const wasHiddenLong = state.lastHiddenAt > 0 && (Date.now() - state.lastHiddenAt) > 15000;
+      state.lastHiddenAt = 0;
+      resumeConnection(wasHiddenLong);
       scheduleMarkSeen();
     } else {
+      state.lastHiddenAt = Date.now();
       clearMarkSeenTimer();
       stopQRScanner();
     }
   });
   window.addEventListener('focus', scheduleMarkSeen);
-  window.addEventListener('pageshow', resumeConnection);
-  window.addEventListener('online', resumeConnection);
+  window.addEventListener('pageshow', () => resumeConnection(true));
+  window.addEventListener('online', () => resumeConnection(true));
+  window.addEventListener('offline', () => {
+    state.netOffline = true;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    clearRelayConnectTimer();
+    clearTimeout(directFallbackTimer);
+    directFallbackTimer = null;
+    clearDirectProbe();
+    updateHostUI();
+    if (!state.revoked && tunnelId && secret) {
+      setBanner('Phone is offline — will reconnect when back online', false, true, true);
+    }
+  });
 
+  updateHostUI();
   updateInstallButton();
   connect();
 })();
