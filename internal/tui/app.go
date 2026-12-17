@@ -1396,6 +1396,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case reviewSpawnedMsg:
+		m.handleReviewSpawned(msg)
+		return m, nil
+
 	case pixelFrameMsg:
 		return m, m.pixelFrame(time.Time(msg))
 
@@ -4526,6 +4530,19 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 			return m, nil
 		}
 		return m, m.startSessionBriefCmd(snap, q)
+
+	case "review":
+		parsed := parseReviewArgs(args)
+		if parsed.Err != "" {
+			m.setErrorToast("Review error: " + parsed.Err)
+			return m, nil
+		}
+		hs := make([]string, len(parsed.Harnesses))
+		for i, h := range parsed.Harnesses {
+			hs[i] = string(h)
+		}
+		m.setToast(fmt.Sprintf("⑂ Spawning %d reviewer(s): %s…", len(parsed.Harnesses), strings.Join(hs, ", ")))
+		return m, m.startReviewCmd(snap, parsed.Harnesses, parsed.Focus)
 
 	case "copy":
 		m.executeCopyCommand(snap, args)

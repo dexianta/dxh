@@ -131,6 +131,11 @@ func (m *Manager) applyModelFallback(taskID string, fb *modelFallback) {
 	}()
 }
 
+// AddSystemNote appends a system note to a task's timeline and persists it.
+func (m *Manager) AddSystemNote(taskID, text string) {
+	m.appendSystemNote(taskID, text)
+}
+
 // appendSystemNote adds a system note to a task's timeline and history.
 func (m *Manager) appendSystemNote(taskID, text string) {
 	m.mu.Lock()
