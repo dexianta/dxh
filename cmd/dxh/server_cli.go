@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"flag"
 	"fmt"
 	"io"
@@ -34,12 +35,65 @@ func runServer(args []string, out io.Writer) error {
 
 	listen := fs.String("listen", defListen, "TCP address to listen on (env: DXH_SERVER_LISTEN)")
 	publicURL := fs.String("public-url", defPublic, "External public base URL, e.g. https://dxh.example.com (env: DXH_SERVER_PUBLIC_URL)")
+	workspaces := fs.String("workspace-file", "", "Workspace verifier file, one entry per user")
+	newWorkspace := fs.Bool("new-workspace", false, "Append a user to --workspace-file, print the personal setup key and exit")
 	hostToken := fs.String("host-token", defToken, "Optional host auth code (pass 'auto' to generate one; env: DXH_SERVER_HOST_TOKEN)")
 	trustProxy := fs.Bool("trust-proxy", defTrustProxy, "Trust X-Forwarded-Host/Proto headers from a reverse proxy (env: DXH_SERVER_TRUST_PROXY)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
+	if *newWorkspace {
+		if *workspaces == "" {
+			return fmt.Errorf("--new-workspace requires --workspace-file")
+		}
+		key, line, err := remote.NewWorkspaceKey()
+		if err != nil {
+			return err
+		}
+		f, err := os.OpenFile(*workspaces, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		if _, err = fmt.Fprintln(f, line); err != nil {
+			f.Close()
+			return err
+		}
+		if err = f.Close(); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Personal setup key (keep private, shown once)\n%s\n", key)
+		return nil
+	}
+	var auth map[string]string
+	if *workspaces != "" {
+		data, err := os.ReadFile(*workspaces)
+		if err != nil {
+			return err
+		}
+		auth = map[string]string{}
+		seen := map[string]bool{}
+		for i, line := range strings.Split(string(data), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
+			if len(fields) != 2 {
+				return fmt.Errorf("invalid workspace entry on line %d", i+1)
+			}
+			for _, v := range fields {
+				raw, e := base64.RawURLEncoding.Strict().DecodeString(v)
+				if e != nil || len(raw) != 32 || seen[v] {
+					return fmt.Errorf("invalid or duplicate workspace credential on line %d", i+1)
+				}
+				seen[v] = true
+			}
+			auth[fields[0]] = fields[1]
+		}
+		if len(auth) == 0 {
+			return fmt.Errorf("empty workspace file, use --new-workspace first")
+		}
+	}
 	resolvedToken := strings.TrimSpace(*hostToken)
 	if strings.EqualFold(resolvedToken, "auto") {
 		tok, err := remote.GenerateHostToken()
@@ -52,6 +106,7 @@ func runServer(args []string, out io.Writer) error {
 	srv := remote.NewServer(remote.ServerConfig{
 		PublicURL:         *publicURL,
 		HostToken:         resolvedToken,
+		WorkspaceAuth:     auth,
 		TrustProxyHeaders: *trustProxy,
 	})
 	defer srv.Close()
@@ -67,7 +122,12 @@ func runServer(args []string, out io.Writer) error {
 	if displayURL == "" {
 		displayURL = "http://" + ln.Addr().String()
 	}
-	printServerBanner(out, ln.Addr().String(), displayURL, resolvedToken)
+	if len(auth) == 0 || resolvedToken != "" {
+		printServerBanner(out, ln.Addr().String(), displayURL, resolvedToken)
+	}
+	if len(auth) > 0 {
+		fmt.Fprintf(out, "Workspace relay %s · %d users · listening on %s\n", displayURL, len(auth), ln.Addr())
+	}
 	fmt.Fprintf(out, "\nPress Ctrl+C to stop.\n")
 
 	errCh := make(chan error, 1)

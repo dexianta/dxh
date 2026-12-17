@@ -74,7 +74,8 @@ type ServerConfig struct {
 	PublicURL string
 	// HostToken optionally requires local dxh hosts to present "Authorization: Bearer <HostToken>"
 	// when connecting to /ws/host. Leave empty for open/private-network relays.
-	HostToken string
+	HostToken     string
+	WorkspaceAuth map[string]string // host bearer -> directory bearer, one pair per user
 	// DisconnectGrace is how long a tunnel stays reserved for host reconnect after an unexpected drop.
 	// Defaults to 5 minutes.
 	DisconnectGrace time.Duration
@@ -104,17 +105,20 @@ func (c *tunnelClient) revoke(reason string) {
 }
 
 type tunnel struct {
-	id               string
-	clientSecret     string
-	reconnectSecret  string
-	bridgeSecret     string // per-control-session secret proving /ws/peer-tunnel & /ws/peer-bridge ownership
-	hostGen          uint64
-	hostName         string
-	peerName         string
-	resolvedPeerName string // current disambiguated name on the relay roster
-	harnesses        []core.Harness
-	dxhVersion       string
-	shareBaseURL     string
+	workspace           string
+	snapshot            *workspacePacket
+	lastSnapshotRequest time.Time
+	id                  string
+	clientSecret        string
+	reconnectSecret     string
+	bridgeSecret        string // per-control-session secret proving /ws/peer-tunnel & /ws/peer-bridge ownership
+	hostGen             uint64
+	hostName            string
+	peerName            string
+	resolvedPeerName    string // current disambiguated name on the relay roster
+	harnesses           []core.Harness
+	dxhVersion          string
+	shareBaseURL        string
 
 	hostSendQ     *boundedQueue
 	hostCtx       context.Context
@@ -163,6 +167,7 @@ func NewServer(cfg ServerConfig) *Server {
 		pendingHosts:   make(chan struct{}, maxPendingConns),
 		statusSem:      make(chan struct{}, maxConcurrentStatusQueries),
 	}
+	s.mux.HandleFunc("GET /api/workspace", s.handleWorkspace)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
 	s.mux.HandleFunc("POST /api/hosts/status", s.handleHostsStatus)
@@ -264,7 +269,8 @@ func (s *Server) handleHostCheck(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"status":        "ok",
 		"version":       core.Version,
-		"auth_required": s.cfg.HostToken != "",
+		"auth_required": s.peerHubEnabled(),
+		"workspace":     s.cfg.WorkspaceAuth[bearerToken(r)] != "",
 		"hmac_auth":     true,
 		"peer_hub":      s.peerHubEnabled(),
 	})
@@ -415,16 +421,27 @@ func (s *Server) publicBaseURL(r *http.Request) string {
 	return scheme + "://" + host
 }
 
-func (s *Server) checkHostAuth(r *http.Request) bool {
-	if s.cfg.HostToken == "" {
-		return true
-	}
+func bearerToken(r *http.Request) string {
 	got := ""
 	if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
 		got = strings.TrimSpace(auth[7:])
 	}
 	if got == "" {
 		got = strings.TrimSpace(r.Header.Get("X-DXH-Host-Token"))
+	}
+	return got
+}
+
+func (s *Server) checkHostAuth(r *http.Request) bool {
+	if !s.peerHubEnabled() {
+		return true
+	}
+	got := bearerToken(r)
+	if got == "" {
+		return false
+	}
+	if s.cfg.WorkspaceAuth[got] != "" {
+		return true
 	}
 	if len(got) != len(s.cfg.HostToken) {
 		return false
@@ -500,6 +517,7 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	sendQ := newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes)
 	baseURL := s.publicBaseURL(r)
 
+	reg.workspaceScope = s.cfg.WorkspaceAuth[bearerToken(r)]
 	t, reconnectedClients, bridgeSec, err := s.registerHost(reg, baseURL, sendQ, ctx, cancel)
 	if err != nil {
 		_ = writeWSJSON(ctx, conn, HostEnvelope{Type: "error", Error: err.Error()})
@@ -546,13 +564,14 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		shareURL = fmt.Sprintf("%s/r/%s#%s", s.cfg.PublicURL, t.id, t.clientSecret)
 	}
 	sendQ.PushJSON(HostEnvelope{
-		Type:         "registered",
-		Protocol:     ProtocolVersion,
-		TunnelID:     t.id,
-		ShareURL:     shareURL,
-		ClientCount:  len(reconnectedClients),
-		PeerHub:      s.peerHubEnabled(),
-		BridgeSecret: bridgeSec,
+		Type:             "registered",
+		Protocol:         ProtocolVersion,
+		TunnelID:         t.id,
+		ShareURL:         shareURL,
+		ClientCount:      len(reconnectedClients),
+		PeerHub:          s.peerHubEnabled(),
+		WorkspaceEnabled: t.workspace != "",
+		BridgeSecret:     bridgeSec,
 	}, "")
 
 	// Announce updated peer roster to all hosts sharing this authenticated relay.
@@ -579,6 +598,8 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		switch env.Type {
+		case "workspace_snapshot":
+			s.storeWorkspace(t, sendQ, env.Workspace)
 		case "relay":
 			s.relayHostToClients(t.id, sendQ, env.ClientID, env.Payload)
 		case "rotate":
@@ -659,7 +680,7 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 
 	if tid != "" {
 		if existing, ok := s.tunnels[tid]; ok {
-			if len(existing.reconnectSecret) != len(reg.ReconnectSecret) ||
+			if existing.workspace != reg.workspaceScope || len(existing.reconnectSecret) != len(reg.ReconnectSecret) ||
 				subtle.ConstantTimeCompare([]byte(existing.reconnectSecret), []byte(reg.ReconnectSecret)) != 1 {
 				return nil, nil, "", errors.New("tunnel_id already in use")
 			}
@@ -667,6 +688,7 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 			if existing.hostCancel != nil {
 				existing.hostCancel()
 			}
+			existing.snapshot = nil
 			existing.hostSendQ = sendQ
 			existing.hostCtx = hostCtx
 			existing.hostCancel = cancel
@@ -741,6 +763,7 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 	}
 
 	t := &tunnel{
+		workspace:       reg.workspaceScope,
 		id:              tid,
 		clientSecret:    reg.ClientSecret,
 		reconnectSecret: reg.ReconnectSecret,
@@ -804,6 +827,7 @@ func (s *Server) rotateTunnelSecret(tunnelID string, ownerQ *boundedQueue, newSe
 	if !ok || t.hostSendQ != ownerQ {
 		return ""
 	}
+	t.snapshot = nil
 	t.clientSecret = newSecret
 	for cid, c := range t.clients {
 		c.revoke("Share link rotated by host")
@@ -1026,7 +1050,7 @@ func (s *Server) attachClient(tunnelID, token, cid string, e2e bool, sendQ *boun
 	if !exists {
 		return "", false, false
 	}
-	if !relaySecretMatches(t.clientSecret, token) {
+	if (t.workspace != "" && !e2e) || !relaySecretMatches(t.clientSecret, token) {
 		return "", false, false
 	}
 	if len(t.clients) >= maxClientsPerTunnel {

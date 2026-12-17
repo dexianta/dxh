@@ -79,15 +79,16 @@ type Identity struct {
 
 // AgentStatus is an immutable snapshot of the live remote tunnel for TUI rendering.
 type AgentStatus struct {
-	Active      bool
-	Connected   bool
-	LocalMode   bool
-	ServerURL   string
-	DirectURL   string
-	TunnelID    string
-	ShareURL    string
-	ClientCount int
-	LastError   string
+	Active       bool
+	Connected    bool
+	LocalMode    bool
+	ServerURL    string
+	DirectURL    string
+	TunnelID     string
+	ShareURL     string
+	WorkspaceURL string
+	ClientCount  int
+	LastError    string
 	// Warning is a standing security note (e.g. local mode serving plain HTTP on a LAN).
 	Warning string
 }
@@ -104,18 +105,19 @@ type ConnectedDevice struct {
 // Agent bridges a local manager.Manager to a remote relay Server over an outbound WebSocket,
 // and optionally serves a direct Tailscale HTTPS WebSocket for low-latency peer connections.
 type Agent struct {
-	mgr *manager.Manager
-	cfg AgentConfig
+	mgr            *manager.Manager
+	cfg            AgentConfig
+	workspacePhone string
 
-	mu               sync.RWMutex
-	status           AgentStatus
-	defaultTaskID    string
-	tunnelID         string
-	clientSecret     string
-	reconnectSecret  string
-	localPort        int    // local-mode listen port (persisted so local links survive restarts)
-	directPort       int    // Tailscale direct TLS listen port (persisted across restarts)
-	directURL        string // e.g. "https://macbook-pro.tail3bebb9.ts.net:18789"
+	mu                sync.RWMutex
+	status            AgentStatus
+	defaultTaskID     string
+	tunnelID          string
+	clientSecret      string
+	reconnectSecret   string
+	localPort         int    // local-mode listen port (persisted so local links survive restarts)
+	directPort        int    // Tailscale direct TLS listen port (persisted across restarts)
+	directURL         string // e.g. "https://macbook-pro.tail3bebb9.ts.net:18789"
 	relayClientCount  int
 	relaySupportsHMAC bool
 	relayPeerHub      bool
@@ -128,20 +130,20 @@ type Agent struct {
 	peerBridgeSem     chan struct{}
 
 	// Per-client state & active outbound channel.
-	connMu        sync.Mutex
-	wsSendQ       *boundedQueue
-	wsRevokeCh    chan struct{}
-	clientTasks   map[string]string          // clientID -> selected taskID
-	e2eClients    map[string]bool            // clientID -> E2E AES-256-GCM enabled
-	devices       map[string]ConnectedDevice // clientID -> connected device metadata
-	directClients map[string]*directClient   // "ts:<id>" -> direct Tailscale WS client
+	connMu            sync.Mutex
+	wsSendQ           *boundedQueue
+	wsRevokeCh        chan struct{}
+	clientTasks       map[string]string          // clientID -> selected taskID
+	e2eClients        map[string]bool            // clientID -> E2E AES-256-GCM enabled
+	devices           map[string]ConnectedDevice // clientID -> connected device metadata
+	directClients     map[string]*directClient   // "ts:<id>" -> direct Tailscale WS client
 	directClientCount atomic.Int32
 	directHTTP        *http.Server
 	readFileSem       chan struct{}
 	lastUsageRefresh  time.Time
 	usageRefreshing   bool
 	discovered        []discover.Session
-	discoveredAt  time.Time
+	discoveredAt      time.Time
 
 	localServer *Server
 	localHTTP   *http.Server
@@ -162,6 +164,11 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 	if mgr == nil {
 		return nil, errors.New("manager is required")
 	}
+	host, phone, err := splitWorkspaceKey(cfg.HostToken, cfg.ServerURL)
+	if err != nil {
+		return nil, err
+	}
+	cfg.HostToken = host
 	clientSec := strings.TrimSpace(cfg.Identity.ClientSecret)
 	reconnSec := strings.TrimSpace(cfg.Identity.ReconnectSecret)
 	tunnelID := strings.TrimSpace(cfg.Identity.TunnelID)
@@ -187,6 +194,7 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		mgr:             mgr,
+		workspacePhone:  phone,
 		cfg:             cfg,
 		defaultTaskID:   strings.TrimSpace(cfg.DefaultTaskID),
 		clientSecret:    clientSec,
@@ -354,6 +362,7 @@ func (a *Agent) Rotate() (string, error) {
 			Type:         "rotate",
 			ClientSecret: wireSecret,
 		}, "")
+		a.publishWorkspace(q, nil)
 	}
 	a.emitStatus()
 	a.persistIdentity() // a rotated link must stay rotated after a restart
@@ -724,6 +733,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 	var (
 		readErr      error
 		wasConnected bool
+		lastSnapshot [32]byte
 	)
 	for {
 		_, data, err := conn.Read(connCtx)
@@ -758,6 +768,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 			}
 			if a.tunnelID != "" && baseURL != "" {
 				a.status.ShareURL = fmt.Sprintf("%s/r/%s#%s", baseURL, a.tunnelID, a.clientSecret)
+				if a.workspacePhone != "" && env.WorkspaceEnabled {
+					a.status.WorkspaceURL = strings.TrimRight(relayHTTPBase(a.cfg.ServerURL), "/") + "/#workspace=" + a.workspacePhone
+				}
 			}
 			a.relayClientCount = env.ClientCount
 			a.status.ClientCount = env.ClientCount + directCount
@@ -766,7 +779,15 @@ func (a *Agent) runOneConnection() (bool, error) {
 			a.emitStatus()
 			a.persistIdentity() // the relay confirmed (or assigned) our tunnel ID
 
+			if env.WorkspaceEnabled {
+				a.publishWorkspace(sendQ, &lastSnapshot)
+			}
+		case "workspace_refresh":
+			a.publishWorkspace(sendQ, &lastSnapshot)
 		case "client_joined":
+			if a.workspacePhone != "" && !env.E2E {
+				continue
+			}
 			directCount := int(a.directClientCount.Load())
 			a.mu.Lock()
 			a.relayClientCount = env.ClientCount
@@ -813,6 +834,14 @@ func (a *Agent) runOneConnection() (bool, error) {
 			a.emitStatus()
 
 		case "relay":
+			if a.workspacePhone != "" {
+				a.connMu.Lock()
+				authorized := a.e2eClients[env.ClientID]
+				a.connMu.Unlock()
+				if !authorized {
+					continue
+				}
+			}
 			if env.ClientID != "" && len(env.Payload) > 0 {
 				a.handleClientPayload(env.ClientID, env.Payload)
 			}
@@ -877,7 +906,7 @@ func (a *Agent) relayUsesHMAC() bool {
 	a.mu.Lock()
 	sticky := a.relaySupportsHMAC
 	a.mu.Unlock()
-	return a.status.LocalMode || sticky || relayHMACProbe(a.ctx, a.cfg.ServerURL, a.cfg.HostToken, a.cfg.AllowInsecure)
+	return a.workspacePhone != "" || a.status.LocalMode || sticky || relayHMACProbe(a.ctx, a.cfg.ServerURL, a.cfg.HostToken, a.cfg.AllowInsecure)
 }
 
 func probeRelayHMAC(parent context.Context, serverURL, hostToken string, allowInsecure bool) bool {
@@ -961,7 +990,7 @@ func (a *Agent) updateLoop() {
 
 func (a *Agent) refreshDiscoveredFromDisk() bool {
 	a.connMu.Lock()
-	hasClients := (a.wsSendQ != nil || len(a.directClients) > 0) && len(a.clientTasks) > 0
+	hasClients := (a.wsSendQ != nil || len(a.directClients) > 0) && (len(a.clientTasks) > 0 || a.workspacePhone != "")
 	disc := append([]discover.Session(nil), a.discovered...)
 	a.connMu.Unlock()
 	if !hasClients || len(disc) == 0 {
@@ -1814,7 +1843,7 @@ func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) bool {
 		}
 		return dc.sendQ.Push(raw, replaceKey)
 	}
-	if q == nil {
+	if q == nil || (a.workspacePhone != "" && !useE2E) {
 		return false
 	}
 	// Reserve headroom for AES-GCM + base64 expansion (~34%) when E2E is enabled.
@@ -2477,6 +2506,10 @@ func relayRedirectGuard(allowInsecure bool) func(*http.Request, []*http.Request)
 // and accepts hostToken (when host authentication is enabled on the server).
 // Plain-HTTP relays on non-loopback hosts are refused unless allowInsecure (see CheckRelayURL).
 func ProbeServer(ctx context.Context, serverURL, hostToken string, allowInsecure bool) (ProbeResult, error) {
+	hostToken, phone, err := splitWorkspaceKey(hostToken, serverURL)
+	if err != nil {
+		return ProbeResult{}, err
+	}
 	base := normalizeServerURL(serverURL)
 	if base == "" {
 		return ProbeResult{}, errors.New("server URL is empty")
@@ -2538,11 +2571,15 @@ func ProbeServer(ctx context.Context, serverURL, hostToken string, allowInsecure
 		Status       string `json:"status"`
 		Version      string `json:"version"`
 		AuthRequired bool   `json:"auth_required"`
+		Workspace    bool   `json:"workspace"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || payload.Status != "ok" {
 		return ProbeResult{}, fmt.Errorf("%s did not return a valid dxh relay response", base)
 	}
 
+	if phone != "" && !payload.Workspace {
+		return ProbeResult{}, errors.New("relay did not accept the workspace key")
+	}
 	// Verify WebSocket upgrade on /ws/host also succeeds (catches reverse proxies missing Upgrade headers).
 	wsURL, err := buildHostWSURL(base)
 	if err != nil {

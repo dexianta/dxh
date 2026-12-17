@@ -233,6 +233,12 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 	peersCh := make(chan []remote.RelayPeerInfo, 8)
 
 	ident, idKey := m.loadRemoteIdentity(serverURL)
+	// Never carry a single-host capability across workspace boundaries.
+	if remote.IsWorkspaceKey(hostToken) {
+		idKey = "workspace_identity:" + remote.DeriveRelayAuthToken(hostToken)
+		ident = remote.Identity{}
+		_ = json.Unmarshal([]byte(m.mgr.Setting(idKey)), &ident)
+	}
 	mgr := m.mgr
 	defCwd := m.activeTaskCwd()
 	peerID, peerName := m.localPeerIdentity()
@@ -398,7 +404,11 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 		// Explicitly off: don't come back on restart, and really revoke the link (forget the
 		// saved identity, so turning it on again issues a new link/QR).
 		_ = m.mgr.SaveSetting(remoteAutostartKey, "")
-		m.forgetRemoteIdentity(local)
+		if _, tok := m.mgr.RemoteConfig(); !local && remote.IsWorkspaceKey(tok) {
+			_ = m.mgr.SaveSetting("workspace_identity:"+remote.DeriveRelayAuthToken(tok), "")
+		} else {
+			m.forgetRemoteIdentity(local)
+		}
 		if m.mode == modeRemote {
 			m.closeRemotePanel()
 		}
@@ -415,17 +425,23 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 			return nil
 		}
 		m.remoteStatus = m.remoteAgent.Status()
-		if newURL != "" && clipboardWriter(newURL) == nil {
+		if m.remoteStatus.WorkspaceURL != "" {
+			m.setToast("Rotated this host’s single link. Workspace access stays active.")
+		} else if newURL != "" && clipboardWriter(newURL) == nil {
 			m.setToast("Rotated remote link (copied new URL, old links revoked)")
 		} else {
 			m.setToast("Rotated remote link (old links revoked)")
 		}
 		return nil
 
-	case "copy":
-		url := m.remoteStatus.ShareURL
-		if url == "" && m.remoteAgent != nil {
-			url = m.remoteAgent.Status().ShareURL
+	case "copy", "single":
+		st := m.remoteStatus
+		if m.remoteAgent != nil {
+			st = m.remoteAgent.Status()
+		}
+		url := st.ShareURL
+		if sub == "copy" && st.WorkspaceURL != "" {
+			url = st.WorkspaceURL
 		}
 		if url == "" {
 			m.setToast("No active remote URL yet — run /remote first")
@@ -435,7 +451,11 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 			m.setErrorToast("Copy failed: " + err.Error())
 			return nil
 		}
-		m.setToast("Copied remote URL to clipboard")
+		if sub == "copy" && st.WorkspaceURL != "" {
+			m.setToast("Copied workspace link for all machines")
+		} else {
+			m.setToast("Copied single-host remote URL to clipboard")
+		}
 		return nil
 
 	case "local":
@@ -460,7 +480,7 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 		if strings.HasPrefix(fields[0], "http://") || strings.HasPrefix(fields[0], "https://") || strings.HasPrefix(fields[0], "ws://") || strings.HasPrefix(fields[0], "wss://") {
 			return m.executeServerCommand(args)
 		}
-		m.setToast("Usage: /remote-control [on|off|rotate|copy|local] · set relay via /remote-server <url>[:code]")
+		m.setToast("Usage: /remote-control [on|off|rotate|copy|single|local] · set relay via /remote-server <url>[:code]")
 		return nil
 	}
 }
@@ -587,7 +607,7 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 		return nil
 	}
 
-	prevServer, _ := m.mgr.RemoteConfig()
+	prevServer, prevToken := m.mgr.RemoteConfig()
 	if err := m.mgr.SetRemoteConfig(targetURL, msg.token); err != nil {
 		m.setErrorToast("Connected, but failed to save config: " + err.Error())
 		return nil
@@ -599,7 +619,7 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 	}
 	_ = m.mgr.SaveSetting(remoteInsecureKey, insecureURL)
 	if old := m.remoteAgent; old != nil {
-		if !old.Status().LocalMode && strings.TrimRight(prevServer, "/") != strings.TrimRight(targetURL, "/") {
+		if !old.Status().LocalMode && !remote.IsWorkspaceKey(prevToken) && !remote.IsWorkspaceKey(msg.token) && strings.TrimRight(prevServer, "/") != strings.TrimRight(targetURL, "/") {
 			// A relay move: the same link carries on at the new address. Tell connected phones
 			// where it is, leave the tunnel to the next agent (don't revoke it), then start.
 			peer.SetRelayDialer(nil)
@@ -819,6 +839,10 @@ func (m *Model) renderInlineRemotePanel(width int) []string {
 		}
 	}
 
+	if st.WorkspaceURL != "" {
+		st.ShareURL = st.WorkspaceURL
+		lines = append(lines, "  "+styleBold.Render("Workspace · all machines including future hosts"))
+	}
 	if st.ShareURL != "" {
 		dispURL := st.ShareURL
 		maxW := max(20, width-10)
@@ -850,6 +874,9 @@ func (m *Model) renderInlineRemotePanel(width int) []string {
 
 	lines = append(lines, "")
 	hint := "c copy URL · r rotate link · x stop & revoke · t toggle QR · l local mode · Esc hide (stays live)"
+	if st.WorkspaceURL != "" {
+		hint = "c workspace · /remote-control single copies this host only · r rotate single link · x stop this host"
+	}
 	lines = append(lines, "  "+styleDim.Render(truncateDisplay(hint, max(20, width-4))))
 	return lines
 }

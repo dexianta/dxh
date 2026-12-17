@@ -1,0 +1,125 @@
+// Optional browser smoke test. With Playwright and its browsers installed, run
+// node internal/remote/testdata/workspace-mobile.cjs [chromium|webkit]
+const assert = require('node:assert/strict');
+const { createCipheriv, createHmac, randomBytes } = require('node:crypto');
+const path = require('node:path');
+const playwright = require('playwright');
+
+const origin = 'https://dxh.test';
+const key = randomBytes(32).toString('base64url');
+const derive = purpose => createHmac('sha256', key).update(purpose).digest();
+const bearer = 'Bearer ' + derive('dxh-relay-auth-v1').toString('base64url');
+const hosts = ['MacBook', 'Office Mac mini', 'Studio'].map((name, i) => ({
+  name, tunnel_id: 'machine' + i, secret: randomBytes(24).toString('base64url'),
+  // Task IDs are local to a host. Never let them identify drafts by themselves.
+  sessions: [{
+    id: 'a', task_id: 'a', kind: 'task', harness: 'codex', state: 'idle',
+    name: ['Build app', 'Review changes', 'Docs'][i], updated_at: new Date().toISOString(),
+  }],
+}));
+
+function packet(host) {
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', derive('dxh-e2e-aes256-v1'), iv);
+  const ct = Buffer.concat([c.update(JSON.stringify(host)), c.final(), c.getAuthTag()]);
+  return {
+    tunnel_id: host.tunnel_id, online: host.name !== 'Studio',
+    iv: iv.toString('base64'), ct: ct.toString('base64'),
+  };
+}
+
+async function check(browser) {
+  const page = await browser.newPage({
+    viewport: {width: 320, height: 780}, isMobile: true, hasTouch: true, serviceWorkers: 'block',
+  });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {value: {readText: async () => ''}});
+  });
+  await page.route(origin + '/**', route => {
+    const req = route.request();
+    switch (new URL(req.url()).pathname) {
+      case '/':
+        return route.fulfill({path: path.join(__dirname, '../web/index.html'), contentType: 'text/html'});
+      case '/api/workspace':
+        if (req.headers().authorization !== bearer) return route.fulfill({status: 401});
+        return route.fulfill({json: hosts.map(packet)});
+      default:
+        return route.fulfill({json: {}});
+    }
+  });
+  await page.routeWebSocket(/ws\/client/, ws => {
+    const id = new URL(ws.url()).searchParams.get('tunnel');
+    const host = hosts.find(h => h.tunnel_id === id);
+    ws.onMessage(data => {
+      if (JSON.parse(data).type !== 'auth') return;
+      ws.send(JSON.stringify({type: 'auth_ok', online: true, host_name: host.name}));
+      ws.send(JSON.stringify({
+        type: 'state_sync', sessions: host.sessions, default_task_id: 'a',
+        task: {...host.sessions[0], timeline: []},
+      }));
+    });
+  });
+
+  const el = selector => page.locator(selector);
+  const tap = selector => el(selector).tap();
+  const draft = el('#promptInput');
+  await page.goto(origin + '/#workspace=' + key);
+  await el('#drawer.open').waitFor();
+  await el('#sessTitle').getByText('Build app').waitFor();
+  assert.equal(new URL(page.url()).hash, '');
+  assert.equal(await el('.sess-item').count(), 2);
+  assert.match(await el('#machineFilters').innerText(), /2\/3 online/);
+  await tap('[data-machine=machine2]');
+  await page.getByText('Studio is offline.').waitFor();
+  await tap('.drawer-empty button');
+  await tap('#btnCloseDrawer');
+  await draft.fill('MacBook draft');
+  await tap('#btnDrawer');
+  await el('#sessFilter').fill('Review');
+  // Simulate the software keyboard. Losing input focus on touch must not
+  // shift the results between pointerup and click.
+  await page.setViewportSize({width: 320, height: 410});
+  await el('#machineFilters').waitFor({state: 'hidden'});
+  await tap('.sess-item');
+  await el('#sessTitle').getByText('Review changes').waitFor();
+  assert.equal(await draft.inputValue(), '');
+  await page.setViewportSize({width: 320, height: 780});
+
+  await tap('#btnNewTop');
+  await el('#newPrompt').fill('Review the build');
+  await el('#newFolderCustom').fill('/office-only');
+  await el('#newMachine').selectOption('machine0');
+  await el('#newSheet.open').waitFor();
+  assert.equal(await el('#newPrompt').inputValue(), 'Review the build');
+  assert.equal(await el('#newFolderCustom').inputValue(), '');
+  await tap('#btnCancelNew');
+  assert.equal(await draft.inputValue(), 'MacBook draft');
+
+  await tap('#hostBar');
+  await tap('#btnPasteLink');
+  await el('#connectUrlInput').fill(origin + '/#workspace=' + 'X'.repeat(43));
+  page.once('dialog', dialog => dialog.accept());
+  await tap('#btnDoConnect');
+  await page.getByText(/Invalid workspace link/).waitFor();
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.dxh_workspace_v1).key), key);
+  assert.equal(await draft.inputValue(), 'MacBook draft');
+  await tap('#btnDrawer');
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  assert.match(await el('#machineFilters').innerText(), /Unknown/);
+  assert.equal(await el('.sess-item').count(), 0);
+  assert.deepEqual(errors, []);
+}
+
+(async () => {
+  const engine = process.argv[2] || 'chromium';
+  const browser = await playwright[engine].launch({executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH});
+  try {
+    await check(browser);
+    console.log(engine, 'mobile workspace checks passed');
+  } finally {
+    await browser.close();
+  }
+})();

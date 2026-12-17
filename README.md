@@ -112,6 +112,37 @@ The phone link grants access to your dxh host and stays the same across `/reload
 
 With no relay configured, `/remote-control` starts a relay on your local network or Tailscale address. It listens only on loopback and that one address (Tailscale preferred). Local mode is plain HTTP, so on a shared LAN anyone on the network could read the link secret; the remote panel warns about this. Use Tailscale or a TLS relay on networks you don't trust.
 
+### Pair one phone with all your computers
+
+Use a workspace for **one person**. Each computer needs the same personal setup key. The PWA gets a separate link that lets it control current and future computers in that workspace. Existing host codes and single-computer links still work independently.
+
+On the relay, create one entry per person. Save each printed key privately and keep track of which file line belongs to whom. Start or restart the relay after changing the file.
+
+```bash
+dxh server --workspace-file ./workspaces --new-workspace
+dxh server --workspace-file ./workspaces --public-url https://dxh.example.com --listen 127.0.0.1:8787
+```
+
+Use a stable HTTPS reverse proxy. The workspace file contains sensitive bearer credentials. Keep it private. To also accept older host codes, keep the existing `--host-token` option. Those hosts stay in a separate peer group.
+
+On each of your computers, substitute the complete printed key and run both commands inside an updated dxh client.
+
+```text
+/remote-server https://dxh.example.com#dxw1_YOUR_KEY
+/remote-control
+```
+
+Scan the **workspace QR** once on any enrolled computer. **All hosts** groups sessions under **Needs you**, **Running**, and **Recent**. Tap a host to filter the list. Opening a session connects to its computer. The PWA keeps up to eight unsent message drafts, including images, in memory while switching sessions. Reloading or closing the app clears them.
+
+Open **Hosts** to check each computer, refresh its status, or switch the active connection. The foreground PWA checks the relay every 10 seconds. Previously seen hosts stay listed offline. **Unknown** means the phone cannot confirm status. The relay holds encrypted session summaries in memory. Large lists may be shortened in the combined view. Connect to that host for its full list.
+
+In **New Session**, changing hosts keeps the name and first prompt. Choose a project folder on the destination computer.
+
+- `/remote-control single` copies a link to only the current computer. `/remote-control rotate` replaces that single link. Workspace phones retain access.
+- `/remote-control off` stops sharing that computer. **Hosts → Workspace settings → Forget workspace on this phone** removes the local workspace pairing and keeps separately saved links.
+- All phones paired to one workspace share access. To revoke a lost phone or compromised key, remove the old entry, create a replacement, restart the relay and reconfigure the remaining computers. Stop remote control on each computer first to invalidate its old direct link. Then scan the new QR. A workspace key change creates new host identities.
+- Keep the relay URL stable. If its origin changes, scan the workspace QR at the new address. The PWA remembers one workspace per origin.
+
 ### Self-hosted relay
 
 Run `dxh server` behind a public HTTPS endpoint. The mobile UI and relay are included in the dxh binary.
@@ -200,7 +231,7 @@ dxh skill install
 Type `/` at the start of the composer to see available commands.
 
 - `!<cmd>` — run a command in the session folder. Use `/copy !` to copy its output or `Esc` to stop it.
-- `/remote-server [<url>[:code] [insecure]|clear]` / `/remote-control [on|off|rotate|copy|local]` — configure relay host (with live probe) and toggle phone remote control
+- `/remote-server [<url>[:code] [insecure]|clear]` / `/remote-control [on|off|rotate|copy|single|local]` — configure relay host (with live probe) and toggle phone remote control
 - `/btw <question>` — ask a side question without adding it to chat history
 - `/park [topic]` / `/note [text]` — shelf thread summaries as Markdown briefs or save quick folder notes
 - `/new` / `/parallel` / `/switch` — create sessions, spawn parallel children (with optional git worktrees), or hand off across harnesses

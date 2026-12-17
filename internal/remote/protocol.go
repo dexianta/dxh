@@ -47,19 +47,22 @@ type RelayPeerInfo struct {
 
 // HostEnvelope is the wire frame exchanged between a local dxh host and the relay server.
 type HostEnvelope struct {
-	Type            string          `json:"type"`
-	Protocol        int             `json:"protocol,omitempty"`
-	TunnelID        string          `json:"tunnel_id,omitempty"`
-	ClientSecret    string          `json:"client_secret,omitempty"`
-	ReconnectSecret string          `json:"reconnect_secret,omitempty"`
-	HostName        string          `json:"host_name,omitempty"`
-	DXHVersion      string          `json:"dxh_version,omitempty"`
-	ShareURL        string          `json:"share_url,omitempty"`
-	ClientID        string          `json:"client_id,omitempty"`
-	ClientCount     int             `json:"client_count,omitempty"`
-	E2E             bool            `json:"e2e,omitempty"`
-	Error           string          `json:"error,omitempty"`
-	Payload         json.RawMessage `json:"payload,omitempty"`
+	workspaceScope   string           // set only after authenticating the host HTTP request
+	Workspace        *workspacePacket `json:"workspace,omitempty"`
+	WorkspaceEnabled bool             `json:"workspace_enabled,omitempty"`
+	Type             string           `json:"type"`
+	Protocol         int              `json:"protocol,omitempty"`
+	TunnelID         string           `json:"tunnel_id,omitempty"`
+	ClientSecret     string           `json:"client_secret,omitempty"`
+	ReconnectSecret  string           `json:"reconnect_secret,omitempty"`
+	HostName         string           `json:"host_name,omitempty"`
+	DXHVersion       string           `json:"dxh_version,omitempty"`
+	ShareURL         string           `json:"share_url,omitempty"`
+	ClientID         string           `json:"client_id,omitempty"`
+	ClientCount      int              `json:"client_count,omitempty"`
+	E2E              bool             `json:"e2e,omitempty"`
+	Error            string           `json:"error,omitempty"`
+	Payload          json.RawMessage  `json:"payload,omitempty"`
 
 	// Relay peer hub fields (only active when the relay requires --host-token).
 	PeerName     string          `json:"peer_name,omitempty"`

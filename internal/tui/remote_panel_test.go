@@ -214,3 +214,28 @@ func TestRemoteSlashCommandAndPanelLifecycle(t *testing.T) {
 		t.Fatalf("expected cleared /remote-server config, got (%q, %q)", gotURL, gotTok)
 	}
 }
+
+func TestWorkspaceLinkScope(t *testing.T) {
+	key, _, err := remote.NewWorkspaceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, tok := parseServerSpec("https://relay.example#" + key)
+	if srv != "https://relay.example" || tok != key {
+		t.Fatal("workspace setup link parsed incorrectly")
+	}
+	m := Model{}
+	m.remoteStatus = remote.AgentStatus{Active: true, Connected: true, ShareURL: "https://relay.example/r/onlyone#secret", WorkspaceURL: "https://relay.example/#workspace=phone"}
+	original := clipboardWriter
+	defer func() { clipboardWriter = original }()
+	var copied string
+	clipboardWriter = func(s string) error { copied = s; return nil }
+	m.executeRemoteCommand("copy")
+	if copied != m.remoteStatus.WorkspaceURL {
+		t.Fatal("normal copy must pair the workspace")
+	}
+	m.executeRemoteCommand("single")
+	if copied != m.remoteStatus.ShareURL {
+		t.Fatal("limited copy granted workspace access")
+	}
+}

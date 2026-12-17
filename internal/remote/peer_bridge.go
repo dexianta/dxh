@@ -70,9 +70,9 @@ func (pb *pendingPeerBridge) closeDone() {
 }
 
 // peerHubEnabled reports whether this relay server acts as an authenticated peer hub.
-// Open/unauthenticated relays (HostToken == "") never broadcast peer rosters or bridge peer traffic.
+// Open/unauthenticated relays never broadcast peer rosters or bridge peer traffic.
 func (s *Server) peerHubEnabled() bool {
-	return s.cfg.HostToken != ""
+	return s.cfg.HostToken != "" || len(s.cfg.WorkspaceAuth) > 0
 }
 
 // sanitizePrintableASCII strips control characters and non-printable bytes and bounds length.
@@ -169,17 +169,18 @@ func (s *Server) buildPeerRosterLocked() []RelayPeerInfo {
 	used := make(map[string]bool, len(entries))
 	ordered := make([]RelayPeerInfo, 0, len(entries))
 	for _, e := range entries {
+		scope := e.t.workspace + "|"
 		name := e.baseName
-		if used[name] {
+		if used[scope+name] {
 			for suffix := 2; ; suffix++ {
 				cand := e.baseName + "-" + strconv.Itoa(suffix)
-				if !used[cand] {
+				if !used[scope+cand] {
 					name = cand
 					break
 				}
 			}
 		}
-		used[name] = true
+		used[scope+name] = true
 		e.t.resolvedPeerName = name
 		var harnesses []core.Harness
 		if len(e.t.harnesses) > 0 {
@@ -212,7 +213,7 @@ func (s *Server) broadcastPeersLocked() {
 		}
 		others := make([]RelayPeerInfo, 0, max(0, len(ordered)-1))
 		for _, other := range ordered {
-			if other.TunnelID == t.id {
+			if other.TunnelID == t.id || s.tunnels[other.TunnelID].workspace != t.workspace {
 				continue
 			}
 			others = append(others, other)
@@ -291,7 +292,7 @@ func (s *Server) handlePeerTunnel(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	fromT, fromOK := s.tunnels[fromID]
-	if !fromOK || !fromT.hostOnline || fromT.hostSendQ == nil || fromT.hostCtx == nil {
+	if !fromOK || fromT.workspace != s.cfg.WorkspaceAuth[bearerToken(r)] || !fromT.hostOnline || fromT.hostSendQ == nil || fromT.hostCtx == nil {
 		s.mu.Unlock()
 		http.Error(w, "caller host is not online on this relay", http.StatusForbidden)
 		return
@@ -302,7 +303,7 @@ func (s *Server) handlePeerTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	targetT, targetOK := s.tunnels[targetID]
-	if !targetOK || !targetT.hostOnline || targetT.hostSendQ == nil || targetT.hostCtx == nil {
+	if !targetOK || targetT.workspace != fromT.workspace || !targetT.hostOnline || targetT.hostSendQ == nil || targetT.hostCtx == nil {
 		s.mu.Unlock()
 		http.Error(w, "target peer is offline", http.StatusNotFound)
 		return
@@ -478,6 +479,7 @@ func (s *Server) handlePeerBridge(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	targetT, targetOK := s.tunnels[tunnelID]
+	targetOK = targetOK && targetT.workspace == s.cfg.WorkspaceAuth[bearerToken(r)]
 	if !targetOK || !targetT.hostOnline || !checkBridgeSecret(targetT.bridgeSecret, gotBridgeSec) {
 		s.mu.Unlock()
 		http.Error(w, "unauthorized target bridge session", http.StatusForbidden)

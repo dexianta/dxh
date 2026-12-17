@@ -211,16 +211,6 @@ html.kb-open .composer-wrap {
   background: color-mix(in srgb, var(--amber) 12%, var(--surface-2));
   padding: 2px 9px; flex-shrink: 0;
 }
-.attn-badge {
-  display: inline-flex; align-items: center; gap: 2px;
-  background: var(--amber); color: #111; font-weight: 700;
-  padding: 0 6px; border-radius: 99px; font-size: 10.5px; line-height: 1.4;
-}
-.unread-badge {
-  display: inline-flex; align-items: center; gap: 2px;
-  color: var(--accent); font-weight: 700;
-  font-size: 11px; line-height: 1.3;
-}
 .sess-sec-head {
   font-size: 11px; font-weight: 700;
   letter-spacing: 0.4px; padding: 6px 6px 2px;
@@ -228,16 +218,6 @@ html.kb-open .composer-wrap {
   display: flex; align-items: center; gap: 6px;
 }
 .sess-sec-head.attn { color: var(--amber); }
-.sess-turn-badge {
-  font-size: 10px; font-weight: 700; border-radius: 99px;
-  background: var(--amber); color: #111; padding: 1px 6px; flex-shrink: 0;
-}
-.sess-unread-badge {
-  font-size: 10px; font-weight: 700; border-radius: 99px;
-  background: color-mix(in srgb, var(--accent) 18%, var(--surface-2));
-  color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-  padding: 0 6px; flex-shrink: 0;
-}
 .conn-banner {
   padding: 7px 14px; font-size: 13px; text-align: center;
   background: color-mix(in srgb, var(--amber) 16%, var(--surface));
@@ -627,16 +607,6 @@ html.kb-open .composer-wrap {
   display: inline-flex; align-items: center; justify-content: center;
   width: 14px; height: 14px; flex-shrink: 0;
 }
-.run-badge {
-  display: inline-flex; align-items: center; gap: 3px;
-  color: var(--accent); font-weight: 700;
-}
-.run-star {
-  display: inline-block; font-size: 13px; line-height: 1;
-  transform-origin: center;
-  will-change: transform, opacity;
-  animation: star-size 0.96s steps(1, end) infinite;
-}
 .tool-running {
   background: linear-gradient(90deg, var(--muted) 0%, var(--bright) 48%, var(--muted) 100%);
   background-size: 220% 100%;
@@ -993,7 +963,7 @@ html.kb-open .composer-wrap {
 .backdrop.open { opacity: 1; pointer-events: auto; }
 .drawer {
   position: fixed; top: 0; left: 0; bottom: 0;
-  width: min(88vw, 360px);
+  width: min(92vw, 380px);
   background: var(--surface); border-right: 1px solid var(--border);
   z-index: 50; transform: translateX(-100%);
   transition: transform 260ms var(--ease-drawer);
@@ -1001,63 +971,6 @@ html.kb-open .composer-wrap {
   padding-top: env(safe-area-inset-top);
 }
 .drawer.open { transform: translateX(0); }
-.drawer-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 11px 14px; border-bottom: 1px solid var(--border);
-}
-.drawer-brand-col {
-  display: flex; flex-direction: column; min-width: 0; gap: 2px;
-}
-.brand { font-weight: 800; color: var(--cmd); letter-spacing: 0.3px; white-space: nowrap; line-height: 1.15; }
-.drawer-host-card {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  margin: 10px 12px 2px; padding: 9px 11px;
-  border-radius: 10px; border: 1px solid var(--border);
-  background: var(--surface-2); color: var(--text);
-  cursor: pointer; text-align: left; flex-shrink: 0;
-  transition: border-color 120ms ease, background 120ms ease;
-}
-.drawer-host-card:active { opacity: 0.85; }
-.drawer-host-card.state-up {
-  border-color: color-mix(in srgb, var(--green) 36%, var(--border));
-}
-.drawer-host-card.state-warn {
-  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
-  background: color-mix(in srgb, var(--amber) 10%, var(--surface-2));
-}
-.drawer-host-card.state-down {
-  border-color: color-mix(in srgb, var(--red) 48%, var(--border));
-  background: color-mix(in srgb, var(--red) 10%, var(--surface-2));
-}
-.drawer-host-main {
-  display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1;
-}
-.drawer-host-top {
-  display: flex; align-items: center; gap: 7px; min-width: 0;
-}
-#hostLabel {
-  font-size: 13.5px; font-weight: 700; color: var(--bright);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
-}
-.drawer-host-sub {
-  display: flex; align-items: center; gap: 6px; padding-left: 15px;
-  font-size: 11.5px; color: var(--muted); line-height: 1.25;
-}
-.route-tag {
-  font-size: 11px; font-weight: 650; white-space: nowrap; flex-shrink: 0;
-  color: var(--muted);
-}
-.route-tag.direct { color: var(--green); }
-.route-tag.relay { color: var(--accent); }
-.route-tag.warn { color: var(--amber); }
-.route-tag.down { color: var(--red); }
-.drawer-host-switch {
-  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
-  font-size: 11.5px; font-weight: 650; color: var(--accent);
-  padding: 3px 8px; border-radius: 99px;
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
-}
 .drawer-tools {
   padding: 10px 12px 8px; display: flex; gap: 8px; align-items: center;
 }
@@ -1133,74 +1046,46 @@ html.kb-open .composer-wrap {
   color: var(--accent);
 }
 .drawer-foot-btn:active { opacity: 0.75; }
-.host-list {
-  display: flex; flex-direction: column; gap: 7px;
-  max-height: 260px; overflow-y: auto;
-}
-.host-list-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-}
-.host-list-head-left {
-  display: flex; align-items: center; gap: 7px; min-width: 0;
-}
-.host-summary-pill {
-  font-size: 11px; font-weight: 650; color: var(--muted);
-  padding: 1px 7px; border-radius: 99px;
-  background: var(--surface-2); border: 1px solid var(--border);
-}
-.host-check-btn {
-  padding: 3px 9px; border-radius: 99px;
-  border: 1px solid var(--border); background: var(--surface-2);
-  color: var(--text); font-size: 11.5px; font-weight: 600; cursor: pointer;
-}
-.host-check-btn:disabled { opacity: 0.55; cursor: default; }
-.host-check-btn:active { opacity: 0.75; }
+#connectSheet { gap: 12px; }
+#connectSheet > * { flex: none; }
+.host-list-head, .host-actions { display: flex; align-items: center; gap: 8px; }
+.host-list-head h3 { font-size: 19px; }
+.host-list-head > div { margin-right: auto; }
+#savedHostsSummary, .host-pick-meta { color: var(--muted); font-size: 12.5px; }
+#btnCheckHosts { color: var(--accent); }
+#btnCheckHosts:disabled { opacity: .6; cursor: default; }
+#btnConnectScan { flex: 1; text-align: center; }
+#pairByLink { flex-direction: row; }
+#pairByLink input { min-width: 0; flex: 1; }
+#pairByLink[hidden], #btnCheckHosts[hidden], #workspaceSettings[hidden] { display: none; }
+#workspaceSettings { font-size: 13px; color: var(--muted); }
+#workspaceSettings summary { cursor: pointer; padding: 8px 0; }
+#forgetWorkspace { color: var(--red); }
+.host-list { display: flex; flex-direction: column; gap: 7px; }
 .host-row {
-  display: flex; align-items: center; gap: 8px;
-  padding: 9px 11px; border-radius: 10px;
+  display: flex; align-items: center; border-radius: 12px;
   border: 1px solid var(--border); background: var(--surface-2);
 }
-.host-row.active { border-color: var(--accent); }
-.host-row.down { opacity: 0.84; }
+.host-row.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+}
 .host-pick {
   flex: 1; min-width: 0; text-align: left; background: none; border: none;
-  padding: 0; cursor: pointer; display: flex; flex-direction: column; gap: 3px;
+  padding: 11px 12px; cursor: pointer; display: grid; align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px;
 }
-.host-pick-top {
-  display: flex; align-items: center; gap: 7px; min-width: 0;
-}
-.host-pick-name { font-weight: 700; color: var(--bright); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.host-cur-tag {
-  font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.2px;
-  padding: 1px 6px; border-radius: 99px; flex-shrink: 0;
-  color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border));
-}
-.host-status-pill {
-  margin-left: auto; flex-shrink: 0;
-  font-size: 11px; font-weight: 650; line-height: 16px;
-  padding: 1px 7px; border-radius: 99px;
-  background: var(--surface); border: 1px solid var(--border); color: var(--muted);
-}
-.host-status-pill.up {
-  color: var(--green);
-  background: color-mix(in srgb, var(--green) 12%, var(--surface));
-  border-color: color-mix(in srgb, var(--green) 38%, var(--border));
-}
-.host-status-pill.connecting {
-  color: var(--amber);
-  background: color-mix(in srgb, var(--amber) 14%, var(--surface));
-  border-color: color-mix(in srgb, var(--amber) 40%, var(--border));
-}
-.host-status-pill.down {
-  color: var(--red);
-  background: color-mix(in srgb, var(--red) 14%, var(--surface));
-  border-color: color-mix(in srgb, var(--red) 42%, var(--border));
-}
-.host-pick-meta { font-size: 11.5px; color: var(--muted); font-family: var(--mono); padding-left: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-pick-name { font-weight: 650; color: var(--bright); font-size: 15px; overflow-wrap: anywhere; }
+.host-pick-name svg { margin-left: 6px; vertical-align: middle; color: var(--accent); }
+.host-pick-meta { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.host-status-pill { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-weight: 550; }
+.host-status-pill.up { color: var(--green); }
+.host-status-pill.down { color: var(--red); }
+.host-status-pill.connecting { color: var(--amber); }
+.host-status-pill .host-dot { width: 7px; height: 7px; box-shadow: none; }
 .host-del {
   background: none; border: none; color: var(--muted); cursor: pointer;
-  padding: 4px 6px; border-radius: 6px; font-size: 13px; flex-shrink: 0;
+  width: 40px; height: 44px; font-size: 13px; flex-shrink: 0;
 }
 .host-del:active { color: var(--red); }
 .sheet-divider {
@@ -1222,7 +1107,6 @@ html.kb-open .composer-wrap {
   border: 1px solid transparent; background: transparent;
   display: flex; flex-direction: column; gap: 4px;
 }
-.sess-item:hover, .sess-item:active { background: var(--surface-2); }
 .sess-item.active {
   background: var(--surface-2); border-color: var(--accent);
 }
@@ -1402,12 +1286,33 @@ html.kb-open .composer-wrap {
   padding: 28px 16px; text-align: center; color: var(--muted); font-size: 13px;
 }
 .fv-status.err { color: var(--red); }
-.field { display: flex; flex-direction: column; gap: 6px; }
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .field label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
 .field input, .field select, .field textarea {
   padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border);
   background: var(--bg); outline: none;
 }
+.field :is(input, select, textarea):focus { border-color: var(--accent); }
+#newSheet, #connectSheet {
+  bottom: max(0px, calc(100% - var(--view-h, 100dvh) - var(--view-top, 0px)));
+  max-height: min(90dvh, calc(var(--view-h, 100dvh) - 12px));
+  overscroll-behavior: contain;
+}
+#newSheet:not(.open), #connectSheet:not(.open) { bottom: 0; }
+#newSheet > * { flex: none; }
+#newSheet h3 { font-size: 19px; }
+#newSheet .field select {
+  appearance: none; -webkit-appearance: none; min-height: 44px; width: 100%;
+  padding-right: 36px; text-overflow: ellipsis;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+                    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: right 18px center, right 13px center;
+  background-size: 5px 5px; background-repeat: no-repeat;
+}
+#newSheet .seg-btn, #newSheet .opt-btn, #connectSheet .opt-btn { min-height: 44px; }
+.new-actions { display: flex; gap: 10px; }
+.new-actions button { min-width: 30%; text-align: center; }
+#btnCreateNew { flex: 1; }
 .new-folder-confirm {
   display: none; flex-direction: column; gap: 8px;
   padding: 10px 12px; border-radius: 10px;
@@ -1505,6 +1410,7 @@ html.kb-open .composer-wrap {
   flex-wrap: wrap; font-size: 11.5px; color: var(--muted);
 }
 .toast {
+  width: max-content; max-width: calc(100vw - 32px); text-align: center;
   position: fixed; left: 50%; bottom: 78px; transform: translate(-50%, 8px);
   background: var(--surface-2); color: var(--bright);
   border: 1px solid var(--border); border-radius: 99px;
@@ -1543,12 +1449,6 @@ html.kb-open .composer-wrap {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
 }
-@keyframes star-size {
-  0%, 100% { transform: scale(0.58); opacity: 0.55; }
-  25%, 75% { transform: scale(0.92); opacity: 0.85; }
-  50% { transform: scale(1.24); opacity: 1; }
-}
-
 .px-icon {
   display: block;
   image-rendering: pixelated;
@@ -1623,22 +1523,16 @@ html.kb-open .composer-wrap {
 
   .drawer-tools input, .sheet input, .sheet textarea, .sheet select { font-size: 16px; }
   .drawer-tools input:focus { border-color: var(--accent); }
-  .folder-pill, .host-check-btn, .jump-bottom-btn, .banner-btn { min-height: 40px; }
+  .folder-pill, .jump-bottom-btn, .banner-btn { min-height: 40px; }
   .banner-btn { padding-inline: 7px; }
   .sess-name {
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
     white-space: normal; overflow-wrap: anywhere;
   }
-  .host-pick-top { width: 100%; }
-  .host-cur-tag { font-size: 0; padding: 0; border: 0; }
-  .host-cur-tag::before { content: "✓"; font-size: 13px; }
-  .host-pick-meta { max-width: 100%; }
   .sess-item.active {
     background: color-mix(in srgb, var(--accent) 10%, var(--surface));
     border-color: transparent; box-shadow: inset 3px 0 var(--accent);
   }
-  .host-del { width: 40px; height: 40px; }
-  .host-row { padding-right: 2px; gap: 4px; }
 }
 @media (max-width: 374px) {
   .composer-bar button { min-width: 40px; padding-inline: 5px; }
@@ -1647,12 +1541,11 @@ html.kb-open .composer-wrap {
 }
 @media (prefers-color-scheme: light) {
   .send-btn, .opt-btn.primary, .badge-dot, .pill.needs_input, .sess-state.needs_input,
-  .attn-badge, .sess-turn-badge { color: white; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .topbar.working::after, .turn.active.running::before,
-  .dot.run::after, .live-dot::after, .host-dot.connecting, .spinner, .run-star,
+  .dot.run::after, .live-dot::after, .host-dot.connecting, .spinner,
   .shimmer-text, .tool-running, .stream-cursor, .input-card {
     animation: none !important;
   }
@@ -1664,6 +1557,121 @@ html.kb-open .composer-wrap {
     transition: none !important;
   }
 }
+/* A host filter changes the list. Only a session or the host picker changes the connection. */
+.drawer { top: var(--view-top, 0); height: var(--view-h, 100dvh); bottom: auto; }
+.drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex: none; padding: 8px 12px 8px 16px; }
+.drawer-head .icon-btn { width: 42px; height: 42px; }
+.drawer-head #btnNewDrawer { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); border-radius: 50%; }
+.drawer-brand-col {
+  display: flex; flex-direction: column; justify-content: center; gap: 1px;
+  min-height: 44px; min-width: 0; padding: 0; border: 0; background: none;
+  cursor: pointer; color: var(--muted);
+}
+.brand { display: flex; align-items: center; gap: 7px; color: var(--bright); font-size: 17px; font-weight: 700; letter-spacing: -.3px; }
+.brand svg { color: var(--cmd); }
+.drawer-current {
+  display: flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%;
+  font-size: 12px; line-height: 18px;
+}
+#drawerHostCard .host-dot { width: 6px; height: 6px; margin-left: 3px; }
+#hostLabel { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#drawerHostCard svg { flex: none; }
+.drawer-tools { position: relative; flex: none; padding: 10px 12px; }
+.drawer-tools svg { position: absolute; left: 25px; color: var(--muted); pointer-events: none; }
+.drawer-tools input { border-radius: 12px; padding: 9px 10px 9px 38px; line-height: 22px; }
+#newMachineField[hidden], #folderTabs[hidden], #connectNewSection[hidden] { display: none; }
+#machineFilters:not([hidden]) {
+  display: grid; flex: none; grid-template-columns: repeat(auto-fit, minmax(94px, 1fr));
+  max-height: 172px; overflow-y: auto; gap: 6px; padding: 10px 12px 2px;
+}
+#machineFilters.three:not([hidden]) { grid-template-columns: 80px repeat(2, minmax(0, 1fr)); }
+#machineFilters.four:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#machineFilters button {
+  display: flex; flex-direction: column; justify-content: space-between;
+  min-width: 0; background: var(--surface-2); color: var(--text);
+  border: 1px solid transparent; border-radius: 12px; padding: 8px 10px;
+  cursor: pointer; text-align: left; font-size: 13px;
+}
+#machineFilters button[aria-pressed=true] {
+  border-color: color-mix(in srgb, var(--accent) 72%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+.machine-name, .machine-info { display: flex; width: 100%; align-items: center; gap: 5px; }
+.machine-name { color: var(--bright); font-weight: 650; }
+.machine-name strong {
+  font-weight: inherit; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.machine-info small { margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.machine-info { font-size: 11.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; }
+.machine-info .host-dot[hidden] { display: none; }
+.machine-info .host-dot { height: 7px; width: 7px; box-shadow: none; }
+.machine-info.online { color: var(--green); }
+#machineFilters button[aria-pressed=true] .machine-name,
+#machineFilters button[aria-pressed=true] .machine-info small { color: var(--accent); }
+#machineFilters button:active, .host-pick:active { opacity: .7; }
+#workspaceNotice {
+  flex: none; margin: 8px 14px 0; color: var(--amber); font-size: 12px;
+}
+.folder-tabs { flex: none; padding-bottom: 8px; align-items: center; gap: 5px; }
+.folder-pill { border: 0; border-radius: 9px; background: transparent; gap: 6px; min-height: 38px; font-size: 12.5px; }
+.folder-pill .fc { font-variant-numeric: tabular-nums; font-size: 11px; opacity: .85; }
+.folder-pill.active { color: var(--accent); }
+.folder-pill .fc.attention { color: var(--amber); opacity: 1; }
+.folder-pill .fc.unread, .folder-pill .fc.running { color: var(--accent); opacity: 1; }
+.folder-pill .fc:is(.attention,.unread,.running)::before { content: ""; display: inline-block; vertical-align: 2px; margin-right: 3px; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.drawer-list { overscroll-behavior: contain; padding: 6px 8px 14px; gap: 4px; }
+.sess-sec-head { text-transform: uppercase; letter-spacing: .8px; padding: 10px 10px 4px; font-size: 10.5px; }
+.sess-sec-body { display: flex; flex-direction: column; gap: 3px; }
+.sess-item { min-width: 0; gap: 5px; padding: 11px; border-radius: 12px; }
+.sess-item:active { background: var(--surface-2); }
+@media (hover: hover) and (pointer: fine) {
+  .sess-item:hover, #machineFilters button:hover, .host-row:hover { background: var(--bg); }
+}
+.sess-top { align-items: baseline; gap: 7px; }
+.sess-name { min-width: 0; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.35; }
+.sess-status { width: 10px; height: 10px; align-self: flex-start; margin-top: 5px; }
+.sess-status[data-state=error] { color: var(--red); }
+.sess-status[data-state=idle]::before, .sess-status[data-state=unread]::before {
+  content: ""; display: block; width: 8px; height: 8px; box-sizing: border-box;
+  border-radius: 50%; border: 1.5px solid var(--dim);
+}
+.sess-status[data-state=unread]::before { background: var(--accent); border: 0; }
+.sess-time { flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.sess-meta, .sess-snip { padding-left: 17px; }
+.sess-meta { font-size: 12px; min-width: 0; gap: 5px; }
+.sess-meta .source, .sess-meta .project { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sess-meta .source { color: var(--text); font-weight: 550; }
+.sess-meta .source:not([hidden]) + .project::before { content: "· "; }
+.sess-meta .pill { margin-left: auto; background: transparent; padding: 0; border: 0; font-size: 11.5px; }
+.sess-snip { font-size: 13px; overflow-wrap: anywhere; }
+.drawer-empty { display: grid; justify-items: center; gap: 12px; padding: 24px 12px; font-size: 14px; color: var(--muted); text-align: center; overflow-wrap: anywhere; }
+.drawer-empty button { color: var(--accent); min-height: 44px; }
+@media (max-height: 560px) {
+  .drawer-head { padding-block: 4px; }
+  .drawer-tools { padding-block: 5px; }
+  .drawer-foot { padding-block: 4px calc(4px + env(safe-area-inset-bottom)); }
+  .drawer-foot-btn { min-height: 40px; }
+  .drawer-foot-btn svg { display: none; }
+  #machineFilters:not([hidden]) {
+    display: flex; padding-top: 4px; overflow-x: auto; overflow-y: hidden;
+    scrollbar-width: none; scroll-padding-inline: 12px;
+  }
+  #machineFilters button { flex: 0 0 auto; min-width: 94px; max-width: 50%; padding-block: 5px; }
+  .machine-name strong { -webkit-line-clamp: 1; }
+  .sess-sec-head { padding-top: 4px; }
+  .sess-item { padding-block: 8px; }
+}
+@media (max-width: 375px) {
+  #machineFilters button { padding-inline: 7px; }
+  #machineFilters.three .machine-info small { display: none; }
+  .folder-pill { padding-inline: 7px; }
+}
+/* Blur precedes the result click on touch devices. Keep the list in place
+   until the keyboard actually closes and the viewport expands. */
+html.kb-open .drawer.searching .drawer-foot,
+html.kb-open .drawer.searching #machineFilters { display: none; }
+
 </style>
 </head>
 <body>
@@ -1775,9 +1783,14 @@ html.kb-open .composer-wrap {
 
 <aside class="drawer" id="drawer">
   <div class="drawer-head">
-    <div class="drawer-brand-col">
-      <span class="brand">◈ DXH</span>
-    </div>
+    <button class="drawer-brand-col" type="button" id="drawerHostCard" title="Switch host or check status">
+      <span class="brand"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 1.5 18.5 10 10 18.5 1.5 10Z"/><path fill="currentColor" d="M10 7l3 3-3 3-3-3z"/></svg>Sessions</span>
+      <span class="drawer-current">
+        <span class="host-dot" id="drawerHostDot" aria-hidden="true"></span>
+        <span id="hostLabel">No host</span>
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
+      </span>
+    </button>
     <div style="display:flex;gap:6px;flex-shrink:0">
       <button class="icon-btn" id="btnRefresh" title="Refresh sessions" aria-label="Refresh sessions">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1 5"/></svg>
@@ -1790,20 +1803,11 @@ html.kb-open .composer-wrap {
       </button>
     </div>
   </div>
-  <button class="drawer-host-card" id="drawerHostCard" type="button" title="Switch host or check host status">
-    <span class="drawer-host-main">
-      <span class="drawer-host-top">
-        <span class="host-dot" id="drawerHostDot" aria-hidden="true"></span>
-        <span id="hostLabel">No host</span>
-      </span>
-      <span class="drawer-host-sub">
-        <span class="route-tag" id="routePill">Not connected</span>
-      </span>
-    </span>
-    <span class="drawer-host-switch" id="drawerHostSwitch">⇄ Switch</span>
-  </button>
+  <div id="machineFilters" role="group" aria-label="Filter by host" hidden></div>
+  <div id="workspaceNotice" role="status" hidden></div>
   <div class="drawer-tools">
-    <input id="sessFilter" type="search" placeholder="Filter sessions or folders…">
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+    <input id="sessFilter" type="search" aria-label="Search sessions, folders, or hosts" placeholder="Search sessions or hosts">
   </div>
   <div class="folder-tabs" id="folderTabs"></div>
   <div class="drawer-list" id="sessList"></div>
@@ -1866,6 +1870,7 @@ html.kb-open .composer-wrap {
 
 <section class="sheet" id="newSheet">
   <h3>New Session</h3>
+  <div id="newMachineField" class="field" hidden><label for="newMachine">Host</label><select id="newMachine"></select></div>
   <div class="field">
     <label>Harness</label>
     <div class="seg-row" id="newHarnessSeg">
@@ -1875,10 +1880,10 @@ html.kb-open .composer-wrap {
     </div>
   </div>
   <div class="field">
-    <label>Project Folder</label>
+    <label for="newFolderSelect">Project folder</label>
     <select id="newFolderSelect"></select>
     <input id="newFolderCustom" autocomplete="off" autocapitalize="off" spellcheck="false"
-           placeholder="Or type custom folder path…" style="margin-top:4px">
+           aria-label="Custom folder path" placeholder="Or enter a folder path">
   </div>
   <div class="new-folder-confirm" id="newFolderConfirm" role="alert">
     <div class="new-folder-confirm-title">Folder doesn't exist</div>
@@ -1891,48 +1896,47 @@ html.kb-open .composer-wrap {
   </div>
   <div class="sheet-error" id="newSheetError" role="alert"></div>
   <div class="field">
-    <label>Name (optional)</label>
-    <input id="newName" placeholder="Auto-named from prompt if blank">
+    <label for="newName">Name (optional)</label>
+    <input id="newName" placeholder="Use the first prompt as the name">
   </div>
   <div class="field">
-    <label>First Prompt (optional)</label>
+    <label for="newPrompt">First prompt (optional)</label>
     <textarea id="newPrompt" rows="3" placeholder="What should the agent work on?"></textarea>
   </div>
-  <div style="display:flex;gap:8px;justify-content:flex-end">
+  <div class="new-actions">
     <button class="opt-btn" id="btnCancelNew" type="button">Cancel</button>
     <button class="opt-btn primary" id="btnCreateNew" type="button">Create</button>
   </div>
 </section>
 
 <section class="sheet" id="connectSheet">
-  <h3>Hosts &amp; Connection</h3>
-  <div id="savedHostsWrap" class="field" style="display:none">
-    <div class="host-list-head">
-      <div class="host-list-head-left">
-        <label style="margin:0">Saved Hosts</label>
-        <span class="host-summary-pill" id="savedHostsSummary" style="display:none"></span>
-      </div>
-      <button class="host-check-btn" id="btnCheckHosts" type="button">↻ Check status</button>
-    </div>
-    <div class="host-list" id="savedHostsList"></div>
+  <div class="host-list-head">
+    <div><h3>Hosts</h3><div id="savedHostsSummary" role="status"></div></div>
+    <button class="icon-btn" id="btnCheckHosts" type="button" aria-label="Refresh host status" title="Refresh host status">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1 5"/></svg>
+    </button>
+    <button class="icon-btn" id="btnCancelConnect" type="button" aria-label="Close hosts">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6"/></svg>
+    </button>
   </div>
+  <div class="host-list" id="savedHostsList"></div>
   <div class="sheet-divider" id="connectNewSection">
-    <div style="display:flex;gap:8px">
-      <button class="opt-btn primary" id="btnConnectScan" type="button" style="flex:1;text-align:center">Scan QR code</button>
-      <button class="opt-btn" id="btnPasteLink" type="button">Paste link</button>
+    <div class="host-actions">
+      <button class="opt-btn primary" id="btnConnectScan" type="button">Scan QR code</button>
+      <button class="opt-btn" id="btnPasteLink" type="button" aria-controls="pairByLink">Paste link</button>
     </div>
-    <div class="field">
-      <label>Remote Control Link</label>
+    <div class="field" id="pairByLink" hidden>
       <input id="connectUrlInput" type="url" autocomplete="off" autocapitalize="off" spellcheck="false"
-             placeholder="Paste /remote-control link (…/r/id#secret)">
+             aria-label="Remote control link" placeholder="Paste a dxh link">
+      <button class="opt-btn primary" id="btnDoConnect" type="button">Connect</button>
     </div>
   </div>
+  <details id="workspaceSettings" hidden>
+    <summary>Workspace settings</summary>
+    <button class="opt-btn" id="forgetWorkspace" type="button">Forget workspace on this phone</button>
+  </details>
   <div id="iosInstallTip" class="pwa-tip" style="display:none">
     <strong>iPhone / iPad PWA:</strong> tap <strong>Share → Add to Home Screen</strong>, then open the installed app and tap <strong>Scan QR code</strong> to connect directly inside fullscreen mode.
-  </div>
-  <div style="display:flex;gap:8px;justify-content:flex-end">
-    <button class="opt-btn" id="btnCancelConnect" type="button">Close</button>
-    <button class="opt-btn primary" id="btnDoConnect" type="button">Connect</button>
   </div>
 </section>
 
@@ -2044,11 +2048,307 @@ html.kb-open .composer-wrap {
   const ACTIVE_STORAGE_KEY = 'dxh_remote_active_v1';
   const STICKY_STORAGE_KEY = 'dxh_sticky_prompt_v1';
 
+  // Workspace entries never enter the manually paired list. Persist only the
+  // pairing key and machine labels, not session previews or per-machine secrets.
+  const workspaceStorage = 'dxh_workspace_v1';
+  const machines = new Map();
+  let workspaceKey = '';
+  let machineFilter = '';
+  let directoryRequest = null;
+  let directoryTag = '';
+  let directoryError = '';
+  let preferredMachine = '';
+  let workspaceTarget = null;
+  let workspaceCheckedAt = 0;
+  let revealWorkspace = false;
+
+  function readWorkspace() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(workspaceStorage));
+      if (saved && /^[\w-]{43}$/.test(saved.key)) return saved;
+    } catch (_) {}
+    return null;
+  }
+
+  function saveWorkspace() {
+    if (!workspaceKey) return;
+    try {
+      const labels = Array.from(machines.values(), h => [h.tunnelId, h.hostName]);
+      const value = JSON.stringify({ key: workspaceKey, preferredMachine, labels });
+      if (localStorage.getItem(workspaceStorage) !== value) localStorage.setItem(workspaceStorage, value);
+    } catch (_) { showToast('Workspace could not be saved on this device'); }
+  }
+
+  function workspaceStatus(h) {
+    if (state.netOffline) return 'unknown';
+    if (h.tunnelId === tunnelId && state.connected) return state.hostOnline ? 'online' : 'offline';
+    if (directoryError) return 'unknown';
+    return h.status;
+  }
+
+  function machineName(h) {
+    return h.displayName || formatHostName(h.hostName, h.tunnelId);
+  }
+
+  function labelMachines() {
+    const names = new Map();
+    for (const h of machines.values()) {
+      const name = formatHostName(h.hostName, h.tunnelId);
+      names.set(name, (names.get(name) || 0) + 1);
+    }
+    for (const h of machines.values()) {
+      const name = formatHostName(h.hostName, h.tunnelId);
+      h.displayName = names.get(name) > 1 ? name + ' · ' + h.tunnelId.slice(-5) : name;
+    }
+  }
+
+  async function activateWorkspace(key) {
+    history.replaceState(null, '', location.pathname);
+    if (!hasWebCrypto()) { showToast('Open the HTTPS relay to pair a workspace'); return; }
+    if (workspaceKey && workspaceKey !== key && !confirm('Replace the current workspace on this phone?')) return;
+    closeOverlays();
+    await refreshDirectory(key);
+  }
+
+  async function decodeMachine(key, packet) {
+    const snap = await decryptE2EEnvelope(key, packet);
+    if (!snap.secret || snap.tunnel_id !== packet.tunnel_id || !/^[\w-]{6,64}$/.test(packet.tunnel_id)
+        || typeof snap.name !== 'string' || (snap.sessions && !Array.isArray(snap.sessions))) {
+      throw new Error('Bad host');
+    }
+    return {
+      tunnelId: packet.tunnel_id, hostName: snap.name, secret: snap.secret,
+      status: packet.online ? 'online' : 'offline', sessions: snap.sessions || [],
+      sessionCount: snap.session_count || 0, offlineSince: packet.offline_since,
+    };
+  }
+
+  function applyDirectory(entries, key, pairing) {
+    // Don't drop an existing workspace or interrupt its socket until the new
+    // pairing has authenticated and its directory has been decrypted.
+    if (key !== workspaceKey) {
+      if (machines.has(tunnelId)) switchConnection('', '');
+      for (const id of machines.keys()) forgetDrafts(id);
+      machines.clear();
+      preferredMachine = machineFilter = '';
+      workspaceTarget = null;
+      workspaceKey = key;
+    }
+    for (const h of machines.values()) {
+      h.status = 'offline';
+      h.offlineSince ||= new Date().toISOString();
+    }
+    entries.sort((a,b) => a.hostName.localeCompare(b.hostName) || a.tunnelId.localeCompare(b.tunnelId));
+    for (const h of entries) {
+      const previous = machines.get(h.tunnelId);
+      h.directUrl = previous?.secret === h.secret ? previous.directUrl : '';
+      machines.set(h.tunnelId, h);
+    }
+    labelMachines();
+    const pick = entries.find(h => h.tunnelId === preferredMachine && h.status === 'online')
+      || entries.find(h => h.status === 'online');
+    if (pairing) {
+      machineFilter = '';
+      state.selectedFolder = '';
+      $('sessFilter').value = '';
+      revealWorkspace = true;
+    }
+    if ((!tunnelId || revealWorkspace) && pick) {
+      if (pick.tunnelId !== tunnelId || pick.secret !== secret || !state.connected) switchConnection(pick.tunnelId, pick.secret);
+      if (revealWorkspace && !elDrawer.classList.contains('open')) openDrawer();
+      revealWorkspace = false;
+    }
+    if (pairing && !pick) {
+      openDrawer();
+      showToast('Workspace paired. Waiting for an online host.');
+    }
+    saveWorkspace();
+  }
+
+  async function refreshDirectory(invite = '') {
+    const key = invite || workspaceKey;
+    if (!key || (!invite && (directoryRequest || document.hidden))) return;
+    directoryRequest?.abort();
+    const controller = new AbortController();
+    directoryRequest = controller;
+    const timeout = setTimeout(() => controller.abort(), 6000);
+    const checking = invite && setTimeout(() => showToast('Checking workspace…'), 500);
+    try {
+      const headers = { Authorization: 'Bearer ' + deriveRelayAuthToken(key) };
+      if (directoryTag && !invite) headers['If-None-Match'] = directoryTag;
+      const res = await fetch('/api/workspace', {
+        headers, cache: 'no-store', redirect: 'error', signal: controller.signal,
+      });
+      if (controller !== directoryRequest) return;
+      if (res.status === 401) {
+        if (invite) showToast('Invalid workspace link. Scan a new QR code.');
+        else directoryError = 'Workspace access expired. Scan a new QR code.';
+        return;
+      }
+      if (res.status !== 304) {
+        if (!res.ok) throw new Error('Directory unavailable');
+        const packets = await res.json();
+        const entries = await Promise.all(packets.map(p => decodeMachine(key, p)));
+        if (controller !== directoryRequest) return;
+        directoryError = '';
+        directoryTag = res.headers.get('etag') || '';
+        applyDirectory(entries, key, !!invite);
+      }
+      directoryError = '';
+      workspaceCheckedAt = Date.now();
+      // Rotation may close the old socket after its replacement credential
+      // arrived, so also try this on an unchanged directory (304).
+      const active = machines.get(tunnelId);
+      if (active?.status === 'online' && active.secret !== secret && !state.connected) {
+        switchConnection(active.tunnelId, active.secret);
+      }
+    } catch (_) {
+      if (controller !== directoryRequest) return;
+      if (invite) showToast('Could not pair this workspace. Check the link and try again.');
+      else directoryError = 'Cannot reach the relay. Retrying…';
+    } finally {
+      clearTimeout(timeout);
+      clearTimeout(checking);
+      if (controller === directoryRequest) {
+        if (invite && elToast.textContent === 'Checking workspace…') elToast.classList.remove('show');
+        directoryRequest = null;
+        if (!tunnelId) {
+          setBanner(directoryError, !!directoryError, true);
+          renderTimeline();
+        }
+        updateHostUI();
+        if (elDrawer.classList.contains('open')) renderSessions();
+        renderHeader();
+      }
+    }
+  }
+
+  function machineSessions(h) {
+    if (workspaceStatus(h) !== 'online') return [];
+    return h.tunnelId === tunnelId && state.connected && state.hostOnline ? state.sessions : (h.sessions || []);
+  }
+
+  function workspaceSessions(filter = '') {
+    if (!workspaceKey) return state.sessions;
+    const rows = !filter && tunnelId && !machines.has(tunnelId)
+      ? state.sessions.map(s => ({ ...s, machineName: formatHostName(state.hostName, tunnelId) })) : [];
+    for (const h of machines.values()) {
+      if (filter && h.tunnelId !== filter) continue;
+      const name = machineName(h);
+      for (const s of machineSessions(h)) rows.push({ ...s, machine: h.tunnelId, machineName: name });
+    }
+    return rows.sort((a,b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+  }
+
+  function renderMachines() {
+    const bar = $('machineFilters');
+    bar.hidden = !workspaceKey || !machines.size;
+    const notice = $('workspaceNotice');
+    const warning = state.netOffline ? 'Phone offline' : directoryError;
+    notice.hidden = !workspaceKey || !warning;
+    notice.textContent = warning;
+    if (bar.hidden) return;
+    const hosts = Array.from(machines.values());
+    const online = hosts.filter(h => workspaceStatus(h) === 'online').length;
+    const items = [{ id: '', name: 'All hosts', detail: directoryError || state.netOffline ? 'Unknown' : online + '/' + hosts.length + ' online' }];
+    for (const h of hosts) {
+      const status = workspaceStatus(h);
+      const detail = status === 'online' ? 'Online' : status === 'offline' ? 'Offline' : 'Unknown';
+      const count = status === 'online' ? sessionCount(h) : null;
+      items.push({ id: h.tunnelId, name: machineName(h), detail, count, status });
+    }
+    const sig = JSON.stringify([machineFilter, items]);
+    if (bar.dataset.sig === sig) return;
+    bar.dataset.sig = sig;
+    bar.classList.toggle('four', items.length === 4);
+    bar.classList.toggle('three', items.length === 3);
+    // Keep focus and scroll position while counts and connection status change.
+    const existing = new Map(Array.from(bar.children, b => [b.dataset.machine, b]));
+    items.forEach(({ id, name, detail, count, status }, index) => {
+      let b = existing.get(id);
+      if (!b) {
+        b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.machine = id;
+        b.innerHTML = '<span class="machine-name"><strong></strong></span><span class="machine-info"><span class="host-dot" aria-hidden="true"></span><span></span><small></small></span>';
+        b.onclick = () => {
+          machineFilter = id && id === machineFilter ? '' : id;
+          state.selectedFolder = '';
+          $('sessList').scrollTop = 0;
+          renderSessions();
+        };
+      }
+      existing.delete(id);
+      const info = b.querySelector('.machine-info');
+      info.className = 'machine-info ' + (status || '');
+      info.firstElementChild.hidden = !id;
+      info.firstElementChild.className = 'host-dot ' + (status === 'online' ? 'up' : status === 'offline' ? 'down' : '');
+      info.children[1].textContent = detail;
+      b.querySelector('strong').textContent = name;
+      info.lastElementChild.textContent = count ?? '';
+      b.title = name + ' · ' + detail + (count != null ? ' · ' + count + (count === 1 ? ' session' : ' sessions') : '');
+      b.setAttribute('aria-label', b.title);
+      b.setAttribute('aria-pressed', String(machineFilter === id));
+      if (bar.children[index] !== b) bar.insertBefore(b, bar.children[index] || null);
+    });
+    for (const old of existing.values()) old.remove();
+  }
+
+  function sessionCount(h) {
+    return h.tunnelId === tunnelId && state.connected && state.hostOnline
+      ? state.sessions.length : h.sessionCount || h.sessions?.length || 0;
+  }
+
+  let connectionNotice = '';
+  function visitMachine(id, target) {
+    const h = machines.get(id);
+    if (!h || workspaceStatus(h) !== 'online') { showToast('This host is unavailable'); return; }
+    if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
+    switchConnection(id, h.secret);
+    if (target.session || target.create) workspaceTarget = { id, ...target };
+    connectionNotice = 'Connecting to ' + machineName(h) + '…';
+    showToast(connectionNotice);
+  }
+
+  function startDirectory() {
+    const scanned = location.pathname === '/' && location.hash.match(/^#workspace=([\w-]{43})$/);
+    const saved = readWorkspace();
+    if (saved) {
+      workspaceKey = saved.key;
+      preferredMachine = saved.preferredMachine || '';
+      for (const item of Array.isArray(saved.labels) ? saved.labels : []) {
+        if (!Array.isArray(item) || !/^[\w-]{6,64}$/.test(item[0]) || typeof item[1] !== 'string') continue;
+        machines.set(item[0], {tunnelId:item[0], hostName:item[1], status:'unknown'});
+      }
+      labelMachines();
+    }
+    if (scanned) {
+      activateWorkspace(scanned[1]).then(() => {
+        if (workspaceKey && !workspaceCheckedAt) refreshDirectory();
+      });
+    }
+    else if (workspaceKey) refreshDirectory();
+    function refreshVisibleHosts() {
+      if (document.hidden || state.netOffline) return;
+      refreshDirectory();
+      const interval = elConnect.classList.contains('open') ? 8000 : 30000;
+      if (!state.hostProbeInFlight && Date.now() - state.hostProbeAt >= interval && hasOtherSavedHosts()) {
+        probeSavedHosts();
+      }
+    }
+    setInterval(refreshVisibleHosts, 10000);
+    document.addEventListener('visibilitychange', refreshVisibleHosts);
+  }
+
   function loadStickyPref() {
     try { return localStorage.getItem(STICKY_STORAGE_KEY) !== 'off'; } catch (_) { return true; }
   }
   function saveStickyPref(on) {
     try { localStorage.setItem(STICKY_STORAGE_KEY, on ? 'on' : 'off'); } catch (_) {}
+  }
+
+  function availableHosts() {
+    return [...machines.values(), ...loadSavedHosts().filter(h => !machines.has(h.tunnelId))];
   }
 
   function loadSavedHosts() {
@@ -2070,6 +2370,12 @@ html.kb-open .composer-wrap {
 
   function upsertSavedHost(tid, sec, hostName, directUrl) {
     if (!tid || !sec) return;
+    const machine = machines.get(tid);
+    if (machine && (machine.secret === sec || workspaceKey && location.pathname === '/')) {
+      machine.directUrl = directUrl || machine.directUrl;
+      if (preferredMachine !== tid) { preferredMachine = tid; saveWorkspace(); }
+      return;
+    }
     const all = loadSavedHosts();
     const prev = all.find(h => h.tunnelId === tid);
     const hosts = all.filter(h => h.tunnelId !== tid);
@@ -2104,6 +2410,9 @@ html.kb-open .composer-wrap {
     if (!trimmed) return null;
     try {
       const u = new URL(trimmed, location.origin);
+      if (!/^https?:$/.test(u.protocol)) return null;
+      const workspace = u.pathname === '/' && u.hash.match(/^#workspace=([\w-]{43})$/);
+      if (workspace) return {workspace: workspace[1], origin: u.origin, href: u.href};
       const parts = u.pathname.split('/').filter(Boolean);
       if (parts[0] === 'r' && parts[1] && u.hash && u.hash.length > 1) {
         return {
@@ -2128,7 +2437,7 @@ html.kb-open .composer-wrap {
 
   const pathParts = location.pathname.split('/').filter(Boolean);
   let tunnelId = pathParts[0] === 'r' ? (pathParts[1] || '') : '';
-  let secret = location.hash ? location.hash.slice(1) : '';
+  let secret = tunnelId && location.hash ? location.hash.slice(1) : '';
   if (tunnelId && secret) {
     upsertSavedHost(tunnelId, secret, '');
     // Strip the secret from the address bar and browser history once persisted locally.
@@ -2139,7 +2448,7 @@ html.kb-open .composer-wrap {
       const saved = loadSavedHosts().find(h => h.tunnelId === tunnelId);
       if (saved) secret = saved.secret;
     }
-  } else {
+  } else if (!location.hash.startsWith('#workspace=') && !readWorkspace()) {
     // Launched at "/" (e.g. from Home Screen PWA): auto-resume most recent paired host.
     const hosts = loadSavedHosts();
     let activeTid = '';
@@ -2313,11 +2622,14 @@ html.kb-open .composer-wrap {
     const top = Math.max(0, Math.round(vv ? vv.offsetTop : 0));
     if (h > 100) {
       if (h > maxViewportH) maxViewportH = h;
+      document.documentElement.style.setProperty('--view-h', h + 'px');
+      document.documentElement.style.setProperty('--view-top', top + 'px');
       elApp.style.top = top + 'px';
       elApp.style.height = h + 'px';
       elApp.style.bottom = 'auto';
       const kbOpen = maxViewportH - h > 80;
       document.documentElement.classList.toggle('kb-open', kbOpen);
+      if (!kbOpen && document.activeElement !== $('sessFilter')) elDrawer.classList.remove('searching');
       if (!kbOpen && window.scrollY !== 0) window.scrollTo(0, 0);
     }
   }
@@ -2728,11 +3040,11 @@ html.kb-open .composer-wrap {
     clearTimeout(pp.timer);
     if (!elInput.value.trim() && pp.text) {
       elInput.value = pp.text;
-      autoGrow();
+      resizeComposerInput();
     }
     if (state.pendingImages.length === 0 && pp.images && pp.images.length > 0) {
       state.pendingImages = pp.images;
-      renderPendingImages();
+      renderAttachStrip();
     }
     updateComposerState();
     if (reason) showToast(reason);
@@ -2782,13 +3094,13 @@ html.kb-open .composer-wrap {
 
   function getCurrentHostStatus() {
     if (!tunnelId || !secret) {
-      return { status: 'none', dotCls: '', stateText: 'Not paired', stateCls: '', barCls: '', cardCls: '' };
+      return { status: 'none', dotCls: '', stateText: workspaceKey ? 'Workspace' : 'Not paired', stateCls: '', barCls: '' };
     }
     if (state.netOffline) {
-      return { status: 'offline', dotCls: 'down', stateText: 'Phone offline', stateCls: 'down', barCls: 'state-down', cardCls: 'state-down' };
+      return { status: 'offline', dotCls: 'down', stateText: 'Phone offline', stateCls: 'down', barCls: 'state-down' };
     }
     if (state.revoked) {
-      return { status: 'revoked', dotCls: 'down', stateText: 'Link revoked', stateCls: 'down', barCls: 'state-down', cardCls: 'state-down' };
+      return { status: 'revoked', dotCls: 'down', stateText: 'Link revoked', stateCls: 'down', barCls: 'state-down' };
     }
     if (state.connected && state.hostOnline) {
       const isDirect = state.connRoute === 'direct';
@@ -2798,14 +3110,10 @@ html.kb-open .composer-wrap {
         stateText: isDirect ? 'Direct' : 'Relay',
         stateCls: isDirect ? 'direct' : 'relay',
         barCls: '',
-        cardCls: 'state-up',
       };
     }
-    if (state.connected && !state.hostOnline) {
-      return { status: 'offline', dotCls: 'down', stateText: 'Host down', stateCls: 'down', barCls: 'state-down', cardCls: 'state-down' };
-    }
-    if (state.hostGone) {
-      return { status: 'offline', dotCls: 'down', stateText: 'Host down', stateCls: 'down', barCls: 'state-down', cardCls: 'state-down' };
+    if (state.connected || state.hostGone) {
+      return { status: 'offline', dotCls: 'down', stateText: 'Offline', stateCls: 'down', barCls: 'state-down' };
     }
     return {
       status: 'connecting',
@@ -2813,12 +3121,12 @@ html.kb-open .composer-wrap {
       stateText: state.reconnectAttempt > 0 ? 'Reconnecting…' : 'Connecting…',
       stateCls: 'warn',
       barCls: 'state-warn',
-      cardCls: 'state-warn',
     };
   }
 
   function getHostEffectiveStatus(h) {
-    if (!h || !h.tunnelId) return { status: 'unknown', route: '' };
+    if (state.netOffline || !h || !h.tunnelId) return { status: 'unknown', route: '' };
+    if (machines.has(h.tunnelId) && (h.tunnelId !== tunnelId || !state.connected)) return { status: workspaceStatus(h), route: '' };
     if (h.tunnelId === tunnelId) {
       const cur = getCurrentHostStatus();
       return {
@@ -2833,7 +3141,7 @@ html.kb-open .composer-wrap {
   }
 
   function getSavedHostsSummary() {
-    const hosts = loadSavedHosts();
+    const hosts = availableHosts();
     let up = 0;
     let known = 0;
     for (const h of hosts) {
@@ -2845,9 +3153,11 @@ html.kb-open .composer-wrap {
   }
 
   function updateHostUI() {
+    renderMachines();
+    if (elNew.classList.contains('open')) updateMachinePicker();
     const cur = getCurrentHostStatus();
-    const rawName = state.hostName || ((loadSavedHosts().find(h => h.tunnelId === tunnelId) || {}).hostName) || '';
-    const displayName = formatHostName(rawName, tunnelId);
+    const rawName = state.hostName || ((availableHosts().find(h => h.tunnelId === tunnelId) || {}).hostName) || '';
+    const displayName = machines.has(tunnelId) ? machineName(machines.get(tunnelId)) : formatHostName(rawName, tunnelId);
     const summary = getSavedHostsSummary();
 
     const bar = $('hostBar');
@@ -2862,12 +3172,12 @@ html.kb-open .composer-wrap {
     const barState = $('hostBarState');
     if (barState) {
       barState.className = 'host-bar-state' + (cur.stateCls ? ' ' + cur.stateCls : '');
-      barState.textContent = cur.stateText;
+      barState.textContent = cur.status === 'online' ? 'Online · ' + cur.stateText : cur.stateText;
     }
     const barRight = $('hostBarRight');
     if (barRight) {
       if (summary.total > 1 && summary.known > 0) {
-        barRight.textContent = `${summary.up}/${summary.total} up ▾`;
+        barRight.textContent = summary.known === summary.total ? `${summary.up}/${summary.total} online ▾` : `${summary.total} hosts ▾`;
       } else if (summary.total > 1) {
         barRight.textContent = `${summary.total} hosts ▾`;
       } else {
@@ -2876,31 +3186,10 @@ html.kb-open .composer-wrap {
     }
 
     const card = $('drawerHostCard');
-    if (card) {
-      card.className = 'drawer-host-card' + (cur.cardCls ? ' ' + cur.cardCls : '');
-      card.title = rawName || displayName;
-    }
-    const cardDot = $('drawerHostDot');
-    if (cardDot) cardDot.className = 'host-dot' + (cur.dotCls ? ' ' + cur.dotCls : '');
-    const hostEl = $('hostLabel');
-    if (hostEl) hostEl.textContent = displayName;
-    const pill = $('routePill');
-    if (pill) {
-      pill.style.display = 'inline';
-      pill.className = 'route-tag' + (cur.stateCls ? ' ' + cur.stateCls : '');
-      let sub = cur.stateText;
-      if (cur.status === 'online') {
-        sub = cur.stateText === 'Direct' ? 'Up · Direct (Tailscale)' : 'Up · Relay';
-      }
-      pill.textContent = sub;
-      pill.title = cur.stateText === 'Direct' ? 'Connected directly over Tailscale' : (cur.stateText === 'Relay' ? 'Connected via relay server' : cur.stateText);
-    }
-    const sw = $('drawerHostSwitch');
-    if (sw) {
-      sw.textContent = (summary.total > 1 && summary.known > 0)
-        ? `${summary.up}/${summary.total} up ⇄`
-        : '⇄ Switch';
-    }
+    card.title = displayName + ' · ' + cur.stateText + ' · Switch host';
+    card.setAttribute('aria-label', 'Sessions · ' + card.title);
+    $('drawerHostDot').className = 'host-dot ' + cur.dotCls;
+    $('hostLabel').textContent = displayName;
     if (elConnect && elConnect.classList.contains('open')) {
       renderSavedHosts();
     }
@@ -2931,9 +3220,12 @@ html.kb-open .composer-wrap {
     }
   }
 
-  async function probeSavedHosts(opts) {
-    const o = opts || {};
-    const hosts = loadSavedHosts();
+  function hasOtherSavedHosts() {
+    return loadSavedHosts().some(h => h.tunnelId !== tunnelId && !machines.has(h.tunnelId));
+  }
+
+  async function probeSavedHosts() {
+    const hosts = loadSavedHosts().filter(h => !machines.has(h.tunnelId));
     if (hosts.length === 0) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       state.netOffline = true;
@@ -2942,9 +3234,6 @@ html.kb-open .composer-wrap {
     }
     const seq = ++hostProbeSeq;
     state.hostProbeInFlight = true;
-    const btn = $('btnCheckHosts');
-    if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
-    if (!o.silent) renderSavedHosts();
 
     let relayOk = false;
     const relayResults = new Map();
@@ -3044,7 +3333,7 @@ html.kb-open .composer-wrap {
           };
         } else if (!relayOk) {
           state.hostHealth[h.tunnelId] = {
-            status: 'offline',
+            status: 'unknown',
             route: '',
             hostName: h.hostName || '',
             checkedAt: Date.now(),
@@ -3056,7 +3345,6 @@ html.kb-open .composer-wrap {
     if (seq !== hostProbeSeq) return;
     state.hostProbeInFlight = false;
     state.hostProbeAt = Date.now();
-    if (btn) { btn.disabled = false; btn.textContent = '↻ Check status'; }
     updateHostUI();
   }
 
@@ -3074,31 +3362,26 @@ html.kb-open .composer-wrap {
   }
 
   function switchConnection(newTid, newSec) {
+    workspaceTarget = null;
     const hostChanged = newTid !== tunnelId || newSec !== secret;
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
-    if (state.pendingPrompt) {
-      clearTimeout(state.pendingPrompt.timer);
-      state.pendingPrompt = null;
-    }
+    if (state.pendingPrompt) restorePendingPrompt();
+    if (machineFilter && machineFilter !== newTid) machineFilter = '';
     if (hostChanged) {
-      elInput.value = '';
-      autoGrow();
-      if (state.pendingImages.length > 0) {
-        state.pendingImages = [];
-        renderPendingImages();
-      }
-      updateComposerState();
+      stashDraft();
+      state.manualUnreadTaskId = '';
+      state.lastSentSeenKey = '';
     }
     forceDropSocket(state.ws, { quiet: true });
     tunnelId = newTid;
     secret = newSec;
     try {
-      if (tunnelId && typeof history !== 'undefined' && history.replaceState) {
-        history.replaceState(null, '', '/r/' + encodeURIComponent(tunnelId));
+      if (typeof history !== 'undefined' && history.replaceState) {
+        history.replaceState(null, '', !tunnelId || machines.has(tunnelId) ? '/' : '/r/' + encodeURIComponent(tunnelId));
       }
     } catch (_) {}
-    const saved = loadSavedHosts().find(h => h.tunnelId === tunnelId);
+    const saved = availableHosts().find(h => h.tunnelId === tunnelId);
     upsertSavedHost(tunnelId, secret, '');
     state.connected = false;
     state.hostOnline = false;
@@ -3234,7 +3517,7 @@ html.kb-open .composer-wrap {
       setBanner('', false);
       updateHostUI();
       $('sessTitle').textContent = 'dxh remote';
-      $('sessSub').textContent = 'Paste a /remote-control link to connect';
+      $('sessSub').textContent = workspaceKey ? 'Workspace' : 'Scan or paste a dxh link';
       renderTimeline();
       return;
     }
@@ -3510,8 +3793,8 @@ html.kb-open .composer-wrap {
           state.pendingSelectTaskId = state.selectedTaskId;
           sendWS({ type: 'select_task', task_id: state.selectedTaskId });
         }
-        if (loadSavedHosts().length > 1 && (Date.now() - state.hostProbeAt) > 30000) {
-          probeSavedHosts({ silent: true });
+        if (hasOtherSavedHosts() && (Date.now() - state.hostProbeAt) > 30000) {
+          probeSavedHosts();
         }
         updateComposerState();
         break;
@@ -3577,6 +3860,8 @@ html.kb-open .composer-wrap {
           checkedAt: Date.now(),
         };
         updateHostUI();
+        if (elDrawer.classList.contains('open')) renderSessions();
+        renderHeader();
         if (state.hostOnline) {
           setBanner('', false);
           showToast(`${formatHostName(state.hostName, tunnelId)} is back online`);
@@ -3587,6 +3872,7 @@ html.kb-open .composer-wrap {
         break;
 
       case 'state_sync':
+        if (elToast.textContent === connectionNotice) elToast.classList.remove('show');
         state.hostOnline = true;
         if (msg.host_name) {
           state.hostName = msg.host_name;
@@ -3598,15 +3884,28 @@ html.kb-open .composer-wrap {
           hostName: state.hostName,
           checkedAt: Date.now(),
         };
-        updateHostUI();
         if (msg.direct_url) learnDirectURL(msg.direct_url);
         if (Array.isArray(msg.sessions)) state.sessions = msg.sessions;
+        updateHostUI();
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
         if (Array.isArray(msg.folders)) {
           state.folders = msg.folders;
         }
         populateFolderSelect();
         state.parked = Array.isArray(msg.parked) ? msg.parked : [];
+        const target = workspaceTarget;
+        if (target && target.id === tunnelId) {
+          workspaceTarget = null;
+          if (target.create) openNewSheet(target.cwd, target.form);
+          else if (target.session) {
+            const row = state.sessions.find(s => s.task_id ? s.task_id === target.session.task_id :
+              s.native_id === target.session.native_id && s.harness === target.session.harness);
+            if (row) {
+              state.pendingSelectTaskId = row.task_id || '';
+              openSessionEntry(row);
+            } else showToast('Session no longer available');
+          }
+        }
         if (!state.selectedTaskId && msg.default_task_id) {
           state.selectedTaskId = msg.default_task_id;
         }
@@ -3620,9 +3919,9 @@ html.kb-open .composer-wrap {
               state.pendingSelectTaskId = '';
             }
             state.selectedTaskId = msg.task.id;
-            state.task = msg.task;
+            setCurrentTask(msg.task);
           }
-        } else if (!state.task && state.sessions.length > 0 && state.sessions[0].task_id) {
+        } else if (!target && !state.task && state.sessions.length > 0 && state.sessions[0].task_id) {
           state.selectedTaskId = state.sessions[0].task_id;
           state.pendingSelectTaskId = state.selectedTaskId;
           sendWS({ type: 'select_task', task_id: state.selectedTaskId });
@@ -3635,6 +3934,7 @@ html.kb-open .composer-wrap {
       case 'task_update':
         if (msg.direct_url) learnDirectURL(msg.direct_url);
         if (Array.isArray(msg.sessions)) state.sessions = msg.sessions;
+        if (elConnect.classList.contains('open')) renderSavedHosts();
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
         if (Array.isArray(msg.folders)) {
           state.folders = msg.folders;
@@ -3643,7 +3943,7 @@ html.kb-open .composer-wrap {
         state.parked = Array.isArray(msg.parked) ? msg.parked : [];
         if (msg.task && (!state.selectedTaskId || msg.task.id === state.selectedTaskId)) {
           state.selectedTaskId = msg.task.id;
-          state.task = msg.task;
+          setCurrentTask(msg.task);
         }
         renderAll();
         break;
@@ -3732,7 +4032,7 @@ html.kb-open .composer-wrap {
     if (!tsMs(iso)) return '';
     const d = new Date(iso);
     const diff = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
-    if (diff < 45) return 'just now';
+    if (diff < 60) return 'just now';
     if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
     if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
     return Math.floor(diff / 86400) + 'd ago';
@@ -4435,9 +4735,21 @@ html.kb-open .composer-wrap {
       updateJumpBottomUI();
       hideStickyPrompt();
       if (!tunnelId || !secret) {
-        const sig = 'unpaired:' + loadSavedHosts().length;
+        const checkingPair = !workspaceKey && !!directoryRequest;
+        const sig = 'unpaired:' + checkingPair + ':' + workspaceKey.length + ':' + directoryError + ':' + !!workspaceCheckedAt + ':' + loadSavedHosts().length;
         if (state.renderedSignature !== sig) {
           state.renderedSignature = sig;
+          if (checkingPair) {
+            elTimelineInner.innerHTML = '<div class="empty-state"><p>Checking workspace…</p></div>';
+            return;
+          }
+          if (workspaceKey) {
+            const message = directoryError ? 'Check your connection or scan a new workspace link.'
+              : workspaceCheckedAt ? 'No computers are online. Run /remote-control on an enrolled computer.' : 'Checking your computers…';
+            elTimelineInner.innerHTML = `<div class="empty-state"><h2>Your workspace</h2><p>${message}</p><button class="opt-btn" id="btnWorkspaceHosts">View hosts</button></div>`;
+            $('btnWorkspaceHosts').onclick = openConnectSheet;
+            return;
+          }
           elTimelineInner.innerHTML = `<div class="empty-state"><h2>◈ dxh remote</h2><p>Run <code>/remote-control</code> in your local <code>dxh</code> TUI, then scan the QR code or paste the link below.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
           const scanBtn = $('btnEmptyScan');
           if (scanBtn) scanBtn.onclick = () => openQRScanner();
@@ -4634,11 +4946,20 @@ html.kb-open .composer-wrap {
 
   function openSessionEntry(s) {
     if (!s) return;
+    if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
+    if (s.machine && s.machine === tunnelId && !state.connected) {
+      workspaceTarget = {id: tunnelId, session: s};
+      connectionNotice = 'Waiting for ' + s.machineName + '…';
+      showToast(connectionNotice);
+      return;
+    }
+    if (s.machine && s.machine !== tunnelId) { visitMachine(s.machine, {session:s}); return; }
     state.manualUnreadTaskId = '';
     state.lastSentSeenKey = '';
     closeOverlays();
     if (s.task_id) {
       state.selectedTaskId = s.task_id;
+      state.pendingSelectTaskId = s.task_id;
       sendWS({ type: 'select_task', task_id: s.task_id });
       renderSessions();
     } else if (s.native_id) {
@@ -4657,7 +4978,7 @@ html.kb-open .composer-wrap {
   function renderHeader() {
     const t = state.task;
     const topbar = document.querySelector('.topbar');
-    const waitingSessions = state.sessions.filter(isYourTurnSession);
+    const waitingSessions = workspaceSessions().filter(isYourTurnSession);
     const attnCount = waitingSessions.length;
     const badge = $('attnBadge');
     if (attnCount > 0) {
@@ -4666,18 +4987,18 @@ html.kb-open .composer-wrap {
     } else {
       badge.style.display = 'none';
     }
-    const otherWaiting = waitingSessions.filter(s => !(t && s.task_id && s.task_id === t.id));
+    const otherWaiting = waitingSessions.filter(s => !(t && s.task_id && (!s.machine || s.machine === tunnelId) && s.task_id === t.id));
     if (elAttnBar) {
       if (otherWaiting.length > 0 && state.connected && state.hostOnline) {
         const first = otherWaiting[0];
         const extra = otherWaiting.length > 1 ? ` (+${otherWaiting.length - 1} more)` : '';
-        const aSig = `${first.id}:${first.name}:${otherWaiting.length}`;
+        const aSig = `${first.machine}:${first.id}:${first.name}:${otherWaiting.length}`;
         if (elAttnBar.dataset.asig !== aSig) {
           elAttnBar.dataset.asig = aSig;
           elAttnBar.innerHTML =
             `<div class="attn-bar-main">` +
               `<span class="attn-bar-tag">▲ Needs you</span>` +
-              `<span class="attn-bar-name">${esc(first.name)}${esc(extra)}</span>` +
+              `<span class="attn-bar-name">${esc(first.machineName ? first.machineName + " · " : "")}${esc(first.name)}${esc(extra)}</span>` +
             `</div>` +
             `<span class="attn-bar-jump">Jump →</span>`;
         }
@@ -4703,7 +5024,7 @@ html.kb-open .composer-wrap {
       if (topbar) topbar.classList.remove('working');
       if (!tunnelId || !secret) {
         $('sessTitle').textContent = 'dxh remote';
-        $('sessSub').textContent = 'Paste a /remote-control link to connect';
+        $('sessSub').textContent = workspaceKey ? 'Workspace' : 'Scan or paste a dxh link';
       } else {
         $('sessTitle').textContent = state.connected ? 'Select a session' : (state.revoked ? 'Disconnected' : 'Connecting…');
         $('sessSub').textContent = state.hostName ? `${state.hostName} · ${state.sessions.length} sessions` : 'dxh remote control';
@@ -5027,7 +5348,7 @@ html.kb-open .composer-wrap {
   }
 
   function folderSummaryStats(sessions, includeEmptyPinned) {
-    const pinMap = pinnedIndexMap();
+    const pinMap = includeEmptyPinned ? pinnedIndexMap() : new Map();
     const map = new Map();
     for (const s of sessions) {
       const cwd = sessionProjectRoot(s);
@@ -5068,7 +5389,7 @@ html.kb-open .composer-wrap {
   }
 
   function sessionItemKey(s) {
-    return `${s.kind || ''}:${s.task_id || ''}:${s.native_id || ''}`;
+    return `${s.machine || ''}:${s.kind || ''}:${s.harness || ''}:${s.task_id || ''}:${s.native_id || ''}`;
   }
 
   function syncSessionButton(el, s, hideFolder) {
@@ -5077,41 +5398,15 @@ html.kb-open .composer-wrap {
       el.type = 'button';
       el.className = 'sess-item';
       el.innerHTML =
-        '<div class="sess-top"><span class="sess-status"></span><span class="sess-name"></span><span class="sess-turn-badge" style="display:none">Needs you</span><span class="sess-unread-badge" style="display:none">Unread</span><span class="pill"></span></div>' +
-        '<div class="sess-meta"></div>' +
+        '<div class="sess-top"><span class="sess-status" aria-hidden="true"></span><span class="sess-name"></span><span class="sess-time"></span></div>' +
+        '<div class="sess-meta"><span class="source"></span><span class="project"></span><span class="pill"></span></div>' +
         '<div class="sess-snip" style="display:none"></div>';
-      el.onclick = () => {
-        state.manualUnreadTaskId = '';
-        state.lastSentSeenKey = '';
-        closeOverlays();
-        if (el.dataset.tid) {
-          state.selectedTaskId = el.dataset.tid;
-          sendWS({ type: 'select_task', task_id: el.dataset.tid });
-          renderSessions();
-        } else if (el.dataset.nid) {
-          showToast('Opening session…');
-          sendWS({
-            type: 'open_discovered',
-            req_id: nextReqId(),
-            harness: el.dataset.h,
-            native_id: el.dataset.nid,
-            cwd: el.dataset.cwd,
-            title: el.dataset.name,
-          });
-        }
-      };
     }
-
+    el.onclick = () => openSessionEntry(s);
     el.dataset.skey = sessionItemKey(s);
-    el.dataset.kind = s.kind || '';
-    el.dataset.tid = s.task_id || '';
-    el.dataset.nid = s.native_id || '';
-    el.dataset.h = s.harness || '';
-    el.dataset.cwd = s.cwd || '';
-    el.dataset.name = s.name || '';
     const needsTurn = isYourTurnSession(s);
     const isUnread = !needsTurn && !isWorkingSession(s) && !!s.unread;
-    el.classList.toggle('active', !!(s.task_id && s.task_id === state.selectedTaskId));
+    el.classList.toggle('active', !!((!s.machine || s.machine === tunnelId) && s.task_id && s.task_id === state.selectedTaskId));
 
     const stEl = el.querySelector('.sess-status');
     const stKey = needsTurn ? 'needs_input' : (isUnread ? 'unread' : (isWorkingSession(s) ? 'running' : (s.state || 'idle')));
@@ -5121,36 +5416,33 @@ html.kb-open .composer-wrap {
         stEl.innerHTML = '<span class="live-dot" aria-hidden="true"></span>';
       } else if (stKey === 'needs_input') {
         stEl.innerHTML = '<span class="live-dot amber" aria-hidden="true"></span>';
-      } else if (stKey === 'unread') {
-        stEl.innerHTML = '<span style="color:var(--accent);font-weight:700">●</span>';
-      } else if (stKey === 'error') {
-        stEl.innerHTML = '<span style="color:var(--red);font-weight:700">✕</span>';
       } else {
-        stEl.innerHTML = '<span style="color:var(--dim);font-weight:700">○</span>';
+        stEl.textContent = stKey === 'error' ? '✕' : '';
       }
     }
-
-    const turnBadge = el.querySelector('.sess-turn-badge');
-    if (turnBadge) turnBadge.style.display = needsTurn ? '' : 'none';
-    const unreadBadge = el.querySelector('.sess-unread-badge');
-    if (unreadBadge) unreadBadge.style.display = isUnread ? '' : 'none';
-
+    const selected = el.classList.contains('active');
+    el.setAttribute('aria-current', selected ? 'true' : 'false');
+    const status = needsTurn ? 'Needs you' : isUnread ? 'Unread' : stKey === 'running' ? 'Running' : '';
+    const clock = el.querySelector('.sess-time');
+    clock.textContent = relTime(s.updated_at);
+    if (s.updated_at) clock.dataset.relTs = s.updated_at;
+    else delete clock.dataset.relTs;
+    el.setAttribute('aria-label', [s.name, status, s.machineName, s.folder, s.harness, clock.textContent].filter(Boolean).join(', '));
     const nameEl = el.querySelector('.sess-name');
-    if (nameEl.textContent !== (s.name || '')) nameEl.textContent = s.name || '';
-
-
+    nameEl.textContent = s.name || 'Untitled session';
     const pillEl = el.querySelector('.pill');
     const h = s.harness || '';
     if (pillEl.textContent !== h) pillEl.textContent = h;
     const pillCls = 'pill ' + h;
     if (pillEl.className !== pillCls) pillEl.className = pillCls;
 
-    const metaEl = el.querySelector('.sess-meta');
-    const metaTxt = hideFolder
-      ? relTime(s.updated_at)
-      : `${s.folder || s.cwd || ''} · ${relTime(s.updated_at)}`;
-    if (metaEl.textContent !== metaTxt) metaEl.textContent = metaTxt;
-
+    const source = el.querySelector('.source');
+    const project = el.querySelector('.project');
+    const folder = hideFolder ? '' : (s.folder || s.cwd || '');
+    source.textContent = s.machineName || '';
+    source.hidden = !s.machineName;
+    project.textContent = folder;
+    project.hidden = !folder;
     const snipEl = el.querySelector('.sess-snip');
     const isGenericAct = a => {
       const low = String(a || '').trim().toLowerCase();
@@ -5161,7 +5453,7 @@ html.kb-open .composer-wrap {
     let snipCls = 'sess-snip';
     if (s.state === 'needs_input' || s.needs_input) {
       snipText = s.attention_note || s.last_message || s.summary || 'Waiting for your input';
-      snipRole = '▲';
+      snipRole = '';
       snipCls = 'sess-snip attn';
     } else if (isWorkingSession(s)) {
       const act = !isGenericAct(s.last_activity) ? s.last_activity.trim() : '';
@@ -5216,38 +5508,30 @@ html.kb-open .composer-wrap {
     });
   }
 
-  function renderFolderBadges(attn, unread, running) {
-    let out = '';
-    if (attn) out += `<span class="attn-badge">▲${attn}</span>`;
-    if (unread) out += `<span class="unread-badge">•${unread}</span>`;
-    if (running) out += `<span class="run-badge"><span class="run-star" aria-hidden="true">✦</span><span>${running}</span></span>`;
-    return out;
-  }
-
-  function renderFolderTabs() {
+  function renderFolderTabs(sessions) {
     const tabsEl = $('folderTabs');
-    const folders = folderSummaryStats(state.sessions, true);
+    const canPin = !workspaceKey || machineFilter === tunnelId;
+    const folders = folderSummaryStats(sessions, canPin);
+    tabsEl.hidden = !folders.length || (!canPin && folders.length === 1 && !state.selectedFolder);
     const selFolder = projectRootForCwd(state.selectedFolder);
     if (selFolder && !folders.some(f => f.cwd === selFolder)) {
       state.selectedFolder = '';
     } else if (selFolder !== state.selectedFolder) {
       state.selectedFolder = selFolder;
     }
-    const allAttn = state.sessions.filter(s => s.state === 'needs_input' || s.needs_input).length;
-    const allUnread = state.sessions.filter(s => !(s.state === 'needs_input' || s.needs_input) && !isWorkingSession(s) && !!s.unread).length;
-    const allRun = state.sessions.filter(isWorkingSession).length;
-    const tabSig = JSON.stringify([state.selectedFolder, state.pinnedFolders, state.sessions.length, allAttn, allUnread, allRun, folders.map(f => [f.cwd, f.name, f.count, f.attn, f.unread, f.running, f.pinned])]);
+    const tabSig = JSON.stringify([canPin, state.selectedFolder, state.pinnedFolders, sessions.length, folders.map(f => [f.cwd, f.name, f.count, f.attn, f.unread, f.running, f.pinned])]);
     if (tabSig === state.renderedFolderTabsSig) return;
     state.renderedFolderTabsSig = tabSig;
-    const prevScroll = tabsEl.scrollLeft;
+    const prevScroll = state.selectedFolder ? tabsEl.scrollLeft : 0;
     const pills = [
-      `<button type="button" class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All${renderFolderBadges(allAttn, allUnread, allRun)}<span class="fc">${state.sessions.length}</span></button>`,
+      `<button type="button" class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All folders<span class="fc">${sessions.length}</span></button>`,
       ...folders.map(f => {
-        const badges = renderFolderBadges(f.attn, f.unread, f.running);
+        const activity = f.attn ? 'attention' : f.unread ? 'unread' : f.running ? 'running' : 'plain';
+        const detail = f.attn ? ', ' + f.attn + ' need input' : f.unread ? ', ' + f.unread + ' unread' : f.running ? ', ' + f.running + ' running' : '';
         const isActive = state.selectedFolder === f.cwd;
         const star = (f.pinned && !isActive) ? '<span class="pin-star" aria-hidden="true">★</span>' : '';
-        const btn = `<button type="button" class="folder-pill${isActive ? ' active' : ''}${f.pinned ? ' pinned' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}">${star}${esc(f.name)}${badges}<span class="fc">${f.count}</span></button>`;
-        if (isActive && f.cwd && f.cwd !== REMOTE_FORKS_TAB) {
+        const btn = `<button type="button" class="folder-pill${isActive ? ' active' : ''}${f.pinned ? ' pinned' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}" aria-label="${esc(f.name)}, ${f.count}${detail}">${star}${esc(f.name)}<span class="fc ${activity}">${f.count}</span></button>`;
+        if (canPin && isActive && f.cwd && f.cwd !== REMOTE_FORKS_TAB) {
           const pinLabel = f.pinned ? 'Unpin folder' : 'Pin folder';
           return `<div class="folder-pill-group">${btn}<button type="button" class="folder-pill-pin${f.pinned ? ' pinned' : ''}" data-pin-folder="${esc(f.cwd)}" title="${pinLabel}" aria-label="${pinLabel}">${f.pinned ? '★' : '☆'}</button></div>`;
         }
@@ -5273,14 +5557,16 @@ html.kb-open .composer-wrap {
 
   function renderSessions() {
     // Always keep folder tabs & badges fresh first (and validate selectedFolder before filtering).
-    renderFolderTabs();
+    renderMachines();
+    const sessions = workspaceSessions(machineFilter);
+    renderFolderTabs(sessions);
     const rawQ = ($('sessFilter').value || '').trim();
     const q = rawQ.toLowerCase();
     const selFolder = projectRootForCwd(state.selectedFolder);
-    const list = state.sessions.filter(s => {
+    const list = sessions.filter(s => {
       if (selFolder && sessionProjectRoot(s) !== selFolder) return false;
       if (!q) return true;
-      return (s.name || '').toLowerCase().includes(q)
+      return (s.machineName || "").toLowerCase().includes(q) || (s.name || '').toLowerCase().includes(q)
         || (s.folder || '').toLowerCase().includes(q)
         || (s.cwd || '').toLowerCase().includes(q)
         || (s.harness || '').toLowerCase().includes(q);
@@ -5290,7 +5576,7 @@ html.kb-open .composer-wrap {
       state.pinnedFolders,
       rawQ,
       state.selectedTaskId,
-      list.map(s => [s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
+      machineFilter, directoryError, state.netOffline, machines.has(machineFilter) && workspaceStatus(machines.get(machineFilter)), tunnelId, list.map(s => [s.machine, s.machineName, s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
     ]);
     if (sessSig === state.renderedSessionsSig) {
       return;
@@ -5300,55 +5586,65 @@ html.kb-open .composer-wrap {
     const listEl = $('sessList');
     if (list.length === 0) {
       state.renderedDrawerMode = 'empty';
-      if (selFolder && !q) {
-        listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px;display:flex;flex-direction:column;align-items:center;gap:10px"><div>No sessions in ${esc(folderBaseLabel(selFolder))}</div><button type="button" class="drawer-foot-btn accent" id="btnEmptyNewInFolder" style="flex:0 0 auto;padding:7px 14px">＋ New session</button></div>`;
-        const newBtn = $('btnEmptyNewInFolder');
-        if (newBtn) newBtn.onclick = () => openNewSheet(selFolder);
-      } else if (rawQ && (rawQ.startsWith('~/') || rawQ.startsWith('/') || rawQ.startsWith('./') || rawQ.startsWith('../') || rawQ.includes('/'))) {
-        listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px;display:flex;flex-direction:column;align-items:center;gap:10px"><div>No matching sessions</div><button type="button" class="drawer-foot-btn accent" id="btnEmptyNewCustomPath" style="flex:0 0 auto;padding:7px 14px;max-width:100%;overflow:hidden;text-overflow:ellipsis">＋ New session in ${esc(rawQ)}</button></div>`;
-        const newBtn = $('btnEmptyNewCustomPath');
-        if (newBtn) newBtn.onclick = () => openNewSheet(rawQ);
-      } else {
-        listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px">No matching sessions</div>`;
+      const filtered = machines.get(machineFilter);
+      let label = 'No sessions yet';
+      let action = 'New session';
+      let run = () => openNewSheet(selFolder);
+      if (filtered && workspaceStatus(filtered) !== 'online') {
+        label = machineName(filtered) + (workspaceStatus(filtered) === 'offline' ? ' is offline.' : ' status unavailable.');
+        action = 'Show all hosts';
+        run = () => { machineFilter = ''; state.selectedFolder = ''; renderSessions(); };
+      } else if (q) {
+        label = 'No matching sessions';
+        if (rawQ.includes('/')) {
+          action = 'New session in ' + rawQ;
+          run = () => openNewSheet(rawQ);
+        } else {
+          action = 'Clear search';
+          run = () => { $('sessFilter').value = ''; renderSessions(); };
+        }
+      } else if (selFolder) {
+        label = 'No sessions in ' + folderBaseLabel(selFolder);
+      } else if (workspaceKey && !Array.from(machines.values()).some(h => workspaceStatus(h) === 'online')) {
+        label = directoryError || state.netOffline ? 'Host status unavailable' : 'No hosts online';
+        action = 'View hosts';
+        run = openConnectSheet;
       }
+      listEl.innerHTML = '<div class="drawer-empty"><span></span><button type="button" class="opt-btn"></button></div>';
+      listEl.querySelector('span').textContent = label;
+      const button = listEl.querySelector('button');
+      button.textContent = action;
+      button.onclick = run;
+
       return;
     }
 
     const waiting = list.filter(isYourTurnSession);
     const rest = list.filter(s => !isYourTurnSession(s));
-    const modeKey = waiting.length > 0 ? 'list-grouped' : 'list';
-    if (state.renderedDrawerMode !== modeKey) {
-      listEl.innerHTML = '';
-      state.renderedDrawerMode = modeKey;
+    const groups = [
+      ['waiting', 'Needs you', waiting],
+      ['working', 'Running', rest.filter(isWorkingSession)],
+      ['recent', 'Recent', rest.filter(s => !isWorkingSession(s))],
+    ];
+    if (state.renderedDrawerMode !== 'groups') {
+      listEl.replaceChildren();
+      state.renderedDrawerMode = 'groups';
     }
-    if (waiting.length > 0) {
-      let secWait = listEl.querySelector('[data-sec="waiting"]');
-      if (!secWait) {
-        secWait = document.createElement('div');
-        secWait.dataset.sec = 'waiting';
-        secWait.style.cssText = 'display:flex;flex-direction:column;gap:6px';
-        secWait.innerHTML = '<div class="sess-sec-head attn"></div><div class="sess-sec-body" style="display:flex;flex-direction:column;gap:6px"></div>';
-        listEl.appendChild(secWait);
+    let position = 0;
+    for (const [id, label, rows] of groups) {
+      let section = listEl.querySelector('[data-sec="' + id + '"]');
+      if (!rows.length) { section?.remove(); continue; }
+      if (!section) {
+        section = document.createElement('section');
+        section.dataset.sec = id;
+        section.innerHTML = '<div class="sess-sec-head"></div><div class="sess-sec-body"></div>';
+        listEl.insertBefore(section, listEl.children[position] || null);
       }
-      secWait.querySelector('.sess-sec-head').textContent = `▲ NEEDS YOU (${waiting.length})`;
-      patchSessionList(secWait.querySelector('.sess-sec-body'), waiting, !!state.selectedFolder);
-
-      let secRest = listEl.querySelector('[data-sec="rest"]');
-      if (rest.length > 0) {
-        if (!secRest) {
-          secRest = document.createElement('div');
-          secRest.dataset.sec = 'rest';
-          secRest.style.cssText = 'display:flex;flex-direction:column;gap:6px';
-          secRest.innerHTML = '<div class="sess-sec-head"></div><div class="sess-sec-body" style="display:flex;flex-direction:column;gap:6px"></div>';
-          listEl.appendChild(secRest);
-        }
-        secRest.querySelector('.sess-sec-head').textContent = `SESSIONS (${rest.length})`;
-        patchSessionList(secRest.querySelector('.sess-sec-body'), rest, !!state.selectedFolder);
-      } else if (secRest) {
-        secRest.remove();
-      }
-    } else {
-      patchSessionList(listEl, list, !!state.selectedFolder);
+      const heading = section.firstElementChild;
+      heading.classList.toggle('attn', id === 'waiting');
+      heading.textContent = label + ' · ' + rows.length;
+      patchSessionList(section.lastElementChild, rows, !!state.selectedFolder);
+      position++;
     }
   }
 
@@ -5460,8 +5756,7 @@ html.kb-open .composer-wrap {
     if (!cmd) return;
     if (cmd.needsArgs || (cmd.args && (cmd.name === 'note' || cmd.name === 'park' || cmd.name === 'switch' || cmd.name === 'model'))) {
       elInput.value = '/' + cmd.name + ' ';
-      elInput.style.height = 'auto';
-      elInput.style.height = Math.min(140, elInput.scrollHeight) + 'px';
+      resizeComposerInput();
       updateComposerState();
       elInput.focus();
       return;
@@ -5663,7 +5958,7 @@ html.kb-open .composer-wrap {
 
   function closeOverlays() {
     stopQRScanner();
-    elDrawer.classList.remove('open');
+    elDrawer.classList.remove('open', 'searching');
     elControls.classList.remove('open');
     elNew.classList.remove('open');
     elConnect.classList.remove('open');
@@ -5923,26 +6218,26 @@ html.kb-open .composer-wrap {
     if (!val) return false;
     const parsed = parseRemoteLink(val);
     if (parsed) {
-      stopQRScanner();
-      closeOverlays();
       if (parsed.origin !== location.origin) {
+        closeOverlays();
         showToast('Opening scanned host…');
         location.href = parsed.href;
         return true;
       }
-      switchConnection(parsed.tunnelId, parsed.secret);
-      showToast('QR scanned — connecting…');
-      return true;
-    }
-    if (/^https?:\/\//i.test(val)) {
-      stopQRScanner();
-      closeOverlays();
-      showToast('Opening scanned link…');
-      location.href = val;
+      if (parsed.workspace) { activateWorkspace(parsed.workspace); return true; }
+      // Frame decoding retries silently. Surface pairing failures separately.
+      try {
+        switchConnection(parsed.tunnelId, parsed.secret);
+        showToast('QR scanned — connecting…');
+      } catch (_) {
+        openConnectSheet();
+        showToast('QR decoded but pairing failed. Try scanning again.');
+      }
       return true;
     }
     stopQRScanner();
     openConnectSheet();
+    revealLinkInput();
     $('connectUrlInput').value = val;
     showToast('QR did not contain a dxh link');
     return true;
@@ -6172,8 +6467,7 @@ html.kb-open .composer-wrap {
         const txt = (item.kind === 'note' && item.note) ? item.note : (item.content || item.title || '');
         const cur = elInput.value.trim();
         elInput.value = cur ? (cur + '\n' + txt) : txt;
-        elInput.style.height = 'auto';
-        elInput.style.height = Math.min(140, elInput.scrollHeight) + 'px';
+        resizeComposerInput();
         updateComposerState();
         closeOverlays();
         elInput.focus();
@@ -6230,137 +6524,142 @@ html.kb-open .composer-wrap {
   }
 
   function renderSavedHosts() {
-    const hosts = loadSavedHosts();
-    const wrap = $('savedHostsWrap');
+    const hosts = availableHosts();
     const list = $('savedHostsList');
-    const sumEl = $('savedHostsSummary');
-    const divEl = $('connectNewSection');
-    if (hosts.length === 0) {
-      wrap.style.display = 'none';
-      if (sumEl) sumEl.style.display = 'none';
-      if (divEl) divEl.classList.remove('sheet-divider');
-      list.innerHTML = '';
-      return;
+    const {up, total, known} = getSavedHostsSummary();
+    const summary = $('savedHostsSummary');
+    $('workspaceSettings').hidden = !workspaceKey;
+    $('btnCheckHosts').hidden = !total && !workspaceKey;
+    $('connectNewSection').classList.toggle('sheet-divider', !!total);
+    let status = known === total ? up + ' of ' + total + ' online' : up + ' online · ' + (total - known) + ' unconfirmed';
+    if (!total) status = workspaceKey ? 'Waiting for hosts' : 'Pair a host or workspace';
+    if (state.netOffline) status = 'Phone offline';
+    else if (directoryError) status = directoryError;
+    else if (checkingHosts) status = 'Checking status…';
+    else if (total && known === total) {
+      const checkedAt = Math.max(workspaceCheckedAt, state.hostProbeAt);
+      if (checkedAt) status += ' · Checked ' + relTime(checkedAt);
     }
-    wrap.style.display = 'flex';
-    if (divEl) divEl.classList.add('sheet-divider');
-    const summary = getSavedHostsSummary();
-    if (sumEl) {
-      if (summary.known > 0) {
-        sumEl.textContent = `${summary.up}/${summary.total} up`;
-        sumEl.style.display = 'inline';
-      } else if (state.hostProbeInFlight) {
-        sumEl.textContent = 'Checking…';
-        sumEl.style.display = 'inline';
-      } else {
-        sumEl.style.display = 'none';
-      }
-    }
-    const sortedHosts = hosts.slice().sort((a, b) => {
-      const sa = getHostEffectiveStatus(a).status;
-      const sb = getHostEffectiveStatus(b).status;
-      const rank = s => (s === 'online' ? 0 : (s === 'connecting' || s === 'checking' ? 1 : (s === 'unknown' ? 2 : 3)));
-      return rank(sa) - rank(sb);
-    });
-    list.innerHTML = sortedHosts.map(h => {
-      const isCur = h.tunnelId === tunnelId;
+    if (summary.textContent !== status) summary.textContent = status;
+
+    const markup = hosts.map(h => {
+      const current = h.tunnelId === tunnelId;
+      const workspace = machines.has(h.tunnelId);
       const eff = getHostEffectiveStatus(h);
       const health = state.hostHealth[h.tunnelId] || {};
-      const title = formatHostName(h.hostName || (eff.hostName || ''), h.tunnelId);
-      let dotCls = '';
-      let pillCls = '';
-      let pillText = 'Unknown';
-      if (eff.status === 'online') {
-        dotCls = 'up';
-        pillCls = 'up';
-        pillText = eff.route === 'direct' ? 'Up · Direct' : (eff.route === 'relay' ? 'Up · Relay' : 'Up');
-      } else if (eff.status === 'connecting' || eff.status === 'checking') {
-        dotCls = 'connecting';
-        pillCls = 'connecting';
-        pillText = eff.status === 'checking' ? 'Checking…' : (eff.label || 'Connecting…');
-      } else if (eff.status === 'revoked') {
-        dotCls = 'down';
-        pillCls = 'down';
-        pillText = 'Revoked';
-      } else if (eff.status === 'offline') {
-        dotCls = 'down';
-        pillCls = 'down';
-        if (isCur && state.netOffline) {
-          pillText = 'Phone offline';
-        } else if (health.offlineSec >= 60) {
-          const mins = Math.floor(health.offlineSec / 60);
-          pillText = mins >= 60 ? `Down · ${Math.floor(mins / 60)}h` : `Down · ${mins}m`;
-        } else {
-          pillText = 'Down';
+      const title = workspace ? machineName(h) : formatHostName(h.hostName || eff.hostName, h.tunnelId);
+      const [color, label] = ({
+        online: ['up', 'Online'], offline: ['down', 'Offline'], revoked: ['down', 'Revoked'],
+        checking: ['connecting', 'Checking…'], connecting: ['connecting', 'Connecting…'],
+      })[eff.status] || ['', 'Unknown'];
+      const meta = [];
+      if (workspace) {
+        meta.push('Workspace');
+        if (eff.status === 'online') {
+          const n = sessionCount(h);
+          meta.push(n + (n === 1 ? ' session' : ' sessions'));
         }
+      } else {
+        if (health.dxhVersion) meta.push('v' + health.dxhVersion);
+        if (health.harnesses?.length) meta.push(health.harnesses.join(', '));
+        if (!meta.length) meta.push('Paired individually');
       }
-      const metaParts = [];
-      if (health.dxhVersion) metaParts.push('v' + health.dxhVersion);
-      if (health.harnesses && health.harnesses.length > 0) metaParts.push(health.harnesses.join(', '));
-      metaParts.push(h.tunnelId.slice(0, 10));
-      if (h.directUrl) metaParts.push('Tailscale');
-      if (isCur && eff.status !== 'online' && !state.revoked) metaParts.push('tap to reconnect');
-      const rowCls = 'host-row' + (isCur ? ' active' : '') + (eff.status === 'offline' || eff.status === 'revoked' ? ' down' : '');
-      return `<div class="${rowCls}">` +
-        `<button class="host-pick" type="button" data-pick-host="${esc(h.tunnelId)}">` +
-        `<span class="host-pick-top">` +
-          `<span class="host-dot${dotCls ? ' ' + dotCls : ''}" aria-hidden="true"></span>` +
-          `<span class="host-pick-name">${esc(title)}</span>` +
-          (isCur ? `<span class="host-cur-tag">Active</span>` : '') +
-          `<span class="host-status-pill${pillCls ? ' ' + pillCls : ''}">${esc(pillText)}</span>` +
-        `</span>` +
-        `<span class="host-pick-meta">${esc(metaParts.join(' · '))}</span>` +
-        `</button>` +
-        `<button class="host-del" type="button" title="Remove" data-del-host="${esc(h.tunnelId)}">✕</button>` +
-        `</div>`;
+      if (eff.route) meta.push(eff.route === 'direct' ? 'Direct' : 'Relay');
+      if (eff.status === 'offline') {
+        const since = workspace ? h.offlineSince : health.offlineSec && health.checkedAt - health.offlineSec * 1000;
+        if (since && relTime(since)) meta.push('Disconnected ' + relTime(since));
+      }
+      const id = esc(h.tunnelId);
+      return '<div class="host-row' + (current ? ' active' : '') + '">' +
+        '<button class="host-pick" type="button" data-pick-host="' + id + '" aria-current="' + current + '">' +
+          '<span class="host-pick-name">' + esc(title) + (current ?
+            '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 8 4 4 8-8"/></svg>' : '') + '</span>' +
+          '<span class="host-status-pill ' + color + '"><span class="host-dot ' + color + '" aria-hidden="true"></span>' + label + '</span>' +
+          '<span class="host-pick-meta">' + esc(meta.join(' · ')) + '</span></button>' +
+        (workspace ? '' : '<button class="host-del" type="button" aria-label="Forget ' + esc(title) + '" data-del-host="' + id + '">✕</button>') +
+        '</div>';
     }).join('');
-    list.querySelectorAll('[data-pick-host]').forEach(btn => {
-      btn.onclick = () => {
-        const picked = loadSavedHosts().find(x => x.tunnelId === btn.dataset.pickHost);
-        if (!picked) return;
-        if (picked.tunnelId === tunnelId) {
-          closeOverlays();
-          if (!state.connected || !state.hostOnline) {
-            forceReconnectNow('Reconnecting to ' + formatHostName(picked.hostName, picked.tunnelId) + '…');
-          }
-          return;
-        }
-        switchConnection(picked.tunnelId, picked.secret);
-        showToast('Switching to ' + formatHostName(picked.hostName, picked.tunnelId));
-      };
-    });
-    list.querySelectorAll('[data-del-host]').forEach(btn => {
-      btn.onclick = () => {
-        const tid = btn.dataset.delHost;
-        removeSavedHost(tid);
-        delete state.hostHealth[tid];
-        renderSavedHosts();
-        updateHostUI();
-        showToast('Removed saved host');
-      };
-    });
+    if (list.renderedMarkup !== markup) {
+      list.innerHTML = markup;
+      list.renderedMarkup = markup;
+    }
+  }
+
+  $('savedHostsList').onclick = ev => {
+    const btn = ev.target.closest('[data-pick-host],[data-del-host]');
+    if (!btn) return;
+    const id = btn.dataset.pickHost || btn.dataset.delHost;
+    const h = availableHosts().find(x => x.tunnelId === id);
+    if (!h) return;
+    const name = machineName(h);
+    if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
+    if (btn.dataset.delHost) {
+      if (!confirm('Forget ' + name + ' on this phone?')) return;
+      if (id === tunnelId) switchConnection('', '');
+      removeSavedHost(id);
+      forgetDrafts(id);
+      delete state.hostHealth[id];
+      if (!tunnelId && workspaceKey) {
+        directoryTag = '';
+        refreshDirectory();
+      }
+      updateHostUI();
+      renderTimeline();
+      showToast('Removed ' + name);
+    } else if (id === tunnelId && secret) {
+      closeOverlays();
+      if (!state.connected || !state.hostOnline) forceReconnectNow('Reconnecting to ' + name + '…');
+    } else if (machines.has(id)) {
+      visitMachine(id, {});
+    } else {
+      switchConnection(id, h.secret);
+      showToast('Switching to ' + name);
+    }
+  };
+
+  let checkingHosts = false;
+  async function checkHosts() {
+    if (checkingHosts) return;
+    checkingHosts = true;
+    $('btnCheckHosts').disabled = true;
+    renderSavedHosts();
+    try {
+      await Promise.all([refreshDirectory(), probeSavedHosts()]);
+    } finally {
+      checkingHosts = false;
+      $('btnCheckHosts').disabled = false;
+      renderSavedHosts();
+    }
+  }
+
+  function revealLinkInput() {
+    $('pairByLink').hidden = false;
+    $('connectUrlInput').focus();
   }
 
   function openConnectSheet() {
     closeOverlays();
     $('connectUrlInput').value = '';
-    renderSavedHosts();
+    $('pairByLink').hidden = availableHosts().length > 0;
+    $('workspaceSettings').open = false;
     updateInstallButton();
     elConnect.classList.add('open');
+    elConnect.scrollTop = 0;
     elBackdrop.classList.add('open');
-    probeSavedHosts({ silent: false });
+    checkHosts();
   }
 
   function submitConnectLink() {
     const parsed = parseRemoteLink($('connectUrlInput').value);
     if (!parsed) {
-      showToast('Paste a valid /remote-control URL (…/r/id#secret)');
+      showToast('Paste a host or workspace link from dxh');
       return;
     }
     if (parsed.origin !== location.origin) {
       location.href = parsed.href;
       return;
     }
+    if (parsed.workspace) { activateWorkspace(parsed.workspace); return; }
     switchConnection(parsed.tunnelId, parsed.secret);
     showToast('Connecting…');
   }
@@ -6371,8 +6670,9 @@ html.kb-open .composer-wrap {
     elBackdrop.classList.add('open');
     renderSessions();
     updateHostUI();
-    if (loadSavedHosts().length > 1 && (Date.now() - state.hostProbeAt) > 15000) {
-      probeSavedHosts({ silent: true });
+    refreshDirectory();
+    if (hasOtherSavedHosts() && (Date.now() - state.hostProbeAt) > 15000) {
+      probeSavedHosts();
     }
   }
 
@@ -6397,6 +6697,7 @@ html.kb-open .composer-wrap {
 
   function syncNewSheetUI() {
     const busy = !!state.pendingCreateTask;
+    $('newMachine').disabled = busy;
     const confirming = !!state.confirmCreateFolder;
     const confirmBox = $('newFolderConfirm');
     if (confirmBox) {
@@ -6438,6 +6739,10 @@ html.kb-open .composer-wrap {
 
   function submitNewSession(createDir) {
     if (state.pendingCreateTask) return;
+    if (!state.connected || !state.hostOnline) {
+      showNewSheetError('This host is unavailable. Reconnect or select another host.');
+      return;
+    }
     const cwd = ($('newFolderCustom').value || '').trim() || $('newFolderSelect').value || '';
     const name = ($('newName').value || '').trim();
     const prompt = ($('newPrompt').value || '').trim();
@@ -6502,12 +6807,48 @@ html.kb-open .composer-wrap {
     return '';
   }
 
-  function openNewSheet(preferredCwd) {
+  function updateMachinePicker() {
+    const picker = $('newMachine');
+    $('newMachineField').hidden = !machines.has(tunnelId);
+    if (!machines.has(tunnelId)) return;
+    const choices = Array.from(machines.values(), h => [h.tunnelId, machineName(h), workspaceStatus(h)]);
+    const sig = JSON.stringify([tunnelId, choices]);
+    if (picker.dataset.sig === sig) return;
+    picker.dataset.sig = sig;
+    picker.replaceChildren();
+    for (const [id, name, status] of choices) {
+      const option = new Option(name + (status === 'online' ? '' : status === 'offline' ? ' · Offline' : ' · Unknown'), id);
+      option.disabled = status !== 'online';
+      picker.add(option);
+    }
+    picker.value = tunnelId;
+  }
+
+  $('newMachine').onchange = () => {
+    const id = $('newMachine').value;
+    $('newMachine').value = tunnelId;
+    if (id === tunnelId || state.pendingCreateTask) return;
+    const form = {name: $('newName').value, prompt: $('newPrompt').value};
+    visitMachine(id, {create: true, form});
+  };
+
+  function openNewSheet(preferredCwd, form) {
+    const inDrawer = elDrawer.classList.contains('open');
+    if (inDrawer && machineFilter && machineFilter !== tunnelId) {
+      visitMachine(machineFilter, {create: true, cwd: preferredCwd});
+      return;
+    }
+    if (!tunnelId || !secret) {
+      openConnectSheet();
+      showToast('Connect to a host to start a session');
+      return;
+    }
+    updateMachinePicker();
     closeOverlays();
     populateFolderSelect();
     const sel = $('newFolderSelect');
     const explicit = String(preferredCwd || '').trim();
-    const pick = explicit || state.selectedFolder || '';
+    const pick = explicit || (inDrawer ? state.selectedFolder : '');
     const optExists = pick && Array.from(sel.options).some(o => o.value === pick);
     if (optExists) {
       sel.value = pick;
@@ -6517,8 +6858,8 @@ html.kb-open .composer-wrap {
     } else {
       $('newFolderCustom').value = '';
     }
-    $('newName').value = '';
-    $('newPrompt').value = '';
+    $('newName').value = form?.name || '';
+    $('newPrompt').value = form?.prompt || '';
     clearNewSheetFeedback();
     elNew.classList.add('open');
     elBackdrop.classList.add('open');
@@ -6618,6 +6959,7 @@ html.kb-open .composer-wrap {
   async function addImageFiles(fileList) {
     const files = Array.from(fileList || []).filter(f => f && (!f.type || f.type.startsWith('image/')));
     if (files.length === 0) return;
+    const images = state.pendingImages;
     const maxCount = 4;
     const maxTotalBytes = 1350 * 1024;
     for (const file of files) {
@@ -6630,6 +6972,7 @@ html.kb-open .composer-wrap {
       const budget = Math.min(450 * 1024, Math.max(120 * 1024, Math.floor((maxTotalBytes - usedBytes) / remSlots)));
       try {
         const compressed = await compressImageFile(file, budget);
+        if (images !== state.pendingImages) return;
         if (usedBytes + compressed.bytes > maxTotalBytes) {
           showToast('Image too large — remove one or send separately');
           break;
@@ -6640,6 +6983,46 @@ html.kb-open .composer-wrap {
         showToast('Could not read picture');
       }
     }
+  }
+
+  function resizeComposerInput() {
+    elInput.style.height = 'auto';
+    elInput.style.height = Math.min(140, elInput.scrollHeight) + 'px';
+  }
+
+  // Drafts stay in this tab. The same task ID can occur on different hosts.
+  const drafts = new Map();
+  function forgetDrafts(id) {
+    for (const [key, draft] of drafts) if (draft.host === id) drafts.delete(key);
+  }
+
+  function stashDraft() {
+    if (state.task?.id && (elInput.value || state.pendingImages.length)) {
+      const key = JSON.stringify([tunnelId, state.task.id]);
+      drafts.set(key, {
+        host: tunnelId, secret, text: elInput.value, images: state.pendingImages,
+        start: elInput.selectionStart, end: elInput.selectionEnd,
+      });
+      // Bound retained image memory when visiting many tasks.
+      if (drafts.size > 8) drafts.delete(drafts.keys().next().value);
+    }
+    clearComposerInput();
+  }
+
+  function setCurrentTask(task) {
+    if (state.task?.id === task.id) { state.task = task; return; }
+    if (state.task) stashDraft();
+    state.task = task;
+    const key = JSON.stringify([tunnelId, task.id]);
+    const draft = drafts.get(key);
+    if (!draft || elInput.value || state.pendingImages.length) return;
+    drafts.delete(key);
+    if (draft.secret !== secret) return;
+    elInput.value = draft.text;
+    elInput.setSelectionRange(draft.start, draft.end);
+    state.pendingImages = draft.images;
+    renderAttachStrip();
+    resizeComposerInput();
   }
 
   function clearComposerInput() {
@@ -6698,6 +7081,7 @@ html.kb-open .composer-wrap {
           return;
         case 'refresh':
           clearComposerInput();
+          refreshDirectory();
           sendWS({ type: 'refresh', req_id: nextReqId() });
           showToast('Refreshing sessions…');
           return;
@@ -7008,12 +7392,21 @@ html.kb-open .composer-wrap {
   $('btnSwitchHost').onclick = openConnectSheet;
   $('hostBar').onclick = openConnectSheet;
   $('drawerHostCard').onclick = openConnectSheet;
-  $('btnCheckHosts').onclick = () => probeSavedHosts({ silent: false });
+  $('btnCheckHosts').onclick = checkHosts;
+  $('forgetWorkspace').onclick = () => {
+    if (!confirm('Forget this workspace on this phone? Individually paired hosts will stay saved.')) return;
+    directoryRequest?.abort();
+    directoryRequest = null;
+    workspaceKey = '';
+    localStorage.removeItem(workspaceStorage);
+    history.replaceState(null, '', '/');
+    location.reload();
+  };
   $('btnDrawerScan').onclick = openQRScanner;
   $('btnConnectScan').onclick = openQRScanner;
   $('btnCloseQR').onclick = closeOverlays;
   $('btnQRCancel').onclick = closeOverlays;
-  $('btnQRManual').onclick = openConnectSheet;
+  $('btnQRManual').onclick = () => { openConnectSheet(); revealLinkInput(); };
   $('btnQRPhoto').onclick = () => {
     if (elQRFile) { elQRFile.value = ''; elQRFile.click(); }
   };
@@ -7031,8 +7424,10 @@ html.kb-open .composer-wrap {
     }
   });
   $('btnPasteLink').onclick = async () => {
+    revealLinkInput();
     try {
       const txt = await navigator.clipboard.readText();
+      if (!elConnect.classList.contains('open')) return;
       if (txt) {
         $('connectUrlInput').value = txt.trim();
         if (parseRemoteLink(txt)) submitConnectLink();
@@ -7058,16 +7453,17 @@ html.kb-open .composer-wrap {
     }
   };
   elBackdrop.onclick = closeOverlays;
+  $('sessFilter').onfocus = () => elDrawer.classList.add('searching');
   $('sessFilter').oninput = renderSessions;
 
   $('btnRefresh').onclick = () => {
+    refreshDirectory();
     sendWS({ type: 'refresh', req_id: nextReqId() });
     showToast('Refreshing sessions…');
   };
 
   elInput.addEventListener('input', () => {
-    elInput.style.height = 'auto';
-    elInput.style.height = Math.min(140, elInput.scrollHeight) + 'px';
+    resizeComposerInput();
     updateComposerState();
   });
   elInput.addEventListener('keydown', ev => {
@@ -7169,6 +7565,7 @@ html.kb-open .composer-wrap {
     if (!state.task) return;
     if (!confirm(`Kill and archive "${state.task.name}"?`)) return;
     const id = state.task.id;
+    clearComposerInput();
     state.task = null;
     state.selectedTaskId = '';
     sendWS({ type: 'kill_task', req_id: nextReqId(), task_id: id });
@@ -7240,8 +7637,8 @@ html.kb-open .composer-wrap {
         }
       }
     }
-    if (loadSavedHosts().length > 1 && (networkChanged || (Date.now() - state.hostProbeAt) > 30000)) {
-      probeSavedHosts({ silent: true });
+    if (hasOtherSavedHosts() && (networkChanged || (Date.now() - state.hostProbeAt) > 30000)) {
+      probeSavedHosts();
     }
   }
   document.addEventListener('visibilitychange', () => {
@@ -7264,9 +7661,11 @@ html.kb-open .composer-wrap {
     scheduleMarkSeen();
   });
   window.addEventListener('pageshow', () => resumeConnection(true));
-  window.addEventListener('online', () => resumeConnection(true));
+  window.addEventListener('online', () => { state.netOffline = false; resumeConnection(true); refreshDirectory(); });
   window.addEventListener('offline', () => {
     state.netOffline = true;
+    directoryError = 'Phone offline';
+    if (elDrawer.classList.contains('open')) renderSessions();
     cancelPendingConnect();
     clearDirectProbe();
     updateHostUI();
@@ -7275,6 +7674,7 @@ html.kb-open .composer-wrap {
     }
   });
 
+  startDirectory();
   updateHostUI();
   updateInstallButton();
   connect();
