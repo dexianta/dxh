@@ -140,7 +140,10 @@ func (s *Server) ServeRelayConn(ctx context.Context, conn net.Conn, fromPeerID, 
 		defer pumpWG.Done()
 		buf := make([]byte, 32*1024)
 		_, _ = io.CopyBuffer(conn, pumpConn, buf)
+		// Only close the upstream relay conn AFTER every byte written to srvConn has drained
+		// into conn; closing earlier would send a WS Close frame ahead of the HTTP response.
 		_ = conn.Close()
+		_ = pumpConn.Close()
 	}()
 
 	ln := newSingleConnListener(connCtx, srvConn)
@@ -175,14 +178,14 @@ func (s *Server) ServeRelayConn(ctx context.Context, conn net.Conn, fromPeerID, 
 	}()
 
 	_ = srv.Serve(ln)
+	_ = ln.Close()
+	// Closing srvConn signals EOF to the pumpConn -> conn goroutine without aborting in-flight
+	// response writes; once pumpConn -> conn drains, it closes conn and unblocks both pumps.
+	_ = srvConn.Close()
+	pumpWG.Wait()
 	close(done)
 	connCancel()
 	_ = srv.Close()
-	_ = ln.Close()
-	_ = srvConn.Close()
-	_ = pumpConn.Close()
-	_ = conn.Close()
-	pumpWG.Wait()
 }
 
 func (s *Server) resolveRelayPeerRecord(rp relayPeerInfo) store.PeerRecord {
