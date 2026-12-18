@@ -580,7 +580,7 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 		}
 		body := string(bodyBytes)
 		for _, want := range []string{
-			`rel="manifest" href="/manifest.webmanifest"`,
+			`rel="manifest" href="/manifest.webmanifest?v=2"`,
 			`rel="apple-touch-icon"`,
 			`navigator.serviceWorker.register('/sw.js')`,
 			`dxh_remote_hosts_v1`,
@@ -596,7 +596,7 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 	}
 
 	// 2. Web App Manifest is valid standalone JSON.
-	mResp, err := http.Get(ts.URL + "/manifest.webmanifest")
+	mResp, err := http.Get(ts.URL + "/manifest.webmanifest?v=2")
 	if err != nil {
 		t.Fatalf("GET manifest: %v", err)
 	}
@@ -605,6 +605,7 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 		t.Fatalf("manifest status=%d ct=%q", mResp.StatusCode, mResp.Header.Get("Content-Type"))
 	}
 	var manifest struct {
+		ID        string `json:"id"`
 		ShortName string `json:"short_name"`
 		Display   string `json:"display"`
 		StartURL  string `json:"start_url"`
@@ -617,7 +618,7 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 	if err := json.NewDecoder(mResp.Body).Decode(&manifest); err != nil {
 		t.Fatalf("decode manifest: %v", err)
 	}
-	if manifest.ShortName != "dxh" || manifest.Display != "standalone" || manifest.StartURL != "/" || len(manifest.Icons) < 3 {
+	if manifest.ID != "/" || manifest.ShortName != "dxh" || manifest.Display != "standalone" || manifest.StartURL != "/" || len(manifest.Icons) < 3 {
 		t.Fatalf("unexpected manifest: %+v", manifest)
 	}
 
@@ -636,6 +637,9 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 	}
 	if !strings.Contains(string(swBytes), "dxh-pwa-v") {
 		t.Fatalf("expected cache name in sw.js")
+	}
+	if !strings.Contains(string(swBytes), "'/manifest.webmanifest?v=2'") {
+		t.Fatal("offline cache should contain the manifest linked in the app shell")
 	}
 	for _, icon := range manifest.Icons {
 		if !strings.Contains(string(swBytes), "'"+icon.Src+"'") {
