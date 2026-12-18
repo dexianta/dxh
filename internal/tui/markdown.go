@@ -866,6 +866,10 @@ func renderRuns(runs []mdRun) string {
 		}
 		styled := renderRunStyle(r.style).Render(r.text)
 		if u := sanitizeOSC8URL(r.url); u != "" {
+			// Terminals can handle Cmd-click themselves and need file:// URLs.
+			// An empty cwd leaves relative paths for the session's click handler
+			// and keeps filesystem lookups out of rendering.
+			u, _ = resolveClickedLinkFast(u, "")
 			b.WriteString("\x1b]8;;" + u + "\x1b\\" + styled + "\x1b]8;;\x1b\\")
 		} else {
 			b.WriteString(styled)

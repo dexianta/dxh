@@ -9,6 +9,34 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
+func TestTerminalFileLinks(t *testing.T) {
+	// A terminal may open the OSC 8 target itself on Cmd-click, bypassing
+	// DXH's regular click handler. Check the actual bytes sent to it.
+	t.Setenv("HOME", "/Users/demo")
+	for _, tt := range []struct{ markdown, want string }{
+		{"[See the screenshot](/Users/demo/prod/chart.png)", "file:///Users/demo/prod/chart.png"},
+		{"[Open the preview](/Users/demo/navigation.html)", "file:///Users/demo/navigation.html"},
+		{"![image](/tmp/my #1 50%.png)", "file:///tmp/my%20%231%2050%25.png"},
+		{"`/tmp/main.go:42:2`", "file:///tmp/main.go"},
+		{"[read](~/notes.md#L7-L9)", "file:///Users/demo/notes.md"},
+		{"[image](file:///tmp/my%20photo.png)", "file:///tmp/my%20photo.png"},
+		{"[page](https://example.com/p?q=1#view)", "https://example.com/p?q=1#view"},
+		{"[editor](vscode://file/tmp/main.go:42)", "vscode://file/tmp/main.go:42"},
+	} {
+		t.Run(tt.markdown, func(t *testing.T) {
+			lines := renderMarkdownProse(tt.markdown, 14)
+			if len(lines) == 0 {
+				t.Fatal("missing rendered link")
+			}
+			for _, line := range lines {
+				if !strings.Contains(line, "\x1b]8;;"+tt.want+"\x1b\\") {
+					t.Fatalf("want terminal link %q in %q", tt.want, line)
+				}
+			}
+		})
+	}
+}
+
 func TestRenderMarkdownMultiLineBoldAndLinks(t *testing.T) {
 	input := strings.Join([]string{
 		"The only times you'd really notice it are:",
