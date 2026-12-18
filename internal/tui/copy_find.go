@@ -56,9 +56,36 @@ type replyCopyHit struct {
 	text            string
 }
 
+type sideOpenHit struct {
+	y      int
+	taskID string
+}
+
 // chatProseTop is the screen row of the first visible timeline line (below the header and
 // its divider).
 const chatProseTop = 2
+
+func sideOpenHitsFor(visibleLen int, targets []sideOpenTarget, topIdx int, stickyHeader bool) []sideOpenHit {
+	if len(targets) == 0 {
+		return nil
+	}
+	byLine := make(map[int]string, len(targets))
+	for _, t := range targets {
+		if t.taskID != "" {
+			byLine[t.line] = t.taskID
+		}
+	}
+	var hits []sideOpenHit
+	for i := 0; i < visibleLen; i++ {
+		if stickyHeader && i < 2 {
+			continue
+		}
+		if id, ok := byLine[topIdx+i]; ok {
+			hits = append(hits, sideOpenHit{y: chatProseTop + i, taskID: id})
+		}
+	}
+	return hits
+}
 
 // replyCopyHitsFor finds the copy icons on the visible timeline lines: line i of visible is
 // timeline line topIdx+i, and a pinned sticky header covers the first two rows.

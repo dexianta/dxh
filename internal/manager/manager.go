@@ -40,10 +40,11 @@ type ToolEntry struct {
 
 // TimelineItem is a clean, render-ready item for the prose-first chat view.
 type TimelineItem struct {
-	Kind      string // "user", "assistant", "thinking", "tool", "system", "error"
+	Kind      string // "user", "assistant", "thinking", "tool", "system", "error", "side"
 	Harness   core.Harness
 	Text      string
 	Tool      *ToolEntry
+	Side      *core.SideSubagentUpdate
 	Timestamp time.Time
 }
 
@@ -1059,6 +1060,10 @@ func (mt *managedTask) applyHistoricalEvent(ev core.Event) {
 			Text:      ev.Text,
 			Timestamp: ev.Timestamp,
 		})
+	case core.EventSideSubagent:
+		if ev.SideSubagent != nil {
+			mt.upsertSideSubagent(*ev.SideSubagent, ev.Timestamp)
+		}
 	case core.EventError:
 		mt.streamTextIdx = -1
 		mt.streamThinkIdx = -1
@@ -2625,11 +2630,17 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			effort := mt.task.Effort
 			nativeID := mt.nativeID
 			displayText := formatUserDisplayText(qp.text, qp.attachments)
+			steerWire := qp.text
+			if h := mt.pendingHandoff; h != "" {
+				mt.pendingHandoff = ""
+				mt.task.PendingHandoff = ""
+				steerWire = h + "\n\n---\nUser request:\n" + qp.text
+			}
 			mt.clearInterrupt()
 			mt.dispatchingQueued = true
 			mt.dispatchingQueuedAt = now
 			mt.queuePaused = false
-			mt.lastSentPrompt = qp
+			mt.lastSentPrompt = queuedPrompt{text: steerWire, attachments: qp.attachments, shown: qp.shown}
 			mt.task.State = core.StateRunning
 			mt.task.AttentionNote = ""
 			mt.task.UpdatedAt = now
@@ -2672,7 +2683,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				err := steerer.SteerPrompt(ctx, qp.text, qp.attachments)
+				err := steerer.SteerPrompt(ctx, steerWire, qp.attachments)
 				cancel()
 				if err == nil {
 					return
@@ -3606,6 +3617,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		var flushedChunk string
 		var runSessionToSave string
 		var taskToSave *core.Task
+		var sideCommit *sideParentCommit
 		var queuedDispatch func()
 		var autoReplies []autoReplyJob
 		var flushDeferredIDs []uint64
@@ -3992,6 +4004,17 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			}
 			mt.task.UpdatedAt = ev.Timestamp
 			mt.lastLocalTurnAt = ev.Timestamp
+			if nextQueued == nil && mt.task.ParentTaskID != "" {
+				sideStatus := "done"
+				sideOverride := ""
+				if turnFailed {
+					sideStatus = "error"
+					sideOverride = ev.Error
+				} else if wasUserCancel {
+					sideStatus = "cancelled"
+				}
+				sideCommit = m.completeSideSubagentLocked(mt, sideStatus, sideOverride, ev.Timestamp)
+			}
 			m.writeStatusFileLocked()
 			tCopy := mt.task
 			taskToSave = &tCopy
@@ -4183,6 +4206,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		if len(flushDeferredIDs) > 0 {
 			m.scheduleDeferredDeliveryFlush(taskID, flushDeferredIDs)
 		}
+		m.flushSideParentCommit(sideCommit)
 		m.notify(taskID, "event")
 	}
 
@@ -4191,6 +4215,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 	// Subprocess exited — mark adapter dormant so next prompt cleanly resumes it.
 	var exitNoteEv *core.Event
 	var exitTaskToSave *core.Task
+	var exitSideCommit *sideParentCommit
 	var nextQueuedAfterExit *queuedPrompt
 	m.mu.Lock()
 	held = true
@@ -4230,6 +4255,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 					Timestamp: now,
 				}
 				exitNoteEv = &ev
+				if mt.task.ParentTaskID != "" {
+					exitSideCommit = m.completeSideSubagentLocked(mt, "error", note, now)
+				}
 				if len(mt.queuedPrompts) > 0 {
 					mt.queuePaused = true
 					mt.lastActivity = fmt.Sprintf("Exited · %d queued (paused)", len(mt.queuedPrompts))
@@ -4281,6 +4309,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			_, _ = m.store.AppendEvent(evCopy)
 		})
 	}
+	m.flushSideParentCommit(exitSideCommit)
 	m.notify(taskID, "state")
 	if nextQueuedAfterExit != nil {
 		go func(qp queuedPrompt) {
@@ -4292,6 +4321,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness, msg string) {
 	now := time.Now()
 	var taskToSave *core.Task
+	var sideCommit *sideParentCommit
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
 	if ok {
@@ -4317,6 +4347,9 @@ func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness,
 			Text:      msg,
 			Timestamp: now,
 		})
+		if mt.task.ParentTaskID != "" {
+			sideCommit = m.completeSideSubagentLocked(mt, "error", msg, now)
+		}
 		m.writeStatusFileLocked()
 		tCopy := mt.task
 		taskToSave = &tCopy
@@ -4348,6 +4381,7 @@ func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness,
 		}
 		_, _ = m.store.AppendEvent(errEv)
 	})
+	m.flushSideParentCommit(sideCommit)
 	m.notify(taskID, "event")
 	m.applyModelFallback(taskID, fb)
 }
@@ -5104,6 +5138,10 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 			if item.Tool != nil {
 				tCopy := *item.Tool
 				item.Tool = &tCopy
+			}
+			if item.Side != nil {
+				sCopy := *item.Side
+				item.Side = &sCopy
 			}
 			snap.Timeline[i] = item
 		}

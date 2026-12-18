@@ -568,5 +568,11 @@ func redactEventForPersistence(ev core.Event) core.Event {
 		cp.Details = redactSecrets(cp.Details)
 		ev.InputReq = &cp
 	}
+	if ev.SideSubagent != nil {
+		cp := *ev.SideSubagent
+		cp.Prompt = redactSecrets(cp.Prompt)
+		cp.Result = redactSecrets(cp.Result)
+		ev.SideSubagent = &cp
+	}
 	return ev
 }

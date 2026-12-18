@@ -255,6 +255,7 @@ type Model struct {
 	stickyPromptY       int                // screen Y row of sticky question header (-1 when hidden)
 	// Where the visible replies' copy icons are on screen.
 	replyCopyHits        []replyCopyHit
+	sideOpenHits         []sideOpenHit
 	stickyPromptStartX   int
 	stickyPromptEndX     int
 	stickyPromptHideX    int
@@ -1810,6 +1811,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if msg.Y == hit.y && msg.X >= hit.xStart && msg.X <= hit.xEnd {
 						m.copyReply(hit.text)
 						return m, nil
+					}
+				}
+				for _, hit := range m.sideOpenHits {
+					if msg.Y == hit.y && hit.taskID != "" {
+						return m, m.jumpToTask(hit.taskID)
 					}
 				}
 			}
@@ -7786,6 +7792,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	var proseSels []selLine
 	var turnSpans []timelineTurnSpan
 	var replyCopies []replyCopyTarget
+	var sideOpens []sideOpenTarget
 	var tlHash uint64
 	if m.historyLoading && len(snap.Timeline) == 0 {
 		proseLines = []string{"", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Loading conversation history…"))}
@@ -7793,6 +7800,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		proseLines = m.renderTimelineCached(snap, paneWidth, spin, m.currentNow())
 		turnSpans = m.tlCache.spans
 		replyCopies = m.tlCache.copies
+		sideOpens = m.tlCache.sideOpens
 		proseSels = m.tlCache.sels
 		tlHash = m.tlCache.key.timelineHash
 	}
@@ -7881,6 +7889,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 	visibleProse = applyTurnGutter(visibleProse, turnSpans, topIdx, paneWidth, hasStickyHeader)
 	m.replyCopyHits = replyCopyHitsFor(visibleProse, replyCopies, topIdx, hasStickyHeader)
+	m.sideOpenHits = sideOpenHitsFor(len(visibleProse), sideOpens, topIdx, hasStickyHeader)
 	m.chatViewLines, m.chatViewSels = proseLines, proseSels
 	m.chatViewTop, m.chatViewRows, m.chatViewSticky = topIdx, len(visibleProse), hasStickyHeader
 	m.chatViewShift = 0
@@ -8014,6 +8023,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		}
 		for i := range m.replyCopyHits {
 			m.replyCopyHits[i].y -= trim
+		}
+		for i := range m.sideOpenHits {
+			m.sideOpenHits[i].y -= trim
 		}
 	}
 	return out

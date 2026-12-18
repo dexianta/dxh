@@ -421,12 +421,29 @@ type replyCopyTarget struct {
 	text string
 }
 
+// sideOpenTarget marks a rendered line of an inline side sub-agent block that opens childTaskID when clicked.
+type sideOpenTarget struct {
+	line   int
+	taskID string
+}
+
+const maxSideInlineResultLines = 10
+
 // renderTimelineWithSpans also returns how each line copies (sels[i] for lines[i]).
 func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD mdRenderer, cache *timelineRenderCache) (lines []string, spans []timelineTurnSpan, copies []replyCopyTarget, sels []selLine) {
 	return renderTimelineWithSpansAndOlder(snap, width, showFullThinking, expandTools, spinnerChar, now, renderMD, cache, false)
 }
 
 func renderTimelineWithSpansAndOlder(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD mdRenderer, cache *timelineRenderCache, olderLoading bool) (lines []string, spans []timelineTurnSpan, copies []replyCopyTarget, sels []selLine) {
+	lines, spans, copies, _, sels = renderTimelineFullWithOlder(snap, width, showFullThinking, expandTools, spinnerChar, now, renderMD, cache, olderLoading)
+	return lines, spans, copies, sels
+}
+
+func renderTimelineFull(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD mdRenderer, cache *timelineRenderCache) (lines []string, spans []timelineTurnSpan, copies []replyCopyTarget, sideOpens []sideOpenTarget, sels []selLine) {
+	return renderTimelineFullWithOlder(snap, width, showFullThinking, expandTools, spinnerChar, now, renderMD, cache, false)
+}
+
+func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD mdRenderer, cache *timelineRenderCache, olderLoading bool) (lines []string, spans []timelineTurnSpan, copies []replyCopyTarget, sideOpens []sideOpenTarget, sels []selLine) {
 	if width < 20 {
 		width = 20
 	}
@@ -467,7 +484,7 @@ func renderTimelineWithSpansAndOlder(snap manager.TaskSnapshot, width int, showF
 		for _, ln := range wrapPlain("Ready for your prompt. Type / for commands, @session to relay, → for sessions, or ← for catalog.", proseWidth) {
 			lines = append(lines, gutterBlank+"  "+styleMuted.Render(ln))
 		}
-		return lines, nil, nil, nil
+		return lines, nil, nil, nil, nil
 	}
 
 	isWorking := turnStreaming || len(snap.BgTasks) > 0 || countRunningSubagents(snap.Subagents) > 0
@@ -590,6 +607,7 @@ func renderTimelineWithSpansAndOlder(snap manager.TaskSnapshot, width int, showF
 				copy(spans, cache.prefixSpans)
 			}
 			copies = append([]replyCopyTarget(nil), cache.prefixCopies...)
+			sideOpens = append([]sideOpenTarget(nil), cache.prefixSideOpens...)
 			sels = append([]selLine(nil), cache.prefixSels...)
 			inTurn = cache.prefixInTurn
 			turnClosed = cache.prefixTurnClosed
@@ -628,6 +646,7 @@ func renderTimelineWithSpansAndOlder(snap manager.TaskSnapshot, width int, showF
 			cache.prefixLines = snapPrefix
 			cache.prefixSpans = snapSpans
 			cache.prefixCopies = append([]replyCopyTarget(nil), copies...)
+			cache.prefixSideOpens = append([]sideOpenTarget(nil), sideOpens...)
 			padSels()
 			cache.prefixSels = append([]selLine(nil), sels...)
 			cache.prefixInTurn = inTurn
@@ -823,6 +842,104 @@ func renderTimelineWithSpansAndOlder(snap manager.TaskSnapshot, width int, showF
 			appendScoped("")
 			appendScopedSel(plainBlock("· "+item.Text, proseWidth, styleSystem))
 
+		case "side":
+			s := item.Side
+			if s == nil {
+				continue
+			}
+			appendScoped("")
+			sidePrefix := "  " + styleAgentMsgBar.Render("┆") + " "
+			sideWidth := max(12, proseWidth-4)
+			sideLabel := styleAgentMsgLabel.Render("⑂ Side")
+			if s.Harness != "" {
+				sideLabel += styleDim.Render(" · ") + harnessStyle(s.Harness).Render(string(s.Harness))
+			}
+			var statusBadge string
+			switch s.Status {
+			case "running":
+				sp := spinnerChar
+				if sp == "" {
+					sp = "●"
+				}
+				statusBadge = styleRunBadge.Render(sp + " running…")
+			case "done":
+				statusBadge = styleToolOK.Render("✓ done")
+			case "error":
+				statusBadge = styleError.Render("✗ error")
+			case "cancelled":
+				statusBadge = styleDim.Render("○ cancelled")
+			default:
+				statusBadge = styleDim.Render(s.Status)
+			}
+			headerLeft := sidePrefix + sideLabel + "  " + statusBadge
+			openHint := styleDim.Render("open ↗")
+			headerWidth := proseWidth + 2
+			if s.ChildTaskID != "" && lipgloss.Width(headerLeft)+lipgloss.Width(openHint)+3 <= headerWidth {
+				headerLeft += "  " + openHint
+			}
+			sideHeader := appendHeaderTimestamp(headerLeft, item.Timestamp, now, headerWidth)
+			if s.ChildTaskID != "" {
+				sideOpens = append(sideOpens, sideOpenTarget{line: len(lines), taskID: s.ChildTaskID})
+			}
+			appendScoped(sideHeader)
+
+			if promptTxt := strings.TrimSpace(s.Prompt); promptTxt != "" {
+				wrapped, joins := wrapPlainJoins(promptTxt, sideWidth)
+				var pLines []string
+				var pMetas []mdLine
+				for k, ln := range wrapped {
+					pLines = append(pLines, sidePrefix+styleBold.Render(ln))
+					pMetas = append(pMetas, mdLine{indent: 4, join: joins[k]})
+				}
+				appendScopedSel(pLines, pMetas)
+			}
+
+			if s.Status != "running" {
+				if resTxt := trimAssistantText(s.Result); resTxt != "" {
+					divLen := min(sideWidth, 28)
+					appendScoped(sidePrefix + styleDivider.Render(strings.Repeat("┄", divLen)))
+					var rLines []string
+					var rMetas []mdLine
+					if s.Status == "error" {
+						wrapped, joins := wrapPlainJoins(resTxt, sideWidth)
+						for k, ln := range wrapped {
+							rLines = append(rLines, sidePrefix+styleError.Render(ln))
+							rMetas = append(rMetas, mdLine{indent: 4, join: joins[k]})
+						}
+					} else {
+						rendered, metas := renderMD(resTxt, sideWidth, true)
+						for k, ln := range rendered {
+							trimmed := strings.TrimPrefix(ln, "  ")
+							rLines = append(rLines, sidePrefix+trimmed)
+							if k < len(metas) {
+								md := metas[k]
+								ind := md.indent
+								if strings.HasPrefix(ln, "  ") && ind >= 2 {
+									ind -= 2
+								}
+								rMetas = append(rMetas, mdLine{indent: 4 + ind, join: md.join, skip: md.skip})
+							} else {
+								rMetas = append(rMetas, mdLine{indent: 4})
+							}
+						}
+					}
+					overflow := 0
+					if len(rLines) > maxSideInlineResultLines {
+						overflow = len(rLines) - maxSideInlineResultLines
+						rLines = rLines[:maxSideInlineResultLines]
+						rMetas = rMetas[:maxSideInlineResultLines]
+					}
+					appendScopedSel(rLines, rMetas)
+					if overflow > 0 {
+						if s.ChildTaskID != "" {
+							sideOpens = append(sideOpens, sideOpenTarget{line: len(lines), taskID: s.ChildTaskID})
+						}
+						more := fmt.Sprintf("… (+%d more lines · open ↗)", overflow)
+						appendScoped(sidePrefix + styleDim.Render(more))
+					}
+				}
+			}
+
 		case "error":
 			appendScoped("")
 			appendScopedSel(plainBlock("✗ "+item.Text, proseWidth, styleError))
@@ -896,7 +1013,7 @@ func renderTimelineWithSpansAndOlder(snap manager.TaskSnapshot, width int, showF
 		lines = append(lines, "")
 	}
 	padSels()
-	return lines, spans, copies, sels
+	return lines, spans, copies, sideOpens, sels
 }
 
 // plainBlock wraps text at width as two-space-indented lines in style, with their joins.

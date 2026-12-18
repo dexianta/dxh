@@ -2346,12 +2346,34 @@ func stripMarkdownLinks(s string) string {
 func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 	items := make([]TimelineItemView, 0, len(s.Timeline))
 	for _, it := range s.Timeline {
+		kind := it.Kind
 		txt := it.Text
-		if it.Kind == "user" {
+		if kind == "user" {
 			txt = discover.CleanUserPrompt(txt)
 			if txt == "" {
 				continue
 			}
+		} else if kind == "side" && it.Side != nil {
+			kind = "system"
+			status := it.Side.Status
+			switch status {
+			case "running":
+				status = "running…"
+			case "done":
+				status = "✓ done"
+			case "error":
+				status = "✗ error"
+			case "cancelled":
+				status = "○ cancelled"
+			}
+			label := fmt.Sprintf("⑂ Side (%s · %s)", it.Side.Harness, status)
+			if p := core.OneLine(it.Side.Prompt, 120); p != "" {
+				label += " — " + p
+			}
+			if r := core.OneLine(it.Side.Result, 220); r != "" && it.Side.Status != "running" {
+				label += " → " + r
+			}
+			txt = label
 		}
 		var tv *ToolView
 		if it.Tool != nil {
@@ -2363,7 +2385,7 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 			}
 		}
 		items = append(items, TimelineItemView{
-			Kind:      it.Kind,
+			Kind:      kind,
 			Harness:   it.Harness,
 			Text:      capText(txt, maxTimelineTextBytes),
 			Tool:      tv,

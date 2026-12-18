@@ -79,12 +79,14 @@ type timelineRenderCache struct {
 	lines            []string
 	spans            []timelineTurnSpan
 	copies           []replyCopyTarget // finished replies' header lines, for their copy icons
+	sideOpens        []sideOpenTarget  // inline side sub-agent headers, for click-to-open
 	sels             []selLine         // how each line copies, for selecting
 	prefixValid      bool
 	prefixKey        timelinePrefixKey
 	prefixLines      []string
 	prefixSpans      []timelineTurnSpan
 	prefixCopies     []replyCopyTarget
+	prefixSideOpens  []sideOpenTarget
 	prefixSels       []selLine
 	prefixInTurn     bool
 	prefixTurnClosed bool
@@ -122,6 +124,30 @@ func hashTimelineItems(items []manager.TimelineItem) uint64 {
 			_, _ = h.Write([]byte(it.Tool.Status))
 			_, _ = h.Write([]byte(it.Tool.Info))
 		}
+		if it.Side != nil {
+			_, _ = h.Write([]byte(it.Side.ChildTaskID))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(it.Side.Harness))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(it.Side.Status))
+			_, _ = h.Write([]byte{0})
+			pn := len(it.Side.Prompt)
+			_, _ = h.Write(strconv.AppendInt(buf[:0], int64(pn), 16))
+			if pn <= 128 {
+				_, _ = h.Write([]byte(it.Side.Prompt))
+			} else {
+				_, _ = h.Write([]byte(it.Side.Prompt[:48]))
+				_, _ = h.Write([]byte(it.Side.Prompt[pn-48:]))
+			}
+			rn := len(it.Side.Result)
+			_, _ = h.Write(strconv.AppendInt(buf[:0], int64(rn), 16))
+			if rn <= 128 {
+				_, _ = h.Write([]byte(it.Side.Result))
+			} else {
+				_, _ = h.Write([]byte(it.Side.Result[:48]))
+				_, _ = h.Write([]byte(it.Side.Result[rn-48:]))
+			}
+		}
 	}
 	return h.Sum64()
 }
@@ -143,6 +169,9 @@ func hashStepItems(steps []core.StepItem) uint64 {
 func timelineRangeHasRunningTool(items []manager.TimelineItem) bool {
 	for i := range items {
 		if items[i].Tool != nil && (items[i].Tool.Status == core.ToolRunning || items[i].Tool.Status == core.ToolPending) {
+			return true
+		}
+		if items[i].Kind == "side" && items[i].Side != nil && items[i].Side.Status == "running" {
 			return true
 		}
 	}
@@ -241,7 +270,7 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 		return m.tlCache.lines
 	}
 
-	lines, spans, copies, sels := renderTimelineWithSpansAndOlder(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached, &m.tlCache, olderLoading)
+	lines, spans, copies, sideOpens, sels := renderTimelineFullWithOlder(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached, &m.tlCache, olderLoading)
 	if findActive {
 		lines = markFindMatches(lines, findQuery, findIdx)
 	}
@@ -250,6 +279,7 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 	m.tlCache.lines = lines
 	m.tlCache.spans = spans
 	m.tlCache.copies = copies
+	m.tlCache.sideOpens = sideOpens
 	m.tlCache.sels = sels
 	return lines
 }

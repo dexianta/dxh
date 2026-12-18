@@ -256,10 +256,22 @@ const (
 	EventInputCancelled EventType = "input_cancelled"
 	EventTurnDone       EventType = "turn_done"
 	EventSystemNote     EventType = "system_note"
+	EventSideSubagent   EventType = "side_subagent" // inline side sub-agent block on parent timeline
 	EventUsage          EventType = "usage"
 	EventBackground     EventType = "background" // full snapshot of live background tasks & subagents (BgTasks/Subagents)
 	EventError          EventType = "error"
 )
+
+// SideSubagentUpdate records a side sub-agent spun off from a parent session (/sub or Ctrl+G)
+// so it renders inline on the parent timeline and updates in-place when finished.
+type SideSubagentUpdate struct {
+	ChildTaskID string  `json:"child_task_id"`
+	Name        string  `json:"name,omitempty"`
+	Harness     Harness `json:"harness,omitempty"`
+	Prompt      string  `json:"prompt,omitempty"`
+	Status      string  `json:"status"` // "running", "done", "error", "cancelled"
+	Result      string  `json:"result,omitempty"`
+}
 
 // UsageWindow describes one provider rate-limit window (e.g. 5h session or Weekly 7d limit).
 type UsageWindow struct {
@@ -314,8 +326,9 @@ type Event struct {
 	ToolInfo  string         `json:"tool_info,omitempty"`
 	ToolState ToolStatus     `json:"tool_state,omitempty"`
 	Steps     []StepItem     `json:"steps,omitempty"`
-	InputReq  *InputRequest  `json:"input_request,omitempty"`
-	Usage     *ProviderUsage `json:"usage,omitempty"`
+	InputReq     *InputRequest       `json:"input_request,omitempty"`
+	SideSubagent *SideSubagentUpdate `json:"side_subagent,omitempty"`
+	Usage        *ProviderUsage      `json:"usage,omitempty"`
 	Error     string         `json:"error,omitempty"`
 	// BgTasks/Subagents carry the adapter's complete current background state for EventBackground.
 	BgTasks   []BgTaskInfo   `json:"bg_tasks,omitempty"`
