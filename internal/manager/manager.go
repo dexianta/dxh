@@ -2321,8 +2321,8 @@ func (m *Manager) SendPromptNowWithAttachments(taskID, text string, attachments 
 	return m.sendPromptInternal(taskID, text, attsCopy, false)
 }
 
-// SendQueuedNow interrupts the currently running turn (if any) so the next queued prompt
-// dispatches immediately instead of waiting for the active turn to finish.
+// SendQueuedNow steers or interrupts the running turn so the next queued prompt can
+// dispatch before the active turn finishes.
 // Calling SendQueuedNow a second time after forceEscalateAfter while still interrupting
 // force-restarts a hung subprocess so the queue never stays permanently wedged.
 func (m *Manager) SendQueuedNow(taskID string) error {
@@ -2393,6 +2393,14 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 	}
 
 	if running && ad != nil {
+		if mt.task.ActiveHarness == core.HarnessCodex {
+			// Codex's normal prompt path already steers an active turn and requeues
+			// a temporarily refused steer. Keep the adapter and its background work.
+			qp, _ := mt.popQueued()
+			m.mu.Unlock()
+			return m.sendPromptCore(taskID, qp.text, qp.attachments, false, qp.shown)
+		}
+
 		// If the adapter supports non-destructive mid-turn steering (e.g. agy ACP),
 		// inject the queued prompt directly instead of calling Cancel() — agy's
 		// session/cancel triggers ForceStopCascadeTree and kills running subagents.

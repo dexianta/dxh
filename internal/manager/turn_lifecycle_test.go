@@ -97,3 +97,56 @@ func TestStartupIdleKeepsFollowUpBehindFirstPrompt(t *testing.T) {
 		})
 	}
 }
+
+func TestSendQueuedCodexFollowUpPreservesBackgroundWork(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	cancels := make(chan struct{}, 1)
+	ad := newFakeAdapter(core.HarnessCodex, func(f *fakeAdapter, text string) {
+		f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+		if text == "start" {
+			f.events <- core.Event{Type: core.EventBackground, BgTasks: []core.BgTaskInfo{{ID: "watch"}}}
+		} else {
+			f.events <- core.Event{Type: core.EventTextDelta, Text: "received " + text}
+		}
+	}, nil)
+	ad.onCancel = func(*fakeAdapter) { cancels <- struct{}{} }
+	mgr.SetAdapterFactory(func(core.Harness) (adapter.Adapter, error) { return ad, nil })
+
+	task, err := mgr.CreateTask("queued follow-up", core.HarnessCodex, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SendPrompt(task.ID, "start"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, time.Second, func() bool {
+		snap, _ := mgr.Snapshot(task.ID)
+		return snap.Task.State == core.StateRunning && len(snap.BgTasks) == 1
+	})
+	mgr.mu.Lock()
+	mgr.tasks[task.ID].queuedPrompts = []queuedPrompt{{text: "follow-up"}}
+	mgr.mu.Unlock()
+	if err := mgr.SendQueuedNow(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-cancels:
+		t.Fatal("sending the queued follow-up cancelled the live Codex turn")
+	default:
+	}
+	waitUntil(t, time.Second, func() bool {
+		snap, _ := mgr.Snapshot(task.ID)
+		return snap.LastAssistant == "received follow-up" && len(snap.QueuedPrompts) == 0 &&
+			len(snap.BgTasks) == 1 && snap.BgTasks[0].ID == "watch"
+	})
+}

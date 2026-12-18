@@ -154,6 +154,70 @@ for line in sys.stdin:
 	}
 }
 
+func TestCodexInterruptReportsStoppedAgentAndRestoresSurvivingTerminal(t *testing.T) {
+	mock := writeMockScript(t, "mock-codex-interrupt-background", `
+import json, sys
+
+def send(msg):
+    print(json.dumps({"jsonrpc": "2.0", **msg}), flush=True)
+
+def item(method, value):
+    send({"method": method, "params": {"threadId": "parent", "turnId": "turn", "item": value}})
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    result = {}
+    if msg["method"] == "thread/start":
+        result = {"thread": {"id": "parent"}}
+    elif msg["method"] == "turn/start":
+        result = {"turn": {"id": "turn"}}
+        item("item/started", {"id": "terminal", "type": "commandExecution",
+             "processId": "2", "command": "watch"})
+        item("item/started", {"type": "subAgentActivity", "kind": "started",
+             "agentThreadId": "child", "agentPath": "root/reviewer"})
+    elif msg["method"] == "turn/interrupt":
+        item("item/completed", {"id": "terminal", "type": "commandExecution", "status": "failed"})
+        item("item/completed", {"type": "subAgentActivity", "kind": "interrupted", "agentThreadId": "child"})
+        send({"method": "turn/completed", "params": {"threadId": "parent",
+              "turn": {"id": "turn", "status": "interrupted"}}})
+    elif msg["method"] == "thread/backgroundTerminals/list":
+        result = {"data": [{"itemId": "terminal", "command": "watch"}]}
+    send({"id": msg["id"], "result": result})
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := NewCodexAdapter()
+	defer c.Close()
+	if _, err := c.Start(ctx, StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Prompt(ctx, "run checks"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Cancel(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var stopped bool
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("surviving terminal was not restored")
+		case ev := <-c.Events():
+			if ev.Type == core.EventSystemNote && ev.Text == "Subagent interrupted · root/reviewer" {
+				stopped = true
+			}
+			if ev.Type == core.EventBackground && len(ev.BgTasks) > 0 {
+				if !stopped || len(ev.Subagents) != 0 || len(ev.BgTasks) != 1 || ev.BgTasks[0].ID != "terminal" {
+					t.Fatalf("unexpected background state after interrupt: stopped=%t, event=%+v", stopped, ev)
+				}
+				return
+			}
+		}
+	}
+}
+
 func TestCodexSubagentNotificationsIsolatedFromMainThread(t *testing.T) {
 	c := NewCodexAdapter()
 	c.threadID = "parent"

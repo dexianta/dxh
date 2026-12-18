@@ -444,10 +444,15 @@ func (c *CodexAdapter) Cancel(ctx context.Context) error {
 	if turnID == "" {
 		return nil
 	}
-	return peer.Call(ctx, "turn/interrupt", map[string]any{
+	if err := peer.Call(ctx, "turn/interrupt", map[string]any{
 		"threadId": tid,
 		"turnId":   turnID,
-	}, nil)
+	}, nil); err != nil {
+		return err
+	}
+	// The daemon can keep background terminals after the foreground turn ends.
+	c.restoreCodexTerminals(ctx, tid)
+	return nil
 }
 
 func (c *CodexAdapter) Respond(ctx context.Context, decision core.InputDecision) error {

@@ -83,8 +83,10 @@ func (c *CodexAdapter) trackCodexAgents(event codexItemEvent, started bool) {
 		switch item.Kind {
 		case "started":
 			changed = c.updateCodexAgentLocked(item.AgentThreadID, item.AgentPath, true)
-		case "completed", "interrupted":
+		case "completed":
 			changed = c.updateCodexAgentLocked(item.AgentThreadID, "", false)
+		case "interrupted":
+			changed = c.interruptCodexAgentLocked(item.AgentThreadID)
 		}
 	case "collabAgentToolCall":
 		if started || (item.SenderThreadID != "" && item.SenderThreadID != event.ThreadID) {
@@ -94,7 +96,9 @@ func (c *CodexAdapter) trackCodexAgents(event codexItemEvent, started bool) {
 			switch state.Status {
 			case "pendingInit", "running":
 				changed = c.updateCodexAgentLocked(id, "", true) || changed
-			case "interrupted", "completed", "errored", "shutdown", "notFound":
+			case "interrupted":
+				changed = c.interruptCodexAgentLocked(id) || changed
+			case "completed", "errored", "shutdown", "notFound":
 				changed = c.updateCodexAgentLocked(id, "", false) || changed
 			}
 		}
@@ -102,6 +106,16 @@ func (c *CodexAdapter) trackCodexAgents(event codexItemEvent, started bool) {
 	if changed {
 		c.emitCodexBackgroundLocked()
 	}
+}
+
+func (c *CodexAdapter) interruptCodexAgentLocked(id string) bool {
+	agent, tracked := c.background.agents[id]
+	if !tracked {
+		return false
+	}
+	delete(c.background.agents, id)
+	c.emit(core.Event{Type: core.EventSystemNote, Text: "Subagent interrupted · " + core.OneLine(agent.Role, 80)})
+	return true
 }
 
 func (c *CodexAdapter) removeCodexAgent(id string) {
@@ -146,16 +160,20 @@ func (c *CodexAdapter) emitCodexBackgroundLocked() {
 	c.emit(event)
 }
 
-// A shared daemon can have terminals that started before we subscribed. Older
-// app-servers may not support this RPC, so resume still works if it fails.
+// A shared daemon can have terminals that started before we subscribed or
+// survived an interrupted turn. Older app servers may not support this RPC.
 func (c *CodexAdapter) restoreCodexTerminals(ctx context.Context, threadID string) {
 	// shortcut: give the local snapshot one second; revisit if reattaching routinely needs longer.
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	for ctx.Err() == nil {
 		c.mu.Lock()
+		peer := c.peer
 		revision := c.background.commandRevision
 		c.mu.Unlock()
+		if peer == nil {
+			return
+		}
 
 		var commands []core.BgTaskInfo
 		params := map[string]string{"threadId": threadID}
@@ -167,7 +185,7 @@ func (c *CodexAdapter) restoreCodexTerminals(ctx context.Context, threadID strin
 				} `json:"data"`
 				NextCursor string `json:"nextCursor"`
 			}
-			if err := c.peer.Call(ctx, "thread/backgroundTerminals/list", params, &page); err != nil {
+			if err := peer.Call(ctx, "thread/backgroundTerminals/list", params, &page); err != nil {
 				return
 			}
 			for _, terminal := range page.Data {
@@ -182,6 +200,10 @@ func (c *CodexAdapter) restoreCodexTerminals(ctx context.Context, threadID strin
 		}
 
 		c.mu.Lock()
+		if c.peer != peer || c.threadID != threadID {
+			c.mu.Unlock()
+			return
+		}
 		if revision != c.background.commandRevision {
 			c.mu.Unlock()
 			continue
