@@ -1,11 +1,19 @@
-VERSION ?= 0.2.96
+VERSION ?= 0.2.97
 PREFIX  ?= $(HOME)/.local/bin
 LDFLAGS  = -s -w -X github.com/dexianta/dxh/internal/core.Version=$(VERSION)
 
-.PHONY: build install test vet release clean pixel-web pixel-web-check
+.PHONY: build install test vet release clean pixel-web pixel-web-check pwa-icons
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o ./dxh.new ./cmd/dxh && mv -f ./dxh.new ./dxh
+
+# Regenerate the checked-in launch icons after editing the SVG. Only this target needs librsvg.
+pwa-icons:
+	cd internal/remote/web/icons && for size in 180 192 512; do \
+		rsvg-convert -w $$size icon.svg -o icon-$$size.png || exit 1; \
+	done
+	cd internal/remote/web/icons && sed 's/<g id="mark">/<g transform="translate(28 28) scale(.890625)">/' icon.svg | \
+		rsvg-convert -w 512 -o icon-maskable-512.png
 
 install: build
 	mkdir -p "$(PREFIX)"

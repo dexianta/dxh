@@ -23,7 +23,7 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 )
 
-//go:embed web/index.html web/manifest.webmanifest web/sw.js web/jsqr.min.js
+//go:embed web/index.html web/manifest.webmanifest web/sw.js web/jsqr.min.js web/icons
 var webFS embed.FS
 
 const (
@@ -174,12 +174,11 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
 	s.mux.HandleFunc("GET /sw.js", s.handleServiceWorker)
 	s.mux.HandleFunc("GET /jsqr.min.js", s.handleJsQR)
-	s.mux.HandleFunc("GET /apple-touch-icon.png", s.handleIconPNG(180, false))
-	s.mux.HandleFunc("GET /icons/icon.svg", s.handleIconSVG)
-	s.mux.HandleFunc("GET /icons/icon-180.png", s.handleIconPNG(180, false))
-	s.mux.HandleFunc("GET /icons/icon-192.png", s.handleIconPNG(192, false))
-	s.mux.HandleFunc("GET /icons/icon-512.png", s.handleIconPNG(512, false))
-	s.mux.HandleFunc("GET /icons/icon-maskable-512.png", s.handleIconPNG(512, true))
+	s.mux.HandleFunc("GET /apple-touch-icon.png", serveIcon("icon-180.png", "image/png"))
+	s.mux.HandleFunc("GET /icons/icon.svg", serveIcon("icon.svg", "image/svg+xml"))
+	for _, name := range []string{"icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png"} {
+		s.mux.HandleFunc("GET /icons/"+name, serveIcon(name, "image/png"))
+	}
 	s.mux.HandleFunc("GET /", s.handleRoot)
 	s.mux.HandleFunc("GET /r/{tunnelID}", s.handleRemotePage)
 	s.mux.HandleFunc("GET /ws/host", s.handleHostWS)

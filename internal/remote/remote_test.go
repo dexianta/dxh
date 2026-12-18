@@ -609,8 +609,9 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 		Display   string `json:"display"`
 		StartURL  string `json:"start_url"`
 		Icons     []struct {
-			Src   string `json:"src"`
-			Sizes string `json:"sizes"`
+			Src     string `json:"src"`
+			Sizes   string `json:"sizes"`
+			Purpose string `json:"purpose"`
 		} `json:"icons"`
 	}
 	if err := json.NewDecoder(mResp.Body).Decode(&manifest); err != nil {
@@ -636,6 +637,11 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 	if !strings.Contains(string(swBytes), "dxh-pwa-v") {
 		t.Fatalf("expected cache name in sw.js")
 	}
+	for _, icon := range manifest.Icons {
+		if !strings.Contains(string(swBytes), "'"+icon.Src+"'") {
+			t.Errorf("manifest icon %q missing from offline cache", icon.Src)
+		}
+	}
 
 	// 3b. Bundled QR decoder (/jsqr.min.js) serves JS for iPadOS/iOS in-app camera scanning.
 	qrResp, err := http.Get(ts.URL + "/jsqr.min.js")
@@ -648,7 +654,25 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 		t.Fatalf("jsqr.min.js status=%d ct=%q len=%d", qrResp.StatusCode, qrResp.Header.Get("Content-Type"), len(qrBytes))
 	}
 
-	// 4. All PNG icon endpoints return valid PNGs with exact dimensions.
+	// 4. The manifest must point at the actual cache-versioned launcher icons.
+	for _, want := range []struct{ path, size, purpose string }{
+		{"/icons/icon-192.png", "192x192", "any"},
+		{"/icons/icon-512.png", "512x512", "any"},
+		{"/icons/icon-maskable-512.png", "512x512", "maskable"},
+	} {
+		found := false
+		for _, icon := range manifest.Icons {
+			if u, err := url.Parse(icon.Src); err == nil && u.Path == want.path && u.Query().Get("v") != "" &&
+				icon.Sizes == want.size && icon.Purpose == want.purpose {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("missing launcher icon %+v", want)
+		}
+	}
+
+	// All PNG icon endpoints return valid PNGs with exact dimensions.
 	iconChecks := []struct {
 		path string
 		size int
@@ -671,6 +695,9 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 		}
 		if img.Bounds().Dx() != tc.size || img.Bounds().Dy() != tc.size {
 			t.Fatalf("GET %s dims=%dx%d, want %dx%d", tc.path, img.Bounds().Dx(), img.Bounds().Dy(), tc.size, tc.size)
+		}
+		if _, _, _, a := img.At(0, 0).RGBA(); a != 0xffff {
+			t.Errorf("expected full-bleed icon at %s", tc.path)
 		}
 	}
 

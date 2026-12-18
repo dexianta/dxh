@@ -10,8 +10,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
-<link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png">
+<link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=2">
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png?v=2">
 <title>dxh remote</title>
 <style>
 :root {
@@ -1104,12 +1104,24 @@ html.kb-compact .composer { padding-block: 4px; }
   border-top: 1px solid var(--border); padding-top: 10px;
   display: flex; flex-direction: column; gap: 10px;
 }
-.pwa-tip {
-  font-size: 12.5px; color: var(--muted); line-height: 1.45;
-  padding: 10px 12px; border-radius: 10px;
-  background: var(--surface-2); border: 1px solid var(--border);
+#installSheet {
+  width: min(440px, calc(100vw - 28px)); max-height: calc(var(--view-h, 100dvh) - 36px);
+  padding: 20px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 22px;
+  box-shadow: 0 16px 54px #0004; overscroll-behavior: contain;
 }
-.pwa-tip strong { color: var(--bright); }
+#installSheet::backdrop { background: rgb(5 10 21 / 56%); }
+.install-head { display: flex; align-items: center; gap: 12px; }
+.install-head img, .empty-state img { border-radius: 22%; }
+.install-head h2 { margin: 0; font-size: 19px; line-height: 1.25; color: var(--bright); }
+.install-head small { color: var(--muted); font-size: 13px; }
+#closeInstall { margin: -8px -8px auto auto; width: 44px; height: 44px; font-size: 24px; }
+#installSheet p { font-size: 14px; margin: 16px 0 0; }
+#installNative { width: 100%; text-align: center; margin-top: 16px; min-height: 46px; font-size: 15px; }
+#installShortcut { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 14px; }
+#installShortcut h3 { font-size: 14px; margin: 0; color: var(--bright); }
+#installShortcut p { margin: 4px 0 0; font-size: 13.5px; color: var(--muted); }
+#installShortcut strong { color: var(--text); }
 .empty-actions {
   margin-top: 16px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;
 }
@@ -1580,7 +1592,7 @@ html.kb-compact .composer { padding-block: 4px; }
   cursor: pointer; color: var(--muted);
 }
 .brand { display: flex; align-items: center; gap: 7px; color: var(--bright); font-size: 17px; font-weight: 700; letter-spacing: -.3px; }
-.brand svg { color: var(--cmd); }
+.brand img { border-radius: 5px; }
 .drawer-current {
   display: flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%;
   font-size: 12px; line-height: 18px;
@@ -1796,7 +1808,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 <aside class="drawer" id="drawer">
   <div class="drawer-head">
     <button class="drawer-brand-col" type="button" id="drawerHostCard" title="Switch host or check status">
-      <span class="brand"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 1.5 18.5 10 10 18.5 1.5 10Z"/><path fill="currentColor" d="M10 7l3 3-3 3-3-3z"/></svg>Sessions</span>
+      <span class="brand"><img src="/icons/icon.svg?v=2" width="21" height="21" alt="">Sessions</span>
       <span class="drawer-current">
         <span class="host-dot" id="drawerHostDot" aria-hidden="true"></span>
         <span id="hostLabel">No host</span>
@@ -1828,7 +1840,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
     <button class="drawer-foot-btn" id="btnDrawerNotes" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg> Notes</button>
     <button class="drawer-foot-btn" id="btnDrawerUsage" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M5 15v-4m7 4V4m7 11V8"/></svg> Usage</button>
     <button class="drawer-foot-btn" id="btnSwitchHost" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h18l-5-5M21 16H3l5 5"/></svg> Hosts</button>
-    <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" style="display:none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg><span id="installLabel">Install</span></button>
+    <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" aria-haspopup="dialog" aria-controls="installSheet" style="display:none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8M10 18h4M18 2v6m-3-3h6"/></svg><span id="installLabel">Install</span></button>
   </div>
 </aside>
 
@@ -1947,10 +1959,21 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
     <summary>Workspace settings</summary>
     <button class="opt-btn" id="forgetWorkspace" type="button">Forget workspace on this phone</button>
   </details>
-  <div id="iosInstallTip" class="pwa-tip" style="display:none">
-    <strong>iPhone / iPad PWA:</strong> tap <strong>Share → Add to Home Screen</strong>, then open the installed app and tap <strong>Scan QR code</strong> to connect directly inside fullscreen mode.
-  </div>
 </section>
+
+<dialog id="installSheet" aria-labelledby="installTitle" aria-describedby="installStatus">
+  <div class="install-head">
+    <img src="/icons/icon-192.png?v=2" alt="" width="58" height="58">
+    <div><h2 id="installTitle">Install DXH</h2><small>Remote sessions</small></div>
+    <button class="icon-btn" type="button" aria-label="Close" id="closeInstall">×</button>
+  </div>
+  <p id="installStatus" role="status"></p>
+  <button class="opt-btn primary" type="button" id="installNative" hidden>Install DXH</button>
+  <div id="installShortcut" hidden>
+    <h3>Download stuck?</h3>
+    <p>In Chrome, tap <strong>⋮</strong>, then <strong>Install and create shortcut</strong> or <strong>Add to Home screen</strong>. Choose <strong>Create shortcut</strong> to open DXH in Chrome without a download.</p>
+  </div>
+</dialog>
 
 <section class="sheet" id="qrSheet">
   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
@@ -2709,42 +2732,57 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
   }
 
   let deferredInstallPrompt = null;
+  let installState = '';
   let reconnectTimer = null;
 
   function updateInstallButton() {
-    const btn = $('btnInstallApp');
-    const iosTip = $('iosInstallTip');
-    if (isStandalone()) {
-      btn.style.display = 'none';
-      iosTip.style.display = 'none';
+    const sheet = $('installSheet');
+    const visible = !isStandalone() && (isIOS() || isAndroid || deferredInstallPrompt || installState);
+    $('btnInstallApp').style.display = visible ? '' : 'none';
+    if (!visible) {
+      if (sheet.open) sheet.close();
       return;
     }
-    if (deferredInstallPrompt) {
-      $('installLabel').textContent = 'Install';
-      btn.setAttribute('aria-label', 'Install app');
-      btn.style.display = '';
-      iosTip.style.display = 'none';
+    const accepted = installState === 'accepted';
+    const ready = !!deferredInstallPrompt;
+    $('installLabel').textContent = accepted ? 'App help' : isIOS() ? 'Add' : 'Install';
+    $('installTitle').textContent = accepted ? 'Find DXH' : isIOS() ? 'Add DXH' : 'Install DXH';
+    $('installNative').hidden = !ready;
+    $('installShortcut').hidden = !isAndroid || (!window.isSecureContext && !ready);
+    let status;
+    if (accepted) {
+      // On Android appinstalled can fire before the launcher icon is ready.
+      status = 'Installation requested. Look for DXH in your apps. The icon may take a moment to appear.';
+    } else if (ready) {
+      status = 'Open your sessions from the home screen in a separate app window.';
+    } else if (installState === 'prompting') {
+      status = 'Confirm the installation in your browser.';
     } else if (isIOS()) {
-      $('installLabel').textContent = 'Add';
-      btn.setAttribute('aria-label', 'Add to Home');
-      btn.style.display = '';
-      iosTip.style.display = 'block';
+      status = 'In Safari, tap Share → Add to Home Screen, then Add. If prompted, turn on Open as Web App.';
+    } else if (!window.isSecureContext) {
+      status = 'Installation requires HTTPS. Open your secure DXH link in your browser.';
     } else {
-      btn.style.display = 'none';
-      iosTip.style.display = 'none';
+      const reason = installState === 'dismissed' ? 'Installation canceled. ' :
+        installState === 'failed' ? 'The install prompt didn’t open. ' : '';
+      status = reason + (isAndroid
+        ? 'Open DXH in a regular Chrome tab. Tap ⋮ → Install and create shortcut (or Add to Home screen) → Install.'
+        : 'Use the install option in your browser menu to try again.');
     }
+    $('installStatus').textContent = status;
   }
 
   window.addEventListener('beforeinstallprompt', ev => {
     ev.preventDefault();
     deferredInstallPrompt = ev;
+    installState = '';
     updateInstallButton();
   });
   window.addEventListener('appinstalled', () => {
     deferredInstallPrompt = null;
+    installState = 'accepted';
     updateInstallButton();
-    showToast('dxh installed to Home Screen');
   });
+  window.matchMedia('(display-mode: standalone)').addEventListener?.('change', updateInstallButton);
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
@@ -4766,7 +4804,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
             $('btnWorkspaceHosts').onclick = openConnectSheet;
             return;
           }
-          elTimelineInner.innerHTML = `<div class="empty-state"><h2>◈ dxh remote</h2><p>Run <code>/remote-control</code> in your local <code>dxh</code> TUI, then scan the QR code or paste the link below.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
+          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=2" width="64" height="64" alt=""><h2>DXH remote</h2><p>Run <code>/remote-control</code> in your local <code>dxh</code> TUI, then scan the QR code or paste the link below.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
           const scanBtn = $('btnEmptyScan');
           if (scanBtn) scanBtn.onclick = () => openQRScanner();
           const btn = $('btnEmptyConnect');
@@ -7473,18 +7511,25 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
       showToast('Long-press the box to paste');
     }
   };
-  $('btnInstallApp').onclick = async () => {
-    if (deferredInstallPrompt) {
-      deferredInstallPrompt.prompt();
-      try { await deferredInstallPrompt.userChoice; } catch (_) {}
-      deferredInstallPrompt = null;
-      updateInstallButton();
-      return;
+  $('btnInstallApp').onclick = () => {
+    updateInstallButton();
+    $('installSheet').showModal();
+  };
+  $('closeInstall').onclick = () => $('installSheet').close();
+  $('installNative').onclick = async () => {
+    const prompt = deferredInstallPrompt;
+    if (!prompt) return;
+    // Each event is single-use. Keep a fresh prompt if one arrives while waiting.
+    deferredInstallPrompt = null;
+    installState = 'prompting';
+    updateInstallButton();
+    try {
+      const result = await prompt.prompt() || await prompt.userChoice;
+      if (installState === 'prompting') installState = result.outcome === 'accepted' ? 'accepted' : 'dismissed';
+    } catch (_) {
+      if (installState === 'prompting') installState = 'failed';
     }
-    if (isIOS()) {
-      openConnectSheet();
-      showToast('Tap Share → Add to Home Screen');
-    }
+    updateInstallButton();
   };
   elBackdrop.onclick = closeOverlays;
   $('sessFilter').onfocus = () => elDrawer.classList.add('searching');
