@@ -779,21 +779,6 @@ html.kb-compact .composer { padding-block: 4px; }
   background: color-mix(in srgb, var(--accent) 18%, var(--surface-2));
   color: var(--accent);
 }
-.save-note-btn {
-  height: 30px; padding: 0 10px; border-radius: 99px;
-  border: 1px solid var(--border); background: var(--surface-2);
-  color: var(--muted); font-size: 12.5px; font-weight: 600;
-  cursor: pointer; flex-shrink: 0;
-  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-  transition: transform 120ms var(--ease-out), color 140ms ease, border-color 140ms ease, opacity 140ms ease;
-}
-.save-note-btn:active:not(:disabled) { transform: scale(0.95); }
-.save-note-btn:disabled { opacity: 0.4; cursor: default; }
-.save-note-btn.ready {
-  color: var(--amber);
-  border-color: color-mix(in srgb, var(--amber) 50%, var(--border));
-  background: color-mix(in srgb, var(--amber) 12%, var(--surface-2));
-}
 .input-card {
   min-height: 0;
   border-top: 2px solid var(--amber);
@@ -895,22 +880,6 @@ html.kb-compact .composer { padding-block: 4px; }
   font-size: 12px; color: var(--text); margin-left: auto;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.tool-pill-btn {
-  height: 30px; min-width: 30px; padding: 0 9px; border-radius: 99px;
-  border: 1px solid var(--border); background: var(--surface-2);
-  color: var(--muted); font-family: var(--mono); font-size: 13px; font-weight: 700;
-  cursor: pointer; flex-shrink: 0;
-  display: inline-flex; align-items: center; justify-content: center;
-  transition: transform 120ms var(--ease-out), color 120ms ease, border-color 120ms ease;
-}
-.tool-pill-btn:active {
-  transform: scale(0.94);
-}
-.tool-pill-btn.active {
-  color: var(--cmd);
-  border-color: var(--cmd);
-  background: color-mix(in srgb, var(--cmd) 14%, var(--surface-2));
-}
 .attach-strip {
   display: flex; align-items: center; gap: 8px;
   overflow-x: auto; padding: 2px 0 4px;
@@ -919,12 +888,17 @@ html.kb-compact .composer { padding-block: 4px; }
 .attach-strip::-webkit-scrollbar { display: none; }
 .attach-chip {
   position: relative; flex-shrink: 0;
-  display: flex; align-items: center; gap: 7px;
-  padding: 4px 26px 4px 4px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--surface-2);
 }
+.attach-chip-preview {
+  display: flex; align-items: center; gap: 7px;
+  padding: 4px 26px 4px 4px;
+  border: 0; border-radius: inherit; background: transparent;
+  cursor: zoom-in; text-align: left;
+}
+.attach-chip-preview:focus-visible { outline-offset: -2px; }
 .attach-chip img {
   width: 40px; height: 40px; object-fit: cover;
   border-radius: 7px; display: block;
@@ -1011,24 +985,23 @@ html.kb-compact .composer { padding-block: 4px; }
 .composer-left, .composer-right {
   display: flex; align-items: center; gap: 6px;
 }
-.send-btn {
-  height: 30px; padding: 0 14px; border-radius: 99px; border: none;
-  background: var(--accent); color: var(--on-fill); font-size: 13px; font-weight: 700;
-  cursor: pointer; flex-shrink: 0;
+.composer-bar button {
+  min-width: 30px; height: 30px; padding: 0 7px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--muted);
+  font-size: 12.5px; font-weight: 650; cursor: pointer; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-  transition: transform 120ms var(--ease-out), opacity 140ms ease;
+  transition: transform 120ms var(--ease-out), color 120ms ease;
 }
-.send-btn:active:not(:disabled) { transform: scale(0.95); }
-.send-btn:disabled { opacity: 0.35; cursor: default; }
-.stop-btn {
-  height: 30px; padding: 0 11px; border-radius: 99px;
-  border: 1px solid color-mix(in srgb, var(--red) 55%, var(--border));
-  background: color-mix(in srgb, var(--red) 15%, var(--surface-2));
-  color: var(--red); font-size: 12.5px; font-weight: 700; cursor: pointer; flex-shrink: 0;
-  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-  transition: transform 120ms var(--ease-out), opacity 120ms ease;
+.composer-bar button:active:not(:disabled) {
+  background: var(--surface-2); transform: scale(0.95);
 }
-.stop-btn:active { transform: scale(0.95); }
+.composer-bar button:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+.composer-bar button:disabled { color: var(--muted); opacity: .48; cursor: default; }
+.composer-bar .tool-pill-btn { color: var(--text); font-family: var(--mono); font-size: 15px; }
+.composer-bar .tool-pill-btn.active { color: var(--cmd); }
+.composer-bar .save-note-btn.ready { color: var(--amber); }
+.composer-bar .send-btn:not(:disabled) { color: var(--accent); }
+.composer-bar .stop-btn { color: var(--red); }
 /* Slide-over drawer & modals */
 .backdrop {
   position: fixed; inset: 0; background: rgba(0,0,0,0.55);
@@ -1167,13 +1140,21 @@ html.kb-compact .composer { padding-block: 4px; }
   border-top: 1px solid var(--border); padding-top: 10px;
   display: flex; flex-direction: column; gap: 10px;
 }
-#installSheet, #themeSheet {
+#installSheet, #themeSheet, #attachmentPreview {
   width: min(440px, calc(100vw - 28px)); max-height: calc(var(--view-h, 100dvh) - 36px);
   padding: 20px; color: var(--text); background: var(--surface);
   border: 1px solid var(--border); border-radius: 22px;
   box-shadow: 0 16px 54px #0004; overscroll-behavior: contain;
 }
-#installSheet::backdrop, #themeSheet::backdrop { background: rgb(8 7 11 / 55%); }
+#installSheet::backdrop, #themeSheet::backdrop, #attachmentPreview::backdrop { background: rgb(8 7 11 / 55%); }
+#attachmentPreview { width: min(840px, calc(100vw - 24px)); padding: 12px; }
+#attachmentPreview .theme-head { margin: -4px -4px 4px 0; gap: 8px; }
+#attachmentPreviewTitle { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 15px; }
+#attachmentPreviewImage {
+  display: block; width: auto; height: auto; max-width: 100%;
+  max-height: max(80px, calc(var(--view-h, 100dvh) - 108px));
+  margin: 0 auto; object-fit: contain; border-radius: 8px;
+}
 .theme-head {
   display: flex; align-items: center; justify-content: space-between;
   margin: -8px -8px -8px 0;
@@ -1434,12 +1415,12 @@ html.kb-compact .composer { padding-block: 4px; }
   background: var(--bg); outline: none;
 }
 .field :is(input, select, textarea):focus { border-color: var(--accent); }
-#newSheet, #connectSheet {
+#newSheet, #connectSheet, #controlsSheet {
   bottom: max(0px, calc(100% - var(--view-h, 100dvh) - var(--view-top, 0px)));
   max-height: min(90dvh, calc(var(--view-h, 100dvh) - 12px));
   overscroll-behavior: contain;
 }
-#newSheet:not(.open), #connectSheet:not(.open) { bottom: 0; }
+#newSheet:not(.open), #connectSheet:not(.open), #controlsSheet:not(.open) { bottom: 0; }
 #newSheet > * { flex: none; }
 #newSheet h3 { font-size: 19px; }
 #newSheet .field select {
@@ -1488,15 +1469,52 @@ html.kb-compact .composer { padding-block: 4px; }
   border: 1px solid var(--border); background: var(--surface-2);
   font-weight: 600; cursor: pointer; text-align: center;
 }
-/* Session Controls footer: equal-width 2-col grid so buttons line up with the seg rows above. */
-.ctl-actions {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
-  margin-top: 6px; padding-top: 14px;
-  border-top: 1px solid var(--border);
+#controlsSheet { gap: 0; padding-top: 8px; }
+#controlsSheet > * { flex: none; }
+.ctl-head, .ctl-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 44px;
 }
-.ctl-actions .opt-btn { text-align: center; padding: 11px 10px; white-space: nowrap; }
-.ctl-actions .ctl-wide { grid-column: 1 / -1; }
-.ctl-actions .ctl-done { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--surface-2)); }
+.ctl-head { padding-bottom: 4px; }
+.ctl-row { border-top: 1px solid var(--border); }
+.ctl-row > :is(label, span) { flex-shrink: 0; font-size: 13px; color: var(--muted); }
+label.ctl-row { cursor: pointer; }
+.ctl-row select {
+  max-width: 63%; min-height: 43px; padding: 0 4px;
+  border: 0; background: transparent; color: var(--text);
+  text-align: right; cursor: pointer;
+}
+.ctl-edit {
+  display: flex; align-items: center; gap: 6px; min-width: 0; width: min(74%, 310px);
+}
+.ctl-edit input {
+  width: 0; flex: 2; min-width: 0; min-height: 36px; padding: 2px 3px;
+  border: 0; border-bottom: 1px solid var(--border); background: none;
+}
+.ctl-edit #ctrlEffort { flex: 1; }
+.ctl-edit input:focus { border-bottom-color: var(--accent); }
+.ctl-switch {
+  appearance: none; -webkit-appearance: none; position: relative; flex: none;
+  width: 34px; height: 18px; margin: 0 4px; border: 1px solid var(--dim); border-radius: 99px;
+  background: var(--surface-2); cursor: pointer;
+}
+.ctl-switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px;
+  border-radius: 50%; background: var(--muted);
+}
+.ctl-switch:checked { background: var(--accent); border-color: var(--accent); }
+.ctl-switch:checked::after { left: 18px; background: var(--on-fill); }
+#controlsSheet button {
+  min-height: 44px; padding: 0 6px; border: 0; background: none;
+  color: var(--accent); font-size: 13px; font-weight: 650; cursor: pointer; white-space: nowrap;
+}
+#controlsSheet button:active { opacity: .7; }
+#controlsSheet #btnControlsTheme { color: var(--muted); }
+.ctl-actions {
+  display: flex; flex-wrap: wrap; column-gap: 6px; border-top: 1px solid var(--border);
+}
+#controlsSheet .ctl-actions button { color: var(--text); }
+#controlsSheet .ctl-actions .danger { color: var(--red); }
 .seg-btn.active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--surface-2)); }
 .usage-sub {
   font-size: 12px; color: var(--muted); margin-top: -6px;
@@ -1600,7 +1618,7 @@ html.kb-compact .composer { padding-block: 4px; }
 @media (max-width: 600px) {
   .topbar { gap: 0; padding: calc(6px + env(safe-area-inset-top)) 6px 6px; }
   .icon-btn { min-width: 42px; height: 42px; padding: 0; background: transparent; border: 0; }
-  .icon-btn:active, .composer-left button:active { background: var(--surface-2); }
+  .icon-btn:active { background: var(--surface-2); }
   .badge-dot { top: -1px; right: 0; box-shadow: 0 0 0 2px var(--surface); }
   .title-wrap { display: grid; grid-template-columns: auto minmax(0, 1fr); margin: 0 4px; }
   .title-row { display: contents; }
@@ -1652,10 +1670,7 @@ html.kb-compact .composer { padding-block: 4px; }
   .composer-bar, .composer-left { gap: 2px; }
   .composer-right { gap: 8px; }
   .composer-bar button { min-width: 42px; height: 42px; padding: 0 8px; }
-  .composer-left button:not(.ready):not(.active):not(:active) { background: transparent; border-color: transparent; color: var(--text); }
-  .tool-pill-btn { font-size: 17px; }
-  .composer-bar .send-btn { padding: 0; }
-  .send-btn:disabled { background: var(--surface-2); color: var(--muted); opacity: 1; }
+  .composer-bar .tool-pill-btn { font-size: 17px; }
 
   .drawer-tools input, .sheet input, .sheet textarea, .sheet select { font-size: 16px; }
   .drawer-tools input:focus { border-color: var(--accent); }
@@ -1997,54 +2012,53 @@ const mobileTheme = (() => {
   </button>
 </dialog>
 
-<section class="sheet" id="controlsSheet">
-  <div class="theme-head">
-    <h3>Session Controls</h3>
-    <button id="btnControlsTheme" type="button" aria-haspopup="dialog" aria-controls="themeSheet">Theme</button>
-  </div>
-  <div class="field">
-    <label>Switch Harness</label>
-    <div class="seg-row" id="harnessSeg">
-      <button class="seg-btn" data-h="agy">agy</button>
-      <button class="seg-btn" data-h="codex">codex</button>
-      <button class="seg-btn" data-h="claude">claude</button>
+<section class="sheet" id="controlsSheet" aria-labelledby="controlsTitle">
+  <div class="ctl-head">
+    <h3 id="controlsTitle">Session controls</h3>
+    <div>
+      <button id="btnControlsTheme" type="button" aria-haspopup="dialog" aria-controls="themeSheet">Theme</button>
+      <button id="btnCloseControls" type="button">Done</button>
     </div>
   </div>
-  <div class="field">
-    <label>Permissions</label>
-    <div class="seg-row" id="permSeg">
-      <button class="seg-btn" data-p="auto">Auto (guarded)</button>
-      <button class="seg-btn" data-p="ask">Ask every tool</button>
+  <div class="ctl-row">
+    <label for="ctrlHarness">Harness</label>
+    <select id="ctrlHarness">
+      <option value="agy">agy</option>
+      <option value="codex">codex</option>
+      <option value="claude">claude</option>
+    </select>
+  </div>
+  <div class="ctl-row">
+    <label for="ctrlPermissions">Permissions</label>
+    <select id="ctrlPermissions">
+      <option value="auto">Auto (guarded)</option>
+      <option value="ask">Ask every tool</option>
+    </select>
+  </div>
+  <div class="ctl-row">
+    <label for="ctrlModel">Model &amp; effort</label>
+    <div class="ctl-edit">
+      <input id="ctrlModel" placeholder="Model ID" autocapitalize="off" spellcheck="false">
+      <input id="ctrlEffort" aria-label="Effort" placeholder="Effort" autocapitalize="off" spellcheck="false">
+      <button id="btnSaveModel" type="button">Set</button>
     </div>
   </div>
-  <div class="field">
-    <label>Model &amp; Effort</label>
-    <div style="display:flex;gap:8px">
-      <input id="ctrlModel" placeholder="model id (optional)" style="flex:2;min-width:0">
-      <input id="ctrlEffort" placeholder="effort" style="flex:1;min-width:0">
-      <button class="opt-btn" id="btnSaveModel">Set</button>
+  <div class="ctl-row">
+    <label for="ctrlRename">Session name</label>
+    <div class="ctl-edit">
+      <input id="ctrlRename" placeholder="Session name">
+      <button id="btnSaveRename" type="button">Save</button>
     </div>
   </div>
-  <div class="field">
-    <label>Rename Session</label>
-    <div style="display:flex;gap:8px">
-      <input id="ctrlRename" placeholder="Session name" style="flex:1;min-width:0">
-      <button class="opt-btn" id="btnSaveRename">Save</button>
-    </div>
-  </div>
-  <div class="field">
-    <label>Sticky Question Header</label>
-    <div class="seg-row" id="stickySeg">
-      <button class="seg-btn" type="button" data-sticky="on">Show</button>
-      <button class="seg-btn" type="button" data-sticky="off">Hide</button>
-    </div>
-  </div>
+  <label class="ctl-row">
+    <span>Sticky question header</span>
+    <input id="ctrlSticky" class="ctl-switch" type="checkbox" role="switch">
+  </label>
   <div class="ctl-actions">
-    <button class="opt-btn" id="btnMarkUnread" type="button">● Mark unread</button>
-    <button class="opt-btn" id="btnReloadApp" type="button">↻ Reload app</button>
-    <button class="opt-btn ctl-wide" id="btnDismissQuestion" type="button" style="display:none">Dismiss question</button>
-    <button class="opt-btn danger" id="btnKillSess" type="button">Kill &amp; archive</button>
-    <button class="opt-btn ctl-done" id="btnCloseControls" type="button">Done</button>
+    <button id="btnMarkUnread" type="button">Mark unread</button>
+    <button id="btnReloadApp" type="button">Reload app</button>
+    <button id="btnDismissQuestion" type="button" style="display:none">Dismiss question</button>
+    <button class="danger" id="btnKillSess" type="button">Kill &amp; archive</button>
   </div>
 </section>
 
@@ -2116,6 +2130,14 @@ const mobileTheme = (() => {
     <button class="opt-btn" id="forgetWorkspace" type="button">Forget workspace on this phone</button>
   </details>
 </section>
+
+<dialog id="attachmentPreview" aria-labelledby="attachmentPreviewTitle">
+  <form method="dialog" class="theme-head">
+    <h2 id="attachmentPreviewTitle">Image preview</h2>
+    <button>Done</button>
+  </form>
+  <img id="attachmentPreviewImage" alt="">
+</dialog>
 
 <dialog id="themeSheet" aria-labelledby="themeTitle">
   <form method="dialog" class="theme-head"><h2 id="themeTitle">Theme</h2><button>Done</button></form>
@@ -2823,6 +2845,8 @@ const mobileTheme = (() => {
   const elDrawer = $('drawer');
   const elBackdrop = $('backdrop');
   const elHeaderActions = $('headerActions');
+  const elAttachmentPreview = $('attachmentPreview');
+  const elAttachmentImage = $('attachmentPreviewImage');
   const elControls = $('controlsSheet');
   const elNew = $('newSheet');
   const elConnect = $('connectSheet');
@@ -6218,6 +6242,7 @@ const mobileTheme = (() => {
   function closeOverlays() {
     stopQRScanner();
     if (elHeaderActions.open) elHeaderActions.close();
+    if (elAttachmentPreview.open) elAttachmentPreview.close();
     elDrawer.classList.remove('open', 'searching');
     elControls.classList.remove('open');
     elNew.classList.remove('open');
@@ -6946,18 +6971,13 @@ const mobileTheme = (() => {
     closeOverlays();
     elControls.classList.add('open');
     elBackdrop.classList.add('open');
+    elControls.scrollTop = 0;
+    $('ctrlHarness').value = state.task.harness;
+    $('ctrlPermissions').value = state.task.permission_mode || 'auto';
     $('ctrlModel').value = state.task.model || '';
     $('ctrlEffort').value = state.task.effort || '';
     $('ctrlRename').value = state.task.name || '';
-    elControls.querySelectorAll('#harnessSeg .seg-btn').forEach(b => {
-      b.classList.toggle('active', b.dataset.h === state.task.harness);
-    });
-    elControls.querySelectorAll('#permSeg .seg-btn').forEach(b => {
-      b.classList.toggle('active', b.dataset.p === (state.task.permission_mode || 'auto'));
-    });
-    elControls.querySelectorAll('#stickySeg .seg-btn').forEach(b => {
-      b.classList.toggle('active', (b.dataset.sticky === 'on') === state.stickyPromptOn);
-    });
+    $('ctrlSticky').checked = state.stickyPromptOn;
   }
 
   function syncNewSheetUI() {
@@ -7147,14 +7167,26 @@ const mobileTheme = (() => {
     strip.style.display = 'flex';
     strip.innerHTML = state.pendingImages.map((img, i) =>
       `<div class="attach-chip">` +
-        `<img src="${esc(img.previewUrl)}" alt="${esc(img.name)}">` +
-        `<div class="attach-chip-meta">` +
-          `<span class="attach-chip-name">${esc(img.name)}</span>` +
-          `<span class="attach-chip-size">${esc(fmtBytes(img.bytes))}</span>` +
-        `</div>` +
-        `<button class="attach-chip-del" type="button" data-idx="${i}" aria-label="Remove image">✕</button>` +
+        `<button class="attach-chip-preview" type="button" data-idx="${i}" aria-label="Preview ${esc(img.name)}" aria-haspopup="dialog" aria-controls="attachmentPreview">` +
+          `<img src="${esc(img.previewUrl)}" alt="">` +
+          `<span class="attach-chip-meta">` +
+            `<span class="attach-chip-name">${esc(img.name)}</span>` +
+            `<span class="attach-chip-size">${esc(fmtBytes(img.bytes))}</span>` +
+          `</span>` +
+        `</button>` +
+        `<button class="attach-chip-del" type="button" data-idx="${i}" aria-label="Remove ${esc(img.name)}">✕</button>` +
       `</div>`
     ).join('');
+    strip.querySelectorAll('.attach-chip-preview').forEach(btn => {
+      btn.onclick = () => {
+        const img = state.pendingImages[Number(btn.dataset.idx)];
+        if (!img) return;
+        $('attachmentPreviewTitle').textContent = img.name;
+        elAttachmentImage.src = img.previewUrl;
+        elAttachmentImage.alt = img.name;
+        elAttachmentPreview.showModal();
+      };
+    });
     strip.querySelectorAll('.attach-chip-del').forEach(btn => {
       btn.onclick = () => {
         const idx = Number(btn.dataset.idx);
@@ -7530,17 +7562,14 @@ const mobileTheme = (() => {
     state.stickyPromptOn = false;
     saveStickyPref(false);
     hideStickyPrompt();
-    showToast('Sticky question hidden — re-enable in ⚙ Controls');
+    showToast('Sticky question hidden · Re-enable in Session controls');
   };
-  elControls.querySelectorAll('#stickySeg .seg-btn').forEach(b => {
-    b.onclick = () => {
-      state.stickyPromptOn = b.dataset.sticky === 'on';
-      saveStickyPref(state.stickyPromptOn);
-      elControls.querySelectorAll('#stickySeg .seg-btn').forEach(x => x.classList.toggle('active', x === b));
-      updateStickyPrompt();
-      showToast(state.stickyPromptOn ? 'Sticky question enabled' : 'Sticky question hidden');
-    };
-  });
+  $('ctrlSticky').onchange = ev => {
+    state.stickyPromptOn = ev.currentTarget.checked;
+    saveStickyPref(state.stickyPromptOn);
+    updateStickyPrompt();
+    showToast(state.stickyPromptOn ? 'Sticky question enabled' : 'Sticky question hidden');
+  };
 
   elTimelineInner.addEventListener('click', ev => {
     const fl = ev.target && ev.target.closest ? ev.target.closest('.file-link') : null;
@@ -7613,6 +7642,9 @@ const mobileTheme = (() => {
       elImgInput.value = '';
     };
   }
+  elAttachmentPreview.addEventListener('close', () => {
+    if (!elAttachmentPreview.open) elAttachmentImage.removeAttribute('src');
+  });
   elInput.addEventListener('paste', ev => {
     const items = ev.clipboardData && ev.clipboardData.items;
     if (!items) return;
@@ -7863,20 +7895,16 @@ const mobileTheme = (() => {
     showToast('Cancelling turn…');
   };
 
-  elControls.querySelectorAll('#harnessSeg .seg-btn').forEach(b => {
-    b.onclick = () => {
-      if (!state.task) return;
-      sendWS({ type: 'switch_harness', req_id: nextReqId(), task_id: state.task.id, harness: b.dataset.h });
-      closeOverlays();
-    };
-  });
-  elControls.querySelectorAll('#permSeg .seg-btn').forEach(b => {
-    b.onclick = () => {
-      if (!state.task) return;
-      sendWS({ type: 'set_permission', req_id: nextReqId(), task_id: state.task.id, mode: b.dataset.p });
-      closeOverlays();
-    };
-  });
+  $('ctrlHarness').onchange = ev => {
+    if (!state.task) return;
+    sendWS({ type: 'switch_harness', req_id: nextReqId(), task_id: state.task.id, harness: ev.currentTarget.value });
+    closeOverlays();
+  };
+  $('ctrlPermissions').onchange = ev => {
+    if (!state.task) return;
+    sendWS({ type: 'set_permission', req_id: nextReqId(), task_id: state.task.id, mode: ev.currentTarget.value });
+    closeOverlays();
+  };
   $('btnSaveModel').onclick = () => {
     if (!state.task) return;
     sendWS({

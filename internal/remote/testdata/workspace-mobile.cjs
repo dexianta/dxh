@@ -193,6 +193,20 @@ async function check(browser) {
   await tap('#btnCloseDrawer');
   await checkComposer(page);
   await draft.fill('MacBook draft');
+  await el('#imgFileInput').setInputFiles(['icon-180.png', 'icon-192.png'].map(name =>
+    path.join(__dirname, '../web/icons', name)));
+  const secondPreview = page.getByRole('button', {name: 'Preview icon-192.jpg'});
+  await secondPreview.tap();
+  await el('#attachmentPreview[open]').getByText('icon-192.jpg', {exact: true}).waitFor();
+  await page.waitForFunction(() => document.getElementById('attachmentPreviewImage').naturalWidth === 192);
+  assert.equal(await el('#attachmentPreviewImage').getAttribute('src'), await secondPreview.locator('img').getAttribute('src'));
+  await tap('#attachmentPreview button');
+  assert.equal(await el('#attachmentPreview').isVisible(), false);
+  assert.equal(await draft.inputValue(), 'MacBook draft');
+  assert.equal(await el('.attach-chip').count(), 2);
+  await page.getByRole('button', {name: 'Remove icon-192.jpg'}).tap();
+  await page.getByRole('button', {name: 'Remove icon-180.jpg'}).tap();
+  assert.equal(await el('#attachStrip').isVisible(), false);
   await el('.topbar #hostBar').getByText('MacBook', {exact: true}).waitFor();
   await el('#hostBarState').getByText('Relay', {exact: true}).waitFor();
   await tap('#btnHeaderActions');
@@ -205,6 +219,9 @@ async function check(browser) {
   await el('#headerActions').waitFor({state: 'hidden'});
   await tap('#btnHeaderActions');
   await tap('#btnControls');
+  assert.equal(await el('#ctrlHarness').inputValue(), 'codex');
+  assert.equal(await el('#ctrlPermissions').inputValue(), 'auto');
+  assert.ok(await el('#controlsSheet').evaluate(sheet => sheet.scrollWidth <= sheet.clientWidth));
   await tap('#btnControlsTheme');
   await page.getByText('Ember', {exact: true}).tap();
   await tap('#themeSheet button');
