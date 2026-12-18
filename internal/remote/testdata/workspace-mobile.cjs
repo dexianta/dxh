@@ -193,6 +193,17 @@ async function check(browser) {
   await tap('#btnCloseDrawer');
   await checkComposer(page);
   await draft.fill('MacBook draft');
+  await el('.topbar #hostBar').getByText('MacBook', {exact: true}).waitFor();
+  await el('#hostBarState').getByText('Relay', {exact: true}).waitFor();
+  await tap('#btnHeaderActions');
+  await tap('#btnNotesTop');
+  await el('#notesSheet.open').waitFor();
+  assert.equal(await el('#headerActions').isVisible(), false);
+  await tap('#btnCloseNotes');
+  await tap('#btnHeaderActions');
+  await page.keyboard.press('Escape');
+  await el('#headerActions').waitFor({state: 'hidden'});
+  await tap('#btnHeaderActions');
   await tap('#btnControls');
   await tap('#btnControlsTheme');
   await page.getByText('Ember', {exact: true}).tap();
@@ -211,6 +222,7 @@ async function check(browser) {
   assert.equal(await el('html').getAttribute('data-theme'), 'ember');
   await page.setViewportSize({width: 320, height: 780});
 
+  await tap('#btnHeaderActions');
   await tap('#btnNewTop');
   await el('#newPrompt').fill('Review the build');
   await el('#newFolderCustom').fill('/office-only');

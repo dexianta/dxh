@@ -204,15 +204,27 @@ html.kb-compact .composer { padding-block: 4px; }
   transition: transform 120ms var(--ease-out), opacity 120ms ease;
 }
 .icon-btn:active { transform: scale(0.95); opacity: 0.85; }
+#headerActions {
+  position: fixed; inset: var(--actions-top) 12px auto auto; margin: 0;
+  width: min(224px, calc(100vw - 24px)); padding: 5px;
+  border: 1px solid var(--border); border-radius: 12px;
+  color: var(--text); background: var(--surface);
+  box-shadow: 0 8px 26px rgb(0 0 0 / 28%);
+}
+#headerActions button {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%; min-height: 44px; padding: 6px 10px;
+  background: none; border: 0; border-radius: 8px; text-align: left; cursor: pointer;
+}
+#headerActions button:is(:hover, :focus-visible, :active) { background: var(--surface-2); }
+#headerActions button svg { flex-shrink: 0; color: var(--muted); }
+.action-count { margin-left: auto; font-size: 12px; color: var(--muted); }
 .badge-dot {
   position: absolute; top: -4px; right: -4px;
   min-width: 18px; height: 18px; padding: 0 4px;
   border-radius: 99px; background: var(--amber); color: var(--on-fill);
   font-size: 11px; font-weight: 700;
   display: inline-flex; align-items: center; justify-content: center;
-}
-.badge-dot.soft {
-  background: var(--accent); color: var(--on-fill);
 }
 .title-wrap {
   flex: 1; min-width: 0; cursor: pointer;
@@ -321,59 +333,28 @@ html.kb-compact .composer { padding-block: 4px; }
   color: var(--red);
 }
 .host-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  width: 100%; padding: 5px 12px;
-  background: color-mix(in srgb, var(--surface-2) 65%, var(--surface));
-  border: none; border-bottom: 1px solid var(--border);
-  color: var(--text); cursor: pointer; text-align: left;
-  flex-shrink: 0; min-height: 30px;
-  transition: background 120ms ease;
+  display: grid; align-content: center; align-items: center; column-gap: 5px;
+  grid-template-columns: 8px minmax(0, 1fr);
+  max-width: min(36%, 13rem); min-height: 44px; padding: 4px 6px;
+  border: 0; border-radius: 8px; background: none;
+  text-align: left; cursor: pointer;
 }
-.host-bar:active { background: var(--surface-2); }
-.host-bar.state-warn {
-  background: color-mix(in srgb, var(--amber) 11%, var(--surface));
-  border-bottom-color: color-mix(in srgb, var(--amber) 35%, var(--border));
-}
-.host-bar.state-down {
-  background: color-mix(in srgb, var(--red) 12%, var(--surface));
-  border-bottom-color: color-mix(in srgb, var(--red) 38%, var(--border));
-}
-.host-bar-left {
-  display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1;
-}
+.host-bar:is(:hover, :active) { background: var(--surface-2); }
 .host-bar-name {
-  font-size: 12.5px; font-weight: 700; color: var(--bright);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+  font-size: 12px; font-weight: 650; color: var(--bright);
+}
+.host-bar-name, .host-bar-state > span {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .host-bar-state {
-  font-size: 11px; font-weight: 650; line-height: 16px;
-  padding: 0 7px; border-radius: 99px; flex-shrink: 0; white-space: nowrap;
-  background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+  grid-column: 2; display: flex; align-items: center; gap: 4px;
+  font-size: 11px; line-height: 14px; color: var(--muted);
 }
-.host-bar-state.direct {
-  color: var(--green);
-  background: color-mix(in srgb, var(--green) 12%, var(--surface));
-  border-color: color-mix(in srgb, var(--green) 38%, var(--border));
-}
-.host-bar-state.relay {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
-}
-.host-bar-state.warn {
-  color: var(--amber);
-  background: color-mix(in srgb, var(--amber) 14%, var(--surface));
-  border-color: color-mix(in srgb, var(--amber) 40%, var(--border));
-}
-.host-bar-state.down {
-  color: var(--red);
-  background: color-mix(in srgb, var(--red) 14%, var(--surface));
-  border-color: color-mix(in srgb, var(--red) 42%, var(--border));
-}
-.host-bar-right {
-  display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
-  font-size: 11.5px; font-weight: 600; color: var(--muted); white-space: nowrap;
-}
+.host-bar-state svg { flex-shrink: 0; }
+.host-bar-state .direct { color: var(--green); }
+.host-bar-state .relay { color: var(--accent); }
+.host-bar-state .warn { color: var(--amber); }
+.host-bar-state .down { color: var(--red); }
 .host-dot {
   width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; display: inline-block;
   background: var(--dim);
@@ -1617,7 +1598,7 @@ html.kb-compact .composer { padding-block: 4px; }
 
 /* Phone layouts */
 @media (max-width: 600px) {
-  .topbar { gap: 0; padding: calc(8px + env(safe-area-inset-top)) 6px 8px; border: 0; }
+  .topbar { gap: 0; padding: calc(6px + env(safe-area-inset-top)) 6px 6px; }
   .icon-btn { min-width: 42px; height: 42px; padding: 0; background: transparent; border: 0; }
   .icon-btn:active, .composer-left button:active { background: var(--surface-2); }
   .badge-dot { top: -1px; right: 0; box-shadow: 0 0 0 2px var(--surface); }
@@ -1629,11 +1610,6 @@ html.kb-compact .composer { padding-block: 4px; }
     background: none; border: 0; padding: 0; font-size: 12px;
   }
   .sub-row { grid-area: 2 / 2; margin: 0; gap: 4px; }
-  .host-bar {
-    min-height: 40px; padding-inline: 16px; background: var(--surface);
-    border-top: 1px solid var(--border);
-  }
-  .host-bar-right { font-size: 12px; }
   .attn-bar {
     min-height: 42px; padding-inline: 15px;
     background: color-mix(in srgb, var(--amber) 9%, var(--bg));
@@ -1882,26 +1858,18 @@ const mobileTheme = (() => {
         <span class="sub-meta" id="sessSub">DXH remote control</span>
       </div>
     </div>
-    <button class="icon-btn" id="btnNotesTop" title="Notes &amp; Parked" aria-label="Notes &amp; Parked">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg>
-      <span class="badge-dot soft" id="notesBadge" style="display:none">0</span>
-    </button>
-    <button class="icon-btn" id="btnNewTop" title="New session" aria-label="New session">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
-    </button>
-    <button class="icon-btn" id="btnControls" title="Session controls" aria-label="Session controls">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0"/></svg>
-    </button>
-  </header>
-
-  <button class="host-bar" id="hostBar" type="button" title="Switch host or check host status">
-    <span class="host-bar-left">
+    <button class="host-bar" id="hostBar" type="button" aria-label="Switch host" aria-controls="connectSheet">
       <span class="host-dot" id="hostBarDot" aria-hidden="true"></span>
       <span class="host-bar-name" id="hostBarName">No host</span>
-      <span class="host-bar-state" id="hostBarState">Not connected</span>
-    </span>
-    <span class="host-bar-right" id="hostBarRight">⇄ Hosts</span>
-  </button>
+      <span class="host-bar-state">
+        <span id="hostBarState">Not paired</span>
+        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 5 3 3 3-3"/></svg>
+      </span>
+    </button>
+    <button class="icon-btn" id="btnHeaderActions" type="button" title="Session actions" aria-label="Session actions" aria-haspopup="dialog" aria-controls="headerActions">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+    </button>
+  </header>
 
   <div class="conn-banner" id="connBanner" style="display:none"></div>
   <div class="attn-bar" id="attnBar" style="display:none" role="button" tabindex="0"></div>
@@ -2010,6 +1978,21 @@ const mobileTheme = (() => {
     <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" aria-haspopup="dialog" aria-controls="installSheet" style="display:none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8M10 18h4M18 2v6m-3-3h6"/></svg><span id="installLabel">Install</span></button>
   </div>
 </aside>
+
+<dialog id="headerActions" aria-label="Session actions">
+  <button id="btnNotesTop" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg>
+    Notes &amp; Parked <span class="action-count" id="notesBadge" hidden></span>
+  </button>
+  <button id="btnNewTop" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+    New session
+  </button>
+  <button id="btnControls" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0"/></svg>
+    Session controls
+  </button>
+</dialog>
 
 <section class="sheet" id="controlsSheet">
   <div class="theme-head">
@@ -2836,6 +2819,7 @@ const mobileTheme = (() => {
   const elQueue = $('queueStrip');
   const elDrawer = $('drawer');
   const elBackdrop = $('backdrop');
+  const elHeaderActions = $('headerActions');
   const elControls = $('controlsSheet');
   const elNew = $('newSheet');
   const elConnect = $('connectSheet');
@@ -3377,13 +3361,13 @@ const mobileTheme = (() => {
 
   function getCurrentHostStatus() {
     if (!tunnelId || !secret) {
-      return { status: 'none', dotCls: '', stateText: workspaceKey ? 'Workspace' : 'Not paired', stateCls: '', barCls: '' };
+      return { status: 'none', dotCls: '', stateText: workspaceKey ? 'Workspace' : 'Not paired', stateCls: '' };
     }
     if (state.netOffline) {
-      return { status: 'offline', dotCls: 'down', stateText: 'Phone offline', stateCls: 'down', barCls: 'state-down' };
+      return { status: 'offline', dotCls: 'down', stateText: 'Phone offline', stateCls: 'down' };
     }
     if (state.revoked) {
-      return { status: 'revoked', dotCls: 'down', stateText: 'Link revoked', stateCls: 'down', barCls: 'state-down' };
+      return { status: 'revoked', dotCls: 'down', stateText: 'Link revoked', stateCls: 'down' };
     }
     if (state.connected && state.hostOnline) {
       const isDirect = state.connRoute === 'direct';
@@ -3392,18 +3376,16 @@ const mobileTheme = (() => {
         dotCls: 'up',
         stateText: isDirect ? 'Direct' : 'Relay',
         stateCls: isDirect ? 'direct' : 'relay',
-        barCls: '',
       };
     }
     if (state.connected || state.hostGone) {
-      return { status: 'offline', dotCls: 'down', stateText: 'Offline', stateCls: 'down', barCls: 'state-down' };
+      return { status: 'offline', dotCls: 'down', stateText: 'Offline', stateCls: 'down' };
     }
     return {
       status: 'connecting',
       dotCls: 'connecting',
       stateText: state.reconnectAttempt > 0 ? 'Reconnecting…' : 'Connecting…',
       stateCls: 'warn',
-      barCls: 'state-warn',
     };
   }
 
@@ -3441,32 +3423,15 @@ const mobileTheme = (() => {
     const cur = getCurrentHostStatus();
     const rawName = state.hostName || ((availableHosts().find(h => h.tunnelId === tunnelId) || {}).hostName) || '';
     const displayName = machines.has(tunnelId) ? machineName(machines.get(tunnelId)) : formatHostName(rawName, tunnelId);
-    const summary = getSavedHostsSummary();
-
     const bar = $('hostBar');
-    if (bar) {
-      bar.className = 'host-bar' + (cur.barCls ? ' ' + cur.barCls : '');
-      bar.title = (rawName || displayName) + ' — tap to switch host or check status';
-    }
-    const barDot = $('hostBarDot');
-    if (barDot) barDot.className = 'host-dot' + (cur.dotCls ? ' ' + cur.dotCls : '');
-    const barName = $('hostBarName');
-    if (barName) barName.textContent = displayName;
+    const status = cur.status === 'online' ? 'Online · ' + cur.stateText : cur.stateText;
+    bar.title = displayName + ' · ' + status;
+    bar.setAttribute('aria-label', 'Switch host · ' + bar.title);
+    $('hostBarDot').className = 'host-dot ' + cur.dotCls;
+    $('hostBarName').textContent = displayName;
     const barState = $('hostBarState');
-    if (barState) {
-      barState.className = 'host-bar-state' + (cur.stateCls ? ' ' + cur.stateCls : '');
-      barState.textContent = cur.status === 'online' ? 'Online · ' + cur.stateText : cur.stateText;
-    }
-    const barRight = $('hostBarRight');
-    if (barRight) {
-      if (summary.total > 1 && summary.known > 0) {
-        barRight.textContent = summary.known === summary.total ? `${summary.up}/${summary.total} online ▾` : `${summary.total} hosts ▾`;
-      } else if (summary.total > 1) {
-        barRight.textContent = `${summary.total} hosts ▾`;
-      } else {
-        barRight.textContent = '⇄ Hosts';
-      }
-    }
+    barState.className = cur.stateCls;
+    barState.textContent = cur.stateText;
 
     const card = $('drawerHostCard');
     card.title = displayName + ' · ' + cur.stateText + ' · Switch host';
@@ -5307,14 +5272,8 @@ const mobileTheme = (() => {
     }
     const notesBadge = $('notesBadge');
     const totalNotes = state.parked.length;
-    if (notesBadge) {
-      if (totalNotes > 0) {
-        notesBadge.textContent = totalNotes > 99 ? '99+' : String(totalNotes);
-        notesBadge.style.display = 'inline-flex';
-      } else {
-        notesBadge.style.display = 'none';
-      }
-    }
+    notesBadge.textContent = totalNotes > 99 ? '99+' : String(totalNotes);
+    notesBadge.hidden = totalNotes === 0;
 
     if (!t) {
       if (topbar) topbar.classList.remove('working');
@@ -5323,7 +5282,7 @@ const mobileTheme = (() => {
         $('sessSub').textContent = workspaceKey ? 'Workspace' : 'Scan or paste a dxh link';
       } else {
         $('sessTitle').textContent = state.connected ? 'Select a session' : (state.revoked ? 'Disconnected' : 'Connecting…');
-        $('sessSub').textContent = state.hostName ? `${state.hostName} · ${state.sessions.length} sessions` : 'DXH remote control';
+        $('sessSub').textContent = state.connected ? `${state.sessions.length} sessions` : 'DXH remote control';
       }
       $('sessHarness').style.display = 'none';
       $('sessState').style.display = 'none';
@@ -6255,6 +6214,7 @@ const mobileTheme = (() => {
 
   function closeOverlays() {
     stopQRScanner();
+    if (elHeaderActions.open) elHeaderActions.close();
     elDrawer.classList.remove('open', 'searching');
     elControls.classList.remove('open');
     elNew.classList.remove('open');
@@ -7667,6 +7627,14 @@ const mobileTheme = (() => {
   });
   $('headerTitle').onclick = openDrawer;
   $('btnCloseDrawer').onclick = closeOverlays;
+  $('btnHeaderActions').onclick = ev => {
+    const top = ev.currentTarget.closest('.topbar').getBoundingClientRect().bottom + 4;
+    elHeaderActions.style.setProperty('--actions-top', `${top}px`);
+    elHeaderActions.showModal();
+  };
+  elHeaderActions.onclick = ev => {
+    if (ev.target === elHeaderActions) elHeaderActions.close();
+  };
   $('btnControls').onclick = openControls;
   $('btnCloseControls').onclick = closeOverlays;
   $('btnMarkUnread').onclick = () => {
