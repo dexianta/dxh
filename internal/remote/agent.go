@@ -228,7 +228,7 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		port := lns[0].Addr().(*net.TCPAddr).Port
 		a.localPort = port
 		publicURL := "http://" + net.JoinHostPort(pubHost, strconv.Itoa(port))
-		srv := NewServer(ServerConfig{PublicURL: publicURL})
+		srv := NewServer(ServerConfig{PublicURL: publicURL, ServePWA: true})
 		httpSrv := NewHTTPServer(srv.Handler())
 		a.localServer = srv
 		a.localHTTP = httpSrv

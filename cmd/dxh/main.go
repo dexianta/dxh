@@ -159,7 +159,7 @@ Usage:
   dxh doctor [--json]                       Check agy, codex & claude: version, install method, update command, background calls
   dxh skill install|show|path               Install or inspect the bundled dxh agent skill
   dxh update [--check] [--version <tag>]    Update dxh from GitHub Releases (with SHA-256 verification)
-  dxh server [--listen :8787] [flags]       Run the self-hostable remote relay server & mobile UI
+  dxh server [--listen :8787] [flags]       Run the self-hostable remote relay server (PWA loads from GitHub Pages)
   dxh status                                Print live attention summary (for tmux status bar)
   dxh version                               Print the dxh version
 

@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -67,5 +68,68 @@ func TestPagesDirectOrigin(t *testing.T) {
 	if !directOriginAllowed(pagesOrigin, patterns) || !directOriginAllowed("https://device.test", patterns) ||
 		directOriginAllowed("http://dexianta.github.io", patterns) || directOriginAllowed(pagesOrigin+".invalid", patterns) {
 		t.Fatal("wrong direct origin policy")
+	}
+}
+
+func TestRelayServerDoesNotServePWA(t *testing.T) {
+	s := NewServer(ServerConfig{})
+	defer s.Close()
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	// All PWA asset endpoints return 404 on a relay server so phones load the PWA from GitHub Pages.
+	for _, path := range []string{
+		"/manifest.webmanifest",
+		"/sw.js",
+		"/jsqr.min.js",
+		"/apple-touch-icon.png",
+		"/icons/icon.svg",
+		"/icons/icon-192.png",
+		"/icons/icon-512.png",
+		"/icons/icon-maskable-512.png",
+	} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("GET %s on relay: status=%d, want 404", path, resp.StatusCode)
+		}
+	}
+
+	// Root and /r/{id} return a script-free notice directing users to GitHub Pages.
+	for _, path := range []string{"/", "/r/demo-tunnel"} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		body := string(raw)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status=%d, want 200", path, resp.StatusCode)
+		}
+		if !strings.Contains(body, pagesAppURL) {
+			t.Fatalf("GET %s missing GitHub Pages link %q", path, pagesAppURL)
+		}
+		for _, forbidden := range []string{"<script", "manifest.webmanifest", "serviceWorker", "dxh_remote_hosts"} {
+			if strings.Contains(body, forbidden) {
+				t.Fatalf("GET %s on relay must not serve PWA content (%q)", path, forbidden)
+			}
+		}
+		if got := resp.Header.Get("Content-Security-Policy"); !strings.Contains(got, "default-src 'none'") {
+			t.Fatalf("GET %s missing strict CSP, got %q", path, got)
+		}
+	}
+
+	// Relay health check remains active.
+	hResp, err := http.Get(ts.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	hResp.Body.Close()
+	if hResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /healthz: status=%d, want 200", hResp.StatusCode)
 	}
 }

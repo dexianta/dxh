@@ -612,7 +612,7 @@ func TestProbeServerRefusesRedirectToPlainHTTP(t *testing.T) {
 }
 
 func TestRemotePageCSP(t *testing.T) {
-	srv := NewServer(ServerConfig{})
+	srv := NewServer(ServerConfig{ServePWA: true})
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

@@ -82,6 +82,10 @@ type ServerConfig struct {
 	// TrustProxyHeaders enables reading X-Forwarded-Host / X-Forwarded-Proto when PublicURL is empty.
 	// Leave false unless running strictly behind a trusted reverse proxy that strips client-supplied headers.
 	TrustProxyHeaders bool
+	// ServePWA enables serving the embedded mobile web app (used only for plain-HTTP local mode,
+	// where the HTTPS GitHub Pages app cannot connect over ws://). Standalone relay servers leave
+	// this false so phones always load the PWA from GitHub Pages.
+	ServePWA bool
 }
 
 type tunnelClient struct {
@@ -171,16 +175,21 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
 	s.phoneAPI("POST", "/api/hosts/status", "Content-Type", s.handleHostsStatus)
-	s.mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
-	s.mux.HandleFunc("GET /sw.js", s.handleServiceWorker)
-	s.mux.HandleFunc("GET /jsqr.min.js", s.handleJsQR)
-	s.mux.HandleFunc("GET /apple-touch-icon.png", serveIcon("icon-180.png", "image/png"))
-	s.mux.HandleFunc("GET /icons/icon.svg", serveIcon("icon.svg", "image/svg+xml"))
-	for _, name := range []string{"icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png"} {
-		s.mux.HandleFunc("GET /icons/"+name, serveIcon(name, "image/png"))
+	if cfg.ServePWA {
+		s.mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
+		s.mux.HandleFunc("GET /sw.js", s.handleServiceWorker)
+		s.mux.HandleFunc("GET /jsqr.min.js", s.handleJsQR)
+		s.mux.HandleFunc("GET /apple-touch-icon.png", serveIcon("icon-180.png", "image/png"))
+		s.mux.HandleFunc("GET /icons/icon.svg", serveIcon("icon.svg", "image/svg+xml"))
+		for _, name := range []string{"icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png"} {
+			s.mux.HandleFunc("GET /icons/"+name, serveIcon(name, "image/png"))
+		}
+		s.mux.HandleFunc("GET /", s.handleRoot)
+		s.mux.HandleFunc("GET /r/{tunnelID}", s.handleRemotePage)
+	} else {
+		s.mux.HandleFunc("GET /", s.handleRelayRoot)
+		s.mux.HandleFunc("GET /r/{tunnelID}", s.handleRelayNotice)
 	}
-	s.mux.HandleFunc("GET /", s.handleRoot)
-	s.mux.HandleFunc("GET /r/{tunnelID}", s.handleRemotePage)
 	s.mux.HandleFunc("GET /ws/host", s.handleHostWS)
 	s.mux.HandleFunc("GET /ws/client", s.handleClientWS)
 	s.mux.HandleFunc("GET /ws/peer-tunnel", s.handlePeerTunnel)
@@ -192,7 +201,10 @@ func NewServer(cfg ServerConfig) *Server {
 
 // Browser origins do not include paths. Only expose the two authenticated
 // phone APIs to the account that publishes the DXH app. Never allow cookies.
-const pagesOrigin = "https://dexianta.github.io"
+const (
+	pagesOrigin = "https://dexianta.github.io"
+	pagesAppURL = pagesOrigin + "/dxh/"
+)
 
 func (s *Server) phoneAPI(method, path, headers string, handler http.HandlerFunc) {
 	serve := func(w http.ResponseWriter, r *http.Request) {
@@ -305,6 +317,34 @@ func (s *Server) handleHostCheck(w http.ResponseWriter, r *http.Request) {
 		"hmac_auth":     true,
 		"peer_hub":      s.peerHubEnabled(),
 	})
+}
+
+func (s *Server) handleRelayRoot(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	s.handleRelayNotice(w, r)
+}
+
+const relayNoticeHTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>DXH Relay</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#14171c;color:#e6edf3;font:15px/1.5 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif}main{max-width:420px;background:#1b1f27;border:1px solid #2c3340;border-radius:14px;padding:22px}h1{margin:0 0 8px;font-size:18px}p{margin:0 0 14px;color:#9ca6b2}a{display:inline-block;padding:10px 14px;border-radius:10px;background:#79c0ff;color:#111;font-weight:650;text-decoration:none}</style>
+</head><body><main><h1>DXH Relay Server</h1>
+<p>This relay does not serve the mobile web app. Open DXH on GitHub Pages, then scan or paste your pairing link inside the app.</p>
+<a href="` + pagesAppURL + `" rel="noopener noreferrer">Open DXH on GitHub Pages</a>
+</main></body></html>
+`
+
+func (s *Server) handleRelayNotice(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	_, _ = w.Write([]byte(relayNoticeHTML))
 }
 
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {

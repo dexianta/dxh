@@ -851,6 +851,11 @@ func (m *Model) renderInlineRemotePanel(width int) []string {
 		st.ShareURL = st.WorkspaceURL
 		lines = append(lines, "  "+styleBold.Render("Workspace · all machines including future hosts"))
 	}
+	if !st.LocalMode && st.ShareURL != "" {
+		appURL := "https://dexianta.github.io/dxh/"
+		appLink := "\x1b]8;;" + appURL + "\x1b\\" + styleLink.Render(appURL) + "\x1b]8;;\x1b\\"
+		lines = append(lines, "  "+styleMuted.Render("App: ")+appLink+styleDim.Render(" · scan QR or paste URL inside the app"))
+	}
 	if st.ShareURL != "" {
 		dispURL := st.ShareURL
 		maxW := max(20, width-10)

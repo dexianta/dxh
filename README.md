@@ -173,7 +173,7 @@ In **New Session**, changing hosts keeps the name and first prompt. Choose a pro
 
 ### Self-hosted relay
 
-Run `dxh server` behind a public HTTPS endpoint. The mobile UI and relay are included in the dxh binary.
+Run `dxh server` behind a public HTTPS endpoint. `dxh server` runs as an API/WebSocket relay only — phones install and load the mobile PWA from [DXH on GitHub Pages](https://dexianta.github.io/dxh/).
 
 ```bash
 dxh server \
