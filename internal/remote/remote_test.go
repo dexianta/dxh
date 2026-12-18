@@ -580,7 +580,7 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 		}
 		body := string(bodyBytes)
 		for _, want := range []string{
-			`rel="manifest" href="/manifest.webmanifest?v=4"`,
+			`rel="manifest" href="/manifest.webmanifest?v=5"`,
 			`rel="apple-touch-icon"`,
 			`navigator.serviceWorker.register('/sw.js')`,
 			`dxh_remote_hosts_v1`,
@@ -596,7 +596,7 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 	}
 
 	// 2. Web App Manifest is valid standalone JSON.
-	mResp, err := http.Get(ts.URL + "/manifest.webmanifest?v=4")
+	mResp, err := http.Get(ts.URL + "/manifest.webmanifest?v=5")
 	if err != nil {
 		t.Fatalf("GET manifest: %v", err)
 	}
@@ -638,7 +638,7 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 	if !strings.Contains(string(swBytes), "dxh-pwa-v") {
 		t.Fatalf("expected cache name in sw.js")
 	}
-	if !strings.Contains(string(swBytes), "'/manifest.webmanifest?v=4'") {
+	if !strings.Contains(string(swBytes), "'/manifest.webmanifest?v=5'") {
 		t.Fatal("offline cache should contain the manifest linked in the app shell")
 	}
 	for _, icon := range manifest.Icons {

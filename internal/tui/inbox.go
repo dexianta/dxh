@@ -64,8 +64,7 @@ func attentionGlyph(a attention) (string, lipgloss.Style) {
 	return "○", styleIdleBadge
 }
 
-// yourTurnRank orders the YOUR TURN group: approvals first (the agent is literally
-// paused), then failures, then questions.
+// yourTurnRank prioritizes approvals, failures and questions for the brief.
 func yourTurnRank(e catalogEntry) int {
 	switch entryAttention(e) {
 	case attnApproval:

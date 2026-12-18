@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <rect width="512" height="512" fill="#fff"/>
   <g id="mark">
-    <path fill="#000" d="M128 96 400 220V292L128 416V332L304 256 128 180Z"/>
+    <path d="M64 180 216 248V296L64 364V312L156 272 64 232Z"/>
+    <path fill-rule="evenodd" transform="translate(234 108)" d="M136 0H196V264H138V242Q119 268 87 268C36 268 0 225 0 166C0 109 38 64 87 64Q119 64 136 88ZM100 120a42 46 0 1 0 0 92 42 46 0 1 0 0-92Z"/>
   </g>
 </svg>

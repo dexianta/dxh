@@ -164,8 +164,8 @@ func TestInboxSplitsBlockedFromUnreadAndPinned(t *testing.T) {
 	if got := kinds["your_turn"]; len(got) != 1 || got[0] != "Asked a question" {
 		t.Fatalf("YOUR TURN should only hold the blocked question, got %v", got)
 	}
-	if got := kinds["unread"]; len(got) != 2 || !strings.HasPrefix(got[0], "Refactor") {
-		t.Fatalf("UNREAD should hold the finished-unseen session, got %v", got)
+	if got := kinds["unread"]; len(got) != 2 || got[0] != "Migration finished" || !strings.HasPrefix(got[1], "Refactor") {
+		t.Fatalf("UNREAD should hold both finished sessions in name order, got %v", got)
 	}
 	if got := kinds["recent"]; len(got) == 0 || got[0] != "Pinned design review" {
 		t.Fatalf("pinned session should rank first in RECENT, got %v", got)
@@ -173,6 +173,36 @@ func TestInboxSplitsBlockedFromUnreadAndPinned(t *testing.T) {
 	view := stripANSI(m.View())
 	if !strings.Contains(view, "▲ 1 needs you") || !strings.Contains(view, "● 2 unread") {
 		t.Fatalf("header should count blocked and unread separately:\n%s", strings.SplitN(view, "\n", 2)[0])
+	}
+}
+
+func TestCatalogSessionOrderIgnoresActivity(t *testing.T) {
+	m := newSearchTestModel(t)
+	now := time.Now()
+	for _, status := range []catalogEntry{{YourTurn: true}, {Working: true}, {Unread: true}, {}} {
+		var entries []catalogEntry
+		for _, row := range []struct{ key, name string }{
+			{"z", "Zulu"}, {"b", "alpha"}, {"p", "Pinned"}, {"a", "ALPHA"},
+		} {
+			e := status
+			e.SessionKey, e.Title, e.Pinned = row.key, row.name, row.key == "p"
+			e.Harness, e.Cwd = core.HarnessCodex, "/work/app"
+			entries = append(entries, e)
+		}
+		for idx, mode := range catalogGroupOrder {
+			m.catalogGroupIdx = idx
+			for tick := range entries {
+				entries[tick].UpdatedAt = now.Add(time.Duration(tick) * time.Second)
+				_, groups, _ := m.buildCatalogFrom(entries)
+				var keys []string
+				for _, e := range groups[0].Entries {
+					keys = append(keys, e.SessionKey)
+				}
+				if got := strings.Join(keys, ","); got != "p,a,b,z" {
+					t.Fatalf("%s/%s tick %d: want pin first then name and identity, got %s", mode, groups[0].Kind, tick, got)
+				}
+			}
+		}
 	}
 }
 

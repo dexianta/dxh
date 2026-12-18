@@ -1,17 +1,17 @@
 // dxh remote PWA Service Worker
 // Network-first for app shell pages with bounded timeout + 5xx/offline fallback so Tailscale-direct
 // sessions still boot cleanly when the relay is temporarily unreachable.
-const CACHE_NAME = 'dxh-pwa-v55';
+const CACHE_NAME = 'dxh-pwa-v56';
 const SECONDARY_ASSETS = [
   // Match the version in the page so even the previous cache-first worker
   // fetches the new launcher artwork on the first navigation after an update.
-  '/manifest.webmanifest?v=4',
+  '/manifest.webmanifest?v=5',
   '/jsqr.min.js',
-  '/icons/icon-180.png?v=4',
-  '/icons/icon-192.png?v=4',
-  '/icons/icon-512.png?v=4',
-  '/icons/icon-maskable-512.png?v=4',
-  '/icons/icon.svg?v=4',
+  '/icons/icon-180.png?v=5',
+  '/icons/icon-192.png?v=5',
+  '/icons/icon-512.png?v=5',
+  '/icons/icon-maskable-512.png?v=5',
+  '/icons/icon.svg?v=5',
 ];
 
 self.addEventListener('install', event => {

@@ -2343,25 +2343,10 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 		}
 	}
 
-	sort.Slice(yourTurn, func(i, j int) bool {
-		ri, rj := yourTurnRank(yourTurn[i]), yourTurnRank(yourTurn[j])
-		if ri != rj {
-			return ri < rj
-		}
-		return yourTurn[i].UpdatedAt.After(yourTurn[j].UpdatedAt)
-	})
-	pinnedThenRecent := func(list []catalogEntry) {
-		sort.SliceStable(list, func(i, j int) bool {
-			if list[i].Pinned != list[j].Pinned {
-				return list[i].Pinned
-			}
-			return list[i].UpdatedAt.After(list[j].UpdatedAt)
-		})
-	}
-	pinnedThenRecent(unread)
-	sort.Slice(working, func(i, j int) bool {
-		return working[i].UpdatedAt.After(working[j].UpdatedAt)
-	})
+	sortCatalogSessions(yourTurn)
+	sortCatalogSessions(unread)
+	sortCatalogSessions(working)
+	sortCatalogSessions(rest)
 	rankCwd := activeFolder
 	if rankCwd == "" || isVirtualFolderTab(rankCwd) {
 		rankCwd = m.activeTaskCwd()
@@ -2414,7 +2399,6 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 	}
 	if modeName == "inbox" {
 		if len(rest) > 0 {
-			pinnedThenRecent(rest)
 			groups = append(groups, catalogGroup{
 				Label:   "RECENT",
 				Kind:    "recent",
@@ -2439,15 +2423,11 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 			}
 			buckets[k] = append(buckets[k], e)
 		}
-		for k := range buckets {
-			pinnedThenRecent(buckets[k])
-		}
 		sort.Slice(keys, func(i, j int) bool {
 			if modeName == "provider" {
 				return harnessIndex(core.Harness(keys[i])) < harnessIndex(core.Harness(keys[j]))
 			}
-			// A folder ranks by its most recent session; after pinnedThenRecent the
-			// first entry may be an old pinned one.
+			// Folder order is independent of the alphabetical order within each folder.
 			ti, tj := newestUpdatedAt(buckets[keys[i]]), newestUpdatedAt(buckets[keys[j]])
 			if !ti.Equal(tj) {
 				return ti.After(tj)
@@ -2463,7 +2443,11 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 		}
 	}
 	if len(subagents) > 0 {
-		sort.SliceStable(subagents, func(i, j int) bool {
+		// Recency decides which idle children fit under the cap, not their row order.
+		sort.Slice(subagents, func(i, j int) bool {
+			if subagents[i].UpdatedAt.Equal(subagents[j].UpdatedAt) {
+				return subagents[i].SessionKey < subagents[j].SessionKey
+			}
 			return subagents[i].UpdatedAt.After(subagents[j].UpdatedAt)
 		})
 		groups = append(groups, catalogGroup{
@@ -2530,12 +2514,28 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 	return tabs, groups, flat
 }
 
+// Activity can change on every tick. Use the session identity to break title ties
+// so even identically named sessions keep their positions as they stream.
+func sortCatalogSessions(entries []catalogEntry) {
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := &entries[i], &entries[j]
+		if a.Pinned != b.Pinned {
+			return a.Pinned
+		}
+		left, right := strings.ToLower(strings.TrimSpace(a.Title)), strings.ToLower(strings.TrimSpace(b.Title))
+		if left != right {
+			return left < right
+		}
+		return a.SessionKey < b.SessionKey
+	})
+}
+
 // catalogSubagentCap is how many sub-agents the SUB-AGENTS section shows before the rest
 // fold into one "N more sub-agents" row; working ones are always shown on top of it.
 const catalogSubagentCap = 5
 
 // capSubagents trims the SUB-AGENTS section (newest first) to every working sub-agent plus
-// the newest others up to catalogSubagentCap, in their original order, and closes it with a
+// the newest others up to catalogSubagentCap, sorts them by title, and closes with a
 // toggle row: "N more sub-agents", or "Show fewer" while all are shown. Nothing hidden, no row.
 func capSubagents(subagents []catalogEntry, showAll bool) []catalogEntry {
 	keep := make([]bool, len(subagents))
@@ -2559,11 +2559,15 @@ func capSubagents(subagents []catalogEntry, showAll bool) []catalogEntry {
 		}
 	}
 	hidden := len(subagents) - len(shown)
+	if showAll {
+		shown = subagents
+	}
+	sortCatalogSessions(shown)
 	if hidden == 0 {
-		return subagents
+		return shown
 	}
 	if showAll {
-		return append(append([]catalogEntry(nil), subagents...), catalogEntry{
+		return append(shown, catalogEntry{
 			SessionKey:    "__subagents_fewer__",
 			Title:         "Show fewer",
 			SubagentsMore: -1,

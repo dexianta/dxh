@@ -103,9 +103,13 @@ async function check(browser) {
         return route.fulfill({json: {}});
     }
   });
+  let updateSessions;
   await page.routeWebSocket(/ws\/client/, ws => {
     const id = new URL(ws.url()).searchParams.get('tunnel');
     const host = hosts.find(h => h.tunnel_id === id);
+    if (host === hosts[0]) {
+      updateSessions = sessions => ws.send(JSON.stringify({type: 'task_update', sessions}));
+    }
     ws.onMessage(data => {
       if (JSON.parse(data).type !== 'auth') return;
       ws.send(JSON.stringify({type: 'auth_ok', online: true, host_name: host.name}));
@@ -127,6 +131,26 @@ async function check(browser) {
   assert.equal(new URL(page.url()).hash, '');
   assert.equal(await el('.sess-item').count(), 2);
   assert.match(await el('#machineFilters').innerText(), /2\/3 online/);
+  // Alternate which session just streamed output and reverse the host order.
+  // Duplicate names must keep the same rows, including with another Mac in view.
+  const rows = [
+    ['z', 'Zulu', 'running'], ['b', 'alpha', 'running'], ['c', 'alpha', 'running'],
+    ['d', 'Deploy', 'needs_input'], ['e', 'backup', 'needs_input'],
+    ['f', 'Zoom', 'idle'], ['g', 'archive', 'idle'],
+  ].map(([id, name, state]) => ({...hosts[0].sessions[0], id, task_id: id, name, state}));
+  const names = section => el(`[data-sec="${section}"] .sess-name`).allTextContents();
+  for (const [i, order] of [rows, [...rows].reverse()].entries()) {
+    const stamp = new Date(Date.now() + (i + 1) * 10000).toISOString();
+    updateSessions([...hosts[0].sessions, {...order[0], updated_at: stamp}, ...order.slice(1)]);
+    await el(`.sess-item .sess-time[data-rel-ts="${stamp}"]`).waitFor();
+    assert.deepEqual(await names('waiting'), ['backup', 'Deploy']);
+    assert.deepEqual(await names('working'), ['alpha', 'alpha', 'Zulu']);
+    assert.deepEqual(await names('recent'), ['archive', 'Build app', 'Review changes', 'Zoom']);
+    const ids = await el('[data-sec="working"] .sess-item').evaluateAll(items => items.map(b => b.dataset.skey.split(':')[3]));
+    assert.deepEqual(ids, ['b', 'c', 'z']);
+  }
+  updateSessions(hosts[0].sessions);
+  await el('[data-sec="working"]').waitFor({state: 'detached'});
   await tap('[data-machine=machine2]');
   await page.getByText('Studio is offline.').waitFor();
   await tap('.drawer-empty button');
