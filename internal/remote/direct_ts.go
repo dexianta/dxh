@@ -550,9 +550,7 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 		_, existed := a.directClients[clientID]
 		if existed {
 			delete(a.directClients, clientID)
-			delete(a.clientTasks, clientID)
-			delete(a.e2eClients, clientID)
-			delete(a.devices, clientID)
+			a.forgetClientLocked(clientID)
 		}
 		a.connMu.Unlock()
 		if existed {
@@ -648,9 +646,7 @@ func (a *Agent) drainDirectClientsLocked() []*directClient {
 	for id, dc := range a.directClients {
 		clients = append(clients, dc)
 		delete(a.directClients, id)
-		delete(a.clientTasks, id)
-		delete(a.e2eClients, id)
-		delete(a.devices, id)
+		a.forgetClientLocked(id)
 		a.directClientCount.Add(-1)
 	}
 	return clients

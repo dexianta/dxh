@@ -1002,6 +1002,22 @@ html.kb-compact .composer { padding-block: 4px; }
 .composer-bar .save-note-btn.ready { color: var(--amber); }
 .composer-bar .send-btn:not(:disabled) { color: var(--accent); }
 .composer-bar .stop-btn { color: var(--red); }
+/* Dictation replaces the tools in place. The pending draft stays visible. */
+.composer.voicing > .composer-bar:not(.voice-bar),
+.composer:not(.voicing) > .voice-bar,
+.composer.voicing textarea:placeholder-shown,
+.composer.voicing .cmd-hint-row,
+.composer-bar button[hidden] { display: none !important; }
+.composer.voicing { border-color: var(--accent); }
+.composer-bar.voice-bar { gap: 10px; padding: 2px 0; min-height: 48px; }
+.voice-progress { flex: 1; min-width: 0; line-height: 1.4; }
+.voice-status { display: flex; gap: 7px; align-items: center; color: var(--bright); font-size: 14px; font-weight: 600; }
+.voice-status.recording::before { content: ''; flex: none; width: 9px; height: 9px; background: var(--red); border-radius: 50%; }
+#voiceTime { font-variant-numeric: tabular-nums; }
+#voiceHost { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: var(--muted); }
+.composer-bar.voice-bar button { min-width: 42px; height: 42px; border-radius: 21px; }
+.voice-bar #btnVoiceCancel { background: var(--surface-2); color: var(--text); }
+.voice-bar #btnVoiceFinish { background: var(--accent); color: var(--bg); padding-inline: 14px; font-size: 14px; }
 /* Slide-over drawer & modals */
 .backdrop {
   position: fixed; inset: 0; background: rgba(0,0,0,0.55);
@@ -1685,10 +1701,19 @@ label.ctl-row { cursor: pointer; }
     border-color: transparent; box-shadow: inset 3px 0 var(--accent);
   }
 }
+@media (max-width: 414px) {
+  .composer-bar .stop-btn .action-label { display: none; }
+  .composer-right { gap: 2px; }
+}
 @media (max-width: 374px) {
   .composer-bar button { min-width: 40px; padding-inline: 5px; }
   .composer-bar .action-label { display: none; }
   .icon-btn { min-width: 40px; }
+}
+@media (max-width: 340px) {
+  .composer-bar, .composer-left, .composer-right { gap: 0; }
+  .composer-bar.voice-bar { gap: 7px; }
+  .voice-status { font-size: 13px; gap: 5px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .topbar.working::after, .turn.active.running::before,
@@ -1947,8 +1972,25 @@ const mobileTheme = (() => {
           </div>
           <div class="composer-right">
             <button class="stop-btn" id="btnStop" type="button" style="display:none" aria-label="Stop"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v14H5z"/></svg><span class="action-label">Stop</span></button>
+            <button id="btnVoice" type="button" aria-label="Dictate message" title="Dictate message" hidden>
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3"/></svg>
+            </button>
             <button class="send-btn" id="btnSend" type="button" disabled aria-label="Send" title="Send"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
           </div>
+        </div>
+        <div class="composer-bar voice-bar">
+          <button type="button" id="btnVoiceCancel" aria-label="Cancel dictation" title="Cancel dictation">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>
+          </button>
+          <div class="voice-progress">
+            <div class="voice-status" id="voiceStatus">
+              <span id="voiceSpinner" aria-hidden="true" hidden></span>
+              <span id="voiceLabel" role="status"></span>
+              <span id="voiceTime"></span>
+            </div>
+            <div id="voiceHost"></div>
+          </div>
+          <button type="button" id="btnVoiceFinish">Transcribe</button>
         </div>
       </div>
     </div>
@@ -2243,6 +2285,7 @@ const mobileTheme = (() => {
     <div class="help-tips">
       <div><strong>/</strong> button — open slash command palette above input</div>
       <div><strong>✎ Note</strong> — stash input text as a folder note without sending</div>
+      <div><strong>Microphone</strong> — record up to a minute. Tap <strong>Transcribe</strong> to send audio to the displayed host and add the text to your draft.</div>
       <div><strong>Sticky question</strong> — tap text to expand, <strong>↑</strong> jump, <strong>✕</strong> hide</div>
       <div><strong>File chips</strong> — tap any file link or path to preview it right here</div>
       <div><strong>Queued bar</strong> — tap <strong>Send now</strong> to interrupt &amp; steer immediately</div>
@@ -2763,6 +2806,8 @@ const mobileTheme = (() => {
     hostProbeInFlight: false,
     hostProbeAt: 0,
     e2eEnabled: false,
+    voiceStatus: '',
+    voice: null,
     pendingPrompt: null,
     directSkipUntil: 0,
     sessions: [],
@@ -3025,11 +3070,11 @@ const mobileTheme = (() => {
   }
 
   let toastTimer = null;
-  function showToast(msg) {
+  function showToast(msg, duration = 2600) {
     elToast.textContent = msg;
     elToast.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => elToast.classList.remove('show'), 2600);
+    toastTimer = setTimeout(() => elToast.classList.remove('show'), duration);
   }
 
   // offerRelayMove: this app was opened from an older relay address than the one the host
@@ -3154,7 +3199,9 @@ const mobileTheme = (() => {
   }
   function bytesToB64(bytes) {
     let bin = '';
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    for (let i = 0; i < bytes.length; i += 8192) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
     return btoa(bin);
   }
   function bytesToB64URL(bytes) {
@@ -3249,6 +3296,7 @@ const mobileTheme = (() => {
     cancelPendingConnect();
     stopHeartbeat();
     clearDirectProbe();
+    closeVoice('Connection changed. Dictation stopped.');
     const target = ws || state.ws;
     if (target) {
       if (state.ws === target) {
@@ -3732,6 +3780,7 @@ const mobileTheme = (() => {
     state.ws = ws;
     state.connRoute = route;
     state.e2eEnabled = false;
+    state.voiceStatus = '';
     markSocketAlive();
     let recvChain = Promise.resolve();
 
@@ -3741,6 +3790,7 @@ const mobileTheme = (() => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch (_) { return; }
       if (msg.type === 'pong') return;
+      if (msg.type === 'transcription_result' && route !== 'direct') return;
       if (msg.type === 'e2e') {
         const sec = secret;
         recvChain = recvChain.then(async () => {
@@ -3757,6 +3807,7 @@ const mobileTheme = (() => {
 
     ws.onclose = () => {
       if (state.ws !== ws) return;
+      closeVoice('Connection lost. Dictation stopped.');
       clearRelayConnectTimer();
       stopHeartbeat();
       restorePendingPrompt('Connection dropped before prompt was acknowledged — draft restored');
@@ -3957,6 +4008,7 @@ const mobileTheme = (() => {
   }
 
   function hasInFlightModalRequest() {
+    if (state.voice) return true;
     if (state.pendingNoteSave) return true;
     if (state.pendingCreateTask) return true;
     if (state.fileReqId && elFileSheet && elFileSheet.classList.contains('open') && !state.fileView) return true;
@@ -4131,6 +4183,10 @@ const mobileTheme = (() => {
 
       case 'host_status':
         state.hostOnline = !!msg.online;
+        if (!state.hostOnline) {
+          state.voiceStatus = '';
+          closeVoice('Host offline. Dictation stopped.');
+        }
         if (msg.host_name) {
           state.hostName = msg.host_name;
         }
@@ -4152,7 +4208,12 @@ const mobileTheme = (() => {
         updateComposerState();
         break;
 
+      case 'transcription_result':
+        receiveVoice(msg);
+        break;
+
       case 'state_sync':
+        state.voiceStatus = msg.voice || '';
         if (elToast.textContent === connectionNotice) elToast.classList.remove('show');
         state.hostOnline = true;
         if (msg.host_name) {
@@ -5241,6 +5302,7 @@ const mobileTheme = (() => {
       showToast(connectionNotice);
       return;
     }
+    if (s.task_id !== state.task?.id || (s.machine && s.machine !== tunnelId)) closeVoice();
     if (s.machine && s.machine !== tunnelId) { visitMachine(s.machine, {session:s}); return; }
     state.manualUnreadTaskId = '';
     state.lastSentSeenKey = '';
@@ -5997,8 +6059,8 @@ const mobileTheme = (() => {
       elCmdHintRow.style.display = 'none';
     }
 
-    const showDropdown = (state.slashForced && (!raw.trim() || (parsed && !parsed.hasSpace)))
-      || (parsed && !parsed.hasSpace && !raw.includes('\n'));
+    const showDropdown = !state.voice && ((state.slashForced && (!raw.trim() || (parsed && !parsed.hasSpace)))
+      || (parsed && !parsed.hasSpace && !raw.includes('\n')));
     if (!showDropdown) {
       state.slashOpen = false;
       state.slashForced = false;
@@ -6201,6 +6263,156 @@ const mobileTheme = (() => {
     elBackdrop.classList.add('open');
   }
 
+  // A clip belongs to exactly one socket and draft. Keep it in memory until
+  // the user explicitly taps Transcribe, including at the one-minute limit.
+  const voiceLimit = 1024 * 1024;
+  function canSendVoice() {
+    return state.connected && state.hostOnline && state.ws?.readyState === WebSocket.OPEN &&
+      (state.connRoute === 'direct' ? state.ws.url.startsWith('wss:') :
+        state.connRoute === 'relay' && state.e2eEnabled && hasWebCrypto());
+  }
+
+  function showVoice(label, canFinish) {
+    $('voiceStatus').classList.toggle('recording', label === 'Recording');
+    $('voiceLabel').textContent = label;
+    $('voiceSpinner').hidden = canFinish;
+    $('voiceSpinner').classList.toggle('spinner', !canFinish);
+    $('voiceTime').hidden = !canFinish;
+    $('btnVoiceFinish').hidden = !canFinish;
+    $('voiceHost').textContent = formatHostName(state.hostName, tunnelId);
+  }
+
+  function stopRecording(v) {
+    clearInterval(v.timer);
+    if (v.recorder?.state === 'recording') v.recorder.stop();
+    v.stream?.getTracks().forEach(track => track.stop());
+  }
+
+  function closeVoice(reason) {
+    const v = state.voice;
+    if (!v) return;
+    state.voice = null;
+    clearTimeout(v.timeout);
+    stopRecording(v);
+    if (v.sent && state.ws === v.ws && canSendVoice()) {
+      sendWS({type: 'cancel_transcription', req_id: v.id});
+    }
+    elInput.readOnly = false;
+    elComposerBox.classList.remove('voicing');
+    updateComposerState();
+    if (reason) showToast(reason);
+  }
+
+  async function transcribeVoice(v) {
+    if (state.voice !== v || v.sending) return;
+    v.sending = true;
+    showVoice('Transcribing…', false);
+    v.timeout = setTimeout(() => closeVoice('Transcription timed out. Try again.'), 105000);
+    try {
+      const blob = new Blob(v.chunks);
+      if (!blob.size) return closeVoice('No audio captured. Try again.');
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      v.chunks.length = 0;
+      if (state.voice !== v) return;
+      if (!canSendVoice() || v.ws !== state.ws) return closeVoice('Voice connection lost');
+      const msg = {type: 'transcribe', req_id: v.id, kind: v.kind, audio: bytesToB64(bytes)};
+      // Check cancellation again after encryption, before sending any bytes.
+      const frame = state.connRoute === 'relay' ? await encryptE2EEnvelope(secret, msg) : msg;
+      if (state.voice !== v) return;
+      if (!canSendVoice() || v.ws !== state.ws) return closeVoice('Voice connection lost');
+      v.ws.send(JSON.stringify(frame));
+      v.sent = true;
+    } catch (_) {
+      if (state.voice === v) closeVoice('Couldn’t send the recording. Try again.');
+    }
+  }
+
+  function receiveVoice(msg) {
+    const v = state.voice;
+    if (!v?.sent || msg.req_id !== v.id || state.ws !== v.ws || state.task?.id !== v.task) return;
+    v.sent = false;
+    closeVoice();
+    const text = (msg.text || '').trim();
+    if (!msg.ok || !text) return showToast(msg.error || 'No speech detected. Try again.');
+    const draft = elInput.value;
+    elInput.value = draft + (draft && !/\s$/.test(draft) ? ' ' : '') + text;
+    resizeComposerInput();
+    elInput.scrollTop = elInput.scrollHeight;
+    updateComposerState();
+  }
+
+  async function startVoice() {
+    if (state.voice || !state.task) return;
+    if (!window.isSecureContext) return showToast('Open DXH over HTTPS to use the microphone.');
+    if (!canSendVoice()) return showToast('Dictation requires an encrypted connection.');
+    if (!state.voiceStatus) return showToast('Update DXH on this host to use dictation.');
+    if (state.voiceStatus !== 'ready') {
+      return showToast('On this host, install FFmpeg and whisper-cli, then put a Whisper model at ~/.dxh/models/whisper.bin.', 7500);
+    }
+    const mimeType = window.MediaRecorder?.isTypeSupported && ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus']
+      .find(type => MediaRecorder.isTypeSupported(type));
+    if (!mimeType || !navigator.mediaDevices?.getUserMedia) return showToast('Audio recording is unavailable in this browser.');
+    const v = state.voice = {
+      ws: state.ws, task: state.task.id, id: bytesToB64URL(crypto.getRandomValues(new Uint8Array(16))),
+      kind: mimeType.split(/[\/;]/)[1], chunks: [], size: 0,
+    };
+    elInput.blur();
+    elInput.readOnly = true;
+    elComposerBox.classList.add('voicing');
+    elSlashMenu.style.display = 'none';
+    showVoice('Starting mic…', false);
+    try {
+      v.stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1}});
+      if (state.voice !== v) return stopRecording(v);
+      const recorder = v.recorder = new MediaRecorder(v.stream, {mimeType, audioBitsPerSecond: 64000});
+      const interrupted = () => {
+        if (state.voice === v) closeVoice('Recording interrupted. Try again.');
+      };
+      recorder.onerror = interrupted;
+      v.stream.getAudioTracks()[0].onended = interrupted;
+      recorder.ondataavailable = ev => {
+        if (state.voice !== v) return;
+        v.size += ev.data.size;
+        if (v.size > voiceLimit) return closeVoice('Recording too large. Try a shorter clip.');
+        v.chunks.push(ev.data);
+      };
+      recorder.onstop = () => {
+        if (state.voice !== v) return;
+        v.stopped = true;
+        if (v.finish) transcribeVoice(v);
+        else if (!v.atLimit) interrupted();
+      };
+      recorder.start();
+      showVoice('Recording', true);
+      $('voiceTime').textContent = '0:00';
+      const start = performance.now();
+      v.timer = setInterval(() => {
+        const seconds = Math.floor((performance.now() - start) / 1000);
+        if (seconds < 60) {
+          $('voiceTime').textContent = '0:' + String(seconds).padStart(2, '0');
+        } else {
+          v.atLimit = true;
+          stopRecording(v);
+          showVoice('Recorded', true);
+          $('voiceTime').textContent = '1:00';
+        }
+      }, 250);
+    } catch (e) {
+      if (state.voice === v) closeVoice(e.name === 'NotAllowedError' ?
+        'Allow microphone access for this site, then try again.' : 'Couldn’t open the microphone. Try again.');
+    }
+  }
+
+  $('btnVoice').onclick = startVoice;
+  $('btnVoiceCancel').onclick = () => closeVoice();
+  $('btnVoiceFinish').onclick = () => {
+    const v = state.voice;
+    if (!v?.recorder || v.finish) return;
+    v.finish = true;
+    if (v.stopped) transcribeVoice(v);
+    else stopRecording(v);
+  };
+
   function updateComposerState() {
     const trimmed = elInput.value.trim();
     const hasText = trimmed.length > 0;
@@ -6217,6 +6429,8 @@ const mobileTheme = (() => {
     const curSummary = state.task ? state.sessions.find(s => s.task_id && s.task_id === state.task.id) : null;
     const isYourTurn = !!(state.task && !isRunning && (state.task.state === 'needs_input' || state.task.needs_reply || (curSummary && curSummary.needs_input)));
     elStop.style.display = isRunning ? 'inline-flex' : 'none';
+    $('btnVoice').hidden = !onlineTask;
+    $('btnVoice').disabled = !!state.pendingSelectTaskId;
     elInput.placeholder = isRunning
       ? 'Queue follow-up or /command…'
       : (isYourTurn ? `Needs you — reply to ${state.task.harness}…`
@@ -7323,6 +7537,7 @@ const mobileTheme = (() => {
   }
 
   function clearComposerInput() {
+    closeVoice();
     elInput.value = '';
     elInput.style.height = 'auto';
     state.slashForced = false;
@@ -7333,6 +7548,7 @@ const mobileTheme = (() => {
   }
 
   function sendPrompt() {
+    if (state.voice) return;
     const text = elInput.value.trim();
     const hasImages = state.pendingImages.length > 0;
     if (!text && !hasImages) return;
@@ -8007,12 +8223,13 @@ const mobileTheme = (() => {
       resumeConnection(wasHiddenLong);
       scheduleMarkSeen();
     } else {
+      closeVoice();
       state.lastHiddenAt = Date.now();
       clearMarkSeenTimer();
       stopQRScanner();
     }
   });
-  window.addEventListener('pagehide', () => { state.lastHiddenAt = Date.now(); });
+  window.addEventListener('pagehide', () => { closeVoice(); state.lastHiddenAt = Date.now(); });
   window.addEventListener('focus', () => {
     if (document.visibilityState === 'visible' && !state.connected) {
       resumeConnection(true);

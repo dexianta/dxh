@@ -120,6 +120,18 @@ Pages serves the static app. Your phone saves the pairing locally and uses the r
 
 Treat phone links like passwords. Only scan codes from your own DXH. The Pages app shares its browser [storage origin](https://developer.mozilla.org/en-US/docs/Web/Security/Same-origin_policy) with other sites on `dexianta.github.io`. For an isolated origin, install the app served by your own dedicated relay.
 
+### Dictate a message on your phone
+
+Open an online session in the HTTPS app, tap the microphone and speak. Tap **Transcribe** to send the clip to the computer shown next to the timer. DXH adds the transcript to your current draft. Edit it and tap **Send** when ready. **×** cancels dictation. At one minute the microphone stops and the clip waits for your confirmation.
+
+Set up each computer you want to use for dictation. The relay needs no speech software.
+
+1. Install FFmpeg and [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on the host. On macOS, run `brew install ffmpeg whisper-cpp`. Both `ffmpeg` and `whisper-cli` must be on the PATH used by DXH.
+2. Save a multilingual [whisper.cpp model](https://huggingface.co/ggerganov/whisper.cpp/tree/main) such as `ggml-large-v3-turbo.bin` as `~/.dxh/models/whisper.bin`. To reuse a model elsewhere, set `DXH_WHISPER_MODEL` to its absolute path before starting DXH.
+3. Reconnect the phone so it picks up the host's dictation support. If you changed the host environment, restart DXH first.
+
+The phone records audio only. Clips (up to 1 MiB) and replies use DXH's end-to-end encrypted relay connection or direct Tailscale TLS. The host processes audio in memory with local tools. DXH writes no recording files and calls no cloud speech service. Once you send the text, it follows the same path as a typed message.
+
 ### Download the PWA files from GitHub
 
 For self-hosting, download [dxh-pwa.zip](https://github.com/dexianta/dxh/releases/latest/download/dxh-pwa.zip) and verify it against [checksums.txt](https://github.com/dexianta/dxh/releases/latest/download/checksums.txt) from the same release. The ZIP contains the web files only. Serve them at the root of your DXH HTTPS site, serve `index.html` for `/r/*`, and proxy `/api/*`, `/ws/*` (including WebSocket upgrades), and `/healthz` to the matching relay. Use the same public address for pairing. Opening the ZIP on a phone or putting it on a separate static site won't connect it to your relay.

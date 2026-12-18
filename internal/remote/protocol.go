@@ -112,6 +112,7 @@ type ClientEnvelope struct {
 	Refresh     bool                `json:"refresh,omitempty"`
 	Decision    *core.InputDecision `json:"decision,omitempty"`
 	Attachments []ImageUpload       `json:"attachments,omitempty"`
+	Audio       []byte              `json:"audio,omitempty"` // transcribe only, recorded container in Kind
 
 	// Action result fields (host -> client).
 	OK        bool   `json:"ok,omitempty"`
@@ -121,6 +122,7 @@ type ClientEnvelope struct {
 
 	// State sync fields (host -> client).
 	DefaultTaskID string `json:"default_task_id,omitempty"`
+	Voice         string `json:"voice,omitempty"` // ready or setup, absent on older hosts
 	DirectURL     string `json:"direct_url,omitempty"`
 	// RelayURL is the relay this host is registered on now (no secret), so a phone whose app
 	// was loaded from an older relay address can offer to move. ShareURL, in relay_moved, is

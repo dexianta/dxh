@@ -140,6 +140,7 @@ type Agent struct {
 	directClientCount atomic.Int32
 	directHTTP        *http.Server
 	readFileSem       chan struct{}
+	voice             *voiceJob // at most one decoder per host, guarded by connMu
 	lastUsageRefresh  time.Time
 	usageRefreshing   bool
 	discovered        []discover.Session
@@ -344,6 +345,9 @@ func (a *Agent) Rotate() (string, error) {
 	useHMAC := a.relaySupportsHMAC
 	a.connMu.Lock()
 	revokedDirect := a.drainDirectClientsLocked()
+	if a.voice != nil {
+		a.voice.cancel()
+	}
 	a.clientTasks = make(map[string]string)
 	a.e2eClients = make(map[string]bool)
 	a.devices = make(map[string]ConnectedDevice)
@@ -392,9 +396,7 @@ func (a *Agent) RevokeClient(clientID string) bool {
 	a.connMu.Lock()
 	if dc, ok := a.directClients[clientID]; ok {
 		delete(a.directClients, clientID)
-		delete(a.clientTasks, clientID)
-		delete(a.e2eClients, clientID)
-		delete(a.devices, clientID)
+		a.forgetClientLocked(clientID)
 		rem := a.directClientCount.Add(-1)
 		a.connMu.Unlock()
 		revokeDirectClients([]*directClient{dc}, "Device disconnected by host")
@@ -404,9 +406,7 @@ func (a *Agent) RevokeClient(clientID string) bool {
 	_, known := a.devices[clientID]
 	q := a.wsSendQ
 	if known {
-		delete(a.clientTasks, clientID)
-		delete(a.e2eClients, clientID)
-		delete(a.devices, clientID)
+		a.forgetClientLocked(clientID)
 	}
 	a.connMu.Unlock()
 	if !known || q == nil {
@@ -637,9 +637,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 			a.wsRevokeCh = nil
 			for cid := range a.clientTasks {
 				if _, isDirect := a.directClients[cid]; !isDirect {
-					delete(a.clientTasks, cid)
-					delete(a.e2eClients, cid)
-					delete(a.devices, cid)
+					a.forgetClientLocked(cid)
 				}
 			}
 		}
@@ -821,9 +819,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 
 		case "client_left":
 			a.connMu.Lock()
-			delete(a.clientTasks, env.ClientID)
-			delete(a.e2eClients, env.ClientID)
-			delete(a.devices, env.ClientID)
+			a.forgetClientLocked(env.ClientID)
 			a.connMu.Unlock()
 
 			directCount := int(a.directClientCount.Load())
@@ -1168,6 +1164,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 
 	a.sendToClient(clientID, ClientEnvelope{
 		Type:          "state_sync",
+		Voice:         voiceStatus(),
 		HostName:      hostName,
 		DXHVersion:    core.Version,
 		DefaultTaskID: selectedTaskID,
@@ -1225,6 +1222,9 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 	}
 
 	switch msg.Type {
+	case "transcribe", "cancel_transcription":
+		a.handleVoice(clientID, msg)
+
 	case "select_task":
 		tid := strings.TrimSpace(msg.TaskID)
 		if !a.setClientTaskIfConnected(clientID, tid) {
@@ -1766,6 +1766,15 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 	}
 }
 
+func (a *Agent) forgetClientLocked(clientID string) {
+	if a.voice != nil && a.voice.clientID == clientID {
+		a.voice.cancel()
+	}
+	delete(a.clientTasks, clientID)
+	delete(a.e2eClients, clientID)
+	delete(a.devices, clientID)
+}
+
 func (a *Agent) isClientConnected(clientID string) bool {
 	a.connMu.Lock()
 	defer a.connMu.Unlock()
@@ -1843,7 +1852,7 @@ func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) bool {
 		}
 		return dc.sendQ.Push(raw, replaceKey)
 	}
-	if q == nil || (a.workspacePhone != "" && !useE2E) {
+	if q == nil || (!useE2E && (a.workspacePhone != "" || payload.Type == "transcription_result")) {
 		return false
 	}
 	// Reserve headroom for AES-GCM + base64 expansion (~34%) when E2E is enabled.
