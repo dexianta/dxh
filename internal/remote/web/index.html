@@ -2417,6 +2417,73 @@ const mobileTheme = (() => {
   const HOSTS_STORAGE_KEY = storagePrefix + 'dxh_remote_hosts_v1';
   const ACTIVE_STORAGE_KEY = storagePrefix + 'dxh_remote_active_v1';
   const STICKY_STORAGE_KEY = storagePrefix + 'dxh_sticky_prompt_v1';
+  const VIEW_STORAGE_KEY = storagePrefix + 'dxh_remote_view_v1';
+
+  function readViewState() {
+    try {
+      const raw = localStorage.getItem(VIEW_STORAGE_KEY);
+      const obj = raw ? JSON.parse(raw) : null;
+      if (obj && typeof obj === 'object') {
+        return {
+          hosts: (obj.hosts && typeof obj.hosts === 'object') ? obj.hosts : {},
+          workspace: (obj.workspace && typeof obj.workspace === 'object') ? obj.workspace : {},
+        };
+      }
+    } catch (_) {}
+    return { hosts: {}, workspace: {} };
+  }
+
+  function writeViewState(v) {
+    try {
+      const entries = Object.entries(v.hosts || {}).slice(-16);
+      localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify({
+        hosts: Object.fromEntries(entries),
+        workspace: v.workspace || {},
+      }));
+    } catch (_) {}
+  }
+
+  function loadHostView(tid) {
+    if (!tid) return { taskId: '', folder: '' };
+    const h = readViewState().hosts[tid];
+    return {
+      taskId: (h && typeof h.taskId === 'string') ? h.taskId : '',
+      folder: (h && typeof h.folder === 'string') ? h.folder : '',
+    };
+  }
+
+  function saveCurrentViewState() {
+    const v = readViewState();
+    if (tunnelId) {
+      const prev = v.hosts[tunnelId] || {};
+      v.hosts[tunnelId] = {
+        taskId: state.selectedTaskId || '',
+        folder: workspaceKey ? (prev.folder || '') : (state.selectedFolder || ''),
+      };
+    }
+    if (workspaceKey) {
+      v.workspace = {
+        machineFilter: machineFilter || '',
+        folder: state.selectedFolder || '',
+      };
+    }
+    writeViewState(v);
+  }
+
+  function clearHostView(tid) {
+    if (!tid) return;
+    const v = readViewState();
+    if (v.hosts && tid in v.hosts) {
+      delete v.hosts[tid];
+      writeViewState(v);
+    }
+  }
+
+  function clearWorkspaceView() {
+    const v = readViewState();
+    v.workspace = {};
+    writeViewState(v);
+  }
 
   // A static install has no default relay. Only a full QR/link can select
   // one, and the saved credential must travel with that exact HTTPS origin.
@@ -2536,6 +2603,7 @@ const mobileTheme = (() => {
     if (pairing) {
       machineFilter = '';
       state.selectedFolder = '';
+      clearWorkspaceView();
       $('sessFilter').value = '';
       revealWorkspace = true;
     }
@@ -2669,6 +2737,7 @@ const mobileTheme = (() => {
         b.onclick = () => {
           machineFilter = id && id === machineFilter ? '' : id;
           state.selectedFolder = '';
+          saveCurrentViewState();
           $('sessList').scrollTop = 0;
           renderSessions();
         };
@@ -2699,8 +2768,9 @@ const mobileTheme = (() => {
     const h = machines.get(id);
     if (!h || workspaceStatus(h) !== 'online') { showToast('This host is unavailable'); return; }
     if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
-    switchConnection(id, h.secret);
-    if (target.session || target.create) workspaceTarget = { id, ...target };
+    const hasExplicitTarget = !!(target && (target.session || target.create));
+    switchConnection(id, h.secret, '', { skipRestoreTask: hasExplicitTarget });
+    if (hasExplicitTarget) workspaceTarget = { id, ...target };
     connectionNotice = 'Connecting to ' + machineName(h) + '…';
     showToast(connectionNotice);
   }
@@ -2712,6 +2782,9 @@ const mobileTheme = (() => {
       workspaceKey = saved.key;
       workspaceRelay = hosted ? saved.relay : defaultRelay;
       preferredMachine = saved.preferredMachine || '';
+      const wsView = readViewState().workspace;
+      if (typeof wsView.machineFilter === 'string') machineFilter = wsView.machineFilter;
+      if (typeof wsView.folder === 'string') state.selectedFolder = wsView.folder;
       for (const item of Array.isArray(saved.labels) ? saved.labels : []) {
         if (!Array.isArray(item) || !/^[\w-]{6,64}$/.test(item[0]) || typeof item[1] !== 'string') continue;
         machines.set(item[0], {tunnelId:item[0], hostName:item[1], relay:workspaceRelay, status:'unknown'});
@@ -2793,6 +2866,7 @@ const mobileTheme = (() => {
   function removeSavedHost(tid) {
     const hosts = loadSavedHosts().filter(h => h.tunnelId !== tid);
     writeSavedHosts(hosts);
+    clearHostView(tid);
     try {
       if (!hosted) sessionStorage.removeItem('dxh_remote_secret_' + tid);
       if (localStorage.getItem(ACTIVE_STORAGE_KEY) === tid) {
@@ -2863,6 +2937,7 @@ const mobileTheme = (() => {
 
   const initialSavedHost = tunnelId ? loadSavedHosts().find(h => h.tunnelId === tunnelId) : null;
   const initialDirectUrl = (initialSavedHost && initialSavedHost.directUrl) || '';
+  const initialView = loadHostView(tunnelId);
 
   const MOBILE_COMMANDS = [
     { name: 'note', args: '[text]', desc: 'Save quick note or open Notes', needsArgs: false },
@@ -2920,9 +2995,9 @@ const mobileTheme = (() => {
     pendingNoteSave: null,
     pendingCreateTask: null,
     confirmCreateFolder: null,
-    selectedTaskId: '',
-    pendingSelectTaskId: '',
-    selectedFolder: '',
+    selectedTaskId: initialView.taskId,
+    pendingSelectTaskId: initialView.taskId,
+    selectedFolder: initialView.folder,
     task: null,
     newHarness: 'agy',
     reqSeq: 1,
@@ -3782,7 +3857,7 @@ const mobileTheme = (() => {
     }
   }
 
-  function switchConnection(newTid, newSec, origin = '') {
+  function switchConnection(newTid, newSec, origin = '', opts = null) {
     const saved = availableHosts().find(h => h.tunnelId === newTid && h.secret === newSec && (!origin || !hosted || h.relay === origin));
     const nextRelay = hosted && newTid ? (origin || saved?.relay) : defaultRelay;
     if (hosted && newTid && !validRelay(nextRelay)) {
@@ -3794,7 +3869,7 @@ const mobileTheme = (() => {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
     if (state.pendingPrompt) restorePendingPrompt();
-    if (machineFilter && machineFilter !== newTid) machineFilter = '';
+    if (tunnelId && machineFilter && machineFilter !== newTid) machineFilter = '';
     if (hostChanged) {
       stashDraft();
       state.manualUnreadTaskId = '';
@@ -3832,9 +3907,12 @@ const mobileTheme = (() => {
     state.noteEditID = '';
     $('noteQuickInput').value = '';
     $('noteEditInput').value = '';
-    state.selectedTaskId = '';
-    state.pendingSelectTaskId = '';
-    state.selectedFolder = '';
+    const restoredView = (opts && opts.skipRestoreTask) ? { taskId: '', folder: '' } : loadHostView(newTid);
+    state.selectedTaskId = restoredView.taskId;
+    state.pendingSelectTaskId = restoredView.taskId;
+    if (!workspaceKey) {
+      state.selectedFolder = restoredView.folder;
+    }
     state.task = null;
     state.reconnectAttempt = 0;
     state.renderedSignature = '';
@@ -4361,11 +4439,13 @@ const mobileTheme = (() => {
               state.pendingSelectTaskId = '';
             }
             state.selectedTaskId = msg.task.id;
+            saveCurrentViewState();
             setCurrentTask(msg.task);
           }
         } else if (!target && !state.task && state.sessions.length > 0 && state.sessions[0].task_id) {
           state.selectedTaskId = state.sessions[0].task_id;
           state.pendingSelectTaskId = state.selectedTaskId;
+          saveCurrentViewState();
           sendWS({ type: 'select_task', task_id: state.selectedTaskId });
         }
         setBanner('', false);
@@ -4384,7 +4464,9 @@ const mobileTheme = (() => {
         populateFolderSelect();
         state.parked = Array.isArray(msg.parked) ? msg.parked : [];
         if (msg.task && (!state.selectedTaskId || msg.task.id === state.selectedTaskId)) {
+          const changed = state.selectedTaskId !== msg.task.id;
           state.selectedTaskId = msg.task.id;
+          if (changed) saveCurrentViewState();
           setCurrentTask(msg.task);
         }
         renderAll();
@@ -4412,6 +4494,8 @@ const mobileTheme = (() => {
         }
         if (!noteSave && msg.ok && msg.task_id && msg.task_id !== state.selectedTaskId) {
           state.selectedTaskId = msg.task_id;
+          state.pendingSelectTaskId = msg.task_id;
+          saveCurrentViewState();
           sendWS({ type: 'select_task', task_id: msg.task_id });
         }
         break;
@@ -5418,6 +5502,7 @@ const mobileTheme = (() => {
     if (s.task_id) {
       state.selectedTaskId = s.task_id;
       state.pendingSelectTaskId = s.task_id;
+      saveCurrentViewState();
       sendWS({ type: 'select_task', task_id: s.task_id });
       renderSessions();
     } else if (s.native_id) {
@@ -6096,8 +6181,9 @@ const mobileTheme = (() => {
     const folders = folderSummaryStats(sessions, canPin);
     tabsEl.hidden = !folders.length || (!canPin && folders.length === 1 && !state.selectedFolder);
     const selFolder = projectRootForCwd(state.selectedFolder);
-    if (selFolder && !folders.some(f => f.cwd === selFolder)) {
+    if (selFolder && sessions.length > 0 && !folders.some(f => f.cwd === selFolder)) {
       state.selectedFolder = '';
+      saveCurrentViewState();
     } else if (selFolder !== state.selectedFolder) {
       state.selectedFolder = selFolder;
     }
@@ -6125,6 +6211,7 @@ const mobileTheme = (() => {
     tabsEl.querySelectorAll('.folder-pill').forEach(btn => {
       btn.onclick = () => {
         state.selectedFolder = projectRootForCwd(btn.dataset.folder || '');
+        saveCurrentViewState();
         renderSessions();
       };
     });
@@ -6176,7 +6263,7 @@ const mobileTheme = (() => {
       if (filtered && workspaceStatus(filtered) !== 'online') {
         label = machineName(filtered) + (workspaceStatus(filtered) === 'offline' ? ' is offline.' : ' status unavailable.');
         action = 'Show all hosts';
-        run = () => { machineFilter = ''; state.selectedFolder = ''; renderSessions(); };
+        run = () => { machineFilter = ''; state.selectedFolder = ''; saveCurrentViewState(); renderSessions(); };
       } else if (q) {
         label = 'No matching sessions';
         if (rawQ.includes('/')) {
@@ -7939,6 +8026,7 @@ const mobileTheme = (() => {
           const id = state.task.id;
           state.task = null;
           state.selectedTaskId = '';
+          saveCurrentViewState();
           sendWS({ type: 'kill_task', req_id: nextReqId(), task_id: id });
           openDrawer();
           return;
@@ -8191,6 +8279,7 @@ const mobileTheme = (() => {
     directoryRequest = null;
     workspaceKey = '';
     localStorage.removeItem(workspaceStorage);
+    clearWorkspaceView();
     history.replaceState(null, '', appBase);
     location.reload();
   };
@@ -8384,6 +8473,7 @@ const mobileTheme = (() => {
     clearComposerInput();
     state.task = null;
     state.selectedTaskId = '';
+    saveCurrentViewState();
     sendWS({ type: 'kill_task', req_id: nextReqId(), task_id: id });
     closeOverlays();
     openDrawer();

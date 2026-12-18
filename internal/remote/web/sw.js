@@ -3,7 +3,7 @@
 // sessions still boot cleanly when the relay is temporarily unreachable.
 const BASE = new URL(self.registration.scope).pathname;
 const PREFIX = BASE === '/' ? '' : BASE;
-const CACHE_NAME = PREFIX + 'dxh-pwa-v63';
+const CACHE_NAME = PREFIX + 'dxh-pwa-v64';
 const SECONDARY_ASSETS = [
   // Match the version in the page so even the previous cache-first worker
   // fetches the new launcher artwork on the first navigation after an update.
