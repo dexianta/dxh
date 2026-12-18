@@ -41,20 +41,24 @@ type timelineCacheKey struct {
 	spinnerChar   string
 	minuteBucket  int64
 	elapsedBucket int64
-	findActive    bool
-	findQuery     string
-	findMatchIdx  int
+	findActive      bool
+	findQuery       string
+	findMatchIdx    int
+	hasOlderHistory bool
+	olderLoading    bool
 }
 
 type timelinePrefixKey struct {
-	taskID       string
-	paneWidth    int
-	showThinking bool
-	expandTools  bool
-	themeID      string
-	prefixLen    int
-	prefixHash   uint64
-	minuteBucket int64
+	taskID          string
+	paneWidth       int
+	showThinking    bool
+	expandTools     bool
+	themeID         string
+	prefixLen       int
+	prefixHash      uint64
+	minuteBucket    int64
+	hasOlderHistory bool
+	olderLoading    bool
 }
 
 type timelineTurnSpan struct {
@@ -209,32 +213,35 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 		elapsedBucket = now.Unix()
 	}
 
+	olderLoading := m.olderHistoryLoading && m.olderHistoryTaskID == snap.Task.ID
 	key := timelineCacheKey{
-		taskID:        snap.Task.ID,
-		paneWidth:     paneWidth,
-		showThinking:  m.showThinking,
-		expandTools:   m.expandTools,
-		themeID:       ActiveThemeID(),
-		state:         snap.Task.State,
-		timelineHash:  hashTimelineItems(snap.Timeline),
-		timelineLen:   len(snap.Timeline),
-		stepsHash:     hashStepItems(snap.Steps),
-		bgCount:       len(snap.BgTasks),
-		runningSubs:   countRunningSubagents(snap.Subagents),
-		ctxPct:        ctxPct,
-		spinnerChar:   effSpin,
-		minuteBucket:  now.Unix() / 60,
-		elapsedBucket: elapsedBucket,
-		findActive:    findActive,
-		findQuery:     findQuery,
-		findMatchIdx:  findIdx,
+		taskID:          snap.Task.ID,
+		paneWidth:       paneWidth,
+		showThinking:    m.showThinking,
+		expandTools:     m.expandTools,
+		themeID:         ActiveThemeID(),
+		state:           snap.Task.State,
+		timelineHash:    hashTimelineItems(snap.Timeline),
+		timelineLen:     len(snap.Timeline),
+		stepsHash:       hashStepItems(snap.Steps),
+		bgCount:         len(snap.BgTasks),
+		runningSubs:     countRunningSubagents(snap.Subagents),
+		ctxPct:          ctxPct,
+		spinnerChar:     effSpin,
+		minuteBucket:    now.Unix() / 60,
+		elapsedBucket:   elapsedBucket,
+		findActive:      findActive,
+		findQuery:       findQuery,
+		findMatchIdx:    findIdx,
+		hasOlderHistory: snap.HasOlderHistory,
+		olderLoading:    olderLoading,
 	}
 
 	if m.tlCache.valid && m.tlCache.key == key {
 		return m.tlCache.lines
 	}
 
-	lines, spans, copies, sels := renderTimelineWithSpans(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached, &m.tlCache)
+	lines, spans, copies, sels := renderTimelineWithSpansAndOlder(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached, &m.tlCache, olderLoading)
 	if findActive {
 		lines = markFindMatches(lines, findQuery, findIdx)
 	}

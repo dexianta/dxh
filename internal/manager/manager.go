@@ -75,6 +75,7 @@ type TaskSnapshot struct {
 	ContextTokens     int
 	ContextWindow     int
 	ContextEstimated  bool
+	HasOlderHistory   bool
 }
 
 type queuedPrompt struct {
@@ -144,14 +145,76 @@ type managedTask struct {
 	toolIndex      map[string]int
 
 	// External transcript file watcher metadata (for sessions running in another CLI/app).
-	transcriptPath   string
-	lastFileMod      time.Time
-	lastFileSize     int64
-	externalActive   bool
-	hydrated         hydrationMark // history the timeline was last rebuilt from (see hydrate.go)
-	contextTokens    int
-	contextWindow    int
-	contextEstimated bool
+	transcriptPath    string
+	lastFileMod       time.Time
+	lastFileSize      int64
+	externalActive    bool
+	hydrated          hydrationMark // history the timeline was last rebuilt from (see hydrate.go)
+	hydrateTurns      int           // highest user-turn window loaded from the native transcript
+	hydrateMaxItems   int           // highest item ceiling loaded from the native transcript
+	storeHasMore      bool          // true when SQLite holds older events beyond the startup window
+	transcriptHasMore bool          // true when the native transcript has older items before timeline[0]
+	contextTokens     int
+	contextWindow     int
+	contextEstimated  bool
+}
+
+const (
+	startupEventLimit    = 2000 // initial SQLite events loaded per task on startup (older loaded on demand)
+	olderHistoryTurnStep = 50   // extra user turns loaded per LoadOlderHistory request
+	olderHistoryItemStep = 4000 // extra item ceiling per LoadOlderHistory request
+)
+
+// ErrTurnRunning is returned by LoadOlderHistory when the task is actively streaming a turn.
+var ErrTurnRunning = errors.New("wait for the current turn to finish before loading older history")
+
+func (mt *managedTask) hasOlderHistoryLocked() bool {
+	return mt.storeHasMore || mt.transcriptHasMore
+}
+
+func (mt *managedTask) hydrateWindowLocked() (minTurns, maxItems int) {
+	minTurns = max(discover.DefaultHydrateTurns, mt.hydrateTurns)
+	if cur := countTimelineUserTurns(mt.timeline); cur > minTurns {
+		minTurns = cur + 5
+	}
+	maxItems = max(discover.DefaultHydrateMaxItems, mt.hydrateMaxItems)
+	if cur := len(mt.timeline); cur > maxItems {
+		maxItems = cur + 500
+	}
+	return minTurns, maxItems
+}
+
+func countTimelineUserTurns(items []TimelineItem) int {
+	n := 0
+	for _, it := range items {
+		if it.Kind == "user" && strings.TrimSpace(it.Text) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+func countHistoryUserTurns(items []discover.HistoryMessage) int {
+	n := 0
+	for _, it := range items {
+		if it.Role == "user" && strings.TrimSpace(it.Text) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// timelineLooksLegacyTruncated flags timelines persisted under the old 120-item cap so
+// already-imported sessions self-heal on first open without needing a manual /history reload.
+func timelineLooksLegacyTruncated(items []TimelineItem) bool {
+	n := len(items)
+	if n == 0 {
+		return false
+	}
+	if countTimelineUserTurns(items) == 0 {
+		return true
+	}
+	return n >= 100 && n <= 125
 }
 
 // AdapterFactory allows tests to inject mock adapters; defaults to adapter.New.
@@ -921,7 +984,11 @@ func (m *Manager) loadFromStore() error {
 			streamThinkIdx: -1,
 			toolIndex:      make(map[string]int),
 		}
-		events, _ := m.store.ListEvents(t.ID, 500)
+		events, _ := m.store.ListEvents(t.ID, startupEventLimit+1)
+		if len(events) > startupEventLimit {
+			events = events[len(events)-startupEventLimit:]
+			mt.storeHasMore = true
+		}
 		for _, ev := range events {
 			mt.applyHistoricalEvent(ev)
 		}
@@ -1333,7 +1400,8 @@ func (m *Manager) ImportSession(ctx context.Context, s discover.Session, customN
 
 	// Hydrate prior history before persisting so UpdatedAt reflects the last message time
 	// (not the moment the user happened to open/import the session).
-	hist := discover.HydrateHistory(ctx, s, 120)
+	hRes := discover.HydrateHistoryTurns(ctx, s, discover.DefaultHydrateTurns, discover.DefaultHydrateMaxItems)
+	hist := hRes.Messages
 	lastMsgAt := latestHistoryTime(hist)
 	if lastMsgAt.IsZero() && !s.UpdatedAt.IsZero() {
 		lastMsgAt = s.UpdatedAt
@@ -1389,14 +1457,17 @@ func (m *Manager) ImportSession(ctx context.Context, s discover.Session, customN
 	}
 
 	mt := &managedTask{
-		task:           task,
-		runs:           []core.Run{run},
-		nativeID:       s.SessionID,
-		transcriptPath: tPath,
-		lastActivity:   "Imported · ready to resume",
-		streamTextIdx:  -1,
-		streamThinkIdx: -1,
-		toolIndex:      make(map[string]int),
+		task:              task,
+		runs:              []core.Run{run},
+		nativeID:          s.SessionID,
+		transcriptPath:    tPath,
+		lastActivity:      "Imported · ready to resume",
+		streamTextIdx:     -1,
+		streamThinkIdx:    -1,
+		toolIndex:         make(map[string]int),
+		hydrateTurns:      discover.DefaultHydrateTurns,
+		hydrateMaxItems:   discover.DefaultHydrateMaxItems,
+		transcriptHasMore: hRes.HasMore,
 	}
 	if tPath != "" {
 		if active, note := discover.ProbeTranscriptActivity(s.Harness, tPath); active {
@@ -1450,6 +1521,10 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 	taskUpdated := mt.task.UpdatedAt
 	trPath := mt.transcriptPath
 	startLocalTurnAt := mt.lastLocalTurnAt
+	minTurns, maxItems := mt.hydrateWindowLocked()
+	legacyTrunc := !mt.storeHasMore && timelineLooksLegacyTruncated(mt.timeline)
+	beforeItems := len(mt.timeline)
+	beforeTurns := countTimelineUserTurns(mt.timeline)
 	m.mu.RUnlock()
 
 	if nativeID == "" {
@@ -1482,7 +1557,7 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 		}
 	}
 
-	if !force && hasMessages && !transcriptNewer {
+	if !force && hasMessages && !transcriptNewer && !legacyTrunc {
 		changed := false
 		m.mu.Lock()
 		if mt, ok := m.tasks[taskID]; ok {
@@ -1520,12 +1595,13 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 		return 0, nil
 	}
 
-	hist := discover.HydrateHistory(ctx, discover.Session{
+	hRes := discover.HydrateHistoryTurns(ctx, discover.Session{
 		Harness:    harness,
 		SessionID:  nativeID,
 		Cwd:        cwd,
 		Transcript: trPath,
-	}, 120)
+	}, minTurns, maxItems)
+	hist := hRes.Messages
 	if len(hist) == 0 && len(subs) == 0 && len(bgs) == 0 && ctxProbe.UsedTokens == 0 {
 		return 0, nil
 	}
@@ -1565,11 +1641,29 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 	}
 	var hydratedEvents []core.Event
 	var updatedTask *core.Task
+	applyHist := len(hist) > 0
+	// If we only probed because the persisted timeline looked legacy-truncated, skip rewriting
+	// when the transcript does not actually hold more history than we already have.
+	if applyHist && !force && hasMessages && !transcriptNewer && legacyTrunc {
+		if len(hist) <= beforeItems && countHistoryUserTurns(hist) <= beforeTurns {
+			applyHist = false
+		}
+	}
+	// Never replace a longer multi-harness (/switch) timeline with a shorter single-harness transcript.
+	if applyHist && !force && len(mt.runs) > 1 && countHistoryUserTurns(hist) < countTimelineUserTurns(mt.timeline) {
+		applyHist = false
+	}
 	if len(hist) > 0 {
+		mt.hydrateTurns = max(mt.hydrateTurns, minTurns)
+		mt.hydrateMaxItems = max(mt.hydrateMaxItems, maxItems)
+		mt.transcriptHasMore = hRes.HasMore
+	}
+	if applyHist {
 		mt.timeline = nil
 		mt.streamTextIdx = -1
 		mt.streamThinkIdx = -1
 		mt.toolIndex = make(map[string]int)
+		mt.storeHasMore = false
 		fallback := latestHistoryTime(hist)
 		if fallback.IsZero() {
 			fallback = mt.task.UpdatedAt
@@ -1588,8 +1682,8 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 	// Rewrite history through the ordered queue, enqueued under m.mu: writes queued earlier
 	// land first (and are replaced), and a prompt sent right after lands after the rewrite
 	// instead of being wiped by it.
-	if len(hist) > 0 || updatedTask != nil {
-		replace := len(hist) > 0
+	if applyHist || updatedTask != nil {
+		replace := applyHist
 		m.enqueuePersist(func() {
 			if replace {
 				_ = m.store.ReplaceEvents(taskID, hydratedEvents)
@@ -1602,7 +1696,171 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 	m.mu.Unlock()
 
 	m.notify(taskID, "event")
+	if !applyHist {
+		return 0, nil
+	}
 	return len(hist), nil
+}
+
+// LoadOlderHistory expands a task's loaded timeline with earlier persisted events (from SQLite)
+// and/or an older window from the native transcript. It returns the number of newly visible items
+// added and whether even older history still exists.
+func (m *Manager) LoadOlderHistory(ctx context.Context, taskID string) (added int, hasMore bool, err error) {
+	m.mu.RLock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.RUnlock()
+		return 0, false, fmt.Errorf("task %q not found", taskID)
+	}
+	if mt.task.State == core.StateRunning {
+		more := mt.hasOlderHistoryLocked()
+		m.mu.RUnlock()
+		return 0, more, ErrTurnRunning
+	}
+	storeHasMore := mt.storeHasMore
+	nativeID := mt.nativeID
+	harness := mt.task.ActiveHarness
+	runID := mt.task.ActiveRunID
+	cwd := mt.task.Cwd
+	trPath := mt.transcriptPath
+	startLocalTurnAt := mt.lastLocalTurnAt
+	beforeItems := len(mt.timeline)
+	beforeTurns := countTimelineUserTurns(mt.timeline)
+	nextTurns := max(discover.DefaultHydrateTurns, mt.hydrateTurns, beforeTurns) + olderHistoryTurnStep
+	nextMaxItems := max(discover.DefaultHydrateMaxItems, mt.hydrateMaxItems, beforeItems) + olderHistoryItemStep
+	m.mu.RUnlock()
+
+	// First, load any remaining persisted events from SQLite that startup skipped.
+	if storeHasMore {
+		events, err := m.store.ListEvents(taskID, 0)
+		if err != nil {
+			return 0, true, err
+		}
+		m.mu.Lock()
+		mt, ok = m.tasks[taskID]
+		if !ok {
+			m.mu.Unlock()
+			return 0, false, nil
+		}
+		if mt.task.State == core.StateRunning || !mt.lastLocalTurnAt.Equal(startLocalTurnAt) {
+			more := mt.hasOlderHistoryLocked()
+			m.mu.Unlock()
+			return 0, more, ErrTurnRunning
+		}
+		prevLen := len(mt.timeline)
+		mt.timeline = nil
+		mt.streamTextIdx = -1
+		mt.streamThinkIdx = -1
+		mt.toolIndex = make(map[string]int)
+		for _, ev := range events {
+			mt.applyHistoricalEvent(ev)
+		}
+		mt.storeHasMore = false
+		added = max(0, len(mt.timeline)-prevLen)
+		hasMore = mt.hasOlderHistoryLocked()
+		m.mu.Unlock()
+		if added > 0 {
+			m.notify(taskID, "event")
+			return added, hasMore, nil
+		}
+		if !hasMore {
+			m.notify(taskID, "event")
+			return 0, false, nil
+		}
+		// Refresh baseline before falling through to transcript hydration.
+		beforeItems = prevLen + added
+		nextTurns = max(nextTurns, beforeTurns+olderHistoryTurnStep)
+		nextMaxItems = max(nextMaxItems, beforeItems+olderHistoryItemStep)
+	}
+
+	if nativeID == "" {
+		m.mu.Lock()
+		if mt, ok := m.tasks[taskID]; ok {
+			mt.transcriptHasMore = false
+		}
+		m.mu.Unlock()
+		m.notify(taskID, "event")
+		return 0, false, nil
+	}
+	if trPath == "" {
+		trPath = discover.LocateTranscript(harness, nativeID)
+	}
+	if harness != core.HarnessCodex && trPath == "" {
+		m.mu.Lock()
+		if mt, ok := m.tasks[taskID]; ok {
+			mt.transcriptHasMore = false
+		}
+		m.mu.Unlock()
+		m.notify(taskID, "event")
+		return 0, false, nil
+	}
+
+	hRes := discover.HydrateHistoryTurns(ctx, discover.Session{
+		Harness:    harness,
+		SessionID:  nativeID,
+		Cwd:        cwd,
+		Transcript: trPath,
+	}, nextTurns, nextMaxItems)
+
+	m.mu.Lock()
+	mt, ok = m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return 0, false, nil
+	}
+	if mt.task.State == core.StateRunning || !mt.lastLocalTurnAt.Equal(startLocalTurnAt) {
+		more := mt.hasOlderHistoryLocked()
+		m.mu.Unlock()
+		return 0, more, ErrTurnRunning
+	}
+	if trPath != "" && mt.transcriptPath == "" {
+		mt.transcriptPath = trPath
+	}
+	if len(hRes.Messages) == 0 {
+		if ctx.Err() != nil {
+			more := mt.hasOlderHistoryLocked()
+			m.mu.Unlock()
+			return 0, more, ctx.Err()
+		}
+		mt.transcriptHasMore = false
+		m.mu.Unlock()
+		m.notify(taskID, "event")
+		return 0, false, nil
+	}
+
+	mt.hydrateTurns = max(mt.hydrateTurns, nextTurns)
+	mt.hydrateMaxItems = max(mt.hydrateMaxItems, nextMaxItems)
+	mt.transcriptHasMore = hRes.HasMore
+
+	prevLen := len(mt.timeline)
+	prevTurns := countTimelineUserTurns(mt.timeline)
+	if len(hRes.Messages) > prevLen || countHistoryUserTurns(hRes.Messages) > prevTurns {
+		mt.timeline = nil
+		mt.streamTextIdx = -1
+		mt.streamThinkIdx = -1
+		mt.toolIndex = make(map[string]int)
+		mt.storeHasMore = false
+		fallback := latestHistoryTime(hRes.Messages)
+		if fallback.IsZero() {
+			fallback = mt.task.UpdatedAt
+		}
+		if fallback.IsZero() {
+			fallback = time.Now()
+		}
+		hydratedEvents := applyHydratedItems(mt, taskID, runID, harness, hRes.Messages, fallback)
+		mt.markHydrated(historySignature(hRes.Messages))
+		added = max(0, len(mt.timeline)-prevLen)
+		m.enqueuePersist(func() {
+			_ = m.store.ReplaceEvents(taskID, hydratedEvents)
+		})
+	} else {
+		mt.transcriptHasMore = false
+	}
+	hasMore = mt.hasOlderHistoryLocked()
+	m.mu.Unlock()
+
+	m.notify(taskID, "event")
+	return added, hasMore, nil
 }
 
 func appendHydratedItems(st *store.Store, mt *managedTask, taskID, runID string, harness core.Harness, hist []discover.HistoryMessage, fallbackTime time.Time) {
@@ -4822,6 +5080,7 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 		ContextTokens:     mt.contextTokens,
 		ContextWindow:     mt.contextWindow,
 		ContextEstimated:  mt.contextEstimated,
+		HasOlderHistory:   mt.hasOlderHistoryLocked(),
 	}
 	if isWorking {
 		rs := mt.runningSince
@@ -5299,6 +5558,8 @@ func (m *Manager) pollExternalOnce() {
 		lastAdapterEv time.Time
 		subagents     []core.SubagentInfo
 		bgTasks       []core.BgTaskInfo
+		minTurns      int
+		maxItems      int
 	}
 
 	m.mu.RLock()
@@ -5328,6 +5589,7 @@ func (m *Manager) pollExternalOnce() {
 		if len(mt.bgTasks) > 0 {
 			bgCopy = append([]core.BgTaskInfo(nil), mt.bgTasks...)
 		}
+		minTurns, maxItems := mt.hydrateWindowLocked()
 		targets = append(targets, target{
 			taskID:        mt.task.ID,
 			harness:       mt.task.ActiveHarness,
@@ -5345,6 +5607,8 @@ func (m *Manager) pollExternalOnce() {
 			lastAdapterEv: mt.lastAdapterEventAt,
 			subagents:     subsCopy,
 			bgTasks:       bgCopy,
+			minTurns:      minTurns,
+			maxItems:      maxItems,
 		})
 	}
 	m.mu.RUnlock()
@@ -5419,17 +5683,18 @@ func (m *Manager) pollExternalOnce() {
 			if probeAuto {
 				autoActive, autoNote = discover.ProbeTranscriptActivity(tg.harness, p)
 			}
-			var autoHist []discover.HistoryMessage
+			var autoRes discover.HydrateResult
 			if autoWakeup {
 				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-				autoHist = discover.HydrateHistory(ctx, discover.Session{
+				autoRes = discover.HydrateHistoryTurns(ctx, discover.Session{
 					Harness:    tg.harness,
 					SessionID:  tg.nativeID,
 					Cwd:        tg.cwd,
 					Transcript: p,
-				}, 120)
+				}, tg.minTurns, tg.maxItems)
 				cancel()
 			}
+			autoHist := autoRes.Messages
 
 			if subsDiff || bgDiff || fileChanged || len(autoHist) > 0 || probeAuto {
 				notified := subsDiff || bgDiff
@@ -5450,11 +5715,16 @@ func (m *Manager) pollExternalOnce() {
 					stillEligible := (mt.task.State == core.StateIdle || mt.externalActive) && mt.lastLocalTurnAt.Equal(tg.lastLocalTurn) &&
 						mt.lastAdapterEventAt.Equal(tg.lastAdapterEv)
 					if stillEligible {
-						if sig := historySignature(autoHist); len(autoHist) > 0 && !mt.hydrationUnchanged(sig) {
+						if sig := historySignature(autoHist); len(autoHist) > 0 && !mt.hydrationUnchanged(sig) &&
+							!(len(mt.runs) > 1 && countHistoryUserTurns(autoHist) < countTimelineUserTurns(mt.timeline)) {
 							mt.timeline = nil
 							mt.streamTextIdx = -1
 							mt.streamThinkIdx = -1
 							mt.toolIndex = make(map[string]int)
+							mt.storeHasMore = false
+							mt.hydrateTurns = max(mt.hydrateTurns, tg.minTurns)
+							mt.hydrateMaxItems = max(mt.hydrateMaxItems, tg.maxItems)
+							mt.transcriptHasMore = autoRes.HasMore
 							msgTime := latestHistoryTime(autoHist)
 							if msgTime.IsZero() {
 								msgTime = info.ModTime()
@@ -5591,18 +5861,19 @@ func (m *Manager) pollExternalOnce() {
 		// If the transcript actually changed (including when a timer/external turn finished while
 		// dxh was restarting so info.ModTime() is newer than the task's stored UpdatedAt),
 		// re-hydrate timeline so the user never misses autonomous or external progress!
-		var newHist []discover.HistoryMessage
+		var newRes discover.HydrateResult
 		newerSinceRestart := tg.lastMod.IsZero() && !tg.taskUpdated.IsZero() && info.ModTime().After(tg.taskUpdated.Add(2*time.Second))
 		if fileChanged && (!tg.lastMod.IsZero() || !tg.hadMessage || active || newerSinceRestart) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-			newHist = discover.HydrateHistory(ctx, discover.Session{
+			newRes = discover.HydrateHistoryTurns(ctx, discover.Session{
 				Harness:    tg.harness,
 				SessionID:  tg.nativeID,
 				Cwd:        tg.cwd,
 				Transcript: p,
-			}, 120)
+			}, tg.minTurns, tg.maxItems)
 			cancel()
 		}
+		newHist := newRes.Messages
 
 		var detModel, detEffort string
 		if fileChanged {
@@ -5641,11 +5912,16 @@ func (m *Manager) pollExternalOnce() {
 			changedUI = true
 		}
 		var extReplaced bool
-		if sig := historySignature(newHist); len(newHist) > 0 && !mt.hydrationUnchanged(sig) {
+		if sig := historySignature(newHist); len(newHist) > 0 && !mt.hydrationUnchanged(sig) &&
+			!(len(mt.runs) > 1 && countHistoryUserTurns(newHist) < countTimelineUserTurns(mt.timeline)) {
 			mt.timeline = nil
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
 			mt.toolIndex = make(map[string]int)
+			mt.storeHasMore = false
+			mt.hydrateTurns = max(mt.hydrateTurns, tg.minTurns)
+			mt.hydrateMaxItems = max(mt.hydrateMaxItems, tg.maxItems)
+			mt.transcriptHasMore = newRes.HasMore
 			msgTime := latestHistoryTime(newHist)
 			if msgTime.IsZero() {
 				msgTime = info.ModTime()

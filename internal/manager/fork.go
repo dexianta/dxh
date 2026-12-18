@@ -798,7 +798,7 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 			if s.Transcript == "" {
 				s.Transcript = discover.LocateTranscript(s.Harness, s.SessionID)
 			}
-			hist := discover.HydrateHistory(ctx, s, 120)
+			hist := discover.HydrateHistoryTurns(ctx, s, discover.DefaultHydrateTurns, discover.DefaultHydrateMaxItems).Messages
 			sourceTimeline = historyToTimeline(s.Harness, hist)
 		}
 	} else {
@@ -894,7 +894,7 @@ func hydrateSparseTimeline(ctx context.Context, h core.Harness, nativeID, cwd st
 		Cwd:        cwd,
 		Transcript: discover.LocateTranscript(h, nativeID),
 	}
-	if hydrated := historyToTimeline(h, discover.HydrateHistory(ctx, s, 120)); countConversationTurns(hydrated) > have {
+	if hydrated := historyToTimeline(h, discover.HydrateHistoryTurns(ctx, s, discover.DefaultHydrateTurns, discover.DefaultHydrateMaxItems).Messages); countConversationTurns(hydrated) > have {
 		return hydrated
 	}
 	return mem

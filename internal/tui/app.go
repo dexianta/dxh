@@ -83,6 +83,12 @@ type historySyncMsg struct {
 	manual bool
 	err    error
 }
+type olderHistoryLoadedMsg struct {
+	taskID  string
+	added   int
+	hasMore bool
+	err     error
+}
 type catalogDiskRefreshMsg struct {
 	gen      int
 	sessions []discover.Session
@@ -269,7 +275,12 @@ type Model struct {
 	chatSel      chatSelection
 	selReplaying bool
 
-	historyLoading  bool
+	historyLoading                 bool
+	olderHistoryLoading            bool
+	olderHistoryTaskID             string
+	olderHistoryBannerY            int       // screen Y row of "↑ Older history available" banner (-1 when hidden)
+	olderHistoryBlockedUntil       time.Time // brief backoff when LoadOlderHistory returns ErrTurnRunning
+	suppressNextScrollAnchorTaskID string    // skip bottom-append scroll shift once after prepending older history
 	showThinking    bool
 	expandTools     bool
 	spinnerIdx      int
@@ -640,7 +651,8 @@ func NewModel(mgr *manager.Manager) *Model {
 		tipEndY:          -1,
 		pixelStripEndX:   -1,
 		pixelStripEndY:   -1,
-		stickyPromptY:    -1,
+		stickyPromptY:       -1,
+		olderHistoryBannerY: -1,
 	}
 	if snaps := mgr.SortedSnapshots(); len(snaps) > 0 {
 		m.activeTaskID = snaps[0].Task.ID
@@ -1408,6 +1420,27 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case olderHistoryLoadedMsg:
+		if m.olderHistoryTaskID == msg.taskID {
+			m.olderHistoryLoading = false
+			m.olderHistoryTaskID = ""
+		}
+		if msg.err != nil {
+			if errors.Is(msg.err, manager.ErrTurnRunning) {
+				m.olderHistoryBlockedUntil = time.Now().Add(2 * time.Second)
+				m.setToast("Wait for the current turn to finish to load older history")
+			} else {
+				m.setErrorToast("Could not load older history: " + msg.err.Error())
+			}
+			return m, nil
+		}
+		if msg.added > 0 {
+			// Older lines were prepended above the current viewport; keep scrollFromBottom
+			// fixed so the user stays anchored on the exact same line without jumping.
+			m.suppressNextScrollAnchorTaskID = msg.taskID
+		}
+		return m, nil
+
 	case btwResultMsg:
 		if m.btwByTask != nil {
 			if st := m.btwByTask[msg.taskID]; st != nil && st.Seq == msg.seq {
@@ -1748,6 +1781,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if msg.X >= m.stickyPromptHideX && msg.X <= m.stickyPromptHideEndX {
 					m.hideStickyPrompt = true
 					m.stickyPromptY = -1
+			m.olderHistoryBannerY = -1
 					m.setToast("Sticky question hidden — run /sticky to re-enable")
 					return m, nil
 				}
@@ -1755,6 +1789,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.scrollFromBottom = max(0, m.stickyPromptTotalLn-m.stickyPromptViewH-m.stickyPromptTargetLn)
 					return m, nil
 				}
+			}
+			// Direct single-click on the "↑ Older history available" banner loads the next chunk.
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.olderHistoryBannerY >= 0 && msg.Y == m.olderHistoryBannerY {
+				if cmd := m.loadOlderHistoryCmd(m.activeTaskID); cmd != nil {
+					return m, cmd
+				}
+				return m, nil
 			}
 			// Direct single-click on the scroll-up divider jumps back to the live bottom.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.scrollFromBottom > 0 && msg.Y == m.chatComposerTopY {
@@ -1794,6 +1835,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					st.Scroll = max(0, st.Scroll-3)
 				} else {
 					m.scrollFromBottom += 3
+					if cmd := m.maybeLoadOlderOnScrollUp(); cmd != nil {
+						return m, cmd
+					}
 				}
 			case tea.MouseButtonWheelDown:
 				if m.mode == modeDockInspect && msg.Y > m.chatComposerTopY {
@@ -3308,6 +3352,51 @@ func (m *Model) syncHistoryCmd(taskID string, force, manual bool) tea.Cmd {
 	}
 }
 
+func (m *Model) loadOlderHistoryCmd(taskID string) tea.Cmd {
+	if taskID == "" || m.mgr == nil || m.peerStream != nil {
+		return nil
+	}
+	if m.olderHistoryLoading && m.olderHistoryTaskID == taskID {
+		return nil
+	}
+	if !m.olderHistoryBlockedUntil.IsZero() && time.Now().Before(m.olderHistoryBlockedUntil) {
+		return nil
+	}
+	m.olderHistoryLoading = true
+	m.olderHistoryTaskID = taskID
+	mgr := m.mgr
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		added, hasMore, err := mgr.LoadOlderHistory(ctx, taskID)
+		return olderHistoryLoadedMsg{taskID: taskID, added: added, hasMore: hasMore, err: err}
+	}
+}
+
+func (m *Model) maybeLoadOlderOnScrollUp() tea.Cmd {
+	if m.activeTaskID == "" || m.mgr == nil || m.peerStream != nil {
+		return nil
+	}
+	if m.olderHistoryLoading && m.olderHistoryTaskID == m.activeTaskID {
+		return nil
+	}
+	if !m.olderHistoryBlockedUntil.IsZero() && time.Now().Before(m.olderHistoryBlockedUntil) {
+		return nil
+	}
+	snap, ok := m.mgr.Snapshot(m.activeTaskID)
+	if !ok || !snap.HasOlderHistory {
+		return nil
+	}
+	if m.scrollAnchorTaskID != m.activeTaskID || m.scrollAnchorTotal <= 0 {
+		return nil
+	}
+	maxScroll := max(0, m.scrollAnchorTotal-m.chatViewRows)
+	if m.scrollFromBottom >= max(0, maxScroll-2) {
+		return m.loadOlderHistoryCmd(m.activeTaskID)
+	}
+	return nil
+}
+
 func (m *Model) openCatalogSession(e catalogEntry) tea.Cmd {
 	seenAt := time.Now()
 	if e.UpdatedAt.After(seenAt) {
@@ -3485,7 +3574,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key {
 	case "pgup":
 		m.scrollFromBottom += max(5, m.height/3)
-		return m, nil
+		return m, m.maybeLoadOlderOnScrollUp()
 	case "pgdown":
 		m.scrollFromBottom = max(0, m.scrollFromBottom-max(5, m.height/3))
 		return m, nil
@@ -4122,6 +4211,9 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if matched, delta := parseSGRMouseFragments(string(msg.Runes)); matched {
 			if delta != 0 {
 				m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
+				if delta > 0 {
+					return m, m.maybeLoadOlderOnScrollUp()
+				}
 			}
 			return m, nil
 		}
@@ -4143,6 +4235,9 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.inputPos = newPos
 				if delta != 0 {
 					m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
+					if delta > 0 {
+						return m, m.maybeLoadOlderOnScrollUp()
+					}
 				}
 				return m, nil
 			}
@@ -4856,6 +4951,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		if m.hideStickyPrompt {
 			m.stickyPromptY = -1
+			m.olderHistoryBannerY = -1
 			m.setToast("Sticky question header OFF (/sticky to re-enable)")
 		} else {
 			m.setToast("Sticky question header ON")
@@ -5958,6 +6054,9 @@ func (m *Model) updateMouseHover(x, y int) {
 				wantPointer = true
 			} else if m.mode == modeChat {
 				if !wantPointer && m.stickyPromptY >= 0 && y == m.stickyPromptY && x >= m.stickyPromptStartX && x <= m.stickyPromptHideEndX {
+					wantPointer = true
+				}
+				if !wantPointer && m.olderHistoryBannerY >= 0 && y == m.olderHistoryBannerY {
 					wantPointer = true
 				}
 				if !wantPointer && m.dockEndY >= m.dockTopY && y >= m.dockTopY && y <= m.dockEndY {
@@ -7614,7 +7713,11 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		tlHash = m.tlCache.key.timelineHash
 	}
 	totalLines := len(proseLines)
-	if m.scrollAnchorTaskID == snap.Task.ID && m.scrollAnchorWidth == paneWidth {
+	if m.suppressNextScrollAnchorTaskID == snap.Task.ID {
+		// Older history was prepended above the viewport; keep scrollFromBottom intact
+		// so the viewport stays on the exact same line instead of shifting to the top.
+		m.suppressNextScrollAnchorTaskID = ""
+	} else if m.scrollAnchorTaskID == snap.Task.ID && m.scrollAnchorWidth == paneWidth {
 		if m.scrollFromBottom > 0 {
 			if totalLines > m.scrollAnchorTotal {
 				delta := totalLines - m.scrollAnchorTotal
@@ -7654,6 +7757,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		m.scrollHasNewContent = false
 	}
 	m.stickyPromptY = -1
+	m.olderHistoryBannerY = -1
 	topIdx := 0
 	if totalLines > viewportHeight {
 		topIdx = (totalLines - m.scrollFromBottom) - viewportHeight
@@ -7687,6 +7791,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 				m.stickyPromptViewH = viewportHeight
 			}
 		}
+	}
+	if snap.HasOlderHistory && !(m.olderHistoryLoading && m.olderHistoryTaskID == snap.Task.ID) && !hasStickyHeader && topIdx <= 1 {
+		m.olderHistoryBannerY = 2 + (1 - topIdx)
 	}
 	visibleProse = applyTurnGutter(visibleProse, turnSpans, topIdx, paneWidth, hasStickyHeader)
 	m.replyCopyHits = replyCopyHitsFor(visibleProse, replyCopies, topIdx, hasStickyHeader)
@@ -7800,6 +7907,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		shiftY(&m.chatProseEndY)
 		shiftY(&m.chatComposerTopY)
 		shiftY(&m.stickyPromptY)
+		shiftY(&m.olderHistoryBannerY)
 		shiftBox(&m.btwBoxTopY, &m.btwBoxEndY)
 		shiftBox(&m.peerCardTopY, &m.peerCardEndY)
 		shiftBox(&m.shellBoxTopY, &m.shellBoxEndY)

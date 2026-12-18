@@ -579,14 +579,21 @@ func (s *Store) writeEvents(clearTaskID string, evs []core.Event) error {
 }
 
 func (s *Store) ListEvents(taskID string, limit int) ([]core.Event, error) {
-	if limit <= 0 {
-		limit = 500
-	}
-	rows, err := s.db.Query(
-		`SELECT seq, payload FROM (
-			SELECT seq, payload FROM events WHERE task_id = ? ORDER BY seq DESC LIMIT ?
-		 ) ORDER BY seq ASC`, taskID, limit,
+	var (
+		rows *sql.Rows
+		err  error
 	)
+	if limit > 0 {
+		rows, err = s.db.Query(
+			`SELECT seq, payload FROM (
+				SELECT seq, payload FROM events WHERE task_id = ? ORDER BY seq DESC LIMIT ?
+			 ) ORDER BY seq ASC`, taskID, limit,
+		)
+	} else {
+		rows, err = s.db.Query(
+			`SELECT seq, payload FROM events WHERE task_id = ? ORDER BY seq ASC`, taskID,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}

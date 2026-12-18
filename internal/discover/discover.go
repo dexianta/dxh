@@ -660,6 +660,21 @@ func discoverClaude(ctx context.Context, opts Options) ([]Session, error) {
 	return out, nil
 }
 
+const (
+	// DefaultHydrateTurns is the default minimum number of user turns loaded when hydrating
+	// a native transcript. Tool-heavy turns never push earlier conversation turns out of view.
+	DefaultHydrateTurns = 50
+	// DefaultHydrateMaxItems is the safety ceiling on total timeline items per hydration window.
+	DefaultHydrateMaxItems = 4000
+)
+
+// HydrateResult holds hydrated timeline items along with whether older visible items
+// exist earlier in the native transcript.
+type HydrateResult struct {
+	Messages []HistoryMessage
+	HasMore  bool
+}
+
 // HydrateHistory fetches up to maxMsgs recent user/assistant/tool items for an imported session.
 func HydrateHistory(ctx context.Context, s Session, maxMsgs int) []HistoryMessage {
 	if maxMsgs <= 0 {
@@ -680,20 +695,121 @@ func HydrateHistory(ctx context.Context, s Session, maxMsgs int) []HistoryMessag
 	}
 }
 
+// HydrateHistoryTurns fetches at least the last minTurns user turns (up to maxItems total
+// items) from a native transcript, snapping to a clean user-turn boundary when truncated,
+// and reports HasMore when earlier visible items remain in the transcript.
+func HydrateHistoryTurns(ctx context.Context, s Session, minTurns, maxItems int) HydrateResult {
+	if minTurns <= 0 {
+		minTurns = DefaultHydrateTurns
+	}
+	if maxItems <= 0 {
+		maxItems = DefaultHydrateMaxItems
+	}
+	hCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	switch s.Harness {
+	case core.HarnessClaude:
+		path := claudeTranscriptPath(s)
+		if path == "" {
+			return HydrateResult{}
+		}
+		return hydrateTailTurns(hCtx, path, minTurns, maxItems, claudeHistoryItems)
+	case core.HarnessCodex:
+		return hydrateCodexTurns(hCtx, s, minTurns, maxItems)
+	case core.HarnessAgy:
+		path := agyTranscriptPath(s)
+		if path == "" {
+			return HydrateResult{}
+		}
+		return hydrateTailTurns(hCtx, path, minTurns, maxItems, agyHistoryItems)
+	default:
+		return HydrateResult{}
+	}
+}
+
+func claudeTranscriptPath(s Session) string {
+	if s.Transcript != "" {
+		return s.Transcript
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	matches, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", s.SessionID+".jsonl"))
+	if len(matches) == 0 {
+		return ""
+	}
+	return matches[0]
+}
+
 func hydrateClaude(ctx context.Context, s Session, maxMsgs int) []HistoryMessage {
-	path := s.Transcript
+	path := claudeTranscriptPath(s)
 	if path == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil
-		}
-		matches, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", s.SessionID+".jsonl"))
-		if len(matches) == 0 {
-			return nil
-		}
-		path = matches[0]
+		return nil
 	}
 	return hydrateTail(ctx, path, maxMsgs, claudeHistoryItems)
+}
+
+// hydrateTailTurns walks a transcript backwards until it has collected at least minTurns
+// user prompts or reached maxItems total items, then peeks backwards for one more visible
+// item to determine HasMore accurately without false positives from header/meta rows.
+// Returns an empty result if ctx ends first, so callers never replace a timeline with a partial one.
+func hydrateTailTurns(ctx context.Context, path string, minTurns, maxItems int, parse func(line []byte) []HistoryMessage) HydrateResult {
+	var groups [][]HistoryMessage // newest line first
+	n := 0
+	turns := 0
+	done := false
+	hasMore := false
+
+	_, err := scanLinesReverse(ctx, path, 0, 0, func(line []byte) bool {
+		items := parse(line)
+		if len(items) == 0 {
+			return true
+		}
+		if done {
+			hasMore = true
+			return false
+		}
+		groups = append(groups, items)
+		n += len(items)
+		for _, it := range items {
+			if it.Role == "user" {
+				turns++
+			}
+		}
+		if turns >= minTurns || n >= maxItems {
+			done = true
+		}
+		return true
+	})
+	if err != nil {
+		return HydrateResult{}
+	}
+
+	msgs := make([]HistoryMessage, 0, n)
+	for i := len(groups) - 1; i >= 0; i-- {
+		msgs = append(msgs, groups[i]...)
+	}
+	return finalizeHydrateTurns(msgs, maxItems, hasMore)
+}
+
+func finalizeHydrateTurns(msgs []HistoryMessage, maxItems int, hasMore bool) HydrateResult {
+	if len(msgs) > maxItems {
+		msgs = msgs[len(msgs)-maxItems:]
+		hasMore = true
+	}
+	// When we truncated mid-turn, snap to the first user message so the top of scrollback
+	// begins cleanly on a turn header (unless the entire window has no user message at all).
+	if hasMore && len(msgs) > 0 && msgs[0].Role != "user" {
+		for i, m := range msgs {
+			if m.Role == "user" {
+				msgs = msgs[i:]
+				break
+			}
+		}
+	}
+	return HydrateResult{Messages: msgs, HasMore: hasMore}
 }
 
 // hydrateTail returns the last maxMsgs history items of a transcript, walking it backwards
@@ -801,6 +917,39 @@ func extractClaudeAssistantItems(raw json.RawMessage, ts time.Time) []HistoryMes
 }
 
 func hydrateCodex(ctx context.Context, s Session, maxMsgs int) []HistoryMessage {
+	msgs := fetchCodexHistory(ctx, s)
+	if len(msgs) > maxMsgs {
+		msgs = msgs[len(msgs)-maxMsgs:]
+	}
+	return msgs
+}
+
+func hydrateCodexTurns(ctx context.Context, s Session, minTurns, maxItems int) HydrateResult {
+	msgs := fetchCodexHistory(ctx, s)
+	if len(msgs) == 0 {
+		return HydrateResult{}
+	}
+	turns := 0
+	count := 0
+	start := 0
+	hasMore := false
+	for i := len(msgs) - 1; i >= 0; i-- {
+		count++
+		if msgs[i].Role == "user" {
+			turns++
+		}
+		if turns >= minTurns || count >= maxItems {
+			start = i
+			if start > 0 {
+				hasMore = true
+			}
+			break
+		}
+	}
+	return finalizeHydrateTurns(msgs[start:], maxItems, hasMore)
+}
+
+func fetchCodexHistory(ctx context.Context, s Session) []HistoryMessage {
 	bin := resolveBin("codex")
 	raw, err := codexOneShot(ctx, bin, false, []any{
 		map[string]any{
@@ -875,9 +1024,6 @@ func hydrateCodex(ctx context.Context, s Session, maxMsgs int) []HistoryMessage 
 				msgs = append(msgs, HistoryMessage{Role: "tool", ToolName: "file_change", ToolInfo: "edited files", ToolState: st})
 			}
 		}
-	}
-	if len(msgs) > maxMsgs {
-		msgs = msgs[len(msgs)-maxMsgs:]
 	}
 	return msgs
 }
@@ -995,11 +1141,15 @@ func lastAgyMessageTime(path string) time.Time {
 	return latest
 }
 
-func hydrateAgy(ctx context.Context, s Session, maxMsgs int) []HistoryMessage {
-	path := s.Transcript
-	if path == "" {
-		path = LocateTranscript(core.HarnessAgy, s.SessionID)
+func agyTranscriptPath(s Session) string {
+	if s.Transcript != "" {
+		return s.Transcript
 	}
+	return LocateTranscript(core.HarnessAgy, s.SessionID)
+}
+
+func hydrateAgy(ctx context.Context, s Session, maxMsgs int) []HistoryMessage {
+	path := agyTranscriptPath(s)
 	if path == "" {
 		return nil
 	}

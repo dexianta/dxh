@@ -423,6 +423,10 @@ type replyCopyTarget struct {
 
 // renderTimelineWithSpans also returns how each line copies (sels[i] for lines[i]).
 func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD mdRenderer, cache *timelineRenderCache) (lines []string, spans []timelineTurnSpan, copies []replyCopyTarget, sels []selLine) {
+	return renderTimelineWithSpansAndOlder(snap, width, showFullThinking, expandTools, spinnerChar, now, renderMD, cache, false)
+}
+
+func renderTimelineWithSpansAndOlder(snap manager.TaskSnapshot, width int, showFullThinking, expandTools bool, spinnerChar string, now time.Time, renderMD mdRenderer, cache *timelineRenderCache, olderLoading bool) (lines []string, spans []timelineTurnSpan, copies []replyCopyTarget, sels []selLine) {
 	if width < 20 {
 		width = 20
 	}
@@ -567,14 +571,16 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 	var prefixKey timelinePrefixKey
 	if canCachePrefix {
 		prefixKey = timelinePrefixKey{
-			taskID:       snap.Task.ID,
-			paneWidth:    width,
-			showThinking: showFullThinking,
-			expandTools:  expandTools,
-			themeID:      ActiveThemeID(),
-			prefixLen:    lastUserIdx,
-			prefixHash:   hashTimelineItems(items[:lastUserIdx]),
-			minuteBucket: now.Unix() / 60,
+			taskID:          snap.Task.ID,
+			paneWidth:       width,
+			showThinking:    showFullThinking,
+			expandTools:     expandTools,
+			themeID:         ActiveThemeID(),
+			prefixLen:       lastUserIdx,
+			prefixHash:      hashTimelineItems(items[:lastUserIdx]),
+			minuteBucket:    now.Unix() / 60,
+			hasOlderHistory: snap.HasOlderHistory,
+			olderLoading:    olderLoading,
 		}
 		if cache.prefixValid && cache.prefixKey == prefixKey {
 			lines = make([]string, len(cache.prefixLines), len(cache.prefixLines)+32)
@@ -591,6 +597,20 @@ func renderTimelineWithSpans(snap manager.TaskSnapshot, width int, showFullThink
 			setTurnRail(false)
 			startIdx = lastUserIdx
 		}
+	}
+
+	if startIdx == 0 && (snap.HasOlderHistory || olderLoading) {
+		bannerText := "↑ Older history available · scroll up or click to load more"
+		if olderLoading {
+			bannerText = "· Loading older history…"
+		}
+		bannerText = truncateDisplay(bannerText, max(12, proseWidth))
+		lines = append(lines, "")
+		setSel(len(lines)-1, selLine{skip: true})
+		lines = append(lines, gutterBlank+"  "+styleMuted.Render(bannerText))
+		setSel(len(lines)-1, selLine{skip: true})
+		lines = append(lines, "")
+		setSel(len(lines)-1, selLine{skip: true})
 	}
 
 	for idx := startIdx; idx < len(items); idx++ {

@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -175,5 +176,49 @@ func TestReplaceAndAppendEventsInOneTransaction(t *testing.T) {
 	}
 	if a, _ := st.ListEvents("a", 0); len(a) != 0 {
 		t.Fatalf("replace with nothing should clear: %d left", len(a))
+	}
+}
+
+func TestListEventsZeroLimitReturnsAll(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateTaskAndRun(
+		core.Task{ID: "big", Name: "big", Cwd: "/w", ActiveHarness: core.HarnessClaude, ActiveRunID: "rbig", State: core.StateIdle},
+		core.Run{ID: "rbig", TaskID: "big", Harness: core.HarnessClaude, Cwd: "/w"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	const total = 650
+	evs := make([]core.Event, 0, total)
+	for i := 0; i < total; i++ {
+		evs = append(evs, core.Event{
+			TaskID:  "big",
+			RunID:   "rbig",
+			Harness: core.HarnessClaude,
+			Type:    core.EventUserMessage,
+			Text:    fmt.Sprintf("msg-%d", i),
+		})
+	}
+	if err := st.AppendEvents(evs); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := st.ListEvents("big", 0)
+	if err != nil {
+		t.Fatalf("ListEvents(0): %v", err)
+	}
+	if len(all) != total || all[0].Text != "msg-0" || all[total-1].Text != "msg-649" {
+		t.Fatalf("ListEvents(0) got len=%d first=%q last=%q, want %d", len(all), all[0].Text, all[len(all)-1].Text, total)
+	}
+
+	tail, err := st.ListEvents("big", 25)
+	if err != nil {
+		t.Fatalf("ListEvents(25): %v", err)
+	}
+	if len(tail) != 25 || tail[0].Text != "msg-625" || tail[24].Text != "msg-649" {
+		t.Fatalf("ListEvents(25) got len=%d first=%q last=%q", len(tail), tail[0].Text, tail[len(tail)-1].Text)
 	}
 }

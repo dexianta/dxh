@@ -21,7 +21,7 @@ import (
 
 const (
 	maxPeerStreamFrameBytes = 4 << 20
-	maxPeerTimelineItems    = 120
+	maxPeerTimelineItems    = 1000
 	maxPeerItemTextBytes    = 32 << 10
 	peerStreamDebounce      = 80 * time.Millisecond
 )
@@ -345,6 +345,9 @@ func trimSnapshotForWire(sn manager.TaskSnapshot) manager.TaskSnapshot {
 	if len(sn.LatestThought) > 4096 {
 		sn.LatestThought = sn.LatestThought[:4096] + "…"
 	}
+	// Peer streams do not expose local LoadOlderHistory RPCs yet, so don't advertise a
+	// local-only "load older history" banner on remote snapshots.
+	sn.HasOlderHistory = false
 	return sn
 }
 
