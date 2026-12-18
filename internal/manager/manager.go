@@ -2401,10 +2401,10 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			return m.sendPromptCore(taskID, qp.text, qp.attachments, false, qp.shown)
 		}
 
-		// If the adapter supports non-destructive mid-turn steering (e.g. agy ACP),
-		// inject the queued prompt directly instead of calling Cancel() — agy's
-		// session/cancel triggers ForceStopCascadeTree and kills running subagents.
-		if steerer, ok := ad.(adapter.SteerableAdapter); ok {
+		// If the adapter supports non-destructive mid-turn steering (e.g. agy ACP or
+		// Claude Code's send_now interrupt), inject the queued prompt directly instead
+		// of calling Cancel() — bare cancel kills running background subagents.
+		if steerer, ok := adapter.CanSteer(ad); ok {
 			qp, _ := mt.popQueued()
 			now := time.Now()
 			harness := mt.task.ActiveHarness
@@ -2535,10 +2535,16 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 	return m.sendPromptCore(taskID, qp.text, qp.attachments, true, qp.shown)
 }
 
-// canSteerForBackgroundWorkLocked covers steerable adapters (Agy ACP) while waiting
-// on subagents, background tasks/timers, or an autonomous wakeup without cancelling them.
+// canSteerForBackgroundWorkLocked covers Agy ACP while waiting on subagents,
+// background tasks/timers, or an autonomous wakeup without cancelling them.
+// Claude's main turn returns to Idle once background work is running, so a
+// StateRunning Claude turn is doing active foreground work and should keep
+// ordinary Enter follow-ups queued until the user explicitly sends now.
 func canSteerForBackgroundWorkLocked(mt *managedTask) bool {
-	_, steerable := mt.liveAdapter.(adapter.SteerableAdapter)
+	if mt.task.ActiveHarness != core.HarnessAgy {
+		return false
+	}
+	_, steerable := adapter.CanSteer(mt.liveAdapter)
 	return steerable && mt.task.State == core.StateRunning && mt.pendingInput == nil && !mt.dispatchingQueued &&
 		!mt.interruptingForQueue && mt.cancelRequestedAt.IsZero() && !mt.queuePaused &&
 		(hasBackgroundWorkLocked(mt) || mt.externalActive)
@@ -2725,7 +2731,7 @@ func (m *Manager) sendPromptCore(taskID, text string, attachments []core.Attachm
 		if canSteerForBackgroundWorkLocked(mt) {
 			return m.sendQueuedNowLocked(mt)
 		}
-		_, isSteerable := mt.liveAdapter.(adapter.SteerableAdapter)
+		_, isSteerable := adapter.CanSteer(mt.liveAdapter)
 		probeAgyBg := isSteerable && mt.task.ActiveHarness == core.HarnessAgy && mt.task.State == core.StateRunning &&
 			mt.pendingInput == nil && !hasBackgroundWorkLocked(mt)
 		if mt.pendingInput == nil {

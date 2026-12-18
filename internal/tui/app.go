@@ -3831,7 +3831,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.setToast("Sending queued message…")
 			} else if snap.InterruptingQueue {
 				m.setToast("Force-restarting agent to send queued message…")
-			} else if snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessCodex {
+			} else if snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessCodex || snap.Task.ActiveHarness == core.HarnessClaude {
 				m.setToast("Steering the current turn…")
 			} else {
 				m.setToast("Interrupting turn to send queued message…")
@@ -3964,7 +3964,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if err := m.mgr.SendPromptNowWithAttachments(m.activeTaskID, txt, atts); err != nil {
 				m.setErrorToast("Error: " + err.Error())
 			} else if snap.Live && snap.Task.State == core.StateRunning && (snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessClaude) {
-				m.setToast("Interrupting turn to send immediately…")
+				m.setToast("Steering the current turn…")
 			}
 			return m, nil
 		}
@@ -3975,7 +3975,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.setToast("Sending queued message…")
 			} else if snap.InterruptingQueue {
 				m.setToast("Force-restarting agent to send queued message…")
-			} else if snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessCodex {
+			} else if snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessCodex || snap.Task.ActiveHarness == core.HarnessClaude {
 				m.setToast("Steering the current turn…")
 			} else {
 				m.setToast("Interrupting turn to send queued message…")

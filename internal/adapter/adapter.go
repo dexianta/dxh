@@ -74,9 +74,34 @@ type ConfigurableAdapter interface {
 
 // SteerableAdapter is implemented by adapters that can inject a follow-up prompt
 // mid-turn without sending a destructive cancel that terminates running subagents
-// or background tasks (e.g. agy ACP accepts concurrent session/prompt directly).
+// or background tasks (e.g. agy ACP accepts concurrent session/prompt directly, and
+// Claude Code supports interrupt with send_now: true).
 type SteerableAdapter interface {
 	SteerPrompt(ctx context.Context, text string, attachments []core.Attachment) error
+}
+
+// ConditionalSteerableAdapter is optionally implemented by a SteerableAdapter whose
+// mid-turn steering depends on capabilities advertised by the live harness process
+// (e.g. Claude Code's interrupt_send_now_v1 + msg_lifecycle_v1).
+type ConditionalSteerableAdapter interface {
+	SteerableAdapter
+	CanSteer() bool
+}
+
+// CanSteer reports whether ad can currently steer a running turn without a
+// destructive Cancel(), returning the SteerableAdapter when supported.
+func CanSteer(ad Adapter) (SteerableAdapter, bool) {
+	if ad == nil {
+		return nil, false
+	}
+	if cs, ok := ad.(ConditionalSteerableAdapter); ok {
+		if !cs.CanSteer() {
+			return nil, false
+		}
+		return cs, true
+	}
+	st, ok := ad.(SteerableAdapter)
+	return st, ok
 }
 
 // applyEnv appends extra KEY=VALUE pairs to cmd.Env when non-empty.

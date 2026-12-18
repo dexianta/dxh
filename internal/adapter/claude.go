@@ -43,10 +43,13 @@ type ClaudeAdapter struct {
 	sawStreamDelta bool
 	responseText   strings.Builder
 
-	inTurn    atomic.Bool
-	closing   atomic.Bool
-	reqSeq    atomic.Int64
-	turnsDone atomic.Int64 // completed turns (result events) in this process
+	inTurn               atomic.Bool
+	closing              atomic.Bool
+	reqSeq               atomic.Int64
+	turnsDone            atomic.Int64 // completed turns (result events) in this process
+	supportsSendNow      atomic.Bool  // init capabilities included interrupt_send_now_v1
+	supportsMsgLifecycle atomic.Bool  // init capabilities included msg_lifecycle_v1
+	unstartedSteers      map[string]struct{}
 
 	bg *claudeBackground
 
@@ -58,11 +61,25 @@ type ClaudeAdapter struct {
 
 func NewClaudeAdapter() *ClaudeAdapter {
 	return &ClaudeAdapter{
-		bus:       newEventBus(core.HarnessClaude),
-		stderrBuf: newRingBuffer(8192),
-		pending:   make(map[string]claudePendingControl),
-		bg:        newClaudeBackground(),
+		bus:             newEventBus(core.HarnessClaude),
+		stderrBuf:       newRingBuffer(8192),
+		pending:         make(map[string]claudePendingControl),
+		unstartedSteers: make(map[string]struct{}),
+		bg:              newClaudeBackground(),
 	}
+}
+
+// CanSteer reports whether this Claude process advertised the non-destructive
+// send-now interrupt and message lifecycle capabilities needed to redirect a
+// running foreground turn without killing background tasks or subagents.
+func (c *ClaudeAdapter) CanSteer() bool {
+	return !c.closing.Load() && c.supportsSendNow.Load() && c.supportsMsgLifecycle.Load()
+}
+
+func (c *ClaudeAdapter) hasUnstartedSteer() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.unstartedSteers) > 0
 }
 
 // HasBackgroundWork reports whether Claude still has background shells or subagents
@@ -258,12 +275,18 @@ func (c *ClaudeAdapter) logRaw(dir string, line []byte) {
 }
 
 func (c *ClaudeAdapter) writeJSON(v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
+	return c.writeJSONBatch(v)
+}
+
+func (c *ClaudeAdapter) writeJSONBatch(items ...any) error {
+	payloads := make([][]byte, 0, len(items))
+	for _, v := range items {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		payloads = append(payloads, b)
 	}
-	c.logRaw(">>", b)
-	b = append(b, '\n')
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	c.mu.Lock()
@@ -272,21 +295,16 @@ func (c *ClaudeAdapter) writeJSON(v any) error {
 	if stdin == nil {
 		return errors.New("claude adapter not started")
 	}
-	_, err = stdin.Write(b)
-	return err
-}
-
-func (c *ClaudeAdapter) Prompt(ctx context.Context, text string) error {
-	return c.PromptMultimodal(ctx, text, nil)
-}
-
-func (c *ClaudeAdapter) PromptMultimodal(ctx context.Context, text string, attachments []core.Attachment) error {
-	if c.closing.Load() {
-		return errors.New("claude adapter closing")
+	for _, b := range payloads {
+		c.logRaw(">>", b)
+		if _, err := stdin.Write(append(b, '\n')); err != nil {
+			return err
+		}
 	}
-	turnsDone := c.turnsDone.Load()
-	c.inTurn.Store(true)
+	return nil
+}
 
+func claudeUserMessage(msgUUID, text string, attachments []core.Attachment) map[string]any {
 	var content any = text
 	if len(attachments) > 0 {
 		blocks := make([]map[string]any, 0, len(attachments)+1)
@@ -317,12 +335,73 @@ func (c *ClaudeAdapter) PromptMultimodal(ctx context.Context, text string, attac
 			"content": content,
 		},
 	}
+	if msgUUID != "" {
+		msg["uuid"] = msgUUID
+	}
+	return msg
+}
+
+func (c *ClaudeAdapter) Prompt(ctx context.Context, text string) error {
+	return c.PromptMultimodal(ctx, text, nil)
+}
+
+func (c *ClaudeAdapter) PromptMultimodal(ctx context.Context, text string, attachments []core.Attachment) error {
+	if c.closing.Load() {
+		return errors.New("claude adapter closing")
+	}
+	turnsDone := c.turnsDone.Load()
+	c.inTurn.Store(true)
+
+	msg := claudeUserMessage("", text, attachments)
 	if err := c.writeJSON(msg); err != nil {
 		c.inTurn.Store(false)
 		return err
 	}
 	c.mu.Lock()
 	if c.turnsDone.Load() == turnsDone {
+		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+// SteerPrompt queues a follow-up user message and sends a send_now interrupt so
+// Claude stops only the active foreground turn and runs the new message right
+// away while keeping background shells and subagents alive (a bare interrupt
+// kills background subagents).
+func (c *ClaudeAdapter) SteerPrompt(ctx context.Context, text string, attachments []core.Attachment) error {
+	if c.closing.Load() {
+		return errors.New("claude adapter closing")
+	}
+	msgUUID := newUUIDv4()
+	c.mu.Lock()
+	if c.unstartedSteers == nil {
+		c.unstartedSteers = make(map[string]struct{})
+	}
+	c.unstartedSteers[msgUUID] = struct{}{}
+	c.mu.Unlock()
+	c.inTurn.Store(true)
+
+	msg := claudeUserMessage(msgUUID, text, attachments)
+	reqID := fmt.Sprintf("dxh-sendnow-%d", c.reqSeq.Add(1))
+	interruptReq := map[string]any{
+		"type":       "control_request",
+		"request_id": reqID,
+		"request": map[string]any{
+			"subtype":  "interrupt",
+			"send_now": true,
+		},
+	}
+	// Write user + send_now interrupt back-to-back under writeMu so no concurrent
+	// control frame can slip between them on stdin.
+	if err := c.writeJSONBatch(msg, interruptReq); err != nil {
+		c.mu.Lock()
+		delete(c.unstartedSteers, msgUUID)
+		c.mu.Unlock()
+		return err
+	}
+	c.mu.Lock()
+	if c.inTurn.Load() {
 		c.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
 	}
 	c.mu.Unlock()
@@ -397,6 +476,9 @@ func (c *ClaudeAdapter) Cancel(ctx context.Context) error {
 	if c.closing.Load() {
 		return errors.New("claude adapter closing")
 	}
+	c.mu.Lock()
+	clear(c.unstartedSteers)
+	c.mu.Unlock()
 	reqID := fmt.Sprintf("dxh-int-%d", c.reqSeq.Add(1))
 	return c.writeJSON(map[string]any{
 		"type":       "control_request",
@@ -571,6 +653,9 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		Subtype       string          `json:"subtype"`
 		SessionID     string          `json:"session_id"`
 		Model         string          `json:"model"`
+		Capabilities  []string        `json:"capabilities"`
+		CommandUUID   string          `json:"command_uuid"`
+		State         string          `json:"state"`
 		RequestID     string          `json:"request_id"`
 		Request       json.RawMessage `json:"request"`
 		Event         json.RawMessage `json:"event"`
@@ -601,12 +686,27 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 	}
 
 	switch env.Type {
+	case "command_lifecycle":
+		if env.CommandUUID != "" && env.State != "" && env.State != "queued" {
+			c.mu.Lock()
+			delete(c.unstartedSteers, env.CommandUUID)
+			c.mu.Unlock()
+		}
+		return
 	case "control_response":
 		c.deliverControlReply(env.Response)
 		return
 	case "system":
 		switch env.Subtype {
 		case "init":
+			for _, cap := range env.Capabilities {
+				switch cap {
+				case "interrupt_send_now_v1":
+					c.supportsSendNow.Store(true)
+				case "msg_lifecycle_v1":
+					c.supportsMsgLifecycle.Store(true)
+				}
+			}
 			// Claude emits init at the start of every turn, including ones it starts on its own.
 			c.beginAutonomousTurn()
 		case "background_tasks_changed":
@@ -641,6 +741,9 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		}
 
 	case "stream_event":
+		if c.hasUnstartedSteer() {
+			return
+		}
 		var se struct {
 			Type         string `json:"type"`
 			ContentBlock struct {
@@ -680,6 +783,9 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		}
 
 	case "assistant":
+		if c.hasUnstartedSteer() {
+			return
+		}
 		var m struct {
 			Content []struct {
 				Type  string          `json:"type"`
@@ -837,7 +943,10 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 
 	case "result":
 		c.mu.Lock()
-		c.inTurn.Store(false)
+		superseded := len(c.unstartedSteers) > 0
+		if !superseded {
+			c.inTurn.Store(false)
+		}
 		c.turnsDone.Add(1)
 		if env.SessionID != "" {
 			c.sessionID = env.SessionID
@@ -845,6 +954,11 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		c.mu.Unlock()
 		if c.bg.clearForeground() {
 			c.emitBackground()
+		}
+		if superseded {
+			c.responseText.Reset()
+			c.sawStreamDelta = false
+			return
 		}
 		result := strings.TrimSpace(env.Result)
 		errStr := ""
