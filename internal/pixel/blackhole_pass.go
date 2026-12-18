@@ -6,7 +6,7 @@ import "math"
 // approach on every pass. Sampling its path from the clock lets the web
 // gallery, resizes and the terminal all replay the same encounter.
 const (
-	bhSlot = 116 // ~14 seconds between visitors on average
+	bhSlot = 148 // ~18 seconds between visitors on average
 	bhTail = 9   // ticks for the last scraps to follow the head
 )
 
@@ -14,42 +14,44 @@ const (
 	bhComet = iota
 	bhRock
 	bhSatellite
+	bhShip // deep-space ring ship executing a gravitational slingshot flyby
 )
 
 type bhPass struct {
 	kind                int
+	slingshot           bool // true: whips around periapsis and escapes instead of falling in
 	start, duration     float64
 	reach, angle, sweep float64
 }
 
-func (field bhView) visitor(st ambientState, now float64) (bhPass, bool) {
-	slot := int(now / bhSlot)
+func (field bhView) passForSlot(st ambientState, slot int) bhPass {
 	rand := func(salt uint32) float64 { return hash01(slot, st.mix(salt)) }
 	p := bhPass{
-		start:    float64(slot*bhSlot) + 6 + float64(26*rand(9140)),
-		duration: 60 + float64(15*rand(9141)),
+		start:    float64(slot*bhSlot) + 8 + float64(28*rand(9140)),
+		duration: 64 + float64(16*rand(9141)),
 		sweep:    5.9 + float64(2.1*rand(9142)),
 	}
 	if slot == 0 {
-		p.start *= 0.5 // first glimpse within a couple of seconds
-	}
-	if now < p.start || now >= p.start+p.duration+bhTail {
-		return bhPass{}, false
+		p.start *= 0.45 // first glimpse within a couple of seconds
 	}
 	switch r := rand(9143); {
-	case r < 0.41:
+	case r < 0.34:
 		p.kind = bhComet
-	case r < 0.8:
+	case r < 0.64:
 		p.kind = bhRock
-	default:
+	case r < 0.82:
 		p.kind = bhSatellite
+	default:
+		p.kind = bhShip
+		p.slingshot = true
+		p.duration = 72 + float64(18*rand(9141))
+		p.sweep = 2.15 + float64(0.55*rand(9142)) // ~125°–155° gravitational slingshot bend
 	}
 	if rand(9144) < 0.5 {
 		p.sweep = -p.sweep
 	}
 
-	// Start outside an edge of the open field, even when the hole has
-	// wandered to the far side. Approach tall columns mostly from above/below.
+	// Start outside an edge of the open field. Approach tall columns mostly from above/below.
 	at := field.move(st, p.start)
 	side := math.Copysign(1, rand(9145)-0.5)
 	offset := float64(1.5*rand(9146)) - 0.75
@@ -57,17 +59,39 @@ func (field bhView) visitor(st ambientState, now float64) (bhPass, bool) {
 	if rand(9147)*float64(field.w+field.h) < float64(field.h) {
 		x, y = offset, side
 	}
-	dx := (field.cx - at.cx + float64(x*(float64(field.w)/2+10))) / bhStretch
-	dy := field.cy - at.cy + float64(y*(float64(field.h)/2+10))
+	dx := (field.cx - at.cx + float64(x*(float64(field.w)/2+14))) / bhStretch
+	dy := field.cy - at.cy + float64(y*(float64(field.h)/2+14))
 	p.angle = math.Atan2(dy, dx)
 	p.reach = math.Hypot(dx, dy)
+	return p
+}
+
+func (field bhView) visitor(st ambientState, now float64) (bhPass, bool) {
+	if now < 0 {
+		return bhPass{}, false
+	}
+	slot := int(now / bhSlot)
+	p := field.passForSlot(st, slot)
+	if now < p.start || now >= p.start+p.duration+bhTail {
+		return bhPass{}, false
+	}
 	return p, true
 }
 
-// A grazing approach curls into a tight spiral. The angular speed rises
-// sharply as the radius falls. This is a stylised capture, independent of
-// the photon trajectories used to image the disk.
+// A grazing approach curls into a tight spiral (or, for a slingshot ship,
+// dives to periapsis outside the photon sphere and whips back out to space).
 func (p bhPass) point(v bhView, u float64) (x, y float64) {
+	if p.slingshot {
+		// Symmetric hyperbolic-style flyby: closest approach at u = 0.5, accelerating
+		// sharply through periapsis (Kepler's second law).
+		s := 2*u - 1 // -1 (entry) → 0 (periapsis) → +1 (escape)
+		peri := math.Max(14.0*v.s, bhBc*v.s*2.6)
+		r := lerpF(peri, p.reach, s*s)
+		// S-curve angle: slow far out, fastest angular sweep right at periapsis.
+		angProg := 0.5 + 0.5*math.Tanh(2.3*s)/math.Tanh(2.3)
+		theta := p.angle + p.sweep*angProg
+		return v.cx + float64(bhStretch*r*math.Cos(theta)), v.cy + float64(r*math.Sin(theta))
+	}
 	u2 := u * u
 	theta := p.angle + float64(p.sweep*(float64(0.3*u2)+float64(0.7*u2*u2)))
 	rim := bhBc * v.s
@@ -104,6 +128,25 @@ func (field bhView) drawPass(c *dotCanvas, v bhView, st ambientState, now float6
 		if t < 0 || t >= 1 {
 			continue
 		}
+		if p.slingshot {
+			// Ion engine burn peaks through periapsis (u ≈ 0.30..0.75).
+			burn := math.Exp(-math.Pow((t-0.52)/0.22, 2))
+			if burn < 0.15 || lag > 0.75*burn {
+				continue
+			}
+			x, y := p.point(v, t)
+			width := size * 0.45 * math.Sqrt(lag)
+			x += float64(width * 3.5 * (hash01(i, 9150) - 0.5))
+			y += float64(width * 3.5 * (hash01(i, 9151) - 0.5))
+			ink, mat := inkMid, matCometIon
+			if lag < 0.25 && burn > 0.65 {
+				ink, mat = inkLight, matCometComa
+			} else if lag > 0.55 {
+				ink, mat = inkFar, matBHStar
+			}
+			dot(x, y, ink, mat)
+			continue
+		}
 		heat := smoothstep(0.53, 0.85, t)
 		if p.kind != bhComet && heat < lag {
 			continue
@@ -132,17 +175,21 @@ func (field bhView) drawPass(c *dotCanvas, v bhView, st ambientState, now float6
 		return
 	}
 	x, y := p.point(v, u)
-	heat := smoothstep(0.65, 1, u)
-	size *= 1 - float64(0.94*heat)
+	heat := 0.0
+	if !p.slingshot {
+		heat = smoothstep(0.65, 1, u)
+		size *= 1 - float64(0.94*heat)
+	}
 	if size < 0.24 {
 		dot(x, y, inkLight, matCometComa)
 		return
 	}
-	// Sample the rotating silhouette in object coordinates. The two
-	// solar panels tumble more slowly than the irregular, pitted rock.
+	// Sample the rotating silhouette in object coordinates.
 	roll := float64(0.095 * age)
 	if p.kind == bhSatellite {
 		roll = float64(0.042*age) - 1.2
+	} else if p.kind == bhShip {
+		roll = float64(0.055 * age)
 	}
 	sn, cs := math.Sin(roll), math.Cos(roll)
 	extent := int(math.Ceil(9 * size))
@@ -196,6 +243,20 @@ func (p bhPass) sample(a, b float64, lit bool) (uint8, pixelMat) {
 			return inkHero, matCometDust
 		}
 		return inkHero, matBHStar
+	case bhShip:
+		// Endurance-inspired ring ship: thin rotating ring with central hub and radial spoke.
+		d := math.Hypot(a, b)
+		switch {
+		case d <= 1.2:
+			return inkLight, matCometComa
+		case d >= 3.2 && d <= 4.6:
+			if lit {
+				return inkLight, matBHPale
+			}
+			return inkHero, matBHStar
+		case math.Abs(a) <= 0.65 && d < 3.4:
+			return inkNear, matBHStar
+		}
 	case bhComet:
 		if a*a+b*b <= 6.5 {
 			return inkLight, matCometComa

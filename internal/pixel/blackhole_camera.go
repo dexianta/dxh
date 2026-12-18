@@ -2,24 +2,10 @@ package pixel
 
 import "math"
 
-// The black hole's camera. A Schwarzschild hole with a thin disk looks the same from every
-// direction round the disk's axis, so the only way to see it from another angle is to change
-// the inclination: the camera rises from the near-edge-on view (84.5°, where it opens and lingers
-// for a breath), through 60°, to 20° — nearly face-on, where the arcs over and under the shadow
-// merge into one glowing ring round it, brighter on the side coming towards us (sin 20° still
-// gives a crescent), the look of the Event Horizon Telescope's M87* — and back down, then dips
-// just below the disk's plane (96°, the mirror view: the band crosses above the middle and the
-// big arc hangs underneath) and returns. The roll drifts gently with it. Each leg eases in and
-// out (smoothstep).
-//
-// The journey runs on its own clock, kept by the scene and advanced every tick it is shown: at
-// rest it takes the camera round in about four and a half minutes (20 s at the opening view,
-// 50 s looking down on the ring), and typing swings it on — about twice as fast typing steadily,
-// at most 2.2 times flat out, so it never lurches. Only the per-dot
-// lensing map depends on the camera; it is traced on a grid of inclinations every bhCamStep (on
-// the half degree), ahead of time and as many rows a tick as the camera's speed needs (advance),
-// and the frame blends the two nearest maps dot by dot — each dot swaps from one to the next at
-// its own fixed moment as the camera passes between them, so the picture glides rather than steps.
+// The black hole's camera. Held steady at the iconic near-edge-on inclination (84.5°, rolled 6°
+// clockwise) so the shadow, photon ring, lensed top arch and under-band stay monumental and
+// calm rather than tilting into a flat ring. The lensing map is traced once per view size and
+// cached in the memo.
 
 const (
 	bhHomeDeg  = 84.5 // the opening view
@@ -36,16 +22,7 @@ type bhLeg struct {
 }
 
 var bhJourney = [...]bhLeg{
-	bhLegS(20, 84.5), // hold: the iconic view
-	bhLegS(30, 60.5),
-	bhLegS(8, 60.5), // hold
-	bhLegS(35, 20.5),
-	bhLegS(50, 20.5), // hold: nearly face-on, the ring
-	bhLegS(45, 84.5),
-	bhLegS(20, 84.5), // hold
-	bhLegS(27, 96.5), // through exactly edge-on, where the band vanishes and flips, to just below the plane: the mirror view
-	bhLegS(10, 96.5), // hold
-	bhLegS(25, 84.5), // home
+	bhLegS(270, bhHomeDeg), // steady iconic near-edge-on view
 }
 
 // bhLegS is a leg lasting secs seconds at idle (a lap is 270 s).

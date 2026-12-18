@@ -315,7 +315,7 @@ func bhDiskFrame(mo *Motion, field bhView) *dotCanvas {
 	c := newDotCanvas(v.w, v.h)
 	st := mo.state(SceneHole)
 	_, k, f := bhCamera(mo.hole.camNow(st))
-	mo.hole.drawDisk(c, v, int(v.cx), int(v.cy), st, mo.Tick, k, f)
+	mo.hole.drawDisk(c, v, int(v.cx), int(v.cy), st, mo.Tick, k, f, field.ambientDiskFlares(st, float64(mo.Tick)+st.part))
 	return c
 }
 
@@ -608,7 +608,7 @@ func TestBlackHoleOpeningView(t *testing.T) {
 		cols, rows int
 		an         spaceAnchor
 		want       uint64
-	}{{120, 40, CenteredAnchor(120, 40), 0xfdf93bdfb6cfb5cb}, {184, 44, proseAnchor(184, 2, 42), 0x3997af614ebd86b8}} {
+	}{{120, 40, CenteredAnchor(120, 40), 0xcf5f3f5f961978ab}, {184, 44, proseAnchor(184, 2, 42), 0x260d8392df77453b}} {
 		var s holeScene
 		c := newDotCanvas(tc.cols*2, tc.rows*4)
 		s.drawAt(c, tc.an, ambientState{pos: 120, drift: 40, vel: 1.5}, 0, k, 0)
@@ -800,31 +800,13 @@ func TestBlackHoleNotesMatchTheCamera(t *testing.T) {
 	}
 }
 
-// The camera's lap is smooth and slow: no jumps, at most a modest step per tick even typing flat
-// out, holding at the opening view, at 60°, at 20° and at 96°.
+// The camera stays locked at the iconic near-edge-on angle (84.5°) instead of tilting into a
+// flat ring or bobbing across the sky.
 func TestBlackHoleCameraJourney(t *testing.T) {
-	prev := bhCamDeg(0)
-	lo, hi := prev, prev
-	for k := 1; k <= 20000; k++ {
-		d := bhCamDeg(float64(k) / 20000)
-		if math.Abs(d-prev) > 0.06 {
-			t.Fatalf("p=%.5f: the camera jumps %.3f°", float64(k)/20000, d-prev)
+	for k := 0; k <= 2000; k++ {
+		if d := bhCamDeg(float64(k) / 2000); math.Abs(d-bhHomeDeg) > 1e-9 {
+			t.Fatalf("p=%.5f: camera drifted to %.3f°, want steady %.1f°", float64(k)/2000, d, bhHomeDeg)
 		}
-		lo, hi = math.Min(lo, d), math.Max(hi, d)
-		prev = d
-	}
-	if lo != 20.5 || hi != 96.5 || math.Abs(bhCamDeg(1)-bhHomeDeg) > 1e-9 {
-		t.Fatalf("range %v…%v, end %v", lo, hi, bhCamDeg(1))
-	}
-	// Per tick: the camera's clock runs at most 1 + bhCamBoost times idle.
-	fast := IdleDrift * (1 + bhCamBoost) / bhCycle
-	worst := 0.0
-	for p := 0.0; p < 1; p += fast {
-		worst = math.Max(worst, math.Abs(bhCamDeg(math.Min(1, p+fast))-bhCamDeg(p)))
-	}
-	t.Logf("worst camera step a tick, typing flat out: %.3f°", worst)
-	if worst > 0.7 {
-		t.Fatalf("camera moves %.2f° in a tick", worst)
 	}
 	sum := 0.0
 	for _, l := range bhJourney {
@@ -915,8 +897,8 @@ func TestBlackHoleCameraLapTimes(t *testing.T) {
 	}
 }
 
-// A sliding lens must stay inside the open column and never invalidate a
-// pre-traced map just because the centre has shifted by a dot.
+// The black hole stays anchored in the vertical (and horizontal) center of the open column
+// without bobbing or invalidating its cached lensing map.
 func TestBlackHoleDrift(t *testing.T) {
 	for _, sz := range bhShotSizes() {
 		c := newDotCanvas(sz.cols*2, sz.rows*4)
@@ -925,29 +907,14 @@ func TestBlackHoleDrift(t *testing.T) {
 		if field.s > 0.4*fit || field.s < 1 {
 			t.Fatalf("%s: wrong lens scale %.2f (full size %.2f)", sz.name, field.s, fit)
 		}
+		wantX, wantY := math.Round(field.cx), math.Round(field.cy)
 		for _, seed := range varietySeeds {
 			st := ambientState{seed: seed}
-			prev := field.move(st, 0)
-			start := prev
-			var dx, dy float64
-			for i := 1; i <= 900; i++ {
-				v := field.move(st, float64(i)/2)
-				if math.Abs(v.cx-prev.cx) > 1 || math.Abs(v.cy-prev.cy) > 1 {
-					t.Fatalf("%s: drift jumped at half-tick %d", sz.name, i)
+			for i := 0; i <= 900; i += 15 {
+				v := field.move(st, float64(i))
+				if v.cx != wantX || v.cy != wantY {
+					t.Fatalf("%s: black hole moved to (%.1f, %.1f), want anchored (%.1f, %.1f)", sz.name, v.cx, v.cy, wantX, wantY)
 				}
-				// Even at mid-sweep, cross at most a tenth of the field in 4.8 s.
-				if i%80 == 0 {
-					if math.Abs(v.cx-start.cx) > float64(field.w)/10 || math.Abs(v.cy-start.cy) > float64(field.h)/10 {
-						t.Fatalf("%s: drift too fast at half-tick %d", sz.name, i)
-					}
-					start = v
-				}
-				dx = math.Max(dx, math.Abs(v.cx-field.cx))
-				dy = math.Max(dy, math.Abs(v.cy-field.cy))
-				prev = v
-			}
-			if dx < 4 || dy < 10 || dx+bhHalfW*bhStretch*field.s > float64(field.w)/2 || dy+bhHalfH*field.s > float64(field.h)/2 {
-				t.Fatalf("%s: unexpected drift limits %.1f, %.1f", sz.name, dx, dy)
 			}
 		}
 		var scene holeScene
@@ -963,7 +930,7 @@ func TestBlackHoleDrift(t *testing.T) {
 			}
 		}
 		if scene.traced != initial {
-			t.Fatalf("%s: translation retraced %d rows", sz.name, scene.traced-initial)
+			t.Fatalf("%s: steady black hole retraced %d rows", sz.name, scene.traced-initial)
 		}
 	}
 }
@@ -972,9 +939,10 @@ func TestBlackHoleCaptures(t *testing.T) {
 	c := newDotCanvas(240, 160)
 	field := bhViewFor(c, CenteredAnchor(120, 40))
 	kinds := map[int]bool{}
-	for slot := 0; slot < 12; slot++ {
+	sawImpactFlare := false
+	for slot := 0; slot < 20; slot++ {
 		st := ambientState{}
-		p, ok := field.visitor(st, float64(slot*bhSlot+40))
+		p, ok := field.visitor(st, float64(slot*bhSlot+45))
 		if !ok {
 			t.Fatalf("missing pass %d", slot)
 		}
@@ -983,39 +951,133 @@ func TestBlackHoleCaptures(t *testing.T) {
 			t.Fatal("no quiet interval before approach")
 		}
 		if _, ok := field.visitor(st, p.start+p.duration+bhTail+0.1); ok {
-			t.Fatal("tail outlived capture")
+			t.Fatal("tail outlived encounter")
 		}
-		previous := math.Inf(1)
-		for step := 0; step <= 20; step++ {
-			u := float64(step) / 20
-			now := p.start + u*p.duration
-			v := field.move(st, now)
-			x, y := p.point(v, u)
-			r := math.Hypot((x-v.cx)/bhStretch, y-v.cy)
-			if r >= previous || (step == 20 && math.Abs(r-bhBc*v.s) > 1e-8) {
-				t.Fatalf("pass %d: radius %.3f at %.2f", slot, r, u)
-			}
-			previous = r
-			clear(c.ink)
-			field.drawPass(c, v, st, now)
-			n := 0
-			for k, ink := range c.ink {
-				if ink == inkNone {
-					continue
+		if !p.slingshot {
+			// Captured bodies spiral monotonically into the rim and ignite an accretion flare.
+			previous := math.Inf(1)
+			for step := 0; step <= 20; step++ {
+				u := float64(step) / 20
+				now := p.start + u*p.duration
+				v := field.move(st, now)
+				x, y := p.point(v, u)
+				r := math.Hypot((x-v.cx)/bhStretch, y-v.cy)
+				if r >= previous || (step == 20 && math.Abs(r-bhBc*v.s) > 1e-8) {
+					t.Fatalf("pass %d: radius %.3f at %.2f", slot, r, u)
 				}
+				previous = r
+				clear(c.ink)
+				field.drawPass(c, v, st, now)
+				n := 0
+				for k, ink := range c.ink {
+					if ink == inkNone {
+						continue
+					}
+					n++
+					dx := float64(k%c.w) + 0.5 - v.cx
+					dy := float64(k/c.w) + 0.5 - v.cy
+					if math.Hypot(dx/bhStretch, dy) < bhBc*v.s {
+						t.Fatalf("pass %d: fragment inside the shadow", slot)
+					}
+				}
+				if step == 0 && n != 0 || step == 10 && n < 8 || step == 20 && n == 0 {
+					t.Fatalf("pass %d: %d visible dots at %.2f", slot, n, u)
+				}
+			}
+			impactNow := p.start + 0.92*p.duration
+			if flares := field.ambientDiskFlares(st, impactNow); len(flares) > 0 {
+				sawImpactFlare = true
+			}
+			continue
+		}
+		// Slingshot ships dive to periapsis outside the photon sphere and escape back out.
+		v := field.move(st, p.start)
+		rStart := math.Hypot((func() float64 { x, _ := p.point(v, 0); return x }()-v.cx)/bhStretch, func() float64 { _, y := p.point(v, 0); return y }()-v.cy)
+		rPeri := math.Hypot((func() float64 { x, _ := p.point(v, 0.5); return x }()-v.cx)/bhStretch, func() float64 { _, y := p.point(v, 0.5); return y }()-v.cy)
+		rEnd := math.Hypot((func() float64 { x, _ := p.point(v, 1); return x }()-v.cx)/bhStretch, func() float64 { _, y := p.point(v, 1); return y }()-v.cy)
+		if !(rPeri < rStart*0.6 && rEnd > rPeri*1.6 && rPeri > bhBc*v.s*2) {
+			t.Fatalf("slingshot pass %d: bad radii start=%.1f peri=%.1f end=%.1f", slot, rStart, rPeri, rEnd)
+		}
+		clear(c.ink)
+		field.drawPass(c, v, st, p.start+0.5*p.duration)
+		n := 0
+		for _, ink := range c.ink {
+			if ink != inkNone {
 				n++
-				dx := float64(k%c.w) + 0.5 - v.cx
-				dy := float64(k/c.w) + 0.5 - v.cy
-				if math.Hypot(dx/bhStretch, dy) < bhBc*v.s {
-					t.Fatalf("pass %d: fragment inside the shadow", slot)
-				}
 			}
-			if step == 0 && n != 0 || step == 10 && n < 8 || step == 20 && n == 0 {
-				t.Fatalf("pass %d: %d visible dots at %.2f", slot, n, u)
-			}
+		}
+		if n < 8 {
+			t.Fatalf("slingshot pass %d: expected visible ship at periapsis, got %d dots", slot, n)
 		}
 	}
-	if len(kinds) != 3 {
-		t.Fatalf("only saw %d kinds of visitor", len(kinds))
+	if len(kinds) != 4 {
+		t.Fatalf("expected all 4 visitor kinds (comet, rock, satellite, slingshot ship), saw %d", len(kinds))
+	}
+	if !sawImpactFlare {
+		t.Fatal("expected captured visitor to trigger an ambient accretion-disk flare")
+	}
+}
+
+func TestBlackHoleCosmicSceneElements(t *testing.T) {
+	c := newDotCanvas(240, 160)
+	field := bhViewFor(c, CenteredAnchor(120, 40))
+	st := ambientState{pos: 100, drift: 20}
+	v := field.move(st, 0)
+
+	// 1. Companion star & tidal stream render cleanly outside the black hole shadow.
+	clear(c.ink)
+	field.drawCompanion(c, v, st, 0)
+	compDots := 0
+	for k, ink := range c.ink {
+		if ink == inkNone {
+			continue
+		}
+		compDots++
+		dx := float64(k%c.w) + 0.5 - v.cx
+		dy := float64(k/c.w) + 0.5 - v.cy
+		if math.Hypot(dx/bhStretch, dy) < bhBc*v.s {
+			t.Fatal("companion or tidal stream drew inside the black hole shadow")
+		}
+	}
+	if compDots < 40 {
+		t.Fatalf("expected visible companion star and tidal stream, got %d dots", compDots)
+	}
+
+	// 2. Orbiting crescent world passes both behind (front=false) and in front (front=true) of the disk.
+	sawFront, sawBack := false, false
+	for tick := 0; tick < int(bhPlanetPeriod); tick += 15 {
+		_, _, _, front, ok := field.planetOrbit(v, st, float64(tick))
+		if !ok {
+			t.Fatalf("missing planet at tick %d", tick)
+		}
+		if front {
+			sawFront = true
+		} else {
+			sawBack = true
+		}
+	}
+	if !sawFront || !sawBack {
+		t.Fatalf("planet must orbit both in front and behind disk: front=%v back=%v", sawFront, sawBack)
+	}
+
+	// 3. Polar jets strengthen when Enter or an infall flare powers them.
+	clear(c.ink)
+	v.drawJets(c, st, 10, 0)
+	quiet := 0
+	for _, ink := range c.ink {
+		if ink != inkNone {
+			quiet++
+		}
+	}
+	clear(c.ink)
+	v.drawJets(c, st, 10, 0.9)
+	flaring := 0
+	for _, ink := range c.ink {
+		if ink != inkNone {
+			flaring++
+		}
+	}
+	if flaring <= quiet {
+		t.Fatalf("expected polar jets to strengthen on flare: quiet=%d flaring=%d", quiet, flaring)
 	}
 }

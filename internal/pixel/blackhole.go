@@ -7,10 +7,13 @@ import (
 )
 
 // ---------------------------------------------------------------------------------------
-// /pixel blackhole shows a Schwarzschild black hole with a thin, hot accretion disk.
-// The lens drifts against the stars, drawing the occasional passing object into a spiral
-// (blackhole_pass.go). It opens almost edge-on and rolled a few degrees. The camera slowly
-// tilts up to nearly face-on and back, dipping just below the disk (blackhole_camera.go).
+// /pixel blackhole shows a Schwarzschild black hole anchored in the vertical center of a deep-
+// space system: a lensed galactic dust band and starfield behind it, a distant warm companion
+// star feeding a curved tidal gas stream into the outer disk, a silent crescent world orbiting
+// behind and in front of the hole, faint polar jets that pulse on infall, and passing objects
+// drawn into capture spirals (blackhole_scene.go, blackhole_pass.go). The camera stays locked at
+// the iconic near-edge-on view (84.5°, rolled 6°) while the accretion disk itself stays alive
+// with Keplerian shear, breathing spiral density waves, magnetic glints, and capture flares.
 // Each dot of the lens sends a light ray back towards the hole (blackhole_lens.go) and
 // shows what it meets first:
 //
@@ -73,7 +76,7 @@ const (
 	bhIncl      = 84.5 * math.Pi / 180 // the opening inclination (90° is exactly edge-on)
 	bhRoll      = -6 * math.Pi / 180   // the opening roll (clockwise)
 	bhStretch   = 1.15                 // a dot is a little narrower than it is tall
-	bhScale     = 0.34                 // fraction of the full-frame view
+	bhScale     = 0.34                 // compact enough for the surrounding cosmic system while keeping the shadow & photon ring crisp
 	bhHalfW     = 10.0                 // half-width (M) of the bright inner arcs that must fit the open area
 	bhHalfH     = 12.5                 // half-height (M) of the whole shape: arc, band, under-band
 	bhIdleRate  = 9.2                  // M of disk time per unit of idle drift
@@ -86,7 +89,7 @@ const (
 )
 
 const (
-	holeToast = "✦ event horizon · a drifting black hole catches passing objects · typing speeds up the disk · Enter lights a hot spot"
+	holeToast = "✦ event horizon · a centered black hole fed by a companion star, an orbiting world & passing objects · typing speeds up the disk · Enter lights a hot spot"
 )
 
 // bhView is where the hole sits on a canvas and how big it is drawn.
@@ -113,16 +116,11 @@ func bhViewFor(c *dotCanvas, an spaceAnchor) bhView {
 	return bhView{w: roundInt(2 * half), h: roundInt(bottom - top), cx: cx, cy: (top + bottom) / 2, s: scale}
 }
 
-// At 120 ms per tick the lens takes a minute to drift from left to right
-// and 45 seconds from top to bottom. Only the final translation is rounded.
+// Keep the black hole anchored steadily in the vertical (and horizontal) center
+// of its open field: a supermassive black hole doesn't bob around the sky.
 func (v bhView) move(st ambientState, now float64) bhView {
-	const xPeriod, yPeriod = 1000, 750
-	rx := math.Max(0, float64(v.w)/2-18*bhStretch*v.s)
-	ry := math.Max(0, float64(v.h)/2-17*v.s)
-	x := math.Sin(float64(now*(2*math.Pi/xPeriod)) + float64(st.vary(9120, 0)*math.Pi))
-	y := math.Sin(float64(now*(2*math.Pi/yPeriod)) + float64(st.vary(9121, 0)*math.Pi))
-	v.cx = math.Round(v.cx + float64(0.74*rx*x))
-	v.cy = math.Round(v.cy + float64(0.68*ry*y))
+	v.cx = math.Round(v.cx)
+	v.cy = math.Round(v.cy)
 	return v
 }
 
@@ -244,11 +242,13 @@ func bhFlareStart(seed float64) float64 {
 	return 0.33 + float64(0.06*hash01(int(wrapModF(seed*13.7, 1<<20)), 9071))
 }
 
-// bhSpot is one hot spot in the frame: where it is and how bright.
+// bhSpot is one hot spot or natural accretion flare in the frame: where it is and how bright.
 type bhSpot struct {
+	r                     float64 // orbital radius (M); 0 means bhFlareR
 	phiT, amp, width, rad float64
 	age                   float64
 	warm                  bool
+	natural               bool // true for organic disk flares (heated gold/cream, never Enter's white flash)
 }
 
 // spots lists the hot spots now alight: those remembered, or — if Enter came without a send (a
@@ -317,12 +317,22 @@ func (s *holeScene) drawAt(c *dotCanvas, an spaceAnchor, st ambientState, tick, 
 		scale = lerpF(scale, next, f)
 	}
 	v.s = scale
+
+	spots := s.spots(st, tick)
+	ambientFlares := field.ambientDiskFlares(st, now)
+	jetPower := field.jetPower(st, now, spots)
+
 	v.drawStars(c, st)
-	s.drawDisk(c, field.lens(), int(v.cx), int(v.cy), st, tick, k, f)
+	v.drawLensedGalaxy(c, st)
+	field.drawCompanion(c, v, st, now)
+	v.drawJets(c, st, now, jetPower)
+	field.drawPlanet(c, v, st, now, false)
+	s.drawDisk(c, field.lens(), int(v.cx), int(v.cy), st, tick, k, f, ambientFlares)
+	field.drawPlanet(c, v, st, now, true)
 	field.drawPass(c, v, st, now)
 }
 
-func (s *holeScene) drawDisk(c *dotCanvas, v bhView, cx, cy int, st ambientState, tick, k int, f float64) {
+func (s *holeScene) drawDisk(c *dotCanvas, v bhView, cx, cy int, st ambientState, tick, k int, f float64, ambientFlares []bhSpot) {
 	s.view, s.seen = v, true
 	a := s.lensAt(v, k)
 	b := a
@@ -344,6 +354,9 @@ func (s *holeScene) drawDisk(c *dotCanvas, v bhView, cx, cy int, st ambientState
 		lay[L].w = float64(sn * sn)
 		lay[L].salt = st.mix(7100) + uint32(int64(wrapModF(cyc, 1<<20)))*2 + uint32(L)
 	}
+	// Slow azimuthal spiral wave & accretion tide so the disk evolves organically even at rest.
+	wavePhase := t * (2 * math.Pi / 145.0)
+	tidePhase := t * (2 * math.Pi / 220.0)
 	// Each showing's gas has its own clumps and streaks (the same at seed 0).
 	streakSalt, alongSalt := st.mix(7177), st.mix(7178)
 	spots := s.spots(st, tick)
@@ -371,20 +384,32 @@ func (s *holeScene) drawDisk(c *dotCanvas, v bhView, cx, cy int, st ambientState
 				warm += glow
 			}
 		}
+		surge := 0.0
+		for _, sp := range ambientFlares {
+			surge += bhSpotGlow(&g, sp)
+		}
 		if g.ring {
 			if hot > 0.2 {
 				c.ink[k], c.mat[k] = inkLight, matBHFlare
 				continue
 			}
-			// The photon ring: light that went round the hole, a thin unbroken thread.
-			c.ink[k], c.mat[k] = g.ink, bhRamp[g.col]
+			// The photon ring: light that went round the hole, a thin unbroken thread;
+			// brightens slightly to cream when a natural infall flare crosses it.
+			col := int(g.col)
+			if surge > 0.35 && col < len(bhRamp)-1 {
+				col++
+			}
+			c.ink[k], c.mat[k] = g.ink, bhRamp[col]
 			continue
 		}
 		// Where the gas is: its co-moving angle now.
 		th := g.phiT - float64(g.omT*t)
 		th -= math.Floor(th)
+		// Slow spiral density wave + gentle accretion tide so inner & mid rings breathe and shift.
+		spiral := 1.0 + 0.22*math.Sin(float64(2*math.Pi*g.phiT)-float64(3.2*g.lr)+wavePhase) +
+			0.12*math.Sin(float64(4*math.Pi*g.phiT)-float64(5.0*g.lr)+tidePhase)
 		// Brightness saturates softly, so even the brightest gas keeps a few dark lanes.
-		v := float64(0.93*(1-math.Exp(-float64(1.5*g.tone)*bhClumps(&g, &lay)))) + hot
+		v := float64(0.93*(1-math.Exp(-float64(1.5*g.tone)*bhClumps(&g, &lay)*spiral))) + hot + 0.65*surge
 		// Each thin ring of gas has its own threshold, varying slowly along the orbit and
 		// travelling with the gas: a ring is lit in long runs — the streaks — whose ends sweep
 		// round as the clumps pass.
@@ -407,10 +432,17 @@ func (s *holeScene) drawDisk(c *dotCanvas, v bhView, cx, cy int, st ambientState
 			continue
 		}
 		col := int(g.col)
-		if v > 0.86 && col < len(bhRamp)-1 {
-			col++ // the brightest streaks run hotter
+		if (v > 0.84 || surge > 0.28) && col < len(bhRamp)-1 {
+			col++ // brightest streaks and infall surges run hotter
 		}
-		c.ink[k], c.mat[k] = g.ink, bhRamp[col]
+		if surge > 0.58 && col < len(bhRamp)-1 {
+			col++
+		}
+		ink := g.ink
+		if surge > 0.45 && ink < inkNear {
+			ink = inkNear
+		}
+		c.ink[k], c.mat[k] = ink, bhRamp[col]
 	}
 }
 
@@ -466,18 +498,22 @@ func bhClumps(g *bhGas, lay *[2]struct {
 		b := bhNoiseP(float64(g.lr*29), float64(th*17), 17, L.salt+1)
 		clump += float64(L.w * (float64(0.6*a) + float64(0.4*b)))
 	}
-	return 0.3 + float64(1.4*clump)
+	return 0.24 + float64(1.52*clump)
 }
 
 // bhSpotGlow is how much a hot spot lights the gas g (Doppler-boosted like the gas around it).
 func bhSpotGlow(g *bhGas, sp bhSpot) float64 {
-	dr := g.r - bhFlareR
-	if dr > 2.4 || dr < -2.4 || sp.amp <= 0 {
+	spotR := sp.r
+	if spotR <= 0 {
+		spotR = bhFlareR
+	}
+	dr := g.r - spotR
+	if dr > 2.8 || dr < -2.8 || sp.amp <= 0 {
 		return 0
 	}
 	d := g.phiT - sp.phiT
 	d -= math.Round(d)
-	arc := float64(d*2*math.Pi) * bhFlareR
+	arc := float64(d*2*math.Pi) * spotR
 	e := float64(float64(dr*dr)/sp.rad) + float64(arc*arc)/float64(sp.width*sp.width)
 	if e > 9 {
 		return 0
@@ -670,30 +706,57 @@ func (m *bhMap) addDisk(k int32, h bhHit) {
 	m.nth = append(m.nth, bhStreakPeriod(rcF))
 }
 
-// Stars stay fixed on the sky as the lens moves. Invert the same 18 M
-// source-plane projection for the handful of stars instead of re-tracing
-// the whole screen. A nearby star can have a second image across the hole.
+// Stars and a faint diagonal galactic dust band stay fixed on the sky and are
+// gravitationally lensed by the black hole via the 18 M source-plane projection.
+// Nearby stars and dust behind the hole bend into secondary Einstein images.
 func (v bhView) drawStars(c *dotCanvas, st ambientState) {
-	salt := st.mix(7401)
-	for i := 0; i < c.w*c.h/600; i++ {
-		x := float64(hash01(i, salt)*float64(c.w)) - v.cx
-		y := float64(hash01(i, salt+1)*float64(c.h)) - v.cy
+	paintLensed := func(x, y float64, ink uint8, mat pixelMat, secondary bool) {
 		r := math.Hypot(x/bhStretch, y) / v.s
 		if r == 0 {
-			continue
+			return
 		}
-		paint := func(scale float64, bright bool) {
-			ink, mat := inkFar, matBHStarDim
-			if bright {
-				ink, mat = inkMid, matBHStar
-			}
-			c.use(mat)
-			c.set(int(math.Floor(v.cx+float64(x*scale))), int(math.Floor(v.cy+float64(y*scale))), ink)
+		scale := bhStarRadius(r) / r
+		c.use(mat)
+		c.set(int(math.Floor(v.cx+float64(x*scale))), int(math.Floor(v.cy+float64(y*scale))), ink)
+		if secondary && r < 24 {
+			s2 := -bhStarRadius(-r) / r
+			c.use(matBHStarDim)
+			c.set(int(math.Floor(v.cx+float64(x*s2))), int(math.Floor(v.cy+float64(y*s2))), inkFar)
 		}
-		paint(bhStarRadius(r)/r, hash01(i, salt+2) < 0.19)
-		if r < 24 {
-			paint(-bhStarRadius(-r)/r, false)
+	}
+
+	// Faint diagonal Milky Way dust band crossing behind the black hole, visibly
+	// warped around the Einstein ring.
+	dustSalt := st.mix(7420)
+	dustN := max(48, c.w*c.h/320)
+	cosTilt, sinTilt := math.Cos(0.42), math.Sin(0.42)
+	bandW := math.Max(14.0, float64(c.h)*0.14)
+	for i := 0; i < dustN; i++ {
+		along := (hash01(i, dustSalt) - 0.5) * float64(c.w+c.h) * 0.92
+		// Triangular-ish Gaussian spread across the band so the core is subtly denser.
+		spread := (hash01(i, dustSalt+1) + hash01(i, dustSalt+2) - 1.0) * bandW
+		x := along*cosTilt - spread*sinTilt
+		y := along*sinTilt + spread*cosTilt
+		mat := matShoreStar
+		if hash01(i, dustSalt+3) < 0.35 {
+			mat = matBHStarDim
+		} else if hash01(i, dustSalt+4) < 0.08 {
+			mat = matBHEmber
 		}
+		paintLensed(x, y, inkFar, mat, hash01(i, dustSalt+5) < 0.35)
+	}
+
+	salt := st.mix(7401)
+	starN := max(40, c.w*c.h/460)
+	for i := 0; i < starN; i++ {
+		x := float64(hash01(i, salt)*float64(c.w)) - v.cx
+		y := float64(hash01(i, salt+1)*float64(c.h)) - v.cy
+		bright := hash01(i, salt+2) < 0.22
+		ink, mat := inkFar, matBHStarDim
+		if bright {
+			ink, mat = inkMid, matBHStar
+		}
+		paintLensed(x, y, ink, mat, true)
 	}
 }
 
