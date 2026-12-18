@@ -174,14 +174,15 @@ func rebuildStyles() {
 }
 
 func renderBrandTitle() string {
+	title := styleBrand.Render("❯ DXH")
 	v := strings.TrimSpace(core.Version)
 	if v == "" {
-		return styleBrand.Render("◈ DXH")
+		return title
 	}
 	if !strings.HasPrefix(v, "v") {
 		v = "v" + v
 	}
-	return styleBrand.Render("◈ DXH") + " " + styleDim.Render(v)
+	return title + " " + styleDim.Render(v)
 }
 
 var (

@@ -428,9 +428,9 @@ func renderBtwBox(st *btwState, width, maxBodyLines int, spin string) []string {
 		bodyLines = allLines
 	}
 
-	titleLeft := styleBrand.Render("◈ "+cmdLabel) + styleDim.Render(" · ") + harnessStyle(st.Harness).Render(string(st.Harness))
+	titleLeft := styleBrand.Render("❯ "+cmdLabel) + styleDim.Render(" · ") + harnessStyle(st.Harness).Render(string(st.Harness))
 	if st.Connection != "" {
-		titleLeft = styleBrand.Render("◈ "+cmdLabel) + styleDim.Render(" · ") + styleText.Render(catalogInsightLine(st.Connection, 40))
+		titleLeft = styleBrand.Render("❯ "+cmdLabel) + styleDim.Render(" · ") + styleText.Render(catalogInsightLine(st.Connection, 40))
 	}
 	if lipgloss.Width(titleLeft) > innerW {
 		titleLeft = truncateDisplay(titleLeft, innerW)

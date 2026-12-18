@@ -1,4 +1,4 @@
-# dxh
+# <img src="internal/remote/web/icons/icon-180.png" width="36" height="36" alt=""> DXH
 
 dxh is a terminal interface for [Antigravity](https://antigravity.google), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), and [Codex](https://github.com/openai/codex). It runs on macOS and Linux with the agent CLIs you already use.
 
@@ -99,6 +99,7 @@ For an endpoint with authentication, paste its API key in the form. dxh saves it
 
 Run `/remote-control` in chat or press `R` in Catalog to show a link and QR code. Install the built-in **PWA** on iPhone, iPad, or Android (`Share → Add to Home Screen` / `Install app`) for fullscreen access with saved multi-host switching:
 
+- **Phone themes.** Open **Sessions → Theme** or type `/theme` to [compare the six palettes](docs/images/mobile-themes.png). Use `/theme ember` to switch directly or `/theme system` to follow the device again. The PWA saves your choice on this device for all hosts.
 - **In-app QR camera scanner:** Tap **`📷 Scan QR`** (or run `/scan`) to open your device camera right inside the PWA — uses a bundled offline decoder (`jsQR` + photo fallback) so pairing works reliably on iPadOS/iOS Safari & Chrome as well as Android, automatically connecting in-place.
 - **Full mobile workflow:** Retro pixel UI chrome with clean Markdown replies, scrollable GFM tables, tap-to-copy syntax-colored file links, dismissible sticky question bar, `/` slash command palette + `?` quick help sheet, queued `Send now`, Notes & Parked sheet, scroll-up pinning, photo attachments (pick from your library or paste), and 1-tap **`↻ Reload App`** (`/reload`).
 
@@ -107,6 +108,12 @@ Run `/remote-control` in chat or press `R` in Catalog to show a link and QR code
 </p>
 
 The phone link grants access to your dxh host and stays the same across `/reload`, `/update` and restarts: if remote control was on, dxh turns it back on with the same link, and the phone reconnects on its own (it shows "dxh is offline — reconnecting automatically…" meanwhile). Press `r` in the remote panel to replace the link, or run `/remote-control off` to revoke it — off stays off across restarts, and turning it on again issues a new link.
+
+### Download the PWA files from GitHub
+
+For normal phone installation, open your DXH link in Chrome or Safari and add the app to your home screen. The relay already includes the PWA.
+
+For self-hosting, download [dxh-pwa.zip](https://github.com/dexianta/dxh/releases/latest/download/dxh-pwa.zip) and verify it against [checksums.txt](https://github.com/dexianta/dxh/releases/latest/download/checksums.txt) from the same release. The ZIP contains the web files only. Serve them at the root of your DXH HTTPS site, serve `index.html` for `/r/*`, and proxy `/api/*`, `/ws/*` (including WebSocket upgrades), and `/healthz` to the matching relay. Use the same public address for pairing. Opening the ZIP on a phone or putting it on a separate static site won't connect it to your relay.
 
 ### Local network or Tailscale
 

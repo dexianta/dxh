@@ -156,7 +156,7 @@ func runServer(args []string, out io.Writer) error {
 // printServerBanner prints the startup summary, including a loud warning when the relay is
 // reachable only over plain HTTP (local dxh refuses such relays unless told `insecure`).
 func printServerBanner(out io.Writer, listenAddr, displayURL, token string) {
-	fmt.Fprintf(out, "◈ dxh remote relay server v%s\n", strings.TrimPrefix(core.Version, "v"))
+	fmt.Fprintf(out, "❯ DXH remote relay server v%s\n", strings.TrimPrefix(core.Version, "v"))
 	fmt.Fprintf(out, "  Listening : %s\n", listenAddr)
 	fmt.Fprintf(out, "  Public URL: %s\n", displayURL)
 	insecureArg := ""

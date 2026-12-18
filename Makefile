@@ -1,8 +1,8 @@
-VERSION ?= 0.2.99
+VERSION ?= 0.2.100
 PREFIX  ?= $(HOME)/.local/bin
 LDFLAGS  = -s -w -X github.com/dexianta/dxh/internal/core.Version=$(VERSION)
 
-.PHONY: build install test vet release clean pixel-web pixel-web-check pwa-icons
+.PHONY: build install test vet release clean pixel-web pixel-web-check pwa-icons pwa-zip
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o ./dxh.new ./cmd/dxh && mv -f ./dxh.new ./dxh
@@ -14,6 +14,13 @@ pwa-icons:
 	done
 	cd internal/remote/web/icons && sed 's/<g id="mark">/<g transform="translate(28 28) scale(.890625)">/' icon.svg | \
 		rsvg-convert -w 512 -o icon-maskable-512.png
+
+# Static files only. The hosting site must proxy the relay routes on the same origin.
+pwa-zip:
+	mkdir -p dist
+	cd internal/remote/web && zip -Xq - index.html manifest.webmanifest sw.js jsqr.min.js \
+		icons/icon.svg icons/icon-180.png icons/icon-192.png icons/icon-512.png icons/icon-maskable-512.png > ../../../dist/dxh-pwa.zip
+	zip -Xq dist/dxh-pwa.zip LICENSE
 
 install: build
 	mkdir -p "$(PREFIX)"
@@ -37,7 +44,8 @@ release:
 		tar -czf "dist/dxh_$(VERSION)_$${os}_$${arch}.tar.gz" -C dist dxh; \
 		rm -f dist/dxh; \
 	done
-	cd dist && shasum -a 256 *.tar.gz > checksums.txt
+	$(MAKE) pwa-zip
+	cd dist && shasum -a 256 *.tar.gz dxh-pwa.zip > checksums.txt
 
 # The /pixel scenes as a static web gallery (web/pixel) plus the reusable pixel.js renderer:
 #   make pixel-web DEST=<dir>

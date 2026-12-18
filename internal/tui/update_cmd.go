@@ -637,7 +637,7 @@ func (m *Model) handleSelfExeChecked(msg selfExeCheckedMsg) {
 	}
 }
 
-// brandTitle renders "◈ DXH v0.1.9", plus "→ v0.1.10 · /reload" while a newer binary is
+// brandTitle renders "❯ DXH v0.1.9", plus "→ v0.1.10 · /reload" while a newer binary is
 // installed on disk but this process still runs the old one.
 func (m *Model) brandTitle() string {
 	base := renderBrandTitle()

@@ -133,6 +133,12 @@ async function check(browser) {
   await tap('#btnCloseDrawer');
   await checkComposer(page);
   await draft.fill('MacBook draft');
+  await tap('#btnControls');
+  await tap('#btnControlsTheme');
+  await page.getByText('Ember', {exact: true}).tap();
+  await tap('#themeSheet button');
+  await tap('#btnCloseControls');
+  assert.equal(await draft.inputValue(), 'MacBook draft');
   await tap('#btnDrawer');
   await el('#sessFilter').fill('Review');
   // Simulate the software keyboard. Losing input focus on touch must not
@@ -142,6 +148,7 @@ async function check(browser) {
   await tap('.sess-item');
   await el('#sessTitle').getByText('Review changes').waitFor();
   assert.equal(await draft.inputValue(), '');
+  assert.equal(await el('html').getAttribute('data-theme'), 'ember');
   await page.setViewportSize({width: 320, height: 780});
 
   await tap('#btnNewTop');

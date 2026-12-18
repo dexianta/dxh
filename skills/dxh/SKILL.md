@@ -16,7 +16,7 @@ For deeper subsystem details (permissions & side-effect guard, `/park` & `/note`
 
 ## 1. Quick Orientation
 
-- **Startup (`dxh`)**: Opens the unified **Session Catalog** (`◈ DXH`) auto-scanning local `agy`, `codex`, and `claude` sessions, grouped by project folder tabs on top (with pinning, archiving into `⊘ Archived`, and live type-to-filter) and a zero-token live Peek pane on the right.
+- **Startup (`dxh`)**: Opens the unified **Session Catalog** (`❯ DXH`) auto-scanning local `agy`, `codex`, and `claude` sessions, grouped by project folder tabs on top (with pinning, archiving into `⊘ Archived`, and live type-to-filter) and a zero-token live Peek pane on the right.
 - **Chat View**: Clean prose timeline with full-turn left bracket rails (`╭─ You` → dim-shaded question block → `│` thoughts, tools, steps, and reply → `╰─` when done, or accented blue `│` / `╰·` while running), grouped tool bursts (`● Explored` / `● Edited`), relative + local-clock timestamps (`10 minutes ago (13:50)`), clickable OSC 8 links (with hand pointer cursor on hover), git `(branch@shortHash*)` status in the footer, live subagent/background-task indicators below the composer, inline bottom Question/Permission drawers, ephemeral `/btw` drawer, and top-right floating Sessions & Notes panel (with an automatic left-side review card for long notes/briefs and a rotating `✦ Tip` card below).
 - **Install**: `curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh` (macOS & Linux, SHA-256 verified; supports `--version` and `--dir`).
 - **Local State**:

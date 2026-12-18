@@ -3,18 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<meta name="theme-color" content="#1b1f27" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1b1f27">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="dxh">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="manifest" href="/manifest.webmanifest?v=3">
-<link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=3">
-<link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png?v=3">
-<title>dxh remote</title>
+<link rel="manifest" href="/manifest.webmanifest?v=4">
+<link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=4">
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png?v=4">
+<title>DXH remote</title>
 <style>
 :root {
+  --radius: 12px;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+}
+/* The picker previews use the same palettes as the page. */
+[data-theme] {
+  color-scheme: dark;
+  --on-fill: #111;
+}
+[data-theme="midnight"] {
   --bg: #14171c;
   --surface: #1b1f27;
   --surface-2: #242934;
@@ -22,42 +33,113 @@
   --border: #2c3340;
   --text: #e6edf3;
   --bright: #ffffff;
-  --muted: #8b949e;
-  --dim: #66707c;
+  --muted: #9ca6b2;
+  --dim: #939dab;
   --accent: #79c0ff;
   --cmd: #d2a8ff;
   --amber: #f0b429;
   --green: #56d364;
-  --red: #f85149;
+  --red: #ff7973;
   --agy: #56d4dd;
   --codex: #7ee787;
   --claude: #f4976c;
-  --radius: 12px;
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
 }
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f6f8fa;
-    --surface: #ffffff;
-    --surface-2: #eef1f5;
-    --user-bg: #e5e9f0;
-    --border: #d0d7de;
-    --text: #1f2328;
-    --bright: #030712;
-    --muted: #59636e;
-    --dim: #818b98;
-    --accent: #2563eb;
-    --cmd: #7c3aed;
-    --amber: #b45309;
-    --green: #15803d;
-    --red: #b91c1c;
-    --agy: #0e7490;
-    --codex: #15803d;
-    --claude: #c2410c;
-  }
+[data-theme="ember"] {
+  --bg: #1d1513;
+  --surface: #291e1a;
+  --surface-2: #382924;
+  --user-bg: #462e25;
+  --border: #503a32;
+  --text: #f5e5da;
+  --bright: #fff5ea;
+  --muted: #c3a99b;
+  --dim: #b89d90;
+  --accent: #ff956c;
+  --cmd: #ffa9ca;
+  --amber: #ffd17a;
+  --green: #94dfac;
+  --red: #ff8789;
+  --agy: #8cdeda;
+  --codex: #b6de91;
+  --claude: #ffbb86;
+}
+[data-theme="emerald"] {
+  --bg: #0d1916;
+  --surface: #14251f;
+  --surface-2: #20352e;
+  --user-bg: #234537;
+  --border: #304c41;
+  --text: #def2e9;
+  --bright: #f2fff8;
+  --muted: #a4c0b4;
+  --dim: #93afa4;
+  --accent: #61e7b5;
+  --cmd: #81def0;
+  --amber: #ffce75;
+  --green: #8ce596;
+  --red: #ff9185;
+  --agy: #8cd8ff;
+  --codex: #b4e88b;
+  --claude: #ffb589;
+}
+[data-theme="plum"] {
+  --bg: #1c1421;
+  --surface: #281c30;
+  --surface-2: #392940;
+  --user-bg: #482d50;
+  --border: #513855;
+  --text: #f0e2f5;
+  --bright: #fff5fc;
+  --muted: #c3a9cb;
+  --dim: #b498bf;
+  --accent: #f9a4db;
+  --cmd: #cdb3ff;
+  --amber: #ffd384;
+  --green: #8fe6c3;
+  --red: #ff8899;
+  --agy: #8edeee;
+  --codex: #abebc3;
+  --claude: #ffb18a;
+}
+[data-theme="daylight"], [data-theme="paper"] {
+  color-scheme: light;
+  --on-fill: #fff;
+  --bg: #f6f8fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f5;
+  --user-bg: #e5e9f0;
+  --border: #d0d7de;
+  --text: #1f2328;
+  --bright: #030712;
+  --muted: #505b67;
+  --dim: #5e6876;
+  --accent: #1d53c6;
+  --cmd: #6d32cf;
+  --amber: #984206;
+  --green: #146a36;
+  --red: #b91c1c;
+  --agy: #0e6881;
+  --codex: #146a36;
+  --claude: #ab370d;
+}
+[data-theme="paper"] {
+  --bg: #faf4e9;
+  --surface: #fffaf1;
+  --surface-2: #f2e9db;
+  --user-bg: #f6e1d0;
+  --border: #dcd0bf;
+  --text: #352b26;
+  --bright: #241813;
+  --muted: #68594e;
+  --dim: #726153;
+  --accent: #a13615;
+  --cmd: #813d69;
+  --amber: #854709;
+  --green: #24633d;
+  --red: #b12136;
+  --agy: #006669;
+  --codex: #396026;
+  --claude: #97380e;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body {
@@ -125,12 +207,12 @@ html.kb-compact .composer { padding-block: 4px; }
 .badge-dot {
   position: absolute; top: -4px; right: -4px;
   min-width: 18px; height: 18px; padding: 0 4px;
-  border-radius: 99px; background: var(--amber); color: #111;
+  border-radius: 99px; background: var(--amber); color: var(--on-fill);
   font-size: 11px; font-weight: 700;
   display: inline-flex; align-items: center; justify-content: center;
 }
 .badge-dot.soft {
-  background: var(--accent); color: #0a1018;
+  background: var(--accent); color: var(--on-fill);
 }
 .title-wrap {
   flex: 1; min-width: 0; cursor: pointer;
@@ -175,7 +257,7 @@ html.kb-compact .composer { padding-block: 4px; }
 .sess-state.needs_input, .sess-state.error {
   padding: 0 6px; border-radius: 99px; font-size: 10.5px; font-weight: 700; line-height: 16px;
 }
-.sess-state.needs_input { color: #111; background: var(--amber); }
+.sess-state.needs_input { color: var(--on-fill); background: var(--amber); }
 .sess-state.error { color: var(--red); border: 1px solid color-mix(in srgb, var(--red) 50%, var(--border)); }
 .sub-meta .perm-ask { color: var(--cmd); font-weight: 600; }
 .sub-meta .ctx-warn { color: var(--amber); }
@@ -192,7 +274,7 @@ html.kb-compact .composer { padding-block: 4px; }
 .pill.claude { color: var(--claude); }
 .pill.running { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
 .pill.needs_input {
-  color: #111; background: var(--amber); border-color: var(--amber); font-weight: 700;
+  color: var(--on-fill); background: var(--amber); border-color: var(--amber); font-weight: 700;
 }
 .pill.error { color: var(--red); }
 .attn-bar {
@@ -208,7 +290,7 @@ html.kb-compact .composer { padding-block: 4px; }
 }
 .attn-bar-tag {
   font-size: 10.5px; font-weight: 700; letter-spacing: 0.2px;
-  background: var(--amber); color: #111; padding: 2px 7px; border-radius: 99px; flex-shrink: 0;
+  background: var(--amber); color: var(--on-fill); padding: 2px 7px; border-radius: 99px; flex-shrink: 0;
 }
 .attn-bar-name {
   color: var(--bright); font-weight: 600;
@@ -547,17 +629,15 @@ html.kb-compact .composer { padding-block: 4px; }
 .file-link.fl-cfg { --fl-color: #c084fc; }
 .file-link.fl-md { --fl-color: #a5b4fc; }
 .file-link.fl-sh { --fl-color: #34d399; }
-@media (prefers-color-scheme: light) {
-  .file-link.fl-go { --fl-color: #0284c7; }
-  .file-link.fl-ts { --fl-color: #2563eb; }
-  .file-link.fl-js { --fl-color: #a16207; }
-  .file-link.fl-web { --fl-color: #c2410c; }
-  .file-link.fl-py { --fl-color: #15803d; }
-  .file-link.fl-sys { --fl-color: #c2410c; }
-  .file-link.fl-cfg { --fl-color: #7e22ce; }
-  .file-link.fl-md { --fl-color: #4f46e5; }
-  .file-link.fl-sh { --fl-color: #047857; }
-}
+:is([data-theme="paper"], [data-theme="daylight"]) .file-link.fl-go { --fl-color: #036394; }
+:is([data-theme="paper"], [data-theme="daylight"]) .file-link.fl-ts { --fl-color: #224db4; }
+:is([data-theme="paper"], [data-theme="daylight"]) .file-link.fl-js { --fl-color: #865008; }
+:is([data-theme="paper"], [data-theme="daylight"]) .file-link.fl-web { --fl-color: #a63a0e; }
+:is([data-theme="paper"], [data-theme="daylight"]) .file-link.fl-py { --fl-color: #17632f; }
+:is([data-theme="paper"], [data-theme="daylight"]) .file-link.fl-sys { --fl-color: #a63a0e; }
+:is([data-theme="paper"], [data-theme="daylight"]) .file-link.fl-cfg { --fl-color: #7e22ce; }
+:is([data-theme="paper"], [data-theme="daylight"]) .file-link.fl-md { --fl-color: #4f46e5; }
+:is([data-theme="paper"], [data-theme="daylight"]) .file-link.fl-sh { --fl-color: #076349; }
 .code-wrap {
   position: relative; margin: 8px 0; max-width: 100%;
   background: var(--surface); border: 1px solid var(--border);
@@ -763,7 +843,7 @@ html.kb-compact .composer { padding-block: 4px; }
   transition: transform 120ms var(--ease-out), opacity 120ms ease;
 }
 .opt-btn:active { transform: scale(0.97); }
-.opt-btn.primary { background: var(--accent); color: #0a1018; border-color: var(--accent); }
+.opt-btn.primary { background: var(--accent); color: var(--on-fill); border-color: var(--accent); }
 .opt-btn.danger { border-color: color-mix(in srgb, var(--red) 60%, var(--border)); color: var(--red); }
 .opt-btn.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, var(--surface-2)); }
 .opt-desc { display: block; font-size: 11.5px; font-weight: 400; color: var(--muted); margin-top: 2px; }
@@ -950,7 +1030,7 @@ html.kb-compact .composer { padding-block: 4px; }
 }
 .send-btn {
   height: 30px; padding: 0 14px; border-radius: 99px; border: none;
-  background: var(--accent); color: #0a1018; font-size: 13px; font-weight: 700;
+  background: var(--accent); color: var(--on-fill); font-size: 13px; font-weight: 700;
   cursor: pointer; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   transition: transform 120ms var(--ease-out), opacity 140ms ease;
@@ -1104,13 +1184,67 @@ html.kb-compact .composer { padding-block: 4px; }
   border-top: 1px solid var(--border); padding-top: 10px;
   display: flex; flex-direction: column; gap: 10px;
 }
-#installSheet {
+#installSheet, #themeSheet {
   width: min(440px, calc(100vw - 28px)); max-height: calc(var(--view-h, 100dvh) - 36px);
   padding: 20px; color: var(--text); background: var(--surface);
   border: 1px solid var(--border); border-radius: 22px;
   box-shadow: 0 16px 54px #0004; overscroll-behavior: contain;
 }
-#installSheet::backdrop { background: rgb(5 10 21 / 56%); }
+#installSheet::backdrop, #themeSheet::backdrop { background: rgb(8 7 11 / 55%); }
+.theme-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin: -8px -8px -8px 0;
+}
+.theme-head h2 { margin: 0; font-size: 19px; color: var(--bright); }
+.theme-head button {
+  min-height: 44px; padding: 0 9px; border: 0; cursor: pointer; color: var(--accent);
+  font-size: 15px; font-weight: 650; background: transparent;
+}
+.theme-head button:active { opacity: .7; }
+#themeOptions {
+  margin-top: 16px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+}
+.theme-option { position: relative; cursor: pointer; }
+.theme-option:first-child { grid-column: 1 / -1; }
+.theme-option input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.theme-tile {
+  display: block; overflow: hidden; border-radius: 13px;
+  border: 1px solid var(--border); background: var(--surface);
+}
+.theme-option input:checked + .theme-tile {
+  border-color: var(--accent); outline: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+}
+.theme-option input:focus-visible + .theme-tile { outline: 2px solid var(--text); outline-offset: 3px; }
+.theme-label {
+  padding: 8px 10px; min-height: 39px; display: flex; gap: 6px; align-items: center;
+  font-size: 14px; font-weight: 600;
+}
+.theme-label::after {
+  content: ""; margin-left: auto; width: 16px; height: 16px; flex: none;
+  border: 1.5px solid var(--dim); border-radius: 50%;
+}
+.theme-option input:checked + .theme-tile .theme-label::after {
+  border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--surface);
+}
+.theme-option:first-child .theme-label { min-height: 46px; }
+.theme-preview {
+  display: block; width: 100%; height: 64px; padding: 0 10px;
+  background: var(--bg); border-bottom: 1px solid var(--border);
+}
+@media (max-height: 590px) {
+  .theme-preview { height: 38px; }
+  #themeOptions { gap: 8px; }
+}
+@media (min-width: 500px) and (max-height: 480px) {
+  #themeSheet { width: min(520px, calc(100vw - 32px)); padding: 14px; }
+  #themeOptions { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px; }
+  .theme-preview { height: 32px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .theme-tile { transition: transform 120ms var(--ease-out); }
+  .theme-option:active .theme-tile { transform: scale(.97); }
+}
 .install-head { display: flex; align-items: center; gap: 12px; }
 .install-head img, .empty-state img { border-radius: 22%; }
 .install-head h2 { margin: 0; font-size: 19px; line-height: 1.25; color: var(--bright); }
@@ -1563,10 +1697,6 @@ html.kb-compact .composer { padding-block: 4px; }
   .composer-bar .action-label { display: none; }
   .icon-btn { min-width: 40px; }
 }
-@media (prefers-color-scheme: light) {
-  .send-btn, .opt-btn.primary, .badge-dot, .pill.needs_input, .sess-state.needs_input,
-}
-
 @media (prefers-reduced-motion: reduce) {
   .topbar.working::after, .turn.active.running::before,
   .dot.run::after, .live-dot::after, .host-dot.connecting, .spinner,
@@ -1697,6 +1827,36 @@ html.kb-open .drawer.searching .drawer-foot,
 html.kb-open .drawer.searching #machineFilters { display: none; }
 
 </style>
+<script>
+// Set the page and browser chrome before the first paint, even on offline launches.
+const mobileTheme = (() => {
+  const key = 'dxh_mobile_theme_v1';
+  const names = new Map([
+    ['system', 'Follow device'], ['midnight', 'Midnight'], ['daylight', 'Daylight'],
+    ['ember', 'Ember'], ['paper', 'Paper'], ['emerald', 'Emerald'], ['plum', 'Plum'],
+  ]);
+  const light = matchMedia('(prefers-color-scheme: light)');
+  const root = document.documentElement;
+  const chromeColor = document.querySelector('meta[name="theme-color"]');
+  let choice = 'system';
+  function apply(value) {
+    choice = names.has(value) ? value : 'system';
+    root.dataset.theme = choice === 'system' ? (light.matches ? 'daylight' : 'midnight') : choice;
+    chromeColor.content = getComputedStyle(root).getPropertyValue('--surface').trim();
+  }
+  let saved;
+  try { saved = localStorage.getItem(key); } catch (_) {}
+  apply(saved);
+  light.addEventListener('change', () => { if (choice === 'system') apply(choice); });
+  return {
+    names, get choice() { return choice; },
+    select(value) {
+      apply(value);
+      try { localStorage.setItem(key, choice); } catch (_) {}
+    },
+  };
+})();
+</script>
 </head>
 <body>
 <div class="app">
@@ -1713,7 +1873,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
       <div class="sub-row">
         <span class="sess-state" id="sessState" style="display:none"></span>
         <span class="sub-harness" id="sessHarness" style="display:none"></span>
-        <span class="sub-meta" id="sessSub">dxh remote control</span>
+        <span class="sub-meta" id="sessSub">DXH remote control</span>
       </div>
     </div>
     <button class="icon-btn" id="btnNotesTop" title="Notes &amp; Parked" aria-label="Notes &amp; Parked">
@@ -1753,7 +1913,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
       <div class="timeline" id="timeline">
         <div class="timeline-inner" id="timelineInner">
           <div class="empty-state">
-            <h2>◈ dxh remote</h2>
+            <img src="/icons/icon.svg?v=4" width="64" height="64" alt=""><h2>DXH remote</h2>
             <p>Connecting to your local dxh instance…</p>
           </div>
         </div>
@@ -1808,7 +1968,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 <aside class="drawer" id="drawer">
   <div class="drawer-head">
     <button class="drawer-brand-col" type="button" id="drawerHostCard" title="Switch host or check status">
-      <span class="brand"><img src="/icons/icon.svg?v=3" width="21" height="21" alt="">Sessions</span>
+      <span class="brand"><img src="/icons/icon.svg?v=4" width="21" height="21" alt="">Sessions</span>
       <span class="drawer-current">
         <span class="host-dot" id="drawerHostDot" aria-hidden="true"></span>
         <span id="hostLabel">No host</span>
@@ -1840,12 +2000,16 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
     <button class="drawer-foot-btn" id="btnDrawerNotes" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg> Notes</button>
     <button class="drawer-foot-btn" id="btnDrawerUsage" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M5 15v-4m7 4V4m7 11V8"/></svg> Usage</button>
     <button class="drawer-foot-btn" id="btnSwitchHost" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h18l-5-5M21 16H3l5 5"/></svg> Hosts</button>
+    <button class="drawer-foot-btn" id="btnDrawerTheme" type="button" aria-haspopup="dialog" aria-controls="themeSheet"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 1 10-10c0 3-2 4-5 4h-1a2 2 0 0 0-1.6 3.2A1.8 1.8 0 0 1 13 22Z"/><path stroke-width="3" d="M7 10h.01M12 7h.01M17 10h.01"/></svg> Theme</button>
     <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" aria-haspopup="dialog" aria-controls="installSheet" style="display:none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8M10 18h4M18 2v6m-3-3h6"/></svg><span id="installLabel">Install</span></button>
   </div>
 </aside>
 
 <section class="sheet" id="controlsSheet">
-  <h3>Session Controls</h3>
+  <div class="theme-head">
+    <h3>Session Controls</h3>
+    <button id="btnControlsTheme" type="button" aria-haspopup="dialog" aria-controls="themeSheet">Theme</button>
+  </div>
   <div class="field">
     <label>Switch Harness</label>
     <div class="seg-row" id="harnessSeg">
@@ -1961,9 +2125,25 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
   </details>
 </section>
 
+<dialog id="themeSheet" aria-labelledby="themeTitle">
+  <form method="dialog" class="theme-head"><h2 id="themeTitle">Theme</h2><button>Done</button></form>
+  <div id="themeOptions" role="radiogroup" aria-labelledby="themeTitle"></div>
+  <template id="themePreview">
+    <svg class="theme-preview" viewBox="0 0 128 64" aria-hidden="true">
+      <rect x="2" y="10" width="124" height="19" rx="6" fill="var(--user-bg)"/>
+      <rect x="10" y="17" width="34" height="5" rx="2.5" fill="var(--accent)"/>
+      <rect x="49" y="17" width="54" height="5" rx="2.5" fill="var(--text)" opacity=".72"/>
+      <circle cx="7" cy="40" r="3.5" fill="var(--codex)"/>
+      <rect x="16" y="38" width="80" height="4" rx="2" fill="var(--text)"/>
+      <rect x="16" y="48" width="31" height="4" rx="2" fill="var(--cmd)"/>
+      <rect x="51" y="48" width="21" height="4" rx="2" fill="var(--muted)"/>
+    </svg>
+  </template>
+</dialog>
+
 <dialog id="installSheet" aria-labelledby="installTitle" aria-describedby="installStatus">
   <div class="install-head">
-    <img src="/icons/icon-192.png?v=3" alt="" width="58" height="58">
+    <img src="/icons/icon-192.png?v=4" alt="" width="58" height="58">
     <div><h2 id="installTitle">Install DXH</h2><small>Remote sessions</small></div>
     <button class="icon-btn" type="button" aria-label="Close" id="closeInstall">×</button>
   </div>
@@ -2513,6 +2693,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
     { name: 'sessions', args: '', desc: 'Open Sessions drawer', needsArgs: false },
     { name: 'usage', args: '', desc: 'Show 5h & weekly usage limits', needsArgs: false },
     { name: 'controls', args: '', desc: 'Open Session Controls', needsArgs: false },
+    { name: 'theme', args: '[name]', desc: 'Change the theme on this device', needsArgs: false },
     { name: 'refresh', args: '', desc: 'Refresh sessions from host', needsArgs: false },
     { name: 'stop', args: '', desc: 'Cancel the running turn', needsArgs: false },
     { name: 'kill', args: '', desc: 'Kill & archive current session', needsArgs: false },
@@ -3570,7 +3751,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
     if (!tunnelId || !secret) {
       setBanner('', false);
       updateHostUI();
-      $('sessTitle').textContent = 'dxh remote';
+      $('sessTitle').textContent = 'DXH remote';
       $('sessSub').textContent = workspaceKey ? 'Workspace' : 'Scan or paste a dxh link';
       renderTimeline();
       return;
@@ -4804,7 +4985,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
             $('btnWorkspaceHosts').onclick = openConnectSheet;
             return;
           }
-          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=3" width="64" height="64" alt=""><h2>DXH remote</h2><p>Run <code>/remote-control</code> in your local <code>dxh</code> TUI, then scan the QR code or paste the link below.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
+          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=4" width="64" height="64" alt=""><h2>DXH remote</h2><p>Run <code>/remote-control</code> in your local <code>dxh</code> TUI, then scan the QR code or paste the link below.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
           const scanBtn = $('btnEmptyScan');
           if (scanBtn) scanBtn.onclick = () => openQRScanner();
           const btn = $('btnEmptyConnect');
@@ -4814,7 +4995,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
       }
       if (state.renderedSignature !== 'empty:' + state.sessions.length) {
         state.renderedSignature = 'empty:' + state.sessions.length;
-        elTimelineInner.innerHTML = `<div class="empty-state"><h2>◈ dxh remote</h2><p>${state.sessions.length ? 'Pick a session from ☰ or tap ＋ to start one.' : 'No active sessions yet. Tap ＋ to start one.'}</p></div>`;
+        elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=4" width="64" height="64" alt=""><h2>DXH remote</h2><p>${state.sessions.length ? 'Pick a session from ☰ or tap ＋ to start one.' : 'No active sessions yet. Tap ＋ to start one.'}</p></div>`;
       }
       return;
     }
@@ -5077,11 +5258,11 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
     if (!t) {
       if (topbar) topbar.classList.remove('working');
       if (!tunnelId || !secret) {
-        $('sessTitle').textContent = 'dxh remote';
+        $('sessTitle').textContent = 'DXH remote';
         $('sessSub').textContent = workspaceKey ? 'Workspace' : 'Scan or paste a dxh link';
       } else {
         $('sessTitle').textContent = state.connected ? 'Select a session' : (state.revoked ? 'Disconnected' : 'Connecting…');
-        $('sessSub').textContent = state.hostName ? `${state.hostName} · ${state.sessions.length} sessions` : 'dxh remote control';
+        $('sessSub').textContent = state.hostName ? `${state.hostName} · ${state.sessions.length} sessions` : 'DXH remote control';
       }
       $('sessHarness').style.display = 'none';
       $('sessState').style.display = 'none';
@@ -5976,7 +6157,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
     const trimmed = elInput.value.trim();
     const hasText = trimmed.length > 0;
     const hasImages = state.pendingImages.length > 0;
-    const isLocalCmd = !hasImages && /^\/(help|sessions|controls|host|scan|reload|new|sticky|unread|note|park|refresh)\b/i.test(trimmed);
+    const isLocalCmd = !hasImages && /^\/(help|sessions|controls|theme|host|scan|reload|new|sticky|unread|note|park|refresh)\b/i.test(trimmed);
     const onlineTask = state.connected && state.hostOnline && !!state.task;
     $('btnDismissQuestion').style.display = onlineTask && state.task.needs_reply ? '' : 'none';
     elSend.disabled = !((onlineTask && (hasText || hasImages)) || isLocalCmd);
@@ -7116,6 +7297,18 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
           clearComposerInput();
           openControls();
           return;
+        case 'theme': {
+          clearComposerInput();
+          const name = arg.toLowerCase();
+          if (mobileTheme.names.has(name)) {
+            mobileTheme.select(name);
+            showToast('Theme · ' + mobileTheme.names.get(name));
+          } else {
+            elInput.blur();
+            openThemePicker();
+          }
+          return;
+        }
         case 'host':
           clearComposerInput();
           openConnectSheet();
@@ -7511,6 +7704,27 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
       showToast('Long-press the box to paste');
     }
   };
+  const themeOptions = $('themeOptions');
+  for (const [value, name] of mobileTheme.names) {
+    const label = document.createElement('label');
+    label.className = 'theme-option';
+    label.innerHTML = `<input type="radio" name="theme" value="${value}">
+      <span class="theme-tile"><span class="theme-label">${name}</span></span>`;
+    if (value !== 'system') {
+      const preview = $('themePreview').content.firstElementChild.cloneNode(true);
+      preview.dataset.theme = value;
+      label.querySelector('.theme-tile').prepend(preview);
+    }
+    themeOptions.append(label);
+  }
+  function openThemePicker() {
+    const selected = themeOptions.querySelector(`input[value="${mobileTheme.choice}"]`);
+    selected.checked = true;
+    $('themeSheet').showModal();
+    selected.focus();
+  }
+  themeOptions.onchange = event => mobileTheme.select(event.target.value);
+  $('btnDrawerTheme').onclick = $('btnControlsTheme').onclick = openThemePicker;
   $('btnInstallApp').onclick = () => {
     updateInstallButton();
     $('installSheet').showModal();

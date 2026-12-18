@@ -1845,10 +1845,10 @@ func TestBrandHeaderAndInteractiveQuestionDrawer(t *testing.T) {
 	m := NewModel(mgr)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 
-	// 1. Catalog header renders distinct "◈ DXH v<version>" brand mark.
+	// 1. Catalog header renders distinct "❯ DXH v<version>" brand mark.
 	catView := m.View()
 	assertLayoutFits(t, "catalog-brand-100x30", catView, 100, 30)
-	wantBrand := "◈ DXH v" + strings.TrimPrefix(core.Version, "v")
+	wantBrand := "❯ DXH v" + strings.TrimPrefix(core.Version, "v")
 	if !strings.Contains(stripANSI(catView), wantBrand) {
 		t.Fatalf("expected catalog header to show %q brand, got:\n%s", wantBrand, stripANSI(catView))
 	}
@@ -1867,12 +1867,12 @@ func TestBrandHeaderAndInteractiveQuestionDrawer(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	// 2. Chat header renders "◈ DXH" and bottom question drawer fits cleanly with wrapped option text.
+	// 2. Chat header renders "❯ DXH" and bottom question drawer fits cleanly with wrapped option text.
 	chatView := m.View()
 	assertLayoutFits(t, "chat-question-drawer-100x30", chatView, 100, 30)
 	plainChat := stripANSI(chatView)
-	if !strings.Contains(plainChat, "◈ DXH") {
-		t.Fatalf("expected chat header to show ◈ DXH brand, got:\n%s", plainChat)
+	if !strings.Contains(plainChat, "❯ DXH") {
+		t.Fatalf("expected chat header to show ❯ DXH brand, got:\n%s", plainChat)
 	}
 	if !strings.Contains(plainChat, "Question 1/2 · Header style") || !strings.Contains(plainChat, "Or type a custom answer…") {
 		t.Fatalf("expected interactive question drawer and composer hint, got:\n%s", plainChat)
@@ -2425,7 +2425,7 @@ func TestBtwSideQuestionNonBlockingEphemeralDrawer(t *testing.T) {
 	// Loading view renders cleanly and fits terminal dimensions.
 	loadingView := m.View()
 	assertLayoutFits(t, "chat-btw-loading-100x28", loadingView, 100, 28)
-	if !strings.Contains(stripANSI(loadingView), "◈ /btw") || !strings.Contains(stripANSI(loadingView), "thinking…") {
+	if !strings.Contains(stripANSI(loadingView), "❯ /btw") || !strings.Contains(stripANSI(loadingView), "thinking…") {
 		t.Fatalf("expected /btw loading drawer:\n%s", stripANSI(loadingView))
 	}
 
