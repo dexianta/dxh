@@ -308,6 +308,17 @@ func TestBlackHoleDrawIsPure(t *testing.T) {
 	}
 }
 
+// Measure flicker in the disk's own frame. Moving the entire lens by even a
+// single dot changes most braille cells without changing the gas at all.
+func bhDiskFrame(mo *Motion, field bhView) *dotCanvas {
+	v := field.lens()
+	c := newDotCanvas(v.w, v.h)
+	st := mo.state(SceneHole)
+	_, k, f := bhCamera(mo.hole.camNow(st))
+	mo.hole.drawDisk(c, v, int(v.cx), int(v.cy), st, mo.Tick, k, f)
+	return c
+}
+
 // The disk turns calmly: idle, a small share of lit cells change from tick to tick; typing,
 // more, but never a shimmer.
 func TestBlackHoleMovesCalmly(t *testing.T) {
@@ -326,12 +337,13 @@ func bhCheckCalm(t *testing.T, an spaceAnchor, seed uint32) {
 		mo := Motion{Pos: 300, Drift: 20, Seed: seed}
 		mo.Vel = tc.vel
 		mo.Step(SceneHole, true)
-		prev, _ := mo.Frame(SceneHole, 180, 56, an, nil)
+		field := bhViewFor(newDotCanvas(360, 224), an)
+		prev := bhDiskFrame(&mo, field).cells()
 		var flips, lit float64
 		for k := 0; k < 15; k++ {
 			mo.Vel = tc.vel
 			mo.Step(SceneHole, true)
-			cells, _ := mo.Frame(SceneHole, 180, 56, an, nil)
+			cells := bhDiskFrame(&mo, field).cells()
 			for j := range cells {
 				if cells[j].Bits != 0 || prev[j].Bits != 0 {
 					lit++
@@ -430,13 +442,13 @@ func bhCheckEnter(t *testing.T, an spaceAnchor, seed uint32, pos float64) {
 	mo := Motion{Pos: pos, Seed: seed}
 	mo.Step(SceneHole, true)
 	mo.Send(SceneHole, true)
-	v := bhViewFor(newDotCanvas(368, 176), an)
+	field := bhViewFor(newDotCanvas(368, 176), an)
+	v := field.lens()
 	var prev *dotCanvas
 	worst := 0.0
 	for age := 0; age < bhFlareLife+2; age++ {
 		mo.Step(SceneHole, true)
-		c := newDotCanvas(368, 176)
-		mo.hole.draw(c, an, mo.state(SceneHole), mo.Tick)
+		c := bhDiskFrame(&mo, field)
 		flare := 0
 		for i, m := range c.mat {
 			if c.ink[i] != 0 && (m == matBHFlare || m == matBHWhite) {
@@ -586,8 +598,8 @@ func TestBlackHoleLongReplay(t *testing.T) {
 	}
 }
 
-// At its opening inclination the camera draws exactly what the fixed camera of v0.2.48 drew.
-func TestBlackHoleOpeningViewIsUnchanged(t *testing.T) {
+// Pin the compact opening frame and the original inclination and roll.
+func TestBlackHoleOpeningView(t *testing.T) {
 	k := bhGridK(bhHomeDeg)
 	if bhGridRad(k) != bhIncl || bhGridRoll(k) != bhRoll {
 		t.Fatalf("grid %d: i=%v roll=%v", k, bhGridRad(k), bhGridRoll(k))
@@ -596,7 +608,7 @@ func TestBlackHoleOpeningViewIsUnchanged(t *testing.T) {
 		cols, rows int
 		an         spaceAnchor
 		want       uint64
-	}{{120, 40, CenteredAnchor(120, 40), 0x89acb44eb3e6836c}, {184, 44, proseAnchor(184, 2, 42), 0xdfd6c82f9545f0f7}} {
+	}{{120, 40, CenteredAnchor(120, 40), 0xfdf93bdfb6cfb5cb}, {184, 44, proseAnchor(184, 2, 42), 0x3997af614ebd86b8}} {
 		var s holeScene
 		c := newDotCanvas(tc.cols*2, tc.rows*4)
 		s.drawAt(c, tc.an, ambientState{pos: 120, drift: 40, vel: 1.5}, 0, k, 0)
@@ -635,7 +647,7 @@ func TestBlackHoleSpotShowsAtOnceInTheArcs(t *testing.T) {
 	for _, sz := range bhShotSizes() {
 		v := bhViewFor(newDotCanvas(sz.cols*2, sz.rows*4), sz.an)
 		for _, deg := range []float64{84.5, 96.5} {
-			m := bhBuild(v, bhGridK(deg))
+			m := bhBuild(v.lens(), bhGridK(deg))
 			for _, seed := range varietySeeds {
 				for ev := 0; ev < 12; ev++ {
 					st := ambientState{seed: seed, eventPos: float64(37 * ev)}
@@ -660,7 +672,8 @@ func TestBlackHoleSpotShowsAtOnceInTheArcs(t *testing.T) {
 								under++
 							}
 						}
-						if min(arc, under) >= 30 {
+						// Lit area scales with the square of the linear size.
+						if min(arc, under) >= roundInt(30*bhScale*bhScale) {
 							first = age
 						}
 					}
@@ -861,12 +874,14 @@ func TestBlackHoleCameraLapTimes(t *testing.T) {
 	var ticks []time.Duration
 	var flips, lit float64
 	worstShare := 0.0
-	prev, _ := mo.Frame(SceneHole, 184, 44, an, nil)
+	field := bhViewFor(newDotCanvas(368, 176), an)
+	prev := bhDiskFrame(&mo, field).cells()
 	for k := 0; k < n; k++ {
 		t0 := time.Now()
 		mo.Step(SceneHole, true)
-		cells, _ := mo.Frame(SceneHole, 184, 44, an, nil)
+		mo.Frame(SceneHole, 184, 44, an, nil)
 		ticks = append(ticks, time.Since(t0))
+		cells := bhDiskFrame(&mo, field).cells()
 		var f, l float64
 		for j := range cells {
 			if cells[j].Bits != 0 || prev[j].Bits != 0 {
@@ -897,5 +912,110 @@ func TestBlackHoleCameraLapTimes(t *testing.T) {
 	// crops show no boiling), as typing flat out spins the disk.
 	if worstShare > 0.5 || flips/lit > 0.2 {
 		t.Fatalf("idle, %.0f%% of lit cells change a tick on average, %.0f%% at worst", 100*flips/lit, 100*worstShare)
+	}
+}
+
+// A sliding lens must stay inside the open column and never invalidate a
+// pre-traced map just because the centre has shifted by a dot.
+func TestBlackHoleDrift(t *testing.T) {
+	for _, sz := range bhShotSizes() {
+		c := newDotCanvas(sz.cols*2, sz.rows*4)
+		field := bhViewFor(c, sz.an)
+		fit := math.Min(float64(field.w)/(2*bhHalfW*bhStretch), float64(field.h)/(2*bhHalfH))
+		if field.s > 0.4*fit || field.s < 1 {
+			t.Fatalf("%s: wrong lens scale %.2f (full size %.2f)", sz.name, field.s, fit)
+		}
+		for _, seed := range varietySeeds {
+			st := ambientState{seed: seed}
+			prev := field.move(st, 0)
+			start := prev
+			var dx, dy float64
+			for i := 1; i <= 900; i++ {
+				v := field.move(st, float64(i)/2)
+				if math.Abs(v.cx-prev.cx) > 1 || math.Abs(v.cy-prev.cy) > 1 {
+					t.Fatalf("%s: drift jumped at half-tick %d", sz.name, i)
+				}
+				// Even at mid-sweep, cross at most a tenth of the field in 4.8 s.
+				if i%80 == 0 {
+					if math.Abs(v.cx-start.cx) > float64(field.w)/10 || math.Abs(v.cy-start.cy) > float64(field.h)/10 {
+						t.Fatalf("%s: drift too fast at half-tick %d", sz.name, i)
+					}
+					start = v
+				}
+				dx = math.Max(dx, math.Abs(v.cx-field.cx))
+				dy = math.Max(dy, math.Abs(v.cy-field.cy))
+				prev = v
+			}
+			if dx < 4 || dy < 10 || dx+bhHalfW*bhStretch*field.s > float64(field.w)/2 || dy+bhHalfH*field.s > float64(field.h)/2 {
+				t.Fatalf("%s: unexpected drift limits %.1f, %.1f", sz.name, dx, dy)
+			}
+		}
+		var scene holeScene
+		scene.draw(c, sz.an, ambientState{}, 0)
+		initial := scene.traced
+		for tick := 1; tick <= 100; tick += 5 {
+			clear(c.ink)
+			clear(c.mat)
+			scene.draw(c, sz.an, ambientState{}, tick)
+			v := field.move(ambientState{}, float64(tick))
+			if c.at(int(v.cx), int(v.cy-3*v.s)) != inkNone {
+				t.Fatalf("%s: shadow lost at tick %d", sz.name, tick)
+			}
+		}
+		if scene.traced != initial {
+			t.Fatalf("%s: translation retraced %d rows", sz.name, scene.traced-initial)
+		}
+	}
+}
+
+func TestBlackHoleCaptures(t *testing.T) {
+	c := newDotCanvas(240, 160)
+	field := bhViewFor(c, CenteredAnchor(120, 40))
+	kinds := map[int]bool{}
+	for slot := 0; slot < 12; slot++ {
+		st := ambientState{}
+		p, ok := field.visitor(st, float64(slot*bhSlot+40))
+		if !ok {
+			t.Fatalf("missing pass %d", slot)
+		}
+		kinds[p.kind] = true
+		if _, ok := field.visitor(st, p.start-1); ok {
+			t.Fatal("no quiet interval before approach")
+		}
+		if _, ok := field.visitor(st, p.start+p.duration+bhTail+0.1); ok {
+			t.Fatal("tail outlived capture")
+		}
+		previous := math.Inf(1)
+		for step := 0; step <= 20; step++ {
+			u := float64(step) / 20
+			now := p.start + u*p.duration
+			v := field.move(st, now)
+			x, y := p.point(v, u)
+			r := math.Hypot((x-v.cx)/bhStretch, y-v.cy)
+			if r >= previous || (step == 20 && math.Abs(r-bhBc*v.s) > 1e-8) {
+				t.Fatalf("pass %d: radius %.3f at %.2f", slot, r, u)
+			}
+			previous = r
+			clear(c.ink)
+			field.drawPass(c, v, st, now)
+			n := 0
+			for k, ink := range c.ink {
+				if ink == inkNone {
+					continue
+				}
+				n++
+				dx := float64(k%c.w) + 0.5 - v.cx
+				dy := float64(k/c.w) + 0.5 - v.cy
+				if math.Hypot(dx/bhStretch, dy) < bhBc*v.s {
+					t.Fatalf("pass %d: fragment inside the shadow", slot)
+				}
+			}
+			if step == 0 && n != 0 || step == 10 && n < 8 || step == 20 && n == 0 {
+				t.Fatalf("pass %d: %d visible dots at %.2f", slot, n, u)
+			}
+		}
+	}
+	if len(kinds) != 3 {
+		t.Fatalf("only saw %d kinds of visitor", len(kinds))
 	}
 }

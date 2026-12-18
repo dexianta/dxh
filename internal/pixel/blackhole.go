@@ -7,10 +7,12 @@ import (
 )
 
 // ---------------------------------------------------------------------------------------
-// /pixel blackhole: a Schwarzschild black hole with a thin, hot accretion disk — ray-traced, not
-// drawn. It opens seen almost edge-on and rolled a few degrees, and the camera slowly tilts up to
-// nearly face-on and back, and dips just below the disk's plane (blackhole_camera.go). Every dot of the screen sends a
-// light ray back towards the hole (blackhole_lens.go) and shows what it meets first:
+// /pixel blackhole shows a Schwarzschild black hole with a thin, hot accretion disk.
+// The lens drifts against the stars, drawing the occasional passing object into a spiral
+// (blackhole_pass.go). It opens almost edge-on and rolled a few degrees. The camera slowly
+// tilts up to nearly face-on and back, dipping just below the disk (blackhole_camera.go).
+// Each dot of the lens sends a light ray back towards the hole (blackhole_lens.go) and
+// shows what it meets first:
 //
 //   - the disk's near side, crossing in front of the shadow as a thin streaky band;
 //   - the disk's far side, which you could not see in flat space: its light is bent up over
@@ -71,6 +73,7 @@ const (
 	bhIncl      = 84.5 * math.Pi / 180 // the opening inclination (90° is exactly edge-on)
 	bhRoll      = -6 * math.Pi / 180   // the opening roll (clockwise)
 	bhStretch   = 1.15                 // a dot is a little narrower than it is tall
+	bhScale     = 0.34                 // fraction of the full-frame view
 	bhHalfW     = 10.0                 // half-width (M) of the bright inner arcs that must fit the open area
 	bhHalfH     = 12.5                 // half-height (M) of the whole shape: arc, band, under-band
 	bhIdleRate  = 9.2                  // M of disk time per unit of idle drift
@@ -83,7 +86,7 @@ const (
 )
 
 const (
-	holeToast = "✦ event horizon · a ray-traced black hole, the camera slowly tilting round it — typing runs time faster · Enter lights a hot spot"
+	holeToast = "✦ event horizon · a drifting black hole catches passing objects · typing speeds up the disk · Enter lights a hot spot"
 )
 
 // bhView is where the hole sits on a canvas and how big it is drawn.
@@ -93,22 +96,41 @@ type bhView struct {
 	s      float64 // dots per M, vertically
 }
 
-// bhViewFor places the hole: in the TUI, at the middle of the open column beside the prose,
-// scaled so the arcs fit its width and the whole shape its height (the disk itself sweeps on,
-// behind the chat); elsewhere centred.
+// Keep the shadow and the bright inner arcs in the open column beside the prose.
+// On narrow terminals use the whole chat, just as the standalone gallery does.
 func bhViewFor(c *dotCanvas, an spaceAnchor) bhView {
 	w, h := float64(c.w), float64(c.h)
+	cx, half := w/2, w/2
 	top, bottom := an.chatTop, math.Min(an.chatBottom, h)
-	openH := an.bottom - an.top
-	var cx, cy, s float64
-	if an.r >= 30 && openH >= 40 && an.cx > w*0.55 {
-		s = math.Min(an.r/(bhHalfW*bhStretch), openH/(2*bhHalfH))
-		cx, cy = an.cx, an.top+openH*0.5+float64(0.7*s)
-	} else {
-		s = math.Min(w/2/(bhHalfW*bhStretch), (bottom-top)/(2*bhHalfH))
-		cx, cy = w/2, (top+bottom)/2+float64(0.7*s)
+	if an.r >= 30 && an.bottom-an.top >= 40 && an.cx > w*0.55 {
+		cx, half = an.cx, an.r
+		top, bottom = an.top, math.Min(an.bottom, h)
 	}
-	return bhView{w: c.w, h: c.h, cx: math.Round(cx), cy: math.Round(cy), s: math.Max(s, 1)}
+	fit := math.Min(half/(bhHalfW*bhStretch), (bottom-top)/(2*bhHalfH))
+	// A third of the original linear scale. Keep a legible ring on small
+	// terminals and leave room for a flight path on very large displays.
+	scale := clampF(float64(fit*bhScale), 1, 3.2)
+	return bhView{w: roundInt(2 * half), h: roundInt(bottom - top), cx: cx, cy: (top + bottom) / 2, s: scale}
+}
+
+// At 120 ms per tick the lens takes a minute to drift from left to right
+// and 45 seconds from top to bottom. Only the final translation is rounded.
+func (v bhView) move(st ambientState, now float64) bhView {
+	const xPeriod, yPeriod = 1000, 750
+	rx := math.Max(0, float64(v.w)/2-18*bhStretch*v.s)
+	ry := math.Max(0, float64(v.h)/2-17*v.s)
+	x := math.Sin(float64(now*(2*math.Pi/xPeriod)) + float64(st.vary(9120, 0)*math.Pi))
+	y := math.Sin(float64(now*(2*math.Pi/yPeriod)) + float64(st.vary(9121, 0)*math.Pi))
+	v.cx = math.Round(v.cx + float64(0.74*rx*x))
+	v.cy = math.Round(v.cy + float64(0.68*ry*y))
+	return v
+}
+
+// Keep each lens in its own coordinates. Beyond 30 M even the outer edge
+// of the disk is out of sight. Only the background stars remain there.
+func (v bhView) lens() bhView {
+	x, y := math.Ceil(30*bhStretch*v.s), math.Ceil(30*v.s)
+	return bhView{w: int(2 * x), h: int(2 * y), cx: x, cy: y, s: v.s}
 }
 
 // bhMap is the lensing map for one view and camera inclination: for every dot that sees the
@@ -121,7 +143,7 @@ type bhMap struct {
 	s, gamma, ringW float64 // ringW: how far out from b_c light that went round the hole counts as the photon ring; dots per M at this inclination (the camera backs off as it climbs) and the exposure
 	next            int     // rows traced so far
 	used            int     // when the memo last handed it out
-	at              []int32 // per dot: an entry below, or bhNothing / bhStarFar / bhStarMid
+	at              []int32 // per dot: a disk entry below, bhNothing (shadow), or bhSky
 	// disk entries
 	ord  []int8    // image order: 0 direct, 1 once round, 2 twice
 	r    []float64 // radius on the disk (M)
@@ -140,8 +162,7 @@ type bhMap struct {
 // What a dot sees when it misses the disk.
 const (
 	bhNothing int32 = -1
-	bhStarFar int32 = -2
-	bhStarMid int32 = -3
+	bhSky     int32 = -2
 )
 
 // holeScene remembers the lensing maps (a memo: each view and inclination is traced once, most
@@ -287,7 +308,21 @@ func (s *holeScene) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int
 
 // drawAt draws the frame with the camera f of the way from map k to map k+1.
 func (s *holeScene) drawAt(c *dotCanvas, an spaceAnchor, st ambientState, tick, k int, f float64) {
-	v := bhViewFor(c, an)
+	now := float64(tick) + st.part
+	field := bhViewFor(c, an)
+	v := field.move(st, now)
+	scale, _, _ := bhGridLook(v, k)
+	if f > 0 {
+		next, _, _ := bhGridLook(v, k+1)
+		scale = lerpF(scale, next, f)
+	}
+	v.s = scale
+	v.drawStars(c, st)
+	s.drawDisk(c, field.lens(), int(v.cx), int(v.cy), st, tick, k, f)
+	field.drawPass(c, v, st, now)
+}
+
+func (s *holeScene) drawDisk(c *dotCanvas, v bhView, cx, cy int, st ambientState, tick, k int, f float64) {
 	s.view, s.seen = v, true
 	a := s.lensAt(v, k)
 	b := a
@@ -312,15 +347,20 @@ func (s *holeScene) drawAt(c *dotCanvas, an spaceAnchor, st ambientState, tick, 
 	// Each showing's gas has its own clumps and streaks (the same at seed 0).
 	streakSalt, alongSalt := st.mix(7177), st.mix(7178)
 	spots := s.spots(st, tick)
-	for k := range a.at {
-		g, e := bhGasAt(a, b, k, f)
-		if e < 0 {
-			switch e {
-			case bhStarFar:
-				c.ink[k], c.mat[k] = inkFar, matBHStarDim
-			case bhStarMid:
-				c.ink[k], c.mat[k] = inkMid, matBHStar
-			}
+	ox, oy := cx-int(v.cx), cy-int(v.cy)
+	for d := range a.at {
+		x, y := ox+d%v.w, oy+d/v.w
+		if x < 0 || y < 0 || x >= c.w || y >= c.h {
+			continue
+		}
+		g, e := bhGasAt(a, b, d, f)
+		if e == bhSky {
+			continue
+		}
+		k := y*c.w + x
+		// The shadow and even the dark lanes of the opaque disk hide stars.
+		c.ink[k], c.mat[k] = inkNone, matNone
+		if e == bhNothing {
 			continue
 		}
 		hot, warm := 0.0, 0.0
@@ -563,7 +603,7 @@ func (m *bhMap) buildRows(n int) int {
 			k := int32(y*v.w + x)
 			m.at[k] = bhNothing
 			if b > bhRout*1.25 {
-				m.addStar(k, b, a, be)
+				m.at[k] = bhSky
 				continue
 			}
 			h, ok := bhTraceRay(a, be, si, ci)
@@ -586,7 +626,7 @@ func (m *bhMap) buildRows(n int) int {
 			}
 			if !ok {
 				if b > bhBc {
-					m.addStar(k, b, a, be)
+					m.at[k] = bhSky
 				}
 				continue
 			}
@@ -630,30 +670,48 @@ func (m *bhMap) addDisk(k int32, h bhHit) {
 	m.nth = append(m.nth, bhStreakPeriod(rcF))
 }
 
-// addStar decides whether dot k shows a background star: the ray's direction out at infinity
-// (bent by the hole) is looked up in a fixed, sparse star field behind it.
-func (m *bhMap) addStar(k int32, b, a, be float64) {
-	defl := bhEscape(b) - math.Pi // how far the ray was bent
-	if math.IsInf(defl, 1) {
-		return
+// Stars stay fixed on the sky as the lens moves. Invert the same 18 M
+// source-plane projection for the handful of stars instead of re-tracing
+// the whole screen. A nearby star can have a second image across the hole.
+func (v bhView) drawStars(c *dotCanvas, st ambientState) {
+	salt := st.mix(7401)
+	for i := 0; i < c.w*c.h/600; i++ {
+		x := float64(hash01(i, salt)*float64(c.w)) - v.cx
+		y := float64(hash01(i, salt+1)*float64(c.h)) - v.cy
+		r := math.Hypot(x/bhStretch, y) / v.s
+		if r == 0 {
+			continue
+		}
+		paint := func(scale float64, bright bool) {
+			ink, mat := inkFar, matBHStarDim
+			if bright {
+				ink, mat = inkMid, matBHStar
+			}
+			c.use(mat)
+			c.set(int(math.Floor(v.cx+float64(x*scale))), int(math.Floor(v.cy+float64(y*scale))), ink)
+		}
+		paint(bhStarRadius(r)/r, hash01(i, salt+2) < 0.19)
+		if r < 24 {
+			paint(-bhStarRadius(-r)/r, false)
+		}
 	}
-	const lensDist = 18.0 // M: sets the stars' Einstein ring, √(4·18) ≈ 8.5 M
-	src := (b - float64(lensDist*defl)) / b
-	sx := float64(float64(a*src)*m.s) * bhStretch
-	sy := float64(be*src) * m.s
-	ix, iy := int(math.Floor(sx/1.3)), int(math.Floor(sy/1.3))
-	hv := hash01(ix*92821^iy*68917, 7401)
-	if hv > 0.0016 {
-		return
+}
+
+// b - 18·deflection(b) = r increases monotonically outside the shadow.
+func bhStarRadius(r float64) float64 {
+	if r > 40 {
+		return r + 72/r // weak-field deflection ≈ 4/b
 	}
-	ink := inkFar
-	if hv < 0.0003 {
-		ink = inkMid
+	lo, hi := bhBc, math.Max(0, r)+14
+	for range 12 {
+		b := (lo + hi) / 2
+		if b-18*(bhEscape(b)-math.Pi) < r {
+			lo = b
+		} else {
+			hi = b
+		}
 	}
-	m.at[k] = bhStarFar
-	if ink == inkMid {
-		m.at[k] = bhStarMid
-	}
+	return (lo + hi) / 2
 }
 
 // readout is the HUD figure: the hot spot while it's alight (its orbital speed and how many of

@@ -296,6 +296,11 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 	default:
 		drawWarpSky(c, mo.state(SceneWarp))
 	}
+	return c.cells(), nil // no current scene writes labels into the sky
+}
+
+func (c *dotCanvas) cells() []Cell {
+	cols, rows := c.w/2, c.h/4
 	cells := make([]Cell, cols*rows)
 	for row := 0; row < rows; row++ {
 		for col := 0; col < cols; col++ {
@@ -303,7 +308,7 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 			cells[row*cols+col] = Cell{Bits: uint8(bits), Ink: ink, Mat: mat}
 		}
 	}
-	return cells, nil // no current scene writes labels into the sky
+	return cells
 }
 
 // Animated reports scenes whose frame changes every tick even at rest (real-time flashes,
