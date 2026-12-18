@@ -9,9 +9,9 @@
 <meta name="apple-mobile-web-app-title" content="dxh">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="manifest" href="/manifest.webmanifest?v=2">
-<link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=2">
-<link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png?v=2">
+<link rel="manifest" href="/manifest.webmanifest?v=3">
+<link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=3">
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png?v=3">
 <title>dxh remote</title>
 <style>
 :root {
@@ -1808,7 +1808,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 <aside class="drawer" id="drawer">
   <div class="drawer-head">
     <button class="drawer-brand-col" type="button" id="drawerHostCard" title="Switch host or check status">
-      <span class="brand"><img src="/icons/icon.svg?v=2" width="21" height="21" alt="">Sessions</span>
+      <span class="brand"><img src="/icons/icon.svg?v=3" width="21" height="21" alt="">Sessions</span>
       <span class="drawer-current">
         <span class="host-dot" id="drawerHostDot" aria-hidden="true"></span>
         <span id="hostLabel">No host</span>
@@ -1963,7 +1963,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 
 <dialog id="installSheet" aria-labelledby="installTitle" aria-describedby="installStatus">
   <div class="install-head">
-    <img src="/icons/icon-192.png?v=2" alt="" width="58" height="58">
+    <img src="/icons/icon-192.png?v=3" alt="" width="58" height="58">
     <div><h2 id="installTitle">Install DXH</h2><small>Remote sessions</small></div>
     <button class="icon-btn" type="button" aria-label="Close" id="closeInstall">×</button>
   </div>
@@ -4804,7 +4804,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
             $('btnWorkspaceHosts').onclick = openConnectSheet;
             return;
           }
-          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=2" width="64" height="64" alt=""><h2>DXH remote</h2><p>Run <code>/remote-control</code> in your local <code>dxh</code> TUI, then scan the QR code or paste the link below.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
+          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=3" width="64" height="64" alt=""><h2>DXH remote</h2><p>Run <code>/remote-control</code> in your local <code>dxh</code> TUI, then scan the QR code or paste the link below.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
           const scanBtn = $('btnEmptyScan');
           if (scanBtn) scanBtn.onclick = () => openQRScanner();
           const btn = $('btnEmptyConnect');
