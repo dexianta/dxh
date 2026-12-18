@@ -1299,12 +1299,34 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 			return
 		}
 		a.markTaskSeen(tid)
+		var atts []core.Attachment
 		if len(msg.Attachments) > 0 {
-			atts, err := saveUploadedImages(msg.Attachments)
+			var err error
+			atts, err = saveUploadedImages(msg.Attachments)
 			if err != nil {
 				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
 				return
 			}
+		}
+		// Allow `/sub [harness] <prompt>` (or `/side ...`) from mobile to immediately spin off
+		// a parallel child sub-agent without touching or distracting the main thread.
+		if snap, ok := a.mgr.Snapshot(tid); ok {
+			if h, subPrompt, isSub := manager.ParseSubagentCommand(text, snap.Task.ActiveHarness); isSub {
+				if subPrompt == "" && len(atts) == 0 {
+					a.sendActionResult(clientID, msg.ReqID, false, "Usage: /sub [agy|codex|claude] <prompt>", tid, "")
+					return
+				}
+				child, err := a.mgr.SpawnSideSubagent(tid, h, subPrompt, atts)
+				if err != nil {
+					a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+					return
+				}
+				a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Started side sub-agent: "+child.Name)
+				a.sendFullState(clientID, tid)
+				return
+			}
+		}
+		if len(atts) > 0 {
 			if err := a.mgr.SendPromptWithAttachments(tid, text, atts); err != nil {
 				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
 				return

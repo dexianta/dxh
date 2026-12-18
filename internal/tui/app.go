@@ -4088,6 +4088,54 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case "ctrl+g":
+		m.resetPromptHistory()
+		txt := strings.TrimSpace(string(m.inputRunes))
+		if txt != "" || len(m.attachments) > 0 {
+			atts := append([]core.Attachment(nil), m.attachments...)
+			harness := snap.Task.ActiveHarness
+			prompt := txt
+			if h, p, ok := manager.ParseSubagentCommand(txt, harness); ok {
+				harness, prompt = h, p
+			}
+			if prompt == "" && len(atts) == 0 {
+				m.setToast("Usage: type a prompt and press Ctrl+G (or /sub <prompt>)")
+				return m, nil
+			}
+			if !discover.HarnessInstalled(harness) {
+				m.setErrorToast(harnessNotInstalledHint(harness, "pick another harness"))
+				return m, nil
+			}
+			m.inputRunes = nil
+			m.inputPos = 0
+			m.attachments = nil
+			m.slashCursor = 0
+			m.slashHidden = false
+			child, err := m.mgr.SpawnSideSubagent(m.activeTaskID, harness, prompt, atts)
+			if err != nil {
+				m.setErrorToast("Sub-agent error: " + err.Error())
+				return m, nil
+			}
+			m.setToastFor(fmt.Sprintf("⑂ Running in side sub-agent %q (%s) — watch in sub-agent dock", truncateDisplay(child.Name, 32), child.ActiveHarness), 5*time.Second)
+			return m, nil
+		}
+		if qTxt, qAtts, ok := m.mgr.PopQueuedPrompt(m.activeTaskID); ok {
+			harness := snap.Task.ActiveHarness
+			prompt := qTxt
+			if h, p, isSub := manager.ParseSubagentCommand(qTxt, harness); isSub && (p != "" || len(qAtts) > 0) {
+				harness, prompt = h, p
+			}
+			child, err := m.mgr.SpawnSideSubagent(m.activeTaskID, harness, prompt, qAtts)
+			if err != nil {
+				m.setErrorToast("Sub-agent error: " + err.Error())
+				return m, nil
+			}
+			m.setToastFor(fmt.Sprintf("⑂ Moved queued prompt to side sub-agent %q (%s)", truncateDisplay(child.Name, 32), child.ActiveHarness), 5*time.Second)
+			return m, nil
+		}
+		m.setToast("Type a prompt and press Ctrl+G (or /sub <prompt>) to run it in a side sub-agent")
+		return m, nil
+
 	case "ctrl+x":
 		if len(m.attachments) > 0 {
 			m.attachments = nil
@@ -4687,6 +4735,26 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		m.setToast(fmt.Sprintf("⑂ Spawning %d reviewer(s): %s…", len(parsed.Harnesses), strings.Join(hs, ", ")))
 		return m, m.startReviewCmd(snap, parsed.Harnesses, parsed.Focus)
+
+	case "sub", "side":
+		harness, prompt := manager.ParseSubagentArgs(args, snap.Task.ActiveHarness)
+		atts := append([]core.Attachment(nil), m.attachments...)
+		if prompt == "" && len(atts) == 0 {
+			m.setToast("Usage: /sub [agy|codex|claude] <prompt> · or press Ctrl+G from the composer")
+			return m, nil
+		}
+		if !discover.HarnessInstalled(harness) {
+			m.setErrorToast(harnessNotInstalledHint(harness, "pick another harness"))
+			return m, nil
+		}
+		m.attachments = nil
+		child, err := m.mgr.SpawnSideSubagent(m.activeTaskID, harness, prompt, atts)
+		if err != nil {
+			m.setErrorToast("Sub-agent error: " + err.Error())
+			return m, nil
+		}
+		m.setToastFor(fmt.Sprintf("⑂ Running in side sub-agent %q (%s) — watch in sub-agent dock", truncateDisplay(child.Name, 32), child.ActiveHarness), 5*time.Second)
+		return m, nil
 
 	case "copy":
 		m.executeCopyCommand(snap, args)

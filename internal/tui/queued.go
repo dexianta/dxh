@@ -44,6 +44,12 @@ func queuedHintText(snap manager.TaskSnapshot, paneWidth int, multi bool) string
 		}
 		return "  (paused after error · Enter send · Ctrl+X cancel)"
 	default:
+		if paneWidth >= 104 {
+			if multi {
+				return "  (Enter send #1 · Ctrl+G sub-agent · Ctrl+X cancel)"
+			}
+			return "  (Enter send · Ctrl+G sub-agent · Ctrl+X cancel)"
+		}
 		if multi {
 			return "  (Enter send #1 · Ctrl+X cancel)"
 		}

@@ -111,6 +111,7 @@ func chatKeymap() []keySection {
 			{Keys: "Alt+Enter Ctrl+J", Desc: "New line"},
 			{Keys: "↑/↓", Desc: "Prompt history"},
 			{Keys: "Alt+S", Desc: "Send now, interrupting the turn"},
+			{Keys: "Ctrl+G", Desc: "Run composer (or queued msg) in a side sub-agent without distracting this thread"},
 			{Keys: "Ctrl+X", Desc: "Clear images · cancel last queued message"},
 			{Keys: "Ctrl+V", Desc: "Paste an image or text"},
 			{Keys: "Ctrl+S", Desc: "Save the composer as a note"},

@@ -117,6 +117,17 @@ var slashCommands = []slashCommand{
 		},
 	},
 	{
+		Name:    "sub",
+		Args:    "[agy|codex|claude] <prompt>",
+		Desc:    "Spin off a task into a parallel sub-agent without distracting this thread (Ctrl+G)",
+		Details: "Starts working immediately in a child session shown in the Chat sub-agent dock; leaves the main thread untouched. Alias: /side.",
+		Options: []slashArgOption{
+			{Value: "agy", Desc: "Run the side task with Antigravity"},
+			{Value: "codex", Desc: "Run the side task with Codex"},
+			{Value: "claude", Desc: "Run the side task with Claude Code"},
+		},
+	},
+	{
 		Name:    "permission",
 		Args:    "[agy|codex|claude|auto|ask]",
 		Desc:    "Tune per-provider permissions, sandbox & safety guard",
