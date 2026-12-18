@@ -81,8 +81,8 @@ For an endpoint with authentication, paste its API key in the form. dxh saves it
 
 - **Chat view.** Follow streamed replies and tool progress inside full-turn bracket rails. File reads and edits are grouped, with details available through `/expand`. On wide terminals (`≥ 150` cols), a left margin gutter shows per-turn marginalia (turn index & time, edited filenames, test/build/commit/error badges, harness switches, context %, and duration). While you scroll a long turn, when it was asked stays at the top of the gutter and its elapsed time at the bottom.
 - **Keep talking while claude works.** A claude session queues your new messages until its turn ends, so dxh asks claude to run long work (builds, test suites, long searches) in the background and end its turn: your next message goes straight in, and claude carries on when the work finishes. `/background off` lets it work in the foreground again. Sessions another agent spawned aren't asked, since that agent is waiting on their answer; codex takes new messages mid-turn anyway.
-- **Smooth reading & sticky question header.** Scrolling up pins your viewport while new output streams in (showing a clickable `↓ New content` divider) and persists your scroll spot per session. On long replies, the turn's question pins to the top of the viewport — click it to jump back, click `[✕]` to hide it, or toggle with `/sticky`.
-- **Background work.** See when subagents and shell tasks are active. Send a follow-up when the main agent is ready, even if a subagent is still running.
+- **Smooth reading & sticky question header.** Scrolling up pins your viewport while new output streams in (showing a clickable `↓ New content` divider) and persists your scroll spot per session. Reaching the top of a long conversation loads older history turns on demand without losing your place. On long replies, the turn's question pins to the top of the viewport — click it to jump back, click `[✕]` to hide it, or toggle with `/sticky`.
+- **Background work.** See when subagents and shell tasks are active. Send a follow-up when the main agent is ready, even if a subagent is still running, and steer or interrupt a turn without cancelling active subagents or background shells.
 - **Work survives restarts.** dxh keeps a journal of what each agent it runs is doing. `/reload` and self-updates pause running turns, background agents, and shells, then resume them once dxh is back. If dxh crashes or its terminal closes, the next start picks that work back up. Sessions only waiting on you (no background work) are never woken. A deliberate quit stops background work and marks the session `⏸` until the next `/reload`.
 - **Notes.** Save composer text with `Ctrl+S` or write a thought with `/note <text>`. Open Notes to preview, edit, or insert any note into the composer. Inserting a note keeps the saved copy.
 - **Side questions and parked discussions.** Use `/btw` to ask a side question without adding it to the conversation. Use `/park` for a discussion you want to pick up later.
@@ -97,12 +97,12 @@ For an endpoint with authentication, paste its API key in the form. dxh saves it
 
 ## Remote Control from Your Phone
 
-Run `/remote-control` in chat or press `R` in Catalog to show a link and QR code. Install the built-in **PWA** on iPhone, iPad, or Android (`Share → Add to Home Screen` / `Install app`) for fullscreen access with saved multi-host switching:
+Run `/remote-control` in chat or press `R` in Catalog to show a link and QR code. Install the **PWA** from [DXH on GitHub Pages](https://dexianta.github.io/dxh/) on iPhone, iPad, or Android (`Share → Add to Home Screen` / `Install app`) for fullscreen access with saved multi-host switching:
 
-- **Sessions.** The drawer sorts **Needs you**, **Running**, and **Recent** by session name, even when showing several hosts together.
+- **Sessions.** The drawer sorts **Needs you**, **Running**, and **Recent** by session name, even when showing several hosts together, and remembers your active thread, folder, and host filter across reloads. Long-press (or right-click) any session row to **Mark seen**, **Mark unread**, or **Kill & archive** without leaving the drawer.
 - **Phone themes.** Open **Sessions → Theme** or type `/theme` to [compare the six palettes](docs/images/mobile-themes.png). Use `/theme ember` to switch directly or `/theme system` to follow the device again. The PWA saves your choice on this device for all hosts.
 - **In-app QR camera scanner:** Tap **`📷 Scan QR`** (or run `/scan`) to open your device camera right inside the PWA — uses a bundled offline decoder (`jsQR` + photo fallback) so pairing works reliably on iPadOS/iOS Safari & Chrome as well as Android, automatically connecting in-place.
-- **Full mobile workflow:** Retro pixel UI chrome with clean Markdown replies, scrollable GFM tables, tap-to-copy syntax-colored file links, dismissible sticky question bar, `/` slash command palette + `?` quick help sheet, queued `Send now`, Notes & Parked sheet, scroll-up pinning, photo attachments (pick from your library or paste), and 1-tap **`↻ Reload App`** (`/reload`).
+- **Full mobile workflow:** Clean Markdown replies, scrollable GFM tables, tap-to-copy syntax-colored file links, an expandable running bar to inspect active sub-agents, background tasks, and steps, dismissible sticky question bar, `/` slash command palette + `?` quick help sheet, queued `Send now`, Notes & Parked sheet, scroll-up pinning, photo attachments with draft previews (pick from your library or paste), and **`Reload app`** in the top-right `⋯` menu (or `/reload`).
 
 <p align="center">
   <img src="docs/images/remote-mobile.png" alt="Mobile views for chat, a permission prompt, and the folder list" width="100%">
@@ -116,13 +116,13 @@ The phone link grants access to your dxh host and stays the same across `/reload
 2. Launch **dxh** from your home screen. Run `/remote-control` on your computer.
 3. Tap **Scan QR code** inside DXH, or paste the full HTTPS phone link. A workspace code pairs all enrolled computers. Use a single host code for just that computer.
 
-Pages serves the static app. Your phone saves the pairing locally and uses the relay address from the code. Use an HTTPS relay running **v0.2.102 or newer** for workspace discovery and host status. If the relay changes address, scan a fresh code. The built-in relay app still works and has separate browser storage, so moving to Pages takes one new scan.
+Pages serves the static app. Your phone saves the pairing locally and uses the relay address from the code. Use an HTTPS relay running **v0.2.102 or newer** for workspace discovery and host status (`dxh server` relays act as API/WebSocket relays only and do not serve the PWA). If the relay changes address, scan a fresh code.
 
-Treat phone links like passwords. Only scan codes from your own DXH. The Pages app shares its browser [storage origin](https://developer.mozilla.org/en-US/docs/Web/Security/Same-origin_policy) with other sites on `dexianta.github.io`. For an isolated origin, install the app served by your own dedicated relay.
+Treat phone links like passwords. Only scan codes from your own DXH. The Pages app shares its browser [storage origin](https://developer.mozilla.org/en-US/docs/Web/Security/Same-origin_policy) with other sites on `dexianta.github.io`. For an isolated origin, self-host the release [PWA bundle](#download-the-pwa-files-from-github) on your own domain.
 
 ### Dictate a message on your phone
 
-Open an online session in the HTTPS app, tap the microphone and speak. Tap **Transcribe** to send the clip to the computer shown next to the timer. DXH adds the transcript to your current draft. Edit it and tap **Send** when ready. **×** cancels dictation. At one minute the microphone stops and the clip waits for your confirmation.
+Open an online session in the HTTPS app, tap the microphone and speak. Tap **Stop** to send the clip to the computer shown next to the timer. DXH adds the transcript to your current draft. Edit it and tap **Send** when ready. **×** cancels dictation. At one minute the microphone stops and the clip waits for your confirmation.
 
 Set up each computer you want to use for dictation. The relay needs no speech software.
 

@@ -1570,9 +1570,10 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 		if a.clientTasks[clientID] == tid {
 			a.clientTasks[clientID] = ""
 		}
+		curTask := a.clientTasks[clientID]
 		a.connMu.Unlock()
 		a.sendActionResult(clientID, msg.ReqID, true, "", "", "Session archived")
-		a.sendFullState(clientID, "")
+		a.sendFullState(clientID, curTask)
 
 	case "mark_seen":
 		tid := strings.TrimSpace(msg.TaskID)
@@ -1587,6 +1588,20 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 
 	case "dismiss_question":
 		tid := strings.TrimSpace(msg.TaskID)
+		if tid == "" {
+			nid := strings.TrimSpace(msg.NativeID)
+			if nid == "" || msg.Harness == "" {
+				a.sendActionResult(clientID, msg.ReqID, false, "No open question to dismiss", "", "")
+				return
+			}
+			askedAt, err := time.Parse(time.RFC3339Nano, msg.QuestionAt)
+			if err != nil {
+				askedAt = time.Now()
+			}
+			a.mgr.DismissSessionQuestion(string(msg.Harness)+":"+nid, askedAt)
+			a.sendActionResult(clientID, msg.ReqID, true, "", "", "Marked seen")
+			return
+		}
 		snap, ok := a.mgr.Snapshot(tid)
 		if !ok || !snap.NeedsReply || snap.Task.State != core.StateIdle || snap.PendingInput != nil {
 			a.sendActionResult(clientID, msg.ReqID, false, "No open question to dismiss", tid, "")

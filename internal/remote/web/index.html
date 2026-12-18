@@ -152,7 +152,7 @@ button, input, textarea, select {
 }
 .app {
   position: fixed; inset: var(--view-top, 0px) 0 auto;
-  height: var(--view-h, 100%); max-height: calc(100% - var(--view-top, 0px));
+  height: var(--view-h, 100%);
   display: flex; flex-direction: column;
   background: var(--bg);
 }
@@ -1331,10 +1331,67 @@ html.kb-compact .composer { padding-block: 4px; }
   padding: 10px 11px; border-radius: 10px;
   border: 1px solid transparent; background: transparent;
   display: flex; flex-direction: column; gap: 4px;
+  -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+  transition: transform 140ms var(--ease-out), background 140ms ease;
+}
+.sess-item.pressing {
+  background: var(--surface-2);
+  transform: scale(0.985);
 }
 .sess-item.active {
   background: var(--surface-2); border-color: var(--accent);
 }
+#sessionItemActions {
+  position: fixed; inset: auto 12px calc(12px + var(--safe-bottom)) 12px;
+  margin: 0 auto; width: min(360px, calc(100vw - 24px));
+  padding: 12px; border: 1px solid var(--border); border-radius: 16px;
+  color: var(--text); background: var(--surface);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 42%);
+}
+#sessionItemActions::backdrop {
+  background: rgb(0 0 0 / 48%);
+  backdrop-filter: blur(2px);
+}
+.sess-menu-head {
+  padding: 2px 4px 10px; border-bottom: 1px solid var(--border); margin-bottom: 8px;
+}
+.sess-menu-title {
+  font-size: 14.5px; font-weight: 650; color: var(--bright);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sess-menu-sub {
+  margin-top: 2px; font-size: 12px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sess-menu-list {
+  display: flex; flex-direction: column; gap: 6px;
+}
+.sess-menu-list button {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%; min-height: 44px; padding: 8px 12px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface-2); color: var(--text);
+  font-size: 14px; font-weight: 600; text-align: left; cursor: pointer;
+  transition: transform 140ms var(--ease-out), opacity 140ms ease;
+}
+.sess-menu-list button[hidden] { display: none; }
+.sess-menu-list button:active { transform: scale(0.98); opacity: 0.85; }
+.sess-menu-list button svg { flex-shrink: 0; color: var(--muted); }
+.sess-menu-list button.danger {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 40%, var(--border));
+  background: color-mix(in srgb, var(--red) 10%, var(--surface-2));
+}
+.sess-menu-list button.danger svg { color: var(--red); }
+.sess-menu-note {
+  margin-top: 8px; padding: 0 4px; font-size: 12px; color: var(--muted); line-height: 1.35;
+}
+.sess-menu-cancel {
+  margin-top: 8px; width: 100%; min-height: 42px;
+  border: 0; border-radius: 10px; background: transparent;
+  color: var(--muted); font-size: 13.5px; font-weight: 600; cursor: pointer;
+}
+.sess-menu-cancel:active { background: var(--surface-2); }
 .sess-top {
   display: flex; align-items: center; gap: 6px;
 }
@@ -1614,10 +1671,23 @@ label.ctl-row { cursor: pointer; }
 #controlsSheet button:active { opacity: .7; }
 #controlsSheet #btnControlsTheme { color: var(--muted); }
 .ctl-actions {
-  display: flex; flex-wrap: wrap; column-gap: 6px; border-top: 1px solid var(--border);
+  display: flex; flex-wrap: wrap; gap: 8px;
+  padding-top: 10px; border-top: 1px solid var(--border);
 }
-#controlsSheet .ctl-actions button { color: var(--text); }
-#controlsSheet .ctl-actions .danger { color: var(--red); }
+#controlsSheet .ctl-actions button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 38px; padding: 0 12px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+  transition: transform 140ms var(--ease-out), opacity 140ms ease;
+}
+#controlsSheet .ctl-actions button:active { transform: scale(0.97); opacity: 0.85; }
+#controlsSheet .ctl-actions button svg { flex-shrink: 0; color: var(--muted); }
+#controlsSheet .ctl-actions .danger {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 40%, var(--border));
+  background: color-mix(in srgb, var(--red) 10%, var(--surface-2));
+}
+#controlsSheet .ctl-actions .danger svg { color: var(--red); }
 .seg-btn.active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--surface-2)); }
 .usage-sub {
   font-size: 12px; color: var(--muted); margin-top: -6px;
@@ -2153,6 +2223,33 @@ const mobileTheme = (() => {
   </button>
 </dialog>
 
+<dialog id="sessionItemActions" aria-labelledby="sessMenuTitle">
+  <div class="sess-menu-head">
+    <div class="sess-menu-title" id="sessMenuTitle"></div>
+    <div class="sess-menu-sub" id="sessMenuSub"></div>
+  </div>
+  <div class="sess-menu-list">
+    <button id="btnSessMenuSeen" type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>
+      <span>Mark seen</span>
+    </button>
+    <button id="btnSessMenuUnread" type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 10.5V17a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h9.5"/><path d="m2 7 10 6 4.5-2.7"/><circle cx="19" cy="6" r="2.5" fill="currentColor" stroke="none"/></svg>
+      <span>Mark unread</span>
+    </button>
+    <button id="btnSessMenuOpen" type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+      <span id="lblSessMenuOpen">Open session</span>
+    </button>
+    <button class="danger" id="btnSessMenuKill" type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
+      <span>Kill &amp; archive</span>
+    </button>
+  </div>
+  <div class="sess-menu-note" id="sessMenuNote" hidden></div>
+  <button class="sess-menu-cancel" id="btnSessMenuCancel" type="button">Cancel</button>
+</dialog>
+
 <section class="sheet" id="controlsSheet" aria-labelledby="controlsTitle">
   <div class="ctl-head">
     <h3 id="controlsTitle">Session controls</h3>
@@ -2196,9 +2293,18 @@ const mobileTheme = (() => {
     <input id="ctrlSticky" class="ctl-switch" type="checkbox" role="switch">
   </label>
   <div class="ctl-actions">
-    <button id="btnMarkUnread" type="button">Mark unread</button>
-    <button id="btnDismissQuestion" type="button" style="display:none">Dismiss question</button>
-    <button class="danger" id="btnKillSess" type="button">Kill &amp; archive</button>
+    <button id="btnMarkUnread" type="button">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 10.5V17a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h9.5"/><path d="m2 7 10 6 4.5-2.7"/><circle cx="19" cy="6" r="2.5" fill="currentColor" stroke="none"/></svg>
+      <span>Mark unread</span>
+    </button>
+    <button id="btnDismissQuestion" type="button" style="display:none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>
+      <span>Dismiss question</span>
+    </button>
+    <button class="danger" id="btnKillSess" type="button">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
+      <span>Kill &amp; archive</span>
+    </button>
   </div>
 </section>
 
@@ -3014,6 +3120,8 @@ const mobileTheme = (() => {
     renderedDrawerMode: '',
     manualUnreadTaskId: '',
     lastSentSeenKey: '',
+    sessionMenuTarget: null,
+    bgActionReqIds: new Map(),
     pendingImages: [],
     renderedNotesSig: '',
     userScrolledUp: false,
@@ -3065,6 +3173,7 @@ const mobileTheme = (() => {
   const elDrawer = $('drawer');
   const elBackdrop = $('backdrop');
   const elHeaderActions = $('headerActions');
+  const elSessionItemActions = $('sessionItemActions');
   const elAttachmentPreview = $('attachmentPreview');
   const elAttachmentImage = $('attachmentPreviewImage');
   const elControls = $('controlsSheet');
@@ -3095,7 +3204,9 @@ const mobileTheme = (() => {
   }
 
   // The keyboard, layout and visual viewport can update in separate frames.
-  // Compare their bottom edges in layout coordinates, counting the offset once.
+  // Use the smaller of layoutH and visualViewport.height (never subtracting
+  // offsetTop from layoutH, since iPadOS can shrink layoutH alongside
+  // visualViewport.height while still reporting a non-zero offsetTop).
   const keyboard = navigator.virtualKeyboard;
   const isAndroid = /Android/i.test(navigator.userAgent);
   let maxViewportH = 0;
@@ -3103,10 +3214,11 @@ const mobileTheme = (() => {
     const vv = window.visualViewport;
     const top = Math.max(0, Math.floor(vv?.offsetTop || 0));
     const layoutH = Math.min(window.innerHeight, document.documentElement.clientHeight);
+    const vvH = vv?.height || layoutH;
     const rect = keyboard?.boundingRect;
     const docked = rect?.height > 0 && rect.top > top && rect.width >= window.innerWidth * .9;
-    const bottom = Math.min(layoutH, top + (vv?.height || layoutH), docked ? rect.top : Infinity);
-    const h = Math.floor(bottom - top);
+    const h = Math.floor(Math.min(layoutH, vvH, docked ? (rect.top - top) : Infinity));
+    const bottom = top + h;
     if (h > 100) {
       if (h > maxViewportH) maxViewportH = h;
       document.documentElement.style.setProperty('--view-h', h + 'px');
@@ -4481,6 +4593,29 @@ const mobileTheme = (() => {
             restorePendingPrompt(msg.error ? ('Error: ' + msg.error) : 'Prompt failed — draft restored');
             break;
           }
+        }
+        const bgAct = msg.req_id ? state.bgActionReqIds.get(msg.req_id) : null;
+        if (bgAct) {
+          state.bgActionReqIds.delete(msg.req_id);
+          if (bgAct.kind === 'dismiss_or_seen' && !msg.ok) {
+            const s = bgAct.sess;
+            const reqId = nextReqId();
+            state.bgActionReqIds.set(reqId, { kind: 'mark_seen', sess: s });
+            if (s.task_id) {
+              sendWS({ type: 'mark_seen', req_id: reqId, task_id: s.task_id });
+            } else if (s.native_id && s.harness) {
+              sendWS({ type: 'mark_seen', req_id: reqId, native_id: s.native_id, harness: s.harness });
+            }
+            break;
+          }
+          if (!msg.ok && msg.error) {
+            showToast('Error: ' + msg.error);
+          } else if (msg.message) {
+            showToast(msg.message);
+          } else if (msg.ok && bgAct.kind === 'mark_seen') {
+            showToast('Marked seen');
+          }
+          break;
         }
         const noteSave = finishNoteSave(msg);
         const createRes = finishCreateTask(msg);
@@ -6059,6 +6194,99 @@ const mobileTheme = (() => {
     return `${s.machine || ''}:${s.kind || ''}:${s.harness || ''}:${s.task_id || ''}:${s.native_id || ''}`;
   }
 
+  function findLocalSessionRow(s) {
+    if (!s) return null;
+    return state.sessions.find(x =>
+      s.task_id ? x.task_id === s.task_id
+        : (s.native_id && x.native_id === s.native_id && x.harness === s.harness)
+    ) || null;
+  }
+
+  function openSessionItemMenu(s) {
+    if (!s || !elSessionItemActions) return;
+    if (elSessionItemActions.open) return;
+    state.sessionMenuTarget = s;
+    const onCurrentHost = !s.machine || s.machine === tunnelId;
+    const needsTurn = isYourTurnSession(s);
+    const isUnread = !needsTurn && !isWorkingSession(s) && !!s.unread;
+    const canDismissIdleQuestion = needsTurn && s.state !== 'needs_input';
+    const statusLabel = needsTurn ? 'Needs you' : isUnread ? 'Unread' : isWorkingSession(s) ? 'Running' : '';
+    $('sessMenuTitle').textContent = s.name || 'Untitled session';
+    $('sessMenuSub').textContent = [s.machineName, s.folder || s.cwd, s.harness, statusLabel].filter(Boolean).join(' · ');
+
+    $('btnSessMenuSeen').hidden = !(onCurrentHost && (isUnread || canDismissIdleQuestion));
+    $('btnSessMenuUnread').hidden = !(onCurrentHost && !isUnread && !needsTurn);
+    $('btnSessMenuKill').hidden = !(onCurrentHost && !!s.task_id);
+
+    const showOpen = !onCurrentHost || (needsTurn && s.state === 'needs_input');
+    $('btnSessMenuOpen').hidden = !showOpen;
+    if (showOpen) {
+      $('lblSessMenuOpen').textContent = !onCurrentHost
+        ? `Open on ${s.machineName || 'host'}`
+        : 'Open to reply';
+    }
+
+    const noteEl = $('sessMenuNote');
+    if (!onCurrentHost) {
+      noteEl.textContent = `Switch to ${s.machineName || 'this host'} to mark seen or kill & archive.`;
+      noteEl.hidden = false;
+    } else if (!s.task_id) {
+      noteEl.textContent = 'External session — open it first to kill & archive.';
+      noteEl.hidden = false;
+    } else {
+      noteEl.hidden = true;
+    }
+    elSessionItemActions.showModal();
+  }
+
+  function bindSessionItemGestures(el) {
+    let pressTimer = null;
+    let hintTimer = null;
+    let startX = 0;
+    let startY = 0;
+    let longPressed = false;
+    const clearTimers = () => {
+      if (hintTimer) { clearTimeout(hintTimer); hintTimer = null; }
+      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+      el.classList.remove('pressing');
+    };
+    const triggerMenu = () => {
+      clearTimers();
+      longPressed = true;
+      el._suppressClickUntil = Date.now() + 550;
+      if (navigator.vibrate) { try { navigator.vibrate(12); } catch (_) {} }
+      openSessionItemMenu(el._sess);
+    };
+    el.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      clearTimers();
+      longPressed = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      hintTimer = setTimeout(() => { el.classList.add('pressing'); }, 120);
+      pressTimer = setTimeout(triggerMenu, 450);
+    });
+    el.addEventListener('pointermove', e => {
+      if (!pressTimer && !hintTimer) return;
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) clearTimers();
+    });
+    el.addEventListener('pointerup', clearTimers);
+    el.addEventListener('pointercancel', clearTimers);
+    el.addEventListener('pointerleave', clearTimers);
+    el.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      if (!longPressed) triggerMenu();
+    });
+    el.addEventListener('click', e => {
+      if (Date.now() < (el._suppressClickUntil || 0)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      openSessionEntry(el._sess);
+    });
+  }
+
   function syncSessionButton(el, s, hideFolder) {
     if (!el) {
       el = document.createElement('button');
@@ -6068,8 +6296,9 @@ const mobileTheme = (() => {
         '<div class="sess-top"><span class="sess-status" aria-hidden="true"></span><span class="sess-name"></span><span class="sess-time"></span></div>' +
         '<div class="sess-meta"><span class="source"></span><span class="project"></span><span class="pill"></span></div>' +
         '<div class="sess-snip" style="display:none"></div>';
+      bindSessionItemGestures(el);
     }
-    el.onclick = () => openSessionEntry(s);
+    el._sess = s;
     el.dataset.skey = sessionItemKey(s);
     const needsTurn = isYourTurnSession(s);
     const isUnread = !needsTurn && !isWorkingSession(s) && !!s.unread;
@@ -6781,6 +7010,7 @@ const mobileTheme = (() => {
   function closeOverlays() {
     stopQRScanner();
     if (elHeaderActions.open) elHeaderActions.close();
+    if (elSessionItemActions && elSessionItemActions.open) elSessionItemActions.close();
     if (elAttachmentPreview.open) elAttachmentPreview.close();
     elDrawer.classList.remove('open', 'searching');
     elControls.classList.remove('open');
@@ -8211,6 +8441,93 @@ const mobileTheme = (() => {
   };
   elHeaderActions.onclick = ev => {
     if (ev.target === elHeaderActions) elHeaderActions.close();
+  };
+  elSessionItemActions.onclick = ev => {
+    if (ev.target === elSessionItemActions) elSessionItemActions.close();
+  };
+  $('btnSessMenuCancel').onclick = () => elSessionItemActions.close();
+  $('btnSessMenuOpen').onclick = () => {
+    const s = state.sessionMenuTarget;
+    elSessionItemActions.close();
+    openSessionEntry(s);
+  };
+  $('btnSessMenuSeen').onclick = () => {
+    const s = state.sessionMenuTarget;
+    elSessionItemActions.close();
+    if (!s) return;
+    if (s.task_id && s.task_id === state.manualUnreadTaskId) state.manualUnreadTaskId = '';
+    const needsTurn = isYourTurnSession(s);
+    const canDismiss = needsTurn && s.state !== 'needs_input';
+    const local = findLocalSessionRow(s);
+    if (local) {
+      local.unread = false;
+      if (canDismiss) local.needs_input = false;
+      state.renderedSessionsSig = '';
+      renderSessions();
+      renderHeader();
+    }
+    const reqId = nextReqId();
+    if (canDismiss && s.updated_at && (s.task_id || (s.native_id && s.harness))) {
+      state.bgActionReqIds.set(reqId, { kind: 'dismiss_or_seen', sess: s });
+      if (s.task_id) {
+        sendWS({ type: 'dismiss_question', req_id: reqId, task_id: s.task_id, question_at: s.updated_at });
+      } else {
+        sendWS({ type: 'dismiss_question', req_id: reqId, native_id: s.native_id, harness: s.harness, question_at: s.updated_at });
+      }
+    } else if (s.task_id) {
+      state.bgActionReqIds.set(reqId, { kind: 'mark_seen', sess: s });
+      sendWS({ type: 'mark_seen', req_id: reqId, task_id: s.task_id });
+    } else if (s.native_id && s.harness) {
+      state.bgActionReqIds.set(reqId, { kind: 'mark_seen', sess: s });
+      sendWS({ type: 'mark_seen', req_id: reqId, native_id: s.native_id, harness: s.harness });
+    }
+  };
+  $('btnSessMenuUnread').onclick = () => {
+    const s = state.sessionMenuTarget;
+    elSessionItemActions.close();
+    if (!s) return;
+    if (s.task_id && s.task_id === state.selectedTaskId) {
+      clearMarkSeenTimer();
+      state.manualUnreadTaskId = s.task_id;
+      state.lastSentSeenKey = '';
+    }
+    const local = findLocalSessionRow(s);
+    if (local) {
+      local.unread = true;
+      state.renderedSessionsSig = '';
+      renderSessions();
+      renderHeader();
+    }
+    const reqId = nextReqId();
+    state.bgActionReqIds.set(reqId, { kind: 'mark_unread', sess: s });
+    if (s.task_id) {
+      sendWS({ type: 'mark_unread', req_id: reqId, task_id: s.task_id });
+    } else if (s.native_id && s.harness) {
+      sendWS({ type: 'mark_unread', req_id: reqId, native_id: s.native_id, harness: s.harness });
+    }
+  };
+  $('btnSessMenuKill').onclick = () => {
+    const s = state.sessionMenuTarget;
+    elSessionItemActions.close();
+    if (!s || !s.task_id) return;
+    if (!confirm(`Kill and archive "${s.name || 'Untitled session'}"?`)) return;
+    const id = s.task_id;
+    if (id === state.selectedTaskId) {
+      clearComposerInput();
+      state.task = null;
+      state.selectedTaskId = '';
+      state.pendingSelectTaskId = '';
+      saveCurrentViewState();
+    } else if (state.selectedTaskId) {
+      state.pendingSelectTaskId = state.selectedTaskId;
+    }
+    state.sessions = state.sessions.filter(x => x.task_id !== id);
+    state.renderedSessionsSig = '';
+    renderSessions();
+    renderHeader();
+    const reqId = nextReqId();
+    state.bgActionReqIds.set(reqId, { kind: 'kill_task', sess: s });
+    sendWS({ type: 'kill_task', req_id: reqId, task_id: id });
   };
   $('btnControls').onclick = openControls;
   $('btnCloseControls').onclick = closeOverlays;
