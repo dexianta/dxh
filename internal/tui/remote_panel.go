@@ -226,7 +226,7 @@ func (m *Model) forgetRemoteIdentity(local bool) {
 }
 
 func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.Cmd {
-	m.stopRemoteAgent()
+	m.stopRemoteAgent(false)
 	m.remoteAgentSeq++
 	seq := m.remoteAgentSeq
 	statusCh := make(chan remote.AgentStatus, 16)
@@ -336,11 +336,19 @@ func (m *Model) remoteAutostartCmd() tea.Cmd {
 	return cmd
 }
 
-func (m *Model) stopRemoteAgent() {
+// stopRemoteAgent tears down the active remote agent.
+// Pass revoke=true ONLY when the user explicitly turns remote control off (/remote-control off);
+// reloads, updates, and normal exits pass revoke=false so the relay keeps the tunnel in
+// DisconnectGrace and connected phones stay attached without getting kicked or revoked.
+func (m *Model) stopRemoteAgent(revoke bool) {
 	peer.SetRelayDialer(nil)
 	m.remoteAgentSeq++
 	if m.remoteAgent != nil {
-		m.remoteAgent.Stop()
+		if revoke {
+			m.remoteAgent.Stop()
+		} else {
+			m.remoteAgent.StopKeepingLink()
+		}
 		m.remoteAgent = nil
 	}
 	// Safe to close now: Agent.Stop() waited for all agent goroutines and final callbacks to finish.
@@ -362,7 +370,7 @@ func (m *Model) Close() {
 	m.catalogAssistant.cancelRequest()
 	m.catalogAsk.cancelRequest()
 	m.catalogTopics.cancelRequest()
-	m.stopRemoteAgent()
+	m.stopRemoteAgent(false)
 	m.closePeerStream()
 	m.stopPeerServer()
 	m.stopRelayPeerServer()
@@ -400,7 +408,7 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 			return nil
 		}
 		local := m.remoteAgent.Status().LocalMode
-		m.stopRemoteAgent()
+		m.stopRemoteAgent(true)
 		// Explicitly off: don't come back on restart, and really revoke the link (forget the
 		// saved identity, so turning it on again issues a new link/QR).
 		_ = m.mgr.SaveSetting(remoteAutostartKey, "")

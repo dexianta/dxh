@@ -75,6 +75,9 @@ type Identity struct {
 	ReconnectSecret string `json:"reconnect_secret,omitempty"`
 	LocalPort       int    `json:"local_port,omitempty"`
 	DirectPort      int    `json:"direct_port,omitempty"`
+	// HMACRelayURL remembers the relay URL that confirmed HMAC auth so /reload and /update
+	// reconnect without paying a redundant /api/host/check HTTP round-trip first.
+	HMACRelayURL string `json:"hmac_relay_url,omitempty"`
 }
 
 // AgentStatus is an immutable snapshot of the live remote tunnel for TUI rendering.
@@ -250,6 +253,9 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 			return nil, err
 		}
 		a.cfg.ServerURL = normalizeServerURL(serverURL)
+		if prev := strings.TrimRight(strings.TrimSpace(cfg.Identity.HMACRelayURL), "/"); prev != "" && strings.EqualFold(prev, a.cfg.ServerURL) {
+			a.relaySupportsHMAC = true
+		}
 		a.status = AgentStatus{
 			Active:    true,
 			LocalMode: false,
@@ -287,12 +293,17 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 func (a *Agent) CurrentIdentity() Identity {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	hmacURL := ""
+	if a.relaySupportsHMAC && !a.status.LocalMode {
+		hmacURL = a.cfg.ServerURL
+	}
 	return Identity{
 		TunnelID:        a.tunnelID,
 		ClientSecret:    a.clientSecret,
 		ReconnectSecret: a.reconnectSecret,
 		LocalPort:       a.localPort,
 		DirectPort:      a.directPort,
+		HMACRelayURL:    hmacURL,
 	}
 }
 
