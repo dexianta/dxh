@@ -1104,7 +1104,7 @@ html.kb-compact .composer { padding-block: 4px; }
 #voiceHost { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: var(--muted); }
 .composer-bar.voice-bar button { min-width: 42px; height: 42px; border-radius: 21px; }
 .voice-bar #btnVoiceCancel { background: var(--surface-2); color: var(--text); }
-.voice-bar #btnVoiceFinish { background: var(--accent); color: var(--bg); padding-inline: 14px; font-size: 14px; }
+.voice-bar #btnVoiceFinish { background: var(--accent); color: var(--bg); padding-inline: 14px; font-size: 14px; gap: 6px; }
 /* Slide-over drawer & modals */
 .backdrop {
   position: fixed; inset: 0; background: rgba(0,0,0,0.55);
@@ -2085,7 +2085,7 @@ const mobileTheme = (() => {
             </div>
             <div id="voiceHost"></div>
           </div>
-          <button type="button" id="btnVoiceFinish">Transcribe</button>
+          <button type="button" id="btnVoiceFinish" aria-label="Stop recording and transcribe" title="Stop recording"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg><span>Stop</span></button>
         </div>
       </div>
     </div>
@@ -2147,6 +2147,10 @@ const mobileTheme = (() => {
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0"/></svg>
     Session controls
   </button>
+  <button id="btnReloadApp" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
+    Reload app
+  </button>
 </dialog>
 
 <section class="sheet" id="controlsSheet" aria-labelledby="controlsTitle">
@@ -2193,7 +2197,6 @@ const mobileTheme = (() => {
   </label>
   <div class="ctl-actions">
     <button id="btnMarkUnread" type="button">Mark unread</button>
-    <button id="btnReloadApp" type="button">Reload app</button>
     <button id="btnDismissQuestion" type="button" style="display:none">Dismiss question</button>
     <button class="danger" id="btnKillSess" type="button">Kill &amp; archive</button>
   </div>
@@ -2380,7 +2383,7 @@ const mobileTheme = (() => {
     <div class="help-tips">
       <div><strong>/</strong> button — open slash command palette above input</div>
       <div><strong>✎ Note</strong> — stash input text as a folder note without sending</div>
-      <div><strong>Microphone</strong> — record up to a minute. Tap <strong>Transcribe</strong> to send audio to the displayed host and add the text to your draft.</div>
+      <div><strong>Microphone</strong> — record up to a minute. Tap <strong>Stop</strong> to send audio to the displayed host and add the text to your draft.</div>
       <div><strong>Sticky question</strong> — tap text to expand, <strong>↑</strong> jump, <strong>✕</strong> hide</div>
       <div><strong>File chips</strong> — tap any file link or path to preview it right here</div>
       <div><strong>Queued bar</strong> — tap <strong>Send now</strong> to interrupt &amp; steer immediately</div>
@@ -8133,7 +8136,10 @@ const mobileTheme = (() => {
     sendWS({ type: 'dismiss_question', req_id: nextReqId(), task_id: t.id, question_at: t.updated_at });
     closeOverlays();
   };
-  $('btnReloadApp').onclick = reloadPWAApp;
+  $('btnReloadApp').onclick = () => {
+    closeOverlays();
+    reloadPWAApp();
+  };
   $('btnNewTop').onclick = () => openNewSheet();
   $('btnNotesTop').onclick = () => openNotesSheet();
   $('btnDrawerNotes').onclick = () => openNotesSheet();
