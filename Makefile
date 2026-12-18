@@ -1,8 +1,8 @@
-VERSION ?= 0.2.101
+VERSION ?= 0.2.102
 PREFIX  ?= $(HOME)/.local/bin
 LDFLAGS  = -s -w -X github.com/dexianta/dxh/internal/core.Version=$(VERSION)
 
-.PHONY: build install test vet release clean pixel-web pixel-web-check pwa-icons pwa-zip
+.PHONY: build install test vet release clean pixel-web pixel-web-check pwa-icons pwa-zip pwa-pages
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o ./dxh.new ./cmd/dxh && mv -f ./dxh.new ./dxh
@@ -21,6 +21,9 @@ pwa-zip:
 	cd internal/remote/web && zip -Xq - index.html manifest.webmanifest sw.js jsqr.min.js \
 		icons/icon.svg icons/icon-180.png icons/icon-192.png icons/icon-512.png icons/icon-maskable-512.png > ../../../dist/dxh-pwa.zip
 	zip -Xq dist/dxh-pwa.zip LICENSE
+
+pwa-pages: pwa-zip
+	python3 internal/remote/build_pages.py
 
 install: build
 	mkdir -p "$(PREFIX)"

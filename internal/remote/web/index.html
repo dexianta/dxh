@@ -485,6 +485,8 @@ html.kb-compact .composer { padding-block: 4px; }
 .empty-state {
   text-align: center; padding: 48px 20px; color: var(--muted);
 }
+#btnEmptyInstall { margin-top: 16px; }
+#btnEmptyInstall[hidden] { display: none; }
 .empty-state h2 { color: var(--bright); font-size: 18px; margin: 0 0 8px; }
 .turn {
   position: relative; min-width: 0; max-width: 100%;
@@ -1828,9 +1830,13 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 
 </style>
 <script>
+// The static site declares its project path. Relay pages can also live at /r/<id>.
+const appBase = document.documentElement.dataset.appBase || '/';
+const hosted = appBase !== '/';
+const storagePrefix = hosted ? appBase : '';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
-  const key = 'dxh_mobile_theme_v1';
+  const key = storagePrefix + 'dxh_mobile_theme_v1';
   const names = new Map([
     ['system', 'Follow device'], ['midnight', 'Midnight'], ['daylight', 'Daylight'],
     ['ember', 'Ember'], ['paper', 'Paper'], ['emerald', 'Emerald'], ['plum', 'Plum'],
@@ -2259,13 +2265,27 @@ const mobileTheme = (() => {
 
 <script>
 (() => {
-  const HOSTS_STORAGE_KEY = 'dxh_remote_hosts_v1';
-  const ACTIVE_STORAGE_KEY = 'dxh_remote_active_v1';
-  const STICKY_STORAGE_KEY = 'dxh_sticky_prompt_v1';
+  const HOSTS_STORAGE_KEY = storagePrefix + 'dxh_remote_hosts_v1';
+  const ACTIVE_STORAGE_KEY = storagePrefix + 'dxh_remote_active_v1';
+  const STICKY_STORAGE_KEY = storagePrefix + 'dxh_sticky_prompt_v1';
+
+  // A static install has no default relay. Only a full QR/link can select
+  // one, and the saved credential must travel with that exact HTTPS origin.
+  const defaultRelay = hosted ? '' : location.origin;
+  let relayOrigin = defaultRelay;
+  let workspaceRelay = defaultRelay;
+  if (hosted && location.hash) history.replaceState(null, '', appBase);
+
+  function validRelay(origin) {
+    try {
+      const u = new URL(origin);
+      return u.protocol === 'https:' && u.origin === origin && origin !== location.origin;
+    } catch (_) { return false; }
+  }
 
   // Workspace entries never enter the manually paired list. Persist only the
   // pairing key and machine labels, not session previews or per-machine secrets.
-  const workspaceStorage = 'dxh_workspace_v1';
+  const workspaceStorage = storagePrefix + 'dxh_workspace_v1';
   const machines = new Map();
   let workspaceKey = '';
   let machineFilter = '';
@@ -2280,7 +2300,7 @@ const mobileTheme = (() => {
   function readWorkspace() {
     try {
       const saved = JSON.parse(localStorage.getItem(workspaceStorage));
-      if (saved && /^[\w-]{43}$/.test(saved.key)) return saved;
+      if (saved && /^[\w-]{43}$/.test(saved.key) && (!hosted || validRelay(saved.relay))) return saved;
     } catch (_) {}
     return null;
   }
@@ -2289,7 +2309,7 @@ const mobileTheme = (() => {
     if (!workspaceKey) return;
     try {
       const labels = Array.from(machines.values(), h => [h.tunnelId, h.hostName]);
-      const value = JSON.stringify({ key: workspaceKey, preferredMachine, labels });
+      const value = JSON.stringify({ key: workspaceKey, relay: hosted ? workspaceRelay : undefined, preferredMachine, labels });
       if (localStorage.getItem(workspaceStorage) !== value) localStorage.setItem(workspaceStorage, value);
     } catch (_) { showToast('Workspace could not be saved on this device'); }
   }
@@ -2317,12 +2337,12 @@ const mobileTheme = (() => {
     }
   }
 
-  async function activateWorkspace(key) {
+  async function activateWorkspace(key, origin = defaultRelay) {
     history.replaceState(null, '', location.pathname);
     if (!hasWebCrypto()) { showToast('Open the HTTPS relay to pair a workspace'); return; }
-    if (workspaceKey && workspaceKey !== key && !confirm('Replace the current workspace on this phone?')) return;
+    if (workspaceKey && (workspaceKey !== key || workspaceRelay !== origin) && !confirm('Replace the current workspace on this phone?')) return;
     closeOverlays();
-    await refreshDirectory(key);
+    await refreshDirectory(key, origin);
   }
 
   async function decodeMachine(key, packet) {
@@ -2338,16 +2358,17 @@ const mobileTheme = (() => {
     };
   }
 
-  function applyDirectory(entries, key, pairing) {
+  function applyDirectory(entries, key, pairing, origin) {
     // Don't drop an existing workspace or interrupt its socket until the new
     // pairing has authenticated and its directory has been decrypted.
-    if (key !== workspaceKey) {
+    if (key !== workspaceKey || origin !== workspaceRelay) {
       if (machines.has(tunnelId)) switchConnection('', '');
       for (const id of machines.keys()) forgetDrafts(id);
       machines.clear();
       preferredMachine = machineFilter = '';
       workspaceTarget = null;
       workspaceKey = key;
+      workspaceRelay = origin;
     }
     for (const h of machines.values()) {
       h.status = 'offline';
@@ -2355,6 +2376,7 @@ const mobileTheme = (() => {
     }
     entries.sort((a,b) => a.hostName.localeCompare(b.hostName) || a.tunnelId.localeCompare(b.tunnelId));
     for (const h of entries) {
+      h.relay = origin;
       const previous = machines.get(h.tunnelId);
       h.directUrl = previous?.secret === h.secret ? previous.directUrl : '';
       machines.set(h.tunnelId, h);
@@ -2369,7 +2391,7 @@ const mobileTheme = (() => {
       revealWorkspace = true;
     }
     if ((!tunnelId || revealWorkspace) && pick) {
-      if (pick.tunnelId !== tunnelId || pick.secret !== secret || !state.connected) switchConnection(pick.tunnelId, pick.secret);
+      if (pick.tunnelId !== tunnelId || pick.secret !== secret || relayOrigin !== origin || !state.connected) switchConnection(pick.tunnelId, pick.secret);
       if (revealWorkspace && !elDrawer.classList.contains('open')) openDrawer();
       revealWorkspace = false;
     }
@@ -2380,9 +2402,9 @@ const mobileTheme = (() => {
     saveWorkspace();
   }
 
-  async function refreshDirectory(invite = '') {
+  async function refreshDirectory(invite = '', origin = workspaceRelay) {
     const key = invite || workspaceKey;
-    if (!key || (!invite && (directoryRequest || document.hidden))) return;
+    if (!key || !origin || (!invite && (directoryRequest || document.hidden))) return;
     directoryRequest?.abort();
     const controller = new AbortController();
     directoryRequest = controller;
@@ -2391,8 +2413,8 @@ const mobileTheme = (() => {
     try {
       const headers = { Authorization: 'Bearer ' + deriveRelayAuthToken(key) };
       if (directoryTag && !invite) headers['If-None-Match'] = directoryTag;
-      const res = await fetch('/api/workspace', {
-        headers, cache: 'no-store', redirect: 'error', signal: controller.signal,
+      const res = await fetch(origin + '/api/workspace', {
+        credentials: 'omit', referrerPolicy: 'no-referrer', headers, cache: 'no-store', redirect: 'error', signal: controller.signal,
       });
       if (controller !== directoryRequest) return;
       if (res.status === 401) {
@@ -2400,14 +2422,14 @@ const mobileTheme = (() => {
         else directoryError = 'Workspace access expired. Scan a new QR code.';
         return;
       }
-      if (res.status !== 304) {
+      if (invite || res.status !== 304) {
         if (!res.ok) throw new Error('Directory unavailable');
         const packets = await res.json();
         const entries = await Promise.all(packets.map(p => decodeMachine(key, p)));
         if (controller !== directoryRequest) return;
         directoryError = '';
         directoryTag = res.headers.get('etag') || '';
-        applyDirectory(entries, key, !!invite);
+        applyDirectory(entries, key, !!invite, origin);
       }
       directoryError = '';
       workspaceCheckedAt = Date.now();
@@ -2539,10 +2561,11 @@ const mobileTheme = (() => {
     const saved = readWorkspace();
     if (saved) {
       workspaceKey = saved.key;
+      workspaceRelay = hosted ? saved.relay : defaultRelay;
       preferredMachine = saved.preferredMachine || '';
       for (const item of Array.isArray(saved.labels) ? saved.labels : []) {
         if (!Array.isArray(item) || !/^[\w-]{6,64}$/.test(item[0]) || typeof item[1] !== 'string') continue;
-        machines.set(item[0], {tunnelId:item[0], hostName:item[1], status:'unknown'});
+        machines.set(item[0], {tunnelId:item[0], hostName:item[1], relay:workspaceRelay, status:'unknown'});
       }
       labelMachines();
     }
@@ -2580,7 +2603,7 @@ const mobileTheme = (() => {
       const raw = localStorage.getItem(HOSTS_STORAGE_KEY);
       const arr = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(arr)) return [];
-      return arr.filter(h => h && typeof h.tunnelId === 'string' && h.tunnelId && typeof h.secret === 'string' && h.secret);
+      return arr.filter(h => h && typeof h.tunnelId === 'string' && h.tunnelId && typeof h.secret === 'string' && h.secret && (!hosted || validRelay(h.relay)));
     } catch (_) {
       return [];
     }
@@ -2595,17 +2618,18 @@ const mobileTheme = (() => {
   function upsertSavedHost(tid, sec, hostName, directUrl) {
     if (!tid || !sec) return;
     const machine = machines.get(tid);
-    if (machine && (machine.secret === sec || workspaceKey && location.pathname === '/')) {
+    if (machine && (machine.secret === sec || workspaceKey && location.pathname === appBase)) {
       machine.directUrl = directUrl || machine.directUrl;
       if (preferredMachine !== tid) { preferredMachine = tid; saveWorkspace(); }
       return;
     }
     const all = loadSavedHosts();
-    const prev = all.find(h => h.tunnelId === tid);
+    const prev = all.find(h => h.tunnelId === tid && h.secret === sec && (!hosted || h.relay === relayOrigin));
     const hosts = all.filter(h => h.tunnelId !== tid);
     hosts.unshift({
       tunnelId: tid,
       secret: sec,
+      relay: hosted ? relayOrigin : undefined,
       hostName: hostName || (prev && prev.hostName) || '',
       directUrl: directUrl !== undefined ? directUrl : ((prev && prev.directUrl) || ''),
       updatedAt: Date.now(),
@@ -2613,7 +2637,7 @@ const mobileTheme = (() => {
     writeSavedHosts(hosts);
     try {
       localStorage.setItem(ACTIVE_STORAGE_KEY, tid);
-      sessionStorage.setItem('dxh_remote_secret_' + tid, sec);
+      if (!hosted) sessionStorage.setItem('dxh_remote_secret_' + tid, sec);
     } catch (_) {}
   }
 
@@ -2621,7 +2645,7 @@ const mobileTheme = (() => {
     const hosts = loadSavedHosts().filter(h => h.tunnelId !== tid);
     writeSavedHosts(hosts);
     try {
-      sessionStorage.removeItem('dxh_remote_secret_' + tid);
+      if (!hosted) sessionStorage.removeItem('dxh_remote_secret_' + tid);
       if (localStorage.getItem(ACTIVE_STORAGE_KEY) === tid) {
         if (hosts.length > 0) localStorage.setItem(ACTIVE_STORAGE_KEY, hosts[0].tunnelId);
         else localStorage.removeItem(ACTIVE_STORAGE_KEY);
@@ -2633,11 +2657,13 @@ const mobileTheme = (() => {
     const trimmed = String(raw || '').trim();
     if (!trimmed) return null;
     try {
-      const u = new URL(trimmed, location.origin);
+      const u = hosted ? new URL(trimmed) : new URL(trimmed, location.origin);
+      if (hosted && (!validRelay(u.origin) || u.username || u.password)) return null;
       if (!/^https?:$/.test(u.protocol)) return null;
       const workspace = u.pathname === '/' && u.hash.match(/^#workspace=([\w-]{43})$/);
       if (workspace) return {workspace: workspace[1], origin: u.origin, href: u.href};
       const parts = u.pathname.split('/').filter(Boolean);
+      if (hosted && (parts.length !== 2 || !/^[\w-]{6,64}$/.test(parts[1]))) return null;
       if (parts[0] === 'r' && parts[1] && u.hash && u.hash.length > 1) {
         return {
           origin: u.origin,
@@ -2647,6 +2673,7 @@ const mobileTheme = (() => {
         };
       }
     } catch (_) {}
+    if (hosted) return null;
     const m = trimmed.match(/^([A-Za-z0-9_-]{4,})#([A-Za-z0-9_-]{8,})$/);
     if (m) {
       return {
@@ -2681,6 +2708,7 @@ const mobileTheme = (() => {
     if (pick) {
       tunnelId = pick.tunnelId;
       secret = pick.secret;
+      relayOrigin = hosted ? pick.relay : defaultRelay;
     }
   }
 
@@ -2892,29 +2920,31 @@ const mobileTheme = (() => {
   } catch (_) {}
 
   async function reloadPWAApp() {
-    showToast('Checking server…');
+    showToast('Checking for updates…');
     try {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), 3500) : null;
-      const probe = await fetch('/?_r=' + Date.now(), { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+      const probe = await fetch(appBase + '?_r=' + Date.now(), { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
       if (timer) clearTimeout(timer);
       if (!probe || !probe.ok) {
-        showToast('Relay unreachable — keeping cached app');
+        showToast('Update unavailable — keeping cached app');
         return;
       }
     } catch (_) {
-      showToast('Relay unreachable — keeping cached app');
+      showToast('Update unavailable — keeping cached app');
       return;
     }
     showToast('Reloading app…');
     try {
       if ('caches' in window) {
         const keys = await caches.keys();
-        await Promise.all(keys.map(k => caches.delete(k)));
+        const prefix = hosted ? appBase + 'dxh-pwa-v' : 'dxh-pwa-v';
+        await Promise.all(keys.filter(k => k.startsWith(prefix)).map(k => caches.delete(k)));
       }
       if ('serviceWorker' in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map(r => r.unregister().catch(() => {})));
+        const scope = new URL(appBase, location.origin).href;
+        await Promise.all(regs.filter(r => r.scope === scope).map(r => r.unregister().catch(() => {})));
       }
     } catch (_) {}
     const url = location.pathname + '?_r=' + Date.now();
@@ -2929,6 +2959,11 @@ const mobileTheme = (() => {
     const sheet = $('installSheet');
     const visible = !isStandalone() && (isIOS() || isAndroid || deferredInstallPrompt || installState);
     $('btnInstallApp').style.display = visible ? '' : 'none';
+    const install = $('btnEmptyInstall');
+    if (install) {
+      install.hidden = !visible;
+      install.textContent = installState === 'accepted' ? 'Find DXH' : isIOS() ? 'Add to Home Screen' : 'Install DXH';
+    }
     if (!visible) {
       if (sheet.open) sheet.close();
       return;
@@ -2975,7 +3010,7 @@ const mobileTheme = (() => {
   window.matchMedia('(display-mode: standalone)').addEventListener?.('change', updateInstallButton);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker.register(appBase + 'sw.js').catch(() => {});
   }
 
   let toastTimer = null;
@@ -2992,8 +3027,12 @@ const mobileTheme = (() => {
   function offerRelayMove(relayUrl) {
     let origin = '';
     try { origin = new URL(relayUrl).origin; } catch (_) { return; }
-    if (!origin || origin === location.origin || state.relayMoveOffered === origin || !tunnelId || !secret) return;
+    if (!origin || origin === relayOrigin || state.relayMoveOffered === origin || !tunnelId || !secret) return;
     state.relayMoveOffered = origin;
+    if (hosted) {
+      setBanner('Relay address changed. Scan a new DXH code in Hosts.', false, true);
+      return;
+    }
     const href = `${origin}/r/${tunnelId}#${secret}`;
     elBanner.className = 'conn-banner';
     elBanner.innerHTML = `<span>${esc('dxh now uses a new address. Open this link there so it keeps working.')}</span><button class="banner-btn" id="btnBannerMove" type="button">Open</button>`;
@@ -3479,39 +3518,37 @@ const mobileTheme = (() => {
     const seq = ++hostProbeSeq;
     state.hostProbeInFlight = true;
 
-    let relayOk = false;
+    // Batch status requests per relay. Never include a different relay's tokens.
+    const groups = new Map();
     const relayResults = new Map();
-    const sentSecrets = {};
-    try {
-      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
-      const resp = await fetch('/api/hosts/status', {
-        method: 'POST',
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          hosts: hosts.slice(0, 16).map(h => {
-            sentSecrets[h.tunnelId] = h.secret;
-            return {
-              tunnel_id: h.tunnelId,
-              token: deriveRelayAuthToken(h.secret),
-            };
-          }),
-        }),
-        signal: ctrl ? ctrl.signal : undefined,
-      });
-      if (timer) clearTimeout(timer);
-      if (resp && resp.ok) {
+    for (const h of hosts) {
+      const origin = hosted ? h.relay : defaultRelay;
+      if (!groups.has(origin)) groups.set(origin, []);
+      groups.get(origin).push(h);
+    }
+    await Promise.all(Array.from(groups, async ([origin, group]) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4000);
+      try {
+        const resp = await fetch(origin + '/api/hosts/status', {
+          method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer',
+          cache: 'no-store', redirect: 'error', signal: ctrl.signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ hosts: group.map(h => ({
+            tunnel_id: h.tunnelId, token: deriveRelayAuthToken(h.secret),
+          })) }),
+        });
+        if (!resp.ok) return;
         const data = await resp.json();
-        const items = data && (Array.isArray(data.results) ? data.results : (Array.isArray(data.hosts) ? data.hosts : null));
-        if (items) {
-          relayOk = true;
-          for (const item of items) {
-            if (item && item.tunnel_id) relayResults.set(item.tunnel_id, item);
-          }
+        const results = Array.isArray(data.results) ? data.results : data.hosts;
+        if (!Array.isArray(results)) return;
+        for (const item of results) {
+          if (item && group.some(h => h.tunnelId === item.tunnel_id)) relayResults.set(item.tunnel_id, item);
         }
-      }
-    } catch (_) {}
+      } catch (_) {
+        // Fall back to the direct route for this group.
+      } finally { clearTimeout(timer); }
+    }));
 
     if (seq !== hostProbeSeq) return;
 
@@ -3523,9 +3560,9 @@ const mobileTheme = (() => {
     for (const h of hosts) {
       const curSaved = savedCopy.find(x => x.tunnelId === h.tunnelId);
       // Skip stale responses if this host's credential rotated while the poll was in flight.
-      if (!curSaved || curSaved.secret !== sentSecrets[h.tunnelId]) continue;
+      if (!curSaved || curSaved.secret !== h.secret || curSaved.relay !== h.relay) continue;
       const r = relayResults.get(h.tunnelId);
-      if (relayOk && r) {
+      if (r) {
         const prev = state.hostHealth[h.tunnelId] || {};
         const status = r.status === 'online' ? 'online' : (r.status === 'revoked' ? 'revoked' : 'offline');
         const hostName = r.peer_name || r.host_name || h.hostName || prev.hostName || '';
@@ -3553,7 +3590,7 @@ const mobileTheme = (() => {
         }
       } else if (h.directUrl) {
         directCandidates.push(h);
-      } else if (!relayOk) {
+      } else {
         state.hostHealth[h.tunnelId] = {
           status: 'unknown',
           route: '',
@@ -3575,7 +3612,7 @@ const mobileTheme = (() => {
             hostName: h.hostName || '',
             checkedAt: Date.now(),
           };
-        } else if (!relayOk) {
+        } else if (!relayResults.has(h.tunnelId)) {
           state.hostHealth[h.tunnelId] = {
             status: 'unknown',
             route: '',
@@ -3605,9 +3642,15 @@ const mobileTheme = (() => {
     }
   }
 
-  function switchConnection(newTid, newSec) {
+  function switchConnection(newTid, newSec, origin = '') {
+    const saved = availableHosts().find(h => h.tunnelId === newTid && h.secret === newSec && (!origin || !hosted || h.relay === origin));
+    const nextRelay = hosted && newTid ? (origin || saved?.relay) : defaultRelay;
+    if (hosted && newTid && !validRelay(nextRelay)) {
+      showToast('Scan the full HTTPS link from DXH');
+      return;
+    }
     workspaceTarget = null;
-    const hostChanged = newTid !== tunnelId || newSec !== secret;
+    const hostChanged = newTid !== tunnelId || newSec !== secret || nextRelay !== relayOrigin;
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
     if (state.pendingPrompt) restorePendingPrompt();
@@ -3618,14 +3661,14 @@ const mobileTheme = (() => {
       state.lastSentSeenKey = '';
     }
     forceDropSocket(state.ws, { quiet: true });
+    relayOrigin = nextRelay;
     tunnelId = newTid;
     secret = newSec;
     try {
       if (typeof history !== 'undefined' && history.replaceState) {
-        history.replaceState(null, '', !tunnelId || machines.has(tunnelId) ? '/' : '/r/' + encodeURIComponent(tunnelId));
+        history.replaceState(null, '', hosted || !tunnelId || machines.has(tunnelId) ? appBase : '/r/' + encodeURIComponent(tunnelId));
       }
     } catch (_) {}
-    const saved = availableHosts().find(h => h.tunnelId === tunnelId);
     upsertSavedHost(tunnelId, secret, '');
     state.connected = false;
     state.hostOnline = false;
@@ -3794,8 +3837,9 @@ const mobileTheme = (() => {
     let settled = false;
     let relayStarted = false;
 
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const relayWSURL = `${proto}//${location.host}/ws/client?tunnel=${encodeURIComponent(tunnelId)}`;
+    const relay = new URL(relayOrigin);
+    const proto = relay.protocol === 'https:' ? 'wss:' : 'ws:';
+    const relayWSURL = `${proto}//${relay.host}/ws/client?tunnel=${encodeURIComponent(tunnelId)}`;
     const directWSURL = buildDirectWSURL(state.directUrl, tunnelId);
     const tryDirect = !!(directWSURL && Date.now() >= state.directSkipUntil);
 
@@ -4047,7 +4091,8 @@ const mobileTheme = (() => {
         // The host moved to another relay address with the same link: follow it there, so
         // the secret lands in that address's storage and the link keeps working.
         const link = parseRemoteLink(msg.share_url || '');
-        if (!link || link.tunnelId !== tunnelId || link.origin === location.origin) break;
+        if (!link || link.tunnelId !== tunnelId || link.origin === relayOrigin) break;
+        if (hosted) { offerRelayMove(link.origin); break; }
         state.moving = true;
         clearDirectProbe();
         setBanner('This dxh moved to a new address — opening it…', false);
@@ -4994,7 +5039,14 @@ const mobileTheme = (() => {
             $('btnWorkspaceHosts').onclick = openConnectSheet;
             return;
           }
-          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>DXH remote</h2><p>Run <code>/remote-control</code> in your local <code>dxh</code> TUI, then scan the QR code or paste the link below.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
+          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>DXH remote</h2><p>Run <code>/remote-control</code> on your computer. Scan the QR code here or paste the link.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
+          if (hosted && !isStandalone()) {
+            const intro = elTimelineInner.querySelector('.empty-state p');
+            intro.insertAdjacentHTML('beforebegin', '<button id="btnEmptyInstall" class="opt-btn" type="button" aria-haspopup="dialog" hidden></button>');
+            $('btnEmptyInstall').onclick = () => $('btnInstallApp').click();
+            updateInstallButton();
+            if (!$('btnEmptyInstall').hidden) intro.prepend('Open DXH from your home screen first. ');
+          }
           const scanBtn = $('btnEmptyScan');
           if (scanBtn) scanBtn.onclick = () => openQRScanner();
           const btn = $('btnEmptyConnect');
@@ -6428,7 +6480,7 @@ const mobileTheme = (() => {
     if (jsqrPromise) return jsqrPromise;
     jsqrPromise = new Promise((resolve, reject) => {
       const s = document.createElement('script');
-      s.src = '/jsqr.min.js';
+      s.src = appBase + 'jsqr.min.js';
       s.async = true;
       s.onload = () => {
         if (typeof window.jsQR === 'function') resolve(window.jsQR);
@@ -6458,22 +6510,33 @@ const mobileTheme = (() => {
     }
   }
 
+  function pairLink(parsed) {
+    if (!hosted && parsed.origin !== location.origin) {
+      closeOverlays();
+      location.href = parsed.href;
+      return;
+    }
+    if (parsed.workspace) {
+      activateWorkspace(parsed.workspace, parsed.origin);
+      return;
+    }
+    const machine = machines.get(parsed.tunnelId);
+    if (hosted && machine && (machine.relay !== parsed.origin || machine.secret !== parsed.secret)) {
+      showToast('This host belongs to your workspace. Scan its workspace code.');
+      return;
+    }
+    switchConnection(parsed.tunnelId, parsed.secret, parsed.origin);
+    showToast('Connecting…');
+  }
+
   function handleScannedQR(raw) {
     const val = String(raw || '').trim();
     if (!val) return false;
     const parsed = parseRemoteLink(val);
     if (parsed) {
-      if (parsed.origin !== location.origin) {
-        closeOverlays();
-        showToast('Opening scanned host…');
-        location.href = parsed.href;
-        return true;
-      }
-      if (parsed.workspace) { activateWorkspace(parsed.workspace); return true; }
       // Frame decoding retries silently. Surface pairing failures separately.
       try {
-        switchConnection(parsed.tunnelId, parsed.secret);
-        showToast('QR scanned — connecting…');
+        pairLink(parsed);
       } catch (_) {
         openConnectSheet();
         showToast('QR decoded but pairing failed. Try scanning again.');
@@ -6484,7 +6547,7 @@ const mobileTheme = (() => {
     openConnectSheet();
     revealLinkInput();
     $('connectUrlInput').value = val;
-    showToast('QR did not contain a dxh link');
+    showToast(hosted ? 'Scan a full HTTPS link from DXH' : 'QR did not contain a dxh link');
     return true;
   }
 
@@ -6897,16 +6960,10 @@ const mobileTheme = (() => {
   function submitConnectLink() {
     const parsed = parseRemoteLink($('connectUrlInput').value);
     if (!parsed) {
-      showToast('Paste a host or workspace link from dxh');
+      showToast(hosted ? 'Paste the full HTTPS link from DXH' : 'Paste a host or workspace link from dxh');
       return;
     }
-    if (parsed.origin !== location.origin) {
-      location.href = parsed.href;
-      return;
-    }
-    if (parsed.workspace) { activateWorkspace(parsed.workspace); return; }
-    switchConnection(parsed.tunnelId, parsed.secret);
-    showToast('Connecting…');
+    pairLink(parsed);
   }
 
   function openDrawer() {
@@ -7674,7 +7731,7 @@ const mobileTheme = (() => {
     directoryRequest = null;
     workspaceKey = '';
     localStorage.removeItem(workspaceStorage);
-    history.replaceState(null, '', '/');
+    history.replaceState(null, '', appBase);
     location.reload();
   };
   $('btnDrawerScan').onclick = openQRScanner;

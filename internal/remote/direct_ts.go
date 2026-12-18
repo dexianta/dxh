@@ -238,7 +238,7 @@ func directOriginAllowed(origin string, patterns []string) bool {
 		return false
 	}
 	for _, p := range patterns {
-		if strings.EqualFold(u.Host, p) {
+		if strings.EqualFold(u.Host, p) || strings.EqualFold(origin, p) {
 			return true
 		}
 	}
@@ -259,6 +259,7 @@ func (a *Agent) directAllowedOriginPatterns(publicHost string, port int) []strin
 		seen[host] = struct{}{}
 		patterns = append(patterns, host)
 	}
+	add(pagesOrigin)
 	if publicHost != "" {
 		add(net.JoinHostPort(publicHost, strconv.Itoa(port)))
 		add(publicHost)

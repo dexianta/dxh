@@ -167,10 +167,10 @@ func NewServer(cfg ServerConfig) *Server {
 		pendingHosts:   make(chan struct{}, maxPendingConns),
 		statusSem:      make(chan struct{}, maxConcurrentStatusQueries),
 	}
-	s.mux.HandleFunc("GET /api/workspace", s.handleWorkspace)
+	s.phoneAPI("GET", "/api/workspace", "Authorization, If-None-Match", s.handleWorkspace)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
-	s.mux.HandleFunc("POST /api/hosts/status", s.handleHostsStatus)
+	s.phoneAPI("POST", "/api/hosts/status", "Content-Type", s.handleHostsStatus)
 	s.mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
 	s.mux.HandleFunc("GET /sw.js", s.handleServiceWorker)
 	s.mux.HandleFunc("GET /jsqr.min.js", s.handleJsQR)
@@ -188,6 +188,38 @@ func NewServer(cfg ServerConfig) *Server {
 
 	go s.reapLoop()
 	return s
+}
+
+// Browser origins do not include paths. Only expose the two authenticated
+// phone APIs to the account that publishes the DXH app. Never allow cookies.
+const pagesOrigin = "https://dexianta.github.io"
+
+func (s *Server) phoneAPI(method, path, headers string, handler http.HandlerFunc) {
+	serve := func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Add("Vary", "Origin")
+		allowed := r.Header.Get("Origin") == pagesOrigin
+		if r.Method == http.MethodOptions {
+			h.Add("Vary", "Access-Control-Request-Method")
+			if !allowed || r.Header.Get("Access-Control-Request-Method") != method {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			h.Set("Access-Control-Allow-Origin", pagesOrigin)
+			h.Set("Access-Control-Allow-Methods", method)
+			h.Set("Access-Control-Allow-Headers", headers)
+			h.Set("Access-Control-Max-Age", "600")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if allowed {
+			h.Set("Access-Control-Allow-Origin", pagesOrigin)
+			h.Set("Access-Control-Expose-Headers", "ETag")
+		}
+		handler(w, r)
+	}
+	s.mux.HandleFunc(method+" "+path, serve)
+	s.mux.HandleFunc("OPTIONS "+path, serve)
 }
 
 // Handler returns the HTTP handler for the relay server.

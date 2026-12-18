@@ -110,9 +110,17 @@ Run `/remote-control` in chat or press `R` in Catalog to show a link and QR code
 
 The phone link grants access to your dxh host and stays the same across `/reload`, `/update` and restarts: if remote control was on, dxh turns it back on with the same link, and the phone reconnects on its own (it shows "dxh is offline — reconnecting automatically…" meanwhile). Press `r` in the remote panel to replace the link, or run `/remote-control off` to revoke it — off stays off across restarts, and turning it on again issues a new link.
 
-### Download the PWA files from GitHub
+### Install DXH from GitHub Pages
 
-For normal phone installation, open your DXH link in Chrome or Safari and add the app to your home screen. The relay already includes the PWA.
+1. Open [DXH on GitHub Pages](https://dexianta.github.io/dxh/) in Chrome on Android or Safari on iPhone. Choose **Install DXH** or **Share → Add to Home Screen**.
+2. Launch **dxh** from your home screen. Run `/remote-control` on your computer.
+3. Tap **Scan QR code** inside DXH, or paste the full HTTPS phone link. A workspace code pairs all enrolled computers. Use a single host code for just that computer.
+
+Pages serves the static app. Your phone saves the pairing locally and uses the relay address from the code. Use an HTTPS relay running **v0.2.102 or newer** for workspace discovery and host status. If the relay changes address, scan a fresh code. The built-in relay app still works and has separate browser storage, so moving to Pages takes one new scan.
+
+Treat phone links like passwords. Only scan codes from your own DXH. The Pages app shares its browser [storage origin](https://developer.mozilla.org/en-US/docs/Web/Security/Same-origin_policy) with other sites on `dexianta.github.io`. For an isolated origin, install the app served by your own dedicated relay.
+
+### Download the PWA files from GitHub
 
 For self-hosting, download [dxh-pwa.zip](https://github.com/dexianta/dxh/releases/latest/download/dxh-pwa.zip) and verify it against [checksums.txt](https://github.com/dexianta/dxh/releases/latest/download/checksums.txt) from the same release. The ZIP contains the web files only. Serve them at the root of your DXH HTTPS site, serve `index.html` for `/r/*`, and proxy `/api/*`, `/ws/*` (including WebSocket upgrades), and `/healthz` to the matching relay. Use the same public address for pairing. Opening the ZIP on a phone or putting it on a separate static site won't connect it to your relay.
 

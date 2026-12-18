@@ -1,10 +1,13 @@
 // Optional browser smoke test. With Playwright and its browsers installed, run
-// node internal/remote/testdata/workspace-mobile.cjs [chromium|webkit]
+// node internal/remote/testdata/workspace-mobile.cjs [chromium|webkit] [--pages] (make pwa-pages first)
 const assert = require('node:assert/strict');
 const { createCipheriv, createHmac, randomBytes } = require('node:crypto');
 const path = require('node:path');
 const playwright = require('playwright');
 
+const pages = process.argv.includes('--pages');
+const app = 'https://pages.test/dxh/';
+const pagesDir = path.resolve(__dirname, '../../../dist/pages');
 const origin = 'https://dxh.test';
 const key = randomBytes(32).toString('base64url');
 const derive = purpose => createHmac('sha256', key).update(purpose).digest();
@@ -91,8 +94,27 @@ async function check(browser) {
     keyboard.boundingRect = new DOMRect();
     Object.defineProperty(navigator, 'virtualKeyboard', {value: keyboard});
   });
+  if (pages) {
+    await page.route('https://pages.test/**', route => {
+      const url = route.request().url();
+      assert.ok(url.startsWith(app));
+      assert.ok(!url.includes(key));
+      assert.ok(!route.request().headers().authorization);
+      return route.fulfill({ path: path.join(pagesDir, new URL(url).pathname.slice(5) || 'index.html') });
+    });
+  }
   await page.route(origin + '/**', route => {
     const req = route.request();
+    if (pages) {
+      const headers = {
+        'Access-Control-Allow-Origin': new URL(app).origin, 'Access-Control-Allow-Headers': 'Authorization, If-None-Match',
+      };
+      assert.equal(new URL(req.url()).pathname, '/api/workspace');
+      assert.ok(!req.headers().referer && !req.url().includes(key));
+      if (req.method() === 'OPTIONS') return route.fulfill({status: 204, headers});
+      if (req.headers().authorization !== bearer) return route.fulfill({status: 401, headers});
+      return route.fulfill({json: hosts.map(packet), headers});
+    }
     switch (new URL(req.url()).pathname) {
       case '/':
         return route.fulfill({path: path.join(__dirname, '../web/index.html'), contentType: 'text/html'});
@@ -105,6 +127,7 @@ async function check(browser) {
   });
   let updateSessions;
   await page.routeWebSocket(/ws\/client/, ws => {
+    assert.equal(new URL(ws.url()).origin, 'wss://dxh.test');
     const id = new URL(ws.url()).searchParams.get('tunnel');
     const host = hosts.find(h => h.tunnel_id === id);
     if (host === hosts[0]) {
@@ -125,7 +148,20 @@ async function check(browser) {
   const el = selector => page.locator(selector);
   const tap = selector => el(selector).tap();
   const draft = el('#promptInput');
-  await page.goto(origin + '/#workspace=' + key);
+  if (pages) {
+    await page.goto(app);
+    if (process.env.TEST_QR_GENERATOR) {
+      const buffer = require('node:child_process').execFileSync(process.env.TEST_QR_GENERATOR, [origin + '/#workspace=' + key]);
+      await tap('#btnEmptyScan');
+      await el('#qrFileInput').setInputFiles({name: 'code.png', mimeType: 'image/png', buffer});
+    } else {
+      await tap('#btnEmptyConnect');
+      await el('#connectUrlInput').fill(origin + '/#workspace=' + key);
+      await tap('#btnDoConnect');
+    }
+  } else {
+    await page.goto(origin + '/#workspace=' + key);
+  }
   await el('#drawer.open').waitFor();
   await el('#sessTitle').getByText('Build app').waitFor();
   assert.equal(new URL(page.url()).hash, '');
@@ -191,12 +227,20 @@ async function check(browser) {
   page.once('dialog', dialog => dialog.accept());
   await tap('#btnDoConnect');
   await page.getByText(/Invalid workspace link/).waitFor();
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.dxh_workspace_v1).key), key);
+  const saved = await page.evaluate(prefix => JSON.parse(localStorage.getItem(prefix + 'dxh_workspace_v1')), pages ? '/dxh/' : '');
+  assert.equal(saved.key, key);
+  if (pages) assert.equal(saved.relay, origin);
   assert.equal(await draft.inputValue(), 'MacBook draft');
   await tap('#btnDrawer');
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   assert.match(await el('#machineFilters').innerText(), /Unknown/);
   assert.equal(await el('.sess-item').count(), 0);
+  if (pages) {
+    assert.equal(page.url(), app);
+    await page.reload();
+    await el('#sessTitle').getByText('Build app').waitFor();
+    assert.equal(page.url(), app);
+  }
   assert.deepEqual(errors, []);
 }
 

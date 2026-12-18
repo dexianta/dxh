@@ -582,7 +582,7 @@ func TestServerPWAAssetsAndRoutes(t *testing.T) {
 		for _, want := range []string{
 			`rel="manifest" href="/manifest.webmanifest?v=5"`,
 			`rel="apple-touch-icon"`,
-			`navigator.serviceWorker.register('/sw.js')`,
+			`navigator.serviceWorker.register(appBase + 'sw.js')`,
 			`dxh_remote_hosts_v1`,
 			`connectSheet`,
 		} {
