@@ -167,21 +167,23 @@ async function check(browser) {
   assert.equal(new URL(page.url()).hash, '');
   assert.equal(await el('.sess-item').count(), 2);
   assert.match(await el('#machineFilters').innerText(), /2\/3 online/);
-  // Alternate which session just streamed output and reverse the host order.
-  // Duplicate names must keep the same rows, including with another Mac in view.
+  // Running stays alphabetical as output streams; Needs you and Recent sort newest first.
+  const baseMs = Date.now();
   const rows = [
-    ['z', 'Zulu', 'running'], ['b', 'alpha', 'running'], ['c', 'alpha', 'running'],
-    ['d', 'Deploy', 'needs_input'], ['e', 'backup', 'needs_input'],
-    ['f', 'Zoom', 'idle'], ['g', 'archive', 'idle'],
-  ].map(([id, name, state]) => ({...hosts[0].sessions[0], id, task_id: id, name, state}));
+    ['z', 'Zulu', 'running', -60000], ['b', 'alpha', 'running', -30000], ['c', 'alpha', 'running', -10000],
+    ['d', 'Deploy', 'needs_input', -5000], ['e', 'backup', 'needs_input', -20000],
+    ['f', 'Zoom', 'idle', -5000], ['g', 'archive', 'idle', -20000],
+  ].map(([id, name, state, delta]) => ({
+    ...hosts[0].sessions[0], id, task_id: id, name, state, updated_at: new Date(baseMs + delta).toISOString(),
+  }));
   const names = section => el(`[data-sec="${section}"] .sess-name`).allTextContents();
   for (const [i, order] of [rows, [...rows].reverse()].entries()) {
-    const stamp = new Date(Date.now() + (i + 1) * 10000).toISOString();
+    const stamp = new Date(baseMs + (i + 1) * 10000).toISOString();
     updateSessions([...hosts[0].sessions, {...order[0], updated_at: stamp}, ...order.slice(1)]);
     await el(`.sess-item .sess-time[data-rel-ts="${stamp}"]`).waitFor();
-    assert.deepEqual(await names('waiting'), ['backup', 'Deploy']);
+    assert.deepEqual(await names('waiting'), ['Deploy', 'backup']);
     assert.deepEqual(await names('working'), ['alpha', 'alpha', 'Zulu']);
-    assert.deepEqual(await names('recent'), ['archive', 'Build app', 'Review changes', 'Zoom']);
+    assert.deepEqual((await names('recent')).slice(0, 2), i === 0 ? ['Zoom', 'archive'] : ['archive', 'Zoom']);
     const ids = await el('[data-sec="working"] .sess-item').evaluateAll(items => items.map(b => b.dataset.skey.split(':')[3]));
     assert.deepEqual(ids, ['b', 'c', 'z']);
   }

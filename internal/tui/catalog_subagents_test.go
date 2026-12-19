@@ -257,7 +257,7 @@ func entryTitles(entries []catalogEntry) string {
 }
 
 // TestSubagentsSectionIsCapped: SUB-AGENTS shows every working sub-agent, then the newest
-// others up to the cap, in name order, and folds the rest into one "N more" row; the header
+// others up to the cap, newest first, and folds the rest into one "N more" row; the header
 // keeps the total; expanded, it lists them all and closes with "Show fewer".
 func TestSubagentsSectionIsCapped(t *testing.T) {
 	m := newSearchTestModel(t)
@@ -265,8 +265,8 @@ func TestSubagentsSectionIsCapped(t *testing.T) {
 
 	_, groups, flat := m.buildCatalogFrom(manySubagents(now, 9, "old-but-working"))
 	g := subagentsGroup(t, groups)
-	if got := entryTitles(g.Entries); got != "old-but-working,sub-0,sub-1,sub-2,sub-3,5 more sub-agents" {
-		t.Fatalf("collapsed SUB-AGENTS: want the working one, the 4 newest, and a 5 more row, got %s", got)
+	if got := entryTitles(g.Entries); got != "sub-0,sub-1,sub-2,sub-3,old-but-working,5 more sub-agents" {
+		t.Fatalf("collapsed SUB-AGENTS: want the 4 newest, the working one past them, and a 5 more row, got %s", got)
 	}
 	if last := g.Entries[len(g.Entries)-1]; last.SubagentsMore != 5 || flat[len(flat)-1].SubagentsMore != 5 {
 		t.Fatalf("the section should close with a row hiding 5, got %+v", last)
@@ -294,7 +294,7 @@ func TestSubagentsSectionIsCapped(t *testing.T) {
 	m.catalogSubagentsAll = true
 	_, groups, _ = m.buildCatalogFrom(manySubagents(now, 9, "old-but-working"))
 	g = subagentsGroup(t, groups)
-	want := "old-but-working,sub-0,sub-1,sub-2,sub-3,sub-4,sub-5,sub-6,sub-7,sub-8,Show fewer"
+	want := "sub-0,sub-1,sub-2,sub-3,sub-4,sub-5,sub-6,sub-7,sub-8,old-but-working,Show fewer"
 	if got := entryTitles(g.Entries); got != want || g.Entries[len(g.Entries)-1].SubagentsMore != -1 || g.Total != 10 {
 		t.Fatalf("expanded SUB-AGENTS: want %s, got %s (total %d)", want, got, g.Total)
 	}

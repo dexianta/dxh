@@ -2796,13 +2796,20 @@ const mobileTheme = (() => {
     return h.tunnelId === tunnelId && state.connected && state.hostOnline ? state.sessions : (h.sessions || []);
   }
 
-  // Keep the drawer and Needs you jump target steady while sessions stream.
+  // Keep Running sessions steady by name while streaming; order Needs you and Recent by time.
   function compareSessionNames(a, b) {
     const left = (a.name || 'Untitled session').trim().toLowerCase();
     const right = (b.name || 'Untitled session').trim().toLowerCase();
     if (left !== right) return left < right ? -1 : 1;
     const ka = sessionItemKey(a), kb = sessionItemKey(b);
     return ka < kb ? -1 : ka > kb ? 1 : 0;
+  }
+
+  function compareSessionRecency(a, b) {
+    const ta = tsMs(a.updated_at);
+    const tb = tsMs(b.updated_at);
+    if (ta !== tb) return tb - ta;
+    return compareSessionNames(a, b);
   }
 
   function workspaceSessions(filter = '') {
@@ -5664,7 +5671,7 @@ const mobileTheme = (() => {
   function renderHeader() {
     const t = state.task;
     const topbar = document.querySelector('.topbar');
-    const waitingSessions = workspaceSessions().filter(isYourTurnSession).sort(compareSessionNames);
+    const waitingSessions = workspaceSessions().filter(isYourTurnSession).sort(compareSessionRecency);
     const attnCount = waitingSessions.length;
     const badge = $('attnBadge');
     if (attnCount > 0) {
@@ -6506,13 +6513,17 @@ const mobileTheme = (() => {
         || (s.cwd || '').toLowerCase().includes(q)
         || (s.harness || '').toLowerCase().includes(q);
     });
-    list.sort(compareSessionNames);
+    const waiting = list.filter(isYourTurnSession).sort(compareSessionRecency);
+    const rest = list.filter(s => !isYourTurnSession(s));
+    const working = rest.filter(isWorkingSession).sort(compareSessionNames);
+    const recent = rest.filter(s => !isWorkingSession(s)).sort(compareSessionRecency);
+    const ordered = [...waiting, ...working, ...recent];
     const sessSig = JSON.stringify([
       selFolder,
       state.pinnedFolders,
       rawQ,
       state.selectedTaskId,
-      machineFilter, directoryError, state.netOffline, machines.has(machineFilter) && workspaceStatus(machines.get(machineFilter)), tunnelId, list.map(s => [s.machine, s.machineName, s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
+      machineFilter, directoryError, state.netOffline, machines.has(machineFilter) && workspaceStatus(machines.get(machineFilter)), tunnelId, ordered.map(s => [s.machine, s.machineName, s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
     ]);
     if (sessSig === state.renderedSessionsSig) {
       return;
@@ -6555,12 +6566,10 @@ const mobileTheme = (() => {
       return;
     }
 
-    const waiting = list.filter(isYourTurnSession);
-    const rest = list.filter(s => !isYourTurnSession(s));
     const groups = [
       ['waiting', 'Needs you', waiting],
-      ['working', 'Running', rest.filter(isWorkingSession)],
-      ['recent', 'Recent', rest.filter(s => !isWorkingSession(s))],
+      ['working', 'Running', working],
+      ['recent', 'Recent', recent],
     ];
     if (state.renderedDrawerMode !== 'groups') {
       listEl.replaceChildren();

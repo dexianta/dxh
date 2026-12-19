@@ -2387,10 +2387,30 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 		}
 	}
 
-	sortCatalogSessions(yourTurn)
-	sortCatalogSessions(unread)
+	sort.Slice(yourTurn, func(i, j int) bool {
+		ri, rj := yourTurnRank(yourTurn[i]), yourTurnRank(yourTurn[j])
+		if ri != rj {
+			return ri < rj
+		}
+		if !yourTurn[i].UpdatedAt.Equal(yourTurn[j].UpdatedAt) {
+			return yourTurn[i].UpdatedAt.After(yourTurn[j].UpdatedAt)
+		}
+		return yourTurn[i].SessionKey < yourTurn[j].SessionKey
+	})
+	pinnedThenRecent := func(list []catalogEntry) {
+		sort.SliceStable(list, func(i, j int) bool {
+			if list[i].Pinned != list[j].Pinned {
+				return list[i].Pinned
+			}
+			if !list[i].UpdatedAt.Equal(list[j].UpdatedAt) {
+				return list[i].UpdatedAt.After(list[j].UpdatedAt)
+			}
+			return list[i].SessionKey < list[j].SessionKey
+		})
+	}
+	pinnedThenRecent(unread)
 	sortCatalogSessions(working)
-	sortCatalogSessions(rest)
+	pinnedThenRecent(rest)
 	rankCwd := activeFolder
 	if rankCwd == "" || isVirtualFolderTab(rankCwd) {
 		rankCwd = m.activeTaskCwd()
@@ -2471,7 +2491,8 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 			if modeName == "provider" {
 				return harnessIndex(core.Harness(keys[i])) < harnessIndex(core.Harness(keys[j]))
 			}
-			// Folder order is independent of the alphabetical order within each folder.
+			// Folder order ranks by each folder's most recent session; after pinnedThenRecent
+			// the first entry may be an older pinned session.
 			ti, tj := newestUpdatedAt(buckets[keys[i]]), newestUpdatedAt(buckets[keys[j]])
 			if !ti.Equal(tj) {
 				return ti.After(tj)
@@ -2487,7 +2508,6 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 		}
 	}
 	if len(subagents) > 0 {
-		// Recency decides which idle children fit under the cap, not their row order.
 		sort.Slice(subagents, func(i, j int) bool {
 			if subagents[i].UpdatedAt.Equal(subagents[j].UpdatedAt) {
 				return subagents[i].SessionKey < subagents[j].SessionKey
@@ -2579,7 +2599,7 @@ func sortCatalogSessions(entries []catalogEntry) {
 const catalogSubagentCap = 5
 
 // capSubagents trims the SUB-AGENTS section (newest first) to every working sub-agent plus
-// the newest others up to catalogSubagentCap, sorts them by title, and closes with a
+// the newest others up to catalogSubagentCap, in their recency order, and closes with a
 // toggle row: "N more sub-agents", or "Show fewer" while all are shown. Nothing hidden, no row.
 func capSubagents(subagents []catalogEntry, showAll bool) []catalogEntry {
 	keep := make([]bool, len(subagents))
@@ -2603,15 +2623,11 @@ func capSubagents(subagents []catalogEntry, showAll bool) []catalogEntry {
 		}
 	}
 	hidden := len(subagents) - len(shown)
-	if showAll {
-		shown = subagents
-	}
-	sortCatalogSessions(shown)
 	if hidden == 0 {
-		return shown
+		return subagents
 	}
 	if showAll {
-		return append(shown, catalogEntry{
+		return append(append([]catalogEntry(nil), subagents...), catalogEntry{
 			SessionKey:    "__subagents_fewer__",
 			Title:         "Show fewer",
 			SubagentsMore: -1,

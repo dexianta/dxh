@@ -164,8 +164,8 @@ func TestInboxSplitsBlockedFromUnreadAndPinned(t *testing.T) {
 	if got := kinds["your_turn"]; len(got) != 1 || got[0] != "Asked a question" {
 		t.Fatalf("YOUR TURN should only hold the blocked question, got %v", got)
 	}
-	if got := kinds["unread"]; len(got) != 2 || got[0] != "Migration finished" || !strings.HasPrefix(got[1], "Refactor") {
-		t.Fatalf("UNREAD should hold both finished sessions in name order, got %v", got)
+	if got := kinds["unread"]; len(got) != 2 || !strings.HasPrefix(got[0], "Refactor") || got[1] != "Migration finished" {
+		t.Fatalf("UNREAD should hold both finished sessions newest first, got %v", got)
 	}
 	if got := kinds["recent"]; len(got) == 0 || got[0] != "Pinned design review" {
 		t.Fatalf("pinned session should rank first in RECENT, got %v", got)
@@ -179,30 +179,50 @@ func TestInboxSplitsBlockedFromUnreadAndPinned(t *testing.T) {
 func TestCatalogSessionOrderIgnoresActivity(t *testing.T) {
 	m := newSearchTestModel(t)
 	now := time.Now()
-	for _, status := range []catalogEntry{{YourTurn: true}, {Working: true}, {Unread: true}, {}} {
-		var entries []catalogEntry
-		for _, row := range []struct{ key, name string }{
-			{"z", "Zulu"}, {"b", "alpha"}, {"p", "Pinned"}, {"a", "ALPHA"},
-		} {
-			e := status
-			e.SessionKey, e.Title, e.Pinned = row.key, row.name, row.key == "p"
-			e.Harness, e.Cwd = core.HarnessCodex, "/work/app"
-			entries = append(entries, e)
-		}
-		for idx, mode := range catalogGroupOrder {
-			m.catalogGroupIdx = idx
-			for tick := range entries {
-				entries[tick].UpdatedAt = now.Add(time.Duration(tick) * time.Second)
-				_, groups, _ := m.buildCatalogFrom(entries)
-				var keys []string
-				for _, e := range groups[0].Entries {
-					keys = append(keys, e.SessionKey)
-				}
-				if got := strings.Join(keys, ","); got != "p,a,b,z" {
-					t.Fatalf("%s/%s tick %d: want pin first then name and identity, got %s", mode, groups[0].Kind, tick, got)
-				}
+	// WORKING stays in stable name order while streaming; RECENT/UNREAD/NEEDS YOU order by time.
+	var workingEntries []catalogEntry
+	for _, row := range []struct{ key, name string }{
+		{"z", "Zulu"}, {"b", "alpha"}, {"p", "Pinned"}, {"a", "ALPHA"},
+	} {
+		workingEntries = append(workingEntries, catalogEntry{
+			Working:    true,
+			SessionKey: row.key,
+			Title:      row.name,
+			Pinned:     row.key == "p",
+			Harness:    core.HarnessCodex,
+			Cwd:        "/work/app",
+		})
+	}
+	for idx, mode := range catalogGroupOrder {
+		m.catalogGroupIdx = idx
+		for tick := range workingEntries {
+			workingEntries[tick].UpdatedAt = now.Add(time.Duration(tick) * time.Second)
+			_, groups, _ := m.buildCatalogFrom(workingEntries)
+			var keys []string
+			for _, e := range groups[0].Entries {
+				keys = append(keys, e.SessionKey)
+			}
+			if got := strings.Join(keys, ","); got != "p,a,b,z" {
+				t.Fatalf("%s/%s tick %d: want pin first then name and identity, got %s", mode, groups[0].Kind, tick, got)
 			}
 		}
+	}
+
+	// RECENT orders pinned first, then newest updated_at first (not alphabetical).
+	m.catalogGroupIdx = 0
+	recentEntries := []catalogEntry{
+		{SessionKey: "a", Title: "Alpha old", Harness: core.HarnessCodex, Cwd: "/work/app", UpdatedAt: now.Add(-10 * time.Minute)},
+		{SessionKey: "z", Title: "Zulu newest", Harness: core.HarnessCodex, Cwd: "/work/app", UpdatedAt: now.Add(-1 * time.Minute)},
+		{SessionKey: "p", Title: "Pinned oldest", Pinned: true, Harness: core.HarnessCodex, Cwd: "/work/app", UpdatedAt: now.Add(-30 * time.Minute)},
+		{SessionKey: "m", Title: "Mid", Harness: core.HarnessCodex, Cwd: "/work/app", UpdatedAt: now.Add(-5 * time.Minute)},
+	}
+	_, groups, _ := m.buildCatalogFrom(recentEntries)
+	var keys []string
+	for _, e := range groups[0].Entries {
+		keys = append(keys, e.SessionKey)
+	}
+	if got := strings.Join(keys, ","); got != "p,z,m,a" {
+		t.Fatalf("RECENT: want pinned then newest first, got %s", got)
 	}
 }
 
