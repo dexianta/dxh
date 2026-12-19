@@ -408,16 +408,19 @@ func TestTipCardHiddenDuringPromptsAndWhenOff(t *testing.T) {
 
 func TestSessionsBoxCollapsesToBadgeBelow140Cols(t *testing.T) {
 	m, _ := permHarness(t, &core.InputRequest{ID: "r1", Kind: core.InputKindPermission, Title: "Allow Bash", Details: "git push"})
-	if _, err := m.mgr.CreateTask("other one", core.HarnessCodex, t.TempDir()); err != nil {
-		t.Fatalf("CreateTask: %v", err)
+	if _, err := m.mgr.SaveNote(m.activeTaskID, "note one"); err != nil {
+		t.Fatalf("SaveNote: %v", err)
+	}
+	if _, err := m.mgr.SaveNote(m.activeTaskID, "note two"); err != nil {
+		t.Fatalf("SaveNote: %v", err)
 	}
 	for _, w := range []int{80, 100, 120} {
 		m.Update(tea.WindowSizeMsg{Width: w, Height: 30})
 		view := m.View()
 		assertLayoutFits(t, fmt.Sprintf("chat %dx30", w), view, w, 30)
 		lines := strings.Split(stripANSI(view), "\n")
-		if !strings.Contains(lines[1], "≡") || !strings.Contains(lines[1], "(2)") || !strings.Contains(lines[1], "▲1") {
-			t.Fatalf("width %d: expected a one-line sessions badge in the top divider, got %q", w, lines[1])
+		if !strings.Contains(lines[1], "✎ Notes (2)") {
+			t.Fatalf("width %d: expected a one-line notes badge in the top divider, got %q", w, lines[1])
 		}
 		for _, ln := range lines {
 			if strings.Contains(ln, "╭─ ") && strings.Contains(ln, "(2)") {
@@ -427,7 +430,7 @@ func TestSessionsBoxCollapsesToBadgeBelow140Cols(t *testing.T) {
 		// → expands it while focused; ← collapses it again.
 		m.Update(tea.KeyMsg{Type: tea.KeyRight})
 		if !m.sidebarFocused || !strings.Contains(stripANSI(m.View()), "╭─") {
-			t.Fatalf("width %d: → should expand the focused sessions box", w)
+			t.Fatalf("width %d: → should expand the focused notes box", w)
 		}
 		m.Update(tea.KeyMsg{Type: tea.KeyLeft})
 		if m.sidebarFocused || !m.sessionsBoxCollapsed() {
@@ -439,23 +442,22 @@ func TestSessionsBoxCollapsesToBadgeBelow140Cols(t *testing.T) {
 	m.View()
 	m.Update(tea.MouseMsg{X: m.sidebarX + 1, Y: 1, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	if !m.sidebarFocused {
-		t.Fatalf("clicking the badge should focus (expand) the sessions box")
+		t.Fatalf("clicking the badge should focus (expand) the notes box")
 	}
 	m.sidebarFocused = false
 
-	// Wide terminals keep the expanded box, but never over the permission prompt (enough
-	// sessions that the box would otherwise reach down into it).
-	for i := 0; i < 4; i++ {
-		if _, err := m.mgr.CreateTask(fmt.Sprintf("extra %d", i), core.HarnessCodex, t.TempDir()); err != nil {
-			t.Fatalf("CreateTask: %v", err)
+	// Wide terminals keep the expanded notes box, but never over the permission prompt.
+	for i := 0; i < 6; i++ {
+		if _, err := m.mgr.SaveNote(m.activeTaskID, fmt.Sprintf("extra note %d", i)); err != nil {
+			t.Fatalf("SaveNote: %v", err)
 		}
 	}
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 17})
 	view := m.View()
 	assertLayoutFits(t, "chat 160x17", view, 160, 17)
 	lines := strings.Split(stripANSI(view), "\n")
-	if strings.Contains(lines[1], "≡") || !strings.Contains(stripANSI(view), "╭─ ") {
-		t.Fatalf("at 160 cols the box should be expanded:\n%s", stripANSI(view))
+	if strings.Contains(lines[1], "Notes (") || !strings.Contains(stripANSI(view), "╭─ ") {
+		t.Fatalf("at 160 cols the notes box should be expanded:\n%s", stripANSI(view))
 	}
 	promptTop := -1
 	for i, ln := range lines {
@@ -465,7 +467,7 @@ func TestSessionsBoxCollapsesToBadgeBelow140Cols(t *testing.T) {
 		}
 	}
 	if promptTop < 0 || m.sidebarEndY >= promptTop {
-		t.Fatalf("the sessions box (rows %d-%d) must stay above the permission prompt (row %d):\n%s", m.sidebarTopY, m.sidebarEndY, promptTop, stripANSI(view))
+		t.Fatalf("the notes box (rows %d-%d) must stay above the permission prompt (row %d):\n%s", m.sidebarTopY, m.sidebarEndY, promptTop, stripANSI(view))
 	}
 }
 
@@ -524,7 +526,7 @@ func TestHelpPagesByVisibleRowsAndFocusNeedsRoom(t *testing.T) {
 	if m.sidebarFocused {
 		t.Fatalf("focus must not stay on an invisible sessions box:\n%s", view)
 	}
-	if !strings.Contains(strings.Split(view, "\n")[1], "≡") {
+	if !strings.Contains(strings.Split(view, "\n")[1], "✎ Notes") {
 		t.Fatalf("the badge should stay visible:\n%s", view)
 	}
 }

@@ -1423,6 +1423,14 @@ html.kb-compact .composer { padding-block: 4px; }
   flex: 1; font-weight: 650; font-size: 13.5px; color: var(--bright);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.note-card-del {
+  border: none; background: transparent; color: var(--dim);
+  padding: 2px 6px; margin: -2px -4px -2px 2px; border-radius: 6px;
+  font-size: 12px; line-height: 1; cursor: pointer; flex-shrink: 0;
+}
+.note-card-del:hover, .note-card-del:active {
+  color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent);
+}
 .note-card-meta {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
   font-size: 11.5px; color: var(--muted);
@@ -7792,7 +7800,7 @@ const mobileTheme = (() => {
       const bodyTxt = (p.kind === 'note' && p.note) ? p.note : (p.content || p.note || p.title || '');
       return `<details class="note-card" data-nid="${esc(p.id)}">` +
         `<summary>` +
-          `<div class="note-card-top"><span style="color:var(--accent)">${glyph}</span><span class="note-card-title">${esc(p.title)}</span></div>` +
+          `<div class="note-card-top"><span style="color:var(--accent)">${glyph}</span><span class="note-card-title">${esc(p.title)}</span><button class="note-card-del" type="button" data-note-del="${esc(p.id)}" aria-label="Delete ${esc(p.title)}" title="Delete">✕</button></div>` +
           `<div class="note-card-meta">${tagHtml}${p.source_harness ? `<span>${esc(p.source_harness)}</span>` : ''}<span>${esc(relTime(p.updated_at))}</span></div>` +
         `</summary>` +
         `<div class="note-card-body">` +
@@ -7845,7 +7853,11 @@ const mobileTheme = (() => {
       };
     });
     listEl.querySelectorAll('[data-note-del]').forEach(btn => {
-      btn.onclick = () => {
+      btn.onclick = ev => {
+        if (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
         const id = btn.dataset.noteDel;
         const item = state.parked.find(x => x.id === id);
         if (!confirm(`Delete "${item ? item.title : 'item'}"?`)) return;

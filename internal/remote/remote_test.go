@@ -1278,6 +1278,7 @@ func TestMobileHTMLPreviewSandboxAndCSP(t *testing.T) {
 		"frame.setAttribute('sandbox', '')",
 		"frame.srcdoc",
 		"fv-html-mode",
+		"note-card-del",
 	} {
 		if !strings.Contains(html, needle) {
 			t.Fatalf("expected mobile UI index.html to contain %q", needle)

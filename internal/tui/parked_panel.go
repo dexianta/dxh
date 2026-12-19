@@ -820,33 +820,29 @@ func (m *Model) floatingNotesParkedItems(cwd string) (items []core.ParkedItem, p
 	return ranked, projCount, parkCount, noteCount
 }
 
-// renderUnifiedNotesSection renders the lower Parked & Notes section (hairline divider +
-// item rows) embedded inside the unified top-right floating window.
-func (m *Model) renderUnifiedNotesSection(cwd string, items []core.ParkedItem, parkCount, noteCount, innerW, maxRows, startY int, bStyle lipgloss.Style, sectionFocused bool) (divider string, rows []string, hits []notesFloatHitRow, hiddenAfter int) {
-	if len(items) == 0 || maxRows < 1 {
-		return "", nil, nil, 0
-	}
-
-	leadGlyph := styleRunBadge.Render("❖")
-	baseTitle := "Parked & Notes"
+func floatingNotesHeaderMeta(parkCount, noteCount int) (glyph string, title string) {
+	glyph = styleRunBadge.Render("❖")
+	title = "Parked & Notes"
 	switch {
 	case parkCount > 0 && noteCount == 0:
-		baseTitle = "Parked"
+		title = "Parked"
 	case noteCount > 0 && parkCount == 0:
-		baseTitle = "Notes"
-		leadGlyph = styleWarnBadge.Render("✎")
+		title = "Notes"
+		glyph = styleWarnBadge.Render("✎")
+	case parkCount == 0 && noteCount == 0:
+		title = "Notes"
+		glyph = styleWarnBadge.Render("✎")
 	}
+	return glyph, title
+}
 
-	titleStyle := styleDrawerTitle
-	if sectionFocused {
-		titleStyle = styleUserLabel
+// renderFloatingNotesRows renders Parked & Notes item rows inside the top-right floating
+// Notes box, placing a clickable `×` delete affordance on the selected row so short notes
+// can be deleted directly without opening/expanding them.
+func (m *Model) renderFloatingNotesRows(cwd string, items []core.ParkedItem, innerW, maxRows, startY, floatX int, sectionFocused bool) (rows []string, hits []notesFloatHitRow, hiddenAfter int) {
+	if len(items) == 0 || maxRows < 1 {
+		return nil, nil, 0
 	}
-	countSuffix := fmt.Sprintf(" (%d)", len(items))
-	titleMax := max(6, innerW-len(countSuffix)-6)
-	headLabel := truncateDisplay(baseTitle, titleMax) + countSuffix
-	divLabel := " " + leadGlyph + " " + titleStyle.Render(headLabel) + " "
-	divFill := max(0, innerW-1-lipgloss.Width(divLabel))
-	divider = bStyle.Render("├─") + divLabel + bStyle.Render(strings.Repeat("─", divFill)+"┤")
 
 	if m.notesFloatCursor >= len(items) {
 		m.notesFloatCursor = len(items) - 1
@@ -859,6 +855,8 @@ func (m *Model) renderUnifiedNotesSection(cwd string, items []core.ParkedItem, p
 		idx      int
 		parkedID string
 		lines    []string
+		hasDel   bool
+		delCol   int // 0-based column inside inner content (after left border)
 	}
 	rendered := make([]renderedNote, 0, len(items))
 	for i, p := range items {
@@ -887,16 +885,19 @@ func (m *Model) renderUnifiedNotesSection(cwd string, items []core.ParkedItem, p
 		}
 
 		if selected {
-			// Give the highlighted note/parked item the full width (up to 2 wrapped lines)
-			// plus a calm dim metadata line below so it's readable without opening preview.
+			// Give the highlighted note/parked item wrapped readable text plus an inline
+			// right-aligned `×` delete button so even short notes can be deleted directly.
 			bar := bg(styleSelectBar).Render("▌")
 			glyph := bg(glyphStyle).Render(parkedItemGlyph(p))
-			textW := max(8, innerW-6) // " " + bar(1) + " " + glyph(1) + " " + text + " "
+			delGlyph := bg(styleDim).Render("×")
+			// Row 1 reserves 3 cells on the right for " × " (" " + bar + " " + glyph + " " + text + " × ").
+			row1TextW := max(8, innerW-8)
+			textW := max(8, innerW-6)
 			fullText := strings.Join(strings.Fields(p.Title), " ")
 			if p.Kind == "note" && strings.TrimSpace(p.Note) != "" {
 				fullText = strings.Join(strings.Fields(p.Note), " ")
 			}
-			wrapped := wrapPlain(fullText, textW)
+			wrapped := wrapPlain(fullText, row1TextW)
 			if len(wrapped) == 0 {
 				wrapped = []string{""}
 			}
@@ -905,7 +906,7 @@ func (m *Model) renderUnifiedNotesSection(cwd string, items []core.ParkedItem, p
 			}
 
 			var lines []string
-			row1 := sp(1) + bar + sp(1) + glyph + sp(1) + bg(styleSelectName).Render(padRightDisplay(wrapped[0], textW)) + sp(1)
+			row1 := sp(1) + bar + sp(1) + glyph + sp(1) + bg(styleSelectName).Render(padRightDisplay(wrapped[0], row1TextW)) + sp(1) + delGlyph + sp(1)
 			if rem := innerW - lipgloss.Width(row1); rem > 0 {
 				row1 += sp(rem)
 			}
@@ -936,7 +937,13 @@ func (m *Model) renderUnifiedNotesSection(cwd string, items []core.ParkedItem, p
 				lines = append(lines, padStyledWidth(sub, innerW))
 			}
 
-			rendered = append(rendered, renderedNote{idx: i, parkedID: p.ID, lines: lines})
+			rendered = append(rendered, renderedNote{
+				idx:      i,
+				parkedID: p.ID,
+				lines:    lines,
+				hasDel:   true,
+				delCol:   innerW - 2, // right before trailing space and right border
+			})
 			continue
 		}
 
@@ -993,13 +1000,30 @@ func (m *Model) renderUnifiedNotesSection(cwd string, items []core.ParkedItem, p
 		}
 	}
 
+	makeHit := func(rn renderedNote, yStart, yEnd int) notesFloatHitRow {
+		h := notesFloatHitRow{
+			yStart:   yStart,
+			yEnd:     yEnd,
+			parkedID: rn.parkedID,
+			idx:      rn.idx,
+			delY:     -1,
+		}
+		if rn.hasDel && floatX > 0 {
+			delX := floatX + 1 + rn.delCol // +1 for left border '│'
+			h.delY = yStart
+			h.delXStart = delX - 1
+			h.delXEnd = delX + 1
+		}
+		return h
+	}
+
 	for i := startIdx; i < len(rendered); i++ {
 		rn := rendered[i]
 		if len(rows)+len(rn.lines) > maxRows {
 			if len(rows) == 0 {
 				y := startY
 				rows = append(rows, rn.lines[0])
-				hits = append(hits, notesFloatHitRow{yStart: y, yEnd: y, parkedID: rn.parkedID, idx: rn.idx})
+				hits = append(hits, makeHit(rn, y, y))
 				hiddenAfter = len(rendered) - i - 1
 				break
 			}
@@ -1009,32 +1033,46 @@ func (m *Model) renderUnifiedNotesSection(cwd string, items []core.ParkedItem, p
 		yStart := startY + len(rows)
 		rows = append(rows, rn.lines...)
 		yEnd := startY + len(rows) - 1
-		hits = append(hits, notesFloatHitRow{yStart: yStart, yEnd: yEnd, parkedID: rn.parkedID, idx: rn.idx})
+		hits = append(hits, makeHit(rn, yStart, yEnd))
 	}
-	return divider, rows, hits, hiddenAfter
+	return rows, hits, hiddenAfter
 }
 
-// updateSidebarNotesFocus handles keyboard navigation when focus is on the Parked & Notes
-// section inside the unified top-right floating window.
+// updateSidebarNotesFocus handles keyboard navigation when focus is on the top-right
+// floating Parked & Notes window.
 func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	cwd := m.activeTaskCwd()
 	items, _, _, _ := m.floatingNotesParkedItems(cwd)
+	key := msg.String()
+
 	if len(items) == 0 {
-		m.sidebarSection = sidebarSessions
+		switch key {
+		case "a", "n":
+			m.openNoteEditor(core.ParkedItem{})
+			return m, nil
+		case "p":
+			m.sidebarFocused = false
+			m.openParkedDrawer(cwd)
+			m.parkSubMode = parkSubParkChat
+			return m, nil
+		case "c", "/":
+			m.sidebarFocused = false
+			return m, m.openCatalog()
+		case "?":
+			m.openHelp(modeChat)
+			return m, nil
+		}
 		return m, nil
 	}
 	if m.notesFloatCursor >= len(items) {
 		m.notesFloatCursor = len(items) - 1
 	}
 
-	key := msg.String()
 	switch key {
 	case "up", "k":
 		if m.notesFloatCursor > 0 {
 			m.notesFloatCursor--
-			return m, nil
 		}
-		m.sidebarSection = sidebarSessions
 		return m, nil
 
 	case "down", "j":
@@ -1086,6 +1124,10 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.parkSubMode = parkSubParkChat
 		return m, nil
 
+	case "c", "/":
+		m.sidebarFocused = false
+		return m, m.openCatalog()
+
 	case "x", "backspace", "delete":
 		sel := items[m.notesFloatCursor]
 		m.sidebarFocused = false
@@ -1094,6 +1136,7 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.killTaskID = ""
 		m.killTaskName = sel.Title
 		m.killReturnParked = false
+		m.killReturnSidebar = true
 		m.mode = modeConfirmKill
 		return m, nil
 

@@ -171,10 +171,13 @@ type sidebarHitRow struct {
 }
 
 type notesFloatHitRow struct {
-	yStart   int
-	yEnd     int
-	parkedID string
-	idx      int
+	yStart    int
+	yEnd      int
+	parkedID  string
+	idx       int
+	delY      int
+	delXStart int
+	delXEnd   int
 }
 
 type catalogGroup struct {
@@ -481,10 +484,11 @@ type Model struct {
 	modelEffortIdx int
 
 	// Kill / delete confirmation state
-	killTaskID       string
-	killParkedID     string
-	killTaskName     string
-	killReturnParked bool
+	killTaskID        string
+	killParkedID      string
+	killTaskName      string
+	killReturnParked  bool
+	killReturnSidebar bool
 
 	// Parked discussions & Notes inline drawer (/park, /note, Alt+P)
 	parkCursor        int
@@ -1663,30 +1667,24 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.sidebarActive() && msg.X >= m.sidebarX && msg.X <= m.sidebarEndX && msg.Y >= m.sidebarTopY && msg.Y <= m.sidebarEndY {
 					if m.mode == modeChat && m.sessionsBoxCollapsed() {
 						m.sidebarFocused = true
-						m.sidebarSection = sidebarSessions
+						m.sidebarSection = sidebarNotes
 						return m, nil
-					}
-					for _, hit := range m.sidebarRows {
-						if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
-							m.sidebarSection = sidebarSessions
-							if hit.taskID != m.activeTaskID {
-								m.setActiveTask(hit.taskID)
-								if s, ok := m.mgr.Snapshot(hit.taskID); ok {
-									key := sessionKeyFor(s.Task.ActiveHarness, s.NativeID, s.Task.ID)
-									seenAt := time.Now()
-									if s.LastMessageAt.After(seenAt) {
-										seenAt = s.LastMessageAt
-									}
-									m.mgr.MarkSessionSeen(key, seenAt)
-									return m, tea.Batch(m.syncHistoryCmd(hit.taskID, false, false), m.ensureGitStatusCmd(s.Task.Cwd))
-								}
-								return m, m.syncHistoryCmd(hit.taskID, false, false)
-							}
-							return m, nil
-						}
 					}
 					for _, hit := range m.notesFloatRows {
 						if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
+							if hit.delY >= 0 && msg.Y == hit.delY && msg.X >= hit.delXStart && msg.X <= hit.delXEnd {
+								if item, ok := m.mgr.GetParked(hit.parkedID); ok {
+									m.sidebarFocused = false
+									m.prevMode = modeChat
+									m.killParkedID = item.ID
+									m.killTaskID = ""
+									m.killTaskName = item.Title
+									m.killReturnParked = false
+									m.killReturnSidebar = true
+									m.mode = modeConfirmKill
+									return m, nil
+								}
+							}
 							if m.mode == modeChat {
 								m.sidebarFocused = true
 								m.sidebarSection = sidebarNotes
@@ -1694,6 +1692,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							m.notesFloatCursor = hit.idx
 							return m, nil
 						}
+					}
+					if m.mode == modeChat {
+						m.sidebarFocused = true
+						m.sidebarSection = sidebarNotes
 					}
 					return m, nil
 				}
@@ -3844,14 +3846,14 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// Spatial navigation on empty composer:
 	//   ← goes straight back to Catalog
-	//   → focuses unified top-right floating window (Sessions section first)
+	//   → focuses top-right floating Parked & Notes window
 	if key == "left" && len(m.inputRunes) == 0 {
 		return m, m.openCatalog()
 	}
 	if key == "right" && len(m.inputRunes) == 0 {
 		if m.sidebarActive() {
 			m.sidebarFocused = true
-			m.sidebarSection = sidebarSessions
+			m.sidebarSection = sidebarNotes
 			return m, nil
 		}
 	}
@@ -4338,31 +4340,17 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// updateSidebarFocus handles keyboard navigation when focus is on the unified top-right floating window.
+// updateSidebarFocus handles keyboard navigation when focus is on the top-right floating Notes window.
 func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	hasNotes := len(m.notesFloatRows) > 0
-	if !hasNotes {
-		m.sidebarSection = sidebarSessions
-	}
+	m.sidebarSection = sidebarNotes
 
 	key := msg.String()
 	switch key {
 	case "ctrl+c":
 		return m.requestQuit("Ctrl+C")
 
-	case "left", "h", "esc":
+	case "left", "h", "esc", "tab", "shift+tab":
 		m.sidebarFocused = false
-		return m, nil
-
-	case "tab", "shift+tab":
-		switch {
-		case !hasNotes:
-			m.sidebarFocused = false
-		case m.sidebarSection == sidebarNotes:
-			m.sidebarSection = sidebarSessions
-		default:
-			m.sidebarSection = sidebarNotes
-		}
 		return m, nil
 
 	case "ctrl+\\", "q":
@@ -4371,142 +4359,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.sidebarSection == sidebarNotes {
-		return m.updateSidebarNotesFocus(msg)
-	}
-
-	switch key {
-	case "enter":
-		m.sidebarFocused = false
-		return m, nil
-
-	case "right", "l":
-		if hasNotes {
-			m.sidebarSection = sidebarNotes
-		}
-		return m, nil
-
-	case "c", "/":
-		m.sidebarFocused = false
-		return m, m.openCatalog()
-
-	case "up", "k":
-		ordered := m.orderedSidebarSnapshots()
-		if len(ordered) > 1 {
-			cur := 0
-			for i, it := range ordered {
-				if it.snap.Task.ID == m.activeTaskID {
-					cur = i
-					break
-				}
-			}
-			if cur > 0 || !hasNotes {
-				m.cycleActiveSession(-1)
-				return m, m.syncHistoryCmd(m.activeTaskID, false, false)
-			}
-		}
-		return m, nil
-
-	case "down", "j":
-		ordered := m.orderedSidebarSnapshots()
-		cur := 0
-		for i, it := range ordered {
-			if it.snap.Task.ID == m.activeTaskID {
-				cur = i
-				break
-			}
-		}
-		if hasNotes && (len(ordered) <= 1 || cur == len(ordered)-1) {
-			m.sidebarSection = sidebarNotes
-			m.notesFloatCursor = 0
-			return m, nil
-		}
-		m.cycleActiveSession(1)
-		return m, m.syncHistoryCmd(m.activeTaskID, false, false)
-
-	case "n":
-		m.sidebarFocused = false
-		cwd := ""
-		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
-			cwd = snap.Task.Cwd
-		}
-		m.openNewTaskModal(false, "", cwd)
-		return m, nil
-
-	case "f":
-		m.sidebarFocused = false
-		cwd := ""
-		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
-			cwd = snap.Task.Cwd
-		}
-		return m, m.openForkModal(m.activeTaskID, nil, cwd)
-
-	case "r":
-		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
-			m.sidebarFocused = false
-			m.prevMode = modeChat
-			m.renameTaskID = snap.Task.ID
-			m.renameBuf = []rune(snap.Task.Name)
-			m.mode = modeRename
-		}
-		return m, nil
-
-	case "s":
-		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
-			m.sidebarFocused = false
-			m.prevMode = modeChat
-			m.switchTaskID = snap.Task.ID
-			m.switchIdx = harnessIndex(snap.Task.ActiveHarness)
-			m.mode = modeSwitchHarness
-		}
-		return m, nil
-
-	case "y":
-		var targetH core.Harness
-		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
-			targetH = snap.Task.ActiveHarness
-		}
-		m.openPermissionsPanel(targetH)
-		return m, nil
-
-	case "p":
-		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
-			if next, err := m.mgr.TogglePermissionMode(snap.Task.ID); err == nil {
-				m.setToast(fmt.Sprintf("%s permissions: %s", snap.Task.Name, next))
-			}
-		}
-		return m, nil
-
-	case "x", "d":
-		if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
-			m.sidebarFocused = false
-			m.prevMode = modeChat
-			m.killParkedID = ""
-			m.killTaskID = snap.Task.ID
-			m.killTaskName = snap.Task.Name
-			m.mode = modeConfirmKill
-		}
-		return m, nil
-
-	case "o":
-		m.sidebarFocused = false
-		return m, m.launchNativeCLI(m.activeTaskID)
-
-	case "?":
-		m.openHelp(modeChat)
-		return m, nil
-	}
-
-	if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
-		idx := int(key[0] - '1')
-		ordered := m.orderedSidebarSnapshots()
-		if idx < len(ordered) {
-			m.setActiveTask(ordered[idx].snap.Task.ID)
-			m.sidebarFocused = false
-			return m, m.syncHistoryCmd(m.activeTaskID, false, false)
-		}
-	}
-	return m, nil
+	return m.updateSidebarNotesFocus(msg)
 }
 
 func isBuiltinSlashCommand(name string) bool {
@@ -6021,11 +5874,17 @@ func (m *Model) updateConfirmKill(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.killParkedID = ""
 			retParked := m.killReturnParked
+			retSidebar := m.killReturnSidebar
 			m.killReturnParked = false
+			m.killReturnSidebar = false
 			if retParked && m.activeTaskID != "" {
 				m.mode = modeParked
 			} else if m.prevMode == modeChat && m.activeTaskID != "" {
 				m.mode = modeChat
+				if retSidebar && m.sidebarActive() && len(m.mgr.ListParked()) > 0 {
+					m.sidebarFocused = true
+					m.sidebarSection = sidebarNotes
+				}
 			} else {
 				m.mode = modeCatalog
 			}
@@ -6044,11 +5903,17 @@ func (m *Model) updateConfirmKill(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "n", "up", "esc":
 		m.killParkedID = ""
 		retParked := m.killReturnParked
+		retSidebar := m.killReturnSidebar
 		m.killReturnParked = false
+		m.killReturnSidebar = false
 		if retParked && m.activeTaskID != "" {
 			m.mode = modeParked
 		} else if m.prevMode == modeChat && m.activeTaskID != "" {
 			m.mode = modeChat
+			if retSidebar && m.sidebarActive() {
+				m.sidebarFocused = true
+				m.sidebarSection = sidebarNotes
+			}
 		} else {
 			m.mode = modeCatalog
 		}
@@ -7073,7 +6938,7 @@ func (m *Model) viewChat() string {
 	origMainLines := append([]string(nil), mainLines...)
 	rightBoxByY := make(map[int]string, len(mainLines))
 
-	floatLines := m.renderFloatingSidePanel(snap.Task.Cwd, floatW, maxInner, topY, spin)
+	floatLines := m.renderFloatingSidePanel(snap.Task.Cwd, floatW, maxInner, topY, floatX)
 	if len(floatLines) > 0 {
 		m.sidebarX = floatX
 		m.sidebarEndX = floatX + floatW - 1
@@ -7101,10 +6966,13 @@ func (m *Model) viewChat() string {
 		m.notesFloatRows = nil
 	}
 
-	// Render subtle random tip card directly below the top-right floating window when
-	// there is comfortable breathing room above the composer, pending input, and /btw box.
-	if m.sidebarEndY >= topY && m.tipCardAllowed(snap) {
-		tipTopY := m.sidebarEndY + 2 // 1 blank breathing row below top-right floating window
+	// Render subtle random tip card directly below the top-right floating window (or at topY
+	// when there are no notes) when there is comfortable breathing room above the composer.
+	if m.tipCardAllowed(snap) {
+		tipTopY := topY
+		if m.sidebarEndY >= topY {
+			tipTopY = m.sidebarEndY + 2 // 1 blank breathing row below top-right floating window
+		}
 		tipLimitY := overlayLimitY
 		if m.chatProseEndY > 0 && m.chatProseEndY < tipLimitY {
 			tipLimitY = m.chatProseEndY
@@ -7124,10 +6992,10 @@ func (m *Model) viewChat() string {
 		}
 	}
 
-	// When the Notes & Parked section of the top-right floating window is focused and the
-	// selected item is long (truncated or multi-line/parked brief), render a spacious review
-	// card immediately to the left of the floating window!
-	if m.sidebarFocused && m.sidebarSection == sidebarNotes && m.sidebarEndY >= topY && floatX >= 36 {
+	// When the top-right floating Notes & Parked window is focused and the selected item is
+	// long (truncated or multi-line/parked brief), render a spacious review card immediately
+	// to the left of the floating window!
+	if m.sidebarFocused && m.sidebarEndY >= topY && floatX >= 36 {
 		notesItems, _, _, _ := m.floatingNotesParkedItems(snap.Task.Cwd)
 		if len(notesItems) > 0 && m.notesFloatCursor >= 0 && m.notesFloatCursor < len(notesItems) {
 			sel := notesItems[m.notesFloatCursor]
@@ -7271,308 +7139,84 @@ func overlayRightBox(baseLine string, overlayX int, boxLine string, totalWidth i
 	return combined
 }
 
-func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY int, spin string) []string {
-	ordered := m.orderedSidebarSnapshots()
-	var needs, running, unreadCount int
-	for _, it := range ordered {
-		switch it.snap.Task.State {
-		case core.StateNeedsInput:
-			needs++
-		case core.StateRunning:
-			running++
-		default:
-			if countRunningSubagents(it.snap.Subagents) > 0 || len(it.snap.BgTasks) > 0 {
-				running++
-			} else if u, q := m.sessionUnreadOrQuestion(it.snap); u || q {
-				unreadCount++
-			}
-		}
-	}
-	total := len(ordered)
+func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY, floatX int) []string {
+	m.sidebarRows = nil
+	m.notesFloatRows = nil
 	innerW := max(20, boxW-2)
 
-	panelName := "Sessions"
-	if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
-		if root := projectRootForTab(snap.Task.Cwd); root != "" {
-			short := shortenPath(root)
-			if short == "~" || short == "/" {
-				panelName = short
-			} else {
-				panelName = filepath.Base(short)
-			}
-		}
-	}
-
 	notesItems, _, parkCount, noteCount := m.floatingNotesParkedItems(cwd)
-	hasNotes := len(notesItems) > 0 && maxInnerRows >= 4
-	if !hasNotes && m.sidebarSection == sidebarNotes {
-		m.sidebarSection = sidebarSessions
+	if len(notesItems) == 0 && !m.sidebarFocused {
+		return nil
 	}
-	sessSectionFocused := m.sidebarFocused && m.sidebarSection == sidebarSessions
-	notesSectionFocused := m.sidebarFocused && m.sidebarSection == sidebarNotes
 
+	m.sidebarSection = sidebarNotes
 	bStyle := styleDivider
 	titleStyle := styleDrawerTitle
 	if m.sidebarFocused {
 		bStyle = stylePromptCaret
-		if sessSectionFocused {
-			titleStyle = styleUserLabel
-		}
+		titleStyle = styleUserLabel
 	}
 
-	// Build top border: ╭─ dxh (4) ▲1 ─────────╮
-	var badge string
-	if needs > 0 {
-		badge = " " + styleWarnBadge.Render(fmt.Sprintf("▲%d", needs))
-	} else if running > 0 {
-		badge = " " + styleRunBadge.Render(fmt.Sprintf("%s%d", spin, running))
-	} else if unreadCount > 0 {
-		badge = " " + styleUnreadBadge.Render(fmt.Sprintf("•%d", unreadCount))
-	}
+	leadGlyph, baseTitle := floatingNotesHeaderMeta(parkCount, noteCount)
 	focusTag := ""
 	if m.sidebarFocused {
 		focusTag = " " + stylePromptCaret.Render("· focus")
 	}
-	titleMax := max(6, innerW-lipgloss.Width(badge)-lipgloss.Width(focusTag)-9)
-	headLabel := fmt.Sprintf("%s (%d)", truncateDisplay(panelName, titleMax), total)
-	topLabel := " " + titleStyle.Render(headLabel) + badge + focusTag + " "
+	countSuffix := ""
+	if len(notesItems) > 0 {
+		countSuffix = fmt.Sprintf(" (%d)", len(notesItems))
+	}
+	titleMax := max(6, innerW-len(countSuffix)-lipgloss.Width(focusTag)-7)
+	headLabel := truncateDisplay(baseTitle, titleMax) + countSuffix
+	topLabel := " " + leadGlyph + " " + titleStyle.Render(headLabel) + focusTag + " "
 	topFill := max(0, innerW-1-lipgloss.Width(topLabel))
 	topBorder := bStyle.Render("╭─") + topLabel + bStyle.Render(strings.Repeat("─", topFill)+"╮")
 
-	// Allocate vertical row budget between Sessions and Parked & Notes inside the single box.
-	maxSessBody := min(10, maxInnerRows)
-	reservedBelow := 0
-	if hasNotes {
-		wantNotes := min(len(notesItems), 4)
-		if notesSectionFocused {
-			wantNotes = min(len(notesItems), 6)
-		}
-		reservedBelow += 1 + wantNotes
+	notesCap := 12
+	if m.sidebarFocused {
+		notesCap = 14
 	}
-	if reservedBelow > 0 {
-		maxSessBody = min(8, max(2, maxInnerRows-reservedBelow))
-	}
-
-	// Render same-folder sessions into innerW-wide rows, windowing around active if > maxSessBody.
-	type renderedItem struct {
-		taskID string
-		lines  []string
-		active bool
-	}
-	items := make([]renderedItem, 0, len(ordered))
-	activeIdx := 0
-	for idx, it := range ordered {
-		s := it.snap
-		isActive := s.Task.ID == m.activeTaskID
-		if isActive {
-			activeIdx = idx
-		}
-		highlightRow := isActive && !notesSectionFocused
-
-		bg := func(st lipgloss.Style) lipgloss.Style {
-			if highlightRow {
-				return st.Background(colorSelectBg)
-			}
-			return st
-		}
-		sp := func(n int) string {
-			if n <= 0 {
-				return ""
-			}
-			t := strings.Repeat(" ", n)
-			if highlightRow {
-				return bg(lipgloss.NewStyle()).Render(t)
-			}
-			return t
-		}
-
-		bar := sp(1)
-		if highlightRow {
-			bar = bg(styleSelectBar).Render("▌")
-		} else if isActive {
-			bar = styleDim.Render("▸")
-		}
-		indent := ""
-		if it.depth > 0 {
-			indent = sp((it.depth-1)*2) + bg(styleDim).Render("└")
-		}
-		runningSubs := countRunningSubagents(s.Subagents)
-		glyph := stateGlyphBg(s.Task.State, spin, highlightRow)
-		if s.Task.State == core.StateIdle && (runningSubs > 0 || len(s.BgTasks) > 0) {
-			glyph = bg(styleRunBadge).Render(spin)
-		} else if unread, needsReply := m.sessionUnreadOrQuestion(s); needsReply {
-			glyph = bg(styleAskBadge).Render("?")
-		} else if unread {
-			glyph = bg(styleUnreadBadge).Render("●")
-		}
-		hLabel := shortHarnessTag(s.Task.ActiveHarness)
-		if innerW >= 34 {
-			hLabel = harnessDisplayName(s.Task.ActiveHarness)
-		}
-		hStyled := bg(harnessStyle(s.Task.ActiveHarness)).Render(hLabel)
-
-		projStyled := ""
-		projW := 0
-		if it.otherProject && innerW >= 26 {
-			if proj := otherProjectTag(s.Task.Cwd, cwd); proj != "" {
-				pShort := truncateDisplay(proj, 8)
-				projStyled = bg(styleDim).Render(pShort)
-				projW = lipgloss.Width(pShort) + 1
-			}
-		}
-
-		fixedW := 1 + 1 + 1 + lipgloss.Width(indent) + 1 + 1 + 1 + projW + lipgloss.Width(hLabel) + 1
-		nameMax := max(6, innerW-fixedW)
-		name := padRightDisplay(s.Task.Name, nameMax)
-		nameStyled := bg(styleText).Render(name)
-		if highlightRow {
-			nameStyled = bg(styleSelectName).Render(name)
-		}
-		row1 := sp(1) + bar + sp(1) + indent + glyph + sp(1) + nameStyled
-		if projStyled != "" {
-			row1 += sp(1) + projStyled
-		}
-		row1 += sp(1) + hStyled + sp(1)
-		if rem := innerW - lipgloss.Width(row1); rem > 0 {
-			row1 += sp(rem)
-		}
-
-		lines := []string{row1}
-		elapsedTag := ""
-		elapsedTagW := 0
-		if !s.RunningSince.IsZero() && (s.Task.State == core.StateRunning || runningSubs > 0 || len(s.BgTasks) > 0) {
-			el := formatElapsed(s.RunningSince, time.Now())
-			elapsedTag = styleDim.Render(" · " + el)
-			elapsedTagW = 3 + lipgloss.Width(el)
-		}
-		if s.Task.State == core.StateNeedsInput || s.Task.State == core.StateRunning || s.Task.State == core.StateError {
-			sub := s.LastActivity
-			if s.Task.State == core.StateNeedsInput && s.Task.AttentionNote != "" {
-				sub = s.Task.AttentionNote
-			}
-			subStyle := styleDim
-			suffix := ""
-			suffixW := 0
-			if s.Task.State == core.StateNeedsInput {
-				subStyle = styleWarnBadge
-			} else if s.Task.State == core.StateRunning {
-				sub = formatCompactActivity(sub)
-				subStyle = styleRunBadge
-				suffix = elapsedTag
-				suffixW = elapsedTagW
-			} else if s.Task.State == core.StateError {
-				sub = formatCompactActivity(sub)
-				subStyle = styleError
-			}
-			subRow := "     " + subStyle.Render(truncateDisplay(sub, max(6, innerW-6-suffixW))) + suffix
-			lines = append(lines, padStyledWidth(subRow, innerW))
-		} else if runningSubs > 0 {
-			noun := "subagents"
-			if runningSubs == 1 {
-				noun = "subagent"
-			}
-			subRow := "     " + styleRunBadge.Render(truncateDisplay(fmt.Sprintf("◈ %d %s", runningSubs, noun), max(6, innerW-6-elapsedTagW))) + elapsedTag
-			lines = append(lines, padStyledWidth(subRow, innerW))
-		} else if len(s.BgTasks) > 0 {
-			cmd := strings.Join(strings.Fields(s.BgTasks[len(s.BgTasks)-1].Command), " ")
-			subRow := "     " + styleRunBadge.Render(truncateDisplay("◷ "+cmd, max(6, innerW-6-elapsedTagW))) + elapsedTag
-			lines = append(lines, padStyledWidth(subRow, innerW))
-		}
-		items = append(items, renderedItem{taskID: s.Task.ID, lines: lines, active: isActive})
-	}
-
-	// Pick visible window keeping active session inside maxSessBody.
-	startIdx := 0
-	if len(items) > 0 {
-		used := 0
-		for i := activeIdx; i >= 0; i-- {
-			if used+len(items[i].lines) > maxSessBody && i < activeIdx {
-				startIdx = i + 1
-				break
-			}
-			used += len(items[i].lines)
-		}
-	}
-
-	var body []string
-	var hits []sidebarHitRow
-	hiddenSessions := 0
-	for i := startIdx; i < len(items); i++ {
-		it := items[i]
-		if len(body)+len(it.lines) > maxSessBody {
-			if len(body) == 0 {
-				yStart := topY + 1
-				body = append(body, it.lines[0])
-				hits = append(hits, sidebarHitRow{yStart: yStart, yEnd: yStart, taskID: it.taskID})
-				hiddenSessions = len(items) - i - 1
-				break
-			}
-			hiddenSessions = len(items) - i
-			break
-		}
-		yStart := topY + 1 + len(body)
-		body = append(body, it.lines...)
-		yEnd := topY + 1 + len(body) - 1
-		hits = append(hits, sidebarHitRow{yStart: yStart, yEnd: yEnd, taskID: it.taskID})
-	}
-	if len(body) == 0 {
-		body = []string{padStyledWidth("  "+styleDim.Render("(no sessions)"), innerW)}
-	}
-	m.sidebarRows = hits
-
-	// Render unified Parked & Notes section below a hairline divider when items exist.
-	var notesDivider string
+	notesBudget := min(notesCap, maxInnerRows)
 	var notesBody []string
 	var notesHidden int
-	m.notesFloatRows = nil
-	if hasNotes {
-		notesCap := 5
-		if notesSectionFocused {
-			notesCap = 8
-		}
-		notesBudget := min(notesCap, maxInnerRows-len(body)-1)
-		if notesBudget >= 1 {
-			notesStartY := topY + 1 + len(body) + 1
-			var noteHits []notesFloatHitRow
-			notesDivider, notesBody, noteHits, notesHidden = m.renderUnifiedNotesSection(cwd, notesItems, parkCount, noteCount, innerW, notesBudget, notesStartY, bStyle, notesSectionFocused)
-			m.notesFloatRows = noteHits
-		}
+	if len(notesItems) == 0 {
+		notesBody = []string{padStyledWidth("  "+styleDim.Render("(no notes yet · press n)"), innerW)}
+	} else if notesBudget >= 1 {
+		notesStartY := topY + 1
+		var noteHits []notesFloatHitRow
+		notesBody, noteHits, notesHidden = m.renderFloatingNotesRows(cwd, notesItems, innerW, notesBudget, notesStartY, floatX, m.sidebarFocused)
+		m.notesFloatRows = noteHits
 	}
 
-	// Build bottom border with readable contextual hints.
-	totalHidden := hiddenSessions + notesHidden
+	// Build bottom border with readable contextual hints (always surfacing x del for notes!).
 	hintText := "→ focus · Ctrl+\\"
 	switch {
-	case notesSectionFocused:
+	case m.sidebarFocused && len(notesItems) == 0:
+		hintText = "n add note · ← chat · q hide"
+	case m.sidebarFocused:
 		if m.notesFloatCursor >= 0 && m.notesFloatCursor < len(notesItems) && notesItems[m.notesFloatCursor].Kind == "note" {
-			hintText = "↵ insert · v view · e edit"
+			if innerW >= 33 {
+				hintText = "↵ use · e edit · x del · n new"
+			} else {
+				hintText = "↵use e:edit x:del n:new"
+			}
 		} else if innerW >= 33 {
 			hintText = "↵ use · v view · d new · x del"
 		} else {
 			hintText = "↵use v:view d:new x:del"
 		}
-	case sessSectionFocused && len(notesBody) > 0:
-		hintText = "↑↓ · ↵ · Tab section · q hide"
-	case sessSectionFocused:
-		hintText = "↑↓ · ↵ · ← chat · q hide"
-	case totalHidden > 0:
-		hintText = fmt.Sprintf("+%d · → focus · Ctrl+\\", totalHidden)
+	case notesHidden > 0:
+		hintText = fmt.Sprintf("+%d · → focus · Ctrl+\\", notesHidden)
 	}
 	hintStyled := " " + styleDim.Render(truncateDisplay(hintText, max(6, innerW-3))) + " "
 	botFill := max(0, innerW-1-lipgloss.Width(hintStyled))
 	botBorder := bStyle.Render("╰─") + hintStyled + bStyle.Render(strings.Repeat("─", botFill)+"╯")
 
 	vBar := bStyle.Render("│")
-	out := make([]string, 0, len(body)+len(notesBody)+4)
+	out := make([]string, 0, len(notesBody)+2)
 	out = append(out, topBorder)
-	for _, row := range body {
+	for _, row := range notesBody {
 		out = append(out, vBar+padStyledWidth(row, innerW)+vBar)
-	}
-	if notesDivider != "" && len(notesBody) > 0 {
-		out = append(out, notesDivider)
-		for _, row := range notesBody {
-			out = append(out, vBar+padStyledWidth(row, innerW)+vBar)
-		}
 	}
 	out = append(out, botBorder)
 	return out

@@ -399,35 +399,16 @@ func TestTUILayoutInvariantsAndVisualFrames(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	assertLayoutFits(t, "catalog-80x24", m.View(), 80, 24)
 
-	// Switch to chat view with Live Side Panel (120x28) + toggled off + narrow 80x24. Below 140
-	// cols the box collapses to a badge until focused, so focus it to inspect its rows.
+	// Switch to chat view with top-right floating Notes box (120x28) + toggled off + narrow 80x24.
+	// Below 140 cols the box collapses to a badge until focused, so focus it to inspect its rows.
 	m.mode = modeChat
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 28})
 	m.sidebarFocused = true
 	wideChat := m.View()
 	assertLayoutFits(t, "chat-with-sidebar-120x28", wideChat, 120, 28)
-	if !strings.Contains(stripANSI(wideChat), "(2)") || !strings.Contains(stripANSI(wideChat), "└") {
-		t.Fatalf("expected side panel with same-folder parent/child tree in 120x28 view:\n%s", stripANSI(wideChat))
+	if !strings.Contains(stripANSI(wideChat), "╭─ ✎ Notes · focus") || strings.Contains(stripANSI(wideChat), "token-tests") {
+		t.Fatalf("expected Notes-only floating box (no sessions list) in 120x28 view:\n%s", stripANSI(wideChat))
 	}
-	// An idle empty session in a different folder should NOT clutter this folder's floating window.
-	otherDir := filepath.Join(t.TempDir(), "frontend")
-	_ = os.MkdirAll(otherDir, 0o755)
-	otherTask, err := mgr.CreateTask("other-idle", core.HarnessClaude, otherDir)
-	if err != nil {
-		t.Fatalf("CreateTask other: %v", err)
-	}
-	if strings.Contains(stripANSI(m.View()), otherTask.Name) {
-		t.Fatalf("expected idle other-folder session hidden from floating window, but found %q:\n%s", otherTask.Name, stripANSI(m.View()))
-	}
-	// An ACTIVE/running session in another folder SHOULD appear in the floating window with its folder tag!
-	if err := mgr.SendPrompt(otherTask.ID, "running cross-repo check"); err != nil {
-		t.Fatalf("SendPrompt otherTask: %v", err)
-	}
-	crossView := stripANSI(m.View())
-	if !strings.Contains(crossView, "other-id") || !strings.Contains(crossView, "frontend") {
-		t.Fatalf("expected active other-folder session + folder tag in floating window:\n%s", crossView)
-	}
-	_ = mgr.KillTask(otherTask.ID)
 	if !strings.Contains(stripANSI(wideChat), "▲ 1 waiting") {
 		t.Fatalf("expected attention badge in header")
 	}
@@ -1144,16 +1125,16 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 	m.width = 140
 	m.height = 30
 
-	// 1. Wide layout (140x30): ONE unified top-right floating window containing Sessions on top
-	//    and a hairline divider + ALL cross-project Parked & Notes below (ranked current project first).
+	// 1. Wide layout (140x30): top-right floating window focuses purely on Parked & Notes
+	//    (no Sessions list clutter), showing ALL cross-project items ranked current project first.
 	wideView := m.View()
 	assertLayoutFits(t, "chat-parked-float-140x30", wideView, 140, 30)
 	plainWide := stripANSI(wideView)
-	if strings.Contains(plainWide, "╭─ ❖ Parked") {
-		t.Fatalf("expected Parked embedded inside unified Sessions floating window, not a separate card:\n%s", plainWide)
+	if !strings.Contains(plainWide, "╭─ ❖ Parked (3)") || !strings.Contains(plainWide, "Parquet") || !strings.Contains(plainWide, "Other Repo") {
+		t.Fatalf("expected Notes/Parked-only floating box with all 3 cross-project items:\n%s", plainWide)
 	}
-	if !strings.Contains(plainWide, "├─ ❖ Parked (3)") || !strings.Contains(plainWide, "Parquet") || !strings.Contains(plainWide, "Other Repo") {
-		t.Fatalf("expected unified floating Parked section with all 3 cross-project items:\n%s", plainWide)
+	if strings.Contains(plainWide, "storage-chat     agy") {
+		t.Fatalf("expected Sessions list removed from upper-right floating window:\n%s", plainWide)
 	}
 	// Current project (projA: Parquet, Auth) MUST rank strictly above newer cross-project item (projB: Other Repo)!
 	idxParquet := strings.Index(plainWide, "Parquet")
@@ -1166,31 +1147,27 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 		t.Fatalf("expected no duplicate bottom passive parked dock when floating window is active:\n%s", plainWide)
 	}
 
-	// 1b. Unified focus navigation: → enters Sessions (section 0), ↓/Tab crosses into Parked & Notes (section 1),
-	//     ↑ at top of Parked & Notes crosses back to Sessions (section 0), Left returns to Chat.
+	// 1b. Direct focus navigation: → enters Parked & Notes directly, ↓/↑ navigates items,
+	//     Left/Tab returns cleanly to Chat.
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
-	if !m.sidebarFocused || m.sidebarSection != 0 {
-		t.Fatalf("expected → to focus unified float on Sessions section (0), got focused=%v sec=%d", m.sidebarFocused, m.sidebarSection)
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	if !m.sidebarFocused || m.sidebarSection != 1 {
-		t.Fatalf("expected ↓ at bottom of Sessions to cross into Parked & Notes section (1), got focused=%v sec=%d", m.sidebarFocused, m.sidebarSection)
+	if !m.sidebarFocused || m.sidebarSection != sidebarNotes {
+		t.Fatalf("expected → to focus floating Notes/Parked directly, got focused=%v sec=%d", m.sidebarFocused, m.sidebarSection)
 	}
 	focusedNotesView := m.View()
 	assertLayoutFits(t, "chat-parked-float-focused-140x30", focusedNotesView, 140, 30)
 	plainFocusedNotes := stripANSI(focusedNotesView)
-	if !strings.Contains(plainFocusedNotes, "· focus") || !strings.Contains(plainFocusedNotes, "v view") || !strings.Contains(plainFocusedNotes, "Strategy") {
-		t.Fatalf("expected focused unified float with readable hints and expanded selected title:\n%s", plainFocusedNotes)
+	if !strings.Contains(plainFocusedNotes, "· focus") || !strings.Contains(plainFocusedNotes, "x del") || !strings.Contains(plainFocusedNotes, "Strategy") {
+		t.Fatalf("expected focused Notes/Parked float with x del hint and expanded selected title:\n%s", plainFocusedNotes)
 	}
-	// Up at cursor 0 moves focus back up to Sessions!
+	// Up at cursor 0 stays in Notes/Parked (no sessions section above).
 	m.Update(tea.KeyMsg{Type: tea.KeyUp})
-	if !m.sidebarFocused || m.sidebarSection != 0 {
-		t.Fatalf("expected Up at top of Parked & Notes to move focus back to Sessions (0), got focused=%v sec=%d", m.sidebarFocused, m.sidebarSection)
+	if !m.sidebarFocused || m.sidebarSection != sidebarNotes || m.notesFloatCursor != 0 {
+		t.Fatalf("expected Up at cursor 0 to stay focused in Notes/Parked, got focused=%v sec=%d cur=%d", m.sidebarFocused, m.sidebarSection, m.notesFloatCursor)
 	}
-	// Tab jumps straight to Parked & Notes and back!
-	m.Update(tea.KeyMsg{Type: tea.KeyTab})
-	if !m.sidebarFocused || m.sidebarSection != 1 {
-		t.Fatalf("expected Tab from Sessions to jump to Parked & Notes (1), got focused=%v sec=%d", m.sidebarFocused, m.sidebarSection)
+	// Down moves to item 1.
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if m.notesFloatCursor != 1 {
+		t.Fatalf("expected Down to advance cursor to 1, got %d", m.notesFloatCursor)
 	}
 	// Left returns focus to Chat.
 	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
@@ -1198,17 +1175,17 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 		t.Fatalf("expected Left to unfocus back to Chat")
 	}
 
-	// Hide unified floating window (Ctrl+\ / Alt+B): closes BOTH Sessions & Parked/Notes cleanly,
+	// Hide floating window (Ctrl+\ / Alt+B): closes Parked/Notes cleanly,
 	// with zero floating box and zero bottom-dock clutter!
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlBackslash})
 	if m.showSidebar {
-		t.Fatalf("expected Ctrl+\\ to hide unified floating window")
+		t.Fatalf("expected Ctrl+\\ to hide floating window")
 	}
 	hiddenView := m.View()
 	assertLayoutFits(t, "chat-parked-float-hidden-140x30", hiddenView, 140, 30)
 	plainHidden := stripANSI(hiddenView)
-	if strings.Contains(plainHidden, "├─ ❖ Parked") || strings.Contains(plainHidden, "3 parked") {
-		t.Fatalf("expected clean chat with no floating Sessions/Parked window or bottom dock after Ctrl+\\:\n%s", plainHidden)
+	if strings.Contains(plainHidden, "╭─ ❖ Parked") || strings.Contains(plainHidden, "3 parked") {
+		t.Fatalf("expected clean chat with no floating Parked window or bottom dock after Ctrl+\\:\n%s", plainHidden)
 	}
 	// Restore with Ctrl+\!
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlBackslash})
@@ -1401,7 +1378,7 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 	bothFloatView := m.View()
 	assertLayoutFits(t, "chat-parked-and-notes-float-140x30", bothFloatView, 140, 30)
 	plainBothFloat := stripANSI(bothFloatView)
-	if !strings.Contains(plainBothFloat, "├─ ❖ Parked & Notes (4)") || !strings.Contains(plainBothFloat, "✎ explore zero-") {
+	if !strings.Contains(plainBothFloat, "╭─ ❖ Parked & Notes (4)") || !strings.Contains(plainBothFloat, "✎ explore zero-") {
 		t.Fatalf("expected both parked ideas and saved /note inside unified floating window:\n%s", plainBothFloat)
 	}
 }
@@ -1692,8 +1669,11 @@ func TestGitStatusUnreadFloatCopyAndFind(t *testing.T) {
 	if !strings.Contains(plainChat, "(main*)") {
 		t.Fatalf("expected git branch + dirty indicator '(main*)' in bottom footer:\n%s", plainChat)
 	}
-	if !strings.Contains(plainChat, "● parallel-fin") {
-		t.Fatalf("expected unread '●' badge for finished parallel session in floating window:\n%s", plainChat)
+	// Unread detection still flags the finished parallel session (surfaced in Catalog & status).
+	if s2, ok := mgr.Snapshot(t2.ID); !ok {
+		t.Fatalf("expected finished parallel session snapshot")
+	} else if u, _ := m.sessionUnreadOrQuestion(s2); !u {
+		t.Fatalf("expected finished parallel session to be marked unread")
 	}
 	// When short commit hash is present, footer renders "(main@e065de3*)" cleanly.
 	m.Update(gitStatusMsg{Cwd: filepath.Clean(dir), Branch: "main", Hash: "e065de3", Dirty: true})
@@ -2818,6 +2798,10 @@ func TestFloatingTipCardBelowRightWindow(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
+	if _, err := mgr.SaveNote(task.ID, "keep track of release"); err != nil {
+		t.Fatalf("SaveNote: %v", err)
+	}
+
 	m := NewModel(mgr)
 	m.width = 140
 	m.height = 30
@@ -2825,7 +2809,7 @@ func TestFloatingTipCardBelowRightWindow(t *testing.T) {
 	m.activeTaskID = task.ID
 	m.tipIdx = 0 // "/btw"
 
-	// 2. On a roomy terminal, the tip card renders below the top-right floating window and above the composer.
+	// 2. On a roomy terminal, the tip card renders below the top-right floating Notes box and above the composer.
 	view := m.View()
 	assertLayoutFits(t, "chat-floating-tip-140x30", view, 140, 30)
 	if m.tipEndY < m.tipTopY {
@@ -3331,14 +3315,19 @@ func TestLongNoteLeftReviewCard(t *testing.T) {
 		t.Fatalf("expected left review card hidden while Notes section is unfocused")
 	}
 
-	// Focus Notes section (section 1) on the short note first -> stays clean without left popover!
+	// Focus Notes box on the short note first -> stays clean without left popover,
+	// AND still surfaces x del in footer + inline clickable × on the selected row!
 	m.sidebarFocused = true
-	m.sidebarSection = 1
+	m.sidebarSection = sidebarNotes
 	m.notesFloatCursor = 0 // newest = "short idea"
 	shortView := m.View()
 	assertLayoutFits(t, "chat-notes-short-focused-140x30", shortView, 140, 30)
-	if strings.Contains(stripANSI(shortView), "╭─ ✎ Note") {
-		t.Fatalf("expected short 1-line note NOT to open left review card:\n%s", stripANSI(shortView))
+	plainShort := stripANSI(shortView)
+	if strings.Contains(plainShort, "╭─ ✎ Note ·") {
+		t.Fatalf("expected short 1-line note NOT to open left review card:\n%s", plainShort)
+	}
+	if !strings.Contains(plainShort, "x del") || !strings.Contains(plainShort, "×") {
+		t.Fatalf("expected short focused note to surface both x del hint and inline × delete affordance:\n%s", plainShort)
 	}
 
 	// Arrow down onto the long note -> left review card opens with full untruncated text!
@@ -3346,18 +3335,34 @@ func TestLongNoteLeftReviewCard(t *testing.T) {
 	longView := m.View()
 	assertLayoutFits(t, "chat-notes-long-left-review-140x30", longView, 140, 30)
 	plainLong := stripANSI(longView)
-	if !strings.Contains(plainLong, "╭─ ✎ Note") || !strings.Contains(plainLong, "custom summary pass") {
+	if !strings.Contains(plainLong, "╭─ ✎ Note ·") || !strings.Contains(plainLong, "custom summary pass") {
 		t.Fatalf("expected left review card with full untruncated note text:\n%s", plainLong)
 	}
 	// Verify left review card actually sits to the LEFT of the right floating window on the same row!
 	for _, ln := range strings.Split(plainLong, "\n") {
-		idxPop := strings.Index(ln, "╭─ ✎ Note")
+		idxPop := strings.Index(ln, "╭─ ✎ Note ·")
 		if idxPop >= 0 {
 			if idxPop >= m.sidebarX {
 				t.Fatalf("expected left review card strictly left of sidebarX=%d, got col=%d in line %q", m.sidebarX, idxPop, ln)
 			}
 			break
 		}
+	}
+
+	// Arrow back up to the short note and delete it directly via clicking its inline × button!
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	_ = m.View()
+	if len(m.notesFloatRows) == 0 || m.notesFloatRows[0].delY < 0 {
+		t.Fatalf("expected clickable × delete hit target on selected short note, got %+v", m.notesFloatRows)
+	}
+	delHit := m.notesFloatRows[0]
+	m.Update(tea.MouseMsg{X: (delHit.delXStart + delHit.delXEnd) / 2, Y: delHit.delY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if m.mode != modeConfirmKill || m.killParkedID == "" {
+		t.Fatalf("clicking × on short note should open delete confirmation, got mode=%v killParkedID=%q", m.mode, m.killParkedID)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if m.mode != modeChat || !m.sidebarFocused || len(mgr.ListParked()) != 1 {
+		t.Fatalf("confirming short note delete should remove it and keep focus in Notes box, got mode=%v focused=%v remaining=%d", m.mode, m.sidebarFocused, len(mgr.ListParked()))
 	}
 }
 
