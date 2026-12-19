@@ -1481,6 +1481,9 @@ html.kb-compact .composer { padding-block: 4px; }
   overflow: hidden; gap: 10px;
   padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
 }
+.file-sheet.fv-html-mode {
+  width: min(100vw, 1100px); height: 94dvh; max-height: 94dvh;
+}
 .file-sheet-head {
   display: flex; align-items: center; gap: 8px; flex-shrink: 0;
 }
@@ -1553,6 +1556,25 @@ html.kb-compact .composer { padding-block: 4px; }
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .fv-md { padding: 14px 16px; }
+.fv-html-wrap {
+  width: 100%; height: 100%; overflow: hidden;
+  background: #ffffff; position: relative;
+}
+.fv-html-wrap.desktop {
+  overflow: auto; background: var(--surface-2);
+}
+.fv-html-frame {
+  display: block; width: 100%; height: 100%;
+  border: 0; background: #ffffff;
+}
+.fv-html-stage-box {
+  position: relative; margin: 0 auto; overflow: hidden;
+  background: #ffffff; box-shadow: 0 2px 14px rgba(0, 0, 0, 0.18);
+}
+.fv-html-stage {
+  position: absolute; top: 0; left: 0;
+  transform-origin: top left;
+}
 .fv-img-wrap {
   display: flex; align-items: center; justify-content: center;
   padding: 16px; min-height: 100%;
@@ -2514,6 +2536,7 @@ const mobileTheme = (() => {
       <div class="file-sheet-path" id="fileSheetPath"></div>
     </div>
     <div class="file-sheet-actions">
+      <button class="file-act-btn" id="btnFileViewport" type="button" style="display:none" title="Switch between phone width and scaled desktop width">1280px</button>
       <button class="file-act-btn" id="btnFileMdMode" type="button" style="display:none">Preview</button>
       <button class="file-act-btn" id="btnFileWrap" type="button" title="Toggle line wrap">Wrap</button>
       <button class="file-act-btn" id="btnFileCopy" type="button" title="Copy path">Copy</button>
@@ -3156,6 +3179,7 @@ const mobileTheme = (() => {
     fileMdPreview: false,
     stripExpanded: false,
     stripExpandedTaskId: '',
+    fileDesktopViewport: false,
   };
 
   const $ = id => document.getElementById(id);
@@ -7186,7 +7210,14 @@ const mobileTheme = (() => {
     elNotes.classList.remove('open');
     if (elUsage) elUsage.classList.remove('open');
     if (elHelp) elHelp.classList.remove('open');
-    if (elFileSheet) elFileSheet.classList.remove('open');
+    if (elFileSheet) {
+      elFileSheet.classList.remove('open', 'fv-html-mode');
+      const fvBody = $('fileViewerBody');
+      if (fvBody) {
+        fvBody.style.overflow = '';
+        fvBody.innerHTML = '';
+      }
+    }
     state.fileReqId = '';
     state.pendingCreateTask = null;
     clearNewSheetFeedback();
@@ -7199,6 +7230,32 @@ const mobileTheme = (() => {
     if (bytes < 1024) return bytes + ' B';
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
     return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  const HTML_DESKTOP_WIDTH = 1280;
+
+  function filePreviewKind(name) {
+    const n = String(name || '');
+    if (/\.(?:md|mdx)$/i.test(n)) return 'md';
+    if (/\.(?:html|htm)$/i.test(n)) return 'html';
+    if (/\.svg$/i.test(n)) return 'svg';
+    return '';
+  }
+
+  function applyDesktopPreviewScale() {
+    const bodyEl = $('fileViewerBody');
+    const box = bodyEl && bodyEl.querySelector('.fv-html-stage-box');
+    const stage = box && box.querySelector('.fv-html-stage');
+    if (!bodyEl || !box || !stage) return;
+    const availW = Math.max(240, bodyEl.clientWidth);
+    const availH = Math.max(320, bodyEl.clientHeight);
+    const scale = Math.min(1, availW / HTML_DESKTOP_WIDTH);
+    const stageH = Math.max(800, Math.ceil(availH / scale));
+    stage.style.width = HTML_DESKTOP_WIDTH + 'px';
+    stage.style.height = stageH + 'px';
+    stage.style.transform = scale < 1 ? `scale(${scale})` : '';
+    box.style.width = Math.floor(HTML_DESKTOP_WIDTH * scale) + 'px';
+    box.style.height = Math.floor(stageH * scale) + 'px';
   }
 
   function openFileViewer(fpath, opts) {
@@ -7214,6 +7271,7 @@ const mobileTheme = (() => {
         path: state.fileCopyPath || state.fileView.path,
         scrollTop: $('fileViewerBody').scrollTop,
         mdPreview: state.fileMdPreview,
+        desktopViewport: state.fileDesktopViewport,
       });
     } else if (!opts || !opts.keepHistory) {
       state.fileHistory = [];
@@ -7224,6 +7282,7 @@ const mobileTheme = (() => {
     state.fileCopyPath = target;
     state.filePendingRestore = (opts && opts.restore) ? opts.restore : null;
     state.fileMdPreview = false;
+    state.fileDesktopViewport = false;
 
     const cleanTarget = target.replace(/(?:#L?\d+(?:-L?\d+)?|:\d+(?:-\d+|:\d+)?)$/i, '');
     const guessName = cleanTarget.split('/').pop() || cleanTarget;
@@ -7231,9 +7290,12 @@ const mobileTheme = (() => {
     $('fileSheetPath').textContent = target;
     $('fileSheetRange').style.display = 'none';
     $('fileSheetMeta').style.display = 'none';
+    $('btnFileViewport').style.display = 'none';
     $('btnFileMdMode').style.display = 'none';
     $('btnFileWrap').style.display = 'none';
     $('btnFileBack').style.display = state.fileHistory.length > 0 ? '' : 'none';
+    elFileSheet.classList.remove('fv-html-mode');
+    $('fileViewerBody').style.overflow = '';
     $('fileViewerBody').innerHTML = `<div class="fv-status">Loading ${esc(guessName)}…</div>`;
 
     if (!elFileSheet.classList.contains('open')) {
@@ -7262,11 +7324,16 @@ const mobileTheme = (() => {
     }
     state.fileView = msg.file;
     const f = msg.file;
-    const isMd = /\.(?:md|mdx)$/i.test(f.name || '');
+    const pkind = filePreviewKind(f.name);
     if (state.filePendingRestore && typeof state.filePendingRestore.mdPreview === 'boolean') {
-      state.fileMdPreview = isMd && state.filePendingRestore.mdPreview;
+      state.fileMdPreview = !!pkind && state.filePendingRestore.mdPreview;
     } else {
-      state.fileMdPreview = isMd && !f.focus_start;
+      state.fileMdPreview = !!pkind && !f.focus_start;
+    }
+    if (state.filePendingRestore && typeof state.filePendingRestore.desktopViewport === 'boolean') {
+      state.fileDesktopViewport = pkind === 'html' && state.filePendingRestore.desktopViewport;
+    } else {
+      state.fileDesktopViewport = false;
     }
     renderFileViewer();
     if (state.filePendingRestore && typeof state.filePendingRestore.scrollTop === 'number') {
@@ -7298,10 +7365,14 @@ const mobileTheme = (() => {
 
     const bodyEl = $('fileViewerBody');
     const metaEl = $('fileSheetMeta');
+    const vpBtn = $('btnFileViewport');
     const mdBtn = $('btnFileMdMode');
     const wrapBtn = $('btnFileWrap');
+    elFileSheet.classList.remove('fv-html-mode');
+    bodyEl.style.overflow = '';
 
     if (f.is_dir) {
+      vpBtn.style.display = 'none';
       mdBtn.style.display = 'none';
       wrapBtn.style.display = 'none';
       const entries = Array.isArray(f.entries) ? f.entries : [];
@@ -7321,6 +7392,7 @@ const mobileTheme = (() => {
     }
 
     if (f.image_data && f.mime_type) {
+      vpBtn.style.display = 'none';
       mdBtn.style.display = 'none';
       wrapBtn.style.display = 'none';
       metaEl.style.display = f.size ? 'block' : 'none';
@@ -7341,11 +7413,16 @@ const mobileTheme = (() => {
       return;
     }
 
-    const isMd = /\.(?:md|mdx)$/i.test(f.name || '');
-    mdBtn.style.display = isMd ? '' : 'none';
+    const pkind = filePreviewKind(f.name);
+    const isRichPreview = !!pkind && !!state.fileMdPreview;
+    const isHtmlOrSvgPreview = (pkind === 'html' || pkind === 'svg') && isRichPreview;
+    mdBtn.style.display = pkind ? '' : 'none';
     mdBtn.textContent = state.fileMdPreview ? 'Raw' : 'Preview';
     mdBtn.classList.toggle('active', !!state.fileMdPreview);
-    wrapBtn.style.display = state.fileMdPreview ? 'none' : '';
+    vpBtn.style.display = (pkind === 'html' && isRichPreview) ? '' : 'none';
+    vpBtn.textContent = state.fileDesktopViewport ? '1280px' : 'Fit';
+    vpBtn.classList.toggle('active', !!state.fileDesktopViewport);
+    wrapBtn.style.display = isRichPreview ? 'none' : '';
     wrapBtn.classList.toggle('active', !!state.fileWrap);
 
     const startLine = f.start_line || 1;
@@ -7358,13 +7435,52 @@ const mobileTheme = (() => {
       metaParts.push(`${f.total_lines} lines`);
     }
     if (f.size) metaParts.push(formatFileSize(f.size));
+    if (isHtmlOrSvgPreview) {
+      metaParts.push(f.truncated ? 'sandboxed preview · truncated' : 'sandboxed preview');
+    }
     metaEl.style.display = metaParts.length > 0 ? 'block' : 'none';
     metaEl.textContent = metaParts.join(' · ');
 
-    if (isMd && state.fileMdPreview) {
+    if (pkind === 'md' && state.fileMdPreview) {
       bodyEl.innerHTML = `<div class="prose fv-md">${renderMarkdown(f.content || '')}</div>`;
       bindCodeCopyButtons(bodyEl);
       bodyEl.scrollTop = 0;
+      return;
+    }
+
+    if (isHtmlOrSvgPreview) {
+      elFileSheet.classList.add('fv-html-mode');
+      bodyEl.style.overflow = 'hidden';
+      bodyEl.innerHTML = '';
+      const wrap = document.createElement('div');
+      wrap.className = 'fv-html-wrap' + (pkind === 'html' && state.fileDesktopViewport ? ' desktop' : '');
+      const frame = document.createElement('iframe');
+      frame.className = 'fv-html-frame';
+      frame.setAttribute('sandbox', '');
+      frame.setAttribute('referrerpolicy', 'no-referrer');
+      frame.title = pkind === 'svg' ? 'SVG preview' : 'HTML preview';
+      if (pkind === 'svg') {
+        frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><style>'
+          + 'html,body{margin:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#fff;overflow:auto;padding:12px;box-sizing:border-box}'
+          + 'svg{max-width:100%;max-height:100%;height:auto}'
+          + '</style></head><body>' + String(f.content || '') + '</body></html>';
+      } else {
+        frame.srcdoc = String(f.content || '');
+      }
+      if (pkind === 'html' && state.fileDesktopViewport) {
+        const box = document.createElement('div');
+        box.className = 'fv-html-stage-box';
+        const stage = document.createElement('div');
+        stage.className = 'fv-html-stage';
+        stage.appendChild(frame);
+        box.appendChild(stage);
+        wrap.appendChild(box);
+        bodyEl.appendChild(wrap);
+        requestAnimationFrame(applyDesktopPreviewScale);
+      } else {
+        wrap.appendChild(frame);
+        bodyEl.appendChild(wrap);
+      }
       return;
     }
 
@@ -8547,10 +8663,19 @@ const mobileTheme = (() => {
     if (wrapEl) wrapEl.classList.toggle('wrap', !!state.fileWrap);
     else renderFileViewer();
   };
+  $('btnFileViewport').onclick = () => {
+    state.fileDesktopViewport = !state.fileDesktopViewport;
+    renderFileViewer();
+  };
   $('btnFileMdMode').onclick = () => {
     state.fileMdPreview = !state.fileMdPreview;
     renderFileViewer();
   };
+  window.addEventListener('resize', () => {
+    if (elFileSheet && elFileSheet.classList.contains('fv-html-mode') && state.fileDesktopViewport) {
+      applyDesktopPreviewScale();
+    }
+  });
   $('btnFileCopy').onclick = () => {
     const display = state.fileCopyPath || '';
     if (!display) return;

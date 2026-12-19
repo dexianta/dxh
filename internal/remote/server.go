@@ -461,6 +461,7 @@ func (s *Server) pageCSP(r *http.Request) string {
 		"font-src 'self'",
 		"img-src 'self' data: blob:", // blob: = a QR photo picked from the library
 		"media-src 'self' blob: mediastream:",
+		"frame-src 'self'", // sandboxed srcdoc HTML/SVG previews
 		"connect-src " + connect,
 		"manifest-src 'self'",
 		"worker-src 'self'",

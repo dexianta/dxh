@@ -37,7 +37,7 @@ hashes = " ".join(
 policy = (
     f"default-src 'none'; script-src 'self' {hashes}; style-src 'self' 'unsafe-inline'; "
     "font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; "
-    "connect-src 'self' https: wss:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'"
+    "frame-src 'self'; connect-src 'self' https: wss:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'"
 )
 headers = f'<meta name="referrer" content="no-referrer">\n<meta http-equiv="Content-Security-Policy" content="{policy}">'
 index.write_text(html.replace('<head>', '<head>\n' + headers, 1))

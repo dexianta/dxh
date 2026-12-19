@@ -1238,6 +1238,54 @@ func TestRemoteReadFilePreview(t *testing.T) {
 	if !resp8.OK || resp8.File == nil || !resp8.File.Truncated || len(resp8.File.Content) > maxFilePreviewBytes {
 		t.Fatalf("expected huge single-line file capped <= %d bytes, got ok=%v trunc=%v len=%d", maxFilePreviewBytes, resp8.OK, resp8.File != nil && resp8.File.Truncated, len(resp8.File.Content))
 	}
+
+	// 7. Large self-contained HTML mockup (>1500 lines / >180KB) previews untruncated up to maxHTMLPreviewBytes.
+	var htmlBuf strings.Builder
+	htmlBuf.WriteString("<!doctype html><html><head><style>body{font-family:sans-serif}</style></head><body>\n")
+	for i := 0; i < 2200; i++ {
+		htmlBuf.WriteString("<div class=\"card\">Mockup UI style sample row for mobile preview verification</div>\n")
+	}
+	htmlBuf.WriteString("<!-- END_MOCKUP --></body></html>\n")
+	if err := os.WriteFile(filepath.Join(root, "mockup.html"), []byte(htmlBuf.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "read_file", ReqID: "f9", TaskID: task.ID, Path: "mockup.html"}); err != nil {
+		t.Fatal(err)
+	}
+	resp9 := waitForClientType(t, conn, "file_content", func(e ClientEnvelope) bool { return e.ReqID == "f9" })
+	if !resp9.OK || resp9.File == nil || resp9.File.Truncated || !strings.Contains(resp9.File.Content, "<!-- END_MOCKUP -->") {
+		t.Fatalf("expected 2200-line HTML mockup untruncated, got ok=%v trunc=%v len=%d", resp9.OK, resp9.File != nil && resp9.File.Truncated, len(resp9.File.Content))
+	}
+}
+
+func TestMobileHTMLPreviewSandboxAndCSP(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	req := httptest.NewRequest(http.MethodGet, "https://dxh.example.com/r/demo", nil)
+	csp := srv.pageCSP(req)
+	if !strings.Contains(csp, "frame-src 'self'") {
+		t.Fatalf("expected pageCSP to allow sandboxed srcdoc frames via frame-src 'self', got: %s", csp)
+	}
+
+	rawHTML, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	html := string(rawHTML)
+	for _, needle := range []string{
+		"filePreviewKind",
+		"btnFileViewport",
+		"applyDesktopPreviewScale",
+		"frame.setAttribute('sandbox', '')",
+		"frame.srcdoc",
+		"fv-html-mode",
+	} {
+		if !strings.Contains(html, needle) {
+			t.Fatalf("expected mobile UI index.html to contain %q", needle)
+		}
+	}
+	if strings.Contains(html, "allow-same-origin") {
+		t.Fatalf("HTML preview iframe must never grant allow-same-origin")
+	}
 }
 
 func TestRemoteCreateTaskPromptsAndCreatesMissingFolder(t *testing.T) {

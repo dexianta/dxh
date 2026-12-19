@@ -26,6 +26,8 @@ const (
 	maxFileReadBytes     = 2 << 20    // cap raw bytes read from disk for text preview
 	maxFilePreviewBytes  = 180 << 10  // cap text payload sent to mobile
 	maxFilePreviewLines  = 1500       // cap rendered lines in mobile viewer
+	maxHTMLPreviewBytes  = 600 << 10  // allow full self-contained HTML/SVG UI mockups without truncation
+	maxHTMLPreviewLines  = 10000
 	maxImagePreviewBytes = 1500 << 10 // ~1.5MB raw -> ~2MB base64, well below maxHostSendBytes
 	maxDirPreviewEntries = 200
 	maxWalkSearchEntries = 3000
@@ -351,6 +353,15 @@ func imageMimeForExt(ext string) string {
 	}
 }
 
+func isHTMLPreviewExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".html", ".htm", ".svg":
+		return true
+	default:
+		return false
+	}
+}
+
 func readFileForRemote(ctx context.Context, rawPath, baseCwd string, allowedRoots []string, recentPaths []string) (*FileContentView, error) {
 	cleanPath, focusStart, focusEnd := parseFileRef(rawPath)
 	resolved, err := resolveReadablePath(ctx, cleanPath, baseCwd, allowedRoots, recentPaths)
@@ -485,20 +496,27 @@ func readFileForRemote(ctx context.Context, rawPath, baseCwd string, allowedRoot
 	}
 	totalLines := len(lines)
 
+	previewBytes := maxFilePreviewBytes
+	previewLines := maxFilePreviewLines
+	if focusStart == 0 && isHTMLPreviewExt(filepath.Ext(resolved)) {
+		previewBytes = maxHTMLPreviewBytes
+		previewLines = maxHTMLPreviewLines
+	}
+
 	startIdx := 0
-	if focusStart > 0 && (totalLines > maxFilePreviewLines || len(raw) > maxFilePreviewBytes) {
+	if focusStart > 0 && (totalLines > previewLines || len(raw) > previewBytes) {
 		startIdx = max(0, focusStart-1-200)
 		if startIdx > totalLines-1 {
-			startIdx = max(0, totalLines-maxFilePreviewLines)
+			startIdx = max(0, totalLines-previewLines)
 		}
 	}
 
 	var b strings.Builder
 	endIdx := startIdx
 	lineClipped := false
-	for endIdx < totalLines && (endIdx-startIdx) < maxFilePreviewLines {
+	for endIdx < totalLines && (endIdx-startIdx) < previewLines {
 		line := lines[endIdx]
-		rem := maxFilePreviewBytes - b.Len()
+		rem := previewBytes - b.Len()
 		if endIdx > startIdx {
 			rem--
 		}
@@ -509,7 +527,7 @@ func readFileForRemote(ctx context.Context, rawPath, baseCwd string, allowedRoot
 			if b.Len() > 0 {
 				break
 			}
-			// Even a huge single-line minified file must stay within maxFilePreviewBytes.
+			// Even a huge single-line minified file must stay within previewBytes.
 			line = capText(line, max(64, rem-len(truncatedMarker)))
 			lineClipped = true
 		}
