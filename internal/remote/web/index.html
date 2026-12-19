@@ -1096,12 +1096,22 @@ html.kb-compact .composer { padding-block: 4px; }
 .composer.voicing .cmd-hint-row,
 .composer-bar button[hidden] { display: none !important; }
 .composer.voicing { border-color: var(--accent); }
-.composer-bar.voice-bar { gap: 10px; padding: 2px 0; min-height: 48px; }
-.voice-progress { flex: 1; min-width: 0; line-height: 1.4; }
-.voice-status { display: flex; gap: 7px; align-items: center; color: var(--bright); font-size: 14px; font-weight: 600; }
-.voice-status.recording::before { content: ''; flex: none; width: 9px; height: 9px; background: var(--red); border-radius: 50%; }
-#voiceTime { font-variant-numeric: tabular-nums; }
-#voiceHost { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: var(--muted); }
+.composer-bar.voice-bar { gap: 10px; padding: 2px 0; min-height: 48px; align-items: center; }
+.voice-progress { flex: 1; min-width: 0; line-height: 1.3; display: flex; flex-direction: column; gap: 4px; }
+.voice-status { display: flex; gap: 7px; align-items: center; color: var(--bright); font-size: 13.5px; font-weight: 600; min-width: 0; }
+.voice-status.recording::before {
+  content: ''; flex: none; width: 8px; height: 8px; background: var(--red); border-radius: 50%;
+  animation: voice-dot-pulse 1.3s ease-in-out infinite;
+}
+@keyframes voice-dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+#voiceTime { font-variant-numeric: tabular-nums; flex: none; }
+#voiceHost { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; font-weight: 500; color: var(--muted); margin-left: auto; }
+.voice-wave { display: block; width: 100%; height: 24px; border-radius: 6px; }
+.voice-wave[hidden] { display: none; }
+.voice-wave.paused { opacity: 0.6; }
 .composer-bar.voice-bar button { min-width: 42px; height: 42px; border-radius: 21px; }
 .voice-bar #btnVoiceCancel { background: var(--surface-2); color: var(--text); }
 .voice-bar #btnVoiceFinish { background: var(--accent); color: var(--bg); padding-inline: 14px; font-size: 14px; gap: 6px; }
@@ -1338,40 +1348,44 @@ html.kb-compact .composer { padding-block: 4px; }
   background: var(--surface-2);
   transform: scale(0.985);
 }
+.sess-item.menu-target {
+  background: var(--surface-2);
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--border));
+}
 .sess-item.active {
   background: var(--surface-2); border-color: var(--accent);
 }
 #sessionItemActions {
-  position: fixed; inset: auto 12px calc(12px + var(--safe-bottom)) 12px;
-  margin: 0 auto; width: min(360px, calc(100vw - 24px));
-  padding: 12px; border: 1px solid var(--border); border-radius: 16px;
+  position: fixed;
+  inset: var(--menu-top, 16px) auto auto var(--menu-left, 12px);
+  margin: 0; width: min(260px, calc(100vw - 24px));
+  padding: 8px; border: 1px solid var(--border); border-radius: 14px;
   color: var(--text); background: var(--surface);
   box-shadow: 0 12px 32px rgb(0 0 0 / 42%);
 }
 #sessionItemActions::backdrop {
-  background: rgb(0 0 0 / 48%);
-  backdrop-filter: blur(2px);
+  background: rgb(0 0 0 / 28%);
 }
 .sess-menu-head {
-  padding: 2px 4px 10px; border-bottom: 1px solid var(--border); margin-bottom: 8px;
+  padding: 2px 6px 8px; border-bottom: 1px solid var(--border); margin-bottom: 6px;
 }
 .sess-menu-title {
-  font-size: 14.5px; font-weight: 650; color: var(--bright);
+  font-size: 13.5px; font-weight: 650; color: var(--bright);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sess-menu-sub {
-  margin-top: 2px; font-size: 12px; color: var(--muted);
+  margin-top: 2px; font-size: 11.5px; color: var(--muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sess-menu-list {
-  display: flex; flex-direction: column; gap: 6px;
+  display: flex; flex-direction: column; gap: 5px;
 }
 .sess-menu-list button {
   display: flex; align-items: center; gap: 10px;
-  width: 100%; min-height: 44px; padding: 8px 12px;
+  width: 100%; min-height: 40px; padding: 7px 10px;
   border: 1px solid var(--border); border-radius: 10px;
   background: var(--surface-2); color: var(--text);
-  font-size: 14px; font-weight: 600; text-align: left; cursor: pointer;
+  font-size: 13.5px; font-weight: 600; text-align: left; cursor: pointer;
   transition: transform 140ms var(--ease-out), opacity 140ms ease;
 }
 .sess-menu-list button[hidden] { display: none; }
@@ -1384,14 +1398,8 @@ html.kb-compact .composer { padding-block: 4px; }
 }
 .sess-menu-list button.danger svg { color: var(--red); }
 .sess-menu-note {
-  margin-top: 8px; padding: 0 4px; font-size: 12px; color: var(--muted); line-height: 1.35;
+  margin-top: 6px; padding: 0 4px; font-size: 11.5px; color: var(--muted); line-height: 1.35;
 }
-.sess-menu-cancel {
-  margin-top: 8px; width: 100%; min-height: 42px;
-  border: 0; border-radius: 10px; background: transparent;
-  color: var(--muted); font-size: 13.5px; font-weight: 600; cursor: pointer;
-}
-.sess-menu-cancel:active { background: var(--surface-2); }
 .sess-top {
   display: flex; align-items: center; gap: 6px;
 }
@@ -2152,8 +2160,9 @@ const mobileTheme = (() => {
               <span id="voiceSpinner" aria-hidden="true" hidden></span>
               <span id="voiceLabel" role="status"></span>
               <span id="voiceTime"></span>
+              <span id="voiceHost"></span>
             </div>
-            <div id="voiceHost"></div>
+            <canvas id="voiceWave" class="voice-wave" aria-hidden="true" hidden></canvas>
           </div>
           <button type="button" id="btnVoiceFinish" aria-label="Stop recording and transcribe" title="Stop recording"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg><span>Stop</span></button>
         </div>
@@ -2247,7 +2256,6 @@ const mobileTheme = (() => {
     </button>
   </div>
   <div class="sess-menu-note" id="sessMenuNote" hidden></div>
-  <button class="sess-menu-cancel" id="btnSessMenuCancel" type="button">Cancel</button>
 </dialog>
 
 <section class="sheet" id="controlsSheet" aria-labelledby="controlsTitle">
@@ -6202,10 +6210,14 @@ const mobileTheme = (() => {
     ) || null;
   }
 
-  function openSessionItemMenu(s) {
+  function openSessionItemMenu(s, anchorEl) {
     if (!s || !elSessionItemActions) return;
     if (elSessionItemActions.open) return;
     state.sessionMenuTarget = s;
+    if (state.sessionMenuAnchor) state.sessionMenuAnchor.classList.remove('menu-target');
+    state.sessionMenuAnchor = anchorEl || null;
+    if (anchorEl) anchorEl.classList.add('menu-target');
+
     const onCurrentHost = !s.machine || s.machine === tunnelId;
     const needsTurn = isYourTurnSession(s);
     const isUnread = !needsTurn && !isWorkingSession(s) && !!s.unread;
@@ -6236,7 +6248,32 @@ const mobileTheme = (() => {
     } else {
       noteEl.hidden = true;
     }
+
     elSessionItemActions.showModal();
+    const vv = window.visualViewport;
+    const vTop = vv ? vv.offsetTop : 0;
+    const vLeft = vv ? vv.offsetLeft : 0;
+    const vW = vv ? vv.width : window.innerWidth;
+    const vH = vv ? vv.height : window.innerHeight;
+    const m = elSessionItemActions.getBoundingClientRect();
+    const pad = 10;
+    let left = vLeft + (vW - m.width) / 2;
+    let top = vTop + (vH - m.height) / 2;
+    if (anchorEl) {
+      const r = anchorEl.getBoundingClientRect();
+      left = r.left + (r.width - m.width) / 2;
+      if (r.bottom + 6 + m.height <= vTop + vH - pad) {
+        top = r.bottom + 6;
+      } else if (r.top - 6 - m.height >= vTop + pad) {
+        top = r.top - 6 - m.height;
+      } else {
+        top = Math.min(r.bottom + 6, vTop + vH - m.height - pad);
+      }
+    }
+    left = Math.round(Math.max(vLeft + pad, Math.min(left, vLeft + vW - m.width - pad)));
+    top = Math.round(Math.max(vTop + pad, Math.min(top, vTop + vH - m.height - pad)));
+    elSessionItemActions.style.setProperty('--menu-left', `${left}px`);
+    elSessionItemActions.style.setProperty('--menu-top', `${top}px`);
   }
 
   function bindSessionItemGestures(el) {
@@ -6255,7 +6292,7 @@ const mobileTheme = (() => {
       longPressed = true;
       el._suppressClickUntil = Date.now() + 550;
       if (navigator.vibrate) { try { navigator.vibrate(12); } catch (_) {} }
-      openSessionItemMenu(el._sess);
+      openSessionItemMenu(el._sess, el);
     };
     el.addEventListener('pointerdown', e => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -6826,18 +6863,137 @@ const mobileTheme = (() => {
         state.connRoute === 'relay' && state.e2eEnabled && hasWebCrypto());
   }
 
+  function drawVoiceWave(v) {
+    const canvas = $('voiceWave');
+    if (!canvas || canvas.hidden) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 8 || rect.height < 4) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const w = Math.round(rect.width * dpr);
+    const h = Math.round(rect.height * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+    const cs = getComputedStyle(document.documentElement);
+    const accent = cs.getPropertyValue('--accent').trim() || '#e89b6d';
+    const dim = cs.getPropertyValue('--dim').trim() || '#726153';
+    const hotColor = cs.getPropertyValue('--red').trim() || '#e05d6f';
+    const barW = Math.max(2, Math.round(3 * dpr));
+    const gap = Math.max(2, Math.round(2.5 * dpr));
+    const step = barW + gap;
+    const maxBars = Math.max(1, Math.floor((w + gap) / step));
+    const samples = v.waveSamples || [];
+    const startIdx = Math.max(0, samples.length - maxBars);
+    const minH = Math.max(2.5 * dpr, barW);
+    const maxH = h - 2 * dpr;
+    const cy = h / 2;
+    const r = barW / 2;
+    // Right-align live bars like WhatsApp so new speech scrolls smoothly in from the right.
+    const count = samples.length - startIdx;
+    const x0 = w - count * step + gap;
+    for (let i = 0; i < count; i++) {
+      const s = samples[startIdx + i];
+      const bh = Math.max(minH, minH + s.level * (maxH - minH));
+      const x = x0 + i * step;
+      const y = cy - bh / 2;
+      ctx.fillStyle = s.hot ? hotColor : (s.level < 0.08 ? dim : accent);
+      ctx.beginPath();
+      if (ctx.roundRect) {
+        ctx.roundRect(x, y, barW, bh, r);
+      } else {
+        ctx.rect(x, y, barW, bh);
+      }
+      ctx.fill();
+    }
+  }
+
+  function startVoiceMeter(v) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx || !v.stream) return;
+    try {
+      const audioCtx = new AudioCtx();
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      const src = audioCtx.createMediaStreamSource(v.stream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.35;
+      src.connect(analyser);
+      v.audioCtx = audioCtx;
+      v.audioSrc = src;
+      v.analyser = analyser;
+      v.waveSamples = [];
+      const buf = new Uint8Array(analyser.fftSize);
+      let winRms = 0;
+      let winPeak = 0;
+      let lastPush = performance.now();
+      const tick = now => {
+        if (state.voice !== v || !v.analyser) return;
+        analyser.getByteTimeDomainData(buf);
+        let sumSq = 0;
+        let peak = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const sample = (buf[i] - 128) / 128;
+          sumSq += sample * sample;
+          const abs = Math.abs(sample);
+          if (abs > peak) peak = abs;
+        }
+        const rms = Math.sqrt(sumSq / buf.length);
+        if (rms > winRms) winRms = rms;
+        if (peak > winPeak) winPeak = peak;
+        if (now - lastPush >= 65) {
+          lastPush = now;
+          const level = Math.min(1, Math.pow(Math.min(1, winRms * 4.5), 0.72));
+          v.waveSamples.push({ level, hot: winPeak >= 0.92 });
+          if (v.waveSamples.length > 140) v.waveSamples.shift();
+          winRms = 0;
+          winPeak = 0;
+          drawVoiceWave(v);
+        }
+        v.waveRaf = requestAnimationFrame(tick);
+      };
+      drawVoiceWave(v);
+      v.waveRaf = requestAnimationFrame(tick);
+    } catch (_) {}
+  }
+
+  function stopVoiceMeter(v) {
+    if (v.waveRaf) { cancelAnimationFrame(v.waveRaf); v.waveRaf = 0; }
+    try { v.audioSrc?.disconnect(); } catch (_) {}
+    try { v.analyser?.disconnect(); } catch (_) {}
+    v.audioSrc = null;
+    v.analyser = null;
+    if (v.audioCtx) {
+      const ctx = v.audioCtx;
+      v.audioCtx = null;
+      ctx.close().catch(() => {});
+    }
+  }
+
   function showVoice(label, canFinish) {
-    $('voiceStatus').classList.toggle('recording', label === 'Recording');
-    $('voiceLabel').textContent = label;
+    const isRec = label === 'Recording';
+    $('voiceStatus').classList.toggle('recording', isRec);
+    $('voiceLabel').textContent = isRec ? '' : label;
+    $('voiceLabel').hidden = isRec;
     $('voiceSpinner').hidden = canFinish;
     $('voiceSpinner').classList.toggle('spinner', !canFinish);
     $('voiceTime').hidden = !canFinish;
     $('btnVoiceFinish').hidden = !canFinish;
     $('voiceHost').textContent = formatHostName(state.hostName, tunnelId);
+    const wave = $('voiceWave');
+    if (wave) {
+      wave.hidden = !canFinish;
+      wave.classList.toggle('paused', canFinish && !isRec);
+      if (canFinish && state.voice) drawVoiceWave(state.voice);
+    }
   }
 
   function stopRecording(v) {
     clearInterval(v.timer);
+    stopVoiceMeter(v);
     if (v.recorder?.state === 'recording') v.recorder.stop();
     v.stream?.getTracks().forEach(track => track.stop());
   }
@@ -6938,6 +7094,7 @@ const mobileTheme = (() => {
       };
       recorder.start();
       showVoice('Recording', true);
+      startVoiceMeter(v);
       $('voiceTime').textContent = '0:00';
       const start = performance.now();
       v.timer = setInterval(() => {
@@ -8445,7 +8602,12 @@ const mobileTheme = (() => {
   elSessionItemActions.onclick = ev => {
     if (ev.target === elSessionItemActions) elSessionItemActions.close();
   };
-  $('btnSessMenuCancel').onclick = () => elSessionItemActions.close();
+  elSessionItemActions.addEventListener('close', () => {
+    if (state.sessionMenuAnchor) {
+      state.sessionMenuAnchor.classList.remove('menu-target');
+      state.sessionMenuAnchor = null;
+    }
+  });
   $('btnSessMenuOpen').onclick = () => {
     const s = state.sessionMenuTarget;
     elSessionItemActions.close();
