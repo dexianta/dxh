@@ -23,4 +23,24 @@ func TestParseAgentMessage(t *testing.T) {
 	if got := FormatAgentMessage("[Message from x]: child task", "hi"); got != "[Message from child task]: hi" {
 		t.Fatalf("FormatAgentMessage must not nest labels: %q", got)
 	}
+
+	asyncMsg := FormatAgentMessageWithOptions(AgentMessageOptions{
+		FromName: "planner",
+		FromID:   "task-123",
+		Body:     "Check auth.go",
+		Mode:     AgentMsgAsync,
+	})
+	if from, body, isReply, ok := ParseAgentMessageDetailed(asyncMsg); !ok || isReply || from != "planner" || body != "Check auth.go" {
+		t.Fatalf("ParseAgentMessageDetailed(async) = (%q, %q, %v, %v)", from, body, isReply, ok)
+	}
+
+	replyMsg := FormatAgentMessageWithOptions(AgentMessageOptions{
+		FromName: "reviewer",
+		FromID:   "task-456",
+		Body:     "Looks good.",
+		Mode:     AgentMsgReply,
+	})
+	if from, body, isReply, ok := ParseAgentMessageDetailed(replyMsg); !ok || !isReply || from != "reviewer" || body != "Looks good." {
+		t.Fatalf("ParseAgentMessageDetailed(reply) = (%q, %q, %v, %v)", from, body, isReply, ok)
+	}
 }

@@ -82,6 +82,7 @@ type queuedPrompt struct {
 	text        string
 	attachments []core.Attachment
 	shown       bool // already in the timeline (re-queued after a busy harness refused it)
+	delivery    *agentDelivery
 }
 
 type claudeBgConflict struct {
@@ -138,6 +139,8 @@ type managedTask struct {
 	timeline             []TimelineItem
 	pendingHandoff       string              // prepended to next user prompt after switching harness or delegating parked brief
 	pendingPark          *pendingParkRequest // armed by /park to save completed assistant summary as a Markdown brief
+	activeDeliveries     []*agentDelivery    // agent-to-agent deliveries attached to the currently running turn
+	deferredDeliveries   []*agentDelivery    // agent deliveries waiting for background work to complete after main turn ended
 
 	// Track whether the latest timeline item is an open streaming text/thinking block.
 	streamTextIdx  int
@@ -284,6 +287,7 @@ type Manager struct {
 	subagentGCNoticeHours int    // the window those sweeps used (under mu)
 	openTaskID            string // the session open in the TUI; never swept (under mu)
 	afterSubagentGCPlan   func() // tests: runs between a sweep's plan and its archiving
+	deliverySeq           atomic.Uint64
 }
 
 func DefaultStatusPath() string {
@@ -2030,58 +2034,6 @@ func (m *Manager) ResolveTask(ref string) (core.Task, error) {
 	return core.Task{}, fmt.Errorf("session %q not found", ref)
 }
 
-// SendAgentMessage delivers a cross-session message from one session (or user @mention) to targetRef,
-// optionally waiting for the target turn to finish and returning its latest assistant reply.
-func (m *Manager) SendAgentMessage(ctx context.Context, fromLabel, targetRef, message string, wait bool) (targetTask core.Task, reply string, err error) {
-	target, err := m.ResolveTask(targetRef)
-	if err != nil {
-		return core.Task{}, "", err
-	}
-
-	m.mu.RLock()
-	beforeCount := 0
-	if mt, ok := m.tasks[target.ID]; ok {
-		beforeCount = len(mt.timeline)
-	}
-	m.mu.RUnlock()
-
-	formatted := message
-	if fromLabel != "" {
-		formatted = core.FormatAgentMessage(fromLabel, message)
-	}
-	if err := m.SendPrompt(target.ID, formatted); err != nil {
-		return target, "", err
-	}
-	if !wait {
-		return target, "", nil
-	}
-
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return target, "", ctx.Err()
-		case <-ticker.C:
-			snap, ok := m.Snapshot(target.ID)
-			if !ok {
-				return target, "", errors.New("target session closed")
-			}
-			if snap.Task.State == core.StateIdle || snap.Task.State == core.StateError {
-				var parts []string
-				for i := beforeCount; i < len(snap.Timeline); i++ {
-					if snap.Timeline[i].Kind == "assistant" && snap.Timeline[i].Text != "" {
-						parts = append(parts, snap.Timeline[i].Text)
-					} else if snap.Timeline[i].Kind == "error" && snap.Timeline[i].Text != "" {
-						parts = append(parts, "Error: "+snap.Timeline[i].Text)
-					}
-				}
-				return snap.Task, strings.Join(parts, "\n\n"), nil
-			}
-		}
-	}
-}
-
 // SetTaskModelEffort updates a task's model and reasoning effort, applying live to the
 // running adapter when supported (or cleanly detaching an idle adapter so the next prompt uses the new flags).
 func (m *Manager) SetTaskModelEffort(taskID, model, effort string) error {
@@ -2249,6 +2201,7 @@ func (m *Manager) killTask(taskID string, allow func(*managedTask) bool) (bool, 
 		}
 	}
 	t := mt.task
+	m.failDeliveriesLocked(mt, errors.New("target session closed"), true, false)
 	delete(m.tasks, taskID)
 	m.clearInterruptedLocked(taskID)
 	m.queueInflightSync()
@@ -2656,7 +2609,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			// a temporarily refused steer. Keep the adapter and its background work.
 			qp, _ := mt.popQueued()
 			m.mu.Unlock()
-			return m.sendPromptCore(taskID, qp.text, qp.attachments, false, qp.shown)
+			return m.sendPromptCoreWithDelivery(taskID, qp.text, qp.attachments, false, qp.shown, qp.delivery)
 		}
 
 		// If the adapter supports non-destructive mid-turn steering (e.g. agy ACP or
@@ -2687,6 +2640,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			mt.lastActivity = "Thinking..."
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
+			m.beginDeliveryLocked(mt, qp.delivery)
 			if !qp.shown {
 				mt.timeline = append(mt.timeline, TimelineItem{
 					Kind:      "user",
@@ -2901,6 +2855,11 @@ func (m *Manager) ClearQueuedPrompts(taskID string) int {
 		return 0
 	}
 	n := len(mt.queuedPrompts)
+	for i := range mt.queuedPrompts {
+		if mt.queuedPrompts[i].delivery != nil {
+			m.finalizeDeliveriesLocked(mt, []*agentDelivery{mt.queuedPrompts[i].delivery}, "queued prompt cleared", false, true, errors.New("queued prompt cleared"))
+		}
+	}
 	mt.queuedPrompts = nil
 	mt.queuePaused = false
 	mt.interruptingForQueue = false
@@ -2955,6 +2914,10 @@ func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Att
 // sendPromptCore sends (or queues) a prompt. shown marks a prompt that is already in the
 // timeline (a re-queued prompt a busy harness refused), so it isn't added a second time.
 func (m *Manager) sendPromptCore(taskID, text string, attachments []core.Attachment, force, shown bool) error {
+	return m.sendPromptCoreWithDelivery(taskID, text, attachments, force, shown, nil)
+}
+
+func (m *Manager) sendPromptCoreWithDelivery(taskID, text string, attachments []core.Attachment, force, shown bool, delivery *agentDelivery) error {
 	text = strings.TrimSpace(text)
 	if text == "" && len(attachments) == 0 {
 		return nil
@@ -2985,7 +2948,7 @@ func (m *Manager) sendPromptCore(taskID, text string, attachments []core.Attachm
 	if (mt.launching && mt.liveAdapter == nil) ||
 		(mt.liveAdapter != nil && mt.pendingInput != nil) ||
 		(harnessQueuesMidTurn(mt.task.ActiveHarness) && mt.liveAdapter != nil && mt.task.State == core.StateRunning) {
-		mt.queuedPrompts = append(mt.queuedPrompts, queuedPrompt{text: text, attachments: attsCopy, shown: shown})
+		mt.queuedPrompts = append(mt.queuedPrompts, queuedPrompt{text: text, attachments: attsCopy, shown: shown, delivery: delivery})
 		if canSteerForBackgroundWorkLocked(mt) {
 			return m.sendQueuedNowLocked(mt)
 		}
@@ -3056,6 +3019,7 @@ func (m *Manager) sendPromptCore(taskID, text string, attachments []core.Attachm
 	mt.streamThinkIdx = -1
 
 	displayText := formatUserDisplayText(text, attsCopy)
+	m.beginDeliveryLocked(mt, delivery)
 	userEv := core.Event{
 		TaskID:    taskID,
 		RunID:     runID,
@@ -3643,6 +3607,8 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		var runSessionToSave string
 		var taskToSave *core.Task
 		var queuedDispatch func()
+		var autoReplies []autoReplyJob
+		var flushDeferredIDs []uint64
 		shouldSteerQueued := false
 		var agyBgScanNeeded bool
 		var agyBgTrPath, agyBgNativeID string
@@ -3667,6 +3633,11 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				}
 			} else if mt.task.State != core.StateRunning {
 				mt.runningSince = time.Time{}
+				for _, d := range mt.deferredDeliveries {
+					if d != nil && !d.resolved {
+						flushDeferredIDs = append(flushDeferredIDs, d.id)
+					}
+				}
 			}
 			m.writeStatusFileLocked()
 
@@ -3941,6 +3912,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			}
 
 			turnFailed := ev.Error != "" && !wasInterruptedForQueue && !wasUserCancel
+			autoReplies = append(autoReplies, m.resolveTurnDeliveriesLocked(mt, ev.Error, turnFailed, wasUserCancel, wasInterruptedForQueue)...)
 			var nextQueued *queuedPrompt
 			if !turnFailed && !wasUserCancel {
 				if q, ok := mt.popQueued(); ok {
@@ -4029,6 +4001,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			if nextQueued != nil {
 				qNow := time.Now()
 				qDisplay := formatUserDisplayText(nextQueued.text, nextQueued.attachments)
+				m.beginDeliveryLocked(mt, nextQueued.delivery)
 				if !nextQueued.shown {
 					mt.timeline = append(mt.timeline, TimelineItem{
 						Kind:      "user",
@@ -4204,6 +4177,12 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		if queuedDispatch != nil {
 			queuedDispatch()
 		}
+		if len(autoReplies) > 0 {
+			m.runAutoReplies(autoReplies)
+		}
+		if len(flushDeferredIDs) > 0 {
+			m.scheduleDeferredDeliveryFlush(taskID, flushDeferredIDs)
+		}
 		m.notify(taskID, "event")
 	}
 
@@ -4262,7 +4241,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		}
 		if q, ok := mt.popQueuedIf(wasInterruptedForQueue); ok {
 			nextQueuedAfterExit = &q
-		} else if detectedBgConflictID != "" && harness == core.HarnessClaude {
+		}
+		m.failDeliveriesLocked(mt, errors.New("agent process exited before finishing the turn"), false, false)
+		if nextQueuedAfterExit == nil && detectedBgConflictID != "" && harness == core.HarnessClaude {
 			// Claude refused --resume because a background daemon still owns this session:
 			// offer an inline 1-key choice (stop & retry, fork & retry, or cancel).
 			req := buildClaudeBgConflictRequest(detectedBgConflictID)
@@ -4303,7 +4284,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 	m.notify(taskID, "state")
 	if nextQueuedAfterExit != nil {
 		go func(qp queuedPrompt) {
-			_ = m.sendPromptCore(taskID, qp.text, qp.attachments, true, qp.shown)
+			_ = m.sendPromptCoreWithDelivery(taskID, qp.text, qp.attachments, true, qp.shown, qp.delivery)
 		}(*nextQueuedAfterExit)
 	}
 }
@@ -4341,10 +4322,17 @@ func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness,
 		taskToSave = &tCopy
 	}
 	var fb *modelFallback
+	var errReplies []autoReplyJob
 	if ok {
 		fb = m.modelFallbackLocked(mt, msg)
+		if fb == nil {
+			errReplies = m.failDeliveriesLocked(mt, errors.New(msg), false, true)
+		}
 	}
 	m.mu.Unlock()
+	if len(errReplies) > 0 {
+		m.runAutoReplies(errReplies)
+	}
 
 	errEv := core.Event{
 		TaskID:    taskID,
@@ -4898,6 +4886,7 @@ func (m *Manager) DetachForNative(taskID string) (core.Harness, string, string, 
 	mt.queuePaused = false
 	mt.runningSince = time.Time{}
 	mt.clearPending()
+	m.failDeliveriesLocked(mt, errors.New("session detached to native CLI"), true, false)
 	mt.queuedPrompts = nil
 	mt.task.State = core.StateIdle
 	mt.task.AttentionNote = ""
@@ -5272,6 +5261,7 @@ func (m *Manager) Close() {
 	var recorded []string
 	now := time.Now()
 	for taskID, mt := range m.tasks {
+		m.failDeliveriesLocked(mt, errors.New("dxh shutting down"), true, false)
 		if mt.liveAdapter != nil || mt.launching {
 			// Record sessions with ongoing background agents/shells; Turn adds context when a
 			// turn was also actively running (never StateNeedsInput). A /reload also records a

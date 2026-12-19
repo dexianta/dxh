@@ -215,7 +215,7 @@ dxh spawn codex "Write tests for this fix" --wait  # Start a parallel Codex sess
 dxh mcp                                           # Access the bridge over MCP stdio
 ```
 
-When a session (rather than you) calls the bridge, dxh recognises it by a per-session `DXH_TASK_TOKEN` and the caller's process tree, so its messages carry its real name and a session in `ask` mode spawns `ask`-mode children. Requests that can't be tied to a session are treated as you; the socket is only accessible to your OS user.
+When a session (rather than you) calls the bridge, dxh recognises it by a per-session `DXH_TASK_TOKEN` and the caller's process tree, so its messages carry its real name and ID and a session in `ask` mode spawns `ask`-mode children. Target agents are told whether the sender is waiting synchronously (reply directly) or messaging asynchronously (`dxh send <id> "..." --no-wait`); if an async target finishes without messaging back — or a `--wait` call times out — dxh automatically delivers its final reply once as `[Reply from <agent>]` without ping-pong loops. Requests that can't be tied to a session are treated as you; the socket is only accessible to your OS user.
 
 Install the bundled skill to make these commands available in the agent’s instructions.
 

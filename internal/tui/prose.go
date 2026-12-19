@@ -645,7 +645,7 @@ func renderTimelineWithSpansAndOlder(snap manager.TaskSnapshot, width int, showF
 			}
 			// A message another session sent here ("[Message from X]: …") is drawn as its own
 			// card — sender header, markdown body, folded when long — not as a wall of "You" text.
-			agentFrom, agentBody, isAgentMsg := core.ParseAgentMessage(userText)
+			agentFrom, agentBody, isAgentReply, isAgentMsg := core.ParseAgentMessageDetailed(userText)
 			agentBody = strings.TrimSpace(agentBody)
 			if inTurn && !turnClosed {
 				lines = append(lines, formatGutterSlot(curTurnCloseMeta, styleTurnDuration, gutterW)+cornerBot)
@@ -670,7 +670,11 @@ func renderTimelineWithSpansAndOlder(snap manager.TaskSnapshot, width int, showF
 			headerLineIdx := len(lines)
 			whoLabel := styleUserLabel.Render("You")
 			if isAgentMsg {
-				whoLabel = styleAgentMsgLabel.Render("✉ "+truncateDisplay(agentFrom, max(8, proseWidth-16))) + styleDim.Render(" · message")
+				kindSuffix := " · message"
+				if isAgentReply {
+					kindSuffix = " · reply"
+				}
+				whoLabel = styleAgentMsgLabel.Render("✉ "+truncateDisplay(agentFrom, max(8, proseWidth-16))) + styleDim.Render(kindSuffix)
 			}
 			var userHeader string
 			if gutterW > 0 {

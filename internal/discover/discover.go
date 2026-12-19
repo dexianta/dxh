@@ -1283,7 +1283,7 @@ func CleanUserPrompt(raw string) string {
 	if start := strings.Index(s, "<USER_REQUEST>"); start >= 0 {
 		inner := s[start+len("<USER_REQUEST>"):]
 		if end := strings.Index(inner, "</USER_REQUEST>"); end >= 0 {
-			inner = strings.TrimSpace(inner[:end])
+			inner = strings.TrimSpace(core.StripAgentMessageMeta(inner[:end]))
 			imgNote := extractUploadedImageNote(s)
 			if inner != "" && imgNote != "" {
 				return imgNote + "\n" + inner
@@ -1325,7 +1325,7 @@ func CleanUserPrompt(raw string) string {
 			s = strings.TrimSpace(s[:start] + "\n" + s[start+end+len(closeTag):])
 		}
 	}
-	return strings.TrimSpace(s)
+	return strings.TrimSpace(core.StripAgentMessageMeta(s))
 }
 
 // claudeEnvelopeTags wrap rows Claude Code writes as type "user" that are not user prompts.

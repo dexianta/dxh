@@ -114,7 +114,10 @@ Useful flags:
 
 When **a session** (not the user) calls the bridge, it is recognised by `DXH_TASK_TOKEN` and by its process tree:
 - **If you are in `ask` mode, children you spawn start in `ask` mode** (with or without `--parent`); the user can switch them like any session. Otherwise children get the provider's defaults.
-- **Messages are labelled with your real session name**; `--from` only applies when the user runs `dxh send` from a normal terminal.
+- **Messages are labelled with your real session name and ID**; `--from` only applies when the user runs `dxh send` from a normal terminal.
+- **Sync vs. async reply routing**:
+  - With `--wait` (default for `dxh send`), the target is told you are waiting synchronously and `dxh` waits for that exact turn (including queued turns and background tasks). If your `--wait` times out, `dxh` automatically delivers the target's final reply back to you once it finishes.
+  - With `--no-wait` (or `dxh spawn` without `--wait`), the target gets your session ID to reply via `dxh send <id> "..." --no-wait` — and if it finishes without messaging you back, `dxh` automatically forwards its final reply once as `[Reply from <target>]` (which never bounces back in a loop).
 - **Ambiguous names are errors**: if two sessions share a name, `dxh send/read` fail with `session "x" is ambiguous … use one of the IDs: …` — retry with the ID from `dxh sessions`.
 - **Unknown `--parent` is an error** (it no longer silently creates an unlinked session). If `$DXH_TASK_ID` is stale, pass `--parent <session>` or `--no-parent`.
 - `unknown DXH_TASK_TOKEN` means your session was killed or dxh restarted.

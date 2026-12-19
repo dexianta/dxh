@@ -216,3 +216,47 @@ func TestMCPForwardsSessionTokenInHeader(t *testing.T) {
 		t.Fatalf("MCP spawn from an ask session must be ask, got %q", child.PermissionMode)
 	}
 }
+
+func TestBridgeSessionAsyncSendAutoRepliesBackToCaller(t *testing.T) {
+	pe := newPolicyEnv(t)
+	caller, _ := pe.mgr.CreateTask("agent-a", core.HarnessClaude, t.TempDir())
+	target, _ := pe.mgr.CreateTask("agent-b", core.HarnessCodex, t.TempDir())
+
+	tok := pe.launch(t, caller.ID)
+	// Wait for caller's initial launch prompt ("hello") to finish.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if snap, ok := pe.mgr.Snapshot(caller.ID); ok && snap.Task.State == core.StateIdle && len(snap.Timeline) >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	waitFalse := false
+	if _, err := pe.client(tok).SendMessage(context.Background(), SendRequest{
+		Session: target.ID,
+		Message: "please inspect schema",
+		Wait:    &waitFalse,
+	}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+
+	// Target (echoAdapter) finishes its turn without calling dxh send back,
+	// so dxh must automatically deliver [Reply from agent-b] back to caller.
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, ok := pe.mgr.Snapshot(caller.ID)
+		if ok {
+			for _, it := range snap.Timeline {
+				if it.Kind == "user" {
+					if from, body, isReply, ok := core.ParseAgentMessageDetailed(it.Text); ok && isReply && from == "agent-b" && strings.Contains(body, "please inspect schema") {
+						return
+					}
+				}
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	snap, _ := pe.mgr.Snapshot(caller.ID)
+	t.Fatalf("expected auto-reply from agent-b in agent-a timeline, got: %+v", snap.Timeline)
+}

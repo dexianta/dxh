@@ -268,9 +268,11 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
 		return
 	}
+	fromID := ""
 	from := req.From
 	if isSession {
 		// The sender label is no longer self-reported for sessions.
+		fromID = caller.ID
 		from = caller.Name
 		target, rerr := s.mgr.ResolveTask(req.Session)
 		if rerr != nil {
@@ -282,7 +284,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 
-	target, reply, err := s.mgr.SendAgentMessage(ctx, from, req.Session, req.Message, wait)
+	target, reply, err := s.mgr.SendAgentMessageWithSender(ctx, fromID, from, req.Session, req.Message, wait)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -322,10 +324,12 @@ func (s *Server) handleSpawnSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spawn := manager.SpawnRequest{Name: req.Name, Harness: h, Cwd: req.Cwd, Model: req.Model, Effort: req.Effort}
+	fromID := ""
 	from := req.ParentSession
 	if isSession {
 		// The child is capped at the caller's privileges whether or not a parent is given.
 		spawn.CallerTaskID = caller.ID
+		fromID = caller.ID
 		from = caller.Name
 	}
 	if strings.TrimSpace(req.ParentSession) != "" {
@@ -348,7 +352,7 @@ func (s *Server) handleSpawnSession(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Prompt) != "" {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 		defer cancel()
-		_, reply, err = s.mgr.SendAgentMessage(ctx, from, task.ID, req.Prompt, req.Wait)
+		_, reply, err = s.mgr.SendAgentMessageWithSender(ctx, fromID, from, task.ID, req.Prompt, req.Wait)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
@@ -542,7 +546,7 @@ func mcpTools() []map[string]any {
 		},
 		{
 			"name":        "dxh_send_message",
-			"description": "Send a message to another named dxh session (can be on a different harness: agy, codex, or claude). Sender identity is verified from DXH_TASK_TOKEN and the caller process tree.",
+			"description": "Send a message to another named dxh session (can be on a different harness: agy, codex, or claude). Sender identity is verified from DXH_TASK_TOKEN and the caller process tree. With wait=true (default), returns the target's reply; with wait=false, the target receives your session ID to reply back and dxh auto-forwards its final reply once if it doesn't send back explicitly.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
