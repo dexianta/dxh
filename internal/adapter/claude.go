@@ -40,8 +40,9 @@ type ClaudeAdapter struct {
 	bus       *eventBus
 
 	// Updated by the stream reader.
-	sawStreamDelta bool
-	responseText   strings.Builder
+	sawStreamDelta   bool
+	lastTurnAPIError bool
+	responseText     strings.Builder
 
 	inTurn               atomic.Bool
 	closing              atomic.Bool
@@ -660,9 +661,10 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		Request       json.RawMessage `json:"request"`
 		Event         json.RawMessage `json:"event"`
 		Message       json.RawMessage `json:"message"`
-		RateLimitInfo json.RawMessage `json:"rate_limit_info"`
-		IsError       bool            `json:"is_error"`
-		Result        string          `json:"result"`
+		RateLimitInfo     json.RawMessage `json:"rate_limit_info"`
+		IsError           bool            `json:"is_error"`
+		IsAPIErrorMessage bool            `json:"isApiErrorMessage"`
+		Result            string          `json:"result"`
 		ParentToolUse string          `json:"parent_tool_use_id"`
 		TaskID        string          `json:"task_id"`
 		ToolUseID     string          `json:"tool_use_id"`
@@ -786,6 +788,9 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		if c.hasUnstartedSteer() {
 			return
 		}
+		if env.IsAPIErrorMessage {
+			c.lastTurnAPIError = true
+		}
 		var m struct {
 			Content []struct {
 				Type  string          `json:"type"`
@@ -802,7 +807,7 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		for _, blk := range m.Content {
 			switch blk.Type {
 			case "text":
-				if !c.sawStreamDelta && blk.Text != "" {
+				if !env.IsAPIErrorMessage && !c.sawStreamDelta && blk.Text != "" {
 					c.emitAssistantText(blk.Text)
 				}
 			case "tool_use":
@@ -958,25 +963,30 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 		if superseded {
 			c.responseText.Reset()
 			c.sawStreamDelta = false
+			c.lastTurnAPIError = false
 			return
 		}
 		result := strings.TrimSpace(env.Result)
+		streamed := strings.TrimSpace(c.responseText.String())
 		errStr := ""
 		if env.IsError {
-			errStr = result
-			if errStr == "" {
-				// error_during_execution rows carry no result text, only an errors list
-				// (e.g. "No conversation found with session ID: …").
-				errStr = strings.TrimSpace(strings.Join(env.Errors, "; "))
+			if !isFalsePositiveClaudeResultError(env.Subtype, env.Errors, result, streamed, c.lastTurnAPIError) {
+				errStr = result
+				if errStr == "" {
+					// error_during_execution rows carry no result text, only an errors list
+					// (e.g. "No conversation found with session ID: …").
+					errStr = strings.TrimSpace(strings.Join(env.Errors, "; "))
+				}
+				if errStr == "" {
+					errStr = "claude turn failed"
+				}
 			}
-			if errStr == "" {
-				errStr = "claude turn failed"
-			}
-		} else if result != "" && !strings.HasSuffix(strings.TrimSpace(c.responseText.String()), result) {
+		} else if result != "" && !strings.HasSuffix(streamed, result) {
 			c.emit(core.Event{Type: core.EventTextDelta, Text: env.Result})
 		}
 		c.responseText.Reset()
 		c.sawStreamDelta = false
+		c.lastTurnAPIError = false
 		nextState := core.StateIdle
 		if errStr != "" {
 			nextState = core.StateError
@@ -986,6 +996,47 @@ func (c *ClaudeAdapter) handleLine(line []byte) {
 			core.Event{Type: core.EventStateChanged, State: nextState},
 		)
 	}
+}
+
+// isFalsePositiveClaudeResultError detects Claude Code's quirk where a normal completed
+// assistant reply is followed by a `result` envelope with `is_error: true`, empty `errors`,
+// non-error subtype, and `result` equal to the exact normal assistant text already streamed.
+func isFalsePositiveClaudeResultError(subtype string, errs []string, result, streamed string, apiError bool) bool {
+	if apiError || len(errs) > 0 {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(subtype)), "error_") {
+		return false
+	}
+	if result == "" || streamed == "" || !strings.HasSuffix(streamed, result) {
+		return false
+	}
+	return !looksLikeClaudeErrorText(result)
+}
+
+func looksLikeClaudeErrorText(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	for _, prefix := range []string{
+		"api error",
+		"error:",
+		"invalid api key",
+		"credit balance",
+		"prompt is too long",
+		"rate limit",
+		"overloaded",
+		"not logged in",
+		"oauth token",
+		"authentication",
+		"permission denied",
+		"no conversation found",
+		"there's an issue with the selected model",
+		"there is an issue with the selected model",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // handleSubagentLine records activity for a message streamed by a subagent

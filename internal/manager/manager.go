@@ -3961,17 +3961,25 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 						detectedBgConflictID = bgID
 					}
 				}
-				// Avoid duplicating an identical error already appended by EventError immediately prior.
+				// Avoid duplicating an identical error already appended by EventError immediately prior,
+				// or duplicating an identical assistant bubble right above (replace in-place instead).
+				trimmedErr := strings.TrimSpace(ev.Error)
 				isDupErr := len(mt.timeline) > 0 &&
 					mt.timeline[len(mt.timeline)-1].Kind == "error" &&
 					mt.timeline[len(mt.timeline)-1].Text == ev.Error
 				if !isDupErr {
-					mt.timeline = append(mt.timeline, TimelineItem{
-						Kind:      "error",
-						Harness:   harness,
-						Text:      ev.Error,
-						Timestamp: ev.Timestamp,
-					})
+					if len(mt.timeline) > 0 &&
+						mt.timeline[len(mt.timeline)-1].Kind == "assistant" &&
+						strings.TrimSpace(mt.timeline[len(mt.timeline)-1].Text) == trimmedErr {
+						mt.timeline[len(mt.timeline)-1].Kind = "error"
+					} else {
+						mt.timeline = append(mt.timeline, TimelineItem{
+							Kind:      "error",
+							Harness:   harness,
+							Text:      ev.Error,
+							Timestamp: ev.Timestamp,
+						})
+					}
 				}
 				if len(mt.queuedPrompts) > 0 {
 					mt.queuePaused = true
