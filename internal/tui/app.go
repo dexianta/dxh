@@ -490,6 +490,21 @@ type Model struct {
 	killReturnParked  bool
 	killReturnSidebar bool
 
+	// Floating delete confirmation popover anchored right beside the top-right Notes box
+	noteDelConfirmID    string
+	noteDelConfirmTitle string
+	noteDelConfirmKind  string
+	noteDelPopX         int
+	noteDelPopEndX      int
+	noteDelPopTopY      int
+	noteDelPopEndY      int
+	noteDelYesY         int
+	noteDelYesXStart    int
+	noteDelYesXEnd      int
+	noteDelNoY          int
+	noteDelNoXStart     int
+	noteDelNoXEnd       int
+
 	// Parked discussions & Notes inline drawer (/park, /note, Alt+P)
 	parkCursor        int
 	parkSubMode       int
@@ -1662,6 +1677,22 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.mode == modeChat || m.mode == modeParked || m.mode == modeDockInspect {
+			// Clicking inside/outside the floating Notes delete confirmation popover beside the Notes box.
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.noteDelConfirmID != "" {
+				if m.noteDelYesY >= 0 && msg.Y == m.noteDelYesY && msg.X >= m.noteDelYesXStart && msg.X <= m.noteDelYesXEnd {
+					m.confirmNoteFloatDelete()
+					return m, nil
+				}
+				if m.noteDelNoY >= 0 && msg.Y == m.noteDelNoY && msg.X >= m.noteDelNoXStart && msg.X <= m.noteDelNoXEnd {
+					m.cancelNoteFloatDelete()
+					return m, nil
+				}
+				if m.noteDelPopEndY >= m.noteDelPopTopY && msg.X >= m.noteDelPopX && msg.X <= m.noteDelPopEndX && msg.Y >= m.noteDelPopTopY && msg.Y <= m.noteDelPopEndY {
+					return m, nil
+				}
+				m.cancelNoteFloatDelete()
+				return m, nil
+			}
 			// Clicking outside the floating window returns focus to the composer.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
 				if m.sidebarActive() && msg.X >= m.sidebarX && msg.X <= m.sidebarEndX && msg.Y >= m.sidebarTopY && msg.Y <= m.sidebarEndY {
@@ -1674,14 +1705,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
 							if hit.delY >= 0 && msg.Y == hit.delY && msg.X >= hit.delXStart && msg.X <= hit.delXEnd {
 								if item, ok := m.mgr.GetParked(hit.parkedID); ok {
-									m.sidebarFocused = false
-									m.prevMode = modeChat
-									m.killParkedID = item.ID
-									m.killTaskID = ""
-									m.killTaskName = item.Title
-									m.killReturnParked = false
-									m.killReturnSidebar = true
-									m.mode = modeConfirmKill
+									m.notesFloatCursor = hit.idx
+									m.startNoteFloatDeleteConfirm(item)
 									return m, nil
 								}
 							}
@@ -4340,11 +4365,62 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) startNoteFloatDeleteConfirm(item core.ParkedItem) {
+	if item.ID == "" {
+		return
+	}
+	m.sidebarFocused = true
+	m.sidebarSection = sidebarNotes
+	m.noteDelConfirmID = item.ID
+	m.noteDelConfirmTitle = item.Title
+	m.noteDelConfirmKind = item.Kind
+}
+
+func (m *Model) cancelNoteFloatDelete() {
+	m.noteDelConfirmID = ""
+	m.noteDelConfirmTitle = ""
+	m.noteDelConfirmKind = ""
+}
+
+func (m *Model) confirmNoteFloatDelete() {
+	id := m.noteDelConfirmID
+	title := m.noteDelConfirmTitle
+	kind := m.noteDelConfirmKind
+	m.cancelNoteFloatDelete()
+	if id == "" {
+		return
+	}
+	_ = m.mgr.DeleteParked(id)
+	if kind == "note" {
+		m.setToast("Removed note " + title)
+	} else {
+		m.setToast("Removed parked discussion " + title)
+	}
+	if len(m.mgr.ListParked()) == 0 {
+		m.sidebarFocused = false
+	} else {
+		m.sidebarFocused = true
+		m.sidebarSection = sidebarNotes
+	}
+}
+
 // updateSidebarFocus handles keyboard navigation when focus is on the top-right floating Notes window.
 func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.sidebarSection = sidebarNotes
 
 	key := msg.String()
+	if m.noteDelConfirmID != "" {
+		switch strings.ToLower(key) {
+		case "ctrl+c":
+			return m.requestQuit("Ctrl+C")
+		case "y", "enter":
+			m.confirmNoteFloatDelete()
+		case "n", "esc", "left", "h":
+			m.cancelNoteFloatDelete()
+		}
+		return m, nil
+	}
+
 	switch key {
 	case "ctrl+c":
 		return m.requestQuit("Ctrl+C")
@@ -5987,7 +6063,9 @@ func (m *Model) updateMouseHover(x, y int) {
 				}
 			}
 		case modeChat, modeParked:
-			if m.sidebarActive() && x >= m.sidebarX && x <= m.sidebarEndX && y >= m.sidebarTopY && y <= m.sidebarEndY {
+			if m.noteDelConfirmID != "" && ((m.noteDelYesY >= 0 && y == m.noteDelYesY && x >= m.noteDelYesXStart && x <= m.noteDelYesXEnd) || (m.noteDelNoY >= 0 && y == m.noteDelNoY && x >= m.noteDelNoXStart && x <= m.noteDelNoXEnd)) {
+				wantPointer = true
+			} else if m.sidebarActive() && x >= m.sidebarX && x <= m.sidebarEndX && y >= m.sidebarTopY && y <= m.sidebarEndY {
 				wantPointer = m.sessionsBoxCollapsed() // the collapsed badge is clickable
 				for _, hit := range m.sidebarRows {
 					if y >= hit.yStart && y <= hit.yEnd {
@@ -6884,6 +6962,8 @@ func (m *Model) viewChat() string {
 
 	floatW := m.floatingBoxWidth()
 	m.tipX, m.tipEndX, m.tipTopY, m.tipEndY = 0, -1, 0, -1
+	m.noteDelPopX, m.noteDelPopEndX, m.noteDelPopTopY, m.noteDelPopEndY = 0, -1, 0, -1
+	m.noteDelYesY, m.noteDelNoY = -1, -1
 	if !m.sidebarActive() || floatW == 0 {
 		m.sidebarRows = nil
 		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
@@ -6992,10 +7072,77 @@ func (m *Model) viewChat() string {
 		}
 	}
 
-	// When the top-right floating Notes & Parked window is focused and the selected item is
-	// long (truncated or multi-line/parked brief), render a spacious review card immediately
-	// to the left of the floating window!
-	if m.sidebarFocused && m.sidebarEndY >= topY && floatX >= 36 {
+	// Floating delete confirmation popover anchored right beside the selected item in the
+	// top-right Notes box (takes precedence over the read-only left review card).
+	if m.noteDelConfirmID != "" && m.sidebarFocused && m.sidebarEndY >= topY {
+		popLimitY := overlayLimitY
+		if m.chatProseEndY > 0 && m.chatProseEndY < popLimitY {
+			popLimitY = m.chatProseEndY
+		}
+		anchorY := m.sidebarTopY + 1
+		for _, hit := range m.notesFloatRows {
+			if hit.parkedID == m.noteDelConfirmID {
+				anchorY = hit.yStart
+				break
+			}
+		}
+		placeLeft := floatX >= 29
+		var popW, popX, popTopY int
+		if placeLeft {
+			popW = min(38, floatX-2)
+			popX = floatX - popW - 1
+			popTopY = anchorY - 1
+		} else {
+			popW = min(floatW, max(26, m.width-2))
+			popX = max(1, m.width-popW-1)
+			popTopY = m.sidebarEndY + 1
+		}
+		popLines, yesRelStart, yesRelEnd, noRelStart, noRelEnd := renderNoteDeleteConfirmBox(m.noteDelConfirmTitle, m.noteDelConfirmKind, popW)
+		if popTopY+len(popLines)-1 > popLimitY {
+			popTopY = popLimitY - len(popLines) + 1
+		}
+		if popTopY < topY {
+			popTopY = topY
+		}
+		for i, popLine := range popLines {
+			y := popTopY + i
+			if y < topY || y > popLimitY || y >= len(mainLines) {
+				break
+			}
+			if placeLeft {
+				if rBox, hasRight := rightBoxByY[y]; hasRight {
+					left := clipANSIWidth(origMainLines[y], max(0, popX-1))
+					if lw := lipgloss.Width(left); lw < popX {
+						left += strings.Repeat(" ", popX-lw)
+					}
+					combined := left + popLine + " " + rBox
+					if rem := m.width - lipgloss.Width(combined); rem > 0 {
+						combined += strings.Repeat(" ", rem)
+					}
+					mainLines[y] = combined
+				} else {
+					mainLines[y] = overlayRightBox(origMainLines[y], popX, popLine, m.width)
+				}
+			} else {
+				mainLines[y] = overlayRightBox(mainLines[y], popX, popLine, m.width)
+			}
+		}
+		m.noteDelPopX = popX
+		m.noteDelPopEndX = popX + popW - 1
+		m.noteDelPopTopY = popTopY
+		m.noteDelPopEndY = popTopY + len(popLines) - 1
+		if popTopY+2 <= popLimitY {
+			m.noteDelYesY = popTopY + 2
+			m.noteDelYesXStart = popX + yesRelStart
+			m.noteDelYesXEnd = popX + yesRelEnd
+			m.noteDelNoY = popTopY + 2
+			m.noteDelNoXStart = popX + noRelStart
+			m.noteDelNoXEnd = popX + noRelEnd
+		}
+	} else if m.sidebarFocused && m.sidebarEndY >= topY && floatX >= 36 {
+		// When the top-right floating Notes & Parked window is focused and the selected item is
+		// long (truncated or multi-line/parked brief), render a spacious review card immediately
+		// to the left of the floating window!
 		notesItems, _, _, _ := m.floatingNotesParkedItems(snap.Task.Cwd)
 		if len(notesItems) > 0 && m.notesFloatCursor >= 0 && m.notesFloatCursor < len(notesItems) {
 			sel := notesItems[m.notesFloatCursor]

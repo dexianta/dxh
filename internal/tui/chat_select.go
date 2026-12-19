@@ -99,7 +99,7 @@ func (m *Model) inChatProse(x, y int) bool {
 // whether it drags; a drag selects; letting go copies, or replays the press as a click if it
 // never moved. It reports whether it handled msg.
 func (m *Model) chatSelectMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
-	if m.selReplaying {
+	if m.selReplaying || m.noteDelConfirmID != "" {
 		return false, nil
 	}
 	sel := &m.chatSel

@@ -1129,15 +1129,7 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.openCatalog()
 
 	case "x", "backspace", "delete":
-		sel := items[m.notesFloatCursor]
-		m.sidebarFocused = false
-		m.prevMode = modeChat
-		m.killParkedID = sel.ID
-		m.killTaskID = ""
-		m.killTaskName = sel.Title
-		m.killReturnParked = false
-		m.killReturnSidebar = true
-		m.mode = modeConfirmKill
+		m.startNoteFloatDeleteConfirm(items[m.notesFloatCursor])
 		return m, nil
 
 	case "?":
@@ -1286,4 +1278,59 @@ func renderNoteLeftReviewBox(item core.ParkedItem, cwd string, boxW, maxInnerRow
 	botBorder := bStyle.Render("╰─") + hintStyled + bStyle.Render(strings.Repeat("─", botFill)+"╯")
 	out = append(out, botBorder)
 	return out
+}
+
+// renderNoteDeleteConfirmBox renders a compact rounded confirmation popover positioned
+// right beside the top-right Notes box (immediately next to the selected item) with
+// clickable Delete / Cancel controls.
+func renderNoteDeleteConfirmBox(title, kind string, boxW int) (lines []string, yesStart, yesEnd, noStart, noEnd int) {
+	if boxW < 26 {
+		boxW = 26
+	}
+	innerW := boxW - 2
+	contentW := max(14, innerW-2)
+
+	bStyle := styleError
+	heading := "Delete parked?"
+	if kind == "note" {
+		heading = "Delete note?"
+	}
+	topLabel := " " + styleErrBadge.Render("✗ "+heading) + " "
+	topFill := max(0, innerW-1-lipgloss.Width(topLabel))
+	topBorder := bStyle.Render("╭─") + topLabel + bStyle.Render(strings.Repeat("─", topFill)+"╮")
+
+	cleanTitle := strings.Join(strings.Fields(strings.TrimSpace(title)), " ")
+	if cleanTitle == "" {
+		cleanTitle = "(untitled)"
+	}
+	titleRow := " " + padStyledWidth(styleBold.Render(truncateDisplay(cleanTitle, contentW)), contentW) + " "
+
+	yesRaw := "[y / ↵] Delete"
+	noRaw := "[n / Esc] Cancel"
+	if contentW < lipgloss.Width(yesRaw)+lipgloss.Width(noRaw)+2 {
+		yesRaw = "[y] Delete"
+		noRaw = "[n] Cancel"
+	}
+	gap := 2
+	if lipgloss.Width(yesRaw)+lipgloss.Width(noRaw)+gap > contentW {
+		gap = 1
+	}
+	// Columns are relative to popX (left border '│' is col 0, leading space is col 1).
+	yesStart = 2
+	yesEnd = yesStart + lipgloss.Width(yesRaw) - 1
+	noStart = yesEnd + 1 + gap
+	noEnd = noStart + lipgloss.Width(noRaw) - 1
+
+	btnContent := styleErrBadge.Render(yesRaw) + strings.Repeat(" ", gap) + styleMuted.Render(noRaw)
+	btnRow := " " + padStyledWidth(btnContent, contentW) + " "
+
+	botBorder := bStyle.Render("╰" + strings.Repeat("─", innerW) + "╯")
+	vBar := bStyle.Render("│")
+	lines = []string{
+		topBorder,
+		vBar + padStyledWidth(titleRow, innerW) + vBar,
+		vBar + padStyledWidth(btnRow, innerW) + vBar,
+		botBorder,
+	}
+	return lines, yesStart, yesEnd, noStart, noEnd
 }

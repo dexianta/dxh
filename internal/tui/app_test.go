@@ -3349,7 +3349,8 @@ func TestLongNoteLeftReviewCard(t *testing.T) {
 		}
 	}
 
-	// Arrow back up to the short note and delete it directly via clicking its inline × button!
+	// Arrow back up to the short note and click its inline × button -> opens floating delete
+	// confirmation popover right beside the top-right Notes box (staying in modeChat, NOT bottom-left).
 	m.Update(tea.KeyMsg{Type: tea.KeyUp})
 	_ = m.View()
 	if len(m.notesFloatRows) == 0 || m.notesFloatRows[0].delY < 0 {
@@ -3357,12 +3358,35 @@ func TestLongNoteLeftReviewCard(t *testing.T) {
 	}
 	delHit := m.notesFloatRows[0]
 	m.Update(tea.MouseMsg{X: (delHit.delXStart + delHit.delXEnd) / 2, Y: delHit.delY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	if m.mode != modeConfirmKill || m.killParkedID == "" {
-		t.Fatalf("clicking × on short note should open delete confirmation, got mode=%v killParkedID=%q", m.mode, m.killParkedID)
+	if m.mode != modeChat || m.noteDelConfirmID == "" {
+		t.Fatalf("clicking × on short note should open floating delete popover in modeChat, got mode=%v id=%q", m.mode, m.noteDelConfirmID)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-	if m.mode != modeChat || !m.sidebarFocused || len(mgr.ListParked()) != 1 {
-		t.Fatalf("confirming short note delete should remove it and keep focus in Notes box, got mode=%v focused=%v remaining=%d", m.mode, m.sidebarFocused, len(mgr.ListParked()))
+	confirmView := m.View()
+	assertLayoutFits(t, "chat-notes-delete-popover-140x30", confirmView, 140, 30)
+	plainConfirm := stripANSI(confirmView)
+	if !strings.Contains(plainConfirm, "✗ Delete note?") || !strings.Contains(plainConfirm, "Delete") || !strings.Contains(plainConfirm, "Cancel") {
+		t.Fatalf("expected floating delete popover beside Notes box:\n%s", plainConfirm)
+	}
+	if m.noteDelPopEndX >= m.sidebarX || m.noteDelPopTopY > m.sidebarEndY {
+		t.Fatalf("expected delete popover anchored immediately left of top-right Notes box (pop=%d..%d y=%d..%d, sidebarX=%d y=%d..%d)",
+			m.noteDelPopX, m.noteDelPopEndX, m.noteDelPopTopY, m.noteDelPopEndY, m.sidebarX, m.sidebarTopY, m.sidebarEndY)
+	}
+
+	// Esc cancels cleanly and stays focused on the Notes box.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.noteDelConfirmID != "" || !m.sidebarFocused || len(mgr.ListParked()) != 2 {
+		t.Fatalf("Esc should cancel delete popover and keep focus on Notes box, got id=%q focused=%v count=%d", m.noteDelConfirmID, m.sidebarFocused, len(mgr.ListParked()))
+	}
+
+	// Press 'x' to re-open the popover, then click [y / ↵] Delete directly on the popover!
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	_ = m.View()
+	if m.noteDelConfirmID == "" || m.noteDelYesY < 0 {
+		t.Fatalf("expected x to open delete popover with clickable Yes button, got id=%q yesY=%d", m.noteDelConfirmID, m.noteDelYesY)
+	}
+	m.Update(tea.MouseMsg{X: (m.noteDelYesXStart + m.noteDelYesXEnd) / 2, Y: m.noteDelYesY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if m.mode != modeChat || m.noteDelConfirmID != "" || !m.sidebarFocused || len(mgr.ListParked()) != 1 {
+		t.Fatalf("clicking Delete on popover should remove short note and keep focus in Notes box, got mode=%v id=%q focused=%v remaining=%d", m.mode, m.noteDelConfirmID, m.sidebarFocused, len(mgr.ListParked()))
 	}
 }
 
