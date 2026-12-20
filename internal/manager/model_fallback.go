@@ -148,7 +148,7 @@ func (m *Manager) appendSystemNote(taskID, text string) {
 	harness := mt.task.ActiveHarness
 	mt.streamTextIdx = -1
 	mt.streamThinkIdx = -1
-	mt.timeline = append(mt.timeline, TimelineItem{Kind: "system", Harness: harness, Text: text, Timestamp: now})
+	mt.appendTimelineLocked(TimelineItem{Kind: "system", Harness: harness, Text: text, Timestamp: now})
 	ev := core.Event{TaskID: taskID, RunID: mt.task.ActiveRunID, Harness: harness, Type: core.EventSystemNote, Text: text, Timestamp: now}
 	m.enqueuePersist(func() { _, _ = m.store.AppendEvent(ev) })
 	m.mu.Unlock()

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -540,5 +541,78 @@ func TestStickyGutterWhenAskedAndElapsedSlideWithViewport(t *testing.T) {
 	m.now = now.Add(time.Minute)
 	if updated := strings.Split(stripANSI(m.View()), "\n")[3]; !strings.Contains(updated, "~4m ago") {
 		t.Fatalf("expected the relative age to update on the next minute, got row 3: %q", updated)
+	}
+}
+
+func TestRenderTimelineCachedZeroCopyOnTypingAndScroll(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	task, err := mgr.CreateTask("fast-typing", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	base := time.Date(2026, 12, 20, 12, 0, 0, 0, time.Local)
+	for i := 0; i < 6; i++ {
+		if _, err := st.AppendEvent(core.Event{
+			TaskID: task.ID, RunID: task.ActiveRunID, Harness: core.HarnessClaude,
+			Type: core.EventUserMessage, Text: fmt.Sprintf("prompt %d", i+1), Timestamp: base.Add(time.Duration(i*2) * time.Second),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AppendEvent(core.Event{
+			TaskID: task.ID, RunID: task.ActiveRunID, Harness: core.HarnessClaude,
+			Type: core.EventTextDelta, Text: fmt.Sprintf("reply %d with some markdown **bold**", i+1), Timestamp: base.Add(time.Duration(i*2+1) * time.Second),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Reload manager from SQLite so events populate mt.timeline cleanly with a non-zero TimelineRev.
+	mgr2, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New reload: %v", err)
+	}
+	defer mgr2.Close()
+
+	m := NewModel(mgr2)
+	m.width = 120
+	m.height = 36
+	m.mode = modeChat
+	m.activeTaskID = task.ID
+	m.now = base.Add(20 * time.Second)
+
+	// First render populates tlCache with non-zero TimelineRev.
+	_ = m.viewChat()
+	if !m.tlCache.valid || m.tlCache.key.timelineRev == 0 || len(m.tlCache.lines) == 0 {
+		t.Fatalf("expected valid tlCache with non-zero timelineRev after initial render")
+	}
+	firstLinePtr := &m.tlCache.lines[0]
+
+	// Simulated typing & scrolling uses SnapshotIfTimelineChanged (TimelineOmitted=true) and hits cache in O(1).
+	omittedSnap, ok := mgr2.SnapshotIfTimelineChanged(task.ID, m.tlCache.key.timelineRev)
+	if !ok || !omittedSnap.TimelineOmitted || len(omittedSnap.Timeline) != 0 {
+		t.Fatalf("expected omitted timeline snapshot on unchanged rev")
+	}
+	cachedLines := m.renderTimelineCached(omittedSnap, m.width, "✦", m.now)
+	if &cachedLines[0] != firstLinePtr {
+		t.Fatalf("expected exact cached slice reuse on TimelineOmitted snapshot")
+	}
+
+	// Render parameter change (width change) with omitted snapshot seamlessly hydrates Timeline on demand.
+	resizedLines := m.renderTimelineCached(omittedSnap, 88, "✦", m.now)
+	if len(resizedLines) == 0 || &resizedLines[0] == firstLinePtr {
+		t.Fatalf("expected cache miss + on-demand hydrate on width change")
+	}
+	if !strings.Contains(stripANSI(strings.Join(resizedLines, "\n")), "reply 6") {
+		t.Fatalf("expected hydrated resized output to include latest reply")
 	}
 }

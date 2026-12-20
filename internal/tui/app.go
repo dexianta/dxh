@@ -1895,7 +1895,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else if st := m.activeBtw(); st != nil && st.Visible && !st.Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
 					st.Scroll += 3
 				} else {
+					wasUp := m.scrollFromBottom > 0
 					m.scrollFromBottom = max(0, m.scrollFromBottom-3)
+					if wasUp && m.scrollFromBottom == 0 {
+						m.maybeTrimTimelineWindow()
+					}
 				}
 			}
 		}
@@ -3435,6 +3439,13 @@ func (m *Model) loadOlderHistoryCmd(taskID string) tea.Cmd {
 	}
 }
 
+func (m *Model) maybeTrimTimelineWindow() {
+	if m.activeTaskID == "" || m.mgr == nil || m.peerStream != nil || m.scrollFromBottom > 0 {
+		return
+	}
+	m.mgr.TrimTimelineWindow(m.activeTaskID)
+}
+
 func (m *Model) maybeLoadOlderOnScrollUp() tea.Cmd {
 	if m.activeTaskID == "" || m.mgr == nil || m.peerStream != nil {
 		return nil
@@ -3445,18 +3456,17 @@ func (m *Model) maybeLoadOlderOnScrollUp() tea.Cmd {
 	if !m.olderHistoryBlockedUntil.IsZero() && time.Now().Before(m.olderHistoryBlockedUntil) {
 		return nil
 	}
-	snap, ok := m.mgr.Snapshot(m.activeTaskID)
-	if !ok || !snap.HasOlderHistory {
-		return nil
-	}
 	if m.scrollAnchorTaskID != m.activeTaskID || m.scrollAnchorTotal <= 0 {
 		return nil
 	}
 	maxScroll := max(0, m.scrollAnchorTotal-m.chatViewRows)
-	if m.scrollFromBottom >= max(0, maxScroll-2) {
-		return m.loadOlderHistoryCmd(m.activeTaskID)
+	if m.scrollFromBottom < max(0, maxScroll-2) {
+		return nil
 	}
-	return nil
+	if !m.mgr.HasOlderHistory(m.activeTaskID) {
+		return nil
+	}
+	return m.loadOlderHistoryCmd(m.activeTaskID)
 }
 
 func (m *Model) openCatalogSession(e catalogEntry) tea.Cmd {
@@ -3505,7 +3515,7 @@ func (m *Model) chatCardVisible() bool {
 }
 
 func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	snap, hasSnap := m.mgr.Snapshot(m.activeTaskID)
+	snap, hasSnap := m.mgr.SnapshotMeta(m.activeTaskID)
 	if !hasSnap {
 		return m, m.openCatalog()
 	}
@@ -3638,11 +3648,19 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.scrollFromBottom += max(5, m.height/3)
 		return m, m.maybeLoadOlderOnScrollUp()
 	case "pgdown":
+		wasUp := m.scrollFromBottom > 0
 		m.scrollFromBottom = max(0, m.scrollFromBottom-max(5, m.height/3))
+		if wasUp && m.scrollFromBottom == 0 {
+			m.maybeTrimTimelineWindow()
+		}
 		return m, nil
 	case "end":
 		if len(m.inputRunes) == 0 {
+			wasUp := m.scrollFromBottom > 0
 			m.scrollFromBottom = 0
+			if wasUp {
+				m.maybeTrimTimelineWindow()
+			}
 			return m, nil
 		}
 	}
@@ -3879,6 +3897,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		(key == "esc" && !m.chatCardVisible())) {
 		m.scrollFromBottom = 0
 		m.scrollUnreadLines = 0
+		m.maybeTrimTimelineWindow()
 		return m, nil
 	}
 
@@ -4464,6 +4483,11 @@ func isBuiltinSlashCommand(name string) bool {
 }
 
 func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string) (tea.Model, tea.Cmd) {
+	if snap.TimelineOmitted && m.mgr != nil {
+		if fullSnap, ok := m.mgr.Snapshot(snap.Task.ID); ok {
+			snap = fullSnap
+		}
+	}
 	switch name {
 	case "sessions", "catalog":
 		return m, m.openCatalog()
@@ -4589,7 +4613,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 			m.openParkedDrawer(snap.Task.Cwd)
 			return m, nil
 		}
-		if snap.Task.State == core.StateRunning || len(snap.Timeline) == 0 {
+		if snap.Task.State == core.StateRunning || (snap.TimelineLen == 0 && len(snap.Timeline) == 0) {
 			item, err := m.mgr.QuickPark(m.activeTaskID, args)
 			if err != nil {
 				m.setErrorToast("Park error: " + err.Error())
@@ -5163,6 +5187,11 @@ func (m *Model) navigatePromptHistory(snap manager.TaskSnapshot, delta int) {
 	// Reset if the user switched sessions since last history navigation.
 	if m.histTaskID != "" && m.histTaskID != snap.Task.ID {
 		m.resetPromptHistory()
+	}
+	if snap.TimelineOmitted && m.mgr != nil {
+		if fullSnap, ok := m.mgr.Snapshot(snap.Task.ID); ok {
+			snap = fullSnap
+		}
 	}
 
 	var prompts []string
@@ -6955,7 +6984,11 @@ func (m *Model) sidebarActive() bool {
 }
 
 func (m *Model) viewChat() string {
-	snap, ok := m.mgr.Snapshot(m.activeTaskID)
+	knownRev := uint64(0)
+	if m.tlCache.valid && m.tlCache.key.taskID == m.activeTaskID {
+		knownRev = m.tlCache.key.timelineRev
+	}
+	snap, ok := m.mgr.SnapshotIfTimelineChanged(m.activeTaskID, knownRev)
 	if !ok {
 		return m.viewCatalog()
 	}
@@ -7598,7 +7631,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	var replyCopies []replyCopyTarget
 	var sideOpens []sideOpenTarget
 	var tlHash uint64
-	if m.historyLoading && len(snap.Timeline) == 0 {
+	if m.historyLoading && snap.TimelineLen == 0 && len(snap.Timeline) == 0 {
 		proseLines = []string{"", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Loading conversation history…"))}
 	} else {
 		proseLines = m.renderTimelineCached(snap, paneWidth, spin, m.currentNow())

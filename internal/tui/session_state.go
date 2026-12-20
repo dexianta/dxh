@@ -50,6 +50,9 @@ func (m *Model) setActiveTask(nextID string) {
 			}
 		} else {
 			delete(m.sessionScrolls, m.activeTaskID)
+			if m.mgr != nil {
+				m.mgr.TrimTimelineWindow(m.activeTaskID)
+			}
 		}
 	}
 

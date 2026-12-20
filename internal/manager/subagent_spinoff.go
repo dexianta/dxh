@@ -292,11 +292,12 @@ func (mt *managedTask) upsertSideSubagent(upd core.SideSubagentUpdate, ts time.T
 			it.Side = &merged
 			it.Harness = merged.Harness
 			it.Text = merged.Prompt
+			mt.bumpTimelineLocked()
 			return
 		}
 	}
 	cp := upd
-	mt.timeline = append(mt.timeline, TimelineItem{
+	mt.appendTimelineLocked(TimelineItem{
 		Kind:      "side",
 		Harness:   cp.Harness,
 		Text:      cp.Prompt,

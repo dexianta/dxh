@@ -71,6 +71,9 @@ type TaskSnapshot struct {
 	InterruptingQueue bool
 	QueuePaused       bool
 	Timeline          []TimelineItem
+	TimelineRev       uint64
+	TimelineLen       int
+	TimelineOmitted   bool
 	Live              bool
 	PendingHandoff    bool
 	ContextTokens     int
@@ -158,6 +161,8 @@ type managedTask struct {
 	hydrateMaxItems   int           // highest item ceiling loaded from the native transcript
 	storeHasMore      bool          // true when SQLite holds older events beyond the startup window
 	transcriptHasMore bool          // true when the native transcript has older items before timeline[0]
+	timelineRev       uint64        // monotonic revision bumped on every timeline mutation
+	cachedLastMsg     time.Time     // latest user/assistant timestamp in mt.timeline (maintained in O(1))
 	contextTokens     int
 	contextWindow     int
 	contextEstimated  bool
@@ -167,7 +172,37 @@ const (
 	startupEventLimit    = 2000 // initial SQLite events loaded per task on startup (older loaded on demand)
 	olderHistoryTurnStep = 50   // extra user turns loaded per LoadOlderHistory request
 	olderHistoryItemStep = 4000 // extra item ceiling per LoadOlderHistory request
+	trimTriggerTurns     = 80   // trim idle in-RAM timeline once it exceeds this many user turns
+	trimTriggerItems     = 2500 // ...or this many timeline items
+	trimKeepTurns        = 60   // keep this many recent user turns after trimming
+	trimKeepMaxItems     = 2000 // hard cap on kept items after trimming
 )
+
+// bumpTimelineLocked advances the task's monotonic timeline revision (never 0).
+// Caller must hold m.mu.Lock() (or own mt exclusively during construction).
+func (mt *managedTask) bumpTimelineLocked() {
+	mt.timelineRev++
+	if mt.timelineRev == 0 {
+		mt.timelineRev = 1
+	}
+}
+
+func (mt *managedTask) appendTimelineLocked(it TimelineItem) {
+	mt.timeline = append(mt.timeline, it)
+	if (it.Kind == "user" || it.Kind == "assistant") && it.Timestamp.After(mt.cachedLastMsg) {
+		mt.cachedLastMsg = it.Timestamp
+	}
+	mt.bumpTimelineLocked()
+}
+
+func (mt *managedTask) resetTimelineLocked() {
+	mt.timeline = nil
+	mt.streamTextIdx = -1
+	mt.streamThinkIdx = -1
+	mt.toolIndex = make(map[string]int)
+	mt.cachedLastMsg = time.Time{}
+	mt.bumpTimelineLocked()
+}
 
 // ErrTurnRunning is returned by LoadOlderHistory when the task is actively streaming a turn.
 var ErrTurnRunning = errors.New("wait for the current turn to finish before loading older history")
@@ -1021,7 +1056,7 @@ func (mt *managedTask) applyHistoricalEvent(ev core.Event) {
 		mt.streamThinkIdx = -1
 		mt.steps = nil
 		mt.latestThought = ""
-		mt.timeline = append(mt.timeline, TimelineItem{
+		mt.appendTimelineLocked(TimelineItem{
 			Kind:      "user",
 			Harness:   ev.Harness,
 			Text:      ev.Text,
@@ -1030,8 +1065,9 @@ func (mt *managedTask) applyHistoricalEvent(ev core.Event) {
 	case core.EventTextDelta:
 		if mt.streamTextIdx >= 0 && mt.streamTextIdx < len(mt.timeline) && mt.timeline[mt.streamTextIdx].Kind == "assistant" {
 			mt.timeline[mt.streamTextIdx].Text += ev.Text
+			mt.bumpTimelineLocked()
 		} else {
-			mt.timeline = append(mt.timeline, TimelineItem{
+			mt.appendTimelineLocked(TimelineItem{
 				Kind:      "assistant",
 				Harness:   ev.Harness,
 				Text:      ev.Text,
@@ -1054,7 +1090,7 @@ func (mt *managedTask) applyHistoricalEvent(ev core.Event) {
 	case core.EventSystemNote:
 		mt.streamTextIdx = -1
 		mt.streamThinkIdx = -1
-		mt.timeline = append(mt.timeline, TimelineItem{
+		mt.appendTimelineLocked(TimelineItem{
 			Kind:      "system",
 			Harness:   ev.Harness,
 			Text:      ev.Text,
@@ -1067,7 +1103,7 @@ func (mt *managedTask) applyHistoricalEvent(ev core.Event) {
 	case core.EventError:
 		mt.streamTextIdx = -1
 		mt.streamThinkIdx = -1
-		mt.timeline = append(mt.timeline, TimelineItem{
+		mt.appendTimelineLocked(TimelineItem{
 			Kind:      "error",
 			Harness:   ev.Harness,
 			Text:      ev.Error,
@@ -1077,7 +1113,7 @@ func (mt *managedTask) applyHistoricalEvent(ev core.Event) {
 		mt.streamTextIdx = -1
 		mt.streamThinkIdx = -1
 		if ev.Text != "" {
-			mt.timeline = append(mt.timeline, TimelineItem{
+			mt.appendTimelineLocked(TimelineItem{
 				Kind:      "system",
 				Harness:   ev.Harness,
 				Text:      ev.Text,
@@ -1100,6 +1136,7 @@ func (mt *managedTask) upsertTool(ev core.Event) {
 			if ev.ToolState != "" {
 				t.Status = ev.ToolState
 			}
+			mt.bumpTimelineLocked()
 			return
 		}
 	}
@@ -1115,7 +1152,7 @@ func (mt *managedTask) upsertTool(ev core.Event) {
 	if entry.Status == "" {
 		entry.Status = core.ToolRunning
 	}
-	mt.timeline = append(mt.timeline, TimelineItem{
+	mt.appendTimelineLocked(TimelineItem{
 		Kind:      "tool",
 		Harness:   ev.Harness,
 		Tool:      entry,
@@ -1668,10 +1705,7 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 		mt.transcriptHasMore = hRes.HasMore
 	}
 	if applyHist {
-		mt.timeline = nil
-		mt.streamTextIdx = -1
-		mt.streamThinkIdx = -1
-		mt.toolIndex = make(map[string]int)
+		mt.resetTimelineLocked()
 		mt.storeHasMore = false
 		fallback := latestHistoryTime(hist)
 		if fallback.IsZero() {
@@ -1757,10 +1791,7 @@ func (m *Manager) LoadOlderHistory(ctx context.Context, taskID string) (added in
 			return 0, more, ErrTurnRunning
 		}
 		prevLen := len(mt.timeline)
-		mt.timeline = nil
-		mt.streamTextIdx = -1
-		mt.streamThinkIdx = -1
-		mt.toolIndex = make(map[string]int)
+		mt.resetTimelineLocked()
 		for _, ev := range events {
 			mt.applyHistoricalEvent(ev)
 		}
@@ -1844,10 +1875,7 @@ func (m *Manager) LoadOlderHistory(ctx context.Context, taskID string) (added in
 	prevLen := len(mt.timeline)
 	prevTurns := countTimelineUserTurns(mt.timeline)
 	if len(hRes.Messages) > prevLen || countHistoryUserTurns(hRes.Messages) > prevTurns {
-		mt.timeline = nil
-		mt.streamTextIdx = -1
-		mt.streamThinkIdx = -1
-		mt.toolIndex = make(map[string]int)
+		mt.resetTimelineLocked()
 		mt.storeHasMore = false
 		fallback := latestHistoryTime(hRes.Messages)
 		if fallback.IsZero() {
@@ -1900,7 +1928,7 @@ func applyHydratedItems(mt *managedTask, taskID, runID string, harness core.Harn
 				Text:      h.Text,
 				Timestamp: ts,
 			}
-			mt.timeline = append(mt.timeline, TimelineItem{Kind: "user", Harness: harness, Text: h.Text, Timestamp: ts})
+			mt.appendTimelineLocked(TimelineItem{Kind: "user", Harness: harness, Text: h.Text, Timestamp: ts})
 			evs = append(evs, ev)
 		case "tool":
 			tid := fmt.Sprintf("hist-%d", i)
@@ -1936,7 +1964,7 @@ func applyHydratedItems(mt *managedTask, taskID, runID string, harness core.Harn
 		case "thinking":
 			if strings.TrimSpace(h.Text) != "" {
 				mt.latestThought = h.Text
-				mt.timeline = append(mt.timeline, TimelineItem{Kind: "thinking", Harness: harness, Text: h.Text, Timestamp: ts})
+				mt.appendTimelineLocked(TimelineItem{Kind: "thinking", Harness: harness, Text: h.Text, Timestamp: ts})
 			}
 		default:
 			ev := core.Event{
@@ -1947,7 +1975,7 @@ func applyHydratedItems(mt *managedTask, taskID, runID string, harness core.Harn
 				Text:      h.Text,
 				Timestamp: ts,
 			}
-			mt.timeline = append(mt.timeline, TimelineItem{Kind: "assistant", Harness: harness, Text: h.Text, Timestamp: ts})
+			mt.appendTimelineLocked(TimelineItem{Kind: "assistant", Harness: harness, Text: h.Text, Timestamp: ts})
 			evs = append(evs, ev)
 		}
 	}
@@ -2120,7 +2148,7 @@ func (m *Manager) noteModelSwitchFailed(taskID, model, effort string, cause erro
 	note := fmt.Sprintf("Model switch to %s failed: %v", strings.TrimSpace(model+" "+effort), cause)
 	mt.streamTextIdx = -1
 	mt.streamThinkIdx = -1
-	mt.timeline = append(mt.timeline, TimelineItem{
+	mt.appendTimelineLocked(TimelineItem{
 		Kind:      "system",
 		Harness:   harness,
 		Text:      note,
@@ -2303,7 +2331,7 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 		Text:      note,
 		Timestamp: now,
 	}
-	mt.timeline = append(mt.timeline, TimelineItem{
+	mt.appendTimelineLocked(TimelineItem{
 		Kind:      "system",
 		Harness:   target,
 		Text:      note,
@@ -2400,7 +2428,7 @@ func (m *Manager) CompactTask(taskID, focus string) error {
 		Text:      note,
 		Timestamp: now,
 	}
-	mt.timeline = append(mt.timeline, TimelineItem{
+	mt.appendTimelineLocked(TimelineItem{
 		Kind:      "system",
 		Harness:   harness,
 		Text:      note,
@@ -2653,7 +2681,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			mt.streamThinkIdx = -1
 			m.beginDeliveryLocked(mt, qp.delivery)
 			if !qp.shown {
-				mt.timeline = append(mt.timeline, TimelineItem{
+				mt.appendTimelineLocked(TimelineItem{
 					Kind:      "user",
 					Harness:   harness,
 					Text:      displayText,
@@ -3040,7 +3068,7 @@ func (m *Manager) sendPromptCoreWithDelivery(taskID, text string, attachments []
 		Timestamp: now,
 	}
 	if !shown {
-		mt.timeline = append(mt.timeline, TimelineItem{
+		mt.appendTimelineLocked(TimelineItem{
 			Kind:      "user",
 			Harness:   harness,
 			Text:      displayText,
@@ -3321,7 +3349,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 		now := time.Now()
 		mt.streamTextIdx = -1
 		mt.streamThinkIdx = -1
-		mt.timeline = append(mt.timeline, TimelineItem{
+		mt.appendTimelineLocked(TimelineItem{
 			Kind:      "system",
 			Harness:   harness,
 			Text:      fallbackNote,
@@ -3749,8 +3777,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			mt.streamThinkIdx = -1
 			if mt.streamTextIdx >= 0 && mt.streamTextIdx < len(mt.timeline) && mt.timeline[mt.streamTextIdx].Kind == "assistant" {
 				mt.timeline[mt.streamTextIdx].Text += ev.Text
+				mt.bumpTimelineLocked()
 			} else {
-				mt.timeline = append(mt.timeline, TimelineItem{
+				mt.appendTimelineLocked(TimelineItem{
 					Kind:      "assistant",
 					Harness:   harness,
 					Text:      ev.Text,
@@ -3765,8 +3794,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			if mt.streamThinkIdx >= 0 && mt.streamThinkIdx < len(mt.timeline) && mt.timeline[mt.streamThinkIdx].Kind == "thinking" {
 				mt.timeline[mt.streamThinkIdx].Text += ev.Text
 				mt.latestThought = mt.timeline[mt.streamThinkIdx].Text
+				mt.bumpTimelineLocked()
 			} else {
-				mt.timeline = append(mt.timeline, TimelineItem{
+				mt.appendTimelineLocked(TimelineItem{
 					Kind:      "thinking",
 					Harness:   harness,
 					Text:      ev.Text,
@@ -3972,8 +4002,10 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 						mt.timeline[len(mt.timeline)-1].Kind == "assistant" &&
 						strings.TrimSpace(mt.timeline[len(mt.timeline)-1].Text) == trimmedErr {
 						mt.timeline[len(mt.timeline)-1].Kind = "error"
+						mt.cachedLastMsg = latestTimelineMessageTime(mt.timeline)
+						mt.bumpTimelineLocked()
 					} else {
-						mt.timeline = append(mt.timeline, TimelineItem{
+						mt.appendTimelineLocked(TimelineItem{
 							Kind:      "error",
 							Harness:   harness,
 							Text:      ev.Error,
@@ -4034,7 +4066,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				qDisplay := formatUserDisplayText(nextQueued.text, nextQueued.attachments)
 				m.beginDeliveryLocked(mt, nextQueued.delivery)
 				if !nextQueued.shown {
-					mt.timeline = append(mt.timeline, TimelineItem{
+					mt.appendTimelineLocked(TimelineItem{
 						Kind:      "user",
 						Harness:   harness,
 						Text:      qDisplay,
@@ -4103,7 +4135,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			flushedChunk = takeTextChunk()
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
-			mt.timeline = append(mt.timeline, TimelineItem{
+			mt.appendTimelineLocked(TimelineItem{
 				Kind:      "system",
 				Harness:   harness,
 				Text:      ev.Text,
@@ -4135,7 +4167,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			flushedChunk = takeTextChunk()
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
-			mt.timeline = append(mt.timeline, TimelineItem{
+			mt.appendTimelineLocked(TimelineItem{
 				Kind:      "error",
 				Harness:   harness,
 				Text:      ev.Error,
@@ -4248,7 +4280,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				note := "Agent process exited before finishing the turn."
 				mt.streamTextIdx = -1
 				mt.streamThinkIdx = -1
-				mt.timeline = append(mt.timeline, TimelineItem{
+				mt.appendTimelineLocked(TimelineItem{
 					Kind:      "system",
 					Harness:   harness,
 					Text:      note,
@@ -4349,7 +4381,7 @@ func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness,
 		} else {
 			mt.lastActivity = "Error · " + core.OneLine(msg, 48)
 		}
-		mt.timeline = append(mt.timeline, TimelineItem{
+		mt.appendTimelineLocked(TimelineItem{
 			Kind:      "error",
 			Harness:   harness,
 			Text:      msg,
@@ -4578,7 +4610,7 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 			mt.lastActivity = "Forking Claude session…"
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
-			mt.timeline = append(mt.timeline, TimelineItem{
+			mt.appendTimelineLocked(TimelineItem{
 				Kind:      "system",
 				Harness:   harness,
 				Text:      note,
@@ -4638,7 +4670,7 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 				Timestamp: now,
 			}
 			answerEv = &ev
-			mt.timeline = append(mt.timeline, TimelineItem{
+			mt.appendTimelineLocked(TimelineItem{
 				Kind:      "user",
 				Harness:   mt.task.ActiveHarness,
 				Text:      answerText,
@@ -4728,6 +4760,8 @@ func (mt *managedTask) dropTimelineUser(text string, at time.Time) {
 				return idx
 			}
 			mt.streamTextIdx, mt.streamThinkIdx = shift(mt.streamTextIdx), shift(mt.streamThinkIdx)
+			mt.cachedLastMsg = latestTimelineMessageTime(mt.timeline)
+			mt.bumpTimelineLocked()
 			return
 		}
 	}
@@ -4990,6 +5024,119 @@ func (m *Manager) Snapshot(taskID string) (TaskSnapshot, bool) {
 	return snapshotOf(mt, true), true
 }
 
+// SnapshotMeta returns metadata for taskID without copying its timeline slice.
+func (m *Manager) SnapshotMeta(taskID string) (TaskSnapshot, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		return TaskSnapshot{}, false
+	}
+	return snapshotOf(mt, false), true
+}
+
+// SnapshotIfTimelineChanged returns a snapshot for taskID, omitting the expensive deep copy
+// of Timeline when the task's timeline revision already matches knownTimelineRev (and is > 0).
+// Callers still receive up-to-date metadata (state, steps, pending input, TimelineRev, TimelineLen).
+func (m *Manager) SnapshotIfTimelineChanged(taskID string, knownTimelineRev uint64) (TaskSnapshot, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		return TaskSnapshot{}, false
+	}
+	includeTimeline := knownTimelineRev == 0 || mt.timelineRev == 0 || mt.timelineRev != knownTimelineRev
+	return snapshotOf(mt, includeTimeline), true
+}
+
+// HasOlderHistory reports in O(1) whether older history is available for taskID.
+func (m *Manager) HasOlderHistory(taskID string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	mt, ok := m.tasks[taskID]
+	if !ok {
+		return false
+	}
+	return mt.hasOlderHistoryLocked()
+}
+
+// TrimTimelineWindow evicts older turns from RAM for an idle task whose in-memory timeline
+// has grown past the working window, keeping the most recent turns on a clean user-turn
+// boundary so memory stays bounded while older turns remain reloadable via LoadOlderHistory.
+func (m *Manager) TrimTimelineWindow(taskID string) bool {
+	m.mu.Lock()
+	mt, ok := m.tasks[taskID]
+	if !ok || m.store == nil || mt.task.State == core.StateRunning || mt.launching ||
+		mt.streamTextIdx >= 0 || mt.streamThinkIdx >= 0 || mt.pendingInput != nil {
+		m.mu.Unlock()
+		return false
+	}
+	n := len(mt.timeline)
+	if n <= trimTriggerItems && countTimelineUserTurns(mt.timeline) <= trimTriggerTurns {
+		m.mu.Unlock()
+		return false
+	}
+	// Walk backwards from the tail to find a clean user-turn boundary within the keep budget.
+	cutIdx := 0
+	turnsSeen := 0
+	for i := n - 1; i >= 0; i-- {
+		if mt.timeline[i].Kind == "user" && strings.TrimSpace(mt.timeline[i].Text) != "" {
+			turnsSeen++
+			if turnsSeen >= trimKeepTurns {
+				cutIdx = i
+				break
+			}
+		}
+		if n-i >= trimKeepMaxItems {
+			// Advance forward from i to the nearest user-turn start inside the kept tail if possible.
+			cutIdx = i
+			for j := i; j < n; j++ {
+				if mt.timeline[j].Kind == "user" && strings.TrimSpace(mt.timeline[j].Text) != "" {
+					cutIdx = j
+					break
+				}
+			}
+			break
+		}
+	}
+	// Never evict a still-running tool or running side subagent.
+	for i := 0; i < cutIdx; i++ {
+		it := mt.timeline[i]
+		if (it.Tool != nil && (it.Tool.Status == core.ToolRunning || it.Tool.Status == core.ToolPending)) ||
+			(it.Kind == "side" && it.Side != nil && it.Side.Status == "running") {
+			cutIdx = i
+			break
+		}
+	}
+	if cutIdx <= 0 || cutIdx >= n {
+		m.mu.Unlock()
+		return false
+	}
+
+	kept := make([]TimelineItem, n-cutIdx)
+	copy(kept, mt.timeline[cutIdx:])
+	mt.timeline = kept
+	mt.toolIndex = make(map[string]int)
+	for i, it := range kept {
+		if it.Tool != nil && it.Tool.ID != "" {
+			mt.toolIndex[it.Tool.ID] = i
+		}
+	}
+	mt.cachedLastMsg = latestTimelineMessageTime(kept)
+	mt.storeHasMore = true
+	if mt.nativeID != "" {
+		mt.hydrateTurns = discover.DefaultHydrateTurns
+		mt.hydrateMaxItems = discover.DefaultHydrateMaxItems
+		if mt.transcriptPath != "" || mt.task.ActiveHarness == core.HarnessCodex {
+			mt.transcriptHasMore = true
+		}
+	}
+	mt.hydrated = hydrationMark{}
+	mt.bumpTimelineLocked()
+	m.mu.Unlock()
+	return true
+}
+
 // Counts returns (needsInput, running, total) across all active tasks,
 // counting sessions with actively running child subagents as running too.
 func (m *Manager) Counts() (needsInput, running, total int) {
@@ -5057,7 +5204,12 @@ func (m *Manager) OpenSessions(h core.Harness) int {
 }
 
 func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
-	lastMsg := latestTimelineMessageTime(mt.timeline)
+	var lastMsg time.Time
+	if mt.timelineRev != 0 {
+		lastMsg = mt.cachedLastMsg
+	} else if len(mt.timeline) > 0 {
+		lastMsg = latestTimelineMessageTime(mt.timeline)
+	}
 	if lastMsg.IsZero() {
 		lastMsg = mt.task.UpdatedAt
 	}
@@ -5112,6 +5264,9 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 		ContextWindow:     mt.contextWindow,
 		ContextEstimated:  mt.contextEstimated,
 		HasOlderHistory:   mt.hasOlderHistoryLocked(),
+		TimelineRev:       mt.timelineRev,
+		TimelineLen:       len(mt.timeline),
+		TimelineOmitted:   !includeTimeline && len(mt.timeline) > 0,
 	}
 	if isWorking {
 		rs := mt.runningSince
@@ -5528,7 +5683,7 @@ func (m *Manager) reconcileQueuesOnce() {
 			note := "Turn force-stopped after unresponsive cancel."
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
-			mt.timeline = append(mt.timeline, TimelineItem{
+			mt.appendTimelineLocked(TimelineItem{
 				Kind:      "system",
 				Harness:   mt.task.ActiveHarness,
 				Text:      note,
@@ -5753,10 +5908,7 @@ func (m *Manager) pollExternalOnce() {
 					if stillEligible {
 						if sig := historySignature(autoHist); len(autoHist) > 0 && !mt.hydrationUnchanged(sig) &&
 							!(len(mt.runs) > 1 && countHistoryUserTurns(autoHist) < countTimelineUserTurns(mt.timeline)) {
-							mt.timeline = nil
-							mt.streamTextIdx = -1
-							mt.streamThinkIdx = -1
-							mt.toolIndex = make(map[string]int)
+							mt.resetTimelineLocked()
 							mt.storeHasMore = false
 							mt.hydrateTurns = max(mt.hydrateTurns, tg.minTurns)
 							mt.hydrateMaxItems = max(mt.hydrateMaxItems, tg.maxItems)
@@ -5950,10 +6102,7 @@ func (m *Manager) pollExternalOnce() {
 		var extReplaced bool
 		if sig := historySignature(newHist); len(newHist) > 0 && !mt.hydrationUnchanged(sig) &&
 			!(len(mt.runs) > 1 && countHistoryUserTurns(newHist) < countTimelineUserTurns(mt.timeline)) {
-			mt.timeline = nil
-			mt.streamTextIdx = -1
-			mt.streamThinkIdx = -1
-			mt.toolIndex = make(map[string]int)
+			mt.resetTimelineLocked()
 			mt.storeHasMore = false
 			mt.hydrateTurns = max(mt.hydrateTurns, tg.minTurns)
 			mt.hydrateMaxItems = max(mt.hydrateMaxItems, tg.maxItems)

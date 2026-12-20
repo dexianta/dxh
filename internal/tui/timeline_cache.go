@@ -30,10 +30,11 @@ type timelineCacheKey struct {
 	paneWidth     int
 	showThinking  bool
 	expandTools   bool
-	themeID       string
-	state         core.TaskState
-	timelineHash  uint64
-	timelineLen   int
+	themeID         string
+	state           core.TaskState
+	timelineRev     uint64
+	timelineHash    uint64
+	timelineLen     int
 	stepsHash     uint64
 	bgCount       int
 	runningSubs   int
@@ -76,12 +77,14 @@ type timelineTurnSpan struct {
 type timelineRenderCache struct {
 	valid            bool
 	key              timelineCacheKey
+	hasRunningTool   bool
 	lines            []string
 	spans            []timelineTurnSpan
 	copies           []replyCopyTarget // finished replies' header lines, for their copy icons
 	sideOpens        []sideOpenTarget  // inline side sub-agent headers, for click-to-open
 	sels             []selLine         // how each line copies, for selecting
 	prefixValid      bool
+	prefixRev        uint64
 	prefixKey        timelinePrefixKey
 	prefixLines      []string
 	prefixSpans      []timelineTurnSpan
@@ -179,13 +182,17 @@ func timelineRangeHasRunningTool(items []manager.TimelineItem) bool {
 }
 
 func timelineNeedsSpinner(snap manager.TaskSnapshot) bool {
+	return timelineNeedsSpinnerMeta(snap, timelineRangeHasRunningTool(snap.Timeline))
+}
+
+func timelineNeedsSpinnerMeta(snap manager.TaskSnapshot, hasRunningTool bool) bool {
 	if snap.Task.State == core.StateRunning {
 		return true
 	}
 	if len(snap.Steps) > 0 && (len(snap.BgTasks) > 0 || countRunningSubagents(snap.Subagents) > 0) && shouldShowChecklist(snap.Steps, true) {
 		return true
 	}
-	return timelineRangeHasRunningTool(snap.Timeline)
+	return hasRunningTool
 }
 
 func (c *timelineRenderCache) renderMarkdownCached(body string, width int, cacheable bool) ([]string, []mdLine) {
@@ -215,8 +222,8 @@ func (c *timelineRenderCache) renderMarkdownCached(body string, width int, cache
 }
 
 // renderTimelineCached returns rendered prose lines for snap, reusing the cached output
-// on scroll / mouse motion / idle ticks (0ms) and reusing per-message Markdown renders
-// across active streaming turns.
+// on scroll / typing / mouse motion / idle ticks in O(1) (zero timeline copies or hashing)
+// and reusing per-message Markdown renders across active streaming turns.
 func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, spin string, now time.Time) []string {
 	findActive := m.mode == modeFind && len(m.findInput) > 0
 	findQuery := ""
@@ -224,11 +231,6 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 	if findActive {
 		findQuery = string(m.findInput)
 		findIdx = m.findMatchIdx
-	}
-
-	effSpin := ""
-	if timelineNeedsSpinner(snap) {
-		effSpin = spin
 	}
 
 	ctxPct := 0
@@ -243,21 +245,58 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 	}
 
 	olderLoading := m.olderHistoryLoading && m.olderHistoryTaskID == snap.Task.ID
+	stepsHash := hashStepItems(snap.Steps)
+	themeID := ActiveThemeID()
+	runningSubs := countRunningSubagents(snap.Subagents)
+	minuteBucket := now.Unix() / 60
+
+	// O(1) fast path: when Manager tells us the timeline revision is unchanged, reuse the
+	// cached timelineHash & hasRunningTool without scanning or hashing snap.Timeline at all.
+	revMatched := snap.TimelineRev != 0 &&
+		m.tlCache.valid &&
+		m.tlCache.key.taskID == snap.Task.ID &&
+		m.tlCache.key.timelineRev == snap.TimelineRev &&
+		m.tlCache.key.timelineLen == snap.TimelineLen
+
+	var timelineHash uint64
+	var tlLen int
+	var hasRunningTool bool
+	if revMatched {
+		timelineHash = m.tlCache.key.timelineHash
+		tlLen = m.tlCache.key.timelineLen
+		hasRunningTool = m.tlCache.hasRunningTool
+	} else {
+		if snap.TimelineOmitted && m.mgr != nil {
+			if fullSnap, ok := m.mgr.Snapshot(snap.Task.ID); ok {
+				snap = fullSnap
+			}
+		}
+		timelineHash = hashTimelineItems(snap.Timeline)
+		tlLen = len(snap.Timeline)
+		hasRunningTool = timelineRangeHasRunningTool(snap.Timeline)
+	}
+
+	effSpin := ""
+	if timelineNeedsSpinnerMeta(snap, hasRunningTool) {
+		effSpin = spin
+	}
+
 	key := timelineCacheKey{
 		taskID:          snap.Task.ID,
 		paneWidth:       paneWidth,
 		showThinking:    m.showThinking,
 		expandTools:     m.expandTools,
-		themeID:         ActiveThemeID(),
+		themeID:         themeID,
 		state:           snap.Task.State,
-		timelineHash:    hashTimelineItems(snap.Timeline),
-		timelineLen:     len(snap.Timeline),
-		stepsHash:       hashStepItems(snap.Steps),
+		timelineRev:     snap.TimelineRev,
+		timelineHash:    timelineHash,
+		timelineLen:     tlLen,
+		stepsHash:       stepsHash,
 		bgCount:         len(snap.BgTasks),
-		runningSubs:     countRunningSubagents(snap.Subagents),
+		runningSubs:     runningSubs,
 		ctxPct:          ctxPct,
 		spinnerChar:     effSpin,
-		minuteBucket:    now.Unix() / 60,
+		minuteBucket:    minuteBucket,
 		elapsedBucket:   elapsedBucket,
 		findActive:      findActive,
 		findQuery:       findQuery,
@@ -270,12 +309,25 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 		return m.tlCache.lines
 	}
 
+	// Cache missed on a render parameter (e.g. width, spinner, theme, find): hydrate Timeline
+	// once if SnapshotIfTimelineChanged omitted it.
+	if snap.TimelineOmitted && m.mgr != nil {
+		if fullSnap, ok := m.mgr.Snapshot(snap.Task.ID); ok {
+			snap = fullSnap
+			key.timelineRev = snap.TimelineRev
+			key.timelineHash = hashTimelineItems(snap.Timeline)
+			key.timelineLen = len(snap.Timeline)
+			hasRunningTool = timelineRangeHasRunningTool(snap.Timeline)
+		}
+	}
+
 	lines, spans, copies, sideOpens, sels := renderTimelineFullWithOlder(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached, &m.tlCache, olderLoading)
 	if findActive {
 		lines = markFindMatches(lines, findQuery, findIdx)
 	}
 	m.tlCache.valid = true
 	m.tlCache.key = key
+	m.tlCache.hasRunningTool = hasRunningTool
 	m.tlCache.lines = lines
 	m.tlCache.spans = spans
 	m.tlCache.copies = copies

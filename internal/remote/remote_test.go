@@ -1632,6 +1632,11 @@ func TestHostsStatusAPIAndMobileHostUI(t *testing.T) {
 		`forceReconnectNow`,
 		`relayConnectTimer`,
 		`window.addEventListener('offline'`,
+		`content-visibility: auto`,
+		`contain: layout style paint`,
+		`computeTimelineSig`,
+		`id="btnLoadEarlier"`,
+		`requestAnimationFrame`,
 	} {
 		if !strings.Contains(html, needle) {
 			t.Fatalf("expected mobile UI index.html to contain %q", needle)

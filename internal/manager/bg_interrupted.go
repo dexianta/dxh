@@ -125,7 +125,7 @@ func (m *Manager) recordInterruptedLocked(taskID string, mt *managedTask, w Inte
 		m.saveInterruptedWorkLocked()
 	}
 	text := interruptedNoteText(w, resumable)
-	mt.timeline = append(mt.timeline, TimelineItem{
+	mt.appendTimelineLocked(TimelineItem{
 		Kind:      "system",
 		Harness:   w.Harness,
 		Text:      text,

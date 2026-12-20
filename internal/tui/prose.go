@@ -587,6 +587,13 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 	canCachePrefix := cache != nil && lastUserIdx > 0 && !timelineRangeHasRunningTool(items[:lastUserIdx])
 	var prefixKey timelinePrefixKey
 	if canCachePrefix {
+		var prefixHash uint64
+		if snap.TimelineRev != 0 && cache.prefixValid && cache.prefixRev == snap.TimelineRev &&
+			cache.prefixKey.taskID == snap.Task.ID && cache.prefixKey.prefixLen == lastUserIdx {
+			prefixHash = cache.prefixKey.prefixHash
+		} else {
+			prefixHash = hashTimelineItems(items[:lastUserIdx])
+		}
 		prefixKey = timelinePrefixKey{
 			taskID:          snap.Task.ID,
 			paneWidth:       width,
@@ -594,7 +601,7 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 			expandTools:     expandTools,
 			themeID:         ActiveThemeID(),
 			prefixLen:       lastUserIdx,
-			prefixHash:      hashTimelineItems(items[:lastUserIdx]),
+			prefixHash:      prefixHash,
 			minuteBucket:    now.Unix() / 60,
 			hasOlderHistory: snap.HasOlderHistory,
 			olderLoading:    olderLoading,
@@ -642,6 +649,7 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 				copy(snapSpans, spans)
 			}
 			cache.prefixValid = true
+			cache.prefixRev = snap.TimelineRev
 			cache.prefixKey = prefixKey
 			cache.prefixLines = snapPrefix
 			cache.prefixSpans = snapSpans

@@ -332,7 +332,7 @@ func (m *Manager) LoadParkedIntoTask(taskID, parkedID string) (core.ParkedItem, 
 	}
 	harness := mt.task.ActiveHarness
 	runID := mt.task.ActiveRunID
-	mt.timeline = append(mt.timeline, TimelineItem{
+	mt.appendTimelineLocked(TimelineItem{
 		Kind:      "system",
 		Harness:   harness,
 		Text:      notice,
@@ -424,7 +424,7 @@ func (m *Manager) finalizePendingParkLocked(mt *managedTask, now time.Time) *cor
 		loc = " (" + shortHomePath(filePath) + ")"
 	}
 	msg := fmt.Sprintf("📌 Parked %q%s — run /park (or Alt+P) to pick up & discuss", item.Title, loc)
-	mt.timeline = append(mt.timeline, TimelineItem{
+	mt.appendTimelineLocked(TimelineItem{
 		Kind:      "system",
 		Harness:   mt.task.ActiveHarness,
 		Text:      msg,
@@ -594,7 +594,7 @@ func (m *Manager) CreateTaskFromParked(parkedID, name string, harness core.Harne
 	m.mu.Lock()
 	if mt, exists := m.tasks[task.ID]; exists {
 		mt.pendingHandoff = handoff
-		mt.timeline = append(mt.timeline, TimelineItem{
+		mt.appendTimelineLocked(TimelineItem{
 			Kind:      "system",
 			Harness:   harness,
 			Text:      notice,

@@ -388,11 +388,26 @@ html.kb-compact .composer { padding-block: 4px; }
 .timeline-wrap {
   position: relative; flex: 1; min-height: 0; overflow: hidden;
   display: flex; flex-direction: column;
+  contain: layout style;
 }
 .timeline {
   flex: 1; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch;
   padding: 14px 14px 20px;
+  contain: layout style paint;
 }
+.load-earlier-bar {
+  width: 100%; max-width: 820px; margin: 0 auto 12px;
+  display: flex; justify-content: center;
+}
+.load-earlier-bar[hidden] { display: none; }
+.load-earlier-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 14px; border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--muted);
+  font-size: 12.5px; font-weight: 500; cursor: pointer;
+}
+.load-earlier-btn:active { opacity: 0.8; }
 .jump-bottom-btn {
   position: absolute; left: 50%; bottom: 12px;
   transform: translate(-50%, 10px) scale(0.96);
@@ -474,9 +489,12 @@ html.kb-compact .composer { padding-block: 4px; }
   border-left: 2px solid var(--border);
   padding-left: 12px;
   display: flex; flex-direction: column; gap: 8px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
 }
 .turn.active {
   border-left-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  content-visibility: visible;
 }
 .turn.active.running {
   overflow: hidden;
@@ -2128,6 +2146,9 @@ const mobileTheme = (() => {
         <button class="sticky-q-btn" id="btnStickyHide" type="button" title="Hide sticky question" aria-label="Hide sticky question">✕</button>
       </div>
       <div class="timeline" id="timeline">
+        <div class="load-earlier-bar" id="loadEarlierBar" hidden>
+          <button type="button" class="load-earlier-btn" id="btnLoadEarlier"></button>
+        </div>
         <div class="timeline-inner" id="timelineInner">
           <div class="empty-state">
             <img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>DXH remote</h2>
@@ -3160,6 +3181,9 @@ const mobileTheme = (() => {
     renderedSignature: '',
     renderedTaskId: '',
     renderedTurnSigs: [],
+    renderedWindowStart: 0,
+    turnLimitByTask: {},
+    promptTurnEls: [],
     renderedInputKey: '',
     renderedSessionsSig: '',
     renderedFolderTabsSig: '',
@@ -3193,6 +3217,10 @@ const mobileTheme = (() => {
   const $ = id => document.getElementById(id);
   const elTimeline = $('timeline');
   const elTimelineInner = $('timelineInner');
+  const elLoadEarlierBar = $('loadEarlierBar');
+  const elBtnLoadEarlier = $('btnLoadEarlier');
+  const INITIAL_VISIBLE_TURNS = 24;
+  const LOAD_EARLIER_STEP = 24;
   const elStickyQ = $('stickyQ');
   const elStickyQTag = $('stickyQTag');
   const elStickyQText = $('stickyQText');
@@ -5372,31 +5400,65 @@ const mobileTheme = (() => {
     state.stickyTurnEl = null;
   }
 
+  function computeTimelineSig(t, activeSubOrBg, turnLimit) {
+    const items = Array.isArray(t.timeline) ? t.timeline : [];
+    const n = items.length;
+    const parts = [t.id || '', t.state || '', activeSubOrBg ? '1' : '0', String(turnLimit), String(n)];
+    for (let i = 0; i < n; i++) {
+      const it = items[i];
+      if (!it) continue;
+      const txt = typeof it.text === 'string' ? it.text : '';
+      const tl = txt.length;
+      const head = tl <= 64 ? txt : (txt.slice(0, 32) + '\u0002' + txt.slice(tl - 32));
+      let extra = '';
+      if (it.tool) {
+        const info = typeof it.tool.info === 'string' ? it.tool.info : '';
+        extra = '|' + (it.tool.id || '') + ':' + (it.tool.name || '') + ':' + (it.tool.status || '') + ':' + info.length + ':' + info.slice(-24);
+      }
+      if (it.side) {
+        const res = typeof it.side.result === 'string' ? it.side.result : '';
+        extra += '|s:' + (it.side.child_task_id || '') + ':' + (it.side.status || '') + ':' + res.length + ':' + res.slice(-24);
+      }
+      parts.push((it.kind || '') + ':' + (it.harness || '') + ':' + (it.ts || '') + ':' + tl + ':' + head + extra);
+    }
+    return parts.join('\u0001');
+  }
+
   function updateStickyPrompt() {
     if (!elStickyQ) return;
     if (!state.stickyPromptOn || !state.task) {
       hideStickyPrompt();
       return;
     }
-    const turns = elTimelineInner.querySelectorAll('.turn[data-prompt]');
-    if (!turns.length) {
+    const turns = state.promptTurnEls;
+    if (!turns || !turns.length) {
       hideStickyPrompt();
       return;
     }
-    const tlRect = elTimeline.getBoundingClientRect();
+    const tlTop = elTimeline.getBoundingClientRect().top;
+    // Binary search for the last turn whose top is <= tlTop + 4 (O(log N) instead of O(N) layout queries).
+    let lo = 0, hi = turns.length - 1, cand = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const r = turns[mid].getBoundingClientRect();
+      if (r.top <= tlTop + 4) {
+        cand = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
     let activeTurn = null;
-    for (const turnEl of turns) {
+    if (cand >= 0) {
+      const turnEl = turns[cand];
       const r = turnEl.getBoundingClientRect();
-      // Turn straddles the top edge of the scroll viewport with enough answer still visible below.
-      if (r.top <= tlRect.top + 4 && r.bottom > tlRect.top + 68) {
+      if (r.bottom > tlTop + 68) {
         const bubble = turnEl.querySelector('.user-bubble');
         const bRect = bubble ? bubble.getBoundingClientRect() : null;
-        if (!bRect || bRect.bottom <= tlRect.top + 4) {
+        if (!bRect || bRect.bottom <= tlTop + 4) {
           activeTurn = turnEl;
         }
-        break;
       }
-      if (r.top > tlRect.top + 4) break;
     }
     if (!activeTurn) {
       hideStickyPrompt();
@@ -5444,8 +5506,14 @@ const mobileTheme = (() => {
     renderWorkingBar();
     if (!t) {
       saveCurrentTaskScroll();
+      if (state.renderedTaskId && !state.userScrolledUp) {
+        delete state.turnLimitByTask[state.renderedTaskId];
+      }
       state.renderedTaskId = '';
       state.renderedTurnSigs = [];
+      state.renderedWindowStart = 0;
+      state.promptTurnEls = [];
+      if (elLoadEarlierBar) elLoadEarlierBar.hidden = true;
       state.userScrolledUp = false;
       state.hasNewBelow = false;
       updateJumpBottomUI();
@@ -5492,8 +5560,9 @@ const mobileTheme = (() => {
       || (Array.isArray(t.bg_tasks) && t.bg_tasks.length > 0);
     const isWorking = t.state === 'running' || t.state === 'needs_input';
     const isRunningNow = t.state === 'running' || activeSubOrBg;
+    const turnLimit = state.turnLimitByTask[t.id] || INITIAL_VISIBLE_TURNS;
 
-    const sig = JSON.stringify([t.id, t.state, activeSubOrBg, t.timeline]);
+    const sig = computeTimelineSig(t, activeSubOrBg, turnLimit);
     if (sig === state.renderedSignature) {
       return;
     }
@@ -5503,6 +5572,9 @@ const mobileTheme = (() => {
     let savedScroll = null;
     if (!sameTask) {
       saveCurrentTaskScroll();
+      if (state.renderedTaskId && !state.userScrolledUp) {
+        delete state.turnLimitByTask[state.renderedTaskId];
+      }
       savedScroll = state.scrollByTask[t.id] || null;
     }
     const shouldFollow = sameTask
@@ -5513,6 +5585,9 @@ const mobileTheme = (() => {
     if (turns.length === 0) {
       state.renderedTaskId = '';
       state.renderedTurnSigs = [];
+      state.renderedWindowStart = 0;
+      state.promptTurnEls = [];
+      if (elLoadEarlierBar) elLoadEarlierBar.hidden = true;
       state.userScrolledUp = false;
       state.hasNewBelow = false;
       updateJumpBottomUI();
@@ -5521,29 +5596,68 @@ const mobileTheme = (() => {
       return;
     }
 
+    const hiddenCount = Math.max(0, turns.length - turnLimit);
+    const visibleTurns = hiddenCount > 0 ? turns.slice(hiddenCount) : turns;
+    if (elLoadEarlierBar && elBtnLoadEarlier) {
+      if (hiddenCount > 0) {
+        const nextChunk = Math.min(hiddenCount, LOAD_EARLIER_STEP);
+        elBtnLoadEarlier.textContent = `↑ Load ${nextChunk} earlier turn${nextChunk === 1 ? '' : 's'} (${hiddenCount} hidden)`;
+        elLoadEarlierBar.hidden = false;
+      } else {
+        elLoadEarlierBar.hidden = true;
+      }
+    }
+
     // If switching tasks or leaving an empty-state placeholder, clear cleanly once.
     if (!sameTask) {
       elTimelineInner.innerHTML = '';
       state.renderedTaskId = t.id;
       state.renderedTurnSigs = [];
+      state.renderedWindowStart = hiddenCount;
       state.userScrolledUp = !!savedScroll;
       state.hasNewBelow = savedScroll ? !!savedScroll.hasNew : false;
+    } else if (state.renderedWindowStart > hiddenCount) {
+      // User expanded earlier turns: prepend empty wrappers so existing DOM nodes stay untouched.
+      const prepended = state.renderedWindowStart - hiddenCount;
+      const frag = document.createDocumentFragment();
+      for (let k = 0; k < prepended; k++) {
+        const turnEl = document.createElement('div');
+        turnEl.className = 'turn';
+        const bodyEl = document.createElement('div');
+        bodyEl.className = 'turn-body';
+        turnEl.appendChild(bodyEl);
+        frag.appendChild(turnEl);
+      }
+      elTimelineInner.prepend(frag);
+      state.renderedTurnSigs = new Array(prepended).fill('').concat(state.renderedTurnSigs);
+      state.renderedWindowStart = hiddenCount;
+    } else if (state.renderedWindowStart !== hiddenCount) {
+      state.renderedTurnSigs = [];
+      state.renderedWindowStart = hiddenCount;
     }
 
-    // Trim extra turn wrappers if history shrank (e.g. /clear).
-    while (elTimelineInner.children.length > turns.length) {
+    // Trim extra turn wrappers if history shrank (e.g. /clear or window slide).
+    while (elTimelineInner.children.length > visibleTurns.length) {
       elTimelineInner.lastElementChild.remove();
+    }
+
+    // Count user prompts in hidden prefix so visible turn numbers (#N) remain accurate.
+    let userTurnNum = 0;
+    for (let hi = 0; hi < hiddenCount; hi++) {
+      const ht = turns[hi];
+      if (ht.user && ht.user.text && ht.user.text.trim()) userTurnNum++;
     }
 
     // Incrementally patch only changed turns & blocks so CSS animations never reset on streaming updates!
     let contentChanged = false;
-    let userTurnNum = 0;
-    turns.forEach((turn, ti) => {
+    const nextPromptEls = [];
+    visibleTurns.forEach((turn, vi) => {
+      const ti = hiddenCount + vi;
       const isLast = ti === turns.length - 1;
       const turnActive = isLast && (isWorking || isRunningNow);
       const turnRunning = isLast && isRunningNow;
 
-      let turnEl = elTimelineInner.children[ti];
+      let turnEl = elTimelineInner.children[vi];
       if (!turnEl || !turnEl.classList.contains('turn')) {
         turnEl = document.createElement('div');
         turnEl.className = 'turn';
@@ -5559,6 +5673,7 @@ const mobileTheme = (() => {
         userTurnNum++;
         turnEl.dataset.prompt = turn.user.text.trim();
         turnEl.dataset.tnum = String(userTurnNum);
+        nextPromptEls.push(turnEl);
       } else {
         delete turnEl.dataset.prompt;
         delete turnEl.dataset.tnum;
@@ -5566,13 +5681,14 @@ const mobileTheme = (() => {
 
       const blocks = buildTurnBlocks(t, turn, ti, isLast);
       const tSig = blocks.map(b => b.key + '=' + b.sig).join('\u0001');
-      if (state.renderedTurnSigs[ti] !== tSig) {
-        state.renderedTurnSigs[ti] = tSig;
+      if (state.renderedTurnSigs[vi] !== tSig) {
+        state.renderedTurnSigs[vi] = tSig;
         patchTurnBody(turnEl.firstElementChild, blocks);
         contentChanged = true;
       }
     });
-    state.renderedTurnSigs.length = turns.length;
+    state.renderedTurnSigs.length = visibleTurns.length;
+    state.promptTurnEls = nextPromptEls;
 
     if (shouldFollow) {
       elTimeline.scrollTop = elTimeline.scrollHeight;
@@ -8345,9 +8461,32 @@ const mobileTheme = (() => {
     }
   }
 
+  let lastComposerHeight = 0;
+  let lastComposerLen = 0;
   function resizeComposerInput() {
-    elInput.style.height = 'auto';
-    elInput.style.height = Math.min(140, elInput.scrollHeight) + 'px';
+    const val = elInput.value;
+    if (!val) {
+      if (lastComposerHeight !== 0) {
+        elInput.style.height = '';
+        lastComposerHeight = 0;
+      }
+      lastComposerLen = 0;
+      return;
+    }
+    const grew = val.length >= lastComposerLen;
+    lastComposerLen = val.length;
+    if (grew && lastComposerHeight > 0 && elInput.scrollHeight <= lastComposerHeight) {
+      return;
+    }
+    const resetAuto = !grew || lastComposerHeight === 0;
+    if (resetAuto) {
+      elInput.style.height = 'auto';
+    }
+    const nextH = Math.min(140, elInput.scrollHeight);
+    if (resetAuto || nextH !== lastComposerHeight) {
+      elInput.style.height = nextH + 'px';
+      lastComposerHeight = nextH;
+    }
   }
 
   // Drafts stay in this tab. The same task ID can occur on different hosts.
@@ -8604,16 +8743,38 @@ const mobileTheme = (() => {
   if (typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(syncTimelineHeight).observe(elTimeline);
   }
+  let scrollRafId = 0;
   elTimeline.addEventListener('scroll', () => {
-    // WebKit can dispatch a resize-induced scroll before the observer runs.
-    syncTimelineHeight();
-    const atBottom = isTimelineAtBottom();
-    state.userScrolledUp = !atBottom;
-    if (atBottom) state.hasNewBelow = false;
-    saveCurrentTaskScroll();
-    updateJumpBottomUI();
-    updateStickyPrompt();
+    if (scrollRafId) return;
+    scrollRafId = requestAnimationFrame(() => {
+      scrollRafId = 0;
+      // WebKit can dispatch a resize-induced scroll before the observer runs.
+      syncTimelineHeight();
+      const atBottom = isTimelineAtBottom();
+      state.userScrolledUp = !atBottom;
+      if (atBottom) state.hasNewBelow = false;
+      saveCurrentTaskScroll();
+      updateJumpBottomUI();
+      updateStickyPrompt();
+    });
   }, { passive: true });
+  if (elBtnLoadEarlier) {
+    elBtnLoadEarlier.onclick = () => {
+      const t = state.task;
+      if (!t) return;
+      const prevH = elTimeline.scrollHeight;
+      const prevTop = elTimeline.scrollTop;
+      const curLimit = state.turnLimitByTask[t.id] || INITIAL_VISIBLE_TURNS;
+      state.turnLimitByTask[t.id] = curLimit + LOAD_EARLIER_STEP;
+      state.userScrolledUp = true;
+      state.renderedSignature = '';
+      renderTimeline();
+      const delta = elTimeline.scrollHeight - prevH;
+      if (delta > 0) elTimeline.scrollTop = prevTop + delta;
+      saveCurrentTaskScroll();
+      updateStickyPrompt();
+    };
+  }
   elJumpBottom.onclick = () => scrollTimelineToBottom(true);
   $('stickyQMain').onclick = () => {
     if (!elStickyQ) return;
