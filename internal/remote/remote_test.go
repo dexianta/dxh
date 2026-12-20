@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -1751,9 +1752,21 @@ func TestHostsStatusAPIAndMobileHostUI(t *testing.T) {
 		`computeTimelineSig`,
 		`id="btnLoadEarlier"`,
 		`requestAnimationFrame`,
+		`id="pwaVersionDrawer"`,
+		`id="pwaVersionMenu"`,
+		`PWA_VERSION`,
 	} {
 		if !strings.Contains(html, needle) {
 			t.Fatalf("expected mobile UI index.html to contain %q", needle)
 		}
+	}
+	rawSW, err := webFS.ReadFile("web/sw.js")
+	if err != nil {
+		t.Fatalf("read embedded sw.js: %v", err)
+	}
+	swVer := regexp.MustCompile(`dxh-pwa-(v\d+)`).FindStringSubmatch(string(rawSW))
+	htmlVer := regexp.MustCompile(`const PWA_VERSION = '(v\d+)'`).FindStringSubmatch(html)
+	if len(swVer) < 2 || len(htmlVer) < 2 || swVer[1] != htmlVer[1] {
+		t.Fatalf("PWA version mismatch between sw.js (%v) and index.html (%v)", swVer, htmlVer)
 	}
 }
