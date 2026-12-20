@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -2513,7 +2512,6 @@ type ProbeResult struct {
 	Version      string
 	Latency      time.Duration
 	AuthRequired bool
-	BrowserLogin bool
 }
 
 // InsecureRelayEnv, when set to 1/true, allows plain-HTTP relays on non-loopback hosts globally.
@@ -2642,21 +2640,6 @@ func ProbeServer(ctx context.Context, serverURL, hostToken string, allowInsecure
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		if strings.TrimSpace(hostToken) == "" {
-			var authResp struct {
-				BrowserLogin bool   `json:"browser_login"`
-				Version      string `json:"version"`
-			}
-			if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&authResp) == nil && authResp.BrowserLogin {
-				return ProbeResult{
-					ServerURL:    base,
-					Version:      authResp.Version,
-					Latency:      lat,
-					AuthRequired: true,
-					BrowserLogin: true,
-				}, nil
-			}
-		}
 		return ProbeResult{}, errors.New("host code rejected (401 unauthorized) — check your code")
 	}
 	if resp.StatusCode != http.StatusOK {

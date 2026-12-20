@@ -1289,6 +1289,63 @@ func TestMobileHTMLPreviewSandboxAndCSP(t *testing.T) {
 	}
 }
 
+func TestIsolateHostsEnforcesGateAndDisablesPeerHub(t *testing.T) {
+	srv := NewServer(ServerConfig{
+		HostToken:    "shared-relay-gate",
+		IsolateHosts: true,
+	})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Missing or wrong gate token is still rejected with 401.
+	resp, err := http.Get(ts.URL + "/api/host/check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without host token, got %d", resp.StatusCode)
+	}
+
+	// 2. Valid gate token passes check and reports auth_required=true, peer_hub=false, isolated_hosts=true.
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/host/check", nil)
+	req.Header.Set("Authorization", "Bearer shared-relay-gate")
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with valid gate token, got %d", resp2.StatusCode)
+	}
+	var payload struct {
+		AuthRequired  bool `json:"auth_required"`
+		PeerHub       bool `json:"peer_hub"`
+		IsolatedHosts bool `json:"isolated_hosts"`
+	}
+	if err := json.NewDecoder(resp2.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.AuthRequired || payload.PeerHub || !payload.IsolatedHosts {
+		t.Fatalf("unexpected isolated host check payload: %+v", payload)
+	}
+
+	// 3. Cross-host Peer Hub endpoints must return 403 Forbidden even with valid gate token.
+	for _, ep := range []string{"/ws/peer-tunnel", "/ws/peer-bridge"} {
+		preq, _ := http.NewRequest(http.MethodGet, ts.URL+ep, nil)
+		preq.Header.Set("Authorization", "Bearer shared-relay-gate")
+		presp, err := http.DefaultClient.Do(preq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		presp.Body.Close()
+		if presp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s with IsolateHosts must return 403, got %d", ep, presp.StatusCode)
+		}
+	}
+}
+
 func TestRemoteCreateTaskPromptsAndCreatesMissingFolder(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	ts := httptest.NewServer(srv.Handler())

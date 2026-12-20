@@ -519,10 +519,6 @@ type Model struct {
 	findMatchIdx     int
 	findTotalMatches int
 
-	// Pending browser SSO login state (/remote-server <url> via Cloudflare Access)
-	remoteLogin    *remoteLoginState
-	remoteLoginSeq uint64
-
 	// Cached git branch + dirty status per directory (async, non-blocking)
 	gitCache map[string]gitStatusInfo
 
@@ -900,11 +896,24 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.seq != 0 && msg.seq != m.remoteAgentSeq {
 			return m, nil
 		}
+		prev := m.remoteStatus
+		next := msg.status
 		if m.remoteAgent != nil {
-			m.remoteStatus = m.remoteAgent.Status()
+			next = m.remoteAgent.Status()
+		}
+		m.remoteStatus = next
+		if prev.Active && next.Active && next.Connected && next.ClientCount != prev.ClientCount {
+			if next.ClientCount > prev.ClientCount {
+				m.setToastFor(fmt.Sprintf("Remote phone connected (%d) · /remote-control to inspect or revoke", next.ClientCount), 5*time.Second)
+			} else if next.ClientCount == 0 {
+				m.setToastFor("Remote phone disconnected", 4*time.Second)
+			} else {
+				m.setToastFor(fmt.Sprintf("Remote phone disconnected (%d connected)", next.ClientCount), 4*time.Second)
+			}
+		}
+		if m.remoteAgent != nil {
 			return m, m.waitForRemoteStatusCmd(m.remoteAgentSeq, m.remoteStatusCh)
 		}
-		m.remoteStatus = msg.status
 		return m, nil
 
 	case relayPeersUpdatedMsg:
@@ -920,12 +929,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case remoteServerProbeMsg:
 		return m, m.handleRemoteServerProbe(msg)
-
-	case remoteBrowserLoginStartedMsg:
-		return m, m.handleRemoteBrowserLoginStarted(msg)
-
-	case remoteBrowserLoginPollMsg:
-		return m, m.handleRemoteBrowserLoginPoll(msg)
 
 	case remoteRelayMovedMsg:
 		return m, m.handleRemoteRelayMoved(msg)

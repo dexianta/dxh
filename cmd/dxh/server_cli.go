@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -29,10 +28,10 @@ func runServer(args []string, out io.Writer) error {
 	}
 	defPublic := strings.TrimSpace(os.Getenv("DXH_SERVER_PUBLIC_URL"))
 	defToken := strings.TrimSpace(os.Getenv("DXH_SERVER_HOST_TOKEN"))
-	defCFTeam := strings.TrimSpace(os.Getenv("DXH_CF_ACCESS_TEAM"))
-	defCFAud := strings.TrimSpace(os.Getenv("DXH_CF_ACCESS_AUD"))
-	defAccounts := strings.TrimSpace(os.Getenv("DXH_ACCOUNTS_FILE"))
-	defAuthAllow := strings.TrimSpace(os.Getenv("DXH_AUTH_ALLOW"))
+	defIsolate := func() bool {
+		v := strings.ToLower(strings.TrimSpace(os.Getenv("DXH_SERVER_ISOLATE_HOSTS")))
+		return v == "1" || v == "true" || v == "yes" || v == "on"
+	}()
 	defTrustProxy := func() bool {
 		v := strings.ToLower(strings.TrimSpace(os.Getenv("DXH_SERVER_TRUST_PROXY")))
 		return v == "1" || v == "true" || v == "yes" || v == "on"
@@ -43,10 +42,7 @@ func runServer(args []string, out io.Writer) error {
 	workspaces := fs.String("workspace-file", "", "Workspace verifier file, one entry per user")
 	newWorkspace := fs.Bool("new-workspace", false, "Append a user to --workspace-file, print the personal setup key and exit")
 	hostToken := fs.String("host-token", defToken, "Optional host auth code (pass 'auto' to generate one; env: DXH_SERVER_HOST_TOKEN)")
-	cfTeam := fs.String("cf-access-team", defCFTeam, "Cloudflare Access team domain for Google/SSO browser login (env: DXH_CF_ACCESS_TEAM)")
-	cfAud := fs.String("cf-access-aud", defCFAud, "Cloudflare Access application AUD tag for browser login (env: DXH_CF_ACCESS_AUD)")
-	accountsFile := fs.String("accounts-file", defAccounts, "0600 JSON file storing email -> workspace key for browser login (env: DXH_ACCOUNTS_FILE)")
-	authAllow := fs.String("auth-allow", defAuthAllow, "Optional comma-separated email/@domain allowlist for browser login (env: DXH_AUTH_ALLOW)")
+	isolateHosts := fs.Bool("isolate-hosts", defIsolate, "Disable cross-host Peer Hub so teammates sharing --host-token stay isolated by QR (env: DXH_SERVER_ISOLATE_HOSTS)")
 	trustProxy := fs.Bool("trust-proxy", defTrustProxy, "Trust X-Forwarded-Host/Proto headers from a reverse proxy (env: DXH_SERVER_TRUST_PROXY)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -112,32 +108,11 @@ func runServer(args []string, out io.Writer) error {
 		resolvedToken = tok
 	}
 
-	var cfCfg *remote.CFAccessConfig
-	if strings.TrimSpace(*cfTeam) != "" || strings.TrimSpace(*cfAud) != "" {
-		acctPath := strings.TrimSpace(*accountsFile)
-		if acctPath == "" && *workspaces != "" {
-			acctPath = filepath.Join(filepath.Dir(*workspaces), "accounts.json")
-		}
-		if acctPath == "" {
-			return fmt.Errorf("--accounts-file (or --workspace-file) is required when using --cf-access-team")
-		}
-		cfg := remote.CFAccessConfig{
-			TeamDomain:   strings.TrimSpace(*cfTeam),
-			Audience:     strings.TrimSpace(*cfAud),
-			AccountsFile: acctPath,
-			AllowedRules: remote.ParseAllowedAuthRules(*authAllow),
-		}
-		if err := remote.ValidateCFAccessConfig(cfg); err != nil {
-			return fmt.Errorf("cloudflare access config: %w", err)
-		}
-		cfCfg = &cfg
-	}
-
 	srv := remote.NewServer(remote.ServerConfig{
 		PublicURL:         *publicURL,
 		HostToken:         resolvedToken,
 		WorkspaceAuth:     auth,
-		CFAccess:          cfCfg,
+		IsolateHosts:      *isolateHosts,
 		TrustProxyHeaders: *trustProxy,
 	})
 	defer srv.Close()
@@ -153,19 +128,11 @@ func runServer(args []string, out io.Writer) error {
 	if displayURL == "" {
 		displayURL = "http://" + ln.Addr().String()
 	}
-	if (len(auth) == 0 && cfCfg == nil) || resolvedToken != "" {
-		printServerBanner(out, ln.Addr().String(), displayURL, resolvedToken)
+	if len(auth) == 0 || resolvedToken != "" {
+		printServerBanner(out, ln.Addr().String(), displayURL, resolvedToken, *isolateHosts)
 	}
-	if len(auth) > 0 || cfCfg != nil {
-		fmt.Fprintf(out, "Workspace relay %s · %d users · listening on %s\n", displayURL, srv.WorkspaceUserCount(), ln.Addr())
-	}
-	if cfCfg != nil {
-		allowDesc := "any verified user"
-		if len(cfCfg.AllowedRules) > 0 {
-			allowDesc = strings.Join(cfCfg.AllowedRules, ", ")
-		}
-		fmt.Fprintf(out, "Browser SSO : Cloudflare Access (%s · allow: %s)\n", cfCfg.TeamDomain, allowDesc)
-		fmt.Fprintf(out, "Login flow  : /remote-server %s\n", displayURL)
+	if len(auth) > 0 {
+		fmt.Fprintf(out, "Workspace relay %s · %d users · listening on %s\n", displayURL, len(auth), ln.Addr())
 	}
 	fmt.Fprintf(out, "\nPress Ctrl+C to stop.\n")
 
@@ -194,7 +161,7 @@ func runServer(args []string, out io.Writer) error {
 
 // printServerBanner prints the startup summary, including a loud warning when the relay is
 // reachable only over plain HTTP (local dxh refuses such relays unless told `insecure`).
-func printServerBanner(out io.Writer, listenAddr, displayURL, token string) {
+func printServerBanner(out io.Writer, listenAddr, displayURL, token string, isolateHosts bool) {
 	fmt.Fprintf(out, "❯ DXH remote relay server v%s\n", strings.TrimPrefix(core.Version, "v"))
 	fmt.Fprintf(out, "  Listening : %s\n", listenAddr)
 	fmt.Fprintf(out, "  Public URL: %s\n", displayURL)
@@ -208,7 +175,11 @@ func printServerBanner(out io.Writer, listenAddr, displayURL, token string) {
 	}
 	if token != "" {
 		fmt.Fprintf(out, "  Host code : %s\n", token)
-		fmt.Fprintf(out, "  Peer hub  : enabled (hosts sharing this code auto-discover & tunnel /fork and /peer)\n")
+		if isolateHosts {
+			fmt.Fprintf(out, "  Peer hub  : disabled (--isolate-hosts · each machine stays isolated by its own QR)\n")
+		} else {
+			fmt.Fprintf(out, "  Peer hub  : enabled (hosts sharing this code auto-discover & tunnel /fork and /peer)\n")
+		}
 		fmt.Fprintf(out, "\nConfigure local dxh once, then run /remote-control:\n  /remote-server %s:%s%s\n", displayURL, token, insecureArg)
 	} else {
 		fmt.Fprintf(out, "  Host auth : open (use --host-token auto or <code> to enable peer hub & protect public relays)\n")

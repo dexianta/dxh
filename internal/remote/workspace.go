@@ -38,20 +38,6 @@ func NewWorkspaceKey() (key, verifier string, err error) {
 
 func IsWorkspaceKey(key string) bool { return strings.HasPrefix(key, "dxw1_") }
 
-// WorkspaceVerifiers validates a dxw1_... personal workspace key and returns the
-// (hostBearer, phoneDirectoryBearer) verifier pair used by the relay.
-func WorkspaceVerifiers(key string) (hostVerifier, directoryVerifier string, err error) {
-	key = strings.TrimSpace(key)
-	if !IsWorkspaceKey(key) {
-		return "", "", errors.New("invalid workspace key")
-	}
-	raw, e := base64.RawURLEncoding.Strict().DecodeString(key[5:])
-	if e != nil || len(raw) != 32 {
-		return "", "", errors.New("invalid workspace key")
-	}
-	return workspaceDerived(key, "host"), DeriveRelayAuthToken(workspaceDerived(key, "phone")), nil
-}
-
 func splitWorkspaceKey(key, server string) (host, phone string, err error) {
 	key = strings.TrimSpace(key)
 	if !IsWorkspaceKey(key) {
@@ -138,7 +124,14 @@ func (s *Server) storeWorkspace(t *tunnel, q *boundedQueue, p *workspacePacket) 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	token := bearerToken(r)
-	if len(token) != 43 || !s.hasWorkspaceDirectory(token) {
+	allowed := false
+	for _, directory := range s.cfg.WorkspaceAuth {
+		if hmac.Equal([]byte(token), []byte(directory)) {
+			allowed = true
+			break
+		}
+	}
+	if len(token) != 43 || !allowed {
 		http.Error(w, "invalid pairing", 401)
 		return
 	}

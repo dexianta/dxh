@@ -76,8 +76,10 @@ type ServerConfig struct {
 	// when connecting to /ws/host. Leave empty for open/private-network relays.
 	HostToken     string
 	WorkspaceAuth map[string]string // host bearer -> directory bearer, one pair per user
-	// CFAccess optionally enables browser-based SSO login (/auth/login) via Cloudflare Access.
-	CFAccess *CFAccessConfig
+	// IsolateHosts keeps HostToken as a relay admission gate while disabling cross-host
+	// Peer Hub discovery/bridging so multiple people sharing one relay token cannot see or
+	// contact each other's machines (each machine stays isolated by its own E2E QR code).
+	IsolateHosts bool
 	// DisconnectGrace is how long a tunnel stays reserved for host reconnect after an unexpected drop.
 	// Defaults to 5 minutes.
 	DisconnectGrace time.Duration
@@ -138,10 +140,6 @@ type tunnel struct {
 // Server is a stateless, in-memory WebSocket relay between local dxh instances and mobile browsers.
 type Server struct {
 	cfg            ServerConfig
-	authMu         sync.RWMutex
-	workspaceAuth  map[string]string
-	cfAuth         *cfAccessAuth
-	cfAuthErr      error
 	mu             sync.Mutex
 	tunnels        map[string]*tunnel
 	pendingBridges map[string]*pendingPeerBridge
@@ -167,7 +165,6 @@ func NewServer(cfg ServerConfig) *Server {
 
 	s := &Server{
 		cfg:            cfg,
-		workspaceAuth:  make(map[string]string, len(cfg.WorkspaceAuth)),
 		tunnels:        make(map[string]*tunnel),
 		pendingBridges: make(map[string]*pendingPeerBridge),
 		activeByHost:   make(map[string]int),
@@ -178,28 +175,9 @@ func NewServer(cfg ServerConfig) *Server {
 		pendingHosts:   make(chan struct{}, maxPendingConns),
 		statusSem:      make(chan struct{}, maxConcurrentStatusQueries),
 	}
-	for k, v := range cfg.WorkspaceAuth {
-		s.workspaceAuth[k] = v
-	}
-	if cfg.CFAccess != nil {
-		if auth, err := newCFAccessAuth(*cfg.CFAccess); err != nil {
-			s.cfAuthErr = err
-		} else {
-			s.cfAuth = auth
-			for k, v := range auth.existingVerifiers() {
-				s.workspaceAuth[k] = v
-			}
-		}
-	}
 	s.phoneAPI("GET", "/api/workspace", "Authorization, If-None-Match", s.handleWorkspace)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
-	if s.cfAuth != nil {
-		s.mux.HandleFunc("POST /api/auth/start", s.handleAuthStart)
-		s.mux.HandleFunc("POST /api/auth/poll", s.handleAuthPoll)
-		s.mux.HandleFunc("GET /auth/login", s.handleAuthLoginGet)
-		s.mux.HandleFunc("POST /auth/login", s.handleAuthLoginPost)
-	}
 	s.phoneAPI("POST", "/api/hosts/status", "Content-Type", s.handleHostsStatus)
 	if cfg.ServePWA {
 		s.mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
@@ -292,9 +270,6 @@ func (s *Server) reapLoop() {
 			return
 		case <-ticker.C:
 			s.reapExpiredTunnels(time.Now())
-			if s.cfAuth != nil {
-				s.cfAuth.reapExpired()
-			}
 		}
 	}
 }
@@ -331,80 +306,21 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ValidateCFAccessConfig verifies CFAccessConfig settings before starting the server.
-func ValidateCFAccessConfig(cfg CFAccessConfig) error {
-	_, err := newCFAccessAuth(cfg)
-	return err
-}
-
-// WorkspaceUserCount returns the current number of registered workspace namespaces.
-func (s *Server) WorkspaceUserCount() int {
-	s.authMu.RLock()
-	defer s.authMu.RUnlock()
-	return len(s.workspaceAuth)
-}
-
-func (s *Server) lookupWorkspaceScope(hostBearer string) string {
-	if hostBearer == "" {
-		return ""
-	}
-	s.authMu.RLock()
-	defer s.authMu.RUnlock()
-	return s.workspaceAuth[hostBearer]
-}
-
-func (s *Server) hasWorkspaceDirectory(token string) bool {
-	s.authMu.RLock()
-	defer s.authMu.RUnlock()
-	for _, dir := range s.workspaceAuth {
-		if subtle.ConstantTimeCompare([]byte(token), []byte(dir)) == 1 {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Server) hasAnyWorkspaceAuth() bool {
-	s.authMu.RLock()
-	defer s.authMu.RUnlock()
-	return len(s.workspaceAuth) > 0 || s.cfAuth != nil
-}
-
-func (s *Server) addWorkspaceAuth(hostBearer, dirBearer string) {
-	if hostBearer == "" || dirBearer == "" {
-		return
-	}
-	s.authMu.Lock()
-	s.workspaceAuth[hostBearer] = dirBearer
-	s.authMu.Unlock()
-}
-
 func (s *Server) handleHostCheck(w http.ResponseWriter, r *http.Request) {
 	if !s.checkHostAuth(r) {
-		if s.cfAuth != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error":         "unauthorized host token",
-				"browser_login": true,
-				"version":       core.Version,
-			})
-			return
-		}
 		http.Error(w, "unauthorized host token", http.StatusUnauthorized)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status":        "ok",
-		"version":       core.Version,
-		"auth_required": s.peerHubEnabled(),
-		"workspace":     s.lookupWorkspaceScope(bearerToken(r)) != "",
-		"browser_login": s.cfAuth != nil,
-		"hmac_auth":     true,
-		"peer_hub":      s.peerHubEnabled(),
+		"status":         "ok",
+		"version":        core.Version,
+		"auth_required":  s.hostAuthRequired(),
+		"workspace":      s.cfg.WorkspaceAuth[bearerToken(r)] != "",
+		"hmac_auth":      true,
+		"peer_hub":       s.peerHubEnabled(),
+		"isolated_hosts": s.cfg.IsolateHosts,
 	})
 }
 
@@ -594,14 +510,14 @@ func bearerToken(r *http.Request) string {
 }
 
 func (s *Server) checkHostAuth(r *http.Request) bool {
-	if !s.peerHubEnabled() {
+	if !s.hostAuthRequired() {
 		return true
 	}
 	got := bearerToken(r)
 	if got == "" {
 		return false
 	}
-	if s.lookupWorkspaceScope(got) != "" {
+	if s.cfg.WorkspaceAuth[got] != "" {
 		return true
 	}
 	if len(got) != len(s.cfg.HostToken) {
@@ -678,7 +594,7 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	sendQ := newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes)
 	baseURL := s.publicBaseURL(r)
 
-	reg.workspaceScope = s.lookupWorkspaceScope(bearerToken(r))
+	reg.workspaceScope = s.cfg.WorkspaceAuth[bearerToken(r)]
 	t, reconnectedClients, bridgeSec, err := s.registerHost(reg, baseURL, sendQ, ctx, cancel)
 	if err != nil {
 		_ = writeWSJSON(ctx, conn, HostEnvelope{Type: "error", Error: err.Error()})
