@@ -1984,25 +1984,24 @@ label.ctl-row { cursor: pointer; }
 #newMachineField[hidden], #folderTabs[hidden], #connectNewSection[hidden] { display: none; }
 #machineFilters:not([hidden]) {
   display: grid; flex: none; grid-template-columns: repeat(auto-fit, minmax(94px, 1fr));
-  max-height: 172px; overflow-y: auto; gap: 6px; padding: 10px 12px 2px;
+  max-height: 140px; overflow-y: auto; gap: 6px; padding: 6px 12px 2px;
 }
-#machineFilters.three:not([hidden]) { grid-template-columns: 80px repeat(2, minmax(0, 1fr)); }
+#machineFilters.three:not([hidden]) { grid-template-columns: 82px repeat(2, minmax(0, 1fr)); }
 #machineFilters.four:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #machineFilters button {
   display: flex; flex-direction: column; justify-content: space-between;
   min-width: 0; background: var(--surface-2); color: var(--text);
-  border: 1px solid transparent; border-radius: 12px; padding: 8px 10px;
-  cursor: pointer; text-align: left; font-size: 13px;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent); border-radius: 10px; padding: 6px 9px;
+  cursor: pointer; text-align: left; font-size: 12.5px;
 }
 #machineFilters button[aria-pressed=true] {
-  border-color: color-mix(in srgb, var(--accent) 72%, transparent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 75%, transparent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface));
 }
 .machine-name, .machine-info { display: flex; width: 100%; align-items: center; gap: 5px; }
 .machine-name { color: var(--bright); font-weight: 650; }
 .machine-name strong {
-  font-weight: inherit; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  font-weight: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3;
 }
 .machine-info small { margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .machine-info { font-size: 11.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; }
@@ -2080,7 +2079,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v73';
+const PWA_VERSION = 'v74';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2766,8 +2765,15 @@ const mobileTheme = (() => {
       h.status = 'offline';
       h.offlineSince ||= new Date().toISOString();
     }
+    const savedOverrides = new Map(loadSavedHosts().map(s => [s.tunnelId, s]));
     entries.sort((a,b) => a.hostName.localeCompare(b.hostName) || a.tunnelId.localeCompare(b.tunnelId));
     for (const h of entries) {
+      const saved = savedOverrides.get(h.tunnelId);
+      if (saved && (!hosted || saved.relay !== origin || saved.secret !== h.secret)) {
+        // An explicitly scanned single-host QR on a newer relay/secret takes precedence over a stale workspace entry.
+        machines.delete(h.tunnelId);
+        continue;
+      }
       h.relay = origin;
       const previous = machines.get(h.tunnelId);
       h.directUrl = previous?.secret === h.secret ? previous.directUrl : '';
@@ -2876,7 +2882,7 @@ const mobileTheme = (() => {
 
   function workspaceSessions(filter = '') {
     if (!workspaceKey) return state.sessions;
-    const rows = !filter && tunnelId && !machines.has(tunnelId)
+    const rows = (!filter || filter === tunnelId) && tunnelId && !machines.has(tunnelId)
       ? state.sessions.map(s => ({ ...s, machineName: formatHostName(state.hostName, tunnelId) })) : [];
     for (const h of machines.values()) {
       if (filter && h.tunnelId !== filter) continue;
@@ -2888,54 +2894,92 @@ const mobileTheme = (() => {
 
   function renderMachines() {
     const bar = $('machineFilters');
-    bar.hidden = !workspaceKey || !machines.size;
+    const wsHosts = workspaceKey ? Array.from(machines.values()) : [];
+    const savedHosts = loadSavedHosts().filter(h => !machines.has(h.tunnelId));
+    const allHosts = [...wsHosts, ...savedHosts];
+    const hasWorkspace = workspaceKey && wsHosts.length > 0;
+    bar.hidden = !hasWorkspace && allHosts.length < 2;
     const notice = $('workspaceNotice');
     const warning = state.netOffline ? 'Phone offline' : directoryError;
     notice.hidden = !workspaceKey || !warning;
     notice.textContent = warning;
     if (bar.hidden) return;
-    const hosts = Array.from(machines.values());
-    const online = hosts.filter(h => workspaceStatus(h) === 'online').length;
-    const items = [{ id: '', name: 'All hosts', detail: directoryError || state.netOffline ? 'Unknown' : online + '/' + hosts.length + ' online' }];
-    for (const h of hosts) {
-      const status = workspaceStatus(h);
-      const detail = status === 'online' ? 'Online' : status === 'offline' ? 'Offline' : 'Unknown';
-      const count = status === 'online' ? sessionCount(h) : null;
-      items.push({ id: h.tunnelId, name: machineName(h), detail, count, status });
+
+    const statusFor = h => {
+      if (machines.has(h.tunnelId)) return workspaceStatus(h);
+      return getHostEffectiveStatus(h).status || 'unknown';
+    };
+    const items = [];
+    if (hasWorkspace) {
+      const online = allHosts.filter(h => statusFor(h) === 'online').length;
+      items.push({ id: '', name: 'All hosts', detail: (directoryError && !savedHosts.length) || state.netOffline ? 'Unknown' : online + '/' + allHosts.length + ' online', count: null, status: '', isSaved: false });
     }
-    const sig = JSON.stringify([machineFilter, items]);
+    for (const h of allHosts) {
+      const isWS = machines.has(h.tunnelId);
+      const status = statusFor(h);
+      const detail = status === 'online' ? 'Online' : status === 'offline' ? 'Offline' : status === 'checking' ? 'Checking…' : status === 'connecting' ? 'Connecting…' : 'Unknown';
+      const count = isWS
+        ? (status === 'online' ? sessionCount(h) : null)
+        : (h.tunnelId === tunnelId && state.connected && state.hostOnline ? state.sessions.length : null);
+      const eff = isWS ? null : getHostEffectiveStatus(h);
+      const name = isWS ? machineName(h) : formatHostName(h.hostName || (eff && eff.hostName), h.tunnelId);
+      items.push({ id: h.tunnelId, name, detail, count, status, isSaved: !isWS, host: h });
+    }
+    const activeId = hasWorkspace ? machineFilter : tunnelId;
+    const sig = JSON.stringify([activeId, tunnelId, hasWorkspace, items.map(x => [x.id, x.name, x.detail, x.count, x.status, x.isSaved])]);
     if (bar.dataset.sig === sig) return;
     bar.dataset.sig = sig;
     bar.classList.toggle('four', items.length === 4);
     bar.classList.toggle('three', items.length === 3);
     // Keep focus and scroll position while counts and connection status change.
     const existing = new Map(Array.from(bar.children, b => [b.dataset.machine, b]));
-    items.forEach(({ id, name, detail, count, status }, index) => {
+    items.forEach(({ id, name, detail, count, status, isSaved, host }, index) => {
       let b = existing.get(id);
       if (!b) {
         b = document.createElement('button');
         b.type = 'button';
         b.dataset.machine = id;
         b.innerHTML = '<span class="machine-name"><strong></strong></span><span class="machine-info"><span class="host-dot" aria-hidden="true"></span><span></span><small></small></span>';
-        b.onclick = () => {
-          machineFilter = id && id === machineFilter ? '' : id;
-          state.selectedFolder = '';
-          saveCurrentViewState();
-          $('sessList').scrollTop = 0;
-          renderSessions();
-        };
       }
+      b.onclick = () => {
+        if (isSaved && host) {
+          if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
+          if (id !== tunnelId) {
+            if (hasWorkspace) machineFilter = id;
+            switchConnection(id, host.secret, host.relay || '', { keepDrawerOpen: true });
+            showToast('Switching to ' + name);
+            return;
+          }
+          if (!state.connected || !state.hostOnline) {
+            forceReconnectNow('Reconnecting to ' + name + '…');
+            return;
+          }
+          if (hasWorkspace) {
+            machineFilter = machineFilter === id ? '' : id;
+            state.selectedFolder = '';
+            saveCurrentViewState();
+            $('sessList').scrollTop = 0;
+            renderSessions();
+          }
+          return;
+        }
+        machineFilter = id && id === machineFilter ? '' : id;
+        state.selectedFolder = '';
+        saveCurrentViewState();
+        $('sessList').scrollTop = 0;
+        renderSessions();
+      };
       existing.delete(id);
       const info = b.querySelector('.machine-info');
       info.className = 'machine-info ' + (status || '');
       info.firstElementChild.hidden = !id;
-      info.firstElementChild.className = 'host-dot ' + (status === 'online' ? 'up' : status === 'offline' ? 'down' : '');
+      info.firstElementChild.className = 'host-dot ' + (status === 'online' ? 'up' : status === 'offline' ? 'down' : status === 'checking' || status === 'connecting' ? 'connecting' : '');
       info.children[1].textContent = detail;
       b.querySelector('strong').textContent = name;
       info.lastElementChild.textContent = count ?? '';
       b.title = name + ' · ' + detail + (count != null ? ' · ' + count + (count === 1 ? ' session' : ' sessions') : '');
       b.setAttribute('aria-label', b.title);
-      b.setAttribute('aria-pressed', String(machineFilter === id));
+      b.setAttribute('aria-pressed', String(activeId === id));
       if (bar.children[index] !== b) bar.insertBefore(b, bar.children[index] || null);
     });
     for (const old of existing.values()) old.remove();
@@ -4130,7 +4174,7 @@ const mobileTheme = (() => {
     state.hasNewBelow = false;
     state.scrollByTask = {};
     updateJumpBottomUI();
-    closeOverlays();
+    if (!(opts && opts.keepDrawerOpen)) closeOverlays();
     renderAll();
     connect();
   }
@@ -7704,6 +7748,8 @@ const mobileTheme = (() => {
       // User explicitly scanned/pasted a fresh single-host QR (e.g. moved to a new relay);
       // drop the stale workspace entry for this tunnel so the new link pairs cleanly.
       machines.delete(parsed.tunnelId);
+      directoryTag = '';
+      if (machineFilter === parsed.tunnelId) machineFilter = '';
       saveWorkspace();
     }
     switchConnection(parsed.tunnelId, parsed.secret, parsed.origin);
@@ -8055,6 +8101,13 @@ const mobileTheme = (() => {
         checking: ['connecting', 'Checking…'], connecting: ['connecting', 'Connecting…'],
       })[eff.status] || ['', 'Unknown'];
       const meta = [];
+      if (hosted && h.relay) {
+        try {
+          let rHost = new URL(h.relay).host;
+          if (rHost.endsWith('.trycloudflare.com')) rHost = 'trycloudflare.com';
+          if (rHost) meta.push(rHost);
+        } catch (_) {}
+      }
       if (workspace) {
         meta.push('Workspace');
         if (eff.status === 'online') {
