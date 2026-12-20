@@ -11,10 +11,11 @@ import "math"
 //   - organic accretion-disk flares from captured visitors and inner-disk magnetic reconnection.
 
 const (
-	bhPlanetPeriod = 540.0 // ticks (~65 s) for one calm orbit of the crescent world
-	bhMoonPeriod   = 112.0 // ticks (~13.5 s) for the moon around the crescent world
-	bhGlintPeriod  = 96.0  // ticks (~11.5 s) between subtle magnetic reconnection knots in the disk
-	bhImpactLife   = 46.0  // ticks (~5.5 s) a captured visitor's impact flare shears round the disk
+	bhCompanionPeriod = 960.0 // ticks (~115 s) for one stately outer orbit of the companion red giant
+	bhPlanetPeriod    = 540.0 // ticks (~65 s) for one calm orbit of the crescent world
+	bhMoonPeriod      = 112.0 // ticks (~13.5 s) for the moon around the crescent world
+	bhGlintPeriod     = 96.0  // ticks (~11.5 s) between subtle magnetic reconnection knots in the disk
+	bhImpactLife      = 46.0  // ticks (~5.5 s) a captured visitor's impact flare shears round the disk
 )
 
 // ambientDiskFlares returns organic, warm accretion-disk flares currently active:
@@ -160,31 +161,38 @@ func (v bhView) drawLensedGalaxy(c *dotCanvas, st ambientState) {
 	}
 }
 
-// companionPos returns the distant red-orange donor giant's centre and radius inside the open field.
+// companionPos returns the orbiting red-orange donor giant's centre, radius, and whether it
+// is on the near side (front=true) or far side (front=false) of the black hole.
 // Returns ok=false when the column is too narrow to hold it cleanly outside the accretion disk.
-func (field bhView) companionPos(v bhView, st ambientState, now float64) (cx, cy, rad float64, ok bool) {
+func (field bhView) companionPos(v bhView, st ambientState, now float64) (cx, cy, rad float64, front bool, ok bool) {
 	if field.w < 104 || field.h < 76 {
-		return 0, 0, 0, false
+		return 0, 0, 0, false, false
 	}
-	// Very slow, stately drift in the upper-left quadrant — well clear of the black hole
-	// and far enough left so the tidal accretion stream sweeps diagonally across space.
-	phase := now*(2*math.Pi/2600.0) + st.vary(9301, 0)*0.6
-	dx := clampF(float64(field.w)*0.39, 21*bhStretch*v.s, float64(field.w)*0.43)
-	dy := clampF(float64(field.h)*0.33, 14*v.s, float64(field.h)*0.40)
-	cx = v.cx - dx + 2.8*math.Sin(phase)
-	cy = v.cy - dy + 1.8*math.Cos(phase)
+	// Stately tilted outer orbit starting in the upper-left quadrant, gliding slowly behind
+	// the black hole and sweeping across the foreground with its tidal stream following it.
+	phase := now*(2*math.Pi/bhCompanionPeriod) - 2.38 + st.vary(9301, 0)*math.Pi
+	rx := clampF(float64(field.w)*0.40, 21*bhStretch*v.s, float64(field.w)*0.44)
+	ry := clampF(float64(field.h)*0.33, 14*v.s, float64(field.h)*0.39)
+	const tilt = 10 * math.Pi / 180
+	ct, stilt := math.Cos(tilt), math.Sin(tilt)
+	ox := rx * math.Cos(phase)
+	oy := ry * math.Sin(phase)
+	cx = v.cx + ox*ct - oy*stilt
+	cy = v.cy + ox*stilt + oy*ct
 	rad = clampF(1.85*v.s, 2.8, 4.6)
-	if math.Hypot((cx-v.cx)/(bhStretch*v.s), (cy-v.cy)/v.s) < 17 {
-		return 0, 0, 0, false
+	front = math.Sin(phase) >= 0
+	if math.Hypot((cx-v.cx)/(bhStretch*v.s), (cy-v.cy)/v.s) < 12 {
+		return 0, 0, 0, false, false
 	}
-	return cx, cy, rad, true
+	return cx, cy, rad, front, true
 }
 
-// drawCompanion draws the distant companion red giant (Roche-lobe elongated subtly toward the hole)
-// and a sweeping curved tidal gas stream feeding into the left shoulder of the accretion disk.
-func (field bhView) drawCompanion(c *dotCanvas, v bhView, st ambientState, now float64) {
-	sx, sy, rad, ok := field.companionPos(v, st, now)
-	if !ok {
+// drawCompanion draws the orbiting companion red giant (Roche-lobe elongated toward the hole)
+// and a sweeping Coriolis tidal gas stream feeding into the accretion disk, either behind
+// (front=false) or in front of (front=true) the disk.
+func (field bhView) drawCompanion(c *dotCanvas, v bhView, st ambientState, now float64, front bool) {
+	sx, sy, rad, isFront, ok := field.companionPos(v, st, now)
+	if !ok || isFront != front {
 		return
 	}
 
@@ -197,20 +205,21 @@ func (field bhView) drawCompanion(c *dotCanvas, v bhView, st ambientState, now f
 	px, py := -uy, ux
 
 	// 1. Curved tidal accretion stream (Roche-lobe overflow) sweeping from the star's inner
-	//    Lagrange point gracefully across space into the outer left disk rim.
+	//    Lagrange point gracefully into the outer disk rim along the prograde orbital curve.
 	sr, cr := math.Sin(bhRoll), math.Cos(bhRoll)
-	// Join the disk smoothly around r ≈ 14 M on the receding left-upper shoulder so the
-	// stream always arcs gracefully inward instead of dropping vertically.
-	diskX, diskY := -13.5*bhStretch*v.s, -1.8*v.s
+	starAngle := math.Atan2((sy-v.cy)/v.s, (sx-v.cx)/(bhStretch*v.s))
+	joinAngle := starAngle + 0.42
+	diskX := 13.5 * bhStretch * v.s * math.Cos(joinAngle)
+	diskY := 3.6 * v.s * math.Sin(joinAngle)
 	endX := v.cx + diskX*cr - diskY*sr
 	endY := v.cy + diskX*sr + diskY*cr
 
 	p0x, p0y := sx+ux*rad*bhStretch*1.12, sy+uy*rad*1.12
-	// Graceful inward Coriolis sweep that glides tangentially into the disk's left shoulder.
-	p1x := lerpF(p0x, endX, 0.36) - px*dist*0.12
-	p1y := lerpF(p0y, endY, 0.36) - py*dist*0.12
-	p2x := lerpF(p0x, endX, 0.74) - px*dist*0.04
-	p2y := lerpF(p0y, endY, 0.74) - py*dist*0.04
+	// Graceful inward Coriolis sweep that glides tangentially into the disk shoulder.
+	p1x := lerpF(p0x, endX, 0.36) - px*dist*0.14
+	p1y := lerpF(p0y, endY, 0.36) - py*dist*0.14
+	p2x := lerpF(p0x, endX, 0.74) - px*dist*0.05
+	p2y := lerpF(p0y, endY, 0.74) - py*dist*0.05
 
 	bezier := func(t float64) (x, y float64) {
 		it := 1 - t

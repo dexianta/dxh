@@ -324,10 +324,11 @@ func (s *holeScene) drawAt(c *dotCanvas, an spaceAnchor, st ambientState, tick, 
 
 	v.drawStars(c, st)
 	v.drawLensedGalaxy(c, st)
-	field.drawCompanion(c, v, st, now)
+	field.drawCompanion(c, v, st, now, false)
 	v.drawJets(c, st, now, jetPower)
 	field.drawPlanet(c, v, st, now, false)
 	s.drawDisk(c, field.lens(), int(v.cx), int(v.cy), st, tick, k, f, ambientFlares)
+	field.drawCompanion(c, v, st, now, true)
 	field.drawPlanet(c, v, st, now, true)
 	field.drawPass(c, v, st, now)
 }

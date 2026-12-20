@@ -608,7 +608,7 @@ func TestBlackHoleOpeningView(t *testing.T) {
 		cols, rows int
 		an         spaceAnchor
 		want       uint64
-	}{{120, 40, CenteredAnchor(120, 40), 0xcf5f3f5f961978ab}, {184, 44, proseAnchor(184, 2, 42), 0x260d8392df77453b}} {
+	}{{120, 40, CenteredAnchor(120, 40), 0xf97cbf0b769ee6c5}, {184, 44, proseAnchor(184, 2, 42), 0x239661be8aed00b5}} {
 		var s holeScene
 		c := newDotCanvas(tc.cols*2, tc.rows*4)
 		s.drawAt(c, tc.an, ambientState{pos: 120, drift: 40, vel: 1.5}, 0, k, 0)
@@ -1024,23 +1024,45 @@ func TestBlackHoleCosmicSceneElements(t *testing.T) {
 	st := ambientState{pos: 100, drift: 20}
 	v := field.move(st, 0)
 
-	// 1. Companion star & tidal stream render cleanly outside the black hole shadow.
-	clear(c.ink)
-	field.drawCompanion(c, v, st, 0)
-	compDots := 0
-	for k, ink := range c.ink {
-		if ink == inkNone {
-			continue
+	// 1. Companion star & tidal stream orbit cleanly outside the black hole shadow (both back and front).
+	compFront, compBack := false, false
+	minCompX, maxCompX := 1e9, -1e9
+	for tick := 0; tick < int(bhCompanionPeriod); tick += 40 {
+		sx, _, _, front, ok := field.companionPos(v, st, float64(tick))
+		if !ok {
+			t.Fatalf("missing companion star at tick %d", tick)
 		}
-		compDots++
-		dx := float64(k%c.w) + 0.5 - v.cx
-		dy := float64(k/c.w) + 0.5 - v.cy
-		if math.Hypot(dx/bhStretch, dy) < bhBc*v.s {
-			t.Fatal("companion or tidal stream drew inside the black hole shadow")
+		if front {
+			compFront = true
+		} else {
+			compBack = true
+		}
+		if sx < minCompX {
+			minCompX = sx
+		}
+		if sx > maxCompX {
+			maxCompX = sx
+		}
+		clear(c.ink)
+		field.drawCompanion(c, v, st, float64(tick), front)
+		compDots := 0
+		for k, ink := range c.ink {
+			if ink == inkNone {
+				continue
+			}
+			compDots++
+			dx := float64(k%c.w) + 0.5 - v.cx
+			dy := float64(k/c.w) + 0.5 - v.cy
+			if math.Hypot(dx/bhStretch, dy) < bhBc*v.s {
+				t.Fatalf("companion or tidal stream drew inside the black hole shadow at tick %d", tick)
+			}
+		}
+		if compDots < 40 {
+			t.Fatalf("expected visible companion star and tidal stream at tick %d, got %d dots", tick, compDots)
 		}
 	}
-	if compDots < 40 {
-		t.Fatalf("expected visible companion star and tidal stream, got %d dots", compDots)
+	if !compFront || !compBack || maxCompX-minCompX < 40 {
+		t.Fatalf("companion star must orbit around the hole (front=%v back=%v span=%.1f)", compFront, compBack, maxCompX-minCompX)
 	}
 
 	// 2. Orbiting crescent world passes both behind (front=false) and in front (front=true) of the disk.
