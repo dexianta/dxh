@@ -3131,7 +3131,7 @@ const mobileTheme = (() => {
     { name: 'refresh', args: '', desc: 'Refresh sessions from host', needsArgs: false },
     { name: 'stop', args: '', desc: 'Cancel the running turn', needsArgs: false },
     { name: 'kill', args: '', desc: 'Kill & archive current session', needsArgs: false },
-    { name: 'scan', args: '', desc: 'Open camera & scan /remote-control QR', needsArgs: false },
+    { name: 'scan', args: '', desc: 'Open camera & scan /remote QR', needsArgs: false },
     { name: 'reload', args: '', desc: 'Reload PWA & clear cached shell', needsArgs: false },
     { name: 'host', args: '', desc: 'Switch host or paste link', needsArgs: false },
     { name: 'help', args: '', desc: 'Show commands & quick keys', needsArgs: false },
@@ -5149,7 +5149,7 @@ const mobileTheme = (() => {
     });
 
     // 3. Highlight known /slash commands outside code spans and URLs.
-    txt = txt.replace(/(^|[\s(])(\/(?:new|parallel|note|park|btw|model|permission|usage|skills|theme|diff|clear|compact|notify|copy|find|sessions|rename|switch|auto|ask|send|sidebar|sticky|expand|thinking|history|native|cancel|stop|kill|remote-control|remote-server|update|reload|controls|refresh|host|help|quit|exit)\b)/g,
+    txt = txt.replace(/(^|[\s(])(\/(?:new|parallel|note|park|btw|model|permission|usage|skills|theme|diff|clear|compact|notify|copy|find|sessions|rename|switch|auto|ask|send|sidebar|sticky|expand|thinking|history|native|cancel|stop|kill|remote|update|reload|controls|refresh|host|help|quit|exit)\b)/g,
       (_, pre, cmd) => pre + stash(`<span class="cmd-tok">${esc(cmd)}</span>`));
 
     // 4. Escape remaining plain text and apply bold/italic/strikethrough.
@@ -5529,12 +5529,12 @@ const mobileTheme = (() => {
           }
           if (workspaceKey) {
             const message = directoryError ? 'Check your connection or scan a new workspace link.'
-              : workspaceCheckedAt ? 'No computers are online. Run /remote-control on an enrolled computer.' : 'Checking your computers…';
+              : workspaceCheckedAt ? 'No computers are online. Run /remote on an enrolled computer.' : 'Checking your computers…';
             elTimelineInner.innerHTML = `<div class="empty-state"><h2>Your workspace</h2><p>${message}</p><button class="opt-btn" id="btnWorkspaceHosts">View hosts</button></div>`;
             $('btnWorkspaceHosts').onclick = openConnectSheet;
             return;
           }
-          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>DXH remote</h2><p>Run <code>/remote-control</code> on your computer. Scan the QR code here or paste the link.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
+          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>DXH remote</h2><p>Run <code>/remote</code> on your computer. Scan the QR code here or paste the link.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
           if (hosted && !isStandalone()) {
             const intro = elTimelineInner.querySelector('.empty-state p');
             intro.insertAdjacentHTML('beforebegin', '<button id="btnEmptyInstall" class="opt-btn" type="button" aria-haspopup="dialog" hidden></button>');
@@ -7797,7 +7797,7 @@ const mobileTheme = (() => {
       elQRVideo.muted = true;
       elQRVideo.srcObject = stream;
       await elQRVideo.play();
-      elQRStatus.textContent = 'Point camera at /remote-control QR code…';
+      elQRStatus.textContent = 'Point camera at /remote QR code…';
       await ensureJsQR().catch(() => {});
       scanQRFrameLoop();
     } catch (err) {

@@ -217,6 +217,26 @@ func TestRemoteSlashCommandAndPanelLifecycle(t *testing.T) {
 	if gotURL != "" || gotTok != "" {
 		t.Fatalf("expected cleared /remote-server config, got (%q, %q)", gotURL, gotTok)
 	}
+
+	// Unified `/remote dxh.fdry.dev` accepts bare hostnames, connects, and opens QR panel; `/remote clear` resets it.
+	remoteServerProber = func(ctx context.Context, serverURL, hostToken string, _ bool) (remote.ProbeResult, error) {
+		return remote.ProbeResult{ServerURL: serverURL, Version: "0.2.128", Latency: 12 * time.Millisecond}, nil
+	}
+	bareCmd := m.executeRemoteCommand("dxh.fdry.dev")
+	if bareCmd == nil {
+		t.Fatalf("expected async probe cmd from /remote dxh.fdry.dev")
+	}
+	m.Update(bareCmd())
+	if gotURL, gotTok = m.mgr.RemoteConfig(); gotURL != "https://dxh.fdry.dev" || gotTok != "" {
+		t.Fatalf("expected /remote dxh.fdry.dev to save https://dxh.fdry.dev, got (%q, %q)", gotURL, gotTok)
+	}
+	if m.mode != modeRemote || m.remoteAgent == nil {
+		t.Fatalf("expected /remote dxh.fdry.dev to open QR panel & start agent (mode=%v agent=%v)", m.mode, m.remoteAgent != nil)
+	}
+	m.executeRemoteCommand("clear")
+	if gotURL, _ = m.mgr.RemoteConfig(); gotURL != "" {
+		t.Fatalf("expected /remote clear to clear saved relay, got %q", gotURL)
+	}
 }
 
 func TestWorkspaceLinkScope(t *testing.T) {

@@ -479,21 +479,39 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 		m.setToast("Starting local LAN/Tailscale remote server…")
 		return m.startRemoteAgent("", "", listenAddr)
 
+	case "clear":
+		return m.executeServerCommand("clear")
+
 	case "server", "relay":
 		rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(args), fields[0]))
 		return m.executeServerCommand(rest)
 
 	default:
-		// Shorthand: `/remote-control https://dxh.example.com[:code]` validates via `/remote-server` first.
-		if strings.HasPrefix(fields[0], "http://") || strings.HasPrefix(fields[0], "https://") || strings.HasPrefix(fields[0], "ws://") || strings.HasPrefix(fields[0], "wss://") {
+		// Shorthand: `/remote dxh.fdry.dev[:code]` or `/remote https://...` connects & opens QR in one step.
+		first := fields[0]
+		if looksLikeRemoteHostArg(first) {
 			return m.executeServerCommand(args)
 		}
-		m.setToast("Usage: /remote-control [on|off|rotate|copy|single|local] · set relay via /remote-server <url>[:code]")
+		m.setToast("Usage: /remote [<host>[:code] | off | rotate | copy | local | clear]")
 		return nil
 	}
 }
 
-// executeServerCommand handles `/remote-server [<url> [code] | <url>:<code> | <url>#<code> | clear]`.
+func looksLikeRemoteHostArg(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") ||
+		strings.HasPrefix(low, "ws://") || strings.HasPrefix(low, "wss://") ||
+		strings.HasPrefix(low, "localhost") {
+		return true
+	}
+	return strings.Contains(s, ".") || strings.Contains(s, ":")
+}
+
+// executeServerCommand handles `/remote <host>[:code]` (and legacy `/remote-server ...`).
 // Before saving, it probes the server's /api/host/check endpoint so typos, unreachable hosts,
 // or rejected host codes surface immediately with clear feedback.
 func (m *Model) executeServerCommand(args string) tea.Cmd {
@@ -501,7 +519,7 @@ func (m *Model) executeServerCommand(args string) tea.Cmd {
 	if raw == "" {
 		srv, tok := m.mgr.RemoteConfig()
 		if srv == "" {
-			m.setToast("No remote server set (local mode) · set with /remote-server <url>[:code]")
+			m.setToast("No remote server set (local mode) · connect with /remote <host>[:code]")
 			return nil
 		}
 		if m.mode == modeChat || m.mode == modeCatalog {
@@ -523,7 +541,7 @@ func (m *Model) executeServerCommand(args string) tea.Cmd {
 			m.setToast("Cleared remote server — switching to local mode")
 			return m.startRemoteAgent("", "", "")
 		}
-		m.setToast("Cleared remote server — /remote-control will use local LAN/Tailscale mode")
+		m.setToast("Cleared remote server — /remote will use local LAN/Tailscale mode")
 		return nil
 	}
 
@@ -538,13 +556,13 @@ func (m *Model) executeServerCommand(args string) tea.Cmd {
 		specFields = append(specFields, f)
 	}
 	if len(specFields) == 0 || len(specFields) > 2 {
-		m.setErrorToast("Rejected: expected /remote-server <url>[:code] (or <url> <code>) [insecure]")
+		m.setErrorToast("Rejected: expected /remote <host>[:code] (or <host> <code>) [insecure]")
 		return nil
 	}
 
 	serverURL, token := parseServerSpec(strings.Join(specFields, " "))
 	if serverURL == "" {
-		m.setErrorToast("Rejected: invalid server URL — use /remote-server <url>[:code]")
+		m.setErrorToast("Rejected: invalid server URL — use /remote <host>[:code]")
 		return nil
 	}
 	if err := remote.CheckRelayURL(serverURL, allowInsecure); err != nil {
@@ -611,7 +629,7 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 	}
 
 	if !msg.saveOnSuccess {
-		m.setToastFor("✓ Remote server "+targetURL+detail+" · run /remote-control", 6*time.Second)
+		m.setToastFor("✓ Remote server "+targetURL+detail+" · run /remote", 6*time.Second)
 		return nil
 	}
 
@@ -828,7 +846,7 @@ func (m *Model) renderInlineRemotePanel(width int) []string {
 	}
 
 	if st.LocalMode {
-		lines = append(lines, "  "+styleMuted.Render("Mode: local LAN / Tailscale")+"  "+styleDim.Render("(hosted relay: /remote-server <url>[:code])"))
+		lines = append(lines, "  "+styleMuted.Render("Mode: local LAN / Tailscale")+"  "+styleDim.Render("(hosted relay: /remote <host>[:code])"))
 	} else if st.ServerURL != "" {
 		lines = append(lines, "  "+styleMuted.Render("Server: "+truncateDisplay(st.ServerURL, max(20, width-12))))
 	}
@@ -897,7 +915,7 @@ func (m *Model) renderInlineRemotePanel(width int) []string {
 	}
 	hint := "c copy URL · " + rotateLabel + " · x stop & revoke · t toggle QR · l local mode · Esc hide (stays live)"
 	if st.WorkspaceURL != "" {
-		hint = "c workspace · /remote-control single copies this host only · " + rotateLabel + " · x stop this host"
+		hint = "c workspace · /remote single copies this host only · " + rotateLabel + " · x stop this host"
 	}
 	lines = append(lines, "  "+styleDim.Render(truncateDisplay(hint, max(20, width-4))))
 	return lines

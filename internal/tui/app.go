@@ -904,7 +904,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.remoteStatus = next
 		if prev.Active && next.Active && next.Connected && next.ClientCount != prev.ClientCount {
 			if next.ClientCount > prev.ClientCount {
-				m.setToastFor(fmt.Sprintf("Remote phone connected (%d) · /remote-control to inspect or revoke", next.ClientCount), 5*time.Second)
+				m.setToastFor(fmt.Sprintf("Remote phone connected (%d) · /remote to inspect or revoke", next.ClientCount), 5*time.Second)
 			} else if next.ClientCount == 0 {
 				m.setToastFor("Remote phone disconnected", 4*time.Second)
 			} else {
@@ -4739,10 +4739,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 	case "usage", "limits", "quota":
 		return m, m.openUsagePanel()
 
-	case "remote-server", "server":
-		return m, m.executeServerCommand(args)
-
-	case "remote-control", "remote":
+	case "remote":
 		return m, m.executeRemoteCommand(args)
 
 	case "parked":

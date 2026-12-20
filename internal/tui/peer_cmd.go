@@ -737,7 +737,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		if m.peerServer != nil {
 			lines = append(lines, styleToolOK.Render("●")+" "+styleMuted.Render("Direct listener active: ")+styleBold.Render(m.peerServer.PeerName())+styleDim.Render(" · ")+styleText.Render(m.peerServer.AdvertisedBaseURL()))
 		} else if !hubActive {
-			lines = append(lines, styleDim.Render("○ No relay hub or direct listener · connect /remote-server <url>:<token> or run /peer listen"))
+			lines = append(lines, styleDim.Render("○ No relay hub or direct listener · connect /remote <host>:<token> or run /peer listen"))
 		}
 		if len(merged) == 0 {
 			lines = append(lines, styleMuted.Render("No peers available yet · start dxh server with --host-token --peer-hub or use /peer share"))

@@ -11,7 +11,7 @@ func TestServerBannerWarnsWithoutTLS(t *testing.T) {
 	var plain bytes.Buffer
 	printServerBanner(&plain, "[::]:8787", "http://203.0.113.7:8787", "code123", false)
 	out := plain.String()
-	if !strings.Contains(out, "No TLS") || !strings.Contains(out, "/remote-server http://203.0.113.7:8787:code123 insecure") || !strings.Contains(out, "isolated by default") || !strings.Contains(out, "--peer-hub") {
+	if !strings.Contains(out, "No TLS") || !strings.Contains(out, "/remote http://203.0.113.7:8787:code123 insecure") || !strings.Contains(out, "isolated by default") || !strings.Contains(out, "--peer-hub") {
 		t.Fatalf("expected a no-TLS warning, insecure opt-in, and default isolated peer-hub note, got:\n%s", out)
 	}
 

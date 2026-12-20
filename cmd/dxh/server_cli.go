@@ -187,7 +187,7 @@ func printServerBanner(out io.Writer, listenAddr, displayURL, token string, peer
 		insecureArg = " insecure"
 		fmt.Fprintf(out, "  ⚠ No TLS  : phone link secrets and the host code would cross the network in cleartext.\n")
 		fmt.Fprintf(out, "              Put this behind an HTTPS reverse proxy (--public-url https://…) or reach it only over Tailscale.\n")
-		fmt.Fprintf(out, "              Local dxh refuses plain-HTTP relays unless you add `insecure` to /remote-server.\n")
+		fmt.Fprintf(out, "              Local dxh refuses plain-HTTP relays unless you add `insecure` to /remote.\n")
 	}
 	if token != "" {
 		fmt.Fprintf(out, "  Host code : %s\n", token)
@@ -196,9 +196,9 @@ func printServerBanner(out io.Writer, listenAddr, displayURL, token string, peer
 		} else {
 			fmt.Fprintf(out, "  Peer hub  : disabled (isolated by default · each machine protected by its own QR; pass --peer-hub to enable)\n")
 		}
-		fmt.Fprintf(out, "\nConfigure local dxh once, then run /remote-control:\n  /remote-server %s:%s%s\n", displayURL, token, insecureArg)
+		fmt.Fprintf(out, "\nConnect from local dxh in one step:\n  /remote %s:%s%s\n", displayURL, token, insecureArg)
 	} else {
 		fmt.Fprintf(out, "  Host auth : open (isolated by QR · per-IP tunnel & rate limits active)\n")
-		fmt.Fprintf(out, "\nConnect from local dxh in one step:\n  /remote-server %s%s\n", displayURL, insecureArg)
+		fmt.Fprintf(out, "\nConnect from local dxh in one step:\n  /remote %s%s\n", displayURL, insecureArg)
 	}
 }

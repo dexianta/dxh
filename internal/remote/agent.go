@@ -891,7 +891,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 				// silently — that would break the phone's link without the user knowing. Keep
 				// the identity and keep retrying (the holder expires once it disconnects); the
 				// user can run /remote-control rotate to get a new link deliberately.
-				readErr = errors.New("this link's tunnel is held by another host on the relay; retrying (use /remote-control rotate for a new link)")
+				readErr = errors.New("this link's tunnel is held by another host on the relay; retrying (use /remote rotate for a new link)")
 			}
 			connCancel()
 		}
@@ -2567,7 +2567,7 @@ func CheckRelayURL(serverURL string, allowInsecure bool) error {
 	if allowInsecure || isLoopbackHost(u.Hostname()) || isTailscaleHost(u.Hostname()) || insecureRelayEnvSet() {
 		return nil
 	}
-	return fmt.Errorf("refusing plain %s:// relay %s — the host code and phone link secret would cross the network unencrypted; use https://, or add `insecure` (/remote-server <url> [code] insecure) to accept the risk", strings.ToLower(u.Scheme), u.Host)
+	return fmt.Errorf("refusing plain %s:// relay %s — the host code and phone link secret would cross the network unencrypted; use https://, or add `insecure` (/remote <url> [code] insecure) to accept the risk", strings.ToLower(u.Scheme), u.Host)
 }
 
 // relayRedirectGuard refuses redirects that would downgrade the relay connection to cleartext
@@ -2760,7 +2760,7 @@ var reachableAddrFn = detectReachableAddr
 
 // localPlainLANWarning is shown whenever local mode serves the link over unencrypted LAN HTTP.
 func localPlainLANWarning(what string) string {
-	return "Local mode is serving plain HTTP on " + what + " — anyone on this network can sniff the link secret and run code on this machine. Prefer Tailscale, or a TLS relay via /remote-server https://…"
+	return "Local mode is serving plain HTTP on " + what + " — anyone on this network can sniff the link secret and run code on this machine. Prefer Tailscale, or a TLS relay via /remote https://…"
 }
 
 // listenLocalRelay opens the local-mode listener. With no explicit addr it listens on every
