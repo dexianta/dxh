@@ -54,8 +54,8 @@ func waitUntil(t *testing.T, timeout time.Duration, desc string, fn func() bool)
 func TestRelayPeerEndToEndForkPullAndStream(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
-	// 1. Central authenticated relay server.
-	relaySrv := remote.NewServer(remote.ServerConfig{HostToken: "hub-e2e-secret"})
+	// 1. Central authenticated relay server with Peer Hub explicitly opted in.
+	relaySrv := remote.NewServer(remote.ServerConfig{HostToken: "hub-e2e-secret", EnablePeerHub: true})
 	defer relaySrv.Close()
 	relayTS := httptest.NewServer(relaySrv.Handler())
 	defer relayTS.Close()

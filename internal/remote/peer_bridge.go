@@ -74,10 +74,26 @@ func (s *Server) hostAuthRequired() bool {
 	return s.cfg.HostToken != "" || len(s.cfg.WorkspaceAuth) > 0
 }
 
-// peerHubEnabled reports whether this relay server acts as an authenticated peer hub.
-// Open/unauthenticated relays and --isolate-hosts relays never broadcast peer rosters or bridge peer traffic.
+// peerAllowedForScope reports whether hosts in the given workspace scope may discover and
+// bridge to other hosts in that same scope. Shared HostToken (scope == "") is isolated by
+// default unless EnablePeerHub is explicitly set; per-user WorkspaceAuth scopes may peer
+// within their own namespace unless IsolateHosts is set.
+func (s *Server) peerAllowedForScope(scope string) bool {
+	if s.cfg.IsolateHosts {
+		return false
+	}
+	if scope != "" {
+		return true
+	}
+	return s.cfg.EnablePeerHub && s.cfg.HostToken != ""
+}
+
+// peerHubEnabled reports whether Peer Hub is enabled for at least one authenticated scope.
 func (s *Server) peerHubEnabled() bool {
-	return !s.cfg.IsolateHosts && s.hostAuthRequired()
+	if s.cfg.IsolateHosts {
+		return false
+	}
+	return (s.cfg.EnablePeerHub && s.cfg.HostToken != "") || len(s.cfg.WorkspaceAuth) > 0
 }
 
 // sanitizePrintableASCII strips control characters and non-printable bytes and bounds length.
@@ -213,7 +229,7 @@ func (s *Server) broadcastPeersLocked() {
 	ordered := s.buildPeerRosterLocked()
 	for _, info := range ordered {
 		t, ok := s.tunnels[info.TunnelID]
-		if !ok || !t.hostOnline || t.hostSendQ == nil {
+		if !ok || !t.hostOnline || t.hostSendQ == nil || !s.peerAllowedForScope(t.workspace) {
 			continue
 		}
 		others := make([]RelayPeerInfo, 0, max(0, len(ordered)-1))
@@ -269,12 +285,13 @@ func (s *Server) rejectPendingBridge(targetTunnelID, streamID string) {
 // per-session bridge secret, asks the target host to open a matching /ws/peer-bridge socket,
 // and splices the two binary WebSocket streams.
 func (s *Server) handlePeerTunnel(w http.ResponseWriter, r *http.Request) {
-	if !s.peerHubEnabled() {
-		http.Error(w, "peer hub requires server --host-token", http.StatusForbidden)
-		return
-	}
 	if !s.checkHostAuth(r) {
 		http.Error(w, "unauthorized host token", http.StatusUnauthorized)
+		return
+	}
+	callerScope := s.cfg.WorkspaceAuth[bearerToken(r)]
+	if !s.peerAllowedForScope(callerScope) {
+		http.Error(w, "peer hub disabled (hosts are isolated; pass --peer-hub to enable)", http.StatusForbidden)
 		return
 	}
 	targetID := strings.TrimSpace(r.URL.Query().Get("target"))
@@ -466,12 +483,13 @@ func (s *Server) handlePeerTunnel(w http.ResponseWriter, r *http.Request) {
 // handlePeerBridge accepts the target host's outbound rendezvous WebSocket for a pending stream_id
 // and hands it to the waiting handlePeerTunnel handler.
 func (s *Server) handlePeerBridge(w http.ResponseWriter, r *http.Request) {
-	if !s.peerHubEnabled() {
-		http.Error(w, "peer hub requires server --host-token", http.StatusForbidden)
-		return
-	}
 	if !s.checkHostAuth(r) {
 		http.Error(w, "unauthorized host token", http.StatusUnauthorized)
+		return
+	}
+	callerScope := s.cfg.WorkspaceAuth[bearerToken(r)]
+	if !s.peerAllowedForScope(callerScope) {
+		http.Error(w, "peer hub disabled (hosts are isolated; pass --peer-hub to enable)", http.StatusForbidden)
 		return
 	}
 	streamID := strings.TrimSpace(r.URL.Query().Get("stream_id"))

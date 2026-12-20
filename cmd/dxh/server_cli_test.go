@@ -11,14 +11,14 @@ func TestServerBannerWarnsWithoutTLS(t *testing.T) {
 	var plain bytes.Buffer
 	printServerBanner(&plain, "[::]:8787", "http://203.0.113.7:8787", "code123", false)
 	out := plain.String()
-	if !strings.Contains(out, "No TLS") || !strings.Contains(out, "/remote-server http://203.0.113.7:8787:code123 insecure") {
-		t.Fatalf("expected a no-TLS warning and an explicit insecure opt-in, got:\n%s", out)
+	if !strings.Contains(out, "No TLS") || !strings.Contains(out, "/remote-server http://203.0.113.7:8787:code123 insecure") || !strings.Contains(out, "isolated by default") || !strings.Contains(out, "--peer-hub") {
+		t.Fatalf("expected a no-TLS warning, insecure opt-in, and default isolated peer-hub note, got:\n%s", out)
 	}
 
 	var tls bytes.Buffer
 	printServerBanner(&tls, "[::]:8787", "https://dxh.example.com", "code123", true)
-	if out := tls.String(); strings.Contains(out, "No TLS") || strings.Contains(out, "insecure") || !strings.Contains(out, "--isolate-hosts") {
-		t.Fatalf("https isolated relay banner mismatch:\n%s", out)
+	if out := tls.String(); strings.Contains(out, "No TLS") || strings.Contains(out, "insecure") || !strings.Contains(out, "enabled (--peer-hub") {
+		t.Fatalf("https peer-hub relay banner mismatch:\n%s", out)
 	}
 }
 

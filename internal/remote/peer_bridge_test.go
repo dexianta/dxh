@@ -49,7 +49,7 @@ func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond fun
 }
 
 func TestPeerHubRosterBroadcastAndDisconnect(t *testing.T) {
-	srv := NewServer(ServerConfig{HostToken: "hub-secret-123"})
+	srv := NewServer(ServerConfig{HostToken: "hub-secret-123", EnablePeerHub: true})
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -170,7 +170,7 @@ func TestPeerHubDisabledWithoutHostToken(t *testing.T) {
 }
 
 func TestPeerBridgeAuthAndValidation(t *testing.T) {
-	srv := NewServer(ServerConfig{HostToken: "tok-xyz"})
+	srv := NewServer(ServerConfig{HostToken: "tok-xyz", EnablePeerHub: true})
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -252,7 +252,7 @@ func TestPeerBridgeAuthAndValidation(t *testing.T) {
 }
 
 func TestPeerBridgeLargeBidirectionalStream(t *testing.T) {
-	srv := NewServer(ServerConfig{HostToken: "bridge-tok"})
+	srv := NewServer(ServerConfig{HostToken: "bridge-tok", EnablePeerHub: true})
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

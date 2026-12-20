@@ -1289,10 +1289,10 @@ func TestMobileHTMLPreviewSandboxAndCSP(t *testing.T) {
 	}
 }
 
-func TestIsolateHostsEnforcesGateAndDisablesPeerHub(t *testing.T) {
+func TestHostTokenIsolatesHostsByDefaultAndPeerHubOptsIn(t *testing.T) {
+	// Default shared --host-token: admission gate ONLY, Peer Hub disabled (fail-closed).
 	srv := NewServer(ServerConfig{
-		HostToken:    "shared-relay-gate",
-		IsolateHosts: true,
+		HostToken: "shared-relay-gate",
 	})
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
@@ -1328,10 +1328,10 @@ func TestIsolateHostsEnforcesGateAndDisablesPeerHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !payload.AuthRequired || payload.PeerHub || !payload.IsolatedHosts {
-		t.Fatalf("unexpected isolated host check payload: %+v", payload)
+		t.Fatalf("unexpected default isolated host check payload: %+v", payload)
 	}
 
-	// 3. Cross-host Peer Hub endpoints must return 403 Forbidden even with valid gate token.
+	// 3. Cross-host Peer Hub endpoints must return 403 Forbidden by default even with valid gate token.
 	for _, ep := range []string{"/ws/peer-tunnel", "/ws/peer-bridge"} {
 		preq, _ := http.NewRequest(http.MethodGet, ts.URL+ep, nil)
 		preq.Header.Set("Authorization", "Bearer shared-relay-gate")
@@ -1341,8 +1341,36 @@ func TestIsolateHostsEnforcesGateAndDisablesPeerHub(t *testing.T) {
 		}
 		presp.Body.Close()
 		if presp.StatusCode != http.StatusForbidden {
-			t.Fatalf("%s with IsolateHosts must return 403, got %d", ep, presp.StatusCode)
+			t.Fatalf("%s without EnablePeerHub must return 403, got %d", ep, presp.StatusCode)
 		}
+	}
+
+	// 4. Explicit EnablePeerHub opts into cross-host Peer Hub.
+	hubSrv := NewServer(ServerConfig{
+		HostToken:     "shared-relay-gate",
+		EnablePeerHub: true,
+	})
+	defer hubSrv.Close()
+	hubTS := httptest.NewServer(hubSrv.Handler())
+	defer hubTS.Close()
+
+	hreq, _ := http.NewRequest(http.MethodGet, hubTS.URL+"/api/host/check", nil)
+	hreq.Header.Set("Authorization", "Bearer shared-relay-gate")
+	hresp, err := http.DefaultClient.Do(hreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hresp.Body.Close()
+	var hubPayload struct {
+		AuthRequired  bool `json:"auth_required"`
+		PeerHub       bool `json:"peer_hub"`
+		IsolatedHosts bool `json:"isolated_hosts"`
+	}
+	if err := json.NewDecoder(hresp.Body).Decode(&hubPayload); err != nil {
+		t.Fatal(err)
+	}
+	if !hubPayload.AuthRequired || !hubPayload.PeerHub || hubPayload.IsolatedHosts {
+		t.Fatalf("unexpected peer-hub-enabled check payload: %+v", hubPayload)
 	}
 }
 

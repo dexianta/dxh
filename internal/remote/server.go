@@ -76,9 +76,11 @@ type ServerConfig struct {
 	// when connecting to /ws/host. Leave empty for open/private-network relays.
 	HostToken     string
 	WorkspaceAuth map[string]string // host bearer -> directory bearer, one pair per user
-	// IsolateHosts keeps HostToken as a relay admission gate while disabling cross-host
-	// Peer Hub discovery/bridging so multiple people sharing one relay token cannot see or
-	// contact each other's machines (each machine stays isolated by its own E2E QR code).
+	// EnablePeerHub opts into cross-host Peer Hub discovery and /ws/peer-* bridging among
+	// machines sharing HostToken. Off by default (fail-closed) so HostToken acts strictly
+	// as a relay admission gate and each machine stays isolated behind its own E2E QR code.
+	EnablePeerHub bool
+	// IsolateHosts disables Peer Hub even for per-user WorkspaceAuth namespaces.
 	IsolateHosts bool
 	// DisconnectGrace is how long a tunnel stays reserved for host reconnect after an unexpected drop.
 	// Defaults to 5 minutes.
@@ -311,16 +313,18 @@ func (s *Server) handleHostCheck(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized host token", http.StatusUnauthorized)
 		return
 	}
+	scope := s.cfg.WorkspaceAuth[bearerToken(r)]
+	peerHub := s.peerAllowedForScope(scope)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"status":         "ok",
 		"version":        core.Version,
 		"auth_required":  s.hostAuthRequired(),
-		"workspace":      s.cfg.WorkspaceAuth[bearerToken(r)] != "",
+		"workspace":      scope != "",
 		"hmac_auth":      true,
-		"peer_hub":       s.peerHubEnabled(),
-		"isolated_hosts": s.cfg.IsolateHosts,
+		"peer_hub":       peerHub,
+		"isolated_hosts": !peerHub,
 	})
 }
 
@@ -646,7 +650,7 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		TunnelID:         t.id,
 		ShareURL:         shareURL,
 		ClientCount:      len(reconnectedClients),
-		PeerHub:          s.peerHubEnabled(),
+		PeerHub:          s.peerAllowedForScope(t.workspace),
 		WorkspaceEnabled: t.workspace != "",
 		BridgeSecret:     bridgeSec,
 	}, "")
@@ -744,7 +748,7 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 	reg.DXHVersion = sanitizePrintableASCII(reg.DXHVersion, 32)
 
 	var bridgeSec string
-	if s.peerHubEnabled() {
+	if s.peerAllowedForScope(reg.workspaceScope) {
 		var err error
 		bridgeSec, err = core.RandomToken(24)
 		if err != nil {

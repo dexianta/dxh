@@ -28,6 +28,10 @@ func runServer(args []string, out io.Writer) error {
 	}
 	defPublic := strings.TrimSpace(os.Getenv("DXH_SERVER_PUBLIC_URL"))
 	defToken := strings.TrimSpace(os.Getenv("DXH_SERVER_HOST_TOKEN"))
+	defPeerHub := func() bool {
+		v := strings.ToLower(strings.TrimSpace(os.Getenv("DXH_SERVER_PEER_HUB")))
+		return v == "1" || v == "true" || v == "yes" || v == "on"
+	}()
 	defIsolate := func() bool {
 		v := strings.ToLower(strings.TrimSpace(os.Getenv("DXH_SERVER_ISOLATE_HOSTS")))
 		return v == "1" || v == "true" || v == "yes" || v == "on"
@@ -41,8 +45,9 @@ func runServer(args []string, out io.Writer) error {
 	publicURL := fs.String("public-url", defPublic, "External public base URL, e.g. https://dxh.example.com (env: DXH_SERVER_PUBLIC_URL)")
 	workspaces := fs.String("workspace-file", "", "Workspace verifier file, one entry per user")
 	newWorkspace := fs.Bool("new-workspace", false, "Append a user to --workspace-file, print the personal setup key and exit")
-	hostToken := fs.String("host-token", defToken, "Optional host auth code (pass 'auto' to generate one; env: DXH_SERVER_HOST_TOKEN)")
-	isolateHosts := fs.Bool("isolate-hosts", defIsolate, "Disable cross-host Peer Hub so teammates sharing --host-token stay isolated by QR (env: DXH_SERVER_ISOLATE_HOSTS)")
+	hostToken := fs.String("host-token", defToken, "Optional relay admission code (pass 'auto' to generate one; env: DXH_SERVER_HOST_TOKEN)")
+	peerHub := fs.Bool("peer-hub", defPeerHub, "Allow hosts sharing --host-token to discover/bridge each other via /peer (off by default; env: DXH_SERVER_PEER_HUB)")
+	isolateHosts := fs.Bool("isolate-hosts", defIsolate, "Disable Peer Hub for all hosts including --workspace-file (env: DXH_SERVER_ISOLATE_HOSTS)")
 	trustProxy := fs.Bool("trust-proxy", defTrustProxy, "Trust X-Forwarded-Host/Proto headers from a reverse proxy (env: DXH_SERVER_TRUST_PROXY)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -112,6 +117,7 @@ func runServer(args []string, out io.Writer) error {
 		PublicURL:         *publicURL,
 		HostToken:         resolvedToken,
 		WorkspaceAuth:     auth,
+		EnablePeerHub:     *peerHub && !*isolateHosts,
 		IsolateHosts:      *isolateHosts,
 		TrustProxyHeaders: *trustProxy,
 	})
@@ -129,7 +135,7 @@ func runServer(args []string, out io.Writer) error {
 		displayURL = "http://" + ln.Addr().String()
 	}
 	if len(auth) == 0 || resolvedToken != "" {
-		printServerBanner(out, ln.Addr().String(), displayURL, resolvedToken, *isolateHosts)
+		printServerBanner(out, ln.Addr().String(), displayURL, resolvedToken, *peerHub && !*isolateHosts)
 	}
 	if len(auth) > 0 {
 		fmt.Fprintf(out, "Workspace relay %s · %d users · listening on %s\n", displayURL, len(auth), ln.Addr())
@@ -161,7 +167,7 @@ func runServer(args []string, out io.Writer) error {
 
 // printServerBanner prints the startup summary, including a loud warning when the relay is
 // reachable only over plain HTTP (local dxh refuses such relays unless told `insecure`).
-func printServerBanner(out io.Writer, listenAddr, displayURL, token string, isolateHosts bool) {
+func printServerBanner(out io.Writer, listenAddr, displayURL, token string, peerHubEnabled bool) {
 	fmt.Fprintf(out, "❯ DXH remote relay server v%s\n", strings.TrimPrefix(core.Version, "v"))
 	fmt.Fprintf(out, "  Listening : %s\n", listenAddr)
 	fmt.Fprintf(out, "  Public URL: %s\n", displayURL)
@@ -175,14 +181,14 @@ func printServerBanner(out io.Writer, listenAddr, displayURL, token string, isol
 	}
 	if token != "" {
 		fmt.Fprintf(out, "  Host code : %s\n", token)
-		if isolateHosts {
-			fmt.Fprintf(out, "  Peer hub  : disabled (--isolate-hosts · each machine stays isolated by its own QR)\n")
+		if peerHubEnabled {
+			fmt.Fprintf(out, "  Peer hub  : enabled (--peer-hub · hosts sharing this code can /peer and /fork)\n")
 		} else {
-			fmt.Fprintf(out, "  Peer hub  : enabled (hosts sharing this code auto-discover & tunnel /fork and /peer)\n")
+			fmt.Fprintf(out, "  Peer hub  : disabled (isolated by default · each machine protected by its own QR; pass --peer-hub to enable)\n")
 		}
 		fmt.Fprintf(out, "\nConfigure local dxh once, then run /remote-control:\n  /remote-server %s:%s%s\n", displayURL, token, insecureArg)
 	} else {
-		fmt.Fprintf(out, "  Host auth : open (use --host-token auto or <code> to enable peer hub & protect public relays)\n")
+		fmt.Fprintf(out, "  Host auth : open (use --host-token auto or <code> to gate public relays)\n")
 		fmt.Fprintf(out, "\nConfigure local dxh once, then run /remote-control:\n  /remote-server %s%s\n", displayURL, insecureArg)
 	}
 }
