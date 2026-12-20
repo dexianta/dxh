@@ -7685,8 +7685,10 @@ const mobileTheme = (() => {
     }
     const machine = machines.get(parsed.tunnelId);
     if (hosted && machine && (machine.relay !== parsed.origin || machine.secret !== parsed.secret)) {
-      showToast('This host belongs to your workspace. Scan its workspace code.');
-      return;
+      // User explicitly scanned/pasted a fresh single-host QR (e.g. moved to a new relay);
+      // drop the stale workspace entry for this tunnel so the new link pairs cleanly.
+      machines.delete(parsed.tunnelId);
+      saveWorkspace();
     }
     switchConnection(parsed.tunnelId, parsed.secret, parsed.origin);
     showToast('Connecting…');
@@ -7697,6 +7699,8 @@ const mobileTheme = (() => {
     if (!val) return false;
     const parsed = parseRemoteLink(val);
     if (parsed) {
+      stopQRScanner();
+      if (elQRStatus) elQRStatus.textContent = 'QR decoded — connecting…';
       // Frame decoding retries silently. Surface pairing failures separately.
       try {
         pairLink(parsed);
@@ -7715,24 +7719,31 @@ const mobileTheme = (() => {
   }
 
   function decodeSourceToQR(source, srcW, srcH) {
-    if (!srcW || !srcH) return '';
+    if (!srcW || !srcH || typeof window.jsQR !== 'function') return '';
     if (!qrCanvas) {
       qrCanvas = document.createElement('canvas');
       qrCtx = qrCanvas.getContext('2d', { willReadFrequently: true });
     }
-    const maxDim = 720;
-    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
-    const w = Math.max(1, Math.round(srcW * scale));
-    const h = Math.max(1, Math.round(srcH * scale));
-    if (qrCanvas.width !== w) qrCanvas.width = w;
-    if (qrCanvas.height !== h) qrCanvas.height = h;
-    qrCtx.drawImage(source, 0, 0, w, h);
-    const imgData = qrCtx.getImageData(0, 0, w, h);
-    if (typeof window.jsQR === 'function') {
+    const tryCrop = (sx, sy, sw, sh, maxDim) => {
+      const scale = Math.min(1, maxDim / Math.max(sw, sh));
+      const w = Math.max(1, Math.round(sw * scale));
+      const h = Math.max(1, Math.round(sh * scale));
+      if (qrCanvas.width !== w) qrCanvas.width = w;
+      if (qrCanvas.height !== h) qrCanvas.height = h;
+      qrCtx.drawImage(source, sx, sy, sw, sh, 0, 0, w, h);
+      const imgData = qrCtx.getImageData(0, 0, w, h);
       const res = window.jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
-      if (res && res.data) return res.data;
-    }
-    return '';
+      return (res && res.data) ? res.data : '';
+    };
+    // Pass 1: full frame up to 960px.
+    const full = tryCrop(0, 0, srcW, srcH, 960);
+    if (full) return full;
+    // Pass 2: high-res center crop (matches the reticle for dense terminal half-block QRs).
+    const cw = Math.round(srcW * 0.65);
+    const ch = Math.round(srcH * 0.65);
+    const sx = Math.round((srcW - cw) / 2);
+    const sy = Math.round((srcH - ch) / 2);
+    return tryCrop(sx, sy, cw, ch, 960);
   }
 
   async function scanQRFrameLoop() {

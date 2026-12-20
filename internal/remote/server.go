@@ -895,14 +895,16 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *
 
 	if tid != "" {
 		if existing, ok := s.tunnels[tid]; ok {
-			if existing.workspace != reg.workspaceScope || len(existing.reconnectSecret) != len(reg.ReconnectSecret) ||
+			if len(existing.reconnectSecret) != len(reg.ReconnectSecret) ||
 				subtle.ConstantTimeCompare([]byte(existing.reconnectSecret), []byte(reg.ReconnectSecret)) != 1 {
 				return nil, nil, "", errors.New("tunnel_id already in use")
 			}
-			// Reclaim existing tunnel cleanly.
+			// Reclaim existing tunnel cleanly (including when the same host switches between
+			// workspace-key and open-relay mode on this server).
 			if existing.hostCancel != nil {
 				existing.hostCancel()
 			}
+			existing.workspace = reg.workspaceScope
 			existing.snapshot = nil
 			existing.hostSendQ = sendQ
 			existing.hostCtx = hostCtx
