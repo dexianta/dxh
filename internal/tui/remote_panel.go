@@ -626,6 +626,11 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 		detail += " · ⚠ plain HTTP (insecure)"
 	}
 	_ = m.mgr.SaveSetting(remoteInsecureKey, insecureURL)
+	if m.mode == modeChat || m.mode == modeCatalog {
+		m.prevMode = m.mode
+	}
+	m.sidebarFocused = false
+	m.mode = modeRemote
 	if old := m.remoteAgent; old != nil {
 		if !old.Status().LocalMode && !remote.IsWorkspaceKey(prevToken) && !remote.IsWorkspaceKey(msg.token) && strings.TrimRight(prevServer, "/") != strings.TrimRight(targetURL, "/") {
 			// A relay move: the same link carries on at the new address. Tell connected phones
@@ -657,8 +662,8 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 		m.setToastFor("✓ Remote server saved: "+targetURL+detail+" — reconnecting…", 6*time.Second)
 		return m.startRemoteAgent(targetURL, msg.token, "")
 	}
-	m.setToastFor("✓ Remote server saved: "+targetURL+detail+" · run /remote-control", 6*time.Second)
-	return nil
+	m.setToastFor("✓ Remote server saved: "+targetURL+detail+" — connecting…", 6*time.Second)
+	return m.startRemoteAgent(targetURL, msg.token, "")
 }
 
 // parseServerSpec parses any of:

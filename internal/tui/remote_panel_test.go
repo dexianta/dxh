@@ -168,9 +168,13 @@ func TestRemoteSlashCommandAndPanelLifecycle(t *testing.T) {
 		}, nil
 	}
 	probeCmd = m.executeServerCommand("https://dxh.example.com:secret-tok")
+	defer m.stopRemoteAgent(false)
 	m.Update(probeCmd())
 	if !strings.Contains(m.toast, "✓ Remote server saved") || !strings.Contains(m.toast, "auth ok") {
 		t.Fatalf("expected clear success toast, got %q", m.toast)
+	}
+	if m.mode != modeRemote || m.remoteAgent == nil {
+		t.Fatalf("expected /remote-server to immediately connect and open QR panel (mode=%v agent=%v)", m.mode, m.remoteAgent != nil)
 	}
 	gotURL, gotTok := m.mgr.RemoteConfig()
 	if gotURL != "https://dxh.example.com" || gotTok != "secret-tok" {

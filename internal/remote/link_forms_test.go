@@ -50,7 +50,7 @@ func TestHostReRegisteringInTheOtherFormKeepsPhones(t *testing.T) {
 	register := func(secret string) {
 		t.Helper()
 		reg.ClientSecret = secret
-		if _, _, _, err := srv.registerHost(reg, "https://relay.example", newBoundedQueue(16, 1<<16), context.Background(), func() {}); err != nil {
+		if _, _, _, err := srv.registerHost(reg, "https://relay.example", "127.0.0.1", newBoundedQueue(16, 1<<16), context.Background(), func() {}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -204,7 +204,7 @@ func TestDeviceCapIsNotARevokedLink(t *testing.T) {
 	defer ts.Close()
 	raw := "s3cret-link"
 	reg := HostEnvelope{TunnelID: "tunnel-full", ClientSecret: DeriveRelayAuthToken(raw), ReconnectSecret: "reconnect-secret"}
-	if _, _, _, err := srv.registerHost(reg, ts.URL, newBoundedQueue(64, 1<<20), context.Background(), func() {}); err != nil {
+	if _, _, _, err := srv.registerHost(reg, ts.URL, "127.0.0.1", newBoundedQueue(64, 1<<20), context.Background(), func() {}); err != nil {
 		t.Fatal(err)
 	}
 	for i := range maxClientsPerTunnel {

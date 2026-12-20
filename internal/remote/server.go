@@ -27,8 +27,12 @@ import (
 var webFS embed.FS
 
 const (
-	maxTunnelsPerServer = 1024
-	maxClientsPerTunnel = 32
+	maxTunnelsPerServer         = 1024
+	maxClientsPerTunnel         = 32
+	defaultOpenMaxTunnelsPerIP  = 16
+	defaultOpenHostConnectBurst = 24
+	defaultOpenHostConnectRate  = 2.0 // tokens/sec per client IP on open relays
+	maxTrackedRateLimitIPs      = 1024
 
 	// maxPendingConns caps WebSocket connections that have upgraded but not yet authenticated
 	// (phones) or registered (hosts), so unauthenticated peers can't pile up goroutines/buffers.
@@ -82,6 +86,16 @@ type ServerConfig struct {
 	EnablePeerHub bool
 	// IsolateHosts disables Peer Hub even for per-user WorkspaceAuth namespaces.
 	IsolateHosts bool
+	// OpenRelay allows unauthenticated /ws/host connections in the isolated open scope
+	// (each host protected by its own E2E QR code) even when WorkspaceAuth is configured.
+	// Invalid non-empty tokens are still rejected with 401.
+	OpenRelay bool
+	// MaxTunnelsPerIP caps concurrent tunnels per client IP (defaults to 16 on open relays).
+	MaxTunnelsPerIP int
+	// HostConnectRatePerSec and HostConnectBurst rate-limit /ws/host upgrades per client IP
+	// (defaults to 2/sec burst 24 on open relays).
+	HostConnectRatePerSec float64
+	HostConnectBurst      int
 	// DisconnectGrace is how long a tunnel stays reserved for host reconnect after an unexpected drop.
 	// Defaults to 5 minutes.
 	DisconnectGrace time.Duration
@@ -129,6 +143,7 @@ type tunnel struct {
 	harnesses           []core.Harness
 	dxhVersion          string
 	shareBaseURL        string
+	ownerIP             string
 
 	hostSendQ     *boundedQueue
 	hostCtx       context.Context
@@ -155,6 +170,70 @@ type Server struct {
 	pendingUnknown chan struct{}
 	pendingHosts   chan struct{}
 	statusSem      chan struct{}
+	hostLimiter    *ipRateLimiter
+}
+
+type ipRateBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+type ipRateLimiter struct {
+	mu      sync.Mutex
+	rate    float64
+	burst   float64
+	buckets map[string]*ipRateBucket
+}
+
+func newIPRateLimiter(rate float64, burst int) *ipRateLimiter {
+	if rate <= 0 || burst <= 0 {
+		return nil
+	}
+	return &ipRateLimiter{
+		rate:    rate,
+		burst:   float64(burst),
+		buckets: make(map[string]*ipRateBucket),
+	}
+}
+
+func (l *ipRateLimiter) allow(ip string, now time.Time) bool {
+	if l == nil || ip == "" {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, ok := l.buckets[ip]
+	if !ok {
+		if len(l.buckets) >= maxTrackedRateLimitIPs {
+			cutoff := now.Add(-5 * time.Minute)
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range l.buckets {
+				if v.last.Before(cutoff) {
+					delete(l.buckets, k)
+					continue
+				}
+				if oldestKey == "" || v.last.Before(oldestTime) {
+					oldestKey, oldestTime = k, v.last
+				}
+			}
+			if len(l.buckets) >= maxTrackedRateLimitIPs && oldestKey != "" {
+				delete(l.buckets, oldestKey)
+			}
+		}
+		b = &ipRateBucket{tokens: l.burst, last: now}
+		l.buckets[ip] = b
+	}
+	elapsed := now.Sub(b.last).Seconds()
+	if elapsed > 0 {
+		b.tokens = min(l.burst, b.tokens+elapsed*l.rate)
+		b.last = now
+	}
+	if b.tokens < 1.0 {
+		return false
+	}
+	b.tokens -= 1.0
+	return true
 }
 
 // NewServer constructs a relay Server ready to mount on an http.Server or httptest.Server.
@@ -177,6 +256,17 @@ func NewServer(cfg ServerConfig) *Server {
 		pendingHosts:   make(chan struct{}, maxPendingConns),
 		statusSem:      make(chan struct{}, maxConcurrentStatusQueries),
 	}
+	rate := cfg.HostConnectRatePerSec
+	burst := cfg.HostConnectBurst
+	if s.isOpenRelay() {
+		if rate <= 0 {
+			rate = defaultOpenHostConnectRate
+		}
+		if burst <= 0 {
+			burst = defaultOpenHostConnectBurst
+		}
+	}
+	s.hostLimiter = newIPRateLimiter(rate, burst)
 	s.phoneAPI("GET", "/api/workspace", "Authorization, If-None-Match", s.handleWorkspace)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
@@ -320,7 +410,8 @@ func (s *Server) handleHostCheck(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"status":         "ok",
 		"version":        core.Version,
-		"auth_required":  s.hostAuthRequired(),
+		"auth_required":  s.hostAuthRequired() && !s.cfg.OpenRelay,
+		"open_relay":     s.isOpenRelay(),
 		"workspace":      scope != "",
 		"hmac_auth":      true,
 		"peer_hub":       peerHub,
@@ -428,6 +519,44 @@ func (s *Server) trustProxyHeaders(r *http.Request) bool {
 	return s.cfg.TrustProxyHeaders || isLoopbackRemoteAddr(r.RemoteAddr)
 }
 
+func (s *Server) clientIP(r *http.Request) string {
+	if s.trustProxyHeaders(r) {
+		if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+			if ip := net.ParseIP(cfIP); ip != nil {
+				return ip.String()
+			}
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			first := strings.TrimSpace(strings.Split(xff, ",")[0])
+			if ip := net.ParseIP(first); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	return host
+}
+
+func (s *Server) isOpenRelay() bool {
+	return s.cfg.OpenRelay || (s.cfg.HostToken == "" && len(s.cfg.WorkspaceAuth) == 0)
+}
+
+func (s *Server) maxTunnelsPerIP() int {
+	if s.cfg.MaxTunnelsPerIP > 0 {
+		return s.cfg.MaxTunnelsPerIP
+	}
+	if s.isOpenRelay() {
+		return defaultOpenMaxTunnelsPerIP
+	}
+	return 0
+}
+
 // pageCSP is the Content-Security-Policy for the phone page: only its own inline script, inline
 // styles (style attributes are used throughout), Google Fonts, and WebSockets to this origin.
 func (s *Server) pageCSP(r *http.Request) string {
@@ -519,12 +648,12 @@ func (s *Server) checkHostAuth(r *http.Request) bool {
 	}
 	got := bearerToken(r)
 	if got == "" {
-		return false
+		return s.cfg.OpenRelay
 	}
 	if s.cfg.WorkspaceAuth[got] != "" {
 		return true
 	}
-	if len(got) != len(s.cfg.HostToken) {
+	if s.cfg.HostToken == "" || len(got) != len(s.cfg.HostToken) {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.HostToken)) == 1
@@ -545,6 +674,11 @@ func acquirePending(pool chan struct{}) (release func(), ok bool) {
 func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	if !s.checkHostAuth(r) {
 		http.Error(w, "unauthorized host token", http.StatusUnauthorized)
+		return
+	}
+	ownerIP := s.clientIP(r)
+	if !s.hostLimiter.allow(ownerIP, time.Now()) {
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
 	release, ok := acquirePending(s.pendingHosts)
@@ -599,7 +733,7 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	baseURL := s.publicBaseURL(r)
 
 	reg.workspaceScope = s.cfg.WorkspaceAuth[bearerToken(r)]
-	t, reconnectedClients, bridgeSec, err := s.registerHost(reg, baseURL, sendQ, ctx, cancel)
+	t, reconnectedClients, bridgeSec, err := s.registerHost(reg, baseURL, ownerIP, sendQ, ctx, cancel)
 	if err != nil {
 		_ = writeWSJSON(ctx, conn, HostEnvelope{Type: "error", Error: err.Error()})
 		_ = conn.Close(websocket.StatusPolicyViolation, err.Error())
@@ -734,7 +868,7 @@ type reconnectedClient struct {
 	e2e bool
 }
 
-func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQueue, hostCtx context.Context, cancel context.CancelFunc) (*tunnel, []reconnectedClient, string, error) {
+func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *boundedQueue, hostCtx context.Context, cancel context.CancelFunc) (*tunnel, []reconnectedClient, string, error) {
 	tid := strings.TrimSpace(reg.TunnelID)
 	if tid != "" && !ValidTunnelID(tid) {
 		return nil, nil, "", errors.New("invalid tunnel_id (want 6-64 chars of A-Z a-z 0-9 _ -)")
@@ -778,6 +912,7 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 			existing.hostOnline = true
 			existing.hostOfflineAt = time.Time{}
 			existing.shareBaseURL = baseURL
+			existing.ownerIP = ownerIP
 			if reg.HostName != "" {
 				existing.hostName = reg.HostName
 			}
@@ -842,6 +977,17 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 	if len(s.tunnels) >= maxTunnelsPerServer {
 		return nil, nil, "", errors.New("server tunnel limit reached")
 	}
+	if maxPerIP := s.maxTunnelsPerIP(); maxPerIP > 0 && ownerIP != "" {
+		ipCount := 0
+		for _, existing := range s.tunnels {
+			if existing.ownerIP == ownerIP {
+				ipCount++
+			}
+		}
+		if ipCount >= maxPerIP {
+			return nil, nil, "", errors.New("per-IP tunnel limit reached")
+		}
+	}
 
 	t := &tunnel{
 		workspace:       reg.workspaceScope,
@@ -855,6 +1001,7 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL string, sendQ *boundedQu
 		harnesses:       sanitizeRelayHarnesses(reg.Harnesses),
 		dxhVersion:      reg.DXHVersion,
 		shareBaseURL:    baseURL,
+		ownerIP:         ownerIP,
 		hostSendQ:       sendQ,
 		hostCtx:         hostCtx,
 		hostCancel:      cancel,

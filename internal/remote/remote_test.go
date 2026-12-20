@@ -1374,6 +1374,120 @@ func TestHostTokenIsolatesHostsByDefaultAndPeerHubOptsIn(t *testing.T) {
 	}
 }
 
+func TestOpenRelayPerIPCapAndRateLimit(t *testing.T) {
+	srv := NewServer(ServerConfig{
+		OpenRelay:             true,
+		WorkspaceAuth:         map[string]string{"ws-host-tok": "ws-dir-tok"},
+		MaxTunnelsPerIP:       2,
+		HostConnectRatePerSec: 0.01,
+		HostConnectBurst:      4,
+	})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Bare /api/host/check succeeds with open_relay=true, auth_required=false, isolated_hosts=true.
+	resp, err := http.Get(ts.URL + "/api/host/check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on open relay host check, got %d", resp.StatusCode)
+	}
+	var payload struct {
+		AuthRequired  bool `json:"auth_required"`
+		OpenRelay     bool `json:"open_relay"`
+		PeerHub       bool `json:"peer_hub"`
+		IsolatedHosts bool `json:"isolated_hosts"`
+		Workspace     bool `json:"workspace"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.AuthRequired || !payload.OpenRelay || payload.PeerHub || !payload.IsolatedHosts || payload.Workspace {
+		t.Fatalf("unexpected open relay check payload: %+v", payload)
+	}
+
+	// 2. Wrong non-empty token is still rejected with 401; valid workspace token succeeds.
+	badReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/host/check", nil)
+	badReq.Header.Set("Authorization", "Bearer wrong-token")
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on wrong token in OpenRelay+WorkspaceAuth mode, got %d", badResp.StatusCode)
+	}
+
+	// 3. Per-IP tunnel cap (2 per CF-Connecting-IP): 2 from 203.0.113.10 succeed, 3rd fails, 198.51.100.20 succeeds.
+	dialAndRegister := func(cfIP string) (*websocket.Conn, HostEnvelope, int, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/host"
+		hdr := http.Header{}
+		hdr.Set("CF-Connecting-IP", cfIP)
+		c, hresp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr})
+		status := 0
+		if hresp != nil {
+			status = hresp.StatusCode
+		}
+		if err != nil {
+			return nil, HostEnvelope{}, status, err
+		}
+		if err := writeWSJSON(ctx, c, HostEnvelope{Type: "register", HostName: "host-" + cfIP}); err != nil {
+			c.CloseNow()
+			return nil, HostEnvelope{}, status, err
+		}
+		_, raw, err := c.Read(ctx)
+		if err != nil {
+			c.CloseNow()
+			return nil, HostEnvelope{}, status, err
+		}
+		var env HostEnvelope
+		_ = json.Unmarshal(raw, &env)
+		return c, env, status, nil
+	}
+
+	c1, env1, _, err := dialAndRegister("203.0.113.10")
+	if err != nil || env1.Type != "registered" {
+		t.Fatalf("first tunnel failed: env=%+v err=%v", env1, err)
+	}
+	defer c1.CloseNow()
+
+	c2, env2, _, err := dialAndRegister("203.0.113.10")
+	if err != nil || env2.Type != "registered" {
+		t.Fatalf("second tunnel failed: env=%+v err=%v", env2, err)
+	}
+	defer c2.CloseNow()
+
+	c3, env3, _, err := dialAndRegister("203.0.113.10")
+	if c3 != nil {
+		defer c3.CloseNow()
+	}
+	if err == nil && env3.Type == "registered" {
+		t.Fatalf("expected 3rd tunnel from same IP to be rejected by per-IP cap")
+	}
+	if env3.Type == "error" && !strings.Contains(env3.Error, "per-IP tunnel limit") {
+		t.Fatalf("unexpected error on 3rd tunnel: %+v", env3)
+	}
+
+	// Different IP succeeds cleanly.
+	cOther, envOther, _, err := dialAndRegister("198.51.100.20")
+	if err != nil || envOther.Type != "registered" {
+		t.Fatalf("tunnel from different IP should succeed: env=%+v err=%v", envOther, err)
+	}
+	defer cOther.CloseNow()
+
+	// 4. Rate limiter (burst=4 on 203.0.113.10): 3 attempts used, 4th allowed, 5th returns 429.
+	_, _, _, _ = dialAndRegister("203.0.113.10") // consumes 4th burst token
+	_, _, code, err := dialAndRegister("203.0.113.10")
+	if err == nil || code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 Too Many Requests after exhausting burst, got code=%d err=%v", code, err)
+	}
+}
+
 func TestRemoteCreateTaskPromptsAndCreatesMissingFolder(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	ts := httptest.NewServer(srv.Handler())
@@ -1544,7 +1658,7 @@ func TestHostsStatusAPIAndMobileHostUI(t *testing.T) {
 		ClientSecret:    DeriveRelayAuthToken(onlineSecret),
 		ReconnectSecret: "reconn-1",
 		HostName:        "dexians-Mac-Mini.local",
-	}, ts.URL, q1, ctx1, c1)
+	}, ts.URL, "127.0.0.1", q1, ctx1, c1)
 	if err != nil {
 		t.Fatalf("register online host: %v", err)
 	}
@@ -1557,7 +1671,7 @@ func TestHostsStatusAPIAndMobileHostUI(t *testing.T) {
 		ClientSecret:    DeriveRelayAuthToken(offlineSecret),
 		ReconnectSecret: "reconn-2",
 		HostName:        "macbook-pro.local",
-	}, ts.URL, q2, ctx2, c2)
+	}, ts.URL, "127.0.0.1", q2, ctx2, c2)
 	if err != nil {
 		t.Fatalf("register offline host: %v", err)
 	}
