@@ -519,6 +519,10 @@ type Model struct {
 	findMatchIdx     int
 	findTotalMatches int
 
+	// Pending browser SSO login state (/remote-server <url> via Cloudflare Access)
+	remoteLogin    *remoteLoginState
+	remoteLoginSeq uint64
+
 	// Cached git branch + dirty status per directory (async, non-blocking)
 	gitCache map[string]gitStatusInfo
 
@@ -916,6 +920,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case remoteServerProbeMsg:
 		return m, m.handleRemoteServerProbe(msg)
+
+	case remoteBrowserLoginStartedMsg:
+		return m, m.handleRemoteBrowserLoginStarted(msg)
+
+	case remoteBrowserLoginPollMsg:
+		return m, m.handleRemoteBrowserLoginPoll(msg)
 
 	case remoteRelayMovedMsg:
 		return m, m.handleRemoteRelayMoved(msg)

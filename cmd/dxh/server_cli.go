@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -28,6 +29,10 @@ func runServer(args []string, out io.Writer) error {
 	}
 	defPublic := strings.TrimSpace(os.Getenv("DXH_SERVER_PUBLIC_URL"))
 	defToken := strings.TrimSpace(os.Getenv("DXH_SERVER_HOST_TOKEN"))
+	defCFTeam := strings.TrimSpace(os.Getenv("DXH_CF_ACCESS_TEAM"))
+	defCFAud := strings.TrimSpace(os.Getenv("DXH_CF_ACCESS_AUD"))
+	defAccounts := strings.TrimSpace(os.Getenv("DXH_ACCOUNTS_FILE"))
+	defAuthAllow := strings.TrimSpace(os.Getenv("DXH_AUTH_ALLOW"))
 	defTrustProxy := func() bool {
 		v := strings.ToLower(strings.TrimSpace(os.Getenv("DXH_SERVER_TRUST_PROXY")))
 		return v == "1" || v == "true" || v == "yes" || v == "on"
@@ -38,6 +43,10 @@ func runServer(args []string, out io.Writer) error {
 	workspaces := fs.String("workspace-file", "", "Workspace verifier file, one entry per user")
 	newWorkspace := fs.Bool("new-workspace", false, "Append a user to --workspace-file, print the personal setup key and exit")
 	hostToken := fs.String("host-token", defToken, "Optional host auth code (pass 'auto' to generate one; env: DXH_SERVER_HOST_TOKEN)")
+	cfTeam := fs.String("cf-access-team", defCFTeam, "Cloudflare Access team domain for Google/SSO browser login (env: DXH_CF_ACCESS_TEAM)")
+	cfAud := fs.String("cf-access-aud", defCFAud, "Cloudflare Access application AUD tag for browser login (env: DXH_CF_ACCESS_AUD)")
+	accountsFile := fs.String("accounts-file", defAccounts, "0600 JSON file storing email -> workspace key for browser login (env: DXH_ACCOUNTS_FILE)")
+	authAllow := fs.String("auth-allow", defAuthAllow, "Optional comma-separated email/@domain allowlist for browser login (env: DXH_AUTH_ALLOW)")
 	trustProxy := fs.Bool("trust-proxy", defTrustProxy, "Trust X-Forwarded-Host/Proto headers from a reverse proxy (env: DXH_SERVER_TRUST_PROXY)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -103,10 +112,32 @@ func runServer(args []string, out io.Writer) error {
 		resolvedToken = tok
 	}
 
+	var cfCfg *remote.CFAccessConfig
+	if strings.TrimSpace(*cfTeam) != "" || strings.TrimSpace(*cfAud) != "" {
+		acctPath := strings.TrimSpace(*accountsFile)
+		if acctPath == "" && *workspaces != "" {
+			acctPath = filepath.Join(filepath.Dir(*workspaces), "accounts.json")
+		}
+		if acctPath == "" {
+			return fmt.Errorf("--accounts-file (or --workspace-file) is required when using --cf-access-team")
+		}
+		cfg := remote.CFAccessConfig{
+			TeamDomain:   strings.TrimSpace(*cfTeam),
+			Audience:     strings.TrimSpace(*cfAud),
+			AccountsFile: acctPath,
+			AllowedRules: remote.ParseAllowedAuthRules(*authAllow),
+		}
+		if err := remote.ValidateCFAccessConfig(cfg); err != nil {
+			return fmt.Errorf("cloudflare access config: %w", err)
+		}
+		cfCfg = &cfg
+	}
+
 	srv := remote.NewServer(remote.ServerConfig{
 		PublicURL:         *publicURL,
 		HostToken:         resolvedToken,
 		WorkspaceAuth:     auth,
+		CFAccess:          cfCfg,
 		TrustProxyHeaders: *trustProxy,
 	})
 	defer srv.Close()
@@ -122,11 +153,19 @@ func runServer(args []string, out io.Writer) error {
 	if displayURL == "" {
 		displayURL = "http://" + ln.Addr().String()
 	}
-	if len(auth) == 0 || resolvedToken != "" {
+	if (len(auth) == 0 && cfCfg == nil) || resolvedToken != "" {
 		printServerBanner(out, ln.Addr().String(), displayURL, resolvedToken)
 	}
-	if len(auth) > 0 {
-		fmt.Fprintf(out, "Workspace relay %s · %d users · listening on %s\n", displayURL, len(auth), ln.Addr())
+	if len(auth) > 0 || cfCfg != nil {
+		fmt.Fprintf(out, "Workspace relay %s · %d users · listening on %s\n", displayURL, srv.WorkspaceUserCount(), ln.Addr())
+	}
+	if cfCfg != nil {
+		allowDesc := "any verified user"
+		if len(cfCfg.AllowedRules) > 0 {
+			allowDesc = strings.Join(cfCfg.AllowedRules, ", ")
+		}
+		fmt.Fprintf(out, "Browser SSO : Cloudflare Access (%s · allow: %s)\n", cfCfg.TeamDomain, allowDesc)
+		fmt.Fprintf(out, "Login flow  : /remote-server %s\n", displayURL)
 	}
 	fmt.Fprintf(out, "\nPress Ctrl+C to stop.\n")
 

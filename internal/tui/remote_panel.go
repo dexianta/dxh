@@ -56,8 +56,36 @@ type remoteServerProbeMsg struct {
 	err           error
 }
 
-// remoteServerProber is overridable in tests.
-var remoteServerProber = remote.ProbeServer
+// remoteServerProber, remoteBrowserLoginStarter, remoteBrowserLoginPoller, and remoteBrowserOpener
+// are overridable in tests.
+var (
+	remoteServerProber        = remote.ProbeServer
+	remoteBrowserLoginStarter = remote.StartBrowserLogin
+	remoteBrowserLoginPoller  = remote.PollBrowserLogin
+	remoteBrowserOpener       = func(u string) error { _, err := openLinkTarget(u); return err }
+)
+
+type remoteLoginState struct {
+	seq           uint64
+	serverURL     string
+	allowInsecure bool
+	session       remote.BrowserLoginSession
+	errCount      int
+}
+
+type remoteBrowserLoginStartedMsg struct {
+	seq           uint64
+	serverURL     string
+	allowInsecure bool
+	session       remote.BrowserLoginSession
+	err           error
+}
+
+type remoteBrowserLoginPollMsg struct {
+	seq uint64
+	res remote.BrowserLoginPollResult
+	err error
+}
 
 func (m *Model) waitForRemoteStatusCmd(seq uint64, ch chan remote.AgentStatus) tea.Cmd {
 	if ch == nil {
@@ -587,6 +615,10 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 		targetURL = msg.serverURL
 	}
 
+	if msg.saveOnSuccess && msg.token == "" && msg.res.BrowserLogin {
+		return m.startBrowserLoginCmd(targetURL, msg.allowInsecure)
+	}
+
 	var meta []string
 	if msg.res.Version != "" {
 		v := msg.res.Version
@@ -758,18 +790,176 @@ func (m *Model) savedRemoteServerLink() string {
 	return serverURL + "#" + token
 }
 
+func (m *Model) startBrowserLoginCmd(serverURL string, allowInsecure bool) tea.Cmd {
+	m.remoteLoginSeq++
+	seq := m.remoteLoginSeq
+	starter := remoteBrowserLoginStarter
+	m.setToastFor("Starting browser sign-in for "+serverURL+"…", 6*time.Second)
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		sess, err := starter(ctx, serverURL, allowInsecure)
+		return remoteBrowserLoginStartedMsg{
+			seq:           seq,
+			serverURL:     serverURL,
+			allowInsecure: allowInsecure,
+			session:       sess,
+			err:           err,
+		}
+	}
+}
+
+func (m *Model) scheduleBrowserLoginPollCmd(st *remoteLoginState) tea.Cmd {
+	if st == nil {
+		return nil
+	}
+	seq := st.seq
+	serverURL := st.serverURL
+	devCode := st.session.DeviceCode
+	allowInsecure := st.allowInsecure
+	interval := time.Duration(max(1, st.session.Interval)) * time.Second
+	poller := remoteBrowserLoginPoller
+	return tea.Tick(interval, func(time.Time) tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		res, err := poller(ctx, serverURL, devCode, allowInsecure)
+		return remoteBrowserLoginPollMsg{seq: seq, res: res, err: err}
+	})
+}
+
+func (m *Model) handleRemoteBrowserLoginStarted(msg remoteBrowserLoginStartedMsg) tea.Cmd {
+	if msg.seq != m.remoteLoginSeq {
+		return nil
+	}
+	if msg.err != nil {
+		m.setErrorToast("Sign-in failed for " + msg.serverURL + ": " + msg.err.Error())
+		return nil
+	}
+	st := &remoteLoginState{
+		seq:           msg.seq,
+		serverURL:     msg.serverURL,
+		allowInsecure: msg.allowInsecure,
+		session:       msg.session,
+	}
+	m.remoteLogin = st
+	if m.mode == modeChat || m.mode == modeCatalog {
+		m.prevMode = m.mode
+	}
+	m.sidebarFocused = false
+	m.mode = modeRemoteServer
+
+	opener := remoteBrowserOpener
+	verifyURL := msg.session.VerifyURL
+	openCmd := func() tea.Msg {
+		if opener != nil && verifyURL != "" {
+			_ = opener(verifyURL)
+		}
+		return nil
+	}
+	m.setToastFor("Opened browser sign-in · confirm code "+msg.session.UserCode, 8*time.Second)
+	return tea.Batch(openCmd, m.scheduleBrowserLoginPollCmd(st))
+}
+
+func (m *Model) handleRemoteBrowserLoginPoll(msg remoteBrowserLoginPollMsg) tea.Cmd {
+	st := m.remoteLogin
+	if st == nil || st.seq != msg.seq {
+		return nil
+	}
+	if msg.err != nil {
+		st.errCount++
+		if st.errCount >= 6 {
+			m.remoteLogin = nil
+			m.remoteLoginSeq++
+			if m.mode == modeRemoteServer {
+				m.closeRemotePanel()
+			}
+			m.setErrorToast("Sign-in lost connection: " + msg.err.Error())
+			return nil
+		}
+		return m.scheduleBrowserLoginPollCmd(st)
+	}
+	st.errCount = 0
+
+	switch msg.res.Status {
+	case "pending":
+		return m.scheduleBrowserLoginPollCmd(st)
+	case "expired":
+		m.remoteLogin = nil
+		m.remoteLoginSeq++
+		if m.mode == modeRemoteServer {
+			m.closeRemotePanel()
+		}
+		m.setErrorToast("Sign-in expired — run /remote-server " + st.serverURL + " again")
+		return nil
+	case "approved":
+		key := strings.TrimSpace(msg.res.WorkspaceKey)
+		email := strings.TrimSpace(msg.res.Email)
+		serverURL := st.serverURL
+		allowInsecure := st.allowInsecure
+		m.remoteLogin = nil
+		m.remoteLoginSeq++
+		if m.mode == modeRemoteServer {
+			m.closeRemotePanel()
+		}
+		if key == "" {
+			m.setErrorToast("Sign-in approved but relay returned no workspace key")
+			return nil
+		}
+		if err := m.mgr.SetRemoteConfig(serverURL, key); err != nil {
+			m.setErrorToast("Signed in, but failed to save config: " + err.Error())
+			return nil
+		}
+		insecureURL := ""
+		if allowInsecure {
+			insecureURL = serverURL
+		}
+		_ = m.mgr.SaveSetting(remoteInsecureKey, insecureURL)
+		who := serverURL
+		if email != "" {
+			who = email + " · " + serverURL
+		}
+		m.setToastFor("✓ Signed in as "+who+" — connecting…", 6*time.Second)
+		return m.startRemoteAgent(serverURL, key, "")
+	default:
+		return m.scheduleBrowserLoginPollCmd(st)
+	}
+}
+
 func (m *Model) updateRemoteServer(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
 		return m.requestQuit("Ctrl+C")
 	case "esc", "q":
+		if m.remoteLogin != nil {
+			m.remoteLogin = nil
+			m.remoteLoginSeq++
+			m.setToast("Cancelled browser sign-in")
+		}
 		m.closeRemotePanel()
+	case "o":
+		if m.remoteLogin != nil && m.remoteLogin.session.VerifyURL != "" {
+			u := m.remoteLogin.session.VerifyURL
+			opener := remoteBrowserOpener
+			m.setToast("Opening sign-in page in browser…")
+			return m, func() tea.Msg {
+				if opener != nil {
+					_ = opener(u)
+				}
+				return nil
+			}
+		}
 	case "c":
-		if link := m.savedRemoteServerLink(); link != "" {
+		link := m.savedRemoteServerLink()
+		toastMsg := "Copied relay link to clipboard"
+		if m.remoteLogin != nil && m.remoteLogin.session.VerifyURL != "" {
+			link = m.remoteLogin.session.VerifyURL
+			toastMsg = "Copied sign-in URL to clipboard"
+		}
+		if link != "" {
 			if err := clipboardWriter(link); err != nil {
 				m.setErrorToast("Copy failed: " + err.Error())
 			} else {
-				m.setToast("Copied relay link to clipboard")
+				m.setToast(toastMsg)
 			}
 		}
 	}
@@ -777,6 +967,17 @@ func (m *Model) updateRemoteServer(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) renderInlineRemoteServerPanel(width int) []string {
+	if st := m.remoteLogin; st != nil {
+		spin := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
+		lines := []string{
+			"  " + styleDrawerTitle.Render("Sign in to "+st.serverURL),
+			"  " + styleMuted.Render("Code: ") + styleBold.Render(st.session.UserCode) + "  " + styleRunBadge.Render(spin+" Waiting for browser approval…"),
+		}
+		for _, line := range wrapPlain(st.session.VerifyURL, max(5, width-4)) {
+			lines = append(lines, "  "+styleLink.Render(line))
+		}
+		return append(lines, "  "+styleDim.Render("o open browser · c copy URL · Esc cancel"))
+	}
 	lines := []string{"  " + styleDrawerTitle.Render("Saved Relay Link")}
 	for _, line := range wrapPlain(m.savedRemoteServerLink(), max(5, width-4)) {
 		lines = append(lines, "  "+styleCodeText.Render(line))

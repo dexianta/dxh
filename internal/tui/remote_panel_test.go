@@ -239,3 +239,113 @@ func TestWorkspaceLinkScope(t *testing.T) {
 		t.Fatal("limited copy granted workspace access")
 	}
 }
+
+func TestRemoteServerBrowserLoginFlow(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	m := NewModel(mgr)
+	m.width = 100
+	m.height = 30
+	m.mode = modeChat
+	defer func() {
+		if m.remoteAgent != nil {
+			m.remoteAgent.Stop()
+		}
+	}()
+
+	origProber := remoteServerProber
+	origStarter := remoteBrowserLoginStarter
+	origPoller := remoteBrowserLoginPoller
+	origOpener := remoteBrowserOpener
+	defer func() {
+		remoteServerProber = origProber
+		remoteBrowserLoginStarter = origStarter
+		remoteBrowserLoginPoller = origPoller
+		remoteBrowserOpener = origOpener
+	}()
+
+	wsKey, _, err := remote.NewWorkspaceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var openedURL string
+	remoteBrowserOpener = func(u string) error { openedURL = u; return nil }
+	remoteServerProber = func(ctx context.Context, serverURL, hostToken string, _ bool) (remote.ProbeResult, error) {
+		return remote.ProbeResult{
+			ServerURL:    serverURL,
+			Version:      "0.2.122",
+			AuthRequired: true,
+			BrowserLogin: true,
+		}, nil
+	}
+	remoteBrowserLoginStarter = func(ctx context.Context, serverURL string, _ bool) (remote.BrowserLoginSession, error) {
+		return remote.BrowserLoginSession{
+			ServerURL:  serverURL,
+			DeviceCode: "dev-secret-1",
+			UserCode:   "K7M2-9P4Q",
+			VerifyURL:  serverURL + "/auth/login?code=K7M2-9P4Q",
+			ExpiresIn:  300,
+			Interval:   1,
+		}, nil
+	}
+	remoteBrowserLoginPoller = func(ctx context.Context, serverURL, deviceCode string, _ bool) (remote.BrowserLoginPollResult, error) {
+		return remote.BrowserLoginPollResult{Status: "pending"}, nil
+	}
+
+	// 1. `/remote-server dxh.fdry.dev` probes -> detects browser login -> starts device login.
+	probeCmd := m.executeServerCommand("dxh.fdry.dev")
+	if probeCmd == nil {
+		t.Fatal("expected probe cmd for /remote-server dxh.fdry.dev")
+	}
+	_, startCmd := m.Update(probeCmd())
+	if startCmd == nil {
+		t.Fatal("expected StartBrowserLogin cmd after BrowserLogin probe result")
+	}
+	_, batchCmd := m.Update(startCmd())
+	if batchCmd == nil || m.mode != modeRemoteServer || m.remoteLogin == nil {
+		t.Fatalf("expected modeRemoteServer with pending login, got mode=%v login=%+v", m.mode, m.remoteLogin)
+	}
+	// Run the open-browser sub-command from the batch if present, or verify panel UI.
+	view := stripANSI(m.View())
+	if !strings.Contains(view, "K7M2-9P4Q") || !strings.Contains(view, "https://dxh.fdry.dev/auth/login?code=K7M2-9P4Q") {
+		t.Fatalf("expected code and verify URL in inline login panel:\n%s", view)
+	}
+	// Pressing 'o' opens browser URL cleanly.
+	_, oCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'o'}})
+	if oCmd != nil {
+		oCmd()
+	}
+	if openedURL != "https://dxh.fdry.dev/auth/login?code=K7M2-9P4Q" {
+		t.Fatalf("expected browser opened to verify URL, got %q", openedURL)
+	}
+
+	// 2. Delivering an approved poll saves the workspace key, closes panel, and starts connecting.
+	seq := m.remoteLogin.seq
+	m.Update(remoteBrowserLoginPollMsg{
+		seq: seq,
+		res: remote.BrowserLoginPollResult{
+			Status:       "approved",
+			Email:        "dexian@causalfoundry.ai",
+			WorkspaceKey: wsKey,
+		},
+	})
+	if m.remoteLogin != nil || m.mode == modeRemoteServer {
+		t.Fatalf("expected login cleared and panel closed after approval, got mode=%v login=%+v", m.mode, m.remoteLogin)
+	}
+	gotURL, gotTok := m.mgr.RemoteConfig()
+	if gotURL != "https://dxh.fdry.dev" || gotTok != wsKey {
+		t.Fatalf("expected saved workspace config, got (%q, %q)", gotURL, gotTok)
+	}
+	if !strings.Contains(m.toast, "dexian@causalfoundry.ai") {
+		t.Fatalf("expected signed-in toast with email, got %q", m.toast)
+	}
+}
