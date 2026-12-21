@@ -1755,6 +1755,8 @@ func TestHostsStatusAPIAndMobileHostUI(t *testing.T) {
 		`id="pwaVersionDrawer"`,
 		`id="pwaVersionMenu"`,
 		`PWA_VERSION`,
+		`acquireVoiceWakeLock`,
+		`navigator.wakeLock`,
 	} {
 		if !strings.Contains(html, needle) {
 			t.Fatalf("expected mobile UI index.html to contain %q", needle)
