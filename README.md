@@ -67,7 +67,7 @@ make install
 ## Unified Session Catalog
 
 <p align="center">
-  <img src="docs/images/catalog.png" alt="Session Catalog with project tabs and a preview of the selected session" width="100%">
+  <img src="docs/images/catalog.png" alt="Session Catalog with project tabs, unread/working/sub-agent groups, and live session peek" width="100%">
 </p>
 
 - **Inbox groups.** `WORKING` sorts alphabetically (with pinned sessions first) so streaming rows stay in place; `▲ NEEDS YOU`, `● UNREAD`, `RECENT`, and `SUB-AGENTS` sort newest-first (with pinned sessions first in `UNREAD` and `RECENT`). `▲ NEEDS YOU` lists approvals, questions, and unseen failures. Opening a session clears unread status. A question stays open until you reply, the session moves on, or you dismiss it with `Space`.
@@ -101,7 +101,7 @@ For an endpoint with authentication, paste its API key in the form. dxh saves it
 ## Chat, Side Sub-Agents & Workflow
 
 <p align="center">
-  <img src="docs/images/chat.png" alt="dxh chat with grouped tool output and the floating session panel" width="100%">
+  <img src="docs/images/chat.png" alt="dxh chat with left-margin gutter marginalia, inline side sub-agent, ambient /pixel black hole scene, and floating Notes panel" width="100%">
 </p>
 
 - **Chat view.** Follow streamed replies and tool progress inside full-turn bracket rails. File reads and edits are grouped, with details available through `/expand`. On wide terminals (`≥ 150` cols), a left margin gutter shows per-turn marginalia (turn index & time, edited filenames, test/build/commit/error badges, harness switches, context %, and duration). While you scroll a long turn, when it was asked stays at the top of the gutter and its elapsed time at the bottom.
@@ -126,7 +126,7 @@ Run `/remote` (or `/remote dxh.example.com` to configure a relay and open the QR
 - **Full mobile workflow.** Clean Markdown replies, scrollable GFM tables, tap-to-copy syntax-colored file links, an expandable running bar to inspect active sub-agents, background tasks, and steps, dismissible sticky question bar, `/` slash command palette + `?` quick help sheet, queued `Send now`, Notes & Parked sheet, scroll-up pinning, photo attachments with draft previews, six themes (`/theme`, [preview](docs/images/mobile-themes.png)), in-app high-res QR scanner (`/scan`, offline `jsQR` + photo fallback), PWA version badge, and **`Reload app`** in the top-right `⋯` menu.
 
 <p align="center">
-  <img src="docs/images/remote-mobile.png" alt="Mobile views for chat, a permission prompt, and the folder list" width="100%">
+  <img src="docs/images/remote-mobile.png" alt="Mobile PWA views showing live chat with one-tap approvals, expandable sub-agent dock with live voice waveform, and multi-host drawer with long-press triage" width="100%">
 </p>
 
 The phone link grants access to your dxh host and survives `/reload`, `/update`, and restarts — if remote control was on, dxh reconnects with the same link and notifies you when a phone connects. Press `r` in the remote panel (or `/remote rotate`) to replace the link, or run `/remote off` to revoke it.
