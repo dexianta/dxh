@@ -424,7 +424,7 @@ func icePaceReport() string {
 		if cols == 184 {
 			an = proseAnchor(cols, 2, 40)
 		}
-		for _, sc := range []Scene{SceneIcefish, SceneRain} {
+		for _, sc := range []Scene{SceneIcefish, SceneSnow} {
 			for _, mode := range []string{"idle", "typing", "enter"} {
 				var mo Motion
 				for range 200 {
@@ -502,7 +502,7 @@ func TestIcefishClutterBudget(t *testing.T) {
 	}{{184, 44, proseAnchor(184, 2, 40)}, {120, 40, CenteredAnchor(120, 40)}, {184, 44, iceLeftAnchor(184, 44)},
 		{150, 44, proseAnchor(150, 2, 40)}, {140, 40, CenteredAnchor(140, 40)}, {160, 44, CenteredAnchor(160, 44)},
 		{240, 60, proseAnchor(240, 2, 56)}} {
-		rain := iceRestLit(SceneRain, sz.cols, sz.rows, sz.an, 0)
+		rain := iceRestLit(SceneSnow, sz.cols, sz.rows, sz.an, 0)
 		for _, seed := range varietySeeds {
 			got := iceRestLit(SceneIcefish, sz.cols, sz.rows, sz.an, seed)
 			if got >= 2*rain {

@@ -43,18 +43,8 @@ func proseAnchor(width, top, bottom int) spaceAnchor {
 func drawSpaceSceneForTest(c *dotCanvas, sc Scene, an spaceAnchor, pos, vel float64, ev int) {
 	st := ambientState{pos: pos, drift: 30, vel: vel, event: ev, eventPos: pos}
 	switch sc {
-	case SceneEuropa:
-		drawEuropaField(c, an, st)
 	case SceneHole:
 		drawBlackHoleField(c, an, st)
-	case SceneQuasar:
-		drawQuasarField(c, an, st)
-	case SceneSupernova:
-		drawSupernovaField(c, an, st, nil)
-	case SceneNeon:
-		drawNeonField(c, an, st)
-	case SceneRain:
-		drawRainField(c, an, st)
 	case SceneShore:
 		drawShoreField(c, an, st)
 	case ScenePond:
@@ -63,46 +53,21 @@ func drawSpaceSceneForTest(c *dotCanvas, sc Scene, an spaceAnchor, pos, vel floa
 		drawEmbersField(c, an, st)
 	case SceneIcefish:
 		drawIcefishField(c, an, st)
-	case SceneRocket:
-		drawRocketField(c, an, st)
-	case SceneCurrents:
-		drawCurrentsField(c, an, st)
 	case SceneAurora:
 		drawAuroraField(c, an, st)
 	case SceneFireflies:
 		drawFirefliesField(c, an, st)
-	case SceneStarlings:
-		drawStarlingsField(c, an, st, nil)
 	case SceneSnow:
 		drawSnowField(c, an, st)
-	case SceneGalaxy:
-		drawGalaxyField(c, an, st)
-	case ScenePulsar:
-		drawPulsarField(c, an, st)
-	case SceneBinary:
-		drawBinaryField(c, an, st)
-	case SceneComet:
-		drawCometField(c, an, st)
-	case SceneSaturn:
-		drawSaturnField(c, an, st)
-	case SceneJupiter:
-		drawJupiterField(c, an, st, nil, 0)
-	case SceneEarth:
-		drawEarthField(c, an, st)
-	case SceneNebula:
-		drawNebulaField(c, an, st, nil, 0)
-	case SceneCollision:
-		drawCollisionField(c, an, st)
-	case SceneTransit:
-		drawTransitField(c, an, st)
-	case SceneDNA, SceneNeuron, SceneMitosis, ScenePhysarum, SceneTuring, SceneAnts, SceneAbyss,
-		SceneChromatin, SceneOrbital,
-		SceneAntenna, SceneLorenz, SceneMandelbrot, SceneChirp,
-		SceneJulia, SceneApollonian, ScenePenrose, ScenePrimes, SceneSunflower, SceneFourier, SceneZeta, SceneHopf, SceneTesseract:
+	case SceneVending:
+		drawVendingField(c, an, st)
+	case SceneTrain:
+		drawTrainField(c, an, st)
+	case SceneAbyss:
 		var bio bioScenes
 		bio.of(sc).draw(c, an, st, 0)
 	default:
-		drawWarpField(c, pos, vel, ev)
+		drawBlackHoleField(c, an, st)
 	}
 }
 
@@ -128,18 +93,7 @@ func TestPreviewPNG(t *testing.T) {
 		t.Fatal(err)
 	}
 	Warm()
-	// Warp: rest, cruise and flat out, as full-width strips.
-	var warps []*image.RGBA
-	for _, v := range []float64{0, 1.8, 2.5, 3.2} {
-		wc := newDotCanvas(200, 80)
-		drawWarpField(wc, 900, v, 0)
-		warps = append(warps, canvasPNG(wc))
-	}
-	writePNG(t, dir+"/pixel_warp.png", stack(warps, gap, false))
 	for _, sc := range Scenes() {
-		if sc == SceneWarp {
-			continue
-		}
 		var shots []*image.RGBA
 		for _, st := range []struct {
 			pos, vel float64
@@ -221,46 +175,37 @@ func canvasPNG(c *dotCanvas) *image.RGBA {
 	return img
 }
 
-// The warp stars are points at rest and streaks at speed; typing faster stretches them.
-func TestWarpPointStarsAtRestStreaksAtSpeed(t *testing.T) {
-	if cruisePace := 2.0; warpIdleDrift > cruisePace*0.1 {
-		t.Fatalf("idle drift (%.2f dots/tick) should be under a tenth of a cruising pace", warpIdleDrift)
-	}
-	idle, cruise := newDotCanvas(300, 120), newDotCanvas(300, 120)
-	drawWarpField(idle, 500, 0, 0)
-	drawWarpField(cruise, 500, 2, 0)
-	if litDots(idle)*2 > litDots(cruise) {
-		t.Fatalf("expected point stars while holding (idle=%d cruise=%d dots)", litDots(idle), litDots(cruise))
-	}
-	streak := func(vel float64) int {
-		c := newDotCanvas(200, 120)
-		drawWarpField(c, 500, vel, 0)
-		return litDots(c)
-	}
-	if slow, fast := streak(0.6), streak(3); fast <= slow {
-		t.Fatalf("expected longer streaks at higher speed (slow=%d fast=%d)", slow, fast)
-	}
+// dnaCropCells cuts a canvasPNG image down to terminal columns [c0, c1) and rows [r0, r1).
+func dnaCropCells(img *image.RGBA, c0, c1, r0, r1 int) *image.RGBA {
+	r := image.Rect(c0*8, r0*16, c1*8, r1*16).Intersect(img.Bounds())
+	out := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	draw.Draw(out, out.Bounds(), img, r.Min, draw.Src)
+	return out
 }
 
-// Hyperspace (and its tunnel strips) only kicks in flat out, or for a warp jump.
-func TestHyperspaceKicksInOnlyAtHighSpeed(t *testing.T) {
-	if b := Boost(1.5, 0); b != 0 {
-		t.Fatalf("expected no hyperspace at a normal pace, boost=%.2f", b)
+// dnaUpscale enlarges an image by n, for judging detail.
+func dnaUpscale(img *image.RGBA, n int) *image.RGBA {
+	b := img.Bounds()
+	out := image.NewRGBA(image.Rect(0, 0, b.Dx()*n, b.Dy()*n))
+	for y := 0; y < b.Dy()*n; y++ {
+		for x := 0; x < b.Dx()*n; x++ {
+			out.Set(x, y, img.At(b.Min.X+x/n, b.Min.Y+y/n))
+		}
 	}
-	if b := Boost(MaxVel, 0); b < 0.99 {
-		t.Fatalf("expected full hyperspace flat out, boost=%.2f", b)
+	return out
+}
+
+// dnaGrid lays frames out per rows of n.
+func dnaGrid(imgs []*image.RGBA, n int) *image.RGBA {
+	var rows []*image.RGBA
+	for i := 0; i < len(imgs); i += n {
+		row := append([]*image.RGBA(nil), imgs[i:min(i+n, len(imgs))]...)
+		for len(row) < n {
+			row = append(row, image.NewRGBA(imgs[0].Bounds()))
+		}
+		rows = append(rows, stack(row, 6, true))
 	}
-	if b := Boost(0, pixelEventTicks/2); b < 0.5 {
-		t.Fatalf("expected a warp jump to punch into hyperspace, boost=%.2f", b)
-	}
-	dots := func(vel float64) int {
-		c := newDotCanvas(300, 120)
-		drawHyperspaceStrips(c, 150, 60, 300*0.17, 2.3, Boost(vel, 0))
-		return litDots(c)
-	}
-	if slow, fast := dots(1.5), dots(MaxVel); slow != 0 || fast < 100 {
-		t.Fatalf("expected strips only at high speed (slow=%d fast=%d)", slow, fast)
-	}
+	return stack(rows, 0, false)
 }
 
 // The throttle: keys build speed up to the cap, it coasts to a full stop, position freezes
@@ -342,14 +287,9 @@ func TestMotionFrameAndReadout(t *testing.T) {
 		if lit < 40 {
 			t.Fatalf("%s: only %d lit cells", sc, lit)
 		}
-		if Drifts(sc) && sc != SceneWarp && mo.Readout(sc, blips) == "" {
+		if Drifts(sc) && mo.Readout(sc, blips) == "" {
 			t.Fatalf("%s: empty readout", sc)
 		}
-	}
-	mo := Motion{}
-	mo.Send(ScenePulsar, true)
-	if got := mo.Readout(ScenePulsar, nil); got != "glitch!" {
-		t.Fatalf("pulsar on Enter: got %q", got)
 	}
 }
 
@@ -443,7 +383,7 @@ func TestScenesSurviveALongRunningClock(t *testing.T) {
 		if lit < 40 {
 			t.Fatalf("%s: only %d lit cells on a long-running clock", sc, lit)
 		}
-		if Drifts(sc) && sc != SceneWarp {
+		if Drifts(sc) {
 			if got := mo.Readout(sc, nil); got == "" || strings.Contains(got, "NaN") || strings.Contains(got, "Inf") {
 				t.Fatalf("%s: readout %q on a long-running clock", sc, got)
 			}

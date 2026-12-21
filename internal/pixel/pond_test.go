@@ -32,7 +32,7 @@ func TestPondStrips(t *testing.T) {
 		return cellsPNG(cells, cols, rows)
 	}
 	pair := func(a, b *Motion) *image.RGBA {
-		return stack([]*image.RGBA{shot(a, ScenePond), shot(b, SceneRain)}, 4, true)
+		return stack([]*image.RGBA{shot(a, ScenePond), shot(b, SceneSnow)}, 4, true)
 	}
 	warm := func(mo *Motion) {
 		for range 200 {
@@ -51,7 +51,7 @@ func TestPondStrips(t *testing.T) {
 			if k > 0 {
 				for range 4 {
 					s.Advance(ScenePond, true, pondFrameAt)
-					r.Advance(SceneRain, true, pondFrameAt)
+					r.Advance(SceneSnow, true, pondFrameAt)
 				}
 			}
 			pairs = append(pairs, pair(&s, &r))
@@ -76,9 +76,9 @@ func TestPondStrips(t *testing.T) {
 					r.Key(false)
 				}
 				s.Step(ScenePond, true)
-				r.Step(SceneRain, true)
+				r.Step(SceneSnow, true)
 			}
-			fmt.Fprintf(&notes, " %q/%q", s.Readout(ScenePond, nil), r.Readout(SceneRain, nil))
+			fmt.Fprintf(&notes, " %q/%q", s.Readout(ScenePond, nil), r.Readout(SceneSnow, nil))
 			pairs = append(pairs, pair(&s, &r))
 		}
 		notes.WriteString("\n")
@@ -90,14 +90,14 @@ func TestPondStrips(t *testing.T) {
 		warm(&s)
 		warm(&r)
 		s.Send(ScenePond, true)
-		r.Send(SceneRain, true)
+		r.Send(SceneSnow, true)
 		var ss, rs []*image.RGBA
 		var gs []*image.Paletted
 		for range 49 {
 			ss = append(ss, shot(&s, ScenePond))
-			rs = append(rs, shot(&r, SceneRain))
+			rs = append(rs, shot(&r, SceneSnow))
 			s.Advance(ScenePond, true, pondFrameAt)
-			r.Advance(SceneRain, true, pondFrameAt)
+			r.Advance(SceneSnow, true, pondFrameAt)
 		}
 		for _, im := range ss {
 			gs = append(gs, pondPaletted(im))
@@ -138,9 +138,9 @@ func TestPondStrips(t *testing.T) {
 		warm(&s)
 		warm(&r)
 		var frames []*image.RGBA
-		for _, sc := range []Scene{ScenePond, SceneRain} {
+		for _, sc := range []Scene{ScenePond, SceneSnow} {
 			mo := &s
-			if sc == SceneRain {
+			if sc == SceneSnow {
 				mo = &r
 			}
 			cells, _ := mo.Frame(sc, tc, tr, ta, nil)
@@ -218,7 +218,7 @@ func pondPaceReport() string {
 		if cols == 184 {
 			an = proseAnchor(cols, 2, 40)
 		}
-		for _, sc := range []Scene{ScenePond, SceneRain} {
+		for _, sc := range []Scene{ScenePond, SceneSnow} {
 			for _, mode := range []string{"idle", "typing", "enter"} {
 				var mo Motion
 				for range 200 {

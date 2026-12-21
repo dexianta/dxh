@@ -1,10 +1,10 @@
 // pixel.js — dxh's /pixel scenes on a <canvas>, as braille-style dots (2×4 per cell).
 //
 //   import { mount } from './pixel.js';
-//   const px = mount(canvas, { scene: 'saturn' });
+//   const px = mount(canvas, { scene: 'train' });
 //   px.key();          // a keystroke: speeds the scene up
-//   px.send();         // Enter: the scene's event (a supernova, a comet strike, …)
-//   px.setScene('nebula');
+//   px.send();         // Enter: the scene's event (a burst of speed, a drink bought, …)
+//   px.setScene('vending');
 //   px.destroy();
 //
 // mount returns at once; calls made before pixel.wasm has loaded are applied when it has
@@ -18,10 +18,16 @@ const TICK_MS = 120;
 const WAKE_MS = 4000; // reduced motion: how long a key/send keeps the scene moving
 const DEFAULT_WASM = new URL('./pixel.wasm', import.meta.url);
 
+/** Today as days since 1 January 1970 in the visitor's own calendar (some weather changes daily). */
+const localDay = () => {
+  const d = new Date();
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
+};
+
 /**
  * @param {HTMLCanvasElement} canvas  sized by CSS; the grid fills it
  * @param {object} [opts]
- * @param {string} [opts.scene='warp']           initial scene name
+ * @param {string} [opts.scene='blackhole']      initial scene name
  * @param {string|URL} [opts.wasmUrl]            pixel.wasm (default: next to pixel.js)
  * @param {string} [opts.accent='#79C0FF']       colour of the "hero" dots
  * @param {number|function} [opts.cell=8]        cell width in CSS px (height is 2×), or
@@ -34,7 +40,7 @@ const DEFAULT_WASM = new URL('./pixel.wasm', import.meta.url);
  */
 export function mount(canvas, opts = {}) {
   const o = {
-    scene: 'warp', wasmUrl: DEFAULT_WASM, accent: '#79C0FF', cell: 8,
+    scene: 'blackhole', wasmUrl: DEFAULT_WASM, accent: '#79C0FF', cell: 8,
     background: null, listen: false, prewarm: false, onFrame: null, ...opts,
   };
   const ctx = canvas.getContext('2d');
@@ -159,6 +165,7 @@ export function mount(canvas, opts = {}) {
     layout();
     e.start(scene, cols, rows);
     e.seed((Math.random() * 0x100000000) >>> 0 || 1); // each visit differs in small details
+    e.day(localDay());
     scene = e.scene;
     engine = e;
     for (const fn of queued) fn();
@@ -189,6 +196,7 @@ export function mount(canvas, opts = {}) {
       if (engine) {
         if (!engine.setScene(name)) return false;
         engine.seed((Math.random() * 0x100000000) >>> 0 || 1);
+        engine.day(localDay());
         scene = name;
         dirty = true;
         return true;

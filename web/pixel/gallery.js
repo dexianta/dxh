@@ -1,5 +1,5 @@
 // The /pixel gallery: every scene full-screen, with a picker, the scene's HUD and deep links
-// (#saturn or ?scene=saturn). Typing feeds the throttle, Enter or a click/tap fires the
+// (#train or ?scene=train). Typing feeds the throttle, Enter or a click/tap fires the
 // scene's event, ← → switch scenes; on touch screens a drag is the throttle.
 import { mount } from './pixel.js';
 
@@ -11,7 +11,7 @@ const wanted = () =>
   (new URLSearchParams(location.search).get('scene') || decodeURIComponent(location.hash.slice(1)) || '').toLowerCase();
 
 const px = mount(canvas, {
-  scene: wanted() || 'warp',
+  scene: wanted() || 'blackhole',
   cell: (w) => Math.min(9, Math.max(5, Math.round(w / 170))),
   prewarm: true,
   onFrame({ caption, figure }) {

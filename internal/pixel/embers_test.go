@@ -33,7 +33,7 @@ func TestEmbersStrips(t *testing.T) {
 		return cellsPNG(cells, cols, rows)
 	}
 	pair := func(a, b *Motion) *image.RGBA {
-		return stack([]*image.RGBA{shot(a, SceneEmbers), shot(b, SceneRain)}, 4, true)
+		return stack([]*image.RGBA{shot(a, SceneEmbers), shot(b, SceneSnow)}, 4, true)
 	}
 	warm := func(mo *Motion) {
 		for range 200 {
@@ -52,7 +52,7 @@ func TestEmbersStrips(t *testing.T) {
 			if k > 0 {
 				for range 10 {
 					s.Advance(SceneEmbers, true, emberFrameAt)
-					r.Advance(SceneRain, true, emberFrameAt)
+					r.Advance(SceneSnow, true, emberFrameAt)
 				}
 			}
 			pairs = append(pairs, pair(&s, &r))
@@ -77,9 +77,9 @@ func TestEmbersStrips(t *testing.T) {
 					r.Key(false)
 				}
 				s.Step(SceneEmbers, true)
-				r.Step(SceneRain, true)
+				r.Step(SceneSnow, true)
 			}
-			fmt.Fprintf(&notes, " %q/%q", s.Readout(SceneEmbers, nil), r.Readout(SceneRain, nil))
+			fmt.Fprintf(&notes, " %q/%q", s.Readout(SceneEmbers, nil), r.Readout(SceneSnow, nil))
 			pairs = append(pairs, pair(&s, &r))
 		}
 		notes.WriteString("\n")
@@ -91,14 +91,14 @@ func TestEmbersStrips(t *testing.T) {
 		warm(&s)
 		warm(&r)
 		s.Send(SceneEmbers, true)
-		r.Send(SceneRain, true)
+		r.Send(SceneSnow, true)
 		var ss, rs []*image.RGBA
 		var gs []*image.Paletted
 		for range 56 {
 			ss = append(ss, shot(&s, SceneEmbers))
-			rs = append(rs, shot(&r, SceneRain))
+			rs = append(rs, shot(&r, SceneSnow))
 			s.Advance(SceneEmbers, true, emberFrameAt)
-			r.Advance(SceneRain, true, emberFrameAt)
+			r.Advance(SceneSnow, true, emberFrameAt)
 		}
 		for _, im := range ss {
 			gs = append(gs, emberPaletted(im))
@@ -139,9 +139,9 @@ func TestEmbersStrips(t *testing.T) {
 		warm(&s)
 		warm(&r)
 		var frames []*image.RGBA
-		for _, sc := range []Scene{SceneEmbers, SceneRain} {
+		for _, sc := range []Scene{SceneEmbers, SceneSnow} {
 			mo := &s
-			if sc == SceneRain {
+			if sc == SceneSnow {
 				mo = &r
 			}
 			cells, _ := mo.Frame(sc, tc, tr, ta, nil)
@@ -215,7 +215,7 @@ func emberPaceReport() string {
 		if cols == 184 {
 			an = proseAnchor(cols, 2, 40)
 		}
-		for _, sc := range []Scene{SceneEmbers, SceneRain, SceneRocket} {
+		for _, sc := range []Scene{SceneEmbers, SceneSnow, ScenePond} {
 			for _, mode := range []string{"idle", "typing", "enter"} {
 				var mo Motion
 				for range 200 {

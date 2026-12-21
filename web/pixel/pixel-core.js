@@ -116,7 +116,7 @@ export class Engine {
     return this.scenes.findIndex((s) => s.name === name);
   }
 
-  /** Starts a scene (warp if unknown) on a cols×rows grid with a fresh clock. */
+  /** Starts a scene (the first if unknown) on a cols×rows grid with a fresh clock. */
   start(name, cols, rows) {
     const i = Math.max(0, this.indexOf(name));
     this.ex.start(i, cols, rows);
@@ -143,6 +143,9 @@ export class Engine {
   /** Picks the small details that vary between showings (0, the default, is the classic
    * scene); call after start. A no-op on an older pixel.wasm without the export. */
   seed(n) { this.ex.seed?.(n >>> 0); }
+  /** The visitor's calendar day (days since 1 January 1970, local), for scenes whose weather
+   * changes daily; call after start. A no-op on an older pixel.wasm without the export. */
+  day(n) { this.ex.day?.(n | 0); }
   key(edit = false) { this.ex.key(edit ? 1 : 0); }
   send() { this.ex.send(); }
   step() { this.ex.step(); }

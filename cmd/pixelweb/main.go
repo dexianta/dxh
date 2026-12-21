@@ -25,7 +25,7 @@ const abiVersion = 2 // 2: frame cells grew to 4 bytes (two-byte materials)
 
 var (
 	scenes     = pixel.Scenes()
-	scene      = pixel.SceneWarp
+	scene      = pixel.DefaultScene
 	mo         pixel.Motion
 	cols, rows int
 	cells      []byte
@@ -83,9 +83,6 @@ func setScene(i int32) {
 	}
 	scene = scenes[i]
 	mo.Reset()
-	if scene == pixel.SceneCollision {
-		pixel.Warm()
-	}
 }
 
 //go:wasmexport resize
@@ -102,6 +99,12 @@ func warm() { pixel.Warm() }
 //
 //go:wasmexport seed
 func seed(s uint32) { mo.Seed = s }
+
+// day sets the visitor's calendar day (days since 1 January 1970, local), for scenes whose
+// weather changes daily; call it after start. 0, the default, is the classic day.
+//
+//go:wasmexport day
+func day(n int32) { mo.Day = int(n) }
 
 // key feeds the throttle for one keystroke (edit != 0: a deletion).
 //

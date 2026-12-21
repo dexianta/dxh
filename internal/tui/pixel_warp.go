@@ -40,6 +40,7 @@ type warpCacheKey struct {
 	harness    core.Harness
 	theme      string
 	mono       bool
+	day        int // the calendar day, for weather that changes daily
 }
 
 type warpRenderCache struct {
@@ -104,11 +105,12 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 	if pixel.Animated(m.pixelScene) {
 		extra = uint64(m.pix.Tick) // flashes, shocks and impacts animate in real time
 	}
+	m.pix.Day = pixel.DayNumber(m.currentNow())
 	key := warpCacheKey{
 		scene: m.pixelScene, anchor: an,
 		cols: cols, rows: rows, pos: m.pix.Pos, vel: m.pix.Vel, event: m.pix.Event,
 		drift: m.pix.DriftFor(m.pixelScene), extra: extra, seed: m.pix.Seed,
-		harness: snap.Task.ActiveHarness, theme: ActiveThemeID(), mono: m.pixelMono,
+		harness: snap.Task.ActiveHarness, theme: ActiveThemeID(), mono: m.pixelMono, day: m.pix.Day,
 	}
 	if m.warpCache.ok && m.warpCache.key == key {
 		return m.warpCache.cells
@@ -364,6 +366,7 @@ func (m *Model) warpHUD() string {
 	case m.pixelHovered:
 		return title.Render(name) + dim.Render(" · click ↻ "+string(pixel.Next(m.pixelScene)))
 	}
+	m.pix.Day = pixel.DayNumber(m.currentNow())
 	caption, figure := m.pix.Status(m.pixelScene, nil)
 	if figure != "" {
 		figure = " · " + figure

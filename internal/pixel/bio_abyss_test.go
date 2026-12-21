@@ -229,7 +229,7 @@ func TestAbyssDeterministicAndOnlyWhenShown(t *testing.T) {
 	}
 	now := a.bio.abyss.now
 	a.Step(SceneAbyss, false)
-	a.Step(SceneWarp, true)
+	a.Step(SceneHole, true)
 	if a.bio.abyss.now != now {
 		t.Fatalf("the jellies should hold still while another scene (or none) is shown")
 	}

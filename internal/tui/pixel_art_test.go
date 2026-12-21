@@ -130,8 +130,8 @@ func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
 	skipPixelInShort(t)
 	m, task := newPixelTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
-	if m.pixelScene != pixel.SceneWarp {
-		t.Fatalf("expected default scene warp, got %q", m.pixelScene)
+	if m.pixelScene != pixel.DefaultScene {
+		t.Fatalf("expected default scene %q, got %q", pixel.DefaultScene, m.pixelScene)
 	}
 	_ = m.View()
 	if !pixelShown(m) {
@@ -156,7 +156,7 @@ func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
 	if !m.pixelHovered {
 		t.Fatalf("expected hover state over the pixel HUD")
 	}
-	if view := stripANSI(m.View()); !strings.Contains(view, "click ↻ "+string(pixel.Next(pixel.SceneWarp))) {
+	if view := stripANSI(m.View()); !strings.Contains(view, "click ↻ "+string(pixel.Next(pixel.DefaultScene))) {
 		t.Fatalf("expected hover hint in the HUD:\n%s", view)
 	}
 	m.updateMouseHover(10, cy)
@@ -164,11 +164,11 @@ func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
 		t.Fatalf("expected no hover away from the pixel HUD")
 	}
 
-	// Clicking the HUD cycles warp → europa.
+	// Clicking the HUD cycles default → next.
 	_ = m.View()
 	click(m, cx, cy)
-	if m.pixelScene != pixel.Next(pixel.SceneWarp) {
-		t.Fatalf("expected click to cycle warp → %s, got %q", pixel.Next(pixel.SceneWarp), m.pixelScene)
+	if m.pixelScene != pixel.Next(pixel.DefaultScene) {
+		t.Fatalf("expected click to cycle %s → %s, got %q", pixel.DefaultScene, pixel.Next(pixel.DefaultScene), m.pixelScene)
 	}
 
 	// /pixel off hides and persists; scene choice persists too.
@@ -178,23 +178,23 @@ func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
 	if !m.pixelArtOff || pixelShown(m) {
 		t.Fatalf("expected /pixel off to hide the scene")
 	}
-	if again := NewModel(m.mgr); !again.pixelArtOff || again.pixelScene != pixel.Next(pixel.SceneWarp) {
+	if again := NewModel(m.mgr); !again.pixelArtOff || again.pixelScene != pixel.Next(pixel.DefaultScene) {
 		t.Fatalf("expected off + scene to persist, got off=%v scene=%q", again.pixelArtOff, again.pixelScene)
 	}
-	m.executeSlashCommand(snap, "pixel", "galaxy")
-	if m.pixelArtOff || m.pixelScene != pixel.SceneGalaxy {
-		t.Fatalf("expected /pixel galaxy to enable galaxy, got off=%v scene=%q", m.pixelArtOff, m.pixelScene)
+	m.executeSlashCommand(snap, "pixel", "pond")
+	if m.pixelArtOff || m.pixelScene != pixel.ScenePond {
+		t.Fatalf("expected /pixel pond to enable pond, got off=%v scene=%q", m.pixelArtOff, m.pixelScene)
 	}
-	if again := NewModel(m.mgr); again.pixelArtOff || again.pixelScene != pixel.SceneGalaxy {
-		t.Fatalf("expected on + galaxy to persist, got off=%v scene=%q", again.pixelArtOff, again.pixelScene)
+	if again := NewModel(m.mgr); again.pixelArtOff || again.pixelScene != pixel.ScenePond {
+		t.Fatalf("expected on + pond to persist, got off=%v scene=%q", again.pixelArtOff, again.pixelScene)
 	}
-	// Retired Gen-1 / life scenes fall back cleanly to warp when loaded from disk, and are rejected as /pixel args.
-	for _, retired := range []string{"journey", "runner", "boat", "plane", "train", "factory", "life"} {
-		if got := pixel.Parse(retired); got != pixel.SceneWarp {
-			t.Fatalf("retired scene %q should fall back to warp, got %q", retired, got)
+	// Retired scenes fall back cleanly to DefaultScene when loaded from disk, and are rejected as /pixel args.
+	for _, retired := range []string{"journey", "runner", "boat", "plane", "factory", "life", "warp", "galaxy", "neon"} {
+		if got := pixel.Parse(retired); got != pixel.DefaultScene {
+			t.Fatalf("retired scene %q should fall back to %q, got %q", retired, pixel.DefaultScene, got)
 		}
 		m.executeSlashCommand(snap, "pixel", retired)
-		if m.pixelScene != pixel.SceneGalaxy || m.pixelArtOff {
+		if m.pixelScene != pixel.ScenePond || m.pixelArtOff {
 			t.Fatalf("retired /pixel %q must not change active state", retired)
 		}
 	}
@@ -203,7 +203,7 @@ func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
 func TestPixelSceneCycleCoversEveryScene(t *testing.T) {
 	skipPixelInShort(t)
 	seen := map[pixel.Scene]bool{}
-	s := pixel.SceneWarp
+	s := pixel.DefaultScene
 	for i := 0; i < len(pixel.Scenes()); i++ {
 		seen[s] = true
 		if got := pixel.Parse(string(s)); got != s {
@@ -214,8 +214,8 @@ func TestPixelSceneCycleCoversEveryScene(t *testing.T) {
 		}
 		s = pixel.Next(s)
 	}
-	if s != pixel.SceneWarp || len(seen) != len(pixel.Scenes()) {
-		t.Fatalf("cycle should visit all %d scenes and return to warp, visited %d ending at %q", len(pixel.Scenes()), len(seen), s)
+	if s != pixel.DefaultScene || len(seen) != len(pixel.Scenes()) {
+		t.Fatalf("cycle should visit all %d scenes and return to %s, visited %d ending at %q", len(pixel.Scenes()), pixel.DefaultScene, len(seen), s)
 	}
 }
 
@@ -252,8 +252,8 @@ func TestSlashTabShowsDetailedInfoAndSubcommands(t *testing.T) {
 	assertLayoutFits(t, "slash arg dropdown", m.View(), 120, 30)
 	for _, want := range []string{
 		"[on|off|color|mono|trivia|<scene>]",
-		"warp",
-		"europa",
+		"blackhole",
+		"embers",
 		"Your typing powers the scene",
 	} {
 		if !strings.Contains(view, want) {
@@ -261,13 +261,13 @@ func TestSlashTabShowsDetailedInfoAndSubcommands(t *testing.T) {
 		}
 	}
 
-	// Filter subcommands by typing "ga" -> narrows to "galaxy", then Enter executes "/pixel galaxy"!
-	for _, r := range "ga" {
+	// Filter subcommands by typing "po" -> narrows to "pond", then Enter executes "/pixel pond"!
+	for _, r := range "po" {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.pixelScene != pixel.SceneGalaxy {
-		t.Fatalf("expected Enter on filtered '/pixel ga' to switch scene to galaxy, got %q", m.pixelScene)
+	if m.pixelScene != pixel.ScenePond {
+		t.Fatalf("expected Enter on filtered '/pixel po' to switch scene to pond, got %q", m.pixelScene)
 	}
 	if len(m.inputRunes) != 0 {
 		t.Fatalf("expected composer cleared after Enter, got %q", string(m.inputRunes))
@@ -312,7 +312,7 @@ func TestPixelColorAndMonoPersistAndDiffer(t *testing.T) {
 		return seen
 	}
 	an := pixel.NewAnchor(150, 76, 84, 8, 144, 8, 144)
-	for _, sc := range []pixel.Scene{pixel.SceneNeon, pixel.SceneAurora, pixel.SceneEuropa, pixel.SceneHole, pixel.SceneGalaxy} {
+	for _, sc := range []pixel.Scene{pixel.SceneHole, pixel.SceneEmbers, pixel.SceneIcefish, pixel.SceneAurora, pixel.SceneAbyss, pixel.SceneVending, pixel.SceneTrain} {
 		mo := pixel.Motion{Pos: 300, Vel: 2, Drift: 30}
 		cells, _ := mo.Frame(sc, 120, 36, an, nil)
 		col := distinct(colorPalette(colorCodex), cells)
@@ -450,23 +450,9 @@ func checkSpaceSceneFrame(t *testing.T, scene pixel.Scene, w, h int) {
 			t.Fatalf("%s %dx%d: expected a starfield, found %d stars", scene, sz.w, sz.h, stars)
 		}
 		hudText := warp[m.pixelStripTopY]
-		hudOK := strings.Contains(hudText, "✦ "+pixel.Title(scene)) || (scene == pixel.SceneWarp && strings.Contains(hudText, "✦ hyperspace"))
+		hudOK := strings.Contains(hudText, "✦ "+pixel.Title(scene))
 		if !pixelShown(m) || !hudOK {
 			t.Fatalf("%s %dx%d: expected the HUD in the bottom-right corner", scene, sz.w, sz.h)
-		}
-		// The band between the prose and the Sessions box is open sky too (not "between words").
-		if scene == pixel.SceneWarp && sz.w >= 160 && m.sidebarEndY >= m.sidebarTopY {
-			upper := 0
-			for y := m.sidebarTopY; y <= m.tipEndY && y < len(warp); y++ {
-				for x, r := range []rune(warp[y]) {
-					if isBrailleRune(r) && x < m.sidebarX-1 && x > 100 {
-						upper++
-					}
-				}
-			}
-			if upper == 0 {
-				t.Fatalf("%dx%d: expected stars beside the Sessions box / tip card", sz.w, sz.h)
-			}
 		}
 	}
 }
@@ -476,7 +462,7 @@ func TestPixelWarpSpeedFollowsTypingAndFreezesAtRest(t *testing.T) {
 	m, task := newPixelTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
 	snap, _ := m.mgr.Snapshot(task.ID)
-	m.executeSlashCommand(snap, "pixel", "warp")
+	m.executeSlashCommand(snap, "pixel", "blackhole")
 	m.toast = ""
 
 	// Holding: no new frame between ticks, distance doesn't grow, but the stars keep a very
@@ -600,41 +586,28 @@ func TestPixelWarpHUDClickCyclesAndDockKeepsSky(t *testing.T) {
 	m, task := newPixelTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
 	snap, _ := m.mgr.Snapshot(task.ID)
-	m.executeSlashCommand(snap, "pixel", "warp")
+	m.executeSlashCommand(snap, "pixel", "blackhole")
 	m.pix.Pos, m.pix.Vel = 300, 1.5
 	_ = m.View()
 	if !pixelShown(m) {
-		t.Fatalf("expected a clickable warp HUD")
+		t.Fatalf("expected a clickable pixel HUD")
 	}
 	// The dock (below the composer) must not blank the sky.
 	m.dockTopY, m.dockEndY = 36, 37
 	if !strings.ContainsFunc(stripANSI(m.composeWarp(m.viewChat())), isBrailleRune) {
-		t.Fatalf("expected the starfield to stay while the dock is visible")
+		t.Fatalf("expected the scene to stay while the dock is visible")
 	}
 	m.dockTopY, m.dockEndY = 0, -1
 	_ = m.View()
 	click(m, m.pixelStripX+1, m.pixelStripTopY)
-	if want := pixel.Next(pixel.SceneWarp); m.pixelScene != want {
-		t.Fatalf("expected a HUD click to cycle warp → %s, got %q", want, m.pixelScene)
+	if want := pixel.Next(pixel.SceneHole); m.pixelScene != want {
+		t.Fatalf("expected a HUD click to cycle blackhole → %s, got %q", want, m.pixelScene)
 	}
 }
 
-func TestPixelOrbitAliasLandsOnEuropa(t *testing.T) {
-	if got := pixel.Parse("orbit"); got != pixel.SceneEuropa {
-		t.Fatalf("a saved \"orbit\" scene should land on europa, got %q", got)
-	}
-}
-
-func TestPixelWarpHyperspaceKicksInOnlyAtHighSpeed(t *testing.T) {
-	skipPixelInShort(t)
-	m, _ := newPixelTestModel(t)
-	m.pixelScene, m.pix.Vel = pixel.SceneWarp, pixel.MaxVel
-	if hud := stripANSI(m.warpHUD()); !strings.Contains(hud, "hyperspace") {
-		t.Fatalf("expected the HUD to say hyperspace flat out, got %q", hud)
-	}
-	m.pix.Vel = 1.2
-	if hud := stripANSI(m.warpHUD()); !strings.Contains(hud, "✦ warp") {
-		t.Fatalf("expected the HUD to say warp at cruise, got %q", hud)
+func TestPixelCampfireAliasLandsOnEmbers(t *testing.T) {
+	if got := pixel.Parse("campfire"); got != pixel.SceneEmbers {
+		t.Fatalf("a saved \"campfire\" scene should land on embers, got %q", got)
 	}
 }
 
@@ -695,38 +668,38 @@ func TestPixelAmbientScenesDriftWhenIdleAndRespondToTyping(t *testing.T) {
 func TestPixelDropdownLivePreview(t *testing.T) {
 	skipPixelInShort(t)
 	m, _ := newPixelTestModel(t)
-	m.pixelScene = pixel.SceneWarp
+	m.pixelScene = pixel.DefaultScene
 	m.pixelArtOff = true // even when pixel art is off, browsing /pixel options previews live!
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 42})
 
-	// 1. Filtering to "europa" previews the full-chat scene above without mutating saved state.
-	m.inputRunes = []rune("/pixel eur")
+	// 1. Filtering to "embers" previews the full-chat scene above without mutating saved state.
+	m.inputRunes = []rune("/pixel emb")
 	m.inputPos = len(m.inputRunes)
 	m.slashCursor = 0
 	m.slashHidden = false
-	vEuropa := m.View()
-	assertLayoutFits(t, "pixel-preview-europa-160x42", vEuropa, 160, 42)
-	plainEuropa := stripANSI(vEuropa)
-	if !strings.ContainsFunc(plainEuropa, isBrailleRune) {
-		t.Fatalf("expected live braille preview of europa above composer")
+	vEmbers := m.View()
+	assertLayoutFits(t, "pixel-preview-embers-160x42", vEmbers, 160, 42)
+	plainEmbers := stripANSI(vEmbers)
+	if !strings.ContainsFunc(plainEmbers, isBrailleRune) {
+		t.Fatalf("expected live braille preview of embers above composer")
 	}
-	if !strings.Contains(plainEuropa, "preview · Enter to keep") {
-		t.Fatalf("expected preview HUD indicator while picking /pixel europa")
+	if !strings.Contains(plainEmbers, "preview · Enter to keep") {
+		t.Fatalf("expected preview HUD indicator while picking /pixel embers")
 	}
-	if m.pixelScene != pixel.SceneWarp || !m.pixelArtOff || m.pixelPreviewing {
+	if m.pixelScene != pixel.DefaultScene || !m.pixelArtOff || m.pixelPreviewing {
 		t.Fatalf("preview must not mutate saved pixel state (scene=%q off=%v previewing=%v)", m.pixelScene, m.pixelArtOff, m.pixelPreviewing)
 	}
 
 	// 2. Preview also works cleanly on narrower terminals (100x34).
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 34})
-	m.inputRunes = []rune("/pixel ga")
+	m.inputRunes = []rune("/pixel po")
 	m.inputPos = len(m.inputRunes)
 	m.slashCursor = 0
-	vGalaxyNarrow := m.View()
-	assertLayoutFits(t, "pixel-preview-galaxy-100x34", vGalaxyNarrow, 100, 34)
-	plainGalaxyNarrow := stripANSI(vGalaxyNarrow)
-	if !strings.ContainsFunc(plainGalaxyNarrow, isBrailleRune) || !strings.Contains(plainGalaxyNarrow, "preview · Enter to keep") {
-		t.Fatalf("expected live preview above composer on narrow terminal:\n%s", plainGalaxyNarrow)
+	vPondNarrow := m.View()
+	assertLayoutFits(t, "pixel-preview-pond-100x34", vPondNarrow, 100, 34)
+	plainPondNarrow := stripANSI(vPondNarrow)
+	if !strings.ContainsFunc(plainPondNarrow, isBrailleRune) || !strings.Contains(plainPondNarrow, "preview · Enter to keep") {
+		t.Fatalf("expected live preview above composer on narrow terminal:\n%s", plainPondNarrow)
 	}
 
 	// 3. Pressing Esc closes the dropdown and immediately reverts to saved pixelArtOff=true.
@@ -735,7 +708,7 @@ func TestPixelDropdownLivePreview(t *testing.T) {
 	if strings.Contains(vAfterEsc, "preview · Enter to keep") {
 		t.Fatalf("expected preview to stop after Esc")
 	}
-	if m.pixelScene != pixel.SceneWarp || !m.pixelArtOff {
+	if m.pixelScene != pixel.DefaultScene || !m.pixelArtOff {
 		t.Fatalf("expected original settings preserved after Esc, got scene=%q off=%v", m.pixelScene, m.pixelArtOff)
 	}
 
@@ -748,5 +721,33 @@ func TestPixelDropdownLivePreview(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	if m.pix.Vel <= 0 {
 		t.Fatalf("expected down arrow in /pixel dropdown to nudge preview motion, got vel=%v", m.pix.Vel)
+	}
+}
+
+// The vending machine's weather follows the calendar day, even with the scene otherwise at rest.
+func TestPixelVendingWeatherFollowsTheDay(t *testing.T) {
+	skipPixelInShort(t)
+	m, task := newPixelTestModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 184, Height: 46})
+	snap, _ := m.mgr.Snapshot(task.ID)
+	m.executeSlashCommand(snap, "pixel", "vending")
+	m.toast = ""
+	seen := map[string]bool{}
+	for d := range 3 {
+		m.now = time.Date(2026, 12, 21+d, 12, 0, 0, 0, time.Local)
+		view := m.View()
+		assertLayoutFits(t, "pixel-vending-184x46", view, 184, 46)
+		plain := stripANSI(view)
+		if !strings.Contains(plain, "✦ vending") {
+			t.Fatalf("expected the vending HUD:\n%s", plain)
+		}
+		want := []string{"rain", "snow", "blossom"}[d]
+		if !strings.Contains(plain, want) {
+			t.Fatalf("21+%d December should be %s:\n%s", d, want, plain)
+		}
+		seen[plain] = true
+	}
+	if len(seen) != 3 {
+		t.Fatalf("three days drew %d pictures", len(seen))
 	}
 }

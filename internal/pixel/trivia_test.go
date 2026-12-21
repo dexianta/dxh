@@ -35,22 +35,10 @@ func TestTriviaExplainsTheHotSpotAndTakesTurnsOtherwise(t *testing.T) {
 	if got := mo.Trivia(SceneHole); got == holeSpotNote {
 		t.Fatal("once the hot spot has gone its note should go too")
 	}
-	for _, note := range append(append([]string{holeSpotNote}, holeNotes...), starlingsNotes...) {
+	for _, note := range append([]string{holeSpotNote}, holeNotes...) {
 		if len([]rune(note)) > 170 {
 			t.Errorf("notes should stay short: %q", note)
 		}
-	}
-}
-
-// The starlings explain a falcon's dive while it lasts.
-func TestTriviaExplainsTheFalcon(t *testing.T) {
-	var mo Motion
-	for range 30 {
-		mo.Step(SceneStarlings, true)
-	}
-	mo.Send(SceneStarlings, true)
-	if got := mo.Trivia(SceneStarlings); got == "" || got[:13] != "A peregrine i" {
-		t.Fatalf("during the dive the note should explain it, got %q", got)
 	}
 }
 
@@ -98,40 +86,39 @@ func TestEventNotesStayUpLongEnoughToRead(t *testing.T) {
 	if ended < 0 || ended-since >= triviaRead {
 		t.Fatalf("the hot spot should be over before the hold ends for this test to bite (ended %d ticks in)", ended-since)
 	}
-	if got := mo.TriviaNote(SceneStarlings); got == holeSpotNote {
+	if got := mo.TriviaNote(SceneEmbers); got == holeSpotNote {
 		t.Fatal("a held note belongs to its own scene")
 	}
 }
 
-// Enter's lightning is over in about 2s, and fast typing has the rain in a downpour with a
-// note of its own; the lightning note still stays up long enough to read.
+// Enter's gust note stays up long enough to read even when fast typing brings on the blizzard note.
 func TestEnterNotesOutlastTheirFlash(t *testing.T) {
 	var mo Motion
 	for mo.Tick < triviaShown {
-		mo.Step(SceneRain, true) // past the opening standing note
+		mo.Step(SceneSnow, true) // past the opening standing note
 	}
 	for range 60 {
 		mo.Key(false) // typing flat out
 	}
-	mo.Send(SceneRain, true)
-	mo.Step(SceneRain, true)
+	mo.Send(SceneSnow, true)
+	mo.Step(SceneSnow, true)
 	since, other := mo.Tick, false
 	for mo.Tick < since+triviaRead {
-		if got := mo.TriviaNote(SceneRain); got != rainLightningNote {
-			t.Fatalf("%d ticks after the flash the lightning note should still show, got %q", mo.Tick-since, got)
+		if got := mo.TriviaNote(SceneSnow); got != snowGustNote {
+			t.Fatalf("%d ticks after the gust its note should still show, got %q", mo.Tick-since, got)
 		}
-		if live := mo.Trivia(SceneRain); live != "" && live != rainLightningNote {
+		if live := mo.Trivia(SceneSnow); live != "" && live != snowGustNote {
 			other = true
 		}
 		mo.Key(false) // already typing the next message
 		mo.Key(false)
-		mo.Step(SceneRain, true)
+		mo.Step(SceneSnow, true)
 	}
 	if !other {
 		t.Fatal("another note should have come along during the hold for this test to bite")
 	}
-	if got := mo.TriviaNote(SceneRain); got == rainLightningNote {
-		t.Fatal("after its reading time the lightning note should give way")
+	if got := mo.TriviaNote(SceneSnow); got == snowGustNote {
+		t.Fatal("after its reading time the gust note should give way")
 	}
 }
 

@@ -4,16 +4,15 @@ import "testing"
 
 // ambientTrivia is each ambient scene's notes function.
 var ambientTrivia = map[Scene]func(*Motion, ambientState) (string, []string){
-	SceneNeon:      triviaNeon,
 	SceneAurora:    triviaAurora,
-	SceneRain:      triviaRain,
 	SceneShore:     triviaShore,
 	ScenePond:      triviaPond,
 	SceneEmbers:    triviaEmbers,
 	SceneIcefish:   triviaIcefish,
 	SceneSnow:      triviaSnow,
-	SceneCurrents:  triviaCurrents,
 	SceneFireflies: triviaFireflies,
+	SceneVending:   triviaVending,
+	SceneTrain:     triviaTrain,
 }
 
 // Every ambient scene has at least three standing notes, and every note it can give, event
@@ -48,16 +47,15 @@ func TestAmbientTriviaExplainsEnter(t *testing.T) {
 		scene Scene
 		note  string
 	}{
-		{SceneNeon, neonFlareNote},
 		{SceneAurora, auroraSubstormNote},
-		{SceneRain, rainLightningNote},
 		{SceneShore, shoreGlowNote},
 		{ScenePond, pondCarpNote},
 		{SceneEmbers, embersLogNote},
 		{SceneIcefish, icefishCatchNote},
 		{SceneSnow, snowGustNote},
-		{SceneCurrents, currentsVortexNote},
 		{SceneFireflies, firefliesSyncNote},
+		{SceneVending, vendingDropNote},
+		{SceneTrain, trainArcNote},
 	}
 	for _, seed := range varietySeeds {
 		for _, c := range cases {
@@ -66,11 +64,6 @@ func TestAmbientTriviaExplainsEnter(t *testing.T) {
 				mo.Step(c.scene, true)
 			}
 			mo.Send(c.scene, true)
-			if c.scene == SceneRain {
-				if got := mo.Trivia(c.scene); got != c.note {
-					t.Errorf("%s seed %#x: the bolt strikes at once, so should its note, got %q", c.scene, seed, got)
-				}
-			}
 			for range 2 {
 				mo.Step(c.scene, true)
 			}
@@ -94,9 +87,7 @@ func TestAmbientTriviaExplainsTyping(t *testing.T) {
 		scene Scene
 		note  string
 	}{
-		{SceneNeon, neonSpeedNote},
 		{SceneAurora, auroraStormNote},
-		{SceneRain, rainDownpourNote},
 		{SceneEmbers, embersRoaringNote},
 		{SceneIcefish, icefishSquallNote},
 		{SceneSnow, snowBlizzardNote},

@@ -33,7 +33,7 @@ func TestShoreStrips(t *testing.T) {
 		return cellsPNG(cells, cols, rows)
 	}
 	pair := func(a, b *Motion) *image.RGBA {
-		return stack([]*image.RGBA{shot(a, SceneShore), shot(b, SceneRain)}, 4, true)
+		return stack([]*image.RGBA{shot(a, SceneShore), shot(b, SceneSnow)}, 4, true)
 	}
 	warm := func(mo *Motion) {
 		for range 200 {
@@ -52,7 +52,7 @@ func TestShoreStrips(t *testing.T) {
 			if k > 0 {
 				for range 10 {
 					s.Advance(SceneShore, true, shoreFrameAt)
-					r.Advance(SceneRain, true, shoreFrameAt)
+					r.Advance(SceneSnow, true, shoreFrameAt)
 				}
 			}
 			pairs = append(pairs, pair(&s, &r))
@@ -78,9 +78,9 @@ func TestShoreStrips(t *testing.T) {
 					r.Key(false)
 				}
 				s.Step(SceneShore, true)
-				r.Step(SceneRain, true)
+				r.Step(SceneSnow, true)
 			}
-			fmt.Fprintf(&notes, " %q/%q", s.Readout(SceneShore, nil), r.Readout(SceneRain, nil))
+			fmt.Fprintf(&notes, " %q/%q", s.Readout(SceneShore, nil), r.Readout(SceneSnow, nil))
 			pairs = append(pairs, pair(&s, &r))
 		}
 		notes.WriteString("\n")
@@ -92,14 +92,14 @@ func TestShoreStrips(t *testing.T) {
 		warm(&s)
 		warm(&r)
 		s.Send(SceneShore, true)
-		r.Send(SceneRain, true)
+		r.Send(SceneSnow, true)
 		var ss, rs []*image.RGBA
 		var gs []*image.Paletted
 		for range 56 {
 			ss = append(ss, shot(&s, SceneShore))
-			rs = append(rs, shot(&r, SceneRain))
+			rs = append(rs, shot(&r, SceneSnow))
 			s.Advance(SceneShore, true, shoreFrameAt)
-			r.Advance(SceneRain, true, shoreFrameAt)
+			r.Advance(SceneSnow, true, shoreFrameAt)
 		}
 		for _, im := range ss {
 			gs = append(gs, shorePaletted(im))
@@ -139,9 +139,9 @@ func TestShoreStrips(t *testing.T) {
 		warm(&s)
 		warm(&r)
 		var frames []*image.RGBA
-		for _, sc := range []Scene{SceneShore, SceneRain} {
+		for _, sc := range []Scene{SceneShore, SceneSnow} {
 			mo := &s
-			if sc == SceneRain {
+			if sc == SceneSnow {
 				mo = &r
 			}
 			cells, _ := mo.Frame(sc, tc, tr, ta, nil)
@@ -340,7 +340,7 @@ func shorePaceReport() string {
 		if cols == 184 {
 			an = proseAnchor(cols, 2, 40)
 		}
-		for _, sc := range []Scene{SceneShore, SceneRain} {
+		for _, sc := range []Scene{SceneShore, SceneSnow} {
 			for _, mode := range []string{"idle", "typing", "enter"} {
 				var mo Motion
 				for range 200 {

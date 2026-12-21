@@ -88,10 +88,5 @@ func NextSeed(seed uint32) uint32 {
 	return n
 }
 
-// seedSkies hands the seed to the scenes whose memory steps outside a frame's state.
-func (mo *Motion) seedSkies() {
-	mo.nebula.seed = mo.Seed
-	mo.jupiter.seed = mo.Seed
-	mo.supernova.seed = mo.Seed
-	mo.starlings.seed = mo.Seed
-}
+// seedSkies is kept for stateful scenes that carry their own seed.
+func (mo *Motion) seedSkies() {}

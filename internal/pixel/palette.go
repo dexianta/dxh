@@ -645,7 +645,8 @@ const (
 	matRippleGlint      // ripple: moonlight specular glint on crest
 	matRippleDrop       // ripple: falling water droplet & splash beads
 
-	matCount
+	matStreetBase // vending and train: a block of shades registered in street.go, vending.go and train.go
+	matCount      = matStreetBase + streetMats
 )
 
 type pixelPeriod int
