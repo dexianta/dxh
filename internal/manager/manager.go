@@ -4992,8 +4992,9 @@ func (m *Manager) SortedSnapshots() []TaskSnapshot {
 	defer m.mu.RUnlock()
 
 	out := make([]TaskSnapshot, 0, len(m.tasks))
+	byParent := m.childrenByParentLocked()
 	for _, mt := range m.tasks {
-		out = append(out, snapshotOf(mt, false))
+		out = append(out, m.snapshotOfLocked(mt, false, byParent))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		pi, pj := out[i].Task.State.Priority(), out[j].Task.State.Priority()
@@ -5021,7 +5022,7 @@ func (m *Manager) Snapshot(taskID string) (TaskSnapshot, bool) {
 	if !ok {
 		return TaskSnapshot{}, false
 	}
-	return snapshotOf(mt, true), true
+	return m.snapshotOfLocked(mt, true, nil), true
 }
 
 // SnapshotMeta returns metadata for taskID without copying its timeline slice.
@@ -5032,7 +5033,7 @@ func (m *Manager) SnapshotMeta(taskID string) (TaskSnapshot, bool) {
 	if !ok {
 		return TaskSnapshot{}, false
 	}
-	return snapshotOf(mt, false), true
+	return m.snapshotOfLocked(mt, false, nil), true
 }
 
 // SnapshotIfTimelineChanged returns a snapshot for taskID, omitting the expensive deep copy
@@ -5046,7 +5047,7 @@ func (m *Manager) SnapshotIfTimelineChanged(taskID string, knownTimelineRev uint
 		return TaskSnapshot{}, false
 	}
 	includeTimeline := knownTimelineRev == 0 || mt.timelineRev == 0 || mt.timelineRev != knownTimelineRev
-	return snapshotOf(mt, includeTimeline), true
+	return m.snapshotOfLocked(mt, includeTimeline, nil), true
 }
 
 // HasOlderHistory reports in O(1) whether older history is available for taskID.
@@ -5203,7 +5204,84 @@ func (m *Manager) OpenSessions(h core.Harness) int {
 	return n
 }
 
-func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
+type activeChildStats struct {
+	runningCount  int
+	earliestSince time.Time
+	summary       string
+}
+
+func (m *Manager) childrenByParentLocked() map[string][]*managedTask {
+	var byParent map[string][]*managedTask
+	for _, mt := range m.tasks {
+		if mt.task.Archived || mt.task.ParentTaskID == "" {
+			continue
+		}
+		if byParent == nil {
+			byParent = make(map[string][]*managedTask)
+		}
+		byParent[mt.task.ParentTaskID] = append(byParent[mt.task.ParentTaskID], mt)
+	}
+	return byParent
+}
+
+func (m *Manager) activeChildStatsLocked(parentID string, byParent map[string][]*managedTask) activeChildStats {
+	if parentID == "" || len(m.tasks) <= 1 {
+		return activeChildStats{}
+	}
+	if byParent == nil {
+		byParent = m.childrenByParentLocked()
+	}
+	if len(byParent[parentID]) == 0 {
+		return activeChildStats{}
+	}
+	visited := map[string]bool{parentID: true}
+	queue := []string{parentID}
+	var stats activeChildStats
+	var names []string
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, ch := range byParent[cur] {
+			if ch.task.Archived || visited[ch.task.ID] {
+				continue
+			}
+			visited[ch.task.ID] = true
+			queue = append(queue, ch.task.ID)
+			chSubs, _ := discover.FormatSubagentsOneLine(ch.subagents)
+			chWorking := ch.task.State == core.StateRunning || chSubs > 0 || len(ch.bgTasks) > 0
+			if !chWorking {
+				continue
+			}
+			stats.runningCount++
+			rs := ch.runningSince
+			if rs.IsZero() {
+				rs = ch.lastLocalTurnAt
+			}
+			if rs.IsZero() {
+				rs = ch.task.UpdatedAt
+			}
+			if !rs.IsZero() && (stats.earliestSince.IsZero() || rs.Before(stats.earliestSince)) {
+				stats.earliestSince = rs
+			}
+			name := strings.TrimSpace(ch.task.Name)
+			if name == "" {
+				name = ch.task.ID
+			}
+			names = append(names, name)
+		}
+	}
+	if stats.runningCount > 0 {
+		sort.Strings(names)
+		if stats.runningCount == 1 {
+			stats.summary = core.OneLine("1 sub-agent · "+names[0], 96)
+		} else {
+			stats.summary = core.OneLine(fmt.Sprintf("%d sub-agents · %s", stats.runningCount, strings.Join(names, ", ")), 96)
+		}
+	}
+	return stats
+}
+
+func (m *Manager) snapshotOfLocked(mt *managedTask, includeTimeline bool, byParent map[string][]*managedTask) TaskSnapshot {
 	var lastMsg time.Time
 	if mt.timelineRev != 0 {
 		lastMsg = mt.cachedLastMsg
@@ -5230,10 +5308,15 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 		}
 	}
 	runningSubs, _ := discover.FormatSubagentsOneLine(mt.subagents)
-	isWorking := mt.task.State == core.StateRunning || runningSubs > 0 || len(mt.bgTasks) > 0
+	childStats := m.activeChildStatsLocked(mt.task.ID, byParent)
+	totalRunningSubs := runningSubs + childStats.runningCount
+	ownWorking := mt.task.State == core.StateRunning || runningSubs > 0 || len(mt.bgTasks) > 0
+	isWorking := ownWorking || childStats.runningCount > 0
 	summary := discover.BuildOneLineSummary(mt.steps, mt.subagents, lastAssistant, isWorking)
 	if runningSubs == 0 && len(mt.bgTasks) > 0 {
 		summary = "Bg · " + mt.bgTasks[len(mt.bgTasks)-1].Command
+	} else if mt.task.State == core.StateIdle && !ownWorking && childStats.runningCount > 0 {
+		summary = childStats.summary
 	}
 	if summary == "" && lastUser != "" {
 		if isWorking && mt.lastActivity != "" && mt.lastActivity != "Idle" && mt.lastActivity != "Ready" {
@@ -5242,7 +5325,7 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 			summary = discover.ExtractQuestionOrTakeaway(lastUser)
 		}
 	}
-	needsReply := mt.task.State == core.StateIdle && runningSubs == 0 && len(mt.bgTasks) == 0 && discover.DetectNeedsReply(lastAssistant)
+	needsReply := mt.task.State == core.StateIdle && totalRunningSubs == 0 && len(mt.bgTasks) == 0 && discover.DetectNeedsReply(lastAssistant)
 
 	snap := TaskSnapshot{
 		Task:              mt.task,
@@ -5251,7 +5334,7 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 		LatestThought:     mt.latestThought,
 		LastMessageAt:     lastMsg,
 		LastLocalTurnAt:   mt.lastLocalTurnAt,
-		RunningSubagents:  runningSubs,
+		RunningSubagents:  totalRunningSubs,
 		Summary:           summary,
 		NeedsReply:        needsReply,
 		LastUser:          lastUser,
@@ -5269,9 +5352,14 @@ func snapshotOf(mt *managedTask, includeTimeline bool) TaskSnapshot {
 		TimelineOmitted:   !includeTimeline && len(mt.timeline) > 0,
 	}
 	if isWorking {
-		rs := mt.runningSince
-		if rs.IsZero() {
-			rs = mt.lastLocalTurnAt
+		var rs time.Time
+		if ownWorking {
+			rs = mt.runningSince
+			if rs.IsZero() {
+				rs = mt.lastLocalTurnAt
+			}
+		} else {
+			rs = childStats.earliestSince
 		}
 		snap.RunningSince = rs
 	}

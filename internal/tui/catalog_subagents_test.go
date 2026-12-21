@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 )
@@ -395,5 +396,102 @@ func TestSubagentsMoreRowToggles(t *testing.T) {
 		if m.catalogSubagentsAll || m.catalogCursor >= len(flat) || flat[m.catalogCursor].SubagentsMore != 3 {
 			t.Fatalf("tab %q: collapsing should leave the cursor on the 3 more row, cursor %d of %s", folder, m.catalogCursor, entryTitles(flat))
 		}
+	}
+}
+
+func TestParentMarkedWorkingWhenChildSubagentRunning(t *testing.T) {
+	m := newSearchTestModel(t)
+	stubReady := make(chan *stubAdapter, 4)
+	m.mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return &stubAdapter{h: h, events: make(chan core.Event, 16), onSend: func(st *stubAdapter, text string) {
+			st.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			stubReady <- st
+		}}, nil
+	})
+
+	microset := filepath.Join(t.TempDir(), "microset")
+	if err := os.MkdirAll(microset, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := m.mgr.CreateTask("agent", core.HarnessAgy, microset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := m.mgr.SpawnSession(manager.SpawnRequest{
+		ParentTaskID: parent.ID,
+		Name:         "release-review-claude",
+		Harness:      core.HarnessClaude,
+		Cwd:          microset,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Start the child running while the parent stays idle.
+	if err := m.mgr.SendPrompt(child.ID, "review release"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if snap, ok := m.mgr.Snapshot(parent.ID); ok && snap.RunningSubagents == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	snap, ok := m.mgr.Snapshot(parent.ID)
+	if !ok || snap.RunningSubagents != 1 {
+		t.Fatalf("expected parent RunningSubagents=1 while child runs, got ok=%v snap=%+v", ok, snap)
+	}
+	if !strings.Contains(snap.Summary, "release-review-claude") {
+		t.Fatalf("expected parent Summary to name running sub-agent, got %q", snap.Summary)
+	}
+	if snap.RunningSince.IsZero() {
+		t.Fatalf("expected parent RunningSince to inherit child's start time")
+	}
+
+	tabs, groups, _ := m.buildCatalog()
+	got := groupKinds(groups)
+	if strings.Join(got["working"], ",") != "agent" {
+		t.Fatalf("expected idle parent with running child in WORKING, got groups=%v", got)
+	}
+	if strings.Join(got["subagents"], ",") != "release-review-claude" {
+		t.Fatalf("expected running child in SUB-AGENTS, got groups=%v", got)
+	}
+	for _, tab := range tabs {
+		if tab.Cwd == microset && tab.Working != 1 {
+			t.Fatalf("expected microset tab Working=1 (parent only, no double-count), got %+v", tab)
+		}
+	}
+
+	// Once the child finishes, parent's RunningSubagents drops to 0 (and if auto-handoff
+	// wakes the parent, finishing the parent's turn leaves WORKING cleanly).
+	var childStub *stubAdapter
+	select {
+	case childStub = <-stubReady:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for child adapter to start")
+	}
+	childStub.events <- core.Event{Type: core.EventTurnDone}
+	childStub.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case pStub := <-stubReady:
+			pStub.events <- core.Event{Type: core.EventTurnDone}
+			pStub.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+		default:
+		}
+		if snap, ok := m.mgr.Snapshot(parent.ID); ok && snap.RunningSubagents == 0 && snap.Task.State == core.StateIdle {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if snap, _ := m.mgr.Snapshot(parent.ID); snap.RunningSubagents != 0 {
+		t.Fatalf("expected parent RunningSubagents=0 after child finishes, got %+v", snap)
+	}
+	_, groupsAfter, _ := m.buildCatalog()
+	if gotAfter := groupKinds(groupsAfter); len(gotAfter["working"]) != 0 {
+		t.Fatalf("expected parent to leave WORKING after child finishes, got %v", gotAfter)
 	}
 }

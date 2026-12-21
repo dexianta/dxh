@@ -1078,6 +1078,64 @@ func (a *Agent) markTaskSeen(taskID string) {
 
 func (a *Agent) buildTaskView(snap manager.TaskSnapshot) TaskView {
 	v := snapshotToTaskView(snap)
+	// Include live descendant child tasks (spawned via dxh spawn / /sub / MCP) in the
+	// mobile expandable sub-agent dock alongside native sub-agents.
+	if snap.Task.ID != "" {
+		snaps := a.mgr.SortedSnapshots()
+		byParent := make(map[string][]manager.TaskSnapshot)
+		for _, s := range snaps {
+			if !s.Task.Archived && s.Task.ParentTaskID != "" {
+				byParent[s.Task.ParentTaskID] = append(byParent[s.Task.ParentTaskID], s)
+			}
+		}
+		if len(byParent[snap.Task.ID]) > 0 {
+			visited := map[string]bool{snap.Task.ID: true}
+			queue := []string{snap.Task.ID}
+			var childInfos []core.SubagentInfo
+			for len(queue) > 0 {
+				cur := queue[0]
+				queue = queue[1:]
+				for _, ch := range byParent[cur] {
+					if visited[ch.Task.ID] {
+						continue
+					}
+					visited[ch.Task.ID] = true
+					queue = append(queue, ch.Task.ID)
+					st := "done"
+					if ch.Task.State == core.StateRunning || ch.RunningSubagents > 0 || len(ch.BgTasks) > 0 {
+						st = "running"
+					} else if ch.Task.State == core.StateError {
+						st = "error"
+					}
+					if st != "running" {
+						continue
+					}
+					act := strings.TrimSpace(ch.Summary)
+					if act == "" {
+						act = strings.TrimSpace(ch.LastActivity)
+					}
+					upd := ch.Task.UpdatedAt
+					if ch.LastMessageAt.After(upd) {
+						upd = ch.LastMessageAt
+					}
+					childInfos = append(childInfos, core.SubagentInfo{
+						ID:        ch.Task.ID,
+						Role:      ch.Task.Name,
+						Type:      string(ch.Task.ActiveHarness),
+						Status:    st,
+						Activity:  act,
+						UpdatedAt: upd,
+					})
+				}
+			}
+			if len(childInfos) > 0 {
+				merged := make([]core.SubagentInfo, 0, len(v.Subagents)+len(childInfos))
+				merged = append(merged, v.Subagents...)
+				merged = append(merged, childInfos...)
+				v.Subagents = merged
+			}
+		}
+	}
 	upd := snap.Task.UpdatedAt
 	if snap.LastMessageAt.After(upd) {
 		upd = snap.LastMessageAt
@@ -1109,6 +1167,35 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 	pinnedFolders := a.orderedPinnedFolders()
 	parked := a.buildParkedList()
 	taskCache := make(map[string]*TaskView)
+
+	// Propagate dirty child task notifications up to ancestor tasks so an open parent
+	// session on mobile updates its expandable sub-agent dock immediately.
+	if !all && len(dirtyTasks) > 0 {
+		snaps := a.mgr.SortedSnapshots()
+		parentOf := make(map[string]string, len(snaps))
+		for _, s := range snaps {
+			if s.Task.ParentTaskID != "" {
+				parentOf[s.Task.ID] = s.Task.ParentTaskID
+			}
+		}
+		expanded := make(map[string]struct{}, len(dirtyTasks))
+		for id := range dirtyTasks {
+			expanded[id] = struct{}{}
+			cur := id
+			for hops := 0; hops < 16; hops++ {
+				p := parentOf[cur]
+				if p == "" {
+					break
+				}
+				if _, seen := expanded[p]; seen {
+					break
+				}
+				expanded[p] = struct{}{}
+				cur = p
+			}
+		}
+		dirtyTasks = expanded
+	}
 
 	for cid, tid := range clients {
 		var tv *TaskView
