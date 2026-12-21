@@ -6352,8 +6352,17 @@ func (m *Manager) handoffTextSnapshot(taskID string) string {
 	}
 	name, from, cwd := mt.task.Name, mt.task.ActiveHarness, mt.task.Cwd
 	timeline := append([]TimelineItem(nil), mt.timeline...)
+	steps := append([]core.StepItem(nil), mt.steps...)
+	trPath := mt.transcriptPath
+	nativeID := mt.nativeID
 	m.mu.RUnlock()
-	return buildHandoffText(name, from, cwd, timeline)
+	if trPath == "" && nativeID != "" {
+		trPath = discover.LocateTranscript(from, nativeID)
+	}
+	return buildHandoffTextWithMeta(name, from, cwd, timeline, handoffMeta{
+		steps:          steps,
+		transcriptPath: trPath,
+	})
 }
 
 func (m *Manager) appendHandoffGitStatusAsync(taskID, runID, cwd string) {
@@ -6378,31 +6387,6 @@ func (m *Manager) appendHandoffGitStatusAsync(taskID, runID, cwd string) {
 
 // handoffGitTimeout bounds the best-effort `git status` in a handoff (huge repos, hung NFS).
 const handoffGitTimeout = 1500 * time.Millisecond
-
-func buildHandoffText(taskName string, from core.Harness, cwd string, timeline []TimelineItem) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Handoff context from previous %s session for task %q (cwd: %s):\n\n", from, taskName, cwd)
-
-	// Include up to the last 12 timeline items, bounded in length.
-	start := 0
-	if len(timeline) > 12 {
-		start = len(timeline) - 12
-	}
-	b.WriteString("## Recent conversation\n")
-	for _, item := range timeline[start:] {
-		switch item.Kind {
-		case "user":
-			fmt.Fprintf(&b, "- User: %s\n", core.OneLine(item.Text, 300))
-		case "assistant":
-			fmt.Fprintf(&b, "- %s: %s\n", item.Harness, core.OneLine(item.Text, 500))
-		case "tool":
-			if item.Tool != nil {
-				fmt.Fprintf(&b, "- Tool [%s] %s %s\n", item.Tool.Status, item.Tool.Name, core.OneLine(item.Tool.Info, 120))
-			}
-		}
-	}
-	return b.String()
-}
 
 func buildHandoffGitStatus(cwd string) string {
 	if strings.TrimSpace(cwd) == "" {
