@@ -719,23 +719,26 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 			col += lipgloss.Width(shortInd)
 		}
 	}
-	// Compact clickable "+" pill on the folder bar to create a new folder & start a session there.
-	plusStyle := styleDim
-	if m.catalogFolderFocus {
-		plusStyle = styleRunBadge
-	}
-	plusSeg := " " + plusStyle.Render("+") + " "
-	plusW := lipgloss.Width(plusSeg)
-	if len(fitIndices) > 0 && col+sepW+plusW <= width {
-		out.WriteString(sep)
-		col += sepW
-		hits = append(hits, folderTabHit{xStart: col, xEnd: col + plusW - 1, cwd: catalogTabNewFolder})
-		out.WriteString(plusSeg)
-		col += plusW
-	} else if len(fitIndices) == 0 && col+plusW <= width {
-		hits = append(hits, folderTabHit{xStart: col, xEnd: col + plusW - 1, cwd: catalogTabNewFolder})
-		out.WriteString(plusSeg)
-		col += plusW
+	// Compact clickable "+" pill on the folder bar to create a new folder & start a session there
+	// (hidden in standalone folder-scoped mode, where only the scoped folder is managed).
+	if m.scopeDir == "" {
+		plusStyle := styleDim
+		if m.catalogFolderFocus {
+			plusStyle = styleRunBadge
+		}
+		plusSeg := " " + plusStyle.Render("+") + " "
+		plusW := lipgloss.Width(plusSeg)
+		if len(fitIndices) > 0 && col+sepW+plusW <= width {
+			out.WriteString(sep)
+			col += sepW
+			hits = append(hits, folderTabHit{xStart: col, xEnd: col + plusW - 1, cwd: catalogTabNewFolder})
+			out.WriteString(plusSeg)
+			col += plusW
+		} else if len(fitIndices) == 0 && col+plusW <= width {
+			hits = append(hits, folderTabHit{xStart: col, xEnd: col + plusW - 1, cwd: catalogTabNewFolder})
+			out.WriteString(plusSeg)
+			col += plusW
+		}
 	}
 	if topicsSeg != "" {
 		out.WriteString(strings.Repeat(" ", max(0, width-col)))

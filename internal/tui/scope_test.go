@@ -11,6 +11,8 @@ import (
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestScopeDir_FiltersCatalogAndDefaultsNewSession(t *testing.T) {
@@ -92,6 +94,33 @@ func TestScopeDir_FiltersCatalogAndDefaultsNewSession(t *testing.T) {
 	// 5. Scoped mode never auto-starts global remote control.
 	if cmd := m.remoteAutostartCmd(); cmd != nil {
 		t.Fatalf("expected remoteAutostartCmd to return nil in scoped mode")
+	}
+
+	// 6. Scoped mode hides "+" (new folder) and prevents cursor from climbing into the folder bar.
+	m.mode = modeCatalog
+	m.width, m.height = 120, 30
+	tabs, _, _ := m.buildCatalog()
+	bar := stripANSI(m.renderFolderBar(tabs, m.width, "✦"))
+	if strings.Contains(bar, "+") {
+		t.Fatalf("expected scoped folder bar to omit '+', got %q", bar)
+	}
+	for _, hit := range m.folderTabHits {
+		if hit.cwd == catalogTabNewFolder {
+			t.Fatalf("expected no catalogTabNewFolder hit in scoped mode, got %+v", m.folderTabHits)
+		}
+	}
+	m.catalogCursor = 0
+	for _, k := range []tea.KeyMsg{
+		{Type: tea.KeyUp},
+		{Type: tea.KeyLeft},
+		{Type: tea.KeyRunes, Runes: []rune{'h'}},
+		{Type: tea.KeyRunes, Runes: []rune{'t'}},
+	} {
+		updated, _ := m.Update(k)
+		m = updated.(*Model)
+		if m.catalogFolderFocus {
+			t.Fatalf("key %v should not focus folder bar in scoped mode", k)
+		}
 	}
 }
 

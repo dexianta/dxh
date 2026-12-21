@@ -3101,7 +3101,8 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "left", "h", "t":
 		// Even a single folder tab: the bar also holds "+" (a new folder) and type-to-filter.
-		if len(tabs) > 0 {
+		// In standalone folder-scoped mode there is no multi-folder bar to climb into.
+		if m.scopeDir == "" && len(tabs) > 0 {
 			m.catalogFolderFocus, m.briefFocus = true, false
 		}
 		return m, nil
@@ -3117,7 +3118,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.catalogCursor--
 			return m, m.ensureSelectedPeekCmd()
 		}
-		if len(tabs) > 0 {
+		if m.scopeDir == "" && len(tabs) > 0 {
 			m.catalogFolderFocus, m.briefFocus = true, false
 		}
 		return m, nil
@@ -6388,9 +6389,25 @@ func (m *Model) viewCatalog() string {
 			"",
 		}
 	} else {
+		sections := catalogKeymap()[:4]
+		if m.scopeDir != "" {
+			// In standalone folder mode, omit the "← folders" bar-focus hint.
+			filtered := make([]keySection, len(sections))
+			for i, sec := range sections {
+				var binds []keyBinding
+				for _, b := range sec.Binds {
+					if b.HintKey == "←" && b.Hint == "folders" {
+						continue
+					}
+					binds = append(binds, b)
+				}
+				filtered[i] = keySection{Title: sec.Title, Binds: binds}
+			}
+			sections = filtered
+		}
 		footerLines = []string{
 			bottomDivider,
-			" " + renderKeyHints(catalogKeymap()[:4], m.catalogFilterCtx(), m.width-2),
+			" " + renderKeyHints(sections, m.catalogFilterCtx(), m.width-2),
 			"",
 		}
 	}

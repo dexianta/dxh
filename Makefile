@@ -1,4 +1,4 @@
-VERSION ?= 0.2.115
+VERSION ?= $(shell sed -n 's/^var Version = "\(.*\)"/\1/p' internal/core/types.go)
 PREFIX  ?= $(HOME)/.local/bin
 LDFLAGS  = -s -w -X github.com/dexianta/dxh/internal/core.Version=$(VERSION)
 
