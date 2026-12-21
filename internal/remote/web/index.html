@@ -1415,6 +1415,12 @@ html.kb-compact .composer { padding-block: 4px; }
   background: color-mix(in srgb, var(--red) 10%, var(--surface-2));
 }
 .sess-menu-list button.danger svg { color: var(--red); }
+.sess-menu-list button.danger.armed {
+  color: #fff;
+  border-color: var(--red);
+  background: var(--red);
+}
+.sess-menu-list button.danger.armed svg { color: #fff; }
 .sess-menu-note {
   margin-top: 6px; padding: 0 4px; font-size: 11.5px; color: var(--muted); line-height: 1.35;
 }
@@ -1919,7 +1925,7 @@ label.ctl-row { cursor: pointer; }
   }
   .sess-item.active {
     background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-    border-color: transparent; box-shadow: inset 3px 0 var(--accent);
+    border-color: transparent;
   }
 }
 @media (max-width: 414px) {
@@ -2079,7 +2085,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v75';
+const PWA_VERSION = 'v76';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2957,6 +2963,8 @@ const mobileTheme = (() => {
           if (hasWorkspace) {
             machineFilter = machineFilter === id ? '' : id;
             state.selectedFolder = '';
+            state.keepEmptyFolder = '';
+            state.drawerFolderOrder = null;
             saveCurrentViewState();
             $('sessList').scrollTop = 0;
             renderSessions();
@@ -2965,6 +2973,8 @@ const mobileTheme = (() => {
         }
         machineFilter = id && id === machineFilter ? '' : id;
         state.selectedFolder = '';
+        state.keepEmptyFolder = '';
+        state.drawerFolderOrder = null;
         saveCurrentViewState();
         $('sessList').scrollTop = 0;
         renderSessions();
@@ -3225,6 +3235,9 @@ const mobileTheme = (() => {
     selectedTaskId: initialView.taskId,
     pendingSelectTaskId: initialView.taskId,
     selectedFolder: initialView.folder,
+    keepEmptyFolder: '',
+    drawerFolderOrder: null,
+    pendingKillIds: new Map(),
     task: null,
     newHarness: 'agy',
     reqSeq: 1,
@@ -4160,6 +4173,9 @@ const mobileTheme = (() => {
     if (!workspaceKey) {
       state.selectedFolder = restoredView.folder;
     }
+    state.keepEmptyFolder = '';
+    state.drawerFolderOrder = null;
+    state.pendingKillIds.clear();
     state.task = null;
     state.reconnectAttempt = 0;
     state.renderedSignature = '';
@@ -4652,7 +4668,7 @@ const mobileTheme = (() => {
           checkedAt: Date.now(),
         };
         if (msg.direct_url) learnDirectURL(msg.direct_url);
-        if (Array.isArray(msg.sessions)) state.sessions = msg.sessions;
+        if (Array.isArray(msg.sessions)) state.sessions = applyIncomingSessions(msg.sessions);
         updateHostUI();
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
         if (Array.isArray(msg.folders)) {
@@ -4673,10 +4689,10 @@ const mobileTheme = (() => {
             } else showToast('Session no longer available');
           }
         }
-        if (!state.selectedTaskId && msg.default_task_id) {
+        if (!state.selectedTaskId && msg.default_task_id && !state.pendingKillIds.has(msg.default_task_id)) {
           state.selectedTaskId = msg.default_task_id;
         }
-        if (msg.task) {
+        if (msg.task && !state.pendingKillIds.has(msg.task.id)) {
           const wantTid = state.pendingSelectTaskId;
           const wantStillExists = wantTid && state.sessions.some(s => s.task_id === wantTid);
           if (wantTid && msg.task.id !== wantTid && wantStillExists) {
@@ -4702,7 +4718,7 @@ const mobileTheme = (() => {
 
       case 'task_update':
         if (msg.direct_url) learnDirectURL(msg.direct_url);
-        if (Array.isArray(msg.sessions)) state.sessions = msg.sessions;
+        if (Array.isArray(msg.sessions)) state.sessions = applyIncomingSessions(msg.sessions);
         if (elConnect.classList.contains('open')) renderSavedHosts();
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
         if (Array.isArray(msg.folders)) {
@@ -4710,7 +4726,7 @@ const mobileTheme = (() => {
         }
         populateFolderSelect();
         state.parked = Array.isArray(msg.parked) ? msg.parked : [];
-        if (msg.task && (!state.selectedTaskId || msg.task.id === state.selectedTaskId)) {
+        if (msg.task && !state.pendingKillIds.has(msg.task.id) && (!state.selectedTaskId || msg.task.id === state.selectedTaskId)) {
           const changed = state.selectedTaskId !== msg.task.id;
           state.selectedTaskId = msg.task.id;
           if (changed) saveCurrentViewState();
@@ -4732,6 +4748,15 @@ const mobileTheme = (() => {
         const bgAct = msg.req_id ? state.bgActionReqIds.get(msg.req_id) : null;
         if (bgAct) {
           state.bgActionReqIds.delete(msg.req_id);
+          if (bgAct.kind === 'kill_task' && bgAct.taskId) {
+            const pend = state.pendingKillIds.get(bgAct.taskId);
+            if (!msg.ok) {
+              state.pendingKillIds.delete(bgAct.taskId);
+              sendWS({ type: 'refresh', req_id: nextReqId() });
+            } else if (pend) {
+              pend.acked = true;
+            }
+          }
           if (bgAct.kind === 'dismiss_or_seen' && !msg.ok) {
             const s = bgAct.sess;
             const reqId = nextReqId();
@@ -6417,6 +6442,72 @@ const mobileTheme = (() => {
     return `${s.machine || ''}:${s.kind || ''}:${s.harness || ''}:${s.task_id || ''}:${s.native_id || ''}`;
   }
 
+  function applyIncomingSessions(list) {
+    if (!Array.isArray(list)) return [];
+    if (!state.pendingKillIds.size) return list;
+    const now = Date.now();
+    for (const [kid, entry] of state.pendingKillIds) {
+      if (now > entry.until || (entry.acked && !list.some(s => s.task_id === kid))) {
+        state.pendingKillIds.delete(kid);
+      }
+    }
+    if (!state.pendingKillIds.size) return list;
+    return list.filter(s => !s.task_id || !state.pendingKillIds.has(s.task_id));
+  }
+
+  function performKillTask(id, opts = {}) {
+    if (!id) return;
+    const selFolder = projectRootForCwd(state.selectedFolder);
+    if (selFolder) state.keepEmptyFolder = selFolder;
+    const reqId = nextReqId();
+    state.pendingKillIds.set(id, { reqId, acked: false, until: Date.now() + 10000 });
+    state.bgActionReqIds.set(reqId, { kind: 'kill_task', taskId: id });
+    state.sessions = state.sessions.filter(x => x.task_id !== id);
+
+    let nextSelectId = '';
+    if (id === state.selectedTaskId) {
+      clearComposerInput();
+      const sameFolderNext = selFolder
+        ? state.sessions.find(x => x.task_id && sessionProjectRoot(x) === selFolder)
+        : null;
+      if (sameFolderNext) {
+        nextSelectId = sameFolderNext.task_id;
+        state.selectedTaskId = nextSelectId;
+        state.pendingSelectTaskId = nextSelectId;
+        saveCurrentViewState();
+      } else {
+        state.task = null;
+        state.selectedTaskId = '';
+        state.pendingSelectTaskId = '';
+        saveCurrentViewState();
+      }
+    } else if (state.selectedTaskId) {
+      state.pendingSelectTaskId = state.selectedTaskId;
+    }
+
+    state.renderedSessionsSig = '';
+    if (opts.openDrawerAfter) {
+      closeOverlays();
+      openDrawer();
+    } else {
+      renderSessions();
+      renderHeader();
+    }
+    sendWS({ type: 'kill_task', req_id: reqId, task_id: id });
+    if (nextSelectId) {
+      sendWS({ type: 'select_task', task_id: nextSelectId });
+    }
+  }
+
+  function resetSessMenuKillArm() {
+    const btn = $('btnSessMenuKill');
+    if (!btn) return;
+    btn.dataset.armed = '0';
+    btn.classList.remove('armed');
+    const lbl = btn.querySelector('span');
+    if (lbl) lbl.textContent = 'Kill & archive';
+  }
+
   function findLocalSessionRow(s) {
     if (!s) return null;
     return state.sessions.find(x =>
@@ -6428,6 +6519,7 @@ const mobileTheme = (() => {
   function openSessionItemMenu(s, anchorEl) {
     if (!s || !elSessionItemActions) return;
     if (elSessionItemActions.open) return;
+    resetSessMenuKillArm();
     state.sessionMenuTarget = s;
     if (state.sessionMenuAnchor) state.sessionMenuAnchor.classList.remove('menu-target');
     state.sessionMenuAnchor = anchorEl || null;
@@ -6656,52 +6748,182 @@ const mobileTheme = (() => {
     });
   }
 
+  function makeFolderPillButton(cwd, name, count, activity, isActive, isPinned, detail) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.dataset.folder = cwd;
+    btn.onclick = () => {
+      state.selectedFolder = projectRootForCwd(btn.dataset.folder || '');
+      state.keepEmptyFolder = state.selectedFolder;
+      saveCurrentViewState();
+      renderSessions();
+    };
+    syncFolderPillButton(btn, cwd, name, count, activity, isActive, isPinned, detail);
+    return btn;
+  }
+
+  function syncFolderPillButton(btn, cwd, name, count, activity, isActive, isPinned, detail) {
+    btn.dataset.folder = cwd;
+    btn.className = 'folder-pill' + (isActive ? ' active' : '') + (isPinned ? ' pinned' : '');
+    if (cwd) {
+      btn.title = cwd;
+      btn.setAttribute('aria-label', `${name}, ${count}${detail}`);
+    } else {
+      btn.removeAttribute('title');
+      btn.removeAttribute('aria-label');
+    }
+    const showStar = isPinned && !isActive;
+    let starEl = btn.querySelector('.pin-star');
+    if (showStar && !starEl) {
+      starEl = document.createElement('span');
+      starEl.className = 'pin-star';
+      starEl.setAttribute('aria-hidden', 'true');
+      starEl.textContent = '★';
+      btn.insertBefore(starEl, btn.firstChild);
+    } else if (!showStar && starEl) {
+      starEl.remove();
+    }
+    let labelEl = btn.querySelector('.fl');
+    if (!labelEl) {
+      labelEl = document.createElement('span');
+      labelEl.className = 'fl';
+      btn.appendChild(labelEl);
+    }
+    if (labelEl.textContent !== name) labelEl.textContent = name;
+    let fcEl = btn.querySelector('.fc');
+    if (!fcEl) {
+      fcEl = document.createElement('span');
+      btn.appendChild(fcEl);
+    }
+    const fcCls = activity ? ('fc ' + activity) : 'fc';
+    if (fcEl.className !== fcCls) fcEl.className = fcCls;
+    const countStr = String(count);
+    if (fcEl.textContent !== countStr) fcEl.textContent = countStr;
+  }
+
   function renderFolderTabs(sessions) {
     const tabsEl = $('folderTabs');
     const canPin = !workspaceKey || machineFilter === tunnelId;
     const folders = folderSummaryStats(sessions, canPin);
-    tabsEl.hidden = !folders.length || (!canPin && folders.length === 1 && !state.selectedFolder);
     const selFolder = projectRootForCwd(state.selectedFolder);
-    if (selFolder && sessions.length > 0 && !folders.some(f => f.cwd === selFolder)) {
-      state.selectedFolder = '';
-      saveCurrentViewState();
+    if (selFolder && !folders.some(f => f.cwd === selFolder)) {
+      const keepActive = elDrawer.classList.contains('open') || (state.keepEmptyFolder && state.keepEmptyFolder === selFolder);
+      if (keepActive) {
+        const pinMap = pinnedIndexMap();
+        folders.push({
+          cwd: selFolder,
+          name: folderBaseLabel(selFolder),
+          count: 0,
+          attn: 0,
+          unread: 0,
+          running: 0,
+          latest: 0,
+          pinned: pinMap.has(selFolder),
+          pinIdx: pinMap.has(selFolder) ? pinMap.get(selFolder) : -1,
+        });
+      } else if (sessions.length > 0) {
+        state.selectedFolder = '';
+        state.keepEmptyFolder = '';
+        saveCurrentViewState();
+      }
     } else if (selFolder !== state.selectedFolder) {
       state.selectedFolder = selFolder;
     }
+
+    // Keep unpinned folder order steady while the drawer stays open so killing or
+    // marking sessions seen never makes the active folder tab jump horizontally.
+    if (elDrawer.classList.contains('open')) {
+      if (!state.drawerFolderOrder) {
+        state.drawerFolderOrder = new Map(folders.map((f, i) => [f.cwd, i]));
+      } else {
+        let nextIdx = state.drawerFolderOrder.size;
+        for (const f of folders) {
+          if (!state.drawerFolderOrder.has(f.cwd)) {
+            state.drawerFolderOrder.set(f.cwd, nextIdx++);
+          }
+        }
+        folders.sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          if (a.pinned) return a.pinIdx - b.pinIdx;
+          const ia = state.drawerFolderOrder.get(a.cwd) ?? 1e9;
+          const ib = state.drawerFolderOrder.get(b.cwd) ?? 1e9;
+          return ia - ib;
+        });
+      }
+    }
+
+    tabsEl.hidden = !folders.length || (!canPin && folders.length === 1 && !state.selectedFolder);
     const tabSig = JSON.stringify([canPin, state.selectedFolder, state.pinnedFolders, sessions.length, folders.map(f => [f.cwd, f.name, f.count, f.attn, f.unread, f.running, f.pinned])]);
     if (tabSig === state.renderedFolderTabsSig) return;
     state.renderedFolderTabsSig = tabSig;
-    const prevScroll = state.selectedFolder ? tabsEl.scrollLeft : 0;
-    const pills = [
-      `<button type="button" class="folder-pill${state.selectedFolder === '' ? ' active' : ''}" data-folder="">All folders<span class="fc">${sessions.length}</span></button>`,
+
+    const specs = [
+      { key: '', mode: 'all', name: 'All folders', count: sessions.length, activity: '', isActive: state.selectedFolder === '', isPinned: false, detail: '' },
       ...folders.map(f => {
         const activity = f.attn ? 'attention' : f.unread ? 'unread' : f.running ? 'running' : 'plain';
         const detail = f.attn ? ', ' + f.attn + ' need input' : f.unread ? ', ' + f.unread + ' unread' : f.running ? ', ' + f.running + ' running' : '';
         const isActive = state.selectedFolder === f.cwd;
-        const star = (f.pinned && !isActive) ? '<span class="pin-star" aria-hidden="true">★</span>' : '';
-        const btn = `<button type="button" class="folder-pill${isActive ? ' active' : ''}${f.pinned ? ' pinned' : ''}" data-folder="${esc(f.cwd)}" title="${esc(f.cwd)}" aria-label="${esc(f.name)}, ${f.count}${detail}">${star}${esc(f.name)}<span class="fc ${activity}">${f.count}</span></button>`;
-        if (canPin && isActive && f.cwd && f.cwd !== REMOTE_FORKS_TAB) {
-          const pinLabel = f.pinned ? 'Unpin folder' : 'Pin folder';
-          return `<div class="folder-pill-group">${btn}<button type="button" class="folder-pill-pin${f.pinned ? ' pinned' : ''}" data-pin-folder="${esc(f.cwd)}" title="${pinLabel}" aria-label="${pinLabel}">${f.pinned ? '★' : '☆'}</button></div>`;
-        }
-        return btn;
+        const mode = (canPin && isActive && f.cwd && f.cwd !== REMOTE_FORKS_TAB) ? 'group' : 'pill';
+        return { key: f.cwd, mode, name: f.name, count: f.count, activity, isActive, isPinned: f.pinned, detail };
       }),
     ];
-    tabsEl.innerHTML = pills.join('');
-    tabsEl.scrollLeft = prevScroll;
-    tabsEl.querySelectorAll('.folder-pill').forEach(btn => {
-      btn.onclick = () => {
-        state.selectedFolder = projectRootForCwd(btn.dataset.folder || '');
-        saveCurrentViewState();
-        renderSessions();
-      };
+
+    const existing = new Map();
+    Array.from(tabsEl.children).forEach(ch => {
+      if (ch.dataset && 'tabKey' in ch.dataset) existing.set(ch.dataset.tabKey, ch);
     });
-    tabsEl.querySelectorAll('.folder-pill-pin').forEach(btn => {
-      btn.onclick = ev => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        toggleFolderPin(btn.dataset.pinFolder || '');
-      };
+    const wanted = new Set(specs.map(s => s.key));
+    Array.from(tabsEl.children).forEach(ch => {
+      if (!ch.dataset || !wanted.has(ch.dataset.tabKey)) ch.remove();
+    });
+
+    specs.forEach((sp, idx) => {
+      let node = existing.get(sp.key);
+      if (node && node.dataset.tabMode !== sp.mode) {
+        node.remove();
+        node = null;
+      }
+      if (!node) {
+        if (sp.mode === 'group') {
+          node = document.createElement('div');
+          node.className = 'folder-pill-group';
+          const pill = makeFolderPillButton(sp.key, sp.name, sp.count, sp.activity, sp.isActive, sp.isPinned, sp.detail);
+          const pinBtn = document.createElement('button');
+          pinBtn.type = 'button';
+          pinBtn.className = 'folder-pill-pin' + (sp.isPinned ? ' pinned' : '');
+          pinBtn.dataset.pinFolder = sp.key;
+          const pinLabel = sp.isPinned ? 'Unpin folder' : 'Pin folder';
+          pinBtn.title = pinLabel;
+          pinBtn.setAttribute('aria-label', pinLabel);
+          pinBtn.textContent = sp.isPinned ? '★' : '☆';
+          pinBtn.onclick = ev => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            toggleFolderPin(pinBtn.dataset.pinFolder || '');
+          };
+          node.append(pill, pinBtn);
+        } else {
+          node = makeFolderPillButton(sp.key, sp.name, sp.count, sp.activity, sp.isActive, sp.isPinned, sp.detail);
+        }
+        node.dataset.tabKey = sp.key;
+        node.dataset.tabMode = sp.mode;
+      } else if (sp.mode === 'group') {
+        const pill = node.querySelector('.folder-pill');
+        if (pill) syncFolderPillButton(pill, sp.key, sp.name, sp.count, sp.activity, sp.isActive, sp.isPinned, sp.detail);
+        const pinBtn = node.querySelector('.folder-pill-pin');
+        if (pinBtn) {
+          pinBtn.dataset.pinFolder = sp.key;
+          pinBtn.className = 'folder-pill-pin' + (sp.isPinned ? ' pinned' : '');
+          const pinLabel = sp.isPinned ? 'Unpin folder' : 'Pin folder';
+          pinBtn.title = pinLabel;
+          pinBtn.setAttribute('aria-label', pinLabel);
+          pinBtn.textContent = sp.isPinned ? '★' : '☆';
+        }
+      } else {
+        syncFolderPillButton(node, sp.key, sp.name, sp.count, sp.activity, sp.isActive, sp.isPinned, sp.detail);
+      }
+      const cur = tabsEl.children[idx];
+      if (cur !== node) tabsEl.insertBefore(node, cur || null);
     });
   }
 
@@ -6748,7 +6970,7 @@ const mobileTheme = (() => {
       if (filtered && workspaceStatus(filtered) !== 'online') {
         label = machineName(filtered) + (workspaceStatus(filtered) === 'offline' ? ' is offline.' : ' status unavailable.');
         action = 'Show all hosts';
-        run = () => { machineFilter = ''; state.selectedFolder = ''; saveCurrentViewState(); renderSessions(); };
+        run = () => { machineFilter = ''; state.selectedFolder = ''; state.keepEmptyFolder = ''; state.drawerFolderOrder = null; saveCurrentViewState(); renderSessions(); };
       } else if (q) {
         label = 'No matching sessions';
         if (rawQ.includes('/')) {
@@ -7434,6 +7656,7 @@ const mobileTheme = (() => {
     if (elSessionItemActions && elSessionItemActions.open) elSessionItemActions.close();
     if (elAttachmentPreview.open) elAttachmentPreview.close();
     elDrawer.classList.remove('open', 'searching');
+    state.drawerFolderOrder = null;
     elControls.classList.remove('open');
     elNew.classList.remove('open');
     elConnect.classList.remove('open');
@@ -8262,6 +8485,7 @@ const mobileTheme = (() => {
 
   function openDrawer() {
     closeOverlays();
+    state.drawerFolderOrder = null;
     elDrawer.classList.add('open');
     elBackdrop.classList.add('open');
     renderSessions();
@@ -8813,12 +9037,7 @@ const mobileTheme = (() => {
           clearComposerInput();
           if (!state.task) return;
           if (!confirm(`Kill and archive "${state.task.name}"?`)) return;
-          const id = state.task.id;
-          state.task = null;
-          state.selectedTaskId = '';
-          saveCurrentViewState();
-          sendWS({ type: 'kill_task', req_id: nextReqId(), task_id: id });
-          openDrawer();
+          performKillTask(state.task.id, { openDrawerAfter: true });
           return;
         }
       }
@@ -9037,6 +9256,7 @@ const mobileTheme = (() => {
     if (ev.target === elSessionItemActions) elSessionItemActions.close();
   };
   elSessionItemActions.addEventListener('close', () => {
+    resetSessMenuKillArm();
     if (state.sessionMenuAnchor) {
       state.sessionMenuAnchor.classList.remove('menu-target');
       state.sessionMenuAnchor = null;
@@ -9104,26 +9324,20 @@ const mobileTheme = (() => {
   };
   $('btnSessMenuKill').onclick = () => {
     const s = state.sessionMenuTarget;
-    elSessionItemActions.close();
-    if (!s || !s.task_id) return;
-    if (!confirm(`Kill and archive "${s.name || 'Untitled session'}"?`)) return;
-    const id = s.task_id;
-    if (id === state.selectedTaskId) {
-      clearComposerInput();
-      state.task = null;
-      state.selectedTaskId = '';
-      state.pendingSelectTaskId = '';
-      saveCurrentViewState();
-    } else if (state.selectedTaskId) {
-      state.pendingSelectTaskId = state.selectedTaskId;
+    if (!s || !s.task_id) {
+      elSessionItemActions.close();
+      return;
     }
-    state.sessions = state.sessions.filter(x => x.task_id !== id);
-    state.renderedSessionsSig = '';
-    renderSessions();
-    renderHeader();
-    const reqId = nextReqId();
-    state.bgActionReqIds.set(reqId, { kind: 'kill_task', sess: s });
-    sendWS({ type: 'kill_task', req_id: reqId, task_id: id });
+    const btn = $('btnSessMenuKill');
+    if (btn.dataset.armed !== '1') {
+      btn.dataset.armed = '1';
+      btn.classList.add('armed');
+      const lbl = btn.querySelector('span');
+      if (lbl) lbl.textContent = 'Confirm kill & archive';
+      return;
+    }
+    elSessionItemActions.close();
+    performKillTask(s.task_id);
   };
   $('btnControls').onclick = openControls;
   $('btnCloseControls').onclick = closeOverlays;
@@ -9382,14 +9596,7 @@ const mobileTheme = (() => {
   $('btnKillSess').onclick = () => {
     if (!state.task) return;
     if (!confirm(`Kill and archive "${state.task.name}"?`)) return;
-    const id = state.task.id;
-    clearComposerInput();
-    state.task = null;
-    state.selectedTaskId = '';
-    saveCurrentViewState();
-    sendWS({ type: 'kill_task', req_id: nextReqId(), task_id: id });
-    closeOverlays();
-    openDrawer();
+    performKillTask(state.task.id, { openDrawerAfter: true });
   };
 
   elNew.querySelectorAll('#newHarnessSeg .seg-btn').forEach(b => {
