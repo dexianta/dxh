@@ -367,6 +367,69 @@ func ResolveProjectRootForCwd(cwd string) string {
 	return dir
 }
 
+// MatchesDirScope reports whether candidateCwd belongs to scopeDir: either the exact
+// directory, any subdirectory beneath it, or any git worktree (.claude/worktrees,
+// .dxh/worktrees, or outside ~/.dxh/worktrees) whose logical project root is within scopeDir.
+func MatchesDirScope(scopeDir, candidateCwd string) bool {
+	scope := strings.TrimSpace(scopeDir)
+	cand := strings.TrimSpace(candidateCwd)
+	if scope == "" {
+		return true
+	}
+	if cand == "" {
+		return false
+	}
+	scopeClean := filepath.Clean(core.ExpandHome(scope))
+	candClean := filepath.Clean(core.ExpandHome(cand))
+	if pathWithinDir(scopeClean, candClean) {
+		return true
+	}
+	if scopeReal, err := filepath.EvalSymlinks(scopeClean); err == nil {
+		scopeReal = filepath.Clean(scopeReal)
+		if scopeReal != scopeClean && pathWithinDir(scopeReal, candClean) {
+			return true
+		}
+		if candReal, err := filepath.EvalSymlinks(candClean); err == nil {
+			candReal = filepath.Clean(candReal)
+			if pathWithinDir(scopeReal, candReal) {
+				return true
+			}
+		}
+	}
+	projRoot := ResolveProjectRootForCwd(candClean)
+	if projRoot == "" || projRoot == CatalogTabRemoteForks {
+		return false
+	}
+	if pathWithinDir(scopeClean, projRoot) {
+		return true
+	}
+	if scopeReal, err := filepath.EvalSymlinks(scopeClean); err == nil {
+		scopeReal = filepath.Clean(scopeReal)
+		if pathWithinDir(scopeReal, projRoot) {
+			return true
+		}
+		if projReal, err := filepath.EvalSymlinks(projRoot); err == nil {
+			if pathWithinDir(scopeReal, filepath.Clean(projReal)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pathWithinDir(root, path string) bool {
+	if root == "" || path == "" {
+		return false
+	}
+	if path == root {
+		return true
+	}
+	if root == string(filepath.Separator) {
+		return strings.HasPrefix(path, root)
+	}
+	return strings.HasPrefix(path, root+string(filepath.Separator))
+}
+
 // AllocateForkWorktree creates a unique git worktree at <wtBase>/<name> on branch
 // dxh/fork-<name> (adding a matching -2, -3, ... suffix to both on collision). It claims
 // the destination directory atomically with os.Mkdir before running git so concurrent

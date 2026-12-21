@@ -47,17 +47,114 @@ const promptPreviewLimit = 160
 
 // Options controls multi-provider session discovery.
 type Options struct {
-	Harnesses     []core.Harness // empty = all (agy, codex, claude)
-	CwdFilter     string         // optional prefix/substring directory filter
-	LimitPerProv  int            // default 25
-	MaxAge        time.Duration  // if > 0, skip idle sessions older than MaxAge without reading transcripts
+	Harnesses     []core.Harness      // empty = all (agy, codex, claude)
+	CwdFilter     string              // optional prefix/substring directory filter
+	ScopeDir      string              // optional directory root for fast provider-side pre-filtering
+	CwdMatch      func(string) bool   // optional authoritative directory predicate applied before reading transcripts
+	LimitPerProv  int                 // default 25
+	MaxAge        time.Duration       // if > 0, skip idle sessions older than MaxAge without reading transcripts
 	// DetailLimit, if > 0, caps how many of each provider's most recent sessions get
 	// transcript-derived detail (tail peeks, activity probes, subagents). Older ones keep the
 	// cheap list metadata (title, cwd, time), which is all a deep search scan needs.
-	DetailLimit int
-	ClaudeRootDir string         // optional override for tests (~/.claude/projects)
-	AgyBinary     string         // optional override for tests
-	CodexBinary   string         // optional override for tests
+	DetailLimit   int
+	ClaudeRootDir string              // optional override for tests (~/.claude/projects)
+	AgyBinary     string              // optional override for tests
+	CodexBinary   string              // optional override for tests
+}
+
+func (o Options) hasCwdScope() bool {
+	return o.CwdMatch != nil || strings.TrimSpace(o.ScopeDir) != ""
+}
+
+func (o Options) matchesCwd(cwd string) bool {
+	if o.CwdMatch != nil {
+		if !o.CwdMatch(cwd) {
+			return false
+		}
+	} else if scope := strings.TrimSpace(o.ScopeDir); scope != "" {
+		if !pathWithinScope(scope, cwd) {
+			return false
+		}
+	}
+	if o.CwdFilter != "" && !strings.Contains(strings.ToLower(cwd), strings.ToLower(o.CwdFilter)) {
+		return false
+	}
+	return true
+}
+
+func pathWithinScope(scope, cand string) bool {
+	if strings.TrimSpace(cand) == "" {
+		return false
+	}
+	root := filepath.Clean(core.ExpandHome(scope))
+	p := filepath.Clean(core.ExpandHome(cand))
+	if p == root || strings.HasPrefix(p, root+string(filepath.Separator)) {
+		return true
+	}
+	if rootReal, err := filepath.EvalSymlinks(root); err == nil {
+		rootReal = filepath.Clean(rootReal)
+		if p == rootReal || strings.HasPrefix(p, rootReal+string(filepath.Separator)) {
+			return true
+		}
+		if pReal, err := filepath.EvalSymlinks(p); err == nil {
+			pReal = filepath.Clean(pReal)
+			if pReal == rootReal || strings.HasPrefix(pReal, rootReal+string(filepath.Separator)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// encodeClaudeProjectDir mirrors Claude Code's ~/.claude/projects/<encoded-cwd> directory naming.
+func encodeClaudeProjectDir(p string) string {
+	var b strings.Builder
+	b.Grow(len(p))
+	for _, r := range filepath.Clean(p) {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+// claudeProjectDirCouldMatch cheaply skips unrelated ~/.claude/projects/* directories before
+// reading any JSONL files. It is a deliberate superset (keeping hyphenated sibling repos and
+// ~/.dxh/worktrees/*); authoritative filtering happens via opts.matchesCwd on parsed cwd.
+func claudeProjectDirCouldMatch(dirName, scopeDir string) bool {
+	scope := strings.TrimSpace(scopeDir)
+	if scope == "" || !strings.HasPrefix(dirName, "-") {
+		return true
+	}
+	roots := []string{filepath.Clean(core.ExpandHome(scope))}
+	if realRoot, err := filepath.EvalSymlinks(roots[0]); err == nil {
+		realRoot = filepath.Clean(realRoot)
+		if realRoot != roots[0] {
+			roots = append(roots, realRoot)
+		}
+	}
+	for _, r := range roots {
+		enc := encodeClaudeProjectDir(r)
+		if dirName == enc || strings.HasPrefix(dirName, enc+"-") {
+			return true
+		}
+	}
+	// Outside fork worktrees live under ~/.dxh/worktrees/... and resolve back to their project root.
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		wtRoots := []string{filepath.Join(home, ".dxh", "worktrees")}
+		if realHome, err := filepath.EvalSymlinks(home); err == nil && realHome != home {
+			wtRoots = append(wtRoots, filepath.Join(realHome, ".dxh", "worktrees"))
+		}
+		for _, wt := range wtRoots {
+			encWT := encodeClaudeProjectDir(wt)
+			if strings.HasPrefix(dirName, encWT+"-") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Result contains merged discovered sessions plus any non-fatal per-provider warnings.
@@ -108,7 +205,7 @@ func One(ctx context.Context, h core.Harness, opts Options) ([]Session, error) {
 
 	out := make([]Session, 0, len(list))
 	for _, s := range list {
-		if opts.CwdFilter != "" && !strings.Contains(strings.ToLower(s.Cwd), strings.ToLower(opts.CwdFilter)) {
+		if !opts.matchesCwd(s.Cwd) {
 			continue
 		}
 		if s.Status == "" {
@@ -319,6 +416,9 @@ func discoverAgy(ctx context.Context, opts Options) ([]Session, error) {
 		if id == "" {
 			continue
 		}
+		if !opts.matchesCwd(s.Cwd) {
+			continue
+		}
 		title := strings.TrimSpace(s.Title)
 		if title == "" {
 			title = strings.TrimSpace(s.Summary)
@@ -471,9 +571,17 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 	// follow nextCursor until we have enough.
 	cursor := ""
 	pageCap := opts.LimitPerProv
+	scoped := opts.hasCwdScope()
+	if scoped && pageCap < codexSafePageLimit {
+		pageCap = codexSafePageLimit
+	}
 	for page := 0; page < 20 && len(threads) < opts.LimitPerProv; page++ {
+		reqLimit := min(pageCap, opts.LimitPerProv-len(threads))
+		if scoped {
+			reqLimit = pageCap
+		}
 		params := map[string]any{
-			"limit":    min(pageCap, opts.LimitPerProv-len(threads)),
+			"limit":    reqLimit,
 			"archived": false,
 		}
 		if cursor != "" {
@@ -525,7 +633,15 @@ func discoverCodex(ctx context.Context, opts Options) ([]Session, error) {
 			}
 			return nil, fmt.Errorf("parse codex thread/list: %w", err)
 		}
-		threads = append(threads, resp.Data...)
+		for _, th := range resp.Data {
+			if !opts.matchesCwd(th.Cwd) {
+				continue
+			}
+			threads = append(threads, th)
+			if len(threads) >= opts.LimitPerProv {
+				break
+			}
+		}
 		if resp.NextCursor == "" || resp.NextCursor == cursor || len(resp.Data) == 0 {
 			break
 		}
@@ -613,6 +729,9 @@ func discoverClaude(ctx context.Context, opts Options) ([]Session, error) {
 		if !d.IsDir() {
 			continue
 		}
+		if !claudeProjectDirCouldMatch(d.Name(), opts.ScopeDir) {
+			continue
+		}
 		sub := filepath.Join(root, d.Name())
 		entries, err := os.ReadDir(sub)
 		if err != nil {
@@ -642,18 +761,26 @@ func discoverClaude(ctx context.Context, opts Options) ([]Session, error) {
 	}
 
 	sort.Slice(files, func(i, j int) bool { return files[i].modTime.After(files[j].modTime) })
-	if len(files) > opts.LimitPerProv {
+	scoped := opts.hasCwdScope()
+	if !scoped && len(files) > opts.LimitPerProv {
 		files = files[:opts.LimitPerProv]
 	}
 
-	out := make([]Session, 0, len(files))
+	out := make([]Session, 0, min(len(files), opts.LimitPerProv))
 	for _, f := range files {
 		if ctx.Err() != nil {
 			break
 		}
 		sess, ok := parseClaudeSessionFile(f.path, f.modTime, f.size)
-		if ok {
-			out = append(out, sess)
+		if !ok {
+			continue
+		}
+		if !opts.matchesCwd(sess.Cwd) {
+			continue
+		}
+		out = append(out, sess)
+		if len(out) >= opts.LimitPerProv {
+			break
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })

@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -36,9 +38,36 @@ func isGlobalFlag(arg string) bool {
 	return false
 }
 
+func isKnownSubcommand(arg string) bool {
+	switch arg {
+	case "sessions", "ps", "read", "send", "spawn", "mcp", "discover", "attach",
+		"probe", "ls", "parked", "usage", "limits", "skill", "update", "self-update",
+		"server", "peer", "doctor", "status", "version", "help":
+		return true
+	}
+	return false
+}
+
+func isTUILaunchArg(arg string) bool {
+	if strings.HasPrefix(arg, "-") {
+		return !isGlobalFlag(arg)
+	}
+	if isKnownSubcommand(arg) {
+		return false
+	}
+	if arg == "." || arg == ".." || strings.HasPrefix(arg, "/") || strings.HasPrefix(arg, "~") ||
+		strings.HasPrefix(arg, "./") || strings.HasPrefix(arg, "../") {
+		return true
+	}
+	if st, err := os.Stat(arg); err == nil && st.IsDir() {
+		return true
+	}
+	return false
+}
+
 func main() {
 	core.InitDefaultLog()
-	if len(os.Args) < 2 || (strings.HasPrefix(os.Args[1], "-") && !isGlobalFlag(os.Args[1])) {
+	if len(os.Args) < 2 || isTUILaunchArg(os.Args[1]) {
 		if err := runTUI(os.Args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "dxh error: %v\n", err)
 			os.Exit(1)
@@ -145,6 +174,7 @@ func printUsage() {
 
 Usage:
   dxh [--db <path>] [--no-attach]           Launch the interactive TUI (attaches to existing tmux dxh if running)
+  dxh . | <path> | --dir [path]             Standalone folder-scoped TUI (scans only that folder/worktrees, isolated state)
   dxh sessions [--json]                     List live sessions in the running dxh TUI (alias: ps)
   dxh read <session> [--limit N] [--json]   Read recent turns from another dxh session
   dxh send <session> <msg...> [--no-wait]   Send a message to another session (waits by default)
@@ -193,22 +223,142 @@ Probe flags:
 
 type tuiOptions struct {
 	dbPath   string
+	scopeDir string
 	noAttach bool
+}
+
+func resolveScopeDir(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		raw = "."
+	}
+	expanded := core.ExpandHome(raw)
+	abs, err := filepath.Abs(expanded)
+	if err != nil {
+		return "", fmt.Errorf("resolve directory %q: %w", raw, err)
+	}
+	abs = filepath.Clean(abs)
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", fmt.Errorf("directory %q: %w", raw, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%q is not a directory", raw)
+	}
+	return abs, nil
+}
+
+func scopedDBPath(defaultDBPath, scopeDir string) string {
+	base := filepath.Base(scopeDir)
+	var slug strings.Builder
+	for _, r := range strings.ToLower(base) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
+			slug.WriteRune(r)
+		default:
+			slug.WriteByte('-')
+		}
+	}
+	name := strings.Trim(slug.String(), "-")
+	if name == "" {
+		name = "dir"
+	}
+	if len(name) > 24 {
+		name = name[:24]
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(scopeDir)))
+	dirName := name + "-" + hex.EncodeToString(sum[:4])
+	return filepath.Join(filepath.Dir(defaultDBPath), "scoped", dirName, "dxh.db")
 }
 
 func parseTUIFlags(args []string) (tuiOptions, error) {
 	var opts tuiOptions
-	fs := flag.NewFlagSet("dxh", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.StringVar(&opts.dbPath, "db", "", "Path to an isolated SQLite database")
-	fs.BoolVar(&opts.noAttach, "no-attach", false, "Do not auto-attach to an already-running tmux dxh session")
-	if err := fs.Parse(args); err != nil {
-		return opts, err
+	var rawDir string
+	hasDirFlag := false
+	var positional []string
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			positional = append(positional, args[i+1:]...)
+			i = len(args)
+		case arg == "--no-attach" || arg == "-no-attach":
+			opts.noAttach = true
+		case arg == "--db" || arg == "-db":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("flag %s requires a path", arg)
+			}
+			i++
+			opts.dbPath = args[i]
+		case strings.HasPrefix(arg, "--db="):
+			opts.dbPath = strings.TrimPrefix(arg, "--db=")
+		case strings.HasPrefix(arg, "-db="):
+			opts.dbPath = strings.TrimPrefix(arg, "-db=")
+		case arg == "--dir" || arg == "-dir" || arg == "-C":
+			if hasDirFlag {
+				return opts, fmt.Errorf("duplicate %s flag", arg)
+			}
+			hasDirFlag = true
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+				rawDir = args[i]
+			} else {
+				rawDir = "."
+			}
+		case strings.HasPrefix(arg, "--dir="):
+			if hasDirFlag {
+				return opts, fmt.Errorf("duplicate --dir flag")
+			}
+			hasDirFlag = true
+			rawDir = strings.TrimPrefix(arg, "--dir=")
+			if strings.TrimSpace(rawDir) == "" {
+				rawDir = "."
+			}
+		case strings.HasPrefix(arg, "-dir="):
+			if hasDirFlag {
+				return opts, fmt.Errorf("duplicate -dir flag")
+			}
+			hasDirFlag = true
+			rawDir = strings.TrimPrefix(arg, "-dir=")
+			if strings.TrimSpace(rawDir) == "" {
+				rawDir = "."
+			}
+		case strings.HasPrefix(arg, "-C="):
+			if hasDirFlag {
+				return opts, fmt.Errorf("duplicate -C flag")
+			}
+			hasDirFlag = true
+			rawDir = strings.TrimPrefix(arg, "-C=")
+			if strings.TrimSpace(rawDir) == "" {
+				rawDir = "."
+			}
+		case strings.HasPrefix(arg, "-"):
+			return opts, fmt.Errorf("flag provided but not defined: %s (run `dxh --help` for usage)", arg)
+		default:
+			positional = append(positional, arg)
+		}
 	}
-	if fs.NArg() > 0 {
-		return opts, fmt.Errorf("unexpected argument %q (run `dxh --help` for usage)", fs.Arg(0))
+
+	if len(positional) > 1 {
+		return opts, fmt.Errorf("unexpected argument %q (run `dxh --help` for usage)", positional[1])
 	}
+	if len(positional) == 1 {
+		if hasDirFlag {
+			return opts, fmt.Errorf("cannot combine --dir with positional directory %q", positional[0])
+		}
+		rawDir = positional[0]
+		hasDirFlag = true
+	}
+
 	opts.dbPath = strings.TrimSpace(opts.dbPath)
+	if hasDirFlag {
+		dir, err := resolveScopeDir(rawDir)
+		if err != nil {
+			return opts, err
+		}
+		opts.scopeDir = dir
+	}
 	return opts, nil
 }
 
@@ -235,13 +385,16 @@ func runTUI(args []string) error {
 		return err
 	}
 	dbPath := defaultDBPath
-	customDB := false
+	isolatedInstance := false
 	if opts.dbPath != "" {
 		dbPath, err = filepath.Abs(opts.dbPath)
 		if err != nil {
 			return err
 		}
-		customDB = filepath.Clean(dbPath) != filepath.Clean(defaultDBPath)
+		isolatedInstance = filepath.Clean(dbPath) != filepath.Clean(defaultDBPath)
+	} else if opts.scopeDir != "" {
+		dbPath = scopedDBPath(defaultDBPath, opts.scopeDir)
+		isolatedInstance = true
 	}
 
 	releaseLock, sole, confirmedLock, lockOwner := acquireExclusiveTUILock(dbPath)
@@ -268,7 +421,7 @@ func runTUI(args []string) error {
 
 	statusPath := manager.DefaultStatusPath()
 	sockPath := bridge.DefaultSocketPath()
-	if customDB {
+	if isolatedInstance {
 		statusPath = ""
 		sockPath = filepath.Join(filepath.Dir(dbPath), "bridge.sock")
 	}
@@ -319,6 +472,9 @@ func runTUI(args []string) error {
 		mgr.StartSubagentGC()
 	}
 	model = tui.NewModel(mgr)
+	if opts.scopeDir != "" {
+		model.SetScopeDir(opts.scopeDir)
+	}
 	model.SetExclusiveLock(confirmedLock)
 	model.SeedPixel(uint32(time.Now().UnixNano())) // each launch's /pixel scenes differ in small details
 	if bridgeNotice != "" {

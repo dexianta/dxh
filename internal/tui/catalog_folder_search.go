@@ -28,10 +28,11 @@ func (m *Model) scanCatalogFolderHistory() tea.Cmd {
 		return nil
 	}
 	history.loading = true
+	scanOpts := m.scopedDiscoverOptions(discover.Options{LimitPerProv: catalogSearchLimit, DetailLimit: 1})
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		result := discover.All(ctx, discover.Options{LimitPerProv: catalogSearchLimit, DetailLimit: 1})
+		result := discover.All(ctx, scanOpts)
 		return catalogFolderHistoryMsg{sessions: result.Sessions}
 	}
 }

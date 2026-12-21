@@ -140,6 +140,9 @@ func (m *Model) defaultNewFolderBase() string {
 		}
 		return filepath.Dir(clean)
 	}
+	if m.scopeDir != "" {
+		return m.scopeDir
+	}
 	if base := parentFrom(m.catalogFolder); base != "" {
 		return base
 	}

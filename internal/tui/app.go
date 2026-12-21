@@ -557,6 +557,9 @@ type Model struct {
 	themeCursor int
 	themePrevID string
 
+	// Standalone folder-scoped mode (`dxh .` / `dxh --dir [path]`)
+	scopeDir string
+
 	// Unfocused desktop/bell alerts (/notify)
 	notifyEnabled bool
 	notifyMinRun  time.Duration
@@ -768,16 +771,42 @@ const (
 	catalogDetailLimit = 40
 )
 
+// SetScopeDir restricts discovery, catalog display, and default new-session cwd to a single
+// directory (plus its subdirectories and git worktrees) for standalone folder launches.
+func (m *Model) SetScopeDir(dir string) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		m.scopeDir = ""
+		return
+	}
+	m.scopeDir = filepath.Clean(core.ExpandHome(dir))
+}
+
+func (m *Model) matchesScopeDir(cwd string) bool {
+	if m.scopeDir == "" {
+		return true
+	}
+	return manager.MatchesDirScope(m.scopeDir, cwd)
+}
+
+func (m *Model) scopedDiscoverOptions(opts discover.Options) discover.Options {
+	if m.scopeDir != "" {
+		opts.ScopeDir = m.scopeDir
+		opts.CwdMatch = m.matchesScopeDir
+	}
+	return opts
+}
+
 // catalogScanOptions picks the provider scan scope: the fast recent inbox by default, older
 // sessions once requested, and every session once search was used.
 func (m *Model) catalogScanOptions() discover.Options {
 	switch {
 	case m.catalogDeepLoaded:
-		return discover.Options{LimitPerProv: catalogSearchLimit, DetailLimit: catalogDetailLimit}
+		return m.scopedDiscoverOptions(discover.Options{LimitPerProv: catalogSearchLimit, DetailLimit: catalogDetailLimit})
 	case m.catalogShowOlder || m.catalogOlderLoaded:
-		return discover.Options{LimitPerProv: 40}
+		return m.scopedDiscoverOptions(discover.Options{LimitPerProv: 40})
 	default:
-		return discover.Options{LimitPerProv: 25, MaxAge: catalogStaleCutoff}
+		return m.scopedDiscoverOptions(discover.Options{LimitPerProv: 25, MaxAge: catalogStaleCutoff})
 	}
 }
 
@@ -2207,6 +2236,15 @@ func (m *Model) catalogEntries() []catalogEntry {
 		if p, ok := subagentParent[s.Task.ID]; ok {
 			e.ParentTaskID, e.ParentName, e.ParentRootCwd = s.Task.ParentTaskID, p.name, p.rootCwd
 		}
+		if m.scopeDir != "" {
+			scopeCwd := e.Cwd
+			if e.ParentRootCwd != "" {
+				scopeCwd = e.ParentRootCwd
+			}
+			if !m.matchesScopeDir(scopeCwd) {
+				continue
+			}
+		}
 		classifyInbox(&e)
 		if !e.Working && e.Status != core.StateNeedsInput {
 			if _, stopped := m.mgr.InterruptedWork(s.Task.ID); stopped {
@@ -2224,6 +2262,9 @@ func (m *Model) catalogEntries() []catalogEntry {
 		if seenNative[key] || m.mgr.IsKilledNative(ds.Harness, ds.SessionID, ds.UpdatedAt) || expiredCatalogScratch(ds.Cwd) {
 			continue
 		}
+		if m.scopeDir != "" && !m.matchesScopeDir(ds.Cwd) {
+			continue
+		}
 		dsCopy := ds
 		e := discoveredCatalogEntry(&dsCopy)
 		classifyInbox(&e)
@@ -2232,6 +2273,9 @@ func (m *Model) catalogEntries() []catalogEntry {
 
 	// Include self-contained /park discussion briefs so they appear under PARKED per project.
 	for _, p := range m.mgr.ListParked() {
+		if m.scopeDir != "" && p.Cwd != "" && !m.matchesScopeDir(p.Cwd) {
+			continue
+		}
 		pCopy := p
 		sum := p.Note
 		if sum == "" {
@@ -5385,6 +5429,9 @@ func (m *Model) openNewTaskModal(parallel bool, parentID, fallbackCwd string) {
 			m.newModelIdx, m.newEffortIdx = discover.ProfileFor(snap.Task.ActiveHarness).MatchOption(m.currentModelOptions(), snap.Task.Model, snap.Task.Effort)
 		}
 	}
+	if cwd == "" && m.scopeDir != "" {
+		cwd = m.scopeDir
+	}
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
@@ -5409,6 +5456,9 @@ func (m *Model) openDelegateParked(p core.ParkedItem) {
 	m.resetNewModelSelection()
 	m.newName = []rune(p.Title)
 	cwd := p.Cwd
+	if cwd == "" && m.scopeDir != "" {
+		cwd = m.scopeDir
+	}
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}

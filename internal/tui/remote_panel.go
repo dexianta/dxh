@@ -309,7 +309,7 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 // Only the confirmed exclusive lock holder may auto-start remote control so a secondary
 // instance never steals the host's relay tunnel or direct Tailscale port.
 func (m *Model) remoteAutostartCmd() tea.Cmd {
-	if m.remoteAgent != nil || m.mgr == nil || !m.hasExclusiveLock {
+	if m.remoteAgent != nil || m.mgr == nil || !m.hasExclusiveLock || m.scopeDir != "" {
 		return nil
 	}
 	mode := strings.TrimSpace(m.mgr.Setting(remoteAutostartKey))

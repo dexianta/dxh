@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
 
 The installer selects the build for your system, verifies its SHA-256 checksum, and installs it at `~/.local/bin/dxh`.
 
-With at least one of `agy`, `claude`, or `codex` on your `PATH`, run `dxh` to open the Catalog. Use `/update` in the TUI or `dxh update` in the shell to upgrade.
+With at least one of `agy`, `claude`, or `codex` on your `PATH`, run `dxh` to open the Catalog — or run `dxh .` / `dxh --dir [path]` for a fast standalone folder-scoped instance (scans only that folder and its worktrees, with isolated state so it can run alongside your global `dxh`). Use `/update` in the TUI or `dxh update` in the shell to upgrade.
 
 If a harness misbehaves (the Catalog never finishes scanning it, or its models won't load), run `dxh doctor`. For `agy`, `codex`, and `claude` it shows the version, how it was installed (npm, Homebrew, or a binary) with the matching update command, and whether dxh's background calls to it answer and how fast.
 
@@ -55,7 +55,7 @@ If a harness misbehaves (the Catalog never finishes scanning it, or its models w
 
 ```bash
 # Pin a release or choose an install directory
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.132 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.133 --dir /usr/local/bin
 
 # Or build from source (Go 1.25+)
 git clone https://github.com/dexianta/dxh.git && cd dxh

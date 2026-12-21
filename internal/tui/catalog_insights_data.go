@@ -177,11 +177,17 @@ func catalogTermScore(text string, terms []string) int {
 	return score
 }
 
-func catalogAskSources(ctx context.Context, mgr *manager.Manager, entries []catalogEntry, question string, index catalogAskIndex) ([]catalogInsightSource, string, catalogAskIndex) {
+func catalogAskSources(ctx context.Context, mgr *manager.Manager, entries []catalogEntry, question string, index catalogAskIndex, scanOpts discover.Options) ([]catalogInsightSource, string, catalogAskIndex) {
 	// Use the same deep discovery scope as Catalog search, independent of the active tab.
 	if time.Since(index.scannedAt) > 30*time.Second {
 		scanCtx, stopScan := context.WithTimeout(ctx, 5*time.Second)
-		deep := discover.All(scanCtx, discover.Options{LimitPerProv: catalogSearchLimit, DetailLimit: 1})
+		if scanOpts.LimitPerProv <= 0 {
+			scanOpts.LimitPerProv = catalogSearchLimit
+		}
+		if scanOpts.DetailLimit <= 0 {
+			scanOpts.DetailLimit = 1
+		}
+		deep := discover.All(scanCtx, scanOpts)
 		index = catalogAskIndex{sessions: deep.Sessions, scannedAt: time.Now(), limited: scanCtx.Err() != nil || len(deep.Errors) > 0}
 		stopScan()
 	}

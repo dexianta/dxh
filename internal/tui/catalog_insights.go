@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/discover"
 )
 
 type catalogAssistantState struct {
@@ -165,12 +166,13 @@ func (m *Model) runCatalogAssistant(s *catalogAssistantState, ask bool, question
 	if runner == nil {
 		runner = adapter.RunBtw
 	}
+	scanOpts := m.scopedDiscoverOptions(discover.Options{LimitPerProv: catalogSearchLimit, DetailLimit: 1})
 	return func() tea.Msg {
 		defer cancel()
 		msg := catalogAssistantMsg{ask: ask, seq: seq, key: key, backend: backend, provider: provider}
 		switch {
 		case ask:
-			msg.sources, msg.note, msg.index = catalogAskSources(ctx, mgr, entries, question, index)
+			msg.sources, msg.note, msg.index = catalogAskSources(ctx, mgr, entries, question, index, scanOpts)
 			var cited []catalogInsightSource
 			for i := len(prior) - 1; i >= 0; i-- {
 				cited = append(cited, prior[i].sources...)

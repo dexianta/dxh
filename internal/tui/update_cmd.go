@@ -637,10 +637,13 @@ func (m *Model) handleSelfExeChecked(msg selfExeCheckedMsg) {
 	}
 }
 
-// brandTitle renders "❯ DXH v0.1.9", plus "→ v0.1.10 · /reload" while a newer binary is
-// installed on disk but this process still runs the old one.
+// brandTitle renders "❯ DXH v0.1.9", plus the scoped folder (in standalone directory mode)
+// and "→ v0.1.10 · /reload" while a newer binary is installed on disk.
 func (m *Model) brandTitle() string {
 	base := renderBrandTitle()
+	if m.scopeDir != "" {
+		base += " " + styleMuted.Render("· "+shortenPath(m.scopeDir))
+	}
 	if m.pendingReloadVer == "" {
 		if m.updateAvailableVer != "" {
 			return base + " " + styleWarnBadge.Render("↑ v"+m.updateAvailableVer+" available · /update")
