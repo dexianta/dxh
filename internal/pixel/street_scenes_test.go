@@ -88,6 +88,56 @@ func TestTrainStaysSmallAndLow(t *testing.T) {
 	}
 }
 
+// The mountain behind the train never slides about: it stands still until the mist takes it, dot
+// by dot, and a different one comes out in its place.
+func TestMountainsChangeInTheMist(t *testing.T) {
+	const cols, rows = 333, 90
+	an := proseAnchor(cols, 3, rows-6)
+	view := func(run float64) string { // the mountains alone
+		c := newDotCanvas(cols*2, rows*4)
+		st := ambientState{drift: run / trainCruise / trainSecs}
+		layCountry(layTrain(newPen(c, an), an, st), an, st).mountains()
+		return string(c.ink)
+	}
+	changed := func(a, b string) (n int) {
+		for i := range len(a) {
+			if a[i] != b[i] {
+				n++
+			}
+		}
+		return n
+	}
+	blank := string(make([]byte, len(view(0))))
+	seen := map[string]bool{}
+	for i := range len(mountains) {
+		from := float64(i) * passing
+		clear := view(from + misting + 1)
+		seen[clear] = true
+		for _, at := range []float64{0.3, 0.6, 0.9} {
+			if view(from+passing*at) != clear {
+				t.Errorf("mountain %d moved while the train ran by", i)
+			}
+		}
+		if size := changed(clear, blank); size < 800 {
+			t.Errorf("mountain %d is only %d dots", i, size)
+		}
+	}
+	if len(seen) != len(mountains) {
+		t.Errorf("only %d different mountains in %d", len(seen), len(mountains))
+	}
+	if n := changed(view(passing), blank); n != 0 {
+		t.Errorf("%d dots show where the mist should be thickest", n)
+	}
+	whole, last := changed(view(passing-misting-1), blank), view(passing-misting)
+	for d := 1.0; d <= 2*misting; d++ { // about a third of a second each
+		now := view(passing - misting + d)
+		if n := changed(now, last); n > whole/12 {
+			t.Errorf("%.0f m into the mist, %d of the mountain's %d dots changed at once", d, n, whole)
+		}
+		last = now
+	}
+}
+
 // Typing and Enter drive the train on, and the world beside it never jumps between ticks.
 func TestTrainRunsSmoothly(t *testing.T) {
 	c := newDotCanvas(368, 176)

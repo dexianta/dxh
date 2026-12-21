@@ -6,7 +6,7 @@ import (
 )
 
 // Version is the current dxh release version (overridable via -ldflags "-X github.com/dexianta/dxh/internal/core.Version=...").
-var Version = "0.2.138"
+var Version = "0.2.139"
 
 // Harness identifies one of the supported coding-agent CLI backends.
 type Harness string
