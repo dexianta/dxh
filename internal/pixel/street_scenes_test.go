@@ -50,21 +50,40 @@ func TestVendingEveryWeather(t *testing.T) {
 	}
 }
 
-// The train takes no notice of the day: it always snows there.
+// The trains take no notice of the day: it always snows there.
 func TestTrainAlwaysInSnow(t *testing.T) {
 	an := proseAnchor(184, 3, 40)
-	var first []Cell
-	for day := range 3 {
-		mo := Motion{Day: day, Drift: 4}
-		cells, _ := mo.Frame(SceneTrain, 184, 44, an, nil)
-		if day == 0 {
-			first = cells
-			continue
-		}
-		for i := range cells {
-			if cells[i] != first[i] {
-				t.Fatalf("day %d changed the train's picture", day)
+	for _, sc := range []Scene{SceneTrain, SceneSteam} {
+		var first []Cell
+		for day := range 3 {
+			mo := Motion{Day: day, Drift: 4}
+			cells, _ := mo.Frame(sc, 184, 44, an, nil)
+			if day == 0 {
+				first = cells
+				continue
 			}
+			for i := range cells {
+				if cells[i] != first[i] {
+					t.Fatalf("%s: day %d changed the picture", sc, day)
+				}
+			}
+		}
+	}
+}
+
+// The train is a small part of the picture, low in it, however big the window is.
+func TestTrainStaysSmallAndLow(t *testing.T) {
+	for _, size := range [][2]int{{150, 60}, {240, 70}, {333, 90}, {500, 140}} {
+		cols, rows := size[0], size[1]
+		p := newPen(newDotCanvas(cols*2, rows*4), proseAnchor(cols, 3, rows-6))
+		v := layTrain(p, proseAnchor(cols, 3, rows-6), ambientState{})
+		band := float64(p.bot - p.top)
+		roof, foot := v.at(0, 0, 3.92).y, v.at(0, 1, trainGround).y
+		if tall := (foot - roof) / band; tall > 0.25 {
+			t.Errorf("%dx%d: the train fills %.0f%% of the height", cols, rows, 100*tall)
+		}
+		if low := (foot - float64(p.top)) / band; low < 0.8 || low > 0.97 {
+			t.Errorf("%dx%d: the train runs at %.0f%% of the way down", cols, rows, 100*low)
 		}
 	}
 }
@@ -99,7 +118,7 @@ func TestTrainRunsSmoothly(t *testing.T) {
 
 // A frame has to fit easily between two of the 20 or so drawn a second.
 func TestStreetScenesAreQuick(t *testing.T) {
-	for _, sc := range []Scene{SceneVending, SceneTrain} {
+	for _, sc := range []Scene{SceneVending, SceneTrain, SceneSteam} {
 		best := time.Hour
 		for day := range 8 {
 			mo := Motion{Day: day, Drift: float64(day), Vel: 2}

@@ -13,6 +13,7 @@ var ambientTrivia = map[Scene]func(*Motion, ambientState) (string, []string){
 	SceneFireflies: triviaFireflies,
 	SceneVending:   triviaVending,
 	SceneTrain:     triviaTrain,
+	SceneSteam:     triviaSteam,
 }
 
 // Every ambient scene has at least three standing notes, and every note it can give, event
@@ -56,6 +57,7 @@ func TestAmbientTriviaExplainsEnter(t *testing.T) {
 		{SceneFireflies, firefliesSyncNote},
 		{SceneVending, vendingDropNote},
 		{SceneTrain, trainArcNote},
+		{SceneSteam, steamWhistleNote},
 	}
 	for _, seed := range varietySeeds {
 		for _, c := range cases {

@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// Shared by the two Japanese night scenes, /pixel vending (vending.go) and /pixel train
-// (train.go): their colours, a pen that keeps the picture beside the prose, the day's weather
+// Shared by three night scenes, /pixel vending (vending.go), /pixel train (train.go) and
+// /pixel steam (steam.go): their colours, a pen that keeps the picture beside the prose, the day's weather
 // and the cherry petals.
 
 // --- the day's weather -------------------------------------------------------------------
@@ -60,8 +60,8 @@ func (r tones) at(t float64) pixelMat {
 	return r.base + pixelMat(clampF(float64(t*float64(r.n-1))+0.5, 0, float64(r.n-1)))
 }
 
-// streetMats is how many materials the two scenes use (TestStreetMaterialsAllUsed).
-const streetMats = 102
+// streetMats is how many materials those scenes use (TestStreetMaterialsAllUsed).
+const streetMats = 126
 
 var streetNext = matStreetBase
 

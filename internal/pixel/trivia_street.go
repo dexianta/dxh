@@ -21,7 +21,7 @@ const trainArcNote = "That blue-white flash is an arc: ice on the wire lifts the
 
 var trainNotes = []string{
 	"The arm on the roof is a pantograph. It presses a carbon strip up against the overhead wire to collect the current for the motors.",
-	"The masts whip past while the far trees barely move. That's motion parallax, one of the ways your eyes judge distance.",
+	"The masts whip past while the mountain seems to stand still. That's motion parallax, one of the ways your eyes judge distance.",
 	"The overhead wire isn't hung straight: it zigzags gently from side to side, so it wears the pantograph's strip evenly.",
 	"A steel wheel touches its rail over a patch about the size of a small coin. That's why trains roll so easily, and why they take so long to stop.",
 }
@@ -32,4 +32,21 @@ func triviaTrain(mo *Motion, st ambientState) (event string, standing []string) 
 		return trainArcNote, trainNotes
 	}
 	return "", trainNotes
+}
+
+const steamWhistleNote = "That white jet is the whistle: steam straight from the boiler, blown hard across the sharp edge of a metal bell."
+
+var steamNotes = []string{
+	"Much of what pours from the chimney is steam. Each stroke's spent steam blasts up it, and that draught pulls air through the fire: hence the chuffs.",
+	"A steam engine gets through several times more water than coal, by weight. The tender carries both, and water usually runs out first.",
+	"The slatted wedge at the front is a pilot, or cowcatcher. It shoves things off the track before they can get under the wheels.",
+	"Each turn of the big driving wheels takes one push and pull of the pistons, so fast engines had huge ones, some over two metres across.",
+}
+
+// triviaSteam: the whistle while Enter's blast is on, the standing notes otherwise.
+func triviaSteam(mo *Motion, st ambientState) (event string, standing []string) {
+	if st.event > 0 {
+		return steamWhistleNote, steamNotes
+	}
+	return "", steamNotes
 }

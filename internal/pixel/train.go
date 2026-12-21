@@ -5,12 +5,13 @@ import (
 	"math"
 )
 
-// /pixel train — a two-tone green local running through the snow at night, seen three-quarter
-// on from beside the line. The camera keeps pace with it, so the train holds still, its windows
-// lit and a passenger or two asleep against the glass, while the world goes by: fir trees in
-// three depths, the masts that hold the overhead wire, the snowbank along the track, the
-// lamplight's texture on the snow. Snow lies on the roof; flakes fall in the real space around
-// the train, the near ones in front of it, and stream back past it.
+// /pixel train — a two-tone green local running through the snow at night under a big snow
+// mountain (mountain.go), seen three-quarter on from beside the line, small and low in the
+// picture. The camera keeps pace with it, so the train holds still, its windows lit and a
+// passenger or two asleep against the glass, while the line goes by: the masts that hold the
+// overhead wire, the snowbank along the track, the lamplight's texture on the snow. Snow lies on
+// the roof; flakes fall in the real space around the train, the near ones in front of it, and
+// stream back past it.
 //
 // Typing drives it faster. Enter: a burst of speed. The headlamps swell, powder billows from the
 // wheels and the pantograph arcs blue-white against the icy wire.
@@ -45,7 +46,6 @@ var (
 	matTrainLamp  = shade(0xFFF3CC)
 	matTrainArc   = shade(0xE8F6FF)
 	matTrainArcLo = shade(0x8FC4FF)
-	matFirDark    = shade(0x2C4048)
 	toneWindow    = shades(5, 0x8A5A34, 0xFFD08A) // the windows' light on the snow
 	toneBeam      = shades(5, 0x7F86A0, 0xFFF6DE) // the headlamps' light on the snow
 	toneRail      = shades(4, 0x4A5670, 0xFFE6B0)
@@ -75,13 +75,11 @@ const trainCosPitch, trainSinPitch = 0.999928, 0.0119997
 func layTrain(p *pen, an spaceAnchor, st ambientState) trainView {
 	lo, hi := p.span(an)
 	span, band := hi-lo, float64(p.bot-p.top)
-	k := clampF(math.Min(band/140, span/136), 0.5, 1.6)
+	// Small, and low in the picture: the country behind it is the scene.
+	k := clampF(math.Min(band/385, span/480), 0.55, 0.9)
 	v := trainView{p: p, k: k, f: 226 * k}
-	// The cab stands towards the open side, with room ahead for its light; where space is
-	// short the train's tail runs off towards the prose instead.
-	ahead := clampF((span-float64(130*k))*0.6, 6*k, 55*k)
-	v.cx = hi - ahead - float64(61*k)
-	v.cy = float64(p.top) + band/2 - float64(8*k)
+	v.cx = hi - clampF(float64(span*0.2), 4*k, 110*k) - float64(61*k)
+	v.cy = float64(p.top) + float64(band*0.9) - float64(28*k)
 	ds, dw := 3.6-trainEye.s, 0.2-trainEye.w // it looks at the train's near end
 	d := far(ds, dw)
 	v.cosYaw, v.sinYaw = ds/d, dw/d
@@ -137,13 +135,14 @@ func drawTrainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	}
 	v := layTrain(p, an, st)
 	t := trainTime(st)
-	v.drawFirs(st)
+	layCountry(v, an, st).draw()
 	v.drawMasts()
 	v.drawSnowfield()
 	v.drawFlakes(st, t, false)
+	v.drawCar(trainLen+0.7, trainLen, localCar)
 	v.drawBody(st)
 	v.drawQuilt()
-	v.drawBank()
+	v.drawBank(1)
 	v.drawPowder(st, t)
 	v.drawArc(st)
 	for _, side := range [2]float64{1, -1} {
@@ -153,41 +152,47 @@ func drawTrainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	v.drawFlakes(st, t, true)
 }
 
-// drawFirs: snow-laden firs behind the line, the far ones first.
-func (v trainView) drawFirs(st ambientState) {
-	for li, l := range [3]struct {
-		w, span float64
-		n       int
-	}{{-46, 120, 11}, {-33, 96, 8}, {-22, 80, 4}} {
-		salt := st.mix(trainSalt + 10 + uint32(li))
-		for i := 0; i < l.n; i++ {
-			s0 := (float64(i) + float64(0.7*hash01(i, salt))) * l.span / float64(l.n)
-			v.drawFir(v.pass(s0, -14, l.span), l.w-float64(4*hash01(i+100, salt)), 5+float64(4*hash01(i+200, salt)), uint32(100*li+i))
-		}
-	}
+// livery is how a carriage behind the leading one is painted.
+type livery struct {
+	low, trim, lit pixelMat
+	pane, gap      float64 // its windows' width, and the wall between two
 }
 
-func (v trainView) drawFir(s, w, h float64, id uint32) {
-	foot, z := v.see(railPt{s, w, trainGround})
-	tall := foot.y - v.at(s, w, trainGround+h).y
-	if foot.x < float64(v.left)-float64(20*v.k) || foot.x > float64(v.right)+float64(20*v.k) {
-		return
+var localCar = livery{matTrainLow, matTrainTrim, matTrainAmber, 1.2, 0.55}
+
+// drawCar: a carriage in the train, from s0 back, its windows lit and snow along its roof.
+func (v trainView) drawCar(s0, long float64, l livery) {
+	const hw = trainHalf
+	side := func(a, b, lo, hi float64, ink uint8, mat pixelMat, dens float64) {
+		v.quad(railPt{a, hw, lo}, railPt{b, hw, lo}, railPt{b, hw, hi}, railPt{a, hw, hi}, ink, mat, dens)
 	}
-	near := clampF(1.25-z/62, 0.25, 1)
-	tier := math.Max(4, tall/6)
-	cx := roundInt(foot.x)
-	for y := 0; float64(y) < tall; y++ {
-		u := float64(y) / tall
-		in := wrapModF(float64(y), tier) / tier
-		half := tall * 0.27 * (0.16 + float64(0.84*u)) * (0.55 + float64(0.45*in))
-		cy := roundInt(foot.y - tall + float64(y))
-		n := int(half)
-		for x := -n; x <= n; x++ { // the texture is the tree's own, so it doesn't boil as it moves
-			switch {
-			case in < 0.45 && float64(x) < 0.4*half && iceHash(x, y, trainSalt+20+id) > 0.12:
-				v.p.set(cx+x, cy, inkMid, toneSnow.at(0.55*near))
-			case iceDither(x+64, y, 0.22, trainSalt+21):
-				v.p.set(cx+x, cy, inkFar, matFirDark)
+	end := s0 + long
+	side(s0, end, 0.55, trainEaves, inkMid, l.low, 0)
+	side(s0, end, trainFloor, 1.8, inkMid, l.low, 0.62)
+	v.line(railPt{s0, hw, 1.82}, railPt{end, hw, 1.82}, inkNear, l.trim)
+	for s := s0 + 0.7; s+l.pane < end-0.4; s += l.pane + l.gap {
+		side(s, s+l.pane, 1.98, 2.88, inkLight, l.lit, 1)
+	}
+	v.line(railPt{s0, hw, trainFloor}, railPt{s0, hw, trainEaves}, inkNear, l.trim)
+	v.drawRoof(s0, end)
+}
+
+// drawRoof: the snow lying along a roof from s0 to s1.
+func (v trainView) drawRoof(s0, s1 float64) {
+	p := v.p
+	for s := s0; s <= s1; s += 0.03 / v.k {
+		a, b := v.at(s, 0.95, 3.8), v.at(s, 1.45, 3.47)
+		top := a.y - (0.24+float64(0.1*chrNoise(s*1.1, trainSalt+50)))*v.f/far(s-trainEye.s, 6.6)
+		low := b.y + float64(1.6*v.k*chrNoise(s*2.3, trainSalt+51))
+		x := roundInt((a.x + b.x) / 2)
+		for y := roundInt(top); y <= roundInt(low); y++ {
+			u := (float64(y) - top) / (low - top + 0.01)
+			if u < 0.6 {
+				p.set(x, y, inkLight, toneSnow.at(1))
+			} else if iceDither(x, y, 1.25-float64(0.75*u), trainSalt+52) {
+				p.set(x, y, inkLight, toneSnow.at(0.6))
+			} else {
+				p.erase(x, y)
 			}
 		}
 	}
@@ -390,22 +395,7 @@ func (v trainView) drawBody(st ambientState) {
 // drawQuilt: the snow riding on the roof, over the cab's brow and on the coupler.
 func (v trainView) drawQuilt() {
 	p, step := v.p, 0.03/v.k
-	for s := 0.0; s <= trainLen; s += step {
-		a, b := v.at(s, 0.95, 3.8), v.at(s, 1.45, 3.47)
-		top := a.y - (0.24+float64(0.1*chrNoise(s*1.1, trainSalt+50)))*v.f/far(s-trainEye.s, 6.6)
-		low := b.y + float64(1.6*v.k*chrNoise(s*2.3, trainSalt+51))
-		x := roundInt((a.x + b.x) / 2)
-		for y := roundInt(top); y <= roundInt(low); y++ {
-			u := (float64(y) - top) / (low - top + 0.01)
-			if u < 0.6 {
-				p.set(x, y, inkLight, toneSnow.at(1))
-			} else if iceDither(x, y, 1.25-float64(0.75*u), trainSalt+52) {
-				p.set(x, y, inkLight, toneSnow.at(0.6))
-			} else {
-				p.erase(x, y)
-			}
-		}
-	}
+	v.drawRoof(0, trainLen)
 	for w := -trainHalf; w <= trainHalf; w += step {
 		h := 3.92 - float64(0.156*w*w)
 		if math.Abs(w) > 0.95 {
@@ -426,10 +416,10 @@ func (v trainView) drawQuilt() {
 
 // drawBank: the bank ploughed up beside the track. It belongs to the world, so its crest runs
 // back past the wheels.
-func (v trainView) drawBank() {
-	for s := 0.3; s <= trainLen; s += 0.024 / v.k {
+func (v trainView) drawBank(high float64) {
+	for s := 0.3; s <= 2*trainLen; s += 0.024 / v.k {
 		foot := v.at(s, 1.75, trainGround-0.04)
-		h := (0.12 + float64(0.34*chrNoise((s-v.run)*0.9, trainSalt+55))) * v.f / far(s-trainEye.s, 5.8)
+		h := (0.12 + float64(0.34*chrNoise((s-v.run)*0.9, trainSalt+55))) * high * v.f / far(s-trainEye.s, 5.8)
 		for q := 0; q <= roundInt(h); q++ {
 			x, y, u := roundInt(foot.x), roundInt(foot.y)-q, float64(q)/h
 			switch {

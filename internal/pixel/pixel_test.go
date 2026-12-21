@@ -63,6 +63,8 @@ func drawSpaceSceneForTest(c *dotCanvas, sc Scene, an spaceAnchor, pos, vel floa
 		drawVendingField(c, an, st)
 	case SceneTrain:
 		drawTrainField(c, an, st)
+	case SceneSteam:
+		drawSteamField(c, an, st)
 	case SceneAbyss:
 		var bio bioScenes
 		bio.of(sc).draw(c, an, st, 0)

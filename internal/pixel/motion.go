@@ -208,6 +208,8 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawVendingField(c, an, st)
 	case SceneTrain:
 		drawTrainField(c, an, st)
+	case SceneSteam:
+		drawSteamField(c, an, st)
 	case SceneAbyss:
 		mo.bio.of(scene).draw(c, an, st, mo.Tick)
 	default:
@@ -264,7 +266,7 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 		return fmt.Sprintf("%.1f cm", depth*2)
 	case SceneVending:
 		return vendingReadout(st)
-	case SceneTrain:
+	case SceneTrain, SceneSteam:
 		return trainReadout(st)
 	case SceneAbyss:
 		return mo.bio.of(scene).readout(st, mo.Tick)

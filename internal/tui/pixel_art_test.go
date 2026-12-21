@@ -312,7 +312,7 @@ func TestPixelColorAndMonoPersistAndDiffer(t *testing.T) {
 		return seen
 	}
 	an := pixel.NewAnchor(150, 76, 84, 8, 144, 8, 144)
-	for _, sc := range []pixel.Scene{pixel.SceneHole, pixel.SceneEmbers, pixel.SceneIcefish, pixel.SceneAurora, pixel.SceneAbyss, pixel.SceneVending, pixel.SceneTrain} {
+	for _, sc := range []pixel.Scene{pixel.SceneHole, pixel.SceneEmbers, pixel.SceneIcefish, pixel.SceneAurora, pixel.SceneAbyss, pixel.SceneVending, pixel.SceneTrain, pixel.SceneSteam} {
 		mo := pixel.Motion{Pos: 300, Vel: 2, Drift: 30}
 		cells, _ := mo.Frame(sc, 120, 36, an, nil)
 		col := distinct(colorPalette(colorCodex), cells)
@@ -749,5 +749,30 @@ func TestPixelVendingWeatherFollowsTheDay(t *testing.T) {
 	}
 	if len(seen) != 3 {
 		t.Fatalf("three days drew %d pictures", len(seen))
+	}
+}
+
+// Both trains can be picked by name and draw beside the chat, on a laptop's window and a big one.
+func TestPixelTrainsShowInTheApp(t *testing.T) {
+	skipPixelInShort(t)
+	m, task := newPixelTestModel(t)
+	for _, size := range [][2]int{{184, 46}, {333, 90}} {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		seen := map[string]bool{}
+		for _, name := range []string{"train", "steam"} {
+			snap, _ := m.mgr.Snapshot(task.ID)
+			m.executeSlashCommand(snap, "pixel", name)
+			m.toast = ""
+			view := m.View()
+			assertLayoutFits(t, "pixel-"+name, view, size[0], size[1])
+			plain := stripANSI(view)
+			if !strings.Contains(plain, "✦ "+name) || !strings.Contains(plain, "km/h") {
+				t.Fatalf("%dx%d: expected the %s HUD:\n%s", size[0], size[1], name, plain)
+			}
+			seen[plain] = true
+		}
+		if len(seen) != 2 {
+			t.Fatalf("%dx%d: the two trains drew the same picture", size[0], size[1])
+		}
 	}
 }

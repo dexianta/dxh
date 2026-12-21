@@ -10,7 +10,7 @@ import (
 // from one showing and one Enter to the next (variety.go). These hold their invariants at every
 // variety seed, at the sizes the replay and the TUI use.
 
-var ambientScenes = []Scene{SceneAurora, SceneShore, ScenePond, SceneEmbers, SceneIcefish, SceneSnow, SceneFireflies, SceneVending, SceneTrain}
+var ambientScenes = []Scene{SceneAurora, SceneShore, ScenePond, SceneEmbers, SceneIcefish, SceneSnow, SceneFireflies, SceneVending, SceneTrain, SceneSteam}
 
 var ambientSizes = [][2]int{{184, 44}, {120, 40}, {72, 30}, {180, 56}}
 
@@ -142,7 +142,7 @@ func TestAmbientEntersVary(t *testing.T) {
 		SceneAurora: drawAuroraField,
 		SceneSnow:   drawSnowField, SceneFireflies: drawFirefliesField,
 		SceneShore: drawShoreField, ScenePond: drawPondField, SceneEmbers: drawEmbersField,
-		SceneIcefish: drawIcefishField, SceneVending: drawVendingField, SceneTrain: drawTrainField,
+		SceneIcefish: drawIcefishField, SceneVending: drawVendingField, SceneTrain: drawTrainField, SceneSteam: drawSteamField,
 	}
 	an := spaceAnchor{cx: 150, cy: 76, r: 84, top: 8, bottom: 144, chatTop: 8, chatBottom: 144}
 	for sc, draw := range draws {

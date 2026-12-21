@@ -22,7 +22,8 @@ const (
 	SceneFireflies Scene = "fireflies" // wandering lights
 	SceneSnow      Scene = "snow"      // snowfall
 	SceneVending   Scene = "vending"   // a lit vending machine on a night street, its weather changing by the day; Enter: a bottle drops
-	SceneTrain     Scene = "train"     // a local train running through the snow at night; Enter: a burst of speed
+	SceneTrain     Scene = "train"     // a local train running through the snow under a mountain at night; Enter: a burst of speed
+	SceneSteam     Scene = "steam"     // an old coal-fired steam locomotive on the same line; Enter: the whistle
 	SceneAbyss     Scene = "abyss"     // the deep sea: jellyfish, glowing wakes, a burglar alarm
 )
 
@@ -41,6 +42,7 @@ var sceneOrder = []Scene{
 	SceneSnow,
 	SceneVending,
 	SceneTrain,
+	SceneSteam,
 	SceneAbyss,
 }
 
@@ -67,6 +69,8 @@ func Alias(raw string) (Scene, bool) {
 		return SceneVending, true
 	case "train", "snowtrain", "snow-train", "railway", "densha":
 		return SceneTrain, true
+	case "steam", "steam-train", "steamtrain", "locomotive", "loco", "steam-engine", "coal":
+		return SceneSteam, true
 	case "abyss", "deep", "deepsea", "deep-sea", "jellyfish", "jelly", "jellies", "ocean", "sea", "plankton", "bioluminescence", "atolla", "midnight":
 		return SceneAbyss, true
 	}
@@ -104,7 +108,7 @@ func Title(s Scene) string {
 	switch s {
 	case SceneHole:
 		return "event horizon"
-	case SceneEmbers, SceneIcefish, ScenePond, SceneShore, SceneAurora, SceneFireflies, SceneSnow, SceneVending, SceneTrain, SceneAbyss:
+	case SceneEmbers, SceneIcefish, ScenePond, SceneShore, SceneAurora, SceneFireflies, SceneSnow, SceneVending, SceneTrain, SceneSteam, SceneAbyss:
 		return string(s)
 	default:
 		return Title(DefaultScene)
@@ -114,7 +118,7 @@ func Title(s Scene) string {
 // Drifts reports scenes that keep a slow idle motion when you stop typing.
 func Drifts(s Scene) bool {
 	switch s {
-	case SceneHole, SceneEmbers, SceneIcefish, ScenePond, SceneShore, SceneAurora, SceneFireflies, SceneSnow, SceneVending, SceneTrain, SceneAbyss:
+	case SceneHole, SceneEmbers, SceneIcefish, ScenePond, SceneShore, SceneAurora, SceneFireflies, SceneSnow, SceneVending, SceneTrain, SceneSteam, SceneAbyss:
 		return true
 	}
 	return false
@@ -154,6 +158,8 @@ func Toast(s Scene) string {
 		return vendingToast
 	case SceneTrain:
 		return trainToast
+	case SceneSteam:
+		return steamToast
 	}
 	if t, ok := bioToast(s); ok {
 		return t
