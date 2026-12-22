@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -36,9 +37,8 @@ const (
 	leaveStopNow                         // interrupted, recorded for the user to resume
 	leaveRestart                         // the work ran out: run again
 	leaveRestartNow                      // interrupted, picked back up by the next server
+	leaveUpgrade                         // idle, for a window's newer dxh: its windows start it
 )
-
-func (k leaveKind) restart() bool { return k == leaveRestart || k == leaveRestartNow }
 
 // controlOwner is what the controls need of the sessions' owner (host.Host, through hostControl).
 type controlOwner interface {
@@ -47,6 +47,7 @@ type controlOwner interface {
 	Drain(why string)
 	Undrain()
 	Draining() string
+	DrainIfNoWork() string
 }
 
 // serverControl answers control requests for a running server.
@@ -59,10 +60,43 @@ type serverControl struct {
 	logf      func(format string, a ...any)
 	leave     chan leaveKind // the first request to leave wins
 	poll      time.Duration
+	quit      chan struct{} // closed when the server goes: stop waiting for an idle moment
+
+	mu      sync.Mutex
+	pending leaveKind // what to do at the first moment with no work in flight
+	pendFor string    // for the status: "dxh 0.3.0", say
 }
 
 func newServerControl(owner controlOwner, srv *backend.Server, dbPath string, idleAfter time.Duration, logf func(string, ...any)) *serverControl {
-	return &serverControl{owner: owner, srv: srv, dbPath: dbPath, started: time.Now(), idleAfter: idleAfter, logf: logf, leave: make(chan leaveKind, 1), poll: 250 * time.Millisecond}
+	return &serverControl{owner: owner, srv: srv, dbPath: dbPath, started: time.Now(), idleAfter: idleAfter, logf: logf, leave: make(chan leaveKind, 1), poll: 250 * time.Millisecond, quit: make(chan struct{})}
+}
+
+// whenIdle arranges for the server to leave as k at its first moment with no work in flight,
+// refusing nothing meanwhile. A second request while one waits changes nothing.
+func (sc *serverControl) whenIdle(k leaveKind, forWhat string) {
+	sc.mu.Lock()
+	if sc.pending != 0 {
+		sc.mu.Unlock()
+		return
+	}
+	sc.pending, sc.pendFor = k, forWhat
+	sc.mu.Unlock()
+	go func() {
+		tick := time.NewTicker(sc.poll)
+		defer tick.Stop()
+		for {
+			// The drain gate closes with the last check, so no turn starts on the way out.
+			if sc.owner.DrainIfNoWork() == "" {
+				sc.askToLeave(k)
+				return
+			}
+			select {
+			case <-sc.quit:
+				return
+			case <-tick.C:
+			}
+		}
+	}()
 }
 
 func (sc *serverControl) status() backend.ServerStatus {
@@ -82,6 +116,14 @@ func (sc *serverControl) status() backend.ServerStatus {
 	if st.Work == "" {
 		st.StaysUp = sc.owner.BusyReason()
 	}
+	sc.mu.Lock()
+	switch sc.pending {
+	case leaveUpgrade:
+		st.Leaving = "moves to " + sc.pendFor + " once its work is done"
+	case leaveRestart:
+		st.Leaving = "restarts as " + sc.pendFor + " once its work is done"
+	}
+	sc.mu.Unlock()
 	return st
 }
 
@@ -104,6 +146,22 @@ func (sc *serverControl) handle(ctx context.Context, req backend.ControlRequest,
 		kind, now, drain = leaveStop, leaveStopNow, manager.DrainStopping
 	case backend.ControlRestart:
 		kind, now, drain = leaveRestart, leaveRestartNow, manager.DrainRestarting
+		if req.WhenIdle {
+			sc.logf("asked to restart once its work is done")
+			sc.whenIdle(leaveRestart, "the dxh on disk")
+			st := sc.status()
+			return backend.ControlEvent{Status: &st}, nil, nil
+		}
+	case backend.ControlUpgrade:
+		// Never for an older dxh: the window that asks has already checked, so this guards
+		// only against a confused one.
+		if c, ok := core.CompareVersions(req.Version, core.Version); !ok || c <= 0 {
+			return backend.ControlEvent{}, nil, fmt.Errorf("dxh %q isn't newer than this server's %s", req.Version, core.Version)
+		}
+		sc.logf("a window of dxh %s asked this server (%s) to leave for it once its work is done", req.Version, core.Version)
+		sc.whenIdle(leaveUpgrade, "dxh "+req.Version)
+		st := sc.status()
+		return backend.ControlEvent{Status: &st}, nil, nil
 	default:
 		return backend.ControlEvent{}, nil, fmt.Errorf("unknown control command %q", req.Command)
 	}
@@ -267,6 +325,8 @@ func printServerStatus(w io.Writer, st backend.ServerStatus) {
 	fmt.Fprintf(w, "  pid %d, dxh %s, up %s\n", st.PID, st.DxhVersion, time.Since(st.Started).Round(time.Second))
 	fmt.Fprintf(w, "  windows: %d\n", st.Windows)
 	switch {
+	case st.Leaving != "":
+		fmt.Fprintf(w, "  %s\n", st.Leaving)
 	case st.Draining != "":
 		fmt.Fprintf(w, "  %s once the work in flight is done\n", st.Draining)
 	case st.Work != "":

@@ -305,17 +305,29 @@ Queued prompts live in memory only, so the rows that interrupt lose them.
 
 ### 8.4 Upgrades without killing turns
 
-When a window of a newer dxh finds an older server:
+When a window of a newer dxh finds an older server, it asks it (control `upgrade`) to leave
+for the newer dxh at its first moment with no work in flight:
 
-1. **Server idle:** the window asks it to exit, starts the new one, and connects.
-2. **Server busy, same protocol:** the window connects to the old server and asks it to
-   *drain*: finish running turns, keep the queue, and exit when idle. The window's status line
-   shows the upgrade is waiting. When the old server exits, windows reconnect, which starts the
-   new server.
-3. **Server busy, protocol too old for this window:** the window says so and offers to wait
-   (draining as in 2) or restart now, interrupting turns and resuming them afterwards (§8.3).
+1. **Server idle:** it leaves at once, telling windows it is upgrading. The window that asked
+   starts its own binary at once; the other windows give it the grace (3 s) and then reconnect
+   to it, starting one themselves only if none came. Asking is enough to count as the one that
+   asked: an idle server leaves before the window has read its answer.
+2. **Server busy:** it refuses nothing meanwhile and leaves the same way once the work in
+   flight is done (the drain gate closes with its last check, so no turn starts on the way
+   out). The window that asked shows "update waiting" in its header.
+3. **No window attached when the moment comes:** it runs the binary on disk again instead, so
+   a server kept up for a phone isn't left gone.
+4. **Protocol too old for the window:** not handled yet. There is only protocol 1, and a server
+   accepts the protocol before its own. When protocol 2 comes, a refused window should ask the
+   same way over the control endpoint (plain HTTP, protocol-free) and wait.
 
-`dxh update` (self-update) ends with the same drain request.
+A window asks each server once, never a server as new or newer, and at most three servers in
+all, so a newer window whose own server keeps losing the race to older windows' can't keep
+asking.
+
+`dxh update` (self-update) and a peer's update replace the binary at the server's own path, so
+they ask it to restart (`restart`, when idle) instead: it runs that binary again at its first
+idle moment, refusing nothing meanwhile.
 
 `/reload` re-execs only the window, keeping its view state as today (`EnvReloadTaskID`). If
 the binary on disk is now newer than the server, the reloaded window then runs the flow above.
@@ -721,6 +733,11 @@ message, three times over.
     done" (the `draining` update, `Draining()` in `Reads`, and the welcome's `draining`). A
     message refused for that keeps its draft: `ErrDraining` crosses the wire as itself
     (code `draining`).
+- **Upgrades** (§8.4): `backend.socketTransport.attach` compares the welcome's version with its
+  own and asks once per server (`ControlUpgrade`). The server's `whenIdle` polls
+  `Host.DrainIfNoWork` (DrainIfIdle without the phone link and peer listener) and leaves as
+  `leaveUpgrade`: `ByeUpgrading` with windows attached, and otherwise the restart path. `dxh
+  update` and the server's peer-update hook ask for `restart` when idle.
 - Cut off mid-send, the restored draft says whether the message may have gone: a send that
   never left says it's kept; one whose connection dropped while waiting for the answer says
   it may have been sent.
@@ -737,7 +754,12 @@ message, three times over.
     server in the test process on a temporary database, with `exec` replaced by a recorder
     that checks the lock and the socket are already free;
   - `TestWindowKeepsItsDraftWhileTheServerDrains`, in all three backend modes (dropping the
-    wire code fails it in codec mode).
+    wire code fails it in codec mode);
+  - `TestNewerWindowAsksItsServerToLeave` (asks once; starts the newer server at once while an
+    older window waits), `TestNewerWindowStartsTheServerAnIdleOneLeftFor` (the server leaves
+    before the window reads the answer; deciding from the answer lets the older window win,
+    which is what the first real run showed), `TestUpgradeWaitsForTheFirstIdleMoment`,
+    `TestUpgradeLeavesItToTheWindows` and `TestRestartWhenIdle`.
 - Real run (temp database and HOME, private tmux): a window with no server started one and
   attached; `kill -9` on it brought a new one within a second; a garbage database ended the
   window with the server's own error; two windows opened together shared one server; the
@@ -745,7 +767,12 @@ message, three times over.
   server stayed while its window was open and left about 4 s after it closed, removing both
   sockets. `status` with no server said so and exited 1; `restart` ran the same pid again
   (without `--ready-fd`) and the window was back within a second; `stop` closed the window
-  with "the dxh server was stopped" and exit 0, and removed both sockets.
+  with "the dxh server was stopped" and exit 0, and removed both sockets. With a window of a
+  0.2.100 build on its 0.2.100 server, a 0.2.141 window asked it to leave; it left at once and
+  the 0.2.141 server came up in the same second, with both windows on it. (The first try left
+  the older window's server winning, which the second upgrade test now reproduces.) A window
+  dialing while that server left used to fail its hello with a broken pipe; a handshake cut off
+  like that is now retried.
 
 ## 12. What this enables later
 

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -665,4 +666,164 @@ func TestServerClosesOnlyWhenIdle(t *testing.T) {
 	if next.Load() == nil || next.Load().Windows() != 1 {
 		t.Fatal("the window held off didn't reach the next server")
 	}
+}
+
+// serveVersion is serveAt for a server of dxh version v that answers control requests with
+// control (nil: none).
+func serveVersion(t *testing.T, path, v string, b Backend, control ControlFunc) *Server {
+	t.Helper()
+	ln, err := ListenUnix(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(ServerOptions{
+		DxhVersion: v,
+		Open:       func(Hello) (Backend, func(), error) { return b, func() {}, nil },
+		Logf:       t.Logf,
+		Control:    control,
+	})
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return srv
+}
+
+// TestNewerWindowAsksItsServerToLeave: a window newer than its server asks it, once, to leave for
+// the newer dxh, and starts that one itself the moment the server goes; a window as old as the
+// server gives the newer one its moment instead. Nobody asks a server as new or newer.
+func TestNewerWindowAsksItsServerToLeave(t *testing.T) {
+	b := sockStub{q: NewUpdateQueue(), stub: stub{setting: func(k string) string { return "v:" + k }}}
+	path := SocketPath(t)
+	var mu sync.Mutex
+	var asked []string
+	control := func(_ context.Context, req ControlRequest, _ func(ControlEvent)) (ControlEvent, func(), error) {
+		if req.Command == ControlUpgrade {
+			mu.Lock()
+			asked = append(asked, req.Version)
+			mu.Unlock()
+		}
+		return ControlEvent{Status: &ServerStatus{}}, nil, nil
+	}
+	askedSoFar := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), asked...)
+	}
+	old := serveVersion(t, path, "0.2.0", b, control)
+
+	var spawnedAt atomic.Int64
+	newSpawn := func() error {
+		if spawnedAt.CompareAndSwap(0, time.Now().UnixNano()) {
+			serveVersion(t, path, "0.3.0", b, control)
+		}
+		return nil
+	}
+	newer, _, err := DialSpawning(context.Background(), path, Hello{DxhVersion: "0.3.0"}, newSpawn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = newer.Close() })
+	var otherSpawns atomic.Int32
+	same, _, err := DialSpawning(context.Background(), path, Hello{DxhVersion: "0.2.0"}, func() error { otherSpawns.Add(1); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = same.Close() })
+
+	waitFor(t, func() bool { _, w := newer.UpgradeWaiting(); return w })
+	if v, _ := newer.UpgradeWaiting(); v != "0.2.0" {
+		t.Fatalf("waiting on server %q", v)
+	}
+	for heard := false; !heard; {
+		select {
+		case u := <-newer.Updates():
+			heard = u.Kind == UpdateUpgrade
+		case <-time.After(5 * time.Second):
+			t.Fatal("the window never heard its server agreed")
+		}
+	}
+	if got := askedSoFar(); len(got) != 1 || got[0] != "0.3.0" {
+		t.Fatalf("asked %q", got)
+	}
+	if _, w := same.UpgradeWaiting(); w {
+		t.Fatal("a window as old as its server is waiting on an upgrade")
+	}
+
+	left := time.Now()
+	_ = old.Shutdown(ByeUpgrading)
+	waitFor(t, func() bool {
+		w, _ := newer.Welcome()
+		_, cut := newer.Reconnecting()
+		return !cut && w.DxhVersion == "0.3.0"
+	})
+	if took := time.Duration(spawnedAt.Load() - left.UnixNano()); took >= restartGrace {
+		t.Fatalf("the window that asked took %v to start the newer server, as long as the grace", took)
+	}
+	if _, w := newer.UpgradeWaiting(); w {
+		t.Fatal("still waiting after reaching the newer server")
+	}
+	waitFor(t, func() bool { w, _ := same.Welcome(); _, cut := same.Reconnecting(); return !cut && w.DxhVersion == "0.3.0" })
+	if n := otherSpawns.Load(); n != 0 {
+		t.Fatalf("the older window started %d servers instead of waiting for the newer one", n)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := askedSoFar(); len(got) != 1 {
+		t.Fatalf("asked again: %q", got)
+	}
+}
+
+// TestNewerWindowStartsTheServerAnIdleOneLeftFor: an idle server leaves the moment it agrees,
+// before the window has read the answer; the window that asked still starts the newer server at
+// once, and an older window doesn't get there first.
+func TestNewerWindowStartsTheServerAnIdleOneLeftFor(t *testing.T) {
+	b := sockStub{q: NewUpdateQueue(), stub: stub{setting: func(k string) string { return "v:" + k }}}
+	path := SocketPath(t)
+	var old *Server
+	var leftAt atomic.Int64
+	control := func(_ context.Context, req ControlRequest, _ func(ControlEvent)) (ControlEvent, func(), error) {
+		if req.Command != ControlUpgrade {
+			return ControlEvent{Status: &ServerStatus{}}, nil, nil
+		}
+		// Gone before the window reads the answer, as happened between two processes: the
+		// window learns it was heard only from having asked.
+		leftAt.Store(time.Now().UnixNano())
+		_ = old.Shutdown(ByeUpgrading)
+		return ControlEvent{Status: &ServerStatus{}}, nil, nil
+	}
+	old = serveVersion(t, path, "0.2.0", b, control)
+	var spawnedAt atomic.Int64
+	var oldWon atomic.Bool
+	same, _, err := DialSpawning(context.Background(), path, Hello{DxhVersion: "0.2.0"}, func() error {
+		if spawnedAt.CompareAndSwap(0, time.Now().UnixNano()) {
+			oldWon.Store(true)
+			serveVersion(t, path, "0.2.0", b, nil)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = same.Close() })
+	newer, _, err := DialSpawning(context.Background(), path, Hello{DxhVersion: "0.3.0"}, func() error {
+		if spawnedAt.CompareAndSwap(0, time.Now().UnixNano()) {
+			serveVersion(t, path, "0.3.0", b, nil)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = newer.Close() })
+
+	waitFor(t, func() bool {
+		w, _ := newer.Welcome()
+		_, cut := newer.Reconnecting()
+		return !cut && leftAt.Load() != 0 && w.ServerID != ""
+	})
+	if oldWon.Load() {
+		t.Fatal("the older window's server won")
+	}
+	if took := time.Duration(spawnedAt.Load() - leftAt.Load()); took >= restartGrace {
+		t.Fatalf("the window that asked took %v to start the newer server", took)
+	}
+	waitFor(t, func() bool { w, _ := same.Welcome(); _, cut := same.Reconnecting(); return !cut && w.DxhVersion == "0.3.0" })
 }

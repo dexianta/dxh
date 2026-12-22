@@ -151,6 +151,23 @@ func (h *Host) DrainIfIdle() string {
 	return ""
 }
 
+// DrainIfNoWork is DrainIfIdle without the phone link and the peer listener: for leaving at the
+// first moment with no work in flight (an upgrade), which a running server's network doesn't
+// hold up.
+func (h *Host) DrainIfNoWork() string {
+	if why := h.outsideWork(); why != "" {
+		return why
+	}
+	if why := h.Mgr.DrainIfIdle(); why != "" {
+		return why
+	}
+	if why := h.outsideWork(); why != "" {
+		h.Mgr.Undrain()
+		return why
+	}
+	return ""
+}
+
 func (h *Host) outsideBusy() string {
 	if why := h.outsideWork(); why != "" {
 		return why

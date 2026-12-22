@@ -112,7 +112,9 @@ func TestServerLeavesWhenIdle(t *testing.T) {
 	if !gone(10 * idleAfter) {
 		t.Fatal("never left when idle")
 	}
-	if waited := time.Since(start); waited < 2*idleAfter {
+	// Twice the idle time, not once: the wait starts at the last tick that saw the window, up to
+	// a tick before start, so measure against one and a half.
+	if waited := time.Since(start); waited < idleAfter*3/2 {
 		t.Fatalf("left %v after the last window, without waiting again after the last-moment work", waited)
 	}
 	owner.mu.Lock()

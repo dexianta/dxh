@@ -20,8 +20,13 @@ const controlPath = "/control"
 
 // ControlRequest is one control command.
 type ControlRequest struct {
-	Command string `json:"command"` // ControlStatus, ControlStop or ControlRestart
+	Command string `json:"command"` // ControlStatus, ControlStop, ControlRestart or ControlUpgrade
 	Now     bool   `json:"now,omitempty"`
+	// WhenIdle (restart): restart at the first moment with no work in flight, refusing nothing
+	// meanwhile, rather than draining. For a binary updated in place (dxh update, a peer).
+	WhenIdle bool `json:"when_idle,omitempty"`
+	// Version (upgrade) is the dxh of the window asking.
+	Version string `json:"version,omitempty"`
 }
 
 // The control commands.
@@ -29,6 +34,10 @@ const (
 	ControlStatus  = "status"
 	ControlStop    = "stop"
 	ControlRestart = "restart"
+	// ControlUpgrade asks the server to leave for a window's newer dxh at its first moment with
+	// no work in flight, telling windows it is upgrading; the window that asked starts the new
+	// one. With no window attached by then, it runs the binary on disk again instead.
+	ControlUpgrade = "upgrade"
 )
 
 // ControlEvent is one line of a control reply: what a stop or restart is waiting for, while it
@@ -52,6 +61,7 @@ type ServerStatus struct {
 	StaysUp    string        `json:"stays_up,omitempty"` // what keeps it up when idle besides work
 	IdleAfter  time.Duration `json:"idle_after"`         // 0: stays up for good
 	Draining   string        `json:"draining,omitempty"`
+	Leaving    string        `json:"leaving,omitempty"` // what it does at its first idle moment, if anything
 }
 
 // ControlFunc answers a control request. A stop or restart reports what it waits for through

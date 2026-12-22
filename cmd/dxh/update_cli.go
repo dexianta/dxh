@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/host"
@@ -129,7 +130,26 @@ func runUpdate(args []string, stdout io.Writer) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	return executeUpdate(ctx, cfg)
+	res, err := executeUpdateResult(ctx, cfg)
+	if err == nil && res.Updated {
+		restartServerWhenIdle(stdout, res.LatestVersion)
+	}
+	return err
+}
+
+// restartServerWhenIdle asks the dxh server running on the default database, if any, to run the
+// newly installed binary once its work in flight is done (docs/server.md §8.4).
+func restartServerWhenIdle(stdout io.Writer, version string) {
+	dbPath, _, err := resolveDBPath("")
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req := backend.ControlRequest{Command: backend.ControlRestart, WhenIdle: true}
+	if _, err := backend.Control(ctx, serverSocketPath(dbPath), req, nil); err == nil {
+		fmt.Fprintf(stdout, "The running dxh server restarts as %s once its current work is done.\n", version)
+	}
 }
 
 func printUpdateUsage(w io.Writer) {

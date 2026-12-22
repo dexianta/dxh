@@ -224,6 +224,14 @@ func (c *Client) Welcome() (w Welcome, ok bool) {
 	return Welcome{}, false
 }
 
+// UpgradeWaiting implements Upgrading: never for the loopback.
+func (c *Client) UpgradeWaiting() (string, bool) {
+	if u, ok := c.conn.(Upgrading); ok {
+		return u.UpgradeWaiting()
+	}
+	return "", false
+}
+
 // Reconnecting reports whether the window is cut off from the server, and since when; never
 // for the loopback.
 func (c *Client) Reconnecting() (time.Time, bool) {

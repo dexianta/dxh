@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 )
 
@@ -30,6 +31,18 @@ const (
 // UpdateConnection is the update a window gets when its connection to the server drops and when
 // it comes back (the socket client's own, never the server's).
 const UpdateConnection = "connection"
+
+// UpdateUpgrade is the update a window gets when its server agreed to leave for the window's
+// newer dxh once its work is done (Upgrading).
+const UpdateUpgrade = "upgrade"
+
+// Upgrading is implemented by the socket client: a window newer than its server asks it, once,
+// to leave for the newer dxh at its first idle moment (docs/server.md §8.4).
+type Upgrading interface {
+	// UpgradeWaiting reports the version of the server that agreed to leave for this window's
+	// newer dxh and hasn't yet.
+	UpgradeWaiting() (serverVersion string, waiting bool)
+}
 
 // ErrReconnecting is returned by calls made while the window is cut off from the server.
 var ErrReconnecting = errors.New("not connected to the dxh server (reconnecting)")
@@ -141,13 +154,17 @@ func connect(ctx context.Context, path string, hello Hello) (*link, Welcome, err
 	}
 	if err := writeFrame(ws, frame{Type: frameHello, Protocol: ProtocolVersion, Client: hello.Client, DxhVersion: hello.DxhVersion, Scope: hello.Scope, Env: hello.Env}); err != nil {
 		_ = ws.CloseNow()
-		return nil, Welcome{}, fmt.Errorf("hello: %w", err)
+		return nil, Welcome{}, fmt.Errorf("%w (hello: %v)", errServerBusy, err) // it went as the window came
 	}
 	hctx, cancel := context.WithTimeout(ctx, helloTimeout)
 	defer cancel()
 	f, err := readFrame(hctx, ws)
 	if err != nil {
 		_ = ws.CloseNow()
+		if ctx.Err() == nil && hctx.Err() == nil {
+			// Closed under the window as it said hello: a server on its way out.
+			return nil, Welcome{}, fmt.Errorf("%w (waiting for the server's welcome: %v)", errServerBusy, err)
+		}
 		return nil, Welcome{}, fmt.Errorf("waiting for the server's welcome: %w", err)
 	}
 	if f.Type != frameWelcome {
@@ -207,7 +224,14 @@ type socketTransport struct {
 	err      error     // why the window can't go on, once done is closed
 	done     chan struct{}
 	quit     chan struct{} // closed by Close: stop reconnecting
+
+	upgradeAsked   map[string]bool // servers (by id) asked to leave for this dxh: once each
+	upgradeWaiting string          // the version of the server that agreed to, until it has
 }
+
+// maxUpgradeAsks caps how many servers one window asks to leave for its dxh, so a newer window
+// whose own server keeps losing the race to older windows' can't keep asking.
+const maxUpgradeAsks = 3
 
 // link is one connection to the server.
 type link struct {
@@ -228,8 +252,55 @@ func (t *socketTransport) attach(l *link, w Welcome, fresh bool) {
 	}
 	t.cur, t.welcome = l, w
 	t.cutSince = time.Time{}
+	older := serverOlder(w.DxhVersion, t.hello.DxhVersion)
+	ask := older && !t.upgradeAsked[w.ServerID] && len(t.upgradeAsked) < maxUpgradeAsks
+	if ask {
+		if t.upgradeAsked == nil {
+			t.upgradeAsked = map[string]bool{}
+		}
+		t.upgradeAsked[w.ServerID] = true
+	}
+	if !older {
+		t.upgradeWaiting = ""
+	}
 	t.mu.Unlock()
 	go t.read(l)
+	if ask {
+		go t.askUpgrade(w.DxhVersion)
+	}
+}
+
+// serverOlder reports whether a server of version server is older than a window of version
+// window. A version either can't read (a dev build) is never older.
+func serverOlder(server, window string) bool {
+	c, ok := core.CompareVersions(server, window)
+	return ok && c < 0
+}
+
+// askUpgrade asks the server, of version serverVersion, to leave for this window's dxh once
+// its work is done. It doesn't ask again if that fails: the window works with the server it has.
+func (t *socketTransport) askUpgrade(serverVersion string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := Control(ctx, t.path, ControlRequest{Command: ControlUpgrade, Version: t.hello.DxhVersion}, nil); err != nil {
+		return
+	}
+	t.mu.Lock()
+	still := t.welcome.DxhVersion == serverVersion && t.cur != nil
+	if still {
+		t.upgradeWaiting = serverVersion
+	}
+	t.mu.Unlock()
+	if still {
+		t.updates.Add(manager.Update{Kind: UpdateUpgrade})
+	}
+}
+
+// UpgradeWaiting implements Upgrading.
+func (t *socketTransport) UpgradeWaiting() (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.upgradeWaiting, t.upgradeWaiting != ""
 }
 
 // Welcome is what the server the window is connected to (or last was) said in its welcome.
@@ -350,6 +421,10 @@ func (t *socketTransport) drop(l *link, cause error) {
 	t.cur, t.cutSince = nil, time.Now()
 	t.cache.goOffline() // with cur, so no read sees no link and a cache that isn't offline
 	closing := t.err != nil
+	// A server leaving for this window's newer dxh: this window starts it at once, before an
+	// older window's start could win; the others give it the grace. Asking is enough: an idle
+	// server leaves before the window has read its answer.
+	planned := bye != "" && !(bye == ByeUpgrading && t.upgradeAsked[t.welcome.ServerID])
 	t.mu.Unlock()
 	select {
 	case <-t.quit:
@@ -364,7 +439,7 @@ func (t *socketTransport) drop(l *link, cause error) {
 		return
 	}
 	t.updates.Add(manager.Update{Kind: UpdateConnection})
-	go t.redial(bye != "")
+	go t.redial(planned)
 }
 
 // redial makes a new link, backing off between tries, until it has one or the window closes or

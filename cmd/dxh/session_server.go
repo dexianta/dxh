@@ -183,11 +183,20 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	releaseLock := func() { releaseOnce.Do(lockRelease) }
 	defer releaseLock()
 
+	// A peer's update replaces the binary on disk: run it once the work in flight is done.
+	var control *serverControl
+	update := func(ctx context.Context, checkOnly bool, version string) (host.UpdateOutcome, error) {
+		out, err := hostUpdate(ctx, checkOnly, version)
+		if err == nil && out.Updated && control != nil {
+			control.whenIdle(leaveRestart, "dxh "+out.LatestVersion)
+		}
+		return out, err
+	}
 	h, err := host.Open(host.Options{
 		DBPath:   dbPath,
 		Isolated: isolated,
 		OwnsLock: confirmed,
-		Update:   hostUpdate,
+		Update:   update,
 	})
 	if err != nil {
 		return err
@@ -209,7 +218,7 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	control := newServerControl(h, nil, dbPath, idleAfter, logger.Printf)
+	control = newServerControl(h, nil, dbPath, idleAfter, logger.Printf)
 	srv := backend.NewServer(backend.ServerOptions{
 		DxhVersion: core.Version,
 		Control:    control.handle,
@@ -242,6 +251,7 @@ func runSessionServer(args []string, stderr io.Writer) error {
 
 	stopIdle := make(chan struct{})
 	defer close(stopIdle)
+	defer close(control.quit)
 	idle := idleExit(srv, h, idleAfter, stopIdle)
 
 	sigs := make(chan os.Signal, 1)
@@ -283,6 +293,15 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		logger.Print("stopping now")
 		_ = srv.Shutdown(backend.ByeStopped)
 		return nil
+	case leaveUpgrade:
+		if srv.Windows() > 0 {
+			// The window that asked starts its newer dxh; the others reconnect to it.
+			logger.Print("leaving for a newer dxh, which its windows start")
+			_ = srv.Shutdown(backend.ByeUpgrading)
+			return nil
+		}
+		// No window to start it: run the binary on disk again, so a phone keeps its server.
+		logger.Print("leaving for a newer dxh with no window to start it: running the binary on disk")
 	}
 
 	// Restarting: tell windows to wait for it, close everything (Exec skips deferred calls),

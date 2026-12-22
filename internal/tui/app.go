@@ -1424,6 +1424,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case manager.UpdateDraining:
 			m.draining = m.mgr.Draining()
 			return m, waitForManagerUpdate(m.mgr.Updates())
+		case backend.UpdateUpgrade:
+			if server, ok := m.upgradeWaiting(); ok {
+				m.setToastFor(fmt.Sprintf("The dxh server (v%s) moves to this window's v%s once its current work is done", strings.TrimPrefix(server, "v"), strings.TrimPrefix(core.Version, "v")), 6*time.Second)
+			}
+			return m, waitForManagerUpdate(m.mgr.Updates())
 		}
 		m.checkTaskAlerts()
 		m.showSubagentGCNotice()

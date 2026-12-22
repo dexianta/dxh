@@ -28,6 +28,15 @@ func (o *drainOwner) Drain(why string)   { o.mu.Lock(); o.drain = why; o.mu.Unlo
 func (o *drainOwner) Undrain()           { o.Drain("") }
 func (o *drainOwner) Draining() string   { o.mu.Lock(); defer o.mu.Unlock(); return o.drain }
 func (o *drainOwner) setWork(w string)   { o.mu.Lock(); o.work = w; o.mu.Unlock() }
+func (o *drainOwner) DrainIfNoWork() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.work != "" {
+		return o.work
+	}
+	o.drain = manager.DrainLeaving
+	return ""
+}
 
 // TestStopWaitsForTheWork: a stop refuses new prompts at once, says what it waits for, and asks
 // the server to leave only after its answer is out; called off, it lets prompts in again;
@@ -245,5 +254,123 @@ func waitUntilT(t *testing.T, ok func() bool) {
 			t.Fatal("timed out")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestUpgradeWaitsForTheFirstIdleMoment: asked by a newer window, the server refuses nothing
+// meanwhile and leaves at its first moment with no work in flight; an older window's request is
+// turned down.
+func TestUpgradeWaitsForTheFirstIdleMoment(t *testing.T) {
+	owner := &drainOwner{work: "a session (working)"}
+	sc := newServerControl(owner, nil, "/tmp/x/dxh.db", time.Minute, t.Logf)
+	sc.poll = 10 * time.Millisecond
+	defer close(sc.quit)
+
+	if _, _, err := sc.handle(context.Background(), backend.ControlRequest{Command: backend.ControlUpgrade, Version: "0.0.1"}, nil); err == nil {
+		t.Fatal("agreed to leave for an older dxh")
+	}
+	ev, _, err := sc.handle(context.Background(), backend.ControlRequest{Command: backend.ControlUpgrade, Version: "99.0.0"}, nil)
+	if err != nil || ev.Status == nil || !strings.Contains(ev.Status.Leaving, "dxh 99.0.0") {
+		t.Fatalf("upgrade: %+v, %v", ev.Status, err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case k := <-sc.leave:
+		t.Fatalf("left (%v) with work in flight", k)
+	default:
+	}
+	if owner.Draining() != "" {
+		t.Fatal("refusing prompts while waiting for an idle moment")
+	}
+	owner.setWork("")
+	select {
+	case k := <-sc.leave:
+		if k != leaveUpgrade {
+			t.Fatalf("left as %v", k)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("never left once idle")
+	}
+	if owner.Draining() == "" {
+		t.Fatal("left without closing the drain gate")
+	}
+}
+
+// TestUpgradeLeavesItToTheWindows: a server leaving for a newer dxh lets its windows start it,
+// and with no window runs the binary on disk again, so nothing is left without a server.
+func TestUpgradeLeavesItToTheWindows(t *testing.T) {
+	execs := make(chan []string, 1)
+	old := execServer
+	execServer = func(exe string, args []string) error {
+		execs <- args
+		return errors.New("not in a test")
+	}
+	t.Cleanup(func() { execServer = old })
+	upgrade := backend.ControlRequest{Command: backend.ControlUpgrade, Version: "99.0.0"}
+
+	sock, _, ret := runTestServer(t)
+	c, _, err := backend.Dial(context.Background(), sock, backend.Hello{DxhVersion: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if _, err := backend.Control(context.Background(), sock, upgrade, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-ret:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("an idle server never left for the newer dxh")
+	}
+	select {
+	case args := <-execs:
+		t.Fatalf("ran itself again (%q) with a window there to start the newer one", args)
+	default:
+	}
+	waitUntilT(t, func() bool { _, cut := c.Reconnecting(); return cut })
+
+	sock, _, ret = runTestServer(t)
+	if _, err := backend.Control(context.Background(), sock, upgrade, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-execs:
+	case <-time.After(10 * time.Second):
+		t.Fatal("with no window, never ran the binary again")
+	}
+	<-ret
+}
+
+// TestRestartWhenIdle: `restart` for a binary updated in place (dxh update, a peer's update)
+// refuses nothing and restarts at the first moment with no work in flight.
+func TestRestartWhenIdle(t *testing.T) {
+	owner := &drainOwner{work: "a session (working)"}
+	sc := newServerControl(owner, nil, "/tmp/x/dxh.db", time.Minute, t.Logf)
+	sc.poll = 10 * time.Millisecond
+	defer close(sc.quit)
+	ev, then, err := sc.handle(context.Background(), backend.ControlRequest{Command: backend.ControlRestart, WhenIdle: true}, nil)
+	if err != nil || then != nil || ev.Status == nil || !strings.Contains(ev.Status.Leaving, "restarts") {
+		t.Fatalf("restart when idle: %+v, %v", ev.Status, err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if owner.Draining() != "" {
+		t.Fatal("refusing prompts while waiting")
+	}
+	select {
+	case k := <-sc.leave:
+		t.Fatalf("left (%v) with work in flight", k)
+	default:
+	}
+	owner.setWork("")
+	select {
+	case k := <-sc.leave:
+		if k != leaveRestart {
+			t.Fatalf("left as %v", k)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("never restarted once idle")
 	}
 }

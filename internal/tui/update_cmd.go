@@ -644,6 +644,9 @@ func (m *Model) brandTitle() string {
 	if m.scopeDir != "" {
 		base += " " + styleMuted.Render("· "+shortenPath(m.scopeDir))
 	}
+	if server, ok := m.upgradeWaiting(); ok {
+		return base + " " + styleWarnBadge.Render("update waiting · server v"+strings.TrimPrefix(server, "v")+" moves to this one once idle")
+	}
 	if m.pendingReloadVer == "" {
 		if m.updateAvailableVer != "" {
 			return base + " " + styleWarnBadge.Render("↑ v"+m.updateAvailableVer+" available · /update")
