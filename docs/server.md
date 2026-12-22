@@ -65,7 +65,7 @@ than redo it.
 | `dxh server` | **New.** Runs the server in the foreground. Rarely typed locally, because windows start it on demand. Useful under launchd/systemd, and on a remote box in 0.4. |
 | `dxh server status` / `stop` / `restart` | Show the version, clients, running turns and socket; stop or restart (both drain first, `--now` interrupts). |
 | `dxh relay` | **Renamed** from today's `dxh server` (the self-hosted phone/PWA API and WebSocket relay; `--listen`, `--public-url`, `--workspace-file`, `--host-token`). |
-| `dxh server --listen …` | Deprecated alias for `dxh relay`, kept for one or two releases. When the relay flags appear, print a warning and run the relay. The relay can also start from its environment alone (`DXH_SERVER_LISTEN`, `server_cli.go`), so that counts as a relay flag too. A bare `dxh server` (which ran the relay on `:8787` before 0.3.0) starts the session server and says where the relay went (`server_route.go`). |
+| `dxh server --listen …` | Deprecated alias for `dxh relay`, kept for one or two releases. When the relay flags appear, print a warning and run the relay. The relay can also start from its environment alone (any of its `DXH_SERVER_*` settings, `server_cli.go`, even with no `DXH_SERVER_LISTEN` on the default port), so that counts as a relay flag too. A bare `dxh server` (which ran the relay on `:8787` before 0.3.0) starts the session server and says where the relay went (`server_route.go`). |
 | `dxh connect <host>` | 0.4: a window attached to a remote server. |
 | `dxh attach <harness> <id>` | Unchanged (it imports a native session); unrelated to the server. |
 

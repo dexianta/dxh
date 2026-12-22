@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -24,6 +25,18 @@ func TestServerRoute(t *testing.T) {
 		}
 		return ""
 	}
+	tokenEnv := func(k string) string { // a relay on the default port, set up by its other settings
+		if k == "DXH_SERVER_HOST_TOKEN" {
+			return "secret"
+		}
+		return ""
+	}
+	idleEnv := func(k string) string { // the session server's own setting
+		if k == envServerIdle {
+			return "0"
+		}
+		return ""
+	}
 	for _, c := range []struct {
 		args []string
 		env  func(string) string
@@ -32,6 +45,8 @@ func TestServerRoute(t *testing.T) {
 	}{
 		{nil, noEnv, routeSession, bareServerHint},
 		{nil, listenEnv, routeRelay, relayAliasWarning},
+		{nil, tokenEnv, routeRelay, relayAliasWarning},
+		{nil, idleEnv, routeSession, bareServerHint},
 		{[]string{"status"}, listenEnv, routeControl, ""},
 		{[]string{"stop", "--now"}, noEnv, routeControl, ""},
 		{[]string{"restart"}, noEnv, routeControl, ""},
@@ -47,6 +62,21 @@ func TestServerRoute(t *testing.T) {
 		if got != c.want || warn != c.warn {
 			t.Errorf("dxh server %q: route %d warning %q, want %d %q", c.args, got, warn, c.want, c.warn)
 		}
+	}
+
+	// relayEnv is exactly what `dxh relay` reads.
+	src, err := os.ReadFile("server_cli.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads []string
+	for _, m := range regexp.MustCompile(`Getenv\("(DXH_SERVER_[A-Z_]+)"\)`).FindAllStringSubmatch(string(src), -1) {
+		reads = append(reads, m[1])
+	}
+	slices.Sort(reads)
+	reads = slices.Compact(reads)
+	if want := slices.Sorted(slices.Values(relayEnv)); !slices.Equal(reads, want) {
+		t.Errorf("dxh relay reads %v; relayEnv is %v", reads, want)
 	}
 
 	// relayFlags is exactly what `dxh relay` takes.

@@ -21,10 +21,16 @@ const (
 var relayFlags = []string{"listen", "public-url", "workspace-file", "new-workspace", "host-token",
 	"open-relay", "peer-hub", "isolate-hosts", "trust-proxy"}
 
+// relayEnv are the environment variables `dxh relay` reads (runRelay); TestServerRoute checks the
+// list against it. Any of them, with no arguments, is a relay set up before 0.3.0 (a systemd
+// unit, say), even on the default port with no DXH_SERVER_LISTEN.
+var relayEnv = []string{"DXH_SERVER_LISTEN", "DXH_SERVER_PUBLIC_URL", "DXH_SERVER_HOST_TOKEN",
+	"DXH_SERVER_OPEN_RELAY", "DXH_SERVER_PEER_HUB", "DXH_SERVER_ISOLATE_HOSTS", "DXH_SERVER_TRUST_PROXY"}
+
 // sessionFlags are the session server's own flags (runSessionServer).
 var sessionFlags = []string{"spawned", "db", "idle", "ready-fd"}
 
-const relayAliasWarning = "dxh: `dxh server` with relay flags or DXH_SERVER_LISTEN is the old name for `dxh relay`, " +
+const relayAliasWarning = "dxh: `dxh server` with relay flags or DXH_SERVER_* settings is the old name for `dxh relay`, " +
 	"which this alias runs for now; use `dxh relay` (it goes away in a later release)."
 
 // bareServerHint is for `dxh server` run by hand with nothing else: before 0.3.0 that started
@@ -54,8 +60,10 @@ func routeServer(args []string, getenv func(string) string) (serverRoute, string
 		return routeRelay, relayAliasWarning
 	}
 	if len(args) == 0 {
-		if strings.TrimSpace(getenv("DXH_SERVER_LISTEN")) != "" {
-			return routeRelay, relayAliasWarning
+		for _, k := range relayEnv {
+			if strings.TrimSpace(getenv(k)) != "" {
+				return routeRelay, relayAliasWarning
+			}
 		}
 		return routeSession, bareServerHint
 	}
