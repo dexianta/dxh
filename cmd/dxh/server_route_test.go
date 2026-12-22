@@ -115,3 +115,38 @@ func TestRestartIntoAnOlderDxhStops(t *testing.T) {
 		t.Fatal("the window didn't end")
 	}
 }
+
+// TestAnUpgradeIntoAnOlderDxhStops: a newer window asked the server to move to it, then the dxh
+// on disk was rolled back past 0.3.0. When the moment comes the server stops instead of telling
+// its windows to start that binary as a server, which would exit at once, again and again.
+func TestAnUpgradeIntoAnOlderDxhStops(t *testing.T) {
+	oldVersion := serverBinaryVersion
+	serverBinaryVersion = func(string) (string, error) { return "0.2.100", nil }
+	t.Cleanup(func() { serverBinaryVersion = oldVersion })
+
+	sock, _, ret := runTestServer(t)
+	c, _, err := backend.Dial(context.Background(), sock, backend.Hello{DxhVersion: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if _, err := backend.Control(context.Background(), sock, backend.ControlRequest{Command: backend.ControlUpgrade, Version: "99.0.0"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-ret:
+		if err != nil {
+			t.Fatalf("the server returned %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server never left")
+	}
+	select {
+	case <-c.Done():
+		if !errors.Is(c.Err(), backend.ErrServerStopped) {
+			t.Fatalf("the window ended with %v, want the stopped message", c.Err())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the window didn't end: it was told to start the older dxh")
+	}
+}

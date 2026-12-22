@@ -341,7 +341,24 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		logger.Print("stopping now")
 		_ = srv.Shutdown(backend.ByeStopped)
 		return nil
-	case leaveUpgrade:
+	}
+
+	// After a rollback or an older --version, the dxh on disk may predate the server and exit
+	// at once: windows would keep starting it. Stop instead; its windows open the database
+	// themselves. That goes for an upgrade a window asked for before the rollback too.
+	exe, exeErr := defaultExecutablePath()
+	if exeErr == nil {
+		if v, err := serverBinaryVersion(exe); err != nil || !canServe(v) {
+			what := "dxh " + v
+			if err != nil {
+				what = fmt.Sprintf("a dxh that didn't say its version (%v)", err)
+			}
+			logger.Printf("the binary on disk is %s, which doesn't run a server: stopping instead of restarting", what)
+			_ = srv.Shutdown(backend.ByeStopped)
+			return nil
+		}
+	}
+	if leaving == leaveUpgrade {
 		if srv.Windows() > 0 {
 			// The window that asked starts its newer dxh; the others reconnect to it.
 			logger.Print("leaving for a newer dxh, which its windows start")
@@ -356,21 +373,6 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	// and run the binary on disk in this process's place.
 	if leaving == leaveRestartNow {
 		h.Mgr.SetResumeAfterRestart(true) // the next server picks the interrupted work back up
-	}
-	exe, exeErr := defaultExecutablePath()
-	if exeErr == nil {
-		// After a rollback or an older --version, the dxh on disk may predate the server and
-		// exit at once: windows would keep starting it. Stop instead; its windows open the
-		// database themselves.
-		if v, err := serverBinaryVersion(exe); err != nil || !canServe(v) {
-			what := "dxh " + v
-			if err != nil {
-				what = fmt.Sprintf("a dxh that didn't say its version (%v)", err)
-			}
-			logger.Printf("the binary on disk is %s, which doesn't run a server: stopping instead of restarting", what)
-			_ = srv.Shutdown(backend.ByeStopped)
-			return nil
-		}
 	}
 	logger.Printf("restarting%s", map[bool]string{true: " now", false: ""}[leaving == leaveRestartNow])
 	_ = srv.Shutdown(backend.ByeRestarting)
