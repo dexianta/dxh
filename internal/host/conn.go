@@ -39,8 +39,9 @@ type Conn struct {
 }
 
 var (
-	_ backend.Backend    = (*Conn)(nil)
-	_ backend.LocalOwner = (*Conn)(nil)
+	_ backend.Backend      = (*Conn)(nil)
+	_ backend.LocalOwner   = (*Conn)(nil)
+	_ backend.UpdateSource = (*Conn)(nil)
 )
 
 // Connect opens a connection for a window in this process. It starts with nothing to report:
@@ -107,6 +108,18 @@ func (c *Conn) Close() {
 // kind) until the window takes them, so a slow window gets every change, coalesced, and never
 // loses one. The subscription starts with the first call.
 func (c *Conn) Updates() <-chan manager.Update {
+	c.subscribe()
+	return c.updates.C()
+}
+
+// PendingUpdates is this window's update queue, for the server to take from synchronously: it
+// sends what a call changed before the call's result (backend.UpdateSource).
+func (c *Conn) PendingUpdates() *backend.UpdateQueue {
+	c.subscribe()
+	return c.updates
+}
+
+func (c *Conn) subscribe() {
 	c.watchOnce.Do(func() {
 		stop := c.l.Manager.Watch(c.updates.Add) // not under c.mu: Watch takes the manager's lock
 		c.mu.Lock()
@@ -119,7 +132,6 @@ func (c *Conn) Updates() <-chan manager.Update {
 			stop()
 		}
 	})
-	return c.updates.C()
 }
 
 // ---- restart journal ----

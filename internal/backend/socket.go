@@ -18,8 +18,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-
-	"github.com/dexianta/dxh/internal/manager"
 )
 
 // The window protocol over the server's socket (docs/server.md §7): WebSocket messages, one JSON
@@ -301,6 +299,7 @@ func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	defer updates.stop()
 	if err := serveWindow(ws, b, updates, s.logf); err != nil {
 		s.mu.Lock()
 		closing := s.closed
@@ -313,18 +312,18 @@ func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 
 // greet reads the window's hello and answers it. The window's update subscription starts before
 // the welcome, so no change after the window could first call is missed.
-func (s *Server) greet(ws *websocket.Conn, id Identity) (Backend, <-chan manager.Update, func(), bool) {
+func (s *Server) greet(ws *websocket.Conn, id Identity) (Backend, windowUpdates, func(), bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), helloTimeout)
 	defer cancel()
 	f, err := readFrame(ctx, ws)
 	if err != nil {
 		s.logf("window: hello: %v", err)
-		return nil, nil, nil, false
+		return nil, windowUpdates{}, nil, false
 	}
-	refuse := func(why string) (Backend, <-chan manager.Update, func(), bool) {
+	refuse := func(why string) (Backend, windowUpdates, func(), bool) {
 		_ = writeFrame(ws, frame{Type: frameWelcome, Protocol: ProtocolVersion, DxhVersion: s.opts.DxhVersion, Refused: why})
 		_ = ws.Close(websocket.StatusPolicyViolation, why)
-		return nil, nil, nil, false
+		return nil, windowUpdates{}, nil, false
 	}
 	if f.Type != frameHello {
 		return refuse(fmt.Sprintf("expected hello, got %q", f.Type))
@@ -336,18 +335,26 @@ func (s *Server) greet(ws *websocket.Conn, id Identity) (Backend, <-chan manager
 	if err != nil {
 		return refuse(err.Error())
 	}
-	updates := b.Updates()
+	var updates windowUpdates
+	updates.q, updates.stop = updatesOf(b)
 	if err := writeFrame(ws, frame{Type: frameWelcome, Protocol: ProtocolVersion, DxhVersion: s.opts.DxhVersion, ServerID: s.serverID, Identity: &id}); err != nil {
+		updates.stop()
 		release()
-		return nil, nil, nil, false
+		return nil, windowUpdates{}, nil, false
 	}
 	return b, updates, release, true
+}
+
+// windowUpdates is a window's update queue on the server, and how to stop reading it.
+type windowUpdates struct {
+	q    *UpdateQueue
+	stop func()
 }
 
 // serveWindow runs one window's connection until it ends: a reader that starts each call in its
 // own goroutine, and a single writer for results and updates. When the connection ends, every
 // call still running has its context canceled.
-func serveWindow(ws *websocket.Conn, b Backend, updates <-chan manager.Update, logf func(string, ...any)) error {
+func serveWindow(ws *websocket.Conn, b Backend, updates windowUpdates, logf func(string, ...any)) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	d := NewDispatcher(b)
@@ -358,7 +365,7 @@ func serveWindow(ws *websocket.Conn, b Backend, updates <-chan manager.Update, l
 
 	writerDone := make(chan error, 1)
 	go func() {
-		err := writeWindow(ctx, ws, updates, results)
+		err := writeWindow(ctx, func(f frame) error { return writeFrame(ws, f) }, updates.q, results)
 		cancel() // a writer that failed (a window that stopped reading) ends the reader too
 		writerDone <- err
 	}()
@@ -421,41 +428,34 @@ func handleSafely(ctx context.Context, d *Dispatcher, call Call, logf func(strin
 	return d.Handle(ctx, call)
 }
 
-// writeWindow is a window connection's only writer. Before each result it sends the updates
-// already pending, so a window acting on a result has usually heard about the changes behind
-// it. (Usually, not always: a change can still be on its way into the queue. Exact ordering
-// matters only once windows keep a mirror; docs/server.md §7.3.)
-func writeWindow(ctx context.Context, ws *websocket.Conn, updates <-chan manager.Update, results <-chan Result) error {
-	pending := func(first *manager.Update) []wireUpdate {
-		var batch []wireUpdate
-		if first != nil {
-			batch = append(batch, wireUpdate{TaskID: first.TaskID, Kind: first.Kind})
+// writeWindow is a window connection's only writer. A call's result goes out after every update
+// added before the call returned, so a window that acts on a result (or caches what it read)
+// has already heard about every change behind it.
+func writeWindow(ctx context.Context, write func(frame) error, updates *UpdateQueue, results <-chan Result) error {
+	flush := func() error {
+		batch := updates.Take()
+		if len(batch) == 0 {
+			return nil
 		}
-		for len(batch) < 512 {
-			select {
-			case u := <-updates:
-				batch = append(batch, wireUpdate{TaskID: u.TaskID, Kind: u.Kind})
-			default:
-				return batch
-			}
+		wire := make([]wireUpdate, len(batch))
+		for i, u := range batch {
+			wire[i] = wireUpdate{TaskID: u.TaskID, Kind: u.Kind}
 		}
-		return batch
+		return write(frame{Type: frameUpdate, Updates: wire})
 	}
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case u := <-updates:
-			if err := writeFrame(ws, frame{Type: frameUpdate, Updates: pending(&u)}); err != nil {
+		case <-updates.Ready():
+			if err := flush(); err != nil {
 				return err
 			}
 		case r := <-results:
-			if batch := pending(nil); len(batch) > 0 {
-				if err := writeFrame(ws, frame{Type: frameUpdate, Updates: batch}); err != nil {
-					return err
-				}
+			if err := flush(); err != nil {
+				return err
 			}
-			if err := writeFrame(ws, frame{Type: frameResult, ID: r.ID, Results: r.Results, Err: r.Err}); err != nil {
+			if err := write(frame{Type: frameResult, ID: r.ID, Results: r.Results, Err: r.Err}); err != nil {
 				return err
 			}
 		}

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -86,6 +87,7 @@ func socketBackendForTest(b backend.Backend) backend.Backend {
 	if err != nil {
 		panic(err)
 	}
+	c.VerifyCache(recordStaleRead)
 	testSocketsMu.Lock()
 	testSockets = append(testSockets, func() {
 		_ = c.Close()
@@ -94,6 +96,33 @@ func socketBackendForTest(b backend.Backend) backend.Backend {
 	})
 	testSocketsMu.Unlock()
 	return c
+}
+
+// staleReads are cache hits the server contradicted with no update to explain it: changes that
+// don't notify, which other windows would show late. Any fails the run.
+var (
+	staleReadsMu sync.Mutex
+	staleReads   []string
+)
+
+func recordStaleRead(method, detail string) {
+	staleReadsMu.Lock()
+	staleReads = append(staleReads, method+": "+detail)
+	staleReadsMu.Unlock()
+}
+
+// reportStaleReads prints what recordStaleRead collected and says whether there was any.
+func reportStaleReads() bool {
+	staleReadsMu.Lock()
+	defer staleReadsMu.Unlock()
+	if len(staleReads) == 0 {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "\n%d cached reads went stale without an update (a change that doesn't notify):\n", len(staleReads))
+	for _, s := range staleReads {
+		fmt.Fprintln(os.Stderr, "  "+s)
+	}
+	return true
 }
 
 func closeTestSockets() {

@@ -54,10 +54,11 @@ func (m *Manager) SubagentGCHours() int {
 // SetSubagentGCHours saves the clean-up window (0 turns it off) and sweeps soon with it.
 func (m *Manager) SetSubagentGCHours(hours int) error {
 	hours = min(max(hours, 0), MaxSubagentGCHours)
+	prev := m.subagentGCHours.Swap(int32(hours)) // before SaveSetting tells the windows
 	if err := m.SaveSetting(subagentGCSettingKey, strconv.Itoa(hours)); err != nil {
+		m.subagentGCHours.Store(prev)
 		return err
 	}
-	m.subagentGCHours.Store(int32(hours))
 	select {
 	case m.subagentGCKick <- struct{}{}:
 	default:

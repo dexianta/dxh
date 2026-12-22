@@ -51,14 +51,16 @@ func Dial(ctx context.Context, path string, hello Hello) (*Client, Welcome, erro
 	if f.Identity != nil {
 		w.Identity = *f.Identity
 	}
+	cache := newReadCache()
 	t := &socketTransport{
 		ws:      ws,
+		cache:   cache,
 		pending: map[uint64]chan Result{},
 		updates: NewUpdateQueue(),
 		done:    make(chan struct{}),
 	}
 	go t.read()
-	return &Client{t: t, updates: t.updates.C(), conn: t}, w, nil
+	return &Client{t: t, updates: t.updates.C(), conn: t, cache: cache}, w, nil
 }
 
 func dialWS(ctx context.Context, path string) (*websocket.Conn, error) {
@@ -81,6 +83,7 @@ func dialWS(ctx context.Context, path string) (*websocket.Conn, error) {
 // pace, so the reader never waits on the window.
 type socketTransport struct {
 	ws      *websocket.Conn
+	cache   *readCache // invalidated by each update as it arrives, before the window hears of it
 	updates *UpdateQueue
 
 	mu      sync.Mutex
@@ -139,7 +142,9 @@ func (t *socketTransport) read() {
 			}
 		case frameUpdate:
 			for _, u := range f.Updates {
-				t.updates.Add(manager.Update{TaskID: u.TaskID, Kind: u.Kind})
+				mu := manager.Update{TaskID: u.TaskID, Kind: u.Kind}
+				t.cache.invalidate(mu)
+				t.updates.Add(mu)
 			}
 		default:
 			// A newer server's frame this window doesn't know: ignore it.
@@ -154,6 +159,7 @@ func (t *socketTransport) fail(err error) {
 	if t.err != nil {
 		return
 	}
+	t.cache.clear() // nothing cached is known to be current once the connection is gone
 	switch {
 	case websocket.CloseStatus(err) == websocket.StatusNormalClosure, errors.Is(err, net.ErrClosed):
 		t.err = ErrDisconnected

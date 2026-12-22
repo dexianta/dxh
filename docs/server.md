@@ -223,9 +223,10 @@ Each connection starts with a hello exchange:
   `{"type":"result","id":7,"error":{"code":"turn_running","message":"…"}}`.
   - Each call runs in its own goroutine on the server, so a slow one (a fork, a peer view
     waiting for its next frame) holds up nothing else.
-  - The server sends the updates already pending before each result. That is best effort: a
-    change can still be on its way into the connection's queue. It matters once windows keep
-    a mirror, which then needs a real ordering point (a flush, or a revision on each result).
+  - A call's result goes out after every update added before the call returned: the writer
+    takes the connection's queue synchronously (`UpdateQueue.Take`) before each result. A
+    window that acts on a result, or caches what it read, has already heard of every change
+    behind it.
   - Arguments are named so the protocol can grow. A missing argument is its zero value, so a
     method can gain a parameter without breaking older windows. An unknown argument is
     rejected, so a newer window's request is never half-applied.
@@ -542,6 +543,37 @@ scrolled up into those same turns loses them when the loader trims. Real per-win
 - **Reserved:** hello's `env`. When windows send their environment (§8.5), the commands that
   start harnesses stop being plain pass-throughs on `Conn` and take the launching window's
   environment.
+
+**Status (step 4, done): a read cache, not a mirror.** Measured in a real attached window on a
+300-exchange session (`DXH_SERVER_STATS=<file>` writes a window's call costs on exit):
+
+| Window | Before | With the cache |
+| --- | --- | --- |
+| idle, long session open | ~53 full `Snapshot`s/s, **2.8 MB/s** | **~25 KB/s** (entries expire after 2 s) |
+| transcript streaming 5 lines/s | — | ~76 KB/s |
+| CPU, idle | in-process window 2.4% | attached window 3.3% + server 0.2% |
+
+- The socket client answers the `Reads` group from a cache (`internal/backend/cache.go`). An
+  update about a session drops that session's reads and every read that isn't about one
+  session; an update about no session drops everything. Invalidation happens in the reader
+  goroutine as each update arrives, before the window hears of it. A read that may predate an
+  update that arrived while it was in flight isn't stored. Entries expire after 2 s, as a
+  backstop for a change that doesn't notify.
+- **Verify mode** (`Client.VerifyCache`, on in `DXH_TEST_BACKEND=socket`) checks every hit
+  against the server and fails the run when they differ with no update to explain it. It
+  found four real gaps, each a change other windows (and the phone) saw late, now fixed:
+  - settings never notified: `SaveSetting`, `SetTheme` and `SetRemoteConfig` now send a
+    `settings` update (the phone link ignores it), and `SetSubagentGCHours` stores the new
+    value before telling anyone;
+  - `TrimTimelineWindow` didn't notify;
+  - a handoff's git status, appended a moment after the handoff, didn't notify;
+  - a session's snapshot counts its sub-agents' running work, but a sub-agent's change only
+    notified the sub-agent. `notify` now also notifies every session above it
+    (`Manager.ancestors`, from a parent index kept beside `m.tasks`).
+- The full mirror (pushed metadata and timeline deltas) isn't needed for 0.3.0. If it comes
+  later, it reuses the same ordering and invalidation.
+- Not done: a hit still decodes the cached JSON (most of the extra CPU above), and
+  `TakeReloadRequest` is still polled each tick (about 0.3 KB/s).
 
 Those come with the mirror (step B). A second test fails if `internal/tui` imports
 `manager`, `store`, `adapter`, `peer` or `remote` directly, or uses `discover` for anything but

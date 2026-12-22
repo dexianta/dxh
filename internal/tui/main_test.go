@@ -40,6 +40,9 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	closeTestSockets()
+	if reportStaleReads() && code == 0 {
+		code = 1
+	}
 	os.Exit(code)
 }
 

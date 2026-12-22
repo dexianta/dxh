@@ -34,8 +34,11 @@ type Client struct {
 	local   *manager.Manager
 	conn    connection // nil for the loopback
 
+	cache *readCache // nil: every read goes to the server (the loopback)
+
 	mu      sync.Mutex
 	onError func(method string, err error)
+	verify  func(method, detail string)
 	stats   map[string]CallStats
 }
 
@@ -49,8 +52,9 @@ type connection interface {
 // CallStats counts one method's calls and the bytes they carried (arguments and results as
 // JSON), to measure what reads over the socket cost (docs/server.md §7.3).
 type CallStats struct {
-	Calls int
-	Bytes int
+	Calls int // including the ones answered from the cache
+	Hits  int // answered from the cache
+	Bytes int // sent and received
 }
 
 // Stats returns the calls made so far, by method.
@@ -64,13 +68,16 @@ func (c *Client) Stats() map[string]CallStats {
 	return out
 }
 
-func (c *Client) count(method string, bytes int) {
+func (c *Client) count(method string, bytes int, hit bool) {
 	c.mu.Lock()
 	if c.stats == nil {
 		c.stats = map[string]CallStats{}
 	}
 	s := c.stats[method]
 	s.Calls++
+	if hit {
+		s.Hits++
+	}
 	s.Bytes += bytes
 	c.stats[method] = s
 	c.mu.Unlock()
@@ -141,13 +148,29 @@ func (c *Client) call(ctx context.Context, method string, args []any, results ..
 		call.Args[names[i]] = raw
 		size += len(raw)
 	}
+	var key, taskID string
+	var gen uint64
+	cacheable := c.cache != nil && readMethods[method]
+	if cacheable {
+		key, taskID = cacheKey(method, names, args, call.Args)
+		if cached, ok := c.cache.get(key); ok {
+			if answer := c.verifyHit(ctx, call, cached); decodeResults(answer, results) == nil {
+				c.count(method, 0, true)
+				return nil
+			}
+		}
+		gen = c.cache.generation()
+	}
 	res, err := c.t.RoundTrip(ctx, call)
 	for _, r := range res.Results {
 		size += len(r)
 	}
-	c.count(method, size)
+	c.count(method, size, false)
 	if err != nil {
 		return err
+	}
+	if cacheable && res.Err == nil && len(res.Results) == len(results) {
+		c.cache.put(key, taskID, res.Results, gen)
 	}
 	if len(res.Results) == len(results) {
 		for i, r := range results {
@@ -188,6 +211,18 @@ func (l loopback) RoundTrip(ctx context.Context, call Call) (Result, error) {
 		return Result{}, fmt.Errorf("backend: encoding result of %s: %w", call.Method, err)
 	}
 	return out, nil
+}
+
+func decodeResults(raw []json.RawMessage, results []any) error {
+	if len(raw) != len(results) {
+		return fmt.Errorf("%d results, want %d", len(raw), len(results))
+	}
+	for i, r := range results {
+		if err := json.Unmarshal(raw[i], r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func roundTripJSON(v, into any) error {

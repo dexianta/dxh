@@ -281,6 +281,9 @@ type Manager struct {
 	resumeAfterRestart bool // the coming shutdown is a /reload: record its interruptions for automatic pickup
 	uncleanExit        bool // the coming shutdown is unplanned (panic/kill): recorded as a crash
 
+	parentMu sync.RWMutex
+	parentOf map[string]string // task -> parent task, mirrored from m.tasks for notify
+
 	// In-flight journal (inflight.go): only the TUI that claimed it writes and clears it.
 	journalOwner      bool
 	lastInflight      string // last journal content written (persist worker only)
@@ -491,6 +494,7 @@ func (m *Manager) SetTheme(themeID string) error {
 	m.mu.Lock()
 	m.theme = themeID
 	m.mu.Unlock()
+	defer m.notify("", UpdateSettings)
 	if m.store != nil {
 		return m.store.SetSetting("theme", themeID)
 	}
@@ -518,12 +522,17 @@ func (m *Manager) SettingKeysWithPrefix(prefix string) []string {
 	return keys
 }
 
-// SaveSetting writes a value to the persistent key-value settings table.
+// SaveSetting writes a value to the persistent key-value settings table, and tells every
+// window.
 func (m *Manager) SaveSetting(key, value string) error {
 	if m.store == nil {
 		return nil
 	}
-	return m.store.SetSetting(key, value)
+	if err := m.store.SetSetting(key, value); err != nil {
+		return err
+	}
+	m.notify("", UpdateSettings)
+	return nil
 }
 
 func (m *Manager) RemoteConfig() (serverURL, hostToken string) {
@@ -548,6 +557,7 @@ func (m *Manager) SetRemoteConfig(serverURL, hostToken string) error {
 	m.remoteURL = serverURL
 	m.remoteToken = hostToken
 	m.mu.Unlock()
+	defer m.notify("", UpdateSettings)
 	if m.store != nil {
 		if err := m.store.SetSetting("remote_server_url", serverURL); err != nil {
 			return err
@@ -1004,12 +1014,23 @@ const (
 	UpdatePeers  = "peers"  // the peer list or the peer listener
 )
 
+// UpdateSettings says a setting changed (TaskID ""): every window reads settings again.
+const UpdateSettings = "settings"
+
 // Notify tells every update listener that something changed, for state the manager doesn't own
 // itself (the host's phone link and peer connections).
 func (m *Manager) Notify(taskID, kind string) { m.notify(taskID, kind) }
 
 func (m *Manager) notify(taskID, kind string) {
-	u := Update{TaskID: taskID, Kind: kind}
+	m.notifyOne(Update{TaskID: taskID, Kind: kind})
+	// A session's snapshot counts its sub-agents' running work (activeChildStatsLocked), so a
+	// change to a sub-agent is a change to every session above it too.
+	for _, id := range m.ancestors(taskID) {
+		m.notifyOne(Update{TaskID: id, Kind: kind})
+	}
+}
+
+func (m *Manager) notifyOne(u Update) {
 	select {
 	case m.updates <- u:
 	default:
@@ -1025,6 +1046,36 @@ func (m *Manager) notify(taskID, kind string) {
 		fn(u)
 	}
 	m.subMu.RUnlock()
+}
+
+// linkParent records taskID's parent ("" to forget taskID) for notify, which can't take m.mu.
+func (m *Manager) linkParent(taskID, parentID string) {
+	m.parentMu.Lock()
+	defer m.parentMu.Unlock()
+	if parentID == "" {
+		delete(m.parentOf, taskID)
+		return
+	}
+	if m.parentOf == nil {
+		m.parentOf = map[string]string{}
+	}
+	m.parentOf[taskID] = parentID
+}
+
+// ancestors lists taskID's parent, its parent, and so on.
+func (m *Manager) ancestors(taskID string) []string {
+	if taskID == "" {
+		return nil
+	}
+	m.parentMu.RLock()
+	defer m.parentMu.RUnlock()
+	var out []string
+	seen := map[string]bool{taskID: true}
+	for id := m.parentOf[taskID]; id != "" && !seen[id]; id = m.parentOf[id] {
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
 }
 
 func (m *Manager) loadFromStore() error {
@@ -1081,6 +1132,7 @@ func (m *Manager) loadFromStore() error {
 			}
 		}
 		m.tasks[t.ID] = mt
+		m.linkParent(t.ID, t.ParentTaskID)
 	}
 	return nil
 }
@@ -1298,6 +1350,7 @@ func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Har
 
 	m.mu.Lock()
 	m.tasks[task.ID] = mt
+	m.linkParent(task.ID, task.ParentTaskID)
 	m.writeStatusFileLocked()
 	m.mu.Unlock()
 
@@ -1572,6 +1625,7 @@ func (m *Manager) ImportSession(ctx context.Context, s discover.Session, customN
 
 	m.mu.Lock()
 	m.tasks[task.ID] = mt
+	m.linkParent(task.ID, task.ParentTaskID)
 	m.writeStatusFileLocked()
 	m.mu.Unlock()
 
@@ -2274,6 +2328,7 @@ func (m *Manager) killTask(taskID string, allow func(*managedTask) bool) (bool, 
 	t := mt.task
 	m.failDeliveriesLocked(mt, errors.New("target session closed"), true, false)
 	delete(m.tasks, taskID)
+	m.linkParent(taskID, "")
 	m.clearInterruptedLocked(taskID)
 	m.queueInflightSync()
 	m.writeStatusFileLocked()
@@ -5190,6 +5245,7 @@ func (m *Manager) TrimTimelineWindow(taskID string) bool {
 	mt.hydrated = hydrationMark{}
 	mt.bumpTimelineLocked()
 	m.mu.Unlock()
+	m.notify(taskID, "event") // other windows showing this session see it shrink
 	return true
 }
 
@@ -6459,12 +6515,19 @@ func (m *Manager) appendHandoffGitStatusAsync(taskID, runID, cwd string) {
 	if gitBlock == "" {
 		return
 	}
+	changed := false
+	defer func() { // after the unlock below
+		if changed {
+			m.notify(taskID, "event")
+		}
+	}()
 	m.mu.Lock()
 	defer m.mu.Unlock() // a recovered panic must not leave m.mu held
 	mt, ok := m.tasks[taskID]
 	if !ok || mt.task.ActiveRunID != runID || mt.pendingHandoff == "" {
 		return
 	}
+	changed = true
 	mt.pendingHandoff += gitBlock
 	mt.task.PendingHandoff = mt.pendingHandoff
 	t := mt.task

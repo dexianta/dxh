@@ -312,3 +312,92 @@ func TestPeerUIDIsReadFromTheSocket(t *testing.T) {
 		t.Fatalf("peer uid = %d, %v; want %d", uid, ok, os.Getuid())
 	}
 }
+
+// orderedStub is a Backend whose updates the server takes synchronously, as host.Conn's.
+type orderedStub struct {
+	sockStub
+}
+
+func (s orderedStub) PendingUpdates() *UpdateQueue { return s.q }
+
+// TestCacheNeverOutlivesACommandsChange: a command that changes a setting and notifies, then
+// returns. Every read after it returns must see the change: the update reaches the client, and
+// drops the cached read, before the command's result does.
+func TestCacheNeverOutlivesACommandsChange(t *testing.T) {
+	var value atomic.Int64
+	q := NewUpdateQueue()
+	b := orderedStub{sockStub{q: q, stub: stub{
+		setting: func(string) string { return strconv.FormatInt(value.Load(), 10) },
+		cancelTurn: func(string) error {
+			value.Add(1)
+			q.Add(manager.Update{Kind: "settings"})
+			return nil
+		},
+	}}}
+	path, _, _ := serve(t, b)
+	c := dial(t, path)
+	for i := 0; i < 300; i++ {
+		_ = c.Setting("k")
+		if got := c.Setting("k"); got != strconv.Itoa(i) { // a hit
+			t.Fatalf("round %d: cached %q", i, got)
+		}
+		if err := c.CancelTurn("t"); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := c.Setting("k"), strconv.Itoa(i+1); got != want {
+			t.Fatalf("round %d: read after the command = %q, want %q", i, got, want)
+		}
+	}
+	if s := c.Stats()["Setting"]; s.Hits < 300 {
+		t.Fatalf("cache unused: %+v", s)
+	}
+}
+
+// TestCacheKeepsOtherSessions: an update about one session drops that session's reads and
+// global ones, but not another session's.
+func TestCacheKeepsOtherSessions(t *testing.T) {
+	rc := newReadCache()
+	rc.put("snap-a", "a", nil, 0)
+	rc.put("snap-b", "b", nil, 0)
+	rc.put("counts", "", nil, 0)
+	rc.invalidate(manager.Update{TaskID: "a", Kind: "event"})
+	_, a := rc.get("snap-a")
+	_, b := rc.get("snap-b")
+	_, g := rc.get("counts")
+	if a || !b || g {
+		t.Fatalf("after an update about a: a=%v b=%v global=%v; want false true false", a, b, g)
+	}
+	gen := rc.generation()
+	rc.invalidate(manager.Update{Kind: "settings"})
+	rc.put("late", "", nil, gen) // a read sent before that update
+	if _, ok := rc.get("late"); ok {
+		t.Fatal("stored a read that may predate an update")
+	}
+	if _, ok := rc.get("snap-b"); ok {
+		t.Fatal("an update about no session must drop every read")
+	}
+}
+
+// TestResultFollowsItsUpdates: with an update and a result both waiting, the writer always sends
+// the update first.
+func TestResultFollowsItsUpdates(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		q := NewUpdateQueue()
+		results := make(chan Result, 1)
+		q.Add(manager.Update{TaskID: "t", Kind: "state"})
+		results <- Result{ID: 1}
+		ctx, cancel := context.WithCancel(context.Background())
+		var got []string
+		_ = writeWindow(ctx, func(f frame) error {
+			got = append(got, f.Type)
+			if f.Type == frameResult {
+				cancel()
+			}
+			return nil
+		}, q, results)
+		cancel()
+		if len(got) != 2 || got[0] != frameUpdate || got[1] != frameResult {
+			t.Fatalf("frames %v; want the update before the result", got)
+		}
+	}
+}

@@ -597,6 +597,7 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 
 	m.mu.Lock()
 	m.tasks[task.ID] = mt
+	m.linkParent(task.ID, task.ParentTaskID)
 	m.writeStatusFileLocked()
 	m.mu.Unlock()
 
@@ -975,6 +976,7 @@ func (m *Manager) CreateForkedTask(task core.Task, history []core.ForkHistoryIte
 
 	m.mu.Lock()
 	m.tasks[task.ID] = mt
+	m.linkParent(task.ID, task.ParentTaskID)
 	m.writeStatusFileLocked()
 	m.mu.Unlock()
 

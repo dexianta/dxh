@@ -151,10 +151,10 @@ func writeCallStats(c *backend.Client, started time.Time) {
 	}
 	sort.Slice(names, func(i, j int) bool { return stats[names[i]].Bytes > stats[names[j]].Bytes })
 	var b strings.Builder
-	fmt.Fprintf(&b, "window ran %.1fs\n%-34s %8s %10s %12s %10s\n", secs, "method", "calls", "calls/s", "bytes", "KB/s")
+	fmt.Fprintf(&b, "window ran %.1fs\n%-34s %8s %8s %10s %12s %10s\n", secs, "method", "calls", "cached", "calls/s", "bytes", "KB/s")
 	for _, name := range names {
 		st := stats[name]
-		fmt.Fprintf(&b, "%-34s %8d %10.1f %12d %10.1f\n", name, st.Calls, float64(st.Calls)/secs, st.Bytes, float64(st.Bytes)/secs/1024)
+		fmt.Fprintf(&b, "%-34s %8d %8d %10.1f %12d %10.1f\n", name, st.Calls, st.Hits, float64(st.Calls)/secs, st.Bytes, float64(st.Bytes)/secs/1024)
 	}
 	_ = os.WriteFile(path, []byte(b.String()), 0o600)
 }
