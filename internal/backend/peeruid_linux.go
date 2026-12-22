@@ -12,3 +12,7 @@ func peerUIDFromFD(fd int) (int, error) {
 	}
 	return int(cred.Uid), nil
 }
+
+// peerCredsKnown: this OS says who is on the other end of a Unix socket, so a connection it
+// can't say that for is refused rather than let in.
+const peerCredsKnown = true

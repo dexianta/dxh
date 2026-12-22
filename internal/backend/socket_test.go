@@ -835,3 +835,25 @@ func TestNewerWindowStartsTheServerAnIdleOneLeftFor(t *testing.T) {
 		return !cut && w.DxhVersion == "0.3.0"
 	})
 }
+
+// TestAPeerTheOSCantNameIsRefused: on an OS that says who is on the other end of the socket, a
+// connection it can't say that for is turned away, not taken for the server's own user.
+func TestAPeerTheOSCantNameIsRefused(t *testing.T) {
+	if !peerCredsKnown {
+		t.Skip("this OS doesn't name socket peers")
+	}
+	path := SocketPath(t)
+	ln, err := ListenUnix(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close() // the lookup on a closed socket fails
+	if id, ok := allowedPeer(withPeerUID(context.Background(), c)); ok {
+		t.Fatalf("let in %s, whom the OS didn't name", id.User)
+	}
+}

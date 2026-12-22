@@ -135,6 +135,9 @@ type Identity struct {
 
 type peerUIDKey struct{}
 
+// unknownPeer stands for a user the OS should have named and didn't: it is never let in.
+const unknownPeer = -1
+
 // withPeerUID is an http.Server ConnContext hook recording the user on the other end of a Unix
 // socket connection, when the OS says.
 func withPeerUID(ctx context.Context, c net.Conn) context.Context {
@@ -142,18 +145,19 @@ func withPeerUID(ctx context.Context, c net.Conn) context.Context {
 	if !ok {
 		return ctx
 	}
-	raw, err := uc.SyscallConn()
-	if err != nil {
-		return ctx
-	}
 	uid, known := 0, false
-	_ = raw.Control(func(fd uintptr) {
-		if u, err := peerUIDFromFD(int(fd)); err == nil {
-			uid, known = u, true
-		}
-	})
+	if raw, err := uc.SyscallConn(); err == nil {
+		_ = raw.Control(func(fd uintptr) {
+			if u, err := peerUIDFromFD(int(fd)); err == nil {
+				uid, known = u, true
+			}
+		})
+	}
 	if !known {
-		return ctx
+		if !peerCredsKnown {
+			return ctx // the file mode decides
+		}
+		uid = unknownPeer // fail closed: the socket is 0600 only from just after it is made
 	}
 	return context.WithValue(ctx, peerUIDKey{}, uid)
 }
