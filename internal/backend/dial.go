@@ -341,7 +341,14 @@ func (t *socketTransport) RoundTrip(ctx context.Context, call Call) (Result, err
 	}
 	if err := writeFrame(l.ws, frame{Type: frameCall, ID: call.ID, Method: call.Method, Args: call.Args}); err != nil {
 		forget()
-		t.drop(l, err)
+		// The link may be going because the server said why (a stop, a restart), which its
+		// reader is about to hear: dropping on this bare error first would lose that, and
+		// start a server the user just stopped. Give the reader a moment.
+		select {
+		case <-l.done:
+		case <-time.After(time.Second):
+			t.drop(l, err)
+		}
 		return Result{}, l.failure()
 	}
 	select {
