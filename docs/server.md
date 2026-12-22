@@ -1,0 +1,481 @@
+# `dxh server` — one owner for harness connections, many windows
+
+Status: design, not built yet. Target: **v0.3.0**. Supersedes the "peer-to-peer, not
+client/daemon" and "no headless daemon" points in [`fork-and-peers.md`](fork-and-peers.md)
+(see §10).
+
+## 1. Goal
+
+Today every `dxh` process embeds its own `Manager`. It opens its own SQLite DB, and it launches
+the harness CLIs as child processes over its own stdin/stdout pipes (`adapter/claude.go`,
+`codex.go`, `agy.go`). Only the process that launched a harness can prompt it, answer its
+permission prompts, stream it or interrupt it. Every other process sees only the transcript
+file on disk.
+
+That breaks down when you run two windows side by side. A typical case: an agent in one tmux
+pane next to the code, and the main dxh in another, or `dxh .` in a project. The two processes
+duplicate state and race each other. A model picked in one window snapped back to the other
+window's (patched separately with `ModelPending`, not yet released), and the same native session
+showed up as two tasks under two names.
+
+The fix is to split the program at the line between UI and manager:
+
+- **`dxh server`**: one process per machine. It owns the `Manager`, the SQLite DB, every
+  harness connection, the bridge socket, the phone link and the peer endpoint.
+- **`dxh` windows**: thin clients that hold only view state. Run as many as you like. They all
+  attach to the same server and see the same live sessions.
+
+Design the protocol from day one so it can later cross a network and tell users apart. That
+way "a server on another machine" (0.4) and "team accounts" (later) extend this design rather
+than redo it.
+
+## 2. Principles
+
+- **The file system is the only truth.** Harness transcripts and project folders on disk
+  decide which sessions and work exist. The DB only holds dxh's annotations on top: names,
+  notes, parked items, pins, model choice, unread state. Anything that can be rediscovered from
+  disk is rediscovered, not migrated.
+- **Work on the server, view in the window.** If two windows could disagree about it, it
+  belongs on the server.
+- **The server's file system is the one that counts.** Paths in the protocol are server paths.
+  A client never assumes it can read them; file contents (diffs, file lists, attachments) go
+  over the protocol. Locally this costs nothing, and it is what makes remote attach possible.
+- **No locks between windows.** The server serializes per session: one turn at a time, and
+  further prompts queue (the queue already lives in the manager: `PopQueuedPrompt`,
+  `SendQueuedNow`).
+- **Closing windows never stops work.** Harness processes are children of the server.
+- **Sessions outlive processes.** Every harness can revive a session by its id (§8.6). The
+  server keeps a harness process only while something lives inside it.
+
+## 3. Non-goals for 0.3.0
+
+- Attaching to a server on another machine. The protocol is ready for it; the transport, auth
+  and UX ship in 0.4.
+- Multiple users, accounts or permissions. Every connection carries an identity so this can be
+  added (§7.2), but 0.3.0 accepts only the same OS user.
+- Migrating live turns between servers, or between versions of the server (§8.4 drains instead).
+- Changing the phone/PWA protocol. The phone keeps working; only where its link runs changes (§9).
+
+## 4. Names and commands
+
+| Command | What it is |
+| --- | --- |
+| `dxh` | A window. Connects to the local server, starting it if needed. |
+| `dxh .` / `dxh <path>` / `dxh -C <path>` | A window filtered to that folder and its git worktrees; new sessions default to it. Same server, same sessions. |
+| `dxh server` | **New.** Runs the server in the foreground. Rarely typed locally, because windows start it on demand. Useful under launchd/systemd, and on a remote box in 0.4. |
+| `dxh server status` / `stop` / `restart` | Show the version, clients, running turns and socket; stop or restart (both drain first, `--now` interrupts). |
+| `dxh relay` | **Renamed** from today's `dxh server` (the self-hosted phone/PWA API and WebSocket relay; `--listen`, `--public-url`, `--workspace-file`, `--host-token`). |
+| `dxh server --listen …` | Deprecated alias for `dxh relay`, kept for one or two releases. When the relay flags appear, print a warning and run the relay. |
+| `dxh connect <host>` | 0.4: a window attached to a remote server. |
+| `dxh attach <harness> <id>` | Unchanged (it imports a native session); unrelated to the server. |
+
+Every file that says "dxh server" today has to change with the rename: `cmd/dxh/server_cli.go`,
+`cmd/dxh/main.go` (usage text), `README.md` (the self-hosting section),
+`docs/fork-and-peers.md`, `internal/remote/protocol.go`, `internal/remote/agent.go`,
+`internal/remote/remote_test.go` and `internal/tui/peer_cmd.go`.
+
+## 5. What lives where
+
+| On the server (shared by every window) | In each window |
+| --- | --- |
+| Tasks, timelines, transcripts, running turns | Which session is open, catalog tab, selection |
+| Harness processes and pipes; `/btw` runs | Scroll position, open panels, layout |
+| Model, effort, permission mode, harness switch | Input draft and its attachments before sending |
+| Queue, notes, parked items, folder pins | Folder filter (`dxh .`) |
+| Read/unread, questions waiting on you | `/pixel` scene, theme |
+| Discovery (scanning `~/.claude`, `~/.codex`, …) | Clipboard, opening URLs, terminal bell |
+| git status, diffs, file lists, `!` shell commands in the task folder | |
+| Desktop notifications (sent once) | |
+| Bridge socket (`dxh mcp`, `dxh sessions/read/send/spawn`) | |
+| Phone link (remote agent), peer endpoint, usage polling | |
+
+### 5.1 Code that has to move out of the TUI
+
+An inventory of `internal/tui` beyond its ~79 `m.mgr.*` calls. This is what keeps phase 1 from
+being a pure refactor:
+
+| Today, in `internal/tui` | Moves to | Note |
+| --- | --- | --- |
+| `discover.*` in 16 files (catalog, insights, connection picker, usage, skills, permissions panels, …) | server | It reads harness stores on the server's disk. |
+| `git` in `diff_panel.go`, `file_picker.go`, `git_status.go`, `review_cmd.go` | server | Runs in the task's folder. |
+| `shell_cmd.go` (`!cmd`) | server | Runs in the task's folder; output streams back. |
+| `adapter.RunBtw` in `btw.go`, `catalog_insights.go`, `catalog_topics.go`, `catalog_connection.go` | server | Private harness runs. |
+| `notify.go` `checkTaskAlerts` → `sendDesktopNotification` | server | Otherwise every window notifies. Windows keep only the in-app alert, and skip it when already viewing that session. |
+| `peer_cmd.go`, `peer_view.go`, `remote_panel.go` (and the `store.PeerRecord` uses in `app.go`) | server, with the panels as views | The peer endpoint and phone link must outlive windows. |
+| `adapter.NativeResumeCommand` ("open in native CLI") | window | Runs `claude --resume` and the like in your terminal. Local servers only; remote is a 0.4 question. |
+| `attachments.go` clipboard image paste (`pbpaste`, `osascript`, `sips`) | window, then upload | The window reads the clipboard and sends the bytes; the server stores the attachment. |
+| `copy_find.go` clipboard copy, `markdown.go` open URL | window | |
+| `update_cmd.go` | both | Version checks stay in the window; self-update must restart the server (§8.4). |
+
+The manager's own update signal is a *poke*: `Update{TaskID, Kind}`. The TUI then pulls
+`Snapshot` / `SortedSnapshots` synchronously during `Update`/`View`. Over a socket that pull
+pattern turns into round-trips on every render, so the client keeps a mirror (§7.3).
+
+## 6. Multiple windows, case by case
+
+- **Change the model in one window.** The server records it and pushes the change; every window
+  shows it straight away. There is one copy, so nothing can snap it back. (`ModelPending` still
+  matters when a plain `claude` running in a terminal shares the session.)
+- **Ask in window A, move to window B mid-turn.** B shows the same turn streaming, because it is
+  watching the same process. From B you can interrupt, answer a permission prompt, or type a
+  follow-up, which queues.
+- **Type in both windows at once.** Drafts are per window. The first send runs and the second
+  queues behind it.
+- **Permission prompt or question.** It shows in every window viewing that session. The first
+  answer wins; the server's push closes the prompt everywhere else. `RespondInput` already
+  answers exactly the request its `RequestID` names, and rejects one that is no longer pending.
+  The window protocol makes that id **required**: today an empty id means "whatever is showing",
+  which is unsafe when two windows answer at once.
+- **Unread.** Shared. Reading a session in any window marks it seen (`MarkSessionSeen` already
+  lives in the manager).
+- **Notifications and the terminal bell.** Today a window alerts (bell plus desktop
+  notification) only when its terminal is unfocused (`notify.go`). The same rule extends to
+  all windows. Each window reports its focus and which session it shows, and the server decides
+  once per event (needs input, turn finished, error):
+  - A focused window is showing that session: nothing, because you're looking at it.
+  - A focused window is elsewhere: that window shows its in-app alert, with no sound.
+  - No dxh window is focused: one desktop notification from the server, plus the bell in
+    exactly one window, the one focused most recently. That is where you were, and where tmux
+    or your terminal will flag it.
+  - A `dxh .` window only counts for sessions inside its folder.
+- **`dxh .` in a project next to the main window.** Both list the same tasks; the filtered
+  window just shows fewer. A session started in either appears in both (if it is in the folder).
+- **Second plain `dxh`.** Today it mirrors the first one's tmux screen (`tryAttachExistingTmux`).
+  With a server it is simply another independent window. The mirroring, and the exclusive TUI
+  lock behind it, go away; the lock moves to the server (§8.1).
+
+## 7. Protocol
+
+### 7.1 Transport
+
+- **WebSocket with JSON messages**, using `github.com/coder/websocket`, which `internal/remote`
+  already uses.
+- Locally it runs over a Unix socket, `~/.dxh/server.sock` (mode 0600), served by `net/http`
+  the same way the bridge serves HTTP on `bridge.sock` today. In 0.4 the same messages go over
+  TCP with TLS or over Tailscale, so remote attach is a different dialer, not a different
+  protocol.
+
+**Why not extend an existing protocol as-is:**
+
+- **The bridge** (`internal/bridge`) is request/response HTTP for agents calling `dxh mcp`. A
+  window needs a long-lived stream with server push. The bridge stays as it is, but the server
+  now serves it.
+- **The phone protocol** (`internal/remote`) already makes the phone a thin client over about
+  35 manager operations, including `send_prompt`, `respond_input`, `cancel_turn`,
+  `send_queued_now`, `cancel_queued`, `set_model`, `set_permission`, `switch_harness`,
+  `create_task`, `kill_task`, `mark_seen`, `mark_unread`, `quick_park`, `load_parked`,
+  `save_note`, `toggle_folder_pin`, `get_usage`, `read_file` and `refresh`. It is wrapped in a
+  relay envelope with end-to-end encryption, and it pushes phone-shaped summaries.
+- **Decision:** adopt the phone's **action vocabulary** (same names and payloads where they
+  overlap) for the window protocol, and add the window-only operations. Use a direct
+  connection without the relay envelope or encryption, and push full-fidelity state. Later the
+  remote agent can become a translator from this protocol to the phone's, instead of a second
+  caller of the manager.
+
+### 7.2 Handshake and identity
+
+Each connection starts with a hello exchange:
+
+```json
+→ {"type":"hello","protocol":1,"client":"window","dxh_version":"0.3.0","scope":"/Users/…/tllm"}
+← {"type":"welcome","protocol":1,"dxh_version":"0.3.0","server_id":"…","identity":{"user":"local:501"},
+   "draining":false}
+```
+
+- Identity comes from the connection: locally, peer credentials on the Unix socket (reusing
+  `bridge/peercred_*`); remotely in 0.4, a token or key.
+- The server stamps the acting identity on every command it applies, and on the events it
+  records. That gives later team accounts an audit trail from day one.
+- `scope` is advisory. The server may use it to push less, but a client's filter is never a
+  security boundary in 0.3.0.
+
+### 7.3 State sync: a mirror in the window
+
+- The server pushes changes. Each window keeps a local **mirror** of what it displays: snapshot
+  metadata for every task, and timelines for the sessions it has open.
+- The TUI reads synchronously from the mirror, as it reads the manager today, so `View()` never
+  waits on the socket.
+- **Task metadata** (the list, status, model, queue, unread) is small. The server pushes the
+  changed task's `TaskSnapshot` metadata whenever it changes.
+- **Timelines** can be long. A window subscribes to the sessions it has open. The server sends
+  the full timeline once, then sends appends, plus replacements of the tail item while it
+  streams. These are keyed by the timeline revision `SnapshotIfTimelineChanged` already
+  tracks. If the server finds a gap, it resends the full timeline.
+- **Commands** are request/response with an id: `{"type":"cmd","id":7,"action":"set_model",…}`
+  answered by `{"type":"result","id":7,"ok":true}` or an error. Results never carry state; the
+  state arrives through the push, so every window, the sender included, follows one path.
+
+### 7.4 Versioning
+
+- `protocol` is an integer. The server accepts its own version and the previous one.
+- `dxh_version` is informational, except that it drives the upgrade flow in §8.4.
+
+## 8. Server lifecycle
+
+### 8.1 Starting and the single owner
+
+- The socket sits next to the DB: `<db dir>/server.sock`, so `~/.dxh/server.sock` by default.
+  A window started with `--db /tmp/x/dxh.db` (tests, real-run checks) therefore gets its own
+  server and never touches the real one, as the isolated `bridge.sock` works today.
+- A window dials the socket. If nothing answers, it runs `dxh server --spawned`
+  detached (new session, stdio to `~/.dxh/server.log`), then retries the dial for a few
+  seconds.
+- The server takes the **same lock file the TUI takes today**, `<db>.lock` (flock,
+  `acquireExclusiveTUILock`), and holds it for its lifetime.
+  - If two windows spawn servers at once, the loser fails the flock and exits, and both windows
+    dial the winner.
+  - Exactly one process ever owns the DB.
+  - A pre-0.3 `dxh` started while a server runs fails the same flock. The server's lock record
+    has no tmux pane, so the old binary can't mirror one, and it exits with its "already
+    running" message instead of racing. (An old `dxh .` still runs on its own scoped DB, as it
+    does today.)
+- The spawned server drops `TMUX` and `TMUX_PANE` from its environment before writing the lock
+  record. Otherwise it would record the spawning window's pane (`currentTUILockOwner` reads
+  both), and an old binary would `switch-client` into that window.
+- A stale socket file (nobody accepting) is replaced, as `bridge.Start` does today.
+- The server also serves `bridge.sock` and sets `DXH_BRIDGE_SOCK` for the harnesses it spawns,
+  so `dxh sessions/read/send/spawn` and agent-to-agent messaging work with no window open.
+
+### 8.2 Staying alive and exiting
+
+- The server stays up while any window, phone link or peer is connected, any turn is running,
+  or any harness still has background work (`hasBackgroundWorkLocked`).
+- With none of those, it exits after **10 minutes** (`0` means stay up for good, for always-on
+  machines). Nothing is lost when it does: sessions revive by id (§8.6).
+- `dxh server stop` drains first: it waits for turns to finish and refuses new prompts.
+  `--now` interrupts.
+
+### 8.3 Crashes
+
+- If the server dies, its harness children die with their pipes. The next window starts a new
+  server.
+- The existing interrupted-work machinery (`bg_interrupted.go`, `ResumeAfterReload`) resumes
+  what was in flight, exactly as a dxh restart does today.
+- Windows show "server restarting", reconnect, and keep their view state.
+
+### 8.4 Upgrades without killing turns
+
+When a window of a newer dxh finds an older server:
+
+1. **Server idle:** the window asks it to exit, starts the new one, and connects.
+2. **Server busy, same protocol:** the window connects to the old server and asks it to
+   *drain*: finish running turns, keep the queue, and exit when idle. The window's status line
+   shows the upgrade is waiting. When the old server exits, windows reconnect, which starts the
+   new server.
+3. **Server busy, protocol too old for this window:** the window says so and offers to wait
+   (draining as in 2) or restart now, interrupting turns and resuming them afterwards (§8.3).
+
+`dxh update` (self-update) ends with the same drain request.
+
+`/reload` re-execs only the window, keeping its view state as today (`EnvReloadTaskID`). If
+the binary on disk is now newer than the server, the reloaded window then runs the flow above.
+`ResumeAfterReload` and `SetResumeAfterRestart` become server-restart concerns only.
+
+### 8.5 Settings and the environment harnesses run with
+
+Model, effort, permission mode and harness are per-session settings on the server. Any window
+can change them, and the harness follows: live where the harness supports it, otherwise at its
+next launch, which is how `SetTaskModelEffort` works today.
+
+
+Adapters start harnesses with the server's own environment (`applyEnv`: `os.Environ()` plus
+extras). A spawned server inherits the environment of whichever window started it: `PATH`, API
+keys, proxy settings. **Rule:** the harness environment is the server's.
+
+- `dxh server restart` picks up a changed shell environment.
+- Each window sends its `dxh_version` and `PATH` in the hello. When they differ from the
+  server's, the window shows a hint to restart the server.
+
+### 8.6 What the server keeps alive
+
+The server doesn't need to keep a harness running for a session to exist. All three harnesses
+resume a session by its id:
+
+| Harness | How dxh revives a session today |
+| --- | --- |
+| claude | `claude --resume <id>` (`claudeLaunchArgs`) |
+| codex | `thread/resume` on the app-server (`codex.go`) |
+| agy | `session/resume`, with `session/load` as the fallback (`agy.go`) |
+
+dxh already relies on this: to apply a new model or permission flags, it closes an idle Claude
+process and relaunches with `--resume` on the next prompt.
+
+A harness process has to stay alive only while something lives inside it that the files don't
+hold:
+
+- **A running turn.** The model call, tool execution and streaming exist only inside that
+  process and its pipes. Interrupting or answering it is only possible through them.
+- **A pending permission prompt or question.**
+- **Background work the harness started** (background shells, subagents).
+
+That is the server's actual job: be the single owner of the live part of a session, so that any
+window can watch, steer, answer or stop it, and so that two processes never resume the same
+session at once and write two diverging histories into one transcript. Between turns, a warm
+process is only an optimisation: the next prompt skips startup and MCP server launch.
+
+**Proposal:** close a harness process once its session has been idle (no turn, prompt or
+background work) for 30 minutes, and revive it by id on the next prompt. This keeps memory flat
+with many sessions open. The server's own idle exit (§8.2) is the same idea one level up.
+
+Without a server, windows could revive sessions by id themselves and take turns with a lock on
+each session. That fails the case that started this: the window that didn't start the turn
+couldn't see it stream, answer its permission prompt or stop it, and closing the starting window
+would kill the turn.
+
+## 9. Folder scope and the old scoped databases
+
+`dxh .` keeps its meaning: a window filtered to one folder and its worktrees, with new sessions
+defaulting there. It stops having its own database (`~/.dxh/scoped/<slug>-<hash8>/dxh.db`).
+
+What exists is decided by the file system, so migration is small:
+
+1. On first start, the server rediscovers sessions from the harness stores as usual.
+2. For each scoped DB, it imports only dxh's own annotations (task names, notes, parked items,
+   pins, model choices), matched to tasks by native session id.
+3. When the main DB already has a task for the same native session (as with "work" and "llm
+   from scratch"), it merges them into one task. The main DB's name is kept, and the scoped
+   name is added to the notes so nothing is silently lost. A scoped task with no native
+   session yet is imported as is.
+4. The old scoped DB files are **left in place** and marked as imported in the main DB, so
+   rerunning is a no-op. Nothing is deleted.
+
+## 10. Effects on existing pieces
+
+- **`fork-and-peers.md`.** Peers stay peer-to-peer *between machines*. Each machine's peer is
+  now its `dxh server` rather than whichever TUI holds the DB lock. Its non-goals "not
+  client/daemon" and "not a headless daemon mode" are replaced by this document. An always-on
+  Mac mini runs `dxh server` (launchd) instead of a TUI kept alive in tmux.
+- **Phone / PWA.** The host side of the phone link (`internal/remote` agent) moves into the
+  server, so the phone works with every window closed. The relay (`dxh relay`) is unchanged.
+- **Bridge.** It is served by the server. `ErrBridgeInUse` and the private-socket fallback go
+  away, because only one owner exists.
+- **tmux mirroring and the TUI lock.** Removed (§6); the flock moves to the server (§8.1).
+- **`dxh status`** (for the tmux status bar). Unchanged: it reads the status file the manager
+  writes (`DefaultStatusPath`), and now the server writes it.
+
+## 11. Phases and versions
+
+| Phase | Work | Release |
+| --- | --- | --- |
+| 1 | **Interface between TUI and manager.** Define a `Backend` interface covering the TUI's manager calls, with reads served from a mirror (§7.3). Move the server-side work out of `internal/tui` (§5.1) behind it. In-process implementation only; no behaviour change. | internal |
+| 2 | **Socket transport.** Run `dxh server` and the protocol over `server.sock`, and give windows the socket-backed `Backend`. Hidden behind `DXH_SERVER=1` and dogfooded with two windows side by side. | internal / prerelease |
+| 3 | **Default on.** Auto-start, lifecycle (§8), upgrade drain, scoped DB migration (§9), the `dxh relay` rename with the deprecated alias, and moving the phone link and peers into the server. Remove the TUI lock and tmux mirroring. | **0.3.0** |
+| 4 | Remote attach: `dxh connect <host>`, TLS/Tailscale, token auth, remote "open in native CLI". | 0.4 |
+| 5 | Team accounts: identities, per-user permissions, audit, isolation. | later |
+
+**Decided:** 0.3.0 is the whole migration, phases 1–3, including moving the phone/PWA link and
+peers into the server. No 0.3.0 without them.
+
+### 11.1 Phase 1 in detail: the `Backend` contract
+
+**Inventory.** Made by compiling `internal/tui` with `Model.mgr` turned into an empty interface,
+not by grep. The TUI calls **86** distinct `Manager` methods (two more only in tests). Beyond
+those calls:
+- `NewModel`, `catalogAskSources` and `rankCatalogSources` take a `*manager.Manager` directly.
+- `peer_cmd.go` and `remote_panel.go` hand it, or its `Store()`, to `peer.StartServer`,
+  `peer.ForkToPeerWithClient` and `remote.StartAgent`.
+
+Each method falls in one of five buckets:
+
+| Bucket | Methods | Becomes |
+| --- | --- | --- |
+| **Mirror reads** | `Snapshot`, `SnapshotMeta`, `SnapshotIfTimelineChanged`, `SortedSnapshots`, `SessionMeta`, `Counts`, `FindTaskByNameOrID`, `BackgroundWork`, `OpenSessions`, `Setting`, `SettingKeysWithPrefix`, `Theme`, `BackgroundFirst`, `SubagentGCHours`, `RemoteConfig`, `ProviderPermissions`, `ProviderUsageSnapshot`, `ListParked`, `GetParked`, `PinnedFolders`, `ArchivedFolders`, `AllLinkedNativeKeys`, `IsKilledNative` | Answered synchronously from the window's mirror, which the server keeps current. |
+| **Commands** | create: `CreateTask`, `CreateTaskWithOptions`, `CreateFreshTask`, `CreateTaskFromParked`, `SpawnSession`, `SpawnParallelInDir`, `SpawnSideSubagent`, `ForkTask`, `ImportSession`. turns: `SendPrompt`, `SendPromptWithAttachments`, `SendPromptNowWithAttachments`, `SendPromptForceWithAttachments`, `SendQueuedNow`, `PopQueuedPrompt`, `CancelTurn`, `RespondInput`, `CompactTask`, `SyncHistory`, `SendAgentMessage`. settings: `SetTaskModelEffort`, `SetPermissionMode`, `TogglePermissionMode`, `SwitchHarness`, `SaveSetting`, `SetTheme`, `SetBackgroundFirst`, `SetSubagentGCHours`, `SetProviderPermissions`, `SetRemoteConfig`. organising: `RenameTask`, `KillTask`, `SaveNote`, `UpdateNote`, `AddSystemNote`, `QuickPark`, `ParkTask`, `LoadParkedIntoTask`, `DeleteParked`, `MarkSessionSeen`, `MarkSessionUnread`, `DismissSessionQuestion`, `ToggleSessionPin`, `ToggleFolderPin`, `ToggleFolderArchive`. other: `GCWorktrees`, `DetachForNative`, `RefreshUsage` | Request/response. State changes come back only through the push (§7.3). |
+| **Per-window state** (single-valued today, so two windows would fight) | `SetOpenTask` (one value guards a session from the sub-agent sweep), `LoadOlderHistory` / `TrimTimelineWindow` / `HasOlderHistory` (one shared in-RAM window: one window loading older turns grows it for all, another trimming evicts what the first scrolled to), `TakeSubagentGCNotice` (the first caller takes the toast and the rest miss it), `Updates` (one channel) | Per connection: the sweep spares the union of every window's open sessions, timeline pages are requested per window, the notice becomes a broadcast event, and each connection has its own subscription. |
+| **Server-owned services** | `Store()` (peer records and peer settings in `peer_cmd.go`), `peer.StartServer` (gated on `hasExclusiveLock`), `remote.StartAgent` (phone link, started from `remoteAutostartCmd` in `Init`), `DiscoverProvider` plus the catalog scan in `Init`, `catalogAskSources`, `discover.FetchModels` in `Init`, the usage fetch, and the git / shell / `/btw` / notification work in §5.1 | Run in the server and start with it, not with a window. The panels become views with commands. |
+| **Test-only or obsolete in a window** | `SetAdapterFactory`, `SweepIdleSubagents` (tests). `OwnsJournal`, `SetResumeAfterRestart`, `ResumeAfterReload`, `PendingAutoResume`, `InterruptedWork`, `InterruptedSessions`, `ReloadBlockingSessions`, `ReloadBlockingSessionNames` (exist because `/reload` restarts harnesses today) | Stay in tests. The reload set becomes part of `dxh server restart` and its drain (§8.4). A window's `/reload` no longer needs it. |
+
+**Things that don't survive a wire as they are**
+- **`context.Context` parameters** (`ForkTask`, `DiscoverProvider`, `ImportSession`,
+  `SendAgentMessage`, `GCWorktrees`, `SyncHistory`, `LoadOlderHistory`). They become call
+  deadlines plus a `cancel` message for the call's id.
+- **`discover.Options.CwdMatch` is a func.** It is replaced by data (a folder prefix) that the
+  server turns back into the func.
+- **`discover.Session.probedModTime` is unexported.** Only `RefreshSessionsFromDisk`
+  (`peek.go`) reads it, as a cache. Losing it on the wire just means one extra re-read.
+- **Sentinel errors the TUI tests with `errors.Is`** (`manager.ErrTurnRunning`,
+  `manager.ErrExternalSessionActive`). They travel as error codes and are mapped back to the
+  same sentinels on the client.
+- **Dropped pokes.** `notify` sends to `m.updates` and to every `SubscribeUpdates` channel with
+  a non-blocking `select` (`manager.go` ~975–991). A full buffer silently drops the poke, and
+  a lagging window's mirror would go stale without knowing. Each connection instead keeps a
+  **dirty set** (task ids and kinds) plus one wake-up signal. Its writer drains the set, so
+  updates coalesce and are never lost. As a backstop, every push carries a server revision;
+  a client that sees a gap resyncs in full.
+- Everything else crossing the boundary (`TaskSnapshot`, `TimelineItem`, `core.*`,
+  `ForkRequest`/`ForkResult`, `SpawnRequest`, `GCResult`, `InterruptedWork`) is exported data
+  and round-trips through JSON. A test enforces this by walking every type in the interface.
+
+**Proving it before any socket exists.** The TUI test suite runs against two `Backend`s:
+- **direct:** the in-process manager;
+- **loopback:** every call, result and update goes through JSON encoding and an in-memory pipe.
+
+If loopback passes, phase 2 is only transport. A second test fails if `internal/tui` imports
+`manager`, `store`, `adapter`, `peer` or `remote` directly, or uses `discover` for anything but
+static tables.
+
+**Slice order**, each kept green with `go vet` and the TUI tests on both backends:
+1. Mirror reads.
+2. Commands.
+3. Per-window state.
+4. Services, with git, shell and `discover`.
+
+## 12. What this enables later
+
+Not part of 0.3.0. These fall out of having one owner and thin clients, listed roughly from
+soonest to furthest.
+
+**Once the server exists**
+- **Purpose-built windows.**
+  - A narrow "needs you" strip for a tmux pane, listing only sessions waiting on input across
+    everything.
+  - A `dxh .` per project.
+  - A full-screen `/pixel` window on a second monitor.
+- **Other kinds of screens.**
+  - A macOS menu bar badge with one-click approve.
+  - An editor sidebar showing the session for the open repo.
+  - A local browser tab with proper image and diff rendering.
+- **Work that survives the UI.** Closing the terminal, a TUI crash, an ssh drop or an upgrade
+  no longer touches running turns.
+- **The phone as an equal client.** It works with no window open. Later it speaks the window
+  protocol directly instead of a translation.
+- **Automation with a stable target.**
+  - Scripts, git hooks and CI talk to the server, e.g. a failing test asks an agent to look.
+  - Scheduled prompts, which need the server kept up by launchd instead of the idle exit.
+
+**With remote attach (0.4)**
+- **The laptop is just a screen.** The server runs on a Mac mini or VM, the lid closes, and turns
+  continue. Start on the laptop, check on the phone, finish on the desktop, in one live session.
+- **One catalog across machines.** Sessions from laptop, mini and a GPU box appear in one window.
+  Peer `/fork` becomes "run the next turn on the bigger machine".
+- **Sandboxed servers.** One server per risky project inside a container or VM, so agents run
+  with fewer prompts while the UI stays outside.
+
+**With accounts (later)**
+- **Team sessions.** Watch or steer a teammate's session, pair in one session from two
+  machines, or hand a session over.
+- **Approvals as team work.** One person's agent asks and another approves, with an audit log of
+  who prompted and who approved.
+- **Usage per person and per project.**
+
+**Engineering**
+- **Tests without a screen.** The manager runs with no TUI, and windows are tested by replaying
+  recorded event streams.
+- **Bug reports that replay.** Record a session's protocol stream and play it back exactly.
+- **A hub for other agents.** Any MCP client can list, read and drive sessions without a window
+  open.
+
+**First picks after 0.3.0:** the "needs you" strip and the menu bar badge. They are cheap, help
+most with many sessions, and exercise the protocol with a second, very different client before
+remote attach depends on it.
+
+## 13. Open questions
+
+- **Bell rule** (§6). Proposed; not yet confirmed by the user.
+- **Closing idle harness processes** (§8.6). Is 30 minutes right, and should a session you have
+  open in a window be kept warm regardless?
+- **Mirror memory.** How many open timelines does a window keep subscribed when you flip
+  through sessions? (An LRU of a few seems enough.)
+- **Old binaries after the upgrade.** Covered for the main DB (§8.1). Should a 0.3 server also
+  take each scoped DB's lock once it has imported that DB, so a stale old `dxh .` can't keep
+  writing annotations the server will never see?
