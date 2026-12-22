@@ -178,6 +178,10 @@ type managedTask struct {
 	contextTokens     int
 	contextWindow     int
 	contextEstimated  bool
+
+	// launchEnv is the environment of the window that last drove this session, which its
+	// harness launches start from (SetLaunchEnv). Memory only: never persisted or logged.
+	launchEnv []string
 }
 
 const (
@@ -280,7 +284,7 @@ type Manager struct {
 	statusPath       string
 	bridgeSockPath   string
 	factory          AdapterFactory
-	stopClaudeBgFn   func(ctx context.Context, bgID string) error
+	stopClaudeBgFn   func(ctx context.Context, bgID string, env []string) error
 	tasks            map[string]*managedTask
 	sessionMeta      map[string]core.SessionMeta
 	// killedNative maps "<harness>:<native_id>" of killed (archived) tasks to when they were
@@ -3311,6 +3315,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	forkSession := false
 	var forkedFrom *core.ForkedFrom
 	var priorTimeline []TimelineItem
+	baseEnv := m.launchEnvLocked(taskID)
 	if mt, ok := m.tasks[taskID]; ok {
 		if bridgeSock != "" {
 			bridgeToken = ensureBridgeTokenLocked(mt)
@@ -3346,8 +3351,8 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 			appendSys = banner
 		}
 	}
-	opts := adapter.StartOptions{Cwd: cwd, Model: model, Effort: effort, Permissions: perms, Env: env, ForkSession: forkSession,
-		AppendSystemPrompt: appendSys}
+	opts := adapter.StartOptions{Cwd: cwd, Model: model, Effort: effort, Permissions: perms, Env: env, BaseEnv: baseEnv,
+		ForkSession: forkSession, AppendSystemPrompt: appendSys}
 
 	startFresh := func() (adapter.Adapter, string, error) {
 		var lastErr error
@@ -4667,6 +4672,7 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 		model := mt.task.Model
 		effort := mt.task.Effort
 		nativeID := mt.nativeID
+		launchEnv := m.launchEnvLocked(taskID)
 		stopFn := m.stopClaudeBgFn
 		if stopFn == nil {
 			stopFn = adapter.StopClaudeBackgroundSession
@@ -4692,7 +4698,7 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				err := stopFn(ctx, conflict.bgID)
+				err := stopFn(ctx, conflict.bgID, launchEnv)
 				cancel()
 				if err != nil {
 					m.recordAdapterError(taskID, runID, harness, err.Error())

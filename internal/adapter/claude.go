@@ -166,10 +166,7 @@ func claudeLaunchArgs(opts StartOptions, sessionID string, resume bool) []string
 }
 
 func (c *ClaudeAdapter) launch(opts StartOptions, sessionID string, resume bool) error {
-	bin := opts.BinaryPath
-	if bin == "" {
-		bin = resolveBinary("claude")
-	}
+	bin := harnessBinary("claude", opts)
 	args := claudeLaunchArgs(opts, sessionID, resume)
 
 	cmd := exec.Command(bin, args...)
@@ -177,7 +174,7 @@ func (c *ClaudeAdapter) launch(opts StartOptions, sessionID string, resume bool)
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	applyEnv(cmd, opts.Env)
+	applyEnv(cmd, opts.BaseEnv, opts.Env)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -1185,14 +1182,16 @@ func ParseClaudeBgSessionConflict(msg string) (string, bool) {
 }
 
 // StopClaudeBackgroundSession stops a Claude Code background daemon session (preserving its
-// conversation history) so dxh can cleanly resume it.
-func StopClaudeBackgroundSession(ctx context.Context, bgID string) error {
+// conversation history) so dxh can cleanly resume it. env is the session's launch environment
+// (StartOptions.BaseEnv), so it runs the same claude the session does; nil is dxh's own.
+func StopClaudeBackgroundSession(ctx context.Context, bgID string, env []string) error {
 	bgID = strings.TrimSpace(bgID)
 	if bgID == "" {
 		return errors.New("empty background session id")
 	}
-	cmd := exec.CommandContext(ctx, resolveBinary("claude"), "stop", bgID)
+	cmd := exec.CommandContext(ctx, resolveBinaryIn("claude", env), "stop", bgID)
 	cmd.WaitDelay = processWaitDelay
+	applyEnv(cmd, env, nil)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))

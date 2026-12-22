@@ -70,11 +70,8 @@ func (c *CodexAdapter) emitMany(evs ...core.Event) {
 }
 
 func (c *CodexAdapter) launch(ctx context.Context, opts StartOptions) error {
-	bin := opts.BinaryPath
-	customBin := bin != ""
-	if bin == "" {
-		bin = resolveBinary("codex")
-	}
+	customBin := opts.BinaryPath != ""
+	bin := harnessBinary("codex", opts)
 
 	// Prefer reusing Codex's shared background app-server daemon via `app-server proxy`
 	// so native `codex` and `dxh` share one backend process and serialize writes safely.
@@ -107,7 +104,7 @@ func (c *CodexAdapter) launchArgs(ctx context.Context, bin string, args []string
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	applyEnv(cmd, opts.Env)
+	applyEnv(cmd, opts.BaseEnv, opts.Env)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

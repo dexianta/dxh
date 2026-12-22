@@ -181,7 +181,7 @@ Every frame is one WebSocket message holding one JSON object with a `type`
 
 | `type` | Direction | Carries |
 | --- | --- | --- |
-| `hello` | window → server | first frame: protocol, client, dxh version, scope; `env` is reserved (§8.5) |
+| `hello` | window → server | first frame: protocol, client, dxh version, scope, and the window's `env` (§8.5) |
 | `welcome` | server → window | protocol, dxh version, server id, identity, draining; or `refused` with the reason, then the server closes |
 | `call` | window → server | `id`, `method`, named `args` (§7.3) |
 | `result` | server → window | `id`, `results` or `error`; results come back in any order |
@@ -339,13 +339,28 @@ can change them, and the harness follows: live where the harness supports it, ot
 next launch, which is how `SetTaskModelEffort` works today.
 
 
-Adapters start harnesses with the server's own environment (`applyEnv`: `os.Environ()` plus
-extras). A spawned server inherits the environment of whichever window started it: `PATH`, API
-keys, proxy settings. **Rule:** the harness environment is the server's.
+**Rule:** a harness runs with the environment of the window that last drove its session, as it
+did when each window ran its own harnesses: that window's `PATH`, API keys and proxy settings.
 
-- `dxh server restart` picks up a changed shell environment.
-- Each window sends its `dxh_version` and `PATH` in the hello. When they differ from the
-  server's, the window shows a hint to restart the server.
+- Each window sends its environment in the hello. The server drops the variables that name the
+  window's own tmux pane or dxh session (`TMUX`, `TMUX_PANE`, `DXH_TASK_ID`,
+  `DXH_SESSION_NAME`, `DXH_TASK_TOKEN`, `DXH_BRIDGE_SOCK`) and keeps the rest in memory only.
+  It is never logged or written to the database.
+- Creating, prompting, compacting, forking, switching harness or changing a session's model or
+  permissions from a window records that window's environment on the session
+  (`internal/host/launch_env.go`; a test keeps the list of such commands complete). An empty
+  environment never replaces one.
+- Launches with no window behind them reuse what the session has: the queue, a relaunch, the
+  phone, a peer, a message from another session. A sub-agent or local fork without its own runs
+  with its parent's or source's.
+- The harness binary is looked up along that environment's `PATH` first, so a `claude` from
+  nvm or a virtualenv is found. The server's own variables for the session (`DXH_TASK_ID`, the
+  bridge socket and token) go on top, and `PWD` names the session's folder.
+- With nothing recorded, the harness gets the server's environment, which is that of the window
+  that started the server. That covers a window in the server's own process, and sessions
+  resumed automatically after a server restart, until a window drives them again.
+- codex shares one app-server daemon across sessions (and with the native `codex`), which keeps
+  the environment it started with; dxh's `codex app-server proxy` gets the window's.
 
 ### 8.6 What the server keeps alive
 
@@ -583,9 +598,8 @@ scrolled up into those same turns loses them when the loader trims. Real per-win
     server stopped)", and both sockets were removed.
 - **For step 6:** a peer's `/peer update` installs the new binary and re-execs the attached
   windows, but the server keeps running the old one. The upgrade drain (§8.4) has to cover it.
-- **Reserved:** hello's `env`. When windows send their environment (§8.5), the commands that
-  start harnesses stop being plain pass-throughs on `Conn` and take the launching window's
-  environment.
+- **Done in step 7:** hello's `env`. Windows send their environment, and the commands that can
+  start a harness record it on the session (§8.5).
 
 **Status (step 4, done): a read cache, with the list kept by row and the open session
 patched.** Measured with `TestMeasureAttachedWindowTraffic` (`DXH_MEASURE=1`): an attached
@@ -679,7 +693,7 @@ message, three times over.
   - `TestWindowKeepsItsViewAndDraftWhileCutOff` drives a Model through a restart. Breaking
     the fallback or the draft guard fails it.
 
-**Status (step 6, in progress): the server's lifecycle.**
+**Status (step 6, done): the server's lifecycle.**
 - **Connect or start** (`backend.DialSpawning`, `cmd/dxh/server_spawn.go`). One function for
   a window's first attach and for its redials. While nobody listens on the socket (refused,
   or no socket file) it starts a server, at most once a second, and dials every 100 ms.
@@ -777,6 +791,25 @@ message, three times over.
   the older window's server winning, which the second upgrade test now reproduces.) A window
   dialing while that server left used to fail its hello with a broken pipe; a handshake cut off
   like that is now retried.
+
+**Status (step 7, in progress): default-on.**
+- `dxh relay` runs the phone relay; `dxh server` with its flags is a deprecated alias for it.
+- **A harness runs with its window's environment** (§8.5). The window sends `os.Environ()` in
+  the hello; the server scrubs it (`scrubbedEnv`) and hands it to the window's `Conn`, whose
+  commands record it on each session they can launch a harness in (`host.launchEnv`). The
+  manager keeps it on the session in memory (`SetLaunchEnv`) and `startOrResumeAdapter`
+  passes it as `StartOptions.BaseEnv`: its own, else its parent's or local fork source's.
+  The adapters build `base + extras` into a fresh slice and find the binary along its `PATH`;
+  the `claude stop` dxh runs for a background-session conflict uses the same. `ForkRequest`
+  carries it server-side only (`json:"-"`), so a fork sent to a peer never takes it along.
+- Tests: `TestEachWindowsHarnessesGetItsEnv` (two windows over the socket; a sub-agent spawned
+  through the bridge; a session first prompted after its window left; a fork started before
+  `ForkTask` returns; an in-process window keeps the server's), `TestAWindowsLargeEnvironmentArrives`
+  (3 MB through the hello), `TestEveryLaunchingCommandRecordsTheEnv` (every `Commands` method
+  is declared on `launchEnv` or listed as not launching), `TestApplyEnvNeverWritesIntoItsBase`
+  (concurrent launches on one base under `-race`; appending in place fails it),
+  `TestHarnessFoundAlongTheWindowsPath` and `TestAWindowsEnvLosesItsPaneAndSession`. Ignoring
+  the session's env, dropping it from forks, or not inheriting it each fail the first.
 
 ## 12. What this enables later
 

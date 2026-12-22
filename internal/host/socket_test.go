@@ -71,7 +71,7 @@ func attachWindow(t *testing.T, l *Local) attachedWindow {
 			t.Fatal(err)
 		}
 		s := backend.NewServer(backend.ServerOptions{DxhVersion: "test", Open: func(backend.Hello) (backend.Backend, func(), error) {
-			c := l.ConnectRemote()
+			c := l.ConnectRemote(nil)
 			return openRecorder{Conn: c, opened: opened}, c.Close, nil
 		}})
 		go func() { _ = s.Serve(ln) }()

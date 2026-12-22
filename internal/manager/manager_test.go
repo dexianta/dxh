@@ -2818,7 +2818,7 @@ func TestClaudeBackgroundConflictStopForkCancelAndErrorDedup(t *testing.T) {
 	var stoppedIDs []string
 	var sawFork bool
 	failNext := true
-	mgr.stopClaudeBgFn = func(ctx context.Context, bgID string) error {
+	mgr.stopClaudeBgFn = func(ctx context.Context, bgID string, _ []string) error {
 		mu.Lock()
 		stoppedIDs = append(stoppedIDs, bgID)
 		failNext = false

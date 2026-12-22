@@ -365,7 +365,7 @@ func TestRemoteWindowReloadLeavesTurnsRunning(t *testing.T) {
 			t.Cleanup(l.StopNetwork)
 			conn := l.Connect()
 			if remote {
-				conn = l.ConnectRemote()
+				conn = l.ConnectRemote(nil)
 			}
 			w := NewModel(conn)
 			testHosts.Store(w, l)
@@ -465,7 +465,7 @@ func TestRemoteWindowReloadPicksStoppedWorkUp(t *testing.T) {
 	}
 	l := host.Wrap(mgr, host.WrapOptions{OwnsLock: true})
 	t.Cleanup(l.StopNetwork)
-	w := NewModel(l.ConnectRemote())
+	w := NewModel(l.ConnectRemote(nil))
 	testHosts.Store(w, l)
 	w.executeReloadCommand("")
 	if w.ReloadRequest() == nil {

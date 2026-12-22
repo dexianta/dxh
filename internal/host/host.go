@@ -92,7 +92,7 @@ func (h *Host) Connect() *Conn { return h.local.Connect() }
 
 // ConnectRemote opens a connection for a window in another process, attached over the server's
 // socket (see Local.ConnectRemote).
-func (h *Host) ConnectRemote() *Conn { return h.local.ConnectRemote() }
+func (h *Host) ConnectRemote(env []string) *Conn { return h.local.ConnectRemote(env) }
 
 // ResumePausedWork picks back up the work the last restart of this owner paused (see
 // Local.ResumePausedWork).

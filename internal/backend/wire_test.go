@@ -18,6 +18,7 @@ import (
 var knownLosses = map[string]bool{
 	"discover.Options.CwdMatch":      true, // a func; rebuilt from ScopeDir by restoreArg
 	"discover.Session.probedModTime": true, // a probe cache; costs one extra re-read when lost
+	"manager.ForkRequest.LaunchEnv":  true, // the server fills it in from the window's hello (host.launchEnv)
 }
 
 // TestEveryBackendTypeSurvivesTheWire fills every parameter and result type of every Backend
@@ -172,6 +173,9 @@ func compare(want, got reflect.Value, path string) []string {
 				if !knownLosses[fp] {
 					out = append(out, fp+": unexported field is lost on the wire")
 				}
+				continue
+			}
+			if knownLosses[fp] {
 				continue
 			}
 			out = append(out, compare(want.Field(i), got.Field(i), fp)...)

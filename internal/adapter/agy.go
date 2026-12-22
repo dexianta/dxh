@@ -110,17 +110,14 @@ func agyLaunchArgs(perms core.ProviderPermissions) []string {
 }
 
 func (a *AgyAdapter) launch(ctx context.Context, opts StartOptions) error {
-	bin := opts.BinaryPath
-	if bin == "" {
-		bin = resolveBinary("agy")
-	}
+	bin := harnessBinary("agy", opts)
 	args := agyLaunchArgs(opts.Permissions)
 	cmd := exec.Command(bin, args...)
 	cmd.WaitDelay = processWaitDelay
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	applyEnv(cmd, opts.Env)
+	applyEnv(cmd, opts.BaseEnv, opts.Env)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

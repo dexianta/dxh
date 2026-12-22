@@ -41,7 +41,7 @@ func TestWindowKeepsItsViewAndDraftWhileCutOff(t *testing.T) {
 			t.Fatal(err)
 		}
 		srv := backend.NewServer(backend.ServerOptions{DxhVersion: "test", Open: func(backend.Hello) (backend.Backend, func(), error) {
-			c := l.ConnectRemote()
+			c := l.ConnectRemote(nil)
 			return c, c.Close, nil
 		}})
 		go func() { _ = srv.Serve(ln) }()

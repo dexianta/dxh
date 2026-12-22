@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -31,6 +32,10 @@ type StartOptions struct {
 	// AppendSystemPrompt is added to the end of the harness's system prompt, where it supports
 	// that (claude's --append-system-prompt), on both a fresh start and a resume.
 	AppendSystemPrompt string
+	// BaseEnv, when set, is the environment the harness starts from instead of dxh's own: the
+	// environment of the window that last drove the session (docs/server.md §8.5). Env goes on
+	// top and wins, and the harness binary is looked up along BaseEnv's PATH first.
+	BaseEnv []string
 }
 
 // Adapter is the minimal 6-method contract every harness backend implements.
@@ -104,12 +109,62 @@ func CanSteer(ad Adapter) (SteerableAdapter, bool) {
 	return st, ok
 }
 
-// applyEnv appends extra KEY=VALUE pairs to cmd.Env when non-empty.
-func applyEnv(cmd *exec.Cmd, extra []string) {
-	if len(extra) == 0 {
-		return
+// applyEnv sets cmd's environment: base (dxh's own when nil) with extra on top. For a repeated
+// KEY the last one wins, so extra overrides base. The result is always a fresh slice: one base is
+// shared by every session a window drives, and appending to it in place would let two launches
+// write each other's DXH_TASK_ID. With cmd.Dir set, PWD names it rather than wherever the base
+// came from.
+func applyEnv(cmd *exec.Cmd, base, extra []string) {
+	if base == nil {
+		if len(extra) == 0 {
+			return
+		}
+		base = os.Environ()
 	}
-	cmd.Env = append(os.Environ(), extra...)
+	var pwd []string
+	if cmd.Dir != "" {
+		if abs, err := filepath.Abs(cmd.Dir); err == nil {
+			pwd = []string{"PWD=" + abs}
+			base = slices.DeleteFunc(slices.Clone(base), func(kv string) bool { return strings.HasPrefix(kv, "OLDPWD=") })
+		}
+	}
+	cmd.Env = slices.Concat(base, extra, pwd)
+}
+
+// harnessBinary is the binary to start for a harness: opts.BinaryPath when set, else name found
+// along BaseEnv's PATH, else where resolveBinary looks.
+func harnessBinary(name string, opts StartOptions) string {
+	if opts.BinaryPath != "" {
+		return opts.BinaryPath
+	}
+	return resolveBinaryIn(name, opts.BaseEnv)
+}
+
+// resolveBinaryIn finds name along env's PATH (absolute directories only), then where
+// resolveBinary looks. A nil env is dxh's own.
+func resolveBinaryIn(name string, env []string) string {
+	if path, ok := envValue(env, "PATH"); ok {
+		for _, dir := range filepath.SplitList(path) {
+			if !filepath.IsAbs(dir) {
+				continue
+			}
+			p := filepath.Join(dir, name)
+			if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+				return p
+			}
+		}
+	}
+	return resolveBinary(name)
+}
+
+// envValue is the value of key in env, the last one when repeated (as exec uses it).
+func envValue(env []string, key string) (string, bool) {
+	for i := len(env) - 1; i >= 0; i-- {
+		if k, v, ok := strings.Cut(env[i], "="); ok && k == key {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // readImageBase64 reads a local image attachment and returns its base64 encoding and MIME type.

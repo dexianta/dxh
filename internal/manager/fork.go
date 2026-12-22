@@ -114,6 +114,10 @@ type ForkRequest struct {
 
 	// Optional initial prompt to dispatch immediately after creation.
 	Prompt string
+
+	// LaunchEnv is the environment of the window asking for the fork, which the fork's harness
+	// starts from (SetLaunchEnv). The server sets it; it never crosses the wire.
+	LaunchEnv []string `json:"-"`
 }
 
 // ForkResult reports the created task and workspace details.
@@ -593,6 +597,7 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 		streamThinkIdx: -1,
 		toolIndex:      make(map[string]int),
 		timeline:       timeline,
+		launchEnv:      req.LaunchEnv,
 	}
 
 	m.mu.Lock()

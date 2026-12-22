@@ -131,7 +131,7 @@ func TestRemoteWindowLeavesTheJournalAlone(t *testing.T) {
 	mgr := newTestManager(t)
 	mgr.RecoverInFlightWork() // this process owns the journal, as the server does
 	l := Wrap(mgr, WrapOptions{OwnsLock: true})
-	local, remote := l.Connect(), l.ConnectRemote()
+	local, remote := l.Connect(), l.ConnectRemote(nil)
 	defer local.Close()
 	defer remote.Close()
 	if !local.OwnsJournal() {
@@ -177,7 +177,7 @@ func TestCallsAfterCloseLeaveNothingBehind(t *testing.T) {
 func TestRemoteReloadBlocksOnNothing(t *testing.T) {
 	mgr := newTestManager(t)
 	l := Wrap(mgr, WrapOptions{})
-	r := l.ConnectRemote()
+	r := l.ConnectRemote(nil)
 	defer r.Close()
 	if r.ReloadBlockingSessions() != 0 || len(r.ReloadBlockingSessionNames()) != 0 {
 		t.Fatal("a remote window's /reload pauses nothing")

@@ -110,8 +110,8 @@ type Hello struct {
 	// Scope is the folder a `dxh .` window shows. It is advisory: the server may push less for
 	// it, but it is never a boundary (§7.2).
 	Scope string
-	// Env is reserved for the launching window's environment, which the harnesses it starts
-	// will run with (§8.5). Windows don't send it yet.
+	// Env is the window's environment. The harnesses of the sessions it drives run with it
+	// (§8.5), so it holds the user's keys: the server keeps it in memory and never logs it.
 	Env []string
 }
 

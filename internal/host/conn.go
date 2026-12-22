@@ -62,18 +62,20 @@ var (
 
 // Connect opens a connection for a window in this process. It starts with nothing to report:
 // sweeps and reloads from before it existed aren't its news.
-func (l *Local) Connect() *Conn { return l.connect(false) }
+func (l *Local) Connect() *Conn { return l.connect(false, nil) }
 
 // ConnectRemote opens a connection for a window in another process, attached over the server's
 // socket. Such a window restarts on its own (/reload re-execs the window, not the server), so
-// it never drives the server's restart journal.
-func (l *Local) ConnectRemote() *Conn { return l.connect(true) }
+// it never drives the server's restart journal. env is the window's environment, which the
+// harnesses it drives start from (launchEnv); the caller has already dropped what a window's
+// env must not pass on. nil leaves them the server's.
+func (l *Local) ConnectRemote(env []string) *Conn { return l.connect(true, env) }
 
-func (l *Local) connect(remote bool) *Conn {
+func (l *Local) connect(remote bool, env []string) *Conn {
 	_, _, gcTotal := l.Manager.SubagentGCNoticeSince(-1)
 	c := &Conn{
 		Reads:      l,
-		Commands:   l,
+		Commands:   launchEnv{Commands: l, m: l.Manager, env: env},
 		Services:   l,
 		Network:    l,
 		l:          l,

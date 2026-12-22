@@ -224,7 +224,9 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		Control:    control.handle,
 		Draining:   func() bool { return h.Draining() != "" },
 		Open: func(hello backend.Hello) (backend.Backend, func(), error) {
-			c := h.ConnectRemote()
+			// The window's environment is what its harnesses run with (§8.5), less what names
+			// that window's own tmux pane or dxh session. Never logged.
+			c := h.ConnectRemote(scrubbedEnv(hello.Env))
 			logger.Printf("window attached (dxh %s%s)", hello.DxhVersion, scopeNote(hello.Scope))
 			return c, func() {
 				c.Close()
@@ -351,7 +353,7 @@ func dialServer(dbPath, scope string) (*backend.Client, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	spawner := &serverSpawner{dbPath: dbPath}
-	c, _, err := backend.DialSpawning(ctx, sock, backend.Hello{DxhVersion: core.Version, Scope: scope}, spawner.Spawn)
+	c, _, err := backend.DialSpawning(ctx, sock, backend.Hello{DxhVersion: core.Version, Scope: scope, Env: os.Environ()}, spawner.Spawn)
 	if err != nil {
 		return nil, fmt.Errorf("attaching to the dxh server on %s: %w", shortHomeDir(sock), err)
 	}
