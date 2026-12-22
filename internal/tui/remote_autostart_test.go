@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/dexianta/dxh/internal/host"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/remote"
 	"github.com/dexianta/dxh/internal/store"
@@ -21,10 +22,8 @@ func waitRemoteShare(t *testing.T, m *Model) string {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		if m.remoteAgent != nil {
-			if st := m.remoteAgent.Status(); st.Connected && st.ShareURL != "" {
-				return st.ShareURL
-			}
+		if rs := m.mgr.RemoteState(); rs.Running && rs.Status.Connected && rs.Status.ShareURL != "" {
+			return rs.Status.ShareURL
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("remote control never connected")
@@ -53,22 +52,20 @@ func TestRemoteControlComesBackAfterReloadWithSameLink(t *testing.T) {
 		t.Fatalf("SetRemoteConfig: %v", err)
 	}
 
-	m1 := NewModel(mgr)
-	m1.SetExclusiveLock(true)
+	m1 := newTestModel(mgr)
 	m1.executeRemoteCommand("on")
 	link := waitRemoteShare(t, m1)
-	m1.Close() // /reload or quit: the TUI goes away with remote control on
+	m1.Close() // /reload or quit: the process goes away with remote control on
+	testLocal(m1).StopNetwork()
 
 	// A secondary instance without exclusive lock must NOT auto-start remote control.
-	mNoLock := NewModel(mgr)
-	mNoLock.SetExclusiveLock(false)
-	if mNoLock.remoteAutostartCmd() != nil || mNoLock.remoteAgent != nil {
+	mNoLock := newTestModelWith(mgr, host.WrapOptions{})
+	if testLocal(mNoLock).Autostart(false) || mNoLock.mgr.RemoteState().Running {
 		t.Fatalf("instance without exclusive lock must not auto-start remote control")
 	}
 
-	m2 := NewModel(mgr)
-	m2.SetExclusiveLock(true)
-	if m2.remoteAutostartCmd() == nil {
+	m2 := newTestModel(mgr)
+	if !testLocal(m2).Autostart(false) {
 		t.Fatalf("remote control should restart on its own after a reload")
 	}
 	if got := waitRemoteShare(t, m2); got != link {
@@ -77,9 +74,10 @@ func TestRemoteControlComesBackAfterReloadWithSameLink(t *testing.T) {
 
 	// An explicit off sticks and revokes the link.
 	m2.executeRemoteCommand("off")
-	m3 := NewModel(mgr)
-	m3.SetExclusiveLock(true)
-	if m3.remoteAutostartCmd() != nil || m3.remoteAgent != nil {
+	testLocal(m2).StopNetwork()
+	m3 := newTestModel(mgr)
+	defer testLocal(m3).StopNetwork()
+	if testLocal(m3).Autostart(false) || m3.mgr.RemoteState().Running {
 		t.Fatalf("after /remote-control off, remote control must not come back on restart")
 	}
 	m3.executeRemoteCommand("on")
@@ -87,6 +85,22 @@ func TestRemoteControlComesBackAfterReloadWithSameLink(t *testing.T) {
 		t.Fatalf("turning it back on after an explicit off should issue a new link")
 	}
 	m3.Close()
+}
+
+// savedRelayIdentity is the phone-link identity the session owner saved for relays.
+func savedRelayIdentity(t *testing.T, mgr *manager.Manager) remote.Identity {
+	t.Helper()
+	var id remote.Identity
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if raw := mgr.Setting("remote_identity:relay"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &id); err == nil && id.TunnelID != "" {
+				return id
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no relay identity saved")
+		}
+	}
 }
 
 // TestReloadKeepsConnectedPhoneAttachedAndSkipsHMACProbe verifies that /update and /reload
@@ -119,11 +133,10 @@ func TestReloadKeepsConnectedPhoneAttachedAndSkipsHMACProbe(t *testing.T) {
 		t.Fatalf("SetRemoteConfig: %v", err)
 	}
 
-	m1 := NewModel(mgr)
-	m1.SetExclusiveLock(true)
+	m1 := newTestModel(mgr)
 	m1.executeRemoteCommand("on")
 	waitRemoteShare(t, m1)
-	id1 := m1.remoteAgent.CurrentIdentity()
+	id1 := savedRelayIdentity(t, mgr)
 	if id1.HMACRelayURL != relayHTTP.URL {
 		t.Fatalf("expected persisted HMACRelayURL=%q, got %q", relayHTTP.URL, id1.HMACRelayURL)
 	}
@@ -169,16 +182,17 @@ func TestReloadKeepsConnectedPhoneAttachedAndSkipsHMACProbe(t *testing.T) {
 
 	hitsBeforeReload := hostCheckHits.Load()
 
-	// Simulate /update or /reload: Close() must NOT revoke the tunnel or drop the phone socket.
+	// Simulate /update or /reload: closing must NOT revoke the tunnel or drop the phone socket.
 	m1.Close()
+	testLocal(m1).StopNetwork()
 	offline := false
 	readPhone("host_status", &offline)
 
 	// New dxh instance resumes immediately on the same tunnel without re-probing /api/host/check.
-	m2 := NewModel(mgr)
-	m2.SetExclusiveLock(true)
-	if m2.remoteAutostartCmd() == nil {
-		t.Fatalf("expected remoteAutostartCmd to resume remote control")
+	m2 := newTestModel(mgr)
+	defer testLocal(m2).StopNetwork()
+	if !testLocal(m2).Autostart(false) {
+		t.Fatalf("expected the next owner to resume remote control")
 	}
 	waitRemoteShare(t, m2)
 	online := true

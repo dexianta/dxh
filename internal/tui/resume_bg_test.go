@@ -61,7 +61,7 @@ func TestStoppedBackgroundWorkSurfacesAfterRestart(t *testing.T) {
 	defer mgr2.Close()
 	mgr2.SetAdapterFactory(factory)
 
-	m := NewModel(mgr2)
+	m := newTestModel(mgr2)
 	m.mode = modeCatalog
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	if !strings.Contains(m.toast, "Restart stopped work in 1 session") {
@@ -107,7 +107,7 @@ func TestStoppedBackgroundWorkSurfacesAfterRestart(t *testing.T) {
 		}}, nil
 	})
 	mgr3.RecoverInFlightWork() // what main does for the TUI that owns the database
-	m3 := NewModel(mgr3)
+	m3 := newTestModel(mgr3)
 	if !strings.Contains(m3.toast, "picking work back up in 1 session") {
 		t.Fatalf("expected a startup toast about picking work back up, got %q", m3.toast)
 	}
@@ -169,7 +169,7 @@ func TestReloadPicksUpPlainRunningTurn(t *testing.T) {
 		}
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(task.ID)
 	m.startReload(&ReloadRequest{TaskID: task.ID}) // what /reload → y does
@@ -193,7 +193,7 @@ func TestReloadPicksUpPlainRunningTurn(t *testing.T) {
 		}}, nil
 	})
 	mgr2.RecoverInFlightWork() // what main does for the TUI that owns the database
-	m2 := NewModel(mgr2)
+	m2 := newTestModel(mgr2)
 	if !strings.Contains(m2.toast, "picking work back up in 1 session") {
 		t.Fatalf("expected a startup toast about picking work back up, got %q", m2.toast)
 	}

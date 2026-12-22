@@ -1,0 +1,158 @@
+package host
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dexianta/dxh/internal/backend"
+	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/peer"
+	"github.com/dexianta/dxh/internal/remote"
+	"github.com/dexianta/dxh/internal/store"
+)
+
+func newTestManager(t *testing.T) *manager.Manager {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Close)
+	return mgr
+}
+
+// TestRemoteIdentityAdoptsLegacyAndRevokesAll: an identity an older version saved per relay URL
+// is adopted (this URL's first, else the most recent), and an explicit off forgets every one,
+// so a revoked link can't come back.
+func TestRemoteIdentityAdoptsLegacyAndRevokesAll(t *testing.T) {
+	mgr := newTestManager(t)
+	n := newNetwork(mgr, true, nil)
+	save := func(key, tunnel string) {
+		b, _ := json.Marshal(remote.Identity{TunnelID: tunnel, ClientSecret: "secret-" + tunnel, ReconnectSecret: "re-" + tunnel})
+		if err := mgr.SaveSetting(key, string(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(remoteIdentityPrefix+"https://old.example", "tunnel-old")
+	time.Sleep(2 * time.Millisecond)
+	save(remoteIdentityPrefix+"https://newest.example", "tunnel-newest")
+
+	if id, key := n.loadRemoteIdentity("https://old.example"); id.TunnelID != "tunnel-old" || key != remoteIdentityPrefix+"relay" {
+		t.Fatalf("this URL's own legacy identity should be adopted under the shared key, got %+v %s", id, key)
+	}
+	if id, _ := n.loadRemoteIdentity("https://elsewhere.example"); id.TunnelID != "tunnel-old" {
+		t.Fatalf("once adopted, every relay shares the identity, got %+v", id)
+	}
+
+	_ = mgr.SaveSetting(remoteIdentityPrefix+"relay", "")
+	if id, _ := n.loadRemoteIdentity("https://elsewhere.example"); id.TunnelID != "tunnel-newest" {
+		t.Fatalf("with no identity for this URL, the most recent legacy one should be adopted, got %+v", id)
+	}
+
+	n.forgetRemoteIdentity(false)
+	if id, _ := n.loadRemoteIdentity("https://old.example"); id.TunnelID != "" {
+		t.Fatalf("after an explicit off no identity should come back, got %+v", id)
+	}
+	save(remoteIdentityPrefix+"local", "tunnel-local")
+	if id, key := n.loadRemoteIdentity(""); id.TunnelID != "tunnel-local" || key != remoteIdentityPrefix+"local" {
+		t.Fatalf("local mode keeps its own identity, got %+v %s", id, key)
+	}
+}
+
+// TestPeerEntriesAndPinnedRefs: a live relay peer and a saved direct peer with the same name both
+// stay reachable ("mini" and "mini-direct"), entries carry no credentials, and a ref pinned to the
+// relay peer never lands on the direct one after the relay peer leaves and the name frees up.
+func TestPeerEntriesAndPinnedRefs(t *testing.T) {
+	mgr := newTestManager(t)
+	l := Wrap(mgr, WrapOptions{OwnsLock: true})
+	defer l.StopNetwork()
+	if err := mgr.Store().CreatePeer(store.PeerRecord{ID: "p_direct", Name: "mini", URL: "http://100.64.1.2:8790", OutboundToken: "tok-direct"}); err != nil {
+		t.Fatal(err)
+	}
+	l.SetRelayPeersForTest([]remote.RelayPeerInfo{{TunnelID: "tun1", PeerID: "p_relay", Name: "Mini", DXHVersion: "v0.3.0"}})
+
+	entries := l.PeerEntries()
+	if len(entries) != 2 {
+		t.Fatalf("want relay + direct entries, got %+v", entries)
+	}
+	relay, direct := entries[0], entries[1]
+	if relay.Name != "mini" || !relay.ViaRelay || relay.URL != peer.FormatRelayPeerURL("tun1") || !relay.ShadowsDirect || relay.Version != "0.3.0" {
+		t.Fatalf("relay entry: %+v", relay)
+	}
+	if direct.Name != "mini-direct" || direct.ViaRelay || direct.StorageName != "mini" || direct.ID != "p_direct" {
+		t.Fatalf("direct entry: %+v", direct)
+	}
+	if raw, _ := json.Marshal(entries); strings.Contains(string(raw), "tok-direct") {
+		t.Fatal("peer entries must not carry credentials")
+	}
+
+	pinned := relay.Ref()
+	if p, err := l.resolveRef(pinned); err != nil || p.ID != "p_relay" {
+		t.Fatalf("pinned relay ref should resolve to the relay peer, got %+v %v", p, err)
+	}
+	// The relay peer leaves: "mini" now names the saved direct peer.
+	l.SetRelayPeersForTest(nil)
+	if p, err := l.resolveRef(backend.PeerRef{Name: "mini"}); err != nil || p.ID != "p_direct" {
+		t.Fatalf("by name, mini should now be the direct peer, got %+v %v", p, err)
+	}
+	if p, err := l.resolveRef(pinned); err == nil {
+		t.Fatalf("a pinned ref must not divert to another peer, got %+v", p)
+	}
+}
+
+// TestAutostartNeedsLockAndRespectsScope: the phone link comes back only for the database's
+// confirmed owner, and never for a folder-scoped one.
+func TestAutostartNeedsLockAndRespectsScope(t *testing.T) {
+	mgr := newTestManager(t)
+	if err := mgr.SaveSetting(remoteAutostartKey, "local:127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	noLock := Wrap(mgr, WrapOptions{})
+	defer noLock.StopNetwork()
+	if noLock.Autostart(false) || noLock.RemoteState().Running {
+		t.Fatal("a host without the lock must not resume the phone link")
+	}
+	scoped := Wrap(mgr, WrapOptions{OwnsLock: true})
+	defer scoped.StopNetwork()
+	if scoped.Autostart(true) || scoped.RemoteState().Running {
+		t.Fatal("a scoped host must not resume the phone link")
+	}
+	task, err := mgr.CreateTask("newest", "claude", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := Wrap(mgr, WrapOptions{OwnsLock: true})
+	defer owner.StopNetwork()
+	if !owner.Autostart(false) || !owner.RemoteState().Running {
+		t.Fatal("the owner should resume the phone link")
+	}
+	// No window has said which session it has open yet: the phone opens on the newest.
+	owner.network.mu.Lock()
+	open := owner.network.openTask
+	owner.network.mu.Unlock()
+	if open != task.ID {
+		t.Fatalf("phone's default session = %q, want the newest %q", open, task.ID)
+	}
+}
+
+// TestSetOpenTaskReachesThePhone: the session a window has open is where the phone link opens.
+func TestSetOpenTaskReachesThePhone(t *testing.T) {
+	mgr := newTestManager(t)
+	l := Wrap(mgr, WrapOptions{OwnsLock: true})
+	defer l.StopNetwork()
+	l.SetOpenTask("task-1")
+	l.network.mu.Lock()
+	got := l.network.openTask
+	l.network.mu.Unlock()
+	if got != "task-1" {
+		t.Fatalf("open task = %q", got)
+	}
+}

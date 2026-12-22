@@ -54,7 +54,7 @@ func replyChatModel(t *testing.T, width, height int) *Model {
 		t.Fatal(err)
 	}
 	t.Cleanup(mgr.Close)
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode, m.activeTaskID, m.width, m.height = modeChat, task.ID, width, height
 	return m
 }

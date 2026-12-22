@@ -26,7 +26,7 @@ func scrolledChatModel(t *testing.T) *Model {
 	if _, err := mgr.CreateTask("other", core.HarnessCodex, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(task.ID)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 30})

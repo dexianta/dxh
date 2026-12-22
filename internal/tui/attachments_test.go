@@ -72,7 +72,7 @@ func TestComposerImagePasteChipsAndRemoval(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 110
 	m.height = 28
 	m.mode = modeChat

@@ -7,6 +7,7 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/peer"
 	"time"
 )
 
@@ -99,6 +100,29 @@ var paramNames = map[string][]string{
 	"InterruptedSessions":            {},
 	"ReloadBlockingSessions":         {},
 	"ReloadBlockingSessionNames":     {},
+	"RemoteState":                    {},
+	"RemoteStart":                    {"serverURL", "hostToken", "localListen"},
+	"RemoteStop":                     {"revoke"},
+	"RemoteRotate":                   {},
+	"RemoteMoveRelay":                {"serverURL", "hostToken"},
+	"PeerEntries":                    {},
+	"PeerDelete":                     {"storageName"},
+	"PeerListener":                   {},
+	"PeerListen":                     {"listenAddr"},
+	"PeerStopListen":                 {},
+	"PeerInvite":                     {},
+	"PeerPair":                       {"inv"},
+	"PeerPing":                       {"peerName"},
+	"PeerTasks":                      {"peerName"},
+	"PeerResolveRepo":                {"target", "cwd"},
+	"PeerFork":                       {"target", "req", "destMode", "destPath"},
+	"PeerPull":                       {"peerName", "remoteTaskID", "localRepoDir"},
+	"PeerUpdate":                     {"peerName", "req"},
+	"PeerViewOpen":                   {"peerName", "taskID"},
+	"PeerViewNext":                   {"viewID"},
+	"PeerViewSend":                   {"viewID", "act"},
+	"PeerViewClose":                  {"viewID"},
+	"TakeReloadRequest":              {},
 }
 
 func (c *Client) Snapshot(taskID string) (manager.TaskSnapshot, bool) {
@@ -681,4 +705,150 @@ func (c *Client) ReloadBlockingSessionNames() []string {
 		c.report("ReloadBlockingSessionNames", err)
 	}
 	return r0
+}
+
+func (c *Client) RemoteState() RemoteState {
+	var r0 RemoteState
+	if err := c.call(context.Background(), "RemoteState", nil, &r0); err != nil {
+		c.report("RemoteState", err)
+	}
+	return r0
+}
+
+func (c *Client) RemoteStart(serverURL string, hostToken string, localListen string) error {
+	err := c.call(context.Background(), "RemoteStart", []any{serverURL, hostToken, localListen})
+	return err
+}
+
+func (c *Client) RemoteStop(revoke bool) error {
+	err := c.call(context.Background(), "RemoteStop", []any{revoke})
+	return err
+}
+
+func (c *Client) RemoteRotate() (string, error) {
+	var r0 string
+	err := c.call(context.Background(), "RemoteRotate", nil, &r0)
+	return r0, err
+}
+
+func (c *Client) RemoteMoveRelay(serverURL string, hostToken string) (int, error) {
+	var r0 int
+	err := c.call(context.Background(), "RemoteMoveRelay", []any{serverURL, hostToken}, &r0)
+	return r0, err
+}
+
+func (c *Client) PeerEntries() []PeerEntry {
+	var r0 []PeerEntry
+	if err := c.call(context.Background(), "PeerEntries", nil, &r0); err != nil {
+		c.report("PeerEntries", err)
+	}
+	return r0
+}
+
+func (c *Client) PeerDelete(storageName string) (bool, error) {
+	var r0 bool
+	err := c.call(context.Background(), "PeerDelete", []any{storageName}, &r0)
+	return r0, err
+}
+
+func (c *Client) PeerListener() PeerListenerState {
+	var r0 PeerListenerState
+	if err := c.call(context.Background(), "PeerListener", nil, &r0); err != nil {
+		c.report("PeerListener", err)
+	}
+	return r0
+}
+
+func (c *Client) PeerListen(listenAddr string) (PeerListenerState, error) {
+	var r0 PeerListenerState
+	err := c.call(context.Background(), "PeerListen", []any{listenAddr}, &r0)
+	return r0, err
+}
+
+func (c *Client) PeerStopListen() error {
+	err := c.call(context.Background(), "PeerStopListen", nil)
+	return err
+}
+
+func (c *Client) PeerInvite() (string, time.Time, error) {
+	var r0 string
+	var r1 time.Time
+	err := c.call(context.Background(), "PeerInvite", nil, &r0, &r1)
+	return r0, r1, err
+}
+
+func (c *Client) PeerPair(inv peer.InviteURI) (PeerPairResult, error) {
+	var r0 PeerPairResult
+	err := c.call(context.Background(), "PeerPair", []any{inv}, &r0)
+	return r0, err
+}
+
+func (c *Client) PeerPing(peerName string) ([]PeerPingResult, error) {
+	var r0 []PeerPingResult
+	err := c.call(context.Background(), "PeerPing", []any{peerName}, &r0)
+	return r0, err
+}
+
+func (c *Client) PeerTasks(peerName string) ([]peer.PeerTaskSummary, error) {
+	var r0 []peer.PeerTaskSummary
+	err := c.call(context.Background(), "PeerTasks", []any{peerName}, &r0)
+	return r0, err
+}
+
+func (c *Client) PeerResolveRepo(target PeerRef, cwd string) (PeerRepoResult, error) {
+	var r0 PeerRepoResult
+	err := c.call(context.Background(), "PeerResolveRepo", []any{target, cwd}, &r0)
+	return r0, err
+}
+
+func (c *Client) PeerFork(target PeerRef, req manager.ForkRequest, destMode string, destPath string) (peer.ForkResponse, error) {
+	var r0 peer.ForkResponse
+	err := c.call(context.Background(), "PeerFork", []any{target, req, destMode, destPath}, &r0)
+	return r0, err
+}
+
+func (c *Client) PeerPull(peerName string, remoteTaskID string, localRepoDir string) (string, bool, error) {
+	var r0 string
+	var r1 bool
+	err := c.call(context.Background(), "PeerPull", []any{peerName, remoteTaskID, localRepoDir}, &r0, &r1)
+	return r0, r1, err
+}
+
+func (c *Client) PeerUpdate(peerName string, req peer.UpdatePeerRequest) (peer.UpdatePeerResponse, error) {
+	var r0 peer.UpdatePeerResponse
+	err := c.call(context.Background(), "PeerUpdate", []any{peerName, req}, &r0)
+	return r0, err
+}
+
+func (c *Client) PeerViewOpen(peerName string, taskID string) (string, error) {
+	var r0 string
+	err := c.call(context.Background(), "PeerViewOpen", []any{peerName, taskID}, &r0)
+	return r0, err
+}
+
+func (c *Client) PeerViewNext(ctx context.Context, viewID string) (peer.StreamEnvelope, bool, error) {
+	var r0 peer.StreamEnvelope
+	var r1 bool
+	err := c.call(ctx, "PeerViewNext", []any{viewID}, &r0, &r1)
+	return r0, r1, err
+}
+
+func (c *Client) PeerViewSend(viewID string, act peer.StreamAction) error {
+	err := c.call(context.Background(), "PeerViewSend", []any{viewID, act})
+	return err
+}
+
+func (c *Client) PeerViewClose(viewID string) {
+	if err := c.call(context.Background(), "PeerViewClose", []any{viewID}); err != nil {
+		c.report("PeerViewClose", err)
+	}
+}
+
+func (c *Client) TakeReloadRequest() (ReloadRequest, bool) {
+	var r0 ReloadRequest
+	var r1 bool
+	if err := c.call(context.Background(), "TakeReloadRequest", nil, &r0, &r1); err != nil {
+		c.report("TakeReloadRequest", err)
+	}
+	return r0, r1
 }

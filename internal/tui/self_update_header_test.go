@@ -33,7 +33,7 @@ func newHeaderTestModel(t *testing.T) (*Model, *manager.Manager) {
 			s.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
 		}}, nil
 	})
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeCatalog
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	return m, mgr

@@ -26,7 +26,7 @@ func TestCatalogSearchScansAllSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeCatalog
 
 	if opts := m.catalogScanOptions(); opts.MaxAge == 0 || opts.LimitPerProv > 25 {
@@ -86,7 +86,7 @@ func newSearchTestModel(t *testing.T) *Model {
 		t.Fatal(err)
 	}
 	t.Cleanup(mgr.Close)
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeCatalog
 	return m
 }

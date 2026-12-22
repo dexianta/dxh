@@ -26,6 +26,14 @@ type Options struct {
 	// Isolated is set for any database other than the default one (tests, --db): it then
 	// writes no shared status file and keeps its bridge socket next to the database.
 	Isolated bool
+	// OwnsLock: the caller holds the database lock and the lock is confirmed (a flock, not a
+	// best guess), so this host may run the phone link and the peer listener.
+	OwnsLock bool
+	// Scoped is set for a folder-scoped database (`dxh .`): the phone link doesn't come back on
+	// its own there.
+	Scoped bool
+	// Update installs a new dxh when a peer asks; nil refuses.
+	Update UpdateFunc
 }
 
 // Host is an open session owner.
@@ -37,6 +45,8 @@ type Host struct {
 	// BridgeNotice explains, when non-empty, why the bridge isn't on its usual socket.
 	BridgeNotice string
 
+	local    *Local
+	scoped   bool
 	bridge   *bridge.Server
 	stopOnce sync.Once
 	closed   bool
@@ -59,7 +69,8 @@ func Open(opts Options) (*Host, error) {
 		_ = st.Close()
 		return nil, err
 	}
-	h := &Host{DBPath: opts.DBPath, Store: st, Mgr: mgr}
+	h := &Host{DBPath: opts.DBPath, Store: st, Mgr: mgr, scoped: opts.Scoped}
+	h.local = Wrap(mgr, WrapOptions{OwnsLock: opts.OwnsLock, Update: opts.Update})
 	// The cross-harness bridge socket (~/.dxh/bridge.sock) serves both `dxh
 	// sessions/read/send/spawn` and `dxh mcp`.
 	h.bridge, h.BridgeNotice = startBridge(mgr, sockPath)
@@ -75,10 +86,18 @@ func (h *Host) StartOwnerWork() {
 	h.Mgr.StartSubagentGC()
 }
 
+// Backend is what a window in this process talks to.
+func (h *Host) Backend() *Local { return h.local }
+
+// StartNetwork brings back the peer listener and the phone link as they were when this
+// database's owner last stopped. It reports whether the phone link came back.
+func (h *Host) StartNetwork() bool { return h.local.Autostart(h.scoped) }
+
 // StopSessions closes the bridge and the manager's harness connections, once. The database stays
 // open, so a /reload can still flush through it.
 func (h *Host) StopSessions() {
 	h.stopOnce.Do(func() {
+		h.local.StopNetwork()
 		if h.bridge != nil {
 			_ = h.bridge.Close()
 		}

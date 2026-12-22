@@ -155,7 +155,7 @@ func TestChatChildTaskDockLifecycleAndLayout(t *testing.T) {
 		return s.Task.State == core.StateRunning && strings.Contains(s.LastActivity, "go test ./internal/auth")
 	})
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(parent.ID)
 
@@ -321,7 +321,7 @@ func TestChatChildTaskDockCoexistenceWithNativeSubagents(t *testing.T) {
 		},
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = parent.ID
 
@@ -403,7 +403,7 @@ func TestChatChildTaskNeedsInputStaysVisible(t *testing.T) {
 		return s.Task.State == core.StateNeedsInput && s.PendingInput != nil
 	})
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(parent.ID)
 
@@ -469,7 +469,7 @@ func TestChatChildTaskInspectAndJump(t *testing.T) {
 		return s.Task.State == core.StateRunning && len(s.Timeline) > 0 && strings.Contains(s.LastActivity, "go test ./internal/store")
 	})
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(parent.ID)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})

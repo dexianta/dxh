@@ -61,7 +61,7 @@ func TestClearOpensFreshConversation(t *testing.T) {
 	}
 	expectPrompt("previous prompt")
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(old.ID)
 	m.inputRunes = []rune("/clear")

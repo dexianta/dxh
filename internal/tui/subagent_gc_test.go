@@ -33,7 +33,7 @@ func TestSubagentGCLeavesCatalogWithToast(t *testing.T) {
 	m.Update(managerUpdateMsg{Kind: "tasks"}) // reports the open session
 
 	later := time.Now().Add(48 * time.Hour)
-	if n := m.localManager().SweepIdleSubagents(later); n != 1 {
+	if n := m.testManager().SweepIdleSubagents(later); n != 1 {
 		t.Fatalf("expected only the idle sub-agent archived, got %d", n)
 	}
 	titles := map[string]bool{}

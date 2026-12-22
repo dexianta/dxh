@@ -429,7 +429,28 @@ type of all 85 methods.
 What this does **not** prove yet:
 - **The update stream.** It is passed through unencoded.
 - **Anything asynchronous.** The loopback answers synchronously.
-- **The features behind `localManager()`.** They bypass the wire.
+
+**Status (step 1, done):** `internal/host` opens the database, the manager and the bridge, the
+same way for `runTUI` today and for `dxh server` later. It also runs the phone link and the
+peers: the listener, relay-tunnelled peers, pairing, fork-to-peer, pull, peer views and a
+peer's `/peer update`. The window reaches them only through the `Network` group of `Backend`
+(`RemoteState`, `RemoteStart`, `PeerEntries`, `PeerFork`, `PeerViewNext`, …), so they cross the
+JSON loopback like everything else. Peers are named by their `PeerEntry` name, or by a
+`PeerRef` pinned when the `/fork` modal opened, so a fork never lands on a peer that took the
+name since. Peer credentials never reach a window. `localManager()` is gone; the boundary test
+now rejects any `store` or `host` import and any `LocalManager` call in `internal/tui`. The
+window hears about phone-link and peer changes through the update kinds `remote` and `peers`.
+Until the mirror, the window also re-reads `RemoteState` about once a second while the link
+runs or its panel is open, because a dropped `remote` update would otherwise leave it stale.
+
+Step 1 adds three single-valued things to the per-window list for step 2:
+- **`TakeReloadRequest`:** the first window to ask takes it, so the others never reload. It is
+  also polled on every tick, which would be a round trip per tick on a socket. It should become
+  a pushed event that every window gets.
+- **Peer view ids:** they belong to the host, with no owner. A window that vanishes leaks its
+  stream. Views should belong to the connection and close with it.
+- **The phone's default session:** the last `SetOpenTask` from any window wins. It should
+  follow the focused window, the same way the bell does (§6).
 
 Those come with the mirror (step B). A second test fails if `internal/tui` imports
 `manager`, `store`, `adapter`, `peer` or `remote` directly, or uses `discover` for anything but

@@ -28,7 +28,7 @@ func pixelChatModel(t *testing.T) *Model {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode, m.activeTaskID, m.width, m.height = modeChat, task.ID, 160, 45
 	m.pixelScene, m.pixelArtOff, m.focused = pixel.SceneHole, false, true
 	m.View()

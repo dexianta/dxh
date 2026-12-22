@@ -93,7 +93,7 @@ func TestDockInspectDownArrowExpandsBgTaskDetailsAndLogs(t *testing.T) {
 		t.Fatalf("ImportSession: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(task.ID)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})

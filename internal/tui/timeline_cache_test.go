@@ -49,7 +49,7 @@ func TestTimelineCacheHitsOnScrollAndInvalidatesOnChange(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	now := time.Date(2026, 12, 3, 22, 0, 0, 0, time.UTC)
 	snap := manager.TaskSnapshot{
 		Task: core.Task{
@@ -224,7 +224,7 @@ func TestChatStickyQuestionHeader(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 	m.width = 160
@@ -294,7 +294,7 @@ func TestSGRMouseFragmentFilter(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 	m.scrollFromBottom = 10
@@ -342,7 +342,7 @@ func BenchmarkTimelineRenderUncachedVsCached(b *testing.B) {
 	}
 	defer mgr.Close()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	now := time.Now()
 	snap := manager.TaskSnapshot{
 		Task: core.Task{
@@ -437,7 +437,7 @@ func TestTimelineWideGutterElapsedForOngoingBgWork(t *testing.T) {
 		t.Fatalf("manager.New: %v", err)
 	}
 	defer mgr.Close()
-	fm := NewModel(mgr)
+	fm := newTestModel(mgr)
 	snapLive := snap
 	snapLive.RunningSince = time.Now().Add(-75 * time.Second)
 	wideFoot := stripANSI(fm.renderChatFooter(snapLive, 180, "✦"))
@@ -499,7 +499,7 @@ func TestStickyGutterWhenAskedAndElapsedSlideWithViewport(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 	m.width = 160
@@ -583,7 +583,7 @@ func TestRenderTimelineCachedZeroCopyOnTypingAndScroll(t *testing.T) {
 	}
 	defer mgr2.Close()
 
-	m := NewModel(mgr2)
+	m := newTestModel(mgr2)
 	m.width = 120
 	m.height = 36
 	m.mode = modeChat

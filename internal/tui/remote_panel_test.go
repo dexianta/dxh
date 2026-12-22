@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/remote"
@@ -32,7 +33,7 @@ func TestRemoteSlashCommandAndPanelLifecycle(t *testing.T) {
 		t.Fatalf("create task: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	defer m.Close()
 	m.width = 120
 	m.height = 42
@@ -48,10 +49,8 @@ func TestRemoteSlashCommandAndPanelLifecycle(t *testing.T) {
 	defer func() { clipboardWriter = origClip }()
 
 	// Start local remote server via `/remote local 127.0.0.1:0`.
-	cmd := m.executeRemoteCommand("local 127.0.0.1:0")
-	if cmd == nil {
-		t.Fatalf("expected waitForRemoteStatusCmd from /remote local")
-	}
+	defer testLocal(m).StopNetwork()
+	m.executeRemoteCommand("local 127.0.0.1:0")
 	if m.mode != modeRemote {
 		t.Fatalf("expected modeRemote, got %v", m.mode)
 	}
@@ -59,12 +58,9 @@ func TestRemoteSlashCommandAndPanelLifecycle(t *testing.T) {
 	// Wait for the local agent to register and emit its ShareURL.
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
-		if m.remoteAgent != nil {
-			s := m.remoteAgent.Status()
-			if s.Connected && s.ShareURL != "" {
-				m.remoteStatus = s
-				break
-			}
+		if rs := m.mgr.RemoteState(); rs.Running && rs.Status.Connected && rs.Status.ShareURL != "" {
+			m.refreshRemote()
+			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -99,13 +95,13 @@ func TestRemoteSlashCommandAndPanelLifecycle(t *testing.T) {
 	if m.mode != modeChat {
 		t.Fatalf("expected Esc to return to modeChat, got %v", m.mode)
 	}
-	if m.remoteAgent == nil || !m.remoteStatus.Active {
+	if !m.mgr.RemoteState().Running || !m.remoteStatus.Active {
 		t.Fatalf("expected remote agent to stay active when panel is hidden")
 	}
 
 	// `/remote off` stops and revokes cleanly.
 	m.executeRemoteCommand("off")
-	if m.remoteAgent != nil || m.remoteStatus.Active {
+	if m.mgr.RemoteState().Running || m.remoteStatus.Active {
 		t.Fatalf("expected remote stopped after /remote off")
 	}
 
@@ -168,13 +164,12 @@ func TestRemoteSlashCommandAndPanelLifecycle(t *testing.T) {
 		}, nil
 	}
 	probeCmd = m.executeServerCommand("https://dxh.example.com:secret-tok")
-	defer m.stopRemoteAgent(false)
 	m.Update(probeCmd())
 	if !strings.Contains(m.toast, "✓ Remote server saved") || !strings.Contains(m.toast, "auth ok") {
 		t.Fatalf("expected clear success toast, got %q", m.toast)
 	}
-	if m.mode != modeRemote || m.remoteAgent == nil {
-		t.Fatalf("expected /remote-server to immediately connect and open QR panel (mode=%v agent=%v)", m.mode, m.remoteAgent != nil)
+	if running := m.mgr.RemoteState().Running; m.mode != modeRemote || !running {
+		t.Fatalf("expected /remote-server to immediately connect and open QR panel (mode=%v agent=%v)", m.mode, running)
 	}
 	gotURL, gotTok := m.mgr.RemoteConfig()
 	if gotURL != "https://dxh.example.com" || gotTok != "secret-tok" {
@@ -230,8 +225,8 @@ func TestRemoteSlashCommandAndPanelLifecycle(t *testing.T) {
 	if gotURL, gotTok = m.mgr.RemoteConfig(); gotURL != "https://dxh.fdry.dev" || gotTok != "" {
 		t.Fatalf("expected /remote dxh.fdry.dev to save https://dxh.fdry.dev, got (%q, %q)", gotURL, gotTok)
 	}
-	if m.mode != modeRemote || m.remoteAgent == nil {
-		t.Fatalf("expected /remote dxh.fdry.dev to open QR panel & start agent (mode=%v agent=%v)", m.mode, m.remoteAgent != nil)
+	if running := m.mgr.RemoteState().Running; m.mode != modeRemote || !running {
+		t.Fatalf("expected /remote dxh.fdry.dev to open QR panel & start agent (mode=%v agent=%v)", m.mode, running)
 	}
 	m.executeRemoteCommand("clear")
 	if gotURL, _ = m.mgr.RemoteConfig(); gotURL != "" {
@@ -276,7 +271,7 @@ func TestRemotePhoneConnectDisconnectToast(t *testing.T) {
 		},
 	}
 
-	m.Update(remoteStatusMsg{status: remote.AgentStatus{
+	m.applyRemoteState(backend.RemoteState{Running: true, Status: remote.AgentStatus{
 		Active:      true,
 		Connected:   true,
 		ClientCount: 1,
@@ -290,7 +285,7 @@ func TestRemotePhoneConnectDisconnectToast(t *testing.T) {
 		t.Fatalf("expected 'r rotate & kick' hint while phone is connected:\n%s", panel)
 	}
 
-	m.Update(remoteStatusMsg{status: remote.AgentStatus{
+	m.applyRemoteState(backend.RemoteState{Running: true, Status: remote.AgentStatus{
 		Active:      true,
 		Connected:   true,
 		ClientCount: 0,

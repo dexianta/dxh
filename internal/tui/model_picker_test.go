@@ -28,7 +28,7 @@ func TestModelPickersAreExplicit(t *testing.T) {
 		return &stubAdapter{h: h, events: make(chan core.Event, 8)}, nil
 	})
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
 	// Codex and agy confirmed their model lists for this account (live model/list).
 	for _, h := range []core.Harness{core.HarnessCodex, core.HarnessAgy} {

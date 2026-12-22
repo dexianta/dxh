@@ -46,10 +46,10 @@ func TestScopeDir_FiltersCatalogAndDefaultsNewSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Enable remote autostart setting in DB; scoped mode must still suppress auto-start.
-	_ = mgr.SaveSetting(remoteAutostartKey, "local")
+	_ = mgr.SaveSetting("remote_autostart", "local")
 
-	m := NewModel(mgr)
-	m.SetExclusiveLock(true)
+	m := newTestModel(mgr)
+	defer testLocal(m).StopNetwork()
 	m.SetScopeDir(scopeDir)
 
 	// 1. Scan options carry ScopeDir and CwdMatch.
@@ -92,8 +92,8 @@ func TestScopeDir_FiltersCatalogAndDefaultsNewSession(t *testing.T) {
 	}
 
 	// 5. Scoped mode never auto-starts global remote control.
-	if cmd := m.remoteAutostartCmd(); cmd != nil {
-		t.Fatalf("expected remoteAutostartCmd to return nil in scoped mode")
+	if testLocal(m).Autostart(true) || m.mgr.RemoteState().Running {
+		t.Fatalf("expected a scoped host not to resume remote control")
 	}
 
 	// 6. Scoped mode hides "+" (new folder) and prevents cursor from climbing into the folder bar.

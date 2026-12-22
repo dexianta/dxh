@@ -80,7 +80,7 @@ func TestArchiveFolderFromCatalogAndRestore(t *testing.T) {
 		t.Fatalf("CreateTask B: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeCatalog
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 

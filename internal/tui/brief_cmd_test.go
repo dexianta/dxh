@@ -70,7 +70,7 @@ func TestSessionBriefSlashCommandAndCardRendering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	defer m.Close()
 	m.activeTaskID = task.ID
 	m.mode = modeChat

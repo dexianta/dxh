@@ -337,7 +337,7 @@ func (m *Model) maybeAutoUpdate(now time.Time) tea.Cmd {
 func (m *Model) autoUpdateIdle() bool {
 	if (m.mode != modeChat && m.mode != modeCatalog) ||
 		m.catalogImporting || m.catalogSearchMode || len(m.catalogFolderQuery) > 0 ||
-		len(m.inputRunes) > 0 || len(m.attachments) > 0 || m.remoteAgent != nil {
+		len(m.inputRunes) > 0 || len(m.attachments) > 0 || m.remoteRunning {
 		return false
 	}
 	for taskID, composer := range m.sessionComposers {

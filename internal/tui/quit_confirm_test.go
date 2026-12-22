@@ -38,7 +38,7 @@ func TestQuitNeedsSecondPressAndCtrlCClearsInputFirst(t *testing.T) {
 		}}, nil
 	})
 	task, _ := mgr.CreateTask("q", core.HarnessClaude, t.TempDir())
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(task.ID)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})

@@ -31,7 +31,7 @@ func searchFlowModel(t *testing.T) (*Model, core.Task) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	m.Update(discoverDoneMsg{})
 	m.mode = modeCatalog
@@ -109,7 +109,7 @@ func TestSearchArrowKeysNavigateMatchesAndOpenSelected(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	m.Update(discoverDoneMsg{})
 	m.mode = modeCatalog
@@ -198,7 +198,7 @@ func TestSearchUnderFolderShowsOnlyThatFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	defer m.Close()
 	m.mode = modeCatalog
 	m.catalogFolder = microsetDir

@@ -2,49 +2,95 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/dexianta/dxh/internal/peer"
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/remote"
 )
 
-type remoteStatusMsg struct {
-	seq    uint64
-	status remote.AgentStatus
-}
-
-type relayPeersUpdatedMsg struct {
-	seq   uint64
-	peers []remote.RelayPeerInfo
-}
-
-// remoteRelayMovedMsg: the old relay agent has told its phones the new address and stopped.
+// remoteRelayMovedMsg: the phone link moved to a new relay (or failed to restart there).
 type remoteRelayMovedMsg struct {
-	serverURL, token string
-	told             int
+	serverURL string
+	told      int
+	err       error
 }
 
-// handleRemoteRelayMoved starts remote control on the new relay with the same link.
+// handleRemoteRelayMoved reports a finished relay move.
 func (m *Model) handleRemoteRelayMoved(msg remoteRelayMovedMsg) tea.Cmd {
-	if m.remoteAgent != nil {
-		return nil // remote control was restarted meanwhile
+	m.refreshRemote()
+	if msg.err != nil {
+		m.setErrorToast("Remote error: " + msg.err.Error())
+		return nil
 	}
 	note := "📱 Phone link moved to " + msg.serverURL + " — same link"
 	if msg.told > 0 {
 		note += fmt.Sprintf(" · told %d phone(s)", msg.told)
 	}
-	cmd := m.startRemoteAgent(msg.serverURL, msg.token, "")
-	if m.remoteAgent != nil {
-		m.setToastFor(note, 6*time.Second)
+	m.setToastFor(note, 6*time.Second)
+	return nil
+}
+
+// refreshRemote re-reads the phone link's state from the session owner.
+func (m *Model) refreshRemote() {
+	if m.mgr == nil {
+		return
 	}
-	return cmd
+	m.applyRemoteState(m.mgr.RemoteState())
+}
+
+// remotePollEvery is how often (in ticks, about a second) the window re-reads the phone link's
+// state while it runs or its panel is open. Changes also arrive as "remote" updates; this heals a
+// dropped one, which would otherwise leave the panel and badge stale.
+const remotePollEvery = 8
+
+func (m *Model) pollRemote() {
+	if m.mgr == nil || (!m.remoteRunning && m.mode != modeRemote) {
+		return
+	}
+	if m.remotePollTicks++; m.remotePollTicks >= remotePollEvery {
+		m.remotePollTicks = 0
+		m.refreshRemote()
+	}
+}
+
+// relayPeersKey identifies a relay roster, to tell whether it changed.
+func relayPeersKey(peers []remote.RelayPeerInfo) string {
+	var b strings.Builder
+	for _, p := range peers {
+		b.WriteString(p.TunnelID + "\x00" + p.PeerID + "\x00" + p.Name + "\x00" + p.DXHVersion + "\x00")
+		for _, h := range p.Harnesses {
+			b.WriteString(string(h) + ",")
+		}
+		b.WriteString("\x01")
+	}
+	return b.String()
+}
+
+// applyRemoteState takes the phone link's new state, with a toast when a phone comes or goes.
+func (m *Model) applyRemoteState(rs backend.RemoteState) {
+	prev := m.remoteStatus
+	next := rs.Status
+	peersChanged := relayPeersKey(rs.Peers) != relayPeersKey(m.relayPeers)
+	m.remoteRunning = rs.Running
+	m.remoteStatus = next
+	m.relayPeers = rs.Peers
+	if prev.Active && next.Active && next.Connected && next.ClientCount != prev.ClientCount {
+		if next.ClientCount > prev.ClientCount {
+			m.setToastFor(fmt.Sprintf("Remote phone connected (%d) · /remote to inspect or revoke", next.ClientCount), 5*time.Second)
+		} else if next.ClientCount == 0 {
+			m.setToastFor("Remote phone disconnected", 4*time.Second)
+		} else {
+			m.setToastFor(fmt.Sprintf("Remote phone disconnected (%d connected)", next.ClientCount), 4*time.Second)
+		}
+	}
+	if peersChanged {
+		m.refreshCachedPeers()
+	}
 }
 
 type remoteServerProbeMsg struct {
@@ -59,77 +105,10 @@ type remoteServerProbeMsg struct {
 // remoteServerProber is overridable in tests.
 var remoteServerProber = remote.ProbeServer
 
-func (m *Model) waitForRemoteStatusCmd(seq uint64, ch chan remote.AgentStatus) tea.Cmd {
-	if ch == nil {
-		return nil
-	}
-	return func() tea.Msg {
-		st, ok := <-ch
-		if !ok {
-			return nil
-		}
-		return remoteStatusMsg{seq: seq, status: st}
-	}
-}
-
-func (m *Model) waitForRelayPeersCmd(seq uint64, ch chan []remote.RelayPeerInfo) tea.Cmd {
-	if ch == nil {
-		return nil
-	}
-	return func() tea.Msg {
-		peers, ok := <-ch
-		if !ok {
-			return nil
-		}
-		return relayPeersUpdatedMsg{seq: seq, peers: peers}
-	}
-}
-
-func pushRemoteStatusTo(ch chan remote.AgentStatus, st remote.AgentStatus) {
-	if ch == nil {
-		return
-	}
-	select {
-	case ch <- st:
-	default:
-		select {
-		case <-ch:
-		default:
-		}
-		select {
-		case ch <- st:
-		default:
-		}
-	}
-}
-
-func pushRelayPeersTo(ch chan []remote.RelayPeerInfo, peers []remote.RelayPeerInfo) {
-	if ch == nil {
-		return
-	}
-	select {
-	case ch <- peers:
-	default:
-		select {
-		case <-ch:
-		default:
-		}
-		select {
-		case ch <- peers:
-		default:
-		}
-	}
-}
-
-// Remote-control persistence: the tunnel identity per relay (so the phone's saved link / QR
-// survives restarts) and whether remote control should come back on at startup.
-const (
-	remoteAutostartKey   = "remote_autostart" // "relay" | "local" | "local:<addr>" | "" (off)
-	remoteIdentityPrefix = "remote_identity:"
-	// remoteInsecureKey holds the relay URL the user explicitly allowed over plain HTTP
-	// (`/remote-server <url> insecure`); any other plain-HTTP relay is refused.
-	remoteInsecureKey = "remote_insecure_relay"
-)
+// remoteInsecureKey holds the relay URL the user explicitly allowed over plain HTTP
+// (`/remote-server <url> insecure`); any other plain-HTTP relay is refused. The session owner
+// reads it when it starts the phone link (internal/host).
+const remoteInsecureKey = "remote_insecure_relay"
 
 // remoteInsecureLegacyKey marks that the one-time upgrade check below has run.
 const remoteInsecureLegacyKey = "remote_insecure_legacy_checked"
@@ -161,226 +140,34 @@ func (m *Model) remoteRelayInsecureOK(serverURL string) bool {
 	return srv != "" && strings.TrimRight(strings.TrimSpace(m.mgr.Setting(remoteInsecureKey)), "/") == srv
 }
 
-// remoteIdentityKey is where the phone-link identity is saved: one for every relay (so moving
-// to a new relay address keeps the same link) and one for local mode.
-func remoteIdentityKey(serverURL string) string {
-	if strings.TrimSpace(serverURL) != "" {
-		return remoteIdentityPrefix + "relay"
+// NoteRemoteResumed says the phone link came back on its own at start, with the same link.
+func (m *Model) NoteRemoteResumed() {
+	m.refreshRemote()
+	note := "📱 Remote control resumed — same phone link"
+	if m.toast != "" && time.Now().Before(m.toastUntil) {
+		note = m.toast + " · " + note
 	}
-	return remoteIdentityPrefix + "local"
+	m.setToastFor(note, 6*time.Second)
 }
 
-// legacyRemoteIdentityKeys are identities older versions saved per relay URL
-// ("remote_identity:<url>"), the most recently saved first.
-func (m *Model) legacyRemoteIdentityKeys() []string {
-	var keys []string
-	for _, k := range m.mgr.SettingKeysWithPrefix(remoteIdentityPrefix) {
-		if k != remoteIdentityKey("relay") && k != remoteIdentityKey("") {
-			keys = append(keys, k)
-		}
-	}
-	return keys
-}
-
-// loadRemoteIdentity is the saved phone-link identity for remote control on serverURL, and the
-// key it's saved under. A relay identity saved per URL by an older version is adopted: the one
-// for this URL first, otherwise the most recent, so upgrading or moving keeps the link.
-func (m *Model) loadRemoteIdentity(serverURL string) (remote.Identity, string) {
-	key := remoteIdentityKey(serverURL)
-	raw := m.mgr.Setting(key)
-	if raw == "" && strings.TrimSpace(serverURL) != "" {
-		legacy := m.legacyRemoteIdentityKeys()
-		pick := ""
-		if len(legacy) > 0 {
-			pick = legacy[0]
-		}
-		cur := remoteIdentityPrefix + strings.TrimRight(strings.TrimSpace(serverURL), "/")
-		for _, k := range legacy {
-			if k == cur {
-				pick = k
-			}
-		}
-		if pick != "" {
-			raw = m.mgr.Setting(pick)
-			_ = m.mgr.SaveSetting(key, raw)
-		}
-	}
-	var ident remote.Identity
-	if raw != "" {
-		_ = json.Unmarshal([]byte(raw), &ident)
-	}
-	return ident, key
-}
-
-// forgetRemoteIdentity revokes the saved link for local mode or for relays (including any
-// identities older versions saved per relay URL, which would otherwise be adopted again).
-func (m *Model) forgetRemoteIdentity(local bool) {
-	if local {
-		_ = m.mgr.SaveSetting(remoteIdentityKey(""), "")
-		return
-	}
-	_ = m.mgr.SaveSetting(remoteIdentityKey("relay"), "")
-	for _, k := range m.legacyRemoteIdentityKeys() {
-		_ = m.mgr.SaveSetting(k, "")
-	}
-}
-
+// startRemoteAgent turns the phone link on (or moves it to another relay or local mode).
 func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.Cmd {
-	m.stopRemoteAgent(false)
-	m.remoteAgentSeq++
-	seq := m.remoteAgentSeq
-	statusCh := make(chan remote.AgentStatus, 16)
-	peersCh := make(chan []remote.RelayPeerInfo, 8)
-
-	ident, idKey := m.loadRemoteIdentity(serverURL)
-	// Never carry a single-host capability across workspace boundaries.
-	if remote.IsWorkspaceKey(hostToken) {
-		idKey = "workspace_identity:" + remote.DeriveRelayAuthToken(hostToken)
-		ident = remote.Identity{}
-		_ = json.Unmarshal([]byte(m.mgr.Setting(idKey)), &ident)
-	}
-	mgr := m.mgr
-	defCwd := m.activeTaskCwd()
-	peerID, peerName := m.localPeerIdentity()
-	var onPeerBridge func(ctx context.Context, conn net.Conn, fromID, fromName string)
-	if strings.TrimSpace(serverURL) != "" && strings.TrimSpace(hostToken) != "" {
-		onPeerBridge = func(ctx context.Context, conn net.Conn, fromID, fromName string) {
-			srv := m.activePeerHandlerForRelay()
-			if srv == nil {
-				_ = conn.Close()
-				return
-			}
-			srv.ServeRelayConn(ctx, conn, fromID, fromName)
-		}
-	}
-	local := m.localManager()
-	if local == nil {
-		close(statusCh)
-		close(peersCh)
-		m.setErrorToast("Remote error: the phone link runs in the dxh server, not in this window")
-		return nil
-	}
-	agent, err := remote.StartAgent(local, remote.AgentConfig{
-		ServerURL:       serverURL,
-		HostToken:       hostToken,
-		AllowInsecure:   m.remoteRelayInsecureOK(serverURL),
-		LocalListenAddr: localListen,
-		DefaultTaskID:   m.activeTaskID,
-		DefaultCwd:      defCwd,
-		PeerName:        peerName,
-		PeerID:          peerID,
-		OnStatus: func(st remote.AgentStatus) {
-			pushRemoteStatusTo(statusCh, st)
-		},
-		OnPeersChanged: func(peers []remote.RelayPeerInfo) {
-			pushRelayPeersTo(peersCh, peers)
-		},
-		OnPeerBridge: onPeerBridge,
-		Identity:     ident,
-		OnIdentity: func(id remote.Identity) {
-			if b, err := json.Marshal(id); err == nil {
-				_ = mgr.SaveSetting(idKey, string(b))
-			}
-		},
-	})
+	m.reportOpenSession() // the phone opens on the session this window has open
+	err := m.mgr.RemoteStart(serverURL, hostToken, localListen)
+	m.refreshRemote()
 	if err != nil {
-		close(statusCh)
-		close(peersCh)
 		m.setErrorToast("Remote error: " + err.Error())
-		return nil
 	}
-	// Remember that remote control is on, so a /reload or restart brings it back.
-	autostart := "local"
-	switch {
-	case strings.TrimSpace(serverURL) != "":
-		autostart = "relay"
-	case strings.TrimSpace(localListen) != "":
-		autostart = "local:" + strings.TrimSpace(localListen)
-	}
-	_ = m.mgr.SaveSetting(remoteAutostartKey, autostart)
-	m.remoteStatusCh = statusCh
-	m.relayPeersCh = peersCh
-	m.remoteAgent = agent
-	m.remoteStatus = agent.Status()
-	if !m.remoteStatus.LocalMode && strings.TrimSpace(hostToken) != "" {
-		peer.SetRelayDialer(agent.DialPeerConn)
-	} else {
-		peer.SetRelayDialer(nil)
-	}
-	m.refreshCachedPeers()
-	return tea.Batch(m.waitForRemoteStatusCmd(seq, statusCh), m.waitForRelayPeersCmd(seq, peersCh))
+	return nil
 }
 
-// remoteAutostartCmd restarts remote control at startup if it was on when dxh last exited
-// (including /reload), reusing the saved identity so the phone reconnects on its own.
-// Only the confirmed exclusive lock holder may auto-start remote control so a secondary
-// instance never steals the host's relay tunnel or direct Tailscale port.
-func (m *Model) remoteAutostartCmd() tea.Cmd {
-	if m.remoteAgent != nil || m.mgr == nil || !m.hasExclusiveLock || m.scopeDir != "" {
-		return nil
-	}
-	mode := strings.TrimSpace(m.mgr.Setting(remoteAutostartKey))
-	var cmd tea.Cmd
-	switch {
-	case mode == "relay":
-		srv, tok := m.mgr.RemoteConfig()
-		if strings.TrimSpace(srv) == "" {
-			return nil
-		}
-		cmd = m.startRemoteAgent(srv, tok, "")
-	case mode == "local":
-		cmd = m.startRemoteAgent("", "", "")
-	case strings.HasPrefix(mode, "local:"):
-		cmd = m.startRemoteAgent("", "", strings.TrimPrefix(mode, "local:"))
-	}
-	if m.remoteAgent != nil {
-		note := "📱 Remote control resumed — same phone link"
-		if m.toast != "" && time.Now().Before(m.toastUntil) {
-			note = m.toast + " · " + note
-		}
-		m.setToastFor(note, 6*time.Second)
-	}
-	return cmd
-}
-
-// stopRemoteAgent tears down the active remote agent.
-// Pass revoke=true ONLY when the user explicitly turns remote control off (/remote-control off);
-// reloads, updates, and normal exits pass revoke=false so the relay keeps the tunnel in
-// DisconnectGrace and connected phones stay attached without getting kicked or revoked.
-func (m *Model) stopRemoteAgent(revoke bool) {
-	peer.SetRelayDialer(nil)
-	m.remoteAgentSeq++
-	if m.remoteAgent != nil {
-		if revoke {
-			m.remoteAgent.Stop()
-		} else {
-			m.remoteAgent.StopKeepingLink()
-		}
-		m.remoteAgent = nil
-	}
-	// Safe to close now: Agent.Stop() waited for all agent goroutines and final callbacks to finish.
-	if m.remoteStatusCh != nil {
-		close(m.remoteStatusCh)
-		m.remoteStatusCh = nil
-	}
-	if m.relayPeersCh != nil {
-		close(m.relayPeersCh)
-		m.relayPeersCh = nil
-	}
-	m.remoteStatus = remote.AgentStatus{}
-	m.relayPeers = nil
-	m.refreshCachedPeers()
-}
-
-// Close releases background resources owned by the TUI model (e.g. active remote control tunnel and shell commands).
+// Close releases what the window itself runs: assistant requests, a peer view, shell commands.
+// The phone link and peers belong to the session owner and outlive the window.
 func (m *Model) Close() {
 	m.catalogAssistant.cancelRequest()
 	m.catalogAsk.cancelRequest()
 	m.catalogTopics.cancelRequest()
-	m.stopRemoteAgent(false)
 	m.closePeerStream()
-	m.stopPeerServer()
-	m.stopRelayPeerServer()
 	m.cancelAllShellCmds()
 }
 
@@ -390,9 +177,8 @@ func (m *Model) openRemotePanel() tea.Cmd {
 	}
 	m.sidebarFocused = false
 	m.mode = modeRemote
-	if m.remoteAgent != nil {
-		m.remoteAgent.SetDefaultTaskID(m.activeTaskID)
-		m.remoteStatus = m.remoteAgent.Status()
+	if rs := m.mgr.RemoteState(); rs.Running {
+		m.applyRemoteState(rs)
 		return nil
 	}
 	serverURL, hostToken := m.mgr.RemoteConfig()
@@ -410,19 +196,18 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 		return m.openRemotePanel()
 
 	case "off", "stop", "revoke", "close":
-		if m.remoteAgent == nil {
+		if !m.mgr.RemoteState().Running {
+			m.refreshRemote()
 			m.setToast("Remote control is not running")
 			return nil
 		}
-		local := m.remoteAgent.Status().LocalMode
-		m.stopRemoteAgent(true)
-		// Explicitly off: don't come back on restart, and really revoke the link (forget the
-		// saved identity, so turning it on again issues a new link/QR).
-		_ = m.mgr.SaveSetting(remoteAutostartKey, "")
-		if _, tok := m.mgr.RemoteConfig(); !local && remote.IsWorkspaceKey(tok) {
-			_ = m.mgr.SaveSetting("workspace_identity:"+remote.DeriveRelayAuthToken(tok), "")
-		} else {
-			m.forgetRemoteIdentity(local)
+		// Explicitly off: it doesn't come back on restart, and the link is really revoked (turning
+		// it on again issues a new link and QR).
+		err := m.mgr.RemoteStop(true)
+		m.refreshRemote()
+		if err != nil {
+			m.setErrorToast("Remote error: " + err.Error())
+			return nil
 		}
 		if m.mode == modeRemote {
 			m.closeRemotePanel()
@@ -431,15 +216,15 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 		return nil
 
 	case "rotate", "refresh", "new":
-		if m.remoteAgent == nil {
+		if !m.mgr.RemoteState().Running {
 			return m.openRemotePanel()
 		}
-		newURL, err := m.remoteAgent.Rotate()
+		newURL, err := m.mgr.RemoteRotate()
 		if err != nil {
 			m.setErrorToast("Rotate failed: " + err.Error())
 			return nil
 		}
-		m.remoteStatus = m.remoteAgent.Status()
+		m.refreshRemote()
 		if m.remoteStatus.WorkspaceURL != "" {
 			m.setToast("Rotated this host’s single link. Workspace access stays active.")
 		} else if newURL != "" && clipboardWriter(newURL) == nil {
@@ -451,8 +236,10 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 
 	case "copy", "single":
 		st := m.remoteStatus
-		if m.remoteAgent != nil {
-			st = m.remoteAgent.Status()
+		if m.mgr != nil {
+			if rs := m.mgr.RemoteState(); rs.Running {
+				st = rs.Status
+			}
 		}
 		url := st.ShareURL
 		if sub == "copy" && st.WorkspaceURL != "" {
@@ -544,7 +331,7 @@ func (m *Model) executeServerCommand(args string) tea.Cmd {
 			return nil
 		}
 		_ = m.mgr.SaveSetting(remoteInsecureKey, "")
-		if m.remoteAgent != nil {
+		if m.mgr.RemoteState().Running {
 			m.setToast("Cleared remote server — switching to local mode")
 			return m.startRemoteAgent("", "", "")
 		}
@@ -656,32 +443,15 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 	}
 	m.sidebarFocused = false
 	m.mode = modeRemote
-	if old := m.remoteAgent; old != nil {
-		if !old.Status().LocalMode && !remote.IsWorkspaceKey(prevToken) && !remote.IsWorkspaceKey(msg.token) && strings.TrimRight(prevServer, "/") != strings.TrimRight(targetURL, "/") {
-			// A relay move: the same link carries on at the new address. Tell connected phones
-			// where it is, leave the tunnel to the next agent (don't revoke it), then start.
-			peer.SetRelayDialer(nil)
-			m.remoteAgentSeq++
-			oldStatusCh := m.remoteStatusCh
-			oldPeersCh := m.relayPeersCh
-			m.remoteStatusCh = nil
-			m.relayPeersCh = nil
-			m.remoteAgent = nil
-			m.remoteStatus = remote.AgentStatus{}
-			m.relayPeers = nil
-			m.refreshCachedPeers()
+	if rs := m.mgr.RemoteState(); rs.Running {
+		if !rs.Status.LocalMode && !remote.IsWorkspaceKey(prevToken) && !remote.IsWorkspaceKey(msg.token) && strings.TrimRight(prevServer, "/") != strings.TrimRight(targetURL, "/") {
+			// A relay move: the same link carries on at the new address. The session owner tells
+			// connected phones where it is, keeps the tunnel (doesn't revoke it), then reconnects.
 			m.setToastFor("✓ Remote server saved: "+targetURL+detail+" — moving the phone link…", 6*time.Second)
-			serverURL, token := targetURL, msg.token
+			serverURL, token, mgr := targetURL, msg.token, m.mgr
 			return func() tea.Msg {
-				told := old.AnnounceRelayMove(serverURL)
-				old.StopKeepingLink()
-				if oldStatusCh != nil {
-					close(oldStatusCh)
-				}
-				if oldPeersCh != nil {
-					close(oldPeersCh)
-				}
-				return remoteRelayMovedMsg{serverURL: serverURL, token: token, told: told}
+				told, err := mgr.RemoteMoveRelay(serverURL, token)
+				return remoteRelayMovedMsg{serverURL: serverURL, told: told, err: err}
 			}
 		}
 		m.setToastFor("✓ Remote server saved: "+targetURL+detail+" — reconnecting…", 6*time.Second)
@@ -830,9 +600,6 @@ func (m *Model) remoteHeaderBadge() string {
 
 func (m *Model) renderInlineRemotePanel(width int) []string {
 	st := m.remoteStatus
-	if m.remoteAgent != nil {
-		st = m.remoteAgent.Status()
-	}
 
 	var statusBadge string
 	switch {
@@ -860,7 +627,7 @@ func (m *Model) renderInlineRemotePanel(width int) []string {
 	if st.DirectURL != "" {
 		lines = append(lines, "  "+styleToolOK.Render("●")+" "+styleMuted.Render("Direct (Tailscale): ")+styleText.Render(truncateDisplay(st.DirectURL, max(20, width-26))))
 	}
-	if rpeers := m.liveRelayPeers(); len(rpeers) > 0 {
+	if rpeers := m.relayPeers; len(rpeers) > 0 {
 		names := make([]string, 0, len(rpeers))
 		for _, rp := range rpeers {
 			names = append(names, "@"+rp.Name)

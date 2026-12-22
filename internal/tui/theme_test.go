@@ -33,7 +33,7 @@ func TestThemeCommandLivePreviewCancelAndPersistence(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(task.ID)
 	m.Update(tea.WindowSizeMsg{Width: 112, Height: 28})
@@ -123,7 +123,7 @@ func TestThemeCommandLivePreviewCancelAndPersistence(t *testing.T) {
 	}
 	defer mgr2.Close()
 
-	_ = NewModel(mgr2)
+	_ = newTestModel(mgr2)
 	if ActiveThemeID() != "ember" {
 		t.Fatalf("expected persisted theme 'ember' restored on restart, got %q", ActiveThemeID())
 	}

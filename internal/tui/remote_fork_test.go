@@ -81,7 +81,7 @@ func TestRemoteForkSlashCommandSurfacesNotes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := NewModel(localMgr)
+	m := newTestModel(localMgr)
 	defer m.Close()
 	m.width, m.height = 120, 30
 	m.mode = modeChat
@@ -131,7 +131,7 @@ func TestRemoteForkModalShowsDestination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	defer m.Close()
 	m.width, m.height = 100, 40
 	m.mode = modeChat

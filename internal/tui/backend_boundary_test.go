@@ -18,20 +18,14 @@ import (
 // should shrink them. The test fails if anything is added, and also if something is removed
 // without updating the list, so the list always matches the code.
 
-// localOwnerUses counts calls to localManager()/localStore(), the only way to the concrete
-// manager, per file.
-var localOwnerUses = map[string]int{
-	"local_owner.go":  3, // the helpers themselves
-	"peer_cmd.go":     15,
-	"remote_panel.go": 1,
-}
-
 // ownerSideImports lists the files that still import packages which belong with the session
-// owner rather than the window.
+// owner rather than the window. peer and remote stay for their wire types (stream frames, phone
+// link status); remote_panel.go also checks a relay before saving it.
 var ownerSideImports = map[string][]string{
-	"store":   {"app.go", "local_owner.go", "peer_cmd.go"},
-	"peer":    {"app.go", "peer_cmd.go", "peer_view.go", "remote_panel.go"},
-	"remote":  {"app.go", "peer_cmd.go", "remote_panel.go"},
+	"store":   nil,
+	"host":    nil,
+	"peer":    {"app.go", "peer_cmd.go", "peer_view.go"},
+	"remote":  {"app.go", "remote_panel.go"},
 	"adapter": {"app.go", "btw.go", "catalog_connection.go", "catalog_insights.go", "catalog_topics.go"},
 	// discover is fine for its static tables (model lists, profiles); scanning the harness
 	// stores on disk belongs to the server. Each file here needs sorting into one or the other.
@@ -52,18 +46,17 @@ var managerFuncs = map[string][]string{
 	"OutsideForkWorktreeRoot":  {"catalog_cockpit.go"},
 	"ParseSubagentArgs":        {"app.go"},
 	"ParseSubagentCommand":     {"app.go"},
-	"PreflightFork":            {"fork_cmd.go", "peer_cmd.go"},
+	"PreflightFork":            {"fork_cmd.go"},
 	"ResolveProjectRootForCwd": {"catalog_cockpit.go"},
 	"WorktreeContainerDir":     {"app.go"},
 }
 
-func TestTUIReachesManagerOnlyThroughLocalOwner(t *testing.T) {
+func TestTUIReachesOwnerOnlyThroughBackend(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	uses := map[string]int{}
 	imports := map[string][]string{}
 	execs := map[string]bool{}
 	funcs := map[string]map[string]bool{}
@@ -90,16 +83,16 @@ func TestTUIReachesManagerOnlyThroughLocalOwner(t *testing.T) {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.SelectorExpr:
-				if id, ok := x.X.(*ast.Ident); ok && id.Name == "manager" && x.Sel.Name == "Manager" && name != "local_owner.go" {
-					t.Errorf("%s: names manager.Manager; use m.mgr (backend.Backend), or localManager() for a feature that must run next to the manager", fset.Position(x.Pos()))
+				if id, ok := x.X.(*ast.Ident); ok && id.Name == "manager" && x.Sel.Name == "Manager" {
+					t.Errorf("%s: names manager.Manager; use m.mgr (backend.Backend)", fset.Position(x.Pos()))
+				}
+				if x.Sel.Name == "LocalManager" {
+					t.Errorf("%s: reaches the in-process manager; the window has only m.mgr (backend.Backend)", fset.Position(x.Pos()))
 				}
 			case *ast.CallExpr:
 				sel, ok := x.Fun.(*ast.SelectorExpr)
 				if !ok {
 					break
-				}
-				if (sel.Sel.Name == "localManager" || sel.Sel.Name == "localStore") && len(x.Args) == 0 {
-					uses[name]++
 				}
 				if id, ok := sel.X.(*ast.Ident); ok {
 					switch {
@@ -112,25 +105,11 @@ func TestTUIReachesManagerOnlyThroughLocalOwner(t *testing.T) {
 						funcs[sel.Sel.Name][name] = true
 					}
 				}
-			case *ast.FuncDecl:
-				if x.Name.Name == "localManager" || x.Name.Name == "localStore" {
-					uses[name]++ // count the definitions too, so local_owner.go is pinned like the rest
-				}
 			}
 			return true
 		})
 	}
 
-	for name, got := range uses {
-		if want := localOwnerUses[name]; got != want {
-			t.Errorf("%s: %d uses of localManager()/localStore(), the list says %d. New features must go through backend.Backend; if you removed uses, lower the count in localOwnerUses.", name, got, want)
-		}
-	}
-	for name, want := range localOwnerUses {
-		if _, ok := uses[name]; !ok && want != 0 {
-			t.Errorf("%s: no longer uses localManager()/localStore(); remove it from localOwnerUses", name)
-		}
-	}
 	var gotExec []string
 	for f := range execs {
 		gotExec = append(gotExec, f)

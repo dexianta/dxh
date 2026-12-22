@@ -44,7 +44,7 @@ func TestCtrlXCancelsQueuedOneAtATimeAndStacksAboveInputBox(t *testing.T) {
 		}
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 	m.Update(tea.WindowSizeMsg{Width: 112, Height: 30})

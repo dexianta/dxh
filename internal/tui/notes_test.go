@@ -30,7 +30,7 @@ func TestSavedNotesCanBePreviewedEditedAndInserted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(task.ID)
 	m.Update(tea.WindowSizeMsg{Width: 130, Height: 32})

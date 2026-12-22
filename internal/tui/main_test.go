@@ -8,7 +8,6 @@ import (
 	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
-	"github.com/dexianta/dxh/internal/manager"
 )
 
 // TUI tests must not depend on which harness CLIs the test machine has installed (CI has
@@ -22,10 +21,10 @@ func TestMain(m *testing.M) {
 	case "", "direct":
 	case "codec":
 		wrapBackendForTest = func(b backend.Backend) backend.Backend {
-			if mgr, ok := b.(*manager.Manager); ok {
-				return backend.NewLoopback(mgr)
+			if _, ok := b.(*backend.Client); ok {
+				return b // already wrapped (a test rebuilt a Model from m.mgr)
 			}
-			return b // already wrapped (a test rebuilt a Model from m.mgr)
+			return backend.NewLoopback(b)
 		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown DXH_TEST_BACKEND %q (want direct or codec)\n", mode)

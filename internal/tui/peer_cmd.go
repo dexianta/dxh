@@ -1,24 +1,19 @@
 package tui
 
 import (
-	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
-	"github.com/dexianta/dxh/internal/remote"
-	"github.com/dexianta/dxh/internal/store"
 )
 
 type peerPairDoneMsg struct {
@@ -203,12 +198,6 @@ type peerUpdateDoneMsg struct {
 	err      error
 }
 
-type peerReloadIntent struct {
-	execPath string
-	version  string
-	readyAt  time.Time
-}
-
 type peerTasksDoneMsg struct {
 	seq      int
 	peerName string
@@ -238,47 +227,14 @@ type peerResolveDoneMsg struct {
 	err      error
 }
 
-func (m *Model) activeRelayDialer() peer.RelayDialFunc {
-	if m.remoteAgent != nil && !m.remoteStatus.LocalMode {
-		return m.remoteAgent.DialPeerConn
-	}
-	return nil
-}
-
-func (m *Model) peerClient() *peer.Client {
-	if dialer := m.activeRelayDialer(); dialer != nil {
-		return peer.NewClientWithRelayDialer(dialer)
-	}
-	return peer.NewClient()
-}
-
-func (m *Model) peerResolveRepoCmd(seq int, peerName, cwd string) tea.Cmd {
-	p, ok := m.resolvePeerRecord(peerName)
-	if !ok {
-		return func() tea.Msg {
-			return peerResolveDoneMsg{seq: seq, peerName: peerName, err: fmt.Errorf("peer %q not found", peerName)}
-		}
-	}
-	return m.peerResolveRepoPinnedCmd(seq, p, m.activeRelayDialer(), cwd)
-}
-
-func (m *Model) peerResolveRepoPinnedCmd(seq int, p store.PeerRecord, dialer peer.RelayDialFunc, cwd string) tea.Cmd {
+func (m *Model) peerResolveRepoCmd(seq int, target backend.PeerRef, cwd string) tea.Cmd {
+	mgr := m.mgr
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		pf, err := manager.PreflightFork(ctx, cwd)
-		if err != nil || !pf.IsGitRepo {
-			return peerResolveDoneMsg{seq: seq, peerName: p.Name, peerID: p.ID, peerURL: p.URL, err: err}
+		res, err := mgr.PeerResolveRepo(target, cwd)
+		if res.PeerName == "" {
+			res.PeerName, res.PeerID, res.PeerURL = target.Name, target.ID, target.URL
 		}
-		repoName := filepath.Base(pf.MainRepoRoot)
-		cl := peer.NewClientWithRelayDialer(dialer)
-		resp, err := cl.ResolveRepo(ctx, p, peer.ResolveRepoRequest{
-			RepoName:   repoName,
-			OriginURL:  pf.OriginURL,
-			RootCommit: pf.RootCommit,
-			BaseCommit: pf.BaseCommit,
-		})
-		return peerResolveDoneMsg{seq: seq, peerName: p.Name, peerID: p.ID, peerURL: p.URL, resp: resp, err: err}
+		return peerResolveDoneMsg{seq: seq, peerName: res.PeerName, peerID: res.PeerID, peerURL: res.PeerURL, resp: res.Repo, err: err}
 	}
 }
 
@@ -298,114 +254,34 @@ type cachedPeer struct {
 	Version  string
 }
 
-type resolvedPeer struct {
-	Record      store.PeerRecord
-	ViaRelay    bool
-	StorageName string // non-empty when Record is a direct SQLite row (may differ from Record.Name if disambiguated)
-	RelayInfo   *remote.RelayPeerInfo
+// peerEntries is the peer list as the session owner sees it.
+func (m *Model) peerEntries() []backend.PeerEntry {
+	if m.mgr == nil {
+		return nil
+	}
+	return m.mgr.PeerEntries()
 }
 
-func (m *Model) liveRelayPeers() []remote.RelayPeerInfo {
-	if m.remoteAgent != nil {
-		return m.remoteAgent.RelayPeers()
-	}
-	return m.relayPeers
-}
-
-// mergedPeers combines live online relay peers with manually paired SQLite peers.
-// When both a live relay peer and a saved direct peer share a name, both stay selectable:
-// the live relay peer keeps "@name" and the saved direct peer is exposed as "@name-direct"
-// so older direct-paired tasks (/peer tasks, /fork pull) remain accessible and /peer remove
-// never silently deletes a hidden row.
-func (m *Model) mergedPeers() []resolvedPeer {
-	var out []resolvedPeer
-	used := make(map[string]bool)
-
-	for _, rp := range m.liveRelayPeers() {
-		name := strings.ToLower(stripTerminalControl(rp.Name))
-		if name == "" || used[name] {
-			continue
-		}
-		used[name] = true
-		infoCopy := rp
-		infoCopy.Name = name
-		infoCopy.DXHVersion = stripTerminalControl(rp.DXHVersion)
-		id := strings.TrimSpace(rp.PeerID)
-		if id == "" {
-			id = "relay:" + rp.TunnelID
-		}
-		out = append(out, resolvedPeer{
-			Record: store.PeerRecord{
-				ID:   id,
-				Name: name,
-				URL:  peer.FormatRelayPeerURL(rp.TunnelID),
-			},
-			ViaRelay:  true,
-			RelayInfo: &infoCopy,
-		})
-	}
-
-	if m.localStore() != nil {
-		if peers, err := m.localStore().ListPeers(); err == nil {
-			for _, p := range peers {
-				base := strings.ToLower(stripTerminalControl(p.Name))
-				if base == "" {
-					continue
-				}
-				dispName := base
-				if used[dispName] {
-					cand := base + "-direct"
-					for i := 2; used[cand]; i++ {
-						cand = fmt.Sprintf("%s-direct-%d", base, i)
-					}
-					dispName = cand
-				}
-				used[dispName] = true
-				rec := p
-				rec.Name = dispName
-				out = append(out, resolvedPeer{
-					Record:      rec,
-					ViaRelay:    false,
-					StorageName: p.Name,
-				})
-			}
-		}
-	}
-	return out
-}
-
-func (m *Model) resolvePeerEntry(name string) (resolvedPeer, bool) {
+func (m *Model) resolvePeerEntry(name string) (backend.PeerEntry, bool) {
 	want := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(name), "@"))
 	if want == "" {
-		return resolvedPeer{}, false
+		return backend.PeerEntry{}, false
 	}
-	for _, rp := range m.mergedPeers() {
-		if strings.ToLower(strings.TrimSpace(rp.Record.Name)) == want {
-			return rp, true
+	for _, e := range m.peerEntries() {
+		if strings.ToLower(strings.TrimSpace(e.Name)) == want {
+			return e, true
 		}
 	}
-	return resolvedPeer{}, false
+	return backend.PeerEntry{}, false
 }
 
-func (m *Model) resolvePeerRecord(name string) (store.PeerRecord, bool) {
-	rp, ok := m.resolvePeerEntry(name)
-	return rp.Record, ok
-}
-
+// refreshCachedPeers re-reads the peer list for the slash-command dropdown, which can't wait on
+// the session owner while you type.
 func (m *Model) refreshCachedPeers() {
-	merged := m.mergedPeers()
-	out := make([]cachedPeer, 0, len(merged))
-	for _, rp := range merged {
-		ver := ""
-		if rp.RelayInfo != nil {
-			ver = strings.TrimPrefix(strings.TrimSpace(rp.RelayInfo.DXHVersion), "v")
-		}
-		out = append(out, cachedPeer{
-			Name:     rp.Record.Name,
-			URL:      rp.Record.URL,
-			ViaRelay: rp.ViaRelay,
-			Version:  ver,
-		})
+	entries := m.peerEntries()
+	out := make([]cachedPeer, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, cachedPeer{Name: e.Name, URL: e.URL, ViaRelay: e.ViaRelay, Version: e.Version})
 	}
 	m.cachedPeers = out
 }
@@ -513,176 +389,21 @@ func (m *Model) slashArgDropdown(input string) (active bool, cmd slashCommand, a
 	return active, cmd, argQuery, opts
 }
 
-const (
-	settingPeerListenEnabled = "peer_listen_enabled"
-	settingPeerLocalID       = "peer_local_id"
-)
-
-func (m *Model) localPeerIdentity() (peerID, peerName string) {
-	if m.localStore() != nil {
-		st := m.localStore()
-		if savedID, err := st.GetSetting(settingPeerLocalID); err == nil && strings.TrimSpace(savedID) != "" {
-			peerID = strings.TrimSpace(savedID)
-		} else if genID, err := peer.NewPeerID(); err == nil {
-			peerID = genID
-			_ = st.SetSetting(settingPeerLocalID, peerID)
-		}
-		if savedName, err := st.GetSetting("peer_name"); err == nil && peer.ValidPeerName(savedName) {
-			peerName = savedName
-		}
-	}
-	if peerName == "" {
-		host, _ := os.Hostname()
-		peerName = peer.SanitizePeerName(host)
-		if m.mgr != nil {
-			_ = m.mgr.SaveSetting("peer_name", peerName)
-		}
-	}
-	return peerID, peerName
-}
-
-// activePeerHandlerForRelay returns the peer.Server used to handle inbound relay-tunneled
-// peer connections, reusing the direct TCP peerServer when running or lazily initializing
-// an in-process relay-only peer.Server (no TCP port bound). Always enforces live lock ownership.
-func (m *Model) activePeerHandlerForRelay() *peer.Server {
-	m.peerServerMu.Lock()
-	defer m.peerServerMu.Unlock()
-	if !m.hasExclusiveLock || m.localStore() == nil {
+// maybeHandlePeerReload reloads onto a binary a peer just installed here (/peer update run on
+// another machine), once the session owner has answered that peer.
+func (m *Model) maybeHandlePeerReload() tea.Cmd {
+	if m.mgr == nil {
 		return nil
 	}
-	if m.peerServer != nil {
-		return m.peerServer
-	}
-	if m.relayPeerServer != nil {
-		return m.relayPeerServer
-	}
-	srv, err := peer.NewRelayServer(peer.ServerConfig{
-		Store:    m.localStore(),
-		Manager:  m.localManager(),
-		OnUpdate: m.handleInboundPeerUpdate,
-	})
-	if err != nil {
+	req, ok := m.mgr.TakeReloadRequest()
+	if !ok {
 		return nil
 	}
-	m.relayPeerServer = srv
-	return srv
-}
-
-func (m *Model) stopRelayPeerServer() {
-	m.peerServerMu.Lock()
-	srv := m.relayPeerServer
-	m.relayPeerServer = nil
-	m.peerServerMu.Unlock()
-	if srv != nil {
-		_ = srv.Close()
-	}
-}
-
-// SetExclusiveLock records whether this process holds confirmed exclusive ownership of the SQLite lock.
-// Only a confirmed lock holder may start (or auto-resume) the dedicated peer HTTP listener.
-func (m *Model) SetExclusiveLock(confirmed bool) {
-	m.peerServerMu.Lock()
-	m.hasExclusiveLock = confirmed
-	hasServer := m.peerServer != nil
-	var toClose *peer.Server
-	if !confirmed {
-		toClose = m.relayPeerServer
-		m.relayPeerServer = nil
-	}
-	m.peerServerMu.Unlock()
-	if toClose != nil {
-		_ = toClose.Close()
-	}
-	if confirmed && !hasServer && m.mgr != nil {
-		if m.mgr.Setting(settingPeerListenEnabled) == "1" {
-			_, _ = m.ensurePeerServer("")
-		}
-	}
-}
-
-func (m *Model) ensurePeerServer(listenAddr string) (*peer.Server, error) {
-	m.peerServerMu.Lock()
-	if m.peerServer != nil {
-		srv := m.peerServer
-		m.peerServerMu.Unlock()
-		return srv, nil
-	}
-	if !m.hasExclusiveLock {
-		m.peerServerMu.Unlock()
-		return nil, fmt.Errorf("cannot start peer listener: another dxh instance holds the database lock")
-	}
-	m.peerServerMu.Unlock()
-
-	srv, err := peer.StartServer(peer.ServerConfig{
-		Store:      m.localStore(),
-		Manager:    m.localManager(),
-		ListenAddr: listenAddr,
-		OnUpdate:   m.handleInboundPeerUpdate,
-	})
-	if err != nil {
-		return nil, err
-	}
-	m.peerServerMu.Lock()
-	if m.peerServer != nil {
-		existing := m.peerServer
-		m.peerServerMu.Unlock()
-		_ = srv.Close()
-		return existing, nil
-	}
-	m.peerServer = srv
-	m.peerServerMu.Unlock()
-	return srv, nil
-}
-
-func (m *Model) handleInboundPeerUpdate(ctx context.Context, req peer.UpdatePeerRequest) (peer.UpdatePeerResponse, error) {
-	runner := m.updateRunner
-	if runner == nil {
-		return peer.UpdatePeerResponse{}, fmt.Errorf("self-update runner is not configured on this peer")
-	}
-	res, err := runner(ctx, UpdateOptions{
-		Automatic:     true,
-		CheckOnly:     req.CheckOnly,
-		TargetVersion: strings.TrimSpace(req.TargetVersion),
-	})
-	if err != nil {
-		return peer.UpdatePeerResponse{}, err
-	}
-	reloading := false
-	if res.Updated && !req.CheckOnly {
-		reloading = true
-		m.peerReloadMu.Lock()
-		m.pendingPeerReload = &peerReloadIntent{
-			execPath: res.ExecutablePath,
-			version:  res.LatestVersion,
-			// Small grace period so the HTTP 200 JSON response flushes before reload closes the listener.
-			readyAt: time.Now().Add(350 * time.Millisecond),
-		}
-		m.peerReloadMu.Unlock()
-	}
-	return peer.UpdatePeerResponse{
-		PreviousVersion: res.CurrentVersion,
-		LatestVersion:   res.LatestVersion,
-		Updated:         res.Updated,
-		UpToDate:        res.UpToDate,
-		Reloading:       reloading,
-	}, nil
-}
-
-func (m *Model) maybeHandlePeerReload(now time.Time) tea.Cmd {
-	m.peerReloadMu.Lock()
-	intent := m.pendingPeerReload
-	if intent == nil || now.Before(intent.readyAt) {
-		m.peerReloadMu.Unlock()
-		return nil
-	}
-	m.pendingPeerReload = nil
-	m.peerReloadMu.Unlock()
-
-	m.pendingReloadPath = intent.execPath
-	m.pendingReloadVer = intent.version
+	m.pendingReloadPath = req.ExecPath
+	m.pendingReloadVer = req.Version
 	if len(m.ongoingReloadItems()) > 0 {
 		m.reloadWhenIdle = true
-		m.setToastFor(fmt.Sprintf("↻ Peer update to v%s staged — will reload once ongoing sessions finish", strings.TrimPrefix(intent.version, "v")), 8*time.Second)
+		m.setToastFor(fmt.Sprintf("↻ Peer update to v%s staged — will reload once ongoing sessions finish", strings.TrimPrefix(req.Version, "v")), 8*time.Second)
 		return nil
 	}
 	_, cmd := m.performReload()
@@ -690,32 +411,21 @@ func (m *Model) maybeHandlePeerReload(now time.Time) tea.Cmd {
 }
 
 func (m *Model) updatePeerCmd(seq int, peerName string, req peer.UpdatePeerRequest) tea.Cmd {
-	p, ok := m.resolvePeerRecord(peerName)
-	cl := m.peerClient()
+	mgr := m.mgr
 	return func() tea.Msg {
-		if !ok {
-			return peerUpdateDoneMsg{seq: seq, peerName: peerName, err: fmt.Errorf("peer %q not found", peerName)}
-		}
-		if p.URL == "" {
-			return peerUpdateDoneMsg{seq: seq, peerName: peerName, err: fmt.Errorf("peer %q has no outbound URL", peerName)}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		resp, err := cl.Update(ctx, p, req)
+		resp, err := mgr.PeerUpdate(peerName, req)
 		return peerUpdateDoneMsg{seq: seq, peerName: peerName, resp: resp, err: err}
 	}
 }
 
-var _ sync.Mutex
-
-func (m *Model) stopPeerServer() {
-	m.peerServerMu.Lock()
-	srv := m.peerServer
-	m.peerServer = nil
-	m.peerServerMu.Unlock()
-	if srv != nil {
-		_ = srv.Close()
+// upperFirst capitalises an error message for a card.
+func upperFirst(s string) string {
+	if s == "" {
+		return s
 	}
+	r := []rune(s)
+	r[0] = unicode.ToUpper(r[0])
+	return string(r)
 }
 
 func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
@@ -724,24 +434,22 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 	if len(fields) > 0 {
 		sub = strings.ToLower(fields[0])
 	}
-	if m.localStore() == nil {
-		// Peer records and the peer listener live next to the database, which moves into the
-		// dxh server (docs/server.md §10). A window without an in-process manager can't run them.
-		m.showPeerCardErr(sub, "Peers run in the dxh server, not in this window")
+	if m.mgr == nil {
+		m.showPeerCardErr(sub, "No session owner to run peers")
 		return m, nil
 	}
 
 	switch sub {
 	case "list", "ls":
-		merged := m.mergedPeers()
+		merged := m.peerEntries()
 		var lines []string
-		hubActive := m.remoteAgent != nil && m.remoteAgent.RelayPeerHubActive()
+		rs := m.mgr.RemoteState()
+		hubActive := rs.Running && rs.HubActive
 		if hubActive {
-			liveCount := len(m.liveRelayPeers())
-			lines = append(lines, styleToolOK.Render("●")+" "+styleMuted.Render("Relay hub active: ")+styleText.Render(fmt.Sprintf("%d online peer(s)", liveCount)))
+			lines = append(lines, styleToolOK.Render("●")+" "+styleMuted.Render("Relay hub active: ")+styleText.Render(fmt.Sprintf("%d online peer(s)", len(rs.Peers))))
 		}
-		if m.peerServer != nil {
-			lines = append(lines, styleToolOK.Render("●")+" "+styleMuted.Render("Direct listener active: ")+styleBold.Render(m.peerServer.PeerName())+styleDim.Render(" · ")+styleText.Render(m.peerServer.AdvertisedBaseURL()))
+		if ls := m.mgr.PeerListener(); ls.Running {
+			lines = append(lines, styleToolOK.Render("●")+" "+styleMuted.Render("Direct listener active: ")+styleBold.Render(ls.Name)+styleDim.Render(" · ")+styleText.Render(ls.URL))
 		} else if !hubActive {
 			lines = append(lines, styleDim.Render("○ No relay hub or direct listener · connect /remote <host>:<token> or run /peer listen"))
 		}
@@ -749,23 +457,18 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 			lines = append(lines, styleMuted.Render("No peers available yet · start dxh server with --host-token --peer-hub or use /peer share"))
 		} else {
 			lines = append(lines, "")
-			for _, rp := range merged {
-				p := rp.Record
-				if rp.ViaRelay {
+			for _, p := range merged {
+				if p.ViaRelay {
 					meta := "via relay"
-					if rp.RelayInfo != nil && strings.TrimSpace(rp.RelayInfo.DXHVersion) != "" {
-						meta += " · v" + strings.TrimPrefix(stripTerminalControl(rp.RelayInfo.DXHVersion), "v")
+					if p.Version != "" {
+						meta += " · v" + p.Version
 					}
-					if rp.RelayInfo != nil && len(rp.RelayInfo.Harnesses) > 0 {
-						hs := make([]string, 0, len(rp.RelayInfo.Harnesses))
-						for _, h := range rp.RelayInfo.Harnesses {
-							if s := stripTerminalControl(string(h)); s != "" {
-								hs = append(hs, s)
-							}
+					if len(p.Harnesses) > 0 {
+						hs := make([]string, 0, len(p.Harnesses))
+						for _, h := range p.Harnesses {
+							hs = append(hs, string(h))
 						}
-						if len(hs) > 0 {
-							meta += " · " + strings.Join(hs, ",")
-						}
+						meta += " · " + strings.Join(hs, ",")
 					}
 					lines = append(lines, styleToolOK.Render("●")+" "+styleBrand.Render("@"+p.Name)+"  "+styleMuted.Render(meta))
 					continue
@@ -775,8 +478,8 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 					addr = "inbound-only"
 				}
 				meta := ""
-				if rp.StorageName != "" && !strings.EqualFold(rp.StorageName, p.Name) {
-					meta += " · direct (saved as @" + stripTerminalControl(rp.StorageName) + ")"
+				if p.StorageName != "" && !strings.EqualFold(p.StorageName, p.Name) {
+					meta += " · direct (saved as @" + stripTerminalControl(p.StorageName) + ")"
 				}
 				if !p.LastSeenAt.IsZero() {
 					if age := relativeAge(p.LastSeenAt); age != "" {
@@ -796,12 +499,10 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 
 	case "listen":
 		if len(fields) > 1 && strings.EqualFold(fields[1], "off") {
-			if !m.hasExclusiveLock {
-				m.showPeerCardErr("listen", "Cannot stop peer listener: another dxh instance holds the database lock")
+			if err := m.mgr.PeerStopListen(); err != nil {
+				m.showPeerCardErr("listen", upperFirst(err.Error()))
 				return m, nil
 			}
-			m.stopPeerServer()
-			_ = m.mgr.SaveSetting(settingPeerListenEnabled, "0")
 			m.showPeerCard("listen", []string{styleDim.Render("○ Peer listener stopped (auto-start disabled)")})
 			return m, nil
 		}
@@ -809,29 +510,22 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		if len(fields) > 1 {
 			addr = fields[1]
 		}
-		srv, err := m.ensurePeerServer(addr)
+		ls, err := m.mgr.PeerListen(addr)
 		if err != nil {
-			m.showPeerCardErr("listen", err.Error())
+			m.showPeerCardErr("listen", upperFirst(err.Error()))
 			return m, nil
 		}
-		_ = m.mgr.SaveSetting(settingPeerListenEnabled, "1")
 		m.showPeerCard("listen", []string{
-			styleToolOK.Render("●") + " " + styleText.Render("Peer listener active: ") + styleBold.Render(srv.PeerName()),
-			styleMuted.Render("URL: ") + styleText.Render(srv.AdvertisedBaseURL()),
+			styleToolOK.Render("●") + " " + styleText.Render("Peer listener active: ") + styleBold.Render(ls.Name),
+			styleMuted.Render("URL: ") + styleText.Render(ls.URL),
 			styleDim.Render("Auto-start enabled · run /peer share to mint a 10m one-time invite"),
 		})
 		return m, nil
 
 	case "share":
-		srv, err := m.ensurePeerServer("")
+		uri, _, err := m.mgr.PeerInvite()
 		if err != nil {
-			m.showPeerCardErr("share", err.Error())
-			return m, nil
-		}
-		_ = m.mgr.SaveSetting(settingPeerListenEnabled, "1")
-		uri, _, err := srv.MintInvite(peer.DefaultInviteTTL)
-		if err != nil {
-			m.showPeerCardErr("share", err.Error())
+			m.showPeerCardErr("share", upperFirst(err.Error()))
 			return m, nil
 		}
 		copied := ""
@@ -926,18 +620,18 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		if entry, found := m.resolvePeerEntry(name); found {
 			if entry.ViaRelay {
 				// Avoid silently deleting a shadowed direct SQLite row when the user named the live relay peer.
-				if _, err := m.localStore().GetPeerByName(entry.Record.Name); err == nil {
-					m.showPeerCardErr("remove", fmt.Sprintf("@%s is a live relay peer; to delete the saved direct pairing instead, run /peer remove %s-direct", entry.Record.Name, entry.Record.Name))
+				if entry.ShadowsDirect {
+					m.showPeerCardErr("remove", fmt.Sprintf("@%s is a live relay peer; to delete the saved direct pairing instead, run /peer remove %s-direct", entry.Name, entry.Name))
 					return m, nil
 				}
-				m.showPeerCardErr("remove", fmt.Sprintf("@%s is a live relay peer (not stored locally) — it disappears automatically when it disconnects from the relay", entry.Record.Name))
+				m.showPeerCardErr("remove", fmt.Sprintf("@%s is a live relay peer (not stored locally) — it disappears automatically when it disconnects from the relay", entry.Name))
 				return m, nil
 			}
 			if entry.StorageName != "" {
 				name = entry.StorageName
 			}
 		}
-		ok, err := m.localStore().DeletePeerByName(name)
+		ok, err := m.mgr.PeerDelete(name)
 		if err != nil {
 			m.showPeerCardErr("remove", err.Error())
 			return m, nil
@@ -957,105 +651,45 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) pairPeerCmd(seq int, inv peer.InviteURI) tea.Cmd {
-	st := m.localStore()
-	srv := m.peerServer
+	mgr := m.mgr
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-
-		callerName := ""
-		if srv != nil {
-			callerName = srv.PeerName()
-		} else if saved, err := st.GetSetting("peer_name"); err == nil && peer.ValidPeerName(saved) {
-			callerName = saved
-		} else {
-			h, _ := os.Hostname()
-			callerName = peer.SanitizePeerName(h)
-		}
-
-		req := peer.PairRequest{
-			CallerName:    callerName,
-			CallerVersion: core.Version,
-		}
-		var localInboundHash string
-		if srv != nil {
-			if tok, err := core.RandomToken(32); err == nil {
-				req.CallerURL = srv.AdvertisedBaseURL()
-				req.CallerToken = tok
-				localInboundHash = peer.TokenHash(tok)
-			}
-		}
-
-		cl := peer.NewClient()
-		resp, err := cl.Pair(ctx, inv, req)
+		res, err := mgr.PeerPair(inv)
 		if err != nil {
-			return peerPairDoneMsg{seq: seq, err: err}
-		}
-
-		peerID, err := peer.NewPeerID()
-		if err != nil {
-			return peerPairDoneMsg{seq: seq, err: err}
-		}
-		rec := store.PeerRecord{
-			ID:               peerID,
-			Name:             inv.Name,
-			URL:              inv.URL,
-			OutboundToken:    resp.IssuedToken,
-			InboundTokenHash: localInboundHash,
-			LastSeenAt:       time.Now(),
-			CreatedAt:        time.Now(),
-		}
-		if err := st.CreatePeer(rec); err != nil {
 			return peerPairDoneMsg{seq: seq, err: err}
 		}
 		return peerPairDoneMsg{
 			seq:          seq,
-			peerName:     rec.Name,
-			peerURL:      rec.URL,
-			mutualPaired: resp.MutualPaired,
-			dxhVersion:   resp.DXHVersion,
+			peerName:     res.PeerName,
+			peerURL:      res.PeerURL,
+			mutualPaired: res.MutualPaired,
+			dxhVersion:   res.DXHVersion,
 		}
 	}
 }
 
 func (m *Model) pingPeersCmd(seq int, targetName string) tea.Cmd {
-	st := m.localStore()
-	cl := m.peerClient()
-	var targets []store.PeerRecord
-	var notFoundErr error
-	if targetName != "" {
-		p, ok := m.resolvePeerRecord(targetName)
-		if !ok {
-			notFoundErr = fmt.Errorf("peer %q not found", targetName)
-		} else {
-			targets = append(targets, p)
-		}
-	} else {
-		for _, rp := range m.mergedPeers() {
-			targets = append(targets, rp.Record)
-		}
-	}
+	mgr := m.mgr
 	return func() tea.Msg {
-		if notFoundErr != nil {
-			return peerPingDoneMsg{seq: seq, err: notFoundErr}
+		results, err := mgr.PeerPing(targetName)
+		if err != nil {
+			return peerPingDoneMsg{seq: seq, err: err}
 		}
-		if len(targets) == 0 {
+		if len(results) == 0 {
 			return peerPingDoneMsg{seq: seq, summary: "No peers available to ping"}
 		}
-		results := peer.PingPeerList(st, targets, cl)
 		parts := make([]string, len(results))
 		for i, r := range results {
 			via := ""
-			if peer.IsRelayPeerURL(r.Peer.URL) {
+			if r.ViaRelay {
 				via = " via relay"
 			}
 			switch {
-			case r.InboundOnly():
-				parts[i] = "@" + r.Peer.Name + " (inbound-only)"
-			case r.Err != nil:
-				parts[i] = fmt.Sprintf("✗ @%s%s (%v)", r.Peer.Name, via, r.Err)
+			case r.InboundOnly:
+				parts[i] = "@" + r.Name + " (inbound-only)"
+			case r.Err != "":
+				parts[i] = fmt.Sprintf("✗ @%s%s (%s)", r.Name, via, r.Err)
 			default:
-				parts[i] = fmt.Sprintf("✓ @%s v%s%s (%v)", r.Peer.Name, r.Version, via, r.Latency)
+				parts[i] = fmt.Sprintf("✓ @%s v%s%s (%v)", r.Name, r.Version, via, r.Latency)
 			}
 		}
 		return peerPingDoneMsg{seq: seq, summary: strings.Join(parts, " · "), lines: parts}
@@ -1063,43 +697,22 @@ func (m *Model) pingPeersCmd(seq int, targetName string) tea.Cmd {
 }
 
 func (m *Model) listPeerTasksCmd(seq int, peerName string) tea.Cmd {
-	p, ok := m.resolvePeerRecord(peerName)
-	cl := m.peerClient()
+	mgr := m.mgr
 	return func() tea.Msg {
-		if !ok {
-			return peerTasksDoneMsg{seq: seq, peerName: peerName, err: fmt.Errorf("peer %q not found", peerName)}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		resp, err := cl.ListTasks(ctx, p)
+		tasks, err := mgr.PeerTasks(peerName)
 		if err != nil {
 			return peerTasksDoneMsg{seq: seq, peerName: peerName, err: err}
 		}
-		return peerTasksDoneMsg{seq: seq, peerName: peerName, tasks: resp.Tasks}
+		return peerTasksDoneMsg{seq: seq, peerName: peerName, tasks: tasks}
 	}
 }
 
-func (m *Model) remoteForkCmd(peerName, sourceTaskID string, sourceSession *discover.Session, cwd, name string, harness core.Harness, model, effort string, perm core.PermissionMode, carryContext bool, prompt, destMode, destPath string) tea.Cmd {
-	p, ok := m.resolvePeerRecord(peerName)
-	if !ok {
-		return func() tea.Msg {
-			return remoteForkDoneMsg{peerName: peerName, err: fmt.Errorf("peer %q not found — connect both hosts to the same dxh server (--host-token) or register with /peer add", peerName)}
-		}
-	}
-	return m.remoteForkPinnedCmd(p, m.activeRelayDialer(), sourceTaskID, sourceSession, cwd, name, harness, model, effort, perm, carryContext, prompt, destMode, destPath)
-}
-
-func (m *Model) remoteForkPinnedCmd(p store.PeerRecord, dialer peer.RelayDialFunc, sourceTaskID string, sourceSession *discover.Session, cwd, name string, harness core.Harness, model, effort string, perm core.PermissionMode, carryContext bool, prompt, destMode, destPath string) tea.Cmd {
-	mgr := m.localManager()
-	cl := peer.NewClientWithRelayDialer(dialer)
+// remoteForkCmd forks a session to a peer. target is a name typed in /fork @name, or the peer
+// picked in the /fork modal (pinned, so the fork never lands on a peer that took its name since).
+func (m *Model) remoteForkCmd(target backend.PeerRef, sourceTaskID string, sourceSession *discover.Session, cwd, name string, harness core.Harness, model, effort string, perm core.PermissionMode, carryContext bool, prompt, destMode, destPath string) tea.Cmd {
+	mgr := m.mgr
 	return func() tea.Msg {
-		if mgr == nil {
-			return remoteForkDoneMsg{peerName: p.Name, err: fmt.Errorf("forking to a peer runs in the dxh server, not in this window")}
-		}
-		// Room for the peer's catch-up fetch (up to a minute) plus the upload.
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-		defer cancel()
-		resp, err := peer.ForkToPeerWithClient(ctx, mgr, cl, p, manager.ForkRequest{
+		resp, err := mgr.PeerFork(target, manager.ForkRequest{
 			SourceTaskID:   sourceTaskID,
 			SourceSession:  sourceSession,
 			Cwd:            cwd,
@@ -1112,37 +725,19 @@ func (m *Model) remoteForkPinnedCmd(p store.PeerRecord, dialer peer.RelayDialFun
 			Prompt:         prompt,
 		}, destMode, destPath)
 		if err != nil {
-			return remoteForkDoneMsg{peerName: p.Name, err: err}
+			return remoteForkDoneMsg{peerName: target.Name, err: err}
 		}
-		return remoteForkDoneMsg{peerName: p.Name, resp: resp}
+		return remoteForkDoneMsg{peerName: target.Name, resp: resp}
 	}
 }
 
 func (m *Model) remotePullCmd(peerName, remoteTaskID, localRepoDir string) tea.Cmd {
-	p, ok := m.resolvePeerRecord(peerName)
-	cl := m.peerClient()
+	mgr := m.mgr
 	return func() tea.Msg {
-		if !ok {
-			return remotePullDoneMsg{peerName: peerName, err: fmt.Errorf("peer %q not found", peerName)}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		bundlePath, _, hasChanges, err := cl.ExportDelta(ctx, p, remoteTaskID, "")
+		branch, hasChanges, err := mgr.PeerPull(peerName, remoteTaskID, localRepoDir)
 		if err != nil {
 			return remotePullDoneMsg{peerName: peerName, err: err}
 		}
-		if !hasChanges || bundlePath == "" {
-			return remotePullDoneMsg{peerName: peerName, hasChanges: false}
-		}
-		defer os.Remove(bundlePath)
-		branch, err := peer.FetchDeltaBundle(ctx, localRepoDir, bundlePath, peerName, remoteTaskID)
-		if err != nil {
-			return remotePullDoneMsg{peerName: peerName, err: err}
-		}
-		return remotePullDoneMsg{
-			peerName:    peerName,
-			localBranch: branch,
-			hasChanges:  true,
-		}
+		return remotePullDoneMsg{peerName: peerName, localBranch: branch, hasChanges: hasChanges}
 	}
 }

@@ -36,7 +36,7 @@ func TestShellBangCommandFlowAndDismiss(t *testing.T) {
 		t.Fatalf("create task: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	defer m.Close()
 	m.width = 110
 	m.height = 36
@@ -185,7 +185,7 @@ func TestOptionCharsInsertNormallyMidTypingAndStaleRefreshIgnored(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 	m.inputRunes = []rune("Stra")

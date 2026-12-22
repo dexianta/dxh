@@ -976,6 +976,17 @@ func (m *Manager) SubscribeUpdates() (<-chan Update, func()) {
 	return ch, unsub
 }
 
+// Update kinds for state the host keeps beside the manager (internal/host). Only windows act on
+// them; they change no session.
+const (
+	UpdateRemote = "remote" // the phone link's state
+	UpdatePeers  = "peers"  // the peer list or the peer listener
+)
+
+// Notify tells every update listener that something changed, for state the manager doesn't own
+// itself (the host's phone link and peer connections).
+func (m *Manager) Notify(taskID, kind string) { m.notify(taskID, kind) }
+
 func (m *Manager) notify(taskID, kind string) {
 	u := Update{TaskID: taskID, Kind: kind}
 	select {

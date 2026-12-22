@@ -65,7 +65,7 @@ func TestIdleQuestionAttentionIsStableAcrossRefreshes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 
 	root, cwd := t.TempDir(), t.TempDir()
 	writeIdleQuestionTranscript(t, root, "imported", cwd)
@@ -145,7 +145,7 @@ func TestListedApprovalStaysInNeedsYouAcrossRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 
 	tr := filepath.Join(t.TempDir(), "transcript.jsonl")
 	body := `{"type":"USER_INPUT","status":"DONE","content":"deploy it"}` + "\n" +

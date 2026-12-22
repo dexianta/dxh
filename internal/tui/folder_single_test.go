@@ -26,7 +26,7 @@ func TestCatalogFolderBarReachableWithOneFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width, m.height = 120, 28
 	now := time.Now()
 	m.Update(discoverDoneMsg{res: discover.Result{Sessions: []discover.Session{

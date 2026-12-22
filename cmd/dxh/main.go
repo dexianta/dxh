@@ -413,7 +413,13 @@ func runTUI(args []string) error {
 		return errors.New(formatAlreadyRunningMessage(dbPath, lockOwner))
 	}
 
-	h, err := host.Open(host.Options{DBPath: dbPath, Isolated: isolatedInstance})
+	h, err := host.Open(host.Options{
+		DBPath:   dbPath,
+		Isolated: isolatedInstance,
+		OwnsLock: confirmedLock,
+		Scoped:   opts.scopeDir != "",
+		Update:   hostUpdate,
+	})
 	if err != nil {
 		releaseLock()
 		return err
@@ -443,14 +449,18 @@ func runTUI(args []string) error {
 		// process that owns the database may (see host.StartOwnerWork).
 		h.StartOwnerWork()
 	}
-	model = tui.NewModel(mgr)
+	// The peer listener and the phone link come back as they were (only for the confirmed owner).
+	phoneResumed := h.StartNetwork()
+	model = tui.NewModel(h.Backend())
 	if opts.scopeDir != "" {
 		model.SetScopeDir(opts.scopeDir)
 	}
-	model.SetExclusiveLock(confirmedLock)
 	model.SeedPixel(uint32(time.Now().UnixNano())) // each launch's /pixel scenes differ in small details
 	if bridgeNotice != "" {
 		model.SetStartupNotice(bridgeNotice)
+	}
+	if phoneResumed {
+		model.NoteRemoteResumed()
 	}
 	model.SetUpdateRunner(runTUIUpdate)
 	if home, err := os.UserHomeDir(); err == nil {

@@ -92,18 +92,18 @@ func (c *Client) call(ctx context.Context, method string, args []any, results ..
 	return fromWireError(res.Err)
 }
 
-// NewLoopback returns a Backend that runs every call against mgr, but only after encoding the
+// NewLoopback returns a Backend that runs every call against b, but only after encoding the
 // call and its results as JSON, exactly as they would cross the server's socket. Running the TUI
 // on it shows that nothing the window relies on is lost on the wire, before any socket exists.
 //
-// Updates are passed through from mgr unchanged; the update stream gets its own wire form with
+// Updates are passed through from b unchanged; the update stream gets its own wire form with
 // the window's mirror.
-func NewLoopback(mgr *manager.Manager) *Client {
-	return &Client{
-		t:       loopback{d: NewDispatcher(mgr)},
-		updates: mgr.Updates(),
-		local:   mgr,
+func NewLoopback(b Backend) *Client {
+	c := &Client{t: loopback{d: NewDispatcher(b)}, updates: b.Updates()}
+	if lo, ok := b.(LocalOwner); ok {
+		c.local = lo.LocalManager()
 	}
+	return c
 }
 
 type loopback struct{ d *Dispatcher }

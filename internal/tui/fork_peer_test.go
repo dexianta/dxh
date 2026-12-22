@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/host"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
 	"github.com/dexianta/dxh/internal/store"
@@ -123,45 +124,45 @@ func TestPeerCommandRequiresConfirmedLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := NewModel(mgr)
-	defer m.Close()
+	listening := func(m *Model) bool { return m.mgr.PeerListener().Running }
 
 	// Without confirmed exclusive lock, /peer share must refuse to open a listener.
-	m.SetExclusiveLock(false)
-	_, _ = m.handlePeerCommand("share")
-	if m.peerServer != nil {
+	noLock := newTestModelWith(mgr, host.WrapOptions{})
+	_, _ = noLock.handlePeerCommand("share")
+	if listening(noLock) {
 		t.Fatalf("expected peer listener refused without confirmed exclusive lock")
 	}
 
 	// With confirmed exclusive lock, /peer share starts dedicated listener & persists auto-start.
-	m.SetExclusiveLock(true)
+	m := newTestModel(mgr)
 	_, _ = m.handlePeerCommand("share")
-	if m.peerServer == nil {
+	if !listening(m) {
 		t.Fatalf("expected peer listener started when exclusive lock is confirmed")
 	}
-	m.Close()
+	testLocal(m).StopNetwork()
 
-	// Fresh Model with confirmed lock auto-resumes listener; unconfirmed lock does NOT.
-	m2 := NewModel(mgr)
-	m2.SetExclusiveLock(false)
-	if m2.peerServer != nil {
+	// The next owner with confirmed lock auto-resumes the listener; an unconfirmed one does NOT.
+	m2NoLock := newTestModelWith(mgr, host.WrapOptions{})
+	testLocal(m2NoLock).Autostart(false)
+	if listening(m2NoLock) {
 		t.Fatalf("expected unconfirmed lock NOT to auto-start peer listener")
 	}
-	m2.SetExclusiveLock(true)
-	if m2.peerServer == nil {
+	m2 := newTestModel(mgr)
+	testLocal(m2).Autostart(false)
+	if !listening(m2) {
 		t.Fatalf("expected confirmed lock to auto-resume sticky peer listener")
 	}
 	_, _ = m2.handlePeerCommand("listen off")
-	if m2.peerServer != nil {
+	if listening(m2) {
 		t.Fatalf("expected /peer listen off to stop listener")
 	}
-	m2.Close()
+	testLocal(m2).StopNetwork()
 
-	// After listen off, fresh Model must NOT auto-start.
-	m3 := NewModel(mgr)
-	defer m3.Close()
-	m3.SetExclusiveLock(true)
-	if m3.peerServer != nil {
+	// After listen off, the next owner must NOT auto-start.
+	m3 := newTestModel(mgr)
+	defer testLocal(m3).StopNetwork()
+	testLocal(m3).Autostart(false)
+	if listening(m3) {
 		t.Fatalf("expected peer listener NOT to auto-start after /peer listen off")
 	}
 }
@@ -184,7 +185,7 @@ func TestSlashArgDropdown_PeerAutocomplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	defer m.Close()
 
 	// 1. "/fork " puts registered @peer right at the top of suggestions.
@@ -287,7 +288,7 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := NewModel(localMgr)
+	m := newTestModel(localMgr)
 	defer m.Close()
 	m.width = 120
 	m.height = 30
@@ -350,7 +351,7 @@ func TestPeerAndBtwCardsRenderBelowInputAndPushUp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	defer m.Close()
 	m.width = 100
 	m.height = 28

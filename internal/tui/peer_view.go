@@ -16,7 +16,7 @@ import (
 type peerStreamConnectedMsg struct {
 	seq      int
 	peerName string
-	stream   *peer.StreamClient
+	viewID   string
 	err      error
 }
 
@@ -57,37 +57,32 @@ func (m *Model) enterPeerView(peerName, taskID string) tea.Cmd {
 	m.scrollFromBottom = 0
 	m.mode = modePeerView
 
-	p, ok := m.resolvePeerRecord(peerName)
-	cl := m.peerClient()
+	mgr := m.mgr
 	return func() tea.Msg {
-		if !ok {
-			return peerStreamConnectedMsg{seq: seq, peerName: peerName, err: fmt.Errorf("peer %q not found", peerName)}
-		}
-		if p.URL == "" {
-			return peerStreamConnectedMsg{seq: seq, peerName: peerName, err: fmt.Errorf("peer %q has no outbound URL", peerName)}
-		}
-		sc, err := cl.DialStream(context.Background(), p, taskID)
-		return peerStreamConnectedMsg{seq: seq, peerName: peerName, stream: sc, err: err}
+		id, err := mgr.PeerViewOpen(peerName, taskID)
+		return peerStreamConnectedMsg{seq: seq, peerName: peerName, viewID: id, err: err}
 	}
 }
 
-func waitPeerStreamFrameCmd(seq int, sc *peer.StreamClient) tea.Cmd {
+func (m *Model) waitPeerStreamFrameCmd(seq int, viewID string) tea.Cmd {
+	mgr := m.mgr
 	return func() tea.Msg {
-		frame, ok := <-sc.Frames()
-		if !ok {
-			return peerStreamFrameMsg{seq: seq, closed: true, err: sc.Err()}
+		frame, closed, err := mgr.PeerViewNext(context.Background(), viewID)
+		if closed || err != nil {
+			return peerStreamFrameMsg{seq: seq, closed: true, err: err}
 		}
 		return peerStreamFrameMsg{seq: seq, frame: frame}
 	}
 }
 
 func (m *Model) sendPeerActionCmd(act peer.StreamAction) tea.Cmd {
-	sc := m.peerStream
-	if sc == nil {
+	id := m.peerViewID
+	if id == "" {
 		return nil
 	}
+	mgr := m.mgr
 	return func() tea.Msg {
-		if err := sc.Send(act); err != nil {
+		if err := mgr.PeerViewSend(id, act); err != nil {
 			return peerStreamActionErrMsg{err: err}
 		}
 		return nil
@@ -95,9 +90,9 @@ func (m *Model) sendPeerActionCmd(act peer.StreamAction) tea.Cmd {
 }
 
 func (m *Model) closePeerStream() {
-	if m.peerStream != nil {
-		_ = m.peerStream.Close()
-		m.peerStream = nil
+	if m.peerViewID != "" {
+		m.mgr.PeerViewClose(m.peerViewID)
+		m.peerViewID = ""
 	}
 }
 
@@ -129,8 +124,8 @@ func (m *Model) exitPeerView(toast string) {
 
 func (m *Model) handlePeerStreamConnected(msg peerStreamConnectedMsg) (tea.Model, tea.Cmd) {
 	if msg.seq != m.peerStreamSeq || m.mode != modePeerView {
-		if msg.stream != nil {
-			_ = msg.stream.Close()
+		if msg.viewID != "" {
+			m.mgr.PeerViewClose(msg.viewID)
 		}
 		return m, nil
 	}
@@ -140,8 +135,8 @@ func (m *Model) handlePeerStreamConnected(msg peerStreamConnectedMsg) (tea.Model
 		m.setErrorToast(fmt.Sprintf("Peer view (@%s) error: %v", msg.peerName, msg.err))
 		return m, nil
 	}
-	m.peerStream = msg.stream
-	return m, waitPeerStreamFrameCmd(msg.seq, msg.stream)
+	m.peerViewID = msg.viewID
+	return m, m.waitPeerStreamFrameCmd(msg.seq, msg.viewID)
 }
 
 func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cmd) {
@@ -174,8 +169,8 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 			m.setToast(fmt.Sprintf("⑂ @%s: %s", m.peerViewPeer, msg.frame.Message))
 		}
 	}
-	if m.peerStream != nil {
-		return m, waitPeerStreamFrameCmd(msg.seq, m.peerStream)
+	if m.peerViewID != "" {
+		return m, m.waitPeerStreamFrameCmd(msg.seq, m.peerViewID)
 	}
 	return m, nil
 }

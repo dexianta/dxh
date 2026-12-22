@@ -53,7 +53,7 @@ func newPixelTestModel(t *testing.T) (*Model, core.Task) {
 		t.Fatalf("manager.New: %v", err)
 	}
 	t.Cleanup(func() { mgr.Close() })
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 	m.now = now
@@ -235,7 +235,7 @@ func TestSlashTabShowsDetailedInfoAndSubcommands(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})

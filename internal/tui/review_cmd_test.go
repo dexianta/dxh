@@ -141,7 +141,7 @@ func TestReviewSlashCommandSpawnsOneSubagentPerInstalledHarness(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	defer m.Close()
 	m.activeTaskID = parent.ID
 	m.mode = modeChat

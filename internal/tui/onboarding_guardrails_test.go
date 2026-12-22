@@ -28,7 +28,7 @@ func guardrailModel(t *testing.T) (*Model, *manager.Manager) {
 	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
 		return &stubAdapter{h: h, events: make(chan core.Event, 8)}, nil
 	})
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	return m, mgr
 }

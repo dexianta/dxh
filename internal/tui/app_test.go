@@ -18,6 +18,7 @@ import (
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/host"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -91,7 +92,7 @@ func TestTUIStartupCatalogAndShortcuts(t *testing.T) {
 	}
 
 	// Startup opens straight into Catalog and triggers background scan.
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	if m.mode != modeCatalog || !m.catalogLoading {
 		t.Fatalf("expected startup modeCatalog+loading, got mode=%v loading=%v", m.mode, m.catalogLoading)
 	}
@@ -360,7 +361,7 @@ func TestTUILayoutInvariantsAndVisualFrames(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.activeTaskID = t1.ID
 
 	// Verify progressive scan banner renders cleanly while agy/codex are still loading after claude finishes.
@@ -479,7 +480,7 @@ func TestCatalogUsesManagedSessionActivity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
-	model := NewModel(mgr)
+	model := newTestModel(mgr)
 	cwd := t.TempDir()
 	completed := discover.Session{Harness: core.HarnessClaude, SessionID: "completed", Title: "Finished session", Cwd: cwd, UpdatedAt: time.Now()}
 	task, err := mgr.ImportSession(context.Background(), completed, "")
@@ -519,7 +520,7 @@ func TestCatalogShowsPromptsInUnselectedRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	cwd := t.TempDir()
 	m.catalogFolder = cwd
 	m.catalogFolderChosen = true
@@ -582,7 +583,7 @@ func TestCatalogFolderTabsInboxAndPeekPane(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 160
 	m.height = 34
 
@@ -856,7 +857,7 @@ func TestCatalogParkedShelfPeekAndInlineDelegate(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 140
 	m.height = 30
 	m.catalogFolder = catalogTabNotes
@@ -948,7 +949,7 @@ func TestChatSubagentsBelowComposer(t *testing.T) {
 		t.Fatalf("expected subagents NOT rendered inside scrollable timeline:\n%s", timelinePlain)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 
@@ -1119,7 +1120,7 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 	m.width = 140
@@ -1396,7 +1397,7 @@ func TestCatalogFolderPickerLeftRightMode(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 120
 	m.height = 28
 
@@ -1540,7 +1541,7 @@ func TestBelowComposerDrawersUpExitsBackUp(t *testing.T) {
 		t.Fatalf("QuickPark 2: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	// agy confirmed its model list for this account (otherwise the first choice is "chosen by
 	// agy", which has no effort row to move to).
 	agyModels := discover.DefaultProviderModels(core.HarnessAgy)
@@ -1655,7 +1656,7 @@ func TestGitStatusUnreadFloatCopyAndFind(t *testing.T) {
 	_ = t2
 	now := time.Now()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = t1.ID
 	m.width = 140
@@ -1735,7 +1736,7 @@ func TestGitStatusUnreadFloatCopyAndFind(t *testing.T) {
 		t.Fatalf("manager.New 2: %v", err)
 	}
 	defer mgr2.Close()
-	m.mgr = mgr2
+	m.mgr = host.Wrap(mgr2, host.WrapOptions{})
 	m.openFindDrawer("alpha")
 	if m.mode != modeFind || m.findTotalMatches != 2 {
 		t.Fatalf("expected modeFind with 2 matches for 'alpha', got mode=%v matches=%d", m.mode, m.findTotalMatches)
@@ -1822,7 +1823,7 @@ func TestBrandHeaderAndInteractiveQuestionDrawer(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 
 	// 1. Catalog header renders distinct "❯ DXH v<version>" brand mark.
@@ -1964,7 +1965,7 @@ func TestLinkHoverPointerAndNativeMouseRestore(t *testing.T) {
 	}
 	defer mgr2.Close()
 
-	m := NewModel(mgr2)
+	m := newTestModel(mgr2)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
@@ -2117,7 +2118,7 @@ func TestTimelineEmptyAssistantSuppressionAndRelativeTimestamps(t *testing.T) {
 	liveSnap, _ := mgr.Snapshot(liveTask.ID)
 	msgTS := liveSnap.Timeline[0].Timestamp
 
-	lm := NewModel(mgr)
+	lm := newTestModel(mgr)
 	lm.mode = modeChat
 	lm.setActiveTask(liveTask.ID)
 	lm.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
@@ -2198,7 +2199,7 @@ func TestCatalogFolderPinningPreventsTabJumping(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	now := time.Now()
 	m.Update(discoverDoneMsg{res: discover.Result{
 		Sessions: []discover.Session{
@@ -2280,7 +2281,7 @@ func TestCatalogFolderBarTypeToFilter(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	now := time.Now()
 	m.Update(discoverDoneMsg{res: discover.Result{
 		Sessions: []discover.Session{
@@ -2381,7 +2382,7 @@ func TestBtwSideQuestionNonBlockingEphemeralDrawer(t *testing.T) {
 		t.Fatalf("SendPrompt: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
@@ -2493,7 +2494,7 @@ func TestFolderBarCreateNewFolderAndStartSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 120
 	m.height = 28
 	m.mode = modeCatalog
@@ -2605,7 +2606,7 @@ func TestUsagePanelFooterPillAndPersistence(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 120
 	m.height = 30
 	m.lastUsageRefresh = now // avoid spawning live refresh in deterministic unit test
@@ -2678,7 +2679,7 @@ func TestCatalogHidesSessionsOlderThan3DaysWithLoadMore(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 130
 	m.height = 28
 	m.mode = modeCatalog
@@ -2802,7 +2803,7 @@ func TestFloatingTipCardBelowRightWindow(t *testing.T) {
 		t.Fatalf("SaveNote: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 140
 	m.height = 30
 	m.mode = modeChat
@@ -2889,7 +2890,7 @@ func TestInlinePermissionsPanelAndFooterBadge(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 120
 	m.height = 28
 	m.mode = modeChat
@@ -3016,7 +3017,7 @@ func TestCoreDailyDriverFeatures(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 124
 	m.height = 28
 	m.mode = modeChat
@@ -3193,7 +3194,7 @@ func TestRunningTaskElapsedTimeDisplay(t *testing.T) {
 		t.Fatalf("New manager: %v", err)
 	}
 	defer mgr.Close()
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 120
 	m.height = 30
 
@@ -3245,7 +3246,7 @@ func TestPeekPaneDoesNotShowPreviousTurnAnswerBelowNewPrompt(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	now := time.Now()
 	// Stale cache from turn N-1 must NOT bleed onto turn N's new in-memory prompt!
 	m.peekCache["agy:s1"] = discover.PeekData{
@@ -3302,7 +3303,7 @@ func TestLongNoteLeftReviewCard(t *testing.T) {
 		t.Fatalf("SaveNote short: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 140
 	m.height = 30
 	m.mode = modeChat
@@ -3533,7 +3534,7 @@ func TestTimelineFullTurnBracketScope(t *testing.T) {
 	if err := mgr.SendPrompt(task.ID, "Can we draw a bracket around each turn?"); err != nil {
 		t.Fatalf("SendPrompt: %v", err)
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(task.ID)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
@@ -3558,7 +3559,7 @@ func TestChatFooterMergedHarnessModelEffort(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 
 	// 1. Claude session puts harness pill on the left next to session name & folder,
 	// and keeps model (default effort) on the right without duplicating harness.
@@ -3669,7 +3670,7 @@ func TestChatScrollUpPinsViewportAndShowsNewContentHint(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 100
 	m.height = 22
 	m.mode = modeChat
@@ -3757,7 +3758,7 @@ func TestChatScrollPositionPersistsAcrossSessionSwitches(t *testing.T) {
 		t.Fatalf("CreateTask B: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 100
 	m.height = 22
 	m.mode = modeChat

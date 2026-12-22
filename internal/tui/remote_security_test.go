@@ -22,7 +22,7 @@ func newRemoteSecTestModel(t *testing.T) *Model {
 		t.Fatalf("new manager: %v", err)
 	}
 	t.Cleanup(func() { mgr.Close() })
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	t.Cleanup(m.Close)
 	m.width = 120
 	m.height = 42
@@ -113,7 +113,7 @@ func TestSavedPlainHTTPRelayIsGrandfathered(t *testing.T) {
 	if err := mgr.SetRemoteConfig("http://192.168.1.20:8787", "code"); err != nil {
 		t.Fatal(err)
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	if !m.remoteRelayInsecureOK("http://192.168.1.20:8787") {
 		t.Fatalf("a relay saved before the upgrade must keep working")
 	}
@@ -122,7 +122,7 @@ func TestSavedPlainHTTPRelayIsGrandfathered(t *testing.T) {
 	if err := mgr.SetRemoteConfig("http://192.168.1.30:8787", "code"); err != nil {
 		t.Fatal(err)
 	}
-	if m2 := NewModel(mgr); m2.remoteRelayInsecureOK("http://192.168.1.30:8787") {
+	if m2 := newTestModel(mgr); m2.remoteRelayInsecureOK("http://192.168.1.30:8787") {
 		t.Fatalf("relays saved after the upgrade must still need the insecure keyword")
 	}
 }

@@ -979,6 +979,9 @@ func (a *Agent) updateLoop() {
 			}
 			return
 		case u := <-ch:
+			if u.Kind == manager.UpdateRemote || u.Kind == manager.UpdatePeers {
+				continue // the host's own state; no session changed
+			}
 			if u.TaskID == "" || u.Kind == "tasks" || u.Kind == "parked" {
 				dirtyAll = true
 			} else {

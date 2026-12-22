@@ -51,7 +51,7 @@ func TestSessionsBadgeCountsNotes(t *testing.T) {
 	if _, err := mgr.SaveNote(task.ID, "remember this"); err != nil {
 		t.Fatalf("SaveNote: %v", err)
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(task.ID)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})

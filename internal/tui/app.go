@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -26,7 +25,6 @@ import (
 	"github.com/dexianta/dxh/internal/peer"
 	"github.com/dexianta/dxh/internal/pixel"
 	"github.com/dexianta/dxh/internal/remote"
-	"github.com/dexianta/dxh/internal/store"
 )
 
 type viewMode int
@@ -440,25 +438,17 @@ type Model struct {
 	newForkPreflight    *manager.ForkPreflight
 	newForkPreflightSeq int
 	newPeerNames        []string                  // ["local", "mini", ...] populated when opening /fork modal
-	newPeerRecords      []store.PeerRecord        // parallel to newPeerNames (pinned at modal open so submit never diverts)
-	newPeerDialer       peer.RelayDialFunc        // pinned relay dialer captured when opening /fork modal
+	newPeerRecords      []backend.PeerEntry       // parallel to newPeerNames (pinned at modal open so submit never diverts)
 	newPeerIdx          int                       // 0 = local, >0 = remote peer
 	newPeerResolve      *peer.ResolveRepoResponse // populated async when targeting a remote peer
 	newPeerDestIdx      int                       // index into peerDestOptions(): default first, new_dir last
 	newPeerDestPath     []rune                    // editable path when new_dir is selected
 	newForkSubmitting   bool                      // guards against double-Enter duplicate forks
 
-	// Dedicated peer-to-peer HTTP listener (decoupled from /remote-control)
-	peerServerMu      sync.Mutex
-	peerServer        *peer.Server
-	relayPeerServer   *peer.Server
-	hasExclusiveLock  bool
-	cachedPeers       []cachedPeer
-	peerReloadMu      sync.Mutex
-	pendingPeerReload *peerReloadIntent
+	cachedPeers []cachedPeer // the peer list, for the slash-command dropdown
 
 	// Live remote peer stream view (/peer view <name>)
-	peerStream           *peer.StreamClient
+	peerViewID           string // the session owner's open view, "" when none
 	peerStreamSeq        int
 	peerViewPeer         string
 	peerViewTaskID       string
@@ -615,14 +605,12 @@ type Model struct {
 	selfExeChecking bool
 	selfExeVersion  func(path string) string
 
-	// Remote phone control (/remote)
-	remoteAgent    *remote.Agent
-	remoteAgentSeq uint64
-	remoteStatus   remote.AgentStatus
-	remoteStatusCh chan remote.AgentStatus
-	relayPeers     []remote.RelayPeerInfo
-	relayPeersCh   chan []remote.RelayPeerInfo
-	remoteHideQR   bool
+	// Remote phone control (/remote), as the session owner last reported it
+	remoteRunning   bool
+	remoteStatus    remote.AgentStatus
+	relayPeers      []remote.RelayPeerInfo
+	remotePollTicks int
+	remoteHideQR    bool
 }
 
 func (m *Model) currentNow() time.Time {
@@ -701,6 +689,7 @@ func NewModel(mgr backend.Backend) *Model {
 	m.loadTopics()
 	m.grandfatherPlainHTTPRelay()
 	m.applyReloadEnv()
+	m.refreshRemote()
 	m.refreshCachedPeers()
 	return m
 }
@@ -712,7 +701,6 @@ func (m *Model) Init() tea.Cmd {
 		m.startCatalogScanCmd(),
 		m.fetchModelsCmd(),
 		m.fetchUsageCmd(),
-		m.remoteAutostartCmd(),
 	)
 }
 
@@ -934,41 +922,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		return m, nil
 
-	case remoteStatusMsg:
-		if msg.seq != 0 && msg.seq != m.remoteAgentSeq {
-			return m, nil
-		}
-		prev := m.remoteStatus
-		next := msg.status
-		if m.remoteAgent != nil {
-			next = m.remoteAgent.Status()
-		}
-		m.remoteStatus = next
-		if prev.Active && next.Active && next.Connected && next.ClientCount != prev.ClientCount {
-			if next.ClientCount > prev.ClientCount {
-				m.setToastFor(fmt.Sprintf("Remote phone connected (%d) · /remote to inspect or revoke", next.ClientCount), 5*time.Second)
-			} else if next.ClientCount == 0 {
-				m.setToastFor("Remote phone disconnected", 4*time.Second)
-			} else {
-				m.setToastFor(fmt.Sprintf("Remote phone disconnected (%d connected)", next.ClientCount), 4*time.Second)
-			}
-		}
-		if m.remoteAgent != nil {
-			return m, m.waitForRemoteStatusCmd(m.remoteAgentSeq, m.remoteStatusCh)
-		}
-		return m, nil
-
-	case relayPeersUpdatedMsg:
-		if msg.seq != 0 && msg.seq != m.remoteAgentSeq {
-			return m, nil
-		}
-		m.relayPeers = msg.peers
-		m.refreshCachedPeers()
-		if m.remoteAgent != nil {
-			return m, m.waitForRelayPeersCmd(m.remoteAgentSeq, m.relayPeersCh)
-		}
-		return m, nil
-
 	case remoteServerProbeMsg:
 		return m, m.handleRemoteServerProbe(msg)
 
@@ -1000,7 +953,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.toast != "" && time.Now().After(m.toastUntil) {
 			m.toast = ""
 		}
-		if cmd := m.maybeHandlePeerReload(m.now); cmd != nil {
+		if cmd := m.maybeHandlePeerReload(); cmd != nil {
 			if m.reloadReq != nil {
 				return m, cmd
 			}
@@ -1033,10 +986,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.maybeCheckHarnesses(m.now); cmd != nil {
 			return m, tea.Batch(tickCmd(), cmd)
 		}
+		m.pollRemote()
 		if m.mode == modeChat {
-			if m.remoteAgent != nil && m.activeTaskID != "" {
-				m.remoteAgent.SetDefaultTaskID(m.activeTaskID)
-			}
 			m.tipTicks++
 			if m.tipTicks >= tipRotateTicks {
 				m.nextRandomTip()
@@ -1453,9 +1404,16 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case managerUpdateMsg:
-		if msg.Kind == "usage" {
+		switch msg.Kind {
+		case "usage":
 			m.providerUsage = m.mgr.ProviderUsageSnapshot()
 			m.lastUsageRefresh = time.Now()
+		case manager.UpdateRemote:
+			m.refreshRemote()
+			return m, waitForManagerUpdate(m.mgr.Updates())
+		case manager.UpdatePeers:
+			m.refreshCachedPeers()
+			return m, waitForManagerUpdate(m.mgr.Updates())
 		}
 		m.checkTaskAlerts()
 		m.showSubagentGCNotice()
@@ -3477,7 +3435,7 @@ func (m *Model) syncHistoryCmd(taskID string, force, manual bool) tea.Cmd {
 }
 
 func (m *Model) loadOlderHistoryCmd(taskID string) tea.Cmd {
-	if taskID == "" || m.mgr == nil || m.peerStream != nil {
+	if taskID == "" || m.mgr == nil || m.peerViewID != "" {
 		return nil
 	}
 	if m.olderHistoryLoading && m.olderHistoryTaskID == taskID {
@@ -3498,14 +3456,14 @@ func (m *Model) loadOlderHistoryCmd(taskID string) tea.Cmd {
 }
 
 func (m *Model) maybeTrimTimelineWindow() {
-	if m.activeTaskID == "" || m.mgr == nil || m.peerStream != nil || m.scrollFromBottom > 0 {
+	if m.activeTaskID == "" || m.mgr == nil || m.peerViewID != "" || m.scrollFromBottom > 0 {
 		return
 	}
 	m.mgr.TrimTimelineWindow(m.activeTaskID)
 }
 
 func (m *Model) maybeLoadOlderOnScrollUp() tea.Cmd {
-	if m.activeTaskID == "" || m.mgr == nil || m.peerStream != nil {
+	if m.activeTaskID == "" || m.mgr == nil || m.peerViewID != "" {
 		return nil
 	}
 	if m.olderHistoryLoading && m.olderHistoryTaskID == m.activeTaskID {
@@ -4593,8 +4551,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		if parsed.Peer != "" {
 			m.setToast(fmt.Sprintf("⑂ Forking session to @%s…", parsed.Peer))
-			return m, m.remoteForkCmd(
-				parsed.Peer,
+			return m, m.remoteForkCmd(backend.PeerRef{Name: parsed.Peer},
 				m.activeTaskID,
 				nil,
 				snap.Task.Cwd,
@@ -5401,12 +5358,11 @@ func (m *Model) openForkModal(sourceTaskID string, sourceSession *discover.Sessi
 	m.newPeerDestIdx = 0
 	m.newPeerDestPath = nil
 	m.newPeerNames = []string{"local"}
-	m.newPeerRecords = []store.PeerRecord{{}}
-	m.newPeerDialer = m.activeRelayDialer()
-	for _, rp := range m.mergedPeers() {
-		if rp.Record.URL != "" {
-			m.newPeerNames = append(m.newPeerNames, rp.Record.Name)
-			m.newPeerRecords = append(m.newPeerRecords, rp.Record)
+	m.newPeerRecords = []backend.PeerEntry{{}}
+	for _, e := range m.peerEntries() {
+		if e.URL != "" {
+			m.newPeerNames = append(m.newPeerNames, e.Name)
+			m.newPeerRecords = append(m.newPeerRecords, e)
 		}
 	}
 	m.newForkPreflightSeq++
@@ -5808,7 +5764,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			if isRemoteFork {
 				peerName := m.newPeerNames[m.newPeerIdx]
-				var pinned store.PeerRecord
+				var pinned backend.PeerEntry
 				if m.newPeerIdx < len(m.newPeerRecords) {
 					pinned = m.newPeerRecords[m.newPeerIdx]
 				}
@@ -5828,10 +5784,11 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					where = peerName + ": its own clone if it has one, else the isolated mirror"
 				}
 				m.setToast("⑂ Forking to " + where + "…")
+				target := backend.PeerRef{Name: peerName}
 				if pinned.URL != "" {
-					return m, m.remoteForkPinnedCmd(pinned, m.newPeerDialer, m.newParentID, m.newSourceSession, cwd, name, h, resolvedModel, effort, "", m.newCarryContext, "", selDest.mode, destPath)
+					target = pinned.Ref()
 				}
-				return m, m.remoteForkCmd(peerName, m.newParentID, m.newSourceSession, cwd, name, h, resolvedModel, effort, "", m.newCarryContext, "", selDest.mode, destPath)
+				return m, m.remoteForkCmd(target, m.newParentID, m.newSourceSession, cwd, name, h, resolvedModel, effort, "", m.newCarryContext, "", selDest.mode, destPath)
 			}
 			// Guard against submitting before git preflight finishes (avoids silently sharing the original checkout).
 			if m.newForkPreflight == nil && cwd != "" {
@@ -5953,9 +5910,9 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.newForkPreflightSeq++
 					cwd := core.ExpandHome(strings.TrimSpace(string(m.newCwd)))
 					if m.newPeerIdx < len(m.newPeerRecords) && m.newPeerRecords[m.newPeerIdx].URL != "" {
-						return m, m.peerResolveRepoPinnedCmd(m.newForkPreflightSeq, m.newPeerRecords[m.newPeerIdx], m.newPeerDialer, cwd)
+						return m, m.peerResolveRepoCmd(m.newForkPreflightSeq, m.newPeerRecords[m.newPeerIdx].Ref(), cwd)
 					}
-					return m, m.peerResolveRepoCmd(m.newForkPreflightSeq, m.newPeerNames[m.newPeerIdx], cwd)
+					return m, m.peerResolveRepoCmd(m.newForkPreflightSeq, backend.PeerRef{Name: m.newPeerNames[m.newPeerIdx]}, cwd)
 				}
 			}
 		}

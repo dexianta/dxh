@@ -23,7 +23,7 @@ func TestChatFooterShowsA24HourClock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.now = time.Date(2026, 12, 9, 21, 7, 0, 0, time.Local)
 	snap := manager.TaskSnapshot{Task: core.Task{
 		ID: "t1", Name: "build-job", Cwd: "/Users/dexian/code/dxh",

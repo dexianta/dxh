@@ -30,7 +30,7 @@ func TestSkillsPanelBrowseFilterAndInsert(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.width = 124
 	m.height = 28
 	m.mode = modeChat

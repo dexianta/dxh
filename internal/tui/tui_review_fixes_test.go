@@ -97,7 +97,7 @@ func peerCardModel(t *testing.T) (*Model, manager.TaskSnapshot) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	t.Cleanup(m.Close)
 	m.width, m.height, m.mode, m.activeTaskID = 100, 28, modeChat, task.ID
 	snap, _ := mgr.Snapshot(task.ID)

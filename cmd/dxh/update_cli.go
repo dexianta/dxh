@@ -25,6 +25,7 @@ import (
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/host"
 	"github.com/dexianta/dxh/internal/tui"
 )
 
@@ -167,6 +168,18 @@ func defaultExecutablePath() (string, error) {
 		exePath = resolved
 	}
 	return exePath, nil
+}
+
+// hostUpdate installs a new dxh when a peer asks (/peer update run on the other machine).
+func hostUpdate(ctx context.Context, checkOnly bool, targetVersion string) (host.UpdateOutcome, error) {
+	res, err := runTUIUpdate(ctx, tui.UpdateOptions{Automatic: true, CheckOnly: checkOnly, TargetVersion: targetVersion})
+	return host.UpdateOutcome{
+		CurrentVersion: res.CurrentVersion,
+		LatestVersion:  res.LatestVersion,
+		ExecutablePath: res.ExecutablePath,
+		Updated:        res.Updated,
+		UpToDate:       res.UpToDate,
+	}, err
 }
 
 func runTUIUpdate(ctx context.Context, opts tui.UpdateOptions) (tui.UpdateResult, error) {

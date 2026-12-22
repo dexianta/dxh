@@ -60,8 +60,9 @@ func TestRelayMoveKeepsThePhoneLink(t *testing.T) {
 	if err := mgr.SetRemoteConfig(relayA.URL, ""); err != nil {
 		t.Fatal(err)
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	defer m.Close()
+	defer testLocal(m).StopNetwork()
 	m.executeRemoteCommand("on")
 	baseA, tunnel, secret := linkParts(t, waitRemoteShare(t, m))
 	if baseA != relayA.URL {
@@ -117,49 +118,11 @@ func TestRelayMoveKeepsThePhoneLink(t *testing.T) {
 func waitPhones(t *testing.T, m *Model, n int) {
 	t.Helper()
 	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if m.remoteAgent != nil && m.remoteAgent.Status().ClientCount >= n {
+		if rs := m.mgr.RemoteState(); rs.Running && rs.Status.ClientCount >= n {
 			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("phone never showed as connected")
 		}
-	}
-}
-
-// TestRemoteIdentityAdoptsLegacyAndRevokesAll: an identity an older version saved per relay URL
-// is adopted (this URL's first, else the most recent), and an explicit off forgets every one,
-// so a revoked link can't come back.
-func TestRemoteIdentityAdoptsLegacyAndRevokesAll(t *testing.T) {
-	mgr := newRemoteMoveManager(t)
-	m := NewModel(mgr)
-	save := func(key, tunnel string) {
-		b, _ := json.Marshal(remote.Identity{TunnelID: tunnel, ClientSecret: "secret-" + tunnel, ReconnectSecret: "re-" + tunnel})
-		if err := mgr.SaveSetting(key, string(b)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	save(remoteIdentityPrefix+"https://old.example", "tunnel-old")
-	time.Sleep(2 * time.Millisecond)
-	save(remoteIdentityPrefix+"https://newest.example", "tunnel-newest")
-
-	if id, key := m.loadRemoteIdentity("https://old.example"); id.TunnelID != "tunnel-old" || key != remoteIdentityPrefix+"relay" {
-		t.Fatalf("this URL's own legacy identity should be adopted under the shared key, got %+v %s", id, key)
-	}
-	if id, _ := m.loadRemoteIdentity("https://elsewhere.example"); id.TunnelID != "tunnel-old" {
-		t.Fatalf("once adopted, every relay shares the identity, got %+v", id)
-	}
-
-	mgr.SaveSetting(remoteIdentityPrefix+"relay", "")
-	if id, _ := m.loadRemoteIdentity("https://elsewhere.example"); id.TunnelID != "tunnel-newest" {
-		t.Fatalf("with no identity for this URL, the most recent legacy one should be adopted, got %+v", id)
-	}
-
-	m.forgetRemoteIdentity(false)
-	if id, _ := m.loadRemoteIdentity("https://old.example"); id.TunnelID != "" {
-		t.Fatalf("after an explicit off no identity should come back, got %+v", id)
-	}
-	save(remoteIdentityPrefix+"local", "tunnel-local")
-	if id, key := m.loadRemoteIdentity(""); id.TunnelID != "tunnel-local" || key != remoteIdentityPrefix+"local" {
-		t.Fatalf("local mode keeps its own identity, got %+v %s", id, key)
 	}
 }

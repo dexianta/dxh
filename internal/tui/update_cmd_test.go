@@ -43,7 +43,7 @@ func newUpdateTestModel(t *testing.T, withStubAdapter bool) (*Model, *manager.Ma
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 	m.Update(tea.WindowSizeMsg{Width: 112, Height: 28})
@@ -197,7 +197,7 @@ func TestReloadNeverRefusesAndPicksPausedWorkBackUp(t *testing.T) {
 	if mgr.ReloadBlockingSessions() == 0 {
 		t.Fatalf("expected the session to be mid-turn with bg work")
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 	m.Update(tea.WindowSizeMsg{Width: 112, Height: 28})
@@ -254,7 +254,7 @@ func TestReloadNeverRefusesAndPicksPausedWorkBackUp(t *testing.T) {
 
 	// 4. After the restart dxh resumes it on its own.
 	mgr2.RecoverInFlightWork() // what main does for the TUI that owns the database
-	m2 := NewModel(mgr2)
+	m2 := newTestModel(mgr2)
 	m2.mode = modeChat
 	m2.activeTaskID = task.ID
 	if !strings.Contains(m2.toast, "picking work back up in 1 session") {
@@ -440,7 +440,7 @@ func TestNewModelRestoresReloadEnvAndUnsets(t *testing.T) {
 	t.Setenv(EnvReloadTaskID, task.ID)
 	t.Setenv(EnvReloadNote, "✓ Updated dxh v0.1.0 → v0.2.0")
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	if m.mode != modeChat || m.activeTaskID != task.ID {
 		t.Fatalf("expected modeChat with activeTaskID=%q, got mode=%v activeTaskID=%q", task.ID, m.mode, m.activeTaskID)
 	}

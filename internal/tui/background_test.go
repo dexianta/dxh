@@ -79,7 +79,7 @@ func TestSwitchAndModelRespectClaudeBackgroundWork(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(task.ID)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
@@ -153,7 +153,7 @@ func TestKilledSessionLeavesCatalog(t *testing.T) {
 		t.Fatalf("task never got a native session id")
 	}
 
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
 	// Discovery already found the native transcript (as it would on disk).
 	m.discoverRes.Sessions = []discover.Session{{

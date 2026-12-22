@@ -33,7 +33,7 @@ func uxCatalogModel(t *testing.T, width, height int) *Model {
 	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
 		return &stubAdapter{h: h, events: make(chan core.Event, 8)}, nil
 	})
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	now := time.Now()
 	m.Update(discoverDoneMsg{res: discover.Result{Sessions: []discover.Session{
 		{Harness: core.HarnessClaude, SessionID: "unread", Title: "Refactor the authentication middleware and token refresh flow", Cwd: "/work/project-with-a-long-name-alpha", Status: "idle", UpdatedAt: now.Add(-5 * time.Minute)},
@@ -256,7 +256,7 @@ func TestInboxUnseenErrorIsYourTurnUntilSeen(t *testing.T) {
 			t.Fatalf("task never errored")
 		}
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.Update(discoverDoneMsg{})
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 	findGroup := func() (string, catalogEntry) {
@@ -353,7 +353,7 @@ func TestCatalogFirstRunWelcome(t *testing.T) {
 		t.Fatalf("manager.New: %v", err)
 	}
 	defer mgr.Close()
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.Update(discoverDoneMsg{})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	view := stripANSI(m.View())

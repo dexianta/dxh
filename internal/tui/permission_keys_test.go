@@ -60,7 +60,7 @@ func permHarness(t *testing.T, req *core.InputRequest) (*Model, func() []core.In
 			t.Fatalf("permission request never became pending")
 		}
 	}
-	m := NewModel(mgr)
+	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(task.ID)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})

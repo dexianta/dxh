@@ -21,6 +21,7 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/peer"
 )
 
 // Backend is everything internal/tui calls on the session owner.
@@ -29,6 +30,7 @@ type Backend interface {
 	Commands
 	PerWindow
 	Services
+	Network
 }
 
 // Reads return current state. A remote window answers them from its mirror.
@@ -155,4 +157,41 @@ type Services interface {
 	ReloadBlockingSessionNames() []string
 }
 
-var _ Backend = (*manager.Manager)(nil)
+// Network is the phone link and the peer connections. They belong to the session owner: one per
+// machine, outliving any window. Peers are named as PeerEntries lists them; the owner resolves
+// the name, so credentials never reach a window.
+type Network interface {
+	RemoteState() RemoteState
+	RemoteStart(serverURL, hostToken, localListen string) error
+	// RemoteStop stops the phone link. revoke is for turning remote control off on purpose: it
+	// also stops it coming back on restart and forgets the link, so the next start issues a new
+	// one. Without it the relay keeps the tunnel and connected phones stay attached.
+	RemoteStop(revoke bool) error
+	RemoteRotate() (newURL string, err error)
+	// RemoteMoveRelay tells connected phones the link's new relay address, then reconnects there.
+	RemoteMoveRelay(serverURL, hostToken string) (told int, err error)
+
+	PeerEntries() []PeerEntry
+	PeerDelete(storageName string) (bool, error)
+	PeerListener() PeerListenerState
+	PeerListen(listenAddr string) (PeerListenerState, error)
+	PeerStopListen() error
+	PeerInvite() (uri string, expiresAt time.Time, err error)
+	PeerPair(inv peer.InviteURI) (PeerPairResult, error)
+	PeerPing(peerName string) ([]PeerPingResult, error)
+	PeerTasks(peerName string) ([]peer.PeerTaskSummary, error)
+	PeerResolveRepo(target PeerRef, cwd string) (PeerRepoResult, error)
+	PeerFork(target PeerRef, req manager.ForkRequest, destMode, destPath string) (peer.ForkResponse, error)
+	PeerPull(peerName, remoteTaskID, localRepoDir string) (localBranch string, hasChanges bool, err error)
+	PeerUpdate(peerName string, req peer.UpdatePeerRequest) (peer.UpdatePeerResponse, error)
+
+	// A peer view watches one of a peer's sessions live. PeerViewNext blocks until the next
+	// frame; closed reports the stream ended.
+	PeerViewOpen(peerName, taskID string) (viewID string, err error)
+	PeerViewNext(ctx context.Context, viewID string) (frame peer.StreamEnvelope, closed bool, err error)
+	PeerViewSend(viewID string, act peer.StreamAction) error
+	PeerViewClose(viewID string)
+
+	// TakeReloadRequest returns, once, a reload a peer asked this host for after updating it.
+	TakeReloadRequest() (ReloadRequest, bool)
+}
