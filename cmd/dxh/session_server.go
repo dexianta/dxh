@@ -63,6 +63,10 @@ func sameDB(a, b string) bool {
 // session's identity and bridge (the server's harnesses get their own).
 var serverScrubbedEnv = []string{"TMUX", "TMUX_PANE", "DXH_TASK_ID", "DXH_SESSION_NAME", "DXH_TASK_TOKEN", "DXH_BRIDGE_SOCK"}
 
+// peerReplyGrace is how long a server a peer updated waits before it may restart: time for the
+// answer to reach the peer and the reload to reach its windows.
+const peerReplyGrace = 2 * time.Second
+
 // defaultServerIdle is how long a server with no window and nothing going on waits before it
 // exits (docs/server.md §8.2). Nothing is lost when it does: sessions revive by id.
 const defaultServerIdle = 10 * time.Minute
@@ -215,12 +219,14 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		waiting.busy = importScopedDBs(dbPath, confirmed, logger.Printf)
 	}
 
-	// A peer's update replaces the binary on disk: run it once the work in flight is done.
+	// A peer's update replaces the binary on disk: run it once the work in flight is done, and
+	// not before the peer has its answer and the windows their reload (an idle server would
+	// otherwise close the link the answer goes out on).
 	var control *serverControl
 	update := func(ctx context.Context, checkOnly bool, version string) (host.UpdateOutcome, error) {
 		out, err := hostUpdate(ctx, checkOnly, version)
 		if err == nil && out.Updated && control != nil {
-			control.whenIdle(leaveRestart, "dxh "+out.LatestVersion)
+			time.AfterFunc(peerReplyGrace, func() { control.whenIdle(leaveRestart, "dxh "+out.LatestVersion) })
 		}
 		return out, err
 	}

@@ -202,7 +202,9 @@ func defaultExecutablePath() (string, error) {
 
 // hostUpdate installs a new dxh when a peer asks (/peer update run on the other machine).
 func hostUpdate(ctx context.Context, checkOnly bool, targetVersion string) (host.UpdateOutcome, error) {
-	res, err := runTUIUpdate(ctx, tui.UpdateOptions{Automatic: true, CheckOnly: checkOnly, TargetVersion: targetVersion})
+	// The server running this restarts itself once the peer has its answer (runSessionServer):
+	// asking its own socket now would let an idle one leave before the reply is out.
+	res, err := installUpdate(ctx, tui.UpdateOptions{Automatic: true, CheckOnly: checkOnly, TargetVersion: targetVersion})
 	return host.UpdateOutcome{
 		CurrentVersion: res.CurrentVersion,
 		LatestVersion:  res.LatestVersion,
@@ -212,7 +214,17 @@ func hostUpdate(ctx context.Context, checkOnly bool, targetVersion string) (host
 	}, err
 }
 
+// runTUIUpdate is a window's /update: it installs, and the server follows once its work is done.
 func runTUIUpdate(ctx context.Context, opts tui.UpdateOptions) (tui.UpdateResult, error) {
+	res, err := installUpdate(ctx, opts)
+	if err == nil && res.Updated {
+		tellServerAboutInstall(io.Discard, res.ExecutablePath) // the window says /reload; the server follows when idle
+	}
+	return res, err
+}
+
+// installUpdate checks for (and unless opts.CheckOnly, installs) a newer dxh.
+func installUpdate(ctx context.Context, opts tui.UpdateOptions) (tui.UpdateResult, error) {
 	apiBase := defaultUpdateAPIBase
 	if !opts.Automatic {
 		if custom := strings.TrimSpace(os.Getenv("DXH_UPDATE_API_BASE")); custom != "" {
@@ -260,9 +272,6 @@ func runTUIUpdate(ctx context.Context, opts tui.UpdateOptions) (tui.UpdateResult
 	res, err := executeUpdateResult(ctx, cfg)
 	if err == nil && cachePath != "" && res.LatestVersion != "" {
 		writeUpdateCheckCache(cachePath, res.LatestVersion, time.Now())
-	}
-	if err == nil && res.Updated {
-		tellServerAboutInstall(io.Discard, exePath) // the window says /reload; the server follows when idle
 	}
 	return tui.UpdateResult{
 		CurrentVersion: res.CurrentVersion,
