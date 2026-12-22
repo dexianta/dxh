@@ -152,7 +152,7 @@ func connect(ctx context.Context, path string, hello Hello) (*link, Welcome, err
 	if err != nil {
 		return nil, Welcome{}, err
 	}
-	if err := writeFrame(ws, frame{Type: frameHello, Protocol: ProtocolVersion, Client: hello.Client, DxhVersion: hello.DxhVersion, Scope: hello.Scope, Env: hello.Env}); err != nil {
+	if err := writeFrame(ws, frame{Type: frameHello, Protocol: ProtocolVersion, Client: hello.Client, DxhVersion: hello.DxhVersion, Scope: hello.Scope, Env: hello.Env, DB: hello.DB}); err != nil {
 		_ = ws.CloseNow()
 		return nil, Welcome{}, fmt.Errorf("%w (hello: %v)", errServerBusy, err) // it went as the window came
 	}

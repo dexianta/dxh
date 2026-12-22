@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -22,7 +24,11 @@ import (
 // (leaving it open meanwhile keeps the rows uncheckpointed).
 func scopedFixture(t *testing.T) (dbPath, scDB string) {
 	t.Helper()
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("/tmp", "dxsf") // short: a server may serve this database's socket
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	dbPath = filepath.Join(dir, "dxh.db")
 	main, err := store.Open(dbPath)
 	if err != nil {
@@ -264,5 +270,41 @@ func TestAScopedDBWrittenAgainComesOverAgain(t *testing.T) {
 	tasks := mainTasks(t, dbPath)
 	if tasks["t_later"] != "written after" || len(tasks) != 3 {
 		t.Fatalf("sessions after it was written again: %v (logged %q)", tasks, logs)
+	}
+}
+
+// TestOnlyTheDefaultDatabaseTakesScopedOnes: older `dxh .` databases belonged to the default
+// database (a --db window never had any), so a server for another one leaves them alone.
+func TestOnlyTheDefaultDatabaseTakesScopedOnes(t *testing.T) {
+	dbPath, _ := scopedFixture(t)
+	t.Setenv("HOME", t.TempDir()) // dbPath is then a --db, not the default database
+	out := make(chan error, 1)
+	go func() { out <- runSessionServer([]string{"--db", dbPath, "--idle", "0"}, testWriter{t}) }()
+	sock := serverSocketPath(dbPath)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := backend.Control(context.Background(), sock, backend.ControlRequest{Command: backend.ControlStatus}, nil); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the server never came up")
+		}
+	}
+	if _, err := backend.Control(context.Background(), sock, backend.ControlRequest{Command: backend.ControlStop}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-out; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dbPath), "backups")); err == nil {
+		t.Fatal("a --db server backed up its database to bring over scoped ones")
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM tasks`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("tasks in the --db database: %d, %v (want only its own)", n, err)
 	}
 }

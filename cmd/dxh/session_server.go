@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
@@ -29,7 +31,31 @@ import (
 // serverSocketPath is where the server for dbPath listens: next to the database, so a window on
 // a test database (--db) never reaches the real server (§8.1).
 func serverSocketPath(dbPath string) string {
-	return filepath.Join(filepath.Dir(dbPath), "server.sock")
+	return serverFile(dbPath, ".sock")
+}
+
+// serverFile names a file a server keeps next to its database. A database named dxh.db (the
+// default, and what tests use) keeps the plain name, server<ext>; any other gets one of its own,
+// server-<hash of its name><ext>, so two databases in one folder never share a server's socket
+// or log. The hash keeps the socket path short (macOS allows 104 bytes).
+func serverFile(dbPath, ext string) string {
+	dir, base := filepath.Split(dbPath)
+	if base == "dxh.db" {
+		return filepath.Join(dir, "server"+ext)
+	}
+	sum := sha256.Sum256([]byte(base))
+	return filepath.Join(dir, "server-"+hex.EncodeToString(sum[:4])+ext)
+}
+
+// sameDB reports whether a and b name the same database file: equal paths, or (through a
+// symlinked folder, /tmp on macOS) the same file.
+func sameDB(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
 }
 
 // serverScrubbedEnv are variables the server must not keep from whatever started it: the tmux
@@ -181,8 +207,13 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	releaseLock := func() { releaseOnce.Do(lockRelease) }
 	defer releaseLock()
 
-	// Older `dxh .` windows' databases come over before the manager reads the main one.
-	waiting := &scopedWaiting{busy: importScopedDBs(dbPath, confirmed, logger.Printf)}
+	// Older `dxh .` windows' databases come over before the manager reads the main one. They
+	// belonged to the default database only (a `--db` window never had any), so another one
+	// mustn't take them.
+	waiting := &scopedWaiting{}
+	if !isolated {
+		waiting.busy = importScopedDBs(dbPath, confirmed, logger.Printf)
+	}
 
 	// A peer's update replaces the binary on disk: run it once the work in flight is done.
 	var control *serverControl
@@ -232,6 +263,9 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		Control:    control.handle,
 		Draining:   func() bool { return h.Draining() != "" },
 		Open: func(hello backend.Hello) (backend.Backend, func(), error) {
+			if hello.DB != "" && !sameDB(hello.DB, dbPath) {
+				return nil, nil, fmt.Errorf("this dxh server serves %s, not %s", shortHomeDir(dbPath), shortHomeDir(hello.DB))
+			}
 			// The window's environment is what its harnesses run with (§8.5), less what names
 			// that window's own tmux pane or dxh session. Never logged.
 			c := h.ConnectRemote(scrubbedEnv(hello.Env))
@@ -409,7 +443,7 @@ func dialServer(dbPath, scope string) (*backend.Client, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	spawner := &serverSpawner{dbPath: dbPath}
-	c, _, err := backend.DialSpawning(ctx, sock, backend.Hello{DxhVersion: core.Version, Scope: scope, Env: os.Environ()}, spawner.Spawn)
+	c, _, err := backend.DialSpawning(ctx, sock, backend.Hello{DxhVersion: core.Version, Scope: scope, Env: os.Environ(), DB: dbPath}, spawner.Spawn)
 	if err != nil {
 		return nil, fmt.Errorf("attaching to the dxh server on %s: %w", shortHomeDir(sock), err)
 	}

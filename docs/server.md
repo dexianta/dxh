@@ -247,9 +247,15 @@ Each connection starts with a hello exchange:
 
 ### 8.1 Starting and the single owner
 
-- The socket sits next to the DB: `<db dir>/server.sock`, so `~/.dxh/server.sock` by default.
-  A window started with `--db /tmp/x/dxh.db` (tests, real-run checks) therefore gets its own
+- The socket sits next to the DB: `<db dir>/server.sock` for a database named `dxh.db`, so
+  `~/.dxh/server.sock` by default. A database with any other name gets
+  `server-<hash of its name>.sock` (and its own `server-….log`), so two databases in one folder
+  never share a server (0.3.1; 0.3.0 used `server.sock` for every database in a folder). A
+  window started with `--db /tmp/x/dxh.db` (tests, real-run checks) therefore gets its own
   server and never touches the real one, as the isolated `bridge.sock` works today.
+- The hello names the database the window wants, and a server refuses a window for another one
+  ("this dxh server serves …"), so even a socket left over from 0.3.0 can't attach a window to
+  the wrong database. A window or server before 0.3.1 checks nothing.
 - A window dials the socket. If nothing answers, it runs `dxh _server --spawned`
   detached (new session, stdio to `server.log` next to the database), then retries the dial
   for up to 20 seconds. A window that loses its server runs the same connect-or-start.
@@ -424,7 +430,9 @@ What exists is decided by the file system, so migration is small. The server bri
 scoped DB into the main one once (`cmd/dxh/scoped_import.go`, `store.ImportScoped`):
 
 1. **When:** at every start, before the manager reads the main DB (it reads it only then), and
-   only by a server whose lock on the main DB the kernel confirmed. A scoped DB marked as
+   only by a server whose lock on the main DB the kernel confirmed. Only the default database
+   takes them: an older `dxh .` derived its scoped DB from the default path, and a `--db` window
+   never had any (0.3.1; 0.3.0 also imported them into a `--db` database in `~/.dxh`). A scoped DB marked as
    imported is skipped unless its files changed since (an older dxh, after a rollback, wrote to
    it); then it comes over again, which changes nothing already brought over.
 2. **Still open:** each scoped DB's lock is held for its whole import. One an older dxh still

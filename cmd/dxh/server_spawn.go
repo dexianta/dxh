@@ -28,9 +28,27 @@ const maxServerLog = 4 << 20
 var errServerRunning = errors.New("another dxh server owns the database")
 
 // serverLogPath is where a spawned server writes: next to its database, so a server on a test
-// database (--db) leaves nothing in ~/.dxh.
+// database (--db) leaves nothing in ~/.dxh (named as serverFile names the socket).
 func serverLogPath(dbPath string) string {
-	return filepath.Join(filepath.Dir(dbPath), "server.log")
+	return serverFile(dbPath, ".log")
+}
+
+// openServerLog opens the log a spawned server for dbPath writes to, starting a fresh one past
+// maxServerLog. A --db in a folder that doesn't exist yet gets the folder: the server would
+// create it, but its log goes there first.
+func openServerLog(dbPath string) (*os.File, string, error) {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		return nil, "", err
+	}
+	logPath := serverLogPath(dbPath)
+	if fi, err := os.Stat(logPath); err == nil && fi.Size() > maxServerLog {
+		_ = os.Rename(logPath, logPath+".1")
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, "", err
+	}
+	return f, logPath, nil
 }
 
 // serverSpawner starts servers for one database, one at a time.
@@ -63,11 +81,7 @@ func (s *serverSpawner) Spawn() error {
 	if err != nil {
 		return err
 	}
-	logPath := serverLogPath(s.dbPath)
-	if fi, err := os.Stat(logPath); err == nil && fi.Size() > maxServerLog {
-		_ = os.Rename(logPath, logPath+".1")
-	}
-	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	logf, logPath, err := openServerLog(s.dbPath)
 	if err != nil {
 		return fmt.Errorf("starting the dxh server: %w", err)
 	}

@@ -80,6 +80,7 @@ type frame struct {
 	DxhVersion string    `json:"dxh_version,omitempty"`
 	Scope      string    `json:"scope,omitempty"`
 	Env        []string  `json:"env,omitempty"`
+	DB         string    `json:"db,omitempty"`
 	ServerID   string    `json:"server_id,omitempty"`
 	Identity   *Identity `json:"identity,omitempty"`
 	Draining   bool      `json:"draining,omitempty"`
@@ -113,6 +114,9 @@ type Hello struct {
 	// Env is the window's environment. The harnesses of the sessions it drives run with it
 	// (§8.5), so it holds the user's keys: the server keeps it in memory and never logs it.
 	Env []string
+	// DB is the database the window wants. A server for another one refuses it: two databases in
+	// one folder must never share a server. Empty (a window before 0.3.1) checks nothing.
+	DB string
 }
 
 // Welcome is the server's answer to a Hello.
@@ -408,7 +412,7 @@ func (s *Server) greet(ws *websocket.Conn, id Identity) (Backend, windowUpdates,
 	if f.Protocol < 1 || (f.Protocol != ProtocolVersion && f.Protocol != ProtocolVersion-1) {
 		return refuse(fmt.Sprintf("window speaks protocol %d; this server speaks %d (dxh %s)", f.Protocol, ProtocolVersion, s.opts.DxhVersion))
 	}
-	b, release, err := s.opts.Open(Hello{Client: f.Client, DxhVersion: f.DxhVersion, Scope: f.Scope, Env: f.Env})
+	b, release, err := s.opts.Open(Hello{Client: f.Client, DxhVersion: f.DxhVersion, Scope: f.Scope, Env: f.Env, DB: f.DB})
 	if err != nil {
 		return refuse(err.Error())
 	}
