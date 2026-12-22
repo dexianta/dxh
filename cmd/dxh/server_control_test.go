@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -408,5 +410,38 @@ func TestRestartWhenIdle(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("never restarted once idle")
+	}
+}
+
+// TestStatusOfAStuckServerGivesUp: a server that takes the request but never answers (stopped
+// with ^Z, or wedged) doesn't hang `dxh server status`.
+func TestStatusOfAStuckServerGivesUp(t *testing.T) {
+	old := statusTimeout
+	statusTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { statusTimeout = old })
+	dir, err := os.MkdirTemp("/tmp", "dxst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	db := filepath.Join(dir, "dxh.db")
+	ln, err := backend.ListenUnix(serverSocketPath(db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stuck := make(chan struct{})
+	hs := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stuck })}
+	go func() { _ = hs.Serve(ln) }()
+	t.Cleanup(func() { close(stuck); _ = hs.Close() })
+
+	done := make(chan error, 1)
+	go func() { done <- runServerControl(backend.ControlStatus, []string{"--db", db}, io.Discard, io.Discard) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "didn't answer") {
+			t.Fatalf("status of a stuck server returned %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("status hung on a stuck server")
 	}
 }

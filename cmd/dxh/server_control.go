@@ -241,6 +241,11 @@ var execServer = func(exe string, args []string) error {
 	return syscall.Exec(exe, append([]string{exe}, args...), os.Environ())
 }
 
+// statusTimeout is how long `dxh server status` (and the status checks around a stop or
+// restart) waits for the server to answer: one that doesn't is stuck, and shouldn't hang the
+// command. A var for tests.
+var statusTimeout = 10 * time.Second
+
 // runServerControl is `dxh _server status|stop|restart`.
 func runServerControl(cmd string, args []string, stdout, stderr io.Writer) error {
 	dbFlag, now := "", false
@@ -275,10 +280,17 @@ func runServerControl(cmd string, args []string, stdout, stderr io.Writer) error
 		if backend.IsServerBusy(err) {
 			return fmt.Errorf("the dxh server for %s is on its way out", shortHomeDir(dbPath))
 		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("the dxh server for %s didn't answer in %s; it may be stuck (see %s)", shortHomeDir(dbPath), statusTimeout, shortHomeDir(serverLogPath(dbPath)))
+		}
 		return err
 	}
 	ask := func(c string, n bool, progress func(backend.ControlEvent)) (backend.ControlEvent, error) {
-		qctx, cancel := context.WithTimeout(ctx, 24*time.Hour)
+		limit := 24 * time.Hour // a graceful stop or restart waits for the work, however long
+		if c == backend.ControlStatus {
+			limit = statusTimeout
+		}
+		qctx, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()
 		return backend.Control(qctx, sock, backend.ControlRequest{Command: c, Now: n}, progress)
 	}

@@ -139,6 +139,9 @@ func DialSpawning(ctx context.Context, path string, hello Hello, spawn Spawner) 
 		updates: NewUpdateQueue(),
 		done:    make(chan struct{}),
 		quit:    make(chan struct{}),
+
+		pingEvery:   pingEvery,
+		pingTimeout: pingTimeout,
 	}
 	c := &Client{t: t, updates: t.updates.C(), conn: t, cache: cache}
 	t.reconnected = c.replayWindowState
@@ -217,6 +220,8 @@ type socketTransport struct {
 	updates     *UpdateQueue
 	reconnected func() // replays the window's own state on a new link
 
+	pingEvery, pingTimeout time.Duration // the keepalive's pace, from the package's at dial
+
 	mu       sync.Mutex
 	cur      *link     // nil while cut off
 	welcome  Welcome   // from the server cur is to
@@ -265,6 +270,7 @@ func (t *socketTransport) attach(l *link, w Welcome, fresh bool) {
 	}
 	t.mu.Unlock()
 	go t.read(l)
+	go t.keepalive(l)
 	if ask {
 		go t.askUpgrade(w.DxhVersion)
 	}
@@ -380,6 +386,32 @@ func (t *socketTransport) read(l *link) {
 			}
 		default:
 			// A newer server's frame this window doesn't know: ignore it.
+		}
+	}
+}
+
+// pingEvery and pingTimeout pace a link's keepalive (vars for tests; a window reads them when
+// it dials).
+var pingEvery, pingTimeout = 10 * time.Second, 15 * time.Second
+
+// keepalive pings the server over l every pingEvery. A server that doesn't answer in
+// pingTimeout is stuck (stopped with ^Z, or wedged): the link drops, and the window says it's
+// reconnecting rather than freezing on calls that will never come back.
+func (t *socketTransport) keepalive(l *link) {
+	tick := time.NewTicker(t.pingEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-l.done:
+			return
+		case <-tick.C:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), t.pingTimeout)
+		err := l.ws.Ping(ctx)
+		cancel()
+		if err != nil {
+			t.drop(l, fmt.Errorf("the server stopped answering: %w", err))
+			return
 		}
 	}
 }
