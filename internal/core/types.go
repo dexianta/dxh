@@ -6,7 +6,7 @@ import (
 )
 
 // Version is the current dxh release version (overridable via -ldflags "-X github.com/dexianta/dxh/internal/core.Version=...").
-var Version = "0.2.140"
+var Version = "0.2.141"
 
 // Harness identifies one of the supported coding-agent CLI backends.
 type Harness string
@@ -85,8 +85,12 @@ type Task struct {
 	Archived       bool           `json:"archived"`
 	ForkedFrom     *ForkedFrom    `json:"forked_from,omitempty"`
 	PendingHandoff string         `json:"pending_handoff,omitempty"`
-	CreatedAt      time.Time      `json:"created_at"`
-	UpdatedAt      time.Time      `json:"updated_at"`
+	// ModelPending marks a Model/Effort picked in this dxh that its harness hasn't been launched
+	// with yet. Until it has, replies in the transcript (from another window or terminal on the
+	// same session) don't override it.
+	ModelPending bool      `json:"model_pending,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // ParkedItem is a self-contained Markdown discussion brief captured via /park

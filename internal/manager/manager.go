@@ -153,6 +153,7 @@ type managedTask struct {
 
 	// External transcript file watcher metadata (for sessions running in another CLI/app).
 	transcriptPath    string
+	lastReplyID       string // the transcript reply whose model was last weighed (see followReplyLocked)
 	lastFileMod       time.Time
 	lastFileSize      int64
 	externalActive    bool
@@ -2099,6 +2100,7 @@ func (m *Manager) SetTaskModelEffort(taskID, model, effort string) error {
 		}
 		mt.task.Model = model
 		mt.task.Effort = effort
+		mt.task.ModelPending = false // the live harness runs it already
 		t := mt.task
 		m.enqueuePersist(func() { m.saveLatestTask(t) })
 		m.mu.Unlock()
@@ -2107,6 +2109,7 @@ func (m *Manager) SetTaskModelEffort(taskID, model, effort string) error {
 	}
 	mt.task.Model = model
 	mt.task.Effort = effort
+	mt.task.ModelPending = true // until the harness is (re)launched with it
 	t := mt.task
 	isIdle := mt.task.State == core.StateIdle
 	var closeIdle adapter.Adapter
@@ -2312,6 +2315,7 @@ func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
 	mt.task.ActiveRunID = targetRun.ID
 	mt.task.Model = ""
 	mt.task.Effort = ""
+	mt.task.ModelPending = false
 	mt.task.State = core.StateIdle
 	mt.task.AttentionNote = ""
 	mt.task.UpdatedAt = now
@@ -3692,19 +3696,35 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				runSessionToSave = ev.SessionID
 			}
 			metaChanged := false
-			evModel, evEffort := discover.ProfileFor(harness).NormalizeModelEffort(ev.Model, ev.Effort)
-			if evModel != "" && evModel != mt.task.Model {
-				mt.task.Model = evModel
-				metaChanged = true
-			}
-			if evModel != "" && evEffort != mt.task.Effort {
-				// Keep Effort aligned with normalized model (e.g. clears stale "high"
-				// when agy switches to combined "gemini-4-neon-xhigh").
-				mt.task.Effort = evEffort
-				metaChanged = true
-			} else if evEffort != "" && evEffort != mt.task.Effort {
-				mt.task.Effort = evEffort
-				metaChanged = true
+			// A process launched before a model was picked (busy at the time, or mid-launch) still
+			// reports the old model; it's relaunched with the pick once quiet, so it moves nothing.
+			if !mt.relaunchWhenQuiet {
+				if mt.task.ModelPending { // launched with the model picked here: it's in use now
+					mt.task.ModelPending = false
+					metaChanged = true
+				}
+				prof := discover.ProfileFor(harness)
+				evModel, evEffort := prof.NormalizeModelEffort(ev.Model, ev.Effort)
+				if evModel != "" && evEffort == "" {
+					// Claude's init names the model but never the effort it was launched with: keep
+					// the chosen effort as long as it still goes with that model.
+					if _, e := prof.NormalizeModelEffort(evModel, mt.task.Effort); e == mt.task.Effort {
+						evEffort = e
+					}
+				}
+				if evModel != "" && evModel != mt.task.Model {
+					mt.task.Model = evModel
+					metaChanged = true
+				}
+				if evModel != "" && evEffort != mt.task.Effort {
+					// Keep Effort aligned with normalized model (e.g. clears stale "high"
+					// when agy switches to combined "gemini-4-neon-xhigh").
+					mt.task.Effort = evEffort
+					metaChanged = true
+				} else if evEffort != "" && evEffort != mt.task.Effort {
+					mt.task.Effort = evEffort
+					metaChanged = true
+				}
 			}
 			if metaChanged {
 				tCopy := mt.task
@@ -5819,6 +5839,35 @@ func (m *Manager) reconcileQueuesOnce() {
 	}
 }
 
+// followReplyLocked brings the task's model in line with the transcript's last reply, when
+// that's a reply it hasn't weighed yet: a turn run elsewhere (another dxh window, a terminal)
+// on a different model. The transcript also changes for bookkeeping, and only ever records the
+// models of past replies, so a reply already seen never moves the model, and neither does any
+// reply while a model picked here is still waiting to be launched. A harness that doesn't
+// record effort (Claude) leaves the chosen effort alone. Reports whether the task changed.
+func (mt *managedTask) followReplyLocked(h core.Harness, r discover.Reply) bool {
+	if r.Model == "" {
+		return false
+	}
+	seen := mt.lastReplyID
+	mt.lastReplyID = r.ID
+	if mt.task.ModelPending || r.ID == seen {
+		return false
+	}
+	model, effort := discover.ProfileFor(h).NormalizeModelEffort(r.Model, r.Effort)
+	switch {
+	case model == "":
+		return false
+	case model != mt.task.Model:
+		mt.task.Model, mt.task.Effort = model, effort
+	case effort != "" && effort != mt.task.Effort:
+		mt.task.Effort = effort
+	default:
+		return false
+	}
+	return true
+}
+
 func (m *Manager) pollExternalOnce() {
 	type target struct {
 		taskID        string
@@ -5974,6 +6023,10 @@ func (m *Manager) pollExternalOnce() {
 				cancel()
 			}
 			autoHist := autoRes.Messages
+			var autoReply discover.Reply
+			if autoWakeup && tg.harness != core.HarnessAgy {
+				autoReply = discover.ProbeLastReply(tg.harness, p)
+			}
 
 			if subsDiff || bgDiff || fileChanged || len(autoHist) > 0 || probeAuto {
 				notified := subsDiff || bgDiff
@@ -6048,8 +6101,13 @@ func (m *Manager) pollExternalOnce() {
 							}
 						}
 						// If a non-agy transcript (Codex/Claude) was mutated externally while we held
-						// an idle adapter, detach that stale adapter so the next turn resumes cleanly.
+						// an idle adapter, detach that stale adapter so the next turn resumes cleanly
+						// (and, if that turn ran on another model, on that model).
 						if autoWakeup && tg.harness != core.HarnessAgy && mt.liveAdapter != nil {
+							if mt.followReplyLocked(tg.harness, autoReply) {
+								tCopy := mt.task
+								autoTaskToSave = &tCopy
+							}
 							staleAdapter = mt.liveAdapter
 							mt.liveAdapter = nil
 							notified = true
@@ -6151,9 +6209,9 @@ func (m *Manager) pollExternalOnce() {
 		}
 		newHist := newRes.Messages
 
-		var detModel, detEffort string
+		var reply discover.Reply
 		if fileChanged {
-			detModel, detEffort = discover.ProbeSessionModelEffort(tg.harness, p)
+			reply = discover.ProbeLastReply(tg.harness, p)
 		}
 
 		var pendingQueued *queuedPrompt
@@ -6169,15 +6227,10 @@ func (m *Manager) pollExternalOnce() {
 		mt.lastFileSize = info.Size()
 
 		changedUI := false
-		if detModel != "" {
-			normM, normE := discover.ProfileFor(tg.harness).NormalizeModelEffort(detModel, detEffort)
-			if normM != "" && (normM != mt.task.Model || normE != mt.task.Effort) {
-				mt.task.Model = normM
-				mt.task.Effort = normE
-				tCopy := mt.task
-				extTaskToSave = &tCopy
-				changedUI = true
-			}
+		if mt.followReplyLocked(tg.harness, reply) {
+			tCopy := mt.task
+			extTaskToSave = &tCopy
+			changedUI = true
 		}
 		if subsPolled && !subagentsEqual(mt.subagents, newSubs) {
 			mt.subagents = newSubs

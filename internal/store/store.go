@@ -91,6 +91,7 @@ func (s *Store) migrate() error {
 			archived INTEGER NOT NULL DEFAULT 0,
 			forked_from TEXT NOT NULL DEFAULT '',
 			pending_handoff TEXT NOT NULL DEFAULT '',
+			model_pending INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		);`,
@@ -194,6 +195,7 @@ func (s *Store) migrate() error {
 		{"tasks", "custom_name", `ALTER TABLE tasks ADD COLUMN custom_name INTEGER NOT NULL DEFAULT 0`},
 		{"tasks", "forked_from", `ALTER TABLE tasks ADD COLUMN forked_from TEXT NOT NULL DEFAULT ''`},
 		{"tasks", "pending_handoff", `ALTER TABLE tasks ADD COLUMN pending_handoff TEXT NOT NULL DEFAULT ''`},
+		{"tasks", "model_pending", `ALTER TABLE tasks ADD COLUMN model_pending INTEGER NOT NULL DEFAULT 0`},
 		{"parked_items", "kind", `ALTER TABLE parked_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'park'`},
 		{"session_meta", "archived_at", `ALTER TABLE session_meta ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0`},
 		{"session_meta", "marked_unread", `ALTER TABLE session_meta ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0`},
@@ -316,10 +318,10 @@ func insertTask(db sqlExecutor, t core.Task) error {
 	}
 	forkedJSON := marshalForkedFrom(t.ForkedFrom)
 	_, err := db.Exec(
-		`INSERT INTO tasks (id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, forked_from, pending_handoff, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO tasks (id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, forked_from, pending_handoff, model_pending, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.ParentTaskID, t.Name, boolToInt(t.CustomName), t.Cwd, string(t.ActiveHarness), t.ActiveRunID, t.Model, t.Effort, string(t.PermissionMode), string(t.State),
-		t.AttentionNote, boolToInt(t.Archived), forkedJSON, t.PendingHandoff, t.CreatedAt.UnixNano(), t.UpdatedAt.UnixNano(),
+		t.AttentionNote, boolToInt(t.Archived), forkedJSON, t.PendingHandoff, boolToInt(t.ModelPending), t.CreatedAt.UnixNano(), t.UpdatedAt.UnixNano(),
 	)
 	return err
 }
@@ -337,27 +339,28 @@ func (s *Store) UpdateTask(t core.Task) error {
 	// back its kill time, so they match no row.
 	_, err := s.db.Exec(
 		`UPDATE tasks
-		 SET parent_task_id = ?, name = ?, custom_name = ?, cwd = ?, active_harness = ?, active_run_id = ?, model = ?, effort = ?, permission_mode = ?, state = ?, attention_note = ?, archived = ?, forked_from = ?, pending_handoff = ?, updated_at = ?
+		 SET parent_task_id = ?, name = ?, custom_name = ?, cwd = ?, active_harness = ?, active_run_id = ?, model = ?, effort = ?, permission_mode = ?, state = ?, attention_note = ?, archived = ?, forked_from = ?, pending_handoff = ?, model_pending = ?, updated_at = ?
 		 WHERE id = ? AND archived = 0`,
 		t.ParentTaskID, t.Name, boolToInt(t.CustomName), t.Cwd, string(t.ActiveHarness), t.ActiveRunID, t.Model, t.Effort, string(t.PermissionMode), string(t.State),
-		t.AttentionNote, boolToInt(t.Archived), forkedJSON, t.PendingHandoff, t.UpdatedAt.UnixNano(), t.ID,
+		t.AttentionNote, boolToInt(t.Archived), forkedJSON, t.PendingHandoff, boolToInt(t.ModelPending), t.UpdatedAt.UnixNano(), t.ID,
 	)
 	return err
 }
 
 func (s *Store) GetTask(id string) (*core.Task, error) {
 	row := s.db.QueryRow(
-		`SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, forked_from, pending_handoff, created_at, updated_at
+		`SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, forked_from, pending_handoff, model_pending, created_at, updated_at
 		 FROM tasks WHERE id = ?`, id,
 	)
 	var t core.Task
 	var h, pm, st, forkedJSON string
-	var customName, arch int
+	var customName, arch, modelPending int
 	var cr, up int64
-	if err := row.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &st, &t.AttentionNote, &arch, &forkedJSON, &t.PendingHandoff, &cr, &up); err != nil {
+	if err := row.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &st, &t.AttentionNote, &arch, &forkedJSON, &t.PendingHandoff, &modelPending, &cr, &up); err != nil {
 		return nil, err
 	}
 	t.CustomName = customName != 0
+	t.ModelPending = modelPending != 0
 	t.ActiveHarness = core.Harness(h)
 	t.PermissionMode = parsePermMode(pm)
 	t.State = core.TaskState(st)
@@ -369,7 +372,7 @@ func (s *Store) GetTask(id string) (*core.Task, error) {
 }
 
 func (s *Store) ListTasks(includeArchived bool) ([]core.Task, error) {
-	q := `SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, forked_from, pending_handoff, created_at, updated_at
+	q := `SELECT id, parent_task_id, name, custom_name, cwd, active_harness, active_run_id, model, effort, permission_mode, state, attention_note, archived, forked_from, pending_handoff, model_pending, created_at, updated_at
 	      FROM tasks`
 	if !includeArchived {
 		q += ` WHERE archived = 0`
@@ -386,12 +389,13 @@ func (s *Store) ListTasks(includeArchived bool) ([]core.Task, error) {
 	for rows.Next() {
 		var t core.Task
 		var h, pm, st, forkedJSON string
-		var customName, arch int
+		var customName, arch, modelPending int
 		var cr, up int64
-		if err := rows.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &st, &t.AttentionNote, &arch, &forkedJSON, &t.PendingHandoff, &cr, &up); err != nil {
+		if err := rows.Scan(&t.ID, &t.ParentTaskID, &t.Name, &customName, &t.Cwd, &h, &t.ActiveRunID, &t.Model, &t.Effort, &pm, &st, &t.AttentionNote, &arch, &forkedJSON, &t.PendingHandoff, &modelPending, &cr, &up); err != nil {
 			return nil, err
 		}
 		t.CustomName = customName != 0
+		t.ModelPending = modelPending != 0
 		t.ActiveHarness = core.Harness(h)
 		t.PermissionMode = parsePermMode(pm)
 		t.State = core.TaskState(st)

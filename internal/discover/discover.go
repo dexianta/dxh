@@ -1195,8 +1195,26 @@ func LocateTranscript(h core.Harness, sessionID string) string {
 // ProbeSessionModelEffort reads the tail of a native transcript file to extract
 // the most recent model (and embedded effort tier, if present) used in the session.
 func ProbeSessionModelEffort(h core.Harness, path string) (model, effort string) {
+	r := ProbeLastReply(h, path)
+	return r.Model, r.Effort
+}
+
+// Reply is the most recent reply in a native transcript that names its model.
+type Reply struct {
+	Model, Effort string
+	// ID tells one reply from another: the row's uuid where the harness writes one, or else
+	// the row itself. The transcript also changes for bookkeeping (Claude appends cost-state
+	// and last-prompt rows when a process exits or resumes); the ID shows whether a new reply
+	// actually arrived.
+	ID string
+}
+
+// ProbeLastReply finds the most recent reply in a native transcript that names its model.
+// Rows Claude writes for itself (API errors and the like, model "<synthetic>") are skipped:
+// no turn ran on that.
+func ProbeLastReply(h core.Harness, path string) Reply {
 	if path == "" {
-		return "", ""
+		return Reply{}
 	}
 	lines := readTailLines(path, 65536, 30)
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -1206,22 +1224,32 @@ func ProbeSessionModelEffort(h core.Harness, path string) (model, effort string)
 				Type  string `json:"type"`
 				Model string `json:"model"`
 			}
-			if json.Unmarshal(lines[i], &row) == nil && row.Type == "PLANNER_RESPONSE" && strings.TrimSpace(row.Model) != "" {
-				return strings.TrimSpace(row.Model), ""
+			if json.Unmarshal(lines[i], &row) == nil && row.Type == "PLANNER_RESPONSE" && realModel(row.Model) {
+				return Reply{Model: strings.TrimSpace(row.Model), ID: string(lines[i])}
 			}
 		case core.HarnessClaude:
 			var row struct {
 				Type    string `json:"type"`
+				UUID    string `json:"uuid"`
 				Message struct {
 					Model string `json:"model"`
 				} `json:"message"`
 			}
-			if json.Unmarshal(lines[i], &row) == nil && row.Type == "assistant" && strings.TrimSpace(row.Message.Model) != "" {
-				return strings.TrimSpace(row.Message.Model), ""
+			if json.Unmarshal(lines[i], &row) == nil && row.Type == "assistant" && realModel(row.Message.Model) {
+				id := row.UUID
+				if id == "" {
+					id = string(lines[i])
+				}
+				return Reply{Model: strings.TrimSpace(row.Message.Model), ID: id}
 			}
 		}
 	}
-	return "", ""
+	return Reply{}
+}
+
+func realModel(m string) bool {
+	m = strings.TrimSpace(m)
+	return m != "" && !strings.HasPrefix(m, "<")
 }
 
 // SplitModelEffort splits an encoded effort suffix (e.g. "gemini-4-neon-high" -> "gemini-4-neon", "high")
