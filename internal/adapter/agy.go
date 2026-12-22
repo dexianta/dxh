@@ -940,18 +940,24 @@ func (a *AgyAdapter) onNotify(method string, params json.RawMessage) {
 	case "tool_call", "tool_call_update":
 		var u struct {
 			ToolCallID string          `json:"toolCallId"`
+			Name       string          `json:"name"`
 			Title      string          `json:"title"`
 			Kind       string          `json:"kind"`
 			Status     string          `json:"status"`
 			RawInput   json.RawMessage `json:"rawInput"`
+			Args       json.RawMessage `json:"args"`
 		}
 		if json.Unmarshal(payload.Update, &u) == nil {
 			name := u.Kind
 			if name == "" {
 				name = "tool"
 			}
-			if strings.EqualFold(u.Title, "update_steps") || strings.EqualFold(name, "update_steps") {
-				if steps := parseStepsJSON(u.RawInput); len(steps) > 0 {
+			if isAgyStepsTool(u.Name, u.Title, u.Kind) {
+				steps := parseStepsJSON(u.RawInput)
+				if len(steps) == 0 {
+					steps = parseStepsJSON(u.Args)
+				}
+				if len(steps) > 0 {
 					a.emit(core.Event{Type: core.EventPlanUpdate, Steps: steps})
 				}
 				return
@@ -1025,6 +1031,18 @@ func normalizeStepStatus(s string) string {
 	default:
 		return "pending"
 	}
+}
+
+// isAgyStepsTool reports whether a tool call is agy's step list. agy names it in "name"
+// (update_steps) with the title "Run update_steps" and the kind "other"; older builds put the
+// bare name in the title or kind.
+func isAgyStepsTool(name, title, kind string) bool {
+	for _, s := range []string{name, strings.TrimPrefix(strings.TrimSpace(title), "Run "), kind} {
+		if strings.EqualFold(strings.TrimSpace(s), "update_steps") {
+			return true
+		}
+	}
+	return false
 }
 
 func parseStepsJSON(raw json.RawMessage) []core.StepItem {
