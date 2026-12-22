@@ -35,10 +35,11 @@ func TestRemoteLinkSurvivesHostRestart(t *testing.T) {
 	var saved Identity
 	start := func(id Identity) *Agent {
 		t.Helper()
-		a, err := StartAgent(mgr, AgentConfig{ServerURL: httpSrv.URL, Identity: id, OnIdentity: func(i Identity) {
+		a, err := StartAgent(mgr, AgentConfig{ServerURL: httpSrv.URL, Identity: id, OnIdentity: func(i Identity) error {
 			mu.Lock()
 			saved = i
 			mu.Unlock()
+			return nil
 		}})
 		if err != nil {
 			t.Fatalf("StartAgent: %v", err)
@@ -140,10 +141,11 @@ func TestTunnelConflictNeverSilentlyRekeys(t *testing.T) {
 	var mu sync.Mutex
 	b, err := StartAgent(mgr, AgentConfig{ServerURL: httpSrv.URL,
 		Identity: Identity{TunnelID: held.TunnelID, ClientSecret: "phone-secret-b", ReconnectSecret: "other-reconnect-secret"},
-		OnIdentity: func(i Identity) {
+		OnIdentity: func(i Identity) error {
 			mu.Lock()
 			rekeyed = append(rekeyed, i)
 			mu.Unlock()
+			return nil
 		}})
 	if err != nil {
 		t.Fatalf("StartAgent b: %v", err)

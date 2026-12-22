@@ -53,7 +53,7 @@ type AgentConfig struct {
 	// and /reload. OnIdentity is called whenever the identity is established or rotated so
 	// the caller can persist it.
 	Identity   Identity
-	OnIdentity func(Identity)
+	OnIdentity func(Identity) error
 	// DirectTLS optionally overrides automatic Tailscale HTTPS direct listener setup (used by tests).
 	DirectTLS *DirectTLSConfig
 	// PeerName is the sanitized peer alias advertised to other hosts on an authenticated relay.
@@ -70,6 +70,8 @@ type AgentConfig struct {
 // Identity is what makes a share link stable: the tunnel ID and secrets the relay knows this
 // host by (plus the port in local mode and optional Tailscale direct listener port).
 type Identity struct {
+	DeviceKey       string `json:"device_key,omitempty"`
+	DeviceRelay     string `json:"device_relay,omitempty"`
 	TunnelID        string `json:"tunnel_id,omitempty"`
 	ClientSecret    string `json:"client_secret,omitempty"`
 	ReconnectSecret string `json:"reconnect_secret,omitempty"`
@@ -82,16 +84,18 @@ type Identity struct {
 
 // AgentStatus is an immutable snapshot of the live remote tunnel for TUI rendering.
 type AgentStatus struct {
-	Active       bool
-	Connected    bool
-	LocalMode    bool
-	ServerURL    string
-	DirectURL    string
-	TunnelID     string
-	ShareURL     string
-	WorkspaceURL string
-	ClientCount  int
-	LastError    string
+	DeviceRevision uint64
+	Members        []DeviceSummary
+	Active         bool
+	Connected      bool
+	LocalMode      bool
+	ServerURL      string
+	DirectURL      string
+	TunnelID       string
+	ShareURL       string
+	WorkspaceURL   string
+	ClientCount    int
+	LastError      string
 	// Warning is a standing security note (e.g. local mode serving plain HTTP on a LAN).
 	Warning string
 }
@@ -111,6 +115,7 @@ type Agent struct {
 	mgr            *manager.Manager
 	cfg            AgentConfig
 	workspacePhone string
+	identityMu     sync.Mutex // serialize identity writes, including enrollment
 
 	mu                sync.RWMutex
 	status            AgentStatus
@@ -124,6 +129,9 @@ type Agent struct {
 	relayClientCount  int
 	relaySupportsHMAC bool
 	relayPeerHub      bool
+	deviceKey         string
+	deviceChallenge   string
+	deviceJoined      bool
 	bridgeSecret      string
 	connCtx           context.Context
 	hostName          string
@@ -136,6 +144,7 @@ type Agent struct {
 	connMu            sync.Mutex
 	wsSendQ           *boundedQueue
 	wsRevokeCh        chan struct{}
+	wsRevokeResult    chan HostEnvelope
 	clientTasks       map[string]string          // clientID -> selected taskID
 	e2eClients        map[string]bool            // clientID -> E2E AES-256-GCM enabled
 	devices           map[string]ConnectedDevice // clientID -> connected device metadata
@@ -255,6 +264,9 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 			return nil, err
 		}
 		a.cfg.ServerURL = normalizeServerURL(serverURL)
+		if cfg.Identity.DeviceRelay == a.cfg.ServerURL && cfg.HostToken == "" && validDeviceToken(cfg.Identity.DeviceKey) && tunnelID != "" {
+			a.deviceKey = cfg.Identity.DeviceKey
+		}
 		if prev := strings.TrimRight(strings.TrimSpace(cfg.Identity.HMACRelayURL), "/"); prev != "" && strings.EqualFold(prev, a.cfg.ServerURL) {
 			a.relaySupportsHMAC = true
 		}
@@ -295,11 +307,21 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 func (a *Agent) CurrentIdentity() Identity {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	return a.currentIdentityLocked()
+}
+
+func (a *Agent) currentIdentityLocked() Identity {
 	hmacURL := ""
 	if a.relaySupportsHMAC && !a.status.LocalMode {
 		hmacURL = a.cfg.ServerURL
 	}
+	deviceRelay := ""
+	if a.deviceKey != "" {
+		deviceRelay = a.cfg.ServerURL
+	}
 	return Identity{
+		DeviceKey:       a.deviceKey,
+		DeviceRelay:     deviceRelay,
 		TunnelID:        a.tunnelID,
 		ClientSecret:    a.clientSecret,
 		ReconnectSecret: a.reconnectSecret,
@@ -310,8 +332,10 @@ func (a *Agent) CurrentIdentity() Identity {
 }
 
 func (a *Agent) persistIdentity() {
+	a.identityMu.Lock()
+	defer a.identityMu.Unlock()
 	if a.cfg.OnIdentity != nil {
-		a.cfg.OnIdentity(a.CurrentIdentity())
+		_ = a.cfg.OnIdentity(a.CurrentIdentity())
 	}
 }
 
@@ -337,11 +361,15 @@ func (a *Agent) Rotate() (string, error) {
 	}
 	a.mu.Lock()
 	a.clientSecret = newSec
+	if a.deviceChallenge != "" {
+		a.deviceChallenge, _ = core.RandomToken(32)
+	}
 	if !a.status.Connected {
 		// Not registered right now (e.g. our tunnel ID is held by another registration):
 		// a deliberate rotate also takes a fresh tunnel so the new link can connect.
 		if reconn, err := core.RandomToken(24); err == nil {
 			a.tunnelID = ""
+			a.deviceKey = ""
 			a.reconnectSecret = reconn
 			a.status.ShareURL = ""
 		}
@@ -486,6 +514,57 @@ func (a *Agent) StopKeepingLink() {
 	a.keepLink = true
 	a.connMu.Unlock()
 	a.Stop()
+}
+
+// RevokeWorkspaceLink waits for the relay to durably revoke an enrolled link
+// before the caller discards the local credentials. Other links use legacy Stop.
+func (a *Agent) RevokeWorkspaceLink() (bool, error) {
+	a.identityMu.Lock()
+	a.mu.RLock()
+	a.connMu.Lock()
+	phoneWorkspace := a.deviceKey != "" || a.deviceChallenge != ""
+	q, result, connCtx := a.wsSendQ, a.wsRevokeResult, a.connCtx
+	a.connMu.Unlock()
+	a.mu.RUnlock()
+	a.identityMu.Unlock()
+	if !phoneWorkspace {
+		return false, nil
+	}
+	if q == nil || result == nil || connCtx == nil || connCtx.Err() != nil {
+		return false, errors.New("workspace link is offline; reconnect before revoking it")
+	}
+	reqID, err := core.RandomToken(12)
+	if err != nil {
+		return false, err
+	}
+	if !q.PushJSON(HostEnvelope{Type: "revoke", ReqID: reqID}, "") {
+		return false, errors.New("could not send workspace revocation; try again")
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		var reply HostEnvelope
+		select {
+		case reply = <-result:
+		case <-connCtx.Done():
+			// A successful reply can already be queued when the socket closes.
+			select {
+			case reply = <-result:
+			default:
+				return false, errors.New("relay disconnected before confirming workspace revocation")
+			}
+		case <-timer.C:
+			return false, errors.New("relay did not confirm workspace revocation; try again")
+		}
+		if reply.ReqID != reqID {
+			continue
+		}
+		if reply.Error != "" {
+			return false, errors.New(reply.Error)
+		}
+		a.cancel()
+		return true, nil
+	}
 }
 
 // relayBaseLocked is the relay this host is registered on, without the secret ("" in local
@@ -639,15 +718,18 @@ func (a *Agent) runOneConnection() (bool, error) {
 
 	sendQ := newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes)
 	revokeCh := make(chan struct{}, 1)
+	revokeResult := make(chan HostEnvelope, 1)
 	a.connMu.Lock()
 	a.wsSendQ = sendQ
 	a.wsRevokeCh = revokeCh
+	a.wsRevokeResult = revokeResult
 	a.connMu.Unlock()
 	defer func() {
 		a.connMu.Lock()
 		if a.wsSendQ == sendQ {
 			a.wsSendQ = nil
 			a.wsRevokeCh = nil
+			a.wsRevokeResult = nil
 			for cid := range a.clientTasks {
 				if _, isDirect := a.directClients[cid]; !isDirect {
 					a.forgetClientLocked(cid)
@@ -660,6 +742,10 @@ func (a *Agent) runOneConnection() (bool, error) {
 		a.mu.Lock()
 		hadPeers := len(a.relayPeers) > 0
 		a.relayPeers = nil
+		a.deviceChallenge = ""
+		a.deviceJoined = false
+		a.status.Members = nil
+		a.status.DeviceRevision = 0
 		a.relayPeerHub = false
 		a.bridgeSecret = ""
 		a.connCtx = nil
@@ -728,6 +814,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 	a.connMu.Unlock()
 	a.mu.Lock()
 	a.relaySupportsHMAC = useHMAC
+	eligible := useHMAC && !a.status.LocalMode && a.cfg.HostToken == "" && (strings.HasPrefix(a.cfg.ServerURL, "https://") || isLoopbackServerURL(a.cfg.ServerURL))
 	wireSecret := a.clientSecret
 	if useHMAC {
 		wireSecret = DeriveRelayAuthToken(a.clientSecret)
@@ -746,6 +833,10 @@ func (a *Agent) runOneConnection() (bool, error) {
 		SessionCount:    initCounts.sessions,
 		RunningCount:    initCounts.running,
 		NeedsInputCount: initCounts.needsInput,
+	}
+	if eligible {
+		reg.DeviceCapable = true
+		reg.DeviceKey = a.deviceKey
 	}
 	a.mu.Unlock()
 	sendQ.PushJSON(reg, "")
@@ -768,15 +859,33 @@ func (a *Agent) runOneConnection() (bool, error) {
 			continue
 		}
 		switch env.Type {
+		case "revoke_result":
+			// Replace any unread result from an earlier timed-out attempt.
+			select {
+			case <-revokeResult:
+			default:
+			}
+			select {
+			case revokeResult <- env:
+			default:
+			}
 		case "registered":
+			wasRegistered := wasConnected
 			wasConnected = true
 			directCount := int(a.directClientCount.Load())
 			a.mu.Lock()
 			if env.TunnelID != "" {
 				a.tunnelID = env.TunnelID
 			}
-			a.relayPeerHub = env.PeerHub
-			a.bridgeSecret = strings.TrimSpace(env.BridgeSecret)
+			if !wasRegistered {
+				a.deviceJoined = eligible && env.DeviceCapable && env.PeerHub && a.deviceKey != ""
+				if eligible && env.DeviceCapable && !env.PeerHub {
+					a.deviceChallenge, _ = core.RandomToken(32)
+					a.deviceKey = ""
+				}
+				a.relayPeerHub = env.PeerHub && a.peerAuthorizedLocked()
+				a.bridgeSecret = strings.TrimSpace(env.BridgeSecret)
+			}
 			a.connCtx = connCtx
 			a.status.Connected = true
 			a.status.TunnelID = a.tunnelID
@@ -799,6 +908,19 @@ func (a *Agent) runOneConnection() (bool, error) {
 			a.emitStatus()
 			a.persistIdentity() // the relay confirmed (or assigned) our tunnel ID
 
+			if !wasRegistered && env.DeviceCapable && directCount > 0 {
+				// Direct phone connections survive relay reconnects. Refresh their
+				// enrollment state too, including a new challenge after removal.
+				a.connMu.Lock()
+				ids := make(map[string]string, len(a.directClients))
+				for id := range a.directClients {
+					ids[id] = a.clientTasks[id]
+				}
+				a.connMu.Unlock()
+				for id, task := range ids {
+					a.sendFullState(id, task)
+				}
+			}
 			if env.WorkspaceEnabled {
 				a.publishWorkspace(sendQ, &lastSnapshot)
 			}
@@ -866,13 +988,19 @@ func (a *Agent) runOneConnection() (bool, error) {
 
 		case "peers_update":
 			a.mu.Lock()
+			if !a.peerAuthorizedLocked() {
+				a.mu.Unlock()
+				continue
+			}
 			a.relayPeerHub = true
+			a.status.DeviceRevision = env.DeviceRevision
+			a.status.Members = env.Members
 			a.relayPeers = cloneRelayPeers(env.Peers)
 			a.mu.Unlock()
 			a.emitPeersChanged()
 
 		case "peer_dial":
-			if a.cfg.OnPeerBridge != nil && !a.status.LocalMode && strings.TrimSpace(a.cfg.HostToken) != "" && strings.TrimSpace(env.StreamID) != "" {
+			if a.cfg.OnPeerBridge != nil && a.RelayPeerHubActive() && strings.TrimSpace(env.StreamID) != "" {
 				select {
 				case a.peerBridgeSem <- struct{}{}:
 					sid, fid, fname := env.StreamID, env.FromID, env.FromName
@@ -1275,7 +1403,13 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 	hostName := a.hostName
 	directURL := a.directURL
 	relayURL := a.relayBaseLocked()
+	challenge, joined := a.deviceChallenge, a.deviceJoined
 	a.mu.RUnlock()
+	a.connMu.Lock()
+	if !a.e2eClients[clientID] && a.directClients[clientID] == nil {
+		challenge, joined = "", false
+	}
+	a.connMu.Unlock()
 
 	if selectedTaskID == "" {
 		selectedTaskID = defTask
@@ -1308,7 +1442,8 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 	}
 
 	a.sendToClient(clientID, ClientEnvelope{
-		Type:          "state_sync",
+		Type:            "state_sync",
+		DeviceChallenge: challenge, DeviceJoined: joined,
 		Voice:         voiceStatus(),
 		HostName:      hostName,
 		DXHVersion:    core.Version,
@@ -1324,6 +1459,10 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 }
 
 func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
+	a.handleClientFrame(clientID, raw, false)
+}
+
+func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct bool) {
 	var msg ClientEnvelope
 	if err := json.Unmarshal(raw, &msg); err != nil {
 		return
@@ -1342,7 +1481,8 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 		return
 	}
 
-	if msg.Type == "e2e" {
+	encrypted := msg.Type == "e2e"
+	if encrypted {
 		a.mu.RLock()
 		key := DeriveE2EKey(a.clientSecret)
 		a.mu.RUnlock()
@@ -1367,6 +1507,10 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 	}
 
 	switch msg.Type {
+	case "device_offer":
+		if (encrypted && expectE2E) || direct {
+			a.prepareDevice(clientID, msg)
+		}
 	case "transcribe", "cancel_transcription":
 		a.handleVoice(clientID, msg)
 
@@ -3230,4 +3374,9 @@ func saveUploadedImages(uploads []ImageUpload) ([]core.Attachment, error) {
 		})
 	}
 	return atts, nil
+}
+
+// Called under a.mu. A bare open-relay connection never enables peer actions.
+func (a *Agent) peerAuthorizedLocked() bool {
+	return a.cfg.HostToken != "" || a.deviceJoined
 }

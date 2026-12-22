@@ -183,6 +183,24 @@ Then connect any computer in one step:
 /remote https://dxh.example.com
 ```
 
+#### Approve computers from your phone
+
+To let each phone create a personal workspace, add `--device-file` to an open relay. Use a private, persistent path writable by a single relay process.
+
+```bash
+dxh relay --listen 127.0.0.1:8787 --public-url https://dxh.example.com \
+  --open-relay --device-file ./devices.json
+```
+
+1. Connect each computer to the same HTTPS relay with `/remote https://dxh.example.com`. Use the updated relay, desktop and PWA together.
+2. Scan each computer’s own QR in the same phone app. Approve the prompt to add it, or cancel to keep the pairing phone-only. For a previously paired computer, connect to it and choose **Hosts → Phone workspace → Add this computer**.
+3. Run `/peer` on either computer. Online peers support commands such as `/peer tasks mini` and `/peer view mini`. Offline computers remain listed. The phone can go offline after enrollment.
+4. Use **Hosts → Phone workspace → Remove** to end peer access, including for an offline computer. Removing a member keeps its separate phone pairing. Forgetting a phone link alone leaves membership intact.
+
+Only enroll computers you trust with each other’s sessions. The relay authenticates membership, sends roster updates within that workspace and carries peer traffic on demand. Use a trusted relay. No direct listener or VPN is required. Existing pairings stay private unless you approve them.
+
+Each PWA installation keeps a management key per relay in browser storage. Clearing that storage loses management access. Each computer keeps its own credential. The relay file stores credential digests, tunnel IDs, names and workspace revisions. The relay supports up to 32 computers per phone workspace and 4,096 enrolled computers in total. Phone workspaces are separate from workspaces provisioned with `--workspace-file`. The `--isolate-hosts` flag disables peer access and cannot be combined with `--device-file`.
+
 <details>
 <summary>Host codes, multi-Mac workspaces, peer hub, and self-hosting the PWA bundle</summary>
 

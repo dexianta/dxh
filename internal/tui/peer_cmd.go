@@ -453,7 +453,17 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		} else if !hubActive {
 			lines = append(lines, styleDim.Render("○ No relay hub or direct listener · connect /remote <host>:<token> or run /peer listen"))
 		}
-		if len(merged) == 0 {
+		if hubActive && rs.Status.DeviceRevision > 0 {
+			lines = append(lines, styleMuted.Render(fmt.Sprintf("Phone workspace · %d computers · revision %d", len(rs.Status.Members), rs.Status.DeviceRevision)))
+			for _, member := range rs.Status.Members {
+				if !member.Online {
+					lines = append(lines, styleDim.Render("○ "+stripTerminalControl(member.Name)+" · offline"))
+				}
+			}
+		}
+		if len(merged) == 0 && rs.Status.DeviceRevision > 0 {
+			lines = append(lines, styleMuted.Render("Add computers in Hosts on your phone"))
+		} else if len(merged) == 0 {
 			lines = append(lines, styleMuted.Render("No peers available yet · start dxh relay with --host-token --peer-hub or use /peer share"))
 		} else {
 			lines = append(lines, "")

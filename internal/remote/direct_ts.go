@@ -629,7 +629,7 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 		if err != nil {
 			break
 		}
-		a.handleClientPayload(clientID, json.RawMessage(msg))
+		a.handleClientFrame(clientID, json.RawMessage(msg), true)
 	}
 
 	ccancel()

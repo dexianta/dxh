@@ -215,7 +215,7 @@ func (n *network) startAgent(serverURL, hostToken, localListen string) error {
 	}
 	peerID, peerName := n.localPeerIdentity()
 	var onPeerBridge func(ctx context.Context, conn net.Conn, fromID, fromName string)
-	if strings.TrimSpace(serverURL) != "" && strings.TrimSpace(hostToken) != "" {
+	if strings.TrimSpace(serverURL) != "" {
 		onPeerBridge = func(ctx context.Context, conn net.Conn, fromID, fromName string) {
 			srv := n.peerHandlerForRelay()
 			if srv == nil {
@@ -260,10 +260,12 @@ func (n *network) startAgent(serverURL, hostToken, localListen string) error {
 		},
 		OnPeerBridge: onPeerBridge,
 		Identity:     ident,
-		OnIdentity: func(id remote.Identity) {
-			if b, err := json.Marshal(id); err == nil {
-				_ = mgr.SaveSetting(idKey, string(b))
+		OnIdentity: func(id remote.Identity) error {
+			b, err := json.Marshal(id)
+			if err != nil {
+				return err
 			}
+			return mgr.SaveSetting(idKey, string(b))
 		},
 	})
 	if err != nil {
@@ -284,7 +286,7 @@ func (n *network) startAgent(serverURL, hostToken, localListen string) error {
 	n.status = st
 	local := st.LocalMode
 	n.mu.Unlock()
-	if !local && strings.TrimSpace(hostToken) != "" {
+	if !local {
 		peer.SetRelayDialer(agent.DialPeerConn)
 	} else {
 		peer.SetRelayDialer(nil)
@@ -305,7 +307,15 @@ func (n *network) RemoteStop(revoke bool) error {
 		return errors.New("remote control is not running")
 	}
 	local := agent.Status().LocalMode
-	n.stopAgent(revoke)
+	confirmed := false
+	if revoke {
+		var err error
+		confirmed, err = agent.RevokeWorkspaceLink()
+		if err != nil {
+			return err
+		}
+	}
+	n.stopAgent(revoke && !confirmed)
 	if revoke {
 		// Explicitly off: don't come back on restart, and really revoke the link (forget the saved
 		// identity, so turning it on again issues a new link and QR).

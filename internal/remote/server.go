@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -73,6 +74,7 @@ func NewHTTPServer(h http.Handler) *http.Server {
 
 // ServerConfig configures a standalone or embedded dxh remote relay server.
 type ServerConfig struct {
+	Devices *DeviceDirectory // optional phone-managed personal workspaces
 	// PublicURL is the external base URL (e.g. "https://dxh.example.com") used when constructing share links.
 	// When empty, it is inferred from incoming Host / X-Forwarded-* headers.
 	PublicURL string
@@ -129,6 +131,9 @@ func (c *tunnelClient) revoke(reason string) {
 }
 
 type tunnel struct {
+	deviceCapable       bool
+	offer               deviceOffer
+	enrolledKey         string // accepted enrollment awaiting host reconnect
 	workspace           string
 	snapshot            *workspacePacket
 	lastSnapshotRequest time.Time
@@ -173,7 +178,12 @@ type Server struct {
 	pendingUnknown chan struct{}
 	pendingHosts   chan struct{}
 	statusSem      chan struct{}
+	deviceSem      chan struct{}
 	hostLimiter    *ipRateLimiter
+	deviceLimiter  *ipRateLimiter
+	// Acquire deviceWriteMu before mu when changing the device directory.
+	deviceWriteMu sync.Mutex
+	deviceWriteID string // tunnel with an uncommitted directory write, guarded by mu
 }
 
 type ipRateBucket struct {
@@ -270,6 +280,11 @@ func NewServer(cfg ServerConfig) *Server {
 		}
 	}
 	s.hostLimiter = newIPRateLimiter(rate, burst)
+	if s.devicesEnabled() {
+		s.deviceSem = make(chan struct{}, maxConcurrentStatusQueries)
+		s.deviceLimiter = newIPRateLimiter(defaultOpenHostConnectRate, defaultOpenHostConnectBurst)
+		s.phoneAPI("POST", "/api/devices", "Authorization, Content-Type", s.handleDevices)
+	}
 	s.phoneAPI("GET", "/api/workspace", "Authorization, If-None-Match", s.handleWorkspace)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/host/check", s.handleHostCheck)
@@ -736,7 +751,8 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 	baseURL := s.publicBaseURL(r)
 
 	reg.workspaceScope = s.cfg.WorkspaceAuth[bearerToken(r)]
-	t, reconnectedClients, bridgeSec, err := s.registerHost(reg, baseURL, ownerIP, sendQ, ctx, cancel)
+	reg.DeviceCapable = reg.DeviceCapable && s.devicesEnabled() && bearerToken(r) == "" && !s.peerAllowedForScope(reg.workspaceScope)
+	t, reconnectedClients, _, err := s.registerHost(reg, baseURL, ownerIP, sendQ, ctx, cancel)
 	if err != nil {
 		_ = writeWSJSON(ctx, conn, HostEnvelope{Type: "error", Error: err.Error()})
 		_ = conn.Close(websocket.StatusPolicyViolation, err.Error())
@@ -777,24 +793,6 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	shareURL := ""
-	if s.cfg.PublicURL != "" {
-		shareURL = fmt.Sprintf("%s/r/%s#%s", s.cfg.PublicURL, t.id, t.clientSecret)
-	}
-	sendQ.PushJSON(HostEnvelope{
-		Type:             "registered",
-		Protocol:         ProtocolVersion,
-		TunnelID:         t.id,
-		ShareURL:         shareURL,
-		ClientCount:      len(reconnectedClients),
-		PeerHub:          s.peerAllowedForScope(t.workspace),
-		WorkspaceEnabled: t.workspace != "",
-		BridgeSecret:     bridgeSec,
-	}, "")
-
-	// Announce updated peer roster to all hosts sharing this authenticated relay.
-	s.broadcastPeers()
-
 	// If clients were already waiting during a brief reconnect, let both sides resync immediately.
 	for _, rc := range reconnectedClients {
 		sendQ.PushJSON(HostEnvelope{
@@ -816,6 +814,8 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		switch env.Type {
+		case "device_offer":
+			s.offerDevice(t, sendQ, env)
 		case "workspace_snapshot":
 			s.storeWorkspace(t, sendQ, env.Workspace)
 		case "host_counts":
@@ -840,8 +840,21 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 				s.revokeClient(t.id, sendQ, cid, "Device disconnected by host")
 			}
 		case "revoke":
+			err := s.revokeTunnel(t.id, sendQ, "Remote control stopped by host")
+			if env.ReqID != "" {
+				result := HostEnvelope{Type: "revoke_result", ReqID: env.ReqID}
+				if err != nil {
+					result.Error = err.Error()
+				}
+				wctx, done := context.WithTimeout(ctx, 2*time.Second)
+				_ = writeWSJSON(wctx, conn, result)
+				done()
+			}
+			if err != nil {
+				log.Printf("dxh relay: tunnel %s revocation failed: %v", t.id, err)
+				continue
+			}
 			revoked = true
-			s.revokeTunnel(t.id, sendQ, "Remote control stopped by host")
 			cancel()
 		case "peer_dial_reject":
 			if sid := strings.TrimSpace(env.StreamID); sid != "" {
@@ -886,6 +899,16 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *
 	}
 	reg.DXHVersion = sanitizePrintableASCII(reg.DXHVersion, 32)
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if tid != "" && s.deviceWriteID == tid {
+		return nil, nil, "", errors.New("device directory update in progress; retry registration")
+	}
+	if reg.DeviceCapable && s.devicesEnabled() && validDeviceToken(reg.DeviceKey) {
+		if rec, ok := s.cfg.Devices.Devices[tid]; ok && rec.Key == deviceDigest(reg.DeviceKey) {
+			reg.workspaceScope = devicePrefix + rec.Owner
+		}
+	}
 	var bridgeSec string
 	if s.peerAllowedForScope(reg.workspaceScope) {
 		var err error
@@ -894,9 +917,6 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *
 			return nil, nil, "", err
 		}
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if tid != "" {
 		if existing, ok := s.tunnels[tid]; ok {
@@ -909,7 +929,14 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *
 			if existing.hostCancel != nil {
 				existing.hostCancel()
 			}
+			existing.deviceCapable = reg.DeviceCapable
+			existing.offer = deviceOffer{}
+			existing.enrolledKey = ""
+			previousScope := existing.workspace
 			existing.workspace = reg.workspaceScope
+			if previousScope != existing.workspace {
+				s.broadcastPeersLocked(previousScope)
+			}
 			existing.snapshot = nil
 			existing.hostSendQ = sendQ
 			existing.hostCtx = hostCtx
@@ -963,6 +990,7 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *
 					HostName: existing.hostName,
 				}, "")
 			}
+			s.announceRegistrationLocked(existing)
 			return existing, rcs, bridgeSec, nil
 		}
 	} else {
@@ -1000,6 +1028,7 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *
 	}
 
 	t := &tunnel{
+		deviceCapable:   reg.DeviceCapable,
 		workspace:       reg.workspaceScope,
 		id:              tid,
 		clientSecret:    reg.ClientSecret,
@@ -1022,7 +1051,30 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *
 		clients:         make(map[string]*tunnelClient),
 	}
 	s.tunnels[tid] = t
+	s.announceRegistrationLocked(t)
 	return t, nil, bridgeSec, nil
+}
+
+// Enqueue registration before a concurrent peer update can reach this host.
+// The agent needs its registration result before it can accept the roster.
+func (s *Server) announceRegistrationLocked(t *tunnel) {
+	shareURL := ""
+	if s.cfg.PublicURL != "" {
+		shareURL = fmt.Sprintf("%s/r/%s#%s", s.cfg.PublicURL, t.id, t.clientSecret)
+	}
+	t.hostSendQ.PushJSON(HostEnvelope{
+		Type:             "registered",
+		Protocol:         ProtocolVersion,
+		TunnelID:         t.id,
+		ShareURL:         shareURL,
+		ClientCount:      len(t.clients),
+		PeerHub:          s.peerAllowedForScope(t.workspace),
+		WorkspaceEnabled: t.workspace != "" && !t.deviceCapable,
+		DeviceCapable:    t.deviceCapable,
+		BridgeSecret:     t.bridgeSecret,
+	}, "")
+
+	s.broadcastPeersLocked(t.workspace)
 }
 
 func clampHostCount(n int) int {
@@ -1091,6 +1143,7 @@ func (s *Server) rotateTunnelSecret(tunnelID string, ownerQ *boundedQueue, newSe
 		return ""
 	}
 	t.snapshot = nil
+	t.offer = deviceOffer{}
 	t.clientSecret = newSecret
 	for cid, c := range t.clients {
 		c.revoke("Share link rotated by host")
@@ -1119,19 +1172,36 @@ func (s *Server) revokeClient(tunnelID string, ownerQ *boundedQueue, clientID, r
 	c.revoke(reason)
 }
 
-func (s *Server) revokeTunnel(tunnelID string, ownerQ *boundedQueue, reason string) {
+func (s *Server) revokeTunnel(tunnelID string, ownerQ *boundedQueue, reason string) error {
 	s.mu.Lock()
+	if s.devicesEnabled() {
+		_, enrolled := s.cfg.Devices.Devices[tunnelID]
+		if enrolled || s.deviceWriteID == tunnelID {
+			s.mu.Unlock()
+			s.deviceWriteMu.Lock()
+			defer s.deviceWriteMu.Unlock()
+			s.mu.Lock()
+		}
+	}
+	defer s.mu.Unlock()
 	t, ok := s.tunnels[tunnelID]
 	if !ok || t.hostSendQ != ownerQ {
-		s.mu.Unlock()
-		return
+		return errors.New("tunnel is no longer registered on this connection")
+	}
+	if s.devicesEnabled() {
+		entry, enrolled := s.cfg.Devices.Devices[tunnelID]
+		if enrolled && (t.workspace == devicePrefix+entry.Owner || t.enrolledKey == entry.Key) {
+			if err := s.updateDeviceLocked(tunnelID, deviceRecord{}); err != nil {
+				return errors.New("could not save workspace revocation; try again")
+			}
+		}
 	}
 	for _, c := range t.clients {
 		c.revoke(reason)
 	}
 	delete(s.tunnels, tunnelID)
-	s.broadcastPeersLocked()
-	s.mu.Unlock()
+	s.broadcastPeersLocked(t.workspace)
+	return nil
 }
 
 func (s *Server) markHostOffline(tunnelID string, ownerQ *boundedQueue) {
@@ -1154,7 +1224,7 @@ func (s *Server) markHostOffline(tunnelID string, ownerQ *boundedQueue) {
 			HostName: t.hostName,
 		}, "")
 	}
-	s.broadcastPeersLocked()
+	s.broadcastPeersLocked(t.workspace)
 	s.mu.Unlock()
 }
 

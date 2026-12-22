@@ -17,7 +17,8 @@ const hosts = ['MacBook', 'Office Mac mini', 'Studio'].map((name, i) => ({
   // Task IDs are local to a host. Never let them identify drafts by themselves.
   sessions: [{
     id: 'a', task_id: 'a', kind: 'task', harness: 'codex', state: 'idle',
-    name: ['Build app', 'Review changes', 'Docs'][i], updated_at: new Date().toISOString(),
+    // Keep these fixtures older than the streamed rows checked in Recent.
+    name: ['Build app', 'Review changes', 'Docs'][i], updated_at: new Date(Date.now() - 120000).toISOString(),
   }],
 }));
 

@@ -1329,6 +1329,11 @@ html.kb-compact .composer { padding-block: 4px; }
 #pairByLink[hidden], #btnCheckHosts[hidden], #workspaceSettings[hidden] { display: none; }
 #workspaceSettings { font-size: 13px; color: var(--muted); }
 #workspaceSettings summary { cursor: pointer; padding: 8px 0; }
+#phoneDevices[hidden], #addComputer[hidden] { display: none; }
+#phoneDevices p, #deviceList { font-size: 13px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+#deviceList section { margin-top: 12px; }
+#deviceList section div { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; }
+#deviceList button { flex: none; min-height: 40px; }
 #forgetWorkspace { color: var(--red); }
 .host-list { display: flex; flex-direction: column; gap: 7px; }
 .host-row {
@@ -2185,7 +2190,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v77';
+const PWA_VERSION = 'v79';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2552,6 +2557,12 @@ const mobileTheme = (() => {
     </button>
   </div>
   <div class="host-list" id="savedHostsList"></div>
+  <div class="sheet-divider" id="phoneDevices" hidden>
+    <h3>Phone workspace</h3>
+    <p>Computers on the same relay can discover each other and use each other’s sessions. Only add computers you trust.</p>
+    <button class="opt-btn" id="addComputer" type="button" hidden>Add this computer</button>
+    <div id="deviceList" aria-live="polite"></div>
+  </div>
   <div class="sheet-divider" id="connectNewSection">
     <div class="host-actions">
       <button class="opt-btn primary" id="btnConnectScan" type="button">Scan QR code</button>
@@ -3286,6 +3297,7 @@ const mobileTheme = (() => {
   const pathParts = location.pathname.split('/').filter(Boolean);
   let tunnelId = pathParts[0] === 'r' ? (pathParts[1] || '') : '';
   let secret = tunnelId && location.hash ? location.hash.slice(1) : '';
+  let offerAfterScan = !!(tunnelId && secret);
   if (tunnelId && secret) {
     upsertSavedHost(tunnelId, secret, '');
     // Strip the secret from the address bar and browser history once persisted locally.
@@ -4289,6 +4301,8 @@ const mobileTheme = (() => {
       state.lastSentSeenKey = '';
     }
     forceDropSocket(state.ws, { quiet: true });
+    deviceApproval = null;
+    offerAfterScan = !!opts?.fromScan;
     relayOrigin = nextRelay;
     tunnelId = newTid;
     secret = newSec;
@@ -4390,7 +4404,7 @@ const mobileTheme = (() => {
         recvChain = recvChain.then(async () => {
           if (state.ws !== ws) return;
           const inner = await decryptE2EEnvelope(sec, msg);
-          if (state.ws === ws) handleMessage(inner);
+          if (state.ws === ws) handleMessage(inner, true);
         }).catch(() => {});
         return;
       }
@@ -4690,7 +4704,7 @@ const mobileTheme = (() => {
     return /rotated|revoked|stopped by host|invalid.*token/i.test(reason || '');
   }
 
-  function handleMessage(msg) {
+  function handleMessage(msg, decrypted = false) {
     switch (msg.type) {
       case 'auth_ok':
         clearRelayConnectTimer();
@@ -4820,6 +4834,7 @@ const mobileTheme = (() => {
           hostName: state.hostName,
           checkedAt: Date.now(),
         };
+        if (decrypted || state.connRoute === 'direct') receiveDeviceState(msg);
         if (msg.direct_url) learnDirectURL(msg.direct_url);
         if (Array.isArray(msg.sessions)) state.sessions = applyIncomingSessions(msg.sessions);
         updateHostUI();
@@ -7460,11 +7475,13 @@ const mobileTheme = (() => {
   // A clip belongs to exactly one socket and draft. Keep it in memory until
   // the user explicitly taps Transcribe, including at the one-minute limit.
   const voiceLimit = 1024 * 1024;
-  function canSendVoice() {
+  function canSendSecureAction() {
     return state.connected && state.hostOnline && state.ws?.readyState === WebSocket.OPEN &&
       (state.connRoute === 'direct' ? state.ws.url.startsWith('wss:') :
         state.connRoute === 'relay' && state.e2eEnabled && hasWebCrypto());
   }
+
+  function canSendVoice() { return canSendSecureAction(); }
 
   function drawVoiceWave(v) {
     const canvas = $('voiceWave');
@@ -8475,7 +8492,7 @@ const mobileTheme = (() => {
       if (machineFilter === parsed.tunnelId) machineFilter = '';
       saveWorkspace();
     }
-    switchConnection(parsed.tunnelId, parsed.secret, parsed.origin);
+    switchConnection(parsed.tunnelId, parsed.secret, parsed.origin, {fromScan:true});
     showToast('Connecting…');
   }
 
@@ -8907,10 +8924,125 @@ const mobileTheme = (() => {
     }
   };
 
+  // Management credentials belong to this browser installation and relay.
+  // Computers see only a digest. Never send the credential through a host.
+  const ownerPrefix = storagePrefix + 'dxh_device_owner_v1:';
+  let deviceApproval = null;
+  let addingComputer = false;
+  function deviceOriginOK(origin) {
+    return hosted ? validRelay(origin) : origin === location.origin && isSecureContext;
+  }
+  function canAddComputer() {
+    return deviceApproval && !addingComputer && deviceApproval.ws === state.ws &&
+      deviceApproval.id === tunnelId && deviceApproval.origin === relayOrigin &&
+      deviceOriginOK(relayOrigin) && hasWebCrypto() && canSendSecureAction();
+  }
+  function receiveDeviceState(msg) {
+    const prompt = offerAfterScan;
+    offerAfterScan = false;
+    deviceApproval = !msg.device_joined && /^[\w-]{43}$/.test(msg.device_challenge || '') ?
+      {id:tunnelId, origin:relayOrigin, ws:state.ws, challenge:msg.device_challenge} : null;
+    if (prompt && canAddComputer()) addComputer();
+    if (elConnect.classList.contains('open')) updateAddButton();
+  }
+  function updateAddButton() {
+    $('addComputer').hidden = !canAddComputer();
+    $('phoneDevices').hidden = $('addComputer').hidden && !$('deviceList').childElementCount;
+  }
+  async function deviceRequest(origin, action, id) {
+    if (!deviceOriginOK(origin)) throw Error('Invalid relay');
+    const owner = localStorage.getItem(ownerPrefix + origin);
+    if (!owner) throw Error('No workspace on this phone');
+    const res = await fetch(origin + '/api/devices', {
+      method:'POST', redirect:'error', credentials:'omit', cache:'no-store',
+      headers:{Authorization:'Bearer ' + owner, 'Content-Type':'application/json'},
+      body:JSON.stringify({action, id}), signal:AbortSignal.timeout(8000)
+    });
+    if (res.status === 409 && action === 'add') return null;
+    if (!res.ok) throw Error('Workspace unavailable');
+    return await res.json();
+  }
+  async function addComputer() {
+    if (!canAddComputer()) return;
+    const {id, origin, ws, challenge} = deviceApproval;
+    const name = state.hostName || id;
+    if (!confirm('Add ' + name + ' to your workspace on ' + new URL(origin).host +
+      '?\n\nTrusted computers can discover each other and access each other’s sessions, even when your phone is offline. Cancel keeps this pairing phone only.')) return;
+    addingComputer = true;
+    updateAddButton();
+    try {
+      const storageKey = ownerPrefix + origin;
+      if (!localStorage.getItem(storageKey)) {
+        localStorage.setItem(storageKey, bytesToB64URL(crypto.getRandomValues(new Uint8Array(32))));
+      }
+      const owner = localStorage.getItem(storageKey);
+      if (!owner) throw Error('Storage unavailable');
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner));
+      if (state.ws !== ws || tunnelId !== id || relayOrigin !== origin || !canSendSecureAction() ||
+          !sendWS({type:'device_offer', device_owner:bytesToB64URL(new Uint8Array(hash)), device_challenge:challenge})) {
+        throw Error('Disconnected');
+      }
+      for (let i = 0; i < 12; i++) {
+        if (await deviceRequest(origin, 'add', id)) {
+          if (deviceApproval?.challenge === challenge) deviceApproval = null;
+          showToast(name + ' added to workspace');
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 350));
+      }
+      throw Error('Approval expired');
+    } catch (_) {
+      showToast('Could not confirm membership. Reconnect and check Hosts.');
+    } finally {
+      addingComputer = false;
+      refreshDevices();
+    }
+  }
+  async function refreshDevices() {
+    const list = $('deviceList');
+    list.replaceChildren();
+    updateAddButton();
+    let origins;
+    try {
+      origins = Object.keys(localStorage).filter(k => k.startsWith(ownerPrefix))
+        .map(k => k.slice(ownerPrefix.length)).filter(deviceOriginOK);
+    } catch (_) { return; }
+    await Promise.all(origins.map(async origin => {
+      const group = document.createElement('section');
+      group.textContent = new URL(origin).host;
+      list.append(group);
+      updateAddButton();
+      try {
+        const data = await deviceRequest(origin, 'list');
+        if (!data.members?.length) group.append(' · No computers');
+        for (const member of data.members || []) {
+          const row = document.createElement('div');
+          row.textContent = member.name + (member.online ? ' · online' : ' · offline');
+          const remove = document.createElement('button');
+          remove.className = 'opt-btn';
+          remove.textContent = 'Remove';
+          remove.onclick = async () => {
+            if (!confirm('Remove ' + member.name + ' from the workspace? This ends peer connections and keeps the phone pairing.')) return;
+            remove.disabled = true;
+            try {
+              await deviceRequest(origin, 'remove', member.id);
+              showToast('Removed ' + member.name);
+            } catch (_) { showToast('Could not confirm removal. Check Hosts.'); }
+            refreshDevices();
+          };
+          row.append(remove);
+          group.append(row);
+        }
+      } catch (_) { group.append(' · Unavailable'); }
+    }));
+  }
+  $('addComputer').onclick = addComputer;
+
   let checkingHosts = false;
   async function checkHosts() {
     if (checkingHosts) return;
     checkingHosts = true;
+    refreshDevices();
     $('btnCheckHosts').disabled = true;
     renderSavedHosts();
     try {

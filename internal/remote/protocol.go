@@ -47,10 +47,17 @@ type RelayPeerInfo struct {
 
 // HostEnvelope is the wire frame exchanged between a local dxh host and the relay server.
 type HostEnvelope struct {
+	DeviceCapable  bool            `json:"device_capable,omitempty"`
+	DeviceKey      string          `json:"device_key,omitempty"`
+	DeviceOwner    string          `json:"device_owner,omitempty"`
+	DeviceRevision uint64          `json:"device_revision,omitempty"`
+	Members        []DeviceSummary `json:"members,omitempty"`
+
 	workspaceScope   string           // set only after authenticating the host HTTP request
 	Workspace        *workspacePacket `json:"workspace,omitempty"`
 	WorkspaceEnabled bool             `json:"workspace_enabled,omitempty"`
 	Type             string           `json:"type"`
+	ReqID            string           `json:"req_id,omitempty"`
 	Protocol         int              `json:"protocol,omitempty"`
 	TunnelID         string           `json:"tunnel_id,omitempty"`
 	ClientSecret     string           `json:"client_secret,omitempty"`
@@ -81,6 +88,10 @@ type HostEnvelope struct {
 
 // ClientEnvelope is the wire frame exchanged between a phone browser client and the host (via relay).
 type ClientEnvelope struct {
+	DeviceChallenge string `json:"device_challenge,omitempty"`
+	DeviceOwner     string `json:"device_owner,omitempty"`
+	DeviceJoined    bool   `json:"device_joined,omitempty"`
+
 	Type string `json:"type"`
 
 	// Auth / status fields (handled between client and relay server).

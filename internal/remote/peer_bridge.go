@@ -88,14 +88,6 @@ func (s *Server) peerAllowedForScope(scope string) bool {
 	return s.cfg.EnablePeerHub && s.cfg.HostToken != ""
 }
 
-// peerHubEnabled reports whether Peer Hub is enabled for at least one authenticated scope.
-func (s *Server) peerHubEnabled() bool {
-	if s.cfg.IsolateHosts {
-		return false
-	}
-	return (s.cfg.EnablePeerHub && s.cfg.HostToken != "") || len(s.cfg.WorkspaceAuth) > 0
-}
-
 // sanitizePrintableASCII strips control characters and non-printable bytes and bounds length.
 func sanitizePrintableASCII(raw string, maxLen int) string {
 	raw = strings.TrimSpace(raw)
@@ -165,14 +157,14 @@ func sanitizeRelayHarnesses(in []core.Harness) []core.Harness {
 
 // buildPeerRosterLocked computes the deduplicated online peer roster sorted deterministically,
 // updating each online tunnel's resolvedPeerName. Caller must hold s.mu.
-func (s *Server) buildPeerRosterLocked() []RelayPeerInfo {
+func (s *Server) buildPeerRosterLocked(scope string) []RelayPeerInfo {
 	type onlineEntry struct {
 		t        *tunnel
 		baseName string
 	}
 	entries := make([]onlineEntry, 0, len(s.tunnels))
 	for _, t := range s.tunnels {
-		if !t.hostOnline || t.hostSendQ == nil {
+		if t.workspace != scope || !t.hostOnline || t.hostSendQ == nil {
 			continue
 		}
 		entries = append(entries, onlineEntry{
@@ -190,18 +182,17 @@ func (s *Server) buildPeerRosterLocked() []RelayPeerInfo {
 	used := make(map[string]bool, len(entries))
 	ordered := make([]RelayPeerInfo, 0, len(entries))
 	for _, e := range entries {
-		scope := e.t.workspace + "|"
 		name := e.baseName
-		if used[scope+name] {
+		if used[name] {
 			for suffix := 2; ; suffix++ {
 				cand := e.baseName + "-" + strconv.Itoa(suffix)
-				if !used[scope+cand] {
+				if !used[cand] {
 					name = cand
 					break
 				}
 			}
 		}
-		used[scope+name] = true
+		used[name] = true
 		e.t.resolvedPeerName = name
 		var harnesses []core.Harness
 		if len(e.t.harnesses) > 0 {
@@ -219,40 +210,35 @@ func (s *Server) buildPeerRosterLocked() []RelayPeerInfo {
 	return ordered
 }
 
-// broadcastPeersLocked enqueues an ordered peers_update snapshot to every online host while
+// broadcastPeersLocked enqueues an ordered peers_update snapshot to online hosts in one workspace while
 // holding s.mu so concurrent connects/disconnects can never deliver an older roster after a newer one.
 // boundedQueue.PushJSON is non-blocking and never acquires s.mu.
-func (s *Server) broadcastPeersLocked() {
-	if !s.peerHubEnabled() {
+func (s *Server) broadcastPeersLocked(scope string) {
+	if !s.peerAllowedForScope(scope) {
 		return
 	}
-	ordered := s.buildPeerRosterLocked()
+	ordered := s.buildPeerRosterLocked(scope)
+	members := s.membersLocked(scope)
+	var revision uint64
+	if members != nil {
+		revision = s.cfg.Devices.Revisions[strings.TrimPrefix(scope, devicePrefix)]
+	}
 	for _, info := range ordered {
-		t, ok := s.tunnels[info.TunnelID]
-		if !ok || !t.hostOnline || t.hostSendQ == nil || !s.peerAllowedForScope(t.workspace) {
-			continue
-		}
+		t := s.tunnels[info.TunnelID]
 		others := make([]RelayPeerInfo, 0, max(0, len(ordered)-1))
 		for _, other := range ordered {
-			if other.TunnelID == t.id || s.tunnels[other.TunnelID].workspace != t.workspace {
+			if other.TunnelID == t.id {
 				continue
 			}
 			others = append(others, other)
 		}
-		t.hostSendQ.PushJSON(HostEnvelope{
-			Type:  "peers_update",
-			Peers: others,
-		}, "peers_update")
+		update := HostEnvelope{Type: "peers_update", Peers: others}
+		if t.deviceCapable {
+			update.DeviceRevision = revision
+			update.Members = members
+		}
+		t.hostSendQ.PushJSON(update, "peers_update")
 	}
-}
-
-func (s *Server) broadcastPeers() {
-	if !s.peerHubEnabled() {
-		return
-	}
-	s.mu.Lock()
-	s.broadcastPeersLocked()
-	s.mu.Unlock()
 }
 
 func checkBridgeSecret(expected, got string) bool {
@@ -281,6 +267,18 @@ func (s *Server) rejectPendingBridge(targetTunnelID, streamID string) {
 	pb.mu.Unlock()
 }
 
+// An open host has no peer access. A phone-approved host must also prove its
+// per-connection bridge secret below, just like a static workspace member.
+func (s *Server) bridgeScopeOK(t *tunnel, r *http.Request) bool {
+	if !s.peerAllowedForScope(t.workspace) {
+		return false
+	}
+	if t.deviceCapable {
+		return s.devicesEnabled() && strings.HasPrefix(t.workspace, devicePrefix) && bearerToken(r) == ""
+	}
+	return t.workspace == s.cfg.WorkspaceAuth[bearerToken(r)]
+}
+
 // handlePeerTunnel accepts an outbound tunnel request from a calling host, verifies its
 // per-session bridge secret, asks the target host to open a matching /ws/peer-bridge socket,
 // and splices the two binary WebSocket streams.
@@ -290,7 +288,7 @@ func (s *Server) handlePeerTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	callerScope := s.cfg.WorkspaceAuth[bearerToken(r)]
-	if !s.peerAllowedForScope(callerScope) {
+	if !s.peerAllowedForScope(callerScope) && !s.devicesEnabled() {
 		http.Error(w, "peer hub disabled (hosts are isolated; pass --peer-hub to enable)", http.StatusForbidden)
 		return
 	}
@@ -314,7 +312,7 @@ func (s *Server) handlePeerTunnel(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	fromT, fromOK := s.tunnels[fromID]
-	if !fromOK || fromT.workspace != s.cfg.WorkspaceAuth[bearerToken(r)] || !fromT.hostOnline || fromT.hostSendQ == nil || fromT.hostCtx == nil {
+	if !fromOK || !s.bridgeScopeOK(fromT, r) || !fromT.hostOnline || fromT.hostSendQ == nil || fromT.hostCtx == nil {
 		s.mu.Unlock()
 		http.Error(w, "caller host is not online on this relay", http.StatusForbidden)
 		return
@@ -488,7 +486,7 @@ func (s *Server) handlePeerBridge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	callerScope := s.cfg.WorkspaceAuth[bearerToken(r)]
-	if !s.peerAllowedForScope(callerScope) {
+	if !s.peerAllowedForScope(callerScope) && !s.devicesEnabled() {
 		http.Error(w, "peer hub disabled (hosts are isolated; pass --peer-hub to enable)", http.StatusForbidden)
 		return
 	}
@@ -502,7 +500,7 @@ func (s *Server) handlePeerBridge(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	targetT, targetOK := s.tunnels[tunnelID]
-	targetOK = targetOK && targetT.workspace == s.cfg.WorkspaceAuth[bearerToken(r)]
+	targetOK = targetOK && s.bridgeScopeOK(targetT, r)
 	if !targetOK || !targetT.hostOnline || !checkBridgeSecret(targetT.bridgeSecret, gotBridgeSec) {
 		s.mu.Unlock()
 		http.Error(w, "unauthorized target bridge session", http.StatusForbidden)
@@ -664,6 +662,18 @@ func installedRelayHarnesses() []core.Harness {
 	return out
 }
 
+func (a *Agent) bridgeDialOptions(token, secret string) *websocket.DialOptions {
+	headers := make(http.Header)
+	headers.Set(bridgeSecretHeader, secret)
+	if token != "" {
+		headers.Set("Authorization", "Bearer "+token)
+	}
+	return &websocket.DialOptions{
+		HTTPClient: &http.Client{CheckRedirect: relayRedirectGuard(a.cfg.AllowInsecure)},
+		HTTPHeader: headers,
+	}
+}
+
 // RelayPeers returns a snapshot of the other dxh hosts currently online on the same
 // authenticated relay server. Always empty in local mode or on unauthenticated relays.
 func (a *Agent) RelayPeers() []RelayPeerInfo {
@@ -672,12 +682,12 @@ func (a *Agent) RelayPeers() []RelayPeerInfo {
 	return cloneRelayPeers(a.relayPeers)
 }
 
-// RelayPeerHubActive reports whether this agent is connected to a HostToken-authenticated
-// relay server that confirmed peer hub support.
+// RelayPeerHubActive reports whether the relay confirmed peer access for
+// this agent's configured credential or phone-approved membership.
 func (a *Agent) RelayPeerHubActive() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.status.Connected && !a.status.LocalMode && strings.TrimSpace(a.cfg.HostToken) != "" && a.relayPeerHub
+	return a.status.Connected && !a.status.LocalMode && a.peerAuthorizedLocked() && a.relayPeerHub
 }
 
 func (a *Agent) emitPeersChanged() {
@@ -700,14 +710,15 @@ func (a *Agent) DialPeerConn(ctx context.Context, targetTunnelID string) (net.Co
 	myTunnelID := a.tunnelID
 	bridgeSec := a.bridgeSecret
 	sessionCtx := a.connCtx
+	allowed := a.peerAuthorizedLocked() && a.relayPeerHub
 	a.mu.RUnlock()
 
 	if localMode {
 		return nil, fmt.Errorf("relay peer tunnel unavailable in local mode")
 	}
 	tok := strings.TrimSpace(a.cfg.HostToken)
-	if tok == "" {
-		return nil, fmt.Errorf("relay peer tunnel requires a server --host-token")
+	if !allowed {
+		return nil, fmt.Errorf("relay peer tunnel requires workspace membership")
 	}
 	if !connected || myTunnelID == "" || bridgeSec == "" || sessionCtx == nil {
 		return nil, fmt.Errorf("not connected to a peer-hub-enabled remote relay server")
@@ -727,13 +738,7 @@ func (a *Agent) DialPeerConn(ctx context.Context, targetTunnelID string) (net.Co
 	dialCtx, dialCancel := context.WithTimeout(ctx, 20*time.Second)
 	defer dialCancel()
 
-	opts := &websocket.DialOptions{
-		HTTPClient: &http.Client{CheckRedirect: relayRedirectGuard(a.cfg.AllowInsecure)},
-		HTTPHeader: http.Header{
-			"Authorization":    []string{"Bearer " + tok},
-			bridgeSecretHeader: []string{bridgeSec},
-		},
-	}
+	opts := a.bridgeDialOptions(tok, bridgeSec)
 	wsConn, resp, err := websocket.Dial(dialCtx, wsURL, opts)
 	if err != nil {
 		if resp != nil {
@@ -760,7 +765,7 @@ func (a *Agent) handleIncomingPeerDial(sessionCtx context.Context, streamID, fro
 	bridgeSec := a.bridgeSecret
 	a.mu.RUnlock()
 	tok := strings.TrimSpace(a.cfg.HostToken)
-	if myTunnelID == "" || tok == "" || bridgeSec == "" {
+	if myTunnelID == "" || bridgeSec == "" {
 		return
 	}
 	if err := CheckRelayURL(a.cfg.ServerURL, a.cfg.AllowInsecure); err != nil {
@@ -775,13 +780,7 @@ func (a *Agent) handleIncomingPeerDial(sessionCtx context.Context, streamID, fro
 	}
 
 	dialCtx, dialCancel := context.WithTimeout(sessionCtx, 10*time.Second)
-	opts := &websocket.DialOptions{
-		HTTPClient: &http.Client{CheckRedirect: relayRedirectGuard(a.cfg.AllowInsecure)},
-		HTTPHeader: http.Header{
-			"Authorization":    []string{"Bearer " + tok},
-			bridgeSecretHeader: []string{bridgeSec},
-		},
-	}
+	opts := a.bridgeDialOptions(tok, bridgeSec)
 	wsConn, _, err := websocket.Dial(dialCtx, wsURL, opts)
 	dialCancel()
 	if err != nil {
@@ -816,11 +815,11 @@ type hostStatusRequest struct {
 // HostStatusView reports the live availability of a single saved host to a PWA that
 // proved possession of that host's capability token.
 type HostStatusView struct {
-	TunnelID   string         `json:"tunnel_id"`
-	Status     string         `json:"status"` // "online" | "offline"
-	Online     bool           `json:"online"`
-	HostName   string         `json:"host_name,omitempty"`
-	PeerName   string         `json:"peer_name,omitempty"`
+	TunnelID        string         `json:"tunnel_id"`
+	Status          string         `json:"status"` // "online" | "offline"
+	Online          bool           `json:"online"`
+	HostName        string         `json:"host_name,omitempty"`
+	PeerName        string         `json:"peer_name,omitempty"`
 	DXHVersion      string         `json:"dxh_version,omitempty"`
 	Harnesses       []core.Harness `json:"harnesses,omitempty"`
 	Clients         int            `json:"clients,omitempty"`

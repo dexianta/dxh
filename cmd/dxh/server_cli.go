@@ -49,6 +49,7 @@ func runRelay(args []string, out io.Writer) error {
 
 	listen := fs.String("listen", defListen, "TCP address to listen on (env: DXH_SERVER_LISTEN)")
 	publicURL := fs.String("public-url", defPublic, "External public base URL, e.g. https://dxh.example.com (env: DXH_SERVER_PUBLIC_URL)")
+	deviceFile := fs.String("device-file", "", "Private persistent directory for phone-approved computers on an open relay")
 	workspaces := fs.String("workspace-file", "", "Workspace verifier file, one entry per user")
 	newWorkspace := fs.Bool("new-workspace", false, "Append a user to --workspace-file, print the personal setup key and exit")
 	hostToken := fs.String("host-token", defToken, "Optional relay admission code ('auto' to generate, 'open' for public open relay; env: DXH_SERVER_HOST_TOKEN)")
@@ -124,7 +125,19 @@ func runRelay(args []string, out io.Writer) error {
 		resolvedToken = tok
 	}
 
+	var devices *remote.DeviceDirectory
+	if *deviceFile != "" {
+		if *isolateHosts || (*peerHub && resolvedToken != "") || (!resolvedOpen && (len(auth) > 0 || resolvedToken != "")) {
+			return fmt.Errorf("--device-file requires open host admission without --isolate-hosts or a shared peer hub")
+		}
+		var err error
+		devices, err = remote.OpenDeviceDirectory(*deviceFile)
+		if err != nil {
+			return fmt.Errorf("device directory: %w", err)
+		}
+	}
 	srv := remote.NewServer(remote.ServerConfig{
+		Devices:           devices,
 		PublicURL:         *publicURL,
 		HostToken:         resolvedToken,
 		WorkspaceAuth:     auth,
@@ -148,6 +161,9 @@ func runRelay(args []string, out io.Writer) error {
 	}
 	if len(auth) == 0 || resolvedToken != "" || resolvedOpen {
 		printServerBanner(out, ln.Addr().String(), displayURL, resolvedToken, *peerHub && !*isolateHosts)
+	}
+	if devices != nil {
+		fmt.Fprintln(out, "  Devices   : phone-approved workspaces enabled")
 	}
 	if len(auth) > 0 {
 		fmt.Fprintf(out, "Workspace relay %s · %d users · listening on %s\n", displayURL, len(auth), ln.Addr())
