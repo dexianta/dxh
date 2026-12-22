@@ -50,7 +50,7 @@ type Options struct {
 	Harnesses     []core.Harness      // empty = all (agy, codex, claude)
 	CwdFilter     string              // optional prefix/substring directory filter
 	ScopeDir      string              // optional directory root for fast provider-side pre-filtering
-	CwdMatch      func(string) bool   // optional authoritative directory predicate applied before reading transcripts
+	CwdMatch      func(string) bool   `json:"-"` // optional authoritative directory predicate applied before reading transcripts; not sent over the wire (the server rebuilds it from ScopeDir)
 	LimitPerProv  int                 // default 25
 	MaxAge        time.Duration       // if > 0, skip idle sessions older than MaxAge without reading transcripts
 	// DetailLimit, if > 0, caps how many of each provider's most recent sessions get

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -13,8 +14,13 @@ import (
 // the phone link — and they move into the server in a later slice (§11.1, "server-owned
 // services"). TestTUIReachesManagerOnlyThroughLocalOwner keeps the list from growing.
 func (m *Model) localManager() *manager.Manager {
-	mgr, _ := m.mgr.(*manager.Manager)
-	return mgr
+	switch b := m.mgr.(type) {
+	case *manager.Manager:
+		return b
+	case backend.LocalOwner:
+		return b.LocalManager() // the JSON loopback still wraps an in-process manager
+	}
+	return nil
 }
 
 // localStore is localManager's database, or nil.

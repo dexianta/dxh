@@ -632,9 +632,17 @@ func (m *Model) currentNow() time.Time {
 	return time.Now()
 }
 
+// wrapBackendForTest, when set (only by TestMain), wraps the backend every Model is built with.
+// It lets the whole TUI suite run a second time with every call going through the JSON wire
+// form (backend.NewLoopback), which is how a window will talk to the dxh server.
+var wrapBackendForTest func(backend.Backend) backend.Backend
+
 func NewModel(mgr backend.Backend) *Model {
 	if v := reflect.ValueOf(mgr); mgr != nil && v.Kind() == reflect.Pointer && v.IsNil() {
 		mgr = nil // a typed nil (*manager.Manager)(nil) must still compare equal to nil below
+	}
+	if mgr != nil && wrapBackendForTest != nil {
+		mgr = wrapBackendForTest(mgr)
 	}
 	if mgr != nil {
 		if saved := mgr.Theme(); saved != "" {

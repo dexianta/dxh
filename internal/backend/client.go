@@ -1,0 +1,123 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sync"
+	"sync/atomic"
+
+	"github.com/dexianta/dxh/internal/manager"
+)
+
+//go:generate go run ./gen
+
+// Transport carries Calls to a Dispatcher and brings back their Results. The loopback below is
+// in-process; the dxh server's socket transport is another.
+type Transport interface {
+	RoundTrip(ctx context.Context, call Call) (Result, error)
+}
+
+// LocalOwner is implemented by a Backend that wraps an in-process manager, so the features that
+// still have to run next to it (docs/server.md §11.1) can reach it. A client of a remote server
+// doesn't implement it.
+type LocalOwner interface {
+	LocalManager() *manager.Manager
+}
+
+// Client implements Backend by sending every call through a Transport. Its methods live in
+// client_gen.go, generated from the Backend interface.
+type Client struct {
+	t       Transport
+	nextID  atomic.Uint64
+	updates <-chan manager.Update
+	local   *manager.Manager
+
+	mu      sync.Mutex
+	onError func(method string, err error)
+}
+
+// OnError sets where failures go for methods that have no error result of their own (most reads).
+// Without it they are dropped and the method returns zero values.
+func (c *Client) OnError(fn func(method string, err error)) {
+	c.mu.Lock()
+	c.onError = fn
+	c.mu.Unlock()
+}
+
+func (c *Client) report(method string, err error) {
+	c.mu.Lock()
+	fn := c.onError
+	c.mu.Unlock()
+	if fn != nil {
+		fn(method, err)
+	}
+}
+
+// Updates delivers change notifications.
+func (c *Client) Updates() <-chan manager.Update { return c.updates }
+
+// LocalManager returns the in-process manager a loopback client wraps, or nil.
+func (c *Client) LocalManager() *manager.Manager { return c.local }
+
+func (c *Client) call(ctx context.Context, method string, args []any, results ...any) error {
+	call := Call{ID: c.nextID.Add(1), Method: method}
+	for i, a := range args {
+		raw, err := json.Marshal(a)
+		if err != nil {
+			return fmt.Errorf("backend: %s: argument %d: %w", method, i, err)
+		}
+		call.Args = append(call.Args, raw)
+	}
+	res, err := c.t.RoundTrip(ctx, call)
+	if err != nil {
+		return err
+	}
+	if len(res.Results) == len(results) {
+		for i, r := range results {
+			if err := json.Unmarshal(res.Results[i], r); err != nil {
+				return fmt.Errorf("backend: %s: result %d: %w", method, i, err)
+			}
+		}
+	} else if res.Err == nil {
+		return fmt.Errorf("backend: %s: %d results, want %d", method, len(res.Results), len(results))
+	}
+	return fromWireError(res.Err)
+}
+
+// NewLoopback returns a Backend that runs every call against mgr, but only after encoding the
+// call and its results as JSON, exactly as they would cross the server's socket. Running the TUI
+// on it shows that nothing the window relies on is lost on the wire, before any socket exists.
+//
+// Updates are passed through from mgr unchanged; the update stream gets its own wire form with
+// the window's mirror.
+func NewLoopback(mgr *manager.Manager) *Client {
+	return &Client{
+		t:       loopback{d: NewDispatcher(mgr)},
+		updates: mgr.Updates(),
+		local:   mgr,
+	}
+}
+
+type loopback struct{ d *Dispatcher }
+
+func (l loopback) RoundTrip(ctx context.Context, call Call) (Result, error) {
+	var in Call
+	if err := roundTripJSON(call, &in); err != nil {
+		return Result{}, fmt.Errorf("backend: encoding call %s: %w", call.Method, err)
+	}
+	res := l.d.Handle(ctx, in)
+	var out Result
+	if err := roundTripJSON(res, &out); err != nil {
+		return Result{}, fmt.Errorf("backend: encoding result of %s: %w", call.Method, err)
+	}
+	return out, nil
+}
+
+func roundTripJSON(v, into any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, into)
+}

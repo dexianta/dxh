@@ -2,7 +2,7 @@ VERSION ?= $(shell sed -n 's/^var Version = "\(.*\)"/\1/p' internal/core/types.g
 PREFIX  ?= $(HOME)/.local/bin
 LDFLAGS  = -s -w -X github.com/dexianta/dxh/internal/core.Version=$(VERSION)
 
-.PHONY: build install test vet release clean pixel-web pixel-web-check pwa-icons pwa-zip pwa-pages
+.PHONY: build install test test-backends vet release clean pixel-web pixel-web-check pwa-icons pwa-zip pwa-pages
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o ./dxh.new ./cmd/dxh && mv -f ./dxh.new ./dxh
@@ -36,6 +36,11 @@ vet:
 
 test:
 	go test -race -count=1 ./...
+
+# The TUI suite again, with every window-to-manager call going through the JSON wire form the
+# dxh server will use (docs/server.md §11.1).
+test-backends:
+	DXH_TEST_BACKEND=codec go test -race -count=1 ./internal/tui/
 
 release:
 	rm -rf dist

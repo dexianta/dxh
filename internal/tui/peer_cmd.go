@@ -534,8 +534,8 @@ func (m *Model) localPeerIdentity() (peerID, peerName string) {
 	if peerName == "" {
 		host, _ := os.Hostname()
 		peerName = peer.SanitizePeerName(host)
-		if m.localStore() != nil {
-			_ = m.localStore().SetSetting("peer_name", peerName)
+		if m.mgr != nil {
+			_ = m.mgr.SaveSetting("peer_name", peerName)
 		}
 	}
 	return peerID, peerName
@@ -593,8 +593,8 @@ func (m *Model) SetExclusiveLock(confirmed bool) {
 	if toClose != nil {
 		_ = toClose.Close()
 	}
-	if confirmed && !hasServer && m.localStore() != nil {
-		if enabled, err := m.localStore().GetSetting(settingPeerListenEnabled); err == nil && enabled == "1" {
+	if confirmed && !hasServer && m.mgr != nil {
+		if m.mgr.Setting(settingPeerListenEnabled) == "1" {
 			_, _ = m.ensurePeerServer("")
 		}
 	}
@@ -724,6 +724,12 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 	if len(fields) > 0 {
 		sub = strings.ToLower(fields[0])
 	}
+	if m.localStore() == nil {
+		// Peer records and the peer listener live next to the database, which moves into the
+		// dxh server (docs/server.md §10). A window without an in-process manager can't run them.
+		m.showPeerCardErr(sub, "Peers run in the dxh server, not in this window")
+		return m, nil
+	}
 
 	switch sub {
 	case "list", "ls":
@@ -795,7 +801,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.stopPeerServer()
-			_ = m.localStore().SetSetting(settingPeerListenEnabled, "0")
+			_ = m.mgr.SaveSetting(settingPeerListenEnabled, "0")
 			m.showPeerCard("listen", []string{styleDim.Render("○ Peer listener stopped (auto-start disabled)")})
 			return m, nil
 		}
@@ -808,7 +814,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 			m.showPeerCardErr("listen", err.Error())
 			return m, nil
 		}
-		_ = m.localStore().SetSetting(settingPeerListenEnabled, "1")
+		_ = m.mgr.SaveSetting(settingPeerListenEnabled, "1")
 		m.showPeerCard("listen", []string{
 			styleToolOK.Render("●") + " " + styleText.Render("Peer listener active: ") + styleBold.Render(srv.PeerName()),
 			styleMuted.Render("URL: ") + styleText.Render(srv.AdvertisedBaseURL()),
@@ -822,7 +828,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 			m.showPeerCardErr("share", err.Error())
 			return m, nil
 		}
-		_ = m.localStore().SetSetting(settingPeerListenEnabled, "1")
+		_ = m.mgr.SaveSetting(settingPeerListenEnabled, "1")
 		uri, _, err := srv.MintInvite(peer.DefaultInviteTTL)
 		if err != nil {
 			m.showPeerCardErr("share", err.Error())
