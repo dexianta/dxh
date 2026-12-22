@@ -115,6 +115,42 @@ func TestStopWaitsForTheWork(t *testing.T) {
 	}
 }
 
+// TestCallingOffOneRequestKeepsAnotherDraining: a stop waits on a turn while a restart from
+// another terminal waits too; calling the restart off leaves prompts refused for the stop, and
+// only calling both off lets them in again.
+func TestCallingOffOneRequestKeepsAnotherDraining(t *testing.T) {
+	owner := &drainOwner{work: "a session (working)"}
+	sc := newServerControl(owner, nil, "/tmp/x/dxh.db", time.Minute, t.Logf)
+	sc.poll = 10 * time.Millisecond
+	waitFor := func(cmd string) (context.CancelFunc, chan error) {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := sc.handle(ctx, backend.ControlRequest{Command: cmd}, func(backend.ControlEvent) {})
+			done <- err
+		}()
+		return cancel, done
+	}
+	cancelStop, stopDone := waitFor(backend.ControlStop)
+	time.Sleep(30 * time.Millisecond)
+	cancelRestart, restartDone := waitFor(backend.ControlRestart)
+	time.Sleep(30 * time.Millisecond)
+	cancelRestart()
+	if err := <-restartDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("restart called off: %v", err)
+	}
+	if owner.Draining() == "" {
+		t.Fatal("calling off the restart let prompts in under the stop still waiting")
+	}
+	cancelStop()
+	if err := <-stopDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("stop called off: %v", err)
+	}
+	if owner.Draining() != "" {
+		t.Fatal("still refusing prompts with nothing waiting")
+	}
+}
+
 func TestServerArgsDropTheReadyFd(t *testing.T) {
 	got := serverArgs(true, "/tmp/x/dxh.db", "5m")
 	want := []string{"_server", "--spawned", "--db", "/tmp/x/dxh.db", "--idle", "5m"}

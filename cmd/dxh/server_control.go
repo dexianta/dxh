@@ -65,6 +65,7 @@ type serverControl struct {
 	mu      sync.Mutex
 	pending leaveKind // what to do at the first moment with no work in flight
 	pendFor string    // for the status: "dxh 0.3.0", say
+	drains  int       // graceful requests waiting on the work, each refusing new prompts
 }
 
 func newServerControl(owner controlOwner, srv *backend.Server, dbPath string, idleAfter time.Duration, logf func(string, ...any)) *serverControl {
@@ -127,6 +128,27 @@ func (sc *serverControl) status() backend.ServerStatus {
 	return st
 }
 
+// drain refuses new prompts for one graceful request, and undrain lets them in again once no
+// request waits any more: a stop and a restart may wait at once, and calling one off mustn't
+// open the gate under the other.
+func (sc *serverControl) drain(why string) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	sc.drains++
+	if sc.drains == 1 {
+		sc.owner.Drain(why)
+	}
+}
+
+func (sc *serverControl) undrain() {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	sc.drains--
+	if sc.drains == 0 {
+		sc.owner.Undrain()
+	}
+}
+
 func (sc *serverControl) askToLeave(k leaveKind) {
 	select {
 	case sc.leave <- k:
@@ -170,7 +192,7 @@ func (sc *serverControl) handle(ctx context.Context, req backend.ControlRequest,
 		st := sc.status()
 		return backend.ControlEvent{Status: &st}, func() { sc.askToLeave(now) }, nil
 	}
-	sc.owner.Drain(drain)
+	sc.drain(drain)
 	sc.logf("asked to %s: refusing new prompts until the work in flight is done", req.Command)
 	tick := time.NewTicker(sc.poll)
 	defer tick.Stop()
@@ -178,6 +200,9 @@ func (sc *serverControl) handle(ctx context.Context, req backend.ControlRequest,
 	for {
 		work := sc.owner.WorkReason()
 		if work == "" {
+			sc.mu.Lock()
+			sc.drains-- // done waiting; prompts stay refused, as the server is on its way out
+			sc.mu.Unlock()
 			st := sc.status()
 			return backend.ControlEvent{Status: &st}, func() { sc.askToLeave(kind) }, nil
 		}
@@ -187,7 +212,7 @@ func (sc *serverControl) handle(ctx context.Context, req backend.ControlRequest,
 		}
 		select {
 		case <-ctx.Done():
-			sc.owner.Undrain()
+			sc.undrain()
 			sc.logf("%s called off", req.Command)
 			return backend.ControlEvent{}, nil, ctx.Err()
 		case <-tick.C:
