@@ -43,7 +43,7 @@ func isKnownSubcommand(arg string) bool {
 	switch arg {
 	case "sessions", "ps", "read", "send", "spawn", "mcp", "discover", "attach",
 		"probe", "ls", "parked", "usage", "limits", "skill", "update", "self-update",
-		"server", "peer", "doctor", "status", "version", "help":
+		"server", "relay", "_server", "peer", "doctor", "status", "version", "help":
 		return true
 	}
 	return false
@@ -160,8 +160,13 @@ func main() {
 			fmt.Fprintf(os.Stderr, "dxh server error: %v\n", err)
 			os.Exit(1)
 		}
+	case "relay":
+		if err := runRelay(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "relay error: %v\n", err)
+			os.Exit(1)
+		}
 	case "server":
-		if err := runServer(os.Args[2:], os.Stdout); err != nil {
+		if err := runRelay(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "server error: %v\n", err)
 			os.Exit(1)
 		}
@@ -208,7 +213,8 @@ Usage:
   dxh doctor [--json]                       Check agy, codex & claude: version, install method, update command, background calls
   dxh skill install|show|path               Install or inspect the bundled dxh agent skill
   dxh update [--check] [--version <tag>]    Update dxh from GitHub Releases (with SHA-256 verification)
-  dxh server [--listen :8787] [flags]       Run the self-hostable remote relay server (PWA loads from GitHub Pages)
+  dxh relay [--listen :8787] [flags]        Run the self-hostable phone relay (PWA loads from GitHub Pages)
+  dxh server [--listen :8787] [flags]       Same as dxh relay, for now
   dxh status                                Print live attention summary (for tmux status bar)
   dxh version                               Print the dxh version
 
@@ -703,16 +709,6 @@ func runDiscover(args []string) error {
 
 	groupKey := discover.GroupByProvider
 	switch strings.ToLower(*by) {
-	case "server":
-		if err := runServer(os.Args[2:], os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "server error: %v\n", err)
-			os.Exit(1)
-		}
-	case "peer":
-		if err := runPeerCLI(os.Args[2:], os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "peer error: %v\n", err)
-			os.Exit(1)
-		}
 	case "status":
 		groupKey = discover.GroupByStatus
 	case "folder", "dir", "cwd":

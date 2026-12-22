@@ -18,8 +18,10 @@ import (
 	"github.com/dexianta/dxh/internal/remote"
 )
 
-func runServer(args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("server", flag.ContinueOnError)
+// runRelay is `dxh relay`, the self-hostable phone/PWA relay (`dxh server --listen …` before
+// 0.3.0, when `dxh server` became the session server; docs/server.md §4).
+func runRelay(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("relay", flag.ContinueOnError)
 	fs.SetOutput(out)
 
 	defListen := strings.TrimSpace(os.Getenv("DXH_SERVER_LISTEN"))

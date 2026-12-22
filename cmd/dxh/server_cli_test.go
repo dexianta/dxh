@@ -26,7 +26,7 @@ func TestWorkspaceEnrollment(t *testing.T) {
 	path := t.TempDir() + "/users"
 	for i := 1; i <= 2; i++ {
 		var out bytes.Buffer
-		if err := runServer([]string{"--new-workspace", "--workspace-file", path}, &out); err != nil {
+		if err := runRelay([]string{"--new-workspace", "--workspace-file", path}, &out); err != nil {
 			t.Fatal(err)
 		}
 		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
@@ -41,7 +41,7 @@ func TestWorkspaceEnrollment(t *testing.T) {
 	if err := os.WriteFile(path, []byte("malformed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := runServer([]string{"--workspace-file", path, "--listen", "invalid"}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "invalid workspace") {
+	if err := runRelay([]string{"--workspace-file", path, "--listen", "invalid"}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "invalid workspace") {
 		t.Fatal("invalid configuration must fail closed")
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"testing"
 )
 
 // A window that finds no server starts one (docs/server.md §8.1): `dxh _server --spawned`,
@@ -44,6 +45,11 @@ type serverSpawner struct {
 // Spawn is a backend.Spawner: it starts a server unless one it started is still coming up, and
 // reports a server that exited for a reason other than another one owning the database.
 func (s *serverSpawner) Spawn() error {
+	if testing.Testing() {
+		// The test binary isn't dxh: it would run the tests again as a "server". Tests serve
+		// in-process instead (runSessionServer, backend.DialSpawning with a hook).
+		return errors.New("not starting a dxh server from a test")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running {
