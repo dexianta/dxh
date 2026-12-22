@@ -408,17 +408,34 @@ would kill the turn.
 `dxh .` keeps its meaning: a window filtered to one folder and its worktrees, with new sessions
 defaulting there. It stops having its own database (`~/.dxh/scoped/<slug>-<hash8>/dxh.db`).
 
-What exists is decided by the file system, so migration is small:
+What exists is decided by the file system, so migration is small. The server brings each
+scoped DB into the main one once (`cmd/dxh/scoped_import.go`, `store.ImportScoped`):
 
-1. On first start, the server rediscovers sessions from the harness stores as usual.
-2. For each scoped DB, it imports only dxh's own annotations (task names, notes, parked items,
-   pins, model choices), matched to tasks by native session id.
-3. When the main DB already has a task for the same native session (as with "work" and "llm
-   from scratch"), it merges them into one task. The main DB's name is kept, and the scoped
-   name is added to the notes so nothing is silently lost. A scoped task with no native
-   session yet is imported as is.
-4. The old scoped DB files are **left in place** and marked as imported in the main DB, so
-   rerunning is a no-op. Nothing is deleted.
+1. **When:** at every start, before the manager reads the main DB (it reads it only then).
+   Scoped DBs already marked as imported are skipped.
+2. **Still open:** each scoped DB's lock is held for its whole import. One an older dxh still
+   has open is left byte for byte as it is, and the log names that window's pid. When a window
+   later attaches and finds it free, the server restarts once idle and brings it over then.
+3. **Safely:** the main DB is first backed up to `<db dir>/backups/` (only when there is
+   something to import; if the backup fails, nothing is imported). The scoped DB is read
+   through a read-only connection into a copy with `VACUUM INTO`, so what only its
+   write-ahead log holds comes too. The copy is opened once to bring its schema up to date (an
+   older dxh may have written it), merged in one transaction together with the mark, then
+   deleted. A failure is logged, leaves the main DB as it was, and that DB waits for the next
+   start.
+4. **What comes over:** sessions are matched by any run's harness and native session id (or
+   the same task id, when this runs again).
+   - A session the main DB already has keeps everything there: name, model, settings,
+     parent. When the user had named it differently in the scoped window, a note on it says
+     so.
+   - A session the main DB lacks comes over with its runs, its parent link mapped to whichever
+     session it now is. Its events don't: opening it reads its transcript. A session that never
+     started comes over only if it holds a handoff waiting for its first turn.
+   - Seen and pinned marks merge by session key: the later seen time, and either pin.
+   - Notes and parked discussions come over, pointing at the sessions here (saved drafts were
+     notes already).
+   - **Not:** settings, the phone link, peers, interrupted or in-flight work, usage.
+5. The old scoped DB files are **left in place**. Nothing is deleted.
 
 ## 10. Effects on existing pieces
 
@@ -815,6 +832,24 @@ message, three times over.
   (concurrent launches on one base under `-race`; appending in place fails it),
   `TestHarnessFoundAlongTheWindowsPath` and `TestAWindowsEnvLosesItsPaneAndSession`. Ignoring
   the session's env, dropping it from forks, or not inheriting it each fail the first.
+- **Older `dxh .` databases come over** (§9). Tests: `TestImportScopedMergesIntoTheMainDatabase`
+  (merged, added, skipped, marks, notes, a draft; idempotent even with the mark removed),
+  `TestImportScopedFromAnOldSchema`, `TestScopedDBsComeOverAtStart` (rows only in the
+  write-ahead log; reading with `immutable=1` fails it), `TestAScopedDBStillOpenWaits` (byte
+  for byte, the holder's pid, then free once) and `TestScopedImportWaitsWhenTheBackupFails`.
+  Not matching by task id, letting the scoped seen time win, or not mapping parents each fail
+  the first.
+- Real runs (temp HOME, private tmux):
+  - A window with `PATH` holding a stub `claude` that only writes named variables to a file
+    prompted a session on a server another window had started without it. The stub ran from
+    that window's `PATH`, with its `FOO` (not the server's), without `TMUX`/`TMUX_PANE`, with
+    the server's `DXH_TASK_ID`, and with `PWD` set to the session's folder. Nothing of the
+    environment reached `server.log`.
+  - A v0.2.141 `dxh .` held its scoped DB (with one session added) while a new window started
+    the server, which logged that window's pid and left the DB alone. After that window quit,
+    the next window to attach made the server restart in place. It backed up the main DB,
+    brought the session over (with its pin), and both windows were back within the same
+    second, listing it.
 
 ## 12. What this enables later
 

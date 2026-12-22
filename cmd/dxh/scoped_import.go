@@ -1,0 +1,163 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/dexianta/dxh/internal/store"
+)
+
+// Before 0.3.0 each `dxh .` window kept its own database under <db dir>/scoped/<name>/. The
+// server brings each one into the main database once, when it starts and before its manager
+// reads the main one (docs/server.md §9). The old databases are never changed or deleted; the
+// main database records which ones came over.
+
+// scopedBusy is a scoped database an older dxh still had open when the server started.
+type scopedBusy struct {
+	name string
+	pid  int
+	db   string
+}
+
+// importScopedDBs brings every scoped database next to dbPath that hasn't come over yet into
+// it. The caller owns dbPath (holds its lock) and hasn't opened it yet. A scoped database still
+// open in an older dxh is left exactly as it is and returned, to come over at a later start.
+// Nothing here stops the server: a failure is logged and that database waits for the next try.
+func importScopedDBs(dbPath string, logf func(string, ...any)) []scopedBusy {
+	root := filepath.Join(filepath.Dir(dbPath), "scoped")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range entries {
+		if fi, err := os.Stat(filepath.Join(root, e.Name(), "dxh.db")); e.IsDir() && err == nil && fi.Mode().IsRegular() {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+	st, err := store.Open(dbPath)
+	if err != nil {
+		logf("bringing over `dxh .` databases: %v", err)
+		return nil
+	}
+	defer st.Close()
+	work := filepath.Join(filepath.Dir(dbPath), "backups")
+	backedUp := false
+	var busy []scopedBusy
+	for _, name := range names {
+		if done, err := st.ScopedImported(name); err != nil || done {
+			if err != nil {
+				logf("bringing over %s: %v", name, err)
+			}
+			continue
+		}
+		scDB := filepath.Join(root, name, "dxh.db")
+		release, sole, confirmed, owner := acquireServerLock(scDB)
+		if !sole {
+			busy = append(busy, scopedBusy{name: name, pid: owner.PID, db: scDB})
+			logf("%s is still open in an older dxh (pid %d); its sessions come over once that window quits and the server starts again",
+				name, owner.PID)
+			continue
+		}
+		if !confirmed {
+			release()
+			logf("bringing over %s: couldn't lock it; leaving it for the next start", name)
+			continue
+		}
+		if !backedUp {
+			if err := os.MkdirAll(work, 0o700); err != nil {
+				release()
+				logf("bringing over `dxh .` databases: %v; leaving them for the next start", err)
+				return busy
+			}
+			backup := filepath.Join(work, "dxh-"+time.Now().Format("20060102-150405")+"-before-scoped-import.db")
+			if err := st.Snapshot(backup); err != nil {
+				release()
+				logf("backing up %s before bringing over `dxh .` databases: %v; leaving them for the next start", shortHomeDir(dbPath), err)
+				return busy
+			}
+			logf("backed up %s to %s before bringing over `dxh .` databases", shortHomeDir(dbPath), shortHomeDir(backup))
+			backedUp = true
+		}
+		res, err := importOneScoped(st, scDB, filepath.Join(work, ".import-"+name+".db"), name)
+		release()
+		if err != nil {
+			logf("bringing over %s: %v; leaving it for the next start", name, err)
+			continue
+		}
+		logf("brought over %s: %d sessions already here, %d new, %d empty ones left out, %d notes",
+			name, res.Merged, res.Added, res.Skipped, res.Notes)
+	}
+	return busy
+}
+
+// importOneScoped copies the scoped database scDB to tmp, brings the copy up to the current
+// schema, and merges it into st. The copy is removed after.
+func importOneScoped(st *store.Store, scDB, tmp, name string) (store.ScopedImport, error) {
+	removeDBFiles(tmp)
+	defer removeDBFiles(tmp)
+	if err := store.SnapshotFile(scDB, tmp); err != nil {
+		return store.ScopedImport{}, err
+	}
+	cp, err := store.Open(tmp)
+	if err != nil {
+		return store.ScopedImport{}, err
+	}
+	cp.Close()
+	return st.ImportScoped(tmp, name, time.Now())
+}
+
+func removeDBFiles(path string) {
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		_ = os.Remove(path + suffix)
+	}
+}
+
+// scopedWaiting watches the scoped databases an older dxh held when the server started. Once
+// one is free (that window quit), the server restarts when idle and brings it over then: the
+// manager reads the database only at start.
+type scopedWaiting struct {
+	mu    sync.Mutex
+	busy  []scopedBusy
+	asked bool
+}
+
+// check reports whether one of the databases it waits for is free now, once.
+func (w *scopedWaiting) check() (string, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.asked {
+		return "", false
+	}
+	for _, b := range w.busy {
+		if lockFree(b.db + ".lock") {
+			w.asked = true
+			return b.name, true
+		}
+	}
+	return "", false
+}
+
+// lockFree reports whether nobody holds the flock on path, without taking it for longer than
+// the check or writing to the file.
+func lockFree(path string) bool {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return false
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return true
+}

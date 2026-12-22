@@ -183,6 +183,9 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	releaseLock := func() { releaseOnce.Do(lockRelease) }
 	defer releaseLock()
 
+	// Older `dxh .` windows' databases come over before the manager reads the main one.
+	waiting := &scopedWaiting{busy: importScopedDBs(dbPath, logger.Printf)}
+
 	// A peer's update replaces the binary on disk: run it once the work in flight is done.
 	var control *serverControl
 	update := func(ctx context.Context, checkOnly bool, version string) (host.UpdateOutcome, error) {
@@ -228,6 +231,10 @@ func runSessionServer(args []string, stderr io.Writer) error {
 			// that window's own tmux pane or dxh session. Never logged.
 			c := h.ConnectRemote(scrubbedEnv(hello.Env))
 			logger.Printf("window attached (dxh %s%s)", hello.DxhVersion, scopeNote(hello.Scope))
+			if name, free := waiting.check(); free {
+				logger.Printf("%s is free now: restarting once idle to bring it over", name)
+				control.whenIdle(leaveRestart, "dxh "+core.Version+" to bring over "+name)
+			}
 			return c, func() {
 				c.Close()
 				logger.Print("window detached")
