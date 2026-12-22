@@ -15,6 +15,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -72,7 +73,9 @@ const (
 var ErrDisconnected = errors.New("lost the connection to the dxh server")
 
 type frame struct {
-	Type string `json:"type"`
+	Type     string        `json:"type"`
+	Features *Capabilities `json:"features,omitempty"`
+	Mutation *MutationRef  `json:"mutation,omitempty"`
 
 	// hello and welcome (§7.2)
 	Protocol   int       `json:"protocol,omitempty"`
@@ -121,6 +124,7 @@ type Hello struct {
 
 // Welcome is the server's answer to a Hello.
 type Welcome struct {
+	Features   Capabilities
 	Protocol   int
 	DxhVersion string
 	ServerID   string
@@ -215,6 +219,9 @@ type ServerOptions struct {
 
 // Server serves windows over a listener, normally the Unix socket ListenUnix opens.
 type Server struct {
+	active   atomic.Int64
+	rejected atomic.Uint64
+	receipts receiptStore
 	opts     ServerOptions
 	serverID string
 	http     *http.Server
@@ -385,7 +392,7 @@ func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	defer updates.stop()
-	if err := serveWindow(ws, b, updates, s.logf); err != nil {
+	if err := s.serveWindow(ws, b, updates, s.logf); err != nil {
 		s.mu.Lock()
 		closing := s.closed
 		s.mu.Unlock()
@@ -423,7 +430,11 @@ func (s *Server) greet(ws *websocket.Conn, id Identity) (Backend, windowUpdates,
 	var updates windowUpdates
 	updates.q, updates.stop = updatesOf(b)
 	draining := s.opts.Draining != nil && s.opts.Draining()
-	if err := writeFrame(ws, frame{Type: frameWelcome, Protocol: ProtocolVersion, DxhVersion: s.opts.DxhVersion, ServerID: s.serverID, Identity: &id, Draining: draining}); err != nil {
+	features := Capabilities{}
+	if f.Features != nil {
+		features = Capabilities{QueueIDs: f.Features.QueueIDs, Receipts: f.Features.Receipts}
+	}
+	if err := writeFrame(ws, frame{Type: frameWelcome, Features: &features, Protocol: ProtocolVersion, DxhVersion: s.opts.DxhVersion, ServerID: s.serverID, Identity: &id, Draining: draining}); err != nil {
 		updates.stop()
 		release()
 		return nil, windowUpdates{}, nil, false
@@ -440,11 +451,11 @@ type windowUpdates struct {
 // serveWindow runs one window's connection until it ends: a reader that starts each call in its
 // own goroutine, and a single writer for results and updates. When the connection ends, every
 // call still running has its context canceled.
-func serveWindow(ws *websocket.Conn, b Backend, updates windowUpdates, logf func(string, ...any)) error {
+func (s *Server) serveWindow(ws *websocket.Conn, b Backend, updates windowUpdates, logf func(string, ...any)) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	d := NewDispatcher(b)
-	results := make(chan Result, 16)
+	results := make(chan Result, 2*maxWindowCalls)
 
 	var mu sync.Mutex
 	inflight := map[uint64]context.CancelFunc{}
@@ -468,16 +479,38 @@ func serveWindow(ws *websocket.Conn, b Backend, updates windowUpdates, logf func
 				call := Call{ID: f.ID, Method: f.Method, Args: f.Args}
 				cctx, ccancel := context.WithCancel(ctx)
 				mu.Lock()
+				if _, exists := inflight[call.ID]; exists {
+					mu.Unlock()
+					ccancel()
+					return errors.New("duplicate in-flight call ID")
+				}
+				if len(inflight) >= maxWindowCalls || !s.admit() {
+					mu.Unlock()
+					ccancel()
+					s.rejected.Add(1)
+					select {
+					case results <- Result{ID: call.ID, Err: toWireError(ErrOverloaded)}:
+					case <-ctx.Done():
+						return ctx.Err()
+					default:
+						// Never block the frame reader behind a stalled writer.
+						return errors.New("window is not draining replies")
+					}
+					continue
+				}
 				inflight[call.ID] = ccancel
 				mu.Unlock()
 				calls.Add(1)
 				go func() {
 					defer calls.Done()
-					res := handleSafely(cctx, d, call, logf)
-					mu.Lock()
-					delete(inflight, call.ID)
-					mu.Unlock()
-					ccancel()
+					defer func() {
+						s.active.Add(-1)
+						mu.Lock()
+						delete(inflight, call.ID)
+						mu.Unlock()
+						ccancel()
+					}()
+					res := s.dispatch(cctx, d, call, f.Mutation, logf)
 					select {
 					case results <- res:
 					case <-ctx.Done():

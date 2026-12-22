@@ -2,6 +2,8 @@ package backend
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -155,7 +157,7 @@ func connect(ctx context.Context, path string, hello Hello) (*link, Welcome, err
 	if err != nil {
 		return nil, Welcome{}, err
 	}
-	if err := writeFrame(ws, frame{Type: frameHello, Protocol: ProtocolVersion, Client: hello.Client, DxhVersion: hello.DxhVersion, Scope: hello.Scope, Env: hello.Env, DB: hello.DB}); err != nil {
+	if err := writeFrame(ws, frame{Type: frameHello, Features: &Capabilities{QueueIDs: true, Receipts: true}, Protocol: ProtocolVersion, Client: hello.Client, DxhVersion: hello.DxhVersion, Scope: hello.Scope, Env: hello.Env, DB: hello.DB}); err != nil {
 		_ = ws.CloseNow()
 		return nil, Welcome{}, fmt.Errorf("%w (hello: %v)", errServerBusy, err) // it went as the window came
 	}
@@ -179,6 +181,9 @@ func connect(ctx context.Context, path string, hello Hello) (*link, Welcome, err
 		return nil, Welcome{}, &RefusedError{Reason: f.Refused}
 	}
 	w := Welcome{Protocol: f.Protocol, DxhVersion: f.DxhVersion, ServerID: f.ServerID, Draining: f.Draining}
+	if f.Features != nil {
+		w.Features = *f.Features
+	}
 	if f.Identity != nil {
 		w.Identity = *f.Identity
 	}
@@ -199,7 +204,8 @@ func dialWS(ctx context.Context, path string) (*websocket.Conn, error) {
 	}}
 	ws, resp, err := websocket.Dial(ctx, "ws://dxh"+windowPath, &websocket.DialOptions{HTTPClient: hc})
 	if err != nil {
-		if resp != nil && resp.StatusCode == http.StatusServiceUnavailable {
+		// An idle server can close an accepted socket before writing its 503.
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || (resp != nil && resp.StatusCode == http.StatusServiceUnavailable) {
 			return nil, errServerBusy
 		}
 		return nil, err
@@ -223,10 +229,11 @@ type socketTransport struct {
 	pingEvery, pingTimeout time.Duration // the keepalive's pace, from the package's at dial
 
 	mu       sync.Mutex
-	cur      *link     // nil while cut off
-	welcome  Welcome   // from the server cur is to
-	cutSince time.Time // when cur went
-	err      error     // why the window can't go on, once done is closed
+	attached chan struct{} // closed on the next successful reconnect
+	cur      *link         // nil while cut off
+	welcome  Welcome       // from the server cur is to
+	cutSince time.Time     // when cur went
+	err      error         // why the window can't go on, once done is closed
 	done     chan struct{}
 	quit     chan struct{} // closed by Close: stop reconnecting
 
@@ -255,6 +262,10 @@ func (t *socketTransport) attach(l *link, w Welcome, fresh bool) {
 	if fresh {
 		t.cache.clear()
 	}
+	if t.attached != nil {
+		close(t.attached)
+	}
+	t.attached = make(chan struct{})
 	t.cur, t.welcome = l, w
 	t.cutSince = time.Time{}
 	older := serverOlder(w.DxhVersion, t.hello.DxhVersion)
@@ -319,6 +330,7 @@ func (t *socketTransport) Welcome() Welcome {
 func (t *socketTransport) RoundTrip(ctx context.Context, call Call) (Result, error) {
 	t.mu.Lock()
 	l, err := t.cur, t.err
+	w, attached := t.welcome, t.attached
 	t.mu.Unlock()
 	if err != nil {
 		return Result{}, err
@@ -326,11 +338,67 @@ func (t *socketTransport) RoundTrip(ctx context.Context, call Call) (Result, err
 	if l == nil {
 		return Result{}, ErrReconnecting
 	}
+	switch call.Method {
+	case "QueuedDraft", "RemoveQueuedPrompt", "MoveQueuedPromptToSubagent":
+		if !w.Features.QueueIDs {
+			return Result{}, errors.New("queue selection requires an updated dxh server")
+		}
+	}
+	var ref *MutationRef
+	if w.Features.Receipts && tracksMutation(call.Method) {
+		var id [16]byte
+		rand.Read(id[:])
+		ref = &MutationRef{ID: hex.EncodeToString(id[:]), ServerID: w.ServerID}
+	}
+	res, err := t.roundTrip(ctx, l, call, ref)
+	if ref == nil || !errors.Is(err, ErrDisconnected) {
+		return res, err
+	}
+	// A reconnect can recover an answer, never resubmit a command. Bound the
+	// wait because some callers are on the window's input loop.
+	recovery, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	for {
+		select {
+		case <-attached:
+		case <-recovery.Done():
+			return Result{}, ErrUnknownOutcome
+		case <-t.done:
+			return Result{}, ErrUnknownOutcome
+		}
+		t.mu.Lock()
+		next, w := t.cur, t.welcome
+		attached = t.attached
+		t.mu.Unlock()
+		if next == nil {
+			continue
+		}
+		if w.ServerID != ref.ServerID || !w.Features.Receipts {
+			return Result{}, ErrUnknownOutcome
+		}
+		for {
+			res, err = t.roundTrip(recovery, next, Call{ID: call.ID, Method: lookupMutation}, ref)
+			if err != nil {
+				break
+			}
+			if res.Err == nil || res.Err.Code != "overloaded" {
+				return res, nil
+			}
+			select {
+			case <-recovery.Done():
+				return Result{}, ErrUnknownOutcome
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+}
+
+func (t *socketTransport) roundTrip(ctx context.Context, l *link, call Call, ref *MutationRef) (Result, error) {
 	ch := make(chan Result, 1)
 	l.mu.Lock()
 	if l.err != nil {
 		l.mu.Unlock()
-		return Result{}, l.err
+		return Result{}, ErrReconnecting // nothing written on this link
 	}
 	l.pending[call.ID] = ch
 	l.mu.Unlock()
@@ -339,7 +407,7 @@ func (t *socketTransport) RoundTrip(ctx context.Context, call Call) (Result, err
 		delete(l.pending, call.ID)
 		l.mu.Unlock()
 	}
-	if err := writeFrame(l.ws, frame{Type: frameCall, ID: call.ID, Method: call.Method, Args: call.Args}); err != nil {
+	if err := writeFrame(l.ws, frame{Type: frameCall, Mutation: ref, ID: call.ID, Method: call.Method, Args: call.Args}); err != nil {
 		forget()
 		// The link may be going because the server said why (a stop, a restart), which its
 		// reader is about to hear: dropping on this bare error first would lose that, and

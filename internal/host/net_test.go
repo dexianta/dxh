@@ -2,6 +2,7 @@ package host
 
 import (
 	"encoding/json"
+	"net"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -149,5 +150,52 @@ func TestSetOpenTaskReachesThePhone(t *testing.T) {
 	l.network.mu.Unlock()
 	if got != "task-1" {
 		t.Fatalf("open task = %q", got)
+	}
+}
+
+// Two windows replacing a phone link must leave only one listener, and closing
+// the host must also prevent delayed calls from bringing it back.
+func TestConcurrentPhoneReplacement(t *testing.T) {
+	l := Wrap(newTestManager(t), WrapOptions{OwnsLock: true})
+	defer l.StopNetwork()
+	dial := envServer(t, l)
+	a, b := dial(nil), dial(nil)
+	var addrs []string
+	var listeners []net.Listener
+	for range 2 {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		listeners = append(listeners, ln)
+		addrs = append(addrs, ln.Addr().String())
+	}
+	for _, ln := range listeners {
+		ln.Close()
+	}
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	for i, c := range []*backend.Client{a, b} {
+		go func() { <-start; done <- c.RemoteStart("", "", addrs[i]) }()
+	}
+	close(start)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.RemoteStop(false); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range addrs {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatalf("listener left behind at %s: %v", addr, err)
+		}
+		ln.Close()
+	}
+	l.StopNetwork()
+	if err := b.RemoteStart("", "", "127.0.0.1:0"); err == nil {
+		t.Fatal("started a phone link after shutdown")
 	}
 }

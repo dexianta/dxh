@@ -221,6 +221,8 @@ func TestAWindowsLargeEnvironmentArrives(t *testing.T) {
 // notLaunching are the window commands that can't start or relaunch a harness, so they leave
 // the window's environment off the session.
 var notLaunching = map[string]string{
+	"QueuedDraft":            "reads the selected draft",
+	"RemoveQueuedPrompt":     "takes a specific queued prompt back",
 	"PopQueuedPrompt":        "takes a queued prompt back",
 	"CancelTurn":             "stops a turn",
 	"RespondInput":           "answers the running harness",

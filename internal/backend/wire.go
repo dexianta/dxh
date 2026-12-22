@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 )
 
@@ -49,6 +50,9 @@ var sentinels = []struct {
 	{"deadline_exceeded", context.DeadlineExceeded},
 	{"not_exist", fs.ErrNotExist},
 	{"draining", manager.ErrDraining},
+	{"queue_changed", manager.ErrQueueChanged},
+	{"overloaded", ErrOverloaded},
+	{"unknown_outcome", ErrUnknownOutcome},
 }
 
 func toWireError(err error) *WireError {
@@ -87,4 +91,23 @@ func fromWireError(we *WireError) error {
 		}
 	}
 	return e
+}
+
+// QueueSelection identifies the exact item displayed when a window issued a command.
+type QueueSelection struct {
+	TaskID   string `json:"task_id"`
+	PromptID string `json:"prompt_id"`
+}
+
+// QueuedDraft contains only what the composer can edit.
+type QueuedDraft struct {
+	Text        string            `json:"text"`
+	Attachments []core.Attachment `json:"attachments,omitempty"`
+}
+
+// SideSession is the acknowledgement for a move. Session state arrives through updates.
+type SideSession struct {
+	ID      string       `json:"id"`
+	Name    string       `json:"name"`
+	Harness core.Harness `json:"harness"`
 }

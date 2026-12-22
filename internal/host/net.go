@@ -54,6 +54,8 @@ type network struct {
 	ownsLock bool // confirmed sole owner of the database: may run the peer listener
 	update   UpdateFunc
 
+	lifecycle  sync.Mutex // serializes phone and peer listener transitions without blocking status callbacks
+	closed     bool       // guarded by lifecycle
 	mu         sync.Mutex
 	agent      *remote.Agent
 	agentGen   uint64 // bumped whenever the agent changes, so a stopped agent's callbacks are ignored
@@ -89,7 +91,10 @@ func (n *network) notify(kind string) { n.mgr.Notify("", kind) }
 // the phone link (reusing its saved identity, so the phone reconnects on its own). It reports
 // whether the phone link came back.
 func (n *network) autostart() bool {
-	if !n.ownsLock {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+
+	if n.closed || !n.ownsLock {
 		return false
 	}
 	if n.mgr.Setting(settingPeerListenEnabled) == "1" {
@@ -116,11 +121,11 @@ func (n *network) autostart() bool {
 		if strings.TrimSpace(srv) == "" {
 			return false
 		}
-		err = n.RemoteStart(srv, tok, "")
+		err = n.startAgent(srv, tok, "")
 	case mode == "local":
-		err = n.RemoteStart("", "", "")
+		err = n.startAgent("", "", "")
 	case strings.HasPrefix(mode, "local:"):
-		err = n.RemoteStart("", "", strings.TrimPrefix(mode, "local:"))
+		err = n.startAgent("", "", strings.TrimPrefix(mode, "local:"))
 	default:
 		return false
 	}
@@ -128,6 +133,13 @@ func (n *network) autostart() bool {
 }
 
 func (n *network) close() {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed {
+		return
+	}
+	n.closed = true
+
 	n.stopAgent(false)
 	n.peerMu.Lock()
 	srvs := []*peer.Server{n.peerServer, n.relayPeerServer}
@@ -174,6 +186,15 @@ func (n *network) RemoteState() backend.RemoteState {
 }
 
 func (n *network) RemoteStart(serverURL, hostToken, localListen string) error {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	return n.startAgent(serverURL, hostToken, localListen)
+}
+
+func (n *network) startAgent(serverURL, hostToken, localListen string) error {
+	if n.closed {
+		return errors.New("host is closed")
+	}
 	n.stopAgent(false)
 
 	ident, idKey := n.loadRemoteIdentity(serverURL)
@@ -274,6 +295,9 @@ func (n *network) RemoteStart(serverURL, hostToken, localListen string) error {
 }
 
 func (n *network) RemoteStop(revoke bool) error {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+
 	n.mu.Lock()
 	agent := n.agent
 	n.mu.Unlock()
@@ -296,6 +320,9 @@ func (n *network) RemoteStop(revoke bool) error {
 }
 
 func (n *network) RemoteRotate() (string, error) {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+
 	n.mu.Lock()
 	agent := n.agent
 	n.mu.Unlock()
@@ -310,6 +337,12 @@ func (n *network) RemoteRotate() (string, error) {
 }
 
 func (n *network) RemoteMoveRelay(serverURL, hostToken string) (int, error) {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed {
+		return 0, errors.New("host is closed")
+	}
+
 	n.mu.Lock()
 	old := n.agent
 	n.agent = nil
@@ -326,7 +359,7 @@ func (n *network) RemoteMoveRelay(serverURL, hostToken string) (int, error) {
 		old.StopKeepingLink()
 	}
 	n.notify(manager.UpdateRemote)
-	return told, n.RemoteStart(serverURL, hostToken, "")
+	return told, n.startAgent(serverURL, hostToken, "")
 }
 
 // stopAgent tears down the phone link. revoke is only for turning remote control off on purpose;
@@ -467,6 +500,9 @@ func (n *network) peerHandlerForRelay() *peer.Server {
 }
 
 func (n *network) ensurePeerServer(listenAddr string) (*peer.Server, error) {
+	if n.closed {
+		return nil, errors.New("host is closed")
+	}
 	n.peerMu.Lock()
 	if n.peerServer != nil {
 		srv := n.peerServer
@@ -508,6 +544,9 @@ func (n *network) PeerListener() backend.PeerListenerState {
 }
 
 func (n *network) PeerListen(listenAddr string) (backend.PeerListenerState, error) {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+
 	srv, err := n.ensurePeerServer(listenAddr)
 	if err != nil {
 		return backend.PeerListenerState{}, err
@@ -517,6 +556,12 @@ func (n *network) PeerListen(listenAddr string) (backend.PeerListenerState, erro
 }
 
 func (n *network) PeerStopListen() error {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed {
+		return errors.New("host is closed")
+	}
+
 	if !n.ownsLock {
 		return fmt.Errorf("cannot stop peer listener: another dxh instance holds the database lock")
 	}
@@ -533,6 +578,9 @@ func (n *network) PeerStopListen() error {
 }
 
 func (n *network) PeerInvite() (string, time.Time, error) {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+
 	srv, err := n.ensurePeerServer("")
 	if err != nil {
 		return "", time.Time{}, err

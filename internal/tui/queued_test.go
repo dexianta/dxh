@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
@@ -135,6 +136,33 @@ func TestRenderQueuedLinesOverflowKeepsFirstAndLast(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected %q in overflow queued lines:\n%s", want, joined)
+		}
+	}
+}
+
+type uncertainQueue struct {
+	backend.Backend
+	removal error
+}
+
+func (q uncertainQueue) QueuedDraft(ref backend.QueueSelection) (backend.QueuedDraft, error) {
+	return backend.QueuedDraft{Text: "draft", Attachments: []core.Attachment{{Name: "image.png"}}}, nil
+}
+
+func (q uncertainQueue) RemoveQueuedPrompt(ref backend.QueueSelection) error { return q.removal }
+
+func TestEditQueueKeepsDraftOnlyOnAmbiguousRemoval(t *testing.T) {
+	snap := manager.TaskSnapshot{QueuedPrompts: []string{"draft"}, QueuedPromptIDs: []string{"q"}}
+	for _, tc := range []struct {
+		err  error
+		keep bool
+	}{{backend.ErrUnknownOutcome, true}, {manager.ErrQueueChanged, false}, {backend.ErrOverloaded, false}} {
+		m := &Model{mgr: uncertainQueue{removal: tc.err}, activeTaskID: "t"}
+		if _, _, ok := m.takeLastQueued(snap, true); ok || !m.toastErr {
+			t.Fatalf("missing error for %v", tc.err)
+		}
+		if (string(m.inputRunes) == "draft") != tc.keep || (len(m.attachments) == 1) != tc.keep {
+			t.Fatalf("unexpected draft for %v", tc.err)
 		}
 	}
 }

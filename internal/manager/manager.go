@@ -79,6 +79,7 @@ type TaskSnapshot struct {
 	LastUser          string
 	LastAssistant     string
 	QueuedPrompts     []string
+	QueuedPromptIDs   []string
 	InterruptingQueue bool
 	QueuePaused       bool
 	Timeline          []TimelineItem
@@ -94,6 +95,8 @@ type TaskSnapshot struct {
 }
 
 type queuedPrompt struct {
+	id          string
+	moving      bool // reserved while a side sub-agent starts
 	text        string
 	attachments []core.Attachment
 	shown       bool // already in the timeline (re-queued after a busy harness refused it)
@@ -2663,7 +2666,7 @@ func (m *Manager) SendPromptNowWithAttachments(taskID, text string, attachments 
 	}
 	if mt.launching && mt.liveAdapter == nil {
 		// Adapter is mid-launch; prepend so this prompt runs immediately after startup turn.
-		mt.queuedPrompts = append([]queuedPrompt{{text: text, attachments: attsCopy}}, mt.queuedPrompts...)
+		mt.queuedPrompts = append([]queuedPrompt{{id: newID("q"), text: text, attachments: attsCopy}}, mt.queuedPrompts...)
 		mt.lastActivity = fmt.Sprintf("Running · %d queued", len(mt.queuedPrompts))
 		m.mu.Unlock()
 		m.notify(taskID, "event")
@@ -2671,7 +2674,7 @@ func (m *Manager) SendPromptNowWithAttachments(taskID, text string, attachments 
 	}
 	if harnessQueuesMidTurn(mt.task.ActiveHarness) && mt.liveAdapter != nil && mt.task.State == core.StateRunning {
 		// Prepend so this prompt runs next immediately upon cancellation.
-		mt.queuedPrompts = append([]queuedPrompt{{text: text, attachments: attsCopy}}, mt.queuedPrompts...)
+		mt.queuedPrompts = append([]queuedPrompt{{id: newID("q"), text: text, attachments: attsCopy}}, mt.queuedPrompts...)
 		m.mu.Unlock()
 		return m.SendQueuedNow(taskID)
 	}
@@ -2690,10 +2693,13 @@ func (m *Manager) SendQueuedNow(taskID string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("task %q not found", taskID)
 	}
+	if len(mt.queuedPrompts) > 0 && !mt.queueReady() {
+		m.mu.Unlock()
+		return ErrQueueChanged
+	}
 	return m.sendQueuedNowLocked(mt)
 }
 
-// sendQueuedNowLocked takes ownership of m.mu and releases it before returning.
 // popQueuedIf pops the next queued prompt only when cond holds.
 func (mt *managedTask) popQueuedIf(cond bool) (queuedPrompt, bool) {
 	if !cond {
@@ -2702,11 +2708,27 @@ func (mt *managedTask) popQueuedIf(cond bool) (queuedPrompt, bool) {
 	return mt.popQueued()
 }
 
+func (mt *managedTask) claimIdlePrompt(now time.Time) (queuedPrompt, bool) {
+	if mt.queuePaused || mt.task.State != core.StateIdle || mt.launching || mt.dispatchingQueued || mt.interruptingForQueue || mt.pendingInput != nil {
+		return queuedPrompt{}, false
+	}
+	q, ok := mt.popQueued()
+	if ok {
+		mt.dispatchingQueued = true
+		mt.dispatchingQueuedAt = now
+	}
+	return q, ok
+}
+
+func (mt *managedTask) queueReady() bool {
+	return len(mt.queuedPrompts) > 0 && !mt.queuedPrompts[0].moving
+}
+
 // popQueued removes and returns the next queued prompt (ok=false when the queue is empty).
 // Every path that sends a queued prompt takes it from here, so the head is taken exactly
 // once, under m.mu.
 func (mt *managedTask) popQueued() (queuedPrompt, bool) {
-	if len(mt.queuedPrompts) == 0 {
+	if !mt.queueReady() {
 		return queuedPrompt{}, false
 	}
 	qp := mt.queuedPrompts[0]
@@ -2735,9 +2757,10 @@ func (mt *managedTask) detachForRedispatch() {
 	mt.task.AttentionNote = ""
 }
 
+// sendQueuedNowLocked takes ownership of m.mu and releases it before returning.
 func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 	taskID := mt.task.ID
-	if len(mt.queuedPrompts) == 0 {
+	if !mt.queueReady() {
 		m.mu.Unlock()
 		return nil
 	}
@@ -2848,7 +2871,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			m.mu.Unlock()
 
 			go func(old adapter.Adapter) { _ = old.Close() }(ad)
-			return m.sendPromptCore(taskID, qp.text, qp.attachments, true, qp.shown)
+			return m.sendPromptCoreWithDelivery(taskID, qp.text, qp.attachments, true, qp.shown, qp.delivery)
 		}
 
 		mt.interruptingForQueue = true
@@ -2879,7 +2902,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			m.mu.Unlock()
 			go func(old adapter.Adapter) { _ = old.Close() }(ad)
 			if qp != nil {
-				return m.sendPromptCore(taskID, qp.text, qp.attachments, true, qp.shown)
+				return m.sendPromptCoreWithDelivery(taskID, qp.text, qp.attachments, true, qp.shown, qp.delivery)
 			}
 			return err
 		}
@@ -2897,7 +2920,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 		mt.task.State = core.StateIdle
 	}
 	m.mu.Unlock()
-	return m.sendPromptCore(taskID, qp.text, qp.attachments, true, qp.shown)
+	return m.sendPromptCoreWithDelivery(taskID, qp.text, qp.attachments, true, qp.shown, qp.delivery)
 }
 
 // canSteerForBackgroundWorkLocked covers Agy ACP while waiting on subagents,
@@ -2972,18 +2995,63 @@ func hasRunningSubagent(subagents []core.SubagentInfo) bool {
 	return slices.ContainsFunc(subagents, func(sub core.SubagentInfo) bool { return sub.Status == "running" })
 }
 
-// PopQueuedPrompt removes and returns the most recently queued prompt (e.g. so the user can edit it).
+// PopQueuedPrompt keeps the original unversioned command for older windows.
 func (m *Manager) PopQueuedPrompt(taskID string) (string, []core.Attachment, bool) {
-	m.mu.Lock()
-	mt, ok := m.tasks[taskID]
-	if !ok || len(mt.queuedPrompts) == 0 {
-		m.mu.Unlock()
-		return "", nil, false
+	text, atts, err := m.takeQueuedPrompt(taskID, "")
+	return text, atts, err == nil
+}
+
+// QueuedDraft reads the payload before the window commits a removal. A lost
+// reply, even for an attachment too large to cache, leaves the queue intact.
+func (m *Manager) QueuedDraft(taskID, promptID string) (string, []core.Attachment, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	mt := m.tasks[taskID]
+	if mt == nil || promptID == "" || len(mt.queuedPrompts) == 0 {
+		return "", nil, ErrQueueChanged
 	}
-	last := mt.queuedPrompts[len(mt.queuedPrompts)-1]
-	mt.queuedPrompts = mt.queuedPrompts[:len(mt.queuedPrompts)-1]
+	q := mt.queuedPrompts[len(mt.queuedPrompts)-1]
+	if q.id != promptID || q.moving {
+		return "", nil, ErrQueueChanged
+	}
+	return q.text, slices.Clone(q.attachments), nil
+}
+
+func (m *Manager) TakeQueuedPrompt(taskID, promptID string) (string, []core.Attachment, error) {
+	if promptID == "" {
+		return "", nil, ErrQueueChanged
+	}
+	return m.takeQueuedPrompt(taskID, promptID)
+}
+
+func (m *Manager) takeQueuedPrompt(taskID, promptID string) (string, []core.Attachment, error) {
+	m.mu.Lock()
+	mt := m.tasks[taskID]
+	if mt == nil || len(mt.queuedPrompts) == 0 {
+		m.mu.Unlock()
+		return "", nil, ErrQueueChanged
+	}
+	i := len(mt.queuedPrompts) - 1
+	last := mt.queuedPrompts[i]
+	if last.moving || (promptID != "" && last.id != promptID) {
+		m.mu.Unlock()
+		return "", nil, ErrQueueChanged
+	}
+	m.removeQueuedLocked(mt, i, "queued prompt removed")
+	m.mu.Unlock()
+	m.notify(taskID, "event")
+	return last.text, last.attachments, nil
+}
+
+func (m *Manager) removeQueuedLocked(mt *managedTask, i int, reason string) {
+	if d := mt.queuedPrompts[i].delivery; d != nil {
+		m.finalizeDeliveriesLocked(mt, []*agentDelivery{d}, reason, false, true, errors.New(reason))
+	}
+	mt.queuedPrompts = slices.Delete(mt.queuedPrompts, i, i+1)
 	if len(mt.queuedPrompts) == 0 {
 		mt.queuePaused = false
+	}
+	if i == 0 {
 		mt.interruptingForQueue = false
 		mt.interruptRequestedAt = time.Time{}
 	}
@@ -2994,9 +3062,6 @@ func (m *Manager) PopQueuedPrompt(taskID string) (string, []core.Attachment, boo
 			mt.lastActivity = "Running..."
 		}
 	}
-	m.mu.Unlock()
-	m.notify(taskID, "event")
-	return last.text, last.attachments, true
 }
 
 // ClearQueuedPrompts drops all pending queued follow-up prompts for taskID.
@@ -3007,18 +3072,12 @@ func (m *Manager) ClearQueuedPrompts(taskID string) int {
 		m.mu.Unlock()
 		return 0
 	}
-	n := len(mt.queuedPrompts)
-	for i := range mt.queuedPrompts {
-		if mt.queuedPrompts[i].delivery != nil {
-			m.finalizeDeliveriesLocked(mt, []*agentDelivery{mt.queuedPrompts[i].delivery}, "queued prompt cleared", false, true, errors.New("queued prompt cleared"))
+	n := 0
+	for i := len(mt.queuedPrompts) - 1; i >= 0; i-- {
+		if !mt.queuedPrompts[i].moving {
+			m.removeQueuedLocked(mt, i, "queued prompt cleared")
+			n++
 		}
-	}
-	mt.queuedPrompts = nil
-	mt.queuePaused = false
-	mt.interruptingForQueue = false
-	mt.interruptRequestedAt = time.Time{}
-	if mt.task.State == core.StateRunning && n > 0 {
-		mt.lastActivity = "Running..."
 	}
 	m.mu.Unlock()
 	if n > 0 {
@@ -3113,8 +3172,8 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 	if (mt.launching && mt.liveAdapter == nil) ||
 		(mt.liveAdapter != nil && mt.pendingInput != nil) ||
 		(harnessQueuesMidTurn(mt.task.ActiveHarness) && mt.liveAdapter != nil && mt.task.State == core.StateRunning) {
-		mt.queuedPrompts = append(mt.queuedPrompts, queuedPrompt{text: text, attachments: attsCopy, shown: shown, delivery: delivery})
-		if canSteerForBackgroundWorkLocked(mt) {
+		mt.queuedPrompts = append(mt.queuedPrompts, queuedPrompt{id: newID("q"), text: text, attachments: attsCopy, shown: shown, delivery: delivery})
+		if mt.queueReady() && canSteerForBackgroundWorkLocked(mt) {
 			return m.sendQueuedNowLocked(mt)
 		}
 		_, isSteerable := adapter.CanSteer(mt.liveAdapter)
@@ -3577,7 +3636,7 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 		// which would kill the running turn.
 		m.mu.Lock()
 		if mt, ok := m.tasks[taskID]; ok && mt.task.ActiveRunID == runID && mt.liveAdapter == ad {
-			mt.queuedPrompts = append([]queuedPrompt{{text: prompt, attachments: attachments, shown: true}}, mt.queuedPrompts...)
+			mt.queuedPrompts = append([]queuedPrompt{{id: newID("q"), text: prompt, attachments: attachments, shown: true}}, mt.queuedPrompts...)
 			mt.dispatchingQueued = false
 			mt.dispatchingQueuedAt = time.Time{}
 			mt.lastActivity = fmt.Sprintf("Running · %d queued", len(mt.queuedPrompts))
@@ -5545,7 +5604,9 @@ func (m *Manager) snapshotOfLocked(mt *managedTask, includeTimeline bool, byPare
 	}
 	if len(mt.queuedPrompts) > 0 {
 		snap.QueuedPrompts = make([]string, 0, len(mt.queuedPrompts))
+		snap.QueuedPromptIDs = make([]string, 0, len(mt.queuedPrompts))
 		for _, qp := range mt.queuedPrompts {
+			snap.QueuedPromptIDs = append(snap.QueuedPromptIDs, qp.id)
 			snap.QueuedPrompts = append(snap.QueuedPrompts, formatUserDisplayText(qp.text, qp.attachments))
 		}
 	}
@@ -5904,7 +5965,7 @@ func (m *Manager) reconcileQueuesOnce() {
 
 		// 2. Auto-escalate hung queue interrupt (user pressed Enter to send queued, subprocess ignored Cancel).
 		if mt.interruptingForQueue && !mt.interruptRequestedAt.IsZero() && now.Sub(mt.interruptRequestedAt) >= autoEscalateAfter {
-			if mt.liveAdapter != nil && len(mt.queuedPrompts) > 0 {
+			if mt.liveAdapter != nil && mt.queueReady() {
 				oldAd := mt.liveAdapter
 				qp, _ := mt.popQueued()
 				mt.detachForRedispatch()
@@ -5967,10 +6028,7 @@ func (m *Manager) reconcileQueuesOnce() {
 		}
 
 		// 4. Auto-drain any prompt stranded in queuedPrompts on an Idle task (unless paused after error/crash).
-		if len(mt.queuedPrompts) > 0 && !mt.queuePaused && mt.task.State == core.StateIdle && !mt.launching && !mt.dispatchingQueued && !mt.interruptingForQueue && mt.pendingInput == nil {
-			qp, _ := mt.popQueued()
-			mt.dispatchingQueued = true
-			mt.dispatchingQueuedAt = now
+		if qp, ok := mt.claimIdlePrompt(now); ok {
 			dispatches = append(dispatches, dispatchWork{taskID: taskID, qp: qp})
 		}
 	}
@@ -5985,7 +6043,7 @@ func (m *Manager) reconcileQueuesOnce() {
 			go func(old adapter.Adapter) { _ = old.Close() }(d.oldAd)
 		}
 		go func(dw dispatchWork) {
-			_ = m.sendPromptCore(dw.taskID, dw.qp.text, dw.qp.attachments, true, dw.qp.shown)
+			_ = m.sendPromptCoreWithDelivery(dw.taskID, dw.qp.text, dw.qp.attachments, true, dw.qp.shown, dw.qp.delivery)
 		}(d)
 	}
 }
@@ -6470,7 +6528,7 @@ func (m *Manager) pollExternalOnce() {
 		}
 		if pendingQueued != nil {
 			go func(tid string, qp queuedPrompt) {
-				_ = m.sendPromptCore(tid, qp.text, qp.attachments, true, qp.shown)
+				_ = m.sendPromptCoreWithDelivery(tid, qp.text, qp.attachments, true, qp.shown, qp.delivery)
 			}(tg.taskID, *pendingQueued)
 		}
 	}

@@ -137,3 +137,18 @@ func (l *Local) SetRelayPeersForTest(peers []remote.RelayPeerInfo) {
 	l.network.mu.Unlock()
 	l.network.notify(manager.UpdatePeers)
 }
+
+func (l *Local) QueuedDraft(selection backend.QueueSelection) (backend.QueuedDraft, error) {
+	text, atts, err := l.Manager.QueuedDraft(selection.TaskID, selection.PromptID)
+	return backend.QueuedDraft{Text: text, Attachments: atts}, err
+}
+
+func (l *Local) MoveQueuedPromptToSubagent(selection backend.QueueSelection) (backend.SideSession, error) {
+	child, err := l.Manager.MoveQueuedPromptToSubagent(selection.TaskID, selection.PromptID)
+	return backend.SideSession{ID: child.ID, Name: child.Name, Harness: child.ActiveHarness}, err
+}
+
+func (l *Local) RemoveQueuedPrompt(selection backend.QueueSelection) error {
+	_, _, err := l.Manager.TakeQueuedPrompt(selection.TaskID, selection.PromptID)
+	return err
+}

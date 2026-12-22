@@ -144,3 +144,12 @@ func (e launchEnv) LoadParkedIntoTask(taskID, parkedID string) (core.ParkedItem,
 	e.stamp(taskID)
 	return e.Commands.LoadParkedIntoTask(taskID, parkedID)
 }
+
+func (e launchEnv) MoveQueuedPromptToSubagent(selection backend.QueueSelection) (backend.SideSession, error) {
+	e.stamp(selection.TaskID)
+	child, err := e.Commands.MoveQueuedPromptToSubagent(selection)
+	if err == nil {
+		e.stamp(child.ID)
+	}
+	return child, err
+}

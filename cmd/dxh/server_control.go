@@ -116,6 +116,7 @@ func (sc *serverControl) status() backend.ServerStatus {
 	if sc.srv != nil {
 		st.ServerID = sc.srv.ID()
 		st.Windows = sc.srv.Windows()
+		st.ActiveCalls, st.RejectedCalls = sc.srv.CallStats()
 	}
 	if st.Work == "" {
 		st.StaysUp = sc.owner.BusyReason()
@@ -375,6 +376,7 @@ func printServerStatus(w io.Writer, st backend.ServerStatus) {
 	fmt.Fprintf(w, "dxh server for %s\n", shortHomeDir(st.DBPath))
 	fmt.Fprintf(w, "  pid %d, dxh %s, up %s\n", st.PID, st.DxhVersion, time.Since(st.Started).Round(time.Second))
 	fmt.Fprintf(w, "  windows: %d\n", st.Windows)
+	fmt.Fprintf(w, "  window calls: %d active, %d rejected since start\n", st.ActiveCalls, st.RejectedCalls)
 	switch {
 	case st.Leaving != "":
 		fmt.Fprintf(w, "  %s\n", st.Leaving)

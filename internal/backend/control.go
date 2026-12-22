@@ -51,17 +51,19 @@ type ControlEvent struct {
 
 // ServerStatus is what `dxh server status` shows.
 type ServerStatus struct {
-	PID        int           `json:"pid"`
-	DxhVersion string        `json:"dxh_version"`
-	ServerID   string        `json:"server_id"`
-	DBPath     string        `json:"db_path"`
-	Started    time.Time     `json:"started"`
-	Windows    int           `json:"windows"`
-	Work       string        `json:"work,omitempty"`     // work in flight, if any
-	StaysUp    string        `json:"stays_up,omitempty"` // what keeps it up when idle besides work
-	IdleAfter  time.Duration `json:"idle_after"`         // 0: stays up for good
-	Draining   string        `json:"draining,omitempty"`
-	Leaving    string        `json:"leaving,omitempty"` // what it does at its first idle moment, if anything
+	ActiveCalls   int64         `json:"active_calls,omitempty"`
+	RejectedCalls uint64        `json:"rejected_calls,omitempty"`
+	PID           int           `json:"pid"`
+	DxhVersion    string        `json:"dxh_version"`
+	ServerID      string        `json:"server_id"`
+	DBPath        string        `json:"db_path"`
+	Started       time.Time     `json:"started"`
+	Windows       int           `json:"windows"`
+	Work          string        `json:"work,omitempty"`     // work in flight, if any
+	StaysUp       string        `json:"stays_up,omitempty"` // what keeps it up when idle besides work
+	IdleAfter     time.Duration `json:"idle_after"`         // 0: stays up for good
+	Draining      string        `json:"draining,omitempty"`
+	Leaving       string        `json:"leaving,omitempty"` // what it does at its first idle moment, if anything
 }
 
 // ControlFunc answers a control request. A stop or restart reports what it waits for through

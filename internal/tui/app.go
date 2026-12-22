@@ -4132,7 +4132,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.setToast(fmt.Sprintf("⚠ Active in another %s process — press Enter again to force send", snap.Task.ActiveHarness))
 				return m, nil
 			}
-			if backend.IsConnectionError(sendErr) {
+			if backend.IsConnectionError(sendErr) || errors.Is(sendErr, backend.ErrUnknownOutcome) {
 				// Cut off around the send: put the message back. If the connection dropped with the
 				// send on its way, the server may have it already, so say so.
 				m.inputRunes = []rune(txt)
@@ -4143,6 +4143,13 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				} else {
 					m.setErrorToast("Lost the dxh server while sending: the message may have been sent. It's kept here; check before sending again.")
 				}
+				return m, nil
+			}
+			if errors.Is(sendErr, backend.ErrOverloaded) {
+				m.inputRunes = []rune(txt)
+				m.inputPos = len(m.inputRunes)
+				m.attachments = atts
+				m.setErrorToast(sendErr.Error())
 				return m, nil
 			}
 			if errors.Is(sendErr, manager.ErrDraining) {
@@ -4184,15 +4191,17 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		txt := strings.TrimSpace(string(m.inputRunes))
 		if txt != "" || len(m.attachments) > 0 {
 			atts := append([]core.Attachment(nil), m.attachments...)
+			if err := m.mgr.SendPromptNowWithAttachments(m.activeTaskID, txt, atts); err != nil {
+				m.setErrorToast("Error: " + err.Error())
+				return m, nil
+			}
 			m.inputRunes = nil
 			m.inputPos = 0
 			m.attachments = nil
 			m.slashCursor = 0
 			m.slashHidden = false
 			m.scrollFromBottom = 0
-			if err := m.mgr.SendPromptNowWithAttachments(m.activeTaskID, txt, atts); err != nil {
-				m.setErrorToast("Error: " + err.Error())
-			} else if snap.Live && snap.Task.State == core.StateRunning && (snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessClaude) {
+			if snap.Live && snap.Task.State == core.StateRunning && (snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessClaude) {
 				m.setToast("Steering the current turn…")
 			}
 			return m, nil
@@ -4230,31 +4239,31 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.setErrorToast(harnessNotInstalledHint(harness, "pick another harness"))
 				return m, nil
 			}
-			m.inputRunes = nil
-			m.inputPos = 0
-			m.attachments = nil
-			m.slashCursor = 0
-			m.slashHidden = false
 			child, err := m.mgr.SpawnSideSubagent(m.activeTaskID, harness, prompt, atts)
 			if err != nil {
 				m.setErrorToast("Sub-agent error: " + err.Error())
 				return m, nil
 			}
+			m.inputRunes = nil
+			m.inputPos = 0
+			m.attachments = nil
+			m.slashCursor = 0
+			m.slashHidden = false
 			m.setToastFor(fmt.Sprintf("⑂ Running in side sub-agent %q (%s) — watch in sub-agent dock", truncateDisplay(child.Name, 32), child.ActiveHarness), 5*time.Second)
 			return m, nil
 		}
-		if qTxt, qAtts, ok := m.mgr.PopQueuedPrompt(m.activeTaskID); ok {
-			harness := snap.Task.ActiveHarness
-			prompt := qTxt
-			if h, p, isSub := manager.ParseSubagentCommand(qTxt, harness); isSub && (p != "" || len(qAtts) > 0) {
-				harness, prompt = h, p
+		if len(snap.QueuedPrompts) > 0 {
+			id := lastQueuedID(snap)
+			if id == "" {
+				m.setErrorToast("Moving a queued prompt requires an updated dxh server")
+				return m, nil
 			}
-			child, err := m.mgr.SpawnSideSubagent(m.activeTaskID, harness, prompt, qAtts)
+			child, err := m.mgr.MoveQueuedPromptToSubagent(backend.QueueSelection{TaskID: m.activeTaskID, PromptID: id})
 			if err != nil {
 				m.setErrorToast("Sub-agent error: " + err.Error())
 				return m, nil
 			}
-			m.setToastFor(fmt.Sprintf("⑂ Moved queued prompt to side sub-agent %q (%s)", truncateDisplay(child.Name, 32), child.ActiveHarness), 5*time.Second)
+			m.setToastFor(fmt.Sprintf("⑂ Moved queued prompt to side sub-agent %q (%s)", truncateDisplay(child.Name, 32), child.Harness), 5*time.Second)
 			return m, nil
 		}
 		m.setToast("Type a prompt and press Ctrl+G (or /sub <prompt>) to run it in a side sub-agent")
@@ -4264,7 +4273,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.attachments) > 0 {
 			m.attachments = nil
 			m.setToast("Cleared attached images")
-		} else if qTxt, qAtts, ok := m.mgr.PopQueuedPrompt(m.activeTaskID); ok {
+		} else if qTxt, qAtts, ok := m.takeLastQueued(snap, false); ok {
 			preview := formatQueuedCancelPreview(qTxt, qAtts)
 			remaining := max(0, len(snap.QueuedPrompts)-1)
 			if remaining > 0 {
@@ -4290,7 +4299,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else if len(m.inputRunes) == 0 && len(m.attachments) > 0 {
 			m.attachments = m.attachments[:len(m.attachments)-1]
 		} else if len(m.inputRunes) == 0 && len(snap.QueuedPrompts) > 0 {
-			if qTxt, qAtts, ok := m.mgr.PopQueuedPrompt(m.activeTaskID); ok {
+			if qTxt, qAtts, ok := m.takeLastQueued(snap, true); ok {
 				m.inputRunes = []rune(qTxt)
 				m.inputPos = len(m.inputRunes)
 				m.attachments = qAtts
@@ -9505,4 +9514,43 @@ func (m *Model) refreshModelsForPickerCmd() tea.Cmd {
 		return m.refreshModelsCmd(allHarnesses[m.switchIdx])
 	}
 	return nil
+}
+
+func lastQueuedID(s manager.TaskSnapshot) string {
+	if n := len(s.QueuedPrompts); n > 0 && len(s.QueuedPromptIDs) == n {
+		return s.QueuedPromptIDs[n-1]
+	}
+	return ""
+}
+
+func (m *Model) takeLastQueued(s manager.TaskSnapshot, editing bool) (string, []core.Attachment, bool) {
+	if len(s.QueuedPrompts) == 0 {
+		return "", nil, false
+	}
+	id := lastQueuedID(s)
+	if id == "" {
+		// Only older servers require the unversioned pop.
+		if c, ok := m.mgr.(*backend.Client); ok {
+			if w, socket := c.Welcome(); socket && !w.Features.QueueIDs {
+				return m.mgr.PopQueuedPrompt(m.activeTaskID)
+			}
+		}
+		m.setErrorToast(manager.ErrQueueChanged.Error())
+		return "", nil, false
+	}
+	selection := backend.QueueSelection{TaskID: m.activeTaskID, PromptID: id}
+	draft, err := m.mgr.QueuedDraft(selection)
+	if err == nil {
+		err = m.mgr.RemoveQueuedPrompt(selection)
+		if editing && (errors.Is(err, backend.ErrUnknownOutcome) || errors.Is(err, backend.ErrDisconnected)) {
+			m.inputRunes = []rune(draft.Text)
+			m.inputPos = len(m.inputRunes)
+			m.attachments = draft.Attachments
+		}
+	}
+	if err != nil {
+		m.setErrorToast(err.Error())
+		return "", nil, false
+	}
+	return draft.Text, draft.Attachments, true
 }

@@ -1,17 +1,9 @@
 // Package backend defines what a dxh window needs from whatever owns the sessions.
 //
-// Today that owner runs in the window's own process (internal/host), and the window holds a
-// host.Conn. With `dxh server` (docs/server.md) a window talks to the server over a socket
-// instead, through a client that implements the same interface. Every method here must
-// therefore make sense across a process boundary: plain data in and out, no shared pointers.
-//
-// The methods are grouped the way docs/server.md §11.1 classifies them, because each group
-// crosses the wire differently:
-//   - Reads are answered from the window's mirror of server state.
-//   - Commands are requests; the state they change comes back through Updates.
-//   - Per-window state is single-valued today and becomes per connection.
-//   - Services and reload hooks still assume they run in the window's process; they move into
-//     the server in later slices.
+// Production windows use the generated Client over a local socket. The server
+// opens a host.Conn per window and shares the manager across connections.
+// Tests can also exercise the same interface directly or through JSON loopback.
+// Commands change shared state. Coalesced updates invalidate window read caches.
 package backend
 
 import (
@@ -86,6 +78,9 @@ type Commands interface {
 	SendPromptNowWithAttachments(taskID, text string, attachments []core.Attachment) error
 	SendPromptForceWithAttachments(taskID, text string, attachments []core.Attachment) error
 	SendQueuedNow(taskID string) error
+	MoveQueuedPromptToSubagent(selection QueueSelection) (SideSession, error)
+	QueuedDraft(selection QueueSelection) (QueuedDraft, error)
+	RemoveQueuedPrompt(selection QueueSelection) error
 	PopQueuedPrompt(taskID string) (string, []core.Attachment, bool)
 	CancelTurn(taskID string) error
 	RespondInput(taskID string, decision core.InputDecision) error
@@ -169,9 +164,7 @@ type PerWindow interface {
 	PeerViewClose(viewID string)
 }
 
-// Services are work that still assumes it runs in the window's own process: provider discovery
-// and the /reload hand-off. Discovery moves into the server; the reload hooks become part of
-// restarting the server (docs/server.md §8.4).
+// Services provide discovery and recovery operations on the session owner.
 type Services interface {
 	DiscoverProvider(ctx context.Context, h core.Harness, opts discover.Options) ([]discover.Session, error)
 

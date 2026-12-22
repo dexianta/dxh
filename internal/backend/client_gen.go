@@ -53,6 +53,9 @@ var paramNames = map[string][]string{
 	"SendPromptNowWithAttachments":   {"taskID", "text", "attachments"},
 	"SendPromptForceWithAttachments": {"taskID", "text", "attachments"},
 	"SendQueuedNow":                  {"taskID"},
+	"MoveQueuedPromptToSubagent":     {"selection"},
+	"QueuedDraft":                    {"selection"},
+	"RemoveQueuedPrompt":             {"selection"},
 	"PopQueuedPrompt":                {"taskID"},
 	"CancelTurn":                     {"taskID"},
 	"RespondInput":                   {"taskID", "decision"},
@@ -415,6 +418,23 @@ func (c *Client) SendPromptForceWithAttachments(taskID string, text string, atta
 
 func (c *Client) SendQueuedNow(taskID string) error {
 	err := c.call(context.Background(), "SendQueuedNow", []any{taskID})
+	return err
+}
+
+func (c *Client) MoveQueuedPromptToSubagent(selection QueueSelection) (SideSession, error) {
+	var r0 SideSession
+	err := c.call(context.Background(), "MoveQueuedPromptToSubagent", []any{selection}, &r0)
+	return r0, err
+}
+
+func (c *Client) QueuedDraft(selection QueueSelection) (QueuedDraft, error) {
+	var r0 QueuedDraft
+	err := c.call(context.Background(), "QueuedDraft", []any{selection}, &r0)
+	return r0, err
+}
+
+func (c *Client) RemoveQueuedPrompt(selection QueueSelection) error {
+	err := c.call(context.Background(), "RemoveQueuedPrompt", []any{selection})
 	return err
 }
 

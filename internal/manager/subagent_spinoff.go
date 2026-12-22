@@ -487,3 +487,66 @@ func appendBoundedSideHandoff(existing, childID, note string) string {
 	}
 	return truncateRunesEllipsis(strings.Join(kept, "\n\n"), sideHandoffMaxTotalRunes)
 }
+
+var ErrQueueChanged = errors.New("queue changed in another window, check the queue and try again")
+
+// MoveQueuedPromptToSubagent keeps the prompt in the queue until the child accepts it.
+// The reservation follows the item through concurrent appends, prepends and dispatches.
+// Never hold the manager lock across a launch.
+func (m *Manager) MoveQueuedPromptToSubagent(taskID, promptID string) (child core.Task, err error) {
+	m.mu.Lock()
+	mt := m.tasks[taskID]
+	if mt == nil || promptID == "" || len(mt.queuedPrompts) == 0 {
+		m.mu.Unlock()
+		return core.Task{}, ErrQueueChanged
+	}
+	i := len(mt.queuedPrompts) - 1
+	q := mt.queuedPrompts[i]
+	if q.id != promptID || q.moving || (i == 0 && mt.interruptingForQueue) {
+		m.mu.Unlock()
+		return core.Task{}, ErrQueueChanged
+	}
+	if m.drain != "" {
+		m.mu.Unlock()
+		return core.Task{}, ErrDraining
+	}
+	if q.delivery != nil {
+		m.mu.Unlock()
+		return core.Task{}, errors.New("an agent message must stay in the session handling its reply")
+	}
+	mt.queuedPrompts[i].moving = true
+	harness := mt.task.ActiveHarness
+	m.mu.Unlock()
+	accepted := false
+	defer func() {
+		m.mu.Lock()
+		if m.tasks[taskID] != mt {
+			m.mu.Unlock()
+			return
+		}
+		for i, item := range mt.queuedPrompts {
+			if item.id == promptID {
+				if accepted {
+					m.removeQueuedLocked(mt, i, "queued prompt moved to side sub-agent")
+				} else {
+					mt.queuedPrompts[i].moving = false
+				}
+				break
+			}
+		}
+		// The parent may have finished while the head was reserved.
+		next, ready := mt.claimIdlePrompt(time.Now())
+		m.mu.Unlock()
+		m.notify(taskID, "event")
+		if ready {
+			go m.sendPromptCoreWithDelivery(taskID, next.text, next.attachments, true, next.shown, next.delivery)
+		}
+	}()
+	prompt := q.text
+	if h, p, isSub := ParseSubagentCommand(prompt, harness); isSub && (p != "" || len(q.attachments) > 0) {
+		harness, prompt = h, p
+	}
+	child, err = m.SpawnSideSubagent(taskID, harness, prompt, q.attachments)
+	accepted = err == nil
+	return child, err
+}

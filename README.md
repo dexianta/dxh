@@ -66,6 +66,8 @@ make install
 
 ## Windows and the dxh server
 
+See [Server architecture](docs/server.md) for the window protocol, recovery guarantees and diagnostics.
+
 Every `dxh` you open is a window on one local `dxh server`, which the first window starts for you. The server owns the database and every harness process, so:
 
 - **Open as many windows as you like**, side by side in tmux panes. They show the same sessions, and a model or setting changed in one shows in all.
