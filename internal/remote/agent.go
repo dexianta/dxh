@@ -146,6 +146,8 @@ type Agent struct {
 	voice             *voiceJob // at most one decoder per host, guarded by connMu
 	lastUsageRefresh  time.Time
 	usageRefreshing   bool
+	lastHostCounts    hostSessionCounts
+	hasSentHostCounts bool
 	discovered        []discover.Session
 	discoveredAt      time.Time
 
@@ -718,6 +720,12 @@ func (a *Agent) runOneConnection() (bool, error) {
 	}()
 
 	useHMAC := a.relayUsesHMAC()
+	initSessions, _ := a.buildSessionList()
+	initCounts := computeHostCounts(initSessions)
+	a.connMu.Lock()
+	a.lastHostCounts = initCounts
+	a.hasSentHostCounts = true
+	a.connMu.Unlock()
 	a.mu.Lock()
 	a.relaySupportsHMAC = useHMAC
 	wireSecret := a.clientSecret
@@ -735,6 +743,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 		PeerID:          a.peerID,
 		Harnesses:       installedRelayHarnesses(),
 		DXHVersion:      core.Version,
+		SessionCount:    initCounts.sessions,
+		RunningCount:    initCounts.running,
+		NeedsInputCount: initCounts.needsInput,
 	}
 	a.mu.Unlock()
 	sendQ.PushJSON(reg, "")
@@ -1147,23 +1158,56 @@ func (a *Agent) buildTaskView(snap manager.TaskSnapshot) TaskView {
 	return v
 }
 
-func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
+func (a *Agent) pushHostCounts(sessions []SessionSummary) {
+	counts := computeHostCounts(sessions)
 	a.connMu.Lock()
-	if (a.wsSendQ == nil && len(a.directClients) == 0) || len(a.clientTasks) == 0 {
+	q := a.wsSendQ
+	if q == nil || (a.hasSentHostCounts && a.lastHostCounts == counts) {
 		a.connMu.Unlock()
 		return
 	}
-	clients := make(map[string]string, len(a.clientTasks))
-	for cid, tid := range a.clientTasks {
-		clients[cid] = tid
+	a.lastHostCounts = counts
+	a.hasSentHostCounts = true
+	a.connMu.Unlock()
+
+	q.PushJSON(HostEnvelope{
+		Type:            "host_counts",
+		SessionCount:    counts.sessions,
+		RunningCount:    counts.running,
+		NeedsInputCount: counts.needsInput,
+	}, "host_counts")
+}
+
+func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
+	a.connMu.Lock()
+	hasRelay := a.wsSendQ != nil
+	hasDirect := len(a.directClients) > 0
+	hasClients := len(a.clientTasks) > 0
+	if (!hasRelay && !hasDirect) || (!hasClients && !hasRelay) {
+		a.connMu.Unlock()
+		return
+	}
+	var clients map[string]string
+	if hasClients {
+		clients = make(map[string]string, len(a.clientTasks))
+		for cid, tid := range a.clientTasks {
+			clients[cid] = tid
+		}
 	}
 	a.connMu.Unlock()
+
+	sessions, folders := a.buildSessionList()
+	if hasRelay {
+		a.pushHostCounts(sessions)
+	}
+	if !hasClients {
+		return
+	}
 
 	a.mu.RLock()
 	directURL := a.directURL
 	a.mu.RUnlock()
 
-	sessions, folders := a.buildSessionList()
 	pinnedFolders := a.orderedPinnedFolders()
 	parked := a.buildParkedList()
 	taskCache := make(map[string]*TaskView)
@@ -1637,6 +1681,183 @@ func (a *Agent) handleClientPayload(clientID string, raw json.RawMessage) {
 		}
 		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Switched to "+string(h))
 		a.sendFullState(clientID, tid)
+
+	case "sub":
+		tid := strings.TrimSpace(msg.TaskID)
+		if tid == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, "task_id is required", "", "")
+			return
+		}
+		rawPrompt := strings.TrimSpace(msg.Text)
+		if rawPrompt == "" {
+			rawPrompt = strings.TrimSpace(msg.Prompt)
+		}
+		var h core.Harness
+		if rawH := strings.TrimSpace(string(msg.Harness)); rawH != "" {
+			parsed, ok := core.ParseHarness(rawH)
+			if !ok {
+				a.sendActionResult(clientID, msg.ReqID, false, "unsupported harness: "+rawH, tid, "")
+				return
+			}
+			h = parsed
+		} else if fields := strings.Fields(rawPrompt); len(fields) >= 2 {
+			if parsed, ok := core.ParseHarness(fields[0]); ok {
+				h = parsed
+				rawPrompt = strings.TrimSpace(strings.TrimPrefix(rawPrompt, fields[0]))
+			}
+		}
+		var atts []core.Attachment
+		if len(msg.Attachments) > 0 {
+			saved, err := saveUploadedImages(msg.Attachments)
+			if err != nil {
+				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+				return
+			}
+			atts = saved
+		}
+		if rawPrompt == "" && len(atts) == 0 {
+			a.sendActionResult(clientID, msg.ReqID, false, "prompt is required for /sub", tid, "")
+			return
+		}
+		child, err := a.mgr.SpawnSideSubagent(tid, h, rawPrompt, atts)
+		if err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "⑂ Spawned "+child.Name+" ("+string(child.ActiveHarness)+")")
+		a.sendFullState(clientID, tid)
+
+	case "compact":
+		tid := strings.TrimSpace(msg.TaskID)
+		if tid == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, "task_id is required", "", "")
+			return
+		}
+		focus := strings.TrimSpace(msg.Text)
+		if err := a.mgr.CompactTask(tid, focus); err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Compacted session — fresh thread ready")
+		a.sendFullState(clientID, tid)
+
+	case "clear":
+		tid := strings.TrimSpace(msg.TaskID)
+		if tid == "" {
+			a.sendActionResult(clientID, msg.ReqID, false, "task_id is required", "", "")
+			return
+		}
+		task, err := a.mgr.CreateFreshTask(tid)
+		if err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.setClientTaskIfConnected(clientID, task.ID)
+		a.sendActionResult(clientID, msg.ReqID, true, "", task.ID, "Started fresh session: "+task.Name)
+		a.sendFullState(clientID, task.ID)
+
+	case "diff":
+		reqID := msg.ReqID
+		taskID := strings.TrimSpace(msg.TaskID)
+		a.spawn(func() {
+			select {
+			case a.readFileSem <- struct{}{}:
+				defer func() { <-a.readFileSem }()
+			case <-a.ctx.Done():
+				return
+			}
+			if taskID == "" {
+				a.connMu.Lock()
+				taskID = a.clientTasks[clientID]
+				a.connMu.Unlock()
+			}
+			cwd := a.cfg.DefaultCwd
+			if taskID != "" {
+				if snap, ok := a.mgr.Snapshot(taskID); ok && strings.TrimSpace(snap.Task.Cwd) != "" {
+					cwd = snap.Task.Cwd
+				}
+			}
+			diffView, err := collectGitDiffForRemote(a.ctx, cwd)
+			if err != nil {
+				a.sendToClient(clientID, ClientEnvelope{
+					Type:  "diff_result",
+					ReqID: reqID,
+					OK:    false,
+					Error: err.Error(),
+				})
+				return
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:  "diff_result",
+				ReqID: reqID,
+				OK:    true,
+				Diff:  diffView,
+			})
+		})
+
+	case "review":
+		reqID := msg.ReqID
+		tid := strings.TrimSpace(msg.TaskID)
+		rawArgs := strings.TrimSpace(msg.Text)
+		if tid == "" {
+			a.sendActionResult(clientID, reqID, false, "task_id is required", "", "")
+			return
+		}
+		snap, ok := a.mgr.Snapshot(tid)
+		if !ok {
+			a.sendActionResult(clientID, reqID, false, "session not found", tid, "")
+			return
+		}
+		harnesses, focus, errMsg := parseRemoteReviewArgs(rawArgs)
+		if errMsg != "" {
+			a.sendActionResult(clientID, reqID, false, errMsg, tid, "")
+			return
+		}
+		a.spawn(func() {
+			existing := make(map[string]bool)
+			for _, s := range a.mgr.SortedSnapshots() {
+				if s.Task.ParentTaskID == tid {
+					existing[s.Task.Name] = true
+				}
+			}
+			prompt := buildRemoteReviewPrompt(a.ctx, snap, focus)
+			var spawned []string
+			var failed []string
+			for _, h := range harnesses {
+				name := remoteReviewChildName(snap.Task.Name, h, existing)
+				existing[name] = true
+				child, err := a.mgr.SpawnSession(manager.SpawnRequest{
+					ParentTaskID: tid,
+					Name:         name,
+					Harness:      h,
+					Cwd:          snap.Task.Cwd,
+				})
+				if err != nil {
+					failed = append(failed, fmt.Sprintf("%s: %v", h, err))
+					continue
+				}
+				if err := a.mgr.SendPrompt(child.ID, prompt); err != nil {
+					failed = append(failed, fmt.Sprintf("%s: %v", h, err))
+					continue
+				}
+				spawned = append(spawned, string(h))
+			}
+			if len(spawned) == 0 {
+				a.sendActionResult(clientID, reqID, false, "review failed: "+strings.Join(failed, "; "), tid, "")
+				return
+			}
+			note := fmt.Sprintf("⑂ Started %d-harness review (%s) — watch live in the sub-agent dock.", len(spawned), strings.Join(spawned, ", "))
+			a.mgr.AddSystemNote(tid, note)
+			a.sendActionResult(clientID, reqID, true, "", tid, fmt.Sprintf("⑂ Started %d reviewer%s (%s)", len(spawned), func() string {
+				if len(spawned) == 1 {
+					return ""
+				}
+				return "s"
+			}(), strings.Join(spawned, ", ")))
+			if a.isClientConnected(clientID) {
+				a.sendFullState(clientID, tid)
+			}
+		})
 
 	case "set_permission":
 		tid := strings.TrimSpace(msg.TaskID)

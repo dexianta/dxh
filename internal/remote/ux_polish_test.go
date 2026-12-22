@@ -1,0 +1,232 @@
+package remote
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/dexianta/dxh/internal/core"
+)
+
+func TestHostsStatusReturnsLiveCountsAndPreservesNoOracle(t *testing.T) {
+	srv := NewServer(ServerConfig{
+		OpenRelay: true,
+	})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/host"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial host ws: %v", err)
+	}
+	defer conn.CloseNow()
+
+	clientSec := "secret-token-for-counts-test-123456"
+	derived := DeriveRelayAuthToken(clientSec)
+	reg := HostEnvelope{
+		Type:            "register",
+		Protocol:        ProtocolVersion,
+		TunnelID:        "counts_test_tunnel",
+		ClientSecret:    derived,
+		ReconnectSecret: "reconnect-secret-123456",
+		HostName:        "MacBook-Pro",
+		DXHVersion:      "0.2.142",
+		SessionCount:    7,
+		RunningCount:    2,
+		NeedsInputCount: 1,
+	}
+	if err := writeWSJSON(ctx, conn, reg); err != nil {
+		t.Fatalf("write register: %v", err)
+	}
+	_, raw, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read registered: %v", err)
+	}
+	var regResp HostEnvelope
+	if err := json.Unmarshal(raw, &regResp); err != nil || regResp.Type != "registered" {
+		t.Fatalf("unexpected register response: %s", string(raw))
+	}
+
+	queryStatus := func(token string) HostStatusView {
+		body, _ := json.Marshal(hostStatusRequest{
+			Hosts: []hostStatusQueryItem{{TunnelID: "counts_test_tunnel", Token: token}},
+		})
+		resp, err := http.Post(ts.URL+"/api/hosts/status", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST /api/hosts/status: %v", err)
+		}
+		defer resp.Body.Close()
+		var out hostStatusResponse
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode status: %v", err)
+		}
+		if len(out.Results) != 1 {
+			t.Fatalf("expected 1 result, got %d", len(out.Results))
+		}
+		return out.Results[0]
+	}
+
+	// Valid token sees initial counts.
+	got := queryStatus(derived)
+	if !got.Online || got.SessionCount != 7 || got.RunningCount != 2 || got.NeedsInputCount != 1 {
+		t.Fatalf("unexpected initial counts: %+v", got)
+	}
+
+	// Wrong token gets metadata-free offline (no oracle).
+	bad := queryStatus("wrong-token")
+	if bad.Online || bad.SessionCount != 0 || bad.RunningCount != 0 || bad.NeedsInputCount != 0 {
+		t.Fatalf("wrong token leaked metadata: %+v", bad)
+	}
+
+	// Host pushes live host_counts update.
+	if err := writeWSJSON(ctx, conn, HostEnvelope{
+		Type:            "host_counts",
+		SessionCount:    12,
+		RunningCount:    3,
+		NeedsInputCount: 4,
+	}); err != nil {
+		t.Fatalf("write host_counts: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		got = queryStatus(derived)
+		if got.SessionCount == 12 && got.RunningCount == 3 && got.NeedsInputCount == 4 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for updated host counts; got %+v", got)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestCollectGitDiffForRemote(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+
+	// Non-git directory returns a clear error.
+	nonGit := t.TempDir()
+	if _, err := collectGitDiffForRemote(context.Background(), nonGit); err == nil {
+		t.Fatalf("expected error for non-git dir")
+	}
+
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "hello.txt"), []byte("line1\nline2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "hello.txt")
+	runGit("commit", "-m", "init")
+
+	// Clean repo returns 0 files.
+	clean, err := collectGitDiffForRemote(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("clean collectGitDiffForRemote: %v", err)
+	}
+	if clean.Branch != "main" || len(clean.Files) != 0 {
+		t.Fatalf("unexpected clean diff: %+v", clean)
+	}
+
+	// Modify tracked file and add untracked file.
+	if err := os.WriteFile(filepath.Join(repo, "hello.txt"), []byte("line1\nline2-updated\nline3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "new.txt"), []byte("fresh\nfile\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := collectGitDiffForRemote(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("dirty collectGitDiffForRemote: %v", err)
+	}
+	if len(got.Files) != 2 {
+		t.Fatalf("expected 2 changed files, got %d: %+v", len(got.Files), got.Files)
+	}
+	byPath := map[string]DiffFileView{}
+	for _, f := range got.Files {
+		byPath[f.Path] = f
+	}
+	h := byPath["hello.txt"]
+	if h.Status != "M" || h.Additions != 2 || h.Deletions != 1 || !strings.Contains(h.Diff, "+line2-updated") {
+		t.Fatalf("unexpected tracked diff: %+v", h)
+	}
+	n := byPath["new.txt"]
+	if n.Status != "??" || n.Additions != 2 || !strings.Contains(n.Diff, "+fresh") {
+		t.Fatalf("unexpected untracked diff: %+v", n)
+	}
+}
+
+func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
+	counts := computeHostCounts([]SessionSummary{
+		{ID: "1", State: core.StateRunning},
+		{ID: "2", State: core.StateIdle, Working: true},
+		{ID: "3", State: core.StateNeedsInput, NeedsInput: true},
+		{ID: "4", State: core.StateIdle},
+	})
+	if counts.sessions != 4 || counts.running != 2 || counts.needsInput != 1 {
+		t.Fatalf("unexpected counts: %+v", counts)
+	}
+
+	htmlBytes, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	swBytes, err := webFS.ReadFile("web/sw.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(htmlBytes)
+	sw := string(swBytes)
+	for _, needle := range []string{
+		"const PWA_VERSION = 'v77';",
+		"failVoiceForRetry",
+		"openDiffSheet",
+		"openChatFind",
+		"toggleTurnJumpPop",
+		"machine-attn",
+		"name: 'sub'",
+		"name: 'diff'",
+		"name: 'compact'",
+		"name: 'clear'",
+		"name: 'review'",
+		"name: 'find'",
+	} {
+		if !strings.Contains(html, needle) {
+			t.Fatalf("index.html missing expected UX polish token %q", needle)
+		}
+	}
+	if !strings.Contains(sw, "dxh-pwa-v77") {
+		t.Fatalf("sw.js cache version out of sync with index.html v77")
+	}
+}

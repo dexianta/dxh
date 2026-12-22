@@ -13,12 +13,13 @@ type slashArgOption struct {
 }
 
 type slashCommand struct {
-	Name      string           // without leading "/"
-	Args      string           // optional arg hint, e.g. "<name>"
-	Desc      string           // one-line summary in command list
-	Details   string           // extended usage / tip shown after Tab or space
-	Options   []slashArgOption // selectable subcommand options shown after "/cmd "
-	NeedsArgs bool             // if true and invoked without args via Enter, autocomplete instead of executing
+	Name            string           // without leading "/"
+	Args            string           // optional arg hint, e.g. "<name>"
+	Desc            string           // one-line summary in command list
+	Details         string           // extended usage / tip shown after Tab or space
+	Options         []slashArgOption // selectable subcommand options shown after "/cmd "
+	NeedsArgs       bool             // if true and invoked without args via Enter, autocomplete instead of executing
+	HiddenWhenEmpty bool             // hide pure aliases on bare "/" while still matching when typed
 }
 
 var slashCommands = []slashCommand{
@@ -204,10 +205,10 @@ var slashCommands = []slashCommand{
 			{Value: "force", Desc: "Stop background work and switch immediately"},
 		},
 	},
-	{Name: "auto", Desc: "Enable auto-approve permissions (with side-effect guard)", Details: "Shortcut for /permission auto on the active task."},
-	{Name: "ask", Desc: "Require confirmation before every tool call", Details: "Shortcut for /permission ask on the active task."},
+	{Name: "auto", Desc: "Enable auto-approve permissions (with side-effect guard)", Details: "Shortcut for /permission auto on the active task.", HiddenWhenEmpty: true},
+	{Name: "ask", Desc: "Require confirmation before every tool call", Details: "Shortcut for /permission ask on the active task.", HiddenWhenEmpty: true},
 	{Name: "send", Args: "<session> <message>", Desc: "Send a message to another session", Details: "Relays a prompt to a sibling session by name. Example: /send backend check tests", NeedsArgs: true},
-	{Name: "sidebar", Desc: "Show/hide the floating sessions box in Chat (Ctrl+\\)", Details: "Toggles the top-right Sessions & Notes floating panel."},
+	{Name: "sidebar", Desc: "Show/hide the floating Notes & Parked box in Chat (Ctrl+\\)", Details: "Toggles the top-right Parked & Notes floating panel."},
 	{
 		Name:    "tips",
 		Args:    "[on|off]",
@@ -312,7 +313,7 @@ var slashCommands = []slashCommand{
 		Details: "Re-execs the dxh binary in-place, keeping sessions & remote control. Work in progress is paused and picked back up once dxh is back — along with any background work a quit left stopped.",
 	},
 	{Name: "quit", Desc: "Exit dxh cleanly", Details: "Shuts down adapters and exits the TUI cleanly."},
-	{Name: "exit", Desc: "Exit dxh cleanly (alias for /quit)", Details: "Alias for /quit."},
+	{Name: "exit", Desc: "Exit dxh cleanly (alias for /quit)", Details: "Alias for /quit.", HiddenWhenEmpty: true},
 }
 
 // slashDropdownState returns (active, prefix, matches) when the composer is typing a /command
@@ -322,13 +323,22 @@ func slashDropdownState(input string) (bool, string, []slashCommand) {
 		return false, "", nil
 	}
 	prefix := strings.ToLower(strings.TrimPrefix(input, "/"))
-	var matches []slashCommand
+	var prefixMatches, subMatches []slashCommand
 	for _, cmd := range slashCommands {
-		if prefix == "" || strings.HasPrefix(cmd.Name, prefix) || strings.Contains(cmd.Name, prefix) {
-			matches = append(matches, cmd)
+		if prefix == "" {
+			if cmd.HiddenWhenEmpty {
+				continue
+			}
+			prefixMatches = append(prefixMatches, cmd)
+			continue
+		}
+		if strings.HasPrefix(cmd.Name, prefix) {
+			prefixMatches = append(prefixMatches, cmd)
+		} else if strings.Contains(cmd.Name, prefix) {
+			subMatches = append(subMatches, cmd)
 		}
 	}
-	return true, prefix, matches
+	return true, prefix, append(prefixMatches, subMatches...)
 }
 
 // slashArgDropdownState activates after a complete "/<cmd> " (e.g. after pressing Tab)

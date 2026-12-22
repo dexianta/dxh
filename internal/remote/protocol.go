@@ -60,6 +60,9 @@ type HostEnvelope struct {
 	ShareURL         string           `json:"share_url,omitempty"`
 	ClientID         string           `json:"client_id,omitempty"`
 	ClientCount      int              `json:"client_count,omitempty"`
+	SessionCount     int              `json:"session_count,omitempty"`
+	RunningCount     int              `json:"running_count,omitempty"`
+	NeedsInputCount  int              `json:"needs_input_count,omitempty"`
 	E2E              bool             `json:"e2e,omitempty"`
 	Error            string           `json:"error,omitempty"`
 	Payload          json.RawMessage  `json:"payload,omitempty"`
@@ -135,8 +138,27 @@ type ClientEnvelope struct {
 	Parked        []ParkedItemView     `json:"parked,omitempty"`
 	Task          *TaskView            `json:"task,omitempty"`
 	File          *FileContentView     `json:"file,omitempty"`
+	Diff          *DiffResultView      `json:"diff,omitempty"`
 	Usage         []core.ProviderUsage `json:"usage,omitempty"`
 	Loading       bool                 `json:"loading,omitempty"`
+}
+
+// DiffFileView carries one changed file's status and unified diff for mobile /diff review.
+type DiffFileView struct {
+	Path      string `json:"path"`
+	Status    string `json:"status"` // "M", "A", "D", "R", "??"
+	Additions int    `json:"additions,omitempty"`
+	Deletions int    `json:"deletions,omitempty"`
+	Diff      string `json:"diff,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+// DiffResultView carries a bounded git diff snapshot for mobile /diff.
+type DiffResultView struct {
+	Branch    string         `json:"branch,omitempty"`
+	Cwd       string         `json:"cwd,omitempty"`
+	Files     []DiffFileView `json:"files,omitempty"`
+	Truncated bool           `json:"truncated,omitempty"`
 }
 
 // FileEntryView represents one entry inside a directory preview sent to mobile clients.

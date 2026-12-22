@@ -17,7 +17,7 @@ import (
 const (
 	maxVoiceBytes = 1 << 20
 	voiceRate     = 16000
-	voiceTimeout  = 90 * time.Second
+	voiceTimeout  = 150 * time.Second
 )
 
 type voiceJob struct {
@@ -133,13 +133,13 @@ func transcribe(ctx context.Context, kind string, audio []byte) (string, error) 
 	if !ok {
 		return "", errors.New("Set up FFmpeg, whisper-cli and a Whisper model on this host.")
 	}
-	// Allow for a final partial recorder chunk, and reject longer recordings.
+	// Allow for a final partial recorder chunk, and reject recordings longer than 2 minutes.
 	decode := exec.CommandContext(ctx, tools.ffmpeg, "-nostdin", "-v", "error",
 		"-protocol_whitelist", "pipe", "-f", format, "-threads", "1", "-i", "pipe:0",
-		"-map", "0:a:0", "-ac", "1", "-ar", "16000", "-t", "62", "-f", "s16le", "pipe:1")
+		"-map", "0:a:0", "-ac", "1", "-ar", "16000", "-t", "122", "-f", "s16le", "pipe:1")
 	decode.Stdin = bytes.NewReader(audio)
 	pcm, err := decode.Output()
-	if err != nil || len(pcm) == 0 || len(pcm) > 61*voiceRate*2 {
+	if err != nil || len(pcm) == 0 || len(pcm) > 121*voiceRate*2 {
 		return "", errors.New("Couldn't decode the recording. Try a shorter clip.")
 	}
 	if len(pcm) < voiceRate || !audible(pcm) {

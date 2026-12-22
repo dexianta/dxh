@@ -821,10 +821,13 @@ type HostStatusView struct {
 	Online     bool           `json:"online"`
 	HostName   string         `json:"host_name,omitempty"`
 	PeerName   string         `json:"peer_name,omitempty"`
-	DXHVersion string         `json:"dxh_version,omitempty"`
-	Harnesses  []core.Harness `json:"harnesses,omitempty"`
-	Clients    int            `json:"clients,omitempty"`
-	OfflineSec int64          `json:"offline_sec,omitempty"`
+	DXHVersion      string         `json:"dxh_version,omitempty"`
+	Harnesses       []core.Harness `json:"harnesses,omitempty"`
+	Clients         int            `json:"clients,omitempty"`
+	SessionCount    int            `json:"session_count,omitempty"`
+	RunningCount    int            `json:"running_count,omitempty"`
+	NeedsInputCount int            `json:"needs_input_count,omitempty"`
+	OfflineSec      int64          `json:"offline_sec,omitempty"`
 }
 
 type hostStatusResponse struct {
@@ -887,6 +890,9 @@ func (s *Server) handleHostsStatus(w http.ResponseWriter, r *http.Request) {
 			if t.hostOnline {
 				v.Status = "online"
 				v.Online = true
+				v.SessionCount = t.sessionCount
+				v.RunningCount = t.runningCount
+				v.NeedsInputCount = t.needsInputCount
 			} else {
 				v.Status = "offline"
 				if !t.hostOfflineAt.IsZero() && now.After(t.hostOfflineAt) {

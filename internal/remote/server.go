@@ -144,6 +144,9 @@ type tunnel struct {
 	dxhVersion          string
 	shareBaseURL        string
 	ownerIP             string
+	sessionCount        int
+	runningCount        int
+	needsInputCount     int
 
 	hostSendQ     *boundedQueue
 	hostCtx       context.Context
@@ -815,6 +818,8 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		switch env.Type {
 		case "workspace_snapshot":
 			s.storeWorkspace(t, sendQ, env.Workspace)
+		case "host_counts":
+			s.updateTunnelCounts(t.id, sendQ, env.SessionCount, env.RunningCount, env.NeedsInputCount)
 		case "relay":
 			s.relayHostToClients(t.id, sendQ, env.ClientID, env.Payload)
 		case "rotate":
@@ -929,6 +934,9 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *
 			if reg.DXHVersion != "" {
 				existing.dxhVersion = reg.DXHVersion
 			}
+			existing.sessionCount = clampHostCount(reg.SessionCount)
+			existing.runningCount = clampHostCount(reg.RunningCount)
+			existing.needsInputCount = clampHostCount(reg.NeedsInputCount)
 			// If the host rotated its client secret while offline, apply it and revoke stale clients.
 			// The same secret in its other form (raw ↔ derived, when the host's capability probe
 			// comes out differently on a reconnect) is not a rotation: keep the phones, and keep
@@ -1004,6 +1012,9 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *
 		dxhVersion:      reg.DXHVersion,
 		shareBaseURL:    baseURL,
 		ownerIP:         ownerIP,
+		sessionCount:    clampHostCount(reg.SessionCount),
+		runningCount:    clampHostCount(reg.RunningCount),
+		needsInputCount: clampHostCount(reg.NeedsInputCount),
 		hostSendQ:       sendQ,
 		hostCtx:         hostCtx,
 		hostCancel:      cancel,
@@ -1012,6 +1023,28 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *
 	}
 	s.tunnels[tid] = t
 	return t, nil, bridgeSec, nil
+}
+
+func clampHostCount(n int) int {
+	if n < 0 {
+		return 0
+	}
+	if n > 10000 {
+		return 10000
+	}
+	return n
+}
+
+func (s *Server) updateTunnelCounts(tunnelID string, ownerQ *boundedQueue, sessions, running, needsInput int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tunnels[tunnelID]
+	if !ok || t.hostSendQ != ownerQ {
+		return
+	}
+	t.sessionCount = clampHostCount(sessions)
+	t.runningCount = clampHostCount(running)
+	t.needsInputCount = clampHostCount(needsInput)
 }
 
 func (s *Server) relayHostToClients(tunnelID string, ownerQ *boundedQueue, targetClientID string, payload json.RawMessage) {

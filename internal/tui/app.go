@@ -7813,6 +7813,13 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 	composerTopRule := m.renderBottomDivider(paneWidth)
 	composerBottomRule := styleDivider.Render(strings.Repeat("─", paneWidth))
+	if snap.Task.State == core.StateRunning && len(m.inputRunes) > 0 && m.inputRunes[0] != '/' && m.inputRunes[0] != '!' && paneWidth >= 46 {
+		hint := " " + styleKeyHint.Render("Enter") + styleDim.Render(" queue · ") + styleKeyHint.Render("Ctrl+G") + styleDim.Render(" side /sub ")
+		hintW := lipgloss.Width(hint)
+		if hintW+4 < paneWidth {
+			composerBottomRule = styleDivider.Render("──") + hint + styleDivider.Render(strings.Repeat("─", paneWidth-2-hintW))
+		}
+	}
 
 	out := make([]string, 0, m.height)
 	out = append(out, header)

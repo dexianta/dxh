@@ -474,6 +474,96 @@ html.kb-compact .composer { padding-block: 4px; }
 .sticky-q-btn:active {
   transform: scale(0.94);
 }
+.chat-find-bar {
+  position: relative; z-index: 18;
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.chat-find-bar[hidden] { display: none; }
+.chat-find-bar input {
+  flex: 1; min-width: 0; height: 32px; padding: 0 10px;
+  border-radius: 9px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--bright); font-size: 13.5px;
+}
+.chat-find-count {
+  font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+  white-space: nowrap; min-width: 28px; text-align: center;
+}
+.chat-find-btn {
+  flex-shrink: 0; min-width: 28px; height: 28px; padding: 0 7px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); color: var(--text); font-size: 12px; font-weight: 600;
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+}
+.chat-find-btn:active { transform: scale(0.94); }
+.chat-find-btn.active { border-color: var(--accent); color: var(--accent); }
+.turn-jump-pop {
+  position: absolute; top: 44px; left: 10px; right: 10px; z-index: 19;
+  max-height: 52dvh; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+  padding: 6px; display: flex; flex-direction: column; gap: 3px;
+}
+.turn-jump-pop[hidden] { display: none; }
+.turn-jump-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 8px 6px; font-size: 11.5px; font-weight: 600; color: var(--muted);
+}
+.turn-jump-row {
+  display: flex; align-items: baseline; gap: 8px; width: 100%;
+  padding: 8px 10px; border: 0; border-radius: 9px; background: transparent;
+  color: var(--text); text-align: left; cursor: pointer; font-size: 13px;
+}
+.turn-jump-row:active, .turn-jump-row:hover { background: var(--surface-2); }
+.turn-jump-num {
+  flex-shrink: 0; font-size: 11px; font-weight: 700; color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.turn-jump-txt {
+  flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.turn.turn-find-hit {
+  border-left-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 0 10px 10px 0;
+  padding-top: 6px; padding-bottom: 6px; padding-right: 8px;
+}
+.diff-files-bar {
+  display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px;
+  border-bottom: 1px solid var(--border); background: var(--surface);
+}
+.diff-file-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--text); font-size: 12px; cursor: pointer;
+  max-width: 100%;
+}
+.diff-file-chip .df-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
+.diff-file-chip .df-add { color: var(--green); font-variant-numeric: tabular-nums; font-weight: 600; }
+.diff-file-chip .df-del { color: var(--red); font-variant-numeric: tabular-nums; font-weight: 600; }
+.diff-file-sec { border-bottom: 1px solid var(--border); }
+.diff-file-sec-head {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 14px; background: var(--surface-2);
+  font-family: var(--mono); font-size: 12px; color: var(--bright);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.diff-file-badge {
+  font-size: 10.5px; font-weight: 700; padding: 1px 5px; border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface)); color: var(--accent);
+}
+.diff-code {
+  margin: 0; padding: 8px 0; font-family: var(--mono); font-size: 12px; line-height: 1.48;
+  overflow-x: auto;
+}
+.diff-ln { display: block; padding: 0 14px; white-space: pre; }
+.diff-ln.add { background: color-mix(in srgb, var(--green) 14%, transparent); color: var(--green); }
+.diff-ln.del { background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red); }
+.diff-ln.hunk { background: color-mix(in srgb, var(--accent) 11%, transparent); color: var(--accent); }
+.diff-ln.meta { color: var(--muted); }
 .timeline-inner {
   width: 100%; max-width: 820px; margin: 0 auto; min-width: 0;
   display: flex; flex-direction: column; gap: 10px;
@@ -1981,6 +2071,16 @@ label.ctl-row { cursor: pointer; }
   display: flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%;
   font-size: 12px; line-height: 18px;
 }
+#drawerHostCard.pills-shown .drawer-current { display: none; }
+.machine-attn {
+  margin-left: auto; flex-shrink: 0;
+  font-size: 10.5px; font-weight: 700; line-height: 1;
+  padding: 2px 5px; border-radius: 6px;
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 16%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.machine-attn[hidden] { display: none; }
 #drawerHostCard .host-dot { width: 6px; height: 6px; margin-left: 3px; }
 #hostLabel { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #drawerHostCard svg { flex: none; }
@@ -2085,7 +2185,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v76';
+const PWA_VERSION = 'v77';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2152,11 +2252,21 @@ const mobileTheme = (() => {
 
   <main class="main-area">
     <div class="timeline-wrap">
+      <div class="chat-find-bar" id="chatFindBar" hidden>
+        <input id="chatFindInput" type="search" placeholder="Find in conversation…" aria-label="Find in conversation">
+        <span class="chat-find-count" id="chatFindCount"></span>
+        <button class="chat-find-btn" id="btnFindPrev" type="button" title="Previous match" aria-label="Previous match">↑</button>
+        <button class="chat-find-btn" id="btnFindNext" type="button" title="Next match" aria-label="Next match">↓</button>
+        <button class="chat-find-btn" id="btnFindTurns" type="button" title="Jump to turn" aria-label="Jump to turn">≡</button>
+        <button class="chat-find-btn" id="btnFindClose" type="button" title="Close search" aria-label="Close search">✕</button>
+      </div>
+      <div class="turn-jump-pop" id="turnJumpPop" hidden></div>
       <div class="sticky-q" id="stickyQ" style="display:none">
         <button class="sticky-q-main" id="stickyQMain" type="button" title="Tap to expand/collapse question">
           <span class="sticky-q-tag" id="stickyQTag">YOU</span>
           <span class="sticky-q-text" id="stickyQText"></span>
         </button>
+        <button class="sticky-q-btn" id="btnStickyTurns" type="button" title="Jump to any turn" aria-label="Jump to any turn">≡</button>
         <button class="sticky-q-btn" id="btnStickyJump" type="button" title="Jump to prompt" aria-label="Jump to prompt">↑</button>
         <button class="sticky-q-btn" id="btnStickyHide" type="button" title="Hide sticky question" aria-label="Hide sticky question">✕</button>
       </div>
@@ -2280,6 +2390,14 @@ const mobileTheme = (() => {
 </aside>
 
 <dialog id="headerActions" aria-label="Session actions">
+  <button id="btnFindTop" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    Find &amp; jump turns
+  </button>
+  <button id="btnDiffTop" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/><path d="M5 19h14" opacity=".5"/></svg>
+    Git diff
+  </button>
   <button id="btnNotesTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg>
     Notes &amp; Parked <span class="action-count" id="notesBadge" hidden></span>
@@ -2905,6 +3023,8 @@ const mobileTheme = (() => {
     const allHosts = [...wsHosts, ...savedHosts];
     const hasWorkspace = workspaceKey && wsHosts.length > 0;
     bar.hidden = !hasWorkspace && allHosts.length < 2;
+    const card = $('drawerHostCard');
+    if (card) card.classList.toggle('pills-shown', !bar.hidden);
     const notice = $('workspaceNotice');
     const warning = state.netOffline ? 'Phone offline' : directoryError;
     notice.hidden = !workspaceKey || !warning;
@@ -2918,34 +3038,46 @@ const mobileTheme = (() => {
     const items = [];
     if (hasWorkspace) {
       const online = allHosts.filter(h => statusFor(h) === 'online').length;
-      items.push({ id: '', name: 'All hosts', detail: (directoryError && !savedHosts.length) || state.netOffline ? 'Unknown' : online + '/' + allHosts.length + ' online', count: null, status: '', isSaved: false });
+      items.push({ id: '', name: 'All hosts', detail: (directoryError && !savedHosts.length) || state.netOffline ? 'Unknown' : online + '/' + allHosts.length + ' online', count: null, attn: 0, status: '', isSaved: false });
     }
     for (const h of allHosts) {
       const isWS = machines.has(h.tunnelId);
       const status = statusFor(h);
       const detail = status === 'online' ? 'Online' : status === 'offline' ? 'Offline' : status === 'checking' ? 'Checking…' : status === 'connecting' ? 'Connecting…' : 'Unknown';
-      const count = isWS
-        ? (status === 'online' ? sessionCount(h) : null)
-        : (h.tunnelId === tunnelId && state.connected && state.hostOnline ? state.sessions.length : null);
+      const health = state.hostHealth[h.tunnelId] || {};
+      let count = null;
+      let attn = 0;
+      if (h.tunnelId === tunnelId && state.connected && state.hostOnline) {
+        count = state.sessions.length;
+        attn = state.sessions.filter(s => s.needs_input).length;
+      } else if (isWS) {
+        if (status === 'online') {
+          count = sessionCount(h);
+          attn = machineSessions(h).filter(s => s.needs_input).length;
+        }
+      } else if (status === 'online') {
+        if (typeof health.sessionCount === 'number' && health.sessionCount > 0) count = health.sessionCount;
+        attn = Number(health.needsInputCount) || 0;
+      }
       const eff = isWS ? null : getHostEffectiveStatus(h);
       const name = isWS ? machineName(h) : formatHostName(h.hostName || (eff && eff.hostName), h.tunnelId);
-      items.push({ id: h.tunnelId, name, detail, count, status, isSaved: !isWS, host: h });
+      items.push({ id: h.tunnelId, name, detail, count, attn, status, isSaved: !isWS, host: h });
     }
     const activeId = hasWorkspace ? machineFilter : tunnelId;
-    const sig = JSON.stringify([activeId, tunnelId, hasWorkspace, items.map(x => [x.id, x.name, x.detail, x.count, x.status, x.isSaved])]);
+    const sig = JSON.stringify([activeId, tunnelId, hasWorkspace, items.map(x => [x.id, x.name, x.detail, x.count, x.attn, x.status, x.isSaved])]);
     if (bar.dataset.sig === sig) return;
     bar.dataset.sig = sig;
     bar.classList.toggle('four', items.length === 4);
     bar.classList.toggle('three', items.length === 3);
     // Keep focus and scroll position while counts and connection status change.
     const existing = new Map(Array.from(bar.children, b => [b.dataset.machine, b]));
-    items.forEach(({ id, name, detail, count, status, isSaved, host }, index) => {
+    items.forEach(({ id, name, detail, count, attn, status, isSaved, host }, index) => {
       let b = existing.get(id);
       if (!b) {
         b = document.createElement('button');
         b.type = 'button';
         b.dataset.machine = id;
-        b.innerHTML = '<span class="machine-name"><strong></strong></span><span class="machine-info"><span class="host-dot" aria-hidden="true"></span><span></span><small></small></span>';
+        b.innerHTML = '<span class="machine-name"><strong></strong><span class="machine-attn" hidden></span></span><span class="machine-info"><span class="host-dot" aria-hidden="true"></span><span></span><small></small></span>';
       }
       b.onclick = () => {
         if (isSaved && host) {
@@ -2986,8 +3118,13 @@ const mobileTheme = (() => {
       info.firstElementChild.className = 'host-dot ' + (status === 'online' ? 'up' : status === 'offline' ? 'down' : status === 'checking' || status === 'connecting' ? 'connecting' : '');
       info.children[1].textContent = detail;
       b.querySelector('strong').textContent = name;
+      const attnEl = b.querySelector('.machine-attn');
+      if (attnEl) {
+        attnEl.hidden = !(attn > 0);
+        attnEl.textContent = attn > 0 ? ('▲' + attn) : '';
+      }
       info.lastElementChild.textContent = count ?? '';
-      b.title = name + ' · ' + detail + (count != null ? ' · ' + count + (count === 1 ? ' session' : ' sessions') : '');
+      b.title = name + ' · ' + detail + (count != null ? ' · ' + count + (count === 1 ? ' session' : ' sessions') : '') + (attn > 0 ? ' · ' + attn + ' needs you' : '');
       b.setAttribute('aria-label', b.title);
       b.setAttribute('aria-pressed', String(activeId === id));
       if (bar.children[index] !== b) bar.insertBefore(b, bar.children[index] || null);
@@ -3177,14 +3314,20 @@ const mobileTheme = (() => {
   const initialView = loadHostView(tunnelId);
 
   const MOBILE_COMMANDS = [
+    { name: 'sub', args: '[harness] <prompt>', desc: 'Spawn side sub-agent in parallel', needsArgs: true },
+    { name: 'diff', args: '', desc: 'Inspect git diff for this session', needsArgs: false },
+    { name: 'find', args: '[query]', desc: 'Search messages & jump between turns', needsArgs: false },
+    { name: 'review', args: '[harness...] [focus]', desc: 'Start read-only multi-harness review', needsArgs: false },
+    { name: 'compact', args: '[focus]', desc: 'Compact context into a fresh thread', needsArgs: false },
+    { name: 'clear', args: '', desc: 'Start a fresh empty session here', needsArgs: false },
     { name: 'note', args: '[text]', desc: 'Save quick note or open Notes', needsArgs: false },
     { name: 'park', args: '[topic]', desc: 'Park a topic or open Parked list', needsArgs: false },
     { name: 'new', args: '[harness] [name]', desc: 'Create a new session', needsArgs: false },
     { name: 'switch', args: '[agy|codex|claude]', desc: 'Switch harness on this session', needsArgs: false },
     { name: 'model', args: '[id] [effort]', desc: 'Set model & reasoning effort', needsArgs: false },
     { name: 'permission', args: '[auto|ask]', desc: 'Set tool approval mode', needsArgs: false },
-    { name: 'auto', args: '', desc: 'Auto-approve guarded tool calls', needsArgs: false },
-    { name: 'ask', args: '', desc: 'Ask before every tool call', needsArgs: false },
+    { name: 'auto', args: '', desc: 'Auto-approve guarded tool calls', needsArgs: false, hiddenWhenEmpty: true },
+    { name: 'ask', args: '', desc: 'Ask before every tool call', needsArgs: false, hiddenWhenEmpty: true },
     { name: 'rename', args: '<name>', desc: 'Rename current session', needsArgs: true },
     { name: 'sticky', args: '[on|off]', desc: 'Toggle sticky question header', needsArgs: false },
     { name: 'unread', args: '', desc: 'Keep this session marked unread', needsArgs: false },
@@ -3251,6 +3394,10 @@ const mobileTheme = (() => {
     renderedWindowStart: 0,
     turnLimitByTask: {},
     promptTurnEls: [],
+    diffReqId: '',
+    findQuery: '',
+    findMatches: [],
+    findIdx: -1,
     renderedInputKey: '',
     renderedSessionsSig: '',
     renderedFolderTabsSig: '',
@@ -4046,12 +4193,18 @@ const mobileTheme = (() => {
           ? r.harnesses.map(x => String(x || '').toLowerCase()).filter(x => knownHarnesses.includes(x))
           : (prev.harnesses || []);
         const offlineSec = Number(r.offline_sec) > 0 ? Number(r.offline_sec) : 0;
+        const sessionCount = Number(r.session_count) > 0 ? Number(r.session_count) : 0;
+        const runningCount = Number(r.running_count) > 0 ? Number(r.running_count) : 0;
+        const needsInputCount = Number(r.needs_input_count) > 0 ? Number(r.needs_input_count) : 0;
         state.hostHealth[h.tunnelId] = {
           status,
           route: status === 'online' ? 'relay' : '',
           hostName,
           dxhVersion,
           harnesses,
+          sessionCount,
+          runningCount,
+          needsInputCount,
           offlineSec,
           checkedAt: now,
         };
@@ -4798,6 +4951,10 @@ const mobileTheme = (() => {
 
       case 'file_content':
         handleFileContent(msg);
+        break;
+
+      case 'diff_result':
+        handleDiffResult(msg);
         break;
 
       case 'usage_data':
@@ -5695,6 +5852,7 @@ const mobileTheme = (() => {
 
     // If switching tasks or leaving an empty-state placeholder, clear cleanly once.
     if (!sameTask) {
+      closeChatFind();
       elTimelineInner.innerHTML = '';
       state.renderedTaskId = t.id;
       state.renderedTurnSigs = [];
@@ -7065,8 +7223,14 @@ const mobileTheme = (() => {
 
   function matchingSlashCommands(prefix) {
     const p = String(prefix || '').toLowerCase();
-    if (!p) return MOBILE_COMMANDS;
-    return MOBILE_COMMANDS.filter(c => c.name.startsWith(p) || c.name.includes(p));
+    if (!p) return MOBILE_COMMANDS.filter(c => !c.hiddenWhenEmpty);
+    const pref = [];
+    const sub = [];
+    for (const c of MOBILE_COMMANDS) {
+      if (c.name.startsWith(p)) pref.push(c);
+      else if (c.name.includes(p)) sub.push(c);
+    }
+    return pref.concat(sub);
   }
 
   function updateSlashUI() {
@@ -7129,7 +7293,7 @@ const mobileTheme = (() => {
     elSlashMenu.style.display = 'none';
     if (elBtnSlash) elBtnSlash.classList.remove('active');
     if (!cmd) return;
-    if (cmd.needsArgs || (cmd.args && (cmd.name === 'note' || cmd.name === 'park' || cmd.name === 'switch' || cmd.name === 'model'))) {
+    if (cmd.needsArgs || (cmd.args && (cmd.name === 'note' || cmd.name === 'park' || cmd.name === 'switch' || cmd.name === 'model' || cmd.name === 'compact' || cmd.name === 'review'))) {
       elInput.value = '/' + cmd.name + ' ';
       resizeComposerInput();
       updateComposerState();
@@ -7412,15 +7576,26 @@ const mobileTheme = (() => {
     }
   }
 
-  function showVoice(label, canFinish) {
+  function showVoice(label, canFinish, mode) {
     const isRec = label === 'Recording';
+    const isRetry = mode === 'retry';
     $('voiceStatus').classList.toggle('recording', isRec);
     $('voiceLabel').textContent = isRec ? '' : label;
     $('voiceLabel').hidden = isRec;
     $('voiceSpinner').hidden = canFinish;
     $('voiceSpinner').classList.toggle('spinner', !canFinish);
-    $('voiceTime').hidden = !canFinish;
-    $('btnVoiceFinish').hidden = !canFinish;
+    $('voiceTime').hidden = !canFinish || isRetry;
+    const finBtn = $('btnVoiceFinish');
+    finBtn.hidden = !canFinish;
+    if (isRetry) {
+      finBtn.setAttribute('aria-label', 'Retry transcription');
+      finBtn.title = 'Retry transcription';
+      finBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg><span>Retry</span>';
+    } else {
+      finBtn.setAttribute('aria-label', 'Stop recording and transcribe');
+      finBtn.title = 'Stop recording';
+      finBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg><span>Stop</span>';
+    }
     $('voiceHost').textContent = formatHostName(state.hostName, tunnelId);
     const wave = $('voiceWave');
     if (wave) {
@@ -7485,29 +7660,54 @@ const mobileTheme = (() => {
     if (reason) showToast(reason);
   }
 
+  function failVoiceForRetry(v, reason) {
+    if (state.voice !== v) return;
+    clearTimeout(v.timeout);
+    v.sending = false;
+    v.sent = false;
+    v.retryReady = true;
+    v.id = bytesToB64URL(crypto.getRandomValues(new Uint8Array(16)));
+    showVoice('Failed', true, 'retry');
+    if (reason) showToast(reason + ' — tap Retry or ✕');
+  }
+
   async function transcribeVoice(v) {
     if (state.voice !== v || v.sending) return;
     v.sending = true;
+    v.retryReady = false;
     showVoice('Transcribing…', false);
-    v.timeout = setTimeout(() => closeVoice('Transcription timed out. Try again.'), 105000);
+    v.timeout = setTimeout(() => {
+      if (state.voice === v && v.audioBytes && v.audioBytes.length) {
+        failVoiceForRetry(v, 'Transcription timed out');
+      } else {
+        closeVoice('Transcription timed out. Try again.');
+      }
+    }, 160000);
     try {
-      const blob = new Blob(v.chunks);
-      if (!blob.size) return closeVoice('No audio captured. Try again.');
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      v.chunks.length = 0;
+      let bytes = v.audioBytes;
+      if (!bytes || !bytes.length) {
+        const blob = new Blob(v.chunks);
+        if (!blob.size) return closeVoice('No audio captured. Try again.');
+        bytes = new Uint8Array(await blob.arrayBuffer());
+        v.audioBytes = bytes;
+        v.chunks.length = 0;
+      }
       if (state.voice !== v) return;
-      if (!canSendVoice() || state.task?.id !== v.task) return closeVoice('Voice connection lost');
+      if (!canSendVoice() || state.task?.id !== v.task) return failVoiceForRetry(v, 'Connection dropped');
       v.ws = state.ws;
       const msg = {type: 'transcribe', req_id: v.id, kind: v.kind, audio: bytesToB64(bytes)};
       // Check cancellation again after encryption, before sending any bytes.
       const frame = state.connRoute === 'relay' ? await encryptE2EEnvelope(secret, msg) : msg;
       if (state.voice !== v) return;
-      if (!canSendVoice() || state.task?.id !== v.task) return closeVoice('Voice connection lost');
+      if (!canSendVoice() || state.task?.id !== v.task) return failVoiceForRetry(v, 'Connection dropped');
       v.ws = state.ws;
       v.ws.send(JSON.stringify(frame));
       v.sent = true;
     } catch (_) {
-      if (state.voice === v) closeVoice('Couldn’t send the recording. Try again.');
+      if (state.voice === v) {
+        if (v.audioBytes && v.audioBytes.length) failVoiceForRetry(v, 'Couldn’t send recording');
+        else closeVoice('Couldn’t send the recording. Try again.');
+      }
     }
   }
 
@@ -7515,9 +7715,18 @@ const mobileTheme = (() => {
     const v = state.voice;
     if (!v?.sent || msg.req_id !== v.id || state.ws !== v.ws || state.task?.id !== v.task) return;
     v.sent = false;
-    closeVoice();
+    clearTimeout(v.timeout);
     const text = (msg.text || '').trim();
-    if (!msg.ok || !text) return showToast(msg.error || 'No speech detected. Try again.');
+    if (!msg.ok) {
+      if (v.audioBytes && v.audioBytes.length) {
+        failVoiceForRetry(v, msg.error || 'Transcription failed');
+        return;
+      }
+      closeVoice(msg.error || 'Transcription failed. Try again.');
+      return;
+    }
+    closeVoice();
+    if (!text) return showToast('No speech detected. Try again.');
     const draft = elInput.value;
     elInput.value = draft + (draft && !/\s$/.test(draft) ? ' ' : '') + text;
     resizeComposerInput();
@@ -7538,7 +7747,7 @@ const mobileTheme = (() => {
     if (!mimeType || !navigator.mediaDevices?.getUserMedia) return showToast('Audio recording is unavailable in this browser.');
     const v = state.voice = {
       ws: state.ws, task: state.task.id, id: bytesToB64URL(crypto.getRandomValues(new Uint8Array(16))),
-      kind: mimeType.split(/[\/;]/)[1], chunks: [], size: 0,
+      kind: mimeType.split(/[\/;]/)[1], chunks: [], size: 0, audioBytes: null, retryReady: false,
     };
     // Acquire Screen Wake Lock immediately inside the user gesture so the phone stays awake while dictating.
     acquireVoiceWakeLock(v);
@@ -7550,7 +7759,7 @@ const mobileTheme = (() => {
     try {
       v.stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1}});
       if (state.voice !== v) return stopRecording(v);
-      const recorder = v.recorder = new MediaRecorder(v.stream, {mimeType, audioBitsPerSecond: 64000});
+      const recorder = v.recorder = new MediaRecorder(v.stream, {mimeType, audioBitsPerSecond: 40000});
       const handleInterrupt = () => {
         if (state.voice !== v || v.finish || v.sending) return;
         if (v.size > 0) {
@@ -7567,8 +7776,17 @@ const mobileTheme = (() => {
       v.stream.getAudioTracks()[0].onended = handleInterrupt;
       recorder.ondataavailable = ev => {
         if (state.voice !== v || !ev.data || !ev.data.size) return;
+        if (v.size + ev.data.size > voiceLimit) {
+          if (v.size > 0) {
+            v.atLimit = true;
+            stopRecording(v);
+            showVoice('Recorded', true);
+            showToast('Size limit reached — tap Stop to transcribe');
+            return;
+          }
+          return closeVoice('Recording too large. Try a shorter clip.');
+        }
         v.size += ev.data.size;
-        if (v.size > voiceLimit) return closeVoice('Recording too large. Try a shorter clip.');
         v.chunks.push(ev.data);
       };
       recorder.onstop = () => {
@@ -7585,13 +7803,13 @@ const mobileTheme = (() => {
       const start = performance.now();
       v.timer = setInterval(() => {
         const seconds = Math.floor((performance.now() - start) / 1000);
-        if (seconds < 60) {
-          $('voiceTime').textContent = '0:' + String(seconds).padStart(2, '0');
+        if (seconds < 120) {
+          $('voiceTime').textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
         } else {
           v.atLimit = true;
           stopRecording(v);
           showVoice('Recorded', true);
-          $('voiceTime').textContent = '1:00';
+          $('voiceTime').textContent = '2:00';
         }
       }, 250);
     } catch (e) {
@@ -7604,7 +7822,12 @@ const mobileTheme = (() => {
   $('btnVoiceCancel').onclick = () => closeVoice();
   $('btnVoiceFinish').onclick = () => {
     const v = state.voice;
-    if (!v?.recorder || v.finish) return;
+    if (!v) return;
+    if (v.retryReady) {
+      transcribeVoice(v);
+      return;
+    }
+    if (!v.recorder || v.finish) return;
     v.finish = true;
     if (v.stopped) transcribeVoice(v);
     else stopRecording(v);
@@ -7614,7 +7837,7 @@ const mobileTheme = (() => {
     const trimmed = elInput.value.trim();
     const hasText = trimmed.length > 0;
     const hasImages = state.pendingImages.length > 0;
-    const isLocalCmd = !hasImages && /^\/(help|sessions|controls|theme|host|scan|reload|new|sticky|unread|note|park|refresh)\b/i.test(trimmed);
+    const isLocalCmd = !hasImages && /^\/(help|sessions|controls|theme|host|scan|reload|new|sticky|unread|note|park|refresh|find)\b/i.test(trimmed);
     const onlineTask = state.connected && state.hostOnline && !!state.task;
     $('btnDismissQuestion').style.display = onlineTask && state.task.needs_reply ? '' : 'none';
     elSend.disabled = !((onlineTask && (hasText || hasImages)) || isLocalCmd);
@@ -7673,10 +7896,240 @@ const mobileTheme = (() => {
       }
     }
     state.fileReqId = '';
+    state.diffReqId = '';
     state.pendingCreateTask = null;
+    const tjp = $('turnJumpPop');
+    if (tjp) tjp.hidden = true;
+    const ftb = $('btnFindTurns');
+    if (ftb) ftb.classList.remove('active');
     clearNewSheetFeedback();
     elBackdrop.classList.remove('open');
     scheduleMarkSeen();
+  }
+
+  function openDiffSheet() {
+    if (!state.connected || !state.hostOnline) {
+      showToast('Host is offline');
+      return;
+    }
+    if (!state.task) {
+      showToast('Open a session first');
+      return;
+    }
+    const reqId = nextReqId();
+    closeOverlays();
+    state.diffReqId = reqId;
+    state.fileHistory = [];
+    state.fileView = null;
+    $('fileSheetName').textContent = 'Git diff';
+    $('fileSheetPath').textContent = state.task.cwd || '';
+    $('fileSheetRange').style.display = 'none';
+    $('fileSheetMeta').style.display = 'none';
+    $('btnFileViewport').style.display = 'none';
+    $('btnFileMdMode').style.display = 'none';
+    $('btnFileWrap').style.display = 'none';
+    $('btnFileBack').style.display = 'none';
+    elFileSheet.classList.remove('fv-html-mode');
+    $('fileViewerBody').style.overflow = '';
+    $('fileViewerBody').innerHTML = '<div class="fv-status">Loading git diff…</div>';
+    elFileSheet.classList.add('open');
+    elBackdrop.classList.add('open');
+    sendWS({ type: 'diff', req_id: reqId, task_id: state.task.id });
+  }
+
+  function handleDiffResult(msg) {
+    if (!msg || !state.diffReqId || (msg.req_id && msg.req_id !== state.diffReqId)) return;
+    const bodyEl = $('fileViewerBody');
+    const metaEl = $('fileSheetMeta');
+    if (!msg.ok || !msg.diff) {
+      bodyEl.innerHTML = `<div class="fv-status err">${esc((msg && msg.error) || 'Unable to load git diff')}</div>`;
+      return;
+    }
+    const d = msg.diff;
+    const files = Array.isArray(d.files) ? d.files : [];
+    $('fileSheetName').textContent = d.branch ? `Git diff · ${d.branch}` : 'Git diff';
+    $('fileSheetPath').textContent = d.cwd || (state.task && state.task.cwd) || '';
+    const totAdd = files.reduce((s, f) => s + (Number(f.additions) || 0), 0);
+    const totDel = files.reduce((s, f) => s + (Number(f.deletions) || 0), 0);
+    metaEl.style.display = 'block';
+    metaEl.textContent = files.length === 0
+      ? 'Working tree clean'
+      : `${files.length} changed file${files.length === 1 ? '' : 's'} · +${totAdd} −${totDel}` + (d.truncated ? ' · truncated' : '');
+    if (files.length === 0) {
+      bodyEl.innerHTML = '<div class="fv-status">Working tree is clean — no uncommitted changes.</div>';
+      return;
+    }
+    const chips = files.map((f, idx) =>
+      `<button type="button" class="diff-file-chip" data-diff-idx="${idx}">` +
+        `<span class="diff-file-badge">${esc(f.status || 'M')}</span>` +
+        `<span class="df-name">${esc(f.path)}</span>` +
+        (f.additions ? `<span class="df-add">+${f.additions}</span>` : '') +
+        (f.deletions ? `<span class="df-del">−${f.deletions}</span>` : '') +
+      `</button>`
+    ).join('');
+    const sections = files.map((f, idx) => {
+      const lines = String(f.diff || '').split('\n').map(ln => {
+        let cls = 'diff-ln';
+        if (ln.startsWith('@@')) cls += ' hunk';
+        else if (ln.startsWith('+++') || ln.startsWith('---') || ln.startsWith('diff --git') || ln.startsWith('index ')) cls += ' meta';
+        else if (ln.startsWith('+')) cls += ' add';
+        else if (ln.startsWith('-')) cls += ' del';
+        return `<span class="${cls}">${esc(ln)}</span>`;
+      }).join('');
+      return `<section class="diff-file-sec" id="diffSec_${idx}">` +
+        `<div class="diff-file-sec-head"><span class="diff-file-badge">${esc(f.status || 'M')}</span><span>${esc(f.path)}</span></div>` +
+        `<pre class="diff-code">${lines || '<span class="diff-ln meta">(no diff preview)</span>'}</pre>` +
+      `</section>`;
+    }).join('');
+    bodyEl.innerHTML = `<div class="diff-files-bar">${chips}</div>${sections}`;
+    bodyEl.querySelectorAll('.diff-file-chip').forEach(btn => {
+      btn.onclick = () => {
+        const sec = $('diffSec_' + btn.dataset.diffIdx);
+        if (sec && sec.scrollIntoView) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
+    });
+    bodyEl.scrollTop = 0;
+  }
+
+  function clearFindHighlights() {
+    elTimelineInner.querySelectorAll('.turn.turn-find-hit').forEach(el => el.classList.remove('turn-find-hit'));
+  }
+
+  function closeChatFind() {
+    const bar = $('chatFindBar');
+    if (bar) bar.hidden = true;
+    const pop = $('turnJumpPop');
+    if (pop) pop.hidden = true;
+    const ftb = $('btnFindTurns');
+    if (ftb) ftb.classList.remove('active');
+    state.findQuery = '';
+    state.findMatches = [];
+    state.findIdx = -1;
+    clearFindHighlights();
+  }
+
+  function openChatFind(initialQuery) {
+    if (!state.task) { showToast('Open a session first'); return; }
+    const bar = $('chatFindBar');
+    const inp = $('chatFindInput');
+    if (!bar || !inp) return;
+    bar.hidden = false;
+    if (typeof initialQuery === 'string' && initialQuery.trim()) {
+      inp.value = initialQuery.trim();
+    }
+    runChatFind(inp.value, true);
+    inp.focus();
+    inp.select();
+  }
+
+  function turnSearchableText(turn) {
+    const parts = [];
+    if (turn.user && turn.user.text) parts.push(turn.user.text);
+    for (const it of (turn.items || [])) {
+      if (it.text) parts.push(it.text);
+      if (it.tool && it.tool.name) parts.push(it.tool.name + ' ' + (it.tool.info || ''));
+    }
+    return parts.join('\n').toLowerCase();
+  }
+
+  function jumpToTurnIndex(turnIdx, highlight) {
+    const t = state.task;
+    if (!t) return;
+    const turns = groupTurns(t.timeline);
+    if (turnIdx < 0 || turnIdx >= turns.length) return;
+    const needed = turns.length - turnIdx;
+    const curLimit = state.turnLimitByTask[t.id] || INITIAL_VISIBLE_TURNS;
+    if (needed > curLimit) {
+      state.turnLimitByTask[t.id] = needed;
+      state.userScrolledUp = true;
+      state.renderedSignature = '';
+      renderTimeline();
+    }
+    const visIdx = turnIdx - state.renderedWindowStart;
+    const turnEl = elTimelineInner.children[visIdx];
+    if (!turnEl) return;
+    clearFindHighlights();
+    if (highlight) turnEl.classList.add('turn-find-hit');
+    state.userScrolledUp = true;
+    turnEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    updateStickyPrompt();
+  }
+
+  function runChatFind(query, jumpNow) {
+    const t = state.task;
+    const q = String(query || '').trim().toLowerCase();
+    state.findQuery = q;
+    const countEl = $('chatFindCount');
+    clearFindHighlights();
+    if (!t || !q) {
+      state.findMatches = [];
+      state.findIdx = -1;
+      if (countEl) countEl.textContent = '';
+      return;
+    }
+    const turns = groupTurns(t.timeline);
+    const hits = [];
+    for (let i = 0; i < turns.length; i++) {
+      if (turnSearchableText(turns[i]).includes(q)) hits.push(i);
+    }
+    state.findMatches = hits;
+    if (hits.length === 0) {
+      state.findIdx = -1;
+      if (countEl) countEl.textContent = '0/0';
+      return;
+    }
+    state.findIdx = hits.length - 1;
+    if (countEl) countEl.textContent = `${state.findIdx + 1}/${hits.length}`;
+    if (jumpNow) jumpToTurnIndex(hits[state.findIdx], true);
+  }
+
+  function stepChatFind(delta) {
+    if (!state.findMatches.length) return;
+    const n = state.findMatches.length;
+    state.findIdx = (state.findIdx + delta + n) % n;
+    const countEl = $('chatFindCount');
+    if (countEl) countEl.textContent = `${state.findIdx + 1}/${n}`;
+    jumpToTurnIndex(state.findMatches[state.findIdx], true);
+  }
+
+  function toggleTurnJumpPop(forceOpen) {
+    const pop = $('turnJumpPop');
+    const btn = $('btnFindTurns');
+    if (!pop || !state.task) return;
+    const open = typeof forceOpen === 'boolean' ? forceOpen : pop.hidden;
+    if (!open) {
+      pop.hidden = true;
+      if (btn) btn.classList.remove('active');
+      return;
+    }
+    const turns = groupTurns(state.task.timeline);
+    const rows = [];
+    let num = 0;
+    for (let i = 0; i < turns.length; i++) {
+      const txt = turns[i].user && turns[i].user.text ? turns[i].user.text.trim() : '';
+      if (!txt) continue;
+      num++;
+      rows.push({ idx: i, num, text: txt.replace(/\s+/g, ' ').slice(0, 120) });
+    }
+    if (rows.length === 0) {
+      showToast('No turns to jump to yet');
+      return;
+    }
+    pop.innerHTML = `<div class="turn-jump-head"><span>Jump to turn (${rows.length})</span><button type="button" class="chat-find-btn" id="btnCloseTurnPop" aria-label="Close">✕</button></div>` +
+      rows.slice().reverse().map(r =>
+        `<button type="button" class="turn-jump-row" data-jump-turn="${r.idx}"><span class="turn-jump-num">#${r.num}</span><span class="turn-jump-txt">${esc(r.text)}</span></button>`
+      ).join('');
+    pop.hidden = false;
+    if (btn) btn.classList.add('active');
+    const closeBtn = $('btnCloseTurnPop');
+    if (closeBtn) closeBtn.onclick = () => toggleTurnJumpPop(false);
+    pop.querySelectorAll('.turn-jump-row').forEach(row => {
+      row.onclick = () => {
+        const idx = Number(row.dataset.jumpTurn);
+        toggleTurnJumpPop(false);
+        jumpToTurnIndex(idx, true);
+      };
+    });
   }
 
   function formatFileSize(bytes) {
@@ -8385,6 +8838,18 @@ const mobileTheme = (() => {
           meta.push(n + (n === 1 ? ' session' : ' sessions'));
         }
       } else {
+        if (eff.status === 'online') {
+          const n = current && state.connected && state.hostOnline ? state.sessions.length : (Number(health.sessionCount) || 0);
+          const attn = current && state.connected && state.hostOnline
+            ? state.sessions.filter(s => s.needs_input).length
+            : (Number(health.needsInputCount) || 0);
+          const run = current && state.connected && state.hostOnline
+            ? state.sessions.filter(isWorkingSession).length
+            : (Number(health.runningCount) || 0);
+          if (n > 0) meta.push(n + (n === 1 ? ' session' : ' sessions'));
+          if (attn > 0) meta.push('▲ ' + attn + ' needs you');
+          else if (run > 0) meta.push('● ' + run + ' running');
+        }
         if (health.dxhVersion) meta.push('v' + health.dxhVersion);
         if (health.harnesses?.length) meta.push(health.harnesses.join(', '));
         if (!meta.length) meta.push('Paired individually');
@@ -8891,11 +9356,56 @@ const mobileTheme = (() => {
     const text = elInput.value.trim();
     const hasImages = state.pendingImages.length > 0;
     if (!text && !hasImages) return;
-    const slashM = !hasImages ? text.match(/^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/) : null;
-    if (slashM) {
+    const slashM = text.match(/^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/);
+    if (slashM && (!hasImages || slashM[1].toLowerCase() === 'sub')) {
       const cmd = slashM[1].toLowerCase();
       const arg = (slashM[2] || '').trim();
       switch (cmd) {
+        case 'sub': {
+          if (!state.task) { openDrawer(); return; }
+          if (!arg && !hasImages) { showToast('Usage: /sub [agy|codex|claude] <prompt>'); return; }
+          const subPayload = { type: 'sub', req_id: nextReqId(), task_id: state.task.id, text: arg };
+          if (hasImages) {
+            subPayload.attachments = state.pendingImages.map(img => ({
+              name: img.name, mime_type: img.mime_type, data: img.data,
+            }));
+          }
+          clearComposerInput();
+          state.pendingImages = [];
+          renderAttachStrip();
+          sendWS(subPayload);
+          showToast('Spawning side sub-agent…');
+          return;
+        }
+        case 'diff':
+          clearComposerInput();
+          openDiffSheet();
+          return;
+        case 'find':
+          clearComposerInput();
+          openChatFind(arg);
+          return;
+        case 'compact': {
+          clearComposerInput();
+          if (!state.task) { openDrawer(); return; }
+          sendWS({ type: 'compact', req_id: nextReqId(), task_id: state.task.id, text: arg });
+          showToast('Compacting session…');
+          return;
+        }
+        case 'clear': {
+          clearComposerInput();
+          if (!state.task) { openDrawer(); return; }
+          sendWS({ type: 'clear', req_id: nextReqId(), task_id: state.task.id });
+          showToast('Starting fresh session…');
+          return;
+        }
+        case 'review': {
+          clearComposerInput();
+          if (!state.task) { openDrawer(); return; }
+          sendWS({ type: 'review', req_id: nextReqId(), task_id: state.task.id, text: arg });
+          showToast('Starting code review…');
+          return;
+        }
         case 'help':
         case '?':
           clearComposerInput();
@@ -9126,11 +9636,29 @@ const mobileTheme = (() => {
     if (!elStickyQ) return;
     elStickyQ.classList.toggle('expanded');
   };
+  if ($('btnStickyTurns')) $('btnStickyTurns').onclick = () => toggleTurnJumpPop();
   $('btnStickyJump').onclick = () => {
     if (state.stickyTurnEl && state.stickyTurnEl.scrollIntoView) {
       state.stickyTurnEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };
+  if ($('chatFindInput')) {
+    $('chatFindInput').oninput = ev => runChatFind(ev.currentTarget.value, true);
+    $('chatFindInput').onkeydown = ev => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        stepChatFind(ev.shiftKey ? -1 : 1);
+      } else if (ev.key === 'Escape') {
+        closeChatFind();
+      }
+    };
+  }
+  if ($('btnFindPrev')) $('btnFindPrev').onclick = () => stepChatFind(-1);
+  if ($('btnFindNext')) $('btnFindNext').onclick = () => stepChatFind(1);
+  if ($('btnFindTurns')) $('btnFindTurns').onclick = () => toggleTurnJumpPop();
+  if ($('btnFindClose')) $('btnFindClose').onclick = () => closeChatFind();
+  if ($('btnFindTop')) $('btnFindTop').onclick = () => { elHeaderActions.close(); openChatFind(); };
+  if ($('btnDiffTop')) $('btnDiffTop').onclick = () => { elHeaderActions.close(); openDiffSheet(); };
   $('btnStickyHide').onclick = () => {
     state.stickyPromptOn = false;
     saveStickyPref(false);
