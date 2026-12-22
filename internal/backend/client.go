@@ -131,16 +131,91 @@ func (c *Client) Updates() <-chan manager.Update { return c.updates }
 func (c *Client) LocalManager() *manager.Manager { return c.local }
 
 func (c *Client) call(ctx context.Context, method string, args []any, results ...any) error {
-	call := Call{ID: c.nextID.Add(1), Method: method}
-	names := paramNames[method]
-	size := 0
-	if len(names) != len(args) {
-		return fmt.Errorf("backend: %s: %d arguments, want %d", method, len(args), len(names))
+	if c.cache != nil && method == "SortedSnapshots" && len(results) == 1 {
+		if out, ok := results[0].(*[]manager.TaskSnapshot); ok {
+			rows, err := c.sortedSnapshots(ctx)
+			*out = rows
+			return err
+		}
 	}
+	if c.cache != nil && (method == "Snapshot" || method == "SnapshotIfTimelineChanged") && len(results) == 2 {
+		out, ok1 := results[0].(*manager.TaskSnapshot)
+		found, ok2 := results[1].(*bool)
+		if ok1 && ok2 {
+			var err error
+			if method == "Snapshot" {
+				*out, *found, err = c.sessionSnapshot(ctx, args[0].(string))
+			} else {
+				*out, *found, err = c.snapshotIfTimelineChanged(ctx, args[0].(string), args[1].(uint64))
+			}
+			return err
+		}
+	}
+	if c.cache != nil && method == "SnapshotMeta" && len(results) == 2 {
+		out, ok1 := results[0].(*manager.TaskSnapshot)
+		found, ok2 := results[1].(*bool)
+		if ok1 && ok2 {
+			snap, f, ok, err := c.snapshotMeta(ctx, args[0].(string))
+			if ok {
+				*out, *found = snap, f
+				return err
+			}
+		}
+	}
+	call, size, err := encodeCall(method, args)
+	if err != nil {
+		return err
+	}
+	if c.cache == nil || !readMethods[method] {
+		return c.send(ctx, call, size, results)
+	}
+	key, taskID := cacheKey(method, paramNames[method], args, call.Args)
+	if e, ok := c.cache.get(key); ok {
+		if answer := c.verifyHit(ctx, call, e); decodeResults(answer, results) == nil {
+			c.count(method, 0, true)
+			return nil
+		}
+	}
+	gen := c.cache.generation()
+	res, err := c.roundTrip(ctx, call, size)
+	if err != nil {
+		return err
+	}
+	if res.Err == nil && len(res.Results) == len(results) {
+		c.cache.put(key, taskID, res.Results, gen)
+	}
+	return decodeResult(method, res, results)
+}
+
+// fetch makes a call the cache doesn't answer.
+func (c *Client) fetch(ctx context.Context, method string, args []any, results ...any) error {
+	call, size, err := encodeCall(method, args)
+	if err != nil {
+		return err
+	}
+	return c.send(ctx, call, size, results)
+}
+
+func (c *Client) send(ctx context.Context, call Call, size int, results []any) error {
+	res, err := c.roundTrip(ctx, call, size)
+	if err != nil {
+		return err
+	}
+	return decodeResult(call.Method, res, results)
+}
+
+// encodeCall names a call's arguments and encodes them, and says how many bytes they took.
+func encodeCall(method string, args []any) (Call, int, error) {
+	call := Call{Method: method}
+	names := paramNames[method]
+	if len(names) != len(args) {
+		return call, 0, fmt.Errorf("backend: %s: %d arguments, want %d", method, len(args), len(names))
+	}
+	size := 0
 	for i, a := range args {
 		raw, err := json.Marshal(a)
 		if err != nil {
-			return fmt.Errorf("backend: %s: argument %s: %w", method, names[i], err)
+			return call, 0, fmt.Errorf("backend: %s: argument %s: %w", method, names[i], err)
 		}
 		if call.Args == nil {
 			call.Args = make(map[string]json.RawMessage, len(args))
@@ -148,30 +223,20 @@ func (c *Client) call(ctx context.Context, method string, args []any, results ..
 		call.Args[names[i]] = raw
 		size += len(raw)
 	}
-	var key, taskID string
-	var gen uint64
-	cacheable := c.cache != nil && readMethods[method]
-	if cacheable {
-		key, taskID = cacheKey(method, names, args, call.Args)
-		if cached, ok := c.cache.get(key); ok {
-			if answer := c.verifyHit(ctx, call, cached); decodeResults(answer, results) == nil {
-				c.count(method, 0, true)
-				return nil
-			}
-		}
-		gen = c.cache.generation()
-	}
+	return call, size, nil
+}
+
+func (c *Client) roundTrip(ctx context.Context, call Call, size int) (Result, error) {
+	call.ID = c.nextID.Add(1)
 	res, err := c.t.RoundTrip(ctx, call)
 	for _, r := range res.Results {
 		size += len(r)
 	}
-	c.count(method, size, false)
-	if err != nil {
-		return err
-	}
-	if cacheable && res.Err == nil && len(res.Results) == len(results) {
-		c.cache.put(key, taskID, res.Results, gen)
-	}
+	c.count(call.Method, size, false)
+	return res, err
+}
+
+func decodeResult(method string, res Result, results []any) error {
 	if len(res.Results) == len(results) {
 		for i, r := range results {
 			if err := json.Unmarshal(res.Results[i], r); err != nil {

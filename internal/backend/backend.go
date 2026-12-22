@@ -39,6 +39,7 @@ type Reads interface {
 	SnapshotMeta(taskID string) (manager.TaskSnapshot, bool)
 	SnapshotIfTimelineChanged(taskID string, knownTimelineRev uint64) (manager.TaskSnapshot, bool)
 	SortedSnapshots() []manager.TaskSnapshot
+	SnapshotRows(taskIDs []string) []manager.TaskSnapshot
 	SessionMeta(key string) core.SessionMeta
 	Counts() (needsInput, running, total int)
 	FindTaskByNameOrID(ref string) (core.Task, bool)
@@ -145,6 +146,10 @@ type PerWindow interface {
 	// TakeReloadRequest returns, once per window, a reload a peer asked this host for after
 	// updating it.
 	TakeReloadRequest() (ReloadRequest, bool)
+	// TimelineSince returns taskID's snapshot with its timeline as a patch from the one this
+	// window last got from it, which the window names by that patch's Token (0: none). The
+	// socket client reads sessions through it (timeline.go).
+	TimelineSince(taskID string, base uint64) (snap manager.TaskSnapshot, patch TimelinePatch, ok bool)
 
 	// A peer view watches one of a peer's sessions live. It belongs to the window that opened
 	// it and closes with it. PeerViewNext blocks until the next frame; closed reports the stream

@@ -107,6 +107,7 @@ func (m *Manager) SpawnSession(req SpawnRequest) (core.Task, error) {
 		m.enqueuePersist(func() { m.saveLatestTask(t) })
 	}
 	m.mu.Unlock()
+	m.notify(task.ID, "tasks")
 	return task, nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -2967,5 +2968,66 @@ func TestClaudeBackgroundConflictStopForkCancelAndErrorDedup(t *testing.T) {
 	s3, _ := mgr.Snapshot(task3.ID)
 	if s3.Task.State != core.StateIdle || s3.PendingInput != nil {
 		t.Fatalf("expected cancel to clear PendingInput and return Idle, got state=%s pending=%v", s3.Task.State, s3.PendingInput)
+	}
+}
+
+// Equal compares every field of a timeline item: a field it missed would let a window keep
+// showing an item that changed (backend.DiffTimeline relies on it).
+func TestTimelineItemEqualSeesEveryField(t *testing.T) {
+	base := func() TimelineItem {
+		return TimelineItem{
+			Kind: "tool", Harness: core.HarnessClaude, Text: "t", Timestamp: time.Unix(100, 0),
+			Tool: &ToolEntry{ID: "1", Name: "n", Info: "i", Status: core.ToolRunning},
+			Side: &core.SideSubagentUpdate{ChildTaskID: "c", Name: "n", Harness: core.HarnessCodex, Prompt: "p", Status: "running", Result: "r"},
+		}
+	}
+	if a, b := base(), base(); !a.Equal(b) {
+		t.Fatal("equal items compare unequal")
+	}
+	mutate := func(name string, f func(*TimelineItem)) {
+		a, b := base(), base()
+		f(&b)
+		if a.Equal(b) {
+			t.Errorf("Equal missed a change to %s", name)
+		}
+	}
+	it := reflect.TypeOf(TimelineItem{})
+	for i := 0; i < it.NumField(); i++ {
+		f := it.Field(i)
+		switch f.Type.Kind() {
+		case reflect.Pointer:
+			et := f.Type.Elem()
+			for j := 0; j < et.NumField(); j++ {
+				name := f.Name + "." + et.Field(j).Name
+				idx := j
+				mutate(name, func(x *TimelineItem) {
+					setDifferent(reflect.ValueOf(x).Elem().Field(i).Elem().Field(idx))
+				})
+			}
+			mutate(f.Name+" (nil)", func(x *TimelineItem) {
+				reflect.ValueOf(x).Elem().Field(i).Set(reflect.Zero(f.Type))
+			})
+		default:
+			mutate(f.Name, func(x *TimelineItem) { setDifferent(reflect.ValueOf(x).Elem().Field(i)) })
+		}
+	}
+}
+
+func setDifferent(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString(v.String() + "x")
+	case reflect.Int, reflect.Int64, reflect.Int32:
+		v.SetInt(v.Int() + 1)
+	case reflect.Bool:
+		v.SetBool(!v.Bool())
+	case reflect.Struct:
+		if t, ok := v.Interface().(time.Time); ok {
+			v.Set(reflect.ValueOf(t.Add(time.Second)))
+			return
+		}
+		panic("setDifferent: struct " + v.Type().String())
+	default:
+		panic("setDifferent: " + v.Kind().String())
 	}
 }

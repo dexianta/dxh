@@ -18,6 +18,7 @@ var paramNames = map[string][]string{
 	"SnapshotMeta":                   {"taskID"},
 	"SnapshotIfTimelineChanged":      {"taskID", "knownTimelineRev"},
 	"SortedSnapshots":                {},
+	"SnapshotRows":                   {"taskIDs"},
 	"SessionMeta":                    {"key"},
 	"Counts":                         {},
 	"FindTaskByNameOrID":             {"ref"},
@@ -92,6 +93,7 @@ var paramNames = map[string][]string{
 	"HasOlderHistory":                {"taskID"},
 	"TakeSubagentGCNotice":           {},
 	"TakeReloadRequest":              {},
+	"TimelineSince":                  {"taskID", "base"},
 	"PeerViewOpen":                   {"peerName", "taskID"},
 	"PeerViewNext":                   {"viewID"},
 	"PeerViewSend":                   {"viewID", "act"},
@@ -156,6 +158,14 @@ func (c *Client) SortedSnapshots() []manager.TaskSnapshot {
 	var r0 []manager.TaskSnapshot
 	if err := c.call(context.Background(), "SortedSnapshots", nil, &r0); err != nil {
 		c.report("SortedSnapshots", err)
+	}
+	return r0
+}
+
+func (c *Client) SnapshotRows(taskIDs []string) []manager.TaskSnapshot {
+	var r0 []manager.TaskSnapshot
+	if err := c.call(context.Background(), "SnapshotRows", []any{taskIDs}, &r0); err != nil {
+		c.report("SnapshotRows", err)
 	}
 	return r0
 }
@@ -646,6 +656,16 @@ func (c *Client) TakeReloadRequest() (ReloadRequest, bool) {
 		c.report("TakeReloadRequest", err)
 	}
 	return r0, r1
+}
+
+func (c *Client) TimelineSince(taskID string, base uint64) (manager.TaskSnapshot, TimelinePatch, bool) {
+	var r0 manager.TaskSnapshot
+	var r1 TimelinePatch
+	var r2 bool
+	if err := c.call(context.Background(), "TimelineSince", []any{taskID, base}, &r0, &r1, &r2); err != nil {
+		c.report("TimelineSince", err)
+	}
+	return r0, r1, r2
 }
 
 func (c *Client) PeerViewOpen(peerName string, taskID string) (string, error) {

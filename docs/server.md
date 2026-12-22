@@ -109,7 +109,7 @@ being a pure refactor:
 
 The manager's own update signal is a *poke*: `Update{TaskID, Kind}`. The TUI then pulls
 `Snapshot` / `SortedSnapshots` synchronously during `Update`/`View`. Over a socket that pull
-pattern turns into round-trips on every render, so the client keeps a mirror (§7.3).
+pattern turns into round-trips on every render, so the client keeps a cache (§7.3).
 
 ## 6. Multiple windows, case by case
 
@@ -205,18 +205,22 @@ Each connection starts with a hello exchange:
 - `scope` is advisory. The server may use it to push less, but a client's filter is never a
   security boundary in 0.3.0.
 
-### 7.3 State sync: a mirror in the window
+### 7.3 State sync: pushed changes, a read cache in the window
 
-- The server pushes changes. Each window keeps a local **mirror** of what it displays: snapshot
-  metadata for every task, and timelines for the sessions it has open.
-- The TUI reads synchronously from the mirror, as it reads the manager today, so `View()` never
-  waits on the socket.
-- **Task metadata** (the list, status, model, queue, unread) is small. The server pushes the
-  changed task's `TaskSnapshot` metadata whenever it changes.
-- **Timelines** can be long. A window subscribes to the sessions it has open. The server sends
-  the full timeline once, then sends appends, plus replacements of the tail item while it
-  streams. These are keyed by the timeline revision `SnapshotIfTimelineChanged` already
-  tracks. If the server finds a gap, it resends the full timeline.
+- The server pushes **what** changed: an update per session and kind, coalesced, never dropped.
+  The window keeps a cache of what it reads, and those updates invalidate it. The status of
+  step 4 (§11.1) has the details and the measurements.
+- The TUI reads synchronously, as it reads the manager today. A read the cache answers never
+  touches the socket; a miss is one round trip over a Unix socket.
+- **The session list** is kept by row. An update about a session marks its row, which the next
+  read refreshes alone.
+- **Timelines** can be long. A session the window reads whole is kept and patched: the window
+  names the snapshot it holds by a token the server gave it, and the server sends what changed
+  since. That is usually new items, plus the text added to the item being streamed. A token the
+  server no longer has gets the whole timeline.
+- A full mirror (the server pushing state, not just which state changed) wasn't needed: with
+  the list by row and the open session patched, an attached window costs about what an
+  in-process one does.
 - **Calls** are request/response with an id (`internal/backend/wire.go`):
   `{"type":"call","id":7,"method":"SetTaskModelEffort","args":{"taskID":"t_1","model":"fable","effort":"xhigh"}}`,
   answered by `{"type":"result","id":7,"results":[…]}` or
@@ -386,7 +390,7 @@ What exists is decided by the file system, so migration is small:
 
 | Phase | Work | Release |
 | --- | --- | --- |
-| 1 | **Interface between TUI and manager.** Define a `Backend` interface covering the TUI's manager calls, with reads served from a mirror (§7.3). Move the server-side work out of `internal/tui` (§5.1) behind it. In-process implementation only; no behaviour change. | internal |
+| 1 | **Interface between TUI and manager.** Define a `Backend` interface covering the TUI's manager calls, with reads served from a cache in the window (§7.3). Move the server-side work out of `internal/tui` (§5.1) behind it. In-process implementation only; no behaviour change. | internal |
 | 2 | **Socket transport.** Run `dxh server` and the protocol over `server.sock`, and give windows the socket-backed `Backend`. Hidden behind `DXH_SERVER=1` and dogfooded with two windows side by side. | internal / prerelease |
 | 3 | **Default on.** Auto-start, lifecycle (§8), upgrade drain, scoped DB migration (§9), the `dxh relay` rename with the deprecated alias, and moving the phone link and peers into the server. Remove the TUI lock and tmux mirroring. | **0.3.0** |
 | 4 | Remote attach: `dxh connect <host>`, TLS/Tailscale, token auth, remote "open in native CLI". | 0.4 |
@@ -408,7 +412,7 @@ Each method falls in one of five buckets:
 
 | Bucket | Methods | Becomes |
 | --- | --- | --- |
-| **Mirror reads** | `Snapshot`, `SnapshotMeta`, `SnapshotIfTimelineChanged`, `SortedSnapshots`, `SessionMeta`, `Counts`, `FindTaskByNameOrID`, `BackgroundWork`, `OpenSessions`, `Setting`, `SettingKeysWithPrefix`, `Theme`, `BackgroundFirst`, `SubagentGCHours`, `RemoteConfig`, `ProviderPermissions`, `ProviderUsageSnapshot`, `ListParked`, `GetParked`, `PinnedFolders`, `ArchivedFolders`, `AllLinkedNativeKeys`, `IsKilledNative` | Answered synchronously from the window's mirror, which the server keeps current. |
+| **Mirror reads** | `Snapshot`, `SnapshotMeta`, `SnapshotIfTimelineChanged`, `SortedSnapshots`, `SessionMeta`, `Counts`, `FindTaskByNameOrID`, `BackgroundWork`, `OpenSessions`, `Setting`, `SettingKeysWithPrefix`, `Theme`, `BackgroundFirst`, `SubagentGCHours`, `RemoteConfig`, `ProviderPermissions`, `ProviderUsageSnapshot`, `ListParked`, `GetParked`, `PinnedFolders`, `ArchivedFolders`, `AllLinkedNativeKeys`, `IsKilledNative`, `SnapshotRows` | Answered from the window's cache, which the server's updates keep current (§7.3). |
 | **Commands** | create: `CreateTask`, `CreateTaskWithOptions`, `CreateFreshTask`, `CreateTaskFromParked`, `SpawnSession`, `SpawnParallelInDir`, `SpawnSideSubagent`, `ForkTask`, `ImportSession`. turns: `SendPrompt`, `SendPromptWithAttachments`, `SendPromptNowWithAttachments`, `SendPromptForceWithAttachments`, `SendQueuedNow`, `PopQueuedPrompt`, `CancelTurn`, `RespondInput`, `CompactTask`, `SyncHistory`, `SendAgentMessage`. settings: `SetTaskModelEffort`, `SetPermissionMode`, `TogglePermissionMode`, `SwitchHarness`, `SaveSetting`, `SetTheme`, `SetBackgroundFirst`, `SetSubagentGCHours`, `SetProviderPermissions`, `SetRemoteConfig`. organising: `RenameTask`, `KillTask`, `SaveNote`, `UpdateNote`, `AddSystemNote`, `QuickPark`, `ParkTask`, `LoadParkedIntoTask`, `DeleteParked`, `MarkSessionSeen`, `MarkSessionUnread`, `DismissSessionQuestion`, `ToggleSessionPin`, `ToggleFolderPin`, `ToggleFolderArchive`. other: `GCWorktrees`, `DetachForNative`, `RefreshUsage` | Request/response. State changes come back only through the push (§7.3). |
 | **Per-window state** (single-valued today, so two windows would fight) | `SetOpenTask` (one value guards a session from the sub-agent sweep), `LoadOlderHistory` / `TrimTimelineWindow` / `HasOlderHistory` (one shared in-RAM window: one window loading older turns grows it for all, another trimming evicts what the first scrolled to), `TakeSubagentGCNotice` (the first caller takes the toast and the rest miss it), `Updates` (one channel) | Per connection: the sweep spares the union of every window's open sessions, timeline pages are requested per window, the notice becomes a broadcast event, and each connection has its own subscription. |
 | **Server-owned services** | `Store()` (peer records and peer settings in `peer_cmd.go`), `peer.StartServer` (gated on `hasExclusiveLock`), `remote.StartAgent` (phone link, started from `remoteAutostartCmd` in `Init`), `DiscoverProvider` plus the catalog scan in `Init`, `catalogAskSources`, `discover.FetchModels` in `Init`, the usage fetch, and the git / shell / `/btw` / notification work in §5.1 | Run in the server and start with it, not with a window. The panels become views with commands. |
@@ -440,6 +444,15 @@ Each method falls in one of five buckets:
 - **loopback:** every call, result and update goes through JSON encoding and an in-memory pipe.
 
 If loopback passes, phase 2 is only transport.
+
+A second test fails if `internal/tui` imports `manager`, `store`, `adapter`, `peer` or
+`remote` directly, or uses `discover` for anything but static tables.
+
+**Slice order**, each kept green with `go vet` and the TUI tests on both backends:
+1. Mirror reads.
+2. Commands.
+3. Per-window state.
+4. Services, with git, shell and `discover`.
 
 **Status (step A, done):** `backend.NewLoopback` and `DXH_TEST_BACKEND=codec` (`make
 test-backends`, and a CI step). The TUI suite passes with about 24k calls over 69 methods
@@ -473,7 +486,8 @@ compile until it has a per-connection answer. Per window now:
   every window gets each notice and each reload once, and a new window never gets old ones.
 - **Older history.** A hold, not real paging: a window that loaded older turns holds that
   session, and another window's trim leaves it alone until the holder trims it or closes.
-  Real per-window pages wait for step 4's choice between a read cache and the full mirror.
+  Step 4 chose a read cache, so the hold stays: the server keeps one in-RAM timeline per
+  session, and per-window pages would mean per-window timelines on the server.
 - **Peer views.** They moved into `PerWindow`. A view belongs to the connection that opened it,
   other connections see it as closed, and it closes with its connection.
 - **Phone default session.** Still the last `SetOpenTask` from any window. It should follow
@@ -544,14 +558,22 @@ scrolled up into those same turns loses them when the loader trims. Real per-win
   start harnesses stop being plain pass-throughs on `Conn` and take the launching window's
   environment.
 
-**Status (step 4, done): a read cache, not a mirror.** Measured in a real attached window on a
-300-exchange session (`DXH_SERVER_STATS=<file>` writes a window's call costs on exit):
+**Status (step 4, done): a read cache, with the list kept by row and the open session
+patched.** Measured with `TestMeasureAttachedWindowTraffic` (`DXH_MEASURE=1`): an attached
+window driven the way Bubble Tea drives it (a tick every 120 ms, every update delivered, a
+render after each message), 200 sessions, a 300-exchange session open, then a turn streaming
+30 deltas a second of 40 bytes each, so the message reaches 24 KB. CPU is the test process,
+server and window together.
 
-| Window | Before | With the cache |
-| --- | --- | --- |
-| idle, long session open | ~53 full `Snapshot`s/s, **2.8 MB/s** | **~25 KB/s** (entries expire after 2 s) |
-| transcript streaming 5 lines/s | — | ~76 KB/s |
-| CPU, idle | in-process window 2.4% | attached window 3.3% + server 0.2% |
+| Window | Cache invalidated per update (`110b375`) | Now | In-process window |
+| --- | --- | --- | --- |
+| idle | 113 KB/s, 1.8% CPU | **20 KB/s, 0.6%** | 0.8% |
+| streaming | **9.5 MB/s, 22.6% CPU** | **64 KB/s, 7.5%** | 6.1% |
+
+The first version invalidated whole reads. That looked fine on one real session (~25 KB/s
+idle) but not at scale: every delta dropped the 200 KB session list (refetched 30 times a
+second), the open session's whole timeline, and `LastAssistant`, which holds the whole growing
+message, three times over.
 
 - The socket client answers the `Reads` group from a cache (`internal/backend/cache.go`). An
   update about a session drops that session's reads and every read that isn't about one
@@ -559,9 +581,32 @@ scrolled up into those same turns loses them when the loader trims. Real per-win
   goroutine as each update arrives, before the window hears of it. A read that may predate an
   update that arrived while it was in flight isn't stored. Entries expire after 2 s, as a
   backstop for a change that doesn't notify.
+- **The session list is kept as rows.** An update about a session marks only its row. The next
+  `SortedSnapshots` refreshes the marked rows (`SnapshotRows`) and sorts with the server's
+  comparator (`manager.SortSnapshots`, which now breaks ties by ID). The whole list is read when
+  an update names no session, and every 10 s as the backstop.
+- **A session read whole is kept as a view and patched** (`TimelineSince`,
+  `internal/backend/timeline.go`). Each window's connection remembers the last snapshot it sent
+  for up to 8 sessions, under a token. The window names the token it holds; the server diffs
+  against that snapshot only if the token matches, and otherwise sends it whole. A patch keeps
+  the first K items, can extend item K's text by a suffix (the delta), then sends the rest.
+  `LastAssistant` and `LatestThought` travel the same way, as what they gained. Front trims,
+  older-history loads and resets send the whole timeline. The client never writes into a
+  timeline it has handed out. `Snapshot`, `SnapshotIfTimelineChanged`, and a viewed session's
+  `SnapshotMeta` and list row all come from its view. Views expire after 2 s like everything
+  else; a view's refresh costs about 1.3 KB.
+- The pixel scene and `activeTaskCwd` read `SnapshotMeta` on every frame instead of the whole
+  `Snapshot`.
 - **Verify mode** (`Client.VerifyCache`, on in `DXH_TEST_BACKEND=socket`) checks every hit
-  against the server and fails the run when they differ with no update to explain it. It
-  found four real gaps, each a change other windows (and the phone) saw late, now fixed:
+  against the server and fails the run when the two differ with no update to explain it. Only
+  an update that drops that very read counts as an explanation (for a session's read, one about
+  that session or about none). It also checks lists built from rows and patched views against
+  the whole reads. Breaking `ApplyTimeline` made it report 642 stale reads. No TUI test streams
+  text between reads, so `TestSocketWindowFollowsAStreamingSession` (`internal/host`) covers
+  the grow path: 60 deltas, a thought and a tool, every read compared, about 1.8 KB per patch
+  against a 20 KB session. Breaking the grow path, or the text growth, fails it.
+- Missing notifies found by verify mode, the streaming test and a read-through of `Commands`,
+  all fixed. Each was a change other windows, and the phone, saw late:
   - settings never notified: `SaveSetting`, `SetTheme` and `SetRemoteConfig` now send a
     `settings` update (the phone link ignores it), and `SetSubagentGCHours` stores the new
     value before telling anyone;
@@ -569,21 +614,14 @@ scrolled up into those same turns loses them when the loader trims. Real per-win
   - a handoff's git status, appended a moment after the handoff, didn't notify;
   - a session's snapshot counts its sub-agents' running work, but a sub-agent's change only
     notified the sub-agent. `notify` now also notifies every session above it
-    (`Manager.ancestors`, from a parent index kept beside `m.tasks`).
-- The full mirror (pushed metadata and timeline deltas) isn't needed for 0.3.0. If it comes
-  later, it reuses the same ordering and invalidation.
-- Not done: a hit still decodes the cached JSON (most of the extra CPU above), and
-  `TakeReloadRequest` is still polled each tick (about 0.3 KB/s).
-
-Those come with the mirror (step B). A second test fails if `internal/tui` imports
-`manager`, `store`, `adapter`, `peer` or `remote` directly, or uses `discover` for anything but
-static tables.
-
-**Slice order**, each kept green with `go vet` and the TUI tests on both backends:
-1. Mirror reads.
-2. Commands.
-3. Per-window state.
-4. Services, with git, shell and `discover`.
+    (`Manager.ancestors`, from a parent index kept beside `m.tasks`). The phone link already
+    did that walk itself, the peer stream rebuilds on any update, and the TUI decides from
+    snapshots, so nothing mistakes a sub-agent's update for its parent's own event;
+  - killing a sub-agent unlinked it from its parent before notifying, so the parent never
+    heard;
+  - a harness coming up (`Live`, `NativeID`) didn't notify;
+  - `SpawnSession` named the session after the create notify, and didn't notify again.
+- Not done: `TakeReloadRequest` and `TakeSubagentGCNotice` are polled (under 0.5 KB/s).
 
 ## 12. What this enables later
 

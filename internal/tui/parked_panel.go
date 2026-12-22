@@ -20,7 +20,7 @@ const (
 )
 
 func (m *Model) activeTaskCwd() string {
-	if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+	if snap, ok := m.mgr.SnapshotMeta(m.activeTaskID); ok {
 		return snap.Task.Cwd
 	}
 	return ""

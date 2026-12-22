@@ -36,7 +36,21 @@ type Conn struct {
 	views      map[string]bool // peer views this window opened
 	gcSeen     int             // sub-agent sweep total this window has reported
 	reloadSeen uint64          // peer reload generation this window has taken
+
+	sentMu    sync.Mutex // held across the manager call, so patches go out in order
+	sent      map[string]sentTimeline
+	sentToken uint64
 }
+
+// sentTimeline is the snapshot TimelineSince last sent this window for a session.
+type sentTimeline struct {
+	token uint64
+	snap  manager.TaskSnapshot // with its whole timeline
+	used  uint64               // sentToken when last used, to forget the least recently used
+}
+
+// maxSentTimelines bounds how many sessions' timelines a window's connection remembers.
+const maxSentTimelines = 8
 
 var (
 	_ backend.Backend      = (*Conn)(nil)
@@ -94,12 +108,51 @@ func (c *Conn) Close() {
 		for id := range views {
 			c.l.network.viewClose(id)
 		}
+		c.sentMu.Lock()
+		c.sent = nil
+		c.sentMu.Unlock()
 		c.l.connMu.Lock()
 		c.gone = true
 		c.l.releaseHoldsLocked(c)
 		c.l.Manager.SetOpenTaskFor(c.key, "")
 		c.l.connMu.Unlock()
 	})
+}
+
+// TimelineSince returns taskID's snapshot with its timeline as a patch from the one this window
+// last got (base), or whole when this connection no longer has that one.
+func (c *Conn) TimelineSince(taskID string, base uint64) (manager.TaskSnapshot, backend.TimelinePatch, bool) {
+	c.sentMu.Lock()
+	defer c.sentMu.Unlock()
+	snap, ok := c.l.Manager.Snapshot(taskID)
+	if !ok {
+		delete(c.sent, taskID)
+		return manager.TaskSnapshot{}, backend.TimelinePatch{}, false
+	}
+	whole := snap
+	var patch backend.TimelinePatch
+	if prev, had := c.sent[taskID]; had && base != 0 && prev.token == base {
+		patch = backend.DiffSnapshot(base, prev.snap, &snap)
+	} else {
+		patch = backend.TimelinePatch{Items: snap.Timeline}
+	}
+	c.sentToken++
+	patch.Token = c.sentToken
+	if c.sent == nil {
+		c.sent = map[string]sentTimeline{}
+	}
+	c.sent[taskID] = sentTimeline{token: patch.Token, snap: whole, used: c.sentToken}
+	if len(c.sent) > maxSentTimelines {
+		oldest, at := "", c.sentToken
+		for id, st := range c.sent {
+			if st.used < at {
+				oldest, at = id, st.used
+			}
+		}
+		delete(c.sent, oldest)
+	}
+	snap.Timeline = nil
+	return snap, patch, true
 }
 
 // ---- updates ----

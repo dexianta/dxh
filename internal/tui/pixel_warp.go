@@ -208,7 +208,7 @@ func (m *Model) composeWarp(frame string) string {
 	if m.mode != modeChat {
 		return frame
 	}
-	snap, ok := m.mgr.Snapshot(m.activeTaskID)
+	snap, ok := m.mgr.SnapshotMeta(m.activeTaskID) // every frame: no timeline
 	if !ok || !m.warpActive(snap) {
 		return frame
 	}

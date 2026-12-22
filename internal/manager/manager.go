@@ -48,6 +48,17 @@ type TimelineItem struct {
 	Timestamp time.Time
 }
 
+// Equal reports whether it and o show the same thing.
+func (it TimelineItem) Equal(o TimelineItem) bool {
+	if it.Kind != o.Kind || it.Harness != o.Harness || it.Text != o.Text || !it.Timestamp.Equal(o.Timestamp) {
+		return false
+	}
+	if (it.Tool == nil) != (o.Tool == nil) || it.Tool != nil && *it.Tool != *o.Tool {
+		return false
+	}
+	return (it.Side == nil) == (o.Side == nil) && (it.Side == nil || *it.Side == *o.Side)
+}
+
 // TaskSnapshot is an immutable snapshot of a task safe for TUI rendering.
 type TaskSnapshot struct {
 	Task              core.Task
@@ -2328,7 +2339,6 @@ func (m *Manager) killTask(taskID string, allow func(*managedTask) bool) (bool, 
 	t := mt.task
 	m.failDeliveriesLocked(mt, errors.New("target session closed"), true, false)
 	delete(m.tasks, taskID)
-	m.linkParent(taskID, "")
 	m.clearInterruptedLocked(taskID)
 	m.queueInflightSync()
 	m.writeStatusFileLocked()
@@ -2338,11 +2348,12 @@ func (m *Manager) killTask(taskID string, allow func(*managedTask) bool) (bool, 
 		// The harness gets a moment to shut down cleanly; don't stall the caller (the TUI).
 		go func(a adapter.Adapter) { _ = a.Close() }(ad)
 	}
-	if err := m.store.UpdateTask(t); err != nil {
-		return true, err
-	}
-	m.notify(taskID, "tasks")
-	return true, nil
+	// The sessions above it count it among their running sub-agents until it's gone, so they
+	// hear of it too: unlink it only once they have.
+	defer m.linkParent(taskID, "")
+	err := m.store.UpdateTask(t)
+	m.notify(taskID, "tasks") // it's gone from the list even if saving that failed
+	return true, err
 }
 
 // SwitchHarness moves a task to a different harness while keeping prior Run IDs and building a handoff prompt.
@@ -3485,6 +3496,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 		})
 		m.notify(taskID, "event")
 	}
+	m.notify(taskID, "state") // live now, on its native session
 	go func() {
 		defer m.pumps.Done()
 		m.pumpEvents(taskID, runID, harness, ad)
@@ -5106,6 +5118,29 @@ func (m *Manager) SortedSnapshots() []TaskSnapshot {
 	for _, mt := range m.tasks {
 		out = append(out, m.snapshotOfLocked(mt, false, byParent))
 	}
+	SortSnapshots(out)
+	return out
+}
+
+// SnapshotRows returns the rows SortedSnapshots would list for taskIDs, in no particular order;
+// a session that no longer exists has none. A window that keeps the list refreshes the rows of
+// the sessions that changed with it instead of reading the whole list again.
+func (m *Manager) SnapshotRows(taskIDs []string) []TaskSnapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]TaskSnapshot, 0, len(taskIDs))
+	byParent := m.childrenByParentLocked()
+	for _, id := range taskIDs {
+		if mt, ok := m.tasks[id]; ok {
+			out = append(out, m.snapshotOfLocked(mt, false, byParent))
+		}
+	}
+	return out
+}
+
+// SortSnapshots puts rows in the order SortedSnapshots lists them: sessions that need attention
+// first, then the most recently active.
+func SortSnapshots(out []TaskSnapshot) {
 	sort.Slice(out, func(i, j int) bool {
 		pi, pj := out[i].Task.State.Priority(), out[j].Task.State.Priority()
 		if pi != pj {
@@ -5119,9 +5154,11 @@ func (m *Manager) SortedSnapshots() []TaskSnapshot {
 		if tj.IsZero() {
 			tj = out[j].Task.UpdatedAt
 		}
-		return ti.After(tj)
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return out[i].Task.ID < out[j].Task.ID
 	})
-	return out
 }
 
 // Snapshot returns a full snapshot (including timeline) for one task.
