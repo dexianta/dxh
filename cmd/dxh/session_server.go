@@ -21,6 +21,7 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/host"
 	"github.com/dexianta/dxh/internal/store"
+	"github.com/dexianta/dxh/internal/tui"
 )
 
 // `dxh server` (docs/server.md) owns the database and every harness connection, and serves
@@ -59,9 +60,12 @@ func sameDB(a, b string) bool {
 }
 
 // serverScrubbedEnv are variables the server must not keep from whatever started it: the tmux
-// pane of a window (an old dxh would switch into it, reading the lock record), and a dxh
-// session's identity and bridge (the server's harnesses get their own).
-var serverScrubbedEnv = []string{"TMUX", "TMUX_PANE", "DXH_TASK_ID", "DXH_SESSION_NAME", "DXH_TASK_TOKEN", "DXH_BRIDGE_SOCK"}
+// pane of a window (an old dxh would switch into it, reading the lock record), a dxh session's
+// identity and bridge (the server's harnesses get their own), and what a /reload hands the
+// window it execs (which session to reopen, the toast): the window takes those only after it
+// has dialed, and a dxh started in a harness's shell would jump into that session.
+var serverScrubbedEnv = []string{"TMUX", "TMUX_PANE", "DXH_TASK_ID", "DXH_SESSION_NAME", "DXH_TASK_TOKEN", "DXH_BRIDGE_SOCK",
+	tui.EnvReloadTaskID, tui.EnvReloadNote, tui.EnvReloadAltScreen}
 
 // peerReplyGrace is how long a server a peer updated waits before it may restart: time for the
 // answer to reach the peer and the reload to reach its windows.

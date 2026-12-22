@@ -12,10 +12,12 @@ import (
 
 // TestAWindowsEnvLosesItsPaneAndSession: what the server keeps of a window's environment for
 // its harnesses drops the window's tmux pane and any dxh session the window itself runs in, so
-// a harness never claims that session's identity or bridge.
+// a harness never claims that session's identity or bridge, and what a /reload handed the
+// window, so a dxh started in a harness's shell doesn't jump into the session reloaded from.
 func TestAWindowsEnvLosesItsPaneAndSession(t *testing.T) {
 	env := []string{"PATH=/bin", "TMUX=/tmp/tmux-501/default,1,0", "TMUX_PANE=%3", "DXH_TASK_ID=t-1",
-		"DXH_SESSION_NAME=outer", "DXH_TASK_TOKEN=secret", "DXH_BRIDGE_SOCK=/tmp/b.sock", "FOO=bar"}
+		"DXH_SESSION_NAME=outer", "DXH_TASK_TOKEN=secret", "DXH_BRIDGE_SOCK=/tmp/b.sock", "FOO=bar",
+		"DXH_RELOAD_TASK_ID=t-2", "DXH_RELOAD_NOTE=✓ Updated dxh", "DXH_RELOAD_ALT_SCREEN=1"}
 	got := scrubbedEnv(env)
 	if want := []string{"PATH=/bin", "FOO=bar"}; !slices.Equal(got, want) {
 		t.Fatalf("kept %q, want %q", got, want)
