@@ -23,7 +23,9 @@ const (
 )
 
 // checkTaskAlerts inspects managed task state transitions and fires a quiet desktop
-// alert + terminal bell ONLY when dxh is unfocused and notifications are enabled.
+// alert + terminal bell ONLY when dxh is unfocused and notifications are enabled. With several
+// windows on one server, only the one last focused alerts (Backend.AlertsHere), so an event
+// rings once.
 func (m *Model) checkTaskAlerts() {
 	if m.mgr == nil {
 		return
@@ -89,6 +91,9 @@ func (m *Model) checkTaskAlerts() {
 		}
 
 		tr.State = curState
+		if title != "" && !m.mgr.AlertsHere() {
+			title = "" // another window alerts for this one
+		}
 		if title != "" {
 			tr.LastAlertAt = now
 			hook := m.notifyHook

@@ -128,16 +128,15 @@ pattern turns into round-trips on every render, so the client keeps a cache (§7
   which is unsafe when two windows answer at once.
 - **Unread.** Shared. Reading a session in any window marks it seen (`MarkSessionSeen` already
   lives in the manager).
-- **Notifications and the terminal bell.** Today a window alerts (bell plus desktop
-  notification) only when its terminal is unfocused (`notify.go`). The same rule extends to
-  all windows. Each window reports its focus and which session it shows, and the server decides
-  once per event (needs input, turn finished, error):
-  - A focused window is showing that session: nothing, because you're looking at it.
-  - A focused window is elsewhere: that window shows its in-app alert, with no sound.
-  - No dxh window is focused: one desktop notification from the server, plus the bell in
-    exactly one window, the one focused most recently. That is where you were, and where tmux
-    or your terminal will flag it.
-  - A `dxh .` window only counts for sessions inside its folder.
+- **Notifications and the terminal bell.** A window alerts (bell plus desktop notification)
+  only when its terminal is unfocused (`notify.go`), and with several windows only the one
+  focused most recently does (`AlertsHere`; the newest until one reports focus). So an event
+  (needs input, turn finished, error) rings once, in the window where you were, which is
+  where tmux or your terminal will flag it; and a focused window means you're looking at dxh,
+  so nothing rings. Each window reports focus (`SetFocused`, replayed after a reconnect).
+  - Done in step 6. Not done, from the first sketch: an in-app alert in a focused window
+    showing another session, and a `dxh .` window counting only sessions in its folder (the
+    window that alerts alerts for every session, so no event goes unrung).
 - **`dxh .` in a project next to the main window.** Both list the same tasks; the filtered
   window just shows fewer. A session started in either appears in both (if it is in the folder).
 - **Second plain `dxh`.** Today it mirrors the first one's tmux screen (`tryAttachExistingTmux`).
@@ -519,8 +518,9 @@ compile until it has a per-connection answer. Per window now:
   session, and per-window pages would mean per-window timelines on the server.
 - **Peer views.** They moved into `PerWindow`. A view belongs to the connection that opened it,
   other connections see it as closed, and it closes with its connection.
-- **Phone default session.** Still the last `SetOpenTask` from any window. It should follow
-  the focused window, which needs the same focus signal as the bell rule (§6, step 6).
+- **Phone default session.** It follows the window that alerts (step 6): that window's
+  `SetOpenTask`, and on focus or when the alerting window closes, the session the window
+  that alerts now has open.
 
 Four two-window tests (`internal/tui/multi_window_test.go`: a model pick, a cancel from the
 other window, a permission answered in the other window, older turns surviving the other
@@ -733,6 +733,10 @@ message, three times over.
     done" (the `draining` update, `Draining()` in `Reads`, and the welcome's `draining`). A
     message refused for that keeps its draft: `ErrDraining` crosses the wire as itself
     (code `draining`).
+- **Alerts and focus** (§6): windows report focus (`SetFocused`); the host's `alerterLocked`
+  picks the window last focused, else the newest; only it alerts, and its open session is the
+  phone's default. `TestOnlyTheLastFocusedWindowAlerts` (two windows, one event, one alert, in
+  every backend mode) and `TestPhoneFollowsTheAlertingWindow`.
 - **Upgrades** (§8.4): `backend.socketTransport.attach` compares the welcome's version with its
   own and asks once per server (`ControlUpgrade`). The server's `whenIdle` polls
   `Host.DrainIfNoWork` (DrainIfIdle without the phone link and peer listener) and leaves as

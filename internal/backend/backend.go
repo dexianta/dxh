@@ -137,6 +137,12 @@ type PerWindow interface {
 	// SetOpenTask records the session this window has open; the sub-agent sweep spares the
 	// sessions every window has open.
 	SetOpenTask(taskID string)
+	// SetFocused reports that this window's terminal gained or lost focus. AlertsHere says
+	// whether this window is the one that alerts (bell, desktop notification): the one most
+	// recently focused, or the newest until one reports focus. Its open session is the phone's
+	// default.
+	SetFocused(focused bool)
+	AlertsHere() bool
 	// LoadOlderHistory, TrimTimelineWindow and HasOlderHistory page a session's timeline. Older
 	// turns a window loaded stay until that window trims them itself: another window's trim
 	// leaves the session alone meanwhile.

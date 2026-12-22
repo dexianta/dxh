@@ -18,6 +18,8 @@ type Local struct {
 
 	connMu   sync.Mutex
 	nextConn int
+	conns    map[*Conn]bool            // the open windows
+	focused  *Conn                     // the window most recently focused, if it's still open
 	holds    map[string]map[*Conn]bool // session -> windows holding its older turns
 
 	stopOnce     sync.Once

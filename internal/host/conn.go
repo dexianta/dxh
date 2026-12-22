@@ -23,8 +23,10 @@ type Conn struct {
 
 	l      *Local
 	key    string // names this window to the manager, for the sessions windows have open
+	seq    int    // order of connecting: the newest window alerts until one reports focus
 	remote bool   // the window is another process, attached over the server's socket
 	gone   bool   // closed; guarded by l.connMu, so a call still running can't leave state behind
+	open   string // the session this window has open; guarded by l.connMu
 
 	watchOnce sync.Once
 	closeOnce sync.Once
@@ -68,24 +70,71 @@ func (l *Local) Connect() *Conn { return l.connect(false) }
 func (l *Local) ConnectRemote() *Conn { return l.connect(true) }
 
 func (l *Local) connect(remote bool) *Conn {
-	l.connMu.Lock()
-	l.nextConn++
-	key := "window-" + strconv.Itoa(l.nextConn)
-	l.connMu.Unlock()
 	_, _, gcTotal := l.Manager.SubagentGCNoticeSince(-1)
-	return &Conn{
+	c := &Conn{
 		Reads:      l,
 		Commands:   l,
 		Services:   l,
 		Network:    l,
 		l:          l,
-		key:        key,
 		remote:     remote,
 		updates:    backend.NewUpdateQueue(),
 		views:      map[string]bool{},
 		gcSeen:     gcTotal,
 		reloadSeen: l.network.reloadGen(),
 	}
+	l.connMu.Lock()
+	l.nextConn++
+	c.seq = l.nextConn
+	c.key = "window-" + strconv.Itoa(l.nextConn)
+	if l.conns == nil {
+		l.conns = map[*Conn]bool{}
+	}
+	l.conns[c] = true
+	l.connMu.Unlock()
+	return c
+}
+
+// alerterLocked is the window that alerts (bell, desktop notification) and whose open session
+// is the phone's default: the one most recently focused, or the newest until one reports focus
+// (docs/server.md §6). nil with no window.
+func (l *Local) alerterLocked() *Conn {
+	if l.focused != nil && !l.focused.gone {
+		return l.focused
+	}
+	var newest *Conn
+	for c := range l.conns {
+		if newest == nil || c.seq > newest.seq {
+			newest = c
+		}
+	}
+	return newest
+}
+
+// SetFocused records that this window's terminal gained (or lost) focus. The window most
+// recently focused is the one that alerts, and its open session is the phone's default.
+func (c *Conn) SetFocused(focused bool) {
+	if !focused {
+		return // the last focused window keeps alerting while the user is elsewhere
+	}
+	c.l.connMu.Lock()
+	if c.gone {
+		c.l.connMu.Unlock()
+		return
+	}
+	c.l.focused = c
+	open := c.open
+	c.l.connMu.Unlock()
+	if open != "" {
+		c.l.network.setOpenTask(open)
+	}
+}
+
+// AlertsHere reports whether this window is the one that alerts.
+func (c *Conn) AlertsHere() bool {
+	c.l.connMu.Lock()
+	defer c.l.connMu.Unlock()
+	return !c.gone && c.l.alerterLocked() == c
 }
 
 // LocalManager is the in-process manager, for tests that set it up directly.
@@ -112,10 +161,22 @@ func (c *Conn) Close() {
 		c.sent = nil
 		c.sentMu.Unlock()
 		c.l.connMu.Lock()
+		wasAlerter := c.l.alerterLocked() == c
 		c.gone = true
 		c.l.releaseHoldsLocked(c)
 		c.l.Manager.SetOpenTaskFor(c.key, "")
+		delete(c.l.conns, c)
+		if c.l.focused == c {
+			c.l.focused = nil
+		}
+		next := ""
+		if a := c.l.alerterLocked(); wasAlerter && a != nil {
+			next = a.open
+		}
 		c.l.connMu.Unlock()
+		if next != "" {
+			c.l.network.setOpenTask(next) // the phone follows the window that alerts now
+		}
 	})
 }
 
@@ -238,11 +299,15 @@ func (c *Conn) ReloadBlockingSessionNames() []string {
 func (c *Conn) SetOpenTask(taskID string) {
 	c.l.connMu.Lock()
 	gone := c.gone
+	alerts := false
 	if !gone {
 		c.l.Manager.SetOpenTaskFor(c.key, taskID)
+		c.open = taskID
+		alerts = c.l.alerterLocked() == c
 	}
 	c.l.connMu.Unlock()
-	if !gone && taskID != "" {
+	// The phone's default session follows the window that alerts, not whichever moved last.
+	if alerts && taskID != "" {
 		c.l.network.setOpenTask(taskID)
 	}
 }

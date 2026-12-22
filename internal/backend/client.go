@@ -42,6 +42,7 @@ type Client struct {
 	verify   func(method, detail string)
 	stats    map[string]CallStats
 	openTask *string // the window's last SetOpenTask, replayed on a new connection
+	focused  bool    // the window's last SetFocused, replayed when true
 }
 
 // connection is a transport with a lifetime: the server's socket.
@@ -171,6 +172,13 @@ func (c *Client) call(ctx context.Context, method string, args []any, results ..
 			c.mu.Unlock()
 		}
 	}
+	if method == "SetFocused" && len(args) == 1 {
+		if f, ok := args[0].(bool); ok {
+			c.mu.Lock()
+			c.focused = f
+			c.mu.Unlock()
+		}
+	}
 	call, size, err := encodeCall(method, args)
 	if err != nil {
 		return err
@@ -202,6 +210,13 @@ func (c *Client) call(ctx context.Context, method string, args []any, results ..
 // replayWindowState tells a new connection what the window had told the old one: the session
 // it has open. Everything else per window starts over with the connection.
 func (c *Client) replayWindowState() {
+	c.mu.Lock()
+	focused := c.focused
+	c.mu.Unlock()
+	if focused {
+		// After SetOpenTask below, so the phone's default is this window's session.
+		defer func() { _ = c.fetch(context.Background(), "SetFocused", []any{true}) }()
+	}
 	var sent *string
 	for {
 		c.mu.Lock()

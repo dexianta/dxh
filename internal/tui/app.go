@@ -932,10 +932,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.FocusMsg:
 		m.focused = true
 		m.cursorBlinkTick = 0
+		m.mgr.SetFocused(true) // the window last focused is the one that alerts
 		return m, nil
 
 	case tea.BlurMsg:
 		m.focused = false
+		m.mgr.SetFocused(false)
 		m.clearHover()
 		if m.chatSel.pressed {
 			m.clearChatSelection() // its release may happen in another window

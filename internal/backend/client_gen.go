@@ -89,6 +89,8 @@ var paramNames = map[string][]string{
 	"RefreshUsage":                   {},
 	"Updates":                        {},
 	"SetOpenTask":                    {"taskID"},
+	"SetFocused":                     {"focused"},
+	"AlertsHere":                     {},
 	"LoadOlderHistory":               {"taskID"},
 	"TrimTimelineWindow":             {"taskID"},
 	"HasOlderHistory":                {"taskID"},
@@ -624,6 +626,20 @@ func (c *Client) SetOpenTask(taskID string) {
 	if err := c.call(context.Background(), "SetOpenTask", []any{taskID}); err != nil {
 		c.report("SetOpenTask", err)
 	}
+}
+
+func (c *Client) SetFocused(focused bool) {
+	if err := c.call(context.Background(), "SetFocused", []any{focused}); err != nil {
+		c.report("SetFocused", err)
+	}
+}
+
+func (c *Client) AlertsHere() bool {
+	var r0 bool
+	if err := c.call(context.Background(), "AlertsHere", nil, &r0); err != nil {
+		c.report("AlertsHere", err)
+	}
+	return r0
 }
 
 func (c *Client) LoadOlderHistory(ctx context.Context, taskID string) (int, bool, error) {
