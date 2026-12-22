@@ -497,3 +497,59 @@ for line in sys.stdin:
 		t.Fatalf("transient RPC error with 'not found' on stderr must NOT be ErrSessionNotFound, got %v", err)
 	}
 }
+
+// TestAgyStepsToolIsAStepList: agy reports its step list as a tool call named update_steps,
+// titled "Run update_steps" with the kind "other" (as captured from agy). It is the session's
+// step list, not a tool row, from the first call and its update alike.
+func TestAgyStepsToolIsAStepList(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a := startAgyMock(t, ctx, "mock-agy-steps", `
+steps = {"steps": [{"status": "done", "title": "Sync main"}, {"status": "in_progress", "title": "Run validation"}, {"status": "pending", "title": "Push"}]}
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+    elif m == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s"}})
+    elif m == "session/prompt":
+        update({"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "update_steps", "args": steps, "status": "in_progress", "kind": "other", "title": "Run update_steps", "rawInput": steps})
+        update({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "name": "update_steps", "args": steps, "status": "completed", "kind": "other", "title": "Run update_steps"})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+`)
+	if err := a.Prompt(ctx, "go"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	var plans [][]core.StepItem
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timeout; plans %+v", plans)
+		case ev := <-a.Events():
+			switch ev.Type {
+			case core.EventToolActivity:
+				t.Fatalf("the step list showed as a tool: %+v", ev)
+			case core.EventPlanUpdate:
+				plans = append(plans, ev.Steps)
+			case core.EventTurnDone:
+				if len(plans) != 2 {
+					t.Fatalf("got %d step lists, want 2 (the call, and its update with only args): %+v", len(plans), plans)
+				}
+				want := []core.StepItem{{Title: "Sync main", Status: "done"}, {Title: "Run validation", Status: "in_progress"}, {Title: "Push", Status: "pending"}}
+				for _, p := range plans {
+					if len(p) != len(want) {
+						t.Fatalf("steps %+v", p)
+					}
+					for i := range want {
+						if p[i] != want[i] {
+							t.Fatalf("step %d = %+v, want %+v", i, p[i], want[i])
+						}
+					}
+				}
+				return
+			}
+		}
+	}
+}
