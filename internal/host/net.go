@@ -70,12 +70,13 @@ type network struct {
 	nextView int
 
 	reloadMu sync.Mutex
-	reload   *pendingReload
+	reload   *pendingReload // the latest reload a peer asked for, for every window
 }
 
 type pendingReload struct {
 	req     backend.ReloadRequest
 	readyAt time.Time
+	gen     uint64 // counts reloads, so each window takes each one once
 }
 
 func newNetwork(mgr *manager.Manager, ownsLock bool, update UpdateFunc) *network {
@@ -853,7 +854,8 @@ func (n *network) PeerUpdate(peerName string, req peer.UpdatePeerRequest) (peer.
 	return n.peerClient().Update(ctx, p, req)
 }
 
-func (n *network) PeerViewOpen(peerName, taskID string) (string, error) {
+// viewOpen opens a peer view; the window's connection records that it owns it.
+func (n *network) viewOpen(peerName, taskID string) (string, error) {
 	p, ok := n.resolvePeer(peerName)
 	if !ok {
 		return "", fmt.Errorf("peer %q not found", peerName)
@@ -879,7 +881,7 @@ func (n *network) view(id string) *peer.StreamClient {
 	return n.views[id]
 }
 
-func (n *network) PeerViewNext(ctx context.Context, viewID string) (peer.StreamEnvelope, bool, error) {
+func (n *network) viewNext(ctx context.Context, viewID string) (peer.StreamEnvelope, bool, error) {
 	sc := n.view(viewID)
 	if sc == nil {
 		return peer.StreamEnvelope{}, true, nil
@@ -895,7 +897,7 @@ func (n *network) PeerViewNext(ctx context.Context, viewID string) (peer.StreamE
 	}
 }
 
-func (n *network) PeerViewSend(viewID string, act peer.StreamAction) error {
+func (n *network) viewSend(viewID string, act peer.StreamAction) error {
 	sc := n.view(viewID)
 	if sc == nil {
 		return errors.New("peer view is closed")
@@ -903,7 +905,7 @@ func (n *network) PeerViewSend(viewID string, act peer.StreamAction) error {
 	return sc.Send(act)
 }
 
-func (n *network) PeerViewClose(viewID string) {
+func (n *network) viewClose(viewID string) {
 	n.viewMu.Lock()
 	sc := n.views[viewID]
 	delete(n.views, viewID)
@@ -914,8 +916,8 @@ func (n *network) PeerViewClose(viewID string) {
 }
 
 // handleInboundUpdate runs when a peer asks this host to update dxh. After a real update it
-// leaves a reload request for the window (TakeReloadRequest) a moment later, so the HTTP answer
-// flushes before the reload closes the listener.
+// leaves a reload request for every window (reloadSince) a moment later, so the HTTP answer
+// flushes before a reload closes the listener.
 func (n *network) handleInboundUpdate(ctx context.Context, req peer.UpdatePeerRequest) (peer.UpdatePeerResponse, error) {
 	if n.update == nil {
 		return peer.UpdatePeerResponse{}, fmt.Errorf("self-update runner is not configured on this peer")
@@ -928,9 +930,14 @@ func (n *network) handleInboundUpdate(ctx context.Context, req peer.UpdatePeerRe
 	if res.Updated && !req.CheckOnly {
 		reloading = true
 		n.reloadMu.Lock()
+		var gen uint64 = 1
+		if n.reload != nil {
+			gen = n.reload.gen + 1
+		}
 		n.reload = &pendingReload{
 			req:     backend.ReloadRequest{ExecPath: res.ExecutablePath, Version: res.LatestVersion},
 			readyAt: time.Now().Add(350 * time.Millisecond),
+			gen:     gen,
 		}
 		n.reloadMu.Unlock()
 	}
@@ -943,13 +950,24 @@ func (n *network) handleInboundUpdate(ctx context.Context, req peer.UpdatePeerRe
 	}, nil
 }
 
-func (n *network) TakeReloadRequest() (backend.ReloadRequest, bool) {
+// reloadGen is the latest reload's generation (0 for none); a new window starts there, so it
+// never acts on a reload from before it existed.
+func (n *network) reloadGen() uint64 {
 	n.reloadMu.Lock()
 	defer n.reloadMu.Unlock()
-	if n.reload == nil || time.Now().Before(n.reload.readyAt) {
-		return backend.ReloadRequest{}, false
+	if n.reload == nil {
+		return 0
 	}
-	req := n.reload.req
-	n.reload = nil
-	return req, true
+	return n.reload.gen
+}
+
+// reloadSince returns the latest reload if it is newer than generation seen and due, with its
+// generation for next time.
+func (n *network) reloadSince(seen uint64) (backend.ReloadRequest, uint64, bool) {
+	n.reloadMu.Lock()
+	defer n.reloadMu.Unlock()
+	if n.reload == nil || n.reload.gen <= seen || time.Now().Before(n.reload.readyAt) {
+		return backend.ReloadRequest{}, seen, false
+	}
+	return n.reload.req, n.reload.gen, true
 }

@@ -148,7 +148,7 @@ func TestSetOpenTaskReachesThePhone(t *testing.T) {
 	mgr := newTestManager(t)
 	l := Wrap(mgr, WrapOptions{OwnsLock: true})
 	defer l.StopNetwork()
-	l.SetOpenTask("task-1")
+	l.Connect().SetOpenTask("task-1")
 	l.network.mu.Lock()
 	got := l.network.openTask
 	l.network.mu.Unlock()

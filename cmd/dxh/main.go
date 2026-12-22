@@ -451,7 +451,7 @@ func runTUI(args []string) error {
 	}
 	// The peer listener and the phone link come back as they were (only for the confirmed owner).
 	phoneResumed := h.StartNetwork()
-	model = tui.NewModel(h.Backend())
+	model = tui.NewModel(h.Connect())
 	if opts.scopeDir != "" {
 		model.SetScopeDir(opts.scopeDir)
 	}

@@ -65,21 +65,56 @@ func (m *Manager) SetSubagentGCHours(hours int) error {
 	return nil
 }
 
-// SetOpenTask records the session the TUI has open; the sweep never archives it.
-func (m *Manager) SetOpenTask(taskID string) {
+// SetOpenTask records the session the one window in this process has open; the sweep never
+// archives it. With several windows use SetOpenTaskFor.
+func (m *Manager) SetOpenTask(taskID string) { m.SetOpenTaskFor("", taskID) }
+
+// SetOpenTaskFor records the session window has open ("" when none). The sweep never archives a
+// session any window has open.
+func (m *Manager) SetOpenTaskFor(window, taskID string) {
 	m.mu.Lock()
-	m.openTaskID = taskID
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	if taskID == "" {
+		delete(m.openTasks, window)
+		return
+	}
+	if m.openTasks == nil {
+		m.openTasks = make(map[string]string)
+	}
+	m.openTasks[window] = taskID
+}
+
+func (m *Manager) taskOpenLocked(taskID string) bool {
+	for _, id := range m.openTasks {
+		if id == taskID {
+			return true
+		}
+	}
+	return false
 }
 
 // TakeSubagentGCNotice returns (and clears) how many sub-agents sweeps archived since the
-// last call, and the window they used, for a quiet toast.
+// last call, and the window they used, for a quiet toast. With several windows each uses
+// SubagentGCNoticeSince instead, so every one of them gets the toast.
 func (m *Manager) TakeSubagentGCNotice() (archived, hours int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	archived, hours = m.subagentGCArchived, m.subagentGCNoticeHours
 	m.subagentGCArchived = 0
 	return archived, hours
+}
+
+// SubagentGCNoticeSince returns how many sub-agents sweeps archived since a reader saw total
+// seen, the window they used, and the total to pass next time. Start a reader at
+// SubagentGCNoticeSince(-1)'s total, so it never reports sweeps from before it existed.
+func (m *Manager) SubagentGCNoticeSince(seen int) (archived, hours, total int) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	total = m.subagentGCTotal
+	if seen < 0 || seen >= total {
+		return 0, m.subagentGCNoticeHours, total
+	}
+	return total - seen, m.subagentGCNoticeHours, total
 }
 
 // StartSubagentGC starts the periodic sweep. Only the TUI that owns the database calls it:
@@ -154,6 +189,7 @@ func (m *Manager) SweepIdleSubagents(now time.Time) int {
 	if archived > 0 {
 		m.mu.Lock()
 		m.subagentGCArchived += archived
+		m.subagentGCTotal += archived
 		m.subagentGCNoticeHours = hours
 		m.mu.Unlock()
 		m.notify("", "subagent_gc")
@@ -166,7 +202,7 @@ func (m *Manager) SweepIdleSubagents(now time.Time) int {
 // Callers hold m.mu (read or write).
 func (m *Manager) subagentCollectableLocked(mt *managedTask, now time.Time, window time.Duration) bool {
 	id := mt.task.ID
-	if id == m.openTaskID || m.subagentBusyLocked(mt) || m.taskPinnedLocked(mt) {
+	if m.taskOpenLocked(id) || m.subagentBusyLocked(mt) || m.taskPinnedLocked(mt) {
 		return false
 	}
 	if now.Sub(taskLastActivity(mt)) <= window {

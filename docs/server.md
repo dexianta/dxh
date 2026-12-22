@@ -440,17 +440,30 @@ JSON loopback like everything else. Peers are named by their `PeerEntry` name, o
 name since. Peer credentials never reach a window. `localManager()` is gone; the boundary test
 now rejects any `store` or `host` import and any `LocalManager` call in `internal/tui`. The
 window hears about phone-link and peer changes through the update kinds `remote` and `peers`.
-Until the mirror, the window also re-reads `RemoteState` about once a second while the link
-runs or its panel is open, because a dropped `remote` update would otherwise leave it stale.
+**Status (step 2, done):** each window has its own connection, `host.Conn`, made by
+`Local.Connect()`. `Conn` is the `Backend`. The shared groups go straight to the host, and every
+`PerWindow` method is declared on `Conn` itself, so a per-window method added later doesn't
+compile until it has a per-connection answer. Per window now:
+- **Updates.** `manager.Watch` calls each connection without ever dropping. The connection
+  keeps a set of (session, kind) its window hasn't been told about and hands them over as the
+  window reads, so a slow window gets every change, coalesced.
+- **Open session.** The manager keeps one per window (`SetOpenTaskFor`), and the sweep spares
+  all of them.
+- **Sweep notice and peer reloads.** Each connection keeps a cursor that starts at "now", so
+  every window gets each notice and each reload once, and a new window never gets old ones.
+- **Older history.** A hold, not real paging: a window that loaded older turns holds that
+  session, and another window's trim leaves it alone until the holder trims it or closes.
+  Real per-window pages wait for step 4's choice between a read cache and the full mirror.
+- **Peer views.** They moved into `PerWindow`. A view belongs to the connection that opened it,
+  other connections see it as closed, and it closes with its connection.
+- **Phone default session.** Still the last `SetOpenTask` from any window. It should follow
+  the focused window, which needs the same focus signal as the bell rule (§6, step 6).
 
-Step 1 adds three single-valued things to the per-window list for step 2:
-- **`TakeReloadRequest`:** the first window to ask takes it, so the others never reload. It is
-  also polled on every tick, which would be a round trip per tick on a socket. It should become
-  a pushed event that every window gets.
-- **Peer view ids:** they belong to the host, with no owner. A window that vanishes leaks its
-  stream. Views should belong to the connection and close with it.
-- **The phone's default session:** the last `SetOpenTask` from any window wins. It should
-  follow the focused window, the same way the bell does (§6).
+Four two-window tests (`internal/tui/multi_window_test.go`: a model pick, a cancel from the
+other window, a permission answered in the other window, older turns surviving the other
+window's trim) fail on step 1's code and pass now, directly and through the JSON loopback.
+`TakeReloadRequest` is still polled on every tick; on a socket that should become a pushed
+event.
 
 Those come with the mirror (step B). A second test fails if `internal/tui` imports
 `manager`, `store`, `adapter`, `peer` or `remote` directly, or uses `discover` for anything but

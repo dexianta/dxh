@@ -606,11 +606,10 @@ type Model struct {
 	selfExeVersion  func(path string) string
 
 	// Remote phone control (/remote), as the session owner last reported it
-	remoteRunning   bool
-	remoteStatus    remote.AgentStatus
-	relayPeers      []remote.RelayPeerInfo
-	remotePollTicks int
-	remoteHideQR    bool
+	remoteRunning bool
+	remoteStatus  remote.AgentStatus
+	relayPeers    []remote.RelayPeerInfo
+	remoteHideQR  bool
 }
 
 func (m *Model) currentNow() time.Time {
@@ -986,7 +985,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.maybeCheckHarnesses(m.now); cmd != nil {
 			return m, tea.Batch(tickCmd(), cmd)
 		}
-		m.pollRemote()
 		if m.mode == modeChat {
 			m.tipTicks++
 			if m.tipTicks >= tipRotateTicks {

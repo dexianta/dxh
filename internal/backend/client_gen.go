@@ -91,6 +91,11 @@ var paramNames = map[string][]string{
 	"TrimTimelineWindow":             {"taskID"},
 	"HasOlderHistory":                {"taskID"},
 	"TakeSubagentGCNotice":           {},
+	"TakeReloadRequest":              {},
+	"PeerViewOpen":                   {"peerName", "taskID"},
+	"PeerViewNext":                   {"viewID"},
+	"PeerViewSend":                   {"viewID", "act"},
+	"PeerViewClose":                  {"viewID"},
 	"DiscoverProvider":               {"h", "opts"},
 	"OwnsJournal":                    {},
 	"SetResumeAfterRestart":          {"on"},
@@ -118,11 +123,6 @@ var paramNames = map[string][]string{
 	"PeerFork":                       {"target", "req", "destMode", "destPath"},
 	"PeerPull":                       {"peerName", "remoteTaskID", "localRepoDir"},
 	"PeerUpdate":                     {"peerName", "req"},
-	"PeerViewOpen":                   {"peerName", "taskID"},
-	"PeerViewNext":                   {"viewID"},
-	"PeerViewSend":                   {"viewID", "act"},
-	"PeerViewClose":                  {"viewID"},
-	"TakeReloadRequest":              {},
 }
 
 func (c *Client) Snapshot(taskID string) (manager.TaskSnapshot, bool) {
@@ -639,6 +639,39 @@ func (c *Client) TakeSubagentGCNotice() (int, int) {
 	return r0, r1
 }
 
+func (c *Client) TakeReloadRequest() (ReloadRequest, bool) {
+	var r0 ReloadRequest
+	var r1 bool
+	if err := c.call(context.Background(), "TakeReloadRequest", nil, &r0, &r1); err != nil {
+		c.report("TakeReloadRequest", err)
+	}
+	return r0, r1
+}
+
+func (c *Client) PeerViewOpen(peerName string, taskID string) (string, error) {
+	var r0 string
+	err := c.call(context.Background(), "PeerViewOpen", []any{peerName, taskID}, &r0)
+	return r0, err
+}
+
+func (c *Client) PeerViewNext(ctx context.Context, viewID string) (peer.StreamEnvelope, bool, error) {
+	var r0 peer.StreamEnvelope
+	var r1 bool
+	err := c.call(ctx, "PeerViewNext", []any{viewID}, &r0, &r1)
+	return r0, r1, err
+}
+
+func (c *Client) PeerViewSend(viewID string, act peer.StreamAction) error {
+	err := c.call(context.Background(), "PeerViewSend", []any{viewID, act})
+	return err
+}
+
+func (c *Client) PeerViewClose(viewID string) {
+	if err := c.call(context.Background(), "PeerViewClose", []any{viewID}); err != nil {
+		c.report("PeerViewClose", err)
+	}
+}
+
 func (c *Client) DiscoverProvider(ctx context.Context, h core.Harness, opts discover.Options) ([]discover.Session, error) {
 	var r0 []discover.Session
 	err := c.call(ctx, "DiscoverProvider", []any{h, opts}, &r0)
@@ -818,37 +851,4 @@ func (c *Client) PeerUpdate(peerName string, req peer.UpdatePeerRequest) (peer.U
 	var r0 peer.UpdatePeerResponse
 	err := c.call(context.Background(), "PeerUpdate", []any{peerName, req}, &r0)
 	return r0, err
-}
-
-func (c *Client) PeerViewOpen(peerName string, taskID string) (string, error) {
-	var r0 string
-	err := c.call(context.Background(), "PeerViewOpen", []any{peerName, taskID}, &r0)
-	return r0, err
-}
-
-func (c *Client) PeerViewNext(ctx context.Context, viewID string) (peer.StreamEnvelope, bool, error) {
-	var r0 peer.StreamEnvelope
-	var r1 bool
-	err := c.call(ctx, "PeerViewNext", []any{viewID}, &r0, &r1)
-	return r0, r1, err
-}
-
-func (c *Client) PeerViewSend(viewID string, act peer.StreamAction) error {
-	err := c.call(context.Background(), "PeerViewSend", []any{viewID, act})
-	return err
-}
-
-func (c *Client) PeerViewClose(viewID string) {
-	if err := c.call(context.Background(), "PeerViewClose", []any{viewID}); err != nil {
-		c.report("PeerViewClose", err)
-	}
-}
-
-func (c *Client) TakeReloadRequest() (ReloadRequest, bool) {
-	var r0 ReloadRequest
-	var r1 bool
-	if err := c.call(context.Background(), "TakeReloadRequest", nil, &r0, &r1); err != nil {
-		c.report("TakeReloadRequest", err)
-	}
-	return r0, r1
 }

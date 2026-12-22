@@ -1,9 +1,9 @@
 // Package backend defines what a dxh window needs from whatever owns the sessions.
 //
-// Today that owner is the in-process *manager.Manager, which satisfies Backend directly. With
-// `dxh server` (docs/server.md) a window talks to the server over a socket instead, through a
-// client that implements the same interface. Every method here must therefore make sense across
-// a process boundary: plain data in and out, no shared pointers.
+// Today that owner runs in the window's own process (internal/host), and the window holds a
+// host.Conn. With `dxh server` (docs/server.md) a window talks to the server over a socket
+// instead, through a client that implements the same interface. Every method here must
+// therefore make sense across a process boundary: plain data in and out, no shared pointers.
 //
 // The methods are grouped the way docs/server.md §11.1 classifies them, because each group
 // crosses the wire differently:
@@ -124,21 +124,35 @@ type Commands interface {
 	RefreshUsage(ctx context.Context) map[core.Harness]core.ProviderUsage
 }
 
-// PerWindow holds state the manager keeps as a single value today, so two windows sharing one
-// owner would overwrite each other. With the server each becomes per connection
-// (docs/server.md §11.1).
+// PerWindow is state that belongs to one window: each connection has its own
+// (docs/server.md §11.1), so windows sharing one owner never take it from each other.
 type PerWindow interface {
-	// Updates delivers change notifications for this window.
+	// Updates delivers change notifications for this window. None is dropped: a burst of
+	// changes arrives coalesced, one update per session and kind.
 	Updates() <-chan manager.Update
-	// SetOpenTask records the session this window has open; the sub-agent sweep spares it.
+	// SetOpenTask records the session this window has open; the sub-agent sweep spares the
+	// sessions every window has open.
 	SetOpenTask(taskID string)
-	// LoadOlderHistory, TrimTimelineWindow and HasOlderHistory page this window's view of a
-	// session's timeline.
+	// LoadOlderHistory, TrimTimelineWindow and HasOlderHistory page a session's timeline. Older
+	// turns a window loaded stay until that window trims them itself: another window's trim
+	// leaves the session alone meanwhile.
 	LoadOlderHistory(ctx context.Context, taskID string) (added int, hasMore bool, err error)
 	TrimTimelineWindow(taskID string) bool
 	HasOlderHistory(taskID string) bool
-	// TakeSubagentGCNotice returns and clears the sub-agent sweep notice.
+	// TakeSubagentGCNotice returns how many sub-agents the sweep archived since this window last
+	// asked. Every window gets it.
 	TakeSubagentGCNotice() (archived, hours int)
+	// TakeReloadRequest returns, once per window, a reload a peer asked this host for after
+	// updating it.
+	TakeReloadRequest() (ReloadRequest, bool)
+
+	// A peer view watches one of a peer's sessions live. It belongs to the window that opened
+	// it and closes with it. PeerViewNext blocks until the next frame; closed reports the stream
+	// ended.
+	PeerViewOpen(peerName, taskID string) (viewID string, err error)
+	PeerViewNext(ctx context.Context, viewID string) (frame peer.StreamEnvelope, closed bool, err error)
+	PeerViewSend(viewID string, act peer.StreamAction) error
+	PeerViewClose(viewID string)
 }
 
 // Services are work that still assumes it runs in the window's own process: provider discovery
@@ -184,14 +198,4 @@ type Network interface {
 	PeerFork(target PeerRef, req manager.ForkRequest, destMode, destPath string) (peer.ForkResponse, error)
 	PeerPull(peerName, remoteTaskID, localRepoDir string) (localBranch string, hasChanges bool, err error)
 	PeerUpdate(peerName string, req peer.UpdatePeerRequest) (peer.UpdatePeerResponse, error)
-
-	// A peer view watches one of a peer's sessions live. PeerViewNext blocks until the next
-	// frame; closed reports the stream ended.
-	PeerViewOpen(peerName, taskID string) (viewID string, err error)
-	PeerViewNext(ctx context.Context, viewID string) (frame peer.StreamEnvelope, closed bool, err error)
-	PeerViewSend(viewID string, act peer.StreamAction) error
-	PeerViewClose(viewID string)
-
-	// TakeReloadRequest returns, once, a reload a peer asked this host for after updating it.
-	TakeReloadRequest() (ReloadRequest, bool)
 }

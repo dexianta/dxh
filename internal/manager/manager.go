@@ -295,6 +295,7 @@ type Manager struct {
 	updates           chan Update
 	subMu             sync.RWMutex
 	subs              map[int]chan Update
+	watchers          map[int]func(Update)
 	nextSubID         int
 	stopWatch         chan struct{}
 	stopOnce          sync.Once
@@ -320,10 +321,11 @@ type Manager struct {
 	subagentGCHours       atomic.Int32  // idle hours before a sub-agent is archived; 0 = off
 	subagentGCKick        chan struct{} // sweep now (the window changed)
 	subagentGCOnce        sync.Once
-	subagentGCArchived    int    // archived since the TUI last showed a notice (under mu)
-	subagentGCNoticeHours int    // the window those sweeps used (under mu)
-	openTaskID            string // the session open in the TUI; never swept (under mu)
-	afterSubagentGCPlan   func() // tests: runs between a sweep's plan and its archiving
+	subagentGCArchived    int               // archived since TakeSubagentGCNotice last ran (under mu)
+	subagentGCTotal       int               // archived since start, for SubagentGCNoticeSince (under mu)
+	subagentGCNoticeHours int               // the window those sweeps used (under mu)
+	openTasks             map[string]string // the session each window has open, by window; never swept (under mu)
+	afterSubagentGCPlan   func()            // tests: runs between a sweep's plan and its archiving
 	deliverySeq           atomic.Uint64
 }
 
@@ -976,6 +978,25 @@ func (m *Manager) SubscribeUpdates() (<-chan Update, func()) {
 	return ch, unsub
 }
 
+// Watch calls fn with every update from now on, until stop is called. Unlike SubscribeUpdates
+// nothing is dropped, so fn runs inside notify: it must return at once (record the update and
+// wake a reader) and must never call back into the manager.
+func (m *Manager) Watch(fn func(Update)) (stop func()) {
+	m.subMu.Lock()
+	m.nextSubID++
+	id := m.nextSubID
+	if m.watchers == nil {
+		m.watchers = make(map[int]func(Update))
+	}
+	m.watchers[id] = fn
+	m.subMu.Unlock()
+	return func() {
+		m.subMu.Lock()
+		delete(m.watchers, id)
+		m.subMu.Unlock()
+	}
+}
+
 // Update kinds for state the host keeps beside the manager (internal/host). Only windows act on
 // them; they change no session.
 const (
@@ -999,6 +1020,9 @@ func (m *Manager) notify(taskID, kind string) {
 		case ch <- u:
 		default:
 		}
+	}
+	for _, fn := range m.watchers {
+		fn(u)
 	}
 	m.subMu.RUnlock()
 }

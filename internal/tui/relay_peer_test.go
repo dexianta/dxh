@@ -116,10 +116,9 @@ func TestRelayPeersFlowIntoTUIAutocompleteModalAndPeerList(t *testing.T) {
 	}
 }
 
-// TestRemoteStateHealsADroppedUpdate: phone-link changes reach the window as "remote"/"peers"
-// updates, which can be dropped when the update buffer is full. While the remote panel is open,
-// the window re-reads the state about once a second, so a lost update doesn't leave it stale.
-func TestRemoteStateHealsADroppedUpdate(t *testing.T) {
+// TestPeerChangesReachTheWindow: when the relay reports a new peer, the window hears about it
+// (a "peers" update on its own connection, which is never dropped) and its peer list follows.
+func TestPeerChangesReachTheWindow(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -131,17 +130,20 @@ func TestRemoteStateHealsADroppedUpdate(t *testing.T) {
 	}
 	defer mgr.Close()
 	m := newTestModel(mgr)
-	m.mode = modeRemote
+	w := watchUpdates(m)
+	w.drain()
 
-	// The relay reports a peer; the update about it never reaches the window.
 	testLocal(m).SetRelayPeersForTest([]remote.RelayPeerInfo{{TunnelID: "tun1", PeerID: "p1", Name: "studio"}})
-	if len(m.relayPeers) != 0 {
-		t.Fatal("precondition: the window hasn't heard yet")
+	deadline := time.After(3 * time.Second)
+	for len(m.cachedPeers) == 0 {
+		select {
+		case u := <-w.ch:
+			m.Update(u)
+		case <-deadline:
+			t.Fatal("the window never heard about the new peer")
+		}
 	}
-	for i := 0; i < remotePollEvery; i++ {
-		_, _ = m.Update(tickMsg(time.Now()))
-	}
-	if len(m.relayPeers) != 1 || len(m.cachedPeers) != 1 || m.cachedPeers[0].Name != "studio" {
-		t.Fatalf("the panel should catch up on its own, got peers=%+v cached=%+v", m.relayPeers, m.cachedPeers)
+	if m.cachedPeers[0].Name != "studio" || !m.cachedPeers[0].ViaRelay {
+		t.Fatalf("peer list = %+v", m.cachedPeers)
 	}
 }

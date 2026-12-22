@@ -1,21 +1,30 @@
 package host
 
 import (
+	"sync"
+
 	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/remote"
 )
 
-// Local is the Backend for a window that runs the session owner in its own process: the manager,
-// plus the phone link and peers next to it.
+// Local is the session owner running in this process: the manager, plus the phone link and
+// peers next to it. Windows don't use it directly; each gets its own Conn (Connect).
 type Local struct {
 	*manager.Manager
 	*network
+
+	connMu   sync.Mutex
+	nextConn int
+	holds    map[string]map[*Conn]bool // session -> windows holding its older turns
 }
 
+// The shared groups of backend.Backend; Conn adds the per-window one.
 var (
-	_ backend.Backend    = (*Local)(nil)
-	_ backend.LocalOwner = (*Local)(nil)
+	_ backend.Reads    = (*Local)(nil)
+	_ backend.Commands = (*Local)(nil)
+	_ backend.Services = (*Local)(nil)
+	_ backend.Network  = (*Local)(nil)
 )
 
 // WrapOptions configures Wrap.
@@ -31,16 +40,6 @@ type WrapOptions struct {
 // only what Wrap added.
 func Wrap(mgr *manager.Manager, opts WrapOptions) *Local {
 	return &Local{Manager: mgr, network: newNetwork(mgr, opts.OwnsLock, opts.Update)}
-}
-
-// LocalManager is the in-process manager.
-func (l *Local) LocalManager() *manager.Manager { return l.Manager }
-
-// SetOpenTask records the session the window has open: the sub-agent clean-up never archives it,
-// and the phone opens on it.
-func (l *Local) SetOpenTask(taskID string) {
-	l.Manager.SetOpenTask(taskID)
-	l.network.setOpenTask(taskID)
 }
 
 // Autostart brings back the peer listener and, unless scoped, the phone link, as they were when

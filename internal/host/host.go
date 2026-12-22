@@ -86,8 +86,8 @@ func (h *Host) StartOwnerWork() {
 	h.Mgr.StartSubagentGC()
 }
 
-// Backend is what a window in this process talks to.
-func (h *Host) Backend() *Local { return h.local }
+// Connect opens a connection for a window in this process.
+func (h *Host) Connect() *Conn { return h.local.Connect() }
 
 // StartNetwork brings back the peer listener and the phone link as they were when this
 // database's owner last stopped. It reports whether the phone link came back.

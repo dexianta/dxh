@@ -30,10 +30,11 @@ func stripANSI(s string) string {
 }
 
 type stubAdapter struct {
-	h      core.Harness
-	events chan core.Event
-	onSend func(*stubAdapter, string)
-	onResp func(*stubAdapter, core.InputDecision)
+	h        core.Harness
+	events   chan core.Event
+	onSend   func(*stubAdapter, string)
+	onResp   func(*stubAdapter, core.InputDecision)
+	onCancel func(*stubAdapter)
 }
 
 func (s *stubAdapter) Harness() core.Harness     { return s.h }
@@ -42,7 +43,12 @@ func (s *stubAdapter) Start(context.Context, adapter.StartOptions) (string, erro
 	return "sess-" + string(s.h), nil
 }
 func (s *stubAdapter) Resume(context.Context, string, adapter.StartOptions) error { return nil }
-func (s *stubAdapter) Cancel(context.Context) error                               { return nil }
+func (s *stubAdapter) Cancel(context.Context) error {
+	if s.onCancel != nil {
+		go s.onCancel(s)
+	}
+	return nil
+}
 func (s *stubAdapter) Respond(_ context.Context, d core.InputDecision) error {
 	if s.onResp != nil {
 		go s.onResp(s, d)
@@ -1736,7 +1742,7 @@ func TestGitStatusUnreadFloatCopyAndFind(t *testing.T) {
 		t.Fatalf("manager.New 2: %v", err)
 	}
 	defer mgr2.Close()
-	m.mgr = host.Wrap(mgr2, host.WrapOptions{})
+	m.mgr = host.Wrap(mgr2, host.WrapOptions{}).Connect()
 	m.openFindDrawer("alpha")
 	if m.mode != modeFind || m.findTotalMatches != 2 {
 		t.Fatalf("expected modeFind with 2 matches for 'alpha', got mode=%v matches=%d", m.mode, m.findTotalMatches)

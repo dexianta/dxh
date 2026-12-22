@@ -43,21 +43,6 @@ func (m *Model) refreshRemote() {
 	m.applyRemoteState(m.mgr.RemoteState())
 }
 
-// remotePollEvery is how often (in ticks, about a second) the window re-reads the phone link's
-// state while it runs or its panel is open. Changes also arrive as "remote" updates; this heals a
-// dropped one, which would otherwise leave the panel and badge stale.
-const remotePollEvery = 8
-
-func (m *Model) pollRemote() {
-	if m.mgr == nil || (!m.remoteRunning && m.mode != modeRemote) {
-		return
-	}
-	if m.remotePollTicks++; m.remotePollTicks >= remotePollEvery {
-		m.remotePollTicks = 0
-		m.refreshRemote()
-	}
-}
-
 // relayPeersKey identifies a relay roster, to tell whether it changed.
 func relayPeersKey(peers []remote.RelayPeerInfo) string {
 	var b strings.Builder

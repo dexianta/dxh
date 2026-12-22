@@ -23,7 +23,7 @@ func newTestModelWith(mgr *manager.Manager, opts host.WrapOptions) *Model {
 		return NewModel(nil)
 	}
 	l := host.Wrap(mgr, opts)
-	m := NewModel(l)
+	m := NewModel(l.Connect())
 	testHosts.Store(m, l)
 	return m
 }
@@ -44,3 +44,6 @@ func (m *Model) testManager() *manager.Manager {
 	}
 	return nil
 }
+
+// windowOn opens another window on l, as a second `dxh` attached to the same server.
+func windowOn(l *host.Local) *Model { return NewModel(l.Connect()) }
