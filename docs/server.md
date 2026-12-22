@@ -356,6 +356,11 @@ did when each window ran its own harnesses: that window's `PATH`, API keys and p
 - The harness binary is looked up along that environment's `PATH` first, so a `claude` from
   nvm or a virtualenv is found. The server's own variables for the session (`DXH_TASK_ID`, the
   bridge socket and token) go on top, and `PWD` names the session's folder.
+- It applies at the session's next launch: a harness already running keeps what it started
+  with.
+- What dxh itself reads from the environment stays the server's: discovery, usage and model
+  lists, git, `DXH_REMOTE_URL` and the like. `dxh server restart` picks up a change. Native
+  resume (Ctrl+O) and the "not installed" check run in the window, with the window's own.
 - With nothing recorded, the harness gets the server's environment, which is that of the window
   that started the server. That covers a window in the server's own process, and sessions
   resumed automatically after a server restart, until a window drives them again.
