@@ -864,10 +864,13 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 		Summary:          e.Summary,
 	}
 	if cached, ok := m.peekCache[e.SessionKey]; ok {
-		if cached.Model != "" {
+		// A session dxh runs has its model on the server, which any window may change: that
+		// wins over what the cache read. The cache fills in only what the entry lacks there.
+		managed := e.TaskID != ""
+		if cached.Model != "" && (!managed || peek.Model == "") {
 			peek.Model = cached.Model
 		}
-		if cached.Effort != "" {
+		if cached.Effort != "" && (!managed || peek.Effort == "") {
 			peek.Effort = cached.Effort
 		}
 		if len(cached.Steps) > 0 {

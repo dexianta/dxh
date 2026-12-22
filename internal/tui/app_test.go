@@ -3283,6 +3283,53 @@ func TestPeekPaneDoesNotShowPreviousTurnAnswerBelowNewPrompt(t *testing.T) {
 	}
 }
 
+// TestPeekPaneShowsTheSessionsCurrentModel: the model changed (in any window) after the Peek pane
+// cached the session shows there at once, not the cached one, for a session dxh runs. A
+// discovered session still takes the cached model.
+func TestPeekPaneShowsTheSessionsCurrentModel(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	m := newTestModel(mgr)
+	now := time.Now()
+	m.peekCache["claude:s1"] = discover.PeekData{Model: "claude-opus-5-5", Effort: "high", UpdatedAt: now}
+	entry := catalogEntry{
+		SessionKey: "claude:s1",
+		TaskID:     "t_1",
+		Harness:    core.HarnessClaude,
+		Title:      "tllm-claude",
+		Cwd:        "/repo/tllm",
+		Status:     core.StateRunning,
+		Working:    true,
+		UpdatedAt:  now,
+		Model:      "claude-fable-5-2",
+		Effort:     "max",
+		LastUser:   "a long job",
+	}
+	plain := stripANSI(strings.Join(m.renderPeekPane(&entry, 72, 24, "✦"), "\n"))
+	if !strings.Contains(plain, "claude-fable-5-2") || strings.Contains(plain, "claude-opus-5-5") {
+		t.Fatalf("expected the session's current model, not the cached one:\n%s", plain)
+	}
+	if !strings.Contains(plain, "max") {
+		t.Fatalf("expected the session's current effort:\n%s", plain)
+	}
+
+	entry.TaskID = ""
+	entry.Model, entry.Effort = "", ""
+	plain = stripANSI(strings.Join(m.renderPeekPane(&entry, 72, 24, "✦"), "\n"))
+	if !strings.Contains(plain, "claude-opus-5-5") {
+		t.Fatalf("expected a discovered session to show the cached model:\n%s", plain)
+	}
+}
+
 func TestLongNoteLeftReviewCard(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {
