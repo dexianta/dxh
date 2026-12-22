@@ -761,7 +761,11 @@ func TestNewerWindowAsksItsServerToLeave(t *testing.T) {
 	if _, w := newer.UpgradeWaiting(); w {
 		t.Fatal("still waiting after reaching the newer server")
 	}
-	waitFor(t, func() bool { w, _ := same.Welcome(); _, cut := same.Reconnecting(); return !cut && w.DxhVersion == "0.3.0" })
+	waitFor(t, func() bool {
+		w, _ := same.Welcome()
+		_, cut := same.Reconnecting()
+		return !cut && w.DxhVersion == "0.3.0"
+	})
 	if n := otherSpawns.Load(); n != 0 {
 		t.Fatalf("the older window started %d servers instead of waiting for the newer one", n)
 	}
@@ -825,5 +829,9 @@ func TestNewerWindowStartsTheServerAnIdleOneLeftFor(t *testing.T) {
 	if took := time.Duration(spawnedAt.Load() - leftAt.Load()); took >= restartGrace {
 		t.Fatalf("the window that asked took %v to start the newer server", took)
 	}
-	waitFor(t, func() bool { w, _ := same.Welcome(); _, cut := same.Reconnecting(); return !cut && w.DxhVersion == "0.3.0" })
+	waitFor(t, func() bool {
+		w, _ := same.Welcome()
+		_, cut := same.Reconnecting()
+		return !cut && w.DxhVersion == "0.3.0"
+	})
 }
