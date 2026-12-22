@@ -273,3 +273,55 @@ func TestImportScopedFromAnOldSchema(t *testing.T) {
 		t.Fatalf("marks came over as %q", a)
 	}
 }
+
+// TestImportScopedBringsBackASessionUsedSinceItsKill: a session killed in the main window, then
+// used in a `dxh .` one, comes back with its paused work (as discovery shows a killed session
+// again once it has news); one killed after its last use there stays killed.
+func TestImportScopedBringsBackASessionUsedSinceItsKill(t *testing.T) {
+	dir := t.TempDir()
+	main, err := Open(filepath.Join(dir, "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer main.Close()
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	mkTask(t, main, "t_used", "", "killed, used since", false, core.HarnessClaude, "N1", "", t0)
+	mkTask(t, main, "t_dead", "", "killed after", false, core.HarnessClaude, "N2", "", t0)
+	kill := func(id string, at time.Time) {
+		if _, err := main.db.Exec(`UPDATE tasks SET archived = 1, updated_at = ? WHERE id = ?`, at.UnixNano(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kill("t_used", t0.Add(time.Hour))
+	kill("t_dead", t0.Add(3*time.Hour))
+
+	scPath := filepath.Join(dir, "scoped.db")
+	sc, err := Open(scPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkTask(t, sc, "t_sc1", "", "", false, core.HarnessClaude, "N1", "", t0.Add(2*time.Hour))
+	mkTask(t, sc, "t_sc2", "", "", false, core.HarnessClaude, "N2", "", t0.Add(2*time.Hour))
+	if err := sc.SetSetting("interrupted_work", `{"t_sc1":{"reason":"reload","turn":true,"auto_resume":true}}`); err != nil {
+		t.Fatal(err)
+	}
+	sc.Close()
+	openCopy(t, scPath)
+
+	got, err := main.ImportScoped(scPath, "proj-1", "files-1", t0.Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Merged != 2 || got.Revived != 1 || got.Paused != 1 {
+		t.Fatalf("import %+v", got)
+	}
+	if n := count(t, main, `SELECT archived FROM tasks WHERE id = 't_used'`); n != 0 {
+		t.Fatal("a session used since its kill stayed killed")
+	}
+	if n := count(t, main, `SELECT archived FROM tasks WHERE id = 't_dead'`); n != 1 {
+		t.Fatal("a session killed after its last use came back")
+	}
+	if w := str(t, main, `SELECT value FROM app_settings WHERE key = 'interrupted_work'`); !strings.Contains(w, "t_used") {
+		t.Fatalf("paused work %s", w)
+	}
+}

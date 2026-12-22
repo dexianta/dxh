@@ -29,6 +29,7 @@ type ScopedImport struct {
 	Meta    int `json:"meta"`    // seen, pinned and archived marks
 	Notes   int `json:"notes"`   // notes and parked discussions, and a note for each other name
 	Paused  int `json:"paused"`  // turns and background work it had paused or lost, to pick back up
+	Revived int `json:"revived"` // sessions killed here but used in the `dxh .` window since, brought back
 }
 
 // scopedMark is what the mark records about a brought-over scoped database.
@@ -139,22 +140,23 @@ func (s *Store) ImportScoped(path, name, sig string, now time.Time) (ScopedImpor
 
 	type scopedTask struct {
 		id, parent, name, harness, handoff string
-		custom                             bool
+		custom, archived                   bool
+		updated                            int64       // unix nanoseconds
 		natives                            [][2]string // harness, native id
 	}
 	var tasks []*scopedTask
-	rows, err := tx.Query(`SELECT id, parent_task_id, name, custom_name, active_harness, pending_handoff FROM sc.tasks ORDER BY created_at`)
+	rows, err := tx.Query(`SELECT id, parent_task_id, name, custom_name, active_harness, pending_handoff, archived, updated_at FROM sc.tasks ORDER BY created_at`)
 	if err != nil {
 		return out, err
 	}
 	for rows.Next() {
 		t := &scopedTask{}
-		var custom int
-		if err := rows.Scan(&t.id, &t.parent, &t.name, &custom, &t.harness, &t.handoff); err != nil {
+		var custom, archived int
+		if err := rows.Scan(&t.id, &t.parent, &t.name, &custom, &t.harness, &t.handoff, &archived, &t.updated); err != nil {
 			rows.Close()
 			return out, err
 		}
-		t.custom = custom != 0
+		t.custom, t.archived = custom != 0, archived != 0
 		tasks = append(tasks, t)
 	}
 	rows.Close()
@@ -202,6 +204,16 @@ func (s *Store) ImportScoped(path, name, sig string, now time.Time) (ScopedImpor
 		case match != "":
 			mapped[t.id] = match
 			out.Merged++
+			// Killed here, then used in the `dxh .` window: as discovery shows a killed session
+			// again once it has news, it comes back, or its paused work, notes and sub-agents
+			// would land on a session nothing shows. Killed after, it stays killed.
+			if !t.archived {
+				res, err := tx.Exec(`UPDATE main.tasks SET archived = 0 WHERE id = ? AND archived = 1 AND updated_at < ?`, match, t.updated)
+				if err != nil {
+					return out, err
+				}
+				out.Revived += affected(res)
+			}
 			var here string
 			var hereCustom int
 			var cwd, harness, native string

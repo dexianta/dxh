@@ -111,8 +111,12 @@ func importScopedDBs(dbPath string, owns bool, logf func(string, ...any)) []scop
 			logf("backed up %s to %s before bringing over `dxh .` databases", shortHomeDir(dbPath), shortHomeDir(backup))
 		}
 		imported++
-		logf("brought over %s: %d sessions already here, %d new, %d empty ones left out, %d notes, %d paused to pick back up",
-			name, res.Merged, res.Added, res.Skipped, res.Notes, res.Paused)
+		revived := ""
+		if res.Revived > 0 {
+			revived = fmt.Sprintf(" (%s killed here but used there since, brought back)", countNoun(res.Revived, "session"))
+		}
+		logf("brought over %s: %d sessions already here%s, %d new, %d empty ones left out, %d notes, %d paused to pick back up",
+			name, res.Merged, revived, res.Added, res.Skipped, res.Notes, res.Paused)
 	}
 	return busy
 }
