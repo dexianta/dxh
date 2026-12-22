@@ -10,7 +10,7 @@ import (
 // from one showing and one Enter to the next (variety.go). These hold their invariants at every
 // variety seed, at the sizes the replay and the TUI use.
 
-var ambientScenes = []Scene{SceneAurora, SceneShore, ScenePond, SceneEmbers, SceneIcefish, SceneSnow, SceneFireflies, SceneVending, SceneTrain, SceneSteam}
+var ambientScenes = []Scene{SceneAurora, SceneRain, SceneShore, ScenePond, SceneEmbers, SceneIcefish, SceneSnow, SceneFireflies, SceneVending, SceneTrain, SceneSteam}
 
 var ambientSizes = [][2]int{{184, 44}, {120, 40}, {72, 30}, {180, 56}}
 
@@ -139,7 +139,7 @@ func TestAmbientPaceAtEverySeed(t *testing.T) {
 // points of the chat (eventPos) comes out differently; at seed 0 only the bolt did.
 func TestAmbientEntersVary(t *testing.T) {
 	draws := map[Scene]func(*dotCanvas, spaceAnchor, ambientState){
-		SceneAurora: drawAuroraField,
+		SceneAurora: drawAuroraField, SceneRain: drawRainField,
 		SceneSnow:   drawSnowField, SceneFireflies: drawFirefliesField,
 		SceneShore: drawShoreField, ScenePond: drawPondField, SceneEmbers: drawEmbersField,
 		SceneIcefish: drawIcefishField, SceneVending: drawVendingField, SceneTrain: drawTrainField, SceneSteam: drawSteamField,
@@ -154,7 +154,7 @@ func TestAmbientEntersVary(t *testing.T) {
 				seen[string(c.ink)] = true
 			}
 			switch {
-			case seed == 0 && sc != SceneShore && sc != ScenePond && sc != SceneEmbers && len(seen) != 1: // their Enter strikes its own spot
+			case seed == 0 && sc != SceneRain && sc != SceneShore && sc != ScenePond && sc != SceneEmbers && len(seen) != 1: // their Enter strikes its own spot
 				t.Errorf("%s: the classic Enter should be the same wherever it fires, got %d", sc, len(seen))
 			case seed != 0 && len(seen) < 3:
 				t.Errorf("%s seed %#x: 6 Enters drew only %d different flourishes", sc, seed, len(seen))
@@ -227,7 +227,7 @@ func TestAmbientEnterLandsBesideTheProse(t *testing.T) {
 // however each Enter throws them (the gust and the whirlpool move what's there instead).
 func TestAmbientEnterOnlyAddsLight(t *testing.T) {
 	draws := map[Scene]func(*dotCanvas, spaceAnchor, ambientState){
-		SceneShore: drawShoreField, ScenePond: drawPondField, SceneEmbers: drawEmbersField, SceneAurora: drawAuroraField, SceneFireflies: drawFirefliesField,
+		SceneRain: drawRainField, SceneShore: drawShoreField, ScenePond: drawPondField, SceneEmbers: drawEmbersField, SceneAurora: drawAuroraField, SceneFireflies: drawFirefliesField,
 		SceneIcefish: drawIcefishField,
 	}
 	an := spaceAnchor{cx: 150, cy: 76, r: 84, top: 8, bottom: 144, chatTop: 8, chatBottom: 144}
@@ -305,6 +305,7 @@ func TestAmbientTypingNotesMatchTheReadoutAtEverySeed(t *testing.T) {
 		note  string
 		shows func(readout string) bool
 	}{
+		{SceneRain, rainDownpourNote, func(r string) bool { return r == "downpour" }},
 		{SceneSnow, snowBlizzardNote, func(r string) bool { return strings.HasPrefix(r, "blizzard") }},
 		{SceneAurora, auroraStormNote, func(r string) bool { return r >= "kp 5" }},
 	}

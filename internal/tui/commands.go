@@ -235,6 +235,7 @@ var slashCommands = []slashCommand{
 			{Value: "pond", Desc: "Rain on a still pond at night — rings spread; Enter: a carp rises"},
 			{Value: "shore", Desc: "A night shore — typing raises the surf, Enter lights the breakers blue"},
 			{Value: "aurora", Desc: "Northern lights rippling across the sky"},
+			{Value: "rain", Desc: "A rainstorm — type harder for a downpour, Enter for lightning"},
 			{Value: "fireflies", Desc: "Soft lights wandering and blinking; typing stirs them up"},
 			{Value: "snow", Desc: "Snowfall that piles up — type fast for a blizzard"},
 			{Value: "vending", Desc: "A red vending machine at night — rain, snow or cherry blossom, by the day; Enter buys a drink"},

@@ -30,6 +30,30 @@ func triviaAurora(mo *Motion, st ambientState) (event string, standing []string)
 }
 
 const (
+	rainLightningNote = "Lightning heats the air to about 30,000 °C, so it bursts outwards: thunder. The flash arrives at once, the sound about 3 seconds per km later."
+	rainDownpourNote  = "Downpour: the biggest raindrops, about 5 mm across, fall at around 9 m/s, 32 km/h. Bigger ones tend to break apart as they fall."
+)
+
+var rainNotes = []string{
+	"Raindrops aren't teardrop-shaped. Small ones are round; bigger ones are flattened by the air rushing past into the shape of a hamburger bun.",
+	"Drizzle drops are under half a millimetre across and drift down at about 2 m/s or less. Type faster and the drizzle turns to a downpour.",
+	"Rain slants when the wind carries the drops sideways as they fall. Here it leans further as the rain gets heavier, the way a squall's wind picks up.",
+	"A drop landing in a puddle throws up a crown of tiny droplets, then a jet rebounds from the centre, all too fast for the eye to follow.",
+}
+
+func triviaRain(mo *Motion, st ambientState) (event string, standing []string) {
+	switch {
+	// The bolt itself lasts only the first 7 ticks (drawRainField), too brief to read; the
+	// note stays for the whole micro-event, and is worded for it: the flash, then thunder.
+	case st.event > 0:
+		return rainLightningNote, rainNotes
+	case st.energy() >= 0.8: // the readout's "downpour"
+		return rainDownpourNote, rainNotes
+	}
+	return "", rainNotes
+}
+
+const (
 	snowGustNote     = "A gust whirls the snow into an eddy. Wind curling behind trees, walls and ridges slows down and drops its snow, which is how drifts build up."
 	snowBlizzardNote = "A blizzard is about wind, not snowfall: US forecasters need 35 mph (56 km/h) winds and snow cutting visibility to 400 m, for three hours."
 )

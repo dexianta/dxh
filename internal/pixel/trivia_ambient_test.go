@@ -5,6 +5,7 @@ import "testing"
 // ambientTrivia is each ambient scene's notes function.
 var ambientTrivia = map[Scene]func(*Motion, ambientState) (string, []string){
 	SceneAurora:    triviaAurora,
+	SceneRain:      triviaRain,
 	SceneShore:     triviaShore,
 	ScenePond:      triviaPond,
 	SceneEmbers:    triviaEmbers,
@@ -49,6 +50,7 @@ func TestAmbientTriviaExplainsEnter(t *testing.T) {
 		note  string
 	}{
 		{SceneAurora, auroraSubstormNote},
+		{SceneRain, rainLightningNote},
 		{SceneShore, shoreGlowNote},
 		{ScenePond, pondCarpNote},
 		{SceneEmbers, embersLogNote},
@@ -90,6 +92,7 @@ func TestAmbientTriviaExplainsTyping(t *testing.T) {
 		note  string
 	}{
 		{SceneAurora, auroraStormNote},
+		{SceneRain, rainDownpourNote},
 		{SceneEmbers, embersRoaringNote},
 		{SceneIcefish, icefishSquallNote},
 		{SceneSnow, snowBlizzardNote},

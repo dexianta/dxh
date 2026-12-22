@@ -200,6 +200,8 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawShoreField(c, an, st)
 	case SceneAurora:
 		drawAuroraField(c, an, st)
+	case SceneRain:
+		drawRainField(c, an, st)
 	case SceneFireflies:
 		drawFirefliesField(c, an, st)
 	case SceneSnow:
@@ -253,6 +255,17 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 		return shoreReadout(st.typedEnergy())
 	case SceneAurora:
 		return fmt.Sprintf("kp %d", 1+int(e*8))
+	case SceneRain:
+		switch {
+		case e < 0.15:
+			return "drizzle"
+		case e < 0.45:
+			return "rain"
+		case e < 0.8:
+			return "heavy rain"
+		default:
+			return "downpour"
+		}
 	case SceneFireflies:
 		if !moving {
 			return "dusk"

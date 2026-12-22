@@ -215,48 +215,237 @@ func (fw fireflyWave) flash(x, y, sync, phase float64) float64 {
 func drawFirefliesField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	w := float64(c.w)
 	top, bottom := an.chatTop, math.Min(an.chatBottom, float64(c.h))
-	tau := st.drift*3 + st.pos*0.9
-	e := st.energy()
+	if w <= 0 || bottom <= top {
+		return
+	}
+	// Smooth flight clock: gently quickens as you type without ever rubber-banding or
+	// teleporting fireflies when velocity rises or decays.
+	tau := st.drift*2.4 + st.typedPos*0.30
+	e := st.typedEnergyEased()
 	sync := 0.0
 	var wave fireflyWave
 	if st.event > 0 {
 		sync = math.Sin(st.eventPhase() * math.Pi)
 		wave = fireflyWaveFor(st, an, w, top, bottom)
 	}
-	// Each showing has its own swarm: where each firefly hovers, how it wanders, how far.
+	// Each showing has its own swarm: where each firefly hovers, its curved flight path, and blink cadence.
 	rates, xs, ys, xWander, yWander, blinks := st.mix(961), st.mix(962), st.mix(964), st.mix(963), st.mix(965), st.mix(966)
 	roam := 1 + float64(0.25*st.vary(971, 0))
-	n := int(math.Min(200, math.Max(36, w*(bottom-top)/480)))
+	topDot, botDot := int(math.Ceil(top)), int(math.Floor(bottom))
+	n := int(math.Min(200, math.Max(36, w*(bottom-top)/460)))
+
+	setHalo := func(px, py int, ink uint8) {
+		if py < topDot || py >= botDot || px < 0 || px >= c.w {
+			return
+		}
+		c.set(px, py, ink)
+	}
+
 	for i := 0; i < n; i++ {
 		rate := 0.6 + 0.8*hash01(i, rates)
-		wander := 22 + 30*e
-		wander *= roam
-		x := hash01(i, xs)*w + wander*(noise1(tau*0.012*rate+float64(i)*7.3, xWander)-0.5)*2
-		y := top + hash01(i, ys)*(bottom-top) + wander*0.5*(noise1(tau*0.012*rate+float64(i)*3.1, yWander)-0.5)*2
+		depthZ := hash01(i+19, rates) // 0 = distant faint firefly, 1 = close warm firefly
+		// Smooth two-harmonic lazy curving flight (bounded args for long-running clocks).
+		ax1 := (10 + 14*hash01(i, xWander)) * roam * (0.65 + 0.45*depthZ)
+		ax2 := (4 + 7*hash01(i+13, xWander)) * roam
+		ay1 := (4.5 + 6.5*hash01(i, yWander)) * roam * (0.65 + 0.45*depthZ)
+		ay2 := (2.0 + 3.5*hash01(i+29, yWander)) * roam
+
+		fx1 := 0.055 + 0.045*hash01(i+7, xWander)
+		fx2 := 0.13 + 0.08*hash01(i+23, xWander)
+		fy1 := 0.048 + 0.042*hash01(i+11, yWander)
+		fy2 := 0.11 + 0.07*hash01(i+31, yWander)
+
+		px1 := hash01(i+3, xs) * 2 * math.Pi
+		px2 := hash01(i+5, xWander) * 2 * math.Pi
+		py1 := hash01(i+9, ys) * 2 * math.Pi
+		py2 := hash01(i+17, yWander) * 2 * math.Pi
+
+		dx := ax1*math.Sin(math.Mod(tau*fx1*rate+px1, 2*math.Pi)) + ax2*math.Sin(math.Mod(tau*fx2*rate+px2, 2*math.Pi))
+		dy := ay1*math.Sin(math.Mod(tau*fy1*rate+py1, 2*math.Pi)) + ay2*math.Sin(math.Mod(tau*fy2*rate+py2, 2*math.Pi))
+
+		x := wrapModF(hash01(i, xs)*w+dx, w)
+		// Keep vertical base well inside the chat band so loops glide naturally without clipping off.
+		margin := math.Min(10, (bottom-top)*0.15)
+		y := top + margin + hash01(i, ys)*math.Max(1, bottom-top-2*margin) + dy
 		if y < top || y >= bottom {
 			continue
 		}
-		glow := math.Pow(math.Max(0, math.Sin(tau*0.05*rate+hash01(i, blinks)*2*math.Pi)), 3)
+
+		// Natural bioluminescent pulse: quiet rest, quick warm ignition, lingering golden fade.
+		cycle := wrapModF(tau*0.042*rate+hash01(i, blinks), 1.0)
+		var glow float64
+		switch {
+		case cycle < 0.14:
+			glow = smoothstep(0, 0.14, cycle)
+		case cycle < 0.54:
+			u := (cycle - 0.14) / 0.40
+			glow = math.Exp(-3.6 * u)
+		default:
+			glow = 0
+		}
+		// Active typing gently stirs more fireflies awake into a warm shimmer.
+		if e > 0.05 {
+			shimmer := 0.5 + 0.5*math.Sin(math.Mod(tau*0.18*rate+px2, 2*math.Pi))
+			glow = math.Max(glow, e*0.42*shimmer)
+		}
 		glow = math.Max(glow, wave.flash(x, y, sync, st.eventPhase()))
+
 		gx, gy := roundInt(x), roundInt(y)
 		if glow < 0.15 {
 			c.use(matFireflyHalo)
-			c.set(gx, gy, inkFar)
+			setHalo(gx, gy, inkFar)
 			continue
 		}
+
+		// Clean, monotonic concentric halo (no screen-space dither strobing as fireflies glide).
 		c.use(matFireflyHalo)
-		r := 1.5 + glow*2.5
-		c.disc(x, y, r, inkMid, func(xx, yy int) bool {
-			if st.seed != 0 && (float64(yy) < top || float64(yy) >= bottom) {
-				return false // a varied swarm's halos stay inside the chat band
+		// Inner 4-neighbor soft bloom (present for every lit firefly >= 0.15).
+		innerInk := inkFar
+		if glow >= 0.42 {
+			innerInk = inkMid
+		}
+		setHalo(gx-1, gy, innerInk)
+		setHalo(gx+1, gy, innerInk)
+		setHalo(gx, gy-1, innerInk)
+		setHalo(gx, gy+1, innerInk)
+
+		if glow >= 0.36 {
+			// Soft diagonal corners.
+			diagInk := inkFar
+			if glow >= 0.72 && depthZ > 0.35 {
+				diagInk = inkMid
 			}
-			d := math.Hypot(float64(xx)-x, float64(yy)-y) / r
-			return dither(xx, yy, glow*0.6*(1-d*0.7))
-		})
+			setHalo(gx-1, gy-1, diagInk)
+			setHalo(gx+1, gy-1, diagInk)
+			setHalo(gx-1, gy+1, diagInk)
+			setHalo(gx+1, gy+1, diagInk)
+		}
+		if glow >= 0.62 && depthZ > 0.25 {
+			// Wide warm lantern aura on bright flashes.
+			setHalo(gx-2, gy, inkFar)
+			setHalo(gx+2, gy, inkFar)
+			setHalo(gx, gy-2, inkFar)
+			setHalo(gx, gy+2, inkFar)
+		}
+		if glow >= 0.85 && depthZ > 0.55 {
+			setHalo(gx-2, gy-1, inkFar)
+			setHalo(gx+2, gy-1, inkFar)
+			setHalo(gx-2, gy+1, inkFar)
+			setHalo(gx+2, gy+1, inkFar)
+		}
+
 		c.use(matFirefly)
-		c.set(gx, gy, inkLight)
-		if glow > 0.7 {
-			c.set(gx+1, gy, inkLight)
+		coreInk := inkNear
+		if glow >= 0.32 {
+			coreInk = inkLight
+		}
+		setHalo(gx, gy, coreInk)
+		if glow > 0.72 {
+			setHalo(gx+1, gy, inkLight)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------------------
+// /pixel rain — drizzle at rest, a slanting downpour as you type; Enter brings lightning.
+
+func drawRainField(c *dotCanvas, an spaceAnchor, st ambientState) {
+	w := float64(c.w)
+	top, ground := an.chatTop, math.Min(an.chatBottom, float64(c.h))-3
+	fall := st.drift*28 + st.pos*2.4
+	e := st.energy()
+	intensity := 0.07 + 0.93*e
+	lean := 0.22 + 0.25*e
+	if st.seed != 0 {
+		// Each showing has its own wind, a little calmer or gustier, but always within the
+		// classic 0.22 → 0.47 slant, leaning further as the rain grows.
+		calm := 0.22 + float64(0.06*(1+st.vary(925, 0)))
+		lean = calm + float64((0.47-calm)*e)
+	}
+	n := int(math.Min(900, w*(ground-top)/70))
+	// Puddle line.
+	c.use(matRainFar)
+	for x := 0; x < int(w); x += 3 {
+		c.set(x, int(ground)+1, inkFar)
+	}
+	span := ground - top + 12
+	thin, speed, start, across := st.mix(921), st.mix(922), st.mix(923), st.mix(924)
+	for i := 0; i < n; i++ {
+		if hash01(i, thin) > intensity {
+			continue
+		}
+		sp := 0.75 + 0.5*hash01(i, speed)
+		y := top - 10 + wrapModF(hash01(i, start)*span+fall*sp, span)
+		x := wrapModF(hash01(i, across)*w+(y-top)*lean, w)
+		length := 2 + st.vel*2.6*sp
+		near := sp > 1.0
+		if near {
+			c.use(matRain)
+		} else {
+			c.use(matRainFar)
+		}
+		ink := inkMid
+		if !near {
+			ink = inkFar
+		}
+		if y < ground {
+			c.lineF(x-length*lean, y-length, x, y, ink)
+		}
+		// Splash as it lands.
+		if y >= ground-1 && y < ground+3 {
+			c.use(matSplash)
+			gx := roundInt(x)
+			c.set(gx-1, int(ground)-1, inkNear)
+			c.set(gx+1, int(ground)-1, inkNear)
+			if near {
+				c.set(gx-2, int(ground)-2, inkMid)
+				c.set(gx+2, int(ground)-2, inkMid)
+			}
+		}
+	}
+	// Enter: lightning — a jagged bolt and a split-second flash across the sky.
+	if age := st.eventAge(); st.event > 0 && age < 7 {
+		if age < 2 {
+			c.use(matLightning)
+			for y := int(top); y < int(ground); y++ {
+				for x := 0; x < int(w); x++ {
+					if dither(x, y, 0.07) {
+						c.set(x, y, inkFar)
+					}
+				}
+			}
+		}
+		seed := int(st.eventPos)
+		// Each Enter's bolt has its own shape: where it strikes, how jagged and long its
+		// steps, which way it drifts, and how freely it forks (the classic: 14, 4–10, 0.18).
+		ek := st.eventKey()
+		jag := 14 + float64(6*st.vary(936, ek))
+		stride := 1 + float64(0.3*st.vary(937, ek))
+		drift := 1.2 * st.vary(938, ek)
+		forks := 0.18 + float64(0.1*st.vary(939, ek))
+		reach := 24 + float64(10*st.vary(940, ek))
+		x := an.cx + (hash01(seed, st.mix(931))-0.5)*an.r*1.4
+		// A varied bolt keeps to the picture's span (an.cx ± an.r), on the canvas.
+		lo, hi := math.Max(w*0.04, an.cx-an.r), math.Min(w*0.96, an.cx+an.r)
+		if st.seed != 0 {
+			x = clampF(x, lo, hi)
+		}
+		y := top
+		c.use(matLightning)
+		for k := 0; y < ground && k < 60; k++ {
+			nx := x + (hash01(seed+k, st.mix(932))-0.5)*jag
+			ny := y + 4 + hash01(seed+k, st.mix(933))*6
+			fy := ny + 10
+			if st.seed != 0 { // a varied bolt strikes the ground and stops there
+				nx = clampF(nx+drift, lo, hi)
+				ny = math.Min(ground, y+float64(stride*(ny-y)))
+				fy = math.Min(ground, ny+10)
+			}
+			c.lineF(x, y, nx, ny, inkLight)
+			if hash01(seed+k, st.mix(934)) < forks { // forks
+				c.lineF(nx, ny, nx+(hash01(seed+k, st.mix(935))-0.5)*reach, fy, inkNear)
+			}
+			x, y = nx, ny
 		}
 	}
 }

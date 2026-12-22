@@ -19,6 +19,7 @@ const (
 	ScenePond      Scene = "pond"      // rain on a still pond at night, rings spreading; Enter: a carp rises
 	SceneShore     Scene = "shore"     // a night shore; Enter lights the breakers bioluminescent blue
 	SceneAurora    Scene = "aurora"    // northern lights
+	SceneRain      Scene = "rain"      // rainstorm
 	SceneFireflies Scene = "fireflies" // wandering lights
 	SceneSnow      Scene = "snow"      // snowfall
 	SceneVending   Scene = "vending"   // a lit vending machine on a night street, its weather changing by the day; Enter: a bottle drops
@@ -38,6 +39,7 @@ var sceneOrder = []Scene{
 	ScenePond,
 	SceneShore,
 	SceneAurora,
+	SceneRain,
 	SceneFireflies,
 	SceneSnow,
 	SceneVending,
@@ -61,6 +63,8 @@ func Alias(raw string) (Scene, bool) {
 		return SceneShore, true
 	case "aurora", "borealis", "northern", "lights":
 		return SceneAurora, true
+	case "rain", "storm", "rainstorm", "thunder":
+		return SceneRain, true
 	case "fireflies", "firefly", "glow":
 		return SceneFireflies, true
 	case "snow", "blizzard", "winter", "snowfall":
@@ -108,7 +112,7 @@ func Title(s Scene) string {
 	switch s {
 	case SceneHole:
 		return "event horizon"
-	case SceneEmbers, SceneIcefish, ScenePond, SceneShore, SceneAurora, SceneFireflies, SceneSnow, SceneVending, SceneTrain, SceneSteam, SceneAbyss:
+	case SceneEmbers, SceneIcefish, ScenePond, SceneShore, SceneAurora, SceneRain, SceneFireflies, SceneSnow, SceneVending, SceneTrain, SceneSteam, SceneAbyss:
 		return string(s)
 	default:
 		return Title(DefaultScene)
@@ -118,7 +122,7 @@ func Title(s Scene) string {
 // Drifts reports scenes that keep a slow idle motion when you stop typing.
 func Drifts(s Scene) bool {
 	switch s {
-	case SceneHole, SceneEmbers, SceneIcefish, ScenePond, SceneShore, SceneAurora, SceneFireflies, SceneSnow, SceneVending, SceneTrain, SceneSteam, SceneAbyss:
+	case SceneHole, SceneEmbers, SceneIcefish, ScenePond, SceneShore, SceneAurora, SceneRain, SceneFireflies, SceneSnow, SceneVending, SceneTrain, SceneSteam, SceneAbyss:
 		return true
 	}
 	return false
@@ -150,6 +154,8 @@ func Toast(s Scene) string {
 		return "✦ shore · typing raises the surf · Enter lights the breakers blue"
 	case SceneAurora:
 		return "✦ aurora · typing brightens the lights · Enter is a solar flare"
+	case SceneRain:
+		return "✦ rain · type harder for a downpour · Enter brings lightning"
 	case SceneFireflies:
 		return "✦ fireflies · typing stirs them up · Enter makes them pulse together"
 	case SceneSnow:
