@@ -402,7 +402,7 @@ func TestSubagentsMoreRowToggles(t *testing.T) {
 func TestParentMarkedWorkingWhenChildSubagentRunning(t *testing.T) {
 	m := newSearchTestModel(t)
 	stubReady := make(chan *stubAdapter, 4)
-	m.mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+	m.localManager().SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
 		return &stubAdapter{h: h, events: make(chan core.Event, 16), onSend: func(st *stubAdapter, text string) {
 			st.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
 			stubReady <- st

@@ -1,0 +1,158 @@
+// Package backend defines what a dxh window needs from whatever owns the sessions.
+//
+// Today that owner is the in-process *manager.Manager, which satisfies Backend directly. With
+// `dxh server` (docs/server.md) a window talks to the server over a socket instead, through a
+// client that implements the same interface. Every method here must therefore make sense across
+// a process boundary: plain data in and out, no shared pointers.
+//
+// The methods are grouped the way docs/server.md §11.1 classifies them, because each group
+// crosses the wire differently:
+//   - Reads are answered from the window's mirror of server state.
+//   - Commands are requests; the state they change comes back through Updates.
+//   - Per-window state is single-valued today and becomes per connection.
+//   - Services and reload hooks still assume they run in the window's process; they move into
+//     the server in later slices.
+package backend
+
+import (
+	"context"
+	"time"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/manager"
+)
+
+// Backend is everything internal/tui calls on the session owner.
+type Backend interface {
+	Reads
+	Commands
+	PerWindow
+	Services
+}
+
+// Reads return current state. A remote window answers them from its mirror.
+type Reads interface {
+	Snapshot(taskID string) (manager.TaskSnapshot, bool)
+	SnapshotMeta(taskID string) (manager.TaskSnapshot, bool)
+	SnapshotIfTimelineChanged(taskID string, knownTimelineRev uint64) (manager.TaskSnapshot, bool)
+	SortedSnapshots() []manager.TaskSnapshot
+	SessionMeta(key string) core.SessionMeta
+	Counts() (needsInput, running, total int)
+	FindTaskByNameOrID(ref string) (core.Task, bool)
+	BackgroundWork(taskID string) (bgTasks, subagents int)
+	OpenSessions(h core.Harness) int
+
+	Setting(key string) string
+	SettingKeysWithPrefix(prefix string) []string
+	Theme() string
+	BackgroundFirst() bool
+	SubagentGCHours() int
+	RemoteConfig() (serverURL, hostToken string)
+	ProviderPermissions(h core.Harness) core.ProviderPermissions
+	ProviderUsageSnapshot() map[core.Harness]core.ProviderUsage
+
+	ListParked() []core.ParkedItem
+	GetParked(query string) (core.ParkedItem, bool)
+	PinnedFolders() map[string]time.Time
+	ArchivedFolders() map[string]time.Time
+	AllLinkedNativeKeys() map[string]bool
+	IsKilledNative(h core.Harness, sessionID string, updatedAt time.Time) bool
+}
+
+// Commands change state. Their results never carry state the window should cache; the change
+// arrives through Updates like any other, so every window follows one path.
+type Commands interface {
+	// Creating sessions.
+	CreateTask(name string, harness core.Harness, cwd string) (core.Task, error)
+	CreateTaskWithOptions(name string, harness core.Harness, cwd, model, effort string) (core.Task, error)
+	CreateFreshTask(taskID string) (core.Task, error)
+	CreateTaskFromParked(parkedID, name string, harness core.Harness, cwd, model, effort string) (core.Task, error)
+	SpawnSession(req manager.SpawnRequest) (core.Task, error)
+	SpawnParallelInDir(parentTaskID, name string, harness core.Harness, customCwd, model, effort string) (core.Task, error)
+	SpawnSideSubagent(parentTaskID string, harness core.Harness, prompt string, attachments []core.Attachment) (core.Task, error)
+	ForkTask(ctx context.Context, req manager.ForkRequest) (manager.ForkResult, error)
+	ImportSession(ctx context.Context, s discover.Session, customName string) (core.Task, error)
+
+	// Turns.
+	SendPrompt(taskID, text string) error
+	SendPromptWithAttachments(taskID, text string, attachments []core.Attachment) error
+	SendPromptNowWithAttachments(taskID, text string, attachments []core.Attachment) error
+	SendPromptForceWithAttachments(taskID, text string, attachments []core.Attachment) error
+	SendQueuedNow(taskID string) error
+	PopQueuedPrompt(taskID string) (string, []core.Attachment, bool)
+	CancelTurn(taskID string) error
+	RespondInput(taskID string, decision core.InputDecision) error
+	CompactTask(taskID, focus string) error
+	SyncHistory(ctx context.Context, taskID string, force bool) (int, error)
+	SendAgentMessage(ctx context.Context, fromLabel, targetRef, message string, wait bool) (targetTask core.Task, reply string, err error)
+
+	// Session and global settings.
+	SetTaskModelEffort(taskID, model, effort string) error
+	SetPermissionMode(taskID string, mode core.PermissionMode) error
+	TogglePermissionMode(taskID string) (core.PermissionMode, error)
+	SwitchHarness(taskID string, target core.Harness) error
+	SaveSetting(key, value string) error
+	SetTheme(themeID string) error
+	SetBackgroundFirst(on bool) error
+	SetSubagentGCHours(hours int) error
+	SetProviderPermissions(p core.ProviderPermissions) (int, error)
+	SetRemoteConfig(serverURL, hostToken string) error
+
+	// Organising.
+	RenameTask(taskID, newName string) error
+	KillTask(taskID string) error
+	SaveNote(taskID, text string) (core.ParkedItem, error)
+	UpdateNote(id, text string) (core.ParkedItem, error)
+	AddSystemNote(taskID, text string)
+	QuickPark(taskID, topic string) (core.ParkedItem, error)
+	ParkTask(taskID, topic string) error
+	LoadParkedIntoTask(taskID, parkedID string) (core.ParkedItem, error)
+	DeleteParked(id string) error
+	MarkSessionSeen(key string, at time.Time)
+	MarkSessionUnread(key string)
+	DismissSessionQuestion(key string, askedAt time.Time)
+	ToggleSessionPin(key string) bool
+	ToggleFolderPin(cwd string) bool
+	ToggleFolderArchive(cwd string) bool
+
+	// Other.
+	GCWorktrees(ctx context.Context, repoDir string, force bool) (manager.GCResult, error)
+	DetachForNative(taskID string) (core.Harness, string, string, error)
+	RefreshUsage(ctx context.Context) map[core.Harness]core.ProviderUsage
+}
+
+// PerWindow holds state the manager keeps as a single value today, so two windows sharing one
+// owner would overwrite each other. With the server each becomes per connection
+// (docs/server.md §11.1).
+type PerWindow interface {
+	// Updates delivers change notifications for this window.
+	Updates() <-chan manager.Update
+	// SetOpenTask records the session this window has open; the sub-agent sweep spares it.
+	SetOpenTask(taskID string)
+	// LoadOlderHistory, TrimTimelineWindow and HasOlderHistory page this window's view of a
+	// session's timeline.
+	LoadOlderHistory(ctx context.Context, taskID string) (added int, hasMore bool, err error)
+	TrimTimelineWindow(taskID string) bool
+	HasOlderHistory(taskID string) bool
+	// TakeSubagentGCNotice returns and clears the sub-agent sweep notice.
+	TakeSubagentGCNotice() (archived, hours int)
+}
+
+// Services are work that still assumes it runs in the window's own process: provider discovery
+// and the /reload hand-off. Discovery moves into the server; the reload hooks become part of
+// restarting the server (docs/server.md §8.4).
+type Services interface {
+	DiscoverProvider(ctx context.Context, h core.Harness, opts discover.Options) ([]discover.Session, error)
+
+	OwnsJournal() bool
+	SetResumeAfterRestart(on bool)
+	ResumeAfterReload() (resumed, waiting int, err error)
+	PendingAutoResume() int
+	InterruptedWork(taskID string) (manager.InterruptedWork, bool)
+	InterruptedSessions() int
+	ReloadBlockingSessions() int
+	ReloadBlockingSessionNames() []string
+}
+
+var _ Backend = (*manager.Manager)(nil)

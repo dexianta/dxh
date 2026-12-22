@@ -10,9 +10,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
-	"github.com/dexianta/dxh/internal/manager"
 )
 
 type catalogInsightSource struct {
@@ -177,7 +177,7 @@ func catalogTermScore(text string, terms []string) int {
 	return score
 }
 
-func catalogAskSources(ctx context.Context, mgr *manager.Manager, entries []catalogEntry, question string, index catalogAskIndex, scanOpts discover.Options) ([]catalogInsightSource, string, catalogAskIndex) {
+func catalogAskSources(ctx context.Context, mgr backend.Backend, entries []catalogEntry, question string, index catalogAskIndex, scanOpts discover.Options) ([]catalogInsightSource, string, catalogAskIndex) {
 	// Use the same deep discovery scope as Catalog search, independent of the active tab.
 	if time.Since(index.scannedAt) > 30*time.Second {
 		scanCtx, stopScan := context.WithTimeout(ctx, 5*time.Second)
@@ -238,7 +238,7 @@ func addFollowUpSources(sources, previous []catalogInsightSource) []catalogInsig
 	return out
 }
 
-func rankCatalogSources(ctx context.Context, mgr *manager.Manager, entries []catalogEntry, question string) ([]catalogInsightSource, bool) {
+func rankCatalogSources(ctx context.Context, mgr backend.Backend, entries []catalogEntry, question string) ([]catalogInsightSource, bool) {
 	terms := catalogQueryTerms(question)
 	out := make([]catalogInsightSource, 0, len(entries))
 	for _, e := range entries {

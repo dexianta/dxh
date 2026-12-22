@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
@@ -219,7 +221,7 @@ type Model struct {
 	briefRight       int         // …and last column, for the mouse
 	briefSrcRows     map[int]int // its line → the source drawn there
 	connectionPicker connectionPickerState
-	mgr              *manager.Manager
+	mgr              backend.Backend // the session owner: the in-process manager today, the dxh server later
 
 	width  int
 	height int
@@ -630,7 +632,10 @@ func (m *Model) currentNow() time.Time {
 	return time.Now()
 }
 
-func NewModel(mgr *manager.Manager) *Model {
+func NewModel(mgr backend.Backend) *Model {
+	if v := reflect.ValueOf(mgr); mgr != nil && v.Kind() == reflect.Pointer && v.IsNil() {
+		mgr = nil // a typed nil (*manager.Manager)(nil) must still compare equal to nil below
+	}
 	if mgr != nil {
 		if saved := mgr.Theme(); saved != "" {
 			_, _ = ApplyTheme(saved)

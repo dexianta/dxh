@@ -253,7 +253,14 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 			srv.ServeRelayConn(ctx, conn, fromID, fromName)
 		}
 	}
-	agent, err := remote.StartAgent(m.mgr, remote.AgentConfig{
+	local := m.localManager()
+	if local == nil {
+		close(statusCh)
+		close(peersCh)
+		m.setErrorToast("Remote error: the phone link runs in the dxh server, not in this window")
+		return nil
+	}
+	agent, err := remote.StartAgent(local, remote.AgentConfig{
 		ServerURL:       serverURL,
 		HostToken:       hostToken,
 		AllowInsecure:   m.remoteRelayInsecureOK(serverURL),

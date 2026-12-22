@@ -345,8 +345,8 @@ func (m *Model) mergedPeers() []resolvedPeer {
 		})
 	}
 
-	if m.mgr != nil && m.mgr.Store() != nil {
-		if peers, err := m.mgr.Store().ListPeers(); err == nil {
+	if m.localStore() != nil {
+		if peers, err := m.localStore().ListPeers(); err == nil {
 			for _, p := range peers {
 				base := strings.ToLower(stripTerminalControl(p.Name))
 				if base == "" {
@@ -519,8 +519,8 @@ const (
 )
 
 func (m *Model) localPeerIdentity() (peerID, peerName string) {
-	if m.mgr != nil && m.mgr.Store() != nil {
-		st := m.mgr.Store()
+	if m.localStore() != nil {
+		st := m.localStore()
 		if savedID, err := st.GetSetting(settingPeerLocalID); err == nil && strings.TrimSpace(savedID) != "" {
 			peerID = strings.TrimSpace(savedID)
 		} else if genID, err := peer.NewPeerID(); err == nil {
@@ -534,8 +534,8 @@ func (m *Model) localPeerIdentity() (peerID, peerName string) {
 	if peerName == "" {
 		host, _ := os.Hostname()
 		peerName = peer.SanitizePeerName(host)
-		if m.mgr != nil && m.mgr.Store() != nil {
-			_ = m.mgr.Store().SetSetting("peer_name", peerName)
+		if m.localStore() != nil {
+			_ = m.localStore().SetSetting("peer_name", peerName)
 		}
 	}
 	return peerID, peerName
@@ -547,7 +547,7 @@ func (m *Model) localPeerIdentity() (peerID, peerName string) {
 func (m *Model) activePeerHandlerForRelay() *peer.Server {
 	m.peerServerMu.Lock()
 	defer m.peerServerMu.Unlock()
-	if !m.hasExclusiveLock || m.mgr == nil || m.mgr.Store() == nil {
+	if !m.hasExclusiveLock || m.localStore() == nil {
 		return nil
 	}
 	if m.peerServer != nil {
@@ -557,8 +557,8 @@ func (m *Model) activePeerHandlerForRelay() *peer.Server {
 		return m.relayPeerServer
 	}
 	srv, err := peer.NewRelayServer(peer.ServerConfig{
-		Store:    m.mgr.Store(),
-		Manager:  m.mgr,
+		Store:    m.localStore(),
+		Manager:  m.localManager(),
 		OnUpdate: m.handleInboundPeerUpdate,
 	})
 	if err != nil {
@@ -593,8 +593,8 @@ func (m *Model) SetExclusiveLock(confirmed bool) {
 	if toClose != nil {
 		_ = toClose.Close()
 	}
-	if confirmed && !hasServer && m.mgr != nil && m.mgr.Store() != nil {
-		if enabled, err := m.mgr.Store().GetSetting(settingPeerListenEnabled); err == nil && enabled == "1" {
+	if confirmed && !hasServer && m.localStore() != nil {
+		if enabled, err := m.localStore().GetSetting(settingPeerListenEnabled); err == nil && enabled == "1" {
 			_, _ = m.ensurePeerServer("")
 		}
 	}
@@ -614,8 +614,8 @@ func (m *Model) ensurePeerServer(listenAddr string) (*peer.Server, error) {
 	m.peerServerMu.Unlock()
 
 	srv, err := peer.StartServer(peer.ServerConfig{
-		Store:      m.mgr.Store(),
-		Manager:    m.mgr,
+		Store:      m.localStore(),
+		Manager:    m.localManager(),
 		ListenAddr: listenAddr,
 		OnUpdate:   m.handleInboundPeerUpdate,
 	})
@@ -795,7 +795,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.stopPeerServer()
-			_ = m.mgr.Store().SetSetting(settingPeerListenEnabled, "0")
+			_ = m.localStore().SetSetting(settingPeerListenEnabled, "0")
 			m.showPeerCard("listen", []string{styleDim.Render("○ Peer listener stopped (auto-start disabled)")})
 			return m, nil
 		}
@@ -808,7 +808,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 			m.showPeerCardErr("listen", err.Error())
 			return m, nil
 		}
-		_ = m.mgr.Store().SetSetting(settingPeerListenEnabled, "1")
+		_ = m.localStore().SetSetting(settingPeerListenEnabled, "1")
 		m.showPeerCard("listen", []string{
 			styleToolOK.Render("●") + " " + styleText.Render("Peer listener active: ") + styleBold.Render(srv.PeerName()),
 			styleMuted.Render("URL: ") + styleText.Render(srv.AdvertisedBaseURL()),
@@ -822,7 +822,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 			m.showPeerCardErr("share", err.Error())
 			return m, nil
 		}
-		_ = m.mgr.Store().SetSetting(settingPeerListenEnabled, "1")
+		_ = m.localStore().SetSetting(settingPeerListenEnabled, "1")
 		uri, _, err := srv.MintInvite(peer.DefaultInviteTTL)
 		if err != nil {
 			m.showPeerCardErr("share", err.Error())
@@ -920,7 +920,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		if entry, found := m.resolvePeerEntry(name); found {
 			if entry.ViaRelay {
 				// Avoid silently deleting a shadowed direct SQLite row when the user named the live relay peer.
-				if _, err := m.mgr.Store().GetPeerByName(entry.Record.Name); err == nil {
+				if _, err := m.localStore().GetPeerByName(entry.Record.Name); err == nil {
 					m.showPeerCardErr("remove", fmt.Sprintf("@%s is a live relay peer; to delete the saved direct pairing instead, run /peer remove %s-direct", entry.Record.Name, entry.Record.Name))
 					return m, nil
 				}
@@ -931,7 +931,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 				name = entry.StorageName
 			}
 		}
-		ok, err := m.mgr.Store().DeletePeerByName(name)
+		ok, err := m.localStore().DeletePeerByName(name)
 		if err != nil {
 			m.showPeerCardErr("remove", err.Error())
 			return m, nil
@@ -951,7 +951,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) pairPeerCmd(seq int, inv peer.InviteURI) tea.Cmd {
-	st := m.mgr.Store()
+	st := m.localStore()
 	srv := m.peerServer
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1013,7 +1013,7 @@ func (m *Model) pairPeerCmd(seq int, inv peer.InviteURI) tea.Cmd {
 }
 
 func (m *Model) pingPeersCmd(seq int, targetName string) tea.Cmd {
-	st := m.mgr.Store()
+	st := m.localStore()
 	cl := m.peerClient()
 	var targets []store.PeerRecord
 	var notFoundErr error
@@ -1084,9 +1084,12 @@ func (m *Model) remoteForkCmd(peerName, sourceTaskID string, sourceSession *disc
 }
 
 func (m *Model) remoteForkPinnedCmd(p store.PeerRecord, dialer peer.RelayDialFunc, sourceTaskID string, sourceSession *discover.Session, cwd, name string, harness core.Harness, model, effort string, perm core.PermissionMode, carryContext bool, prompt, destMode, destPath string) tea.Cmd {
-	mgr := m.mgr
+	mgr := m.localManager()
 	cl := peer.NewClientWithRelayDialer(dialer)
 	return func() tea.Msg {
+		if mgr == nil {
+			return remoteForkDoneMsg{peerName: p.Name, err: fmt.Errorf("forking to a peer runs in the dxh server, not in this window")}
+		}
 		// Room for the peer's catch-up fetch (up to a minute) plus the upload.
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		defer cancel()
