@@ -3,11 +3,14 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -37,6 +40,9 @@ type scopedMark struct {
 	At    string `json:"at"`
 	Files string `json:"files"` // the scoped database's files as they were (ImportScoped's sig)
 	ScopedImport
+	// Journal lists, per journal setting, the entries seen in the scoped database so far (see
+	// journalEntry), so an import run again doesn't bring back work picked up since.
+	Journal map[string][]string `json:"journal,omitempty"`
 }
 
 // ScopedImported reports whether the scoped database called name has been brought over as its
@@ -121,13 +127,13 @@ func (s *Store) ImportScoped(path, name, sig string, now time.Time) (ScopedImpor
 	defer tx.Rollback()
 
 	var raw string
+	var prev scopedMark
 	switch err := tx.QueryRow(`SELECT value FROM main.app_settings WHERE key = ?`, scopedImportKey+name).Scan(&raw); {
 	case err == sql.ErrNoRows:
 	case err != nil:
 		return out, err
 	default:
-		var m scopedMark
-		if json.Unmarshal([]byte(raw), &m) == nil && m.Files == sig {
+		if json.Unmarshal([]byte(raw), &prev) == nil && prev.Files == sig {
 			return out, nil
 		}
 	}
@@ -328,24 +334,37 @@ func (s *Store) ImportScoped(path, name, sig string, now time.Time) (ScopedImpor
 		out.Notes += n
 	}
 
+	seen := map[string][]string{}
 	for _, key := range journalKeys {
-		n, err := mergeJournal(tx, key, mapped, now)
+		n, all, err := mergeJournal(tx, key, mapped, prev.Journal[key], now)
 		if err != nil {
 			return out, fmt.Errorf("bring over %s: %w", key, err)
 		}
 		out.Paused += n
+		if len(all) > 0 {
+			seen[key] = all
+		}
 	}
 
-	summary, _ := json.Marshal(scopedMark{At: now.UTC().Format(time.RFC3339), Files: sig, ScopedImport: out})
+	summary, _ := json.Marshal(scopedMark{At: now.UTC().Format(time.RFC3339), Files: sig, ScopedImport: out, Journal: seen})
 	if err := setSetting(tx, scopedImportKey+name, string(summary), now); err != nil {
 		return out, err
 	}
 	return out, tx.Commit()
 }
 
+// journalEntry names one entry of a journal setting by its session and contents.
+func journalEntry(id string, rec json.RawMessage) string {
+	sum := sha256.Sum256(append([]byte(id+"\x00"), rec...))
+	return hex.EncodeToString(sum[:8])
+}
+
 // mergeJournal adds sc's entries of the journal setting key, for the sessions that came over or
-// were matched (mapped), to main's under their ids here. An entry main has for a session wins.
-func mergeJournal(tx *sql.Tx, key string, mapped map[string]string, now time.Time) (int, error) {
+// were matched (mapped), to main's under their ids here. An entry main has for a session wins,
+// and one an earlier import saw (seen) is left: main has picked it back up since, and the
+// scoped database, which nothing writes now, still has it. It returns how many it added, and
+// every entry seen so far.
+func mergeJournal(tx *sql.Tx, key string, mapped map[string]string, seen []string, now time.Time) (int, []string, error) {
 	read := func(schema string) (map[string]json.RawMessage, error) {
 		var raw string
 		err := tx.QueryRow(`SELECT value FROM `+schema+`.app_settings WHERE key = ?`, key).Scan(&raw)
@@ -363,14 +382,20 @@ func mergeJournal(tx *sql.Tx, key string, mapped map[string]string, now time.Tim
 	}
 	from, err := read("sc")
 	if err != nil || len(from) == 0 {
-		return 0, err
+		return 0, seen, err
 	}
 	into, err := read("main")
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
+	all := slices.Clone(seen)
 	added := 0
 	for id, rec := range from {
+		entry := journalEntry(id, rec)
+		if slices.Contains(seen, entry) {
+			continue
+		}
+		all = append(all, entry)
 		here, ok := mapped[id]
 		if !ok {
 			continue // a session left behind
@@ -381,14 +406,15 @@ func mergeJournal(tx *sql.Tx, key string, mapped map[string]string, now time.Tim
 		into[here] = rec
 		added++
 	}
+	slices.Sort(all)
 	if added == 0 {
-		return 0, nil
+		return 0, all, nil
 	}
 	b, err := json.Marshal(into)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return added, setSetting(tx, key, string(b), now)
+	return added, all, setSetting(tx, key, string(b), now)
 }
 
 func setSetting(tx *sql.Tx, key, value string, now time.Time) error {

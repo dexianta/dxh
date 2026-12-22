@@ -325,3 +325,51 @@ func TestImportScopedBringsBackASessionUsedSinceItsKill(t *testing.T) {
 		t.Fatalf("paused work %s", w)
 	}
 }
+
+// TestImportScopedAgainLeavesWorkPickedUpSince: paused work comes over once. Picked back up in
+// the main database, it doesn't come back when the scoped files change and the import runs
+// again; work paused there since does come over.
+func TestImportScopedAgainLeavesWorkPickedUpSince(t *testing.T) {
+	dir := t.TempDir()
+	main, err := Open(filepath.Join(dir, "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer main.Close()
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	scPath := filepath.Join(dir, "scoped.db")
+	sc, err := Open(scPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkTask(t, sc, "t_a", "", "", false, core.HarnessClaude, "N1", "", t0)
+	mkTask(t, sc, "t_b", "", "", false, core.HarnessClaude, "N2", "", t0)
+	if err := sc.SetSetting("inflight_work", `{"t_a":{"reason":"crash","at":"2026-12-01T09:00:00Z"}}`); err != nil {
+		t.Fatal(err)
+	}
+	sc.Close()
+	openCopy(t, scPath)
+	if got, err := main.ImportScoped(scPath, "proj-1", "files-1", t0.Add(time.Hour)); err != nil || got.Paused != 1 {
+		t.Fatalf("first import %+v, %v", got, err)
+	}
+	if err := main.SetSetting("inflight_work", `{}`); err != nil { // the server picked it back up
+		t.Fatal(err)
+	}
+
+	sc, err = Open(scPath) // an older dxh writes to it again, pausing other work
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.SetSetting("inflight_work", `{"t_a":{"reason":"crash","at":"2026-12-01T09:00:00Z"},"t_b":{"reason":"crash","at":"2026-12-02T09:00:00Z"}}`); err != nil {
+		t.Fatal(err)
+	}
+	sc.Close()
+	got, err := main.ImportScoped(scPath, "proj-1", "files-2", t0.Add(48*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := str(t, main, `SELECT value FROM app_settings WHERE key = 'inflight_work'`)
+	if got.Paused != 1 || strings.Contains(w, "t_a") || !strings.Contains(w, "t_b") {
+		t.Fatalf("second import %+v left %s", got, w)
+	}
+}
