@@ -67,6 +67,10 @@ func sameDB(a, b string) bool {
 var serverScrubbedEnv = []string{"TMUX", "TMUX_PANE", "DXH_TASK_ID", "DXH_SESSION_NAME", "DXH_TASK_TOKEN", "DXH_BRIDGE_SOCK",
 	tui.EnvReloadTaskID, tui.EnvReloadNote, tui.EnvReloadAltScreen}
 
+// scopedRecheck is how often the server looks whether an older `dxh .` window that held its
+// database at the start has quit.
+const scopedRecheck = 30 * time.Second
+
 // peerReplyGrace is how long a server a peer updated waits before it may restart: time for the
 // answer to reach the peer and the reload to reach its windows.
 const peerReplyGrace = 2 * time.Second
@@ -268,6 +272,11 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		return err
 	}
 	control = newServerControl(h, nil, dbPath, idleAfter, logger.Printf)
+	bringOver := func(name string) {
+		logger.Printf("%s is free now: restarting once idle to bring it over", name)
+		control.whenIdle(leaveRestart, "dxh "+core.Version+" to bring over "+name)
+	}
+	go waiting.watch(scopedRecheck, control.quit, bringOver)
 	srv := backend.NewServer(backend.ServerOptions{
 		DxhVersion: core.Version,
 		Control:    control.handle,
@@ -281,8 +290,7 @@ func runSessionServer(args []string, stderr io.Writer) error {
 			c := h.ConnectRemote(scrubbedEnv(hello.Env))
 			logger.Printf("window attached (dxh %s%s)", hello.DxhVersion, scopeNote(hello.Scope))
 			if name, free := waiting.check(); free {
-				logger.Printf("%s is free now: restarting once idle to bring it over", name)
-				control.whenIdle(leaveRestart, "dxh "+core.Version+" to bring over "+name)
+				bringOver(name)
 			}
 			return c, func() {
 				c.Close()

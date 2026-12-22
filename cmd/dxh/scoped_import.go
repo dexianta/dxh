@@ -195,6 +195,38 @@ func (w *scopedWaiting) check() (string, bool) {
 	return "", false
 }
 
+// watch checks every `every` for one of the databases to be free, and calls free with its name
+// when one is, once: a window attaching checks too, and an older `dxh .` window may quit with
+// none attaching after. It returns then, when quit closes, or at once with nothing to wait for.
+func (w *scopedWaiting) watch(every time.Duration, quit <-chan struct{}, free func(name string)) {
+	w.mu.Lock()
+	idle := len(w.busy) == 0
+	w.mu.Unlock()
+	if idle {
+		return
+	}
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-quit:
+			return
+		case <-tick.C:
+		}
+		name, ok := w.check()
+		if ok {
+			free(name)
+			return
+		}
+		w.mu.Lock()
+		asked := w.asked
+		w.mu.Unlock()
+		if asked {
+			return
+		}
+	}
+}
+
 // lockFree reports whether nobody holds the flock on path, without taking it for longer than
 // the check or writing to the file.
 func lockFree(path string) bool {

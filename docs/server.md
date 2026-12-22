@@ -439,8 +439,9 @@ scoped DB into the main one once (`cmd/dxh/scoped_import.go`, `store.ImportScope
    imported is skipped unless its files changed since (an older dxh, after a rollback, wrote to
    it); then it comes over again, which changes nothing already brought over.
 2. **Still open:** each scoped DB's lock is held for its whole import. One an older dxh still
-   has open is left byte for byte as it is, and the log names that window's pid. When a window
-   later attaches and finds it free, the server restarts once idle and brings it over then.
+   has open is left byte for byte as it is, and the log names that window's pid. Once it is
+   free (a window attaching checks, and the server looks every 30s by itself), the server
+   restarts once idle and brings it over then.
 3. **Safely:** the main DB is first backed up to `<db dir>/backups/` (only when there is
    something to import; if the backup fails, nothing is imported, and if nothing came over the
    backup is removed, so a scoped DB that keeps failing doesn't add one per start). The scoped DB is read

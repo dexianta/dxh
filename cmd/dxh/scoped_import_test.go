@@ -195,6 +195,42 @@ func TestAScopedDBStillOpenWaits(t *testing.T) {
 	}
 }
 
+// TestTheServerNoticesAScopedDBFreedWithNoWindow: an older `dxh .` window quits with no window
+// attaching after; the server's watch notices by itself, once.
+func TestTheServerNoticesAScopedDBFreedWithNoWindow(t *testing.T) {
+	_, scDB := scopedFixture(t)
+	release, sole, _, _ := acquireOwnerLock(scDB, currentTUILockOwner)
+	if !sole {
+		t.Fatal("couldn't take the fixture's lock")
+	}
+	w := &scopedWaiting{busy: []scopedBusy{{name: "tllm-0f94aaf1", db: scDB}}}
+	freed := make(chan string, 2)
+	quit := make(chan struct{})
+	defer close(quit)
+	watched := make(chan struct{})
+	go func() { w.watch(10*time.Millisecond, quit, func(name string) { freed <- name }); close(watched) }()
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case name := <-freed:
+		t.Fatalf("%s free while the older dxh holds it", name)
+	default:
+	}
+	release()
+	select {
+	case name := <-freed:
+		if name != "tllm-0f94aaf1" {
+			t.Fatalf("freed %q", name)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("never noticed the older dxh quit")
+	}
+	<-watched
+	if _, free := w.check(); free {
+		t.Fatal("asked to restart twice")
+	}
+	(&scopedWaiting{}).watch(time.Hour, quit, func(string) { t.Fatal("nothing to wait for") }) // returns at once
+}
+
 // TestScopedImportWaitsWhenTheBackupFails: no backup, no import; the server carries on.
 func TestScopedImportWaitsWhenTheBackupFails(t *testing.T) {
 	dbPath, _ := scopedFixture(t)
