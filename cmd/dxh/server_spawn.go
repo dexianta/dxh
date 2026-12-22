@@ -102,12 +102,38 @@ func (s *serverSpawner) Spawn() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.running = false
-		var ee *exec.ExitError
-		if n == 0 && err != nil && !(errors.As(err, &ee) && ee.ExitCode() == exitServerRunning) {
-			s.failed = fmt.Errorf("the dxh server exited (%v). From %s:\n%s", err, shortHomeDir(logPath), logTail(logPath, 12))
-		}
+		s.failed = spawnFailure(s.dbPath, logPath, n > 0, err)
 	}()
 	return nil
+}
+
+// spawnFailure is why a server a window started won't serve, or nil when the window should
+// just keep dialing: it served before it exited (crashed or killed; the next may be fine), or
+// it lost the database to another server, which the window reaches. Losing it to an older dxh
+// that opens the database itself is a failure: no server answers until that one quits.
+func spawnFailure(dbPath, logPath string, served bool, exit error) error {
+	var ee *exec.ExitError
+	switch {
+	case served || exit == nil:
+		return nil
+	case !(errors.As(exit, &ee) && ee.ExitCode() == exitServerRunning):
+		return fmt.Errorf("the dxh server exited (%v). From %s:\n%s", exit, shortHomeDir(logPath), logTail(logPath, 12))
+	}
+	if o := readTUILockOwner(dbPath + ".lock"); o.PID > 0 && !o.Server && processAlive(o.PID) {
+		return olderDxhHolds(dbPath, o)
+	}
+	return nil
+}
+
+// olderDxhHolds is the error for a database an older dxh (before 0.3.0, a window that opens the
+// database itself) has open, which keeps any server from starting.
+func olderDxhHolds(dbPath string, o tuiLockOwner) error {
+	where := ""
+	if o.TmuxSession != "" {
+		where = " in tmux session " + o.TmuxSession
+	}
+	return fmt.Errorf("an older dxh (pid %d%s) has %s open itself. Quit it, or type /reload in it to switch it to this dxh, then run dxh again",
+		o.PID, where, shortHomeDir(dbPath))
 }
 
 // scrubbedEnv is env without what a server mustn't inherit from the window starting it.

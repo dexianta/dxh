@@ -142,32 +142,47 @@ func main() {
 			fmt.Fprintf(os.Stderr, "update error: %v\n", err)
 			os.Exit(1)
 		}
-	case "_server": // the session server, behind DXH_SERVER=1 until 0.3.0 (session_server.go)
-		if len(os.Args) > 2 && slices.Contains([]string{"status", "stop", "restart"}, os.Args[2]) {
-			if err := runServerControl(os.Args[2], os.Args[3:], os.Stdout, os.Stderr); err != nil {
+	case "server", "_server":
+		// `dxh server` is the session server windows attach to (and the old relay alias, see
+		// server_route.go); `dxh _server` is the same for windows and restarts to run, never
+		// the relay.
+		args := os.Args[2:]
+		route, warn := routeServer(args, os.Getenv)
+		if os.Args[1] == "_server" {
+			if route == routeRelay {
+				route = routeSession
+			}
+			warn = ""
+		}
+		if warn != "" {
+			fmt.Fprintln(os.Stderr, warn)
+		}
+		switch route {
+		case routeControl:
+			if err := runServerControl(args[0], args[1:], os.Stdout, os.Stderr); err != nil {
 				fmt.Fprintf(os.Stderr, "dxh: %v\n", err)
 				os.Exit(1)
 			}
-			return
-		}
-		if err := runSessionServer(os.Args[2:], os.Stderr); err != nil {
-			if errors.Is(err, errServerRunning) {
-				if !slices.Contains(os.Args[2:], "--spawned") { // a spawned one logged it already
-					fmt.Fprintf(os.Stderr, "dxh server error: %v\n", err)
-				}
-				os.Exit(exitServerRunning)
+		case routeRelay:
+			if err := runRelay(args, os.Stdout); err != nil {
+				fmt.Fprintf(os.Stderr, "relay error: %v\n", err)
+				os.Exit(1)
 			}
-			fmt.Fprintf(os.Stderr, "dxh server error: %v\n", err)
-			os.Exit(1)
+		default:
+			if err := runSessionServer(args, os.Stderr); err != nil {
+				if errors.Is(err, errServerRunning) {
+					if !slices.Contains(args, "--spawned") { // a spawned one logged it already
+						fmt.Fprintf(os.Stderr, "dxh server error: %v\n", err)
+					}
+					os.Exit(exitServerRunning)
+				}
+				fmt.Fprintf(os.Stderr, "dxh server error: %v\n", err)
+				os.Exit(1)
+			}
 		}
 	case "relay":
 		if err := runRelay(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "relay error: %v\n", err)
-			os.Exit(1)
-		}
-	case "server":
-		if err := runRelay(os.Args[2:], os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "server error: %v\n", err)
 			os.Exit(1)
 		}
 	case "peer":
@@ -197,8 +212,8 @@ func printUsage() {
 	fmt.Println(`dxh — Dexian Harness (unified prose-first TUI for agy, codex, and claude)
 
 Usage:
-  dxh [--db <path>] [--no-attach]           Launch the interactive TUI (attaches to existing tmux dxh if running)
-  dxh . | <path> | --dir [path]             Standalone folder-scoped TUI (scans only that folder/worktrees, isolated state)
+  dxh [--db <path>]                         Open a dxh window (on the dxh server, which it starts if none runs)
+  dxh . | <path> | --dir [path]             A window showing only that folder and its worktrees
   dxh sessions [--json]                     List live sessions in the running dxh TUI (alias: ps)
   dxh read <session> [--limit N] [--json]   Read recent turns from another dxh session
   dxh send <session> <msg...> [--no-wait]   Send a message to another session (waits by default)
@@ -214,7 +229,7 @@ Usage:
   dxh skill install|show|path               Install or inspect the bundled dxh agent skill
   dxh update [--check] [--version <tag>]    Update dxh from GitHub Releases (with SHA-256 verification)
   dxh relay [--listen :8787] [flags]        Run the self-hostable phone relay (PWA loads from GitHub Pages)
-  dxh server [--listen :8787] [flags]       Same as dxh relay, for now
+  dxh server [status|stop|restart [--now]]  The session server windows attach to (started for you); or control it
   dxh status                                Print live attention summary (for tmux status bar)
   dxh version                               Print the dxh version
 
@@ -405,12 +420,7 @@ func runTUI(args []string) error {
 		}
 	}()
 
-	var wb windowBackend
-	if serverModeEnabled() {
-		wb, err = attachToServer(opts)
-	} else {
-		wb, err = openInProcess(opts, inheritedAltScreen)
-	}
+	wb, err := attachToServer(opts)
 	if errors.Is(err, errAttachedToRunning) {
 		return nil
 	}

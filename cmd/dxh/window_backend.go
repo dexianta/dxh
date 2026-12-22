@@ -15,8 +15,7 @@ import (
 	"github.com/dexianta/dxh/internal/store"
 )
 
-// windowBackend is what a window runs on: a host in its own process (today's default), or a
-// dxh server it attached to (DXH_SERVER=1).
+// windowBackend is what a window runs on: the dxh server it attached to.
 type windowBackend struct {
 	backend backend.Backend
 	// notice is shown once the window is up.

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -20,17 +21,10 @@ import (
 	"github.com/dexianta/dxh/internal/store"
 )
 
-// While `dxh server` is being built (docs/server.md §11), it sits behind DXH_SERVER=1:
-//   - `dxh _server [--db path]` runs the server: it owns the database and every harness
-//     connection, and serves windows on <db dir>/server.sock.
-//   - a window started with DXH_SERVER=1 attaches to that server instead of opening the
-//     database itself. `dxh .` attaches to the same server and filters to the folder.
-//
-// `dxh server` still means the phone relay until 0.3.0 renames it `dxh relay`.
-
-const envServer = "DXH_SERVER"
-
-func serverModeEnabled() bool { return os.Getenv(envServer) == "1" }
+// `dxh server` (docs/server.md) owns the database and every harness connection, and serves
+// dxh windows on <db dir>/server.sock. A window that finds none starts one (server_spawn.go);
+// `dxh .` attaches to the same server and filters to its folder. `dxh _server` is the same
+// server under the name windows and restarts use.
 
 // serverSocketPath is where the server for dbPath listens: next to the database, so a window on
 // a test database (--db) never reaches the real server (§8.1).
@@ -319,6 +313,20 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		h.Mgr.SetResumeAfterRestart(true) // the next server picks the interrupted work back up
 	}
 	exe, exeErr := defaultExecutablePath()
+	if exeErr == nil {
+		// After a rollback or an older --version, the dxh on disk may predate the server and
+		// exit at once: windows would keep starting it. Stop instead; its windows open the
+		// database themselves.
+		if v, err := serverBinaryVersion(exe); err != nil || !canServe(v) {
+			what := "dxh " + v
+			if err != nil {
+				what = fmt.Sprintf("a dxh that didn't say its version (%v)", err)
+			}
+			logger.Printf("the binary on disk is %s, which doesn't run a server: stopping instead of restarting", what)
+			_ = srv.Shutdown(backend.ByeStopped)
+			return nil
+		}
+	}
 	logger.Printf("restarting%s", map[bool]string{true: " now", false: ""}[leaving == leaveRestartNow])
 	_ = srv.Shutdown(backend.ByeRestarting)
 	signal.Stop(sigs)
@@ -335,6 +343,36 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		return fmt.Errorf("restarting %s: %w", exe, err)
 	}
 	return nil
+}
+
+// firstServerVersion is the first dxh release whose binary runs a server.
+const firstServerVersion = "0.3.0"
+
+// canServe reports whether a dxh binary of version v runs a server: this version, or any
+// from firstServerVersion on.
+func canServe(v string) bool {
+	if v == core.Version {
+		return true
+	}
+	c, ok := core.CompareVersions(v, firstServerVersion)
+	return ok && c >= 0
+}
+
+// serverBinaryVersion asks the dxh binary at exe for its version. Tests replace it: the test
+// binary isn't dxh.
+var serverBinaryVersion = func(exe string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, exe, "version").Output()
+	if err != nil {
+		return "", err
+	}
+	v := strings.TrimSpace(string(out))
+	v = strings.TrimPrefix(strings.TrimPrefix(v, "dxh "), "v")
+	if v == "" || strings.ContainsAny(v, " \n") {
+		return "", fmt.Errorf("unexpected version output %q", strings.TrimSpace(string(out)))
+	}
+	return v, nil
 }
 
 // resolveDBPath turns a --db flag into the database path, and reports whether it is a database

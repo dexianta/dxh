@@ -1,0 +1,117 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"regexp"
+	"slices"
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/dexianta/dxh/internal/backend"
+	"github.com/dexianta/dxh/internal/core"
+)
+
+// TestServerRoute: `dxh server` is the session server unless it is clearly asked for the old
+// relay: a relay flag, or only the relay's environment. Bare, it says what changed.
+func TestServerRoute(t *testing.T) {
+	noEnv := func(string) string { return "" }
+	listenEnv := func(k string) string {
+		if k == "DXH_SERVER_LISTEN" {
+			return ":9999"
+		}
+		return ""
+	}
+	for _, c := range []struct {
+		args []string
+		env  func(string) string
+		want serverRoute
+		warn string
+	}{
+		{nil, noEnv, routeSession, bareServerHint},
+		{nil, listenEnv, routeRelay, relayAliasWarning},
+		{[]string{"status"}, listenEnv, routeControl, ""},
+		{[]string{"stop", "--now"}, noEnv, routeControl, ""},
+		{[]string{"restart"}, noEnv, routeControl, ""},
+		{[]string{"--listen", ":8787"}, noEnv, routeRelay, relayAliasWarning},
+		{[]string{"-listen=:8787", "--host-token", "auto"}, noEnv, routeRelay, relayAliasWarning},
+		{[]string{"--workspace-file", "w", "--new-workspace"}, noEnv, routeRelay, relayAliasWarning},
+		{[]string{"--db", "/tmp/x.db"}, listenEnv, routeSession, ""},
+		{[]string{"--idle=0"}, noEnv, routeSession, ""},
+		{[]string{"--spawned", "--ready-fd", "3"}, noEnv, routeSession, ""},
+		{[]string{"--bogus"}, noEnv, routeSession, ""}, // the session server's parser reports it
+	} {
+		got, warn := routeServer(c.args, c.env)
+		if got != c.want || warn != c.warn {
+			t.Errorf("dxh server %q: route %d warning %q, want %d %q", c.args, got, warn, c.want, c.warn)
+		}
+	}
+
+	// relayFlags is exactly what `dxh relay` takes.
+	var out bytes.Buffer
+	if err := runRelay([]string{"-h"}, &out); err == nil {
+		t.Fatal("dxh relay -h didn't stop at the help")
+	}
+	var have []string
+	for _, m := range regexp.MustCompile(`(?m)^\s+-([a-z-]+)`).FindAllStringSubmatch(out.String(), -1) {
+		have = append(have, m[1])
+	}
+	want := slices.Clone(relayFlags)
+	sort.Strings(have)
+	sort.Strings(want)
+	if !slices.Equal(have, want) {
+		t.Fatalf("dxh relay's flags are %q; relayFlags lists %q", have, want)
+	}
+}
+
+func TestCanServe(t *testing.T) {
+	for v, want := range map[string]bool{core.Version: true, "0.3.0": true, "0.3.7": true, "1.0.0": true, "0.2.99": false, "garbage": false} {
+		if got := canServe(v); got != want {
+			t.Errorf("canServe(%q) = %v", v, got)
+		}
+	}
+}
+
+// TestRestartIntoAnOlderDxhStops: when the binary on disk predates the server (a rollback),
+// a restart would exec something that exits at once and windows would keep starting it. The
+// server stops instead, ending its windows as a stop does.
+func TestRestartIntoAnOlderDxhStops(t *testing.T) {
+	oldVersion, oldExec := serverBinaryVersion, execServer
+	serverBinaryVersion = func(string) (string, error) { return "0.2.100", nil }
+	execed := make(chan struct{}, 1)
+	execServer = func(string, []string) error { execed <- struct{}{}; return errors.New("not in a test") }
+	t.Cleanup(func() { serverBinaryVersion, execServer = oldVersion, oldExec })
+
+	sock, _, ret := runTestServer(t)
+	c, _, err := backend.Dial(context.Background(), sock, backend.Hello{DxhVersion: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if _, err := backend.Control(context.Background(), sock, backend.ControlRequest{Command: backend.ControlRestart}, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-ret:
+		if err != nil {
+			t.Fatalf("the server returned %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server never left")
+	}
+	select {
+	case <-execed:
+		t.Fatal("ran the older dxh as a server")
+	default:
+	}
+	select {
+	case <-c.Done():
+		if !errors.Is(c.Err(), backend.ErrServerStopped) {
+			t.Fatalf("the window ended with %v, want the stopped message", c.Err())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the window didn't end")
+	}
+}

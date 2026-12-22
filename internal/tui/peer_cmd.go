@@ -454,7 +454,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 			lines = append(lines, styleDim.Render("○ No relay hub or direct listener · connect /remote <host>:<token> or run /peer listen"))
 		}
 		if len(merged) == 0 {
-			lines = append(lines, styleMuted.Render("No peers available yet · start dxh server with --host-token --peer-hub or use /peer share"))
+			lines = append(lines, styleMuted.Render("No peers available yet · start dxh relay with --host-token --peer-hub or use /peer share"))
 		} else {
 			lines = append(lines, "")
 			for _, p := range merged {

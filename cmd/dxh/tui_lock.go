@@ -239,7 +239,7 @@ func tryAttachExistingTmux(owner tuiLockOwner) bool {
 
 func formatAlreadyRunningMessage(dbPath string, owner tuiLockOwner) string {
 	if owner.Server {
-		return fmt.Sprintf("A dxh server (pid %d) owns %s.\nAttach a window to it with: %s=1 dxh", owner.PID, shortHomeDir(dbPath), envServer)
+		return fmt.Sprintf("A dxh server (pid %d) owns %s; dxh windows attach to it.", owner.PID, shortHomeDir(dbPath))
 	}
 	var b strings.Builder
 	b.WriteString("dxh is already running")

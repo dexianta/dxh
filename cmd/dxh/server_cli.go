@@ -170,7 +170,7 @@ func runRelay(args []string, out io.Writer) error {
 	case err := <-errCh:
 		return err
 	case <-sigCh:
-		fmt.Fprintf(out, "\nShutting down dxh server…\n")
+		fmt.Fprintf(out, "\nShutting down dxh relay…\n")
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return httpSrv.Shutdown(ctx)

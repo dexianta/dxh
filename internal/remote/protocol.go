@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	// ProtocolVersion is negotiated between local dxh hosts and dxh server relays.
+	// ProtocolVersion is negotiated between local dxh hosts and dxh relays.
 	ProtocolVersion = 1
 
 	// MaxWSMessageBytes is the legacy frame cap (4 MiB) that older relays/hosts enforce on the

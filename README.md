@@ -64,6 +64,16 @@ make install
 
 </details>
 
+## Windows and the dxh server
+
+Every `dxh` you open is a window on one local `dxh server`, which the first window starts for you. The server owns the database and every harness process, so:
+
+- **Open as many windows as you like**, side by side in tmux panes. They show the same sessions, and a model or setting changed in one shows in all.
+- **Turns outlive windows.** Close a window mid-turn and the turn carries on; open another to watch it. The phone works with every window closed.
+- **`dxh .`** opens a window showing only that folder and its worktrees. (Before 0.3.0 it kept a database of its own; the server brings those over once.)
+- **Your shell's environment applies.** A session's harness runs with the environment of the window that last drove it: its `PATH`, API keys and proxy settings.
+- **It looks after itself.** The server leaves after 10 idle minutes (`DXH_SERVER_IDLE`), and after `dxh update` it moves to the new version once its current work is done. `dxh server status`, `dxh server stop` and `dxh server restart` (`--now` to interrupt) control it; it logs to `~/.dxh/server.log`.
+
 ## Unified Session Catalog
 
 <p align="center">
@@ -137,7 +147,7 @@ The phone link grants access to your dxh host and survives `/reload`, `/update`,
 2. Launch **dxh** from your home screen. Run `/remote` (or `/remote <relay-host>`) on your computer.
 3. Tap **Scan QR code** inside DXH, or paste the full HTTPS phone link. A workspace QR pairs all enrolled computers; a single-host QR pairs just that computer.
 
-GitHub Pages serves the static app; your phone saves pairings locally and connects directly to the relay from the QR code (or directly over Tailscale TLS when reachable). `dxh server` relays act as API/WebSocket relays only and do not serve the PWA. Treat phone links like passwords and only scan codes from your own DXH. For an isolated browser origin, self-host the release [PWA bundle](#self-hosted-relay--workspaces) on your own domain.
+GitHub Pages serves the static app; your phone saves pairings locally and connects directly to the relay from the QR code (or directly over Tailscale TLS when reachable). `dxh relay` relays act as API/WebSocket relays only and do not serve the PWA. Treat phone links like passwords and only scan codes from your own DXH. For an isolated browser origin, self-host the release [PWA bundle](#self-hosted-relay--workspaces) on your own domain.
 
 ### Dictate a message on your phone
 
@@ -153,15 +163,17 @@ Clips (up to 1 MiB) travel over DXH's E2E-encrypted relay channel or direct Tail
 
 ### Self-hosted relay & workspaces
 
-Run `dxh server` behind a stable HTTPS endpoint (such as a named Cloudflare tunnel or `tailscale funnel --bg 8787`). `dxh server` runs as an API/WebSocket relay only — phones load the PWA from [GitHub Pages](https://dexianta.github.io/dxh/).
+Run `dxh relay` behind a stable HTTPS endpoint (such as a named Cloudflare tunnel or `tailscale funnel --bg 8787`). `dxh relay` runs as an API/WebSocket relay only — phones load the PWA from [GitHub Pages](https://dexianta.github.io/dxh/).
 
 ```bash
 # Simple isolated relay (each machine protected by its own QR; per-IP caps & rate limits active)
-dxh server \
+dxh relay \
   --listen 127.0.0.1:8787 \
   --public-url https://dxh.example.com \
   --open-relay
 ```
+
+(Before 0.3.0 this was `dxh server`, which still runs the relay when given relay flags, with a warning. `dxh server` itself is now the local [session server](#windows-and-the-dxh-server).)
 
 Then connect any computer in one step:
 
@@ -175,12 +187,12 @@ Then connect any computer in one step:
 - **Admission code (`--host-token`):** Pass `--host-token auto` (or `DXH_SERVER_HOST_TOKEN`) to require a shared admission code (`/remote https://dxh.example.com:your-code`). Hosts are **isolated by default**; pass `--peer-hub` to allow hosts sharing that `--host-token` to auto-discover each other for `/fork @<peer>` and `/peer` (or `--isolate-hosts` to disable peer hub for all hosts including workspaces).
 - **Multi-Mac personal workspace (`--workspace-file`):** Use one entry per person so one workspace QR pairs all of a user's computers:
   ```bash
-  dxh server --workspace-file ./workspaces --new-workspace
-  dxh server --workspace-file ./workspaces --public-url https://dxh.example.com --listen 127.0.0.1:8787
+  dxh relay --workspace-file ./workspaces --new-workspace
+  dxh relay --workspace-file ./workspaces --public-url https://dxh.example.com --listen 127.0.0.1:8787
   ```
   On each of your computers, run `/remote https://dxh.example.com#dxw1_YOUR_KEY`, then scan the workspace QR once on your phone. (`/remote single` copies a link to just the current machine; `/remote rotate` rotates it.)
 - **Local network or Tailscale:** With no relay configured (`/remote local` or `/remote clear`), `/remote` starts a local relay on your Tailscale or LAN address. Local mode is plain HTTP; use Tailscale or an HTTPS relay on untrusted networks (plain `http://` relays on non-Tailscale hosts require adding `insecure` or `DXH_REMOTE_ALLOW_INSECURE=1`).
-- **Self-hosting the PWA files:** Download [dxh-pwa.zip](https://github.com/dexianta/dxh/releases/latest/download/dxh-pwa.zip) and verify it against [checksums.txt](https://github.com/dexianta/dxh/releases/latest/download/checksums.txt). Serve the static files at your HTTPS root, serve `index.html` for `/r/*`, and proxy `/api/*`, `/ws/*`, and `/healthz` to `dxh server`.
+- **Self-hosting the PWA files:** Download [dxh-pwa.zip](https://github.com/dexianta/dxh/releases/latest/download/dxh-pwa.zip) and verify it against [checksums.txt](https://github.com/dexianta/dxh/releases/latest/download/checksums.txt). Serve the static files at your HTTPS root, serve `index.html` for `/r/*`, and proxy `/api/*`, `/ws/*`, and `/healthz` to `dxh relay`.
 
 </details>
 
@@ -273,7 +285,9 @@ set -g status-right '#(dxh status) | %H:%M'
 
 ### Architecture & Development
 
-- `cmd/dxh` — CLI entrypoint, TUI bootstrap, `dxh server` relay command, bridge CLI, skill & self-update commands
+- `cmd/dxh` — CLI entrypoint, window bootstrap, `dxh server` (start, idle exit, status/stop/restart, upgrades), `dxh relay`, bridge CLI, skill & self-update commands
+- `internal/backend` — the window-to-server protocol over a Unix socket: generated client, read cache, reconnect, controls
+- `internal/host` — the server's side: one database, manager, bridge and phone link behind per-window connections
 - `internal/core` — normalized domain models (`Task`, `Run`, `Event`, `InputRequest`, `ParkedItem`)
 - `internal/adapter` — subprocess JSON-RPC / streaming adapters for `agy` (ACP), `codex` (app-server), and `claude` (`stream-json`)
 - `internal/discover` — local session discovery, transcript hydration, live peek, usage & skill scanning

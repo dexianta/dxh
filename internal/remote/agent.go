@@ -30,10 +30,10 @@ import (
 
 // AgentConfig configures a local dxh remote-control agent attached to a Manager.
 type AgentConfig struct {
-	// ServerURL is the base URL of a remote `dxh server` (e.g. "https://dxh.example.com").
+	// ServerURL is the base URL of a remote `dxh relay` (e.g. "https://dxh.example.com").
 	// When empty, Agent starts an embedded local relay server reachable over LAN/Tailscale.
 	ServerURL string
-	// HostToken is the optional bearer token for authenticating against a hosted `dxh server`.
+	// HostToken is the optional bearer token for authenticating against a hosted `dxh relay`.
 	HostToken string
 	// AllowInsecure permits a plain http:// / ws:// relay on a non-loopback host (see
 	// CheckRelayURL). Without it StartAgent refuses such relays.
@@ -2817,7 +2817,7 @@ func shortFolder(cwd string) string {
 	return filepath.Base(cwd)
 }
 
-// ProbeResult summarizes a live connectivity + auth check against a `dxh server`.
+// ProbeResult summarizes a live connectivity + auth check against a `dxh relay`.
 type ProbeResult struct {
 	ServerURL    string
 	Version      string
@@ -2892,7 +2892,7 @@ func relayRedirectGuard(allowInsecure bool) func(*http.Request, []*http.Request)
 	}
 }
 
-// ProbeServer verifies that serverURL is reachable, running a `dxh server` relay,
+// ProbeServer verifies that serverURL is reachable, running a `dxh relay`,
 // and accepts hostToken (when host authentication is enabled on the server).
 // Plain-HTTP relays on non-loopback hosts are refused unless allowInsecure (see CheckRelayURL).
 func ProbeServer(ctx context.Context, serverURL, hostToken string, allowInsecure bool) (ProbeResult, error) {
@@ -2942,7 +2942,7 @@ func ProbeServer(ctx context.Context, serverURL, hostToken string, allowInsecure
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		resp.Body.Close()
-		// Older dxh server without /api/host/check — fall back to /healthz.
+		// An older relay without /api/host/check — fall back to /healthz.
 		resp, lat, err = doCheck("/healthz")
 		if err != nil {
 			return ProbeResult{}, fmt.Errorf("cannot reach %s: %w", base, err)
@@ -2954,7 +2954,7 @@ func ProbeServer(ctx context.Context, serverURL, hostToken string, allowInsecure
 		return ProbeResult{}, errors.New("host code rejected (401 unauthorized) — check your code")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return ProbeResult{}, fmt.Errorf("unexpected HTTP %d from %s (is `dxh server` running there?)", resp.StatusCode, base)
+		return ProbeResult{}, fmt.Errorf("unexpected HTTP %d from %s (is `dxh relay` running there?)", resp.StatusCode, base)
 	}
 
 	var payload struct {

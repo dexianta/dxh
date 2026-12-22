@@ -65,14 +65,14 @@ than redo it.
 | `dxh server` | **New.** Runs the server in the foreground. Rarely typed locally, because windows start it on demand. Useful under launchd/systemd, and on a remote box in 0.4. |
 | `dxh server status` / `stop` / `restart` | Show the version, clients, running turns and socket; stop or restart (both drain first, `--now` interrupts). |
 | `dxh relay` | **Renamed** from today's `dxh server` (the self-hosted phone/PWA API and WebSocket relay; `--listen`, `--public-url`, `--workspace-file`, `--host-token`). |
-| `dxh server --listen …` | Deprecated alias for `dxh relay`, kept for one or two releases. When the relay flags appear, print a warning and run the relay. The relay can also start from its environment alone (`DXH_SERVER_LISTEN`, `server_cli.go`), so that counts as a relay flag too. |
+| `dxh server --listen …` | Deprecated alias for `dxh relay`, kept for one or two releases. When the relay flags appear, print a warning and run the relay. The relay can also start from its environment alone (`DXH_SERVER_LISTEN`, `server_cli.go`), so that counts as a relay flag too. A bare `dxh server` (which ran the relay on `:8787` before 0.3.0) starts the session server and says where the relay went (`server_route.go`). |
 | `dxh connect <host>` | 0.4: a window attached to a remote server. |
 | `dxh attach <harness> <id>` | Unchanged (it imports a native session); unrelated to the server. |
 
-Every file that says "dxh server" today has to change with the rename: `cmd/dxh/server_cli.go`,
+The files that said "dxh server" for the relay now say `dxh relay`: `cmd/dxh/server_cli.go`,
 `cmd/dxh/main.go` (usage text), `README.md` (the self-hosting section),
-`docs/fork-and-peers.md`, `internal/remote/protocol.go`, `internal/remote/agent.go`,
-`internal/remote/remote_test.go` and `internal/tui/peer_cmd.go`.
+`docs/fork-and-peers.md`, `internal/remote/protocol.go`, `internal/remote/agent.go` and
+`internal/tui/peer_cmd.go`.
 
 ## 5. What lives where
 
@@ -848,6 +848,20 @@ message, three times over.
   `TestAScopedDBWrittenAgainComesOverAgain`.
   Not matching by task id, letting the scoped seen time win, or not mapping parents each fail
   the first.
+- **The flip.** Windows attach to the server; `dxh server` is the session server and its
+  controls, and the relay alias only with relay flags or the relay's environment alone
+  (`routeServer`, table-tested, its flag list checked against `dxh relay -h`).
+  - A spawned server that lost the database to an older dxh opening it itself (a lock record
+    without `server`, a live pid) is a failure the window reports at once, naming the pid and
+    its tmux session: quit it or `/reload` it (`spawnFailure`). Losing it to another server
+    still just means dialing that one.
+  - Before a restart runs the binary on disk, the server asks it for its version. One that
+    predates servers (`canServe`: this version, or 0.3.0 on) would exit at once and windows
+    would keep starting it, so the server stops instead and its windows close with the
+    stopped message. `dxh update` (an install, `--version`, `--rollback`) and an update from a
+    window ask a running server to restart when idle, and say whether it will restart or stop.
+  - Tests: `TestServerRoute`, `TestCanServe`, `TestRestartIntoAnOlderDxhStops` and
+    `TestSpawnFailureNamesAnOlderDxh`.
 - Real runs (temp HOME, private tmux):
   - A window with `PATH` holding a stub `claude` that only writes named variables to a file
     prompted a session on a server another window had started without it. The stub ran from

@@ -99,6 +99,7 @@ func runUpdate(args []string, stdout io.Writer) error {
 		if err := rollbackExecutable(exePath, homeDir, stdout); err != nil {
 			return err
 		}
+		tellServerAboutInstall(stdout, exePath)
 		return nil
 	}
 
@@ -132,14 +133,16 @@ func runUpdate(args []string, stdout io.Writer) error {
 	defer cancel()
 	res, err := executeUpdateResult(ctx, cfg)
 	if err == nil && res.Updated {
-		restartServerWhenIdle(stdout, res.LatestVersion)
+		tellServerAboutInstall(stdout, exePath)
 	}
 	return err
 }
 
-// restartServerWhenIdle asks the dxh server running on the default database, if any, to run the
-// newly installed binary once its work in flight is done (docs/server.md §8.4).
-func restartServerWhenIdle(stdout io.Writer, version string) {
+// tellServerAboutInstall asks the dxh server running on the default database, if any, to run
+// the dxh now at exe once its work in flight is done (docs/server.md §8.4). A dxh that predates
+// the server can't: the server stops then instead (see canServe), and that dxh's windows open
+// the database themselves.
+func tellServerAboutInstall(stdout io.Writer, exe string) {
 	dbPath, _, err := resolveDBPath("")
 	if err != nil {
 		return
@@ -147,8 +150,15 @@ func restartServerWhenIdle(stdout io.Writer, version string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req := backend.ControlRequest{Command: backend.ControlRestart, WhenIdle: true}
-	if _, err := backend.Control(ctx, serverSocketPath(dbPath), req, nil); err == nil {
-		fmt.Fprintf(stdout, "The running dxh server restarts as %s once its current work is done.\n", version)
+	if _, err := backend.Control(ctx, serverSocketPath(dbPath), req, nil); err != nil {
+		return // none running, or one that can't be asked
+	}
+	v, verr := serverBinaryVersion(exe)
+	switch {
+	case verr != nil || !canServe(v):
+		fmt.Fprintf(stdout, "The running dxh server stops once its current work is done: dxh %s doesn't run one, and its windows open the database themselves.\n", v)
+	default:
+		fmt.Fprintf(stdout, "The running dxh server restarts as dxh %s once its current work is done.\n", v)
 	}
 }
 
@@ -250,6 +260,9 @@ func runTUIUpdate(ctx context.Context, opts tui.UpdateOptions) (tui.UpdateResult
 	res, err := executeUpdateResult(ctx, cfg)
 	if err == nil && cachePath != "" && res.LatestVersion != "" {
 		writeUpdateCheckCache(cachePath, res.LatestVersion, time.Now())
+	}
+	if err == nil && res.Updated {
+		tellServerAboutInstall(io.Discard, exePath) // the window says /reload; the server follows when idle
 	}
 	return tui.UpdateResult{
 		CurrentVersion: res.CurrentVersion,

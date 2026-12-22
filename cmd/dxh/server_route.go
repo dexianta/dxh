@@ -1,0 +1,73 @@
+package main
+
+import (
+	"slices"
+	"strings"
+)
+
+// From 0.3.0 `dxh server` is the session server windows attach to (docs/server.md §2). Before,
+// it was the phone relay, now `dxh relay`; `dxh server` still runs the relay, with a warning,
+// when it is clearly asked for one: a relay flag, or only the relay's environment.
+
+type serverRoute int
+
+const (
+	routeSession serverRoute = iota // the session server, in the foreground
+	routeControl                    // status, stop or restart of the running one
+	routeRelay                      // the phone relay, through the deprecated alias
+)
+
+// relayFlags are `dxh relay`'s flags (runRelay); TestServerRoute checks the list against it.
+var relayFlags = []string{"listen", "public-url", "workspace-file", "new-workspace", "host-token",
+	"open-relay", "peer-hub", "isolate-hosts", "trust-proxy"}
+
+// sessionFlags are the session server's own flags (runSessionServer).
+var sessionFlags = []string{"spawned", "db", "idle", "ready-fd"}
+
+const relayAliasWarning = "dxh: `dxh server` with relay flags is the old name for `dxh relay`, " +
+	"which this alias runs for now; use `dxh relay` (it goes away in a later release)."
+
+// bareServerHint is for `dxh server` run by hand with nothing else: before 0.3.0 that started
+// the relay on :8787, which a launchd or systemd unit may still expect.
+const bareServerHint = "dxh: `dxh server` now runs the session server that dxh windows attach to. " +
+	"The phone relay is `dxh relay` (before 0.3.0, a bare `dxh server` ran it on :8787)."
+
+// routeServer decides what `dxh server <args>` runs, and what to warn about first.
+func routeServer(args []string, getenv func(string) string) (serverRoute, string) {
+	if len(args) > 0 && slices.Contains([]string{"status", "stop", "restart"}, args[0]) {
+		return routeControl, ""
+	}
+	relay := false
+	for _, a := range args {
+		name, ok := flagName(a)
+		if !ok {
+			continue
+		}
+		if slices.Contains(sessionFlags, name) {
+			return routeSession, ""
+		}
+		if slices.Contains(relayFlags, name) {
+			relay = true
+		}
+	}
+	if relay {
+		return routeRelay, relayAliasWarning
+	}
+	if len(args) == 0 {
+		if strings.TrimSpace(getenv("DXH_SERVER_LISTEN")) != "" {
+			return routeRelay, relayAliasWarning
+		}
+		return routeSession, bareServerHint
+	}
+	return routeSession, ""
+}
+
+// flagName is the name of a -flag, --flag or --flag=value argument.
+func flagName(arg string) (string, bool) {
+	if !strings.HasPrefix(arg, "-") || arg == "-" || arg == "--" {
+		return "", false
+	}
+	name := strings.TrimLeft(arg, "-")
+	name, _, _ = strings.Cut(name, "=")
+	return name, name != ""
+}
