@@ -24,7 +24,6 @@ import (
 	"github.com/dexianta/dxh/internal/bridge"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
-	"github.com/dexianta/dxh/internal/host"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 	"github.com/dexianta/dxh/internal/tui"
@@ -139,6 +138,11 @@ func main() {
 	case "update", "self-update":
 		if err := runUpdate(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "update error: %v\n", err)
+			os.Exit(1)
+		}
+	case "_server": // the session server, behind DXH_SERVER=1 until 0.3.0 (session_server.go)
+		if err := runSessionServer(os.Args[2:], os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "dxh server error: %v\n", err)
 			os.Exit(1)
 		}
 	case "server":
@@ -380,55 +384,20 @@ func runTUI(args []string) error {
 		}
 	}()
 
-	defaultDBPath, err := store.DefaultDBPath()
+	var wb windowBackend
+	if serverModeEnabled() {
+		wb, err = attachToServer(opts)
+	} else {
+		wb, err = openInProcess(opts, inheritedAltScreen)
+	}
+	if errors.Is(err, errAttachedToRunning) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	dbPath := defaultDBPath
-	isolatedInstance := false
-	if opts.dbPath != "" {
-		dbPath, err = filepath.Abs(opts.dbPath)
-		if err != nil {
-			return err
-		}
-		isolatedInstance = filepath.Clean(dbPath) != filepath.Clean(defaultDBPath)
-	} else if opts.scopeDir != "" {
-		dbPath = scopedDBPath(defaultDBPath, opts.scopeDir)
-		isolatedInstance = true
-	}
-
-	releaseLock, sole, confirmedLock, lockOwner := acquireExclusiveTUILock(dbPath)
-	if !sole && inheritedAltScreen {
-		// Brief grace window right after /reload in case the exec'd predecessor's fd is still closing.
-		deadline := time.Now().Add(500 * time.Millisecond)
-		for !sole && time.Now().Before(deadline) {
-			time.Sleep(25 * time.Millisecond)
-			releaseLock, sole, confirmedLock, lockOwner = acquireExclusiveTUILock(dbPath)
-		}
-	}
-	if !sole {
-		if !opts.noAttach && tryAttachExistingTmux(lockOwner) {
-			return nil
-		}
-		return errors.New(formatAlreadyRunningMessage(dbPath, lockOwner))
-	}
-
-	h, err := host.Open(host.Options{
-		DBPath:   dbPath,
-		Isolated: isolatedInstance,
-		OwnsLock: confirmedLock,
-		Scoped:   opts.scopeDir != "",
-		Update:   hostUpdate,
-	})
-	if err != nil {
-		releaseLock()
-		return err
-	}
-	mgr := h.Mgr
-	bridgeNotice := h.BridgeNotice
 
 	var model *tui.Model
-	stopSlow := h.StopSessions
 	cleaned := false
 	cleanup := func() {
 		if cleaned {
@@ -439,19 +408,14 @@ func runTUI(args []string) error {
 		if model != nil {
 			model.Close()
 		}
-		h.Close()
-		releaseLock()
+		wb.close()
 	}
 	defer cleanup()
 
-	if sole {
-		// Recover the previous run's interrupted work and start the sub-agent sweep; only the
-		// process that owns the database may (see host.StartOwnerWork).
-		h.StartOwnerWork()
-	}
-	// The peer listener and the phone link come back as they were (only for the confirmed owner).
-	phoneResumed := h.StartNetwork()
-	model = tui.NewModel(h.Connect())
+	phoneResumed := wb.start()
+	bridgeNotice := wb.notice
+	stopSlow := wb.stopSessions
+	model = tui.NewModel(wb.backend)
 	if opts.scopeDir != "" {
 		model.SetScopeDir(opts.scopeDir)
 	}
@@ -483,17 +447,35 @@ func runTUI(args []string) error {
 	termSig := make(chan os.Signal, 1)
 	signal.Notify(termSig, syscall.SIGTERM)
 	defer signal.Stop(termSig)
+	if wb.lost != nil {
+		go func() {
+			select {
+			case <-wb.lost:
+				p.Quit()
+			case <-wb.done:
+			}
+		}()
+	}
 	finalModel, runErr := p.Run()
+	close(wb.done)
 	select {
 	case <-termSig:
-		mgr.MarkUncleanExit()
+		wb.markUncleanExit()
 	default:
 	}
 	if runErr != nil {
 		// Not a deliberate quit (the TUI panicked or was killed): resume its work next start.
-		mgr.MarkUncleanExit()
+		wb.markUncleanExit()
 		reloadOut.RestoreMainScreen()
 		return runErr
+	}
+	if wb.lost != nil {
+		select {
+		case <-wb.lost:
+			reloadOut.RestoreMainScreen()
+			return wb.lostErr()
+		default:
+		}
 	}
 
 	if fm, ok := finalModel.(*tui.Model); ok {

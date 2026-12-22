@@ -65,7 +65,7 @@ than redo it.
 | `dxh server` | **New.** Runs the server in the foreground. Rarely typed locally, because windows start it on demand. Useful under launchd/systemd, and on a remote box in 0.4. |
 | `dxh server status` / `stop` / `restart` | Show the version, clients, running turns and socket; stop or restart (both drain first, `--now` interrupts). |
 | `dxh relay` | **Renamed** from today's `dxh server` (the self-hosted phone/PWA API and WebSocket relay; `--listen`, `--public-url`, `--workspace-file`, `--host-token`). |
-| `dxh server --listen …` | Deprecated alias for `dxh relay`, kept for one or two releases. When the relay flags appear, print a warning and run the relay. |
+| `dxh server --listen …` | Deprecated alias for `dxh relay`, kept for one or two releases. When the relay flags appear, print a warning and run the relay. The relay can also start from its environment alone (`DXH_SERVER_LISTEN`, `server_cli.go`), so that counts as a relay flag too. |
 | `dxh connect <host>` | 0.4: a window attached to a remote server. |
 | `dxh attach <harness> <id>` | Unchanged (it imports a native session); unrelated to the server. |
 
@@ -177,16 +177,29 @@ pattern turns into round-trips on every render, so the client keeps a mirror (§
 
 ### 7.2 Handshake and identity
 
+Every frame is one WebSocket message holding one JSON object with a `type`
+(`internal/backend/socket.go`):
+
+| `type` | Direction | Carries |
+| --- | --- | --- |
+| `hello` | window → server | first frame: protocol, client, dxh version, scope; `env` is reserved (§8.5) |
+| `welcome` | server → window | protocol, dxh version, server id, identity, draining; or `refused` with the reason, then the server closes |
+| `call` | window → server | `id`, `method`, named `args` (§7.3) |
+| `result` | server → window | `id`, `results` or `error`; results come back in any order |
+| `cancel` | window → server | `id` of a call the window gave up on; the server cancels its context |
+| `update` | server → window | a batch of `{task_id, kind}` changes, coalesced |
+
+Frames of a type the receiver doesn't know are ignored, so either side can grow.
+
 Each connection starts with a hello exchange:
 
 ```json
 → {"type":"hello","protocol":1,"client":"window","dxh_version":"0.3.0","scope":"/Users/…/tllm"}
-← {"type":"welcome","protocol":1,"dxh_version":"0.3.0","server_id":"…","identity":{"user":"local:501"},
-   "draining":false}
+← {"type":"welcome","protocol":1,"dxh_version":"0.3.0","server_id":"…","identity":{"user":"local:501"}}
 ```
 
-- Identity comes from the connection: locally, peer credentials on the Unix socket (reusing
-  `bridge/peercred_*`); remotely in 0.4, a token or key.
+- Identity comes from the connection: locally, the peer's user id read from the Unix socket;
+  only the server's own user (or root) is let in. Remotely in 0.4, a token or key.
 - The server stamps the acting identity on every command it applies, and on the events it
   records. That gives later team accounts an audit trail from day one.
 - `scope` is advisory. The server may use it to push less, but a client's filter is never a
@@ -205,8 +218,14 @@ Each connection starts with a hello exchange:
   streams. These are keyed by the timeline revision `SnapshotIfTimelineChanged` already
   tracks. If the server finds a gap, it resends the full timeline.
 - **Calls** are request/response with an id (`internal/backend/wire.go`):
-  `{"id":7,"method":"SetTaskModelEffort","args":{"taskID":"t_1","model":"fable","effort":"xhigh"}}`,
-  answered by `{"id":7,"results":[…]}` or `{"id":7,"error":{"code":"turn_running","message":"…"}}`.
+  `{"type":"call","id":7,"method":"SetTaskModelEffort","args":{"taskID":"t_1","model":"fable","effort":"xhigh"}}`,
+  answered by `{"type":"result","id":7,"results":[…]}` or
+  `{"type":"result","id":7,"error":{"code":"turn_running","message":"…"}}`.
+  - Each call runs in its own goroutine on the server, so a slow one (a fork, a peer view
+    waiting for its next frame) holds up nothing else.
+  - The server sends the updates already pending before each result. That is best effort: a
+    change can still be on its way into the connection's queue. It matters once windows keep
+    a mirror, which then needs a real ordering point (a flush, or a revision on each result).
   - Arguments are named so the protocol can grow. A missing argument is its zero value, so a
     method can gain a parameter without breaking older windows. An unknown argument is
     rejected, so a newer window's request is never half-applied.
@@ -464,6 +483,54 @@ other window, a permission answered in the other window, older turns surviving t
 window's trim) fail on step 1's code and pass now, directly and through the JSON loopback.
 `TakeReloadRequest` is still polled on every tick; on a socket that should become a pushed
 event.
+
+Known gap: the hold protects only the window that loaded the older turns. A second window
+scrolled up into those same turns loses them when the loader trims. Real per-window pages
+(step 4) fix that.
+
+**Status (step 3, done, behind `DXH_SERVER=1`):** windows can attach to a server over a socket.
+- **`dxh _server [--db path]`** is hidden and becomes `dxh server` at the flip (`dxh server` is
+  still the relay). It:
+  - drops `TMUX`, `TMUX_PANE` and the `DXH_TASK_*` / `DXH_SESSION_NAME` / `DXH_BRIDGE_SOCK` it
+    may have inherited;
+  - takes the database lock, with a lock record that says it is a server, so a window or a
+    second server started meanwhile is told to attach instead;
+  - opens the host, starts the owner's work and the network, and picks up paused work by
+    itself (`Host.ResumePausedWork`);
+  - serves windows on `<db dir>/server.sock`, mode 0600, after checking each peer's user id.
+    A socket path over 103 bytes is refused with a hint to use a shorter `--db`;
+  - on SIGTERM or SIGINT, marks the exit unclean (stopped turns resume next start), disconnects
+    every window and stops.
+- **A window with `DXH_SERVER=1`** dials the socket and takes no lock and no host. `dxh .`
+  attaches to the same server, on the main database, and filters to the folder. With no
+  server running it says how to start one (auto-spawn is step 6). If the server goes away,
+  the window exits saying so; step 5 keeps it open and reconnects.
+- **Transport** (`internal/backend/socket.go`, `dial.go`):
+  - A disconnect cancels every call the window still had running and closes its `host.Conn`,
+    which releases its views, holds and open session.
+  - A panic inside a call fails that call, not the server.
+  - Each connection has one writer.
+  - Both ends queue updates in a `backend.UpdateQueue` (lossless, coalescing), so neither
+    side's reader ever waits on the other side's consumer.
+  - `Client.Stats()` counts calls and bytes per method, for step 4's measurement.
+- **Remote connections don't drive the restart journal.** `Local.ConnectRemote` connections
+  report `OwnsJournal` false, and `SetResumeAfterRestart` and `ResumeAfterReload` are no-ops,
+  so a window's `/reload` restarts only that window.
+- **`DXH_TEST_BACKEND=socket`** runs the TUI suite with every window on its own server over a
+  real Unix socket (`make test-backends`, and a CI step). `TestBackendModeIsWired` fails if a
+  mode isn't actually in use.
+- **Real run** (temp database and HOME, private tmux):
+  - two windows attached, one of them `dxh .`;
+  - marking a session seen in one showed in the other within two seconds;
+  - `/reload` in the folder window detached and reattached it with its folder, while the
+    server kept running;
+  - a second server and an in-process window on the same database were both refused, pointing
+    at the server;
+  - stopping the server ended the window with "lost the connection to the dxh server (the
+    server stopped)", and both sockets were removed.
+- **Reserved:** hello's `env`. When windows send their environment (§8.5), the commands that
+  start harnesses stop being plain pass-throughs on `Conn` and take the launching window's
+  environment.
 
 Those come with the mirror (step B). A second test fails if `internal/tui` imports
 `manager`, `store`, `adapter`, `peer` or `remote` directly, or uses `discover` for anything but

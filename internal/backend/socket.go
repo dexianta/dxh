@@ -1,0 +1,491 @@
+package backend
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/dexianta/dxh/internal/manager"
+)
+
+// The window protocol over the server's socket (docs/server.md §7): WebSocket messages, one JSON
+// frame each, every frame naming its type.
+//
+//	→ hello    the window introduces itself; first frame on a connection
+//	← welcome  the server accepts it (or says why it refuses, then closes)
+//	→ call     a Backend method (wire.go's Call)
+//	← result   its answer (wire.go's Result); results come back in any order
+//	→ cancel   the window gave up on a call: its context is canceled on the server
+//	← update   change notifications, coalesced
+//
+// Each call runs in its own goroutine on the server, so a slow one (a fork, a peer view waiting
+// for its next frame) never holds up the rest.
+
+// ProtocolVersion is the window protocol's version (docs/server.md §7.4). A server accepts its
+// own version and the one before.
+const ProtocolVersion = 1
+
+const (
+	frameHello   = "hello"
+	frameWelcome = "welcome"
+	frameCall    = "call"
+	frameResult  = "result"
+	frameCancel  = "cancel"
+	frameUpdate  = "update"
+
+	// maxFrame bounds one message. A snapshot with a long timeline runs to megabytes; the
+	// library's default (32 KiB) would cut it off.
+	maxFrame = 256 << 20
+	// writeTimeout drops a peer that stops reading.
+	writeTimeout = 30 * time.Second
+	// helloTimeout drops a connection that never says hello.
+	helloTimeout = 10 * time.Second
+	// windowPath is the HTTP path windows connect on.
+	windowPath = "/window"
+)
+
+// MaxSocketPath is the longest Unix socket path every supported OS accepts (macOS allows 104
+// bytes including the terminator).
+const MaxSocketPath = 103
+
+// ErrDisconnected is returned by every call once the connection to the server is gone.
+var ErrDisconnected = errors.New("lost the connection to the dxh server")
+
+type frame struct {
+	Type string `json:"type"`
+
+	// hello and welcome (§7.2)
+	Protocol   int       `json:"protocol,omitempty"`
+	Client     string    `json:"client,omitempty"`
+	DxhVersion string    `json:"dxh_version,omitempty"`
+	Scope      string    `json:"scope,omitempty"`
+	Env        []string  `json:"env,omitempty"`
+	ServerID   string    `json:"server_id,omitempty"`
+	Identity   *Identity `json:"identity,omitempty"`
+	Draining   bool      `json:"draining,omitempty"`
+	Refused    string    `json:"refused,omitempty"`
+
+	// call, result, cancel
+	ID      uint64                     `json:"id,omitempty"`
+	Method  string                     `json:"method,omitempty"`
+	Args    map[string]json.RawMessage `json:"args,omitempty"`
+	Results []json.RawMessage          `json:"results,omitempty"`
+	Err     *WireError                 `json:"error,omitempty"`
+
+	// update
+	Updates []wireUpdate `json:"updates,omitempty"`
+}
+
+type wireUpdate struct {
+	TaskID string `json:"task_id,omitempty"`
+	Kind   string `json:"kind"`
+}
+
+// Hello is what a window says about itself when it connects.
+type Hello struct {
+	// Client is "window" for a dxh window.
+	Client string
+	// DxhVersion is the window's dxh version.
+	DxhVersion string
+	// Scope is the folder a `dxh .` window shows. It is advisory: the server may push less for
+	// it, but it is never a boundary (§7.2).
+	Scope string
+	// Env is reserved for the launching window's environment, which the harnesses it starts
+	// will run with (§8.5). Windows don't send it yet.
+	Env []string
+}
+
+// Welcome is the server's answer to a Hello.
+type Welcome struct {
+	Protocol   int
+	DxhVersion string
+	ServerID   string
+	Identity   Identity
+	Draining   bool
+}
+
+// Identity is who the server acts for on a connection (§7.2).
+type Identity struct {
+	User string `json:"user"`
+}
+
+type peerUIDKey struct{}
+
+// withPeerUID is an http.Server ConnContext hook recording the user on the other end of a Unix
+// socket connection, when the OS says.
+func withPeerUID(ctx context.Context, c net.Conn) context.Context {
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		return ctx
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return ctx
+	}
+	uid, known := 0, false
+	_ = raw.Control(func(fd uintptr) {
+		if u, err := peerUIDFromFD(int(fd)); err == nil {
+			uid, known = u, true
+		}
+	})
+	if !known {
+		return ctx
+	}
+	return context.WithValue(ctx, peerUIDKey{}, uid)
+}
+
+// allowedPeer reports whether the connection's user may drive this server: only its own user
+// (or root). The socket is 0600 as well, but only from just after it is created.
+func allowedPeer(ctx context.Context) (Identity, bool) {
+	uid, known := ctx.Value(peerUIDKey{}).(int)
+	if !known {
+		uid = os.Getuid() // not a Unix socket, or an OS that doesn't say: the file mode decides
+	}
+	return Identity{User: "local:" + strconv.Itoa(uid)}, uid == os.Getuid() || uid == 0
+}
+
+func readFrame(ctx context.Context, ws *websocket.Conn) (frame, error) {
+	_, data, err := ws.Read(ctx)
+	if err != nil {
+		return frame{}, err
+	}
+	var f frame
+	if err := json.Unmarshal(data, &f); err != nil {
+		return frame{}, fmt.Errorf("bad frame: %w", err)
+	}
+	return f, nil
+}
+
+// writeFrame writes f with its own timeout. The library closes the connection when a write's
+// context ends mid-write, so a call's context is never used here.
+func writeFrame(ws *websocket.Conn, f frame) error {
+	data, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	defer cancel()
+	return ws.Write(ctx, websocket.MessageText, data)
+}
+
+// ---- server ----
+
+// ServerOptions configures a Server.
+type ServerOptions struct {
+	// Open returns the Backend a newly connected window talks to, and a function that releases
+	// it when the window goes.
+	Open func(Hello) (Backend, func(), error)
+	// DxhVersion is the server's dxh version.
+	DxhVersion string
+	// Logf reports what goes wrong with a connection; nil discards it.
+	Logf func(format string, a ...any)
+}
+
+// Server serves windows over a listener, normally the Unix socket ListenUnix opens.
+type Server struct {
+	opts     ServerOptions
+	serverID string
+	http     *http.Server
+
+	mu      sync.Mutex
+	closed  bool
+	windows map[*websocket.Conn]struct{}
+	wg      sync.WaitGroup
+}
+
+// NewServer returns a server that opens a Backend per window with opts.Open.
+func NewServer(opts ServerOptions) *Server {
+	var id [8]byte
+	_, _ = rand.Read(id[:])
+	s := &Server{opts: opts, serverID: hex.EncodeToString(id[:]), windows: map[*websocket.Conn]struct{}{}}
+	mux := http.NewServeMux()
+	mux.HandleFunc(windowPath, s.handleWindow)
+	s.http = &http.Server{Handler: mux, ReadHeaderTimeout: helloTimeout, ConnContext: withPeerUID}
+	return s
+}
+
+// Serve accepts windows on ln until Close. It returns nil after Close.
+func (s *Server) Serve(ln net.Listener) error {
+	err := s.http.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+// Windows is how many windows are connected.
+func (s *Server) Windows() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.windows)
+}
+
+// Close stops accepting, disconnects every window and waits until each has been released.
+func (s *Server) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	windows := make([]*websocket.Conn, 0, len(s.windows))
+	for ws := range s.windows {
+		windows = append(windows, ws)
+	}
+	s.mu.Unlock()
+	err := s.http.Close()
+	for _, ws := range windows {
+		_ = ws.CloseNow()
+	}
+	s.wg.Wait()
+	return err
+}
+
+func (s *Server) logf(format string, a ...any) {
+	if s.opts.Logf != nil {
+		s.opts.Logf(format, a...)
+	}
+}
+
+func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		http.Error(w, "server is shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	s.wg.Add(1)
+	s.mu.Unlock()
+	defer s.wg.Done()
+
+	id, ok := allowedPeer(r.Context())
+	if !ok {
+		s.logf("window: refused %s", id.User)
+		http.Error(w, "not this server's user", http.StatusForbidden)
+		return
+	}
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		s.logf("window: accept: %v", err)
+		return
+	}
+	ws.SetReadLimit(maxFrame)
+	s.mu.Lock()
+	closed := s.closed
+	if !closed {
+		s.windows[ws] = struct{}{}
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.windows, ws)
+		s.mu.Unlock()
+		_ = ws.CloseNow()
+	}()
+	if closed {
+		return
+	}
+
+	b, release, ok := s.greet(ws, id)
+	if !ok {
+		return
+	}
+	defer release()
+	if err := serveWindow(ws, b, s.logf); err != nil {
+		s.mu.Lock()
+		closing := s.closed
+		s.mu.Unlock()
+		if !closing {
+			s.logf("window: %v", err)
+		}
+	}
+}
+
+// greet reads the window's hello and answers it.
+func (s *Server) greet(ws *websocket.Conn, id Identity) (Backend, func(), bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), helloTimeout)
+	defer cancel()
+	f, err := readFrame(ctx, ws)
+	if err != nil {
+		s.logf("window: hello: %v", err)
+		return nil, nil, false
+	}
+	refuse := func(why string) (Backend, func(), bool) {
+		_ = writeFrame(ws, frame{Type: frameWelcome, Protocol: ProtocolVersion, DxhVersion: s.opts.DxhVersion, Refused: why})
+		_ = ws.Close(websocket.StatusPolicyViolation, why)
+		return nil, nil, false
+	}
+	if f.Type != frameHello {
+		return refuse(fmt.Sprintf("expected hello, got %q", f.Type))
+	}
+	if f.Protocol < 1 || (f.Protocol != ProtocolVersion && f.Protocol != ProtocolVersion-1) {
+		return refuse(fmt.Sprintf("window speaks protocol %d; this server speaks %d (dxh %s)", f.Protocol, ProtocolVersion, s.opts.DxhVersion))
+	}
+	b, release, err := s.opts.Open(Hello{Client: f.Client, DxhVersion: f.DxhVersion, Scope: f.Scope, Env: f.Env})
+	if err != nil {
+		return refuse(err.Error())
+	}
+	if err := writeFrame(ws, frame{Type: frameWelcome, Protocol: ProtocolVersion, DxhVersion: s.opts.DxhVersion, ServerID: s.serverID, Identity: &id}); err != nil {
+		release()
+		return nil, nil, false
+	}
+	return b, release, true
+}
+
+// serveWindow runs one window's connection until it ends: a reader that starts each call in its
+// own goroutine, and a single writer for results and updates. When the connection ends, every
+// call still running has its context canceled.
+func serveWindow(ws *websocket.Conn, b Backend, logf func(string, ...any)) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := NewDispatcher(b)
+	results := make(chan Result, 16)
+
+	var mu sync.Mutex
+	inflight := map[uint64]context.CancelFunc{}
+
+	writerDone := make(chan error, 1)
+	go func() {
+		err := writeWindow(ctx, ws, b.Updates(), results)
+		cancel() // a writer that failed (a window that stopped reading) ends the reader too
+		writerDone <- err
+	}()
+
+	readErr := func() error {
+		for {
+			f, err := readFrame(ctx, ws)
+			if err != nil {
+				return err
+			}
+			switch f.Type {
+			case frameCall:
+				call := Call{ID: f.ID, Method: f.Method, Args: f.Args}
+				cctx, ccancel := context.WithCancel(ctx)
+				mu.Lock()
+				inflight[call.ID] = ccancel
+				mu.Unlock()
+				go func() {
+					res := handleSafely(cctx, d, call, logf)
+					mu.Lock()
+					delete(inflight, call.ID)
+					mu.Unlock()
+					ccancel()
+					select {
+					case results <- res:
+					case <-ctx.Done():
+					}
+				}()
+			case frameCancel:
+				mu.Lock()
+				ccancel := inflight[f.ID]
+				mu.Unlock()
+				if ccancel != nil {
+					ccancel()
+				}
+			default:
+				// A newer window's frame this server doesn't know: ignore it, as the protocol grows.
+			}
+		}
+	}()
+	cancel()
+	werr := <-writerDone
+	switch {
+	case websocket.CloseStatus(readErr) == websocket.StatusNormalClosure, errors.Is(readErr, io.EOF):
+		return nil // the window hung up
+	case werr != nil && !errors.Is(werr, context.Canceled):
+		return werr // the writer failed first and took the reader down with it
+	}
+	return readErr
+}
+
+// handleSafely runs one call; a panic in it fails that call instead of the whole server.
+func handleSafely(ctx context.Context, d *Dispatcher, call Call, logf func(string, ...any)) (res Result) {
+	defer func() {
+		if r := recover(); r != nil {
+			logf("window: %s panicked: %v\n%s", call.Method, r, debug.Stack())
+			res = Result{ID: call.ID, Err: &WireError{Message: fmt.Sprintf("dxh server: %s failed: %v", call.Method, r)}}
+		}
+	}()
+	return d.Handle(ctx, call)
+}
+
+// writeWindow is a window connection's only writer. Before each result it sends the updates
+// already pending, so a window acting on a result has usually heard about the changes behind
+// it. (Usually, not always: a change can still be on its way into the queue. Exact ordering
+// matters only once windows keep a mirror; docs/server.md §7.3.)
+func writeWindow(ctx context.Context, ws *websocket.Conn, updates <-chan manager.Update, results <-chan Result) error {
+	pending := func(first *manager.Update) []wireUpdate {
+		var batch []wireUpdate
+		if first != nil {
+			batch = append(batch, wireUpdate{TaskID: first.TaskID, Kind: first.Kind})
+		}
+		for len(batch) < 512 {
+			select {
+			case u := <-updates:
+				batch = append(batch, wireUpdate{TaskID: u.TaskID, Kind: u.Kind})
+			default:
+				return batch
+			}
+		}
+		return batch
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case u := <-updates:
+			if err := writeFrame(ws, frame{Type: frameUpdate, Updates: pending(&u)}); err != nil {
+				return err
+			}
+		case r := <-results:
+			if batch := pending(nil); len(batch) > 0 {
+				if err := writeFrame(ws, frame{Type: frameUpdate, Updates: batch}); err != nil {
+					return err
+				}
+			}
+			if err := writeFrame(ws, frame{Type: frameResult, ID: r.ID, Results: r.Results, Err: r.Err}); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// ListenUnix listens on the Unix socket at path, readable only by this user. A socket file
+// nobody answers on (left by a crash) is replaced; a live one is an error.
+func ListenUnix(path string) (net.Listener, error) {
+	if len(path) > MaxSocketPath {
+		return nil, fmt.Errorf("socket path is %d bytes, longer than the %d a Unix socket allows: %s (use a shorter --db path)", len(path), MaxSocketPath, path)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("%s exists and is not a socket", path)
+		}
+		if c, derr := net.DialTimeout("unix", path, time.Second); derr == nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("a dxh server is already listening on %s", path)
+		}
+		_ = os.Remove(path)
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}

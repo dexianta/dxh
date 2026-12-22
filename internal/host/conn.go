@@ -21,22 +21,20 @@ type Conn struct {
 	backend.Services
 	backend.Network
 
-	l   *Local
-	key string // names this window to the manager, for the sessions windows have open
+	l      *Local
+	key    string // names this window to the manager, for the sessions windows have open
+	remote bool   // the window is another process, attached over the server's socket
 
-	pumpOnce  sync.Once
+	watchOnce sync.Once
 	closeOnce sync.Once
-	out       chan manager.Update
-	wake      chan struct{}
-	done      chan struct{}
+	updates   *backend.UpdateQueue // changes this window hasn't been told about yet
 
-	mu         sync.Mutex
+	mu         sync.Mutex // innermost: never held while calling the manager or the network
 	closed     bool
 	stopWatch  func()
-	dirty      map[manager.Update]struct{} // changes this window hasn't been told about yet
-	views      map[string]bool             // peer views this window opened
-	gcSeen     int                         // sub-agent sweep total this window has reported
-	reloadSeen uint64                      // peer reload generation this window has taken
+	views      map[string]bool // peer views this window opened
+	gcSeen     int             // sub-agent sweep total this window has reported
+	reloadSeen uint64          // peer reload generation this window has taken
 }
 
 var (
@@ -44,9 +42,16 @@ var (
 	_ backend.LocalOwner = (*Conn)(nil)
 )
 
-// Connect opens a connection for a new window. It starts with nothing to report: sweeps and
-// reloads from before it existed aren't its news.
-func (l *Local) Connect() *Conn {
+// Connect opens a connection for a window in this process. It starts with nothing to report:
+// sweeps and reloads from before it existed aren't its news.
+func (l *Local) Connect() *Conn { return l.connect(false) }
+
+// ConnectRemote opens a connection for a window in another process, attached over the server's
+// socket. Such a window restarts on its own (/reload re-execs the window, not the server), so
+// it never drives the server's restart journal.
+func (l *Local) ConnectRemote() *Conn { return l.connect(true) }
+
+func (l *Local) connect(remote bool) *Conn {
 	l.connMu.Lock()
 	l.nextConn++
 	key := "window-" + strconv.Itoa(l.nextConn)
@@ -59,10 +64,8 @@ func (l *Local) Connect() *Conn {
 		Network:    l,
 		l:          l,
 		key:        key,
-		out:        make(chan manager.Update, 64),
-		wake:       make(chan struct{}, 1),
-		done:       make(chan struct{}),
-		dirty:      map[manager.Update]struct{}{},
+		remote:     remote,
+		updates:    backend.NewUpdateQueue(),
 		views:      map[string]bool{},
 		gcSeen:     gcTotal,
 		reloadSeen: l.network.reloadGen(),
@@ -76,7 +79,7 @@ func (c *Conn) LocalManager() *manager.Manager { return c.l.Manager }
 // subscription all go with it.
 func (c *Conn) Close() {
 	c.closeOnce.Do(func() {
-		close(c.done)
+		c.updates.Close()
 		c.mu.Lock()
 		c.closed = true
 		stop := c.stopWatch
@@ -100,49 +103,39 @@ func (c *Conn) Close() {
 // kind) until the window takes them, so a slow window gets every change, coalesced, and never
 // loses one. The subscription starts with the first call.
 func (c *Conn) Updates() <-chan manager.Update {
-	c.pumpOnce.Do(func() {
+	c.watchOnce.Do(func() {
+		stop := c.l.Manager.Watch(c.updates.Add) // not under c.mu: Watch takes the manager's lock
 		c.mu.Lock()
-		defer c.mu.Unlock()
-		if c.closed {
-			return
+		closed := c.closed
+		if !closed {
+			c.stopWatch = stop
 		}
-		c.stopWatch = c.l.Manager.Watch(c.mark)
-		go c.pump()
-	})
-	return c.out
-}
-
-// mark records an update. It runs inside the manager's notify, so it only takes this
-// connection's lock and wakes the pump.
-func (c *Conn) mark(u manager.Update) {
-	c.mu.Lock()
-	c.dirty[u] = struct{}{}
-	c.mu.Unlock()
-	select {
-	case c.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (c *Conn) pump() {
-	for {
-		select {
-		case <-c.done:
-			return
-		case <-c.wake:
-		}
-		c.mu.Lock()
-		batch := c.dirty
-		c.dirty = make(map[manager.Update]struct{}, len(batch))
 		c.mu.Unlock()
-		for u := range batch {
-			select {
-			case c.out <- u:
-			case <-c.done:
-				return
-			}
+		if closed {
+			stop()
 		}
+	})
+	return c.updates.C()
+}
+
+// ---- restart journal ----
+
+// OwnsJournal, SetResumeAfterRestart and ResumeAfterReload drive the restart journal: which
+// work a restart of the session owner interrupts and picks back up. A remote window's /reload
+// restarts only that window, so for it they are answered here and the journal is left alone.
+func (c *Conn) OwnsJournal() bool { return !c.remote && c.l.OwnsJournal() }
+
+func (c *Conn) SetResumeAfterRestart(on bool) {
+	if !c.remote {
+		c.l.SetResumeAfterRestart(on)
 	}
+}
+
+func (c *Conn) ResumeAfterReload() (resumed, waiting int, err error) {
+	if c.remote {
+		return 0, 0, nil
+	}
+	return c.l.ResumeAfterReload()
 }
 
 // ---- open session ----
@@ -181,20 +174,39 @@ func (c *Conn) HasOlderHistory(taskID string) bool { return c.l.Manager.HasOlder
 // ---- notices ----
 
 // TakeSubagentGCNotice returns what the sweep archived since this window last asked.
+//
+// c.mu is the innermost lock (mark takes it inside the manager's notify), so it is never held
+// while calling out; a cursor only moves forward, so two concurrent takes can't report twice.
 func (c *Conn) TakeSubagentGCNotice() (archived, hours int) {
 	c.mu.Lock()
+	seen := c.gcSeen
+	c.mu.Unlock()
+	archived, hours, total := c.l.Manager.SubagentGCNoticeSince(seen)
+	c.mu.Lock()
 	defer c.mu.Unlock()
-	archived, hours, c.gcSeen = c.l.Manager.SubagentGCNoticeSince(c.gcSeen)
+	if c.gcSeen != seen { // another take reported these meanwhile
+		return 0, hours
+	}
+	c.gcSeen = total
 	return archived, hours
 }
 
 // TakeReloadRequest returns a reload a peer asked for, once for this window.
 func (c *Conn) TakeReloadRequest() (backend.ReloadRequest, bool) {
 	c.mu.Lock()
+	seen := c.reloadSeen
+	c.mu.Unlock()
+	req, gen, ok := c.l.network.reloadSince(seen)
+	if !ok {
+		return backend.ReloadRequest{}, false
+	}
+	c.mu.Lock()
 	defer c.mu.Unlock()
-	req, gen, ok := c.l.network.reloadSince(c.reloadSeen)
+	if c.reloadSeen != seen {
+		return backend.ReloadRequest{}, false
+	}
 	c.reloadSeen = gen
-	return req, ok
+	return req, true
 }
 
 // ---- peer views ----

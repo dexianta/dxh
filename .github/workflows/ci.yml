@@ -53,6 +53,8 @@ jobs:
           go test -race -short -count=1 $pkgs
       - name: Test TUI through the server wire form (race)
         run: DXH_TEST_BACKEND=codec go test -race -short -count=1 ./internal/tui/
+      - name: Test TUI through a server socket (race)
+        run: DXH_TEST_BACKEND=socket go test -race -short -count=1 ./internal/tui/
 
   build:
     runs-on: ubuntu-latest

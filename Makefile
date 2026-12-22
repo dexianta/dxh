@@ -41,6 +41,7 @@ test:
 # dxh server will use (docs/server.md §11.1).
 test-backends:
 	DXH_TEST_BACKEND=codec go test -race -count=1 ./internal/tui/
+	DXH_TEST_BACKEND=socket go test -race -count=1 ./internal/tui/
 
 release:
 	rm -rf dist

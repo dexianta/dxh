@@ -32,9 +32,72 @@ type Client struct {
 	nextID  atomic.Uint64
 	updates <-chan manager.Update
 	local   *manager.Manager
+	conn    connection // nil for the loopback
 
 	mu      sync.Mutex
 	onError func(method string, err error)
+	stats   map[string]CallStats
+}
+
+// connection is a transport with a lifetime: the server's socket.
+type connection interface {
+	Done() <-chan struct{}
+	Err() error
+	Close() error
+}
+
+// CallStats counts one method's calls and the bytes they carried (arguments and results as
+// JSON), to measure what reads over the socket cost (docs/server.md §7.3).
+type CallStats struct {
+	Calls int
+	Bytes int
+}
+
+// Stats returns the calls made so far, by method.
+func (c *Client) Stats() map[string]CallStats {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[string]CallStats, len(c.stats))
+	for k, v := range c.stats {
+		out[k] = v
+	}
+	return out
+}
+
+func (c *Client) count(method string, bytes int) {
+	c.mu.Lock()
+	if c.stats == nil {
+		c.stats = map[string]CallStats{}
+	}
+	s := c.stats[method]
+	s.Calls++
+	s.Bytes += bytes
+	c.stats[method] = s
+	c.mu.Unlock()
+}
+
+// Done is closed when the connection to the server ends; never, for the loopback.
+func (c *Client) Done() <-chan struct{} {
+	if c.conn == nil {
+		return nil
+	}
+	return c.conn.Done()
+}
+
+// Err says why the connection ended, once Done is closed.
+func (c *Client) Err() error {
+	if c.conn == nil {
+		return nil
+	}
+	return c.conn.Err()
+}
+
+// Close disconnects from the server. The server releases what this window held.
+func (c *Client) Close() error {
+	if c.conn == nil {
+		return nil
+	}
+	return c.conn.Close()
 }
 
 // OnError sets where failures go for methods that have no error result of their own (most reads).
@@ -63,6 +126,7 @@ func (c *Client) LocalManager() *manager.Manager { return c.local }
 func (c *Client) call(ctx context.Context, method string, args []any, results ...any) error {
 	call := Call{ID: c.nextID.Add(1), Method: method}
 	names := paramNames[method]
+	size := 0
 	if len(names) != len(args) {
 		return fmt.Errorf("backend: %s: %d arguments, want %d", method, len(args), len(names))
 	}
@@ -75,8 +139,13 @@ func (c *Client) call(ctx context.Context, method string, args []any, results ..
 			call.Args = make(map[string]json.RawMessage, len(args))
 		}
 		call.Args[names[i]] = raw
+		size += len(raw)
 	}
 	res, err := c.t.RoundTrip(ctx, call)
+	for _, r := range res.Results {
+		size += len(r)
+	}
+	c.count(method, size)
 	if err != nil {
 		return err
 	}

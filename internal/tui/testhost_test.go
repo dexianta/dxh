@@ -1,6 +1,9 @@
 package tui
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/dexianta/dxh/internal/backend"
@@ -37,8 +40,12 @@ func testLocal(m *Model) *host.Local {
 	return l.(*host.Local)
 }
 
-// testManager is the in-process manager under m, for tests that set it up directly.
+// testManager is the in-process manager under m, for tests that set it up directly. It is
+// found through the test's host first, since a window on a socket has no manager of its own.
 func (m *Model) testManager() *manager.Manager {
+	if l, ok := testHosts.Load(m); ok {
+		return l.(*host.Local).Manager
+	}
 	if lo, ok := m.mgr.(backend.LocalOwner); ok {
 		return lo.LocalManager()
 	}
@@ -46,4 +53,54 @@ func (m *Model) testManager() *manager.Manager {
 }
 
 // windowOn opens another window on l, as a second `dxh` attached to the same server.
-func windowOn(l *host.Local) *Model { return NewModel(l.Connect()) }
+func windowOn(l *host.Local) *Model {
+	m := NewModel(l.Connect())
+	testHosts.Store(m, l)
+	return m
+}
+
+// testSockets are the servers socketBackendForTest started, closed when the run ends.
+var (
+	testSocketsMu sync.Mutex
+	testSockets   []func()
+)
+
+// socketBackendForTest serves b from a dxh server on a fresh Unix socket and returns a window's
+// client for it, so the test drives the window exactly as a separate `dxh` process would.
+func socketBackendForTest(b backend.Backend) backend.Backend {
+	dir, err := os.MkdirTemp("", "dxs") // short: t.TempDir paths overflow a Unix socket path on macOS
+	if err != nil {
+		panic(err)
+	}
+	path := filepath.Join(dir, "s.sock")
+	ln, err := backend.ListenUnix(path)
+	if err != nil {
+		panic(err)
+	}
+	srv := backend.NewServer(backend.ServerOptions{
+		DxhVersion: "test",
+		Open:       func(backend.Hello) (backend.Backend, func(), error) { return b, func() {}, nil },
+	})
+	go func() { _ = srv.Serve(ln) }()
+	c, _, err := backend.Dial(context.Background(), path, backend.Hello{DxhVersion: "test"})
+	if err != nil {
+		panic(err)
+	}
+	testSocketsMu.Lock()
+	testSockets = append(testSockets, func() {
+		_ = c.Close()
+		_ = srv.Close()
+		_ = os.RemoveAll(dir)
+	})
+	testSocketsMu.Unlock()
+	return c
+}
+
+func closeTestSockets() {
+	testSocketsMu.Lock()
+	defer testSocketsMu.Unlock()
+	for _, closeFn := range testSockets {
+		closeFn()
+	}
+	testSockets = nil
+}

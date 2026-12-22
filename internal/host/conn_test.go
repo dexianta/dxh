@@ -77,7 +77,7 @@ func TestConnCloseReleasesItsState(t *testing.T) {
 	}
 	mgr.Notify("x", "event")
 	select {
-	case u := <-a.out:
+	case u := <-a.Updates():
 		t.Fatalf("a closed window got %+v", u)
 	case <-time.After(100 * time.Millisecond):
 	}
@@ -122,4 +122,25 @@ func hasView(l *Local, id string) bool {
 	defer l.network.viewMu.Unlock()
 	_, ok := l.network.views[id]
 	return ok
+}
+
+// TestRemoteWindowLeavesTheJournalAlone: a window attached over the socket restarts on its own,
+// so it must not claim the owner's restart journal or pick paused work up itself.
+func TestRemoteWindowLeavesTheJournalAlone(t *testing.T) {
+	mgr := newTestManager(t)
+	mgr.RecoverInFlightWork() // this process owns the journal, as the server does
+	l := Wrap(mgr, WrapOptions{OwnsLock: true})
+	local, remote := l.Connect(), l.ConnectRemote()
+	defer local.Close()
+	defer remote.Close()
+	if !local.OwnsJournal() {
+		t.Fatal("an in-process window should own the journal")
+	}
+	if remote.OwnsJournal() {
+		t.Fatal("a remote window must not own the journal")
+	}
+	remote.SetResumeAfterRestart(true) // a remote /reload: must be a no-op
+	if n, w, err := remote.ResumeAfterReload(); n != 0 || w != 0 || err != nil {
+		t.Fatalf("remote ResumeAfterReload = %d %d %v", n, w, err)
+	}
 }

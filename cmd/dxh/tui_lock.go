@@ -21,6 +21,8 @@ type tuiLockOwner struct {
 	TmuxSession string `json:"tmux_session,omitempty"`
 	TmuxPane    string `json:"tmux_pane,omitempty"`
 	StartedAt   int64  `json:"started_at"`
+	// Server is set when the owner is a dxh server (`dxh _server`), which windows attach to.
+	Server bool `json:"server,omitempty"`
 }
 
 // acquireTUILock takes a non-blocking exclusive flock on dbPath+".lock". It reports
@@ -34,6 +36,19 @@ func acquireTUILock(dbPath string) (release func(), held bool) {
 // confirmed kernel LOCK_EX ownership (confirmed). When sole=false, owner contains
 // best-effort metadata read from the lock file.
 func acquireExclusiveTUILock(dbPath string) (release func(), sole bool, confirmed bool, owner tuiLockOwner) {
+	return acquireOwnerLock(dbPath, currentTUILockOwner)
+}
+
+// acquireServerLock is acquireExclusiveTUILock for a dxh server, which records itself as one.
+func acquireServerLock(dbPath string) (release func(), sole bool, confirmed bool, owner tuiLockOwner) {
+	return acquireOwnerLock(dbPath, func() tuiLockOwner {
+		o := currentTUILockOwner()
+		o.Server = true
+		return o
+	})
+}
+
+func acquireOwnerLock(dbPath string, self func() tuiLockOwner) (release func(), sole bool, confirmed bool, owner tuiLockOwner) {
 	lockPath := dbPath + ".lock"
 	if dir := filepath.Dir(lockPath); dir != "" && dir != "." {
 		_ = os.MkdirAll(dir, 0o700)
@@ -50,7 +65,7 @@ func acquireExclusiveTUILock(dbPath string) (release func(), sole bool, confirme
 		return func() {}, true, false, tuiLockOwner{}
 	}
 
-	me := currentTUILockOwner()
+	me := self()
 	writeTUILockOwner(f, me)
 
 	return func() {
@@ -223,6 +238,9 @@ func tryAttachExistingTmux(owner tuiLockOwner) bool {
 }
 
 func formatAlreadyRunningMessage(dbPath string, owner tuiLockOwner) string {
+	if owner.Server {
+		return fmt.Sprintf("A dxh server (pid %d) owns %s.\nAttach a window to it with: %s=1 dxh", owner.PID, shortHomeDir(dbPath), envServer)
+	}
 	var b strings.Builder
 	b.WriteString("dxh is already running")
 	if owner.PID > 0 {
