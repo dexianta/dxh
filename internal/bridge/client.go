@@ -14,7 +14,7 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 )
 
-// SessionInfo describes one live session exposed by the running dxh TUI.
+// SessionInfo describes one live session exposed by the running dxh server.
 type SessionInfo struct {
 	ID           string           `json:"id"`
 	ParentTaskID string           `json:"parent_task_id,omitempty"`
@@ -146,7 +146,7 @@ func (c *Client) postJSON(ctx context.Context, path string, payload any, out any
 		if sockHint == "" {
 			sockHint = "~/.dxh/bridge.sock"
 		}
-		return fmt.Errorf("cannot reach running dxh bridge at %s (start dxh TUI first, or check sandbox permissions): %w", sockHint, err)
+		return fmt.Errorf("cannot reach the dxh bridge at %s (no dxh server running? open a dxh window to start one, or check sandbox permissions): %w", sockHint, err)
 	}
 	defer resp.Body.Close()
 
@@ -171,7 +171,7 @@ func (c *Client) postJSON(ctx context.Context, path string, payload any, out any
 	return nil
 }
 
-// ListSessions returns all active sessions managed by the running dxh TUI.
+// ListSessions returns all active sessions managed by the running dxh server.
 func (c *Client) ListSessions(ctx context.Context) (ListSessionsResponse, error) {
 	var out ListSessionsResponse
 	err := c.postJSON(ctx, "/sessions", nil, &out)

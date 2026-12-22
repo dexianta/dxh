@@ -1,9 +1,8 @@
 // Package host owns the sessions: the database, the manager with its harness connections, and
-// the bridge socket that CLI commands and agents use. Today dxh runs it inside the TUI process;
-// with `dxh server` (docs/server.md) the server process runs it and windows attach over a
-// socket. Both paths open it the same way.
+// the bridge socket that CLI commands and agents use. The dxh server (docs/server.md) runs it,
+// and windows attach over a socket.
 //
-// The caller takes the database lock first (cmd/dxh's acquireExclusiveTUILock) and hands Open a
+// The caller takes the database lock first (cmd/dxh's acquireServerLock) and hands Open a
 // database only it owns.
 package host
 
@@ -30,9 +29,6 @@ type Options struct {
 	// OwnsLock: the caller holds the database lock and the lock is confirmed (a flock, not a
 	// best guess), so this host may run the phone link and the peer listener.
 	OwnsLock bool
-	// Scoped is set for a folder-scoped database (`dxh .`): the phone link doesn't come back on
-	// its own there.
-	Scoped bool
 	// Update installs a new dxh when a peer asks; nil refuses.
 	Update UpdateFunc
 }
@@ -47,7 +43,6 @@ type Host struct {
 	BridgeNotice string
 
 	local    *Local
-	scoped   bool
 	bridge   *bridge.Server
 	stopOnce sync.Once
 	closed   bool
@@ -70,7 +65,7 @@ func Open(opts Options) (*Host, error) {
 		_ = st.Close()
 		return nil, err
 	}
-	h := &Host{DBPath: opts.DBPath, Store: st, Mgr: mgr, scoped: opts.Scoped}
+	h := &Host{DBPath: opts.DBPath, Store: st, Mgr: mgr}
 	h.local = Wrap(mgr, WrapOptions{OwnsLock: opts.OwnsLock, Update: opts.Update})
 	// The cross-harness bridge socket (~/.dxh/bridge.sock) serves both `dxh
 	// sessions/read/send/spawn` and `dxh mcp`.
@@ -87,9 +82,6 @@ func (h *Host) StartOwnerWork() {
 	h.Mgr.StartSubagentGC()
 }
 
-// Connect opens a connection for a window in this process.
-func (h *Host) Connect() *Conn { return h.local.Connect() }
-
 // ConnectRemote opens a connection for a window in another process, attached over the server's
 // socket (see Local.ConnectRemote).
 func (h *Host) ConnectRemote(env []string) *Conn { return h.local.ConnectRemote(env) }
@@ -102,7 +94,7 @@ func (h *Host) ResumePausedWork(report func(resumed, waiting int, err error)) {
 
 // StartNetwork brings back the peer listener and the phone link as they were when this
 // database's owner last stopped. It reports whether the phone link came back.
-func (h *Host) StartNetwork() bool { return h.local.Autostart(h.scoped) }
+func (h *Host) StartNetwork() bool { return h.local.Autostart() }
 
 // WorkReason says what work is in flight: a session's (Manager.BusyReason), a pickup of paused
 // work, or a bridge call being served. "" means none. A stop or restart waits for it to end.

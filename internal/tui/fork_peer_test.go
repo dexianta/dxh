@@ -143,12 +143,12 @@ func TestPeerCommandRequiresConfirmedLock(t *testing.T) {
 
 	// The next owner with confirmed lock auto-resumes the listener; an unconfirmed one does NOT.
 	m2NoLock := newTestModelWith(mgr, host.WrapOptions{})
-	testLocal(m2NoLock).Autostart(false)
+	testLocal(m2NoLock).Autostart()
 	if listening(m2NoLock) {
 		t.Fatalf("expected unconfirmed lock NOT to auto-start peer listener")
 	}
 	m2 := newTestModel(mgr)
-	testLocal(m2).Autostart(false)
+	testLocal(m2).Autostart()
 	if !listening(m2) {
 		t.Fatalf("expected confirmed lock to auto-resume sticky peer listener")
 	}
@@ -161,7 +161,7 @@ func TestPeerCommandRequiresConfirmedLock(t *testing.T) {
 	// After listen off, the next owner must NOT auto-start.
 	m3 := newTestModel(mgr)
 	defer testLocal(m3).StopNetwork()
-	testLocal(m3).Autostart(false)
+	testLocal(m3).Autostart()
 	if listening(m3) {
 		t.Fatalf("expected peer listener NOT to auto-start after /peer listen off")
 	}

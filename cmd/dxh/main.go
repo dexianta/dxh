@@ -3,8 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -214,10 +212,10 @@ func printUsage() {
 Usage:
   dxh [--db <path>]                         Open a dxh window (on the dxh server, which it starts if none runs)
   dxh . | <path> | --dir [path]             A window showing only that folder and its worktrees
-  dxh sessions [--json]                     List live sessions in the running dxh TUI (alias: ps)
+  dxh sessions [--json]                     List live sessions on the dxh server (alias: ps)
   dxh read <session> [--limit N] [--json]   Read recent turns from another dxh session
   dxh send <session> <msg...> [--no-wait]   Send a message to another session (waits by default)
-  dxh spawn <harness> [prompt...] [flags]   Spawn a new agy/codex/claude session in the running TUI
+  dxh spawn <harness> [prompt...] [flags]   Spawn a new agy/codex/claude session on the dxh server
   dxh discover [flags]                      List all sessions across agy, codex, and claude
   dxh attach <agy|codex|claude> <id>        Import an existing native session into dxh
   dxh mcp                                   Run the cross-harness MCP bridge over stdio
@@ -264,7 +262,6 @@ Probe flags:
 type tuiOptions struct {
 	dbPath   string
 	scopeDir string
-	noAttach bool
 }
 
 func resolveScopeDir(raw string) (string, error) {
@@ -288,29 +285,6 @@ func resolveScopeDir(raw string) (string, error) {
 	return abs, nil
 }
 
-func scopedDBPath(defaultDBPath, scopeDir string) string {
-	base := filepath.Base(scopeDir)
-	var slug strings.Builder
-	for _, r := range strings.ToLower(base) {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
-			slug.WriteRune(r)
-		default:
-			slug.WriteByte('-')
-		}
-	}
-	name := strings.Trim(slug.String(), "-")
-	if name == "" {
-		name = "dir"
-	}
-	if len(name) > 24 {
-		name = name[:24]
-	}
-	sum := sha256.Sum256([]byte(filepath.Clean(scopeDir)))
-	dirName := name + "-" + hex.EncodeToString(sum[:4])
-	return filepath.Join(filepath.Dir(defaultDBPath), "scoped", dirName, "dxh.db")
-}
-
 func parseTUIFlags(args []string) (tuiOptions, error) {
 	var opts tuiOptions
 	var rawDir string
@@ -324,7 +298,8 @@ func parseTUIFlags(args []string) (tuiOptions, error) {
 			positional = append(positional, args[i+1:]...)
 			i = len(args)
 		case arg == "--no-attach" || arg == "-no-attach":
-			opts.noAttach = true
+			// Before 0.3.0 it kept a second dxh from switching to the first one's tmux pane.
+			// Windows share the server now; still accepted so scripts keep working.
 		case arg == "--db" || arg == "-db":
 			if i+1 >= len(args) {
 				return opts, fmt.Errorf("flag %s requires a path", arg)
@@ -421,9 +396,6 @@ func runTUI(args []string) error {
 	}()
 
 	wb, err := attachToServer(opts)
-	if errors.Is(err, errAttachedToRunning) {
-		return nil
-	}
 	if err != nil {
 		return err
 	}
@@ -443,20 +415,11 @@ func runTUI(args []string) error {
 	}
 	defer cleanup()
 
-	phoneResumed := wb.start()
-	bridgeNotice := wb.notice
-	stopSlow := wb.stopSessions
 	model = tui.NewModel(wb.backend)
 	if opts.scopeDir != "" {
 		model.SetScopeDir(opts.scopeDir)
 	}
 	model.SeedPixel(uint32(time.Now().UnixNano())) // each launch's /pixel scenes differ in small details
-	if bridgeNotice != "" {
-		model.SetStartupNotice(bridgeNotice)
-	}
-	if phoneResumed {
-		model.NoteRemoteResumed()
-	}
 	model.SetUpdateRunner(runTUIUpdate)
 	if home, err := os.UserHomeDir(); err == nil {
 		// Notice above the composer when codex or claude has a newer release.
@@ -469,50 +432,35 @@ func runTUI(args []string) error {
 	}
 
 	reloadOut := newReloadOutput(os.Stdout, inheritedAltScreen)
-	model.SetReloadHooks(stopSlow, reloadOut.KeepAltScreenOnExit)
+	// A /reload restarts only this window: the server's sessions keep running.
+	model.SetReloadHooks(nil, reloadOut.KeepAltScreenOnExit)
 
 	altScreenHandedOff = true
 	p := tea.NewProgram(model, tea.WithOutput(reloadOut), tea.WithAltScreen(), tea.WithMouseAllMotion(), tea.WithReportFocus())
-	// Bubble Tea turns SIGTERM (kill, logout, shutdown) into an ordinary quit; catch it too so
-	// the work it stops is picked back up on the next start, as after a crash.
-	termSig := make(chan os.Signal, 1)
-	signal.Notify(termSig, syscall.SIGTERM)
-	defer signal.Stop(termSig)
-	if wb.lost != nil {
-		go func() {
-			select {
-			case <-wb.lost:
-				p.Quit()
-			case <-wb.done:
-			}
-		}()
-	}
+	go func() {
+		select {
+		case <-wb.lost:
+			p.Quit()
+		case <-wb.done:
+		}
+	}()
 	finalModel, runErr := p.Run()
 	close(wb.done)
-	select {
-	case <-termSig:
-		wb.markUncleanExit()
-	default:
-	}
 	if runErr != nil {
-		// Not a deliberate quit (the TUI panicked or was killed): resume its work next start.
-		wb.markUncleanExit()
 		reloadOut.RestoreMainScreen()
 		return runErr
 	}
-	if wb.lost != nil {
-		select {
-		case <-wb.lost:
-			reloadOut.RestoreMainScreen()
-			err := wb.lostErr()
-			if errors.Is(err, backend.ErrServerStopped) {
-				// Stopped on purpose (`dxh server stop`): not a failure of this window.
-				fmt.Fprintln(os.Stderr, "dxh: the dxh server was stopped, so this window closed. Run dxh to start it again.")
-				return nil
-			}
-			return err
-		default:
+	select {
+	case <-wb.lost:
+		reloadOut.RestoreMainScreen()
+		err := wb.lostErr()
+		if errors.Is(err, backend.ErrServerStopped) {
+			// Stopped on purpose (`dxh server stop`): not a failure of this window.
+			fmt.Fprintln(os.Stderr, "dxh: the dxh server was stopped, so this window closed. Run dxh to start it again.")
+			return nil
 		}
+		return err
+	default:
 	}
 
 	if fm, ok := finalModel.(*tui.Model); ok {

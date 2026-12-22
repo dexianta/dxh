@@ -48,8 +48,8 @@ var ErrBridgeInUse = errors.New("another dxh bridge is already listening")
 
 // Start listens on sockPath (DefaultSocketPath() when empty) and serves the bridge.
 //
-// A socket path answered by a live bridge (e.g. the first dxh TUI, when a second or
-// nested dxh starts) is never taken over: Start returns ErrBridgeInUse and the caller
+// A socket path answered by a live bridge (e.g. a dxh server for another database, or an
+// older dxh) is never taken over: Start returns ErrBridgeInUse and the caller
 // decides whether to fall back to a private path. Only a stale socket file (nobody
 // accepting) is replaced.
 func Start(mgr *manager.Manager, sockPath string) (*Server, error) {
@@ -531,7 +531,7 @@ func callBridgeTool(client *http.Client, token, name string, args json.RawMessag
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Sprintf("dxh bridge unavailable (is dxh running?): %v", err), true
+		return fmt.Sprintf("dxh bridge unavailable (is the dxh server running?): %v", err), true
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)

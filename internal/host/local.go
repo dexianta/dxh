@@ -51,9 +51,9 @@ func Wrap(mgr *manager.Manager, opts WrapOptions) *Local {
 	return &Local{Manager: mgr, network: newNetwork(mgr, opts.OwnsLock, opts.Update), stopping: make(chan struct{})}
 }
 
-// Autostart brings back the peer listener and, unless scoped, the phone link, as they were when
-// this database's owner last stopped. It reports whether the phone link came back.
-func (l *Local) Autostart(scoped bool) bool { return l.network.autostart(scoped) }
+// Autostart brings back the peer listener and the phone link as they were when this database's
+// owner last stopped. It reports whether the phone link came back.
+func (l *Local) Autostart() bool { return l.network.autostart() }
 
 // networkOn says whether the phone link or the peer listener is on: either keeps a server up
 // when idle, since a phone or a peer can only reach a running one.

@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -27,17 +26,16 @@ func TestParseTUIFlags_ScopeDirVariants(t *testing.T) {
 		name      string
 		args      []string
 		wantScope string
-		wantNoAtt bool
 		wantDB    string
 		wantErr   bool
 	}{
 		{name: "no args", args: nil, wantScope: ""},
 		{name: "positional dot", args: []string{"."}, wantScope: wdClean},
 		{name: "positional path", args: []string{proj}, wantScope: filepath.Clean(proj)},
-		{name: "positional path with trailing flag", args: []string{proj, "--no-attach"}, wantScope: filepath.Clean(proj), wantNoAtt: true},
-		{name: "flag before positional", args: []string{"--no-attach", proj}, wantScope: filepath.Clean(proj), wantNoAtt: true},
+		{name: "positional path with trailing flag", args: []string{proj, "--no-attach"}, wantScope: filepath.Clean(proj)},
+		{name: "flag before positional", args: []string{"--no-attach", proj}, wantScope: filepath.Clean(proj)},
 		{name: "dir flag defaults to cwd", args: []string{"--dir"}, wantScope: wdClean},
-		{name: "dir flag before another flag defaults to cwd", args: []string{"--dir", "--no-attach"}, wantScope: wdClean, wantNoAtt: true},
+		{name: "dir flag before another flag defaults to cwd", args: []string{"--dir", "--no-attach"}, wantScope: wdClean},
 		{name: "dir flag with path", args: []string{"--dir", proj}, wantScope: filepath.Clean(proj)},
 		{name: "dir equals path", args: []string{"--dir=" + proj}, wantScope: filepath.Clean(proj)},
 		{name: "short C flag with path", args: []string{"-C", proj}, wantScope: filepath.Clean(proj)},
@@ -65,9 +63,6 @@ func TestParseTUIFlags_ScopeDirVariants(t *testing.T) {
 			if got.scopeDir != tc.wantScope {
 				t.Fatalf("scopeDir = %q, want %q", got.scopeDir, tc.wantScope)
 			}
-			if got.noAttach != tc.wantNoAtt {
-				t.Fatalf("noAttach = %v, want %v", got.noAttach, tc.wantNoAtt)
-			}
 			if got.dbPath != tc.wantDB {
 				t.Fatalf("dbPath = %q, want %q", got.dbPath, tc.wantDB)
 			}
@@ -84,21 +79,5 @@ func TestIsTUILaunchArg(t *testing.T) {
 		if isTUILaunchArg(sub) {
 			t.Fatalf("expected %q NOT to launch TUI", sub)
 		}
-	}
-}
-
-func TestScopedDBPath_IsolatedAndDeterministic(t *testing.T) {
-	defaultDB := "/Users/demo/.dxh/dxh.db"
-	a := scopedDBPath(defaultDB, "/Users/demo/code/dxh")
-	a2 := scopedDBPath(defaultDB, "/Users/demo/code/dxh/")
-	b := scopedDBPath(defaultDB, "/Users/demo/code/other")
-	if a != a2 {
-		t.Fatalf("expected clean paths to share DB: %q vs %q", a, a2)
-	}
-	if a == b {
-		t.Fatalf("expected distinct folders to get distinct DBs: %q", a)
-	}
-	if !strings.HasPrefix(a, "/Users/demo/.dxh/scoped/dxh-") || !strings.HasSuffix(a, "/dxh.db") {
-		t.Fatalf("unexpected scoped DB path: %q", a)
 	}
 }

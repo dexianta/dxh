@@ -21,7 +21,8 @@ For deeper subsystem details (permissions & side-effect guard, `/park` & `/note`
 - **Install**: `curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh` (macOS & Linux, SHA-256 verified; supports `--version` and `--dir`).
 - **Local State**:
   - `~/.dxh/dxh.db` — SQLite store for tasks, normalized events, parked briefs, notes, and pinned sessions/folders.
-  - `~/.dxh/bridge.sock` (or `$DXH_BRIDGE_SOCK`) — local Unix socket bridge running while the `dxh` TUI is open.
+  - `~/.dxh/server.sock` — the dxh server that owns sessions and harness processes. The first `dxh` window starts it; every window attaches to it; it leaves after 10 idle minutes with no window (`dxh server status|stop|restart`).
+  - `~/.dxh/bridge.sock` (or `$DXH_BRIDGE_SOCK`) — local Unix socket bridge, served by the dxh server.
   - `~/.dxh/status.txt` — live attention summary string (for `dxh status` / tmux status bar).
 
 ## 2. Chat Slash Commands
@@ -125,7 +126,10 @@ When **a session** (not the user) calls the bridge, it is recognised by `DXH_TAS
 ## 5. Standalone CLI Commands
 
 ```bash
-dxh                                    # Launch interactive TUI
+dxh                                    # Open a window (starts the dxh server if none runs)
+dxh .                                  # A window showing only this folder and its worktrees
+dxh server [status|stop|restart [--now]]  # The session server windows attach to
+dxh relay [--listen :8787 ...]         # Self-hosted phone relay (was `dxh server` before 0.3.0)
 dxh discover [--by provider|status|folder] [--harness agy|codex|claude] [--cwd <sub>]
 dxh attach <agy|codex|claude> <id>     # Import an existing native session into dxh
 dxh usage [--json]                     # Show 5h & weekly usage limits across harnesses

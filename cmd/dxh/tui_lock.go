@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// tuiLockOwner records who currently holds dbPath+".lock" so a second `dxh`
-// invocation can switch/attach to the running tmux session or report the owner cleanly.
+// tuiLockOwner records who holds dbPath+".lock": a dxh server, or an older dxh (before 0.3.0)
+// that opened the database in its own window. Messages name it by pid and tmux session.
 type tuiLockOwner struct {
 	PID         int    `json:"pid"`
 	TmuxSocket  string `json:"tmux_socket,omitempty"`
@@ -25,21 +25,9 @@ type tuiLockOwner struct {
 	Server bool `json:"server,omitempty"`
 }
 
-// acquireTUILock takes a non-blocking exclusive flock on dbPath+".lock". It reports
-// held=false when another dxh TUI already holds it. Release is always safe to call.
-func acquireTUILock(dbPath string) (release func(), held bool) {
-	rel, sole, _, _ := acquireExclusiveTUILock(dbPath)
-	return rel, sole
-}
-
-// acquireExclusiveTUILock distinguishes sole-instance ownership (sole) from
-// confirmed kernel LOCK_EX ownership (confirmed). When sole=false, owner contains
-// best-effort metadata read from the lock file.
-func acquireExclusiveTUILock(dbPath string) (release func(), sole bool, confirmed bool, owner tuiLockOwner) {
-	return acquireOwnerLock(dbPath, currentTUILockOwner)
-}
-
-// acquireServerLock is acquireExclusiveTUILock for a dxh server, which records itself as one.
+// acquireServerLock takes a non-blocking exclusive flock on dbPath+".lock" for a dxh server,
+// which records itself as one. sole is false when another process holds it (owner then says who,
+// best effort, from the lock file); confirmed is set only when the flock itself was taken.
 func acquireServerLock(dbPath string) (release func(), sole bool, confirmed bool, owner tuiLockOwner) {
 	return acquireOwnerLock(dbPath, func() tuiLockOwner {
 		o := currentTUILockOwner()
@@ -139,125 +127,23 @@ func readTUILockOwner(lockPath string) tuiLockOwner {
 	return o
 }
 
-type tmuxAttachPlan struct {
-	action string   // "" | "switch" | "attach"
-	args   []string // arguments to `tmux`
-}
-
-// buildTmuxAttachPlan decides whether a second `dxh` invocation can cleanly hand off
-// to an already-running `dxh` inside tmux. Never nests tmux inside a different tmux server.
-func buildTmuxAttachPlan(owner tuiLockOwner, callerTmuxSock, callerTmuxPane string) tmuxAttachPlan {
-	if owner.TmuxSession == "" && owner.TmuxPane == "" {
-		return tmuxAttachPlan{}
-	}
-	baseArgs := func() []string {
-		if owner.TmuxSocket != "" {
-			return []string{"-S", owner.TmuxSocket}
-		}
-		return nil
-	}
-	if callerTmuxSock != "" {
-		// Inside tmux: only switch if we're attached to the same tmux server (never nest).
-		if owner.TmuxSocket == "" || callerTmuxSock != owner.TmuxSocket {
-			return tmuxAttachPlan{}
-		}
-		if owner.TmuxPane != "" && callerTmuxPane == owner.TmuxPane {
-			return tmuxAttachPlan{}
-		}
-		target := owner.TmuxPane
-		if target == "" {
-			target = owner.TmuxSession
-		}
-		return tmuxAttachPlan{
-			action: "switch",
-			args:   append(baseArgs(), "switch-client", "-t", target),
-		}
-	}
-	if owner.TmuxSession == "" {
-		return tmuxAttachPlan{}
-	}
-	return tmuxAttachPlan{
-		action: "attach",
-		args:   append(baseArgs(), "attach-session", "-t", owner.TmuxSession),
-	}
-}
-
-func isStdioTTY() bool {
-	inInfo, err1 := os.Stdin.Stat()
-	outInfo, err2 := os.Stdout.Stat()
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	return (inInfo.Mode()&os.ModeCharDevice) != 0 && (outInfo.Mode()&os.ModeCharDevice) != 0
-}
-
-// tryAttachExistingTmux switches or attaches the user's terminal to the existing tmux
-// session running dxh. Returns true if the handoff succeeded.
-func tryAttachExistingTmux(owner tuiLockOwner) bool {
-	if !isStdioTTY() {
-		return false
-	}
-	plan := buildTmuxAttachPlan(owner, currentTmuxSocket(), strings.TrimSpace(os.Getenv("TMUX_PANE")))
-	if plan.action == "" {
-		return false
-	}
-	tmuxBin, err := exec.LookPath("tmux")
-	if err != nil {
-		return false
-	}
-	// Verify the target tmux session is actually alive before handing off stdio.
-	if owner.TmuxSession != "" {
-		checkArgs := []string{}
-		if owner.TmuxSocket != "" {
-			checkArgs = append(checkArgs, "-S", owner.TmuxSocket)
-		}
-		checkArgs = append(checkArgs, "has-session", "-t", owner.TmuxSession)
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		err := exec.CommandContext(ctx, tmuxBin, checkArgs...).Run()
-		cancel()
-		if err != nil {
-			return false
-		}
-	}
-	// When attaching from outside tmux, pre-select the exact window/pane running dxh.
-	if plan.action == "attach" && owner.TmuxPane != "" {
-		selArgs := []string{}
-		if owner.TmuxSocket != "" {
-			selArgs = append(selArgs, "-S", owner.TmuxSocket)
-		}
-		selArgs = append(selArgs, "select-window", "-t", owner.TmuxPane, ";", "select-pane", "-t", owner.TmuxPane)
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		_ = exec.CommandContext(ctx, tmuxBin, selArgs...).Run()
-		cancel()
-	}
-	cmd := exec.Command(tmuxBin, plan.args...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run() == nil
-}
-
 func formatAlreadyRunningMessage(dbPath string, owner tuiLockOwner) string {
 	if owner.Server {
 		return fmt.Sprintf("A dxh server (pid %d) owns %s; dxh windows attach to it.", owner.PID, shortHomeDir(dbPath))
 	}
-	var b strings.Builder
-	b.WriteString("dxh is already running")
 	if owner.PID > 0 {
-		fmt.Fprintf(&b, " (pid %d", owner.PID)
-		if owner.TmuxSession != "" {
-			fmt.Fprintf(&b, ", tmux session %q", owner.TmuxSession)
-		}
-		b.WriteString(")")
-	} else if owner.TmuxSession != "" {
-		fmt.Fprintf(&b, " (tmux session %q)", owner.TmuxSession)
+		return "An " + strings.TrimPrefix(olderDxhText(dbPath, owner), "an ") + "."
 	}
-	fmt.Fprintf(&b, " on %s.\n", shortHomeDir(dbPath))
-	b.WriteString("Only one dxh TUI may own a database at a time so sessions and remote-control stay in sync.")
-	if owner.TmuxSession != "" {
-		fmt.Fprintf(&b, "\nAttach with: tmux attach -t %s", owner.TmuxSession)
-	} else {
-		b.WriteString("\nTip: run dxh inside tmux to reattach from any terminal, or pass --db <path> for an isolated instance.")
+	return fmt.Sprintf("Another dxh has %s open.", shortHomeDir(dbPath))
+}
+
+// olderDxhText names an older dxh (before 0.3.0) holding the database in its own window, and how
+// to move it onto this one.
+func olderDxhText(dbPath string, o tuiLockOwner) string {
+	where := ""
+	if o.TmuxSession != "" {
+		where = " in tmux session " + o.TmuxSession
 	}
-	return b.String()
+	return fmt.Sprintf("an older dxh (pid %d%s) has %s open itself. Quit it, or type /reload in it to switch it to this dxh",
+		o.PID, where, shortHomeDir(dbPath))
 }

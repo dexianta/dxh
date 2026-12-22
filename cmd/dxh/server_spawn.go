@@ -128,12 +128,7 @@ func spawnFailure(dbPath, logPath string, served bool, exit error) error {
 // olderDxhHolds is the error for a database an older dxh (before 0.3.0, a window that opens the
 // database itself) has open, which keeps any server from starting.
 func olderDxhHolds(dbPath string, o tuiLockOwner) error {
-	where := ""
-	if o.TmuxSession != "" {
-		where = " in tmux session " + o.TmuxSession
-	}
-	return fmt.Errorf("an older dxh (pid %d%s) has %s open itself. Quit it, or type /reload in it to switch it to this dxh, then run dxh again",
-		o.PID, where, shortHomeDir(dbPath))
+	return errors.New(olderDxhText(dbPath, o) + ", then run dxh again")
 }
 
 // scrubbedEnv is env without what a server mustn't inherit from the window starting it.

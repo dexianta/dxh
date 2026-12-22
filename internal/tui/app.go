@@ -219,7 +219,7 @@ type Model struct {
 	briefRight       int         // …and last column, for the mouse
 	briefSrcRows     map[int]int // its line → the source drawn there
 	connectionPicker connectionPickerState
-	mgr              backend.Backend // the session owner: the in-process manager today, the dxh server later
+	mgr              backend.Backend // the session owner: the dxh server (an in-process manager in tests)
 
 	width  int
 	height int

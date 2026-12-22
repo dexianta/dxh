@@ -108,22 +108,17 @@ func TestPeerEntriesAndPinnedRefs(t *testing.T) {
 	}
 }
 
-// TestAutostartNeedsLockAndRespectsScope: the phone link comes back only for the database's
-// confirmed owner, and never for a folder-scoped one.
-func TestAutostartNeedsLockAndRespectsScope(t *testing.T) {
+// TestAutostartNeedsTheLock: the phone link comes back only for the database's
+// confirmed owner.
+func TestAutostartNeedsTheLock(t *testing.T) {
 	mgr := newTestManager(t)
 	if err := mgr.SaveSetting(remoteAutostartKey, "local:127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
 	noLock := Wrap(mgr, WrapOptions{})
 	defer noLock.StopNetwork()
-	if noLock.Autostart(false) || noLock.RemoteState().Running {
+	if noLock.Autostart() || noLock.RemoteState().Running {
 		t.Fatal("a host without the lock must not resume the phone link")
-	}
-	scoped := Wrap(mgr, WrapOptions{OwnsLock: true})
-	defer scoped.StopNetwork()
-	if scoped.Autostart(true) || scoped.RemoteState().Running {
-		t.Fatal("a scoped host must not resume the phone link")
 	}
 	task, err := mgr.CreateTask("newest", "claude", t.TempDir())
 	if err != nil {
@@ -131,7 +126,7 @@ func TestAutostartNeedsLockAndRespectsScope(t *testing.T) {
 	}
 	owner := Wrap(mgr, WrapOptions{OwnsLock: true})
 	defer owner.StopNetwork()
-	if !owner.Autostart(false) || !owner.RemoteState().Running {
+	if !owner.Autostart() || !owner.RemoteState().Running {
 		t.Fatal("the owner should resume the phone link")
 	}
 	// No window has said which session it has open yet: the phone opens on the newest.

@@ -516,7 +516,7 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 			deferReason = "Reloads when idle"
 		}
 	}
-	// A manual /update reloads straight away; work in flight is paused and picked back up.
+	// A manual /update reloads the window straight away; work in flight carries on on the server.
 	m.autoUpdateReady = false
 	m.updateAvailableVer = "" // installed: the header shows the pending reload instead
 	m.autoReloadPending = msg.opts.Automatic && deferReason != ""
@@ -663,13 +663,4 @@ func (m *Model) brandTitle() string {
 		return base + " " + styleWarnBadge.Render(label+" · reloads when idle")
 	}
 	return base + " " + styleWarnBadge.Render(label+" · /reload")
-}
-
-// SetStartupNotice shows msg as a toast when the TUI opens (e.g. bridge fallback warnings).
-func (m *Model) SetStartupNotice(msg string) {
-	if strings.TrimSpace(msg) == "" {
-		return
-	}
-	m.toast = msg
-	m.toastUntil = time.Now().Add(10 * time.Second)
 }

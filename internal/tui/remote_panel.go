@@ -125,16 +125,6 @@ func (m *Model) remoteRelayInsecureOK(serverURL string) bool {
 	return srv != "" && strings.TrimRight(strings.TrimSpace(m.mgr.Setting(remoteInsecureKey)), "/") == srv
 }
 
-// NoteRemoteResumed says the phone link came back on its own at start, with the same link.
-func (m *Model) NoteRemoteResumed() {
-	m.refreshRemote()
-	note := "📱 Remote control resumed — same phone link"
-	if m.toast != "" && time.Now().Before(m.toastUntil) {
-		note = m.toast + " · " + note
-	}
-	m.setToastFor(note, 6*time.Second)
-}
-
 // startRemoteAgent turns the phone link on (or moves it to another relay or local mode).
 func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.Cmd {
 	m.reportOpenSession() // the phone opens on the session this window has open

@@ -147,7 +147,7 @@ func TestScopedDBsComeOverAtStart(t *testing.T) {
 // window quits, the server's check says so, once.
 func TestAScopedDBStillOpenWaits(t *testing.T) {
 	dbPath, scDB := scopedFixture(t)
-	release, sole, _, _ := acquireExclusiveTUILock(scDB) // the older dxh, as this process
+	release, sole, _, _ := acquireOwnerLock(scDB, currentTUILockOwner) // the older dxh, as this process
 	if !sole {
 		t.Fatal("couldn't take the fixture's lock")
 	}

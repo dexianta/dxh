@@ -91,12 +91,7 @@ func TestScopeDir_FiltersCatalogAndDefaultsNewSession(t *testing.T) {
 		t.Fatalf("newCwd = %q, want %q", got, filepath.Clean(scopeDir))
 	}
 
-	// 5. Scoped mode never auto-starts global remote control.
-	if testLocal(m).Autostart(true) || m.mgr.RemoteState().Running {
-		t.Fatalf("expected a scoped host not to resume remote control")
-	}
-
-	// 6. Scoped mode hides "+" (new folder) and prevents cursor from climbing into the folder bar.
+	// 5. Scoped mode hides "+" (new folder) and prevents cursor from climbing into the folder bar.
 	m.mode = modeCatalog
 	m.width, m.height = 120, 30
 	tabs, _, _ := m.buildCatalog()

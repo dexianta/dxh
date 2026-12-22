@@ -86,17 +86,14 @@ func newNetwork(mgr *manager.Manager, ownsLock bool, update UpdateFunc) *network
 func (n *network) notify(kind string) { n.mgr.Notify("", kind) }
 
 // autostart brings back what was running when this host last stopped: the peer listener, and
-// unless scoped is set the phone link (reusing its saved identity, so the phone reconnects on its
-// own). It reports whether the phone link came back.
-func (n *network) autostart(scoped bool) bool {
+// the phone link (reusing its saved identity, so the phone reconnects on its own). It reports
+// whether the phone link came back.
+func (n *network) autostart() bool {
 	if !n.ownsLock {
 		return false
 	}
 	if n.mgr.Setting(settingPeerListenEnabled) == "1" {
 		_, _ = n.ensurePeerServer("")
-	}
-	if scoped {
-		return false
 	}
 	// No window has reported its open session yet: the phone opens on the newest one, as the
 	// window would (and takes its folder for new sessions).

@@ -32,7 +32,7 @@ func runPeerCLI(args []string, out io.Writer) error {
 			return err
 		}
 		if len(peers) == 0 {
-			fmt.Fprintln(out, "No registered peers. Inside dxh TUI, run /peer share on one machine and /peer add <uri> on the other.")
+			fmt.Fprintln(out, "No registered peers. In a dxh window, run /peer share on one machine and /peer add <uri> on the other.")
 			return nil
 		}
 		fmt.Fprintf(out, "%-16s %-34s %-10s %s\n", "NAME", "URL", "MAX PERM", "LAST SEEN")
@@ -90,7 +90,7 @@ func runPeerCLI(args []string, out io.Writer) error {
 
 	default:
 		fmt.Fprintln(out, "Usage: dxh peer [list|ping [name]]")
-		fmt.Fprintln(out, "Note: peer pairing & invites (/peer share, /peer add, /peer remove) run interactively inside the dxh TUI.")
+		fmt.Fprintln(out, "Note: peer pairing & invites (/peer share, /peer add, /peer remove) run interactively in a dxh window.")
 		return nil
 	}
 }

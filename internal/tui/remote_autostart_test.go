@@ -60,12 +60,12 @@ func TestRemoteControlComesBackAfterReloadWithSameLink(t *testing.T) {
 
 	// A secondary instance without exclusive lock must NOT auto-start remote control.
 	mNoLock := newTestModelWith(mgr, host.WrapOptions{})
-	if testLocal(mNoLock).Autostart(false) || mNoLock.mgr.RemoteState().Running {
+	if testLocal(mNoLock).Autostart() || mNoLock.mgr.RemoteState().Running {
 		t.Fatalf("instance without exclusive lock must not auto-start remote control")
 	}
 
 	m2 := newTestModel(mgr)
-	if !testLocal(m2).Autostart(false) {
+	if !testLocal(m2).Autostart() {
 		t.Fatalf("remote control should restart on its own after a reload")
 	}
 	if got := waitRemoteShare(t, m2); got != link {
@@ -77,7 +77,7 @@ func TestRemoteControlComesBackAfterReloadWithSameLink(t *testing.T) {
 	testLocal(m2).StopNetwork()
 	m3 := newTestModel(mgr)
 	defer testLocal(m3).StopNetwork()
-	if testLocal(m3).Autostart(false) || m3.mgr.RemoteState().Running {
+	if testLocal(m3).Autostart() || m3.mgr.RemoteState().Running {
 		t.Fatalf("after /remote-control off, remote control must not come back on restart")
 	}
 	m3.executeRemoteCommand("on")
@@ -191,7 +191,7 @@ func TestReloadKeepsConnectedPhoneAttachedAndSkipsHMACProbe(t *testing.T) {
 	// New dxh instance resumes immediately on the same tunnel without re-probing /api/host/check.
 	m2 := newTestModel(mgr)
 	defer testLocal(m2).StopNetwork()
-	if !testLocal(m2).Autostart(false) {
+	if !testLocal(m2).Autostart() {
 		t.Fatalf("expected the next owner to resume remote control")
 	}
 	waitRemoteShare(t, m2)

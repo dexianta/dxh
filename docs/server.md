@@ -139,9 +139,10 @@ pattern turns into round-trips on every render, so the client keeps a cache (§7
     window that alerts alerts for every session, so no event goes unrung).
 - **`dxh .` in a project next to the main window.** Both list the same tasks; the filtered
   window just shows fewer. A session started in either appears in both (if it is in the folder).
-- **Second plain `dxh`.** Today it mirrors the first one's tmux screen (`tryAttachExistingTmux`).
-  With a server it is simply another independent window. The mirroring, and the exclusive TUI
-  lock behind it, go away; the lock moves to the server (§8.1).
+- **Second plain `dxh`.** Before 0.3.0 it mirrored the first one's tmux screen. With a server
+  it is simply another independent window. The mirroring, and the exclusive TUI lock behind it,
+  are gone; the lock moved to the server (§8.1), and `--no-attach` is accepted and does
+  nothing.
 
 ## 7. Protocol
 
@@ -249,18 +250,22 @@ Each connection starts with a hello exchange:
 - The socket sits next to the DB: `<db dir>/server.sock`, so `~/.dxh/server.sock` by default.
   A window started with `--db /tmp/x/dxh.db` (tests, real-run checks) therefore gets its own
   server and never touches the real one, as the isolated `bridge.sock` works today.
-- A window dials the socket. If nothing answers, it runs `dxh server --spawned`
+- A window dials the socket. If nothing answers, it runs `dxh _server --spawned`
   detached (new session, stdio to `server.log` next to the database), then retries the dial
   for up to 20 seconds. A window that loses its server runs the same connect-or-start.
-- The server takes the **same lock file the TUI takes today**, `<db>.lock` (flock,
-  `acquireExclusiveTUILock`), and holds it for its lifetime.
+- Since 0.3.0 every window attaches; no window opens the database itself, and windows take no
+  lock. The server takes the lock file older dxh windows took, `<db>.lock` (flock,
+  `acquireServerLock`), and holds it for its lifetime.
   - If two windows spawn servers at once, the loser fails the flock and exits, and both windows
     dial the winner.
   - Exactly one process ever owns the DB.
   - A pre-0.3 `dxh` started while a server runs fails the same flock. The server's lock record
     has no tmux pane, so the old binary can't mirror one, and it exits with its "already
     running" message instead of racing. (An old `dxh .` still runs on its own scoped DB, as it
-    does today.)
+    did; §9.)
+  - The other way round, a window started while an older `dxh` holds the lock gets the
+    spawned server's exit at once and names that dxh by pid and tmux session: quit it, or
+    `/reload` it into this dxh (`spawnFailure`).
 - The spawned server drops `TMUX` and `TMUX_PANE` from its environment before writing the lock
   record. Otherwise it would record the spawning window's pane (`currentTUILockOwner` reads
   both), and an old binary would `switch-client` into that window.
@@ -324,9 +329,14 @@ A window asks each server once, never a server as new or newer, and at most thre
 all, so a newer window whose own server keeps losing the race to older windows' can't keep
 asking.
 
-`dxh update` (self-update) and a peer's update replace the binary at the server's own path, so
-they ask it to restart (`restart`, when idle) instead: it runs that binary again at its first
-idle moment, refusing nothing meanwhile.
+`dxh update` (self-update), `dxh update --rollback` and a peer's update replace the binary at
+the server's own path, so they ask it to restart (`restart`, when idle) instead: it runs that
+binary again at its first idle moment, refusing nothing meanwhile. If the binary on disk is now
+a dxh that doesn't run a server (a rollback past 0.3.0), it stops instead, and its windows
+close with the stopped message; the old dxh then opens the database itself.
+
+A binary replaced at the same version (a local build, `go install`) looks no newer, so nothing
+asks the server to move: run `dxh server restart` to switch to it.
 
 `/reload` re-execs only the window, keeping its view state as today (`EnvReloadTaskID`). If
 the binary on disk is now newer than the server, the reloaded window then runs the flow above.
@@ -362,8 +372,8 @@ did when each window ran its own harnesses: that window's `PATH`, API keys and p
   lists, git, `DXH_REMOTE_URL` and the like. `dxh server restart` picks up a change. Native
   resume (Ctrl+O) and the "not installed" check run in the window, with the window's own.
 - With nothing recorded, the harness gets the server's environment, which is that of the window
-  that started the server. That covers a window in the server's own process, and sessions
-  resumed automatically after a server restart, until a window drives them again.
+  that started the server. That covers sessions resumed automatically after a server restart,
+  until a window drives them again.
 - codex shares one app-server daemon across sessions (and with the native `codex`), which keeps
   the environment it started with; dxh's `codex app-server proxy` gets the window's.
 
@@ -394,9 +404,11 @@ window can watch, steer, answer or stop it, and so that two processes never resu
 session at once and write two diverging histories into one transcript. Between turns, a warm
 process is only an optimisation: the next prompt skips startup and MCP server launch.
 
-**Proposal:** close a harness process once its session has been idle (no turn, prompt or
-background work) for 30 minutes, and revive it by id on the next prompt. This keeps memory flat
-with many sessions open. The server's own idle exit (§8.2) is the same idea one level up.
+**Not in 0.3.0:** closing a harness process once its session has been idle (no turn, prompt or
+background work) for a while, say 30 minutes, and reviving it by id on the next prompt. That
+would keep memory flat with many sessions open. For now a harness process lives as long as it
+did in the old TUI: until something relaunches it or the server exits, and the server's own
+idle exit (§8.2) bounds that.
 
 Without a server, windows could revive sessions by id themselves and take turns with a lock on
 each session. That fails the case that started this: the window that didn't start the turn
@@ -442,6 +454,11 @@ scoped DB into the main one once (`cmd/dxh/scoped_import.go`, `store.ImportScope
      main DB already has for a session wins.
    - **Not:** other settings, the phone link, peers, usage.
 5. The old scoped DB files are **left in place**. Nothing is deleted.
+6. **A known rough edge:** an old `dxh .` that `/reload`s into this dxh passes its open session
+   in `DXH_RELOAD_TASK_ID` under its scoped task id. If the import matched that session to one
+   the main DB already had, the id is the scoped one, which the server doesn't know, so the
+   window opens on the catalog instead of the session. Nothing is lost; the session is in the
+   list.
 
 ## 10. Effects on existing pieces
 
@@ -451,9 +468,9 @@ scoped DB into the main one once (`cmd/dxh/scoped_import.go`, `store.ImportScope
   Mac mini runs `dxh server` (launchd) instead of a TUI kept alive in tmux.
 - **Phone / PWA.** The host side of the phone link (`internal/remote` agent) moves into the
   server, so the phone works with every window closed. The relay (`dxh relay`) is unchanged.
-- **Bridge.** It is served by the server. `ErrBridgeInUse` and the private-socket fallback go
-  away, because only one owner exists.
-- **tmux mirroring and the TUI lock.** Removed (§6); the flock moves to the server (§8.1).
+- **Bridge.** It is served by the server. `ErrBridgeInUse` and the private-socket fallback are
+  still there, but with one owner per database they have nothing left to guard against.
+- **tmux mirroring and the TUI lock.** Removed (§6); the flock moved to the server (§8.1).
 - **`dxh status`** (for the tmux status bar). Unchanged: it reads the status file the manager
   writes (`DefaultStatusPath`), and now the server writes it.
 
@@ -820,7 +837,7 @@ message, three times over.
   dialing while that server left used to fail its hello with a broken pipe; a handshake cut off
   like that is now retried.
 
-**Status (step 7, in progress): default-on.**
+**Status (step 7, done): default-on.**
 - `dxh relay` runs the phone relay; `dxh server` with its flags is a deprecated alias for it.
 - **A harness runs with its window's environment** (§8.5). The window sends `os.Environ()` in
   the hello; the server scrubs it (`scrubbedEnv`) and hands it to the window's `Conn`, whose
@@ -862,6 +879,11 @@ message, three times over.
     window ask a running server to restart when idle, and say whether it will restart or stop.
   - Tests: `TestServerRoute`, `TestCanServe`, `TestRestartIntoAnOlderDxhStops` and
     `TestSpawnFailureNamesAnOlderDxh`.
+- **No in-process window.** The window that opened the database itself (`openInProcess`), the
+  TUI lock it took and the tmux mirroring of a second `dxh` are deleted, with the hooks only it
+  used (a startup notice, "phone link resumed", pausing sessions on `/reload`, flagging an
+  unclean exit on SIGTERM) and host's `Scoped` option. Tests still build windows on an
+  in-process `host.Local`; `DXH_TEST_BACKEND` picks direct, codec or socket.
 - Real runs (temp HOME, private tmux):
   - A window with `PATH` holding a stub `claude` that only writes named variables to a file
     prompted a session on a server another window had started without it. The stub ran from
@@ -873,6 +895,21 @@ message, three times over.
     the next window to attach made the server restart in place. It backed up the main DB,
     brought the session over (with its pin), and both windows were back within the same
     second, listing it.
+  - Against the real v0.2.141 binary, with HEAD built as 0.3.0:
+    - A window started while an old main TUI held the database failed at once, naming its pid
+      and tmux session.
+    - `/reload` in an old main TUI mid-turn, after its binary was replaced: the window came
+      back attached, still on its session, and the server it started resumed the turn
+      (`--resume <id>` and the "interrupted" note).
+    - `/reload` in an old `dxh .` mid-turn while an old main TUI ran: the message named the
+      main TUI's pid. Once it quit, `dxh .` started a server that backed up the main DB,
+      brought the scoped session and its paused turn over, resumed the turn, and opened
+      filtered to the folder.
+    - `dxh update --rollback` with that turn running said the server would stop; when the turn
+      ended, the server saw 0.2.141 on disk and stopped, the window closed with the stopped
+      message, and the old dxh opened the database itself, imported session included.
+    - `dxh server --listen …` and `DXH_SERVER_LISTEN` alone ran the relay with the warning;
+      a bare `dxh server` printed the hint and ran the session server.
 
 ## 12. What this enables later
 
