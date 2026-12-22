@@ -362,8 +362,13 @@ func execReload(req *tui.ReloadRequest, keepAltScreen bool, dbFlag string) error
 // /update to an older version, say): ask the window's server to stop once its work is done (an
 // install told only the default one), and wait until it has and its lock is free.
 func waitForServerToLeave(dbFlag, exe string, out io.Writer) error {
+	// Only a dxh known to predate the server: one whose version doesn't read (a dev build) dials
+	// a server like this one does.
 	v, err := serverBinaryVersion(exe)
-	if err != nil || canServe(v) {
+	if err != nil {
+		return nil
+	}
+	if c, ok := core.CompareVersions(v, firstServerVersion); !ok || c >= 0 {
 		return nil
 	}
 	dbPath, _, err := resolveDBPath(dbFlag)

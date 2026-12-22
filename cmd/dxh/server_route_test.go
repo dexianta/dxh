@@ -185,13 +185,24 @@ func TestAnUpgradeIntoAnOlderDxhStops(t *testing.T) {
 // TestAReloadIntoAnOlderDxhWaitsForTheServer: a window reloading into a dxh from before 0.3.0
 // (after /update to an older version) asks its server to stop once idle and waits until it has
 // and its lock is free, as that dxh opens the database itself; with no server it doesn't wait.
+// A dxh whose version doesn't read (a dev build) is no reason to stop the server.
 func TestAReloadIntoAnOlderDxhWaitsForTheServer(t *testing.T) {
 	oldVersion := serverBinaryVersion
-	serverBinaryVersion = func(string) (string, error) { return "0.2.100", nil }
+	version := "dev"
+	serverBinaryVersion = func(string) (string, error) { return version, nil }
 	t.Cleanup(func() { serverBinaryVersion = oldVersion })
 
-	_, db, ret := runTestServer(t)
+	sock, db, ret := runTestServer(t)
 	var out bytes.Buffer
+	if err := waitForServerToLeave(db, "/dev/dxh", &out); err != nil || out.Len() != 0 {
+		t.Fatalf("reload into a dev build: %v, said %q", err, out.String())
+	}
+	ev, err := backend.Control(context.Background(), sock, backend.ControlRequest{Command: backend.ControlStatus}, nil)
+	if err != nil || ev.Status.Leaving != "" {
+		t.Fatalf("a reload into a dev build asked the server to leave: %+v, %v", ev.Status, err)
+	}
+
+	version = "0.2.100"
 	done := make(chan error, 1)
 	go func() { done <- waitForServerToLeave(db, "/old/dxh", &out) }()
 	select {
