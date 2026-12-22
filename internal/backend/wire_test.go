@@ -126,8 +126,10 @@ func compare(want, got reflect.Value, path string) []string {
 	}
 	switch want.Kind() {
 	case reflect.Func, reflect.Chan, reflect.Interface:
-		if !knownLosses[path] && !want.IsNil() {
-			return []string{fmt.Sprintf("%s: %s can't cross the wire", path, want.Kind())}
+		// fill can't make sample values of these, so fail on the kind itself: any such field
+		// must be listed in knownLosses with how the server makes up for it.
+		if !knownLosses[path] {
+			return []string{fmt.Sprintf("%s: a %s can't cross the wire", path, want.Kind())}
 		}
 		return nil
 	case reflect.Pointer:
@@ -170,9 +172,6 @@ func compare(want, got reflect.Value, path string) []string {
 				if !knownLosses[fp] {
 					out = append(out, fp+": unexported field is lost on the wire")
 				}
-				continue
-			}
-			if knownLosses[fp] {
 				continue
 			}
 			out = append(out, compare(want.Field(i), got.Field(i), fp)...)
@@ -274,13 +273,42 @@ func TestUnknownMethodAndBadArgs(t *testing.T) {
 	if r := d.Handle(context.Background(), Call{Method: "Nope"}); r.Err == nil {
 		t.Fatal("unknown method accepted")
 	}
-	if r := d.Handle(context.Background(), Call{Method: "Setting"}); r.Err == nil {
-		t.Fatal("missing argument accepted")
-	}
-	if r := d.Handle(context.Background(), Call{Method: "Setting", Args: []json.RawMessage{json.RawMessage(`1`)}}); r.Err == nil {
+	if r := d.Handle(context.Background(), Call{Method: "Setting", Args: map[string]json.RawMessage{"key": json.RawMessage(`1`)}}); r.Err == nil {
 		t.Fatal("wrongly typed argument accepted")
 	}
-	if r := d.Handle(context.Background(), Call{Method: "Setting", Args: []json.RawMessage{json.RawMessage(`"a"`), json.RawMessage(`"b"`)}}); r.Err == nil {
-		t.Fatal("extra argument accepted")
+	if r := d.Handle(context.Background(), Call{Method: "Setting", Args: map[string]json.RawMessage{"key": json.RawMessage(`"a"`), "extra": json.RawMessage(`"b"`)}}); r.Err == nil {
+		t.Fatal("unknown argument accepted: a newer window's request would be half-applied")
+	}
+}
+
+// TestMissingArgumentIsZero is what lets a method gain a parameter without breaking older
+// windows: their calls simply leave it out.
+func TestMissingArgumentIsZero(t *testing.T) {
+	var got = "unset"
+	d := NewDispatcher(stub{setting: func(k string) string { got = k; return "v" }})
+	r := d.Handle(context.Background(), Call{Method: "Setting"})
+	if r.Err != nil || got != "" {
+		t.Fatalf("missing argument: err %v, method saw %q, want the zero value", r.Err, got)
+	}
+}
+
+// TestEveryMethodHasWireNames keeps paramNames in step with the interface.
+func TestEveryMethodHasWireNames(t *testing.T) {
+	for i := 0; i < backendType.NumMethod(); i++ {
+		m := backendType.Method(i)
+		names, ok := paramNames[m.Name]
+		if !ok {
+			t.Errorf("%s has no wire names: run go generate ./internal/backend", m.Name)
+			continue
+		}
+		want := 0
+		for j := 0; j < m.Type.NumIn(); j++ {
+			if m.Type.In(j) != contextType {
+				want++
+			}
+		}
+		if len(names) != want {
+			t.Errorf("%s: %d wire names for %d parameters", m.Name, len(names), want)
+		}
 	}
 }

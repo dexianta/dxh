@@ -71,6 +71,9 @@ func generate(src []byte) ([]byte, error) {
 	}
 
 	var body bytes.Buffer
+	var table bytes.Buffer
+	table.WriteString("// paramNames are each method's parameter names, in order and without context.Context ones:\n")
+	table.WriteString("// the argument names on the wire.\nvar paramNames = map[string][]string{\n")
 	var walk func(it *ast.InterfaceType) error
 	walk = func(it *ast.InterfaceType) error {
 		for _, field := range it.Methods.List {
@@ -87,6 +90,19 @@ func generate(src []byte) ([]byte, error) {
 				continue
 			}
 			name := field.Names[0].Name
+			var pnames []string
+			for _, p := range ft.Params.List {
+				if expr(p.Type) == "context.Context" {
+					continue
+				}
+				if len(p.Names) == 0 {
+					return fmt.Errorf("%s: every parameter needs a name, it is the argument's name on the wire", name)
+				}
+				for _, id := range p.Names {
+					pnames = append(pnames, fmt.Sprintf("%q", id.Name))
+				}
+			}
+			fmt.Fprintf(&table, "\t%q: {%s},\n", name, strings.Join(pnames, ", "))
 			if handWritten[name] {
 				continue
 			}
@@ -109,6 +125,8 @@ func generate(src []byte) ([]byte, error) {
 		}
 	}
 	out.WriteString(")\n\n")
+	table.WriteString("}\n\n")
+	out.Write(table.Bytes())
 	out.Write(body.Bytes())
 	formatted, err := format.Source(out.Bytes())
 	if err != nil {

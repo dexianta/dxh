@@ -9,17 +9,21 @@ import (
 	"github.com/dexianta/dxh/internal/manager"
 )
 
-// Call is one Backend method invocation on the wire (docs/server.md §7.3). Args holds the
-// method's parameters in order, JSON-encoded, leaving out context.Context parameters: the
-// connection carries cancellation instead.
+// Call is one Backend method invocation on the wire (docs/server.md §7.3). Method is the Backend
+// method's name. Args holds its parameters by name (the names in backend.go), JSON-encoded,
+// leaving out context.Context parameters: the connection carries cancellation instead.
+//
+// Arguments are named so the protocol can grow: a server treats a missing argument as its zero
+// value, which lets a method gain a parameter without breaking older windows, and rejects one it
+// doesn't know, so a newer window never has a request silently half-applied.
 type Call struct {
-	ID     uint64            `json:"id"`
-	Method string            `json:"method"`
-	Args   []json.RawMessage `json:"args,omitempty"`
+	ID     uint64                     `json:"id"`
+	Method string                     `json:"method"`
+	Args   map[string]json.RawMessage `json:"args,omitempty"`
 }
 
-// Result answers a Call. Results holds the method's return values in order, leaving out a final
-// error, which travels as Err.
+// Result answers a Call. Results holds the method's return values in order (many are unnamed in
+// Go), leaving out a final error, which travels as Err.
 type Result struct {
 	ID      uint64            `json:"id"`
 	Results []json.RawMessage `json:"results,omitempty"`

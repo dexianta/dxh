@@ -166,11 +166,14 @@ pattern turns into round-trips on every render, so the client keeps a mirror (§
   `create_task`, `kill_task`, `mark_seen`, `mark_unread`, `quick_park`, `load_parked`,
   `save_note`, `toggle_folder_pin`, `get_usage`, `read_file` and `refresh`. It is wrapped in a
   relay envelope with end-to-end encryption, and it pushes phone-shaped summaries.
-- **Decision:** adopt the phone's **action vocabulary** (same names and payloads where they
-  overlap) for the window protocol, and add the window-only operations. Use a direct
-  connection without the relay envelope or encryption, and push full-fidelity state. Later the
-  remote agent can become a translator from this protocol to the phone's, instead of a second
-  caller of the manager.
+- **Decision (revised while building phase 1):** the window protocol names calls after the
+  `backend.Backend` methods, with **named arguments** (the parameter names in `backend.go`).
+  - The phone's action vocabulary stays the phone's. Mapping all 86 window calls onto it would
+    add a translation table with no client that needs it yet.
+  - Later the remote agent becomes a translator from this protocol to the phone's, instead of a
+    second caller of the manager.
+  - The connection is direct, without the relay envelope or encryption, and pushes
+    full-fidelity state.
 
 ### 7.2 Handshake and identity
 
@@ -201,9 +204,15 @@ Each connection starts with a hello exchange:
   the full timeline once, then sends appends, plus replacements of the tail item while it
   streams. These are keyed by the timeline revision `SnapshotIfTimelineChanged` already
   tracks. If the server finds a gap, it resends the full timeline.
-- **Commands** are request/response with an id: `{"type":"cmd","id":7,"action":"set_model",…}`
-  answered by `{"type":"result","id":7,"ok":true}` or an error. Results never carry state; the
-  state arrives through the push, so every window, the sender included, follows one path.
+- **Calls** are request/response with an id (`internal/backend/wire.go`):
+  `{"id":7,"method":"SetTaskModelEffort","args":{"taskID":"t_1","model":"fable","effort":"xhigh"}}`,
+  answered by `{"id":7,"results":[…]}` or `{"id":7,"error":{"code":"turn_running","message":"…"}}`.
+  - Arguments are named so the protocol can grow. A missing argument is its zero value, so a
+    method can gain a parameter without breaking older windows. An unknown argument is
+    rejected, so a newer window's request is never half-applied.
+  - Error codes keep the identity of the sentinels windows test with `errors.Is`.
+  - Results of commands never carry state. The state arrives through the push, so every
+    window, the sender included, follows one path.
 
 ### 7.4 Versioning
 
@@ -410,7 +419,19 @@ Each method falls in one of five buckets:
 - **direct:** the in-process manager;
 - **loopback:** every call, result and update goes through JSON encoding and an in-memory pipe.
 
-If loopback passes, phase 2 is only transport. A second test fails if `internal/tui` imports
+If loopback passes, phase 2 is only transport.
+
+**Status (step A, done):** `backend.NewLoopback` and `DXH_TEST_BACKEND=codec` (`make
+test-backends`, and a CI step). The TUI suite passes with about 24k calls over 69 methods
+going through JSON. `TestEveryBackendTypeSurvivesTheWire` covers every parameter and result
+type of all 85 methods.
+
+What this does **not** prove yet:
+- **The update stream.** It is passed through unencoded.
+- **Anything asynchronous.** The loopback answers synchronously.
+- **The features behind `localManager()`.** They bypass the wire.
+
+Those come with the mirror (step B). A second test fails if `internal/tui` imports
 `manager`, `store`, `adapter`, `peer` or `remote` directly, or uses `discover` for anything but
 static tables.
 

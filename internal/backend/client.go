@@ -62,12 +62,19 @@ func (c *Client) LocalManager() *manager.Manager { return c.local }
 
 func (c *Client) call(ctx context.Context, method string, args []any, results ...any) error {
 	call := Call{ID: c.nextID.Add(1), Method: method}
+	names := paramNames[method]
+	if len(names) != len(args) {
+		return fmt.Errorf("backend: %s: %d arguments, want %d", method, len(args), len(names))
+	}
 	for i, a := range args {
 		raw, err := json.Marshal(a)
 		if err != nil {
-			return fmt.Errorf("backend: %s: argument %d: %w", method, i, err)
+			return fmt.Errorf("backend: %s: argument %s: %w", method, names[i], err)
 		}
-		call.Args = append(call.Args, raw)
+		if call.Args == nil {
+			call.Args = make(map[string]json.RawMessage, len(args))
+		}
+		call.Args[names[i]] = raw
 	}
 	res, err := c.t.RoundTrip(ctx, call)
 	if err != nil {

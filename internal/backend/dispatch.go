@@ -36,6 +36,19 @@ func (d *Dispatcher) Handle(ctx context.Context, call Call) Result {
 	if !ok {
 		return fail("backend: unknown method %q", call.Method)
 	}
+	names, ok := paramNames[call.Method]
+	if !ok {
+		return fail("backend: %s: no parameter names (regenerate client_gen.go)", call.Method)
+	}
+	known := make(map[string]bool, len(names))
+	for _, n := range names {
+		known[n] = true
+	}
+	for n := range call.Args {
+		if !known[n] {
+			return fail("backend: %s: unknown argument %q", call.Method, n)
+		}
+	}
 	recv := reflect.ValueOf(d.b).MethodByName(call.Method)
 	ft := m.Type
 	in := make([]reflect.Value, ft.NumIn())
@@ -46,18 +59,20 @@ func (d *Dispatcher) Handle(ctx context.Context, call Call) Result {
 			in[i] = reflect.ValueOf(ctx)
 			continue
 		}
-		if argi >= len(call.Args) {
-			return fail("backend: %s: missing argument %d", call.Method, argi)
+		if argi >= len(names) {
+			return fail("backend: %s: parameter names out of date (regenerate client_gen.go)", call.Method)
 		}
 		v := reflect.New(pt)
-		if err := json.Unmarshal(call.Args[argi], v.Interface()); err != nil {
-			return fail("backend: %s: argument %d: %v", call.Method, argi, err)
-		}
+		if raw, present := call.Args[names[argi]]; present {
+			if err := json.Unmarshal(raw, v.Interface()); err != nil {
+				return fail("backend: %s: argument %s: %v", call.Method, names[argi], err)
+			}
+		} // a missing argument stays its zero value (see Call)
 		in[i] = restoreArg(v.Elem())
 		argi++
 	}
-	if argi != len(call.Args) {
-		return fail("backend: %s: %d arguments, want %d", call.Method, len(call.Args), argi)
+	if argi != len(names) {
+		return fail("backend: %s: parameter names out of date (regenerate client_gen.go)", call.Method)
 	}
 	out := recv.Call(in)
 	for i, v := range out {
