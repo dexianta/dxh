@@ -444,6 +444,7 @@ func serveWindow(ws *websocket.Conn, b Backend, updates windowUpdates, logf func
 
 	var mu sync.Mutex
 	inflight := map[uint64]context.CancelFunc{}
+	var calls sync.WaitGroup
 
 	writerDone := make(chan error, 1)
 	go func() {
@@ -465,7 +466,9 @@ func serveWindow(ws *websocket.Conn, b Backend, updates windowUpdates, logf func
 				mu.Lock()
 				inflight[call.ID] = ccancel
 				mu.Unlock()
+				calls.Add(1)
 				go func() {
+					defer calls.Done()
 					res := handleSafely(cctx, d, call, logf)
 					mu.Lock()
 					delete(inflight, call.ID)
@@ -490,6 +493,11 @@ func serveWindow(ws *websocket.Conn, b Backend, updates windowUpdates, logf func
 	}()
 	cancel()
 	werr := <-writerDone
+	// Calls still running have had their contexts canceled. Wait for them a while, so a
+	// closing server doesn't shut the database under a write one is making.
+	if !joinWithin(&calls, callDrain) {
+		logf("window: a call is still running %s after the window went; going on without it", callDrain)
+	}
 	switch {
 	case websocket.CloseStatus(readErr) == websocket.StatusNormalClosure, errors.Is(readErr, io.EOF):
 		return nil // the window hung up
@@ -497,6 +505,21 @@ func serveWindow(ws *websocket.Conn, b Backend, updates windowUpdates, logf func
 		return werr // the writer failed first and took the reader down with it
 	}
 	return readErr
+}
+
+// callDrain bounds how long a window's connection, once it ends, waits for its calls to return.
+var callDrain = 10 * time.Second
+
+// joinWithin waits for wg up to d, and reports whether it finished.
+func joinWithin(wg *sync.WaitGroup, d time.Duration) bool {
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
 }
 
 // handleSafely runs one call; a panic in it fails that call instead of the whole server.

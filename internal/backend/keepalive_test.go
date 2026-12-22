@@ -60,3 +60,24 @@ func TestAStuckServerDoesntFreezeTheWindow(t *testing.T) {
 	}
 	waitFor(t, func() bool { _, cut := c.Reconnecting(); return cut })
 }
+
+// TestClosingWaitsForCallsInFlight: a server closing under a call waits for it to return, so the
+// database isn't closed under a write the call is making.
+func TestClosingWaitsForCallsInFlight(t *testing.T) {
+	started := make(chan struct{})
+	var finished atomic.Bool
+	b := sockStub{q: NewUpdateQueue(), stub: stub{cancelTurn: func(string) error {
+		close(started)
+		time.Sleep(300 * time.Millisecond) // a write that doesn't look at its context
+		finished.Store(true)
+		return nil
+	}}}
+	path, srv, _ := serve(t, b)
+	c := dial(t, path)
+	go func() { _ = c.CancelTurn("t1") }()
+	<-started
+	_ = srv.Close()
+	if !finished.Load() {
+		t.Fatal("the server closed with a call still running")
+	}
+}
