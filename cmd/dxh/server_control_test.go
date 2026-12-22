@@ -445,3 +445,36 @@ func TestStatusOfAStuckServerGivesUp(t *testing.T) {
 		t.Fatal("status hung on a stuck server")
 	}
 }
+
+// TestAStopWinsOverAPendingRestart: an install asked the busy server to restart once idle, then
+// someone ran `dxh server stop`. When the work ends the server stops: restarting in the same
+// process would leave the stop waiting for a pid that never goes.
+func TestAStopWinsOverAPendingRestart(t *testing.T) {
+	owner := &drainOwner{work: "a session (working)"}
+	sc := newServerControl(owner, nil, "/tmp/x/dxh.db", time.Minute, t.Logf)
+	sc.poll = 5 * time.Millisecond
+	t.Cleanup(func() { close(sc.quit) })
+	sc.whenIdle(leaveRestart, "the dxh on disk")
+
+	then := make(chan func(), 1)
+	go func() {
+		_, f, err := sc.handle(context.Background(), backend.ControlRequest{Command: backend.ControlStop}, func(backend.ControlEvent) {})
+		if err != nil {
+			t.Error(err)
+		}
+		then <- f
+	}()
+	waitUntilT(t, func() bool { return owner.Draining() == manager.DrainStopping })
+	owner.setWork("")
+	f := <-then
+	time.Sleep(50 * time.Millisecond) // the pending restart's checks run meanwhile
+	select {
+	case k := <-sc.leave:
+		t.Fatalf("left as %v under a stop", k)
+	default:
+	}
+	f()
+	if k := <-sc.leave; k != leaveStop {
+		t.Fatalf("left as %v", k)
+	}
+}

@@ -66,6 +66,7 @@ type serverControl struct {
 	pending leaveKind // what to do at the first moment with no work in flight
 	pendFor string    // for the status: "dxh 0.3.0", say
 	drains  int       // graceful requests waiting on the work, each refusing new prompts
+	claimed bool      // a stop or restart request has the leave: a pending whenIdle steps aside
 }
 
 func newServerControl(owner controlOwner, srv *backend.Server, dbPath string, idleAfter time.Duration, logf func(string, ...any)) *serverControl {
@@ -86,8 +87,10 @@ func (sc *serverControl) whenIdle(k leaveKind, forWhat string) {
 		tick := time.NewTicker(sc.poll)
 		defer tick.Stop()
 		for {
-			// The drain gate closes with the last check, so no turn starts on the way out.
-			if sc.owner.DrainIfNoWork() == "" {
+			// The drain gate closes with the last check, so no turn starts on the way out. A stop
+			// or restart someone asked for leaves its own way: a restart pending here mustn't
+			// turn `dxh server stop` into one.
+			if !sc.requested() && sc.owner.DrainIfNoWork() == "" {
 				sc.askToLeave(k)
 				return
 			}
@@ -149,6 +152,13 @@ func (sc *serverControl) undrain() {
 	}
 }
 
+// requested reports whether a stop or restart request waits on the work or has the leave.
+func (sc *serverControl) requested() bool {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	return sc.drains > 0 || sc.claimed
+}
+
 func (sc *serverControl) askToLeave(k leaveKind) {
 	select {
 	case sc.leave <- k:
@@ -189,6 +199,9 @@ func (sc *serverControl) handle(ctx context.Context, req backend.ControlRequest,
 	}
 	if req.Now {
 		sc.logf("asked to %s now", req.Command)
+		sc.mu.Lock()
+		sc.claimed = true
+		sc.mu.Unlock()
 		st := sc.status()
 		return backend.ControlEvent{Status: &st}, func() { sc.askToLeave(now) }, nil
 	}
@@ -202,6 +215,7 @@ func (sc *serverControl) handle(ctx context.Context, req backend.ControlRequest,
 		if work == "" {
 			sc.mu.Lock()
 			sc.drains-- // done waiting; prompts stay refused, as the server is on its way out
+			sc.claimed = true
 			sc.mu.Unlock()
 			st := sc.status()
 			return backend.ControlEvent{Status: &st}, func() { sc.askToLeave(kind) }, nil
