@@ -15,7 +15,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -25,6 +24,7 @@ import (
 	"github.com/dexianta/dxh/internal/bridge"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/host"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 	"github.com/dexianta/dxh/internal/tui"
@@ -413,40 +413,16 @@ func runTUI(args []string) error {
 		return errors.New(formatAlreadyRunningMessage(dbPath, lockOwner))
 	}
 
-	st, err := store.Open(dbPath)
+	h, err := host.Open(host.Options{DBPath: dbPath, Isolated: isolatedInstance})
 	if err != nil {
 		releaseLock()
 		return err
 	}
-
-	statusPath := manager.DefaultStatusPath()
-	sockPath := bridge.DefaultSocketPath()
-	if isolatedInstance {
-		statusPath = ""
-		sockPath = filepath.Join(filepath.Dir(dbPath), "bridge.sock")
-	}
-
-	mgr, err := manager.New(st, statusPath)
-	if err != nil {
-		_ = st.Close()
-		releaseLock()
-		return err
-	}
-
-	// Start the local cross-harness bridge socket (~/.dxh/bridge.sock) used by
-	// both `dxh sessions/read/send/spawn` CLI commands and `dxh mcp`.
-	srv, bridgeNotice := startBridge(mgr, sockPath)
+	mgr := h.Mgr
+	bridgeNotice := h.BridgeNotice
 
 	var model *tui.Model
-	var stopSlowOnce sync.Once
-	stopSlow := func() {
-		stopSlowOnce.Do(func() {
-			if srv != nil {
-				_ = srv.Close()
-			}
-			mgr.Close()
-		})
-	}
+	stopSlow := h.StopSessions
 	cleaned := false
 	cleanup := func() {
 		if cleaned {
@@ -457,19 +433,15 @@ func runTUI(args []string) error {
 		if model != nil {
 			model.Close()
 		}
-		stopSlow()
-		_ = st.Close()
+		h.Close()
 		releaseLock()
 	}
 	defer cleanup()
 
 	if sole {
-		// Pick back up whatever the previous run was doing when it died without shutting down
-		// (crash, kill, closed terminal). Only the TUI that owns the database may: a second TUI
-		// or a CLI command would mistake the live one's in-flight journal for a crash.
-		mgr.RecoverInFlightWork()
-		// Archive sub-agents idle past subagent_gc_hours (startup, then every 10 minutes).
-		mgr.StartSubagentGC()
+		// Recover the previous run's interrupted work and start the sub-agent sweep; only the
+		// process that owns the database may (see host.StartOwnerWork).
+		h.StartOwnerWork()
 	}
 	model = tui.NewModel(mgr)
 	if opts.scopeDir != "" {
@@ -527,27 +499,6 @@ func runTUI(args []string) error {
 	}
 	reloadOut.RestoreMainScreen()
 	return nil
-}
-
-// startBridge starts the bridge on sockPath. When another live dxh already owns that
-// path (a second TUI, or dxh run inside a dxh session, which inherits DXH_BRIDGE_SOCK),
-// it never steals it: it falls back to a per-process socket so this instance's own
-// sessions can still use the bridge, and returns a notice for the TUI.
-func startBridge(mgr *manager.Manager, sockPath string) (*bridge.Server, string) {
-	s, err := bridge.Start(mgr, sockPath)
-	if err == nil {
-		mgr.SetBridgeSocketPath(s.SocketPath())
-		return s, ""
-	}
-	if errors.Is(err, bridge.ErrBridgeInUse) {
-		private := bridge.PrivateSocketPath(sockPath, os.Getpid())
-		if ps, perr := bridge.Start(mgr, private); perr == nil {
-			mgr.SetBridgeSocketPath(ps.SocketPath())
-			return ps, "Another dxh owns " + shortHomeDir(sockPath) + "; this instance's bridge is " + shortHomeDir(private)
-		}
-		return nil, "Another dxh owns " + shortHomeDir(sockPath) + "; cross-session bridge disabled here"
-	}
-	return nil, "Cross-session bridge disabled: " + err.Error()
 }
 
 func runStatus() {
