@@ -57,7 +57,7 @@ If a harness misbehaves (the Catalog never finishes scanning it, or its models w
 # Pin a release or choose an install directory
 curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.2.133 --dir /usr/local/bin
 
-# Or build from source (Go 1.25+)
+# Or build from source (Go 1.27+)
 git clone https://github.com/dexianta/dxh.git && cd dxh
 make install
 ```
