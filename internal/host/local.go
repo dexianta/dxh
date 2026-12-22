@@ -73,23 +73,37 @@ func (l *Local) ResumePausedWork(report func(resumed, waiting int, err error)) {
 		return // the running pickup takes the new work on its next round
 	}
 	go func() {
-		defer l.resumeActive.Store(false)
-		for range 60 {
-			l.resumeAgain.Store(false)
-			resumed, waiting, err := l.Manager.ResumeAfterReload()
-			if report != nil && (resumed > 0 || err != nil) {
-				report(resumed, waiting, err)
-			}
-			if waiting == 0 && !l.resumeAgain.Load() {
+		for {
+			stopped := l.resumeRounds(report)
+			l.resumeActive.Store(false)
+			// A caller that marked more work as the rounds ended saw the pickup still active and
+			// left it to this one: take it, unless another pickup already has.
+			if stopped || !l.resumeAgain.Load() || !l.resumeActive.CompareAndSwap(false, true) {
 				return
-			}
-			select {
-			case <-l.stopping:
-				return
-			case <-time.After(2 * time.Second):
 			}
 		}
 	}()
+}
+
+// resumeRounds resumes what is marked for pickup until nothing waits, retrying waiting sessions
+// for about two minutes. It reports whether it stopped because the owner is stopping.
+func (l *Local) resumeRounds(report func(resumed, waiting int, err error)) (stopped bool) {
+	for range 60 {
+		l.resumeAgain.Store(false)
+		resumed, waiting, err := l.Manager.ResumeAfterReload()
+		if report != nil && (resumed > 0 || err != nil) {
+			report(resumed, waiting, err)
+		}
+		if waiting == 0 && !l.resumeAgain.Load() {
+			return false
+		}
+		select {
+		case <-l.stopping:
+			return true
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return false
 }
 
 // SetRelayPeersForTest stands in for the relay reporting the other hosts online, for tests of a
