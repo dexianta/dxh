@@ -169,7 +169,11 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	lockRelease, sole, confirmed, owner := acquireServerLock(dbPath)
 	if !sole {
 		if spawned {
-			logger.Printf("another server owns %s; leaving it to that one", shortHomeDir(dbPath))
+			holder := "another server"
+			if !owner.Server && owner.PID > 0 {
+				holder = fmt.Sprintf("an older dxh (pid %d)", owner.PID)
+			}
+			logger.Printf("%s owns %s; leaving it to that one", holder, shortHomeDir(dbPath))
 		}
 		return fmt.Errorf("%w: %s", errServerRunning, formatAlreadyRunningMessage(dbPath, owner))
 	}
@@ -207,7 +211,14 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		logger.Print("phone link resumed")
 	}
 	h.ResumePausedWork(func(resumed, waiting int, err error) {
-		logger.Printf("picked back up paused work in %d sessions (%d still waiting) %v", resumed, waiting, errOrEmpty(err))
+		line := fmt.Sprintf("picked back up paused work in %s", countNoun(resumed, "session"))
+		if waiting > 0 {
+			line += fmt.Sprintf(" (%d still waiting)", waiting)
+		}
+		if err != nil {
+			line += ": " + err.Error()
+		}
+		logger.Print(line)
 	})
 
 	sock := serverSocketPath(dbPath)
@@ -412,9 +423,10 @@ func scopeNote(scope string) string {
 	return ", folder " + shortHomeDir(scope)
 }
 
-func errOrEmpty(err error) string {
-	if err == nil {
-		return ""
+// countNoun is "1 session" or "2 sessions".
+func countNoun(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
 	}
-	return err.Error()
+	return fmt.Sprintf("%d %ss", n, noun)
 }

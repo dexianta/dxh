@@ -24,7 +24,7 @@ var relayFlags = []string{"listen", "public-url", "workspace-file", "new-workspa
 // sessionFlags are the session server's own flags (runSessionServer).
 var sessionFlags = []string{"spawned", "db", "idle", "ready-fd"}
 
-const relayAliasWarning = "dxh: `dxh server` with relay flags is the old name for `dxh relay`, " +
+const relayAliasWarning = "dxh: `dxh server` with relay flags or DXH_SERVER_LISTEN is the old name for `dxh relay`, " +
 	"which this alias runs for now; use `dxh relay` (it goes away in a later release)."
 
 // bareServerHint is for `dxh server` run by hand with nothing else: before 0.3.0 that started
