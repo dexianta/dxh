@@ -88,53 +88,60 @@ func TestTrainStaysSmallAndLow(t *testing.T) {
 	}
 }
 
-// The mountain behind the train never slides about: it stands still until the mist takes it, dot
-// by dot, and a different one comes out in its place.
-func TestMountainsChangeInTheMist(t *testing.T) {
+// The mountains go by as far-off things do from a train: each comes in on the right and falls
+// back towards where the line runs out, shrinking into the haze, never jumping or sliding the
+// other way, and there's always one in view.
+func TestMountainsGoBackIntoTheDistance(t *testing.T) {
 	const cols, rows = 333, 90
 	an := proseAnchor(cols, 3, rows-6)
-	view := func(run float64) string { // the mountains alone
+	at := func(run float64) (country, *dotCanvas) {
 		c := newDotCanvas(cols*2, rows*4)
 		st := ambientState{drift: run / trainCruise / trainSecs}
-		layCountry(layTrain(newPen(c, an), an, st), an, st).mountains()
-		return string(c.ink)
+		return layCountry(layTrain(newPen(c, an), an, st), an, st), c
 	}
-	changed := func(a, b string) (n int) {
-		for i := range len(a) {
-			if a[i] != b[i] {
+	type seen struct{ x, h, clear float64 }
+	was := map[int]seen{}
+	shapes := map[int]bool{}
+	for run := 0.0; run < 6*mountainApart; run += 2 {
+		v, _ := at(run)
+		ms := v.sightings()
+		if len(ms) == 0 {
+			t.Fatalf("no mountain in view %.0f m on", run)
+		}
+		now := map[int]seen{}
+		for _, m := range ms {
+			now[m.i] = seen{m.x, m.h, m.clear}
+			shapes[wrapMod(v.st.pick(trainSalt+101, 0, len(mountains))+m.i, len(mountains))] = true
+			if p, ok := was[m.i]; ok {
+				if m.x > p.x+0.01 || m.h > p.h+0.01 || m.clear > p.clear+1e-9 {
+					t.Fatalf("%.0f m on, mountain %d came nearer: %+v after %+v", run, m.i, now[m.i], p)
+				}
+				if m.x < float64(v.hi) && (p.x-m.x > 4 || p.h-m.h > 2) { // once its middle is in view
+					t.Fatalf("%.0f m on, mountain %d jumped: %+v after %+v", run, m.i, now[m.i], p)
+				}
+			}
+		}
+		was = now
+	}
+	if len(shapes) < 4 {
+		t.Errorf("only %d different mountains went by", len(shapes))
+	}
+	// Drawn, a mountain neither blinks out nor swells from one tick to the next at rest.
+	dots := func(run float64) (n int) {
+		v, c := at(run)
+		v.mountains()
+		for _, k := range c.ink {
+			if k != 0 {
 				n++
 			}
 		}
 		return n
 	}
-	blank := string(make([]byte, len(view(0))))
-	seen := map[string]bool{}
-	for i := range len(mountains) {
-		from := float64(i) * passing
-		clear := view(from + misting + 1)
-		seen[clear] = true
-		for _, at := range []float64{0.3, 0.6, 0.9} {
-			if view(from+passing*at) != clear {
-				t.Errorf("mountain %d moved while the train ran by", i)
-			}
+	for run := 0.0; run < 2*mountainApart; run += 7 {
+		a, b := dots(run), dots(run+0.4)
+		if a < 500 || max(a-b, b-a) > a/25 {
+			t.Errorf("%.0f m on: the mountains went from %d dots to %d in a tick", run, a, b)
 		}
-		if size := changed(clear, blank); size < 800 {
-			t.Errorf("mountain %d is only %d dots", i, size)
-		}
-	}
-	if len(seen) != len(mountains) {
-		t.Errorf("only %d different mountains in %d", len(seen), len(mountains))
-	}
-	if n := changed(view(passing), blank); n != 0 {
-		t.Errorf("%d dots show where the mist should be thickest", n)
-	}
-	whole, last := changed(view(passing-misting-1), blank), view(passing-misting)
-	for d := 1.0; d <= 2*misting; d++ { // about a third of a second each
-		now := view(passing - misting + d)
-		if n := changed(now, last); n > whole/12 {
-			t.Errorf("%.0f m into the mist, %d of the mountain's %d dots changed at once", d, n, whole)
-		}
-		last = now
 	}
 }
 

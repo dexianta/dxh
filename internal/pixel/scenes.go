@@ -22,7 +22,7 @@ const (
 	SceneFireflies Scene = "fireflies" // wandering lights
 	SceneSnow      Scene = "snow"      // snowfall
 	SceneVending   Scene = "vending"   // a lit vending machine on a night street, its weather changing by the day; Enter: a bottle drops
-	SceneTrain     Scene = "train"     // a local train running through the snow under a mountain at night; Enter: a burst of speed
+	SceneTrain     Scene = "train"     // a local train running through the snow past far-off mountains at night; Enter: a burst of speed
 	SceneSteam     Scene = "steam"     // an old coal-fired steam locomotive on the same line; Enter: the whistle
 	SceneAbyss     Scene = "abyss"     // the deep sea: jellyfish, glowing wakes, a burglar alarm
 )

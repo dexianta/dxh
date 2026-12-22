@@ -21,7 +21,7 @@ const trainArcNote = "That blue-white flash is an arc: ice on the wire lifts the
 
 var trainNotes = []string{
 	"The arm on the roof is a pantograph. It presses a carbon strip up against the overhead wire to collect the current for the motors.",
-	"The masts whip past while the mountain seems to stand still. That's motion parallax, one of the ways your eyes judge distance.",
+	"The masts whip past while the mountains only creep back towards the horizon. That's motion parallax, one of the ways your eyes judge distance.",
 	"The overhead wire isn't hung straight: it zigzags gently from side to side, so it wears the pantograph's strip evenly.",
 	"A steel wheel touches its rail over a patch about the size of a small coin. That's why trains roll so easily, and why they take so long to stop.",
 }

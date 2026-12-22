@@ -5,8 +5,8 @@ import (
 	"math"
 )
 
-// /pixel train — a two-tone green local running through the snow at night under a big snow
-// mountain (mountain.go), seen three-quarter on from beside the line, small and low in the
+// /pixel train — a two-tone green local running through the snow at night past far-off snow
+// mountains (mountain.go), seen three-quarter on from beside the line, small and low in the
 // picture. The camera keeps pace with it, so the train holds still, its windows lit and a
 // passenger or two asleep against the glass, while the line goes by: the masts that hold the
 // overhead wire, the snowbank along the track, the lamplight's texture on the snow. Snow lies on
@@ -66,6 +66,7 @@ type trainView struct {
 	speed, surge float64 // metres a second; Enter's burst, 0..1
 	left, right  int     // the picture's span, in dots
 	burst        uint32  // the salt of this Enter's billow
+	jolt         float64 // how far the carriage being drawn has dropped on its springs, in dots
 }
 
 var trainEye = railPt{-9.2, 7.6, 1.75}
@@ -128,6 +129,45 @@ func (v trainView) quad(a, b, c, d railPt, ink uint8, mat pixelMat, dens float64
 // it comes in ahead at from, falls back, and comes round again every span metres.
 func (v trainView) pass(s0, from, span float64) float64 { return from + wrapModF(s0+v.run, span) }
 
+// trainJoint is how far apart the rail joints are; trainJolt how far, in dots, a carriage drops
+// on its springs as a wheel comes over one.
+const trainJoint, trainJolt = 12.5, 1.0
+
+// jolted is the view of the carriage from s0, long metres, as it rides its springs: it drops a
+// dot as each of its wheels comes over a rail joint, and now and then on the rougher track
+// between. It's all of it at once, whole dots, so the body jumps without its edges shimmering.
+// The joints reach each carriage in turn, and come quicker as the train speeds up.
+func (v trainView) jolted(s0, long float64, salt uint32) trainView {
+	drop := hash01(int(math.Floor(v.run/0.5)), trainSalt+salt) < 0.1 // a rough patch, half a metre
+	for _, o := range [4]float64{0.135, 0.24, 0.73, 0.835} {         // the axles, along it
+		if wrapModF(v.run-s0-float64(o*long), trainJoint) < 0.42 {
+			drop = true
+		}
+	}
+	if drop {
+		return v.dropped(trainJolt)
+	}
+	return v
+}
+
+// chuffed is the view of the locomotive, which nods on its springs with each beat of its
+// cylinders, as each puff of smoke goes up the chimney.
+func (v trainView) chuffed() trainView {
+	if wrapModF(v.run, steamEvery) < 0.5 || wrapModF(v.run-steamCab, trainJoint) < 0.42 {
+		return v.dropped(trainJolt)
+	}
+	return v
+}
+
+func (v trainView) dropped(by float64) trainView {
+	v.cy += by
+	v.jolt += by
+	return v
+}
+
+// still is the view of the wheels under the carriage: they stay on the rails.
+func (v trainView) still() trainView { return v.dropped(-v.jolt) }
+
 func drawTrainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	p := newPen(c, an)
 	if p.bot-p.top < 40 {
@@ -139,12 +179,13 @@ func drawTrainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	v.drawMasts()
 	v.drawSnowfield()
 	v.drawFlakes(st, t, false)
-	v.drawCar(trainLen+0.7, trainLen, localCar)
-	v.drawBody(st)
-	v.drawQuilt()
+	v.jolted(trainLen+0.7, trainLen, 61).drawCar(trainLen+0.7, trainLen, localCar)
+	cab := v.jolted(0, trainLen, 60)
+	cab.drawBody(st)
+	cab.drawQuilt()
 	v.drawBank(1)
 	v.drawPowder(st, t)
-	v.drawArc(st)
+	cab.drawArc(st)
 	for _, side := range [2]float64{1, -1} {
 		q := v.at(0, side*0.88, 1.42)
 		p.glow(q.x, q.y, 5*v.k, (16+float64(10*v.surge))*v.k, 0.42+float64(0.3*v.surge), toneWarm.at(0.6))
@@ -356,8 +397,9 @@ func (v trainView) drawBody(st ambientState) {
 	v.line(railPt{0, -0.36, 0.95}, railPt{0, -0.36, 3.15}, inkHero, matTrainDoor)
 	front(0.22, -0.22, 2.15, 3.0, inkHero, matTrainCab, 1)
 	front(0.62, -0.62, 3.28, 3.62, inkLight, matTrainBlind, 1) // the destination blind
+	rest := v.still()
 	for _, w := range [2]float64{0.88, -0.88} {
-		q := v.at(0, w, 1.42)
+		q := rest.at(0, w, 1.42) // where it rests: one dot up or down would jump a whole cell
 		// Centred on a cell, so the lamp is round and its light keeps its own colour.
 		x, y := float64(math.Floor(q.x/2)*2)+0.5, float64(math.Floor(q.y/4)*4)+1.5
 		r := 5.5 * k
@@ -372,7 +414,7 @@ func (v trainView) drawBody(st ambientState) {
 	v.line(railPt{0, 1, 0.5}, railPt{0, -1, 0.5}, inkNear, toneSteel.at(0.65))
 	v.line(railPt{0, 1, 0.55}, railPt{0, -1, 0.55}, inkNear, toneSteel.at(0.65))
 	for _, s := range [4]float64{2.3, 4.1, 12.4, 14.2} {
-		q := v.at(s, 1.15, trainGround)
+		q := rest.at(s, 1.15, trainGround)
 		r := v.f * 0.36 / far(s-trainEye.s, 1.15-trainEye.w)
 		for y := roundInt(q.y - r); y <= roundInt(q.y); y++ {
 			for x := roundInt(q.x - r); x <= roundInt(q.x+r); x++ {
@@ -383,7 +425,7 @@ func (v trainView) drawBody(st ambientState) {
 		}
 	}
 	for _, b := range [2][2]float64{{1.7, 4.7}, {11.8, 14.8}} {
-		v.line(railPt{b[0], 1.2, 0.66}, railPt{b[1], 1.2, 0.66}, inkNear, toneSteel.at(0.55))
+		rest.line(railPt{b[0], 1.2, 0.66}, railPt{b[1], 1.2, 0.66}, inkNear, toneSteel.at(0.55))
 	}
 	v.line(railPt{5.4, 1.2, 0.62}, railPt{8.6, 1.2, 0.62}, inkNear, toneSteel.at(0.25))
 	// The pantograph, up against the wire.

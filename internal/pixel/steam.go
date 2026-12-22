@@ -16,6 +16,7 @@ const (
 	steamCabEnd = 8.9
 	steamTender = 9.5
 	steamCars   = 15.0
+	steamEvery  = 1.55 // metres run between two puffs of smoke
 )
 
 var (
@@ -46,14 +47,16 @@ func drawSteamField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	v.drawSnowfield()
 	v.drawFlakes(st, t, false)
 	for n := 2; n >= 0; n-- {
-		v.drawCar(steamCars+float64(15.6*float64(n)), 15, steamCar)
+		s0 := steamCars + float64(15.6*float64(n))
+		v.jolted(s0, 15, 62+uint32(n)).drawCar(s0, 15, steamCar)
 	}
-	v.drawTender()
-	v.drawEngine()
+	v.jolted(steamTender, 4.9, 65).drawTender()
+	engine := v.chuffed()
+	engine.drawEngine()
 	v.drawBank(0.2)
 	v.drawSmoke(st)
 	v.drawPowder(st, t)
-	v.drawWhistle(st)
+	engine.drawWhistle(st)
 	q := v.at(-0.1, 0, steamHub+steamRound+0.2)
 	p.glow(q.x, q.y, 4*v.k, (18+float64(10*v.surge))*v.k, 0.45+float64(0.3*v.surge), toneWarm.at(0.6))
 	v.drawFlakes(st, t, true)
@@ -128,19 +131,22 @@ func (v trainView) drawEngine() {
 		}
 	}
 
-	// Under the boiler: frames, wheels, rod, the fire.
+	// Under the boiler: frames, wheels, rod, the fire. The wheels and the rod stay on the rails
+	// while the rest of it rides its springs.
 	wall(0.2, steamCabEnd, 0.9, 0.7, 1.75, inkNone, matNone, 0)
 	turn := v.run / 0.84
 	const back, front, big = 5.35, 3.25, 0.84
-	v.wheel(8.4, 1.0, 0.42, -turn*1.9)
-	v.wheel(back, 1.0, big, -turn)
-	v.wheel(front, 1.0, big, -turn)
-	v.wheel(1.75, 1.0, 0.4, -turn*2)
-	v.wheel(0.55, 1.0, 0.4, -turn*2)
+	rest := v.still()
+	rest.wheel(8.4, 1.0, 0.42, -turn*1.9)
+	rest.wheel(back, 1.0, big, -turn)
+	rest.wheel(front, 1.0, big, -turn)
+	rest.wheel(1.75, 1.0, 0.4, -turn*2)
+	rest.wheel(0.55, 1.0, 0.4, -turn*2)
 	sin, cos := mbSinCos(-turn)
 	rs, rh := 0.36*cos, trainGround+big+float64(0.36*sin)
-	v.line(railPt{front + rs, 1.12, rh}, railPt{back + rs, 1.12, rh}, inkHero, matRod)
-	v.line(railPt{front + rs, 1.12, rh}, railPt{1.9, 1.2, 1.3}, inkHero, matRod)
+	rest.line(railPt{front + rs, 1.12, rh}, railPt{back + rs, 1.12, rh}, inkHero, matRod)
+	pin, head := rest.at(front+rs, 1.12, rh), v.at(1.9, 1.2, 1.3) // from the wheel to the crosshead
+	p.line(pin.x, pin.y, head.x, head.y, inkHero, matRod)
 	wall(6.7, 7.5, 1.15, 0.95, 1.4, inkLight, matFire, 1)
 
 	// The boiler, in strips round it: moonlight along its shoulder, dark flanks.
@@ -215,8 +221,9 @@ func (v trainView) drawEngine() {
 	}
 	across(-0.3, side+0.1, -side-0.1, 1.2, 1.55, inkHero, matWheel, 1)
 
-	// Headlamp over the door, and two small ones on the beam.
-	q := v.at(-0.05, 0, steamHub+steamRound+0.18)
+	// Headlamp over the door, and two small ones on the beam. The big one stays where it rests:
+	// one dot up or down would jump it a whole cell.
+	q := rest.at(-0.05, 0, steamHub+steamRound+0.18)
 	x, y := float64(math.Floor(q.x/2)*2)+0.5, float64(math.Floor(q.y/4)*4)+1.5
 	p.disc(x, y, 3.4*v.k, inkLight, matTrainLamp)
 	for _, w := range [2]float64{0.95, -0.95} {
@@ -247,14 +254,14 @@ func (v trainView) drawTender() {
 		}
 	}
 	for _, s := range [3]float64{a + 1, a + 2.4, a + 3.8} {
-		v.wheel(s, 1, 0.42, -v.run/0.42)
+		v.still().wheel(s, 1, 0.42, -v.run/0.42)
 	}
 }
 
 // drawSmoke: puffs left hanging in the air, one every metre or so, as the train runs out from
 // under them; they swell, stretch and come apart.
 func (v trainView) drawSmoke(st ambientState) {
-	const every, long = 1.55, 46.0
+	const every, long = steamEvery, 46.0
 	salt := st.mix(trainSalt + 120)
 	last := int(math.Floor(v.run / every))
 	for n := int(math.Ceil(long / every)); n >= 0; n-- {
