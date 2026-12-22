@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -327,5 +328,155 @@ func TestTwoWindows_SweepSparesBothAndToastsBoth(t *testing.T) {
 		if w.toast != "" {
 			t.Fatalf("window %c showed the notice twice", 'A'+i)
 		}
+	}
+}
+
+// TestRemoteWindowReloadLeavesTurnsRunning: a window attached to a dxh server restarts on its
+// own. Its /reload must not warn about pausing a turn it doesn't touch, must leave the turn
+// running, and must not flag the server's next shutdown as a reload. An in-process window's
+// /reload does all three, which shows the test can tell them apart.
+func TestRemoteWindowReloadLeavesTurnsRunning(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		t.Run(map[bool]string{false: "in-process", true: "remote"}[remote], func(t *testing.T) {
+			st, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { st.Close() })
+			mgr, err := manager.New(st, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var closeOnce sync.Once
+			closeMgr := func() { closeOnce.Do(mgr.Close) }
+			t.Cleanup(closeMgr)
+			mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+				return &stubAdapter{h: h, events: make(chan core.Event, 8),
+					onSend: func(s *stubAdapter, text string) {
+						s.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+					}}, nil
+			})
+			task, err := mgr.CreateTaskWithOptions("long", core.HarnessClaude, t.TempDir(), "claude-opus-5-5", "high")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mgr.RecoverInFlightWork() // the owner claims the journal, as the server does
+			l := host.Wrap(mgr, host.WrapOptions{OwnsLock: true})
+			t.Cleanup(l.StopNetwork)
+			conn := l.Connect()
+			if remote {
+				conn = l.ConnectRemote()
+			}
+			w := NewModel(conn)
+			testHosts.Store(w, l)
+			w.mode = modeChat
+			w.setActiveTask(task.ID)
+			w.Update(tea.WindowSizeMsg{Width: 110, Height: 32})
+
+			if err := w.mgr.SendPrompt(task.ID, "long job"); err != nil {
+				t.Fatal(err)
+			}
+			for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if s, _ := mgr.Snapshot(task.ID); s.Task.State == core.StateRunning {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the turn never started")
+				}
+			}
+
+			w.executeReloadCommand("")
+			if w.reloadConfirmPending == remote {
+				t.Fatalf("confirm prompt = %v; want it only in process", w.reloadConfirmPending)
+			}
+			if w.reloadConfirmPending {
+				w.handleReloadConfirmKey("y")
+			}
+			if w.ReloadRequest() == nil {
+				t.Fatal("/reload didn't restart the window")
+			}
+			if s, _ := mgr.Snapshot(task.ID); s.Task.State != core.StateRunning {
+				t.Fatalf("the turn stopped: %s", s.Task.State)
+			}
+
+			// The owner shuts down with the turn still running; the next owner sees whether
+			// that shutdown was flagged as a reload.
+			closeMgr()
+			next, err := manager.New(st, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer next.Close()
+			want := 1
+			if remote {
+				want = 0
+			}
+			if got := next.PendingAutoResume(); got != want {
+				t.Fatalf("work marked for pickup after the owner stopped = %d, want %d", got, want)
+			}
+		})
+	}
+}
+
+// TestRemoteWindowReloadPicksStoppedWorkUp: work an earlier quit stopped shows as "⏸ Work
+// stopped by restart · /reload". In a window attached to a server, that /reload has the server
+// pick the work back up at once, since the server itself never restarts.
+func TestRemoteWindowReloadPicksStoppedWorkUp(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sent := make(chan string, 4)
+	factory := func(h core.Harness) (adapter.Adapter, error) {
+		return &stubAdapter{h: h, events: make(chan core.Event, 8),
+			onSend: func(s *stubAdapter, text string) {
+				sent <- text
+				s.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			}}, nil
+	}
+	// A task whose background shell an earlier quit stopped: the record that quit leaves.
+	first, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := first.CreateTaskWithOptions("long", core.HarnessClaude, t.TempDir(), "claude-opus-5-5", "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Close()
+	rec, _ := json.Marshal(map[string]manager.InterruptedWork{task.ID: {
+		At: time.Now(), Harness: core.HarnessClaude, Reason: "dxh restart",
+		BgTasks: []core.BgTaskInfo{{ID: "bg1", Command: "npm run dev"}},
+	}})
+	if err := st.SetSetting("interrupted_work", string(rec)); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Close)
+	mgr.SetAdapterFactory(factory)
+	mgr.RecoverInFlightWork()
+	if mgr.InterruptedSessions() != 1 || mgr.PendingAutoResume() != 0 {
+		t.Fatalf("stopped = %d, marked = %d; want 1, 0", mgr.InterruptedSessions(), mgr.PendingAutoResume())
+	}
+	l := host.Wrap(mgr, host.WrapOptions{OwnsLock: true})
+	t.Cleanup(l.StopNetwork)
+	w := NewModel(l.ConnectRemote())
+	testHosts.Store(w, l)
+	w.executeReloadCommand("")
+	if w.ReloadRequest() == nil {
+		t.Fatal("/reload didn't restart the window")
+	}
+	select {
+	case text := <-sent:
+		if !strings.Contains(text, "interrupted") {
+			t.Fatalf("resumed with %q", text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server never picked the stopped work back up")
 	}
 }

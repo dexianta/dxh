@@ -2,10 +2,15 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/dexianta/dxh/internal/backend"
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/host"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -111,14 +116,45 @@ func attachToServer(opts tuiOptions) (windowBackend, error) {
 	if err != nil {
 		return windowBackend{}, err
 	}
+	started := time.Now()
+	// A read that fails shows in the window as empty state; leave a trace of why.
+	c.OnError(func(method string, err error) {
+		core.LogWarn("dxh server call failed", "method", method, "err", err)
+	})
 	return windowBackend{
 		backend:         c,
 		start:           func() bool { return false }, // the server runs the owner's work
 		stopSessions:    func() {},                    // a /reload restarts only this window
 		markUncleanExit: func() {},                    // the server's sessions keep running
-		close:           func() { _ = c.Close() },
-		lost:            c.Done(),
-		lostErr:         c.Err,
-		done:            make(chan struct{}),
+		close: func() {
+			writeCallStats(c, started)
+			_ = c.Close()
+		},
+		lost:    c.Done(),
+		lostErr: c.Err,
+		done:    make(chan struct{}),
 	}, nil
+}
+
+// writeCallStats writes what the window's calls cost, by method, to the file DXH_SERVER_STATS
+// names (for measuring reads over the socket, docs/server.md §7.3). Unset, it does nothing.
+func writeCallStats(c *backend.Client, started time.Time) {
+	path := os.Getenv("DXH_SERVER_STATS")
+	if path == "" {
+		return
+	}
+	secs := time.Since(started).Seconds()
+	stats := c.Stats()
+	names := make([]string, 0, len(stats))
+	for name := range stats {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool { return stats[names[i]].Bytes > stats[names[j]].Bytes })
+	var b strings.Builder
+	fmt.Fprintf(&b, "window ran %.1fs\n%-34s %8s %10s %12s %10s\n", secs, "method", "calls", "calls/s", "bytes", "KB/s")
+	for _, name := range names {
+		st := stats[name]
+		fmt.Fprintf(&b, "%-34s %8d %10.1f %12d %10.1f\n", name, st.Calls, float64(st.Calls)/secs, st.Bytes, float64(st.Bytes)/secs/1024)
+	}
+	_ = os.WriteFile(path, []byte(b.String()), 0o600)
 }

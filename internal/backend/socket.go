@@ -296,12 +296,12 @@ func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	b, release, ok := s.greet(ws, id)
+	b, updates, release, ok := s.greet(ws, id)
 	if !ok {
 		return
 	}
 	defer release()
-	if err := serveWindow(ws, b, s.logf); err != nil {
+	if err := serveWindow(ws, b, updates, s.logf); err != nil {
 		s.mu.Lock()
 		closing := s.closed
 		s.mu.Unlock()
@@ -311,19 +311,20 @@ func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// greet reads the window's hello and answers it.
-func (s *Server) greet(ws *websocket.Conn, id Identity) (Backend, func(), bool) {
+// greet reads the window's hello and answers it. The window's update subscription starts before
+// the welcome, so no change after the window could first call is missed.
+func (s *Server) greet(ws *websocket.Conn, id Identity) (Backend, <-chan manager.Update, func(), bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), helloTimeout)
 	defer cancel()
 	f, err := readFrame(ctx, ws)
 	if err != nil {
 		s.logf("window: hello: %v", err)
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
-	refuse := func(why string) (Backend, func(), bool) {
+	refuse := func(why string) (Backend, <-chan manager.Update, func(), bool) {
 		_ = writeFrame(ws, frame{Type: frameWelcome, Protocol: ProtocolVersion, DxhVersion: s.opts.DxhVersion, Refused: why})
 		_ = ws.Close(websocket.StatusPolicyViolation, why)
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	if f.Type != frameHello {
 		return refuse(fmt.Sprintf("expected hello, got %q", f.Type))
@@ -335,17 +336,18 @@ func (s *Server) greet(ws *websocket.Conn, id Identity) (Backend, func(), bool) 
 	if err != nil {
 		return refuse(err.Error())
 	}
+	updates := b.Updates()
 	if err := writeFrame(ws, frame{Type: frameWelcome, Protocol: ProtocolVersion, DxhVersion: s.opts.DxhVersion, ServerID: s.serverID, Identity: &id}); err != nil {
 		release()
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
-	return b, release, true
+	return b, updates, release, true
 }
 
 // serveWindow runs one window's connection until it ends: a reader that starts each call in its
 // own goroutine, and a single writer for results and updates. When the connection ends, every
 // call still running has its context canceled.
-func serveWindow(ws *websocket.Conn, b Backend, logf func(string, ...any)) error {
+func serveWindow(ws *websocket.Conn, b Backend, updates <-chan manager.Update, logf func(string, ...any)) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	d := NewDispatcher(b)
@@ -356,7 +358,7 @@ func serveWindow(ws *websocket.Conn, b Backend, logf func(string, ...any)) error
 
 	writerDone := make(chan error, 1)
 	go func() {
-		err := writeWindow(ctx, ws, b.Updates(), results)
+		err := writeWindow(ctx, ws, updates, results)
 		cancel() // a writer that failed (a window that stopped reading) ends the reader too
 		writerDone <- err
 	}()

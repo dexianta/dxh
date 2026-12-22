@@ -2,6 +2,8 @@ package host
 
 import (
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/manager"
@@ -17,6 +19,11 @@ type Local struct {
 	connMu   sync.Mutex
 	nextConn int
 	holds    map[string]map[*Conn]bool // session -> windows holding its older turns
+
+	stopOnce     sync.Once
+	stopping     chan struct{} // closed by StopNetwork
+	resumeActive atomic.Bool   // a pickup of paused work is running
+	resumeAgain  atomic.Bool   // more was marked for pickup while it ran
 }
 
 // The shared groups of backend.Backend; Conn adds the per-window one.
@@ -39,7 +46,7 @@ type WrapOptions struct {
 // Wrap puts the phone link and peers next to mgr. The caller still owns mgr; StopNetwork stops
 // only what Wrap added.
 func Wrap(mgr *manager.Manager, opts WrapOptions) *Local {
-	return &Local{Manager: mgr, network: newNetwork(mgr, opts.OwnsLock, opts.Update)}
+	return &Local{Manager: mgr, network: newNetwork(mgr, opts.OwnsLock, opts.Update), stopping: make(chan struct{})}
 }
 
 // Autostart brings back the peer listener and, unless scoped, the phone link, as they were when
@@ -47,8 +54,43 @@ func Wrap(mgr *manager.Manager, opts WrapOptions) *Local {
 func (l *Local) Autostart(scoped bool) bool { return l.network.autostart(scoped) }
 
 // StopNetwork stops the phone link (keeping the link, so phones reattach on the next start), the
-// peer listener and any peer views. The manager keeps running.
-func (l *Local) StopNetwork() { l.network.close() }
+// peer listener, any peer views and any pickup of paused work. The manager keeps running.
+func (l *Local) StopNetwork() {
+	l.stopOnce.Do(func() { close(l.stopping) })
+	l.network.close()
+}
+
+// ResumePausedWork picks back up, in the background, the work marked for pickup: what the last
+// restart of this owner paused, or what a window asked for with /reload. A session whose
+// transcript still looks written by another process is retried every couple of seconds for
+// about two minutes. report, if set, hears each round that resumed something or failed.
+func (l *Local) ResumePausedWork(report func(resumed, waiting int, err error)) {
+	if !l.Manager.OwnsJournal() || l.Manager.PendingAutoResume() == 0 {
+		return
+	}
+	l.resumeAgain.Store(true)
+	if !l.resumeActive.CompareAndSwap(false, true) {
+		return // the running pickup takes the new work on its next round
+	}
+	go func() {
+		defer l.resumeActive.Store(false)
+		for range 60 {
+			l.resumeAgain.Store(false)
+			resumed, waiting, err := l.Manager.ResumeAfterReload()
+			if report != nil && (resumed > 0 || err != nil) {
+				report(resumed, waiting, err)
+			}
+			if waiting == 0 && !l.resumeAgain.Load() {
+				return
+			}
+			select {
+			case <-l.stopping:
+				return
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}()
+}
 
 // SetRelayPeersForTest stands in for the relay reporting the other hosts online, for tests of a
 // window's peer list without a relay. It has no effect while the phone link runs.

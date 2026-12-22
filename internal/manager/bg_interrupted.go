@@ -270,9 +270,21 @@ func (m *Manager) SetResumeAfterRestart(on bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.resumeAfterRestart = on
-	if !on {
-		return
+	if on {
+		m.markStoppedWorkForResumeLocked()
 	}
+}
+
+// MarkStoppedWorkForResume marks everything an earlier quit or crash left stopped for pickup,
+// as a reload does, but without flagging the coming shutdown: for a session owner that keeps
+// running while a window restarts (dxh server).
+func (m *Manager) MarkStoppedWorkForResume() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.markStoppedWorkForResumeLocked()
+}
+
+func (m *Manager) markStoppedWorkForResumeLocked() {
 	changed := false
 	for id, w := range m.interrupted {
 		if !w.AutoResume {

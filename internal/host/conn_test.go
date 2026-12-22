@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -142,5 +143,43 @@ func TestRemoteWindowLeavesTheJournalAlone(t *testing.T) {
 	remote.SetResumeAfterRestart(true) // a remote /reload: must be a no-op
 	if n, w, err := remote.ResumeAfterReload(); n != 0 || w != 0 || err != nil {
 		t.Fatalf("remote ResumeAfterReload = %d %d %v", n, w, err)
+	}
+}
+
+// TestCallsAfterCloseLeaveNothingBehind: a window's call can still be running when its
+// connection closes (a socket that dropped). What it does afterwards must not record an open
+// session or a hold for a window that is gone.
+func TestCallsAfterCloseLeaveNothingBehind(t *testing.T) {
+	mgr := newTestManager(t)
+	l := Wrap(mgr, WrapOptions{})
+	c := l.Connect()
+	c.Close()
+	c.SetOpenTask("task-late")
+	l.network.mu.Lock()
+	phone := l.network.openTask
+	l.network.mu.Unlock()
+	if phone == "task-late" {
+		t.Fatal("a closed window set the phone's session")
+	}
+	if _, _, err := c.LoadOlderHistory(context.Background(), "task-late"); !errors.Is(err, errConnClosed) {
+		t.Fatalf("LoadOlderHistory after close: %v", err)
+	}
+	l.connMu.Lock()
+	held := len(l.holds["task-late"])
+	l.connMu.Unlock()
+	if held != 0 {
+		t.Fatal("a closed window holds older turns")
+	}
+}
+
+// TestRemoteReloadBlocksOnNothing: a remote window's /reload doesn't pause anything, so
+// nothing counts as blocking it.
+func TestRemoteReloadBlocksOnNothing(t *testing.T) {
+	mgr := newTestManager(t)
+	l := Wrap(mgr, WrapOptions{})
+	r := l.ConnectRemote()
+	defer r.Close()
+	if r.ReloadBlockingSessions() != 0 || len(r.ReloadBlockingSessionNames()) != 0 {
+		t.Fatal("a remote window's /reload pauses nothing")
 	}
 }

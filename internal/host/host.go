@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/dexianta/dxh/internal/bridge"
 	"github.com/dexianta/dxh/internal/manager"
@@ -50,7 +49,6 @@ type Host struct {
 	scoped   bool
 	bridge   *bridge.Server
 	stopOnce sync.Once
-	stopping chan struct{} // closed when the sessions stop
 	closed   bool
 }
 
@@ -71,7 +69,7 @@ func Open(opts Options) (*Host, error) {
 		_ = st.Close()
 		return nil, err
 	}
-	h := &Host{DBPath: opts.DBPath, Store: st, Mgr: mgr, scoped: opts.Scoped, stopping: make(chan struct{})}
+	h := &Host{DBPath: opts.DBPath, Store: st, Mgr: mgr, scoped: opts.Scoped}
 	h.local = Wrap(mgr, WrapOptions{OwnsLock: opts.OwnsLock, Update: opts.Update})
 	// The cross-harness bridge socket (~/.dxh/bridge.sock) serves both `dxh
 	// sessions/read/send/spawn` and `dxh mcp`.
@@ -95,30 +93,10 @@ func (h *Host) Connect() *Conn { return h.local.Connect() }
 // socket (see Local.ConnectRemote).
 func (h *Host) ConnectRemote() *Conn { return h.local.ConnectRemote() }
 
-// ResumePausedWork picks back up, in the background, the work the last restart of this owner
-// paused, as a window does on its first tick after /reload. A session whose transcript still
-// looks written by another process is retried every couple of seconds for about two minutes.
-// report hears each round that resumed something or failed.
+// ResumePausedWork picks back up the work the last restart of this owner paused (see
+// Local.ResumePausedWork).
 func (h *Host) ResumePausedWork(report func(resumed, waiting int, err error)) {
-	if !h.Mgr.OwnsJournal() || h.Mgr.PendingAutoResume() == 0 {
-		return
-	}
-	go func() {
-		for range 60 {
-			resumed, waiting, err := h.Mgr.ResumeAfterReload()
-			if resumed > 0 || err != nil {
-				report(resumed, waiting, err)
-			}
-			if waiting == 0 {
-				return
-			}
-			select {
-			case <-h.stopping:
-				return
-			case <-time.After(2 * time.Second):
-			}
-		}
-	}()
+	h.local.ResumePausedWork(report)
 }
 
 // StartNetwork brings back the peer listener and the phone link as they were when this
@@ -129,7 +107,6 @@ func (h *Host) StartNetwork() bool { return h.local.Autostart(h.scoped) }
 // open, so a /reload can still flush through it.
 func (h *Host) StopSessions() {
 	h.stopOnce.Do(func() {
-		close(h.stopping)
 		h.local.StopNetwork()
 		if h.bridge != nil {
 			_ = h.bridge.Close()

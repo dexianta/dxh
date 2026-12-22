@@ -24,6 +24,7 @@ type Conn struct {
 	l      *Local
 	key    string // names this window to the manager, for the sessions windows have open
 	remote bool   // the window is another process, attached over the server's socket
+	gone   bool   // closed; guarded by l.connMu, so a call still running can't leave state behind
 
 	watchOnce sync.Once
 	closeOnce sync.Once
@@ -92,8 +93,11 @@ func (c *Conn) Close() {
 		for id := range views {
 			c.l.network.viewClose(id)
 		}
-		c.l.releaseHolds(c)
+		c.l.connMu.Lock()
+		c.gone = true
+		c.l.releaseHoldsLocked(c)
 		c.l.Manager.SetOpenTaskFor(c.key, "")
+		c.l.connMu.Unlock()
 	})
 }
 
@@ -120,22 +124,45 @@ func (c *Conn) Updates() <-chan manager.Update {
 
 // ---- restart journal ----
 
-// OwnsJournal, SetResumeAfterRestart and ResumeAfterReload drive the restart journal: which
-// work a restart of the session owner interrupts and picks back up. A remote window's /reload
-// restarts only that window, so for it they are answered here and the journal is left alone.
+// The reload hooks exist because /reload restarts the session owner along with the window. A
+// remote window's /reload restarts only that window: nothing it does pauses a turn, so it
+// never claims the restart journal or flags the owner's next shutdown. What it keeps is the
+// promise its hints make ("work stopped by restart · /reload"): its /reload asks the server to
+// pick stopped work back up, which the server does at once.
 func (c *Conn) OwnsJournal() bool { return !c.remote && c.l.OwnsJournal() }
 
 func (c *Conn) SetResumeAfterRestart(on bool) {
 	if !c.remote {
 		c.l.SetResumeAfterRestart(on)
+		return
+	}
+	if on {
+		c.l.MarkStoppedWorkForResume()
+		c.l.ResumePausedWork(nil)
 	}
 }
 
 func (c *Conn) ResumeAfterReload() (resumed, waiting int, err error) {
 	if c.remote {
-		return 0, 0, nil
+		return 0, 0, nil // the server picks the work up itself
 	}
 	return c.l.ResumeAfterReload()
+}
+
+// ReloadBlockingSessions and ReloadBlockingSessionNames are the sessions a /reload would pause:
+// none, for a remote window.
+func (c *Conn) ReloadBlockingSessions() int {
+	if c.remote {
+		return 0
+	}
+	return c.l.ReloadBlockingSessions()
+}
+
+func (c *Conn) ReloadBlockingSessionNames() []string {
+	if c.remote {
+		return nil
+	}
+	return c.l.ReloadBlockingSessionNames()
 }
 
 // ---- open session ----
@@ -144,8 +171,13 @@ func (c *Conn) ResumeAfterReload() (resumed, waiting int, err error) {
 // window's, and the phone link opens on the last one any window reported (until windows report
 // focus; docs/server.md §11.1).
 func (c *Conn) SetOpenTask(taskID string) {
-	c.l.Manager.SetOpenTaskFor(c.key, taskID)
-	if taskID != "" {
+	c.l.connMu.Lock()
+	gone := c.gone
+	if !gone {
+		c.l.Manager.SetOpenTaskFor(c.key, taskID)
+	}
+	c.l.connMu.Unlock()
+	if !gone && taskID != "" {
 		c.l.network.setOpenTask(taskID)
 	}
 }
@@ -155,7 +187,10 @@ func (c *Conn) SetOpenTask(taskID string) {
 // LoadOlderHistory loads older turns of taskID and holds them for this window: no other window's
 // trim takes them away until this window trims the session itself (or closes).
 func (c *Conn) LoadOlderHistory(ctx context.Context, taskID string) (int, bool, error) {
-	already := c.l.hold(c, taskID) // before loading, so a trim meanwhile can't undo the load
+	already, ok := c.l.hold(c, taskID) // before loading, so a trim meanwhile can't undo the load
+	if !ok {
+		return 0, false, errConnClosed
+	}
 	added, more, err := c.l.Manager.LoadOlderHistory(ctx, taskID)
 	if !already && (err != nil || added == 0) {
 		c.l.release(c, taskID)
@@ -211,7 +246,10 @@ func (c *Conn) TakeReloadRequest() (backend.ReloadRequest, bool) {
 
 // ---- peer views ----
 
-var errViewClosed = errors.New("peer view is closed")
+var (
+	errViewClosed = errors.New("peer view is closed")
+	errConnClosed = errors.New("window connection is closed")
+)
 
 func (c *Conn) owns(viewID string) bool {
 	c.mu.Lock()
@@ -264,19 +302,23 @@ func (c *Conn) PeerViewClose(viewID string) {
 
 // ---- holds on older turns (shared by all windows) ----
 
-// hold records that c holds taskID's older turns, and reports whether it already did.
-func (l *Local) hold(c *Conn, taskID string) bool {
+// hold records that c holds taskID's older turns, and reports whether it already did. ok is
+// false once c has closed.
+func (l *Local) hold(c *Conn, taskID string) (already, ok bool) {
 	l.connMu.Lock()
 	defer l.connMu.Unlock()
+	if c.gone {
+		return false, false
+	}
 	if l.holds == nil {
 		l.holds = map[string]map[*Conn]bool{}
 	}
 	if l.holds[taskID] == nil {
 		l.holds[taskID] = map[*Conn]bool{}
 	}
-	already := l.holds[taskID][c]
+	already = l.holds[taskID][c]
 	l.holds[taskID][c] = true
-	return already
+	return already, true
 }
 
 func (l *Local) release(c *Conn, taskID string) {
@@ -292,9 +334,7 @@ func (l *Local) releaseLocked(c *Conn, taskID string) {
 	}
 }
 
-func (l *Local) releaseHolds(c *Conn) {
-	l.connMu.Lock()
-	defer l.connMu.Unlock()
+func (l *Local) releaseHoldsLocked(c *Conn) {
 	for taskID := range l.holds {
 		l.releaseLocked(c, taskID)
 	}

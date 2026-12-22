@@ -513,9 +513,18 @@ scrolled up into those same turns loses them when the loader trims. Real per-win
   - Both ends queue updates in a `backend.UpdateQueue` (lossless, coalescing), so neither
     side's reader ever waits on the other side's consumer.
   - `Client.Stats()` counts calls and bytes per method, for step 4's measurement.
-- **Remote connections don't drive the restart journal.** `Local.ConnectRemote` connections
-  report `OwnsJournal` false, and `SetResumeAfterRestart` and `ResumeAfterReload` are no-ops,
-  so a window's `/reload` restarts only that window.
+- **A remote window's `/reload` restarts only that window.** On `Local.ConnectRemote`
+  connections:
+  - `OwnsJournal` is false;
+  - `ReloadBlockingSessions` is 0, so a running turn doesn't trigger the "will pause & resume"
+    prompt;
+  - `SetResumeAfterRestart(true)` doesn't flag the server's next shutdown. It marks work an
+    earlier quit stopped for pickup, and the server picks it up at once, so the "⏸ Work
+    stopped by restart · /reload" hint still does what it says.
+  `TestRemoteWindowReload*` cover each of these, with an in-process window as the control.
+- **Calls that outlive their window** (a socket that dropped mid-call) can't leave an open
+  session or an older-turns hold behind: `Conn.Close` marks the connection gone under the
+  hold lock, and `SetOpenTask` / `LoadOlderHistory` check it there.
 - **`DXH_TEST_BACKEND=socket`** runs the TUI suite with every window on its own server over a
   real Unix socket (`make test-backends`, and a CI step). `TestBackendModeIsWired` fails if a
   mode isn't actually in use.
@@ -528,6 +537,8 @@ scrolled up into those same turns loses them when the loader trims. Real per-win
     at the server;
   - stopping the server ended the window with "lost the connection to the dxh server (the
     server stopped)", and both sockets were removed.
+- **For step 6:** a peer's `/peer update` installs the new binary and re-execs the attached
+  windows, but the server keeps running the old one. The upgrade drain (§8.4) has to cover it.
 - **Reserved:** hello's `env`. When windows send their environment (§8.5), the commands that
   start harnesses stop being plain pass-throughs on `Conn` and take the launching window's
   environment.
