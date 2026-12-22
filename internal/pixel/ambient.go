@@ -347,85 +347,184 @@ func drawFirefliesField(c *dotCanvas, an spaceAnchor, st ambientState) {
 }
 
 // ---------------------------------------------------------------------------------------
-// /pixel rain — drizzle at rest, a slanting downpour as you type; Enter brings lightning.
+// /pixel rain — drizzle at rest, rolling rain curtains and animated puddle splashes as
+// you type; Enter brings a double-flicker lightning bolt reflected in the wet ground.
 
 func drawRainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	w := float64(c.w)
 	top, ground := an.chatTop, math.Min(an.chatBottom, float64(c.h))-3
+	if w <= 0 || ground <= top+4 {
+		return
+	}
 	fall := st.drift*28 + st.pos*2.4
 	e := st.energy()
-	intensity := 0.07 + 0.93*e
-	lean := 0.22 + 0.25*e
+	intensity := 0.13 + 0.87*e
+
+	// Subtle rolling breeze variation so the rain slant breathes instead of freezing at one angle.
+	tWind := math.Mod(st.drift*0.24, 2*math.Pi)
+	calmLean := 0.20
 	if st.seed != 0 {
-		// Each showing has its own wind, a little calmer or gustier, but always within the
-		// classic 0.22 → 0.47 slant, leaning further as the rain grows.
-		calm := 0.22 + float64(0.06*(1+st.vary(925, 0)))
-		lean = calm + float64((0.47-calm)*e)
+		calmLean = 0.20 + float64(0.06*(1+st.vary(925, 0)))
 	}
-	n := int(math.Min(900, w*(ground-top)/70))
-	// Puddle line.
+	swayLean := 0.045 * math.Sin(tWind)
+	lean := clampF(calmLean+float64((0.46-calmLean)*e)+swayLean, 0.12, 0.52)
+
+	// Rolling rain-curtain density field (bounded time for long-running clocks).
+	sheetT := wrapModF(st.drift*0.32+st.pos*0.02, 4096)
+	sheetSalt := st.mix(926)
+
+	gY := int(ground)
+	topDot := int(math.Ceil(top))
+	maxY := int(math.Min(an.chatBottom, float64(c.h))) - 1
+
+	// Shimmering rain-slicked ground / puddle surface along the bottom band.
 	c.use(matRainFar)
-	for x := 0; x < int(w); x += 3 {
-		c.set(x, int(ground)+1, inkFar)
+	puddleSalt := st.mix(927)
+	for x := 0; x < int(w); x++ {
+		sh := noise2(float64(x)*0.07+sheetT*0.4, 1.3, puddleSalt)
+		if gY+1 <= maxY && sh > 0.36 && (x%3 == 0 || sh > 0.62) {
+			c.set(x, gY+1, inkFar)
+		}
+		if gY+2 <= maxY && sh > 0.64 && (x+int(sheetT*3))%4 == 0 {
+			c.set(x, gY+2, inkFar)
+		}
 	}
-	span := ground - top + 12
+
+	n := int(math.Min(920, w*(ground-top)/68))
+	span := ground - top + 18 // extra +8 below ground drives multi-stage splash & ripple decay
 	thin, speed, start, across := st.mix(921), st.mix(922), st.mix(923), st.mix(924)
+
 	for i := 0; i < n; i++ {
-		if hash01(i, thin) > intensity {
+		depthZ := hash01(i, speed) // 0 = far mist, 1 = close heavy raindrop
+		sp := 0.65 + 0.72*depthZ
+		y := top - 10 + wrapModF(hash01(i, start)*span+fall*sp, span)
+		baseX := hash01(i, across) * w
+		// Slight per-drop slant variance so nearby drops aren't identically parallel.
+		dropLean := lean * (0.88 + 0.24*hash01(i+11, thin))
+		x := wrapModF(baseX+(y-top)*dropLean, w)
+
+		// Modulate drop visibility gently with rolling rain sheets (still denser when typing).
+		sheet := 0.76 + 0.34*noise2(x*0.015-sheetT*0.55, y*0.010, sheetSalt)
+		if hash01(i, thin) > intensity*sheet {
 			continue
 		}
-		sp := 0.75 + 0.5*hash01(i, speed)
-		y := top - 10 + wrapModF(hash01(i, start)*span+fall*sp, span)
-		x := wrapModF(hash01(i, across)*w+(y-top)*lean, w)
-		length := 2 + st.vel*2.6*sp
-		near := sp > 1.0
-		if near {
-			c.use(matRain)
-		} else {
-			c.use(matRainFar)
-		}
-		ink := inkMid
-		if !near {
-			ink = inkFar
-		}
+
+		near := depthZ > 0.74
+		mid := !near && depthZ > 0.36
+		length := (1.8 + 1.4*depthZ) + st.vel*2.7*sp
+
 		if y < ground {
-			c.lineF(x-length*lean, y-length, x, y, ink)
-		}
-		// Splash as it lands.
-		if y >= ground-1 && y < ground+3 {
-			c.use(matSplash)
-			gx := roundInt(x)
-			c.set(gx-1, int(ground)-1, inkNear)
-			c.set(gx+1, int(ground)-1, inkNear)
 			if near {
-				c.set(gx-2, int(ground)-2, inkMid)
-				c.set(gx+2, int(ground)-2, inkMid)
+				c.use(matRain)
+			} else {
+				c.use(matRainFar)
+			}
+			y0 := math.Max(top, y-length)
+			x0 := x - (y-y0)*dropLean
+			if near {
+				// Foreground drop: soft tail + bright leading tip for crisp depth.
+				c.lineF(x0, y0, x, y, inkMid)
+				gx, gy := roundInt(x), roundInt(y)
+				if gy >= topDot && gy < gY {
+					c.set(gx, gy, inkNear)
+				}
+			} else if mid {
+				c.lineF(x0, y0, x, y, inkMid)
+			} else {
+				c.lineF(x0, y0, x, y, inkFar)
+			}
+			continue
+		}
+
+		// Multi-stage animated splash crown & expanding puddle ripple after impact.
+		impact := y - ground
+		if impact < 0 || impact >= 7.2 {
+			continue
+		}
+		gx := roundInt(x)
+		if impact < 1.8 {
+			// Stage 1: sharp splash impact & rising central rebound droplet.
+			c.use(matSplash)
+			if gY-1 >= topDot {
+				c.set(gx-1, gY-1, inkNear)
+				c.set(gx+1, gY-1, inkNear)
+			}
+			if gY >= topDot && gY <= maxY {
+				c.set(gx, gY, inkMid)
+			}
+			if near && impact > 0.6 && gY-2 >= topDot {
+				c.set(gx, gY-2, inkNear)
+			}
+		} else if impact < 4.2 {
+			// Stage 2: outward spray droplets + inner expanding puddle ring.
+			if near || mid {
+				c.use(matSplash)
+				if gY-1 >= topDot {
+					c.set(gx-2, gY-1, inkMid)
+					c.set(gx+2, gY-1, inkMid)
+				}
+				if near && gY-2 >= topDot {
+					c.set(gx-1, gY-2, inkFar)
+					c.set(gx+1, gY-2, inkFar)
+				}
+			}
+			if gY+1 <= maxY {
+				c.use(matRain)
+				c.set(gx-2, gY+1, inkMid)
+				c.set(gx+2, gY+1, inkMid)
+			}
+		} else if near || mid {
+			// Stage 3: fading wide ripple settling back into the puddle.
+			if gY+1 <= maxY {
+				c.use(matRainFar)
+				r := 3
+				if impact > 5.6 && near {
+					r = 4
+				}
+				c.set(gx-r, gY+1, inkFar)
+				c.set(gx+r, gY+1, inkFar)
 			}
 		}
 	}
-	// Enter: lightning — a jagged bolt and a split-second flash across the sky.
+
+	// Enter: double-flicker lightning bolt — initial strike, brief dark beat, bright return
+	// stroke, fading ionized trail, and wet puddle reflection right beneath the strike.
 	if age := st.eventAge(); st.event > 0 && age < 7 {
-		if age < 2 {
+		var skyFlash float64
+		var boltInk, forkInk, coronaInk uint8
+		var reflectInk uint8
+		switch age {
+		case 0, 1: // initial brilliant strike
+			skyFlash = 0.08
+			boltInk, forkInk, coronaInk, reflectInk = inkLight, inkNear, inkMid, inkNear
+		case 2: // brief ionized channel beat before return stroke
+			boltInk, forkInk, reflectInk = inkMid, inkFar, inkFar
+		case 3, 4: // bright second return stroke
+			skyFlash = 0.045
+			boltInk, forkInk, coronaInk, reflectInk = inkLight, inkNear, inkFar, inkMid
+		default: // ages 5-6: fading afterglow
+			boltInk, reflectInk = inkFar, inkFar
+		}
+
+		if skyFlash > 0 {
 			c.use(matLightning)
-			for y := int(top); y < int(ground); y++ {
+			for y := topDot; y < gY; y++ {
 				for x := 0; x < int(w); x++ {
-					if dither(x, y, 0.07) {
+					if dither(x, y, skyFlash) {
 						c.set(x, y, inkFar)
 					}
 				}
 			}
 		}
+
 		seed := int(st.eventPos)
-		// Each Enter's bolt has its own shape: where it strikes, how jagged and long its
-		// steps, which way it drifts, and how freely it forks (the classic: 14, 4–10, 0.18).
 		ek := st.eventKey()
 		jag := 14 + float64(6*st.vary(936, ek))
 		stride := 1 + float64(0.3*st.vary(937, ek))
 		drift := 1.2 * st.vary(938, ek)
-		forks := 0.18 + float64(0.1*st.vary(939, ek))
+		forks := 0.20 + float64(0.10*st.vary(939, ek))
 		reach := 24 + float64(10*st.vary(940, ek))
 		x := an.cx + (hash01(seed, st.mix(931))-0.5)*an.r*1.4
-		// A varied bolt keeps to the picture's span (an.cx ± an.r), on the canvas.
 		lo, hi := math.Max(w*0.04, an.cx-an.r), math.Min(w*0.96, an.cx+an.r)
 		if st.seed != 0 {
 			x = clampF(x, lo, hi)
@@ -441,11 +540,42 @@ func drawRainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 				ny = math.Min(ground, y+float64(stride*(ny-y)))
 				fy = math.Min(ground, ny+10)
 			}
-			c.lineF(x, y, nx, ny, inkLight)
-			if hash01(seed+k, st.mix(934)) < forks { // forks
-				c.lineF(nx, ny, nx+(hash01(seed+k, st.mix(935))-0.5)*reach, fy, inkNear)
+			// Soft glowing corona beside the main lightning channel on peak frames.
+			if coronaInk != inkNone {
+				c.lineF(x-1, y, nx-1, ny, coronaInk)
+				c.lineF(x+1, y, nx+1, ny, coronaInk)
+			}
+			c.lineF(x, y, nx, ny, boltInk)
+			if forkInk != inkNone && hash01(seed+k, st.mix(934)) < forks {
+				fx := nx + (hash01(seed+k, st.mix(935))-0.5)*reach
+				if st.seed != 0 {
+					fx = clampF(fx, lo, hi)
+				}
+				c.lineF(nx, ny, fx, fy, forkInk)
 			}
 			x, y = nx, ny
+		}
+
+		// Brief bright reflection of the bolt shimmering across the wet puddle beneath the strike.
+		if reflectInk != inkNone && gY+1 <= maxY {
+			spanR := 20
+			ix := roundInt(x)
+			for rx := ix - spanR; rx <= ix+spanR; rx++ {
+				if rx < 0 || rx >= c.w {
+					continue
+				}
+				dist := math.Abs(float64(rx-ix)) / float64(spanR)
+				if dither(rx, gY+1+age, (1-dist*0.85)*0.75) {
+					ink := reflectInk
+					if dist > 0.55 && ink > inkFar {
+						ink = inkFar
+					}
+					c.set(rx, gY+1, ink)
+				}
+				if gY+2 <= maxY && dist < 0.65 && dither(rx, gY+2+age, (1-dist)*0.45) {
+					c.set(rx, gY+2, inkFar)
+				}
+			}
 		}
 	}
 }
