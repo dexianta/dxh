@@ -1412,6 +1412,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case manager.UpdatePeers:
 			m.refreshCachedPeers()
 			return m, waitForManagerUpdate(m.mgr.Updates())
+		case backend.UpdateConnection:
+			// Cut off: the view stays as it was and shows it (View). Back: what the window keeps
+			// of its own is from before, maybe from a server that has since restarted.
+			if _, cut := m.cutOff(); !cut {
+				m.afterReconnect()
+			}
+			return m, waitForManagerUpdate(m.mgr.Updates())
 		}
 		m.checkTaskAlerts()
 		m.showSubagentGCNotice()
@@ -4049,6 +4056,10 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.slashHidden = false
 				return m, m.startShellCmd(snap, rawShell)
 			}
+			if _, cut := m.cutOff(); cut {
+				m.setErrorToast("Not connected to the dxh server: reconnecting. Your message is kept.")
+				return m, nil
+			}
 			if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion {
 				if len(m.attachments) > 0 {
 					m.setToast("Clear image attachment (Ctrl+X) to answer in text")
@@ -4107,6 +4118,14 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.confirmForceTxt = txt
 				m.confirmForceAtts = atts
 				m.setToast(fmt.Sprintf("⚠ Active in another %s process — press Enter again to force send", snap.Task.ActiveHarness))
+				return m, nil
+			}
+			if backend.IsConnectionError(sendErr) {
+				// Cut off between the check above and the send: the message didn't go; keep it.
+				m.inputRunes = []rune(txt)
+				m.inputPos = len(m.inputRunes)
+				m.attachments = atts
+				m.setErrorToast("Not connected to the dxh server: reconnecting. Your message is kept.")
 				return m, nil
 			}
 			if sendErr != nil {
@@ -6223,6 +6242,10 @@ func (m *Model) View() string {
 		}
 	}
 	lines := strings.Split(out, "\n")
+	if since, cut := m.cutOff(); cut && len(lines) > 0 {
+		lines[0] = reconnectBanner(since, m.width)
+		out = strings.Join(lines, "\n")
+	}
 	if m.hoverLinkURL != "" && m.hoverLinkY >= 0 && m.hoverLinkY < len(lines) {
 		if u, ok := extractOSC8LinkAt(lines[m.hoverLinkY], m.hoverLinkX); ok && u == m.hoverLinkURL {
 			lines[m.hoverLinkY] = highlightOSC8LinkAt(lines[m.hoverLinkY], m.hoverLinkX)

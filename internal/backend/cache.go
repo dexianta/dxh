@@ -42,6 +42,10 @@ import (
 // cacheMaxAge bounds how stale a read can be if a change somewhere doesn't notify.
 const cacheMaxAge = 2 * time.Second
 
+// maxLastAnswers bounds the answers kept for when the window is cut off: their keys include
+// arguments, so a window that reads many sessions would otherwise keep them all.
+const maxLastAnswers = 2000
+
 // listMaxAge is cacheMaxAge for the session list, which is read whole when it expires: with a
 // few hundred sessions that is a couple of hundred KB.
 const listMaxAge = 10 * time.Second
@@ -60,6 +64,9 @@ type readCache struct {
 	mu      sync.Mutex
 	gen     uint64 // bumped by every invalidation
 	entries map[string]*cacheEntry
+
+	offline bool                         // cut off from the server: reads answer from what was last seen
+	last    map[string][]json.RawMessage // every read's last answer, for when offline
 
 	seq     uint64            // counts the updates seen
 	resetAt uint64            // seq of the last update about no session in particular
@@ -105,6 +112,7 @@ const maxSessionViews = 8
 func newReadCache() *readCache {
 	return &readCache{
 		entries: map[string]*cacheEntry{},
+		last:    map[string][]json.RawMessage{},
 		touched: map[string]uint64{},
 		list:    sessionList{stale: map[string]uint64{}},
 		views:   sessionViews{m: map[string]*sessionView{}},
@@ -121,6 +129,15 @@ func (rc *readCache) get(key string) (*cacheEntry, bool) {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
 	e, ok := rc.entries[key]
+	if rc.offline {
+		if ok {
+			return e, true
+		}
+		if r, ok := rc.last[key]; ok {
+			return &cacheEntry{results: r}, true
+		}
+		return nil, false
+	}
 	if !ok {
 		return nil, false
 	}
@@ -148,10 +165,37 @@ func (rc *readCache) wasDropped(e *cacheEntry) bool {
 func (rc *readCache) put(key, taskID string, results []json.RawMessage, gen uint64) {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
+	if len(rc.last) >= maxLastAnswers {
+		n := 0
+		for k := range rc.last { // forget a tenth, at random
+			delete(rc.last, k)
+			if n++; n >= maxLastAnswers/10 {
+				break
+			}
+		}
+	}
+	rc.last[key] = results
 	if rc.gen != gen {
 		return
 	}
 	rc.entries[key] = &cacheEntry{results: results, taskID: taskID, at: time.Now()}
+}
+
+// goOffline makes reads answer from what the window last saw, until clear: the connection
+// dropped, and a window that goes blank while its server restarts is worse than one a moment
+// behind.
+func (rc *readCache) goOffline() {
+	rc.mu.Lock()
+	rc.offline = true
+	rc.mu.Unlock()
+}
+
+// lastAnswer is the read's last answer, for a read the connection failed under.
+func (rc *readCache) lastAnswer(key string) ([]json.RawMessage, bool) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	r, ok := rc.last[key]
+	return r, ok
 }
 
 func (rc *readCache) invalidate(u manager.Update) {
@@ -188,6 +232,7 @@ func (rc *readCache) clear() {
 		e.dropped = true
 	}
 	rc.entries = map[string]*cacheEntry{}
+	rc.offline = false
 	rc.seq++
 	rc.resetAt = rc.seq
 	rc.list.loaded = false
@@ -203,6 +248,10 @@ func (c *Client) sortedSnapshots(ctx context.Context) ([]manager.TaskSnapshot, e
 	defer l.fetch.Unlock()
 
 	rc.mu.Lock()
+	if rc.offline && l.rows != nil {
+		rc.mu.Unlock()
+		return c.composeList(), nil
+	}
 	whole := !l.loaded || time.Since(l.at) > listMaxAge
 	var ids []string
 	if !whole {
@@ -217,7 +266,7 @@ func (c *Client) sortedSnapshots(ctx context.Context) ([]manager.TaskSnapshot, e
 	case whole:
 		var rows []manager.TaskSnapshot
 		if err := c.fetch(ctx, "SortedSnapshots", nil, &rows); err != nil {
-			return nil, err
+			return c.listAfter(err)
 		}
 		rc.mu.Lock()
 		if rc.resetAt <= sent {
@@ -245,7 +294,7 @@ func (c *Client) sortedSnapshots(ctx context.Context) ([]manager.TaskSnapshot, e
 			}
 			snap, ok, err := c.sessionSnapshot(ctx, id)
 			if err != nil {
-				return nil, err
+				return c.listAfter(err)
 			}
 			if ok {
 				rows = append(rows, metaOf(snap))
@@ -254,7 +303,7 @@ func (c *Client) sortedSnapshots(ctx context.Context) ([]manager.TaskSnapshot, e
 		if len(rest) > 0 {
 			var more []manager.TaskSnapshot
 			if err := c.fetch(ctx, "SnapshotRows", []any{rest}, &more); err != nil {
-				return nil, err
+				return c.listAfter(err)
 			}
 			rows = append(rows, more...)
 		}
@@ -276,14 +325,32 @@ func (c *Client) sortedSnapshots(ctx context.Context) ([]manager.TaskSnapshot, e
 		c.count("SortedSnapshots", 0, true)
 	}
 
+	return c.verifyList(ctx, c.composeList(), sent), nil
+}
+
+// listAfter answers a list read that failed with err: with the rows the window last saw when the
+// connection failed under it.
+func (c *Client) listAfter(err error) ([]manager.TaskSnapshot, error) {
+	c.cache.mu.Lock()
+	have := c.cache.list.rows != nil
+	c.cache.mu.Unlock()
+	if IsConnectionError(err) && have {
+		return c.composeList(), nil
+	}
+	return nil, err
+}
+
+// composeList sorts the list's rows into a new slice.
+func (c *Client) composeList() []manager.TaskSnapshot {
+	rc := c.cache
 	rc.mu.Lock()
-	out := make([]manager.TaskSnapshot, 0, len(l.rows))
-	for _, r := range l.rows {
+	out := make([]manager.TaskSnapshot, 0, len(rc.list.rows))
+	for _, r := range rc.list.rows {
 		out = append(out, r)
 	}
 	rc.mu.Unlock()
 	manager.SortSnapshots(out)
-	return c.verifyList(ctx, out, sent), nil
+	return out
 }
 
 // verifyList checks a list composed from cached rows against the whole list, when verifying
@@ -351,7 +418,7 @@ func (c *Client) sessionSnapshot(ctx context.Context, taskID string) (manager.Ta
 	rc.mu.Lock()
 	v := vs.m[taskID]
 	sent := rc.seq
-	if v != nil && v.current && time.Since(v.at) <= cacheMaxAge {
+	if v != nil && (rc.offline || v.current && time.Since(v.at) <= cacheMaxAge) {
 		snap := v.snap
 		v.used = sent
 		rc.mu.Unlock()
@@ -369,6 +436,9 @@ func (c *Client) sessionSnapshot(ctx context.Context, taskID string) (manager.Ta
 	var patch TimelinePatch
 	var ok bool
 	if err := c.fetch(ctx, "TimelineSince", []any{taskID, base}, &snap, &patch, &ok); err != nil {
+		if IsConnectionError(err) && v != nil {
+			return baseSnap, true, nil // what the window last saw
+		}
 		return manager.TaskSnapshot{}, false, err
 	}
 	if !ok {

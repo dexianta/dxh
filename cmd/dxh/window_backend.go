@@ -117,8 +117,12 @@ func attachToServer(opts tuiOptions) (windowBackend, error) {
 		return windowBackend{}, err
 	}
 	started := time.Now()
-	// A read that fails shows in the window as empty state; leave a trace of why.
+	// A read that fails shows in the window as empty state; leave a trace of why. Being cut off
+	// isn't logged per call: the window shows it, and polls would log it several times a tick.
 	c.OnError(func(method string, err error) {
+		if backend.IsConnectionError(err) {
+			return
+		}
 		core.LogWarn("dxh server call failed", "method", method, "err", err)
 	})
 	return windowBackend{
@@ -130,7 +134,7 @@ func attachToServer(opts tuiOptions) (windowBackend, error) {
 			writeCallStats(c, started)
 			_ = c.Close()
 		},
-		lost:    c.Done(),
+		lost:    c.Done(), // only for good: a dropped connection reconnects by itself
 		lostErr: c.Err,
 		done:    make(chan struct{}),
 	}, nil

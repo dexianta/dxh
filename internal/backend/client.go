@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/dexianta/dxh/internal/manager"
 )
@@ -36,10 +37,11 @@ type Client struct {
 
 	cache *readCache // nil: every read goes to the server (the loopback)
 
-	mu      sync.Mutex
-	onError func(method string, err error)
-	verify  func(method, detail string)
-	stats   map[string]CallStats
+	mu       sync.Mutex
+	onError  func(method string, err error)
+	verify   func(method, detail string)
+	stats    map[string]CallStats
+	openTask *string // the window's last SetOpenTask, replayed on a new connection
 }
 
 // connection is a transport with a lifetime: the server's socket.
@@ -162,6 +164,13 @@ func (c *Client) call(ctx context.Context, method string, args []any, results ..
 			}
 		}
 	}
+	if method == "SetOpenTask" && len(args) == 1 {
+		if id, ok := args[0].(string); ok {
+			c.mu.Lock()
+			c.openTask = &id
+			c.mu.Unlock()
+		}
+	}
 	call, size, err := encodeCall(method, args)
 	if err != nil {
 		return err
@@ -179,12 +188,49 @@ func (c *Client) call(ctx context.Context, method string, args []any, results ..
 	gen := c.cache.generation()
 	res, err := c.roundTrip(ctx, call, size)
 	if err != nil {
+		if last, ok := c.cache.lastAnswer(key); ok && IsConnectionError(err) {
+			return decodeResults(last, results) // what the window last saw
+		}
 		return err
 	}
 	if res.Err == nil && len(res.Results) == len(results) {
 		c.cache.put(key, taskID, res.Results, gen)
 	}
 	return decodeResult(method, res, results)
+}
+
+// replayWindowState tells a new connection what the window had told the old one: the session
+// it has open. Everything else per window starts over with the connection.
+func (c *Client) replayWindowState() {
+	var sent *string
+	for {
+		c.mu.Lock()
+		open := c.openTask
+		c.mu.Unlock()
+		if open == nil || open == sent {
+			return
+		}
+		_ = c.fetch(context.Background(), "SetOpenTask", []any{*open})
+		sent = open
+	}
+}
+
+// Welcome is what the server the window is connected to (or last was) said in its welcome; ok
+// is false for the loopback.
+func (c *Client) Welcome() (w Welcome, ok bool) {
+	if t, ok := c.conn.(interface{ Welcome() Welcome }); ok {
+		return t.Welcome(), true
+	}
+	return Welcome{}, false
+}
+
+// Reconnecting reports whether the window is cut off from the server, and since when; never
+// for the loopback.
+func (c *Client) Reconnecting() (time.Time, bool) {
+	if cs, ok := c.conn.(Connectivity); ok {
+		return cs.Reconnecting()
+	}
+	return time.Time{}, false
 }
 
 // fetch makes a call the cache doesn't answer.

@@ -31,8 +31,30 @@ func (s *streamAdapter) Respond(context.Context, core.InputDecision) error      
 func (s *streamAdapter) Events() <-chan core.Event                                { return s.events }
 func (s *streamAdapter) Close() error                                             { return nil }
 
-// attachWindow serves a remote window's connection to l on a fresh socket and dials it.
-func attachWindow(t *testing.T, l *Local) *backend.Client {
+// openRecorder is a window's connection that also reports each session the window says it has
+// open.
+type openRecorder struct {
+	*Conn
+	opened chan string
+}
+
+func (r openRecorder) SetOpenTask(id string) {
+	r.Conn.SetOpenTask(id)
+	select {
+	case r.opened <- id:
+	default:
+	}
+}
+
+// attachedWindow is a remote window attached to l over a socket, and the server it's on.
+type attachedWindow struct {
+	*backend.Client
+	opened  chan string // each session the window told a server it has open
+	restart func()      // stops the server and starts another on the same socket
+}
+
+// attachWindow serves remote windows' connections to l on a fresh socket and dials one.
+func attachWindow(t *testing.T, l *Local) attachedWindow {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "dxh") // short: t.TempDir paths overflow a socket path on macOS
 	if err != nil {
@@ -40,28 +62,64 @@ func attachWindow(t *testing.T, l *Local) *backend.Client {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	path := filepath.Join(dir, "s.sock")
-	ln, err := backend.ListenUnix(path)
-	if err != nil {
-		t.Fatal(err)
+	opened := make(chan string, 16)
+	var mu sync.Mutex
+	var srv *backend.Server
+	start := func() {
+		ln, err := backend.ListenUnix(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := backend.NewServer(backend.ServerOptions{DxhVersion: "test", Open: func(backend.Hello) (backend.Backend, func(), error) {
+			c := l.ConnectRemote()
+			return openRecorder{Conn: c, opened: opened}, c.Close, nil
+		}})
+		go func() { _ = s.Serve(ln) }()
+		mu.Lock()
+		srv = s
+		mu.Unlock()
 	}
-	srv := backend.NewServer(backend.ServerOptions{DxhVersion: "test", Open: func(backend.Hello) (backend.Backend, func(), error) {
-		c := l.ConnectRemote()
-		return c, c.Close, nil
-	}})
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = srv.Close() })
+	start()
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		_ = srv.Close()
+	})
 	c, _, err := backend.Dial(context.Background(), path, backend.Hello{DxhVersion: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	return c
+	restart := func() {
+		mu.Lock()
+		_ = srv.Close()
+		mu.Unlock()
+		start()
+	}
+	return attachedWindow{Client: c, opened: opened, restart: restart}
+}
+
+// waitForReconnect waits for c to be connected to a server other than the one it was on (was).
+func waitForReconnect(t *testing.T, c *backend.Client, was string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, cut := c.Reconnecting(); !cut {
+			if w, _ := c.Welcome(); w.ServerID != was {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the window never reconnected")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // TestSocketWindowFollowsAStreamingSession: a window attached over the socket reads a session
 // that streams a long message, thinks, and runs a tool between its reads, and every read
 // matches the server's, while what crosses the socket per delta stays about the size of the
-// delta rather than of the message.
+// delta rather than of the message. Midway the server restarts, and the window carries on.
 func TestSocketWindowFollowsAStreamingSession(t *testing.T) {
 	mgr := newTestManager(t)
 	ad := &streamAdapter{events: make(chan core.Event, 64)}
@@ -148,6 +206,7 @@ func TestSocketWindowFollowsAStreamingSession(t *testing.T) {
 		}
 	}
 
+	c.SetOpenTask(task.ID)
 	check("before the turn streams")
 	delta := strings.Repeat("streamed text ", 15) // 210 bytes
 	before := c.Stats()["TimelineSince"]
@@ -160,6 +219,27 @@ func TestSocketWindowFollowsAStreamingSession(t *testing.T) {
 			ad.events <- core.Event{Harness: core.HarnessClaude, Type: core.EventToolActivity, ToolID: "t1", ToolName: "read_file", ToolInfo: "main.go", ToolState: core.ToolRunning}
 		case i == 35:
 			ad.events <- core.Event{Harness: core.HarnessClaude, Type: core.EventToolActivity, ToolID: "t1", ToolName: "read_file", ToolInfo: "main.go", ToolState: core.ToolCompleted}
+		}
+		if i == 45 {
+			// The server restarts mid-stream (its harnesses carry on here, as one that
+			// lives through the restart would): the window reconnects and catches up.
+			for len(c.opened) > 0 {
+				<-c.opened
+			}
+			was, _ := c.Welcome()
+			c.restart()
+			waitForReconnect(t, c.Client, was.ServerID)
+			select {
+			case id := <-c.opened:
+				if id != task.ID {
+					t.Fatalf("after reconnecting the window said %q is open", id)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("after reconnecting the window never said which session it has open")
+			}
+			before = c.Stats()["TimelineSince"] // the first read after is whole, by design
+			check("after the server restarted")
+			before = c.Stats()["TimelineSince"]
 		}
 		ad.events <- core.Event{Harness: core.HarnessClaude, Type: core.EventTextDelta, Text: fmt.Sprintf("%02d %s", i, delta)}
 		want := fmt.Sprintf("%02d %s", i, delta)

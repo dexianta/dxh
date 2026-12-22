@@ -519,7 +519,7 @@ scrolled up into those same turns loses them when the loader trims. Real per-win
 - **A window with `DXH_SERVER=1`** dials the socket and takes no lock and no host. `dxh .`
   attaches to the same server, on the main database, and filters to the folder. With no
   server running it says how to start one (auto-spawn is step 6). If the server goes away,
-  the window exits saying so; step 5 keeps it open and reconnects.
+  the window keeps going and reconnects (step 5).
 - **Transport** (`internal/backend/socket.go`, `dial.go`):
   - A disconnect cancels every call the window still had running and closes its `host.Conn`,
     which releases its views, holds and open session.
@@ -622,6 +622,33 @@ message, three times over.
   - a harness coming up (`Live`, `NativeID`) didn't notify;
   - `SpawnSession` named the session after the create notify, and didn't notify again.
 - Not done: `TakeReloadRequest` and `TakeSubagentGCNotice` are polled (under 0.5 KB/s).
+
+**Status (step 5, done): a window lives through its server going away.**
+- The socket client reconnects by itself (`internal/backend/dial.go`). It redials 100 ms after
+  the drop, backing off to once a second, and keeps the same `Client` and update queue, so
+  the window never notices a new connection. `Done` closes only on `Close`, or when a server
+  refuses the window (`RefusedError`; trying again wouldn't help). A server too old for the
+  window is step 6's upgrade flow.
+- **Cut off,** reads answer with what the window last saw: the list's rows, the session views,
+  and every other read's last answer (at most 2000 kept). That covers a read in flight when
+  the link drops, too. Commands fail at once with `ErrReconnecting`, which the window doesn't
+  log per call.
+- **Back,** the cache starts over in the same step that installs the new link: the server
+  that patched the window's sessions may be a new one. The client tells the new connection
+  which session the window has open (`SetOpenTask`), and the window gets a `connection`
+  update. Everything else per window starts over with the connection: older-history holds
+  and peer views end with it, and the sweep and reload cursors start at "now".
+- **The window** (`internal/tui/reconnect.go`) shows "⟳ Reconnecting to the dxh server… Ns"
+  as its top line. Enter keeps the draft and says why instead of sending (slash commands and
+  `!` shell lines still run). A send cut off mid-way puts the draft back. Once back, it
+  forgets its rendered timeline (a restarted server's revisions start over) and refreshes the
+  phone link, peers and usage.
+- Tests:
+  - `TestSocketDisconnects` and `TestSocketRefusalEndsTheWindow` cover the contract;
+  - `TestSocketWindowFollowsAStreamingSession` restarts the server mid-stream and keeps
+    comparing every read;
+  - `TestWindowKeepsItsViewAndDraftWhileCutOff` drives a Model through a restart. Breaking
+    the fallback or the draft guard fails it.
 
 ## 12. What this enables later
 

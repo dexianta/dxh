@@ -43,6 +43,13 @@ func SocketPath(t *testing.T) string {
 func serve(t *testing.T, b Backend) (path string, srv *Server, released *atomic.Int32) {
 	t.Helper()
 	path = SocketPath(t)
+	srv, released = serveAt(t, path, b)
+	return path, srv, released
+}
+
+// serveAt starts a server for b on the socket at path, as a server restarting would.
+func serveAt(t *testing.T, path string, b Backend) (srv *Server, released *atomic.Int32) {
+	t.Helper()
 	ln, err := ListenUnix(path)
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +64,7 @@ func serve(t *testing.T, b Backend) (path string, srv *Server, released *atomic.
 	})
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
-	return path, srv, released
+	return srv, released
 }
 
 func dial(t *testing.T, path string) *Client {
@@ -161,19 +168,30 @@ func TestSocketUpdatesAreNeverDropped(t *testing.T) {
 	}
 }
 
+// openStub records the session each window says it has open.
+type openStub struct {
+	sockStub
+	opened chan string
+}
+
+func (s openStub) SetOpenTask(id string) { s.opened <- id }
+
+// TestSocketDisconnects: a window that closes is released. A server that goes fails the calls
+// waiting on it, but the window carries on: cut off, its reads answer with what it last saw
+// and its commands fail, until a server is back on the socket, when it reconnects by itself
+// and tells the new server which session it has open. Only closing, or a server that refuses
+// it, ends the window's connection for good.
 func TestSocketDisconnects(t *testing.T) {
-	block := make(chan struct{})
-	defer close(block)
-	b := sockStub{q: NewUpdateQueue(), stub: stub{
-		setting: func(string) string { <-block; return "" },
+	b := openStub{opened: make(chan string, 8), sockStub: sockStub{q: NewUpdateQueue(), stub: stub{
+		setting:    func(k string) string { return "v:" + k },
+		cancelTurn: func(string) error { return nil },
 		discover: func(ctx context.Context, _ core.Harness, _ discover.Options) ([]discover.Session, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		},
-	}}
+	}}}
 	path, srv, released := serve(t, b)
 
-	// A window that closes is released.
 	c := dial(t, path)
 	if srv.Windows() != 1 {
 		t.Fatalf("windows = %d", srv.Windows())
@@ -181,8 +199,14 @@ func TestSocketDisconnects(t *testing.T) {
 	_ = c.Close()
 	waitFor(t, func() bool { return released.Load() == 1 && srv.Windows() == 0 })
 
-	// A server that goes fails the calls waiting on it.
 	c = dial(t, path)
+	c.SetOpenTask("t_open")
+	if id := <-b.opened; id != "t_open" {
+		t.Fatalf("opened %q", id)
+	}
+	if got := c.Setting("theme"); got != "v:theme" {
+		t.Fatalf("Setting = %q", got)
+	}
 	errc := make(chan error, 1)
 	go func() {
 		_, err := c.DiscoverProvider(context.Background(), core.HarnessCodex, discover.Options{})
@@ -198,13 +222,82 @@ func TestSocketDisconnects(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("call never failed after the server closed")
 	}
+	waitFor(t, func() bool { _, cut := c.Reconnecting(); return cut })
+	select {
+	case <-c.Done():
+		t.Fatalf("a dropped connection ended the window: %v", c.Err())
+	default:
+	}
+	if got := c.Setting("theme"); got != "v:theme" {
+		t.Fatalf("cut off, Setting = %q: a read should answer with what the window last saw", got)
+	}
+	if err := c.CancelTurn("t"); !errors.Is(err, ErrReconnecting) {
+		t.Fatalf("a command while cut off returned %v", err)
+	}
+
+	// A server back on the socket.
+	srv2, _ := serveAt(t, path, b)
+	waitFor(t, func() bool { _, cut := c.Reconnecting(); return !cut })
+	select {
+	case id := <-b.opened:
+		if id != "t_open" {
+			t.Fatalf("the new server was told %q is open", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the window never told the new server which session it has open")
+	}
+	if err := c.CancelTurn("t"); err != nil {
+		t.Fatalf("a command after reconnecting returned %v", err)
+	}
+	heard := false
+	for !heard {
+		select {
+		case u := <-c.Updates():
+			heard = u.Kind == UpdateConnection && u.TaskID == ""
+		case <-time.After(2 * time.Second):
+			t.Fatal("the window never heard it was cut off and back")
+		}
+	}
+
+	// Closing while cut off ends it, and stops the reconnecting.
+	_ = srv2.Close()
+	waitFor(t, func() bool { _, cut := c.Reconnecting(); return cut })
+	_ = c.Close()
 	select {
 	case <-c.Done():
 	case <-time.After(time.Second):
-		t.Fatal("Done not closed")
+		t.Fatal("Done not closed after Close")
 	}
-	if err := c.CancelTurn("t"); !errors.Is(err, ErrDisconnected) {
-		t.Fatalf("call after disconnect returned %v", err)
+	if _, cut := c.Reconnecting(); cut {
+		t.Fatal("a closed window still says it's reconnecting")
+	}
+}
+
+// TestSocketRefusalEndsTheWindow: a server back on the socket that turns the window away ends
+// its connection for good, saying why; trying again wouldn't help.
+func TestSocketRefusalEndsTheWindow(t *testing.T) {
+	b := sockStub{q: NewUpdateQueue()}
+	path, srv, _ := serve(t, b)
+	c := dial(t, path)
+	_ = srv.Close()
+	waitFor(t, func() bool { _, cut := c.Reconnecting(); return cut })
+	ln, err := ListenUnix(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusing := NewServer(ServerOptions{DxhVersion: "test", Open: func(Hello) (Backend, func(), error) {
+		return nil, nil, errors.New("this server is draining")
+	}})
+	go func() { _ = refusing.Serve(ln) }()
+	t.Cleanup(func() { _ = refusing.Close() })
+	select {
+	case <-c.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("a refused window kept reconnecting")
+	}
+	var refused *RefusedError
+	if !errors.As(c.Err(), &refused) || !strings.Contains(refused.Reason, "draining") {
+		t.Fatalf("Err = %v", c.Err())
 	}
 }
 
