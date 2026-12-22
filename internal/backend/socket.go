@@ -60,6 +60,14 @@ const (
 // bytes including the terminator).
 const MaxSocketPath = 103
 
+// Why a server lets its windows go: the reason in the close frame it sends them. A window that
+// gets none (the server crashed, or was killed) reconnects, starting a server if need be.
+const (
+	ByeStopped    = "stopped"    // stopped on purpose (dxh server stop): its windows end
+	ByeRestarting = "restarting" // back in a moment: its windows reconnect
+	ByeUpgrading  = "upgrading"  // a newer dxh takes over: its windows reconnect
+)
+
 // ErrDisconnected is returned by every call once the connection to the server is gone.
 var ErrDisconnected = errors.New("lost the connection to the dxh server")
 
@@ -247,6 +255,33 @@ func (s *Server) Close() error {
 	}
 	s.wg.Wait()
 	return err
+}
+
+// Shutdown tells every window why the server is going (one of the Bye reasons), gives them a
+// moment to hear it, and closes as Close does.
+func (s *Server) Shutdown(bye string) error {
+	s.mu.Lock()
+	s.closed = true
+	windows := make([]*websocket.Conn, 0, len(s.windows))
+	for ws := range s.windows {
+		windows = append(windows, ws)
+	}
+	s.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, ws := range windows {
+		wg.Add(1)
+		go func(ws *websocket.Conn) {
+			defer wg.Done()
+			_ = ws.Close(websocket.StatusGoingAway, bye)
+		}(ws)
+	}
+	told := make(chan struct{})
+	go func() { wg.Wait(); close(told) }()
+	select {
+	case <-told:
+	case <-time.After(time.Second):
+	}
+	return s.Close()
 }
 
 func (s *Server) logf(format string, a ...any) {

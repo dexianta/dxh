@@ -4121,11 +4121,16 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if backend.IsConnectionError(sendErr) {
-				// Cut off between the check above and the send: the message didn't go; keep it.
+				// Cut off around the send: put the message back. If the connection dropped with the
+				// send on its way, the server may have it already, so say so.
 				m.inputRunes = []rune(txt)
 				m.inputPos = len(m.inputRunes)
 				m.attachments = atts
-				m.setErrorToast("Not connected to the dxh server: reconnecting. Your message is kept.")
+				if errors.Is(sendErr, backend.ErrReconnecting) {
+					m.setErrorToast("Not connected to the dxh server: reconnecting. Your message is kept.")
+				} else {
+					m.setErrorToast("Lost the dxh server while sending: the message may have been sent. It's kept here; check before sending again.")
+				}
 				return m, nil
 			}
 			if sendErr != nil {

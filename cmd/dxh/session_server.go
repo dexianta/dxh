@@ -2,14 +2,13 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -45,8 +44,25 @@ var serverScrubbedEnv = []string{"TMUX", "TMUX_PANE", "DXH_TASK_ID", "DXH_SESSIO
 
 func runSessionServer(args []string, stderr io.Writer) error {
 	dbFlag := ""
+	spawned := false
+	var ready *os.File // told once the server serves (server_spawn.go)
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
+		case arg == "--spawned":
+			spawned = true // started by a window, detached, writing to server.log
+		case arg == "--ready-fd":
+			if i+1 >= len(args) {
+				return fmt.Errorf("flag %s requires a file descriptor", arg)
+			}
+			i++
+			fd, err := strconv.Atoi(args[i])
+			if err != nil || fd < 3 {
+				return fmt.Errorf("flag --ready-fd: bad file descriptor %q", args[i])
+			}
+			// Not for the harnesses this server starts: one holding it open would hide this
+			// server exiting from the window that started it.
+			syscall.CloseOnExec(fd)
+			ready = os.NewFile(uintptr(fd), "ready")
 		case arg == "--db" || arg == "-db":
 			if i+1 >= len(args) {
 				return fmt.Errorf("flag %s requires a path", arg)
@@ -70,7 +86,10 @@ func runSessionServer(args []string, stderr io.Writer) error {
 
 	releaseLock, sole, confirmed, owner := acquireServerLock(dbPath)
 	if !sole {
-		return errors.New(formatAlreadyRunningMessage(dbPath, owner))
+		if spawned {
+			logger.Printf("another server owns %s; leaving it to that one", shortHomeDir(dbPath))
+		}
+		return fmt.Errorf("%w: %s", errServerRunning, formatAlreadyRunningMessage(dbPath, owner))
 	}
 	defer releaseLock()
 
@@ -114,7 +133,15 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	})
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
-	logger.Printf("serving %s on %s (pid %d)", shortHomeDir(dbPath), shortHomeDir(sock), os.Getpid())
+	how := ""
+	if spawned {
+		how = ", started by a window"
+	}
+	logger.Printf("serving %s on %s (pid %d, dxh %s%s)", shortHomeDir(dbPath), shortHomeDir(sock), os.Getpid(), core.Version, how)
+	if ready != nil {
+		_, _ = ready.Write([]byte{1})
+		_ = ready.Close()
+	}
 
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
@@ -150,23 +177,17 @@ func resolveDBPath(flag string) (path string, isolated bool, err error) {
 	return path, filepath.Clean(path) != filepath.Clean(def), nil
 }
 
-// dialServer attaches a window to the server for dbPath.
+// dialServer attaches a window to the server for dbPath, starting one if none answers.
 func dialServer(dbPath, scope string) (*backend.Client, error) {
 	sock := serverSocketPath(dbPath)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	c, _, err := backend.Dial(ctx, sock, backend.Hello{DxhVersion: core.Version, Scope: scope})
-	if err == nil {
-		return c, nil
+	spawner := &serverSpawner{dbPath: dbPath}
+	c, _, err := backend.DialSpawning(ctx, sock, backend.Hello{DxhVersion: core.Version, Scope: scope}, spawner.Spawn)
+	if err != nil {
+		return nil, fmt.Errorf("attaching to the dxh server on %s: %w", shortHomeDir(sock), err)
 	}
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) {
-		start := "dxh _server"
-		if def, derr := store.DefaultDBPath(); derr == nil && filepath.Clean(def) != filepath.Clean(dbPath) {
-			start += " --db " + dbPath
-		}
-		return nil, fmt.Errorf("no dxh server is running for %s (%s=1 is set).\nStart one in another terminal: %s", shortHomeDir(dbPath), envServer, start)
-	}
-	return nil, fmt.Errorf("attaching to the dxh server on %s: %w", shortHomeDir(sock), err)
+	return c, nil
 }
 
 func scopeNote(scope string) string {

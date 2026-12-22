@@ -251,8 +251,8 @@ Each connection starts with a hello exchange:
   A window started with `--db /tmp/x/dxh.db` (tests, real-run checks) therefore gets its own
   server and never touches the real one, as the isolated `bridge.sock` works today.
 - A window dials the socket. If nothing answers, it runs `dxh server --spawned`
-  detached (new session, stdio to `~/.dxh/server.log`), then retries the dial for a few
-  seconds.
+  detached (new session, stdio to `server.log` next to the database), then retries the dial
+  for up to 20 seconds. A window that loses its server runs the same connect-or-start.
 - The server takes the **same lock file the TUI takes today**, `<db>.lock` (flock,
   `acquireExclusiveTUILock`), and holds it for its lifetime.
   - If two windows spawn servers at once, the loser fails the flock and exits, and both windows
@@ -649,6 +649,37 @@ message, three times over.
     comparing every read;
   - `TestWindowKeepsItsViewAndDraftWhileCutOff` drives a Model through a restart. Breaking
     the fallback or the draft guard fails it.
+
+**Status (step 6, in progress): the server's lifecycle.**
+- **Connect or start** (`backend.DialSpawning`, `cmd/dxh/server_spawn.go`). One function for
+  a window's first attach and for its redials. While nobody listens on the socket (refused,
+  or no socket file) it starts a server, at most once a second, and dials every 100 ms.
+  - The spawned server is `dxh _server --spawned --ready-fd 3`: its own session (no terminal
+    to hang up), output appended to `server.log` next to the database (moved to
+    `server.log.1` past 4 MB), and the window's environment minus `TMUX`, `TMUX_PANE` and
+    the `DXH_TASK_*` / bridge variables.
+  - It writes a byte to fd 3 once it serves. A server that exits before that byte, for any
+    reason but losing the lock race (exit status 3, which it logs and nothing more), failed
+    to start: the first attach ends with the tail of `server.log`, and a redialing window
+    tries again every 10 s instead. One that exits after the byte crashed or was killed, and
+    its windows start the next one at once. Two windows starting servers at once share the
+    winner.
+- **The server says why it leaves,** as the reason in the WebSocket close frame
+  (`Server.Shutdown`):
+  - `stopped`: its windows end ("the dxh server was stopped, so this window closed"), and
+    start nothing. Otherwise any open window would undo `dxh server stop`.
+  - `restarting` / `upgrading`: its windows give it 3 s to come back by itself before
+    starting one.
+  - No reason (a crash, `kill`, SIGTERM): its windows start one at once.
+- Cut off mid-send, the restored draft says whether the message may have gone: a send that
+  never left says it's kept; one whose connection dropped while waiting for the answer says
+  it may have been sent.
+- Tests: `TestDialStartsAServer` (a spawner hook that serves in-process; tests never fork a
+  server) and `TestWindowRestartsAGoneServer` (crash, restart within the grace, stop).
+- Real run (temp database and HOME, private tmux): a window with no server started one and
+  attached; `kill -9` on it brought a new one within a second; a garbage database ended the
+  window with the server's own error; two windows opened together shared one server; the
+  spawned server outlived its windows and was stopped by pid.
 
 ## 12. What this enables later
 

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -32,6 +34,27 @@ const UpdateConnection = "connection"
 // ErrReconnecting is returned by calls made while the window is cut off from the server.
 var ErrReconnecting = errors.New("not connected to the dxh server (reconnecting)")
 
+// ErrServerStopped ends a window whose server was stopped on purpose (ByeStopped).
+var ErrServerStopped = errors.New("the dxh server was stopped")
+
+// A Spawner starts a dxh server for a socket nobody answers on. Dialing calls it again, at most
+// once a second, for as long as nobody answers: it returns nil while a server it started is
+// still coming up (or lost the race to another one), and an error once a server it started
+// failed for another reason.
+type Spawner func() error
+
+// spawnEvery is how often dialing asks the spawner again while nobody answers.
+const spawnEvery = time.Second
+
+// restartGrace is how long a window whose server said it is restarting waits for it before
+// starting one itself.
+const restartGrace = 3 * time.Second
+
+// NobodyListening reports whether a dial failed because no server is listening on the socket.
+func NobodyListening(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) || errors.Is(err, fs.ErrNotExist)
+}
+
 // IsConnectionError reports whether err is the window being cut off from the server, rather
 // than the server answering with an error.
 func IsConnectionError(err error) bool {
@@ -52,17 +75,46 @@ type Connectivity interface {
 // reads answer with what the window last saw, and commands fail with ErrReconnecting. Done is
 // closed only when the window can't go on: Close, or a server that refuses it.
 func Dial(ctx context.Context, path string, hello Hello) (*Client, Welcome, error) {
+	return DialSpawning(ctx, path, hello, nil)
+}
+
+// DialSpawning is Dial that starts a server through spawn when nobody answers, both now and
+// whenever the window later finds its server gone (docs/server.md §8.1). It keeps dialing
+// until ctx ends.
+func DialSpawning(ctx context.Context, path string, hello Hello, spawn Spawner) (*Client, Welcome, error) {
 	if hello.Client == "" {
 		hello.Client = "window"
 	}
-	l, w, err := connect(ctx, path, hello)
-	if err != nil {
-		return nil, Welcome{}, err
+	var spawned time.Time
+	var l *link
+	var w Welcome
+	for {
+		var err error
+		l, w, err = connect(ctx, path, hello)
+		if err == nil {
+			break
+		}
+		var refused *RefusedError
+		if spawn == nil || errors.As(err, &refused) || !NobodyListening(err) {
+			return nil, Welcome{}, err
+		}
+		if time.Since(spawned) >= spawnEvery {
+			if serr := spawn(); serr != nil {
+				return nil, Welcome{}, serr
+			}
+			spawned = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			return nil, Welcome{}, fmt.Errorf("the dxh server didn't come up: %w", err)
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	cache := newReadCache()
 	t := &socketTransport{
 		path:    path,
 		hello:   hello,
+		spawn:   spawn,
 		cache:   cache,
 		updates: NewUpdateQueue(),
 		done:    make(chan struct{}),
@@ -133,6 +185,7 @@ func dialWS(ctx context.Context, path string) (*websocket.Conn, error) {
 type socketTransport struct {
 	path        string
 	hello       Hello
+	spawn       Spawner // nil: never start a server
 	cache       *readCache // invalidated by each update as it arrives, before the window hears of it
 	updates     *UpdateQueue
 	reconnected func() // replays the window's own state on a new link
@@ -258,7 +311,16 @@ func (t *socketTransport) drop(l *link, cause error) {
 		l.mu.Unlock()
 		return
 	}
+	var ce websocket.CloseError
+	bye := ""
+	if errors.As(cause, &ce) {
+		bye = ce.Reason
+	}
 	switch {
+	case bye == ByeStopped:
+		l.err = ErrServerStopped
+	case bye == ByeRestarting || bye == ByeUpgrading:
+		l.err = fmt.Errorf("%w (the server is %s)", ErrDisconnected, bye)
 	case websocket.CloseStatus(cause) == websocket.StatusNormalClosure, errors.Is(cause, net.ErrClosed):
 		l.err = ErrDisconnected
 	case errors.Is(cause, io.EOF), websocket.CloseStatus(cause) == websocket.StatusGoingAway:
@@ -287,14 +349,25 @@ func (t *socketTransport) drop(l *link, cause error) {
 	if closing {
 		return
 	}
+	if bye == ByeStopped {
+		t.end(ErrServerStopped)
+		return
+	}
 	t.updates.Add(manager.Update{Kind: UpdateConnection})
-	go t.redial()
+	go t.redial(bye != "")
 }
 
 // redial makes a new link, backing off between tries, until it has one or the window closes or
-// is refused.
-func (t *socketTransport) redial() {
+// is refused. While nobody answers it starts a server, after restartGrace if the server said it
+// was coming back (planned) and at once if it just went.
+func (t *socketTransport) redial(planned bool) {
 	wait := redialFirst
+	spawnFrom := time.Now()
+	if planned {
+		spawnFrom = spawnFrom.Add(restartGrace)
+	}
+	var spawned time.Time
+	spawnGap := spawnEvery
 	for {
 		select {
 		case <-t.quit:
@@ -308,6 +381,16 @@ func (t *socketTransport) redial() {
 		if errors.As(err, &refused) {
 			t.end(err)
 			return
+		}
+		if err != nil && t.spawn != nil && NobodyListening(err) && time.Now().After(spawnFrom) && time.Since(spawned) >= spawnGap {
+			// A server that won't start: the window keeps saying it's reconnecting, and tries
+			// again now and then rather than every second.
+			spawnGap = spawnEvery
+			if t.spawn() != nil {
+				spawnGap = 10 * spawnEvery
+			}
+			spawned = time.Now()
+			wait = redialFirst
 		}
 		if err == nil {
 			select {

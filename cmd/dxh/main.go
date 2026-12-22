@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -21,6 +22,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/bridge"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
@@ -142,6 +144,12 @@ func main() {
 		}
 	case "_server": // the session server, behind DXH_SERVER=1 until 0.3.0 (session_server.go)
 		if err := runSessionServer(os.Args[2:], os.Stderr); err != nil {
+			if errors.Is(err, errServerRunning) {
+				if !slices.Contains(os.Args[2:], "--spawned") { // a spawned one logged it already
+					fmt.Fprintf(os.Stderr, "dxh server error: %v\n", err)
+				}
+				os.Exit(exitServerRunning)
+			}
 			fmt.Fprintf(os.Stderr, "dxh server error: %v\n", err)
 			os.Exit(1)
 		}
@@ -473,7 +481,13 @@ func runTUI(args []string) error {
 		select {
 		case <-wb.lost:
 			reloadOut.RestoreMainScreen()
-			return wb.lostErr()
+			err := wb.lostErr()
+			if errors.Is(err, backend.ErrServerStopped) {
+				// Stopped on purpose (`dxh server stop`): not a failure of this window.
+				fmt.Fprintln(os.Stderr, "dxh: the dxh server was stopped, so this window closed. Run dxh to start it again.")
+				return nil
+			}
+			return err
 		default:
 		}
 	}

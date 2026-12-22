@@ -494,3 +494,109 @@ func TestResultFollowsItsUpdates(t *testing.T) {
 		}
 	}
 }
+
+// TestDialStartsAServer: a window that finds nobody on the socket starts a server and attaches
+// to it; a server that won't start says why.
+func TestDialStartsAServer(t *testing.T) {
+	path := SocketPath(t)
+	b := sockStub{q: NewUpdateQueue(), stub: stub{setting: func(k string) string { return "v:" + k }}}
+	var spawns atomic.Int32
+	spawn := func() error {
+		if spawns.Add(1) == 1 {
+			go func() {
+				time.Sleep(150 * time.Millisecond) // a server takes a moment to come up
+				serveAt(t, path, b)
+			}()
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, _, err := DialSpawning(ctx, path, Hello{DxhVersion: "test"}, spawn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if got := c.Setting("x"); got != "v:x" {
+		t.Fatalf("Setting = %q", got)
+	}
+	if n := spawns.Load(); n < 1 || n > 2 {
+		t.Fatalf("spawned %d times for one server coming up", n)
+	}
+
+	broken := errors.New("the dxh server exited: database is corrupt")
+	_, _, err = DialSpawning(ctx, SocketPath(t), Hello{}, func() error { return broken })
+	if !errors.Is(err, broken) {
+		t.Fatalf("a server that won't start: %v", err)
+	}
+}
+
+// TestWindowRestartsAGoneServer: a server that just goes (crashed, killed) is started again by
+// its windows; one restarting on purpose is given a moment to come back by itself; one stopped
+// on purpose ends its windows instead of being started again.
+func TestWindowRestartsAGoneServer(t *testing.T) {
+	b := sockStub{q: NewUpdateQueue(), stub: stub{setting: func(k string) string { return "v:" + k }}}
+	path := SocketPath(t)
+	srv, _ := serveAt(t, path, b)
+	var spawns atomic.Int32
+	var spawnServer atomic.Bool
+	spawnServer.Store(true)
+	var latest atomic.Pointer[Server]
+	latest.Store(srv)
+	spawn := func() error {
+		spawns.Add(1)
+		if spawnServer.Load() {
+			s, _ := serveAt(t, path, b)
+			latest.Store(s)
+		}
+		return nil
+	}
+	c, _, err := DialSpawning(context.Background(), path, Hello{DxhVersion: "test"}, spawn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	reconnectedTo := func(was string) {
+		t.Helper()
+		waitFor(t, func() bool {
+			w, _ := c.Welcome()
+			_, cut := c.Reconnecting()
+			return !cut && w.ServerID != was
+		})
+	}
+
+	// Gone without a word: the window starts one.
+	w, _ := c.Welcome()
+	_ = latest.Load().Close()
+	reconnectedTo(w.ServerID)
+	if spawns.Load() != 1 {
+		t.Fatalf("spawned %d times", spawns.Load())
+	}
+
+	// Restarting: back by itself within the grace, so the window starts nothing.
+	w, _ = c.Welcome()
+	_ = latest.Load().Shutdown(ByeRestarting)
+	time.Sleep(300 * time.Millisecond)
+	s, _ := serveAt(t, path, b)
+	latest.Store(s)
+	reconnectedTo(w.ServerID)
+	if spawns.Load() != 1 {
+		t.Fatalf("a restarting server wasn't given its moment: spawned %d times", spawns.Load())
+	}
+
+	// Stopped: the window ends, saying so, and starts nothing.
+	spawnServer.Store(false)
+	_ = latest.Load().Shutdown(ByeStopped)
+	select {
+	case <-c.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stopped server's window kept going")
+	}
+	if !errors.Is(c.Err(), ErrServerStopped) {
+		t.Fatalf("Err = %v", c.Err())
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if spawns.Load() != 1 {
+		t.Fatalf("a stopped server was started again: spawned %d times", spawns.Load())
+	}
+}
