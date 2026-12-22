@@ -118,7 +118,7 @@ func (m *Manager) SendAgentMessageWithSender(ctx context.Context, fromTaskID, fr
 		}
 	}
 
-	if err := m.sendPromptCoreWithDelivery(target.ID, formatted, nil, false, false, d); err != nil {
+	if err := m.sendPrompt(target.ID, formatted, nil, false, false, d, true); err != nil {
 		return target, "", err
 	}
 	if !wait {

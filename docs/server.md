@@ -271,10 +271,13 @@ Each connection starts with a hello exchange:
 
 ### 8.2 Staying alive and exiting
 
-- The server stays up while any window, phone link or peer is connected, any turn is running,
-  or any harness still has background work (`hasBackgroundWorkLocked`).
-- With none of those, it exits after **10 minutes** (`0` means stay up for good, for always-on
-  machines). Nothing is lost when it does: sessions revive by id (§8.6).
+- The server stays up while any window is connected, the phone link or the peer listener is
+  on, any turn is running or starting, any prompt is queued or waiting on the user, any harness
+  still has background work (`hasBackgroundWorkLocked`), paused work is being picked up, or a
+  bridge call (`dxh send --wait`, say) is being served.
+- With none of those, it exits after **10 minutes** (`DXH_SERVER_IDLE` or `--idle`; `0` means
+  stay up for good, for always-on machines). Nothing is lost when it does: sessions revive by
+  id (§8.6).
 - `dxh server stop` drains first: it waits for turns to finish and refuses new prompts.
   `--now` interrupts.
 
@@ -671,15 +674,35 @@ message, three times over.
   - `restarting` / `upgrading`: its windows give it 3 s to come back by itself before
     starting one.
   - No reason (a crash, `kill`, SIGTERM): its windows start one at once.
+- **Leaving when idle** (`idleExit` in `cmd/dxh/session_server.go`, `Host.DrainIfIdle`,
+  `manager/drain.go`). Busy is everything §8.2 lists. An enabled phone link or peer listener
+  counts as busy on purpose: a phone or a peer can only reach a running server, so a server
+  with either on stays up for good, as a TUI left open did. Once quiet for the idle time, the
+  server leaves in one step that nothing can slip into:
+  1. `Server.CloseIfIdle` holds off new windows (a window arriving now is told to try again,
+     finds nobody listening a moment later, and starts the next server);
+  2. the manager's drain gate closes in the same lock as its last check, so no prompt or
+     spawn from the bridge starts a turn on the way out (`ErrDraining`);
+  3. the phone link, peer listener, pickup and bridge are checked again. If anything turned
+     up, the gate opens, windows are taken again, and the wait starts over.
+  The drain gate refuses only new prompts and sessions from outside. Prompts already queued
+  still go, so a drain (a stop, later) finishes the queues.
 - Cut off mid-send, the restored draft says whether the message may have gone: a send that
   never left says it's kept; one whose connection dropped while waiting for the answer says
   it may have been sent.
-- Tests: `TestDialStartsAServer` (a spawner hook that serves in-process; tests never fork a
-  server) and `TestWindowRestartsAGoneServer` (crash, restart within the grace, stop).
+- Tests:
+  - `TestDialStartsAServer` (a spawner hook that serves in-process; tests never fork a server)
+    and `TestWindowRestartsAGoneServer` (crash, restart within the grace, stop);
+  - `TestServerClosesOnlyWhenIdle` (with a window, with a busy owner, and a window held off
+    mid-check reaching the next server), `TestServerLeavesWhenIdle` (work, a window, something
+    at the last moment, idle time 0), `TestHostIdleCountsTheNetwork`, and `TestDrainGate`
+    (refuses from outside while a queue still runs out).
 - Real run (temp database and HOME, private tmux): a window with no server started one and
   attached; `kill -9` on it brought a new one within a second; a garbage database ended the
   window with the server's own error; two windows opened together shared one server; the
-  spawned server outlived its windows and was stopped by pid.
+  spawned server outlived its windows and was stopped by pid. With `DXH_SERVER_IDLE=4s` the
+  server stayed while its window was open and left about 4 s after it closed, removing both
+  sockets.
 
 ## 12. What this enables later
 

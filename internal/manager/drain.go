@@ -1,0 +1,84 @@
+package manager
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/dexianta/dxh/internal/core"
+)
+
+// The drain gate: an owner on its way out (a dxh server leaving when idle, or being stopped,
+// docs/server.md §8.2) first stops the manager from starting turns, so nothing starts between
+// "nothing is happening" and the exit.
+
+// ErrDraining refuses a new prompt or session while the owner is on its way out.
+var ErrDraining = errors.New("the dxh server is shutting down; try again in a moment")
+
+// BusyReason says what keeps the manager from being idle: a turn running or starting, a prompt
+// queued or waiting on the user's answer, or a harness's background work. "" means idle.
+func (m *Manager) BusyReason() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.busyReasonLocked()
+}
+
+// DrainIfIdle stops the manager from starting turns if it is idle, in one step, so nothing
+// starts in between. It returns "" when it did, and otherwise what is still going on.
+func (m *Manager) DrainIfIdle() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if why := m.busyReasonLocked(); why != "" {
+		return why
+	}
+	m.draining = true
+	return ""
+}
+
+// Undrain lets the manager start turns again.
+func (m *Manager) Undrain() {
+	m.mu.Lock()
+	m.draining = false
+	m.mu.Unlock()
+}
+
+// Draining reports whether the manager refuses new turns.
+func (m *Manager) Draining() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.draining
+}
+
+func (m *Manager) busyReasonLocked() string {
+	var busy []string
+	for _, mt := range m.tasks {
+		var why string
+		switch {
+		case mt.launching:
+			why = "starting"
+		case mt.pendingInput != nil:
+			why = "waiting on you"
+		case len(mt.queuedPrompts) > 0:
+			why = fmt.Sprintf("%d queued", len(mt.queuedPrompts))
+		case mt.liveAdapter != nil && (mt.task.State == core.StateRunning || mt.task.State == core.StateNeedsInput):
+			why = "working"
+		case mt.liveAdapter != nil && hasBackgroundWorkLocked(mt):
+			why = "background work"
+		default:
+			continue
+		}
+		label := strings.TrimSpace(mt.task.Name)
+		if label == "" {
+			label = mt.task.ID
+		}
+		busy = append(busy, label+" ("+why+")")
+	}
+	switch len(busy) {
+	case 0:
+		return ""
+	case 1:
+		return busy[0]
+	default:
+		return fmt.Sprintf("%s and %d more", busy[0], len(busy)-1)
+	}
+}

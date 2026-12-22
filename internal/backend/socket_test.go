@@ -600,3 +600,69 @@ func TestWindowRestartsAGoneServer(t *testing.T) {
 		t.Fatalf("a stopped server was started again: spawned %d times", spawns.Load())
 	}
 }
+
+// TestServerClosesOnlyWhenIdle: CloseIfIdle leaves a server with a window alone, and one whose
+// owner turns out busy; a window that comes while the server checks is held off and, the server
+// gone, starts the next one.
+func TestServerClosesOnlyWhenIdle(t *testing.T) {
+	b := sockStub{q: NewUpdateQueue(), stub: stub{setting: func(k string) string { return "v:" + k }}}
+	path := SocketPath(t)
+	srv, _ := serveAt(t, path, b)
+	never := func() bool { t.Fatal("idle asked with a window attached"); return false }
+
+	c, _, err := Dial(context.Background(), path, Hello{DxhVersion: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.CloseIfIdle(never) {
+		t.Fatal("closed with a window attached")
+	}
+	_ = c.Close()
+	waitFor(t, func() bool { return srv.Windows() == 0 })
+
+	if srv.CloseIfIdle(func() bool { return false }) {
+		t.Fatal("closed with the owner busy")
+	}
+	c, _, err = Dial(context.Background(), path, Hello{DxhVersion: "test"})
+	if err != nil {
+		t.Fatalf("a server that stayed doesn't take windows: %v", err)
+	}
+	_ = c.Close()
+	waitFor(t, func() bool { return srv.Windows() == 0 })
+
+	// A window arriving while the owner is asked is held off, then starts the next server.
+	var next atomic.Pointer[Server]
+	spawn := func() error {
+		if next.Load() == nil {
+			s, _ := serveAt(t, path, b)
+			next.Store(s)
+		}
+		return nil
+	}
+	dialed := make(chan error, 1)
+	closed := srv.CloseIfIdle(func() bool {
+		go func() {
+			c, _, err := DialSpawning(context.Background(), path, Hello{DxhVersion: "test"}, spawn)
+			if err == nil {
+				t.Cleanup(func() { _ = c.Close() })
+			}
+			dialed <- err
+		}()
+		time.Sleep(200 * time.Millisecond) // the window's first tries hit this server, held off
+		return true
+	})
+	if !closed {
+		t.Fatal("an idle server didn't close")
+	}
+	select {
+	case err := <-dialed:
+		if err != nil {
+			t.Fatalf("the window held off didn't get through: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the window held off never got through")
+	}
+	if next.Load() == nil || next.Load().Windows() != 1 {
+		t.Fatal("the window held off didn't reach the next server")
+	}
+}

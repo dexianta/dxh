@@ -50,6 +50,10 @@ const spawnEvery = time.Second
 // starting one itself.
 const restartGrace = 3 * time.Second
 
+// errServerBusy: a server answered but is on its way out (Server.CloseIfIdle, Shutdown). Dial
+// again in a moment: it will be gone, and the window starts the next one.
+var errServerBusy = errors.New("the dxh server is shutting down")
+
 // NobodyListening reports whether a dial failed because no server is listening on the socket.
 func NobodyListening(err error) bool {
 	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) || errors.Is(err, fs.ErrNotExist)
@@ -95,10 +99,13 @@ func DialSpawning(ctx context.Context, path string, hello Hello, spawn Spawner) 
 			break
 		}
 		var refused *RefusedError
-		if spawn == nil || errors.As(err, &refused) || !NobodyListening(err) {
+		if errors.As(err, &refused) || !(NobodyListening(err) || errors.Is(err, errServerBusy)) {
 			return nil, Welcome{}, err
 		}
-		if time.Since(spawned) >= spawnEvery {
+		if spawn == nil && !errors.Is(err, errServerBusy) {
+			return nil, Welcome{}, err
+		}
+		if spawn != nil && NobodyListening(err) && time.Since(spawned) >= spawnEvery {
 			if serr := spawn(); serr != nil {
 				return nil, Welcome{}, serr
 			}
@@ -170,8 +177,11 @@ func dialWS(ctx context.Context, path string) (*websocket.Conn, error) {
 			return d.DialContext(ctx, "unix", path)
 		},
 	}}
-	ws, _, err := websocket.Dial(ctx, "ws://dxh"+windowPath, &websocket.DialOptions{HTTPClient: hc})
+	ws, resp, err := websocket.Dial(ctx, "ws://dxh"+windowPath, &websocket.DialOptions{HTTPClient: hc})
 	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusServiceUnavailable {
+			return nil, errServerBusy
+		}
 		return nil, err
 	}
 	ws.SetReadLimit(maxFrame)

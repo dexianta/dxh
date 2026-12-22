@@ -291,6 +291,7 @@ type Manager struct {
 	interrupted        map[string]InterruptedWork
 	resumeAfterRestart bool // the coming shutdown is a /reload: record its interruptions for automatic pickup
 	uncleanExit        bool // the coming shutdown is unplanned (panic/kill): recorded as a crash
+	draining           bool // the owner is on its way out: no new turns (drain.go)
 
 	parentMu sync.RWMutex
 	parentOf map[string]string // task -> parent task, mirrored from m.tasks for notify
@@ -2652,6 +2653,10 @@ func (m *Manager) SendPromptNowWithAttachments(taskID, text string, attachments 
 		m.mu.Unlock()
 		return fmt.Errorf("task %q not found", taskID)
 	}
+	if m.draining {
+		m.mu.Unlock()
+		return ErrDraining
+	}
 	if mt.launching && mt.liveAdapter == nil {
 		// Adapter is mid-launch; prepend so this prompt runs immediately after startup turn.
 		mt.queuedPrompts = append([]queuedPrompt{{text: text, attachments: attsCopy}}, mt.queuedPrompts...)
@@ -3051,8 +3056,10 @@ func formatUserDisplayText(text string, attachments []core.Attachment) string {
 	return badge + "\n" + text
 }
 
+// sendPromptInternal sends a new prompt from outside the manager (a window, the phone, a peer,
+// the bridge): refused while draining, unlike a queued prompt being dispatched.
 func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Attachment, force bool) error {
-	return m.sendPromptCore(taskID, text, attachments, force, false)
+	return m.sendPrompt(taskID, text, attachments, force, false, nil, true)
 }
 
 // sendPromptCore sends (or queues) a prompt. shown marks a prompt that is already in the
@@ -3062,6 +3069,12 @@ func (m *Manager) sendPromptCore(taskID, text string, attachments []core.Attachm
 }
 
 func (m *Manager) sendPromptCoreWithDelivery(taskID, text string, attachments []core.Attachment, force, shown bool, delivery *agentDelivery) error {
+	return m.sendPrompt(taskID, text, attachments, force, shown, delivery, false)
+}
+
+// sendPrompt sends (or queues) a prompt. fresh marks a new prompt from outside, which the drain
+// gate refuses (drain.go); prompts already queued still go, so a drain finishes the queues.
+func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment, force, shown bool, delivery *agentDelivery, fresh bool) error {
 	text = strings.TrimSpace(text)
 	if text == "" && len(attachments) == 0 {
 		return nil
@@ -3073,6 +3086,10 @@ func (m *Manager) sendPromptCoreWithDelivery(taskID, text string, attachments []
 	if !ok {
 		m.mu.Unlock()
 		return fmt.Errorf("task %q not found", taskID)
+	}
+	if fresh && m.draining {
+		m.mu.Unlock()
+		return ErrDraining
 	}
 
 	if !force && mt.liveAdapter == nil && mt.nativeID != "" && isExternallyActive(mt.task.ActiveHarness, mt.nativeID) {

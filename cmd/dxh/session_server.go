@@ -42,9 +42,83 @@ func serverSocketPath(dbPath string) string {
 // session's identity and bridge (the server's harnesses get their own).
 var serverScrubbedEnv = []string{"TMUX", "TMUX_PANE", "DXH_TASK_ID", "DXH_SESSION_NAME", "DXH_TASK_TOKEN", "DXH_BRIDGE_SOCK"}
 
+// defaultServerIdle is how long a server with no window and nothing going on waits before it
+// exits (docs/server.md §8.2). Nothing is lost when it does: sessions revive by id.
+const defaultServerIdle = 10 * time.Minute
+
+// envServerIdle overrides defaultServerIdle with a duration ("30m"), or "0" to stay up for good
+// (always-on machines). `_server --idle` overrides both.
+const envServerIdle = "DXH_SERVER_IDLE"
+
+// idleOwner is what idleExit asks of the sessions' owner (host.Host).
+type idleOwner interface {
+	BusyReason() string
+	DrainIfIdle() string
+}
+
+// idleExit returns a channel closed once srv has had no window and owner nothing going on for
+// idleAfter. Before closing it, it closes srv with the owner drained, so no window attaches and
+// no turn starts on the way out. With idleAfter <= 0 it never closes.
+func idleExit(srv *backend.Server, owner idleOwner, idleAfter time.Duration, stop <-chan struct{}) <-chan struct{} {
+	done := make(chan struct{})
+	if idleAfter <= 0 {
+		return done
+	}
+	every := min(max(idleAfter/10, 10*time.Millisecond), 30*time.Second)
+	go func() {
+		quietSince := time.Now()
+		tick := time.NewTicker(every)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+			}
+			if srv.Windows() > 0 || owner.BusyReason() != "" {
+				quietSince = time.Now()
+				continue
+			}
+			if time.Since(quietSince) < idleAfter {
+				continue
+			}
+			if srv.CloseIfIdle(func() bool { return owner.DrainIfIdle() == "" }) {
+				close(done)
+				return
+			}
+			quietSince = time.Now() // something came up at the last moment
+		}
+	}()
+	return done
+}
+
+// serverIdleFrom reads envServerIdle, falling back to defaultServerIdle.
+func serverIdleFrom(env string) (time.Duration, error) {
+	if strings.TrimSpace(env) == "" {
+		return defaultServerIdle, nil
+	}
+	return parseIdle(env)
+}
+
+func parseIdle(v string) (time.Duration, error) {
+	v = strings.TrimSpace(v)
+	if v == "0" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("bad idle time %q (a duration like 30m, or 0 to stay up)", v)
+	}
+	return d, nil
+}
+
 func runSessionServer(args []string, stderr io.Writer) error {
 	dbFlag := ""
 	spawned := false
+	idleAfter, err := serverIdleFrom(os.Getenv(envServerIdle))
+	if err != nil {
+		return fmt.Errorf("%s: %w", envServerIdle, err)
+	}
 	var ready *os.File // told once the server serves (server_spawn.go)
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
@@ -71,8 +145,20 @@ func runSessionServer(args []string, stderr io.Writer) error {
 			dbFlag = args[i]
 		case strings.HasPrefix(arg, "--db="):
 			dbFlag = strings.TrimPrefix(arg, "--db=")
+		case arg == "--idle" || strings.HasPrefix(arg, "--idle="):
+			v, ok := strings.CutPrefix(arg, "--idle=")
+			if !ok {
+				if i+1 >= len(args) {
+					return fmt.Errorf("flag --idle requires a duration")
+				}
+				i++
+				v = args[i]
+			}
+			if idleAfter, err = parseIdle(v); err != nil {
+				return fmt.Errorf("flag --idle: %w", err)
+			}
 		default:
-			return fmt.Errorf("unknown argument %q (usage: dxh _server [--db path])", arg)
+			return fmt.Errorf("unknown argument %q (usage: dxh _server [--db path] [--idle 10m])", arg)
 		}
 	}
 	dbPath, isolated, err := resolveDBPath(dbFlag)
@@ -137,16 +223,25 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	if spawned {
 		how = ", started by a window"
 	}
+	if idleAfter > 0 {
+		how += fmt.Sprintf(", leaving after %v idle", idleAfter)
+	}
 	logger.Printf("serving %s on %s (pid %d, dxh %s%s)", shortHomeDir(dbPath), shortHomeDir(sock), os.Getpid(), core.Version, how)
 	if ready != nil {
 		_, _ = ready.Write([]byte{1})
 		_ = ready.Close()
 	}
 
+	stopIdle := make(chan struct{})
+	defer close(stopIdle)
+	idle := idleExit(srv, h, idleAfter, stopIdle)
+
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
 	select {
+	case <-idle:
+		logger.Printf("no window and nothing going on for %v: stopping", idleAfter)
 	case sig := <-sigs:
 		logger.Printf("%v: stopping", sig)
 		// Like a TUI killed mid-turn: what this stops is picked back up on the next start.
@@ -154,6 +249,15 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	case err := <-served:
 		if err != nil {
 			logger.Printf("serving stopped: %v", err)
+			break
+		}
+		// Serving ends cleanly only once the server is closed, which only leaving when idle
+		// does before here; it closes idle just after.
+		select {
+		case <-idle:
+			logger.Printf("no window and nothing going on for %v: stopping", idleAfter)
+		case <-time.After(time.Second):
+			logger.Print("serving stopped")
 		}
 	}
 	_ = srv.Close()

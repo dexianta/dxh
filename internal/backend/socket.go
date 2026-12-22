@@ -207,10 +207,11 @@ type Server struct {
 	serverID string
 	http     *http.Server
 
-	mu      sync.Mutex
-	closed  bool
-	windows map[*websocket.Conn]struct{}
-	wg      sync.WaitGroup
+	mu         sync.Mutex
+	closed     bool
+	connecting int // windows between their request and their place in windows
+	windows    map[*websocket.Conn]struct{}
+	wg         sync.WaitGroup
 }
 
 // NewServer returns a server that opens a Backend per window with opts.Open.
@@ -233,11 +234,33 @@ func (s *Server) Serve(ln net.Listener) error {
 	return err
 }
 
-// Windows is how many windows are connected.
+// Windows is how many windows are connected or connecting.
 func (s *Server) Windows() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.windows)
+	return len(s.windows) + s.connecting
+}
+
+// CloseIfIdle closes the server, as Close does, if no window is connected or connecting and
+// idle still reports true once new windows are held off; otherwise it changes nothing. A window
+// held off meanwhile is told to try again (errServerBusy), and by then finds nobody listening
+// and starts the next server. It reports whether it closed.
+func (s *Server) CloseIfIdle(idle func() bool) bool {
+	s.mu.Lock()
+	if s.closed || s.connecting > 0 || len(s.windows) > 0 {
+		s.mu.Unlock()
+		return false
+	}
+	s.closed = true
+	s.mu.Unlock()
+	if !idle() {
+		s.mu.Lock()
+		s.closed = false
+		s.mu.Unlock()
+		return false
+	}
+	_ = s.Close()
+	return true
 }
 
 // Close stops accepting, disconnects every window and waits until each has been released.
@@ -298,8 +321,17 @@ func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.wg.Add(1)
+	s.connecting++
 	s.mu.Unlock()
 	defer s.wg.Done()
+	connected := false
+	defer func() {
+		if !connected {
+			s.mu.Lock()
+			s.connecting--
+			s.mu.Unlock()
+		}
+	}()
 
 	id, ok := allowedPeer(r.Context())
 	if !ok {
@@ -318,6 +350,8 @@ func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 	if !closed {
 		s.windows[ws] = struct{}{}
 	}
+	s.connecting--
+	connected = true
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()

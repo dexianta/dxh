@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/dexianta/dxh/internal/core"
@@ -39,6 +40,7 @@ type Server struct {
 	mgr      *manager.Manager
 	ln       net.Listener
 	srv      *http.Server
+	inFlight atomic.Int64 // requests being served
 }
 
 // ErrBridgeInUse is returned by Start when another live dxh already serves the socket path.
@@ -85,9 +87,23 @@ func Start(mgr *manager.Manager, sockPath string) (*Server, error) {
 	}
 
 	s := &Server{sockPath: sockPath, sockInfo: info, mgr: mgr, ln: ln}
-	s.srv = &http.Server{Handler: NewHandler(mgr), ConnContext: withPeerPID}
+	handler := NewHandler(mgr)
+	s.srv = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.inFlight.Add(1)
+		defer s.inFlight.Add(-1)
+		handler.ServeHTTP(w, r)
+	}), ConnContext: withPeerPID}
 	go func() { _ = s.srv.Serve(ln) }()
 	return s, nil
+}
+
+// InFlight is how many requests the bridge is serving: a `dxh send --wait` waiting on its
+// reply, say. A server leaving when idle waits for them (docs/server.md §8.2).
+func (s *Server) InFlight() int {
+	if s == nil {
+		return 0
+	}
+	return int(s.inFlight.Load())
 }
 
 // SocketPath returns the path this server listens on.

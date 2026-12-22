@@ -69,6 +69,10 @@ func (m *Manager) SpawnSession(req SpawnRequest) (core.Task, error) {
 	name := strings.TrimSpace(req.Name)
 	var permMode core.PermissionMode
 	m.mu.RLock()
+	if m.draining {
+		m.mu.RUnlock()
+		return core.Task{}, ErrDraining
+	}
 	if req.ParentTaskID != "" {
 		parent, ok := m.tasks[req.ParentTaskID]
 		if !ok {

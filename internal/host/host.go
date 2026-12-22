@@ -9,6 +9,7 @@ package host
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,6 +103,44 @@ func (h *Host) ResumePausedWork(report func(resumed, waiting int, err error)) {
 // StartNetwork brings back the peer listener and the phone link as they were when this
 // database's owner last stopped. It reports whether the phone link came back.
 func (h *Host) StartNetwork() bool { return h.local.Autostart(h.scoped) }
+
+// BusyReason says what keeps this owner from leaving when idle (docs/server.md §8.2): a
+// session's work (Manager.BusyReason), the phone link or the peer listener being on, a pickup of
+// paused work, or a bridge call being served. "" means idle. Windows are the server's to count.
+func (h *Host) BusyReason() string {
+	if why := h.Mgr.BusyReason(); why != "" {
+		return why
+	}
+	return h.outsideBusy()
+}
+
+// DrainIfIdle stops the manager from starting turns if this owner is idle, so it can exit with
+// nothing starting meanwhile. It returns "" when it did; otherwise it leaves the manager as it
+// was and says what is going on.
+func (h *Host) DrainIfIdle() string {
+	if why := h.outsideBusy(); why != "" {
+		return why
+	}
+	if why := h.Mgr.DrainIfIdle(); why != "" {
+		return why
+	}
+	// Again, now that no turn can start: a bridge call or a pickup may have begun meanwhile.
+	if why := h.outsideBusy(); why != "" {
+		h.Mgr.Undrain()
+		return why
+	}
+	return ""
+}
+
+func (h *Host) outsideBusy() string {
+	if why := h.local.busyReason(); why != "" {
+		return why
+	}
+	if n := h.bridge.InFlight(); n > 0 {
+		return fmt.Sprintf("%d dxh command(s) in progress", n)
+	}
+	return ""
+}
 
 // StopSessions closes the bridge and the manager's harness connections, once. The database stays
 // open, so a /reload can still flush through it.

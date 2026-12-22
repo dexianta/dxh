@@ -53,6 +53,28 @@ func Wrap(mgr *manager.Manager, opts WrapOptions) *Local {
 // this database's owner last stopped. It reports whether the phone link came back.
 func (l *Local) Autostart(scoped bool) bool { return l.network.autostart(scoped) }
 
+// busyReason says what, besides the sessions' own work, keeps this owner from leaving when idle:
+// the phone link or the peer listener being on (a phone or peer can only reach a running
+// server), or a pickup of paused work.
+func (l *Local) busyReason() string {
+	if l.resumeActive.Load() {
+		return "picking up paused work"
+	}
+	l.network.mu.Lock()
+	phone := l.network.agent != nil
+	l.network.mu.Unlock()
+	if phone {
+		return "the phone link is on"
+	}
+	l.network.peerMu.Lock()
+	listening := l.network.peerServer != nil
+	l.network.peerMu.Unlock()
+	if listening {
+		return "the peer listener is on"
+	}
+	return ""
+}
+
 // StopNetwork stops the phone link (keeping the link, so phones reattach on the next start), the
 // peer listener, any peer views and any pickup of paused work. The manager keeps running.
 func (l *Local) StopNetwork() {
