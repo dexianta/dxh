@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -178,5 +179,43 @@ func TestAnUpgradeIntoAnOlderDxhStops(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the window didn't end: it was told to start the older dxh")
+	}
+}
+
+// TestAReloadIntoAnOlderDxhWaitsForTheServer: a window reloading into a dxh from before 0.3.0
+// (after /update to an older version) asks its server to stop once idle and waits until it has
+// and its lock is free, as that dxh opens the database itself; with no server it doesn't wait.
+func TestAReloadIntoAnOlderDxhWaitsForTheServer(t *testing.T) {
+	oldVersion := serverBinaryVersion
+	serverBinaryVersion = func(string) (string, error) { return "0.2.100", nil }
+	t.Cleanup(func() { serverBinaryVersion = oldVersion })
+
+	_, db, ret := runTestServer(t)
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- waitForServerToLeave(db, "/old/dxh", &out) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still waiting for an idle server asked to stop")
+	}
+	select {
+	case <-ret:
+	default:
+		t.Fatal("went on before the server returned")
+	}
+	if !lockFree(db + ".lock") {
+		t.Fatal("went on with the server's lock held")
+	}
+	if !strings.Contains(out.String(), "waits for the dxh server") {
+		t.Fatalf("said %q", out.String())
+	}
+
+	out.Reset()
+	if err := waitForServerToLeave(db, "/old/dxh", &out); err != nil || out.Len() != 0 {
+		t.Fatalf("with no server: %v, said %q", err, out.String())
 	}
 }

@@ -450,6 +450,19 @@ func runTUI(args []string) error {
 		reloadOut.RestoreMainScreen()
 		return runErr
 	}
+	// A reload the window asked for goes ahead even if the server went meanwhile: after
+	// /update to a dxh from before 0.3.0, the server stops so that one can open the database.
+	if fm, ok := finalModel.(*tui.Model); ok {
+		if req := fm.ReloadRequest(); req != nil {
+			// syscall.Exec replaces the current process and skips deferred calls; flush & close everything first.
+			cleanup()
+			if err := execReload(req, reloadOut.KeptAltScreen(), opts.dbPath); err != nil {
+				reloadOut.RestoreMainScreen()
+				return err
+			}
+			return nil
+		}
+	}
 	select {
 	case <-wb.lost:
 		reloadOut.RestoreMainScreen()
@@ -461,18 +474,6 @@ func runTUI(args []string) error {
 		}
 		return err
 	default:
-	}
-
-	if fm, ok := finalModel.(*tui.Model); ok {
-		if req := fm.ReloadRequest(); req != nil {
-			// syscall.Exec replaces the current process and skips deferred calls; flush & close everything first.
-			cleanup()
-			if err := execReload(req, reloadOut.KeptAltScreen()); err != nil {
-				reloadOut.RestoreMainScreen()
-				return err
-			}
-			return nil
-		}
 	}
 	reloadOut.RestoreMainScreen()
 	return nil

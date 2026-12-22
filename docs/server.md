@@ -339,7 +339,10 @@ asking.
 the server's own path, so they ask it to restart (`restart`, when idle) instead: it runs that
 binary again at its first idle moment, refusing nothing meanwhile. If the binary on disk is now
 a dxh that doesn't run a server (a rollback past 0.3.0), it stops instead, and its windows
-close with the stopped message; the old dxh then opens the database itself.
+close with the stopped message; the old dxh then opens the database itself. A window that
+installed the older dxh itself (`/update 0.2.x`) or reloads into one asks its server the same,
+says it waits, and execs the old dxh once the server has gone and its lock is free (Ctrl-C
+leaves it): started at once, the old dxh would find the lock held and exit.
 
 A binary replaced at the same version (a local build, `go install`) looks no newer, so nothing
 asks the server to move: run `dxh server restart` to switch to it.

@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -336,7 +337,7 @@ func envWithReloadAlt(base []string, taskID, note string, keepAltScreen bool) []
 	return out
 }
 
-func execReload(req *tui.ReloadRequest, keepAltScreen bool) error {
+func execReload(req *tui.ReloadRequest, keepAltScreen bool, dbFlag string) error {
 	exePath := strings.TrimSpace(req.ExecutablePath)
 	if exePath == "" {
 		var err error
@@ -345,12 +346,53 @@ func execReload(req *tui.ReloadRequest, keepAltScreen bool) error {
 			return err
 		}
 	}
+	if err := waitForServerToLeave(dbFlag, exePath, os.Stderr); err != nil {
+		return err
+	}
 	argv := os.Args
 	if len(argv) == 0 {
 		argv = []string{exePath}
 	}
 	env := envWithReloadAlt(os.Environ(), req.TaskID, req.Note, keepAltScreen)
 	return syscall.Exec(exePath, argv, env)
+}
+
+// waitForServerToLeave readies a reload into the dxh at exe. One from before 0.3.0 opens the
+// database in the window's own process and gives up at once while a server holds it (after
+// /update to an older version, say): ask the window's server to stop once its work is done (an
+// install told only the default one), and wait until it has and its lock is free.
+func waitForServerToLeave(dbFlag, exe string, out io.Writer) error {
+	v, err := serverBinaryVersion(exe)
+	if err != nil || canServe(v) {
+		return nil
+	}
+	dbPath, _, err := resolveDBPath(dbFlag)
+	if err != nil {
+		return nil
+	}
+	sock := serverSocketPath(dbPath)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ask := func(req backend.ControlRequest) error {
+		qctx, cancel := context.WithTimeout(ctx, statusTimeout)
+		defer cancel()
+		_, err := backend.Control(qctx, sock, req, nil)
+		return err
+	}
+	if err := ask(backend.ControlRequest{Command: backend.ControlRestart, WhenIdle: true}); backend.NobodyListening(err) {
+		return nil
+	}
+	fmt.Fprintf(out, "dxh: dxh %s opens the database itself, so it waits for the dxh server to finish its work and stop… (Ctrl-C leaves it running)\n", v)
+	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("left before the dxh server stopped; run dxh once it has (`dxh server status` shows what it waits for)")
+		case <-time.After(200 * time.Millisecond):
+		}
+		if backend.NobodyListening(ask(backend.ControlRequest{Command: backend.ControlStatus})) && lockFree(dbPath+".lock") {
+			return nil
+		}
+	}
 }
 
 func executeUpdateResult(ctx context.Context, cfg updateConfig) (updateResult, error) {
