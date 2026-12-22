@@ -80,6 +80,10 @@ func (m *Manager) busyReasonLocked() string {
 		switch {
 		case mt.launching:
 			why = "starting"
+		case mt.dispatchingQueued:
+			// A queued prompt taken off the queue and not yet sent: the task still looks idle
+			// and its queue empty, but leaving now would lose the prompt.
+			why = "sending a queued prompt"
 		case mt.pendingInput != nil:
 			why = "waiting on you"
 		case len(mt.queuedPrompts) > 0:

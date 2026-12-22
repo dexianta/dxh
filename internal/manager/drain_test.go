@@ -132,3 +132,21 @@ func TestDrainRunsOutAQueueSentByHand(t *testing.T) {
 		return ok && n == 2 && len(s.QueuedPrompts) == 0 && s.Task.State == core.StateIdle
 	})
 }
+
+// TestAQueuedPromptOnItsWayIsWork: the watchdog takes a stranded queued prompt off the queue and
+// sends it from a goroutine. Until that send starts, the task still looks idle with an empty
+// queue; a server leaving in that gap would lose the prompt, so it counts as work.
+func TestAQueuedPromptOnItsWayIsWork(t *testing.T) {
+	mgr := newTestMgr(t)
+	task, _ := mgr.CreateTask("queued-on-its-way", core.HarnessAgy, t.TempDir())
+	mgr.mu.Lock()
+	mt := mgr.tasks[task.ID]
+	mt.dispatchingQueued = true // as the watchdog leaves it right after popQueued
+	mgr.mu.Unlock()
+	if why := mgr.BusyReason(); !strings.Contains(why, "queued-on-its-way") {
+		t.Fatalf("BusyReason with a queued prompt on its way = %q", why)
+	}
+	if why := mgr.DrainIfIdle(); why == "" || mgr.Draining() != "" {
+		t.Fatalf("drained with a queued prompt on its way (%q)", why)
+	}
+}
