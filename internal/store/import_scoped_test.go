@@ -103,15 +103,32 @@ func TestImportScopedMergesIntoTheMainDatabase(t *testing.T) {
 	if _, err := sc.db.Exec(`INSERT INTO session_drafts (task_id, text, updated_at) VALUES ('t_child', 'half a thought', ?)`, t0.UnixNano()); err != nil {
 		t.Fatal(err)
 	}
+	// Work the `dxh .` window paused at a /reload, and lost when it was killed.
+	for k, v := range map[string]string{
+		"interrupted_work": `{"t_sc1":{"reason":"reload","turn":true,"auto_resume":true},"t_child":{"reason":"reload","turn":true,"auto_resume":true},"t_empty":{"reason":"quit"}}`,
+		"inflight_work":    `{"t_sc1":{"reason":"crash-scoped"},"t_child":{"reason":"crash","turn":true}}`,
+	} {
+		if err := sc.SetSetting(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for k, v := range map[string]string{
+		"interrupted_work": `{"t_other":{"reason":"quit"}}`,
+		"inflight_work":    `{"t_main1":{"reason":"crash-main"}}`,
+	} {
+		if err := main.SetSetting(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
 	sc.Close()
 	openCopy(t, scPath)
 
 	before := count(t, main, `SELECT count(*) FROM tasks`)
-	got, err := main.ImportScoped(scPath, "proj-0f94aaf1", t0.Add(24*time.Hour))
+	got, err := main.ImportScoped(scPath, "proj-0f94aaf1", "files-1", t0.Add(24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (ScopedImport{Merged: 1, Added: 2, Skipped: 1, Meta: 3, Notes: 4}); got != want {
+	if want := (ScopedImport{Merged: 1, Added: 2, Skipped: 1, Meta: 3, Notes: 4, Paused: 3}); got != want {
 		t.Fatalf("import did %+v, want %+v", got, want)
 	}
 	if n := count(t, main, `SELECT count(*) FROM tasks`); n != before+2 {
@@ -157,8 +174,19 @@ func TestImportScopedMergesIntoTheMainDatabase(t *testing.T) {
 	if src := str(t, main, `SELECT source_task_id FROM parked_items WHERE content = 'half a thought'`); src != "t_child" {
 		t.Fatalf("the saved draft points at %q", src)
 	}
-	if ok, err := main.ScopedImported("proj-0f94aaf1"); err != nil || !ok {
+	if ok, err := main.ScopedImported("proj-0f94aaf1", "files-1"); err != nil || !ok {
 		t.Fatalf("not marked as brought over (%v)", err)
+	}
+	if ok, _ := main.ScopedImported("proj-0f94aaf1", "files-2"); ok {
+		t.Fatal("marked as brought over though its files changed since")
+	}
+	if j := str(t, main, `SELECT value FROM app_settings WHERE key = 'interrupted_work'`); !strings.Contains(j, `"t_other"`) ||
+		!strings.Contains(j, `"t_main1":{"reason":"reload"`) || !strings.Contains(j, `"t_child"`) || strings.Contains(j, "t_empty") || strings.Contains(j, "t_sc1") {
+		t.Fatalf("paused work after: %s", j)
+	}
+	if j := str(t, main, `SELECT value FROM app_settings WHERE key = 'inflight_work'`); !strings.Contains(j, "crash-main") ||
+		strings.Contains(j, "crash-scoped") || !strings.Contains(j, `"t_child"`) {
+		t.Fatalf("lost work after: %s", j)
 	}
 
 	snapshot := func() string {
@@ -168,19 +196,31 @@ func TestImportScopedMergesIntoTheMainDatabase(t *testing.T) {
 			`SELECT group_concat(id || '|' || task_id || '|' || native_session_id, ';') FROM (SELECT * FROM runs ORDER BY id)`,
 			`SELECT group_concat(session_key || '|' || last_seen_at || '|' || pinned, ';') FROM (SELECT * FROM session_meta ORDER BY session_key)`,
 			`SELECT group_concat(id || '|' || source_task_id, ';') FROM (SELECT * FROM parked_items ORDER BY id)`,
+			`SELECT group_concat(key || '|' || value, ';') FROM (SELECT * FROM app_settings WHERE key LIKE '%_work' ORDER BY key)`,
 		} {
 			b.WriteString(str(t, main, q) + "\n")
 		}
 		return b.String()
 	}
 	was := snapshot()
-	if again, err := main.ImportScoped(scPath, "proj-0f94aaf1", t0.Add(48*time.Hour)); err != nil || again != (ScopedImport{}) {
+	if again, err := main.ImportScoped(scPath, "proj-0f94aaf1", "files-1", t0.Add(48*time.Hour)); err != nil || again != (ScopedImport{}) {
 		t.Fatalf("a second import did %+v (%v), want nothing", again, err)
+	}
+	// Files changed since (an older dxh wrote to it), or the mark gone: it runs again, and
+	// changes nothing that came over already.
+	if _, err := main.ImportScoped(scPath, "proj-0f94aaf1", "files-2", t0.Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if now := snapshot(); now != was {
+		t.Fatalf("importing again after its files changed changed the database:\nbefore %s\nafter  %s", was, now)
+	}
+	if ok, _ := main.ScopedImported("proj-0f94aaf1", "files-2"); !ok {
+		t.Fatal("the mark doesn't record the files it came over as")
 	}
 	if _, err := main.db.Exec(`DELETE FROM app_settings WHERE key = ?`, scopedImportKey+"proj-0f94aaf1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := main.ImportScoped(scPath, "proj-0f94aaf1", t0.Add(48*time.Hour)); err != nil {
+	if _, err := main.ImportScoped(scPath, "proj-0f94aaf1", "files-2", t0.Add(48*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if now := snapshot(); now != was {
@@ -219,7 +259,7 @@ func TestImportScopedFromAnOldSchema(t *testing.T) {
 	}
 	db.Close()
 	openCopy(t, old)
-	got, err := main.ImportScoped(old, "old-1234abcd", time.Now())
+	got, err := main.ImportScoped(old, "old-1234abcd", "files", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -411,13 +411,16 @@ defaulting there. It stops having its own database (`~/.dxh/scoped/<slug>-<hash8
 What exists is decided by the file system, so migration is small. The server brings each
 scoped DB into the main one once (`cmd/dxh/scoped_import.go`, `store.ImportScoped`):
 
-1. **When:** at every start, before the manager reads the main DB (it reads it only then).
-   Scoped DBs already marked as imported are skipped.
+1. **When:** at every start, before the manager reads the main DB (it reads it only then), and
+   only by a server whose lock on the main DB the kernel confirmed. A scoped DB marked as
+   imported is skipped unless its files changed since (an older dxh, after a rollback, wrote to
+   it); then it comes over again, which changes nothing already brought over.
 2. **Still open:** each scoped DB's lock is held for its whole import. One an older dxh still
    has open is left byte for byte as it is, and the log names that window's pid. When a window
    later attaches and finds it free, the server restarts once idle and brings it over then.
 3. **Safely:** the main DB is first backed up to `<db dir>/backups/` (only when there is
-   something to import; if the backup fails, nothing is imported). The scoped DB is read
+   something to import; if the backup fails, nothing is imported, and if nothing came over the
+   backup is removed, so a scoped DB that keeps failing doesn't add one per start). The scoped DB is read
    through a read-only connection into a copy with `VACUUM INTO`, so what only its
    write-ahead log holds comes too. The copy is opened once to bring its schema up to date (an
    older dxh may have written it), merged in one transaction together with the mark, then
@@ -434,7 +437,10 @@ scoped DB into the main one once (`cmd/dxh/scoped_import.go`, `store.ImportScope
    - Seen and pinned marks merge by session key: the later seen time, and either pin.
    - Notes and parked discussions come over, pointing at the sessions here (saved drafts were
      notes already).
-   - **Not:** settings, the phone link, peers, interrupted or in-flight work, usage.
+   - Work the scoped window paused (a `/reload`, a quit) or lost (a crash) joins the main DB's
+     journals under the sessions' ids here, so the server picks it back up as its own. What the
+     main DB already has for a session wins.
+   - **Not:** other settings, the phone link, peers, usage.
 5. The old scoped DB files are **left in place**. Nothing is deleted.
 
 ## 10. Effects on existing pieces
@@ -833,10 +839,13 @@ message, three times over.
   `TestHarnessFoundAlongTheWindowsPath` and `TestAWindowsEnvLosesItsPaneAndSession`. Ignoring
   the session's env, dropping it from forks, or not inheriting it each fail the first.
 - **Older `dxh .` databases come over** (§9). Tests: `TestImportScopedMergesIntoTheMainDatabase`
-  (merged, added, skipped, marks, notes, a draft; idempotent even with the mark removed),
+  (merged, added, skipped, marks, notes, a draft, paused work; idempotent after a change or
+  with the mark removed),
   `TestImportScopedFromAnOldSchema`, `TestScopedDBsComeOverAtStart` (rows only in the
   write-ahead log; reading with `immutable=1` fails it), `TestAScopedDBStillOpenWaits` (byte
-  for byte, the holder's pid, then free once) and `TestScopedImportWaitsWhenTheBackupFails`.
+  for byte, the holder's pid, then free once), `TestScopedImportWaitsWhenTheBackupFails`,
+  `TestABrokenScopedDBLeavesNoBackups`, `TestScopedImportNeedsAConfirmedOwner` and
+  `TestAScopedDBWrittenAgainComesOverAgain`.
   Not matching by task id, letting the scoped seen time win, or not mapping parents each fail
   the first.
 - Real runs (temp HOME, private tmux):

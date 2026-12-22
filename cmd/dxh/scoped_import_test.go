@@ -116,7 +116,7 @@ func TestScopedDBsComeOverAtStart(t *testing.T) {
 	data := []string{"dxh.db", "dxh.db-wal"}
 	before := fileSums(t, scDir, data...)
 	var logs []string
-	busy := importScopedDBs(dbPath, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) })
+	busy := importScopedDBs(dbPath, true, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) })
 	if len(busy) != 0 {
 		t.Fatalf("waiting for %v", busy)
 	}
@@ -136,7 +136,7 @@ func TestScopedDBsComeOverAtStart(t *testing.T) {
 	}
 	// The next start leaves it alone, and makes no second backup.
 	logs = nil
-	importScopedDBs(dbPath, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) })
+	importScopedDBs(dbPath, true, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) })
 	if len(logs) != 0 {
 		t.Fatalf("a second start did something: %q", logs)
 	}
@@ -154,7 +154,7 @@ func TestAScopedDBStillOpenWaits(t *testing.T) {
 	scDir := filepath.Dir(scDB)
 	before := fileSums(t, scDir)
 	var logs []string
-	busy := importScopedDBs(dbPath, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) })
+	busy := importScopedDBs(dbPath, true, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) })
 	if len(busy) != 1 || busy[0].pid != os.Getpid() || busy[0].name != "tllm-0f94aaf1" {
 		t.Fatalf("waiting for %+v, want the fixture's database held by pid %d", busy, os.Getpid())
 	}
@@ -181,7 +181,7 @@ func TestAScopedDBStillOpenWaits(t *testing.T) {
 	if _, free := w.check(); free {
 		t.Fatal("asked to restart twice")
 	}
-	if busy := importScopedDBs(dbPath, func(string, ...any) {}); len(busy) != 0 {
+	if busy := importScopedDBs(dbPath, true, func(string, ...any) {}); len(busy) != 0 {
 		t.Fatalf("still waiting after it quit: %v", busy)
 	}
 	if tasks := mainTasks(t, dbPath); tasks["t_only"] == "" {
@@ -196,11 +196,73 @@ func TestScopedImportWaitsWhenTheBackupFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs []string
-	importScopedDBs(dbPath, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) })
+	importScopedDBs(dbPath, true, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) })
 	if tasks := mainTasks(t, dbPath); len(tasks) != 1 {
 		t.Fatalf("imported without a backup: %v", tasks)
 	}
 	if len(logs) != 1 || !strings.Contains(logs[0], "next start") {
 		t.Fatalf("logged %q", logs)
+	}
+}
+
+// TestABrokenScopedDBLeavesNoBackups: a scoped database that can't come over is tried at each
+// start, and each start's backup of the main database goes again when nothing came over.
+func TestABrokenScopedDBLeavesNoBackups(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "dxh.db")
+	broken := filepath.Join(dir, "scoped", "junk-00000000", "dxh.db")
+	if err := os.MkdirAll(filepath.Dir(broken), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(broken, []byte(strings.Repeat("not a database ", 512)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for start := 1; start <= 2; start++ {
+		var logs []string
+		importScopedDBs(dbPath, true, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) })
+		if len(logs) != 1 || !strings.Contains(logs[0], "junk-00000000") || !strings.Contains(logs[0], "next start") {
+			t.Fatalf("start %d logged %q", start, logs)
+		}
+		if b, _ := filepath.Glob(filepath.Join(dir, "backups", "*")); len(b) != 0 {
+			t.Fatalf("start %d left %v", start, b)
+		}
+	}
+}
+
+// TestScopedImportNeedsAConfirmedOwner: a server that couldn't confirm it holds the main
+// database's lock leaves the scoped databases alone.
+func TestScopedImportNeedsAConfirmedOwner(t *testing.T) {
+	dbPath, _ := scopedFixture(t)
+	var logs []string
+	importScopedDBs(dbPath, false, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) })
+	if tasks := mainTasks(t, dbPath); len(tasks) != 1 || len(logs) != 1 {
+		t.Fatalf("sessions %v, logged %q", tasks, logs)
+	}
+}
+
+// TestAScopedDBWrittenAgainComesOverAgain: an older dxh (a rollback) that writes to a scoped
+// database after it came over has what it added brought over at the next start.
+func TestAScopedDBWrittenAgainComesOverAgain(t *testing.T) {
+	dbPath, scDB := scopedFixture(t)
+	importScopedDBs(dbPath, true, func(string, ...any) {})
+	time.Sleep(10 * time.Millisecond) // a later modification time on coarse file systems
+	db, err := sql.Open("sqlite", scDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO tasks (id, name, cwd, active_harness, active_run_id, created_at, updated_at) VALUES ('t_later', 'written after', '/w/tllm', 'codex', 'r_later', 5, 6)`,
+		`INSERT INTO runs (id, task_id, harness, native_session_id, cwd, created_at, updated_at) VALUES ('r_later', 't_later', 'codex', 'N-later', '/w/tllm', 5, 6)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	var logs []string
+	importScopedDBs(dbPath, true, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) })
+	tasks := mainTasks(t, dbPath)
+	if tasks["t_later"] != "written after" || len(tasks) != 3 {
+		t.Fatalf("sessions after it was written again: %v (logged %q)", tasks, logs)
 	}
 }

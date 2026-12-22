@@ -184,7 +184,7 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	defer releaseLock()
 
 	// Older `dxh .` windows' databases come over before the manager reads the main one.
-	waiting := &scopedWaiting{busy: importScopedDBs(dbPath, logger.Printf)}
+	waiting := &scopedWaiting{busy: importScopedDBs(dbPath, confirmed, logger.Printf)}
 
 	// A peer's update replaces the binary on disk: run it once the work in flight is done.
 	var control *serverControl

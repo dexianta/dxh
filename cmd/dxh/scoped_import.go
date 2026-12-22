@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,11 +25,12 @@ type scopedBusy struct {
 	db   string
 }
 
-// importScopedDBs brings every scoped database next to dbPath that hasn't come over yet into
-// it. The caller owns dbPath (holds its lock) and hasn't opened it yet. A scoped database still
-// open in an older dxh is left exactly as it is and returned, to come over at a later start.
-// Nothing here stops the server: a failure is logged and that database waits for the next try.
-func importScopedDBs(dbPath string, logf func(string, ...any)) []scopedBusy {
+// importScopedDBs brings every scoped database next to dbPath that hasn't come over yet (or
+// changed since) into it. The caller holds dbPath's lock (owns says the kernel confirmed it)
+// and hasn't opened it yet. A scoped database still open in an older dxh is left exactly as it
+// is and returned, to come over at a later start. Nothing here stops the server: a failure is
+// logged and that database waits for the next start.
+func importScopedDBs(dbPath string, owns bool, logf func(string, ...any)) []scopedBusy {
 	root := filepath.Join(filepath.Dir(dbPath), "scoped")
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -43,6 +45,10 @@ func importScopedDBs(dbPath string, logf func(string, ...any)) []scopedBusy {
 	if len(names) == 0 {
 		return nil
 	}
+	if !owns {
+		logf("couldn't confirm this server owns %s; leaving `dxh .` databases for the next start", shortHomeDir(dbPath))
+		return nil
+	}
 	sort.Strings(names)
 	st, err := store.Open(dbPath)
 	if err != nil {
@@ -51,16 +57,23 @@ func importScopedDBs(dbPath string, logf func(string, ...any)) []scopedBusy {
 	}
 	defer st.Close()
 	work := filepath.Join(filepath.Dir(dbPath), "backups")
-	backedUp := false
+	backup := ""
+	imported := 0
+	defer func() {
+		// A backup for nothing would be taken again at every start while a database fails.
+		if backup != "" && imported == 0 {
+			removeDBFiles(backup)
+		}
+	}()
 	var busy []scopedBusy
 	for _, name := range names {
-		if done, err := st.ScopedImported(name); err != nil || done {
+		scDB := filepath.Join(root, name, "dxh.db")
+		if done, err := st.ScopedImported(name, scopedSig(scDB)); err != nil || done {
 			if err != nil {
 				logf("bringing over %s: %v", name, err)
 			}
 			continue
 		}
-		scDB := filepath.Join(root, name, "dxh.db")
 		release, sole, confirmed, owner := acquireServerLock(scDB)
 		if !sole {
 			busy = append(busy, scopedBusy{name: name, pid: owner.PID, db: scDB})
@@ -73,20 +86,20 @@ func importScopedDBs(dbPath string, logf func(string, ...any)) []scopedBusy {
 			logf("bringing over %s: couldn't lock it; leaving it for the next start", name)
 			continue
 		}
-		if !backedUp {
+		if backup == "" {
 			if err := os.MkdirAll(work, 0o700); err != nil {
 				release()
 				logf("bringing over `dxh .` databases: %v; leaving them for the next start", err)
 				return busy
 			}
-			backup := filepath.Join(work, "dxh-"+time.Now().Format("20060102-150405")+"-before-scoped-import.db")
-			if err := st.Snapshot(backup); err != nil {
+			path := freePath(filepath.Join(work, "dxh-"+time.Now().Format("20060102-150405")), "-before-scoped-import.db")
+			if err := st.Snapshot(path); err != nil {
 				release()
+				removeDBFiles(path)
 				logf("backing up %s before bringing over `dxh .` databases: %v; leaving them for the next start", shortHomeDir(dbPath), err)
 				return busy
 			}
-			logf("backed up %s to %s before bringing over `dxh .` databases", shortHomeDir(dbPath), shortHomeDir(backup))
-			backedUp = true
+			backup = path
 		}
 		res, err := importOneScoped(st, scDB, filepath.Join(work, ".import-"+name+".db"), name)
 		release()
@@ -94,17 +107,23 @@ func importScopedDBs(dbPath string, logf func(string, ...any)) []scopedBusy {
 			logf("bringing over %s: %v; leaving it for the next start", name, err)
 			continue
 		}
-		logf("brought over %s: %d sessions already here, %d new, %d empty ones left out, %d notes",
-			name, res.Merged, res.Added, res.Skipped, res.Notes)
+		if imported == 0 {
+			logf("backed up %s to %s before bringing over `dxh .` databases", shortHomeDir(dbPath), shortHomeDir(backup))
+		}
+		imported++
+		logf("brought over %s: %d sessions already here, %d new, %d empty ones left out, %d notes, %d paused to pick back up",
+			name, res.Merged, res.Added, res.Skipped, res.Notes, res.Paused)
 	}
 	return busy
 }
 
 // importOneScoped copies the scoped database scDB to tmp, brings the copy up to the current
-// schema, and merges it into st. The copy is removed after.
+// schema, and merges it into st. The copy is removed after. The caller holds scDB's lock, so
+// the files the mark records are the ones copied.
 func importOneScoped(st *store.Store, scDB, tmp, name string) (store.ScopedImport, error) {
 	removeDBFiles(tmp)
 	defer removeDBFiles(tmp)
+	sig := scopedSig(scDB)
 	if err := store.SnapshotFile(scDB, tmp); err != nil {
 		return store.ScopedImport{}, err
 	}
@@ -113,7 +132,32 @@ func importOneScoped(st *store.Store, scDB, tmp, name string) (store.ScopedImpor
 		return store.ScopedImport{}, err
 	}
 	cp.Close()
-	return st.ImportScoped(tmp, name, time.Now())
+	return st.ImportScoped(tmp, name, sig, time.Now())
+}
+
+// scopedSig describes a scoped database's files (size and modification time of the database
+// and its write-ahead log). It changes when an older dxh writes to it again.
+func scopedSig(db string) string {
+	sig := ""
+	for _, p := range []string{db, db + "-wal"} {
+		if fi, err := os.Stat(p); err == nil {
+			sig += fmt.Sprintf("%d@%d;", fi.Size(), fi.ModTime().UnixNano())
+		} else {
+			sig += "-;"
+		}
+	}
+	return sig
+}
+
+// freePath is base+ext, or base-2+ext and so on when that exists already.
+func freePath(base, ext string) string {
+	path := base + ext
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			return path
+		}
+		path = fmt.Sprintf("%s-%d%s", base, n, ext)
+	}
 }
 
 func removeDBFiles(path string) {

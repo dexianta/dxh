@@ -28,14 +28,37 @@ type ScopedImport struct {
 	Skipped int `json:"skipped"` // never-started sessions with nothing to keep
 	Meta    int `json:"meta"`    // seen, pinned and archived marks
 	Notes   int `json:"notes"`   // notes and parked discussions, and a note for each other name
+	Paused  int `json:"paused"`  // turns and background work it had paused or lost, to pick back up
 }
 
-// ScopedImported reports whether the scoped database called name has been brought over.
-func (s *Store) ScopedImported(name string) (bool, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT count(*) FROM app_settings WHERE key = ?`, scopedImportKey+name).Scan(&n)
-	return n > 0, err
+// scopedMark is what the mark records about a brought-over scoped database.
+type scopedMark struct {
+	At    string `json:"at"`
+	Files string `json:"files"` // the scoped database's files as they were (ImportScoped's sig)
+	ScopedImport
 }
+
+// ScopedImported reports whether the scoped database called name has been brought over as its
+// files are now (sig, as given to ImportScoped). Files changed since, by an older dxh that
+// still opens it, mean it should come over again.
+func (s *Store) ScopedImported(name, sig string) (bool, error) {
+	var raw string
+	err := s.db.QueryRow(`SELECT value FROM app_settings WHERE key = ?`, scopedImportKey+name).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var m scopedMark
+	_ = json.Unmarshal([]byte(raw), &m)
+	return m.Files == sig, nil
+}
+
+// journalKeys are the settings holding work a dxh paused (a reload, a quit) or lost (a crash)
+// and picks back up at its next start, as JSON objects keyed by session id. They come over
+// keyed by where each session ends up.
+var journalKeys = []string{"interrupted_work", "inflight_work"}
 
 // SnapshotFile copies the SQLite database at src to dst (which must not exist) through a
 // read-only connection, with what its write-ahead log holds and nothing migrated or changed in
@@ -64,8 +87,9 @@ func (s *Store) Snapshot(dst string) error {
 }
 
 // ImportScoped merges the scoped database copy at path, already opened once with Open so its
-// schema is current, into this one, and marks name as brought over, all in one transaction:
-// a failure leaves this database as it was. A name already marked is left alone.
+// schema is current, into this one, and marks name as brought over with sig (describing the
+// scoped database's files), all in one transaction: a failure leaves this database as it was.
+// A name already marked with the same sig is left alone; running again is harmless.
 //
 //   - A session this database already has (any of its runs matches by harness and native id)
 //     keeps everything here; when the scoped one had another name the user gave it, a note says
@@ -75,7 +99,9 @@ func (s *Store) Snapshot(dst string) error {
 //     started comes over only if it holds a handoff waiting for its first turn.
 //   - Seen and pinned marks merge by session key, keeping the latest seen and either pin.
 //   - Notes and parked discussions come over, pointing at the sessions here.
-func (s *Store) ImportScoped(path, name string, now time.Time) (ScopedImport, error) {
+//   - Work it had paused or lost, to pick back up at the next start, joins this database's
+//     (what this one already has for a session wins).
+func (s *Store) ImportScoped(path, name, sig string, now time.Time) (ScopedImport, error) {
 	var out ScopedImport
 	ctx := context.Background()
 	conn, err := s.db.Conn(ctx)
@@ -93,12 +119,16 @@ func (s *Store) ImportScoped(path, name string, now time.Time) (ScopedImport, er
 	}
 	defer tx.Rollback()
 
-	var marked int
-	if err := tx.QueryRow(`SELECT count(*) FROM main.app_settings WHERE key = ?`, scopedImportKey+name).Scan(&marked); err != nil {
+	var raw string
+	switch err := tx.QueryRow(`SELECT value FROM main.app_settings WHERE key = ?`, scopedImportKey+name).Scan(&raw); {
+	case err == sql.ErrNoRows:
+	case err != nil:
 		return out, err
-	}
-	if marked > 0 {
-		return out, nil
+	default:
+		var m scopedMark
+		if json.Unmarshal([]byte(raw), &m) == nil && m.Files == sig {
+			return out, nil
+		}
 	}
 	cols := map[string][]string{}
 	for _, table := range []string{"tasks", "runs", "parked_items"} {
@@ -286,15 +316,73 @@ func (s *Store) ImportScoped(path, name string, now time.Time) (ScopedImport, er
 		out.Notes += n
 	}
 
-	summary, _ := json.Marshal(struct {
-		At string `json:"at"`
-		ScopedImport
-	}{now.UTC().Format(time.RFC3339), out})
-	if _, err := tx.Exec(`INSERT INTO main.app_settings (key, value, updated_at) VALUES (?, ?, ?)`,
-		scopedImportKey+name, string(summary), now.UnixNano()); err != nil {
+	for _, key := range journalKeys {
+		n, err := mergeJournal(tx, key, mapped, now)
+		if err != nil {
+			return out, fmt.Errorf("bring over %s: %w", key, err)
+		}
+		out.Paused += n
+	}
+
+	summary, _ := json.Marshal(scopedMark{At: now.UTC().Format(time.RFC3339), Files: sig, ScopedImport: out})
+	if err := setSetting(tx, scopedImportKey+name, string(summary), now); err != nil {
 		return out, err
 	}
 	return out, tx.Commit()
+}
+
+// mergeJournal adds sc's entries of the journal setting key, for the sessions that came over or
+// were matched (mapped), to main's under their ids here. An entry main has for a session wins.
+func mergeJournal(tx *sql.Tx, key string, mapped map[string]string, now time.Time) (int, error) {
+	read := func(schema string) (map[string]json.RawMessage, error) {
+		var raw string
+		err := tx.QueryRow(`SELECT value FROM `+schema+`.app_settings WHERE key = ?`, key).Scan(&raw)
+		if err == sql.ErrNoRows || err == nil && strings.TrimSpace(raw) == "" {
+			return map[string]json.RawMessage{}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		recs := map[string]json.RawMessage{}
+		if err := json.Unmarshal([]byte(raw), &recs); err != nil {
+			return nil, err
+		}
+		return recs, nil
+	}
+	from, err := read("sc")
+	if err != nil || len(from) == 0 {
+		return 0, err
+	}
+	into, err := read("main")
+	if err != nil {
+		return 0, err
+	}
+	added := 0
+	for id, rec := range from {
+		here, ok := mapped[id]
+		if !ok {
+			continue // a session left behind
+		}
+		if _, has := into[here]; has {
+			continue
+		}
+		into[here] = rec
+		added++
+	}
+	if added == 0 {
+		return 0, nil
+	}
+	b, err := json.Marshal(into)
+	if err != nil {
+		return 0, err
+	}
+	return added, setSetting(tx, key, string(b), now)
+}
+
+func setSetting(tx *sql.Tx, key, value string, now time.Time) error {
+	_, err := tx.Exec(`INSERT INTO main.app_settings (key, value, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, key, value, now.UnixNano())
+	return err
 }
 
 // sharedColumns lists the columns table has in both main and sc, in main's order.
