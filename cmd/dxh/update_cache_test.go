@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,16 +34,17 @@ func TestUpdateCheckCacheFreshness(t *testing.T) {
 func TestAutomaticCheckUsesTheCache(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	old := core.Version
-	core.Version = "0.2.42"
-	t.Cleanup(func() { core.Version = old })
+	// Server goroutines may still read core.Version. Use a newer cached
+	// version without mutating the process-wide version.
+	const cachedVersion = "9999.0.0"
+	currentVersion := strings.TrimPrefix(strings.TrimSpace(core.Version), "v")
 	if err := os.MkdirAll(filepath.Join(home, ".dxh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeUpdateCheckCache(filepath.Join(home, ".dxh", "update-check.json"), "0.2.43", time.Now())
+	writeUpdateCheckCache(filepath.Join(home, ".dxh", "update-check.json"), cachedVersion, time.Now())
 
 	res, err := runTUIUpdate(context.Background(), tui.UpdateOptions{Automatic: true, CheckOnly: true, NoticeOnly: true})
-	if err != nil || res.LatestVersion != "0.2.43" || res.UpToDate || res.CurrentVersion != "0.2.42" {
-		t.Fatalf("want the cached 0.2.43 as an update, got %+v, %v", res, err)
+	if err != nil || res.LatestVersion != cachedVersion || res.UpToDate || res.CurrentVersion != currentVersion {
+		t.Fatalf("want cached %s as an update from %s, got %+v, %v", cachedVersion, currentVersion, res, err)
 	}
 }
