@@ -143,6 +143,13 @@ func main() {
 			os.Exit(1)
 		}
 	case "_server": // the session server, behind DXH_SERVER=1 until 0.3.0 (session_server.go)
+		if len(os.Args) > 2 && slices.Contains([]string{"status", "stop", "restart"}, os.Args[2]) {
+			if err := runServerControl(os.Args[2], os.Args[3:], os.Stdout, os.Stderr); err != nil {
+				fmt.Fprintf(os.Stderr, "dxh: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		}
 		if err := runSessionServer(os.Args[2:], os.Stderr); err != nil {
 			if errors.Is(err, errServerRunning) {
 				if !slices.Contains(os.Args[2:], "--spawned") { // a spawned one logged it already

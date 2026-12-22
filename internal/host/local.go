@@ -53,13 +53,9 @@ func Wrap(mgr *manager.Manager, opts WrapOptions) *Local {
 // this database's owner last stopped. It reports whether the phone link came back.
 func (l *Local) Autostart(scoped bool) bool { return l.network.autostart(scoped) }
 
-// busyReason says what, besides the sessions' own work, keeps this owner from leaving when idle:
-// the phone link or the peer listener being on (a phone or peer can only reach a running
-// server), or a pickup of paused work.
-func (l *Local) busyReason() string {
-	if l.resumeActive.Load() {
-		return "picking up paused work"
-	}
+// networkOn says whether the phone link or the peer listener is on: either keeps a server up
+// when idle, since a phone or a peer can only reach a running one.
+func (l *Local) networkOn() string {
 	l.network.mu.Lock()
 	phone := l.network.agent != nil
 	l.network.mu.Unlock()
@@ -87,8 +83,8 @@ func (l *Local) StopNetwork() {
 // transcript still looks written by another process is retried every couple of seconds for
 // about two minutes. report, if set, hears each round that resumed something or failed.
 func (l *Local) ResumePausedWork(report func(resumed, waiting int, err error)) {
-	if !l.Manager.OwnsJournal() || l.Manager.PendingAutoResume() == 0 {
-		return
+	if !l.Manager.OwnsJournal() || l.Manager.PendingAutoResume() == 0 || l.Manager.Draining() != "" {
+		return // draining: the work stays marked, for the next start
 	}
 	l.resumeAgain.Store(true)
 	if !l.resumeActive.CompareAndSwap(false, true) {
@@ -115,6 +111,9 @@ func (l *Local) resumeRounds(report func(resumed, waiting int, err error)) (stop
 		resumed, waiting, err := l.Manager.ResumeAfterReload()
 		if report != nil && (resumed > 0 || err != nil) {
 			report(resumed, waiting, err)
+		}
+		if l.Manager.Draining() != "" {
+			return false // what's left stays marked, for the next start
 		}
 		if waiting == 0 && !l.resumeAgain.Load() {
 			return false

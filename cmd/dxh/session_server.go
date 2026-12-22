@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -113,7 +114,7 @@ func parseIdle(v string) (time.Duration, error) {
 }
 
 func runSessionServer(args []string, stderr io.Writer) error {
-	dbFlag := ""
+	dbFlag, idleFlag := "", ""
 	spawned := false
 	idleAfter, err := serverIdleFrom(os.Getenv(envServerIdle))
 	if err != nil {
@@ -157,6 +158,7 @@ func runSessionServer(args []string, stderr io.Writer) error {
 			if idleAfter, err = parseIdle(v); err != nil {
 				return fmt.Errorf("flag --idle: %w", err)
 			}
+			idleFlag = v
 		default:
 			return fmt.Errorf("unknown argument %q (usage: dxh _server [--db path] [--idle 10m])", arg)
 		}
@@ -170,13 +172,15 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	}
 	logger := log.New(stderr, "dxh server: ", log.LstdFlags)
 
-	releaseLock, sole, confirmed, owner := acquireServerLock(dbPath)
+	lockRelease, sole, confirmed, owner := acquireServerLock(dbPath)
 	if !sole {
 		if spawned {
 			logger.Printf("another server owns %s; leaving it to that one", shortHomeDir(dbPath))
 		}
 		return fmt.Errorf("%w: %s", errServerRunning, formatAlreadyRunningMessage(dbPath, owner))
 	}
+	var releaseOnce sync.Once
+	releaseLock := func() { releaseOnce.Do(lockRelease) }
 	defer releaseLock()
 
 	h, err := host.Open(host.Options{
@@ -205,8 +209,11 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	control := newServerControl(h, nil, dbPath, idleAfter, logger.Printf)
 	srv := backend.NewServer(backend.ServerOptions{
 		DxhVersion: core.Version,
+		Control:    control.handle,
+		Draining:   func() bool { return h.Draining() != "" },
 		Open: func(hello backend.Hello) (backend.Backend, func(), error) {
 			c := h.ConnectRemote()
 			logger.Printf("window attached (dxh %s%s)", hello.DxhVersion, scopeNote(hello.Scope))
@@ -217,6 +224,7 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		},
 		Logf: logger.Printf,
 	})
+	control.srv = srv
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	how := ""
@@ -239,9 +247,11 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
+	var leaving leaveKind
 	select {
 	case <-idle:
 		logger.Printf("no window and nothing going on for %v: stopping", idleAfter)
+	case leaving = <-control.leave:
 	case sig := <-sigs:
 		logger.Printf("%v: stopping", sig)
 		// Like a TUI killed mid-turn: what this stops is picked back up on the next start.
@@ -260,7 +270,42 @@ func runSessionServer(args []string, stderr io.Writer) error {
 			logger.Print("serving stopped")
 		}
 	}
-	_ = srv.Close()
+	switch leaving {
+	case 0:
+		_ = srv.Close()
+		return nil
+	case leaveStop:
+		logger.Print("the work in flight is done: stopping")
+		_ = srv.Shutdown(backend.ByeStopped)
+		return nil
+	case leaveStopNow:
+		// A deliberate quit: what this interrupts is recorded as stopped, for /reload.
+		logger.Print("stopping now")
+		_ = srv.Shutdown(backend.ByeStopped)
+		return nil
+	}
+
+	// Restarting: tell windows to wait for it, close everything (Exec skips deferred calls),
+	// and run the binary on disk in this process's place.
+	if leaving == leaveRestartNow {
+		h.Mgr.SetResumeAfterRestart(true) // the next server picks the interrupted work back up
+	}
+	exe, exeErr := defaultExecutablePath()
+	logger.Printf("restarting%s", map[bool]string{true: " now", false: ""}[leaving == leaveRestartNow])
+	_ = srv.Shutdown(backend.ByeRestarting)
+	signal.Stop(sigs)
+	h.Close()
+	releaseLock()
+	if exeErr != nil {
+		return fmt.Errorf("restarting: %w", exeErr) // its windows start the next server
+	}
+	db := ""
+	if dbFlag != "" {
+		db = dbPath // absolute: a manual server's working directory may be anywhere
+	}
+	if err := execServer(exe, serverArgs(spawned, db, idleFlag)); err != nil {
+		return fmt.Errorf("restarting %s: %w", exe, err)
+	}
 	return nil
 }
 

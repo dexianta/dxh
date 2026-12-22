@@ -104,15 +104,34 @@ func (h *Host) ResumePausedWork(report func(resumed, waiting int, err error)) {
 // database's owner last stopped. It reports whether the phone link came back.
 func (h *Host) StartNetwork() bool { return h.local.Autostart(h.scoped) }
 
-// BusyReason says what keeps this owner from leaving when idle (docs/server.md §8.2): a
-// session's work (Manager.BusyReason), the phone link or the peer listener being on, a pickup of
-// paused work, or a bridge call being served. "" means idle. Windows are the server's to count.
-func (h *Host) BusyReason() string {
+// WorkReason says what work is in flight: a session's (Manager.BusyReason), a pickup of paused
+// work, or a bridge call being served. "" means none. A stop or restart waits for it to end.
+func (h *Host) WorkReason() string {
 	if why := h.Mgr.BusyReason(); why != "" {
 		return why
 	}
-	return h.outsideBusy()
+	return h.outsideWork()
 }
+
+// BusyReason says what keeps this owner from leaving when idle (docs/server.md §8.2): work in
+// flight (WorkReason), or the phone link or the peer listener being on, since a phone or a peer
+// can only reach a running server. "" means idle. Windows are the server's to count.
+func (h *Host) BusyReason() string {
+	if why := h.WorkReason(); why != "" {
+		return why
+	}
+	return h.local.networkOn()
+}
+
+// Drain stops new prompts from outside, for why (manager.DrainStopping, ...); WorkReason says
+// when the work in flight is done. Undrain calls it off.
+func (h *Host) Drain(why string) { h.Mgr.Drain(why) }
+
+// Undrain lets new prompts in again.
+func (h *Host) Undrain() { h.Mgr.Undrain() }
+
+// Draining says why new prompts are refused, or "".
+func (h *Host) Draining() string { return h.Mgr.Draining() }
 
 // DrainIfIdle stops the manager from starting turns if this owner is idle, so it can exit with
 // nothing starting meanwhile. It returns "" when it did; otherwise it leaves the manager as it
@@ -133,8 +152,15 @@ func (h *Host) DrainIfIdle() string {
 }
 
 func (h *Host) outsideBusy() string {
-	if why := h.local.busyReason(); why != "" {
+	if why := h.outsideWork(); why != "" {
 		return why
+	}
+	return h.local.networkOn()
+}
+
+func (h *Host) outsideWork() string {
+	if h.local.resumeActive.Load() {
+		return "picking up paused work"
 	}
 	if n := h.bridge.InFlight(); n > 0 {
 		return fmt.Sprintf("%d dxh command(s) in progress", n)

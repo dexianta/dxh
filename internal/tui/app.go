@@ -516,6 +516,7 @@ type Model struct {
 
 	// Cached per-harness usage & weekly rate limits (/usage, u in Catalog, footer pill)
 	providerUsage    map[core.Harness]core.ProviderUsage
+	draining         string // why the dxh server refuses new prompts (manager.DrainStopping, ...), or ""
 	usageLoading     bool
 	lastUsageRefresh time.Time
 
@@ -660,6 +661,7 @@ func NewModel(mgr backend.Backend) *Model {
 		peekPending:      make(map[string]bool),
 		providerModels:   pms,
 		providerUsage:    mgr.ProviderUsageSnapshot(),
+		draining:         mgr.Draining(),
 		btwByTask:        make(map[string]*btwState),
 		btwRunner:        adapter.RunBtw,
 		sessionComposers: make(map[string]composerBuf),
@@ -1418,6 +1420,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if _, cut := m.cutOff(); !cut {
 				m.afterReconnect()
 			}
+			return m, waitForManagerUpdate(m.mgr.Updates())
+		case manager.UpdateDraining:
+			m.draining = m.mgr.Draining()
 			return m, waitForManagerUpdate(m.mgr.Updates())
 		}
 		m.checkTaskAlerts()
@@ -4133,6 +4138,15 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			}
+			if errors.Is(sendErr, manager.ErrDraining) {
+				// The server is stopping or restarting once its work is done: keep the message.
+				m.inputRunes = []rune(txt)
+				m.inputPos = len(m.inputRunes)
+				m.attachments = atts
+				m.draining = m.mgr.Draining()
+				m.setErrorToast(drainRefusal(m.draining))
+				return m, nil
+			}
 			if sendErr != nil {
 				m.setErrorToast("Error: " + sendErr.Error())
 			} else {
@@ -6249,6 +6263,9 @@ func (m *Model) View() string {
 	lines := strings.Split(out, "\n")
 	if since, cut := m.cutOff(); cut && len(lines) > 0 {
 		lines[0] = reconnectBanner(since, m.width)
+		out = strings.Join(lines, "\n")
+	} else if m.draining != "" && len(lines) > 0 {
+		lines[0] = drainBanner(m.draining, m.width)
 		out = strings.Join(lines, "\n")
 	}
 	if m.hoverLinkURL != "" && m.hoverLinkY >= 0 && m.hoverLinkY < len(lines) {

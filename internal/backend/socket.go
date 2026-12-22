@@ -199,6 +199,10 @@ type ServerOptions struct {
 	DxhVersion string
 	// Logf reports what goes wrong with a connection; nil discards it.
 	Logf func(format string, a ...any)
+	// Control answers `dxh server status/stop/restart` (control.go); nil serves none.
+	Control ControlFunc
+	// Draining reports whether the server is on its way out, for the welcome; nil: never.
+	Draining func() bool
 }
 
 // Server serves windows over a listener, normally the Unix socket ListenUnix opens.
@@ -221,6 +225,7 @@ func NewServer(opts ServerOptions) *Server {
 	s := &Server{opts: opts, serverID: hex.EncodeToString(id[:]), windows: map[*websocket.Conn]struct{}{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc(windowPath, s.handleWindow)
+	mux.HandleFunc(controlPath, s.handleControl)
 	s.http = &http.Server{Handler: mux, ReadHeaderTimeout: helloTimeout, ConnContext: withPeerUID}
 	return s
 }
@@ -233,6 +238,9 @@ func (s *Server) Serve(ln net.Listener) error {
 	}
 	return err
 }
+
+// ID is the server's id, as each window's welcome carries it.
+func (s *Server) ID() string { return s.serverID }
 
 // Windows is how many windows are connected or connecting.
 func (s *Server) Windows() int {
@@ -406,7 +414,8 @@ func (s *Server) greet(ws *websocket.Conn, id Identity) (Backend, windowUpdates,
 	}
 	var updates windowUpdates
 	updates.q, updates.stop = updatesOf(b)
-	if err := writeFrame(ws, frame{Type: frameWelcome, Protocol: ProtocolVersion, DxhVersion: s.opts.DxhVersion, ServerID: s.serverID, Identity: &id}); err != nil {
+	draining := s.opts.Draining != nil && s.opts.Draining()
+	if err := writeFrame(ws, frame{Type: frameWelcome, Protocol: ProtocolVersion, DxhVersion: s.opts.DxhVersion, ServerID: s.serverID, Identity: &id, Draining: draining}); err != nil {
 		updates.stop()
 		release()
 		return nil, windowUpdates{}, nil, false

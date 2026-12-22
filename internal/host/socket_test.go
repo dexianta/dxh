@@ -25,11 +25,11 @@ func (s *streamAdapter) Start(context.Context, adapter.StartOptions) (string, er
 	return "native-1", nil
 }
 func (s *streamAdapter) Resume(context.Context, string, adapter.StartOptions) error { return nil }
-func (s *streamAdapter) Prompt(context.Context, string) error                     { return nil }
-func (s *streamAdapter) Cancel(context.Context) error                             { return nil }
-func (s *streamAdapter) Respond(context.Context, core.InputDecision) error        { return nil }
-func (s *streamAdapter) Events() <-chan core.Event                                { return s.events }
-func (s *streamAdapter) Close() error                                             { return nil }
+func (s *streamAdapter) Prompt(context.Context, string) error                       { return nil }
+func (s *streamAdapter) Cancel(context.Context) error                               { return nil }
+func (s *streamAdapter) Respond(context.Context, core.InputDecision) error          { return nil }
+func (s *streamAdapter) Events() <-chan core.Event                                  { return s.events }
+func (s *streamAdapter) Close() error                                               { return nil }
 
 // openRecorder is a window's connection that also reports each session the window says it has
 // open.

@@ -48,6 +48,7 @@ var sentinels = []struct {
 	{"canceled", context.Canceled},
 	{"deadline_exceeded", context.DeadlineExceeded},
 	{"not_exist", fs.ErrNotExist},
+	{"draining", manager.ErrDraining},
 }
 
 func toWireError(err error) *WireError {

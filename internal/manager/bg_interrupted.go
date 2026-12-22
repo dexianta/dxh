@@ -326,6 +326,9 @@ func (m *Manager) ResumeAfterReload() (resumed, waiting int, err error) {
 	m.mu.RUnlock()
 	for _, id := range ids {
 		if _, rerr := m.ResumeInterrupted(id); rerr != nil {
+			if errors.Is(rerr, ErrDraining) {
+				return resumed, 0, nil // left marked, for the next start
+			}
 			if errors.Is(rerr, ErrExternalSessionActive) {
 				waiting++
 			} else if err == nil {

@@ -195,7 +195,7 @@ func dialWS(ctx context.Context, path string) (*websocket.Conn, error) {
 type socketTransport struct {
 	path        string
 	hello       Hello
-	spawn       Spawner // nil: never start a server
+	spawn       Spawner    // nil: never start a server
 	cache       *readCache // invalidated by each update as it arrives, before the window hears of it
 	updates     *UpdateQueue
 	reconnected func() // replays the window's own state on a new link

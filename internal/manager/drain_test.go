@@ -52,14 +52,12 @@ func TestDrainGate(t *testing.T) {
 	if why := mgr.DrainIfIdle(); !strings.Contains(why, "drain-test") {
 		t.Fatalf("DrainIfIdle with a turn running = %q", why)
 	}
-	if mgr.Draining() {
+	if mgr.Draining() != "" {
 		t.Fatal("a busy manager drained")
 	}
 
 	// Draining with work going on, as a stop does: nothing new from outside...
-	mgr.mu.Lock()
-	mgr.draining = true
-	mgr.mu.Unlock()
+	mgr.Drain(DrainStopping)
 	if err := mgr.SendPrompt(task.ID, "new"); !errors.Is(err, ErrDraining) {
 		t.Fatalf("SendPrompt while draining: %v", err)
 	}
@@ -83,7 +81,7 @@ func TestDrainGate(t *testing.T) {
 	}
 
 	mgr.Undrain()
-	if why := mgr.DrainIfIdle(); why != "" || !mgr.Draining() {
+	if why := mgr.DrainIfIdle(); why != "" || mgr.Draining() != DrainLeaving {
 		t.Fatalf("an idle manager didn't drain: %q", why)
 	}
 	mgr.Undrain()
@@ -91,4 +89,46 @@ func TestDrainGate(t *testing.T) {
 		t.Fatalf("SendPrompt after Undrain: %v", err)
 	}
 	waitUntil(t, 2*time.Second, func() bool { return sent() == 3 })
+}
+
+// TestDrainRunsOutAQueueSentByHand: a queue sent on with SendQueuedNow while draining goes
+// through the prompt path the gate guards, and still goes.
+func TestDrainRunsOutAQueueSentByHand(t *testing.T) {
+	mgr := newTestMgr(t)
+	var mu sync.Mutex
+	var prompts []string
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return newFakeAdapter(h, func(f *fakeAdapter, text string) {
+			mu.Lock()
+			prompts = append(prompts, text)
+			mu.Unlock()
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			f.events <- core.Event{Type: core.EventTextDelta, Text: "ok:" + text}
+			f.events <- core.Event{Type: core.EventTurnDone}
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+		}, nil), nil
+	})
+	task, err := mgr.CreateTask("drain-queue", core.HarnessAgy, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A queue stranded with no live harness, as TestSendQueuedNowDispatchesWhenNoLiveAdapter.
+	mgr.mu.Lock()
+	mt := mgr.tasks[task.ID]
+	mt.task.State = core.StateRunning
+	mt.externalActive = true
+	mt.queuedPrompts = []queuedPrompt{{text: "first queued"}, {text: "second queued"}}
+	mgr.mu.Unlock()
+
+	mgr.Drain(DrainStopping)
+	if err := mgr.SendQueuedNow(task.ID); err != nil {
+		t.Fatalf("SendQueuedNow while draining: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		mu.Lock()
+		n := len(prompts)
+		mu.Unlock()
+		s, ok := mgr.Snapshot(task.ID)
+		return ok && n == 2 && len(s.QueuedPrompts) == 0 && s.Task.State == core.StateIdle
+	})
 }

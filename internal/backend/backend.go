@@ -61,6 +61,9 @@ type Reads interface {
 	ArchivedFolders() map[string]time.Time
 	AllLinkedNativeKeys() map[string]bool
 	IsKilledNative(h core.Harness, sessionID string, updatedAt time.Time) bool
+
+	// Draining says why the owner refuses new prompts (manager.DrainStopping, ...), or "".
+	Draining() string
 }
 
 // Commands change state. Their results never carry state the window should cache; the change

@@ -13,7 +13,17 @@ import (
 // "nothing is happening" and the exit.
 
 // ErrDraining refuses a new prompt or session while the owner is on its way out.
-var ErrDraining = errors.New("the dxh server is shutting down; try again in a moment")
+var ErrDraining = errors.New("the dxh server is stopping once its current work finishes")
+
+// Why an owner drains, as Draining reports it.
+const (
+	DrainLeaving    = "leaving"    // idle exit: no window is attached to hear it
+	DrainStopping   = "stopping"   // `dxh server stop`
+	DrainRestarting = "restarting" // `dxh server restart`
+)
+
+// UpdateDraining tells windows the owner started or stopped draining (Draining says which).
+const UpdateDraining = "draining"
 
 // BusyReason says what keeps the manager from being idle: a turn running or starting, a prompt
 // queued or waiting on the user's answer, or a harness's background work. "" means idle.
@@ -31,22 +41,36 @@ func (m *Manager) DrainIfIdle() string {
 	if why := m.busyReasonLocked(); why != "" {
 		return why
 	}
-	m.draining = true
+	m.drain = DrainLeaving
 	return ""
+}
+
+// Drain stops the manager from starting turns from outside, whatever is going on, for why
+// (DrainStopping, DrainRestarting). What is running finishes and queues run out; BusyReason
+// says when that is done.
+func (m *Manager) Drain(why string) {
+	m.mu.Lock()
+	m.drain = why
+	m.mu.Unlock()
+	m.notify("", UpdateDraining)
 }
 
 // Undrain lets the manager start turns again.
 func (m *Manager) Undrain() {
 	m.mu.Lock()
-	m.draining = false
+	was := m.drain
+	m.drain = ""
 	m.mu.Unlock()
+	if was != "" && was != DrainLeaving {
+		m.notify("", UpdateDraining)
+	}
 }
 
-// Draining reports whether the manager refuses new turns.
-func (m *Manager) Draining() bool {
+// Draining says why the manager refuses new turns, or "" if it doesn't.
+func (m *Manager) Draining() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.draining
+	return m.drain
 }
 
 func (m *Manager) busyReasonLocked() string {

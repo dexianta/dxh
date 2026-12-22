@@ -1,0 +1,283 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/dexianta/dxh/internal/backend"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/manager"
+)
+
+// `dxh _server status | stop [--now] | restart [--now]` (docs/server.md §8.2): asked over the
+// server's socket, never starting a server.
+//
+//   - stop refuses new prompts, waits for the work in flight (turns, queues, answers the user
+//     owes, background work, bridge calls), then tells windows the server stopped, so they end
+//     instead of starting another. Ctrl-C while it waits cancels the stop.
+//   - stop --now stops at once. What it interrupts is recorded as stopped, for the user to pick
+//     back up (/reload), as a deliberate quit of the old TUI did.
+//   - restart waits as stop does, then the server tells windows it is restarting and runs
+//     itself again from the binary on disk; windows reconnect.
+//   - restart --now restarts at once, and the new server picks the interrupted work back up.
+
+// leaveKind is how a control request asked the server to go.
+type leaveKind int
+
+const (
+	leaveStop       leaveKind = iota + 1 // the work ran out: windows end
+	leaveStopNow                         // interrupted, recorded for the user to resume
+	leaveRestart                         // the work ran out: run again
+	leaveRestartNow                      // interrupted, picked back up by the next server
+)
+
+func (k leaveKind) restart() bool { return k == leaveRestart || k == leaveRestartNow }
+
+// controlOwner is what the controls need of the sessions' owner (host.Host, through hostControl).
+type controlOwner interface {
+	WorkReason() string
+	BusyReason() string
+	Drain(why string)
+	Undrain()
+	Draining() string
+}
+
+// serverControl answers control requests for a running server.
+type serverControl struct {
+	owner     controlOwner
+	srv       *backend.Server
+	dbPath    string
+	started   time.Time
+	idleAfter time.Duration
+	logf      func(format string, a ...any)
+	leave     chan leaveKind // the first request to leave wins
+	poll      time.Duration
+}
+
+func newServerControl(owner controlOwner, srv *backend.Server, dbPath string, idleAfter time.Duration, logf func(string, ...any)) *serverControl {
+	return &serverControl{owner: owner, srv: srv, dbPath: dbPath, started: time.Now(), idleAfter: idleAfter, logf: logf, leave: make(chan leaveKind, 1), poll: 250 * time.Millisecond}
+}
+
+func (sc *serverControl) status() backend.ServerStatus {
+	st := backend.ServerStatus{
+		PID:        os.Getpid(),
+		DxhVersion: core.Version,
+		DBPath:     sc.dbPath,
+		Started:    sc.started,
+		IdleAfter:  sc.idleAfter,
+		Work:       sc.owner.WorkReason(),
+		Draining:   sc.owner.Draining(),
+	}
+	if sc.srv != nil {
+		st.ServerID = sc.srv.ID()
+		st.Windows = sc.srv.Windows()
+	}
+	if st.Work == "" {
+		st.StaysUp = sc.owner.BusyReason()
+	}
+	return st
+}
+
+func (sc *serverControl) askToLeave(k leaveKind) {
+	select {
+	case sc.leave <- k:
+	default: // already leaving
+	}
+}
+
+// handle is the server's backend.ControlFunc.
+func (sc *serverControl) handle(ctx context.Context, req backend.ControlRequest, progress func(backend.ControlEvent)) (backend.ControlEvent, func(), error) {
+	var kind, now leaveKind
+	var drain string
+	switch req.Command {
+	case backend.ControlStatus:
+		st := sc.status()
+		return backend.ControlEvent{Status: &st}, nil, nil
+	case backend.ControlStop:
+		kind, now, drain = leaveStop, leaveStopNow, manager.DrainStopping
+	case backend.ControlRestart:
+		kind, now, drain = leaveRestart, leaveRestartNow, manager.DrainRestarting
+	default:
+		return backend.ControlEvent{}, nil, fmt.Errorf("unknown control command %q", req.Command)
+	}
+	if req.Now {
+		sc.logf("asked to %s now", req.Command)
+		st := sc.status()
+		return backend.ControlEvent{Status: &st}, func() { sc.askToLeave(now) }, nil
+	}
+	sc.owner.Drain(drain)
+	sc.logf("asked to %s: refusing new prompts until the work in flight is done", req.Command)
+	tick := time.NewTicker(sc.poll)
+	defer tick.Stop()
+	last := ""
+	for {
+		work := sc.owner.WorkReason()
+		if work == "" {
+			st := sc.status()
+			return backend.ControlEvent{Status: &st}, func() { sc.askToLeave(kind) }, nil
+		}
+		if work != last {
+			progress(backend.ControlEvent{Waiting: work})
+			last = work
+		}
+		select {
+		case <-ctx.Done():
+			sc.owner.Undrain()
+			sc.logf("%s called off", req.Command)
+			return backend.ControlEvent{}, nil, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// serverArgs are the arguments a server runs itself again with: as it was started, minus
+// --ready-fd, whose file is gone by then.
+func serverArgs(spawned bool, dbFlag, idleFlag string) []string {
+	args := []string{"_server"}
+	if spawned {
+		args = append(args, "--spawned")
+	}
+	if dbFlag != "" {
+		args = append(args, "--db", dbFlag)
+	}
+	if idleFlag != "" {
+		args = append(args, "--idle", idleFlag)
+	}
+	return args
+}
+
+// execServer replaces this process with a server (restart); a variable so tests don't.
+var execServer = func(exe string, args []string) error {
+	return syscall.Exec(exe, append([]string{exe}, args...), os.Environ())
+}
+
+// runServerControl is `dxh _server status|stop|restart`.
+func runServerControl(cmd string, args []string, stdout, stderr io.Writer) error {
+	dbFlag, now := "", false
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; {
+		case arg == "--now" && cmd != backend.ControlStatus:
+			now = true
+		case arg == "--db" || arg == "-db":
+			if i+1 >= len(args) {
+				return fmt.Errorf("flag %s requires a path", arg)
+			}
+			i++
+			dbFlag = args[i]
+		case strings.HasPrefix(arg, "--db="):
+			dbFlag = strings.TrimPrefix(arg, "--db=")
+		default:
+			return fmt.Errorf("unknown argument %q (usage: dxh _server %s [--db path]%s)", arg, cmd, map[bool]string{true: "", false: " [--now]"}[cmd == backend.ControlStatus])
+		}
+	}
+	dbPath, _, err := resolveDBPath(dbFlag)
+	if err != nil {
+		return err
+	}
+	sock := serverSocketPath(dbPath)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	notRunning := func(err error) error {
+		if backend.NobodyListening(err) {
+			return fmt.Errorf("no dxh server is running for %s (a window starts one)", shortHomeDir(dbPath))
+		}
+		if backend.IsServerBusy(err) {
+			return fmt.Errorf("the dxh server for %s is on its way out", shortHomeDir(dbPath))
+		}
+		return err
+	}
+	ask := func(c string, n bool, progress func(backend.ControlEvent)) (backend.ControlEvent, error) {
+		qctx, cancel := context.WithTimeout(ctx, 24*time.Hour)
+		defer cancel()
+		return backend.Control(qctx, sock, backend.ControlRequest{Command: c, Now: n}, progress)
+	}
+
+	before, err := ask(backend.ControlStatus, false, nil)
+	if err != nil {
+		return notRunning(err)
+	}
+	if cmd == backend.ControlStatus {
+		printServerStatus(stdout, *before.Status)
+		return nil
+	}
+
+	verb := map[string]string{backend.ControlStop: "stop", backend.ControlRestart: "restart"}[cmd]
+	ev, err := ask(cmd, now, func(ev backend.ControlEvent) {
+		if ev.Waiting != "" {
+			fmt.Fprintf(stdout, "Waiting for %s to finish… (Ctrl-C calls off the %s; --now doesn't wait)\n", ev.Waiting, verb)
+		}
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			fmt.Fprintf(stdout, "Called off: the dxh server keeps running and takes new prompts again.\n")
+			return nil
+		}
+		return notRunning(err)
+	}
+	pid := before.Status.PID
+	if ev.Status != nil {
+		pid = ev.Status.PID
+	}
+	wait, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if cmd == backend.ControlStop {
+		// Done only once it has gone: the database lock is free, so `stop && dxh` works.
+		for processAlive(pid) {
+			select {
+			case <-wait.Done():
+				return fmt.Errorf("the dxh server (pid %d) said it would stop but is still running", pid)
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		fmt.Fprintf(stdout, "Stopped the dxh server for %s.\n", shortHomeDir(dbPath))
+		return nil
+	}
+	for {
+		after, err := ask(backend.ControlStatus, false, nil)
+		if err == nil && after.Status.ServerID != before.Status.ServerID {
+			fmt.Fprintf(stdout, "Restarted the dxh server for %s (dxh %s, pid %d).\n", shortHomeDir(dbPath), after.Status.DxhVersion, after.Status.PID)
+			return nil
+		}
+		select {
+		case <-wait.Done():
+			return fmt.Errorf("the dxh server didn't come back after restarting; see %s (a window starts one)", shortHomeDir(serverLogPath(dbPath)))
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func printServerStatus(w io.Writer, st backend.ServerStatus) {
+	fmt.Fprintf(w, "dxh server for %s\n", shortHomeDir(st.DBPath))
+	fmt.Fprintf(w, "  pid %d, dxh %s, up %s\n", st.PID, st.DxhVersion, time.Since(st.Started).Round(time.Second))
+	fmt.Fprintf(w, "  windows: %d\n", st.Windows)
+	switch {
+	case st.Draining != "":
+		fmt.Fprintf(w, "  %s once the work in flight is done\n", st.Draining)
+	case st.Work != "":
+		fmt.Fprintf(w, "  working: %s\n", st.Work)
+	case st.StaysUp != "":
+		fmt.Fprintf(w, "  idle, staying up: %s\n", st.StaysUp)
+	case st.Windows > 0:
+		fmt.Fprintf(w, "  idle\n")
+	case st.IdleAfter > 0:
+		fmt.Fprintf(w, "  idle: leaves after %s with no window\n", st.IdleAfter)
+	default:
+		fmt.Fprintf(w, "  idle: stays up (idle time 0)\n")
+	}
+}

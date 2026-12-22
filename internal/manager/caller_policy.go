@@ -69,7 +69,7 @@ func (m *Manager) SpawnSession(req SpawnRequest) (core.Task, error) {
 	name := strings.TrimSpace(req.Name)
 	var permMode core.PermissionMode
 	m.mu.RLock()
-	if m.draining {
+	if m.drain != "" {
 		m.mu.RUnlock()
 		return core.Task{}, ErrDraining
 	}

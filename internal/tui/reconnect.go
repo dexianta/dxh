@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/dexianta/dxh/internal/backend"
+	"github.com/dexianta/dxh/internal/manager"
 )
 
 // cutOff reports whether the window is cut off from its dxh server, and since when. A window in
@@ -24,7 +25,30 @@ func (m *Model) afterReconnect() {
 	m.refreshRemote()
 	m.refreshCachedPeers()
 	m.providerUsage = m.mgr.ProviderUsageSnapshot()
+	m.draining = m.mgr.Draining()
 	m.setToast("Reconnected to the dxh server")
+}
+
+// drainBanner is the window's top line while its server finishes its work before stopping or
+// restarting, refusing new prompts.
+func drainBanner(why string, width int) string {
+	what := "stops"
+	if why == manager.DrainRestarting {
+		what = "restarts"
+	}
+	text := fmt.Sprintf(" ⏸ The dxh server %s once the work in flight is done · new messages stay here, unsent ", what)
+	if width < 70 {
+		text = fmt.Sprintf(" ⏸ dxh server %s soon ", what)
+	}
+	return styleWarnBadge.Render(truncateDisplay(text, max(1, width)))
+}
+
+// drainRefusal is the toast for a message the draining server refused.
+func drainRefusal(why string) string {
+	if why == manager.DrainRestarting {
+		return "The dxh server restarts once its current work is done: your message is kept. Send it once it's back."
+	}
+	return "The dxh server stops once its current work is done: your message is kept."
 }
 
 // reconnectBanner is the window's top line while it's cut off from the server.

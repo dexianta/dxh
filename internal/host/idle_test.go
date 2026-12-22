@@ -31,13 +31,13 @@ func TestHostIdleCountsTheNetwork(t *testing.T) {
 	if why := h.DrainIfIdle(); !strings.Contains(why, "peer listener") {
 		t.Fatalf("DrainIfIdle with the peer listener on = %q", why)
 	}
-	if h.Mgr.Draining() {
+	if h.Mgr.Draining() != "" {
 		t.Fatal("drained with the peer listener on")
 	}
 	if err := h.local.PeerStopListen(); err != nil {
 		t.Fatal(err)
 	}
-	if why := h.DrainIfIdle(); why != "" || !h.Mgr.Draining() {
+	if why := h.DrainIfIdle(); why != "" || h.Mgr.Draining() == "" {
 		t.Fatalf("an idle host didn't drain: %q", why)
 	}
 }

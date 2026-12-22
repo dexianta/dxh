@@ -278,8 +278,22 @@ Each connection starts with a hello exchange:
 - With none of those, it exits after **10 minutes** (`DXH_SERVER_IDLE` or `--idle`; `0` means
   stay up for good, for always-on machines). Nothing is lost when it does: sessions revive by
   id (§8.6).
-- `dxh server stop` drains first: it waits for turns to finish and refuses new prompts.
-  `--now` interrupts.
+- `dxh server stop` drains first: it refuses new prompts, waits for the work in flight to
+  finish, and tells windows the server stopped. `--now` interrupts. `restart` drains the same
+  way and runs the server again. `status` says what it is doing. None of them starts a server.
+
+| How it goes | Work in flight | Queued prompts | Windows |
+| --- | --- | --- | --- |
+| idle exit | none, by definition | none | none attached |
+| `stop` | waits for it: turns, queues, answers owed to a harness, background work, bridge calls | run out | end ("stopped") |
+| `stop --now` | recorded as stopped, for the user to pick back up (`/reload`), as a deliberate quit of the old TUI was | lost | end ("stopped") |
+| `restart` | waits for it, as `stop` | run out | wait a moment, reconnect |
+| `restart --now` | picked back up by the next server at once | lost | wait a moment, reconnect |
+| upgrade | waits for the first idle moment (§8.4) | run out | start the newer server |
+| SIGTERM, SIGINT | picked back up on the next start | lost | start a server at once |
+| crash, `kill -9` | picked back up on the next start (the in-flight journal) | lost | start a server at once |
+
+Queued prompts live in memory only, so the rows that interrupt lose them.
 
 ### 8.3 Crashes
 
@@ -687,6 +701,26 @@ message, three times over.
      up, the gate opens, windows are taken again, and the wait starts over.
   The drain gate refuses only new prompts and sessions from outside. Prompts already queued
   still go, so a drain (a stop, later) finishes the queues.
+- **Controls** (`cmd/dxh/server_control.go`, `internal/backend/control.go`): `dxh _server
+  status | stop [--now] | restart [--now] [--db path]`, as plain HTTP on the server's socket.
+  A control request isn't a window: it opens no `Conn`, doesn't keep an idle server up, and
+  never starts a server (with none running, it says so and exits 1). Same peer-uid check.
+  - `stop` and `restart` close the drain gate (`Manager.Drain`), print what they wait for
+    (`Host.WorkReason`: a session's work, the pickup, bridge calls; not the phone link or the
+    peer listener, which only keep an idle server up), and return once it's done. Ctrl-C while
+    waiting calls it off and lets prompts in again. The drain also stops the pickup of paused
+    work; what it didn't pick up stays marked for the next start.
+  - The server answers first and leaves after: the reply's last line is sent before the main
+    loop is told to go, since closing the server would cut the reply off.
+  - `stop` returns once the server's process is gone, so its lock is free (`stop && dxh`
+    works). `restart` returns once a server with a new id answers.
+  - Restarting: tell windows (`restarting`), close the host, free the lock, then `exec` the
+    binary on disk with the arguments it was started with, minus `--ready-fd`. A failed exec
+    exits non-zero, and the windows start a server after the grace.
+  - While the server drains, windows show "⏸ The dxh server stops once the work in flight is
+    done" (the `draining` update, `Draining()` in `Reads`, and the welcome's `draining`). A
+    message refused for that keeps its draft: `ErrDraining` crosses the wire as itself
+    (code `draining`).
 - Cut off mid-send, the restored draft says whether the message may have gone: a send that
   never left says it's kept; one whose connection dropped while waiting for the answer says
   it may have been sent.
@@ -695,14 +729,23 @@ message, three times over.
     and `TestWindowRestartsAGoneServer` (crash, restart within the grace, stop);
   - `TestServerClosesOnlyWhenIdle` (with a window, with a busy owner, and a window held off
     mid-check reaching the next server), `TestServerLeavesWhenIdle` (work, a window, something
-    at the last moment, idle time 0), `TestHostIdleCountsTheNetwork`, and `TestDrainGate`
-    (refuses from outside while a queue still runs out).
+    at the last moment, idle time 0), `TestHostIdleCountsTheNetwork`, `TestDrainGate` (refuses
+    from outside while a queue still runs out) and `TestDrainRunsOutAQueueSentByHand` (the
+    same through the gated prompt path; gating every prompt fails it);
+  - `TestStopWaitsForTheWork` (waits, answers before leaving, called off, `--now`),
+    `TestServerStopEndsItsWindows` and `TestServerRestartRunsItselfAgain`, which run a whole
+    server in the test process on a temporary database, with `exec` replaced by a recorder
+    that checks the lock and the socket are already free;
+  - `TestWindowKeepsItsDraftWhileTheServerDrains`, in all three backend modes (dropping the
+    wire code fails it in codec mode).
 - Real run (temp database and HOME, private tmux): a window with no server started one and
   attached; `kill -9` on it brought a new one within a second; a garbage database ended the
   window with the server's own error; two windows opened together shared one server; the
   spawned server outlived its windows and was stopped by pid. With `DXH_SERVER_IDLE=4s` the
   server stayed while its window was open and left about 4 s after it closed, removing both
-  sockets.
+  sockets. `status` with no server said so and exited 1; `restart` ran the same pid again
+  (without `--ready-fd`) and the window was back within a second; `stop` closed the window
+  with "the dxh server was stopped" and exit 0, and removed both sockets.
 
 ## 12. What this enables later
 

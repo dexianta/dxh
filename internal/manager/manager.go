@@ -289,9 +289,9 @@ type Manager struct {
 	// interrupted holds work lost when dxh stopped a session's subprocess (quit, /reload
 	// force, crash) keyed by task ID, until a /reload picks it back up.
 	interrupted        map[string]InterruptedWork
-	resumeAfterRestart bool // the coming shutdown is a /reload: record its interruptions for automatic pickup
-	uncleanExit        bool // the coming shutdown is unplanned (panic/kill): recorded as a crash
-	draining           bool // the owner is on its way out: no new turns (drain.go)
+	resumeAfterRestart bool   // the coming shutdown is a /reload: record its interruptions for automatic pickup
+	uncleanExit        bool   // the coming shutdown is unplanned (panic/kill): recorded as a crash
+	drain              string // why the owner is on its way out, refusing new turns (drain.go)
 
 	parentMu sync.RWMutex
 	parentOf map[string]string // task -> parent task, mirrored from m.tasks for notify
@@ -2653,7 +2653,7 @@ func (m *Manager) SendPromptNowWithAttachments(taskID, text string, attachments 
 		m.mu.Unlock()
 		return fmt.Errorf("task %q not found", taskID)
 	}
-	if m.draining {
+	if m.drain != "" {
 		m.mu.Unlock()
 		return ErrDraining
 	}
@@ -3087,7 +3087,7 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 		m.mu.Unlock()
 		return fmt.Errorf("task %q not found", taskID)
 	}
-	if fresh && m.draining {
+	if fresh && m.drain != "" {
 		m.mu.Unlock()
 		return ErrDraining
 	}

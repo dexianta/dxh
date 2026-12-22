@@ -38,6 +38,7 @@ var paramNames = map[string][]string{
 	"ArchivedFolders":                {},
 	"AllLinkedNativeKeys":            {},
 	"IsKilledNative":                 {"h", "sessionID", "updatedAt"},
+	"Draining":                       {},
 	"CreateTask":                     {"name", "harness", "cwd"},
 	"CreateTaskWithOptions":          {"name", "harness", "cwd", "model", "effort"},
 	"CreateFreshTask":                {"taskID"},
@@ -324,6 +325,14 @@ func (c *Client) IsKilledNative(h core.Harness, sessionID string, updatedAt time
 	var r0 bool
 	if err := c.call(context.Background(), "IsKilledNative", []any{h, sessionID, updatedAt}, &r0); err != nil {
 		c.report("IsKilledNative", err)
+	}
+	return r0
+}
+
+func (c *Client) Draining() string {
+	var r0 string
+	if err := c.call(context.Background(), "Draining", nil, &r0); err != nil {
+		c.report("Draining", err)
 	}
 	return r0
 }
