@@ -262,13 +262,16 @@ func drawFirefliesField(c *dotCanvas, an spaceAnchor, st ambientState) {
 }
 
 // ---------------------------------------------------------------------------------------
-// /pixel snow — flakes swaying down and piling up; typing whips up a blizzard.
+// /pixel snow — layered snowfall drifting on shifting breezes and piling up; typing whips
+// up a blizzard, and Enter sends a sweeping gust of wind-whipped snow across the scene.
 
 func drawSnowField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	w := float64(c.w)
 	top, ground := an.chatTop, math.Min(an.chatBottom, float64(c.h))
+	if w <= 0 || ground <= top {
+		return
+	}
 	fall := st.drift*12 + st.pos*1.1
-	windX := st.pos * 0.9
 	e := st.energy()
 	depth := math.Min(7, st.drift*0.01+st.pos*0.004)
 	// Each showing's drift has its own lie: where it banks up and how long its waves run
@@ -278,62 +281,208 @@ func drawSnowField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		roll *= 1 + float64(0.35*st.vary(75, 0))
 	}
 	pile := func(x float64) float64 { return depth * (0.55 + 0.45*noise1(x*roll, drifts)) }
-	gust := 0.0
-	// Each Enter's gust whirls at its own place, its own size, either way round.
+
+	// Shifting global breeze: an analytical integral of three slow incommensurate waves so
+	// the wind naturally drifts one way, pauses in calm air, then swings back the other way.
+	windSign := 1.0
+	windPhase := 0.0
+	if st.seed != 0 {
+		windPhase = st.vary(968, 0) * math.Pi
+		if st.chance(969, 0, 0.5) {
+			windSign = -1.0
+		}
+	}
+	p1 := math.Mod(st.drift*0.18+windPhase, 2*math.Pi)
+	p2 := math.Mod(st.drift*0.073+windPhase*1.7+1.1, 2*math.Pi)
+	p3 := math.Mod(st.drift*0.37+windPhase*0.6+2.4, 2*math.Pi)
+	breezeX := windSign * (18*math.Sin(p1) + 11*math.Sin(p2) + 6*math.Sin(p3))
+	breezeVel := windSign * (18*0.18*math.Cos(p1) + 11*0.073*math.Cos(p2) + 6*0.37*math.Cos(p3))
+	typingWindX := windSign * st.pos * 0.55
+
+	// Enter sends a sweeping wind gust + flurry ribbon forward across the open canvas
+	// (monotonic sweep rather than a reversing warp).
+	gustEnv := 0.0
+	gustPhase := 0.0
+	gustDir := windSign
 	gx0, gy0, gr := an.cx, an.cy, an.r
+	gustCurve := 0.35
+	gustSalt := st.mix(981)
 	if st.event > 0 {
-		gust = math.Sin(st.eventPhase()*math.Pi) * 1.6
+		gustPhase = st.eventPhase()
+		gustEnv = math.Sin(gustPhase * math.Pi)
 		if st.seed != 0 {
 			ek := st.eventKey()
-			gx0 = clampF(an.cx+float64(0.35*an.r*st.vary(976, ek)), 0, w)
+			gx0 = clampF(an.cx+float64(0.32*an.r*st.vary(976, ek)), 0, w)
 			gy0 = clampF(an.cy+float64((ground-top)*0.2*st.vary(977, ek)), top, ground)
 			gr = an.r * (0.85 + float64(0.2*st.vary(978, ek)))
 			gr = math.Min(gr, math.Max(w*0.3, (ground-top)*1.2))
-			gust *= 1 + float64(0.25*st.vary(979, ek))
+			gustCurve = 0.25 + 0.35*math.Abs(st.vary(979, ek))
 			if st.chance(980, ek, 0.5) {
-				gust = -gust
+				gustDir = -gustDir
 			}
+			gustSalt = st.mix(981) ^ uint32(ek*2654435761)
 		}
 	}
+	gustBandY := math.Max(14, math.Min(gr*0.55, (ground-top)*0.42))
+	gustFrontX := gx0 + gustDir*gr*(1.6*gustPhase-0.8)
+
+	// Bounded time coordinates for smooth 2D turbulent air pockets (safe on long-running clocks).
+	turbT := wrapModF(st.drift*0.22+st.pos*0.015, 4096)
+	turbSaltX, turbSaltY := st.mix(985), st.mix(986)
+
 	n := int(math.Min(700, w*(ground-top)/110))
 	span := ground - top + 8
 	sizes, starts, across, sway := st.mix(971), st.mix(972), st.mix(973), st.mix(974)
+	crossSalt, freqSalt, flutterSalt, shapeSalt := st.mix(975), st.mix(982), st.mix(983), st.mix(984)
+
 	for i := 0; i < n; i++ {
-		sp := 0.5 + 0.7*hash01(i, sizes)
-		y := top - 4 + wrapModF(hash01(i, starts)*span+fall*sp, span)
-		x := wrapModF(hash01(i, across)*w+windX*sp+math.Sin(fall*0.06*sp+hash01(i, sway)*6.28)*3, w)
-		if gust != 0 {
-			dx, dy := x-gx0, (y-gy0)*2
-			d := math.Hypot(dx, dy)
-			if d < gr {
-				a := gust * (1 - d/gr)
-				ca, sa := math.Cos(a), math.Sin(a)
-				x, y = gx0+dx*ca-dy*sa, gy0+(dx*sa+dy*ca)/2
+		depthZ := hash01(i, sizes) // 0 = far dust, 1 = near heavy flake
+		sp := 0.42 + 0.86*depthZ
+
+		// Independent per-flake cross-current so neighboring flakes can drift opposite ways.
+		crossBias := (hash01(i, crossSalt) - 0.5) * 2.0 // -1..+1
+		// Two-frequency leaf-like flutter with randomized amplitude & cadence per flake.
+		f1 := 0.045 + 0.055*hash01(i, freqSalt)
+		f2 := 0.11 + 0.09*hash01(i, flutterSalt)
+		phi1 := hash01(i, sway) * 2 * math.Pi
+		phi2 := hash01(i, shapeSalt) * 2 * math.Pi
+		amp1 := (2.2 + 3.8*(1-depthZ*0.45)) * (0.65 + 0.7*hash01(i+17, sway))
+		amp2 := 1.1 + 1.9*hash01(i+31, flutterSalt)
+		ft := math.Mod(fall*sp, 2*math.Pi/0.001)
+		flutterX := amp1*math.Sin(math.Mod(ft*f1+phi1, 2*math.Pi)) + amp2*math.Sin(math.Mod(ft*f2+phi2, 2*math.Pi))
+		flutterY := (0.9 + 1.4*(1-depthZ*0.5)) * math.Sin(math.Mod(ft*(f1*0.85)+phi2, 2*math.Pi))
+
+		baseY := top - 4 + wrapModF(hash01(i, starts)*span+fall*sp, span)
+		baseX := wrapModF(hash01(i, across)*w+(breezeX+typingWindX)*(0.45+0.75*depthZ)+crossBias*st.drift*5.5*(0.5+0.5*depthZ)+flutterX, w)
+
+		// Local 2D wind eddies: nearby pockets swirl, drift left/right, or lift gently in updrafts.
+		turbScale := (0.6 + 0.7*depthZ) * (1 + e*0.9)
+		eddyX := (noise2(baseX*0.022+turbT*0.35, baseY*0.028-turbT*0.18, turbSaltX) - 0.5) * 16 * turbScale
+		eddyY := (noise2(baseX*0.026-turbT*0.22, baseY*0.024+turbT*0.25, turbSaltY) - 0.5) * 6.5 * turbScale
+
+		x := wrapModF(baseX+eddyX, w)
+		y := baseY + flutterY + eddyY
+
+		// Sweeping Enter gust pushes flakes monotonically forward as the front passes.
+		gustStreak := 0.0
+		if gustEnv > 0 {
+			dxFront := (x - gustFrontX) / math.Max(16, gr*0.55)
+			dyBand := (y - gy0) / gustBandY
+			bandR2 := dxFront*dxFront + dyBand*dyBand
+			if bandR2 < 1.35 {
+				local := math.Exp(-bandR2 * 1.9) * gustEnv
+				push := gustDir * local * (9 + 11*depthZ) * (0.45 + 0.55*gustPhase)
+				lift := math.Sin(x*0.06+gustPhase*math.Pi) * local * 2.5
+				x = wrapModF(x+push, w)
+				y += lift
+				gustStreak = local * (3.5 + 5.5*depthZ)
 			}
 		}
+
 		if y < top || y > ground-pile(x) {
 			continue
 		}
-		big := sp > 1.0
-		if big {
+
+		near := depthZ > 0.84
+		mid := !near && depthZ > 0.46
+		if near {
 			c.use(matSnow)
 		} else {
 			c.use(matSnowFar)
 		}
 		gx, gy := roundInt(x), roundInt(y)
-		if e > 0.45 { // blizzard: flakes streak sideways
-			c.lineF(x-(e-0.45)*10*sp, y-1, x, y, inkMid)
+		topDot := int(math.Ceil(top))
+		botDot := int(math.Floor(ground))
+
+		// Blizzard streaks follow the actual local wind direction (not hardcoded rightward).
+		if e > 0.45 {
+			dirVel := breezeVel*0.35 + windSign*(e-0.45)*11 + crossBias*2.2
+			streakX := clampF(dirVel*(0.45+0.65*depthZ), -14, 14)
+			streakY := clampF(1.0+1.4*depthZ, 0.8, 3.0)
+			c.lineF(x-streakX, math.Max(top, y-streakY), x, y, inkMid)
+		} else if gustStreak > 1.2 {
+			c.lineF(x-gustDir*gustStreak, math.Max(top, y-0.6), x, y, inkMid)
 		}
-		if big {
+
+		if near {
 			c.set(gx, gy, inkNear)
-			c.set(gx-1, gy, inkMid)
-			c.set(gx+1, gy, inkMid)
-			c.set(gx, gy-1, inkMid)
-			c.set(gx, gy+1, inkMid)
+			// Varied near-flake shapes so big flakes don't all look like identical stamps.
+			switch int(hash01(i, shapeSalt) * 3) {
+			case 0: // classic soft cross
+				c.set(gx-1, gy, inkMid)
+				c.set(gx+1, gy, inkMid)
+				if gy-1 >= topDot {
+					c.set(gx, gy-1, inkMid)
+				}
+				if gy+1 < botDot {
+					c.set(gx, gy+1, inkMid)
+				}
+			case 1: // plump 2x2 snowflake
+				c.set(gx+1, gy, inkMid)
+				if gy+1 < botDot {
+					c.set(gx, gy+1, inkMid)
+					c.set(gx+1, gy+1, inkFar)
+				}
+			default: // delicate tumbling diamond/cluster
+				c.set(gx-1, gy, inkMid)
+				c.set(gx+1, gy, inkFar)
+				if gy-1 >= topDot {
+					c.set(gx, gy-1, inkFar)
+				}
+			}
+		} else if mid {
+			c.set(gx, gy, inkMid)
+			if math.Sin(math.Mod(ft*f2+phi2, 2*math.Pi)) > 0.35 {
+				c.set(gx+1, gy, inkFar)
+			}
 		} else {
 			c.set(gx, gy, inkFar)
 		}
 	}
+
+	// Wind-whipped flurry crystals & light spindrift carried along the Enter gust ribbon.
+	if gustEnv > 0.04 {
+		flurryN := int(clampF(gr*0.55, 24, 52))
+		for i := 0; i < flurryN; i++ {
+			u := hash01(i, gustSalt)
+			v := (hash01(i, gustSalt+1) - 0.5) * 2.0
+			spd := 0.65 + 0.75*hash01(i, gustSalt+2)
+			// Each flurry crystal sweeps monotonically forward in gustDir along a gentle arc.
+			startX := gx0 - gustDir*gr*(0.85-0.95*u)
+			travel := gustDir * gr * 1.15 * gustPhase * spd
+			fx := startX + travel
+			if fx < 0 || fx >= w {
+				continue
+			}
+			arc := math.Sin(gustPhase*math.Pi*1.2+u*4.2) * gustBandY * gustCurve * 0.35
+			fy := gy0 + v*gustBandY*0.78 + arc + gustPhase*3.5*spd
+			if fy < top+1 || fy > ground-pile(fx) {
+				continue
+			}
+			// Fade flurry density in and out naturally at the ends of the gust.
+			if hash01(i, gustSalt+3) > gustEnv*1.15 {
+				continue
+			}
+			bright := hash01(i, gustSalt+4) > 0.52
+			if bright {
+				c.use(matSnow)
+			} else {
+				c.use(matSnowFar)
+			}
+			tail := gustDir * (2.5 + 5.0*gustEnv*spd)
+			if fx-tail >= 0 && fx-tail < w {
+				c.lineF(fx-tail, math.Max(top, fy-0.7), fx, fy, inkFar)
+			}
+			gx, gy := roundInt(fx), roundInt(fy)
+			if bright {
+				c.set(gx, gy, inkNear)
+				c.set(gx-roundInt(gustDir), gy, inkMid)
+			} else {
+				c.set(gx, gy, inkMid)
+			}
+		}
+	}
+
 	// The drift along the ground.
 	c.use(matSnowPile)
 	for x := 0; x < int(w); x++ {
