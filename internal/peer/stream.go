@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -30,7 +31,7 @@ const (
 type StreamEnvelope struct {
 	Artifact       *core.Artifact        `json:"artifact,omitempty"`
 	ArtifactRef    string                `json:"artifact_ref,omitempty"`
-	Type           string                `json:"type"` // "state" | "action_result" | "error"
+	Type           string                `json:"type"` // "state" | "action_result" | "artifact" | "models" | "error"
 	PeerName       string                `json:"peer_name,omitempty"`
 	DXHVersion     string                `json:"dxh_version,omitempty"`
 	SelectedTaskID string                `json:"selected_task_id,omitempty"`
@@ -39,16 +40,29 @@ type StreamEnvelope struct {
 	OK             bool                  `json:"ok,omitempty"`
 	Message        string                `json:"message,omitempty"`
 	Error          string                `json:"error,omitempty"`
+	// Models answers "list_models": this host's model list for one harness.
+	Models *discover.ProviderModels `json:"models,omitempty"`
+	// Features lists what this host's stream does beyond the original actions (state frames);
+	// a viewer offers those only when listed, so an older host is told apart without versions.
+	Features []string `json:"features,omitempty"`
 }
 
 // StreamAction is sent from a viewing client to the peer server over GET /api/peer/ws.
 type StreamAction struct {
-	Type     string              `json:"type"` // "select_task" | "send_prompt" | "answer_input" | "cancel" | "set_permission"
+	Type     string              `json:"type"` // "select_task" | "send_prompt" | "answer_input" | "cancel" | "set_permission" | "set_model" | "list_models" | "read_artifact"
 	TaskID   string              `json:"task_id,omitempty"`
 	Text     string              `json:"text,omitempty"`
 	Mode     core.PermissionMode `json:"mode,omitempty"`
 	Decision *core.InputDecision `json:"decision,omitempty"`
+	// set_model (PeerFeatureModels): the session's new model and effort, as /model takes them.
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+	// list_models (PeerFeatureModels): which harness's models; empty means the task's harness.
+	Harness core.Harness `json:"harness,omitempty"`
 }
+
+// PeerFeatureModels in a state frame's Features: the host answers set_model and list_models.
+const PeerFeatureModels = "models"
 
 func peerCanAccessTask(p store.PeerRecord, t core.Task) bool {
 	if t.ForkedFrom != nil && t.ForkedFrom.SourcePeerID != "" && t.ForkedFrom.SourcePeerID != p.ID {
@@ -157,6 +171,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 			Type:           "state",
 			PeerName:       s.peerName,
 			DXHVersion:     core.Version,
+			Features:       []string{PeerFeatureModels},
 			SelectedTaskID: curSel,
 			Sessions:       summaries,
 			Task:           taskSnap,
@@ -351,6 +366,64 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: true, Message: fmt.Sprintf("Permission mode: %s", eff)})
 				triggerPush()
 			}
+		case "set_model":
+			if tid == "" {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "task_id required"})
+				continue
+			}
+			sn, ok := s.mgr.Snapshot(tid)
+			if !ok || !peerCanAccessTask(p, sn.Task) {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "task is not accessible to this peer"})
+				continue
+			}
+			if p.MaxPermission == core.PermAsk && sn.Task.PermissionMode == core.PermAuto {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "peer max_permission=ask cannot modify an auto-permission session"})
+				continue
+			}
+			model, effort := strings.TrimSpace(act.Model), strings.TrimSpace(act.Effort)
+			// A live switch can wait on the harness for seconds: keep reading (cancel, answers) meanwhile.
+			go func() {
+				defer core.RecoverPanic("peer.stream.set_model")
+				if err := s.mgr.SetTaskModelEffort(tid, model, effort); err != nil {
+					_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: err.Error()})
+					return
+				}
+				label := model
+				if after, ok := s.mgr.Snapshot(tid); ok {
+					label = after.Task.Model
+					if after.Task.Effort != "" {
+						label += " · " + after.Task.Effort
+					}
+				}
+				if strings.TrimSpace(label) == "" {
+					label = "the harness's default"
+				}
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: true, Message: "Session model: " + label})
+				triggerPush()
+			}()
+		case "list_models":
+			h := act.Harness
+			if h == "" && tid != "" {
+				if sn, ok := s.mgr.SnapshotMeta(tid); ok && peerCanAccessTask(p, sn.Task) {
+					h = sn.Task.ActiveHarness
+				}
+			}
+			if h != core.HarnessAgy && h != core.HarnessCodex && h != core.HarnessClaude {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: "unknown harness"})
+				continue
+			}
+			go func() {
+				defer core.RecoverPanic("peer.stream.list_models")
+				mctx, mcancel := context.WithTimeout(ctx, 12*time.Second)
+				defer mcancel()
+				fetch := s.fetchModels
+				if fetch == nil {
+					fetch = discover.FetchModels
+				}
+				pm := fetch(mctx, h)
+				pm.Harness = h
+				_ = writeFrame(StreamEnvelope{Type: "models", Models: &pm})
+			}()
 		default:
 			_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: fmt.Sprintf("unknown action %q", act.Type)})
 		}

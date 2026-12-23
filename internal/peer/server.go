@@ -48,6 +48,9 @@ type ServerConfig struct {
 	WorktreesBaseDir string // defaults to ~/.dxh/worktrees
 	PeerName         string // optional override (defaults to saved peer_name or hostname)
 	OnUpdate         UpdateHook
+	// FetchModels answers a viewer's list_models (defaults to discover.FetchModels: this
+	// host's own harness CLIs decide what its sessions can run).
+	FetchModels func(context.Context, core.Harness) discover.ProviderModels
 	// AllowAnyLocalAddr is only for in-process httptest unit tests.
 	AllowAnyLocalAddr bool
 }
@@ -69,6 +72,7 @@ type Server struct {
 	worktreesBaseDir  string
 	peerName          string
 	onUpdate          UpdateHook
+	fetchModels       func(context.Context, core.Harness) discover.ProviderModels
 	allowAnyLocalAddr bool
 
 	httpSrv *http.Server
@@ -127,6 +131,7 @@ func newServer(cfg ServerConfig) (*Server, error) {
 		worktreesBaseDir:  worktreesDir,
 		peerName:          peerName,
 		onUpdate:          cfg.OnUpdate,
+		fetchModels:       cfg.FetchModels,
 		allowAnyLocalAddr: cfg.AllowAnyLocalAddr,
 		relayCtx:          relayCtx,
 		relayCancel:       relayCancel,

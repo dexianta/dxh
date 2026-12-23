@@ -24,12 +24,13 @@ import (
 var ownerSideImports = map[string][]string{
 	"store":   nil,
 	"host":    nil,
-	"peer":    {"app.go", "peer_cmd.go", "peer_view.go"},
+	"peer":    {"app.go", "peer_cmd.go", "peer_view.go", "peer_view_compose.go"},
 	"remote":  {"app.go", "remote_panel.go"},
 	"adapter": {"app.go", "btw.go", "catalog_connection.go", "catalog_insights.go", "catalog_topics.go"},
-	// discover is fine for its static tables (model lists, profiles); scanning the harness
+	// discover is fine for its static tables (model lists, profiles; peer_view_compose.go only
+	// uses a host's model list it was sent); scanning the harness
 	// stores on disk belongs to the server. Each file here needs sorting into one or the other.
-	"discover": {"app.go", "btw.go", "catalog_brief_data.go", "catalog_cockpit.go", "catalog_connection.go", "catalog_folder_search.go", "catalog_insights.go", "catalog_insights_data.go", "connection_picker.go", "harness_updates.go", "peer_cmd.go", "permissions_panel.go", "prose.go", "review_cmd.go", "skills_panel.go", "usage_panel.go"},
+	"discover": {"app.go", "btw.go", "catalog_brief_data.go", "catalog_cockpit.go", "catalog_connection.go", "catalog_folder_search.go", "catalog_insights.go", "catalog_insights_data.go", "connection_picker.go", "harness_updates.go", "peer_cmd.go", "peer_view_compose.go", "permissions_panel.go", "prose.go", "review_cmd.go", "skills_panel.go", "usage_panel.go"},
 }
 
 // execFiles run processes. Clipboard, opening links and the native-CLI hand-off stay in the

@@ -480,6 +480,14 @@ type Model struct {
 	peerViewInitialTask  string
 	peerViewCatalogKey   string
 	peerViewDrafts       map[string][]rune
+	// /model on a session on another host: that host's dxh version, whether its stream
+	// answers /model (peer.PeerFeatureModels), and its own model lists.
+	peerViewVersion string
+	peerHasModels   bool
+	peerModels      map[core.Harness]discover.ProviderModels
+	peerModelsAsked map[core.Harness]bool
+	peerModelWanted bool // open the picker when the host's list arrives
+	peerModelOpen   bool // the model picker is open for the host's session (mode stays modePeerView)
 
 	// Rename modal state
 	renameTaskID string
@@ -3941,105 +3949,13 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Slash-command dropdown interception when typing "/..."
-	slashActive, _, slashMatches := slashDropdownState(string(m.inputRunes))
-	if slashActive && !m.slashHidden {
-		if m.slashCursor >= len(slashMatches) && len(slashMatches) > 0 {
-			m.slashCursor = len(slashMatches) - 1
-		}
-		switch key {
-		case "up", "ctrl+p":
-			if len(slashMatches) > 0 {
-				m.slashCursor = (m.slashCursor + len(slashMatches) - 1) % len(slashMatches)
-			}
-			return m, nil
-		case "down", "ctrl+n":
-			if len(slashMatches) > 0 {
-				m.slashCursor = (m.slashCursor + 1) % len(slashMatches)
-			}
-			return m, nil
-		case "tab":
-			if len(slashMatches) > 0 {
-				chosen := slashMatches[m.slashCursor]
-				fill := "/" + chosen.Name
-				if chosen.Args != "" || chosen.Details != "" || len(chosen.Options) > 0 {
-					fill += " "
-				}
-				m.inputRunes = []rune(fill)
-				m.inputPos = len(m.inputRunes)
-				m.slashCursor = 0
-				m.slashHidden = false
-			}
-			return m, nil
-		case "esc":
-			m.slashHidden = true
-			return m, nil
-		case "enter":
-			if len(slashMatches) > 0 {
-				chosen := slashMatches[m.slashCursor]
-				if chosen.NeedsArgs {
-					m.inputRunes = []rune("/" + chosen.Name + " ")
-					m.inputPos = len(m.inputRunes)
-					m.slashCursor = 0
-					return m, nil
-				}
-				m.inputRunes = nil
-				m.inputPos = 0
-				m.slashCursor = 0
-				return m.executeSlashCommand(snap, chosen.Name, "")
-			}
-		}
-	}
-
-	// Detailed subcommand / argument dropdown after "/<cmd> " (e.g. after pressing Tab).
-	if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(string(m.inputRunes)); argActive && !m.slashHidden {
-		if len(argOpts) > 0 {
-			if m.slashCursor >= len(argOpts) {
-				m.slashCursor = len(argOpts) - 1
-			}
-			if m.slashCursor < 0 {
-				m.slashCursor = 0
-			}
-			switch key {
-			case "up", "ctrl+p":
-				m.slashCursor = (m.slashCursor + len(argOpts) - 1) % len(argOpts)
-				if argCmd.Name == "pixel" {
-					m.nudgePixelPreview()
-				}
-				return m, nil
-			case "down", "ctrl+n":
-				m.slashCursor = (m.slashCursor + 1) % len(argOpts)
-				if argCmd.Name == "pixel" {
-					m.nudgePixelPreview()
-				}
-				return m, nil
-			case "tab":
-				idx := m.slashCursor
-				// If already matching the current option verbatim, Tab cycles to the next option.
-				if strings.EqualFold(strings.TrimSpace(argQuery), argOpts[idx].Value) && len(argOpts) > 1 {
-					idx = (idx + 1) % len(argOpts)
-					m.slashCursor = idx
-				}
-				m.inputRunes = []rune("/" + argCmd.Name + " " + argOpts[idx].Value)
-				m.inputPos = len(m.inputRunes)
-				if argCmd.Name == "pixel" {
-					m.nudgePixelPreview()
-				}
-				return m, nil
-			case "esc":
-				m.slashHidden = true
-				return m, nil
-			case "enter":
-				chosen := argOpts[m.slashCursor]
-				m.inputRunes = nil
-				m.inputPos = 0
-				m.slashCursor = 0
-				return m.executeSlashCommand(snap, argCmd.Name, chosen.Value)
-			}
-		} else if key == "esc" {
-			m.slashHidden = true
-			return m, nil
-		}
+	// Slash-command dropdown interception when typing "/...", then the argument dropdown after "/<cmd> ".
+	if handled, mm, cmd := m.slashMenuKey(key, slashMenu{
+		cmds: slashCommands,
+		args: m.slashArgDropdown,
+		run:  func(name, args string) (tea.Model, tea.Cmd) { return m.executeSlashCommand(snap, name, args) },
+	}); handled {
+		return mm, cmd
 	}
 
 	// @file / @session fuzzy dropdown interception when cursor sits inside an @token.
@@ -4436,10 +4352,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case "alt+enter", "ctrl+j":
-		m.insertInputRune('\n')
-		return m, nil
-
 	case "backspace":
 		if m.inputPos > 0 {
 			m.resetPromptHistory()
@@ -4460,76 +4372,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case "delete", "ctrl+d":
-		if m.inputPos < len(m.inputRunes) {
-			m.resetPromptHistory()
-			m.inputRunes = append(m.inputRunes[:m.inputPos], m.inputRunes[m.inputPos+1:]...)
-			m.slashCursor = 0
-			m.slashHidden = false
-		}
-		return m, nil
-
-	case "ctrl+u":
-		if m.inputPos > 0 {
-			m.resetPromptHistory()
-			start := 0
-			for i := m.inputPos - 1; i >= 0; i-- {
-				if m.inputRunes[i] == '\n' {
-					if i == m.inputPos-1 {
-						// Already at start of a line: delete the preceding newline + line above.
-						continue
-					}
-					start = i + 1
-					break
-				}
-			}
-			m.inputRunes = append(m.inputRunes[:start], m.inputRunes[m.inputPos:]...)
-			m.inputPos = start
-			m.slashCursor = 0
-			m.slashHidden = false
-		}
-		return m, nil
-
-	case "ctrl+k":
-		if m.inputPos < len(m.inputRunes) {
-			m.resetPromptHistory()
-			end := len(m.inputRunes)
-			for i := m.inputPos; i < len(m.inputRunes); i++ {
-				if m.inputRunes[i] == '\n' {
-					if i == m.inputPos {
-						end = i + 1
-					} else {
-						end = i
-					}
-					break
-				}
-			}
-			m.inputRunes = append(m.inputRunes[:m.inputPos], m.inputRunes[end:]...)
-			m.slashCursor = 0
-			m.slashHidden = false
-		}
-		return m, nil
-
-	case "left":
-		if m.inputPos > 0 {
-			m.inputPos--
-		}
-		return m, nil
-
-	case "right":
-		if m.inputPos < len(m.inputRunes) {
-			m.inputPos++
-		}
-		return m, nil
-
-	case "alt+left", "alt+b", "ctrl+left":
-		m.moveWordLeft()
-		return m, nil
-
-	case "alt+right", "alt+f", "ctrl+right":
-		m.moveWordRight()
-		return m, nil
-
 	case "home", "ctrl+a":
 		if len(m.inputRunes) == 0 {
 			if m.jumpToNeedsInput() {
@@ -4538,19 +4380,8 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.inputPos = 0
 		return m, nil
-
-	case "end", "ctrl+e":
-		m.inputPos = len(m.inputRunes)
-		return m, nil
-
-	case "ctrl+w", "alt+backspace":
-		m.resetPromptHistory()
-		m.deleteWordBackward()
-		return m, nil
-
-	case "alt+d":
-		m.resetPromptHistory()
-		m.deleteWordForward()
+	}
+	if m.editComposerKey(key) {
 		return m, nil
 	}
 
@@ -7788,6 +7619,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	belowComposerLines := m.renderActiveInlinePanel(paneWidth)
 	m.inlinePanelMaxRows = 0
 	belowCardKind := ""
+	if len(belowComposerLines) == 0 && m.mode == modePeerView {
+		belowComposerLines = m.renderPeerSlashMenu(paneWidth)
+	}
 	if len(belowComposerLines) == 0 && m.mode == modeChat {
 		if active, prefix, matches := slashDropdownState(string(m.inputRunes)); active && !m.slashHidden {
 			cur := m.slashCursor
@@ -8197,6 +8031,11 @@ func (m *Model) openClickedLinkCmd(linkURL, cwd string) tea.Cmd {
 // beneath the Catalog divider (in Catalog), pushing content up with zero popups.
 func (m *Model) renderActiveInlinePanel(width int) []string {
 	switch m.mode {
+	case modePeerView:
+		if m.peerModelOpen {
+			return m.renderInlineModelPanel(width)
+		}
+		return nil
 	case modeNewTask:
 		return m.renderInlineNewTaskPanel(width)
 	case modeSelectModel:
@@ -8498,7 +8337,7 @@ func (m *Model) renderInlineConfirmKillPanel(width int) []string {
 }
 
 func (m *Model) renderInlineModelPanel(width int) []string {
-	models := m.modelOptionsForHarness(m.modelHarness)
+	models := m.modelPanelOptions()
 	if m.modelOptIdx >= len(models) {
 		m.modelOptIdx = 0
 	}
@@ -8522,14 +8361,19 @@ func (m *Model) renderInlineModelPanel(width int) []string {
 	effLabelPad := padRightDisplay(prof.EffortLabel()+":", 10)
 	modelLabelPad := padRightDisplay("Model:", 10)
 
-	scopeLabel := string(m.modelHarness) + " · this session"
-	if snap, ok := m.mgr.Snapshot(m.modelTaskID); ok && strings.TrimSpace(snap.Task.Name) != "" {
-		scopeLabel = fmt.Sprintf("%s (%s · this session)", truncateDisplay(snap.Task.Name, 22), m.modelHarness)
+	panelTask, havePanelTask := m.modelPanelTask()
+	where := "this session"
+	if m.peerModelOpen {
+		where = "on @" + m.peerViewPeer
+	}
+	scopeLabel := string(m.modelHarness) + " · " + where
+	if havePanelTask && strings.TrimSpace(panelTask.Name) != "" {
+		scopeLabel = fmt.Sprintf("%s (%s · %s)", truncateDisplay(panelTask.Name, 22), m.modelHarness, where)
 	}
 	head := fmt.Sprintf("  %s", styleDrawerTitle.Render("Model & Effort · "+scopeLabel))
-	if snap, ok := m.mgr.Snapshot(m.modelTaskID); ok {
+	if havePanelTask {
 		curLbl := "chosen by " + string(m.modelHarness) + " for this account"
-		if bm, ef := prof.DisplayModelEffort(snap.Task.Model, snap.Task.Effort); bm != "" {
+		if bm, ef := prof.DisplayModelEffort(panelTask.Model, panelTask.Effort); bm != "" {
 			curLbl = bm
 			if ef != "" {
 				curLbl += " · " + ef
@@ -9041,7 +8885,7 @@ func wrapComposerLines(runes []rune, textWidth int) []composerLineSpan {
 }
 
 func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
-	composerCursor := m.mode == modeChat
+	composerCursor := m.mode == modeChat || (m.mode == modePeerView && !m.peerModelOpen)
 	isShellBang := len(m.attachments) == 0 && len(m.inputRunes) > 0 && m.inputRunes[0] == '!'
 	caret := stylePromptCaret.Render("> ")
 	caretCols := 3 // " " + "> "
@@ -9489,7 +9333,7 @@ func (m *Model) openModelModal(t core.Task) {
 }
 
 func (m *Model) updateSelectModel(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	models := m.modelOptionsForHarness(m.modelHarness)
+	models := m.modelPanelOptions()
 	if m.modelOptIdx >= len(models) {
 		m.modelOptIdx = 0
 	}
@@ -9505,10 +9349,17 @@ func (m *Model) updateSelectModel(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.prevMode == modeChat && m.activeTaskID != "" {
 		retMode = modeChat
 	}
+	closePanel := func() {
+		if m.peerModelOpen {
+			m.peerModelOpen = false // back to the host's session view
+			return
+		}
+		m.mode = retMode
+	}
 
 	switch msg.String() {
 	case "esc":
-		m.mode = retMode
+		closePanel()
 		return m, nil
 	case "tab", "shift+tab":
 		if len(effs) > 0 {
@@ -9525,7 +9376,7 @@ func (m *Model) updateSelectModel(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.modelField--
 			return m, nil
 		}
-		m.mode = retMode
+		closePanel()
 		return m, nil
 	case "left", "h":
 		if m.modelField == 0 && len(models) > 0 {
@@ -9551,12 +9402,17 @@ func (m *Model) updateSelectModel(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		prof := discover.ProfileFor(m.modelHarness)
 		resolvedModel, resolvedEff := prof.ResolveOption(chosen, rawEff)
+		if m.peerModelOpen {
+			// A session on another host: that host applies it (never the local manager).
+			closePanel()
+			return m, m.sendPeerActionCmd(peer.StreamAction{Type: "set_model", TaskID: m.modelTaskID, Model: resolvedModel, Effort: resolvedEff})
+		}
 		if err := m.mgr.SetTaskModelEffort(m.modelTaskID, resolvedModel, resolvedEff); err != nil {
 			m.setErrorToast("Model error: " + err.Error())
 		} else {
 			m.setToast("Session model: " + sessionModelLabel(prof, resolvedModel, resolvedEff) + m.deferredApplyNote(m.modelTaskID, m.modelHarness))
 		}
-		m.mode = retMode
+		closePanel()
 		return m, nil
 	}
 	return m, nil

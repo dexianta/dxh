@@ -320,12 +320,17 @@ var slashCommands = []slashCommand{
 // slashDropdownState returns (active, prefix, matches) when the composer is typing a /command
 // strictly at the beginning of the input (mid-sentence /tokens do not count).
 func slashDropdownState(input string) (bool, string, []slashCommand) {
+	return slashDropdownStateIn(input, slashCommands)
+}
+
+// slashDropdownStateIn is slashDropdownState over cmds (the remote view offers fewer commands).
+func slashDropdownStateIn(input string, cmds []slashCommand) (bool, string, []slashCommand) {
 	if !strings.HasPrefix(input, "/") || strings.Contains(input, "\n") || strings.Contains(input, " ") {
 		return false, "", nil
 	}
 	prefix := strings.ToLower(strings.TrimPrefix(input, "/"))
 	var prefixMatches, subMatches []slashCommand
-	for _, cmd := range slashCommands {
+	for _, cmd := range cmds {
 		if prefix == "" {
 			if cmd.HiddenWhenEmpty {
 				continue
@@ -345,6 +350,11 @@ func slashDropdownState(input string) (bool, string, []slashCommand) {
 // slashArgDropdownState activates after a complete "/<cmd> " (e.g. after pressing Tab)
 // to show detailed command info and filter selectable subcommand options.
 func slashArgDropdownState(input string) (active bool, cmd slashCommand, argQuery string, opts []slashArgOption) {
+	return slashArgDropdownStateIn(input, slashCommands)
+}
+
+// slashArgDropdownStateIn is slashArgDropdownState over cmds.
+func slashArgDropdownStateIn(input string, cmds []slashCommand) (active bool, cmd slashCommand, argQuery string, opts []slashArgOption) {
 	if !strings.HasPrefix(input, "/") || strings.Contains(input, "\n") {
 		return false, slashCommand{}, "", nil
 	}
@@ -354,7 +364,7 @@ func slashArgDropdownState(input string) (active bool, cmd slashCommand, argQuer
 	}
 	name := strings.ToLower(strings.TrimSpace(input[1:spIdx]))
 	found := false
-	for _, c := range slashCommands {
+	for _, c := range cmds {
 		if c.Name == name {
 			cmd = c
 			found = true

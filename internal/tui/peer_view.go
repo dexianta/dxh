@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,6 +62,7 @@ func (m *Model) enterPeerViewTarget(target backend.PeerRef, taskID, catalogKey s
 	m.peerViewSessions = nil
 	m.peerViewTask = nil
 	m.peerViewConnecting = true
+	m.resetPeerComposerState()
 	m.inputRunes = nil
 	m.inputPos = 0
 	m.peerViewCatalogKey = catalogKey
@@ -135,6 +137,7 @@ func (m *Model) exitPeerView(toast string) {
 		}
 	}
 	m.artifacts = nil
+	m.resetPeerComposerState()
 	m.peerViewCatalogKey = ""
 	m.peerViewInitialTask = ""
 	m.closePeerStream()
@@ -203,6 +206,13 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 		if p := m.artifacts; p != nil && p.taskID != msg.frame.SelectedTaskID {
 			m.artifacts = nil
 		}
+		if msg.frame.DXHVersion != "" {
+			m.peerViewVersion = msg.frame.DXHVersion
+		}
+		m.peerHasModels = slices.Contains(msg.frame.Features, peer.PeerFeatureModels)
+		if m.peerModelOpen && msg.frame.SelectedTaskID != m.modelTaskID {
+			m.peerModelOpen = false // the picker was for the session just switched away from
+		}
 		m.peerViewSessions = msg.frame.Sessions
 		m.peerViewTaskID = msg.frame.SelectedTaskID
 		if msg.frame.Task != nil {
@@ -219,12 +229,18 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 				p.load(*msg.frame.Artifact, nil)
 			}
 		}
+	case "models":
+		m.handlePeerModelsFrame(msg.frame.Models)
 	case "action_result":
 		if !msg.frame.OK && msg.frame.Error != "" {
 			if p := m.artifacts; p != nil && p.art == nil && p.ref != "" {
 				p.status = "Could not open image: " + msg.frame.Error
 			}
-			m.setErrorToast(fmt.Sprintf("@%s: %s", m.peerViewPeer, msg.frame.Error))
+			if note := m.peerActionErrorNote(msg.frame.Error); note != "" {
+				m.setErrorToast(note)
+			} else {
+				m.setErrorToast(fmt.Sprintf("@%s: %s", m.peerViewPeer, msg.frame.Error))
+			}
 		} else if msg.frame.Message != "" {
 			m.setToast(fmt.Sprintf("⑂ @%s: %s", m.peerViewPeer, msg.frame.Message))
 		}
@@ -237,10 +253,6 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 
 func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	if key == "esc" && m.peerViewCatalogKey != "" {
-		m.exitPeerView("")
-		return m, m.refreshCatalogHosts(false)
-	}
 
 	// Ctrl+C immediately returns to the user's original local view (never quits local dxh).
 	if key == "ctrl+c" {
@@ -250,6 +262,22 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+q" {
 		m.closePeerStream()
 		return m.requestQuit("Ctrl+Q")
+	}
+	// The /model picker for this session takes the keys while it's open (mode stays here,
+	// so the host's updates keep arriving underneath).
+	if m.peerModelOpen {
+		return m.updateSelectModel(msg)
+	}
+	// Slash menus first, so Esc hides an open menu instead of leaving the session.
+	if handled, mm, cmd := m.slashMenuKey(key, m.peerViewSlashMenu()); handled {
+		if ask := m.maybeAskPeerModels(); ask != nil {
+			return mm, tea.Batch(cmd, ask)
+		}
+		return mm, cmd
+	}
+	if key == "esc" && m.peerViewCatalogKey != "" {
+		m.exitPeerView("")
+		return m, m.refreshCatalogHosts(false)
 	}
 
 	// Scrolling
@@ -369,7 +397,7 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Composer keys
+	// Composer keys: the same editing as the local chat.
 	switch key {
 	case "esc":
 		if len(m.inputRunes) > 0 {
@@ -386,54 +414,48 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.inputRunes = nil
 		m.inputPos = 0
+		m.slashCursor = 0
+		m.slashHidden = false
 		m.scrollFromBottom = 0
 		return m.handlePeerViewSubmit(txt)
-	case "alt+enter", "ctrl+j":
-		m.insertInputRune('\n')
-		return m, nil
 	case "backspace":
 		if m.inputPos > 0 {
 			m.inputRunes = append(m.inputRunes[:m.inputPos-1], m.inputRunes[m.inputPos:]...)
 			m.inputPos--
-		}
-		return m, nil
-	case "delete":
-		if m.inputPos < len(m.inputRunes) {
-			m.inputRunes = append(m.inputRunes[:m.inputPos], m.inputRunes[m.inputPos+1:]...)
-		}
-		return m, nil
-	case "left":
-		if m.inputPos > 0 {
-			m.inputPos--
-		}
-		return m, nil
-	case "right":
-		if m.inputPos < len(m.inputRunes) {
-			m.inputPos++
+			m.slashCursor = 0
+			m.slashHidden = false
 		}
 		return m, nil
 	case "home", "ctrl+a":
 		m.inputPos = 0
 		return m, nil
-	case "ctrl+e":
-		m.inputPos = len(m.inputRunes)
-		return m, nil
-	case "ctrl+u":
-		m.inputRunes = m.inputRunes[m.inputPos:]
-		m.inputPos = 0
-		return m, nil
-	case "ctrl+w":
-		m.deleteWordBackward()
+	}
+	if m.editComposerKey(key) {
 		return m, nil
 	}
 
 	if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
+		// Leaked SGR mouse fragments (e.g. "[<65;29;39M") are scrolling, not text.
+		if matched, delta := parseSGRMouseFragments(string(msg.Runes)); matched {
+			m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
+			return m, nil
+		}
 		for _, r := range msg.Runes {
 			if r == '\r' {
 				continue
 			}
 			m.insertInputRune(r)
 		}
+		if !msg.Paste {
+			if cleaned, newPos, stripped, delta := stripTrailingSGRMouseFragment(m.inputRunes, m.inputPos); stripped {
+				m.inputRunes, m.inputPos = cleaned, newPos
+				m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
+				return m, nil
+			}
+		}
+		m.slashCursor = 0
+		m.slashHidden = false
+		return m, m.maybeAskPeerModels()
 	}
 	return m, nil
 }
@@ -473,6 +495,8 @@ func (m *Model) handlePeerViewSubmit(txt string) (tea.Model, tea.Cmd) {
 		return m, m.sendPeerActionCmd(peer.StreamAction{Type: "set_permission", TaskID: m.peerViewTaskID, Mode: core.PermAuto})
 	case low == "/ask":
 		return m, m.sendPeerActionCmd(peer.StreamAction{Type: "set_permission", TaskID: m.peerViewTaskID, Mode: core.PermAsk})
+	case low == "/model" || strings.HasPrefix(low, "/model "):
+		return m.peerModelCommand(strings.TrimSpace(txt[len("/model"):]))
 	case low == "/pull":
 		if m.peerViewTaskID == "" {
 			return m, nil
@@ -485,6 +509,16 @@ func (m *Model) handlePeerViewSubmit(txt string) (tea.Model, tea.Cmd) {
 		}
 		m.setToast(fmt.Sprintf("⑂ Pulling %s from @%s…", m.peerViewTaskID, m.peerViewPeer))
 		return m, m.remotePullCmd(m.peerViewPeer, m.peerViewTaskID, localCwd)
+	}
+
+	// Other dxh commands act on this computer's sessions: say so rather than sending them
+	// to the remote agent as a message. Unknown /words still go to the harness, as locally.
+	if strings.HasPrefix(low, "/") {
+		name := strings.Fields(low[1:])
+		if len(name) > 0 && isBuiltinSlashCommand(name[0]) && !isPeerViewSlashCommand(name[0]) {
+			m.setToast(fmt.Sprintf("/%s works on this computer's sessions, not on @%s", name[0], m.peerViewPeer))
+			return m, nil
+		}
 	}
 
 	// If a question prompt is awaiting free-text input, submit it as an answer.
