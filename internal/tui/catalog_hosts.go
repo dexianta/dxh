@@ -103,14 +103,14 @@ func catalogHostColor(id string) lipgloss.AdaptiveColor {
 // Keep offline workspace members in the list. An identity that leaves the
 // workspace (or a saved peer that is forgotten) loses its cached rows.
 func (m *Model) refreshCatalogHosts(force bool) tea.Cmd {
-	if m.mgr == nil || m.scopeDir != "" {
+	if m.local() == nil || m.scopeDir != "" {
 		return nil
 	}
 	if !force && (m.catalogHostsLoading || time.Since(m.catalogHostsChecked) < 15*time.Second) {
 		return nil
 	}
 	before := m.selectedCatalogKey()
-	remote := m.mgr.RemoteState()
+	remote := m.local().RemoteState()
 	if remote.Status.ServerURL != m.catalogRelay {
 		clear(m.catalogHosts)
 		m.catalogRelay = remote.Status.ServerURL
@@ -196,7 +196,7 @@ func (m *Model) refreshCatalogHosts(force bool) tea.Cmd {
 	if len(targets) == 0 {
 		return nil
 	}
-	mgr := m.mgr
+	mgr := m.local()
 	srvCtrl := m.serverCtrl
 	ctx, cancel := context.WithCancel(context.Background())
 	m.catalogHostsCancel = cancel
@@ -334,10 +334,16 @@ func (m *Model) remoteCatalogEntries() []catalogEntry {
 }
 
 func (m *Model) browsingPeerHost() bool {
+	if m.onRemoteHost() {
+		return false // attached directly to the host's live Backend!
+	}
 	return m.catalogHostFilter != "" && m.catalogHostFilter != localCatalogHost
 }
 
 func (m *Model) catalogHostLabel() string {
+	if m.onRemoteHost() {
+		return m.activeHost.Name
+	}
 	if m.catalogHostFilter == localCatalogHost {
 		if m.catalogLocalName != "" {
 			return m.catalogLocalName
@@ -369,10 +375,15 @@ func (m *Model) catalogHostChoices() []string {
 }
 
 func (m *Model) refreshLocalHostSummary() {
-	m.catalogLocalSessions = 0
-	for _, e := range m.catalogEntries() {
-		if e.Parked == nil {
-			m.catalogLocalSessions++
+	if m.onRemoteHost() {
+		_, _, total := m.local().Counts()
+		m.catalogLocalSessions = total
+	} else {
+		m.catalogLocalSessions = 0
+		for _, e := range m.catalogEntries() {
+			if e.Parked == nil {
+				m.catalogLocalSessions++
+			}
 		}
 	}
 	if name, err := os.Hostname(); err == nil && strings.TrimSpace(name) != "" {
@@ -415,11 +426,15 @@ func (m *Model) openCatalogHostPickerInternal(explicit bool) {
 	m.hostPicker.explicit = explicit
 	m.catalogHostCursor = 0
 	m.refreshLocalHostSummary()
-	if !m.catalogHostChosen {
+	wantID := m.catalogHostFilter
+	if m.onRemoteHost() {
+		wantID = catalogPeerKey(m.activeHost)
+	}
+	if !m.catalogHostChosen && !m.onRemoteHost() {
 		return
 	}
 	for i, id := range m.catalogHostChoices() {
-		if id == m.catalogHostFilter {
+		if id == wantID {
 			m.catalogHostCursor = i
 			return
 		}
@@ -563,7 +578,7 @@ func (m *Model) updateHostPickerRemoveKey(key string) (tea.Model, tea.Cmd) {
 			m.hostPicker.errMsg = "No session owner to remove peer"
 			return m, nil
 		}
-		ok, err := m.mgr.PeerDelete(storageName)
+		ok, err := m.local().PeerDelete(storageName)
 		if err != nil {
 			m.hostPicker.errMsg = err.Error()
 			return m, nil
@@ -592,7 +607,7 @@ func (m *Model) startHostPickerShare() (tea.Model, tea.Cmd) {
 		m.hostPicker.errMsg = "No session owner to share"
 		return m, nil
 	}
-	uri, _, err := m.mgr.PeerInvite()
+	uri, _, err := m.local().PeerInvite()
 	if err != nil {
 		m.hostPicker.errMsg = upperFirst(err.Error())
 		return m, nil
@@ -668,7 +683,31 @@ func (m *Model) startHostPickerRemove(selectedID string) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) selectCatalogHost(id string) tea.Cmd {
-	if m.catalogHostChosen && id == m.catalogHostFilter {
+	// Selecting a remote host attaches m.mgr directly to that host's live Backend when reachable.
+	if id != "" && id != localCatalogHost {
+		if host, ok := m.catalogHosts[id]; ok && host.online && !host.failed {
+			m.catalogHostChosen = true
+			m.catalogHostFilter = id
+			m.catalogGroupIdx = slices.Index(catalogGroupOrder, "folder")
+			m.catalogQuery = nil
+			m.catalogFilterH = ""
+			m.catalogSearchMode = false
+			m.catalogFolder, m.catalogCursor = "", 0
+			m.catalogFolderChosen = true
+			m.catalogFolderFocus = false
+			m.catalogFolderQuery = nil
+			return tea.Batch(m.exitCatalogSearch(), m.attachRemoteHost(host.ref, "", "", false, false))
+		}
+	}
+	// Selecting "this host" or "All hosts" detaches back to the local backend.
+	var detachCmd tea.Cmd
+	if id == "" || id == localCatalogHost {
+		m.cancelPendingHostSwitch(false)
+		if m.onRemoteHost() {
+			detachCmd = m.detachRemoteHost("", true)
+		}
+	}
+	if m.catalogHostChosen && id == m.catalogHostFilter && detachCmd == nil {
 		return nil
 	}
 	m.catalogHostChosen = true
@@ -685,7 +724,7 @@ func (m *Model) selectCatalogHost(id string) tea.Cmd {
 	m.catalogFolderChosen = true
 	m.catalogFolderFocus = false
 	m.catalogFolderQuery = nil
-	return tea.Batch(m.exitCatalogSearch(), m.ensureSelectedPeekCmd())
+	return tea.Batch(detachCmd, m.exitCatalogSearch(), m.ensureSelectedPeekCmd())
 }
 
 func (m *Model) catalogHostStart(total int) int {

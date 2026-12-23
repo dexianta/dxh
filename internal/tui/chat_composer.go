@@ -9,8 +9,7 @@ import (
 	"github.com/dexianta/dxh/internal/manager"
 )
 
-// composerKey handles the same composer gestures for sessions on either server.
-// The session owner only matters when an action leaves the window.
+// composerKey handles shared composer gestures in chat.
 func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 	if msg.Paste {
 		m.insertChatPaste(string(msg.Runes))
@@ -23,7 +22,8 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 			return true, m.returnToCatalog()
 		}
 	case "ctrl+s":
-		return true, m.chatSession().saveComposerNote(cwd)
+		m.saveComposerAsNote(cwd)
+		return true, nil
 	case "ctrl+t":
 		m.showThinking = !m.showThinking
 		if m.showThinking {
@@ -51,10 +51,7 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 			m.insertInputRune('√')
 			return true, nil
 		}
-		tid, seq := m.chatTaskID(), 0
-		if m.mode == modePeerView {
-			seq = m.peerStreamSeq
-		}
+		tid, seq := m.chatTaskID(), m.hostSwitchSeq
 		return true, func() tea.Msg {
 			att, text, err := readClipboardImageOrText()
 			return clipboardPasteMsg{taskID: tid, peerSeq: seq, att: att, text: text, err: err}
@@ -63,12 +60,15 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 	return false, nil
 }
 
-// returnToCatalog keeps the selected host, folder and row when closing a peer stream.
+// returnToCatalog returns from chat to Catalog (staying attached to the remote host's Catalog
+// unless this session was opened from All hosts or `/peer view` from local chat).
 func (m *Model) returnToCatalog() tea.Cmd {
-	if m.mode == modePeerView {
-		m.exitPeerView("")
-		if m.mode == modeCatalog {
-			return m.refreshCatalogHosts(false)
+	if m.onRemoteHost() {
+		if m.hostReturnAllHosts {
+			return tea.Batch(m.detachRemoteHost("", true), m.refreshCatalogHosts(false))
+		}
+		if m.hostReturnMode == modeChat && m.hostReturnCatalogKey == "" {
+			return m.detachRemoteHost("", false)
 		}
 	}
 	return m.openCatalog()
@@ -81,7 +81,7 @@ func (m *Model) chatNavigationKey(key string) (bool, tea.Cmd) {
 		return false, nil
 	}
 	if m.scrollFromBottom > 0 && (key == "left" || key == "right" ||
-		(key == "esc" && (m.chatIsRemote() || !m.chatCardVisible()))) {
+		(key == "esc" && !m.chatCardVisible())) {
 		m.scrollFromBottom, m.scrollUnreadLines = 0, 0
 		m.maybeTrimTimelineWindow()
 		return true, nil
@@ -99,7 +99,7 @@ func (m *Model) chatNavigationKey(key string) (bool, tea.Cmd) {
 	return false, nil
 }
 
-// typeChatRunes handles ordinary typing in either chat. Bracketed paste goes
+// typeChatRunes handles ordinary typing in chat. Bracketed paste goes
 // through insertChatPaste so pasted text cannot trigger instant navigation.
 func (m *Model) typeChatRunes(runes []rune, cwd string) tea.Cmd {
 	if matched, delta := parseSGRMouseFragments(string(runes)); matched {
@@ -133,27 +133,26 @@ func (m *Model) typeChatRunes(runes []rune, cwd string) tea.Cmd {
 		m.inputRunes, m.inputPos = nil, 0
 		return m.returnToCatalog()
 	}
-	sess := m.chatSession()
 	if active, _, _ := mentionTokenAtCursor(m.inputRunes, m.inputPos); active {
-		return sess.ensureFiles(cwd)
+		return m.ensureRepoFilesCmd(cwd)
 	}
-	return sess.maybeAskModels()
+	return nil
 }
 
-// chatMeta reads the displayed session without loading history or polling a peer.
+// chatMeta reads the displayed session without loading full history.
 func (m *Model) chatMeta() (manager.TaskSnapshot, bool) {
-	if !m.inSessionChat() && !m.inChatPrevMode() {
+	if m.mgr == nil || m.activeTaskID == "" || (!m.inSessionChat() && m.prevMode != modeChat) {
 		return manager.TaskSnapshot{}, false
 	}
-	return m.chatSession().snapshotMeta()
+	return m.mgr.SnapshotMeta(m.activeTaskID)
 }
 
 func (m *Model) chatTaskID() string {
-	return m.chatSession().taskID()
+	return m.activeTaskID
 }
 
 func (m *Model) inSessionChat() bool {
-	return m.mode == modeChat || m.mode == modePeerView
+	return m.mode == modeChat
 }
 
 func (m *Model) scrollChatTimeline(delta int) tea.Cmd {
@@ -169,7 +168,11 @@ func (m *Model) scrollChatTimeline(delta int) tea.Cmd {
 }
 
 func (m *Model) addChatAttachments(atts []core.Attachment) {
-	m.chatSession().addAttachments(atts)
+	if m.onRemoteHost() {
+		m.addRemoteAttachments(atts)
+		return
+	}
+	m.attachments = append(m.attachments, atts...)
 }
 
 func (m *Model) insertChatPaste(text string) {
@@ -185,16 +188,10 @@ func (m *Model) insertChatPaste(text string) {
 }
 
 func (m *Model) applyClipboardPaste(msg clipboardPasteMsg) {
-	switch {
-	case m.mode == modePeerView:
-		if msg.peerSeq != m.peerStreamSeq || (msg.taskID != "" && msg.taskID != m.peerViewTaskID) {
-			return
-		}
-	case m.mode == modeChat:
-		if msg.peerSeq != 0 || (msg.taskID != "" && msg.taskID != m.activeTaskID) {
-			return
-		}
-	default:
+	if m.mode != modeChat {
+		return
+	}
+	if msg.peerSeq != m.hostSwitchSeq || (msg.taskID != "" && msg.taskID != m.activeTaskID) {
 		return
 	}
 	if msg.err != nil {

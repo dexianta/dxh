@@ -18,8 +18,9 @@ import (
 )
 
 type peekLoadedMsg struct {
-	key  string
-	data discover.PeekData
+	hostSeq int
+	key     string
+	data    discover.PeekData
 }
 
 const (
@@ -74,16 +75,19 @@ func catalogTabDir(e catalogEntry) string {
 	if e.ParentRootCwd != "" {
 		return projectRootForTab(e.ParentRootCwd)
 	}
+	if e.Project != "" {
+		return e.Project
+	}
 	return projectRootForTab(e.Cwd)
 }
 
 // catalogProjectDir is the folder a session is listed under: the project its worktree is of,
 // or its own folder. A session on another host goes by what that host says (e.Project).
 func catalogProjectDir(e catalogEntry) string {
+	if e.Project != "" {
+		return e.Project
+	}
 	if e.RemoteTaskID != "" {
-		if e.Project != "" {
-			return e.Project
-		}
 		return e.Cwd
 	}
 	if root := projectRootForTab(e.Cwd); !isVirtualFolderTab(root) {
@@ -903,6 +907,8 @@ func (m *Model) ensurePeekCmd(e catalogEntry) tea.Cmd {
 
 	m.peekPending[e.SessionKey] = true
 	key := e.SessionKey
+	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
 	sess := discover.Session{
 		Harness:   e.Harness,
 		SessionID: e.NativeID,
@@ -917,11 +923,11 @@ func (m *Model) ensurePeekCmd(e catalogEntry) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		data := discover.PeekSession(ctx, sess)
+		data := mgr.PeekSession(ctx, sess)
 		if data.UpdatedAt.IsZero() {
 			data.UpdatedAt = e.UpdatedAt
 		}
-		return peekLoadedMsg{key: key, data: data}
+		return peekLoadedMsg{hostSeq: hostSeq, key: key, data: data}
 	}
 }
 

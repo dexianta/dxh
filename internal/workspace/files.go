@@ -21,7 +21,7 @@ func ListFiles(cwd string) []string {
 	// 1. Fast path: git ls-files (automatically honors .gitignore and skips .git).
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", cwd, "ls-files", "--cached", "--others", "--exclude-standard")
+	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "--no-optional-locks", "-C", cwd, "ls-files", "--cached", "--others", "--exclude-standard")
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err == nil {

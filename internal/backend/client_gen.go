@@ -8,6 +8,7 @@ import (
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
+	"github.com/dexianta/dxh/internal/workspace"
 	"time"
 )
 
@@ -33,6 +34,7 @@ var paramNames = map[string][]string{
 	"RemoteConfig":                   {},
 	"ProviderPermissions":            {"h"},
 	"ProviderUsageSnapshot":          {},
+	"InstalledHarnesses":             {},
 	"ListParked":                     {},
 	"GetParked":                      {"query"},
 	"PinnedFolders":                  {},
@@ -88,6 +90,7 @@ var paramNames = map[string][]string{
 	"ToggleSessionPin":               {"key"},
 	"ToggleFolderPin":                {"cwd"},
 	"ToggleFolderArchive":            {"cwd"},
+	"UploadAttachments":              {"images"},
 	"GCWorktrees":                    {"repoDir", "force"},
 	"DetachForNative":                {"taskID"},
 	"RefreshUsage":                   {},
@@ -107,6 +110,14 @@ var paramNames = map[string][]string{
 	"PeerViewSend":                   {"viewID", "act"},
 	"PeerViewClose":                  {"viewID"},
 	"DiscoverProvider":               {"h", "opts"},
+	"PeekSession":                    {"session"},
+	"FetchModels":                    {"h"},
+	"ListFiles":                      {"cwd"},
+	"GitStatus":                      {"cwd"},
+	"GitDiffSummary":                 {"cwd"},
+	"GitFileDiff":                    {"repoRoot", "relPath", "untracked"},
+	"ListSkills":                     {"cwd"},
+	"PreflightFork":                  {"cwd"},
 	"OwnsJournal":                    {},
 	"SetResumeAfterRestart":          {"on"},
 	"ResumeAfterReload":              {},
@@ -290,6 +301,14 @@ func (c *Client) ProviderUsageSnapshot() map[core.Harness]core.ProviderUsage {
 	var r0 map[core.Harness]core.ProviderUsage
 	if err := c.call(context.Background(), "ProviderUsageSnapshot", nil, &r0); err != nil {
 		c.report("ProviderUsageSnapshot", err)
+	}
+	return r0
+}
+
+func (c *Client) InstalledHarnesses() []core.Harness {
+	var r0 []core.Harness
+	if err := c.call(context.Background(), "InstalledHarnesses", nil, &r0); err != nil {
+		c.report("InstalledHarnesses", err)
 	}
 	return r0
 }
@@ -629,6 +648,12 @@ func (c *Client) ToggleFolderArchive(cwd string) bool {
 	return r0
 }
 
+func (c *Client) UploadAttachments(ctx context.Context, images []UploadImage) ([]core.Attachment, error) {
+	var r0 []core.Attachment
+	err := c.call(ctx, "UploadAttachments", []any{images}, &r0)
+	return r0, err
+}
+
 func (c *Client) GCWorktrees(ctx context.Context, repoDir string, force bool) (manager.GCResult, error) {
 	var r0 manager.GCResult
 	err := c.call(ctx, "GCWorktrees", []any{repoDir, force}, &r0)
@@ -755,6 +780,69 @@ func (c *Client) PeerViewClose(viewID string) {
 func (c *Client) DiscoverProvider(ctx context.Context, h core.Harness, opts discover.Options) ([]discover.Session, error) {
 	var r0 []discover.Session
 	err := c.call(ctx, "DiscoverProvider", []any{h, opts}, &r0)
+	return r0, err
+}
+
+func (c *Client) PeekSession(ctx context.Context, session discover.Session) discover.PeekData {
+	var r0 discover.PeekData
+	if err := c.call(ctx, "PeekSession", []any{session}, &r0); err != nil {
+		c.report("PeekSession", err)
+	}
+	return r0
+}
+
+func (c *Client) FetchModels(ctx context.Context, h core.Harness) discover.ProviderModels {
+	var r0 discover.ProviderModels
+	if err := c.call(ctx, "FetchModels", []any{h}, &r0); err != nil {
+		c.report("FetchModels", err)
+	}
+	return r0
+}
+
+func (c *Client) ListFiles(ctx context.Context, cwd string) []string {
+	var r0 []string
+	if err := c.call(ctx, "ListFiles", []any{cwd}, &r0); err != nil {
+		c.report("ListFiles", err)
+	}
+	return r0
+}
+
+func (c *Client) GitStatus(ctx context.Context, cwd string) workspace.GitStatusInfo {
+	var r0 workspace.GitStatusInfo
+	if err := c.call(ctx, "GitStatus", []any{cwd}, &r0); err != nil {
+		c.report("GitStatus", err)
+	}
+	return r0
+}
+
+func (c *Client) GitDiffSummary(ctx context.Context, cwd string) workspace.DiffSummary {
+	var r0 workspace.DiffSummary
+	if err := c.call(ctx, "GitDiffSummary", []any{cwd}, &r0); err != nil {
+		c.report("GitDiffSummary", err)
+	}
+	return r0
+}
+
+func (c *Client) GitFileDiff(ctx context.Context, repoRoot string, relPath string, untracked bool) ([]string, string) {
+	var r0 []string
+	var r1 string
+	if err := c.call(ctx, "GitFileDiff", []any{repoRoot, relPath, untracked}, &r0, &r1); err != nil {
+		c.report("GitFileDiff", err)
+	}
+	return r0, r1
+}
+
+func (c *Client) ListSkills(ctx context.Context, cwd string) []discover.Skill {
+	var r0 []discover.Skill
+	if err := c.call(ctx, "ListSkills", []any{cwd}, &r0); err != nil {
+		c.report("ListSkills", err)
+	}
+	return r0
+}
+
+func (c *Client) PreflightFork(ctx context.Context, cwd string) (manager.ForkPreflight, error) {
+	var r0 manager.ForkPreflight
+	err := c.call(ctx, "PreflightFork", []any{cwd}, &r0)
 	return r0, err
 }
 

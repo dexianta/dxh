@@ -42,9 +42,10 @@ type dockRowHit struct {
 }
 
 type dockDetailLoadedMsg struct {
-	key   string
-	lines []string
-	err   string
+	hostSeq int
+	key     string
+	lines   []string
+	err     string
 }
 
 func (m *Model) childTasksOf(parentID string) []manager.TaskSnapshot {
@@ -54,12 +55,7 @@ func (m *Model) childTasksOf(parentID string) []manager.TaskSnapshot {
 	return childTasksForParent(m.mgr.SortedSnapshots(), parentID)
 }
 
-// Chat on a peer gets its subagents from the host snapshot. The local task
-// registry can contain an unrelated task with the same ID.
 func (m *Model) chatChildTasks(parentID string) []manager.TaskSnapshot {
-	if m.chatIsRemote() {
-		return nil
-	}
 	return m.childTasksOf(parentID)
 }
 
@@ -178,7 +174,11 @@ func (m *Model) openDockInspect(snap manager.TaskSnapshot, cursor int) tea.Cmd {
 }
 
 func (m *Model) loadDockDetailCmd(item dockItem) tea.Cmd {
+	if m.onRemoteHost() {
+		return nil // background log/transcript files live on the remote host's disk
+	}
 	key := item.Key
+	hostSeq := m.hostSwitchSeq
 	switch item.Kind {
 	case dockItemBgTask:
 		logPath := item.BgTask.LogPath
@@ -188,9 +188,9 @@ func (m *Model) loadDockDetailCmd(item dockItem) tea.Cmd {
 		return func() tea.Msg {
 			lines, err := readTailTextFile(logPath, 32*1024, 120)
 			if err != nil {
-				return dockDetailLoadedMsg{key: key, err: err.Error()}
+				return dockDetailLoadedMsg{hostSeq: hostSeq, key: key, err: err.Error()}
 			}
-			return dockDetailLoadedMsg{key: key, lines: lines}
+			return dockDetailLoadedMsg{hostSeq: hostSeq, key: key, lines: lines}
 		}
 	case dockItemChildTask:
 		return nil
@@ -202,9 +202,9 @@ func (m *Model) loadDockDetailCmd(item dockItem) tea.Cmd {
 	return func() tea.Msg {
 		lines, err := readSubagentTranscriptTail(trPath, 64*1024, 40)
 		if err != nil {
-			return dockDetailLoadedMsg{key: key, err: err.Error()}
+			return dockDetailLoadedMsg{hostSeq: hostSeq, key: key, err: err.Error()}
 		}
-		return dockDetailLoadedMsg{key: key, lines: lines}
+		return dockDetailLoadedMsg{hostSeq: hostSeq, key: key, lines: lines}
 	}
 }
 

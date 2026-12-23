@@ -192,7 +192,7 @@ func (m *Model) setPixelCommand(args string) {
 		if m.pixelMono {
 			val = "mono"
 		}
-		if err := m.mgr.SaveSetting(pixelColorSettingKey, val); err != nil {
+		if err := m.local().SaveSetting(pixelColorSettingKey, val); err != nil {
 			m.setErrorToast("Save pixel colour failed: " + err.Error())
 			return
 		}
@@ -202,7 +202,7 @@ func (m *Model) setPixelCommand(args string) {
 		if m.pixelTriviaOff {
 			val, toast = "off", "✦ Scene notes hidden · /pixel trivia to show them"
 		}
-		if err := m.mgr.SaveSetting(pixelTriviaSettingKey, val); err != nil {
+		if err := m.local().SaveSetting(pixelTriviaSettingKey, val); err != nil {
 			m.setErrorToast("Save pixel trivia failed: " + err.Error())
 			return
 		}
@@ -219,7 +219,7 @@ func (m *Model) setPixelCommand(args string) {
 		m.pixelArtOff = false
 		m.pixelScene = scene
 		m.newPixelShowing()
-		if err := m.mgr.SaveSetting(pixelSceneSettingKey, string(scene)); err != nil {
+		if err := m.local().SaveSetting(pixelSceneSettingKey, string(scene)); err != nil {
 			m.setErrorToast("Save pixel scene failed: " + err.Error())
 			return
 		}
@@ -228,7 +228,7 @@ func (m *Model) setPixelCommand(args string) {
 	if m.pixelArtOff {
 		val = "off"
 	}
-	if err := m.mgr.SaveSetting(pixelArtSettingKey, val); err != nil {
+	if err := m.local().SaveSetting(pixelArtSettingKey, val); err != nil {
 		m.setErrorToast("Save pixel setting failed: " + err.Error())
 		return
 	}
@@ -246,7 +246,7 @@ func (m *Model) setPixelCommand(args string) {
 func (m *Model) cyclePixelScene() {
 	m.pixelScene = pixel.Next(m.pixelScene)
 	m.newPixelShowing()
-	_ = m.mgr.SaveSetting(pixelSceneSettingKey, string(m.pixelScene))
+	_ = m.local().SaveSetting(pixelSceneSettingKey, string(m.pixelScene))
 	m.setToast(fmt.Sprintf("✦ %s · click to switch · /pixel off to hide", pixel.Title(m.pixelScene)))
 }
 

@@ -1,13 +1,19 @@
 package host
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/dexianta/dxh/internal/backend"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/peer"
 	"github.com/dexianta/dxh/internal/remote"
+	"github.com/dexianta/dxh/internal/uploads"
+	"github.com/dexianta/dxh/internal/workspace"
 )
 
 // Local is the session owner running in this process: the manager, plus the phone link and
@@ -16,11 +22,16 @@ type Local struct {
 	*manager.Manager
 	*network
 
-	connMu   sync.Mutex
-	nextConn int
-	conns    map[*Conn]bool            // the open windows
-	focused  *Conn                     // the window most recently focused, if it's still open
-	holds    map[string]map[*Conn]bool // session -> windows holding its older turns
+	connMu         sync.Mutex
+	nextConn       int
+	conns          map[*Conn]bool            // the open windows
+	focused        *Conn                     // the window most recently focused, if it's still open
+	holds          map[string]map[*Conn]bool // session -> windows holding its older turns
+	peerWinMu      sync.Mutex
+	peerWinClosed  bool
+	peerWindowSrv  *backend.Server
+	peerWinCancels map[string]map[uint64]context.CancelFunc
+	peerWinNextID  uint64
 
 	stopOnce     sync.Once
 	stopping     chan struct{} // closed by StopNetwork
@@ -52,11 +63,12 @@ type WrapOptions struct {
 // Wrap puts the phone link and peers next to mgr. The caller still owns mgr; StopNetwork stops
 // only what Wrap added.
 func Wrap(mgr *manager.Manager, opts WrapOptions) *Local {
-	return &Local{
+	l := &Local{
 		Manager:  mgr,
-		network:  newNetwork(mgr, opts.OwnsLock, opts.Update, opts.RestartServer, opts.WorkReason),
 		stopping: make(chan struct{}),
 	}
+	l.network = newNetwork(mgr, opts.OwnsLock, opts.Update, opts.RestartServer, opts.WorkReason, l.ServePeerWindow)
+	return l
 }
 
 // Autostart brings back the peer listener and the phone link as they were when this database's
@@ -86,6 +98,37 @@ func (l *Local) networkOn() string {
 func (l *Local) StopNetwork() {
 	l.stopOnce.Do(func() { close(l.stopping) })
 	l.network.close()
+	l.peerWinMu.Lock()
+	l.peerWinClosed = true
+	srv := l.peerWindowSrv
+	l.peerWindowSrv = nil
+	cancels := l.peerWinCancels
+	l.peerWinCancels = nil
+	l.peerWinMu.Unlock()
+	for _, m := range cancels {
+		for _, cancel := range m {
+			cancel()
+		}
+	}
+	if srv != nil {
+		_ = srv.Close()
+	}
+}
+
+// PeerDelete removes a saved direct peer and immediately terminates any open /api/peer/window
+// connections belonging to that peer.
+func (l *Local) PeerDelete(storageName string) (bool, error) {
+	var peerID string
+	if l.network != nil && l.network.st != nil {
+		if rec, err := l.network.st.GetPeerByName(storageName); err == nil && rec != nil {
+			peerID = rec.ID
+		}
+	}
+	ok, err := l.network.PeerDelete(storageName)
+	if ok && peerID != "" {
+		l.revokePeerWindows(peerID)
+	}
+	return ok, err
 }
 
 // ResumePausedWork picks back up, in the background, the work marked for pickup: what the last
@@ -159,4 +202,48 @@ func (l *Local) MoveQueuedPromptToSubagent(selection backend.QueueSelection) (ba
 func (l *Local) RemoveQueuedPrompt(selection backend.QueueSelection) error {
 	_, _, err := l.Manager.TakeQueuedPrompt(selection.TaskID, selection.PromptID)
 	return err
+}
+
+func (l *Local) InstalledHarnesses() []core.Harness {
+	return discover.InstalledHarnesses([]core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude})
+}
+
+func (l *Local) FetchModels(ctx context.Context, h core.Harness) discover.ProviderModels {
+	return discover.FetchModels(ctx, h)
+}
+
+func (l *Local) ListFiles(_ context.Context, cwd string) []string {
+	return workspace.ListFiles(core.ExpandHome(cwd))
+}
+
+func (l *Local) GitStatus(ctx context.Context, cwd string) workspace.GitStatusInfo {
+	return workspace.ProbeGitStatus(ctx, core.ExpandHome(cwd))
+}
+
+func (l *Local) GitDiffSummary(ctx context.Context, cwd string) workspace.DiffSummary {
+	return workspace.InspectGitDiffSummary(ctx, core.ExpandHome(cwd))
+}
+
+func (l *Local) GitFileDiff(ctx context.Context, repoRoot, relPath string, untracked bool) ([]string, string) {
+	return workspace.InspectGitFileDiff(ctx, core.ExpandHome(repoRoot), relPath, untracked)
+}
+
+func (l *Local) ListSkills(_ context.Context, cwd string) []discover.Skill {
+	return discover.DiscoverSkills(core.ExpandHome(cwd))
+}
+
+func (l *Local) PeekSession(ctx context.Context, session discover.Session) discover.PeekData {
+	return discover.PeekSession(ctx, session)
+}
+
+func (l *Local) PreflightFork(ctx context.Context, cwd string) (manager.ForkPreflight, error) {
+	return manager.PreflightFork(ctx, core.ExpandHome(cwd))
+}
+
+func (l *Local) UploadAttachments(_ context.Context, images []backend.UploadImage) ([]core.Attachment, error) {
+	imgs := make([]uploads.Image, len(images))
+	for i, im := range images {
+		imgs[i] = uploads.Image{Name: im.Name, Data: im.Data}
+	}
+	return uploads.Save(imgs, peer.MaxStreamImages, peer.MaxStreamImageBytes)
 }

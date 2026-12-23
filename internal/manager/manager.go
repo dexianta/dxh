@@ -62,6 +62,7 @@ func (it TimelineItem) Equal(o TimelineItem) bool {
 // TaskSnapshot is an immutable snapshot of a task safe for TUI rendering.
 type TaskSnapshot struct {
 	Task              core.Task
+	ProjectRoot       string
 	NativeID          string
 	PendingInput      *core.InputRequest
 	PendingCount      int // unanswered requests including PendingInput (more may queue behind it)
@@ -1292,10 +1293,23 @@ func (m *Manager) CreateFreshTask(taskID string) (core.Task, error) {
 	if !ok {
 		return core.Task{}, fmt.Errorf("task %q not found", taskID)
 	}
-	return m.createTaskInternal("", "", task.ActiveHarness, task.Cwd, task.Model, task.Effort, task.PermissionMode)
+	var inheritedFork *core.ForkedFrom
+	if task.ForkedFrom != nil && task.ForkedFrom.SourcePeerID != "" {
+		inheritedFork = &core.ForkedFrom{
+			SourcePeer:   task.ForkedFrom.SourcePeer,
+			SourcePeerID: task.ForkedFrom.SourcePeerID,
+			SourceTaskID: task.ID,
+			SourceCwd:    task.Cwd,
+		}
+	}
+	return m.createTaskInternalWithOrigin("", "", task.ActiveHarness, task.Cwd, task.Model, task.Effort, task.PermissionMode, inheritedFork)
 }
 
 func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permissionMode core.PermissionMode) (core.Task, error) {
+	return m.createTaskInternalWithOrigin(parentTaskID, name, harness, cwd, model, effort, permissionMode, nil)
+}
+
+func (m *Manager) createTaskInternalWithOrigin(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permissionMode core.PermissionMode, forkedFrom *core.ForkedFrom) (core.Task, error) {
 	name = strings.TrimSpace(name)
 	model, effort = discover.ProfileFor(harness).NormalizeModelEffort(model, effort)
 	if cwd == "" {
@@ -1305,6 +1319,8 @@ func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Har
 		} else {
 			cwd = wd
 		}
+	} else {
+		cwd = core.ExpandHome(cwd)
 	}
 	if abs, err := filepath.Abs(cwd); err == nil {
 		cwd = abs
@@ -1323,11 +1339,22 @@ func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Har
 	if permissionMode == "" {
 		permissionMode = core.PermAuto
 	}
-	// Never widen permissions beyond a restricted parent session (e.g. bridge spawn from an "ask" task).
+	// Never widen permissions beyond a restricted parent session (e.g. bridge spawn from an "ask" task),
+	// and preserve peer-fork ownership across sub-agents / child sessions.
 	if parentTaskID != "" {
 		m.mu.RLock()
-		if parent, ok := m.tasks[parentTaskID]; ok && parent.task.PermissionMode == core.PermAsk {
-			permissionMode = core.PermAsk
+		if parent, ok := m.tasks[parentTaskID]; ok {
+			if parent.task.PermissionMode == core.PermAsk {
+				permissionMode = core.PermAsk
+			}
+			if forkedFrom == nil && parent.task.ForkedFrom != nil && parent.task.ForkedFrom.SourcePeerID != "" {
+				forkedFrom = &core.ForkedFrom{
+					SourcePeer:   parent.task.ForkedFrom.SourcePeer,
+					SourcePeerID: parent.task.ForkedFrom.SourcePeerID,
+					SourceTaskID: parent.task.ID,
+					SourceCwd:    parent.task.Cwd,
+				}
+			}
 		}
 		m.mu.RUnlock()
 	}
@@ -1342,6 +1369,7 @@ func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Har
 		Effort:         strings.TrimSpace(effort),
 		PermissionMode: permissionMode,
 		State:          core.StateIdle,
+		ForkedFrom:     forkedFrom,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -4753,6 +4781,12 @@ func (m *Manager) TogglePermissionMode(taskID string) (core.PermissionMode, erro
 
 // RespondInput sends the user's permission/question response back to the active harness.
 func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error {
+	return m.RespondInputWithCeiling(taskID, decision, "")
+}
+
+// RespondInputWithCeiling answers a pending input request while enforcing an optional peer
+// permission ceiling (e.g. core.PermAsk) atomically under m.mu on the exact request taken.
+func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDecision, maxPerm core.PermissionMode) error {
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
 	if !ok {
@@ -4893,6 +4927,28 @@ func (m *Manager) RespondInput(taskID string, decision core.InputDecision) error
 	if ad == nil || mt.pendingInput == nil {
 		m.mu.Unlock()
 		return errors.New("no pending input request for task")
+	}
+	if maxPerm == core.PermAsk {
+		// Ask-capped peers must answer the currently visible request (never target a queued
+		// hidden request by guessed ID) and may never escalate to allow_always or pass an
+		// adapter OptionID for a permission prompt.
+		if decision.Action == "allow_always" {
+			m.mu.Unlock()
+			return errors.New("peer permission ceiling is ask; allow_always is not permitted")
+		}
+		if decision.RequestID == "" || decision.RequestID != mt.pendingInput.ID {
+			m.mu.Unlock()
+			return errors.New("peer permission ceiling requires matching the active input request")
+		}
+		if mt.pendingInput.Kind == core.InputKindPermission {
+			switch decision.Action {
+			case "allow_once", "deny":
+				decision.OptionID = ""
+			default:
+				m.mu.Unlock()
+				return errors.New("peer permission ceiling is ask; only allow_once or deny is permitted")
+			}
+		}
 	}
 	// Answer exactly the request the decision names (default: the one shown). A stale answer
 	// (e.g. from a second frontend) must not consume a different request.
@@ -5600,6 +5656,7 @@ func (m *Manager) snapshotOfLocked(mt *managedTask, includeTimeline bool, byPare
 
 	snap := TaskSnapshot{
 		Task:              mt.task,
+		ProjectRoot:       ResolveProjectRootForCwd(mt.task.Cwd),
 		NativeID:          mt.nativeID,
 		LastActivity:      mt.lastActivity,
 		LatestThought:     mt.latestThought,

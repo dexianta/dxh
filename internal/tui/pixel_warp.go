@@ -90,9 +90,6 @@ func (m *Model) warpActive(snap manager.TaskSnapshot) bool {
 	if snap.PendingInput != nil {
 		return false
 	}
-	if m.mode == modePeerView {
-		return !m.peerModelOpen
-	}
 	if st := m.activeBtw(); st != nil && st.Visible {
 		return false
 	}

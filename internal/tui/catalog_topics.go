@@ -280,14 +280,14 @@ func (m *Model) saveTopics() {
 		saved.Seen[key] = hex.EncodeToString(fp[:])
 	}
 	if raw, err := json.Marshal(saved); err == nil {
-		_ = m.mgr.SaveSetting(topicsSavedKey, string(raw))
+		_ = m.local().SaveSetting(topicsSavedKey, string(raw))
 	}
 }
 
 // loadTopics restores the topics saved by an earlier run, if any (and readable).
 func (m *Model) loadTopics() {
 	var saved topicsSaved
-	if json.Unmarshal([]byte(m.mgr.Setting(topicsSavedKey)), &saved) != nil || saved.Version != topicsSavedVersion || saved.At.IsZero() {
+	if json.Unmarshal([]byte(m.local().Setting(topicsSavedKey)), &saved) != nil || saved.Version != topicsSavedVersion || saved.At.IsZero() {
 		return
 	}
 	sources := make([]catalogInsightSource, len(saved.Sources))

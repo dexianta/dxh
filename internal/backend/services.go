@@ -89,3 +89,9 @@ type ReloadRequest struct {
 	ExecPath string
 	Version  string
 }
+
+// UploadImage carries one image's name and raw bytes for UploadAttachments.
+type UploadImage struct {
+	Name string `json:"name,omitempty"`
+	Data []byte `json:"data"`
+}

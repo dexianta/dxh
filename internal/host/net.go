@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -59,6 +60,7 @@ type network struct {
 	update        UpdateFunc
 	restartServer RestartServerFunc
 	workReason    func() string
+	onWindow      func(http.ResponseWriter, *http.Request, store.PeerRecord)
 
 	lifecycle  sync.Mutex // serializes phone and peer listener transitions without blocking status callbacks
 	closed     bool       // guarded by lifecycle
@@ -87,7 +89,7 @@ type pendingReload struct {
 	gen     uint64 // counts reloads, so each window takes each one once
 }
 
-func newNetwork(mgr *manager.Manager, ownsLock bool, update UpdateFunc, restartServer RestartServerFunc, workReason func() string) *network {
+func newNetwork(mgr *manager.Manager, ownsLock bool, update UpdateFunc, restartServer RestartServerFunc, workReason func() string, onWindow func(http.ResponseWriter, *http.Request, store.PeerRecord)) *network {
 	return &network{
 		mgr:           mgr,
 		st:            mgr.Store(),
@@ -95,6 +97,7 @@ func newNetwork(mgr *manager.Manager, ownsLock bool, update UpdateFunc, restartS
 		update:        update,
 		restartServer: restartServer,
 		workReason:    workReason,
+		onWindow:      onWindow,
 		views:         map[string]*peer.StreamClient{},
 	}
 }
@@ -545,7 +548,7 @@ func (n *network) peerHandlerForRelay() *peer.Server {
 	if n.relayPeerServer != nil {
 		return n.relayPeerServer
 	}
-	srv, err := peer.NewRelayServer(peer.ServerConfig{Store: n.st, Manager: n.mgr, OnUpdate: n.handleInboundUpdate})
+	srv, err := peer.NewRelayServer(peer.ServerConfig{Store: n.st, Manager: n.mgr, OnUpdate: n.handleInboundUpdate, OnWindow: n.onWindow})
 	if err != nil {
 		return nil
 	}
@@ -567,7 +570,7 @@ func (n *network) ensurePeerServer(listenAddr string) (*peer.Server, error) {
 	if !n.ownsLock {
 		return nil, fmt.Errorf("cannot start peer listener: another dxh instance holds the database lock")
 	}
-	srv, err := peer.StartServer(peer.ServerConfig{Store: n.st, Manager: n.mgr, ListenAddr: listenAddr, OnUpdate: n.handleInboundUpdate})
+	srv, err := peer.StartServer(peer.ServerConfig{Store: n.st, Manager: n.mgr, ListenAddr: listenAddr, OnUpdate: n.handleInboundUpdate, OnWindow: n.onWindow})
 	if err != nil {
 		return nil, err
 	}
@@ -746,20 +749,24 @@ func (n *network) resolvePeer(name string) (store.PeerRecord, bool) {
 	return store.PeerRecord{}, false
 }
 
+// errPeerNotFound indicates the requested peer does not exist (or was removed) in the local
+// server's peer roster, so a proxied window should fail permanently instead of redialing.
+var errPeerNotFound = errors.New("peer not found")
+
 // resolveRef is the peer ref names: by name alone, or exactly the peer it pinned.
 func (n *network) resolveRef(ref backend.PeerRef) (store.PeerRecord, error) {
 	if ref.ID == "" && ref.URL == "" {
 		if p, ok := n.resolvePeer(ref.Name); ok {
 			return p, nil
 		}
-		return store.PeerRecord{}, fmt.Errorf("peer %q not found", ref.Name)
+		return store.PeerRecord{}, fmt.Errorf("peer %q: %w", ref.Name, errPeerNotFound)
 	}
 	for _, rp := range n.mergedPeers() {
 		if rp.record.ID == ref.ID && rp.record.URL == ref.URL {
 			return rp.record, nil
 		}
 	}
-	return store.PeerRecord{}, fmt.Errorf("peer %q is no longer available", ref.Name)
+	return store.PeerRecord{}, fmt.Errorf("peer %q is no longer available: %w", ref.Name, errPeerNotFound)
 }
 
 func (n *network) PeerDelete(storageName string) (bool, error) {

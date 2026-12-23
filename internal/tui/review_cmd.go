@@ -31,6 +31,14 @@ type parsedReviewArgs struct {
 // Leading harness tokens (space- or comma-separated) select a subset; if none are given,
 // every installed harness is used (all 3 when available, else whichever are installed).
 func parseReviewArgs(raw string) parsedReviewArgs {
+	return parseReviewArgsWith(raw, discover.HarnessInstalled)
+}
+
+func (m *Model) parseReviewArgsForHost(raw string) parsedReviewArgs {
+	return parseReviewArgsWith(raw, m.harnessInstalled)
+}
+
+func parseReviewArgsWith(raw string, installed func(core.Harness) bool) parsedReviewArgs {
 	fields := strings.Fields(strings.TrimSpace(raw))
 	var chosen []core.Harness
 	seen := make(map[core.Harness]bool)
@@ -71,7 +79,7 @@ func parseReviewArgs(raw string) parsedReviewArgs {
 	if len(chosen) > 0 {
 		var missing []string
 		for _, h := range chosen {
-			if !discover.HarnessInstalled(h) {
+			if !installed(h) {
 				missing = append(missing, string(h))
 			}
 		}
@@ -84,7 +92,7 @@ func parseReviewArgs(raw string) parsedReviewArgs {
 	}
 
 	for _, h := range reviewHarnessOrder {
-		if discover.HarnessInstalled(h) {
+		if installed(h) {
 			chosen = append(chosen, h)
 		}
 	}
@@ -131,10 +139,10 @@ func reviewChildName(taskName string, harness core.Harness, existingNames map[st
 }
 
 type reviewGitContext struct {
-	Branch     string
-	Status     string
-	DiffStat   string
-	RecentLog  string
+	Branch    string
+	Status    string
+	DiffStat  string
+	RecentLog string
 }
 
 func runReviewGit(ctx context.Context, cwd string, args ...string) string {
@@ -298,6 +306,7 @@ type reviewSpawnedItem struct {
 }
 
 type reviewSpawnedMsg struct {
+	hostSeq      int
 	parentTaskID string
 	spawned      []reviewSpawnedItem
 	failed       []string
@@ -305,6 +314,8 @@ type reviewSpawnedMsg struct {
 
 func (m *Model) startReviewCmd(snap manager.TaskSnapshot, harnesses []core.Harness, focus string) tea.Cmd {
 	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
+	remote := m.onRemoteHost()
 	parentID := snap.Task.ID
 	existing := make(map[string]bool)
 	for _, ch := range m.childTasksOf(parentID) {
@@ -312,7 +323,15 @@ func (m *Model) startReviewCmd(snap manager.TaskSnapshot, harnesses []core.Harne
 	}
 
 	return func() tea.Msg {
-		gitCtx := collectReviewGitContext(context.Background(), snap.Task.Cwd)
+		var gitCtx reviewGitContext
+		if remote {
+			gctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			summary := mgr.GitDiffSummary(gctx, snap.Task.Cwd)
+			cancel()
+			gitCtx.Branch = summary.Branch
+		} else {
+			gitCtx = collectReviewGitContext(context.Background(), snap.Task.Cwd)
+		}
 		prompt := buildReviewPrompt(snap, gitCtx, focus)
 
 		var spawned []reviewSpawnedItem
@@ -352,6 +371,7 @@ func (m *Model) startReviewCmd(snap manager.TaskSnapshot, harnesses []core.Harne
 			mgr.AddSystemNote(parentID, note)
 		}
 		return reviewSpawnedMsg{
+			hostSeq:      hostSeq,
 			parentTaskID: parentID,
 			spawned:      spawned,
 			failed:       failed,

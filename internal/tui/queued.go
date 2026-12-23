@@ -10,6 +10,19 @@ import (
 	"github.com/dexianta/dxh/internal/manager"
 )
 
+// queuedSendToast says what sending the next queued prompt now does to snap's session.
+func queuedSendToast(snap manager.TaskSnapshot) string {
+	switch h := snap.Task.ActiveHarness; {
+	case !snap.Live || snap.Task.State != core.StateRunning:
+		return "Sending queued message…"
+	case snap.InterruptingQueue:
+		return "Force-restarting agent to send queued message…"
+	case h == core.HarnessAgy || h == core.HarnessCodex || h == core.HarnessClaude:
+		return "Steering the current turn…"
+	}
+	return "Interrupting turn to send queued message…"
+}
+
 func formatQueuedCancelPreview(text string, atts []core.Attachment) string {
 	collapsed := strings.Join(strings.Fields(text), " ")
 	if collapsed == "" {
@@ -25,7 +38,7 @@ func formatQueuedCancelPreview(text string, atts []core.Attachment) string {
 	return truncateDisplay(collapsed, 36)
 }
 
-func queuedHintText(snap manager.TaskSnapshot, paneWidth int, multi, canSubagent bool) string {
+func queuedHintText(snap manager.TaskSnapshot, paneWidth int, multi bool) string {
 	switch {
 	case snap.InterruptingQueue:
 		if paneWidth < 96 {
@@ -44,7 +57,7 @@ func queuedHintText(snap manager.TaskSnapshot, paneWidth int, multi, canSubagent
 		}
 		return "  (paused after error · Enter send · Ctrl+X cancel)"
 	default:
-		if paneWidth >= 104 && canSubagent {
+		if paneWidth >= 104 {
 			if multi {
 				return "  (Enter send #1 · Ctrl+G sub-agent · Ctrl+X cancel)"
 			}
@@ -61,14 +74,14 @@ func queuedHintText(snap manager.TaskSnapshot, paneWidth int, multi, canSubagent
 // of the composer input box — matching the `▸ 📎` image attachment strip. Each queued item gets
 // its own row (bounded by maxRows), always keeping #1 (next to send) at the top and #N (next
 // Ctrl+X cancel target) at the bottom directly above the input box.
-func renderQueuedLines(snap manager.TaskSnapshot, paneWidth, maxRows int, canSubagent bool) []string {
+func renderQueuedLines(snap manager.TaskSnapshot, paneWidth, maxRows int) []string {
 	n := len(snap.QueuedPrompts)
 	if n == 0 || paneWidth <= 0 || maxRows <= 0 {
 		return nil
 	}
 
 	multi := n > 1
-	fullHint := styleDim.Render(queuedHintText(snap, paneWidth, multi, canSubagent))
+	fullHint := styleDim.Render(queuedHintText(snap, paneWidth, multi))
 	shortHint := styleDim.Render("  (Ctrl+X cancel)")
 
 	renderRow := func(idx int, withHint bool) string {

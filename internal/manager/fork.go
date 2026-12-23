@@ -498,8 +498,13 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 	if snap.MainRepoRoot != "" {
 		repoName = filepath.Base(snap.MainRepoRoot)
 	}
+	originPeer := fp.sourcePeer
+	if originPeer == "" {
+		originPeer = "local"
+	}
 	origin := &core.ForkedFrom{
-		SourcePeer:     "local",
+		SourcePeer:     originPeer,
+		SourcePeerID:   fp.sourcePeerID,
 		SourceCwd:      sourceCwd,
 		SourceRelDir:   snap.RelDir,
 		SourceRepo:     repoName,
@@ -731,6 +736,8 @@ type forkPlan struct {
 	sourceName     string
 	sourceCwd      string
 	sourceHarness  core.Harness
+	sourcePeer     string
+	sourcePeerID   string
 	sourceTimeline []TimelineItem
 
 	name        string
@@ -762,6 +769,8 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 		sourceTimeline []TimelineItem
 		sourceTaskID   string
 		sourceNativeID string
+		sourcePeer     string
+		sourcePeerID   string
 		sourceRunning  bool
 	)
 
@@ -780,6 +789,10 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 		sourceModel = mt.task.Model
 		sourceEffort = mt.task.Effort
 		sourcePerm = mt.task.PermissionMode
+		if mt.task.ForkedFrom != nil && mt.task.ForkedFrom.SourcePeerID != "" {
+			sourcePeer = mt.task.ForkedFrom.SourcePeer
+			sourcePeerID = mt.task.ForkedFrom.SourcePeerID
+		}
 		sourceRunning = mt.task.State == core.StateRunning
 		if req.CarryContext && len(mt.timeline) > 0 {
 			// Deep-copy TimelineItem (including mutable *ToolEntry) while holding m.mu.RLock
@@ -865,6 +878,8 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 		sourceName:     sourceName,
 		sourceCwd:      sourceCwd,
 		sourceHarness:  sourceHarness,
+		sourcePeer:     sourcePeer,
+		sourcePeerID:   sourcePeerID,
 		sourceTimeline: sourceTimeline,
 		name:           name,
 		customNamed:    customNamed,
@@ -1007,6 +1022,25 @@ func (m *Manager) TasksForSourcePeer(peerID string) []TaskSnapshot {
 // Store returns the backing SQLite store owned by this Manager.
 func (m *Manager) Store() *store.Store {
 	return m.store
+}
+
+// AllLinkedNativeTasks returns every "<harness>:<native_session_id>" linked to any run
+// (current or historical, including after /switch or /compact) mapped to its owning task.
+func (m *Manager) AllLinkedNativeTasks() map[string]core.Task {
+	out := make(map[string]core.Task)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, mt := range m.tasks {
+		if mt.nativeID != "" {
+			out[string(mt.task.ActiveHarness)+":"+mt.nativeID] = mt.task
+		}
+		for _, r := range mt.runs {
+			if r.NativeSessionID != "" {
+				out[string(r.Harness)+":"+r.NativeSessionID] = mt.task
+			}
+		}
+	}
+	return out
 }
 
 // AllLinkedNativeKeys returns every "<harness>:<native_session_id>" linked to any run of an active task,

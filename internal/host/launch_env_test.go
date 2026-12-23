@@ -250,6 +250,7 @@ var notLaunching = map[string]string{
 	"GCWorktrees":            "cleans up worktrees",
 	"DetachForNative":        "hands the session to the native CLI",
 	"RefreshUsage":           "reads usage",
+	"UploadAttachments":      "saves uploaded images on disk",
 }
 
 // TestEveryLaunchingCommandRecordsTheEnv: each window command is either declared on launchEnv,

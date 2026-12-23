@@ -24,24 +24,21 @@ import (
 var ownerSideImports = map[string][]string{
 	"store":   nil,
 	"host":    nil,
-	"peer":    {"app.go", "peer_cmd.go", "peer_view.go", "peer_view_compose.go"},
+	"peer":    {"app.go", "host_switch.go", "peer_cmd.go"},
 	"remote":  {"app.go", "remote_panel.go"},
 	"adapter": {"app.go", "btw.go", "catalog_connection.go", "catalog_insights.go", "catalog_topics.go"},
-	// discover is fine for its static tables (model lists, profiles; peer_view_compose.go only
-	// uses a host's model list it was sent); scanning the harness
+	// discover is fine for its static tables (model lists, profiles); scanning the harness
 	// stores on disk belongs to the server. Each file here needs sorting into one or the other.
-	// workspace lists a session folder's files (git ls-files) for @file mentions; that is task
-	// folder work too, kept tracked here though the exec moved into the shared package.
-	"workspace": {"file_picker.go"},
-	"discover":  {"app.go", "btw.go", "catalog_brief_data.go", "catalog_cockpit.go", "catalog_connection.go", "catalog_folder_search.go", "catalog_insights.go", "catalog_insights_data.go", "connection_picker.go", "harness_updates.go", "peer_cmd.go", "peer_view_compose.go", "permissions_panel.go", "prose.go", "review_cmd.go", "skills_panel.go", "usage_panel.go"},
+	"workspace": nil,
+	"discover":  {"app.go", "btw.go", "catalog_brief_data.go", "catalog_cockpit.go", "catalog_connection.go", "catalog_folder_search.go", "catalog_insights.go", "catalog_insights_data.go", "connection_picker.go", "harness_updates.go", "host_switch.go", "peer_cmd.go", "permissions_panel.go", "prose.go", "review_cmd.go", "skills_panel.go", "usage_panel.go"},
 }
 
 // execFiles run processes. Clipboard, opening links and the native-CLI hand-off stay in the
 // window; git, shell commands and notifications move to the server (docs/server.md §5.1).
-var execFiles = []string{"attachments.go", "copy_find.go", "diff_panel.go", "git_status.go", "markdown.go", "notify.go", "review_cmd.go", "shell_cmd.go", "update_cmd.go"}
+var execFiles = []string{"attachments.go", "copy_find.go", "markdown.go", "notify.go", "review_cmd.go", "shell_cmd.go", "update_cmd.go"}
 
 // managerFuncs are package-level manager functions the window calls, by file. Pure helpers
-// (parsing, names, path predicates) can stay; the ones that read the disk — PreflightFork,
+// (parsing, names, path predicates) can stay; the ones that read the disk —
 // ResolveProjectRootForCwd, WorktreeContainerDir — move behind backend.Backend.
 var managerFuncs = map[string][]string{
 	"DefaultForkName":          {"app.go"},
@@ -50,7 +47,6 @@ var managerFuncs = map[string][]string{
 	"OutsideForkWorktreeRoot":  {"catalog_cockpit.go"},
 	"ParseSubagentArgs":        {"app.go"},
 	"ParseSubagentCommand":     {"app.go"},
-	"PreflightFork":            {"fork_cmd.go"},
 	"ResolveProjectRootForCwd": {"catalog_cockpit.go"},
 	"WorktreeContainerDir":     {"app.go"},
 }

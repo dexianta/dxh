@@ -14,19 +14,22 @@ import (
 )
 
 type forkPreflightMsg struct {
+	hostSeq   int
 	seq       int
 	preflight manager.ForkPreflight
 	err       error
 }
 
 type forkDoneMsg struct {
-	res manager.ForkResult
-	err error
+	hostSeq int
+	res     manager.ForkResult
+	err     error
 }
 
 type forkGCDoneMsg struct {
-	res manager.GCResult
-	err error
+	hostSeq int
+	res     manager.GCResult
+	err     error
 }
 
 type parsedForkCommand struct {
@@ -153,32 +156,36 @@ func parseForkArgs(raw string) parsedForkCommand {
 	return out
 }
 
-func forkPreflightCmd(seq int, cwd string) tea.Cmd {
+func (m *Model) forkPreflightCmd(seq int, cwd string) tea.Cmd {
+	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		pf, err := manager.PreflightFork(ctx, cwd)
-		return forkPreflightMsg{seq: seq, preflight: pf, err: err}
+		pf, err := mgr.PreflightFork(ctx, cwd)
+		return forkPreflightMsg{hostSeq: hostSeq, seq: seq, preflight: pf, err: err}
 	}
 }
 
 func (m *Model) forkTaskCmd(req manager.ForkRequest) tea.Cmd {
 	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		res, err := mgr.ForkTask(ctx, req)
-		return forkDoneMsg{res: res, err: err}
+		return forkDoneMsg{hostSeq: hostSeq, res: res, err: err}
 	}
 }
 
 func (m *Model) forkGCCmd(repoDir string, force bool) tea.Cmd {
 	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		res, err := mgr.GCWorktrees(ctx, repoDir, force)
-		return forkGCDoneMsg{res: res, err: err}
+		return forkGCDoneMsg{hostSeq: hostSeq, res: res, err: err}
 	}
 }
 

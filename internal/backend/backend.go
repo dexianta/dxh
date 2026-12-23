@@ -14,6 +14,7 @@ import (
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
+	"github.com/dexianta/dxh/internal/workspace"
 )
 
 // Backend is everything internal/tui calls on the session owner.
@@ -47,6 +48,7 @@ type Reads interface {
 	RemoteConfig() (serverURL, hostToken string)
 	ProviderPermissions(h core.Harness) core.ProviderPermissions
 	ProviderUsageSnapshot() map[core.Harness]core.ProviderUsage
+	InstalledHarnesses() []core.Harness
 
 	ListParked() []core.ParkedItem
 	GetParked(query string) (core.ParkedItem, bool)
@@ -119,6 +121,7 @@ type Commands interface {
 	ToggleFolderArchive(cwd string) bool
 
 	// Other.
+	UploadAttachments(ctx context.Context, images []UploadImage) ([]core.Attachment, error)
 	GCWorktrees(ctx context.Context, repoDir string, force bool) (manager.GCResult, error)
 	DetachForNative(taskID string) (core.Harness, string, string, error)
 	RefreshUsage(ctx context.Context) map[core.Harness]core.ProviderUsage
@@ -166,9 +169,17 @@ type PerWindow interface {
 	PeerViewClose(viewID string)
 }
 
-// Services provide discovery and recovery operations on the session owner.
+// Services provide discovery, workspace inspection, and recovery operations on the session owner.
 type Services interface {
 	DiscoverProvider(ctx context.Context, h core.Harness, opts discover.Options) ([]discover.Session, error)
+	PeekSession(ctx context.Context, session discover.Session) discover.PeekData
+	FetchModels(ctx context.Context, h core.Harness) discover.ProviderModels
+	ListFiles(ctx context.Context, cwd string) []string
+	GitStatus(ctx context.Context, cwd string) workspace.GitStatusInfo
+	GitDiffSummary(ctx context.Context, cwd string) workspace.DiffSummary
+	GitFileDiff(ctx context.Context, repoRoot, relPath string, untracked bool) ([]string, string)
+	ListSkills(ctx context.Context, cwd string) []discover.Skill
+	PreflightFork(ctx context.Context, cwd string) (manager.ForkPreflight, error)
 
 	OwnsJournal() bool
 	SetResumeAfterRestart(on bool)

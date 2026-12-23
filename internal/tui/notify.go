@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 )
 
@@ -26,30 +27,47 @@ const (
 // alert + terminal bell ONLY when dxh is unfocused and notifications are enabled. With several
 // windows on one server, only the one last focused alerts (Backend.AlertsHere), so an event
 // rings once.
+// checkTaskAlerts inspects this computer's managed task state transitions (even while the
+// window is viewing a remote host) and fires a quiet desktop alert + terminal bell when unfocused.
 func (m *Model) checkTaskAlerts() {
-	if m.mgr == nil {
+	if m.local() == nil {
 		return
 	}
 	if m.notifyTasks == nil {
 		m.notifyTasks = make(map[string]taskNotifyTrack)
 	}
+	m.checkTaskAlertsOn(m.local(), m.notifyTasks, "")
+}
+
+// checkRemoteTaskAlerts inspects the active remote host's task transitions with its own tracker.
+func (m *Model) checkRemoteTaskAlerts() {
+	if !m.onRemoteHost() || m.mgr == nil {
+		return
+	}
+	if m.remoteNotifyTasks == nil {
+		m.remoteNotifyTasks = make(map[string]taskNotifyTrack)
+	}
+	m.checkTaskAlertsOn(m.mgr, m.remoteNotifyTasks, "@"+m.activeHost.Name+" ")
+}
+
+func (m *Model) checkTaskAlertsOn(b backend.Backend, tracks map[string]taskNotifyTrack, hostPrefix string) {
 	minRun := m.notifyMinRun
 	if minRun <= 0 {
 		minRun = defaultNotifyMinRun
 	}
 	now := time.Now()
-	snaps := m.mgr.SortedSnapshots()
+	snaps := b.SortedSnapshots()
 	for _, s := range snaps {
 		id := s.Task.ID
 		curState := s.Task.State
-		tr, seen := m.notifyTasks[id]
+		tr, seen := tracks[id]
 
 		if !seen {
 			tr = taskNotifyTrack{State: curState}
 			if curState == core.StateRunning {
 				tr.StartedAt = now
 			}
-			m.notifyTasks[id] = tr
+			tracks[id] = tr
 			continue
 		}
 
@@ -61,7 +79,7 @@ func (m *Model) checkTaskAlerts() {
 		if curState == core.StateRunning {
 			tr.StartedAt = now
 			tr.State = curState
-			m.notifyTasks[id] = tr
+			tracks[id] = tr
 			continue
 		}
 
@@ -69,7 +87,7 @@ func (m *Model) checkTaskAlerts() {
 		if !m.focused && m.notifyEnabled && now.Sub(tr.LastAlertAt) >= notifyCooldownPerTask {
 			switch {
 			case curState == core.StateNeedsInput:
-				title = fmt.Sprintf("DXH · %s needs input", s.Task.Name)
+				title = fmt.Sprintf("DXH · %s%s needs input", hostPrefix, s.Task.Name)
 				body = strings.TrimSpace(s.Task.AttentionNote)
 				if body == "" {
 					body = fmt.Sprintf("Waiting for approval or reply (%s)", s.Task.ActiveHarness)
@@ -77,10 +95,10 @@ func (m *Model) checkTaskAlerts() {
 			case prevState == core.StateRunning && (curState == core.StateIdle || curState == core.StateError):
 				if !tr.StartedAt.IsZero() && now.Sub(tr.StartedAt) >= minRun {
 					if curState == core.StateError {
-						title = fmt.Sprintf("DXH · %s hit an error", s.Task.Name)
+						title = fmt.Sprintf("DXH · %s%s hit an error", hostPrefix, s.Task.Name)
 						body = strings.TrimSpace(s.LastActivity)
 					} else {
-						title = fmt.Sprintf("DXH · %s finished", s.Task.Name)
+						title = fmt.Sprintf("DXH · %s%s finished", hostPrefix, s.Task.Name)
 						body = strings.TrimSpace(s.Summary)
 						if body == "" {
 							body = fmt.Sprintf("Ready in %s", s.Task.ActiveHarness)
@@ -91,7 +109,7 @@ func (m *Model) checkTaskAlerts() {
 		}
 
 		tr.State = curState
-		if title != "" && !m.mgr.AlertsHere() {
+		if title != "" && !m.local().AlertsHere() {
 			title = "" // another window alerts for this one
 		}
 		if title != "" {
@@ -102,7 +120,7 @@ func (m *Model) checkTaskAlerts() {
 			}
 			hook(title, body)
 		}
-		m.notifyTasks[id] = tr
+		tracks[id] = tr
 	}
 }
 

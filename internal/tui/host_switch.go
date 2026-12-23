@@ -1,0 +1,795 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/dexianta/dxh/internal/backend"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/peer"
+)
+
+// PeerDialer opens a full backend.Backend connection to a paired remote host (over the local
+// dxh server's /peer-window WebSocket bridge in production, or directly in tests).
+type PeerDialer func(ctx context.Context, target backend.PeerRef) (backend.Backend, backend.Welcome, func(), error)
+
+// peerBackendDialer is optionally implemented by in-process local backends (host.Conn) so tests
+// can attach to in-process peer servers without extra plumbing.
+type peerBackendDialer interface {
+	DialPeerBackend(ctx context.Context, target backend.PeerRef, hello backend.Hello) (*backend.Client, backend.Welcome, error)
+}
+
+// doneBackend is implemented by *backend.Client so the remote update waiter terminates
+// deterministically when a connection closes or is refused.
+type doneBackend interface {
+	Done() <-chan struct{}
+}
+
+type remoteHostConnectedMsg struct {
+	dialSeq        int
+	target         backend.PeerRef
+	taskID         string
+	catalogKey     string
+	returnAllHosts bool
+	fromLocalChat  bool
+	backend        backend.Backend
+	welcome        backend.Welcome
+	closeFn        func()
+	err            error
+}
+
+type remoteHostUpdateMsg struct {
+	seq    int
+	update manager.Update
+	closed bool
+}
+
+type remoteUploadSendKind int
+
+const (
+	remoteSendPrompt remoteUploadSendKind = iota
+	remoteSendPromptNow
+	remoteSendSideSubagent
+)
+
+type remoteUploadSendDoneMsg struct {
+	seq    int
+	host   backend.PeerRef
+	taskID string
+	kind   remoteUploadSendKind
+	text   string
+	atts   []core.Attachment
+	child  core.Task
+	err    error
+}
+
+// SetPeerDialer configures how this window attaches to paired remote hosts.
+func (m *Model) SetPeerDialer(d PeerDialer) {
+	m.peerDialer = d
+}
+
+// local returns this computer's own backend (window preferences, peer list, phone link).
+func (m *Model) local() backend.Backend {
+	if m.localMgr != nil {
+		return m.localMgr
+	}
+	return m.mgr
+}
+
+// onRemoteHost reports whether m.mgr is currently attached to a remote peer host.
+func (m *Model) onRemoteHost() bool {
+	return m.activeHost.Name != "" || m.activeHost.ID != ""
+}
+
+// activeHostName is the display name of the currently attached or connecting remote host.
+func (m *Model) activeHostName() string {
+	if m.activeHost.Name != "" {
+		return m.activeHost.Name
+	}
+	return m.hostConnecting
+}
+
+func samePeerRef(a, b backend.PeerRef) bool {
+	if a.ID != "" && b.ID != "" {
+		return a.ID == b.ID
+	}
+	if a.URL != "" && b.URL != "" {
+		return a.URL == b.URL
+	}
+	return a.Name != "" && a.Name == b.Name
+}
+
+// remoteDraftKey keys remote per-session drafts by stable peer identity and task ID so
+// switching between sessions on a remote host never cross-contaminates drafts.
+func remoteDraftKey(host backend.PeerRef, taskID string) string {
+	if taskID == "" {
+		return ""
+	}
+	hk := host.ID
+	if hk == "" {
+		hk = host.URL
+	}
+	if hk == "" {
+		hk = host.Name
+	}
+	if hk == "" {
+		return ""
+	}
+	return "peer:" + hk + ":" + taskID
+}
+
+func (m *Model) dialRemoteHost(ctx context.Context, target backend.PeerRef) (backend.Backend, backend.Welcome, func(), error) {
+	if m.peerDialer != nil {
+		return m.peerDialer(ctx, target)
+	}
+	if d, ok := m.local().(peerBackendDialer); ok {
+		c, w, err := d.DialPeerBackend(ctx, target, backend.Hello{DxhVersion: core.Version})
+		if err != nil {
+			return nil, backend.Welcome{}, nil, err
+		}
+		return c, w, func() { _ = c.Close() }, nil
+	}
+	return nil, backend.Welcome{}, nil, fmt.Errorf("remote host attach is unavailable in this window")
+}
+
+// cancelPendingHostSwitch aborts any in-flight remote host dial without disturbing the
+// currently active host (local or remote).
+func (m *Model) cancelPendingHostSwitch(toast bool) bool {
+	if m.hostConnecting == "" && m.hostDialCancel == nil {
+		return false
+	}
+	host := m.hostConnecting
+	m.hostDialSeq++
+	if m.hostDialCancel != nil {
+		m.hostDialCancel()
+		m.hostDialCancel = nil
+	}
+	m.hostConnecting = ""
+	m.hostPendingTaskID = ""
+	if toast && host != "" {
+		m.setToast("Cancelled connecting to @" + host)
+	}
+	return true
+}
+
+// attachRemoteHost transactionally connects to target's full backend.Backend.
+// The currently active backend (local OR another remote host A) stays completely alive and
+// untouched until target connects cleanly; on failure or cancellation, A keeps working.
+func (m *Model) attachRemoteHost(target backend.PeerRef, taskID, catalogKey string, returnAllHosts, fromLocalChat bool) tea.Cmd {
+	// Already attached to this host: switch task or stay in catalog with zero re-dial.
+	if m.onRemoteHost() && samePeerRef(m.activeHost, target) {
+		m.cancelPendingHostSwitch(false)
+		if taskID != "" {
+			if _, ok := m.mgr.SnapshotMeta(taskID); ok {
+				m.setActiveTask(taskID)
+				m.mode = modeChat
+				return m.ensureGitStatusCmd(m.activeTaskCwd())
+			}
+		}
+		if !fromLocalChat {
+			m.mode = modeCatalog
+		}
+		return nil
+	}
+
+	// Cancel any earlier pending dial, keeping the currently active backend alive.
+	if m.hostDialCancel != nil {
+		m.hostDialCancel()
+		m.hostDialCancel = nil
+	}
+	m.hostDialSeq++
+	dialSeq := m.hostDialSeq
+
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	m.hostDialCancel = dialCancel
+	m.hostConnecting = target.Name
+	m.hostPendingTaskID = taskID
+	m.setToast(fmt.Sprintf("⑂ Connecting to @%s…", target.Name))
+
+	return func() tea.Msg {
+		defer dialCancel()
+		b, w, closeFn, err := m.dialRemoteHost(dialCtx, target)
+		// If the dial was cancelled (e.g. Esc or Model.Close()) after the socket opened,
+		// close the newly opened connection immediately so it never leaks.
+		if dialCtx.Err() != nil {
+			if closeFn != nil {
+				closeFn()
+			}
+			return remoteHostConnectedMsg{
+				dialSeq: dialSeq,
+				target:  target,
+				err:     dialCtx.Err(),
+			}
+		}
+		return remoteHostConnectedMsg{
+			dialSeq:        dialSeq,
+			target:         target,
+			taskID:         taskID,
+			catalogKey:     catalogKey,
+			returnAllHosts: returnAllHosts,
+			fromLocalChat:  fromLocalChat,
+			backend:        b,
+			welcome:        w,
+			closeFn:        closeFn,
+			err:            err,
+		}
+	}
+}
+
+func (m *Model) handleRemoteHostConnected(msg remoteHostConnectedMsg) (tea.Model, tea.Cmd) {
+	if msg.dialSeq != m.hostDialSeq {
+		if msg.closeFn != nil {
+			msg.closeFn()
+		}
+		return m, nil
+	}
+	if m.hostDialCancel != nil {
+		m.hostDialCancel()
+		m.hostDialCancel = nil
+	}
+	m.hostConnecting = ""
+	m.hostPendingTaskID = ""
+	if msg.err != nil {
+		// Active host (local or previous remote A) is still intact and untouched.
+		m.setErrorToast(fmt.Sprintf("@%s: %v", msg.target.Name, msg.err))
+		return m, nil
+	}
+
+	// Commit transaction: save outgoing host state, close old remote if switching A -> B,
+	// and atomically swap m.mgr to the newly connected remote backend.
+	if !m.onRemoteHost() {
+		if msg.fromLocalChat || m.mode == modeChat {
+			m.hostReturnMode = modeChat
+		} else {
+			m.hostReturnMode = modeCatalog
+		}
+		m.hostReturnTaskID = m.activeTaskID
+		m.hostSavedInput = append([]rune(nil), m.inputRunes...)
+		m.hostSavedPos = m.inputPos
+		m.hostSavedAtts = append([]core.Attachment(nil), m.attachments...)
+		m.hostSavedComposers = m.sessionComposers
+	} else {
+		m.saveRemoteDraft()
+		m.closeRemoteHost()
+	}
+
+	m.hostSwitchSeq++
+	seq := m.hostSwitchSeq
+
+	m.mgr = msg.backend
+	m.activeHost = msg.target
+	m.activeHostVersion = msg.welcome.DxhVersion
+	m.remoteHostClose = msg.closeFn
+	m.hostReturnCatalogKey = msg.catalogKey
+	m.hostReturnAllHosts = msg.returnAllHosts
+	m.sessionComposers = m.hydrateRemoteDrafts(msg.target)
+	m.remoteNotifyTasks = make(map[string]taskNotifyTrack)
+	m.inputRunes = nil
+	m.inputPos = 0
+	m.attachments = nil
+	m.resetHostCaches()
+
+	uCtx, uCancel := context.WithCancel(context.Background())
+	m.hostUpdateCtx = uCtx
+	m.hostUpdateCancel = uCancel
+
+	var cmds []tea.Cmd
+	cmds = append(cmds, waitForRemoteHostUpdate(uCtx, seq, m.mgr), m.fetchModelsCmd(), m.fetchUsageCmd())
+
+	// Select target task or stay in the remote host's live Catalog.
+	switch {
+	case msg.taskID != "":
+		if sn, ok := m.mgr.SnapshotMeta(msg.taskID); ok {
+			m.activeTaskID = sn.Task.ID
+			m.restoreRemoteDraft(msg.target, sn.Task.ID)
+			m.mode = modeChat
+			cmds = append(cmds, m.ensureGitStatusCmd(sn.Task.Cwd))
+		} else {
+			detachCmd := m.detachRemoteHost("", true)
+			m.setErrorToast("That session is no longer available on @" + msg.target.Name)
+			return m, detachCmd
+		}
+	case msg.fromLocalChat || (m.hostReturnMode == modeChat && msg.catalogKey == "" && !msg.returnAllHosts):
+		// Opened via `/peer view <host>`: jump directly into the host's most relevant session.
+		snaps := m.mgr.SortedSnapshots()
+		chosen := ""
+		for _, sn := range snaps {
+			if sn.Task.Archived {
+				continue
+			}
+			if sn.Task.State == core.StateNeedsInput || sn.PendingInput != nil {
+				chosen = sn.Task.ID
+				break
+			}
+			if chosen == "" {
+				chosen = sn.Task.ID
+			}
+		}
+		if chosen != "" {
+			m.activeTaskID = chosen
+			m.restoreRemoteDraft(msg.target, chosen)
+			m.mode = modeChat
+			cmds = append(cmds, m.ensureGitStatusCmd(m.activeTaskCwd()))
+		} else {
+			m.mode = modeCatalog
+			m.catalogFolder, m.catalogCursor = "", 0
+			cmds = append(cmds, m.startCatalogScanCmd())
+		}
+	default:
+		// Selected host from Catalog Hosts page: show the remote host's live Catalog.
+		m.mode = modeCatalog
+		m.catalogHostPicker = false
+		m.catalogHostChosen = true
+		m.catalogFolder, m.catalogCursor = "", 0
+		cmds = append(cmds, m.startCatalogScanCmd(), m.ensureSelectedPeekCmd())
+	}
+	m.setToast(fmt.Sprintf("⑂ Connected to @%s", msg.target.Name))
+	return m, tea.Batch(cmds...)
+}
+
+func waitForRemoteHostUpdate(ctx context.Context, seq int, b backend.Backend) tea.Cmd {
+	if b == nil {
+		return nil
+	}
+	ch := b.Updates()
+	var doneCh <-chan struct{}
+	if db, ok := b.(doneBackend); ok {
+		doneCh = db.Done()
+	}
+	if ch == nil && doneCh == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-doneCh:
+			return remoteHostUpdateMsg{seq: seq, closed: true}
+		case u, ok := <-ch:
+			if !ok {
+				return remoteHostUpdateMsg{seq: seq, closed: true}
+			}
+			return remoteHostUpdateMsg{seq: seq, update: u}
+		}
+	}
+}
+
+func (m *Model) handleRemoteHostUpdate(msg remoteHostUpdateMsg) (tea.Model, tea.Cmd) {
+	if msg.seq != m.hostSwitchSeq || !m.onRemoteHost() {
+		return m, nil
+	}
+	if msg.closed {
+		host := m.activeHost.Name
+		cmd := m.detachRemoteHost(fmt.Sprintf("⑂ Disconnected from @%s — returned to local view", host), false)
+		return m, cmd
+	}
+	switch msg.update.Kind {
+	case "usage":
+		m.providerUsage = m.mgr.ProviderUsageSnapshot()
+		m.lastUsageRefresh = time.Now()
+	case backend.UpdateConnection:
+		if _, cut := m.cutOff(); !cut {
+			m.afterReconnect()
+		}
+	case manager.UpdateDraining:
+		m.draining = m.mgr.Draining()
+	}
+	m.checkRemoteTaskAlerts()
+	if m.hostUpdateCancel == nil {
+		return m, nil
+	}
+	// Reuse a non-nil context tied to the current attachment via a fresh child? No: keep the
+	// attachment's context directly on m.hostUpdateCtx so Close/detach cancels every waiter.
+	return m, waitForRemoteHostUpdate(m.hostUpdateCtx, msg.seq, m.mgr)
+}
+
+func (m *Model) saveRemoteDraft() {
+	if !m.onRemoteHost() {
+		return
+	}
+	// Clear prior saved drafts for this host first so drafts that were sent before switching
+	// tasks or detaching never resurrect on re-attach.
+	if prefix := remoteDraftPrefix(m.activeHost); prefix != "" {
+		for k := range m.hostDrafts {
+			if strings.HasPrefix(k, prefix) {
+				delete(m.hostDrafts, k)
+			}
+		}
+		for k := range m.hostDraftAtts {
+			if strings.HasPrefix(k, prefix) {
+				delete(m.hostDraftAtts, k)
+			}
+		}
+	}
+	// Save the active session's composer draft and any per-session drafts accumulated on this host.
+	if key := remoteDraftKey(m.activeHost, m.activeTaskID); key != "" {
+		m.storeHostDraft(key, m.inputRunes, m.attachments)
+	}
+	for tid, buf := range m.sessionComposers {
+		if tid == m.activeTaskID {
+			continue
+		}
+		if key := remoteDraftKey(m.activeHost, tid); key != "" {
+			m.storeHostDraft(key, buf.runes, buf.attachments)
+		}
+	}
+}
+
+func remoteDraftPrefix(host backend.PeerRef) string {
+	p := remoteDraftKey(host, "x")
+	if p == "" {
+		return ""
+	}
+	return strings.TrimSuffix(p, "x")
+}
+
+func samePeerHost(a, b backend.PeerRef) bool {
+	pa, pb := remoteDraftPrefix(a), remoteDraftPrefix(b)
+	return pa != "" && pa == pb
+}
+
+// mergeComposerDraft preserves a failed submission alongside any draft the user already
+// started typing so neither text nor attachments are ever silently dropped.
+func mergeComposerDraft(failedText string, failedAtts []core.Attachment, existingRunes []rune, existingAtts []core.Attachment) ([]rune, []core.Attachment, bool) {
+	hadExisting := len(existingRunes) > 0 || len(existingAtts) > 0
+	var runes []rune
+	switch {
+	case failedText != "" && len(existingRunes) > 0:
+		runes = append([]rune(failedText+"\n"), existingRunes...)
+	case failedText != "":
+		runes = []rune(failedText)
+	default:
+		runes = append([]rune(nil), existingRunes...)
+	}
+	atts := make([]core.Attachment, 0, len(failedAtts)+len(existingAtts))
+	atts = append(atts, failedAtts...)
+	atts = append(atts, existingAtts...)
+	return runes, atts, hadExisting
+}
+
+func (m *Model) storeHostDraft(key string, runes []rune, atts []core.Attachment) {
+	if len(runes) == 0 {
+		delete(m.hostDrafts, key)
+	} else {
+		if m.hostDrafts == nil {
+			m.hostDrafts = make(map[string][]rune)
+		}
+		m.hostDrafts[key] = append([]rune(nil), runes...)
+	}
+	if len(atts) == 0 {
+		delete(m.hostDraftAtts, key)
+	} else {
+		if m.hostDraftAtts == nil {
+			m.hostDraftAtts = make(map[string][]core.Attachment)
+		}
+		m.hostDraftAtts[key] = append([]core.Attachment(nil), atts...)
+	}
+}
+
+func (m *Model) hydrateRemoteDrafts(host backend.PeerRef) map[string]composerBuf {
+	out := make(map[string]composerBuf)
+	prefix := remoteDraftKey(host, "x")
+	if prefix == "" {
+		return out
+	}
+	prefix = strings.TrimSuffix(prefix, "x")
+	for k, runes := range m.hostDrafts {
+		if tid, ok := strings.CutPrefix(k, prefix); ok && tid != "" {
+			buf := out[tid]
+			buf.runes = append([]rune(nil), runes...)
+			buf.pos = len(buf.runes)
+			out[tid] = buf
+		}
+	}
+	for k, atts := range m.hostDraftAtts {
+		if tid, ok := strings.CutPrefix(k, prefix); ok && tid != "" {
+			buf := out[tid]
+			buf.attachments = append([]core.Attachment(nil), atts...)
+			out[tid] = buf
+		}
+	}
+	return out
+}
+
+func (m *Model) restoreRemoteDraft(host backend.PeerRef, taskID string) {
+	if buf, ok := m.sessionComposers[taskID]; ok {
+		m.inputRunes = append([]rune(nil), buf.runes...)
+		m.inputPos = min(buf.pos, len(m.inputRunes))
+		m.attachments = append([]core.Attachment(nil), buf.attachments...)
+		delete(m.sessionComposers, taskID)
+		return
+	}
+	key := remoteDraftKey(host, taskID)
+	if key == "" {
+		return
+	}
+	m.inputRunes = append([]rune(nil), m.hostDrafts[key]...)
+	m.inputPos = len(m.inputRunes)
+	m.attachments = append([]core.Attachment(nil), m.hostDraftAtts[key]...)
+}
+
+func (m *Model) closeRemoteHost() {
+	if m.hostUpdateCancel != nil {
+		m.hostUpdateCancel()
+		m.hostUpdateCancel = nil
+	}
+	m.hostUpdateCtx = nil
+	if m.remoteHostClose != nil {
+		m.remoteHostClose()
+		m.remoteHostClose = nil
+	}
+}
+
+func (m *Model) resetHostCaches() {
+	m.activeTaskID = ""
+	m.reportedOpenTask = ""
+	m.artifacts = nil
+	m.fileCache = nil
+	m.gitCache = nil
+	m.providerModels = map[core.Harness]discover.ProviderModels{}
+	m.modelsFetchedAt = map[core.Harness]time.Time{}
+	m.modelsFetching = map[core.Harness]bool{}
+	m.discoverRes = discover.Result{}
+	m.provSessions = map[core.Harness][]discover.Session{}
+	m.loadingProvs = map[core.Harness]bool{}
+	m.catalogLoading = false
+	m.catalogImporting = false
+	m.catalogJump = catalogSourceJump{}
+	m.catalogDraft = ""
+	m.historyLoading = false
+	m.catalogDeepLoaded = false
+	m.catalogUsedMaxAge = false
+	m.catalogOlderLoaded = false
+	m.catalogShowOlder = false
+	m.catalogFolderHistory = catalogFolderHistory{}
+	m.peekCache = make(map[string]discover.PeekData)
+	m.peekPending = make(map[string]bool)
+	m.tlCache.valid = false
+	m.olderHistoryLoading = false
+	m.olderHistoryTaskID = ""
+	m.scrollFromBottom = 0
+	m.sidebarFocused = false
+	m.notesFloatCursor = 0
+	m.cancelNoteFloatDelete()
+	m.clearChatSelection()
+	m.resetPromptHistory()
+	m.slashCursor = 0
+	m.slashHidden = false
+	m.mentionCursor = 0
+	m.mentionHidden = false
+	m.draining = ""
+	if m.mgr != nil {
+		m.draining = m.mgr.Draining()
+		m.providerUsage = m.mgr.ProviderUsageSnapshot()
+	}
+}
+
+// detachRemoteHost closes the active remote host Backend, switches m.mgr back to this
+// computer's local backend, restores local drafts, and returns a tea.Cmd to refresh local
+// discovery/models/usage.
+func (m *Model) detachRemoteHost(toast string, toCatalog bool) tea.Cmd {
+	m.cancelPendingHostSwitch(false)
+	if !m.onRemoteHost() {
+		if toast != "" {
+			m.setToast(toast)
+		}
+		return nil
+	}
+	key := m.hostReturnCatalogKey
+	m.saveRemoteDraft()
+	m.closeRemoteHost()
+	m.hostSwitchSeq++
+	m.activeHost = backend.PeerRef{}
+	m.activeHostVersion = ""
+	m.hostReturnCatalogKey = ""
+	m.hostReturnAllHosts = false
+	m.remoteNotifyTasks = nil
+	if m.localMgr != nil {
+		m.mgr = m.localMgr
+	}
+	m.resetHostCaches()
+
+	// Always restore the local task ID alongside its saved composer draft so a subsequent
+	// setActiveTask never misassigns or overwrites local drafts.
+	m.activeTaskID = m.hostReturnTaskID
+	m.inputRunes = append([]rune(nil), m.hostSavedInput...)
+	m.inputPos = min(m.hostSavedPos, len(m.inputRunes))
+	m.attachments = m.hostSavedAtts
+	if m.hostSavedComposers != nil {
+		m.sessionComposers = m.hostSavedComposers
+	} else {
+		m.sessionComposers = make(map[string]composerBuf)
+	}
+	m.hostSavedInput = nil
+	m.hostSavedPos = 0
+	m.hostSavedAtts = nil
+	m.hostSavedComposers = nil
+
+	if toCatalog {
+		m.mode = modeCatalog
+		m.restoreCatalogKey(key)
+	} else if m.hostReturnMode == modeChat && m.hostReturnTaskID != "" {
+		m.mode = modeChat
+	} else {
+		m.mode = modeCatalog
+		m.restoreCatalogKey(key)
+	}
+	if toast != "" {
+		m.setToast(toast)
+	}
+	return tea.Batch(m.startCatalogScanCmd(), m.fetchModelsCmd(), m.fetchUsageCmd())
+}
+
+// addRemoteAttachments validates image count/size caps before attaching on a remote host.
+func (m *Model) addRemoteAttachments(atts []core.Attachment) {
+	var total int64
+	for _, a := range m.attachments {
+		total += a.Size
+	}
+	for _, a := range atts {
+		if len(m.attachments) >= peer.MaxStreamImages {
+			m.setErrorToast(fmt.Sprintf("A prompt to @%s can carry up to %d images", m.activeHost.Name, peer.MaxStreamImages))
+			return
+		}
+		if total+a.Size > peer.MaxStreamImageBytes {
+			m.setErrorToast(fmt.Sprintf("Images to @%s can be up to %s a prompt; this one is %s", m.activeHost.Name, formatByteSize(peer.MaxStreamImageBytes), formatByteSize(a.Size)))
+			return
+		}
+		total += a.Size
+		m.attachments = append(m.attachments, a)
+	}
+}
+
+// sendRemoteAttachmentsCmd uploads local attachment bytes to the active remote host via
+// UploadAttachments and then submits the prompt / steer / side sub-agent on that host.
+func (m *Model) sendRemoteAttachmentsCmd(kind remoteUploadSendKind, taskID, txt string, atts []core.Attachment, harness core.Harness) tea.Cmd {
+	seq := m.hostSwitchSeq
+	host := m.activeHost
+	mgr := m.mgr
+	m.inputRunes = nil
+	m.inputPos = 0
+	m.attachments = nil
+	m.slashCursor = 0
+	m.slashHidden = false
+	m.scrollFromBottom = 0
+	m.triggerPixelSendEvent()
+
+	return func() tea.Msg {
+		fail := func(err error) tea.Msg {
+			return remoteUploadSendDoneMsg{seq: seq, host: host, taskID: taskID, kind: kind, text: txt, atts: atts, err: err}
+		}
+		imgs := make([]backend.UploadImage, 0, len(atts))
+		total := 0
+		for _, a := range atts {
+			data, err := os.ReadFile(a.Path)
+			if err != nil {
+				return fail(err)
+			}
+			if total += len(data); total > peer.MaxStreamImageBytes {
+				return fail(fmt.Errorf("the images are over the %s a prompt can carry", formatByteSize(peer.MaxStreamImageBytes)))
+			}
+			name := a.Name
+			if name == "" {
+				name = filepath.Base(a.Path)
+			}
+			imgs = append(imgs, backend.UploadImage{Name: name, Data: data})
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		uploaded, err := mgr.UploadAttachments(ctx, imgs)
+		if err != nil {
+			return fail(err)
+		}
+		switch kind {
+		case remoteSendPrompt:
+			err = mgr.SendPromptWithAttachments(taskID, txt, uploaded)
+		case remoteSendPromptNow:
+			err = mgr.SendPromptNowWithAttachments(taskID, txt, uploaded)
+		case remoteSendSideSubagent:
+			child, serr := mgr.SpawnSideSubagent(taskID, harness, txt, uploaded)
+			return remoteUploadSendDoneMsg{seq: seq, host: host, taskID: taskID, kind: kind, text: txt, atts: atts, child: child, err: serr}
+		}
+		return remoteUploadSendDoneMsg{seq: seq, host: host, taskID: taskID, kind: kind, text: txt, atts: atts, err: err}
+	}
+}
+
+func (m *Model) handleRemoteUploadSendDone(msg remoteUploadSendDoneMsg) {
+	sameHostAttached := m.onRemoteHost() && (msg.seq == m.hostSwitchSeq || samePeerHost(m.activeHost, msg.host))
+	if msg.err != nil {
+		if sameHostAttached {
+			// Restore directly into the live composer if still on the same task (never into
+			// sessionComposers[activeTaskID], which switching tasks would overwrite), or into
+			// that task's per-session buffer otherwise, merging so no newer draft is lost.
+			var merged bool
+			if msg.taskID == m.activeTaskID {
+				m.inputRunes, m.attachments, merged = mergeComposerDraft(msg.text, msg.atts, m.inputRunes, m.attachments)
+				m.inputPos = len(m.inputRunes)
+			} else if msg.taskID != "" {
+				if m.sessionComposers == nil {
+					m.sessionComposers = make(map[string]composerBuf)
+				}
+				existing := m.sessionComposers[msg.taskID]
+				runes, atts, had := mergeComposerDraft(msg.text, msg.atts, existing.runes, existing.attachments)
+				merged = had
+				m.sessionComposers[msg.taskID] = composerBuf{
+					runes:       runes,
+					pos:         len(runes),
+					attachments: atts,
+				}
+			}
+			if merged {
+				m.setErrorToast(fmt.Sprintf("@%s upload failed (kept with your draft): %v", m.activeHost.Name, msg.err))
+			} else {
+				m.setErrorToast(fmt.Sprintf("@%s: %v", m.activeHost.Name, msg.err))
+			}
+			return
+		}
+		// User detached or switched to another host mid-upload: merge into persisted remote draft.
+		if key := remoteDraftKey(msg.host, msg.taskID); key != "" {
+			runes, atts, _ := mergeComposerDraft(msg.text, msg.atts, m.hostDrafts[key], m.hostDraftAtts[key])
+			m.storeHostDraft(key, runes, atts)
+		}
+		if msg.host.Name != "" {
+			m.setErrorToast(fmt.Sprintf("@%s upload failed (draft saved): %v", msg.host.Name, msg.err))
+		}
+		return
+	}
+	if msg.seq != m.hostSwitchSeq {
+		return
+	}
+	if msg.kind == remoteSendSideSubagent && msg.child.ID != "" {
+		m.setToastFor(fmt.Sprintf("⑂ Running in side sub-agent %q (%s) — watch in sub-agent dock", truncateDisplay(msg.child.Name, 32), msg.child.ActiveHarness), 5*time.Second)
+	}
+}
+
+// sendAgentMessageCmd dispatches a cross-session relay message asynchronously so failures
+// surface to the user and preserve the message text instead of reporting false success.
+func (m *Model) sendAgentMessageCmd(fromName string, target core.Task, msgBody, restoreText string) tea.Cmd {
+	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
+	host := m.activeHost
+	taskID := m.activeTaskID
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _, err := mgr.SendAgentMessage(ctx, fromName, target.ID, msgBody, false)
+		return agentMessageSentMsg{
+			hostSeq:       hostSeq,
+			host:          host,
+			taskID:        taskID,
+			targetName:    target.Name,
+			targetHarness: target.ActiveHarness,
+			restoreText:   restoreText,
+			err:           err,
+		}
+	}
+}
+
+// remoteHostUpdateCommand runs /update [check|force|vX.Y.Z] against the active remote host.
+func (m *Model) remoteHostUpdateCommand(args string) (tea.Model, tea.Cmd) {
+	var req peer.UpdatePeerRequest
+	for _, tok := range strings.Fields(args) {
+		switch strings.ToLower(tok) {
+		case "check", "--check":
+			req.CheckOnly = true
+		case "force", "--force":
+			req.Force = true
+		default:
+			req.TargetVersion = tok
+		}
+	}
+	what := "Updating dxh on @" + m.activeHost.Name + "…"
+	if req.CheckOnly {
+		what = "Checking dxh on @" + m.activeHost.Name + "…"
+	}
+	m.setToast("⑂ " + what)
+	return m, m.updatePeerCmd(-1, m.activeHost.Name, req)
+}

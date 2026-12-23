@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/dexianta/dxh/internal/backend"
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/host"
 	"github.com/dexianta/dxh/internal/manager"
 )
@@ -28,6 +29,13 @@ func newTestModelWith(mgr *manager.Manager, opts host.WrapOptions) *Model {
 	}
 	l := host.Wrap(mgr, opts)
 	m := NewModel(l.Connect())
+	m.SetPeerDialer(func(ctx context.Context, target backend.PeerRef) (backend.Backend, backend.Welcome, func(), error) {
+		c, w, err := l.DialPeerBackend(ctx, target, backend.Hello{DxhVersion: core.Version})
+		if err != nil {
+			return nil, backend.Welcome{}, nil, err
+		}
+		return c, w, func() { _ = c.Close() }, nil
+	})
 	testHosts.Store(m, l)
 	return m
 }
@@ -56,6 +64,13 @@ func (m *Model) testManager() *manager.Manager {
 // windowOn opens another window on l, as a second `dxh` attached to the same server.
 func windowOn(l *host.Local) *Model {
 	m := NewModel(l.Connect())
+	m.SetPeerDialer(func(ctx context.Context, target backend.PeerRef) (backend.Backend, backend.Welcome, func(), error) {
+		c, w, err := l.DialPeerBackend(ctx, target, backend.Hello{DxhVersion: core.Version})
+		if err != nil {
+			return nil, backend.Welcome{}, nil, err
+		}
+		return c, w, func() { _ = c.Close() }, nil
+	})
 	testHosts.Store(m, l)
 	return m
 }

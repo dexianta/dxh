@@ -150,9 +150,13 @@ func (m *Model) startBtwCmd(snap manager.TaskSnapshot, question string) tea.Cmd 
 	m.btwByTask[snap.Task.ID] = st
 
 	prompt := buildBtwPrompt(snap, question)
+	btwCwd := snap.Task.Cwd
+	if m.onRemoteHost() {
+		btwCwd = ""
+	}
 	opts := adapter.BtwOptions{
 		Harness: snap.Task.ActiveHarness,
-		Cwd:     snap.Task.Cwd,
+		Cwd:     btwCwd,
 		Model:   snap.Task.Model,
 	}
 	runner := m.btwRunner
@@ -331,9 +335,13 @@ func (m *Model) startSessionBriefCmd(snap manager.TaskSnapshot, focus string) te
 	m.hidePeerCard()
 	m.btwByTask[snap.Task.ID] = st
 
+	btwCwd := snap.Task.Cwd
+	if m.onRemoteHost() {
+		btwCwd = ""
+	}
 	opts := adapter.BtwOptions{
 		Harness: snap.Task.ActiveHarness,
-		Cwd:     snap.Task.Cwd,
+		Cwd:     btwCwd,
 		Model:   snap.Task.Model,
 	}
 	runner := m.btwRunner

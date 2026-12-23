@@ -257,7 +257,7 @@ func (m *Model) setTipsCommand(args string) {
 	if m.tipsOff {
 		val = "off"
 	}
-	if err := m.mgr.SaveSetting(tipsSettingKey, val); err != nil {
+	if err := m.local().SaveSetting(tipsSettingKey, val); err != nil {
 		m.setErrorToast("Save tips setting failed: " + err.Error())
 		return
 	}

@@ -102,6 +102,13 @@ type UpdateSource interface {
 	PendingUpdates() *UpdateQueue
 }
 
+// UpdateFilter is an optional interface a Backend can implement so the server filters updates
+// synchronously on the writer goroutine right before sending them over the wire (preserving
+// strict before-result cache invalidation without taking manager locks inside Watch callbacks).
+type UpdateFilter interface {
+	AllowUpdate(manager.Update) bool
+}
+
 // updatesOf returns b's updates as a queue the server can take from. A Backend that isn't an
 // UpdateSource is read through its channel instead, which only orders its updates before a
 // result if they reach the channel in time.

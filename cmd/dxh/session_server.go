@@ -293,6 +293,7 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		DxhVersion: core.Version,
 		Control:    control.handle,
 		Draining:   func() bool { return h.Draining() != "" },
+		PeerWindow: h.ProxyPeerWindow,
 		Open: func(hello backend.Hello) (backend.Backend, func(), error) {
 			if hello.DB != "" && !sameDB(hello.DB, dbPath) {
 				return nil, nil, fmt.Errorf("this dxh server serves %s, not %s", shortHomeDir(dbPath), shortHomeDir(hello.DB))

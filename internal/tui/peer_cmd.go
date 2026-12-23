@@ -228,7 +228,7 @@ type peerResolveDoneMsg struct {
 }
 
 func (m *Model) peerResolveRepoCmd(seq int, target backend.PeerRef, cwd string) tea.Cmd {
-	mgr := m.mgr
+	mgr := m.local()
 	return func() tea.Msg {
 		res, err := mgr.PeerResolveRepo(target, cwd)
 		if res.PeerName == "" {
@@ -256,10 +256,10 @@ type cachedPeer struct {
 
 // peerEntries is the peer list as the session owner sees it.
 func (m *Model) peerEntries() []backend.PeerEntry {
-	if m.mgr == nil {
+	if m.local() == nil {
 		return nil
 	}
-	return m.mgr.PeerEntries()
+	return m.local().PeerEntries()
 }
 
 func (m *Model) resolvePeerEntry(name string) (backend.PeerEntry, bool) {
@@ -395,7 +395,7 @@ func (m *Model) maybeHandlePeerReload() tea.Cmd {
 	if m.mgr == nil {
 		return nil
 	}
-	req, ok := m.mgr.TakeReloadRequest()
+	req, ok := m.local().TakeReloadRequest()
 	if !ok {
 		return nil
 	}
@@ -411,7 +411,7 @@ func (m *Model) maybeHandlePeerReload() tea.Cmd {
 }
 
 func (m *Model) updatePeerCmd(seq int, peerName string, req peer.UpdatePeerRequest) tea.Cmd {
-	mgr := m.mgr
+	mgr := m.local()
 	return func() tea.Msg {
 		resp, err := mgr.PeerUpdate(peerName, req)
 		return peerUpdateDoneMsg{seq: seq, peerName: peerName, resp: resp, err: err}
@@ -455,12 +455,12 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 	case "list", "ls":
 		merged := m.peerEntries()
 		var lines []string
-		rs := m.mgr.RemoteState()
+		rs := m.local().RemoteState()
 		hubActive := rs.Running && rs.HubActive
 		if hubActive {
 			lines = append(lines, styleToolOK.Render("●")+" "+styleMuted.Render("Relay hub active: ")+styleText.Render(fmt.Sprintf("%d online peer(s)", len(rs.Peers))))
 		}
-		if ls := m.mgr.PeerListener(); ls.Running {
+		if ls := m.local().PeerListener(); ls.Running {
 			lines = append(lines, styleToolOK.Render("●")+" "+styleMuted.Render("Direct listener active: ")+styleBold.Render(ls.Name)+styleDim.Render(" · ")+styleText.Render(ls.URL))
 		} else if !hubActive {
 			lines = append(lines, styleDim.Render("○ No relay hub or direct listener · connect /remote <host>:<token> or run /peer listen"))
@@ -521,7 +521,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 
 	case "listen":
 		if len(fields) > 1 && strings.EqualFold(fields[1], "off") {
-			if err := m.mgr.PeerStopListen(); err != nil {
+			if err := m.local().PeerStopListen(); err != nil {
 				m.showPeerCardErr("listen", upperFirst(err.Error()))
 				return m, nil
 			}
@@ -532,7 +532,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		if len(fields) > 1 {
 			addr = fields[1]
 		}
-		ls, err := m.mgr.PeerListen(addr)
+		ls, err := m.local().PeerListen(addr)
 		if err != nil {
 			m.showPeerCardErr("listen", upperFirst(err.Error()))
 			return m, nil
@@ -545,7 +545,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "share":
-		uri, _, err := m.mgr.PeerInvite()
+		uri, _, err := m.local().PeerInvite()
 		if err != nil {
 			m.showPeerCardErr("share", upperFirst(err.Error()))
 			return m, nil
@@ -602,7 +602,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 			m.peerCard.Visible = false
 			m.peerCardSeq++
 		}
-		return m, m.enterPeerView(name, taskID)
+		return m, m.attachRemoteHost(backend.PeerRef{Name: name}, taskID, "", false, m.mode == modeChat)
 
 	case "tasks":
 		if len(fields) < 2 {
@@ -653,7 +653,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 				name = entry.StorageName
 			}
 		}
-		ok, err := m.mgr.PeerDelete(name)
+		ok, err := m.local().PeerDelete(name)
 		if err != nil {
 			m.showPeerCardErr("remove", err.Error())
 			return m, nil
@@ -673,7 +673,7 @@ func (m *Model) handlePeerCommand(args string) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) pairPeerCmd(seq int, inv peer.InviteURI) tea.Cmd {
-	mgr := m.mgr
+	mgr := m.local()
 	return func() tea.Msg {
 		res, err := mgr.PeerPair(inv)
 		if err != nil {
@@ -690,7 +690,7 @@ func (m *Model) pairPeerCmd(seq int, inv peer.InviteURI) tea.Cmd {
 }
 
 func (m *Model) pingPeersCmd(seq int, targetName string) tea.Cmd {
-	mgr := m.mgr
+	mgr := m.local()
 	return func() tea.Msg {
 		results, err := mgr.PeerPing(targetName)
 		if err != nil {
@@ -719,7 +719,7 @@ func (m *Model) pingPeersCmd(seq int, targetName string) tea.Cmd {
 }
 
 func (m *Model) listPeerTasksCmd(seq int, peerName string) tea.Cmd {
-	mgr := m.mgr
+	mgr := m.local()
 	return func() tea.Msg {
 		tasks, err := mgr.PeerTasks(peerName)
 		if err != nil {
@@ -732,7 +732,7 @@ func (m *Model) listPeerTasksCmd(seq int, peerName string) tea.Cmd {
 // remoteForkCmd forks a session to a peer. target is a name typed in /fork @name, or the peer
 // picked in the /fork modal (pinned, so the fork never lands on a peer that took its name since).
 func (m *Model) remoteForkCmd(target backend.PeerRef, sourceTaskID string, sourceSession *discover.Session, cwd, name string, harness core.Harness, model, effort string, perm core.PermissionMode, carryContext bool, prompt, destMode, destPath string) tea.Cmd {
-	mgr := m.mgr
+	mgr := m.local()
 	return func() tea.Msg {
 		resp, err := mgr.PeerFork(target, manager.ForkRequest{
 			SourceTaskID:   sourceTaskID,
@@ -754,7 +754,7 @@ func (m *Model) remoteForkCmd(target backend.PeerRef, sourceTaskID string, sourc
 }
 
 func (m *Model) remotePullCmd(peerName, remoteTaskID, localRepoDir string) tea.Cmd {
-	mgr := m.mgr
+	mgr := m.local()
 	return func() tea.Msg {
 		branch, hasChanges, err := mgr.PeerPull(peerName, remoteTaskID, localRepoDir)
 		if err != nil {

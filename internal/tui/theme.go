@@ -248,7 +248,7 @@ func (m *Model) openThemePanel(rawArgs string) {
 	if q != "" {
 		if t, ok := ApplyTheme(q); ok {
 			if m.mgr != nil {
-				_ = m.mgr.SetTheme(t.ID)
+				_ = m.local().SetTheme(t.ID)
 			}
 			m.setToast(fmt.Sprintf("✦ Theme: %s", t.Name))
 		} else {
@@ -261,7 +261,7 @@ func (m *Model) openThemePanel(rawArgs string) {
 		return
 	}
 
-	if m.mode == modeChat || m.mode == modePeerView || m.mode == modeCatalog {
+	if m.mode == modeChat || m.mode == modeCatalog {
 		m.prevMode = m.mode
 	}
 	m.sidebarFocused = false
@@ -305,8 +305,8 @@ func (m *Model) updateTheme(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		chosen := builtinThemes[m.themeCursor]
 		applyThemePalette(chosen)
-		if m.mgr != nil {
-			_ = m.mgr.SetTheme(chosen.ID)
+		if m.local() != nil {
+			_ = m.local().SetTheme(chosen.ID)
 		}
 		m.mode = m.prevMode
 		m.setToast(fmt.Sprintf("✦ Theme saved: %s", chosen.Name))
@@ -318,8 +318,8 @@ func (m *Model) updateTheme(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.themeCursor = idx
 			chosen := builtinThemes[idx]
 			applyThemePalette(chosen)
-			if m.mgr != nil {
-				_ = m.mgr.SetTheme(chosen.ID)
+			if m.local() != nil {
+				_ = m.local().SetTheme(chosen.ID)
 			}
 			m.mode = m.prevMode
 			m.setToast(fmt.Sprintf("✦ Theme saved: %s", chosen.Name))

@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -14,8 +16,9 @@ import (
 )
 
 type skillsLoadedMsg struct {
-	Cwd    string
-	Skills []discover.Skill
+	hostSeq int
+	Cwd     string
+	Skills  []discover.Skill
 }
 
 func (m *Model) openSkillsPanel(cwd, rawArgs string) tea.Cmd {
@@ -49,13 +52,18 @@ func (m *Model) openSkillsPanel(cwd, rawArgs string) tea.Cmd {
 
 func (m *Model) loadSkillsCmd(cwd string) tea.Cmd {
 	loader := m.skillsLoader
-	if loader == nil {
-		loader = discover.DiscoverSkills
-	}
+	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
 	return func() tea.Msg {
+		if loader != nil {
+			return skillsLoadedMsg{hostSeq: hostSeq, Cwd: cwd, Skills: loader(cwd)}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 		return skillsLoadedMsg{
-			Cwd:    cwd,
-			Skills: loader(cwd),
+			hostSeq: hostSeq,
+			Cwd:     cwd,
+			Skills:  mgr.ListSkills(ctx, cwd),
 		}
 	}
 }

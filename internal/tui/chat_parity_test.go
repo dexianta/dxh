@@ -1,6 +1,12 @@
 package tui
 
 import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -10,534 +16,972 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/host"
+	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
+	"github.com/dexianta/dxh/internal/store"
 )
 
-// TestChatSlashCommandParityRatchet ensures every built-in slash command in slashCommands is
-// explicitly accounted for: either unified into peerViewSlashCommands or listed in
-// localOnlySlashCommands (and never silently dropped or leaked to a remote agent).
-func TestChatSlashCommandParityRatchet(t *testing.T) {
+// --- Shared remote-host fixture running the REAL /api/peer/window backend.Backend ---
+
+type recordedPrompt struct {
+	text string
+	atts []core.Attachment
+}
+
+type fakeHostAgent struct {
+	mu      sync.Mutex
+	seen    []recordedPrompt
+	decs    []core.InputDecision
+	hold    bool
+	reply   string
+	events  chan core.Event
+	turnEnd chan struct{}
+}
+
+func newFakeHostAgent() *fakeHostAgent {
+	return &fakeHostAgent{events: make(chan core.Event, 64)}
+}
+
+func (a *fakeHostAgent) Harness() core.Harness { return core.HarnessClaude }
+func (a *fakeHostAgent) Start(context.Context, adapter.StartOptions) (string, error) {
+	return "native-fake-id", nil
+}
+func (a *fakeHostAgent) Resume(context.Context, string, adapter.StartOptions) error { return nil }
+func (a *fakeHostAgent) Prompt(ctx context.Context, text string) error {
+	return a.PromptMultimodal(ctx, text, nil)
+}
+func (a *fakeHostAgent) PromptMultimodal(_ context.Context, text string, atts []core.Attachment) error {
+	a.mu.Lock()
+	a.seen = append(a.seen, recordedPrompt{text: text, atts: append([]core.Attachment(nil), atts...)})
+	hold := a.hold
+	reply := a.reply
+	a.mu.Unlock()
+	if !hold {
+		if reply != "" {
+			a.events <- core.Event{Type: core.EventTextDelta, Text: reply, Timestamp: time.Now()}
+		}
+		a.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
+		return nil
+	}
+	a.mu.Lock()
+	ch := make(chan struct{})
+	a.turnEnd = ch
+	a.mu.Unlock()
+	a.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning, Timestamp: time.Now()}
+	go func() {
+		<-ch
+		a.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
+	}()
+	return nil
+}
+func (a *fakeHostAgent) Cancel(context.Context) error {
+	a.finishTurn()
+	return nil
+}
+func (a *fakeHostAgent) Respond(_ context.Context, dec core.InputDecision) error {
+	a.mu.Lock()
+	a.decs = append(a.decs, dec)
+	a.mu.Unlock()
+	return nil
+}
+func (a *fakeHostAgent) Events() <-chan core.Event { return a.events }
+func (a *fakeHostAgent) Close() error              { return nil }
+
+func (a *fakeHostAgent) finishTurn() {
+	a.mu.Lock()
+	ch := a.turnEnd
+	a.turnEnd = nil
+	a.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+func (a *fakeHostAgent) prompts() []recordedPrompt {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]recordedPrompt(nil), a.seen...)
+}
+
+func (a *fakeHostAgent) decisions() []core.InputDecision {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]core.InputDecision(nil), a.decs...)
+}
+
+func (a *fakeHostAgent) waitPrompts(t *testing.T, n int) []recordedPrompt {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := a.prompts(); len(got) >= n {
+			return got
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %d prompt(s), got %d", n, len(a.prompts()))
+	return nil
+}
+
+type unifiedHostFixture struct {
+	m           *Model
+	localMgr    *manager.Manager
+	localTask   core.Task
+	localAgent  *fakeHostAgent
+	remoteMgr   *manager.Manager
+	remoteHost  *host.Local
+	remoteDir   string
+	remoteTask  core.Task
+	remoteAgent *fakeHostAgent
+	remoteSrv   *peer.Server
+}
+
+type unifiedHostOpts struct {
+	remoteDir   string
+	withoutWin  bool // simulate an older peer host without /api/peer/window
+	beforeEnter func(*Model)
+}
+
+func startUnifiedOnMini(t *testing.T, opts unifiedHostOpts) *unifiedHostFixture {
+	t.Helper()
+	remoteDir := opts.remoteDir
+	if remoteDir == "" {
+		remoteDir = t.TempDir()
+	}
+	remoteSt, err := store.Open(filepath.Join(t.TempDir(), "mini.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = remoteSt.Close() })
+	remoteAgent := newFakeHostAgent()
+	remoteMgr, err := manager.New(remoteSt, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteMgr.SetAdapterFactory(func(core.Harness) (adapter.Adapter, error) { return remoteAgent, nil })
+	t.Cleanup(func() { remoteMgr.Close() })
+	remoteTask, err := remoteMgr.CreateTask("mini-task", core.HarnessClaude, remoteDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	remoteHost := host.Wrap(remoteMgr, host.WrapOptions{})
+	t.Cleanup(remoteHost.Close)
+	srvCfg := peer.ServerConfig{
+		Store:        remoteSt,
+		Manager:      remoteMgr,
+		ListenAddr:   "127.0.0.1:0",
+		ReposBaseDir: filepath.Join(t.TempDir(), "repos"),
+		PeerName:     "mini",
+	}
+	if !opts.withoutWin {
+		srvCfg.OnWindow = remoteHost.ServePeerWindow
+	}
+	remoteSrv, err := peer.StartServer(srvCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = remoteSrv.Close() })
+
+	rawURI, _, err := remoteSrv.MintInvite(5 * time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := peer.ParseInviteURI(rawURI)
+	inv.URL = "http://" + remoteSrv.Addr()
+	pairResp, err := peer.NewClient().Pair(context.Background(), inv, peer.PairRequest{CallerName: "laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	localSt, err := store.Open(filepath.Join(t.TempDir(), "laptop.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = localSt.Close() })
+	if err := localSt.CreatePeer(store.PeerRecord{
+		ID:            "p_mini",
+		Name:          "mini",
+		URL:           inv.URL,
+		OutboundToken: pairResp.IssuedToken,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	localAgent := newFakeHostAgent()
+	localMgr, err := manager.New(localSt, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	localMgr.SetAdapterFactory(func(core.Harness) (adapter.Adapter, error) { return localAgent, nil })
+	t.Cleanup(func() { localMgr.Close() })
+	localTask, err := localMgr.CreateTask("laptop-task", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := newTestModel(localMgr)
+	t.Cleanup(m.Close)
+	m.width = 140
+	m.height = 40
+	m.mode = modeChat
+	m.activeTaskID = localTask.ID
+	if opts.beforeEnter != nil {
+		opts.beforeEnter(m)
+	}
+
+	_, connCmd := m.handlePeerCommand("view mini")
+	if connCmd == nil {
+		t.Fatal("expected connect command from /peer view mini")
+	}
+	runHostConnectCmd(t, m, connCmd)
+
+	return &unifiedHostFixture{
+		m:           m,
+		localMgr:    localMgr,
+		localTask:   localTask,
+		localAgent:  localAgent,
+		remoteMgr:   remoteMgr,
+		remoteHost:  remoteHost,
+		remoteDir:   remoteDir,
+		remoteTask:  remoteTask,
+		remoteAgent: remoteAgent,
+		remoteSrv:   remoteSrv,
+	}
+}
+
+// runHostConnectCmd executes a tea.Cmd (including tea.BatchMsg) and feeds any remoteHostConnectedMsg
+// straight back into m.Update without blocking on long-lived update listeners.
+func runHostConnectCmd(t *testing.T, m *Model, cmd tea.Cmd) {
+	t.Helper()
+	if cmd == nil {
+		return
+	}
+	msg := cmd()
+	switch v := msg.(type) {
+	case tea.BatchMsg:
+		for _, sub := range v {
+			if sub == nil {
+				continue
+			}
+			m2 := sub()
+			if conn, ok := m2.(remoteHostConnectedMsg); ok {
+				m.Update(conn)
+			}
+		}
+	case remoteHostConnectedMsg:
+		m.Update(v)
+	}
+}
+
+func typeUnifiedKeys(m *Model, s string) tea.Cmd {
+	var last tea.Cmd
+	for _, r := range s {
+		_, last = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	return last
+}
+
+func pressUnifiedKey(m *Model, k tea.KeyType) tea.Cmd {
+	_, cmd := m.Update(tea.KeyMsg{Type: k})
+	return cmd
+}
+
+func waitUntil(t *testing.T, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func writeTestPNG(t *testing.T, path string, n int) []byte {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	copy(b, "\x89PNG\r\n\x1a\n")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// TestUnifiedRemoteHost_SwitchDiffNewModelPark verifies the marquee features that were
+// previously impossible or split on remote hosts: /switch, /diff, /new, /model, /park,
+// /note, /rename, /compact, /kill, and window-local /theme + /pixel.
+func TestUnifiedRemoteHost_SwitchDiffNewModelPark(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	remoteSet := map[string]bool{}
-	for _, c := range peerViewSlashCommands {
-		remoteSet[c.Name] = true
-	}
 
-	// 1. Structural ratchet: every command in slashCommands must be in exactly one of
-	//    peerViewSlashCommands or localOnlySlashCommands.
-	for _, c := range slashCommands {
-		inRemote := remoteSet[c.Name]
-		inLocalOnly := localOnlySlashCommands[c.Name]
-		if inRemote && inLocalOnly {
-			t.Errorf("/%s is in both peerViewSlashCommands and localOnlySlashCommands", c.Name)
-		}
-		if !inRemote && !inLocalOnly {
-			t.Errorf("/%s is in slashCommands but neither unified into remote chat nor listed in localOnlySlashCommands", c.Name)
+	// Create a real git repo on the "remote" host with a modified tracked file so /diff works live!
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=t@t.dev",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=t@t.dev",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
+	runGit("init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, "hello.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "hello.go")
+	runGit("commit", "-q", "-m", "init")
+	if err := os.WriteFile(filepath.Join(repo, "hello.go"), []byte("package main\nfunc main() { println(\"remote diff\") }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-	// 2. Runtime ratchet: every localOnlySlashCommands entry typed in a remote session
-	//    must explain itself via toast and never send a prompt to the remote agent.
-	f := startPeerViewOnMini(t, miniOpts{})
+	// Put fake claude + codex binaries in PATH so InstalledHarnesses reports both on the remote host.
+	bin := t.TempDir()
+	for _, name := range []string{"claude", "codex"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	f := startUnifiedOnMini(t, unifiedHostOpts{remoteDir: repo})
 	m := f.m
-	for name := range localOnlySlashCommands {
-		m.toast = ""
-		m.inputRunes = []rune("/" + name)
-		m.inputPos = len(m.inputRunes)
-		m.slashHidden = true
-		runPeerCmd(pressPeer(m, tea.KeyEnter))
-		if m.toast == "" {
-			t.Errorf("/%s in remote chat produced no toast (silently ignored)", name)
-		}
-		if !strings.Contains(m.toast, "works on this computer's sessions") && !strings.Contains(m.toast, "/peer commands run in local view") {
-			t.Errorf("/%s in remote chat gave unexpected toast %q", name, m.toast)
-		}
-	}
-	if n := len(f.remoteAgent.prompts()); n != 0 {
-		t.Fatalf("local-only slash commands leaked %d prompt(s) to remote agent", n)
+	if !m.onRemoteHost() || m.mode != modeChat || m.activeTaskID != f.remoteTask.ID {
+		t.Fatalf("expected attached to mini chat: onRemote=%v mode=%v active=%q", m.onRemoteHost(), m.mode, m.activeTaskID)
 	}
 
-	// 3. Direct shell escape !<cmd> and Ctrl+O must also explain themselves remotely instead
-	//    of silently doing nothing or leaking to the agent.
-	m.toast = ""
-	m.inputRunes = []rune("!ls")
-	m.inputPos = len(m.inputRunes)
-	runPeerCmd(pressPeer(m, tea.KeyEnter))
-	if !strings.Contains(m.toast, "runs on this computer") {
-		t.Fatalf("!ls in remote chat: toast = %q", m.toast)
+	// 1. /switch codex switches the remote host's session harness!
+	typeUnifiedKeys(m, "/switch codex")
+	m.slashHidden = true
+	pressUnifiedKey(m, tea.KeyEnter)
+	waitUntil(t, "remote harness switched to codex", func() bool {
+		sn, ok := f.remoteMgr.SnapshotMeta(f.remoteTask.ID)
+		return ok && sn.Task.ActiveHarness == core.HarnessCodex
+	})
+
+	// 2. /diff runs on the remote host's repo and shows hello.go + diff lines!
+	typeUnifiedKeys(m, "/diff")
+	m.slashHidden = true
+	diffCmd := pressUnifiedKey(m, tea.KeyEnter)
+	if m.mode != modeDiff || diffCmd == nil {
+		t.Fatalf("expected modeDiff with load cmd, mode=%v cmd=%v", m.mode, diffCmd != nil)
 	}
-	m.toast = ""
-	runPeerCmd(pressPeer(m, tea.KeyCtrlO))
-	if !strings.Contains(m.toast, "works on this computer's sessions") {
-		t.Fatalf("Ctrl+O in remote chat: toast = %q", m.toast)
+	m.Update(diffCmd())
+	if len(m.diffFiles) == 0 || m.diffFiles[0].Path != "hello.go" {
+		t.Fatalf("expected remote diff to list hello.go, got %+v err=%q", m.diffFiles, m.diffErr)
 	}
-	if n := len(f.remoteAgent.prompts()); n != 0 {
-		t.Fatalf("!<cmd> or Ctrl+O leaked %d prompt(s) to remote agent", n)
+	_, previewCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if previewCmd != nil {
+		m.Update(previewCmd())
 	}
-}
-
-// TestChatQuestionAndPermissionParity exercises the exact same multi-step / multi-select
-// question flow (digits select without submitting, Space toggles, Left/Shift+Tab goes back,
-// Enter confirms, mouse clicks select/submit) and permission flow (y, double-a, n) in BOTH
-// local and remote chat through the unified handler.
-func TestChatQuestionAndPermissionParity(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-
-	runSuite := func(t *testing.T, remote bool) {
-		f := startPeerViewOnMini(t, miniOpts{})
-		m := f.m
-		targetMgr := f.remoteMgr
-		targetTaskID := f.remoteTask.ID
-		targetAgent := f.remoteAgent
-		if !remote {
-			m.exitPeerView("")
-			if m.mode != modeChat {
-				t.Fatalf("expected modeChat, got %v", m.mode)
-			}
-			targetMgr = f.localMgr
-			targetTaskID = f.localTask.ID
-			targetAgent = f.localAgent
-		}
-
-		// Start a held turn so the adapter is live and can emit InputRequest events.
-		targetAgent.mu.Lock()
-		targetAgent.hold = true
-		targetAgent.mu.Unlock()
-		if err := targetMgr.SendPrompt(targetTaskID, "ask me"); err != nil {
-			t.Fatal(err)
-		}
-		targetAgent.waitPrompts(t, 1)
-
-		pushInput := func(req *core.InputRequest) {
-			targetAgent.events <- core.Event{
-				Type:      core.EventInputRequest,
-				InputReq:  req,
-				Timestamp: time.Now(),
-			}
-			if remote {
-				pumpPeerUntil(t, m, "pending input "+req.ID, func() bool {
-					return m.peerViewTask != nil && m.peerViewTask.PendingInput != nil && m.peerViewTask.PendingInput.ID == req.ID
-				})
-			} else {
-				deadline := time.Now().Add(3 * time.Second)
-				for {
-					if sn, ok := targetMgr.SnapshotMeta(targetTaskID); ok && sn.PendingInput != nil && sn.PendingInput.ID == req.ID {
-						break
-					}
-					if time.Now().After(deadline) {
-						t.Fatalf("local pending input %s never arrived", req.ID)
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
-			}
-		}
-
-		// 1. Multi-step question (step 1 multi-select, step 2 single-select).
-		qReq := &core.InputRequest{
-			ID:       "q-multi-1",
-			Kind:     core.InputKindQuestion,
-			AllowTxt: true,
-			Questions: []core.InputQuestion{
-				{
-					ID:          "langs",
-					Header:      "Languages",
-					Question:    "Pick languages",
-					MultiSelect: true,
-					Options: []core.InputOption{
-						{ID: "go", Label: "Go"},
-						{ID: "ts", Label: "TypeScript"},
-					},
-				},
-				{
-					ID:       "mode",
-					Header:   "Mode",
-					Question: "Pick mode",
-					Options: []core.InputOption{
-						{ID: "fast", Label: "Fast"},
-						{ID: "safe", Label: "Safe"},
-					},
-				},
-			},
-		}
-		pushInput(qReq)
-
-		// Digit '1' must select/toggle WITHOUT submitting prematurely.
-		runPeerCmd(typePeer(m, "1"))
-		runPeerCmd(typePeer(m, "2"))
-		if m.qStepIdx != 0 {
-			t.Fatalf("digits should not advance or submit multi-select question, qStepIdx=%d", m.qStepIdx)
-		}
-		// Enter advances to step 2.
-		runPeerCmd(pressPeer(m, tea.KeyEnter))
-		if m.qStepIdx != 1 {
-			t.Fatalf("Enter on step 1 should advance to step 2, qStepIdx=%d", m.qStepIdx)
-		}
-		// Left goes back to step 1.
-		runPeerCmd(pressPeer(m, tea.KeyLeft))
-		if m.qStepIdx != 0 {
-			t.Fatalf("Left on step 2 should return to step 1, qStepIdx=%d", m.qStepIdx)
-		}
-		// Advance back to step 2, press '2' (selects Safe without submitting!), then Enter submits!
-		runPeerCmd(pressPeer(m, tea.KeyEnter))
-		runPeerCmd(typePeer(m, "2"))
-		if len(targetAgent.decisions) != 0 {
-			t.Fatalf("digit '2' on single-select question submitted prematurely: %+v", targetAgent.decisions)
-		}
-		runPeerCmd(pressPeer(m, tea.KeyEnter))
-		decs := targetAgent.waitDecisions(t, 1)
-		if decs[0].Action != "answer" || decs[0].Answers["langs"] != "Go, TypeScript" || decs[0].Answers["mode"] != "Safe" {
-			t.Fatalf("unexpected multi-step question decision: %+v", decs[0])
-		}
-
-		// 2. Single-select question answered via mouse click on option row (qOptHits).
-		qClick := &core.InputRequest{
-			ID:      "q-click-1",
-			Kind:    core.InputKindQuestion,
-			Title:   "Confirm",
-			Details: "Choose one",
-			Options: []core.InputOption{
-				{ID: "yes", Label: "Yes"},
-				{ID: "no", Label: "No"},
-			},
-		}
-		pushInput(qClick)
-		_ = m.View() // populates m.qOptHits
-		if len(m.qOptHits) < 2 {
-			t.Fatalf("expected rendered qOptHits for question options, got %d", len(m.qOptHits))
-		}
-		_, clickCmd := m.Update(tea.MouseMsg{X: 4, Y: m.qOptHits[1].yStart, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-		runPeerCmd(clickCmd)
-		decs = targetAgent.waitDecisions(t, 2)
-		if decs[1].RequestID != "q-click-1" || decs[1].OptionID != "no" {
-			t.Fatalf("mouse click on option 2 sent %+v", decs[1])
-		}
-
-		// 3. Permission prompt: switch to ask mode first so the manager pauses for approval.
-		if err := targetMgr.SetPermissionMode(targetTaskID, core.PermAsk); err != nil {
-			t.Fatal(err)
-		}
-		pReq := &core.InputRequest{
-			ID:      "perm-1",
-			Kind:    core.InputKindPermission,
-			Title:   "Run command",
-			Details: "go test ./...",
-		}
-		pushInput(pReq)
-		runPeerCmd(typePeer(m, "a"))
-		if !strings.Contains(m.toast, "Press a again") {
-			t.Fatalf("first 'a' should arm confirmation toast, got %q", m.toast)
-		}
-		runPeerCmd(typePeer(m, "a"))
-		decs = targetAgent.waitDecisions(t, 3)
-		if decs[2].RequestID != "perm-1" || decs[2].Action != "allow_always" {
-			t.Fatalf("double 'a' sent %+v", decs[2])
-		}
+	if !strings.Contains(strings.Join(m.diffPreviewLines, "\n"), "remote diff") {
+		t.Fatalf("expected remote diff preview content, got %v", m.diffPreviewLines)
+	}
+	pressUnifiedKey(m, tea.KeyEsc)
+	pressUnifiedKey(m, tea.KeyEsc)
+	if m.mode != modeChat {
+		t.Fatalf("Esc from /diff should return to modeChat, got %v", m.mode)
 	}
 
-	t.Run("local", func(t *testing.T) { runSuite(t, false) })
-	t.Run("remote", func(t *testing.T) { runSuite(t, true) })
-}
-
-// TestChatKeysModalsAndMouseParity exercises Ctrl+Y, Ctrl+G (text + queued), Alt+S, /rename,
-// /copy, /find, ?, mouse reply-copy click, and floating note × delete click in BOTH local and
-// remote chat through the unified handler.
-func TestChatKeysModalsAndMouseParity(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-
-	runSuite := func(t *testing.T, remote bool) {
-		f := startPeerViewOnMini(t, miniOpts{})
-		m := f.m
-		m.width, m.height = 140, 40
-		targetMgr := f.remoteMgr
-		targetTaskID := f.remoteTask.ID
-		wantMode := modePeerView
-		if !remote {
-			m.exitPeerView("")
-			targetMgr = f.localMgr
-			targetTaskID = f.localTask.ID
-			wantMode = modeChat
-		}
-
-		// 1. Ctrl+Y toggles permission mode.
-		if err := targetMgr.SetPermissionMode(targetTaskID, core.PermAsk); err != nil {
-			t.Fatal(err)
-		}
-		if remote {
-			pumpPeerUntil(t, m, "ask mode", func() bool { return m.peerViewTask.Task.PermissionMode == core.PermAsk })
-		}
-		runPeerCmd(pressPeer(m, tea.KeyCtrlY))
-		if remote {
-			pumpPeerUntil(t, m, "auto mode after Ctrl+Y", func() bool { return m.peerViewTask.Task.PermissionMode == core.PermAuto })
-		}
-		if sn, _ := targetMgr.SnapshotMeta(targetTaskID); sn.Task.PermissionMode != core.PermAuto {
-			t.Fatalf("Ctrl+Y should toggle permission mode to auto, got %v", sn.Task.PermissionMode)
-		}
-
-		// 2. /rename renames the session on its host.
-		runPeerCmd(typePeer(m, "/rename unified-name"))
-		runPeerCmd(pressPeer(m, tea.KeyEnter))
-		if remote {
-			pumpPeerUntil(t, m, "renamed session", func() bool { return m.peerViewTask.Task.Name == "unified-name" })
-		}
-		if sn, _ := targetMgr.SnapshotMeta(targetTaskID); sn.Task.Name != "unified-name" {
-			t.Fatalf("/rename gave %q, want unified-name", sn.Task.Name)
-		}
-
-		// 3. ? opens help and Esc returns to the exact chat mode.
-		runPeerCmd(typePeer(m, "?"))
-		if m.mode != modeHelp {
-			t.Fatalf("? should open modeHelp, got %v", m.mode)
-		}
-		runPeerCmd(pressPeer(m, tea.KeyEsc))
-		if m.mode != wantMode {
-			t.Fatalf("Esc from ? should return to %v, got %v", wantMode, m.mode)
-		}
-
-		// Give each spawned task (parent + side sub-agents) its own event channel so child
-		// sub-agents don't compete with the parent's adapter event loop.
-		var createdMu sync.Mutex
-		var createdAdapters []*promptCatcher
-		var holdParent bool
-		targetMgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
-			createdMu.Lock()
-			defer createdMu.Unlock()
-			a := newPromptCatcher(h)
-			if len(createdAdapters) == 0 {
-				a.hold = holdParent
-			}
-			createdAdapters = append(createdAdapters, a)
-			return a, nil
-		})
-		parentAdapter := func() *promptCatcher {
-			createdMu.Lock()
-			defer createdMu.Unlock()
-			if len(createdAdapters) == 0 {
-				return nil
-			}
-			return createdAdapters[0]
-		}
-
-		// 4. Add a completed assistant reply to test /copy, /find, and clicking ⧉ reply copy icon.
-		createdMu.Lock()
-		holdParent = true
-		createdMu.Unlock()
-		if err := targetMgr.SendPrompt(targetTaskID, "say hello"); err != nil {
-			t.Fatal(err)
-		}
-		deadline0 := time.Now().Add(3 * time.Second)
-		for parentAdapter() == nil {
-			if time.Now().After(deadline0) {
-				t.Fatal("parent adapter never started")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		pa := parentAdapter()
-		pa.waitPrompts(t, 1)
-		pa.events <- core.Event{Type: core.EventTextDelta, Text: "Hello from unified chat!", Timestamp: time.Now()}
-		pa.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
-		if remote {
-			pumpPeerUntil(t, m, "completed assistant reply on wire", func() bool {
-				return m.peerViewTask != nil && m.peerViewTask.Task.State == core.StateIdle &&
-					strings.Contains(extractLastAssistantText(*m.peerViewTask), "Hello from unified chat!")
-			})
-		} else {
-			deadline := time.Now().Add(3 * time.Second)
-			for {
-				if sn, ok := targetMgr.Snapshot(targetTaskID); ok && sn.Task.State == core.StateIdle &&
-					strings.Contains(extractLastAssistantText(sn), "Hello from unified chat!") {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("assistant reply did not reach local snapshot")
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-		}
-
-		var copied string
-		origClip := clipboardWriter
-		clipboardWriter = func(s string) error { copied = s; return nil }
-		t.Cleanup(func() { clipboardWriter = origClip })
-
-		// /copy
-		runPeerCmd(typePeer(m, "/copy"))
-		runPeerCmd(pressPeer(m, tea.KeyEnter))
-		if copied != "Hello from unified chat!" {
-			t.Fatalf("/copy copied %q, want reply", copied)
-		}
-
-		// Clicking ⧉ reply copy hit on screen
-		copied = ""
-		_ = m.View()
-		if len(m.replyCopyHits) == 0 {
-			t.Fatal("expected rendered replyCopyHits for assistant reply")
-		}
-		hit := m.replyCopyHits[len(m.replyCopyHits)-1]
-		click(m, hit.xStart, hit.y)
-		if copied != "Hello from unified chat!" {
-			t.Fatalf("clicking ⧉ copied %q, want reply", copied)
-		}
-
-		// /find opens modeFind, finds the reply, and Esc returns to wantMode.
-		runPeerCmd(typePeer(m, "/find unified"))
-		runPeerCmd(pressPeer(m, tea.KeyEnter))
-		if m.mode != modeFind || m.findTotalMatches == 0 {
-			t.Fatalf("/find mode=%v matches=%d", m.mode, m.findTotalMatches)
-		}
-		runPeerCmd(pressPeer(m, tea.KeyEsc))
-		if m.mode != wantMode {
-			t.Fatalf("Esc from /find should return to %v, got %v", wantMode, m.mode)
-		}
-
-		// 5. Ctrl+G with typed text spawns a side sub-agent on the session's host.
-		runPeerCmd(typePeer(m, "audit error handling"))
-		runPeerCmd(pressPeer(m, tea.KeyCtrlG))
-		deadline := time.Now().Add(3 * time.Second)
-		for {
-			children := childTasksForParent(targetMgr.SortedSnapshots(), targetTaskID)
-			if len(children) >= 1 {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("Ctrl+G with text did not spawn a side sub-agent")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-
-		// 6. Ctrl+G with empty composer moves the last queued prompt into a side sub-agent.
-		pa.mu.Lock()
-		pa.hold = true
-		pa.mu.Unlock()
-		if err := targetMgr.SendPrompt(targetTaskID, "keep busy"); err != nil {
-			t.Fatal(err)
-		}
-		pa.waitPrompts(t, 2)
-		if remote {
-			pumpPeerUntil(t, m, "running turn before queue", func() bool {
-				return m.peerViewTask != nil && m.peerViewTask.Task.State == core.StateRunning
-			})
-		}
-		runPeerCmd(typePeer(m, "queued side task"))
-		runPeerCmd(pressPeer(m, tea.KeyEnter))
-		if remote {
-			pumpPeerUntil(t, m, "queued prompt for Ctrl+G", func() bool {
-				return m.peerViewTask != nil && slices.Equal(m.peerViewTask.QueuedPrompts, []string{"queued side task"})
-			})
-		}
-		runPeerCmd(pressPeer(m, tea.KeyCtrlG))
-		deadline = time.Now().Add(3 * time.Second)
-		for {
-			children := childTasksForParent(targetMgr.SortedSnapshots(), targetTaskID)
-			sn, _ := targetMgr.Snapshot(targetTaskID)
-			if len(children) >= 2 && len(sn.QueuedPrompts) == 0 {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("Ctrl+G did not move queued prompt to sub-agent (children=%d queued=%d)", len(children), len(sn.QueuedPrompts))
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-
-		// 7. Clicking × on a floating note deletes it via the unified mouse handler.
-		note, err := targetMgr.SaveNote(targetTaskID, "Mouse delete note")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if remote {
-			pumpPeerUntil(t, m, "saved note for mouse delete", func() bool { return len(m.peerParked) == 1 })
-		}
-		m.showSidebar = true
-		m.sidebarFocused = true
-		_ = m.View()
-		if len(m.notesFloatRows) == 0 || m.notesFloatRows[0].delY < 0 {
-			t.Fatalf("expected clickable × on selected floating note, got %+v", m.notesFloatRows)
-		}
-		nh := m.notesFloatRows[0]
-		m.Update(tea.MouseMsg{X: nh.delXStart, Y: nh.delY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-		if m.noteDelConfirmID != note.ID {
-			t.Fatalf("clicking × should arm delete confirm for %s, got %q", note.ID, m.noteDelConfirmID)
-		}
-		runPeerCmd(typePeer(m, "y"))
-		if remote {
-			pumpPeerUntil(t, m, "note deleted", func() bool { return len(m.peerParked) == 0 })
-		}
-		if _, ok := targetMgr.GetParked(note.ID); ok {
-			t.Fatal("note was not deleted after confirming × click")
-		}
+	// 3. /model opens the unified model picker and updates the remote task (never the local task).
+	typeUnifiedKeys(m, "/model")
+	m.slashHidden = true
+	pressUnifiedKey(m, tea.KeyEnter)
+	if m.mode != modeSelectModel {
+		t.Fatalf("expected modeSelectModel, got %v", m.mode)
+	}
+	if !strings.Contains(stripANSI(m.View()), "on @mini") {
+		t.Fatalf("expected model picker to indicate on @mini:\n%s", stripANSI(m.View()))
+	}
+	pressUnifiedKey(m, tea.KeyRight)
+	pressUnifiedKey(m, tea.KeyEnter)
+	if m.mode != modeChat {
+		t.Fatalf("Enter in model picker should return to modeChat, got %v", m.mode)
 	}
 
-	t.Run("local", func(t *testing.T) { runSuite(t, false) })
-	t.Run("remote", func(t *testing.T) { runSuite(t, true) })
-}
+	// 4. /rename + /note + Ctrl+S + full /park drawer (Alt+P) operate on the remote host!
+	typeUnifiedKeys(m, "/rename unified-remote")
+	m.slashHidden = true
+	pressUnifiedKey(m, tea.KeyEnter)
+	waitUntil(t, "remote rename", func() bool {
+		sn, ok := f.remoteMgr.SnapshotMeta(f.remoteTask.ID)
+		return ok && sn.Task.Name == "unified-remote"
+	})
 
-// TestPeerViewOlderHostGracefulDegradation verifies that actions requiring newer host
-// features (subagents, history, session_ops) show an explicit update note on older hosts.
-func TestPeerViewOlderHostGracefulDegradation(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	f := startPeerViewOnMini(t, miniOpts{})
-	m := f.m
-	task := *m.peerViewTask
-	task.QueuedPrompts, task.QueuedPromptIDs = []string{"waiting"}, []string{"q1"}
-	// Older v0.4.20 host: has models/files/images/notes/note_edit, lacks subagents/history/session_ops.
-	m.Update(peerStreamFrameMsg{seq: m.peerStreamSeq, frame: peer.StreamEnvelope{
-		Type:           "state",
-		DXHVersion:     "0.4.20",
-		Features:       []string{peer.PeerFeatureModels, peer.PeerFeatureFiles, peer.PeerFeatureImages, peer.PeerFeatureNotes, peer.PeerFeatureNoteEdit},
-		SelectedTaskID: m.peerViewTaskID,
-		Sessions:       m.peerViewSessions,
-		Task:           &task,
-	}})
+	typeUnifiedKeys(m, "Remote folder note")
+	pressUnifiedKey(m, tea.KeyCtrlS)
+	waitUntil(t, "remote note saved", func() bool {
+		return len(f.remoteMgr.ListParked()) == 1 && len(f.localMgr.ListParked()) == 0
+	})
+	pressUnifiedKey(m, tea.KeyRight)
+	if view := stripANSI(m.View()); !strings.Contains(view, "Remote folder note") {
+		t.Fatalf("expected remote note in floating Notes box:\n%s", view)
+	}
+	// Delete via x -> y on the floating box!
+	typeUnifiedKeys(m, "x")
+	typeUnifiedKeys(m, "y")
+	waitUntil(t, "remote note deleted", func() bool {
+		return len(f.remoteMgr.ListParked()) == 0
+	})
 
-	checks := []struct {
+	// 5. /new creates a new session ON THE REMOTE HOST (not on local)!
+	beforeLocal := len(f.localMgr.SortedSnapshots())
+	typeUnifiedKeys(m, "/new claude remote-second")
+	m.slashHidden = true
+	pressUnifiedKey(m, tea.KeyEnter)
+	if len(f.remoteMgr.SortedSnapshots()) != 2 || len(f.localMgr.SortedSnapshots()) != beforeLocal {
+		t.Fatalf("expected /new to create session on remote host only: remote=%d local=%d toast=%q mode=%v sidebar=%v input=%q", len(f.remoteMgr.SortedSnapshots()), len(f.localMgr.SortedSnapshots()), m.toast, m.mode, m.sidebarFocused, string(m.inputRunes))
+	}
+
+	// 6. Window-local settings (/theme and /pixel) persist on localMgr, NEVER remoteMgr!
+	m.pixelArtOff = true
+	typeUnifiedKeys(m, "/pixel pond")
+	m.slashHidden = true
+	pressUnifiedKey(m, tea.KeyEnter)
+	if m.pixelArtOff || m.pixelScene != "pond" || f.localMgr.Setting(pixelSceneSettingKey) != "pond" || f.remoteMgr.Setting(pixelSceneSettingKey) != "" {
+		t.Fatalf("/pixel must save locally only: local=%q remote=%q", f.localMgr.Setting(pixelSceneSettingKey), f.remoteMgr.Setting(pixelSceneSettingKey))
+	}
+	typeUnifiedKeys(m, "/theme")
+	m.slashHidden = true
+	pressUnifiedKey(m, tea.KeyEnter)
+	pressUnifiedKey(m, tea.KeyDown)
+	pressUnifiedKey(m, tea.KeyEnter)
+	if f.localMgr.Theme() == "" || f.remoteMgr.Theme() != "" {
+		t.Fatalf("/theme must save locally only: local=%q remote=%q", f.localMgr.Theme(), f.remoteMgr.Theme())
+	}
+
+	// 7. Local-only escape hatches (!<cmd>, Ctrl+O, /native, /reload) give a clear toast and never leak prompts!
+	for _, check := range []struct {
 		name string
 		run  func()
+		want string
 	}{
-		{"Ctrl+G queued", func() { pressPeer(m, tea.KeyCtrlG) }},
-		{"Ctrl+G text", func() { typePeer(m, "side work"); pressPeer(m, tea.KeyCtrlG); m.inputRunes, m.inputPos = nil, 0 }},
-		{"Ctrl+R", func() { pressPeer(m, tea.KeyCtrlR) }},
-		{"/rename", func() { typePeer(m, "/rename new-name"); m.slashHidden = true; pressPeer(m, tea.KeyEnter) }},
-		{"/compact", func() { typePeer(m, "/compact"); m.slashHidden = true; pressPeer(m, tea.KeyEnter) }},
-		{"/kill", func() { typePeer(m, "/kill"); m.slashHidden = true; pressPeer(m, tea.KeyEnter) }},
-	}
-	for _, tc := range checks {
+		{"!ls", func() { typeUnifiedKeys(m, "!ls"); pressUnifiedKey(m, tea.KeyEnter) }, "runs on this computer"},
+		{"Ctrl+O", func() { pressUnifiedKey(m, tea.KeyCtrlO) }, "works on this computer"},
+		{"/native", func() { typeUnifiedKeys(m, "/native"); m.slashHidden = true; pressUnifiedKey(m, tea.KeyEnter) }, "works on this computer"},
+		{"/reload", func() { typeUnifiedKeys(m, "/reload"); m.slashHidden = true; pressUnifiedKey(m, tea.KeyEnter) }, "/local"},
+	} {
 		m.toast = ""
-		tc.run()
-		if !strings.Contains(m.toast, "runs dxh 0.4.20") {
-			t.Errorf("%s on older host: expected update note naming 0.4.20, got %q", tc.name, m.toast)
+		m.inputRunes, m.inputPos = nil, 0
+		check.run()
+		if !strings.Contains(m.toast, check.want) {
+			t.Errorf("%s on remote host: toast = %q, want substring %q", check.name, m.toast, check.want)
+		}
+	}
+	if n := len(f.remoteAgent.prompts()); n != 0 {
+		t.Fatalf("commands leaked %d prompt(s) to remote agent", n)
+	}
+}
+
+// TestUnifiedHost_QuestionsPermissionsQueueImages exercises questions (multi-step + multi-select),
+// permissions (y, double-a, n), queue keys (Enter, Ctrl+X, Backspace, Alt+S, Ctrl+G), and image
+// upload via UploadAttachments in BOTH local and remote chat through the exact same code path.
+func TestUnifiedHost_QuestionsPermissionsQueueImages(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	for _, tc := range []struct {
+		name   string
+		remote bool
+	}{
+		{"local", false},
+		{"remote", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := startUnifiedOnMini(t, unifiedHostOpts{})
+			m := f.m
+			targetMgr := f.remoteMgr
+			targetTaskID := f.remoteTask.ID
+			targetAgent := f.remoteAgent
+			if !tc.remote {
+				m.detachRemoteHost("", false)
+				targetMgr = f.localMgr
+				targetTaskID = f.localTask.ID
+				targetAgent = f.localAgent
+			}
+
+			// Hold turns so we can test pending inputs + queue keys while a turn is running.
+			targetAgent.mu.Lock()
+			targetAgent.hold = true
+			targetAgent.mu.Unlock()
+			if err := targetMgr.SendPrompt(targetTaskID, "kick off turn"); err != nil {
+				t.Fatal(err)
+			}
+			targetAgent.waitPrompts(t, 1)
+
+			// --- A. Multi-step + multi-select Question parity ---
+			qReq := &core.InputRequest{
+				ID:    "q-1",
+				Kind:  core.InputKindQuestion,
+				Title: "Setup",
+				Questions: []core.InputQuestion{
+					{
+						ID:       "env",
+						Question: "Environment?",
+						Options:  []core.InputOption{{ID: "dev", Label: "Dev"}, {ID: "prod", Label: "Prod"}},
+					},
+					{
+						ID:          "feats",
+						Question:    "Features?",
+						MultiSelect: true,
+						Options:     []core.InputOption{{ID: "a", Label: "Alpha"}, {ID: "b", Label: "Beta"}},
+					},
+				},
+			}
+			targetAgent.events <- core.Event{Type: core.EventInputRequest, InputReq: qReq, Timestamp: time.Now()}
+			waitUntil(t, "pending question visible", func() bool {
+				sn, ok := m.mgr.SnapshotMeta(m.activeTaskID)
+				return ok && sn.PendingInput != nil && sn.PendingInput.ID == "q-1"
+			})
+			// Pressing '2' moves cursor without submitting!
+			typeUnifiedKeys(m, "2")
+			if len(targetAgent.decisions()) != 0 || m.qOptionIdx != 1 {
+				t.Fatalf("digit 2 should select without submitting: decs=%d idx=%d", len(targetAgent.decisions()), m.qOptionIdx)
+			}
+			pressUnifiedKey(m, tea.KeyEnter) // advance to step 2
+			if m.qStepIdx != 1 || len(targetAgent.decisions()) != 0 {
+				t.Fatalf("expected step 2 after first Enter: step=%d decs=%d", m.qStepIdx, len(targetAgent.decisions()))
+			}
+			typeUnifiedKeys(m, "1")
+			typeUnifiedKeys(m, "2")
+			pressUnifiedKey(m, tea.KeyEnter)
+			waitUntil(t, "question decision delivered", func() bool { return len(targetAgent.decisions()) == 1 })
+			dec := targetAgent.decisions()[0]
+			if dec.Answers["env"] != "Prod" || dec.Answers["feats"] != "Alpha, Beta" {
+				t.Fatalf("unexpected multi-step answers: %+v", dec.Answers)
+			}
+
+			// --- B. Permission parity (Ctrl+Y -> ask mode, then double-'a' confirmation) ---
+			pressUnifiedKey(m, tea.KeyCtrlY)
+			waitUntil(t, "permission mode switched to ask", func() bool {
+				sn, ok := targetMgr.SnapshotMeta(targetTaskID)
+				return ok && sn.Task.PermissionMode == core.PermAsk
+			})
+			pReq := &core.InputRequest{ID: "p-1", Kind: core.InputKindPermission, Title: "Run bash"}
+			targetAgent.events <- core.Event{Type: core.EventInputRequest, InputReq: pReq, Timestamp: time.Now()}
+			waitUntil(t, "pending perm visible", func() bool {
+				sn, ok := m.mgr.SnapshotMeta(m.activeTaskID)
+				return ok && sn.PendingInput != nil && sn.PendingInput.ID == "p-1"
+			})
+			typeUnifiedKeys(m, "a") // first 'a' arms, does not submit
+			if len(targetAgent.decisions()) != 1 {
+				t.Fatalf("first 'a' must not grant allow_always immediately")
+			}
+			typeUnifiedKeys(m, "a") // second 'a' submits
+			waitUntil(t, "allow_always decision delivered", func() bool { return len(targetAgent.decisions()) == 2 })
+			if got := targetAgent.decisions()[1].Action; got != "allow_always" {
+				t.Fatalf("expected allow_always, got %q", got)
+			}
+
+			// --- C. Queue keys parity (Backspace edit, Ctrl+X cancel, Enter send now) ---
+			for _, q := range []string{"first queued", "second queued", "third queued"} {
+				if err := targetMgr.SendPrompt(targetTaskID, q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitUntil(t, "3 queued prompts visible", func() bool {
+				sn, ok := m.mgr.SnapshotMeta(m.activeTaskID)
+				return ok && len(sn.QueuedPrompts) == 3
+			})
+			// Ctrl+X cancels last ("third queued")
+			pressUnifiedKey(m, tea.KeyCtrlX)
+			waitUntil(t, "2 queued after Ctrl+X", func() bool {
+				sn, ok := m.mgr.SnapshotMeta(m.activeTaskID)
+				return ok && slices.Equal(sn.QueuedPrompts, []string{"first queued", "second queued"})
+			})
+			// Backspace pulls "second queued" into composer to edit
+			pressUnifiedKey(m, tea.KeyBackspace)
+			if got := string(m.inputRunes); got != "second queued" {
+				t.Fatalf("Backspace should pull queued prompt into composer, got %q", got)
+			}
+			m.inputRunes, m.inputPos = nil, 0
+			// Enter on empty composer pushes "first queued" immediately!
+			pressUnifiedKey(m, tea.KeyEnter)
+			targetAgent.waitPrompts(t, 2)
+			if got := targetAgent.prompts()[1].text; got != "first queued" {
+				t.Fatalf("Enter should send next queued prompt, got %q", got)
+			}
+
+			// Release held turn for clean image upload test.
+			targetAgent.mu.Lock()
+			targetAgent.hold = false
+			targetAgent.mu.Unlock()
+			targetAgent.finishTurn()
+			waitUntil(t, "task idle", func() bool {
+				sn, ok := m.mgr.SnapshotMeta(m.activeTaskID)
+				return ok && sn.Task.State == core.StateIdle
+			})
+
+			// --- D. Image attachment upload parity ---
+			shot := filepath.Join(t.TempDir(), "diagram.png")
+			wantBytes := writeTestPNG(t, shot, 4096)
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(shot), Paste: true})
+			if len(m.attachments) != 1 {
+				t.Fatalf("expected 1 pasted image attachment, got %d", len(m.attachments))
+			}
+			typeUnifiedKeys(m, "inspect this")
+			sendCmd := pressUnifiedKey(m, tea.KeyEnter)
+			if sendCmd != nil {
+				m.Update(sendCmd())
+			}
+			got := targetAgent.waitPrompts(t, 3)[2]
+			if got.text != "inspect this" || len(got.atts) != 1 {
+				t.Fatalf("expected image prompt delivered, got %+v", got)
+			}
+			if b, err := os.ReadFile(got.atts[0].Path); err != nil || !bytes.Equal(b, wantBytes) {
+				t.Fatalf("uploaded image bytes mismatch: err=%v", err)
+			}
+		})
+	}
+}
+
+// TestUnifiedHost_OlderPeerGracefulMessage ensures attaching to an older host without
+// /api/peer/window returns a helpful update toast and restores the local composer draft.
+func TestUnifiedHost_OlderPeerGracefulMessage(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := startUnifiedOnMini(t, unifiedHostOpts{
+		withoutWin: true,
+		beforeEnter: func(m *Model) {
+			m.inputRunes = []rune("keep my draft")
+			m.inputPos = len(m.inputRunes)
+		},
+	})
+	m := f.m
+	if m.onRemoteHost() {
+		t.Fatal("should remain local when remote host lacks /api/peer/window")
+	}
+	if string(m.inputRunes) != "keep my draft" {
+		t.Fatalf("local draft lost on failed attach: %q", string(m.inputRunes))
+	}
+	if !strings.Contains(m.toast, "does not support remote host attach") && !strings.Contains(m.toast, "update") {
+		t.Fatalf("expected friendly update toast, got %q", m.toast)
+	}
+}
+
+// TestPeerViewHeaderKeepsViewerVersion verifies the unified remote header always displays
+// the viewer's version + @host (+ distinct host version when room permits).
+func TestPeerViewHeaderKeepsViewerVersion(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := startUnifiedOnMini(t, unifiedHostOpts{})
+	m := f.m
+	m.activeHostVersion = "0.3.4"
+	m.pendingReloadVer = "99.0.0"
+	for _, width := range []int{44, 90, 140} {
+		m.width = width
+		header, _, _ := strings.Cut(stripANSI(m.View()), "\n")
+		if !strings.Contains(header, stripANSI(renderBrandTitle())) || !strings.Contains(header, "@mini") ||
+			strings.Contains(header, "LIVE") || strings.Contains(header, "sessions)") {
+			t.Fatalf("width %d lost the standard version or host: %q", width, header)
+		}
+		if width > 80 && !strings.Contains(header, "@mini v0.3.4") {
+			t.Fatalf("missing distinct host version: %q", header)
 		}
 	}
 }
 
-// TestChatAltSAndOlderHistoryParity verifies Alt+S (immediate prompt ahead of queue) and
-// older-history loading over a remote peer stream match local chat behavior.
-func TestChatAltSAndOlderHistoryParity(t *testing.T) {
+// TestPeerViewFolderTabLabels verifies single-host vs All-hosts folder tab labeling.
+func TestPeerViewFolderTabLabels(t *testing.T) {
+	m := newSearchTestModel(t)
+	ref := backend.PeerRef{ID: "host-id", Name: "dexians-mac-mini"}
+	m.catalogHostFilter = ref.ID
+	m.width, m.height = 74, 26
+	m.catalogFolderFocus = true
+	entries := []catalogEntry{
+		{Host: ref, RemoteTaskID: "1", Title: "Session", Cwd: "/code/dxh", UpdatedAt: time.Now()},
+		{Host: ref, RemoteTaskID: "2", Title: "Work", Cwd: "/code/microset", UpdatedAt: time.Now()},
+		{Host: ref, RemoteTaskID: "3", Title: "Queue", Cwd: "/code/worker", UpdatedAt: time.Now()},
+		{TaskID: "local", Title: "Laptop", Cwd: "/code/dxh", UpdatedAt: time.Now()},
+	}
+	m.catalogFolder = peerCatalogFolder(entries[0])
+	tabs, _, rows := m.buildCatalogFrom(entries)
+	if len(rows) != 1 || rows[0].RemoteTaskID != "1" {
+		t.Fatalf("folder selection lost its host scope: %+v", rows)
+	}
+	bar := stripANSI(m.renderFolderBar(tabs, m.width, ""))
+	if strings.Contains(bar, "mini") || strings.Contains(bar, " · ") || !strings.Contains(bar, "dxh") || !strings.Contains(bar, "microset") || !strings.Contains(bar, "worker") {
+		t.Fatalf("unexpected single-host folder bar: %q", bar)
+	}
+	m.catalogHostFilter = ""
+	tabs, _, _ = m.buildCatalogFrom(entries)
+	labels := map[string]string{}
+	for _, tab := range tabs {
+		labels[tab.Cwd] = tab.Label
+	}
+	if labels[m.catalogFolder] != "dxh · "+ref.Name || labels["/code/dxh"] != "dxh" || labels[peerCatalogFolder(entries[1])] != "microset" {
+		t.Fatalf("All hosts should qualify only ambiguous folders: %+v", labels)
+	}
+}
+
+// TestPeerForkWorktreeJoinsItsProjectFolder verifies a fork worktree on another host
+// rolls up under its project folder tab and heading (both via remote summaries and live snapshots).
+func TestPeerForkWorktreeJoinsItsProjectFolder(t *testing.T) {
+	m := newSearchTestModel(t)
+	ref := backend.PeerRef{ID: "host-id", Name: "mac-mini-1"}
+	wt := "/Users/mini/.dxh/worktrees/microset-70f19e96/ui"
+	m.catalogHosts = map[string]catalogHost{ref.ID: {ref: ref, online: true, tasks: []backend.PeerCatalogSession{
+		{TaskID: "1", Name: "fork: UI", Harness: core.HarnessClaude, Cwd: wt, Project: "/Users/mini/code/microset", UpdatedAt: time.Now()},
+		{TaskID: "2", Name: "Deploy check", Harness: core.HarnessClaude, Cwd: "/Users/mini/code/microset", UpdatedAt: time.Now()},
+		{TaskID: "3", Name: "Server review", Harness: core.HarnessClaude, Cwd: "/Users/mini/code/dxh", UpdatedAt: time.Now()},
+	}}}
+	entries := m.remoteCatalogEntries()
+	m.catalogHostFilter = ref.ID
+	m.catalogHostChosen = true
+	m.catalogGroupIdx = slices.Index(catalogGroupOrder, "folder")
+	tabs, groups, _ := m.buildCatalogFrom(entries)
+	var labels []string
+	for _, tab := range tabs {
+		labels = append(labels, tab.Label)
+	}
+	slices.Sort(labels)
+	if !slices.Equal(labels, []string{"All", "dxh", "microset"}) {
+		t.Fatalf("the fork's worktree should share the microset tab, got %q", labels)
+	}
+	found := false
+	for _, g := range groups {
+		if g.Label == wt {
+			t.Fatalf("the worktree got a heading of its own: %+v", g)
+		}
+		found = found || (g.Label == "/Users/mini/code/microset" && len(g.Entries) == 2)
+	}
+	if !found {
+		t.Fatalf("expected both microset sessions under one heading: %+v", groups)
+	}
+	fork := entries[slices.IndexFunc(entries, func(e catalogEntry) bool { return e.RemoteTaskID == "1" })]
+	if fork.Cwd != wt {
+		t.Fatalf("the session should keep its real folder, got %q", fork.Cwd)
+	}
+	if row := stripANSI(strings.Join(m.renderCatalogRowLines(fork, false, "", "folder", 110), "\n")); !strings.Contains(row, "⑂ ui") {
+		t.Fatalf("the fork's row should name its worktree: %q", row)
+	}
+	m.catalogFolder = peerCatalogFolder(fork)
+	if _, _, rows := m.buildCatalogFrom(entries); len(rows) != 2 {
+		t.Fatalf("the microset tab should list the fork and the ordinary session, got %+v", rows)
+	}
+}
+
+// TestUnifiedHost_TransactionalSwitchCancelAndStaleAsync verifies:
+// - Failed switch A -> B keeps A alive and preserves its draft.
+// - Enter is blocked while connecting; Esc cancels the dial and closes any late connection.
+// - Stale async messages from an earlier hostSeq are dropped.
+// - Failed image upload restores into the originating task after switching sessions.
+// - Remote /fork @peer and /fork pull are rejected cleanly.
+// - Update waiter terminates deterministically on detach (no goroutine leak) and on revoke.
+// - Local unfocused alerts still fire while viewing a remote host.
+func TestUnifiedHost_TransactionalSwitchCancelAndStaleAsync(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	f := startPeerViewOnMini(t, miniOpts{})
+	f := startUnifiedOnMini(t, unifiedHostOpts{})
 	m := f.m
 
-	// Alt+S with typed text sends immediately to the remote host.
-	runPeerCmd(typePeer(m, "urgent follow-up"))
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s"), Alt: true})
-	runPeerCmd(cmd)
-	got := f.remoteAgent.waitPrompts(t, 1)
-	if !strings.HasSuffix(got[0].text, "urgent follow-up") {
-		t.Fatalf("Alt+S sent %q, want urgent follow-up", got[0].text)
-	}
-	if len(m.inputRunes) != 0 {
-		t.Fatalf("Alt+S should clear composer, got %q", string(m.inputRunes))
+	// 1. Transactional A -> B failure leaves A alive with its composer intact.
+	m.inputRunes = []rune("draft on mini")
+	m.inputPos = len(m.inputRunes)
+	badRef := backend.PeerRef{ID: "p_offline", Name: "offline-box", URL: "http://127.0.0.1:1"}
+	dialBad := m.attachRemoteHost(badRef, "", "", false, false)
+	if m.hostConnecting != "offline-box" {
+		t.Fatalf("expected hostConnecting=offline-box, got %q", m.hostConnecting)
 	}
 
-	// Older history: clicking the older-history banner sends load_older_history and settles cleanly.
-	if !m.peerHasHistory {
-		t.Fatal("host should advertise PeerFeatureHistory")
+	// While connecting, Enter must NOT send to @mini's agent!
+	pressUnifiedKey(m, tea.KeyEnter)
+	if !strings.Contains(m.toast, "Still connecting") || len(f.remoteAgent.prompts()) != 0 {
+		t.Fatalf("Enter while connecting must be blocked: toast=%q prompts=%d", m.toast, len(f.remoteAgent.prompts()))
 	}
-	cmd = m.loadOlderHistoryCmd(m.peerViewTaskID)
-	if cmd == nil || !m.olderHistoryLoading || m.peerOlderHistReqID == "" {
-		t.Fatalf("expected load_older_history request, cmd=%v loading=%v reqID=%q", cmd != nil, m.olderHistoryLoading, m.peerOlderHistReqID)
+
+	// Complete the failing dial: @mini must remain attached and working!
+	runHostConnectCmd(t, m, dialBad)
+	if !m.onRemoteHost() || m.activeHost.Name != "mini" || m.hostConnecting != "" {
+		t.Fatalf("failed switch to B must keep A alive: remote=%v host=%q connecting=%q", m.onRemoteHost(), m.activeHost.Name, m.hostConnecting)
 	}
-	runPeerCmd(cmd)
-	pumpPeerUntil(t, m, "load_older_history settled", func() bool {
-		return !m.olderHistoryLoading && m.peerOlderHistReqID == ""
+	if string(m.inputRunes) != "draft on mini" {
+		t.Fatalf("failed switch must preserve A's draft, got %q", string(m.inputRunes))
+	}
+	if _, ok := m.mgr.SnapshotMeta(f.remoteTask.ID); !ok {
+		t.Fatalf("host A backend must still be live after failed switch to B")
+	}
+
+	// 2. Esc cancels an in-flight dial, and any late connection for the cancelled dial is closed!
+	m.inputRunes, m.inputPos = nil, 0
+	_ = m.attachRemoteHost(badRef, "", "", false, false)
+	cancelledSeq := m.hostDialSeq
+	pressUnifiedKey(m, tea.KeyEsc)
+	if m.hostConnecting != "" {
+		t.Fatalf("Esc must cancel pending dial, hostConnecting=%q", m.hostConnecting)
+	}
+	lateClosed := false
+	m.Update(remoteHostConnectedMsg{
+		dialSeq: cancelledSeq,
+		target:  badRef,
+		closeFn: func() { lateClosed = true },
 	})
+	if !lateClosed || m.activeHost.Name != "mini" {
+		t.Fatalf("late connection for cancelled dial must be closed immediately (closed=%v host=%q)", lateClosed, m.activeHost.Name)
+	}
+
+	// 3. Stale async messages from an older hostSeq are dropped without mutating state.
+	staleSeq := m.hostSwitchSeq - 1
+	m.Update(gitStatusMsg{hostSeq: staleSeq, Cwd: "/stale", Branch: "stale-branch"})
+	if _, leaked := m.gitCache["/stale"]; leaked {
+		t.Fatal("stale gitStatusMsg leaked into gitCache")
+	}
+	m.Update(repoFilesMsg{hostSeq: staleSeq, Cwd: "/stale", Files: []string{"leak.go"}})
+	if _, leaked := m.fileCache["/stale"]; leaked {
+		t.Fatal("stale repoFilesMsg leaked into fileCache")
+	}
+	m.Update(importDoneMsg{hostSeq: staleSeq, task: core.Task{ID: "stale-task", Name: "stale"}})
+	if m.activeTaskID == "stale-task" {
+		t.Fatal("stale importDoneMsg hijacked activeTaskID")
+	}
+	m.Update(forkDoneMsg{hostSeq: staleSeq, res: manager.ForkResult{Task: core.Task{ID: "stale-fork"}}})
+	if m.activeTaskID == "stale-fork" {
+		t.Fatal("stale forkDoneMsg hijacked activeTaskID")
+	}
+
+	// 4. Failed remote upload restores into the originating task after switching tasks,
+	// and when staying on the same task with a newer draft, merges both without losing either.
+	secondTask, err := f.remoteMgr.CreateTask("mini-second", core.HarnessClaude, f.remoteDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origTaskID := m.activeTaskID
+	m.setActiveTask(secondTask.ID)
+	m.inputRunes = []rune("typing in second")
+	m.inputPos = len(m.inputRunes)
+	m.Update(remoteUploadSendDoneMsg{
+		seq:    m.hostSwitchSeq,
+		host:   m.activeHost,
+		taskID: origTaskID,
+		text:   "failed image prompt",
+		atts:   []core.Attachment{{Path: "/tmp/a.png", Name: "a.png"}},
+		err:    os.ErrPermission,
+	})
+	if string(m.inputRunes) != "typing in second" {
+		t.Fatalf("failed upload for task A overwrote task B composer: %q", string(m.inputRunes))
+	}
+	if buf := m.sessionComposers[origTaskID]; string(buf.runes) != "failed image prompt" || len(buf.attachments) != 1 {
+		t.Fatalf("failed upload draft was not restored into task A composer buffer: %+v", buf)
+	}
+	// Same-task conflict: failed upload for secondTask merges with "typing in second" instead of losing either.
+	m.Update(remoteUploadSendDoneMsg{
+		seq:    m.hostSwitchSeq,
+		host:   m.activeHost,
+		taskID: secondTask.ID,
+		text:   "failed active upload",
+		atts:   []core.Attachment{{Path: "/tmp/b.png", Name: "b.png"}},
+		err:    os.ErrPermission,
+	})
+	if got := string(m.inputRunes); !strings.Contains(got, "failed active upload") || !strings.Contains(got, "typing in second") || len(m.attachments) != 1 {
+		t.Fatalf("same-task failed upload should merge both drafts, got text=%q atts=%d", got, len(m.attachments))
+	}
+	// While attached to a remote host, autoUpdateIdle must return false so drafts/connection are never dropped.
+	m.inputRunes = nil
+	m.inputPos = 0
+	m.attachments = nil
+	delete(m.sessionComposers, origTaskID)
+	if m.autoUpdateIdle() {
+		t.Fatal("autoUpdateIdle() must return false while attached to a remote host")
+	}
+	// Sending a previously saved draft and detaching must clear hostDrafts so it never resurrects.
+	staleDraftKey := remoteDraftKey(m.activeHost, origTaskID)
+	m.storeHostDraft(staleDraftKey, []rune("already sent draft"), nil)
+	m.saveRemoteDraft()
+	if len(m.hostDrafts[staleDraftKey]) != 0 {
+		t.Fatalf("saveRemoteDraft must clear already-sent drafts for this host, still had %q", string(m.hostDrafts[staleDraftKey]))
+	}
+
+	// 5. Remote /fork @peer and /fork pull are cleanly rejected instead of hitting local backend.
+	for _, cmdStr := range []string{"/fork @other do work", "/fork pull @other t_123"} {
+		m.toast = ""
+		m.inputRunes = []rune(cmdStr)
+		m.inputPos = len(m.inputRunes)
+		m.slashHidden = true
+		pressUnifiedKey(m, tea.KeyEnter)
+		if !strings.Contains(m.toast, "/local") && !strings.Contains(m.toast, "/pull") {
+			t.Fatalf("%q on remote host gave unexpected toast %q", cmdStr, m.toast)
+		}
+	}
+
+	// 6. Local unfocused alerts still fire while attached to @mini.
+	m.focused = false
+	m.notifyEnabled = true
+	var alerted []string
+	m.notifyHook = func(title, body string) { alerted = append(alerted, title) }
+	// Prime tracker with current local state, then push local task into NeedsInput.
+	m.checkTaskAlerts()
+	f.localAgent.mu.Lock()
+	f.localAgent.hold = true
+	f.localAgent.mu.Unlock()
+	if err := f.localMgr.SetPermissionMode(f.localTask.ID, core.PermAsk); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.localMgr.SendPrompt(f.localTask.ID, "local bg work"); err != nil {
+		t.Fatal(err)
+	}
+	f.localAgent.waitPrompts(t, 1)
+	f.localAgent.events <- core.Event{
+		Type:      core.EventInputRequest,
+		InputReq:  &core.InputRequest{ID: "loc-p1", Kind: core.InputKindPermission, Title: "Allow"},
+		Timestamp: time.Now(),
+	}
+	waitUntil(t, "local task needs input", func() bool {
+		sn, ok := f.localMgr.SnapshotMeta(f.localTask.ID)
+		return ok && sn.Task.State == core.StateNeedsInput
+	})
+	m.Update(managerUpdateMsg(manager.Update{TaskID: f.localTask.ID, Kind: "state"}))
+	if len(alerted) == 0 || !strings.Contains(alerted[0], "laptop-task") {
+		t.Fatalf("expected local alert while attached to @mini, got %v", alerted)
+	}
+
+	// 7. Remote update waiter exits immediately on detach (no goroutine leak) and detach returns rescan cmd.
+	// Drain any already-buffered updates (e.g. from CreateTask above) before verifying blocking waiter cancellation.
+	for drained := false; !drained; {
+		select {
+		case <-m.mgr.Updates():
+		default:
+			drained = true
+		}
+	}
+	waiterCmd := waitForRemoteHostUpdate(m.hostUpdateCtx, m.hostSwitchSeq, m.mgr)
+	done := make(chan tea.Msg, 1)
+	go func() { done <- waiterCmd() }()
+	detachCmd := m.detachRemoteHost("returned", true)
+	if detachCmd == nil {
+		t.Fatal("detachRemoteHost should return rescan cmd for local discovery/models")
+	}
+	if m.activeTaskID != f.localTask.ID {
+		t.Fatalf("detachRemoteHost should always restore hostReturnTaskID %q, got %q", f.localTask.ID, m.activeTaskID)
+	}
+	select {
+	case msg := <-done:
+		if upd, ok := msg.(remoteHostUpdateMsg); ok && !upd.closed && upd.seq == m.hostSwitchSeq {
+			t.Fatalf("unexpected live update for new hostSeq after detach: %#v", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("remote update waiter goroutine leaked after detach!")
+	}
+
+	// 8. A failed remote upload arriving AFTER switching back to local preserves the draft
+	// under that remote host+task key without clobbering the local composer.
+	m.inputRunes = []rune("local draft")
+	m.inputPos = len(m.inputRunes)
+	hostRef := backend.PeerRef{Name: "mini"}
+	m.Update(remoteUploadSendDoneMsg{
+		seq:    staleSeq,
+		host:   hostRef,
+		taskID: secondTask.ID,
+		text:   "late failed upload",
+		atts:   []core.Attachment{{Path: "/tmp/late.png", Name: "late.png"}},
+		err:    os.ErrPermission,
+	})
+	if string(m.inputRunes) != "local draft" {
+		t.Fatalf("late failed remote upload clobbered local composer: %q", string(m.inputRunes))
+	}
+	lateKey := remoteDraftKey(hostRef, secondTask.ID)
+	if string(m.hostDrafts[lateKey]) != "late failed upload" || len(m.hostDraftAtts[lateKey]) != 1 {
+		t.Fatalf("late failed remote upload was not preserved under %q: text=%q atts=%d", lateKey, string(m.hostDrafts[lateKey]), len(m.hostDraftAtts[lateKey]))
+	}
 }

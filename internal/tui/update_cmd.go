@@ -230,8 +230,8 @@ func (m *Model) applyReloadResumeToast(msg reloadResumeDoneMsg) {
 // interrupts — and anything an earlier quit or crash left stopped — is resumed automatically
 // once dxh is back.
 func (m *Model) prepareReload() {
-	if m.mgr != nil {
-		m.mgr.SetResumeAfterRestart(true)
+	if m.local() != nil {
+		m.local().SetResumeAfterRestart(true)
 	}
 }
 
@@ -356,6 +356,9 @@ func (m *Model) maybeAutoUpdate(now time.Time) tea.Cmd {
 
 func (m *Model) autoUpdateIdle() bool {
 	if (m.mode != modeChat && m.mode != modeCatalog) ||
+		m.onRemoteHost() || m.hostConnecting != "" ||
+		len(m.hostSavedInput) > 0 || len(m.hostSavedAtts) > 0 || len(m.hostSavedComposers) > 0 ||
+		len(m.hostDrafts) > 0 || len(m.hostDraftAtts) > 0 ||
 		m.catalogImporting || m.catalogSearchMode || len(m.catalogFolderQuery) > 0 ||
 		len(m.inputRunes) > 0 || len(m.attachments) > 0 || m.remoteRunning {
 		return false
@@ -421,11 +424,11 @@ func (m *Model) busyReloadItems() []string {
 }
 
 func (m *Model) activeServerSessionNames() []string {
-	if m.mgr == nil {
+	if m.local() == nil {
 		return nil
 	}
 	var out []string
-	for _, s := range m.mgr.SortedSnapshots() {
+	for _, s := range m.local().SortedSnapshots() {
 		if s.Task.State == core.StateRunning || s.PendingInput != nil || len(s.QueuedPrompts) > 0 ||
 			len(s.BgTasks) > 0 || s.RunningSubagents > 0 {
 			name := strings.TrimSpace(s.Task.Name)
@@ -444,7 +447,9 @@ func (m *Model) performReload() (tea.Model, tea.Cmd) {
 
 func (m *Model) performReloadWithServer(restartServerNow bool) (tea.Model, tea.Cmd) {
 	taskID := ""
-	if m.mode == modeChat {
+	if m.onRemoteHost() {
+		taskID = m.hostReturnTaskID
+	} else if m.mode == modeChat {
 		taskID = m.activeTaskID
 	}
 	note := strings.TrimSpace(m.pendingReloadNote)

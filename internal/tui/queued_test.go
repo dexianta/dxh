@@ -122,7 +122,7 @@ func TestRenderQueuedLinesOverflowKeepsFirstAndLast(t *testing.T) {
 		prompts = append(prompts, fmt.Sprintf("queued task number %d", i))
 	}
 	snap := manager.TaskSnapshot{QueuedPrompts: prompts}
-	lines := renderQueuedLines(snap, 100, 5, true) // #1, ellipsis, #5, #6, #7
+	lines := renderQueuedLines(snap, 100, 5) // #1, ellipsis, #5, #6, #7
 	if len(lines) != 5 {
 		t.Fatalf("expected 5 lines, got %d: %v", len(lines), lines)
 	}

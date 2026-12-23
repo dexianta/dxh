@@ -36,7 +36,7 @@ func newTestManager(t *testing.T) *manager.Manager {
 // so a revoked link can't come back.
 func TestRemoteIdentityAdoptsLegacyAndRevokesAll(t *testing.T) {
 	mgr := newTestManager(t)
-	n := newNetwork(mgr, true, nil, nil, nil)
+	n := newNetwork(mgr, true, nil, nil, nil, nil)
 	save := func(key, tunnel string) {
 		b, _ := json.Marshal(remote.Identity{TunnelID: tunnel, ClientSecret: "secret-" + tunnel, ReconnectSecret: "re-" + tunnel})
 		if err := mgr.SaveSetting(key, string(b)); err != nil {
@@ -206,7 +206,7 @@ func TestLocalPeerIdentityTracksOSHostname(t *testing.T) {
 	if err := mgr.Store().SetSetting(settingPeerName, "stale-old-hostname"); err != nil {
 		t.Fatalf("SetSetting: %v", err)
 	}
-	n := newNetwork(mgr, true, nil, nil, nil)
+	n := newNetwork(mgr, true, nil, nil, nil, nil)
 	_, got := n.localPeerIdentity()
 	host, err := os.Hostname()
 	if err != nil || host == "" {

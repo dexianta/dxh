@@ -48,6 +48,8 @@ type ServerConfig struct {
 	WorktreesBaseDir string // defaults to ~/.dxh/worktrees
 	PeerName         string // optional override (defaults to saved peer_name or hostname)
 	OnUpdate         UpdateHook
+	// OnWindow serves authenticated /api/peer/window full-backend window connections for a peer.
+	OnWindow func(http.ResponseWriter, *http.Request, store.PeerRecord)
 	// FetchModels answers a viewer's list_models (defaults to discover.FetchModels: this
 	// host's own harness CLIs decide what its sessions can run).
 	FetchModels func(context.Context, core.Harness) discover.ProviderModels
@@ -75,6 +77,7 @@ type Server struct {
 	worktreesBaseDir  string
 	peerName          string
 	onUpdate          UpdateHook
+	onWindow          func(http.ResponseWriter, *http.Request, store.PeerRecord)
 	fetchModels       func(context.Context, core.Harness) discover.ProviderModels
 	listFiles         func(cwd string) []string
 	allowAnyLocalAddr bool
@@ -139,6 +142,7 @@ func newServer(cfg ServerConfig) (*Server, error) {
 		worktreesBaseDir:  worktreesDir,
 		peerName:          peerName,
 		onUpdate:          cfg.OnUpdate,
+		onWindow:          cfg.OnWindow,
 		fetchModels:       cfg.FetchModels,
 		listFiles:         cfg.ListFiles,
 		allowAnyLocalAddr: cfg.AllowAnyLocalAddr,
@@ -367,7 +371,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/peer/export-delta", s.withTransportGuard(s.withPeerAuth(s.handleExportDelta)))
 	mux.HandleFunc("/api/peer/update", s.withTransportGuard(s.withPeerAuth(s.handleUpdate)))
 	mux.HandleFunc("/api/peer/ws", s.withTransportGuard(s.withPeerAuth(s.handleWS)))
+	mux.HandleFunc("/api/peer/window", s.withTransportGuard(s.withPeerAuth(s.handleWindow)))
 	return mux
+}
+
+func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request, p store.PeerRecord) {
+	if s.onWindow == nil {
+		http.Error(w, "remote host window protocol is not enabled on this host", http.StatusNotImplemented)
+		return
+	}
+	s.onWindow(w, r, p)
 }
 
 func (s *Server) withTransportGuard(next http.HandlerFunc) http.HandlerFunc {
@@ -1400,6 +1413,12 @@ func installedHarnesses() []core.Harness {
 
 // applyReceiverPermissionCeiling strictly enforces the most restrictive mode across
 // requested, peerMax, and receiverDefault (PermAsk always wins over PermAuto).
+// ApplyReceiverPermissionCeiling caps a peer's requested permission mode by the peer record's
+// MaxPermission and the receiver's harness default.
+func ApplyReceiverPermissionCeiling(requested, peerMax, receiverDefault core.PermissionMode) core.PermissionMode {
+	return applyReceiverPermissionCeiling(requested, peerMax, receiverDefault)
+}
+
 func applyReceiverPermissionCeiling(requested, peerMax, receiverDefault core.PermissionMode) core.PermissionMode {
 	if requested == core.PermAsk || peerMax == core.PermAsk || receiverDefault == core.PermAsk {
 		return core.PermAsk

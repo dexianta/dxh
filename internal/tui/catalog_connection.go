@@ -151,10 +151,10 @@ func addCatalogConnection(conn catalogConnection) ([]catalogConnection, error) {
 
 func (m *Model) llmProviderChoice(setting string) (llmProviderChoice, error) {
 	var choice llmProviderChoice
-	raw := m.mgr.Setting(setting + "_choice")
+	raw := m.local().Setting(setting + "_choice")
 	if raw == "" {
 		// Earlier versions stored the API connection name directly.
-		choice.Connection = m.mgr.Setting(setting)
+		choice.Connection = m.local().Setting(setting)
 		return choice, nil
 	}
 	if err := json.Unmarshal([]byte(raw), &choice); err != nil {
@@ -183,7 +183,7 @@ func (m *Model) selectedLLMProvider(setting string) (core.Harness, catalogConnec
 	}
 	for _, conn := range list {
 		if conn.Name == choice.Connection {
-			conn.apiKey = m.mgr.Setting(connectionKeySetting(conn.Name))
+			conn.apiKey = m.local().Setting(connectionKeySetting(conn.Name))
 			return "", conn, nil
 		}
 	}

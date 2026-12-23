@@ -426,6 +426,9 @@ func runTUI(args []string) error {
 	defer cleanup()
 
 	model = tui.NewModel(wb.backend)
+	if wb.peerDialer != nil {
+		model.SetPeerDialer(wb.peerDialer)
+	}
 	if opts.scopeDir != "" {
 		model.SetScopeDir(opts.scopeDir)
 	}

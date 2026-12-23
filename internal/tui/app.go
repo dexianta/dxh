@@ -50,7 +50,6 @@ const (
 	modeRemoteServer
 	modeCatalogAssistant
 	modeConnectionPicker
-	modePeerView
 )
 
 var (
@@ -62,45 +61,63 @@ var (
 type managerUpdateMsg manager.Update
 type tickMsg time.Time
 type nativeExitMsg struct{ err error }
-type discoverDoneMsg struct{ res discover.Result }
+type discoverDoneMsg struct {
+	hostSeq int
+	res     discover.Result
+}
 type providerDiscoverMsg struct {
+	hostSeq  int
 	harness  core.Harness
 	sessions []discover.Session
 	err      error
 	deep     bool // from a search (all-sessions) scan
 }
 type providerModelsMsg struct {
-	models discover.ProviderModels
+	hostSeq int
+	models  discover.ProviderModels
 }
 type importDoneMsg struct {
+	hostSeq    int
 	task       core.Task
 	openRename bool
 	err        error
 }
 type historySyncMsg struct {
-	taskID string
-	count  int
-	manual bool
-	err    error
+	hostSeq int
+	taskID  string
+	count   int
+	manual  bool
+	err     error
 }
 type olderHistoryLoadedMsg struct {
+	hostSeq int
 	taskID  string
 	added   int
 	hasMore bool
 	err     error
 }
 type catalogDiskRefreshMsg struct {
+	hostSeq  int
 	gen      int
 	sessions []discover.Session
 	changed  bool
 }
 type clipboardPasteMsg struct {
 	taskID string
-	// peerSeq, when set, is the remote view (peerStreamSeq) the paste was for.
+	// peerSeq is the hostSwitchSeq the paste was started for.
 	peerSeq int
 	att     *core.Attachment
 	text    string
 	err     error
+}
+type agentMessageSentMsg struct {
+	hostSeq       int
+	host          backend.PeerRef
+	taskID        string
+	targetName    string
+	targetHarness core.Harness
+	restoreText   string
+	err           error
 }
 
 // catalogEntry unifies local dxh tasks and discovered native sessions into one seamless catalog row.
@@ -226,7 +243,8 @@ type Model struct {
 	briefRight       int         // …and last column, for the mouse
 	briefSrcRows     map[int]int // its line → the source drawn there
 	connectionPicker connectionPickerState
-	mgr              backend.Backend // the session owner: the dxh server (an in-process manager in tests)
+	mgr              backend.Backend // the active host backend (localMgr locally, or attached remote host)
+	localMgr         backend.Backend // always this computer's server (window prefs, peers, phone link)
 
 	width  int
 	height int
@@ -472,55 +490,28 @@ type Model struct {
 
 	cachedPeers []cachedPeer // the peer list, for the slash-command dropdown
 
-	// Live remote peer stream view (/peer view <name>)
-	peerViewID           string // the session owner's open view, "" when none
-	peerStreamSeq        int
-	peerViewPeer         string
-	peerViewTaskID       string
-	peerViewSessions     []peer.PeerTaskSummary
-	peerViewTask         *manager.TaskSnapshot
-	peerViewConnecting   bool
-	peerViewReturnMode   viewMode
-	peerViewReturnTaskID string
-	peerViewSavedInput   []rune
-	peerViewSavedPos     int
-	peerViewInitialTask  string
-	peerViewCatalogKey   string
-	peerViewDrafts       map[string][]rune
-	// Images: the local composer's while a remote view has the composer, and those left in
-	// a catalog session's remote draft.
-	peerViewSavedAtts []core.Attachment
-	peerViewDraftAtts map[string][]core.Attachment
-	// @ mentions and images to a session on another host: whether its stream lists its
-	// files and takes images (peer.PeerFeatureFiles / PeerFeatureImages).
-	peerHasFiles  bool
-	peerHasImages bool
-	peerHasNotes  bool
-	peerParked    []core.ParkedItem
-	peerNoteSave  *peerNoteSave
-	// The host also takes edits and deletes (peer.PeerFeatureNoteEdit); peerNoteEdit is the
-	// note the composer is editing ("" while it holds a new note or a prompt).
-	peerHasNoteEdit bool
-	peerNoteEdit    string
-	// The host sends, cancels and edits its queued prompts from here (peer.PeerFeatureQueue).
-	peerHasQueue     bool
-	peerQueueRemoval *peerQueueRemoval
-	// The host spawns side sub-agents, loads older history, and runs rename/compact/kill
-	// (peer.PeerFeatureSubagents / PeerFeatureHistory / PeerFeatureSessionOps).
-	peerHasSubagents   bool
-	peerHasHistory     bool
-	peerHasSessionOps  bool
-	peerOlderHistReqID string
-	// The prompt with images last sent, kept until the host answers it, to put back if refused.
-	peerPendingImages *peerImageSendFailedMsg
-	// /model on a session on another host: that host's dxh version, whether its stream
-	// answers /model (peer.PeerFeatureModels), and its own model lists.
-	peerViewVersion string
-	peerHasModels   bool
-	peerModels      map[core.Harness]discover.ProviderModels
-	peerModelsAsked map[core.Harness]bool
-	peerModelWanted bool // open the picker when the host's list arrives
-	peerModelOpen   bool // the model picker is open for the host's session (mode stays modePeerView)
+	// Remote host attachment state (when m.mgr is connected to a paired peer's backend.Backend)
+	activeHost           backend.PeerRef
+	activeHostVersion    string
+	remoteHostClose      func()
+	hostSwitchSeq        int
+	hostDialSeq          int
+	hostDialCancel       context.CancelFunc
+	hostUpdateCtx        context.Context
+	hostUpdateCancel     context.CancelFunc
+	hostConnecting       string
+	hostPendingTaskID    string
+	hostReturnMode       viewMode
+	hostReturnTaskID     string
+	hostReturnCatalogKey string
+	hostReturnAllHosts   bool
+	hostSavedInput       []rune
+	hostSavedPos         int
+	hostSavedAtts        []core.Attachment
+	hostSavedComposers   map[string]composerBuf
+	hostDrafts           map[string][]rune
+	hostDraftAtts        map[string][]core.Attachment
+	peerDialer           PeerDialer
 
 	// Rename modal state
 	renameTaskID string
@@ -616,10 +607,11 @@ type Model struct {
 	scopeDir string
 
 	// Unfocused desktop/bell alerts (/notify)
-	notifyEnabled bool
-	notifyMinRun  time.Duration
-	notifyTasks   map[string]taskNotifyTrack
-	notifyHook    func(title, body string)
+	notifyEnabled     bool
+	notifyMinRun      time.Duration
+	notifyTasks       map[string]taskNotifyTrack
+	remoteNotifyTasks map[string]taskNotifyTrack
+	notifyHook        func(title, body string)
 
 	// Rendered lines of the last frame (used for direct single-click on rendered OSC 8 links).
 	lastFrameRaw    string
@@ -711,6 +703,7 @@ func NewModel(mgr backend.Backend) *Model {
 	initW, initH := initialTerminalSize()
 	m := &Model{
 		mgr:                 mgr,
+		localMgr:            mgr,
 		width:               initW,
 		height:              initH,
 		mode:                modeCatalog,
@@ -762,7 +755,7 @@ func NewModel(mgr backend.Backend) *Model {
 
 func (m *Model) Init() tea.Cmd {
 	return tea.Batch(
-		waitForManagerUpdate(m.mgr.Updates()),
+		waitForManagerUpdate(m.local().Updates()),
 		tickCmd(),
 		m.startCatalogScanCmd(),
 		m.fetchModelsCmd(),
@@ -776,14 +769,16 @@ func (m *Model) fetchModelsCmd() tea.Cmd {
 		m.modelsFetchedAt = map[core.Harness]time.Time{}
 		m.modelsFetching = map[core.Harness]bool{}
 	}
+	hostSeq := m.hostSwitchSeq
 	for _, h := range allHarnesses {
 		harness := h
 		m.modelsFetching[h] = true
 		m.modelsFetchedAt[h] = time.Now()
+		mgr := m.mgr
 		cmds = append(cmds, func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			return providerModelsMsg{models: discover.FetchModels(ctx, harness)}
+			return providerModelsMsg{hostSeq: hostSeq, models: mgr.FetchModels(ctx, harness)}
 		})
 	}
 	return tea.Batch(cmds...)
@@ -812,6 +807,7 @@ func (m *Model) startCatalogScanCmd() tea.Cmd {
 		m.catalogOlderLoaded = true
 	}
 	deep := m.catalogDeepLoaded
+	hostSeq := m.hostSwitchSeq
 	var cmds []tea.Cmd
 	for _, h := range allHarnesses {
 		m.loadingProvs[h] = true
@@ -823,7 +819,7 @@ func (m *Model) startCatalogScanCmd() tea.Cmd {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
 			list, err := mgr.DiscoverProvider(ctx, harness, opts)
-			return providerDiscoverMsg{harness: harness, sessions: list, err: err, deep: deep}
+			return providerDiscoverMsg{hostSeq: hostSeq, harness: harness, sessions: list, err: err, deep: deep}
 		})
 	}
 	return tea.Batch(cmds...)
@@ -1021,12 +1017,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.FocusMsg:
 		m.focused = true
 		m.cursorBlinkTick = 0
-		m.mgr.SetFocused(true) // the window last focused is the one that alerts
+		m.local().SetFocused(true) // the window last focused is the one that alerts
 		return m, nil
 
 	case tea.BlurMsg:
 		m.focused = false
-		m.mgr.SetFocused(false)
+		m.local().SetFocused(false)
 		m.clearHover()
 		if m.chatSel.pressed {
 			m.clearChatSelection() // its release may happen in another window
@@ -1064,16 +1060,17 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Every ~5s while on the Catalog cockpit, run a zero-subprocess disk transcript check
 		// so running subagents, completions, and waiting questions update live automatically.
-		if m.mode == modeCatalog && !m.catalogLoading && !m.catalogPollBusy && len(m.discoverRes.Sessions) > 0 {
+		if !m.onRemoteHost() && m.mode == modeCatalog && !m.catalogLoading && !m.catalogPollBusy && len(m.discoverRes.Sessions) > 0 {
 			m.catalogPollTicks++
 			if m.catalogPollTicks >= 42 {
 				m.catalogPollTicks = 0
 				m.catalogPollBusy = true
 				gen := m.catalogScanGen
+				hostSeq := m.hostSwitchSeq
 				snapshot := append([]discover.Session(nil), m.discoverRes.Sessions...)
 				return m, tea.Batch(tickCmd(), func() tea.Msg {
 					updated, changed := discover.RefreshSessionsFromDisk(snapshot)
-					return catalogDiskRefreshMsg{gen: gen, sessions: updated, changed: changed}
+					return catalogDiskRefreshMsg{hostSeq: hostSeq, gen: gen, sessions: updated, changed: changed}
 				})
 			}
 		}
@@ -1110,6 +1107,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tickCmd()
 
 	case dockDetailLoadedMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		if m.dockLogs == nil {
 			m.dockLogs = make(map[string][]string)
 		}
@@ -1125,6 +1125,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case gitStatusMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		if m.gitCache == nil {
 			m.gitCache = make(map[string]gitStatusInfo)
 		}
@@ -1139,6 +1142,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case catalogDiskRefreshMsg:
 		m.catalogPollBusy = false
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		if msg.gen == m.catalogScanGen && msg.changed && len(msg.sessions) > 0 {
 			m.discoverRes.Sessions = msg.sessions
 			return m, m.ensureSelectedPeekCmd()
@@ -1150,6 +1156,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case providerModelsMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		h := msg.models.Harness
 		if m.modelsFetching != nil {
 			m.modelsFetching[h] = false
@@ -1190,6 +1199,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case usageLoadedMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		m.usageLoading = false
 		if len(msg.usage) > 0 {
 			m.providerUsage = msg.usage
@@ -1198,6 +1210,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case repoFilesMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		if m.fileCache == nil {
 			m.fileCache = make(map[string]fileCacheEntry)
 		}
@@ -1209,6 +1224,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case diffLoadedMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		if msg.Cwd == m.diffCwd {
 			m.diffLoading = false
 			m.diffRepoRoot = msg.RepoRoot
@@ -1222,6 +1240,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case diffPreviewMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		if msg.Path == m.diffPreviewPath {
 			m.diffLoading = false
 			m.diffPreviewLines = msg.Lines
@@ -1232,6 +1253,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case skillsLoadedMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		if msg.Cwd == m.skillsCwd {
 			m.skillsLoading = false
 			m.skillsList = msg.Skills
@@ -1243,6 +1267,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case forkPreflightMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		if msg.seq == m.newForkPreflightSeq && m.mode == modeNewTask && m.newIsParallel {
 			pf := msg.preflight
 			m.newForkPreflight = &pf
@@ -1253,6 +1280,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case forkDoneMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		m.newForkSubmitting = false
 		if msg.err != nil {
 			m.setErrorToast("Fork error: " + msg.err.Error())
@@ -1277,6 +1307,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.ensureGitStatusCmd(task.Cwd)
 
 	case forkGCDoneMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.setErrorToast("Fork GC error: " + msg.err.Error())
 			return m, nil
@@ -1496,26 +1529,57 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.showPeerCard(fmt.Sprintf("tasks · @%s (%d)", msg.peerName, len(msg.tasks)), lines)
 		return m, nil
 
-	case peerImageSendFailedMsg:
-		m.handlePeerImageSendFailed(msg)
+	case remoteHostConnectedMsg:
+		return m.handleRemoteHostConnected(msg)
+
+	case remoteHostUpdateMsg:
+		return m.handleRemoteHostUpdate(msg)
+
+	case remoteUploadSendDoneMsg:
+		m.handleRemoteUploadSendDone(msg)
 		return m, nil
 
-	case peerStreamConnectedMsg:
-		return m.handlePeerStreamConnected(msg)
-
-	case peerStreamFrameMsg:
-		return m.handlePeerStreamFrame(msg)
-
-	case peerStreamActionErrMsg:
+	case agentMessageSentMsg:
 		if msg.err != nil {
-			if m.peerOlderHistReqID != "" && msg.actionID == m.peerOlderHistReqID {
-				m.peerOlderHistReqID = ""
-				m.olderHistoryLoading = false
+			isLocalMsg := msg.host.Name == "" && msg.host.ID == "" && msg.host.URL == ""
+			sameHost := (!m.onRemoteHost() && isLocalMsg) ||
+				(m.onRemoteHost() && (msg.hostSeq == m.hostSwitchSeq || samePeerHost(m.activeHost, msg.host)))
+			if msg.restoreText != "" {
+				if sameHost {
+					if msg.taskID == m.activeTaskID {
+						m.inputRunes, m.attachments, _ = mergeComposerDraft(msg.restoreText, nil, m.inputRunes, m.attachments)
+						m.inputPos = len(m.inputRunes)
+					} else if msg.taskID != "" {
+						if m.sessionComposers == nil {
+							m.sessionComposers = make(map[string]composerBuf)
+						}
+						existing := m.sessionComposers[msg.taskID]
+						runes, atts, _ := mergeComposerDraft(msg.restoreText, nil, existing.runes, existing.attachments)
+						m.sessionComposers[msg.taskID] = composerBuf{runes: runes, pos: len(runes), attachments: atts}
+					}
+				} else if isLocalMsg {
+					// Local /send failed after attaching to a remote host: preserve into saved local composer state.
+					if msg.taskID == m.hostReturnTaskID {
+						m.hostSavedInput, m.hostSavedAtts, _ = mergeComposerDraft(msg.restoreText, nil, m.hostSavedInput, m.hostSavedAtts)
+						m.hostSavedPos = len(m.hostSavedInput)
+					} else if msg.taskID != "" {
+						if m.hostSavedComposers == nil {
+							m.hostSavedComposers = make(map[string]composerBuf)
+						}
+						existing := m.hostSavedComposers[msg.taskID]
+						runes, atts, _ := mergeComposerDraft(msg.restoreText, nil, existing.runes, existing.attachments)
+						m.hostSavedComposers[msg.taskID] = composerBuf{runes: runes, pos: len(runes), attachments: atts}
+					}
+				} else if key := remoteDraftKey(msg.host, msg.taskID); key != "" {
+					runes, atts, _ := mergeComposerDraft(msg.restoreText, nil, m.hostDrafts[key], m.hostDraftAtts[key])
+					m.storeHostDraft(key, runes, atts)
+				}
 			}
-			if m.settlePeerNoteSave(msg.actionID, msg.err.Error()) || m.settlePeerQueueRemoval(msg.actionID, msg.err.Error()) {
-				return m, nil
-			}
-			m.setErrorToast(fmt.Sprintf("@%s action error: %v", m.peerViewPeer, msg.err))
+			m.setErrorToast(fmt.Sprintf("Send to %s failed: %v", msg.targetName, msg.err))
+			return m, nil
+		}
+		if msg.hostSeq == m.hostSwitchSeq {
+			m.setToast(fmt.Sprintf("→ Sent to %s [%s]", msg.targetName, msg.targetHarness))
 		}
 		return m, nil
 
@@ -1549,42 +1613,50 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case managerUpdateMsg:
 		switch msg.Kind {
 		case "usage":
-			m.providerUsage = m.mgr.ProviderUsageSnapshot()
-			m.lastUsageRefresh = time.Now()
+			if !m.onRemoteHost() {
+				m.providerUsage = m.local().ProviderUsageSnapshot()
+				m.lastUsageRefresh = time.Now()
+			}
 		case manager.UpdateRemote:
 			m.refreshRemote()
-			return m, waitForManagerUpdate(m.mgr.Updates())
+			return m, waitForManagerUpdate(m.local().Updates())
 		case manager.UpdatePeers:
 			m.refreshCachedPeers()
-			if m.mode == modeCatalog || m.mode == modePeerView {
-				return m, tea.Batch(waitForManagerUpdate(m.mgr.Updates()), m.refreshCatalogHosts(true))
+			if m.mode == modeCatalog {
+				return m, tea.Batch(waitForManagerUpdate(m.local().Updates()), m.refreshCatalogHosts(true))
 			}
 			m.catalogHostsChecked = time.Time{}
-			return m, waitForManagerUpdate(m.mgr.Updates())
+			return m, waitForManagerUpdate(m.local().Updates())
 		case backend.UpdateConnection:
 			// Cut off: the view stays as it was and shows it (View). Back: what the window keeps
 			// of its own is from before, maybe from a server that has since restarted.
-			if _, cut := m.cutOff(); !cut {
-				m.afterReconnect()
+			if !m.onRemoteHost() {
+				if _, cut := m.cutOff(); !cut {
+					m.afterReconnect()
+				}
 			}
-			return m, waitForManagerUpdate(m.mgr.Updates())
+			return m, waitForManagerUpdate(m.local().Updates())
 		case manager.UpdateDraining:
-			m.draining = m.mgr.Draining()
-			return m, waitForManagerUpdate(m.mgr.Updates())
+			if !m.onRemoteHost() {
+				m.draining = m.local().Draining()
+			}
+			return m, waitForManagerUpdate(m.local().Updates())
 		case backend.UpdateUpgrade:
 			if server, ok := m.upgradeWaiting(); ok {
 				m.setToastFor(fmt.Sprintf("The dxh server (v%s) moves to this window's v%s once its current work is done", strings.TrimPrefix(server, "v"), strings.TrimPrefix(core.Version, "v")), 6*time.Second)
 			}
-			return m, waitForManagerUpdate(m.mgr.Updates())
+			return m, waitForManagerUpdate(m.local().Updates())
 		}
 		m.checkTaskAlerts()
-		m.showSubagentGCNotice()
-		if m.activeTaskID == "" {
-			if snaps := m.mgr.SortedSnapshots(); len(snaps) > 0 {
-				m.activeTaskID = snaps[0].Task.ID
+		if !m.onRemoteHost() {
+			m.showSubagentGCNotice()
+			if m.activeTaskID == "" {
+				if snaps := m.mgr.SortedSnapshots(); len(snaps) > 0 {
+					m.activeTaskID = snaps[0].Task.ID
+				}
 			}
 		}
-		return m, waitForManagerUpdate(m.mgr.Updates())
+		return m, waitForManagerUpdate(m.local().Updates())
 
 	case nativeExitMsg:
 		m.clearHover()
@@ -1603,6 +1675,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.EnableMouseAllMotion
 
 	case historySyncMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		m.historyLoading = false
 		if msg.err != nil && msg.manual {
 			m.setErrorToast("History reload failed: " + msg.err.Error())
@@ -1616,6 +1691,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case olderHistoryLoadedMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		if m.olderHistoryTaskID == msg.taskID {
 			m.olderHistoryLoading = false
 			m.olderHistoryTaskID = ""
@@ -1654,6 +1732,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case reviewSpawnedMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		m.handleReviewSpawned(msg)
 		return m, nil
 
@@ -1674,11 +1755,17 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case peekLoadedMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		delete(m.peekPending, msg.key)
 		m.peekCache[msg.key] = msg.data
 		return m, nil
 
 	case discoverDoneMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		m.catalogLoading = false
 		for _, h := range allHarnesses {
 			m.loadingProvs[h] = false
@@ -1688,6 +1775,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.ensureSelectedPeekCmd()
 
 	case catalogFolderHistoryMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		m.catalogFolderHistory.loading = false
 		m.catalogFolderHistory.scannedAt = time.Now()
 		m.catalogFolderHistory.sessions = msg.sessions
@@ -1697,6 +1787,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case providerDiscoverMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		if m.catalogDeepLoaded != msg.deep {
 			// A scan from the other scope that was still in flight: a shallow reply arriving
 			// during search would shrink the results, and a deep reply arriving after search
@@ -1727,6 +1820,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.ensureSelectedPeekCmd()
 
 	case importDoneMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
 		m.catalogImporting = false
 		if msg.err != nil {
 			m.catalogJump = catalogSourceJump{}
@@ -1863,11 +1959,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.inSessionChat() || m.mode == modeParked || m.mode == modeDockInspect {
-			sess := m.chatSession()
 			// Clicking inside/outside the floating Notes delete confirmation popover beside the Notes box.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.noteDelConfirmID != "" {
 				if m.noteDelYesY >= 0 && msg.Y == m.noteDelYesY && msg.X >= m.noteDelYesXStart && msg.X <= m.noteDelYesXEnd {
-					return m, sess.confirmDeleteParked()
+					m.confirmNoteFloatDelete()
+					return m, nil
 				}
 				if m.noteDelNoY >= 0 && msg.Y == m.noteDelNoY && msg.X >= m.noteDelNoXStart && msg.X <= m.noteDelNoXEnd {
 					m.cancelNoteFloatDelete()
@@ -1882,20 +1978,18 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Clicking outside the floating window returns focus to the composer.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
 				if m.sidebarActive() && msg.X >= m.sidebarX && msg.X <= m.sidebarEndX && msg.Y >= m.sidebarTopY && msg.Y <= m.sidebarEndY {
-					if m.inSessionChat() && !sess.isRemote() && m.sessionsBoxCollapsed() {
+					if m.inSessionChat() && m.sessionsBoxCollapsed() {
 						m.sidebarFocused = true
 						m.sidebarSection = sidebarNotes
 						return m, nil
 					}
 					for _, hit := range m.notesFloatRows {
 						if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
-							if hit.delY >= 0 && msg.Y == hit.delY && msg.X >= hit.delXStart && msg.X <= hit.delXEnd && sess.notesEditable() {
-								for _, item := range sess.parkedItems() {
-									if item.ID == hit.parkedID {
-										m.notesFloatCursor = hit.idx
-										m.startNoteFloatDeleteConfirm(item)
-										return m, nil
-									}
+							if hit.delY >= 0 && msg.Y == hit.delY && msg.X >= hit.delXStart && msg.X <= hit.delXEnd {
+								if item, ok := m.mgr.GetParked(hit.parkedID); ok {
+									m.notesFloatCursor = hit.idx
+									m.startNoteFloatDeleteConfirm(item)
+									return m, nil
 								}
 							}
 							if m.inSessionChat() {
@@ -1912,7 +2006,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					return m, nil
 				}
-				if !sess.isRemote() && m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX && msg.X >= m.tipX && msg.X <= m.tipEndX && msg.Y >= m.tipTopY && msg.Y <= m.tipEndY {
+				if m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX && msg.X >= m.tipX && msg.X <= m.tipEndX && msg.Y >= m.tipTopY && msg.Y <= m.tipEndY {
 					if m.sidebarFocused {
 						m.sidebarFocused = false
 					}
@@ -1962,7 +2056,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				// Click directly on an option row inside the bottom question drawer.
 				if m.inSessionChat() && len(m.qOptHits) > 0 {
-					if snap, ok := sess.snapshot(); ok && snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion {
+					if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok && snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion {
 						for _, hit := range m.qOptHits {
 							if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
 								m.syncQuestionState(snap.PendingInput)
@@ -2002,7 +2096,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			// Direct single-click on the "↑ Older history available" banner loads the next chunk.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.olderHistoryBannerY >= 0 && msg.Y == m.olderHistoryBannerY {
-				if cmd := m.loadOlderHistoryCmd(sess.taskID()); cmd != nil {
+				if cmd := m.loadOlderHistoryCmd(m.activeTaskID); cmd != nil {
 					return m, cmd
 				}
 				return m, nil
@@ -2023,11 +2117,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, nil
 					}
 				}
-				if !sess.isRemote() {
-					for _, hit := range m.sideOpenHits {
-						if msg.Y == hit.y && hit.taskID != "" {
-							return m, m.jumpToTask(hit.taskID)
-						}
+				for _, hit := range m.sideOpenHits {
+					if msg.Y == hit.y && hit.taskID != "" {
+						return m, m.jumpToTask(hit.taskID)
 					}
 				}
 			}
@@ -2035,28 +2127,24 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
 					if strings.HasPrefix(linkURL, core.ArtifactPrefix) {
-						return m, m.openArtifact(sess.taskID(), linkURL)
+						return m, m.openArtifact(m.activeTaskID, linkURL)
 					}
-					if sess.isRemote() && !strings.HasPrefix(linkURL, "http://") && !strings.HasPrefix(linkURL, "https://") {
-						m.setToast("Local file links on " + sess.hostLabel() + " can't be opened on this computer")
+					if m.onRemoteHost() && !strings.HasPrefix(linkURL, "http://") && !strings.HasPrefix(linkURL, "https://") {
+						m.setToast("Local file links on @" + m.activeHost.Name + " can't be opened on this computer")
 						return m, nil
 					}
-					cwd := m.activeTaskCwd()
-					if snap, ok := sess.snapshot(); ok && snap.Task.Cwd != "" {
-						cwd = snap.Task.Cwd
-					}
-					return m, m.openClickedLinkCmd(linkURL, cwd)
+					return m, m.openClickedLinkCmd(linkURL, m.activeTaskCwd())
 				}
 			}
 			switch msg.Button {
 			case tea.MouseButtonWheelUp:
 				if m.mode == modeDockInspect && msg.Y > m.chatComposerTopY {
 					m.dockScroll += 3
-				} else if !sess.isRemote() && m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading && m.peerCardTopY >= 0 && msg.Y >= m.peerCardTopY && msg.Y <= m.peerCardEndY {
+				} else if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading && m.peerCardTopY >= 0 && msg.Y >= m.peerCardTopY && msg.Y <= m.peerCardEndY {
 					m.peerCard.Scroll = max(0, m.peerCard.Scroll-3)
-				} else if !sess.isRemote() && m.activeShell() != nil && m.activeShell().Visible && !m.activeShell().Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
+				} else if m.activeShell() != nil && m.activeShell().Visible && !m.activeShell().Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
 					m.activeShell().Scroll = max(0, m.activeShell().Scroll-3)
-				} else if !sess.isRemote() && m.activeBtw() != nil && m.activeBtw().Visible && !m.activeBtw().Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
+				} else if m.activeBtw() != nil && m.activeBtw().Visible && !m.activeBtw().Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
 					m.activeBtw().Scroll = max(0, m.activeBtw().Scroll-3)
 				} else {
 					return m, m.scrollChatTimeline(3)
@@ -2064,11 +2152,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tea.MouseButtonWheelDown:
 				if m.mode == modeDockInspect && msg.Y > m.chatComposerTopY {
 					m.dockScroll = max(0, m.dockScroll-3)
-				} else if !sess.isRemote() && m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading && m.peerCardTopY >= 0 && msg.Y >= m.peerCardTopY && msg.Y <= m.peerCardEndY {
+				} else if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading && m.peerCardTopY >= 0 && msg.Y >= m.peerCardTopY && msg.Y <= m.peerCardEndY {
 					m.peerCard.Scroll += 3
-				} else if !sess.isRemote() && m.activeShell() != nil && m.activeShell().Visible && !m.activeShell().Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
+				} else if m.activeShell() != nil && m.activeShell().Visible && !m.activeShell().Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
 					m.activeShell().Scroll += 3
-				} else if !sess.isRemote() && m.activeBtw() != nil && m.activeBtw().Visible && !m.activeBtw().Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
+				} else if m.activeBtw() != nil && m.activeBtw().Visible && !m.activeBtw().Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
 					m.activeBtw().Scroll += 3
 				} else {
 					return m, m.scrollChatTimeline(-3)
@@ -2093,7 +2181,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateCatalogAssistant(msg)
 		case modeConnectionPicker:
 			return m.updateConnectionPicker(msg)
-		case modeChat, modePeerView:
+		case modeChat:
 			return m.updateChat(msg)
 		case modeHelp:
 			return m.updateHelp(msg)
@@ -2385,6 +2473,9 @@ func (m *Model) catalogEntries() []catalogEntry {
 			NativeID:         s.NativeID,
 			NativeTitle:      nativeTitle,
 		}
+		if s.ProjectRoot != "" && s.ProjectRoot != filepath.Clean(s.Task.Cwd) {
+			e.Project = s.ProjectRoot
+		}
 		if p, ok := subagentParent[s.Task.ID]; ok {
 			e.ParentTaskID, e.ParentName, e.ParentRootCwd = s.Task.ParentTaskID, p.name, p.rootCwd
 		}
@@ -2465,6 +2556,9 @@ func discoveredCatalogEntry(ds *discover.Session) catalogEntry {
 }
 
 func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
+	if m.onRemoteHost() {
+		return m.buildCatalogFrom(m.catalogEntries())
+	}
 	return m.buildCatalogFrom(append(m.catalogEntries(), m.remoteCatalogEntries()...))
 }
 
@@ -2480,7 +2574,7 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 		if e.RemoteTaskID != "" {
 			hostID = catalogPeerKey(e.Host)
 		}
-		if (m.catalogHostFilter != "" && m.catalogHostFilter != hostID) ||
+		if (!m.onRemoteHost() && m.catalogHostFilter != "" && m.catalogHostFilter != hostID) ||
 			(m.catalogFilterH != "" && e.Harness != m.catalogFilterH) {
 			continue
 		}
@@ -3290,6 +3384,9 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.requestQuit("Ctrl+C")
 
 	case "esc":
+		if m.cancelPendingHostSwitch(true) {
+			return m, nil
+		}
 		if len(m.catalogQuery) > 0 {
 			// A search is still filtering the list: Esc clears it first.
 			m.catalogQuery = nil
@@ -3422,6 +3519,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.ensureSelectedPeekCmd()
 
 	case "ctrl+o":
+		if m.onRemoteHost() {
+			m.setToast("Native CLI works on this computer's sessions, not on @" + m.activeHost.Name)
+			return m, nil
+		}
 		if len(flat) > 0 && !flat[m.catalogCursor].isToggleRow() {
 			sel := flat[m.catalogCursor]
 			seenAt := time.Now()
@@ -3498,7 +3599,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "enter", "right":
 		if len(flat) == 0 {
-			if m.catalogHostFilter != "" && m.catalogHostFilter != localCatalogHost {
+			if m.browsingPeerHost() {
 				m.setToast("No sessions available on " + m.catalogHostLabel())
 				return m, nil
 			}
@@ -3532,7 +3633,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "n":
 		cwd := m.catalogFolder
-		if isPeerCatalogFolder(cwd) || m.catalogHostFilter != "" && m.catalogHostFilter != localCatalogHost {
+		if isPeerCatalogFolder(cwd) || m.browsingPeerHost() {
 			m.setToast("Choose This host to start a local session")
 			return m, nil
 		}
@@ -3582,6 +3683,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "y":
+		if m.onRemoteHost() {
+			m.setToast("Provider permission defaults can only be changed on @" + m.activeHost.Name + " directly")
+			return m, nil
+		}
 		var targetH core.Harness
 		if len(flat) > 0 && m.catalogCursor < len(flat) {
 			targetH = flat[m.catalogCursor].Harness
@@ -3592,7 +3697,9 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "p":
 		if len(flat) > 0 && flat[m.catalogCursor].TaskID != "" {
 			sel := flat[m.catalogCursor]
-			if next, err := m.mgr.TogglePermissionMode(sel.TaskID); err == nil {
+			if next, err := m.mgr.TogglePermissionMode(sel.TaskID); err != nil {
+				m.setErrorToast(err.Error())
+			} else {
 				m.setToast(fmt.Sprintf("%s permissions: %s", sel.Title, next))
 			}
 		} else if len(flat) > 0 {
@@ -3650,6 +3757,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setToast("Press Enter to delegate this parked discussion to an agent")
 			return m, nil
 		}
+		if m.onRemoteHost() {
+			m.setToast("Native CLI works on this computer's sessions, not on @" + m.activeHost.Name)
+			return m, nil
+		}
 		if sel.TaskID != "" {
 			m.activeTaskID = sel.TaskID
 			return m, m.launchNativeCLI(sel.TaskID)
@@ -3684,19 +3795,16 @@ func (m *Model) syncHistoryCmd(taskID string, force, manual bool) tea.Cmd {
 		}
 	}
 	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		n, err := mgr.SyncHistory(ctx, taskID, force)
-		return historySyncMsg{taskID: taskID, count: n, manual: manual, err: err}
+		return historySyncMsg{hostSeq: hostSeq, taskID: taskID, count: n, manual: manual, err: err}
 	}
 }
 
 func (m *Model) loadOlderHistoryCmd(taskID string) tea.Cmd {
-	return m.chatSession().loadOlderHistory(taskID)
-}
-
-func (m *Model) loadLocalOlderHistoryCmd(taskID string) tea.Cmd {
 	if taskID == "" || m.mgr == nil {
 		return nil
 	}
@@ -3709,19 +3817,16 @@ func (m *Model) loadLocalOlderHistoryCmd(taskID string) tea.Cmd {
 	m.olderHistoryLoading = true
 	m.olderHistoryTaskID = taskID
 	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 		added, hasMore, err := mgr.LoadOlderHistory(ctx, taskID)
-		return olderHistoryLoadedMsg{taskID: taskID, added: added, hasMore: hasMore, err: err}
+		return olderHistoryLoadedMsg{hostSeq: hostSeq, taskID: taskID, added: added, hasMore: hasMore, err: err}
 	}
 }
 
 func (m *Model) maybeTrimTimelineWindow() {
-	m.chatSession().trimTimelineWindow()
-}
-
-func (m *Model) trimLocalTimelineWindow() {
 	if m.activeTaskID == "" || m.mgr == nil || m.scrollFromBottom > 0 {
 		return
 	}
@@ -3729,9 +3834,8 @@ func (m *Model) trimLocalTimelineWindow() {
 }
 
 func (m *Model) maybeLoadOlderOnScrollUp() tea.Cmd {
-	sess := m.chatSession()
-	taskID := sess.taskID()
-	if taskID == "" {
+	taskID := m.activeTaskID
+	if taskID == "" || m.mgr == nil {
 		return nil
 	}
 	if m.olderHistoryLoading && m.olderHistoryTaskID == taskID {
@@ -3747,10 +3851,10 @@ func (m *Model) maybeLoadOlderOnScrollUp() tea.Cmd {
 	if m.scrollFromBottom < max(0, maxScroll-2) {
 		return nil
 	}
-	if !sess.hasOlderHistory(taskID) {
+	if !m.mgr.HasOlderHistory(taskID) {
 		return nil
 	}
-	return sess.loadOlderHistory(taskID)
+	return m.loadOlderHistoryCmd(taskID)
 }
 
 func (m *Model) openCatalogSession(e catalogEntry) tea.Cmd {
@@ -3759,7 +3863,7 @@ func (m *Model) openCatalogSession(e catalogEntry) tea.Cmd {
 			m.setErrorToast(e.Host.Name + " is offline")
 			return nil
 		}
-		return m.enterCatalogPeerView(e)
+		return m.attachRemoteHost(e.Host, e.RemoteTaskID, e.SessionKey, m.catalogHostFilter == "", false)
 	}
 	seenAt := time.Now()
 	if e.UpdatedAt.After(seenAt) {
@@ -3781,11 +3885,12 @@ func (m *Model) importEntryCmd(e catalogEntry, openRename bool) tea.Cmd {
 	m.catalogImporting = true
 	ds := *e.Discovered
 	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		t, err := mgr.ImportSession(ctx, ds, "")
-		return importDoneMsg{task: t, openRename: openRename, err: err}
+		return importDoneMsg{hostSeq: hostSeq, task: t, openRename: openRename, err: err}
 	}
 }
 
@@ -3805,34 +3910,42 @@ func (m *Model) chatCardVisible() bool {
 	return false
 }
 
-func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	// The /model picker for a remote session keeps modePeerView underneath.
-	if m.peerModelOpen {
-		return m.updateSelectModel(msg)
+func (m *Model) chatSlashCommands() []slashCommand {
+	if !m.onRemoteHost() {
+		return slashCommands
 	}
+	return append([]slashCommand{
+		{Name: "local", Desc: "Return to this computer's dxh"},
+		{Name: "pull", Desc: "Pull commits/WIP from this remote session into a local branch"},
+	}, slashCommands...)
+}
 
-	sess := m.chatSession()
-	key := msg.String()
-	snap, hasSnap := sess.snapshotMeta()
-	if !hasSnap {
-		if !sess.isRemote() {
-			return m, m.openCatalog()
-		}
-		// Remote host still connecting or has no active sessions yet.
-		switch key {
-		case "ctrl+c":
-			return sess.onCtrlCIdle()
-		case "esc":
-			return sess.onEsc()
-		case "left":
-			return m, m.returnToCatalog()
-		}
+func (m *Model) onChatCtrlCIdle() (tea.Model, tea.Cmd) {
+	if m.cancelPendingHostSwitch(true) {
 		return m, nil
+	}
+	if m.onRemoteHost() && m.hostReturnMode == modeChat && m.hostReturnCatalogKey == "" {
+		return m, m.detachRemoteHost("⑂ Returned to local view", false)
+	}
+	if len(m.inputRunes) > 0 {
+		// Like a shell: Ctrl+C on a typed line clears it instead of quitting.
+		m.inputRunes, m.inputPos = nil, 0
+		m.setToast("Cleared input · Ctrl+C again (twice) to quit")
+		return m, nil
+	}
+	return m.requestQuit("Ctrl+C")
+}
+
+func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	snap, hasSnap := m.mgr.SnapshotMeta(m.activeTaskID)
+	if !hasSnap {
+		return m, m.returnToCatalog()
 	}
 
 	// If keyboard focus is currently in the unified top-right floating window, handle its navigation.
 	if m.sidebarFocused {
-		if !m.sidebarActive() && !(sess.isRemote() && sess.notesAvailable() && m.showSidebar) {
+		if !m.sidebarActive() {
 			m.sidebarFocused = false
 		} else {
 			return m.updateSidebarFocus(msg)
@@ -3845,57 +3958,63 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	if key == "ctrl+c" {
 		if snap.Task.State == core.StateRunning {
-			return m, sess.cancelTurn()
+			_ = m.mgr.CancelTurn(m.activeTaskID)
+			m.setToast("Cancelling turn…")
+			return m, nil
 		}
-		return sess.onCtrlCIdle()
+		return m.onChatCtrlCIdle()
 	}
 
 	if key == "alt+a" || key == "ctrl+]" || (key == "å" && len(m.inputRunes) == 0) {
-		if ok, cmd := sess.jumpToNeedsInput(); ok {
-			return m, cmd
+		if !m.jumpToNeedsInput() {
+			m.setToast("No sessions waiting for input")
 		}
-		m.setToast("No sessions waiting for input")
 		return m, nil
 	}
 
 	if key == "ctrl+y" {
-		return m, sess.togglePermissionMode(snap)
+		if next, err := m.mgr.TogglePermissionMode(m.activeTaskID); err != nil {
+			m.setErrorToast(err.Error())
+		} else if next == core.PermAuto {
+			m.setToast("Permissions: auto-approve enabled")
+		} else {
+			m.setToast("Permissions: ask before tools")
+		}
+		return m, nil
 	}
 
 	if key == "alt+up" || key == "alt+k" {
-		return m, sess.cycleSession(-1)
+		m.cycleActiveSession(-1)
+		return m, nil
 	}
 	if key == "alt+down" || key == "alt+j" {
-		return m, sess.cycleSession(1)
+		m.cycleActiveSession(1)
+		return m, nil
 	}
 	if strings.HasPrefix(key, "alt+") && len(key) == 5 && key[4] >= '1' && key[4] <= '9' {
 		idx := int(key[4] - '1')
-		return m, sess.selectSessionIndex(idx)
+		ordered := m.orderedSidebarSnapshots()
+		if idx >= 0 && idx < len(ordered) {
+			m.setActiveTask(ordered[idx].snap.Task.ID)
+			return m, m.syncHistoryCmd(m.activeTaskID, false, false)
+		}
+		return m, nil
 	}
 
 	if key == "ctrl+o" {
-		if sess.isRemote() {
-			m.setToast("Ctrl+O (native CLI) works on this computer's sessions, not on " + sess.hostLabel())
+		if m.onRemoteHost() {
+			m.setToast("Ctrl+O (native CLI) works on this computer's sessions, not on @" + m.activeHost.Name)
 			return m, nil
 		}
 		return m, m.launchNativeCLI(m.activeTaskID)
 	}
 
 	if key == "ctrl+r" {
-		return m, sess.syncHistory(true, true)
+		m.setToast("Reloading native history…")
+		return m, m.syncHistoryCmd(m.activeTaskID, true, true)
 	}
 
 	if key == "alt+p" || (key == "π" && len(m.inputRunes) == 0) {
-		if sess.isRemote() {
-			if sess.notesAvailable() {
-				m.showSidebar = true
-				m.sidebarFocused = true
-				m.sidebarSection = sidebarNotes
-			} else {
-				m.setErrorToast(m.peerOlderHostNote("show or save notes"))
-			}
-			return m, nil
-		}
 		m.openParkedDrawer(snap.Task.Cwd)
 		return m, nil
 	}
@@ -3938,22 +4057,31 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			switch key {
 			case "y":
-				return m, sess.respondInput(core.InputDecision{RequestID: reqID, Action: "allow_once"})
+				if err := m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: reqID, Action: "allow_once"}); err != nil {
+					m.setErrorToast(err.Error())
+				}
+				return m, nil
 			case "a":
 				if m.permAlwaysArmedID == reqID && time.Since(m.permAlwaysArmedAt) <= permAlwaysWindow {
 					m.permAlwaysArmedID = ""
-					return m, sess.respondInput(core.InputDecision{RequestID: reqID, Action: "allow_always"})
+					if err := m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: reqID, Action: "allow_always"}); err != nil {
+						m.setErrorToast(err.Error())
+					}
+					return m, nil
 				}
 				m.permAlwaysArmedID = reqID
 				m.permAlwaysArmedAt = time.Now()
-				if sess.isRemote() {
-					m.setToastFor("Press a again to always allow on "+sess.hostLabel(), permAlwaysWindow)
+				if m.onRemoteHost() {
+					m.setToastFor("Press a again to always allow on @"+m.activeHost.Name, permAlwaysWindow)
 				} else {
 					m.setToastFor("Press a again to always allow this for the session", permAlwaysWindow)
 				}
 				return m, nil
 			case "n":
-				return m, sess.respondInput(core.InputDecision{RequestID: reqID, Action: "deny"})
+				if err := m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: reqID, Action: "deny"}); err != nil {
+					m.setErrorToast(err.Error())
+				}
+				return m, nil
 			}
 		} else if snap.PendingInput.Kind == core.InputKindQuestion {
 			m.syncQuestionState(snap.PendingInput)
@@ -4015,15 +4143,16 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Slash-command dropdown interception when typing "/...", then the argument dropdown after "/<cmd> ".
-	if handled, mm, cmd := m.slashMenuKey(key, sess.slashMenu(snap)); handled {
-		if ask := sess.maybeAskModels(); ask != nil {
-			return mm, tea.Batch(cmd, ask)
-		}
+	if handled, mm, cmd := m.slashMenuKey(key, slashMenu{
+		cmds: m.chatSlashCommands(),
+		args: m.slashArgDropdown,
+		run:  func(name, args string) (tea.Model, tea.Cmd) { return m.executeSlashCommand(snap, name, args) },
+	}); handled {
 		return mm, cmd
 	}
 
 	// @file / @session fuzzy dropdown interception when cursor sits inside an @token.
-	if mActive, mStart, _, mMatches, _, _ := sess.mentionDropdown(snap); mActive && m.mentionMenuKey(key, mStart, mMatches) {
+	if mActive, mStart, _, mMatches, _ := m.mentionDropdownState(snap); mActive && m.mentionMenuKey(key, mStart, mMatches) {
 		return m, nil
 	}
 
@@ -4037,9 +4166,29 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	if key == "esc" {
-		return sess.onEsc()
+		if m.cancelPendingHostSwitch(true) {
+			return m, nil
+		}
+		if m.peerCard != nil && m.peerCard.Visible {
+			m.peerCard.Visible = false
+			m.peerCardSeq++
+			return m, nil
+		}
+		if st := m.activeShell(); st != nil && st.Visible {
+			if st.Running && st.cancel != nil {
+				st.cancel()
+				m.setToast("Cancelled shell command")
+			}
+			st.Visible = false
+			return m, nil
+		}
+		if st := m.activeBtw(); st != nil && st.Visible {
+			st.Visible = false
+			return m, nil
+		}
+		return m, m.returnToCatalog()
 	}
-	if !sess.isRemote() && key == "ctrl+up" {
+	if key == "ctrl+up" {
 		if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading {
 			m.peerCard.Scroll = max(0, m.peerCard.Scroll-3)
 			return m, nil
@@ -4053,7 +4202,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
-	if !sess.isRemote() && key == "ctrl+down" {
+	if key == "ctrl+down" {
 		if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading {
 			m.peerCard.Scroll += 3
 			return m, nil
@@ -4072,26 +4221,35 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key {
 	case "up":
 		if m.histIdx >= 0 || !strings.ContainsRune(string(m.inputRunes), '\n') {
-			m.navigatePromptHistory(sess.promptHistorySnapshot(snap), -1)
+			m.navigatePromptHistory(snap, -1)
 			return m, nil
 		}
 		return m, nil
 
 	case "down":
 		if m.histIdx >= 0 {
-			m.navigatePromptHistory(sess.promptHistorySnapshot(snap), 1)
+			m.navigatePromptHistory(snap, 1)
 			return m, nil
 		}
-		if !sess.isRemote() && len(m.inputRunes) == 0 && len(m.dockInspectItems(snap)) > 0 {
+		if len(m.inputRunes) == 0 && len(m.dockInspectItems(snap)) > 0 {
 			return m, m.openDockInspect(snap, 0)
 		}
 		return m, nil
 
 	case "enter":
+		if m.hostConnecting != "" {
+			m.setToast(fmt.Sprintf("Still connecting to @%s… (Esc to cancel)", m.hostConnecting))
+			return m, nil
+		}
 		m.resetPromptHistory()
 		txt := strings.TrimSpace(string(m.inputRunes))
 		if txt == "" && len(m.attachments) == 0 && len(snap.QueuedPrompts) > 0 {
-			return m, sess.sendQueuedNow(snap)
+			if err := m.mgr.SendQueuedNow(m.activeTaskID); err != nil {
+				m.setErrorToast("Error: " + err.Error())
+			} else {
+				m.setToast(queuedSendToast(snap))
+			}
+			return m, nil
 		}
 		if txt != "" || len(m.attachments) > 0 {
 			// Check built-in /command [args...] — strictly at the beginning of input (mid-sentence / does not count).
@@ -4103,18 +4261,18 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if len(parts) > 1 {
 					cmdArgs = strings.TrimSpace(parts[1])
 				}
-				if isBuiltinSlashCommand(cmdName) || (sess.isRemote() && isRemoteOnlySlashCommand(cmdName)) {
+				if isBuiltinSlashCommand(cmdName) {
 					m.inputRunes = nil
 					m.inputPos = 0
 					m.slashCursor = 0
 					m.slashHidden = false
-					return m.executeChatSlashCommand(sess, snap, cmdName, cmdArgs)
+					return m.executeSlashCommand(snap, cmdName, cmdArgs)
 				}
 			}
 			// Direct shell escape `!<cmd>` — runs locally in the session's folder without sending to the agent.
 			if len(m.attachments) == 0 && len(m.inputRunes) > 0 && m.inputRunes[0] == '!' {
-				if sess.isRemote() {
-					m.setToast("!<cmd> runs on this computer, not on " + sess.hostLabel() + " — use /local or ← first")
+				if m.onRemoteHost() {
+					m.setToast("!<cmd> runs on this computer, not on @" + m.activeHost.Name + " — use /local or ← first")
 					return m, nil
 				}
 				rawShell := string(m.inputRunes[1:])
@@ -4124,11 +4282,9 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.slashHidden = false
 				return m, m.startShellCmd(snap, rawShell)
 			}
-			if !sess.isRemote() {
-				if _, cut := m.cutOff(); cut {
-					m.setErrorToast("Not connected to the dxh server: reconnecting. Your message is kept.")
-					return m, nil
-				}
+			if _, cut := m.cutOff(); cut {
+				m.setErrorToast("Not connected to the dxh server: reconnecting. Your message is kept.")
+				return m, nil
 			}
 			if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion {
 				if len(m.attachments) > 0 {
@@ -4144,11 +4300,18 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 			atts := append([]core.Attachment(nil), m.attachments...)
-			return sess.sendPrompt(snap, txt, atts)
+			if m.onRemoteHost() && len(atts) > 0 {
+				return m, m.sendRemoteAttachmentsCmd(remoteSendPrompt, m.activeTaskID, txt, atts, "")
+			}
+			return m.sendPromptText(snap, txt, atts)
 		}
 		return m, nil
 
 	case "alt+s", "ß":
+		if m.hostConnecting != "" {
+			m.setToast(fmt.Sprintf("Still connecting to @%s… (Esc to cancel)", m.hostConnecting))
+			return m, nil
+		}
 		if key == "ß" && (len(m.inputRunes) > 0 || (snap.Task.State != core.StateRunning && len(snap.QueuedPrompts) == 0)) {
 			m.resetPromptHistory()
 			m.insertInputRune('ß')
@@ -4161,14 +4324,38 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			atts := append([]core.Attachment(nil), m.attachments...)
-			return m, sess.sendPromptNow(snap, txt, atts)
+			if m.onRemoteHost() && len(atts) > 0 {
+				return m, m.sendRemoteAttachmentsCmd(remoteSendPromptNow, m.activeTaskID, txt, atts, "")
+			}
+			if err := m.mgr.SendPromptNowWithAttachments(m.activeTaskID, txt, atts); err != nil {
+				m.setErrorToast("Error: " + err.Error())
+				return m, nil
+			}
+			m.inputRunes = nil
+			m.inputPos = 0
+			m.attachments = nil
+			m.slashCursor = 0
+			m.slashHidden = false
+			m.scrollFromBottom = 0
+			if snap.Live && snap.Task.State == core.StateRunning && (snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessClaude) {
+				m.setToast("Steering the current turn…")
+			}
+			return m, nil
 		}
 		if len(snap.QueuedPrompts) > 0 {
-			return m, sess.sendQueuedNow(snap)
+			if err := m.mgr.SendQueuedNow(m.activeTaskID); err != nil {
+				m.setErrorToast("Error: " + err.Error())
+			} else {
+				m.setToast(queuedSendToast(snap))
+			}
 		}
 		return m, nil
 
 	case "ctrl+g":
+		if m.hostConnecting != "" {
+			m.setToast(fmt.Sprintf("Still connecting to @%s… (Esc to cancel)", m.hostConnecting))
+			return m, nil
+		}
 		m.resetPromptHistory()
 		txt := strings.TrimSpace(string(m.inputRunes))
 		if txt != "" || len(m.attachments) > 0 {
@@ -4182,10 +4369,24 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.setToast("Usage: type a prompt and press Ctrl+G (or /sub <prompt>)")
 				return m, nil
 			}
-			return m, sess.spawnSideSubagent(snap, harness, prompt, atts)
+			if m.onRemoteHost() && len(atts) > 0 {
+				return m, m.sendRemoteAttachmentsCmd(remoteSendSideSubagent, m.activeTaskID, prompt, atts, harness)
+			}
+			return m, m.spawnLocalSideSubagent(snap, harness, prompt, atts)
 		}
 		if len(snap.QueuedPrompts) > 0 {
-			return m, sess.moveQueuedToSubagent(snap)
+			id := lastQueuedID(snap)
+			if id == "" {
+				m.setErrorToast("Moving a queued prompt requires an updated dxh server")
+				return m, nil
+			}
+			child, err := m.mgr.MoveQueuedPromptToSubagent(backend.QueueSelection{TaskID: m.activeTaskID, PromptID: id})
+			if err != nil {
+				m.setErrorToast("Sub-agent error: " + err.Error())
+				return m, nil
+			}
+			m.setToastFor(fmt.Sprintf("⑂ Moved queued prompt to side sub-agent %q (%s)", truncateDisplay(child.Name, 32), child.Harness), 5*time.Second)
+			return m, nil
 		}
 		m.setToast("Type a prompt and press Ctrl+G (or /sub <prompt>) to run it in a side sub-agent")
 		return m, nil
@@ -4195,7 +4396,15 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.attachments = nil
 			m.setToast("Cleared attached images")
 		} else if len(snap.QueuedPrompts) > 0 {
-			return m, sess.removeQueued(snap, false)
+			if qTxt, qAtts, ok := m.takeLastQueued(snap, false); ok {
+				preview := formatQueuedCancelPreview(qTxt, qAtts)
+				remaining := max(0, len(snap.QueuedPrompts)-1)
+				if remaining > 0 {
+					m.setToast(fmt.Sprintf("Cancelled queued #%d (%s) · %d left", len(snap.QueuedPrompts), preview, remaining))
+				} else {
+					m.setToast(fmt.Sprintf("Cancelled queued (%s)", preview))
+				}
+			}
 		}
 		return m, nil
 
@@ -4212,14 +4421,19 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else if len(m.inputRunes) == 0 && len(m.attachments) > 0 {
 			m.attachments = m.attachments[:len(m.attachments)-1]
 		} else if len(m.inputRunes) == 0 && len(snap.QueuedPrompts) > 0 {
-			return m, sess.removeQueued(snap, true)
+			if qTxt, qAtts, ok := m.takeLastQueued(snap, true); ok {
+				m.inputRunes = []rune(qTxt)
+				m.inputPos = len(m.inputRunes)
+				m.attachments = qAtts
+				m.setToast("Pulled queued message back into composer")
+			}
 		}
 		return m, nil
 
 	case "home", "ctrl+a":
 		if len(m.inputRunes) == 0 {
-			if ok, cmd := sess.jumpToNeedsInput(); ok {
-				return m, cmd
+			if m.jumpToNeedsInput() {
+				return m, nil
 			}
 		}
 		m.inputPos = 0
@@ -4235,8 +4449,87 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) sendPromptText(snap manager.TaskSnapshot, txt string, atts []core.Attachment) (tea.Model, tea.Cmd) {
+	m.inputRunes = nil
+	m.inputPos = 0
+	m.attachments = nil
+	m.slashCursor = 0
+	m.slashHidden = false
+	m.scrollFromBottom = 0
+	// Support direct cross-session relay via "@session-name message"
+	if len(atts) == 0 && strings.HasPrefix(txt, "@") {
+		parts := strings.SplitN(txt[1:], " ", 2)
+		if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+			if target, ok := m.mgr.FindTaskByNameOrID(parts[0]); ok && target.ID != m.activeTaskID {
+				fromName := snap.Task.Name
+				msgBody := strings.TrimSpace(parts[1])
+				m.setToast(fmt.Sprintf("→ Sending to %s [%s]…", target.Name, target.ActiveHarness))
+				m.triggerPixelSendEvent()
+				return m, m.sendAgentMessageCmd(fromName, target, msgBody, txt)
+			}
+		}
+	}
+	force := m.confirmForceID == m.activeTaskID && m.confirmForceTxt == txt && len(m.confirmForceAtts) == len(atts)
+	m.confirmForceID = ""
+	m.confirmForceTxt = ""
+	m.confirmForceAtts = nil
+
+	var sendErr error
+	if force {
+		sendErr = m.mgr.SendPromptForceWithAttachments(m.activeTaskID, txt, atts)
+	} else {
+		sendErr = m.mgr.SendPromptWithAttachments(m.activeTaskID, txt, atts)
+	}
+	if errors.Is(sendErr, manager.ErrExternalSessionActive) {
+		m.inputRunes = []rune(txt)
+		m.inputPos = len(m.inputRunes)
+		m.attachments = atts
+		m.confirmForceID = m.activeTaskID
+		m.confirmForceTxt = txt
+		m.confirmForceAtts = atts
+		m.setToast(fmt.Sprintf("⚠ Active in another %s process — press Enter again to force send", snap.Task.ActiveHarness))
+		return m, nil
+	}
+	if backend.IsConnectionError(sendErr) || errors.Is(sendErr, backend.ErrUnknownOutcome) {
+		m.inputRunes = []rune(txt)
+		m.inputPos = len(m.inputRunes)
+		m.attachments = atts
+		if errors.Is(sendErr, backend.ErrReconnecting) {
+			m.setErrorToast("Not connected to the dxh server: reconnecting. Your message is kept.")
+		} else {
+			m.setErrorToast("Lost the dxh server while sending: the message may have been sent. It's kept here; check before sending again.")
+		}
+		return m, nil
+	}
+	if errors.Is(sendErr, backend.ErrOverloaded) {
+		m.inputRunes = []rune(txt)
+		m.inputPos = len(m.inputRunes)
+		m.attachments = atts
+		m.setErrorToast(sendErr.Error())
+		return m, nil
+	}
+	if errors.Is(sendErr, manager.ErrDraining) {
+		m.inputRunes = []rune(txt)
+		m.inputPos = len(m.inputRunes)
+		m.attachments = atts
+		m.draining = m.mgr.Draining()
+		m.setErrorToast(drainRefusal(m.draining))
+		return m, nil
+	}
+	if sendErr != nil {
+		// Restore the composer on every refusal/error so the user's message is never lost.
+		m.inputRunes = []rune(txt)
+		m.inputPos = len(m.inputRunes)
+		m.attachments = atts
+		m.setErrorToast("Error: " + sendErr.Error())
+	} else {
+		m.triggerPixelSendEvent()
+	}
+	return m, nil
+}
+
 func (m *Model) spawnLocalSideSubagent(_ manager.TaskSnapshot, harness core.Harness, prompt string, atts []core.Attachment) tea.Cmd {
-	if !discover.HarnessInstalled(harness) {
+	if !m.harnessInstalled(harness) {
 		m.setErrorToast(harnessNotInstalledHint(harness, "pick another harness"))
 		return nil
 	}
@@ -4296,15 +4589,15 @@ func (m *Model) confirmNoteFloatDelete() {
 // updateSidebarFocus handles keyboard navigation when focus is on the top-right floating Notes window.
 func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.sidebarSection = sidebarNotes
-	sess := m.chatSession()
 
 	key := msg.String()
 	if m.noteDelConfirmID != "" {
 		switch strings.ToLower(key) {
 		case "ctrl+c":
-			return sess.onCtrlCIdle()
+			return m.onChatCtrlCIdle()
 		case "y", "enter":
-			return m, sess.confirmDeleteParked()
+			m.confirmNoteFloatDelete()
+			return m, nil
 		case "n", "esc", "left", "h":
 			m.cancelNoteFloatDelete()
 		}
@@ -4313,7 +4606,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "ctrl+c":
-		return sess.onCtrlCIdle()
+		return m.onChatCtrlCIdle()
 
 	case "left", "h", "esc", "tab", "shift+tab":
 		m.sidebarFocused = false
@@ -4321,9 +4614,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "ctrl+\\", "q":
 		m.sidebarFocused = false
-		if !sess.isRemote() || key == "ctrl+\\" {
-			m.showSidebar = false
-		}
+		m.showSidebar = false
 		return m, nil
 	}
 
@@ -4331,7 +4622,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func isBuiltinSlashCommand(name string) bool {
-	if name == "catalog" || name == "parked" || name == "notes" || name == "draft" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" || name == "parallel" || name == "side" || name == "permissions" || name == "perms" {
+	if name == "catalog" || name == "parked" || name == "notes" || name == "draft" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" || name == "parallel" || name == "side" || name == "permissions" || name == "perms" || name == "local" || name == "back" || name == "pull" {
 		return true
 	}
 	for _, c := range slashCommands {
@@ -4343,47 +4634,69 @@ func isBuiltinSlashCommand(name string) bool {
 }
 
 func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string) (tea.Model, tea.Cmd) {
-	return m.executeChatSlashCommand(m.chatSession(), snap, name, args)
-}
-
-func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnapshot, name, args string) (tea.Model, tea.Cmd) {
 	if run := windowCommands[name]; run != nil {
 		run(m, args)
 		return m, nil
 	}
-	// Remote-only navigation & pull commands.
-	if sess.isRemote() {
-		switch name {
-		case "local", "back":
-			m.exitPeerView("⑂ Returned to local view")
-			return m, nil
-		case "pull":
-			if m.peerViewTaskID == "" {
-				return m, nil
-			}
-			localCwd := m.activeTaskCwd()
-			if localCwd == "" && m.peerViewReturnTaskID != "" {
-				if lsnap, ok := m.mgr.Snapshot(m.peerViewReturnTaskID); ok {
-					localCwd = lsnap.Task.Cwd
-				}
-			}
-			m.setToast(fmt.Sprintf("⑂ Pulling %s from @%s…", m.peerViewTaskID, m.peerViewPeer))
-			return m, m.remotePullCmd(m.peerViewPeer, m.peerViewTaskID, localCwd)
-		case "peer":
-			m.setToast("⑂ /peer commands run in local view — use /local or Ctrl+C first")
-			return m, nil
-		}
-		if localOnlySlashCommands[name] {
-			m.setToast(fmt.Sprintf("/%s works on this computer's sessions, not on %s", name, sess.hostLabel()))
-			return m, nil
-		}
-	} else if snap.TimelineOmitted && m.mgr != nil {
+	if snap.TimelineOmitted && m.mgr != nil {
 		if fullSnap, ok := m.mgr.Snapshot(snap.Task.ID); ok {
 			snap = fullSnap
 		}
 	}
 
 	switch name {
+	case "local", "back":
+		if m.cancelPendingHostSwitch(true) {
+			return m, nil
+		}
+		if !m.onRemoteHost() {
+			m.setToast("Already on this computer")
+			return m, nil
+		}
+		return m, m.detachRemoteHost("⑂ Returned to local view", false)
+
+	case "pull":
+		if !m.onRemoteHost() {
+			m.setToast("Use /fork pull @<peer> <task_id> from local view")
+			return m, nil
+		}
+		localCwd := ""
+		if m.hostReturnTaskID != "" {
+			if lsnap, ok := m.local().Snapshot(m.hostReturnTaskID); ok {
+				localCwd = lsnap.Task.Cwd
+			}
+		}
+		if localCwd == "" {
+			// Try an unambiguous local repo match by project basename.
+			wantBase := filepath.Base(snap.Task.Cwd)
+			if snap.ProjectRoot != "" {
+				wantBase = filepath.Base(snap.ProjectRoot)
+			}
+			var match string
+			ambiguous := false
+			for _, lsn := range m.local().SortedSnapshots() {
+				root := lsn.ProjectRoot
+				if root == "" {
+					root = lsn.Task.Cwd
+				}
+				if root != "" && filepath.Base(root) == wantBase {
+					if match != "" && match != root {
+						ambiguous = true
+						break
+					}
+					match = root
+				}
+			}
+			if !ambiguous && match != "" {
+				localCwd = match
+			}
+		}
+		if localCwd == "" {
+			m.setToast(fmt.Sprintf("Switch to the destination local repo first and run /fork pull @%s %s", m.activeHost.Name, m.activeTaskID))
+			return m, nil
+		}
+		m.setToast(fmt.Sprintf("⑂ Pulling %s from @%s…", m.activeTaskID, m.activeHost.Name))
+		return m, m.remotePullCmd(m.activeHost.Name, m.activeTaskID, localCwd)
 	case "sessions", "catalog":
 		return m, m.returnToCatalog()
 
@@ -4425,10 +4738,18 @@ func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnaps
 			return m, m.forkGCCmd(snap.Task.Cwd, parsed.ForceGC)
 		}
 		if parsed.IsPull {
+			if m.onRemoteHost() {
+				m.setToast("Use /pull here (or /local first to run /fork pull)")
+				return m, nil
+			}
 			m.setToast(fmt.Sprintf("⑂ Pulling delta from @%s (%s)…", parsed.Peer, parsed.PullTaskID))
 			return m, m.remotePullCmd(parsed.Peer, parsed.PullTaskID, snap.Task.Cwd)
 		}
 		if parsed.Peer != "" {
+			if m.onRemoteHost() {
+				m.setToast("Use /local first before /fork @<peer> — /fork here forks directly on @" + m.activeHost.Name)
+				return m, nil
+			}
 			m.setToast(fmt.Sprintf("⑂ Forking session to @%s…", parsed.Peer))
 			return m, m.remoteForkCmd(backend.PeerRef{Name: parsed.Peer},
 				m.activeTaskID,
@@ -4455,7 +4776,7 @@ func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnaps
 			CarryContext:   !parsed.NoContext,
 			Prompt:         parsed.Prompt,
 		}
-		if req.Harness != "" && !discover.HarnessInstalled(req.Harness) {
+		if req.Harness != "" && !m.harnessInstalled(req.Harness) {
 			m.setErrorToast(harnessNotInstalledHint(req.Harness, "pick another harness"))
 			return m, nil
 		}
@@ -4487,10 +4808,20 @@ func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnaps
 		case "", "edit", "review", "load", "send", "clear", "discard", "delete", "mode":
 			args = ""
 		}
-		return m.executeChatSlashCommand(sess, snap, "note", args)
+		return m.executeSlashCommand(snap, "note", args)
 
 	case "note", "notes":
-		return sess.saveNoteCommand(snap.Task.Cwd, args)
+		if strings.TrimSpace(args) == "" {
+			m.openNoteDrawer(snap.Task.Cwd)
+			return m, nil
+		}
+		item, err := m.mgr.SaveNote(m.activeTaskID, args)
+		if err != nil {
+			m.setErrorToast("Note error: " + err.Error())
+			return m, nil
+		}
+		m.setToast(fmt.Sprintf("✎ Saved note %q — /note to view", truncateDisplay(item.Title, 36)))
+		return m, nil
 
 	case "park":
 		if strings.TrimSpace(args) == "" {
@@ -4580,7 +4911,7 @@ func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnaps
 		return m, m.startSessionBriefCmd(snap, q)
 
 	case "review":
-		parsed := parseReviewArgs(args)
+		parsed := m.parseReviewArgsForHost(args)
 		if parsed.Err != "" {
 			m.setErrorToast("Review error: " + parsed.Err)
 			return m, nil
@@ -4599,7 +4930,10 @@ func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnaps
 			m.setToast("Usage: /sub [agy|codex|claude] <prompt> · or press Ctrl+G from the composer")
 			return m, nil
 		}
-		return m, sess.spawnSideSubagent(snap, harness, prompt, atts)
+		if m.onRemoteHost() && len(atts) > 0 {
+			return m, m.sendRemoteAttachmentsCmd(remoteSendSideSubagent, m.activeTaskID, prompt, atts, harness)
+		}
+		return m, m.spawnLocalSideSubagent(snap, harness, prompt, atts)
 
 	case "copy":
 		m.executeCopyCommand(snap, args)
@@ -4628,16 +4962,28 @@ func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnaps
 		return m, nil
 
 	case "rename":
-		return sess.renameTask(snap, args)
+		if args != "" {
+			if err := m.mgr.RenameTask(m.activeTaskID, args); err != nil {
+				m.setErrorToast(err.Error())
+			} else {
+				m.setToast("Renamed to " + args)
+			}
+			return m, nil
+		}
+		m.prevMode = modeChat
+		m.renameTaskID = m.activeTaskID
+		m.renameBuf = []rune(snap.Task.Name)
+		m.mode = modeRename
+		return m, nil
 
 	case "model":
-		return sess.runModelCommand(snap, args)
+		return m.runLocalModelCommand(snap, args)
 
 	case "switch":
 		if args != "" {
 			fields := strings.Fields(args)
 			if h, ok := core.ParseHarness(fields[0]); ok {
-				if !discover.HarnessInstalled(h) {
+				if !m.harnessInstalled(h) {
 					m.setErrorToast(harnessNotInstalledHint(h, "switch to"))
 					return m, nil
 				}
@@ -4666,12 +5012,14 @@ func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnaps
 		arg := strings.ToLower(strings.TrimSpace(args))
 		switch arg {
 		case "auto":
-			return m, sess.setPermissionMode(snap, core.PermAuto)
+			m.applyPermissionMode(snap, core.PermAuto)
+			return m, nil
 		case "ask":
-			return m, sess.setPermissionMode(snap, core.PermAsk)
+			m.applyPermissionMode(snap, core.PermAsk)
+			return m, nil
 		default:
-			if sess.isRemote() {
-				m.setToast("Provider permission settings work on this computer — use /permission auto or /permission ask on " + sess.hostLabel())
+			if m.onRemoteHost() {
+				m.setToast("Provider permission settings can only be changed on @" + m.activeHost.Name + " directly — use /permission auto or /permission ask for this session")
 				return m, nil
 			}
 			targetH := snap.Task.ActiveHarness
@@ -4693,9 +5041,16 @@ func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnaps
 		return m, nil
 
 	case "update", "self-update":
-		return sess.updateCommand(args)
+		if m.onRemoteHost() {
+			return m.remoteHostUpdateCommand(args)
+		}
+		return m.executeUpdateCommand(args)
 
 	case "reload":
+		if m.onRemoteHost() {
+			m.setToast("Use /local before /reload (or /update to update & reload @" + m.activeHost.Name + ")")
+			return m, nil
+		}
 		return m.executeReloadCommand(args)
 
 	case "clear":
@@ -4714,7 +5069,13 @@ func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnaps
 		return m, nil
 
 	case "compact":
-		return m, sess.compactTask(snap, args)
+		if err := m.mgr.CompactTask(m.activeTaskID, args); err != nil {
+			m.setErrorToast("Compact error: " + err.Error())
+		} else {
+			m.scrollFromBottom = 0
+			m.setToast("Compacted context — fresh thread ready for your next prompt")
+		}
+		return m, nil
 
 	case "notify":
 		arg := strings.ToLower(strings.TrimSpace(args))
@@ -4734,10 +5095,12 @@ func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnaps
 		return m, nil
 
 	case "auto":
-		return m, sess.setPermissionMode(snap, core.PermAuto)
+		m.applyPermissionMode(snap, core.PermAuto)
+		return m, nil
 
 	case "ask":
-		return m, sess.setPermissionMode(snap, core.PermAsk)
+		m.applyPermissionMode(snap, core.PermAsk)
+		return m, nil
 
 	case "send":
 		parts := strings.SplitN(strings.TrimSpace(args), " ", 2)
@@ -4752,13 +5115,8 @@ func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnaps
 		}
 		fromName := snap.Task.Name
 		msgBody := strings.TrimSpace(parts[1])
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			_, _, _ = m.mgr.SendAgentMessage(ctx, fromName, target.ID, msgBody, false)
-		}()
-		m.setToast(fmt.Sprintf("→ Sent to %s [%s]", target.Name, target.ActiveHarness))
-		return m, nil
+		m.setToast(fmt.Sprintf("→ Sending to %s [%s]…", target.Name, target.ActiveHarness))
+		return m, m.sendAgentMessageCmd(fromName, target, msgBody, "/send "+args)
 
 	case "tips":
 		m.setTipsCommand(args)
@@ -4792,21 +5150,53 @@ func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnaps
 		return m, nil
 
 	case "history":
-		return m, sess.syncHistory(true, true)
+		m.setToast("Reloading native history…")
+		return m, m.syncHistoryCmd(m.activeTaskID, true, true)
 
 	case "native":
+		if m.onRemoteHost() {
+			m.setToast("/native works on this computer's sessions, not on @" + m.activeHost.Name)
+			return m, nil
+		}
 		return m, m.launchNativeCLI(m.activeTaskID)
 
 	case "cancel":
-		return m, sess.cancelTurn()
+		_ = m.mgr.CancelTurn(m.activeTaskID)
+		m.setToast("Cancelling turn…")
+		return m, nil
 
 	case "kill":
-		return sess.killTask(snap)
+		m.prevMode = modeChat
+		m.killParkedID = ""
+		m.killTaskID = m.activeTaskID
+		m.killTaskName = snap.Task.Name
+		m.mode = modeConfirmKill
+		return m, nil
 
 	case "quit", "exit":
 		return m, tea.Quit
 	}
 	return m, nil
+}
+
+func (m *Model) applyPermissionMode(snap manager.TaskSnapshot, mode core.PermissionMode) {
+	if err := m.mgr.SetPermissionMode(m.activeTaskID, mode); err != nil {
+		m.setErrorToast(err.Error())
+		return
+	}
+	effective := mode
+	if latest, ok := m.mgr.SnapshotMeta(m.activeTaskID); ok && latest.Task.PermissionMode != "" {
+		effective = latest.Task.PermissionMode
+	}
+	if effective == core.PermAuto {
+		if m.taskPermissions(snap.Task).SideEffectGuard {
+			m.setToast("Permissions: auto-approve (side-effect guard active)")
+		} else {
+			m.setToast("Permissions: auto-approve (safety guard off)")
+		}
+	} else {
+		m.setToast("Permissions: ask before every tool")
+	}
 }
 
 func (m *Model) runLocalModelCommand(snap manager.TaskSnapshot, args string) (tea.Model, tea.Cmd) {
@@ -4968,13 +5358,16 @@ func (m *Model) submitQuestionAnswer(req *core.InputRequest, q core.InputQuestio
 	m.qMultiSel = nil
 	m.qOptHits = nil
 
-	return m.chatSession().respondInput(core.InputDecision{
+	if err := m.mgr.RespondInput(m.activeTaskID, core.InputDecision{
 		RequestID: req.ID,
 		Action:    "answer",
 		OptionID:  optID,
 		Text:      answerText,
 		Answers:   answersCopy,
-	})
+	}); err != nil {
+		m.setErrorToast(err.Error())
+	}
+	return nil
 }
 
 func (m *Model) resetPromptHistory() {
@@ -5148,10 +5541,12 @@ func (m *Model) openForkModal(sourceTaskID string, sourceSession *discover.Sessi
 	m.newPeerDestPath = nil
 	m.newPeerNames = []string{"local"}
 	m.newPeerRecords = []backend.PeerEntry{{}}
-	for _, e := range m.peerEntries() {
-		if e.URL != "" {
-			m.newPeerNames = append(m.newPeerNames, e.Name)
-			m.newPeerRecords = append(m.newPeerRecords, e)
+	if !m.onRemoteHost() {
+		for _, e := range m.peerEntries() {
+			if e.URL != "" {
+				m.newPeerNames = append(m.newPeerNames, e.Name)
+				m.newPeerRecords = append(m.newPeerRecords, e)
+			}
 		}
 	}
 	m.newForkPreflightSeq++
@@ -5159,7 +5554,10 @@ func (m *Model) openForkModal(sourceTaskID string, sourceSession *discover.Sessi
 	if cwd == "" {
 		return nil
 	}
-	return forkPreflightCmd(m.newForkPreflightSeq, core.ExpandHome(cwd))
+	if !m.onRemoteHost() {
+		cwd = core.ExpandHome(cwd)
+	}
+	return m.forkPreflightCmd(m.newForkPreflightSeq, cwd)
 }
 
 func (m *Model) openNewTaskModal(parallel bool, parentID, fallbackCwd string) {
@@ -5188,10 +5586,10 @@ func (m *Model) openNewTaskModal(parallel bool, parentID, fallbackCwd string) {
 			m.newModelIdx, m.newEffortIdx = discover.ProfileFor(snap.Task.ActiveHarness).MatchOption(m.currentModelOptions(), snap.Task.Model, snap.Task.Effort)
 		}
 	}
-	if cwd == "" && m.scopeDir != "" {
+	if cwd == "" && m.scopeDir != "" && !m.onRemoteHost() {
 		cwd = m.scopeDir
 	}
-	if cwd == "" {
+	if cwd == "" && !m.onRemoteHost() {
 		cwd, _ = os.Getwd()
 	}
 	m.newCwd = []rune(cwd)
@@ -5215,10 +5613,10 @@ func (m *Model) openDelegateParked(p core.ParkedItem) {
 	m.resetNewModelSelection()
 	m.newName = []rune(p.Title)
 	cwd := p.Cwd
-	if cwd == "" && m.scopeDir != "" {
+	if cwd == "" && m.scopeDir != "" && !m.onRemoteHost() {
 		cwd = m.scopeDir
 	}
-	if cwd == "" {
+	if cwd == "" && !m.onRemoteHost() {
 		cwd, _ = os.Getwd()
 	}
 	m.newCwd = []rune(cwd)
@@ -5250,16 +5648,29 @@ func (m *Model) resetNewModelSelection() {
 	m.newEffortIdx = defaultEffortIndex(m.currentSelectedModel())
 }
 
+// harnessInstalled reports whether h's CLI is installed on the active host.
+func (m *Model) harnessInstalled(h core.Harness) bool {
+	if m.mgr != nil {
+		for _, inst := range m.mgr.InstalledHarnesses() {
+			if inst == h {
+				return true
+			}
+		}
+		return false
+	}
+	return discover.HarnessInstalled(h)
+}
+
 // preferInstalledNewHarness moves the New Session harness off one whose CLI isn't installed.
 func (m *Model) preferInstalledNewHarness() {
 	if m.newHarnessIdx < 0 || m.newHarnessIdx >= len(allHarnesses) {
 		m.newHarnessIdx = 0
 	}
-	if discover.HarnessInstalled(allHarnesses[m.newHarnessIdx]) {
+	if m.harnessInstalled(allHarnesses[m.newHarnessIdx]) {
 		return
 	}
 	for i, h := range allHarnesses {
-		if discover.HarnessInstalled(h) {
+		if m.harnessInstalled(h) {
 			m.newHarnessIdx = i
 			return
 		}
@@ -5499,7 +5910,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		h := allHarnesses[m.newHarnessIdx]
-		if !isRemoteFork && !discover.HarnessInstalled(h) {
+		if !isRemoteFork && !m.harnessInstalled(h) {
 			m.setErrorToast(harnessNotInstalledHint(h, "pick another harness"))
 			return m, nil
 		}
@@ -5518,9 +5929,12 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		name := strings.TrimSpace(string(m.newName))
 		rawCwd := strings.TrimSpace(string(m.newCwd))
-		cwd := core.ExpandHome(rawCwd)
+		cwd := rawCwd
+		if !m.onRemoteHost() {
+			cwd = core.ExpandHome(rawCwd)
+		}
 		createdDir := false
-		if cwd != "" && !(m.newIsParallel && m.newParentID != "") {
+		if !m.onRemoteHost() && cwd != "" && !(m.newIsParallel && m.newParentID != "") {
 			if st, statErr := os.Stat(cwd); statErr != nil {
 				if errors.Is(statErr, os.ErrNotExist) {
 					if mkErr := os.MkdirAll(cwd, 0o755); mkErr != nil {
@@ -5714,15 +6128,20 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // --- Rename modal ---
 
 func (m *Model) updateRename(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	retMode := m.chatReturnMode()
+	retMode := modeCatalog
+	if m.prevMode == modeChat && m.activeTaskID != "" {
+		retMode = modeChat
+	}
 	switch msg.String() {
 	case "up", "esc":
 		m.mode = retMode
 		return m, nil
 	case "enter":
-		cmd := m.chatSession().confirmRename(m.renameTaskID, string(m.renameBuf))
+		if err := m.mgr.RenameTask(m.renameTaskID, string(m.renameBuf)); err != nil {
+			m.setErrorToast(err.Error())
+		}
 		m.mode = retMode
-		return m, cmd
+		return m, nil
 	default:
 		m.renameBuf = editLineBuf(m.renameBuf, msg)
 	}
@@ -5752,7 +6171,7 @@ func (m *Model) updateSwitchHarness(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.switchIdx = 2
 	case "enter":
 		target := allHarnesses[m.switchIdx]
-		if !discover.HarnessInstalled(target) {
+		if !m.harnessInstalled(target) {
 			m.setErrorToast(harnessNotInstalledHint(target, "switch to"))
 			return m, nil
 		}
@@ -5810,12 +6229,11 @@ func (m *Model) updateConfirmKill(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if m.prevMode == modePeerView && m.peerViewPeer != "" {
-			cmd := m.chatSession().confirmKillTask(m.killTaskID, m.killTaskName)
-			m.mode = modePeerView
-			return m, cmd
+		if err := m.mgr.KillTask(m.killTaskID); err != nil {
+			m.setErrorToast(err.Error())
+			m.mode = m.prevMode
+			return m, nil
 		}
-		_ = m.mgr.KillTask(m.killTaskID)
 		if m.activeTaskID == m.killTaskID {
 			if snaps := m.mgr.SortedSnapshots(); len(snaps) > 0 {
 				m.activeTaskID = snaps[0].Task.ID
@@ -5833,8 +6251,8 @@ func (m *Model) updateConfirmKill(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.killReturnSidebar = false
 		if retParked && m.activeTaskID != "" {
 			m.mode = modeParked
-		} else if ret := m.chatReturnMode(); ret != modeCatalog {
-			m.mode = ret
+		} else if m.prevMode == modeChat && m.activeTaskID != "" {
+			m.mode = modeChat
 			if retSidebar && m.sidebarActive() {
 				m.sidebarFocused = true
 				m.sidebarSection = sidebarNotes
@@ -5996,7 +6414,7 @@ func (m *Model) View() string {
 		}
 	case modeConnectionPicker:
 		out = m.viewConnectionPicker()
-	case modeChat, modePeerView:
+	case modeChat:
 		origScene, origOff, origMono := m.pixelScene, m.pixelArtOff, m.pixelMono
 		if pScene, pOff, pMono, ok := m.pixelPreviewState(); ok {
 			m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelPreviewing = pScene, pOff, pMono, true
@@ -6006,7 +6424,7 @@ func (m *Model) View() string {
 	default:
 		// All secondary actions (new, model, switch, rename, kill, help, parked) render
 		// as borderless inline panels below the active view (no centered popups).
-		if m.inChatPrevMode() {
+		if m.prevMode == modeChat && m.activeTaskID != "" {
 			out = m.viewChat()
 		} else {
 			out = m.viewCatalog()
@@ -6337,7 +6755,7 @@ func (m *Model) viewCatalog() string {
 		}
 
 		for _, h := range allHarnesses {
-			if !discover.HarnessInstalled(h) {
+			if !m.harnessInstalled(h) {
 				continue // the header already says it isn't installed; its scan error is noise
 			}
 			if errMsg, ok := m.discoverRes.Errors[h]; ok && errMsg != "" {
@@ -6446,7 +6864,7 @@ func (m *Model) renderScanBanner(spin string, maxW int) string {
 	var provs []string
 	for _, h := range allHarnesses {
 		switch {
-		case !discover.HarnessInstalled(h) && len(m.provSessions[h]) == 0:
+		case !m.harnessInstalled(h) && len(m.provSessions[h]) == 0:
 			provs = append(provs, styleDim.Render("· "+string(h)+" not installed"))
 		case m.loadingProvs[h]:
 			provs = append(provs, styleRunBadge.Render(spin)+" "+styleMuted.Render(string(h)))
@@ -6896,20 +7314,11 @@ func (m *Model) orderedSidebarSnapshots() []sidebarItem {
 }
 
 func (m *Model) sidebarActive() bool {
-	if !m.chatSession().notesAvailable() {
-		return false
-	}
 	return m.showSidebar && m.width >= 76 && m.height >= 12
 }
 
 func (m *Model) viewChat() string {
 	m.clearPixelCanvasRect()
-	if m.chatIsRemote() {
-		if m.peerViewTask == nil {
-			return m.renderPeerConnection()
-		}
-		return m.renderSessionChat(*m.peerViewTask)
-	}
 	knownRev := uint64(0)
 	if m.tlCache.valid && m.tlCache.key.taskID == m.activeTaskID {
 		knownRev = m.tlCache.key.timelineRev
@@ -7301,11 +7710,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY, fl
 	var notesBody []string
 	var notesHidden int
 	if len(notesItems) == 0 {
-		empty := "(no notes yet · press n)"
-		if m.chatIsRemote() {
-			empty = "(no notes in this folder)"
-		}
-		notesBody = []string{padStyledWidth("  "+styleDim.Render(empty), innerW)}
+		notesBody = []string{padStyledWidth("  "+styleDim.Render("(no notes yet · press n)"), innerW)}
 	} else if notesBudget >= 1 {
 		notesStartY := topY + 1
 		var noteHits []notesFloatHitRow
@@ -7316,19 +7721,6 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY, fl
 	// Build bottom border with readable contextual hints (always surfacing x del for notes!).
 	hintText := "→ focus · Ctrl+\\"
 	switch {
-	case m.chatIsRemote() && m.sidebarFocused:
-		hintText = "↵ insert · ← chat"
-		switch {
-		case len(notesItems) == 0:
-			hintText = "← chat · Ctrl+S save draft"
-		case !m.peerHasNoteEdit:
-		case notesItems[min(m.notesFloatCursor, len(notesItems)-1)].Kind == "note" && innerW >= 33:
-			hintText = "↵ insert · e edit · x del · ← chat"
-		case notesItems[min(m.notesFloatCursor, len(notesItems)-1)].Kind == "note":
-			hintText = "↵ e:edit x:del ←"
-		default:
-			hintText = "↵ insert · x del · ← chat"
-		}
 	case m.sidebarFocused && len(notesItems) == 0:
 		hintText = "n add note · ← chat · q hide"
 	case m.sidebarFocused:
@@ -7424,8 +7816,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 
 	composerLines := m.renderComposer(snap, paneWidth)
 	maxQueuedRows := min(6, max(1, m.height/4))
-	sess := m.chatSession()
-	queuedLines := renderQueuedLines(snap, paneWidth, maxQueuedRows, sess.canSubagent())
+	queuedLines := renderQueuedLines(snap, paneWidth, maxQueuedRows)
 	var attachLine string
 	if len(m.attachments) > 0 {
 		attachLine = m.renderAttachmentLine(paneWidth)
@@ -7442,38 +7833,25 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	belowComposerLines := m.renderActiveInlinePanel(paneWidth)
 	m.inlinePanelMaxRows = 0
 	belowCardKind := ""
-	if len(belowComposerLines) == 0 && sess.isRemote() && m.sidebarFocused && m.floatingBoxWidth() == 0 {
-		belowComposerLines = m.renderFloatingSidePanel(snap.Task.Cwd, paneWidth, max(1, m.height-aboveComposerRows-5), 0, 0)
-	}
-	if len(belowComposerLines) == 0 && m.inSessionChat() && !m.peerModelOpen {
-		sm := sess.slashMenu(snap)
+	if len(belowComposerLines) == 0 && m.inSessionChat() {
 		input := string(m.inputRunes)
-		if active, prefix, matches := slashDropdownStateIn(input, sm.cmds); active && !m.slashHidden {
-			if len(matches) == 0 && sess.isRemote() && isBuiltinSlashCommand(prefix) {
-				msg := fmt.Sprintf("  /%s works on this computer's sessions, not on %s", prefix, sess.hostLabel())
-				belowComposerLines = []string{styleDim.Render(truncateDisplay(msg, max(12, paneWidth-2)))}
-			} else {
-				cur := min(m.slashCursor, max(0, len(matches)-1))
-				belowComposerLines = renderSlashDropdown(prefix, matches, cur, string(snap.Task.ActiveHarness), paneWidth)
-			}
-		} else if argActive, argCmd, argQuery, argOpts := sm.args(input); argActive && !m.slashHidden && len(argOpts) > 0 {
+		if active, prefix, matches := slashDropdownStateIn(input, m.chatSlashCommands()); active && !m.slashHidden {
+			cur := min(m.slashCursor, max(0, len(matches)-1))
+			belowComposerLines = renderSlashDropdown(prefix, matches, cur, string(snap.Task.ActiveHarness), paneWidth)
+		} else if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(input); argActive && !m.slashHidden && len(argOpts) > 0 {
 			cur := min(m.slashCursor, len(argOpts)-1)
 			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, cur, paneWidth)
-		} else if mActive, _, mQuery, mMatches, mLoading, mNote := sess.mentionDropdown(snap); mActive {
-			if mNote != "" && len(mMatches) == 0 {
-				belowComposerLines = []string{styleDim.Render(truncateDisplay("  "+mNote, max(12, paneWidth-2)))}
-			} else {
-				cur := min(m.mentionCursor, max(0, len(mMatches)-1))
-				belowComposerLines = renderMentionDropdown(mQuery, mMatches, cur, mLoading, paneWidth)
-			}
-		} else if argActive, argCmd, argQuery, argOpts := sm.args(input); argActive && !m.slashHidden {
+		} else if mActive, _, mQuery, mMatches, mLoading := m.mentionDropdownState(snap); mActive {
+			cur := min(m.mentionCursor, max(0, len(mMatches)-1))
+			belowComposerLines = renderMentionDropdown(mQuery, mMatches, cur, mLoading, paneWidth)
+		} else if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(input); argActive && !m.slashHidden {
 			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, 0, paneWidth)
-		} else if !sess.isRemote() && m.peerCard != nil && m.peerCard.Visible {
+		} else if m.peerCard != nil && m.peerCard.Visible {
 			availBelow := m.height - aboveComposerRows - 4
 			maxPeerBody := max(2, min(14, availBelow-2))
 			belowComposerLines = renderPeerCard(m.peerCard, paneWidth, maxPeerBody, spin)
 			belowCardKind = "peer"
-		} else if st := m.activeBtw(); !sess.isRemote() && st != nil && st.Visible {
+		} else if st := m.activeBtw(); st != nil && st.Visible {
 			availBelow := m.height - aboveComposerRows - 4
 			maxBtwBody := max(2, min(12, availBelow-6))
 			belowComposerLines = renderBtwBox(st, paneWidth, maxBtwBody, spin)
@@ -7856,11 +8234,6 @@ func (m *Model) openClickedLinkCmd(linkURL, cwd string) tea.Cmd {
 // beneath the Catalog divider (in Catalog), pushing content up with zero popups.
 func (m *Model) renderActiveInlinePanel(width int) []string {
 	switch m.mode {
-	case modePeerView:
-		if m.peerModelOpen {
-			return m.renderInlineModelPanel(width)
-		}
-		return nil
 	case modeNewTask:
 		return m.renderInlineNewTaskPanel(width)
 	case modeSelectModel:
@@ -7923,7 +8296,7 @@ func (m *Model) renderInlineNewTaskPanel(width int) []string {
 	var pills []string
 	for i, h := range allHarnesses {
 		label := fmt.Sprintf("%d:%s", i+1, h)
-		if !discover.HarnessInstalled(h) {
+		if !m.harnessInstalled(h) {
 			label += " (not installed)"
 		}
 		if i == m.newHarnessIdx {
@@ -7998,7 +8371,7 @@ func (m *Model) renderInlineNewTaskPanel(width int) []string {
 
 	rawDirStr := strings.TrimSpace(string(m.newCwd))
 	willCreateTag := ""
-	if rawDirStr != "" && !strings.HasSuffix(rawDirStr, string(filepath.Separator)) {
+	if !m.onRemoteHost() && rawDirStr != "" && !strings.HasSuffix(rawDirStr, string(filepath.Separator)) {
 		if expanded := core.ExpandHome(rawDirStr); expanded != "" {
 			if _, err := os.Stat(expanded); errors.Is(err, os.ErrNotExist) {
 				willCreateTag = " " + styleToolOK.Render("(will create)")
@@ -8162,7 +8535,7 @@ func (m *Model) renderInlineConfirmKillPanel(width int) []string {
 }
 
 func (m *Model) renderInlineModelPanel(width int) []string {
-	models := m.modelPanelOptions()
+	models := m.modelOptionsForHarness(m.modelHarness)
 	if m.modelOptIdx >= len(models) {
 		m.modelOptIdx = 0
 	}
@@ -8186,10 +8559,16 @@ func (m *Model) renderInlineModelPanel(width int) []string {
 	effLabelPad := padRightDisplay(prof.EffortLabel()+":", 10)
 	modelLabelPad := padRightDisplay("Model:", 10)
 
-	panelTask, havePanelTask := m.modelPanelTask()
+	var panelTask core.Task
+	var havePanelTask bool
+	if m.mgr != nil {
+		if s, ok := m.mgr.SnapshotMeta(m.modelTaskID); ok {
+			panelTask, havePanelTask = s.Task, true
+		}
+	}
 	where := "this session"
-	if m.peerModelOpen {
-		where = "on @" + m.peerViewPeer
+	if m.onRemoteHost() {
+		where = "on @" + m.activeHost.Name
 	}
 	scopeLabel := string(m.modelHarness) + " · " + where
 	if havePanelTask && strings.TrimSpace(panelTask.Name) != "" {
@@ -8260,7 +8639,7 @@ func (m *Model) renderInlineSwitchPanel(width int) []string {
 	var pills []string
 	for i, h := range allHarnesses {
 		label := fmt.Sprintf("%d:%s", i+1, h)
-		if !discover.HarnessInstalled(h) {
+		if !m.harnessInstalled(h) {
 			label += " (not installed)"
 		}
 		if i == m.switchIdx {
@@ -8292,23 +8671,14 @@ func (m *Model) renderInlineRenamePanel(width int) []string {
 // (while session name, folder, harness, and model sit directly below the composer).
 func (m *Model) renderHeader(width int) string {
 	var badges []string
-	var needs, running, total int
+	needs, running, total := m.mgr.Counts()
 	back := "← catalog"
-	remote := m.chatIsRemote()
+	remote := m.onRemoteHost()
 	if remote {
-		if m.peerViewReturnMode == modeChat {
+		if m.hostReturnMode == modeChat && m.hostReturnCatalogKey == "" {
 			back = "Esc back"
 		}
-		for _, session := range m.peerViewSessions {
-			if session.NeedsInput {
-				needs++
-			}
-			if session.State == core.StateRunning {
-				running++
-			}
-		}
 	} else {
-		needs, running, total = m.mgr.Counts()
 		if rb := m.remoteHeaderBadge(); rb != "" {
 			badges = append(badges, rb)
 		}
@@ -8327,11 +8697,11 @@ func (m *Model) renderHeader(width int) string {
 	rightW := lipgloss.Width(right)
 
 	var left string
-	if remote && m.peerViewPeer != "" {
+	if remote && m.activeHost.Name != "" {
 		// The DXH version belongs to the viewer. Keep it and the host visible
 		// even when update notices or fleet counts would crowd them out.
 		left = " " + renderBrandTitle()
-		host := "@" + strings.Join(strings.Fields(m.peerViewPeer), " ")
+		host := "@" + strings.Join(strings.Fields(m.activeHost.Name), " ")
 		hostWidth := width - rightW - lipgloss.Width(left) - 4
 		if hostWidth < min(10, lipgloss.Width(host)) {
 			right = styleMuted.Render(back) + " "
@@ -8340,7 +8710,7 @@ func (m *Model) renderHeader(width int) string {
 		}
 		if hostWidth >= 3 {
 			left += styleDim.Render(" · ") + styleText.Render(truncateDisplay(host, hostWidth))
-			version := strings.TrimPrefix(stripTerminalControl(m.peerViewVersion), "v")
+			version := strings.TrimPrefix(stripTerminalControl(m.activeHostVersion), "v")
 			if version != "" && version != strings.TrimPrefix(core.Version, "v") && lipgloss.Width(host+" v"+version) <= hostWidth {
 				left += styleDim.Render(" v" + version)
 			}
@@ -8744,7 +9114,7 @@ func wrapComposerLines(runes []rune, textWidth int) []composerLineSpan {
 }
 
 func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
-	composerCursor := m.mode == modeChat || (m.mode == modePeerView && !m.peerModelOpen)
+	composerCursor := m.mode == modeChat
 	isShellBang := len(m.attachments) == 0 && len(m.inputRunes) > 0 && m.inputRunes[0] == '!'
 	caret := stylePromptCaret.Render("> ")
 	caretCols := 3 // " " + "> "
@@ -8828,7 +9198,7 @@ func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
 // renderChatFooter renders the active session identity (state, harness, name, folder, git)
 // prominently on the left and runtime status + mode + model (effort) on the right.
 func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin string) string {
-	remote := m.chatIsRemote()
+	remote := m.onRemoteHost()
 	runningChildren, _, _ := countActiveChildTasks(m.chatChildTasks(snap.Task.ID))
 	glyph := stateGlyph(snap.Task.State, spin)
 	if snap.Task.State == core.StateIdle && (countRunningSubagents(snap.Subagents) > 0 || runningChildren > 0 || len(snap.BgTasks) > 0) {
@@ -8867,7 +9237,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 		prof := discover.ProfileFor(snap.Task.ActiveHarness)
 		modeFull := modeStr
 		permBadge := ""
-		if !remote && width >= 76 {
+		if width >= 76 {
 			permBadge = prof.PermissionBadge(m.taskPermissions(snap.Task))
 		}
 		if permBadge != "" {
@@ -8882,12 +9252,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 
 		baseModel, effortLabel := prof.DisplayModelEffort(snap.Task.Model, snap.Task.Effort)
 		if effortLabel == "" && baseModel != "" {
-			var opts []discover.ModelOption
-			if remote {
-				opts = m.peerModelOptions(snap.Task.ActiveHarness)
-			} else {
-				opts = m.modelOptionsForHarness(snap.Task.ActiveHarness)
-			}
+			opts := m.modelOptionsForHarness(snap.Task.ActiveHarness)
 			if len(opts) > 0 {
 				mIdx, eIdx := prof.MatchOption(opts, snap.Task.Model, snap.Task.Effort)
 				if mIdx >= 0 && mIdx < len(opts) {
@@ -8928,7 +9293,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 			cancelStr = styleDim.Render("Ctrl+C cancel")
 		}
 		usageStr := ""
-		if !remote && width >= 96 {
+		if width >= 96 {
 			usageStr = m.formatFooterUsagePill(snap.Task.ActiveHarness)
 		}
 		ctxStr := ""
@@ -8954,7 +9319,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 		// Optional cached git branch + short hash + dirty indicator on the right: (main@e065de3*)
 		gitFull := ""
 		gitCompact := ""
-		if branch, hash, dirty, ok := m.cachedGitStatus(snap.Task.Cwd); !remote && ok && width >= 76 {
+		if branch, hash, dirty, ok := m.cachedGitStatus(snap.Task.Cwd); ok && width >= 76 {
 			bTrunc := truncateDisplay(branch, 18)
 			star := ""
 			if dirty {
@@ -9203,7 +9568,7 @@ func (m *Model) openModelModal(t core.Task) {
 }
 
 func (m *Model) updateSelectModel(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	models := m.modelPanelOptions()
+	models := m.modelOptionsForHarness(m.modelHarness)
 	if m.modelOptIdx >= len(models) {
 		m.modelOptIdx = 0
 	}
@@ -9220,10 +9585,6 @@ func (m *Model) updateSelectModel(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		retMode = modeChat
 	}
 	closePanel := func() {
-		if m.peerModelOpen {
-			m.peerModelOpen = false // back to the host's session view
-			return
-		}
 		m.mode = retMode
 	}
 
@@ -9272,11 +9633,6 @@ func (m *Model) updateSelectModel(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		prof := discover.ProfileFor(m.modelHarness)
 		resolvedModel, resolvedEff := prof.ResolveOption(chosen, rawEff)
-		if m.peerModelOpen {
-			// A session on another host: that host applies it (never the local manager).
-			closePanel()
-			return m, m.sendPeerActionCmd(peer.StreamAction{Type: "set_model", TaskID: m.modelTaskID, Model: resolvedModel, Effort: resolvedEff})
-		}
 		if err := m.mgr.SetTaskModelEffort(m.modelTaskID, resolvedModel, resolvedEff); err != nil {
 			m.setErrorToast("Model error: " + err.Error())
 		} else {
@@ -9425,10 +9781,12 @@ func (m *Model) refreshModelsCmd(h core.Harness) tea.Cmd {
 	}
 	m.modelsFetching[h] = true
 	m.modelsFetchedAt[h] = time.Now()
+	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return providerModelsMsg{models: discover.FetchModels(ctx, h)}
+		return providerModelsMsg{hostSeq: hostSeq, models: mgr.FetchModels(ctx, h)}
 	}
 }
 
@@ -9471,6 +9829,10 @@ func (m *Model) takeLastQueued(s manager.TaskSnapshot, editing bool) (string, []
 	}
 	selection := backend.QueueSelection{TaskID: m.activeTaskID, PromptID: id}
 	draft, err := m.mgr.QueuedDraft(selection)
+	if err == nil && editing && m.onRemoteHost() && len(draft.Attachments) > 0 {
+		m.setErrorToast(fmt.Sprintf("Queued prompt has images on @%s — Enter sends it, Ctrl+X cancels it", m.activeHost.Name))
+		return "", nil, false
+	}
 	if err == nil {
 		err = m.mgr.RemoveQueuedPrompt(selection)
 		if editing && (errors.Is(err, backend.ErrUnknownOutcome) || errors.Is(err, backend.ErrDisconnected)) {

@@ -25,6 +25,7 @@ type Conn struct {
 	key    string // names this window to the manager, for the sessions windows have open
 	seq    int    // order of connecting: the newest window alerts until one reports focus
 	remote bool   // the window is another process, attached over the server's socket
+	isPeer bool   // remote peer window: excluded from local alerting & phone default session
 	gone   bool   // closed; guarded by l.connMu, so a call still running can't leave state behind
 	open   string // the session this window has open; guarded by l.connMu
 
@@ -62,16 +63,21 @@ var (
 
 // Connect opens a connection for a window in this process. It starts with nothing to report:
 // sweeps and reloads from before it existed aren't its news.
-func (l *Local) Connect() *Conn { return l.connect(false, nil) }
+func (l *Local) Connect() *Conn { return l.connect(false, false, nil) }
 
 // ConnectRemote opens a connection for a window in another process, attached over the server's
 // socket. Such a window restarts on its own (/reload re-execs the window, not the server), so
 // it never drives the server's restart journal. env is the window's environment, which the
 // harnesses it drives start from (launchEnv); the caller has already dropped what a window's
 // env must not pass on. nil leaves them the server's.
-func (l *Local) ConnectRemote(env []string) *Conn { return l.connect(true, env) }
+func (l *Local) ConnectRemote(env []string) *Conn { return l.connect(true, false, env) }
 
-func (l *Local) connect(remote bool, env []string) *Conn {
+// ConnectPeer opens a connection for an authenticated remote peer window. It runs with the
+// server's own environment (never a remote peer's env) and is excluded from local alerting
+// and the phone link's default session.
+func (l *Local) ConnectPeer() *Conn { return l.connect(true, true, nil) }
+
+func (l *Local) connect(remote, isPeer bool, env []string) *Conn {
 	_, _, gcTotal := l.Manager.SubagentGCNoticeSince(-1)
 	c := &Conn{
 		Reads:      l,
@@ -80,6 +86,7 @@ func (l *Local) connect(remote bool, env []string) *Conn {
 		Network:    l,
 		l:          l,
 		remote:     remote,
+		isPeer:     isPeer,
 		updates:    backend.NewUpdateQueue(),
 		views:      map[string]bool{},
 		gcSeen:     gcTotal,
@@ -99,13 +106,16 @@ func (l *Local) connect(remote bool, env []string) *Conn {
 
 // alerterLocked is the window that alerts (bell, desktop notification) and whose open session
 // is the phone's default: the one most recently focused, or the newest until one reports focus
-// (docs/server.md §6). nil with no window.
+// (docs/server.md §6). Remote peer connections are excluded. nil with no local window.
 func (l *Local) alerterLocked() *Conn {
-	if l.focused != nil && !l.focused.gone {
+	if l.focused != nil && !l.focused.gone && !l.focused.isPeer {
 		return l.focused
 	}
 	var newest *Conn
 	for c := range l.conns {
+		if c.isPeer {
+			continue
+		}
 		if newest == nil || c.seq > newest.seq {
 			newest = c
 		}
@@ -116,8 +126,8 @@ func (l *Local) alerterLocked() *Conn {
 // SetFocused records that this window's terminal gained (or lost) focus. The window most
 // recently focused is the one that alerts, and its open session is the phone's default.
 func (c *Conn) SetFocused(focused bool) {
-	if !focused {
-		return // the last focused window keeps alerting while the user is elsewhere
+	if !focused || c.isPeer {
+		return // the last focused local window keeps alerting while the user is elsewhere
 	}
 	c.l.connMu.Lock()
 	if c.gone {
@@ -141,6 +151,12 @@ func (c *Conn) AlertsHere() bool {
 
 // LocalManager is the in-process manager, for tests that set it up directly.
 func (c *Conn) LocalManager() *manager.Manager { return c.l.Manager }
+
+// DialPeerBackend connects to a paired peer's /api/peer/window endpoint using this host's
+// stored credentials and relay tunnel (used by in-process tests and direct host callers).
+func (c *Conn) DialPeerBackend(ctx context.Context, target backend.PeerRef, hello backend.Hello) (*backend.Client, backend.Welcome, error) {
+	return c.l.DialPeerBackend(ctx, target, hello)
+}
 
 // Close ends the connection: the window's open session, older-turn holds, peer views and update
 // subscription all go with it.

@@ -19,6 +19,7 @@ type catalogFolderHistory struct {
 }
 
 type catalogFolderHistoryMsg struct {
+	hostSeq  int
 	sessions []discover.Session
 }
 
@@ -29,11 +30,18 @@ func (m *Model) scanCatalogFolderHistory() tea.Cmd {
 	}
 	history.loading = true
 	scanOpts := m.scopedDiscoverOptions(discover.Options{LimitPerProv: catalogSearchLimit, DetailLimit: 1})
+	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		result := discover.All(ctx, scanOpts)
-		return catalogFolderHistoryMsg{sessions: result.Sessions}
+		var all []discover.Session
+		for _, h := range allHarnesses {
+			if list, err := mgr.DiscoverProvider(ctx, h, scanOpts); err == nil {
+				all = append(all, list...)
+			}
+		}
+		return catalogFolderHistoryMsg{hostSeq: hostSeq, sessions: all}
 	}
 }
 

@@ -9,6 +9,7 @@ package host
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -195,6 +196,12 @@ func (h *Host) StopSessions() {
 		}
 		h.Mgr.Close()
 	})
+}
+
+// ProxyPeerWindow bridges an authenticated local window's /peer-window WebSocket to a paired
+// peer's /api/peer/window endpoint using the host's stored peer credentials and relay tunnel.
+func (h *Host) ProxyPeerWindow(w http.ResponseWriter, r *http.Request) {
+	h.local.ProxyPeerWindow(w, r)
 }
 
 // Close stops the sessions and closes the database.

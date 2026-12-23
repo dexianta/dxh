@@ -256,12 +256,15 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	remoteMgr.AddSystemNote(remoteTask.ID, "[Mockup]("+core.ArtifactLink(id, attachment.Name)+")")
+	remoteHost := host.Wrap(remoteMgr, host.WrapOptions{})
+	defer remoteHost.Close()
 	remoteSrv, err := peer.StartServer(peer.ServerConfig{
 		Store:        remoteSt,
 		Manager:      remoteMgr,
 		ListenAddr:   "127.0.0.1:0",
 		ReposBaseDir: filepath.Join(remoteDir, "repos"),
 		PeerName:     "mini",
+		OnWindow:     remoteHost.ServePeerWindow,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -313,17 +316,13 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 
 	// Enter /peer view mini.
 	_, connCmd := m.handlePeerCommand("view mini")
-	if connCmd == nil || m.mode != modePeerView {
-		t.Fatalf("expected modePeerView and connect cmd, got mode=%v", m.mode)
+	if connCmd == nil || m.hostConnecting != "mini" {
+		t.Fatalf("expected connecting to mini, got hostConnecting=%q cmd=%v", m.hostConnecting, connCmd != nil)
 	}
-	_, frameCmd := m.Update(connCmd())
-	if frameCmd == nil {
-		t.Fatalf("expected frame reader cmd after connect")
-	}
-	m.Update(frameCmd())
+	m.Update(connCmd())
 
-	if m.peerViewTask == nil || m.peerViewTask.Task.ID != remoteTask.ID {
-		t.Fatalf("expected live snapshot for %s, got %+v", remoteTask.ID, m.peerViewTask)
+	if !m.onRemoteHost() || m.mode != modeChat || m.activeTaskID != remoteTask.ID {
+		t.Fatalf("expected attached to mini chat (%s), got onRemote=%v mode=%v active=%q toast=%q", remoteTask.ID, m.onRemoteHost(), m.mode, m.activeTaskID, m.toast)
 	}
 	view := stripANSI(m.View())
 	header, _, _ := strings.Cut(view, "\n")
@@ -341,9 +340,6 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 		t.Fatal("no attachment request")
 	}
 	m.Update(fetchImage())
-	for i := 0; i < 5 && m.artifacts.art == nil; i++ {
-		m.Update(m.waitPeerStreamFrameCmd(m.peerStreamSeq, m.peerViewID)())
-	}
 	if m.artifacts.art == nil || !strings.Contains(m.View(), "20 × 10") {
 		t.Fatal("missing remote image preview")
 	}
@@ -363,15 +359,14 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	// Ctrl+C returns immediately to the original local chat, task, and saved composer draft!
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
-	if m.mode != modeChat || m.activeTaskID != localTask.ID {
-		t.Fatalf("expected Ctrl+C to return to modeChat (%s), got mode=%v active=%s", localTask.ID, m.mode, m.activeTaskID)
+	if m.onRemoteHost() || m.mode != modeChat || m.activeTaskID != localTask.ID {
+		t.Fatalf("expected Ctrl+C to return to local modeChat (%s), got remote=%v mode=%v active=%s", localTask.ID, m.onRemoteHost(), m.mode, m.activeTaskID)
 	}
 	if string(m.inputRunes) != "half typed draft" {
 		t.Fatalf("expected local composer draft restored, got %q", string(m.inputRunes))
 	}
 
-	// The catalog loads the same accessible sessions and opens an exact host
-	// and session without going through the /peer command.
+	// The catalog loads the same accessible sessions and attaches seamlessly to mini's live backend.
 	m.mode = modeCatalog
 	m.catalogFolder, m.catalogFolderChosen = "", true
 	loadHosts := m.refreshCatalogHosts(true)
@@ -382,45 +377,84 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 	if view := stripANSI(m.View()); !m.catalogHostPicker || !strings.Contains(view, "this host") || !strings.Contains(view, "mini") || strings.Contains(view, "mini-work") {
 		t.Fatalf("expected host picker before sessions:\n%s", view)
 	}
+	// Select mini on the Hosts page -> attaches live Backend and shows mini's live Catalog!
 	m.updateCatalog(tea.KeyMsg{Type: tea.KeyDown})
-	m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
+	_, attachCmd := m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
+	runHostConnectCmd(t, m, attachCmd)
 	_, groups, rows := m.buildCatalog()
-	if m.catalogHostPicker || len(rows) != 1 || rows[0].RemoteTaskID != remoteTask.ID || len(groups) != 1 || groups[0].Label != remoteDir {
-		t.Fatalf("expected only mini's folder and session, got %+v", groups)
+	if m.catalogHostPicker || !m.onRemoteHost() || len(rows) != 1 || rows[0].TaskID != remoteTask.ID || len(groups) != 1 || groups[0].Label != remoteDir {
+		t.Fatalf("expected live mini Catalog with only mini's folder and session, got onRemote=%v groups=%+v", m.onRemoteHost(), groups)
 	}
-	selectedKey := rows[0].SessionKey
-	_, connect := m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
-	if connect == nil {
-		t.Fatal("Enter should attach the remote catalog row")
+	// Enter opens mini's session directly in unified modeChat with zero re-dial.
+	_, openCmd := m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
+	_ = openCmd
+	if m.mode != modeChat || m.activeTaskID != remoteTask.ID {
+		t.Fatalf("catalog opened wrong session: mode=%v active=%q", m.mode, m.activeTaskID)
 	}
-	_, read := m.Update(connect())
-	if read == nil {
-		t.Fatal("expected remote state after attaching from the catalog")
-	}
-	m.Update(read())
-	if m.peerViewTask == nil || m.peerViewTask.Task.ID != remoteTask.ID {
-		t.Fatal("catalog opened the wrong session")
-	}
-	snap := *m.peerViewTask
-	snap.Task.Cwd = "/work/on-mini"
-	snap.Task.ForkedFrom = &core.ForkedFrom{SourcePeer: "old-host", SourceCwd: "/work/from-old-host"}
-	m.peerViewTask = &snap
-	if view := stripANSI(m.View()); !strings.Contains(view, "/work/on-mini") || strings.Contains(view, "from-old-host") {
-		t.Fatalf("expected the session's current folder in chat:\n%s", view)
+	// Remote chat shows the session's own folder (not ForkedFrom origin from another host).
+	if snap, ok := m.mgr.Snapshot(remoteTask.ID); ok {
+		snap.Task.Cwd = "/work/on-mini"
+		snap.Task.ForkedFrom = &core.ForkedFrom{SourcePeer: "old-host", SourceCwd: "/work/from-old-host"}
+		footer := stripANSI(m.renderChatFooter(snap, 120, "✧"))
+		if !strings.Contains(footer, "/work/on-mini") || strings.Contains(footer, "from-old-host") {
+			t.Fatalf("expected the session's current folder in chat footer:\n%s", footer)
+		}
 	}
 	m.inputRunes = []rune("remote draft")
+	m.inputPos = len(m.inputRunes)
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.mode != modeCatalog || m.selectedCatalogKey() != selectedKey || string(m.peerViewDrafts[selectedKey]) != "remote draft" {
-		t.Fatalf("Esc should preserve the catalog selection and the remote draft")
+	if m.mode != modeCatalog || !m.onRemoteHost() {
+		t.Fatalf("Esc from mini chat should return to mini's live Catalog, got mode=%v remote=%v", m.mode, m.onRemoteHost())
+	}
+	// Esc from mini's Catalog opens the Hosts picker with mini highlighted; picking This host detaches back to local.
+	m.updateCatalog(tea.KeyMsg{Type: tea.KeyEsc})
+	if !m.catalogHostPicker || m.catalogHostChoices()[m.catalogHostCursor] != m.catalogHostFilter {
+		t.Fatal("Back should highlight mini in Hosts")
+	}
+	m.updateCatalog(tea.KeyMsg{Type: tea.KeyUp})
+	m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
+	_, _, rows = m.buildCatalog()
+	if m.onRemoteHost() || m.catalogHostFilter != localCatalogHost || len(rows) != 1 || rows[0].TaskID != localTask.ID {
+		t.Fatalf("expected This host to detach and show only local sessions, got remote=%v filter=%q rows=%+v", m.onRemoteHost(), m.catalogHostFilter, rows)
+	}
+	// All hosts shows both local and remote sessions; opening mini from All hosts preserves drafts & selection on return!
+	m.updateCatalog(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("M")})
+	m.updateHostPickerMouse(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, Y: 4})
+	_, _, rows = m.buildCatalog()
+	if m.catalogHostPicker || m.catalogHostFilter != "" || len(rows) != 2 {
+		t.Fatal("All hosts should list both sessions")
+	}
+	// Locate the remote row in All hosts and test Esc / Left / <- / pasted <- return gestures.
+	remoteIdx := -1
+	for i, r := range rows {
+		if r.RemoteTaskID == remoteTask.ID {
+			remoteIdx = i
+			break
+		}
+	}
+	if remoteIdx < 0 {
+		t.Fatalf("remote row missing in All hosts: %+v", rows)
+	}
+	m.catalogCursor = remoteIdx
+	selectedKey := rows[remoteIdx].SessionKey
+	_, connect := m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
+	runHostConnectCmd(t, m, connect)
+	if !m.onRemoteHost() || m.mode != modeChat || m.activeTaskID != remoteTask.ID {
+		t.Fatalf("All hosts Enter should attach to mini chat: remote=%v mode=%v active=%q", m.onRemoteHost(), m.mode, m.activeTaskID)
+	}
+	m.inputRunes = []rune("all-hosts draft")
+	m.inputPos = len(m.inputRunes)
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.onRemoteHost() || m.mode != modeCatalog || m.selectedCatalogKey() != selectedKey || string(m.hostDrafts[selectedKey]) != "all-hosts draft" {
+		t.Fatalf("Esc from All-hosts remote chat should detach and preserve selection+draft: remote=%v mode=%v sel=%q draft=%q", m.onRemoteHost(), m.mode, m.selectedCatalogKey(), string(m.hostDrafts[selectedKey]))
 	}
 	for _, gesture := range []string{"left", "typed", "pasted"} {
 		_, connect = m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
-		_, read = m.Update(connect())
-		m.Update(read())
+		runHostConnectCmd(t, m, connect)
 		if gesture == "left" {
 			m.inputPos = len(m.inputRunes)
 			m.Update(tea.KeyMsg{Type: tea.KeyLeft})
-			if m.mode != modePeerView || m.inputPos != len(m.inputRunes)-1 {
+			if m.mode != modeChat || m.inputPos != len(m.inputRunes)-1 {
 				t.Fatal("Left should move the cursor while editing a draft")
 			}
 		}
@@ -429,38 +463,22 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 		case "left":
 			m.scrollFromBottom = 5
 			m.Update(tea.KeyMsg{Type: tea.KeyLeft})
-			if m.mode != modePeerView || m.scrollFromBottom != 0 {
+			if m.mode != modeChat || m.scrollFromBottom != 0 {
 				t.Fatal("first Left while scrolled up should return to the live end")
 			}
 			m.Update(tea.KeyMsg{Type: tea.KeyLeft})
 		case "typed":
-			typePeer(m, "<-")
+			typeUnifiedKeys(m, "<-")
 		case "pasted":
 			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("<-"), Paste: true})
-			if m.mode != modePeerView {
+			if m.mode != modeChat {
 				t.Fatal("pasted <- must wait for Enter")
 			}
 			m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 		}
-		if m.mode != modeCatalog || m.selectedCatalogKey() != selectedKey || m.peerViewID != "" || len(m.peerViewDrafts[selectedKey]) != 0 {
-			t.Fatalf("%s should return to the same selection and close the stream", gesture)
+		if m.onRemoteHost() || m.mode != modeCatalog || m.selectedCatalogKey() != selectedKey || len(m.hostDrafts[selectedKey]) != 0 {
+			t.Fatalf("%s should detach and return to the same All-hosts selection", gesture)
 		}
-	}
-	m.updateCatalog(tea.KeyMsg{Type: tea.KeyEsc})
-	if !m.catalogHostPicker || m.catalogHostChoices()[m.catalogHostCursor] != m.catalogHostFilter {
-		t.Fatal("Back should highlight mini in Hosts")
-	}
-	m.updateCatalog(tea.KeyMsg{Type: tea.KeyUp})
-	m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
-	_, _, rows = m.buildCatalog()
-	if m.catalogHostFilter != localCatalogHost || len(rows) != 1 || rows[0].TaskID != localTask.ID {
-		t.Fatalf("expected This host filter to show only local sessions, got %+v", rows)
-	}
-	m.updateCatalog(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("M")})
-	m.updateHostPickerMouse(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, Y: 4})
-	_, _, rows = m.buildCatalog()
-	if m.catalogHostPicker || m.catalogHostFilter != "" || len(rows) != 2 {
-		t.Fatal("All hosts should list both sessions")
 	}
 	m.width = 52
 	catalogView := stripANSI(m.View())

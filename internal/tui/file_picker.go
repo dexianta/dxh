@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -11,12 +12,12 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dexianta/dxh/internal/manager"
-	"github.com/dexianta/dxh/internal/workspace"
 )
 
 type repoFilesMsg struct {
-	Cwd   string
-	Files []string
+	hostSeq int
+	Cwd     string
+	Files   []string
 }
 
 type fileCacheEntry struct {
@@ -80,9 +81,13 @@ func (m *Model) ensureRepoFilesCmd(cwd string) tea.Cmd {
 	}
 	cur.Loading = true
 	m.fileCache[cwd] = cur
+	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
 	return func() tea.Msg {
-		files := workspace.ListFiles(cwd)
-		return repoFilesMsg{Cwd: cwd, Files: files}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		files := mgr.ListFiles(ctx, cwd)
+		return repoFilesMsg{hostSeq: hostSeq, Cwd: cwd, Files: files}
 	}
 }
 

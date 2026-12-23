@@ -61,9 +61,11 @@ var readMethods = func() map[string]bool {
 }()
 
 type readCache struct {
-	mu      sync.Mutex
-	gen     uint64 // bumped by every invalidation
-	entries map[string]*cacheEntry
+	mu         sync.Mutex
+	maxAge     time.Duration
+	listMaxAge time.Duration
+	gen        uint64 // bumped by every invalidation
+	entries    map[string]*cacheEntry
 
 	offline bool                         // cut off from the server: reads answer from what was last seen
 	last    map[string][]json.RawMessage // every read's last answer, for when offline
@@ -110,12 +112,24 @@ type sessionView struct {
 const maxSessionViews = 8
 
 func newReadCache() *readCache {
+	return newReadCacheWithTTL(cacheMaxAge, listMaxAge)
+}
+
+func newReadCacheWithTTL(entryTTL, listTTL time.Duration) *readCache {
+	if entryTTL <= 0 {
+		entryTTL = cacheMaxAge
+	}
+	if listTTL <= 0 {
+		listTTL = listMaxAge
+	}
 	return &readCache{
-		entries: map[string]*cacheEntry{},
-		last:    map[string][]json.RawMessage{},
-		touched: map[string]uint64{},
-		list:    sessionList{stale: map[string]uint64{}},
-		views:   sessionViews{m: map[string]*sessionView{}},
+		maxAge:     entryTTL,
+		listMaxAge: listTTL,
+		entries:    map[string]*cacheEntry{},
+		last:       map[string][]json.RawMessage{},
+		touched:    map[string]uint64{},
+		list:       sessionList{stale: map[string]uint64{}},
+		views:      sessionViews{m: map[string]*sessionView{}},
 	}
 }
 
@@ -141,7 +155,7 @@ func (rc *readCache) get(key string) (*cacheEntry, bool) {
 	if !ok {
 		return nil, false
 	}
-	if time.Since(e.at) > cacheMaxAge {
+	if time.Since(e.at) > rc.maxAge {
 		delete(rc.entries, key)
 		return nil, false
 	}
@@ -252,7 +266,7 @@ func (c *Client) sortedSnapshots(ctx context.Context) ([]manager.TaskSnapshot, e
 		rc.mu.Unlock()
 		return c.composeList(), nil
 	}
-	whole := !l.loaded || time.Since(l.at) > listMaxAge
+	whole := !l.loaded || time.Since(l.at) > rc.listMaxAge
 	var ids []string
 	if !whole {
 		for id := range l.stale {
@@ -418,7 +432,7 @@ func (c *Client) sessionSnapshot(ctx context.Context, taskID string) (manager.Ta
 	rc.mu.Lock()
 	v := vs.m[taskID]
 	sent := rc.seq
-	if v != nil && (rc.offline || v.current && time.Since(v.at) <= cacheMaxAge) {
+	if v != nil && (rc.offline || v.current && time.Since(v.at) <= rc.maxAge) {
 		snap := v.snap
 		v.used = sent
 		rc.mu.Unlock()

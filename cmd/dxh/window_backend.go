@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sort"
@@ -9,12 +10,14 @@ import (
 
 	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/tui"
 )
 
 // windowBackend is what a window runs on: the dxh server it attached to.
 type windowBackend struct {
-	backend backend.Backend
-	close   func()
+	backend    backend.Backend
+	peerDialer tui.PeerDialer
+	close      func()
 	// lost is closed if the server goes away for good; lostErr says why.
 	lost    <-chan struct{}
 	lostErr func() error
@@ -42,8 +45,22 @@ func attachToServer(opts tuiOptions) (windowBackend, error) {
 		}
 		core.LogWarn("dxh server call failed", "method", method, "err", err)
 	})
+	sockPath := serverSocketPath(dbPath)
 	return windowBackend{
 		backend: c,
+		peerDialer: func(ctx context.Context, target backend.PeerRef) (backend.Backend, backend.Welcome, func(), error) {
+			rc, w, err := backend.DialPeerProxy(ctx, sockPath, target, backend.Hello{DxhVersion: core.Version})
+			if err != nil {
+				return nil, backend.Welcome{}, nil, err
+			}
+			rc.OnError(func(method string, err error) {
+				if backend.IsConnectionError(err) {
+					return
+				}
+				core.LogWarn("remote host call failed", "host", target.Name, "method", method, "err", err)
+			})
+			return rc, w, func() { _ = rc.Close() }, nil
+		},
 		close: func() {
 			writeCallStats(c, started)
 			_ = c.Close()

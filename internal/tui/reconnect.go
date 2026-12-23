@@ -65,7 +65,7 @@ func reconnectBanner(since time.Time, width int) string {
 // upgradeWaiting reports the version of an older server that agreed to leave for this window's
 // dxh once its work is done, while it hasn't (backend.Upgrading).
 func (m *Model) upgradeWaiting() (serverVersion string, waiting bool) {
-	if u, ok := m.mgr.(backend.Upgrading); ok {
+	if u, ok := m.local().(backend.Upgrading); ok {
 		return u.UpgradeWaiting()
 	}
 	return "", false

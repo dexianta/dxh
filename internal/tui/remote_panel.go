@@ -37,10 +37,10 @@ func (m *Model) handleRemoteRelayMoved(msg remoteRelayMovedMsg) tea.Cmd {
 
 // refreshRemote re-reads the phone link's state from the session owner.
 func (m *Model) refreshRemote() {
-	if m.mgr == nil {
+	if m.local() == nil {
 		return
 	}
-	m.applyRemoteState(m.mgr.RemoteState())
+	m.applyRemoteState(m.local().RemoteState())
 }
 
 // relayPeersKey identifies a relay roster, to tell whether it changed.
@@ -103,32 +103,32 @@ const remoteInsecureLegacyKey = "remote_insecure_legacy_checked"
 // have to rediscover (`/remote-server <url> insecure`), once, and says so. Relays saved
 // afterwards still need the explicit keyword.
 func (m *Model) grandfatherPlainHTTPRelay() {
-	if m.mgr == nil || m.mgr.Setting(remoteInsecureLegacyKey) != "" {
+	if m.local() == nil || m.local().Setting(remoteInsecureLegacyKey) != "" {
 		return
 	}
-	_ = m.mgr.SaveSetting(remoteInsecureLegacyKey, "1")
-	srv, _ := m.mgr.RemoteConfig()
+	_ = m.local().SaveSetting(remoteInsecureLegacyKey, "1")
+	srv, _ := m.local().RemoteConfig()
 	srv = strings.TrimRight(strings.TrimSpace(srv), "/")
-	if srv == "" || strings.TrimSpace(m.mgr.Setting(remoteInsecureKey)) != "" {
+	if srv == "" || strings.TrimSpace(m.local().Setting(remoteInsecureKey)) != "" {
 		return
 	}
 	if remote.CheckRelayURL(srv, false) == nil {
 		return // https, loopback or tailnet: nothing to keep
 	}
-	_ = m.mgr.SaveSetting(remoteInsecureKey, srv)
+	_ = m.local().SaveSetting(remoteInsecureKey, srv)
 	m.setToastFor("Your saved relay "+srv+" is plain http:// — still allowed, but prefer https:// or Tailscale", 8*time.Second)
 }
 
 // remoteRelayInsecureOK reports whether the user opted in to serverURL being plain HTTP.
 func (m *Model) remoteRelayInsecureOK(serverURL string) bool {
 	srv := strings.TrimRight(strings.TrimSpace(serverURL), "/")
-	return srv != "" && strings.TrimRight(strings.TrimSpace(m.mgr.Setting(remoteInsecureKey)), "/") == srv
+	return srv != "" && strings.TrimRight(strings.TrimSpace(m.local().Setting(remoteInsecureKey)), "/") == srv
 }
 
 // startRemoteAgent turns the phone link on (or moves it to another relay or local mode).
 func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.Cmd {
 	m.reportOpenSession() // the phone opens on the session this window has open
-	err := m.mgr.RemoteStart(serverURL, hostToken, localListen)
+	err := m.local().RemoteStart(serverURL, hostToken, localListen)
 	m.refreshRemote()
 	if err != nil {
 		m.setErrorToast("Remote error: " + err.Error())
@@ -145,7 +145,8 @@ func (m *Model) Close() {
 	m.catalogAssistant.cancelRequest()
 	m.catalogAsk.cancelRequest()
 	m.catalogTopics.cancelRequest()
-	m.closePeerStream()
+	m.cancelPendingHostSwitch(false)
+	m.closeRemoteHost()
 	m.cancelAllShellCmds()
 }
 
@@ -155,11 +156,11 @@ func (m *Model) openRemotePanel() tea.Cmd {
 	}
 	m.sidebarFocused = false
 	m.mode = modeRemote
-	if rs := m.mgr.RemoteState(); rs.Running {
+	if rs := m.local().RemoteState(); rs.Running {
 		m.applyRemoteState(rs)
 		return nil
 	}
-	serverURL, hostToken := m.mgr.RemoteConfig()
+	serverURL, hostToken := m.local().RemoteConfig()
 	return m.startRemoteAgent(serverURL, hostToken, "")
 }
 
@@ -174,14 +175,14 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 		return m.openRemotePanel()
 
 	case "off", "stop", "revoke", "close":
-		if !m.mgr.RemoteState().Running {
+		if !m.local().RemoteState().Running {
 			m.refreshRemote()
 			m.setToast("Remote control is not running")
 			return nil
 		}
 		// Explicitly off: it doesn't come back on restart, and the link is really revoked (turning
 		// it on again issues a new link and QR).
-		err := m.mgr.RemoteStop(true)
+		err := m.local().RemoteStop(true)
 		m.refreshRemote()
 		if err != nil {
 			m.setErrorToast("Remote error: " + err.Error())
@@ -194,10 +195,10 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 		return nil
 
 	case "rotate", "refresh", "new":
-		if !m.mgr.RemoteState().Running {
+		if !m.local().RemoteState().Running {
 			return m.openRemotePanel()
 		}
-		newURL, err := m.mgr.RemoteRotate()
+		newURL, err := m.local().RemoteRotate()
 		if err != nil {
 			m.setErrorToast("Rotate failed: " + err.Error())
 			return nil
@@ -214,8 +215,8 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 
 	case "copy", "single":
 		st := m.remoteStatus
-		if m.mgr != nil {
-			if rs := m.mgr.RemoteState(); rs.Running {
+		if m.local() != nil {
+			if rs := m.local().RemoteState(); rs.Running {
 				st = rs.Status
 			}
 		}
@@ -289,7 +290,7 @@ func looksLikeRemoteHostArg(s string) bool {
 func (m *Model) executeServerCommand(args string) tea.Cmd {
 	raw := strings.TrimSpace(args)
 	if raw == "" {
-		srv, tok := m.mgr.RemoteConfig()
+		srv, tok := m.local().RemoteConfig()
 		if srv == "" {
 			m.setToast("No remote server set (local mode) · connect with /remote <host>[:code]")
 			return nil
@@ -304,12 +305,12 @@ func (m *Model) executeServerCommand(args string) tea.Cmd {
 	}
 
 	if strings.EqualFold(raw, "clear") || strings.EqualFold(raw, "none") || strings.EqualFold(raw, "local") || strings.EqualFold(raw, "off") {
-		if err := m.mgr.SetRemoteConfig("", ""); err != nil {
+		if err := m.local().SetRemoteConfig("", ""); err != nil {
 			m.setErrorToast("Failed to clear server: " + err.Error())
 			return nil
 		}
-		_ = m.mgr.SaveSetting(remoteInsecureKey, "")
-		if m.mgr.RemoteState().Running {
+		_ = m.local().SaveSetting(remoteInsecureKey, "")
+		if m.local().RemoteState().Running {
 			m.setToast("Cleared remote server — switching to local mode")
 			return m.startRemoteAgent("", "", "")
 		}
@@ -405,8 +406,8 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 		return nil
 	}
 
-	prevServer, prevToken := m.mgr.RemoteConfig()
-	if err := m.mgr.SetRemoteConfig(targetURL, msg.token); err != nil {
+	prevServer, prevToken := m.local().RemoteConfig()
+	if err := m.local().SetRemoteConfig(targetURL, msg.token); err != nil {
 		m.setErrorToast("Connected, but failed to save config: " + err.Error())
 		return nil
 	}
@@ -415,18 +416,18 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 		insecureURL = targetURL
 		detail += " · ⚠ plain HTTP (insecure)"
 	}
-	_ = m.mgr.SaveSetting(remoteInsecureKey, insecureURL)
+	_ = m.local().SaveSetting(remoteInsecureKey, insecureURL)
 	if m.mode == modeChat || m.mode == modeCatalog {
 		m.prevMode = m.mode
 	}
 	m.sidebarFocused = false
 	m.mode = modeRemote
-	if rs := m.mgr.RemoteState(); rs.Running {
+	if rs := m.local().RemoteState(); rs.Running {
 		if !rs.Status.LocalMode && !remote.IsWorkspaceKey(prevToken) && !remote.IsWorkspaceKey(msg.token) && strings.TrimRight(prevServer, "/") != strings.TrimRight(targetURL, "/") {
 			// A relay move: the same link carries on at the new address. The session owner tells
 			// connected phones where it is, keeps the tunnel (doesn't revoke it), then reconnects.
 			m.setToastFor("✓ Remote server saved: "+targetURL+detail+" — moving the phone link…", 6*time.Second)
-			serverURL, token, mgr := targetURL, msg.token, m.mgr
+			serverURL, token, mgr := targetURL, msg.token, m.local()
 			return func() tea.Msg {
 				told, err := mgr.RemoteMoveRelay(serverURL, token)
 				return remoteRelayMovedMsg{serverURL: serverURL, told: told, err: err}
@@ -529,7 +530,7 @@ func (m *Model) updateRemote(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) savedRemoteServerLink() string {
-	serverURL, token := m.mgr.RemoteConfig()
+	serverURL, token := m.local().RemoteConfig()
 	if serverURL == "" || token == "" {
 		return serverURL
 	}

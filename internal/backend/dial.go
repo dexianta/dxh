@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -97,6 +99,122 @@ func Dial(ctx context.Context, path string, hello Hello) (*Client, Welcome, erro
 	return DialSpawning(ctx, path, hello, nil)
 }
 
+// DialWSFunc dials one WebSocket connection carrying the window protocol.
+type DialWSFunc func(ctx context.Context) (*websocket.Conn, error)
+
+// Remote read-cache TTLs and call timeout: over a 50+ ms WAN/relay link, push updates
+// invalidate changed reads immediately, and a bounded default call timeout prevents a dead
+// remote host from freezing the viewing window's input loop.
+const (
+	remoteCacheMaxAge = 30 * time.Second
+	remoteListMaxAge  = 60 * time.Second
+	remoteCallTimeout = 15 * time.Second
+)
+
+// DialCustom connects a window over a caller-supplied WebSocket dialer (for example a remote
+// peer's /api/peer/window endpoint or the local server's /peer-window bridge). The returned
+// Client caches reads with remote-friendly TTLs, negotiates delta timelines and mutation
+// receipts, and reconnects automatically on transient disconnects.
+func DialCustom(ctx context.Context, dialFn DialWSFunc, hello Hello) (*Client, Welcome, error) {
+	if hello.Client == "" {
+		hello.Client = "window"
+	}
+	l, w, err := connect(ctx, dialFn, hello)
+	if err != nil {
+		return nil, Welcome{}, err
+	}
+	cache := newReadCacheWithTTL(remoteCacheMaxAge, remoteListMaxAge)
+	t := &socketTransport{
+		dial:    dialFn,
+		remote:  true,
+		hello:   hello,
+		cache:   cache,
+		updates: NewUpdateQueue(),
+		done:    make(chan struct{}),
+		quit:    make(chan struct{}),
+
+		pingEvery:   pingEvery,
+		pingTimeout: pingTimeout,
+	}
+	c := &Client{t: t, updates: t.updates.C(), conn: t, cache: cache}
+	t.reconnected = c.replayWindowState
+	t.attach(l, w, false)
+	return c, w, nil
+}
+
+// DialPeerProxy dials a paired peer's /api/peer/window endpoint through the local dxh
+// server's Unix socket /peer-window bridge, so peer credentials and relay tunnels never leave
+// the local server process.
+func DialPeerProxy(ctx context.Context, socketPath string, target PeerRef, hello Hello) (*Client, Welcome, error) {
+	q := url.Values{}
+	if target.Name != "" {
+		q.Set("peer_name", target.Name)
+	}
+	if target.ID != "" {
+		q.Set("peer_id", target.ID)
+	}
+	if target.URL != "" {
+		q.Set("peer_url", target.URL)
+	}
+	wsURL := "ws://dxh" + PeerWindowPath
+	if enc := q.Encode(); enc != "" {
+		wsURL += "?" + enc
+	}
+	dialFn := func(dctx context.Context) (*websocket.Conn, error) {
+		tr := &http.Transport{
+			DisableKeepAlives: true,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", socketPath)
+			},
+		}
+		hc := &http.Client{Transport: tr}
+		ws, resp, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{
+			HTTPClient:      hc,
+			CompressionMode: websocket.CompressionContextTakeover,
+		})
+		if err != nil {
+			tr.CloseIdleConnections()
+			bodyMsg := ""
+			if resp != nil && resp.Body != nil {
+				b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+				_ = resp.Body.Close()
+				bodyMsg = strings.TrimSpace(string(b))
+			}
+			if resp != nil {
+				switch resp.StatusCode {
+				case http.StatusNotFound:
+					if resp.Header.Get(PeerProxyHeader) == "" {
+						return nil, &RefusedError{Reason: "local dxh server does not support /peer-window yet — run /reload"}
+					}
+					return nil, &RefusedError{Reason: fmt.Sprintf("peer %q does not support remote host attach yet — update it with /peer update %s", target.Name, target.Name)}
+				case http.StatusNotImplemented:
+					return nil, &RefusedError{Reason: fmt.Sprintf("peer %q does not support remote host attach yet — update it with /peer update %s", target.Name, target.Name)}
+				case http.StatusGone:
+					if bodyMsg == "" {
+						bodyMsg = fmt.Sprintf("peer %q is no longer available", target.Name)
+					}
+					return nil, &RefusedError{Reason: bodyMsg}
+				case http.StatusUnauthorized, http.StatusForbidden:
+					if bodyMsg == "" {
+						bodyMsg = "peer rejected authentication (pairing revoked or invalid)"
+					}
+					return nil, &RefusedError{Reason: bodyMsg}
+				case http.StatusServiceUnavailable:
+					return nil, errServerBusy
+				}
+				if bodyMsg != "" {
+					return nil, fmt.Errorf("%s", bodyMsg)
+				}
+			}
+			return nil, err
+		}
+		ws.SetReadLimit(maxFrame)
+		return ws, nil
+	}
+	return DialCustom(ctx, dialFn, hello)
+}
+
 // DialSpawning is Dial that starts a server through spawn when nobody answers, both now and
 // whenever the window later finds its server gone (docs/server.md §8.1). It keeps dialing
 // until ctx ends.
@@ -104,12 +222,13 @@ func DialSpawning(ctx context.Context, path string, hello Hello, spawn Spawner) 
 	if hello.Client == "" {
 		hello.Client = "window"
 	}
+	dialFn := func(dctx context.Context) (*websocket.Conn, error) { return dialWS(dctx, path) }
 	var spawned time.Time
 	var l *link
 	var w Welcome
 	for {
 		var err error
-		l, w, err = connect(ctx, path, hello)
+		l, w, err = connect(ctx, dialFn, hello)
 		if err == nil {
 			break
 		}
@@ -135,6 +254,7 @@ func DialSpawning(ctx context.Context, path string, hello Hello, spawn Spawner) 
 	cache := newReadCache()
 	t := &socketTransport{
 		path:    path,
+		dial:    dialFn,
 		hello:   hello,
 		spawn:   spawn,
 		cache:   cache,
@@ -152,8 +272,8 @@ func DialSpawning(ctx context.Context, path string, hello Hello, spawn Spawner) 
 }
 
 // connect dials the server and says hello, returning the link it made.
-func connect(ctx context.Context, path string, hello Hello) (*link, Welcome, error) {
-	ws, err := dialWS(ctx, path)
+func connect(ctx context.Context, dialFn DialWSFunc, hello Hello) (*link, Welcome, error) {
+	ws, err := dialFn(ctx)
 	if err != nil {
 		return nil, Welcome{}, err
 	}
@@ -196,14 +316,20 @@ type RefusedError struct{ Reason string }
 func (e *RefusedError) Error() string { return "the dxh server refused this window: " + e.Reason }
 
 func dialWS(ctx context.Context, path string) (*websocket.Conn, error) {
-	hc := &http.Client{Transport: &http.Transport{
+	tr := &http.Transport{
+		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", path)
 		},
-	}}
+	}
+	hc := &http.Client{Transport: tr}
 	ws, resp, err := websocket.Dial(ctx, "ws://dxh"+windowPath, &websocket.DialOptions{HTTPClient: hc})
 	if err != nil {
+		tr.CloseIdleConnections()
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		// An idle server can close an accepted socket before writing its 503.
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || (resp != nil && resp.StatusCode == http.StatusServiceUnavailable) {
 			return nil, errServerBusy
@@ -220,6 +346,8 @@ func dialWS(ctx context.Context, path string) (*websocket.Conn, error) {
 // so the reader never waits on the window.
 type socketTransport struct {
 	path        string
+	dial        DialWSFunc
+	remote      bool // remote peer backend: never sends local ControlUpgrade requests
 	hello       Hello
 	spawn       Spawner    // nil: never start a server
 	cache       *readCache // invalidated by each update as it arrives, before the window hears of it
@@ -254,11 +382,24 @@ type link struct {
 	err     error
 }
 
-// attach makes l the current link. On a reconnect (fresh), nothing cached is known to be current
-// and the server that patched the window's sessions is gone, so the cache starts over, in the
-// same step: no read sees an empty cache with no link to fill it.
-func (t *socketTransport) attach(l *link, w Welcome, fresh bool) {
+// attach makes l the current link unless the transport has already ended or been closed.
+// On a reconnect (fresh), nothing cached is known to be current and the server that patched
+// the window's sessions is gone, so the cache starts over, in the same step: no read sees an
+// empty cache with no link to fill it.
+func (t *socketTransport) attach(l *link, w Welcome, fresh bool) bool {
 	t.mu.Lock()
+	if t.err != nil {
+		t.mu.Unlock()
+		_ = l.ws.CloseNow()
+		return false
+	}
+	select {
+	case <-t.quit:
+		t.mu.Unlock()
+		_ = l.ws.CloseNow()
+		return false
+	default:
+	}
 	if fresh {
 		t.cache.clear()
 	}
@@ -268,7 +409,7 @@ func (t *socketTransport) attach(l *link, w Welcome, fresh bool) {
 	t.attached = make(chan struct{})
 	t.cur, t.welcome = l, w
 	t.cutSince = time.Time{}
-	older := serverOlder(w.DxhVersion, t.hello.DxhVersion)
+	older := !t.remote && serverOlder(w.DxhVersion, t.hello.DxhVersion)
 	ask := older && !t.upgradeAsked[w.ServerID] && len(t.upgradeAsked) < maxUpgradeAsks
 	if ask {
 		if t.upgradeAsked == nil {
@@ -285,6 +426,7 @@ func (t *socketTransport) attach(l *link, w Welcome, fresh bool) {
 	if ask {
 		go t.askUpgrade(w.DxhVersion)
 	}
+	return true
 }
 
 // serverOlder reports whether a server of version server is older than a window of version
@@ -338,6 +480,13 @@ func (t *socketTransport) RoundTrip(ctx context.Context, call Call) (Result, err
 	if l == nil {
 		return Result{}, ErrReconnecting
 	}
+	if t.remote {
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, remoteCallTimeout)
+			defer cancel()
+		}
+	}
 	switch call.Method {
 	case "QueuedDraft", "RemoveQueuedPrompt", "MoveQueuedPromptToSubagent":
 		if !w.Features.QueueIDs {
@@ -351,6 +500,10 @@ func (t *socketTransport) RoundTrip(ctx context.Context, call Call) (Result, err
 		ref = &MutationRef{ID: hex.EncodeToString(id[:]), ServerID: w.ServerID}
 	}
 	res, err := t.roundTrip(ctx, l, call, ref)
+	if ref != nil && errors.Is(err, context.DeadlineExceeded) {
+		// A timed-out tracked mutation over a stalled link may already have executed on the host.
+		return Result{}, ErrUnknownOutcome
+	}
 	if ref == nil || !errors.Is(err, ErrDisconnected) {
 		return res, err
 	}
@@ -407,7 +560,25 @@ func (t *socketTransport) roundTrip(ctx context.Context, l *link, call Call, ref
 		delete(l.pending, call.ID)
 		l.mu.Unlock()
 	}
-	if err := writeFrame(l.ws, frame{Type: frameCall, Mutation: ref, ID: call.ID, Method: call.Method, Args: call.Args}); err != nil {
+	if err := ctx.Err(); err != nil {
+		forget()
+		return Result{}, err
+	}
+	wTimeout := writeTimeout
+	if t.remote && remoteCallTimeout < wTimeout {
+		wTimeout = remoteCallTimeout
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl)
+		if rem <= 0 {
+			forget()
+			return Result{}, context.DeadlineExceeded
+		}
+		if rem < wTimeout {
+			wTimeout = rem
+		}
+	}
+	if err := writeFrameTimeout(l.ws, frame{Type: frameCall, Mutation: ref, ID: call.ID, Method: call.Method, Args: call.Args}, wTimeout); err != nil {
 		forget()
 		// The link may be going because the server said why (a stop, a restart), which its
 		// reader is about to hear: dropping on this bare error first would lose that, and
@@ -567,7 +738,7 @@ func (t *socketTransport) redial(planned bool) {
 		case <-time.After(wait):
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), helloTimeout)
-		l, w, err := connect(ctx, t.path, t.hello)
+		l, w, err := connect(ctx, t.dial, t.hello)
 		cancel()
 		var refused *RefusedError
 		if errors.As(err, &refused) {
@@ -585,13 +756,9 @@ func (t *socketTransport) redial(planned bool) {
 			wait = redialFirst
 		}
 		if err == nil {
-			select {
-			case <-t.quit:
-				_ = l.ws.CloseNow()
+			if !t.attach(l, w, true) {
 				return
-			default:
 			}
-			t.attach(l, w, true)
 			if t.reconnected != nil {
 				t.reconnected()
 			}
@@ -613,6 +780,7 @@ func (t *socketTransport) end(err error) {
 	l := t.cur
 	t.mu.Unlock()
 	close(t.done)
+	t.updates.Close()
 	if l != nil {
 		t.drop(l, net.ErrClosed)
 	}

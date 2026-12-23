@@ -45,7 +45,7 @@ var artifactMarkdownRef = regexp.MustCompile(`\]\((dxh-artifact://[^ )\n]+)\)`)
 
 func (m *Model) listArtifacts() {
 	var p artifactPanel
-	snap, ok := m.chatSession().snapshot()
+	snap, ok := m.mgr.Snapshot(m.activeTaskID)
 	if !ok {
 		return
 	}
@@ -78,7 +78,8 @@ func (m *Model) openArtifact(id, ref string) tea.Cmd {
 		p.cursor = prev.cursor
 	}
 	m.artifacts = p
-	return m.chatSession().readArtifact(id, ref)
+	mgr := m.mgr
+	return func() tea.Msg { a, err := mgr.ReadArtifact(id, ref); return artifactResult{p, a, err} }
 }
 
 func (p *artifactPanel) load(a core.Artifact, err error) {

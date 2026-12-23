@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -19,17 +18,18 @@ type gitStatusInfo struct {
 }
 
 type gitStatusMsg struct {
-	Cwd    string
-	Branch string
-	Hash   string
-	Dirty  bool
+	hostSeq int
+	Cwd     string
+	Branch  string
+	Hash    string
+	Dirty   bool
 }
 
 const gitStatusTTL = 5 * time.Second
 
 func (m *Model) ensureGitStatusCmd(cwd string) tea.Cmd {
 	cwd = strings.TrimSpace(cwd)
-	if cwd == "" {
+	if cwd == "" || m.mgr == nil {
 		return nil
 	}
 	clean := filepath.Clean(cwd)
@@ -46,13 +46,18 @@ func (m *Model) ensureGitStatusCmd(cwd string) tea.Cmd {
 		m.gitCache[clean] = gitStatusInfo{InFlight: true}
 	}
 
+	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
 	return func() tea.Msg {
-		branch, hash, dirty := probeGitStatus(clean)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		info := mgr.GitStatus(ctx, clean)
 		return gitStatusMsg{
-			Cwd:    clean,
-			Branch: branch,
-			Hash:   hash,
-			Dirty:  dirty,
+			hostSeq: hostSeq,
+			Cwd:     clean,
+			Branch:  info.Branch,
+			Hash:    info.Hash,
+			Dirty:   info.Dirty,
 		}
 	}
 }
@@ -67,46 +72,4 @@ func (m *Model) cachedGitStatus(cwd string) (branch, hash string, dirty bool, ok
 		return "", "", false, false
 	}
 	return info.Branch, info.Hash, info.Dirty, true
-}
-
-func probeGitStatus(cwd string) (branch, hash string, dirty bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", cwd, "status", "--porcelain=v2", "--branch")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", "", false
-	}
-	return parseGitPorcelainV2(string(out))
-}
-
-func parseGitPorcelainV2(out string) (branch, hash string, dirty bool) {
-	lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
-	for _, line := range lines {
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "# ") {
-			switch {
-			case strings.HasPrefix(line, "# branch.oid "):
-				oid := strings.TrimSpace(strings.TrimPrefix(line, "# branch.oid "))
-				if oid != "" && oid != "(initial)" {
-					if len(oid) > 7 {
-						oid = oid[:7]
-					}
-					hash = oid
-				}
-			case strings.HasPrefix(line, "# branch.head "):
-				head := strings.TrimSpace(strings.TrimPrefix(line, "# branch.head "))
-				if head == "(detached)" || head == "HEAD" {
-					branch = "detached"
-				} else {
-					branch = head
-				}
-			}
-			continue
-		}
-		dirty = true
-	}
-	return branch, hash, dirty
 }

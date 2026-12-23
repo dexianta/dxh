@@ -135,6 +135,11 @@ func TrimmedForWire(text string) bool {
 	return len(text) == maxPeerItemTextBytes+len("\n…") && strings.HasSuffix(text, "\n…")
 }
 
+// CanAccessTask reports whether peer p may view or interact with task t.
+func CanAccessTask(p store.PeerRecord, t core.Task) bool {
+	return peerCanAccessTask(p, t)
+}
+
 func peerCanAccessTask(p store.PeerRecord, t core.Task) bool {
 	if t.ForkedFrom != nil && t.ForkedFrom.SourcePeerID != "" && t.ForkedFrom.SourcePeerID != p.ID {
 		return false
@@ -777,6 +782,85 @@ type StreamClient struct {
 	mu     sync.Mutex
 	err    error
 	closed bool
+}
+
+// ErrWindowUnsupported is returned by DialWindow when the remote peer predates /api/peer/window.
+var ErrWindowUnsupported = errors.New("peer does not support remote host window protocol")
+
+// ErrWindowUnauthorized is returned by DialWindow when the remote peer rejects credentials (401/403).
+var ErrWindowUnauthorized = errors.New("peer rejected authentication (pairing revoked or invalid)")
+
+// DialWindow opens a raw authenticated WebSocket to peer p's /api/peer/window endpoint
+// (over direct HTTPS/Tailscale or the relay tunnel), with WebSocket compression enabled.
+func (c *Client) DialWindow(ctx context.Context, p store.PeerRecord) (*websocket.Conn, error) {
+	base, err := ValidatePeerURL(p.URL)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		u  *url.URL
+		hc = c.http
+	)
+	if targetID, ok := ParseRelayTargetID(base); ok {
+		dialer := c.effectiveRelayDialer()
+		if dialer == nil {
+			return nil, fmt.Errorf("relay peer %q unavailable — connect to your remote server first", p.Name)
+		}
+		u = &url.URL{
+			Scheme: "ws",
+			Host:   "relay.peer",
+			Path:   "/api/peer/window",
+		}
+		hc = &http.Client{
+			Transport: &http.Transport{
+				DisableKeepAlives: true,
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return dialer(ctx, targetID)
+				},
+			},
+			CheckRedirect: rejectPeerRedirect,
+		}
+	} else {
+		u, err = url.Parse(base)
+		if err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			u.Scheme = "wss"
+		} else {
+			u.Scheme = "ws"
+		}
+		u.Path = strings.TrimRight(u.Path, "/") + "/api/peer/window"
+	}
+
+	dialCtx, dialCancel := context.WithTimeout(ctx, 20*time.Second)
+	defer dialCancel()
+
+	hdr := http.Header{}
+	if p.OutboundToken != "" {
+		hdr.Set("Authorization", "Bearer "+p.OutboundToken)
+	}
+	conn, resp, err := websocket.Dial(dialCtx, u.String(), &websocket.DialOptions{
+		HTTPClient:      hc,
+		HTTPHeader:      hdr,
+		CompressionMode: websocket.CompressionContextTakeover,
+	})
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if resp != nil {
+			switch resp.StatusCode {
+			case http.StatusNotFound, http.StatusNotImplemented:
+				return nil, ErrWindowUnsupported
+			case http.StatusUnauthorized, http.StatusForbidden:
+				return nil, ErrWindowUnauthorized
+			}
+		}
+		return nil, err
+	}
+	conn.SetReadLimit(256 << 20)
+	return conn, nil
 }
 
 // DialStream opens a live /api/peer/ws stream to peer p (optionally pre-selecting initialTaskID).

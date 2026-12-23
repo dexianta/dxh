@@ -95,7 +95,7 @@ func (m *Model) updateConnectionPicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			// Saved even when empty, so a key left from an earlier connection of this name goes.
-			if err := m.mgr.SaveSetting(connectionKeySetting(conn.Name), key); err != nil {
+			if err := m.local().SaveSetting(connectionKeySetting(conn.Name), key); err != nil {
 				s.err = fmt.Errorf("saved %s, but not its API key: %w", conn.Name, err)
 				return m, nil
 			}
@@ -129,7 +129,7 @@ func (m *Model) selectLLMProvider(choice llmProviderChoice) tea.Cmd {
 	s := &m.connectionPicker
 	raw, err := json.Marshal(choice)
 	if err == nil {
-		err = m.mgr.SaveSetting(s.setting+"_choice", string(raw))
+		err = m.local().SaveSetting(s.setting+"_choice", string(raw))
 	}
 	if err != nil {
 		s.err = err

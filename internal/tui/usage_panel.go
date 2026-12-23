@@ -15,15 +15,17 @@ import (
 )
 
 type usageLoadedMsg struct {
-	usage map[core.Harness]core.ProviderUsage
+	hostSeq int
+	usage   map[core.Harness]core.ProviderUsage
 }
 
 func (m *Model) fetchUsageCmd() tea.Cmd {
 	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
 		defer cancel()
-		return usageLoadedMsg{usage: mgr.RefreshUsage(ctx)}
+		return usageLoadedMsg{hostSeq: hostSeq, usage: mgr.RefreshUsage(ctx)}
 	}
 }
 

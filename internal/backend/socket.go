@@ -49,12 +49,21 @@ const (
 	// maxFrame bounds one message. A snapshot with a long timeline runs to megabytes; the
 	// library's default (32 KiB) would cut it off.
 	maxFrame = 256 << 20
+	// PeerMaxFrame caps an inbound peer-window frame (32 MiB covers 20 MiB base64 uploads
+	// without allowing a remote peer to send 256 MiB frames).
+	PeerMaxFrame = 32 << 20
 	// writeTimeout drops a peer that stops reading.
 	writeTimeout = 30 * time.Second
 	// helloTimeout drops a connection that never says hello.
 	helloTimeout = 10 * time.Second
 	// windowPath is the HTTP path windows connect on.
 	windowPath = "/window"
+	// PeerWindowPath is the HTTP path on the local server socket that bridges an authenticated
+	// window connection to a paired peer's /api/peer/window endpoint.
+	PeerWindowPath = "/peer-window"
+	// PeerProxyHeader is set by the local /peer-window proxy on responses so DialPeerProxy can
+	// tell an older local server (404 without header) from an older remote peer (404 with header).
+	PeerProxyHeader = "X-DXH-Peer-Proxy"
 )
 
 // MaxSocketPath is the longest Unix socket path every supported OS accepts (macOS allows 104
@@ -189,13 +198,20 @@ func readFrame(ctx context.Context, ws *websocket.Conn) (frame, error) {
 }
 
 // writeFrame writes f with its own timeout. The library closes the connection when a write's
-// context ends mid-write, so a call's context is never used here.
+// context ends mid-write, so a call's context is never used directly here.
 func writeFrame(ws *websocket.Conn, f frame) error {
+	return writeFrameTimeout(ws, f, writeTimeout)
+}
+
+func writeFrameTimeout(ws *websocket.Conn, f frame, timeout time.Duration) error {
+	if timeout <= 0 || timeout > writeTimeout {
+		timeout = writeTimeout
+	}
 	data, err := json.Marshal(f)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	return ws.Write(ctx, websocket.MessageText, data)
 }
@@ -215,6 +231,10 @@ type ServerOptions struct {
 	Control ControlFunc
 	// Draining reports whether the server is on its way out, for the welcome; nil: never.
 	Draining func() bool
+	// PeerWindow handles authenticated /peer-window WebSocket proxy requests from local windows.
+	PeerWindow http.HandlerFunc
+	// MaxFrame overrides the per-message read limit when > 0 (defaults to maxFrame).
+	MaxFrame int64
 }
 
 // Server serves windows over a listener, normally the Unix socket ListenUnix opens.
@@ -241,6 +261,9 @@ func NewServer(opts ServerOptions) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc(windowPath, s.handleWindow)
 	mux.HandleFunc(controlPath, s.handleControl)
+	if opts.PeerWindow != nil {
+		mux.HandleFunc(PeerWindowPath, s.handlePeerWindow)
+	}
 	s.http = &http.Server{Handler: mux, ReadHeaderTimeout: helloTimeout, ConnContext: withPeerUID}
 	return s
 }
@@ -336,7 +359,39 @@ func (s *Server) logf(format string, a ...any) {
 	}
 }
 
+func (s *Server) handlePeerWindow(w http.ResponseWriter, r *http.Request) {
+	id, ok := allowedPeer(r.Context())
+	if !ok {
+		s.logf("peer-window: refused %s", id.User)
+		http.Error(w, "not this server's user", http.StatusForbidden)
+		return
+	}
+	s.opts.PeerWindow(w, r)
+}
+
 func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
+	id, ok := allowedPeer(r.Context())
+	if !ok {
+		s.logf("window: refused %s", id.User)
+		http.Error(w, "not this server's user", http.StatusForbidden)
+		return
+	}
+	s.serveAuthenticatedWindow(w, r, id, s.opts.Open, nil)
+}
+
+// ServeAuthenticatedWindow upgrades an already-authenticated HTTP request (for example a
+// peer-token-authenticated /api/peer/window request) and runs the standard window protocol
+// against the Backend opened by open, with WebSocket compression enabled.
+func (s *Server) ServeAuthenticatedWindow(w http.ResponseWriter, r *http.Request, id Identity, open func(Hello) (Backend, func(), error)) {
+	if open == nil {
+		open = s.opts.Open
+	}
+	s.serveAuthenticatedWindow(w, r, id, open, &websocket.AcceptOptions{
+		CompressionMode: websocket.CompressionContextTakeover,
+	})
+}
+
+func (s *Server) serveAuthenticatedWindow(w http.ResponseWriter, r *http.Request, id Identity, open func(Hello) (Backend, func(), error), acceptOpts *websocket.AcceptOptions) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -356,18 +411,16 @@ func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	id, ok := allowedPeer(r.Context())
-	if !ok {
-		s.logf("window: refused %s", id.User)
-		http.Error(w, "not this server's user", http.StatusForbidden)
-		return
-	}
-	ws, err := websocket.Accept(w, r, nil)
+	ws, err := websocket.Accept(w, r, acceptOpts)
 	if err != nil {
 		s.logf("window: accept: %v", err)
 		return
 	}
-	ws.SetReadLimit(maxFrame)
+	limit := s.opts.MaxFrame
+	if limit <= 0 {
+		limit = maxFrame
+	}
+	ws.SetReadLimit(limit)
 	s.mu.Lock()
 	closed := s.closed
 	if !closed {
@@ -386,13 +439,17 @@ func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	b, updates, release, ok := s.greet(ws, id)
+	b, updates, release, ok := s.greet(ws, id, open)
 	if !ok {
 		return
 	}
 	defer release()
 	defer updates.stop()
-	if err := s.serveWindow(ws, b, updates, s.logf); err != nil {
+	stopWatch := context.AfterFunc(r.Context(), func() {
+		_ = ws.Close(websocket.StatusPolicyViolation, "connection closed by host")
+	})
+	defer stopWatch()
+	if err := s.serveWindow(r.Context(), ws, b, updates, s.logf); err != nil {
 		s.mu.Lock()
 		closing := s.closed
 		s.mu.Unlock()
@@ -404,7 +461,7 @@ func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 
 // greet reads the window's hello and answers it. The window's update subscription starts before
 // the welcome, so no change after the window could first call is missed.
-func (s *Server) greet(ws *websocket.Conn, id Identity) (Backend, windowUpdates, func(), bool) {
+func (s *Server) greet(ws *websocket.Conn, id Identity, open func(Hello) (Backend, func(), error)) (Backend, windowUpdates, func(), bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), helloTimeout)
 	defer cancel()
 	f, err := readFrame(ctx, ws)
@@ -423,7 +480,7 @@ func (s *Server) greet(ws *websocket.Conn, id Identity) (Backend, windowUpdates,
 	if f.Protocol < 1 || (f.Protocol != ProtocolVersion && f.Protocol != ProtocolVersion-1) {
 		return refuse(fmt.Sprintf("window speaks protocol %d; this server speaks %d (dxh %s)", f.Protocol, ProtocolVersion, s.opts.DxhVersion))
 	}
-	b, release, err := s.opts.Open(Hello{Client: f.Client, DxhVersion: f.DxhVersion, Scope: f.Scope, Env: f.Env, DB: f.DB})
+	b, release, err := open(Hello{Client: f.Client, DxhVersion: f.DxhVersion, Scope: f.Scope, Env: f.Env, DB: f.DB})
 	if err != nil {
 		return refuse(err.Error())
 	}
@@ -451,8 +508,8 @@ type windowUpdates struct {
 // serveWindow runs one window's connection until it ends: a reader that starts each call in its
 // own goroutine, and a single writer for results and updates. When the connection ends, every
 // call still running has its context canceled.
-func (s *Server) serveWindow(ws *websocket.Conn, b Backend, updates windowUpdates, logf func(string, ...any)) error {
-	ctx, cancel := context.WithCancel(context.Background())
+func (s *Server) serveWindow(parent context.Context, ws *websocket.Conn, b Backend, updates windowUpdates, logf func(string, ...any)) error {
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	d := NewDispatcher(b)
 	results := make(chan Result, 2*maxWindowCalls)
@@ -461,9 +518,13 @@ func (s *Server) serveWindow(ws *websocket.Conn, b Backend, updates windowUpdate
 	inflight := map[uint64]context.CancelFunc{}
 	var calls sync.WaitGroup
 
+	var filter UpdateFilter
+	if f, ok := b.(UpdateFilter); ok {
+		filter = f
+	}
 	writerDone := make(chan error, 1)
 	go func() {
-		err := writeWindow(ctx, func(f frame) error { return writeFrame(ws, f) }, updates.q, results)
+		err := writeWindowFiltered(ctx, func(f frame) error { return writeFrame(ws, f) }, updates.q, results, filter)
 		cancel() // a writer that failed (a window that stopped reading) ends the reader too
 		writerDone <- err
 	}()
@@ -574,14 +635,24 @@ func handleSafely(ctx context.Context, d *Dispatcher, call Call, logf func(strin
 // added before the call returned, so a window that acts on a result (or caches what it read)
 // has already heard about every change behind it.
 func writeWindow(ctx context.Context, write func(frame) error, updates *UpdateQueue, results <-chan Result) error {
+	return writeWindowFiltered(ctx, write, updates, results, nil)
+}
+
+func writeWindowFiltered(ctx context.Context, write func(frame) error, updates *UpdateQueue, results <-chan Result, filter UpdateFilter) error {
 	flush := func() error {
 		batch := updates.Take()
 		if len(batch) == 0 {
 			return nil
 		}
-		wire := make([]wireUpdate, len(batch))
-		for i, u := range batch {
-			wire[i] = wireUpdate{TaskID: u.TaskID, Kind: u.Kind}
+		wire := make([]wireUpdate, 0, len(batch))
+		for _, u := range batch {
+			if filter != nil && !filter.AllowUpdate(u) {
+				continue
+			}
+			wire = append(wire, wireUpdate{TaskID: u.TaskID, Kind: u.Kind})
+		}
+		if len(wire) == 0 {
+			return nil
 		}
 		return write(frame{Type: frameUpdate, Updates: wire})
 	}
