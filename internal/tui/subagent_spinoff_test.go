@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,14 +47,15 @@ func TestCtrlGSpinsOffComposerAndQueuedWithoutDistractingMainThread(t *testing.T
 	}
 	defer mgr.Close()
 
-	parentSends := 0
-	childSends := 0
+	// Prompts reach the adapter on their own goroutines, two at a time when the spun-off
+	// child and its queued prompt go out together.
+	var parentSends, childSends atomic.Int32
 	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
 		return &stubAdapter{h: h, events: make(chan core.Event, 16), onSend: func(s *stubAdapter, text string) {
 			if strings.Contains(text, "main task") {
-				parentSends++
+				parentSends.Add(1)
 			} else {
-				childSends++
+				childSends.Add(1)
 			}
 			s.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
 		}}, nil
