@@ -23,11 +23,7 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 			return true, m.returnToCatalog()
 		}
 	case "ctrl+s":
-		if m.mode == modePeerView {
-			return true, m.savePeerNote()
-		}
-		m.saveComposerAsNote(cwd)
-		return true, nil
+		return true, m.chatSession().saveComposerNote(cwd)
 	case "ctrl+t":
 		m.showThinking = !m.showThinking
 		if m.showThinking {
@@ -85,18 +81,16 @@ func (m *Model) chatNavigationKey(key string) (bool, tea.Cmd) {
 		return false, nil
 	}
 	if m.scrollFromBottom > 0 && (key == "left" || key == "right" ||
-		(key == "esc" && (m.mode == modePeerView || !m.chatCardVisible()))) {
+		(key == "esc" && (m.chatIsRemote() || !m.chatCardVisible()))) {
 		m.scrollFromBottom, m.scrollUnreadLines = 0, 0
-		if m.mode == modeChat {
-			m.maybeTrimTimelineWindow()
-		}
+		m.maybeTrimTimelineWindow()
 		return true, nil
 	}
 	switch key {
 	case "left":
 		return true, m.returnToCatalog()
 	case "right":
-		if m.sidebarActive() || (m.mode == modePeerView && m.peerHasNotes && m.showSidebar) {
+		if m.sidebarActive() {
 			m.sidebarFocused = true
 			m.sidebarSection = sidebarNotes
 			return true, nil
@@ -139,36 +133,23 @@ func (m *Model) typeChatRunes(runes []rune, cwd string) tea.Cmd {
 		m.inputRunes, m.inputPos = nil, 0
 		return m.returnToCatalog()
 	}
+	sess := m.chatSession()
 	if active, _, _ := mentionTokenAtCursor(m.inputRunes, m.inputPos); active {
-		if m.mode == modePeerView {
-			return m.askPeerFiles()
-		}
-		return m.ensureRepoFilesCmd(cwd)
+		return sess.ensureFiles(cwd)
 	}
-	if m.mode == modePeerView {
-		return m.maybeAskPeerModels()
-	}
-	return nil
+	return sess.maybeAskModels()
 }
 
 // chatMeta reads the displayed session without loading history or polling a peer.
 func (m *Model) chatMeta() (manager.TaskSnapshot, bool) {
-	switch m.mode {
-	case modeChat:
-		return m.mgr.SnapshotMeta(m.activeTaskID)
-	case modePeerView:
-		if m.peerViewTask != nil {
-			return *m.peerViewTask, true
-		}
+	if !m.inSessionChat() && !m.inChatPrevMode() {
+		return manager.TaskSnapshot{}, false
 	}
-	return manager.TaskSnapshot{}, false
+	return m.chatSession().snapshotMeta()
 }
 
 func (m *Model) chatTaskID() string {
-	if m.mode == modePeerView {
-		return m.peerViewTaskID
-	}
-	return m.activeTaskID
+	return m.chatSession().taskID()
 }
 
 func (m *Model) inSessionChat() bool {
@@ -178,9 +159,6 @@ func (m *Model) inSessionChat() bool {
 func (m *Model) scrollChatTimeline(delta int) tea.Cmd {
 	wasUp := m.scrollFromBottom > 0
 	m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
-	if m.mode == modePeerView {
-		return nil
-	}
 	if delta > 0 {
 		return m.maybeLoadOlderOnScrollUp()
 	}
@@ -191,11 +169,7 @@ func (m *Model) scrollChatTimeline(delta int) tea.Cmd {
 }
 
 func (m *Model) addChatAttachments(atts []core.Attachment) {
-	if m.mode == modePeerView {
-		m.addPeerAttachments(atts)
-	} else {
-		m.attachments = append(m.attachments, atts...)
-	}
+	m.chatSession().addAttachments(atts)
 }
 
 func (m *Model) insertChatPaste(text string) {

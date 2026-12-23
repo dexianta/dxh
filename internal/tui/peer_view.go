@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
 )
 
@@ -182,7 +185,7 @@ func (m *Model) exitPeerView(toast string) {
 }
 
 func (m *Model) handlePeerStreamConnected(msg peerStreamConnectedMsg) (tea.Model, tea.Cmd) {
-	if msg.seq != m.peerStreamSeq || m.mode != modePeerView {
+	if msg.seq != m.peerStreamSeq || m.peerViewPeer == "" {
 		if msg.viewID != "" {
 			m.mgr.PeerViewClose(msg.viewID)
 		}
@@ -199,7 +202,7 @@ func (m *Model) handlePeerStreamConnected(msg peerStreamConnectedMsg) (tea.Model
 }
 
 func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cmd) {
-	if msg.seq != m.peerStreamSeq || m.mode != modePeerView {
+	if msg.seq != m.peerStreamSeq || m.peerViewPeer == "" {
 		return m, nil
 	}
 	if msg.closed {
@@ -229,7 +232,14 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 		m.peerHasImages = slices.Contains(msg.frame.Features, peer.PeerFeatureImages)
 		m.peerHasNotes = slices.Contains(msg.frame.Features, peer.PeerFeatureNotes)
 		m.peerHasNoteEdit = m.peerHasNotes && slices.Contains(msg.frame.Features, peer.PeerFeatureNoteEdit)
+		m.peerHasQueue = slices.Contains(msg.frame.Features, peer.PeerFeatureQueue)
+		m.peerHasSubagents = slices.Contains(msg.frame.Features, peer.PeerFeatureSubagents)
+		m.peerHasHistory = slices.Contains(msg.frame.Features, peer.PeerFeatureHistory)
+		m.peerHasSessionOps = slices.Contains(msg.frame.Features, peer.PeerFeatureSessionOps)
 		if m.peerViewTaskID != msg.frame.SelectedTaskID {
+			m.peerQueueRemoval = nil
+			m.peerOlderHistReqID = ""
+			m.olderHistoryLoading = false
 			m.notesFloatCursor = 0
 			m.peerNoteSave = nil
 			m.peerNoteEdit = ""
@@ -266,7 +276,16 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 	case "files":
 		m.handlePeerFilesFrame(msg.frame)
 	case "action_result":
-		if m.settlePeerNoteSave(msg.frame.ReplyTo, msg.frame.Error) {
+		if m.peerOlderHistReqID != "" && msg.frame.ReplyTo == m.peerOlderHistReqID {
+			m.peerOlderHistReqID = ""
+			m.olderHistoryLoading = false
+			if !msg.frame.OK && msg.frame.Error != "" {
+				m.olderHistoryBlockedUntil = time.Now().Add(3 * time.Second)
+				m.setErrorToast(fmt.Sprintf("@%s: %s", m.peerViewPeer, msg.frame.Error))
+			}
+			break
+		}
+		if m.settlePeerNoteSave(msg.frame.ReplyTo, msg.frame.Error) || m.settlePeerQueueRemoval(msg.frame.ReplyTo, msg.frame.Error) {
 			break
 		}
 		if m.settlePeerImagePrompt(msg.frame) {
@@ -291,241 +310,11 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 	return m, nil
 }
 
-func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	key := msg.String()
+// --- Peer wire action helpers used by peerChatSession ---
 
-	if key == "ctrl+c" {
-		if m.peerViewTask != nil && m.peerViewTask.Task.State == core.StateRunning {
-			return m.handlePeerViewSubmit("/cancel")
-		}
-		m.exitPeerView("⑂ Returned to local view")
-		return m, nil
-	}
-	if key == "ctrl+q" {
-		m.closePeerStream()
-		return m.requestQuit("Ctrl+Q")
-	}
-	// The /model picker for this session takes the keys while it's open (mode stays here,
-	// so the host's updates keep arriving underneath).
-	if m.peerModelOpen {
-		return m.updateSelectModel(msg)
-	}
-	if m.sidebarFocused && m.peerHasNotes {
-		return m.updatePeerNotesFocus(key)
-	}
-	if handled, cmd := m.composerKey(msg, ""); handled {
-		return m, cmd
-	}
-	// Slash and @ menus first, so Esc hides an open menu instead of leaving the session.
-	if handled, mm, cmd := m.slashMenuKey(key, m.peerViewSlashMenu()); handled {
-		if ask := m.maybeAskPeerModels(); ask != nil {
-			return mm, tea.Batch(cmd, ask)
-		}
-		return mm, cmd
-	}
-	if active, start, _, matches, _, _ := m.peerMentionDropdownState(); active && m.mentionMenuKey(key, start, matches) {
-		return m, nil
-	}
-	if handled, cmd := m.chatNavigationKey(key); handled {
-		return m, cmd
-	}
-	if key == "esc" && m.peerViewCatalogKey != "" {
-		return m, m.returnToCatalog()
-	}
-
-	// Scrolling
-	switch key {
-	case "pgup":
-		return m, m.scrollChatTimeline(max(5, m.height/3))
-	case "pgdown":
-		return m, m.scrollChatTimeline(-max(5, m.height/3))
-	case "end":
-		if len(m.inputRunes) == 0 {
-			m.scrollFromBottom = 0
-			return m, nil
-		}
-	}
-
-	// Switch sessions on the remote peer via Alt+Up / Alt+Down or Alt+1..9.
-	if m.peerViewCatalogKey == "" && len(m.peerViewSessions) > 1 {
-		switch key {
-		case "alt+up":
-			return m, m.cyclePeerViewSession(-1)
-		case "alt+down":
-			return m, m.cyclePeerViewSession(1)
-		}
-		if len(key) == 5 && strings.HasPrefix(key, "alt+") && key[4] >= '1' && key[4] <= '9' {
-			idx := int(key[4] - '1')
-			if idx < len(m.peerViewSessions) {
-				tid := m.peerViewSessions[idx].TaskID
-				m.scrollFromBottom = 0
-				return m, m.sendPeerActionCmd(peer.StreamAction{Type: "select_task", TaskID: tid})
-			}
-		}
-	}
-
-	// Quick permission / question answering when composer is empty.
-	if m.peerViewTask != nil && m.peerViewTask.PendingInput != nil && len(m.inputRunes) == 0 && len(m.attachments) == 0 {
-		pi := m.peerViewTask.PendingInput
-		if pi.Kind == core.InputKindPermission {
-			reqID := pi.ID
-			if key != "a" {
-				m.permAlwaysArmedID = ""
-			}
-			switch key {
-			case "y":
-				return m, m.sendPeerActionCmd(peer.StreamAction{
-					Type:     "answer_input",
-					TaskID:   m.peerViewTaskID,
-					Decision: &core.InputDecision{RequestID: reqID, Action: "allow_once"},
-				})
-			case "a":
-				if m.permAlwaysArmedID == reqID && time.Since(m.permAlwaysArmedAt) <= permAlwaysWindow {
-					m.permAlwaysArmedID = ""
-					return m, m.sendPeerActionCmd(peer.StreamAction{
-						Type:     "answer_input",
-						TaskID:   m.peerViewTaskID,
-						Decision: &core.InputDecision{RequestID: reqID, Action: "allow_always"},
-					})
-				}
-				m.permAlwaysArmedID = reqID
-				m.permAlwaysArmedAt = time.Now()
-				m.setToastFor("Press a again to always allow on @"+m.peerViewPeer, permAlwaysWindow)
-				return m, nil
-			case "n":
-				return m, m.sendPeerActionCmd(peer.StreamAction{
-					Type:     "answer_input",
-					TaskID:   m.peerViewTaskID,
-					Decision: &core.InputDecision{RequestID: reqID, Action: "deny"},
-				})
-			}
-		} else if pi.Kind == core.InputKindQuestion {
-			m.syncQuestionState(pi)
-			curQ := m.activeQuestion(pi)
-			nOpts := min(9, len(curQ.Options))
-			switch key {
-			case "up", "ctrl+p":
-				if nOpts > 0 {
-					m.qOptionIdx = (m.qOptionIdx - 1 + nOpts) % nOpts
-					return m, nil
-				}
-			case "down", "ctrl+n":
-				if nOpts > 0 {
-					m.qOptionIdx = (m.qOptionIdx + 1) % nOpts
-					return m, nil
-				}
-			case "enter":
-				if nOpts > 0 {
-					choice := curQ.Options[m.qOptionIdx]
-					return m, m.sendPeerActionCmd(peer.StreamAction{
-						Type:   "answer_input",
-						TaskID: m.peerViewTaskID,
-						Decision: &core.InputDecision{
-							RequestID: pi.ID,
-							Action:    "answer",
-							OptionID:  choice.ID,
-							Text:      choice.Label,
-						},
-					})
-				}
-			}
-			if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
-				idx := int(key[0] - '1')
-				if idx < nOpts {
-					choice := curQ.Options[idx]
-					return m, m.sendPeerActionCmd(peer.StreamAction{
-						Type:   "answer_input",
-						TaskID: m.peerViewTaskID,
-						Decision: &core.InputDecision{
-							RequestID: pi.ID,
-							Action:    "answer",
-							OptionID:  choice.ID,
-							Text:      choice.Label,
-						},
-					})
-				}
-			}
-		}
-	}
-
-	// Composer keys: the same editing as the local chat.
-	switch key {
-	case "up":
-		// Prompt history (the session's own prompts on the host), as in the local chat.
-		if m.histIdx >= 0 || !strings.ContainsRune(string(m.inputRunes), '\n') {
-			m.navigatePeerPromptHistory(-1)
-		}
-		return m, nil
-	case "down":
-		if m.histIdx >= 0 {
-			m.navigatePeerPromptHistory(1)
-		}
-		return m, nil
-	case "esc":
-		if len(m.inputRunes) > 0 {
-			m.resetPromptHistory()
-			m.inputRunes = nil
-			m.inputPos = 0
-			return m, nil
-		}
-		if len(m.attachments) > 0 {
-			m.attachments = nil
-			m.setToast("Cleared attached images")
-			return m, nil
-		}
-		m.exitPeerView("⑂ Returned to local view")
-		return m, nil
-	case "enter":
-		m.resetPromptHistory()
-		txt := strings.TrimSpace(string(m.inputRunes))
-		if len(m.attachments) > 0 {
-			if m.peerViewTask != nil && m.peerViewTask.PendingInput != nil && m.peerViewTask.PendingInput.Kind == core.InputKindQuestion {
-				m.setToast("Clear image attachment (Ctrl+X) to answer in text")
-				return m, nil
-			}
-			return m.sendPeerImagePrompt(txt)
-		}
-		if txt == "" {
-			return m, nil
-		}
-		m.inputRunes = nil
-		m.inputPos = 0
-		m.slashCursor = 0
-		m.slashHidden = false
-		m.scrollFromBottom = 0
-		return m.handlePeerViewSubmit(txt)
-	case "backspace":
-		if m.inputPos > 0 {
-			m.resetPromptHistory()
-			m.inputRunes = append(m.inputRunes[:m.inputPos-1], m.inputRunes[m.inputPos:]...)
-			m.inputPos--
-			m.noteTypingActivity(0.05)
-			m.slashCursor = 0
-			m.slashHidden = false
-			m.mentionCursor = 0
-			m.mentionHidden = false
-		} else if len(m.inputRunes) == 0 && len(m.attachments) > 0 {
-			m.attachments = m.attachments[:len(m.attachments)-1]
-		}
-		return m, nil
-	case "ctrl+x":
-		if len(m.attachments) > 0 {
-			m.attachments = nil
-			m.setToast("Cleared attached images")
-		}
-		return m, nil
-	case "home", "ctrl+a":
-		m.inputPos = 0
-		return m, nil
-	}
-	if m.editComposerKey(key) {
-		return m, nil
-	}
-
-	if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
-		return m, m.typeChatRunes(msg.Runes, "")
-	}
-	return m, nil
+func (m *Model) selectPeerSessionCmd(tid string) tea.Cmd {
+	m.scrollFromBottom = 0
+	return m.sendPeerActionCmd(peer.StreamAction{Type: "select_task", TaskID: tid})
 }
 
 func (m *Model) cyclePeerViewSession(delta int) tea.Cmd {
@@ -540,91 +329,219 @@ func (m *Model) cyclePeerViewSession(delta int) tea.Cmd {
 		}
 	}
 	nextIdx := (curIdx + delta + len(m.peerViewSessions)) % len(m.peerViewSessions)
-	m.scrollFromBottom = 0
-	return m.sendPeerActionCmd(peer.StreamAction{
-		Type:   "select_task",
-		TaskID: m.peerViewSessions[nextIdx].TaskID,
-	})
+	return m.selectPeerSessionCmd(m.peerViewSessions[nextIdx].TaskID)
 }
 
-func (m *Model) handlePeerViewSubmit(txt string) (tea.Model, tea.Cmd) {
-	if strings.HasPrefix(txt, "/") {
-		name, args, _ := strings.Cut(txt[1:], " ")
-		if run := windowCommands[strings.ToLower(name)]; run != nil {
-			run(m, strings.TrimSpace(args))
-			return m, nil
-		}
-	}
-	low := strings.ToLower(txt)
-	switch {
-	case low == "/local" || low == "/back" || low == "/peer local":
-		m.exitPeerView("⑂ Returned to local view")
-		return m, nil
-	case strings.HasPrefix(low, "/peer ") || low == "/peer":
-		m.setToast("⑂ /peer commands run in local view — use /local or Ctrl+C first")
-		return m, nil
-	case low == "/cancel":
-		m.setToast("⑂ Cancelling remote turn on @" + m.peerViewPeer + "…")
-		return m, m.sendPeerActionCmd(peer.StreamAction{Type: "cancel", TaskID: m.peerViewTaskID})
-	case low == "/auto":
-		return m, m.sendPeerActionCmd(peer.StreamAction{Type: "set_permission", TaskID: m.peerViewTaskID, Mode: core.PermAuto})
-	case low == "/ask":
-		return m, m.sendPeerActionCmd(peer.StreamAction{Type: "set_permission", TaskID: m.peerViewTaskID, Mode: core.PermAsk})
-	case low == "/update" || strings.HasPrefix(low, "/update "):
-		return m.peerUpdateCommand(strings.TrimSpace(txt[len("/update"):]))
-	case low == "/model" || strings.HasPrefix(low, "/model "):
-		return m.peerModelCommand(strings.TrimSpace(txt[len("/model"):]))
-	case low == "/note" || strings.HasPrefix(low, "/note "):
-		m.inputRunes = []rune(strings.TrimSpace(txt[len("/note"):]))
-		m.inputPos = len(m.inputRunes)
-		return m, m.savePeerNote()
-	case low == "/pull":
-		if m.peerViewTaskID == "" {
-			return m, nil
-		}
-		localCwd := m.activeTaskCwd()
-		if localCwd == "" && m.peerViewReturnTaskID != "" {
-			if snap, ok := m.mgr.Snapshot(m.peerViewReturnTaskID); ok {
-				localCwd = snap.Task.Cwd
-			}
-		}
-		m.setToast(fmt.Sprintf("⑂ Pulling %s from @%s…", m.peerViewTaskID, m.peerViewPeer))
-		return m, m.remotePullCmd(m.peerViewPeer, m.peerViewTaskID, localCwd)
-	}
-
-	// Other dxh commands act on this computer's sessions: say so rather than sending them
-	// to the remote agent as a message. Unknown /words still go to the harness, as locally.
-	if strings.HasPrefix(low, "/") {
-		name := strings.Fields(low[1:])
-		if len(name) > 0 && isBuiltinSlashCommand(name[0]) && !isPeerViewSlashCommand(name[0]) {
-			m.setToast(fmt.Sprintf("/%s works on this computer's sessions, not on @%s", name[0], m.peerViewPeer))
-			return m, nil
-		}
-	}
-
-	// If a question prompt is awaiting free-text input, submit it as an answer.
-	if m.peerViewTask != nil && m.peerViewTask.PendingInput != nil && m.peerViewTask.PendingInput.Kind == core.InputKindQuestion {
-		return m, m.sendPeerActionCmd(peer.StreamAction{
-			Type:   "answer_input",
-			TaskID: m.peerViewTaskID,
-			Decision: &core.InputDecision{
-				RequestID: m.peerViewTask.PendingInput.ID,
-				Action:    "answer",
-				Text:      txt,
-			},
-		})
-	}
-	if m.peerViewTaskID == "" {
-		m.setErrorToast("No active session selected on @" + m.peerViewPeer)
-		return m, nil
-	}
-	m.triggerPixelSendEvent()
-	m.peerNoteEdit = "" // the composer's text went out as a prompt, not back into the note
-	return m, m.sendPeerActionCmd(peer.StreamAction{
+func (m *Model) sendPeerTextPromptCmd(txt string) tea.Cmd {
+	return m.sendPeerActionCmd(peer.StreamAction{
 		Type:   "send_prompt",
 		TaskID: m.peerViewTaskID,
 		Text:   txt,
 	})
+}
+
+func (m *Model) sendPeerCancelCmd() tea.Cmd {
+	return m.sendPeerActionCmd(peer.StreamAction{Type: "cancel", TaskID: m.peerViewTaskID})
+}
+
+func (m *Model) sendPeerAnswerInputCmd(dec core.InputDecision) tea.Cmd {
+	cp := dec
+	return m.sendPeerActionCmd(peer.StreamAction{
+		Type:     "answer_input",
+		TaskID:   m.peerViewTaskID,
+		Decision: &cp,
+	})
+}
+
+func (m *Model) sendPeerPermissionCmd(mode core.PermissionMode) tea.Cmd {
+	return m.sendPeerActionCmd(peer.StreamAction{
+		Type:   "set_permission",
+		TaskID: m.peerViewTaskID,
+		Mode:   mode,
+	})
+}
+
+func (m *Model) sendPeerRenameCmd(name string) tea.Cmd {
+	return m.sendPeerActionCmd(peer.StreamAction{
+		Type:   "rename_task",
+		TaskID: m.peerViewTaskID,
+		Text:   name,
+	})
+}
+
+func (m *Model) sendPeerCompactCmd(focus string) tea.Cmd {
+	return m.sendPeerActionCmd(peer.StreamAction{
+		Type:   "compact_task",
+		TaskID: m.peerViewTaskID,
+		Text:   focus,
+	})
+}
+
+func (m *Model) sendPeerKillCmd(taskID string) tea.Cmd {
+	if taskID == "" {
+		taskID = m.peerViewTaskID
+	}
+	return m.sendPeerActionCmd(peer.StreamAction{
+		Type:   "kill_task",
+		TaskID: taskID,
+	})
+}
+
+func (m *Model) loadPeerOlderHistoryCmd(taskID string) tea.Cmd {
+	if !m.peerHasHistory || m.peerViewID == "" || m.peerViewTaskID == "" {
+		return nil
+	}
+	if taskID == "" {
+		taskID = m.peerViewTaskID
+	}
+	if m.olderHistoryLoading || m.peerOlderHistReqID != "" {
+		return nil
+	}
+	if !m.olderHistoryBlockedUntil.IsZero() && time.Now().Before(m.olderHistoryBlockedUntil) {
+		return nil
+	}
+	reqID := fmt.Sprintf("hist-%d", time.Now().UnixNano())
+	m.olderHistoryLoading = true
+	m.olderHistoryTaskID = taskID
+	m.peerOlderHistReqID = reqID
+	return m.sendPeerActionCmd(peer.StreamAction{
+		Type:   "load_older_history",
+		ID:     reqID,
+		TaskID: taskID,
+	})
+}
+
+func (m *Model) trimPeerTimelineWindow() {
+	if !m.peerHasHistory || m.peerViewID == "" || m.peerViewTaskID == "" || m.scrollFromBottom > 0 {
+		return
+	}
+	id, taskID, mgr := m.peerViewID, m.peerViewTaskID, m.mgr
+	go func() {
+		_ = mgr.PeerViewSend(id, peer.StreamAction{Type: "trim_timeline", TaskID: taskID})
+	}()
+}
+
+func (m *Model) syncPeerHistoryCmd(force bool) tea.Cmd {
+	if !m.peerHasHistory {
+		m.setErrorToast(m.peerOlderHostNote("reload native history"))
+		return nil
+	}
+	m.setToast("Reloading native history on @" + m.peerViewPeer + "…")
+	return m.sendPeerActionCmd(peer.StreamAction{
+		Type:   "sync_history",
+		TaskID: m.peerViewTaskID,
+		Force:  force,
+	})
+}
+
+func (m *Model) movePeerQueuedToSubagent(snap manager.TaskSnapshot) tea.Cmd {
+	if !m.peerHasSubagents {
+		m.setErrorToast(m.peerOlderHostNote("move queued prompts to a sub-agent"))
+		return nil
+	}
+	id := lastQueuedID(snap)
+	if id == "" {
+		m.setErrorToast("Moving a queued prompt requires an updated host")
+		return nil
+	}
+	return m.sendPeerActionCmd(peer.StreamAction{
+		Type:    "move_queued_subagent",
+		TaskID:  m.peerViewTaskID,
+		QueueID: id,
+	})
+}
+
+func (m *Model) spawnPeerSideSubagent(harness core.Harness, prompt string, atts []core.Attachment) tea.Cmd {
+	if !m.peerHasSubagents {
+		m.setErrorToast(m.peerOlderHostNote("spawn side sub-agents"))
+		return nil
+	}
+	if len(atts) > 0 && !m.peerHasImages {
+		m.setErrorToast(m.peerOlderHostNote("take images"))
+		return nil
+	}
+	m.inputRunes = nil
+	m.inputPos = 0
+	m.attachments = nil
+	m.slashCursor = 0
+	m.slashHidden = false
+	if len(atts) == 0 {
+		return m.sendPeerActionCmd(peer.StreamAction{
+			Type:    "spawn_subagent",
+			TaskID:  m.peerViewTaskID,
+			Harness: harness,
+			Text:    prompt,
+		})
+	}
+	id, taskID, peerName, mgr := m.peerViewID, m.peerViewTaskID, m.peerViewPeer, m.mgr
+	return func() tea.Msg {
+		imgs, err := readPeerStreamImages(atts)
+		if err != nil {
+			return peerStreamActionErrMsg{err: fmt.Errorf("@%s: %w", peerName, err)}
+		}
+		if err := mgr.PeerViewSend(id, peer.StreamAction{
+			Type:    "spawn_subagent",
+			TaskID:  taskID,
+			Harness: harness,
+			Text:    prompt,
+			Images:  imgs,
+		}); err != nil {
+			return peerStreamActionErrMsg{err: err}
+		}
+		return nil
+	}
+}
+
+func (m *Model) sendPeerPromptNowImages(txt string, atts []core.Attachment) tea.Cmd {
+	if !m.peerHasImages {
+		m.setErrorToast(m.peerOlderHostNote("take images"))
+		return nil
+	}
+	m.inputRunes, m.inputPos = nil, 0
+	m.attachments = nil
+	m.slashCursor, m.slashHidden = 0, false
+	m.scrollFromBottom = 0
+	m.peerNoteEdit = ""
+	if m.peerViewTask != nil && m.peerViewTask.Live && m.peerViewTask.Task.State == core.StateRunning {
+		m.setToast(queuedSendToast(*m.peerViewTask))
+	}
+	m.triggerPixelSendEvent()
+	id, taskID, peerName, mgr := m.peerViewID, m.peerViewTaskID, m.peerViewPeer, m.mgr
+	return func() tea.Msg {
+		imgs, err := readPeerStreamImages(atts)
+		if err != nil {
+			return peerStreamActionErrMsg{err: fmt.Errorf("@%s: %w", peerName, err)}
+		}
+		if err := mgr.PeerViewSend(id, peer.StreamAction{
+			Type:   "send_prompt_now",
+			TaskID: taskID,
+			Text:   txt,
+			Images: imgs,
+		}); err != nil {
+			return peerStreamActionErrMsg{err: err}
+		}
+		return nil
+	}
+}
+
+func readPeerStreamImages(atts []core.Attachment) ([]peer.StreamImage, error) {
+	imgs := make([]peer.StreamImage, 0, len(atts))
+	total := 0
+	for _, a := range atts {
+		data, err := os.ReadFile(a.Path)
+		if err != nil {
+			return nil, err
+		}
+		if total += len(data); total > peer.MaxStreamImageBytes {
+			return nil, fmt.Errorf("the images are over the %s a prompt can carry", formatByteSize(peer.MaxStreamImageBytes))
+		}
+		name := a.Name
+		if name == "" {
+			name = filepath.Base(a.Path)
+		}
+		imgs = append(imgs, peer.StreamImage{Name: name, Data: data})
+	}
+	return imgs, nil
 }
 
 func (m *Model) renderPeerConnection() string {

@@ -25,7 +25,7 @@ func formatQueuedCancelPreview(text string, atts []core.Attachment) string {
 	return truncateDisplay(collapsed, 36)
 }
 
-func queuedHintText(snap manager.TaskSnapshot, paneWidth int, multi bool) string {
+func queuedHintText(snap manager.TaskSnapshot, paneWidth int, multi, canSubagent bool) string {
 	switch {
 	case snap.InterruptingQueue:
 		if paneWidth < 96 {
@@ -44,7 +44,7 @@ func queuedHintText(snap manager.TaskSnapshot, paneWidth int, multi bool) string
 		}
 		return "  (paused after error · Enter send · Ctrl+X cancel)"
 	default:
-		if paneWidth >= 104 {
+		if paneWidth >= 104 && canSubagent {
 			if multi {
 				return "  (Enter send #1 · Ctrl+G sub-agent · Ctrl+X cancel)"
 			}
@@ -61,14 +61,14 @@ func queuedHintText(snap manager.TaskSnapshot, paneWidth int, multi bool) string
 // of the composer input box — matching the `▸ 📎` image attachment strip. Each queued item gets
 // its own row (bounded by maxRows), always keeping #1 (next to send) at the top and #N (next
 // Ctrl+X cancel target) at the bottom directly above the input box.
-func renderQueuedLines(snap manager.TaskSnapshot, paneWidth, maxRows int) []string {
+func renderQueuedLines(snap manager.TaskSnapshot, paneWidth, maxRows int, canSubagent bool) []string {
 	n := len(snap.QueuedPrompts)
 	if n == 0 || paneWidth <= 0 || maxRows <= 0 {
 		return nil
 	}
 
 	multi := n > 1
-	fullHint := styleDim.Render(queuedHintText(snap, paneWidth, multi))
+	fullHint := styleDim.Render(queuedHintText(snap, paneWidth, multi, canSubagent))
 	shortHint := styleDim.Render("  (Ctrl+X cancel)")
 
 	renderRow := func(idx int, withHint bool) string {

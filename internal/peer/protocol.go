@@ -307,9 +307,12 @@ type PeerTaskSummary struct {
 	AttentionNote string         `json:"attention_note,omitempty"`
 	Branch        string         `json:"branch,omitempty"`
 	Cwd           string         `json:"cwd,omitempty"`
-	SourceRepo    string         `json:"source_repo,omitempty"`
-	BaseCommit    string         `json:"base_commit,omitempty"`
-	UpdatedAt     time.Time      `json:"updated_at"`
+	// Project is the project folder Cwd belongs to when that's another folder: the checkout a
+	// fork's worktree is of. Only the host can tell, so it says; empty means Cwd itself.
+	Project    string    `json:"project,omitempty"`
+	SourceRepo string    `json:"source_repo,omitempty"`
+	BaseCommit string    `json:"base_commit,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 type TasksResponse struct {

@@ -77,6 +77,30 @@ func catalogTabDir(e catalogEntry) string {
 	return projectRootForTab(e.Cwd)
 }
 
+// catalogProjectDir is the folder a session is listed under: the project its worktree is of,
+// or its own folder. A session on another host goes by what that host says (e.Project).
+func catalogProjectDir(e catalogEntry) string {
+	if e.RemoteTaskID != "" {
+		if e.Project != "" {
+			return e.Project
+		}
+		return e.Cwd
+	}
+	if root := projectRootForTab(e.Cwd); !isVirtualFolderTab(root) {
+		return root
+	}
+	return e.Cwd
+}
+
+// catalogWorktreeTag names the worktree of a session listed under its project ("⑂ ui"), or
+// returns "" for a session in the project folder itself.
+func catalogWorktreeTag(e catalogEntry) string {
+	if e.Parked != nil || !strings.Contains(e.Cwd, "/worktrees/") || catalogProjectDir(e) == filepath.Clean(e.Cwd) {
+		return ""
+	}
+	return "⑂ " + filepath.Base(e.Cwd)
+}
+
 // subagentParent is who started a sub-agent: its parent's name, and its top-level
 // ancestor's folder.
 type subagentParent struct {
@@ -339,7 +363,7 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 			a = &agg{cwd: dir, displayPath: dir, pinned: isPin, pinnedAt: pinAt}
 			if e.RemoteTaskID != "" {
 				// dir is a host-qualified selection key, never a display path.
-				a.displayPath, a.host = filepath.Clean(e.Cwd), e.Host.Name
+				a.displayPath, a.host = filepath.Clean(catalogProjectDir(e)), e.Host.Name
 			}
 			byCwd[dir] = a
 		}

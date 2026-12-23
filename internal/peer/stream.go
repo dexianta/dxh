@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,8 @@ import (
 const (
 	maxPeerStreamFrameBytes = 4 << 20
 	maxPeerTimelineItems    = 1000
+	peerOlderHistoryStep    = 1000
+	maxPeerTimelineLimit    = 8000
 	maxPeerItemTextBytes    = 32 << 10
 	peerStreamDebounce      = 80 * time.Millisecond
 
@@ -89,6 +92,11 @@ type StreamAction struct {
 	// NoteID (PeerFeatureNoteEdit): the note update_note rewrites with Text, or the note or
 	// parked discussion delete_parked removes. Only items the peer is shown can be named.
 	NoteID string `json:"note_id,omitempty"`
+	// QueueID (PeerFeatureQueue / PeerFeatureSubagents): the queued prompt remove_queued
+	// or move_queued_subagent acts on, which must still be the session's last (TaskSnapshot.QueuedPromptIDs).
+	QueueID string `json:"queue_id,omitempty"`
+	// Force (PeerFeatureHistory): forces a full reload on sync_history.
+	Force bool `json:"force,omitempty"`
 }
 
 // StreamImage is one image sent with a prompt: the sender's name for it and its bytes.
@@ -110,6 +118,15 @@ const (
 	// PeerFeatureNoteEdit: the host also accepts update_note and delete_parked for the notes
 	// and parked discussions it shares.
 	PeerFeatureNoteEdit = "note_edit"
+	// PeerFeatureQueue: the host accepts send_queued, remove_queued and send_prompt_now.
+	PeerFeatureQueue = "queue"
+	// PeerFeatureSubagents: the host accepts spawn_subagent and move_queued_subagent.
+	PeerFeatureSubagents = "subagents"
+	// PeerFeatureHistory: the host accepts load_older_history, trim_timeline and sync_history,
+	// and preserves HasOlderHistory on streamed snapshots.
+	PeerFeatureHistory = "history"
+	// PeerFeatureSessionOps: the host accepts rename_task, compact_task and kill_task.
+	PeerFeatureSessionOps = "session_ops"
 )
 
 // TrimmedForWire reports whether text is a timeline item the host cut short for the stream
@@ -123,6 +140,16 @@ func peerCanAccessTask(p store.PeerRecord, t core.Task) bool {
 		return false
 	}
 	return true
+}
+
+// taskProject is PeerTaskSummary.Project for a session in cwd. A fork in an isolated mirror
+// has no checkout on this host to belong to.
+func taskProject(cwd string) string {
+	root := manager.ResolveProjectRootForCwd(cwd)
+	if root == manager.CatalogTabRemoteForks || root == filepath.Clean(cwd) {
+		return ""
+	}
+	return root
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRecord) {
@@ -144,7 +171,21 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 		selectedTaskID = strings.TrimSpace(r.URL.Query().Get("task_id"))
 		writeMu        sync.Mutex
 		filesBusy      sync.Mutex // one list_files at a time per stream
+		historyMu      sync.Mutex
+		historyLimits  = map[string]int{}
+		historyTouched = map[string]bool{}
 	)
+	defer func() {
+		historyMu.Lock()
+		ids := make([]string, 0, len(historyTouched))
+		for id := range historyTouched {
+			ids = append(ids, id)
+		}
+		historyMu.Unlock()
+		for _, id := range ids {
+			s.mgr.TrimTimelineWindow(id)
+		}
+	}()
 	var parkedRevision atomic.Uint64
 	if !catalogOnly {
 		defer s.mgr.Watch(func(update manager.Update) {
@@ -165,12 +206,21 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 			return err
 		}
 		if len(b) > maxPeerStreamFrameBytes {
-			// Fallback: trim timeline more aggressively if a single snapshot is huge.
+			// Fallback: trim older timeline items until the frame fits, marking HasOlderHistory.
 			if env.Task != nil && len(env.Task.Timeline) > 20 {
-				env.Task.Timeline = env.Task.Timeline[len(env.Task.Timeline)-20:]
-				b, err = json.Marshal(env)
-				if err != nil {
-					return err
+				cp := *env.Task
+				for len(cp.Timeline) > 20 && len(b) > maxPeerStreamFrameBytes {
+					drop := max(1, len(cp.Timeline)/3)
+					if len(cp.Timeline)-drop < 20 {
+						drop = len(cp.Timeline) - 20
+					}
+					cp.Timeline = cp.Timeline[drop:]
+					cp.HasOlderHistory = true
+					env.Task = &cp
+					b, err = json.Marshal(env)
+					if err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -204,6 +254,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 				NeedsInput:    needsInput,
 				AttentionNote: sn.Task.AttentionNote,
 				Cwd:           sn.Task.Cwd,
+				Project:       taskProject(sn.Task.Cwd),
 				UpdatedAt:     sn.Task.UpdatedAt,
 			})
 			if curSel != "" && sn.Task.ID == curSel {
@@ -232,7 +283,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 		var parked *[]core.ParkedItem
 		if curSel != "" {
 			if sn, ok := s.mgr.Snapshot(curSel); ok && peerCanAccessTask(p, sn.Task) {
-				trimmed := trimSnapshotForWire(sn)
+				historyMu.Lock()
+				limit := historyLimits[curSel]
+				historyMu.Unlock()
+				if limit <= 0 {
+					limit = maxPeerTimelineItems
+				}
+				trimmed := trimSnapshotForWire(sn, limit)
 				taskSnap = &trimmed
 				revision := parkedRevision.Load()
 				if curSel != lastParked.taskID || sn.Task.Cwd != lastParked.cwd || revision != lastParked.revision {
@@ -249,10 +306,20 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 			lastParked.taskID = ""
 		}
 		return StreamEnvelope{
-			Type:           "state",
-			PeerName:       s.peerName,
-			DXHVersion:     core.Version,
-			Features:       []string{PeerFeatureModels, PeerFeatureFiles, PeerFeatureImages, PeerFeatureNotes, PeerFeatureNoteEdit},
+			Type:       "state",
+			PeerName:   s.peerName,
+			DXHVersion: core.Version,
+			Features: []string{
+				PeerFeatureModels,
+				PeerFeatureFiles,
+				PeerFeatureImages,
+				PeerFeatureNotes,
+				PeerFeatureNoteEdit,
+				PeerFeatureQueue,
+				PeerFeatureSubagents,
+				PeerFeatureHistory,
+				PeerFeatureSessionOps,
+			},
 			SelectedTaskID: curSel,
 			Sessions:       summaries,
 			Task:           taskSnap,
@@ -355,6 +422,63 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 			if frame.OK {
 				triggerPush()
 			}
+		case "send_queued", "remove_queued", "send_prompt_now":
+			// Steering or interrupting can take seconds: keep reading meanwhile.
+			go func() {
+				defer core.RecoverPanic("peer.stream.queue")
+				frame := s.queueActionForPeer(p, tid, act)
+				_ = writeFrame(frame)
+				if frame.OK {
+					triggerPush()
+				}
+			}()
+		case "spawn_subagent", "move_queued_subagent":
+			go func() {
+				defer core.RecoverPanic("peer.stream.subagent")
+				frame := s.subagentActionForPeer(p, tid, act)
+				_ = writeFrame(frame)
+				if frame.OK {
+					triggerPush()
+				}
+			}()
+		case "rename_task", "compact_task", "kill_task":
+			go func() {
+				defer core.RecoverPanic("peer.stream.session_op")
+				frame := s.sessionOpForPeer(p, tid, act)
+				_ = writeFrame(frame)
+				if frame.OK {
+					triggerPush()
+				}
+			}()
+		case "load_older_history":
+			go func() {
+				defer core.RecoverPanic("peer.stream.history")
+				frame := s.loadOlderHistoryForPeer(ctx, p, tid, act, &historyMu, historyLimits, historyTouched)
+				_ = writeFrame(frame)
+				if frame.OK {
+					triggerPush()
+				}
+			}()
+		case "trim_timeline":
+			if tid != "" {
+				historyMu.Lock()
+				delete(historyLimits, tid)
+				delete(historyTouched, tid)
+				historyMu.Unlock()
+				if sn, ok := s.mgr.SnapshotMeta(tid); ok && peerCanAccessTask(p, sn.Task) {
+					s.mgr.TrimTimelineWindow(tid)
+					triggerPush()
+				}
+			}
+		case "sync_history":
+			go func() {
+				defer core.RecoverPanic("peer.stream.sync_history")
+				frame := s.syncHistoryForPeer(ctx, p, tid, act)
+				_ = writeFrame(frame)
+				if frame.OK {
+					triggerPush()
+				}
+			}()
 		case "update_note", "delete_parked":
 			frame := s.editParkedForPeer(p, tid, act)
 			_ = writeFrame(frame)
@@ -619,9 +743,14 @@ func capFileList(files []string) []string {
 	return files[:n]
 }
 
-func trimSnapshotForWire(sn manager.TaskSnapshot) manager.TaskSnapshot {
-	if len(sn.Timeline) > maxPeerTimelineItems {
-		sn.Timeline = append([]manager.TimelineItem(nil), sn.Timeline[len(sn.Timeline)-maxPeerTimelineItems:]...)
+func trimSnapshotForWire(sn manager.TaskSnapshot, maxItems int) manager.TaskSnapshot {
+	if maxItems <= 0 {
+		maxItems = maxPeerTimelineItems
+	}
+	hasOlder := sn.HasOlderHistory
+	if len(sn.Timeline) > maxItems {
+		sn.Timeline = append([]manager.TimelineItem(nil), sn.Timeline[len(sn.Timeline)-maxItems:]...)
+		hasOlder = true
 	} else {
 		sn.Timeline = append([]manager.TimelineItem(nil), sn.Timeline...)
 	}
@@ -633,9 +762,7 @@ func trimSnapshotForWire(sn manager.TaskSnapshot) manager.TaskSnapshot {
 	if len(sn.LatestThought) > 4096 {
 		sn.LatestThought = sn.LatestThought[:4096] + "…"
 	}
-	// Peer streams do not expose local LoadOlderHistory RPCs yet, so don't advertise a
-	// local-only "load older history" banner on remote snapshots.
-	sn.HasOlderHistory = false
+	sn.HasOlderHistory = hasOlder
 	return sn
 }
 

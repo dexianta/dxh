@@ -221,11 +221,7 @@ func (m *Model) openLog(from viewMode) {
 func (m *Model) updateHelp(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	page := max(1, m.helpBodyRows-1)
 	closeSheet := func() {
-		if m.prevMode == modeChat && m.activeTaskID != "" {
-			m.mode = modeChat
-		} else {
-			m.mode = modeCatalog
-		}
+		m.mode = m.chatReturnMode()
 	}
 	switch msg.String() {
 	case "ctrl+c":
@@ -270,7 +266,7 @@ func (m *Model) helpPanelHeight() int {
 }
 
 func (m *Model) helpForChat() bool {
-	return m.prevMode == modeChat && m.activeTaskID != ""
+	return m.inChatPrevMode()
 }
 
 // helpBodyLines renders the keymap for the current screen as plain sheet lines.

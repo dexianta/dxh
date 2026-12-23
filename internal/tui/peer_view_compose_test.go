@@ -46,10 +46,12 @@ type caughtPrompt struct {
 
 // promptCatcher is an agent that records each prompt (with its images) and finishes the turn.
 type promptCatcher struct {
-	h      core.Harness
-	events chan core.Event
-	mu     sync.Mutex
-	got    []caughtPrompt
+	h         core.Harness
+	events    chan core.Event
+	mu        sync.Mutex
+	got       []caughtPrompt
+	decisions []core.InputDecision
+	hold      bool // the first turn runs until it is cancelled
 }
 
 func newPromptCatcher(h core.Harness) *promptCatcher {
@@ -62,16 +64,52 @@ func (p *promptCatcher) Start(context.Context, adapter.StartOptions) (string, er
 	return "native-" + string(p.h), nil
 }
 func (p *promptCatcher) Resume(context.Context, string, adapter.StartOptions) error { return nil }
-func (p *promptCatcher) Cancel(context.Context) error                               { return nil }
-func (p *promptCatcher) Respond(context.Context, core.InputDecision) error          { return nil }
-func (p *promptCatcher) Close() error                                               { return nil }
+func (p *promptCatcher) Cancel(context.Context) error {
+	p.mu.Lock()
+	held := p.hold
+	p.hold = false
+	p.mu.Unlock()
+	if held {
+		go func() { p.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()} }()
+	}
+	return nil
+}
+func (p *promptCatcher) Respond(_ context.Context, dec core.InputDecision) error {
+	p.mu.Lock()
+	p.decisions = append(p.decisions, dec)
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *promptCatcher) waitDecisions(t *testing.T, n int) []core.InputDecision {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		p.mu.Lock()
+		got := append([]core.InputDecision(nil), p.decisions...)
+		p.mu.Unlock()
+		if len(got) >= n {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("agent got %d input decisions, want %d: %+v", len(got), n, got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+func (p *promptCatcher) Close() error { return nil }
 func (p *promptCatcher) Prompt(ctx context.Context, text string) error {
 	return p.PromptMultimodal(ctx, text, nil)
 }
 func (p *promptCatcher) PromptMultimodal(_ context.Context, text string, atts []core.Attachment) error {
 	p.mu.Lock()
 	p.got = append(p.got, caughtPrompt{text: text, atts: append([]core.Attachment(nil), atts...)})
+	held := p.hold
 	p.mu.Unlock()
+	if held {
+		go func() { p.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning} }()
+		return nil
+	}
 	go func() { p.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()} }()
 	return nil
 }
@@ -331,13 +369,24 @@ func TestPeerViewComposerLikeLocalChat(t *testing.T) {
 	}
 
 	// A dxh command that only acts locally isn't sent to the remote agent as a message.
-	runPeerCmd(typePeer(m, "/theme"))
+	runPeerCmd(typePeer(m, "/diff"))
 	runPeerCmd(pressPeer(m, tea.KeyEnter))
 	if !strings.Contains(m.toast, "works on this computer's sessions") {
-		t.Fatalf("expected a note for /theme, got toast %q", m.toast)
+		t.Fatalf("expected a note for /diff, got toast %q", m.toast)
 	}
 	if sn, _ := remoteMgr.Snapshot(remoteTask.ID); len(sn.QueuedPrompts) > 0 || sn.Task.State == core.StateRunning {
-		t.Fatal("/theme reached the remote agent")
+		t.Fatal("/diff reached the remote agent")
+	}
+
+	// Window-level commands like /theme work identically in remote sessions and return to modePeerView.
+	runPeerCmd(typePeer(m, "/theme"))
+	runPeerCmd(pressPeer(m, tea.KeyEnter))
+	if m.mode != modeTheme {
+		t.Fatalf("expected /theme to open theme picker from remote chat, mode=%v", m.mode)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.mode != modePeerView {
+		t.Fatalf("expected Esc from /theme to return to remote chat, mode=%v", m.mode)
 	}
 
 	// /update updates dxh on the host (as /peer update does), not this computer.

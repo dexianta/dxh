@@ -1006,6 +1006,26 @@ func TestForkToPeer_BehindOriginFetchesAndSendsOnlyUnpushed(t *testing.T) {
 	if got := manager.ReadWorktreeCommonDir(resp.WorktreePath); got != filepath.Join(so.mini, ".git") {
 		t.Fatalf("worktree common dir = %q, want attached to %s/.git", got, so.mini)
 	}
+	// The host tells the viewing computer which project the worktree is of, so the catalog there
+	// can list the fork with it.
+	rows, err := NewClient().CatalogSessions(context.Background(), r.miniPeer)
+	if err != nil {
+		t.Fatalf("CatalogSessions: %v", err)
+	}
+	listed := false
+	for _, row := range rows {
+		if row.TaskID == resp.TaskID {
+			listed = true
+			if row.Cwd != resp.WorktreePath || row.Project != so.mini {
+				t.Errorf("fork listed in %q of project %q, want %q of %q", row.Cwd, row.Project, resp.WorktreePath, so.mini)
+			}
+		} else if row.Cwd == so.mini && row.Project != "" {
+			t.Errorf("a session in the checkout itself needs no project, got %q", row.Project)
+		}
+	}
+	if !listed {
+		t.Fatalf("the fork is missing from the host's sessions: %+v", rows)
+	}
 	if _, err := os.Stat(filepath.Join(so.mini, ".dxh")); !os.IsNotExist(err) {
 		t.Fatalf("expected nothing created inside peer checkout %s/.dxh", so.mini)
 	}

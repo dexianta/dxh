@@ -58,6 +58,84 @@ func withWindowCommands(commands []slashCommand) []slashCommand {
 	return commands
 }
 
+// localOnlySlashCommands is the explicit, audited list of built-in slash commands that
+// operate only on this computer's local manager, filesystem, git checkout, or native CLI.
+// Every other command in slashCommands runs through the unified chat handler on both local
+// and remote sessions (enforced by chat_parity_test.go).
+var localOnlySlashCommands = map[string]bool{
+	"new":        true,
+	"parallel":   true,
+	"fork":       true,
+	"peer":       true,
+	"park":       true,
+	"parked":     true,
+	"btw":        true,
+	"brief":      true,
+	"review":     true,
+	"usage":      true,
+	"limits":     true,
+	"quota":      true,
+	"skills":     true,
+	"skill":      true,
+	"diff":       true,
+	"clear":      true,
+	"switch":     true,
+	"send":       true,
+	"background": true,
+	"subagents":  true,
+	"native":     true,
+	"remote":     true,
+	"reload":     true,
+}
+
+func isRemoteOnlySlashCommand(name string) bool {
+	return name == "local" || name == "back" || name == "pull"
+}
+
+// buildRemoteSlashCommands derives the remote chat slash menu directly from slashCommands
+// (excluding localOnlySlashCommands) plus remote-specific navigation/pull commands, so new
+// unified commands automatically appear in remote sessions too.
+func buildRemoteSlashCommands() []slashCommand {
+	var out []slashCommand
+	for _, cmd := range slashCommands {
+		if localOnlySlashCommands[cmd.Name] {
+			continue
+		}
+		c := cmd
+		switch c.Name {
+		case "model":
+			c.Desc = "View or change this session's model on its host"
+			c.Details = "No arg opens the picker with the host's own models; or give a model ID and/or an effort (e.g. /model xhigh)."
+		case "permission":
+			c.Args = "[auto|ask]"
+			c.Desc = "Set this session's permission mode on its host"
+			c.Details = "Use /permission auto or /permission ask on this host."
+			c.Options = []slashArgOption{
+				{Value: "auto", Desc: "Auto-approve safe tools on this host"},
+				{Value: "ask", Desc: "Require confirmation before every tool call on this host"},
+			}
+		case "note":
+			c.Args = "[text]"
+			c.Desc = "Browse the folder's notes or save a note on this host"
+		case "update":
+			c.Args = "[check|force|vX.Y.Z]"
+			c.Desc = "Update dxh on this session's host"
+			c.Details = "Installs the latest dxh release on the host (as /peer update does from your local view); it reloads, so this view closes until you open it again."
+			c.Options = []slashArgOption{
+				{Value: "check", Desc: "Only check whether the host is up to date"},
+				{Value: "force", Desc: "Reinstall the latest release even if up to date"},
+			}
+		}
+		out = append(out, c)
+	}
+	out = append(out,
+		slashCommand{Name: "pull", Desc: "Copy this session to this computer"},
+		slashCommand{Name: "local", Desc: "Leave this session for your local view"},
+		slashCommand{Name: "back", Desc: "Leave this session (alias for /local)", HiddenWhenEmpty: true},
+	)
+	return out
+}
+
 var slashCommands = []slashCommand{
 	{
 		Name:    "new",

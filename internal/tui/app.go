@@ -110,6 +110,7 @@ type catalogEntry struct {
 	Harness      core.Harness
 	Title        string
 	Cwd          string
+	Project      string         // on another host: the project folder Cwd is a worktree of, if any
 	Status       core.TaskState // needs_input | running | error | idle
 	Activity     string
 	Summary      string
@@ -500,6 +501,15 @@ type Model struct {
 	// note the composer is editing ("" while it holds a new note or a prompt).
 	peerHasNoteEdit bool
 	peerNoteEdit    string
+	// The host sends, cancels and edits its queued prompts from here (peer.PeerFeatureQueue).
+	peerHasQueue     bool
+	peerQueueRemoval *peerQueueRemoval
+	// The host spawns side sub-agents, loads older history, and runs rename/compact/kill
+	// (peer.PeerFeatureSubagents / PeerFeatureHistory / PeerFeatureSessionOps).
+	peerHasSubagents   bool
+	peerHasHistory     bool
+	peerHasSessionOps  bool
+	peerOlderHistReqID string
 	// The prompt with images last sent, kept until the host answers it, to put back if refused.
 	peerPendingImages *peerImageSendFailedMsg
 	// /model on a session on another host: that host's dxh version, whether its stream
@@ -970,11 +980,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		if m.artifacts != nil {
 			return m, nil
-		}
-		if m.mode == modePeerView && v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft && v.Y >= 0 && v.Y < len(m.lastFrameLines) {
-			if ref, ok := extractOSC8LinkAt(m.lastFrameLines[v.Y], v.X); ok && strings.HasPrefix(ref, core.ArtifactPrefix) {
-				return m, m.openArtifact(m.peerViewTaskID, ref)
-			}
 		}
 	}
 	if m.reloading {
@@ -1502,7 +1507,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case peerStreamActionErrMsg:
 		if msg.err != nil {
-			if m.settlePeerNoteSave(msg.actionID, msg.err.Error()) {
+			if m.peerOlderHistReqID != "" && msg.actionID == m.peerOlderHistReqID {
+				m.peerOlderHistReqID = ""
+				m.olderHistoryLoading = false
+			}
+			if m.settlePeerNoteSave(msg.actionID, msg.err.Error()) || m.settlePeerQueueRemoval(msg.actionID, msg.err.Error()) {
 				return m, nil
 			}
 			m.setErrorToast(fmt.Sprintf("@%s action error: %v", m.peerViewPeer, msg.err))
@@ -1765,31 +1774,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode == modeCatalog && m.catalogHostPicker {
 			return m.updateHostPickerMouse(msg)
 		}
-		if m.mode == modePeerView && m.peerHasNotes && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
-			if m.noteDelConfirmID != "" {
-				switch {
-				case m.noteDelYesY >= 0 && msg.Y == m.noteDelYesY && msg.X >= m.noteDelYesXStart && msg.X <= m.noteDelYesXEnd:
-					return m, m.confirmPeerParkedDelete()
-				case m.noteDelPopEndY >= m.noteDelPopTopY && msg.X >= m.noteDelPopX && msg.X <= m.noteDelPopEndX && msg.Y >= m.noteDelPopTopY && msg.Y <= m.noteDelPopEndY &&
-					!(m.noteDelNoY >= 0 && msg.Y == m.noteDelNoY && msg.X >= m.noteDelNoXStart && msg.X <= m.noteDelNoXEnd):
-					return m, nil
-				}
-				m.cancelNoteFloatDelete()
-				return m, nil
-			}
-			inside := msg.X >= m.sidebarX && msg.X <= m.sidebarEndX && msg.Y >= m.sidebarTopY && msg.Y <= m.sidebarEndY
-			if inside {
-				m.sidebarFocused = true
-				for _, hit := range m.notesFloatRows {
-					if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
-						m.notesFloatCursor = hit.idx
-						break
-					}
-				}
-				return m, nil
-			}
-			m.sidebarFocused = false
-		}
 		if m.mode == modeCatalogAssistant {
 			if !(m.catalogAsking && msg.Y == 1 && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft) {
 				m.scrollCatalogAssistant(msg)
@@ -1816,14 +1800,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode == modeRemote && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 			if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
 				return m, m.openClickedLinkCmd(linkURL, m.activeTaskCwd())
-			}
-		}
-		if m.mode == modePeerView {
-			switch msg.Button {
-			case tea.MouseButtonWheelUp:
-				return m, m.scrollChatTimeline(3)
-			case tea.MouseButtonWheelDown:
-				return m, m.scrollChatTimeline(-3)
 			}
 		}
 		if m.mode == modeCatalog || (m.mode == modeCatalogAssistant && m.catalogAsking && msg.Y == 1) {
@@ -1885,12 +1861,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if m.mode == modeChat || m.mode == modeParked || m.mode == modeDockInspect {
+		if m.inSessionChat() || m.mode == modeParked || m.mode == modeDockInspect {
+			sess := m.chatSession()
 			// Clicking inside/outside the floating Notes delete confirmation popover beside the Notes box.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.noteDelConfirmID != "" {
 				if m.noteDelYesY >= 0 && msg.Y == m.noteDelYesY && msg.X >= m.noteDelYesXStart && msg.X <= m.noteDelYesXEnd {
-					m.confirmNoteFloatDelete()
-					return m, nil
+					return m, sess.confirmDeleteParked()
 				}
 				if m.noteDelNoY >= 0 && msg.Y == m.noteDelNoY && msg.X >= m.noteDelNoXStart && msg.X <= m.noteDelNoXEnd {
 					m.cancelNoteFloatDelete()
@@ -1905,21 +1881,23 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Clicking outside the floating window returns focus to the composer.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
 				if m.sidebarActive() && msg.X >= m.sidebarX && msg.X <= m.sidebarEndX && msg.Y >= m.sidebarTopY && msg.Y <= m.sidebarEndY {
-					if m.mode == modeChat && m.sessionsBoxCollapsed() {
+					if m.inSessionChat() && !sess.isRemote() && m.sessionsBoxCollapsed() {
 						m.sidebarFocused = true
 						m.sidebarSection = sidebarNotes
 						return m, nil
 					}
 					for _, hit := range m.notesFloatRows {
 						if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
-							if hit.delY >= 0 && msg.Y == hit.delY && msg.X >= hit.delXStart && msg.X <= hit.delXEnd {
-								if item, ok := m.mgr.GetParked(hit.parkedID); ok {
-									m.notesFloatCursor = hit.idx
-									m.startNoteFloatDeleteConfirm(item)
-									return m, nil
+							if hit.delY >= 0 && msg.Y == hit.delY && msg.X >= hit.delXStart && msg.X <= hit.delXEnd && sess.notesEditable() {
+								for _, item := range sess.parkedItems() {
+									if item.ID == hit.parkedID {
+										m.notesFloatCursor = hit.idx
+										m.startNoteFloatDeleteConfirm(item)
+										return m, nil
+									}
 								}
 							}
-							if m.mode == modeChat {
+							if m.inSessionChat() {
 								m.sidebarFocused = true
 								m.sidebarSection = sidebarNotes
 							}
@@ -1927,13 +1905,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							return m, nil
 						}
 					}
-					if m.mode == modeChat {
+					if m.inSessionChat() {
 						m.sidebarFocused = true
 						m.sidebarSection = sidebarNotes
 					}
 					return m, nil
 				}
-				if m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX && msg.X >= m.tipX && msg.X <= m.tipEndX && msg.Y >= m.tipTopY && msg.Y <= m.tipEndY {
+				if !sess.isRemote() && m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX && msg.X >= m.tipX && msg.X <= m.tipEndX && msg.Y >= m.tipTopY && msg.Y <= m.tipEndY {
 					if m.sidebarFocused {
 						m.sidebarFocused = false
 					}
@@ -1982,8 +1960,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 				// Click directly on an option row inside the bottom question drawer.
-				if m.mode == modeChat && len(m.qOptHits) > 0 {
-					if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok && snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion {
+				if m.inSessionChat() && len(m.qOptHits) > 0 {
+					if snap, ok := sess.snapshot(); ok && snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion {
 						for _, hit := range m.qOptHits {
 							if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
 								m.syncQuestionState(snap.PendingInput)
@@ -1996,8 +1974,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 										m.setToast("Clear image attachment (Ctrl+X) to answer in text")
 									} else {
 										opt := curQ.Options[hit.idx]
-										m.submitQuestionAnswer(snap.PendingInput, curQ, opt.ID, opt.Label)
+										cmd := m.submitQuestionAnswer(snap.PendingInput, curQ, opt.ID, opt.Label)
 										m.scrollFromBottom = 0
+										return m, cmd
 									}
 								}
 								return m, nil
@@ -2022,7 +2001,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			// Direct single-click on the "↑ Older history available" banner loads the next chunk.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.olderHistoryBannerY >= 0 && msg.Y == m.olderHistoryBannerY {
-				if cmd := m.loadOlderHistoryCmd(m.activeTaskID); cmd != nil {
+				if cmd := m.loadOlderHistoryCmd(sess.taskID()); cmd != nil {
 					return m, cmd
 				}
 				return m, nil
@@ -2032,6 +2011,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.scrollFromBottom = 0
 				m.scrollUnreadLines = 0
 				m.scrollHasNewContent = false
+				m.maybeTrimTimelineWindow()
 				return m, nil
 			}
 			// A click on a reply's ⧉ copies the reply as written.
@@ -2042,17 +2022,26 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, nil
 					}
 				}
-				for _, hit := range m.sideOpenHits {
-					if msg.Y == hit.y && hit.taskID != "" {
-						return m, m.jumpToTask(hit.taskID)
+				if !sess.isRemote() {
+					for _, hit := range m.sideOpenHits {
+						if msg.Y == hit.y && hit.taskID != "" {
+							return m, m.jumpToTask(hit.taskID)
+						}
 					}
 				}
 			}
-			// Direct single-click on any Markdown link (file://, inline file paths, PNG screenshots, https://) opens it!
+			// Direct single-click on any Markdown link (dxh-artifact://, https://, file paths) opens it!
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
+					if strings.HasPrefix(linkURL, core.ArtifactPrefix) {
+						return m, m.openArtifact(sess.taskID(), linkURL)
+					}
+					if sess.isRemote() && !strings.HasPrefix(linkURL, "http://") && !strings.HasPrefix(linkURL, "https://") {
+						m.setToast("Local file links on " + sess.hostLabel() + " can't be opened on this computer")
+						return m, nil
+					}
 					cwd := m.activeTaskCwd()
-					if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok && snap.Task.Cwd != "" {
+					if snap, ok := sess.snapshot(); ok && snap.Task.Cwd != "" {
 						cwd = snap.Task.Cwd
 					}
 					return m, m.openClickedLinkCmd(linkURL, cwd)
@@ -2062,24 +2051,24 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tea.MouseButtonWheelUp:
 				if m.mode == modeDockInspect && msg.Y > m.chatComposerTopY {
 					m.dockScroll += 3
-				} else if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading && m.peerCardTopY >= 0 && msg.Y >= m.peerCardTopY && msg.Y <= m.peerCardEndY {
+				} else if !sess.isRemote() && m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading && m.peerCardTopY >= 0 && msg.Y >= m.peerCardTopY && msg.Y <= m.peerCardEndY {
 					m.peerCard.Scroll = max(0, m.peerCard.Scroll-3)
-				} else if st := m.activeShell(); st != nil && st.Visible && !st.Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
-					st.Scroll = max(0, st.Scroll-3)
-				} else if st := m.activeBtw(); st != nil && st.Visible && !st.Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
-					st.Scroll = max(0, st.Scroll-3)
+				} else if !sess.isRemote() && m.activeShell() != nil && m.activeShell().Visible && !m.activeShell().Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
+					m.activeShell().Scroll = max(0, m.activeShell().Scroll-3)
+				} else if !sess.isRemote() && m.activeBtw() != nil && m.activeBtw().Visible && !m.activeBtw().Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
+					m.activeBtw().Scroll = max(0, m.activeBtw().Scroll-3)
 				} else {
 					return m, m.scrollChatTimeline(3)
 				}
 			case tea.MouseButtonWheelDown:
 				if m.mode == modeDockInspect && msg.Y > m.chatComposerTopY {
 					m.dockScroll = max(0, m.dockScroll-3)
-				} else if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading && m.peerCardTopY >= 0 && msg.Y >= m.peerCardTopY && msg.Y <= m.peerCardEndY {
+				} else if !sess.isRemote() && m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading && m.peerCardTopY >= 0 && msg.Y >= m.peerCardTopY && msg.Y <= m.peerCardEndY {
 					m.peerCard.Scroll += 3
-				} else if st := m.activeShell(); st != nil && st.Visible && !st.Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
-					st.Scroll += 3
-				} else if st := m.activeBtw(); st != nil && st.Visible && !st.Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
-					st.Scroll += 3
+				} else if !sess.isRemote() && m.activeShell() != nil && m.activeShell().Visible && !m.activeShell().Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
+					m.activeShell().Scroll += 3
+				} else if !sess.isRemote() && m.activeBtw() != nil && m.activeBtw().Visible && !m.activeBtw().Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
+					m.activeBtw().Scroll += 3
 				} else {
 					return m, m.scrollChatTimeline(-3)
 				}
@@ -2103,10 +2092,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateCatalogAssistant(msg)
 		case modeConnectionPicker:
 			return m.updateConnectionPicker(msg)
-		case modeChat:
+		case modeChat, modePeerView:
 			return m.updateChat(msg)
-		case modePeerView:
-			return m.updatePeerView(msg)
 		case modeHelp:
 			return m.updateHelp(msg)
 		case modeNewTask:
@@ -2764,7 +2751,7 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 		for _, e := range rest {
 			var k string
 			if modeName == "folder" {
-				k = e.Cwd
+				k = catalogProjectDir(e)
 				if k == "" {
 					k = "(no folder)"
 				}
@@ -3705,7 +3692,11 @@ func (m *Model) syncHistoryCmd(taskID string, force, manual bool) tea.Cmd {
 }
 
 func (m *Model) loadOlderHistoryCmd(taskID string) tea.Cmd {
-	if taskID == "" || m.mgr == nil || m.peerViewID != "" {
+	return m.chatSession().loadOlderHistory(taskID)
+}
+
+func (m *Model) loadLocalOlderHistoryCmd(taskID string) tea.Cmd {
+	if taskID == "" || m.mgr == nil {
 		return nil
 	}
 	if m.olderHistoryLoading && m.olderHistoryTaskID == taskID {
@@ -3726,33 +3717,39 @@ func (m *Model) loadOlderHistoryCmd(taskID string) tea.Cmd {
 }
 
 func (m *Model) maybeTrimTimelineWindow() {
-	if m.activeTaskID == "" || m.mgr == nil || m.peerViewID != "" || m.scrollFromBottom > 0 {
+	m.chatSession().trimTimelineWindow()
+}
+
+func (m *Model) trimLocalTimelineWindow() {
+	if m.activeTaskID == "" || m.mgr == nil || m.scrollFromBottom > 0 {
 		return
 	}
 	m.mgr.TrimTimelineWindow(m.activeTaskID)
 }
 
 func (m *Model) maybeLoadOlderOnScrollUp() tea.Cmd {
-	if m.activeTaskID == "" || m.mgr == nil || m.peerViewID != "" {
+	sess := m.chatSession()
+	taskID := sess.taskID()
+	if taskID == "" {
 		return nil
 	}
-	if m.olderHistoryLoading && m.olderHistoryTaskID == m.activeTaskID {
+	if m.olderHistoryLoading && m.olderHistoryTaskID == taskID {
 		return nil
 	}
 	if !m.olderHistoryBlockedUntil.IsZero() && time.Now().Before(m.olderHistoryBlockedUntil) {
 		return nil
 	}
-	if m.scrollAnchorTaskID != m.activeTaskID || m.scrollAnchorTotal <= 0 {
+	if m.scrollAnchorTaskID != taskID || m.scrollAnchorTotal <= 0 {
 		return nil
 	}
 	maxScroll := max(0, m.scrollAnchorTotal-m.chatViewRows)
 	if m.scrollFromBottom < max(0, maxScroll-2) {
 		return nil
 	}
-	if !m.mgr.HasOlderHistory(m.activeTaskID) {
+	if !sess.hasOlderHistory(taskID) {
 		return nil
 	}
-	return m.loadOlderHistoryCmd(m.activeTaskID)
+	return sess.loadOlderHistory(taskID)
 }
 
 func (m *Model) openCatalogSession(e catalogEntry) tea.Cmd {
@@ -3808,14 +3805,33 @@ func (m *Model) chatCardVisible() bool {
 }
 
 func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	snap, hasSnap := m.mgr.SnapshotMeta(m.activeTaskID)
+	// The /model picker for a remote session keeps modePeerView underneath.
+	if m.peerModelOpen {
+		return m.updateSelectModel(msg)
+	}
+
+	sess := m.chatSession()
+	key := msg.String()
+	snap, hasSnap := sess.snapshotMeta()
 	if !hasSnap {
-		return m, m.openCatalog()
+		if !sess.isRemote() {
+			return m, m.openCatalog()
+		}
+		// Remote host still connecting or has no active sessions yet.
+		switch key {
+		case "ctrl+c":
+			return sess.onCtrlCIdle()
+		case "esc":
+			return sess.onEsc()
+		case "left":
+			return m, m.returnToCatalog()
+		}
+		return m, nil
 	}
 
 	// If keyboard focus is currently in the unified top-right floating window, handle its navigation.
 	if m.sidebarFocused {
-		if !m.sidebarActive() {
+		if !m.sidebarActive() && !(sess.isRemote() && sess.notesAvailable() && m.showSidebar) {
 			m.sidebarFocused = false
 		} else {
 			return m.updateSidebarFocus(msg)
@@ -3826,76 +3842,65 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	key := msg.String()
-
 	if key == "ctrl+c" {
 		if snap.Task.State == core.StateRunning {
-			_ = m.mgr.CancelTurn(m.activeTaskID)
-			m.setToast("Cancelling turn…")
-			return m, nil
+			return m, sess.cancelTurn()
 		}
-		if len(m.inputRunes) > 0 {
-			// Like a shell: Ctrl+C on a typed line clears it instead of quitting.
-			m.inputRunes, m.inputPos = nil, 0
-			m.setToast("Cleared input · Ctrl+C again (twice) to quit")
-			return m, nil
-		}
-		return m.requestQuit("Ctrl+C")
+		return sess.onCtrlCIdle()
 	}
 
 	if key == "alt+a" || key == "ctrl+]" || (key == "å" && len(m.inputRunes) == 0) {
-		if m.jumpToNeedsInput() {
-			return m, nil
+		if ok, cmd := sess.jumpToNeedsInput(); ok {
+			return m, cmd
 		}
 		m.setToast("No sessions waiting for input")
 		return m, nil
 	}
 
 	if key == "ctrl+y" {
-		if next, err := m.mgr.TogglePermissionMode(m.activeTaskID); err == nil {
-			if next == core.PermAuto {
-				m.setToast("Permissions: auto-approve enabled")
-			} else {
-				m.setToast("Permissions: ask before tools")
-			}
-		}
-		return m, nil
+		return m, sess.togglePermissionMode(snap)
 	}
 
 	if key == "alt+up" || key == "alt+k" {
-		m.cycleActiveSession(-1)
-		return m, nil
+		return m, sess.cycleSession(-1)
 	}
 	if key == "alt+down" || key == "alt+j" {
-		m.cycleActiveSession(1)
-		return m, nil
+		return m, sess.cycleSession(1)
 	}
 	if strings.HasPrefix(key, "alt+") && len(key) == 5 && key[4] >= '1' && key[4] <= '9' {
 		idx := int(key[4] - '1')
-		ordered := m.orderedSidebarSnapshots()
-		if idx < len(ordered) {
-			m.setActiveTask(ordered[idx].snap.Task.ID)
-			return m, m.syncHistoryCmd(m.activeTaskID, false, false)
-		}
-		return m, nil
+		return m, sess.selectSessionIndex(idx)
 	}
 
 	if key == "ctrl+o" {
+		if sess.isRemote() {
+			m.setToast("Ctrl+O (native CLI) works on this computer's sessions, not on " + sess.hostLabel())
+			return m, nil
+		}
 		return m, m.launchNativeCLI(m.activeTaskID)
 	}
 
 	if key == "ctrl+r" {
-		m.setToast("Reloading native history…")
-		return m, m.syncHistoryCmd(m.activeTaskID, true, true)
+		return m, sess.syncHistory(true, true)
 	}
 
 	if key == "alt+p" || (key == "π" && len(m.inputRunes) == 0) {
+		if sess.isRemote() {
+			if sess.notesAvailable() {
+				m.showSidebar = true
+				m.sidebarFocused = true
+				m.sidebarSection = sidebarNotes
+			} else {
+				m.setErrorToast(m.peerOlderHostNote("show or save notes"))
+			}
+			return m, nil
+		}
 		m.openParkedDrawer(snap.Task.Cwd)
 		return m, nil
 	}
 
 	if key == "ctrl+p" {
-		return m, m.openCatalog()
+		return m, m.returnToCatalog()
 	}
 
 	// Scrolling
@@ -3932,21 +3937,22 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			switch key {
 			case "y":
-				_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: reqID, Action: "allow_once"})
-				return m, nil
+				return m, sess.respondInput(core.InputDecision{RequestID: reqID, Action: "allow_once"})
 			case "a":
 				if m.permAlwaysArmedID == reqID && time.Since(m.permAlwaysArmedAt) <= permAlwaysWindow {
 					m.permAlwaysArmedID = ""
-					_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: reqID, Action: "allow_always"})
-					return m, nil
+					return m, sess.respondInput(core.InputDecision{RequestID: reqID, Action: "allow_always"})
 				}
 				m.permAlwaysArmedID = reqID
 				m.permAlwaysArmedAt = time.Now()
-				m.setToastFor("Press a again to always allow this for the session", permAlwaysWindow)
+				if sess.isRemote() {
+					m.setToastFor("Press a again to always allow on "+sess.hostLabel(), permAlwaysWindow)
+				} else {
+					m.setToastFor("Press a again to always allow this for the session", permAlwaysWindow)
+				}
 				return m, nil
 			case "n":
-				_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{RequestID: reqID, Action: "deny"})
-				return m, nil
+				return m, sess.respondInput(core.InputDecision{RequestID: reqID, Action: "deny"})
 			}
 		} else if snap.PendingInput.Kind == core.InputKindQuestion {
 			m.syncQuestionState(snap.PendingInput)
@@ -3980,15 +3986,16 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				if nOpts > 0 {
+					var cmd tea.Cmd
 					if curQ.MultiSelect {
 						optID, ans := m.selectedMultiAnswer(curQ)
-						m.submitQuestionAnswer(snap.PendingInput, curQ, optID, ans)
+						cmd = m.submitQuestionAnswer(snap.PendingInput, curQ, optID, ans)
 					} else {
 						opt := curQ.Options[m.qOptionIdx]
-						m.submitQuestionAnswer(snap.PendingInput, curQ, opt.ID, opt.Label)
+						cmd = m.submitQuestionAnswer(snap.PendingInput, curQ, opt.ID, opt.Label)
 					}
 					m.scrollFromBottom = 0
-					return m, nil
+					return m, cmd
 				}
 			}
 			if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
@@ -4007,22 +4014,21 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Slash-command dropdown interception when typing "/...", then the argument dropdown after "/<cmd> ".
-	if handled, mm, cmd := m.slashMenuKey(key, slashMenu{
-		cmds: slashCommands,
-		args: m.slashArgDropdown,
-		run:  func(name, args string) (tea.Model, tea.Cmd) { return m.executeSlashCommand(snap, name, args) },
-	}); handled {
+	if handled, mm, cmd := m.slashMenuKey(key, sess.slashMenu(snap)); handled {
+		if ask := sess.maybeAskModels(); ask != nil {
+			return mm, tea.Batch(cmd, ask)
+		}
 		return mm, cmd
 	}
 
 	// @file / @session fuzzy dropdown interception when cursor sits inside an @token.
-	if mActive, mStart, _, mMatches, _ := m.mentionDropdownState(snap); mActive && m.mentionMenuKey(key, mStart, mMatches) {
+	if mActive, mStart, _, mMatches, _, _ := sess.mentionDropdown(snap); mActive && m.mentionMenuKey(key, mStart, mMatches) {
 		return m, nil
 	}
 
 	// "?" when input is empty opens the shortcuts cheatsheet (matching "? for shortcuts").
 	if key == "?" && len(m.inputRunes) == 0 {
-		m.openHelp(modeChat)
+		m.openHelp(m.mode)
 		return m, nil
 	}
 
@@ -4030,26 +4036,9 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	if key == "esc" {
-		if m.peerCard != nil && m.peerCard.Visible {
-			m.peerCard.Visible = false
-			m.peerCardSeq++
-			return m, nil
-		}
-		if st := m.activeShell(); st != nil && st.Visible {
-			if st.Running && st.cancel != nil {
-				st.cancel()
-				m.setToast("Cancelled shell command")
-			}
-			st.Visible = false
-			return m, nil
-		}
-		if st := m.activeBtw(); st != nil && st.Visible {
-			st.Visible = false
-			return m, nil
-		}
-		return m, m.openCatalog()
+		return sess.onEsc()
 	}
-	if key == "ctrl+up" {
+	if !sess.isRemote() && key == "ctrl+up" {
 		if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading {
 			m.peerCard.Scroll = max(0, m.peerCard.Scroll-3)
 			return m, nil
@@ -4063,7 +4052,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
-	if key == "ctrl+down" {
+	if !sess.isRemote() && key == "ctrl+down" {
 		if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading {
 			m.peerCard.Scroll += 3
 			return m, nil
@@ -4082,17 +4071,17 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key {
 	case "up":
 		if m.histIdx >= 0 || !strings.ContainsRune(string(m.inputRunes), '\n') {
-			m.navigatePromptHistory(snap, -1)
+			m.navigatePromptHistory(sess.promptHistorySnapshot(snap), -1)
 			return m, nil
 		}
 		return m, nil
 
 	case "down":
 		if m.histIdx >= 0 {
-			m.navigatePromptHistory(snap, 1)
+			m.navigatePromptHistory(sess.promptHistorySnapshot(snap), 1)
 			return m, nil
 		}
-		if len(m.inputRunes) == 0 && len(m.dockInspectItems(snap)) > 0 {
+		if !sess.isRemote() && len(m.inputRunes) == 0 && len(m.dockInspectItems(snap)) > 0 {
 			return m, m.openDockInspect(snap, 0)
 		}
 		return m, nil
@@ -4101,18 +4090,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.resetPromptHistory()
 		txt := strings.TrimSpace(string(m.inputRunes))
 		if txt == "" && len(m.attachments) == 0 && len(snap.QueuedPrompts) > 0 {
-			if err := m.mgr.SendQueuedNow(m.activeTaskID); err != nil {
-				m.setErrorToast("Error: " + err.Error())
-			} else if !snap.Live || snap.Task.State != core.StateRunning {
-				m.setToast("Sending queued message…")
-			} else if snap.InterruptingQueue {
-				m.setToast("Force-restarting agent to send queued message…")
-			} else if snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessCodex || snap.Task.ActiveHarness == core.HarnessClaude {
-				m.setToast("Steering the current turn…")
-			} else {
-				m.setToast("Interrupting turn to send queued message…")
-			}
-			return m, nil
+			return m, sess.sendQueuedNow(snap)
 		}
 		if txt != "" || len(m.attachments) > 0 {
 			// Check built-in /command [args...] — strictly at the beginning of input (mid-sentence / does not count).
@@ -4124,16 +4102,20 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if len(parts) > 1 {
 					cmdArgs = strings.TrimSpace(parts[1])
 				}
-				if isBuiltinSlashCommand(cmdName) {
+				if isBuiltinSlashCommand(cmdName) || (sess.isRemote() && isRemoteOnlySlashCommand(cmdName)) {
 					m.inputRunes = nil
 					m.inputPos = 0
 					m.slashCursor = 0
 					m.slashHidden = false
-					return m.executeSlashCommand(snap, cmdName, cmdArgs)
+					return m.executeChatSlashCommand(sess, snap, cmdName, cmdArgs)
 				}
 			}
 			// Direct shell escape `!<cmd>` — runs locally in the session's folder without sending to the agent.
 			if len(m.attachments) == 0 && len(m.inputRunes) > 0 && m.inputRunes[0] == '!' {
+				if sess.isRemote() {
+					m.setToast("!<cmd> runs on this computer, not on " + sess.hostLabel() + " — use /local or ← first")
+					return m, nil
+				}
 				rawShell := string(m.inputRunes[1:])
 				m.inputRunes = nil
 				m.inputPos = 0
@@ -4141,9 +4123,11 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.slashHidden = false
 				return m, m.startShellCmd(snap, rawShell)
 			}
-			if _, cut := m.cutOff(); cut {
-				m.setErrorToast("Not connected to the dxh server: reconnecting. Your message is kept.")
-				return m, nil
+			if !sess.isRemote() {
+				if _, cut := m.cutOff(); cut {
+					m.setErrorToast("Not connected to the dxh server: reconnecting. Your message is kept.")
+					return m, nil
+				}
 			}
 			if snap.PendingInput != nil && snap.PendingInput.Kind == core.InputKindQuestion {
 				if len(m.attachments) > 0 {
@@ -4152,93 +4136,14 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				m.syncQuestionState(snap.PendingInput)
 				curQ := m.activeQuestion(snap.PendingInput)
-				m.submitQuestionAnswer(snap.PendingInput, curQ, "", txt)
+				cmd := m.submitQuestionAnswer(snap.PendingInput, curQ, "", txt)
 				m.inputRunes = nil
 				m.inputPos = 0
 				m.scrollFromBottom = 0
-				return m, nil
+				return m, cmd
 			}
 			atts := append([]core.Attachment(nil), m.attachments...)
-			m.inputRunes = nil
-			m.inputPos = 0
-			m.attachments = nil
-			m.slashCursor = 0
-			m.slashHidden = false
-			m.scrollFromBottom = 0
-			// Support direct cross-session relay via "@session-name message"
-			if len(atts) == 0 && strings.HasPrefix(txt, "@") {
-				parts := strings.SplitN(txt[1:], " ", 2)
-				if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
-					if target, ok := m.mgr.FindTaskByNameOrID(parts[0]); ok && target.ID != m.activeTaskID {
-						fromName := snap.Task.Name
-						msgBody := strings.TrimSpace(parts[1])
-						go func() {
-							ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-							defer cancel()
-							_, _, _ = m.mgr.SendAgentMessage(ctx, fromName, target.ID, msgBody, false)
-						}()
-						m.setToast(fmt.Sprintf("→ Sent to %s [%s]", target.Name, target.ActiveHarness))
-						m.triggerPixelSendEvent()
-						return m, nil
-					}
-				}
-			}
-			force := m.confirmForceID == m.activeTaskID && m.confirmForceTxt == txt && len(m.confirmForceAtts) == len(atts)
-			m.confirmForceID = ""
-			m.confirmForceTxt = ""
-			m.confirmForceAtts = nil
-
-			var sendErr error
-			if force {
-				sendErr = m.mgr.SendPromptForceWithAttachments(m.activeTaskID, txt, atts)
-			} else {
-				sendErr = m.mgr.SendPromptWithAttachments(m.activeTaskID, txt, atts)
-			}
-			if errors.Is(sendErr, manager.ErrExternalSessionActive) {
-				// Preserve input & attachments so the user can simply press Enter again to force send.
-				m.inputRunes = []rune(txt)
-				m.inputPos = len(m.inputRunes)
-				m.attachments = atts
-				m.confirmForceID = m.activeTaskID
-				m.confirmForceTxt = txt
-				m.confirmForceAtts = atts
-				m.setToast(fmt.Sprintf("⚠ Active in another %s process — press Enter again to force send", snap.Task.ActiveHarness))
-				return m, nil
-			}
-			if backend.IsConnectionError(sendErr) || errors.Is(sendErr, backend.ErrUnknownOutcome) {
-				// Cut off around the send: put the message back. If the connection dropped with the
-				// send on its way, the server may have it already, so say so.
-				m.inputRunes = []rune(txt)
-				m.inputPos = len(m.inputRunes)
-				m.attachments = atts
-				if errors.Is(sendErr, backend.ErrReconnecting) {
-					m.setErrorToast("Not connected to the dxh server: reconnecting. Your message is kept.")
-				} else {
-					m.setErrorToast("Lost the dxh server while sending: the message may have been sent. It's kept here; check before sending again.")
-				}
-				return m, nil
-			}
-			if errors.Is(sendErr, backend.ErrOverloaded) {
-				m.inputRunes = []rune(txt)
-				m.inputPos = len(m.inputRunes)
-				m.attachments = atts
-				m.setErrorToast(sendErr.Error())
-				return m, nil
-			}
-			if errors.Is(sendErr, manager.ErrDraining) {
-				// The server is stopping or restarting once its work is done: keep the message.
-				m.inputRunes = []rune(txt)
-				m.inputPos = len(m.inputRunes)
-				m.attachments = atts
-				m.draining = m.mgr.Draining()
-				m.setErrorToast(drainRefusal(m.draining))
-				return m, nil
-			}
-			if sendErr != nil {
-				m.setErrorToast("Error: " + sendErr.Error())
-			} else {
-				m.triggerPixelSendEvent()
-			}
+			return sess.sendPrompt(snap, txt, atts)
 		}
 		return m, nil
 
@@ -4251,34 +4156,14 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.resetPromptHistory()
 		txt := strings.TrimSpace(string(m.inputRunes))
 		if txt != "" || len(m.attachments) > 0 {
-			atts := append([]core.Attachment(nil), m.attachments...)
-			if err := m.mgr.SendPromptNowWithAttachments(m.activeTaskID, txt, atts); err != nil {
-				m.setErrorToast("Error: " + err.Error())
+			if strings.HasPrefix(txt, "/") && len(m.attachments) == 0 {
 				return m, nil
 			}
-			m.inputRunes = nil
-			m.inputPos = 0
-			m.attachments = nil
-			m.slashCursor = 0
-			m.slashHidden = false
-			m.scrollFromBottom = 0
-			if snap.Live && snap.Task.State == core.StateRunning && (snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessClaude) {
-				m.setToast("Steering the current turn…")
-			}
-			return m, nil
+			atts := append([]core.Attachment(nil), m.attachments...)
+			return m, sess.sendPromptNow(snap, txt, atts)
 		}
 		if len(snap.QueuedPrompts) > 0 {
-			if err := m.mgr.SendQueuedNow(m.activeTaskID); err != nil {
-				m.setErrorToast("Error: " + err.Error())
-			} else if !snap.Live || snap.Task.State != core.StateRunning {
-				m.setToast("Sending queued message…")
-			} else if snap.InterruptingQueue {
-				m.setToast("Force-restarting agent to send queued message…")
-			} else if snap.Task.ActiveHarness == core.HarnessAgy || snap.Task.ActiveHarness == core.HarnessCodex || snap.Task.ActiveHarness == core.HarnessClaude {
-				m.setToast("Steering the current turn…")
-			} else {
-				m.setToast("Interrupting turn to send queued message…")
-			}
+			return m, sess.sendQueuedNow(snap)
 		}
 		return m, nil
 
@@ -4296,36 +4181,10 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.setToast("Usage: type a prompt and press Ctrl+G (or /sub <prompt>)")
 				return m, nil
 			}
-			if !discover.HarnessInstalled(harness) {
-				m.setErrorToast(harnessNotInstalledHint(harness, "pick another harness"))
-				return m, nil
-			}
-			child, err := m.mgr.SpawnSideSubagent(m.activeTaskID, harness, prompt, atts)
-			if err != nil {
-				m.setErrorToast("Sub-agent error: " + err.Error())
-				return m, nil
-			}
-			m.inputRunes = nil
-			m.inputPos = 0
-			m.attachments = nil
-			m.slashCursor = 0
-			m.slashHidden = false
-			m.setToastFor(fmt.Sprintf("⑂ Running in side sub-agent %q (%s) — watch in sub-agent dock", truncateDisplay(child.Name, 32), child.ActiveHarness), 5*time.Second)
-			return m, nil
+			return m, sess.spawnSideSubagent(snap, harness, prompt, atts)
 		}
 		if len(snap.QueuedPrompts) > 0 {
-			id := lastQueuedID(snap)
-			if id == "" {
-				m.setErrorToast("Moving a queued prompt requires an updated dxh server")
-				return m, nil
-			}
-			child, err := m.mgr.MoveQueuedPromptToSubagent(backend.QueueSelection{TaskID: m.activeTaskID, PromptID: id})
-			if err != nil {
-				m.setErrorToast("Sub-agent error: " + err.Error())
-				return m, nil
-			}
-			m.setToastFor(fmt.Sprintf("⑂ Moved queued prompt to side sub-agent %q (%s)", truncateDisplay(child.Name, 32), child.Harness), 5*time.Second)
-			return m, nil
+			return m, sess.moveQueuedToSubagent(snap)
 		}
 		m.setToast("Type a prompt and press Ctrl+G (or /sub <prompt>) to run it in a side sub-agent")
 		return m, nil
@@ -4334,14 +4193,8 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.attachments) > 0 {
 			m.attachments = nil
 			m.setToast("Cleared attached images")
-		} else if qTxt, qAtts, ok := m.takeLastQueued(snap, false); ok {
-			preview := formatQueuedCancelPreview(qTxt, qAtts)
-			remaining := max(0, len(snap.QueuedPrompts)-1)
-			if remaining > 0 {
-				m.setToast(fmt.Sprintf("Cancelled queued #%d (%s) · %d left", len(snap.QueuedPrompts), preview, remaining))
-			} else {
-				m.setToast(fmt.Sprintf("Cancelled queued (%s)", preview))
-			}
+		} else if len(snap.QueuedPrompts) > 0 {
+			return m, sess.removeQueued(snap, false)
 		}
 		return m, nil
 
@@ -4353,22 +4206,19 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.noteTypingActivity(0.05)
 			m.slashCursor = 0
 			m.slashHidden = false
+			m.mentionCursor = 0
+			m.mentionHidden = false
 		} else if len(m.inputRunes) == 0 && len(m.attachments) > 0 {
 			m.attachments = m.attachments[:len(m.attachments)-1]
 		} else if len(m.inputRunes) == 0 && len(snap.QueuedPrompts) > 0 {
-			if qTxt, qAtts, ok := m.takeLastQueued(snap, true); ok {
-				m.inputRunes = []rune(qTxt)
-				m.inputPos = len(m.inputRunes)
-				m.attachments = qAtts
-				m.setToast("Pulled queued message back into composer")
-			}
+			return m, sess.removeQueued(snap, true)
 		}
 		return m, nil
 
 	case "home", "ctrl+a":
 		if len(m.inputRunes) == 0 {
-			if m.jumpToNeedsInput() {
-				return m, nil
+			if ok, cmd := sess.jumpToNeedsInput(); ok {
+				return m, cmd
 			}
 		}
 		m.inputPos = 0
@@ -4382,6 +4232,25 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.typeChatRunes(msg.Runes, snap.Task.Cwd)
 	}
 	return m, nil
+}
+
+func (m *Model) spawnLocalSideSubagent(_ manager.TaskSnapshot, harness core.Harness, prompt string, atts []core.Attachment) tea.Cmd {
+	if !discover.HarnessInstalled(harness) {
+		m.setErrorToast(harnessNotInstalledHint(harness, "pick another harness"))
+		return nil
+	}
+	child, err := m.mgr.SpawnSideSubagent(m.activeTaskID, harness, prompt, atts)
+	if err != nil {
+		m.setErrorToast("Sub-agent error: " + err.Error())
+		return nil
+	}
+	m.inputRunes = nil
+	m.inputPos = 0
+	m.attachments = nil
+	m.slashCursor = 0
+	m.slashHidden = false
+	m.setToastFor(fmt.Sprintf("⑂ Running in side sub-agent %q (%s) — watch in sub-agent dock", truncateDisplay(child.Name, 32), child.ActiveHarness), 5*time.Second)
+	return nil
 }
 
 func (m *Model) startNoteFloatDeleteConfirm(item core.ParkedItem) {
@@ -4426,14 +4295,15 @@ func (m *Model) confirmNoteFloatDelete() {
 // updateSidebarFocus handles keyboard navigation when focus is on the top-right floating Notes window.
 func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.sidebarSection = sidebarNotes
+	sess := m.chatSession()
 
 	key := msg.String()
 	if m.noteDelConfirmID != "" {
 		switch strings.ToLower(key) {
 		case "ctrl+c":
-			return m.requestQuit("Ctrl+C")
+			return sess.onCtrlCIdle()
 		case "y", "enter":
-			m.confirmNoteFloatDelete()
+			return m, sess.confirmDeleteParked()
 		case "n", "esc", "left", "h":
 			m.cancelNoteFloatDelete()
 		}
@@ -4442,7 +4312,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "ctrl+c":
-		return m.requestQuit("Ctrl+C")
+		return sess.onCtrlCIdle()
 
 	case "left", "h", "esc", "tab", "shift+tab":
 		m.sidebarFocused = false
@@ -4450,7 +4320,9 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "ctrl+\\", "q":
 		m.sidebarFocused = false
-		m.showSidebar = false
+		if !sess.isRemote() || key == "ctrl+\\" {
+			m.showSidebar = false
+		}
 		return m, nil
 	}
 
@@ -4458,7 +4330,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func isBuiltinSlashCommand(name string) bool {
-	if name == "catalog" || name == "parked" || name == "notes" || name == "draft" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" || name == "parallel" {
+	if name == "catalog" || name == "parked" || name == "notes" || name == "draft" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" || name == "parallel" || name == "side" || name == "permissions" || name == "perms" {
 		return true
 	}
 	for _, c := range slashCommands {
@@ -4470,18 +4342,49 @@ func isBuiltinSlashCommand(name string) bool {
 }
 
 func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string) (tea.Model, tea.Cmd) {
+	return m.executeChatSlashCommand(m.chatSession(), snap, name, args)
+}
+
+func (m *Model) executeChatSlashCommand(sess chatSession, snap manager.TaskSnapshot, name, args string) (tea.Model, tea.Cmd) {
 	if run := windowCommands[name]; run != nil {
 		run(m, args)
 		return m, nil
 	}
-	if snap.TimelineOmitted && m.mgr != nil {
+	// Remote-only navigation & pull commands.
+	if sess.isRemote() {
+		switch name {
+		case "local", "back":
+			m.exitPeerView("⑂ Returned to local view")
+			return m, nil
+		case "pull":
+			if m.peerViewTaskID == "" {
+				return m, nil
+			}
+			localCwd := m.activeTaskCwd()
+			if localCwd == "" && m.peerViewReturnTaskID != "" {
+				if lsnap, ok := m.mgr.Snapshot(m.peerViewReturnTaskID); ok {
+					localCwd = lsnap.Task.Cwd
+				}
+			}
+			m.setToast(fmt.Sprintf("⑂ Pulling %s from @%s…", m.peerViewTaskID, m.peerViewPeer))
+			return m, m.remotePullCmd(m.peerViewPeer, m.peerViewTaskID, localCwd)
+		case "peer":
+			m.setToast("⑂ /peer commands run in local view — use /local or Ctrl+C first")
+			return m, nil
+		}
+		if localOnlySlashCommands[name] {
+			m.setToast(fmt.Sprintf("/%s works on this computer's sessions, not on %s", name, sess.hostLabel()))
+			return m, nil
+		}
+	} else if snap.TimelineOmitted && m.mgr != nil {
 		if fullSnap, ok := m.mgr.Snapshot(snap.Task.ID); ok {
 			snap = fullSnap
 		}
 	}
+
 	switch name {
 	case "sessions", "catalog":
-		return m, m.openCatalog()
+		return m, m.returnToCatalog()
 
 	case "new":
 		fields := strings.Fields(args)
@@ -4583,20 +4486,10 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		case "", "edit", "review", "load", "send", "clear", "discard", "delete", "mode":
 			args = ""
 		}
-		return m.executeSlashCommand(snap, "note", args)
+		return m.executeChatSlashCommand(sess, snap, "note", args)
 
 	case "note", "notes":
-		if strings.TrimSpace(args) == "" {
-			m.openNoteDrawer(snap.Task.Cwd)
-			return m, nil
-		}
-		item, err := m.mgr.SaveNote(m.activeTaskID, args)
-		if err != nil {
-			m.setErrorToast("Note error: " + err.Error())
-			return m, nil
-		}
-		m.setToast(fmt.Sprintf("✎ Saved note %q — /note to view", truncateDisplay(item.Title, 36)))
-		return m, nil
+		return sess.saveNoteCommand(snap.Task.Cwd, args)
 
 	case "park":
 		if strings.TrimSpace(args) == "" {
@@ -4705,18 +4598,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 			m.setToast("Usage: /sub [agy|codex|claude] <prompt> · or press Ctrl+G from the composer")
 			return m, nil
 		}
-		if !discover.HarnessInstalled(harness) {
-			m.setErrorToast(harnessNotInstalledHint(harness, "pick another harness"))
-			return m, nil
-		}
-		m.attachments = nil
-		child, err := m.mgr.SpawnSideSubagent(m.activeTaskID, harness, prompt, atts)
-		if err != nil {
-			m.setErrorToast("Sub-agent error: " + err.Error())
-			return m, nil
-		}
-		m.setToastFor(fmt.Sprintf("⑂ Running in side sub-agent %q (%s) — watch in sub-agent dock", truncateDisplay(child.Name, 32), child.ActiveHarness), 5*time.Second)
-		return m, nil
+		return m, sess.spawnSideSubagent(snap, harness, prompt, atts)
 
 	case "copy":
 		m.executeCopyCommand(snap, args)
@@ -4745,58 +4627,10 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		return m, nil
 
 	case "rename":
-		if args != "" {
-			if err := m.mgr.RenameTask(m.activeTaskID, args); err != nil {
-				m.setErrorToast(err.Error())
-			} else {
-				m.setToast("Renamed to " + args)
-			}
-			return m, nil
-		}
-		m.prevMode = modeChat
-		m.renameTaskID = m.activeTaskID
-		m.renameBuf = []rune(snap.Task.Name)
-		m.mode = modeRename
-		return m, nil
+		return sess.renameTask(snap, args)
 
 	case "model":
-		if args != "" {
-			parts := strings.Fields(args)
-			modelArg := parts[0]
-			effortArg := ""
-			if len(parts) > 1 {
-				effortArg = parts[1]
-			} else {
-				// Allow bare effort shortcuts like "/model xhigh" or "/model low" for this session.
-				switch strings.ToLower(modelArg) {
-				case "low", "medium", "high", "xhigh", "max":
-					effortArg = strings.ToLower(modelArg)
-					modelArg = snap.Task.Model
-				}
-			}
-			prof := discover.ProfileFor(snap.Task.ActiveHarness)
-			normModel, normEffort := prof.NormalizeModelEffort(modelArg, effortArg)
-			if normModel == "" {
-				// "/model default", or a bare effort on a session with no model yet:
-				// pin the harness's preselected model explicitly instead of inheriting.
-				if opts := m.modelOptionsForHarness(snap.Task.ActiveHarness); len(opts) > 0 {
-					eff := normEffort
-					if eff == "" {
-						eff = opts[0].DefaultEffort
-					}
-					normModel, normEffort = prof.ResolveOption(opts[0], eff)
-				}
-			}
-			if err := m.mgr.SetTaskModelEffort(m.activeTaskID, normModel, normEffort); err != nil {
-				m.setErrorToast("Model error: " + err.Error())
-			} else {
-				m.setToast("Session model: " + sessionModelLabel(prof, normModel, normEffort) + m.deferredApplyNote(m.activeTaskID, snap.Task.ActiveHarness))
-			}
-			return m, nil
-		}
-		m.prevMode = modeChat
-		m.openModelModal(snap.Task)
-		return m, nil
+		return sess.runModelCommand(snap, args)
 
 	case "switch":
 		if args != "" {
@@ -4831,18 +4665,14 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		arg := strings.ToLower(strings.TrimSpace(args))
 		switch arg {
 		case "auto":
-			_ = m.mgr.SetPermissionMode(m.activeTaskID, core.PermAuto)
-			if m.taskPermissions(snap.Task).SideEffectGuard {
-				m.setToast("Permissions: auto-approve (safety guard on)")
-			} else {
-				m.setToast("Permissions: auto-approve (safety guard off)")
-			}
-			return m, nil
+			return m, sess.setPermissionMode(snap, core.PermAuto)
 		case "ask":
-			_ = m.mgr.SetPermissionMode(m.activeTaskID, core.PermAsk)
-			m.setToast("Permissions: ask before every tool")
-			return m, nil
+			return m, sess.setPermissionMode(snap, core.PermAsk)
 		default:
+			if sess.isRemote() {
+				m.setToast("Provider permission settings work on this computer — use /permission auto or /permission ask on " + sess.hostLabel())
+				return m, nil
+			}
 			targetH := snap.Task.ActiveHarness
 			if h, ok := core.ParseHarness(arg); ok {
 				targetH = h
@@ -4862,7 +4692,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		return m, nil
 
 	case "update", "self-update":
-		return m.executeUpdateCommand(args)
+		return sess.updateCommand(args)
 
 	case "reload":
 		return m.executeReloadCommand(args)
@@ -4883,13 +4713,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		return m, nil
 
 	case "compact":
-		if err := m.mgr.CompactTask(m.activeTaskID, args); err != nil {
-			m.setErrorToast("Compact error: " + err.Error())
-		} else {
-			m.scrollFromBottom = 0
-			m.setToast("Compacted context — fresh thread ready for your next prompt")
-		}
-		return m, nil
+		return m, sess.compactTask(snap, args)
 
 	case "notify":
 		arg := strings.ToLower(strings.TrimSpace(args))
@@ -4909,18 +4733,10 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		return m, nil
 
 	case "auto":
-		_ = m.mgr.SetPermissionMode(m.activeTaskID, core.PermAuto)
-		if m.taskPermissions(snap.Task).SideEffectGuard {
-			m.setToast("Permissions: auto-approve (side-effect guard active)")
-		} else {
-			m.setToast("Permissions: auto-approve (safety guard off)")
-		}
-		return m, nil
+		return m, sess.setPermissionMode(snap, core.PermAuto)
 
 	case "ask":
-		_ = m.mgr.SetPermissionMode(m.activeTaskID, core.PermAsk)
-		m.setToast("Permissions: ask before every tool")
-		return m, nil
+		return m, sess.setPermissionMode(snap, core.PermAsk)
 
 	case "send":
 		parts := strings.SplitN(strings.TrimSpace(args), " ", 2)
@@ -4948,7 +4764,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		return m, nil
 
 	case "log":
-		m.openLog(modeChat)
+		m.openLog(m.mode)
 		return m, nil
 
 	case "background":
@@ -4975,28 +4791,60 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		return m, nil
 
 	case "history":
-		m.setToast("Reloading native history…")
-		return m, m.syncHistoryCmd(m.activeTaskID, true, true)
+		return m, sess.syncHistory(true, true)
 
 	case "native":
 		return m, m.launchNativeCLI(m.activeTaskID)
 
 	case "cancel":
-		_ = m.mgr.CancelTurn(m.activeTaskID)
-		m.setToast("Cancelling turn…")
-		return m, nil
+		return m, sess.cancelTurn()
 
 	case "kill":
-		m.prevMode = modeChat
-		m.killParkedID = ""
-		m.killTaskID = m.activeTaskID
-		m.killTaskName = snap.Task.Name
-		m.mode = modeConfirmKill
-		return m, nil
+		return sess.killTask(snap)
 
 	case "quit", "exit":
 		return m, tea.Quit
 	}
+	return m, nil
+}
+
+func (m *Model) runLocalModelCommand(snap manager.TaskSnapshot, args string) (tea.Model, tea.Cmd) {
+	if args != "" {
+		parts := strings.Fields(args)
+		modelArg := parts[0]
+		effortArg := ""
+		if len(parts) > 1 {
+			effortArg = parts[1]
+		} else {
+			// Allow bare effort shortcuts like "/model xhigh" or "/model low" for this session.
+			switch strings.ToLower(modelArg) {
+			case "low", "medium", "high", "xhigh", "max":
+				effortArg = strings.ToLower(modelArg)
+				modelArg = snap.Task.Model
+			}
+		}
+		prof := discover.ProfileFor(snap.Task.ActiveHarness)
+		normModel, normEffort := prof.NormalizeModelEffort(modelArg, effortArg)
+		if normModel == "" {
+			// "/model default", or a bare effort on a session with no model yet:
+			// pin the harness's preselected model explicitly instead of inheriting.
+			if opts := m.modelOptionsForHarness(snap.Task.ActiveHarness); len(opts) > 0 {
+				eff := normEffort
+				if eff == "" {
+					eff = opts[0].DefaultEffort
+				}
+				normModel, normEffort = prof.ResolveOption(opts[0], eff)
+			}
+		}
+		if err := m.mgr.SetTaskModelEffort(m.activeTaskID, normModel, normEffort); err != nil {
+			m.setErrorToast("Model error: " + err.Error())
+		} else {
+			m.setToast("Session model: " + sessionModelLabel(prof, normModel, normEffort) + m.deferredApplyNote(m.activeTaskID, snap.Task.ActiveHarness))
+		}
+		return m, nil
+	}
+	m.prevMode = modeChat
+	m.openModelModal(snap.Task)
 	return m, nil
 }
 
@@ -5095,7 +4943,7 @@ func (m *Model) activeQuestion(req *core.InputRequest) core.InputQuestion {
 	}
 }
 
-func (m *Model) submitQuestionAnswer(req *core.InputRequest, q core.InputQuestion, optID, answerText string) {
+func (m *Model) submitQuestionAnswer(req *core.InputRequest, q core.InputQuestion, optID, answerText string) tea.Cmd {
 	if m.qAnswers == nil {
 		m.qAnswers = make(map[string]string)
 	}
@@ -5105,7 +4953,7 @@ func (m *Model) submitQuestionAnswer(req *core.InputRequest, q core.InputQuestio
 	if total > 1 && m.qStepIdx < total-1 {
 		m.qStepIdx++
 		m.restoreQuestionCursor(req)
-		return
+		return nil
 	}
 
 	answersCopy := make(map[string]string, len(m.qAnswers))
@@ -5119,7 +4967,7 @@ func (m *Model) submitQuestionAnswer(req *core.InputRequest, q core.InputQuestio
 	m.qMultiSel = nil
 	m.qOptHits = nil
 
-	_ = m.mgr.RespondInput(m.activeTaskID, core.InputDecision{
+	return m.chatSession().respondInput(core.InputDecision{
 		RequestID: req.ID,
 		Action:    "answer",
 		OptionID:  optID,
@@ -5865,20 +5713,15 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // --- Rename modal ---
 
 func (m *Model) updateRename(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	retMode := modeCatalog
-	if m.prevMode == modeChat && m.activeTaskID != "" {
-		retMode = modeChat
-	}
+	retMode := m.chatReturnMode()
 	switch msg.String() {
 	case "up", "esc":
 		m.mode = retMode
 		return m, nil
 	case "enter":
-		if err := m.mgr.RenameTask(m.renameTaskID, string(m.renameBuf)); err != nil {
-			m.setErrorToast(err.Error())
-		}
+		cmd := m.chatSession().confirmRename(m.renameTaskID, string(m.renameBuf))
 		m.mode = retMode
-		return m, nil
+		return m, cmd
 	default:
 		m.renameBuf = editLineBuf(m.renameBuf, msg)
 	}
@@ -5966,6 +5809,11 @@ func (m *Model) updateConfirmKill(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.prevMode == modePeerView && m.peerViewPeer != "" {
+			cmd := m.chatSession().confirmKillTask(m.killTaskID, m.killTaskName)
+			m.mode = modePeerView
+			return m, cmd
+		}
 		_ = m.mgr.KillTask(m.killTaskID)
 		if m.activeTaskID == m.killTaskID {
 			if snaps := m.mgr.SortedSnapshots(); len(snaps) > 0 {
@@ -5984,8 +5832,8 @@ func (m *Model) updateConfirmKill(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.killReturnSidebar = false
 		if retParked && m.activeTaskID != "" {
 			m.mode = modeParked
-		} else if m.prevMode == modeChat && m.activeTaskID != "" {
-			m.mode = modeChat
+		} else if ret := m.chatReturnMode(); ret != modeCatalog {
+			m.mode = ret
 			if retSidebar && m.sidebarActive() {
 				m.sidebarFocused = true
 				m.sidebarSection = sidebarNotes
@@ -6157,7 +6005,7 @@ func (m *Model) View() string {
 	default:
 		// All secondary actions (new, model, switch, rename, kill, help, parked) render
 		// as borderless inline panels below the active view (no centered popups).
-		if m.prevMode == modeChat && m.activeTaskID != "" {
+		if m.inChatPrevMode() {
 			out = m.viewChat()
 		} else {
 			out = m.viewCatalog()
@@ -6847,6 +6695,10 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		folder := truncateLeft(shortenPath(e.Cwd), folderWidth)
 		left += sp(2) + bg(detailDim).Render(padRightDisplay(folder, folderWidth))
 		avail -= folderWidth + 2
+	} else if tag := catalogWorktreeTag(e); !showFolder && tag != "" && avail >= 8 {
+		tag = truncateDisplay(tag, min(22, avail))
+		left += sp(2) + bg(detailDim).Render(tag)
+		avail -= lipgloss.Width(tag) + 2
 	}
 	if preview != "" && avail >= 12 {
 		previewStyle := styleMuted
@@ -7043,7 +6895,7 @@ func (m *Model) orderedSidebarSnapshots() []sidebarItem {
 }
 
 func (m *Model) sidebarActive() bool {
-	if m.mode == modePeerView && !m.peerHasNotes {
+	if !m.chatSession().notesAvailable() {
 		return false
 	}
 	return m.showSidebar && m.width >= 76 && m.height >= 12
@@ -7051,7 +6903,7 @@ func (m *Model) sidebarActive() bool {
 
 func (m *Model) viewChat() string {
 	m.clearPixelCanvasRect()
-	if m.mode == modePeerView {
+	if m.chatIsRemote() {
 		if m.peerViewTask == nil {
 			return m.renderPeerConnection()
 		}
@@ -7449,7 +7301,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY, fl
 	var notesHidden int
 	if len(notesItems) == 0 {
 		empty := "(no notes yet · press n)"
-		if m.mode == modePeerView {
+		if m.chatIsRemote() {
 			empty = "(no notes in this folder)"
 		}
 		notesBody = []string{padStyledWidth("  "+styleDim.Render(empty), innerW)}
@@ -7463,7 +7315,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY, fl
 	// Build bottom border with readable contextual hints (always surfacing x del for notes!).
 	hintText := "→ focus · Ctrl+\\"
 	switch {
-	case m.mode == modePeerView && m.sidebarFocused:
+	case m.chatIsRemote() && m.sidebarFocused:
 		hintText = "↵ insert · ← chat"
 		switch {
 		case len(notesItems) == 0:
@@ -7571,7 +7423,8 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 
 	composerLines := m.renderComposer(snap, paneWidth)
 	maxQueuedRows := min(6, max(1, m.height/4))
-	queuedLines := renderQueuedLines(snap, paneWidth, maxQueuedRows)
+	sess := m.chatSession()
+	queuedLines := renderQueuedLines(snap, paneWidth, maxQueuedRows, sess.canSubagent())
 	var attachLine string
 	if len(m.attachments) > 0 {
 		attachLine = m.renderAttachmentLine(paneWidth)
@@ -7588,39 +7441,38 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	belowComposerLines := m.renderActiveInlinePanel(paneWidth)
 	m.inlinePanelMaxRows = 0
 	belowCardKind := ""
-	if len(belowComposerLines) == 0 && m.mode == modePeerView && m.sidebarFocused && m.floatingBoxWidth() == 0 {
+	if len(belowComposerLines) == 0 && sess.isRemote() && m.sidebarFocused && m.floatingBoxWidth() == 0 {
 		belowComposerLines = m.renderFloatingSidePanel(snap.Task.Cwd, paneWidth, max(1, m.height-aboveComposerRows-5), 0, 0)
 	}
-	if len(belowComposerLines) == 0 && m.mode == modePeerView {
-		belowComposerLines = m.renderPeerSlashMenu(paneWidth)
-	}
-	if len(belowComposerLines) == 0 && m.mode == modeChat {
-		if active, prefix, matches := slashDropdownState(string(m.inputRunes)); active && !m.slashHidden {
-			cur := m.slashCursor
-			if cur >= len(matches) && len(matches) > 0 {
-				cur = len(matches) - 1
+	if len(belowComposerLines) == 0 && m.inSessionChat() && !m.peerModelOpen {
+		sm := sess.slashMenu(snap)
+		input := string(m.inputRunes)
+		if active, prefix, matches := slashDropdownStateIn(input, sm.cmds); active && !m.slashHidden {
+			if len(matches) == 0 && sess.isRemote() && isBuiltinSlashCommand(prefix) {
+				msg := fmt.Sprintf("  /%s works on this computer's sessions, not on %s", prefix, sess.hostLabel())
+				belowComposerLines = []string{styleDim.Render(truncateDisplay(msg, max(12, paneWidth-2)))}
+			} else {
+				cur := min(m.slashCursor, max(0, len(matches)-1))
+				belowComposerLines = renderSlashDropdown(prefix, matches, cur, string(snap.Task.ActiveHarness), paneWidth)
 			}
-			belowComposerLines = renderSlashDropdown(prefix, matches, cur, string(snap.Task.ActiveHarness), paneWidth)
-		} else if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(string(m.inputRunes)); argActive && !m.slashHidden && len(argOpts) > 0 {
-			cur := m.slashCursor
-			if cur >= len(argOpts) {
-				cur = len(argOpts) - 1
-			}
+		} else if argActive, argCmd, argQuery, argOpts := sm.args(input); argActive && !m.slashHidden && len(argOpts) > 0 {
+			cur := min(m.slashCursor, len(argOpts)-1)
 			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, cur, paneWidth)
-		} else if mActive, _, mQuery, mMatches, mLoading := m.mentionDropdownState(snap); mActive {
-			cur := m.mentionCursor
-			if cur >= len(mMatches) && len(mMatches) > 0 {
-				cur = len(mMatches) - 1
+		} else if mActive, _, mQuery, mMatches, mLoading, mNote := sess.mentionDropdown(snap); mActive {
+			if mNote != "" && len(mMatches) == 0 {
+				belowComposerLines = []string{styleDim.Render(truncateDisplay("  "+mNote, max(12, paneWidth-2)))}
+			} else {
+				cur := min(m.mentionCursor, max(0, len(mMatches)-1))
+				belowComposerLines = renderMentionDropdown(mQuery, mMatches, cur, mLoading, paneWidth)
 			}
-			belowComposerLines = renderMentionDropdown(mQuery, mMatches, cur, mLoading, paneWidth)
-		} else if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(string(m.inputRunes)); argActive && !m.slashHidden {
+		} else if argActive, argCmd, argQuery, argOpts := sm.args(input); argActive && !m.slashHidden {
 			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, 0, paneWidth)
-		} else if m.peerCard != nil && m.peerCard.Visible {
+		} else if !sess.isRemote() && m.peerCard != nil && m.peerCard.Visible {
 			availBelow := m.height - aboveComposerRows - 4
 			maxPeerBody := max(2, min(14, availBelow-2))
 			belowComposerLines = renderPeerCard(m.peerCard, paneWidth, maxPeerBody, spin)
 			belowCardKind = "peer"
-		} else if st := m.activeBtw(); st != nil && st.Visible {
+		} else if st := m.activeBtw(); !sess.isRemote() && st != nil && st.Visible {
 			availBelow := m.height - aboveComposerRows - 4
 			maxBtwBody := max(2, min(12, availBelow-6))
 			belowComposerLines = renderBtwBox(st, paneWidth, maxBtwBody, spin)
@@ -8441,7 +8293,8 @@ func (m *Model) renderHeader(width int) string {
 	var badges []string
 	var needs, running, total int
 	back := "← catalog"
-	if m.mode == modePeerView {
+	remote := m.chatIsRemote()
+	if remote {
 		if m.peerViewReturnMode == modeChat {
 			back = "Esc back"
 		}
@@ -8465,7 +8318,7 @@ func (m *Model) renderHeader(width int) string {
 	if running > 0 {
 		badges = append(badges, styleRunBadge.Render(fmt.Sprintf("● %d running", running)))
 	}
-	if width >= 84 && m.mode != modePeerView {
+	if width >= 84 && !remote {
 		back = fmt.Sprintf("%d active · %s", total, back)
 	}
 	badges = append(badges, styleMuted.Render(back))
@@ -8473,7 +8326,7 @@ func (m *Model) renderHeader(width int) string {
 	rightW := lipgloss.Width(right)
 
 	var left string
-	if m.mode == modePeerView && m.peerViewPeer != "" {
+	if remote && m.peerViewPeer != "" {
 		// The DXH version belongs to the viewer. Keep it and the host visible
 		// even when update notices or fleet counts would crowd them out.
 		left = " " + renderBrandTitle()
@@ -8974,7 +8827,7 @@ func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
 // renderChatFooter renders the active session identity (state, harness, name, folder, git)
 // prominently on the left and runtime status + mode + model (effort) on the right.
 func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin string) string {
-	remote := m.mode == modePeerView
+	remote := m.chatIsRemote()
 	runningChildren, _, _ := countActiveChildTasks(m.chatChildTasks(snap.Task.ID))
 	glyph := stateGlyph(snap.Task.State, spin)
 	if snap.Task.State == core.StateIdle && (countRunningSubagents(snap.Subagents) > 0 || runningChildren > 0 || len(snap.BgTasks) > 0) {

@@ -45,15 +45,8 @@ var artifactMarkdownRef = regexp.MustCompile(`\]\((dxh-artifact://[^ )\n]+)\)`)
 
 func (m *Model) listArtifacts() {
 	var p artifactPanel
-	snap := m.peerViewTask
-	if m.mode != modePeerView {
-		s, ok := m.mgr.Snapshot(m.activeTaskID)
-		if !ok {
-			return
-		}
-		snap = &s
-	}
-	if snap == nil {
+	snap, ok := m.chatSession().snapshot()
+	if !ok {
 		return
 	}
 	p.taskID = snap.Task.ID
@@ -85,11 +78,7 @@ func (m *Model) openArtifact(id, ref string) tea.Cmd {
 		p.cursor = prev.cursor
 	}
 	m.artifacts = p
-	if m.mode == modePeerView {
-		return m.readPeerArtifactCmd(id, ref)
-	}
-	mgr := m.mgr
-	return func() tea.Msg { a, err := mgr.ReadArtifact(id, ref); return artifactResult{p, a, err} }
+	return m.chatSession().readArtifact(id, ref)
 }
 
 func (p *artifactPanel) load(a core.Artifact, err error) {

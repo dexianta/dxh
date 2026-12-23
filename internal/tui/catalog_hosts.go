@@ -284,6 +284,9 @@ func (m *Model) remoteCatalogEntries() []catalogEntry {
 				Title:      title, Harness: task.Harness, Cwd: cwd, UpdatedAt: task.UpdatedAt,
 				Host: host.ref, RemoteTaskID: task.TaskID, HostOffline: offline,
 			}
+			if project := stripTerminalControl(task.Project); path.IsAbs(project) {
+				entry.Project = path.Clean(project)
+			}
 			if !offline {
 				entry.Status = task.State
 				entry.Working = task.State == core.StateRunning
@@ -935,8 +938,9 @@ func (m *Model) renderHostPickerSubPanel() []string {
 func isPeerCatalogFolder(dir string) bool { return strings.HasPrefix(dir, remoteFolderPrefix) }
 
 func peerCatalogFolder(e catalogEntry) string {
-	if e.Cwd == "" {
+	dir := catalogProjectDir(e)
+	if dir == "" {
 		return ""
 	}
-	return remoteFolderPrefix + catalogPeerKey(e.Host) + "/" + strings.TrimPrefix(path.Clean(e.Cwd), "/")
+	return remoteFolderPrefix + catalogPeerKey(e.Host) + "/" + strings.TrimPrefix(path.Clean(dir), "/")
 }

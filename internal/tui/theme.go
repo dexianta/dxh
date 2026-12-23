@@ -261,7 +261,7 @@ func (m *Model) openThemePanel(rawArgs string) {
 		return
 	}
 
-	if m.mode == modeChat || m.mode == modeCatalog {
+	if m.mode == modeChat || m.mode == modePeerView || m.mode == modeCatalog {
 		m.prevMode = m.mode
 	}
 	m.sidebarFocused = false

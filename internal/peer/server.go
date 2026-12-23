@@ -1181,6 +1181,7 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request, p store.Pee
 			AttentionNote: sn.Task.AttentionNote,
 			Branch:        branch,
 			Cwd:           sn.Task.Cwd,
+			Project:       taskProject(sn.Task.Cwd),
 			UpdatedAt:     sn.Task.UpdatedAt,
 		}
 		if sn.Task.ForkedFrom != nil {

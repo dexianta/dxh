@@ -225,3 +225,101 @@ func TestPeerStreamPromptWithImages(t *testing.T) {
 		t.Fatalf("refused prompts left files behind: %d in the upload folder", len(entries))
 	}
 }
+
+// TestPeerStreamSessionOpsSubagentsAndHistory verifies rename, compact, kill, sub-agent
+// spin-off, history sync, and older-history loading over the peer stream, including the
+// MaxPermission=ask ceiling.
+func TestPeerStreamSessionOpsSubagentsAndHistory(t *testing.T) {
+	srv, st, mgr, _ := startTestPeerNode(t, "mini")
+	agent := &streamCatcher{events: make(chan core.Event, 16)}
+	mgr.SetAdapterFactory(func(core.Harness) (adapter.Adapter, error) { return agent, nil })
+	task, err := mgr.CreateTask("mini-work", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := pairedStream(t, srv, st, "laptop", "", task.ID)
+
+	// Advertises the new feature flags.
+	if err := stream.Send(StreamAction{Type: "select_task", TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	env := nextFrame(t, stream, "state")
+	for _, feat := range []string{PeerFeatureSubagents, PeerFeatureHistory, PeerFeatureSessionOps} {
+		if !slices.Contains(env.Features, feat) {
+			t.Fatalf("state features = %v, missing %q", env.Features, feat)
+		}
+	}
+
+	// Rename
+	if err := stream.Send(StreamAction{Type: "rename_task", ID: "ren-1", TaskID: task.ID, Text: "renamed-on-mini"}); err != nil {
+		t.Fatal(err)
+	}
+	if res := nextFrame(t, stream, "action_result"); !res.OK || res.ReplyTo != "ren-1" {
+		t.Fatalf("rename failed: %+v", res)
+	}
+	if sn, ok := mgr.SnapshotMeta(task.ID); !ok || sn.Task.Name != "renamed-on-mini" {
+		t.Fatalf("task name = %q, want renamed-on-mini", sn.Task.Name)
+	}
+
+	// Spawn side sub-agent
+	if err := stream.Send(StreamAction{Type: "spawn_subagent", ID: "sub-1", TaskID: task.ID, Text: "investigate logs"}); err != nil {
+		t.Fatal(err)
+	}
+	if res := nextFrame(t, stream, "action_result"); !res.OK || res.ReplyTo != "sub-1" {
+		t.Fatalf("spawn_subagent failed: %+v", res)
+	}
+	foundChild := false
+	for _, sn := range mgr.SortedSnapshots() {
+		if sn.Task.ParentTaskID == task.ID {
+			foundChild = true
+			break
+		}
+	}
+	if !foundChild {
+		t.Fatal("expected a spawned child task on the host")
+	}
+
+	// Sync history & load_older_history
+	if err := stream.Send(StreamAction{Type: "sync_history", ID: "sync-1", TaskID: task.ID, Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	if res := nextFrame(t, stream, "action_result"); !res.OK || res.ReplyTo != "sync-1" {
+		t.Fatalf("sync_history failed: %+v", res)
+	}
+	if err := stream.Send(StreamAction{Type: "load_older_history", ID: "hist-1", TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if res := nextFrame(t, stream, "action_result"); !res.OK || res.ReplyTo != "hist-1" {
+		t.Fatalf("load_older_history failed: %+v", res)
+	}
+
+	// Ask-capped peer cannot rename, spawn_subagent, compact, or kill an auto-permission session.
+	if err := mgr.SetPermissionMode(task.ID, core.PermAuto); err != nil {
+		t.Fatal(err)
+	}
+	capped := pairedStream(t, srv, st, "phone-ish", core.PermAsk, task.ID)
+	for _, act := range []StreamAction{
+		{Type: "rename_task", ID: "c-1", TaskID: task.ID, Text: "nope"},
+		{Type: "spawn_subagent", ID: "c-2", TaskID: task.ID, Text: "nope"},
+		{Type: "compact_task", ID: "c-3", TaskID: task.ID},
+		{Type: "kill_task", ID: "c-4", TaskID: task.ID},
+	} {
+		if err := capped.Send(act); err != nil {
+			t.Fatal(err)
+		}
+		if res := nextFrame(t, capped, "action_result"); res.OK || !strings.Contains(res.Error, "max_permission=ask") {
+			t.Fatalf("%s on auto session was not refused by ask cap: %+v", act.Type, res)
+		}
+	}
+
+	// Full-access peer can kill the session.
+	if err := stream.Send(StreamAction{Type: "kill_task", ID: "kill-1", TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if res := nextFrame(t, stream, "action_result"); !res.OK || res.ReplyTo != "kill-1" {
+		t.Fatalf("kill_task failed: %+v", res)
+	}
+	if sn, ok := mgr.SnapshotMeta(task.ID); ok && !sn.Task.Archived {
+		t.Fatalf("expected killed task archived, got %+v", sn.Task)
+	}
+}

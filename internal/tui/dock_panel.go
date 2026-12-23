@@ -57,7 +57,7 @@ func (m *Model) childTasksOf(parentID string) []manager.TaskSnapshot {
 // Chat on a peer gets its subagents from the host snapshot. The local task
 // registry can contain an unrelated task with the same ID.
 func (m *Model) chatChildTasks(parentID string) []manager.TaskSnapshot {
-	if m.mode == modePeerView {
+	if m.chatIsRemote() {
 		return nil
 	}
 	return m.childTasksOf(parentID)

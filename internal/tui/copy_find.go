@@ -238,7 +238,11 @@ func (m *Model) executeCopyCommand(snap manager.TaskSnapshot, args string) {
 // --- Inline in-chat search (/find) ---
 
 func (m *Model) openFindDrawer(initialQuery string) {
-	m.prevMode = modeChat
+	if m.inSessionChat() {
+		m.prevMode = m.mode
+	} else {
+		m.prevMode = modeChat
+	}
 	m.sidebarFocused = false
 	m.mode = modeFind
 	m.findInput = []rune(strings.TrimSpace(initialQuery))
@@ -265,7 +269,7 @@ func (m *Model) findMatchingLineIndices(snap manager.TaskSnapshot, query string)
 }
 
 func (m *Model) syncFindScroll() {
-	snap, ok := m.mgr.Snapshot(m.activeTaskID)
+	snap, ok := m.chatSession().snapshot()
 	if !ok {
 		m.findTotalMatches = 0
 		return
@@ -297,11 +301,12 @@ func (m *Model) syncFindScroll() {
 
 func (m *Model) updateFind(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	retMode := m.chatReturnMode()
 	switch key {
 	case "ctrl+c":
 		return m.requestQuit("Ctrl+C")
 	case "esc":
-		m.mode = modeChat
+		m.mode = retMode
 		return m, nil
 	case "enter", "down", "ctrl+n":
 		if m.findTotalMatches > 0 {
@@ -311,7 +316,7 @@ func (m *Model) updateFind(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "up", "ctrl+p":
 		if len(m.findInput) == 0 || m.findTotalMatches == 0 {
-			m.mode = modeChat
+			m.mode = retMode
 			return m, nil
 		}
 		m.findMatchIdx = (m.findMatchIdx - 1 + m.findTotalMatches) % m.findTotalMatches

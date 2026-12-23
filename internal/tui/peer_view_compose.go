@@ -16,32 +16,9 @@ import (
 	"github.com/dexianta/dxh/internal/peer"
 )
 
-// Add the viewer's display controls to the commands supported by the host.
-var peerViewSlashCommands = withWindowCommands([]slashCommand{
-	{
-		Name:    "model",
-		Args:    "[model-id] [effort]",
-		Desc:    "View or change this session's model on its host",
-		Details: "No arg opens the picker with the host's own models; or give a model ID and/or an effort (e.g. /model xhigh).",
-	},
-	{Name: "cancel", Desc: "Cancel the running turn on its host"},
-	{Name: "auto", Desc: "Auto-approve tool calls on its host (side-effect guard on)"},
-	{Name: "ask", Desc: "Ask before every tool call on its host"},
-	{Name: "pull", Desc: "Copy this session to this computer"},
-	{Name: "note", Args: "[text]", Desc: "Browse the folder's notes or save a note on this host"},
-	{
-		Name:    "update",
-		Args:    "[check|force|vX.Y.Z]",
-		Desc:    "Update dxh on this session's host",
-		Details: "Installs the latest dxh release on the host (as /peer update does from your local view); it reloads, so this view closes until you open it again.",
-		Options: []slashArgOption{
-			{Value: "check", Desc: "Only check whether the host is up to date"},
-			{Value: "force", Desc: "Reinstall the latest release even if up to date"},
-		},
-	},
-	{Name: "local", Desc: "Leave this session for your local view"},
-	{Name: "back", Desc: "Leave this session (alias for /local)", HiddenWhenEmpty: true},
-})
+// peerViewSlashCommands is derived from slashCommands (minus localOnlySlashCommands)
+// plus remote navigation/pull commands so every unified command is offered automatically.
+var peerViewSlashCommands = buildRemoteSlashCommands()
 
 func isPeerViewSlashCommand(name string) bool {
 	for _, c := range peerViewSlashCommands {
@@ -61,23 +38,9 @@ func (m *Model) sendPeerNoteEditCmd(id, typ, noteID, text string) tea.Cmd {
 	return m.sendPeerActionCmd(peer.StreamAction{Type: typ, TaskID: m.peerViewTaskID, ID: id, NoteID: noteID, Text: text})
 }
 
-// peerViewSlashMenu is the remote view's slash menu: its commands run through handlePeerViewSubmit.
-func (m *Model) peerViewSlashMenu() slashMenu {
-	return slashMenu{
-		cmds: peerViewSlashCommands,
-		args: m.peerSlashArgDropdown,
-		run: func(name, args string) (tea.Model, tea.Cmd) {
-			txt := "/" + name
-			if args != "" {
-				txt += " " + args
-			}
-			m.inputRunes = nil
-			m.inputPos = 0
-			m.slashCursor = 0
-			m.slashHidden = false
-			return m.handlePeerViewSubmit(txt)
-		},
-	}
+// sendPeerQueueCmd sends a queue action (peer.PeerFeatureQueue) for the session on the host.
+func (m *Model) sendPeerQueueCmd(typ, id, queueID, text string) tea.Cmd {
+	return m.sendPeerActionCmd(peer.StreamAction{Type: typ, TaskID: m.peerViewTaskID, ID: id, QueueID: queueID, Text: text})
 }
 
 // peerSlashArgDropdown offers, after "/model ", the host's models and the efforts of the
@@ -111,34 +74,6 @@ func (m *Model) peerSlashArgDropdown(input string) (bool, slashCommand, string, 
 		}
 	}
 	return true, cmd, query, opts
-}
-
-// renderPeerSlashMenu draws the remote view's slash menus below its composer.
-func (m *Model) renderPeerSlashMenu(width int) []string {
-	if m.peerModelOpen || m.slashHidden || m.peerViewTask == nil {
-		return nil
-	}
-	input := string(m.inputRunes)
-	if active, prefix, matches := slashDropdownStateIn(input, peerViewSlashCommands); active {
-		if len(matches) == 0 && isBuiltinSlashCommand(prefix) {
-			msg := fmt.Sprintf("  /%s works on this computer's sessions, not on @%s", prefix, m.peerViewPeer)
-			return []string{styleDim.Render(truncateDisplay(msg, max(12, width-2)))}
-		}
-		cur := min(m.slashCursor, max(0, len(matches)-1))
-		return renderSlashDropdown(prefix, matches, cur, string(m.peerViewTask.Task.ActiveHarness), width)
-	}
-	if active, cmd, query, opts := m.peerSlashArgDropdown(input); active {
-		cur := min(m.slashCursor, max(0, len(opts)-1))
-		return renderSlashArgDropdown(cmd, query, opts, cur, width)
-	}
-	if active, _, query, matches, loading, note := m.peerMentionDropdownState(); active {
-		if note != "" && len(matches) == 0 {
-			return []string{styleDim.Render(truncateDisplay("  "+note, max(12, width-2)))}
-		}
-		cur := min(m.mentionCursor, max(0, len(matches)-1))
-		return renderMentionDropdown(query, matches, cur, loading, width)
-	}
-	return nil
 }
 
 // peerModelOptions is the host's own model list for h ("" options first when the host
@@ -348,6 +283,12 @@ func (m *Model) resetPeerComposerState() {
 	m.peerPendingImages = nil
 	m.peerHasNotes = false
 	m.peerHasNoteEdit = false
+	m.peerHasQueue = false
+	m.peerHasSubagents = false
+	m.peerHasHistory = false
+	m.peerHasSessionOps = false
+	m.peerOlderHistReqID = ""
+	m.peerQueueRemoval = nil
 	m.peerParked = nil
 	m.peerNoteSave = nil
 	m.peerNoteEdit = ""
@@ -362,18 +303,14 @@ func (m *Model) resetPeerComposerState() {
 	m.peerModelOpen = false
 }
 
-// navigatePeerPromptHistory is ↑/↓ through the prompts of the session on the host, from the
-// timeline it sent. Prompts the stream cut short are left out, so a recall is always whole.
-func (m *Model) navigatePeerPromptHistory(delta int) {
-	if m.peerViewTask == nil {
-		return
-	}
-	snap := *m.peerViewTask
+// peerPromptHistorySnapshot prepares the host session's snapshot for shared prompt history
+// navigation: it never falls back to local storage and excludes wire-trimmed prompts.
+func (m *Model) peerPromptHistorySnapshot(snap manager.TaskSnapshot) manager.TaskSnapshot {
 	snap.TimelineOmitted = false // never look it up locally: the ID is the host's
 	snap.Timeline = slices.DeleteFunc(slices.Clone(snap.Timeline), func(it manager.TimelineItem) bool {
 		return it.Kind == "user" && peer.TrimmedForWire(it.Text)
 	})
-	m.navigatePromptHistory(snap, delta)
+	return snap
 }
 
 // peerFilesKey keys a host session's file list in m.fileCache, apart from local folders.
@@ -547,7 +484,7 @@ func (m *Model) handlePeerImageSendFailed(msg peerImageSendFailedMsg) {
 }
 
 func (m *Model) restorePeerImagePrompt(p peerImageSendFailedMsg) {
-	if p.seq != m.peerStreamSeq || m.mode != modePeerView || len(m.inputRunes) > 0 || len(m.attachments) > 0 {
+	if p.seq != m.peerStreamSeq || !m.chatIsRemote() || len(m.inputRunes) > 0 || len(m.attachments) > 0 {
 		return
 	}
 	m.inputRunes = []rune(p.text)

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -559,5 +560,51 @@ func TestPeerViewEditsAndDeletesHostNotes(t *testing.T) {
 	}
 	if n := len(f.remoteAgent.prompts()); n != 0 {
 		t.Fatalf("note edits sent %d prompts", n)
+	}
+}
+
+// TestPeerForkWorktreeJoinsItsProjectFolder: a fork on another host runs in a worktree under
+// ~/.dxh/worktrees, which this computer can't resolve. The host names the project, and the
+// fork gets that project's tab and heading instead of its own.
+func TestPeerForkWorktreeJoinsItsProjectFolder(t *testing.T) {
+	m := newSearchTestModel(t)
+	ref := backend.PeerRef{ID: "host-id", Name: "mac-mini-1"}
+	wt := "/Users/mini/.dxh/worktrees/microset-70f19e96/ui"
+	m.catalogHosts = map[string]catalogHost{ref.ID: {ref: ref, online: true, tasks: []backend.PeerCatalogSession{
+		{TaskID: "1", Name: "fork: UI", Harness: core.HarnessClaude, Cwd: wt, Project: "/Users/mini/code/microset", UpdatedAt: time.Now()},
+		{TaskID: "2", Name: "Deploy check", Harness: core.HarnessClaude, Cwd: "/Users/mini/code/microset", UpdatedAt: time.Now()},
+		{TaskID: "3", Name: "Server review", Harness: core.HarnessClaude, Cwd: "/Users/mini/code/dxh", UpdatedAt: time.Now()},
+	}}}
+	entries := m.remoteCatalogEntries()
+	m.selectCatalogHost(ref.ID)
+	tabs, groups, _ := m.buildCatalogFrom(entries)
+	var labels []string
+	for _, tab := range tabs {
+		labels = append(labels, tab.Label)
+	}
+	slices.Sort(labels)
+	if !slices.Equal(labels, []string{"All", "dxh", "microset"}) {
+		t.Fatalf("the fork's worktree should share the microset tab, got %q", labels)
+	}
+	found := false
+	for _, g := range groups {
+		if g.Label == wt {
+			t.Fatalf("the worktree got a heading of its own: %+v", g)
+		}
+		found = found || (g.Label == "/Users/mini/code/microset" && len(g.Entries) == 2)
+	}
+	if !found {
+		t.Fatalf("expected both microset sessions under one heading: %+v", groups)
+	}
+	fork := entries[slices.IndexFunc(entries, func(e catalogEntry) bool { return e.RemoteTaskID == "1" })]
+	if fork.Cwd != wt {
+		t.Fatalf("the session should keep its real folder, got %q", fork.Cwd)
+	}
+	if row := stripANSI(strings.Join(m.renderCatalogRowLines(fork, false, "", "folder", 110), "\n")); !strings.Contains(row, "⑂ ui") {
+		t.Fatalf("the fork's row should name its worktree: %q", row)
+	}
+	m.catalogFolder = peerCatalogFolder(fork)
+	if _, _, rows := m.buildCatalogFrom(entries); len(rows) != 2 {
+		t.Fatalf("the microset tab should list the fork and the ordinary session, got %+v", rows)
 	}
 }

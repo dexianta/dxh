@@ -821,10 +821,7 @@ func (m *Model) floatingNotesParkedItems(cwd string) (items []core.ParkedItem, p
 }
 
 func (m *Model) chatParkedItems() []core.ParkedItem {
-	if m.mode == modePeerView {
-		return m.peerParked
-	}
-	return m.mgr.ListParked()
+	return m.chatSession().parkedItems()
 }
 
 func floatingNotesHeaderMeta(parkCount, noteCount int) (glyph string, title string) {
@@ -896,7 +893,7 @@ func (m *Model) renderFloatingNotesRows(cwd string, items []core.ParkedItem, inn
 			// right-aligned `×` delete button so even short notes can be deleted directly.
 			bar := bg(styleSelectBar).Render("▌")
 			glyph := bg(glyphStyle).Render(parkedItemGlyph(p))
-			canDelete := m.mode != modePeerView
+			canDelete := m.chatSession().notesEditable()
 			delGlyph := sp(1)
 			if canDelete {
 				delGlyph = bg(styleDim).Render("×")
@@ -1050,27 +1047,40 @@ func (m *Model) renderFloatingNotesRows(cwd string, items []core.ParkedItem, inn
 }
 
 // updateSidebarNotesFocus handles keyboard navigation when focus is on the top-right
-// floating Parked & Notes window.
+// floating Parked & Notes window for both local and remote sessions.
 func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	sess := m.chatSession()
 	cwd := m.activeTaskCwd()
+	if snap, ok := sess.snapshotMeta(); ok && snap.Task.Cwd != "" {
+		cwd = snap.Task.Cwd
+	}
 	items, _, _, _ := m.floatingNotesParkedItems(cwd)
 	key := msg.String()
 
 	if len(items) == 0 {
 		switch key {
 		case "a", "n":
+			if sess.isRemote() {
+				m.sidebarFocused = false
+				m.setToast("Type a note in the composer and press Ctrl+S to save on " + sess.hostLabel())
+				return m, nil
+			}
 			m.openNoteEditor(core.ParkedItem{})
 			return m, nil
 		case "p":
+			if sess.isRemote() {
+				m.setToast("/park works on this computer's sessions, not on " + sess.hostLabel())
+				return m, nil
+			}
 			m.sidebarFocused = false
 			m.openParkedDrawer(cwd)
 			m.parkSubMode = parkSubParkChat
 			return m, nil
 		case "c", "/":
 			m.sidebarFocused = false
-			return m, m.openCatalog()
+			return m, m.returnToCatalog()
 		case "?":
-			m.openHelp(modeChat)
+			m.openHelp(m.mode)
 			return m, nil
 		}
 		return m, nil
@@ -1094,19 +1104,32 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "enter":
 		m.sidebarFocused = false
-		return m.pickupParkedIntoActiveChat(items[m.notesFloatCursor])
+		return sess.pickupParked(items[m.notesFloatCursor])
+
 	case "e":
+		if !sess.notesEditable() {
+			m.setErrorToast(m.peerOlderHostNote("edit or delete notes"))
+			return m, nil
+		}
 		if sel := items[m.notesFloatCursor]; sel.Kind == "note" {
-			m.openNoteEditor(sel)
+			sess.editNote(sel)
 		}
 		return m, nil
 
 	case "d":
+		if sess.isRemote() {
+			m.setToast("Delegating a parked item works on this computer's sessions, not on " + sess.hostLabel())
+			return m, nil
+		}
 		m.sidebarFocused = false
 		m.openDelegateParked(items[m.notesFloatCursor])
 		return m, nil
 
 	case "v", " ":
+		if sess.isRemote() {
+			m.setToast("Preview drawer works on this computer's sessions · press Enter to insert or e to edit")
+			return m, nil
+		}
 		m.sidebarFocused = false
 		sel := items[m.notesFloatCursor]
 		if sel.Kind == "note" {
@@ -1126,10 +1149,19 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "a", "n":
+		if sess.isRemote() {
+			m.sidebarFocused = false
+			m.setToast("Type a note in the composer and press Ctrl+S to save on " + sess.hostLabel())
+			return m, nil
+		}
 		m.openNoteEditor(core.ParkedItem{})
 		return m, nil
 
 	case "p":
+		if sess.isRemote() {
+			m.setToast("/park works on this computer's sessions, not on " + sess.hostLabel())
+			return m, nil
+		}
 		m.sidebarFocused = false
 		m.openParkedDrawer(cwd)
 		m.parkSubMode = parkSubParkChat
@@ -1137,14 +1169,18 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "c", "/":
 		m.sidebarFocused = false
-		return m, m.openCatalog()
+		return m, m.returnToCatalog()
 
 	case "x", "backspace", "delete":
+		if !sess.notesEditable() {
+			m.setErrorToast(m.peerOlderHostNote("edit or delete notes"))
+			return m, nil
+		}
 		m.startNoteFloatDeleteConfirm(items[m.notesFloatCursor])
 		return m, nil
 
 	case "?":
-		m.openHelp(modeChat)
+		m.openHelp(m.mode)
 		return m, nil
 	}
 
