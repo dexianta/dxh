@@ -196,7 +196,7 @@ dxh relay --listen 127.0.0.1:8787 --public-url https://dxh.example.com \
 1. Connect each computer to the same HTTPS relay with `/remote https://dxh.example.com`. Use the updated relay, desktop and PWA together.
 2. Scan each host’s QR in the same phone app. In **Hosts**, use **Add to workspace** on a saved host to enroll it while your current session stays open. Enable **Add new scans to my workspace** to enroll future scans automatically. **Phone only** keeps a scan separate.
 3. Open **Sessions** on the phone or **Catalog** in the TUI and choose a host. Open a session from its folder, or choose **All hosts** for the combined inbox. In the TUI, use the arrows and **Enter** to choose, **Esc** to go back, and **M** to jump to Hosts. The phone can go offline after enrollment.
-4. Use **Hosts → Phone workspace → Remove** to end peer access, including for an offline host. Removing a member keeps its separate phone pairing. Forgetting a phone link alone leaves membership intact.
+4. Use **Remove from workspace** on a host’s card in **Hosts** to end peer access, including for an offline host. Removing a member keeps its separate phone pairing. Forgetting a phone link (✕) alone leaves membership intact: the computer stays listed as *Not paired on this phone* so you can still remove it.
 
 Only enroll computers you trust with each other’s sessions. The relay authenticates membership, sends roster updates within that workspace and carries peer traffic on demand. Use a trusted relay. No direct listener or VPN is required. Existing pairings stay private unless you approve them.
 

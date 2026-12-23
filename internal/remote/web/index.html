@@ -1329,13 +1329,14 @@ html.kb-compact .composer { padding-block: 4px; }
 #pairByLink[hidden], #btnCheckHosts[hidden], #workspaceSettings[hidden] { display: none; }
 #workspaceSettings { font-size: 13px; color: var(--muted); }
 #workspaceSettings summary { cursor: pointer; padding: 8px 0; }
-#phoneDevices[hidden], #btnPhoneOnlyScan[hidden] { display: none; }
-#phoneDevices p, #deviceList { font-size: 13px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
-#deviceList section { margin-top: 12px; }
-#deviceList section div { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; }
-#deviceList button { flex: none; min-height: 40px; }
+#autoEnrollPref[hidden], #btnPhoneOnlyScan[hidden] { display: none; }
 .host-workspace-action { grid-column: 1 / -1; justify-self: start; margin: 0 0 6px 10px; min-height: 36px; }
-.workspace-scan-pref { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; }
+.host-workspace-action.quiet { background: none; border-color: transparent; color: var(--muted); font-weight: 550; font-size: 13px; margin: -12px 0 0 0; min-height: 34px; padding: 4px 12px 8px; }
+.host-row.orphan .host-pick { cursor: default; margin-right: 40px; } /* lines up with cards that have ✕ */
+.host-row.orphan .host-pick-name { color: var(--text); }
+.workspace-scan-pref { display: flex; align-items: flex-start; gap: 8px; padding: 2px 0 4px; font-size: 14px; }
+.workspace-scan-pref input { margin-top: 3px; }
+.workspace-scan-pref small { display: block; margin-top: 2px; font-size: 12.5px; color: var(--muted); }
 #forgetWorkspace { color: var(--red); }
 .host-list { display: flex; flex-direction: column; gap: 7px; }
 .host-row {
@@ -2194,15 +2195,15 @@ html.kb-open .drawer.searching .drawer-foot,
 html.kb-open .drawer.searching #machineFilters { display: none; }
 
 #btnNewOnHost { display: none; }
-.drawer.catalog-host-sessions #btnNewDrawer, .drawer.folder-headings #folderTabs, .drawer.choosing-host .drawer-foot > :not(#btnSwitchHost) { display: none !important; }
+.drawer.catalog-host-sessions #btnNewDrawer, .drawer.choosing-host .drawer-foot > :not(#btnSwitchHost) { display: none !important; }
 .drawer.catalog-host-sessions #btnNewOnHost { display: inline-flex; color: var(--accent); }
 .drawer.choosing-host #btnSwitchHost, .drawer.catalog-host-sessions #btnNewOnHost { flex-direction: row; font-weight: 600; }
 .drawer.choosing-host .drawer-foot { justify-content: flex-start; }
 .drawer.choosing-host #btnSwitchHost { flex: none; }
 .drawer.catalog-host-sessions #drawerHostCard, #btnBrowseCatalogHosts[hidden] { display: none; }
-.drawer.folder-headings .drawer-foot > :not(#btnNewOnHost) { display: none !important; }
-.drawer.folder-headings #btnNewOnHost, .drawer.choosing-host #btnSwitchHost { flex: none; padding-inline: 12px; min-height: 44px; font-size: 14px; color: var(--accent); }
-#btnBrowseCatalogHosts { color: var(--accent); background: transparent; padding-left: 0; }
+.drawer.one-host .drawer-foot > :not(#btnNewOnHost) { display: none !important; }
+.drawer.one-host #btnNewOnHost, .drawer.choosing-host #btnSwitchHost { flex: none; padding-inline: 12px; min-height: 44px; font-size: 14px; color: var(--accent); }
+#btnBrowseCatalogHosts { display: inline-flex; align-items: center; gap: 2px; color: var(--accent); background: transparent; border-color: transparent; padding: 0 10px 0 0; margin-left: -5px; font-size: 15px; }
 #machineFilters button { grid-template-columns: minmax(0, 1fr) auto auto; }
 .machine-info { grid-column: 2; grid-row: 1; }
 .machine-info.online:has(small:not(:empty)) > span:nth-child(2) { display: none; }
@@ -2213,11 +2214,6 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 #machineFilters button:not([data-machine=""]) { background: var(--surface); border-radius: 0; border-top-width: 0; }
 #machineFilters button:first-child { border-top-width: 1px; border-radius: 10px 10px 0 0; }
 #machineFilters button:nth-last-child(2) { border-radius: 0 0 10px 10px; }
-.drawer.folder-headings .sess-sec-head { text-transform: none; font: 600 12px var(--mono); letter-spacing: 0; }
-.drawer.folder-headings .sess-sec-body { gap: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
-.drawer.folder-headings .sess-item { border-radius: 0; }
-.drawer.folder-headings .sess-item + .sess-item { border-top: 1px solid var(--border); }
-.drawer.folder-headings .sess-meta .pill { margin-left: 0; }
 
 </style>
 <script>
@@ -2225,7 +2221,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v86';
+const PWA_VERSION = 'v87';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2391,7 +2387,7 @@ const mobileTheme = (() => {
 
 <aside class="drawer" id="drawer">
   <div class="drawer-head">
-    <button class="opt-btn" id="btnBrowseCatalogHosts" type="button" hidden>‹ Hosts</button>
+    <button class="opt-btn" id="btnBrowseCatalogHosts" type="button" aria-label="Back to hosts" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>Hosts</button>
     <button class="drawer-brand-col" type="button" id="drawerHostCard" title="Switch host or check status">
       <span class="brand"><img src="/icons/icon.svg?v=5" width="21" height="21" alt=""><span id="catalogDrawerTitle">Sessions</span> <span class="pwa-ver" id="pwaVersionDrawer"></span></span>
       <span class="drawer-current">
@@ -2595,13 +2591,8 @@ const mobileTheme = (() => {
     </button>
   </div>
   <div class="host-list" id="savedHostsList"></div>
-  <div class="sheet-divider" id="phoneDevices" hidden>
-    <h3>Phone workspace</h3>
-    <p>Hosts on the same relay can discover and open each other’s sessions.</p>
-    <label class="workspace-scan-pref"><input id="autoEnrollHosts" type="checkbox"> Add new scans on this relay to my workspace</label>
-    <div id="deviceList" aria-live="polite"></div>
-  </div>
   <div class="sheet-divider" id="connectNewSection">
+    <label class="workspace-scan-pref" id="autoEnrollPref" hidden><input id="autoEnrollHosts" type="checkbox"><span>Add new scans to my workspace<small>Computers in your workspace can open each other’s sessions.</small></span></label>
     <div class="host-actions">
       <button class="opt-btn primary" id="btnConnectScan" type="button">Scan QR code</button>
       <button class="opt-btn" id="btnPhoneOnlyScan" type="button" hidden>Phone only</button>
@@ -3103,7 +3094,9 @@ const mobileTheme = (() => {
     bar.hidden = !choosing;
     elDrawer.classList.toggle('choosing-host', choosing);
     elDrawer.classList.toggle('catalog-host-sessions', multi && !choosing);
-    elDrawer.classList.toggle('folder-headings', multi && !!machineFilter && !state.selectedFolder);
+    // One host's sessions: its folder tabs, as with a single host; the foot keeps only New
+    // session (the rest act on the connected host, not the one browsed).
+    elDrawer.classList.toggle('one-host', multi && !!machineFilter && !choosing);
     $('btnBrowseCatalogHosts').hidden = !multi || choosing;
     $('sessFilter').placeholder = selected ? 'Search sessions' : 'Search sessions or hosts';
     $('catalogScope').hidden = !multi;
@@ -7153,7 +7146,8 @@ const mobileTheme = (() => {
 
   function renderFolderTabs(sessions) {
     const tabsEl = $('folderTabs');
-    const canPin = !workspaceKey || machineFilter === tunnelId;
+    // Pins are the connected host's: none on another host's folders.
+    const canPin = machineFilter ? machineFilter === tunnelId : !workspaceKey;
     const folders = folderSummaryStats(sessions, canPin);
     const selFolder = projectRootForCwd(state.selectedFolder);
     if (selFolder && !folders.some(f => f.cwd === selFolder)) {
@@ -7347,15 +7341,7 @@ const mobileTheme = (() => {
       return;
     }
 
-    const folders = new Map();
-    if (machineFilter) {
-      for (const session of ordered) {
-        const folder = sessionProjectRoot(session) || session.folder || '(no folder)';
-        if (!folders.has(folder)) folders.set(folder, []);
-        folders.get(folder).push(session);
-      }
-    }
-    const groups = machineFilter ? Array.from(folders, ([folder, rows]) => ['folder:' + folder, folder, rows]) : [
+    const groups = [
       ['waiting', 'Needs you', waiting],
       ['working', 'Running', working],
       ['recent', 'Recent', recent],
@@ -7379,7 +7365,7 @@ const mobileTheme = (() => {
       const heading = section.firstElementChild;
       heading.classList.toggle('attn', id === 'waiting');
       heading.textContent = label + ' · ' + rows.length;
-      patchSessionList(section.lastElementChild, rows, !!machineFilter || !!state.selectedFolder);
+      patchSessionList(section.lastElementChild, rows, !!state.selectedFolder);
       position++;
     }
     for (const section of sections.values()) section.remove();
@@ -9124,7 +9110,9 @@ const mobileTheme = (() => {
       const catalog = savedCatalog.get(key);
       const joined = workspaceMembers.get(hostOrigin(h))?.has(h.tunnelId) || catalog?.joined;
       let action = '';
-      if (!workspace && deviceOriginOK(hostOrigin(h)) && !joined && eff.status !== 'revoked') {
+      if (!workspace && workspaceMembers.get(hostOrigin(h))?.has(h.tunnelId)) {
+        action = '<button class="opt-btn host-workspace-action quiet" type="button" data-leave-workspace="' + id + '">Remove from workspace</button>';
+      } else if (!workspace && deviceOriginOK(hostOrigin(h)) && !joined && eff.status !== 'revoked') {
         if (pending) {
           action = '<button class="opt-btn host-workspace-action" type="button" data-cancel-enroll="' + id + '">' +
             (pending.running ? 'Adding… · Cancel' : 'Waiting for host · Cancel') + '</button>';
@@ -9140,20 +9128,65 @@ const mobileTheme = (() => {
           '<span class="host-pick-meta">' + esc(meta.join(' · ')) + '</span></button>' +
         (workspace ? '' : '<button class="host-del" type="button" aria-label="Forget ' + esc(title) + '" data-del-host="' + id + '">✕</button>') + action +
         '</div>';
-    }).join('');
+    }).join('') + workspaceOrphansMarkup(hosts);
     if (list.renderedMarkup !== markup) {
       list.innerHTML = markup;
       list.renderedMarkup = markup;
     }
   }
 
+  // Computers in a phone workspace that this phone isn't paired with (forgotten with ✕, or
+  // enrolled from another install): listed after the cards so they can still be removed.
+  function workspaceOrphansMarkup(hosts) {
+    let out = '';
+    for (const [origin, members] of workspaceMemberList) {
+      for (const m of members) {
+        if (hosts.some(h => hostOrigin(h) === origin && h.tunnelId === m.id)) continue;
+        const [color, label] = m.online ? ['up', 'Online'] : ['down', 'Offline'];
+        const meta = [];
+        if (hosted) { try { meta.push(new URL(origin).host); } catch (_) {} }
+        meta.push('Workspace', 'Not paired on this phone');
+        out += '<div class="host-row orphan">' +
+          '<div class="host-pick"><span class="host-pick-name">' + esc(m.name || m.id) + '</span>' +
+            '<span class="host-status-pill ' + color + '"><span class="host-dot ' + color + '" aria-hidden="true"></span>' + label + '</span>' +
+            '<span class="host-pick-meta">' + esc(meta.join(' · ')) + '</span></div>' +
+          '<button class="opt-btn host-workspace-action quiet" type="button" data-leave-origin="' + esc(origin) + '" data-leave-orphan="' + esc(m.id) + '" data-leave-name="' + esc(m.name || m.id) + '">Remove from workspace</button>' +
+          '</div>';
+      }
+    }
+    return out;
+  }
+
+  async function leaveWorkspace(origin, id, name, button, confirmText) {
+    if (!confirm(confirmText)) return;
+    button.disabled = true;
+    try {
+      await deviceRequest(origin, 'remove', id);
+      const key = origin + '/r/' + id;
+      if (savedCatalog.has(key)) {
+        savedCatalog.set(key, {...savedCatalog.get(key), joined:false, eligible:undefined, checkedAt:0});
+      }
+      showToast('Removed ' + name + ' from the workspace');
+    } catch (_) { showToast('Could not confirm removal. Check Hosts.'); }
+    refreshDevices();
+  }
+
   $('savedHostsList').onclick = ev => {
-    const btn = ev.target.closest('[data-pick-host],[data-del-host],[data-enroll-host],[data-cancel-enroll]');
+    const btn = ev.target.closest('[data-pick-host],[data-del-host],[data-enroll-host],[data-cancel-enroll],[data-leave-workspace],[data-leave-orphan]');
     if (!btn) return;
-    const id = btn.dataset.pickHost || btn.dataset.delHost || btn.dataset.enrollHost || btn.dataset.cancelEnroll;
+    if (btn.dataset.leaveOrphan) {
+      const name = btn.dataset.leaveName;
+      leaveWorkspace(btn.dataset.leaveOrigin, btn.dataset.leaveOrphan, name, btn, 'Remove ' + name + ' from the workspace? This ends its peer connections.');
+      return;
+    }
+    const id = btn.dataset.pickHost || btn.dataset.delHost || btn.dataset.enrollHost || btn.dataset.cancelEnroll || btn.dataset.leaveWorkspace;
     const h = availableHosts().find(x => x.tunnelId === id);
     if (!h) return;
     const name = machineName(h);
+    if (btn.dataset.leaveWorkspace) {
+      leaveWorkspace(hostOrigin(h), id, name, btn, 'Remove ' + name + ' from the workspace? This ends peer connections and keeps the phone pairing.');
+      return;
+    }
     if (btn.dataset.enrollHost) { requestHostEnrollment(h); return; }
     if (btn.dataset.cancelEnroll) { cancelHostEnrollment(h); return; }
     if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
@@ -9188,6 +9221,7 @@ const mobileTheme = (() => {
   const ownerPrefix = storagePrefix + 'dxh_device_owner_v1:';
   const autoEnrollKey = storagePrefix + 'dxh_auto_enroll_hosts_v1';
   const workspaceMembers = new Map();
+  const workspaceMemberList = new Map(); // origin → [{id, name, online}], from the relay
   const queuedEnrollments = new Map();
   let refreshingSavedCatalog = false;
   let scanPhoneOnly = false;
@@ -9213,8 +9247,7 @@ const mobileTheme = (() => {
     $('autoEnrollHosts').checked = auto;
     $('btnConnectScan').textContent = auto ? 'Scan into workspace' : 'Scan QR code';
     $('btnPhoneOnlyScan').hidden = !auto;
-    $('phoneDevices').hidden = !loadSavedHosts().some(h => deviceOriginOK(hostOrigin(h))) &&
-      !$('deviceList').childElementCount;
+    $('autoEnrollPref').hidden = !loadSavedHosts().some(h => deviceOriginOK(hostOrigin(h)));
   }
 
   $('autoEnrollHosts').onchange = ev => {
@@ -9438,47 +9471,26 @@ const mobileTheme = (() => {
     }
   }
 
+  // refreshDevices asks each relay this phone manages a workspace on for its members: the
+  // host cards show who is in it (and offer to remove them), with any member this phone
+  // isn't paired with listed after the cards.
   async function refreshDevices() {
-    const list = $('deviceList');
-    list.replaceChildren();
     renderWorkspaceControls();
     let origins;
     try {
       origins = Object.keys(localStorage).filter(k => k.startsWith(ownerPrefix))
         .map(k => k.slice(ownerPrefix.length)).filter(deviceOriginOK);
     } catch (_) { return; }
+    for (const origin of Array.from(workspaceMemberList.keys())) {
+      if (!origins.includes(origin)) { workspaceMemberList.delete(origin); workspaceMembers.delete(origin); }
+    }
     await Promise.all(origins.map(async origin => {
-      const group = document.createElement('section');
-      group.textContent = new URL(origin).host;
-      list.append(group);
-      renderWorkspaceControls();
       try {
         const data = await deviceRequest(origin, 'list');
-        workspaceMembers.set(origin, new Set((data.members || []).map(member => member.id)));
-        if (!data.members?.length) group.append(' · No hosts');
-        for (const member of data.members || []) {
-          const row = document.createElement('div');
-          row.textContent = member.name + (member.online ? ' · online' : ' · offline');
-          const remove = document.createElement('button');
-          remove.className = 'opt-btn';
-          remove.textContent = 'Remove';
-          remove.onclick = async () => {
-            if (!confirm('Remove ' + member.name + ' from the workspace? This ends peer connections and keeps the phone pairing.')) return;
-            remove.disabled = true;
-            try {
-              await deviceRequest(origin, 'remove', member.id);
-              const key = origin + '/r/' + member.id;
-              if (savedCatalog.has(key)) {
-                savedCatalog.set(key, {...savedCatalog.get(key), joined:false, eligible:undefined, checkedAt:0});
-              }
-              showToast('Removed ' + member.name);
-            } catch (_) { showToast('Could not confirm removal. Check Hosts.'); }
-            refreshDevices();
-          };
-          row.append(remove);
-          group.append(row);
-        }
-      } catch (_) { group.append(' · Unavailable'); }
+        const members = data.members || [];
+        workspaceMembers.set(origin, new Set(members.map(member => member.id)));
+        workspaceMemberList.set(origin, members);
+      } catch (_) {} // keep what the relay last said
     }));
     renderSavedHosts();
   }
