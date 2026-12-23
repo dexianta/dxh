@@ -2464,13 +2464,25 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 		return e.RemoteTaskID == "" && e.Parked == nil && inArchivedFolder(e.Cwd, archived)
 	}
 
+	// Only auto-expand >3d history for a folder opened via folder search when that folder
+	// has no recent/active sessions of its own (so jumping to an old-only project isn't blank).
+	// Active projects with recent sessions always collapse >3d behind "Load older sessions".
 	showFolderHistory := m.catalogFolderHistory.opened != "" && m.catalogFolderHistory.opened == m.catalogFolder
+	if showFolderHistory {
+		wantDir := projectRootForTab(m.catalogFolder)
+		for _, e := range harnessFiltered {
+			if e.Parked == nil && catalogTabDir(e) == wantDir && !isStale(e) {
+				showFolderHistory = false
+				break
+			}
+		}
+	}
 	var tabSource []catalogEntry
 	if q != "" || m.catalogShowOlder || len(m.catalogFolderQuery) > 0 {
 		tabSource = harnessFiltered
 	} else {
 		for _, e := range harnessFiltered {
-			if !isStale(e) || isArchived(e) || (showFolderHistory && catalogTabDir(e) == m.catalogFolder) {
+			if !isStale(e) || isArchived(e) || (showFolderHistory && catalogTabDir(e) == projectRootForTab(m.catalogFolder)) {
 				tabSource = append(tabSource, e)
 			}
 		}

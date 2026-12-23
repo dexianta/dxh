@@ -65,6 +65,8 @@ func (m *Model) catalogNativeSessions() []discover.Session {
 func (m *Model) selectCatalogFolder(folder string) tea.Cmd {
 	if len(m.catalogFolderQuery) > 0 && !isVirtualFolderTab(folder) {
 		m.catalogFolderHistory.opened = folder
+	} else if folder != m.catalogFolderHistory.opened {
+		m.catalogFolderHistory.opened = ""
 	}
 	if folder == catalogTabTopics {
 		m.catalogSearchMode = false

@@ -161,3 +161,41 @@ func TestFolderSearchFindsOldProjectsAndOpensTheirSessions(t *testing.T) {
 		t.Fatalf("returning to All should show the recent inbox again: tabs=%+v sessions=%+v", tabs, flat)
 	}
 }
+
+func TestFolderSearchActiveProjectStillCollapsesOlderThanThreeDays(t *testing.T) {
+	m := newSearchTestModel(t)
+	m.width, m.height = 110, 30
+	now := time.Now()
+	recent := discover.Session{Harness: core.HarnessClaude, SessionID: "rec-1", Title: "Fresh microset work", Cwd: "/work/microset", UpdatedAt: now.Add(-2 * time.Hour)}
+	old1 := discover.Session{Harness: core.HarnessClaude, SessionID: "old-1", Title: "5 day old pipeline", Cwd: "/work/microset", UpdatedAt: now.Add(-5 * 24 * time.Hour)}
+	old2 := discover.Session{Harness: core.HarnessCodex, SessionID: "old-2", Title: "30 day old migration", Cwd: "/work/microset", UpdatedAt: now.Add(-30 * 24 * time.Hour)}
+	m.discoverRes.Sessions = []discover.Session{recent}
+
+	// Jump to an active project via folder search (t/Tab + typing "micro").
+	typeKeys(m, "t")
+	typeKeys(m, "micro")
+	m.Update(catalogFolderHistoryMsg{sessions: []discover.Session{recent, old1, old2}})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	if m.catalogFolder != "/work/microset" {
+		t.Fatalf("expected /work/microset selected, got %q", m.catalogFolder)
+	}
+	_, groups, flat := m.buildCatalog()
+	for _, e := range flat {
+		if e.Title == old1.Title || e.Title == old2.Title {
+			t.Fatalf("sessions >3d in an active folder must stay collapsed after folder search, got flat=%+v", flat)
+		}
+	}
+	var sawRecent, sawLoadMore bool
+	for _, g := range groups {
+		if g.Kind == "recent" && len(g.Entries) == 1 && g.Entries[0].Title == recent.Title {
+			sawRecent = true
+		}
+		if g.Kind == "load_more" && len(g.Entries) == 1 && g.Entries[0].LoadMoreOlder == 2 {
+			sawLoadMore = true
+		}
+	}
+	if !sawRecent || !sawLoadMore {
+		t.Fatalf("expected 1 recent session and Load 2 older (>3d) row, got groups=%+v", groups)
+	}
+}
