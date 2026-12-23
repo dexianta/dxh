@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2222,6 +2223,15 @@ type steerableFakeAdapter struct {
 
 func (s *steerableFakeAdapter) SteerPrompt(ctx context.Context, text string, attachments []core.Attachment) error {
 	if s.onSteer != nil {
+		// Close must wait for steering callbacks just as it waits for Prompt.
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return errors.New("fake adapter closed")
+		}
+		s.cbWg.Add(1)
+		s.mu.Unlock()
+		defer s.cbWg.Done()
 		s.onSteer(s.fakeAdapter, text)
 	}
 	return nil
@@ -2251,10 +2261,14 @@ func testManagerAgySteering(t *testing.T, mode string) {
 	var mu sync.Mutex
 	cancelCount := 0
 	var steered []string
+	var promptStarted atomic.Bool
 	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
 		fa := newFakeAdapter(h, func(f *fakeAdapter, text string) {
 			// Hold turn 1 open (simulating agy waiting on running subagents).
 			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			// The manager reports Running before Prompt runs. Queue this event
+			// before steering so it cannot arrive after the final Idle event.
+			promptStarted.Store(true)
 		}, nil)
 		fa.onCancel = func(f *fakeAdapter) {
 			mu.Lock()
@@ -2284,7 +2298,7 @@ func testManagerAgySteering(t *testing.T, mode string) {
 	}
 	waitUntil(t, 2*time.Second, func() bool {
 		s, ok := mgr.Snapshot(task.ID)
-		return ok && s.Live && s.Task.State == core.StateRunning
+		return promptStarted.Load() && ok && s.Live && s.Task.State == core.StateRunning
 	})
 
 	discoverSubagent := func() {
@@ -2362,9 +2376,11 @@ func TestManagerSteersDuringBackgroundTaskAndExternalActive(t *testing.T) {
 			var mu sync.Mutex
 			var cancelCount int
 			var steered []string
+			var promptStarted atomic.Bool
 			mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
 				fa := newFakeAdapter(h, func(f *fakeAdapter, text string) {
 					f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+					promptStarted.Store(true)
 				}, nil)
 				fa.onCancel = func(f *fakeAdapter) {
 					mu.Lock()
@@ -2394,7 +2410,7 @@ func TestManagerSteersDuringBackgroundTaskAndExternalActive(t *testing.T) {
 			}
 			waitUntil(t, 2*time.Second, func() bool {
 				s, ok := mgr.Snapshot(task.ID)
-				return ok && s.Live && s.Task.State == core.StateRunning
+				return promptStarted.Load() && ok && s.Live && s.Task.State == core.StateRunning
 			})
 
 			writeBgTranscript := func() string {
