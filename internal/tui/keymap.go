@@ -44,7 +44,7 @@ func catalogKeymap() []keySection {
 		}},
 		{"SELECTED SESSION", []keyBinding{
 			{Keys: "Space", Desc: "Dismiss a waiting question or toggle read/unread", HintKey: "Space", Hint: "seen/dismiss", HintPri: 4},
-			{Keys: "* b", Desc: "Pin / unpin ★ (ranks first, never \"needs you\")", HintKey: "*", Hint: "pin", HintPri: 6},
+			{Keys: "* b", Desc: "Pin / unpin 📌 (ranks first, never \"needs you\")", HintKey: "*", Hint: "pin", HintPri: 6},
 			{Keys: "r", Desc: "Rename"},
 			{Keys: "f", Desc: "Fork session (context + isolated worktree)"},
 			{Keys: "s", Desc: "Switch harness (dxh sessions)"},

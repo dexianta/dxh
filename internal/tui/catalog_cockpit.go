@@ -615,7 +615,7 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 				arrStyle := lipgloss.NewStyle().Background(bgColor).Foreground(colorAccent)
 				label := labelStyle.Render(text)
 				if t.Pinned {
-					label = styleWarnBadge.Background(bgColor).Render("★") + sp + label
+					label = styleWarnBadge.Background(bgColor).Render("📌") + sp + label
 				}
 				label = arrStyle.Render("‹") + sp + label + sp + arrStyle.Render("›")
 				return sp + label + renderBadges(t, &bgColor) + sp
@@ -625,13 +625,13 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 			sp := lipgloss.NewStyle().Background(bgColor).Render(" ")
 			label := labelStyle.Render(text)
 			if t.Pinned {
-				label = styleWarnBadge.Background(bgColor).Render("★") + sp + label
+				label = styleWarnBadge.Background(bgColor).Render("📌") + sp + label
 			}
 			return sp + label + renderBadges(t, &bgColor) + sp
 		}
 		pinPrefix := ""
 		if t.Pinned {
-			pinPrefix = styleWarnBadge.Render("★") + " "
+			pinPrefix = styleWarnBadge.Render("📌") + " "
 		}
 		return " " + pinPrefix + styleMuted.Render(text) + renderBadges(t, nil) + " "
 	}
@@ -962,13 +962,13 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 	case e.Status == core.StateError:
 		statusBadge = styleErrBadge.Render("✗ Last turn failed")
 	case e.Pinned:
-		statusBadge = withHint(stylePinBadge.Render("★ Pinned"), styleDim.Render("  (* unpin)"))
+		statusBadge = withHint(stylePinBadge.Render("📌 Pinned"), styleDim.Render("  (* unpin)"))
 	default:
 		statusBadge = styleDim.Render("○ Idle")
 	}
 	if pinnedButLouder := e.Pinned && (e.Status == core.StateNeedsInput || e.Working || e.Failed || e.NeedsReply || e.Unread || e.Status == core.StateError); pinnedButLouder {
-		if w := lipgloss.Width(statusBadge); w+2 <= innerW {
-			statusBadge = stylePinBadge.Render("★") + " " + statusBadge
+		if w := lipgloss.Width(statusBadge); w+3 <= innerW {
+			statusBadge = stylePinBadge.Render("📌") + " " + statusBadge
 		}
 	}
 	out = append(out, "  "+statusBadge)

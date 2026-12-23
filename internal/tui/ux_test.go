@@ -283,14 +283,14 @@ func TestInboxUnseenErrorIsYourTurnUntilSeen(t *testing.T) {
 	if kind, e := findGroup(); kind == "your_turn" || e.Failed {
 		t.Fatalf("seen error should leave YOUR TURN, got kind=%q failed=%v", kind, e.Failed)
 	}
-	if !strings.Contains(stripANSI(m.View()), "✗ ★ broken") {
-		t.Fatalf("a seen, pinned error keeps its ✗ glyph plus the ★ marker:\n%s", stripANSI(m.View()))
+	if !strings.Contains(stripANSI(m.View()), "✗ 📌 broken") {
+		t.Fatalf("a seen, pinned error keeps its ✗ glyph plus the 📌 marker:\n%s", stripANSI(m.View()))
 	}
 }
 
 func TestErrorToastStyleDurationAndHistory(t *testing.T) {
 	m := uxCatalogModel(t, 100, 24)
-	m.setToast("★ Pinned: x")
+	m.setToast("📌 Pinned: x")
 	if m.toastErr || time.Until(m.toastUntil) > toastInfoDuration {
 		t.Fatalf("info toast should be short and non-error")
 	}

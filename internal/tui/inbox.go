@@ -14,7 +14,7 @@ type attention int
 
 const (
 	attnNone     attention = iota
-	attnPinned             // ★ marker only — a pin never makes a session "your turn"
+	attnPinned             // 📌 marker only — a pin never makes a session "your turn"
 	attnUnread             // ● finished since you last looked
 	attnQuestion           // ? the agent's last reply asks you something
 	attnStopped            // ⏸ a quit/crash stopped its work; /reload picks it back up
@@ -59,7 +59,7 @@ func attentionGlyph(a attention) (string, lipgloss.Style) {
 	case attnUnread:
 		return "●", styleUnreadBadge
 	case attnPinned:
-		return "★", stylePinBadge
+		return "📌", stylePinBadge
 	}
 	return "○", styleIdleBadge
 }

@@ -2233,11 +2233,11 @@ func TestCatalogFolderPinningPreventsTabJumping(t *testing.T) {
 		t.Fatalf("expected All at 0 and pinned /repo/alpha at index 1, got %+v", tabs)
 	}
 
-	// Render and verify ★ badge appears and layout fits cleanly.
+	// Render and verify 📌 badge appears and layout fits cleanly.
 	view := m.View()
 	assertLayoutFits(t, "catalog-pinned-folder-120x28", view, 120, 28)
-	if !strings.Contains(stripANSI(view), "★ alpha") {
-		t.Fatalf("expected ★ alpha in folder bar:\n%s", stripANSI(view))
+	if !strings.Contains(stripANSI(view), "📌 alpha") {
+		t.Fatalf("expected 📌 alpha in folder bar:\n%s", stripANSI(view))
 	}
 
 	// Pin gamma via folder-bar focus + '*'.

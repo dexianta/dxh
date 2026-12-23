@@ -2079,7 +2079,7 @@ func (m *Model) toggleFolderPin(cwd string) {
 		label = shortenPath(root)
 	}
 	if m.mgr.ToggleFolderPin(root) {
-		m.setToast("★ Pinned folder: " + truncateDisplay(label, 28))
+		m.setToast("📌 Pinned folder: " + truncateDisplay(label, 28))
 	} else {
 		m.setToast("Unpinned folder: " + truncateDisplay(label, 28))
 	}
@@ -3296,7 +3296,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if m.mgr.ToggleSessionPin(sel.SessionKey) {
-				m.setToast("★ Pinned: " + truncateDisplay(sel.Title, 28))
+				m.setToast("📌 Pinned: " + truncateDisplay(sel.Title, 28))
 			} else {
 				m.setToast("Unpinned: " + truncateDisplay(sel.Title, 28))
 			}
@@ -6641,7 +6641,7 @@ func (m *Model) viewCatalog() string {
 				if t.Cwd == m.catalogFolder && t.Label != "" {
 					scopeLbl = t.Label
 					if t.Pinned {
-						scopeLbl = "★ " + scopeLbl
+						scopeLbl = "📌 " + scopeLbl
 					}
 					break
 				}
@@ -7032,16 +7032,17 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		}
 		titleMax = min(80, max(28, flexible*pct/100))
 	}
-	rawTitle := padRightDisplay(e.Title, titleMax)
+	glyphExtra := max(0, lipgloss.Width(glyph)-1)
+	rawTitle := padRightDisplay(e.Title, max(1, titleMax-glyphExtra))
 	if pinMarker {
-		rawTitle = padRightDisplay(e.Title, max(1, titleMax-2))
+		rawTitle = padRightDisplay(e.Title, max(1, titleMax-glyphExtra-3))
 	}
 	titleStyled := bg(styleText).Render(rawTitle)
 	if selected {
 		titleStyled = bg(styleSelectName).Render(rawTitle)
 	}
 	if pinMarker {
-		titleStyled = bg(stylePinBadge).Render("★") + sp(1) + titleStyled
+		titleStyled = bg(stylePinBadge).Render("📌") + sp(1) + titleStyled
 	}
 
 	left := sp(1) + bar + sp(1) + glyph + sp(1) + titleStyled

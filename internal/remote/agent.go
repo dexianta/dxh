@@ -2135,7 +2135,7 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		if msg.ReqID != "" {
 			toast := "Unpinned " + label
 			if pinned {
-				toast = "★ Pinned " + label
+				toast = "📌 Pinned " + label
 			}
 			a.sendActionResult(clientID, msg.ReqID, true, "", "", toast)
 		}

@@ -1273,7 +1273,7 @@ html.kb-compact .composer { padding-block: 4px; }
   border-color: var(--accent); color: var(--bright);
 }
 .folder-pill .pin-star {
-  color: var(--amber); font-size: 11px; line-height: 1;
+  display: inline-flex; align-items: center; color: var(--amber); font-size: 11px; line-height: 1;
 }
 .folder-pill .fc { font-size: 11px; opacity: 0.75; }
 .folder-pill-group {
@@ -2213,7 +2213,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v82';
+const PWA_VERSION = 'v83';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -7020,7 +7020,7 @@ const mobileTheme = (() => {
       starEl = document.createElement('span');
       starEl.className = 'pin-star';
       starEl.setAttribute('aria-hidden', 'true');
-      starEl.textContent = '★';
+      starEl.innerHTML = PIN_ICON_FILLED;
       btn.insertBefore(starEl, btn.firstChild);
     } else if (!showStar && starEl) {
       starEl.remove();
@@ -7042,6 +7042,9 @@ const mobileTheme = (() => {
     const countStr = String(count);
     if (fcEl.textContent !== countStr) fcEl.textContent = countStr;
   }
+
+  const PIN_ICON_FILLED = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+  const PIN_ICON_OUTLINE = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
 
   function renderFolderTabs(sessions) {
     const tabsEl = $('folderTabs');
@@ -7137,7 +7140,7 @@ const mobileTheme = (() => {
           const pinLabel = sp.isPinned ? 'Unpin folder' : 'Pin folder';
           pinBtn.title = pinLabel;
           pinBtn.setAttribute('aria-label', pinLabel);
-          pinBtn.textContent = sp.isPinned ? '★' : '☆';
+          pinBtn.innerHTML = sp.isPinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE;
           pinBtn.onclick = ev => {
             ev.preventDefault();
             ev.stopPropagation();
@@ -7159,7 +7162,7 @@ const mobileTheme = (() => {
           const pinLabel = sp.isPinned ? 'Unpin folder' : 'Pin folder';
           pinBtn.title = pinLabel;
           pinBtn.setAttribute('aria-label', pinLabel);
-          pinBtn.textContent = sp.isPinned ? '★' : '☆';
+          pinBtn.innerHTML = sp.isPinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE;
         }
       } else {
         syncFolderPillButton(node, sp.key, sp.name, sp.count, sp.activity, sp.isActive, sp.isPinned, sp.detail);
@@ -7299,7 +7302,7 @@ const mobileTheme = (() => {
     }
     if (opts.length === 0) opts.push('');
     sel.innerHTML = opts.map(f => {
-      const label = f ? (pinMap.has(f) ? `★ ${f}` : f) : '(current working directory)';
+      const label = f ? (pinMap.has(f) ? `📌 ${f}` : f) : '(current working directory)';
       return `<option value="${esc(f)}">${esc(label)}</option>`;
     }).join('');
     if (prev && opts.includes(prev)) sel.value = prev;
