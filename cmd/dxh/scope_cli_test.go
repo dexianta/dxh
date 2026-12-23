@@ -75,7 +75,7 @@ func TestIsTUILaunchArg(t *testing.T) {
 	if !isTUILaunchArg(".") || !isTUILaunchArg("..") || !isTUILaunchArg(dir) || !isTUILaunchArg("--dir") {
 		t.Fatalf("expected directory and TUI flags to launch TUI")
 	}
-	for _, sub := range []string{"sessions", "ps", "discover", "status", "version", "-h", "--help", "-v", "--version", "nonexistent-typo-cmd"} {
+	for _, sub := range []string{"sessions", "ps", "discover", "status", "tmux-status", "version", "-h", "--help", "-v", "--version", "nonexistent-typo-cmd"} {
 		if isTUILaunchArg(sub) {
 			t.Fatalf("expected %q NOT to launch TUI", sub)
 		}

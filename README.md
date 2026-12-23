@@ -302,7 +302,7 @@ Type `/` at the start of the composer to see available commands.
 Add live attention badges (`▲1 ●2`) to your tmux status bar:
 
 ```tmux
-set -g status-right '#(dxh status) | %H:%M'
+set -g status-right '#(dxh tmux-status) | %H:%M'
 ```
 
 ### Architecture & Development

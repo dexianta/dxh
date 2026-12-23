@@ -86,6 +86,9 @@ func (m *Model) refreshCatalogHosts(force bool) tea.Cmd {
 			next[key] = catalogHost{ref: ref, tasks: old.tasks}
 		}
 	}
+	if force {
+		m.refreshLocalHostSummary()
+	}
 	var targets []backend.PeerRef
 	for _, entry := range m.peerEntries() {
 		if entry.URL == "" {
@@ -95,7 +98,7 @@ func (m *Model) refreshCatalogHosts(force bool) tea.Cmd {
 		key := catalogPeerKey(ref)
 		old := m.catalogHosts[key]
 		host := catalogHost{ref: ref, online: true}
-		if old.ref.URL == ref.URL {
+		if !force && old.ref.URL == ref.URL {
 			host.tasks, host.failed = old.tasks, old.failed
 		}
 		next[key] = host
@@ -169,6 +172,9 @@ func (m *Model) receiveCatalogHosts(msg catalogHostsLoadedMsg) {
 	key := m.selectedCatalogKey()
 	m.catalogHostsLoading = false
 	m.catalogHostsCancel = nil
+	if m.catalogHostPicker {
+		m.refreshLocalHostSummary()
+	}
 	for _, result := range msg.results {
 		id := catalogPeerKey(result.ref)
 		host, ok := m.catalogHosts[id]
@@ -271,20 +277,25 @@ func (m *Model) catalogHostChoices() []string {
 	return append(append([]string{localCatalogHost}, ids...), "")
 }
 
-func (m *Model) openCatalogHostPicker() {
-	if len(m.catalogHosts) == 0 {
-		return
-	}
-	m.catalogHostPicker = true
-	m.catalogHostCursor = 0
+func (m *Model) refreshLocalHostSummary() {
 	m.catalogLocalSessions = 0
 	for _, e := range m.catalogEntries() {
 		if e.Parked == nil {
 			m.catalogLocalSessions++
 		}
 	}
-	name, _ := os.Hostname()
-	m.catalogLocalName = stripTerminalControl(name)
+	if name, err := os.Hostname(); err == nil && strings.TrimSpace(name) != "" {
+		m.catalogLocalName = stripTerminalControl(name)
+	}
+}
+
+func (m *Model) openCatalogHostPicker() {
+	if len(m.catalogHosts) == 0 {
+		return
+	}
+	m.catalogHostPicker = true
+	m.catalogHostCursor = 0
+	m.refreshLocalHostSummary()
 	if !m.catalogHostChosen {
 		return
 	}
@@ -314,8 +325,9 @@ func (m *Model) updateCatalogHostPicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.catalogHostChosen {
 			m.catalogHostPicker = false
 		}
-	case "ctrl+r":
-		return m, m.refreshCatalogHosts(true)
+	case "r", "ctrl+r":
+		m.setToast("Refreshing hosts…")
+		return m, tea.Batch(m.refreshCatalogHosts(true), m.startCatalogScanCmd())
 	case "up", "k":
 		m.catalogHostCursor = max(0, m.catalogHostCursor-1)
 	case "down", "j":
@@ -545,7 +557,7 @@ func (m *Model) viewCatalogHostPicker() string {
 		out = append(out, clipANSIWidth(row, m.width))
 	}
 	hint := func(key, desc string) string { return styleKeyHint.Render(key) + styleMuted.Render(" "+desc) }
-	keys := " " + hint("↑↓", "Choose host") + "  " + hint("Enter", "Open")
+	keys := " " + hint("↑↓", "Choose host") + "  " + hint("Enter", "Open") + "  " + hint("r", "Refresh")
 	if m.activeTaskID != "" {
 		keys += "  " + hint("Esc", "Close")
 	}

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dexianta/dxh/internal/backend"
 	"github.com/muesli/termenv"
@@ -105,5 +106,18 @@ func TestHostPickerNarrowKeepsTheCount(t *testing.T) {
 	}
 	if title := strings.Split(view, "\n")[0]; strings.Contains(title, "sess") && !strings.Contains(title, "sessions") {
 		t.Fatalf("the title's summary was cut mid-word: %q", title)
+	}
+}
+
+func TestHostPickerRefreshKeyAndHint(t *testing.T) {
+	m := hostPickerModel(t, 100)
+	m.catalogHostPicker = true
+	view := stripANSI(m.viewCatalogHostPicker())
+	if !strings.Contains(view, "r Refresh") {
+		t.Fatalf("expected 'r Refresh' hint in host picker footer:\n%s", view)
+	}
+	_, cmd := m.updateCatalogHostPicker(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	if cmd == nil {
+		t.Fatal("expected pressing 'r' in host picker to trigger a refresh command")
 	}
 }

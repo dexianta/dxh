@@ -511,13 +511,21 @@ func (n *network) localPeerIdentity() (peerID, peerName string) {
 			peerID = genID
 			_ = n.st.SetSetting(settingPeerLocalID, peerID)
 		}
+	}
+	if host, err := os.Hostname(); err == nil {
+		if sanitized := peer.SanitizePeerName(host); peer.ValidPeerName(sanitized) {
+			peerName = sanitized
+		}
+	}
+	if peerName == "" && n.st != nil {
 		if savedName, err := n.st.GetSetting(settingPeerName); err == nil && peer.ValidPeerName(savedName) {
 			peerName = savedName
 		}
 	}
 	if peerName == "" {
-		host, _ := os.Hostname()
-		peerName = peer.SanitizePeerName(host)
+		peerName = peer.SanitizePeerName("")
+	}
+	if n.mgr != nil && n.mgr.Setting(settingPeerName) != peerName {
 		_ = n.mgr.SaveSetting(settingPeerName, peerName)
 	}
 	return peerID, peerName
@@ -793,11 +801,8 @@ func (n *network) PeerPair(inv peer.InviteURI) (backend.PeerPairResult, error) {
 	callerName := ""
 	if srv != nil {
 		callerName = srv.PeerName()
-	} else if saved := n.mgr.Setting(settingPeerName); peer.ValidPeerName(saved) {
-		callerName = saved
 	} else {
-		h, _ := os.Hostname()
-		callerName = peer.SanitizePeerName(h)
+		_, callerName = n.localPeerIdentity()
 	}
 	req := peer.PairRequest{CallerName: callerName, CallerVersion: core.Version}
 	var localInboundHash string

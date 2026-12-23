@@ -41,7 +41,7 @@ func isKnownSubcommand(arg string) bool {
 	switch arg {
 	case "sessions", "ps", "read", "send", "spawn", "mcp", "discover", "attach",
 		"probe", "ls", "parked", "usage", "limits", "skill", "update", "self-update",
-		"server", "relay", "_server", "peer", "doctor", "status", "version", "help":
+		"server", "relay", "_server", "peer", "doctor", "status", "tmux-status", "version", "help":
 		return true
 	}
 	return false
@@ -194,7 +194,16 @@ func main() {
 			os.Exit(1)
 		}
 	case "status":
-		runStatus()
+		if len(os.Args) == 3 && (os.Args[2] == "--tmux" || os.Args[2] == "--bar") {
+			runTmuxStatus(os.Stdout)
+			return
+		}
+		if err := runServerControl(backend.ControlStatus, os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "dxh: %v\n", err)
+			os.Exit(1)
+		}
+	case "tmux-status":
+		runTmuxStatus(os.Stdout)
 	case "version", "-v", "--version":
 		fmt.Printf("dxh v%s\n", strings.TrimPrefix(core.Version, "v"))
 	case "-h", "--help", "help":
@@ -228,7 +237,8 @@ Usage:
   dxh update [--check] [--version <tag>]    Update dxh from GitHub Releases (with SHA-256 verification)
   dxh relay [--listen :8787] [flags]        Run the self-hostable phone relay (PWA loads from GitHub Pages)
   dxh server [status|stop|restart [--now]]  The session server windows attach to (started for you); or control it
-  dxh status                                Print live attention summary (for tmux status bar)
+  dxh status [--db path]                    Show running dxh server status (alias for dxh server status)
+  dxh tmux-status                           Print live attention badge for tmux status bar (silent when idle)
   dxh version                               Print the dxh version
 
 Discover flags:
@@ -488,7 +498,7 @@ func runTUI(args []string) error {
 	return nil
 }
 
-func runStatus() {
+func runTmuxStatus(w io.Writer) {
 	p := manager.DefaultStatusPath()
 	if p == "" {
 		return
@@ -498,7 +508,7 @@ func runStatus() {
 		return
 	}
 	if s := strings.TrimSpace(string(b)); s != "" {
-		fmt.Println(s)
+		fmt.Fprintln(w, s)
 	}
 }
 

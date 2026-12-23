@@ -3,6 +3,7 @@ package host
 import (
 	"encoding/json"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -197,5 +198,25 @@ func TestConcurrentPhoneReplacement(t *testing.T) {
 	l.StopNetwork()
 	if err := b.RemoteStart("", "", "127.0.0.1:0"); err == nil {
 		t.Fatal("started a phone link after shutdown")
+	}
+}
+
+func TestLocalPeerIdentityTracksOSHostname(t *testing.T) {
+	mgr := newTestManager(t)
+	if err := mgr.Store().SetSetting(settingPeerName, "stale-old-hostname"); err != nil {
+		t.Fatalf("SetSetting: %v", err)
+	}
+	n := newNetwork(mgr, true, nil, nil, nil)
+	_, got := n.localPeerIdentity()
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		t.Skip("os.Hostname unavailable")
+	}
+	want := peer.SanitizePeerName(host)
+	if got != want {
+		t.Fatalf("localPeerIdentity() = %q, want live hostname %q (must not stay frozen on stale saved name)", got, want)
+	}
+	if saved := mgr.Setting(settingPeerName); saved != want {
+		t.Fatalf("saved peer_name = %q, want %q", saved, want)
 	}
 }

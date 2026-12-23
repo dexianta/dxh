@@ -110,16 +110,20 @@ func newServer(cfg ServerConfig) (*Server, error) {
 	}
 	peerName := strings.ToLower(strings.TrimSpace(cfg.PeerName))
 	if !ValidPeerName(peerName) {
-		if saved, err := cfg.Store.GetSetting(settingPeerName); err == nil && ValidPeerName(saved) {
-			peerName = saved
-		} else {
-			host, _ := os.Hostname()
-			peerName = SanitizePeerName(host)
-			_ = cfg.Store.SetSetting(settingPeerName, peerName)
+		if host, err := os.Hostname(); err == nil {
+			if sanitized := SanitizePeerName(host); ValidPeerName(sanitized) {
+				peerName = sanitized
+			}
 		}
-	} else {
-		_ = cfg.Store.SetSetting(settingPeerName, peerName)
+		if !ValidPeerName(peerName) {
+			if saved, err := cfg.Store.GetSetting(settingPeerName); err == nil && ValidPeerName(saved) {
+				peerName = saved
+			} else {
+				peerName = SanitizePeerName("")
+			}
+		}
 	}
+	_ = cfg.Store.SetSetting(settingPeerName, peerName)
 
 	worktreesDir := strings.TrimSpace(cfg.WorktreesBaseDir)
 	if worktreesDir == "" {
