@@ -374,6 +374,7 @@ type Model struct {
 	hostPicker             hostPickerState
 	catalogHostChosen      bool
 	catalogLocalName       string
+	catalogLocalServerVer  string
 	catalogLocalSessions   int
 	catalogHostCursor      int
 

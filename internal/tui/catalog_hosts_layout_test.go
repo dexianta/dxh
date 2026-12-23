@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -127,5 +128,47 @@ func TestHostPickerRefreshKeyAndHint(t *testing.T) {
 	_, cmd := m.updateCatalogHostPicker(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
 	if cmd == nil {
 		t.Fatal("expected pressing 'r' in host picker to trigger a refresh command")
+	}
+}
+
+func TestHostPickerShowsAlignedServerVersions(t *testing.T) {
+	m := hostPickerModel(t, 120)
+	m.catalogLocalServerVer = "0.4.22"
+	m.catalogHosts["mini"] = catalogHost{
+		ref:     backend.PeerRef{Name: "mac-mini-1", ID: "mini"},
+		online:  true,
+		version: "0.4.20",
+		tasks:   make([]backend.PeerCatalogSession, 18),
+	}
+	lines := strings.Split(stripANSI(m.viewCatalogHostPicker()), "\n")
+	localRow := string(hostPickerRow(t, lines, "MacBook-Pro-3.local"))
+	miniRow := string(hostPickerRow(t, lines, "mac-mini-1"))
+	if !strings.Contains(localRow, "v0.4.22") {
+		t.Fatalf("expected local host row to show server version v0.4.22, got %q", localRow)
+	}
+	if !strings.Contains(miniRow, "v0.4.20") {
+		t.Fatalf("expected remote host row to show version v0.4.20, got %q", miniRow)
+	}
+	localVerCol := len([]rune(localRow[:strings.Index(localRow, "v0.4.22")]))
+	miniVerCol := len([]rune(miniRow[:strings.Index(miniRow, "v0.4.20")]))
+	if localVerCol != miniVerCol {
+		t.Fatalf("expected versions aligned in one column: local=%d mini=%d\n%s\n%s", localVerCol, miniVerCol, localRow, miniRow)
+	}
+}
+
+func TestHostPickerReadsLiveServerVersionFromController(t *testing.T) {
+	m := hostPickerModel(t, 120)
+	m.SetServerController(&ServerController{
+		Status: func(_ context.Context) (ServerStatusSnapshot, error) {
+			return ServerStatusSnapshot{Version: "0.4.19"}, nil
+		},
+	})
+	m.refreshLocalHostSummary()
+	if m.catalogLocalServerVer != "0.4.19" {
+		t.Fatalf("expected live server version 0.4.19 from ServerController, got %q", m.catalogLocalServerVer)
+	}
+	view := stripANSI(m.viewCatalogHostPicker())
+	if !strings.Contains(view, "v0.4.19") {
+		t.Fatalf("expected live server version rendered on Hosts page:\n%s", view)
 	}
 }

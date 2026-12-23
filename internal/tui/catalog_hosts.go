@@ -73,14 +73,16 @@ type catalogHost struct {
 }
 
 type catalogHostResult struct {
-	ref   backend.PeerRef
-	tasks []backend.PeerCatalogSession
-	err   error
+	ref     backend.PeerRef
+	tasks   []backend.PeerCatalogSession
+	version string
+	err     error
 }
 
 type catalogHostsLoadedMsg struct {
-	generation uint64
-	results    []catalogHostResult
+	generation     uint64
+	localServerVer string
+	results        []catalogHostResult
 }
 
 func catalogPeerKey(ref backend.PeerRef) string {
@@ -130,6 +132,7 @@ func (m *Model) refreshCatalogHosts(force bool) tea.Cmd {
 		m.refreshLocalHostSummary()
 	}
 	var targets []backend.PeerRef
+	var targetVersions []string
 	for _, entry := range m.peerEntries() {
 		if entry.URL == "" {
 			continue
@@ -147,9 +150,13 @@ func (m *Model) refreshCatalogHosts(force bool) tea.Cmd {
 		}
 		if !force && old.ref.URL == ref.URL {
 			host.tasks, host.failed = old.tasks, old.failed
+			if host.version == "" {
+				host.version = old.version
+			}
 		}
 		next[key] = host
 		targets = append(targets, ref)
+		targetVersions = append(targetVersions, host.version)
 	}
 	highlight := ""
 	if m.catalogHostPicker {
@@ -190,10 +197,19 @@ func (m *Model) refreshCatalogHosts(force bool) tea.Cmd {
 		return nil
 	}
 	mgr := m.mgr
+	srvCtrl := m.serverCtrl
 	ctx, cancel := context.WithCancel(context.Background())
 	m.catalogHostsCancel = cancel
 	return func() tea.Msg {
 		defer cancel()
+		localServerVer := ""
+		if srvCtrl != nil && srvCtrl.Status != nil {
+			sCtx, sStop := context.WithTimeout(ctx, 500*time.Millisecond)
+			if st, err := srvCtrl.Status(sCtx); err == nil && strings.TrimSpace(st.Version) != "" {
+				localServerVer = strings.TrimPrefix(strings.TrimSpace(st.Version), "v")
+			}
+			sStop()
+		}
 		results := make([]catalogHostResult, len(targets))
 		work := make(chan int, len(targets))
 		for i := range targets {
@@ -207,12 +223,24 @@ func (m *Model) refreshCatalogHosts(force bool) tea.Cmd {
 					timeout, stop := context.WithTimeout(ctx, 4*time.Second)
 					tasks, err := mgr.PeerCatalog(timeout, targets[i])
 					stop()
-					results[i] = catalogHostResult{ref: targets[i], tasks: tasks, err: err}
+					ver := targetVersions[i]
+					if err == nil && ver == "" && targets[i].Name != "" {
+						// Direct peers don't advertise a relay roster version; fetch it via PeerPing.
+						if pings, pErr := mgr.PeerPing(targets[i].Name); pErr == nil {
+							for _, pr := range pings {
+								if pr.Err == "" && strings.TrimSpace(pr.Version) != "" {
+									ver = strings.TrimPrefix(strings.TrimSpace(pr.Version), "v")
+									break
+								}
+							}
+						}
+					}
+					results[i] = catalogHostResult{ref: targets[i], tasks: tasks, version: ver, err: err}
 				}
 			})
 		}
 		workers.Wait()
-		return catalogHostsLoadedMsg{generation: gen, results: results}
+		return catalogHostsLoadedMsg{generation: gen, localServerVer: localServerVer, results: results}
 	}
 }
 
@@ -223,6 +251,9 @@ func (m *Model) receiveCatalogHosts(msg catalogHostsLoadedMsg) {
 	key := m.selectedCatalogKey()
 	m.catalogHostsLoading = false
 	m.catalogHostsCancel = nil
+	if msg.localServerVer != "" {
+		m.catalogLocalServerVer = msg.localServerVer
+	}
 	if m.catalogHostPicker {
 		m.refreshLocalHostSummary()
 	}
@@ -235,6 +266,9 @@ func (m *Model) receiveCatalogHosts(msg catalogHostsLoadedMsg) {
 		host.failed = result.err != nil
 		if result.err == nil {
 			host.tasks = result.tasks
+			if result.version != "" {
+				host.version = result.version
+			}
 		}
 		m.catalogHosts[id] = host
 	}
@@ -344,6 +378,24 @@ func (m *Model) refreshLocalHostSummary() {
 	if name, err := os.Hostname(); err == nil && strings.TrimSpace(name) != "" {
 		m.catalogLocalName = stripTerminalControl(name)
 	}
+	if m.serverCtrl != nil && m.serverCtrl.Status != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		if st, err := m.serverCtrl.Status(ctx); err == nil && strings.TrimSpace(st.Version) != "" {
+			m.catalogLocalServerVer = strings.TrimPrefix(strings.TrimSpace(st.Version), "v")
+		}
+		cancel()
+	}
+}
+
+func formatHostVersion(raw string) string {
+	v := strings.TrimPrefix(stripTerminalControl(raw), "v")
+	if v == "" {
+		return ""
+	}
+	if v[0] >= '0' && v[0] <= '9' {
+		return "v" + v
+	}
+	return v
 }
 
 func (m *Model) openCatalogHostPicker() {
@@ -677,19 +729,29 @@ const (
 )
 
 type hostRow struct {
-	kind  hostRowKind
-	name  string
-	count int // -1 when the row shows no count
+	kind     hostRowKind
+	name     string
+	count    int // -1 when the row shows no count
+	version  string
+	verStale bool
 }
 
 // viewCatalogHostPicker draws Catalog · Hosts: this computer in green, other computers with
-// whether they're reachable, then All hosts, each with its sessions in a column beside it. The
-// title is on line 0, a rule on line 1 and the hosts from line 2 (updateHostPickerMouse).
+// whether they're reachable, then All hosts, each with its sessions and dxh server version in
+// aligned columns beside it. The title is on line 0, a rule on line 1 and the hosts from line 2
+// (updateHostPickerMouse).
 func (m *Model) viewCatalogHostPicker() string {
 	choices := m.catalogHostChoices()
 	cursor := min(m.catalogHostCursor, len(choices)-1)
 	budget := max(1, m.height-4)
 	start := m.catalogHostStart(len(choices))
+
+	localRawVer := strings.TrimPrefix(strings.TrimSpace(m.catalogLocalServerVer), "v")
+	windowVer := strings.TrimPrefix(strings.TrimSpace(core.Version), "v")
+	if localRawVer == "" {
+		localRawVer = windowVer
+	}
+	localVerMismatch := m.catalogLocalServerVer != "" && windowVer != "" && localRawVer != windowVer
 
 	rowFor := func(id string) hostRow {
 		if id == localCatalogHost {
@@ -697,19 +759,37 @@ func (m *Model) viewCatalogHostPicker() string {
 			if name == "" {
 				name = "This host"
 			}
-			return hostRow{hostRowLocal, name, m.catalogLocalSessions}
+			return hostRow{
+				kind:     hostRowLocal,
+				name:     name,
+				count:    m.catalogLocalSessions,
+				version:  formatHostVersion(localRawVer),
+				verStale: localVerMismatch,
+			}
 		}
 		host, ok := m.catalogHosts[id]
 		if !ok {
-			return hostRow{hostRowAll, "All hosts", -1}
+			return hostRow{kind: hostRowAll, name: "All hosts", count: -1}
 		}
 		switch {
 		case !host.online || host.failed:
-			return hostRow{hostRowOffline, host.ref.Name, -1}
+			return hostRow{kind: hostRowOffline, name: host.ref.Name, count: -1}
 		case host.tasks == nil && m.catalogHostsLoading:
-			return hostRow{hostRowChecking, host.ref.Name, -1}
+			return hostRow{kind: hostRowChecking, name: host.ref.Name, count: -1, version: formatHostVersion(host.version)}
 		}
-		return hostRow{hostRowOnline, host.ref.Name, len(host.tasks)}
+		stale := false
+		if host.version != "" && localRawVer != "" {
+			if cmp, ok := core.CompareVersions(host.version, localRawVer); ok && cmp < 0 {
+				stale = true
+			}
+		}
+		return hostRow{
+			kind:     hostRowOnline,
+			name:     host.ref.Name,
+			count:    len(host.tasks),
+			version:  formatHostVersion(host.version),
+			verStale: stale,
+		}
 	}
 	// All hosts counts every session it will list, once no computer is still being checked.
 	computers, total, settled := 0, 0, true
@@ -733,10 +813,10 @@ func (m *Model) viewCatalogHostPicker() string {
 		rows = append(rows, r)
 	}
 
-	// Counts sit in a column just past the longest name, digits lined up, not out at the
-	// window's edge where the eye has to travel to pair them with their host.
+	// Counts sit in a column just past the longest name, digits lined up, followed by the
+	// dxh server version when the terminal has room.
 	const tag, gap = "this host", 4
-	labelW, digits := 0, 1
+	labelW, digits, verW := 0, 1, 0
 	for _, r := range rows {
 		w := lipgloss.Width(r.name)
 		if r.kind == hostRowLocal {
@@ -746,10 +826,21 @@ func (m *Model) viewCatalogHostPicker() string {
 		if r.count >= 0 {
 			digits = max(digits, len(strconv.Itoa(r.count)))
 		}
+		if r.version != "" {
+			verW = max(verW, lipgloss.Width(r.version))
+		}
 	}
 	detailW := max(digits+len(" sessions"), len("checking…"))
-	col := min(labelW, max(1, m.width-5-gap-detailW-1))
-	rowW := 5 + col + gap + detailW + 1
+	verGap := 0
+	if verW > 0 {
+		verGap = 3
+		// On narrow windows drop the version column first so names and counts stay legible.
+		if 5+min(labelW, 10)+gap+detailW+verGap+verW+1 > m.width {
+			verW, verGap = 0, 0
+		}
+	}
+	col := min(labelW, max(1, m.width-5-gap-detailW-verGap-verW-1))
+	rowW := 5 + col + gap + detailW + verGap + verW + 1
 
 	title := " " + styleMuted.Render("Catalog") + styleDim.Render(" · ") + styleHeading.Render("Hosts")
 	if computers > 1 {
@@ -835,7 +926,20 @@ func (m *Model) viewCatalogHostPicker() string {
 		if r.count < 0 {
 			lead = detailW - detailUsed
 		}
-		row := " " + bar + pad(1) + mark + pad(1) + label + pad(col-used+gap+lead) + detail + pad(detailW-detailUsed-lead+1)
+		verSeg := ""
+		if verW > 0 {
+			if r.version != "" {
+				vSt := styleDim
+				if r.verStale {
+					vSt = styleTurnDuration // subtle amber when server lags behind
+				}
+				vText := truncateDisplay(r.version, verW)
+				verSeg = pad(verGap) + on(vSt).Render(vText) + pad(verW-lipgloss.Width(vText))
+			} else {
+				verSeg = pad(verGap + verW)
+			}
+		}
+		row := " " + bar + pad(1) + mark + pad(1) + label + pad(col-used+gap+lead) + detail + pad(detailW-detailUsed-lead) + verSeg + pad(1)
 		out = append(out, clipANSIWidth(row, m.width))
 	}
 	if len(m.catalogHosts) == 0 {
