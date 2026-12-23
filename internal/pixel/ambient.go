@@ -10,6 +10,8 @@ import "math"
 type ambientState struct {
 	pos       float64 // distance typed
 	drift     float64 // idle drift accumulated while the scene is shown
+	wind      float64 // how far the rain has blown sideways so far (Motion.rainWind)
+	rainEase  float64 // the rain's intensity eased over about half a second (Motion.rainEase); 0: as now
 	vel       float64 // current throttle
 	event     int     // Enter micro-event ticks remaining
 	eventPos  float64 // pos when Enter fired (seeds per-event randomness)
@@ -350,28 +352,60 @@ func drawFirefliesField(c *dotCanvas, an spaceAnchor, st ambientState) {
 // /pixel rain — drizzle at rest, rolling rain curtains and animated puddle splashes as
 // you type; Enter brings a double-flicker lightning bolt reflected in the wet ground.
 
-func drawRainField(c *dotCanvas, an spaceAnchor, st ambientState) {
-	w := float64(c.w)
-	top, ground := an.chatTop, math.Min(an.chatBottom, float64(c.h))-3
-	if w <= 0 || ground <= top+4 {
-		return
-	}
-	fall := st.drift*28 + st.pos*2.4
-	e := st.energy()
-	intensity := 0.13 + 0.87*e
+// rainFall is how far the rain has fallen, in dots, before each drop's own speed.
+func rainFall(st ambientState) float64 { return st.drift*28 + st.pos*2.4 }
 
-	// Subtle rolling breeze variation so the rain slant breathes instead of freezing at one angle.
+// rainLean is the rain's slant, sideways dots per dot fallen: a calm lean that varies by
+// showing, a slow breeze so it breathes instead of freezing at one angle, and more wind the
+// harder you type.
+func rainLean(st ambientState) float64 {
 	tWind := math.Mod(st.drift*0.24, 2*math.Pi)
 	calmLean := 0.20
 	if st.seed != 0 {
 		calmLean = 0.20 + float64(0.06*(1+st.vary(925, 0)))
 	}
 	swayLean := 0.045 * math.Sin(tWind)
-	lean := clampF(calmLean+float64((0.46-calmLean)*e)+swayLean, 0.12, 0.52)
+	return clampF(calmLean+float64((0.46-calmLean)*st.energy())+swayLean, 0.12, 0.52)
+}
 
+// rainIntensity is how hard it rains now: a drizzle at rest, a downpour typing hard.
+func rainIntensity(st ambientState) float64 { return 0.13 + 0.87*st.energy() }
+
+// rainDrop places drop i: x and y in dots, its slant and its depth (0 far mist, 1 close
+// heavy drop). It falls at its own speed and blows sideways by the wind so far (st.wind), so
+// when the wind changes the drop turns where it is: drops never jump sideways mid-air.
+func rainDrop(i int, st ambientState, w, top, span float64) (x, y, dropLean, depthZ float64) {
+	thin, speed, start, across := st.mix(921), st.mix(922), st.mix(923), st.mix(924)
+	depthZ = hash01(i, speed)
+	sp := 0.65 + 0.72*depthZ
+	y = top - 10 + wrapModF(hash01(i, start)*span+rainFall(st)*sp, span)
+	// Slight per-drop slant variance so nearby drops aren't identically parallel.
+	k := 0.88 + 0.24*hash01(i+11, thin)
+	x = wrapModF(hash01(i, across)*w+st.wind*sp*k, w)
+	return x, y, rainLean(st) * k, depthZ
+}
+
+// rainShows reports whether drop i is falling: under the rain's eased intensity (st.rainEase),
+// so the rain swells and settles over half a second instead of switching up to a fifth of the
+// drops on or off with each keystroke, and gently thinned by the rolling rain curtains.
+func rainShows(i int, st ambientState, x, y float64) bool {
+	rate := st.rainEase
+	if rate <= 0 {
+		rate = rainIntensity(st)
+	}
+	sheetT := wrapModF(st.drift*0.32+st.pos*0.02, 4096)
+	sheet := 0.76 + 0.34*noise2(x*0.015-sheetT*0.55, y*0.010, st.mix(926))
+	return hash01(i, st.mix(921)) <= rate*sheet
+}
+
+func drawRainField(c *dotCanvas, an spaceAnchor, st ambientState) {
+	w := float64(c.w)
+	top, ground := an.chatTop, math.Min(an.chatBottom, float64(c.h))-3
+	if w <= 0 || ground <= top+4 {
+		return
+	}
 	// Rolling rain-curtain density field (bounded time for long-running clocks).
 	sheetT := wrapModF(st.drift*0.32+st.pos*0.02, 4096)
-	sheetSalt := st.mix(926)
 
 	gY := int(ground)
 	topDot := int(math.Ceil(top))
@@ -392,22 +426,12 @@ func drawRainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 
 	n := int(math.Min(920, w*(ground-top)/68))
 	span := ground - top + 18 // extra +8 below ground drives multi-stage splash & ripple decay
-	thin, speed, start, across := st.mix(921), st.mix(922), st.mix(923), st.mix(924)
-
 	for i := 0; i < n; i++ {
-		depthZ := hash01(i, speed) // 0 = far mist, 1 = close heavy raindrop
-		sp := 0.65 + 0.72*depthZ
-		y := top - 10 + wrapModF(hash01(i, start)*span+fall*sp, span)
-		baseX := hash01(i, across) * w
-		// Slight per-drop slant variance so nearby drops aren't identically parallel.
-		dropLean := lean * (0.88 + 0.24*hash01(i+11, thin))
-		x := wrapModF(baseX+(y-top)*dropLean, w)
-
-		// Modulate drop visibility gently with rolling rain sheets (still denser when typing).
-		sheet := 0.76 + 0.34*noise2(x*0.015-sheetT*0.55, y*0.010, sheetSalt)
-		if hash01(i, thin) > intensity*sheet {
+		x, y, dropLean, depthZ := rainDrop(i, st, w, top, span)
+		if !rainShows(i, st, x, y) {
 			continue
 		}
+		sp := 0.65 + 0.72*depthZ
 
 		near := depthZ > 0.74
 		mid := !near && depthZ > 0.36
@@ -441,7 +465,7 @@ func drawRainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		if impact < 0 || impact >= 7.2 {
 			continue
 		}
-		gx := roundInt(x)
+		gx := roundInt(x - impact*dropLean) // where it landed: a splash doesn't blow away
 		if impact < 1.8 {
 			// Stage 1: sharp splash impact & rising central rebound droplet.
 			c.use(matSplash)
