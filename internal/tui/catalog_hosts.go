@@ -21,15 +21,55 @@ import (
 )
 
 const (
-	localCatalogHost   = "local"
-	remoteFolderPrefix = "peer-folder:"
+	localCatalogHost    = "local"
+	remoteFolderPrefix  = "peer-folder:"
+	hostPickerActionSeq = -1
 )
 
+type hostPickerActionKind int
+
+const (
+	hostActionNone hostPickerActionKind = iota
+	hostActionAdd
+	hostActionRemove
+	hostActionShare
+)
+
+type hostPickerState struct {
+	explicit    bool // opened explicitly via M: stay open even when 0 remote hosts remain
+	kind        hostPickerActionKind
+	input       []rune
+	targetName  string
+	storageName string
+	shareURI    string
+	shareCopied bool
+	busyMsg     string
+	notice      string
+	errMsg      string
+}
+
+func (s *hostPickerState) clearSubPanel() {
+	s.kind = hostActionNone
+	s.input = nil
+	s.targetName = ""
+	s.storageName = ""
+	s.shareURI = ""
+	s.shareCopied = false
+}
+
+func (s *hostPickerState) reset() {
+	*s = hostPickerState{}
+}
+
 type catalogHost struct {
-	ref    backend.PeerRef
-	online bool
-	failed bool
-	tasks  []backend.PeerCatalogSession
+	ref           backend.PeerRef
+	online        bool
+	failed        bool
+	viaRelay      bool
+	shadowsDirect bool
+	storageName   string
+	version       string
+	tasks         []backend.PeerCatalogSession
 }
 
 type catalogHostResult struct {
@@ -83,7 +123,7 @@ func (m *Model) refreshCatalogHosts(force bool) tea.Cmd {
 			key := catalogPeerKey(ref)
 			old := m.catalogHosts[key]
 			ref.URL = old.ref.URL
-			next[key] = catalogHost{ref: ref, tasks: old.tasks}
+			next[key] = catalogHost{ref: ref, viaRelay: true, tasks: old.tasks}
 		}
 	}
 	if force {
@@ -97,7 +137,14 @@ func (m *Model) refreshCatalogHosts(force bool) tea.Cmd {
 		ref := entry.Ref()
 		key := catalogPeerKey(ref)
 		old := m.catalogHosts[key]
-		host := catalogHost{ref: ref, online: true}
+		host := catalogHost{
+			ref:           ref,
+			online:        true,
+			viaRelay:      entry.ViaRelay,
+			shadowsDirect: entry.ShadowsDirect,
+			storageName:   entry.StorageName,
+			version:       entry.Version,
+		}
 		if !force && old.ref.URL == ref.URL {
 			host.tasks, host.failed = old.tasks, old.failed
 		}
@@ -118,7 +165,11 @@ func (m *Model) refreshCatalogHosts(force bool) tea.Cmd {
 		}
 	}
 	if len(next) == 0 {
-		m.catalogHostPicker = false
+		if !m.hostPicker.explicit {
+			m.catalogHostPicker = false
+		} else if m.catalogHostPicker {
+			m.catalogHostCursor = 0
+		}
 		m.catalogHostChosen = false
 		m.catalogHostFilter = ""
 	} else if m.catalogHostPicker {
@@ -263,6 +314,9 @@ func (m *Model) catalogHostLabel() string {
 }
 
 func (m *Model) catalogHostChoices() []string {
+	if len(m.catalogHosts) == 0 {
+		return []string{localCatalogHost}
+	}
 	ids := make([]string, 0, len(m.catalogHosts)+2)
 	for id := range m.catalogHosts {
 		ids = append(ids, id)
@@ -293,7 +347,17 @@ func (m *Model) openCatalogHostPicker() {
 	if len(m.catalogHosts) == 0 {
 		return
 	}
+	m.openCatalogHostPickerInternal(false)
+}
+
+func (m *Model) openCatalogHostPickerExplicit() {
+	m.openCatalogHostPickerInternal(true)
+}
+
+func (m *Model) openCatalogHostPickerInternal(explicit bool) {
 	m.catalogHostPicker = true
+	m.hostPicker.reset()
+	m.hostPicker.explicit = explicit
 	m.catalogHostCursor = 0
 	m.refreshLocalHostSummary()
 	if !m.catalogHostChosen {
@@ -307,35 +371,244 @@ func (m *Model) openCatalogHostPicker() {
 	}
 }
 
+func (m *Model) closeCatalogHostPicker() {
+	m.catalogHostPicker = false
+	m.hostPicker.reset()
+}
+
 func (m *Model) updateCatalogHostPicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	if key == "ctrl+c" {
+		return m.requestQuit("Ctrl+C")
+	}
+	if m.reloadConfirmPending {
+		if mdl, cmd, handled := m.handleReloadConfirmKey(key); handled {
+			return mdl, cmd
+		}
+	}
+	switch m.hostPicker.kind {
+	case hostActionAdd:
+		return m.updateHostPickerAddKey(msg)
+	case hostActionRemove:
+		return m.updateHostPickerRemoveKey(key)
+	case hostActionShare:
+		if key == "esc" || key == "enter" || key == "s" {
+			m.hostPicker.clearSubPanel()
+			return m, nil
+		}
+		return m, nil
+	}
+
 	choices := m.catalogHostChoices()
 	m.catalogHostCursor = min(m.catalogHostCursor, len(choices)-1)
-	switch msg.String() {
-	case "ctrl+c":
-		return m.requestQuit("Ctrl+C")
+	selectedID := choices[m.catalogHostCursor]
+	switch key {
 	case "esc", "left":
 		if m.activeTaskID != "" {
 			if _, ok := m.mgr.Snapshot(m.activeTaskID); ok {
-				m.catalogHostPicker = false
+				m.closeCatalogHostPicker()
 				m.mode = modeChat
 				m.scrollFromBottom = 0
+				return m, nil
 			}
 		}
+		if m.hostPicker.explicit || m.catalogHostChosen || len(m.catalogHosts) == 0 {
+			m.closeCatalogHostPicker()
+		}
 	case "M":
-		if m.catalogHostChosen {
-			m.catalogHostPicker = false
+		if m.catalogHostChosen || m.hostPicker.explicit || len(m.catalogHosts) == 0 {
+			m.closeCatalogHostPicker()
 		}
 	case "r", "ctrl+r":
+		m.hostPicker.notice = ""
+		m.hostPicker.errMsg = ""
 		m.setToast("Refreshing hosts…")
 		return m, tea.Batch(m.refreshCatalogHosts(true), m.startCatalogScanCmd())
+	case "a":
+		m.hostPicker.clearSubPanel()
+		m.hostPicker.notice = ""
+		m.hostPicker.errMsg = ""
+		m.hostPicker.kind = hostActionAdd
+		return m, nil
+	case "s":
+		return m.startHostPickerShare()
+	case "u":
+		return m.startHostPickerUpdate(selectedID)
+	case "x", "d":
+		return m.startHostPickerRemove(selectedID)
 	case "up", "k":
 		m.catalogHostCursor = max(0, m.catalogHostCursor-1)
 	case "down", "j":
 		m.catalogHostCursor = min(len(choices)-1, m.catalogHostCursor+1)
 	case "enter", "right":
-		m.catalogHostPicker = false
-		return m, m.selectCatalogHost(choices[m.catalogHostCursor])
+		m.closeCatalogHostPicker()
+		if len(m.catalogHosts) == 0 && selectedID == localCatalogHost {
+			return m, m.ensureSelectedPeekCmd()
+		}
+		return m, m.selectCatalogHost(selectedID)
 	}
+	return m, nil
+}
+
+func (m *Model) updateHostPickerAddKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.hostPicker.clearSubPanel()
+		return m, nil
+	case tea.KeyEnter:
+		raw := strings.TrimSpace(string(m.hostPicker.input))
+		if raw == "" {
+			m.hostPicker.clearSubPanel()
+			return m, nil
+		}
+		peerName, cmd, err := m.pairPeerInviteURI(hostPickerActionSeq, raw)
+		if err != nil {
+			m.hostPicker.errMsg = "Invalid invite URI: " + err.Error()
+			return m, nil
+		}
+		if m.mgr == nil {
+			m.hostPicker.errMsg = "No session owner to pair peers"
+			return m, nil
+		}
+		m.hostPicker.clearSubPanel()
+		m.hostPicker.errMsg = ""
+		m.hostPicker.notice = ""
+		m.hostPicker.busyMsg = fmt.Sprintf("Pairing with @%s…", peerName)
+		return m, cmd
+	case tea.KeyBackspace:
+		if len(m.hostPicker.input) > 0 {
+			m.hostPicker.input = m.hostPicker.input[:len(m.hostPicker.input)-1]
+		}
+		return m, nil
+	case tea.KeyCtrlU:
+		m.hostPicker.input = nil
+		return m, nil
+	case tea.KeyRunes, tea.KeySpace:
+		for _, r := range msg.Runes {
+			if r == '\r' || r == '\n' {
+				continue
+			}
+			m.hostPicker.input = append(m.hostPicker.input, r)
+		}
+		if msg.Type == tea.KeySpace {
+			m.hostPicker.input = append(m.hostPicker.input, ' ')
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m *Model) updateHostPickerRemoveKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "y", "Y", "enter":
+		target := m.hostPicker.targetName
+		storageName := m.hostPicker.storageName
+		m.hostPicker.clearSubPanel()
+		if m.mgr == nil {
+			m.hostPicker.errMsg = "No session owner to remove peer"
+			return m, nil
+		}
+		ok, err := m.mgr.PeerDelete(storageName)
+		if err != nil {
+			m.hostPicker.errMsg = err.Error()
+			return m, nil
+		}
+		if !ok {
+			m.hostPicker.errMsg = fmt.Sprintf("Direct peer @%s not found", target)
+			return m, nil
+		}
+		m.refreshCachedPeers()
+		m.hostPicker.errMsg = ""
+		m.hostPicker.notice = fmt.Sprintf("Removed direct peer @%s", target)
+		m.setToast("✓ " + m.hostPicker.notice)
+		return m, m.refreshCatalogHosts(true)
+	case "n", "N", "esc":
+		m.hostPicker.clearSubPanel()
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m *Model) startHostPickerShare() (tea.Model, tea.Cmd) {
+	m.hostPicker.clearSubPanel()
+	m.hostPicker.notice = ""
+	m.hostPicker.errMsg = ""
+	if m.mgr == nil {
+		m.hostPicker.errMsg = "No session owner to share"
+		return m, nil
+	}
+	uri, _, err := m.mgr.PeerInvite()
+	if err != nil {
+		m.hostPicker.errMsg = upperFirst(err.Error())
+		return m, nil
+	}
+	copied := clipboardWriter(uri) == nil
+	m.hostPicker.kind = hostActionShare
+	m.hostPicker.shareURI = uri
+	m.hostPicker.shareCopied = copied
+	if copied {
+		m.setToast("Copied 10m host invite to clipboard")
+	}
+	return m, nil
+}
+
+func (m *Model) startHostPickerUpdate(selectedID string) (tea.Model, tea.Cmd) {
+	m.hostPicker.clearSubPanel()
+	m.hostPicker.notice = ""
+	m.hostPicker.errMsg = ""
+	if selectedID == localCatalogHost {
+		if m.updating {
+			m.hostPicker.notice = "Update already in progress…"
+			return m, nil
+		}
+		if m.updateRunner == nil {
+			m.hostPicker.errMsg = "Self-update is not configured in this build"
+			return m, nil
+		}
+		m.hostPicker.busyMsg = "Checking & updating this host…"
+		return m, m.runUpdateCmd(UpdateOptions{})
+	}
+	host, ok := m.catalogHosts[selectedID]
+	if !ok {
+		m.hostPicker.errMsg = "Select a specific online host to update"
+		return m, nil
+	}
+	if !host.online || host.failed {
+		m.hostPicker.errMsg = fmt.Sprintf("@%s is offline", host.ref.Name)
+		return m, nil
+	}
+	if m.mgr == nil {
+		m.hostPicker.errMsg = "No session owner to update peer"
+		return m, nil
+	}
+	m.hostPicker.busyMsg = fmt.Sprintf("Updating @%s…", host.ref.Name)
+	return m, m.updatePeerLatestCmd(hostPickerActionSeq, host.ref.Name)
+}
+
+func (m *Model) startHostPickerRemove(selectedID string) (tea.Model, tea.Cmd) {
+	m.hostPicker.clearSubPanel()
+	m.hostPicker.notice = ""
+	m.hostPicker.errMsg = ""
+	host, ok := m.catalogHosts[selectedID]
+	if !ok {
+		m.hostPicker.errMsg = "Select a direct peer to remove"
+		return m, nil
+	}
+	if host.viaRelay {
+		if host.shadowsDirect {
+			m.hostPicker.errMsg = fmt.Sprintf("@%s is on your relay — select %s-direct to remove the saved direct pairing", host.ref.Name, host.ref.Name)
+		} else {
+			m.hostPicker.errMsg = fmt.Sprintf("@%s is synced via your relay (not a direct pairing)", host.ref.Name)
+		}
+		return m, nil
+	}
+	storageName := host.storageName
+	if storageName == "" {
+		storageName = host.ref.Name
+	}
+	m.hostPicker.kind = hostActionRemove
+	m.hostPicker.targetName = host.ref.Name
+	m.hostPicker.storageName = storageName
 	return m, nil
 }
 
@@ -373,10 +646,16 @@ func (m *Model) updateHostPickerMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case tea.MouseButtonWheelDown:
 		m.catalogHostCursor = min(len(choices)-1, m.catalogHostCursor+1)
 	case tea.MouseButtonLeft:
+		if m.hostPicker.kind != hostActionNone {
+			return m, nil
+		}
 		idx := m.catalogHostStart(len(choices)) + msg.Y - 2
 		if msg.Action == tea.MouseActionPress && msg.Y >= 2 && msg.Y < 2+max(1, m.height-4) && idx < len(choices) {
 			m.catalogHostCursor = idx
-			m.catalogHostPicker = false
+			m.closeCatalogHostPicker()
+			if len(m.catalogHosts) == 0 && choices[idx] == localCatalogHost {
+				return m, m.ensureSelectedPeekCmd()
+			}
 			return m, m.selectCatalogHost(choices[idx])
 		}
 	}
@@ -556,13 +835,101 @@ func (m *Model) viewCatalogHostPicker() string {
 		row := " " + bar + pad(1) + mark + pad(1) + label + pad(col-used+gap+lead) + detail + pad(detailW-detailUsed-lead+1)
 		out = append(out, clipANSIWidth(row, m.width))
 	}
-	hint := func(key, desc string) string { return styleKeyHint.Render(key) + styleMuted.Render(" "+desc) }
-	keys := " " + hint("↑↓", "Choose host") + "  " + hint("Enter", "Open") + "  " + hint("r", "Refresh")
-	if m.activeTaskID != "" {
-		keys += "  " + hint("Esc", "Close")
+	if len(m.catalogHosts) == 0 {
+		out = append(out, "", clipANSIWidth("  "+styleMuted.Render("No other computers linked yet · press a to add an invite or s to share this host"), m.width))
 	}
+	if m.reloadConfirmPending {
+		out = append(out, "")
+		out = append(out, m.renderReloadConfirmBox(m.width)...)
+	} else if panel := m.renderHostPickerSubPanel(); len(panel) > 0 {
+		out = append(out, "")
+		out = append(out, panel...)
+	}
+	if m.hostPicker.busyMsg != "" {
+		spin := spinnerFrames[m.spinnerIdx]
+		out = append(out, "", clipANSIWidth("  "+styleRunBadge.Render(spin)+" "+styleMuted.Render(m.hostPicker.busyMsg), m.width))
+	} else if m.hostPicker.errMsg != "" {
+		out = append(out, "", clipANSIWidth("  "+styleError.Render("✗ "+m.hostPicker.errMsg), m.width))
+	} else if m.hostPicker.notice != "" {
+		out = append(out, "", clipANSIWidth("  "+styleToolOK.Render("✓ ")+styleText.Render(m.hostPicker.notice), m.width))
+	}
+
+	hint := func(key, desc string) string { return styleKeyHint.Render(key) + styleMuted.Render(" "+desc) }
+	selectedID := choices[cursor]
+	var parts []string
+	parts = append(parts, hint("↑↓", "Choose host"), hint("Enter", "Open"))
+	if selectedID == localCatalogHost {
+		parts = append(parts, hint("u", "Update"))
+	} else if h, ok := m.catalogHosts[selectedID]; ok {
+		if h.online && !h.failed {
+			parts = append(parts, hint("u", "Update"))
+		}
+		if !h.viaRelay {
+			parts = append(parts, hint("x", "Remove"))
+		}
+	}
+	parts = append(parts, hint("a", "Add"), hint("s", "Share"), hint("r", "Refresh"))
+	if m.activeTaskID != "" || m.hostPicker.explicit || m.catalogHostChosen || len(m.catalogHosts) == 0 {
+		parts = append(parts, hint("Esc", "Close"))
+	}
+	keys := " " + strings.Join(parts, "  ")
 	out = append(out, "", clipANSIWidth(keys, m.width))
 	return strings.Join(out, "\n")
+}
+
+func (m *Model) renderHostPickerSubPanel() []string {
+	innerW := max(24, min(m.width-4, 78))
+	switch m.hostPicker.kind {
+	case hostActionAdd:
+		var b strings.Builder
+		b.WriteString(styleBold.Render("Add host") + " " + styleDim.Render("· paste invite URI (dxh-peer://…)"))
+		b.WriteByte('\n')
+		val := string(m.hostPicker.input)
+		if val == "" {
+			b.WriteString(stylePromptCaret.Render("› ") + styleDim.Render("dxh-peer://<name>@<host>:<port>#<token>"))
+		} else {
+			b.WriteString(stylePromptCaret.Render("› ") + styleText.Render(truncateLeft(val, max(12, innerW-4))) + m.endCursor())
+		}
+		b.WriteByte('\n')
+		b.WriteString(styleKeyHint.Render("Enter") + " " + styleMuted.Render("Pair") + "   " + styleKeyHint.Render("Esc") + " " + styleMuted.Render("Cancel"))
+		box := styleInputBox.Width(innerW).Render(b.String())
+		lines := strings.Split(box, "\n")
+		for i := range lines {
+			lines[i] = clipANSIWidth(" "+lines[i], m.width)
+		}
+		return lines
+
+	case hostActionRemove:
+		var b strings.Builder
+		b.WriteString(styleWarnBadge.Render(truncateDisplay(fmt.Sprintf("Remove direct peer @%s?", m.hostPicker.targetName), innerW)))
+		b.WriteByte('\n')
+		b.WriteString(styleKeyHint.Render("[y / Enter]") + " " + styleText.Render("Remove") + "   " + styleKeyHint.Render("[n / Esc]") + " " + styleMuted.Render("Cancel"))
+		box := styleInputBox.Width(innerW).Render(b.String())
+		lines := strings.Split(box, "\n")
+		for i := range lines {
+			lines[i] = clipANSIWidth(" "+lines[i], m.width)
+		}
+		return lines
+
+	case hostActionShare:
+		var b strings.Builder
+		copied := ""
+		if m.hostPicker.shareCopied {
+			copied = " · copied to clipboard"
+		}
+		b.WriteString(styleToolOK.Render("✓") + " " + styleText.Render("10m one-time invite") + styleDim.Render(copied))
+		b.WriteByte('\n')
+		b.WriteString(styleText.Render(truncateDisplay(m.hostPicker.shareURI, innerW)))
+		b.WriteByte('\n')
+		b.WriteString(styleDim.Render("On another computer: press M → a and paste this link · Esc close"))
+		box := styleInputBox.Width(innerW).Render(b.String())
+		lines := strings.Split(box, "\n")
+		for i := range lines {
+			lines[i] = clipANSIWidth(" "+lines[i], m.width)
+		}
+		return lines
+	}
+	return nil
 }
 
 func isPeerCatalogFolder(dir string) bool { return strings.HasPrefix(dir, remoteFolderPrefix) }

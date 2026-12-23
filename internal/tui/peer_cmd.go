@@ -418,6 +418,18 @@ func (m *Model) updatePeerCmd(seq int, peerName string, req peer.UpdatePeerReque
 	}
 }
 
+func (m *Model) updatePeerLatestCmd(seq int, peerName string) tea.Cmd {
+	return m.updatePeerCmd(seq, peerName, peer.UpdatePeerRequest{})
+}
+
+func (m *Model) pairPeerInviteURI(seq int, rawURI string) (string, tea.Cmd, error) {
+	inv, err := peer.ParseInviteURI(rawURI)
+	if err != nil {
+		return "", nil, err
+	}
+	return inv.Name, m.pairPeerCmd(seq, inv), nil
+}
+
 // upperFirst capitalises an error message for a card.
 func upperFirst(s string) string {
 	if s == "" {

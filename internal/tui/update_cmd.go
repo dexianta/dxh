@@ -562,8 +562,14 @@ func (m *Model) renderReloadConfirmBox(width int) []string {
 
 func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd) {
 	m.updating = false
+	if m.catalogHostPicker {
+		m.hostPicker.busyMsg = ""
+	}
 	if msg.err != nil {
 		if !msg.opts.Automatic {
+			if m.catalogHostPicker {
+				m.hostPicker.errMsg = "Update failed: " + msg.err.Error()
+			}
 			m.setErrorToast("Update failed: " + msg.err.Error())
 		}
 		return m, nil
@@ -596,7 +602,12 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 
 	if !msg.res.Updated {
 		if !msg.opts.Automatic {
-			m.setToastFor(fmt.Sprintf("dxh v%s is already up to date", curVer), 4*time.Second)
+			note := fmt.Sprintf("dxh v%s is already up to date", curVer)
+			if m.catalogHostPicker {
+				m.hostPicker.notice = note
+				m.hostPicker.errMsg = ""
+			}
+			m.setToastFor(note, 4*time.Second)
 		}
 		return m, nil
 	}

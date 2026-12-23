@@ -370,6 +370,7 @@ type Model struct {
 	catalogHostsChecked    time.Time
 	catalogHostsCancel     context.CancelFunc
 	catalogHostPicker      bool
+	hostPicker             hostPickerState
 	catalogHostChosen      bool
 	catalogLocalName       string
 	catalogLocalSessions   int
@@ -1311,6 +1312,27 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case peerPairDoneMsg:
+		if msg.seq == hostPickerActionSeq {
+			m.hostPicker.busyMsg = ""
+			if msg.err != nil {
+				m.hostPicker.errMsg = "Pair failed: " + msg.err.Error()
+				m.setErrorToast("Peer pair error: " + msg.err.Error())
+				return m, nil
+			}
+			m.refreshCachedPeers()
+			extra := ""
+			if msg.mutualPaired {
+				extra = " · mutual"
+			}
+			ver := ""
+			if msg.dxhVersion != "" {
+				ver = " · v" + strings.TrimPrefix(msg.dxhVersion, "v")
+			}
+			m.hostPicker.notice = fmt.Sprintf("Paired with @%s%s%s", msg.peerName, ver, extra)
+			m.hostPicker.errMsg = ""
+			m.setToast("⑂ " + m.hostPicker.notice)
+			return m, m.refreshCatalogHosts(true)
+		}
 		// Away from chat the result is a toast; the card still gets it, so it isn't left
 		// spinning when you come back.
 		if msg.err != nil {
@@ -1366,6 +1388,33 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case peerUpdateDoneMsg:
+		if msg.seq == hostPickerActionSeq {
+			m.hostPicker.busyMsg = ""
+			if msg.err != nil {
+				m.hostPicker.errMsg = fmt.Sprintf("@%s update failed: %v", msg.peerName, msg.err)
+				m.setErrorToast(fmt.Sprintf("Peer update (@%s): %v", msg.peerName, msg.err))
+				return m, nil
+			}
+			r := msg.resp
+			var plain string
+			switch {
+			case r.Updated && r.Reloading:
+				plain = fmt.Sprintf("@%s updated v%s → v%s (reloading…)", msg.peerName, strings.TrimPrefix(r.PreviousVersion, "v"), strings.TrimPrefix(r.LatestVersion, "v"))
+			case r.Updated:
+				plain = fmt.Sprintf("@%s updated v%s → v%s", msg.peerName, strings.TrimPrefix(r.PreviousVersion, "v"), strings.TrimPrefix(r.LatestVersion, "v"))
+			case r.UpToDate:
+				plain = fmt.Sprintf("@%s is already up to date (v%s)", msg.peerName, strings.TrimPrefix(r.LatestVersion, "v"))
+			default:
+				plain = fmt.Sprintf("@%s: latest is v%s (current v%s)", msg.peerName, strings.TrimPrefix(r.LatestVersion, "v"), strings.TrimPrefix(r.PreviousVersion, "v"))
+			}
+			m.hostPicker.notice = plain
+			m.hostPicker.errMsg = ""
+			m.setToast("⑂ " + plain)
+			if r.Updated {
+				return m, m.refreshCatalogHosts(true)
+			}
+			return m, nil
+		}
 		if msg.err != nil {
 			if msg.seq != m.peerCardSeq || m.mode != modeChat {
 				m.setErrorToast(fmt.Sprintf("Peer update (@%s): %v", msg.peerName, msg.err))
@@ -3294,7 +3343,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cycleFolder(-1)
 
 	case "M":
-		m.openCatalogHostPicker()
+		m.openCatalogHostPickerExplicit()
 		return m, nil
 
 	case "up", "k":
