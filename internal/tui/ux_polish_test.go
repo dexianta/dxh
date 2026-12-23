@@ -1,9 +1,45 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/dexianta/dxh/internal/core"
 )
+
+func TestFolderTabKeepsAttentionSectionsWhenHostFiltered(t *testing.T) {
+	m := newSearchTestModel(t)
+	now := time.Now()
+	entries := []catalogEntry{
+		{SessionKey: "a", Title: "Needs you task", Harness: core.HarnessClaude, Cwd: "/work/dxh", YourTurn: true, UpdatedAt: now.Add(-1 * time.Minute)},
+		{SessionKey: "b", Title: "Working task", Harness: core.HarnessClaude, Cwd: "/work/dxh", Working: true, UpdatedAt: now.Add(-2 * time.Minute)},
+		{SessionKey: "c", Title: "Recent task", Harness: core.HarnessAgy, Cwd: "/work/dxh", UpdatedAt: now.Add(-5 * time.Minute)},
+	}
+
+	// On a host's All tab, folder grouping flattens sessions into their folder header.
+	m.catalogHostFilter = localCatalogHost
+	m.catalogGroupIdx = slices.Index(catalogGroupOrder, "folder")
+	m.catalogFolder = ""
+	m.catalogFolderChosen = true
+	_, allGroups, _ := m.buildCatalogFrom(entries)
+	if len(allGroups) != 1 || allGroups[0].Kind != "folder" {
+		t.Fatalf("All tab on host should group by folder, got %+v", allGroups)
+	}
+
+	// Inside a specific project folder tab, grouping by folder is redundant: restore NEEDS YOU / WORKING / RECENT.
+	m.catalogFolder = "/work/dxh"
+	_, folderGroups, _ := m.buildCatalogFrom(entries)
+	gotKinds := make([]string, len(folderGroups))
+	for i, g := range folderGroups {
+		gotKinds[i] = g.Kind
+	}
+	want := []string{"your_turn", "working", "recent"}
+	if !slices.Equal(gotKinds, want) {
+		t.Fatalf("folder tab should keep inbox attention sections %v, got %v", want, gotKinds)
+	}
+}
 
 func TestSlashDropdownDeclutterAndPrefixRanking(t *testing.T) {
 	open, prefix, matches := slashDropdownState("/")

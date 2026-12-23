@@ -2604,6 +2604,11 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 
 	var groups []catalogGroup
 	modeName := catalogGroupOrder[m.catalogGroupIdx%len(catalogGroupOrder)]
+	// Inside a specific project folder tab, grouping by folder is redundant — keep the
+	// standard NEEDS YOU / UNREAD / WORKING / RECENT sections instead.
+	if modeName == "folder" && activeFolder != "" && !isVirtualFolderTab(activeFolder) {
+		modeName = "inbox"
+	}
 	if modeName == "folder" && m.catalogHostFilter != "" {
 		rest = append(append(append(yourTurn, unread...), working...), rest...)
 		yourTurn, unread, working = nil, nil, nil
