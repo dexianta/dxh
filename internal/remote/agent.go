@@ -2229,7 +2229,17 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			if reqPath == "" {
 				reqPath = baseCwd
 			}
-			fv, err := readFileForRemote(a.ctx, reqPath, baseCwd, allowedRoots, recentPaths)
+			var fv *FileContentView
+			var err error
+			if strings.HasPrefix(reqPath, core.ArtifactPrefix) {
+				var art core.Artifact
+				art, err = a.mgr.ReadArtifact(taskID, reqPath)
+				if err == nil {
+					fv = &FileContentView{Path: reqPath, Name: art.Name, MimeType: art.MIME, Size: int64(len(art.Data)), ImageData: base64.StdEncoding.EncodeToString(art.Data)}
+				}
+			} else {
+				fv, err = readFileForRemote(a.ctx, reqPath, baseCwd, allowedRoots, recentPaths)
+			}
 			if err != nil {
 				a.sendToClient(clientID, ClientEnvelope{
 					Type:  "file_content",

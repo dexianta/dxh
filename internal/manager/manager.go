@@ -1636,6 +1636,7 @@ func (m *Manager) ImportSession(ctx context.Context, s discover.Session, customN
 		}
 	}
 
+	m.hydrateArtifactLinks(taskID, cwd, hist)
 	appendHydratedItems(m.store, mt, taskID, runID, s.Harness, hist, lastMsgAt)
 	if s.Harness == core.HarnessAgy && tPath != "" {
 		mt.subagents = discover.DiscoverAgySubagents(tPath)
@@ -1757,6 +1758,7 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 		Transcript: trPath,
 	}, minTurns, maxItems)
 	hist := hRes.Messages
+	m.hydrateArtifactLinks(taskID, cwd, hist)
 	if len(hist) == 0 && len(subs) == 0 && len(bgs) == 0 && ctxProbe.UsedTokens == 0 {
 		return 0, nil
 	}
@@ -1950,6 +1952,7 @@ func (m *Manager) LoadOlderHistory(ctx context.Context, taskID string) (added in
 		Cwd:        cwd,
 		Transcript: trPath,
 	}, nextTurns, nextMaxItems)
+	m.hydrateArtifactLinks(taskID, cwd, hRes.Messages)
 
 	m.mu.Lock()
 	mt, ok = m.tasks[taskID]
@@ -3756,6 +3759,12 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		}
 	}()
 
+	type textPart struct {
+		start, index int
+		at           time.Time
+	}
+	var parts []textPart
+	var artifactCwd string
 	takeTextChunk := func() string {
 		if textBuf.Len() == 0 {
 			return ""
@@ -3768,6 +3777,33 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		if chunk == "" {
 			return
 		}
+		if imageLink.MatchString(chunk) {
+			var out strings.Builder
+			for i, part := range parts {
+				end := len(chunk)
+				if i+1 < len(parts) {
+					end = parts[i+1].start
+				}
+				original := chunk[part.start:end]
+				linked := m.captureArtifacts(taskID, artifactCwd, original, part.at)
+				out.WriteString(linked)
+				if linked != original {
+					m.mu.Lock()
+					if mt := m.tasks[taskID]; mt != nil && part.index < len(mt.timeline) {
+						it := &mt.timeline[part.index]
+						if it.Kind == "assistant" && it.Timestamp.Equal(part.at) && it.Text == original {
+							it.Text = linked
+							mt.bumpTimelineLocked()
+						}
+					}
+					m.mu.Unlock()
+				}
+			}
+			if len(parts) > 0 {
+				chunk = out.String()
+			}
+		}
+		parts = parts[:0]
 		ev := core.Event{
 			TaskID:    taskID,
 			RunID:     runID,
@@ -3991,6 +4027,10 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				mt.streamTextIdx = len(mt.timeline) - 1
 			}
 			mt.lastActivity = "Streaming response..."
+			if textBuf.Len() == 0 || len(parts) == 0 || parts[len(parts)-1].index != mt.streamTextIdx {
+				parts = append(parts, textPart{textBuf.Len(), mt.streamTextIdx, mt.timeline[mt.streamTextIdx].Timestamp})
+			}
+			artifactCwd = mt.task.Cwd
 			textBuf.WriteString(ev.Text)
 
 		case core.EventThinkDelta:
@@ -6232,6 +6272,7 @@ func (m *Manager) pollExternalOnce() {
 				cancel()
 			}
 			autoHist := autoRes.Messages
+			m.hydrateArtifactLinks(tg.taskID, tg.cwd, autoHist)
 			var autoReply discover.Reply
 			if autoWakeup && tg.harness != core.HarnessAgy {
 				autoReply = discover.ProbeLastReply(tg.harness, p)
@@ -6417,6 +6458,7 @@ func (m *Manager) pollExternalOnce() {
 			cancel()
 		}
 		newHist := newRes.Messages
+		m.hydrateArtifactLinks(tg.taskID, tg.cwd, newHist)
 
 		var reply discover.Reply
 		if fileChanged {

@@ -523,7 +523,9 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 			m.folderTabHits = nil
 			rem := width - col
 			if rem > 4 {
-				if m.catalogFolderHistory.loading {
+				if m.browsingPeerHost() {
+					out.WriteString(styleMuted.Render("No matching folder"))
+				} else if m.catalogFolderHistory.loading {
 					out.WriteString(styleMuted.Render(truncateDisplay("Searching older folders…", rem-1)))
 				} else {
 					cand := m.resolveNewFolderCandidate(string(m.catalogFolderQuery))
@@ -735,7 +737,7 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 	}
 	// Compact clickable "+" pill on the folder bar to create a new folder & start a session there
 	// (hidden in standalone folder-scoped mode, where only the scoped folder is managed).
-	if m.scopeDir == "" {
+	if m.scopeDir == "" && !m.browsingPeerHost() {
 		plusStyle := styleDim
 		if m.catalogFolderFocus {
 			plusStyle = styleRunBadge

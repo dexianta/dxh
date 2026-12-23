@@ -114,6 +114,16 @@ func (s *Store) migrate() error {
 			payload TEXT NOT NULL,
 			created_at INTEGER NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS artifact_messages (
+            task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+            original_hash BLOB NOT NULL, created_ms INTEGER NOT NULL, linked_text TEXT NOT NULL,
+            PRIMARY KEY(task_id,original_hash,created_ms)
+        );`,
+        `CREATE TABLE IF NOT EXISTS session_artifacts (
+            task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, id TEXT NOT NULL,
+            name TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL,
+            PRIMARY KEY(task_id,id,name)
+        );`,
 		`CREATE INDEX IF NOT EXISTS idx_events_task_seq ON events(task_id, seq);`,
 		`CREATE TABLE IF NOT EXISTS session_meta (
 			session_key TEXT PRIMARY KEY,

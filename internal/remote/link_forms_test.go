@@ -159,18 +159,18 @@ func TestReadFileDenylistIgnoresCase(t *testing.T) {
 		home = real
 	}
 	for _, p := range []string{".codex/auth.json", ".claude/.credentials.json", ".git-credentials", ".config/gcloud/creds.db"} {
-		if !isDeniedSensitivePath(filepath.Join(home, filepath.FromSlash(p))) {
+		if !core.IsPrivateHostPath(filepath.Join(home, filepath.FromSlash(p))) {
 			t.Errorf("%s should be denied", p)
 		}
 	}
-	if isDeniedSensitivePath(filepath.Join(home, "code", "project", "main.go")) {
+	if core.IsPrivateHostPath(filepath.Join(home, "code", "project", "main.go")) {
 		t.Error("an ordinary project file should not be denied")
 	}
 	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		t.Skip("case folding applies to case-insensitive filesystems")
 	}
 	for _, p := range []string{".SSH/id_rsa", ".Dxh/deepseek.key", ".AWS/credentials"} {
-		if !isDeniedSensitivePath(filepath.Join(home, filepath.FromSlash(p))) {
+		if !core.IsPrivateHostPath(filepath.Join(home, filepath.FromSlash(p))) {
 			t.Errorf("%s should be denied whatever its case", p)
 		}
 	}

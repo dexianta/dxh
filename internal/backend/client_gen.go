@@ -14,6 +14,7 @@ import (
 // paramNames are each method's parameter names, in order and without context.Context ones:
 // the argument names on the wire.
 var paramNames = map[string][]string{
+	"ReadArtifact":                   {"taskID", "ref"},
 	"Snapshot":                       {"taskID"},
 	"SnapshotMeta":                   {"taskID"},
 	"SnapshotIfTimelineChanged":      {"taskID", "knownTimelineRev"},
@@ -133,6 +134,12 @@ var paramNames = map[string][]string{
 	"PeerFork":                       {"target", "req", "destMode", "destPath"},
 	"PeerPull":                       {"peerName", "remoteTaskID", "localRepoDir"},
 	"PeerUpdate":                     {"peerName", "req"},
+}
+
+func (c *Client) ReadArtifact(taskID string, ref string) (core.Artifact, error) {
+	var r0 core.Artifact
+	err := c.call(context.Background(), "ReadArtifact", []any{taskID, ref}, &r0)
+	return r0, err
 }
 
 func (c *Client) Snapshot(taskID string) (manager.TaskSnapshot, bool) {

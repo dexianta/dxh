@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,12 +22,12 @@ import (
 )
 
 const (
-	maxFileReadBytes     = 2 << 20    // cap raw bytes read from disk for text preview
-	maxFilePreviewBytes  = 180 << 10  // cap text payload sent to mobile
-	maxFilePreviewLines  = 1500       // cap rendered lines in mobile viewer
-	maxHTMLPreviewBytes  = 600 << 10  // allow full self-contained HTML/SVG UI mockups without truncation
+	maxFileReadBytes     = 2 << 20   // cap raw bytes read from disk for text preview
+	maxFilePreviewBytes  = 180 << 10 // cap text payload sent to mobile
+	maxFilePreviewLines  = 1500      // cap rendered lines in mobile viewer
+	maxHTMLPreviewBytes  = 600 << 10 // allow full self-contained HTML/SVG UI mockups without truncation
 	maxHTMLPreviewLines  = 10000
-	maxImagePreviewBytes = 1500 << 10 // ~1.5MB raw -> ~2MB base64, well below maxHostSendBytes
+	maxImagePreviewBytes = core.MaxArtifactBytes // ~1.5MB raw -> ~2MB base64, well below maxHostSendBytes
 	maxDirPreviewEntries = 200
 	maxWalkSearchEntries = 3000
 	fileWalkTimeout      = 2 * time.Second
@@ -38,25 +37,6 @@ var (
 	reFileLineHash  = regexp.MustCompile(`(?i)#L?(\d+)(?:-L?(\d+))?$`)
 	reFileLineColon = regexp.MustCompile(`:(\d+)(?:(?:-(\d+))|(?::\d+))?$`)
 	reHintPathToken = regexp.MustCompile(`(?:file://)?(?:~\/|\/|\.\.?\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+`)
-
-	deniedHomeSubdirs = []string{
-		".dxh",
-		".ssh",
-		".aws",
-		".gnupg",
-		".kube",
-		".docker",
-		".config/gh",
-		".netrc",
-		// Credentials other tools keep in plain files.
-		".codex/auth.json",
-		".claude/.credentials.json",
-		".config/gcloud",
-		".azure",
-		".git-credentials",
-		".npmrc",
-		".pypirc",
-	}
 )
 
 // parseFileRef splits a raw path or file:// URI into a clean filesystem path and optional 1-based line range.
@@ -193,37 +173,6 @@ func isWithinDir(root, target string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func isDeniedSensitivePath(realTarget string) bool {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return false
-	}
-	if realHome, err := filepath.EvalSymlinks(home); err == nil && realHome != "" {
-		home = realHome
-	}
-	for _, sub := range deniedHomeSubdirs {
-		denied := filepath.Join(home, filepath.FromSlash(sub))
-		if isWithinDirFold(denied, realTarget) {
-			return true
-		}
-		if realDenied, err := filepath.EvalSymlinks(denied); err == nil && realDenied != "" {
-			if isWithinDirFold(realDenied, realTarget) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// isWithinDirFold is isWithinDir ignoring case where the filesystem usually does (macOS,
-// Windows): there ~/.SSH/id_rsa is ~/.ssh/id_rsa, and EvalSymlinks keeps the caller's casing.
-func isWithinDirFold(root, target string) bool {
-	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-		root, target = strings.ToLower(root), strings.ToLower(target)
-	}
-	return isWithinDir(root, target)
-}
-
 // validateReadableTarget canonicalizes cand via EvalSymlinks and enforces that it lies
 // inside at least one server-authorized project root and is not in a sensitive dot-directory.
 func validateReadableTarget(cand string, allowedRoots []string) (string, error) {
@@ -236,7 +185,7 @@ func validateReadableTarget(cand string, allowedRoots []string) (string, error) 
 		return "", err
 	}
 	realTarget = filepath.Clean(realTarget)
-	if isDeniedSensitivePath(realTarget) {
+	if core.IsPrivateHostPath(realTarget) {
 		return "", fmt.Errorf("access denied for sensitive path")
 	}
 	for _, root := range allowedRoots {
@@ -404,7 +353,7 @@ func readFileForRemote(ctx context.Context, rawPath, baseCwd string, allowedRoot
 		entries := make([]FileEntryView, 0, len(dirEntries))
 		for _, de := range dirEntries {
 			entryPath := filepath.Join(resolved, de.Name())
-			if isDeniedSensitivePath(entryPath) {
+			if core.IsPrivateHostPath(entryPath) {
 				continue
 			}
 			var sz int64

@@ -580,7 +580,7 @@ func TestPeerRemoteUpdate(t *testing.T) {
 
 func TestPeerStreamWS(t *testing.T) {
 	ctx := context.Background()
-	miniSrv, _, miniMgr, _ := startTestPeerNode(t, "mini")
+	miniSrv, miniStore, miniMgr, _ := startTestPeerNode(t, "mini")
 	cl := NewClient()
 
 	t1, err := miniMgr.CreateTask("first-session", core.HarnessAgy, t.TempDir())
@@ -630,6 +630,32 @@ func TestPeerStreamWS(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for initial stream frame")
+	}
+
+	id := strings.Repeat("a", 64)
+	art := core.Artifact{Name: "mockup.png", MIME: "image/png", Data: []byte("original image bytes")}
+	if err := miniStore.SaveArtifact(t1.ID, id, art); err != nil {
+		t.Fatal(err)
+	}
+	for _, taskID := range []string{t1.ID, t2.ID} {
+		if err := stream.Send(StreamAction{Type: "read_artifact", TaskID: taskID, Text: core.ArtifactLink(id, art.Name)}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case frame := <-stream.Frames():
+			if frame.Type != "artifact" || frame.SelectedTaskID != taskID {
+				t.Fatalf("unexpected response %v", frame.Type)
+			}
+			if taskID == t1.ID {
+				if frame.Artifact == nil || string(frame.Artifact.Data) != string(art.Data) {
+					t.Fatal("peer attachment transfer failed")
+				}
+			} else if frame.Artifact != nil || frame.Error == "" {
+				t.Fatal("attachment crossed sessions")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no attachment response")
+		}
 	}
 
 	// 2. Switch to t2 via select_task and verify pushed state updates immediately.

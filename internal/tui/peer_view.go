@@ -97,6 +97,10 @@ func (m *Model) waitPeerStreamFrameCmd(seq int, viewID string) tea.Cmd {
 	}
 }
 
+func (m *Model) readPeerArtifactCmd(taskID, ref string) tea.Cmd {
+	return m.sendPeerActionCmd(peer.StreamAction{Type: "read_artifact", TaskID: taskID, Text: ref})
+}
+
 func (m *Model) sendPeerActionCmd(act peer.StreamAction) tea.Cmd {
 	id := m.peerViewID
 	if id == "" {
@@ -130,6 +134,7 @@ func (m *Model) exitPeerView(toast string) {
 			m.peerViewDrafts[key] = append([]rune(nil), m.inputRunes...)
 		}
 	}
+	m.artifacts = nil
 	m.peerViewCatalogKey = ""
 	m.peerViewInitialTask = ""
 	m.closePeerStream()
@@ -195,6 +200,9 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 			m.setErrorToast("That session is no longer available on its host")
 			return m, nil
 		}
+		if p := m.artifacts; p != nil && p.taskID != msg.frame.SelectedTaskID {
+			m.artifacts = nil
+		}
 		m.peerViewSessions = msg.frame.Sessions
 		m.peerViewTaskID = msg.frame.SelectedTaskID
 		if msg.frame.Task != nil {
@@ -203,8 +211,19 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 		} else {
 			m.peerViewTask = nil
 		}
+	case "artifact":
+		if p := m.artifacts; p != nil && p.ref == msg.frame.ArtifactRef && p.taskID == msg.frame.SelectedTaskID {
+			if msg.frame.Artifact == nil {
+				p.status = "Image unavailable: " + msg.frame.Error
+			} else {
+				p.load(*msg.frame.Artifact, nil)
+			}
+		}
 	case "action_result":
 		if !msg.frame.OK && msg.frame.Error != "" {
+			if p := m.artifacts; p != nil && p.art == nil && p.ref != "" {
+				p.status = "Could not open image: " + msg.frame.Error
+			}
 			m.setErrorToast(fmt.Sprintf("@%s: %s", m.peerViewPeer, msg.frame.Error))
 		} else if msg.frame.Message != "" {
 			m.setToast(fmt.Sprintf("⑂ @%s: %s", m.peerViewPeer, msg.frame.Message))

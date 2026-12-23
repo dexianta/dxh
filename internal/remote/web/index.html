@@ -1712,6 +1712,9 @@ html.kb-compact .composer { padding-block: 4px; }
   max-width: 100%; max-height: 70dvh; border-radius: 8px;
   border: 1px solid var(--border); object-fit: contain;
 }
+.fv-img-wrap.actual-size { display: block; overflow: auto; }
+.fv-img-wrap.actual-size img { max-width: none; max-height: none; }
+#fileViewerBody > button, #fileViewerBody > a[download] { margin: 8px; color: var(--accent); }
 .fv-dir {
   display: flex; flex-direction: column; padding: 6px; gap: 3px;
 }
@@ -2096,34 +2099,32 @@ label.ctl-row { cursor: pointer; }
 .drawer-tools input { border-radius: 12px; padding: 9px 10px 9px 38px; line-height: 22px; }
 #newMachineField[hidden], #folderTabs[hidden], #connectNewSection[hidden] { display: none; }
 #machineFilters:not([hidden]) {
-  display: grid; flex: none; grid-template-columns: repeat(auto-fit, minmax(94px, 1fr));
-  max-height: 140px; overflow-y: auto; gap: 6px; padding: 6px 12px 2px;
+  display: flex; flex: 1 1 auto; min-height: 0; flex-direction: column;
+  overflow-y: auto; overscroll-behavior: contain; gap: 6px; padding: 10px 12px 14px;
 }
-#machineFilters.three:not([hidden]) { grid-template-columns: 82px repeat(2, minmax(0, 1fr)); }
-#machineFilters.four:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #machineFilters button {
-  display: flex; flex-direction: column; justify-content: space-between;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px;
+  flex: 0 0 auto; align-items: center; min-height: 54px;
   min-width: 0; background: var(--surface-2); color: var(--text);
-  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent); border-radius: 10px; padding: 6px 9px;
-  cursor: pointer; text-align: left; font-size: 12.5px;
-}
-#machineFilters button[aria-pressed=true] {
-  border-color: color-mix(in srgb, var(--accent) 75%, transparent);
-  background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
+  cursor: pointer; text-align: left; font-size: 14px;
 }
 .machine-name, .machine-info { display: flex; width: 100%; align-items: center; gap: 5px; }
-.machine-name { color: var(--bright); font-weight: 650; }
+.machine-name { grid-column: 1; color: var(--bright); font-weight: 650; }
 .machine-name strong {
   font-weight: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3;
 }
 .machine-info small { margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.machine-info { font-size: 11.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; }
+.machine-info { grid-column: 1; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.machine-next { grid-column: 2; grid-row: 1 / span 2; color: var(--muted); font-size: 19px; }
 .machine-info .host-dot[hidden] { display: none; }
 .machine-info .host-dot { height: 7px; width: 7px; box-shadow: none; }
 .machine-info.online { color: var(--green); }
-#machineFilters button[aria-pressed=true] .machine-name,
-#machineFilters button[aria-pressed=true] .machine-info small { color: var(--accent); }
 #machineFilters button:active, .host-pick:active { opacity: .7; }
+#catalogScope { margin: 12px 16px 4px; font-size: 24px; }
+#catalogScope { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--bright); }
+#btnBrowseCatalogHosts { flex: none; min-height: 44px; }
+.drawer.choosing-host :is(.drawer-tools, #folderTabs, #sessList, #btnNewDrawer) { display: none; }
 #workspaceNotice {
   flex: none; margin: 8px 14px 0; color: var(--amber); font-size: 12px;
 }
@@ -2167,18 +2168,12 @@ label.ctl-row { cursor: pointer; }
   .drawer-foot { padding-block: 4px calc(4px + env(safe-area-inset-bottom)); }
   .drawer-foot-btn { min-height: 40px; }
   .drawer-foot-btn svg { display: none; }
-  #machineFilters:not([hidden]) {
-    display: flex; padding-top: 4px; overflow-x: auto; overflow-y: hidden;
-    scrollbar-width: none; scroll-padding-inline: 12px;
-  }
-  #machineFilters button { flex: 0 0 auto; min-width: 94px; max-width: 50%; padding-block: 5px; }
+  #machineFilters:not([hidden]) { padding-top: 4px; }
   .machine-name strong { -webkit-line-clamp: 1; }
   .sess-sec-head { padding-top: 4px; }
   .sess-item { padding-block: 8px; }
 }
 @media (max-width: 375px) {
-  #machineFilters button { padding-inline: 7px; }
-  #machineFilters.three .machine-info small { display: none; }
   .folder-pill { padding-inline: 7px; }
 }
 /* Blur precedes the result click on touch devices. Keep the list in place
@@ -2186,13 +2181,39 @@ label.ctl-row { cursor: pointer; }
 html.kb-open .drawer.searching .drawer-foot,
 html.kb-open .drawer.searching #machineFilters { display: none; }
 
+#btnNewOnHost { display: none; }
+.drawer.catalog-host-sessions #btnNewDrawer, .drawer.folder-headings #folderTabs, .drawer.choosing-host .drawer-foot > :not(#btnSwitchHost) { display: none !important; }
+.drawer.catalog-host-sessions #btnNewOnHost { display: inline-flex; color: var(--accent); }
+.drawer.choosing-host #btnSwitchHost, .drawer.catalog-host-sessions #btnNewOnHost { flex-direction: row; font-weight: 600; }
+.drawer.choosing-host .drawer-foot { justify-content: flex-start; }
+.drawer.choosing-host #btnSwitchHost { flex: none; }
+.drawer.catalog-host-sessions #drawerHostCard, #btnBrowseCatalogHosts[hidden] { display: none; }
+.drawer.folder-headings .drawer-foot > :not(#btnNewOnHost) { display: none !important; }
+.drawer.folder-headings #btnNewOnHost, .drawer.choosing-host #btnSwitchHost { flex: none; padding-inline: 12px; min-height: 44px; font-size: 14px; color: var(--accent); }
+#btnBrowseCatalogHosts { color: var(--accent); background: transparent; padding-left: 0; }
+#machineFilters button { grid-template-columns: minmax(0, 1fr) auto auto; }
+.machine-info { grid-column: 2; grid-row: 1; }
+.machine-info.online:has(small:not(:empty)) > span:nth-child(2) { display: none; }
+.machine-next { grid-column: 3; grid-row: 1; }
+#machineFilters [data-machine=""] { margin-top: 10px; background: transparent; color: var(--accent); border-color: transparent; }
+#machineFilters [data-machine=""] strong { color: var(--accent); }
+#machineFilters:not([hidden]) { gap: 0; }
+#machineFilters button:not([data-machine=""]) { background: var(--surface); border-radius: 0; border-top-width: 0; }
+#machineFilters button:first-child { border-top-width: 1px; border-radius: 10px 10px 0 0; }
+#machineFilters button:nth-last-child(2) { border-radius: 0 0 10px 10px; }
+.drawer.folder-headings .sess-sec-head { text-transform: none; font: 600 12px var(--mono); letter-spacing: 0; }
+.drawer.folder-headings .sess-sec-body { gap: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
+.drawer.folder-headings .sess-item { border-radius: 0; }
+.drawer.folder-headings .sess-item + .sess-item { border-top: 1px solid var(--border); }
+.drawer.folder-headings .sess-meta .pill { margin-left: 0; }
+
 </style>
 <script>
 // The static site declares its project path. Relay pages can also live at /r/<id>.
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v80';
+const PWA_VERSION = 'v82';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2358,8 +2379,9 @@ const mobileTheme = (() => {
 
 <aside class="drawer" id="drawer">
   <div class="drawer-head">
+    <button class="opt-btn" id="btnBrowseCatalogHosts" type="button" hidden>‹ Hosts</button>
     <button class="drawer-brand-col" type="button" id="drawerHostCard" title="Switch host or check status">
-      <span class="brand"><img src="/icons/icon.svg?v=5" width="21" height="21" alt="">Sessions <span class="pwa-ver" id="pwaVersionDrawer"></span></span>
+      <span class="brand"><img src="/icons/icon.svg?v=5" width="21" height="21" alt=""><span id="catalogDrawerTitle">Sessions</span> <span class="pwa-ver" id="pwaVersionDrawer"></span></span>
       <span class="drawer-current">
         <span class="host-dot" id="drawerHostDot" aria-hidden="true"></span>
         <span id="hostLabel">No host</span>
@@ -2378,8 +2400,9 @@ const mobileTheme = (() => {
       </button>
     </div>
   </div>
-  <div id="machineFilters" role="group" aria-label="Filter by host" hidden></div>
+  <h2 id="catalogScope" hidden></h2>
   <div id="workspaceNotice" role="status" hidden></div>
+  <div id="machineFilters" role="group" aria-label="Choose a host" hidden></div>
   <div class="drawer-tools">
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
     <input id="sessFilter" type="search" aria-label="Search sessions, folders, or hosts" placeholder="Search sessions or hosts">
@@ -2387,10 +2410,11 @@ const mobileTheme = (() => {
   <div class="folder-tabs" id="folderTabs"></div>
   <div class="drawer-list" id="sessList"></div>
   <div class="drawer-foot">
+    <button class="drawer-foot-btn" id="btnNewOnHost" type="button">+ New session</button>
     <button class="drawer-foot-btn" id="btnDrawerScan" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H4v5m11-5h5v5M4 16v5h5m11-5v5h-5M2 12h20"/></svg> Scan</button>
     <button class="drawer-foot-btn" id="btnDrawerNotes" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg> Notes</button>
     <button class="drawer-foot-btn" id="btnDrawerUsage" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M5 15v-4m7 4V4m7 11V8"/></svg> Usage</button>
-    <button class="drawer-foot-btn" id="btnSwitchHost" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg> Hosts</button>
+    <button class="drawer-foot-btn" id="btnSwitchHost" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg> Manage hosts</button>
     <button class="drawer-foot-btn" id="btnDrawerTheme" type="button" aria-haspopup="dialog" aria-controls="themeSheet"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 1 10-10c0 3-2 4-5 4h-1a2 2 0 0 0-1.6 3.2A1.8 1.8 0 0 1 13 22Z"/><path stroke-width="3" d="M7 10h.01M12 7h.01M17 10h.01"/></svg> Theme</button>
     <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" aria-haspopup="dialog" aria-controls="installSheet" style="display:none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8M10 18h4M18 2v6m-3-3h6"/></svg><span id="installLabel">Install</span></button>
   </div>
@@ -2819,6 +2843,7 @@ const mobileTheme = (() => {
   const savedCatalog = new Map();
   let workspaceKey = '';
   let machineFilter = '';
+  let drawerHostLevel = true;
   let directoryRequest = null;
   let directoryTag = '';
   let directoryError = '';
@@ -2896,6 +2921,7 @@ const mobileTheme = (() => {
       for (const id of machines.keys()) forgetDrafts(id);
       machines.clear();
       preferredMachine = machineFilter = '';
+      drawerHostLevel = true;
       workspaceTarget = null;
       workspaceKey = key;
       workspaceRelay = origin;
@@ -2922,6 +2948,7 @@ const mobileTheme = (() => {
     const pick = entries.find(h => h.tunnelId === preferredMachine && h.status === 'online')
       || entries.find(h => h.status === 'online');
     if (pairing) {
+      drawerHostLevel = true;
       machineFilter = '';
       state.selectedFolder = '';
       clearWorkspaceView();
@@ -3038,28 +3065,36 @@ const mobileTheme = (() => {
 
   function renderMachines() {
     const bar = $('machineFilters');
-    const wsHosts = workspaceKey ? Array.from(machines.values()) : [];
-    const savedHosts = loadSavedHosts().filter(h => !machines.has(h.tunnelId));
-    const allHosts = [...wsHosts, ...savedHosts];
-    const hasWorkspace = workspaceKey && wsHosts.length > 0;
-    bar.hidden = !hasWorkspace && allHosts.length < 2;
-    const card = $('drawerHostCard');
-    if (card) card.classList.toggle('pills-shown', !bar.hidden);
+    const allHosts = availableHosts();
+    const multi = allHosts.length > 1;
+    const selected = allHosts.find(h => h.tunnelId === machineFilter);
+    if (machineFilter && !selected && allHosts.length) {
+      machineFilter = '';
+      drawerHostLevel = true;
+      state.selectedFolder = '';
+    }
+    const choosing = multi && drawerHostLevel;
+    bar.hidden = !choosing;
+    elDrawer.classList.toggle('choosing-host', choosing);
+    elDrawer.classList.toggle('catalog-host-sessions', multi && !choosing);
+    elDrawer.classList.toggle('folder-headings', multi && !!machineFilter && !state.selectedFolder);
+    $('btnBrowseCatalogHosts').hidden = !multi || choosing;
+    $('sessFilter').placeholder = selected ? 'Search sessions' : 'Search sessions or hosts';
+    $('catalogScope').hidden = !multi;
+    $('catalogScope').textContent = choosing ? 'Hosts' : selected ? machineName(selected) : 'All hosts';
+    $('catalogDrawerTitle').textContent = multi ? 'dxh' : 'Sessions';
+    $('drawerHostCard').classList.toggle('pills-shown', multi);
     const notice = $('workspaceNotice');
     const warning = state.netOffline ? 'Phone offline' : directoryError;
     notice.hidden = !workspaceKey || !warning;
     notice.textContent = warning;
-    if (bar.hidden) return;
+    if (!choosing) return false;
 
     const statusFor = h => {
       if (machines.has(h.tunnelId)) return workspaceStatus(h);
       return getHostEffectiveStatus(h).status || 'unknown';
     };
     const items = [];
-    if (allHosts.length > 1 || hasWorkspace) {
-      const online = allHosts.filter(h => statusFor(h) === 'online').length;
-      items.push({ id: '', name: 'All hosts', detail: (directoryError && !savedHosts.length) || state.netOffline ? 'Unknown' : online + '/' + allHosts.length + ' online', count: null, attn: 0, status: '', isSaved: false });
-    }
     for (const h of allHosts) {
       const isWS = machines.has(h.tunnelId);
       const status = statusFor(h);
@@ -3076,19 +3111,19 @@ const mobileTheme = (() => {
           attn = machineSessions(h).filter(s => s.needs_input).length;
         }
       } else if (status === 'online') {
-        if (typeof health.sessionCount === 'number' && health.sessionCount > 0) count = health.sessionCount;
+        count = savedCatalog.get(hostCatalogKey(h))?.sessions?.length ?? health.sessionCount ?? null;
         attn = Number(health.needsInputCount) || 0;
       }
       const eff = isWS ? null : getHostEffectiveStatus(h);
       const name = isWS ? machineName(h) : formatHostName(h.hostName || (eff && eff.hostName), h.tunnelId);
-      items.push({ id: h.tunnelId, name, detail, count, attn, status, isSaved: !isWS, host: h });
+      items.push({ id: h.tunnelId, name, detail, count, attn, status });
     }
-    const activeId = machineFilter;
-    const sig = JSON.stringify([activeId, tunnelId, hasWorkspace, items.map(x => [x.id, x.name, x.detail, x.count, x.attn, x.status, x.isSaved])]);
-    if (bar.dataset.sig === sig) return;
+    items.sort((a, b) => Number(b.id === tunnelId) - Number(a.id === tunnelId) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    const online = items.filter(h => h.status === 'online').length;
+    items.push({ id: '', name: 'All hosts', detail: directoryError || state.netOffline ? 'Unknown' : online + '/' + items.length + ' online' });
+    const sig = JSON.stringify(items.map(x => [x.id, x.name, x.detail, x.count, x.attn, x.status]));
+    if (bar.dataset.sig === sig) return true;
     bar.dataset.sig = sig;
-    bar.classList.toggle('four', items.length === 4);
-    bar.classList.toggle('three', items.length === 3);
     // Keep focus and scroll position while counts and connection status change.
     const existing = new Map(Array.from(bar.children, b => [b.dataset.machine, b]));
     items.forEach(({ id, name, detail, count, attn, status }, index) => {
@@ -3097,17 +3132,9 @@ const mobileTheme = (() => {
         b = document.createElement('button');
         b.type = 'button';
         b.dataset.machine = id;
-        b.innerHTML = '<span class="machine-name"><strong></strong><span class="machine-attn" hidden></span></span><span class="machine-info"><span class="host-dot" aria-hidden="true"></span><span></span><small></small></span>';
+        b.onclick = () => selectDrawerHost(id);
+        b.innerHTML = '<span class="machine-name"><strong></strong><span class="machine-attn" hidden></span></span><span class="machine-info"><span class="host-dot" aria-hidden="true"></span><span></span><small></small></span><span class="machine-next" aria-hidden="true">›</span>';
       }
-      b.onclick = () => {
-        machineFilter = id && id === machineFilter ? '' : id;
-        state.selectedFolder = '';
-        state.keepEmptyFolder = '';
-        state.drawerFolderOrder = null;
-        saveCurrentViewState();
-        $('sessList').scrollTop = 0;
-        renderSessions();
-      };
       existing.delete(id);
       const info = b.querySelector('.machine-info');
       info.className = 'machine-info ' + (status || '');
@@ -3120,13 +3147,38 @@ const mobileTheme = (() => {
         attnEl.hidden = !(attn > 0);
         attnEl.textContent = attn > 0 ? ('▲' + attn) : '';
       }
-      info.lastElementChild.textContent = count ?? '';
+      info.lastElementChild.textContent = count == null ? '' : count + (count === 1 ? ' session' : ' sessions');
       b.title = name + ' · ' + detail + (count != null ? ' · ' + count + (count === 1 ? ' session' : ' sessions') : '') + (attn > 0 ? ' · ' + attn + ' needs you' : '');
       b.setAttribute('aria-label', b.title);
-      b.setAttribute('aria-pressed', String(activeId === id));
       if (bar.children[index] !== b) bar.insertBefore(b, bar.children[index] || null);
     });
     for (const old of existing.values()) old.remove();
+    return true;
+  }
+
+  function browseDrawerHosts() {
+    listScrollRestore('save');
+    drawerHostLevel = true;
+    elDrawer.classList.remove('searching');
+    renderSessions();
+    const previous = Array.from($('machineFilters').children).find(b => b.dataset.machine === machineFilter);
+    previous?.focus();
+  }
+
+  function selectDrawerHost(id) {
+    if (id !== machineFilter) {
+      state.selectedFolder = '';
+      state.keepEmptyFolder = '';
+      state.drawerFolderOrder = null;
+      $('sessFilter').value = '';
+      catalogScroll = 0;
+    }
+    machineFilter = id;
+    drawerHostLevel = false;
+    saveCurrentViewState();
+    renderSessions();
+    listScrollRestore('restore');
+    $('btnBrowseCatalogHosts').focus();
   }
 
   function sessionCount(h) {
@@ -3140,7 +3192,7 @@ const mobileTheme = (() => {
     if (!h || getHostEffectiveStatus(h).status !== 'online') { showToast('This host is unavailable'); return; }
     if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
     const hasExplicitTarget = !!(target && (target.session || target.create));
-    switchConnection(id, h.secret, h.relay || '', { skipRestoreTask: hasExplicitTarget, keepCatalogFilters: !!target?.session });
+    switchConnection(id, h.secret, h.relay || '', { skipRestoreTask: hasExplicitTarget, keepCatalogFilters: hasExplicitTarget });
     if (hasExplicitTarget) workspaceTarget = { id, ...target };
     connectionNotice = 'Connecting to ' + machineName(h) + '…';
     showToast(connectionNotice);
@@ -5237,6 +5289,7 @@ const mobileTheme = (() => {
 
   function parseFileHref(rawHref) {
     let href = String(rawHref || '').trim();
+    if (href.startsWith('dxh-artifact://')) return { path: href, lineRef: '' };
     let isFile = false;
     if (/^file:\/\//i.test(href)) {
       isFile = true;
@@ -6869,7 +6922,7 @@ const mobileTheme = (() => {
     const project = el.querySelector('.project');
     const folder = hideFolder ? '' : (s.folder || s.cwd || '');
     source.textContent = [s.machineName, s.hostOffline ? 'Offline' : ''].filter(Boolean).join(' · ');
-    source.hidden = !s.machineName;
+    source.hidden = !s.machineName || (!!machineFilter && !s.hostOffline);
     project.textContent = folder;
     project.hidden = !folder;
     const snipEl = el.querySelector('.sess-snip');
@@ -7118,7 +7171,7 @@ const mobileTheme = (() => {
 
   function renderSessions() {
     // Always keep folder tabs & badges fresh first (and validate selectedFolder before filtering).
-    renderMachines();
+    if (renderMachines()) return;
     const sessions = workspaceSessions(machineFilter);
     renderFolderTabs(sessions);
     const rawQ = ($('sessFilter').value || '').trim();
@@ -7142,7 +7195,7 @@ const mobileTheme = (() => {
       state.pinnedFolders,
       rawQ,
       state.selectedTaskId,
-      machineFilter, directoryError, state.netOffline, getHostEffectiveStatus(availableHosts().find(h => h.tunnelId === machineFilter)).status, tunnelId, ordered.map(s => [s.machine, s.machineName, s.hostOffline, s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
+      machineFilter, directoryError, state.netOffline, getHostEffectiveStatus(availableHosts().find(h => h.tunnelId === machineFilter)).status, tunnelId, ordered.map(s => [s.machine, s.machineName, s.hostOffline, s.folder, s.cwd, s.project_root, s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
     ]);
     if (sessSig === state.renderedSessionsSig) {
       return;
@@ -7159,8 +7212,8 @@ const mobileTheme = (() => {
       let run = () => openNewSheet(selFolder);
       if (filtered && filteredStatus !== 'online') {
         label = machineName(filtered) + (filteredStatus === 'offline' ? ' is offline.' : ' status unavailable.');
-        action = 'Show all hosts';
-        run = () => { machineFilter = ''; state.selectedFolder = ''; state.keepEmptyFolder = ''; state.drawerFolderOrder = null; saveCurrentViewState(); renderSessions(); };
+        action = 'Choose a host';
+        run = availableHosts().length > 1 ? browseDrawerHosts : openConnectSheet;
       } else if (q) {
         label = 'No matching sessions';
         if (rawQ.includes('/')) {
@@ -7186,7 +7239,15 @@ const mobileTheme = (() => {
       return;
     }
 
-    const groups = [
+    const folders = new Map();
+    if (machineFilter) {
+      for (const session of ordered) {
+        const folder = sessionProjectRoot(session) || session.folder || '(no folder)';
+        if (!folders.has(folder)) folders.set(folder, []);
+        folders.get(folder).push(session);
+      }
+    }
+    const groups = machineFilter ? Array.from(folders, ([folder, rows]) => ['folder:' + folder, folder, rows]) : [
       ['waiting', 'Needs you', waiting],
       ['working', 'Running', working],
       ['recent', 'Recent', recent],
@@ -7195,22 +7256,25 @@ const mobileTheme = (() => {
       listEl.replaceChildren();
       state.renderedDrawerMode = 'groups';
     }
+    const sections = new Map(Array.from(listEl.children, el => [el.dataset.sec, el]));
     let position = 0;
     for (const [id, label, rows] of groups) {
-      let section = listEl.querySelector('[data-sec="' + id + '"]');
+      let section = sections.get(id);
+      sections.delete(id);
       if (!rows.length) { section?.remove(); continue; }
       if (!section) {
         section = document.createElement('section');
         section.dataset.sec = id;
         section.innerHTML = '<div class="sess-sec-head"></div><div class="sess-sec-body"></div>';
-        listEl.insertBefore(section, listEl.children[position] || null);
       }
+      if (listEl.children[position] !== section) listEl.insertBefore(section, listEl.children[position] || null);
       const heading = section.firstElementChild;
       heading.classList.toggle('attn', id === 'waiting');
       heading.textContent = label + ' · ' + rows.length;
-      patchSessionList(section.lastElementChild, rows, !!state.selectedFolder);
+      patchSessionList(section.lastElementChild, rows, !!machineFilter || !!state.selectedFolder);
       position++;
     }
+    for (const section of sections.values()) section.remove();
   }
 
   function populateFolderSelect() {
@@ -7909,6 +7973,7 @@ const mobileTheme = (() => {
 
   let catalogScroll = 0;
   function listScrollRestore(action) {
+    if (elDrawer.classList.contains('choosing-host')) return;
     const list = $('sessList');
     if (action === 'restore') list.scrollTop = catalogScroll;
     else if (elDrawer.classList.contains('open')) catalogScroll = list.scrollTop;
@@ -8359,6 +8424,21 @@ const mobileTheme = (() => {
       img.src = `data:${f.mime_type};base64,${f.image_data}`;
       img.alt = f.name || 'image';
       wrap.appendChild(img);
+      if ((f.path || '').startsWith('dxh-artifact://')) {
+        const zoom = document.createElement('button');
+        zoom.type = 'button';
+        zoom.textContent = 'Actual size';
+        zoom.onclick = () => {
+          const full = wrap.classList.toggle('actual-size');
+          zoom.textContent = full ? 'Fit image' : 'Actual size';
+        };
+        bodyEl.appendChild(zoom);
+        const save = document.createElement('a');
+        save.href = img.src;
+        save.download = f.name;
+        save.textContent = 'Save image';
+        bodyEl.appendChild(save);
+      }
       bodyEl.appendChild(wrap);
       return;
     }
@@ -10309,6 +10389,8 @@ const mobileTheme = (() => {
     }
     if (state.noteEditID) saveNoteText(input, 'update_note', text, state.noteEditID);
   };
+  $('btnBrowseCatalogHosts').onclick = browseDrawerHosts;
+  $('btnNewOnHost').onclick = () => openNewSheet(state.selectedFolder || '');
   $('btnNewDrawer').onclick = () => openNewSheet(state.selectedFolder || '');
   $('btnCancelNew').onclick = closeOverlays;
   $('btnSwitchHost').onclick = openConnectSheet;

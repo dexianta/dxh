@@ -2,7 +2,11 @@ package tui
 
 import (
 	"context"
+	"fmt"
+	"github.com/charmbracelet/lipgloss"
+	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -87,11 +91,27 @@ func (m *Model) refreshCatalogHosts(force bool) tea.Cmd {
 		next[key] = host
 		targets = append(targets, ref)
 	}
+	highlight := ""
+	if m.catalogHostPicker {
+		choices := m.catalogHostChoices()
+		highlight = choices[min(m.catalogHostCursor, len(choices)-1)]
+	}
 	m.catalogHosts = next
-	if m.catalogHostFilter != localCatalogHost {
+	if m.catalogHostFilter != "" && m.catalogHostFilter != localCatalogHost {
 		if _, ok := next[m.catalogHostFilter]; !ok {
 			m.catalogHostFilter = ""
+			m.catalogHostChosen = false
+			m.catalogFolder = ""
 		}
+	}
+	if len(next) == 0 {
+		m.catalogHostPicker = false
+		m.catalogHostChosen = false
+		m.catalogHostFilter = ""
+	} else if m.catalogHostPicker {
+		m.catalogHostCursor = max(0, slices.Index(m.catalogHostChoices(), highlight))
+	} else if !m.catalogHostChosen && m.mode == modeCatalog {
+		m.openCatalogHostPicker()
 	}
 	m.restoreCatalogKey(before)
 	m.catalogHostsChecked = time.Now()
@@ -155,7 +175,7 @@ func (m *Model) receiveCatalogHosts(msg catalogHostsLoadedMsg) {
 }
 
 func (m *Model) selectedCatalogKey() string {
-	if m.mode != modeCatalog || len(m.catalogHosts) == 0 {
+	if m.mode != modeCatalog || m.catalogHostPicker || len(m.catalogHosts) == 0 {
 		return ""
 	}
 	_, _, rows := m.buildCatalog()
@@ -209,8 +229,15 @@ func (m *Model) remoteCatalogEntries() []catalogEntry {
 	return rows
 }
 
+func (m *Model) browsingPeerHost() bool {
+	return m.catalogHostFilter != "" && m.catalogHostFilter != localCatalogHost
+}
+
 func (m *Model) catalogHostLabel() string {
 	if m.catalogHostFilter == localCatalogHost {
+		if m.catalogLocalName != "" {
+			return m.catalogLocalName
+		}
 		return "This host"
 	}
 	if h, ok := m.catalogHosts[m.catalogHostFilter]; ok {
@@ -231,7 +258,7 @@ func (m *Model) catalogHostChoices() []string {
 		}
 		return ids[i] < ids[j]
 	})
-	return append([]string{"", localCatalogHost}, ids...)
+	return append(append([]string{localCatalogHost}, ids...), "")
 }
 
 func (m *Model) openCatalogHostPicker() {
@@ -240,6 +267,17 @@ func (m *Model) openCatalogHostPicker() {
 	}
 	m.catalogHostPicker = true
 	m.catalogHostCursor = 0
+	m.catalogLocalSessions = 0
+	for _, e := range m.catalogEntries() {
+		if e.Parked == nil {
+			m.catalogLocalSessions++
+		}
+	}
+	name, _ := os.Hostname()
+	m.catalogLocalName = stripTerminalControl(name)
+	if !m.catalogHostChosen {
+		return
+	}
 	for i, id := range m.catalogHostChoices() {
 		if id == m.catalogHostFilter {
 			m.catalogHostCursor = i
@@ -254,13 +292,25 @@ func (m *Model) updateCatalogHostPicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
 		return m.requestQuit("Ctrl+C")
-	case "esc", "M":
-		m.catalogHostPicker = false
+	case "esc", "left":
+		if m.activeTaskID != "" {
+			if _, ok := m.mgr.Snapshot(m.activeTaskID); ok {
+				m.catalogHostPicker = false
+				m.mode = modeChat
+				m.scrollFromBottom = 0
+			}
+		}
+	case "M":
+		if m.catalogHostChosen {
+			m.catalogHostPicker = false
+		}
+	case "ctrl+r":
+		return m, m.refreshCatalogHosts(true)
 	case "up", "k":
 		m.catalogHostCursor = max(0, m.catalogHostCursor-1)
 	case "down", "j":
 		m.catalogHostCursor = min(len(choices)-1, m.catalogHostCursor+1)
-	case "enter":
+	case "enter", "right":
 		m.catalogHostPicker = false
 		return m, m.selectCatalogHost(choices[m.catalogHostCursor])
 	}
@@ -268,42 +318,99 @@ func (m *Model) updateCatalogHostPicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) selectCatalogHost(id string) tea.Cmd {
-	if id == m.catalogHostFilter {
+	if m.catalogHostChosen && id == m.catalogHostFilter {
 		return nil
 	}
+	m.catalogHostChosen = true
 	m.catalogHostFilter = id
+	mode := "folder"
+	if id == "" {
+		mode = "inbox"
+	}
+	m.catalogGroupIdx = slices.Index(catalogGroupOrder, mode)
+	m.catalogQuery = nil
+	m.catalogFilterH = ""
+	m.catalogSearchMode = false
 	m.catalogFolder, m.catalogCursor = "", 0
 	m.catalogFolderChosen = true
 	m.catalogFolderFocus = false
 	m.catalogFolderQuery = nil
-	return m.ensureSelectedPeekCmd()
+	return tea.Batch(m.exitCatalogSearch(), m.ensureSelectedPeekCmd())
+}
+
+func (m *Model) catalogHostStart(total int) int {
+	rows := max(1, m.height-4)
+	return max(0, min(m.catalogHostCursor-rows/2, total-rows))
+}
+
+func (m *Model) updateHostPickerMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	choices := m.catalogHostChoices()
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		m.catalogHostCursor = max(0, m.catalogHostCursor-1)
+	case tea.MouseButtonWheelDown:
+		m.catalogHostCursor = min(len(choices)-1, m.catalogHostCursor+1)
+	case tea.MouseButtonLeft:
+		idx := m.catalogHostStart(len(choices)) + msg.Y - 2
+		if msg.Action == tea.MouseActionPress && msg.Y >= 2 && msg.Y < 2+max(1, m.height-4) && idx < len(choices) {
+			m.catalogHostCursor = idx
+			m.catalogHostPicker = false
+			return m, m.selectCatalogHost(choices[idx])
+		}
+	}
+	return m, nil
 }
 
 func (m *Model) viewCatalogHostPicker() string {
 	choices := m.catalogHostChoices()
 	cursor := min(m.catalogHostCursor, len(choices)-1)
 	budget := max(1, m.height-4)
-	start := max(0, min(cursor-budget/2, len(choices)-budget))
+	start := m.catalogHostStart(len(choices))
 	var out []string
 	out = append(out, " "+styleBold.Render("Catalog · Hosts"), "")
 	for i := start; i < min(len(choices), start+budget); i++ {
 		id := choices[i]
 		label := "All hosts"
+		detail := ""
+		count := -1
 		if id == localCatalogHost {
 			label = "This host"
+			if m.catalogLocalName != "" {
+				label = m.catalogLocalName + " (this host)"
+			}
+			count = m.catalogLocalSessions
 		} else if host, ok := m.catalogHosts[id]; ok {
 			label = host.ref.Name
-			if !host.online || host.failed {
-				label += " · offline"
+			switch {
+			case !host.online || host.failed:
+				detail = "offline"
+			case host.tasks == nil && m.catalogHostsLoading:
+				detail = "checking…"
+			default:
+				count = len(host.tasks)
 			}
 		}
+		if count >= 0 {
+			detail = fmt.Sprintf("%d sessions", count)
+			if count == 1 {
+				detail = "1 session"
+			}
+		}
+		label = truncateDisplay(label, max(1, m.width-lipgloss.Width(detail)-6))
 		row := "   " + label
 		if i == cursor {
 			row = " › " + styleSelectName.Render(label)
 		}
+		if detail != "" {
+			row += strings.Repeat(" ", max(1, m.width-lipgloss.Width(row)-lipgloss.Width(detail)-2)) + styleMuted.Render(detail)
+		}
 		out = append(out, clipANSIWidth(row, m.width))
 	}
-	out = append(out, "", styleDim.Render(truncateDisplay(" ↑↓ Select · Enter Apply · Esc Back", max(1, m.width))))
+	keys := " ↑↓ Choose host · Enter Open"
+	if m.activeTaskID != "" {
+		keys += " · Esc Close"
+	}
+	out = append(out, "", styleDim.Render(truncateDisplay(keys, max(1, m.width))))
 	return strings.Join(out, "\n")
 }
 

@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -1281,6 +1282,29 @@ func openLinkTarget(rawURL string) (string, error) {
 	}
 	go func() { _ = cmd.Wait() }()
 	return label, nil
+}
+
+// openSavedImage opens a local viewer on the viewing device. In an SSH window,
+// stream the bytes to the user's terminal instead of launching a GUI on the host.
+func openSavedImage(filename string, done func(error) tea.Msg) tea.Cmd {
+	if os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" {
+		icat, err := exec.LookPath("kitten")
+		if err != nil {
+			os.Remove(filename)
+			return func() tea.Msg { return done(err) }
+		}
+		return tea.ExecProcess(exec.Command(icat, "icat", "--transfer-mode=stream", "--stdin=no", "--hold", filename), func(err error) tea.Msg {
+			os.Remove(filename)
+			return done(err)
+		})
+	}
+	return func() tea.Msg {
+		_, err := openLink(fileURIForAbsPath(filename))
+		if err != nil {
+			os.Remove(filename)
+		}
+		return done(err)
+	}
 }
 
 func plainMarkdownWidth(s string) int {

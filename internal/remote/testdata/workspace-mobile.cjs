@@ -5,6 +5,8 @@ const { createCipheriv, createHmac, randomBytes } = require('node:crypto');
 const path = require('node:path');
 const playwright = require('playwright');
 
+const artifact = 'dxh-artifact://' + 'a'.repeat(64) + '/phone.png';
+const artifactData = require('node:fs').readFileSync(path.join(__dirname, '../web/icons/icon-180.png')).toString('base64');
 const pages = process.argv.includes('--pages');
 const app = 'https://pages.test/dxh/';
 const pagesDir = path.resolve(__dirname, '../../../dist/pages');
@@ -134,15 +136,23 @@ async function check(browser) {
     if (host === hosts[0]) {
       updateSessions = sessions => ws.send(JSON.stringify({type: 'task_update', sessions}));
     }
+    const buildStateSync = task => ({
+      type: 'state_sync', sessions: host.sessions, default_task_id: task.id,
+      task: {...task, timeline: Array.from({length: 24}, (_, i) => ({
+        kind: i % 2 ? 'assistant' : 'user', text: i === 23 ? '[Phone mockup](' + artifact + ')' : 'Message ' + i,
+      }))},
+    });
     ws.onMessage(data => {
-      if (JSON.parse(data).type !== 'auth') return;
-      ws.send(JSON.stringify({type: 'auth_ok', online: true, host_name: host.name}));
-      ws.send(JSON.stringify({
-        type: 'state_sync', sessions: host.sessions, default_task_id: 'a',
-        task: {...host.sessions[0], timeline: Array.from({length: 24}, (_, i) => ({
-          kind: i % 2 ? 'assistant' : 'user', text: 'Message ' + i,
-        }))},
-      }));
+      const msg = JSON.parse(data);
+      if (msg.type === 'auth') {
+        ws.send(JSON.stringify({type: 'auth_ok', online: true, host_name: host.name}));
+        ws.send(JSON.stringify(buildStateSync(host.sessions[0])));
+      } else if (msg.type === 'read_file' && msg.path === artifact) {
+        assert.equal(msg.task_id, 'a');
+        ws.send(JSON.stringify({type: 'file_content', req_id: msg.req_id, ok: true, file: {
+          name: 'phone.png', path: artifact, image_data: artifactData, mime_type: 'image/png',
+        }}));
+      }
     });
   });
 
@@ -166,8 +176,15 @@ async function check(browser) {
   await el('#drawer.open').waitFor();
   await el('#sessTitle').getByText('Build app').waitFor();
   assert.equal(new URL(page.url()).hash, '');
-  assert.equal(await el('.sess-item').count(), 2);
+  assert.equal(await el('#sessList').isVisible(), false);
+  await tap('[data-machine=machine0]');
+  await el('#catalogScope').getByText('MacBook', {exact:true}).waitFor();
+  assert.equal(await el('#sessList .sess-item').count(), 1);
+  await tap('#btnBrowseCatalogHosts');
+  await el('[data-machine=""]').waitFor();
   assert.match(await el('#machineFilters').innerText(), /2\/3 online/);
+  await tap('[data-machine=""]');
+  assert.equal(await el('.sess-item').count(), 2);
   // Running stays alphabetical as output streams; Needs you and Recent sort newest first.
   const baseMs = Date.now();
   const rows = [
@@ -190,10 +207,22 @@ async function check(browser) {
   }
   updateSessions(hosts[0].sessions);
   await el('[data-sec="working"]').waitFor({state: 'detached'});
+  await tap('#btnBrowseCatalogHosts');
   await tap('[data-machine=machine2]');
   await page.getByText('Studio is offline.').waitFor();
   await tap('.drawer-empty button');
+  await tap('[data-machine=""]');
   await tap('#btnCloseDrawer');
+  await page.getByRole('button', {name: 'Phone mockup'}).tap();
+  await page.waitForFunction(() => document.querySelector('#fileViewerBody img')?.naturalWidth === 180);
+  await page.getByRole('button', {name: 'Actual size'}).tap();
+  assert.equal(await page.locator('#fileViewerBody .actual-size').count(), 1);
+  assert.equal(await page.getByRole('link', {name: 'Save image'}).getAttribute('download'), 'phone.png');
+  const [download] = await Promise.all([
+    page.waitForEvent('download'), page.getByRole('link', {name: 'Save image'}).tap(),
+  ]);
+  assert.equal(require('node:fs').readFileSync(await download.path()).toString('base64'), artifactData);
+  await tap('#btnCloseFile');
   await checkComposer(page);
   await draft.fill('MacBook draft');
   await el('#imgFileInput').setInputFiles(['icon-180.png', 'icon-192.png'].map(name =>
@@ -265,8 +294,9 @@ async function check(browser) {
   assert.equal(await draft.inputValue(), 'MacBook draft');
   await tap('#btnDrawer');
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await tap('#btnBrowseCatalogHosts');
   assert.match(await el('#machineFilters').innerText(), /Unknown/);
-  assert.equal(await el('.sess-item').count(), 0);
+  assert.equal(await el('#sessList').isVisible(), false);
   if (pages) {
     assert.equal(page.url(), app);
     await page.reload();

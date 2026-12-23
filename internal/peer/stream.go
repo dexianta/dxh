@@ -28,6 +28,8 @@ const (
 
 // StreamEnvelope is sent from the peer server to a viewing client over GET /api/peer/ws.
 type StreamEnvelope struct {
+	Artifact       *core.Artifact        `json:"artifact,omitempty"`
+	ArtifactRef    string                `json:"artifact_ref,omitempty"`
 	Type           string                `json:"type"` // "state" | "action_result" | "error"
 	PeerName       string                `json:"peer_name,omitempty"`
 	DXHVersion     string                `json:"dxh_version,omitempty"`
@@ -235,6 +237,22 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 			selMu.Unlock()
 		}
 		switch act.Type {
+		case "read_artifact":
+			sn, ok := s.mgr.SnapshotMeta(tid)
+			if !ok || sn.Task.Archived || !peerCanAccessTask(p, sn.Task) {
+				_ = writeFrame(StreamEnvelope{Type: "artifact", SelectedTaskID: tid, ArtifactRef: act.Text, Error: "Session attachment unavailable"})
+				continue
+			}
+			art, err := s.mgr.ReadArtifact(tid, act.Text)
+			frame := StreamEnvelope{Type: "artifact", SelectedTaskID: tid, ArtifactRef: act.Text}
+			if err != nil {
+				frame.Error = "Session attachment unavailable"
+			} else {
+				frame.Artifact = &art
+			}
+			if err := writeFrame(frame); err != nil {
+				return
+			}
 		case "select_task":
 			if tid != "" {
 				sn, ok := s.mgr.Snapshot(tid)

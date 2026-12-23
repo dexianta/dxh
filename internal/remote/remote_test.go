@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"image/png"
 	"io"
@@ -1153,6 +1154,20 @@ func TestRemoteReadFilePreview(t *testing.T) {
 	}
 	_ = waitForClientType(t, conn, "auth_ok", nil)
 	_ = waitForClientType(t, conn, "state_sync", nil)
+
+	id := strings.Repeat("a", 64)
+	art := core.Artifact{Name: "phone.png", MIME: "image/png", Data: []byte("retained image bytes")}
+	if err := st.SaveArtifact(task.ID, id, art); err != nil {
+		t.Fatal(err)
+	}
+	ref := core.ArtifactLink(id, art.Name)
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "read_file", ReqID: "artifact", TaskID: task.ID, Path: ref}); err != nil {
+		t.Fatal(err)
+	}
+	asset := waitForClientType(t, conn, "file_content", func(e ClientEnvelope) bool { return e.ReqID == "artifact" })
+	if !asset.OK || asset.File == nil || asset.File.Path != ref || asset.File.ImageData != base64.StdEncoding.EncodeToString(art.Data) {
+		t.Fatal("paired device did not receive attachment")
+	}
 
 	// 1. Relative path with line range.
 	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "read_file", ReqID: "f1", TaskID: task.ID, Path: "pkg/hello.go:3-5"}); err != nil {

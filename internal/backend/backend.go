@@ -27,6 +27,7 @@ type Backend interface {
 
 // Reads return current state. A remote window answers them from its mirror.
 type Reads interface {
+	ReadArtifact(taskID, ref string) (core.Artifact, error)
 	Snapshot(taskID string) (manager.TaskSnapshot, bool)
 	SnapshotMeta(taskID string) (manager.TaskSnapshot, bool)
 	SnapshotIfTimelineChanged(taskID string, knownTimelineRev uint64) (manager.TaskSnapshot, bool)

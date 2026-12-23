@@ -206,6 +206,7 @@ const (
 
 // Model is the root Bubble Tea model for dxh.
 type Model struct {
+	artifacts        *artifactPanel
 	catalogAssistant catalogAssistantState
 	catalogAsk       catalogAssistantState
 	catalogTopics    catalogAssistantState
@@ -365,6 +366,9 @@ type Model struct {
 	catalogHostsChecked    time.Time
 	catalogHostsCancel     context.CancelFunc
 	catalogHostPicker      bool
+	catalogHostChosen      bool
+	catalogLocalName       string
+	catalogLocalSessions   int
 	catalogHostCursor      int
 
 	catalogShowOlder         bool // false by default: hides idle sessions untouched for >3 days
@@ -911,6 +915,35 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.mouseMotionNoop = false
+	switch v := msg.(type) {
+	case artifactOpenDone:
+		if m.artifacts == v.panel && v.err != nil {
+			v.panel.status = "Terminal image display unavailable. Open the original in your paired PWA."
+		}
+		return m, nil
+	case artifactResult:
+		if m.artifacts == v.panel {
+			v.panel.load(v.art, v.err)
+		}
+		return m, nil
+	case tea.KeyMsg:
+		if m.artifacts != nil && v.String() != "ctrl+q" {
+			return m, m.artifactKey(v.String())
+		}
+		if (m.mode == modeChat || m.mode == modePeerView) && v.String() == "f6" {
+			m.listArtifacts()
+			return m, nil
+		}
+	case tea.MouseMsg:
+		if m.artifacts != nil {
+			return m, nil
+		}
+		if m.mode == modePeerView && v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft && v.Y >= 0 && v.Y < len(m.lastFrameLines) {
+			if ref, ok := extractOSC8LinkAt(m.lastFrameLines[v.Y], v.X); ok && strings.HasPrefix(ref, core.ArtifactPrefix) {
+				return m, m.openArtifact(m.peerViewTaskID, ref)
+			}
+		}
+	}
 	if m.reloading {
 		switch msg := msg.(type) {
 		case reloadCleanupDoneMsg:
@@ -1657,6 +1690,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.resumeAfterReloadCmd()
 
 	case tea.MouseMsg:
+		if m.mode == modeCatalog && m.catalogHostPicker {
+			return m.updateHostPickerMouse(msg)
+		}
 		if m.mode == modeCatalogAssistant {
 			if !(m.catalogAsking && msg.Y == 1 && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft) {
 				m.scrollCatalogAssistant(msg)
@@ -1717,6 +1753,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					cwd := m.activeTaskCwd()
 					if _, _, flat := m.buildCatalog(); m.catalogCursor >= 0 && m.catalogCursor < len(flat) && flat[m.catalogCursor].Cwd != "" {
 						cwd = flat[m.catalogCursor].Cwd
+						if strings.HasPrefix(linkURL, core.ArtifactPrefix) {
+							return m, m.openArtifact(flat[m.catalogCursor].TaskID, linkURL)
+						}
 					}
 					return m, m.openClickedLinkCmd(linkURL, cwd)
 				}
@@ -2405,7 +2444,12 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 		}
 	}
 
-	tabs := append(buildFolderTabs(tabSource, m.mgr.PinnedFolders(), archived), folderTab{Cwd: catalogTabTopics, Label: "Topics"})
+	var tabs []folderTab
+	if m.browsingPeerHost() {
+		tabs = buildFolderTabs(tabSource, nil, nil)
+	} else {
+		tabs = append(buildFolderTabs(tabSource, m.mgr.PinnedFolders(), archived), folderTab{Cwd: catalogTabTopics, Label: "Topics"})
+	}
 
 	// Apply active top-level project folder filter (preserved during / search so searching
 	// under one folder shows matches for just that folder; All searches across every folder).
@@ -2559,6 +2603,11 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 	})
 
 	var groups []catalogGroup
+	modeName := catalogGroupOrder[m.catalogGroupIdx%len(catalogGroupOrder)]
+	if modeName == "folder" && m.catalogHostFilter != "" {
+		rest = append(append(append(yourTurn, unread...), working...), rest...)
+		yourTurn, unread, working = nil, nil, nil
+	}
 	if len(yourTurn) > 0 {
 		groups = append(groups, catalogGroup{
 			Label:   "▲ NEEDS YOU",
@@ -2585,7 +2634,6 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 	}
 
 	// Group remaining idle sessions by inbox (flat recent), folder, or provider.
-	modeName := catalogGroupOrder[m.catalogGroupIdx%len(catalogGroupOrder)]
 	if activeFolder == catalogTabArchived && q == "" {
 		modeName = "folder" // Archived is browsed by folder.
 	}
@@ -2664,7 +2712,7 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 		})
 	}
 	if q == "" && !isVirtualFolderTab(activeFolder) {
-		if !m.catalogShowOlder && (hiddenOlderCount > 0 || (m.catalogUsedMaxAge && !m.catalogLoading)) {
+		if !m.catalogShowOlder && (hiddenOlderCount > 0 || (!m.browsingPeerHost() && m.catalogUsedMaxAge && !m.catalogLoading)) {
 			title := "Load older sessions (>3d)"
 			count := 1
 			if hiddenOlderCount > 0 {
@@ -2832,6 +2880,9 @@ func (m *Model) openCatalog() tea.Cmd {
 	var cmds []tea.Cmd
 	if cmd := m.refreshCatalogHosts(false); cmd != nil {
 		cmds = append(cmds, cmd)
+	}
+	if !m.catalogHostChosen && !m.catalogHostPicker {
+		m.openCatalogHostPicker()
 	}
 	if clearSearch != nil {
 		cmds = append(cmds, clearSearch)
@@ -3016,6 +3067,9 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m.selectCatalogFolder(visibleTabs[next].Cwd)
 			}
 			applyFolderQuery := func() tea.Cmd {
+				if m.browsingPeerHost() {
+					return m.selectFolderSearchMatch(false)
+				}
 				return tea.Batch(m.selectFolderSearchMatch(false), m.scanCatalogFolderHistory())
 			}
 
@@ -3038,6 +3092,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, m.ensureSelectedPeekCmd()
 			case "enter":
 				if len(m.catalogFolderQuery) > 0 && len(visibleTabs) == 0 {
+					if m.browsingPeerHost() {
+						m.setToast("No matching folder on this host")
+						return m, nil
+					}
 					if m.catalogFolderHistory.loading {
 						return m, nil
 					}
@@ -3048,6 +3106,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.catalogFolderQuery = nil
 				return m, m.ensureSelectedPeekCmd()
 			case "+", "ctrl+n":
+				if m.browsingPeerHost() {
+					m.setToast("Choose This host to start a local session")
+					return m, nil
+				}
 				m.openNewFolderSession(string(m.catalogFolderQuery))
 				return m, nil
 			case "esc":
@@ -3139,6 +3201,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.catalogCursor = 0
 			m.setToast("Showing every harness's sessions")
 			return m, m.ensureSelectedPeekCmd()
+		}
+		if len(m.catalogHosts) > 0 {
+			m.openCatalogHostPicker()
+			return m, nil
 		}
 		if m.activeTaskID != "" {
 			if _, ok := m.mgr.Snapshot(m.activeTaskID); ok {
@@ -3282,7 +3348,6 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "0":
 		m.catalogFilterH = ""
-		m.catalogHostFilter = ""
 		m.catalogFolder = ""
 		m.catalogFolderChosen = true
 		m.catalogCursor = 0
@@ -6324,6 +6389,9 @@ func (m *Model) View() string {
 	if m.width <= 0 || m.height <= 0 {
 		return ""
 	}
+	if m.artifacts != nil {
+		return m.artifacts.view(m.width, m.height)
+	}
 	if m.mouseMotionNoop && m.lastFrameRaw != "" {
 		m.mouseMotionNoop = false
 		return m.lastFrameRaw
@@ -6397,6 +6465,17 @@ func (m *Model) viewCatalog() string {
 			unreadCount = len(g.Entries)
 		case "working":
 			workingCount = len(g.Entries)
+		case "folder":
+			for _, e := range g.Entries {
+				switch {
+				case e.YourTurn:
+					yourTurnCount++
+				case e.Working:
+					workingCount++
+				case e.Unread:
+					unreadCount++
+				}
+			}
 		}
 	}
 
@@ -6434,7 +6513,7 @@ func (m *Model) viewCatalog() string {
 			keep:  true,
 		})
 	}
-	if m.catalogLoading {
+	if m.catalogLoading && !m.browsingPeerHost() {
 		rightParts = append(rightParts, headerPart{full: styleRunBadge.Render(spin + " scanning…"), short: styleRunBadge.Render(spin)})
 	} else {
 		meta := fmt.Sprintf("by:%s · %d", groupMode, len(flat))
@@ -6448,7 +6527,7 @@ func (m *Model) viewCatalog() string {
 		if m.catalogHostsLoading {
 			status = " " + spin
 		}
-		leftHead += " " + styleMuted.Render("[M "+m.catalogHostLabel()+"]"+status)
+		leftHead = " " + styleBold.Render("Catalog › "+m.catalogHostLabel()) + styleMuted.Render(status+"  Esc Hosts")
 	}
 	if lipgloss.Width(leftHead) > m.width-8 {
 		leftHead = clipANSIWidth(leftHead, max(1, m.width-8))
@@ -6542,7 +6621,7 @@ func (m *Model) viewCatalog() string {
 		listBudget = bodyBudget - paneH - 1
 	}
 	var leftBody []string
-	if m.catalogLoading {
+	if m.catalogLoading && !m.browsingPeerHost() {
 		leftBody = append(leftBody, m.renderScanBanner(spin, listW))
 	}
 	if m.catalogSearchMode || len(m.catalogQuery) > 0 {
@@ -6585,6 +6664,17 @@ func (m *Model) viewCatalog() string {
 	switch {
 	case m.catalogImporting:
 		leftBody = append(leftBody, "", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Attaching session & loading recent history…")))
+	case len(flat) == 0 && m.browsingPeerHost() && len(m.catalogQuery) == 0:
+		label := "No sessions on " + m.catalogHostLabel()
+		h := m.catalogHosts[m.catalogHostFilter]
+		if !h.online || h.failed {
+			label = m.catalogHostLabel() + " is offline"
+		} else if m.catalogHostsLoading {
+			label = "Loading sessions…"
+		} else if m.catalogFilterH != "" || m.catalogFolder != "" {
+			label = "No matching sessions"
+		}
+		leftBody = append(leftBody, "", "  "+styleMuted.Render(label))
 	case len(flat) == 0 && m.catalogLoading:
 		leftBody = append(leftBody, "", "  "+styleDim.Render("Waiting for first provider to respond…"))
 	case len(tabs) == 1 && len(m.catalogQuery) == 0 && m.catalogFilterH == "" && onlyGenericLoadOlderRow(flat):
@@ -6904,7 +6994,7 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		}
 	}
 	right := tag + age + sp(1)
-	if len(m.catalogHosts) != 0 && e.Parked == nil {
+	if len(m.catalogHosts) != 0 && e.Parked == nil && (m.catalogHostFilter == "" || e.HostOffline) {
 		hostLabel := "This host"
 		if e.RemoteTaskID != "" {
 			hostLabel = e.Host.Name
@@ -8079,6 +8169,9 @@ type linkOpenedMsg struct {
 // openClickedLinkCmd opens web URLs and direct stat hits synchronously (zero lag) and
 // runs slow repo WalkDir fallback asynchronously so Bubble Tea's UI loop never freezes.
 func (m *Model) openClickedLinkCmd(linkURL, cwd string) tea.Cmd {
+	if strings.HasPrefix(linkURL, core.ArtifactPrefix) {
+		return m.openArtifact(m.activeTaskID, linkURL)
+	}
 	resolved, needsWalk := resolveClickedLinkFast(linkURL, cwd)
 	if !needsWalk {
 		if lbl, err := openLink(resolved); err != nil {
