@@ -89,7 +89,7 @@ func writeDoctorCheck(out io.Writer, c discover.HarnessCheck) {
 		}
 		fmt.Fprintf(out, "%s ✓ models from %s: %s%s\n", pad, c.Harness, strings.Join(shown, ", "), more)
 	case c.Harness == core.HarnessClaude:
-		fmt.Fprintf(out, "%s · models: Claude's aliases (claude doesn't list its own)\n", pad)
+		fmt.Fprintf(out, "%s ✗ claude didn't report its models; dxh falls back to its aliases (opus, fable, sonnet, haiku)\n", pad)
 	default:
 		fmt.Fprintf(out, "%s ✗ %s didn't report its models; dxh falls back to a built-in list\n", pad, c.Harness)
 	}

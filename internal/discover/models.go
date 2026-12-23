@@ -79,7 +79,13 @@ func FetchModels(ctx context.Context, h core.Harness) ProviderModels {
 			return pm
 		}
 	case core.HarnessClaude:
-		return claudeModelsPreferring(DefaultProviderModels(h), claudeConfiguredModel())
+		pm, ok := fetchClaudeModels(mCtx)
+		if ok {
+			pm.Live = true
+		} else {
+			pm = DefaultProviderModels(h)
+		}
+		return claudeModelsPreferring(pm, claudeConfiguredModel())
 	}
 	return DefaultProviderModels(h)
 }

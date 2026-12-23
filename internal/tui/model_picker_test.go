@@ -65,7 +65,7 @@ func TestModelPickersAreExplicit(t *testing.T) {
 	snap, _ := mgr.Snapshot(task.ID)
 	m.openModelModal(snap.Task)
 	plain := stripANSI(strings.Join(m.renderInlineModelPanel(100), "\n"))
-	if strings.Contains(strings.ToLower(plain), "default") || !strings.Contains(plain, "xhigh") || !strings.Contains(plain, "Claude") {
+	if strings.Contains(strings.ToLower(plain), "default") || !strings.Contains(plain, "xhigh") || !strings.Contains(plain, "Opus") {
 		t.Fatalf("expected explicit Claude model panel with xhigh:\n%s", plain)
 	}
 	m.mode = modeChat

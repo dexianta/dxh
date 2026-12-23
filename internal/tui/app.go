@@ -9179,7 +9179,8 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 					opt := opts[mIdx]
 					lowBase := strings.ToLower(baseModel)
 					lowID := strings.ToLower(opt.ID)
-					matched := lowID == lowBase || strings.EqualFold(opt.ID, snap.Task.Model) || strings.HasPrefix(lowID, "claude-"+lowBase+"-")
+					matched := lowID == lowBase || strings.EqualFold(opt.ID, snap.Task.Model) || strings.HasPrefix(lowID, "claude-"+lowBase+"-") ||
+						strings.HasPrefix(lowBase, "claude-"+lowID+"-") // an alias option ("opus") of the session's model's family
 					if matched && eIdx >= 0 && eIdx < len(opt.Efforts) {
 						effortLabel = opt.Efforts[eIdx]
 					}

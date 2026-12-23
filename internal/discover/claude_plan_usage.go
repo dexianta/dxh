@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -70,6 +69,17 @@ func maybeProbeClaudePlanUsage(ctx context.Context, now time.Time) (claudePlanUs
 }
 
 func runClaudePlanUsageProbe(ctx context.Context) (claudePlanUsage, error) {
+	raw, err := runClaudeControlProbe(ctx, "get_usage")
+	if err != nil {
+		return claudePlanUsage{}, err
+	}
+	return parseClaudePlanUsage(raw)
+}
+
+// runClaudeControlProbe starts the probe claude (see above), sends one control request of
+// the given subtype and returns the response body. Claude Code answers get_usage and
+// initialize without a model call.
+func runClaudeControlProbe(ctx context.Context, subtype string) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	cmd := harnessCmd(ctx, resolveBin("claude"), "-p",
@@ -79,23 +89,24 @@ func runClaudePlanUsageProbe(ctx context.Context) (claudePlanUsage, error) {
 	cmd.Cancel = func() error { return signalProcessGroup(cmd, syscall.SIGTERM) }
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return claudePlanUsage{}, err
+		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return claudePlanUsage{}, err
+		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return claudePlanUsage{}, err
+		return nil, err
 	}
 	defer func() {
 		_ = stdin.Close()
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		_ = cmd.Wait()
 	}()
-	req := `{"type":"control_request","request_id":"dxh-usage","request":{"subtype":"get_usage"}}` + "\n"
-	if _, err := stdin.Write([]byte(req)); err != nil {
-		return claudePlanUsage{}, err
+	reqID := "dxh-" + subtype
+	req, _ := json.Marshal(map[string]any{"type": "control_request", "request_id": reqID, "request": map[string]any{"subtype": subtype}})
+	if _, err := stdin.Write(append(req, '\n')); err != nil {
+		return nil, err
 	}
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -113,18 +124,18 @@ func runClaudePlanUsageProbe(ctx context.Context) (claudePlanUsage, error) {
 				Response  json.RawMessage `json:"response"`
 			} `json:"response"`
 		}
-		if json.Unmarshal(line, &env) != nil || env.Type != "control_response" || env.Response.RequestID != "dxh-usage" {
+		if json.Unmarshal(line, &env) != nil || env.Type != "control_response" || env.Response.RequestID != reqID {
 			continue
 		}
 		if env.Response.Subtype != "success" {
-			return claudePlanUsage{}, fmt.Errorf("claude get_usage: %s", env.Response.Error)
+			return nil, fmt.Errorf("claude %s: %s", subtype, env.Response.Error)
 		}
-		return parseClaudePlanUsage(env.Response.Response)
+		return env.Response.Response, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return claudePlanUsage{}, err
+		return nil, err
 	}
-	return claudePlanUsage{}, errors.New("claude get_usage: no response")
+	return nil, fmt.Errorf("claude %s: no response", subtype)
 }
 
 // parseClaudePlanUsage turns a get_usage response into windows: 5h, Weekly, Weekly Opus /

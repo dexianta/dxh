@@ -62,14 +62,15 @@ func TestHarnessProfiles(t *testing.T) {
 	if got := strings.Join(cldModels[0].Efforts, ","); got != "low,medium,high,xhigh,max" {
 		t.Fatalf("expected claude efforts low..max including xhigh, got %q", got)
 	}
-	// Legacy alias "opus" (and probed full IDs) match the explicit option; empty effort preselects its default.
+	// Until Claude Code answers, the list is its aliases: an alias matches itself, and a
+	// session's explicit model ID matches its family's alias; empty effort preselects its default.
 	mi, ei = cld.MatchOption(cldModels, "opus", "")
-	if cldModels[mi].ID != "claude-opus-5-5" || cldModels[mi].Efforts[ei] != "high" {
-		t.Fatalf("expected opus alias -> claude-opus-5-5 · high, got (%q, %q)", cldModels[mi].ID, cldModels[mi].Efforts[ei])
+	if cldModels[mi].ID != "opus" || cldModels[mi].Efforts[ei] != "high" {
+		t.Fatalf("expected opus -> opus · high, got (%q, %q)", cldModels[mi].ID, cldModels[mi].Efforts[ei])
 	}
 	mi, ei = cld.MatchOption(cldModels, "claude-sonnet-5-5", "xhigh")
-	if cldModels[mi].ID != "claude-sonnet-5-5" || cldModels[mi].Efforts[ei] != "xhigh" {
-		t.Fatalf("expected claude-sonnet-5-5 · xhigh, got (%q, %q)", cldModels[mi].ID, cldModels[mi].Efforts[ei])
+	if cldModels[mi].ID != "sonnet" || cldModels[mi].Efforts[ei] != "xhigh" {
+		t.Fatalf("expected claude-sonnet-5-5 -> sonnet · xhigh, got (%q, %q)", cldModels[mi].ID, cldModels[mi].Efforts[ei])
 	}
 }
 
@@ -93,19 +94,34 @@ func TestDefaultModelsAreExplicit(t *testing.T) {
 }
 
 func TestClaudeModelsPreferringConfiguredModel(t *testing.T) {
-	pm := claudeModelsPreferring(DefaultProviderModels(core.HarnessClaude), "sonnet")
-	if pm.Models[0].ID != "claude-sonnet-5-5" || !pm.Models[0].IsDefault {
-		t.Fatalf("expected configured sonnet first and default, got %+v", pm.Models[0])
+	live, ok := parseClaudeModels([]byte(claudeInitializeFixture))
+	if !ok {
+		t.Fatal("fixture didn't parse")
 	}
-	for _, opt := range pm.Models[1:] {
-		if opt.IsDefault {
-			t.Fatalf("expected only one default option, got %+v", pm.Models)
+	for _, tc := range []struct {
+		name       string
+		pm         ProviderModels
+		configured string
+		want       string
+	}{
+		{"live alias", ProviderModels{Models: live}, "sonnet", "claude-sonnet-5-6"},
+		{"live ID", ProviderModels{Models: live}, "claude-fable-5-2", "claude-fable-5-2"},
+		{"fallback alias", DefaultProviderModels(core.HarnessClaude), "sonnet", "sonnet"},
+	} {
+		pm := claudeModelsPreferring(tc.pm, tc.configured)
+		if pm.Models[0].ID != tc.want || !pm.Models[0].IsDefault {
+			t.Fatalf("%s: expected configured %s first and default, got %+v", tc.name, tc.want, pm.Models[0])
+		}
+		for _, opt := range pm.Models[1:] {
+			if opt.IsDefault {
+				t.Fatalf("%s: expected only one default option, got %+v", tc.name, pm.Models)
+			}
+		}
+		if len(pm.Models) != len(tc.pm.Models) {
+			t.Fatalf("%s: expected no models dropped, got %d", tc.name, len(pm.Models))
 		}
 	}
-	if len(pm.Models) != len(DefaultProviderModels(core.HarnessClaude).Models) {
-		t.Fatalf("expected no models dropped, got %d", len(pm.Models))
-	}
-	if got := claudeModelsPreferring(DefaultProviderModels(core.HarnessClaude), "unknown-model").Models[0].ID; got != "claude-opus-5-5" {
+	if got := claudeModelsPreferring(DefaultProviderModels(core.HarnessClaude), "unknown-model").Models[0].ID; got != "opus" {
 		t.Fatalf("expected unknown configured model to leave order unchanged, got %q", got)
 	}
 }

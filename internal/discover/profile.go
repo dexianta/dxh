@@ -378,22 +378,38 @@ func (claudeProfile) MatchOption(models []ModelOption, model, effort string) (in
 	base, eff := SplitModelEffort(model, effort)
 	if id := claudeAliasID(models, base); id != "" {
 		base = id
+	} else if id := claudeFamilyOption(models, base); id != "" {
+		base = id
 	}
 	return matchSeparateOption(models, base, eff)
 }
 
-// claudeAliasID maps a Claude Code model alias ("opus", "sonnet", "haiku", "fable")
-// to the explicit model ID in models that it resolves to (e.g. "claude-opus-5-5").
-// Returns "" when model is not a known alias or no option matches.
+// claudeAliasID maps a Claude Code model alias ("opus", "sonnet", …) to the model ID in
+// models of that family (e.g. "claude-opus-5-6"). Returns "" when model isn't a bare
+// alias or no option matches.
 func claudeAliasID(models []ModelOption, model string) string {
 	alias := strings.ToLower(strings.TrimSpace(model))
-	switch alias {
-	case "opus", "sonnet", "haiku", "fable":
-	default:
+	if alias == "" || strings.ContainsAny(alias, "-[]") {
 		return ""
 	}
 	for _, opt := range models {
 		if strings.HasPrefix(strings.ToLower(opt.ID), "claude-"+alias+"-") {
+			return opt.ID
+		}
+	}
+	return ""
+}
+
+// claudeFamilyOption is the reverse of claudeAliasID, for the alias list Claude's picker
+// shows until Claude Code answers: "claude-opus-5-6" matches the "opus" option.
+func claudeFamilyOption(models []ModelOption, model string) string {
+	rest, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(model)), "claude-")
+	if !ok {
+		return ""
+	}
+	family, _, _ := strings.Cut(rest, "-")
+	for _, opt := range models {
+		if family != "" && strings.EqualFold(opt.ID, family) {
 			return opt.ID
 		}
 	}
@@ -412,15 +428,18 @@ func (p claudeProfile) BtwModelArgs(model string) []string {
 	return args
 }
 
+// DefaultModels is Claude's list until Claude Code reports its own (fetchClaudeModels), or
+// when it can't: Claude Code's aliases, which it resolves to the newest model of each
+// family, so this list never names a version that goes stale.
 func (claudeProfile) DefaultModels() ProviderModels {
 	effs := []string{"low", "medium", "high", "xhigh", "max"}
 	return ProviderModels{
 		Harness: core.HarnessClaude,
 		Models: []ModelOption{
-			{ID: "claude-opus-5-5", Label: "Claude Opus 5.5", DefaultEffort: "high", Efforts: effs, IsDefault: true},
-			{ID: "claude-fable-5-2", Label: "Claude Fable 5.2", DefaultEffort: "high", Efforts: effs},
-			{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5", DefaultEffort: "medium", Efforts: effs},
-			{ID: "claude-haiku-5-5", Label: "Claude Haiku 5.5", DefaultEffort: "low", Efforts: nil},
+			{ID: "opus", Label: "Opus (latest)", DefaultEffort: "high", Efforts: effs, IsDefault: true},
+			{ID: "fable", Label: "Fable (latest)", DefaultEffort: "high", Efforts: effs},
+			{ID: "sonnet", Label: "Sonnet (latest)", DefaultEffort: "medium", Efforts: effs},
+			{ID: "haiku", Label: "Haiku (latest)"},
 		},
 	}
 }
