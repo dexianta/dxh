@@ -376,7 +376,7 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 		t.Fatal("expected catalog to load the paired host")
 	}
 	m.Update(loadHosts())
-	if view := stripANSI(m.View()); !m.catalogHostPicker || !strings.Contains(view, "(this host)") || !strings.Contains(view, "mini") || strings.Contains(view, "mini-work") {
+	if view := stripANSI(m.View()); !m.catalogHostPicker || !strings.Contains(view, "this host") || !strings.Contains(view, "mini") || strings.Contains(view, "mini-work") {
 		t.Fatalf("expected host picker before sessions:\n%s", view)
 	}
 	m.updateCatalog(tea.KeyMsg{Type: tea.KeyDown})

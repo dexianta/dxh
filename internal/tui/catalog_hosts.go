@@ -8,6 +8,7 @@ import (
 	"path"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -361,56 +362,185 @@ func (m *Model) updateHostPickerMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// hostRowKind is what a row of the hosts picker stands for, which picks its mark and colours.
+type hostRowKind int
+
+const (
+	hostRowLocal hostRowKind = iota
+	hostRowOnline
+	hostRowChecking
+	hostRowOffline
+	hostRowAll
+)
+
+type hostRow struct {
+	kind  hostRowKind
+	name  string
+	count int // -1 when the row shows no count
+}
+
+// viewCatalogHostPicker draws Catalog · Hosts: this computer in green, other computers with
+// whether they're reachable, then All hosts, each with its sessions in a column beside it. The
+// title is on line 0, a rule on line 1 and the hosts from line 2 (updateHostPickerMouse).
 func (m *Model) viewCatalogHostPicker() string {
 	choices := m.catalogHostChoices()
 	cursor := min(m.catalogHostCursor, len(choices)-1)
 	budget := max(1, m.height-4)
 	start := m.catalogHostStart(len(choices))
-	var out []string
-	out = append(out, " "+styleBold.Render("Catalog · Hosts"), "")
-	for i := start; i < min(len(choices), start+budget); i++ {
-		id := choices[i]
-		label := "All hosts"
-		detail := ""
-		count := -1
+
+	rowFor := func(id string) hostRow {
 		if id == localCatalogHost {
-			label = "This host"
-			if m.catalogLocalName != "" {
-				label = m.catalogLocalName + " (this host)"
+			name := m.catalogLocalName
+			if name == "" {
+				name = "This host"
 			}
-			count = m.catalogLocalSessions
-		} else if host, ok := m.catalogHosts[id]; ok {
-			label = host.ref.Name
-			switch {
-			case !host.online || host.failed:
-				detail = "offline"
-			case host.tasks == nil && m.catalogHostsLoading:
-				detail = "checking…"
-			default:
-				count = len(host.tasks)
+			return hostRow{hostRowLocal, name, m.catalogLocalSessions}
+		}
+		host, ok := m.catalogHosts[id]
+		if !ok {
+			return hostRow{hostRowAll, "All hosts", -1}
+		}
+		switch {
+		case !host.online || host.failed:
+			return hostRow{hostRowOffline, host.ref.Name, -1}
+		case host.tasks == nil && m.catalogHostsLoading:
+			return hostRow{hostRowChecking, host.ref.Name, -1}
+		}
+		return hostRow{hostRowOnline, host.ref.Name, len(host.tasks)}
+	}
+	// All hosts counts every session it will list, once no computer is still being checked.
+	computers, total, settled := 0, 0, true
+	for _, id := range choices {
+		r := rowFor(id)
+		switch r.kind {
+		case hostRowAll:
+			continue
+		case hostRowChecking:
+			settled = false
+		}
+		computers++
+		total += max(r.count, 0)
+	}
+	var rows []hostRow
+	for i := start; i < min(len(choices), start+budget); i++ {
+		r := rowFor(choices[i])
+		if r.kind == hostRowAll && settled {
+			r.count = total
+		}
+		rows = append(rows, r)
+	}
+
+	// Counts sit in a column just past the longest name, digits lined up, not out at the
+	// window's edge where the eye has to travel to pair them with their host.
+	const tag, gap = "this host", 4
+	labelW, digits := 0, 1
+	for _, r := range rows {
+		w := lipgloss.Width(r.name)
+		if r.kind == hostRowLocal {
+			w += 2 + len(tag)
+		}
+		labelW = max(labelW, w)
+		if r.count >= 0 {
+			digits = max(digits, len(strconv.Itoa(r.count)))
+		}
+	}
+	detailW := max(digits+len(" sessions"), len("checking…"))
+	col := min(labelW, max(1, m.width-5-gap-detailW-1))
+	rowW := 5 + col + gap + detailW + 1
+
+	title := " " + styleMuted.Render("Catalog") + styleDim.Render(" · ") + styleHeading.Render("Hosts")
+	if computers > 1 {
+		// The summary loses its sessions, then itself, rather than being cut mid-word.
+		summaries := []string{fmt.Sprintf("%d computers", computers)}
+		if settled {
+			summaries = append([]string{summaries[0] + fmt.Sprintf(" · %d sessions", total)}, summaries...)
+		}
+		for _, summary := range summaries {
+			if lipgloss.Width(title)+3+lipgloss.Width(summary) <= m.width {
+				title += styleDim.Render("   " + summary)
+				break
 			}
 		}
-		if count >= 0 {
-			detail = fmt.Sprintf("%d sessions", count)
-			if count == 1 {
-				detail = "1 session"
+	}
+	out := []string{
+		clipANSIWidth(title, m.width),
+		styleDivider.Render(" " + strings.Repeat("─", max(1, min(rowW, m.width)-1))),
+	}
+	for i, r := range rows {
+		selected := start+i == cursor
+		on := func(st lipgloss.Style) lipgloss.Style {
+			if selected {
+				return st.Background(colorSelectBg)
+			}
+			return st
+		}
+		pad := func(n int) string { return on(lipgloss.NewStyle()).Render(strings.Repeat(" ", max(0, n))) }
+
+		var mark string
+		nameSt := styleText
+		switch r.kind {
+		case hostRowLocal:
+			mark, nameSt = on(styleToolOK).Render("●"), lipgloss.NewStyle().Foreground(colorGreen)
+		case hostRowOnline:
+			mark = on(styleToolRun).Render("●")
+		case hostRowChecking:
+			mark = on(styleDim).Render("◌")
+		case hostRowOffline:
+			mark, nameSt = on(styleDim).Render("○"), styleDim
+		case hostRowAll:
+			mark = on(styleMuted).Render("◇")
+		}
+		if selected {
+			nameSt = nameSt.Bold(true)
+		}
+		name, tagText := r.name, ""
+		if r.kind == hostRowLocal {
+			tagText = "  " + tag
+			if lipgloss.Width(name)+len(tagText) > col {
+				tagText = "" // a narrow window keeps the name and loses the tag
 			}
 		}
-		label = truncateDisplay(label, max(1, m.width-lipgloss.Width(detail)-6))
-		row := "   " + label
-		if i == cursor {
-			row = " › " + styleSelectName.Render(label)
+		name = truncateDisplay(name, max(1, col-len(tagText)))
+		label := on(nameSt).Render(name)
+		if tagText != "" {
+			label += on(styleDim).Render(tagText)
 		}
-		if detail != "" {
-			row += strings.Repeat(" ", max(1, m.width-lipgloss.Width(row)-lipgloss.Width(detail)-2)) + styleMuted.Render(detail)
+		used := lipgloss.Width(name) + len(tagText)
+
+		var detail string
+		detailUsed := 0
+		switch {
+		case r.count >= 0:
+			unit := " sessions"
+			if r.count == 1 {
+				unit = " session"
+			}
+			num := fmt.Sprintf("%*d", digits, r.count)
+			detail = on(styleText).Render(num) + on(styleMuted).Render(unit)
+			detailUsed = len(num) + len(unit)
+		case r.kind == hostRowOffline:
+			detail, detailUsed = on(styleDim).Render("offline"), len("offline")
+		case r.kind == hostRowChecking:
+			detail, detailUsed = on(styleMuted).Render("checking…"), lipgloss.Width("checking…")
 		}
+
+		bar := " "
+		if selected {
+			bar = on(styleSelectBar).Render("▌")
+		}
+		lead := 0 // counts line up by their digits; a word like offline ends where they end
+		if r.count < 0 {
+			lead = detailW - detailUsed
+		}
+		row := " " + bar + pad(1) + mark + pad(1) + label + pad(col-used+gap+lead) + detail + pad(detailW-detailUsed-lead+1)
 		out = append(out, clipANSIWidth(row, m.width))
 	}
-	keys := " ↑↓ Choose host · Enter Open"
+	hint := func(key, desc string) string { return styleKeyHint.Render(key) + styleMuted.Render(" "+desc) }
+	keys := " " + hint("↑↓", "Choose host") + "  " + hint("Enter", "Open")
 	if m.activeTaskID != "" {
-		keys += " · Esc Close"
+		keys += "  " + hint("Esc", "Close")
 	}
-	out = append(out, "", styleDim.Render(truncateDisplay(keys, max(1, m.width))))
+	out = append(out, "", clipANSIWidth(keys, m.width))
 	return strings.Join(out, "\n")
 }
 
