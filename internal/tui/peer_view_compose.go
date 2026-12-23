@@ -56,6 +56,11 @@ func (m *Model) sendPeerNoteCmd(id, text string) tea.Cmd {
 	return m.sendPeerActionCmd(peer.StreamAction{Type: "save_note", TaskID: m.peerViewTaskID, ID: id, Text: text})
 }
 
+// sendPeerNoteEditCmd sends update_note (text set) or delete_parked for noteID.
+func (m *Model) sendPeerNoteEditCmd(id, typ, noteID, text string) tea.Cmd {
+	return m.sendPeerActionCmd(peer.StreamAction{Type: typ, TaskID: m.peerViewTaskID, ID: id, NoteID: noteID, Text: text})
+}
+
 // peerViewSlashMenu is the remote view's slash menu: its commands run through handlePeerViewSubmit.
 func (m *Model) peerViewSlashMenu() slashMenu {
 	return slashMenu{
@@ -342,8 +347,11 @@ func (m *Model) resetPeerComposerState() {
 	m.peerHasImages = false
 	m.peerPendingImages = nil
 	m.peerHasNotes = false
+	m.peerHasNoteEdit = false
 	m.peerParked = nil
 	m.peerNoteSave = nil
+	m.peerNoteEdit = ""
+	m.cancelNoteFloatDelete()
 	m.sidebarFocused = false
 	m.notesFloatCursor = 0
 	m.peerViewVersion = ""

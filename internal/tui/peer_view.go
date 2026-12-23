@@ -228,9 +228,12 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 		m.peerHasFiles = slices.Contains(msg.frame.Features, peer.PeerFeatureFiles)
 		m.peerHasImages = slices.Contains(msg.frame.Features, peer.PeerFeatureImages)
 		m.peerHasNotes = slices.Contains(msg.frame.Features, peer.PeerFeatureNotes)
+		m.peerHasNoteEdit = m.peerHasNotes && slices.Contains(msg.frame.Features, peer.PeerFeatureNoteEdit)
 		if m.peerViewTaskID != msg.frame.SelectedTaskID {
 			m.notesFloatCursor = 0
 			m.peerNoteSave = nil
+			m.peerNoteEdit = ""
+			m.cancelNoteFloatDelete()
 			m.peerParked = nil
 			m.clearChatSelection()
 		}
@@ -616,6 +619,7 @@ func (m *Model) handlePeerViewSubmit(txt string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.triggerPixelSendEvent()
+	m.peerNoteEdit = "" // the composer's text went out as a prompt, not back into the note
 	return m, m.sendPeerActionCmd(peer.StreamAction{
 		Type:   "send_prompt",
 		TaskID: m.peerViewTaskID,

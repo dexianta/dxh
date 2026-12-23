@@ -86,6 +86,9 @@ type StreamAction struct {
 	Images []StreamImage `json:"images,omitempty"`
 	// ID, if set, comes back as ReplyTo on the action's result (send_prompt_images).
 	ID string `json:"id,omitempty"`
+	// NoteID (PeerFeatureNoteEdit): the note update_note rewrites with Text, or the note or
+	// parked discussion delete_parked removes. Only items the peer is shown can be named.
+	NoteID string `json:"note_id,omitempty"`
 }
 
 // StreamImage is one image sent with a prompt: the sender's name for it and its bytes.
@@ -104,6 +107,9 @@ const (
 	PeerFeatureImages = "images"
 	// PeerFeatureNotes: the host shares the selected folder's notes and accepts save_note.
 	PeerFeatureNotes = "notes"
+	// PeerFeatureNoteEdit: the host also accepts update_note and delete_parked for the notes
+	// and parked discussions it shares.
+	PeerFeatureNoteEdit = "note_edit"
 )
 
 // TrimmedForWire reports whether text is a timeline item the host cut short for the stream
@@ -246,7 +252,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 			Type:           "state",
 			PeerName:       s.peerName,
 			DXHVersion:     core.Version,
-			Features:       []string{PeerFeatureModels, PeerFeatureFiles, PeerFeatureImages, PeerFeatureNotes},
+			Features:       []string{PeerFeatureModels, PeerFeatureFiles, PeerFeatureImages, PeerFeatureNotes, PeerFeatureNoteEdit},
 			SelectedTaskID: curSel,
 			Sessions:       summaries,
 			Task:           taskSnap,
@@ -345,6 +351,12 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 					frame.Message = "✎ Saved note: " + note.Title
 				}
 			}
+			_ = writeFrame(frame)
+			if frame.OK {
+				triggerPush()
+			}
+		case "update_note", "delete_parked":
+			frame := s.editParkedForPeer(p, tid, act)
 			_ = writeFrame(frame)
 			if frame.OK {
 				triggerPush()

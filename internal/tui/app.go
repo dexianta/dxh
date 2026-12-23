@@ -495,6 +495,10 @@ type Model struct {
 	peerHasNotes  bool
 	peerParked    []core.ParkedItem
 	peerNoteSave  *peerNoteSave
+	// The host also takes edits and deletes (peer.PeerFeatureNoteEdit); peerNoteEdit is the
+	// note the composer is editing ("" while it holds a new note or a prompt).
+	peerHasNoteEdit bool
+	peerNoteEdit    string
 	// The prompt with images last sent, kept until the host answers it, to put back if refused.
 	peerPendingImages *peerImageSendFailedMsg
 	// /model on a session on another host: that host's dxh version, whether its stream
@@ -1713,6 +1717,17 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateHostPickerMouse(msg)
 		}
 		if m.mode == modePeerView && m.peerHasNotes && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+			if m.noteDelConfirmID != "" {
+				switch {
+				case m.noteDelYesY >= 0 && msg.Y == m.noteDelYesY && msg.X >= m.noteDelYesXStart && msg.X <= m.noteDelYesXEnd:
+					return m, m.confirmPeerParkedDelete()
+				case m.noteDelPopEndY >= m.noteDelPopTopY && msg.X >= m.noteDelPopX && msg.X <= m.noteDelPopEndX && msg.Y >= m.noteDelPopTopY && msg.Y <= m.noteDelPopEndY &&
+					!(m.noteDelNoY >= 0 && msg.Y == m.noteDelNoY && msg.X >= m.noteDelNoXStart && msg.X <= m.noteDelNoXEnd):
+					return m, nil
+				}
+				m.cancelNoteFloatDelete()
+				return m, nil
+			}
 			inside := msg.X >= m.sidebarX && msg.X <= m.sidebarEndX && msg.Y >= m.sidebarTopY && msg.Y <= m.sidebarEndY
 			if inside {
 				m.sidebarFocused = true
@@ -7401,8 +7416,16 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY, fl
 	switch {
 	case m.mode == modePeerView && m.sidebarFocused:
 		hintText = "↵ insert · ← chat"
-		if len(notesItems) == 0 {
+		switch {
+		case len(notesItems) == 0:
 			hintText = "← chat · Ctrl+S save draft"
+		case !m.peerHasNoteEdit:
+		case notesItems[min(m.notesFloatCursor, len(notesItems)-1)].Kind == "note" && innerW >= 33:
+			hintText = "↵ insert · e edit · x del · ← chat"
+		case notesItems[min(m.notesFloatCursor, len(notesItems)-1)].Kind == "note":
+			hintText = "↵ e:edit x:del ←"
+		default:
+			hintText = "↵ insert · x del · ← chat"
 		}
 	case m.sidebarFocused && len(notesItems) == 0:
 		hintText = "n add note · ← chat · q hide"

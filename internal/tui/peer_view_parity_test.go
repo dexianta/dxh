@@ -494,3 +494,70 @@ func TestPeerViewFolderTabLabels(t *testing.T) {
 		t.Fatalf("All hosts should qualify only ambiguous folders: %+v", labels)
 	}
 }
+
+// TestPeerViewEditsAndDeletesHostNotes: e puts a host note in the composer and Ctrl+S saves it
+// back over the original; x and y delete it on the host. Notes the view isn't shown stay out
+// of reach.
+func TestPeerViewEditsAndDeletesHostNotes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := startPeerViewOnMini(t, miniOpts{})
+	m := f.m
+	note, err := f.remoteMgr.SaveNote(f.remoteTask.ID, "First idea")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := f.remoteMgr.CreateTask("other", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := f.remoteMgr.SaveNote(other.ID, "Other folder note")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pumpPeerUntil(t, m, "the host's note", func() bool { return len(m.peerParked) == 1 && m.peerHasNoteEdit })
+
+	pressPeer(m, tea.KeyRight)
+	if view := stripANSI(m.View()); !strings.Contains(view, "e:edit x:del") && !strings.Contains(view, "e edit · x del") {
+		t.Fatalf("expected edit and delete hints in the notes box:\n%s", view)
+	}
+	typePeer(m, "e")
+	if m.sidebarFocused || string(m.inputRunes) != "First idea" || m.peerNoteEdit != note.ID {
+		t.Fatalf("e should load the note for editing: composer %q, editing %q", string(m.inputRunes), m.peerNoteEdit)
+	}
+	runPeerCmd(typePeer(m, " revised"))
+	runPeerCmd(pressPeer(m, tea.KeyCtrlS))
+	pumpPeerUntil(t, m, "the edited note", func() bool {
+		return len(m.peerParked) == 1 && m.peerParked[0].Note == "First idea revised" && len(m.inputRunes) == 0
+	})
+	if got, ok := f.remoteMgr.GetParked(note.ID); !ok || got.Note != "First idea revised" || len(f.remoteMgr.ListParked()) != 2 {
+		t.Fatalf("expected the host note edited in place, got %+v (%d items)", got, len(f.remoteMgr.ListParked()))
+	}
+	if m.peerNoteEdit != "" || !strings.Contains(m.toast, "Updated note") {
+		t.Fatalf("edit should finish with a toast, editing %q toast %q", m.peerNoteEdit, m.toast)
+	}
+
+	// A note from a folder this view isn't shown can't be edited or deleted by ID.
+	m.peerNoteSave = &peerNoteSave{id: "probe", noteID: hidden.ID}
+	runPeerCmd(m.sendPeerNoteEditCmd("probe", "update_note", hidden.ID, "overwritten"))
+	pumpPeerUntil(t, m, "the host refusing a hidden note", func() bool { return m.peerNoteSave == nil })
+	if got, _ := f.remoteMgr.GetParked(hidden.ID); got.Note != "Other folder note" || !strings.Contains(m.toast, "note not found") {
+		t.Fatalf("hidden note changed or no refusal: %+v toast %q", got, m.toast)
+	}
+
+	pressPeer(m, tea.KeyRight)
+	typePeer(m, "x")
+	if m.noteDelConfirmID != note.ID {
+		t.Fatalf("x should ask to confirm deleting %s, got %q", note.ID, m.noteDelConfirmID)
+	}
+	runPeerCmd(typePeer(m, "y"))
+	pumpPeerUntil(t, m, "the note deleted on the host", func() bool { return len(m.peerParked) == 0 })
+	if _, ok := f.remoteMgr.GetParked(note.ID); ok || !strings.Contains(m.toast, "Removed") {
+		t.Fatalf("expected the host note deleted, toast %q", m.toast)
+	}
+	if _, ok := f.remoteMgr.GetParked(hidden.ID); !ok {
+		t.Fatal("deleting one note removed another folder's note")
+	}
+	if n := len(f.remoteAgent.prompts()); n != 0 {
+		t.Fatalf("note edits sent %d prompts", n)
+	}
+}
