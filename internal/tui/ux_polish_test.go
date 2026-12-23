@@ -41,6 +41,36 @@ func TestFolderTabKeepsAttentionSectionsWhenHostFiltered(t *testing.T) {
 	}
 }
 
+func TestSelectedFolderHasAccentUnderline(t *testing.T) {
+	m := newSearchTestModel(t)
+	m.width, m.height = 120, 28
+	m.mode = modeCatalog
+	m.catalogFolder = "/work/dxh"
+	m.catalogFolderChosen = true
+	tabs := []folderTab{
+		{Cwd: "", Label: "All", Count: 5},
+		{Cwd: "/work/microset", Label: "microset", Count: 2, Pinned: true},
+		{Cwd: "/work/dxh", Label: "dxh", Count: 3},
+	}
+	_ = m.renderFolderBar(tabs, m.width, "✦")
+	if m.folderActiveStart < 0 || m.folderActiveEnd <= m.folderActiveStart {
+		t.Fatalf("expected valid active folder span, got [%d, %d]", m.folderActiveStart, m.folderActiveEnd)
+	}
+	div := stripANSI(m.renderFolderBarDivider(m.width, 72))
+	runes := []rune(div)
+	if len(runes) != m.width {
+		t.Fatalf("divider width = %d, want %d", len(runes), m.width)
+	}
+	for i := m.folderActiveStart; i <= m.folderActiveEnd; i++ {
+		if runes[i] != '━' && runes[i] != '┯' {
+			t.Fatalf("expected heavy underline under active tab at col %d, got %q in %q", i, runes[i], div)
+		}
+	}
+	if runes[0] != '─' {
+		t.Fatalf("expected regular divider before active tab, got %q", runes[0])
+	}
+}
+
 func TestSlashDropdownDeclutterAndPrefixRanking(t *testing.T) {
 	open, prefix, matches := slashDropdownState("/")
 	if !open || prefix != "" {

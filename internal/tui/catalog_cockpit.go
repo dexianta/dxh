@@ -502,6 +502,7 @@ func fuzzySubseqMatch(haystack, needle string) bool {
 // renderFolderBar renders the top-level project/folder filter strip and records click hitboxes.
 func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string {
 	var hits []folderTabHit
+	m.folderActiveStart, m.folderActiveEnd = -1, -1
 	var out strings.Builder
 	if m.catalogFolderFocus {
 		out.WriteString(styleSelectBar.Render("▌"))
@@ -716,12 +717,16 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 			col += sepW
 		}
 		t := tabs[idx]
-		seg := renderOne(t, idx == activeIdx && !topicsSelected)
+		isActive := idx == activeIdx && !topicsSelected
+		seg := renderOne(t, isActive)
 		sw := lipgloss.Width(seg)
 		if col+sw > width {
 			break
 		}
 		hits = append(hits, folderTabHit{xStart: col, xEnd: col + sw - 1, cwd: t.Cwd})
+		if isActive {
+			m.folderActiveStart, m.folderActiveEnd = col, col+sw-1
+		}
 		out.WriteString(seg)
 		col += sw
 	}
@@ -761,9 +766,62 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		out.WriteString(sep)
 		out.WriteString(topicsSeg)
 		x := width + sepW
-		hits = append(hits, folderTabHit{xStart: x, xEnd: x + lipgloss.Width(topicsSeg) - 1, cwd: topicsTab.Cwd})
+		xEnd := x + lipgloss.Width(topicsSeg) - 1
+		hits = append(hits, folderTabHit{xStart: x, xEnd: xEnd, cwd: topicsTab.Cwd})
+		if topicsSelected {
+			m.folderActiveStart, m.folderActiveEnd = x, xEnd
+		}
 	}
 	m.folderTabHits = hits
+	return out.String()
+}
+
+// renderFolderBarDivider renders the 1-row divider below the folder tab bar, painting a
+// heavy accent underline directly beneath the selected folder tab.
+func (m *Model) renderFolderBarDivider(width, splitX int) string {
+	if width <= 0 {
+		return ""
+	}
+	baseStyle := styleDivider
+	if m.catalogFolderFocus {
+		baseStyle = styleRunBadge
+	}
+	activeStart, activeEnd := m.folderActiveStart, m.folderActiveEnd
+	if activeStart < 0 || activeEnd < activeStart || activeStart >= width {
+		if splitX >= 0 && splitX < width {
+			return baseStyle.Render(strings.Repeat("─", splitX) + "┬" + strings.Repeat("─", width-splitX-1))
+		}
+		return baseStyle.Render(strings.Repeat("─", width))
+	}
+	if activeEnd >= width {
+		activeEnd = width - 1
+	}
+
+	var out strings.Builder
+	renderBase := func(lo, hi int) {
+		if lo > hi {
+			return
+		}
+		if splitX >= lo && splitX <= hi {
+			out.WriteString(baseStyle.Render(strings.Repeat("─", splitX-lo) + "┬" + strings.Repeat("─", hi-splitX)))
+			return
+		}
+		out.WriteString(baseStyle.Render(strings.Repeat("─", hi-lo+1)))
+	}
+	renderActive := func(lo, hi int) {
+		if lo > hi {
+			return
+		}
+		if splitX >= lo && splitX <= hi {
+			out.WriteString(styleRunBadge.Render(strings.Repeat("━", splitX-lo) + "┯" + strings.Repeat("━", hi-splitX)))
+			return
+		}
+		out.WriteString(styleRunBadge.Render(strings.Repeat("━", hi-lo+1)))
+	}
+
+	renderBase(0, activeStart-1)
+	renderActive(activeStart, activeEnd)
+	renderBase(activeEnd+1, width-1)
 	return out.String()
 }
 

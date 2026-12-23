@@ -351,6 +351,8 @@ type Model struct {
 	catalogFolderQuery   []rune // live type-to-filter query while catalogFolderFocus is active
 	catalogFolderHistory catalogFolderHistory
 	folderTabHits        []folderTabHit
+	folderActiveStart    int
+	folderActiveEnd      int
 	showPeek             bool // right-side Live Peek pane on wide screens
 	peekCache            map[string]discover.PeekData
 	peekPending          map[string]bool
@@ -6377,7 +6379,7 @@ func (m *Model) viewCatalog() string {
 
 	folderBar := m.renderFolderBar(tabs, m.width, spin)
 	if m.catalogTopicsActive() {
-		top := styleDivider.Render(strings.Repeat("─", m.width))
+		top := m.renderFolderBarDivider(m.width, -1)
 		return strings.Join([]string{header, folderBar, top, m.viewCatalogAssistant(m.width, m.height-3)}, "\n")
 	}
 	askOpen := m.mode == modeCatalogAssistant && m.catalogAsking
@@ -6391,14 +6393,13 @@ func (m *Model) viewCatalog() string {
 		peekW = m.width - listW - 1
 	}
 
-	topDivStyle := styleDivider
-	if m.catalogFolderFocus {
-		topDivStyle = styleRunBadge
+	splitX := -1
+	if peekOn {
+		splitX = listW
 	}
-	topDivider := topDivStyle.Render(strings.Repeat("─", m.width))
+	topDivider := m.renderFolderBarDivider(m.width, splitX)
 	bottomDivider := styleDivider.Render(strings.Repeat("─", m.width))
 	if peekOn {
-		topDivider = topDivStyle.Render(strings.Repeat("─", listW) + "┬" + strings.Repeat("─", peekW))
 		bottomDivider = styleDivider.Render(strings.Repeat("─", listW) + "┴" + strings.Repeat("─", peekW))
 	}
 
