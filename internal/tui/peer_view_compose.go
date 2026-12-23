@@ -2,12 +2,17 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
 )
 
@@ -118,6 +123,13 @@ func (m *Model) renderPeerSlashMenu(width int) []string {
 		cur := min(m.slashCursor, max(0, len(opts)-1))
 		return renderSlashArgDropdown(cmd, query, opts, cur, width)
 	}
+	if active, _, query, matches, loading, note := m.peerMentionDropdownState(); active {
+		if note != "" && len(matches) == 0 {
+			return []string{styleDim.Render(truncateDisplay("  "+note, max(12, width-2)))}
+		}
+		cur := min(m.mentionCursor, max(0, len(matches)-1))
+		return renderMentionDropdown(query, matches, cur, loading, width)
+	}
 	return nil
 }
 
@@ -166,11 +178,16 @@ func (m *Model) peerSupportsModels() bool {
 
 // peerModelsUnsupportedNote tells the user to update a host whose dxh can't change models.
 func (m *Model) peerModelsUnsupportedNote() string {
+	return m.peerOlderHostNote("change models")
+}
+
+// peerOlderHostNote tells the user to update a host whose dxh can't do something from here.
+func (m *Model) peerOlderHostNote(cant string) string {
 	runs := "an older dxh"
 	if m.peerViewVersion != "" {
 		runs = "dxh " + m.peerViewVersion
 	}
-	return fmt.Sprintf("@%s runs %s, which can't change models from here: update it with /peer update %s (from your local view)", m.peerViewPeer, runs, m.peerViewPeer)
+	return fmt.Sprintf("@%s runs %s, which can't %s from here: update it with /peer update %s (from your local view)", m.peerViewPeer, runs, cant, m.peerViewPeer)
 }
 
 // askPeerModels asks the host for its model list for h, once per view.
@@ -310,14 +327,256 @@ func (m *Model) peerActionErrorNote(errText string) string {
 	return ""
 }
 
-// resetPeerComposerState clears the remote view's menus and /model state (entering or leaving a view).
+// resetPeerComposerState clears the remote view's menus, history, and what the host is known
+// to support (entering or leaving a view).
 func (m *Model) resetPeerComposerState() {
 	m.slashCursor = 0
 	m.slashHidden = false
+	m.mentionCursor = 0
+	m.mentionHidden = false
+	m.resetPromptHistory()
+	m.peerHasFiles = false
+	m.peerHasImages = false
+	m.peerPendingImages = nil
 	m.peerViewVersion = ""
 	m.peerHasModels = false
 	m.peerModels = nil
 	m.peerModelsAsked = nil
 	m.peerModelWanted = false
 	m.peerModelOpen = false
+}
+
+// navigatePeerPromptHistory is ↑/↓ through the prompts of the session on the host, from the
+// timeline it sent. Prompts the stream cut short are left out, so a recall is always whole.
+func (m *Model) navigatePeerPromptHistory(delta int) {
+	if m.peerViewTask == nil {
+		return
+	}
+	snap := *m.peerViewTask
+	snap.TimelineOmitted = false // never look it up locally: the ID is the host's
+	snap.Timeline = slices.DeleteFunc(slices.Clone(snap.Timeline), func(it manager.TimelineItem) bool {
+		return it.Kind == "user" && peer.TrimmedForWire(it.Text)
+	})
+	m.navigatePromptHistory(snap, delta)
+}
+
+// peerFilesKey keys a host session's file list in m.fileCache, apart from local folders.
+func peerFilesKey(peerName, taskID string) string {
+	return "\x00peer:" + peerName + ":" + taskID
+}
+
+// askPeerFiles asks the host for its session's files (list_files), unless a fresh list is
+// here or one is on its way (given up on after fileCacheTTL).
+func (m *Model) askPeerFiles() tea.Cmd {
+	if !m.peerHasFiles || m.peerViewTaskID == "" || m.peerViewID == "" {
+		return nil
+	}
+	if m.fileCache == nil {
+		m.fileCache = make(map[string]fileCacheEntry)
+	}
+	key := peerFilesKey(m.peerViewPeer, m.peerViewTaskID)
+	cur := m.fileCache[key]
+	if cur.Loading && time.Since(cur.AskedAt) < fileCacheTTL {
+		return nil
+	}
+	if !cur.Loading && !cur.LoadedAt.IsZero() && time.Since(cur.LoadedAt) < fileCacheTTL {
+		return nil
+	}
+	cur.Loading = true
+	cur.AskedAt = time.Now()
+	m.fileCache[key] = cur
+	return m.sendPeerActionCmd(peer.StreamAction{Type: "list_files", TaskID: m.peerViewTaskID})
+}
+
+// handlePeerFilesFrame stores the host's answer to list_files.
+func (m *Model) handlePeerFilesFrame(f peer.StreamEnvelope) {
+	if m.fileCache == nil {
+		m.fileCache = make(map[string]fileCacheEntry)
+	}
+	key := peerFilesKey(m.peerViewPeer, f.SelectedTaskID)
+	cur := m.fileCache[key]
+	cur.Loading = false
+	switch f.Error {
+	case "":
+		cur.Files, cur.LoadedAt, cur.Err = f.Files, time.Now(), ""
+	case "busy": // the host was listing for another request: ask again on the next key
+	default:
+		cur.Err, cur.LoadedAt = f.Error, time.Now()
+	}
+	m.fileCache[key] = cur
+}
+
+// peerMentionDropdownState is the @ dropdown for a session on another host: the files in
+// that session's folder on the host, never this computer's files or sessions. note explains
+// why there are none to offer.
+func (m *Model) peerMentionDropdownState() (active bool, start int, query string, matches []mentionCandidate, loading bool, note string) {
+	if m.mentionHidden || m.peerModelOpen || m.peerViewTask == nil {
+		return false, -1, "", nil, false, ""
+	}
+	active, start, query = mentionTokenAtCursor(m.inputRunes, m.inputPos)
+	if !active {
+		return false, -1, "", nil, false, ""
+	}
+	if !m.peerHasFiles {
+		return true, start, query, nil, false, m.peerOlderHostNote("list its files")
+	}
+	entry := m.fileCache[peerFilesKey(m.peerViewPeer, m.peerViewTaskID)]
+	if entry.Err != "" {
+		note = fmt.Sprintf("Files on @%s: %s", m.peerViewPeer, entry.Err)
+	} else if v, waiting := m.upgradeWaiting(); waiting && len(entry.Files) == 0 {
+		// An older dxh server on this computer passes the host's answer on without the files.
+		note = fmt.Sprintf("This computer's dxh server (%s) restarts once its work is done; @ files from @%s work after that", v, m.peerViewPeer)
+	}
+	return true, start, query, rankMentionCandidates(fileMentionCandidates(entry.Files, query)), entry.Loading, note
+}
+
+// addPeerAttachments attaches images for the session on the host, if the host takes images
+// and they fit in one prompt to it (peer.MaxStreamImages, peer.MaxStreamImageBytes).
+func (m *Model) addPeerAttachments(atts []core.Attachment) {
+	if !m.peerHasImages {
+		m.setErrorToast(m.peerOlderHostNote("take images"))
+		return
+	}
+	var total int64
+	for _, a := range m.attachments {
+		total += a.Size
+	}
+	for _, a := range atts {
+		if len(m.attachments) >= peer.MaxStreamImages {
+			m.setErrorToast(fmt.Sprintf("A prompt to @%s can carry up to %d images", m.peerViewPeer, peer.MaxStreamImages))
+			return
+		}
+		if total+a.Size > peer.MaxStreamImageBytes {
+			m.setErrorToast(fmt.Sprintf("Images to @%s can be up to %s a prompt; this one is %s", m.peerViewPeer, formatByteSize(peer.MaxStreamImageBytes), formatByteSize(a.Size)))
+			return
+		}
+		total += a.Size
+		m.attachments = append(m.attachments, a)
+	}
+}
+
+// pastePeerClipboard applies a Ctrl+V made in the remote view.
+func (m *Model) pastePeerClipboard(msg clipboardPasteMsg) {
+	if msg.att != nil {
+		m.addPeerAttachments([]core.Attachment{*msg.att})
+		return
+	}
+	if msg.text != "" {
+		m.resetPromptHistory()
+		for _, r := range msg.text {
+			m.insertInputRune(r)
+		}
+	}
+}
+
+// peerImageSendFailedMsg: a prompt with images didn't leave this computer (also what is kept
+// of one sent, in peerPendingImages, until the host answers it).
+type peerImageSendFailedMsg struct {
+	seq      int
+	id       string // the action's ID, which the host's answer names (ReplyTo)
+	peerName string
+	text     string
+	atts     []core.Attachment
+	err      error
+}
+
+// sendPeerImagePrompt sends the composer's text and images to the session on the host. The
+// checks here keep the composer as it is when they fail; the images go as their bytes, and
+// the host saves them itself.
+func (m *Model) sendPeerImagePrompt(txt string) (tea.Model, tea.Cmd) {
+	if m.peerViewTaskID == "" || m.peerViewID == "" {
+		m.setErrorToast("No active session selected on @" + m.peerViewPeer)
+		return m, nil
+	}
+	if !m.peerHasImages {
+		m.setErrorToast(m.peerOlderHostNote("take images"))
+		return m, nil
+	}
+	if v, waiting := m.upgradeWaiting(); waiting {
+		// An older server between here and the host would drop the images.
+		m.setErrorToast(fmt.Sprintf("This computer's dxh server (%s) restarts once its work is done; images can go to @%s after that", v, m.peerViewPeer))
+		return m, nil
+	}
+	atts := append([]core.Attachment(nil), m.attachments...)
+	m.inputRunes, m.inputPos = nil, 0
+	m.attachments = nil
+	m.slashCursor, m.slashHidden = 0, false
+	m.scrollFromBottom = 0
+	id, taskID, seq, peerName, mgr := m.peerViewID, m.peerViewTaskID, m.peerStreamSeq, m.peerViewPeer, m.mgr
+	actID := fmt.Sprintf("img-%d", time.Now().UnixNano())
+	m.peerPendingImages = &peerImageSendFailedMsg{seq: seq, id: actID, peerName: peerName, text: txt, atts: atts}
+	return m, func() tea.Msg {
+		fail := func(err error) tea.Msg {
+			return peerImageSendFailedMsg{seq: seq, peerName: peerName, text: txt, atts: atts, err: err}
+		}
+		imgs := make([]peer.StreamImage, 0, len(atts))
+		total := 0
+		for _, a := range atts {
+			data, err := os.ReadFile(a.Path)
+			if err != nil {
+				return fail(err)
+			}
+			if total += len(data); total > peer.MaxStreamImageBytes {
+				return fail(fmt.Errorf("the images are over the %s a prompt can carry", formatByteSize(peer.MaxStreamImageBytes)))
+			}
+			name := a.Name
+			if name == "" {
+				name = filepath.Base(a.Path)
+			}
+			imgs = append(imgs, peer.StreamImage{Name: name, Data: data})
+		}
+		if err := mgr.PeerViewSend(id, peer.StreamAction{Type: "send_prompt_images", ID: actID, TaskID: taskID, Text: txt, Images: imgs}); err != nil {
+			return fail(err)
+		}
+		return nil
+	}
+}
+
+// handlePeerImageSendFailed says so and puts the prompt back if the composer is still empty.
+func (m *Model) handlePeerImageSendFailed(msg peerImageSendFailedMsg) {
+	m.setErrorToast(fmt.Sprintf("Couldn't send to @%s: %v", msg.peerName, msg.err))
+	if msg.seq == m.peerStreamSeq {
+		m.peerPendingImages = nil
+	}
+	m.restorePeerImagePrompt(msg)
+}
+
+func (m *Model) restorePeerImagePrompt(p peerImageSendFailedMsg) {
+	if p.seq != m.peerStreamSeq || m.mode != modePeerView || len(m.inputRunes) > 0 || len(m.attachments) > 0 {
+		return
+	}
+	m.inputRunes = []rune(p.text)
+	m.inputPos = len(m.inputRunes)
+	m.attachments = p.atts
+}
+
+// peerImagesLostError is the host's refusal of a prompt whose images didn't reach it.
+const peerImagesLostError = "the prompt's images didn't arrive"
+
+// settlePeerImagePrompt takes the host's answer to the prompt with images just sent: on a
+// refusal the prompt goes back in the composer. It reports whether f was that answer.
+func (m *Model) settlePeerImagePrompt(f peer.StreamEnvelope) bool {
+	p := m.peerPendingImages
+	if p == nil {
+		return false
+	}
+	// An older dxh server on this computer drops the ID, the answer's ReplyTo and the images
+	// alike; the refusal that causes is still known by its text.
+	lost := f.ReplyTo == "" && !f.OK && strings.Contains(f.Error, peerImagesLostError)
+	if f.ReplyTo != p.id && !lost {
+		return false
+	}
+	m.peerPendingImages = nil
+	if f.OK {
+		return true
+	}
+	m.restorePeerImagePrompt(*p)
+	if lost || strings.Contains(f.Error, peerImagesLostError) {
+		// What an older dxh server on this computer does: it passes the prompt on without
+		// the images, which it doesn't know about.
+		m.setErrorToast(fmt.Sprintf("The images didn't reach @%s: this computer's dxh server is older than this window. It restarts once its work is done; send them again then.", m.peerViewPeer))
+		return true
+	}
+	m.setErrorToast(fmt.Sprintf("@%s didn't take the prompt: %s", m.peerViewPeer, f.Error))
+	return true
 }

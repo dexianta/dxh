@@ -2,9 +2,7 @@ package remote
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +24,7 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/uploads"
 )
 
 // AgentConfig configures a local dxh remote-control agent attached to a Manager.
@@ -3304,35 +3303,16 @@ const (
 	maxUploadedImageBytes = 1500 * 1024 // ~1.5 MiB decoded total per message (fits comfortably inside MaxClientFrameBytes)
 )
 
-func remoteUploadDir() (string, error) {
-	home, err := os.UserHomeDir()
-	base := ""
-	if err == nil && home != "" {
-		base = filepath.Join(home, ".dxh", "remote-uploads")
-	} else {
-		base = filepath.Join(os.TempDir(), "dxh-remote-uploads")
-	}
-	if err := os.MkdirAll(base, 0o700); err != nil {
-		return "", err
-	}
-	return base, nil
-}
-
-func saveUploadedImages(uploads []ImageUpload) ([]core.Attachment, error) {
-	if len(uploads) == 0 {
+// saveUploadedImages decodes the phone's base64 images and saves them (uploads.Save).
+func saveUploadedImages(ups []ImageUpload) ([]core.Attachment, error) {
+	if len(ups) == 0 {
 		return nil, nil
 	}
-	if len(uploads) > maxUploadedImages {
+	if len(ups) > maxUploadedImages {
 		return nil, fmt.Errorf("too many images (max %d per message)", maxUploadedImages)
 	}
-	dir, err := remoteUploadDir()
-	if err != nil {
-		return nil, fmt.Errorf("prepare upload dir: %w", err)
-	}
-
-	var totalBytes int
-	atts := make([]core.Attachment, 0, len(uploads))
-	for i, up := range uploads {
+	imgs := make([]uploads.Image, 0, len(ups))
+	for i, up := range ups {
 		rawB64 := strings.TrimSpace(up.Data)
 		// Strip optional data URL prefix ("data:image/jpeg;base64,...").
 		if idx := strings.Index(rawB64, ","); strings.HasPrefix(rawB64, "data:") && idx > 0 {
@@ -3342,48 +3322,9 @@ func saveUploadedImages(uploads []ImageUpload) ([]core.Attachment, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid image #%d encoding", i+1)
 		}
-		if len(data) == 0 {
-			return nil, fmt.Errorf("empty image #%d", i+1)
-		}
-		totalBytes += len(data)
-		if totalBytes > maxUploadedImageBytes {
-			return nil, fmt.Errorf("images exceed 1.5 MB limit")
-		}
-
-		mimeType := http.DetectContentType(data)
-		var ext string
-		switch mimeType {
-		case "image/png":
-			ext = ".png"
-		case "image/jpeg":
-			ext = ".jpg"
-		case "image/webp":
-			ext = ".webp"
-		case "image/gif":
-			ext = ".gif"
-		default:
-			return nil, fmt.Errorf("unsupported image #%d type (%s)", i+1, mimeType)
-		}
-
-		var rnd [6]byte
-		_, _ = rand.Read(rnd[:])
-		fname := fmt.Sprintf("img-%d-%s%s", time.Now().UnixMilli(), hex.EncodeToString(rnd[:]), ext)
-		fullPath := filepath.Join(dir, fname)
-		if err := os.WriteFile(fullPath, data, 0o600); err != nil {
-			return nil, fmt.Errorf("save image #%d: %w", i+1, err)
-		}
-		cleanName := filepath.Base(strings.TrimSpace(up.Name))
-		if cleanName == "" || cleanName == "." || cleanName == string(filepath.Separator) {
-			cleanName = fname
-		}
-		atts = append(atts, core.Attachment{
-			Path:     fullPath,
-			MimeType: mimeType,
-			Name:     cleanName,
-			Size:     int64(len(data)),
-		})
+		imgs = append(imgs, uploads.Image{Name: up.Name, Data: data})
 	}
-	return atts, nil
+	return uploads.Save(imgs, maxUploadedImages, maxUploadedImageBytes)
 }
 
 // Called under a.mu. A bare open-relay connection never enables peer actions.

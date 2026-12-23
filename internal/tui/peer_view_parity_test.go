@@ -1,0 +1,346 @@
+package tui
+
+import (
+	"bytes"
+	"crypto/rand"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/peer"
+)
+
+func hostUserPrompts(m *Model) int {
+	n := 0
+	for _, it := range m.peerViewTask.Timeline {
+		if it.Kind == "user" {
+			n++
+		}
+	}
+	return n
+}
+
+// TestPeerViewPromptHistoryIsTheHostSessions: ↑/↓ in a session on another host walks that
+// session's own prompts, as the local chat does, and leaves this computer's alone.
+func TestPeerViewPromptHistoryIsTheHostSessions(t *testing.T) {
+	f := startPeerViewOnMini(t, miniOpts{})
+	m := f.m
+	if err := f.localMgr.SendPrompt(f.localTask.ID, "laptop only"); err != nil {
+		t.Fatal(err)
+	}
+	f.localAgent.waitPrompts(t, 1)
+	for i, p := range []string{"first on mini", "second on mini"} {
+		if err := f.remoteMgr.SendPrompt(f.remoteTask.ID, p); err != nil {
+			t.Fatal(err)
+		}
+		f.remoteAgent.waitPrompts(t, i+1)
+	}
+	pumpPeerUntil(t, m, "both prompts on the host", func() bool { return hostUserPrompts(m) == 2 })
+
+	steps := []struct {
+		key  tea.KeyType
+		want string
+	}{
+		{tea.KeyUp, "second on mini"},
+		{tea.KeyUp, "first on mini"},
+		{tea.KeyUp, "first on mini"},
+		{tea.KeyDown, "second on mini"},
+		{tea.KeyDown, ""},
+	}
+	for i, s := range steps {
+		pressPeer(m, s.key)
+		if got := string(m.inputRunes); got != s.want {
+			t.Fatalf("step %d: composer %q, want %q", i, got, s.want)
+		}
+	}
+	// A draft comes back after walking past the newest prompt.
+	runPeerCmd(typePeer(m, "dra"))
+	pressPeer(m, tea.KeyUp)
+	pressPeer(m, tea.KeyDown)
+	if got := string(m.inputRunes); got != "dra" {
+		t.Fatalf("draft after ↑↓ = %q, want %q", got, "dra")
+	}
+
+	// Back in the local chat, ↑ is this computer's session's history again.
+	pressPeer(m, tea.KeyCtrlC)
+	if m.mode != modeChat {
+		t.Fatalf("Ctrl+C should return to the local chat, mode=%v", m.mode)
+	}
+	m.inputRunes, m.inputPos = nil, 0
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if got := string(m.inputRunes); got != "laptop only" {
+		t.Fatalf("local ↑ = %q, want the local session's prompt", got)
+	}
+}
+
+// TestPeerViewMentionsTheHostsFiles: @ in a session on another host offers the files in that
+// session's folder as the host lists them (never this computer's listing of a same-named path).
+func TestPeerViewMentionsTheHostsFiles(t *testing.T) {
+	var mu sync.Mutex
+	var listed []string
+	f := startPeerViewOnMini(t, miniOpts{listFiles: func(cwd string) []string {
+		mu.Lock()
+		listed = append(listed, cwd)
+		mu.Unlock()
+		// Names that exist only on the host: nothing on this disk could produce them.
+		return []string{"mini-only/plan.md", "cmd/mini/main.go"}
+	}})
+	m := f.m
+	if !m.peerHasFiles || !m.peerHasImages {
+		t.Fatalf("this build's host should list its files and take images (files=%v images=%v)", m.peerHasFiles, m.peerHasImages)
+	}
+
+	runPeerCmd(typePeer(m, "look at @pla"))
+	key := peerFilesKey("mini", f.remoteTask.ID)
+	pumpPeerUntil(t, m, "the host's files", func() bool { e := m.fileCache[key]; return !e.Loading && len(e.Files) > 0 })
+	view := stripANSI(m.View())
+	if !strings.Contains(view, "mini-only/plan.md") {
+		t.Fatalf("expected the host's file in the @ dropdown:\n%s", view)
+	}
+	// The host session's folder is a real folder on this disk in the test (it holds the
+	// host's dxh.db); listing it here instead of asking the host would show that.
+	if strings.Contains(view, "dxh.db") {
+		t.Fatalf("the dropdown lists this computer's view of the folder:\n%s", view)
+	}
+	if _, ok := m.fileCache[f.remoteTask.Cwd]; ok {
+		t.Fatal("the window listed the host session's folder path itself")
+	}
+	assertPeerFrameFits(t, m)
+	mu.Lock()
+	gotListed := append([]string(nil), listed...)
+	mu.Unlock()
+	if len(gotListed) != 1 || gotListed[0] != f.remoteTask.Cwd {
+		t.Fatalf("host listed %v, want the session's folder %q", gotListed, f.remoteTask.Cwd)
+	}
+
+	// Tab inserts it; Enter sends the prompt to the host session.
+	pressPeer(m, tea.KeyTab)
+	if got := string(m.inputRunes); got != "look at @mini-only/plan.md " {
+		t.Fatalf("after Tab the composer is %q", got)
+	}
+	runPeerCmd(typePeer(m, "now"))
+	runPeerCmd(pressPeer(m, tea.KeyEnter))
+	if got := f.remoteAgent.waitPrompts(t, 1)[0].text; got != "look at @mini-only/plan.md now" {
+		t.Fatalf("host session got %q", got)
+	}
+
+	// Esc hides the dropdown without leaving the session.
+	runPeerCmd(typePeer(m, "@cmd"))
+	pressPeer(m, tea.KeyEsc)
+	if m.mode != modePeerView || strings.Contains(stripANSI(m.View()), "cmd/mini/main.go") {
+		t.Fatalf("Esc should hide the dropdown and stay (mode=%v)", m.mode)
+	}
+}
+
+// writeTestPNG writes n bytes that sniff as a PNG.
+func writeTestPNG(t *testing.T, path string, n int) []byte {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	copy(b, "\x89PNG\r\n\x1a\n")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// TestPeerViewSendsImagesToTheHost: images pasted in a session on another host go to that
+// host as their bytes and reach its session as files saved there; this computer's composer
+// keeps its own images for when the view is left.
+func TestPeerViewSendsImagesToTheHost(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	shots := t.TempDir()
+	localShot := filepath.Join(shots, "local.png")
+	writeTestPNG(t, localShot, 2048)
+	localAtt := core.Attachment{Path: localShot, MimeType: "image/png", Size: 2048}
+	f := startPeerViewOnMini(t, miniOpts{beforeEnter: func(m *Model) {
+		m.attachments = []core.Attachment{localAtt}
+	}})
+	m := f.m
+	if len(m.attachments) != 0 {
+		t.Fatalf("this computer's image followed into the remote view: %+v", m.attachments)
+	}
+
+	// A dragged image path becomes an image for the host.
+	remoteShot := filepath.Join(shots, "for-mini.png")
+	want := writeTestPNG(t, remoteShot, 300<<10)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(remoteShot), Paste: true})
+	if len(m.attachments) != 1 || len(m.inputRunes) != 0 {
+		t.Fatalf("expected the pasted path as an image, got %d images, composer %q", len(m.attachments), string(m.inputRunes))
+	}
+	if view := stripANSI(m.View()); !strings.Contains(view, "📎 1 image(s)") {
+		t.Fatalf("expected the image line under the composer:\n%s", view)
+	}
+	assertPeerFrameFits(t, m)
+
+	runPeerCmd(typePeer(m, "what is this"))
+	cmd := pressPeer(m, tea.KeyEnter)
+	if len(m.inputRunes) != 0 || len(m.attachments) != 0 {
+		t.Fatalf("composer should clear on send, got %q and %d images", string(m.inputRunes), len(m.attachments))
+	}
+	runPeerCmd(cmd)
+	got := f.remoteAgent.waitPrompts(t, 1)[0]
+	if got.text != "what is this" || len(got.atts) != 1 {
+		t.Fatalf("host session got %q with %d images", got.text, len(got.atts))
+	}
+	saved := got.atts[0].Path
+	if filepath.Dir(saved) != filepath.Join(home, ".dxh", "remote-uploads") {
+		t.Fatalf("host saved the image at %q, want its own upload folder", saved)
+	}
+	if b, err := os.ReadFile(saved); err != nil || !bytes.Equal(b, want) {
+		t.Fatalf("the host's copy differs from the pasted image (err %v)", err)
+	}
+
+	// Ctrl+V results land only in the view they were made for.
+	att := core.Attachment{Path: remoteShot, MimeType: "image/png", Size: int64(len(want))}
+	m.Update(clipboardPasteMsg{peerSeq: m.peerStreamSeq + 1, att: &att})
+	m.Update(clipboardPasteMsg{taskID: f.localTask.ID, att: &att})
+	if len(m.attachments) != 0 {
+		t.Fatalf("a paste for another view was attached here: %+v", m.attachments)
+	}
+	huge := core.Attachment{Path: remoteShot, Size: peer.MaxStreamImageBytes + 1}
+	m.Update(clipboardPasteMsg{peerSeq: m.peerStreamSeq, att: &huge})
+	if len(m.attachments) != 0 || !strings.Contains(m.toast, "up to") {
+		t.Fatalf("an image over the limit should be refused with a note, got %d images, toast %q", len(m.attachments), m.toast)
+	}
+	m.Update(clipboardPasteMsg{peerSeq: m.peerStreamSeq, att: &att})
+	if len(m.attachments) != 1 {
+		t.Fatalf("Ctrl+V in this view should attach, got %d images", len(m.attachments))
+	}
+
+	// Images alone are a prompt too.
+	runPeerCmd(pressPeer(m, tea.KeyEnter))
+	if got := f.remoteAgent.waitPrompts(t, 2)[1]; got.text != "" || len(got.atts) != 1 {
+		t.Fatalf("images-only prompt reached the host as %q with %d images", got.text, len(got.atts))
+	}
+	if n := len(f.localAgent.prompts()); n != 0 {
+		t.Fatalf("this computer's session got %d prompts", n)
+	}
+
+	// Backspace on an empty composer drops the last image, Ctrl+X all of them.
+	m.Update(clipboardPasteMsg{peerSeq: m.peerStreamSeq, att: &att})
+	m.Update(clipboardPasteMsg{peerSeq: m.peerStreamSeq, att: &att})
+	pressPeer(m, tea.KeyBackspace)
+	if len(m.attachments) != 1 {
+		t.Fatalf("backspace should drop one image, %d left", len(m.attachments))
+	}
+	pressPeer(m, tea.KeyCtrlX)
+	if len(m.attachments) != 0 {
+		t.Fatalf("Ctrl+X should clear the images, %d left", len(m.attachments))
+	}
+
+	// Leaving gives the local composer its own image back.
+	pressPeer(m, tea.KeyCtrlC)
+	if m.mode != modeChat || len(m.attachments) != 1 || m.attachments[0].Path != localShot {
+		t.Fatalf("expected the local image back in the local chat, mode=%v images=%+v", m.mode, m.attachments)
+	}
+}
+
+// TestPeerViewFilesAndImagesOnAnOlderHost: a host whose stream doesn't list files or take
+// images gets an update note, and the composer keeps what was typed.
+func TestPeerViewFilesAndImagesOnAnOlderHost(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // a pasted temp image is copied under ~/.dxh
+	f := startPeerViewOnMini(t, miniOpts{})
+	m := f.m
+	shot := filepath.Join(t.TempDir(), "shot.png")
+	writeTestPNG(t, shot, 1024)
+	// An older host's state frames carry its version but no features.
+	m.Update(peerStreamFrameMsg{seq: m.peerStreamSeq, frame: peer.StreamEnvelope{
+		Type: "state", DXHVersion: "0.4.8", SelectedTaskID: m.peerViewTaskID, Sessions: m.peerViewSessions, Task: m.peerViewTask,
+	}})
+
+	if cmd := typePeer(m, "see @pl"); cmd != nil {
+		runPeerCmd(cmd)
+	}
+	if view := stripANSI(m.View()); !strings.Contains(view, "can't list its files") {
+		t.Fatalf("expected an update note in the @ dropdown:\n%s", view)
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(shot), Paste: true})
+	if len(m.attachments) != 0 || !strings.Contains(m.toast, "runs dxh 0.4.8") || !strings.Contains(m.toast, "take images") {
+		t.Fatalf("expected the image refused with an update note, got %d images, toast %q", len(m.attachments), m.toast)
+	}
+
+	// Images already in the composer stay there, with the text, when the host can't take them.
+	m.attachments = []core.Attachment{{Path: shot, MimeType: "image/png", Size: 1024}}
+	runPeerCmd(pressPeer(m, tea.KeyEnter))
+	if string(m.inputRunes) != "see @pl" || len(m.attachments) != 1 {
+		t.Fatalf("the composer should keep the prompt, got %q and %d images", string(m.inputRunes), len(m.attachments))
+	}
+	if n := len(f.remoteAgent.prompts()); n != 0 {
+		t.Fatalf("the host session got %d prompts", n)
+	}
+}
+
+// TestPeerViewRefusedImagePromptComesBack: when the host refuses a prompt with images, the
+// prompt goes back in the composer; another action's error doesn't count as that refusal.
+func TestPeerViewRefusedImagePromptComesBack(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := startPeerViewOnMini(t, miniOpts{})
+	m := f.m
+	// Named like an image, but its bytes aren't one: the host refuses it.
+	fake := filepath.Join(t.TempDir(), "fake.png")
+	if err := os.WriteFile(fake, []byte("<html>not an image</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(fake), Paste: true})
+	runPeerCmd(typePeer(m, "look"))
+	runPeerCmd(pressPeer(m, tea.KeyEnter))
+	pumpPeerUntil(t, m, "the prompt back after the host refused it", func() bool {
+		return string(m.inputRunes) == "look" && len(m.attachments) == 1
+	})
+	if m.peerPendingImages != nil || !strings.Contains(m.toast, "didn't take the prompt") || !strings.Contains(m.toast, "unsupported image") {
+		t.Fatalf("expected the refusal explained, pending=%v toast %q", m.peerPendingImages != nil, m.toast)
+	}
+
+	// Another action's error arriving meanwhile leaves the prompt with the host.
+	shot := filepath.Join(t.TempDir(), "shot.png")
+	writeTestPNG(t, shot, 1024)
+	m.attachments = []core.Attachment{{Path: shot, MimeType: "image/png", Size: 1024}}
+	pressPeer(m, tea.KeyEnter) // sent: the command isn't run, so no answer comes from the host
+	if m.peerPendingImages == nil {
+		t.Fatal("the prompt with images should be kept until the host answers")
+	}
+	m.Update(peerStreamFrameMsg{seq: m.peerStreamSeq, frame: peer.StreamEnvelope{Type: "action_result", Error: "set_model failed"}})
+	if m.peerPendingImages == nil || len(m.inputRunes) != 0 || len(m.attachments) != 0 {
+		t.Fatalf("another action's error took the prompt back: composer %q, %d images", string(m.inputRunes), len(m.attachments))
+	}
+
+	// An older dxh server on this computer drops the images (and the answer's ID): the
+	// host's refusal still brings the prompt back, with what to do about it.
+	m.Update(peerStreamFrameMsg{seq: m.peerStreamSeq, frame: peer.StreamEnvelope{Type: "action_result", Error: "the prompt's images didn't arrive, so it wasn't sent"}})
+	if len(m.attachments) != 1 || m.peerPendingImages != nil || !strings.Contains(m.toast, "older than this window") {
+		t.Fatalf("expected the images back with a note, got %d images, toast %q", len(m.attachments), m.toast)
+	}
+	if n := len(f.remoteAgent.prompts()); n != 0 {
+		t.Fatalf("the host session got %d prompts", n)
+	}
+}
+
+// TestPeerViewHistorySkipsPromptsCutShort: a prompt the stream sent cut short isn't recalled
+// (sending it again would send a truncated prompt).
+func TestPeerViewHistorySkipsPromptsCutShort(t *testing.T) {
+	f := startPeerViewOnMini(t, miniOpts{})
+	m := f.m
+	long := strings.Repeat("x", 40<<10)
+	cut := long[:32<<10] + "\n…" // as the host trims a long item for the stream
+	if !peer.TrimmedForWire(cut) || peer.TrimmedForWire("short one") {
+		t.Fatal("TrimmedForWire should know the host's cut")
+	}
+	snap := *m.peerViewTask
+	snap.Timeline = []manager.TimelineItem{{Kind: "user", Text: "short one"}, {Kind: "user", Text: cut}}
+	m.peerViewTask = &snap
+	pressPeer(m, tea.KeyUp)
+	if got := string(m.inputRunes); got != "short one" {
+		t.Fatalf("↑ recalled %q…, want the whole prompt before it", truncateDisplay(got, 20))
+	}
+}

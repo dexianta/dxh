@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,8 @@ import (
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
+	"github.com/dexianta/dxh/internal/uploads"
+	"github.com/dexianta/dxh/internal/workspace"
 )
 
 const (
@@ -25,13 +28,23 @@ const (
 	maxPeerTimelineItems    = 1000
 	maxPeerItemTextBytes    = 32 << 10
 	peerStreamDebounce      = 80 * time.Millisecond
+
+	// MaxStreamImages and MaxStreamImageBytes cap the images one prompt from a viewer carries
+	// (send_prompt_images). A pasted screenshot is rarely over 4 MB.
+	MaxStreamImages     = 8
+	MaxStreamImageBytes = 16 << 20
+	// maxPeerStreamActionBytes bounds one viewer message: the images, base64 in JSON, plus
+	// room for the prompt's text.
+	maxPeerStreamActionBytes = MaxStreamImageBytes/3*4 + 4<<20
+	// maxPeerFilesReplyBytes bounds a list_files answer (paths), well inside a frame.
+	maxPeerFilesReplyBytes = 1 << 20
 )
 
 // StreamEnvelope is sent from the peer server to a viewing client over GET /api/peer/ws.
 type StreamEnvelope struct {
 	Artifact       *core.Artifact        `json:"artifact,omitempty"`
 	ArtifactRef    string                `json:"artifact_ref,omitempty"`
-	Type           string                `json:"type"` // "state" | "action_result" | "artifact" | "models" | "error"
+	Type           string                `json:"type"` // "state" | "action_result" | "artifact" | "models" | "files" | "error"
 	PeerName       string                `json:"peer_name,omitempty"`
 	DXHVersion     string                `json:"dxh_version,omitempty"`
 	SelectedTaskID string                `json:"selected_task_id,omitempty"`
@@ -45,11 +58,16 @@ type StreamEnvelope struct {
 	// Features lists what this host's stream does beyond the original actions (state frames);
 	// a viewer offers those only when listed, so an older host is told apart without versions.
 	Features []string `json:"features,omitempty"`
+	// Files answers "list_files": the selected session's folder, relative paths (Error set if
+	// it couldn't be listed).
+	Files []string `json:"files,omitempty"`
+	// ReplyTo is the ID of the action an action_result answers (send_prompt_images).
+	ReplyTo string `json:"reply_to,omitempty"`
 }
 
 // StreamAction is sent from a viewing client to the peer server over GET /api/peer/ws.
 type StreamAction struct {
-	Type     string              `json:"type"` // "select_task" | "send_prompt" | "answer_input" | "cancel" | "set_permission" | "set_model" | "list_models" | "read_artifact"
+	Type     string              `json:"type"` // "select_task" | "send_prompt" | "send_prompt_images" | "answer_input" | "cancel" | "set_permission" | "set_model" | "list_models" | "list_files" | "read_artifact"
 	TaskID   string              `json:"task_id,omitempty"`
 	Text     string              `json:"text,omitempty"`
 	Mode     core.PermissionMode `json:"mode,omitempty"`
@@ -59,10 +77,35 @@ type StreamAction struct {
 	Effort string `json:"effort,omitempty"`
 	// list_models (PeerFeatureModels): which harness's models; empty means the task's harness.
 	Harness core.Harness `json:"harness,omitempty"`
+	// send_prompt_images (PeerFeatureImages): the prompt's images, sent as bytes; the host
+	// saves them itself. A separate action type, so a relay in between that predates Images
+	// (and drops them) gets the prompt refused instead of sent without its images.
+	Images []StreamImage `json:"images,omitempty"`
+	// ID, if set, comes back as ReplyTo on the action's result (send_prompt_images).
+	ID string `json:"id,omitempty"`
 }
 
-// PeerFeatureModels in a state frame's Features: the host answers set_model and list_models.
-const PeerFeatureModels = "models"
+// StreamImage is one image sent with a prompt: the sender's name for it and its bytes.
+type StreamImage struct {
+	Name string `json:"name,omitempty"`
+	Data []byte `json:"data"`
+}
+
+// Features a host lists in its state frames.
+const (
+	// PeerFeatureModels: the host answers set_model and list_models.
+	PeerFeatureModels = "models"
+	// PeerFeatureFiles: the host answers list_files (for @ mentions).
+	PeerFeatureFiles = "files"
+	// PeerFeatureImages: the host takes send_prompt_images.
+	PeerFeatureImages = "images"
+)
+
+// TrimmedForWire reports whether text is a timeline item the host cut short for the stream
+// (trimSnapshotForWire), so it isn't the whole of what was written.
+func TrimmedForWire(text string) bool {
+	return len(text) == maxPeerItemTextBytes+len("\n…") && strings.HasSuffix(text, "\n…")
+}
 
 func peerCanAccessTask(p store.PeerRecord, t core.Task) bool {
 	if t.ForkedFrom != nil && t.ForkedFrom.SourcePeerID != "" && t.ForkedFrom.SourcePeerID != p.ID {
@@ -78,7 +121,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 	if err != nil {
 		return
 	}
-	conn.SetReadLimit(2 << 20)
+	conn.SetReadLimit(maxPeerStreamActionBytes)
 	defer conn.Close(websocket.StatusNormalClosure, "closed")
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -89,6 +132,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 		selMu          sync.Mutex
 		selectedTaskID = strings.TrimSpace(r.URL.Query().Get("task_id"))
 		writeMu        sync.Mutex
+		filesBusy      sync.Mutex // one list_files at a time per stream
 	)
 
 	writeFrame := func(env StreamEnvelope) error {
@@ -171,7 +215,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 			Type:           "state",
 			PeerName:       s.peerName,
 			DXHVersion:     core.Version,
-			Features:       []string{PeerFeatureModels},
+			Features:       []string{PeerFeatureModels, PeerFeatureFiles, PeerFeatureImages},
 			SelectedTaskID: curSel,
 			Sessions:       summaries,
 			Task:           taskSnap,
@@ -401,6 +445,72 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: true, Message: "Session model: " + label})
 				triggerPush()
 			}()
+		case "send_prompt_images":
+			reply := func(ok bool, errText string) {
+				_ = writeFrame(StreamEnvelope{Type: "action_result", OK: ok, Error: errText, ReplyTo: act.ID})
+			}
+			if tid == "" {
+				reply(false, "task_id required")
+				continue
+			}
+			if len(act.Images) == 0 {
+				reply(false, "the prompt's images didn't arrive, so it wasn't sent")
+				continue
+			}
+			sn, ok := s.mgr.Snapshot(tid)
+			if !ok || !peerCanAccessTask(p, sn.Task) {
+				reply(false, "task is not accessible to this peer")
+				continue
+			}
+			if p.MaxPermission == core.PermAsk && sn.Task.PermissionMode == core.PermAuto {
+				reply(false, "peer max_permission=ask cannot prompt an auto-permission session")
+				continue
+			}
+			// Saved here under names this host picks; nothing the viewer sends is a path.
+			imgs := make([]uploads.Image, len(act.Images))
+			for i, im := range act.Images {
+				imgs[i] = uploads.Image{Name: im.Name, Data: im.Data}
+			}
+			atts, err := uploads.Save(imgs, MaxStreamImages, MaxStreamImageBytes)
+			if err != nil {
+				reply(false, err.Error())
+				continue
+			}
+			if err := s.mgr.SendPromptWithAttachments(tid, act.Text, atts); err != nil {
+				for _, a := range atts {
+					_ = os.Remove(a.Path)
+				}
+				reply(false, err.Error())
+				continue
+			}
+			// Said either way, so the viewer knows when to let go of the prompt it kept.
+			reply(true, "")
+			triggerPush()
+		case "list_files":
+			sn, ok := s.mgr.SnapshotMeta(tid)
+			if tid == "" || !ok || sn.Task.Archived || !peerCanAccessTask(p, sn.Task) {
+				_ = writeFrame(StreamEnvelope{Type: "files", SelectedTaskID: tid, Error: "task is not accessible to this peer"})
+				continue
+			}
+			if p.MaxPermission == core.PermAsk && sn.Task.PermissionMode == core.PermAuto {
+				_ = writeFrame(StreamEnvelope{Type: "files", SelectedTaskID: tid, Error: "peer max_permission=ask cannot prompt an auto-permission session"})
+				continue
+			}
+			if !filesBusy.TryLock() {
+				_ = writeFrame(StreamEnvelope{Type: "files", SelectedTaskID: tid, Error: "busy"})
+				continue
+			}
+			// The session's own folder on this host; the viewer names only the session.
+			cwd := sn.Task.Cwd
+			go func() {
+				defer filesBusy.Unlock()
+				defer core.RecoverPanic("peer.stream.list_files")
+				list := s.listFiles
+				if list == nil {
+					list = workspace.ListFiles
+				}
+				_ = writeFrame(StreamEnvelope{Type: "files", SelectedTaskID: tid, Files: capFileList(list(cwd))})
+			}()
 		case "list_models":
 			h := act.Harness
 			if h == "" && tid != "" {
@@ -428,6 +538,20 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 			_ = writeFrame(StreamEnvelope{Type: "action_result", OK: false, Error: fmt.Sprintf("unknown action %q", act.Type)})
 		}
 	}
+}
+
+// capFileList keeps a list_files answer within workspace.MaxFiles paths and
+// maxPeerFilesReplyBytes.
+func capFileList(files []string) []string {
+	n, size := 0, 0
+	for _, f := range files {
+		if n >= workspace.MaxFiles || size+len(f)+3 > maxPeerFilesReplyBytes {
+			break
+		}
+		size += len(f) + 3 // quotes and comma in the JSON
+		n++
+	}
+	return files[:n]
 }
 
 func trimSnapshotForWire(sn manager.TaskSnapshot) manager.TaskSnapshot {
@@ -606,7 +730,8 @@ func (sc *StreamClient) Send(act StreamAction) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(sc.ctx, 10*time.Second)
+	// A prompt with images can be megabytes, over a relay: allow it time at 64 KiB/s.
+	ctx, cancel := context.WithTimeout(sc.ctx, 10*time.Second+time.Duration(len(b)>>16)*time.Second)
 	defer cancel()
 	return sc.conn.Write(ctx, websocket.MessageText, b)
 }

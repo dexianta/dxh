@@ -52,7 +52,9 @@ func (m *Model) enterPeerViewTarget(target backend.PeerRef, taskID, catalogKey s
 		m.peerViewReturnTaskID = m.activeTaskID
 		m.peerViewSavedInput = append([]rune(nil), m.inputRunes...)
 		m.peerViewSavedPos = m.inputPos
+		m.peerViewSavedAtts = m.attachments // this computer's images stay here
 	}
+	m.attachments = nil
 	m.closePeerStream()
 	m.peerStreamSeq++
 	seq := m.peerStreamSeq
@@ -71,6 +73,7 @@ func (m *Model) enterPeerViewTarget(target backend.PeerRef, taskID, catalogKey s
 		m.peerViewInitialTask = taskID
 		m.inputRunes = append([]rune(nil), m.peerViewDrafts[catalogKey]...)
 		m.inputPos = len(m.inputRunes)
+		m.attachments = append([]core.Attachment(nil), m.peerViewDraftAtts[catalogKey]...)
 	}
 	m.scrollFromBottom = 0
 	m.mode = modePeerView
@@ -135,6 +138,14 @@ func (m *Model) exitPeerView(toast string) {
 			}
 			m.peerViewDrafts[key] = append([]rune(nil), m.inputRunes...)
 		}
+		if len(m.attachments) == 0 {
+			delete(m.peerViewDraftAtts, key)
+		} else {
+			if m.peerViewDraftAtts == nil {
+				m.peerViewDraftAtts = make(map[string][]core.Attachment)
+			}
+			m.peerViewDraftAtts[key] = m.attachments
+		}
 	}
 	m.artifacts = nil
 	m.resetPeerComposerState()
@@ -150,8 +161,10 @@ func (m *Model) exitPeerView(toast string) {
 
 	m.inputRunes = append([]rune(nil), m.peerViewSavedInput...)
 	m.inputPos = min(m.peerViewSavedPos, len(m.inputRunes))
+	m.attachments = m.peerViewSavedAtts
 	m.peerViewSavedInput = nil
 	m.peerViewSavedPos = 0
+	m.peerViewSavedAtts = nil
 	m.scrollFromBottom = 0
 
 	if m.peerViewReturnMode == modeChat && m.peerViewReturnTaskID != "" {
@@ -210,6 +223,8 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 			m.peerViewVersion = msg.frame.DXHVersion
 		}
 		m.peerHasModels = slices.Contains(msg.frame.Features, peer.PeerFeatureModels)
+		m.peerHasFiles = slices.Contains(msg.frame.Features, peer.PeerFeatureFiles)
+		m.peerHasImages = slices.Contains(msg.frame.Features, peer.PeerFeatureImages)
 		if m.peerModelOpen && msg.frame.SelectedTaskID != m.modelTaskID {
 			m.peerModelOpen = false // the picker was for the session just switched away from
 		}
@@ -231,7 +246,12 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 		}
 	case "models":
 		m.handlePeerModelsFrame(msg.frame.Models)
+	case "files":
+		m.handlePeerFilesFrame(msg.frame)
 	case "action_result":
+		if m.settlePeerImagePrompt(msg.frame) {
+			break
+		}
 		if !msg.frame.OK && msg.frame.Error != "" {
 			if p := m.artifacts; p != nil && p.art == nil && p.ref != "" {
 				p.status = "Could not open image: " + msg.frame.Error
@@ -268,12 +288,15 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.peerModelOpen {
 		return m.updateSelectModel(msg)
 	}
-	// Slash menus first, so Esc hides an open menu instead of leaving the session.
+	// Slash and @ menus first, so Esc hides an open menu instead of leaving the session.
 	if handled, mm, cmd := m.slashMenuKey(key, m.peerViewSlashMenu()); handled {
 		if ask := m.maybeAskPeerModels(); ask != nil {
 			return mm, tea.Batch(cmd, ask)
 		}
 		return mm, cmd
+	}
+	if active, start, _, matches, _, _ := m.peerMentionDropdownState(); active && m.mentionMenuKey(key, start, matches) {
+		return m, nil
 	}
 	if key == "esc" && m.peerViewCatalogKey != "" {
 		m.exitPeerView("")
@@ -399,16 +422,37 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// Composer keys: the same editing as the local chat.
 	switch key {
+	case "up":
+		// Prompt history (the session's own prompts on the host), as in the local chat.
+		if m.histIdx >= 0 || !strings.ContainsRune(string(m.inputRunes), '\n') {
+			m.navigatePeerPromptHistory(-1)
+		}
+		return m, nil
+	case "down":
+		if m.histIdx >= 0 {
+			m.navigatePeerPromptHistory(1)
+		}
+		return m, nil
 	case "esc":
 		if len(m.inputRunes) > 0 {
+			m.resetPromptHistory()
 			m.inputRunes = nil
 			m.inputPos = 0
+			return m, nil
+		}
+		if len(m.attachments) > 0 {
+			m.attachments = nil
+			m.setToast("Cleared attached images")
 			return m, nil
 		}
 		m.exitPeerView("⑂ Returned to local view")
 		return m, nil
 	case "enter":
+		m.resetPromptHistory()
 		txt := strings.TrimSpace(string(m.inputRunes))
+		if len(m.attachments) > 0 {
+			return m.sendPeerImagePrompt(txt)
+		}
 		if txt == "" {
 			return m, nil
 		}
@@ -420,12 +464,34 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handlePeerViewSubmit(txt)
 	case "backspace":
 		if m.inputPos > 0 {
+			m.resetPromptHistory()
 			m.inputRunes = append(m.inputRunes[:m.inputPos-1], m.inputRunes[m.inputPos:]...)
 			m.inputPos--
 			m.slashCursor = 0
 			m.slashHidden = false
+			m.mentionCursor = 0
+			m.mentionHidden = false
+		} else if len(m.inputRunes) == 0 && len(m.attachments) > 0 {
+			m.attachments = m.attachments[:len(m.attachments)-1]
 		}
 		return m, nil
+	case "ctrl+x":
+		if len(m.attachments) > 0 {
+			m.attachments = nil
+			m.setToast("Cleared attached images")
+		}
+		return m, nil
+	case "ctrl+v", "alt+v", "√":
+		if key == "√" && len(m.inputRunes) > 0 {
+			m.resetPromptHistory()
+			m.insertInputRune('√')
+			return m, nil
+		}
+		seq := m.peerStreamSeq
+		return m, func() tea.Msg {
+			att, clipTxt, err := readClipboardImageOrText()
+			return clipboardPasteMsg{peerSeq: seq, att: att, text: clipTxt, err: err}
+		}
 	case "home", "ctrl+a":
 		m.inputPos = 0
 		return m, nil
@@ -440,6 +506,14 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
 			return m, nil
 		}
+		// Pasted or dragged image path(s) become images for the host, as locally.
+		if msg.Paste || len(msg.Runes) > 1 {
+			if atts, ok := extractPastedImageAttachments(string(msg.Runes)); ok {
+				m.addPeerAttachments(atts)
+				return m, nil
+			}
+		}
+		m.resetPromptHistory()
 		for _, r := range msg.Runes {
 			if r == '\r' {
 				continue
@@ -453,8 +527,20 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+		// Terminals that type a pasted image path one rune at a time.
+		if rem, att, ok := extractTrailingImagePath(m.inputRunes); ok {
+			m.inputRunes = rem
+			m.inputPos = len(m.inputRunes)
+			m.addPeerAttachments([]core.Attachment{att})
+			return m, nil
+		}
 		m.slashCursor = 0
 		m.slashHidden = false
+		m.mentionCursor = 0
+		m.mentionHidden = false
+		if active, _, _ := mentionTokenAtCursor(m.inputRunes, m.inputPos); active {
+			return m, m.askPeerFiles()
+		}
 		return m, m.maybeAskPeerModels()
 	}
 	return m, nil

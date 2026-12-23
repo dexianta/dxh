@@ -4,12 +4,14 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
@@ -20,25 +22,101 @@ import (
 // peerViewOnMini opens the live view of a Claude session on a paired host "mini" (run in
 // process, with its own model list), from a window whose own active session is a local one.
 func peerViewOnMini(t *testing.T) (m *Model, remoteMgr *manager.Manager, remoteTask, localTask core.Task) {
+	f := startPeerViewOnMini(t, miniOpts{})
+	return f.m, f.remoteMgr, f.remoteTask, f.localTask
+}
+
+type miniOpts struct {
+	listFiles   func(cwd string) []string // the host's file lister (list_files)
+	beforeEnter func(m *Model)            // runs in the local chat, before the view opens
+}
+
+type miniFixture struct {
+	m                     *Model
+	remoteMgr, localMgr   *manager.Manager
+	remoteTask, localTask core.Task
+	// What each side's agent received.
+	remoteAgent, localAgent *promptCatcher
+}
+
+type caughtPrompt struct {
+	text string
+	atts []core.Attachment
+}
+
+// promptCatcher is an agent that records each prompt (with its images) and finishes the turn.
+type promptCatcher struct {
+	h      core.Harness
+	events chan core.Event
+	mu     sync.Mutex
+	got    []caughtPrompt
+}
+
+func newPromptCatcher(h core.Harness) *promptCatcher {
+	return &promptCatcher{h: h, events: make(chan core.Event, 64)}
+}
+
+func (p *promptCatcher) Harness() core.Harness     { return p.h }
+func (p *promptCatcher) Events() <-chan core.Event { return p.events }
+func (p *promptCatcher) Start(context.Context, adapter.StartOptions) (string, error) {
+	return "native-" + string(p.h), nil
+}
+func (p *promptCatcher) Resume(context.Context, string, adapter.StartOptions) error { return nil }
+func (p *promptCatcher) Cancel(context.Context) error                               { return nil }
+func (p *promptCatcher) Respond(context.Context, core.InputDecision) error          { return nil }
+func (p *promptCatcher) Close() error                                               { return nil }
+func (p *promptCatcher) Prompt(ctx context.Context, text string) error {
+	return p.PromptMultimodal(ctx, text, nil)
+}
+func (p *promptCatcher) PromptMultimodal(_ context.Context, text string, atts []core.Attachment) error {
+	p.mu.Lock()
+	p.got = append(p.got, caughtPrompt{text: text, atts: append([]core.Attachment(nil), atts...)})
+	p.mu.Unlock()
+	go func() { p.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()} }()
+	return nil
+}
+
+func (p *promptCatcher) prompts() []caughtPrompt {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]caughtPrompt(nil), p.got...)
+}
+
+// waitPrompts waits until the agent has received n prompts.
+func (p *promptCatcher) waitPrompts(t *testing.T, n int) []caughtPrompt {
 	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(p.prompts()) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("agent got %d prompts, want %d: %+v", len(p.prompts()), n, p.prompts())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return p.prompts()
+}
+
+func startPeerViewOnMini(t *testing.T, opts miniOpts) *miniFixture {
+	t.Helper()
+	f := &miniFixture{remoteAgent: newPromptCatcher(core.HarnessClaude), localAgent: newPromptCatcher(core.HarnessClaude)}
 	remoteDir := t.TempDir()
 	remoteSt, err := store.Open(filepath.Join(remoteDir, "dxh.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = remoteSt.Close() })
-	remoteMgr, err = manager.New(remoteSt, "")
+	f.remoteMgr, err = manager.New(remoteSt, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(remoteMgr.Close)
-	remoteTask, err = remoteMgr.CreateTaskWithOptions("mini-work", core.HarnessClaude, remoteDir, "claude-opus-5-6", "high")
+	t.Cleanup(f.remoteMgr.Close)
+	f.remoteMgr.SetAdapterFactory(func(core.Harness) (adapter.Adapter, error) { return f.remoteAgent, nil })
+	f.remoteTask, err = f.remoteMgr.CreateTaskWithOptions("mini-work", core.HarnessClaude, remoteDir, "claude-opus-5-6", "high")
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv, err := peer.StartServer(peer.ServerConfig{
 		Store:        remoteSt,
-		Manager:      remoteMgr,
+		Manager:      f.remoteMgr,
 		ListenAddr:   "127.0.0.1:0",
 		ReposBaseDir: filepath.Join(remoteDir, "repos"),
 		PeerName:     "mini",
@@ -53,6 +131,7 @@ func peerViewOnMini(t *testing.T) (m *Model, remoteMgr *manager.Manager, remoteT
 				{ID: "claude-sonnet-5-6", Label: "Sonnet 5.6", DefaultEffort: "medium", Efforts: effs},
 			}}
 		},
+		ListFiles: opts.listFiles,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -77,19 +156,23 @@ func peerViewOnMini(t *testing.T) (m *Model, remoteMgr *manager.Manager, remoteT
 	if err := localSt.CreatePeer(store.PeerRecord{ID: "p_mini", Name: "mini", URL: inv.URL, OutboundToken: pairResp.IssuedToken}); err != nil {
 		t.Fatal(err)
 	}
-	localMgr, err := manager.New(localSt, "")
+	f.localMgr, err = manager.New(localSt, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	localTask, err = localMgr.CreateTaskWithOptions("laptop-work", core.HarnessClaude, t.TempDir(), "claude-opus-5-5", "high")
+	f.localMgr.SetAdapterFactory(func(core.Harness) (adapter.Adapter, error) { return f.localAgent, nil })
+	f.localTask, err = f.localMgr.CreateTaskWithOptions("laptop-work", core.HarnessClaude, t.TempDir(), "claude-opus-5-5", "high")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m = newTestModel(localMgr)
+	m := newTestModel(f.localMgr)
 	t.Cleanup(m.Close)
 	m.width, m.height = 120, 32
 	m.mode = modeChat
-	m.activeTaskID = localTask.ID
+	m.activeTaskID = f.localTask.ID
+	if opts.beforeEnter != nil {
+		opts.beforeEnter(m)
+	}
 
 	_, connCmd := m.handlePeerCommand("view mini")
 	if connCmd == nil || m.mode != modePeerView {
@@ -97,7 +180,8 @@ func peerViewOnMini(t *testing.T) (m *Model, remoteMgr *manager.Manager, remoteT
 	}
 	m.Update(connCmd())
 	pumpPeerUntil(t, m, "the session's first state", func() bool { return m.peerViewTask != nil })
-	return m, remoteMgr, remoteTask, localTask
+	f.m = m
+	return f
 }
 
 // nextPeerFrame applies the host's next frame, failing instead of hanging if none comes.

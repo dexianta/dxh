@@ -51,6 +51,9 @@ type ServerConfig struct {
 	// FetchModels answers a viewer's list_models (defaults to discover.FetchModels: this
 	// host's own harness CLIs decide what its sessions can run).
 	FetchModels func(context.Context, core.Harness) discover.ProviderModels
+	// ListFiles answers a viewer's list_files with a session folder's files (defaults to
+	// workspace.ListFiles), so its @ mentions name files on this host.
+	ListFiles func(cwd string) []string
 	// AllowAnyLocalAddr is only for in-process httptest unit tests.
 	AllowAnyLocalAddr bool
 }
@@ -73,6 +76,7 @@ type Server struct {
 	peerName          string
 	onUpdate          UpdateHook
 	fetchModels       func(context.Context, core.Harness) discover.ProviderModels
+	listFiles         func(cwd string) []string
 	allowAnyLocalAddr bool
 
 	httpSrv *http.Server
@@ -132,6 +136,7 @@ func newServer(cfg ServerConfig) (*Server, error) {
 		peerName:          peerName,
 		onUpdate:          cfg.OnUpdate,
 		fetchModels:       cfg.FetchModels,
+		listFiles:         cfg.ListFiles,
 		allowAnyLocalAddr: cfg.AllowAnyLocalAddr,
 		relayCtx:          relayCtx,
 		relayCancel:       relayCancel,

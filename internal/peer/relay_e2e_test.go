@@ -1,16 +1,20 @@
 package peer_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"net"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
@@ -252,6 +256,60 @@ func TestRelayPeerEndToEndForkPullAndStream(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for initial peer stream frame over relay")
 	}
+
+	// 9. A prompt with a screenshot-sized image crosses the relay (64 KiB tunnel frames) whole.
+	agent := &relayImageCatcher{events: make(chan core.Event, 16)}
+	miniMgr.SetAdapterFactory(func(core.Harness) (adapter.Adapter, error) { return agent, nil })
+	shot := make([]byte, 6<<20)
+	if _, err := rand.Read(shot); err != nil {
+		t.Fatal(err)
+	}
+	copy(shot, "\x89PNG\r\n\x1a\n")
+	if err := sc.Send(peer.StreamAction{Type: "send_prompt_images", TaskID: forkResp.TaskID, Text: "over the relay", Images: []peer.StreamImage{{Name: "shot.png", Data: shot}}}); err != nil {
+		t.Fatalf("send image prompt over relay: %v", err)
+	}
+	waitUntil(t, 20*time.Second, "mini's session gets the image prompt", func() bool { return agent.got() != nil })
+	atts := agent.got()
+	if len(atts) != 1 {
+		t.Fatalf("mini's session got %d images", len(atts))
+	}
+	if b, err := os.ReadFile(atts[0].Path); err != nil || !bytes.Equal(b, shot) {
+		t.Fatalf("the image saved on mini differs from the one sent (err %v)", err)
+	}
+}
+
+// relayImageCatcher is an agent that keeps the first prompt's images.
+type relayImageCatcher struct {
+	events chan core.Event
+	mu     sync.Mutex
+	atts   []core.Attachment
+}
+
+func (c *relayImageCatcher) Harness() core.Harness     { return core.HarnessClaude }
+func (c *relayImageCatcher) Events() <-chan core.Event { return c.events }
+func (c *relayImageCatcher) Start(context.Context, adapter.StartOptions) (string, error) {
+	return "native-1", nil
+}
+func (c *relayImageCatcher) Resume(context.Context, string, adapter.StartOptions) error { return nil }
+func (c *relayImageCatcher) Cancel(context.Context) error                               { return nil }
+func (c *relayImageCatcher) Respond(context.Context, core.InputDecision) error          { return nil }
+func (c *relayImageCatcher) Close() error                                               { return nil }
+func (c *relayImageCatcher) Prompt(ctx context.Context, text string) error {
+	return c.PromptMultimodal(ctx, text, nil)
+}
+func (c *relayImageCatcher) PromptMultimodal(_ context.Context, _ string, atts []core.Attachment) error {
+	c.mu.Lock()
+	if c.atts == nil {
+		c.atts = append([]core.Attachment{}, atts...)
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *relayImageCatcher) got() []core.Attachment {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.atts
 }
 
 func TestParseRelayTargetIDStrict(t *testing.T) {

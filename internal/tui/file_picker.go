@@ -1,10 +1,6 @@
 package tui
 
 import (
-	"bytes"
-	"context"
-	"io/fs"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -15,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dexianta/dxh/internal/manager"
+	"github.com/dexianta/dxh/internal/workspace"
 )
 
 type repoFilesMsg struct {
@@ -26,6 +23,9 @@ type fileCacheEntry struct {
 	Files    []string
 	LoadedAt time.Time
 	Loading  bool
+	// A session on another host: when its files were asked for, and why they couldn't be.
+	AskedAt time.Time
+	Err     string
 }
 
 type mentionCandidate struct {
@@ -36,10 +36,7 @@ type mentionCandidate struct {
 	Score  int
 }
 
-const (
-	fileCacheTTL = 15 * time.Second
-	maxRepoFiles = 5000
-)
+const fileCacheTTL = 15 * time.Second
 
 // mentionTokenAtCursor returns (active, atIdx, query) when the composer cursor sits inside
 // an @mention token preceded by start-of-input or whitespace (never inside emails like a@b.com).
@@ -84,66 +81,9 @@ func (m *Model) ensureRepoFilesCmd(cwd string) tea.Cmd {
 	cur.Loading = true
 	m.fileCache[cwd] = cur
 	return func() tea.Msg {
-		files := listWorkspaceFiles(cwd)
+		files := workspace.ListFiles(cwd)
 		return repoFilesMsg{Cwd: cwd, Files: files}
 	}
-}
-
-func listWorkspaceFiles(cwd string) []string {
-	// 1. Fast path: git ls-files (automatically honors .gitignore and skips .git).
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", cwd, "ls-files", "--cached", "--others", "--exclude-standard")
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err == nil {
-		raw := strings.Split(strings.TrimSpace(out.String()), "\n")
-		files := make([]string, 0, min(len(raw), maxRepoFiles))
-		seen := make(map[string]bool, len(raw))
-		for _, line := range raw {
-			line = strings.TrimSpace(line)
-			if line == "" || seen[line] {
-				continue
-			}
-			seen[line] = true
-			files = append(files, filepath.ToSlash(line))
-			if len(files) >= maxRepoFiles {
-				break
-			}
-		}
-		if len(files) > 0 {
-			return files
-		}
-	}
-
-	// 2. Fallback: bounded WalkDir for non-git folders.
-	skipDirs := map[string]bool{
-		".git": true, "node_modules": true, "vendor": true, ".next": true,
-		"dist": true, "build": true, "target": true, "__pycache__": true,
-		".venv": true, "venv": true, ".dxh": true, ".claude": true,
-	}
-	var files []string
-	_ = filepath.WalkDir(cwd, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if path != cwd && skipDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		rel, err := filepath.Rel(cwd, path)
-		if err != nil || rel == "." {
-			return nil
-		}
-		files = append(files, filepath.ToSlash(rel))
-		if len(files) >= maxRepoFiles {
-			return fs.SkipAll
-		}
-		return nil
-	})
-	return files
 }
 
 // fuzzyMatchScore scores candidate against query using case-insensitive subsequence matching
@@ -228,7 +168,14 @@ func (m *Model) mentionDropdownState(snap manager.TaskSnapshot) (bool, int, stri
 	}
 
 	entry := m.fileCache[snap.Task.Cwd]
-	for _, f := range entry.Files {
+	out = rankMentionCandidates(append(out, fileMentionCandidates(entry.Files, query)...))
+	return true, start, query, out, entry.Loading
+}
+
+// fileMentionCandidates are the files matching query, for the @ dropdown.
+func fileMentionCandidates(files []string, query string) []mentionCandidate {
+	var out []mentionCandidate
+	for _, f := range files {
 		if ok, sc := fuzzyMatchScore(f, query); ok {
 			out = append(out, mentionCandidate{
 				Kind:   "file",
@@ -239,7 +186,11 @@ func (m *Model) mentionDropdownState(snap manager.TaskSnapshot) (bool, int, stri
 			})
 		}
 	}
+	return out
+}
 
+// rankMentionCandidates puts the best matches first and keeps the top 20.
+func rankMentionCandidates(out []mentionCandidate) []mentionCandidate {
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Score != out[j].Score {
 			return out[i].Score > out[j].Score
@@ -249,7 +200,36 @@ func (m *Model) mentionDropdownState(snap manager.TaskSnapshot) (bool, int, stri
 	if len(out) > 20 {
 		out = out[:20]
 	}
-	return true, start, query, out, entry.Loading
+	return out
+}
+
+// mentionMenuKey handles a key while the @ dropdown is open (start and matches from its
+// state): moving, inserting, or hiding it. Unhandled keys go on to the composer.
+func (m *Model) mentionMenuKey(key string, start int, matches []mentionCandidate) bool {
+	if m.mentionCursor >= len(matches) && len(matches) > 0 {
+		m.mentionCursor = len(matches) - 1
+	}
+	switch key {
+	case "up", "ctrl+p":
+		if len(matches) > 0 {
+			m.mentionCursor = (m.mentionCursor + len(matches) - 1) % len(matches)
+		}
+		return true
+	case "down", "ctrl+n":
+		if len(matches) > 0 {
+			m.mentionCursor = (m.mentionCursor + 1) % len(matches)
+		}
+		return true
+	case "tab", "enter":
+		if len(matches) > 0 {
+			m.applyMentionCandidate(start, matches[m.mentionCursor])
+			return true
+		}
+	case "esc":
+		m.mentionHidden = true
+		return true
+	}
+	return false
 }
 
 func (m *Model) applyMentionCandidate(start int, cand mentionCandidate) {

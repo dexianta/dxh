@@ -21,6 +21,7 @@ import (
 	"github.com/dexianta/dxh/internal/host"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
+	"github.com/dexianta/dxh/internal/workspace"
 )
 
 var ansiRE = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
@@ -3034,7 +3035,7 @@ func TestCoreDailyDriverFeatures(t *testing.T) {
 		t.Fatalf("expected email address NOT to trigger @file mention picker")
 	}
 	m.fileCache[repo] = fileCacheEntry{
-		Files:    listWorkspaceFiles(repo),
+		Files:    workspace.ListFiles(repo),
 		LoadedAt: time.Now(),
 	}
 	m.inputRunes = []rune("check @app")

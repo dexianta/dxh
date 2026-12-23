@@ -96,9 +96,11 @@ type catalogDiskRefreshMsg struct {
 }
 type clipboardPasteMsg struct {
 	taskID string
-	att    *core.Attachment
-	text   string
-	err    error
+	// peerSeq, when set, is the remote view (peerStreamSeq) the paste was for.
+	peerSeq int
+	att     *core.Attachment
+	text    string
+	err     error
 }
 
 // catalogEntry unifies local dxh tasks and discovered native sessions into one seamless catalog row.
@@ -482,6 +484,16 @@ type Model struct {
 	peerViewInitialTask  string
 	peerViewCatalogKey   string
 	peerViewDrafts       map[string][]rune
+	// Images: the local composer's while a remote view has the composer, and those left in
+	// a catalog session's remote draft.
+	peerViewSavedAtts []core.Attachment
+	peerViewDraftAtts map[string][]core.Attachment
+	// @ mentions and images to a session on another host: whether its stream lists its
+	// files and takes images (peer.PeerFeatureFiles / PeerFeatureImages).
+	peerHasFiles  bool
+	peerHasImages bool
+	// The prompt with images last sent, kept until the host answers it, to put back if refused.
+	peerPendingImages *peerImageSendFailedMsg
 	// /model on a session on another host: that host's dxh version, whether its stream
 	// answers /model (peer.PeerFeatureModels), and its own model lists.
 	peerViewVersion string
@@ -1121,6 +1133,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setErrorToast("Clipboard: " + msg.err.Error())
 			return m, nil
 		}
+		if msg.peerSeq != 0 {
+			if m.mode == modePeerView && msg.peerSeq == m.peerStreamSeq {
+				m.pastePeerClipboard(msg)
+			}
+			return m, nil
+		}
 		if m.mode != modeChat || (msg.taskID != "" && msg.taskID != m.activeTaskID) {
 			return m, nil
 		}
@@ -1433,6 +1451,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		lines = append(lines, styleDim.Render(fmt.Sprintf("Commands: /peer view %s <id> · /fork pull @%s <id>", msg.peerName, msg.peerName)))
 		m.showPeerCard(fmt.Sprintf("tasks · @%s (%d)", msg.peerName, len(msg.tasks)), lines)
+		return m, nil
+
+	case peerImageSendFailedMsg:
+		m.handlePeerImageSendFailed(msg)
 		return m, nil
 
 	case peerStreamConnectedMsg:
@@ -3961,30 +3983,8 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// @file / @session fuzzy dropdown interception when cursor sits inside an @token.
-	if mActive, mStart, _, mMatches, _ := m.mentionDropdownState(snap); mActive {
-		if m.mentionCursor >= len(mMatches) && len(mMatches) > 0 {
-			m.mentionCursor = len(mMatches) - 1
-		}
-		switch key {
-		case "up", "ctrl+p":
-			if len(mMatches) > 0 {
-				m.mentionCursor = (m.mentionCursor + len(mMatches) - 1) % len(mMatches)
-			}
-			return m, nil
-		case "down", "ctrl+n":
-			if len(mMatches) > 0 {
-				m.mentionCursor = (m.mentionCursor + 1) % len(mMatches)
-			}
-			return m, nil
-		case "tab", "enter":
-			if len(mMatches) > 0 {
-				m.applyMentionCandidate(mStart, mMatches[m.mentionCursor])
-				return m, nil
-			}
-		case "esc":
-			m.mentionHidden = true
-			return m, nil
-		}
+	if mActive, mStart, _, mMatches, _ := m.mentionDropdownState(snap); mActive && m.mentionMenuKey(key, mStart, mMatches) {
+		return m, nil
 	}
 
 	// "?" when input is empty opens the shortcuts cheatsheet (matching "? for shortcuts").
