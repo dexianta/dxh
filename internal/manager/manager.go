@@ -3477,13 +3477,14 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 			}
 			_ = ad.Close()
 			ad = nil
-			if errors.Is(lastResumeErr, adapter.ErrSessionNotFound) || errors.Is(lastResumeErr, adapter.ErrHarnessNotInstalled) {
-				break // definitive: retrying can't bring the session back
+			if errors.Is(lastResumeErr, adapter.ErrSessionNotFound) ||
+				errors.Is(lastResumeErr, adapter.ErrHarnessNotInstalled) ||
+				errors.Is(lastResumeErr, adapter.ErrSessionLocked) {
+				break // definitive: retrying immediately can't restore or unlock the session
 			}
 		}
-		if !resumed && errors.Is(lastResumeErr, adapter.ErrHarnessNotInstalled) {
-			// Not a missing session ("executable file not found" must not look like one):
-			// keep the session and report the missing CLI.
+		if !resumed && (errors.Is(lastResumeErr, adapter.ErrHarnessNotInstalled) || errors.Is(lastResumeErr, adapter.ErrSessionLocked)) {
+			// Not a missing session: keep the session ID and report the clean error directly.
 			return nil, "", lastResumeErr
 		}
 		if !resumed {

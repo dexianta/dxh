@@ -6,14 +6,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
+)
+
+var (
+	// codexActiveWriterBackoffs bounds the brief standalone retries when `thread/resume`
+	// hits a transient SQLite single-writer conflict (e.g. a previous dxh or Ctrl+O
+	// codex process still exiting).
+	codexActiveWriterBackoffs = []time.Duration{300 * time.Millisecond, 600 * time.Millisecond}
+	codexDaemonDialTimeout    = 2500 * time.Millisecond
 )
 
 type codexPendingReq struct {
@@ -23,11 +36,14 @@ type codexPendingReq struct {
 	questionIDs []string        // for item/tool/requestUserInput
 }
 
-// CodexAdapter drives `codex app-server --listen stdio://` over v2 JSON-RPC.
+// CodexAdapter drives `codex app-server --listen stdio://` over v2 JSON-RPC,
+// falling back to Codex's shared app-server daemon WebSocket socket on resume
+// when another client holds the thread's writer lock.
 type CodexAdapter struct {
 	mu              sync.Mutex
 	cmd             *exec.Cmd
 	stdin           io.WriteCloser
+	wsConn          *websocket.Conn
 	peer            *rpcPeer
 	launchGen       uint64
 	fallbackAllowed bool
@@ -70,31 +86,7 @@ func (c *CodexAdapter) emitMany(evs ...core.Event) {
 }
 
 func (c *CodexAdapter) launch(ctx context.Context, opts StartOptions) error {
-	customBin := opts.BinaryPath != ""
 	bin := harnessBinary("codex", opts)
-
-	// Prefer reusing Codex's shared background app-server daemon via `app-server proxy`
-	// so native `codex` and `dxh` share one backend process and serialize writes safely.
-	if !customBin {
-		c.mu.Lock()
-		c.fallbackAllowed = true
-		c.mu.Unlock()
-		proxyCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-		err := c.launchArgs(proxyCtx, bin, []string{"app-server", "proxy"}, opts)
-		cancel()
-		c.mu.Lock()
-		c.fallbackAllowed = false
-		c.mu.Unlock()
-		if err == nil {
-			return nil
-		}
-		if errors.Is(err, ErrHarnessNotInstalled) {
-			return err // same binary for the fallback: no point trying it
-		}
-		// Reset stderr buffer safely before falling back to standalone stdio server.
-		c.stderrBuf.Reset()
-	}
-
 	return c.launchArgs(ctx, bin, []string{"app-server", "--listen", "stdio://"}, opts)
 }
 
@@ -134,6 +126,68 @@ func (c *CodexAdapter) launchArgs(ctx context.Context, bin string, args []string
 	c.peer = peer
 	c.mu.Unlock()
 
+	if err := c.codexInitialize(ctx, peer); err != nil {
+		_ = c.stopProcessOnly()
+		return fmt.Errorf("codex initialize: %w (stderr: %s)", err, c.stderrBuf.Tail(400))
+	}
+	return nil
+}
+
+// launchDaemonWS connects to Codex's shared background app-server daemon over its
+// Unix-domain WebSocket control socket ($CODEX_HOME/app-server-control/app-server-control.sock).
+func (c *CodexAdapter) launchDaemonWS(ctx context.Context, opts StartOptions) error {
+	sockPath, ok := codexDaemonSocketPath(opts)
+	if !ok || sockPath == "" {
+		return errors.New("codex shared daemon socket unavailable")
+	}
+	if _, err := os.Stat(sockPath); err != nil {
+		return fmt.Errorf("codex shared daemon socket not found: %w", err)
+	}
+
+	dialCtx, cancel := context.WithTimeout(ctx, codexDaemonDialTimeout)
+	defer cancel()
+
+	httpClient := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(dCtx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(dCtx, "unix", sockPath)
+			},
+		},
+	}
+	ws, _, err := websocket.Dial(dialCtx, "ws://localhost/", &websocket.DialOptions{
+		HTTPClient: httpClient,
+	})
+	if err != nil {
+		return fmt.Errorf("codex daemon websocket dial: %w", err)
+	}
+	ws.SetReadLimit(maxAdapterLineBytes)
+
+	c.mu.Lock()
+	c.launchGen++
+	gen := c.launchGen
+	c.wsConn = ws
+	c.mu.Unlock()
+
+	peer := newWSRPCPeer(ws, opts.RawLog, c.onNotify, c.onRequest, func(exitErr error) {
+		c.onExitGen(gen, exitErr)
+	})
+	c.mu.Lock()
+	c.peer = peer
+	closing := c.closing.Load()
+	c.mu.Unlock()
+	if closing {
+		_ = c.stopProcessOnly()
+		return errors.New("codex adapter closing")
+	}
+
+	if err := c.codexInitialize(dialCtx, peer); err != nil {
+		_ = c.stopProcessOnly()
+		return fmt.Errorf("codex daemon initialize: %w", err)
+	}
+	return nil
+}
+
+func (c *CodexAdapter) codexInitialize(ctx context.Context, peer *rpcPeer) error {
 	initParams := map[string]any{
 		"clientInfo": map[string]any{
 			"name":    "dxh",
@@ -146,28 +200,73 @@ func (c *CodexAdapter) launchArgs(ctx context.Context, bin string, args []string
 	}
 	var initRes json.RawMessage
 	if err := peer.Call(ctx, "initialize", initParams, &initRes); err != nil {
-		_ = c.stopProcessOnly()
-		return fmt.Errorf("codex initialize: %w (stderr: %s)", err, c.stderrBuf.Tail(400))
+		return err
 	}
 	if err := peer.Notify("initialized", nil); err != nil {
-		_ = c.stopProcessOnly()
-		return fmt.Errorf("codex initialized notify: %w", err)
+		return fmt.Errorf("initialized notify: %w", err)
 	}
 	return nil
 }
 
-// stopProcessOnly kills a failed launch attempt without closing the adapter's events channel
-// so launch() can cleanly fall back from proxy mode to standalone stdio mode.
+// codexDaemonSocketPath returns the path to Codex's shared app-server daemon socket.
+// When opts.BinaryPath is set (mock test binaries), it only resolves the socket when
+// CODEX_HOME was explicitly passed in opts.Env or opts.BaseEnv so unit tests never
+// accidentally dial a real user daemon on the host machine.
+func codexDaemonSocketPath(opts StartOptions) (string, bool) {
+	codexHome, explicit := envValue(opts.Env, "CODEX_HOME")
+	if !explicit || strings.TrimSpace(codexHome) == "" {
+		if v, ok := envValue(opts.BaseEnv, "CODEX_HOME"); ok && strings.TrimSpace(v) != "" {
+			codexHome = v
+			explicit = true
+		} else {
+			codexHome = ""
+			explicit = false
+		}
+	}
+	if opts.BinaryPath != "" && !explicit {
+		return "", false
+	}
+	if strings.TrimSpace(codexHome) == "" {
+		codexHome = strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	}
+	if strings.TrimSpace(codexHome) == "" {
+		home, ok := envValue(opts.Env, "HOME")
+		if !ok || strings.TrimSpace(home) == "" {
+			home, ok = envValue(opts.BaseEnv, "HOME")
+		}
+		if !ok || strings.TrimSpace(home) == "" {
+			var err error
+			home, err = os.UserHomeDir()
+			if err != nil || strings.TrimSpace(home) == "" {
+				return "", false
+			}
+		}
+		codexHome = filepath.Join(home, ".codex")
+	}
+	return filepath.Join(codexHome, "app-server-control", "app-server-control.sock"), true
+}
+
+// stopProcessOnly tears down an aborted launch attempt without closing the adapter's
+// events channel so Resume can cleanly retry or fall back to the shared daemon socket.
 func (c *CodexAdapter) stopProcessOnly() error {
 	c.mu.Lock()
 	c.launchGen++ // invalidate any in-flight onExit from the aborted attempt
 	stdin := c.stdin
 	cmd := c.cmd
+	wsConn := c.wsConn
+	peer := c.peer
 	c.stdin = nil
 	c.cmd = nil
+	c.wsConn = nil
 	c.peer = nil
 	c.mu.Unlock()
 
+	if peer != nil {
+		_ = peer.Close()
+	}
+	if wsConn != nil {
+		_ = wsConn.CloseNow()
+	}
 	if stdin != nil {
 		_ = stdin.Close()
 	}
@@ -246,13 +345,26 @@ func (c *CodexAdapter) SetModelEffort(_ context.Context, model, effort string) e
 	return nil
 }
 
-func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartOptions) error {
-	if err := c.launch(ctx, opts); err != nil {
-		return err
-	}
+type codexResumeResult struct {
+	Thread struct {
+		ID     string `json:"id"`
+		Status struct {
+			Type string `json:"type"`
+		} `json:"status"`
+		Turns []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"turns"`
+	} `json:"thread"`
+	Model           string `json:"model"`
+	ReasoningEffort string `json:"reasoningEffort"`
+}
+
+func (c *CodexAdapter) callThreadResume(ctx context.Context, sessionID string, opts StartOptions) (codexResumeResult, error) {
 	// Resume may replay live notifications before the RPC reply arrives.
 	c.mu.Lock()
 	c.threadID = sessionID
+	peer := c.peer
 	c.mu.Unlock()
 	approvalPolicy, sandbox := codexPermissionParams(opts.Permissions)
 	params := map[string]any{
@@ -263,28 +375,103 @@ func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartO
 	if opts.Cwd != "" {
 		params["cwd"] = opts.Cwd
 	}
-	var res struct {
-		Thread struct {
-			ID     string `json:"id"`
-			Status struct {
-				Type string `json:"type"`
-			} `json:"status"`
-			Turns []struct {
-				ID     string `json:"id"`
-				Status string `json:"status"`
-			} `json:"turns"`
-		} `json:"thread"`
-		Model           string `json:"model"`
-		ReasoningEffort string `json:"reasoningEffort"`
+	var res codexResumeResult
+	if peer == nil {
+		return res, errors.New("codex rpc connection closed")
 	}
-	if err := c.peer.Call(ctx, "thread/resume", params, &res); err != nil {
+	if err := peer.Call(ctx, "thread/resume", params, &res); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+func sleepWithCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartOptions) error {
+	c.mu.Lock()
+	c.fallbackAllowed = true
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.fallbackAllowed = false
+		c.mu.Unlock()
+	}()
+
+	if err := c.launch(ctx, opts); err != nil {
 		_ = c.Close()
+		return err
+	}
+	res, err := c.callThreadResume(ctx, sessionID, opts)
+	if err != nil && isCodexActiveWriterErr(err) {
+		// Brief standalone retries absorb a previous dxh or Ctrl+O codex process releasing
+		// the SQLite writer lock during exit.
+		for _, delay := range codexActiveWriterBackoffs {
+			_ = c.stopProcessOnly()
+			c.stderrBuf.Reset()
+			if sErr := sleepWithCtx(ctx, delay); sErr != nil {
+				_ = c.Close()
+				return sErr
+			}
+			if lErr := c.launch(ctx, opts); lErr != nil {
+				_ = c.Close()
+				return lErr
+			}
+			res, err = c.callThreadResume(ctx, sessionID, opts)
+			if err == nil || !isCodexActiveWriterErr(err) {
+				break
+			}
+		}
+		// If still locked, try Codex's shared background app-server daemon over WebSocket
+		// so we can attach cleanly when that daemon owns the thread.
+		if err != nil && isCodexActiveWriterErr(err) {
+			_ = c.stopProcessOnly()
+			c.stderrBuf.Reset()
+			if wsErr := c.launchDaemonWS(ctx, opts); wsErr == nil {
+				wsRes, wsResumeErr := c.callThreadResume(ctx, sessionID, opts)
+				if wsResumeErr == nil {
+					res = wsRes
+					err = nil
+				} else if ctx.Err() != nil {
+					_ = c.Close()
+					return ctx.Err()
+				}
+				// Otherwise keep the confirmed active-writer error rather than letting
+				// a daemon mismatch masquerade as a missing thread.
+			}
+		}
+	}
+	if err != nil {
+		_ = c.Close()
+		if isCodexActiveWriterErr(err) {
+			return fmt.Errorf("codex session %s: %w (such as Codex Desktop or another terminal); close or switch away from it there and retry, or run /fork to continue in a new thread", shortCodexThreadID(sessionID), ErrSessionLocked)
+		}
 		if isCodexMissingThreadErr(err) {
 			// Classify from the RPC error itself, never the stderr tail (unrelated log lines
 			// containing "not found" must not trigger a fresh-thread fallback).
 			return fmt.Errorf("codex thread/resume %s: %w: %v", sessionID, ErrSessionNotFound, err)
 		}
 		return fmt.Errorf("codex thread/resume %s: %w (stderr: %s)", sessionID, err, c.stderrBuf.Tail(400))
+	}
+
+	c.mu.Lock()
+	c.fallbackAllowed = false
+	closedEarly := c.peer == nil || c.peer.IsClosed()
+	c.mu.Unlock()
+	if closedEarly {
+		_ = c.Close()
+		return fmt.Errorf("codex thread/resume %s: rpc connection closed", sessionID)
 	}
 	tid := res.Thread.ID
 	if tid == "" {
@@ -463,6 +650,16 @@ func (c *CodexAdapter) Respond(ctx context.Context, decision core.InputDecision)
 		return fmt.Errorf("%w: codex request %q", ErrNoPendingRequest, decision.RequestID)
 	}
 
+	c.mu.Lock()
+	peer := c.peer
+	c.mu.Unlock()
+	if peer == nil {
+		c.reqMu.Lock()
+		c.pending[decision.RequestID] = req
+		c.reqMu.Unlock()
+		return errors.New("codex rpc connection closed")
+	}
+
 	var err error
 	switch req.method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
@@ -477,7 +674,7 @@ func (c *CodexAdapter) Respond(ctx context.Context, decision core.InputDecision)
 		default:
 			d = "decline"
 		}
-		err = c.peer.ReplyResult(req.rpcID, map[string]any{"decision": d})
+		err = peer.ReplyResult(req.rpcID, map[string]any{"decision": d})
 
 	case "item/permissions/requestApproval":
 		if decision.Action == "allow_once" || decision.Action == "allow_always" {
@@ -485,12 +682,12 @@ func (c *CodexAdapter) Respond(ctx context.Context, decision core.InputDecision)
 			if decision.Action == "allow_always" {
 				scope = "session"
 			}
-			err = c.peer.ReplyResult(req.rpcID, map[string]any{
+			err = peer.ReplyResult(req.rpcID, map[string]any{
 				"permissions": req.permissions,
 				"scope":       scope,
 			})
 		} else {
-			err = c.peer.ReplyResult(req.rpcID, map[string]any{
+			err = peer.ReplyResult(req.rpcID, map[string]any{
 				"permissions": map[string]any{},
 			})
 		}
@@ -510,10 +707,10 @@ func (c *CodexAdapter) Respond(ctx context.Context, decision core.InputDecision)
 			}
 			answers[qid] = map[string]any{"answers": []string{ans}}
 		}
-		err = c.peer.ReplyResult(req.rpcID, map[string]any{"answers": answers})
+		err = peer.ReplyResult(req.rpcID, map[string]any{"answers": answers})
 
 	default:
-		err = c.peer.ReplyError(req.rpcID, -32601, "unhandled codex request method: "+req.method)
+		err = peer.ReplyError(req.rpcID, -32601, "unhandled codex request method: "+req.method)
 	}
 	if err != nil {
 		// Not delivered: keep the request answerable, so the caller can show it again.
@@ -1022,7 +1219,12 @@ func (c *CodexAdapter) onRequest(id json.RawMessage, method string, params json.
 		})
 
 	default:
-		_ = c.peer.ReplyError(id, -32601, "unsupported server request: "+method)
+		c.mu.Lock()
+		peer := c.peer
+		c.mu.Unlock()
+		if peer != nil {
+			_ = peer.ReplyError(id, -32601, "unsupported server request: "+method)
+		}
 	}
 }
 
@@ -1036,9 +1238,9 @@ func defaultPermOptions() []core.InputOption {
 
 func (c *CodexAdapter) onExitGen(gen uint64, err error) {
 	c.mu.Lock()
-	if gen != c.launchGen || c.cmd == nil || c.fallbackAllowed {
+	if gen != c.launchGen || (c.cmd == nil && c.wsConn == nil) || c.fallbackAllowed {
 		c.mu.Unlock()
-		// Expected exit during proxy->standalone fallback or explicit Close().
+		// Expected exit during fallback or explicit Close().
 		return
 	}
 	inTurn := c.activeTurnID != ""
@@ -1079,13 +1281,42 @@ func (c *CodexAdapter) Close() error {
 	c.launchGen++
 	stdin := c.stdin
 	cmd := c.cmd
+	wsConn := c.wsConn
+	peer := c.peer
 	c.stdin = nil
 	c.cmd = nil
+	c.wsConn = nil
+	c.peer = nil
 	c.mu.Unlock()
 
+	if peer != nil {
+		_ = peer.Close()
+	}
+	if wsConn != nil {
+		_ = wsConn.CloseNow()
+	}
 	stopProcess(cmd, stdin)
 	c.closeEvents()
 	return nil
+}
+
+// isCodexActiveWriterErr matches Codex's SQLite thread-store single-writer conflict,
+// returned when another Codex process currently owns the thread.
+func isCodexActiveWriterErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "already has an active writer") ||
+		strings.Contains(low, "thread-store conflict")
+}
+
+func shortCodexThreadID(id string) string {
+	id = strings.TrimSpace(id)
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }
 
 // isCodexMissingThreadErr matches Codex's "thread is gone" resume errors, e.g.

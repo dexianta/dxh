@@ -12,6 +12,9 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
 )
 
 // resolveBinary finds a harness binary in PATH or standard local install dirs.
@@ -57,12 +60,16 @@ func (e *rpcError) Error() string {
 	return fmt.Sprintf("rpc error %d: %s", e.Code, e.Message)
 }
 
-// rpcPeer manages bidirectional newline-delimited JSON-RPC 2.0 over stdin/stdout pipes.
+// rpcPeer manages bidirectional JSON-RPC 2.0 over either newline-delimited stdin/stdout pipes
+// or WebSocket text frames (used to talk to Codex's shared app-server daemon socket).
 type rpcPeer struct {
-	w       io.Writer
-	writeMu sync.Mutex
-	rawLog  io.Writer
-	rawMu   sync.Mutex
+	w        io.Writer
+	ws       *websocket.Conn
+	wsCtx    context.Context
+	wsCancel context.CancelFunc
+	writeMu  sync.Mutex
+	rawLog   io.Writer
+	rawMu    sync.Mutex
 
 	nextID atomic.Int64
 
@@ -93,6 +100,42 @@ func newRPCPeer(r io.Reader, w io.Writer, rawLog io.Writer,
 	}
 	go p.readLoop(r)
 	return p
+}
+
+func newWSRPCPeer(ws *websocket.Conn, rawLog io.Writer,
+	onNotify func(method string, params json.RawMessage),
+	onRequest func(id json.RawMessage, method string, params json.RawMessage),
+	onExit func(err error),
+) *rpcPeer {
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	p := &rpcPeer{
+		ws:        ws,
+		wsCtx:     wsCtx,
+		wsCancel:  wsCancel,
+		rawLog:    rawLog,
+		pending:   make(map[string]chan rpcMessage),
+		onNotify:  onNotify,
+		onRequest: onRequest,
+		onExit:    onExit,
+		done:      make(chan struct{}),
+	}
+	go p.readLoopWS()
+	return p
+}
+
+// Close closes a WebSocket-backed rpcPeer immediately without blocking on a close handshake.
+// For pipe-backed peers, the caller closes the underlying pipes/process.
+func (p *rpcPeer) Close() error {
+	if p == nil {
+		return nil
+	}
+	if p.wsCancel != nil {
+		p.wsCancel()
+	}
+	if p.ws != nil {
+		return p.ws.CloseNow()
+	}
+	return nil
 }
 
 func (p *rpcPeer) logRaw(dir string, line []byte) {
@@ -140,6 +183,36 @@ func (p *rpcPeer) readLoop(r io.Reader) {
 		}
 	}
 
+	p.finishReadLoop(readErr)
+}
+
+func (p *rpcPeer) readLoopWS() {
+	defer close(p.done)
+
+	var readErr error
+	for {
+		_, data, err := p.ws.Read(p.wsCtx)
+		if err != nil {
+			status := websocket.CloseStatus(err)
+			if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) &&
+				status != websocket.StatusNormalClosure && status != websocket.StatusGoingAway {
+				readErr = err
+			}
+			break
+		}
+		if len(data) > 0 {
+			p.logRaw("<<", data)
+			var msg rpcMessage
+			if uErr := json.Unmarshal(data, &msg); uErr == nil {
+				p.dispatch(msg)
+			}
+		}
+	}
+
+	p.finishReadLoop(readErr)
+}
+
+func (p *rpcPeer) finishReadLoop(readErr error) {
 	// Mark closed and unblock any in-flight RPC callers atomically under pendingMu
 	// so StartCall can never register into p.pending after the EOF sweep.
 	p.pendingMu.Lock()
@@ -192,6 +265,13 @@ func (p *rpcPeer) sendRaw(v any) error {
 		return err
 	}
 	p.logRaw(">>", b)
+	if p.ws != nil {
+		p.writeMu.Lock()
+		defer p.writeMu.Unlock()
+		writeCtx, cancel := context.WithTimeout(p.wsCtx, 10*time.Second)
+		defer cancel()
+		return p.ws.Write(writeCtx, websocket.MessageText, b)
+	}
 	b = append(b, '\n')
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()

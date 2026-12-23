@@ -272,6 +272,12 @@ func classifyStartErr(bin string, err error) error {
 // (deleted, archived, or from another machine), so the caller should start a fresh one.
 var ErrSessionNotFound = errors.New("native session not found")
 
+// ErrSessionLocked reports that the native session/thread is currently held exclusively by
+// another process (e.g. Codex Desktop or another terminal) and cannot be resumed until that
+// process releases it. Retrying immediately won't help, and callers must keep the session ID
+// rather than starting a fresh thread.
+var ErrSessionLocked = errors.New("session is currently open in another process")
+
 // ErrNoPendingRequest: Respond named a request the harness no longer holds (it withdrew it,
 // or it was already answered). The caller must not put it back in front of the user, since
 // no answer to it can be delivered.
