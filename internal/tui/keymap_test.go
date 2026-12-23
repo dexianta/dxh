@@ -178,6 +178,11 @@ func TestCatalogFooterKeepsEssentialHintsWhenNarrow(t *testing.T) {
 		if w >= 60 && !strings.Contains(footer, "n new") {
 			t.Errorf("width %d: footer lost n new: %q", w, footer)
 		}
+		if w >= 200 {
+			if !strings.Contains(footer, "x kill") || !strings.Contains(footer, "M hosts") {
+				t.Errorf("width %d: footer should include x kill and M hosts: %q", w, footer)
+			}
+		}
 		assertLayoutFits(t, fmt.Sprintf("catalog footer %d", w), m.View(), w, 20)
 	}
 	m := uxCatalogModel(t, 60, 20)

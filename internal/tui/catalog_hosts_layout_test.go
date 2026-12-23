@@ -110,11 +110,19 @@ func TestHostPickerNarrowKeepsTheCount(t *testing.T) {
 }
 
 func TestHostPickerRefreshKeyAndHint(t *testing.T) {
-	m := hostPickerModel(t, 100)
+	m := hostPickerModel(t, 68)
 	m.catalogHostPicker = true
+	m.hostPicker.explicit = true
 	view := stripANSI(m.viewCatalogHostPicker())
-	if !strings.Contains(view, "r Refresh") {
-		t.Fatalf("expected 'r Refresh' hint in host picker footer:\n%s", view)
+	for _, want := range []string{"x Remove", "r Refresh", "Esc Close"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected %q cleanly wrapped (not clipped) in 68-col host picker footer:\n%s", want, view)
+		}
+	}
+	for _, l := range strings.Split(view, "\n") {
+		if w := lipgloss.Width(l); w > 68 {
+			t.Fatalf("row exceeded 68 cols (%d): %q", w, l)
+		}
 	}
 	_, cmd := m.updateCatalogHostPicker(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
 	if cmd == nil {

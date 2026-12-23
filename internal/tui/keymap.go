@@ -49,7 +49,7 @@ func catalogKeymap() []keySection {
 			{Keys: "f", Desc: "Fork session (context + isolated worktree)"},
 			{Keys: "s", Desc: "Switch harness (dxh sessions)"},
 			{Keys: "p", Desc: "Toggle auto / ask permissions"},
-			{Keys: "x d", Desc: "Kill & archive · remove parked item"},
+			{Keys: "x d", Desc: "Kill & archive · remove parked item", HintKey: "x", Hint: "kill", HintPri: 6},
 			{Keys: "o Ctrl+O", Desc: "Open in the native CLI", HintKey: "Ctrl+O", Hint: "native", HintPri: 9},
 		}},
 		{"FOLDERS & VIEW", []keyBinding{
@@ -59,7 +59,7 @@ func catalogKeymap() []keySection {
 			{Keys: "g", Desc: "Group by inbox → folder → provider (sub-agents stay in their own section)", HintKey: "g", Hint: "group", HintPri: 7},
 			{Keys: "v", Desc: "Show / hide the Peek pane (≥116 cols)", HintKey: "v", Hint: "peek", HintPri: 8},
 			{Keys: "m", Desc: "Load / hide sessions older than 3 days"},
-			{Keys: "M", Desc: "Hosts page (switch, add, share, update, remove)"},
+			{Keys: "M", Desc: "Hosts page (switch, add, share, update, remove)", HintKey: "M", Hint: "hosts", HintPri: 5},
 			{Keys: "Alt+P", Desc: "Notes & Parked tab"},
 			{Keys: "Alt+T", Desc: "Topics across all folders"},
 			{Keys: "Ctrl+R", Desc: "Rescan for sessions"},

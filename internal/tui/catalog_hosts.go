@@ -858,26 +858,56 @@ func (m *Model) viewCatalogHostPicker() string {
 	}
 
 	hint := func(key, desc string) string { return styleKeyHint.Render(key) + styleMuted.Render(" "+desc) }
+	dimHint := func(key, desc string) string { return styleDim.Render(key + " " + desc) }
 	selectedID := choices[cursor]
+	canUpdate := selectedID == localCatalogHost
+	canRemove := false
+	if h, ok := m.catalogHosts[selectedID]; ok {
+		canUpdate = h.online && !h.failed
+		canRemove = !h.viaRelay
+	}
 	var parts []string
 	parts = append(parts, hint("↑↓", "Choose host"), hint("Enter", "Open"))
-	if selectedID == localCatalogHost {
+	if canUpdate {
 		parts = append(parts, hint("u", "Update"))
-	} else if h, ok := m.catalogHosts[selectedID]; ok {
-		if h.online && !h.failed {
-			parts = append(parts, hint("u", "Update"))
-		}
-		if !h.viaRelay {
-			parts = append(parts, hint("x", "Remove"))
-		}
+	} else {
+		parts = append(parts, dimHint("u", "Update"))
+	}
+	if canRemove {
+		parts = append(parts, hint("x", "Remove"))
+	} else {
+		parts = append(parts, dimHint("x", "Remove"))
 	}
 	parts = append(parts, hint("a", "Add"), hint("s", "Share"), hint("r", "Refresh"))
 	if m.activeTaskID != "" || m.hostPicker.explicit || m.catalogHostChosen || len(m.catalogHosts) == 0 {
 		parts = append(parts, hint("Esc", "Close"))
 	}
-	keys := " " + strings.Join(parts, "  ")
-	out = append(out, "", clipANSIWidth(keys, m.width))
+	out = append(out, "")
+	out = append(out, wrapHostHintLines(parts, m.width)...)
 	return strings.Join(out, "\n")
+}
+
+// wrapHostHintLines lays out key hints across one or more lines without slicing a hint mid-word.
+func wrapHostHintLines(parts []string, width int) []string {
+	if len(parts) == 0 {
+		return nil
+	}
+	var lines []string
+	cur := " " + parts[0]
+	curW := 1 + lipgloss.Width(parts[0])
+	for _, p := range parts[1:] {
+		pw := lipgloss.Width(p)
+		if width > 0 && curW+2+pw > width {
+			lines = append(lines, clipANSIWidth(cur, width))
+			cur = " " + p
+			curW = 1 + pw
+			continue
+		}
+		cur += "  " + p
+		curW += 2 + pw
+	}
+	lines = append(lines, clipANSIWidth(cur, width))
+	return lines
 }
 
 func (m *Model) renderHostPickerSubPanel() []string {
