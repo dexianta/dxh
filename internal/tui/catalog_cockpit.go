@@ -566,11 +566,16 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		}
 	}
 
-	renderBadges := func(t folderTab, bg *lipgloss.AdaptiveColor) string {
+	onAccentFg := lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#0D1117"}
+
+	renderBadges := func(t folderTab, bg *lipgloss.AdaptiveColor, inverted bool) string {
 		if t.Cwd == "" {
 			return ""
 		}
 		applyBg := func(st lipgloss.Style) lipgloss.Style {
+			if inverted && bg != nil {
+				return lipgloss.NewStyle().Background(*bg).Foreground(onAccentFg).Bold(true)
+			}
 			if bg != nil {
 				return st.Background(*bg)
 			}
@@ -610,31 +615,33 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		}
 		if active {
 			if m.catalogFolderFocus {
-				bgColor := colorSelectBg
+				bgColor := colorAccent
 				sp := lipgloss.NewStyle().Background(bgColor).Render(" ")
-				labelStyle := lipgloss.NewStyle().Background(bgColor).Foreground(colorAccent).Bold(true)
-				arrStyle := lipgloss.NewStyle().Background(bgColor).Foreground(colorAccent)
+				labelStyle := lipgloss.NewStyle().Background(bgColor).Foreground(onAccentFg).Bold(true)
+				arrStyle := lipgloss.NewStyle().Background(bgColor).Foreground(onAccentFg)
 				label := labelStyle.Render(text)
 				if t.Pinned {
-					label = styleWarnBadge.Background(bgColor).Render("📌") + sp + label
+					label = lipgloss.NewStyle().Background(bgColor).Foreground(onAccentFg).Render("📌") + sp + label
 				}
 				label = arrStyle.Render("‹") + sp + label + sp + arrStyle.Render("›")
-				return sp + label + renderBadges(t, &bgColor) + sp
+				return sp + label + renderBadges(t, &bgColor, true) + sp
 			}
-			bgColor := colorPillBg
-			labelStyle := lipgloss.NewStyle().Background(bgColor).Bold(true).Foreground(colorAccent)
-			sp := lipgloss.NewStyle().Background(bgColor).Render(" ")
+			labelStyle := lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
 			label := labelStyle.Render(text)
 			if t.Pinned {
-				label = styleWarnBadge.Background(bgColor).Render("📌") + sp + label
+				label = styleWarnBadge.Render("📌") + " " + label
 			}
-			return sp + label + renderBadges(t, &bgColor) + sp
+			return " " + label + renderBadges(t, nil, false) + " "
 		}
 		pinPrefix := ""
 		if t.Pinned {
 			pinPrefix = styleWarnBadge.Render("📌") + " "
 		}
-		return " " + pinPrefix + styleMuted.Render(text) + renderBadges(t, nil) + " "
+		inactiveStyle := styleMuted
+		if m.catalogFolderFocus {
+			inactiveStyle = styleText
+		}
+		return " " + pinPrefix + inactiveStyle.Render(text) + renderBadges(t, nil, false) + " "
 	}
 
 	// Expand outward from activeIdx so stepping ←/→ always reveals immediate neighbors.
