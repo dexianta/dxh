@@ -227,9 +227,9 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		waiting.busy = importScopedDBs(dbPath, confirmed, logger.Printf)
 	}
 
-	// A peer's update replaces the binary on disk: run it once the work in flight is done, and
-	// not before the peer has its answer and the windows their reload (an idle server would
-	// otherwise close the link the answer goes out on).
+	// A peer or phone update replaces the binary on disk: run it once the work in flight is
+	// done, and not before the caller has its answer (an idle server would otherwise close the
+	// link the answer goes out on). A phone can also force an immediate restart when busy.
 	var control *serverControl
 	update := func(ctx context.Context, checkOnly bool, version string) (host.UpdateOutcome, error) {
 		out, err := hostUpdate(ctx, checkOnly, version)
@@ -238,11 +238,23 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		}
 		return out, err
 	}
+	restartServer := func(now bool) error {
+		if control == nil {
+			return fmt.Errorf("server control not ready")
+		}
+		if now {
+			time.AfterFunc(peerReplyGrace, func() { control.restartNow() })
+		} else {
+			time.AfterFunc(peerReplyGrace, func() { control.whenIdle(leaveRestart, "the dxh on disk") })
+		}
+		return nil
+	}
 	h, err := host.Open(host.Options{
-		DBPath:   dbPath,
-		Isolated: isolated,
-		OwnsLock: confirmed,
-		Update:   update,
+		DBPath:        dbPath,
+		Isolated:      isolated,
+		OwnsLock:      confirmed,
+		Update:        update,
+		RestartServer: restartServer,
 	})
 	if err != nil {
 		return err

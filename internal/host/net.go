@@ -35,8 +35,12 @@ const (
 	settingPeerName          = "peer_name"
 )
 
-// UpdateFunc updates the dxh binary in place, for a peer that asks this host to update.
+// UpdateFunc updates the dxh binary in place, for a peer or paired phone that asks this host to update.
 type UpdateFunc func(ctx context.Context, checkOnly bool, targetVersion string) (UpdateOutcome, error)
+
+// RestartServerFunc restarts the hosting dxh server (now=true interrupts & auto-resumes work
+// in flight; now=false restarts once work in flight finishes).
+type RestartServerFunc func(now bool) error
 
 // UpdateOutcome is what an UpdateFunc did.
 type UpdateOutcome struct {
@@ -49,10 +53,12 @@ type UpdateOutcome struct {
 
 // network is the phone link and the peer connections. It implements backend.Network.
 type network struct {
-	mgr      *manager.Manager
-	st       *store.Store
-	ownsLock bool // confirmed sole owner of the database: may run the peer listener
-	update   UpdateFunc
+	mgr           *manager.Manager
+	st            *store.Store
+	ownsLock      bool // confirmed sole owner of the database: may run the peer listener
+	update        UpdateFunc
+	restartServer RestartServerFunc
+	workReason    func() string
 
 	lifecycle  sync.Mutex // serializes phone and peer listener transitions without blocking status callbacks
 	closed     bool       // guarded by lifecycle
@@ -81,8 +87,16 @@ type pendingReload struct {
 	gen     uint64 // counts reloads, so each window takes each one once
 }
 
-func newNetwork(mgr *manager.Manager, ownsLock bool, update UpdateFunc) *network {
-	return &network{mgr: mgr, st: mgr.Store(), ownsLock: ownsLock, update: update, views: map[string]*peer.StreamClient{}}
+func newNetwork(mgr *manager.Manager, ownsLock bool, update UpdateFunc, restartServer RestartServerFunc, workReason func() string) *network {
+	return &network{
+		mgr:           mgr,
+		st:            mgr.Store(),
+		ownsLock:      ownsLock,
+		update:        update,
+		restartServer: restartServer,
+		workReason:    workReason,
+		views:         map[string]*peer.StreamClient{},
+	}
 }
 
 func (n *network) notify(kind string) { n.mgr.Notify("", kind) }
@@ -225,6 +239,25 @@ func (n *network) startAgent(serverURL, hostToken, localListen string) error {
 			srv.ServeRelayConn(ctx, conn, fromID, fromName)
 		}
 	}
+	var onRemoteUpdate func(ctx context.Context, checkOnly bool, targetVersion string) (remote.UpdateOutcome, error)
+	if n.update != nil {
+		onRemoteUpdate = func(ctx context.Context, checkOnly bool, targetVersion string) (remote.UpdateOutcome, error) {
+			res, err := n.update(ctx, checkOnly, strings.TrimSpace(targetVersion))
+			if err != nil {
+				return remote.UpdateOutcome{}, err
+			}
+			if res.Updated && !checkOnly {
+				n.stageWindowReload(res.ExecutablePath, res.LatestVersion)
+			}
+			return remote.UpdateOutcome{
+				CurrentVersion: res.CurrentVersion,
+				LatestVersion:  res.LatestVersion,
+				ExecutablePath: res.ExecutablePath,
+				Updated:        res.Updated,
+				UpToDate:       res.UpToDate,
+			}, nil
+		}
+	}
 	mgr := n.mgr
 	agent, err := remote.StartAgent(mgr, remote.AgentConfig{
 		ServerURL:       serverURL,
@@ -235,6 +268,9 @@ func (n *network) startAgent(serverURL, hostToken, localListen string) error {
 		DefaultCwd:      defCwd,
 		PeerName:        peerName,
 		PeerID:          peerID,
+		OnUpdate:        onRemoteUpdate,
+		OnRestartServer: n.restartServer,
+		WorkReason:      n.workReason,
 		OnStatus: func(st remote.AgentStatus) {
 			n.mu.Lock()
 			current := n.agentGen == gen
@@ -992,17 +1028,7 @@ func (n *network) handleInboundUpdate(ctx context.Context, req peer.UpdatePeerRe
 	reloading := false
 	if res.Updated && !req.CheckOnly {
 		reloading = true
-		n.reloadMu.Lock()
-		var gen uint64 = 1
-		if n.reload != nil {
-			gen = n.reload.gen + 1
-		}
-		n.reload = &pendingReload{
-			req:     backend.ReloadRequest{ExecPath: res.ExecutablePath, Version: res.LatestVersion},
-			readyAt: time.Now().Add(350 * time.Millisecond),
-			gen:     gen,
-		}
-		n.reloadMu.Unlock()
+		n.stageWindowReload(res.ExecutablePath, res.LatestVersion)
 	}
 	return peer.UpdatePeerResponse{
 		PreviousVersion: res.CurrentVersion,
@@ -1011,6 +1037,20 @@ func (n *network) handleInboundUpdate(ctx context.Context, req peer.UpdatePeerRe
 		UpToDate:        res.UpToDate,
 		Reloading:       reloading,
 	}, nil
+}
+
+func (n *network) stageWindowReload(execPath, version string) {
+	n.reloadMu.Lock()
+	var gen uint64 = 1
+	if n.reload != nil {
+		gen = n.reload.gen + 1
+	}
+	n.reload = &pendingReload{
+		req:     backend.ReloadRequest{ExecPath: execPath, Version: version},
+		readyAt: time.Now().Add(350 * time.Millisecond),
+		gen:     gen,
+	}
+	n.reloadMu.Unlock()
 }
 
 // reloadGen is the latest reload's generation (0 for none); a new window starts there, so it

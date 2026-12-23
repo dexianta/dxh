@@ -349,12 +349,86 @@ func execReload(req *tui.ReloadRequest, keepAltScreen bool, dbFlag string) error
 	if err := waitForServerToLeave(dbFlag, exePath, os.Stderr); err != nil {
 		return err
 	}
+	if req.RestartServerNow {
+		restartServerForReload(dbFlag, true)
+	} else if req.RestartServerWhenIdle {
+		restartServerForReload(dbFlag, false)
+	}
 	argv := os.Args
 	if len(argv) == 0 {
 		argv = []string{exePath}
 	}
 	env := envWithReloadAlt(os.Environ(), req.TaskID, req.Note, keepAltScreen)
 	return syscall.Exec(exePath, argv, env)
+}
+
+// queryServerStatus asks the running dxh server for dbFlag whether it has work in flight.
+func queryServerStatus(ctx context.Context, dbFlag string) (tui.ServerStatusSnapshot, error) {
+	dbPath, _, err := resolveDBPath(dbFlag)
+	if err != nil {
+		return tui.ServerStatusSnapshot{}, err
+	}
+	ev, err := backend.Control(ctx, serverSocketPath(dbPath), backend.ControlRequest{Command: backend.ControlStatus}, nil)
+	if err != nil || ev.Status == nil {
+		return tui.ServerStatusSnapshot{}, err
+	}
+	return tui.ServerStatusSnapshot{
+		Version: ev.Status.DxhVersion,
+		Work:    ev.Status.Work,
+		Leaving: ev.Status.Leaving,
+	}, nil
+}
+
+// requestServerRestart asks the dxh server for dbFlag to restart (now=true interrupts and
+// auto-resumes work in flight; now=false queues a restart once work in flight finishes).
+func requestServerRestart(ctx context.Context, dbFlag string, now bool) error {
+	dbPath, _, err := resolveDBPath(dbFlag)
+	if err != nil {
+		return err
+	}
+	sock := serverSocketPath(dbPath)
+	req := backend.ControlRequest{Command: backend.ControlRestart, Now: now, WhenIdle: !now}
+	_, err = backend.Control(ctx, sock, req, nil)
+	if backend.NobodyListening(err) {
+		return nil
+	}
+	return err
+}
+
+// restartServerForReload forwards a confirmed server restart before syscall.Exec launches
+// the reloaded window. For an immediate restart (now=true), it briefly waits for the old
+// server to hand off to the replacement so the re-exec'd window attaches cleanly.
+func restartServerForReload(dbFlag string, now bool) {
+	dbPath, _, err := resolveDBPath(dbFlag)
+	if err != nil {
+		return
+	}
+	sock := serverSocketPath(dbPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req := backend.ControlRequest{Command: backend.ControlRestart, Now: now, WhenIdle: !now}
+	ev, err := backend.Control(ctx, sock, req, nil)
+	if err != nil || !now {
+		return
+	}
+	oldID := ""
+	if ev.Status != nil {
+		oldID = ev.Status.ServerID
+	}
+	waitDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		qctx, qcancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		st, sErr := backend.Control(qctx, sock, backend.ControlRequest{Command: backend.ControlStatus}, nil)
+		qcancel()
+		if backend.NobodyListening(sErr) {
+			// Server exited and hasn't rebound yet; the re-exec'd window will dial/start it.
+			return
+		}
+		if sErr == nil && st.Status != nil && (oldID == "" || st.Status.ServerID != oldID) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // waitForServerToLeave readies a reload into the dxh at exe. One from before 0.3.0 opens the

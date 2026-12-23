@@ -2213,7 +2213,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v83';
+const PWA_VERSION = 'v84';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2725,6 +2725,20 @@ const mobileTheme = (() => {
       <div><strong>Queued bar</strong> — tap <strong>Send now</strong> to interrupt &amp; steer immediately</div>
       <div><strong>⌘/Ctrl + Enter</strong> — send message with hardware keyboard</div>
     </div>
+  </div>
+</section>
+
+<section class="sheet" id="serverRestartSheet" aria-label="Restart server">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <h3 id="serverRestartTitle">↻ Restart server?</h3>
+    <button class="icon-btn" id="btnCloseServerRestart" type="button" title="Close" aria-label="Close" style="min-width:34px;height:34px">✕</button>
+  </div>
+  <div class="usage-sub" id="serverRestartSub">Restarting now pauses ongoing work and resumes it automatically once the server is back.</div>
+  <div id="serverRestartOngoing" style="font-size:12.5px;color:var(--muted);line-height:1.45;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--surface)"></div>
+  <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px">
+    <button class="opt-btn primary" id="btnServerRestartNow" type="button">Restart server now</button>
+    <button class="opt-btn" id="btnServerRestartIdle" type="button">Wait until idle</button>
+    <button class="opt-btn" id="btnServerRestartCancel" type="button">Cancel</button>
   </div>
 </section>
 
@@ -3390,7 +3404,8 @@ const mobileTheme = (() => {
     { name: 'stop', args: '', desc: 'Cancel the running turn', needsArgs: false },
     { name: 'kill', args: '', desc: 'Kill & archive current session', needsArgs: false },
     { name: 'scan', args: '', desc: 'Open camera & scan /remote QR', needsArgs: false },
-    { name: 'reload', args: '', desc: 'Reload PWA & clear cached shell', needsArgs: false },
+    { name: 'update', args: '[check|vX.Y.Z]', desc: 'Update dxh on this host & restart server', needsArgs: false },
+    { name: 'reload', args: '', desc: 'Restart host server & reload PWA', needsArgs: false },
     { name: 'host', args: '', desc: 'Switch host or paste link', needsArgs: false },
     { name: 'help', args: '', desc: 'Show commands & quick keys', needsArgs: false },
   ];
@@ -3432,6 +3447,7 @@ const mobileTheme = (() => {
     keepEmptyFolder: '',
     drawerFolderOrder: null,
     pendingKillIds: new Map(),
+    pendingServerRestart: null,
     task: null,
     newHarness: 'agy',
     reqSeq: 1,
@@ -3526,6 +3542,7 @@ const mobileTheme = (() => {
   const elNotes = $('notesSheet');
   const elUsage = $('usageSheet');
   const elHelp = $('helpSheet');
+  const elServerRestart = $('serverRestartSheet');
   const elFileSheet = $('fileSheet');
   const elToast = $('toast');
   if ($('pwaVersionDrawer')) $('pwaVersionDrawer').textContent = PWA_VERSION;
@@ -4977,6 +4994,57 @@ const mobileTheme = (() => {
               sendWS({ type: 'mark_seen', req_id: reqId, task_id: s.task_id });
             } else if (s.native_id && s.harness) {
               sendWS({ type: 'mark_seen', req_id: reqId, native_id: s.native_id, harness: s.harness });
+            }
+            break;
+          }
+          if (bgAct.kind === 'update_host') {
+            if (msg.ok && msg.server_busy) {
+              openServerRestartSheet({
+                source: 'update',
+                version: msg.version || '',
+                ongoing: Array.isArray(msg.ongoing) ? msg.ongoing : [],
+                message: msg.message || '',
+              });
+            } else if (!msg.ok && msg.error) {
+              showToast('Error: ' + msg.error);
+            } else if (msg.message) {
+              showToast(msg.message);
+            }
+            break;
+          }
+          if (bgAct.kind === 'reload_server') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            if (msg.ok && msg.server_busy) {
+              openServerRestartSheet({
+                source: 'reload',
+                version: '',
+                ongoing: Array.isArray(msg.ongoing) ? msg.ongoing : [],
+                message: msg.message || '',
+              });
+            } else if (msg.ok && msg.restarting) {
+              showToast(msg.message || 'Restarting host server…');
+              setTimeout(() => reloadPWAApp(), 900);
+            } else {
+              // Older host without restart_server support or unavailable: reload PWA shell directly.
+              reloadPWAApp();
+            }
+            break;
+          }
+          if (bgAct.kind === 'restart_server_now') {
+            if (msg.ok) {
+              showToast(msg.message || 'Restarting server now…');
+              if (bgAct.reloadPWA) setTimeout(() => reloadPWAApp(), 900);
+            } else {
+              showToast('Error: ' + (msg.error || 'Server restart failed'));
+            }
+            break;
+          }
+          if (bgAct.kind === 'restart_server_idle') {
+            if (msg.ok) {
+              showToast(msg.message || 'Server will restart once ongoing sessions finish');
+              if (bgAct.reloadPWA) reloadPWAApp();
+            } else {
+              showToast('Error: ' + (msg.error || 'Failed to queue server restart'));
             }
             break;
           }
@@ -7998,6 +8066,8 @@ const mobileTheme = (() => {
     elNotes.classList.remove('open');
     if (elUsage) elUsage.classList.remove('open');
     if (elHelp) elHelp.classList.remove('open');
+    if (elServerRestart) elServerRestart.classList.remove('open');
+    state.pendingServerRestart = null;
     if (elFileSheet) {
       elFileSheet.classList.remove('open', 'fv-html-mode');
       const fvBody = $('fileViewerBody');
@@ -9914,10 +9984,35 @@ const mobileTheme = (() => {
           clearComposerInput();
           openQRScanner();
           return;
-        case 'reload':
+        case 'update': {
           clearComposerInput();
-          reloadPWAApp();
+          if (!state.connected || !state.hostOnline) {
+            showToast('Host is offline');
+            return;
+          }
+          const reqId = nextReqId();
+          state.bgActionReqIds.set(reqId, { kind: 'update_host' });
+          sendWS({ type: 'update_host', req_id: reqId, text: arg });
+          showToast(arg.toLowerCase() === 'check' ? 'Checking for host updates…' : 'Updating dxh on host…');
           return;
+        }
+        case 'reload': {
+          clearComposerInput();
+          if (!state.connected || !state.hostOnline) {
+            reloadPWAApp();
+            return;
+          }
+          const reqId = nextReqId();
+          const timer = setTimeout(() => {
+            if (state.bgActionReqIds.delete(reqId)) {
+              reloadPWAApp();
+            }
+          }, 2500);
+          state.bgActionReqIds.set(reqId, { kind: 'reload_server', timer });
+          sendWS({ type: 'restart_server', req_id: reqId, action: 'prompt' });
+          showToast('Checking host server…');
+          return;
+        }
         case 'unread':
           clearComposerInput();
           if (!state.task) { showToast('No active session'); return; }
@@ -10349,6 +10444,72 @@ const mobileTheme = (() => {
     sendWS({ type: 'dismiss_question', req_id: nextReqId(), task_id: t.id, question_at: t.updated_at });
     closeOverlays();
   };
+  function openServerRestartSheet(info) {
+    if (!elServerRestart) return;
+    closeOverlays();
+    state.pendingServerRestart = info;
+    const ongoing = Array.isArray(info.ongoing) ? info.ongoing : [];
+    const countLabel = ongoing.length === 1 ? '1 session ongoing' : (ongoing.length + ' sessions ongoing');
+    const titleEl = $('serverRestartTitle');
+    const subEl = $('serverRestartSub');
+    const listEl = $('serverRestartOngoing');
+    const cancelBtn = $('btnServerRestartCancel');
+    if (titleEl) {
+      if (info.source === 'update') {
+        titleEl.textContent = info.version
+          ? ('Installed v' + info.version + ' · Server is busy')
+          : 'Update installed · Server is busy';
+      } else {
+        titleEl.textContent = '↻ Server is busy — restart now?';
+      }
+    }
+    if (subEl) {
+      subEl.textContent = (ongoing.length ? (countLabel + ' — ') : '') +
+        'restarting now pauses ongoing work and resumes it automatically once the server is back.';
+    }
+    if (listEl) {
+      if (ongoing.length > 0) {
+        const shown = ongoing.slice(0, 4);
+        const extra = ongoing.length - shown.length;
+        listEl.textContent = shown.join(' · ') + (extra > 0 ? (' +' + extra + ' more') : '');
+        listEl.style.display = '';
+      } else {
+        listEl.style.display = 'none';
+      }
+    }
+    if (cancelBtn) {
+      cancelBtn.textContent = info.source === 'reload' ? 'Reload PWA only' : 'Cancel';
+    }
+    elBackdrop.classList.add('open');
+    elServerRestart.classList.add('open');
+  }
+
+  $('btnCloseServerRestart')?.addEventListener('click', closeOverlays);
+  $('btnServerRestartNow')?.addEventListener('click', () => {
+    const src = state.pendingServerRestart?.source || '';
+    closeOverlays();
+    const reqId = nextReqId();
+    state.bgActionReqIds.set(reqId, { kind: 'restart_server_now', reloadPWA: src === 'reload' });
+    sendWS({ type: 'restart_server', req_id: reqId, action: 'now' });
+    showToast('Restarting server now…');
+  });
+  $('btnServerRestartIdle')?.addEventListener('click', () => {
+    const src = state.pendingServerRestart?.source || '';
+    closeOverlays();
+    const reqId = nextReqId();
+    state.bgActionReqIds.set(reqId, { kind: 'restart_server_idle', reloadPWA: src === 'reload' });
+    sendWS({ type: 'restart_server', req_id: reqId, action: 'when_idle' });
+  });
+  $('btnServerRestartCancel')?.addEventListener('click', () => {
+    const src = state.pendingServerRestart?.source || '';
+    closeOverlays();
+    if (src === 'reload') {
+      reloadPWAApp();
+    } else {
+      showToast('Kept running — server will restart when idle');
+    }
+  });
+
   $('btnReloadApp').onclick = () => {
     closeOverlays();
     reloadPWAApp();

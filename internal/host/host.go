@@ -29,8 +29,11 @@ type Options struct {
 	// OwnsLock: the caller holds the database lock and the lock is confirmed (a flock, not a
 	// best guess), so this host may run the phone link and the peer listener.
 	OwnsLock bool
-	// Update installs a new dxh when a peer asks; nil refuses.
+	// Update installs a new dxh when a peer or paired phone asks; nil refuses.
 	Update UpdateFunc
+	// RestartServer restarts the owning dxh server (now=true interrupts and auto-resumes
+	// work in flight; now=false restarts once work in flight finishes); nil refuses.
+	RestartServer RestartServerFunc
 }
 
 // Host is an open session owner.
@@ -66,7 +69,12 @@ func Open(opts Options) (*Host, error) {
 		return nil, err
 	}
 	h := &Host{DBPath: opts.DBPath, Store: st, Mgr: mgr}
-	h.local = Wrap(mgr, WrapOptions{OwnsLock: opts.OwnsLock, Update: opts.Update})
+	h.local = Wrap(mgr, WrapOptions{
+		OwnsLock:      opts.OwnsLock,
+		Update:        opts.Update,
+		RestartServer: opts.RestartServer,
+		WorkReason:    h.WorkReason,
+	})
 	// The cross-harness bridge socket (~/.dxh/bridge.sock) serves both `dxh
 	// sessions/read/send/spawn` and `dxh mcp`.
 	h.bridge, h.BridgeNotice = startBridge(mgr, sockPath)

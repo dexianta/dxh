@@ -41,14 +41,22 @@ type WrapOptions struct {
 	// OwnsLock: this process is the database's confirmed sole owner, so it may run the phone link
 	// and the peer listener (a second owner would steal the relay tunnel and the listener port).
 	OwnsLock bool
-	// Update installs a new dxh when a peer asks; nil refuses.
+	// Update installs a new dxh when a peer or paired phone asks; nil refuses.
 	Update UpdateFunc
+	// RestartServer restarts the owning dxh server; nil refuses.
+	RestartServer RestartServerFunc
+	// WorkReason reports in-flight work outside the manager, if any.
+	WorkReason func() string
 }
 
 // Wrap puts the phone link and peers next to mgr. The caller still owns mgr; StopNetwork stops
 // only what Wrap added.
 func Wrap(mgr *manager.Manager, opts WrapOptions) *Local {
-	return &Local{Manager: mgr, network: newNetwork(mgr, opts.OwnsLock, opts.Update), stopping: make(chan struct{})}
+	return &Local{
+		Manager:  mgr,
+		network:  newNetwork(mgr, opts.OwnsLock, opts.Update, opts.RestartServer, opts.WorkReason),
+		stopping: make(chan struct{}),
+	}
 }
 
 // Autostart brings back the peer listener and the phone link as they were when this database's

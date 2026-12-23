@@ -432,8 +432,17 @@ func runTUI(args []string) error {
 	}
 
 	reloadOut := newReloadOutput(os.Stdout, inheritedAltScreen)
-	// A /reload restarts only this window: the server's sessions keep running.
+	// A /reload restarts this window, and when the user confirms restarting a busy server
+	// (or arms wait-until-idle), execReload / this controller forwards the restart to the server.
 	model.SetReloadHooks(nil, reloadOut.KeepAltScreenOnExit)
+	model.SetServerController(&tui.ServerController{
+		Status: func(ctx context.Context) (tui.ServerStatusSnapshot, error) {
+			return queryServerStatus(ctx, opts.dbPath)
+		},
+		Restart: func(ctx context.Context, now bool) error {
+			return requestServerRestart(ctx, opts.dbPath, now)
+		},
+	})
 
 	altScreenHandedOff = true
 	p := tea.NewProgram(model, tea.WithOutput(reloadOut), tea.WithAltScreen(), tea.WithMouseAllMotion(), tea.WithReportFocus())

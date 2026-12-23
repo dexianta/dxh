@@ -213,17 +213,22 @@ func TestReloadNeverRefusesAndPicksPausedWorkBackUp(t *testing.T) {
 		t.Fatalf("expected usage toast, got %q", m.toast)
 	}
 
-	// 2. /update installs and reloads straight away even though a turn is running.
+	// 2. /update installs and asks whether to restart now while a session is busy;
+	// pressing 'y' confirms an immediate server+window restart.
 	cmd := submitSlash(m, "/update")
 	_, followCmd := m.Update(cmd())
-	if followCmd == nil {
-		t.Fatalf("expected an immediate reload while a session is busy")
+	if followCmd != nil || !m.reloadConfirmPending {
+		t.Fatalf("expected /update while busy to ask confirmation (cmd=%v confirm=%v)", followCmd != nil, m.reloadConfirmPending)
 	}
-	if _, ok := followCmd().(tea.QuitMsg); !ok {
+	_, quitCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if quitCmd == nil {
+		t.Fatalf("expected 'y' confirmation to trigger reload")
+	}
+	if _, ok := quitCmd().(tea.QuitMsg); !ok {
 		t.Fatalf("expected tea.QuitMsg")
 	}
 	req := m.ReloadRequest()
-	if req == nil || req.ExecutablePath != "/opt/bin/dxh" || req.TaskID != task.ID || !strings.Contains(req.Note, "v0.2.0") {
+	if req == nil || req.ExecutablePath != "/opt/bin/dxh" || req.TaskID != task.ID || !strings.Contains(req.Note, "v0.2.0") || !req.RestartServerNow {
 		t.Fatalf("unexpected ReloadRequest: %+v", req)
 	}
 
@@ -507,8 +512,8 @@ func TestReloadAsksConfirmationWhenSessionsOngoing(t *testing.T) {
 	m.reloadWhenIdle = false
 	_ = submitSlash(m, "/reload")
 	_, quitCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-	if quitCmd == nil || m.ReloadRequest() == nil {
-		t.Fatalf("expected 'y' to trigger reload")
+	if quitCmd == nil || m.ReloadRequest() == nil || !m.ReloadRequest().RestartServerNow {
+		t.Fatalf("expected 'y' to trigger immediate server+window reload, got %+v", m.ReloadRequest())
 	}
 	if _, ok := quitCmd().(tea.QuitMsg); !ok {
 		t.Fatalf("expected tea.QuitMsg after confirming reload")

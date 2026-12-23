@@ -124,15 +124,20 @@ type ClientEnvelope struct {
 	Model       string              `json:"model,omitempty"`
 	Effort      string              `json:"effort,omitempty"`
 	Refresh     bool                `json:"refresh,omitempty"`
+	Action      string              `json:"action,omitempty"` // restart_server: "prompt" | "now" | "when_idle"
 	Decision    *core.InputDecision `json:"decision,omitempty"`
 	Attachments []ImageUpload       `json:"attachments,omitempty"`
 	Audio       []byte              `json:"audio,omitempty"` // transcribe only, recorded container in Kind
 
 	// Action result fields (host -> client).
-	OK        bool   `json:"ok,omitempty"`
-	Error     string `json:"error,omitempty"`
-	ErrorCode string `json:"error_code,omitempty"`
-	Message   string `json:"message,omitempty"`
+	OK         bool     `json:"ok,omitempty"`
+	Error      string   `json:"error,omitempty"`
+	ErrorCode  string   `json:"error_code,omitempty"`
+	Message    string   `json:"message,omitempty"`
+	ServerBusy bool     `json:"server_busy,omitempty"`
+	Ongoing    []string `json:"ongoing,omitempty"`
+	Version    string   `json:"version,omitempty"`
+	Restarting bool     `json:"restarting,omitempty"`
 
 	// State sync fields (host -> client).
 	DefaultTaskID string `json:"default_task_id,omitempty"`

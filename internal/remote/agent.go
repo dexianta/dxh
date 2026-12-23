@@ -27,6 +27,15 @@ import (
 	"github.com/dexianta/dxh/internal/uploads"
 )
 
+// UpdateOutcome describes the result of a host-side self-update triggered from a paired phone.
+type UpdateOutcome struct {
+	CurrentVersion string
+	LatestVersion  string
+	ExecutablePath string
+	Updated        bool
+	UpToDate       bool
+}
+
 // AgentConfig configures a local dxh remote-control agent attached to a Manager.
 type AgentConfig struct {
 	// ServerURL is the base URL of a remote `dxh relay` (e.g. "https://dxh.example.com").
@@ -64,6 +73,13 @@ type AgentConfig struct {
 	// OnPeerBridge handles an incoming tunneled peer connection from another host on the relay.
 	// The callback owns conn and should close it when finished.
 	OnPeerBridge func(ctx context.Context, conn net.Conn, fromID, fromName string)
+	// OnUpdate checks for or installs a newer dxh binary when requested by a paired phone (/update).
+	OnUpdate func(ctx context.Context, checkOnly bool, targetVersion string) (UpdateOutcome, error)
+	// OnRestartServer restarts the hosting dxh server (now=true interrupts & auto-resumes work
+	// in flight; now=false queues a restart once work in flight finishes).
+	OnRestartServer func(now bool) error
+	// WorkReason reports in-flight server work outside the manager (e.g. bridge calls), if any.
+	WorkReason func() string
 }
 
 // Identity is what makes a share link stable: the tunnel ID and secrets the relay knows this
@@ -2263,6 +2279,140 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			}
 		})
 
+	case "update_host":
+		if a.cfg.OnUpdate == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "self-update is not configured on this host", "", "")
+			return
+		}
+		rawArgs := strings.TrimSpace(msg.Text)
+		reqID := msg.ReqID
+		a.spawn(func() {
+			var checkOnly bool
+			var targetVersion string
+			fields := strings.Fields(rawArgs)
+			if len(fields) > 0 && strings.EqualFold(fields[0], "dxh") {
+				fields = fields[1:]
+			}
+			for _, f := range fields {
+				low := strings.ToLower(strings.TrimSpace(f))
+				switch low {
+				case "":
+				case "check", "--check":
+					checkOnly = true
+				case "force", "--force", "-f":
+					// hostUpdate installs latest unless checkOnly; keep UX forgiving
+				default:
+					if strings.HasPrefix(low, "-") || targetVersion != "" {
+						a.sendActionResult(clientID, reqID, false, "Usage: /update [check|vX.Y.Z]", "", "")
+						return
+					}
+					targetVersion = strings.TrimSpace(f)
+				}
+			}
+			ctx, cancel := context.WithTimeout(a.ctx, 2*time.Minute)
+			defer cancel()
+			out, err := a.cfg.OnUpdate(ctx, checkOnly, targetVersion)
+			if err != nil {
+				a.sendActionResult(clientID, reqID, false, "Update failed: "+err.Error(), "", "")
+				return
+			}
+			curVer := strings.TrimPrefix(strings.TrimSpace(out.CurrentVersion), "v")
+			latestVer := strings.TrimPrefix(strings.TrimSpace(out.LatestVersion), "v")
+			if checkOnly {
+				if out.UpToDate || latestVer == "" {
+					a.sendActionResult(clientID, reqID, true, "", "", fmt.Sprintf("dxh v%s is up to date", curVer))
+				} else {
+					a.sendActionResult(clientID, reqID, true, "", "", fmt.Sprintf("Update available: v%s → v%s · run /update to install", curVer, latestVer))
+				}
+				return
+			}
+			if !out.Updated {
+				a.sendActionResult(clientID, reqID, true, "", "", fmt.Sprintf("dxh v%s is already up to date", curVer))
+				return
+			}
+			label := fmt.Sprintf("Updated dxh v%s → v%s", curVer, latestVer)
+			if curVer == "" || curVer == latestVer {
+				label = fmt.Sprintf("Updated dxh v%s", latestVer)
+			}
+			ongoing := a.busyServerItems()
+			if len(ongoing) > 0 {
+				a.sendToClient(clientID, ClientEnvelope{
+					Type:       "action_result",
+					ReqID:      reqID,
+					OK:         true,
+					ServerBusy: true,
+					Ongoing:    ongoing,
+					Version:    latestVer,
+					Message:    label,
+				})
+				return
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:       "action_result",
+				ReqID:      reqID,
+				OK:         true,
+				Restarting: true,
+				Version:    latestVer,
+				Message:    label + " · restarting server…",
+			})
+		})
+
+	case "restart_server":
+		if a.cfg.OnRestartServer == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "server restart is not available on this host", "", "")
+			return
+		}
+		action := strings.ToLower(strings.TrimSpace(msg.Action))
+		switch action {
+		case "now":
+			if err := a.cfg.OnRestartServer(true); err != nil {
+				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), "", "")
+				return
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:       "action_result",
+				ReqID:      msg.ReqID,
+				OK:         true,
+				Restarting: true,
+				Message:    "Restarting server now (pausing & resuming ongoing work)…",
+			})
+		case "when_idle":
+			if err := a.cfg.OnRestartServer(false); err != nil {
+				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), "", "")
+				return
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:    "action_result",
+				ReqID:   msg.ReqID,
+				OK:      true,
+				Message: "Server will restart once ongoing sessions finish",
+			})
+		default: // "" or "prompt"
+			ongoing := a.busyServerItems()
+			if len(ongoing) > 0 {
+				a.sendToClient(clientID, ClientEnvelope{
+					Type:       "action_result",
+					ReqID:      msg.ReqID,
+					OK:         true,
+					ServerBusy: true,
+					Ongoing:    ongoing,
+					Message:    "Server is busy",
+				})
+				return
+			}
+			if err := a.cfg.OnRestartServer(false); err != nil {
+				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), "", "")
+				return
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:       "action_result",
+				ReqID:      msg.ReqID,
+				OK:         true,
+				Restarting: true,
+				Message:    "Restarting host server…",
+			})
+		}
+
 	case "refresh":
 		a.spawn(func() {
 			a.refreshDiscovered()
@@ -2276,6 +2426,19 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			a.sendActionResult(clientID, msg.ReqID, true, "", sel, "Sessions refreshed")
 		})
 	}
+}
+
+func (a *Agent) busyServerItems() []string {
+	var out []string
+	if a.mgr != nil {
+		out = append(out, a.mgr.ReloadBlockingSessionNames()...)
+	}
+	if len(out) == 0 && a.cfg.WorkReason != nil {
+		if why := strings.TrimSpace(a.cfg.WorkReason()); why != "" {
+			out = append(out, why)
+		}
+	}
+	return out
 }
 
 func (a *Agent) forgetClientLocked(clientID string) {

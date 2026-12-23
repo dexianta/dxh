@@ -54,9 +54,24 @@ type UpdateRunner func(ctx context.Context, opts UpdateOptions) (UpdateResult, e
 // ReloadRequest asks the top-level CLI launcher to syscall.Exec the updated (or current) binary
 // after Bubble Tea exits and all stores/sockets have been closed cleanly.
 type ReloadRequest struct {
-	ExecutablePath string
-	TaskID         string
-	Note           string
+	ExecutablePath        string
+	TaskID                string
+	Note                  string
+	RestartServerNow      bool
+	RestartServerWhenIdle bool
+}
+
+// ServerStatusSnapshot is the minimal server status needed by /update and /reload prompts.
+type ServerStatusSnapshot struct {
+	Version string // server's running version
+	Work    string // non-empty when the server has work in flight
+	Leaving string // non-empty when a restart/upgrade is already queued
+}
+
+// ServerController lets the TUI inspect and request restarts of its attached dxh server.
+type ServerController struct {
+	Status  func(ctx context.Context) (ServerStatusSnapshot, error)
+	Restart func(ctx context.Context, now bool) error
 }
 
 type selfUpdateDoneMsg struct {
@@ -85,6 +100,11 @@ func (m *Model) SetReloadHooks(cleanup func(), beforeQuit func()) {
 	m.onBeforeReloadQuit = beforeQuit
 }
 
+// SetServerController configures callbacks to inspect and restart the attached dxh server.
+func (m *Model) SetServerController(ctrl *ServerController) {
+	m.serverCtrl = ctrl
+}
+
 type reloadCleanupDoneMsg struct{}
 
 func (m *Model) startReload(req *ReloadRequest) (tea.Model, tea.Cmd) {
@@ -92,6 +112,7 @@ func (m *Model) startReload(req *ReloadRequest) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.reloadConfirmPending = false
+	m.reloadConfirmItems = nil
 	m.reloadWhenIdle = false
 	m.prepareReload()
 	m.reloadReq = req
@@ -109,7 +130,6 @@ func (m *Model) startReload(req *ReloadRequest) (tea.Model, tea.Cmd) {
 	}
 	return m, tea.Quit
 }
-
 
 // applyReloadEnv restores the active session and post-reload banner left by a preceding
 // /update or /reload syscall.Exec, and immediately unsets the env vars so spawned harnesses
@@ -296,7 +316,7 @@ func (m *Model) maybeAutoUpdate(now time.Time) tea.Cmd {
 		return m.resumeAfterReloadCmd()
 	}
 	if m.reloadWhenIdle && m.reloadReq == nil {
-		if len(m.ongoingReloadItems()) == 0 {
+		if len(m.busyReloadItems()) == 0 {
 			_, cmd := m.performReload()
 			return cmd
 		}
@@ -380,20 +400,68 @@ func (m *Model) ongoingReloadItems() []string {
 	return out
 }
 
+// busyReloadItems returns the ongoing work that would be interrupted by an immediate
+// server/window restart: local ongoing items plus live server work when attached to a server.
+func (m *Model) busyReloadItems() []string {
+	out := m.ongoingReloadItems()
+	if m.serverCtrl != nil && m.serverCtrl.Status != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		st, err := m.serverCtrl.Status(ctx)
+		cancel()
+		if err == nil && strings.TrimSpace(st.Work) != "" {
+			if len(out) == 0 {
+				out = m.activeServerSessionNames()
+			}
+			if len(out) == 0 {
+				out = []string{strings.TrimSpace(st.Work)}
+			}
+		}
+	}
+	return out
+}
+
+func (m *Model) activeServerSessionNames() []string {
+	if m.mgr == nil {
+		return nil
+	}
+	var out []string
+	for _, s := range m.mgr.SortedSnapshots() {
+		if s.Task.State == core.StateRunning || s.PendingInput != nil || len(s.QueuedPrompts) > 0 ||
+			len(s.BgTasks) > 0 || s.RunningSubagents > 0 {
+			name := strings.TrimSpace(s.Task.Name)
+			if name == "" {
+				name = s.Task.ID
+			}
+			out = append(out, fmt.Sprintf("%s (%s)", name, s.Task.ActiveHarness))
+		}
+	}
+	return out
+}
+
 func (m *Model) performReload() (tea.Model, tea.Cmd) {
+	return m.performReloadWithServer(false)
+}
+
+func (m *Model) performReloadWithServer(restartServerNow bool) (tea.Model, tea.Cmd) {
 	taskID := ""
 	if m.mode == modeChat {
 		taskID = m.activeTaskID
 	}
-	note := "↻ Reloaded dxh"
-	if m.pendingReloadVer != "" {
-		note = fmt.Sprintf("✓ Updated to dxh v%s", strings.TrimPrefix(m.pendingReloadVer, "v"))
+	note := strings.TrimSpace(m.pendingReloadNote)
+	if note == "" {
+		note = "↻ Reloaded dxh"
+		if m.pendingReloadVer != "" {
+			note = fmt.Sprintf("✓ Updated to dxh v%s", strings.TrimPrefix(m.pendingReloadVer, "v"))
+		}
 	}
+	m.pendingReloadNote = ""
 
 	return m.startReload(&ReloadRequest{
-		ExecutablePath: m.pendingReloadPath,
-		TaskID:         taskID,
-		Note:           note,
+		ExecutablePath:        m.pendingReloadPath,
+		TaskID:                taskID,
+		Note:                  note,
+		RestartServerNow:      restartServerNow,
+		RestartServerWhenIdle: !restartServerNow && (m.pendingReloadPath != "" || m.pendingReloadVer != ""),
 	})
 }
 
@@ -402,44 +470,67 @@ func (m *Model) executeReloadCommand(args string) (tea.Model, tea.Cmd) {
 		m.setToastFor("Usage: /reload", 4*time.Second)
 		return m, nil
 	}
-	ongoing := m.ongoingReloadItems()
+	ongoing := m.busyReloadItems()
 	if len(ongoing) > 0 && !m.reloadConfirmPending {
 		m.reloadConfirmPending = true
-		m.setToastFor(fmt.Sprintf("⚠ %s ongoing — confirm reload [y/w/n]", pluralize(len(ongoing), "session", "sessions")), 8*time.Second)
+		m.reloadConfirmItems = ongoing
+		m.setToastFor(fmt.Sprintf("⚠ %s ongoing — restart server now? [y/w/n]", pluralize(len(ongoing), "session", "sessions")), 8*time.Second)
 		return m, nil
 	}
-	return m.performReload()
+	return m.performReloadWithServer(len(ongoing) > 0)
 }
 
 func (m *Model) handleReloadConfirmKey(key string) (tea.Model, tea.Cmd, bool) {
 	switch key {
 	case "y", "Y", "enter":
-		mdl, cmd := m.performReload()
+		mdl, cmd := m.performReloadWithServer(true)
 		return mdl, cmd, true
 	case "w", "W":
 		m.reloadConfirmPending = false
+		m.reloadConfirmItems = nil
 		m.reloadWhenIdle = true
-		m.setToastFor("⏳ Will reload automatically once ongoing sessions finish", 6*time.Second)
+		m.setToastFor("⏳ Will restart server & reload once ongoing sessions finish", 6*time.Second)
+		if m.serverCtrl != nil && m.serverCtrl.Restart != nil {
+			fn := m.serverCtrl.Restart
+			return m, func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = fn(ctx, false)
+				return nil
+			}, true
+		}
 		return m, nil, true
 	case "n", "N", "esc":
 		m.reloadConfirmPending = false
-		m.setToast("Reload cancelled")
+		m.reloadConfirmItems = nil
+		if m.pendingReloadVer != "" {
+			m.setToastFor(fmt.Sprintf("Kept running — server will restart as v%s when idle (/reload anytime)", strings.TrimPrefix(m.pendingReloadVer, "v")), 6*time.Second)
+		} else {
+			m.setToast("Reload cancelled")
+		}
 		return m, nil, true
 	default:
 		// Any other key dismisses the prompt cleanly and falls through so the user isn't trapped.
 		m.reloadConfirmPending = false
+		m.reloadConfirmItems = nil
 		return m, nil, false
 	}
 }
 
 func (m *Model) renderReloadConfirmBox(width int) []string {
-	ongoing := m.ongoingReloadItems()
+	ongoing := m.reloadConfirmItems
+	if len(ongoing) == 0 {
+		ongoing = m.ongoingReloadItems()
+	}
 	if len(ongoing) == 0 {
 		return nil
 	}
 	innerW := max(24, min(width-4, 78))
 	var b strings.Builder
-	title := fmt.Sprintf("▲ %s ongoing — reload will pause & resume them", pluralize(len(ongoing), "session", "sessions"))
+	title := fmt.Sprintf("▲ %s ongoing — restart server now? (pauses & resumes)", pluralize(len(ongoing), "session", "sessions"))
+	if m.pendingReloadVer != "" {
+		title = fmt.Sprintf("▲ Installed v%s · %s ongoing — restart server now?", strings.TrimPrefix(m.pendingReloadVer, "v"), pluralize(len(ongoing), "session", "sessions"))
+	}
 	b.WriteString(styleWarnBadge.Render(truncateDisplay(title, innerW)))
 	b.WriteByte('\n')
 
@@ -456,7 +547,7 @@ func (m *Model) renderReloadConfirmBox(width int) []string {
 	b.WriteString(styleMuted.Render("  " + truncateDisplay(list, max(8, innerW-2))))
 	b.WriteByte('\n')
 
-	actions := styleKeyHint.Render("[y / Enter]") + " " + styleText.Render("Reload now") +
+	actions := styleKeyHint.Render("[y / Enter]") + " " + styleText.Render("Restart server now") +
 		"   " + styleKeyHint.Render("[w]") + " " + styleText.Render("Wait until idle") +
 		"   " + styleKeyHint.Render("[n / Esc]") + " " + styleMuted.Render("Cancel")
 	b.WriteString(truncateDisplay(actions, innerW))
@@ -473,7 +564,7 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 	m.updating = false
 	if msg.err != nil {
 		if !msg.opts.Automatic {
-			m.setErrorToast("Update failed: "+msg.err.Error())
+			m.setErrorToast("Update failed: " + msg.err.Error())
 		}
 		return m, nil
 	}
@@ -516,7 +607,6 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 			deferReason = "Reloads when idle"
 		}
 	}
-	// A manual /update reloads the window straight away; work in flight carries on on the server.
 	m.autoUpdateReady = false
 	m.updateAvailableVer = "" // installed: the header shows the pending reload instead
 	m.autoReloadPending = msg.opts.Automatic && deferReason != ""
@@ -535,10 +625,24 @@ func (m *Model) handleSelfUpdateDone(msg selfUpdateDoneMsg) (tea.Model, tea.Cmd)
 	if curVer == "" || curVer == latestVer {
 		note = fmt.Sprintf("✓ Reinstalled dxh v%s", latestVer)
 	}
+	// When sessions are busy during a manual /update, ask whether to force-restart the
+	// server now (pausing & auto-resuming ongoing turns) or wait until idle.
+	if !msg.opts.Automatic {
+		if ongoing := m.busyReloadItems(); len(ongoing) > 0 {
+			m.pendingReloadPath = msg.res.ExecutablePath
+			m.pendingReloadVer = latestVer
+			m.pendingReloadNote = note
+			m.reloadConfirmPending = true
+			m.reloadConfirmItems = ongoing
+			m.setToastFor(fmt.Sprintf("✓ Installed v%s · %s ongoing — restart server now? [y/w/n]", latestVer, pluralize(len(ongoing), "session", "sessions")), 8*time.Second)
+			return m, nil
+		}
+	}
 	return m.startReload(&ReloadRequest{
-		ExecutablePath: msg.res.ExecutablePath,
-		TaskID:         taskID,
-		Note:           note,
+		ExecutablePath:        msg.res.ExecutablePath,
+		TaskID:                taskID,
+		Note:                  note,
+		RestartServerWhenIdle: true,
 	})
 }
 

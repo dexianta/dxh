@@ -103,6 +103,16 @@ func (sc *serverControl) whenIdle(k leaveKind, forWhat string) {
 	}()
 }
 
+// restartNow asks the server to restart immediately, pausing work in flight for automatic
+// pickup on the new server (equivalent to `dxh server restart --now`).
+func (sc *serverControl) restartNow() {
+	sc.logf("asked to restart now")
+	sc.mu.Lock()
+	sc.claimed = true
+	sc.mu.Unlock()
+	sc.askToLeave(leaveRestartNow)
+}
+
 func (sc *serverControl) status() backend.ServerStatus {
 	st := backend.ServerStatus{
 		PID:        os.Getpid(),

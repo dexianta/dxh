@@ -618,10 +618,13 @@ type Model struct {
 	reloading            bool   // running slow shutdown (adapters/pumps) in alt-screen before tea.Quit
 	reloadCleanup        func() // optional hook run before tea.Quit during /reload or /update
 	onBeforeReloadQuit   func() // optional hook called right before tea.Quit for a reload (keeps alt-screen)
-	reloadConfirmPending bool   // waiting on y/w/n confirmation for /reload while sessions are ongoing
-	reloadWhenIdle       bool   // user chose [w] Wait until idle; reloads automatically once ongoing work finishes
+	reloadConfirmPending bool   // waiting on y/w/n confirmation for /reload or /update while server is busy
+	reloadConfirmItems   []string
+	reloadWhenIdle       bool // user chose [w] Wait until idle; reloads automatically once ongoing work finishes
 	pendingReloadPath    string
 	pendingReloadVer     string // version installed on disk but not yet running (shown in the header)
+	pendingReloadNote    string // toast note carried from a busy /update until reload confirms
+	serverCtrl           *ServerController
 	nextAutoUpdate       time.Time
 	autoUpdateReady      bool
 	// updateAvailableVer: a newer release a check found (header badge until installed).
