@@ -54,6 +54,15 @@ func (m *Model) childTasksOf(parentID string) []manager.TaskSnapshot {
 	return childTasksForParent(m.mgr.SortedSnapshots(), parentID)
 }
 
+// Chat on a peer gets its subagents from the host snapshot. The local task
+// registry can contain an unrelated task with the same ID.
+func (m *Model) chatChildTasks(parentID string) []manager.TaskSnapshot {
+	if m.mode == modePeerView {
+		return nil
+	}
+	return m.childTasksOf(parentID)
+}
+
 func (m *Model) dockInspectItems(snap manager.TaskSnapshot) []dockItem {
 	return dockInspectItemsWithChildren(snap, m.childTasksOf(snap.Task.ID))
 }

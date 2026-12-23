@@ -5,12 +5,14 @@ import (
 	"crypto/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
@@ -203,6 +205,7 @@ func TestPeerViewSendsImagesToTheHost(t *testing.T) {
 	// Ctrl+V results land only in the view they were made for.
 	att := core.Attachment{Path: remoteShot, MimeType: "image/png", Size: int64(len(want))}
 	m.Update(clipboardPasteMsg{peerSeq: m.peerStreamSeq + 1, att: &att})
+	m.Update(clipboardPasteMsg{peerSeq: m.peerStreamSeq, taskID: "different-peer-session", att: &att})
 	m.Update(clipboardPasteMsg{taskID: f.localTask.ID, att: &att})
 	if len(m.attachments) != 0 {
 		t.Fatalf("a paste for another view was attached here: %+v", m.attachments)
@@ -212,13 +215,28 @@ func TestPeerViewSendsImagesToTheHost(t *testing.T) {
 	if len(m.attachments) != 0 || !strings.Contains(m.toast, "up to") {
 		t.Fatalf("an image over the limit should be refused with a note, got %d images, toast %q", len(m.attachments), m.toast)
 	}
-	m.Update(clipboardPasteMsg{peerSeq: m.peerStreamSeq, att: &att})
+	if runtime.GOOS == "darwin" {
+		// Exercise Ctrl+V without touching the actual system clipboard.
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, "pngpaste"), []byte("#!/bin/sh\n/bin/cp \"$DXH_TEST_CLIPBOARD_PNG\" \"$1\"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Setenv("DXH_TEST_CLIPBOARD_PNG", remoteShot)
+		m.Update(pressPeer(m, tea.KeyCtrlV)())
+	} else {
+		m.Update(clipboardPasteMsg{peerSeq: m.peerStreamSeq, att: &att})
+	}
 	if len(m.attachments) != 1 {
 		t.Fatalf("Ctrl+V in this view should attach, got %d images", len(m.attachments))
 	}
 
-	// Images alone are a prompt too.
+	// Images alone are a prompt too. A server awaiting an upgrade still sends
+	// them if its current version supports the image action.
+	original := m.mgr
+	m.mgr = pendingPeerImageUpgrade{Backend: original}
 	runPeerCmd(pressPeer(m, tea.KeyEnter))
+	m.mgr = original
 	if got := f.remoteAgent.waitPrompts(t, 2)[1]; got.text != "" || len(got.atts) != 1 {
 		t.Fatalf("images-only prompt reached the host as %q with %d images", got.text, len(got.atts))
 	}
@@ -242,6 +260,47 @@ func TestPeerViewSendsImagesToTheHost(t *testing.T) {
 	pressPeer(m, tea.KeyCtrlC)
 	if m.mode != modeChat || len(m.attachments) != 1 || m.attachments[0].Path != localShot {
 		t.Fatalf("expected the local image back in the local chat, mode=%v images=%+v", m.mode, m.attachments)
+	}
+}
+
+type pendingPeerImageUpgrade struct{ backend.Backend }
+
+func (pendingPeerImageUpgrade) UpgradeWaiting() (string, bool) { return "0.4.11", true }
+
+func TestPeerViewSharesNotesPanelWithHostFolder(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := startPeerViewOnMini(t, miniOpts{})
+	m := f.m
+	if _, err := f.localMgr.SaveNote(f.localTask.ID, "Laptop-only note"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := f.remoteMgr.CreateTask("other", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.remoteMgr.SaveNote(other.ID, "Other folder note"); err != nil {
+		t.Fatal(err)
+	}
+	runPeerCmd(typePeer(m, "Mini folder note"))
+	runPeerCmd(pressPeer(m, tea.KeyCtrlS))
+	pumpPeerUntil(t, m, "the saved note from the host", func() bool {
+		return len(m.peerParked) == 1 && len(m.inputRunes) == 0
+	})
+	item := m.peerParked[0]
+	if item.Note != "Mini folder note" || item.SourceTaskID != f.remoteTask.ID || item.FilePath != "" {
+		t.Fatalf("unexpected note on the wire: %+v", item)
+	}
+	pressPeer(m, tea.KeyRight)
+	view := stripANSI(m.View())
+	if !strings.Contains(view, "Mini folder note") || strings.Contains(view, "Laptop-only note") || strings.Contains(view, "Other folder note") {
+		t.Fatalf("expected only notes from the host session's folder:\n%s", view)
+	}
+	pressPeer(m, tea.KeyEnter)
+	if m.sidebarFocused || string(m.inputRunes) != item.Note {
+		t.Fatalf("note did not go back to the composer: %q", string(m.inputRunes))
+	}
+	if n := len(f.remoteAgent.prompts()); n != 0 {
+		t.Fatalf("saving a note sent %d prompts", n)
 	}
 }
 

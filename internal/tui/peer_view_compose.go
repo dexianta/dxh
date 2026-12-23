@@ -30,6 +30,7 @@ var peerViewSlashCommands = []slashCommand{
 	{Name: "auto", Desc: "Auto-approve tool calls on its host (side-effect guard on)"},
 	{Name: "ask", Desc: "Ask before every tool call on its host"},
 	{Name: "pull", Desc: "Copy this session to this computer"},
+	{Name: "note", Args: "[text]", Desc: "Browse the folder's notes or save a note on this host"},
 	{
 		Name:    "update",
 		Args:    "[check|force|vX.Y.Z]",
@@ -51,6 +52,10 @@ func isPeerViewSlashCommand(name string) bool {
 		}
 	}
 	return false
+}
+
+func (m *Model) sendPeerNoteCmd(id, text string) tea.Cmd {
+	return m.sendPeerActionCmd(peer.StreamAction{Type: "save_note", TaskID: m.peerViewTaskID, ID: id, Text: text})
 }
 
 // peerViewSlashMenu is the remote view's slash menu: its commands run through handlePeerViewSubmit.
@@ -338,6 +343,11 @@ func (m *Model) resetPeerComposerState() {
 	m.peerHasFiles = false
 	m.peerHasImages = false
 	m.peerPendingImages = nil
+	m.peerHasNotes = false
+	m.peerParked = nil
+	m.peerNoteSave = nil
+	m.sidebarFocused = false
+	m.notesFloatCursor = 0
 	m.peerViewVersion = ""
 	m.peerHasModels = false
 	m.peerModels = nil
@@ -455,20 +465,6 @@ func (m *Model) addPeerAttachments(atts []core.Attachment) {
 	}
 }
 
-// pastePeerClipboard applies a Ctrl+V made in the remote view.
-func (m *Model) pastePeerClipboard(msg clipboardPasteMsg) {
-	if msg.att != nil {
-		m.addPeerAttachments([]core.Attachment{*msg.att})
-		return
-	}
-	if msg.text != "" {
-		m.resetPromptHistory()
-		for _, r := range msg.text {
-			m.insertInputRune(r)
-		}
-	}
-}
-
 // peerImageSendFailedMsg: a prompt with images didn't leave this computer (also what is kept
 // of one sent, in peerPendingImages, until the host answers it).
 type peerImageSendFailedMsg struct {
@@ -493,9 +489,11 @@ func (m *Model) sendPeerImagePrompt(txt string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if v, waiting := m.upgradeWaiting(); waiting {
-		// An older server between here and the host would drop the images.
-		m.setErrorToast(fmt.Sprintf("This computer's dxh server (%s) restarts once its work is done; images can go to @%s after that", v, m.peerViewPeer))
-		return m, nil
+		// Older servers can round-trip the action only since v0.4.11.
+		if cmp, ok := core.CompareVersions(v, "0.4.11"); !ok || cmp < 0 {
+			m.setErrorToast(fmt.Sprintf("This computer's dxh server (%s) restarts once its work is done; images can go to @%s after that", v, m.peerViewPeer))
+			return m, nil
+		}
 	}
 	atts := append([]core.Attachment(nil), m.attachments...)
 	m.inputRunes, m.inputPos = nil, 0

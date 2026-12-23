@@ -241,7 +241,8 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	remoteTask, err := remoteMgr.CreateTask("mini-work", core.HarnessClaude, remoteDir)
+	const remoteTitle = "mini-work with a longer session title"
+	remoteTask, err := remoteMgr.CreateTask(remoteTitle, core.HarnessClaude, remoteDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,8 +326,10 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 		t.Fatalf("expected live snapshot for %s, got %+v", remoteTask.ID, m.peerViewTask)
 	}
 	view := stripANSI(m.View())
-	if !strings.Contains(view, "LIVE · @mini") || !strings.Contains(view, "Ctrl+C back to local") {
-		t.Fatalf("expected live remote banner in Peer View:\n%s", view)
+	header, _, _ := strings.Cut(view, "\n")
+	if !strings.Contains(header, strings.TrimSpace(stripANSI(renderBrandTitle()))) || !strings.Contains(header, "@mini") ||
+		strings.Contains(header, "LIVE") || strings.Contains(header, "sessions)") {
+		t.Fatalf("expected the standard chat header with the host name:\n%s", view)
 	}
 
 	m.Update(tea.KeyMsg{Type: tea.KeyF6})
@@ -398,10 +401,25 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 	if m.peerViewTask == nil || m.peerViewTask.Task.ID != remoteTask.ID {
 		t.Fatal("catalog opened the wrong session")
 	}
+	snap := *m.peerViewTask
+	snap.Task.Cwd = "/work/on-mini"
+	snap.Task.ForkedFrom = &core.ForkedFrom{SourcePeer: "old-host", SourceCwd: "/work/from-old-host"}
+	m.peerViewTask = &snap
+	if view := stripANSI(m.View()); !strings.Contains(view, "/work/on-mini") || strings.Contains(view, "from-old-host") {
+		t.Fatalf("expected the session's current folder in chat:\n%s", view)
+	}
 	m.inputRunes = []rune("remote draft")
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.mode != modeCatalog || m.selectedCatalogKey() != selectedKey || string(m.peerViewDrafts[selectedKey]) != "remote draft" {
 		t.Fatalf("Esc should preserve the catalog selection and the remote draft")
+	}
+	_, connect = m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
+	_, read = m.Update(connect())
+	m.Update(read())
+	m.inputRunes = []rune("<-")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.mode != modeCatalog || m.selectedCatalogKey() != selectedKey {
+		t.Fatal("<- should return to the same selection in the catalog")
 	}
 	m.updateCatalog(tea.KeyMsg{Type: tea.KeyEsc})
 	if !m.catalogHostPicker || m.catalogHostChoices()[m.catalogHostCursor] != m.catalogHostFilter {
@@ -419,7 +437,18 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 	if m.catalogHostPicker || m.catalogHostFilter != "" || len(rows) != 2 {
 		t.Fatal("All hosts should list both sessions")
 	}
-
+	m.width = 52
+	catalogView := stripANSI(m.View())
+	lines := strings.Split(catalogView, "\n")
+	for i := 1; i < len(lines); i++ {
+		if strings.Contains(lines[i], remoteTitle) {
+			if !strings.Contains(lines[i-1], "mini") || strings.Contains(lines[i-1], remoteTitle) {
+				t.Fatalf("expected the host above its session title:\n%s", catalogView)
+			}
+			return
+		}
+	}
+	t.Fatalf("expected the full remote session title in All hosts:\n%s", catalogView)
 }
 
 func TestPeerAndBtwCardsRenderBelowInputAndPushUp(t *testing.T) {

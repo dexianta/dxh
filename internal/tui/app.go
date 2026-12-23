@@ -492,6 +492,9 @@ type Model struct {
 	// files and takes images (peer.PeerFeatureFiles / PeerFeatureImages).
 	peerHasFiles  bool
 	peerHasImages bool
+	peerHasNotes  bool
+	peerParked    []core.ParkedItem
+	peerNoteSave  *peerNoteSave
 	// The prompt with images last sent, kept until the host answers it, to put back if refused.
 	peerPendingImages *peerImageSendFailedMsg
 	// /model on a session on another host: that host's dxh version, whether its stream
@@ -955,7 +958,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.artifacts != nil && v.String() != "ctrl+q" {
 			return m, m.artifactKey(v.String())
 		}
-		if (m.mode == modeChat || m.mode == modePeerView) && v.String() == "f6" {
+		if m.inSessionChat() && v.String() == "f6" {
 			m.listArtifacts()
 			return m, nil
 		}
@@ -1132,29 +1135,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case clipboardPasteMsg:
-		if msg.err != nil {
-			m.setErrorToast("Clipboard: " + msg.err.Error())
-			return m, nil
-		}
-		if msg.peerSeq != 0 {
-			if m.mode == modePeerView && msg.peerSeq == m.peerStreamSeq {
-				m.pastePeerClipboard(msg)
-			}
-			return m, nil
-		}
-		if m.mode != modeChat || (msg.taskID != "" && msg.taskID != m.activeTaskID) {
-			return m, nil
-		}
-		if msg.att != nil {
-			m.attachments = append(m.attachments, *msg.att)
-			return m, nil
-		}
-		if msg.text != "" {
-			m.resetPromptHistory()
-			for _, r := range []rune(msg.text) {
-				m.insertInputRune(r)
-			}
-		}
+		m.applyClipboardPaste(msg)
 		return m, nil
 
 	case providerModelsMsg:
@@ -1468,6 +1449,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case peerStreamActionErrMsg:
 		if msg.err != nil {
+			if m.settlePeerNoteSave(msg.actionID, msg.err.Error()) {
+				return m, nil
+			}
 			m.setErrorToast(fmt.Sprintf("@%s action error: %v", m.peerViewPeer, msg.err))
 		}
 		return m, nil
@@ -1728,6 +1712,20 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode == modeCatalog && m.catalogHostPicker {
 			return m.updateHostPickerMouse(msg)
 		}
+		if m.mode == modePeerView && m.peerHasNotes && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+			inside := msg.X >= m.sidebarX && msg.X <= m.sidebarEndX && msg.Y >= m.sidebarTopY && msg.Y <= m.sidebarEndY
+			if inside {
+				m.sidebarFocused = true
+				for _, hit := range m.notesFloatRows {
+					if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
+						m.notesFloatCursor = hit.idx
+						break
+					}
+				}
+				return m, nil
+			}
+			m.sidebarFocused = false
+		}
 		if m.mode == modeCatalogAssistant {
 			if !(m.catalogAsking && msg.Y == 1 && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft) {
 				m.scrollCatalogAssistant(msg)
@@ -1749,6 +1747,14 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode == modeRemote && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 			if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
 				return m, m.openClickedLinkCmd(linkURL, m.activeTaskCwd())
+			}
+		}
+		if m.mode == modePeerView {
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				return m, m.scrollChatTimeline(3)
+			case tea.MouseButtonWheelDown:
+				return m, m.scrollChatTimeline(-3)
 			}
 		}
 		if m.mode == modeCatalog || (m.mode == modeCatalogAssistant && m.catalogAsking && msg.Y == 1) {
@@ -2001,10 +2007,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else if st := m.activeBtw(); st != nil && st.Visible && !st.Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
 					st.Scroll = max(0, st.Scroll-3)
 				} else {
-					m.scrollFromBottom += 3
-					if cmd := m.maybeLoadOlderOnScrollUp(); cmd != nil {
-						return m, cmd
-					}
+					return m, m.scrollChatTimeline(3)
 				}
 			case tea.MouseButtonWheelDown:
 				if m.mode == modeDockInspect && msg.Y > m.chatComposerTopY {
@@ -2016,11 +2019,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else if st := m.activeBtw(); st != nil && st.Visible && !st.Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
 					st.Scroll += 3
 				} else {
-					wasUp := m.scrollFromBottom > 0
-					m.scrollFromBottom = max(0, m.scrollFromBottom-3)
-					if wasUp && m.scrollFromBottom == 0 {
-						m.maybeTrimTimelineWindow()
-					}
+					return m, m.scrollChatTimeline(-3)
 				}
 			}
 		}
@@ -3749,19 +3748,8 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Bracketed paste: intercept local image file paths as attachment chips; otherwise insert verbatim.
-	if msg.Paste {
-		pasted := strings.ReplaceAll(string(msg.Runes), "\r\n", "\n")
-		pasted = strings.ReplaceAll(pasted, "\r", "\n")
-		if atts, ok := extractPastedImageAttachments(pasted); ok {
-			m.attachments = append(m.attachments, atts...)
-			return m, nil
-		}
-		m.resetPromptHistory()
-		for _, r := range pasted {
-			m.insertInputRune(r)
-		}
-		return m, nil
+	if handled, cmd := m.composerKey(msg, snap.Task.Cwd); handled {
+		return m, cmd
 	}
 
 	key := msg.String()
@@ -3789,26 +3777,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if key == "ctrl+t" {
-		m.showThinking = !m.showThinking
-		if m.showThinking {
-			m.setToast("Showing full thinking prose")
-		} else {
-			m.setToast("Compact thinking mode")
-		}
-		return m, nil
-	}
-
-	if key == "ctrl+e" && len(m.inputRunes) == 0 {
-		m.expandTools = !m.expandTools
-		if m.expandTools {
-			m.setToast("Expanded tool calls and long session messages")
-		} else {
-			m.setToast("Grouped tool summaries · long session messages folded")
-		}
-		return m, nil
-	}
-
 	if key == "ctrl+y" {
 		if next, err := m.mgr.TogglePermissionMode(m.activeTaskID); err == nil {
 			if next == core.PermAuto {
@@ -3817,12 +3785,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.setToast("Permissions: ask before tools")
 			}
 		}
-		return m, nil
-	}
-
-	// Tmux-safe sidebar toggle: Ctrl+\ (Alt+B is reserved for word-left cursor movement since macOS Option+← sends ESC b).
-	if key == "ctrl+\\" {
-		m.showSidebar = !m.showSidebar
 		return m, nil
 	}
 
@@ -3865,15 +3827,9 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Scrolling
 	switch key {
 	case "pgup":
-		m.scrollFromBottom += max(5, m.height/3)
-		return m, m.maybeLoadOlderOnScrollUp()
+		return m, m.scrollChatTimeline(max(5, m.height/3))
 	case "pgdown":
-		wasUp := m.scrollFromBottom > 0
-		m.scrollFromBottom = max(0, m.scrollFromBottom-max(5, m.height/3))
-		if wasUp && m.scrollFromBottom == 0 {
-			m.maybeTrimTimelineWindow()
-		}
-		return m, nil
+		return m, m.scrollChatTimeline(-max(5, m.height/3))
 	case "end":
 		if len(m.inputRunes) == 0 {
 			wasUp := m.scrollFromBottom > 0
@@ -4040,10 +3996,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.openCatalog()
 	}
-	if key == "ctrl+s" {
-		m.saveComposerAsNote(snap.Task.Cwd)
-		return m, nil
-	}
 	if key == "ctrl+up" {
 		if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading {
 			m.peerCard.Scroll = max(0, m.peerCard.Scroll-3)
@@ -4095,11 +4047,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		m.resetPromptHistory()
 		txt := strings.TrimSpace(string(m.inputRunes))
-		if txt == "<-" && len(m.attachments) == 0 {
-			m.inputRunes = nil
-			m.inputPos = 0
-			return m, m.openCatalog()
-		}
 		if txt == "" && len(m.attachments) == 0 && len(snap.QueuedPrompts) > 0 {
 			if err := m.mgr.SendQueuedNow(m.activeTaskID); err != nil {
 				m.setErrorToast("Error: " + err.Error())
@@ -4241,18 +4188,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, nil
-
-	case "ctrl+v", "alt+v", "√":
-		if key == "√" && len(m.inputRunes) > 0 {
-			m.resetPromptHistory()
-			m.insertInputRune('√')
-			return m, nil
-		}
-		tid := m.activeTaskID
-		return m, func() tea.Msg {
-			att, clipTxt, err := readClipboardImageOrText()
-			return clipboardPasteMsg{taskID: tid, att: att, text: clipTxt, err: err}
-		}
 
 	case "alt+s", "ß":
 		if key == "ß" && (len(m.inputRunes) > 0 || (snap.Task.State != core.StateRunning && len(snap.QueuedPrompts) == 0)) {
@@ -6249,15 +6184,13 @@ func (m *Model) View() string {
 		}
 	case modeConnectionPicker:
 		out = m.viewConnectionPicker()
-	case modeChat:
+	case modeChat, modePeerView:
 		origScene, origOff, origMono := m.pixelScene, m.pixelArtOff, m.pixelMono
 		if pScene, pOff, pMono, ok := m.pixelPreviewState(); ok {
 			m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelPreviewing = pScene, pOff, pMono, true
 		}
 		out = m.composeWarp(m.viewChat())
 		m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelPreviewing = origScene, origOff, origMono, false
-	case modePeerView:
-		out = m.renderPeerView()
 	default:
 		// All secondary actions (new, model, switch, rename, kill, help, parked) render
 		// as borderless inline panels below the active view (no centered popups).
@@ -6607,7 +6540,7 @@ func (m *Model) viewCatalog() string {
 		}
 		start := 0
 		if selectedEndLine >= budget {
-			start = selectedEndLine - budget + 2
+			start = selectedEndLine - budget + 1
 		}
 		if start+budget > len(rows) {
 			start = max(0, len(rows)-budget)
@@ -6834,7 +6767,47 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		}
 	}
 	right := tag + age + sp(1)
-	if len(m.catalogHosts) != 0 && e.Parked == nil && (m.catalogHostFilter == "" || e.HostOffline) {
+	if len(m.catalogHosts) != 0 && e.Parked == nil && m.catalogHostFilter == "" {
+		hostID, hostLabel := localCatalogHost, m.catalogLocalName
+		if hostLabel == "" {
+			hostLabel = "This host"
+		}
+		if e.RemoteTaskID != "" {
+			hostID, hostLabel = catalogPeerKey(e.Host), e.Host.Name
+		}
+		lead := sp(1) + bar + sp(1)
+		hostLead := lead + sp(lipgloss.Width(glyph)+1)
+		if groupKind != "provider" {
+			right = hTag + sp(2) + right
+		}
+		// Put metadata beside the host so the title gets the full second line.
+		hostWidth := rowWidth - lipgloss.Width(hostLead) - lipgloss.Width(right) - 2
+		if hostWidth < 12 {
+			right = ""
+			hostWidth = rowWidth - lipgloss.Width(hostLead)
+		}
+		hostStyle := bg(styleBold.Foreground(catalogHostColor(hostID)))
+		suffix := ""
+		if e.HostOffline {
+			suffix = " · offline"
+		}
+		hostText := truncateDisplay(hostLabel, hostWidth-lipgloss.Width(suffix)) + suffix
+		hostRow := hostLead + hostStyle.Render(truncateDisplay(hostText, hostWidth))
+		hostRow += sp(rowWidth-lipgloss.Width(hostRow)-lipgloss.Width(right)) + right
+
+		titleLead := lead + glyph + sp(1)
+		if pinMarker {
+			titleLead += bg(stylePinBadge).Render("★") + sp(1)
+		}
+		titleStyle := styleText
+		if selected {
+			titleStyle = styleSelectName
+		}
+		titleRow := titleLead + bg(titleStyle).Render(truncateDisplay(e.Title, rowWidth-lipgloss.Width(titleLead)))
+		titleRow += sp(rowWidth - lipgloss.Width(titleRow))
+		return []string{hostRow, titleRow}
+	}
+	if len(m.catalogHosts) != 0 && e.Parked == nil && e.HostOffline {
 		hostLabel := "This host"
 		if e.RemoteTaskID != "" {
 			hostLabel = e.Host.Name
@@ -7107,10 +7080,19 @@ func (m *Model) orderedSidebarSnapshots() []sidebarItem {
 }
 
 func (m *Model) sidebarActive() bool {
+	if m.mode == modePeerView && !m.peerHasNotes {
+		return false
+	}
 	return m.showSidebar && m.width >= 76 && m.height >= 12
 }
 
 func (m *Model) viewChat() string {
+	if m.mode == modePeerView {
+		if m.peerViewTask == nil {
+			return m.renderPeerConnection()
+		}
+		return m.renderSessionChat(*m.peerViewTask)
+	}
 	knownRev := uint64(0)
 	if m.tlCache.valid && m.tlCache.key.taskID == m.activeTaskID {
 		knownRev = m.tlCache.key.timelineRev
@@ -7119,8 +7101,11 @@ func (m *Model) viewChat() string {
 	if !ok {
 		return m.viewCatalog()
 	}
+	return m.renderSessionChat(snap)
+}
 
-	spin := spinnerFrames[m.spinnerIdx]
+func (m *Model) renderSessionChat(snap manager.TaskSnapshot) string {
+	spin := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
 	mainLines := m.renderChatMainPane(snap, m.width, spin)
 	m.clearPixelCanvasRect()
 
@@ -7500,7 +7485,11 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY, fl
 	var notesBody []string
 	var notesHidden int
 	if len(notesItems) == 0 {
-		notesBody = []string{padStyledWidth("  "+styleDim.Render("(no notes yet · press n)"), innerW)}
+		empty := "(no notes yet · press n)"
+		if m.mode == modePeerView {
+			empty = "(no notes in this folder)"
+		}
+		notesBody = []string{padStyledWidth("  "+styleDim.Render(empty), innerW)}
 	} else if notesBudget >= 1 {
 		notesStartY := topY + 1
 		var noteHits []notesFloatHitRow
@@ -7511,6 +7500,11 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY, fl
 	// Build bottom border with readable contextual hints (always surfacing x del for notes!).
 	hintText := "→ focus · Ctrl+\\"
 	switch {
+	case m.mode == modePeerView && m.sidebarFocused:
+		hintText = "↵ insert · ← chat"
+		if len(notesItems) == 0 {
+			hintText = "← chat · Ctrl+S save draft"
+		}
 	case m.sidebarFocused && len(notesItems) == 0:
 		hintText = "n add note · ← chat · q hide"
 	case m.sidebarFocused:
@@ -7577,7 +7571,7 @@ func padStyledWidth(s string, width int) string {
 }
 
 func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spin string) []string {
-	header := m.renderHeader(snap, paneWidth, spin)
+	header := m.renderHeader(paneWidth)
 	topDivider := styleDivider.Render(strings.Repeat("─", paneWidth))
 
 	var inputBoxLines []string
@@ -7594,7 +7588,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	var shellBoxLines []string
 	m.shellBoxTopY = -1
 	m.shellBoxEndY = -1
-	if st := m.activeShell(); st != nil && st.Visible {
+	if st := m.activeShell(); m.mode == modeChat && st != nil && st.Visible {
 		maxShellBody := min(12, max(3, m.height/3))
 		shellBoxLines = renderShellBox(st, paneWidth, maxShellBody, spin)
 	}
@@ -7623,6 +7617,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	belowComposerLines := m.renderActiveInlinePanel(paneWidth)
 	m.inlinePanelMaxRows = 0
 	belowCardKind := ""
+	if len(belowComposerLines) == 0 && m.mode == modePeerView && m.sidebarFocused && m.floatingBoxWidth() == 0 {
+		belowComposerLines = m.renderFloatingSidePanel(snap.Task.Cwd, paneWidth, max(1, m.height-aboveComposerRows-5), 0, 0)
+	}
 	if len(belowComposerLines) == 0 && m.mode == modePeerView {
 		belowComposerLines = m.renderPeerSlashMenu(paneWidth)
 	}
@@ -7676,7 +7673,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 
 	// Render docked status blocks (live subagents + child sessions + parked shelf) directly below the composer
 	// when no transient inline panel or slash dropdown is occupying the below-composer slot.
-	childTasks := m.childTasksOf(snap.Task.ID)
+	childTasks := m.chatChildTasks(snap.Task.ID)
 	var dockLines []string
 	var dockHits []dockRowHit
 	if len(belowComposerLines) == 0 {
@@ -8469,12 +8466,27 @@ func (m *Model) renderInlineRenamePanel(width int) []string {
 
 // renderHeader shows the calm global fleet status bar at the top of Chat
 // (while session name, folder, harness, and model sit directly below the composer).
-func (m *Model) renderHeader(snap manager.TaskSnapshot, width int, spin string) string {
-	needs, running, total := m.mgr.Counts()
-
+func (m *Model) renderHeader(width int) string {
 	var badges []string
-	if rb := m.remoteHeaderBadge(); rb != "" {
-		badges = append(badges, rb)
+	var needs, running, total int
+	back := "← catalog"
+	if m.mode == modePeerView {
+		if m.peerViewReturnMode == modeChat {
+			back = "Esc back"
+		}
+		for _, session := range m.peerViewSessions {
+			if session.NeedsInput {
+				needs++
+			}
+			if session.State == core.StateRunning {
+				running++
+			}
+		}
+	} else {
+		needs, running, total = m.mgr.Counts()
+		if rb := m.remoteHeaderBadge(); rb != "" {
+			badges = append(badges, rb)
+		}
 	}
 	if needs > 0 {
 		badges = append(badges, styleWarnBadge.Render(fmt.Sprintf("▲ %d waiting", needs)))
@@ -8482,16 +8494,21 @@ func (m *Model) renderHeader(snap manager.TaskSnapshot, width int, spin string) 
 	if running > 0 {
 		badges = append(badges, styleRunBadge.Render(fmt.Sprintf("● %d running", running)))
 	}
-	if width >= 84 {
-		badges = append(badges, styleMuted.Render(fmt.Sprintf("%d active · ← catalog", total)))
-	} else {
-		badges = append(badges, styleMuted.Render("← catalog"))
+	if width >= 84 && m.mode != modePeerView {
+		back = fmt.Sprintf("%d active · %s", total, back)
 	}
+	badges = append(badges, styleMuted.Render(back))
 	right := strings.Join(badges, styleDim.Render(" · ")) + " "
 	rightW := lipgloss.Width(right)
 
 	left := " " + m.brandTitle()
-	if width >= 72 {
+	if m.mode == modePeerView && m.peerViewPeer != "" {
+		hostWidth := width - rightW - lipgloss.Width(left) - 4
+		if hostWidth >= 3 {
+			host := "@" + strings.Join(strings.Fields(m.peerViewPeer), " ")
+			left += styleDim.Render(" · ") + styleText.Render(truncateDisplay(host, hostWidth))
+		}
+	} else if width >= 72 {
 		hint := styleDim.Render(" · ? shortcuts")
 		if lipgloss.Width(left)+lipgloss.Width(hint)+rightW+1 <= width {
 			left += hint
@@ -8973,7 +8990,8 @@ func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
 // renderChatFooter renders the active session identity (state, harness, name, folder, git)
 // prominently on the left and runtime status + mode + model (effort) on the right.
 func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin string) string {
-	runningChildren, _, _ := countActiveChildTasks(m.childTasksOf(snap.Task.ID))
+	remote := m.mode == modePeerView
+	runningChildren, _, _ := countActiveChildTasks(m.chatChildTasks(snap.Task.ID))
 	glyph := stateGlyph(snap.Task.State, spin)
 	if snap.Task.State == core.StateIdle && (countRunningSubagents(snap.Subagents) > 0 || runningChildren > 0 || len(snap.BgTasks) > 0) {
 		glyph = styleRunBadge.Render(spin)
@@ -9010,7 +9028,11 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	} else {
 		prof := discover.ProfileFor(snap.Task.ActiveHarness)
 		modeFull := modeStr
-		if permBadge := prof.PermissionBadge(m.taskPermissions(snap.Task)); permBadge != "" && width >= 76 {
+		permBadge := ""
+		if !remote && width >= 76 {
+			permBadge = prof.PermissionBadge(m.taskPermissions(snap.Task))
+		}
+		if permBadge != "" {
 			badgeStyle := styleDim
 			if strings.Contains(permBadge, "yolo") || strings.Contains(permBadge, "bypass") || strings.Contains(permBadge, "full-access") || strings.Contains(permBadge, "no-guard") || strings.Contains(permBadge, "no-ask") {
 				badgeStyle = styleErrBadge
@@ -9022,7 +9044,13 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 
 		baseModel, effortLabel := prof.DisplayModelEffort(snap.Task.Model, snap.Task.Effort)
 		if effortLabel == "" && baseModel != "" {
-			if opts := m.modelOptionsForHarness(snap.Task.ActiveHarness); len(opts) > 0 {
+			var opts []discover.ModelOption
+			if remote {
+				opts = m.peerModelOptions(snap.Task.ActiveHarness)
+			} else {
+				opts = m.modelOptionsForHarness(snap.Task.ActiveHarness)
+			}
+			if len(opts) > 0 {
 				mIdx, eIdx := prof.MatchOption(opts, snap.Task.Model, snap.Task.Effort)
 				if mIdx >= 0 && mIdx < len(opts) {
 					opt := opts[mIdx]
@@ -9062,7 +9090,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 			cancelStr = styleDim.Render("Ctrl+C cancel")
 		}
 		usageStr := ""
-		if width >= 96 {
+		if !remote && width >= 96 {
 			usageStr = m.formatFooterUsagePill(snap.Task.ActiveHarness)
 		}
 		ctxStr := ""
@@ -9088,7 +9116,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 		// Optional cached git branch + short hash + dirty indicator on the right: (main@e065de3*)
 		gitFull := ""
 		gitCompact := ""
-		if branch, hash, dirty, ok := m.cachedGitStatus(snap.Task.Cwd); ok && width >= 76 {
+		if branch, hash, dirty, ok := m.cachedGitStatus(snap.Task.Cwd); !remote && ok && width >= 76 {
 			bTrunc := truncateDisplay(branch, 18)
 			star := ""
 			if dirty {
@@ -9172,7 +9200,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	availLeft := width - rightW - 2 // at least 2-space breathing gap before right
 	name := strings.TrimSpace(snap.Task.Name)
 	cwd := shortenPath(snap.Task.Cwd)
-	if snap.Task.ForkedFrom != nil {
+	if !remote && snap.Task.ForkedFrom != nil {
 		if snap.Task.ForkedFrom.IsRemote() {
 			cwd = formatForkOriginLabel(snap.Task.ForkedFrom)
 		} else if cwd != "" {

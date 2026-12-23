@@ -180,11 +180,24 @@ async function check(browser) {
   await tap('[data-machine=machine0]');
   await el('#catalogScope').getByText('MacBook', {exact:true}).waitFor();
   assert.equal(await el('#sessList .sess-item').count(), 1);
+  assert.equal(await el('.sess-item .sess-host').isVisible(), false);
   await tap('#btnBrowseCatalogHosts');
   await el('[data-machine=""]').waitFor();
   assert.match(await el('#machineFilters').innerText(), /2\/3 online/);
   await tap('[data-machine=""]');
   assert.equal(await el('.sess-item').count(), 2);
+  const sessionLabels = await el('.sess-item').evaluateAll(items => items.map(item => {
+    const host = item.querySelector('.sess-host');
+    const name = item.querySelector('.sess-name');
+    return {
+      host: host.textContent,
+      color: getComputedStyle(host).color,
+      stacked: host.getBoundingClientRect().bottom <= name.getBoundingClientRect().top,
+    };
+  }));
+  assert.deepEqual(sessionLabels.map(row => row.host).sort(), ['MacBook', 'Office Mac mini']);
+  assert.ok(sessionLabels.every(row => row.stacked));
+  assert.notEqual(sessionLabels[0].color, sessionLabels[1].color);
   // Running stays alphabetical as output streams; Needs you and Recent sort newest first.
   const baseMs = Date.now();
   const rows = [

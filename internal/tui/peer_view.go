@@ -8,7 +8,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
@@ -30,7 +29,8 @@ type peerStreamFrameMsg struct {
 }
 
 type peerStreamActionErrMsg struct {
-	err error
+	actionID string
+	err      error
 }
 
 func (m *Model) enterPeerView(peerName, taskID string) tea.Cmd {
@@ -76,6 +76,7 @@ func (m *Model) enterPeerViewTarget(target backend.PeerRef, taskID, catalogKey s
 		m.attachments = append([]core.Attachment(nil), m.peerViewDraftAtts[catalogKey]...)
 	}
 	m.scrollFromBottom = 0
+	m.clearChatSelection()
 	m.mode = modePeerView
 
 	mgr := m.mgr
@@ -114,7 +115,7 @@ func (m *Model) sendPeerActionCmd(act peer.StreamAction) tea.Cmd {
 	mgr := m.mgr
 	return func() tea.Msg {
 		if err := mgr.PeerViewSend(id, act); err != nil {
-			return peerStreamActionErrMsg{err: err}
+			return peerStreamActionErrMsg{actionID: act.ID, err: err}
 		}
 		return nil
 	}
@@ -166,6 +167,7 @@ func (m *Model) exitPeerView(toast string) {
 	m.peerViewSavedPos = 0
 	m.peerViewSavedAtts = nil
 	m.scrollFromBottom = 0
+	m.clearChatSelection()
 
 	if m.peerViewReturnMode == modeChat && m.peerViewReturnTaskID != "" {
 		m.activeTaskID = m.peerViewReturnTaskID
@@ -225,6 +227,18 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 		m.peerHasModels = slices.Contains(msg.frame.Features, peer.PeerFeatureModels)
 		m.peerHasFiles = slices.Contains(msg.frame.Features, peer.PeerFeatureFiles)
 		m.peerHasImages = slices.Contains(msg.frame.Features, peer.PeerFeatureImages)
+		m.peerHasNotes = slices.Contains(msg.frame.Features, peer.PeerFeatureNotes)
+		if m.peerViewTaskID != msg.frame.SelectedTaskID {
+			m.notesFloatCursor = 0
+			m.peerNoteSave = nil
+			m.peerParked = nil
+			m.clearChatSelection()
+		}
+		if !m.peerHasNotes || msg.frame.Task == nil {
+			m.peerParked = nil
+		} else if msg.frame.Parked != nil {
+			m.peerParked = *msg.frame.Parked
+		}
 		if m.peerModelOpen && msg.frame.SelectedTaskID != m.modelTaskID {
 			m.peerModelOpen = false // the picker was for the session just switched away from
 		}
@@ -249,6 +263,9 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 	case "files":
 		m.handlePeerFilesFrame(msg.frame)
 	case "action_result":
+		if m.settlePeerNoteSave(msg.frame.ReplyTo, msg.frame.Error) {
+			break
+		}
 		if m.settlePeerImagePrompt(msg.frame) {
 			break
 		}
@@ -274,8 +291,10 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
-	// Ctrl+C immediately returns to the user's original local view (never quits local dxh).
 	if key == "ctrl+c" {
+		if m.peerViewTask != nil && m.peerViewTask.Task.State == core.StateRunning {
+			return m.handlePeerViewSubmit("/cancel")
+		}
 		m.exitPeerView("⑂ Returned to local view")
 		return m, nil
 	}
@@ -287,6 +306,19 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// so the host's updates keep arriving underneath).
 	if m.peerModelOpen {
 		return m.updateSelectModel(msg)
+	}
+	if m.sidebarFocused && m.peerHasNotes {
+		return m.updatePeerNotesFocus(key)
+	}
+	if handled, cmd := m.composerKey(msg, ""); handled {
+		return m, cmd
+	}
+	switch key {
+	case "right":
+		if m.peerHasNotes && len(m.inputRunes) == 0 && m.showSidebar {
+			m.sidebarFocused = true
+			return m, nil
+		}
 	}
 	// Slash and @ menus first, so Esc hides an open menu instead of leaving the session.
 	if handled, mm, cmd := m.slashMenuKey(key, m.peerViewSlashMenu()); handled {
@@ -306,11 +338,9 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Scrolling
 	switch key {
 	case "pgup":
-		m.scrollFromBottom += max(5, m.height/3)
-		return m, nil
+		return m, m.scrollChatTimeline(max(5, m.height/3))
 	case "pgdown":
-		m.scrollFromBottom = max(0, m.scrollFromBottom-max(5, m.height/3))
-		return m, nil
+		return m, m.scrollChatTimeline(-max(5, m.height/3))
 	case "end":
 		if len(m.inputRunes) == 0 {
 			m.scrollFromBottom = 0
@@ -337,7 +367,7 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Quick permission / question answering when composer is empty.
-	if m.peerViewTask != nil && m.peerViewTask.PendingInput != nil && len(m.inputRunes) == 0 {
+	if m.peerViewTask != nil && m.peerViewTask.PendingInput != nil && len(m.inputRunes) == 0 && len(m.attachments) == 0 {
 		pi := m.peerViewTask.PendingInput
 		if pi.Kind == core.InputKindPermission {
 			reqID := pi.ID
@@ -451,6 +481,10 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.resetPromptHistory()
 		txt := strings.TrimSpace(string(m.inputRunes))
 		if len(m.attachments) > 0 {
+			if m.peerViewTask != nil && m.peerViewTask.PendingInput != nil && m.peerViewTask.PendingInput.Kind == core.InputKindQuestion {
+				m.setToast("Clear image attachment (Ctrl+X) to answer in text")
+				return m, nil
+			}
 			return m.sendPeerImagePrompt(txt)
 		}
 		if txt == "" {
@@ -481,17 +515,6 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setToast("Cleared attached images")
 		}
 		return m, nil
-	case "ctrl+v", "alt+v", "√":
-		if key == "√" && len(m.inputRunes) > 0 {
-			m.resetPromptHistory()
-			m.insertInputRune('√')
-			return m, nil
-		}
-		seq := m.peerStreamSeq
-		return m, func() tea.Msg {
-			att, clipTxt, err := readClipboardImageOrText()
-			return clipboardPasteMsg{peerSeq: seq, att: att, text: clipTxt, err: err}
-		}
 	case "home", "ctrl+a":
 		m.inputPos = 0
 		return m, nil
@@ -507,7 +530,7 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		// Pasted or dragged image path(s) become images for the host, as locally.
-		if msg.Paste || len(msg.Runes) > 1 {
+		if len(msg.Runes) > 1 {
 			if atts, ok := extractPastedImageAttachments(string(msg.Runes)); ok {
 				m.addPeerAttachments(atts)
 				return m, nil
@@ -520,12 +543,10 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.insertInputRune(r)
 		}
-		if !msg.Paste {
-			if cleaned, newPos, stripped, delta := stripTrailingSGRMouseFragment(m.inputRunes, m.inputPos); stripped {
-				m.inputRunes, m.inputPos = cleaned, newPos
-				m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
-				return m, nil
-			}
+		if cleaned, newPos, stripped, delta := stripTrailingSGRMouseFragment(m.inputRunes, m.inputPos); stripped {
+			m.inputRunes, m.inputPos = cleaned, newPos
+			m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
+			return m, nil
 		}
 		// Terminals that type a pasted image path one rune at a time.
 		if rem, att, ok := extractTrailingImagePath(m.inputRunes); ok {
@@ -585,6 +606,10 @@ func (m *Model) handlePeerViewSubmit(txt string) (tea.Model, tea.Cmd) {
 		return m.peerUpdateCommand(strings.TrimSpace(txt[len("/update"):]))
 	case low == "/model" || strings.HasPrefix(low, "/model "):
 		return m.peerModelCommand(strings.TrimSpace(txt[len("/model"):]))
+	case low == "/note" || strings.HasPrefix(low, "/note "):
+		m.inputRunes = []rune(strings.TrimSpace(txt[len("/note"):]))
+		m.inputPos = len(m.inputRunes)
+		return m, m.savePeerNote()
 	case low == "/pull":
 		if m.peerViewTaskID == "" {
 			return m, nil
@@ -632,86 +657,21 @@ func (m *Model) handlePeerViewSubmit(txt string) (tea.Model, tea.Cmd) {
 	})
 }
 
-func (m *Model) renderPeerView() string {
+func (m *Model) renderPeerConnection() string {
 	spin := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
 	w := max(40, m.width)
-
-	// Build distinctive remote top banner so the user never confuses remote with local.
-	curPos := 0
-	for i, s := range m.peerViewSessions {
-		if s.TaskID == m.peerViewTaskID {
-			curPos = i + 1
-			break
-		}
+	msg := fmt.Sprintf("  %s Connecting to @%s…", spin, m.peerViewPeer)
+	if !m.peerViewConnecting {
+		msg = fmt.Sprintf("  No active sessions on @%s yet. Fork one from local with /fork @%s.", m.peerViewPeer, m.peerViewPeer)
 	}
-	leftHead := " " + stylePillActive.Foreground(colorAccent).Render("⑂ LIVE · @"+m.peerViewPeer)
-	if m.peerViewCatalogKey != "" && m.peerViewTask != nil {
-		leftHead += " " + styleText.Render(truncateDisplay(m.peerViewTask.Task.Name, max(10, w/3)))
+	lines := []string{
+		m.renderHeader(w),
+		styleDivider.Render(strings.Repeat("─", w)),
+		"",
+		styleText.Render(msg),
 	}
-	if len(m.peerViewSessions) > 0 {
-		leftHead += " " + styleMuted.Render(fmt.Sprintf("(%d/%d sessions)", curPos, len(m.peerViewSessions)))
+	for len(lines) < m.height {
+		lines = append(lines, "")
 	}
-	rightHead := styleWarnBadge.Render("Ctrl+C back to local")
-	if m.peerViewCatalogKey != "" {
-		rightHead = styleDim.Render("Esc catalog")
-	} else if len(m.peerViewSessions) > 1 {
-		rightHead = styleDim.Render("Alt+↑↓ switch · ") + rightHead
-	}
-	rightHead += " "
-	gap := max(1, w-lipgloss.Width(leftHead)-lipgloss.Width(rightHead))
-	banner := leftHead + strings.Repeat(" ", gap) + rightHead
-
-	if m.peerViewTask == nil {
-		msg := fmt.Sprintf("  %s Connecting to @%s…", spin, m.peerViewPeer)
-		if !m.peerViewConnecting {
-			msg = fmt.Sprintf("  No active sessions on @%s yet. Fork one from local with /fork @%s.", m.peerViewPeer, m.peerViewPeer)
-		}
-		lines := []string{
-			banner,
-			styleDim.Render(strings.Repeat("─", w)),
-			"",
-			styleText.Render(msg),
-			"",
-			"  " + styleDim.Render("Press Ctrl+C or Esc to return to your local view."),
-		}
-		for len(lines) < m.height {
-			lines = append(lines, "")
-		}
-		return strings.Join(lines[:min(len(lines), m.height)], "\n")
-	}
-
-	// Render using dxh's native chat pane so prose, tools, markdown, permissions, and drag-select match 1:1!
-	mainLines := m.renderChatMainPane(*m.peerViewTask, w, spin)
-	if len(mainLines) > 0 {
-		mainLines[0] = banner
-	}
-
-	// When multiple sessions exist on the peer, show a compact 1-line switcher strip below the top rule.
-	if m.peerViewCatalogKey == "" && len(m.peerViewSessions) > 1 && len(mainLines) > 2 {
-		var pills []string
-		for i, s := range m.peerViewSessions {
-			if i >= 6 {
-				pills = append(pills, styleDim.Render(fmt.Sprintf("+%d", len(m.peerViewSessions)-6)))
-				break
-			}
-			glyph := "○"
-			if s.NeedsInput {
-				glyph = "▲"
-			} else if s.State == core.StateRunning {
-				glyph = spin
-			}
-			lbl := fmt.Sprintf("%d:%s %s", i+1, glyph, truncateDisplay(s.Name, 18))
-			if s.TaskID == m.peerViewTaskID {
-				pills = append(pills, stylePillActive.Foreground(colorGreen).Render(lbl))
-			} else if s.NeedsInput {
-				pills = append(pills, styleWarnBadge.Render(lbl))
-			} else {
-				pills = append(pills, styleDim.Render(lbl))
-			}
-		}
-		strip := truncateANSIWidth("  "+strings.Join(pills, "  "), w)
-		mainLines[1] = strip
-	}
-
-	return strings.Join(mainLines, "\n")
+	return strings.Join(lines[:min(len(lines), m.height)], "\n")
 }

@@ -3,7 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
-	"github.com/charmbracelet/lipgloss"
+	"hash/fnv"
 	"os"
 	"path"
 	"slices"
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
@@ -47,6 +48,14 @@ func catalogPeerKey(ref backend.PeerRef) string {
 		return ref.ID
 	}
 	return ref.URL
+}
+
+// Keep a host's color stable across catalog refreshes and sorting.
+func catalogHostColor(id string) lipgloss.AdaptiveColor {
+	palette := [...]lipgloss.AdaptiveColor{colorAccent, colorCmd, colorAgy, colorGreen, colorAmber}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(id))
+	return palette[h.Sum32()%uint32(len(palette))]
 }
 
 // Keep offline workspace members in the list. An identity that leaves the

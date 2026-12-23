@@ -81,7 +81,7 @@ func rankParkedByProject(items []core.ParkedItem, currentCwd string) ([]core.Par
 // itemsForKindAndCwd returns ALL items of kind ("park" or "note") across every project,
 // ranked with current-project items at the top, along with current-project and total counts.
 func (m *Model) itemsForKindAndCwd(kind, cwd string) (items []core.ParkedItem, projectCount int, totalCount int) {
-	raw := m.mgr.ListParked()
+	raw := m.chatParkedItems()
 	var filtered []core.ParkedItem
 	for _, p := range raw {
 		isNote := p.Kind == "note"
@@ -809,7 +809,7 @@ func (m *Model) floatingBoxWidth() int {
 // floatingNotesParkedItems returns ALL parked ideas & notes across every project,
 // ranked with current-project items at the top, along with per-kind counts.
 func (m *Model) floatingNotesParkedItems(cwd string) (items []core.ParkedItem, projectCount, parkCount, noteCount int) {
-	ranked, projCount := rankParkedByProject(m.mgr.ListParked(), cwd)
+	ranked, projCount := rankParkedByProject(m.chatParkedItems(), cwd)
 	for _, p := range ranked {
 		if p.Kind == "note" {
 			noteCount++
@@ -818,6 +818,13 @@ func (m *Model) floatingNotesParkedItems(cwd string) (items []core.ParkedItem, p
 		}
 	}
 	return ranked, projCount, parkCount, noteCount
+}
+
+func (m *Model) chatParkedItems() []core.ParkedItem {
+	if m.mode == modePeerView {
+		return m.peerParked
+	}
+	return m.mgr.ListParked()
 }
 
 func floatingNotesHeaderMeta(parkCount, noteCount int) (glyph string, title string) {
@@ -889,7 +896,11 @@ func (m *Model) renderFloatingNotesRows(cwd string, items []core.ParkedItem, inn
 			// right-aligned `×` delete button so even short notes can be deleted directly.
 			bar := bg(styleSelectBar).Render("▌")
 			glyph := bg(glyphStyle).Render(parkedItemGlyph(p))
-			delGlyph := bg(styleDim).Render("×")
+			canDelete := m.mode != modePeerView
+			delGlyph := sp(1)
+			if canDelete {
+				delGlyph = bg(styleDim).Render("×")
+			}
 			// Row 1 reserves 3 cells on the right for " × " (" " + bar + " " + glyph + " " + text + " × ").
 			row1TextW := max(8, innerW-8)
 			textW := max(8, innerW-6)
@@ -941,7 +952,7 @@ func (m *Model) renderFloatingNotesRows(cwd string, items []core.ParkedItem, inn
 				idx:      i,
 				parkedID: p.ID,
 				lines:    lines,
-				hasDel:   true,
+				hasDel:   canDelete,
 				delCol:   innerW - 2, // right before trailing space and right border
 			})
 			continue

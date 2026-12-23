@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -61,6 +62,8 @@ type StreamEnvelope struct {
 	// Files answers "list_files": the selected session's folder, relative paths (Error set if
 	// it couldn't be listed).
 	Files []string `json:"files,omitempty"`
+	// Parked replaces the selected folder's notes and parked discussions when present.
+	Parked *[]core.ParkedItem `json:"parked,omitempty"`
 	// ReplyTo is the ID of the action an action_result answers (send_prompt_images).
 	ReplyTo string `json:"reply_to,omitempty"`
 }
@@ -99,6 +102,8 @@ const (
 	PeerFeatureFiles = "files"
 	// PeerFeatureImages: the host takes send_prompt_images.
 	PeerFeatureImages = "images"
+	// PeerFeatureNotes: the host shares the selected folder's notes and accepts save_note.
+	PeerFeatureNotes = "notes"
 )
 
 // TrimmedForWire reports whether text is a timeline item the host cut short for the stream
@@ -134,6 +139,19 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 		writeMu        sync.Mutex
 		filesBusy      sync.Mutex // one list_files at a time per stream
 	)
+	var parkedRevision atomic.Uint64
+	if !catalogOnly {
+		defer s.mgr.Watch(func(update manager.Update) {
+			if update.Kind == "parked" || update.Kind == "tasks" {
+				parkedRevision.Add(1)
+			}
+		})()
+	}
+	var lastParked struct {
+		taskID   string
+		cwd      string
+		revision uint64
+	}
 
 	writeFrame := func(env StreamEnvelope) error {
 		b, err := json.Marshal(env)
@@ -205,20 +223,34 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 		}
 
 		var taskSnap *manager.TaskSnapshot
+		var parked *[]core.ParkedItem
 		if curSel != "" {
 			if sn, ok := s.mgr.Snapshot(curSel); ok && peerCanAccessTask(p, sn.Task) {
 				trimmed := trimSnapshotForWire(sn)
 				taskSnap = &trimmed
+				revision := parkedRevision.Load()
+				if curSel != lastParked.taskID || sn.Task.Cwd != lastParked.cwd || revision != lastParked.revision {
+					items := s.streamParked(p, sn.Task)
+					if items == nil {
+						items = []core.ParkedItem{}
+					}
+					parked = &items
+					lastParked.taskID, lastParked.cwd, lastParked.revision = curSel, sn.Task.Cwd, revision
+				}
 			}
+		}
+		if taskSnap == nil {
+			lastParked.taskID = ""
 		}
 		return StreamEnvelope{
 			Type:           "state",
 			PeerName:       s.peerName,
 			DXHVersion:     core.Version,
-			Features:       []string{PeerFeatureModels, PeerFeatureFiles, PeerFeatureImages},
+			Features:       []string{PeerFeatureModels, PeerFeatureFiles, PeerFeatureImages, PeerFeatureNotes},
 			SelectedTaskID: curSel,
 			Sessions:       summaries,
 			Task:           taskSnap,
+			Parked:         parked,
 		}
 	}
 
@@ -296,6 +328,27 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 			selMu.Unlock()
 		}
 		switch act.Type {
+		case "save_note":
+			frame := StreamEnvelope{Type: "action_result", ReplyTo: act.ID}
+			sn, ok := s.mgr.SnapshotMeta(tid)
+			switch {
+			case !ok || sn.Task.Archived || !peerCanAccessTask(p, sn.Task):
+				frame.Error = "task is not accessible to this peer"
+			case len(act.Text) > maxPeerNoteBytes:
+				frame.Error = "note exceeds 32 KiB"
+			default:
+				note, err := s.mgr.SaveNote(tid, act.Text)
+				if err != nil {
+					frame.Error = err.Error()
+				} else {
+					frame.OK = true
+					frame.Message = "✎ Saved note: " + note.Title
+				}
+			}
+			_ = writeFrame(frame)
+			if frame.OK {
+				triggerPush()
+			}
 		case "read_artifact":
 			sn, ok := s.mgr.SnapshotMeta(tid)
 			if !ok || sn.Task.Archived || !peerCanAccessTask(p, sn.Task) {

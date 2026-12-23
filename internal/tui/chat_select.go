@@ -80,7 +80,7 @@ func (m *Model) chatTimelinePos(x, y int) (selPos, bool) {
 // inChatProse is whether a press at (x, y) lands on the timeline rather than a box over it.
 func (m *Model) inChatProse(x, y int) bool {
 	top := chatProseTop - m.chatViewShift
-	if m.mode != modeChat || y < top || y > m.chatProseEndY || y >= top+m.chatViewRows {
+	if !m.inSessionChat() || y < top || y > m.chatProseEndY || y >= top+m.chatViewRows {
 		return false
 	}
 	if m.chatViewSticky && y < top+2 {
@@ -113,10 +113,10 @@ func (m *Model) chatSelectMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 		if !ok {
 			return false, nil
 		}
-		*sel = chatSelection{taskID: m.activeTaskID, pressed: true, press: msg, anchor: pos, head: pos}
+		*sel = chatSelection{taskID: m.chatTaskID(), pressed: true, press: msg, anchor: pos, head: pos}
 		return true, nil
 	case msg.Action == tea.MouseActionMotion && sel.pressed:
-		if sel.taskID != m.activeTaskID || m.mode != modeChat {
+		if sel.taskID != m.chatTaskID() || !m.inSessionChat() {
 			*sel = chatSelection{}
 			return false, nil
 		}
@@ -129,7 +129,7 @@ func (m *Model) chatSelectMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 		return true, nil
 	case msg.Action == tea.MouseActionRelease && sel.pressed:
 		sel.pressed = false
-		if sel.taskID != m.activeTaskID || m.mode != modeChat {
+		if sel.taskID != m.chatTaskID() || !m.inSessionChat() {
 			*sel = chatSelection{}
 			return false, nil
 		}
@@ -247,7 +247,7 @@ func selectionText(lines []string, metas []selLine, from, to selPos) string {
 
 // copySelection copies the finished selection to the clipboard.
 func (m *Model) copySelection() {
-	from, to, ok := m.selectionRange(m.activeTaskID)
+	from, to, ok := m.selectionRange(m.chatTaskID())
 	if !ok {
 		return
 	}
