@@ -783,9 +783,6 @@ func (m *Model) renderFolderBarDivider(width, splitX int) string {
 		return ""
 	}
 	baseStyle := styleDivider
-	if m.catalogFolderFocus {
-		baseStyle = styleRunBadge
-	}
 	activeStart, activeEnd := m.folderActiveStart, m.folderActiveEnd
 	if activeStart < 0 || activeEnd < activeStart || activeStart >= width {
 		if splitX >= 0 && splitX < width {
