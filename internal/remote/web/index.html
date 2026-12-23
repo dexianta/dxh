@@ -1802,9 +1802,10 @@ html.kb-compact .composer { padding-block: 4px; }
 .ctl-row > :is(label, span) { flex-shrink: 0; font-size: 13px; color: var(--muted); }
 label.ctl-row { cursor: pointer; }
 .ctl-row select {
-  max-width: 63%; min-height: 43px; padding: 0 4px;
+  max-width: 63%; min-width: 0; min-height: 43px; padding: 0 4px;
   border: 0; background: transparent; color: var(--text);
   text-align: right; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis;
 }
 .ctl-edit {
   display: flex; align-items: center; gap: 6px; min-width: 0; width: min(74%, 310px);
@@ -1813,7 +1814,6 @@ label.ctl-row { cursor: pointer; }
   width: 0; flex: 2; min-width: 0; min-height: 36px; padding: 2px 3px;
   border: 0; border-bottom: 1px solid var(--border); background: none;
 }
-.ctl-edit #ctrlEffort { flex: 1; }
 .ctl-edit input:focus { border-bottom-color: var(--accent); }
 .ctl-switch {
   appearance: none; -webkit-appearance: none; position: relative; flex: none;
@@ -2225,7 +2225,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v85';
+const PWA_VERSION = 'v86';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2509,12 +2509,12 @@ const mobileTheme = (() => {
     </select>
   </div>
   <div class="ctl-row">
-    <label for="ctrlModel">Model &amp; effort</label>
-    <div class="ctl-edit">
-      <input id="ctrlModel" placeholder="Model ID" autocapitalize="off" spellcheck="false">
-      <input id="ctrlEffort" aria-label="Effort" placeholder="Effort" autocapitalize="off" spellcheck="false">
-      <button id="btnSaveModel" type="button">Set</button>
-    </div>
+    <label for="ctrlModel">Model</label>
+    <select id="ctrlModel"></select>
+  </div>
+  <div class="ctl-row" id="ctrlEffortRow" hidden>
+    <label for="ctrlEffort" id="ctrlEffortLabel">Effort</label>
+    <select id="ctrlEffort"></select>
   </div>
   <div class="ctl-row">
     <label for="ctrlRename">Session name</label>
@@ -3448,6 +3448,9 @@ const mobileTheme = (() => {
     usage: [],
     usageLoading: false,
     usageUpdatedAt: 0,
+    models: {},
+    modelsLoading: false,
+    controlsModelOptions: [],
     notesTab: 'note',
     noteEditID: '',
     pendingNoteSave: null,
@@ -4395,6 +4398,9 @@ const mobileTheme = (() => {
     state.usage = [];
     state.usageLoading = false;
     state.usageUpdatedAt = 0;
+    state.models = {};
+    state.modelsLoading = false;
+    state.controlsModelOptions = [];
     state.pendingNoteSave = null;
     state.pendingCreateTask = null;
     state.confirmCreateFolder = null;
@@ -4911,6 +4917,7 @@ const mobileTheme = (() => {
         }
         populateFolderSelect();
         state.parked = Array.isArray(msg.parked) ? msg.parked : [];
+        if (Array.isArray(msg.models)) applyIncomingModels(msg.models);
         const target = workspaceTarget;
         if (target && target.id === tunnelId) {
           workspaceTarget = null;
@@ -4967,6 +4974,7 @@ const mobileTheme = (() => {
         }
         populateFolderSelect();
         state.parked = Array.isArray(msg.parked) ? msg.parked : [];
+        if (Array.isArray(msg.models)) applyIncomingModels(msg.models);
         if (msg.task && !state.pendingKillIds.has(msg.task.id) && (!state.selectedTaskId || msg.task.id === state.selectedTaskId)) {
           const changed = state.selectedTaskId !== msg.task.id;
           state.selectedTaskId = msg.task.id;
@@ -5105,6 +5113,11 @@ const mobileTheme = (() => {
         if (elUsage && elUsage.classList.contains('open')) {
           renderUsageSheet();
         }
+        break;
+
+      case 'models_data':
+        state.modelsLoading = !!msg.loading;
+        if (Array.isArray(msg.models)) applyIncomingModels(msg.models);
         break;
     }
   }
@@ -8062,6 +8075,9 @@ const mobileTheme = (() => {
     if (elNotes.classList.contains('open')) {
       renderNotesSheet();
     }
+    if (elControls.classList.contains('open')) {
+      syncControlsSheet();
+    }
     updateComposerState();
     scheduleMarkSeen();
   }
@@ -9525,18 +9541,235 @@ const mobileTheme = (() => {
     }
   }
 
+  const DEFAULT_PROVIDER_MODELS = {
+    agy: {
+      harness: 'agy',
+      effort_label: 'Thinking',
+      live: false,
+      models: [
+        { id: 'gemini-4-neon', label: 'Gemini 4 Neon', default_effort: 'high', efforts: ['low', 'medium', 'high', 'xhigh'], combine_effort: true, is_default: true },
+        { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', default_effort: 'medium', efforts: ['low', 'medium', 'high'], combine_effort: true },
+        { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', default_effort: 'high', efforts: ['low', 'medium', 'high', 'xhigh'], combine_effort: true },
+        { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)', default_effort: '', efforts: [] },
+      ],
+    },
+    codex: {
+      harness: 'codex',
+      effort_label: 'Reasoning',
+      live: false,
+      models: [
+        { id: 'gpt-5.3-codex', label: 'gpt-5.3-codex', default_effort: 'medium', efforts: ['low', 'medium', 'high', 'xhigh'], is_default: true },
+        { id: 'gpt-5.2-codex', label: 'gpt-5.2-codex', default_effort: 'medium', efforts: ['low', 'medium', 'high', 'xhigh'] },
+        { id: 'o3', label: 'o3', default_effort: 'high', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      ],
+    },
+    claude: {
+      harness: 'claude',
+      effort_label: 'Effort',
+      live: true,
+      models: [
+        { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', default_effort: 'high', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], is_default: true },
+        { id: 'claude-fable-5-2', label: 'Claude Fable 5.2', default_effort: 'high', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', default_effort: 'medium', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', default_effort: 'low', efforts: [] },
+      ],
+    },
+  };
+
+  function applyIncomingModels(list) {
+    if (!Array.isArray(list)) return;
+    for (const pm of list) {
+      if (!pm || !pm.harness || !Array.isArray(pm.models) || !pm.models.length) continue;
+      const h = String(pm.harness).toLowerCase();
+      const prev = state.models[h];
+      if (prev && prev.live && !pm.live) continue;
+      state.models[h] = pm;
+    }
+    if (elControls.classList.contains('open')) {
+      syncControlsModelPickers();
+    }
+  }
+
+  function splitModelEffort(model, effort) {
+    const m = String(model || '').trim();
+    const e = String(effort || '').trim();
+    if (!m) return { base: '', effort: e };
+    const low = m.toLowerCase();
+    for (const tier of ['xhigh', 'medium', 'high', 'low', 'max']) {
+      const suffix = '-' + tier;
+      if (low.endsWith(suffix)) {
+        const base = m.slice(0, m.length - suffix.length);
+        if (!e) return { base, effort: tier };
+        if (e.toLowerCase() === tier) return { base, effort: e };
+        return { base: m, effort: e };
+      }
+    }
+    return { base: m, effort: e };
+  }
+
+  function providerModelsForHarness(harness) {
+    const h = String(harness || '').toLowerCase();
+    const cur = state.models[h];
+    if (cur && Array.isArray(cur.models) && cur.models.length) return cur;
+    return DEFAULT_PROVIDER_MODELS[h] || { harness: h, effort_label: 'Effort', live: false, models: [] };
+  }
+
+  function claudeAliasModelID(options, model) {
+    const alias = String(model || '').trim().toLowerCase();
+    if (!['opus', 'sonnet', 'haiku', 'fable'].includes(alias)) return '';
+    const found = options.find(o => String(o.id || '').toLowerCase().startsWith('claude-' + alias + '-'));
+    return found ? found.id : '';
+  }
+
+  function buildModelPickerData(harness, curModel, curEffort) {
+    const h = String(harness || '').toLowerCase();
+    const pm = providerModelsForHarness(h);
+    const options = (pm.models || []).map(o => ({
+      id: String(o.id || ''),
+      label: String(o.label || o.id || ''),
+      default_effort: String(o.default_effort || ''),
+      efforts: Array.isArray(o.efforts) ? o.efforts.map(e => String(e)) : [],
+      combine_effort: !!o.combine_effort,
+      is_default: !!o.is_default,
+    }));
+    const curM = String(curModel || '').trim();
+    const curE = String(curEffort || '').trim();
+    const split = splitModelEffort(curM, curE);
+
+    if ((!pm.live && h !== 'claude') || !curM) {
+      if (!options.some(o => o.id === '')) {
+        options.unshift({
+          id: '',
+          label: 'Default (' + (h || 'provider') + ')',
+          default_effort: '',
+          efforts: (!curM && curE) ? [curE] : [],
+          combine_effort: false,
+          is_default: false,
+        });
+      }
+    }
+
+    let selectedIdx = -1;
+    if (!curM) {
+      selectedIdx = options.findIndex(o => o.id === '');
+    } else if (h === 'agy') {
+      selectedIdx = options.findIndex(o => o.id === curM || (o.combine_effort && split.base && o.id === split.base));
+    } else if (h === 'claude') {
+      const target = claudeAliasModelID(options, split.base) || split.base;
+      selectedIdx = options.findIndex(o => o.id === target);
+    } else {
+      selectedIdx = options.findIndex(o => o.id === curM);
+    }
+
+    if (selectedIdx < 0 && curM) {
+      options.unshift({
+        id: curM,
+        label: curM,
+        default_effort: curE,
+        efforts: curE ? [curE] : [],
+        combine_effort: false,
+        is_default: false,
+      });
+      selectedIdx = 0;
+    }
+    if (selectedIdx < 0) selectedIdx = 0;
+
+    const selectedOpt = options[selectedIdx] || { id: '', label: 'Default', default_effort: '', efforts: [], combine_effort: false };
+    const efforts = selectedOpt.efforts.slice();
+    const targetEff = (h === 'agy' || h === 'claude') ? split.effort : curE;
+    let selectedEffort = '';
+    if (efforts.length) {
+      const exact = targetEff ? efforts.find(e => e.toLowerCase() === targetEff.toLowerCase()) : '';
+      if (exact) {
+        selectedEffort = exact;
+      } else if (targetEff) {
+        efforts.push(targetEff);
+        selectedEffort = targetEff;
+      } else {
+        const def = selectedOpt.default_effort && efforts.find(e => e.toLowerCase() === selectedOpt.default_effort.toLowerCase());
+        selectedEffort = def || efforts[0];
+      }
+    }
+    return {
+      options,
+      selectedOpt,
+      efforts,
+      selectedEffort,
+      effortLabel: pm.effort_label || 'Effort',
+    };
+  }
+
+  function resolveModelEffort(opt, effort) {
+    if (!opt || !opt.id) return { model: '', effort: String(effort || '').trim() };
+    const effs = Array.isArray(opt.efforts) ? opt.efforts : [];
+    if (!opt.combine_effort) {
+      if (!effs.length) return { model: opt.id, effort: '' };
+      return { model: opt.id, effort: String(effort || '').trim() };
+    }
+    let eff = String(effort || '').trim();
+    if (!eff) eff = opt.default_effort || '';
+    if (!eff && effs.length) eff = effs[0];
+    if (eff) return { model: opt.id + '-' + eff, effort: '' };
+    return { model: opt.id, effort: '' };
+  }
+
+  function renderControlsEffortSelect(opt, effort, effortLabel) {
+    const effRow = $('ctrlEffortRow');
+    const effLabelEl = $('ctrlEffortLabel');
+    const effSel = $('ctrlEffort');
+    if (effLabelEl && effortLabel) effLabelEl.textContent = effortLabel;
+    const effs = (opt && Array.isArray(opt.efforts)) ? opt.efforts.slice() : [];
+    if (!effs.length) {
+      effSel.innerHTML = '';
+      effRow.hidden = true;
+      return '';
+    }
+    let chosen = effort ? effs.find(e => e.toLowerCase() === String(effort).toLowerCase()) : '';
+    if (!chosen && effort) {
+      effs.push(String(effort));
+      chosen = String(effort);
+    }
+    if (!chosen) {
+      const def = opt.default_effort && effs.find(e => e.toLowerCase() === opt.default_effort.toLowerCase());
+      chosen = def || effs[0];
+    }
+    effSel.innerHTML = effs.map(e => `<option value="${esc(e)}">${esc(e)}</option>`).join('');
+    effSel.value = chosen;
+    effRow.hidden = false;
+    return chosen;
+  }
+
+  function syncControlsModelPickers() {
+    if (!state.task) return;
+    const data = buildModelPickerData(state.task.harness, state.task.model, state.task.effort);
+    state.controlsModelOptions = data.options;
+    const modelSel = $('ctrlModel');
+    modelSel.innerHTML = data.options.map(o => `<option value="${esc(o.id)}">${esc(o.label || o.id)}</option>`).join('');
+    modelSel.value = data.selectedOpt.id;
+    renderControlsEffortSelect(data.selectedOpt, data.selectedEffort, data.effortLabel);
+  }
+
+  function syncControlsSheet(forceRename) {
+    if (!state.task) return;
+    $('ctrlHarness').value = state.task.harness;
+    $('ctrlPermissions').value = state.task.permission_mode || 'auto';
+    syncControlsModelPickers();
+    if (forceRename || document.activeElement !== $('ctrlRename')) {
+      $('ctrlRename').value = state.task.name || '';
+    }
+    $('ctrlSticky').checked = state.stickyPromptOn;
+  }
+
   function openControls() {
     if (!state.task) { openDrawer(); return; }
     closeOverlays();
     elControls.classList.add('open');
     elBackdrop.classList.add('open');
     elControls.scrollTop = 0;
-    $('ctrlHarness').value = state.task.harness;
-    $('ctrlPermissions').value = state.task.permission_mode || 'auto';
-    $('ctrlModel').value = state.task.model || '';
-    $('ctrlEffort').value = state.task.effort || '';
-    $('ctrlRename').value = state.task.name || '';
-    $('ctrlSticky').checked = state.stickyPromptOn;
+    syncControlsSheet(true);
+    if (state.connected) {
+      sendWS({ type: 'get_models', req_id: nextReqId(), harness: state.task.harness });
+    }
   }
 
   function syncNewSheetUI() {
@@ -10764,13 +10997,27 @@ const mobileTheme = (() => {
     sendWS({ type: 'set_permission', req_id: nextReqId(), task_id: state.task.id, mode: ev.currentTarget.value });
     closeOverlays();
   };
-  $('btnSaveModel').onclick = () => {
+  $('ctrlModel').onchange = ev => {
     if (!state.task) return;
+    const id = ev.currentTarget.value;
+    const opt = state.controlsModelOptions.find(o => o.id === id) || { id, efforts: [], default_effort: '' };
+    const pm = providerModelsForHarness(state.task.harness);
+    const eff = renderControlsEffortSelect(opt, opt.default_effort || '', pm.effort_label || 'Effort');
+    const resolved = resolveModelEffort(opt, eff);
     sendWS({
       type: 'set_model', req_id: nextReqId(), task_id: state.task.id,
-      model: $('ctrlModel').value.trim(), effort: $('ctrlEffort').value.trim(),
+      model: resolved.model, effort: resolved.effort,
     });
-    closeOverlays();
+  };
+  $('ctrlEffort').onchange = ev => {
+    if (!state.task) return;
+    const id = $('ctrlModel').value;
+    const opt = state.controlsModelOptions.find(o => o.id === id) || { id, efforts: [], default_effort: '' };
+    const resolved = resolveModelEffort(opt, ev.currentTarget.value);
+    sendWS({
+      type: 'set_model', req_id: nextReqId(), task_id: state.task.id,
+      model: resolved.model, effort: resolved.effort,
+    });
   };
   $('btnSaveRename').onclick = () => {
     if (!state.task) return;

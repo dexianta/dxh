@@ -413,13 +413,38 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 	if m.mode != modeCatalog || m.selectedCatalogKey() != selectedKey || string(m.peerViewDrafts[selectedKey]) != "remote draft" {
 		t.Fatalf("Esc should preserve the catalog selection and the remote draft")
 	}
-	_, connect = m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
-	_, read = m.Update(connect())
-	m.Update(read())
-	m.inputRunes = []rune("<-")
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.mode != modeCatalog || m.selectedCatalogKey() != selectedKey {
-		t.Fatal("<- should return to the same selection in the catalog")
+	for _, gesture := range []string{"left", "typed", "pasted"} {
+		_, connect = m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
+		_, read = m.Update(connect())
+		m.Update(read())
+		if gesture == "left" {
+			m.inputPos = len(m.inputRunes)
+			m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+			if m.mode != modePeerView || m.inputPos != len(m.inputRunes)-1 {
+				t.Fatal("Left should move the cursor while editing a draft")
+			}
+		}
+		m.inputRunes, m.inputPos = nil, 0
+		switch gesture {
+		case "left":
+			m.scrollFromBottom = 5
+			m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+			if m.mode != modePeerView || m.scrollFromBottom != 0 {
+				t.Fatal("first Left while scrolled up should return to the live end")
+			}
+			m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+		case "typed":
+			typePeer(m, "<-")
+		case "pasted":
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("<-"), Paste: true})
+			if m.mode != modePeerView {
+				t.Fatal("pasted <- must wait for Enter")
+			}
+			m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		}
+		if m.mode != modeCatalog || m.selectedCatalogKey() != selectedKey || m.peerViewID != "" || len(m.peerViewDrafts[selectedKey]) != 0 {
+			t.Fatalf("%s should return to the same selection and close the stream", gesture)
+		}
 	}
 	m.updateCatalog(tea.KeyMsg{Type: tea.KeyEsc})
 	if !m.catalogHostPicker || m.catalogHostChoices()[m.catalogHostCursor] != m.catalogHostFilter {

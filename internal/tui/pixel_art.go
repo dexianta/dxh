@@ -77,11 +77,11 @@ func pixelFrameInterval(rowBytes int) time.Duration {
 
 // pixelFramesWanted: the scene is on screen and the terminal has focus.
 func (m *Model) pixelFramesWanted() bool {
-	if !m.focused || m.mode != modeChat {
+	if !m.focused || !m.inSessionChat() {
 		return false
 	}
-	snap, _ := m.mgr.Snapshot(m.activeTaskID)
-	return m.warpActive(snap)
+	snap, ok := m.chatMeta()
+	return ok && m.warpActive(snap)
 }
 
 // startPixelFrames starts the frame loop when it's wanted and not yet running.
@@ -121,7 +121,7 @@ func (m *Model) stepPixelMotion() {
 // option in the `/pixel ` dropdown, without mutating saved settings.
 func (m *Model) pixelPreviewState() (scene pixel.Scene, off, mono, previewing bool) {
 	scene, off, mono = m.pixelScene, m.pixelArtOff, m.pixelMono
-	if m.mode != modeChat || m.slashHidden {
+	if !m.inSessionChat() || m.slashHidden {
 		return scene, off, mono, false
 	}
 	argActive, argCmd, _, argOpts := slashArgDropdownState(string(m.inputRunes))
@@ -253,7 +253,7 @@ func (m *Model) cyclePixelScene() {
 // pixelCanvasHit reports whether (x, y) is on the clickable pixel HUD (Chat only, so a
 // rect left over from the last Chat frame can't catch clicks in other views).
 func (m *Model) pixelCanvasHit(x, y int) bool {
-	return m.mode == modeChat && m.pixelStripEndX >= m.pixelStripX && m.pixelStripEndY >= m.pixelStripTopY &&
+	return m.inSessionChat() && m.pixelStripEndX >= m.pixelStripX && m.pixelStripEndY >= m.pixelStripTopY &&
 		x >= m.pixelStripX && x <= m.pixelStripEndX && y >= m.pixelStripTopY && y <= m.pixelStripEndY
 }
 

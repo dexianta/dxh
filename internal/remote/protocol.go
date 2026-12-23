@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 )
 
 const (
@@ -156,7 +157,16 @@ type ClientEnvelope struct {
 	File          *FileContentView     `json:"file,omitempty"`
 	Diff          *DiffResultView      `json:"diff,omitempty"`
 	Usage         []core.ProviderUsage `json:"usage,omitempty"`
+	Models        []ProviderModelsView `json:"models,omitempty"`
 	Loading       bool                 `json:"loading,omitempty"`
+}
+
+// ProviderModelsView describes selectable models and reasoning efforts for one harness.
+type ProviderModelsView struct {
+	Harness     core.Harness           `json:"harness"`
+	EffortLabel string                 `json:"effort_label,omitempty"`
+	Models      []discover.ModelOption `json:"models"`
+	Live        bool                   `json:"live,omitempty"`
 }
 
 // DiffFileView carries one changed file's status and unified diff for mobile /diff review.

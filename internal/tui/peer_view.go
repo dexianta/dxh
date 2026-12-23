@@ -313,13 +313,6 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if handled, cmd := m.composerKey(msg, ""); handled {
 		return m, cmd
 	}
-	switch key {
-	case "right":
-		if m.peerHasNotes && len(m.inputRunes) == 0 && m.showSidebar {
-			m.sidebarFocused = true
-			return m, nil
-		}
-	}
 	// Slash and @ menus first, so Esc hides an open menu instead of leaving the session.
 	if handled, mm, cmd := m.slashMenuKey(key, m.peerViewSlashMenu()); handled {
 		if ask := m.maybeAskPeerModels(); ask != nil {
@@ -330,9 +323,11 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if active, start, _, matches, _, _ := m.peerMentionDropdownState(); active && m.mentionMenuKey(key, start, matches) {
 		return m, nil
 	}
+	if handled, cmd := m.chatNavigationKey(key); handled {
+		return m, cmd
+	}
 	if key == "esc" && m.peerViewCatalogKey != "" {
-		m.exitPeerView("")
-		return m, m.refreshCatalogHosts(false)
+		return m, m.returnToCatalog()
 	}
 
 	// Scrolling
@@ -501,6 +496,7 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.resetPromptHistory()
 			m.inputRunes = append(m.inputRunes[:m.inputPos-1], m.inputRunes[m.inputPos:]...)
 			m.inputPos--
+			m.noteTypingActivity(0.05)
 			m.slashCursor = 0
 			m.slashHidden = false
 			m.mentionCursor = 0
@@ -524,45 +520,7 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
-		// Leaked SGR mouse fragments (e.g. "[<65;29;39M") are scrolling, not text.
-		if matched, delta := parseSGRMouseFragments(string(msg.Runes)); matched {
-			m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
-			return m, nil
-		}
-		// Pasted or dragged image path(s) become images for the host, as locally.
-		if len(msg.Runes) > 1 {
-			if atts, ok := extractPastedImageAttachments(string(msg.Runes)); ok {
-				m.addPeerAttachments(atts)
-				return m, nil
-			}
-		}
-		m.resetPromptHistory()
-		for _, r := range msg.Runes {
-			if r == '\r' {
-				continue
-			}
-			m.insertInputRune(r)
-		}
-		if cleaned, newPos, stripped, delta := stripTrailingSGRMouseFragment(m.inputRunes, m.inputPos); stripped {
-			m.inputRunes, m.inputPos = cleaned, newPos
-			m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
-			return m, nil
-		}
-		// Terminals that type a pasted image path one rune at a time.
-		if rem, att, ok := extractTrailingImagePath(m.inputRunes); ok {
-			m.inputRunes = rem
-			m.inputPos = len(m.inputRunes)
-			m.addPeerAttachments([]core.Attachment{att})
-			return m, nil
-		}
-		m.slashCursor = 0
-		m.slashHidden = false
-		m.mentionCursor = 0
-		m.mentionHidden = false
-		if active, _, _ := mentionTokenAtCursor(m.inputRunes, m.inputPos); active {
-			return m, m.askPeerFiles()
-		}
-		return m, m.maybeAskPeerModels()
+		return m, m.typeChatRunes(msg.Runes, "")
 	}
 	return m, nil
 }
@@ -587,6 +545,13 @@ func (m *Model) cyclePeerViewSession(delta int) tea.Cmd {
 }
 
 func (m *Model) handlePeerViewSubmit(txt string) (tea.Model, tea.Cmd) {
+	if strings.HasPrefix(txt, "/") {
+		name, args, _ := strings.Cut(txt[1:], " ")
+		if run := windowCommands[strings.ToLower(name)]; run != nil {
+			run(m, strings.TrimSpace(args))
+			return m, nil
+		}
+	}
 	low := strings.ToLower(txt)
 	switch {
 	case low == "/local" || low == "/back" || low == "/peer local":
@@ -650,6 +615,7 @@ func (m *Model) handlePeerViewSubmit(txt string) (tea.Model, tea.Cmd) {
 		m.setErrorToast("No active session selected on @" + m.peerViewPeer)
 		return m, nil
 	}
+	m.triggerPixelSendEvent()
 	return m, m.sendPeerActionCmd(peer.StreamAction{
 		Type:   "send_prompt",
 		TaskID: m.peerViewTaskID,

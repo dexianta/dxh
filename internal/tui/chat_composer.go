@@ -6,6 +6,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/manager"
 )
 
 // composerKey handles the same composer gestures for sessions on either server.
@@ -19,13 +20,7 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 	case "enter":
 		if len(m.attachments) == 0 && strings.TrimSpace(string(m.inputRunes)) == "<-" {
 			m.inputRunes, m.inputPos = nil, 0
-			if m.mode == modePeerView {
-				m.exitPeerView("")
-				if m.mode == modeCatalog {
-					return true, m.refreshCatalogHosts(false)
-				}
-			}
-			return true, m.openCatalog()
+			return true, m.returnToCatalog()
 		}
 	case "ctrl+s":
 		if m.mode == modePeerView {
@@ -70,6 +65,103 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 		}
 	}
 	return false, nil
+}
+
+// returnToCatalog keeps the selected host, folder and row when closing a peer stream.
+func (m *Model) returnToCatalog() tea.Cmd {
+	if m.mode == modePeerView {
+		m.exitPeerView("")
+		if m.mode == modeCatalog {
+			return m.refreshCatalogHosts(false)
+		}
+	}
+	return m.openCatalog()
+}
+
+// An empty composer gives the arrows to navigation. When scrolled up, first
+// return to the live end. A visible chat card still takes Esc first.
+func (m *Model) chatNavigationKey(key string) (bool, tea.Cmd) {
+	if len(m.inputRunes) != 0 {
+		return false, nil
+	}
+	if m.scrollFromBottom > 0 && (key == "left" || key == "right" ||
+		(key == "esc" && (m.mode == modePeerView || !m.chatCardVisible()))) {
+		m.scrollFromBottom, m.scrollUnreadLines = 0, 0
+		if m.mode == modeChat {
+			m.maybeTrimTimelineWindow()
+		}
+		return true, nil
+	}
+	switch key {
+	case "left":
+		return true, m.returnToCatalog()
+	case "right":
+		if m.sidebarActive() || (m.mode == modePeerView && m.peerHasNotes && m.showSidebar) {
+			m.sidebarFocused = true
+			m.sidebarSection = sidebarNotes
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// typeChatRunes handles ordinary typing in either chat. Bracketed paste goes
+// through insertChatPaste so pasted text cannot trigger instant navigation.
+func (m *Model) typeChatRunes(runes []rune, cwd string) tea.Cmd {
+	if matched, delta := parseSGRMouseFragments(string(runes)); matched {
+		return m.scrollChatTimeline(delta)
+	}
+	if len(runes) > 1 {
+		if atts, ok := extractPastedImageAttachments(string(runes)); ok {
+			m.addChatAttachments(atts)
+			return nil
+		}
+	}
+	m.resetPromptHistory()
+	for _, r := range runes {
+		if r != '\r' {
+			m.insertInputRune(r)
+		}
+	}
+	// Some terminals send mouse fragments or dragged paths one rune at a time.
+	if cleaned, pos, stripped, delta := stripTrailingSGRMouseFragment(m.inputRunes, m.inputPos); stripped {
+		m.inputRunes, m.inputPos = cleaned, pos
+		return m.scrollChatTimeline(delta)
+	}
+	if rem, att, ok := extractTrailingImagePath(m.inputRunes); ok {
+		m.inputRunes, m.inputPos = rem, len(rem)
+		m.addChatAttachments([]core.Attachment{att})
+		return nil
+	}
+	m.slashCursor, m.slashHidden = 0, false
+	m.mentionCursor, m.mentionHidden = 0, false
+	if len(m.attachments) == 0 && string(m.inputRunes) == "<-" {
+		m.inputRunes, m.inputPos = nil, 0
+		return m.returnToCatalog()
+	}
+	if active, _, _ := mentionTokenAtCursor(m.inputRunes, m.inputPos); active {
+		if m.mode == modePeerView {
+			return m.askPeerFiles()
+		}
+		return m.ensureRepoFilesCmd(cwd)
+	}
+	if m.mode == modePeerView {
+		return m.maybeAskPeerModels()
+	}
+	return nil
+}
+
+// chatMeta reads the displayed session without loading history or polling a peer.
+func (m *Model) chatMeta() (manager.TaskSnapshot, bool) {
+	switch m.mode {
+	case modeChat:
+		return m.mgr.SnapshotMeta(m.activeTaskID)
+	case modePeerView:
+		if m.peerViewTask != nil {
+			return *m.peerViewTask, true
+		}
+	}
+	return manager.TaskSnapshot{}, false
 }
 
 func (m *Model) chatTaskID() string {

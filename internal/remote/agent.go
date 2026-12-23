@@ -170,6 +170,10 @@ type Agent struct {
 	voice             *voiceJob // at most one decoder per host, guarded by connMu
 	lastUsageRefresh  time.Time
 	usageRefreshing   bool
+	providerModels    map[core.Harness]discover.ProviderModels
+	modelsFetchedAt   map[core.Harness]time.Time
+	modelsFetching    map[core.Harness]bool
+	fetchModelsFn     func(context.Context, core.Harness) discover.ProviderModels
 	lastHostCounts    hostSessionCounts
 	hasSentHostCounts bool
 	discovered        []discover.Session
@@ -240,6 +244,10 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		devices:         make(map[string]ConnectedDevice),
 		directClients:   make(map[string]*directClient),
 		readFileSem:     make(chan struct{}, 4),
+		providerModels:  make(map[core.Harness]discover.ProviderModels),
+		modelsFetchedAt: make(map[core.Harness]time.Time),
+		modelsFetching:  make(map[core.Harness]bool),
+		fetchModelsFn:   discover.FetchModels,
 		ctx:             ctx,
 		cancel:          cancel,
 	}
@@ -1469,6 +1477,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 		PinnedFolders: pinnedFolders,
 		Sessions:      sessions,
 		Parked:        parked,
+		Models:        a.buildRemoteModelsList(),
 		Task:          tv,
 	})
 }
@@ -2040,7 +2049,19 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
 			return
 		}
-		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Model updated")
+		toast := "Model updated"
+		if snap, ok := a.mgr.Snapshot(tid); ok {
+			bm, ef := discover.ProfileFor(snap.Task.ActiveHarness).DisplayModelEffort(snap.Task.Model, snap.Task.Effort)
+			switch {
+			case bm != "" && ef != "":
+				toast = "Model: " + bm + " · " + ef
+			case bm != "":
+				toast = "Model: " + bm
+			default:
+				toast = "Model: provider default"
+			}
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", tid, toast)
 		a.sendFullState(clientID, tid)
 
 	case "rename_task":
@@ -2153,6 +2174,83 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 				toast = "📌 Pinned " + label
 			}
 			a.sendActionResult(clientID, msg.ReqID, true, "", "", toast)
+		}
+
+	case "get_models":
+		reqID := msg.ReqID
+		targets := []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude}
+		switch msg.Harness {
+		case core.HarnessAgy, core.HarnessCodex, core.HarnessClaude:
+			targets = []core.Harness{msg.Harness}
+		}
+		now := time.Now()
+		var toFetch []core.Harness
+		loading := false
+		a.connMu.Lock()
+		fetchFn := a.fetchModelsFn
+		if fetchFn == nil {
+			fetchFn = discover.FetchModels
+		}
+		for _, h := range targets {
+			pm := a.providerModels[h]
+			lastAt := a.modelsFetchedAt[h]
+			live := pm.Live && len(pm.Models) > 0
+			stale := lastAt.IsZero() || (!live && now.Sub(lastAt) >= 30*time.Second)
+			if (msg.Refresh || stale) && !a.modelsFetching[h] {
+				a.modelsFetching[h] = true
+				a.modelsFetchedAt[h] = now
+				toFetch = append(toFetch, h)
+			}
+			if a.modelsFetching[h] {
+				loading = true
+			}
+		}
+		a.connMu.Unlock()
+
+		a.sendToClient(clientID, ClientEnvelope{
+			Type:    "models_data",
+			ReqID:   reqID,
+			Models:  a.buildRemoteModelsList(),
+			Loading: loading,
+		})
+		if len(toFetch) > 0 {
+			a.spawn(func() {
+				var wg sync.WaitGroup
+				for _, h := range toFetch {
+					wg.Add(1)
+					go func(h core.Harness) {
+						defer wg.Done()
+						defer func() {
+							a.connMu.Lock()
+							a.modelsFetching[h] = false
+							a.modelsFetchedAt[h] = time.Now()
+							a.connMu.Unlock()
+						}()
+						ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
+						defer cancel()
+						fresh := fetchFn(ctx, h)
+						if len(fresh.Models) == 0 {
+							return
+						}
+						fresh.Harness = h
+						a.connMu.Lock()
+						prev := a.providerModels[h]
+						if !prev.Live || fresh.Live {
+							a.providerModels[h] = fresh
+						}
+						a.connMu.Unlock()
+					}(h)
+				}
+				wg.Wait()
+				if a.isClientConnected(clientID) {
+					a.sendToClient(clientID, ClientEnvelope{
+						Type:    "models_data",
+						ReqID:   reqID,
+						Models:  a.buildRemoteModelsList(),
+						Loading: false,
+					})
+				}
+			})
 		}
 
 	case "get_usage":
@@ -2474,6 +2572,33 @@ func truncateRunesSingleLine(s string, maxRunes int) string {
 		return s
 	}
 	return strings.TrimSpace(string(r[:maxRunes])) + "…"
+}
+
+func (a *Agent) buildRemoteModelsList() []ProviderModelsView {
+	order := []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude}
+	a.connMu.Lock()
+	out := make([]ProviderModelsView, 0, len(order))
+	for _, h := range order {
+		pm, ok := a.providerModels[h]
+		if !ok || len(pm.Models) == 0 {
+			pm = discover.DefaultProviderModels(h)
+		}
+		models := make([]discover.ModelOption, len(pm.Models))
+		for i, opt := range pm.Models {
+			if len(opt.Efforts) > 0 {
+				opt.Efforts = append([]string(nil), opt.Efforts...)
+			}
+			models[i] = opt
+		}
+		out = append(out, ProviderModelsView{
+			Harness:     h,
+			EffortLabel: discover.ProfileFor(h).EffortLabel(),
+			Models:      models,
+			Live:        pm.Live,
+		})
+	}
+	a.connMu.Unlock()
+	return out
 }
 
 func buildRemoteUsageList(usageMap map[core.Harness]core.ProviderUsage, now time.Time) []core.ProviderUsage {

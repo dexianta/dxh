@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -401,5 +402,95 @@ func TestPeerViewHistorySkipsPromptsCutShort(t *testing.T) {
 	pressPeer(m, tea.KeyUp)
 	if got := string(m.inputRunes); got != "short one" {
 		t.Fatalf("↑ recalled %q…, want the whole prompt before it", truncateDisplay(got, 20))
+	}
+}
+
+func TestPeerViewWindowCommandsAndPixel(t *testing.T) {
+	f := startPeerViewOnMini(t, miniOpts{})
+	m := f.m
+	m.width, m.height, m.showSidebar = 160, 45, false
+	m.pixelArtOff = true
+	m.activeTaskID = "" // A window can open a remote session without a local one.
+	runPeerCmd(typePeer(m, "/pixel"))
+	runPeerCmd(pressPeer(m, tea.KeyTab))
+	if string(m.inputRunes) != "/pixel " || !strings.Contains(stripANSI(m.View()), "blackhole") {
+		t.Fatal("remote chat must offer the same pixel scene menu")
+	}
+	runPeerCmd(typePeer(m, "po"))
+	if view := stripANSI(m.View()); !strings.ContainsFunc(view, isBrailleRune) || !m.pixelArtOff {
+		t.Fatal("expected a live preview without changing the saved setting")
+	}
+	runPeerCmd(pressPeer(m, tea.KeyEnter))
+	if m.pixelArtOff || m.pixelScene != "pond" || f.localMgr.Setting(pixelSceneSettingKey) != "pond" || f.remoteMgr.Setting(pixelSceneSettingKey) != "" {
+		t.Fatal("the scene should be set on the viewing terminal only")
+	}
+	if !m.pixelFramesWanted() || !strings.ContainsFunc(stripANSI(m.View()), isBrailleRune) || !pixelShown(m) {
+		t.Fatal("the remote chat should draw and animate the selected scene")
+	}
+	click(m, m.pixelStripX, m.pixelStripTopY)
+	if m.pixelScene == "pond" {
+		t.Fatal("clicking the remote chat HUD did not advance the scene")
+	}
+	runPeerCmd(typePeer(m, "/pixel off"))
+	m.slashHidden = true // Also exercise direct submission without the menu.
+	runPeerCmd(pressPeer(m, tea.KeyEnter))
+	if !m.pixelArtOff || m.pixelFramesWanted() {
+		t.Fatal("/pixel off should stop animation")
+	}
+	wasExpanded := m.expandTools
+	runPeerCmd(typePeer(m, "/expand"))
+	runPeerCmd(pressPeer(m, tea.KeyEnter))
+	if m.expandTools == wasExpanded || len(f.remoteAgent.prompts()) != 0 || len(f.localAgent.prompts()) != 0 {
+		t.Fatal("display commands should run in the window without prompting either agent")
+	}
+}
+
+func TestPeerViewHeaderKeepsViewerVersion(t *testing.T) {
+	m, _, _, _ := peerViewOnMini(t)
+	m.peerViewVersion = "0.3.4"
+	m.pendingReloadVer = "99.0.0"
+	m.peerViewSessions = []peer.PeerTaskSummary{{State: core.StateRunning}, {NeedsInput: true}}
+	for _, width := range []int{44, 90, 140} {
+		m.width = width
+		header, _, _ := strings.Cut(stripANSI(m.View()), "\n")
+		if !strings.Contains(header, stripANSI(renderBrandTitle())) || !strings.Contains(header, "@mini") ||
+			strings.Contains(header, "LIVE") || strings.Contains(header, "sessions)") {
+			t.Fatalf("width %d lost the standard version or host: %q", width, header)
+		}
+		if width > 80 && !strings.Contains(header, "@mini v0.3.4") {
+			t.Fatalf("missing distinct host version: %q", header)
+		}
+	}
+}
+
+func TestPeerViewFolderTabLabels(t *testing.T) {
+	m := newSearchTestModel(t)
+	ref := backend.PeerRef{ID: "host-id", Name: "dexians-mac-mini"}
+	m.catalogHostFilter = ref.ID
+	m.width, m.height = 74, 26
+	m.catalogFolderFocus = true
+	entries := []catalogEntry{
+		{Host: ref, RemoteTaskID: "1", Title: "Session", Cwd: "/code/dxh", UpdatedAt: time.Now()},
+		{Host: ref, RemoteTaskID: "2", Title: "Work", Cwd: "/code/microset", UpdatedAt: time.Now()},
+		{Host: ref, RemoteTaskID: "3", Title: "Queue", Cwd: "/code/worker", UpdatedAt: time.Now()},
+		{TaskID: "local", Title: "Laptop", Cwd: "/code/dxh", UpdatedAt: time.Now()},
+	}
+	m.catalogFolder = peerCatalogFolder(entries[0])
+	tabs, _, rows := m.buildCatalogFrom(entries)
+	if len(rows) != 1 || rows[0].RemoteTaskID != "1" {
+		t.Fatalf("folder selection lost its host scope: %+v", rows)
+	}
+	bar := stripANSI(m.renderFolderBar(tabs, m.width, ""))
+	if strings.Contains(bar, "mini") || strings.Contains(bar, " · ") || !strings.Contains(bar, "dxh") || !strings.Contains(bar, "microset") || !strings.Contains(bar, "worker") {
+		t.Fatalf("unexpected single-host folder bar: %q", bar)
+	}
+	m.catalogHostFilter = ""
+	tabs, _, _ = m.buildCatalogFrom(entries)
+	labels := map[string]string{}
+	for _, tab := range tabs {
+		labels[tab.Cwd] = tab.Label
+	}
+	if labels[m.catalogFolder] != "dxh · "+ref.Name || labels["/code/dxh"] != "dxh" || labels[peerCatalogFolder(entries[1])] != "microset" {
+		t.Fatalf("All hosts should qualify only ambiguous folders: %+v", labels)
 	}
 }

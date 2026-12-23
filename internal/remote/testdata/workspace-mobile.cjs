@@ -129,6 +129,36 @@ async function check(browser) {
     }
   });
   let updateSessions;
+  const setModelCalls = [];
+  const sampleModels = [
+    {
+      harness: 'agy',
+      effort_label: 'Thinking',
+      live: true,
+      models: [
+        {id: 'gemini-4-neon', label: 'Gemini 4 Neon', default_effort: 'high', efforts: ['low', 'medium', 'high', 'xhigh'], combine_effort: true, is_default: true},
+        {id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)', default_effort: '', efforts: []},
+      ],
+    },
+    {
+      harness: 'codex',
+      effort_label: 'Reasoning',
+      live: true,
+      models: [
+        {id: 'gpt-5.3-codex', label: 'gpt-5.3-codex', default_effort: 'medium', efforts: ['low', 'medium', 'high', 'xhigh'], is_default: true},
+        {id: 'o3', label: 'o3', default_effort: 'high', efforts: ['low', 'medium', 'high', 'xhigh']},
+      ],
+    },
+    {
+      harness: 'claude',
+      effort_label: 'Effort',
+      live: true,
+      models: [
+        {id: 'claude-opus-5-5', label: 'Claude Opus 5.5', default_effort: 'high', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], is_default: true},
+        {id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', default_effort: 'low', efforts: []},
+      ],
+    },
+  ];
   await page.routeWebSocket(/ws\/client/, ws => {
     assert.equal(new URL(ws.url()).origin, 'wss://dxh.test');
     const id = new URL(ws.url()).searchParams.get('tunnel');
@@ -137,7 +167,7 @@ async function check(browser) {
       updateSessions = sessions => ws.send(JSON.stringify({type: 'task_update', sessions}));
     }
     const buildStateSync = task => ({
-      type: 'state_sync', sessions: host.sessions, default_task_id: task.id,
+      type: 'state_sync', sessions: host.sessions, default_task_id: task.id, models: sampleModels,
       task: {...task, timeline: Array.from({length: 24}, (_, i) => ({
         kind: i % 2 ? 'assistant' : 'user', text: i === 23 ? '[Phone mockup](' + artifact + ')' : 'Message ' + i,
       }))},
@@ -152,6 +182,15 @@ async function check(browser) {
         ws.send(JSON.stringify({type: 'file_content', req_id: msg.req_id, ok: true, file: {
           name: 'phone.png', path: artifact, image_data: artifactData, mime_type: 'image/png',
         }}));
+      } else if (msg.type === 'get_models') {
+        ws.send(JSON.stringify({type: 'models_data', req_id: msg.req_id, models: sampleModels, loading: false}));
+      } else if (msg.type === 'set_model') {
+        setModelCalls.push({task_id: msg.task_id, model: msg.model, effort: msg.effort});
+        const target = host.sessions.find(s => s.id === msg.task_id) || host.sessions[0];
+        target.model = msg.model;
+        target.effort = msg.effort;
+        ws.send(JSON.stringify({type: 'action_result', req_id: msg.req_id, ok: true, task_id: target.id, message: 'Model updated'}));
+        ws.send(JSON.stringify(buildStateSync(target)));
       }
     });
   });
@@ -266,6 +305,16 @@ async function check(browser) {
   await tap('#btnControls');
   assert.equal(await el('#ctrlHarness').inputValue(), 'codex');
   assert.equal(await el('#ctrlPermissions').inputValue(), 'auto');
+  assert.equal(await el('#ctrlModel').evaluate(node => node.tagName), 'SELECT');
+  assert.equal(await el('#ctrlEffort').evaluate(node => node.tagName), 'SELECT');
+  assert.equal(await el('#ctrlEffortLabel').innerText(), 'Reasoning');
+  await el('#ctrlModel').selectOption('o3');
+  assert.equal(await el('#ctrlEffort').inputValue(), 'high');
+  await el('#ctrlEffort').selectOption('xhigh');
+  assert.deepEqual(setModelCalls.slice(-2), [
+    {task_id: 'a', model: 'o3', effort: 'high'},
+    {task_id: 'a', model: 'o3', effort: 'xhigh'},
+  ]);
   assert.ok(await el('#controlsSheet').evaluate(sheet => sheet.scrollWidth <= sheet.clientWidth));
   await tap('#btnControlsTheme');
   await page.getByText('Ember', {exact: true}).tap();

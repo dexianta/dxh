@@ -84,11 +84,14 @@ type warpLabel struct {
 // a pending prompt, /btw or shell cards and a focused sidebar; the dock lives below the
 // composer, outside the rows the stars use, so it doesn't hide the sky.
 func (m *Model) warpActive(snap manager.TaskSnapshot) bool {
-	if m.pixelArtOff || m.mode != modeChat || m.sidebarFocused || m.width < warpMinCols {
+	if m.pixelArtOff || !m.inSessionChat() || m.sidebarFocused || m.width < warpMinCols {
 		return false
 	}
 	if snap.PendingInput != nil {
 		return false
+	}
+	if m.mode == modePeerView {
+		return !m.peerModelOpen
 	}
 	if st := m.activeBtw(); st != nil && st.Visible {
 		return false
@@ -205,10 +208,7 @@ func (r warpRect) has(x, y int) bool { return x >= r.x0 && x <= r.x1 && y >= r.y
 
 // composeWarp draws the ambient scene into the blank space of a rendered Chat frame.
 func (m *Model) composeWarp(frame string) string {
-	if m.mode != modeChat {
-		return frame
-	}
-	snap, ok := m.mgr.SnapshotMeta(m.activeTaskID) // every frame: no timeline
+	snap, ok := m.chatMeta()
 	if !ok || !m.warpActive(snap) {
 		return frame
 	}

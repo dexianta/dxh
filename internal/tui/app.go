@@ -1736,10 +1736,15 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if handled, cmd := m.chatSelectMouse(msg); handled {
 			return m, cmd
 		}
+		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.pixelCanvasHit(msg.X, msg.Y) {
+			m.sidebarFocused = false
+			m.cyclePixelScene()
+			return m, nil
+		}
 		if msg.Action == tea.MouseActionMotion {
-			prevURL, prevX, prevY := m.hoverLinkURL, m.hoverLinkX, m.hoverLinkY
+			prevURL, prevX, prevY, prevPixel := m.hoverLinkURL, m.hoverLinkX, m.hoverLinkY, m.pixelHovered
 			m.updateMouseHover(msg.X, msg.Y)
-			if m.hoverLinkURL == prevURL && (m.hoverLinkURL == "" || (m.hoverLinkX == prevX && m.hoverLinkY == prevY)) {
+			if m.pixelHovered == prevPixel && m.hoverLinkURL == prevURL && (m.hoverLinkURL == "" || (m.hoverLinkX == prevX && m.hoverLinkY == prevY)) {
 				m.mouseMotionNoop = true
 			}
 			return m, nil
@@ -1869,13 +1874,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.sidebarFocused = false
 					}
 					m.nextRandomTip()
-					return m, nil
-				}
-				if m.pixelCanvasHit(msg.X, msg.Y) {
-					if m.sidebarFocused {
-						m.sidebarFocused = false
-					}
-					m.cyclePixelScene()
 					return m, nil
 				}
 				if m.sidebarFocused {
@@ -3952,29 +3950,8 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Scrolled up the timeline with an empty composer: ← → Esc first jump back to the live
-	// end (like End); the next press does its usual thing. A visible /btw or shell card still
-	// takes Esc first (below).
-	if m.scrollFromBottom > 0 && len(m.inputRunes) == 0 && (key == "left" || key == "right" ||
-		(key == "esc" && !m.chatCardVisible())) {
-		m.scrollFromBottom = 0
-		m.scrollUnreadLines = 0
-		m.maybeTrimTimelineWindow()
-		return m, nil
-	}
-
-	// Spatial navigation on empty composer:
-	//   ← goes straight back to Catalog
-	//   → focuses top-right floating Parked & Notes window
-	if key == "left" && len(m.inputRunes) == 0 {
-		return m, m.openCatalog()
-	}
-	if key == "right" && len(m.inputRunes) == 0 {
-		if m.sidebarActive() {
-			m.sidebarFocused = true
-			m.sidebarSection = sidebarNotes
-			return m, nil
-		}
+	if handled, cmd := m.chatNavigationKey(key); handled {
+		return m, cmd
 	}
 	if key == "esc" {
 		if m.peerCard != nil && m.peerCard.Visible {
@@ -4326,64 +4303,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
-		// Swallow leaked SGR mouse escape fragments (e.g. "[<65;29;39M") that can occur when
-		// tmux/terminal splits the leading ESC during rapid scrolling, and apply any wheel scroll.
-		if matched, delta := parseSGRMouseFragments(string(msg.Runes)); matched {
-			if delta != 0 {
-				m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
-				if delta > 0 {
-					return m, m.maybeLoadOlderOnScrollUp()
-				}
-			}
-			return m, nil
-		}
-		// Intercept pasted or dragged local image path(s) and convert them into clean attachment chips.
-		if msg.Paste || len(msg.Runes) > 1 {
-			if atts, ok := extractPastedImageAttachments(string(msg.Runes)); ok {
-				m.attachments = append(m.attachments, atts...)
-				return m, nil
-			}
-		}
-		m.resetPromptHistory()
-		for _, r := range msg.Runes {
-			m.insertInputRune(r)
-		}
-		// Also strip leaked SGR mouse fragments that arrived one rune at a time (e.g. "[<65;29;39M").
-		if !msg.Paste {
-			if cleaned, newPos, stripped, delta := stripTrailingSGRMouseFragment(m.inputRunes, m.inputPos); stripped {
-				m.inputRunes = cleaned
-				m.inputPos = newPos
-				if delta != 0 {
-					m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
-					if delta > 0 {
-						return m, m.maybeLoadOlderOnScrollUp()
-					}
-				}
-				return m, nil
-			}
-		}
-		// Also catch terminals/tmux that emit a pasted image path one rune at a time.
-		if rem, att, ok := extractTrailingImagePath(m.inputRunes); ok {
-			m.inputRunes = rem
-			m.inputPos = len(m.inputRunes)
-			m.attachments = append(m.attachments, att)
-			return m, nil
-		}
-		m.slashCursor = 0
-		m.slashHidden = false
-		m.mentionCursor = 0
-		m.mentionHidden = false
-		// Instant trigger when typing literal "<-" on a fresh prompt.
-		if string(m.inputRunes) == "<-" {
-			m.inputRunes = nil
-			m.inputPos = 0
-			return m, m.openCatalog()
-		}
-		if mActive, _, _ := mentionTokenAtCursor(m.inputRunes, m.inputPos); mActive {
-			if cmd := m.ensureRepoFilesCmd(snap.Task.Cwd); cmd != nil {
-				return m, cmd
-			}
-		}
+		return m, m.typeChatRunes(msg.Runes, snap.Task.Cwd)
 	}
 	return m, nil
 }
@@ -4474,6 +4394,10 @@ func isBuiltinSlashCommand(name string) bool {
 }
 
 func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string) (tea.Model, tea.Cmd) {
+	if run := windowCommands[name]; run != nil {
+		run(m, args)
+		return m, nil
+	}
 	if snap.TimelineOmitted && m.mgr != nil {
 		if fullSnap, ok := m.mgr.Snapshot(snap.Task.ID); ok {
 			snap = fullSnap
@@ -4943,16 +4867,8 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		m.setToast(fmt.Sprintf("→ Sent to %s [%s]", target.Name, target.ActiveHarness))
 		return m, nil
 
-	case "sidebar":
-		m.showSidebar = !m.showSidebar
-		return m, nil
-
 	case "tips":
 		m.setTipsCommand(args)
-		return m, nil
-
-	case "pixel":
-		m.setPixelCommand(args)
 		return m, nil
 
 	case "log":
@@ -4980,33 +4896,6 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 
 	case "subagents":
 		m.setSubagentsCommand(args)
-		return m, nil
-
-	case "sticky":
-		arg := strings.ToLower(strings.TrimSpace(args))
-		switch arg {
-		case "on", "show":
-			m.hideStickyPrompt = false
-		case "off", "hide":
-			m.hideStickyPrompt = true
-		default:
-			m.hideStickyPrompt = !m.hideStickyPrompt
-		}
-		if m.hideStickyPrompt {
-			m.stickyPromptY = -1
-			m.olderHistoryBannerY = -1
-			m.setToast("Sticky question header OFF (/sticky to re-enable)")
-		} else {
-			m.setToast("Sticky question header ON")
-		}
-		return m, nil
-
-	case "thinking":
-		m.showThinking = !m.showThinking
-		return m, nil
-
-	case "expand":
-		m.expandTools = !m.expandTools
 		return m, nil
 
 	case "history":
@@ -6073,9 +5962,9 @@ func (m *Model) clearHover() {
 }
 
 func (m *Model) updateMouseHover(x, y int) {
-	wantPointer := false
-	hoverURL := ""
 	m.pixelHovered = m.pixelCanvasHit(x, y)
+	wantPointer := m.pixelHovered
+	hoverURL := ""
 
 	// 1. Check rendered OSC 8 hyperlink under the pointer (works in both Catalog Peek and Chat).
 	if y >= 0 && y < len(m.lastFrameLines) {
@@ -6117,8 +6006,6 @@ func (m *Model) updateMouseHover(x, y int) {
 					}
 				}
 			} else if m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX && x >= m.tipX && x <= m.tipEndX && y >= m.tipTopY && y <= m.tipEndY {
-				wantPointer = true
-			} else if m.pixelCanvasHit(x, y) {
 				wantPointer = true
 			} else if m.mode == modeChat {
 				if !wantPointer && m.stickyPromptY >= 0 && y == m.stickyPromptY && x >= m.stickyPromptStartX && x <= m.stickyPromptHideEndX {
@@ -7087,6 +6974,7 @@ func (m *Model) sidebarActive() bool {
 }
 
 func (m *Model) viewChat() string {
+	m.clearPixelCanvasRect()
 	if m.mode == modePeerView {
 		if m.peerViewTask == nil {
 			return m.renderPeerConnection()
@@ -7107,7 +6995,6 @@ func (m *Model) viewChat() string {
 func (m *Model) renderSessionChat(snap manager.TaskSnapshot) string {
 	spin := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
 	mainLines := m.renderChatMainPane(snap, m.width, spin)
-	m.clearPixelCanvasRect()
 
 	const topY = 2
 	overlayLimitY := m.chatComposerTopY - 1
@@ -8501,16 +8388,29 @@ func (m *Model) renderHeader(width int) string {
 	right := strings.Join(badges, styleDim.Render(" · ")) + " "
 	rightW := lipgloss.Width(right)
 
-	left := " " + m.brandTitle()
+	var left string
 	if m.mode == modePeerView && m.peerViewPeer != "" {
+		// The DXH version belongs to the viewer. Keep it and the host visible
+		// even when update notices or fleet counts would crowd them out.
+		left = " " + renderBrandTitle()
+		host := "@" + strings.Join(strings.Fields(m.peerViewPeer), " ")
 		hostWidth := width - rightW - lipgloss.Width(left) - 4
-		if hostWidth >= 3 {
-			host := "@" + strings.Join(strings.Fields(m.peerViewPeer), " ")
-			left += styleDim.Render(" · ") + styleText.Render(truncateDisplay(host, hostWidth))
+		if hostWidth < min(10, lipgloss.Width(host)) {
+			right = styleMuted.Render(back) + " "
+			rightW = lipgloss.Width(right)
+			hostWidth = width - rightW - lipgloss.Width(left) - 4
 		}
-	} else if width >= 72 {
+		if hostWidth >= 3 {
+			left += styleDim.Render(" · ") + styleText.Render(truncateDisplay(host, hostWidth))
+			version := strings.TrimPrefix(stripTerminalControl(m.peerViewVersion), "v")
+			if version != "" && version != strings.TrimPrefix(core.Version, "v") && lipgloss.Width(host+" v"+version) <= hostWidth {
+				left += styleDim.Render(" v" + version)
+			}
+		}
+	} else {
+		left = " " + m.brandTitle()
 		hint := styleDim.Render(" · ? shortcuts")
-		if lipgloss.Width(left)+lipgloss.Width(hint)+rightW+1 <= width {
+		if width >= 72 && lipgloss.Width(left)+lipgloss.Width(hint)+rightW+1 <= width {
 			left += hint
 		}
 	}
@@ -9573,7 +9473,9 @@ func harnessNotInstalledHint(h core.Harness, alternative string) string {
 // refreshModelsCmd refetches h's model list when it isn't confirmed yet — the startup fetch
 // may have failed or not finished — at most every 30s.
 func (m *Model) refreshModelsCmd(h core.Harness) tea.Cmd {
-	if m.modelListLive(h) {
+	// Not modelListLive: Claude's built-in alias list counts as pinnable, but it has no
+	// versions, so keep asking Claude Code (e.g. once an expired login is renewed).
+	if pm, ok := m.providerModels[h]; ok && pm.Live && len(pm.Models) > 0 {
 		return nil
 	}
 	if m.modelsFetchedAt == nil {

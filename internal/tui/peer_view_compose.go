@@ -16,10 +16,8 @@ import (
 	"github.com/dexianta/dxh/internal/peer"
 )
 
-// peerViewSlashCommands are the dxh commands that work on a session on another host: each
-// is carried out by that host. Other dxh commands act on this computer's sessions, so the
-// remote view says so instead of sending them to the remote agent as a message.
-var peerViewSlashCommands = []slashCommand{
+// Add the viewer's display controls to the commands supported by the host.
+var peerViewSlashCommands = withWindowCommands([]slashCommand{
 	{
 		Name:    "model",
 		Args:    "[model-id] [effort]",
@@ -43,7 +41,7 @@ var peerViewSlashCommands = []slashCommand{
 	},
 	{Name: "local", Desc: "Leave this session for your local view"},
 	{Name: "back", Desc: "Leave this session (alias for /local)", HiddenWhenEmpty: true},
-}
+})
 
 func isPeerViewSlashCommand(name string) bool {
 	for _, c := range peerViewSlashCommands {
@@ -495,6 +493,7 @@ func (m *Model) sendPeerImagePrompt(txt string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
+	m.triggerPixelSendEvent()
 	atts := append([]core.Attachment(nil), m.attachments...)
 	m.inputRunes, m.inputPos = nil, 0
 	m.attachments = nil

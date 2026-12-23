@@ -82,3 +82,39 @@ func TestModelPickersAreExplicit(t *testing.T) {
 		t.Fatalf("expected explicit codex model after switch, got harness=%s model=%q effort=%q", snap.Task.ActiveHarness, snap.Task.Model, snap.Task.Effort)
 	}
 }
+
+// Claude's built-in list is pinnable but unversioned ("Opus (latest)"), so a failed first
+// probe (e.g. an expired Claude login) must not stop the pickers from asking Claude Code again.
+func TestClaudeFallbackModelListIsRefetched(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+	m := newTestModel(mgr)
+
+	m.providerModels[core.HarnessClaude] = discover.DefaultProviderModels(core.HarnessClaude)
+	if !m.modelListLive(core.HarnessClaude) {
+		t.Fatal("Claude's built-in list should stay pinnable without an account-choice row")
+	}
+	if m.refreshModelsCmd(core.HarnessClaude) == nil {
+		t.Fatal("expected a refetch while Claude's list is the built-in fallback")
+	}
+	if m.refreshModelsCmd(core.HarnessClaude) != nil {
+		t.Fatal("expected no second refetch while one is in flight")
+	}
+
+	m.modelsFetching[core.HarnessClaude] = false
+	m.modelsFetchedAt = nil
+	live := discover.ProviderModels{Harness: core.HarnessClaude, Live: true,
+		Models: []discover.ModelOption{{ID: "claude-opus-5-5", Label: "Opus 5.5", IsDefault: true}}}
+	m.providerModels[core.HarnessClaude] = live
+	if m.refreshModelsCmd(core.HarnessClaude) != nil {
+		t.Fatal("expected no refetch once Claude Code reported its list")
+	}
+}

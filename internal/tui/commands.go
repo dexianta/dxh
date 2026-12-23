@@ -22,6 +22,42 @@ type slashCommand struct {
 	HiddenWhenEmpty bool             // hide pure aliases on bare "/" while still matching when typed
 }
 
+// Window commands affect the viewing terminal regardless of which host owns
+// the session. Both menus use the same definitions, options and handlers.
+var windowCommands = map[string]func(*Model, string){
+	"pixel":    (*Model).setPixelCommand,
+	"sidebar":  func(m *Model, _ string) { m.showSidebar = !m.showSidebar },
+	"expand":   func(m *Model, _ string) { m.expandTools = !m.expandTools },
+	"thinking": func(m *Model, _ string) { m.showThinking = !m.showThinking },
+	"sticky": func(m *Model, args string) {
+		arg := strings.ToLower(strings.TrimSpace(args))
+		switch arg {
+		case "on", "show":
+			m.hideStickyPrompt = false
+		case "off", "hide":
+			m.hideStickyPrompt = true
+		default:
+			m.hideStickyPrompt = !m.hideStickyPrompt
+		}
+		if m.hideStickyPrompt {
+			m.stickyPromptY = -1
+			m.olderHistoryBannerY = -1
+			m.setToast("Sticky question header OFF (/sticky to re-enable)")
+		} else {
+			m.setToast("Sticky question header ON")
+		}
+	},
+}
+
+func withWindowCommands(commands []slashCommand) []slashCommand {
+	for _, cmd := range slashCommands {
+		if windowCommands[cmd.Name] != nil {
+			commands = append(commands, cmd)
+		}
+	}
+	return commands
+}
+
 var slashCommands = []slashCommand{
 	{
 		Name:    "new",

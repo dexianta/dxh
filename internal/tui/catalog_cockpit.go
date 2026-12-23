@@ -258,15 +258,16 @@ func projectRootForTab(cwd string) string {
 // (and stay out of All, except ones waiting on your input).
 func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Time) []folderTab {
 	type agg struct {
-		cwd      string
-		host     string
-		count    int
-		yourTurn int
-		unread   int
-		working  int
-		latest   time.Time
-		pinned   bool
-		pinnedAt time.Time
+		cwd         string
+		displayPath string
+		host        string
+		count       int
+		yourTurn    int
+		unread      int
+		working     int
+		latest      time.Time
+		pinned      bool
+		pinnedAt    time.Time
 	}
 	byCwd := make(map[string]*agg)
 	allTab := folderTab{Cwd: "", Label: "All"}
@@ -335,7 +336,11 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 		a, ok := byCwd[dir]
 		if !ok {
 			pinAt, isPin := pinned[dir]
-			a = &agg{cwd: dir, host: e.Host.Name, pinned: isPin, pinnedAt: pinAt}
+			a = &agg{cwd: dir, displayPath: dir, pinned: isPin, pinnedAt: pinAt}
+			if e.RemoteTaskID != "" {
+				// dir is a host-qualified selection key, never a display path.
+				a.displayPath, a.host = filepath.Clean(e.Cwd), e.Host.Name
+			}
 			byCwd[dir] = a
 		}
 		a.count++
@@ -388,9 +393,21 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 		}
 		return filepath.Base(short)
 	}
+	// The catalog header already identifies a selected host. Only qualify a
+	// name when the same project occurs on different hosts in All hosts.
+	firstHost := make(map[string]string)
+	multiHost := make(map[string]bool)
+	for _, a := range list {
+		base := baseFor(a.displayPath)
+		if host, seen := firstHost[base]; seen && host != a.host {
+			multiHost[base] = true
+		} else {
+			firstHost[base] = a.host
+		}
+	}
 	labelFor := func(a *agg) string {
-		label := baseFor(a.cwd)
-		if a.host != "" {
+		label := baseFor(a.displayPath)
+		if multiHost[label] && a.host != "" {
 			label += " · " + a.host
 		}
 		return label
@@ -409,8 +426,8 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 	}
 	for _, a := range list {
 		lbl := labelFor(a)
-		if baseCounts[lbl] > 1 && a.cwd != "" {
-			parent := filepath.Base(filepath.Dir(a.cwd))
+		if baseCounts[lbl] > 1 && a.displayPath != "" {
+			parent := filepath.Base(filepath.Dir(a.displayPath))
 			if parent != "" && parent != "." && parent != "/" {
 				lbl = parent + "/" + lbl
 			}
