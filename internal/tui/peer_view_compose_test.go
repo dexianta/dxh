@@ -42,6 +42,9 @@ func peerViewOnMini(t *testing.T) (m *Model, remoteMgr *manager.Manager, remoteT
 		ListenAddr:   "127.0.0.1:0",
 		ReposBaseDir: filepath.Join(remoteDir, "repos"),
 		PeerName:     "mini",
+		OnUpdate: func(_ context.Context, req peer.UpdatePeerRequest) (peer.UpdatePeerResponse, error) {
+			return peer.UpdatePeerResponse{PeerName: "mini", PreviousVersion: core.Version, LatestVersion: core.Version, UpToDate: true}, nil
+		},
 		FetchModels: func(_ context.Context, h core.Harness) discover.ProviderModels {
 			effs := []string{"low", "medium", "high", "xhigh", "max"}
 			return discover.ProviderModels{Harness: h, Live: true, Models: []discover.ModelOption{
@@ -251,6 +254,17 @@ func TestPeerViewComposerLikeLocalChat(t *testing.T) {
 	}
 	if sn, _ := remoteMgr.Snapshot(remoteTask.ID); len(sn.QueuedPrompts) > 0 || sn.Task.State == core.StateRunning {
 		t.Fatal("/theme reached the remote agent")
+	}
+
+	// /update updates dxh on the host (as /peer update does), not this computer.
+	runPeerCmd(typePeer(m, "/update check"))
+	_, upd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if upd == nil || !strings.Contains(m.toast, "Checking dxh on @mini") {
+		t.Fatalf("expected /update to ask the host, got toast %q", m.toast)
+	}
+	m.Update(upd())
+	if !strings.Contains(m.toast, "@mini is already up to date") {
+		t.Fatalf("expected the host's answer, got toast %q", m.toast)
 	}
 
 	// Esc hides an open menu first; it doesn't leave the session.

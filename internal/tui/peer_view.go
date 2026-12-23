@@ -495,6 +495,8 @@ func (m *Model) handlePeerViewSubmit(txt string) (tea.Model, tea.Cmd) {
 		return m, m.sendPeerActionCmd(peer.StreamAction{Type: "set_permission", TaskID: m.peerViewTaskID, Mode: core.PermAuto})
 	case low == "/ask":
 		return m, m.sendPeerActionCmd(peer.StreamAction{Type: "set_permission", TaskID: m.peerViewTaskID, Mode: core.PermAsk})
+	case low == "/update" || strings.HasPrefix(low, "/update "):
+		return m.peerUpdateCommand(strings.TrimSpace(txt[len("/update"):]))
 	case low == "/model" || strings.HasPrefix(low, "/model "):
 		return m.peerModelCommand(strings.TrimSpace(txt[len("/model"):]))
 	case low == "/pull":

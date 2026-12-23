@@ -25,6 +25,16 @@ var peerViewSlashCommands = []slashCommand{
 	{Name: "auto", Desc: "Auto-approve tool calls on its host (side-effect guard on)"},
 	{Name: "ask", Desc: "Ask before every tool call on its host"},
 	{Name: "pull", Desc: "Copy this session to this computer"},
+	{
+		Name:    "update",
+		Args:    "[check|force|vX.Y.Z]",
+		Desc:    "Update dxh on this session's host",
+		Details: "Installs the latest dxh release on the host (as /peer update does from your local view); it reloads, so this view closes until you open it again.",
+		Options: []slashArgOption{
+			{Value: "check", Desc: "Only check whether the host is up to date"},
+			{Value: "force", Desc: "Reinstall the latest release even if up to date"},
+		},
+	},
 	{Name: "local", Desc: "Leave this session for your local view"},
 	{Name: "back", Desc: "Leave this session (alias for /local)", HiddenWhenEmpty: true},
 }
@@ -246,6 +256,29 @@ func (m *Model) peerModelCommand(args string) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, m.sendPeerActionCmd(peer.StreamAction{Type: "set_model", TaskID: m.peerViewTaskID, Model: model, Effort: effort})
+}
+
+// peerUpdateCommand runs /update [check|force|vX.Y.Z] for the session's host: the same request
+// as /peer update <host>. Its result arrives as a toast (peerUpdateDoneMsg).
+func (m *Model) peerUpdateCommand(args string) (tea.Model, tea.Cmd) {
+	var req peer.UpdatePeerRequest
+	for _, tok := range strings.Fields(args) {
+		switch strings.ToLower(tok) {
+		case "check", "--check":
+			req.CheckOnly = true
+		case "force", "--force":
+			req.Force = true
+		default:
+			req.TargetVersion = tok
+		}
+	}
+	what := "Updating dxh on @" + m.peerViewPeer + "…"
+	if req.CheckOnly {
+		what = "Checking dxh on @" + m.peerViewPeer + "…"
+	}
+	m.setToast("⑂ " + what)
+	// seq -1 never matches the peer card, so the result is a toast here.
+	return m, m.updatePeerCmd(-1, m.peerViewPeer, req)
 }
 
 // handlePeerModelsFrame stores the host's model list and opens a picker that was waiting for it.
