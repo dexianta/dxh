@@ -324,6 +324,60 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 	if string(m.inputRunes) != "half typed draft" {
 		t.Fatalf("expected local composer draft restored, got %q", string(m.inputRunes))
 	}
+
+	// The catalog loads the same accessible sessions and opens an exact host
+	// and session without going through the /peer command.
+	m.mode = modeCatalog
+	m.catalogFolder, m.catalogFolderChosen = "", true
+	loadHosts := m.refreshCatalogHosts(true)
+	if loadHosts == nil {
+		t.Fatal("expected catalog to load the paired host")
+	}
+	m.Update(loadHosts())
+	_, _, rows := m.buildCatalog()
+	foundLocal, selectedKey := false, ""
+	for i, row := range rows {
+		if row.TaskID == localTask.ID {
+			foundLocal = true
+		}
+		if row.RemoteTaskID == remoteTask.ID && row.Host.Name == "mini" {
+			m.catalogCursor = i
+			selectedKey = row.SessionKey
+		}
+	}
+	if !foundLocal || selectedKey == "" {
+		t.Fatalf("expected both local and remote rows, got %+v", rows)
+	}
+	if view := stripANSI(m.View()); !strings.Contains(view, "All hosts") || !strings.Contains(view, "mini") {
+		t.Fatalf("expected native host filter and host label, got:\n%s", view)
+	}
+	_, connect := m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
+	if connect == nil {
+		t.Fatal("Enter should attach the remote catalog row")
+	}
+	_, read := m.Update(connect())
+	if read == nil {
+		t.Fatal("expected remote state after attaching from the catalog")
+	}
+	m.Update(read())
+	if m.peerViewTask == nil || m.peerViewTask.Task.ID != remoteTask.ID {
+		t.Fatal("catalog opened the wrong session")
+	}
+	m.inputRunes = []rune("remote draft")
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.mode != modeCatalog || m.selectedCatalogKey() != selectedKey || string(m.peerViewDrafts[selectedKey]) != "remote draft" {
+		t.Fatalf("Esc should preserve the catalog selection and the remote draft")
+	}
+	m.updateCatalog(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("M")})
+	if !m.catalogHostPicker {
+		t.Fatal("M should open the host picker")
+	}
+	m.updateCatalog(tea.KeyMsg{Type: tea.KeyDown})
+	m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
+	_, _, rows = m.buildCatalog()
+	if m.catalogHostFilter != localCatalogHost || len(rows) != 1 || rows[0].TaskID != localTask.ID {
+		t.Fatalf("expected This host filter to show only local sessions, got %+v", rows)
+	}
 }
 
 func TestPeerAndBtwCardsRenderBelowInputAndPushUp(t *testing.T) {

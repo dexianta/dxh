@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/peer"
 )
@@ -32,6 +33,14 @@ type peerStreamActionErrMsg struct {
 }
 
 func (m *Model) enterPeerView(peerName, taskID string) tea.Cmd {
+	return m.enterPeerViewTarget(backend.PeerRef{Name: peerName}, taskID, "")
+}
+
+func (m *Model) enterCatalogPeerView(entry catalogEntry) tea.Cmd {
+	return m.enterPeerViewTarget(entry.Host, entry.RemoteTaskID, entry.SessionKey)
+}
+
+func (m *Model) enterPeerViewTarget(target backend.PeerRef, taskID, catalogKey string) tea.Cmd {
 	// Save original local view state (only if we aren't already in peer view).
 	if m.mode != modePeerView {
 		if m.mode == modeChat || m.mode == modeCatalog {
@@ -47,20 +56,33 @@ func (m *Model) enterPeerView(peerName, taskID string) tea.Cmd {
 	m.peerStreamSeq++
 	seq := m.peerStreamSeq
 
-	m.peerViewPeer = peerName
+	m.peerViewPeer = target.Name
 	m.peerViewTaskID = taskID
 	m.peerViewSessions = nil
 	m.peerViewTask = nil
 	m.peerViewConnecting = true
 	m.inputRunes = nil
 	m.inputPos = 0
+	m.peerViewCatalogKey = catalogKey
+	m.peerViewInitialTask = ""
+	if catalogKey != "" {
+		m.peerViewInitialTask = taskID
+		m.inputRunes = append([]rune(nil), m.peerViewDrafts[catalogKey]...)
+		m.inputPos = len(m.inputRunes)
+	}
 	m.scrollFromBottom = 0
 	m.mode = modePeerView
 
 	mgr := m.mgr
 	return func() tea.Msg {
-		id, err := mgr.PeerViewOpen(peerName, taskID)
-		return peerStreamConnectedMsg{seq: seq, peerName: peerName, viewID: id, err: err}
+		var id string
+		var err error
+		if catalogKey == "" {
+			id, err = mgr.PeerViewOpen(target.Name, taskID)
+		} else {
+			id, err = mgr.PeerViewOpenRef(target, taskID)
+		}
+		return peerStreamConnectedMsg{seq: seq, peerName: target.Name, viewID: id, err: err}
 	}
 }
 
@@ -97,6 +119,19 @@ func (m *Model) closePeerStream() {
 }
 
 func (m *Model) exitPeerView(toast string) {
+	key := m.peerViewCatalogKey
+	if key != "" {
+		if len(m.inputRunes) == 0 {
+			delete(m.peerViewDrafts, key)
+		} else {
+			if m.peerViewDrafts == nil {
+				m.peerViewDrafts = make(map[string][]rune)
+			}
+			m.peerViewDrafts[key] = append([]rune(nil), m.inputRunes...)
+		}
+	}
+	m.peerViewCatalogKey = ""
+	m.peerViewInitialTask = ""
 	m.closePeerStream()
 	m.peerStreamSeq++ // invalidate any in-flight messages
 	m.peerViewConnecting = false
@@ -116,6 +151,7 @@ func (m *Model) exitPeerView(toast string) {
 		m.mode = modeChat
 	} else {
 		m.mode = modeCatalog
+		m.restoreCatalogKey(key)
 	}
 	if toast != "" {
 		m.setToast(toast)
@@ -154,6 +190,11 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 	}
 	switch msg.frame.Type {
 	case "state":
+		if m.peerViewInitialTask != "" && msg.frame.SelectedTaskID != m.peerViewInitialTask {
+			m.exitPeerView("")
+			m.setErrorToast("That session is no longer available on its host")
+			return m, nil
+		}
 		m.peerViewSessions = msg.frame.Sessions
 		m.peerViewTaskID = msg.frame.SelectedTaskID
 		if msg.frame.Task != nil {
@@ -177,6 +218,10 @@ func (m *Model) handlePeerStreamFrame(msg peerStreamFrameMsg) (tea.Model, tea.Cm
 
 func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	if key == "esc" && m.peerViewCatalogKey != "" {
+		m.exitPeerView("")
+		return m, m.refreshCatalogHosts(false)
+	}
 
 	// Ctrl+C immediately returns to the user's original local view (never quits local dxh).
 	if key == "ctrl+c" {
@@ -204,7 +249,7 @@ func (m *Model) updatePeerView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Switch sessions on the remote peer via Alt+Up / Alt+Down or Alt+1..9.
-	if len(m.peerViewSessions) > 1 {
+	if m.peerViewCatalogKey == "" && len(m.peerViewSessions) > 1 {
 		switch key {
 		case "alt+up":
 			return m, m.cyclePeerViewSession(-1)
@@ -459,11 +504,16 @@ func (m *Model) renderPeerView() string {
 		}
 	}
 	leftHead := " " + stylePillActive.Foreground(colorAccent).Render("⑂ LIVE · @"+m.peerViewPeer)
+	if m.peerViewCatalogKey != "" && m.peerViewTask != nil {
+		leftHead += " " + styleText.Render(truncateDisplay(m.peerViewTask.Task.Name, max(10, w/3)))
+	}
 	if len(m.peerViewSessions) > 0 {
 		leftHead += " " + styleMuted.Render(fmt.Sprintf("(%d/%d sessions)", curPos, len(m.peerViewSessions)))
 	}
 	rightHead := styleWarnBadge.Render("Ctrl+C back to local")
-	if len(m.peerViewSessions) > 1 {
+	if m.peerViewCatalogKey != "" {
+		rightHead = styleDim.Render("Esc catalog")
+	} else if len(m.peerViewSessions) > 1 {
 		rightHead = styleDim.Render("Alt+↑↓ switch · ") + rightHead
 	}
 	rightHead += " "
@@ -496,7 +546,7 @@ func (m *Model) renderPeerView() string {
 	}
 
 	// When multiple sessions exist on the peer, show a compact 1-line switcher strip below the top rule.
-	if len(m.peerViewSessions) > 1 && len(mainLines) > 2 {
+	if m.peerViewCatalogKey == "" && len(m.peerViewSessions) > 1 && len(mainLines) > 2 {
 		var pills []string
 		for i, s := range m.peerViewSessions {
 			if i >= 6 {

@@ -59,6 +59,7 @@ func catalogKeymap() []keySection {
 			{Keys: "g", Desc: "Group by inbox → folder → provider (sub-agents stay in their own section)", HintKey: "g", Hint: "group", HintPri: 7},
 			{Keys: "v", Desc: "Show / hide the Peek pane (≥116 cols)", HintKey: "v", Hint: "peek", HintPri: 8},
 			{Keys: "m", Desc: "Load / hide sessions older than 3 days"},
+			{Keys: "M", Desc: "Choose the Catalog host filter"},
 			{Keys: "Alt+P", Desc: "Notes & Parked tab"},
 			{Keys: "Alt+T", Desc: "Topics across all folders"},
 			{Keys: "Ctrl+R", Desc: "Rescan for sessions"},

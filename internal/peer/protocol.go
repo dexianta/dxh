@@ -301,6 +301,7 @@ type ForkStatusResponse struct {
 type PeerTaskSummary struct {
 	TaskID        string         `json:"task_id"`
 	Name          string         `json:"name"`
+	Harness       core.Harness   `json:"harness,omitempty"`
 	State         core.TaskState `json:"state"`
 	NeedsInput    bool           `json:"needs_input,omitempty"`
 	AttentionNote string         `json:"attention_note,omitempty"`

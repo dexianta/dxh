@@ -838,6 +838,14 @@ func (n *network) PeerTasks(peerName string) ([]peer.PeerTaskSummary, error) {
 	return resp.Tasks, err
 }
 
+func (n *network) PeerCatalog(ctx context.Context, target backend.PeerRef) ([]peer.PeerTaskSummary, error) {
+	p, err := n.resolveRef(target)
+	if err != nil {
+		return nil, err
+	}
+	return n.peerClient().CatalogSessions(ctx, p)
+}
+
 func (n *network) PeerResolveRepo(target backend.PeerRef, cwd string) (backend.PeerRepoResult, error) {
 	p, err := n.resolveRef(target)
 	if err != nil {
@@ -910,13 +918,13 @@ func (n *network) PeerUpdate(peerName string, req peer.UpdatePeerRequest) (peer.
 }
 
 // viewOpen opens a peer view; the window's connection records that it owns it.
-func (n *network) viewOpen(peerName, taskID string) (string, error) {
-	p, ok := n.resolvePeer(peerName)
-	if !ok {
-		return "", fmt.Errorf("peer %q not found", peerName)
+func (n *network) viewOpen(target backend.PeerRef, taskID string) (string, error) {
+	p, err := n.resolveRef(target)
+	if err != nil {
+		return "", err
 	}
 	if p.URL == "" {
-		return "", fmt.Errorf("peer %q has no outbound URL", peerName)
+		return "", fmt.Errorf("peer %q has no outbound URL", target.Name)
 	}
 	sc, err := n.peerClient().DialStream(context.Background(), p, taskID)
 	if err != nil {

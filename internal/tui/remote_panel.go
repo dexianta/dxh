@@ -139,6 +139,9 @@ func (m *Model) startRemoteAgent(serverURL, hostToken, localListen string) tea.C
 // Close releases what the window itself runs: assistant requests, a peer view, shell commands.
 // The phone link and peers belong to the session owner and outlive the window.
 func (m *Model) Close() {
+	if m.catalogHostsCancel != nil {
+		m.catalogHostsCancel()
+	}
 	m.catalogAssistant.cancelRequest()
 	m.catalogAsk.cancelRequest()
 	m.catalogTopics.cancelRequest()

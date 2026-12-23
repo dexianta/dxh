@@ -67,6 +67,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	catalogOnly := r.URL.Query().Get("catalog_only") == "1"
 
 	var (
 		selMu          sync.Mutex
@@ -114,6 +115,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 			summaries = append(summaries, PeerTaskSummary{
 				TaskID:        sn.Task.ID,
 				Name:          sn.Task.Name,
+				Harness:       sn.Task.ActiveHarness,
 				State:         sn.Task.State,
 				NeedsInput:    needsInput,
 				AttentionNote: sn.Task.AttentionNote,
@@ -131,6 +133,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 					bestDefault = sn.Task.ID
 				}
 			}
+		}
+		if catalogOnly {
+			return StreamEnvelope{Type: "state", PeerName: s.peerName, Sessions: summaries}
 		}
 		if !selectedFound {
 			curSel = bestDefault
@@ -158,6 +163,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, p store.PeerRe
 
 	// Push initial state immediately.
 	if err := writeFrame(buildState()); err != nil {
+		return
+	}
+	if catalogOnly {
 		return
 	}
 
@@ -366,6 +374,32 @@ type StreamClient struct {
 
 // DialStream opens a live /api/peer/ws stream to peer p (optionally pre-selecting initialTaskID).
 func (c *Client) DialStream(ctx context.Context, p store.PeerRecord, initialTaskID string) (*StreamClient, error) {
+	return c.dialStream(ctx, p, initialTaskID, false)
+}
+
+// CatalogSessions reads the same roster as the live view. Older peers send
+// their usual first frame, which still contains the roster.
+func (c *Client) CatalogSessions(ctx context.Context, p store.PeerRecord) ([]PeerTaskSummary, error) {
+	stream, err := c.dialStream(ctx, p, "", true)
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Close()
+	select {
+	case frame, ok := <-stream.Frames():
+		if ok && frame.Type == "state" {
+			return frame.Sessions, nil
+		}
+		if err := stream.Err(); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("host did not send a catalog")
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *Client) dialStream(ctx context.Context, p store.PeerRecord, initialTaskID string, catalogOnly bool) (*StreamClient, error) {
 	base, err := ValidatePeerURL(p.URL)
 	if err != nil {
 		return nil, err
@@ -405,11 +439,14 @@ func (c *Client) DialStream(ctx context.Context, p store.PeerRecord, initialTask
 		}
 		u.Path = strings.TrimRight(u.Path, "/") + "/api/peer/ws"
 	}
-	if strings.TrimSpace(initialTaskID) != "" {
-		q := u.Query()
-		q.Set("task_id", strings.TrimSpace(initialTaskID))
-		u.RawQuery = q.Encode()
+	q := u.Query()
+	if id := strings.TrimSpace(initialTaskID); id != "" {
+		q.Set("task_id", id)
 	}
+	if catalogOnly {
+		q.Set("catalog_only", "1")
+	}
+	u.RawQuery = q.Encode()
 
 	dialCtx, dialCancel := context.WithTimeout(ctx, 20*time.Second)
 	defer dialCancel()

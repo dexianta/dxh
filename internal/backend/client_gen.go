@@ -101,6 +101,7 @@ var paramNames = map[string][]string{
 	"TakeReloadRequest":              {},
 	"TimelineSince":                  {"taskID", "base"},
 	"PeerViewOpen":                   {"peerName", "taskID"},
+	"PeerViewOpenRef":                {"target", "taskID"},
 	"PeerViewNext":                   {"viewID"},
 	"PeerViewSend":                   {"viewID", "act"},
 	"PeerViewClose":                  {"viewID"},
@@ -127,6 +128,7 @@ var paramNames = map[string][]string{
 	"PeerPair":                       {"inv"},
 	"PeerPing":                       {"peerName"},
 	"PeerTasks":                      {"peerName"},
+	"PeerCatalog":                    {"target"},
 	"PeerResolveRepo":                {"target", "cwd"},
 	"PeerFork":                       {"target", "req", "destMode", "destPath"},
 	"PeerPull":                       {"peerName", "remoteTaskID", "localRepoDir"},
@@ -719,6 +721,12 @@ func (c *Client) PeerViewOpen(peerName string, taskID string) (string, error) {
 	return r0, err
 }
 
+func (c *Client) PeerViewOpenRef(target PeerRef, taskID string) (string, error) {
+	var r0 string
+	err := c.call(context.Background(), "PeerViewOpenRef", []any{target, taskID}, &r0)
+	return r0, err
+}
+
 func (c *Client) PeerViewNext(ctx context.Context, viewID string) (peer.StreamEnvelope, bool, error) {
 	var r0 peer.StreamEnvelope
 	var r1 bool
@@ -890,6 +898,12 @@ func (c *Client) PeerPing(peerName string) ([]PeerPingResult, error) {
 func (c *Client) PeerTasks(peerName string) ([]peer.PeerTaskSummary, error) {
 	var r0 []peer.PeerTaskSummary
 	err := c.call(context.Background(), "PeerTasks", []any{peerName}, &r0)
+	return r0, err
+}
+
+func (c *Client) PeerCatalog(ctx context.Context, target PeerRef) ([]peer.PeerTaskSummary, error) {
+	var r0 []peer.PeerTaskSummary
+	err := c.call(ctx, "PeerCatalog", []any{target}, &r0)
 	return r0, err
 }
 

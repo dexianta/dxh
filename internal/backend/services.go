@@ -43,6 +43,9 @@ type PeerRef struct {
 	URL  string
 }
 
+// PeerCatalogSession carries a session summary across the owner boundary.
+type PeerCatalogSession = peer.PeerTaskSummary
+
 // Ref pins e for a later call.
 func (e PeerEntry) Ref() PeerRef { return PeerRef{Name: e.Name, ID: e.ID, URL: e.URL} }
 

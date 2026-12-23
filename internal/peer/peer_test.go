@@ -604,6 +604,18 @@ func TestPeerStreamWS(t *testing.T) {
 	}
 	miniPeer := store.PeerRecord{Name: "mini", URL: inv.URL, OutboundToken: pr.IssuedToken}
 
+	catalogCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	rows, err := cl.CatalogSessions(catalogCtx, miniPeer)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("catalog: %v, %v", rows, err)
+	}
+	for _, row := range rows {
+		if row.Harness != core.HarnessAgy && row.Harness != core.HarnessCodex {
+			t.Fatalf("missing harness in catalog summary: %+v", row)
+		}
+	}
+
 	stream, err := cl.DialStream(ctx, miniPeer, t1.ID)
 	if err != nil {
 		t.Fatalf("DialStream failed: %v", err)

@@ -159,6 +159,7 @@ type PerWindow interface {
 	// it and closes with it. PeerViewNext blocks until the next frame; closed reports the stream
 	// ended.
 	PeerViewOpen(peerName, taskID string) (viewID string, err error)
+	PeerViewOpenRef(target PeerRef, taskID string) (viewID string, err error)
 	PeerViewNext(ctx context.Context, viewID string) (frame peer.StreamEnvelope, closed bool, err error)
 	PeerViewSend(viewID string, act peer.StreamAction) error
 	PeerViewClose(viewID string)
@@ -201,6 +202,7 @@ type Network interface {
 	PeerPair(inv peer.InviteURI) (PeerPairResult, error)
 	PeerPing(peerName string) ([]PeerPingResult, error)
 	PeerTasks(peerName string) ([]peer.PeerTaskSummary, error)
+	PeerCatalog(ctx context.Context, target PeerRef) ([]peer.PeerTaskSummary, error)
 	PeerResolveRepo(target PeerRef, cwd string) (PeerRepoResult, error)
 	PeerFork(target PeerRef, req manager.ForkRequest, destMode, destPath string) (peer.ForkResponse, error)
 	PeerPull(peerName, remoteTaskID, localRepoDir string) (localBranch string, hasChanges bool, err error)

@@ -270,6 +270,8 @@ func TestPhoneWorkspaceBrowser(t *testing.T) {
 	if os.Getenv("DXH_DEVICE_BROWSER") != "1" {
 		t.Skip("requires Playwright with Chromium")
 	}
+	// Keep native transcript discovery out of the three isolated test hosts.
+	t.Setenv("HOME", t.TempDir())
 	dir, err := OpenDeviceDirectory(t.TempDir() + "/devices.json")
 	if err != nil {
 		t.Fatal(err)
@@ -281,15 +283,25 @@ func TestPhoneWorkspaceBrowser(t *testing.T) {
 	mux.Handle("/", srv.Handler())
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
-	mgr := newTestManagerForRelay(t)
-	a, err := StartAgent(mgr, AgentConfig{ServerURL: ts.URL, PeerName: "laptop", OnIdentity: saveTestIdentity(mgr)})
-	if err != nil {
-		t.Fatal(err)
+	start := func(name string) *Agent {
+		t.Helper()
+		mgr := newTestManagerForRelay(t)
+		task, err := mgr.CreateTask(name, core.HarnessCodex, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := StartAgent(mgr, AgentConfig{ServerURL: ts.URL, PeerName: name, DefaultTaskID: task.ID, OnIdentity: saveTestIdentity(mgr)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(a.StopKeepingLink)
+		waitForCondition(t, 5*time.Second, "registration", func() bool { return a.Status().Connected })
+		return a
 	}
-	defer a.StopKeepingLink()
-	waitForCondition(t, 5*time.Second, "registration", func() bool { return a.Status().Connected })
+	a, b, c := start("Laptop work"), start("Mini work"), start("Studio work")
 	cmd := exec.Command("node", "testdata/phone-devices.cjs")
-	cmd.Env = append(os.Environ(), "DXH_TEST_LINK="+a.Status().ShareURL)
+	cmd.Env = append(os.Environ(), "DXH_TEST_LINK="+a.Status().ShareURL,
+		"DXH_TEST_OTHER_LINK="+b.Status().ShareURL, "DXH_TEST_THIRD_LINK="+c.Status().ShareURL)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("browser test: %v: %s", err, out)
 	}

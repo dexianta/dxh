@@ -209,7 +209,7 @@ func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
 	html := string(htmlBytes)
 	sw := string(swBytes)
 	for _, needle := range []string{
-		"const PWA_VERSION = 'v79';",
+		"const PWA_VERSION = 'v80';",
 		"failVoiceForRetry",
 		"openDiffSheet",
 		"openChatFind",
@@ -226,7 +226,7 @@ func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
 			t.Fatalf("index.html missing expected UX polish token %q", needle)
 		}
 	}
-	if !strings.Contains(sw, "dxh-pwa-v79") {
-		t.Fatalf("sw.js cache version out of sync with index.html v79")
+	if !strings.Contains(sw, "dxh-pwa-v80") {
+		t.Fatalf("sw.js cache version out of sync with index.html v80")
 	}
 }

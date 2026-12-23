@@ -115,6 +115,9 @@ type catalogEntry struct {
 	Effort       string
 	UpdatedAt    time.Time
 	RunningSince time.Time
+	Host         backend.PeerRef
+	RemoteTaskID string
+	HostOffline  bool
 
 	// Inbox classification & live context
 	Pinned           bool
@@ -285,39 +288,39 @@ type Model struct {
 	olderHistoryBannerY            int       // screen Y row of "↑ Older history available" banner (-1 when hidden)
 	olderHistoryBlockedUntil       time.Time // brief backoff when LoadOlderHistory returns ErrTurnRunning
 	suppressNextScrollAnchorTaskID string    // skip bottom-append scroll shift once after prepending older history
-	showThinking    bool
-	expandTools     bool
-	spinnerIdx      int
-	focused         bool
-	cursorBlinkTick int
-	hoverPointer    bool   // true while terminal pointer shape is set to "pointer"
-	hoverLinkURL    string // OSC 8 link URL currently under the mouse pointer
-	hoverLinkX      int
-	hoverLinkY      int
-	toast           string
-	toastUntil      time.Time
-	toastErr        bool // current toast is a failure (error style, longer)
-	tipsOff         bool // /tips off (persisted setting "tips")
-	pixelArtOff     bool // /pixel off (persisted setting "pixel_art")
-	pixelMono       bool // /pixel mono (persisted setting "pixel_color"); default full colour
-	pixelTriviaOff  bool // /pixel trivia hides the notes on what the scene shows (setting "pixel_trivia")
-	pixelNoteX      int  // where the scene's note was drawn last frame (column, first and last rows; -1 none)
-	pixelNoteTopY   int
-	pixelNoteEndY   int
-	pixelScene      pixel.Scene     // ambient pixel scene (warp|europa|blackhole|…; see pixel.Scenes)
-	pix             pixel.Motion    // the scene clock: distance typed, throttle, idle drift, Enter event, sky memory
-	pixelKeyTimes   []time.Time     // recent composer keystrokes (wpm readout)
-	pixelFrameOn    bool            // the smooth frame loop is drawing the scene
-	pixelFrameAt    time.Time       // when the frame loop last moved the scene
-	pixelHovered    bool            // pointer is over the pixel HUD (hints at click)
-	pixelPreviewing bool            // transient: rendering a live preview while picking /pixel options
-	warpCache       warpRenderCache // last ambient scene frame (reused until something moves)
-	pixelStripX     int             // left X column of the clickable pixel HUD
-	pixelStripEndX  int             // right X column (inclusive); < pixelStripX when hidden
-	pixelStripTopY  int             // top Y row of the clickable pixel HUD
-	pixelStripEndY  int             // bottom Y row (inclusive); < pixelStripTopY when hidden
-	helpView        helpSheetView
-	helpBodyRows    int // body rows the help sheet showed last frame (PgUp/PgDn step)
+	showThinking                   bool
+	expandTools                    bool
+	spinnerIdx                     int
+	focused                        bool
+	cursorBlinkTick                int
+	hoverPointer                   bool   // true while terminal pointer shape is set to "pointer"
+	hoverLinkURL                   string // OSC 8 link URL currently under the mouse pointer
+	hoverLinkX                     int
+	hoverLinkY                     int
+	toast                          string
+	toastUntil                     time.Time
+	toastErr                       bool // current toast is a failure (error style, longer)
+	tipsOff                        bool // /tips off (persisted setting "tips")
+	pixelArtOff                    bool // /pixel off (persisted setting "pixel_art")
+	pixelMono                      bool // /pixel mono (persisted setting "pixel_color"); default full colour
+	pixelTriviaOff                 bool // /pixel trivia hides the notes on what the scene shows (setting "pixel_trivia")
+	pixelNoteX                     int  // where the scene's note was drawn last frame (column, first and last rows; -1 none)
+	pixelNoteTopY                  int
+	pixelNoteEndY                  int
+	pixelScene                     pixel.Scene     // ambient pixel scene (warp|europa|blackhole|…; see pixel.Scenes)
+	pix                            pixel.Motion    // the scene clock: distance typed, throttle, idle drift, Enter event, sky memory
+	pixelKeyTimes                  []time.Time     // recent composer keystrokes (wpm readout)
+	pixelFrameOn                   bool            // the smooth frame loop is drawing the scene
+	pixelFrameAt                   time.Time       // when the frame loop last moved the scene
+	pixelHovered                   bool            // pointer is over the pixel HUD (hints at click)
+	pixelPreviewing                bool            // transient: rendering a live preview while picking /pixel options
+	warpCache                      warpRenderCache // last ambient scene frame (reused until something moves)
+	pixelStripX                    int             // left X column of the clickable pixel HUD
+	pixelStripEndX                 int             // right X column (inclusive); < pixelStripX when hidden
+	pixelStripTopY                 int             // top Y row of the clickable pixel HUD
+	pixelStripEndY                 int             // bottom Y row (inclusive); < pixelStripTopY when hidden
+	helpView                       helpSheetView
+	helpBodyRows                   int // body rows the help sheet showed last frame (PgUp/PgDn step)
 	// inlinePanelMaxRows, when > 0, caps inline panels rendered below the Chat composer.
 	inlinePanelMaxRows int
 	helpScroll         int
@@ -330,29 +333,40 @@ type Model struct {
 	modelsFetching  map[core.Harness]bool
 
 	// Unified Catalog state (default landing screen)
-	catalogLoading           bool
-	lastCatalogScan          time.Time
-	catalogPollTicks         int
-	catalogPollBusy          bool
-	catalogScanGen           int
-	loadingProvs             map[core.Harness]bool
-	provSessions             map[core.Harness][]discover.Session
-	catalogImporting         bool
-	discoverRes              discover.Result
-	catalogGroupIdx          int // 0=inbox, 1=folder, 2=provider
-	catalogFilterH           core.Harness
-	catalogFolder            string // active top-level project folder tab ("" = All)
-	catalogFolderChosen      bool   // true once user explicitly picks a tab or All
-	catalogFolderFocus       bool   // true when keyboard focus is on the top folder tab bar (←/→ or type to filter)
-	catalogFolderQuery       []rune // live type-to-filter query while catalogFolderFocus is active
-	catalogFolderHistory     catalogFolderHistory
-	folderTabHits            []folderTabHit
-	showPeek                 bool // right-side Live Peek pane on wide screens
-	peekCache                map[string]discover.PeekData
-	peekPending              map[string]bool
-	catalogSearchMode        bool
-	catalogQuery             []rune
-	catalogCursor            int
+	catalogLoading       bool
+	lastCatalogScan      time.Time
+	catalogPollTicks     int
+	catalogPollBusy      bool
+	catalogScanGen       int
+	loadingProvs         map[core.Harness]bool
+	provSessions         map[core.Harness][]discover.Session
+	catalogImporting     bool
+	discoverRes          discover.Result
+	catalogGroupIdx      int // 0=inbox, 1=folder, 2=provider
+	catalogFilterH       core.Harness
+	catalogFolder        string // active top-level project folder tab ("" = All)
+	catalogFolderChosen  bool   // true once user explicitly picks a tab or All
+	catalogFolderFocus   bool   // true when keyboard focus is on the top folder tab bar (←/→ or type to filter)
+	catalogFolderQuery   []rune // live type-to-filter query while catalogFolderFocus is active
+	catalogFolderHistory catalogFolderHistory
+	folderTabHits        []folderTabHit
+	showPeek             bool // right-side Live Peek pane on wide screens
+	peekCache            map[string]discover.PeekData
+	peekPending          map[string]bool
+	catalogSearchMode    bool
+	catalogQuery         []rune
+	catalogCursor        int
+
+	catalogHosts           map[string]catalogHost
+	catalogRelay           string
+	catalogHostFilter      string
+	catalogHostsLoading    bool
+	catalogHostsGeneration uint64
+	catalogHostsChecked    time.Time
+	catalogHostsCancel     context.CancelFunc
+	catalogHostPicker      bool
+	catalogHostCursor      int
+
 	catalogShowOlder         bool // false by default: hides idle sessions untouched for >3 days
 	catalogSubagentsAll      bool // false by default: SUB-AGENTS shows its working and newest few
 	catalogOlderLoaded       bool // true once older (>3d) sessions have been scanned from providers
@@ -459,6 +473,9 @@ type Model struct {
 	peerViewReturnTaskID string
 	peerViewSavedInput   []rune
 	peerViewSavedPos     int
+	peerViewInitialTask  string
+	peerViewCatalogKey   string
+	peerViewDrafts       map[string][]rune
 
 	// Rename modal state
 	renameTaskID string
@@ -645,37 +662,37 @@ func NewModel(mgr backend.Backend) *Model {
 	}
 	initW, initH := initialTerminalSize()
 	m := &Model{
-		mgr:              mgr,
-		width:            initW,
-		height:           initH,
-		mode:             modeCatalog,
-		showSidebar:      true,
-		showPeek:         true,
-		focused:          true,
-		histIdx:          -1,
-		catalogLoading:   true,
-		loadingProvs:     map[core.Harness]bool{core.HarnessAgy: true, core.HarnessCodex: true, core.HarnessClaude: true},
-		provSessions:     make(map[core.Harness][]discover.Session),
-		discoverRes:      discover.Result{Errors: make(map[core.Harness]string)},
-		peekCache:        make(map[string]discover.PeekData),
-		peekPending:      make(map[string]bool),
-		providerModels:   pms,
-		providerUsage:    mgr.ProviderUsageSnapshot(),
-		draining:         mgr.Draining(),
-		btwByTask:        make(map[string]*btwState),
-		btwRunner:        adapter.RunBtw,
-		sessionComposers: make(map[string]composerBuf),
-		dockEndY:         -1,
-		dockLogs:         make(map[string][]string),
-		dockLogErr:       make(map[string]string),
-		fileCache:        make(map[string]fileCacheEntry),
-		notifyEnabled:    true,
-		notifyTasks:      make(map[string]taskNotifyTrack),
-		tipIdx:           pickRandomTipIdx(-1),
-		tipEndX:          -1,
-		tipEndY:          -1,
-		pixelStripEndX:   -1,
-		pixelStripEndY:   -1,
+		mgr:                 mgr,
+		width:               initW,
+		height:              initH,
+		mode:                modeCatalog,
+		showSidebar:         true,
+		showPeek:            true,
+		focused:             true,
+		histIdx:             -1,
+		catalogLoading:      true,
+		loadingProvs:        map[core.Harness]bool{core.HarnessAgy: true, core.HarnessCodex: true, core.HarnessClaude: true},
+		provSessions:        make(map[core.Harness][]discover.Session),
+		discoverRes:         discover.Result{Errors: make(map[core.Harness]string)},
+		peekCache:           make(map[string]discover.PeekData),
+		peekPending:         make(map[string]bool),
+		providerModels:      pms,
+		providerUsage:       mgr.ProviderUsageSnapshot(),
+		draining:            mgr.Draining(),
+		btwByTask:           make(map[string]*btwState),
+		btwRunner:           adapter.RunBtw,
+		sessionComposers:    make(map[string]composerBuf),
+		dockEndY:            -1,
+		dockLogs:            make(map[string][]string),
+		dockLogErr:          make(map[string]string),
+		fileCache:           make(map[string]fileCacheEntry),
+		notifyEnabled:       true,
+		notifyTasks:         make(map[string]taskNotifyTrack),
+		tipIdx:              pickRandomTipIdx(-1),
+		tipEndX:             -1,
+		tipEndY:             -1,
+		pixelStripEndX:      -1,
+		pixelStripEndY:      -1,
 		stickyPromptY:       -1,
 		olderHistoryBannerY: -1,
 	}
@@ -967,6 +984,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 			return m, tea.Batch(tickCmd(), cmd)
+		}
+		if m.mode == modeCatalog && !m.catalogHostsLoading && time.Since(m.catalogHostsChecked) >= 15*time.Second {
+			if cmd := m.refreshCatalogHosts(false); cmd != nil {
+				return m, tea.Batch(tickCmd(), cmd)
+			}
 		}
 		// Every ~5s while on the Catalog cockpit, run a zero-subprocess disk transcript check
 		// so running subagents, completions, and waiting questions update live automatically.
@@ -1405,6 +1427,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setToast(fmt.Sprintf("⑂ Pulled into branch %s (your checked-out branch is untouched)", msg.localBranch))
 		return m, nil
 
+	case catalogHostsLoadedMsg:
+		m.receiveCatalogHosts(msg)
+		return m, nil
+
 	case managerUpdateMsg:
 		switch msg.Kind {
 		case "usage":
@@ -1415,6 +1441,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, waitForManagerUpdate(m.mgr.Updates())
 		case manager.UpdatePeers:
 			m.refreshCachedPeers()
+			if m.mode == modeCatalog || m.mode == modePeerView {
+				return m, tea.Batch(waitForManagerUpdate(m.mgr.Updates()), m.refreshCatalogHosts(true))
+			}
+			m.catalogHostsChecked = time.Time{}
 			return m, waitForManagerUpdate(m.mgr.Updates())
 		case backend.UpdateConnection:
 			// Cut off: the view stays as it was and shows it (View). Back: what the window keeps
@@ -1839,7 +1869,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if msg.X >= m.stickyPromptHideX && msg.X <= m.stickyPromptHideEndX {
 					m.hideStickyPrompt = true
 					m.stickyPromptY = -1
-			m.olderHistoryBannerY = -1
+					m.olderHistoryBannerY = -1
 					m.setToast("Sticky question hidden — run /sticky to re-enable")
 					return m, nil
 				}
@@ -1996,6 +2026,10 @@ func (m *Model) autoSelectInitialFolder() {
 }
 
 func (m *Model) toggleFolderPin(cwd string) {
+	if isPeerCatalogFolder(cwd) {
+		m.setToast("Pin this folder from its host")
+		return
+	}
 	if cwd == "" || isVirtualFolderTab(cwd) {
 		m.setToast("Select a project folder tab to pin")
 		return
@@ -2015,6 +2049,10 @@ func (m *Model) toggleFolderPin(cwd string) {
 // toggleFolderArchive archives a project folder (its tab leaves the folder bar and its
 // sessions move to the ⊘ Archived tab) or restores an archived one.
 func (m *Model) toggleFolderArchive(cwd string) {
+	if isPeerCatalogFolder(cwd) {
+		m.setToast("Archive this folder from its host")
+		return
+	}
 	if cwd == "" || isVirtualFolderTab(cwd) {
 		m.setToast("Select a project folder (or one of its sessions) to archive")
 		return
@@ -2042,6 +2080,9 @@ func (m *Model) toggleFolderArchive(cwd string) {
 func (m *Model) archiveTargetCwd(flat []catalogEntry) string {
 	if len(flat) > 0 && m.catalogCursor < len(flat) {
 		if sel := flat[m.catalogCursor]; sel.Parked == nil && !sel.isToggleRow() && sel.Cwd != "" {
+			if sel.RemoteTaskID != "" {
+				return peerCatalogFolder(sel)
+			}
 			return sel.Cwd
 		}
 	}
@@ -2301,7 +2342,7 @@ func discoveredCatalogEntry(ds *discover.Session) catalogEntry {
 }
 
 func (m *Model) buildCatalog() ([]folderTab, []catalogGroup, []catalogEntry) {
-	return m.buildCatalogFrom(m.catalogEntries())
+	return m.buildCatalogFrom(append(m.catalogEntries(), m.remoteCatalogEntries()...))
 }
 
 // buildCatalogFrom groups the given Catalog entries into folder tabs and list sections.
@@ -2312,12 +2353,17 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 	var harnessFiltered []catalogEntry
 	var baseFiltered []catalogEntry
 	for _, e := range all {
-		if m.catalogFilterH != "" && e.Harness != m.catalogFilterH {
+		hostID := localCatalogHost
+		if e.RemoteTaskID != "" {
+			hostID = catalogPeerKey(e.Host)
+		}
+		if (m.catalogHostFilter != "" && m.catalogHostFilter != hostID) ||
+			(m.catalogFilterH != "" && e.Harness != m.catalogFilterH) {
 			continue
 		}
 		harnessFiltered = append(harnessFiltered, e)
 		if q != "" {
-			hay := strings.ToLower(e.Title + " " + e.NativeTitle + " " + e.Cwd + " " + string(e.Harness) + " " + string(e.Status) + " " + e.NativeID + " " + e.Activity + " " + e.Summary)
+			hay := strings.ToLower(e.Title + " " + e.NativeTitle + " " + e.Cwd + " " + e.Host.Name + " " + string(e.Harness) + " " + string(e.Status) + " " + e.NativeID + " " + e.Activity + " " + e.Summary)
 			if !strings.Contains(hay, q) {
 				continue
 			}
@@ -2328,7 +2374,7 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 	// Hide idle sessions untouched for >3 days by default (unless searching or user toggled Load more).
 	now := time.Now()
 	isStale := func(e catalogEntry) bool {
-		if e.Parked != nil || e.YourTurn || e.Working || e.Pinned {
+		if e.Parked != nil || e.YourTurn || e.Working || e.Pinned || e.HostOffline {
 			return false
 		}
 		if e.TaskID != "" && e.TaskID == m.activeTaskID {
@@ -2344,7 +2390,7 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 	// regardless of age) instead of a folder tab / the All inbox.
 	archived := m.mgr.ArchivedFolders()
 	isArchived := func(e catalogEntry) bool {
-		return e.Parked == nil && inArchivedFolder(e.Cwd, archived)
+		return e.RemoteTaskID == "" && e.Parked == nil && inArchivedFolder(e.Cwd, archived)
 	}
 
 	showFolderHistory := m.catalogFolderHistory.opened != "" && m.catalogFolderHistory.opened == m.catalogFolder
@@ -2762,6 +2808,7 @@ func newestUpdatedAt(entries []catalogEntry) time.Time {
 
 func (m *Model) openCatalog() tea.Cmd {
 	m.mode = modeCatalog
+	m.catalogHostPicker = false
 	m.catalogAsking = false
 	m.sidebarFocused = false
 	m.sidebarSection = sidebarSessions
@@ -2783,6 +2830,9 @@ func (m *Model) openCatalog() tea.Cmd {
 		}
 	}
 	var cmds []tea.Cmd
+	if cmd := m.refreshCatalogHosts(false); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 	if clearSearch != nil {
 		cmds = append(cmds, clearSearch)
 	}
@@ -2801,6 +2851,9 @@ func (m *Model) openCatalog() tea.Cmd {
 func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.catalogImporting {
 		return m, nil
+	}
+	if m.catalogHostPicker {
+		return m.updateCatalogHostPicker(msg)
 	}
 
 	if m.catalogSearchMode {
@@ -2913,6 +2966,15 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	tabs, _, flat := m.buildCatalog()
 	if m.catalogCursor >= len(flat) && len(flat) > 0 {
 		m.catalogCursor = len(flat) - 1
+	}
+	if len(flat) > 0 && m.catalogCursor >= 0 && flat[m.catalogCursor].RemoteTaskID != "" {
+		switch msg.String() {
+		case " ", "*", "b", "ctrl+o", "o", "f", "r", "s", "p", "x", "d", "H", "-":
+			if !m.catalogFolderFocus {
+				m.setToast("Open the session on its host with Enter")
+				return m, nil
+			}
+		}
 	}
 
 	cycleFolder := func(delta int) tea.Cmd {
@@ -3101,6 +3163,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "shift+tab", "[":
 		return m, cycleFolder(-1)
 
+	case "M":
+		m.openCatalogHostPicker()
+		return m, nil
+
 	case "up", "k":
 		if m.catalogCursor > 0 {
 			m.catalogCursor--
@@ -3216,6 +3282,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "0":
 		m.catalogFilterH = ""
+		m.catalogHostFilter = ""
 		m.catalogFolder = ""
 		m.catalogFolderChosen = true
 		m.catalogCursor = 0
@@ -3248,7 +3315,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "ctrl+r":
-		return m, m.startCatalogScanCmd()
+		return m, tea.Batch(m.startCatalogScanCmd(), m.refreshCatalogHosts(true))
 
 	case "alt+p", "π":
 		for _, t := range tabs {
@@ -3265,6 +3332,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "enter", "right":
 		if len(flat) == 0 {
+			if m.catalogHostFilter != "" && m.catalogHostFilter != localCatalogHost {
+				m.setToast("No sessions available on " + m.catalogHostLabel())
+				return m, nil
+			}
 			cwd := m.catalogFolder
 			if isVirtualFolderTab(cwd) {
 				cwd = m.activeTaskCwd()
@@ -3295,10 +3366,14 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "n":
 		cwd := m.catalogFolder
+		if isPeerCatalogFolder(cwd) || m.catalogHostFilter != "" && m.catalogHostFilter != localCatalogHost {
+			m.setToast("Choose This host to start a local session")
+			return m, nil
+		}
 		if isVirtualFolderTab(cwd) {
 			cwd = m.activeTaskCwd()
 		}
-		if cwd == "" && len(flat) > 0 {
+		if cwd == "" && len(flat) > 0 && flat[m.catalogCursor].RemoteTaskID == "" {
 			cwd = flat[m.catalogCursor].Cwd
 		}
 		m.openNewTaskModal(false, "", cwd)
@@ -3503,6 +3578,13 @@ func (m *Model) maybeLoadOlderOnScrollUp() tea.Cmd {
 }
 
 func (m *Model) openCatalogSession(e catalogEntry) tea.Cmd {
+	if e.RemoteTaskID != "" {
+		if e.HostOffline {
+			m.setErrorToast(e.Host.Name + " is offline")
+			return nil
+		}
+		return m.enterCatalogPeerView(e)
+	}
 	seenAt := time.Now()
 	if e.UpdatedAt.After(seenAt) {
 		seenAt = e.UpdatedAt
@@ -6296,6 +6378,9 @@ func (m *Model) View() string {
 }
 
 func (m *Model) viewCatalog() string {
+	if m.catalogHostPicker {
+		return m.viewCatalogHostPicker()
+	}
 	m.briefDrawn, m.briefRoom = false, false // until this frame has room for the brief pane, and draws it
 	spin := spinnerFrames[m.spinnerIdx]
 	groupMode := catalogGroupOrder[m.catalogGroupIdx%len(catalogGroupOrder)]
@@ -6358,6 +6443,13 @@ func (m *Model) viewCatalog() string {
 	}
 
 	leftHead := " " + m.brandTitle()
+	if len(m.catalogHosts) > 0 {
+		status := ""
+		if m.catalogHostsLoading {
+			status = " " + spin
+		}
+		leftHead += " " + styleMuted.Render("[M "+m.catalogHostLabel()+"]"+status)
+	}
 	if lipgloss.Width(leftHead) > m.width-8 {
 		leftHead = clipANSIWidth(leftHead, max(1, m.width-8))
 	}
@@ -6812,6 +6904,17 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		}
 	}
 	right := tag + age + sp(1)
+	if len(m.catalogHosts) != 0 && e.Parked == nil {
+		hostLabel := "This host"
+		if e.RemoteTaskID != "" {
+			hostLabel = e.Host.Name
+		}
+		width := min(16, max(7, rowWidth/5))
+		if e.HostOffline {
+			hostLabel = truncateDisplay(hostLabel, max(1, width-8)) + " offline"
+		}
+		right = sp(1) + bg(styleMuted).Render(padRightDisplay(truncateDisplay(hostLabel, width), width)) + sp(2) + age + sp(1)
+	}
 	rightW := lipgloss.Width(right)
 
 	showHarness := groupKind != "provider"

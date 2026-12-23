@@ -390,7 +390,11 @@ func (c *Conn) owns(viewID string) bool {
 }
 
 func (c *Conn) PeerViewOpen(peerName, taskID string) (string, error) {
-	id, err := c.l.network.viewOpen(peerName, taskID)
+	return c.PeerViewOpenRef(backend.PeerRef{Name: peerName}, taskID)
+}
+
+func (c *Conn) PeerViewOpenRef(target backend.PeerRef, taskID string) (string, error) {
+	id, err := c.l.network.viewOpen(target, taskID)
 	if err != nil {
 		return "", err
 	}

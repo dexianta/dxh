@@ -1329,15 +1329,17 @@ html.kb-compact .composer { padding-block: 4px; }
 #pairByLink[hidden], #btnCheckHosts[hidden], #workspaceSettings[hidden] { display: none; }
 #workspaceSettings { font-size: 13px; color: var(--muted); }
 #workspaceSettings summary { cursor: pointer; padding: 8px 0; }
-#phoneDevices[hidden], #addComputer[hidden] { display: none; }
+#phoneDevices[hidden], #btnPhoneOnlyScan[hidden] { display: none; }
 #phoneDevices p, #deviceList { font-size: 13px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
 #deviceList section { margin-top: 12px; }
 #deviceList section div { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; }
 #deviceList button { flex: none; min-height: 40px; }
+.host-workspace-action { grid-column: 1 / -1; justify-self: start; margin: 0 0 6px 10px; min-height: 36px; }
+.workspace-scan-pref { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; }
 #forgetWorkspace { color: var(--red); }
 .host-list { display: flex; flex-direction: column; gap: 7px; }
 .host-row {
-  display: flex; align-items: center; border-radius: 12px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: 12px;
   border: 1px solid var(--border); background: var(--surface-2);
 }
 .host-row.active {
@@ -2190,7 +2192,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v79';
+const PWA_VERSION = 'v80';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2559,13 +2561,14 @@ const mobileTheme = (() => {
   <div class="host-list" id="savedHostsList"></div>
   <div class="sheet-divider" id="phoneDevices" hidden>
     <h3>Phone workspace</h3>
-    <p>Computers on the same relay can discover each other and use each other’s sessions. Only add computers you trust.</p>
-    <button class="opt-btn" id="addComputer" type="button" hidden>Add this computer</button>
+    <p>Hosts on the same relay can discover and open each other’s sessions.</p>
+    <label class="workspace-scan-pref"><input id="autoEnrollHosts" type="checkbox"> Add new scans on this relay to my workspace</label>
     <div id="deviceList" aria-live="polite"></div>
   </div>
   <div class="sheet-divider" id="connectNewSection">
     <div class="host-actions">
       <button class="opt-btn primary" id="btnConnectScan" type="button">Scan QR code</button>
+      <button class="opt-btn" id="btnPhoneOnlyScan" type="button" hidden>Phone only</button>
       <button class="opt-btn" id="btnPasteLink" type="button" aria-controls="pairByLink">Paste link</button>
     </div>
     <div class="field" id="pairByLink" hidden>
@@ -2813,6 +2816,7 @@ const mobileTheme = (() => {
   // pairing key and machine labels, not session previews or per-machine secrets.
   const workspaceStorage = storagePrefix + 'dxh_workspace_v1';
   const machines = new Map();
+  const savedCatalog = new Map();
   let workspaceKey = '';
   let machineFilter = '';
   let directoryRequest = null;
@@ -3016,13 +3020,18 @@ const mobileTheme = (() => {
   }
 
   function workspaceSessions(filter = '') {
-    if (!workspaceKey) return state.sessions;
-    const rows = (!filter || filter === tunnelId) && tunnelId && !machines.has(tunnelId)
-      ? state.sessions.map(s => ({ ...s, machineName: formatHostName(state.hostName, tunnelId) })) : [];
-    for (const h of machines.values()) {
+    const rows = [];
+    for (const h of availableHosts()) {
       if (filter && h.tunnelId !== filter) continue;
-      const name = machineName(h);
-      for (const s of machineSessions(h)) rows.push({ ...s, machine: h.tunnelId, machineName: name });
+      const isWorkspace = machines.has(h.tunnelId);
+      const status = isWorkspace ? workspaceStatus(h) : getHostEffectiveStatus(h).status;
+      if (status === 'revoked' || (isWorkspace && status !== 'online')) continue;
+      const current = h.tunnelId === tunnelId && state.connected && state.hostOnline;
+      const sessions = current ? state.sessions :
+        isWorkspace ? (h.sessions || []) : (savedCatalog.get(hostCatalogKey(h))?.sessions || []);
+      for (const row of sessions) {
+        rows.push({ ...row, machine: h.tunnelId, machineName: machineName(h), hostOffline: !current && status !== 'online' });
+      }
     }
     return rows;
   }
@@ -3047,7 +3056,7 @@ const mobileTheme = (() => {
       return getHostEffectiveStatus(h).status || 'unknown';
     };
     const items = [];
-    if (hasWorkspace) {
+    if (allHosts.length > 1 || hasWorkspace) {
       const online = allHosts.filter(h => statusFor(h) === 'online').length;
       items.push({ id: '', name: 'All hosts', detail: (directoryError && !savedHosts.length) || state.netOffline ? 'Unknown' : online + '/' + allHosts.length + ' online', count: null, attn: 0, status: '', isSaved: false });
     }
@@ -3074,7 +3083,7 @@ const mobileTheme = (() => {
       const name = isWS ? machineName(h) : formatHostName(h.hostName || (eff && eff.hostName), h.tunnelId);
       items.push({ id: h.tunnelId, name, detail, count, attn, status, isSaved: !isWS, host: h });
     }
-    const activeId = hasWorkspace ? machineFilter : tunnelId;
+    const activeId = machineFilter;
     const sig = JSON.stringify([activeId, tunnelId, hasWorkspace, items.map(x => [x.id, x.name, x.detail, x.count, x.attn, x.status, x.isSaved])]);
     if (bar.dataset.sig === sig) return;
     bar.dataset.sig = sig;
@@ -3082,7 +3091,7 @@ const mobileTheme = (() => {
     bar.classList.toggle('three', items.length === 3);
     // Keep focus and scroll position while counts and connection status change.
     const existing = new Map(Array.from(bar.children, b => [b.dataset.machine, b]));
-    items.forEach(({ id, name, detail, count, attn, status, isSaved, host }, index) => {
+    items.forEach(({ id, name, detail, count, attn, status }, index) => {
       let b = existing.get(id);
       if (!b) {
         b = document.createElement('button');
@@ -3091,29 +3100,6 @@ const mobileTheme = (() => {
         b.innerHTML = '<span class="machine-name"><strong></strong><span class="machine-attn" hidden></span></span><span class="machine-info"><span class="host-dot" aria-hidden="true"></span><span></span><small></small></span>';
       }
       b.onclick = () => {
-        if (isSaved && host) {
-          if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
-          if (id !== tunnelId) {
-            if (hasWorkspace) machineFilter = id;
-            switchConnection(id, host.secret, host.relay || '', { keepDrawerOpen: true });
-            showToast('Switching to ' + name);
-            return;
-          }
-          if (!state.connected || !state.hostOnline) {
-            forceReconnectNow('Reconnecting to ' + name + '…');
-            return;
-          }
-          if (hasWorkspace) {
-            machineFilter = machineFilter === id ? '' : id;
-            state.selectedFolder = '';
-            state.keepEmptyFolder = '';
-            state.drawerFolderOrder = null;
-            saveCurrentViewState();
-            $('sessList').scrollTop = 0;
-            renderSessions();
-          }
-          return;
-        }
         machineFilter = id && id === machineFilter ? '' : id;
         state.selectedFolder = '';
         state.keepEmptyFolder = '';
@@ -3150,11 +3136,11 @@ const mobileTheme = (() => {
 
   let connectionNotice = '';
   function visitMachine(id, target) {
-    const h = machines.get(id);
-    if (!h || workspaceStatus(h) !== 'online') { showToast('This host is unavailable'); return; }
+    const h = availableHosts().find(host => host.tunnelId === id);
+    if (!h || getHostEffectiveStatus(h).status !== 'online') { showToast('This host is unavailable'); return; }
     if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
     const hasExplicitTarget = !!(target && (target.session || target.create));
-    switchConnection(id, h.secret, '', { skipRestoreTask: hasExplicitTarget });
+    switchConnection(id, h.secret, h.relay || '', { skipRestoreTask: hasExplicitTarget, keepCatalogFilters: !!target?.session });
     if (hasExplicitTarget) workspaceTarget = { id, ...target };
     connectionNotice = 'Connecting to ' + machineName(h) + '…';
     showToast(connectionNotice);
@@ -3185,6 +3171,7 @@ const mobileTheme = (() => {
     function refreshVisibleHosts() {
       if (document.hidden || state.netOffline) return;
       refreshDirectory();
+      if (elDrawer.classList.contains('open') || elConnect.classList.contains('open') || queuedEnrollments.size) refreshSavedCatalog();
       const interval = elConnect.classList.contains('open') ? 8000 : 30000;
       if (!state.hostProbeInFlight && Date.now() - state.hostProbeAt >= interval && hasOtherSavedHosts()) {
         probeSavedHosts();
@@ -4294,14 +4281,13 @@ const mobileTheme = (() => {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
     if (state.pendingPrompt) restorePendingPrompt();
-    if (tunnelId && machineFilter && machineFilter !== newTid) machineFilter = '';
+    if (!opts?.keepCatalogFilters && tunnelId && machineFilter && machineFilter !== newTid) machineFilter = '';
     if (hostChanged) {
       stashDraft();
       state.manualUnreadTaskId = '';
       state.lastSentSeenKey = '';
     }
     forceDropSocket(state.ws, { quiet: true });
-    deviceApproval = null;
     offerAfterScan = !!opts?.fromScan;
     relayOrigin = nextRelay;
     tunnelId = newTid;
@@ -4337,7 +4323,7 @@ const mobileTheme = (() => {
     const restoredView = (opts && opts.skipRestoreTask) ? { taskId: '', folder: '' } : loadHostView(newTid);
     state.selectedTaskId = restoredView.taskId;
     state.pendingSelectTaskId = restoredView.taskId;
-    if (!workspaceKey) {
+    if (!workspaceKey && !opts?.keepCatalogFilters) {
       state.selectedFolder = restoredView.folder;
     }
     state.keepEmptyFolder = '';
@@ -4886,7 +4872,13 @@ const mobileTheme = (() => {
 
       case 'task_update':
         if (msg.direct_url) learnDirectURL(msg.direct_url);
-        if (Array.isArray(msg.sessions)) state.sessions = applyIncomingSessions(msg.sessions);
+        if (Array.isArray(msg.sessions)) {
+          state.sessions = applyIncomingSessions(msg.sessions);
+          if (decrypted || state.connRoute === 'direct') {
+            const h = loadSavedHosts().find(saved => saved.tunnelId === tunnelId && saved.secret === secret && hostOrigin(saved) === relayOrigin);
+            if (h) cacheHostState(h, {...msg, sessions:state.sessions});
+          }
+        }
         if (elConnect.classList.contains('open')) renderSavedHosts();
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
         if (Array.isArray(msg.folders)) {
@@ -5999,7 +5991,7 @@ const mobileTheme = (() => {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) tickRelTimes(); });
 
   function isYourTurnSession(s) {
-    return !!(s && (s.state === 'needs_input' || s.needs_input));
+    return !!(s && !s.hostOffline && (s.state === 'needs_input' || s.needs_input));
   }
 
   let markSeenTimer = null;
@@ -6044,6 +6036,7 @@ const mobileTheme = (() => {
   function openSessionEntry(s) {
     if (!s) return;
     if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
+    if (s.hostOffline) { retryCatalogSession(s); return; }
     if (s.machine && s.machine === tunnelId && !state.connected) {
       workspaceTarget = {id: tunnelId, session: s};
       connectionNotice = 'Waiting for ' + s.machineName + '…';
@@ -6072,6 +6065,29 @@ const mobileTheme = (() => {
         title: s.name || '',
       });
     }
+  }
+
+  let catalogOpenAttempt = 0;
+  async function retryCatalogSession(session) {
+    const h = loadSavedHosts().find(host => host.tunnelId === session.machine);
+    if (!h || h.tunnelId === tunnelId) { showToast((session.machineName || 'Host') + ' is offline'); return; }
+    const attempt = ++catalogOpenAttempt;
+    const active = tunnelId;
+    const stillOpen = () => attempt === catalogOpenAttempt && active === tunnelId &&
+      elDrawer.classList.contains('open') && savedLinkIsCurrent(h);
+    showToast('Checking ' + machineName(h) + '…');
+    // An enrollment can briefly disconnect a host as it registers its membership.
+    for (let i = 0; i < 3 && stillOpen(); i++) {
+      try {
+        await withHostState(h, null, msg => cacheHostState(h, msg));
+        if (stillOpen()) visitMachine(h.tunnelId, {session});
+        return;
+      } catch (error) {
+        if (error.message !== 'Host offline') break;
+        if (i < 2) await new Promise(resolve => setTimeout(resolve, 300));
+      }
+    }
+    if (stillOpen()) showToast(machineName(h) + ' is unavailable');
   }
 
   function renderHeader() {
@@ -6497,7 +6513,7 @@ const mobileTheme = (() => {
   // A session is working while its turn runs or its background agents/shells do (the host
   // sends working:true; state alone reads "idle" once the turn ends).
   function isWorkingSession(s) {
-    return s.state === 'running' || !!s.working;
+    return !s.hostOffline && (s.state === 'running' || !!s.working);
   }
 
   function normFolderCwd(cwd) {
@@ -6700,7 +6716,7 @@ const mobileTheme = (() => {
 
     const onCurrentHost = !s.machine || s.machine === tunnelId;
     const needsTurn = isYourTurnSession(s);
-    const isUnread = !needsTurn && !isWorkingSession(s) && !!s.unread;
+    const isUnread = !s.hostOffline && !needsTurn && !isWorkingSession(s) && !!s.unread;
     const canDismissIdleQuestion = needsTurn && s.state !== 'needs_input';
     const statusLabel = needsTurn ? 'Needs you' : isUnread ? 'Unread' : isWorkingSession(s) ? 'Running' : '';
     $('sessMenuTitle').textContent = s.name || 'Untitled session';
@@ -6818,7 +6834,7 @@ const mobileTheme = (() => {
     el._sess = s;
     el.dataset.skey = sessionItemKey(s);
     const needsTurn = isYourTurnSession(s);
-    const isUnread = !needsTurn && !isWorkingSession(s) && !!s.unread;
+    const isUnread = !s.hostOffline && !needsTurn && !isWorkingSession(s) && !!s.unread;
     el.classList.toggle('active', !!((!s.machine || s.machine === tunnelId) && s.task_id && s.task_id === state.selectedTaskId));
 
     const stEl = el.querySelector('.sess-status');
@@ -6835,7 +6851,7 @@ const mobileTheme = (() => {
     }
     const selected = el.classList.contains('active');
     el.setAttribute('aria-current', selected ? 'true' : 'false');
-    const status = needsTurn ? 'Needs you' : isUnread ? 'Unread' : stKey === 'running' ? 'Running' : '';
+    const status = s.hostOffline ? 'Offline' : needsTurn ? 'Needs you' : isUnread ? 'Unread' : stKey === 'running' ? 'Running' : '';
     const clock = el.querySelector('.sess-time');
     clock.textContent = relTime(s.updated_at);
     if (s.updated_at) clock.dataset.relTs = s.updated_at;
@@ -6852,7 +6868,7 @@ const mobileTheme = (() => {
     const source = el.querySelector('.source');
     const project = el.querySelector('.project');
     const folder = hideFolder ? '' : (s.folder || s.cwd || '');
-    source.textContent = s.machineName || '';
+    source.textContent = [s.machineName, s.hostOffline ? 'Offline' : ''].filter(Boolean).join(' · ');
     source.hidden = !s.machineName;
     project.textContent = folder;
     project.hidden = !folder;
@@ -7126,7 +7142,7 @@ const mobileTheme = (() => {
       state.pinnedFolders,
       rawQ,
       state.selectedTaskId,
-      machineFilter, directoryError, state.netOffline, machines.has(machineFilter) && workspaceStatus(machines.get(machineFilter)), tunnelId, ordered.map(s => [s.machine, s.machineName, s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
+      machineFilter, directoryError, state.netOffline, getHostEffectiveStatus(availableHosts().find(h => h.tunnelId === machineFilter)).status, tunnelId, ordered.map(s => [s.machine, s.machineName, s.hostOffline, s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
     ]);
     if (sessSig === state.renderedSessionsSig) {
       return;
@@ -7136,12 +7152,13 @@ const mobileTheme = (() => {
     const listEl = $('sessList');
     if (list.length === 0) {
       state.renderedDrawerMode = 'empty';
-      const filtered = machines.get(machineFilter);
+      const filtered = availableHosts().find(host => host.tunnelId === machineFilter);
+      const filteredStatus = filtered && getHostEffectiveStatus(filtered).status;
       let label = 'No sessions yet';
       let action = 'New session';
       let run = () => openNewSheet(selFolder);
-      if (filtered && workspaceStatus(filtered) !== 'online') {
-        label = machineName(filtered) + (workspaceStatus(filtered) === 'offline' ? ' is offline.' : ' status unavailable.');
+      if (filtered && filteredStatus !== 'online') {
+        label = machineName(filtered) + (filteredStatus === 'offline' ? ' is offline.' : ' status unavailable.');
         action = 'Show all hosts';
         run = () => { machineFilter = ''; state.selectedFolder = ''; state.keepEmptyFolder = ''; state.drawerFolderOrder = null; saveCurrentViewState(); renderSessions(); };
       } else if (q) {
@@ -7890,7 +7907,16 @@ const mobileTheme = (() => {
     scheduleMarkSeen();
   }
 
+  let catalogScroll = 0;
+  function listScrollRestore(action) {
+    const list = $('sessList');
+    if (action === 'restore') list.scrollTop = catalogScroll;
+    else if (elDrawer.classList.contains('open')) catalogScroll = list.scrollTop;
+  }
+
   function closeOverlays() {
+    catalogOpenAttempt++;
+    listScrollRestore('save');
     stopQRScanner();
     if (elHeaderActions.open) elHeaderActions.close();
     if (elSessionItemActions && elSessionItemActions.open) elSessionItemActions.close();
@@ -8473,7 +8499,7 @@ const mobileTheme = (() => {
     }
   }
 
-  function pairLink(parsed) {
+  function pairLink(parsed, phoneOnly = false) {
     if (!hosted && parsed.origin !== location.origin) {
       closeOverlays();
       location.href = parsed.href;
@@ -8492,8 +8518,28 @@ const mobileTheme = (() => {
       if (machineFilter === parsed.tunnelId) machineFilter = '';
       saveWorkspace();
     }
-    switchConnection(parsed.tunnelId, parsed.secret, parsed.origin, {fromScan:true});
-    showToast('Connecting…');
+    if (!tunnelId || !secret || !deviceOriginOK(parsed.origin) ||
+        (parsed.tunnelId === tunnelId && (parsed.secret !== secret || parsed.origin !== relayOrigin))) {
+      switchConnection(parsed.tunnelId, parsed.secret, parsed.origin, {fromScan:!phoneOnly});
+      showToast('Connecting…');
+      return;
+    }
+    // Saving a QR is independent of which session the phone is viewing.
+    const h = {
+      tunnelId: parsed.tunnelId, secret: parsed.secret,
+      relay: hosted ? parsed.origin : undefined, updatedAt:Date.now(),
+    };
+    const saved = loadSavedHosts();
+    const previous = saved.find(host => hostCatalogKey(host) === hostCatalogKey(h));
+    if (previous?.secret === h.secret) Object.assign(h, previous);
+    else {
+      if (previous) cancelHostEnrollment(previous);
+      savedCatalog.delete(hostCatalogKey(h));
+    }
+    writeSavedHosts([h, ...saved.filter(host => host.tunnelId !== h.tunnelId)]);
+    openConnectSheet();
+    if (!phoneOnly && wantsAutomaticEnrollment(parsed.origin)) requestHostEnrollment(h);
+    else showToast('Host saved');
   }
 
   function handleScannedQR(raw) {
@@ -8505,7 +8551,7 @@ const mobileTheme = (() => {
       if (elQRStatus) elQRStatus.textContent = 'QR decoded — connecting…';
       // Frame decoding retries silently. Surface pairing failures separately.
       try {
-        pairLink(parsed);
+        pairLink(parsed, scanPhoneOnly);
       } catch (_) {
         openConnectSheet();
         showToast('QR decoded but pairing failed. Try scanning again.');
@@ -8573,7 +8619,8 @@ const mobileTheme = (() => {
     }
   }
 
-  async function openQRScanner() {
+  async function openQRScanner(phoneOnly = false) {
+    scanPhoneOnly = phoneOnly === true;
     closeOverlays();
     elQR.classList.add('open');
     elBackdrop.classList.add('open');
@@ -8829,6 +8876,7 @@ const mobileTheme = (() => {
       if (checkedAt) status += ' · Checked ' + relTime(checkedAt);
     }
     if (summary.textContent !== status) summary.textContent = status;
+    renderWorkspaceControls();
 
     const markup = hosts.map(h => {
       const current = h.tunnelId === tunnelId;
@@ -8869,7 +8917,8 @@ const mobileTheme = (() => {
         }
         if (health.dxhVersion) meta.push('v' + health.dxhVersion);
         if (health.harnesses?.length) meta.push(health.harnesses.join(', '));
-        if (!meta.length) meta.push('Paired individually');
+        if (workspaceMembers.get(hostOrigin(h))?.has(h.tunnelId)) meta.push('Workspace');
+        else meta.push('Phone only');
       }
       if (eff.route) meta.push(eff.route === 'direct' ? 'Direct' : 'Relay');
       if (eff.status === 'offline') {
@@ -8877,13 +8926,26 @@ const mobileTheme = (() => {
         if (since && relTime(since)) meta.push('Disconnected ' + relTime(since));
       }
       const id = esc(h.tunnelId);
+      const key = hostCatalogKey(h);
+      const pending = queuedEnrollments.get(key);
+      const catalog = savedCatalog.get(key);
+      const joined = workspaceMembers.get(hostOrigin(h))?.has(h.tunnelId) || catalog?.joined;
+      let action = '';
+      if (!workspace && deviceOriginOK(hostOrigin(h)) && !joined && eff.status !== 'revoked') {
+        if (pending) {
+          action = '<button class="opt-btn host-workspace-action" type="button" data-cancel-enroll="' + id + '">' +
+            (pending.running ? 'Adding… · Cancel' : 'Waiting for host · Cancel') + '</button>';
+        } else if (catalog?.eligible !== false) {
+          action = '<button class="opt-btn host-workspace-action" type="button" data-enroll-host="' + id + '">Add to workspace</button>';
+        }
+      }
       return '<div class="host-row' + (current ? ' active' : '') + '">' +
         '<button class="host-pick" type="button" data-pick-host="' + id + '" aria-current="' + current + '">' +
           '<span class="host-pick-name">' + esc(title) + (current ?
             '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 8 4 4 8-8"/></svg>' : '') + '</span>' +
           '<span class="host-status-pill ' + color + '"><span class="host-dot ' + color + '" aria-hidden="true"></span>' + label + '</span>' +
           '<span class="host-pick-meta">' + esc(meta.join(' · ')) + '</span></button>' +
-        (workspace ? '' : '<button class="host-del" type="button" aria-label="Forget ' + esc(title) + '" data-del-host="' + id + '">✕</button>') +
+        (workspace ? '' : '<button class="host-del" type="button" aria-label="Forget ' + esc(title) + '" data-del-host="' + id + '">✕</button>') + action +
         '</div>';
     }).join('');
     if (list.renderedMarkup !== markup) {
@@ -8893,16 +8955,20 @@ const mobileTheme = (() => {
   }
 
   $('savedHostsList').onclick = ev => {
-    const btn = ev.target.closest('[data-pick-host],[data-del-host]');
+    const btn = ev.target.closest('[data-pick-host],[data-del-host],[data-enroll-host],[data-cancel-enroll]');
     if (!btn) return;
-    const id = btn.dataset.pickHost || btn.dataset.delHost;
+    const id = btn.dataset.pickHost || btn.dataset.delHost || btn.dataset.enrollHost || btn.dataset.cancelEnroll;
     const h = availableHosts().find(x => x.tunnelId === id);
     if (!h) return;
     const name = machineName(h);
+    if (btn.dataset.enrollHost) { requestHostEnrollment(h); return; }
+    if (btn.dataset.cancelEnroll) { cancelHostEnrollment(h); return; }
     if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
     if (btn.dataset.delHost) {
       if (!confirm('Forget ' + name + ' on this phone?')) return;
       if (id === tunnelId) switchConnection('', '');
+      cancelHostEnrollment(h);
+      savedCatalog.delete(hostCatalogKey(h));
       removeSavedHost(id);
       forgetDrafts(id);
       delete state.hostHealth[id];
@@ -8927,81 +8993,262 @@ const mobileTheme = (() => {
   // Management credentials belong to this browser installation and relay.
   // Computers see only a digest. Never send the credential through a host.
   const ownerPrefix = storagePrefix + 'dxh_device_owner_v1:';
-  let deviceApproval = null;
-  let addingComputer = false;
+  const autoEnrollKey = storagePrefix + 'dxh_auto_enroll_hosts_v1';
+  const workspaceMembers = new Map();
+  const queuedEnrollments = new Map();
+  let refreshingSavedCatalog = false;
+  let scanPhoneOnly = false;
+
   function deviceOriginOK(origin) {
     return hosted ? validRelay(origin) : origin === location.origin && isSecureContext;
   }
-  function canAddComputer() {
-    return deviceApproval && !addingComputer && deviceApproval.ws === state.ws &&
-      deviceApproval.id === tunnelId && deviceApproval.origin === relayOrigin &&
-      deviceOriginOK(relayOrigin) && hasWebCrypto() && canSendSecureAction();
+
+  function hostOrigin(h) { return hosted ? h.relay : defaultRelay; }
+  function hostCatalogKey(h) { return hostOrigin(h) + '/r/' + h.tunnelId; }
+  function savedLinkIsCurrent(h) {
+    return loadSavedHosts().some(saved => hostCatalogKey(saved) === hostCatalogKey(h) && saved.secret === h.secret);
   }
+
+  function wantsAutomaticEnrollment(origin = relayOrigin) {
+    try { return deviceOriginOK(origin) && localStorage.getItem(autoEnrollKey + ':' + origin) === 'on'; }
+    catch (_) { return false; }
+  }
+
+  function renderWorkspaceControls() {
+    const auto = wantsAutomaticEnrollment();
+    $('autoEnrollHosts').disabled = !deviceOriginOK(relayOrigin);
+    $('autoEnrollHosts').checked = auto;
+    $('btnConnectScan').textContent = auto ? 'Scan into workspace' : 'Scan QR code';
+    $('btnPhoneOnlyScan').hidden = !auto;
+    $('phoneDevices').hidden = !loadSavedHosts().some(h => deviceOriginOK(hostOrigin(h))) &&
+      !$('deviceList').childElementCount;
+  }
+
+  $('autoEnrollHosts').onchange = ev => {
+    if (!deviceOriginOK(relayOrigin)) return;
+    try { localStorage.setItem(autoEnrollKey + ':' + relayOrigin, ev.target.checked ? 'on' : 'off'); }
+    catch (_) { showToast('Could not save your scan preference'); }
+    renderWorkspaceControls();
+  };
+
+  function withHostState(h, signal, handle) {
+    const origin = hostOrigin(h);
+    if (!deviceOriginOK(origin) || !hasWebCrypto()) return Promise.reject(Error('Secure connection required'));
+    return new Promise((resolve, reject) => {
+      const url = new URL('/ws/client', origin);
+      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+      url.searchParams.set('tunnel', h.tunnelId);
+      const ws = new WebSocket(url);
+      let done = false;
+      let secure = false;
+      let received = false;
+      function finish(error, result) {
+        if (done) return;
+        done = true;
+        clearTimeout(timeout);
+        signal?.removeEventListener('abort', abort);
+        detachAndCloseWS(ws);
+        if (error) reject(error); else resolve(result);
+      }
+      const abort = () => finish(Error('Cancelled'));
+      const timeout = setTimeout(() => finish(Error('Host did not respond')), 7000);
+      if (signal?.aborted) { abort(); return; }
+      signal?.addEventListener('abort', abort, {once:true});
+      ws.onopen = () => ws.send(JSON.stringify({type:'auth', token:deriveRelayAuthToken(h.secret), e2e:true}));
+      ws.onerror = () => finish(Error('Host unavailable'));
+      ws.onclose = () => { if (!received) finish(Error('Host disconnected')); };
+      ws.onmessage = async ev => {
+        if (done || received) return;
+        try {
+          const wire = JSON.parse(ev.data);
+          if (wire.type === 'auth_err' || wire.type === 'revoked') {
+            if (isLinkGone(wire.error || wire.reason)) {
+              if (savedLinkIsCurrent(h)) {
+                savedCatalog.delete(hostCatalogKey(h));
+                state.hostHealth[h.tunnelId] = {status:'revoked', checkedAt:Date.now()};
+              }
+              finish(Error('Pairing revoked'));
+            } else finish(Error('Host offline'));
+            return;
+          }
+          if (wire.type === 'auth_ok') {
+            if (!wire.online) { finish(Error('Host offline')); return; }
+            if (!wire.e2e) { finish(Error('Host does not support secure discovery')); return; }
+            secure = true;
+            return;
+          }
+          if (wire.type !== 'e2e' || !secure) return;
+          const state = await decryptE2EEnvelope(h.secret, wire);
+          if (done || received || state.type !== 'state_sync') return;
+          received = true;
+          clearTimeout(timeout);
+          finish(null, await handle(state, ws));
+        } catch (error) { finish(error); }
+      };
+    });
+  }
+
+  function cacheHostState(h, msg) {
+    if (!savedLinkIsCurrent(h)) return;
+    const key = hostCatalogKey(h);
+    const previous = savedCatalog.get(key);
+    savedCatalog.set(key, {
+      sessions: Array.isArray(msg.sessions) ? msg.sessions : previous?.sessions || [],
+      eligible: 'device_challenge' in msg || msg.type === 'state_sync' ? !!msg.device_challenge : previous?.eligible,
+      joined: 'device_joined' in msg || msg.type === 'state_sync' ? !!msg.device_joined : previous?.joined,
+      checkedAt: Date.now(),
+    });
+    const hostName = msg.host_name || h.hostName;
+    if (hostName && h.hostName !== hostName) {
+      writeSavedHosts(loadSavedHosts().map(saved => hostCatalogKey(saved) === key ? {...saved, hostName} : saved));
+    }
+    state.hostHealth[h.tunnelId] = {...state.hostHealth[h.tunnelId], status:'online', hostName, checkedAt:Date.now()};
+  }
+
   function receiveDeviceState(msg) {
-    const prompt = offerAfterScan;
+    const intent = offerAfterScan;
     offerAfterScan = false;
-    deviceApproval = !msg.device_joined && /^[\w-]{43}$/.test(msg.device_challenge || '') ?
-      {id:tunnelId, origin:relayOrigin, ws:state.ws, challenge:msg.device_challenge} : null;
-    if (prompt && canAddComputer()) addComputer();
-    if (elConnect.classList.contains('open')) updateAddButton();
+    const h = loadSavedHosts().find(saved => saved.tunnelId === tunnelId && saved.secret === secret && hostOrigin(saved) === relayOrigin);
+    if (!h) return;
+    cacheHostState(h, msg);
+    if (intent && msg.device_challenge && (wantsAutomaticEnrollment() ||
+        confirm('Add ' + machineName(h) + ' to your workspace? Workspace hosts can open each other’s sessions.'))) {
+      requestHostEnrollment(h);
+    }
   }
-  function updateAddButton() {
-    $('addComputer').hidden = !canAddComputer();
-    $('phoneDevices').hidden = $('addComputer').hidden && !$('deviceList').childElementCount;
+
+  async function refreshSavedCatalog() {
+    if (refreshingSavedCatalog || document.hidden || state.netOffline) return;
+    refreshingSavedCatalog = true;
+    try {
+      const hosts = loadSavedHosts().filter(h => deviceOriginOK(hostOrigin(h)) && !machines.has(h.tunnelId));
+      const keys = new Set(hosts.map(hostCatalogKey));
+      for (const key of savedCatalog.keys()) if (!keys.has(key)) savedCatalog.delete(key);
+      const read = hosts.filter(h => {
+        const key = hostCatalogKey(h);
+        return (h.tunnelId !== tunnelId || !state.connected || !state.hostOnline) &&
+          getHostEffectiveStatus(h).status !== 'revoked' && !queuedEnrollments.has(key) &&
+          Date.now() - (savedCatalog.get(key)?.checkedAt || 0) > 12000;
+      });
+      // Keep at most three brief catalog sockets open at once.
+      for (let i = 0; i < read.length; i += 3) {
+        await Promise.all(read.slice(i, i + 3).map(async h => {
+          try { await withHostState(h, null, msg => cacheHostState(h, msg)); }
+          catch (error) {
+            const key = hostCatalogKey(h);
+            if (savedLinkIsCurrent(h) && getHostEffectiveStatus(h).status !== 'revoked') {
+              savedCatalog.set(key, {...savedCatalog.get(key), checkedAt:Date.now()});
+              if (error.message === 'Host offline') {
+                state.hostHealth[h.tunnelId] = {...state.hostHealth[h.tunnelId], status:'offline', checkedAt:Date.now()};
+              }
+            }
+          }
+        }));
+        if (elDrawer.classList.contains('open')) renderSessions();
+        if (elConnect.classList.contains('open')) renderSavedHosts();
+      }
+      for (const entry of queuedEnrollments.values()) {
+        if (!savedLinkIsCurrent(entry.host)) cancelHostEnrollment(entry.host);
+        else if (!entry.running && getHostEffectiveStatus(entry.host).status === 'online') runEnrollment(entry);
+      }
+    } finally { refreshingSavedCatalog = false; }
   }
-  async function deviceRequest(origin, action, id) {
+
+  async function deviceRequest(origin, action, id, signal) {
     if (!deviceOriginOK(origin)) throw Error('Invalid relay');
     const owner = localStorage.getItem(ownerPrefix + origin);
     if (!owner) throw Error('No workspace on this phone');
-    const res = await fetch(origin + '/api/devices', {
-      method:'POST', redirect:'error', credentials:'omit', cache:'no-store',
-      headers:{Authorization:'Bearer ' + owner, 'Content-Type':'application/json'},
-      body:JSON.stringify({action, id}), signal:AbortSignal.timeout(8000)
-    });
-    if (res.status === 409 && action === 'add') return null;
-    if (!res.ok) throw Error('Workspace unavailable');
-    return await res.json();
-  }
-  async function addComputer() {
-    if (!canAddComputer()) return;
-    const {id, origin, ws, challenge} = deviceApproval;
-    const name = state.hostName || id;
-    if (!confirm('Add ' + name + ' to your workspace on ' + new URL(origin).host +
-      '?\n\nTrusted computers can discover each other and access each other’s sessions, even when your phone is offline. Cancel keeps this pairing phone only.')) return;
-    addingComputer = true;
-    updateAddButton();
+    const request = new AbortController();
+    const abort = () => request.abort();
+    if (signal?.aborted) abort();
+    signal?.addEventListener('abort', abort, {once:true});
+    const timeout = setTimeout(abort, 8000);
     try {
-      const storageKey = ownerPrefix + origin;
-      if (!localStorage.getItem(storageKey)) {
-        localStorage.setItem(storageKey, bytesToB64URL(crypto.getRandomValues(new Uint8Array(32))));
-      }
-      const owner = localStorage.getItem(storageKey);
-      if (!owner) throw Error('Storage unavailable');
-      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner));
-      if (state.ws !== ws || tunnelId !== id || relayOrigin !== origin || !canSendSecureAction() ||
-          !sendWS({type:'device_offer', device_owner:bytesToB64URL(new Uint8Array(hash)), device_challenge:challenge})) {
-        throw Error('Disconnected');
-      }
-      for (let i = 0; i < 12; i++) {
-        if (await deviceRequest(origin, 'add', id)) {
-          if (deviceApproval?.challenge === challenge) deviceApproval = null;
-          showToast(name + ' added to workspace');
-          return;
-        }
-        await new Promise(resolve => setTimeout(resolve, 350));
-      }
-      throw Error('Approval expired');
-    } catch (_) {
-      showToast('Could not confirm membership. Reconnect and check Hosts.');
+      const res = await fetch(origin + '/api/devices', {
+        method:'POST', redirect:'error', credentials:'omit', cache:'no-store',
+        headers:{Authorization:'Bearer ' + owner, 'Content-Type':'application/json'},
+        body:JSON.stringify({action, id}), signal:request.signal,
+      });
+      if (res.status === 409 && action === 'add') return null;
+      if (!res.ok) throw Error('Workspace unavailable');
+      return await res.json();
     } finally {
-      addingComputer = false;
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', abort);
+    }
+  }
+  function cancelHostEnrollment(h) {
+    const key = hostCatalogKey(h);
+    const entry = queuedEnrollments.get(key);
+    if (!entry) return;
+    queuedEnrollments.delete(key);
+    entry.controller.abort();
+    renderSavedHosts();
+  }
+
+  function requestHostEnrollment(h) {
+    const key = hostCatalogKey(h);
+    if (queuedEnrollments.has(key) || !savedLinkIsCurrent(h)) return;
+    const entry = {host:h, controller:new AbortController(), running:false};
+    queuedEnrollments.set(key, entry);
+    renderSavedHosts();
+    if (getHostEffectiveStatus(h).status !== 'offline') runEnrollment(entry);
+    else showToast('Waiting for ' + machineName(h));
+  }
+
+  async function runEnrollment(entry) {
+    const {host:h, controller} = entry;
+    const key = hostCatalogKey(h);
+    const origin = hostOrigin(h);
+    entry.running = true;
+    renderSavedHosts();
+    let waiting = false;
+    try {
+      await withHostState(h, controller.signal, async (msg, ws) => {
+        cacheHostState(h, msg);
+        if (msg.device_joined) {
+          if (localStorage.getItem(ownerPrefix + origin)) {
+            const data = await deviceRequest(origin, 'list', undefined, controller.signal);
+            if (data.members?.some(member => member.id === h.tunnelId)) return;
+          }
+          throw Error('This host already belongs to another workspace');
+        }
+        if (!msg.device_challenge) throw Error('The host or relay needs a workspace update');
+        const storageKey = ownerPrefix + origin;
+        if (!localStorage.getItem(storageKey)) {
+          localStorage.setItem(storageKey, bytesToB64URL(crypto.getRandomValues(new Uint8Array(32))));
+        }
+        const owner = localStorage.getItem(storageKey);
+        const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner));
+        const frame = await encryptE2EEnvelope(h.secret, {
+          type:'device_offer', device_owner:bytesToB64URL(new Uint8Array(hash)), device_challenge:msg.device_challenge
+        });
+        if (controller.signal.aborted || !savedLinkIsCurrent(h)) throw Error('Pairing changed');
+        ws.send(JSON.stringify(frame));
+        for (let i = 0; i < 12 && !controller.signal.aborted; i++) {
+          if (await deviceRequest(origin, 'add', h.tunnelId, controller.signal)) return;
+          await new Promise(resolve => setTimeout(resolve, 350));
+        }
+        throw Error('Could not confirm enrollment');
+      });
+      showToast(machineName(h) + ' added to workspace');
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        waiting = error.message === 'Host offline';
+        showToast(waiting ? 'Waiting for ' + machineName(h) : error.message);
+      }
+    } finally {
+      if (!waiting && queuedEnrollments.get(key) === entry) queuedEnrollments.delete(key);
+      entry.running = false;
+      renderSavedHosts();
       refreshDevices();
     }
   }
+
   async function refreshDevices() {
     const list = $('deviceList');
     list.replaceChildren();
-    updateAddButton();
+    renderWorkspaceControls();
     let origins;
     try {
       origins = Object.keys(localStorage).filter(k => k.startsWith(ownerPrefix))
@@ -9011,10 +9258,11 @@ const mobileTheme = (() => {
       const group = document.createElement('section');
       group.textContent = new URL(origin).host;
       list.append(group);
-      updateAddButton();
+      renderWorkspaceControls();
       try {
         const data = await deviceRequest(origin, 'list');
-        if (!data.members?.length) group.append(' · No computers');
+        workspaceMembers.set(origin, new Set((data.members || []).map(member => member.id)));
+        if (!data.members?.length) group.append(' · No hosts');
         for (const member of data.members || []) {
           const row = document.createElement('div');
           row.textContent = member.name + (member.online ? ' · online' : ' · offline');
@@ -9026,6 +9274,10 @@ const mobileTheme = (() => {
             remove.disabled = true;
             try {
               await deviceRequest(origin, 'remove', member.id);
+              const key = origin + '/r/' + member.id;
+              if (savedCatalog.has(key)) {
+                savedCatalog.set(key, {...savedCatalog.get(key), joined:false, eligible:undefined, checkedAt:0});
+              }
               showToast('Removed ' + member.name);
             } catch (_) { showToast('Could not confirm removal. Check Hosts.'); }
             refreshDevices();
@@ -9035,14 +9287,15 @@ const mobileTheme = (() => {
         }
       } catch (_) { group.append(' · Unavailable'); }
     }));
+    renderSavedHosts();
   }
-  $('addComputer').onclick = addComputer;
 
   let checkingHosts = false;
   async function checkHosts() {
     if (checkingHosts) return;
     checkingHosts = true;
     refreshDevices();
+    refreshSavedCatalog();
     $('btnCheckHosts').disabled = true;
     renderSavedHosts();
     try {
@@ -9088,6 +9341,8 @@ const mobileTheme = (() => {
     renderSessions();
     updateHostUI();
     refreshDirectory();
+    refreshSavedCatalog();
+    listScrollRestore('restore');
     if (hasOtherSavedHosts() && (Date.now() - state.hostProbeAt) > 15000) {
       probeSavedHosts();
     }
@@ -10072,6 +10327,7 @@ const mobileTheme = (() => {
   };
   $('btnDrawerScan').onclick = openQRScanner;
   $('btnConnectScan').onclick = openQRScanner;
+  $('btnPhoneOnlyScan').onclick = () => openQRScanner(true);
   $('btnCloseQR').onclick = closeOverlays;
   $('btnQRCancel').onclick = closeOverlays;
   $('btnQRManual').onclick = () => { openConnectSheet(); revealLinkInput(); };

@@ -68,6 +68,9 @@ func expiredCatalogScratch(cwd string) bool {
 // catalogTabDir is the folder tab a session belongs to: its own project folder, or for a
 // sub-agent its top-level parent's, so a sub-agent's worktree doesn't get a tab of its own.
 func catalogTabDir(e catalogEntry) string {
+	if e.RemoteTaskID != "" {
+		return peerCatalogFolder(e)
+	}
 	if e.ParentRootCwd != "" {
 		return projectRootForTab(e.ParentRootCwd)
 	}
@@ -241,6 +244,9 @@ func (m *Model) catalogListWidth() int {
 // .dxh/worktrees/...) and Codex scratch date folders (~/Documents/Codex/2026-...) into their
 // logical project root so the top-level Project Tab Bar stays clean and focused on real projects.
 func projectRootForTab(cwd string) string {
+	if isPeerCatalogFolder(cwd) {
+		return cwd
+	}
 	return manager.ResolveProjectRootForCwd(cwd)
 }
 
@@ -253,6 +259,7 @@ func projectRootForTab(cwd string) string {
 func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Time) []folderTab {
 	type agg struct {
 		cwd      string
+		host     string
 		count    int
 		yourTurn int
 		unread   int
@@ -280,7 +287,7 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 			}
 			continue
 		}
-		if inArchivedFolder(e.Cwd, archived) {
+		if e.RemoteTaskID == "" && inArchivedFolder(e.Cwd, archived) {
 			// The Archived tab stays quiet (no ▲/working badges); what truly needs you
 			// still surfaces in All below.
 			archTab.Count++
@@ -328,7 +335,7 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 		a, ok := byCwd[dir]
 		if !ok {
 			pinAt, isPin := pinned[dir]
-			a = &agg{cwd: dir, pinned: isPin, pinnedAt: pinAt}
+			a = &agg{cwd: dir, host: e.Host.Name, pinned: isPin, pinnedAt: pinAt}
 			byCwd[dir] = a
 		}
 		a.count++
@@ -381,8 +388,15 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 		}
 		return filepath.Base(short)
 	}
+	labelFor := func(a *agg) string {
+		label := baseFor(a.cwd)
+		if a.host != "" {
+			label += " · " + a.host
+		}
+		return label
+	}
 	for _, a := range list {
-		baseCounts[baseFor(a.cwd)]++
+		baseCounts[labelFor(a)]++
 	}
 
 	tabs := make([]folderTab, 0, len(list)+3)
@@ -394,7 +408,7 @@ func buildFolderTabs(entries []catalogEntry, pinned, archived map[string]time.Ti
 		tabs = append(tabs, allTab)
 	}
 	for _, a := range list {
-		lbl := baseFor(a.cwd)
+		lbl := labelFor(a)
 		if baseCounts[lbl] > 1 && a.cwd != "" {
 			parent := filepath.Base(filepath.Dir(a.cwd))
 			if parent != "" && parent != "." && parent != "/" {
@@ -753,7 +767,7 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 
 // ensurePeekCmd returns an async tea.Cmd to load PeekData for entry if not yet freshly cached.
 func (m *Model) ensurePeekCmd(e catalogEntry) tea.Cmd {
-	if !m.peekActive() || e.SessionKey == "" || e.Parked != nil || e.isToggleRow() {
+	if !m.peekActive() || e.SessionKey == "" || e.Parked != nil || e.isToggleRow() || e.RemoteTaskID != "" {
 		return nil
 	}
 	if cached, ok := m.peekCache[e.SessionKey]; ok {
