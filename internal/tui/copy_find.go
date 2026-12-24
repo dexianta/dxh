@@ -258,7 +258,7 @@ func (m *Model) openFindDrawer(initialQuery string) {
 func (m *Model) findMatchingLineIndices(snap manager.TaskSnapshot, query string) (proseLines []string, matches []int) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	spin := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
-	proseLines = renderTimeline(snap, m.width, m.showThinking, m.expandTools, spin)
+	proseLines = renderTimeline(snap, m.chatPaneWidth(), m.showThinking, m.expandTools, spin)
 	if q == "" {
 		return proseLines, nil
 	}

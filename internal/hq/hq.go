@@ -1,0 +1,102 @@
+// Package hq keeps the terminal and paired clients on the same coordinator,
+// session tree and saved history. View state stays with each client.
+package hq
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/manager"
+)
+
+// Keep the Desk preview keys so existing coordinators survive the rename.
+const RootPrefix = "desk.root."
+
+type Store interface {
+	Setting(string) string
+	SettingKeysWithPrefix(string) []string
+	SaveSetting(string, string) error
+}
+
+type Sessions interface {
+	Store
+	SortedSnapshots() []manager.TaskSnapshot
+	SpawnSession(manager.SpawnRequest) (core.Task, error)
+}
+
+func Roots(keys []string, snaps []manager.TaskSnapshot, parents map[string]manager.SubagentParent) map[string]string {
+	if len(keys) == 0 {
+		return nil
+	}
+	marked := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		marked[strings.TrimPrefix(key, RootPrefix)] = true
+	}
+	roots := make(map[string]string)
+	for _, s := range snaps {
+		if !s.Task.Archived && marked[s.Task.ID] {
+			roots[s.Task.ID] = s.Task.ID
+		}
+	}
+	if parents == nil {
+		parents = manager.SubagentParents(snaps)
+	}
+	for id, p := range parents {
+		if roots[p.RootID] == p.RootID && p.RootID != "" {
+			roots[id] = p.RootID
+		}
+	}
+	return roots
+}
+
+// Serialize concurrent opens from paired devices sharing this host.
+var openMu sync.Mutex
+
+func Open(m Sessions, dir string, installed func() []core.Harness) (string, error) {
+	openMu.Lock()
+	defer openMu.Unlock()
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("HQ folder unavailable: %s", dir)
+	}
+	marked := map[string]bool{}
+	for _, key := range m.SettingKeysWithPrefix(RootPrefix) {
+		marked[strings.TrimPrefix(key, RootPrefix)] = true
+	}
+	for _, s := range m.SortedSnapshots() {
+		if !s.Task.Archived && s.Task.Cwd == dir && marked[s.Task.ID] {
+			return s.Task.ID, nil
+		}
+	}
+	hs := installed()
+	if len(hs) == 0 {
+		return "", fmt.Errorf("install agy, codex or claude to use HQ")
+	}
+	task, err := m.SpawnSession(manager.SpawnRequest{Name: "HQ · " + filepath.Base(dir), Harness: hs[0], Cwd: dir})
+	if err != nil {
+		return "", fmt.Errorf("create HQ: %w", err)
+	}
+	if err = m.SaveSetting(RootPrefix+task.ID, "1"); err != nil {
+		return "", fmt.Errorf("created a session but could not save HQ: %w", err)
+	}
+	return task.ID, nil
+}
+
+// The normal harness metadata envelope keeps these instructions out of the
+// displayed user message. Opening an HQ never starts a paid turn.
+const Instructions = `<ADDITIONAL_METADATA>
+You coordinate this project's DXH HQ. Answer questions directly. For substantial work, split it into named assignments, reuse your workers via dxh send <id> "..." --no-wait or start them via dxh spawn <agy|codex|claude> "..." --name <short-task-name>. Keep the default parent link so they appear in HQ. Use installed harnesses, respect the user's scope and permissions, and avoid overlapping writes. Use dxh sessions and dxh read <id> to check work when needed. Worker replies arrive automatically. Review their work and report decisions, blockers and verified results to the user.
+</ADDITIONAL_METADATA>
+
+`
+
+// Translate only the original generated title, leaving session names on disk intact.
+func DisplayName(name, cwd string) string {
+	if name == "Desk · "+filepath.Base(cwd) {
+		return "HQ · " + filepath.Base(cwd)
+	}
+	return name
+}

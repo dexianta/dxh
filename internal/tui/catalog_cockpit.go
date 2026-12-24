@@ -105,39 +105,6 @@ func catalogWorktreeTag(e catalogEntry) string {
 	return "⑂ " + filepath.Base(e.Cwd)
 }
 
-// subagentParent is who started a sub-agent: its parent's name, and its top-level
-// ancestor's folder.
-type subagentParent struct {
-	name    string
-	rootCwd string
-}
-
-// subagentParents maps each sub-agent (a task whose parent is still a live task) to its
-// parent. A task whose parent is gone is an ordinary session again.
-func subagentParents(snaps []manager.TaskSnapshot) map[string]subagentParent {
-	byID := make(map[string]core.Task, len(snaps))
-	for _, s := range snaps {
-		byID[s.Task.ID] = s.Task
-	}
-	out := make(map[string]subagentParent)
-	for _, s := range snaps {
-		parent, ok := byID[s.Task.ParentTaskID]
-		if s.Task.ParentTaskID == "" || !ok {
-			continue
-		}
-		root := parent
-		for hops := 0; hops < 16 && root.ParentTaskID != ""; hops++ {
-			up, ok := byID[root.ParentTaskID]
-			if !ok || up.ID == s.Task.ID {
-				break
-			}
-			root = up
-		}
-		out[s.Task.ID] = subagentParent{name: parent.Name, rootCwd: root.Cwd}
-	}
-	return out
-}
-
 // inArchivedFolder reports whether a session's project folder is archived.
 func inArchivedFolder(cwd string, archived map[string]time.Time) bool {
 	if len(archived) == 0 {

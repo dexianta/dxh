@@ -6,6 +6,7 @@ import (
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/hq"
 )
 
 const (
@@ -143,6 +144,10 @@ type ClientEnvelope struct {
 	Version    string   `json:"version,omitempty"`
 	Restarting bool     `json:"restarting,omitempty"`
 
+	HQEnabled bool                 `json:"hq_enabled,omitempty"`
+	HQHistory []hq.Record          `json:"hq_history,omitempty"`
+	HQCleared map[string]time.Time `json:"hq_cleared,omitempty"`
+
 	// State sync fields (host -> client).
 	DefaultTaskID string `json:"default_task_id,omitempty"`
 	BootID        string `json:"boot_id,omitempty"` // changes when the host forgets which msg_ids it has seen
@@ -250,6 +255,10 @@ type ParkedItemView struct {
 
 // SessionSummary is a compact entry for the mobile Sessions drawer (covering both live tasks and discovered sessions).
 type SessionSummary struct {
+	HQRoot      string     `json:"hq_root,omitempty"`
+	HQMessageAt *time.Time `json:"hq_message_at,omitempty"`
+	HQClearable bool       `json:"hq_clearable,omitempty"`
+
 	ID            string         `json:"id"`
 	Kind          string         `json:"kind"` // "task" | "discovered"
 	TaskID        string         `json:"task_id,omitempty"`

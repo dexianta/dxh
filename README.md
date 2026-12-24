@@ -55,7 +55,7 @@ If a harness misbehaves (the Catalog never finishes scanning it, or its models w
 
 ```bash
 # Pin a release or choose an install directory
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.6.2 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.6.10 --dir /usr/local/bin
 
 # Or build from source (Go 1.27+)
 git clone https://github.com/dexianta/dxh.git && cd dxh
@@ -110,6 +110,24 @@ Connections are saved in `~/.dxh/connections.json`, which you can also edit dire
 For an endpoint with authentication, paste its API key in the form. dxh saves it in its database (`~/.dxh/dxh.db`), not in `connections.json`, so it works however dxh is started. To read the key from an environment variable instead, enter `$NAME` in the form or set `"api_key_env"` in `connections.json`; a set variable wins over a saved key. `reasoning_effort` is optional and is sent as is. For a thinking model, `none` or `low` answers Catalog requests several times faster.
 
 </details>
+
+### HQ
+
+Select a local session in Catalog and press `Q` to open HQ for that folder. In chat, type `/hq`. The first visit creates a coordinator using the first installed harness in DXH’s usual order (`agy`, `codex`, `claude`). Opening HQ sends no prompt. Later visits reopen the same conversation, even if you rename it.
+
+Give the coordinator a goal, for example “Review the backend and frontend changes in parallel, then summarize the release risks.” Its first prompt includes instructions to delegate substantial work through `dxh spawn` and review the replies. Each HQ agent is a regular session with its own harness and permissions. Delegation depends on the coordinator following those instructions.
+
+With an empty composer, press `→` to focus the agent list. On a narrow terminal this opens a drawer. Use `↑` and `↓` to inspect work, `Enter` to open an agent, and `Esc` to go back one level. The coordinator stays at the top and agents appear newest message first. Catalog lists HQ agents alongside other **Sub-Agents**. Blocked sessions appear once in **Needs You**.
+
+Use `/hq` in an HQ agent to return to its coordinator. Press `Ctrl+P` to go back to Catalog. Switching views affects only this window. Agents keep running, and another window can stay in Catalog.
+
+In the coordinator, `/clear` or `/hq clear` hides the completed conversation and idle agents in this window. The coordinator keeps its context. Running work and pending decisions stay visible. A new message brings a hidden agent back. Use `/hq restore` to show everything again.
+
+Each clear saves short request and reply excerpts in the local DXH database. Use `/hq history [text]` to search them, even after an agent has been archived. Press `Enter` to open an available session or `Esc` to return. Use `/find` to search the current conversation, including hidden messages.
+
+**On the web and mobile PWA**, open a session and choose **⋯ → Open HQ** or type `/hq`. You can also choose a local folder in the connected host’s Sessions drawer and tap **HQ**. On a phone, tap the agent count to see the list. On screens at least 980 pixels wide, agents appear beside the chat. Select an agent to open its conversation and handle approvals. Tap **← HQ** on a phone or **Coordinator** in the sidebar to return.
+
+The PWA and terminal share coordinators and saved history on the same host. **Clear view** affects only the current window. **History** searches all saved excerpts and shows the newest 100 matches. Use **Restore** to bring back cleared work. HQ requires the updated host and PWA. The relay can stay on its current version.
 
 ## Chat, Side Sub-Agents & Workflow
 

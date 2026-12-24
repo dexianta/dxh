@@ -204,7 +204,7 @@ func TestSubagentWhoseParentIsGoneIsOrdinary(t *testing.T) {
 	snap := func(id, parent, name, cwd string) manager.TaskSnapshot {
 		return manager.TaskSnapshot{Task: core.Task{ID: id, ParentTaskID: parent, Name: name, Cwd: cwd}}
 	}
-	got := subagentParents([]manager.TaskSnapshot{
+	got := manager.SubagentParents([]manager.TaskSnapshot{
 		snap("root", "", "agentic system", "/work/microset"),
 		snap("child", "root", "review", "/work/wt"),
 		snap("grandchild", "child", "nested", "/work/wt2"),
@@ -213,7 +213,7 @@ func TestSubagentWhoseParentIsGoneIsOrdinary(t *testing.T) {
 	if _, ok := got["orphan"]; ok {
 		t.Fatal("a session whose parent is gone should not be a sub-agent")
 	}
-	if p := got["grandchild"]; p.name != "review" || p.rootCwd != "/work/microset" {
+	if p := got["grandchild"]; p.Name != "review" || p.RootCwd != "/work/microset" {
 		t.Fatalf("a nested sub-agent names its parent and belongs to the top-level folder, got %+v", p)
 	}
 	if _, ok := got["root"]; ok || len(got) != 2 {

@@ -1,0 +1,143 @@
+package hq
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/manager"
+)
+
+type Record struct {
+	ID, Name, Request, Result string
+	At                        time.Time
+}
+
+func recordPrefix(root string) string { return "desk.history." + root + "." }
+func excerpt(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, core.OneLine(s, 320))
+}
+
+func ownTurnComplete(s manager.TaskSnapshot) bool {
+	if s.Task.State != core.StateIdle || s.NeedsReply || s.PendingInput != nil || len(s.BgTasks) > 0 || len(s.QueuedPrompts) > 0 {
+		return false
+	}
+	for _, sub := range s.Subagents {
+		if sub.Status == "running" || sub.Status == "in_progress" {
+			return false
+		}
+	}
+	return true
+}
+
+func CanClear(s manager.TaskSnapshot) bool {
+	return s.RunningSubagents == 0 && ownTurnComplete(s)
+}
+
+// Clear saves completed work before returning view-local cutoffs. The original
+// transcript and pending decisions are never changed.
+func Clear(m Store, snap manager.TaskSnapshot, workers []manager.TaskSnapshot, previous map[string]time.Time) (map[string]time.Time, error) {
+	root := snap.Task.ID
+	now := time.Now().UTC()
+	var records []Record
+	hidden := map[string]time.Time{}
+	// RunningSubagents also counts independent DXH workers. Those remain
+	// visible separately even when the coordinator has finished its turn.
+	if ownTurnComplete(snap) {
+		// Cut at the snapshot boundary. New messages may already have arrived
+		// by the time the client saves these excerpts.
+		cutoff := snap.LastMessageAt
+		var turn *Record
+		for _, item := range snap.Timeline {
+			if !item.Timestamp.After(previous[root]) {
+				continue
+			}
+			if item.Timestamp.After(cutoff) {
+				cutoff = item.Timestamp
+			}
+			switch item.Kind {
+			case "user":
+				request := excerpt(discover.CleanUserPrompt(item.Text))
+				if request == "" {
+					continue
+				}
+				records = append(records, Record{ID: root, Name: "Coordinator", At: item.Timestamp, Request: request})
+				turn = &records[len(records)-1]
+			case "assistant":
+				if turn != nil {
+					turn.Result = excerpt(item.Text)
+				}
+			}
+		}
+		hidden[root] = cutoff
+	}
+	for _, s := range workers {
+		if !CanClear(s) {
+			continue
+		}
+		if at, ok := previous[s.Task.ID]; ok && !s.LastMessageAt.After(at) {
+			continue
+		}
+		result := s.LastAssistant
+		if result == "" {
+			result = s.Summary
+		}
+		records = append(records, Record{ID: s.Task.ID, Name: excerpt(s.Task.Name), At: s.LastMessageAt, Request: excerpt(s.LastUser), Result: excerpt(result)})
+		hidden[s.Task.ID] = s.LastMessageAt
+	}
+	if len(records) == 0 {
+		return nil, nil
+	}
+	raw, err := json.Marshal(records)
+	if err == nil {
+		err = m.SaveSetting(fmt.Sprintf("%s%d", recordPrefix(root), now.UnixNano()), string(raw))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("could not save HQ history: %w", err)
+	}
+	return hidden, nil
+}
+
+func History(m Store, root string) ([]Record, error) {
+	var records []Record
+	seen := make(map[Record]bool)
+	for _, key := range m.SettingKeysWithPrefix(recordPrefix(root)) {
+		var batch []Record
+		if err := json.Unmarshal([]byte(m.Setting(key)), &batch); err != nil {
+			return nil, err
+		}
+		for _, r := range batch {
+			r.At = r.At.UTC()
+			if !seen[r] {
+				records = append(records, r)
+				seen[r] = true
+			}
+		}
+	}
+	sort.SliceStable(records, func(i, j int) bool { return records[i].At.After(records[j].At) })
+	return records, nil
+}
+
+func Search(records []Record, query string) []Record {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return records
+	}
+	var hits []Record
+	for _, r := range records {
+		if strings.Contains(strings.ToLower(r.Name+" "+r.Request+" "+r.Result), q) {
+			hits = append(hits, r)
+		}
+	}
+	return hits
+}

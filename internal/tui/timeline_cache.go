@@ -321,6 +321,9 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 		}
 	}
 
+	if !findActive {
+		snap = m.visibleHQTimeline(snap)
+	}
 	lines, spans, copies, sideOpens, sels := renderTimelineFullWithOlder(snap, paneWidth, m.showThinking, m.expandTools, spin, now, m.tlCache.renderMarkdownCached, &m.tlCache, olderLoading)
 	if findActive {
 		lines = markFindMatches(lines, findQuery, findIdx)

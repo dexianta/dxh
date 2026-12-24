@@ -209,7 +209,7 @@ var slashCommands = []slashCommand{
 		},
 	},
 	{Name: "diff", Desc: "Inspect git working-tree changes & file diffs inline", Details: "Browse modified & untracked files in this repo and view unified diffs inline."},
-	{Name: "clear", Desc: "Start a fresh conversation and keep the previous one in Catalog", Details: "Opens a clean session in the same folder without deleting your previous transcript."},
+	{Name: "clear", Desc: "Start a fresh conversation and keep the previous one in Catalog", Details: "In HQ, hide completed work and save summaries. Elsewhere, start a clean session in the same folder."},
 	{Name: "compact", Args: "[focus]", Desc: "Compact context into a fresh thread on this harness", Details: "Summarizes the conversation into a fresh thread. Optional focus guides what to preserve."},
 	{
 		Name:    "notify",
@@ -231,6 +231,7 @@ var slashCommands = []slashCommand{
 		},
 	},
 	{Name: "find", Args: "[query]", Desc: "Search messages in this chat", Details: "Highlights matches in the timeline; press n / N to jump between matches."},
+	{Name: "hq", Args: "[clear|history [text]|restore]", Desc: "Open HQ or search cleared work", Details: "Clear this view, search saved summaries, or restore hidden work.", Options: []slashArgOption{{Value: "clear", Desc: "Hide finished work in this window"}, {Value: "history", Desc: "Search cleared work"}, {Value: "restore", Desc: "Show hidden work again"}}},
 	{Name: "sessions", Desc: "Back to the Catalog (session list; also ← or Esc on empty input)", Details: "Returns to the multi-project Catalog inbox."},
 	{Name: "rename", Args: "<new-name>", Desc: "Rename the current session", Details: "Updates the display name in Catalog, sidebar, and mobile. Example: /rename auth refactor"},
 	{Name: "auto", Desc: "Enable auto-approve permissions (with side-effect guard)", Details: "Shortcut for /permission auto on the active task.", HiddenWhenEmpty: true},

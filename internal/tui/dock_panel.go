@@ -56,11 +56,15 @@ func (m *Model) childTasksOf(parentID string) []manager.TaskSnapshot {
 }
 
 func (m *Model) chatChildTasks(parentID string) []manager.TaskSnapshot {
+	// HQ already lists these workers in its own pane or drawer.
+	if m.hqRootID(parentID) != "" {
+		return nil
+	}
 	return m.childTasksOf(parentID)
 }
 
 func (m *Model) dockInspectItems(snap manager.TaskSnapshot) []dockItem {
-	return dockInspectItemsWithChildren(snap, m.childTasksOf(snap.Task.ID))
+	return dockInspectItemsWithChildren(snap, m.chatChildTasks(snap.Task.ID))
 }
 
 func dockInspectItems(snap manager.TaskSnapshot) []dockItem {

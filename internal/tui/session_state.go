@@ -62,6 +62,10 @@ func (m *Model) setActiveTask(nextID string) {
 	}
 
 	m.activeTaskID = nextID
+	if m.hqRootID(nextID) == "" {
+		m.hqSideFocused = false
+		m.hqDrawerOpen = false
+	}
 	if buf, ok := m.sessionComposers[nextID]; ok {
 		m.inputRunes = append([]rune(nil), buf.runes...)
 		m.inputPos = min(buf.pos, len(m.inputRunes))

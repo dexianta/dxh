@@ -50,6 +50,7 @@ const (
 	modeRemoteServer
 	modeCatalogAssistant
 	modeConnectionPicker
+	modeHQHistory
 )
 
 var (
@@ -165,6 +166,11 @@ type catalogEntry struct {
 	ParentName    string // the session that started it
 	ParentRootCwd string // its top-level ancestor's folder, which decides its folder tab
 
+	// Set for an HQ-managed session (project coordinator or one of its delegated workers).
+	HQRootID   string
+	IsHQRoot   bool
+	HQRootName string
+
 	// Set when backed by (or linked to) a native harness session
 	NativeID    string
 	NativeTitle string
@@ -271,16 +277,34 @@ type Model struct {
 	sidebarEndY         int                // bottom Y row (inclusive)
 	notesFloatCursor    int                // selected index inside Parked & Notes section of floating window
 	notesFloatRows      []notesFloatHitRow // maps Y screen row -> parkedID for mouse clicks
-	tipIdx              int                // active random tip shown below the top-right floating window
-	tipTicks            int                // tick counter for gentle automatic tip rotation
-	tipX                int                // left X column of floating tip card
-	tipEndX             int                // right X column (inclusive); < tipX when hidden
-	tipTopY             int                // top Y row of floating tip card
-	tipEndY             int                // bottom Y row (inclusive); < tipTopY when hidden
-	chatComposerTopY    int                // Y row of composerTopRule from latest renderChatMainPane
-	chatProseEndY       int                // bottom Y row of visibleProse from latest renderChatMainPane
-	hideStickyPrompt    bool               // user omitted sticky question header via [✕] or /sticky off
-	stickyPromptY       int                // screen Y row of sticky question header (-1 when hidden)
+
+	hqCleared     map[string]time.Time
+	hqSearch      hqSearch
+	hqSelectionID string
+	hqRoots       map[string]string // task ID -> HQ coordinator ID
+	hqSideFocused bool              // true when keyboard focus is on the HQ worker side list
+	hqSideCursor  int               // cursor index inside hqItems(rootID)
+	hqSideScroll  int               // scroll offset for HQ worker side list
+	hqDrawerOpen  bool              // narrow-terminal fallback: toggleable HQ worker drawer
+	hqSideX       int               // left X of HQ side pane (split or narrow drawer)
+	hqSideEndX    int               // right X (inclusive); < hqSideX when hidden
+	hqSideTopY    int               // top Y row of HQ side pane
+	hqSideEndY    int               // bottom Y row (inclusive)
+	hqSideRows    []hqHitRow        // mouse hitboxes for HQ coordinator & worker rows
+	hqBadgeX      int               // narrow-mode top-divider hitbox for opening HQ drawer
+	hqBadgeEndX   int
+	hqBadgeY      int
+
+	tipIdx           int  // active random tip shown below the top-right floating window
+	tipTicks         int  // tick counter for gentle automatic tip rotation
+	tipX             int  // left X column of floating tip card
+	tipEndX          int  // right X column (inclusive); < tipX when hidden
+	tipTopY          int  // top Y row of floating tip card
+	tipEndY          int  // bottom Y row (inclusive); < tipTopY when hidden
+	chatComposerTopY int  // Y row of composerTopRule from latest renderChatMainPane
+	chatProseEndY    int  // bottom Y row of visibleProse from latest renderChatMainPane
+	hideStickyPrompt bool // user omitted sticky question header via [✕] or /sticky off
+	stickyPromptY    int  // screen Y row of sticky question header (-1 when hidden)
 	// Where the visible replies' copy icons are on screen.
 	replyCopyHits        []replyCopyHit
 	sideOpenHits         []sideOpenHit
@@ -767,6 +791,7 @@ func NewModel(mgr backend.Backend) *Model {
 		olderHistoryBannerY: -1,
 	}
 	if snaps := mgr.SortedSnapshots(); len(snaps) > 0 {
+		m.indexHQSessions(snaps)
 		m.activeTaskID = snaps[0].Task.ID
 	}
 	m.tipsOff = mgr.Setting(tipsSettingKey) == "off"
@@ -1751,6 +1776,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.providerUsage = m.local().ProviderUsageSnapshot()
 				m.lastUsageRefresh = time.Now()
 			}
+		case manager.UpdateSettings, "tasks", "subagent_gc":
+			if !m.onRemoteHost() {
+				m.indexHQSessions(m.mgr.SortedSnapshots())
+			}
 		case manager.UpdateRemote:
 			m.refreshRemote()
 			return m, waitForManagerUpdate(m.local().Updates())
@@ -1767,6 +1796,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !m.onRemoteHost() {
 				if _, cut := m.cutOff(); !cut {
 					_ = m.afterReconnect()
+					m.indexHQSessions(m.mgr.SortedSnapshots())
 				}
 			}
 			return m, waitForManagerUpdate(m.local().Updates())
@@ -2119,6 +2149,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.inSessionChat() || m.mode == modeParked || m.mode == modeDockInspect {
+			if handled, cmd := m.handleHQMouse(msg); handled {
+				return m, cmd
+			}
 			// Clicking inside/outside the floating Notes delete confirmation popover beside the Notes box.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.noteDelConfirmID != "" {
 				if m.noteDelYesY >= 0 && msg.Y == m.noteDelYesY && msg.X >= m.noteDelYesXStart && msg.X <= m.noteDelYesXEnd {
@@ -2361,6 +2394,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateConfirmFork(msg)
 		case modeParked:
 			return m.updateParked(msg)
+		case modeHQHistory:
+			return m.updateHQHistory(msg)
 		case modeFind:
 			return m.updateFind(msg)
 		case modeUsage:
@@ -2577,7 +2612,8 @@ func (m *Model) catalogEntries() []catalogEntry {
 		seenNative = make(map[string]bool)
 	}
 	var all []catalogEntry
-	subagentParent := subagentParents(snaps)
+	subagentParent := manager.SubagentParents(snaps)
+	m.indexHQParents(snaps, subagentParent)
 
 	for _, s := range snaps {
 		if checkLocalScratch && expiredCatalogScratch(s.Task.Cwd) {
@@ -2587,7 +2623,7 @@ func (m *Model) catalogEntries() []catalogEntry {
 		if ts.IsZero() {
 			ts = s.Task.UpdatedAt
 		}
-		title := s.Task.Name
+		title := m.coordinatorTitle(s.Task)
 		nativeTitle := ""
 		modelName := s.Task.Model
 		effortName := s.Task.Effort
@@ -2662,7 +2698,12 @@ func (m *Model) catalogEntries() []catalogEntry {
 			e.Project = s.ProjectRoot
 		}
 		if p, ok := subagentParent[s.Task.ID]; ok {
-			e.ParentTaskID, e.ParentName, e.ParentRootCwd = s.Task.ParentTaskID, p.name, p.rootCwd
+			e.ParentTaskID, e.ParentName, e.ParentRootCwd = s.Task.ParentTaskID, p.Name, p.RootCwd
+		}
+		if hqRoot := m.hqRootID(s.Task.ID); hqRoot != "" {
+			e.HQRootID = hqRoot
+			e.IsHQRoot = hqRoot == s.Task.ID
+			e.HQRootName = hqDisplayName(subagentParent[s.Task.ID].RootName, e.ParentRootCwd)
 		}
 		if m.scopeDir != "" {
 			scopeCwd := e.Cwd
@@ -2674,6 +2715,9 @@ func (m *Model) catalogEntries() []catalogEntry {
 			}
 		}
 		classifyInbox(&e)
+		if e.HQRootID != "" && s.IsEmpty() {
+			e.Unread = false
+		}
 		if !e.Working && e.Status != core.StateNeedsInput {
 			var stopped bool
 			if bulk {
@@ -3254,6 +3298,8 @@ func (m *Model) openCatalog() tea.Cmd {
 	m.catalogAsking = false
 	m.sidebarFocused = false
 	m.sidebarSection = sidebarSessions
+	m.hqSideFocused = false
+	m.hqDrawerOpen = false
 	m.catalogSearchMode = false
 	// A search is transient: coming back to the Catalog starts from the full inbox.
 	var clearSearch tea.Cmd
@@ -3629,6 +3675,9 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "M":
 		m.openCatalogHostPickerExplicit()
 		return m, nil
+
+	case "Q", "D":
+		return m, m.openHQFromCatalog(flat)
 
 	case "up", "k":
 		if m.catalogCursor > 0 {
@@ -4178,6 +4227,16 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
+	// If keyboard focus is currently on the HQ side list, handle its navigation.
+	if m.hqSideFocused {
+		if !m.inHQChat() {
+			m.hqSideFocused = false
+			m.hqDrawerOpen = false
+		} else {
+			return m.updateHQSideFocus(msg)
+		}
+	}
+
 	// If keyboard focus is currently in the unified top-right floating window, handle its navigation.
 	if m.sidebarFocused {
 		if !m.sidebarActive() {
@@ -4201,6 +4260,9 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if key == "alt+a" || key == "ctrl+]" || (key == "å" && len(m.inputRunes) == 0) {
+		if id := m.nextHQBlocker(); id != "" {
+			return m, m.jumpToHQTask(id)
+		}
 		if !m.jumpToNeedsInput() {
 			m.setToast("No sessions waiting for input")
 		}
@@ -4219,14 +4281,31 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if key == "alt+up" || key == "alt+k" {
+		if m.inHQChat() {
+			return m, m.cycleHQSession(-1)
+		}
 		m.cycleActiveSession(-1)
 		return m, nil
 	}
 	if key == "alt+down" || key == "alt+j" {
+		if m.inHQChat() {
+			return m, m.cycleHQSession(1)
+		}
 		m.cycleActiveSession(1)
 		return m, nil
 	}
+	if key == "alt+0" && m.inHQChat() {
+		return m, m.returnToHQCoordinator()
+	}
 	if strings.HasPrefix(key, "alt+") && len(key) == 5 && key[4] >= '1' && key[4] <= '9' {
+		if m.inHQChat() {
+			idx := int(key[4] - '0')
+			items := m.hqItems(m.activeHQRootID())
+			if idx < len(items) {
+				return m, m.jumpToHQTask(items[idx].snap.Task.ID)
+			}
+			return m, nil
+		}
 		idx := int(key[4] - '1')
 		ordered := m.orderedSidebarSnapshots()
 		if idx >= 0 && idx < len(ordered) {
@@ -4428,6 +4507,9 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			st.Visible = false
 			return m, nil
 		}
+		if m.inHQWorker() {
+			return m, m.returnToHQCoordinator()
+		}
 		return m, m.returnToCatalog()
 	}
 	if key == "ctrl+up" {
@@ -4569,7 +4651,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.onRemoteHost() && len(atts) > 0 {
 				return m, m.sendRemoteAttachmentsCmd(remoteSendPromptNow, m.activeTaskID, txt, atts, "")
 			}
-			if err := m.mgr.SendPromptNowWithAttachments(m.activeTaskID, txt, atts); err != nil {
+			if err := m.mgr.SendPromptNowWithAttachments(m.activeTaskID, m.hqPrompt(snap, txt), atts); err != nil {
 				m.setErrorToast("Error: " + err.Error())
 				return m, nil
 			}
@@ -4718,9 +4800,9 @@ func (m *Model) sendPromptText(snap manager.TaskSnapshot, txt string, atts []cor
 
 	var sendErr error
 	if force {
-		sendErr = m.mgr.SendPromptForceWithAttachments(m.activeTaskID, txt, atts)
+		sendErr = m.mgr.SendPromptForceWithAttachments(m.activeTaskID, m.hqPrompt(snap, txt), atts)
 	} else {
-		sendErr = m.mgr.SendPromptWithAttachments(m.activeTaskID, txt, atts)
+		sendErr = m.mgr.SendPromptWithAttachments(m.activeTaskID, m.hqPrompt(snap, txt), atts)
 	}
 	if errors.Is(sendErr, manager.ErrExternalSessionActive) {
 		m.inputRunes = []rune(txt)
@@ -4864,7 +4946,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func isBuiltinSlashCommand(name string) bool {
-	if name == "catalog" || name == "parked" || name == "notes" || name == "draft" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" || name == "parallel" || name == "side" || name == "permissions" || name == "perms" || name == "local" || name == "back" || name == "pull" || name == "switch" {
+	if name == "desk" || name == "catalog" || name == "parked" || name == "notes" || name == "draft" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" || name == "parallel" || name == "side" || name == "permissions" || name == "perms" || name == "local" || name == "back" || name == "pull" || name == "switch" {
 		return true
 	}
 	for _, c := range slashCommands {
@@ -4939,6 +5021,8 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		m.setToast(fmt.Sprintf("⑂ Pulling %s from @%s…", m.activeTaskID, m.activeHost.Name))
 		return m, m.remotePullCmd(m.activeHost.Name, m.activeTaskID, localCwd)
+	case "hq", "desk":
+		return m, m.hqCommand(snap, args)
 	case "sessions", "catalog":
 		return m, m.returnToCatalog()
 
@@ -5342,6 +5426,9 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 			m.setToast("Usage: /clear")
 			return m, nil
 		}
+		if m.inHQChat() {
+			return m, m.hqCommand(snap, "clear")
+		}
 		task, err := m.mgr.CreateFreshTask(snap.Task.ID)
 		if err != nil {
 			m.setErrorToast("Clear error: " + err.Error())
@@ -5677,10 +5764,8 @@ func (m *Model) navigatePromptHistory(snap manager.TaskSnapshot, delta int) {
 
 	var prompts []string
 	for _, it := range snap.Timeline {
-		if it.Kind == "user" {
-			if txt := discover.CleanUserPrompt(it.Text); txt != "" {
-				prompts = append(prompts, txt)
-			}
+		if txt := timelineUserPrompt(it); txt != "" {
+			prompts = append(prompts, txt)
 		}
 	}
 	if len(prompts) == 0 {
@@ -6679,6 +6764,8 @@ func (m *Model) View() string {
 	}
 	var out string
 	switch m.mode {
+	case modeHQHistory:
+		out = m.viewHQHistory()
 	case modeCatalog:
 		out = m.viewCatalog()
 	case modeCatalogAssistant:
@@ -7363,8 +7450,8 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		left += sp(2) + hTag
 	}
 	avail := rowWidth - lipgloss.Width(left) - rightW - 3
-	// A sub-agent always gets the detail line: it says whose it is, however narrow the row.
-	showSummary := groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes" || e.ParentTaskID != ""
+	// A sub-agent or HQ session always gets the detail line: it says whose it is / shows blockers, however narrow the row.
+	showSummary := groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes" || e.ParentTaskID != "" || e.HQRootID != ""
 	preview := ""
 	if e.Parked == nil && !showSummary {
 		preview = e.LastUser
@@ -7423,7 +7510,21 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		} else if sub == "" && e.Unread {
 			sub = "Finished while you were away"
 		}
-		if e.ParentTaskID != "" {
+		if e.HQRootID != "" {
+			if e.IsHQRoot {
+				sub = strings.TrimSuffix("HQ coordinator · "+sub, " · ")
+			} else {
+				owner := strings.TrimPrefix(e.HQRootName, "HQ · ")
+				if owner == "" {
+					owner = e.ParentName
+				}
+				if owner != "" {
+					sub = strings.TrimSuffix("HQ agent · "+owner+" · "+sub, " · ")
+				} else {
+					sub = strings.TrimSuffix("HQ agent · "+sub, " · ")
+				}
+			}
+		} else if e.ParentTaskID != "" {
 			sub = strings.TrimSuffix("for "+e.ParentName+" · "+sub, " · ")
 		}
 		if sub != "" {
@@ -7619,6 +7720,10 @@ func (m *Model) viewChat() string {
 }
 
 func (m *Model) renderSessionChat(snap manager.TaskSnapshot) string {
+	if m.inHQChat() {
+		return m.renderHQChat(snap)
+	}
+	m.clearHQHitboxes()
 	spin := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
 	mainLines := m.renderChatMainPane(snap, m.width, spin)
 
@@ -8254,6 +8359,8 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	var tlHash uint64
 	if m.historyLoading && snap.TimelineLen == 0 && len(snap.Timeline) == 0 {
 		proseLines = []string{"", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Loading conversation history…"))}
+	} else if m.inHQChat() && snap.IsEmpty() && snap.TimelineLen == 0 && len(snap.Timeline) == 0 {
+		proseLines = m.hqWelcome(snap.Task, paneWidth)
 	} else {
 		proseLines = m.renderTimelineCached(snap, paneWidth, spin, m.currentNow())
 		turnSpans = m.tlCache.spans
@@ -8319,7 +8426,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	if !m.hideStickyPrompt && totalLines > viewportHeight && viewportHeight >= 6 {
 		if sp, ok := findStickyTurnSpan(turnSpans, topIdx); ok {
 			maxRight := 0
-			if m.sidebarActive() && !m.sessionsBoxCollapsed() {
+			if !m.inHQChat() && m.sidebarActive() && !m.sessionsBoxCollapsed() {
 				maxRight = max(0, paneWidth-m.floatingBoxWidth()-2)
 			}
 			if stickyLn, sepLn, sX, eX, hX, hEndX := renderStickyPromptLine(sp, paneWidth, maxRight); stickyLn != "" {
@@ -9105,11 +9212,20 @@ func (m *Model) renderHeader(width int) string {
 	needs, running, total := countsFromSnapshots(m.mgr.SortedSnapshots())
 	back := "← catalog"
 	remote := m.onRemoteHost()
+	inHQ := !remote && m.inHQChat()
+	inHQWorker := !remote && m.inHQWorker()
 	if remote {
 		if m.hostReturnMode == modeChat && m.hostReturnCatalogKey == "" {
 			back = "Esc back"
 		}
 	} else {
+		if inHQWorker {
+			if width >= 76 {
+				back = "Esc · coordinator"
+			} else {
+				back = "← Esc coord"
+			}
+		}
 		if rb := m.remoteHeaderBadge(); rb != "" {
 			badges = append(badges, rb)
 		}
@@ -9120,7 +9236,7 @@ func (m *Model) renderHeader(width int) string {
 	if running > 0 {
 		badges = append(badges, styleRunBadge.Render(fmt.Sprintf("● %d running", running)))
 	}
-	if width >= 84 && !remote {
+	if width >= 84 && !remote && !inHQ {
 		back = fmt.Sprintf("%d active · %s", total, back)
 	}
 	badges = append(badges, styleMuted.Render(back))
@@ -9148,9 +9264,16 @@ func (m *Model) renderHeader(width int) string {
 		}
 	} else {
 		left = " " + m.brandTitle()
-		hint := styleDim.Render(" · ? shortcuts")
-		if width >= 72 && lipgloss.Width(left)+lipgloss.Width(hint)+rightW+1 <= width {
-			left += hint
+		if inHQ {
+			hqTag := styleDim.Render(" · ") + stylePromptCaret.Render("◈ HQ")
+			if lipgloss.Width(left)+lipgloss.Width(hqTag)+rightW+1 <= width {
+				left += hqTag
+			}
+		} else {
+			hint := styleDim.Render(" · ? shortcuts")
+			if width >= 72 && lipgloss.Width(left)+lipgloss.Width(hint)+rightW+1 <= width {
+				left += hint
+			}
 		}
 	}
 
@@ -9448,7 +9571,7 @@ func (m *Model) renderPendingInputBox(req *core.InputRequest, width int) string 
 }
 
 func (m *Model) cursorVisible() bool {
-	if !m.focused || (m.mode == modeChat && m.sidebarFocused) {
+	if !m.focused || (m.mode == modeChat && (m.sidebarFocused || m.hqSideFocused)) {
 		return false
 	}
 	// ~480ms on, ~480ms off (tick is 120ms); resets to solid on every keypress.
@@ -9832,7 +9955,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	hSuffix := " " + hPill
 	hSuffixW := lipgloss.Width(hSuffix)
 	availLeft := width - rightW - 2 // at least 2-space breathing gap before right
-	name := strings.TrimSpace(snap.Task.Name)
+	name := strings.TrimSpace(m.coordinatorTitle(snap.Task))
 	cwd := shortenPath(snap.Task.Cwd)
 	if !remote && snap.Task.ForkedFrom != nil {
 		if snap.Task.ForkedFrom.IsRemote() {
@@ -10270,4 +10393,12 @@ func (m *Model) takeLastQueued(s manager.TaskSnapshot, editing bool) (string, []
 		return "", nil, false
 	}
 	return draft.Text, draft.Attachments, true
+}
+
+// Use the same user-visible text in prompt recall and saved HQ summaries.
+func timelineUserPrompt(it manager.TimelineItem) string {
+	if it.Kind != "user" {
+		return ""
+	}
+	return discover.CleanUserPrompt(it.Text)
 }

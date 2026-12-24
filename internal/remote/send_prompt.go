@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/hq"
 	"github.com/dexianta/dxh/internal/manager"
 )
 
@@ -111,6 +112,9 @@ func (a *Agent) handleSendPrompt(clientID string, msg ClientEnvelope) {
 				}
 				spawned = true
 				return "Started side sub-agent: " + child.Name, nil
+			}
+			if snap.IsEmpty() && a.mgr.Setting(hq.RootPrefix+tid) != "" {
+				text = hq.Instructions + text
 			}
 		}
 		if len(atts) > 0 {

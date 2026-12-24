@@ -219,6 +219,9 @@ func (m *Model) composeWarp(frame string) string {
 		return frame
 	}
 	var keepOut []warpRect
+	if m.hqSideEndY >= m.hqSideTopY && m.hqSideEndX >= m.hqSideX {
+		keepOut = append(keepOut, warpRect{m.hqSideX - 1, m.hqSideEndX + 1, m.hqSideTopY, m.hqSideEndY})
+	}
 	if m.sidebarEndY >= m.sidebarTopY && m.sidebarEndX >= m.sidebarX && m.sidebarTopY >= top {
 		keepOut = append(keepOut, warpRect{m.sidebarX - 1, m.sidebarEndX + 1, m.sidebarTopY, m.sidebarEndY})
 	}

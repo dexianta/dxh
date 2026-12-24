@@ -86,6 +86,9 @@ func (m *Model) inChatProse(x, y int) bool {
 	if m.chatViewSticky && y < top+2 {
 		return false // the pinned prompt has its own clicks
 	}
+	if m.inHQSideRect(x, y) {
+		return false
+	}
 	if m.sidebarActive() && x >= m.sidebarX && x <= m.sidebarEndX && y >= m.sidebarTopY && y <= m.sidebarEndY {
 		return false
 	}

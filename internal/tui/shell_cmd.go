@@ -84,7 +84,7 @@ func (m *Model) shellBodyRows() int {
 }
 
 func (m *Model) shellTermSize() (cols, rows int) {
-	return max(20, m.width-4), m.shellBodyRows()
+	return max(20, m.chatPaneWidth()-4), m.shellBodyRows()
 }
 
 // resizeShells follows the window size, so programs wrap and redraw for the card.

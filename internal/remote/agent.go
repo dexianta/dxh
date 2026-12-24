@@ -23,6 +23,7 @@ import (
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/hq"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/uploads"
 )
@@ -1470,6 +1471,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 
 	a.sendToClient(clientID, ClientEnvelope{
 		Type:            "state_sync",
+		HQEnabled:       true,
 		FileLimit:       maxTransferBytes,
 		DeviceChallenge: challenge, DeviceJoined: joined,
 		Voice:         voiceStatus(),
@@ -1544,6 +1546,16 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 	case "transcribe", "cancel_transcription":
 		a.handleVoice(clientID, msg)
 
+	case "hq":
+		reply, err := a.hqAction(msg)
+		reply.Type, reply.ReqID, reply.Action = "hq_result", msg.ReqID, msg.Action
+		if err != nil {
+			reply.Error = err.Error()
+		} else {
+			reply.OK = true
+		}
+		a.sendToClient(clientID, reply)
+		// Selection is a separate select_task from the requesting window.
 	case "select_task":
 		tid := strings.TrimSpace(msg.TaskID)
 		if !a.setClientTaskIfConnected(clientID, tid) {
@@ -2617,7 +2629,7 @@ func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) bool {
 	a.connMu.Unlock()
 
 	replaceKey := ""
-	urgent := payload.Type == "action_result" // the phone's button is waiting for it
+	urgent := payload.Type == "action_result" || payload.Type == "hq_result" // the phone's button is waiting for it
 	if payload.Type == "task_update" {
 		replaceKey = "tu:" + clientID
 	}
@@ -2767,6 +2779,7 @@ func (a *Agent) refreshDiscovered() {
 
 func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 	snaps := a.mgr.SortedSnapshots()
+	roots := hq.Roots(a.mgr.SettingKeysWithPrefix(hq.RootPrefix), snaps, nil)
 	linkedNative := a.mgr.AllLinkedNativeKeys()
 	seenNative := make(map[string]struct{}, len(snaps)+len(linkedNative))
 	for k := range linkedNative {
@@ -2796,12 +2809,25 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 		running := s.Task.State == core.StateRunning || s.RunningSubagents > 0 || len(s.BgTasks) > 0
 		sKey := remoteSessionKey(s.Task.ActiveHarness, s.NativeID, s.Task.ID)
 		needsInput, unread := a.classifyAttention(sKey, s.Task.State, running, s.NeedsReply, s.PendingInput != nil, upd)
+		name := s.Task.Name
+		root := roots[s.Task.ID]
+		var at *time.Time
+		if root != "" {
+			stamp := s.LastMessageAt
+			at = &stamp
+			if root == s.Task.ID {
+				name = hq.DisplayName(name, s.Task.Cwd)
+			}
+		}
 		out = append(out, SessionSummary{
+			HQRoot:        root,
+			HQMessageAt:   at,
+			HQClearable:   root != "" && hq.CanClear(s),
 			ID:            s.Task.ID,
 			Kind:          "task",
 			TaskID:        s.Task.ID,
 			NativeID:      s.NativeID,
-			Name:          s.Task.Name,
+			Name:          name,
 			Cwd:           s.Task.Cwd,
 			ProjectRoot:   projRoot,
 			Folder:        taskFolderLabel(s.Task.Cwd, s.Task.ForkedFrom),

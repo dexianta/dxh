@@ -123,13 +123,14 @@ async function check(browser, encrypted) {
   assert.equal(await p.evaluate(() => tracks), 0);
   assert.equal(sent.some(m => m.audio), false);
 
-  // Hitting one minute turns off capture but never uploads automatically.
+  // Hitting two minutes turns off capture but never uploads automatically.
   await start();
   await p.evaluate(() => {
     const now = performance.now.bind(performance);
-    performance.now = () => now() + 61000;
+    performance.now = () => now() + 121000;
   });
   await el('#voiceLabel').getByText('Recorded').waitFor();
+  assert.equal(await el('#voiceTime').textContent(), '2:00');
   await p.evaluate(() => { delete performance.now; });
   assert.equal(await p.evaluate(() => tracks), 0);
   assert.equal(sent.some(m => m.audio), false);

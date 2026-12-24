@@ -53,6 +53,7 @@ func catalogKeymap() []keySection {
 		}},
 		{"FOLDERS & VIEW", []keyBinding{
 			{Keys: "n", Desc: "New session in this folder", HintKey: "n", Hint: "new", HintPri: 1},
+			{Keys: "Q", Desc: "Open project HQ (coordinator + agents)", HintKey: "Q", Hint: "HQ", HintPri: 1},
 			{Keys: "P", Desc: "Pin / unpin the current folder tab"},
 			{Keys: "H -", Desc: "Archive the session's folder ⊘ (H in Archived restores)"},
 			{Keys: "g", Desc: "Group by inbox → folder → provider (sub-agents stay in their own section)", HintKey: "g", Hint: "group", HintPri: 7},
@@ -150,6 +151,17 @@ func chatKeymap() []keySection {
 			{Keys: "c /", Desc: "Catalog"},
 			{Keys: "Enter ← Esc", Desc: "Back to the composer"},
 			{Keys: "q", Desc: "Hide the box"},
+		}},
+		{"HQ (coordinator & agents)", []keyBinding{
+			{Keys: "/clear", Desc: "Hide completed work in this window"},
+			{Keys: "/hq history", Desc: "Search saved summaries"},
+			{Keys: "/hq restore", Desc: "Show hidden work again"},
+			{Keys: "→", Desc: "Focus HQ agent list (opens drawer when narrow)"},
+			{Keys: "↑/↓ j/k Enter", Desc: "Inspect / open an HQ agent or coordinator"},
+			{Keys: "b  c  0..9", Desc: "Next blocker · return to coordinator · open agent 1–9"},
+			{Keys: "Esc ← Alt+0", Desc: "Return from agent to coordinator (Ctrl+P for Catalog)"},
+			{Keys: "Alt+↑/↓ Alt+1..9", Desc: "Cycle HQ sessions / open agent directly"},
+			{Keys: "Ctrl+\\", Desc: "Show / hide HQ side list (or narrow drawer)"},
 		}},
 	}
 }

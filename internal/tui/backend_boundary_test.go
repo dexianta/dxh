@@ -49,6 +49,7 @@ var managerFuncs = map[string][]string{
 	"ParseSubagentArgs":        {"app.go"},
 	"ParseSubagentCommand":     {"app.go"},
 	"ResolveProjectRootForCwd": {"catalog_cockpit.go"},
+	"SubagentParents":          {"app.go"},
 	"WorktreeContainerDir":     {"app.go"},
 }
 

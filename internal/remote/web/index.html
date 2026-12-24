@@ -2286,13 +2286,53 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 #machineFilters button:first-child { border-top-width: 1px; border-radius: 10px 10px 0 0; }
 #machineFilters button:nth-last-child(2) { border-radius: 0 0 10px 10px; }
 
+.chat-layout { display: flex; flex: 1; min-height: 0; }
+.chat-layout .main-area { min-width: 0; }
+#btnHQTop[hidden], #btnHQDrawer[hidden], #hqPanel [hidden], #hqStrip[hidden], #hqRail[hidden] { display: none; }
+#btnHQDrawer { color: var(--accent); font-weight: 650; font-size: 14px; }
+#hqStrip { display: flex; align-items: center; gap: 8px; padding: 0 14px; background: var(--surface); border-bottom: 1px solid var(--border); }
+#hqStrip button, #hqPanel button { min-height: 44px; cursor: pointer; border: 0; background: none; color: var(--accent); font-weight: 600; font-size: 14px; }
+#hqAgents { display: flex; flex: 1; gap: 8px; justify-content: flex-end; align-items: center; min-width: 0; }
+#hqBack { padding: 0; }
+#hqRail { width: clamp(288px, 26vw, 372px); flex-shrink: 0; border-left: 1px solid var(--border); background: var(--surface); }
+#hqDialog { border: 1px solid var(--border); border-radius: 20px; margin: auto; padding: 0; height: min(660px, 82dvh, var(--view-h, 100vh)); width: min(440px, 100%); background: var(--surface); color: var(--text); }
+#hqDialog::backdrop { background: rgb(0 0 0 / 45%); }
+#hqPanel { display: flex; flex-direction: column; height: 100%; padding: 8px 10px max(8px, env(safe-area-inset-bottom)); }
+.hq-head, .hq-actions, .hq-title { display: flex; align-items: center; gap: 8px; }
+.hq-head { min-height: 46px; padding: 0 6px; }
+.hq-head strong { color: var(--bright); font-size: 16px; }
+.hq-head span, .hq-title strong, #hqWaiting { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hq-head span { color: var(--muted); font-size: 14px; }
+#hqClose { margin-left: auto; }
+#hqList, #hqResults { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+#hqPanel .hq-row { display: block; width: 100%; padding: 10px; text-align: left; border-radius: 10px; color: var(--text); font-weight: 400; overflow-wrap: anywhere; }
+#hqPanel .hq-row[aria-current="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 var(--accent); }
+#hqPanel .hq-row:is(:hover, :focus-visible) { background: var(--surface-2); }
+.hq-title small { margin-left: auto; white-space: nowrap; }
+.hq-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 3px; }
+#hqPanel small, .hq-summary, #hqPanel p { font-size: 13px; color: var(--muted); }
+#hqPanel p { padding: 0 10px; }
+.hq-kicker { padding: 14px 10px 5px; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
+#hqWaiting, #hqPanel .hq-wait { color: var(--amber); }
+#hqPanel .hq-live { color: var(--green); }
+#hqPanel .hq-error { color: var(--red); }
+#hqPanel .hq-unread { color: var(--accent); }
+.hq-actions { justify-content: space-between; border-top: 1px solid var(--border); }
+#hqQuery { width: 100%; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; font-size: 16px; margin-bottom: 6px; }
+@media (min-width: 980px) {
+  #hqStrip, #hqClose { display: none; }
+}
+@media (max-width: 979px) {
+  #hqRail { display: none; }
+  #hqDialog { margin-bottom: 0; border-radius: 20px 20px 0 0; max-width: 100%; }
+}
 </style>
 <script>
 // The static site declares its project path. Relay pages can also live at /r/<id>.
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v94';
+const PWA_VERSION = 'v95';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2356,6 +2396,13 @@ const mobileTheme = (() => {
 
   <div class="conn-banner" id="connBanner" style="display:none"></div>
 
+  <div id="hqStrip" hidden>
+    <button id="hqBack" type="button">← HQ</button>
+    <button id="hqAgents" type="button" aria-haspopup="dialog" aria-controls="hqDialog">
+      <span id="hqWaiting"></span><span id="hqCount"></span> ▾
+    </button>
+  </div>
+  <div class="chat-layout">
   <main class="main-area">
     <div class="timeline-wrap">
       <div class="chat-find-bar" id="chatFindBar" hidden>
@@ -2453,7 +2500,22 @@ const mobileTheme = (() => {
       </div>
     </div>
   </main>
+  <aside id="hqRail" aria-label="HQ agents" hidden>
+    <div id="hqPanel">
+      <div class="hq-head"><strong id="hqHeading">HQ</strong><span id="hqFolder"></span><button type="button" id="hqClose">Done</button></div>
+      <div id="hqList"></div>
+      <input id="hqQuery" type="search" placeholder="Search requests and replies" aria-label="Search HQ history" hidden>
+      <div id="hqResults" hidden></div>
+      <div class="hq-actions">
+        <button id="hqHistory" type="button">History</button>
+        <button id="hqRestore" type="button" hidden>Restore</button>
+        <button id="hqClear" type="button">Clear view</button>
+      </div>
+    </div>
+  </aside>
+  </div>
 </div>
+<dialog id="hqDialog" aria-labelledby="hqHeading"></dialog>
 
 <div class="backdrop" id="backdrop"></div>
 
@@ -2470,6 +2532,7 @@ const mobileTheme = (() => {
         </span>
       </button>
       <div style="display:flex;gap:6px;flex-shrink:0">
+        <button class="icon-btn" id="btnHQDrawer" type="button" aria-label="Open HQ" hidden>HQ</button>
         <button class="icon-btn" id="btnRefresh" title="Refresh sessions" aria-label="Refresh sessions">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1 5"/></svg>
         </button>
@@ -2507,6 +2570,7 @@ const mobileTheme = (() => {
 </aside>
 
 <dialog id="headerActions" aria-label="Session actions">
+  <button id="btnHQTop" type="button" hidden>Open HQ</button>
   <button id="btnFindTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     Find &amp; jump turns
@@ -3477,7 +3541,8 @@ const mobileTheme = (() => {
     { name: 'find', args: '[query]', desc: 'Search messages & jump between turns', needsArgs: false },
     { name: 'review', args: '[harness...] [focus]', desc: 'Start read-only multi-harness review', needsArgs: false },
     { name: 'compact', args: '[focus]', desc: 'Compact context into a fresh thread', needsArgs: false },
-    { name: 'clear', args: '', desc: 'Start a fresh empty session here', needsArgs: false },
+    { name: 'hq', args: '[history | clear | restore]', desc: 'Open this folder’s HQ', needsArgs: false },
+    { name: 'clear', args: '', desc: 'Clear HQ view or start a fresh session', needsArgs: false },
     { name: 'note', args: '[text]', desc: 'Save quick note or open Notes', needsArgs: false },
     { name: 'park', args: '[topic]', desc: 'Park a topic or open Parked list', needsArgs: false },
     { name: 'new', args: '[harness] [name]', desc: 'Create a new session', needsArgs: false },
@@ -4506,6 +4571,9 @@ const mobileTheme = (() => {
     updateHostUI();
     state.bootId = '';
     state.sessions = [];
+    state.hqEnabled = false;
+    hqRequests.clear();
+    hqHidden.clear();
     state.folders = [];
     state.pinnedFolders = [];
     state.parked = [];
@@ -5021,7 +5089,12 @@ const mobileTheme = (() => {
         fileRequests.get(msg.req_id)?.(msg);
         break;
 
+      case 'hq_result':
+        receiveHQ(msg);
+        break;
+
       case 'state_sync':
+        state.hqEnabled = !!msg.hq_enabled;
         state.fileLimit = msg.file_limit || 0;
         state.voiceStatus = msg.voice || '';
         if (elToast.textContent === connectionNotice) elToast.classList.remove('show');
@@ -6033,7 +6106,7 @@ const mobileTheme = (() => {
   }
 
   function renderTimeline() {
-    const t = state.task;
+    const t = visibleHQTask(state.task);
     renderWorkingBar();
     if (!t) {
       saveCurrentTaskScroll();
@@ -6123,7 +6196,12 @@ const mobileTheme = (() => {
       state.hasNewBelow = false;
       updateJumpBottomUI();
       hideStickyPrompt();
-      elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(t.cwd)}<br>${t.loading ? '<span class="spinner" aria-hidden="true"></span> Loading conversation…' : 'Ready for your prompt.'}</p></div>`;
+      let hint = 'Ready for your prompt.';
+      if (t.loading) hint = '<span class="spinner" aria-hidden="true"></span> Loading conversation…';
+      else if (t.id === hqRoot) hint = hqHidden.get(hqRoot)?.has(hqRoot)
+        ? 'View cleared. Open History for earlier work.'
+        : 'Give HQ a goal. The coordinator can delegate to agents and review their work.';
+      elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(t.cwd)}<br>${hint}</p></div>`;
       return;
     }
 
@@ -6141,7 +6219,6 @@ const mobileTheme = (() => {
 
     // If switching tasks or leaving an empty-state placeholder, clear cleanly once.
     if (!sameTask) {
-      closeChatFind();
       elTimelineInner.innerHTML = '';
       state.renderedTaskId = t.id;
       state.renderedTurnSigs = [];
@@ -6452,7 +6529,7 @@ const mobileTheme = (() => {
       topbar.classList.toggle('working', t.state === 'running' || hasBgWork);
     }
 
-    $('sessTitle').textContent = t.name;
+    $('sessTitle').textContent = curSessSummary?.hq_root === t.id ? curSessSummary.name : t.name;
 
     // Row 1: [folder chip] session name. The folder is the "where am I" anchor.
     const folderName = t.folder || String(t.cwd || '').replace(/\/+$/, '').split('/').pop() || '';
@@ -6520,7 +6597,8 @@ const mobileTheme = (() => {
   function renderStrips() {
     const t = state.task;
     const steps = (t && Array.isArray(t.steps)) ? t.steps : [];
-    const subagents = (t && Array.isArray(t.subagents)) ? t.subagents : [];
+    const subagents = (t && Array.isArray(t.subagents))
+      ? t.subagents.filter(s => !hqRoot || hqSession(s.id)?.hq_root !== hqRoot) : [];
     const activeSubs = subagents.filter(isSubagentActive);
     const bgTasks = (t && Array.isArray(t.bg_tasks)) ? t.bg_tasks : [];
 
@@ -7306,7 +7384,7 @@ const mobileTheme = (() => {
     else delete clock.dataset.relTs;
     el.setAttribute('aria-label', [s.name, status, s.machineName, s.folder, s.harness, clock.textContent].filter(Boolean).join(', '));
     const nameEl = el.querySelector('.sess-name');
-    nameEl.textContent = s.name || 'Untitled session';
+    nameEl.textContent = (s.hq_root && s.hq_root !== s.task_id ? 'HQ agent · ' : '') + (s.name || 'Untitled session');
     const pillEl = el.querySelector('.pill');
     const h = s.harness || '';
     if (pillEl.textContent !== h) pillEl.textContent = h;
@@ -7614,11 +7692,15 @@ const mobileTheme = (() => {
   }
 
   function renderSessions() {
-    if (renderMachines()) return;
+    const choosingHost = renderMachines();
+    $('btnHQDrawer').hidden = true;
+    if (choosingHost) return;
     const sessions = workspaceSessions(machineFilter);
     const rawQ = ($('sessFilter').value || '').trim();
     const q = rawQ.toLowerCase();
     const { folders, canPin } = listFolders(sessions);
+    $('btnHQDrawer').hidden = !state.hqEnabled || (machineFilter ? machineFilter !== tunnelId : availableHosts().length > 1)
+      || (!state.selectedFolder && !state.task) || state.selectedFolder === OTHER_FOLDER || state.selectedFolder === REMOTE_FORKS_TAB;
     const selFolder = projectRootForCwd(state.selectedFolder);
     const matchedFolders = q ? matchFoldersForSearch(sessions, q, canPin) : [];
     const list = sessions.filter(s => {
@@ -7642,7 +7724,7 @@ const mobileTheme = (() => {
       state.selectedTaskId,
       machineFilter, directoryError, state.netOffline, getHostEffectiveStatus(availableHosts().find(h => h.tunnelId === machineFilter)).status, tunnelId,
       matchedFolders.map(f => [f.cwd, f.name, f.count, f.attn, f.unread, f.running, f.pinned]),
-      ordered.map(s => [s.machine, s.machineName, s.hostOffline, s.folder, s.cwd, s.project_root, s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
+      ordered.map(s => [s.machine, s.machineName, s.hostOffline, s.folder, s.cwd, s.project_root, s.hq_root, s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
     ]);
     if (sessSig === state.renderedSessionsSig) {
       return;
@@ -8409,7 +8491,219 @@ const mobileTheme = (() => {
     updateSlashUI();
   }
 
+  // HQ uses ordinary sessions. Only visibility and selection belong to this window.
+  const hqWide = matchMedia('(min-width: 980px)');
+  const hqDialog = $('hqDialog');
+  const hqHidden = new Map();
+  let hqRoot = '', hqHistoryOpen = false, hqTimer, hqSignature = '';
+  const hqRequests = new Map();
+
+  function hqSession(id) {
+    return state.sessions.find(s => s.task_id === id);
+  }
+
+  function hqError(action, message) {
+    if (action === 'history' && hqHistoryOpen) $('hqResults').textContent = message;
+    else showToast(message);
+  }
+
+  function hqRequest(action, extra = {}) {
+    if (!state.hqEnabled) return hqError(action, 'Update DXH on this host to use HQ');
+    const req = nextReqId();
+    if (!state.connected || !state.hostOnline || !sendWS({type: 'hq', action, task_id: hqRoot, req_id: req, ...extra})) {
+      return hqError(action, 'Host offline');
+    }
+    hqRequests.set(action, req);
+    setTimeout(() => {
+      if (hqRequests.get(action) !== req) return;
+      hqRequests.delete(action);
+      hqError(action, 'HQ did not respond. Try again.');
+    }, 12000);
+  }
+
+  function openHQ(cwd) {
+    closeOverlays();
+    if (!cwd || cwd === OTHER_FOLDER || cwd === REMOTE_FORKS_TAB) { showToast('Select a project folder first'); return; }
+    hqRequest('open', {cwd});
+  }
+
+  function selectHQ(id) {
+    const row = hqSession(id);
+    if (!row) { showToast('Session archived · summary retained'); return; }
+    if (!state.connected || !state.hostOnline) { showToast('Host offline'); return; }
+    if (hqHistoryOpen) {
+      hqHidden.get(hqRoot)?.delete(id);
+      showHQHistory(false);
+    }
+    openSessionEntry(row);
+    renderAll();
+  }
+
+  function receiveHQ(msg) {
+    if (hqRequests.get(msg.action) !== msg.req_id) return;
+    hqRequests.delete(msg.action);
+    if (!msg.ok) return hqError(msg.action, msg.error || 'HQ unavailable');
+    if (msg.action === 'open') {
+      // A new coordinator may precede the session-list broadcast.
+      openSessionEntry(hqSession(msg.task_id) || {task_id: msg.task_id, name: 'HQ'});
+      return;
+    }
+    if (msg.task_id !== hqRoot) return;
+    if (msg.action === 'clear') {
+      const hidden = hqHidden.get(hqRoot) || new Map();
+      for (const [id, at] of Object.entries(msg.hq_cleared || {})) hidden.set(id, at);
+      hqHidden.set(hqRoot, hidden);
+      closeChatFind(false);
+      renderAll();
+      showToast(msg.message || 'View cleared · Saved in HQ history');
+    } else if (msg.action === 'history' && hqHistoryOpen) {
+      const rows = msg.hq_history || [];
+      $('hqResults').innerHTML = (msg.message ? '<p>' + esc(msg.message) + '</p>' : '') +
+        (rows.map(r => `<button type="button" class="hq-row" data-hq="${esc(r.ID)}" ${hqSession(r.ID) ? '' : 'disabled'}>
+          <span class="hq-title"><strong>${esc(r.Name)}</strong><small>${hqSession(r.ID) ? '' : 'Archived · '}${esc(relTime(r.At))}</small></span>
+          <div>${esc(r.Request)}</div><small>${esc(r.Result)}</small></button>`).join('') || '<p>No matching work in HQ history.</p>');
+      $('hqResults').scrollTop = 0;
+    }
+  }
+
+  function hqCommand(args) {
+    const [action, ...rest] = args.split(/\s+/);
+    if (!action) {
+      if (!hqRoot) openHQ(state.task?.cwd);
+      else if (hqRoot !== state.task.id) selectHQ(hqRoot);
+      else if (hqHistoryOpen) showHQHistory(false);
+      else showHQPanel();
+    } else if (action === 'history' && hqRoot) {
+      showHQHistory(true, rest.join(' '));
+    } else if (hqRoot && !rest.length && (action === 'clear' || action === 'restore')) {
+      if (state.task.id !== hqRoot) {
+        showToast('Use /hq clear or /hq restore in the coordinator');
+        return;
+      }
+      if (hqDialog.open) hqDialog.close();
+      if (action === 'clear') {
+        hqRequest('clear', {hq_cleared: Object.fromEntries(hqHidden.get(hqRoot) || [])});
+      } else {
+        hqRequests.delete('clear');
+        hqHidden.delete(hqRoot);
+        renderAll();
+        showToast('HQ restored');
+      }
+    } else showToast('Use /hq, /hq history [text], or clear and restore in the coordinator');
+  }
+
+  function showHQPanel() {
+    if (!hqWide.matches && !hqDialog.open) hqDialog.showModal();
+    if (hqWide.matches) $('hqList').querySelector('button')?.focus();
+  }
+
+  function showHQHistory(open, query = '') {
+    clearTimeout(hqTimer);
+    hqRequests.delete('history');
+    hqHistoryOpen = open;
+    $('hqQuery').hidden = $('hqResults').hidden = !open;
+    $('hqList').hidden = open;
+    $('hqHeading').textContent = open ? 'HQ history' : 'HQ';
+    $('hqHistory').textContent = open ? '← Agents' : 'History';
+    if (open) {
+      showHQPanel();
+      $('hqQuery').value = query;
+      $('hqResults').textContent = 'Loading history…';
+      $('hqQuery').focus();
+      hqRequest('history', {text: query});
+    } else $('hqResults').replaceChildren();
+    renderHQ();
+  }
+
+  function hqRow(s) {
+    const coord = s.task_id === hqRoot;
+    const [status, style] = isYourTurnSession(s) ? ['Needs you', 'wait']
+      : s.state === 'error' ? ['Error', 'error']
+      : isWorkingSession(s) ? ['Working', 'live'] : s.unread ? ['Unread', 'unread'] : ['Idle', 'idle'];
+    const cleared = coord && hqHidden.get(hqRoot)?.has(hqRoot) && tsMs(s.hq_message_at) <= tsMs(hqHidden.get(hqRoot)?.get(hqRoot)) && s.state === 'idle';
+    const detail = cleared ? '' : isYourTurnSession(s) ? s.attention_note || s.last_message
+      : (isWorkingSession(s) && s.last_activity) || s.last_message || s.summary;
+    return `<button type="button" class="hq-row" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
+      <span class="hq-title"><strong>${esc(coord ? 'Coordinator' : s.name)}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
+      <small><span class="hq-${style}">${status}</span> · ${esc(s.harness)}</small>
+      ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
+  }
+
+  function renderHQ() {
+    const root = hqSession(state.task?.id)?.hq_root || '';
+    const coord = root && hqSession(root);
+    const id = coord ? root : '';
+    $('btnHQTop').hidden = !state.hqEnabled || !state.task;
+    $('btnHQTop').textContent = id && state.task.id !== id ? '← HQ coordinator' : id ? 'HQ agents' : 'Open HQ';
+    $('hqRail').hidden = $('hqStrip').hidden = !id;
+    const container = hqWide.matches ? $('hqRail') : hqDialog;
+    if ($('hqPanel').parentNode !== container) {
+      if (hqDialog.open) hqDialog.close();
+      container.append($('hqPanel'));
+    }
+    if (id !== hqRoot) {
+      hqRoot = id;
+      hqSignature = '';
+      if (hqDialog.open) hqDialog.close();
+      if (hqHistoryOpen) return showHQHistory(false);
+      $('hqList').replaceChildren();
+    }
+    if (!id) return;
+    const hidden = hqHidden.get(id);
+    const inCoordinator = state.task.id === id;
+    $('hqClear').hidden = !inCoordinator || hqHistoryOpen;
+    $('hqRestore').hidden = !inCoordinator || hqHistoryOpen || !hidden?.size;
+    $('hqFolder').textContent = coord.folder || coord.cwd;
+    $('hqBack').textContent = inCoordinator ? '← Sessions' : '← HQ';
+    const agents = state.sessions.filter(s => s.hq_root === id && s.task_id !== id &&
+      (s.task_id === state.task.id || !s.hq_clearable || !hidden?.has(s.task_id) || tsMs(s.hq_message_at) > tsMs(hidden.get(s.task_id))))
+      .sort((a,b) => tsMs(b.hq_message_at) - tsMs(a.hq_message_at) || compareSessionRecency(a,b));
+    const waiting = [coord, ...agents].filter(isYourTurnSession).length;
+    $('hqWaiting').textContent = waiting ? waiting + ' waiting' : '';
+    $('hqCount').textContent = 'HQ · ' + agents.length + (agents.length === 1 ? ' agent' : ' agents');
+    const html = hqRow(coord) + '<div class="hq-kicker">Agents · ' + agents.length + '</div>' +
+      (agents.map(hqRow).join('') || '<p>' + (hidden?.size ? 'Completed work is in History.' : 'Ask the coordinator to split up a task.') + '</p>');
+    if (html !== hqSignature) {
+      const focused = document.activeElement?.dataset.hq;
+      hqSignature = html;
+      $('hqList').innerHTML = html;
+      if (focused && !hqHistoryOpen) Array.from($('hqList').children).find(el => el.dataset.hq === focused)?.focus({preventScroll:true});
+    }
+  }
+
+  function visibleHQTask(t) {
+    const at = t && hqHidden.get(hqRoot)?.get(t.id);
+    if (!at || t.id !== hqRoot || !$('chatFindBar').hidden) return t;
+    return {...t, timeline: (t.timeline || []).filter(it => tsMs(it.timestamp) > tsMs(at))};
+  }
+
+  hqWide.addEventListener('change', renderHQ);
+  $('btnHQTop').onclick = () => { elHeaderActions.close(); hqCommand(''); };
+  $('btnHQDrawer').onclick = () => {
+    // An agent may run in a different checkout from the project it belongs to.
+    if (hqRoot && (!state.selectedFolder || state.selectedFolder === folderKey(hqSession(state.task.id)))) selectHQ(hqRoot);
+    else openHQ(state.selectedFolder || state.task?.cwd);
+  };
+  $('hqAgents').onclick = showHQPanel;
+  $('hqBack').onclick = () => state.task.id === hqRoot ? openDrawer() : selectHQ(hqRoot);
+  $('hqClear').onclick = () => hqCommand('clear');
+  $('hqRestore').onclick = () => hqCommand('restore');
+  $('hqHistory').onclick = () => showHQHistory(!hqHistoryOpen);
+  $('hqQuery').oninput = () => {
+    clearTimeout(hqTimer);
+    hqRequests.delete('history');
+    hqTimer = setTimeout(() => hqRequest('history', {text: $('hqQuery').value}), 200);
+  };
+  $('hqClose').onclick = () => hqDialog.close();
+  hqDialog.onclick = ev => { if (ev.target === hqDialog) hqDialog.close(); };
+  hqDialog.onclose = () => { if (hqHistoryOpen && !hqWide.matches) showHQHistory(false); };
+  $('hqPanel').onclick = ev => {
+    const row = ev.target.closest('[data-hq]');
+    if (row) selectHQ(row.dataset.hq);
+  };
+
   function renderAll() {
+    renderHQ();
     renderHeader();
     reconcileOutbox();
     renderTimeline();
@@ -8511,6 +8805,7 @@ const mobileTheme = (() => {
   }
 
   function closeOverlays() {
+    if (hqDialog.open) hqDialog.close();
     catalogOpenAttempt++;
     if (workspaceTarget?.fromDrawer) workspaceTarget = null;
     elDrawer.classList.toggle('closing-tool', drawerPages.length > 0);
@@ -8640,7 +8935,7 @@ const mobileTheme = (() => {
     elTimelineInner.querySelectorAll('.turn.turn-find-hit').forEach(el => el.classList.remove('turn-find-hit'));
   }
 
-  function closeChatFind() {
+  function closeChatFind(redraw = true) {
     const bar = $('chatFindBar');
     if (bar) bar.hidden = true;
     placeAttnPill();
@@ -8652,6 +8947,7 @@ const mobileTheme = (() => {
     state.findMatches = [];
     state.findIdx = -1;
     clearFindHighlights();
+    if (redraw && hqRoot && hqHidden.has(hqRoot)) renderTimeline();
   }
 
   function openChatFind(initialQuery) {
@@ -8661,6 +8957,7 @@ const mobileTheme = (() => {
     if (!bar || !inp) return;
     bar.hidden = false;
     placeAttnPill();
+    if (hqRoot && hqHidden.has(hqRoot)) renderTimeline();
     if (typeof initialQuery === 'string' && initialQuery.trim()) {
       inp.value = initialQuery.trim();
     }
@@ -10841,6 +11138,7 @@ const mobileTheme = (() => {
     if (state.stopping && (state.stopping.taskId !== task.id || task.state !== 'running')) state.stopping = null;
     if (state.task?.id === task.id) { state.task = task; return; }
     if (state.task) stashDraft();
+    closeChatFind(false);
     state.task = task;
     const key = JSON.stringify([tunnelId, task.id]);
     const draft = drafts.get(key);
@@ -11215,7 +11513,17 @@ const mobileTheme = (() => {
           showToast('Compacting session…');
           return;
         }
+        case 'hq':
+        case 'desk':
+          clearComposerInput();
+          hqCommand(arg);
+          return;
         case 'clear': {
+          if (hqRoot) {
+            clearComposerInput();
+            hqCommand('clear');
+            return;
+          }
           clearComposerInput();
           if (!state.task) { openDrawer(); return; }
           sendWS({ type: 'clear', req_id: nextReqId(), task_id: state.task.id });
