@@ -158,6 +158,7 @@ type Agent struct {
 	// Per-client state & active outbound channel.
 	connMu            sync.Mutex
 	wsSendQ           *boundedQueue
+	sentPrompts       sentPrompts // msg_ids of prompts phones already sent
 	wsRevokeCh        chan struct{}
 	wsRevokeResult    chan HostEnvelope
 	clientTasks       map[string]string          // clientID -> selected taskID
@@ -1471,6 +1472,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 		HostName:      hostName,
 		DXHVersion:    core.Version,
 		DefaultTaskID: selectedTaskID,
+		BootID:        a.sentPrompts.bootID(),
 		DirectURL:     directURL,
 		RelayURL:      relayURL,
 		Folders:       folders,
@@ -1594,53 +1596,7 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		})
 
 	case "send_prompt":
-		tid := strings.TrimSpace(msg.TaskID)
-		text := strings.TrimSpace(msg.Text)
-		if tid == "" || (text == "" && len(msg.Attachments) == 0) {
-			a.sendActionResult(clientID, msg.ReqID, false, "task_id and text or image are required", tid, "")
-			return
-		}
-		a.markTaskSeen(tid)
-		var atts []core.Attachment
-		if len(msg.Attachments) > 0 {
-			var err error
-			atts, err = saveUploadedImages(msg.Attachments)
-			if err != nil {
-				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
-				return
-			}
-		}
-		// Allow `/sub [harness] <prompt>` (or `/side ...`) from mobile to immediately spin off
-		// a parallel child sub-agent without touching or distracting the main thread.
-		if snap, ok := a.mgr.Snapshot(tid); ok {
-			if h, subPrompt, isSub := manager.ParseSubagentCommand(text, snap.Task.ActiveHarness); isSub {
-				if subPrompt == "" && len(atts) == 0 {
-					a.sendActionResult(clientID, msg.ReqID, false, "Usage: /sub [agy|codex|claude] <prompt>", tid, "")
-					return
-				}
-				child, err := a.mgr.SpawnSideSubagent(tid, h, subPrompt, atts)
-				if err != nil {
-					a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
-					return
-				}
-				a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Started side sub-agent: "+child.Name)
-				a.sendFullState(clientID, tid)
-				return
-			}
-		}
-		if len(atts) > 0 {
-			if err := a.mgr.SendPromptWithAttachments(tid, text, atts); err != nil {
-				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
-				return
-			}
-			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "")
-			return
-		}
-		if err := a.mgr.SendPrompt(tid, text); err != nil {
-			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
-			return
-		}
-		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "")
+		a.handleSendPrompt(clientID, msg)
 
 	case "respond_input":
 		tid := strings.TrimSpace(msg.TaskID)
@@ -2645,6 +2601,7 @@ func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) bool {
 	a.connMu.Unlock()
 
 	replaceKey := ""
+	urgent := payload.Type == "action_result" // the phone's button is waiting for it
 	if payload.Type == "task_update" {
 		replaceKey = "tu:" + clientID
 	}
@@ -2657,6 +2614,9 @@ func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) bool {
 		raw, ok := fitClientPayload(payload, maxHostSendBytes-hostEnvelopeSlack)
 		if !ok {
 			return false
+		}
+		if urgent {
+			return dc.sendQ.PushUrgent(raw)
 		}
 		return dc.sendQ.Push(raw, replaceKey)
 	}
@@ -2690,11 +2650,18 @@ func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) bool {
 		}
 		raw = encBytes
 	}
-	return q.PushJSON(HostEnvelope{
+	frame, err := json.Marshal(HostEnvelope{
 		Type:     "relay",
 		ClientID: clientID,
 		Payload:  raw,
-	}, replaceKey)
+	})
+	if err != nil {
+		return false
+	}
+	if urgent {
+		return q.PushUrgent(frame)
+	}
+	return q.Push(frame, replaceKey)
 }
 
 // Per-field caps for state sent to phones. A single huge prompt / tool output must never make

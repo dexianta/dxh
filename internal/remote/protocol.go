@@ -108,6 +108,7 @@ type ClientEnvelope struct {
 
 	// Action request fields (client -> host).
 	ReqID       string              `json:"req_id,omitempty"`
+	MsgID       string              `json:"msg_id,omitempty"` // send_prompt: the same on a resend, so it runs once
 	TaskID      string              `json:"task_id,omitempty"`
 	ItemID      string              `json:"item_id,omitempty"`
 	Kind        string              `json:"kind,omitempty"`
@@ -142,7 +143,8 @@ type ClientEnvelope struct {
 
 	// State sync fields (host -> client).
 	DefaultTaskID string `json:"default_task_id,omitempty"`
-	Voice         string `json:"voice,omitempty"` // ready or setup, absent on older hosts
+	BootID        string `json:"boot_id,omitempty"` // changes when the host forgets which msg_ids it has seen
+	Voice         string `json:"voice,omitempty"`   // ready or setup, absent on older hosts
 	DirectURL     string `json:"direct_url,omitempty"`
 	// RelayURL is the relay this host is registered on now (no secret), so a phone whose app
 	// was loaded from an older relay address can offer to move. ShareURL, in relay_moved, is

@@ -2,6 +2,7 @@ package remote
 
 import (
 	"encoding/json"
+	"slices"
 	"sync"
 )
 
@@ -59,6 +60,16 @@ func (q *boundedQueue) Notify() <-chan struct{} {
 // or maxBytes, oldest replaceable items are evicted first; if it still doesn't fit, Push
 // returns false without enqueuing.
 func (q *boundedQueue) Push(data []byte, replaceableKey string) bool {
+	return q.push(data, replaceableKey, false)
+}
+
+// PushUrgent enqueues a small frame someone is waiting for ahead of the queued snapshots
+// (which can be megabytes), but behind everything else.
+func (q *boundedQueue) PushUrgent(data []byte) bool {
+	return q.push(data, "", true)
+}
+
+func (q *boundedQueue) push(data []byte, replaceableKey string, urgent bool) bool {
 	if q == nil || len(data) == 0 {
 		return false
 	}
@@ -99,7 +110,11 @@ func (q *boundedQueue) Push(data []byte, replaceableKey string) bool {
 			return false
 		}
 	}
-	q.items = append(q.items, queueItem{data: data, replaceableKey: replaceableKey})
+	at := len(q.items)
+	for urgent && at > 0 && q.items[at-1].replaceableKey != "" {
+		at--
+	}
+	q.items = slices.Insert(q.items, at, queueItem{data: data, replaceableKey: replaceableKey})
 	q.curBytes += len(data)
 	q.signal()
 	return true

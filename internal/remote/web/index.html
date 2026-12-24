@@ -620,6 +620,17 @@ html.kb-compact .composer { padding-block: 4px; }
   max-width: 100%;
   font-size: 15px;
 }
+.outbox:empty { display: none; }
+.outbox { margin-top: 24px; gap: 24px; }
+.outbox .turn { content-visibility: visible; }
+.has-outbox .empty-state { display: none; }
+.outbox .user-bubble { opacity: .72; }
+.outbox .ob-state { display: inline-flex; align-items: center; gap: 6px; }
+.outbox .spinner { width: 10px; height: 10px; border-width: 1.5px; }
+.outbox .failed .ob-state { color: var(--red); }
+.outbox .ob-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.input-card-inner.busy { opacity: .6; pointer-events: none; }
+.stop-btn:disabled { opacity: .5; }
 .prose {
   color: var(--text); word-break: break-word; overflow-wrap: anywhere;
   min-width: 0; max-width: 100%;
@@ -2253,7 +2264,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v89';
+const PWA_VERSION = 'v90';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2354,6 +2365,7 @@ const mobileTheme = (() => {
           <span class="work-elapsed" id="workElapsed"></span>
           <span class="work-detail" id="workDetail"></span>
         </div>
+        <div class="timeline-inner outbox" id="outbox" aria-live="polite"></div>
       </div>
       <button class="jump-bottom-btn" id="jumpBottomBtn" type="button">
         <span class="live-dot jump-dot" aria-hidden="true"></span>
@@ -3241,7 +3253,7 @@ const mobileTheme = (() => {
   function visitMachine(id, target) {
     const h = availableHosts().find(host => host.tunnelId === id);
     if (!h || getHostEffectiveStatus(h).status !== 'online') { showToast('This host is unavailable'); return; }
-    if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
+    if (outboxBusy()) { showToast('Wait for your message to finish sending'); return; }
     const hasExplicitTarget = !!(target && (target.session || target.create));
     switchConnection(id, h.secret, h.relay || '', { skipRestoreTask: hasExplicitTarget, keepCatalogFilters: hasExplicitTarget });
     if (hasExplicitTarget) workspaceTarget = { id, ...target };
@@ -3463,7 +3475,12 @@ const mobileTheme = (() => {
     e2eEnabled: false,
     voiceStatus: '',
     voice: null,
-    pendingPrompt: null,
+    outbox: [],         // messages not in the conversation yet (see queueMessage)
+    heardAt: 0,         // when the connection last brought anything
+    bootId: '',         // the host run that remembers which of them it got
+    pendingDecision: null,
+    answered: null,
+    stopping: null,
     directSkipUntil: 0,
     sessions: [],
     folders: [],
@@ -3975,6 +3992,7 @@ const mobileTheme = (() => {
     pongDeadlineTimer = null;
   }
   function markSocketAlive() {
+    state.heardAt = Date.now();
     clearTimeout(pongDeadlineTimer);
     pongDeadlineTimer = null;
   }
@@ -3997,8 +4015,8 @@ const mobileTheme = (() => {
     state.connected = false;
     state.connRoute = '';
     state.wsDialStartedAt = 0;
+    outboxDisconnected();
     if (wasConnected && !o.quiet) {
-      restorePendingPrompt('Connection dropped before prompt was acknowledged — draft restored');
       state.pendingNoteSave = null;
       if (state.pendingCreateTask) {
         state.pendingCreateTask = null;
@@ -4046,8 +4064,13 @@ const mobileTheme = (() => {
       return;
     }
     clearTimeout(pongDeadlineTimer);
+    const unsent = ws.bufferedAmount;
     pongDeadlineTimer = setTimeout(() => {
       if (state.ws === ws) {
+        if (ws.bufferedAmount !== unsent) { // an image is still going out, so it isn't dead
+          sendPingProbe(timeoutMs);
+          return;
+        }
         forceDropSocket(ws, { quiet: true });
         state.directSkipUntil = 0;
         state.reconnectAttempt = 0;
@@ -4064,27 +4087,16 @@ const mobileTheme = (() => {
     }, 20000);
   }
 
-  function restorePendingPrompt(reason) {
-    const pp = state.pendingPrompt;
-    if (!pp) return;
-    state.pendingPrompt = null;
-    clearTimeout(pp.timer);
-    if (!elInput.value.trim() && pp.text) {
-      elInput.value = pp.text;
-      resizeComposerInput();
-    }
-    if (state.pendingImages.length === 0 && pp.images && pp.images.length > 0) {
-      state.pendingImages = pp.images;
-      renderAttachStrip();
-    }
-    updateComposerState();
-    if (reason) showToast(reason);
-  }
-
   let sendChain = Promise.resolve();
+  // What a tap asks for and nothing else would show failing.
+  const TAPPED = new Set(['respond_input', 'cancel_turn', 'send_queued_now', 'cancel_queued', 'set_permission', 'set_model',
+    'rename_task', 'switch_harness', 'compact', 'clear', 'review', 'sub', 'toggle_folder_pin', 'mark_unread']);
   function sendWS(obj) {
     const ws = state.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      if (TAPPED.has(obj?.type)) showToast('Not connected — try again in a moment');
+      return false;
+    }
     if (state.connRoute === 'relay' && state.e2eEnabled && obj && obj.type !== 'ping' && obj.type !== 'auth' && hasWebCrypto()) {
       const sec = secret;
       sendChain = sendChain.then(async () => {
@@ -4388,7 +4400,6 @@ const mobileTheme = (() => {
     const hostChanged = newTid !== tunnelId || newSec !== secret || nextRelay !== relayOrigin;
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
-    if (state.pendingPrompt) restorePendingPrompt();
     if (!opts?.keepCatalogFilters && tunnelId && machineFilter && machineFilter !== newTid) machineFilter = '';
     if (hostChanged) {
       stashDraft();
@@ -4415,6 +4426,7 @@ const mobileTheme = (() => {
     state.connRoute = '';
     state.directSkipUntil = 0;
     updateHostUI();
+    state.bootId = '';
     state.sessions = [];
     state.folders = [];
     state.pinnedFolders = [];
@@ -4515,7 +4527,7 @@ const mobileTheme = (() => {
       closeVoice('Connection lost. Dictation stopped.');
       clearRelayConnectTimer();
       stopHeartbeat();
-      restorePendingPrompt('Connection dropped before prompt was acknowledged — draft restored');
+      outboxDisconnected();
       state.pendingNoteSave = null;
       if (state.pendingCreateTask) {
         state.pendingCreateTask = null;
@@ -4714,6 +4726,7 @@ const mobileTheme = (() => {
 
   function hasInFlightModalRequest() {
     if (state.voice) return true;
+    if (outboxBusy()) return true;
     if (state.pendingNoteSave) return true;
     if (state.pendingCreateTask) return true;
     if (state.fileReqId && elFileSheet && elFileSheet.classList.contains('open') && !state.fileView) return true;
@@ -4830,6 +4843,7 @@ const mobileTheme = (() => {
           state.pendingSelectTaskId = state.selectedTaskId;
           sendWS({ type: 'select_task', task_id: state.selectedTaskId });
         }
+        flushOutbox(false);
         if (hasOtherSavedHosts() && (Date.now() - state.hostProbeAt) > 30000) {
           probeSavedHosts();
         }
@@ -4907,6 +4921,7 @@ const mobileTheme = (() => {
         if (state.hostOnline) {
           setBanner('', false);
           showToast(`${formatHostName(state.hostName, tunnelId)} is back online`);
+          flushOutbox(false);
         } else {
           setBanner(`${formatHostName(state.hostName, tunnelId)} is offline — waiting for reconnect…`, false, true, true);
         }
@@ -4978,7 +4993,9 @@ const mobileTheme = (() => {
           sendWS({ type: 'select_task', task_id: state.selectedTaskId });
         }
         setBanner('', false);
+        state.bootId = msg.boot_id || '';
         renderAll();
+        flushOutbox(true);
         if (msg.relay_url) offerRelayMove(msg.relay_url);
         break;
 
@@ -5009,15 +5026,8 @@ const mobileTheme = (() => {
         break;
 
       case 'action_result': {
-        if (state.pendingPrompt && msg.req_id && msg.req_id === state.pendingPrompt.reqId) {
-          if (msg.ok) {
-            clearTimeout(state.pendingPrompt.timer);
-            state.pendingPrompt = null;
-          } else {
-            restorePendingPrompt(msg.error ? ('Error: ' + msg.error) : 'Prompt failed — draft restored');
-            break;
-          }
-        }
+        if (outboxAnswered(msg)) break;
+        if (decisionAnswered(msg)) break;
         const bgAct = msg.req_id ? state.bgActionReqIds.get(msg.req_id) : null;
         if (bgAct) {
           state.bgActionReqIds.delete(msg.req_id);
@@ -5769,7 +5779,7 @@ const mobileTheme = (() => {
       elWorkingBar.style.display = 'none';
       return;
     }
-    const verb = t.state === 'running' ? `${t.harness} is working…` : 'background work running…';
+    const verb = state.stopping ? 'Stopping…' : t.state === 'running' ? `${t.harness} is working…` : 'background work running…';
     if (elWorkVerb.textContent !== verb) elWorkVerb.textContent = verb;
     const sinceIso = t.running_since || '';
     if (sinceIso) {
@@ -5822,7 +5832,7 @@ const mobileTheme = (() => {
   function computeTimelineSig(t, activeSubOrBg, turnLimit) {
     const items = Array.isArray(t.timeline) ? t.timeline : [];
     const n = items.length;
-    const parts = [t.id || '', t.state || '', activeSubOrBg ? '1' : '0', String(turnLimit), String(n)];
+    const parts = [t.id || '', t.loading ? 'loading' : '', t.state || '', activeSubOrBg ? '1' : '0', String(turnLimit), String(n)];
     for (let i = 0; i < n; i++) {
       const it = items[i];
       if (!it) continue;
@@ -6011,7 +6021,7 @@ const mobileTheme = (() => {
       state.hasNewBelow = false;
       updateJumpBottomUI();
       hideStickyPrompt();
-      elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(t.cwd)}<br>Ready for your prompt.</p></div>`;
+      elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(t.cwd)}<br>${t.loading ? '<span class="spinner" aria-hidden="true"></span> Loading conversation…' : 'Ready for your prompt.'}</p></div>`;
       return;
     }
 
@@ -6205,7 +6215,6 @@ const mobileTheme = (() => {
 
   function openSessionEntry(s) {
     if (!s) return;
-    if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
     if (s.hostOffline) { retryCatalogSession(s); return; }
     if (s.machine && s.machine === tunnelId && !state.connected) {
       workspaceTarget = {id: tunnelId, session: s};
@@ -6223,6 +6232,15 @@ const mobileTheme = (() => {
       state.pendingSelectTaskId = s.task_id;
       saveCurrentViewState();
       sendWS({ type: 'select_task', task_id: s.task_id });
+      if (state.task?.id !== s.task_id) {
+        // Show it at once: as last seen, or its name until the host sends the conversation.
+        const seen = taskViews.get(JSON.stringify([tunnelId, s.task_id]));
+        setCurrentTask({
+          ...(seen || { id: s.task_id, name: s.name, cwd: s.cwd, folder: s.folder, harness: s.harness, timeline: [], loading: true }),
+          state: s.state, pending_input: null, cached: true,
+        });
+        renderAll();
+      }
       renderSessions();
     } else if (s.native_id) {
       showToast('Opening session…');
@@ -6547,12 +6565,12 @@ const mobileTheme = (() => {
         const btnNow = $('btnSendQueuedNow');
         if (btnNow) btnNow.onclick = () => {
           if (!state.task) return;
-          sendWS({ type: 'send_queued_now', req_id: nextReqId(), task_id: state.task.id });
+          if (sendWS({ type: 'send_queued_now', req_id: nextReqId(), task_id: state.task.id })) holdButton(btnNow);
         };
         const btnCancel = $('btnCancelQueued');
         if (btnCancel) btnCancel.onclick = () => {
           if (!state.task) return;
-          sendWS({ type: 'cancel_queued', req_id: nextReqId(), task_id: state.task.id });
+          if (sendWS({ type: 'cancel_queued', req_id: nextReqId(), task_id: state.task.id })) holdButton(btnCancel);
         };
       }
       elQueue.style.display = 'flex';
@@ -6583,6 +6601,7 @@ const mobileTheme = (() => {
     }
     state.renderedInputKey = inputKey;
     elInputCard.style.display = 'block';
+    queueMicrotask(markDecisionBusy); // once the card below is in place
 
     // Multi-question prompt (ask_question / AskUserQuestion).
     if (Array.isArray(req.questions) && req.questions.length > 0) {
@@ -6675,9 +6694,61 @@ const mobileTheme = (() => {
     return cur === val;
   }
 
-  function sendDecision(reqId, decision) {
+  function sendDecision(inputId, decision) {
+    if (!state.task || state.pendingDecision) return;
+    const reqId = nextReqId();
+    if (!sendWS({ type: 'respond_input', req_id: reqId, task_id: state.task.id, decision })) return;
+    // Answered on screen at once; the card goes away when the host confirms.
+    state.pendingDecision = { reqId, inputId, taskId: state.task.id, timer: setTimeout(() => releaseDecision('No answer from the host — try again'), 10000) };
+    markDecisionBusy();
+  }
+  function markDecisionBusy() {
+    const card = elInputCard.firstElementChild;
+    if (!card) return;
+    const busy = !!state.pendingDecision && state.pendingDecision.inputId === state.lastInputId;
+    card.classList.toggle('busy', busy);
+    const title = card.querySelector('.input-card-title');
+    if (title && busy) title.textContent = 'Sending your answer…';
+  }
+  function releaseDecision(why) {
+    if (!state.pendingDecision) return;
+    clearTimeout(state.pendingDecision.timer);
+    state.pendingDecision = null;
+    renderInputCard(true);
+    if (why) showToast(why);
+  }
+  function decisionAnswered(msg) {
+    const d = state.pendingDecision;
+    if (!d || msg.req_id !== d.reqId) return false;
+    if (!msg.ok) { releaseDecision('Error: ' + (msg.error || 'answer not accepted')); return true; }
+    clearTimeout(d.timer);
+    state.pendingDecision = null;
+    state.answered = { taskId: d.taskId, inputId: d.inputId, at: Date.now() };
+    if (state.task?.id === d.taskId && state.task.pending_input?.id === d.inputId) {
+      state.task = { ...state.task, pending_input: null };
+      renderInputCard(false);
+    }
+    return true;
+  }
+
+  function stopTurn() {
     if (!state.task) return;
-    sendWS({ type: 'respond_input', req_id: nextReqId(), task_id: state.task.id, decision });
+    if (!sendWS({ type: 'cancel_turn', req_id: nextReqId(), task_id: state.task.id })) return;
+    const mine = state.stopping = { taskId: state.task.id };
+    setTimeout(() => {
+      if (state.stopping !== mine) return;
+      state.stopping = null; // still going: let the user press it again
+      renderWorkingBar();
+      updateComposerState();
+    }, 6000);
+    renderWorkingBar();
+    updateComposerState();
+  }
+
+  // Shows a tap was taken: the button comes back when the host redraws it, or after a while.
+  function holdButton(btn) {
+    btn.disabled = true;
+    setTimeout(() => { btn.disabled = false; }, 5000);
   }
 
   // A session is working while its turn runs or its background agents/shells do (the host
@@ -6903,12 +6974,15 @@ const mobileTheme = (() => {
 
   function performKillTask(id, opts = {}) {
     if (!id) return;
+    if (!state.connected) { showToast('Not connected — try again in a moment'); return; }
     const selFolder = projectRootForCwd(state.selectedFolder);
     if (selFolder) state.keepEmptyFolder = selFolder;
     const reqId = nextReqId();
     state.pendingKillIds.set(id, { reqId, acked: false, until: Date.now() + 10000 });
     state.bgActionReqIds.set(reqId, { kind: 'kill_task', taskId: id });
     state.sessions = state.sessions.filter(x => x.task_id !== id);
+    state.outbox = state.outbox.filter(e => e.tid !== tunnelId || e.taskId !== id);
+    saveOutbox();
 
     let nextSelectId = '';
     if (id === state.selectedTaskId) {
@@ -8262,8 +8336,9 @@ const mobileTheme = (() => {
     const hasImages = state.pendingImages.length > 0;
     const isLocalCmd = !hasImages && /^\/(help|sessions|controls|theme|host|scan|reload|new|sticky|unread|note|park|refresh|find)\b/i.test(trimmed);
     const onlineTask = state.connected && state.hostOnline && !!state.task;
+    const canWrite = !!state.task && !!tunnelId && !state.revoked; // offline too: it goes out on reconnect
     $('btnDismissQuestion').style.display = onlineTask && state.task.needs_reply ? '' : 'none';
-    elSend.disabled = !((onlineTask && (hasText || hasImages)) || isLocalCmd);
+    elSend.disabled = !((canWrite && (hasText || hasImages)) || isLocalCmd);
     elSaveComposerNote.disabled = !(onlineTask && hasText);
     elSaveComposerNote.classList.toggle('ready', onlineTask && hasText);
     const btnImg = $('btnAttachImage');
@@ -8272,6 +8347,7 @@ const mobileTheme = (() => {
     const curSummary = state.task ? state.sessions.find(s => s.task_id && s.task_id === state.task.id) : null;
     const isYourTurn = !!(state.task && !isRunning && (state.task.state === 'needs_input' || state.task.needs_reply || (curSummary && curSummary.needs_input)));
     elStop.style.display = isRunning ? 'inline-flex' : 'none';
+    elStop.disabled = !!state.stopping;
     $('btnVoice').hidden = !onlineTask;
     $('btnVoice').disabled = !!state.pendingSelectTaskId;
     elInput.placeholder = isRunning
@@ -8283,7 +8359,9 @@ const mobileTheme = (() => {
 
   function renderAll() {
     renderHeader();
+    reconcileOutbox();
     renderTimeline();
+    renderOutbox();
     renderStrips();
     renderInputCard(false);
     if (elDrawer.classList.contains('open')) {
@@ -9420,7 +9498,7 @@ const mobileTheme = (() => {
     }
     if (btn.dataset.enrollHost) { requestHostEnrollment(h); return; }
     if (btn.dataset.cancelEnroll) { cancelHostEnrollment(h); return; }
-    if (state.pendingPrompt) { showToast('Wait for your message to finish sending'); return; }
+    if (outboxBusy()) { showToast('Wait for your message to finish sending'); return; }
     if (btn.dataset.delHost) {
       if (!confirm('Forget ' + name + ' on this phone?')) return;
       if (id === tunnelId) switchConnection('', '');
@@ -10349,6 +10427,8 @@ const mobileTheme = (() => {
   const drafts = new Map();
   function forgetDrafts(id) {
     for (const [key, draft] of drafts) if (draft.host === id) drafts.delete(key);
+    state.outbox = state.outbox.filter(e => e.tid !== id);
+    saveOutbox();
   }
 
   function stashDraft() {
@@ -10364,7 +10444,18 @@ const mobileTheme = (() => {
     clearComposerInput();
   }
 
+  const taskViews = new Map(); // conversations seen last, to open them without waiting
   function setCurrentTask(task) {
+    // The confirmation overtakes older updates, which still ask what was just answered.
+    const a = state.answered;
+    if (a && a.taskId === task.id && a.inputId === task.pending_input?.id && Date.now() - a.at < 10000) {
+      task = { ...task, pending_input: null };
+    }
+    const viewKey = JSON.stringify([tunnelId, task.id]);
+    taskViews.delete(viewKey);
+    if (!task.loading) taskViews.set(viewKey, task);
+    if (taskViews.size > 4) taskViews.delete(taskViews.keys().next().value);
+    if (state.stopping && (state.stopping.taskId !== task.id || task.state !== 'running')) state.stopping = null;
     if (state.task?.id === task.id) { state.task = task; return; }
     if (state.task) stashDraft();
     state.task = task;
@@ -10391,6 +10482,279 @@ const mobileTheme = (() => {
     updateComposerState();
   }
 
+  const HOST_COMMANDS = new Set(['sub', 'diff', 'compact', 'clear', 'review', 'model', 'permission', 'auto', 'ask',
+    'rename', 'stop', 'cancel', 'kill']);
+
+  // The outbox: every message is on screen from the moment Send is tapped until it is in the
+  // conversation. It survives a dropped connection, and the app being closed (text only), and
+  // goes out again by itself: its id makes the host run it once however often it arrives.
+  //   waiting: for a connection · sending: on its way · accepted: not in the conversation
+  //   yet · failed: up to the user
+  const OUTBOX_KEY = 'dxh_outbox';
+  const OUTBOX_MAX_WAIT = 10 * 60 * 1000; // don't surprise anyone with an old message
+  let outboxTimer = null;
+
+  function saveOutbox() {
+    try {
+      const keep = state.outbox.filter(e => e.status !== 'accepted').slice(-20)
+        .map(({ id, tid, taskId, text, imageCount, at, baseline, status, error, everSent, boot }) =>
+          ({ id, tid, taskId, text, imageCount, at, baseline, status, error, everSent, boot }));
+      if (keep.length) localStorage.setItem(OUTBOX_KEY, JSON.stringify(keep));
+      else localStorage.removeItem(OUTBOX_KEY);
+    } catch (_) {}
+  }
+
+  function loadOutbox() {
+    let saved = [];
+    try { saved = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); } catch (_) {}
+    for (const e of Array.isArray(saved) ? saved : []) {
+      if (!e || !e.id || !e.taskId || Date.now() - e.at > 7 * 24 * 3600 * 1000) continue;
+      e.images = [];
+      if (e.status === 'sending') e.status = 'waiting';
+      if (e.imageCount && e.status === 'waiting') {
+        e.status = 'failed';
+        e.error = 'the app closed before the images were sent';
+      }
+      state.outbox.push(e);
+    }
+    if (state.outbox.length) startOutboxTimer();
+  }
+
+  function newMessageId() {
+    const b = new Uint8Array(16);
+    crypto.getRandomValues(b);
+    return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  function flatText(v) { return String(v || '').replace(/\s+/g, ' ').trim(); }
+
+  // How often a message like e is in the conversation or its queue. The host puts a line about
+  // images above the text and cuts very long ones short.
+  function countShown(t, e) {
+    const want = flatText(e.text);
+    let n = 0;
+    const shown = (t.timeline || []).filter(it => it.kind === 'user').map(it => it.text).concat(t.queued_prompts || []);
+    for (const raw of shown) {
+      let got = flatText(raw);
+      if (e.imageCount && got.startsWith('▸ 📎')) {
+        if (got.endsWith(want)) n++;
+        continue;
+      }
+      const cut = '…(truncated)';
+      if (got.endsWith(cut)) {
+        got = got.slice(0, -cut.length).trim();
+        if (got && want.startsWith(got)) n++;
+      } else if (got === want) n++;
+    }
+    return n;
+  }
+
+  // How many like e are accounted for without it: shown already, or on their way before it.
+  function baselineFor(t, e) {
+    const earlier = state.outbox.slice(0, state.outbox.indexOf(e))
+      .filter(o => o.tid === e.tid && o.taskId === e.taskId && o.status !== 'failed' && flatText(o.text) === flatText(e.text));
+    return countShown(t, e) + earlier.length;
+  }
+
+  function queueMessage(text, images) {
+    const t = state.task;
+    const e = {
+      id: newMessageId(), tid: tunnelId, taskId: t.id, text, images, imageCount: images.length,
+      at: Date.now(), status: 'waiting', error: '', everSent: false, boot: '',
+    };
+    state.outbox.push(e);
+    e.baseline = t.loading || t.cached ? null : baselineFor(t, e);
+    startOutboxTimer();
+    if (state.connected) flushOutbox(false);
+    else dialNow();
+    saveOutbox();
+    renderOutbox();
+  }
+
+  // A tap shouldn't sit out the pause between two connection attempts.
+  function dialNow() {
+    if (state.revoked || state.connected || pendingAttempts.length > 0) return;
+    state.reconnectAttempt = 0;
+    connect();
+  }
+
+  function transmitMessage(e) {
+    e.reqId = nextReqId();
+    const payload = { type: 'send_prompt', req_id: e.reqId, msg_id: e.id, task_id: e.taskId, text: e.text };
+    if (e.images.length) payload.attachments = e.images.map(img => ({ name: img.name, mime_type: img.mime_type, data: img.data }));
+    if (!sendWS(payload)) return;
+    e.status = 'sending';
+    e.everSent = true;
+    e.boot = state.bootId;
+    e.movedAt = Date.now();
+    e.unsent = Infinity;
+    e.probedAt = 0;
+    // Nothing heard for a while, as when the phone was asleep: is the connection still there?
+    if (Date.now() - state.heardAt > 8000) probeFor(e);
+  }
+
+  function probeFor(e) {
+    e.probedAt = Date.now();
+    sendPingProbe(e.images.length ? 6000 : 2500);
+  }
+
+  function failMessage(e, why) {
+    e.status = 'failed';
+    e.error = why;
+  }
+
+  // flushOutbox sends what waits. One that went out before and wasn't confirmed only goes
+  // again once it can't run twice: the host still knows its id, or (synced) the conversation
+  // just received doesn't have it.
+  function flushOutbox(synced) {
+    if (!state.connected || !state.hostOnline) return;
+    for (const e of state.outbox) {
+      if (e.tid !== tunnelId || e.status !== 'waiting') continue;
+      if (Date.now() - e.at > OUTBOX_MAX_WAIT) { // the timer stands still while the phone sleeps
+        failMessage(e, 'no connection for a while');
+        continue;
+      }
+      if (e.everSent) {
+        if (!synced) continue;
+        const seen = state.task && !state.task.loading && !state.task.cached && state.task.id === e.taskId;
+        // The conversation only settles it for plain messages: it words the others differently.
+        const plain = !e.imageCount && e.text.length < 2000 && !e.text.startsWith('/');
+        if (!(e.boot && e.boot === state.bootId) && !(seen && plain)) {
+          failMessage(e, 'the connection dropped, so it may not have arrived');
+          continue;
+        }
+      }
+      transmitMessage(e);
+    }
+    saveOutbox();
+    renderOutbox();
+  }
+
+  function outboxDisconnected() {
+    for (const e of state.outbox) if (e.tid === tunnelId && e.status === 'sending') e.status = 'waiting';
+    releaseDecision(state.pendingDecision ? 'Connection dropped — check your answer went through' : '');
+    state.stopping = null;
+    saveOutbox();
+    renderOutbox();
+  }
+
+  // On its way right now, so changing hosts should wait a moment.
+  function outboxBusy() {
+    return state.outbox.some(e => e.tid === tunnelId && e.status === 'sending' && Date.now() - e.movedAt < 5000);
+  }
+
+  function outboxAnswered(msg) {
+    const e = msg.req_id && state.outbox.find(o => o.reqId === msg.req_id && o.tid === tunnelId);
+    if (!e) return false;
+    if (!msg.ok) failMessage(e, msg.error || 'the host refused it');
+    else if (msg.message) { // it became something else, e.g. a side sub-agent
+      dropMessage(e);
+      showToast(msg.message);
+    } else {
+      e.status = 'accepted';
+      e.movedAt = Date.now();
+    }
+    saveOutbox();
+    renderOutbox();
+    return true;
+  }
+
+  function dropMessage(e) {
+    state.outbox = state.outbox.filter(o => o !== e);
+  }
+
+  // Lets go of messages the conversation shows now.
+  function reconcileOutbox() {
+    const t = state.task;
+    if (!t || t.loading || t.cached || !state.outbox.length) return;
+    const before = state.outbox.length;
+    for (const e of state.outbox) {
+      if (e.tid !== tunnelId || e.taskId !== t.id) continue;
+      // Not sent yet, or written before the conversation was here: whatever it shows is older.
+      if (!e.everSent || e.baseline == null) e.baseline = baselineFor(t, e);
+    }
+    state.outbox = state.outbox.filter(e => e.tid !== tunnelId || e.taskId !== t.id || countShown(t, e) <= e.baseline);
+    if (state.outbox.length !== before) saveOutbox();
+  }
+
+  function startOutboxTimer() {
+    if (outboxTimer) return;
+    outboxTimer = setInterval(() => {
+      const now = Date.now();
+      let changed = false;
+      for (const e of state.outbox.slice()) {
+        if (e.status === 'accepted' && now - e.movedAt > 8000) {
+          dropMessage(e); // confirmed, and the conversation words it differently
+          changed = true;
+        } else if (e.status === 'waiting' && now - e.at > OUTBOX_MAX_WAIT) {
+          failMessage(e, 'no connection for a while');
+          changed = true;
+        } else if (e.status === 'sending' && e.tid === tunnelId) {
+          const unsent = state.ws ? state.ws.bufferedAmount : 0;
+          if (unsent > 0 && unsent < e.unsent) { e.unsent = unsent; e.movedAt = now; } // still uploading
+          if (now - e.movedAt > 20000) {
+            failMessage(e, 'no answer from the host');
+            changed = true;
+          } else if (now - Math.max(e.movedAt, e.probedAt) > (e.images.length ? 7000 : 3000)) {
+            probeFor(e); // if the connection is dead, find out now and send again on a new one
+          }
+        }
+      }
+      if (changed) { saveOutbox(); renderOutbox(); }
+      if (!state.outbox.some(e => e.status !== 'failed')) { clearInterval(outboxTimer); outboxTimer = null; }
+    }, 500);
+  }
+
+  const elOutbox = $('outbox');
+  function renderOutbox() {
+    const mine = state.task ? state.outbox.filter(e => e.tid === tunnelId && e.taskId === state.task.id) : [];
+    const sig = JSON.stringify(mine.map(e => [e.id, e.status, e.error, state.connected]));
+    if (elOutbox.dataset.sig === sig) return;
+    const follow = isTimelineAtBottom();
+    elOutbox.dataset.sig = sig;
+    elTimeline.classList.toggle('has-outbox', mine.length > 0);
+    elOutbox.innerHTML = mine.map(e => {
+      const failed = e.status === 'failed';
+      const label = failed ? 'Not sent · ' + e.error
+        : e.status === 'accepted' ? 'Sent'
+          : e.status === 'waiting' ? 'Waiting for connection…' : 'Sending…';
+      const spin = failed || e.status === 'accepted' ? '' : '<span class="spinner" aria-hidden="true"></span>';
+      const img = e.imageCount ? `▸ 📎 ${e.imageCount} image(s)${e.text ? '\n' : ''}` : '';
+      const actions = failed
+        ? '<button class="opt-btn primary" type="button" data-ob="retry">Retry</button><button class="opt-btn" type="button" data-ob="edit">Edit</button><button class="opt-btn" type="button" data-ob="drop">Discard</button>'
+        : e.status === 'waiting' && !e.everSent ? '<button class="opt-btn" type="button" data-ob="edit">Edit</button>' : '';
+      return `<div class="turn${failed ? ' failed' : ''}" data-id="${esc(e.id)}"><div class="turn-body"><div>` +
+        `<div class="msg-head"><span class="who you">You</span><span class="ob-state">${spin}${esc(label)}</span></div>` +
+        `<div class="user-bubble">${formatUserPromptHTML(img + e.text)}</div>` +
+        (actions ? `<div class="ob-actions">${actions}</div>` : '') + '</div></div></div>';
+    }).join('');
+    if (follow && mine.length) elTimeline.scrollTop = elTimeline.scrollHeight;
+  }
+  elOutbox.addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-ob]');
+    const e = btn && state.outbox.find(o => o.id === btn.closest('[data-id]').dataset.id);
+    if (!e) return;
+    if (btn.dataset.ob === 'retry') {
+      if (e.imageCount && !e.images.length) { showToast('The images are gone — use Edit and add them again'); return; }
+      Object.assign(e, { status: 'waiting', error: '', at: Date.now(), everSent: false });
+      startOutboxTimer();
+      if (state.connected) flushOutbox(false);
+      else dialNow();
+    } else {
+      dropMessage(e);
+      if (btn.dataset.ob === 'edit') {
+        elInput.value = e.text + (elInput.value.trim() ? '\n' + elInput.value : '');
+        state.pendingImages = e.images.concat(state.pendingImages);
+        renderAttachStrip();
+        resizeComposerInput();
+        updateComposerState();
+        elInput.focus();
+      }
+    }
+    saveOutbox();
+    renderOutbox();
+  });
+
   function sendPrompt() {
     if (state.voice) return;
     const text = elInput.value.trim();
@@ -10400,6 +10764,10 @@ const mobileTheme = (() => {
     if (slashM && (!hasImages || slashM[1].toLowerCase() === 'sub')) {
       const cmd = slashM[1].toLowerCase();
       const arg = (slashM[2] || '').trim();
+      if (HOST_COMMANDS.has(cmd) && !(state.connected && state.hostOnline)) {
+        showToast('Not connected — try again in a moment'); // the command stays in the box
+        return;
+      }
       switch (cmd) {
         case 'sub': {
           if (!state.task) { openDrawer(); return; }
@@ -10600,9 +10968,7 @@ const mobileTheme = (() => {
         case 'stop':
         case 'cancel': {
           clearComposerInput();
-          if (!state.task) return;
-          sendWS({ type: 'cancel_turn', req_id: nextReqId(), task_id: state.task.id });
-          showToast('Cancelling turn…');
+          stopTurn();
           return;
         }
         case 'kill': {
@@ -10616,32 +10982,9 @@ const mobileTheme = (() => {
     }
     if (!state.task) return;
     if (state.manualUnreadTaskId === state.task.id) state.manualUnreadTaskId = '';
-    const reqId = nextReqId();
-    const payload = { type: 'send_prompt', req_id: reqId, task_id: state.task.id, text };
-    const savedImages = hasImages ? state.pendingImages.slice() : [];
-    if (hasImages) {
-      payload.attachments = savedImages.map(img => ({
-        name: img.name,
-        mime_type: img.mime_type,
-        data: img.data,
-      }));
-    }
-    if (!sendWS(payload)) {
-      showToast('Not connected');
-      return;
-    }
-    if (state.pendingPrompt) clearTimeout(state.pendingPrompt.timer);
-    state.pendingPrompt = {
-      reqId,
-      text,
-      images: savedImages,
-      timer: setTimeout(() => {
-        if (state.pendingPrompt && state.pendingPrompt.reqId === reqId) {
-          restorePendingPrompt('Host did not acknowledge prompt — draft restored');
-        }
-      }, 10000),
-    };
+    const images = state.pendingImages.slice();
     clearComposerInput();
+    queueMessage(text, images);
     scrollTimelineToBottom(true);
   }
 
@@ -11243,11 +11586,7 @@ const mobileTheme = (() => {
     const text = elInput.value.trim();
     if (state.task && text) saveNoteText(elInput, 'save_note', text);
   };
-  elStop.onclick = () => {
-    if (!state.task) return;
-    sendWS({ type: 'cancel_turn', req_id: nextReqId(), task_id: state.task.id });
-    showToast('Cancelling turn…');
-  };
+  elStop.onclick = stopTurn;
 
   $('ctrlHarness').onchange = ev => {
     if (!state.task) return;
@@ -11396,6 +11735,7 @@ const mobileTheme = (() => {
     }
   });
 
+  loadOutbox();
   startDirectory();
   updateHostUI();
   updateInstallButton();
