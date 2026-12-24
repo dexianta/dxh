@@ -40,6 +40,10 @@ const UpdateConnection = "connection"
 // newer dxh once its work is done (Upgrading).
 const UpdateUpgrade = "upgrade"
 
+// UpdateCacheRefresh is a client-local update emitted when a background stale-while-revalidate
+// refresh on a remote client finishes, waking the UI to re-render with fresh cached state.
+const UpdateCacheRefresh = "cache_refresh"
+
 // Upgrading is implemented by the socket client: a window newer than its server asks it, once,
 // to leave for the newer dxh at its first idle moment (docs/server.md §8.4).
 type Upgrading interface {
@@ -124,6 +128,7 @@ func DialCustom(ctx context.Context, dialFn DialWSFunc, hello Hello) (*Client, W
 		return nil, Welcome{}, err
 	}
 	cache := newReadCacheWithTTL(remoteCacheMaxAge, remoteListMaxAge)
+	cache.swr = true
 	t := &socketTransport{
 		dial:    dialFn,
 		remote:  true,
@@ -136,7 +141,13 @@ func DialCustom(ctx context.Context, dialFn DialWSFunc, hello Hello) (*Client, W
 		pingEvery:   pingEvery,
 		pingTimeout: pingTimeout,
 	}
-	c := &Client{t: t, updates: t.updates.C(), conn: t, cache: cache}
+	c := &Client{
+		t:         t,
+		updates:   t.updates.C(),
+		conn:      t,
+		cache:     cache,
+		onRefresh: func(taskID string) { t.updates.Add(manager.Update{TaskID: taskID, Kind: UpdateCacheRefresh}) },
+	}
 	t.reconnected = c.replayWindowState
 	t.attach(l, w, false)
 	return c, w, nil

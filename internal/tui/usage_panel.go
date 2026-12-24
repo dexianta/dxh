@@ -73,6 +73,9 @@ func (m *Model) usageSnapshotMap() map[core.Harness]core.ProviderUsage {
 	if len(m.providerUsage) > 0 {
 		return m.providerUsage
 	}
+	if m.onRemoteHost() && m.usageLoading {
+		return nil
+	}
 	return m.mgr.ProviderUsageSnapshot()
 }
 

@@ -43,7 +43,7 @@ var execFiles = []string{"attachments.go", "copy_find.go", "markdown.go", "notif
 var managerFuncs = map[string][]string{
 	"DefaultForkName":          {"app.go"},
 	"IsIsolatedRemoteForkPath": {"catalog_cockpit.go"},
-	"IsNativeKilledAt":         {"app.go"},
+	"IsNativeKilledAt":         {"catalog_insights_data.go", "host_switch.go"},
 	"MatchesDirScope":          {"app.go"},
 	"OutsideForkWorktreeRoot":  {"catalog_cockpit.go"},
 	"ParseSubagentArgs":        {"app.go"},

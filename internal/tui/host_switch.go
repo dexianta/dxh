@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -44,6 +45,8 @@ type remoteHostConnectedMsg struct {
 	backend        backend.Backend
 	welcome        backend.Welcome
 	closeFn        func()
+	cancelWatch    func() bool // disarms dialCtx cancellation hook only once accepted on UI loop
+	warmed         bool        // true if pre-warm finished before the 3s cap
 	err            error
 }
 
@@ -51,6 +54,24 @@ type remoteHostUpdateMsg struct {
 	seq    int
 	update manager.Update
 	closed bool
+}
+
+type remoteSessionMetaLoadedMsg struct {
+	hostSeq int
+	epoch   uint64
+	entries map[string]core.SessionMeta
+	keyGens map[string]uint64
+}
+
+type remoteMetaOverlayEntry struct {
+	meta  core.SessionMeta
+	opSeq uint64
+}
+
+type remoteInterruptedLoadedMsg struct {
+	hostSeq int
+	gen     uint64
+	stopped map[string]bool
 }
 
 type remoteUploadSendKind int
@@ -195,33 +216,46 @@ func (m *Model) attachRemoteHost(target backend.PeerRef, taskID, catalogKey stri
 	m.hostPendingTaskID = taskID
 	m.setToast(fmt.Sprintf("⑂ Connecting to @%s…", target.Name))
 
+	warmTop := fromLocalChat || (!m.onRemoteHost() && m.mode == modeChat && catalogKey == "" && !returnAllHosts)
+
 	return func() tea.Msg {
-		defer dialCancel()
-		b, w, closeFn, err := m.dialRemoteHost(dialCtx, target)
+		b, w, rawClose, err := m.dialRemoteHost(dialCtx, target)
+		var closeOnce sync.Once
+		var closeFn func()
+		if rawClose != nil {
+			closeFn = func() { closeOnce.Do(rawClose) }
+		}
+		var cancelWatch func() bool
+		if err == nil && closeFn != nil {
+			// Keep the cancellation hook armed across warm-up AND message delivery until
+			// handleRemoteHostConnected explicitly accepts ownership, so closing the Model
+			// while remoteHostConnectedMsg is still queued can never strand the connection.
+			cancelWatch = context.AfterFunc(dialCtx, func() {
+				closeFn()
+			})
+		}
+		warmed := false
+		if err == nil && b != nil && dialCtx.Err() == nil {
+			warmed = warmRemoteBackendCache(dialCtx, b, taskID, warmTop)
+		}
 		// If the dial was cancelled (e.g. Esc or Model.Close()) after the socket opened,
 		// close the newly opened connection immediately so it never leaks.
 		if dialCtx.Err() != nil {
+			if cancelWatch != nil {
+				cancelWatch()
+			}
 			if closeFn != nil {
 				closeFn()
 			}
+			dialCancel()
 			return remoteHostConnectedMsg{
 				dialSeq: dialSeq,
 				target:  target,
 				err:     dialCtx.Err(),
 			}
 		}
-		if err == nil && b != nil {
-			warmRemoteBackendCache(dialCtx, b, taskID)
-			if dialCtx.Err() != nil {
-				if closeFn != nil {
-					closeFn()
-				}
-				return remoteHostConnectedMsg{
-					dialSeq: dialSeq,
-					target:  target,
-					err:     dialCtx.Err(),
-				}
-			}
+		if err != nil {
+			dialCancel()
 		}
 		return remoteHostConnectedMsg{
 			dialSeq:        dialSeq,
@@ -233,6 +267,8 @@ func (m *Model) attachRemoteHost(target backend.PeerRef, taskID, catalogKey stri
 			backend:        b,
 			welcome:        w,
 			closeFn:        closeFn,
+			cancelWatch:    cancelWatch,
+			warmed:         warmed,
 			err:            err,
 		}
 	}
@@ -240,9 +276,27 @@ func (m *Model) attachRemoteHost(target backend.PeerRef, taskID, catalogKey stri
 
 func (m *Model) handleRemoteHostConnected(msg remoteHostConnectedMsg) (tea.Model, tea.Cmd) {
 	if msg.dialSeq != m.hostDialSeq {
+		if msg.cancelWatch != nil {
+			msg.cancelWatch()
+		}
 		if msg.closeFn != nil {
 			msg.closeFn()
 		}
+		return m, nil
+	}
+	// Disarm the dialCtx cancellation hook BEFORE cancelling m.hostDialCancel; if Stop returns
+	// false, dialCtx already timed out/cancelled and closed closeFn concurrently.
+	if msg.cancelWatch != nil && !msg.cancelWatch() {
+		if m.hostDialCancel != nil {
+			m.hostDialCancel()
+			m.hostDialCancel = nil
+		}
+		m.hostConnecting = ""
+		m.hostPendingTaskID = ""
+		if msg.closeFn != nil {
+			msg.closeFn()
+		}
+		m.setErrorToast(fmt.Sprintf("@%s: connection timed out", msg.target.Name))
 		return m, nil
 	}
 	if m.hostDialCancel != nil {
@@ -290,6 +344,12 @@ func (m *Model) handleRemoteHostConnected(msg remoteHostConnectedMsg) (tea.Model
 	m.inputPos = 0
 	m.attachments = nil
 	m.resetHostCaches()
+	if msg.warmed {
+		m.draining = m.mgr.Draining()
+		m.providerUsage = m.mgr.ProviderUsageSnapshot()
+	} else if msg.welcome.Draining {
+		m.draining = m.mgr.Draining()
+	}
 
 	uCtx, uCancel := context.WithCancel(context.Background())
 	m.hostUpdateCtx = uCtx
@@ -297,7 +357,11 @@ func (m *Model) handleRemoteHostConnected(msg remoteHostConnectedMsg) (tea.Model
 	m.hostBg = newRemoteAsyncWorker(uCtx, m.mgr)
 
 	var cmds []tea.Cmd
+	m.usageLoading = true
 	cmds = append(cmds, waitForRemoteHostUpdate(uCtx, seq, m.mgr), m.fetchModelsCmd(), m.fetchUsageCmd())
+	if !m.hasBulkReads() {
+		cmds = append(cmds, m.fetchRemoteSessionMetaCmd(), m.fetchRemoteInterruptedCmd())
+	}
 
 	// Select target task or stay in the remote host's live Catalog.
 	switch {
@@ -352,14 +416,17 @@ func (m *Model) handleRemoteHostConnected(msg remoteHostConnectedMsg) (tea.Model
 
 // warmRemoteBackendCache populates the remote client's read cache in parallel over the
 // multiplexed WebSocket (one single RTT instead of sequential stalls when entering chat or
-// pressing Esc to Catalog).
-func warmRemoteBackendCache(ctx context.Context, b backend.Backend, taskID string) {
+// pressing Esc to Catalog), propagating a 3s deadline context through every RPC so nothing
+// lingers behind fetch mutexes on timeout or cancellation.
+func warmRemoteBackendCache(ctx context.Context, b backend.Backend, taskID string, warmTopTask bool) bool {
 	if b == nil || ctx.Err() != nil {
-		return
+		return false
 	}
-	bulk := true
-	if c, ok := b.(*backend.Client); ok {
-		bulk = c.HasBulkReads()
+	warmCtx, warmCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer warmCancel()
+	if rc, ok := b.(*backend.Client); ok {
+		rc.WarmRemoteCatalog(warmCtx, taskID, warmTopTask)
+		return warmCtx.Err() == nil
 	}
 	calls := []func(){
 		func() { _ = b.SortedSnapshots() },
@@ -370,13 +437,9 @@ func warmRemoteBackendCache(ctx context.Context, b backend.Backend, taskID strin
 		func() { _ = b.ProviderUsageSnapshot() },
 		func() { _ = b.InstalledHarnesses() },
 		func() { _ = b.Draining() },
-	}
-	if bulk {
-		calls = append(calls,
-			func() { _ = b.AllSessionMeta() },
-			func() { _ = b.KilledNative() },
-			func() { _ = b.AllInterruptedWork() },
-		)
+		func() { _ = b.AllSessionMeta() },
+		func() { _ = b.KilledNative() },
+		func() { _ = b.AllInterruptedWork() },
 	}
 	for _, h := range allHarnesses {
 		harness := h
@@ -400,8 +463,9 @@ func warmRemoteBackendCache(ctx context.Context, b backend.Backend, taskID strin
 	}()
 	select {
 	case <-done:
-	case <-ctx.Done():
-	case <-time.After(3 * time.Second):
+		return true
+	case <-warmCtx.Done():
+		return false
 	}
 }
 
@@ -427,12 +491,11 @@ func waitForRemoteHostUpdate(ctx context.Context, seq int, b backend.Backend) te
 			if !ok {
 				return remoteHostUpdateMsg{seq: seq, closed: true}
 			}
-			// Coalesce bursty ordinary updates already buffered in the channel so Bubble Tea
-			// redraws once per streaming burst instead of stalling behind back-to-back renders.
-			isOrdinary := func(k string) bool {
-				return k == "event" || k == "state" || k == "task"
-			}
-			if isOrdinary(u.Kind) {
+			// Coalesce bursty streaming "event" updates already buffered in the channel so Bubble Tea
+			// redraws once per token burst instead of stalling behind back-to-back renders. Never
+			// coalesce lifecycle updates ("state", "task", "tasks", etc.) so state transitions are
+			// never dropped.
+			if u.Kind == "event" {
 				for i := 0; i < 64; i++ {
 					select {
 					case <-ctx.Done():
@@ -444,7 +507,7 @@ func waitForRemoteHostUpdate(ctx context.Context, seq int, b backend.Backend) te
 							return remoteHostUpdateMsg{seq: seq, closed: true}
 						}
 						u = next
-						if !isOrdinary(next.Kind) {
+						if next.Kind != "event" {
 							return remoteHostUpdateMsg{seq: seq, update: u}
 						}
 					default:
@@ -466,19 +529,79 @@ func (m *Model) handleRemoteHostUpdate(msg remoteHostUpdateMsg) (tea.Model, tea.
 		cmd := m.detachRemoteHost(fmt.Sprintf("⑂ Disconnected from @%s — returned to local view", host), false)
 		return m, cmd
 	}
+	var extras []tea.Cmd
 	switch msg.update.Kind {
 	case "usage":
 		m.providerUsage = m.mgr.ProviderUsageSnapshot()
 		m.lastUsageRefresh = time.Now()
+		m.usageLoading = false
 	case backend.UpdateConnection:
 		if _, cut := m.cutOff(); !cut {
-			m.afterReconnect()
+			// Reconnect just cleared the remote read cache. Run cache warm-up, usage,
+			// draining, alert checks, and legacy hydration asynchronously off the UI thread
+			// (completed in remoteReconnectStateMsg) so nothing blocks on cleared cache reads.
+			if cmd := m.afterReconnect(); cmd != nil {
+				extras = append(extras, cmd)
+			}
+			if !m.hasBulkReads() {
+				m.invalidateRemoteMeta()
+				m.remoteInterruptedNeedListRescan = true
+			}
+			if m.hostUpdateCancel == nil {
+				return m, nil
+			}
+			wait := waitForRemoteHostUpdate(m.hostUpdateCtx, msg.seq, m.mgr)
+			if len(extras) > 0 {
+				return m, tea.Batch(append([]tea.Cmd{wait}, extras...)...)
+			}
+			return m, wait
+		} else {
+			m.remoteReconnectWarming = false
 		}
 	case manager.UpdateDraining:
 		m.draining = m.mgr.Draining()
+	case backend.UpdateCacheRefresh:
+		// Background stale-while-revalidate refresh landed; sync model-owned fields and re-render.
+		switch msg.update.TaskID {
+		case "usage":
+			m.providerUsage = m.mgr.ProviderUsageSnapshot()
+			m.lastUsageRefresh = time.Now()
+			m.usageLoading = false
+		case "draining":
+			m.draining = m.mgr.Draining()
+		case "meta":
+			if !m.hasBulkReads() {
+				m.invalidateRemoteMeta()
+				if cmd := m.fetchRemoteSessionMetaCmd(); cmd != nil {
+					extras = append(extras, cmd)
+				}
+			} else {
+				m.pruneRemoteMetaOverlay()
+			}
+		case "list":
+			if !m.hasBulkReads() {
+				// Re-check for newly arrived task rows that were absent in the stale SWR list.
+				if cmd := m.fetchRemoteSessionMetaCmd(); cmd != nil {
+					extras = append(extras, cmd)
+				}
+				if m.remoteInterruptedNeedListRescan {
+					m.remoteInterruptedNeedListRescan = false
+					if cmd := m.fetchRemoteInterruptedCmd(); cmd != nil {
+						extras = append(extras, cmd)
+					}
+				}
+			}
+		}
 	case "session_meta":
-		if m.hasBulkReads() && m.hostBg != nil {
-			m.hostBg.scheduleRewarm(rewarmSessionMeta)
+		if m.hasBulkReads() {
+			if m.hostBg != nil {
+				m.hostBg.scheduleRewarm(rewarmSessionMeta)
+			}
+		} else {
+			m.invalidateRemoteMeta()
+			if cmd := m.fetchRemoteSessionMetaCmd(); cmd != nil {
+				extras = append(extras, cmd)
+			}
 		}
 	case "folders":
 		if m.hostBg != nil {
@@ -488,18 +611,441 @@ func (m *Model) handleRemoteHostUpdate(msg remoteHostUpdateMsg) (tea.Model, tea.
 		if m.hostBg != nil {
 			m.hostBg.scheduleRewarm(rewarmParked)
 		}
-	case "tasks":
+	case "tasks", "task":
 		if m.hostBg != nil {
 			m.hostBg.scheduleRewarm(rewarmAll)
+		}
+		if !m.hasBulkReads() {
+			m.invalidateRemoteMeta()
+			if cmd := m.fetchRemoteSessionMetaCmd(); cmd != nil {
+				extras = append(extras, cmd)
+			}
+			m.remoteInterruptedNeedListRescan = true
+			if cmd := m.fetchRemoteInterruptedCmd(); cmd != nil {
+				extras = append(extras, cmd)
+			}
+		}
+	case "state":
+		if !m.hasBulkReads() {
+			m.remoteInterruptedNeedListRescan = true
+			if cmd := m.fetchRemoteInterruptedCmd(); cmd != nil {
+				extras = append(extras, cmd)
+			}
 		}
 	}
 	m.checkRemoteTaskAlerts()
 	if m.hostUpdateCancel == nil {
 		return m, nil
 	}
-	// Reuse a non-nil context tied to the current attachment via a fresh child? No: keep the
-	// attachment's context directly on m.hostUpdateCtx so Close/detach cancels every waiter.
-	return m, waitForRemoteHostUpdate(m.hostUpdateCtx, msg.seq, m.mgr)
+	wait := waitForRemoteHostUpdate(m.hostUpdateCtx, msg.seq, m.mgr)
+	if len(extras) > 0 {
+		return m, tea.Batch(append([]tea.Cmd{wait}, extras...)...)
+	}
+	return m, wait
+}
+
+func (m *Model) completedRemoteMetaSeq() uint64 {
+	if m.hostBg == nil {
+		return 0
+	}
+	return m.hostBg.completedMetaSeq.Load()
+}
+
+func (m *Model) pruneRemoteMetaOverlay() {
+	if len(m.remoteMetaOverlay) == 0 {
+		return
+	}
+	done := m.completedRemoteMetaSeq()
+	for k, ov := range m.remoteMetaOverlay {
+		if ov.opSeq <= done {
+			delete(m.remoteMetaOverlay, k)
+		}
+	}
+}
+
+// sessionMetaLookup returns a fast O(1) lookup for session metadata without N+1 RPCs on the UI
+// goroutine. Modern servers/peers (v0.5.3+) answer in one cached AllSessionMeta() RPC merged
+// with any in-flight optimistic async mutations; legacy remote peers read from the
+// asynchronously hydrated remoteMetaCache.
+func (m *Model) sessionMetaLookup() func(string) core.SessionMeta {
+	if m.mgr == nil {
+		return func(string) core.SessionMeta { return core.SessionMeta{} }
+	}
+	if m.hasBulkReads() {
+		all := m.mgr.AllSessionMeta()
+		if m.onRemoteHost() && len(m.remoteMetaOverlay) > 0 {
+			overlay := m.remoteMetaOverlay
+			done := m.completedRemoteMetaSeq()
+			return func(key string) core.SessionMeta {
+				if ov, ok := overlay[key]; ok && ov.opSeq > done {
+					return ov.meta
+				}
+				return all[key]
+			}
+		}
+		return func(key string) core.SessionMeta { return all[key] }
+	}
+	if m.onRemoteHost() {
+		cache := m.remoteMetaCache
+		return func(key string) core.SessionMeta { return cache[key] }
+	}
+	return m.mgr.SessionMeta
+}
+
+// isKilledNativeLookup returns a fast lookup for killed native sessions without N+1 RPCs.
+func (m *Model) isKilledNativeLookup() func(core.Harness, string, time.Time) bool {
+	if m.mgr == nil {
+		return func(core.Harness, string, time.Time) bool { return false }
+	}
+	if m.hasBulkReads() {
+		killed := m.mgr.KilledNative()
+		if len(killed) == 0 {
+			return func(core.Harness, string, time.Time) bool { return false }
+		}
+		return func(h core.Harness, sessionID string, updatedAt time.Time) bool {
+			return manager.IsNativeKilledAt(killed, h, sessionID, updatedAt)
+		}
+	}
+	if m.onRemoteHost() {
+		// Legacy peers' DiscoverProvider already filters killed sessions server-side; track
+		// kills initiated from this window locally until the follow-up scan completes.
+		killed := m.remoteKilledNative
+		if len(killed) == 0 {
+			return func(core.Harness, string, time.Time) bool { return false }
+		}
+		return func(h core.Harness, sessionID string, updatedAt time.Time) bool {
+			return manager.IsNativeKilledAt(killed, h, sessionID, updatedAt)
+		}
+	}
+	return m.mgr.IsKilledNative
+}
+
+func (m *Model) recordRemoteKilledNative(h core.Harness, nativeID string) {
+	if !m.onRemoteHost() || m.hasBulkReads() || nativeID == "" {
+		return
+	}
+	if m.remoteKilledNative == nil {
+		m.remoteKilledNative = make(map[string]time.Time)
+	}
+	m.remoteKilledNative[string(h)+":"+nativeID] = time.Now()
+}
+
+func (m *Model) invalidateRemoteMeta() {
+	m.remoteMetaEpoch++
+	if m.remoteMetaEpoch == 0 {
+		m.remoteMetaEpoch = 1
+	}
+	m.remoteMetaDirty = true
+}
+
+func (m *Model) updateRemoteMetaCache(key string, fn func(*core.SessionMeta)) {
+	if !m.onRemoteHost() || key == "" {
+		return
+	}
+	if m.hasBulkReads() {
+		if m.remoteMetaOverlay == nil {
+			return
+		}
+		if ov, ok := m.remoteMetaOverlay[key]; ok {
+			fn(&ov.meta)
+			m.remoteMetaOverlay[key] = ov
+		}
+		return
+	}
+	if m.remoteMetaCache == nil {
+		m.remoteMetaCache = make(map[string]core.SessionMeta)
+	}
+	if m.remoteMetaGen == nil {
+		m.remoteMetaGen = make(map[string]uint64)
+	}
+	if m.remoteMetaLoaded == nil {
+		m.remoteMetaLoaded = make(map[string]uint64)
+	}
+	cur := m.remoteMetaCache[key]
+	fn(&cur)
+	m.remoteMetaCache[key] = cur
+	m.remoteMetaGen[key]++
+	if m.remoteMetaEpoch == 0 {
+		m.remoteMetaEpoch = 1
+	}
+	m.remoteMetaLoaded[key] = m.remoteMetaEpoch
+}
+
+// enqueueRemoteMetaMutation applies an optimistic metadata update immediately on the UI thread
+// (keeping rendering 0ms non-blocking on WAN links) and runs the RPC + deduplicated cache
+// reconciliation on the serialized remoteAsyncWorker without bumping synchronous read epochs.
+func (m *Model) enqueueRemoteMetaMutation(key string, mutate func(*core.SessionMeta), method string, fallback func(), args ...any) {
+	if key != "" && mutate != nil {
+		if m.hasBulkReads() {
+			base := m.sessionMetaLookup()(key)
+			mutate(&base)
+			m.remoteMetaOpSeq++
+			opSeq := m.remoteMetaOpSeq
+			if m.remoteMetaOverlay == nil {
+				m.remoteMetaOverlay = make(map[string]remoteMetaOverlayEntry)
+			}
+			m.remoteMetaOverlay[key] = remoteMetaOverlayEntry{meta: base, opSeq: opSeq}
+			mgr := m.mgr
+			ctx := m.hostUpdateCtx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			bg := m.hostBg
+			m.enqueueRemoteAsync(func() {
+				if rc, ok := mgr.(*backend.Client); ok {
+					_ = rc.RunAsyncMetaOp(ctx, method, args...)
+					_ = rc.RefreshCachedRead(ctx, "AllSessionMeta")
+				} else if fallback != nil {
+					fallback()
+				}
+				if bg != nil {
+					bg.completedMetaSeq.Store(opSeq)
+				}
+			})
+			return
+		}
+		m.updateRemoteMetaCache(key, mutate)
+	}
+	mgr := m.mgr
+	ctx := m.hostUpdateCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.enqueueRemoteAsync(func() {
+		if rc, ok := mgr.(*backend.Client); ok {
+			_ = rc.RunAsyncMetaOp(ctx, method, args...)
+		} else if fallback != nil {
+			fallback()
+		}
+	})
+}
+
+// fetchRemoteSessionMetaCmd hydrates session metadata asynchronously in bounded single-flight
+// batches ONLY when attached to a legacy remote peer (<v0.5.3) without BulkReads. Prioritizes
+// active-folder sessions first, bounds concurrency to one batch at a time, and uses epoch
+// checks + fresh reads (bypassing SWR) so invalidations never drop updates.
+func (m *Model) fetchRemoteSessionMetaCmd() tea.Cmd {
+	if !m.onRemoteHost() || m.mgr == nil || m.hasBulkReads() {
+		return nil
+	}
+	if m.remoteMetaBusy {
+		m.remoteMetaDirty = true
+		return nil
+	}
+	if m.remoteMetaEpoch == 0 {
+		m.remoteMetaEpoch = 1
+	}
+	epoch := m.remoteMetaEpoch
+	if m.remoteMetaLoaded == nil {
+		m.remoteMetaLoaded = make(map[string]uint64)
+	}
+	const batchSize = 40
+	var keys []string
+	keyGens := make(map[string]uint64, batchSize)
+	seenInBatch := make(map[string]bool, batchSize)
+	addKey := func(k string) {
+		if k == "" || len(keys) >= batchSize || seenInBatch[k] {
+			return
+		}
+		if m.remoteMetaLoaded[k] == epoch {
+			return
+		}
+		seenInBatch[k] = true
+		keyGens[k] = m.remoteMetaGen[k]
+		keys = append(keys, k)
+	}
+	snaps := m.mgr.SortedSnapshots()
+	discovered := m.catalogNativeSessions()
+	// Prioritize active folder rows first so the visible view hydrates immediately.
+	if m.catalogFolder != "" {
+		for _, s := range snaps {
+			if projectRootForTab(s.Task.Cwd) == m.catalogFolder {
+				addKey(sessionKeyFor(s.Task.ActiveHarness, s.NativeID, s.Task.ID))
+			}
+		}
+		for _, ds := range discovered {
+			if projectRootForTab(ds.Cwd) == m.catalogFolder {
+				addKey(string(ds.Harness) + ":" + ds.SessionID)
+			}
+		}
+	}
+	for _, s := range snaps {
+		addKey(sessionKeyFor(s.Task.ActiveHarness, s.NativeID, s.Task.ID))
+	}
+	for _, ds := range discovered {
+		addKey(string(ds.Harness) + ":" + ds.SessionID)
+	}
+	if len(keys) == 0 {
+		m.remoteMetaDirty = false
+		return nil
+	}
+	m.remoteMetaBusy = true
+	m.remoteMetaDirty = false
+	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
+	ctx := m.hostUpdateCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return func() tea.Msg {
+		const workers = 6
+		type pair struct {
+			key  string
+			meta core.SessionMeta
+			ok   bool
+		}
+		jobs := make(chan string, len(keys))
+		for _, k := range keys {
+			jobs <- k
+		}
+		close(jobs)
+		outCh := make(chan pair, len(keys))
+		freshClient, hasFresh := mgr.(interface {
+			SessionMetaFresh(context.Context, string) (core.SessionMeta, error)
+		})
+		var wg sync.WaitGroup
+		for i := 0; i < min(workers, len(keys)); i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for k := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					if hasFresh {
+						meta, err := freshClient.SessionMetaFresh(ctx, k)
+						if err != nil {
+							outCh <- pair{key: k, ok: false}
+							continue
+						}
+						outCh <- pair{key: k, meta: meta, ok: true}
+					} else {
+						outCh <- pair{key: k, meta: mgr.SessionMeta(k), ok: true}
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		close(outCh)
+		entries := make(map[string]core.SessionMeta, len(keys))
+		for p := range outCh {
+			if p.ok {
+				entries[p.key] = p.meta
+			}
+		}
+		return remoteSessionMetaLoadedMsg{hostSeq: hostSeq, epoch: epoch, entries: entries, keyGens: keyGens}
+	}
+}
+
+func (m *Model) handleRemoteSessionMetaLoaded(msg remoteSessionMetaLoadedMsg) tea.Cmd {
+	if msg.hostSeq != m.hostSwitchSeq || !m.onRemoteHost() {
+		return nil
+	}
+	m.remoteMetaBusy = false
+	if msg.epoch != m.remoteMetaEpoch {
+		// Superseded by an invalidation or reconnect while this batch was in flight: do not
+		// mark obsolete keys loaded at the new epoch; schedule fresh hydration immediately.
+		return m.fetchRemoteSessionMetaCmd()
+	}
+	if m.remoteMetaCache == nil {
+		m.remoteMetaCache = make(map[string]core.SessionMeta, len(msg.entries))
+	}
+	if m.remoteMetaLoaded == nil {
+		m.remoteMetaLoaded = make(map[string]uint64, len(msg.entries))
+	}
+	for k, v := range msg.entries {
+		m.remoteMetaLoaded[k] = msg.epoch
+		// Reject stale responses if an optimistic user mutation bumped this key's generation.
+		if m.remoteMetaGen[k] == msg.keyGens[k] {
+			m.remoteMetaCache[k] = v
+		}
+	}
+	if len(msg.entries) == 0 && !m.remoteMetaDirty {
+		return nil
+	}
+	return m.fetchRemoteSessionMetaCmd()
+}
+
+// fetchRemoteInterruptedCmd hydrates stopped-work indicators asynchronously for legacy remote
+// peers (<v0.5.3) without AllInterruptedWork. Coalesces overlapping scans and versions results
+// so older scans never overwrite newer state.
+func (m *Model) fetchRemoteInterruptedCmd() tea.Cmd {
+	if !m.onRemoteHost() || m.mgr == nil || m.hasBulkReads() {
+		return nil
+	}
+	m.remoteInterruptedGen++
+	gen := m.remoteInterruptedGen
+	if m.remoteInterruptedBusy {
+		m.remoteInterruptedDirty = true
+		return nil
+	}
+	m.remoteInterruptedBusy = true
+	m.remoteInterruptedDirty = false
+	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
+	ctx := m.hostUpdateCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return func() tea.Msg {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if mgr.InterruptedSessions() == 0 {
+			return remoteInterruptedLoadedMsg{hostSeq: hostSeq, gen: gen}
+		}
+		snaps := mgr.SortedSnapshots()
+		ids := make([]string, 0, len(snaps))
+		for _, s := range snaps {
+			// Check every managed task (do not filter by potentially stale SWR state).
+			ids = append(ids, s.Task.ID)
+		}
+		if len(ids) == 0 {
+			return remoteInterruptedLoadedMsg{hostSeq: hostSeq, gen: gen}
+		}
+		const workers = 6
+		jobs := make(chan string, len(ids))
+		for _, id := range ids {
+			jobs <- id
+		}
+		close(jobs)
+		var mu sync.Mutex
+		stopped := make(map[string]bool)
+		var wg sync.WaitGroup
+		for i := 0; i < min(workers, len(ids)); i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for id := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					if _, ok := mgr.InterruptedWork(id); ok {
+						mu.Lock()
+						stopped[id] = true
+						mu.Unlock()
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		return remoteInterruptedLoadedMsg{hostSeq: hostSeq, gen: gen, stopped: stopped}
+	}
+}
+
+func (m *Model) handleRemoteInterruptedLoaded(msg remoteInterruptedLoadedMsg) tea.Cmd {
+	if msg.hostSeq != m.hostSwitchSeq || !m.onRemoteHost() {
+		return nil
+	}
+	m.remoteInterruptedBusy = false
+	if msg.gen == m.remoteInterruptedGen {
+		m.remoteInterrupted = msg.stopped
+	}
+	if m.remoteInterruptedDirty {
+		m.remoteInterruptedDirty = false
+		return m.fetchRemoteInterruptedCmd()
+	}
+	return nil
 }
 
 const (
@@ -513,13 +1059,14 @@ const (
 // TrimTimelineWindow) without ever stalling the UI thread or dropping the latest SetOpenTask,
 // while running cache re-warms independently so a slow re-warm never delays mutations.
 type remoteAsyncWorker struct {
-	mu          sync.Mutex
-	hasOpenTask bool
-	openTaskID  string
-	ops         []func()
-	opWake      chan struct{}
-	rewarmBits  uint8
-	rewarmWake  chan struct{}
+	mu               sync.Mutex
+	hasOpenTask      bool
+	openTaskID       string
+	ops              []func()
+	opWake           chan struct{}
+	rewarmBits       uint8
+	rewarmWake       chan struct{}
+	completedMetaSeq atomic.Uint64
 }
 
 func newRemoteAsyncWorker(ctx context.Context, mgr backend.Backend) *remoteAsyncWorker {
@@ -585,17 +1132,32 @@ func newRemoteAsyncWorker(ctx context.Context, mgr backend.Backend) *remoteAsync
 				}
 				switch {
 				case bits&rewarmAll != 0:
-					warmRemoteBackendCache(ctx, mgr, "")
+					warmRemoteBackendCache(ctx, mgr, "", false)
 				default:
-					if bits&rewarmSessionMeta != 0 {
-						_ = mgr.AllSessionMeta()
-					}
-					if bits&rewarmFolders != 0 {
-						_ = mgr.PinnedFolders()
-						_ = mgr.ArchivedFolders()
-					}
-					if bits&rewarmParked != 0 {
-						_ = mgr.ListParked()
+					if rc, ok := mgr.(*backend.Client); ok {
+						rctx, rcancel := context.WithTimeout(ctx, 3*time.Second)
+						if bits&rewarmSessionMeta != 0 {
+							_ = rc.RefreshCachedRead(rctx, "AllSessionMeta")
+						}
+						if bits&rewarmFolders != 0 {
+							_ = rc.RefreshCachedRead(rctx, "PinnedFolders")
+							_ = rc.RefreshCachedRead(rctx, "ArchivedFolders")
+						}
+						if bits&rewarmParked != 0 {
+							_ = rc.RefreshCachedRead(rctx, "ListParked")
+						}
+						rcancel()
+					} else {
+						if bits&rewarmSessionMeta != 0 {
+							_ = mgr.AllSessionMeta()
+						}
+						if bits&rewarmFolders != 0 {
+							_ = mgr.PinnedFolders()
+							_ = mgr.ArchivedFolders()
+						}
+						if bits&rewarmParked != 0 {
+							_ = mgr.ListParked()
+						}
 					}
 				}
 			}
@@ -827,10 +1389,35 @@ func (m *Model) resetHostCaches() {
 	m.slashHidden = false
 	m.mentionCursor = 0
 	m.mentionHidden = false
+	m.catalogAsk.reset()
+	m.catalogAssistant.reset()
+	m.catalogTopics.reset()
+	m.catalogAsking = false
+	m.topicsSeen = topicsSeenState{}
+	m.remoteMetaCache = nil
+	m.remoteMetaOverlay = nil
+	m.remoteMetaOpSeq = 0
+	m.remoteMetaLoaded = nil
+	m.remoteMetaEpoch = 1
+	m.remoteMetaBusy = false
+	m.remoteMetaDirty = false
+	m.remoteMetaGen = nil
+	m.remoteKilledNative = nil
+	m.remoteInterrupted = nil
+	m.remoteInterruptedGen = 0
+	m.remoteInterruptedBusy = false
+	m.remoteInterruptedDirty = false
+	m.remoteInterruptedNeedListRescan = false
+	m.remoteReconnectWarming = false
 	m.draining = ""
-	if m.mgr != nil {
+	if m.mgr != nil && !m.onRemoteHost() {
 		m.draining = m.mgr.Draining()
 		m.providerUsage = m.mgr.ProviderUsageSnapshot()
+		if m.local() != nil {
+			m.loadTopics()
+		}
+	} else {
+		m.providerUsage = nil
 	}
 }
 

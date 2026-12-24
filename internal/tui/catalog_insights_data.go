@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
 	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/manager"
 )
 
 type catalogInsightSource struct {
@@ -138,10 +140,10 @@ func catalogNativeSession(e catalogEntry) discover.Session {
 	return discover.Session{Harness: e.Harness, SessionID: e.NativeID, Cwd: e.Cwd}
 }
 
-func catalogEnrichRecent(ctx context.Context, recent []catalogInsightSource, includePending bool) []catalogInsightSource {
+func catalogEnrichRecent(ctx context.Context, recent []catalogInsightSource, includePending, remote bool) []catalogInsightSource {
 	out := make([]catalogInsightSource, 0, len(recent))
 	for _, src := range recent {
-		if src.reply == "" && src.entry.NativeID != "" {
+		if src.reply == "" && src.entry.NativeID != "" && !remote {
 			if turns := catalogTurns(discover.CatalogTextHistory(ctx, catalogNativeSession(src.entry), 40)); len(turns) > 0 {
 				src.ask, src.reply = turns[len(turns)-1][0], turns[len(turns)-1][1]
 			}
@@ -177,8 +179,15 @@ func catalogTermScore(text string, terms []string) int {
 	return score
 }
 
+func isRemoteBackend(mgr backend.Backend) bool {
+	if rc, ok := mgr.(interface{ IsRemote() bool }); ok {
+		return rc.IsRemote()
+	}
+	return false
+}
+
 func catalogAskSources(ctx context.Context, mgr backend.Backend, entries []catalogEntry, question string, index catalogAskIndex, scanOpts discover.Options) ([]catalogInsightSource, string, catalogAskIndex) {
-	// Use the same deep discovery scope as Catalog search, independent of the active tab.
+	// Use the same deep discovery scope as Catalog search, scoped to the active backend (local or remote).
 	if time.Since(index.scannedAt) > 30*time.Second {
 		scanCtx, stopScan := context.WithTimeout(ctx, 5*time.Second)
 		if scanOpts.LimitPerProv <= 0 {
@@ -187,18 +196,64 @@ func catalogAskSources(ctx context.Context, mgr backend.Backend, entries []catal
 		if scanOpts.DetailLimit <= 0 {
 			scanOpts.DetailLimit = 1
 		}
-		deep := discover.All(scanCtx, scanOpts)
-		index = catalogAskIndex{sessions: deep.Sessions, scannedAt: time.Now(), limited: scanCtx.Err() != nil || len(deep.Errors) > 0}
+		if mgr != nil {
+			var mu sync.Mutex
+			var wg sync.WaitGroup
+			var all []discover.Session
+			limited := false
+			for _, h := range allHarnesses {
+				harness := h
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					list, err := mgr.DiscoverProvider(scanCtx, harness, scanOpts)
+					mu.Lock()
+					if err != nil {
+						limited = true
+					}
+					all = append(all, list...)
+					mu.Unlock()
+				}()
+			}
+			wg.Wait()
+			index = catalogAskIndex{sessions: all, scannedAt: time.Now(), limited: scanCtx.Err() != nil || limited}
+		} else {
+			deep := discover.All(scanCtx, scanOpts)
+			index = catalogAskIndex{sessions: deep.Sessions, scannedAt: time.Now(), limited: scanCtx.Err() != nil || len(deep.Errors) > 0}
+		}
 		stopScan()
 	}
 	seen := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		seen[e.SessionKey] = true
 	}
+	remote := isRemoteBackend(mgr)
+	useBulkKilled := true
+	var killed map[string]time.Time
+	if mgr != nil {
+		if cb, ok := mgr.(interface{ HasBulkReads() bool }); ok && !cb.HasBulkReads() {
+			useBulkKilled = false
+		} else {
+			killed = mgr.KilledNative()
+		}
+	}
 	for i := range index.sessions {
 		ds := &index.sessions[i]
 		e := discoveredCatalogEntry(ds)
-		if !seen[e.SessionKey] && !mgr.IsKilledNative(ds.Harness, ds.SessionID, ds.UpdatedAt) && !expiredCatalogScratch(ds.Cwd) {
+		if seen[e.SessionKey] {
+			continue
+		}
+		isKilled := false
+		if mgr != nil {
+			if useBulkKilled {
+				isKilled = manager.IsNativeKilledAt(killed, ds.Harness, ds.SessionID, ds.UpdatedAt)
+			} else if !remote {
+				// Legacy remote peers already filter killed sessions inside DiscoverProvider;
+				// skip per-row IsKilledNative RPC loops on remote links.
+				isKilled = mgr.IsKilledNative(ds.Harness, ds.SessionID, ds.UpdatedAt)
+			}
+		}
+		if !isKilled && (remote || !expiredCatalogScratch(ds.Cwd)) {
 			entries = append(entries, e)
 			seen[e.SessionKey] = true
 		}
@@ -262,24 +317,32 @@ func rankCatalogSources(ctx context.Context, mgr backend.Backend, entries []cata
 	scoreTurn := func(user, assistant string) int {
 		return catalogTermScore(user+" "+assistant, terms)
 	}
+	remote := isRemoteBackend(mgr)
+	maxRemoteEnrich := 24
+	remoteEnriched := 0
 	for i := range out {
 		if searchCtx.Err() != nil {
 			break
 		}
 		src := &out[i]
 		var turns [][2]string
-		if src.entry.TaskID != "" {
-			if snap, ok := mgr.Snapshot(src.entry.TaskID); ok {
-				var text []discover.HistoryMessage
-				for _, item := range snap.Timeline {
-					if item.Kind == "user" || item.Kind == "assistant" {
-						text = append(text, discover.HistoryMessage{Role: item.Kind, Text: item.Text})
+		if src.entry.TaskID != "" && mgr != nil {
+			if !remote || remoteEnriched < maxRemoteEnrich {
+				remoteEnriched++
+				if snap, ok := mgr.Snapshot(src.entry.TaskID); ok {
+					var text []discover.HistoryMessage
+					for _, item := range snap.Timeline {
+						if item.Kind == "user" || item.Kind == "assistant" {
+							text = append(text, discover.HistoryMessage{Role: item.Kind, Text: item.Text})
+						}
 					}
+					turns = catalogTurns(text)
 				}
-				turns = catalogTurns(text)
+			} else {
+				limited = true
 			}
 		}
-		if src.entry.NativeID != "" {
+		if src.entry.NativeID != "" && !remote {
 			if len(terms) > 0 {
 				user, assistant, partial := discover.SearchCatalogTextHistory(searchCtx, catalogNativeSession(src.entry), scoreTurn)
 				limited = limited || partial

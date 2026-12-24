@@ -381,6 +381,7 @@ func (m *Manager) ResumeInterrupted(taskID string) (InterruptedWork, error) {
 			m.saveInterruptedWorkLocked()
 		}
 		m.mu.Unlock()
+		m.notify(taskID, "state")
 		return w, err
 	}
 	return w, nil

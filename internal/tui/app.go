@@ -613,11 +613,26 @@ type Model struct {
 	scopeDir string
 
 	// Unfocused desktop/bell alerts (/notify)
-	notifyEnabled     bool
-	notifyMinRun      time.Duration
-	notifyTasks       map[string]taskNotifyTrack
-	remoteNotifyTasks map[string]taskNotifyTrack
-	notifyHook        func(title, body string)
+	notifyEnabled                   bool
+	notifyMinRun                    time.Duration
+	notifyTasks                     map[string]taskNotifyTrack
+	remoteNotifyTasks               map[string]taskNotifyTrack
+	remoteMetaCache                 map[string]core.SessionMeta
+	remoteMetaOverlay               map[string]remoteMetaOverlayEntry
+	remoteMetaOpSeq                 uint64
+	remoteMetaLoaded                map[string]uint64
+	remoteMetaEpoch                 uint64
+	remoteMetaBusy                  bool
+	remoteMetaDirty                 bool
+	remoteMetaGen                   map[string]uint64
+	remoteKilledNative              map[string]time.Time
+	remoteInterrupted               map[string]bool
+	remoteInterruptedGen            uint64
+	remoteInterruptedBusy           bool
+	remoteInterruptedDirty          bool
+	remoteInterruptedNeedListRescan bool
+	remoteReconnectWarming          bool
+	notifyHook                      func(title, body string)
 
 	// Rendered lines of the last frame (used for direct single-click on rendered OSC 8 links).
 	lastFrameRaw    string
@@ -1573,6 +1588,38 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case remoteHostUpdateMsg:
 		return m.handleRemoteHostUpdate(msg)
 
+	case remoteSessionMetaLoadedMsg:
+		return m, m.handleRemoteSessionMetaLoaded(msg)
+
+	case remoteInterruptedLoadedMsg:
+		return m, m.handleRemoteInterruptedLoaded(msg)
+
+	case remoteReconnectStateMsg:
+		if msg.hostSeq != m.hostSwitchSeq || !m.onRemoteHost() {
+			return m, nil
+		}
+		m.remoteReconnectWarming = false
+		m.usageLoading = false
+		var cmds []tea.Cmd
+		if !msg.failed {
+			m.providerUsage = msg.usage
+			m.lastUsageRefresh = time.Now()
+			m.draining = msg.draining
+			m.checkRemoteTaskAlerts()
+		}
+		if !m.hasBulkReads() {
+			if cmd := m.fetchRemoteSessionMetaCmd(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			if cmd := m.fetchRemoteInterruptedCmd(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
+		if len(cmds) > 0 {
+			return m, tea.Batch(cmds...)
+		}
+		return m, nil
+
 	case remoteUploadSendDoneMsg:
 		m.handleRemoteUploadSendDone(msg)
 		return m, nil
@@ -1673,7 +1720,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// of its own is from before, maybe from a server that has since restarted.
 			if !m.onRemoteHost() {
 				if _, cut := m.cutOff(); !cut {
-					m.afterReconnect()
+					_ = m.afterReconnect()
 				}
 			}
 			return m, waitForManagerUpdate(m.local().Updates())
@@ -1824,6 +1871,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.discoverRes = msg.res
 		m.autoSelectInitialFolder()
+		if metaCmd := m.fetchRemoteSessionMetaCmd(); metaCmd != nil {
+			return m, tea.Batch(m.ensureSelectedPeekCmd(), metaCmd)
+		}
 		return m, m.ensureSelectedPeekCmd()
 
 	case catalogFolderHistoryMsg:
@@ -1833,8 +1883,17 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.catalogFolderHistory.loading = false
 		m.catalogFolderHistory.scannedAt = time.Now()
 		m.catalogFolderHistory.sessions = msg.sessions
+		var extra []tea.Cmd
 		if m.mode == modeCatalog && m.catalogFolderFocus && len(m.catalogFolderQuery) > 0 {
-			return m, m.selectFolderSearchMatch(true)
+			if c := m.selectFolderSearchMatch(true); c != nil {
+				extra = append(extra, c)
+			}
+		}
+		if metaCmd := m.fetchRemoteSessionMetaCmd(); metaCmd != nil {
+			extra = append(extra, metaCmd)
+		}
+		if len(extra) > 0 {
+			return m, tea.Batch(extra...)
 		}
 		return m, nil
 
@@ -1869,6 +1928,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.catalogLoading = stillLoading
 		m.autoSelectInitialFolder()
+		if metaCmd := m.fetchRemoteSessionMetaCmd(); metaCmd != nil {
+			return m, tea.Batch(m.ensureSelectedPeekCmd(), metaCmd)
+		}
 		return m, m.ensureSelectedPeekCmd()
 
 	case importDoneMsg:
@@ -2373,8 +2435,8 @@ func (m *Model) ensureSelectedPeekCmd() tea.Cmd {
 }
 
 func (m *Model) hasBulkReads() bool {
-	if c, ok := m.mgr.(*backend.Client); ok {
-		return c.HasBulkReads()
+	if cb, ok := m.mgr.(interface{ HasBulkReads() bool }); ok {
+		return cb.HasBulkReads()
 	}
 	return true
 }
@@ -2383,14 +2445,14 @@ func (m *Model) catalogEntries() []catalogEntry {
 	snaps := m.mgr.SortedSnapshots()
 	sessions := m.catalogNativeSessions()
 	bulk := m.hasBulkReads()
-	var (
-		allMeta        map[string]core.SessionMeta
-		killedNative   map[string]time.Time
-		interruptedMap map[string]manager.InterruptedWork
-	)
+	remote := m.onRemoteHost()
+	metaFor := m.sessionMetaLookup()
+	isKilled := m.isKilledNativeLookup()
+	checkLocalScratch := !remote
+	var interruptedMap map[string]manager.InterruptedWork
+	checkedInterrupted := false
+	hasInterrupted := false
 	if bulk {
-		allMeta = m.mgr.AllSessionMeta()
-		killedNative = m.mgr.KilledNative()
 		interruptedMap = m.mgr.AllInterruptedWork()
 	}
 
@@ -2429,12 +2491,7 @@ func (m *Model) catalogEntries() []catalogEntry {
 			}
 		}
 
-		var meta core.SessionMeta
-		if bulk {
-			meta = allMeta[e.SessionKey]
-		} else {
-			meta = m.mgr.SessionMeta(e.SessionKey)
-		}
+		meta := metaFor(e.SessionKey)
 		e.Pinned = meta.Pinned
 		e.Working = e.Status == core.StateRunning || e.RunningSubagents > 0
 		if e.Working && e.RunningSubagents > 0 && e.Summary == "" {
@@ -2468,11 +2525,14 @@ func (m *Model) catalogEntries() []catalogEntry {
 
 	// Track which native sessions are already backed by a dxh Task so we never show duplicates.
 	seenNative := m.mgr.AllLinkedNativeKeys()
+	if seenNative == nil {
+		seenNative = make(map[string]bool)
+	}
 	var all []catalogEntry
 	subagentParent := subagentParents(snaps)
 
 	for _, s := range snaps {
-		if expiredCatalogScratch(s.Task.Cwd) {
+		if checkLocalScratch && expiredCatalogScratch(s.Task.Cwd) {
 			continue
 		}
 		ts := s.LastMessageAt
@@ -2570,8 +2630,16 @@ func (m *Model) catalogEntries() []catalogEntry {
 			var stopped bool
 			if bulk {
 				_, stopped = interruptedMap[s.Task.ID]
+			} else if remote {
+				stopped = m.remoteInterrupted[s.Task.ID]
 			} else {
-				_, stopped = m.mgr.InterruptedWork(s.Task.ID)
+				if !checkedInterrupted {
+					hasInterrupted = m.mgr.InterruptedSessions() > 0
+					checkedInterrupted = true
+				}
+				if hasInterrupted {
+					_, stopped = m.mgr.InterruptedWork(s.Task.ID)
+				}
 			}
 			if stopped {
 				// A restart/crash stopped work here: surface it under YOUR TURN until resumed.
@@ -2585,13 +2653,7 @@ func (m *Model) catalogEntries() []catalogEntry {
 
 	for _, ds := range sessions {
 		key := string(ds.Harness) + ":" + ds.SessionID
-		var killed bool
-		if bulk {
-			killed = manager.IsNativeKilledAt(killedNative, ds.Harness, ds.SessionID, ds.UpdatedAt)
-		} else {
-			killed = m.mgr.IsKilledNative(ds.Harness, ds.SessionID, ds.UpdatedAt)
-		}
-		if seenNative[key] || killed || expiredCatalogScratch(ds.Cwd) {
+		if seenNative[key] || isKilled(ds.Harness, ds.SessionID, ds.UpdatedAt) || (checkLocalScratch && expiredCatalogScratch(ds.Cwd)) {
 			continue
 		}
 		if m.scopeDir != "" && !m.matchesScopeDir(ds.Cwd) {
@@ -3557,7 +3619,9 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if sel.NeedsReply {
 				if m.onRemoteHost() {
 					mgr, key, at := m.mgr, sel.SessionKey, sel.UpdatedAt
-					m.enqueueRemoteAsync(func() { mgr.DismissSessionQuestion(key, at) })
+					m.enqueueRemoteMetaMutation(key, func(meta *core.SessionMeta) {
+						meta.QuestionDismissedAt = at
+					}, "DismissSessionQuestion", func() { mgr.DismissSessionQuestion(key, at) }, key, at)
 				} else {
 					m.mgr.DismissSessionQuestion(sel.SessionKey, sel.UpdatedAt)
 				}
@@ -3569,7 +3633,10 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				if m.onRemoteHost() {
 					mgr, key := m.mgr, sel.SessionKey
-					m.enqueueRemoteAsync(func() { mgr.MarkSessionSeen(key, seenAt) })
+					m.enqueueRemoteMetaMutation(key, func(meta *core.SessionMeta) {
+						meta.LastSeenAt = seenAt
+						meta.MarkedUnread = false
+					}, "MarkSessionSeen", func() { mgr.MarkSessionSeen(key, seenAt) }, key, seenAt)
 				} else {
 					m.mgr.MarkSessionSeen(sel.SessionKey, seenAt)
 				}
@@ -3577,7 +3644,9 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else {
 				if m.onRemoteHost() {
 					mgr, key := m.mgr, sel.SessionKey
-					m.enqueueRemoteAsync(func() { mgr.MarkSessionUnread(key) })
+					m.enqueueRemoteMetaMutation(key, func(meta *core.SessionMeta) {
+						meta.MarkedUnread = true
+					}, "MarkSessionUnread", func() { mgr.MarkSessionUnread(key) }, key)
 				} else {
 					m.mgr.MarkSessionUnread(sel.SessionKey)
 				}
@@ -3592,7 +3661,11 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if sel.isToggleRow() {
 				return m, nil
 			}
-			if m.mgr.ToggleSessionPin(sel.SessionKey) {
+			pinned := m.mgr.ToggleSessionPin(sel.SessionKey)
+			m.updateRemoteMetaCache(sel.SessionKey, func(meta *core.SessionMeta) {
+				meta.Pinned = pinned
+			})
+			if pinned {
 				m.setToast("📌 Pinned: " + truncateDisplay(sel.Title, 28))
 			} else {
 				m.setToast("Unpinned: " + truncateDisplay(sel.Title, 28))
@@ -3948,7 +4021,11 @@ func (m *Model) maybeLoadOlderOnScrollUp() tea.Cmd {
 	if m.scrollFromBottom < max(0, maxScroll-2) {
 		return nil
 	}
-	if !m.mgr.HasOlderHistory(taskID) {
+	if m.onRemoteHost() {
+		if sn, ok := m.mgr.SnapshotMeta(taskID); !ok || !sn.HasOlderHistory {
+			return nil
+		}
+	} else if !m.mgr.HasOlderHistory(taskID) {
 		return nil
 	}
 	return m.loadOlderHistoryCmd(taskID)
@@ -3968,7 +4045,10 @@ func (m *Model) openCatalogSession(e catalogEntry) tea.Cmd {
 	}
 	if m.onRemoteHost() {
 		mgr, key := m.mgr, e.SessionKey
-		m.enqueueRemoteAsync(func() { mgr.MarkSessionSeen(key, seenAt) })
+		m.enqueueRemoteMetaMutation(key, func(meta *core.SessionMeta) {
+			meta.LastSeenAt = seenAt
+			meta.MarkedUnread = false
+		}, "MarkSessionSeen", func() { mgr.MarkSessionSeen(key, seenAt) }, key, seenAt)
 	} else {
 		m.mgr.MarkSessionSeen(e.SessionKey, seenAt)
 	}
@@ -6287,12 +6367,21 @@ func (m *Model) updateConfirmKill(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		var killedHarness core.Harness
+		var killedNativeID string
+		if m.onRemoteHost() && !m.hasBulkReads() {
+			if sn, ok := m.mgr.SnapshotMeta(m.killTaskID); ok {
+				killedHarness = sn.Task.ActiveHarness
+				killedNativeID = sn.NativeID
+			}
+		}
 		if err := m.mgr.KillTask(m.killTaskID); err != nil {
 			m.setErrorToast(err.Error())
 			m.mode = m.prevMode
 			return m, nil
 		}
 		m.stopSessionTerm(m.killTaskID)
+		m.recordRemoteKilledNative(killedHarness, killedNativeID)
 		if m.activeTaskID == m.killTaskID {
 			if snaps := m.mgr.SortedSnapshots(); len(snaps) > 0 {
 				m.activeTaskID = snaps[0].Task.ID
@@ -6302,6 +6391,9 @@ func (m *Model) updateConfirmKill(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.setToast("Killed session " + m.killTaskName)
 		m.mode = modeCatalog
+		if m.onRemoteHost() && !m.hasBulkReads() {
+			return m, m.startCatalogScanCmd()
+		}
 	case "n", "up", "esc":
 		m.killParkedID = ""
 		retParked := m.killReturnParked
@@ -6460,6 +6552,12 @@ func (m *Model) View() string {
 	if m.mouseMotionNoop && m.lastFrameRaw != "" {
 		m.mouseMotionNoop = false
 		return m.lastFrameRaw
+	}
+	if m.onRemoteHost() && m.remoteReconnectWarming {
+		if m.lastFrameRaw != "" {
+			return m.lastFrameRaw
+		}
+		return styleDim.Render(" ⟳ Reconnected to @" + m.activeHostName() + " — syncing… ")
 	}
 	var out string
 	switch m.mode {
@@ -7259,7 +7357,10 @@ func (m *Model) cycleActiveSession(delta int) {
 	}
 	if m.onRemoteHost() {
 		mgr := m.mgr
-		m.enqueueRemoteAsync(func() { mgr.MarkSessionSeen(key, seenAt) })
+		m.enqueueRemoteMetaMutation(key, func(meta *core.SessionMeta) {
+			meta.LastSeenAt = seenAt
+			meta.MarkedUnread = false
+		}, "MarkSessionSeen", func() { mgr.MarkSessionSeen(key, seenAt) }, key, seenAt)
 	} else {
 		m.mgr.MarkSessionSeen(key, seenAt)
 	}
@@ -7268,10 +7369,10 @@ func (m *Model) cycleActiveSession(delta int) {
 // sessionUnreadOrQuestion reports whether an idle non-active session finished with an
 // unread reply (●) or asked a question waiting for the user (?), matching Catalog's inbox rules.
 func (m *Model) sessionUnreadOrQuestion(s manager.TaskSnapshot) (unread bool, needsReply bool) {
-	return m.sessionUnreadOrQuestionWithMeta(s, nil)
+	return m.sessionUnreadOrQuestionWithMeta(s, m.sessionMetaLookup())
 }
 
-func (m *Model) sessionUnreadOrQuestionWithMeta(s manager.TaskSnapshot, allMeta map[string]core.SessionMeta) (unread bool, needsReply bool) {
+func (m *Model) sessionUnreadOrQuestionWithMeta(s manager.TaskSnapshot, metaFor func(string) core.SessionMeta) (unread bool, needsReply bool) {
 	if s.Task.ID == m.activeTaskID || s.Task.State != core.StateIdle {
 		return false, false
 	}
@@ -7290,12 +7391,7 @@ func (m *Model) sessionUnreadOrQuestionWithMeta(s manager.TaskSnapshot, allMeta 
 		return false, false
 	}
 	key := sessionKeyFor(s.Task.ActiveHarness, s.NativeID, s.Task.ID)
-	var meta core.SessionMeta
-	if allMeta != nil {
-		meta = allMeta[key]
-	} else {
-		meta = m.mgr.SessionMeta(key)
-	}
+	meta := metaFor(key)
 	needsReply = s.NeedsReply
 	if cached, ok := m.peekCache[key]; ok && s.LastUser == "" && s.LastAssistant == "" && !ts.After(cached.UpdatedAt) && cached.NeedsReply {
 		needsReply = true
@@ -7320,10 +7416,7 @@ type sidebarItem struct {
 // so live cross-repo work never disappears while you chat.
 func (m *Model) orderedSidebarSnapshots() []sidebarItem {
 	allSnaps := m.mgr.SortedSnapshots()
-	var allMeta map[string]core.SessionMeta
-	if m.hasBulkReads() {
-		allMeta = m.mgr.AllSessionMeta()
-	}
+	metaFor := m.sessionMetaLookup()
 	activeRoot := ""
 	for _, s := range allSnaps {
 		if s.Task.ID == m.activeTaskID {
@@ -7348,7 +7441,7 @@ func (m *Model) orderedSidebarSnapshots() []sidebarItem {
 				countRunningSubagents(s.Subagents) > 0 ||
 				len(s.BgTasks) > 0
 			if !isLiveOrWaiting {
-				if u, q := m.sessionUnreadOrQuestionWithMeta(s, allMeta); u || q {
+				if u, q := m.sessionUnreadOrQuestionWithMeta(s, metaFor); u || q {
 					isLiveOrWaiting = true
 				}
 			}

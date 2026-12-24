@@ -935,3 +935,661 @@ func TestAPeerTheOSCantNameIsRefused(t *testing.T) {
 		t.Fatalf("let in %s, whom the OS didn't name", id.User)
 	}
 }
+
+type slowSWRStub struct {
+	sockStub
+	mu       sync.Mutex
+	delay    time.Duration
+	name     string
+	pinned   bool
+	rev      uint64
+	rowCalls atomic.Int32
+	tlCalls  atomic.Int32
+	metaCall atomic.Int32
+}
+
+// PendingUpdates ensures updates queued by a command are flushed over the wire strictly
+// before that command's result frame (matching production host.Conn / peerScopedBackend).
+func (s *slowSWRStub) PendingUpdates() *UpdateQueue { return s.q }
+
+func (s *slowSWRStub) RefreshUsage(context.Context) map[core.Harness]core.ProviderUsage {
+	s.q.Add(manager.Update{Kind: "usage"})
+	return map[core.Harness]core.ProviderUsage{}
+}
+
+func (s *slowSWRStub) waitDelay() {
+	s.mu.Lock()
+	d := s.delay
+	s.mu.Unlock()
+	if d > 0 {
+		time.Sleep(d)
+	}
+}
+
+func (s *slowSWRStub) snapLocked() manager.TaskSnapshot {
+	return manager.TaskSnapshot{
+		Task:        core.Task{ID: "t1", Name: s.name, State: core.StateRunning, ActiveHarness: core.HarnessCodex},
+		TimelineRev: s.rev,
+		Timeline:    []manager.TimelineItem{{Kind: "assistant", Text: s.name}},
+	}
+}
+
+func (s *slowSWRStub) SortedSnapshots() []manager.TaskSnapshot {
+	s.waitDelay()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return []manager.TaskSnapshot{s.snapLocked()}
+}
+
+func (s *slowSWRStub) SnapshotRows(taskIDs []string) []manager.TaskSnapshot {
+	s.rowCalls.Add(1)
+	s.waitDelay()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return []manager.TaskSnapshot{s.snapLocked()}
+}
+
+func (s *slowSWRStub) TimelineSince(taskID string, base uint64) (manager.TaskSnapshot, TimelinePatch, bool) {
+	s.tlCalls.Add(1)
+	s.waitDelay()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sn := s.snapLocked()
+	items := sn.Timeline
+	sn.Timeline = nil
+	return sn, TimelinePatch{Token: s.rev, Items: items}, true
+}
+
+func (s *slowSWRStub) AllSessionMeta() map[string]core.SessionMeta {
+	s.metaCall.Add(1)
+	s.waitDelay()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return map[string]core.SessionMeta{
+		"task:t1": {Key: "task:t1", Pinned: s.pinned},
+	}
+}
+
+func (s *slowSWRStub) ToggleSessionPin(key string) bool {
+	s.mu.Lock()
+	s.pinned = !s.pinned
+	p := s.pinned
+	s.mu.Unlock()
+	s.q.Add(manager.Update{TaskID: "", Kind: "session_meta"})
+	return p
+}
+
+func (s *slowSWRStub) MarkSessionSeen(key string, at time.Time) {
+	s.q.Add(manager.Update{TaskID: "", Kind: "session_meta"})
+}
+
+func (s *slowSWRStub) AllLinkedNativeKeys() map[string]bool                 { return map[string]bool{} }
+func (s *slowSWRStub) ListParked() []core.ParkedItem                        { return nil }
+func (s *slowSWRStub) PinnedFolders() map[string]time.Time                  { return map[string]time.Time{} }
+func (s *slowSWRStub) ArchivedFolders() map[string]time.Time                { return map[string]time.Time{} }
+func (s *slowSWRStub) InstalledHarnesses() []core.Harness                   { return nil }
+func (s *slowSWRStub) ProviderUsageSnapshot() map[core.Harness]core.ProviderUsage {
+	return map[core.Harness]core.ProviderUsage{}
+}
+func (s *slowSWRStub) Draining() string                                     { return "" }
+func (s *slowSWRStub) ProviderPermissions(core.Harness) core.ProviderPermissions {
+	return core.ProviderPermissions{}
+}
+func (s *slowSWRStub) KilledNative() map[string]time.Time                   { return map[string]time.Time{} }
+func (s *slowSWRStub) AllInterruptedWork() map[string]manager.InterruptedWork {
+	return map[string]manager.InterruptedWork{}
+}
+
+// TestRemoteSWRNonBlockingAndReadYourOwnWrites verifies that on a remote (DialCustom) client:
+//  1. Background/remote updates never block reads (returns cached value in <100ms even when the
+//     server takes 250ms per RPC, deduplicating the background refresh and emitting
+//     UpdateCacheRefresh once fresh data lands).
+//  2. Unrelated commands (RefreshUsage) never disable SWR on streaming task reads.
+//  3. Local mutating commands (ToggleSessionPin) force synchronous read-your-own-writes on the
+//     next read so UI actions reflect immediately.
+func TestRemoteSWRNonBlockingAndReadYourOwnWrites(t *testing.T) {
+	b := &slowSWRStub{
+		sockStub: sockStub{q: NewUpdateQueue()},
+		name:     "v1",
+		rev:      1,
+	}
+	path, _, _ := serve(t, b)
+	dialFn := func(ctx context.Context) (*websocket.Conn, error) { return dialWS(ctx, path) }
+	c, _, err := DialCustom(context.Background(), dialFn, Hello{DxhVersion: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	// 1. Cold reads populate cache.
+	if rows := c.SortedSnapshots(); len(rows) != 1 || rows[0].Task.Name != "v1" {
+		t.Fatalf("cold SortedSnapshots = %+v", rows)
+	}
+	if sn, ok := c.Snapshot("t1"); !ok || sn.Task.Name != "v1" {
+		t.Fatalf("cold Snapshot = %+v, %v", sn, ok)
+	}
+	if meta := c.AllSessionMeta(); meta["task:t1"].Pinned {
+		t.Fatalf("cold AllSessionMeta = %+v", meta)
+	}
+
+	// 2. Simulate slow remote WAN link (250ms per RPC) and remote task streaming event.
+	b.mu.Lock()
+	b.delay = 250 * time.Millisecond
+	b.name = "v2"
+	b.rev = 2
+	b.mu.Unlock()
+	b.tlCalls.Store(0)
+	b.q.Add(manager.Update{TaskID: "t1", Kind: "event"})
+
+	// Wait until the client receives the server's frameUpdate and marks cache stale.
+	select {
+	case u := <-c.Updates():
+		if u.TaskID != "t1" || u.Kind != "event" {
+			t.Fatalf("unexpected update: %+v", u)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for event update")
+	}
+
+	// Calling Snapshot & SortedSnapshots repeatedly must return in <<250ms (non-blocking SWR).
+	start := time.Now()
+	for i := 0; i < 10; i++ {
+		sn, ok := c.Snapshot("t1")
+		if !ok || sn.Task.Name != "v1" {
+			t.Fatalf("expected immediate stale-while-revalidate v1, got %+v (%v)", sn, ok)
+		}
+		rows := c.SortedSnapshots()
+		if len(rows) != 1 || rows[0].Task.Name != "v1" {
+			t.Fatalf("expected immediate stale-while-revalidate list v1, got %+v", rows)
+		}
+	}
+	if elapsed := time.Since(start); elapsed >= 100*time.Millisecond {
+		t.Fatalf("SWR reads blocked UI loop for %v (want <100ms against 250ms RPC)", elapsed)
+	}
+
+	// Background refresh finishes and emits UpdateCacheRefresh.
+	deadline := time.After(3 * time.Second)
+	gotRefresh := false
+	for !gotRefresh {
+		select {
+		case u := <-c.Updates():
+			if u.Kind == UpdateCacheRefresh {
+				gotRefresh = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for UpdateCacheRefresh after background SWR")
+		}
+	}
+	if sn, ok := c.Snapshot("t1"); !ok || sn.Task.Name != "v2" {
+		t.Fatalf("expected fresh v2 after UpdateCacheRefresh, got %+v (%v)", sn, ok)
+	}
+	if calls := b.tlCalls.Load(); calls > 2 {
+		t.Fatalf("expected deduplicated background TimelineSince, got %d calls", calls)
+	}
+
+	// 3. Unrelated command (RefreshUsage) must NOT disable SWR on streaming task reads.
+	_ = c.RefreshUsage(context.Background())
+	b.mu.Lock()
+	b.delay = 250 * time.Millisecond
+	b.name = "v3"
+	b.rev = 3
+	b.mu.Unlock()
+	b.q.Add(manager.Update{TaskID: "t1", Kind: "event"})
+	deadlineEvent := time.After(2 * time.Second)
+	for {
+		select {
+		case u := <-c.Updates():
+			if u.TaskID == "t1" && u.Kind == "event" {
+				goto afterEvent3
+			}
+		case <-deadlineEvent:
+			t.Fatal("timed out waiting for second event update")
+		}
+	}
+afterEvent3:
+	start3 := time.Now()
+	if sn, ok := c.Snapshot("t1"); !ok || sn.Task.Name != "v2" {
+		t.Fatalf("expected non-blocking SWR v2 even after RefreshUsage, got %+v (%v)", sn, ok)
+	}
+	if elapsed := time.Since(start3); elapsed >= 100*time.Millisecond {
+		t.Fatalf("RefreshUsage broke SWR on task snapshots (blocked %v)", elapsed)
+	}
+	deadline3 := time.After(3 * time.Second)
+	for {
+		select {
+		case u := <-c.Updates():
+			if u.Kind == UpdateCacheRefresh {
+				goto afterRefresh3
+			}
+		case <-deadline3:
+			t.Fatal("timed out waiting for v3 UpdateCacheRefresh")
+		}
+	}
+afterRefresh3:
+	if sn, ok := c.Snapshot("t1"); !ok || sn.Task.Name != "v3" {
+		t.Fatalf("expected fresh v3 after second SWR refresh, got %+v (%v)", sn, ok)
+	}
+
+	// 4. Read-your-own-writes: local ToggleSessionPin must make next AllSessionMeta see pinned=true immediately.
+	b.mu.Lock()
+	b.delay = 10 * time.Millisecond
+	b.mu.Unlock()
+	if !c.ToggleSessionPin("task:t1") {
+		t.Fatal("expected ToggleSessionPin to return true")
+	}
+	if meta := c.AllSessionMeta(); !meta["task:t1"].Pinned {
+		t.Fatalf("expected immediate read-your-own-writes pinned=true after ToggleSessionPin, got %+v", meta)
+	}
+}
+
+// TestCacheRowSeqAndConnGenInvariants verifies:
+//  1. An older SnapshotRows reply cannot overwrite a newer row installed by sessionSnapshotSync.
+//  2. An older SnapshotRows reply cannot resurrect a row deleted by a newer sessionSnapshotSync.
+//  3. Reconnect clear() bumps connGen and rejects obsolete completions and pre-reconnect SWR.
+func TestCacheRowSeqAndConnGenInvariants(t *testing.T) {
+	aRowGate := make(chan struct{})
+	aRowStarted := make(chan struct{})
+	var phase atomic.Int32
+	phase.Store(1)
+
+	b := &gatedListViewStub{
+		sockStub:    sockStub{q: NewUpdateQueue()},
+		phase:       &phase,
+		aRowStarted: aRowStarted,
+		aRowGate:    aRowGate,
+	}
+	path, _, _ := serve(t, b)
+	c, _, err := Dial(context.Background(), path, Hello{DxhVersion: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	// Cold load list with A=v1, B=v1.
+	rows := c.SortedSnapshots()
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 initial rows, got %d", len(rows))
+	}
+	// Mark A and B stale at phase 2.
+	phase.Store(2)
+	b.q.Add(manager.Update{TaskID: "a", Kind: "event"})
+	b.q.Add(manager.Update{TaskID: "b", Kind: "event"})
+	waitFor(t, func() bool {
+		c.cache.mu.Lock()
+		defer c.cache.mu.Unlock()
+		return len(c.cache.list.stale) == 2
+	})
+
+	// Start list refresh (blocks in SnapshotRows on aRowGate with phase=2 data).
+	listDone := make(chan struct{})
+	go func() {
+		defer close(listDone)
+		_ = c.SortedSnapshots()
+	}()
+	select {
+	case <-aRowStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SnapshotRows to start")
+	}
+
+	// While SnapshotRows is blocked with phase=2 data, advance A to phase=3 and refresh via Snapshot("a").
+	c.cache.mu.Lock()
+	beforeV3 := c.cache.touched["a"]
+	c.cache.mu.Unlock()
+	phase.Store(3)
+	b.q.Add(manager.Update{TaskID: "a", Kind: "event"})
+	waitFor(t, func() bool {
+		c.cache.mu.Lock()
+		defer c.cache.mu.Unlock()
+		return c.cache.touched["a"] > beforeV3
+	})
+	snA, ok := c.Snapshot("a")
+	if !ok || snA.Task.Name != "a-v3" {
+		t.Fatalf("expected Snapshot(a) to return a-v3, got %+v (%v)", snA, ok)
+	}
+
+	// Unblock older SnapshotRows (returning a-v2) and verify cached list row for A stays a-v3!
+	close(aRowGate)
+	select {
+	case <-listDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SnapshotRows to finish")
+	}
+	c.cache.mu.Lock()
+	cachedA := c.cache.list.rows["a"]
+	c.cache.mu.Unlock()
+	if cachedA.Task.Name != "a-v3" {
+		t.Fatalf("older list refresh overwrote cached row directly: got %q, want %q", cachedA.Task.Name, "a-v3")
+	}
+	for _, r := range c.SortedSnapshots() {
+		if r.Task.ID == "a" && r.Task.Name != "a-v3" {
+			t.Fatalf("older list refresh overwrote newer session row: got %q, want %q", r.Task.Name, "a-v3")
+		}
+	}
+
+	// 1b. Deletion tombstone: if a newer Snapshot confirms task A is deleted while an older
+	// SnapshotRows is in flight with A still alive, the older SnapshotRows MUST NOT resurrect A!
+	delGate := make(chan struct{})
+	delStarted := make(chan struct{})
+	b.resetGate(delStarted, delGate)
+	phase.Store(4)
+	b.q.Add(manager.Update{TaskID: "a", Kind: "event"})
+	b.q.Add(manager.Update{TaskID: "b", Kind: "event"})
+	waitFor(t, func() bool {
+		c.cache.mu.Lock()
+		defer c.cache.mu.Unlock()
+		return c.cache.list.stale["a"] > 0 && c.cache.list.stale["b"] > 0
+	})
+	// Drop view for "a" so SortedSnapshots fetches "a" through SnapshotRows (gating on delGate).
+	c.cache.mu.Lock()
+	delete(c.cache.views.m, "a")
+	c.cache.mu.Unlock()
+
+	delListDone := make(chan struct{})
+	go func() {
+		defer close(delListDone)
+		_ = c.SortedSnapshots()
+	}()
+	select {
+	case <-delStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for deletion-race SnapshotRows to start")
+	}
+
+	// While SnapshotRows holds stale pre-deletion A (phase=4), delete A on the server and
+	// confirm deletion via Snapshot("a") at a higher seq.
+	c.cache.mu.Lock()
+	beforeDel := c.cache.touched["a"]
+	c.cache.mu.Unlock()
+	b.deletedA.Store(true)
+	b.q.Add(manager.Update{TaskID: "a", Kind: "tasks"})
+	waitFor(t, func() bool {
+		c.cache.mu.Lock()
+		defer c.cache.mu.Unlock()
+		return c.cache.touched["a"] > beforeDel
+	})
+	if _, ok := c.Snapshot("a"); ok {
+		t.Fatal("expected Snapshot(a) to report deleted task")
+	}
+
+	// Unblock older SnapshotRows and verify cached list row for A stays absent before any corrective read!
+	close(delGate)
+	select {
+	case <-delListDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for deletion-race SnapshotRows to finish")
+	}
+	c.cache.mu.Lock()
+	_, resurrectedInCache := c.cache.list.rows["a"]
+	c.cache.mu.Unlock()
+	if resurrectedInCache {
+		t.Fatal("older list refresh resurrected deleted task A directly in cache.list.rows")
+	}
+	for _, r := range c.SortedSnapshots() {
+		if r.Task.ID == "a" {
+			t.Fatalf("older list refresh resurrected deleted task A: %+v", r)
+		}
+	}
+
+	// 2. Reconnect (clear) bumps connGen and rejects obsolete completions + old-gen SWR.
+	rc := newReadCache()
+	rc.swr = true
+	sentGen, sentEpoch, oldGen := rc.readMark("AllSessionMeta", "")
+	rc.putAt("AllSessionMeta", "", nil, sentGen, sentEpoch, oldGen)
+	rc.clear()
+	if _, ok, _, _ := rc.staleForSWR("AllSessionMeta", ""); ok {
+		t.Fatal("pre-reconnect answer must not be served via SWR after clear()")
+	}
+	rc.putAt("AllSessionMeta", "", nil, sentGen, sentEpoch, oldGen)
+	if _, ok := rc.get("AllSessionMeta"); ok {
+		t.Fatal("obsolete pre-reconnect putAt polluted post-reconnect cache")
+	}
+
+	// 3. M1: Cold whole-list deletion tombstone — if Snapshot("a") confirms A is deleted while
+	// the initial cold SortedSnapshots() fetch is still in flight with A alive, unblocking the
+	// cold SortedSnapshots() MUST NOT resurrect A!
+	coldGate := make(chan struct{})
+	coldStarted := make(chan struct{})
+	var coldPhase atomic.Int32
+	coldPhase.Store(1)
+	cb := &gatedListViewStub{
+		sockStub:      sockStub{q: NewUpdateQueue()},
+		phase:         &coldPhase,
+		wholeStarted:  coldStarted,
+		wholeGate:     coldGate,
+	}
+	coldPath, _, _ := serve(t, cb)
+	cc, _, err := Dial(context.Background(), coldPath, Hello{DxhVersion: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cc.Close() })
+
+	coldListDone := make(chan struct{})
+	go func() {
+		defer close(coldListDone)
+		_ = cc.SortedSnapshots()
+	}()
+	select {
+	case <-coldStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for cold SortedSnapshots to start")
+	}
+
+	// While cold SortedSnapshots is blocked with A alive, delete A and confirm via Snapshot("a").
+	cb.deletedA.Store(true)
+	cb.q.Add(manager.Update{TaskID: "a", Kind: "tasks"})
+	waitFor(t, func() bool {
+		cc.cache.mu.Lock()
+		defer cc.cache.mu.Unlock()
+		return cc.cache.touched["a"] > 0
+	})
+	if _, ok := cc.Snapshot("a"); ok {
+		t.Fatal("expected cold Snapshot(a) to report deleted task")
+	}
+
+	// Unblock cold SortedSnapshots and verify A is NOT resurrected in cache.list.rows!
+	close(coldGate)
+	select {
+	case <-coldListDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for cold SortedSnapshots to finish")
+	}
+	cc.cache.mu.Lock()
+	_, resurrectedCold := cc.cache.list.rows["a"]
+	cc.cache.mu.Unlock()
+	if resurrectedCold {
+		t.Fatal("cold SortedSnapshots resurrected deleted task A directly in cache.list.rows")
+	}
+	for _, r := range cc.SortedSnapshots() {
+		if r.Task.ID == "a" {
+			t.Fatalf("cold SortedSnapshots resurrected deleted task A: %+v", r)
+		}
+	}
+}
+
+// TestWarmRemoteCatalogCancelAndAsyncMetaDedup verifies:
+//  1. L1: Cancelling WarmRemoteCatalog while rewarming stale entries cancels in-flight RPCs and
+//     never leaves detached context.Background SWR refreshes behind.
+//  2. M4: RunAsyncMetaOp + RefreshCachedRead keeps SWR rendering non-blocking and deduplicates
+//     concurrent AllSessionMeta refreshes to a single wire RPC.
+func TestWarmRemoteCatalogCancelAndAsyncMetaDedup(t *testing.T) {
+	b := &slowSWRStub{
+		sockStub: sockStub{q: NewUpdateQueue()},
+		name:     "v1",
+		rev:      1,
+	}
+	path, _, _ := serve(t, b)
+	dialFn := func(ctx context.Context) (*websocket.Conn, error) { return dialWS(ctx, path) }
+	c, _, err := DialCustom(context.Background(), dialFn, Hello{DxhVersion: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	// Cold load AllSessionMeta so it is eligible for SWR.
+	_ = c.AllSessionMeta()
+	_ = c.SortedSnapshots()
+
+	// Make server slow and invalidate AllSessionMeta via update.
+	b.mu.Lock()
+	b.delay = 400 * time.Millisecond
+	b.pinned = true
+	b.mu.Unlock()
+	b.metaCall.Store(0)
+	b.q.Add(manager.Update{Kind: "session_meta"})
+	select {
+	case <-c.Updates():
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for session_meta update")
+	}
+
+	// L1: Start WarmRemoteCatalog with a short 50ms ctx; it must return promptly on cancel
+	// without leaving any active refreshing flight behind.
+	wctx, wcancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	start := time.Now()
+	c.WarmRemoteCatalog(wctx, "", false)
+	wcancel()
+	if elapsed := time.Since(start); elapsed >= 250*time.Millisecond {
+		t.Fatalf("WarmRemoteCatalog did not honor ctx cancellation (took %v)", elapsed)
+	}
+	c.cache.mu.Lock()
+	activeFlights := len(c.cache.refreshing)
+	c.cache.mu.Unlock()
+	if activeFlights != 0 {
+		t.Fatalf("WarmRemoteCatalog left %d active refreshing flights after ctx cancel", activeFlights)
+	}
+
+	// M4: Concurrent RefreshCachedRead calls coalesce to ONE wire RPC, and RunAsyncMetaOp does
+	// not disable SWR on AllSessionMeta.
+	c.cache.mu.Lock()
+	c.cache.refreshRetryAfter = map[string]time.Time{}
+	c.cache.mu.Unlock()
+	b.mu.Lock()
+	b.delay = 120 * time.Millisecond
+	b.mu.Unlock()
+	if err := c.RunAsyncMetaOp(context.Background(), "MarkSessionSeen", "task:t1", time.Now()); err != nil {
+		t.Fatalf("RunAsyncMetaOp: %v", err)
+	}
+	b.metaCall.Store(0)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = c.RefreshCachedRead(context.Background(), "AllSessionMeta")
+		}()
+	}
+	// While RefreshCachedRead is in flight, UI-thread AllSessionMeta must still return in <50ms via SWR!
+	t0 := time.Now()
+	_ = c.AllSessionMeta()
+	if elapsed := time.Since(t0); elapsed >= 80*time.Millisecond {
+		t.Fatalf("UI AllSessionMeta blocked for %v after RunAsyncMetaOp (want non-blocking SWR)", elapsed)
+	}
+	wg.Wait()
+	if calls := b.metaCall.Load(); calls != 1 {
+		t.Fatalf("expected 4 concurrent RefreshCachedRead + UI read to share 1 AllSessionMeta RPC, got %d", calls)
+	}
+
+	// L1 (fetch semaphore): WarmRemoteCatalog for task "t2" must abort promptly on ctx cancel
+	// even while another task's slow TimelineSince holds views.fetch.
+	b.mu.Lock()
+	b.delay = 400 * time.Millisecond
+	b.mu.Unlock()
+	holdDone := make(chan struct{})
+	go func() {
+		defer close(holdDone)
+		_, _ = c.Snapshot("t1")
+	}()
+	// Wait until views.fetch is held by t1's TimelineSince.
+	waitFor(t, func() bool { return len(c.cache.views.fetch) == 1 })
+	t2Ctx, t2Cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	t2Start := time.Now()
+	c.WarmRemoteCatalog(t2Ctx, "t2", false)
+	t2Cancel()
+	if elapsed := time.Since(t2Start); elapsed >= 250*time.Millisecond {
+		t.Fatalf("WarmRemoteCatalog blocked behind views.fetch past ctx deadline (%v)", elapsed)
+	}
+	<-holdDone
+}
+
+type gatedListViewStub struct {
+	sockStub
+	phase        *atomic.Int32
+	deletedA     atomic.Bool
+	mu           sync.Mutex
+	aRowStarted  chan struct{}
+	aRowGate     chan struct{}
+	gated        bool
+	wholeStarted chan struct{}
+	wholeGate    chan struct{}
+	wholeGated   bool
+}
+
+func (g *gatedListViewStub) resetGate(started, gate chan struct{}) {
+	g.mu.Lock()
+	g.aRowStarted = started
+	g.aRowGate = gate
+	g.gated = false
+	g.mu.Unlock()
+}
+
+func (g *gatedListViewStub) PendingUpdates() *UpdateQueue { return g.q }
+
+func (g *gatedListViewStub) SortedSnapshots() []manager.TaskSnapshot {
+	p := g.phase.Load()
+	delA := g.deletedA.Load()
+	g.mu.Lock()
+	var started, gate chan struct{}
+	if !g.wholeGated && g.wholeStarted != nil {
+		g.wholeGated = true
+		started, gate = g.wholeStarted, g.wholeGate
+	}
+	g.mu.Unlock()
+	if started != nil {
+		close(started)
+		<-gate
+	}
+	out := make([]manager.TaskSnapshot, 0, 2)
+	if !delA {
+		out = append(out, manager.TaskSnapshot{Task: core.Task{ID: "a", Name: fmt.Sprintf("a-v%d", p), State: core.StateIdle}})
+	}
+	out = append(out, manager.TaskSnapshot{Task: core.Task{ID: "b", Name: fmt.Sprintf("b-v%d", p), State: core.StateIdle}})
+	return out
+}
+
+func (g *gatedListViewStub) SnapshotRows(taskIDs []string) []manager.TaskSnapshot {
+	p := g.phase.Load()
+	delA := g.deletedA.Load()
+	g.mu.Lock()
+	var started, gate chan struct{}
+	if !g.gated && g.aRowStarted != nil {
+		g.gated = true
+		started, gate = g.aRowStarted, g.aRowGate
+	}
+	g.mu.Unlock()
+	if started != nil {
+		close(started)
+		<-gate
+	}
+	out := make([]manager.TaskSnapshot, 0, len(taskIDs))
+	for _, id := range taskIDs {
+		if id == "a" && delA {
+			continue
+		}
+		out = append(out, manager.TaskSnapshot{Task: core.Task{ID: id, Name: fmt.Sprintf("%s-v%d", id, p), State: core.StateIdle}})
+	}
+	return out
+}
+
+func (g *gatedListViewStub) TimelineSince(taskID string, base uint64) (manager.TaskSnapshot, TimelinePatch, bool) {
+	if taskID == "a" && g.deletedA.Load() {
+		return manager.TaskSnapshot{}, TimelinePatch{}, false
+	}
+	p := g.phase.Load()
+	sn := manager.TaskSnapshot{
+		Task:        core.Task{ID: taskID, Name: fmt.Sprintf("%s-v%d", taskID, p), State: core.StateIdle},
+		TimelineRev: uint64(p),
+	}
+	return sn, TimelinePatch{Token: uint64(p), Items: []manager.TimelineItem{{Kind: "assistant", Text: sn.Task.Name}}}, true
+}

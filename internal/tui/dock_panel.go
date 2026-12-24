@@ -147,7 +147,10 @@ func (m *Model) jumpToTask(taskID string) tea.Cmd {
 			}
 			if m.onRemoteHost() {
 				mgr := m.mgr
-				m.enqueueRemoteAsync(func() { mgr.MarkSessionSeen(key, seenAt) })
+				m.enqueueRemoteMetaMutation(key, func(meta *core.SessionMeta) {
+					meta.LastSeenAt = seenAt
+					meta.MarkedUnread = false
+				}, "MarkSessionSeen", func() { mgr.MarkSessionSeen(key, seenAt) }, key, seenAt)
 			} else {
 				m.mgr.MarkSessionSeen(key, seenAt)
 			}

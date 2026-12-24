@@ -1,12 +1,23 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/dexianta/dxh/internal/backend"
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 )
+
+type remoteReconnectStateMsg struct {
+	hostSeq  int
+	usage    map[core.Harness]core.ProviderUsage
+	draining string
+	failed   bool
+}
 
 // cutOff reports whether the window is cut off from its dxh server, and since when. A window in
 // the server's own process never is.
@@ -19,14 +30,41 @@ func (m *Model) cutOff() (since time.Time, cut bool) {
 
 // afterReconnect refreshes what the window keeps of its own from the server, once it's back.
 // The server may have restarted: its timeline revisions start over, so a rendered timeline
-// whose revision happens to match could otherwise stay.
-func (m *Model) afterReconnect() {
+// whose revision happens to match could otherwise stay. On remote hosts, usage/draining/cache
+// warm-up run asynchronously off the UI thread to avoid blocking after reconnect clears cache.
+func (m *Model) afterReconnect() tea.Cmd {
 	m.tlCache.valid = false
+	if m.onRemoteHost() {
+		m.remoteReconnectWarming = true
+		m.usageLoading = true
+		m.setToast("Reconnected to @" + m.activeHostName())
+		mgr := m.mgr
+		hostSeq := m.hostSwitchSeq
+		taskID := m.activeTaskID
+		ctx := m.hostUpdateCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return func() tea.Msg {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if !warmRemoteBackendCache(ctx, mgr, taskID, false) || ctx.Err() != nil {
+				return remoteReconnectStateMsg{hostSeq: hostSeq, failed: true}
+			}
+			return remoteReconnectStateMsg{
+				hostSeq:  hostSeq,
+				usage:    mgr.ProviderUsageSnapshot(),
+				draining: mgr.Draining(),
+			}
+		}
+	}
 	m.refreshRemote()
 	m.refreshCachedPeers()
 	m.providerUsage = m.mgr.ProviderUsageSnapshot()
 	m.draining = m.mgr.Draining()
 	m.setToast("Reconnected to the dxh server")
+	return nil
 }
 
 // drainBanner is the window's top line while its server finishes its work before stopping or

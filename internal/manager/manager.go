@@ -5378,6 +5378,18 @@ func (m *Manager) DetachForNative(taskID string) (core.Harness, string, string, 
 	return harness, nativeID, cwd, nil
 }
 
+// AllTaskMeta returns lightweight copies of all active task records keyed by task ID
+// (without building or sorting timeline snapshots) for fast peer visibility checks.
+func (m *Manager) AllTaskMeta() map[string]core.Task {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]core.Task, len(m.tasks))
+	for id, mt := range m.tasks {
+		out[id] = mt.task
+	}
+	return out
+}
+
 // SortedSnapshots returns all active tasks ordered by attention priority then recency.
 func (m *Manager) SortedSnapshots() []TaskSnapshot {
 	m.mu.RLock()

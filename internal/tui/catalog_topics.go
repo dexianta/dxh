@@ -165,7 +165,7 @@ func (m *Model) startTopicsRun(full, byUser bool) tea.Cmd {
 	if backend == "" {
 		backend = string(harness)
 	}
-	msg := catalogAssistantMsg{topics: true, full: full, seen: seen, seq: s.seq, backend: backend}
+	msg := catalogAssistantMsg{hostSeq: m.hostSwitchSeq, topics: true, full: full, seen: seen, seq: s.seq, backend: backend}
 	if err != nil {
 		msg.err, msg.at = err, time.Now()
 		m.receiveCatalogAssistant(msg)
@@ -178,9 +178,10 @@ func (m *Model) startTopicsRun(full, byUser bool) tea.Cmd {
 	if runner == nil {
 		runner = adapter.RunBtw
 	}
+	remote := m.onRemoteHost() || isRemoteBackend(m.mgr)
 	return func() tea.Msg {
 		defer cancel()
-		fresh := catalogEnrichRecent(ctx, changed, true)
+		fresh := catalogEnrichRecent(ctx, changed, true, remote)
 		var prompt string
 		switch {
 		case full:
@@ -216,6 +217,9 @@ func (m *Model) startTopicsRun(full, byUser bool) tea.Cmd {
 // receiveTopics takes a Topics result: what was folded in counts as seen. A failure keeps the
 // current topics, and the same activity is tried again next time.
 func (m *Model) receiveTopics(msg catalogAssistantMsg) {
+	if msg.hostSeq != m.hostSwitchSeq {
+		return
+	}
 	s, l := &m.catalogTopics, &m.topicsSeen
 	if s.seq != msg.seq {
 		return
@@ -270,6 +274,9 @@ type topicsSavedSource struct {
 }
 
 func (m *Model) saveTopics() {
+	if m.onRemoteHost() || m.local() == nil {
+		return
+	}
 	r := m.catalogTopics.result
 	saved := topicsSaved{Version: topicsSavedVersion, At: r.at, Backend: r.backend, Items: r.items, Seen: make(map[string]string, len(m.topicsSeen.seen))}
 	for _, src := range r.sources {

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 )
 
@@ -35,7 +36,8 @@ type Client struct {
 	local   *manager.Manager
 	conn    connection // nil for the loopback
 
-	cache *readCache // nil: every read goes to the server (the loopback)
+	cache     *readCache          // nil: every read goes to the server (the loopback)
+	onRefresh func(taskID string) // wakes the UI after a background SWR refresh completes
 
 	mu       sync.Mutex
 	onError  func(method string, err error)
@@ -133,6 +135,12 @@ func (c *Client) Updates() <-chan manager.Update { return c.updates }
 // LocalManager returns the in-process manager a loopback client wraps, or nil.
 func (c *Client) LocalManager() *manager.Manager { return c.local }
 
+type noCommandEpochKey struct{}
+
+func withNoCommandEpoch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noCommandEpochKey{}, true)
+}
+
 func (c *Client) call(ctx context.Context, method string, args []any, results ...any) error {
 	if c.cache != nil && method == "SortedSnapshots" && len(results) == 1 {
 		if out, ok := results[0].(*[]manager.TaskSnapshot); ok {
@@ -184,8 +192,22 @@ func (c *Client) call(ctx context.Context, method string, args []any, results ..
 		return err
 	}
 	if c.cache == nil || !readMethods[method] {
-		return c.send(ctx, call, size, results)
+		err = c.send(ctx, call, size, results)
+		if c.cache != nil && commandMethods[method] && err == nil && ctx.Value(noCommandEpochKey{}) == nil {
+			// Skip epoch bump when TrimTimelineWindow was a no-op (returned false).
+			if method == "TrimTimelineWindow" && len(results) == 1 {
+				if trimmed, ok := results[0].(*bool); ok && !*trimmed {
+					return err
+				}
+			}
+			c.cache.noteCommand(method, args)
+		}
+		return err
 	}
+	return c.callRead(ctx, method, args, call, size, true, results...)
+}
+
+func (c *Client) callRead(ctx context.Context, method string, args []any, call Call, size int, allowSWR bool, results ...any) error {
 	key, taskID := cacheKey(method, paramNames[method], args, call.Args)
 	if e, ok := c.cache.get(key); ok {
 		if answer := c.verifyHit(ctx, call, e); decodeResults(answer, results) == nil {
@@ -193,7 +215,23 @@ func (c *Client) call(ctx context.Context, method string, args []any, results ..
 			return nil
 		}
 	}
-	gen := c.cache.generationFor(key, taskID)
+	if allowSWR && !c.isVerifying() {
+		if stale, ok, needBG, connGen := c.cache.staleForSWR(key, taskID); ok {
+			if decodeResults(stale, results) == nil {
+				if needBG && !c.isClosed() {
+					go c.refreshReadBG(key, method, taskID, call, size, len(results), connGen)
+				} else if needBG {
+					c.cache.endRefresh("read:"+key, connGen, ErrDisconnected)
+				}
+				c.count(method, 0, true)
+				return nil
+			}
+			if needBG {
+				c.cache.endRefresh("read:"+key, connGen, nil)
+			}
+		}
+	}
+	sentGen, sentEpoch, sentConnGen := c.cache.readMark(key, taskID)
 	res, err := c.roundTrip(ctx, call, size)
 	if err != nil {
 		if last, ok := c.cache.lastAnswer(key); ok && IsConnectionError(err) {
@@ -202,9 +240,250 @@ func (c *Client) call(ctx context.Context, method string, args []any, results ..
 		return err
 	}
 	if res.Err == nil && len(res.Results) == len(results) {
-		c.cache.put(key, taskID, res.Results, gen)
+		c.cache.putAt(key, taskID, res.Results, sentGen, sentEpoch, sentConnGen)
 	}
 	return decodeResult(method, res, results)
+}
+
+func (c *Client) refreshReadBG(key, method, taskID string, call Call, size, wantResults int, connGen uint64) {
+	var installed bool
+	var updatedLast bool
+	for attempt := 0; attempt < 2; attempt++ {
+		sentGen, sentEpoch, sentConnGen := c.cache.readMark(key, taskID)
+		if sentConnGen != connGen {
+			c.cache.endRefresh("read:"+key, connGen, nil)
+			return
+		}
+		res, err := c.roundTrip(context.Background(), call, size)
+		if err != nil {
+			c.cache.endRefresh("read:"+key, connGen, err)
+			return
+		}
+		if res.Err != nil {
+			c.cache.endRefresh("read:"+key, connGen, fromWireError(res.Err))
+			return
+		}
+		if len(res.Results) != wantResults {
+			c.cache.endRefresh("read:"+key, connGen, fmt.Errorf("unexpected %s result count %d (want %d)", method, len(res.Results), wantResults))
+			return
+		}
+		var superseded bool
+		installed, superseded = c.cache.putAt(key, taskID, res.Results, sentGen, sentEpoch, sentConnGen)
+		if installed {
+			break
+		}
+		if !superseded || c.isClosed() {
+			break
+		}
+		updatedLast = true
+	}
+	c.cache.endRefresh("read:"+key, connGen, nil)
+	if installed || updatedLast {
+		c.notifyCacheRefresh(cacheRefreshTarget(method, taskID))
+	}
+}
+
+// SessionMetaFresh fetches key's session metadata directly from the server (bypassing SWR
+// stale fallback) and honors ctx cancellation, so async legacy-peer hydration never caches an
+// obsolete SWR answer.
+func (c *Client) SessionMetaFresh(ctx context.Context, key string) (core.SessionMeta, error) {
+	var out core.SessionMeta
+	if c.cache == nil {
+		err := c.call(ctx, "SessionMeta", []any{key}, &out)
+		return out, err
+	}
+	call, size, err := encodeCall("SessionMeta", []any{key})
+	if err != nil {
+		return out, err
+	}
+	err = c.callRead(ctx, "SessionMeta", []any{key}, call, size, false, &out)
+	return out, err
+}
+
+// RunAsyncMetaOp invokes an asynchronous session-metadata mutation (MarkSessionSeen,
+// MarkSessionUnread, DismissSessionQuestion) with ctx cancellation without bumping the
+// synchronous read-your-own-writes epoch, so rendering stays non-blocking while background
+// reconciliation refreshes AllSessionMeta.
+func (c *Client) RunAsyncMetaOp(ctx context.Context, method string, args ...any) error {
+	return c.call(withNoCommandEpoch(ctx), method, args)
+}
+
+// RefreshCachedRead refreshes a zero-argument cached read (e.g. AllSessionMeta, PinnedFolders,
+// ArchivedFolders, ListParked) directly under ctx with single-flight deduplication through
+// readCache.refreshing (never spawning detached context.Background SWR goroutines). If an
+// earlier refresh for the same key is already in flight, it waits under ctx and re-checks
+// freshness so post-mutation callers see the post-mutation state without duplicate RPCs.
+func (c *Client) RefreshCachedRead(ctx context.Context, method string) error {
+	if c == nil || c.cache == nil || ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var out json.RawMessage
+	return c.warmReadWait(ctx, method, nil, true, &out)
+}
+
+func (c *Client) warmRead(ctx context.Context, method string, args []any, results ...any) error {
+	return c.warmReadWait(ctx, method, args, false, results...)
+}
+
+func (c *Client) warmReadWait(ctx context.Context, method string, args []any, waitInflight bool, results ...any) error {
+	if c == nil || c.cache == nil || ctx.Err() != nil {
+		return ctx.Err()
+	}
+	call, size, err := encodeCall(method, args)
+	if err != nil {
+		return err
+	}
+	key, taskID := cacheKey(method, paramNames[method], args, call.Args)
+	rk := "read:" + key
+	for attempt := 0; attempt < 3; attempt++ {
+		if _, ok := c.cache.get(key); ok {
+			return nil
+		}
+		c.cache.mu.Lock()
+		connGen := c.cache.connGen
+		if f, active := c.cache.refreshing[rk]; active && f.connGen == connGen {
+			done := f.done
+			c.cache.mu.Unlock()
+			if !waitInflight {
+				return nil
+			}
+			select {
+			case <-done:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if !c.cache.tryBeginRefreshLocked(rk) {
+			c.cache.mu.Unlock()
+			return nil
+		}
+		c.cache.mu.Unlock()
+
+		sentGen, sentEpoch, sentConnGen := c.cache.readMark(key, taskID)
+		if sentConnGen != connGen {
+			c.cache.endRefresh(rk, connGen, nil)
+			continue
+		}
+		res, err := c.roundTrip(ctx, call, size)
+		if err != nil {
+			c.cache.endRefresh(rk, connGen, err)
+			return err
+		}
+		if res.Err != nil {
+			werr := fromWireError(res.Err)
+			c.cache.endRefresh(rk, connGen, werr)
+			return werr
+		}
+		if len(res.Results) != len(results) {
+			cerr := fmt.Errorf("unexpected %s result count %d (want %d)", method, len(res.Results), len(results))
+			c.cache.endRefresh(rk, connGen, cerr)
+			return cerr
+		}
+		installed, superseded := c.cache.putAt(key, taskID, res.Results, sentGen, sentEpoch, sentConnGen)
+		c.cache.endRefresh(rk, connGen, nil)
+		if installed {
+			c.notifyCacheRefresh(cacheRefreshTarget(method, taskID))
+			return decodeResults(res.Results, results)
+		}
+		if !superseded || !waitInflight {
+			return decodeResults(res.Results, results)
+		}
+	}
+	return nil
+}
+
+// WarmRemoteCatalog pre-populates or re-warms the remote client's read cache in parallel using
+// ctx so every RPC honors the caller's deadline/cancellation and deduplicates with in-flight
+// SWR refreshes (leaving zero lingering goroutines or detached context.Background RPCs).
+func (c *Client) WarmRemoteCatalog(ctx context.Context, taskID string, warmTopTask bool) {
+	if c == nil || c.cache == nil || ctx.Err() != nil {
+		return
+	}
+	var wg sync.WaitGroup
+	run := func(fn func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn()
+		}()
+	}
+	run(func() {
+		rows, _ := c.warmList(ctx)
+		if warmTopTask && taskID == "" && ctx.Err() == nil {
+			chosen := ""
+			for _, sn := range rows {
+				if sn.Task.Archived {
+					continue
+				}
+				if sn.Task.State == core.StateNeedsInput || sn.PendingInput != nil {
+					chosen = sn.Task.ID
+					break
+				}
+				if chosen == "" {
+					chosen = sn.Task.ID
+				}
+			}
+			if chosen != "" {
+				_ = c.warmView(ctx, chosen)
+			}
+		}
+	})
+	run(func() {
+		var m map[string]bool
+		_ = c.warmRead(ctx, "AllLinkedNativeKeys", nil, &m)
+	})
+	run(func() {
+		var items []core.ParkedItem
+		_ = c.warmRead(ctx, "ListParked", nil, &items)
+	})
+	run(func() {
+		var m map[string]time.Time
+		_ = c.warmRead(ctx, "PinnedFolders", nil, &m)
+	})
+	run(func() {
+		var m map[string]time.Time
+		_ = c.warmRead(ctx, "ArchivedFolders", nil, &m)
+	})
+	run(func() {
+		var hs []core.Harness
+		_ = c.warmRead(ctx, "InstalledHarnesses", nil, &hs)
+	})
+	run(func() {
+		var u map[core.Harness]core.ProviderUsage
+		_ = c.warmRead(ctx, "ProviderUsageSnapshot", nil, &u)
+	})
+	run(func() {
+		var d string
+		_ = c.warmRead(ctx, "Draining", nil, &d)
+	})
+	for _, h := range []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude} {
+		harness := h
+		run(func() {
+			var p core.ProviderPermissions
+			_ = c.warmRead(ctx, "ProviderPermissions", []any{harness}, &p)
+		})
+	}
+	if c.HasBulkReads() {
+		run(func() {
+			var m map[string]core.SessionMeta
+			_ = c.warmRead(ctx, "AllSessionMeta", nil, &m)
+		})
+		run(func() {
+			var m map[string]time.Time
+			_ = c.warmRead(ctx, "KilledNative", nil, &m)
+		})
+		run(func() {
+			var m map[string]manager.InterruptedWork
+			_ = c.warmRead(ctx, "AllInterruptedWork", nil, &m)
+		})
+	}
+	if taskID != "" {
+		run(func() {
+			_ = c.warmView(ctx, taskID)
+		})
+	}
+	wg.Wait()
 }
 
 // replayWindowState tells a new connection what the window had told the old one: the session
@@ -246,6 +525,15 @@ func (c *Client) HasBulkReads() bool {
 		return w.Features.BulkReads
 	}
 	return true
+}
+
+// IsRemote reports whether this client is connected to a remote peer host (DialCustom)
+// rather than the local machine's manager or local dxh server socket.
+func (c *Client) IsRemote() bool {
+	if t, ok := c.conn.(*socketTransport); ok {
+		return t.remote
+	}
+	return false
 }
 
 // UpgradeWaiting implements Upgrading: never for the loopback.

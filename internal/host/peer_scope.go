@@ -763,11 +763,12 @@ func (b *peerScopedBackend) AllSessionMeta() map[string]core.SessionMeta {
 		return map[string]core.SessionMeta{}
 	}
 	linked := b.l.Manager.AllLinkedNativeTasks()
+	tasks := b.l.Manager.AllTaskMeta()
 	out := make(map[string]core.SessionMeta, len(all))
 	for key, meta := range all {
 		if strings.HasPrefix(key, "task:") {
 			id := strings.TrimPrefix(key, "task:")
-			if sn, ok := b.conn.SnapshotMeta(id); ok && !sn.Task.Archived && peer.CanAccessTask(p, sn.Task) {
+			if t, ok := tasks[id]; ok && !t.Archived && peer.CanAccessTask(p, t) {
 				out[key] = meta
 			}
 			continue
@@ -834,9 +835,10 @@ func (b *peerScopedBackend) AllInterruptedWork() map[string]manager.InterruptedW
 	if len(all) == 0 {
 		return map[string]manager.InterruptedWork{}
 	}
+	tasks := b.l.Manager.AllTaskMeta()
 	out := make(map[string]manager.InterruptedWork, len(all))
 	for taskID, w := range all {
-		if sn, ok := b.conn.SnapshotMeta(taskID); ok && !sn.Task.Archived && peer.CanAccessTask(p, sn.Task) {
+		if t, ok := tasks[taskID]; ok && !t.Archived && peer.CanAccessTask(p, t) {
 			out[taskID] = w
 		}
 	}

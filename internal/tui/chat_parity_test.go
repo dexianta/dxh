@@ -1132,3 +1132,319 @@ func TestUnifiedRemoteHost_ZeroNPlusOneRPCsOnStreamAndEsc(t *testing.T) {
 		t.Fatalf("Catalog navigation + ticks triggered unexpected wire misses: %+v", navMisses)
 	}
 }
+
+type legacyPeerWrapper struct {
+	backend.Backend
+	mu             sync.Mutex
+	metaCalls      int
+	killedCalls    int
+	intCalls       int
+	nilLinkedKeys  bool
+	interruptedIDs map[string]manager.InterruptedWork
+}
+
+func (l *legacyPeerWrapper) HasBulkReads() bool { return false }
+
+func (l *legacyPeerWrapper) AllLinkedNativeKeys() map[string]bool {
+	if l.nilLinkedKeys {
+		return nil
+	}
+	return l.Backend.AllLinkedNativeKeys()
+}
+
+func (l *legacyPeerWrapper) SessionMeta(key string) core.SessionMeta {
+	l.mu.Lock()
+	l.metaCalls++
+	l.mu.Unlock()
+	return l.Backend.SessionMeta(key)
+}
+
+func (l *legacyPeerWrapper) IsKilledNative(h core.Harness, id string, at time.Time) bool {
+	l.mu.Lock()
+	l.killedCalls++
+	l.mu.Unlock()
+	return l.Backend.IsKilledNative(h, id, at)
+}
+
+func (l *legacyPeerWrapper) InterruptedSessions() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.interruptedIDs)
+}
+
+func (l *legacyPeerWrapper) InterruptedWork(taskID string) (manager.InterruptedWork, bool) {
+	l.mu.Lock()
+	l.intCalls++
+	w, ok := l.interruptedIDs[taskID]
+	l.mu.Unlock()
+	return w, ok
+}
+
+// TestRemoteCatalogRealWireEventsAndLegacyFallback verifies:
+//  1. Real wire updates over /api/peer/window never thrash bulk catalog caches.
+//  2. A nil AllLinkedNativeKeys() response (e.g., transient RPC error) never panics catalogEntries().
+//  3. Legacy (<v0.5.3) remote peers with HasBulkReads()==false render Catalog with ZERO per-row
+//     RPCs in View() and hydrate pins + stopped indicators asynchronously off the UI goroutine.
+func TestRemoteCatalogRealWireEventsAndLegacyFallback(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := startUnifiedOnMini(t, unifiedHostOpts{})
+	m := f.m
+	rc, ok := m.mgr.(*backend.Client)
+	if !ok {
+		t.Fatalf("expected remote *backend.Client, got %T", m.mgr)
+	}
+
+	// 1. Switch to remote Catalog and pump REAL wire "event" updates through /api/peer/window.
+	m.mode = modeCatalog
+	m.catalogHostPicker = false
+	_ = m.View()
+	before := rc.Stats()
+	for i := 0; i < 6; i++ {
+		f.remoteMgr.Notify(f.remoteTask.ID, "event")
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case u := <-rc.Updates():
+				m.Update(remoteHostUpdateMsg{seq: m.hostSwitchSeq, update: u})
+				if u.TaskID == f.remoteTask.ID && u.Kind == "event" {
+					goto gotEvent
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for real remote event update %d", i)
+			}
+		}
+	gotEvent:
+		_ = m.View()
+	}
+	after := rc.Stats()
+	for _, method := range []string{"AllSessionMeta", "KilledNative", "AllInterruptedWork", "ListParked", "PinnedFolders", "ArchivedFolders"} {
+		misses := (after[method].Calls - after[method].Hits) - (before[method].Calls - before[method].Hits)
+		if misses > 0 {
+			t.Fatalf("real streaming event thrashed %s (%d misses)", method, misses)
+		}
+	}
+
+	// 2. Nil AllLinkedNativeKeys() + legacy HasBulkReads()==false must never panic (even for a
+	// managed task with a non-empty NativeID) or issue per-row RPCs in View().
+	if _, err := f.remoteMgr.ImportSession(context.Background(), discover.Session{
+		Harness:   core.HarnessCodex,
+		SessionID: "linked-native-for-nil-guard",
+		Title:     "Linked Native",
+		Cwd:       f.remoteDir,
+		UpdatedAt: time.Now(),
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	pinnedKey := "task:" + f.remoteTask.ID
+	f.remoteMgr.ToggleSessionPin(pinnedKey)
+	wrapped := &legacyPeerWrapper{
+		Backend:       rc,
+		nilLinkedKeys: true,
+		interruptedIDs: map[string]manager.InterruptedWork{
+			f.remoteTask.ID: {Turn: true},
+		},
+	}
+	m.mgr = wrapped
+	m.resetHostCaches()
+	m.mode = modeCatalog
+	m.provSessions[core.HarnessCodex] = []discover.Session{
+		{Harness: core.HarnessCodex, SessionID: "leg-1", Title: "Legacy Discovered", Cwd: f.remoteDir, UpdatedAt: time.Now()},
+	}
+	m.rebuildDiscoveredMerged()
+
+	// Rendering View() must not panic on nil AllLinkedNativeKeys and must make 0 per-row RPCs.
+	_ = m.View()
+	wrapped.mu.Lock()
+	viewMeta, viewKilled, viewInt := wrapped.metaCalls, wrapped.killedCalls, wrapped.intCalls
+	wrapped.mu.Unlock()
+	if viewMeta != 0 || viewKilled != 0 || viewInt != 0 {
+		t.Fatalf("legacy peer View() issued per-row RPCs: SessionMeta=%d IsKilledNative=%d InterruptedWork=%d", viewMeta, viewKilled, viewInt)
+	}
+
+	// Async hydration populates pinned metadata and stopped work off the UI thread.
+	// Drain any follow-up batch commands so remoteMetaBusy is deterministically cleared.
+	drainCmd := func(cmd tea.Cmd) {
+		for steps := 0; cmd != nil && steps < 10; steps++ {
+			msg := cmd()
+			if msg == nil {
+				break
+			}
+			_, cmd = m.Update(msg)
+		}
+	}
+	drainCmd(m.fetchRemoteSessionMetaCmd())
+	drainCmd(m.fetchRemoteInterruptedCmd())
+	entries := m.catalogEntries()
+	foundTask := false
+	for _, e := range entries {
+		if e.TaskID == f.remoteTask.ID {
+			foundTask = true
+			if !e.Pinned {
+				t.Fatalf("expected legacy async hydration to populate Pinned=true for %s", e.SessionKey)
+			}
+			if !e.Stopped {
+				t.Fatalf("expected legacy async hydration to populate Stopped=true for %s", e.TaskID)
+			}
+		}
+	}
+	if !foundTask {
+		t.Fatalf("remote task %s missing from legacy catalogEntries()", f.remoteTask.ID)
+	}
+
+	// 2b. Fresh list notification (UpdateCacheRefresh("list")) must hydrate newly arrived tasks.
+	newTask, err := f.remoteMgr.CreateTask("newly-arrived-legacy", core.HarnessCodex, f.remoteDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newKey := "task:" + newTask.ID
+	f.remoteMgr.ToggleSessionPin(newKey)
+	waitForTrue := func(cond func() bool) {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	waitForTrue(func() bool {
+		for _, sn := range rc.SortedSnapshots() {
+			if sn.Task.ID == newTask.ID {
+				return true
+			}
+		}
+		return false
+	})
+	_, listCmd := m.handleRemoteHostUpdate(remoteHostUpdateMsg{
+		seq:    m.hostSwitchSeq,
+		update: manager.Update{TaskID: "list", Kind: backend.UpdateCacheRefresh},
+	})
+	if listCmd == nil {
+		t.Fatal("expected handleRemoteHostUpdate(UpdateCacheRefresh(list)) to return cmd")
+	}
+	// Trigger direct hydration verification through fetchRemoteSessionMetaCmd (since listCmd is a
+	// tea.Batch including the long-lived waitForRemoteHostUpdate).
+	if m.remoteMetaBusy {
+		// Already scheduled by handleRemoteHostUpdate; reset busy for deterministic inline drain.
+		m.remoteMetaBusy = false
+	}
+	drainCmd(m.fetchRemoteSessionMetaCmd())
+	if !m.remoteMetaCache[newKey].Pinned {
+		t.Fatalf("expected fresh list refresh to hydrate newly arrived legacy task %s", newKey)
+	}
+
+	// 3. M2 + M5: Single-flight legacy hydration + epoch invalidation rejects obsolete batch.
+	m.invalidateRemoteMeta()
+	cmd1 := m.fetchRemoteSessionMetaCmd()
+	if cmd1 == nil {
+		t.Fatal("expected legacy metadata hydration cmd after invalidation")
+	}
+	// Calling again while batch 1 is busy must NOT spawn a concurrent second batch (M5).
+	if cmd2 := m.fetchRemoteSessionMetaCmd(); cmd2 != nil {
+		t.Fatal("expected single-flight legacy hydration to suppress overlapping batch")
+	}
+	// Invalidate while batch 1 is in flight (M2), then complete batch 1: obsolete keys must NOT
+	// be marked loaded at the new epoch, and a fresh batch cmd must be scheduled immediately.
+	batch1Msg := cmd1()
+	m.invalidateRemoteMeta()
+	newEpoch := m.remoteMetaEpoch
+	requeueCmd := m.handleRemoteSessionMetaLoaded(batch1Msg.(remoteSessionMetaLoadedMsg))
+	if requeueCmd == nil {
+		t.Fatal("expected superseded legacy batch to schedule fresh hydration for new epoch")
+	}
+	if m.remoteMetaLoaded[pinnedKey] == newEpoch {
+		t.Fatalf("obsolete legacy batch wrongly marked %s loaded at new epoch %d", pinnedKey, newEpoch)
+	}
+	drainCmd(requeueCmd)
+	if m.remoteMetaLoaded[pinnedKey] != newEpoch {
+		t.Fatalf("fresh legacy batch did not mark %s loaded at epoch %d", pinnedKey, newEpoch)
+	}
+
+	// 4. H1: Host switching cancels/clears Catalog Ask context and rejects stale-host results.
+	canceled := false
+	oldSeq := m.hostSwitchSeq
+	m.catalogAsk.exchanges = []catalogAskExchange{{question: "mini question", answer: "mini answer"}}
+	m.catalogAsk.askIndex = catalogAskIndex{scannedAt: time.Now()}
+	m.catalogAsk.cancel = func() { canceled = true }
+	m.catalogAsk.loading = true
+	m.detachRemoteHost("", true)
+	if !canceled {
+		t.Fatal("switching hosts did not cancel in-flight Catalog Ask request")
+	}
+	if len(m.catalogAsk.exchanges) != 0 || !m.catalogAsk.askIndex.scannedAt.IsZero() {
+		t.Fatalf("switching hosts leaked previous host Catalog Ask state: exchanges=%d scannedAt=%v", len(m.catalogAsk.exchanges), m.catalogAsk.askIndex.scannedAt)
+	}
+	// Delivering a late catalogAssistantMsg from the old hostSeq must be ignored.
+	m.receiveCatalogAssistant(catalogAssistantMsg{
+		hostSeq: oldSeq,
+		ask:     true,
+		seq:     m.catalogAsk.seq,
+		items:   []catalogInsightItem{{Text: "leaked from mini"}},
+	})
+	if len(m.catalogAsk.result.items) != 0 {
+		t.Fatalf("stale hostSeq catalogAssistantMsg leaked into current host: %+v", m.catalogAsk.result.items)
+	}
+}
+
+// TestRemoteReconnectRunsUsageAndDrainingOffUIThread verifies M6: full handleRemoteHostUpdate
+// for UpdateConnection followed immediately by Bubble Tea's first View() runs zero synchronous
+// remote RPCs on the UI thread, reusing the previous frame until async warm-up completes.
+func TestRemoteReconnectRunsUsageAndDrainingOffUIThread(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := startUnifiedOnMini(t, unifiedHostOpts{})
+	m := f.m
+	rc, ok := m.mgr.(*backend.Client)
+	if !ok {
+		t.Fatalf("expected remote *backend.Client, got %T", m.mgr)
+	}
+	// Render Catalog once so lastFrameRaw is populated, mirroring a live window before reconnect.
+	m.mode = modeCatalog
+	m.catalogHostPicker = false
+	prevFrame := m.View()
+	if prevFrame == "" {
+		t.Fatal("expected non-empty initial Catalog frame")
+	}
+	// Run full Update(UpdateConnection) followed immediately by View() (matching Bubble Tea's
+	// Update -> View ordering before returned commands execute) and assert 0 RPC calls.
+	before := rc.Stats()
+	_, ucmd := m.Update(remoteHostUpdateMsg{
+		seq:    m.hostSwitchSeq,
+		update: manager.Update{Kind: backend.UpdateConnection},
+	})
+	if ucmd == nil {
+		t.Fatal("expected async cmd batch from Update(UpdateConnection)")
+	}
+	if !m.remoteReconnectWarming {
+		t.Fatal("expected remoteReconnectWarming=true until async warm-up completes")
+	}
+	if gotFrame := m.View(); gotFrame != prevFrame {
+		t.Fatal("expected first View() after reconnect to reuse previous frame while warming")
+	}
+	afterView := rc.Stats()
+	for _, method := range []string{
+		"SortedSnapshots", "AllSessionMeta", "KilledNative", "AllInterruptedWork",
+		"AllLinkedNativeKeys", "ListParked", "PinnedFolders", "ArchivedFolders",
+		"ProviderUsageSnapshot", "Draining",
+	} {
+		if afterView[method].Calls != before[method].Calls {
+			t.Fatalf("Update(UpdateConnection)+View() synchronously called %s on UI thread (%d -> %d)",
+				method, before[method].Calls, afterView[method].Calls)
+		}
+	}
+	// Failure clears remoteReconnectWarming without leaving the UI stuck.
+	m.Update(remoteReconnectStateMsg{hostSeq: m.hostSwitchSeq, failed: true})
+	if m.remoteReconnectWarming {
+		t.Fatal("expected failed remoteReconnectStateMsg to clear remoteReconnectWarming")
+	}
+	// Executing afterReconnect() runs warm-up off the UI thread and clears warming + usageLoading.
+	cmd := m.afterReconnect()
+	if cmd == nil {
+		t.Fatal("expected async tea.Cmd from remote afterReconnect()")
+	}
+	msg := cmd()
+	m.Update(msg)
+	if m.usageLoading || m.remoteReconnectWarming {
+		t.Fatalf("expected remoteReconnectStateMsg to clear usageLoading=%v remoteReconnectWarming=%v",
+			m.usageLoading, m.remoteReconnectWarming)
+	}
+}

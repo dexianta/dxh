@@ -37,6 +37,7 @@ type catalogAssistantState struct {
 }
 
 type catalogAssistantMsg struct {
+	hostSeq  int
 	ask      bool
 	topics   bool
 	full     bool                // a Topics build from scratch, not a running update
@@ -73,6 +74,14 @@ func (s *catalogAssistantState) cancelRequest() {
 	}
 	s.loading = false
 	s.seq++
+}
+
+// reset cancels any in-flight request and clears all host-scoped Ask/Brief/Topics context
+// (exchanges, cached briefs, ask index, citations) while keeping seq monotonic.
+func (s *catalogAssistantState) reset() {
+	s.cancelRequest()
+	seq := s.seq
+	*s = catalogAssistantState{seq: seq}
 }
 
 func (m *Model) activeCatalogAssistant() *catalogAssistantState {
@@ -133,6 +142,7 @@ func (m *Model) runCatalogAssistant(s *catalogAssistantState, ask bool, question
 	}
 	mgr := m.mgr
 	entries := m.catalogEntries()
+	hostSeq := m.hostSwitchSeq
 	seq := s.seq
 	folder := s.folder
 	var recent []catalogInsightSource
@@ -157,7 +167,7 @@ func (m *Model) runCatalogAssistant(s *catalogAssistantState, ask bool, question
 		}
 	}
 	if err != nil {
-		m.receiveCatalogAssistant(catalogAssistantMsg{ask: ask, seq: seq, err: err, at: time.Now()})
+		m.receiveCatalogAssistant(catalogAssistantMsg{hostSeq: hostSeq, ask: ask, seq: seq, err: err, at: time.Now()})
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 85*time.Second)
@@ -166,10 +176,11 @@ func (m *Model) runCatalogAssistant(s *catalogAssistantState, ask bool, question
 	if runner == nil {
 		runner = adapter.RunBtw
 	}
+	remote := m.onRemoteHost() || isRemoteBackend(mgr)
 	scanOpts := m.scopedDiscoverOptions(discover.Options{LimitPerProv: catalogSearchLimit, DetailLimit: 1})
 	return func() tea.Msg {
 		defer cancel()
-		msg := catalogAssistantMsg{ask: ask, seq: seq, key: key, backend: backend, provider: provider}
+		msg := catalogAssistantMsg{hostSeq: hostSeq, ask: ask, seq: seq, key: key, backend: backend, provider: provider}
 		switch {
 		case ask:
 			msg.sources, msg.note, msg.index = catalogAskSources(ctx, mgr, entries, question, index, scanOpts)
@@ -179,7 +190,7 @@ func (m *Model) runCatalogAssistant(s *catalogAssistantState, ask bool, question
 			}
 			msg.sources = addFollowUpSources(msg.sources, cited)
 		default:
-			msg.sources = catalogEnrichBrief(ctx, recent)
+			msg.sources = catalogEnrichBrief(ctx, recent, remote)
 		}
 		if len(msg.sources) == 0 {
 			msg.at = time.Now()
@@ -213,6 +224,9 @@ func (m *Model) runCatalogAssistant(s *catalogAssistantState, ask bool, question
 }
 
 func (m *Model) receiveCatalogAssistant(msg catalogAssistantMsg) {
+	if msg.hostSeq != m.hostSwitchSeq {
+		return
+	}
 	if msg.topics {
 		m.receiveTopics(msg)
 		return

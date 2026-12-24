@@ -60,6 +60,48 @@ var readMethods = func() map[string]bool {
 	return m
 }()
 
+// commandMethods are mutating methods whose completion requires subsequent invalidated reads
+// on this window to fetch synchronously once (read-your-own-writes consistency) rather than
+// serving pre-command stale data via stale-while-revalidate. Read-only helpers in Commands
+// (QueuedDraft) and temp uploads (UploadAttachments) are excluded so they never disable SWR.
+var commandMethods = func() map[string]bool {
+	t := reflect.TypeOf((*Commands)(nil)).Elem()
+	m := make(map[string]bool, t.NumMethod()+3)
+	for i := 0; i < t.NumMethod(); i++ {
+		m[t.Method(i).Name] = true
+	}
+	delete(m, "QueuedDraft")
+	delete(m, "UploadAttachments")
+	delete(m, "GCWorktrees")
+	m["LoadOlderHistory"] = true
+	m["TrimTimelineWindow"] = true
+	m["ResumeAfterReload"] = true
+	return m
+}()
+
+// refreshRetryBackoff bounds background SWR retries after a transport/server error so a
+// stalled remote link never spawns goroutines on every UI tick.
+const refreshRetryBackoff = 2 * time.Second
+
+type lastCacheAnswer struct {
+	results  []json.RawMessage
+	gen      uint64 // per-domain gen (or rc.seq for domTask) when the read was sent
+	cmdEpoch uint64 // scoped command epoch when the read was sent
+	connGen  uint64 // rc.connGen when the read was sent
+}
+
+type refreshFlight struct {
+	connGen uint64
+	done    chan struct{}
+}
+
+func methodFromKey(key string) string {
+	if i := strings.IndexByte(key, 0); i >= 0 {
+		return key[:i]
+	}
+	return key
+}
+
 type cacheDomain uint8
 
 const (
@@ -138,7 +180,7 @@ func domainAffected(dom cacheDomain, taskID string, u manager.Update) bool {
 	case domUsage:
 		return u.Kind == "usage"
 	case domPerms:
-		return u.Kind == "permissions"
+		return u.Kind == "permissions" || u.Kind == manager.UpdateSettings
 	case domSettings:
 		return u.Kind == manager.UpdateSettings || u.Kind == "subagent_gc" || u.Kind == manager.UpdateRemote
 	case domFolders:
@@ -162,11 +204,28 @@ type readCache struct {
 	mu         sync.Mutex
 	maxAge     time.Duration
 	listMaxAge time.Duration
+	swr        bool                   // remote client: serve stale cache on background/TTL invalidations & refresh async
+	connGen    uint64                 // bumped on reconnect (clear) so pre-reconnect completions never pollute new link
 	gen        [numCacheDomains]uint64 // per-domain invalidation counters
 	entries    map[string]*cacheEntry
 
-	offline bool                         // cut off from the server: reads answer from what was last seen
-	last    map[string][]json.RawMessage // every read's last answer, for when offline
+	// Scoped read-your-own-writes epochs: an unrelated command (e.g. RefreshUsage) or a
+	// per-task command on task A only bumps its own read family and never disables SWR on
+	// unrelated tasks or catalog metadata.
+	epochTasks    uint64 // list-wide structural changes (Create/Kill/Spawn/Fork/Import/Perms)
+	epochList     uint64 // list-row changes (any task mutation that affects SortedSnapshots rows)
+	taskEpochs    map[string]uint64
+	epochMeta     uint64
+	epochFolders  uint64
+	epochParked   uint64
+	epochPerms    uint64
+	epochSettings uint64
+	epochUsage    uint64
+
+	offline           bool                       // cut off from the server: reads answer from what was last seen
+	last              map[string]lastCacheAnswer // every read's last answer, for offline + SWR
+	refreshing        map[string]*refreshFlight  // in-flight background SWR/warm refresh -> flight
+	refreshRetryAfter map[string]time.Time       // backoff after a failed background SWR refresh
 
 	seq     uint64            // counts the updates seen
 	resetAt uint64            // seq of the last update about no session in particular
@@ -185,26 +244,48 @@ type cacheEntry struct {
 
 // sessionList is the cached SortedSnapshots, kept as rows (guarded by readCache.mu).
 type sessionList struct {
-	fetch  sync.Mutex // one read of the list at a time, so an older answer never lands last
-	rows   map[string]manager.TaskSnapshot
-	loaded bool              // rows hold the whole list
-	at     time.Time         // when the whole list was last read
-	stale  map[string]uint64 // sessions whose row changed since, by the seq of the update
+	fetch    chan struct{} // 1-buffered semaphore: one read of the list at a time, context-cancellable
+	rows     map[string]manager.TaskSnapshot
+	rowSeq   map[string]uint64 // rc.seq of the fetch that last wrote or deleted each row (prevents older list fetch clobbering/resurrecting newer view)
+	loaded   bool              // rows hold the whole list
+	at       time.Time         // when the whole list was last read
+	cmdEpoch uint64            // rc.epochTasks+rc.epochList when rows were last refreshed
+	connGen  uint64            // rc.connGen when rows were last refreshed
+	stale    map[string]uint64 // sessions whose row changed since, by the seq of the update
 }
 
 // sessionViews are the sessions read whole (Snapshot), with their timelines, which the next
 // read patches (TimelineSince). Guarded by readCache.mu.
 type sessionViews struct {
-	fetch sync.Mutex // one TimelineSince at a time, so each names the base the last one left
+	fetch chan struct{} // 1-buffered semaphore: one TimelineSince at a time, context-cancellable
 	m     map[string]*sessionView
 }
 
+func acquireFetch(ctx context.Context, sem chan struct{}) error {
+	if ctx.Done() == nil {
+		sem <- struct{}{}
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 type sessionView struct {
-	snap    manager.TaskSnapshot // with the whole timeline; never written into once stored
-	token   uint64               // names snap.Timeline to the server
-	current bool                 // no update about the session since snap was read
-	at      time.Time            // when snap was read: after cacheMaxAge it's patched anyway
-	used    uint64               // readCache.seq when last read, to forget the least recently used
+	snap     manager.TaskSnapshot // with the whole timeline; never written into once stored
+	token    uint64               // names snap.Timeline to the server
+	current  bool                 // no update about the session since snap was read
+	at       time.Time            // when snap was read: after cacheMaxAge it's patched anyway
+	seq      uint64               // readCache.seq when snap was fetched (protects against older cold list fetches)
+	used     uint64               // readCache.seq when last read, to forget the least recently used
+	cmdEpoch uint64               // scoped epoch when snap was last fetched
+	connGen  uint64               // rc.connGen when snap was last fetched
 }
 
 // maxSessionViews bounds the sessions whose timelines the client keeps.
@@ -222,13 +303,16 @@ func newReadCacheWithTTL(entryTTL, listTTL time.Duration) *readCache {
 		listTTL = listMaxAge
 	}
 	return &readCache{
-		maxAge:     entryTTL,
-		listMaxAge: listTTL,
-		entries:    map[string]*cacheEntry{},
-		last:       map[string][]json.RawMessage{},
-		touched:    map[string]uint64{},
-		list:       sessionList{stale: map[string]uint64{}},
-		views:      sessionViews{m: map[string]*sessionView{}},
+		maxAge:            entryTTL,
+		listMaxAge:        listTTL,
+		entries:           map[string]*cacheEntry{},
+		taskEpochs:        map[string]uint64{},
+		last:              map[string]lastCacheAnswer{},
+		refreshing:        map[string]*refreshFlight{},
+		refreshRetryAfter: map[string]time.Time{},
+		touched:           map[string]uint64{},
+		list:              sessionList{fetch: make(chan struct{}, 1), rowSeq: map[string]uint64{}, stale: map[string]uint64{}},
+		views:             sessionViews{fetch: make(chan struct{}, 1), m: map[string]*sessionView{}},
 	}
 }
 
@@ -247,7 +331,7 @@ func (rc *readCache) get(key string) (*cacheEntry, bool) {
 			return e, true
 		}
 		if r, ok := rc.last[key]; ok {
-			return &cacheEntry{results: r}, true
+			return &cacheEntry{results: r.results}, true
 		}
 		return nil, false
 	}
@@ -275,6 +359,164 @@ func (rc *readCache) generationFor(key, taskID string) uint64 {
 	return rc.gen[dom]
 }
 
+func (rc *readCache) cmdEpochForLocked(method, taskID string) uint64 {
+	if taskID != "" {
+		return rc.epochTasks + rc.taskEpochs[taskID]
+	}
+	switch method {
+	case "SortedSnapshots", "SnapshotRows", "Counts", "OpenSessions",
+		"AllLinkedNativeKeys", "FindTaskByNameOrID", "AllInterruptedWork":
+		return rc.epochTasks + rc.epochList
+	case "SessionMeta", "AllSessionMeta":
+		return rc.epochMeta
+	case "IsKilledNative", "KilledNative":
+		return rc.epochTasks + rc.epochMeta
+	case "PinnedFolders", "ArchivedFolders":
+		return rc.epochFolders + rc.epochSettings
+	case "ListParked", "GetParked":
+		return rc.epochParked + rc.epochTasks
+	case "ProviderUsageSnapshot":
+		return rc.epochUsage
+	case "ProviderPermissions":
+		return rc.epochPerms + rc.epochSettings
+	case "Setting", "SettingKeysWithPrefix", "Theme", "BackgroundFirst", "SubagentGCHours", "RemoteConfig":
+		return rc.epochSettings + rc.epochPerms + rc.epochFolders
+	case "Draining", "InstalledHarnesses":
+		return 0
+	default:
+		return rc.epochTasks + rc.epochList + rc.epochMeta + rc.epochFolders + rc.epochParked + rc.epochPerms + rc.epochSettings + rc.epochUsage
+	}
+}
+
+func (rc *readCache) readMark(key, taskID string) (gen, cmdEpoch, connGen uint64) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	dom := domainForKey(key, taskID)
+	if dom == domTask {
+		gen = rc.seq
+	} else {
+		gen = rc.gen[dom]
+	}
+	return gen, rc.cmdEpochForLocked(methodFromKey(key), taskID), rc.connGen
+}
+
+// noteCommand advances only the read-your-own-writes epoch(s) affected by method.
+func (rc *readCache) noteCommand(method string, args []any) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	taskID := ""
+	if names := paramNames[method]; len(names) > 0 && len(args) > 0 {
+		switch names[0] {
+		case "taskID", "parentTaskID":
+			taskID, _ = args[0].(string)
+		case "selection":
+			if sel, ok := args[0].(QueueSelection); ok {
+				taskID = sel.TaskID
+			}
+		}
+	}
+	switch method {
+	case "RefreshUsage":
+		rc.epochUsage++
+	case "MarkSessionSeen", "MarkSessionUnread", "DismissSessionQuestion", "ToggleSessionPin":
+		rc.epochMeta++
+	case "ToggleFolderPin", "ToggleFolderArchive":
+		rc.epochFolders++
+		rc.epochSettings++
+	case "SaveNote", "UpdateNote", "QuickPark", "DeleteParked":
+		rc.epochParked++
+	case "AddSystemNote", "ParkTask", "LoadParkedIntoTask":
+		rc.epochParked++
+		if taskID != "" {
+			rc.taskEpochs[taskID]++
+		}
+		rc.epochList++
+	case "SaveSetting", "SetTheme", "SetBackgroundFirst", "SetSubagentGCHours", "SetRemoteConfig":
+		rc.epochSettings++
+	case "SetProviderPermissions":
+		rc.epochPerms++
+		rc.epochTasks++
+	case "KillTask":
+		rc.epochTasks++
+		rc.epochMeta++
+		if taskID != "" {
+			rc.taskEpochs[taskID]++
+		}
+	case "TrimTimelineWindow", "LoadOlderHistory":
+		if taskID != "" {
+			rc.taskEpochs[taskID]++
+		}
+	case "SendPrompt", "SendPromptWithAttachments", "SendPromptNowWithAttachments", "SendPromptForceWithAttachments",
+		"SendQueuedNow", "RemoveQueuedPrompt", "PopQueuedPrompt", "CancelTurn", "RespondInput",
+		"CompactTask", "SyncHistory", "SetTaskModelEffort", "SetPermissionMode", "TogglePermissionMode",
+		"RenameTask":
+		if taskID != "" {
+			rc.taskEpochs[taskID]++
+			rc.epochList++
+		} else {
+			rc.epochTasks++
+		}
+	default:
+		rc.epochTasks++
+		if taskID != "" {
+			rc.taskEpochs[taskID]++
+		}
+	}
+}
+
+// staleForSWR returns a prior cached answer eligible for stale-while-revalidate when rc.swr is
+// enabled, the answer belongs to the current connection generation, and no local command affecting
+// this read family has completed since that answer was fetched.
+func (rc *readCache) staleForSWR(key, taskID string) ([]json.RawMessage, bool, bool, uint64) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if !rc.swr || rc.offline {
+		return nil, false, false, 0
+	}
+	r, ok := rc.last[key]
+	if !ok || r.connGen != rc.connGen || r.cmdEpoch != rc.cmdEpochForLocked(methodFromKey(key), taskID) {
+		return nil, false, false, 0
+	}
+	needBG := rc.tryBeginRefreshLocked("read:" + key)
+	return r.results, true, needBG, rc.connGen
+}
+
+func (rc *readCache) tryBeginRefreshLocked(rk string) bool {
+	if f, active := rc.refreshing[rk]; active && f.connGen == rc.connGen {
+		return false
+	}
+	if until, ok := rc.refreshRetryAfter[rk]; ok && time.Now().Before(until) {
+		return false
+	}
+	rc.refreshing[rk] = &refreshFlight{connGen: rc.connGen, done: make(chan struct{})}
+	return true
+}
+
+func (rc *readCache) endRefresh(rk string, connGen uint64, err error) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if f, active := rc.refreshing[rk]; active && f.connGen == connGen {
+		delete(rc.refreshing, rk)
+		close(f.done)
+	}
+	if rc.connGen != connGen {
+		return
+	}
+	now := time.Now()
+	if err != nil {
+		rc.refreshRetryAfter[rk] = now.Add(refreshRetryBackoff)
+		if len(rc.refreshRetryAfter) > 64 {
+			for k, until := range rc.refreshRetryAfter {
+				if !now.Before(until) {
+					delete(rc.refreshRetryAfter, k)
+				}
+			}
+		}
+	} else {
+		delete(rc.refreshRetryAfter, rk)
+	}
+}
+
 // wasDropped reports whether an update invalidated e.
 func (rc *readCache) wasDropped(e *cacheEntry) bool {
 	rc.mu.Lock()
@@ -286,26 +528,39 @@ func (rc *readCache) wasDropped(e *cacheEntry) bool {
 // since it was sent (gen).
 func (rc *readCache) put(key, taskID string, results []json.RawMessage, gen uint64) {
 	rc.mu.Lock()
+	epoch, connGen := rc.cmdEpochForLocked(methodFromKey(key), taskID), rc.connGen
+	rc.mu.Unlock()
+	rc.putAt(key, taskID, results, gen, epoch, connGen)
+}
+
+func (rc *readCache) putAt(key, taskID string, results []json.RawMessage, sentGen, sentEpoch, sentConnGen uint64) (installed, superseded bool) {
+	rc.mu.Lock()
 	defer rc.mu.Unlock()
-	if len(rc.last) >= maxLastAnswers {
-		n := 0
-		for k := range rc.last { // forget a tenth, at random
-			delete(rc.last, k)
-			if n++; n >= maxLastAnswers/10 {
-				break
+	if rc.connGen != sentConnGen {
+		return false, false // obsolete completion from a previous connection
+	}
+	if prev, ok := rc.last[key]; !ok || prev.connGen != sentConnGen || sentGen >= prev.gen {
+		if len(rc.last) >= maxLastAnswers {
+			n := 0
+			for k := range rc.last { // forget a tenth, at random
+				delete(rc.last, k)
+				if n++; n >= maxLastAnswers/10 {
+					break
+				}
 			}
 		}
+		rc.last[key] = lastCacheAnswer{results: results, gen: sentGen, cmdEpoch: sentEpoch, connGen: sentConnGen}
 	}
-	rc.last[key] = results
 	dom := domainForKey(key, taskID)
 	if dom == domTask {
-		if rc.changedSince(taskID, gen) {
-			return
+		if rc.changedSince(taskID, sentGen) {
+			return false, true
 		}
-	} else if rc.gen[dom] != gen {
-		return
+	} else if rc.gen[dom] != sentGen {
+		return false, true
 	}
 	rc.entries[key] = &cacheEntry{results: results, taskID: taskID, domain: dom, at: time.Now()}
+	return true, false
 }
 
 // goOffline makes reads answer from what the window last saw, until clear: the connection
@@ -322,7 +577,7 @@ func (rc *readCache) lastAnswer(key string) ([]json.RawMessage, bool) {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
 	r, ok := rc.last[key]
-	return r, ok
+	return r.results, ok
 }
 
 func (rc *readCache) invalidate(u manager.Update) {
@@ -364,6 +619,7 @@ func (rc *readCache) invalidate(u manager.Update) {
 func (rc *readCache) clear() {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
+	rc.connGen++
 	for d := cacheDomain(0); d < numCacheDomains; d++ {
 		rc.gen[d]++
 	}
@@ -371,57 +627,250 @@ func (rc *readCache) clear() {
 		e.dropped = true
 	}
 	rc.entries = map[string]*cacheEntry{}
+	for _, f := range rc.refreshing {
+		close(f.done)
+	}
+	rc.refreshing = map[string]*refreshFlight{}
+	rc.refreshRetryAfter = map[string]time.Time{}
 	rc.offline = false
 	rc.seq++
 	rc.resetAt = rc.seq
 	rc.list.loaded = false
+	rc.list.rowSeq = map[string]uint64{}
 	rc.views.m = map[string]*sessionView{} // the server that knew their tokens is gone
+}
+
+func (c *Client) isVerifying() bool {
+	c.mu.Lock()
+	v := c.verify != nil
+	c.mu.Unlock()
+	return v
+}
+
+func (c *Client) isClosed() bool {
+	done := c.Done()
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Client) notifyCacheRefresh(target string) {
+	if c.onRefresh != nil && !c.isClosed() {
+		c.onRefresh(target)
+	}
+}
+
+func cacheRefreshTarget(method, taskID string) string {
+	switch method {
+	case "ProviderUsageSnapshot":
+		return "usage"
+	case "Draining":
+		return "draining"
+	case "SessionMeta", "AllSessionMeta":
+		return "meta"
+	default:
+		return taskID
+	}
 }
 
 // sortedSnapshots answers SortedSnapshots from the list's rows, refreshing the rows of the
 // sessions updates named since, or the whole list when an update named none or it expired.
+// On remote clients (rc.swr), stale rows triggered by background updates or TTL expiry are
+// returned immediately in 0ms while one deduplicated background goroutine refreshes them.
 func (c *Client) sortedSnapshots(ctx context.Context) ([]manager.TaskSnapshot, error) {
 	rc := c.cache
 	l := &rc.list
-	l.fetch.Lock()
-	defer l.fetch.Unlock()
+	verifying := c.isVerifying()
+
+	// Fast path under rc.mu only (never blocks on l.fetch.Lock during an in-flight RPC).
+	rc.mu.Lock()
+	if l.rows != nil {
+		if rc.offline {
+			rc.mu.Unlock()
+			return c.composeList(), nil
+		}
+		fresh := l.loaded && l.connGen == rc.connGen && time.Since(l.at) <= rc.listMaxAge && len(l.stale) == 0
+		if fresh && !verifying {
+			rc.mu.Unlock()
+			c.count("SortedSnapshots", 0, true)
+			return c.composeList(), nil
+		}
+		if rc.swr && !verifying && l.connGen == rc.connGen && l.cmdEpoch == rc.epochTasks+rc.epochList {
+			connGen := rc.connGen
+			needBG := !c.isClosed() && rc.tryBeginRefreshLocked("list")
+			rc.mu.Unlock()
+			if needBG {
+				go c.refreshSortedSnapshotsBG(connGen)
+			}
+			c.count("SortedSnapshots", 0, true)
+			return c.composeList(), nil
+		}
+	}
+	rc.mu.Unlock()
+
+	rows, _, err := c.sortedSnapshotsSync(ctx, true)
+	return rows, err
+}
+
+func (c *Client) refreshSortedSnapshotsBG(connGen uint64) {
+	var installed bool
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		_, installed, err = c.sortedSnapshotsSync(context.Background(), false)
+		if err != nil || installed || c.isClosed() {
+			break
+		}
+		c.cache.mu.Lock()
+		sameConn := c.cache.connGen == connGen
+		stillStale := sameConn && (!c.cache.list.loaded || len(c.cache.list.stale) > 0)
+		c.cache.mu.Unlock()
+		if !stillStale {
+			break
+		}
+	}
+	c.cache.endRefresh("list", connGen, err)
+	if err == nil && installed {
+		c.notifyCacheRefresh("list")
+	}
+}
+
+// warmList refreshes SortedSnapshots using ctx without spawning detached background SWR
+// goroutines. If a refresh is already active on this connection generation, it returns the
+// currently cached list immediately.
+func (c *Client) warmList(ctx context.Context) ([]manager.TaskSnapshot, error) {
+	rc := c.cache
+	l := &rc.list
+	rc.mu.Lock()
+	if l.rows != nil && l.loaded && l.connGen == rc.connGen && time.Since(l.at) <= rc.listMaxAge && len(l.stale) == 0 {
+		rc.mu.Unlock()
+		return c.composeList(), nil
+	}
+	connGen := rc.connGen
+	if !rc.tryBeginRefreshLocked("list") {
+		rc.mu.Unlock()
+		return c.composeList(), nil
+	}
+	rc.mu.Unlock()
+
+	rows, installed, err := c.sortedSnapshotsSync(ctx, false)
+	rc.endRefresh("list", connGen, err)
+	if err == nil && installed {
+		c.notifyCacheRefresh("list")
+	}
+	return rows, err
+}
+
+// warmView refreshes Snapshot(taskID) using ctx without spawning detached background SWR
+// goroutines.
+func (c *Client) warmView(ctx context.Context, taskID string) error {
+	rc := c.cache
+	rc.mu.Lock()
+	if v := rc.views.m[taskID]; v != nil && v.current && v.connGen == rc.connGen && time.Since(v.at) <= rc.maxAge {
+		rc.mu.Unlock()
+		return nil
+	}
+	connGen := rc.connGen
+	rk := "view:" + taskID
+	if !rc.tryBeginRefreshLocked(rk) {
+		rc.mu.Unlock()
+		return nil
+	}
+	rc.mu.Unlock()
+
+	_, _, installed, err := c.sessionSnapshotSync(ctx, taskID, false)
+	rc.endRefresh(rk, connGen, err)
+	if err == nil && installed {
+		c.notifyCacheRefresh(taskID)
+	}
+	return err
+}
+
+func (c *Client) sortedSnapshotsSync(ctx context.Context, allowOfflineFallback bool) ([]manager.TaskSnapshot, bool, error) {
+	rc := c.cache
+	l := &rc.list
+	if err := acquireFetch(ctx, l.fetch); err != nil {
+		return nil, false, err
+	}
+	defer func() { <-l.fetch }()
 
 	rc.mu.Lock()
 	if rc.offline && l.rows != nil {
 		rc.mu.Unlock()
-		return c.composeList(), nil
+		if allowOfflineFallback {
+			return c.composeList(), false, nil
+		}
+		return nil, false, ErrReconnecting
 	}
-	whole := !l.loaded || time.Since(l.at) > rc.listMaxAge
+	whole := !l.loaded || l.connGen != rc.connGen || time.Since(l.at) > rc.listMaxAge
 	var ids []string
 	if !whole {
 		for id := range l.stale {
 			ids = append(ids, id)
 		}
 	}
-	sent := rc.seq
+	sent, sentEpoch, sentConnGen := rc.seq, rc.epochTasks+rc.epochList, rc.connGen
 	rc.mu.Unlock()
 
 	switch {
 	case whole:
 		var rows []manager.TaskSnapshot
 		if err := c.fetch(ctx, "SortedSnapshots", nil, &rows); err != nil {
-			return c.listAfter(err)
-		}
-		rc.mu.Lock()
-		if rc.resetAt <= sent {
-			l.rows = make(map[string]manager.TaskSnapshot, len(rows))
-			for _, r := range rows {
-				l.rows[r.Task.ID] = r
+			if allowOfflineFallback {
+				fallback, ferr := c.listAfter(err)
+				return fallback, false, ferr
 			}
-			l.loaded, l.at = true, time.Now()
+			return nil, false, err
+		}
+		installed := false
+		rc.mu.Lock()
+		if rc.connGen == sentConnGen && rc.resetAt <= sent {
+			if l.rows == nil || l.connGen != sentConnGen {
+				l.rows = make(map[string]manager.TaskSnapshot, len(rows))
+			}
+			// Preserve existing rowSeq tombstones/sequences for the current connGen (clear()
+			// resets rowSeq on reconnect) so a cold list fetch cannot resurrect a task deleted
+			// or overwrite a view updated while the cold list fetch was in flight.
+			if l.rowSeq == nil {
+				l.rowSeq = make(map[string]uint64, len(rows))
+			}
+			seen := make(map[string]struct{}, len(rows))
+			for _, r := range rows {
+				seen[r.Task.ID] = struct{}{}
+				if sent >= l.rowSeq[r.Task.ID] {
+					if v := rc.views.m[r.Task.ID]; v != nil && v.connGen == sentConnGen && v.seq > sent {
+						l.rows[r.Task.ID] = metaOf(v.snap)
+						l.rowSeq[r.Task.ID] = v.seq
+					} else {
+						l.rows[r.Task.ID] = r
+						l.rowSeq[r.Task.ID] = sent
+					}
+				}
+			}
+			for id := range l.rows {
+				if _, ok := seen[id]; !ok && sent >= l.rowSeq[id] {
+					delete(l.rows, id)
+					l.rowSeq[id] = sent // keep tombstone so older fetches cannot resurrect deleted row
+				}
+			}
+			l.loaded, l.at, l.cmdEpoch, l.connGen = true, time.Now(), sentEpoch, sentConnGen
 			for id, at := range l.stale {
 				if at <= sent {
 					delete(l.stale, id)
 				}
 			}
+			installed = true
 		}
 		rc.mu.Unlock()
-		return rows, nil // already in order, and the window may keep it
+		if installed {
+			return c.composeList(), true, nil
+		}
+		return rows, false, nil
 	case len(ids) > 0:
 		// A session read whole is read through its view, whose patch is smaller than the row.
 		var rows []manager.TaskSnapshot
@@ -431,9 +880,13 @@ func (c *Client) sortedSnapshots(ctx context.Context) ([]manager.TaskSnapshot, e
 				rest = append(rest, id)
 				continue
 			}
-			snap, ok, err := c.sessionSnapshot(ctx, id)
+			snap, ok, _, err := c.sessionSnapshotSync(ctx, id, allowOfflineFallback)
 			if err != nil {
-				return c.listAfter(err)
+				if allowOfflineFallback {
+					fallback, ferr := c.listAfter(err)
+					return fallback, false, ferr
+				}
+				return nil, false, err
 			}
 			if ok {
 				rows = append(rows, metaOf(snap))
@@ -442,29 +895,53 @@ func (c *Client) sortedSnapshots(ctx context.Context) ([]manager.TaskSnapshot, e
 		if len(rest) > 0 {
 			var more []manager.TaskSnapshot
 			if err := c.fetch(ctx, "SnapshotRows", []any{rest}, &more); err != nil {
-				return c.listAfter(err)
+				if allowOfflineFallback {
+					fallback, ferr := c.listAfter(err)
+					return fallback, false, ferr
+				}
+				return nil, false, err
 			}
 			rows = append(rows, more...)
 		}
+		byID := make(map[string]manager.TaskSnapshot, len(rows))
+		for _, r := range rows {
+			byID[r.Task.ID] = r
+		}
+		installed := false
 		rc.mu.Lock()
-		if rc.resetAt <= sent && l.loaded {
+		if rc.connGen == sentConnGen && rc.resetAt <= sent && l.loaded && l.connGen == sentConnGen {
+			if l.rowSeq == nil {
+				l.rowSeq = make(map[string]uint64, len(l.rows))
+			}
 			for _, id := range ids {
-				delete(l.rows, id) // gone unless it came back
+				if sent >= l.rowSeq[id] {
+					if r, ok := byID[id]; ok {
+						l.rows[id] = r
+						l.rowSeq[id] = sent
+					} else {
+						delete(l.rows, id)
+						l.rowSeq[id] = sent // keep tombstone so older fetches cannot resurrect deleted row
+					}
+				}
 				if l.stale[id] <= sent {
 					delete(l.stale, id)
 				}
 			}
-			for _, r := range rows {
-				l.rows[r.Task.ID] = r
-			}
+			l.cmdEpoch = sentEpoch
+			installed = true
 		}
 		rc.mu.Unlock()
 		c.count("SortedSnapshots", 0, true)
+		return c.verifyList(ctx, c.composeList(), sent), installed, nil
 	default:
+		rc.mu.Lock()
+		if rc.connGen == sentConnGen && l.connGen == sentConnGen {
+			l.cmdEpoch = sentEpoch
+		}
+		rc.mu.Unlock()
 		c.count("SortedSnapshots", 0, true)
+		return c.verifyList(ctx, c.composeList(), sent), false, nil
 	}
-
-	return c.verifyList(ctx, c.composeList(), sent), nil
 }
 
 // listAfter answers a list read that failed with err: with the rows the window last saw when the
@@ -547,26 +1024,81 @@ func (c *Client) verifyList(ctx context.Context, composed []manager.TaskSnapshot
 }
 
 // sessionSnapshot answers Snapshot: from the session's view while no update named it since, else
-// by patching the view's timeline with what changed (TimelineSince).
+// by patching the view's timeline with what changed (TimelineSince). On remote clients (rc.swr),
+// stale views from streaming updates or TTL expiry return immediately in 0ms while one
+// deduplicated background goroutine fetches the delta patch.
 func (c *Client) sessionSnapshot(ctx context.Context, taskID string) (manager.TaskSnapshot, bool, error) {
 	rc := c.cache
+	verifying := c.isVerifying()
+
+	// Fast path under rc.mu only (never blocks on vs.fetch.Lock during an in-flight RPC).
+	rc.mu.Lock()
+	if v := rc.views.m[taskID]; v != nil {
+		sent := rc.seq
+		if rc.offline {
+			snap := v.snap
+			v.used = sent
+			rc.mu.Unlock()
+			c.count("Snapshot", 0, true)
+			return snap, true, nil
+		}
+		fresh := v.current && v.connGen == rc.connGen && time.Since(v.at) <= rc.maxAge
+		if fresh && !verifying {
+			snap := v.snap
+			v.used = sent
+			rc.mu.Unlock()
+			c.count("Snapshot", 0, true)
+			return snap, true, nil
+		}
+		if rc.swr && !verifying && v.connGen == rc.connGen && v.cmdEpoch == rc.cmdEpochForLocked("Snapshot", taskID) {
+			snap := v.snap
+			v.used = sent
+			connGen := rc.connGen
+			needBG := !c.isClosed() && rc.tryBeginRefreshLocked("view:"+taskID)
+			rc.mu.Unlock()
+			if needBG {
+				go c.refreshSessionViewBG(taskID, connGen)
+			}
+			c.count("Snapshot", 0, true)
+			return snap, true, nil
+		}
+	}
+	rc.mu.Unlock()
+
+	snap, ok, _, err := c.sessionSnapshotSync(ctx, taskID, true)
+	return snap, ok, err
+}
+
+func (c *Client) refreshSessionViewBG(taskID string, connGen uint64) {
+	_, _, installed, err := c.sessionSnapshotSync(context.Background(), taskID, false)
+	c.cache.endRefresh("view:"+taskID, connGen, err)
+	if err == nil && installed {
+		c.notifyCacheRefresh(taskID)
+	}
+}
+
+func (c *Client) sessionSnapshotSync(ctx context.Context, taskID string, allowOfflineFallback bool) (manager.TaskSnapshot, bool, bool, error) {
+	rc := c.cache
 	vs := &rc.views
-	vs.fetch.Lock()
-	defer vs.fetch.Unlock()
+	if err := acquireFetch(ctx, vs.fetch); err != nil {
+		return manager.TaskSnapshot{}, false, false, err
+	}
+	defer func() { <-vs.fetch }()
 
 	rc.mu.Lock()
 	v := vs.m[taskID]
-	sent := rc.seq
-	if v != nil && (rc.offline || v.current && time.Since(v.at) <= rc.maxAge) {
+	sent, sentEpoch, sentConnGen := rc.seq, rc.cmdEpochForLocked("Snapshot", taskID), rc.connGen
+	if v != nil && (rc.offline || (v.current && v.connGen == sentConnGen && time.Since(v.at) <= rc.maxAge)) {
 		snap := v.snap
 		v.used = sent
+		v.cmdEpoch = sentEpoch
 		rc.mu.Unlock()
 		c.count("Snapshot", 0, true)
-		return c.verifySession(ctx, taskID, snap, sent), true, nil
+		return c.verifySession(ctx, taskID, snap, sent), true, false, nil
 	}
 	var base uint64
 	var baseSnap manager.TaskSnapshot
-	if v != nil {
+	if v != nil && v.connGen == sentConnGen {
 		base, baseSnap = v.token, v.snap
 	}
 	rc.mu.Unlock()
@@ -575,16 +1107,35 @@ func (c *Client) sessionSnapshot(ctx context.Context, taskID string) (manager.Ta
 	var patch TimelinePatch
 	var ok bool
 	if err := c.fetch(ctx, "TimelineSince", []any{taskID, base}, &snap, &patch, &ok); err != nil {
-		if IsConnectionError(err) && v != nil {
-			return baseSnap, true, nil // what the window last saw
+		if allowOfflineFallback && IsConnectionError(err) && v != nil {
+			return baseSnap, true, false, nil // what the window last saw
 		}
-		return manager.TaskSnapshot{}, false, err
+		return manager.TaskSnapshot{}, false, false, err
 	}
 	if !ok {
+		installed := false
 		rc.mu.Lock()
-		delete(vs.m, taskID)
+		if rc.connGen == sentConnGen {
+			delete(vs.m, taskID)
+			// Always retain the deletion tombstone for the current connGen, even before
+			// rc.list.loaded becomes true, so an in-flight cold whole-list fetch cannot
+			// resurrect this deleted task.
+			if rc.list.rowSeq == nil {
+				rc.list.rowSeq = make(map[string]uint64)
+			}
+			if sent >= rc.list.rowSeq[taskID] {
+				if rc.list.rows != nil && rc.list.connGen == sentConnGen {
+					delete(rc.list.rows, taskID)
+				}
+				rc.list.rowSeq[taskID] = sent
+			}
+			if rc.list.stale[taskID] <= sent {
+				delete(rc.list.stale, taskID)
+			}
+			installed = true
+		}
 		rc.mu.Unlock()
-		return manager.TaskSnapshot{}, false, nil
+		return manager.TaskSnapshot{}, false, installed, nil
 	}
 	items, applied := ApplyTimeline(base, baseSnap.Timeline, patch)
 	if applied && patch.Base != 0 {
@@ -592,27 +1143,54 @@ func (c *Client) sessionSnapshot(ctx context.Context, taskID string) (manager.Ta
 	}
 	if !applied { // patched against a base other than the one named: read it whole
 		if err := c.fetch(ctx, "TimelineSince", []any{taskID, uint64(0)}, &snap, &patch, &ok); err != nil || !ok {
-			return manager.TaskSnapshot{}, false, err
+			return manager.TaskSnapshot{}, false, false, err
 		}
 		items = patch.Items
 	}
 	snap.Timeline = items
+	installed := false
 	rc.mu.Lock()
-	vs.m[taskID] = &sessionView{snap: snap, token: patch.Token, current: !rc.changedSince(taskID, sent), at: time.Now(), used: sent}
-	if len(vs.m) > maxSessionViews {
-		oldest, at := "", sent+1
-		for id, v := range vs.m {
-			if id != taskID && v.used < at {
-				oldest, at = id, v.used
+	if rc.connGen == sentConnGen {
+		vs.m[taskID] = &sessionView{
+			snap:     snap,
+			token:    patch.Token,
+			current:  !rc.changedSince(taskID, sent),
+			at:       time.Now(),
+			seq:      sent,
+			used:     sent,
+			cmdEpoch: sentEpoch,
+			connGen:  sentConnGen,
+		}
+		// Keep the list row in sync with the refreshed view (guarded by rowSeq so an older
+		// fetch can never overwrite a newer row).
+		if rc.list.loaded && rc.list.rows != nil && rc.list.connGen == sentConnGen && rc.resetAt <= sent {
+			if rc.list.rowSeq == nil {
+				rc.list.rowSeq = make(map[string]uint64, len(rc.list.rows))
+			}
+			if sent >= rc.list.rowSeq[taskID] {
+				rc.list.rows[taskID] = metaOf(snap)
+				rc.list.rowSeq[taskID] = sent
+			}
+			if rc.list.stale[taskID] <= sent {
+				delete(rc.list.stale, taskID)
 			}
 		}
-		delete(vs.m, oldest)
+		if len(vs.m) > maxSessionViews {
+			oldest, at := "", sent+1
+			for id, v := range vs.m {
+				if id != taskID && v.used < at {
+					oldest, at = id, v.used
+				}
+			}
+			delete(vs.m, oldest)
+		}
+		installed = true
 	}
 	rc.mu.Unlock()
 	if patch.Base == 0 {
-		return snap, true, nil
+		return snap, true, installed, nil
 	}
-	return c.verifySession(ctx, taskID, snap, sent), true, nil
+	return c.verifySession(ctx, taskID, snap, sent), true, installed, nil
 }
 
 // hasView reports whether the client keeps taskID's timeline.

@@ -73,11 +73,11 @@ func briefTurns(items []discover.HistoryMessage) []briefTurn {
 }
 
 // catalogEnrichBrief reads each session's recent turns. A session with no transcript to read
-// keeps its last exchange as its one turn.
-func catalogEnrichBrief(ctx context.Context, recent []catalogInsightSource) []catalogInsightSource {
+// keeps its last exchange as its one turn. On remote hosts, local disk transcripts are skipped.
+func catalogEnrichBrief(ctx context.Context, recent []catalogInsightSource, remote bool) []catalogInsightSource {
 	out := make([]catalogInsightSource, 0, len(recent))
 	for _, src := range recent {
-		if src.entry.NativeID != "" {
+		if src.entry.NativeID != "" && !remote {
 			turns := briefTurns(discover.CatalogTextHistory(ctx, catalogNativeSession(src.entry), briefHistoryMsgs))
 			src.turns = turns[max(0, len(turns)-briefTurnsMax):]
 		}
