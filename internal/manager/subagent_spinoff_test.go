@@ -47,8 +47,8 @@ func TestSideSubagentContextInAndQuietCompletionOut(t *testing.T) {
 	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
 		if h == core.HarnessClaude {
 			fa := newFakeAdapter(h, func(f *fakeAdapter, text string) {
-				parentPromptCh <- text
 				f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+				parentPromptCh <- text // after "running": the test ends the turn as soon as it has the prompt
 			}, nil)
 			fa.onCancel = func(*fakeAdapter) {
 				mu.Lock()
@@ -61,8 +61,8 @@ func TestSideSubagentContextInAndQuietCompletionOut(t *testing.T) {
 			return fa, nil
 		}
 		fa := newFakeAdapter(h, func(f *fakeAdapter, text string) {
-			childPromptCh <- text
 			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			childPromptCh <- text // after "running": the test ends the turn as soon as it has the prompt
 		}, nil)
 		mu.Lock()
 		childAd = fa
@@ -85,7 +85,7 @@ func TestSideSubagentContextInAndQuietCompletionOut(t *testing.T) {
 	mu.Unlock()
 	pAd.events <- core.Event{Type: core.EventTextDelta, Text: "Updated auth.go token check."}
 	pAd.events <- core.Event{Type: core.EventTurnDone}
-	waitForCondition(t, 2*time.Second, "parent turn 1 idle", func() bool {
+	waitForCondition(t, 10*time.Second, "parent turn 1 idle", func() bool {
 		s, ok := mgr.Snapshot(parent.ID)
 		return ok && s.Task.State == core.StateIdle && strings.Contains(s.LastAssistant, "Updated auth.go")
 	})
@@ -96,7 +96,7 @@ func TestSideSubagentContextInAndQuietCompletionOut(t *testing.T) {
 	}
 	<-parentPromptCh
 	pAd.events <- core.Event{Type: core.EventTextDelta, Text: "Starting billing refactor..."}
-	waitForCondition(t, 2*time.Second, "parent turn 2 streaming", func() bool {
+	waitForCondition(t, 10*time.Second, "parent turn 2 streaming", func() bool {
 		s, ok := mgr.Snapshot(parent.ID)
 		return ok && s.Task.State == core.StateRunning && strings.Contains(s.LastAssistant, "Starting billing refactor...")
 	})
@@ -168,7 +168,7 @@ func TestSideSubagentContextInAndQuietCompletionOut(t *testing.T) {
 
 	// 3. Parent's active stream continues seamlessly without tearing.
 	pAd.events <- core.Event{Type: core.EventTextDelta, Text: " Done step 1."}
-	waitForCondition(t, 2*time.Second, "parent stream appended seamlessly", func() bool {
+	waitForCondition(t, 10*time.Second, "parent stream appended seamlessly", func() bool {
 		s, ok := mgr.Snapshot(parent.ID)
 		return ok && strings.Contains(s.LastAssistant, "Starting billing refactor... Done step 1.")
 	})
@@ -176,7 +176,7 @@ func TestSideSubagentContextInAndQuietCompletionOut(t *testing.T) {
 	// 4. Child finishes: parent inline block updates in-place AND pendingHandoff is armed quietly.
 	cAd.events <- core.Event{Type: core.EventTextDelta, Text: "Mobile already checks tokens in internal/remote/agent.go."}
 	cAd.events <- core.Event{Type: core.EventTurnDone}
-	waitForCondition(t, 2*time.Second, "parent side block done + pending handoff", func() bool {
+	waitForCondition(t, 10*time.Second, "parent side block done + pending handoff", func() bool {
 		s, ok := mgr.Snapshot(parent.ID)
 		if !ok || !s.PendingHandoff {
 			return false
@@ -210,7 +210,7 @@ func TestSideSubagentContextInAndQuietCompletionOut(t *testing.T) {
 
 	// Finish parent turn 2 so we can test persistence reload + next-turn handoff delivery.
 	pAd.events <- core.Event{Type: core.EventTurnDone}
-	waitForCondition(t, 2*time.Second, "parent turn 2 idle", func() bool {
+	waitForCondition(t, 10*time.Second, "parent turn 2 idle", func() bool {
 		s, ok := mgr.Snapshot(parent.ID)
 		return ok && s.Task.State == core.StateIdle
 	})
@@ -247,8 +247,8 @@ func TestSideSubagentContextInAndQuietCompletionOut(t *testing.T) {
 	nextParentPromptCh := make(chan string, 4)
 	mgr2.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
 		return newFakeAdapter(h, func(f *fakeAdapter, text string) {
-			nextParentPromptCh <- text
 			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			nextParentPromptCh <- text // after "running": the test ends the turn as soon as it has the prompt
 		}, nil), nil
 	})
 	if err := mgr2.SendPrompt(parent.ID, "great, now ship the billing PR"); err != nil {

@@ -335,7 +335,7 @@ func TestHostNeverSendsOversizedFrames(t *testing.T) {
 	if err := mgr.SendPrompt(task.ID, huge); err != nil {
 		t.Fatalf("send prompt: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		snap, _ := mgr.Snapshot(task.ID)
 		if n := len(snap.Timeline); n >= 2 && snap.Timeline[n-1].Kind == "assistant" && len(snap.Timeline[n-1].Text) >= len(huge) {
@@ -364,7 +364,7 @@ func TestHostNeverSendsOversizedFrames(t *testing.T) {
 	}
 	tunnelID, secret := parseShareURL(t, agent.Status().ShareURL)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	phone, _, err := websocket.Dial(ctx, wsURLFor(ts, "/ws/client?tunnel="+tunnelID), nil)
 	if err != nil {

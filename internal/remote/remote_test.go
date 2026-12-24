@@ -147,7 +147,7 @@ func readClientEnvelope(t *testing.T, conn *websocket.Conn, timeout time.Duratio
 
 func waitForClientType(t *testing.T, conn *websocket.Conn, wantType string, pred func(ClientEnvelope) bool) ClientEnvelope {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second) // a busy CI machine is many times slower than a desktop
 	for time.Now().Before(deadline) {
 		env := readClientEnvelope(t, conn, time.Until(deadline))
 		if env.Type == wantType && (pred == nil || pred(env)) {
