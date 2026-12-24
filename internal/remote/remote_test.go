@@ -365,9 +365,14 @@ func TestRemoteServerAndAgentEndToEnd(t *testing.T) {
 		TaskID:  task.ID,
 		Harness: core.HarnessClaude,
 	})
+	// It opens a new claude session and leaves this one on codex.
 	waitForClientType(t, phone, "state_sync", func(e ClientEnvelope) bool {
-		return e.Task != nil && e.Task.ID == task.ID && e.Task.Harness == core.HarnessClaude
+		return e.Task != nil && e.Task.ID != task.ID && e.Task.Harness == core.HarnessClaude
 	})
+	if s, _ := mgr.SnapshotMeta(task.ID); s.Task.ActiveHarness == core.HarnessClaude {
+		t.Fatal("the original session changed harness")
+	}
+	_ = writeWSJSON(context.Background(), phone, ClientEnvelope{Type: "select_task", TaskID: task.ID})
 
 	_ = writeWSJSON(context.Background(), phone, ClientEnvelope{
 		Type:   "set_permission",

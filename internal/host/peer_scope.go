@@ -1404,13 +1404,6 @@ func (b *peerScopedBackend) RenameTask(taskID, newName string) error {
 	return b.conn.RenameTask(taskID, newName)
 }
 
-func (b *peerScopedBackend) SwitchHarness(taskID string, harness core.Harness) error {
-	if _, _, err := b.checkMutateTask(taskID); err != nil {
-		return err
-	}
-	return b.conn.SwitchHarness(taskID, harness)
-}
-
 func (b *peerScopedBackend) SetTaskModelEffort(taskID, model, effort string) error {
 	if _, _, err := b.checkMutateTask(taskID); err != nil {
 		return err

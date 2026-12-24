@@ -98,7 +98,6 @@ type Commands interface {
 	SetTaskModelEffort(taskID, model, effort string) error
 	SetPermissionMode(taskID string, mode core.PermissionMode) error
 	TogglePermissionMode(taskID string) (core.PermissionMode, error)
-	SwitchHarness(taskID string, target core.Harness) error
 	SaveSetting(key, value string) error
 	SetTheme(themeID string) error
 	SetBackgroundFirst(on bool) error

@@ -160,8 +160,8 @@ func TestReplaceAndAppendEventsInOneTransaction(t *testing.T) {
 	if err := st.AppendEvents([]core.Event{ev("a", "a1"), ev("a", "a2"), ev("b", "b1")}); err != nil {
 		t.Fatalf("AppendEvents: %v", err)
 	}
-	if err := st.ReplaceEvents("a", []core.Event{ev("a", "new1"), ev("a", "new2"), ev("a", "new3")}); err != nil {
-		t.Fatalf("ReplaceEvents: %v", err)
+	if err := st.ReplaceThreadEvents("a", "ra", []core.Event{ev("a", "new1"), ev("a", "new2"), ev("a", "new3")}); err != nil {
+		t.Fatalf("ReplaceThreadEvents: %v", err)
 	}
 	a, _ := st.ListEvents("a", 0)
 	b, _ := st.ListEvents("b", 0)
@@ -171,11 +171,24 @@ func TestReplaceAndAppendEventsInOneTransaction(t *testing.T) {
 	if len(b) != 1 || b[0].Text != "b1" {
 		t.Fatalf("other task's events must be untouched: %+v", b)
 	}
-	if err := st.ReplaceEvents("a", nil); err != nil {
+	if err := st.ReplaceThreadEvents("a", "ra", nil); err != nil {
 		t.Fatal(err)
 	}
 	if a, _ := st.ListEvents("a", 0); len(a) != 0 {
 		t.Fatalf("replace with nothing should clear: %d left", len(a))
+	}
+
+	// Another run's events aren't this thread's to replace, and stay ahead of it.
+	earlier := ev("a", "earlier")
+	earlier.RunID = "r-before"
+	if err := st.AppendEvents([]core.Event{earlier, ev("a", "stale")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceThreadEvents("a", "ra", []core.Event{ev("a", "fresh")}); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := st.ListEvents("a", 0); len(a) != 2 || a[0].Text != "earlier" || a[1].Text != "fresh" {
+		t.Fatalf("replacing a thread must keep what came before it: %+v", a)
 	}
 }
 

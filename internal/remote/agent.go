@@ -1846,12 +1846,20 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			a.sendActionResult(clientID, msg.ReqID, false, "unsupported harness", tid, "")
 			return
 		}
-		if err := a.mgr.SwitchHarness(tid, h); err != nil {
+		if snap, ok := a.mgr.SnapshotMeta(tid); ok && snap.Task.ActiveHarness == h {
+			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Already on "+string(h))
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		res, err := a.mgr.ForkTask(ctx, manager.ContinueOnRequest(tid, h))
+		if err != nil {
 			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
 			return
 		}
-		a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Switched to "+string(h))
-		a.sendFullState(clientID, tid)
+		a.setClientTaskIfConnected(clientID, res.Task.ID)
+		a.sendActionResult(clientID, msg.ReqID, true, "", res.Task.ID, "New "+string(h)+" session: "+res.Task.Name)
+		a.sendFullState(clientID, res.Task.ID)
 
 	case "sub":
 		tid := strings.TrimSpace(msg.TaskID)

@@ -1309,6 +1309,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.newForkSubmitting = false
 		if msg.err != nil {
+			if msg.continued {
+				m.setErrorToast("/switch: " + msg.err.Error())
+				return m, nil
+			}
 			m.setErrorToast("Fork error: " + msg.err.Error())
 			return m, nil
 		}
@@ -1317,8 +1321,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.catalogFolder = projectRootForTab(task.Cwd)
 			m.catalogFolderChosen = true
 		}
-		m.activeTaskID = task.ID
+		m.setActiveTask(task.ID)
 		m.scrollFromBottom = 0
+		// It opens right here, so the conversation it carried over isn't unread.
+		m.mgr.MarkSessionSeen(sessionKeyFor(task.ActiveHarness, "", task.ID), time.Now())
 		m.mode = modeChat
 		toast := fmt.Sprintf("⑂ Forked %s", truncateDisplay(task.Name, 36))
 		if msg.res.Branch != "" {
@@ -1326,6 +1332,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if len(msg.res.Notes) > 0 {
 			toast += " · " + msg.res.Notes[0]
+		}
+		if msg.continued {
+			toast = fmt.Sprintf("New %s session", task.ActiveHarness) + m.pinHarnessDefaultModel(task.ID, task.ActiveHarness) + " · the original is unchanged"
+			m.setToast(toast)
+			return m, tea.Batch(m.ensureGitStatusCmd(task.Cwd), m.refreshModelsCmd(task.ActiveHarness))
 		}
 		m.setToast(toast)
 		return m, m.ensureGitStatusCmd(task.Cwd)
@@ -3756,7 +3767,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.switchIdx = harnessIndex(sel.Harness)
 			m.mode = modeSwitchHarness
 		} else if len(flat) > 0 {
-			m.setToast("Open session first (Enter) before switching harness")
+			m.setToast("Open the session first (Enter), then continue it on another harness")
 		}
 		return m, nil
 
@@ -5072,22 +5083,10 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 			fields := strings.Fields(args)
 			if h, ok := core.ParseHarness(fields[0]); ok {
 				if !m.harnessInstalled(h) {
-					m.setErrorToast(harnessNotInstalledHint(h, "switch to"))
+					m.setErrorToast(harnessNotInstalledHint(h, "continue on"))
 					return m, nil
 				}
-				force := len(fields) > 1 && strings.EqualFold(fields[1], "force")
-				if h != snap.Task.ActiveHarness && !force {
-					if warn := m.backgroundWorkWarning(m.activeTaskID, "/switch "+string(h)+" force"); warn != "" {
-						m.setToastFor(warn, 6*time.Second)
-						return m, nil
-					}
-				}
-				if err := m.mgr.SwitchHarness(m.activeTaskID, h); err != nil {
-					m.setErrorToast("Switch error: " + err.Error())
-				} else {
-					m.setToast("Switched to " + string(h) + m.pinHarnessDefaultModel(m.activeTaskID, h))
-				}
-				return m, m.refreshModelsCmd(h)
+				return m, m.continueOnCmd(m.activeTaskID, h)
 			}
 		}
 		m.prevMode = modeChat
@@ -6260,25 +6259,15 @@ func (m *Model) updateSwitchHarness(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		target := allHarnesses[m.switchIdx]
 		if !m.harnessInstalled(target) {
-			m.setErrorToast(harnessNotInstalledHint(target, "switch to"))
+			m.setErrorToast(harnessNotInstalledHint(target, "continue on"))
 			return m, nil
 		}
-		if snap, ok := m.mgr.Snapshot(m.switchTaskID); ok && snap.Task.ActiveHarness != target {
-			if warn := m.backgroundWorkWarning(m.switchTaskID, "/switch "+string(target)+" force"); warn != "" {
-				m.setToastFor(warn, 6*time.Second)
-				m.mode = modeChat
-				return m, nil
-			}
-		}
-		if err := m.mgr.SwitchHarness(m.switchTaskID, target); err != nil {
-			m.setErrorToast("Switch error: " + err.Error())
+		if m.prevMode == modeChat && m.activeTaskID != "" {
+			m.mode = modeChat
 		} else {
-			m.activeTaskID = m.switchTaskID
-			m.scrollFromBottom = 0
-			m.setToast("Switched to " + string(target) + m.pinHarnessDefaultModel(m.switchTaskID, target))
+			m.mode = modeCatalog
 		}
-		m.mode = modeChat
-		return m, m.refreshModelsCmd(target)
+		return m, m.continueOnCmd(m.switchTaskID, target)
 	}
 	return m, nil
 }
@@ -8755,14 +8744,14 @@ func (m *Model) renderInlineSwitchPanel(width int) []string {
 			pills = append(pills, stylePillIdle.Render(label))
 		}
 	}
-	head := "  " + styleDrawerTitle.Render("Switch Harness")
+	head := "  " + styleDrawerTitle.Render("Continue on")
 	if rem := width - lipgloss.Width(head); rem >= 16 {
-		head += styleDim.Render(truncateDisplay("  (recent context + git summary attached to next prompt)", rem))
+		head += styleDim.Render(truncateDisplay("  (opens a new session with this conversation's context; this one stays as it is)", rem))
 	}
 	return []string{
 		head,
 		"  " + strings.Join(pills, " "),
-		"  " + styleDim.Render(truncateDisplay("←/→ or 1/2/3 choose · Enter switch · Esc close", max(12, width-4))),
+		"  " + styleDim.Render(truncateDisplay("←/→ or 1/2/3 choose · Enter open · Esc close", max(12, width-4))),
 	}
 }
 
@@ -9586,8 +9575,8 @@ func withFooterClock(clock string, room bool) string {
 	return styleDim.Render(" · ") + clock + "  "
 }
 
-// pinHarnessDefaultModel sets a task that just switched harness (which clears its
-// model) to h's preselected model and default effort, so it never runs on an implicit
+// pinHarnessDefaultModel sets a session just continued on another harness (so it has no
+// model yet) to h's preselected model and default effort, so it never runs on an implicit
 // provider default. Returns " · <model · effort>" for toasts ("" if nothing was pinned).
 func (m *Model) pinHarnessDefaultModel(taskID string, h core.Harness) string {
 	opts := m.modelOptionsForHarness(h)
@@ -9601,23 +9590,6 @@ func (m *Model) pinHarnessDefaultModel(taskID string, h core.Harness) string {
 		return ""
 	}
 	return " · " + sessionModelLabel(prof, model, eff)
-}
-
-// backgroundWorkWarning returns a toast explaining that an action would stop a session's
-// running background tasks/subagents ("" when there are none).
-func (m *Model) backgroundWorkWarning(taskID, forceCmd string) string {
-	bg, subs := m.mgr.BackgroundWork(taskID)
-	if bg+subs == 0 {
-		return ""
-	}
-	var parts []string
-	if bg > 0 {
-		parts = append(parts, pluralize(bg, "background task", "background tasks"))
-	}
-	if subs > 0 {
-		parts = append(parts, pluralize(subs, "subagent", "subagents"))
-	}
-	return strings.Join(parts, " + ") + " still running — switching would stop them. Use " + forceCmd + " to switch anyway"
 }
 
 // deferredApplyNote explains that a Claude model change waits for background work, since

@@ -2253,7 +2253,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v88';
+const PWA_VERSION = 'v89';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2522,7 +2522,7 @@ const mobileTheme = (() => {
     </div>
   </div>
   <div class="ctl-row">
-    <label for="ctrlHarness">Harness</label>
+    <label for="ctrlHarness">Continue on</label>
     <select id="ctrlHarness">
       <option value="agy">agy</option>
       <option value="codex">codex</option>
@@ -3425,7 +3425,7 @@ const mobileTheme = (() => {
     { name: 'note', args: '[text]', desc: 'Save quick note or open Notes', needsArgs: false },
     { name: 'park', args: '[topic]', desc: 'Park a topic or open Parked list', needsArgs: false },
     { name: 'new', args: '[harness] [name]', desc: 'Create a new session', needsArgs: false },
-    { name: 'switch', args: '[agy|codex|claude]', desc: 'Switch harness on this session', needsArgs: false },
+    { name: 'switch', args: '[agy|codex|claude]', desc: 'Continue on another harness, in a new session', needsArgs: false },
     { name: 'model', args: '[id] [effort]', desc: 'Set model & reasoning effort', needsArgs: false },
     { name: 'permission', args: '[auto|ask]', desc: 'Set tool approval mode', needsArgs: false },
     { name: 'auto', args: '', desc: 'Auto-approve guarded tool calls', needsArgs: false, hiddenWhenEmpty: true },

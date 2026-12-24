@@ -290,9 +290,12 @@ func TestPeerWindowEndToEndAndSecurity(t *testing.T) {
 	}
 
 	// A. Foreign task isolation (verified in-memory fixture MUST be completely invisible,
-	// including after harness switching, child/fresh tasks, and local re-forks!)
-	if err := remoteMgr.SwitchHarness(foreignTask.ID, core.HarnessCodex); err != nil {
-		t.Fatalf("switch foreign task harness: %v", err)
+	// including the thread it had before a /compact, child/fresh tasks, and local re-forks!)
+	if err := remoteMgr.CompactTask(foreignTask.ID, ""); err != nil {
+		t.Fatalf("compact foreign task: %v", err)
+	}
+	if _, err := client.ForkTask(ctx, manager.ContinueOnRequest(foreignTask.ID, core.HarnessCodex)); err == nil {
+		t.Fatal("a peer continued a foreign task on another harness")
 	}
 	foreignChild, err := remoteMgr.SpawnSession(manager.SpawnRequest{
 		ParentTaskID: foreignTask.ID,
@@ -326,7 +329,7 @@ func TestPeerWindowEndToEndAndSecurity(t *testing.T) {
 		t.Fatalf("FindTaskByNameOrID exposed foreign task")
 	}
 	if linked := client.AllLinkedNativeKeys(); linked["claude:native-foreign-1"] {
-		t.Fatalf("AllLinkedNativeKeys exposed foreign task's pre-switch native session")
+		t.Fatalf("AllLinkedNativeKeys exposed foreign task's earlier native session")
 	}
 	remoteMgr.MarkSessionSeen("task:"+foreignTask.ID, time.Now())
 	remoteMgr.MarkSessionSeen("claude:native-foreign-1", time.Now())
@@ -340,7 +343,7 @@ func TestPeerWindowEndToEndAndSecurity(t *testing.T) {
 		t.Fatalf("KilledNative exposed foreign native session")
 	}
 	if _, err := client.ImportSession(ctx, discover.Session{Harness: core.HarnessClaude, SessionID: "native-foreign-1", Cwd: foreignDir}, ""); err == nil {
-		t.Fatalf("ImportSession must reject foreign task's pre-switch native session")
+		t.Fatalf("ImportSession must reject foreign task's earlier native session")
 	}
 
 	// Outgoing update stream must NEVER emit foreign task IDs while still delivering accessible ones.

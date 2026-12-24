@@ -36,7 +36,7 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/note` | `[idea / note]` | Save a folder-linked note or open Notes to preview (`v`), edit (`e`), or insert (`Enter`). |
 | `/new` | `[agy\|codex\|claude] [name]` | Create a new session in the current folder. |
 | `/parallel` | `[agy\|codex\|claude] [name]` | Spawn a parallel child session (optionally in an isolated git worktree). |
-| `/switch` | `[agy\|codex\|claude] [force]` | Hand off the current session to another harness with a context summary. Refuses while background tasks/subagents run unless `force`. |
+| `/switch` | `[agy\|codex\|claude]` | Continue on another harness in a new session: same folder, with this conversation as context plus the path to its full transcript (same as `/fork --harness <h> --shared`). This session keeps its harness, history and background work; wait for or cancel a running turn first. |
 | `/model` | `[model-id] [effort]` | View or change active model and reasoning/thinking effort mid-session. |
 | `/permission` | `[agy\|codex\|claude\|auto\|ask]` | Tune per-provider permissions, sandbox policy, and side-effect safety guard. |
 | `/auto` / `/ask` | — | Quick-toggle auto-approve (with side-effect guard) vs. ask before every tool call. |
@@ -72,7 +72,7 @@ Type `/` at the start of the composer to filter and autocomplete:
 - **Top Folder Bar**: press **`←`**, **`t`**, or **`↑`** at top of list to focus the folder bar:
   - **`←`/`→`** or **`Tab`/`Shift+Tab`** cycle folders · **type any letters** to live-filter folders (prefix, substring, and fuzzy match) · **`*`** pin/unpin folder (`★`, fixed leftmost order so tabs never jump) · **`-`** archive folder to `⊘ Archived` · **`0`** All · **`Enter`/`↓`** drop into sessions · **`Esc`** clear filter.
   - From anywhere in Catalog: **`Shift+P`** pins/unpins the active folder tab, or **right-click** any folder tab; **`H`** or **`-`** archives the selected session's folder (`H` inside `⊘ Archived` restores it).
-- **Inbox triage**: **`Space`** mark seen · **`*`** (or `b`) pin/unpin session (`★`) · **`H`/`-`** archive/restore folder · **`n`** new session · **`f`** parallel child · **`r`** rename · **`s`** switch harness · **`p`** toggle permissions · **`x`/`d`** kill managed session (stays excluded from rescans) · **`Ctrl+O`** open in native CLI · **`Ctrl+R`** rescan · **`Alt+P`** jump to Notes & Parked · **`T`** switch theme · **`u`** usage · **`m`** load/hide >3d sessions · **`Tab`/`Shift+Tab`** next/previous folder tab · **`?`** keys for this screen (scrollable; footer hints come from the same keymap) · **`L`** message log.
+- **Inbox triage**: **`Space`** mark seen · **`*`** (or `b`) pin/unpin session (`★`) · **`H`/`-`** archive/restore folder · **`n`** new session · **`f`** parallel child · **`r`** rename · **`s`** continue on another harness (new session) · **`p`** toggle permissions · **`x`/`d`** kill managed session (stays excluded from rescans) · **`Ctrl+O`** open in native CLI · **`Ctrl+R`** rescan · **`Alt+P`** jump to Notes & Parked · **`T`** switch theme · **`u`** usage · **`m`** load/hide >3d sessions · **`Tab`/`Shift+Tab`** next/previous folder tab · **`?`** keys for this screen (scrollable; footer hints come from the same keymap) · **`L`** message log.
 - **Inbox groups**: `▲ NEEDS YOU` = blocked on you (`✗` unseen failure > `▲` approval > `?` question); `● UNREAD` = finished since you looked; pins (`★`) rank first but are never "needs you".
 
 ### Chat View

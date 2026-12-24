@@ -91,30 +91,50 @@ func TestSwitchAndModelRespectClaudeBackgroundWork(t *testing.T) {
 		t.Fatalf("expected deferred-apply note, got toast %q", m.toast)
 	}
 
-	// /switch refuses without force…
-	snap, _ = mgr.Snapshot(task.ID)
-	m.executeSlashCommand(snap, "switch", "codex")
-	snap, _ = mgr.Snapshot(task.ID)
-	if snap.Task.ActiveHarness != core.HarnessClaude {
-		t.Fatalf("expected /switch to refuse while a subagent runs, harness=%s", snap.Task.ActiveHarness)
-	}
-	if !strings.Contains(m.toast, "1 subagent still running") || !strings.Contains(m.toast, "/switch codex force") {
-		t.Fatalf("expected background warning toast, got %q", m.toast)
+	// Continuing on codex, by command or picker, opens a new session: the subagent keeps
+	// running in this one.
+	onlyInstalled(t, core.HarnessCodex, core.HarnessClaude)
+	for name, start := range map[string]func() tea.Cmd{
+		"/switch codex": func() tea.Cmd {
+			snap, _ := mgr.Snapshot(task.ID)
+			_, cmd := m.executeSlashCommand(snap, "switch", "codex")
+			return cmd
+		},
+		"picker": func() tea.Cmd {
+			m.prevMode = modeChat
+			m.switchTaskID = task.ID
+			m.switchIdx = harnessIndex(core.HarnessCodex)
+			m.mode = modeSwitchHarness
+			_, cmd := m.updateSwitchHarness(tea.KeyMsg{Type: tea.KeyEnter})
+			return cmd
+		},
+	} {
+		m.mode = modeChat
+		m.setActiveTask(task.ID)
+		cmd := start()
+		if cmd == nil {
+			t.Fatalf("%s: nothing started, toast %q", name, m.toast)
+		}
+		m.Update(cmd())
+		if m.activeTaskID == task.ID || m.mode != modeChat {
+			t.Fatalf("%s: expected the new session's chat, still on %s in mode %v (toast %q)", name, m.activeTaskID, m.mode, m.toast)
+		}
+		if snap, _ := mgr.Snapshot(m.activeTaskID); snap.Task.ActiveHarness != core.HarnessCodex || snap.Task.Cwd != task.Cwd {
+			t.Fatalf("%s: new session on %s in %s", name, snap.Task.ActiveHarness, snap.Task.Cwd)
+		}
+		if snap, _ := mgr.Snapshot(m.activeTaskID); m.mgr.SessionMeta(sessionKeyFor(snap.Task.ActiveHarness, "", snap.Task.ID)).LastSeenAt.IsZero() {
+			t.Fatalf("%s: the session it just opened counts as unread", name)
+		}
+		if snap, _ := mgr.Snapshot(task.ID); snap.Task.ActiveHarness != core.HarnessClaude || snap.RunningSubagents != 1 {
+			t.Fatalf("%s: the original changed: %s, %d subagents", name, snap.Task.ActiveHarness, snap.RunningSubagents)
+		}
 	}
 
-	// …and the picker's Enter refuses too.
-	m.switchTaskID = task.ID
-	m.switchIdx = harnessIndex(core.HarnessCodex)
-	m.mode = modeSwitchHarness
-	m.updateSwitchHarness(tea.KeyMsg{Type: tea.KeyEnter})
-	if snap, _ = mgr.Snapshot(task.ID); snap.Task.ActiveHarness != core.HarnessClaude {
-		t.Fatalf("expected switch picker to refuse while a subagent runs")
-	}
-
-	// force switches anyway.
-	m.executeSlashCommand(snap, "switch", "codex force")
-	if snap, _ = mgr.Snapshot(task.ID); snap.Task.ActiveHarness != core.HarnessCodex {
-		t.Fatalf("expected /switch codex force to switch, harness=%s", snap.Task.ActiveHarness)
+	// On the harness it's already on there's nothing to continue.
+	m.setActiveTask(task.ID)
+	snap, _ = mgr.Snapshot(task.ID)
+	if _, cmd := m.executeSlashCommand(snap, "switch", "claude"); cmd != nil || !strings.Contains(m.toast, "already on claude") {
+		t.Fatalf("same harness: cmd=%v toast=%q", cmd != nil, m.toast)
 	}
 }
 

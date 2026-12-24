@@ -258,12 +258,16 @@ func TestManagerParallelAttentionSwitchAndKill(t *testing.T) {
 		t.Fatalf("RenameTask: %v", err)
 	}
 
-	// Switch t1 from agy -> codex and verify handoff prompt is prepended on next prompt.
-	if err := mgr.SwitchHarness(t1.ID, core.HarnessCodex); err != nil {
-		t.Fatalf("SwitchHarness: %v", err)
+	// Continue t1 (agy) on codex: a new session whose first prompt carries the conversation.
+	cont, err := mgr.ForkTask(context.Background(), ContinueOnRequest(t1.ID, core.HarnessCodex))
+	if err != nil {
+		t.Fatalf("ForkTask: %v", err)
 	}
-	if err := mgr.SendPrompt(t1.ID, "now double check edge cases"); err != nil {
-		t.Fatalf("SendPrompt after switch: %v", err)
+	if s, _ := mgr.Snapshot(t1.ID); s.Task.ActiveHarness != core.HarnessAgy || len(s.Timeline) < 2 {
+		t.Fatalf("the original session changed: harness=%s, %d items", s.Task.ActiveHarness, len(s.Timeline))
+	}
+	if err := mgr.SendPrompt(cont.Task.ID, "now double check edge cases"); err != nil {
+		t.Fatalf("SendPrompt after continuing: %v", err)
 	}
 	waitUntil(t, 2*time.Second, func() bool {
 		mu.Lock()
@@ -273,7 +277,7 @@ func TestManagerParallelAttentionSwitchAndKill(t *testing.T) {
 	mu.Lock()
 	gotPrompt := codexPrompts[0]
 	mu.Unlock()
-	if !strings.Contains(gotPrompt, "Handoff context from previous agy session") || !strings.Contains(gotPrompt, "tests passed!") {
+	if !strings.Contains(gotPrompt, "Forked conversation context from agy session") || !strings.Contains(gotPrompt, "tests passed!") {
 		t.Fatalf("expected handoff context in prompt, got: %q", gotPrompt)
 	}
 
@@ -281,8 +285,8 @@ func TestManagerParallelAttentionSwitchAndKill(t *testing.T) {
 	if err := mgr.KillTask(t2.ID); err != nil {
 		t.Fatalf("KillTask: %v", err)
 	}
-	if _, _, total := mgr.Counts(); total != 1 {
-		t.Fatalf("expected 1 active task after kill, got %d", total)
+	if _, _, total := mgr.Counts(); total != 2 {
+		t.Fatalf("expected 2 active tasks after kill, got %d", total)
 	}
 }
 
@@ -2172,7 +2176,7 @@ func TestQueuedPromptPausesOnTurnErrorAndCrashInsteadOfSwallowing(t *testing.T) 
 	}
 }
 
-func TestStaleAdapterDispatchIgnoredAfterSwitchHarness(t *testing.T) {
+func TestStaleAdapterDispatchIgnoredAfterCompact(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -2201,18 +2205,18 @@ func TestStaleAdapterDispatchIgnoredAfterSwitchHarness(t *testing.T) {
 	oldRunID := mgr.tasks[task.ID].task.ActiveRunID
 	mgr.mu.Unlock()
 
-	if err := mgr.SwitchHarness(task.ID, core.HarnessCodex); err != nil {
-		t.Fatalf("SwitchHarness: %v", err)
+	if err := mgr.CompactTask(task.ID, ""); err != nil {
+		t.Fatalf("CompactTask: %v", err)
 	}
 
-	// Simulate a queued goroutine that captured oldRunID + oldAd racing with SwitchHarness.
+	// Simulate a queued goroutine that captured oldRunID + oldAd racing with CompactTask.
 	mgr.dispatchPrompt(task.ID, oldRunID, core.HarnessAgy, task.Cwd, "", "", "", oldAd, "stale prompt", nil)
 
 	mu.Lock()
 	got := oldPrompts
 	mu.Unlock()
 	if got != 0 {
-		t.Fatalf("expected stale dispatchPrompt after SwitchHarness to be ignored, got %d prompts", got)
+		t.Fatalf("expected stale dispatchPrompt after CompactTask to be ignored, got %d prompts", got)
 	}
 }
 

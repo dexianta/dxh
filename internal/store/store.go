@@ -561,26 +561,29 @@ func (s *Store) ClearEvents(taskID string) error {
 
 // AppendEvents inserts evs in a single transaction (one fsync instead of one per event).
 func (s *Store) AppendEvents(evs []core.Event) error {
-	return s.writeEvents("", evs)
-}
-
-// ReplaceEvents atomically replaces every event of taskID with evs, in one transaction, so a
-// re-hydrated timeline is never observed half-written and costs a single commit.
-func (s *Store) ReplaceEvents(taskID string, evs []core.Event) error {
-	return s.writeEvents(taskID, evs)
-}
-
-func (s *Store) writeEvents(clearTaskID string, evs []core.Event) error {
-	if clearTaskID == "" && len(evs) == 0 {
+	if len(evs) == 0 {
 		return nil
 	}
+	return s.writeEvents(evs, "")
+}
+
+// ReplaceThreadEvents atomically replaces the events of one of taskID's runs with evs, in one
+// transaction, so a re-hydrated thread is never observed half-written and costs a single
+// commit. Events of the session's other runs stay: that conversation isn't in this thread's
+// transcript, so nothing could bring it back.
+func (s *Store) ReplaceThreadEvents(taskID, runID string, evs []core.Event) error {
+	return s.writeEvents(evs, `DELETE FROM events WHERE task_id = ? AND run_id IN (?, '')`, taskID, runID)
+}
+
+// writeEvents runs clear ("" for none) and inserts evs in one transaction.
+func (s *Store) writeEvents(evs []core.Event, clear string, args ...any) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if clearTaskID != "" {
-		if _, err := tx.Exec(`DELETE FROM events WHERE task_id = ?`, clearTaskID); err != nil {
+	if clear != "" {
+		if _, err := tx.Exec(clear, args...); err != nil {
 			return err
 		}
 	}

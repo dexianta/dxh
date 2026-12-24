@@ -46,11 +46,16 @@ type TimelineItem struct {
 	Tool      *ToolEntry
 	Side      *core.SideSubagentUpdate
 	Timestamp time.Time
+
+	// Earlier marks what came before the session's current thread: the conversation a fork
+	// carried over, or the threads before a /compact. Only the current thread is ever rebuilt
+	// from its transcript (see resetThreadLocked).
+	Earlier bool `json:",omitempty"`
 }
 
 // Equal reports whether it and o show the same thing.
 func (it TimelineItem) Equal(o TimelineItem) bool {
-	if it.Kind != o.Kind || it.Harness != o.Harness || it.Text != o.Text || !it.Timestamp.Equal(o.Timestamp) {
+	if it.Kind != o.Kind || it.Harness != o.Harness || it.Text != o.Text || !it.Timestamp.Equal(o.Timestamp) || it.Earlier != o.Earlier {
 		return false
 	}
 	if (it.Tool == nil) != (o.Tool == nil) || it.Tool != nil && *it.Tool != *o.Tool {
@@ -224,6 +229,94 @@ func (mt *managedTask) resetTimelineLocked() {
 	mt.bumpTimelineLocked()
 }
 
+// carriedRunID is the run ID on stored events a fork copied from its source conversation, so
+// they're never taken for the fork's own thread.
+const carriedRunID = "carried"
+
+// ownRunsLocked lists the session's runs on its own harness. A session keeps one harness for
+// life, but in older versions /switch moved one between harnesses: their threads on the others are
+// sessions of their own, listed in the Catalog like any other.
+func (mt *managedTask) ownRunsLocked() []core.Run {
+	out := make([]core.Run, 0, len(mt.runs))
+	for _, r := range mt.runs {
+		if r.Harness == mt.task.ActiveHarness {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// splitTimelineLocked separates the earlier conversation from the current thread. Neither may
+// be appended to or changed in place: they can share mt.timeline's memory.
+func (mt *managedTask) splitTimelineLocked() (earlier, thread []TimelineItem) {
+	n := 0
+	for n < len(mt.timeline) && mt.timeline[n].Earlier {
+		n++
+	}
+	earlier, thread = mt.timeline[:n:n], mt.timeline[n:len(mt.timeline):len(mt.timeline)]
+	if !slices.ContainsFunc(thread, func(it TimelineItem) bool { return it.Earlier }) {
+		return earlier, thread
+	}
+	// A session an older /switch moved away and back has another thread in the middle of its own.
+	thread = nil
+	for _, it := range mt.timeline[n:] {
+		if it.Earlier {
+			earlier = append(earlier, it)
+		} else {
+			thread = append(thread, it)
+		}
+	}
+	return earlier, thread
+}
+
+// threadTimelineLocked is the part of the timeline that belongs to the current thread.
+func (mt *managedTask) threadTimelineLocked() []TimelineItem {
+	_, thread := mt.splitTimelineLocked()
+	return thread
+}
+
+// hasEarlierThreadsLocked reports whether the store may hold conversation from before the
+// current thread.
+func (mt *managedTask) hasEarlierThreadsLocked() bool {
+	return len(mt.runs) > 1 || mt.task.ForkedFrom != nil
+}
+
+// resetThreadLocked clears the current thread's items, keeping the earlier conversation, so the
+// thread can be rebuilt from its transcript. A thread's transcript knows nothing of what came
+// before it, so rebuilding must never touch that.
+func (mt *managedTask) resetThreadLocked() {
+	kept, _ := mt.splitTimelineLocked()
+	storeHasMore := mt.storeHasMore && mt.hasEarlierThreadsLocked()
+	mt.resetTimelineLocked()
+	if len(kept) > 0 {
+		mt.timeline = kept
+		mt.cachedLastMsg = latestTimelineMessageTime(kept)
+	}
+	mt.storeHasMore = storeHasMore
+}
+
+// replayEventsLocked rebuilds the timeline from stored events, marking those of any run but the
+// current one as earlier conversation.
+func (mt *managedTask) replayEventsLocked(events []core.Event) {
+	run := ""
+	for i, ev := range events {
+		if i > 0 && ev.RunID != run {
+			// Another thread: its text and tool IDs have nothing to do with the last one's.
+			mt.streamTextIdx = -1
+			mt.streamThinkIdx = -1
+			mt.toolIndex = make(map[string]int)
+		}
+		run = ev.RunID
+		n := len(mt.timeline)
+		mt.applyHistoricalEvent(ev)
+		if ev.RunID != "" && ev.RunID != mt.task.ActiveRunID {
+			for ; n < len(mt.timeline); n++ {
+				mt.timeline[n].Earlier = true
+			}
+		}
+	}
+}
+
 // ErrTurnRunning is returned by LoadOlderHistory when the task is actively streaming a turn.
 var ErrTurnRunning = errors.New("wait for the current turn to finish before loading older history")
 
@@ -233,11 +326,12 @@ func (mt *managedTask) hasOlderHistoryLocked() bool {
 
 func (mt *managedTask) hydrateWindowLocked() (minTurns, maxItems int) {
 	minTurns = max(discover.DefaultHydrateTurns, mt.hydrateTurns)
-	if cur := countTimelineUserTurns(mt.timeline); cur > minTurns {
+	thread := mt.threadTimelineLocked()
+	if cur := countTimelineUserTurns(thread); cur > minTurns {
 		minTurns = cur + 5
 	}
 	maxItems = max(discover.DefaultHydrateMaxItems, mt.hydrateMaxItems)
-	if cur := len(mt.timeline); cur > maxItems {
+	if cur := len(thread); cur > maxItems {
 		maxItems = cur + 500
 	}
 	return minTurns, maxItems
@@ -1175,9 +1269,7 @@ func (m *Manager) loadFromStore() error {
 			events = events[len(events)-startupEventLimit:]
 			mt.storeHasMore = true
 		}
-		for _, ev := range events {
-			mt.applyHistoricalEvent(ev)
-		}
+		mt.replayEventsLocked(events)
 		if mt.task.Model == "" && nativeID != "" {
 			if tr := discover.LocateTranscript(t.ActiveHarness, nativeID); tr != "" {
 				mt.transcriptPath = tr
@@ -1538,7 +1630,7 @@ func (m *Manager) annotateDiscovered(sessions []discover.Session) {
 			key := string(mt.task.ActiveHarness) + ":" + mt.nativeID
 			byNative[key] = mt
 		}
-		for _, r := range mt.runs {
+		for _, r := range mt.ownRunsLocked() {
 			if r.NativeSessionID != "" {
 				key := string(r.Harness) + ":" + r.NativeSessionID
 				if _, exists := byNative[key]; !exists {
@@ -1766,9 +1858,10 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 	trPath := mt.transcriptPath
 	startLocalTurnAt := mt.lastLocalTurnAt
 	minTurns, maxItems := mt.hydrateWindowLocked()
-	legacyTrunc := !mt.storeHasMore && timelineLooksLegacyTruncated(mt.timeline)
-	beforeItems := len(mt.timeline)
-	beforeTurns := countTimelineUserTurns(mt.timeline)
+	thread := mt.threadTimelineLocked()
+	legacyTrunc := !mt.storeHasMore && timelineLooksLegacyTruncated(thread)
+	beforeItems := len(thread)
+	beforeTurns := countTimelineUserTurns(thread)
 	m.mu.RUnlock()
 
 	if nativeID == "" {
@@ -1858,6 +1951,10 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 		m.mu.Unlock()
 		return 0, nil
 	}
+	if mt.task.ActiveRunID != runID { // moved on to another thread meanwhile (/compact)
+		m.mu.Unlock()
+		return 0, nil
+	}
 	// Never wipe a live turn's timeline if the user sent a prompt while HydrateHistory was running.
 	if mt.task.State == core.StateRunning || !mt.lastLocalTurnAt.Equal(startLocalTurnAt) {
 		if trPath != "" && mt.transcriptPath == "" {
@@ -1894,18 +1991,13 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 			applyHist = false
 		}
 	}
-	// Never replace a longer multi-harness (/switch) timeline with a shorter single-harness transcript.
-	if applyHist && !force && len(mt.runs) > 1 && countHistoryUserTurns(hist) < countTimelineUserTurns(mt.timeline) {
-		applyHist = false
-	}
 	if len(hist) > 0 {
 		mt.hydrateTurns = max(mt.hydrateTurns, minTurns)
 		mt.hydrateMaxItems = max(mt.hydrateMaxItems, maxItems)
 		mt.transcriptHasMore = hRes.HasMore
 	}
 	if applyHist {
-		mt.resetTimelineLocked()
-		mt.storeHasMore = false
+		mt.resetThreadLocked()
 		fallback := latestHistoryTime(hist)
 		if fallback.IsZero() {
 			fallback = mt.task.UpdatedAt
@@ -1928,7 +2020,7 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 		replace := applyHist
 		m.enqueuePersist(func() {
 			if replace {
-				_ = m.store.ReplaceEvents(taskID, hydratedEvents)
+				_ = m.store.ReplaceThreadEvents(taskID, runID, hydratedEvents)
 			}
 			if updatedTask != nil {
 				m.saveLatestTask(*updatedTask)
@@ -1966,8 +2058,9 @@ func (m *Manager) LoadOlderHistory(ctx context.Context, taskID string) (added in
 	cwd := mt.task.Cwd
 	trPath := mt.transcriptPath
 	startLocalTurnAt := mt.lastLocalTurnAt
-	beforeItems := len(mt.timeline)
-	beforeTurns := countTimelineUserTurns(mt.timeline)
+	thread := mt.threadTimelineLocked()
+	beforeItems := len(thread)
+	beforeTurns := countTimelineUserTurns(thread)
 	nextTurns := max(discover.DefaultHydrateTurns, mt.hydrateTurns, beforeTurns) + olderHistoryTurnStep
 	nextMaxItems := max(discover.DefaultHydrateMaxItems, mt.hydrateMaxItems, beforeItems) + olderHistoryItemStep
 	m.mu.RUnlock()
@@ -1991,9 +2084,7 @@ func (m *Manager) LoadOlderHistory(ctx context.Context, taskID string) (added in
 		}
 		prevLen := len(mt.timeline)
 		mt.resetTimelineLocked()
-		for _, ev := range events {
-			mt.applyHistoricalEvent(ev)
-		}
+		mt.replayEventsLocked(events)
 		mt.storeHasMore = false
 		added = max(0, len(mt.timeline)-prevLen)
 		hasMore = mt.hasOlderHistoryLocked()
@@ -2007,7 +2098,9 @@ func (m *Manager) LoadOlderHistory(ctx context.Context, taskID string) (added in
 			return 0, false, nil
 		}
 		// Refresh baseline before falling through to transcript hydration.
-		beforeItems = prevLen + added
+		m.mu.RLock()
+		beforeItems = len(mt.threadTimelineLocked())
+		m.mu.RUnlock()
 		nextTurns = max(nextTurns, beforeTurns+olderHistoryTurnStep)
 		nextMaxItems = max(nextMaxItems, beforeItems+olderHistoryItemStep)
 	}
@@ -2048,7 +2141,7 @@ func (m *Manager) LoadOlderHistory(ctx context.Context, taskID string) (added in
 		m.mu.Unlock()
 		return 0, false, nil
 	}
-	if mt.task.State == core.StateRunning || !mt.lastLocalTurnAt.Equal(startLocalTurnAt) {
+	if mt.task.State == core.StateRunning || !mt.lastLocalTurnAt.Equal(startLocalTurnAt) || mt.task.ActiveRunID != runID {
 		more := mt.hasOlderHistoryLocked()
 		m.mu.Unlock()
 		return 0, more, ErrTurnRunning
@@ -2073,10 +2166,10 @@ func (m *Manager) LoadOlderHistory(ctx context.Context, taskID string) (added in
 	mt.transcriptHasMore = hRes.HasMore
 
 	prevLen := len(mt.timeline)
-	prevTurns := countTimelineUserTurns(mt.timeline)
-	if len(hRes.Messages) > prevLen || countHistoryUserTurns(hRes.Messages) > prevTurns {
-		mt.resetTimelineLocked()
-		mt.storeHasMore = false
+	thread = mt.threadTimelineLocked()
+	prevTurns := countTimelineUserTurns(thread)
+	if len(hRes.Messages) > len(thread) || countHistoryUserTurns(hRes.Messages) > prevTurns {
+		mt.resetThreadLocked()
 		fallback := latestHistoryTime(hRes.Messages)
 		if fallback.IsZero() {
 			fallback = mt.task.UpdatedAt
@@ -2088,7 +2181,7 @@ func (m *Manager) LoadOlderHistory(ctx context.Context, taskID string) (added in
 		mt.markHydrated(historySignature(hRes.Messages))
 		added = max(0, len(mt.timeline)-prevLen)
 		m.enqueuePersist(func() {
-			_ = m.store.ReplaceEvents(taskID, hydratedEvents)
+			_ = m.store.ReplaceThreadEvents(taskID, runID, hydratedEvents)
 		})
 	} else {
 		mt.transcriptHasMore = false
@@ -2468,112 +2561,6 @@ func (m *Manager) killTask(taskID string, allow func(*managedTask) bool) (bool, 
 	return true, err
 }
 
-// SwitchHarness moves a task to a different harness while keeping prior Run IDs and building a handoff prompt.
-func (m *Manager) SwitchHarness(taskID string, target core.Harness) error {
-	// Build the conversation handoff immediately in memory so SwitchHarness never blocks
-	// callers (TUI / remote) on a slow `git status`; git status is appended asynchronously.
-	handoff := m.handoffTextSnapshot(taskID)
-	m.mu.Lock()
-	mt, ok := m.tasks[taskID]
-	if !ok {
-		m.mu.Unlock()
-		return fmt.Errorf("task %q not found", taskID)
-	}
-	if mt.task.ActiveHarness == target {
-		m.mu.Unlock()
-		return nil
-	}
-
-	prevHarness := mt.task.ActiveHarness
-	oldAdapter := mt.liveAdapter
-	mt.liveAdapter = nil
-	mt.launching = false
-	mt.externalActive = false
-	mt.interruptingForQueue = false
-	mt.interruptRequestedAt = time.Time{}
-	mt.cancelRequestedAt = time.Time{}
-	mt.dispatchingQueued = false
-	mt.dispatchingQueuedAt = time.Time{}
-	mt.queuePaused = false
-	mt.runningSince = time.Time{}
-	mt.clearPending()
-
-	// Reuse existing run for target harness if one exists, otherwise create a new run.
-	var targetRun *core.Run
-	for i := range mt.runs {
-		if mt.runs[i].Harness == target {
-			targetRun = &mt.runs[i]
-			break
-		}
-	}
-	now := time.Now()
-	if targetRun == nil {
-		r := core.Run{
-			ID:        newID("r"),
-			TaskID:    taskID,
-			Harness:   target,
-			Cwd:       mt.task.Cwd,
-			CreatedAt: now,
-			UpdatedAt: now,
-		}
-		if err := m.store.CreateRun(r); err != nil {
-			m.mu.Unlock()
-			return err
-		}
-		mt.runs = append([]core.Run{r}, mt.runs...)
-		targetRun = &mt.runs[0]
-	}
-
-	mt.task.ActiveHarness = target
-	mt.task.ActiveRunID = targetRun.ID
-	mt.task.Model = ""
-	mt.task.Effort = ""
-	mt.task.ModelPending = false
-	mt.task.State = core.StateIdle
-	mt.task.AttentionNote = ""
-	mt.task.UpdatedAt = now
-	mt.nativeID = targetRun.NativeSessionID
-	mt.pendingHandoff = handoff
-	mt.task.PendingHandoff = handoff
-	mt.lastActivity = fmt.Sprintf("Switched to %s (handoff ready)", target)
-	mt.streamTextIdx = -1
-	mt.streamThinkIdx = -1
-
-	note := fmt.Sprintf("Switched harness: %s → %s (recent context + git summary will be attached to your next prompt)", prevHarness, target)
-	ev := core.Event{
-		TaskID:    taskID,
-		RunID:     targetRun.ID,
-		Harness:   target,
-		Type:      core.EventSystemNote,
-		Text:      note,
-		Timestamp: now,
-	}
-	mt.appendTimelineLocked(TimelineItem{
-		Kind:      "system",
-		Harness:   target,
-		Text:      note,
-		Timestamp: now,
-	})
-	t := mt.task
-	runID := targetRun.ID
-	cwd := mt.task.Cwd
-	m.writeStatusFileLocked()
-	m.enqueuePersist(func() {
-		m.saveLatestTask(t)
-		_, _ = m.store.AppendEvent(ev)
-	})
-	m.mu.Unlock()
-
-	if oldAdapter != nil {
-		go func(a adapter.Adapter) { _ = a.Close() }(oldAdapter)
-	}
-	if handoff != "" && cwd != "" {
-		go m.appendHandoffGitStatusAsync(taskID, runID, cwd)
-	}
-	m.notify(taskID, "tasks")
-	return nil
-}
-
 // CompactTask starts a fresh native thread on the same harness while carrying forward
 // a compact summary of recent conversation context (+ optional focus directive),
 // resetting the session's context window cleanly across agy, codex, and claude.
@@ -2618,6 +2605,7 @@ func (m *Manager) CompactTask(taskID, focus string) error {
 		return err
 	}
 	mt.runs = append([]core.Run{r}, mt.runs...)
+	prevRunID := mt.task.ActiveRunID
 	mt.task.ActiveRunID = r.ID
 	mt.task.State = core.StateIdle
 	mt.task.AttentionNote = ""
@@ -2637,9 +2625,11 @@ func (m *Manager) CompactTask(taskID, focus string) error {
 	if focus != "" {
 		note += fmt.Sprintf(" (focus: %s)", core.OneLine(focus, 60))
 	}
+	// The note closes the thread before it, and stays with it: the new thread's transcript
+	// doesn't have it.
 	ev := core.Event{
 		TaskID:    taskID,
-		RunID:     r.ID,
+		RunID:     prevRunID,
 		Harness:   harness,
 		Type:      core.EventSystemNote,
 		Text:      note,
@@ -2651,6 +2641,13 @@ func (m *Manager) CompactTask(taskID, focus string) error {
 		Text:      note,
 		Timestamp: now,
 	})
+	for i := range mt.timeline {
+		mt.timeline[i].Earlier = true
+	}
+	mt.toolIndex = make(map[string]int)
+	mt.hydrated = hydrationMark{}
+	mt.hydrateTurns, mt.hydrateMaxItems = 0, 0
+	mt.transcriptHasMore = false
 	t := mt.task
 	runID := r.ID
 	cwd := mt.task.Cwd
@@ -3717,7 +3714,7 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 			prompt = handoffPrefix + "\n\n---\nUser request:\n" + prompt
 		}
 	} else {
-		// Guard against sending onto a superseded or detached adapter (e.g. concurrent SwitchHarness/Cancel).
+		// Guard against sending onto a superseded or detached adapter (e.g. concurrent CompactTask/Cancel).
 		m.mu.RLock()
 		mt, ok := m.tasks[taskID]
 		stillActive := ok && mt.task.ActiveRunID == runID && mt.liveAdapter == ad
@@ -5539,7 +5536,7 @@ func (m *Manager) TrimTimelineWindow(taskID string) bool {
 	mt.timeline = kept
 	mt.toolIndex = make(map[string]int)
 	for i, it := range kept {
-		if it.Tool != nil && it.Tool.ID != "" {
+		if it.Tool != nil && it.Tool.ID != "" && !it.Earlier {
 			mt.toolIndex[it.Tool.ID] = i
 		}
 	}
@@ -6435,9 +6432,10 @@ func (m *Manager) pollExternalOnce() {
 				var staleAdapter adapter.Adapter
 				var autoEvents []core.Event
 				var autoReplaced bool
+				var autoRunID string
 				var autoTaskToSave *core.Task
 				m.mu.Lock()
-				if mt, ok := m.tasks[tg.taskID]; ok {
+				if mt, ok := m.tasks[tg.taskID]; ok && mt.nativeID == tg.nativeID {
 					mt.lastFileMod = info.ModTime()
 					mt.lastFileSize = info.Size()
 					if subsDiff {
@@ -6449,10 +6447,8 @@ func (m *Manager) pollExternalOnce() {
 					stillEligible := (mt.task.State == core.StateIdle || mt.externalActive) && mt.lastLocalTurnAt.Equal(tg.lastLocalTurn) &&
 						mt.lastAdapterEventAt.Equal(tg.lastAdapterEv)
 					if stillEligible {
-						if sig := historySignature(autoHist); len(autoHist) > 0 && !mt.hydrationUnchanged(sig) &&
-							!(len(mt.runs) > 1 && countHistoryUserTurns(autoHist) < countTimelineUserTurns(mt.timeline)) {
-							mt.resetTimelineLocked()
-							mt.storeHasMore = false
+						if sig := historySignature(autoHist); len(autoHist) > 0 && !mt.hydrationUnchanged(sig) {
+							mt.resetThreadLocked()
 							mt.hydrateTurns = max(mt.hydrateTurns, tg.minTurns)
 							mt.hydrateMaxItems = max(mt.hydrateMaxItems, tg.maxItems)
 							mt.transcriptHasMore = autoRes.HasMore
@@ -6460,6 +6456,7 @@ func (m *Manager) pollExternalOnce() {
 							if msgTime.IsZero() {
 								msgTime = info.ModTime()
 							}
+							autoRunID = mt.task.ActiveRunID
 							autoEvents = applyHydratedItems(mt, tg.taskID, mt.task.ActiveRunID, tg.harness, autoHist, msgTime)
 							mt.markHydrated(sig)
 							autoReplaced = true
@@ -6517,7 +6514,7 @@ func (m *Manager) pollExternalOnce() {
 					}
 				}
 				// Queued before releasing m.mu: a prompt sent right after must land after this
-				// rewrite, or ReplaceEvents would wipe it.
+				// rewrite, or the rewrite would wipe it.
 				if autoReplaced || autoTaskToSave != nil {
 					tid := tg.taskID
 					evs := autoEvents
@@ -6525,7 +6522,7 @@ func (m *Manager) pollExternalOnce() {
 					tCopy := autoTaskToSave
 					m.enqueuePersist(func() {
 						if replace {
-							_ = m.store.ReplaceEvents(tid, evs)
+							_ = m.store.ReplaceThreadEvents(tid, autoRunID, evs)
 						}
 						if tCopy != nil {
 							m.saveLatestTask(*tCopy)
@@ -6622,7 +6619,7 @@ func (m *Manager) pollExternalOnce() {
 		var extTaskToSave *core.Task
 		m.mu.Lock()
 		mt, ok := m.tasks[tg.taskID]
-		if !ok || mt.liveAdapter != nil || mt.launching {
+		if !ok || mt.liveAdapter != nil || mt.launching || mt.nativeID != tg.nativeID {
 			m.mu.Unlock()
 			continue
 		}
@@ -6644,10 +6641,8 @@ func (m *Manager) pollExternalOnce() {
 			changedUI = true
 		}
 		var extReplaced bool
-		if sig := historySignature(newHist); len(newHist) > 0 && !mt.hydrationUnchanged(sig) &&
-			!(len(mt.runs) > 1 && countHistoryUserTurns(newHist) < countTimelineUserTurns(mt.timeline)) {
-			mt.resetTimelineLocked()
-			mt.storeHasMore = false
+		if sig := historySignature(newHist); len(newHist) > 0 && !mt.hydrationUnchanged(sig) {
+			mt.resetThreadLocked()
 			mt.hydrateTurns = max(mt.hydrateTurns, tg.minTurns)
 			mt.hydrateMaxItems = max(mt.hydrateMaxItems, tg.maxItems)
 			mt.transcriptHasMore = newRes.HasMore
@@ -6700,15 +6695,15 @@ func (m *Manager) pollExternalOnce() {
 			}
 		}
 		// Queued before releasing m.mu: a prompt sent right after must land after this
-		// rewrite, or ReplaceEvents would wipe it.
+		// rewrite, or the rewrite would wipe it.
 		if extReplaced || extTaskToSave != nil {
-			tid := tg.taskID
+			tid, run := tg.taskID, mt.task.ActiveRunID
 			evs := extEvents
 			replace := extReplaced
 			tCopy := extTaskToSave
 			m.enqueuePersist(func() {
 				if replace {
-					_ = m.store.ReplaceEvents(tid, evs)
+					_ = m.store.ReplaceThreadEvents(tid, run, evs)
 				}
 				if tCopy != nil {
 					m.saveLatestTask(*tCopy)

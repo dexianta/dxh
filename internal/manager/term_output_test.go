@@ -115,10 +115,10 @@ func TestTermOutputIgnoredOnKill(t *testing.T) {
 	assertNoTermFallout(t, st, id)
 }
 
-func TestTermOutputIgnoredOnSwitch(t *testing.T) {
+func TestTermOutputIgnoredOnCompact(t *testing.T) {
 	mgr, st, id := setupMidTurn(t)
-	if err := mgr.SwitchHarness(id, core.HarnessCodex); err != nil {
-		t.Fatalf("SwitchHarness: %v", err)
+	if err := mgr.CompactTask(id, ""); err != nil {
+		t.Fatalf("CompactTask: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)
 	s, _ := mgr.Snapshot(id)

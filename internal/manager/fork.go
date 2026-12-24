@@ -120,6 +120,13 @@ type ForkRequest struct {
 	LaunchEnv []string `json:"-"`
 }
 
+// ContinueOnRequest is the fork behind /switch: a new session on harness in the same folder,
+// carrying the source's conversation. A session keeps one harness for life, since each harness
+// keeps its own history: moving one to another is a new conversation that starts from a summary.
+func ContinueOnRequest(sourceTaskID string, harness core.Harness) ForkRequest {
+	return ForkRequest{SourceTaskID: sourceTaskID, Harness: harness, CarryContext: true}
+}
+
 // ForkResult reports the created task and workspace details.
 type ForkResult struct {
 	Task             core.Task
@@ -480,7 +487,11 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 		}
 	} else {
 		res.UsedSharedFolder = true
-		if pf, err := PreflightFork(ctx, sourceCwd); err == nil && pf.IsGitRepo {
+		// Only for labels, so a huge repo or a hung git can't hold the fork up.
+		gitCtx, cancel := context.WithTimeout(ctx, handoffGitTimeout)
+		pf, err := PreflightFork(gitCtx, sourceCwd)
+		cancel()
+		if err == nil && pf.IsGitRepo {
 			snap.MainRepoRoot = pf.MainRepoRoot
 			snap.WorktreeTop = pf.WorktreeTop
 			snap.RelDir = pf.RelDir
@@ -533,6 +544,7 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 			DiffStat:    snap.DiffStat,
 			Timeline:    sourceTimeline,
 			HasWorktree: usedWorktree,
+			Transcript:  fp.sourceTranscript,
 		})
 	} else if usedWorktree {
 		// Even in fresh-context mode, inject the workspace boundary so the agent never edits source.
@@ -574,12 +586,12 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 		return res, err
 	}
 
-	timeline := m.persistSeededHistory(taskID, runID, harness, seedHistory, now)
+	timeline := m.persistSeededHistory(taskID, harness, seedHistory, now)
 
 	note := formatForkCreatedNote(origin, res.Branch, usedWorktree, req.CarryContext, res.Notes)
 	ev := core.Event{
 		TaskID:    taskID,
-		RunID:     runID,
+		RunID:     carriedRunID,
 		Harness:   harness,
 		Type:      core.EventSystemNote,
 		Text:      note,
@@ -591,6 +603,7 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 		Harness:   harness,
 		Text:      note,
 		Timestamp: now,
+		Earlier:   true,
 	})
 
 	mt := &managedTask{
@@ -739,6 +752,8 @@ type forkPlan struct {
 	sourcePeer     string
 	sourcePeerID   string
 	sourceTimeline []TimelineItem
+	// sourceTranscript is the source conversation's native transcript ("" if unknown).
+	sourceTranscript string
 
 	name        string
 	customNamed bool
@@ -772,6 +787,7 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 		sourcePeer     string
 		sourcePeerID   string
 		sourceRunning  bool
+		transcript     string
 	)
 
 	if req.SourceTaskID != "" {
@@ -783,6 +799,7 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 		}
 		sourceTaskID = mt.task.ID
 		sourceNativeID = mt.nativeID
+		transcript = mt.transcriptPath
 		sourceName = mt.task.Name
 		sourceCwd = mt.task.Cwd
 		sourceHarness = mt.task.ActiveHarness
@@ -800,6 +817,9 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 			sourceTimeline = deepCopyTimeline(mt.timeline)
 		}
 		m.mu.RUnlock()
+		if transcript == "" && sourceNativeID != "" {
+			transcript = discover.LocateTranscript(sourceHarness, sourceNativeID)
+		}
 		if req.CarryContext {
 			sourceTimeline = hydrateSparseTimeline(ctx, sourceHarness, sourceNativeID, sourceCwd, sourceTimeline)
 		}
@@ -819,6 +839,7 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 			}
 			hist := discover.HydrateHistoryTurns(ctx, s, discover.DefaultHydrateTurns, discover.DefaultHydrateMaxItems).Messages
 			sourceTimeline = historyToTimeline(s.Harness, hist)
+			transcript = s.Transcript
 		}
 	} else {
 		sourceCwd = strings.TrimSpace(req.Cwd)
@@ -874,19 +895,20 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 	}
 
 	fp = forkPlan{
-		sourceTaskID:   sourceTaskID,
-		sourceName:     sourceName,
-		sourceCwd:      sourceCwd,
-		sourceHarness:  sourceHarness,
-		sourcePeer:     sourcePeer,
-		sourcePeerID:   sourcePeerID,
-		sourceTimeline: sourceTimeline,
-		name:           name,
-		customNamed:    customNamed,
-		harness:        harness,
-		model:          model,
-		effort:         effort,
-		perm:           permMode,
+		sourceTaskID:     sourceTaskID,
+		sourceName:       sourceName,
+		sourceCwd:        sourceCwd,
+		sourceHarness:    sourceHarness,
+		sourcePeer:       sourcePeer,
+		sourcePeerID:     sourcePeerID,
+		sourceTimeline:   sourceTimeline,
+		sourceTranscript: transcript,
+		name:             name,
+		customNamed:      customNamed,
+		harness:          harness,
+		model:            model,
+		effort:           effort,
+		perm:             permMode,
 	}
 	return fp, nil
 }
@@ -964,11 +986,11 @@ func (m *Manager) CreateForkedTask(task core.Task, history []core.ForkHistoryIte
 		}
 	}
 
-	timeline := m.persistSeededHistory(task.ID, run.ID, task.ActiveHarness, history, now)
+	timeline := m.persistSeededHistory(task.ID, task.ActiveHarness, history, now)
 	if strings.TrimSpace(note) != "" {
 		ev := core.Event{
 			TaskID:    task.ID,
-			RunID:     run.ID,
+			RunID:     carriedRunID,
 			Harness:   task.ActiveHarness,
 			Type:      core.EventSystemNote,
 			Text:      note,
@@ -980,6 +1002,7 @@ func (m *Manager) CreateForkedTask(task core.Task, history []core.ForkHistoryIte
 			Harness:   task.ActiveHarness,
 			Text:      note,
 			Timestamp: now,
+			Earlier:   true,
 		})
 	}
 
@@ -1025,8 +1048,9 @@ func (m *Manager) Store() *store.Store {
 }
 
 // AllLinkedNativeTasks returns every "<harness>:<native_session_id>" linked to any run
-// (current or historical, including after /switch or /compact, as well as archived peer-owned
-// tasks so killed foreign peer sessions remain invisible to other peers) mapped to its task.
+// (current or historical, on any harness, as well as archived peer-owned tasks so killed foreign
+// peer sessions remain invisible to other peers) mapped to its task. It decides who may touch a
+// thread, so unlike AllLinkedNativeKeys it includes threads a session no longer shows.
 func (m *Manager) AllLinkedNativeTasks() map[string]core.Task {
 	out := make(map[string]core.Task)
 	m.mu.RLock()
@@ -1035,20 +1059,23 @@ func (m *Manager) AllLinkedNativeTasks() map[string]core.Task {
 		out[k] = t
 	}
 	for _, mt := range m.tasks {
-		if mt.nativeID != "" {
-			out[string(mt.task.ActiveHarness)+":"+mt.nativeID] = mt.task
-		}
 		for _, r := range mt.runs {
 			if r.NativeSessionID != "" {
 				out[string(r.Harness)+":"+r.NativeSessionID] = mt.task
 			}
 		}
 	}
+	// A thread's current session wins over one that only used it before.
+	for _, mt := range m.tasks {
+		if mt.nativeID != "" {
+			out[string(mt.task.ActiveHarness)+":"+mt.nativeID] = mt.task
+		}
+	}
 	return out
 }
 
 // AllLinkedNativeKeys returns every "<harness>:<native_session_id>" linked to any run of an active task,
-// preventing earlier runs from reappearing as stray discovered rows after /switch.
+// preventing earlier runs from reappearing as stray discovered rows after /compact.
 func (m *Manager) AllLinkedNativeKeys() map[string]bool {
 	out := make(map[string]bool)
 	m.mu.RLock()
@@ -1060,7 +1087,7 @@ func (m *Manager) AllLinkedNativeKeys() map[string]bool {
 		if mt.nativeID != "" {
 			out[string(mt.task.ActiveHarness)+":"+mt.nativeID] = true
 		}
-		for _, r := range mt.runs {
+		for _, r := range mt.ownRunsLocked() {
 			if r.NativeSessionID != "" {
 				out[string(r.Harness)+":"+r.NativeSessionID] = true
 			}
@@ -1083,6 +1110,9 @@ type ForkHandoffInput struct {
 	Timeline     []TimelineItem
 	HasWorktree  bool
 	SkippedFiles []string
+	// Transcript is the source conversation's file on this machine ("" if unknown, or if the
+	// fork runs on another one).
+	Transcript string
 }
 
 func formatSkippedFilesSection(skipped []string) string {
@@ -1110,6 +1140,11 @@ func BuildForkHandoff(in ForkHandoffInput) string {
 		fromLabel = "previous"
 	}
 	fmt.Fprintf(&b, "Forked conversation context from %s session %q:\n\n", fromLabel, in.TaskName)
+
+	// First, so it survives the 24 KiB handoff clamp: what follows is only an excerpt.
+	if in.Transcript != "" {
+		fmt.Fprintf(&b, "Below is an excerpt. The full %s transcript is at %s — read or search it when you need more detail; never edit it.\n\n", fromLabel, in.Transcript)
+	}
 
 	// Place skipped-files list BEFORE conversation history so it survives the 24 KiB handoff clamp.
 	if sec := formatSkippedFilesSection(in.SkippedFiles); sec != "" {
@@ -2030,7 +2065,7 @@ func countConversationTurns(timeline []TimelineItem) int {
 	return n
 }
 
-func (m *Manager) persistSeededHistory(taskID, runID string, fallbackHarness core.Harness, history []core.ForkHistoryItem, fallbackTime time.Time) []TimelineItem {
+func (m *Manager) persistSeededHistory(taskID string, fallbackHarness core.Harness, history []core.ForkHistoryItem, fallbackTime time.Time) []TimelineItem {
 	if len(history) == 0 {
 		return nil
 	}
@@ -2056,7 +2091,7 @@ func (m *Manager) persistSeededHistory(taskID, runID string, fallbackHarness cor
 		}
 		_, _ = m.store.AppendEvent(core.Event{
 			TaskID:    taskID,
-			RunID:     runID,
+			RunID:     carriedRunID,
 			Harness:   h,
 			Type:      evType,
 			Text:      txt,
@@ -2065,7 +2100,7 @@ func (m *Manager) persistSeededHistory(taskID, runID string, fallbackHarness cor
 		if kind == "assistant" {
 			_, _ = m.store.AppendEvent(core.Event{
 				TaskID:    taskID,
-				RunID:     runID,
+				RunID:     carriedRunID,
 				Harness:   h,
 				Type:      core.EventTurnDone,
 				Timestamp: ts,
@@ -2076,6 +2111,7 @@ func (m *Manager) persistSeededHistory(taskID, runID string, fallbackHarness cor
 			Harness:   h,
 			Text:      txt,
 			Timestamp: ts,
+			Earlier:   true,
 		})
 	}
 	return timeline

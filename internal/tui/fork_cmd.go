@@ -21,9 +21,10 @@ type forkPreflightMsg struct {
 }
 
 type forkDoneMsg struct {
-	hostSeq int
-	res     manager.ForkResult
-	err     error
+	hostSeq   int
+	res       manager.ForkResult
+	err       error
+	continued bool // from /switch: the session continued on another harness
 }
 
 type forkGCDoneMsg struct {
@@ -175,6 +176,22 @@ func (m *Model) forkTaskCmd(req manager.ForkRequest) tea.Cmd {
 		defer cancel()
 		res, err := mgr.ForkTask(ctx, req)
 		return forkDoneMsg{hostSeq: hostSeq, res: res, err: err}
+	}
+}
+
+// continueOnCmd is /switch: it opens a new session on harness h with taskID's conversation as
+// context, in the same folder, and leaves taskID alone.
+func (m *Model) continueOnCmd(taskID string, h core.Harness) tea.Cmd {
+	if snap, ok := m.mgr.SnapshotMeta(taskID); ok && snap.Task.ActiveHarness == h {
+		m.setToast("This session is already on " + string(h) + " — /fork makes a copy of it")
+		return nil
+	}
+	m.setToast("⑂ Continuing on " + string(h) + "…")
+	fork := m.forkTaskCmd(manager.ContinueOnRequest(taskID, h))
+	return func() tea.Msg {
+		msg := fork().(forkDoneMsg)
+		msg.continued = true
+		return msg
 	}
 }
 

@@ -29,7 +29,7 @@ Core principles:
 | --- | --- | --- |
 | `/new` | `n` | Start a blank session from scratch |
 | `/fork` | `f` | Branch the current session (context + working-tree snapshot) locally or to `@<peer>` |
-| `/switch` | `s` | Hand off the current session in-place to another harness |
+| `/switch` | `s` | Continue on another harness: `/fork --harness <h> --shared` under a short name. A session never changes harness |
 | `/park` | — | Distill the current session into a saved Markdown brief |
 | `/peer` | — | Register, inspect, share, and manage peer `dxh` instances |
 
@@ -275,7 +275,11 @@ Protected by a **per-repo mutex**, an **in-flight `(peer_id, fork_id)` lock** (r
 - **Dependencies:** after the boundary, the receiver adds a line saying this is a fresh worktree, so dependencies (`node_modules`, a venv, …) must be installed before building or testing if they're missing.
 - **Notes:** the success toast leads with where the fork landed (`mini: <full path> (branch dxh/fork-<slug>)`), then lists the sender's notes (files left behind, what the peer fetched) and the receiver's (harness fallback, failed first prompt).
 
-The `/switch` handoff (`buildHandoffText` in `manager.go`) is a separate digest on purpose. It continues in the same checkout, so it has no path rewriting and no boundary.
+The `/compact` handoff (`buildHandoffText` in `handoff.go`) is a separate digest on purpose. It continues in the same session and checkout, so it has no path rewriting and no boundary.
+
+A local fork's handoff also names the source's transcript file, so the new agent can look up what the excerpt leaves out.
+
+The carried conversation is stored under its own run ID (`carried`), and threads before a `/compact` keep theirs. Rebuilding a session's history from its transcript (Ctrl+R, a transcript that changed, loading older turns) replaces only the current run's part.
 
 ---
 
@@ -298,14 +302,14 @@ All endpoints (except `POST /api/peer/pair` which consumes a one-time invite tok
 ## 8. Catalog, Discover & Phone PWA Integration
 
 ### Path-Based Routing for `⑂ Remote` (`internal/tui/catalog_cockpit.go`)
-Because Catalog merges managed `Manager` tasks with native sessions discovered by `internal/discover` (which carry only `cwd`, not `ForkedFrom` — e.g. after `/switch` or native CLI resume), routing **must** be based on canonical path containment rather than only `Task.ForkedFrom`:
+Because Catalog merges managed `Manager` tasks with native sessions discovered by `internal/discover` (which carry only `cwd`, not `ForkedFrom` — e.g. after `/compact` or native CLI resume), routing **must** be based on canonical path containment rather than only `Task.ForkedFrom`:
 
 - Add `catalogTabRemoteForks = "__remote_forks__"` (`Label: "⑂ Remote"`) to `isVirtualFolderTab`.
 - Update `projectRootForTab(cwd)` (covering all Catalog, archive, topics, insights, and badge call sites):
   - Any canonical path under `~/.dxh/worktrees/<repo>-<root8>/<name>` resolves its attached repo via its `.git` file (cached in memory, no git subprocess on render): if attached to `~/.dxh/repos/.../bare.git`, it maps to `catalogTabRemoteForks`; otherwise it rolls up to its project checkout root (via `<gitdir>/dxh-project-root` or `/.git/worktrees/`).
   - Legacy canonical paths under `~/.dxh/repos/` continue mapping to `catalogTabRemoteForks`, and legacy `<repo>/.dxh/worktrees/` and `.claude/worktrees/` continue rolling up to their main project root.
 - Extend `expiredCatalogScratch(cwd)` to also treat deleted worktrees under `~/.dxh/worktrees/`, `~/.dxh/repos/`, and `.dxh/worktrees/` as expired so cleaned-up forks don't leave ghost entries.
-- Deduplicate Catalog & PWA discovered entries against **all linked `Run` native IDs** on managed tasks (not only the currently active run) so post-`/switch` runs don't reappear as stray native rows.
+- Deduplicate Catalog & PWA discovered entries against **all linked `Run` native IDs** on managed tasks (not only the currently active run) so runs before a `/compact` don't reappear as stray native rows. Sessions an older version moved between harnesses are the exception: their threads on other harnesses are listed as sessions of their own.
 - Use `Task.ForkedFrom` for rich origin badges in Catalog rows, chat header, and Phone PWA (`internal/remote/protocol.go` `SessionSummary`/`TaskView` + `shortFolder` override so the phone shows `⑂ laptop:dxh` instead of the raw worktree slug).
 - Scope of `⑂ Remote` tab in v1: shows isolated remote forks **hosted on this machine** (with outbound fork status optionally polled via `GET /api/peer/tasks` in a follow-up indicator).
 

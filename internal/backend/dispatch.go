@@ -24,6 +24,11 @@ type Dispatcher struct {
 // NewDispatcher serves calls against b.
 func NewDispatcher(b Backend) *Dispatcher { return &Dispatcher{b: b} }
 
+// retiredMethods are methods older windows still call, and what to tell their user.
+var retiredMethods = map[string]string{
+	"SwitchHarness": "this window runs an older dxh: /reload it, then /switch opens a new session on the other harness",
+}
+
 // Handle decodes call's arguments, invokes the named Backend method with ctx for any
 // context.Context parameter, and encodes what it returns.
 func (d *Dispatcher) Handle(ctx context.Context, call Call) Result {
@@ -31,6 +36,9 @@ func (d *Dispatcher) Handle(ctx context.Context, call Call) Result {
 	fail := func(format string, a ...any) Result {
 		res.Err = &WireError{Message: fmt.Sprintf(format, a...)}
 		return res
+	}
+	if why := retiredMethods[call.Method]; why != "" {
+		return fail("%s", why)
 	}
 	m, ok := backendType.MethodByName(call.Method)
 	if !ok {

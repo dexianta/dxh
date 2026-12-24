@@ -55,7 +55,7 @@ func (mt *managedTask) markHydrated(sig uint64) {
 }
 
 // hydrationUnchanged reports whether re-applying history with signature sig would rebuild
-// exactly the timeline the task already shows.
+// exactly the timeline the task already shows (what came before the thread never changes).
 func (mt *managedTask) hydrationUnchanged(sig uint64) bool {
 	h := mt.hydrated
 	if h.sig == 0 || h.sig != sig || len(mt.timeline) != h.n {

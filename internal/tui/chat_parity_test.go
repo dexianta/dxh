@@ -358,14 +358,21 @@ func TestUnifiedRemoteHost_SwitchDiffNewModelPark(t *testing.T) {
 		t.Fatalf("expected attached to mini chat: onRemote=%v mode=%v active=%q", m.onRemoteHost(), m.mode, m.activeTaskID)
 	}
 
-	// 1. /switch codex switches the remote host's session harness!
+	// 1. /switch codex opens a new codex session on the remote host and leaves this one alone.
 	typeUnifiedKeys(m, "/switch codex")
 	m.slashHidden = true
-	pressUnifiedKey(m, tea.KeyEnter)
-	waitUntil(t, "remote harness switched to codex", func() bool {
-		sn, ok := f.remoteMgr.SnapshotMeta(f.remoteTask.ID)
-		return ok && sn.Task.ActiveHarness == core.HarnessCodex
-	})
+	contCmd := pressUnifiedKey(m, tea.KeyEnter)
+	if contCmd == nil {
+		t.Fatalf("/switch started nothing, toast %q", m.toast)
+	}
+	m.Update(contCmd())
+	if cont, ok := f.remoteMgr.SnapshotMeta(m.activeTaskID); !ok || m.activeTaskID == f.remoteTask.ID || cont.Task.ActiveHarness != core.HarnessCodex {
+		t.Fatalf("expected a new codex session on the remote host, got %+v (toast %q)", cont.Task, m.toast)
+	}
+	if sn, _ := f.remoteMgr.SnapshotMeta(f.remoteTask.ID); sn.Task.ActiveHarness != core.HarnessClaude {
+		t.Fatalf("the original remote session is on %s", sn.Task.ActiveHarness)
+	}
+	m.setActiveTask(f.remoteTask.ID)
 
 	// 2. /diff runs on the remote host's repo and shows hello.go + diff lines!
 	typeUnifiedKeys(m, "/diff")
@@ -437,7 +444,7 @@ func TestUnifiedRemoteHost_SwitchDiffNewModelPark(t *testing.T) {
 	typeUnifiedKeys(m, "/new claude remote-second")
 	m.slashHidden = true
 	pressUnifiedKey(m, tea.KeyEnter)
-	if len(f.remoteMgr.SortedSnapshots()) != 2 || len(f.localMgr.SortedSnapshots()) != beforeLocal {
+	if len(f.remoteMgr.SortedSnapshots()) != 3 || len(f.localMgr.SortedSnapshots()) != beforeLocal {
 		t.Fatalf("expected /new to create session on remote host only: remote=%d local=%d toast=%q mode=%v sidebar=%v input=%q", len(f.remoteMgr.SortedSnapshots()), len(f.localMgr.SortedSnapshots()), m.toast, m.mode, m.sidebarFocused, string(m.inputRunes))
 	}
 

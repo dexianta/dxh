@@ -75,9 +75,13 @@ func TestModelPickersAreExplicit(t *testing.T) {
 		t.Fatalf("expected /model xhigh to pin an explicit model, got model=%q effort=%q", snap.Task.Model, snap.Task.Effort)
 	}
 
-	// /switch clears the model; dxh pins the target harness's confirmed explicit model.
-	m.executeSlashCommand(snap, "switch", "codex")
-	snap, _ = mgr.Snapshot(task.ID)
+	// /switch opens a new session, pinned to the other harness's confirmed explicit model.
+	_, cmd := m.executeSlashCommand(snap, "switch", "codex")
+	if cmd == nil {
+		t.Fatalf("/switch started nothing, toast %q", m.toast)
+	}
+	m.Update(cmd())
+	snap, _ = mgr.Snapshot(m.activeTaskID)
 	if snap.Task.ActiveHarness != core.HarnessCodex || snap.Task.Model == "" || snap.Task.Effort == "" {
 		t.Fatalf("expected explicit codex model after switch, got harness=%s model=%q effort=%q", snap.Task.ActiveHarness, snap.Task.Model, snap.Task.Effort)
 	}

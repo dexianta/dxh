@@ -71,7 +71,6 @@ var paramNames = map[string][]string{
 	"SetTaskModelEffort":             {"taskID", "model", "effort"},
 	"SetPermissionMode":              {"taskID", "mode"},
 	"TogglePermissionMode":           {"taskID"},
-	"SwitchHarness":                  {"taskID", "target"},
 	"SaveSetting":                    {"key", "value"},
 	"SetTheme":                       {"themeID"},
 	"SetBackgroundFirst":             {"on"},
@@ -545,11 +544,6 @@ func (c *Client) TogglePermissionMode(taskID string) (core.PermissionMode, error
 	var r0 core.PermissionMode
 	err := c.call(context.Background(), "TogglePermissionMode", []any{taskID}, &r0)
 	return r0, err
-}
-
-func (c *Client) SwitchHarness(taskID string, target core.Harness) error {
-	err := c.call(context.Background(), "SwitchHarness", []any{taskID, target})
-	return err
 }
 
 func (c *Client) SaveSetting(key string, value string) error {

@@ -69,8 +69,12 @@ func TestUnconfirmedModelListDoesNotForceAModel(t *testing.T) {
 	m.mode = modeChat
 	m.setActiveTask(task.ID)
 	snap, _ := mgr.Snapshot(task.ID)
-	m.executeSlashCommand(snap, "switch", "codex")
-	snap, _ = mgr.Snapshot(task.ID)
+	_, cmd := m.executeSlashCommand(snap, "switch", "codex")
+	if cmd == nil {
+		t.Fatalf("/switch started nothing, toast %q", m.toast)
+	}
+	m.Update(cmd())
+	snap, _ = mgr.Snapshot(m.activeTaskID)
 	if snap.Task.ActiveHarness != core.HarnessCodex || snap.Task.Model != "" {
 		t.Fatalf("switch with an unconfirmed list must not pin a model: harness=%s model=%q", snap.Task.ActiveHarness, snap.Task.Model)
 	}

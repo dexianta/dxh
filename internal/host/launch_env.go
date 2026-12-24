@@ -135,11 +135,6 @@ func (e launchEnv) TogglePermissionMode(taskID string) (core.PermissionMode, err
 	return e.Commands.TogglePermissionMode(taskID)
 }
 
-func (e launchEnv) SwitchHarness(taskID string, target core.Harness) error {
-	e.stamp(taskID)
-	return e.Commands.SwitchHarness(taskID, target)
-}
-
 func (e launchEnv) LoadParkedIntoTask(taskID, parkedID string) (core.ParkedItem, error) {
 	e.stamp(taskID)
 	return e.Commands.LoadParkedIntoTask(taskID, parkedID)

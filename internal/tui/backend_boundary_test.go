@@ -41,6 +41,7 @@ var execFiles = []string{"attachments.go", "copy_find.go", "markdown.go", "notif
 // (parsing, names, path predicates) can stay; the ones that read the disk —
 // ResolveProjectRootForCwd, WorktreeContainerDir — move behind backend.Backend.
 var managerFuncs = map[string][]string{
+	"ContinueOnRequest":        {"fork_cmd.go"},
 	"DefaultForkName":          {"app.go"},
 	"IsIsolatedRemoteForkPath": {"catalog_cockpit.go"},
 	"IsNativeKilledAt":         {"app.go"},
